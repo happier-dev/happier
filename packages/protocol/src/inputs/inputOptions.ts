@@ -4,6 +4,8 @@ import type { ActionExecutorDeps, ActionExecutorContext } from '../actions/execu
 import { resolveReviewEngineInventoryTarget, reviewActionEngineInventoryInput } from '../actions/executor/reviewEngineInventoryTarget.js';
 import { projectActionFailureCauseV1 } from '../actions/actionExecutionResult.js';
 import { readAccountChangeRefusalV1 } from '../actions/actionRequestAttributionV1.js';
+import { readApiTokenGrantDenialMessageV1 } from '../auth/apiTokenGrantDenialReasonV1.js';
+import { isPresentUserHostInvocation } from '../actions/invocationAuthority.js';
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import { actionInputIssueFailure } from '../actions/executor/actionInputValidation.js';
 import { normalizeActionExecutorThrownError } from '../actions/executor/normalizeActionExecutorThrownError.js';
@@ -18,7 +20,6 @@ import { isWorkflowSavedDefinitionActionId } from '../actions/workflowSavedDefin
 import { DaemonProviderModelProjectionResponseV1Schema, getConnectedAccountModelObservationConfidence, isProviderSourceModelCatalogConfidenceUsable } from '../rpc/providers.js';
 import { resolveTeamCredentialModelOptionsV1 } from './teamCredentialModelOptions.js';
 import { AgentExecutionTargetV1Schema } from '../agents/executionTargetV1.js';
-import { BackendTargetKeyV2InputSchema } from '../backends/targets/backendTargetRefV2.js';
 import { SessionDirectoryIntentV1Schema } from '../sessions/creation/sessionDirectoryIntentV1.js';
 import { buildCloudAgentInventoryDescriptorV1 } from '../sessions/metadata/runtimeDescriptorV1.js';
 import { isAgentStartReadinessBlockingV1, listAgentBackendsWithReadinessV1 } from '../actions/executor/agents/agentBackendReadiness.js';
@@ -30,14 +31,15 @@ import { resolveReviewNarratorPolicy, ReviewEngineCapabilitiesSchema, ReviewEngi
   SAVED_REVIEW_DECODER_INVENTORY_OPTIONS } from '../reviews/reviewEngines.js';
 import { ExecutionRunRetentionPolicySchema } from '../execution/runs/runPrimitives.js';
 import { PluginSourceCustodyV1Schema } from '../plugins/runtime/sourceCustody.js';
-import { resolveActionBackendTargetSelection, resolveExecutionBackendTargetSelectionForValue } from '../actions/resolveActionBackendTargetSelection.js';
+import { resolveActionBackendTargetSelection, tryNormalizeExecutionBackendOptionValue } from '../actions/resolveActionBackendTargetSelection.js';
+import { isDeferredApprovalResult } from '../actions/executor/resultProjection.js';
 import { readRecord, readRecordListProperty, readNonEmptyString, isRecord, hasOwn } from './inputRecords.js';
 import { ARTIFACT_FOLDERS_OPTIONS_SOURCE_ID_V1, projectArtifactFolderChoicesV1 } from '../prompts/library/artifactFolderOptionsV1.js';
 import { ArtifactFolderListResultV1Schema } from '../prompts/library/promptFolderActionSchemasV1.js';
 import { ArtifactActionOutputSchemasV1, projectAnalyticsViewOptionsV1 } from '../artifacts/artifactActionsV1.js';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
 import { projectInputOptionsDependencies } from './inputOptionsDependencies.js';
-import { EXECUTION_BACKENDS_ENABLED_OPTIONS_SOURCE_ID, EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, inputTypeOptionsSourceId, parseInputTypeOptionsSourceId, SESSION_ID_INPUT_OPTIONS_SOURCE_ID } from './inputTypes.js';
+import { EXECUTION_BACKENDS_ENABLED_OPTIONS_SOURCE_ID, EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, inputTypeOptionsSourceId, parseInputTypeOptionsSourceId, REVIEW_REPOSITORY_TRANSCRIPT_ENGINES_OPTIONS_SOURCE_ID_V1, SESSION_ID_INPUT_OPTIONS_SOURCE_ID, UNTITLED_SESSION_OPTION_LABEL } from './inputTypes.js';
 import { resolveInputTypeOptions, narrowInputFieldOptions, type InputTypeOptionsQueryV1 } from './inputTypeRuntime.js';
 import type { InputOption, InputFieldHint, InputOptionsEmptyAction } from './inputFields.js';
 import type { InputOptionsConsumerV1 } from './inputOptionsConsumer.js';
@@ -51,7 +53,7 @@ import { SessionAwarenessProjectionV1Schema, type SessionAwarenessProjectionV1 }
 import { projectNativeJsonValueForTransport, type JsonValue } from '../json/strictJsonValue.js';
 import { MachineTargetV1Schema } from '../machines/machineAccessV1.js';
 import { WorkspaceRefV1Schema } from '../workspaces/workspaceRefV1.js';
-import { createProjectAnchorOfKeyV1, readWorkspacePathSpellingV1 } from '../workspaces/workspaceRefResolutionV1.js';
+import { createProjectAnchorOfKeyV1, readWorkspacePathSpellingV1, resolveWorkspacePathBasenameV1 } from '../workspaces/workspaceRefResolutionV1.js';
 import { MachineVitalsSnapshotV1Schema } from '../machines/vitals/machineVitalsRpcV1.js';
 import { SESSION_CONNECTED_SERVICE_AUTH_OPTIONS_SOURCE_ID, SessionConnectedServiceAuthSwitchOptionsResultSchema } from '../connect/sessionConnectedServiceAuthSwitch.js';
 import { SESSION_CONFIG_OPTION_IDS_SOURCE_ID, SESSION_CONFIG_OPTION_VALUES_SOURCE_ID, SessionConfigOptionChoicesSchema } from '../sessions/control/sessionConfigOptionV1.js';
@@ -164,12 +166,7 @@ function isMachineAnswering(machine: Readonly<Record<string, unknown>>): boolean
   return machine.presence === 'online' || (machine.presence === undefined && machine.active === true);
 }
 
-export function tryNormalizeExecutionBackendOptionValue(value: string): string | null {
-  // Options carry durable identity, not a host-catalog routing decision.
-  const canonicalKey = BackendTargetKeyV2InputSchema.safeParse(value.trim());
-  if (canonicalKey.success) return canonicalKey.data;
-  return resolveExecutionBackendTargetSelectionForValue(value)?.backendTargetKey ?? null;
-}
+export { tryNormalizeExecutionBackendOptionValue } from '../actions/resolveActionBackendTargetSelection.js';
 
 export function readReviewNarratorOptions(value: unknown) {
   const items = readRecordListProperty(value, 'items').length > 0
@@ -177,7 +174,6 @@ export function readReviewNarratorOptions(value: unknown) {
     : Array.isArray(value) ? value.filter(isRecord) : [];
   return items.flatMap((item) => {
     const capability = ReviewEngineCapabilitiesSchema.safeParse(item.capabilities);
-    const costConsent = ReviewEngineListItemSchema.shape.costConsent.safeParse(item.costConsent);
     const readiness = ReviewEngineListItemSchema.shape.readiness.safeParse(item.readiness);
     const retentionPolicy = ExecutionRunRetentionPolicySchema.safeParse(item.retentionPolicy);
     const profileSourceCustody = PluginSourceCustodyV1Schema.safeParse(item.profileSourceCustody);
@@ -185,7 +181,6 @@ export function readReviewNarratorOptions(value: unknown) {
       ...option,
       value: tryNormalizeExecutionBackendOptionValue(option.value) ?? option.value,
       capabilities: capability.success ? capability.data : { structuredNarration: false },
-      ...(costConsent.success && costConsent.data ? { costConsent: costConsent.data } : {}),
       ...(retentionPolicy.success ? { retentionPolicy: retentionPolicy.data } : {}),
       ...(readiness.success && readiness.data ? { readiness: readiness.data } : {}),
       ...(typeof item.unavailableCode === 'string' ? { unavailableCode: item.unavailableCode } : {}),
@@ -324,11 +319,21 @@ function readSessionAwarenessOption(serverId: string, session: SessionAwarenessP
   const group = readSessionWorkStateGroupV1(readSessionAwarenessWorkStatusV1({ awareness: session }).bucket);
   const option: InputOption = {
     value: VoiceTrackedSessionAddressV1Schema.parse({ serverId, sessionId: session.sessionId }),
-    label: readable ? session.title ?? session.sessionId : session.sessionId,
+    // Awareness carries only a title somebody gave; without one the Session goes by its folder, as in the Session list.
+    label: readable
+      ? session.title ?? resolveWorkspacePathBasenameV1(session.workspace?.path ?? '') ?? UNTITLED_SESSION_OPTION_LABEL
+      : session.sessionId,
     description: SESSION_GROUP_LABELS[group],
     ...(!readable ? { disabled: true } : {}),
   };
   return { group, option };
+}
+
+/** A read that asks first has no choices yet: the caller learns that it waits for approval, and for which request. */
+async function settleOptionRead(execution: Promise<ActionExecuteResult>): Promise<ActionExecuteResult> {
+  const result = await execution;
+  return result.ok && isDeferredApprovalResult(result)
+    ? { ok: false, errorCode: 'approval_request_created', error: 'approval_request_created', details: readRecord(result.result) } : result;
 }
 
 /**
@@ -349,7 +354,7 @@ async function readSessionOptionsForValues(params: Readonly<{
     // The inventory only ever offers this Home's Sessions, so any other pick has no option there either.
     if (!address.success || !params.sameHome(address.data.serverId, params.serverId)) continue;
     params.ctx.signal?.throwIfAborted();
-    const result = await params.executor.execute('session.status.get', { sessionId: address.data.sessionId }, params.ctx);
+    const result = await settleOptionRead(params.executor.execute('session.status.get', { sessionId: address.data.sessionId }, params.ctx));
     if (!result.ok) {
       if (result.errorCode === 'session_not_found') continue;
       return result;
@@ -401,12 +406,32 @@ export async function resolveTypedInputFieldOptions(params: Omit<Parameters<type
     ...(field.options !== undefined || !field.optionsSourceId && !type.definition.options ? { optionsSourceId: null } : {}) };
 }
 
+/** Reads the vitals Action with the caller's own access, which decides about it; no Action has a field for it. */
+export const MACHINE_VOLUMES_OPTIONS_SOURCE_ID = 'machines.volumes.available';
+
 /** Choices that name what Happier or this Session offers. Every other source names the Account's own things, such as its accounts, Machines, Sessions or people. */
 const anyonesOptionSources: ReadonlySet<string> = new Set([EXECUTION_BACKENDS_ENABLED_OPTIONS_SOURCE_ID, 'agents.backends.enabled',
   'agents.session_modes.available', 'agents.config_options.available', 'session.modes.available', 'review.engines.available',
+  REVIEW_REPOSITORY_TRANSCRIPT_ENGINES_OPTIONS_SOURCE_ID_V1,
   SESSION_CONFIG_OPTION_IDS_SOURCE_ID, SESSION_CONFIG_OPTION_VALUES_SOURCE_ID, 'workflows.builtins.available',
   'machines.setup.software.available', 'machines.setup.recipes.available', 'usage.query.period', 'usage.query.breakdown',
   'browser.profiles.available', 'desktop.displays.list']);
+
+/** What a token limited to some Sessions or computers may also choose from: the computer or Session it named. Its Sessions and computers it lists with their own Actions. */
+const limitedTokenOptionSources: ReadonlySet<string> = new Set([...anyonesOptionSources,
+  MACHINE_VOLUMES_OPTIONS_SOURCE_ID, 'agents.models.available', 'sessions.spawn.paths.recent',
+  'sessions.spawn.capabilities.preview', 'sessions.spawn.mcp_servers.preview',
+  // Deployment reads keep their own Environment admission.
+  DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1, DEPLOYMENT_TELEMETRY_ROUTES_OPTIONS_SOURCE_ID_V1]);
+
+/** Every other source names things of the whole Account. A plugin's own choices come only with a field of an Action the token was given. */
+export function readLimitedTokenOptionsRefusal(ctx: ActionExecutorContext, optionsSourceId: string): ActionExecuteFailure | null {
+  if ((ctx.externalActionCredential?.grant?.targets ?? null) === null
+    || limitedTokenOptionSources.has(optionsSourceId)) return null;
+  return { ok: false, errorCode: 'credential_scope_denied',
+    error: readApiTokenGrantDenialMessageV1('target_not_granted', 'action.options.resolve') ?? 'credential_scope_denied',
+    details: { reason: 'target_not_granted', actionId: 'action.options.resolve' } };
+}
 
 export async function resolveInputOptions(params: Readonly<{
   deps: ActionExecutorDeps;
@@ -435,10 +460,13 @@ export async function resolveInputOptions(params: Readonly<{
   teamCatalogFailureCause?: NonNullable<PublicActionResultById['action.options.resolve']['teamCatalogFailureCause']>;
   machineRecipeDetails?: NonNullable<PublicActionResultById['action.options.resolve']['machineRecipeDetails']>;
   executionRunDetails?: readonly ExecutionRunOptionDetailV1[];
+  executionRunListIncomplete?: true;
 }>> {
   const { deps, ctx, actionId, optionsSourceId } = params;
   const otherPersonRefusal = readAccountChangeRefusalV1(ctx);
   if (otherPersonRefusal && !anyonesOptionSources.has(optionsSourceId)) return otherPersonRefusal;
+  const limitRefusal = readLimitedTokenOptionsRefusal(ctx, optionsSourceId);
+  if (limitRefusal) return limitRefusal;
   const sameHome = params.sameHome ?? areServerProfileIdentifiersEquivalent;
   const input = projectInputOptionsDependencies(params.input);
   const machineId = readDynamicOptionMachineId(input, actionId, ctx);
@@ -653,7 +681,8 @@ export async function resolveInputOptions(params: Readonly<{
     return { ok: true, result: options };
   }
 
-  if (optionsSourceId === 'host-input:machine' || optionsSourceId === DEPLOYMENT_TARGET_MACHINES_OPTIONS_SOURCE_ID_V1) {
+  const machineIdOptions = optionsSourceId === inputTypeOptionsSourceId({ hostType: 'machine', field: 'machineId' });
+  if (optionsSourceId === 'host-input:machine' || machineIdOptions || optionsSourceId === DEPLOYMENT_TARGET_MACHINES_OPTIONS_SOURCE_ID_V1) {
     const selectedServerId = readNonEmptyString(ctx.serverId);
     if (!selectedServerId) return { ok: false, errorCode: 'server_not_selected', error: 'server_not_selected' };
     if (!deps.machinesList) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:machines.list' };
@@ -673,7 +702,7 @@ export async function resolveInputOptions(params: Readonly<{
         });
         return installed.success ? { value: [installed.data], label } : null;
       }
-      return { value: target.data, label };
+      return { value: machineIdOptions ? target.data.machineId : target.data, label };
     });
     if (!options) return { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
     return { ok: true, result: options };
@@ -709,12 +738,12 @@ export async function resolveInputOptions(params: Readonly<{
         : !savedHealthSource && input.scope === SAVED_ENVIRONMENT_KEY_FLOW_SCOPE_V1 ? { filter: { scope: input.scope } } : {}) });
   }
 
-  if (optionsSourceId === 'machines.volumes.available') {
+  if (optionsSourceId === MACHINE_VOLUMES_OPTIONS_SOURCE_ID) {
     const machine = MachineTargetV1Schema.safeParse(input.machine);
     if (!machine.success) return { ok: false, errorCode: 'missing_option_dependency', error: 'missing_option_dependency',
       details: { requiredDraftPath: 'machine' } };
     const { createActionExecutor } = await import('../actions/actionExecutor.js');
-    const result = await createActionExecutor(deps).execute('machines.vitals.get', { ...machine.data, view: 'overview' }, ctx);
+    const result = await settleOptionRead(createActionExecutor(deps).execute('machines.vitals.get', { ...machine.data, view: 'overview' }, ctx));
     if (!result.ok) return result;
     const snapshot = MachineVitalsSnapshotV1Schema.safeParse(result.result);
     if (!snapshot.success) return { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
@@ -723,11 +752,18 @@ export async function resolveInputOptions(params: Readonly<{
     return { ok: true, result: disk.volumes.map(volume => ({ value: volume.id, label: volume.label, description: volume.mount })) };
   }
 
+  // The admitted consumer owns the qualified values it compares with a saved pin.
+  // Transport still uses ctx's captured profile; profile aliases are not input identity.
+  const sessionServerId = readNonEmptyString(params.consumer?.kind === 'widget'
+    ? params.consumer.selectedSession?.serverId ?? params.consumer.surface.serverId : ctx.serverIdentityId ?? ctx.serverId);
   if (optionsSourceId === SESSION_ID_INPUT_OPTIONS_SOURCE_ID
     || optionsSourceId === inputTypeOptionsSourceId({ hostType: 'usageQuery', field: 'session' })) {
     // Action targets and Usage filters store an id on the current Home. Project the
     // same admitted inventory once, retaining its labels, availability and ranking.
-    const sessions = await resolveInputOptions({ ...params, optionsSourceId: 'sessions', values: undefined });
+    // A present person's saved pick needs only that Session; other callers keep the list their grants admit.
+    const values = sessionServerId && isPresentUserHostInvocation(ctx) && !ctx.sessionListAccess
+      ? params.values?.map(sessionId => ({ serverId: sessionServerId, sessionId })) : undefined;
+    const sessions = await resolveInputOptions({ ...params, optionsSourceId: 'sessions', values });
     if (!sessions.ok) return sessions;
     return { ok: true, result: sessions.result.map(option => ({ ...option,
       value: VoiceTrackedSessionAddressV1Schema.parse(option.value).sessionId })) };
@@ -767,7 +803,7 @@ export async function resolveInputOptions(params: Readonly<{
     const readOwner = params.executeOwnerAction
       ?? (await import('../actions/actionExecutor.js')).createActionExecutor(deps).execute;
     const reads = await Promise.all(readFrom.map(async machine => ({ machine,
-      read: await readOwner('machines.runs.list', { machineId: machine.id }, ctx) })));
+      read: await settleOptionRead(readOwner('machines.runs.list', { machineId: machine.id }, ctx)) })));
     ctx.signal?.throwIfAborted();
     const answered = reads.flatMap(({ machine, read }) => read.ok ? [{ machine, runs: readRecordListProperty(read.result, 'runs') as unknown as DaemonExecutionRunEntry[] }] : []);
     if (answered.length === 0 && reads[0] && !reads[0].read.ok) return reads[0].read;
@@ -777,7 +813,8 @@ export async function resolveInputOptions(params: Readonly<{
         .filter(run => sessionScope === undefined || run.happySessionId === sessionScope)
         .map(run => readExecutionRunOptionDetail(run, machine.id, nameMachines ? machine.label : undefined)))
       .sort((left, right) => right.startedAtMs - left.startedAtMs);
-    return { ok: true, executionRunDetails: details,
+    const incomplete = answered.length < reads.length || (typeof sessionScope !== 'string' && reads.length < machines.length);
+    return { ok: true, executionRunDetails: details, ...(incomplete ? { executionRunListIncomplete: true } : {}),
       result: details.map(detail => ({ value: detail.runId, label: detail.title ?? detail.intent, description: detail.status })) };
   }
 
@@ -789,10 +826,6 @@ export async function resolveInputOptions(params: Readonly<{
   }
 
   if (optionsSourceId === 'sessions') {
-    // The admitted consumer owns the qualified values it compares with a saved pin.
-    // Transport still uses ctx's captured profile; profile aliases are not input identity.
-    const sessionServerId = readNonEmptyString(params.consumer?.kind === 'widget'
-      ? params.consumer.selectedSession?.serverId ?? params.consumer.surface.serverId : ctx.serverIdentityId ?? ctx.serverId);
     if (!sessionServerId) return { ok: false, errorCode: 'server_not_selected', error: 'server_not_selected' };
     // Enter through the existing Action owner so credential grants, the caller's
     // admitted corpus and marked-query admission also govern option discovery.
@@ -816,13 +849,13 @@ export async function resolveInputOptions(params: Readonly<{
       let cursor: string | undefined;
       do {
         ctx.signal?.throwIfAborted();
-        const result = await executor.execute('session.list', { view: 'awareness', ...(projectFilter ? { project: projectFilter } : {}), query: {
+        const result = await settleOptionRead(executor.execute('session.list', { view: 'awareness', ...(projectFilter ? { project: projectFilter } : {}), query: {
           v: 1, storage: 'active', includeInactive: true, scope: 'all_accessible', attention: 'any',
           audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, includeAttention: false,
           // The picker reads the whole inventory, one round trip per page: ask for the largest page the Home's list allows.
           limit: SESSION_LIST_PAGE_MAX_LIMIT,
           ...(cursor ? { cursor } : {}),
-        } }, ctx);
+        } }, ctx));
         if (!result.ok) return result;
         const page = parseSessionAwarenessListResultV1(result.result);
         if (!page || (page.hasNext && !page.nextCursor)) {
@@ -919,7 +952,7 @@ export async function resolveInputOptions(params: Readonly<{
       ...(optionsMachineId === undefined ? {} : { machineId: optionsMachineId }),
     };
     const result = readsReadiness
-      ? await listAgentBackendsWithReadinessV1(deps, args, ctx)
+      ? await listAgentBackendsWithReadinessV1(deps, args, ctx, actionId === null)
       : await deps.agentsBackendsList(args);
     const failure = params.readFailure(result);
     if (failure) return failure;
@@ -945,7 +978,8 @@ export async function resolveInputOptions(params: Readonly<{
     };
   }
 
-  if (optionsSourceId === 'review.engines.available') {
+  const needsRepositoryTranscript = optionsSourceId === REVIEW_REPOSITORY_TRANSCRIPT_ENGINES_OPTIONS_SOURCE_ID_V1;
+  if (optionsSourceId === 'review.engines.available' || needsRepositoryTranscript) {
     if (!deps.reviewEnginesList) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:review.engines.list' };
     // A saved-review import is never a Session's: it names the Machine whose engines can decode the document.
     const importing = actionId === REVIEW_IMPORT_ACTION_ID_V1;
@@ -961,17 +995,19 @@ export async function resolveInputOptions(params: Readonly<{
     const result = await deps.reviewEnginesList({
       ...target.target,
       ...(typeof input.includeDisabled === 'boolean' ? { includeDisabled: input.includeDisabled } : {}),
-      ...(importing ? SAVED_REVIEW_DECODER_INVENTORY_OPTIONS : { scope: params.reviewScope(input) }),
+      ...(importing ? SAVED_REVIEW_DECODER_INVENTORY_OPTIONS
+        : { scope: needsRepositoryTranscript ? 'repository' : params.reviewScope(input) }),
     });
     const failure = params.readFailure(result);
     if (failure) return failure;
     const options = normalizeResolvedOptions(result);
-    if (importing) {
-      const decoders = new Set(readReviewNarratorOptions(result)
-        .filter(engine => engine.capabilities.savedReviewImport === true)
+    if (importing || needsRepositoryTranscript) {
+      const compatibleEngines = new Set(readReviewNarratorOptions(result)
+        .filter(engine => importing ? engine.capabilities.savedReviewImport === true
+          : engine.disabled !== true && engine.capabilities.sessionTranscript === true)
         .map(engine => engine.value));
       return { ok: true, result: options.filter(option =>
-        decoders.has(tryNormalizeExecutionBackendOptionValue(option.value) ?? option.value)) };
+        compatibleEngines.has(tryNormalizeExecutionBackendOptionValue(option.value) ?? option.value)) };
     }
     if (input.fieldPath === 'narrator.engineId') {
       const engines = readReviewNarratorOptions(result);
@@ -1177,9 +1213,13 @@ export async function resolveInputOptions(params: Readonly<{
     });
     const failure = params.readFailure(result);
     if (failure) return failure;
-    const pathOptions = normalizeResolvedOptions(result).flatMap((option) => {
-      const intent = SessionDirectoryIntentV1Schema.safeParse({ kind: 'path', path: option.value });
-      return intent.success ? [{ ...option, value: JSON.stringify(intent.data) }] : [];
+    const pathRows = readRecordListProperty(result, 'items');
+    const pathOptions = pathRows.flatMap((item) => {
+      const intent = SessionDirectoryIntentV1Schema.safeParse({ kind: 'path', path: item.path });
+      if (!intent.success) return [];
+      const value = JSON.stringify(intent.data);
+      const label = typeof item.label === 'string' ? item.label : String(item.path);
+      return [{ value, label }];
     });
     return { ok: true, result: [
       { value: JSON.stringify(SessionDirectoryIntentV1Schema.parse({ kind: 'managed' })), label: 'No folder' },
@@ -1261,13 +1301,13 @@ export async function resolveInputOptions(params: Readonly<{
     // Preview owns Profile seed admission and the Machine projection. Options
     // replace the whole field, so the draft item writer preserves other choices.
     const { createActionExecutor } = await import('../actions/actionExecutor.js');
-    const result = await createActionExecutor(deps).execute('sessions.spawn.capabilities.preview', {
+    const result = await settleOptionRead(createActionExecutor(deps).execute('sessions.spawn.capabilities.preview', {
       machineId,
       agentId: selectionArgs.agentId,
       ...(directory ? { directory } : {}),
       ...(hasOwn(input, 'profileId') ? { profileId: input.profileId } : {}),
       ...(hasOwn(input, 'capabilitySelection') ? { capabilitySelection: selection.data } : {}),
-    }, serverId ? { ...ctx, serverId } : ctx);
+    }, serverId ? { ...ctx, serverId } : ctx));
     if (!result.ok) return result;
     const preview = SpawnCapabilitiesPreviewOutputV1Schema.parse(result.result);
     if (!preview.ok) return { ok: false, errorCode: preview.reason, error: preview.reason };

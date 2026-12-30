@@ -3,9 +3,10 @@ import { resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agen
 import { agentReceivesUserMcpServersV1 } from '@happier-dev/protocol/plugins/contributions/v2';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { ScmGitIdentitySchema } from '@happier-dev/protocol/scm/gitIdentity';
-import { prepareRestrictedStartContentOmissionsV1, type prepareRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { prepareRestrictedWorkflowStartContentV1, type prepareRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { createSavedSecretComputerInContext, readSavedSecretValuesInContext, readSelectedSavedSecretRevisionsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { readMcpServerCatalogInContext } from '@/sync/api/account/apiMcpServerCatalog';
-import { readStartProjectContentOnDevice } from '@/sync/api/projects/projectRequestDevice';
+import { readStartProjectContentOnDevice, readStartProjectOnDevice } from '@/sync/api/projects/projectRequestDevice';
 import type { LazyActionAccountContext } from './actionAccountContext';
 import { createUiStartPromptPorts } from './readUiStartPrompts';
 import { readUiStartProjectKey, readUiStartSkillRules } from './readUiStartSkillRules';
@@ -28,15 +29,29 @@ export function readUiStartGitIdentity(raw: unknown) {
     return identity == null ? null : ScmGitIdentitySchema.parse(identity);
 }
 
-export function prepareUiWorkflowStartContentOmissions(account: LazyActionAccountContext, machineId: string,
-    starts: Parameters<typeof prepareRestrictedStartContentOmissionsV1>[0], signal?: AbortSignal,
+export function createUiRunStartContentPorts(account: LazyActionAccountContext,
+    { machineId, custodianAccountId }: Readonly<{ machineId: string; custodianAccountId: string }>, signal?: AbortSignal,
     readGitIdentity = async () => readUiStartGitIdentity((await account.readRawSettingsSnapshot()).raw)) {
-    return prepareRestrictedStartContentOmissionsV1(starts, machineId, {
+    const computer = createSavedSecretComputerInContext(account, custodianAccountId, signal);
+    return {
         ...createUiStartPromptPorts(account, signal),
         readSkillRules: () => readUiStartSkillRules(account, machineId, signal),
-        readProjectKey: directory => readUiStartProjectKey(account, machineId, directory, signal),
-        readProjectContent: directory => readStartProjectContentOnDevice(account, machineId, directory, signal),
+        readProjectKey: (directory: string) => readUiStartProjectKey(account, machineId, directory, signal),
+        readStartProject: (directory: string) => readStartProjectOnDevice(account, { machineId, computer }, directory, signal),
+        readProjectContent: (directory: string) => readStartProjectContentOnDevice(account, machineId, directory, signal),
         readGitIdentity,
-        toolServers: createUiStartToolServerReader(account, machineId, false, signal),
-    });
+        toolServers: createUiStartToolServerReader(account, machineId, true, signal),
+        readSavedSecretRevisions: (ids: readonly string[]) => readSelectedSavedSecretRevisionsInContext(account, ids, signal),
+        readSavedSecretValues: (refs: readonly string[]) => readSavedSecretValuesInContext(account, refs, computer, signal),
+        readSkillArtifact: (skillId: string) => account.workflowArtifacts.read(skillId, {
+            signal, prepareRecipientKeys: false,
+        }),
+    };
+}
+
+export function prepareUiWorkflowStartContent(account: LazyActionAccountContext,
+    computer: Parameters<typeof createUiRunStartContentPorts>[1], starts: Parameters<typeof prepareRestrictedWorkflowStartContentV1>[0],
+    signal?: AbortSignal, readGitIdentity?: Parameters<typeof createUiRunStartContentPorts>[3], keepStartContent = false) {
+    return prepareRestrictedWorkflowStartContentV1(starts, computer.machineId,
+        createUiRunStartContentPorts(account, computer, signal, readGitIdentity), keepStartContent);
 }

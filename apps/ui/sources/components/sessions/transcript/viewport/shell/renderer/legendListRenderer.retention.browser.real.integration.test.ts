@@ -24,6 +24,111 @@ afterAll(async () => {
 });
 
 describe('installed web transcript retention', () => {
+    it.each(['short thread', 'late reading note'] as const)('presents the Home return with a %s', async scenario => {
+        const browser = await chromium.launch({ executablePath: resolveChromiumExecutable() });
+        const page = await browser.newPage({ viewport: { width: 900, height: 844 } });
+        const diagnostics = collectBrowserDiagnostics({ page });
+        try {
+            await page.goto(origin + '/?return-regression');
+            await page.addScriptTag({ url: origin + '/bundle.js' });
+            const thread = page.getByTestId('thread');
+            await thread.getByTestId('message-note-23').waitFor();
+            await page.waitForTimeout(1200);
+            const viewport = await thread.boundingBox();
+            if (!viewport) throw new Error('Thread viewport missing');
+            await page.mouse.move(viewport.x + viewport.width / 2, viewport.y + viewport.height / 2);
+            await page.mouse.wheel(0, -500);
+            await expect.poll(() => thread.evaluate(container => {
+                const row = container.querySelector('[data-testid="message-note-16"]')?.getBoundingClientRect();
+                const host = container.getBoundingClientRect();
+                return row && row.top < host.top && row.bottom > host.top && row.bottom < host.bottom;
+            })).toBe(true);
+            await page.getByTestId('home').click();
+            await thread.waitFor({ state: 'detached' });
+            const shortThread = scenario === 'short thread';
+            await page.getByTestId(shortThread ? 'shorten-thread' : 'delete-reading-note').click();
+
+            const observation = await page.evaluateHandle(() => {
+                const mountResult = new Promise<{
+                    host: Element;
+                    scroll: HTMLElement;
+                    focusedOnMount: boolean;
+                    initiallyVisible: boolean;
+                    firstVisible: Promise<{ elapsed: number; frameGap: number }>;
+                    blinked: () => boolean;
+                }>(resolve => {
+                    const root = document.getElementById('root')!;
+                    const mount = new MutationObserver(() => {
+                        const host = root.querySelector('[data-testid="thread"]')?.firstElementChild;
+                        const scroll = host?.querySelector<HTMLElement>('[style*="overflow"]');
+                        if (!host || !scroll) return;
+                        mount.disconnect();
+                        scroll.tabIndex = -1;
+                        scroll.focus({ preventScroll: true });
+                        const visible = () => getComputedStyle(host).opacity === '1';
+                        const initiallyVisible = visible();
+                        const focusedOnMount = document.activeElement === scroll;
+                        const mountedAt = performance.now();
+                        let shown = initiallyVisible;
+                        let blinked = false;
+                        const presentation = new MutationObserver(() => {
+                            if (visible()) shown = true;
+                            else if (shown) blinked = true;
+                        });
+                        presentation.observe(host, { attributes: true, attributeFilter: ['style'] });
+                        const firstVisible = new Promise<{ elapsed: number; frameGap: number }>(done => {
+                            let previousFrame = mountedAt;
+                            const sample = () => {
+                                const now = performance.now();
+                                if (visible()) done({ elapsed: now - mountedAt, frameGap: now - previousFrame });
+                                else {
+                                    previousFrame = now;
+                                    requestAnimationFrame(sample);
+                                }
+                            };
+                            requestAnimationFrame(sample);
+                        });
+                        resolve({ host, scroll, focusedOnMount, initiallyVisible, firstVisible, blinked: () => blinked });
+                    });
+                    mount.observe(root, { childList: true, subtree: true });
+                });
+                return { mountResult };
+            });
+            await page.getByTestId('back').click();
+            const placed = await observation.evaluate(async ({ mountResult }) => {
+                const result = await mountResult;
+                const { elapsed, frameGap } = await result.firstVisible;
+                return { elapsed, frameGap, initiallyVisible: result.initiallyVisible, focusedOnMount: result.focusedOnMount };
+            });
+            expect(placed.elapsed).toBeLessThanOrEqual(1500 + placed.frameGap);
+            expect(placed.focusedOnMount).toBe(true);
+            if (shortThread) {
+                expect(await observation.evaluate(async ({ mountResult }) => {
+                    const { scroll } = await mountResult;
+                    return scroll.scrollHeight - scroll.clientHeight;
+                })).toBe(0);
+                await thread.getByTestId('message-note-16').waitFor({ state: 'visible' });
+            } else {
+                expect(placed.initiallyVisible).toBe(true);
+                // The data, not a navigation gesture, brings back the reading note after placement expires.
+                await page.waitForTimeout(1500);
+                const restore = page.getByTestId('restore-reading-note');
+                await restore.evaluate((button: HTMLButtonElement) => button.click());
+                await restore.waitFor({ state: 'detached' });
+                await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+            }
+            expect(await observation.evaluate(async ({ mountResult }) => {
+                const { host, scroll, blinked } = await mountResult;
+                return { visible: getComputedStyle(host).opacity === '1', blinked: blinked(), focused: document.activeElement === scroll };
+            })).toEqual({ visible: true, blinked: false, focused: true });
+            await observation.dispose();
+        } catch (error) {
+            throw appendBrowserDiagnostics(error, diagnostics());
+        } finally {
+            await browser.close();
+        }
+    });
+
     it('keeps a reader parked 96px from the tail through notice-driven viewport expansion', async () => {
         const browser = await chromium.launch({ executablePath: resolveChromiumExecutable() });
         const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
@@ -219,12 +324,54 @@ describe('installed web transcript retention', () => {
                 await expect.poll(() => thread.evaluate(el => el.getBoundingClientRect().height)).toBe(0);
                 await page.waitForTimeout(500);
             }
+            const reveal = await page.evaluateHandle(({ anchor, before }) => {
+                const state = { running: true, frames: [] as Array<{ at: number; top: number | null; rows: string[] }> };
+                let previous = '';
+                const sample = () => {
+                    if (!state.running) return;
+                    const thread = document.querySelector<HTMLElement>('[data-testid="thread"]');
+                    const viewport = thread?.getBoundingClientRect();
+                    if (thread && viewport?.height) {
+                        const visible = [...thread.querySelectorAll<HTMLElement>('[data-testid^="message-"]')]
+                            .filter(row => {
+                                const rect = row.getBoundingClientRect();
+                                if (rect.bottom <= viewport.top + 1 || rect.top >= viewport.bottom - 1) return false;
+                                for (let parent: HTMLElement | null = row; parent && parent !== thread; parent = parent.parentElement) {
+                                    const style = getComputedStyle(parent);
+                                    if (style.opacity === '0' || style.visibility === 'hidden') return false;
+                                }
+                                return true;
+                            });
+                        const position = visible.find(row => row.dataset.testid === anchor);
+                        const top = position ? position.getBoundingClientRect().top - viewport.top - before : null;
+                        const rows = visible.map(row => row.dataset.testid!).sort();
+                        const key = JSON.stringify([top, rows]);
+                        if (rows.length && key !== previous) {
+                            state.frames.push({ at: Math.round(performance.now()), top, rows });
+                            previous = key;
+                        }
+                    }
+                    requestAnimationFrame(sample);
+                };
+                requestAnimationFrame(sample);
+                return state;
+            }, { anchor, before });
             await page.getByTestId(exit === 'home' ? 'back' : 'chat').click();
             await thread.waitFor({ state: 'visible' });
             // The same rows are back at once, not only when the next message arrives. The reading row alone proves
             // little: it can be left over from before while the rows below it are missing.
-            await expect.poll(rowsInView, { timeout: 5000 }).toEqual(rowsBefore);
+            await expect.poll(() => reveal.evaluate(sample => sample.frames.at(-1)?.rows ?? []), { timeout: 5000 }).toEqual(rowsBefore);
             expect(await offset()).toBeCloseTo(before, 0);
+            const frames = await reveal.evaluate(sample => {
+                sample.running = false;
+                return sample.frames;
+            });
+            expect(frames.length).toBeGreaterThan(0);
+            for (const frame of frames) {
+                expect(frame.rows).toEqual(rowsBefore);
+                expect(frame.top).not.toBeNull();
+                expect(frame.top).toBeCloseTo(0, 0);
+            }
             const imageRequested = page.waitForRequest('**/delayed-image.svg');
             await page.getByTestId('grow').click();
             await imageRequested;

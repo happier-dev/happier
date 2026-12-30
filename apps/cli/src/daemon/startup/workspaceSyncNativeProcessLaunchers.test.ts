@@ -1,15 +1,17 @@
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { PassThrough, Writable } from 'node:stream';
+import { setImmediate as nextImmediate } from 'node:timers/promises';
 
 import { describe, expect, it, vi } from 'vitest';
 import { parseProcessOwnerTag } from '@/processes/ownerTag';
 import type { ProcessCensusExecFile, ProcessCensusRow } from '@/processes/census/processCensus';
 import type { createProcessTreeTerminator } from '@/processes/terminate/terminateProcessTree';
-import { CUSTODY_TERMINATE_TIMEOUT_MS } from '@/subprocess/supervision/processCustody';
+import { CUSTODY_TERMINATE_TIMEOUT_MS, waitForProcessCustodyHandshake } from '@/subprocess/supervision/processCustody';
 
 import type { ManagedChildProcess } from '@/subprocess/supervision/managedChildProcess';
 import type { TerminationEvent } from '@/subprocess/supervision/types';
+import { openWorkspaceSyncMachineIngress } from '@/workspaces/sync/workspaceSyncMachineIngress';
 
 import {
   createWorkspaceSyncNativeProcessLaunchers,
@@ -84,6 +86,55 @@ function createWindowsStopBoundary(jobName: string, options: Readonly<{ censusUn
 }
 
 describe('workspaceSyncNativeProcessLaunchers', () => {
+  it.each(['cancel', 'expire'] as const)('settles an unattached ingress once on %s', async (ending) => {
+    const fake = createFakeChild(150);
+    const terminateProcessTree = vi.fn(async () => undefined);
+    const launchers = createWorkspaceSyncNativeProcessLaunchers({
+      platform: 'linux', spawn: () => fake.child, terminateProcessTree, logStderr: vi.fn(),
+    });
+    const caller = new AbortController();
+    const reason = new Error('transfer cancelled');
+    let activeSignal: AbortSignal | undefined;
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    const releaseRetention = vi.fn(release);
+    const ingress = await openWorkspaceSyncMachineIngress({
+      signal: caller.signal,
+      ...(ending === 'expire' ? { expiresAtMs: Date.now() } : {}),
+    }, {
+      retain: () => releaseRetention,
+      openAgent: async (signal) => {
+        activeSignal = signal;
+        return await launchers.launchLocalAgent({
+          executablePath: '/verified/bin/happier-mutagen-agent', args: [], dataDirectory: '/sync', signal,
+        });
+      },
+    });
+    try {
+      if (ending === 'cancel') caller.abort(reason);
+      await released;
+      await nextImmediate();
+      expect(activeSignal?.reason).toEqual(ending === 'cancel' ? reason : expect.objectContaining({ name: 'AbortError' }));
+    } finally {
+      await ingress.close();
+    }
+    expect(terminateProcessTree).toHaveBeenCalledTimes(1);
+    expect(releaseRetention).toHaveBeenCalledTimes(1);
+  });
+
+  it('settles a launch cancelled by the time the process is acquired', async () => {
+    const fake = createFakeChild(153);
+    const caller = new AbortController();
+    const terminateProcessTree = vi.fn(async () => undefined);
+    const launchers = createWorkspaceSyncNativeProcessLaunchers({
+      platform: 'linux', spawn: () => { caller.abort(); return fake.child; }, terminateProcessTree, logStderr: vi.fn(),
+    });
+    await expect(launchers.launchLocalAgent({
+      executablePath: '/verified/bin/happier-mutagen-agent', args: [], dataDirectory: '/sync', signal: caller.signal,
+    })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(terminateProcessTree).toHaveBeenCalledTimes(1);
+  });
+
   it('refuses a Windows Job stop when fresh census cannot verify even an absent Job', async () => {
     const fake = createFakeChild(151);
     fake.stdin.resume();
@@ -153,7 +204,11 @@ describe('workspaceSyncNativeProcessLaunchers', () => {
       resolveProcessCustodyRuntimeExecutable: () => '/verified/happier-process-custody.exe',
       createWindowsJobCustodyName: () => 'Local\\happier-workspace-sync-sidecar-test',
       createProcessCustodyHandshakePath: () => 'C:\\Temp\\workspace-sync-sidecar-handshake.json',
-      waitForProcessCustodyHandshake: vi.fn(async () => ({ pid: 4242 })),
+      waitForProcessCustodyHandshake: (input) => waitForProcessCustodyHandshake({
+        ...input,
+        readFile: async () => JSON.stringify({ v: 1, pid: 4242, job: 'Local\\happier-workspace-sync-sidecar-test' }),
+        removeFile: async () => undefined,
+      }),
       processTreeSystemBoundary: native.boundary,
       logStderr: vi.fn(),
     });
@@ -262,7 +317,11 @@ describe('workspaceSyncNativeProcessLaunchers', () => {
       resolveProcessCustodyRuntimeExecutable: () => '/verified/happier-process-custody.exe',
       createWindowsJobCustodyName: () => 'Local\\happier-workspace-sync-agent-test',
       createProcessCustodyHandshakePath: () => 'C:\\Temp\\workspace-sync-agent-handshake.json',
-      waitForProcessCustodyHandshake: vi.fn(async () => ({ pid: 4343 })),
+      waitForProcessCustodyHandshake: (input) => waitForProcessCustodyHandshake({
+        ...input,
+        readFile: async () => JSON.stringify({ v: 1, pid: 4343, job: 'Local\\happier-workspace-sync-agent-test' }),
+        removeFile: async () => undefined,
+      }),
       processTreeSystemBoundary: native.boundary,
       logStderr: vi.fn(),
     });
@@ -302,6 +361,72 @@ describe('workspaceSyncNativeProcessLaunchers', () => {
     expect(native.terminateWindowsJob).toHaveBeenCalledWith(expect.objectContaining({
       jobName: 'Local\\happier-workspace-sync-agent-test',
     }));
+  });
+
+  it.each([
+    ['sidecar', 'helper exit'],
+    ['agent', 'helper exit'],
+    ['agent', 'caller cancellation'],
+  ] as const)('ends the Windows %s custody wait on %s before the marker arrives', async (role, ending) => {
+    const fake = createFakeChild(153);
+    const jobName = 'Local\\happier-workspace-sync-missing-marker';
+    const handshakePath = 'C:\\Temp\\workspace-sync-missing-marker.json';
+    const native = createWindowsStopBoundary(jobName);
+    const caller = new AbortController();
+    const onSpawned = vi.fn();
+    const removeFile = vi.fn(async () => undefined);
+    const timeoutMs = 1_000;
+    const launchers = createWorkspaceSyncNativeProcessLaunchers({
+      platform: 'win32',
+      spawn: () => fake.child,
+      resolveProcessCustodyRuntimeExecutable: () => '/verified/happier-process-custody.exe',
+      createWindowsJobCustodyName: () => jobName,
+      createProcessCustodyHandshakePath: () => handshakePath,
+      waitForProcessCustodyHandshake: (input) => {
+        const delay = vi.fn(async (ms: number) => { vi.setSystemTime(Date.now() + ms); });
+        delay.mockImplementationOnce(async (ms) => {
+          if (ending === 'helper exit') fake.child.emit('exit', 1, null);
+          else caller.abort();
+          await nextImmediate();
+          vi.setSystemTime(Date.now() + ms);
+        });
+        return waitForProcessCustodyHandshake({
+          ...input,
+          readFile: async () => { throw Object.assign(new Error('marker missing'), { code: 'ENOENT' }); },
+          removeFile,
+          delay,
+          timeoutMs,
+        });
+      },
+      removeProcessCustodyHandshakeFile: removeFile,
+      processTreeSystemBoundary: native.boundary,
+      logStderr: vi.fn(),
+    });
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const startedAt = Date.now();
+      const launching = role === 'sidecar'
+        ? launchers.spawnSidecar({
+          executablePath: '/verified/happier-mutagen.exe',
+          args: ['--daemon', '--broker-descriptor', '3'],
+          inheritedBrokerDescriptor: Buffer.from('descriptor'),
+          onSpawned,
+        })
+        : launchers.launchLocalAgent({
+          executablePath: '/verified/happier-mutagen-agent.exe',
+          args: ['--root', 'C:\\workspaces\\owned', '--stdio'],
+          dataDirectory: 'C:\\happier\\workspace-sync\\mutagen\\data',
+          ...(ending === 'caller cancellation' ? { signal: caller.signal } : {}),
+        });
+      await expect(launching).rejects.toThrow('Job Object custody could not be established');
+      expect(onSpawned).not.toHaveBeenCalled();
+      expect(removeFile).toHaveBeenCalledWith(handshakePath);
+      expect(native.live).toBe(false);
+      expect(Date.now() - startedAt).toBeLessThan(timeoutMs);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('preserves the direct macOS sidecar launch and writes the private broker descriptor only to fd 3', async () => {

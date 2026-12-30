@@ -1,6 +1,6 @@
 import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { answerOtherComputerSignInForTests, createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -20,6 +20,7 @@ import { createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/wor
 import { WorkflowInvocationGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createEmptyActionAutomationPortV1 } from '../../../../../../packages/protocol/src/actions/executor/actionAutomationAdmission.testkit';
 import { admitPresentUserConfirmationV1 } from '../../../../../../packages/protocol/src/actions/executor/approvalReview';
@@ -285,10 +286,15 @@ describe('private Account Action origination', () => {
                 result: admitted ? { status: 'delivered' } : { kind: 'approval_request_created', artifactId: 'remote-review', actionId } } });
         });
         onTestFinished(resetRuntimeFetch);
+        const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
+            [actionId]: { approvalRequiredSurfaces: ['ui'] },
+        } });
+        const presentUserActionConfirmation = vi.fn(async () => true);
         const execute = createActionExecutor(createActionExecutorBoundaryFixture({
             notificationConfigurationAction: createNotificationConfigurationAction(account),
+            readActionsSettings: () => settings,
             // The person's native dialog is the system boundary; policy and relay admission stay real.
-            presentUserActionConfirmation: async () => true,
+            presentUserActionConfirmation,
         }));
         const context = bindPresentUserActionConfirmation(actionId, input, {
             surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: account.serverId,
@@ -302,6 +308,7 @@ describe('private Account Action origination', () => {
             expect(await execute.execute(actionId, input, { ...context, presentUserConfirmation: undefined }))
                 .toEqual({ ok: true, result: { status: 'delivered' } });
         }
+        expect(presentUserActionConfirmation).toHaveBeenCalledTimes(review === 'native-dialog' ? 1 : 0);
         expect({ accepted, deferred }).toEqual({ accepted: 1, deferred: 0 });
         // Automation has no native review: preserve the pending approval rather
         // than claiming a network outage or pretending the test was delivered.

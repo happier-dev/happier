@@ -11,6 +11,7 @@
 
 export {
   deriveModelPackStagingPlan,
+  getModelPackConcurrentTransferBytes,
   installModelPackWithHost,
   ModelPackInstallError,
   type ModelPackCoreProgress,

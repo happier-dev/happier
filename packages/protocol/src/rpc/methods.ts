@@ -40,6 +40,7 @@ export const RPC_METHODS = {
   DAEMON_LOCAL_SERVICES_PREVIEW_ADMISSION: 'daemon.localServices.preview.admission',
   /** Same-Account exact-controller delivery of an already committed private C1 item. */
   DAEMON_SERVICE_HEALTH_DELIVER: 'daemon.serviceHealth.deliver.v1',
+  DAEMON_TEST_INBOX_CODE_READ: 'daemon.testInbox.code.read.v1',
   DAEMON_PROJECTS_PREPARE: 'daemon.projects.prepare.v1',
   DAEMON_PROJECTS_SCRIPT_RUN: 'daemon.projects.script.run.v1',
   DAEMON_PROJECTS_COMPUTE_EXEC: 'daemon.projects.compute.exec.v1',
@@ -146,7 +147,6 @@ export const RPC_METHODS = {
   DAEMON_PROVIDERS_MODEL_SETTINGS_MUTATE: 'daemon.providers.model.settings.mutate',
   DAEMON_PROVIDERS_BINDING_STATUS: 'daemon.providers.binding.status',
   DAEMON_PROVIDERS_PROFILE_MIGRATION_PREVIEW: 'daemon.providers.profileMigration.preview',
-  DAEMON_PROVIDERS_PROFILE_MIGRATION_PREPARE_SOURCE: 'daemon.providers.profileMigration.prepareSource',
   DAEMON_PROVIDERS_PROFILE_MIGRATION_CONFIRM: 'daemon.providers.profileMigration.confirm',
   DAEMON_PROVIDERS_PROFILE_MIGRATION_CONFLICT_CONFIRM: 'daemon.providers.profileMigration.conflict.confirm',
   DAEMON_EXTENSIONS_RELOAD: 'daemon.extensions.reload',
@@ -265,6 +265,7 @@ export const RPC_METHODS = {
   DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_REVOKE: 'daemon.localServices.publicPreview.revoke',
   DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_COPY_URL: 'daemon.localServices.publicPreview.copyUrl',
   DAEMON_BROWSER_CONTROL_DISPATCH: 'daemon.browser.control.dispatch',
+  DAEMON_BROWSER_PAGE_PICTURE: 'daemon.browser.page.picture',
   // Owner-scoped present-user computer Actions (choose a window, look, stop, hand back, permission pane).
   DAEMON_COMPUTER_ACTION_EXECUTE: 'daemon.computer.actions.execute',
   // Present-user controls scoped to the authenticated requester's personal desktop.
@@ -415,6 +416,8 @@ export const RPC_METHODS = {
   DAEMON_SESSION_GOAL_GET: 'daemon.sessionGoal.get',
   DAEMON_SESSION_GOAL_SET: 'daemon.sessionGoal.set',
   DAEMON_SESSION_GOAL_SET_V2: 'daemon.sessionGoal.set.v2',
+  DAEMON_SESSION_GOAL_SET_CONDITIONS: 'daemon.sessionGoal.setConditions',
+  DAEMON_SESSION_GOAL_SET_IF_CURRENT: 'daemon.sessionGoal.setIfCurrent',
   DAEMON_SESSION_GOAL_CLEAR: 'daemon.sessionGoal.clear',
   DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE: 'daemon.sessionUsageLimit.waitResume.enable',
   DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL: 'daemon.sessionUsageLimit.waitResume.cancel',
@@ -449,6 +452,8 @@ export const RPC_METHODS = {
   SESSION_CONTINUATION_INSPECT: 'session.continuation.inspect',
   /** One source read/decrypt for every target shown by the Agent picker. */
   SESSION_CONTINUATION_INSPECT_BATCH: 'session.continuation.inspectBatch',
+  /** Configured-target inspection used by released 0.2 clients. */
+  SESSION_CONTINUATION_INSPECT_BACKEND_TARGETS: 'session.continuation.inspectBackendTargets',
   /**
    * Read-only rebuild of the activation brief one transition divider stands
    * for. Runs the same bounded context pass the transition ran, bounded by the
@@ -499,6 +504,7 @@ export const RPC_METHODS = {
   DAEMON_FILESYSTEM_LIST_DIRECTORY: 'daemon.filesystem.listDirectory',
   DAEMON_WORKSPACE_FILES_LIST: 'daemon.workspaceFiles.list.v1',
   DAEMON_WORKSPACE_FILES_SEARCH: 'daemon.workspaceFiles.search.v1',
+  DAEMON_WORKFLOW_PROJECT_FILES_COPY: 'daemon.workflow.projectFiles.copy',
   DAEMON_WORKSPACE_FILES_EXEC: 'daemon.workspaceFiles.exec.v1',
   DAEMON_LSP_SYNC: 'daemon.lsp.sync.v1',
   DAEMON_LSP_QUERY: 'daemon.lsp.query.v1',
@@ -653,6 +659,8 @@ export const SESSION_RPC_METHODS = {
   SESSION_CLOUD_TRANSCRIPT_OBSERVE_V1: 'session.cloudTranscript.observe.v1',
   SESSION_GOAL_GET: 'session.goal.get',
   SESSION_GOAL_SET: 'session.goal.set',
+  SESSION_GOAL_SET_IF_CURRENT: 'session.goal.setIfCurrent',
+  SESSION_GOAL_SET_CONDITIONS: 'session.goal.setConditions',
   SESSION_GOAL_CLEAR: 'session.goal.clear',
   SESSION_CONNECTED_SERVICE_AUTH_INVALIDATE_TRANSPORTS: 'session.connectedServiceAuth.invalidateTransports',
   SESSION_CONNECTED_SERVICE_AUTH_APPLY_GENERATION: 'session.connectedServiceAuth.applyGeneration',

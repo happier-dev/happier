@@ -1,3 +1,4 @@
+import type { DisposableCodexAppServerClient } from './client.js';
 import type { CodexAppServerPolicy } from './runtime.js';
 
 import {
@@ -17,6 +18,14 @@ function readRecord(value: unknown): Readonly<Record<string, unknown>> | null {
 
 function readString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+}
+
+export async function resolveCodexAppServerApprovalReviewer(
+  policy: CodexAppServerPolicy | null,
+  client: DisposableCodexAppServerClient,
+): Promise<CodexAppServerPolicy | null> {
+  if (policy?.approvalsReviewer !== 'auto_review' || await client.allowsAutoReview?.()) return policy;
+  return { ...policy, approvalsReviewer: 'user' };
 }
 
 /** The folders and network the person allowed in Codex's own `sandbox_workspace_write` settings, as turn fields. */

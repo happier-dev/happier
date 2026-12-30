@@ -135,7 +135,7 @@ it('Insert keeps the loaded media page visible when Show more fails and retries 
   pagingFails = false;
   await act(async () => button(host, 'Try again').click());
   expect(button(host, 'Dunes')).toBeDefined();
-  expect(button(host, 'Sea')).toBeDefined();
+  expect([...host.querySelectorAll('button')].map(row => row.getAttribute('aria-label')).filter(label => label === 'Sea')).toHaveLength(1);
 });
 
 it('Insert shows loading while retrying a failed first media search', async () => {
@@ -153,4 +153,77 @@ it('Insert shows loading while retrying a failed first media search', async () =
   expect(host.querySelector('[role=status][aria-label=Loading]')).not.toBeNull();
   expect(host.textContent).not.toContain('Search Photos');
   await act(async () => resolveSearch({ kind: 'results', items: [] }));
+});
+
+it.each([true, false])('Insert retries page one after a failed photo search (paged=%s)', async paged => {
+  let searchFailed = false;
+  const host = await mount('photos', { shape() {}, media: async () => true }, { browse: async request => {
+    if (request.op === 'sources') return { kind: 'sources', sources: [{ sourceId: 'local', kind: 'photo', name: 'Photos', delivery: 'copied', offline: true }] };
+    if (request.op !== 'search') throw new Error('Unexpected acquisition');
+    if (!request.query) return { kind: 'results', items: [{ itemRef: 'one', label: 'Dunes' }], ...(paged ? { nextCursor: 'next' } : {}) };
+    if (!searchFailed) {
+      searchFailed = true;
+      throw new Error('Search unavailable');
+    }
+    return { kind: 'results', items: [{ itemRef: 'two', label: request.cursor ? 'Wrong page' : 'Sea' }] };
+  } });
+  const input = host.querySelector('input')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'sea');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const showMore = button(host, 'Show more');
+  expect(button(host, 'Dunes')).toBeDefined();
+  await act(async () => button(host, 'Try again').click());
+  expect(button(host, 'Sea')).toBeDefined();
+  expect(button(host, 'Dunes')).toBeUndefined();
+  expect(showMore).toBeUndefined();
+});
+
+it('Insert retries a changed collection from page one', async () => {
+  let failed = false;
+  const host = await mount('photos', { shape() {}, media: async () => true }, { browse: async request => {
+    if (request.op === 'sources') return { kind: 'sources', sources: [{ sourceId: 'local', kind: 'photo', name: 'Photos', delivery: 'copied', offline: true }] };
+    if (request.op !== 'search') throw new Error('Unexpected acquisition');
+    if (!request.collection) return { kind: 'results', items: [{ itemRef: 'one', label: 'Dunes' }], nextCursor: 'next',
+      collections: [{ id: 'shore', title: 'Shore' }, { id: 'desert', title: 'Desert' }] };
+    if (!failed) {
+      failed = true;
+      throw new Error('Collection unavailable');
+    }
+    return { kind: 'results', items: [{ itemRef: 'two', label: request.cursor ? 'Wrong page' : 'Sea' }] };
+  } });
+  await act(async () => button(host, 'Shore').click());
+  expect(button(host, 'Dunes')).toBeDefined();
+  const showMore = button(host, 'Show more');
+  await act(async () => button(host, 'Try again').click());
+  expect(button(host, 'Sea')).toBeDefined();
+  expect(button(host, 'Dunes')).toBeUndefined();
+  expect(showMore).toBeUndefined();
+});
+
+it('Insert retries a pack search from page one when the previous search had more uploads', async () => {
+  let searchFailed = false;
+  const host = await mount('uploads', { shape() {}, file: async () => true, media: async () => true }, { browse: async request => {
+    if (request.op === 'sources') return { kind: 'sources', sources: [{ sourceId: 'local', kind: 'photo', name: 'Photos', delivery: 'copied', offline: true }] };
+    if (request.op !== 'search') throw new Error('Unexpected acquisition');
+    if (!request.collection) return { kind: 'results', items: [], collections: [{ id: 'my-pack', title: 'My pack', own: true }] };
+    if (!request.query) return { kind: 'results', items: [{ itemRef: 'one', label: 'Dunes' }], nextCursor: 'next' };
+    if (!searchFailed) {
+      searchFailed = true;
+      throw new Error('Pack unavailable');
+    }
+    return { kind: 'results', items: [{ itemRef: 'two', label: request.cursor ? 'Wrong page' : 'Sea' }] };
+  } });
+  const input = host.querySelector('input')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'sea');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const showMore = button(host, 'Show more');
+  expect(button(host, 'Dunes')).toBeDefined();
+  await act(async () => button(host, 'Try again').click());
+  expect(button(host, 'Sea')).toBeDefined();
+  expect(button(host, 'Dunes')).toBeUndefined();
+  expect(showMore).toBeUndefined();
 });

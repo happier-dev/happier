@@ -6,6 +6,7 @@ import { Readable } from 'node:stream';
 import { reloadConfiguration } from '@/configuration';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { ACCOUNT_PASSWORD_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { registerAccountArtifactRoutes, registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -54,10 +55,10 @@ describe('trusted interactive CLI Account Security vertical', () => {
     home = await createTempDir('happier-account-security-');
     env.patch({
       HAPPIER_HOME_DIR: home,
-      HAPPIER_SERVER_URL: 'http://account.test',
-      HAPPIER_PUBLIC_SERVER_URL: 'http://account.test',
+      HAPPIER_SERVER_URL: 'http://account.localhost',
+      HAPPIER_PUBLIC_SERVER_URL: 'http://account.localhost',
       HAPPIER_LOCAL_SERVER_URL: undefined,
-      HAPPIER_WEBAPP_URL: 'http://account.test',
+      HAPPIER_WEBAPP_URL: 'http://account.localhost',
       HAPPIER_TOKEN: undefined,
       HAPPIER_ACCOUNT_SETTINGS_MODE: 'never',
       HAPPIER_ACTIONS_SETTINGS_V1: undefined,
@@ -78,11 +79,11 @@ describe('trusted interactive CLI Account Security vertical', () => {
     await removeTempDir(home);
   });
 
-  it.each(['supported', 'unsupported', 'disabled', 'revoked'] as const)(
+  it.each(['supported', 'unsupported', 'disabled', 'revoked', 'inconsistent'] as const)(
     'demands only the HTTP reads needed for shared Account security admission (%s)', async scenario => {
     env.patch({ HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto' });
     // Each row exercises the first invocation against its own Home.
-    const runtimeOrigin = `http://${scenario}.runtime.account.test`;
+    const runtimeOrigin = `http://${scenario}.runtime.account.localhost`;
     const release = publishServerHttpRuntimeOrigin(runtimeOrigin, 'iroh');
     const app = fastify();
     const requests: string[] = [];
@@ -95,6 +96,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
       // The selected read authenticates after Settings admission; no earlier
       // Account-security observation can stand in for this request.
       if (scenario === 'revoked') return reply.code(401).send({ error: 'not_authenticated' });
+      if (scenario === 'inconsistent') return reply.code(409).send({ error: 'credential_inconsistent' });
       return { v: 1, encryptionMode: 'plain',
         nativeEmail: 'ada@example.test',
         password: { status: 'enrolled', revision: 3 } };
@@ -119,8 +121,12 @@ describe('trusted interactive CLI Account Security vertical', () => {
         ? ['/v2/account/settings', '/v1/account/settings', '/v1/account/security']
         : scenario === 'disabled' ? ['/v2/account/settings']
         : ['/v2/account/settings', '/v1/account/security']);
-      if (scenario === 'disabled' || scenario === 'revoked') {
-        expect(envelope).toMatchObject({ ok: false, error: { code: scenario === 'disabled' ? 'action_disabled' : 'not_authenticated' } });
+      const expectedError = scenario === 'disabled' ? 'action_disabled'
+        : scenario === 'revoked' ? 'not_authenticated'
+        : scenario === 'inconsistent' ? 'credential_inconsistent'
+        : undefined;
+      if (expectedError) {
+        expect(envelope).toMatchObject({ ok: false, error: { code: expectedError } });
         expect(envelope.data).toBeUndefined();
       } else {
         expect(envelope).toMatchObject({ ok: true, data: { nativeEmail: 'ada@example.test', password: { revision: 3 } } });
@@ -148,7 +154,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
         password: { status: 'enrolled', revision: 2 },
       };
     });
-    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
+    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.localhost' });
     const output = captureConsoleText();
     try {
       env.patch({ HAPPIER_TOKEN: apiToken });
@@ -208,7 +214,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
         error: 'Not Found',
         message: 'Account Security is unavailable on this Home.',
       }));
-      const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
+      const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.localhost' });
       const output = captureConsoleText();
       try {
         env.patch({ HAPPIER_TOKEN: apiToken });
@@ -225,29 +231,23 @@ describe('trusted interactive CLI Account Security vertical', () => {
     },
   );
 
-  it('refuses Account security mutations for API-token callers with present_user_required and no effects', async () => {
+  it.each([
+    { args: ['password', 'change'], path: '/v1/account/password/change' },
+    { args: ['email', 'change-request', '--email', 'replacement@example.test'], path: '/v1/account/email/change/request' },
+  ])('refuses $args with an API token before contacting Home', async ({ args, path }) => {
     const app = fastify();
     let hits = 0;
-    app.post('/v1/account/password/change', async () => {
+    app.post(path, async () => {
       hits += 1;
       return { v: 1, status: 'updated' };
     });
-    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
+    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.localhost' });
     const output = captureConsoleText();
     try {
       await writeCredentialsTokenOnly({ token: 'interactive' });
       const tokenId = '12345678-1234-4234-8234-123456789abc';
       env.patch({ HAPPIER_TOKEN: `hap_v1_${tokenId}_${'A'.repeat(43)}` });
-      await handleAuthCommand([
-        'password',
-        'change',
-        '--current-password',
-        'fifteen characters here',
-        '--new-password',
-        'sixteen characters here!',
-        '--yes',
-        '--json',
-      ]);
+      await handleAuthCommand([...args, '--json']);
       const envelope = JSON.parse(output.text());
       expect(envelope.ok).toBe(false);
       expect(envelope.error.code).toBe('present_user_required');
@@ -330,14 +330,14 @@ describe('trusted interactive CLI Account Security vertical', () => {
     const app = fastify();
     const homeRequests: string[] = [];
     app.addHook('onRequest', async request => { homeRequests.push(request.url); });
-    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
+    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.localhost' });
     const output = captureConsoleText();
     try {
       await writeCredentialsTokenOnly({ token: storedSignInFixture({
         v: 2, kind: 'terminal', authority: 'account_automation',
         evidence: [{ kind: 'home_method', methodId: 'email_password' }],
       }) });
-      await handleAuthCommand([...args, ...(args[1] === 'change-complete' ? [] : ['--yes']), '--json']);
+      await handleAuthCommand([...args, '--json']);
       expect(JSON.parse(output.text())).toMatchObject({
         ok: false,
         error: { code: 'present_user_required', message: expect.stringMatching(/happier app/i) },
@@ -356,7 +356,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
     const app = fastify();
     const homeRequests: string[] = [];
     app.addHook('onRequest', async request => { homeRequests.push(request.url); });
-    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
+    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.localhost' });
     const output = captureConsoleText();
     const input = Readable.from([JSON.stringify({ v: 1, secrets })]);
     const readStdin = vi.spyOn(process.stdin, Symbol.asyncIterator).mockImplementation(() => input[Symbol.asyncIterator]());
@@ -379,6 +379,65 @@ describe('trusted interactive CLI Account Security vertical', () => {
     }
   });
 
+  it.each([
+    { setting: 'default', override: {} },
+    { setting: 'Ask first', override: { approvalRequiredSurfaces: ['cli'] } },
+    { setting: 'Off', override: { enabled: false } },
+  ])('handles a typed email change with $setting', async ({ setting, override }) => {
+    const actionId = 'account.email.change.request';
+    const email = 'replacement@example.test';
+    const token = 'interactive';
+    const app = fastify();
+    const features = registerAccountHomeHttp(app, {
+      accountId: 'account-1',
+      serverId: 'srv_home',
+      settings: { actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: { [actionId]: override } }) },
+    });
+    const artifacts = registerAccountArtifactRoutes(app, 'account-1', { encryptionMode: 'plain' });
+    const requests: unknown[] = [];
+    app.get('/v1/features', async () => features);
+    app.get('/v1/features/authenticated', async () => features);
+    app.post('/v1/account/email/change/request', async request => {
+      expect(request.headers.authorization).toBe('Bearer ' + token);
+      requests.push(request.body);
+      return { v: 1, status: 'verification_sent' };
+    });
+    const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+    vi.unstubAllGlobals();
+    env.patch({ HAPPIER_SERVER_URL: origin, HAPPIER_PUBLIC_SERVER_URL: origin, HAPPIER_WEBAPP_URL: origin,
+      HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto' });
+    reloadConfiguration();
+    const output = captureConsoleText();
+    try {
+      await writeCredentialsTokenOnly({ token });
+      await handleAuthCommand(['email', 'change-request', '--email', email, '--json']);
+      const result = JSON.parse(output.text());
+      if (setting === 'default') {
+        expect(result).toMatchObject({ ok: true, data: { status: 'verification_sent' } });
+        expect(requests).toEqual([{ v: 1, email }]);
+      } else {
+        expect(requests).toEqual([]);
+        if (setting === 'Off') {
+          expect(result).toMatchObject({ ok: false, error: { code: 'action_disabled' } });
+        } else {
+          expect(result).toMatchObject({ ok: true, data: { kind: 'approval_request_created', artifactId: expect.any(String) } });
+          const stored = artifacts.read(result.data.artifactId);
+          if (!stored) throw new Error('Missing approval request');
+          const body = decodePlainArtifactStoredContent(stored.body);
+          if (!body || typeof body !== 'object' || !('body' in body) || typeof body.body !== 'string') {
+            throw new Error('Missing approval request body');
+          }
+          expect(ApprovalRequestV2Schema.parse(JSON.parse(body.body))).toMatchObject({
+            actionId, status: 'open', actionArgs: { v: 1, email },
+          });
+        }
+      }
+    } finally {
+      output.restore();
+      await app.close();
+    }
+  });
+
   it('sends an admitted email-change verification token directly to the selected Home', async () => {
     const app = fastify();
     const verificationToken = 'V'.repeat(43);
@@ -387,7 +446,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
       expect(request.body).toEqual({ v: 1, verificationToken });
       return { v: 1, status: 'updated' };
     });
-    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
+    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.localhost' });
     const output = captureConsoleText();
     const input = Readable.from([JSON.stringify({ v: 1, secrets: { verificationToken } })]);
     const readStdin = vi.spyOn(process.stdin, Symbol.asyncIterator).mockImplementation(() => input[Symbol.asyncIterator]());
@@ -411,7 +470,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
       hits += 1;
       return { error: 'invalid_request' };
     });
-    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
+    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.localhost' });
     const output = captureConsoleText();
     try {
       await writeCredentialsTokenOnly({ token: 'interactive' });
@@ -433,7 +492,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
   it('reaches the Home recovery challenge with a valid leading-hyphen key from JSON stdin', async () => {
     const app = fastify();
     app.post('/v1/auth/challenge', async (_request, reply) => reply.code(503).send({ error: 'unavailable' }));
-    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
+    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.localhost' });
     const output = captureConsoleText();
     const recoveryKey = Buffer.alloc(32, 0xf8).toString('base64url');
     try {

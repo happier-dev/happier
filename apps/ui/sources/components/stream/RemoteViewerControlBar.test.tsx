@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { TextInput } from 'react-native';
 import { describe, expect, it, vi } from 'vitest';
 import { act, renderScreen } from '@/dev/testkit';
+import { BrowserPresenceFooter } from '@/components/browser/copresence/BrowserPresenceCapsule';
 import { useBrowserSoftKeyboard } from '@/components/browser/streamed/useBrowserSoftKeyboard';
 import { RemoteViewerControlBar, RemoteViewerHandBackScope, useRemoteViewerHandBackOffer } from './RemoteViewerControlBar';
 import { resolveTabBarMetrics } from '@/components/ui/navigation/tabBarMetrics';
@@ -39,6 +40,27 @@ function Bar(props: Readonly<{ enabled?: boolean; onCoverChange?: (height: numbe
 }
 
 describe('remote viewer control bar', () => {
+    it('keeps observation and Hand back in the presence footer until interruption is resolved', async () => {
+        pointer.coarse = true;
+        const onHandBack = vi.fn();
+        const onCheckAgain = vi.fn();
+        const render = (interruptedCompletion: 'unknown' | null) => <RemoteViewerHandBackScope>
+            <Bar />
+            <BrowserPresenceFooter frameTestID="footer" testID="presence"
+                presence={{ kind: 'human', controlEpoch: 2, interruptedCompletion }}
+                agent={{ agentId: null, name: 'Agent' }} onHandBack={onHandBack} onCheckAgain={onCheckAgain} />
+        </RemoteViewerHandBackScope>;
+        const screen = await renderScreen(render('unknown'));
+        expect(screen.getTextContent()).toContain(t('browserPresence.lastActionMayHaveLanded'));
+        await screen.pressByTestIdAsync('presence-check-again');
+        expect(onCheckAgain).toHaveBeenCalledOnce();
+        expect(screen.findHostByTestId('presence-hand-back')).toBeTruthy();
+        expect(screen.findHostByTestId('controls-surface-hand-back')).toBeNull();
+        await screen.update(render(null));
+        expect(screen.findHostByTestId('footer')).toBeNull();
+        expect(screen.findHostByTestId('controls-surface-hand-back')).toBeTruthy();
+    });
+
     it('publishes exactly the visible viewer controls for Browser and Computer and retires hidden control addresses', async () => {
         const home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://viewer-controls.test', accountId: 'account-a' }],
             route: request => request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined });
@@ -67,7 +89,7 @@ describe('remote viewer control bar', () => {
             blur: () => { nativeFocused = false; keyboard.sentinelProps.onBlur?.({} as Parameters<NonNullable<typeof keyboard.sentinelProps.onBlur>>[0]); },
             setNativeProps: () => {},
         };
-        Object.assign(keyboard.inputRef, { current: focusTarget as unknown as TextInput });
+        keyboard.inputRef(focusTarget as unknown as TextInput);
         const executor = createDefaultActionExecutor();
         const caller = { serverId: server.id, surface: 'agent' as const, authority: 'account_automation' as const };
         async function inventory() {
@@ -266,7 +288,7 @@ describe('remote viewer keyboard toggle', () => {
             blur: () => { nativeFocused = false; keyboard.sentinelProps.onBlur?.({} as Parameters<NonNullable<typeof keyboard.sentinelProps.onBlur>>[0]); },
             setNativeProps: () => {},
         };
-        Object.assign(keyboard.inputRef, { current: host as unknown as TextInput });
+        keyboard.inputRef(host as unknown as TextInput);
         const click = async () => {
             let prevented = false;
             const control = screen.findHostByTestId('controls-keyboard')!;

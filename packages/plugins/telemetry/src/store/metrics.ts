@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { DaemonDatabaseTransaction, DaemonDatabaseMigration, DaemonDatabaseRow, DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits } from '@happier-dev/plugin-sdk/storage';
-import type { NormalizedMetricPoint } from '../otlp/types.js';
+import { httpMetricRouteDimensions, type NormalizedMetricPoint } from '../otlp/types.js';
 import { metricSeriesKey } from '../otlp/metricSeriesKey.js';
 import { metricTimestampMs, metricWindowBoundMs } from '../otlp/metricTime.js';
 import { captureUpsert, writeCaptureRows } from './writeRows.js';
@@ -88,6 +88,33 @@ export async function writeMetricPoints(tx: DaemonDatabaseTransaction, worktree:
  return changed;
 }
 
+type MetricServiceWindow = Pick<MetricPointsInput, 'worktree' | 'since' | 'until'>;
+type MetricProducerSelection = MetricServiceWindow & Readonly<{
+ name?: string;
+ serviceVersion?: string;
+ metricType?: NormalizedMetricPoint['metricType'];
+ routes?: readonly Readonly<{ method: string; route: string }>[];
+}>;
+
+function metricProducerQuery({ worktree, since, until, name, serviceVersion, metricType, routes }: MetricProducerSelection) {
+ const predicates = ["worktree=? AND at>? AND at<=? AND serviceName<>''"];
+ const params: DaemonDatabaseValue[] = [worktree, metricWindowBoundMs(since), metricWindowBoundMs(until)];
+ if (name !== undefined) { predicates.push('name=?'); params.push(name); }
+ if (serviceVersion !== undefined) { predicates.push('serviceVersion=?'); params.push(serviceVersion); }
+ if (metricType !== undefined) { predicates.push("json_extract(body,'$.metricType')=?"); params.push(metricType); }
+ if (routes !== undefined) {
+  const { method, legacyMethod, route } = httpMetricRouteDimensions;
+  predicates.push(`(coalesce(json_extract(body,'$.dimensions."${method}"'),json_extract(body,'$.dimensions."${legacyMethod}"')),
+    json_extract(body,'$.dimensions."${route}"')) IN (
+      SELECT json_extract(value,'$.method'),json_extract(value,'$.route') FROM json_each(?)
+    )`);
+  params.push(JSON.stringify(routes));
+ }
+ const statement = `SELECT serviceName,coalesce(serviceVersion,'') AS version FROM metricPoints
+      WHERE ${predicates.join(' AND ')}`;
+ return { statement, params };
+}
+
 export function createMetricStore(queryPage: <T extends DaemonDatabaseRow>(statement: string, params: readonly DaemonDatabaseValue[], requested: number) => Promise<{ rows: readonly T[]; pageSize: number }>) {
  type Bucket = { point: number; ordinal: number; bucketCount: string; bound: number | null };
  async function readBuckets(worktree: string, ids: readonly string[]) {
@@ -114,20 +141,25 @@ export function createMetricStore(queryPage: <T extends DaemonDatabaseRow>(state
   }
  }
  return {
-  async metricServices(input: Pick<MetricPointsInput, 'worktree' | 'since' | 'until'>) {
+  async firstMetricService(input: MetricProducerSelection & Readonly<{ name: string }>) {
+   const { statement, params } = metricProducerQuery(input);
+   const { rows } = await queryPage<{ serviceName: string }>(`${statement} ORDER BY serviceName LIMIT ?`, params, 1);
+   return rows[0]?.serviceName;
+  },
+  async metricServices(input: MetricServiceWindow) {
    const { worktree, since, until } = input;
-   const metricSince = metricWindowBoundMs(since), metricUntil = metricWindowBoundMs(until);
+   const { statement, params } = metricProducerQuery(input);
    const services = new Map<string, string[]>();
    let afterService = '', afterVersion = '';
    while (true) {
+    // The overview also lists services that only emitted spans.
     const page = await queryPage(`WITH producers AS (
-      SELECT serviceName,coalesce(serviceVersion,'') AS version FROM metricPoints
-      WHERE worktree=? AND at>? AND at<=? AND serviceName<>''
-      UNION
+      ${statement}
+      UNION ALL
       SELECT serviceName,'' AS version FROM captureSummaries
       WHERE worktree=? AND at>=? AND at<? AND kind='span' AND spanKind=2 AND serviceName<>''
-    ) SELECT serviceName,version FROM producers WHERE (serviceName,version)>(?,?) ORDER BY serviceName,version LIMIT ?`,
-    [worktree, metricSince, metricUntil, worktree, since, until, afterService, afterVersion], limits.maximumResultRows);
+    ) SELECT DISTINCT serviceName,version FROM producers WHERE (serviceName,version)>(?,?) ORDER BY serviceName,version LIMIT ?`,
+    [...params, worktree, since, until, afterService, afterVersion], limits.maximumResultRows);
     for (const row of page.rows) {
      afterService = String(row.serviceName);
      afterVersion = String(row.version);
@@ -209,7 +241,7 @@ SELECT id,at,body FROM selected ORDER BY at,id LIMIT ?`,[...windowParams,since],
     const last=selected.rows.at(-1);
     if (last) {
      cursor={at:Number(last.at),id:String(last.id)};
-     readingWindow ||= cursor.at > input.since;
+     readingWindow ||= cursor.at > since;
     }
    }
    return result;

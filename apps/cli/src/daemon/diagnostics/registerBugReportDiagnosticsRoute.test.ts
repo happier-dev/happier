@@ -48,6 +48,12 @@ describe('local owner bug report diagnostics transport', () => {
           startedWithCliVersion: 'fixture', controlToken: 'fixture-owner-token' });
         const host = await collectBugReportMachineDiagnosticsOnHost(payload);
         expect(host.sessionDiagnostics?.logs.find(log => log.kind === 'provider')?.artifact?.content).toBe('SELECTED_PROVIDER_BODY');
+        // The report's own budget bounds what the daemon reads, not only what is sent on.
+        await writeFile(join(directory, `rollout-2026-10-30T10-00-00-${vendorId}.jsonl`), `${'x'.repeat(5_000)}SELECTED_PROVIDER_END`);
+        const bounded = await collectBugReportMachineDiagnosticsOnHost(payload, { maxArtifactBytes: 2_048 });
+        const boundedContent = bounded.sessionDiagnostics?.logs.find(log => log.kind === 'provider')?.artifact?.content;
+        expect(boundedContent).toHaveLength(2_048);
+        expect(boundedContent).toMatch(/SELECTED_PROVIDER_END$/);
         const priorDaemon = fastify();
         await priorDaemon.listen({ host: '127.0.0.1', port: 0 });
         try {

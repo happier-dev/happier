@@ -1,3 +1,4 @@
+import { startOfNextLocalDayMs } from '@/utils/time/localDay';
 import * as React from 'react';
 import { useCollapsedGroupKeys } from '@/sync/domains/state/disclosureUiState';
 import { buildSessionListCollapseKey, readSessionListCollapsedGroups } from '@/sync/domains/session/listing/sessionListCollapseState';
@@ -22,6 +23,7 @@ import {
 import { computeVisibleSessionListIndex, computeVisibleSessionListProjection, keepVisibleSessionListProjectionForRowChanges, type SessionListWorkMembershipProjection, type VisibleSessionListProjection } from '@/sync/domains/session/listing/computeVisibleSessionListIndex';
 import type { EntityListFilterResultV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
 import type { SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
+import { isExactSessionListQueryApplied } from '@/sync/domains/session/listing/sessionListHomeObservation';
 import { buildSessionListQueryKey } from '@/sync/domains/session/listing/sessionListQueryKey';
 import { isSessionListQueryRowPlaceable, resolveSessionListQueryRowMembership } from '@/sync/domains/session/listing/sessionListQuerySelection';
 import { readSessionListRowPlacementFacts } from '@/sync/domains/session/listing/sessionListRowPlacement';
@@ -221,6 +223,8 @@ type RetainedVisibleSessionListProjection = Readonly<{
     inputs: VisibleSessionListProjectionInputs;
     collapseContextKey: string | undefined;
     validUntilMs: number | null;
+    rowAndReminderDeadlineMs: number | null;
+    dateHeadingDeadlineMs: number | null;
     hasHiddenInactiveSessions: boolean;
     filterResult: EntityListFilterResultV1;
     conditionValueCounts?: VisibleSessionListProjection['conditionValueCounts'];
@@ -853,8 +857,7 @@ export function useVisibleSessionListViewState(
         for (const home of queryHomes ?? []) {
             const homeId = resolveScopeId(home.serverId) || home.serverId;
             const state = queryStatesByServerId[homeId] ?? queryStatesByServerId[home.serverId];
-            if (state?.appliedSourceKind === 'query'
-                && state.appliedQueryKey === buildSessionListQueryKey(home.serverId, home.query)) {
+            if (isExactSessionListQueryApplied(state, buildSessionListQueryKey(home.serverId, home.query))) {
                 if (home.query.folderIds !== undefined) proof.set(homeId, home.query.folderIds);
                 const team = options.fixedTeam;
                 if (team && viewerBindings.get(homeId)?.isCurrent() === true
@@ -927,7 +930,7 @@ export function useVisibleSessionListViewState(
     const previousOrganizationServerIdsRef = React.useRef<readonly string[]>(EMPTY_SERVER_IDS);
     const organizationServerIds = React.useMemo(() => {
         const next = resolveSessionListOrganizationServerIds({
-            queryHomeServerIds: options.queryHomes?.map((home) => home.serverId),
+            queryHomeServerIds: options.queryHomes?.filter(home => home.mounted !== false).map(home => home.serverId),
             allowedServerIds: selection.allowedServerIds,
             activeServerId: selection.activeServerId,
         });
@@ -982,7 +985,8 @@ export function useVisibleSessionListViewState(
     const sessionWorkspaceOrderV1 = organizationListViewState.sessionWorkspaceOrderV1;
     const sessionFolders = organizationListViewState.folderPresentation.sessionFoldersV1;
     const hasProjectFolders = React.useMemo(() => sessionFolders.folders.some(folder => folder.workspace !== null), [sessionFolders]);
-    const workspaceRefs = useProjectAccountWorkspaceRefs(surfaceDataActive && (hasVisibleKeylessRows || hasProjectFolders
+    const workspaceRefs = useProjectAccountWorkspaceRefs(surfaceDataActive && (sessionListLayoutChoice === 'projects'
+        || hasVisibleKeylessRows || hasProjectFolders
         || [workFilter, options.spaceMembership?.filter].some(filter => Boolean(filter?.projects
             && filter.projects.include.length + filter.projects.exclude.length > 0))));
     const sessionFolderAssignmentsBySessionKey = organizationListViewState.folderPresentation.sessionFolderAssignmentsBySessionKey;
@@ -1269,14 +1273,14 @@ export function useVisibleSessionListViewState(
                 cachedProjection?.filterMatchedEntityIds);
             const filterAttentionSupplementEntityIds = retainEntityIds(projection?.attentionSupplementEntityIds ?? EMPTY_FILTER_ENTITY_IDS,
                 cachedProjection?.filterAttentionSupplementEntityIds);
-            let nextAtMs = visibleSessionListIndex
+            let rowAndReminderDeadlineMs = visibleSessionListIndex
                 ? resolveNextSessionAttentionReminderWakeAtMs(sessionAttentionStandingPolicy, runtimeNowMs) : null;
             if (
                 rowChange
                 && visibleSessionListIndex === previousIndex
                 && visibleSessionListIndex
                 && cachedProjection
-                && cachedProjection.validUntilMs === null
+                && cachedProjection.rowAndReminderDeadlineMs === null
                 && cachedProjection.inputs.sessionAttentionStandingPolicy === sessionAttentionStandingPolicy
             ) {
                 const bySessionId = readSessionItemsBySessionId(visibleSessionListIndex);
@@ -1288,7 +1292,8 @@ export function useVisibleSessionListViewState(
                         const row = readSessionListRowForServerId(sessionRowStateByServerId, item.serverId, item.sessionId, resolveScopeId);
                         if (!row) continue;
                         const expiresAtMs = readSessionListRowNextFreshnessAtMs(row, runtimeNowMs);
-                        if (expiresAtMs !== null) nextAtMs = nextAtMs === null ? expiresAtMs : Math.min(nextAtMs, expiresAtMs);
+                        if (expiresAtMs !== null) rowAndReminderDeadlineMs = rowAndReminderDeadlineMs === null
+                            ? expiresAtMs : Math.min(rowAndReminderDeadlineMs, expiresAtMs);
                     }
                 }
             } else {
@@ -1297,9 +1302,22 @@ export function useVisibleSessionListViewState(
                     const row = readSessionListRowForServerId(sessionRowStateByServerId, item.serverId, item.sessionId, resolveScopeId);
                     if (!row) continue;
                     const expiresAtMs = readSessionListRowNextFreshnessAtMs(row, runtimeNowMs);
-                    if (expiresAtMs !== null) nextAtMs = nextAtMs === null ? expiresAtMs : Math.min(nextAtMs, expiresAtMs);
+                    if (expiresAtMs !== null) rowAndReminderDeadlineMs = rowAndReminderDeadlineMs === null
+                        ? expiresAtMs : Math.min(rowAndReminderDeadlineMs, expiresAtMs);
                 }
             }
+            let dateHeadingDeadlineMs: number | null = null;
+            if (sessionListLayoutChoice === 'recent_activity') {
+                const reuseDateDeadline = cachedValid && cachedProjection && visibleSessionListIndex === previousIndex
+                    && cachedProjection.inputs.sessionListLayoutChoice === sessionListLayoutChoice;
+                dateHeadingDeadlineMs = reuseDateDeadline
+                    ? cachedProjection.dateHeadingDeadlineMs
+                    : visibleSessionListIndex?.some(item => item.type === 'header' && item.headerKind === 'date')
+                        ? startOfNextLocalDayMs(runtimeNowMs) : null;
+            }
+            const nextAtMs = rowAndReminderDeadlineMs === null ? dateHeadingDeadlineMs
+                : dateHeadingDeadlineMs === null ? rowAndReminderDeadlineMs
+                    : Math.min(rowAndReminderDeadlineMs, dateHeadingDeadlineMs);
             let hasHiddenInactiveSessions = false;
             if (source && hideInactiveSessions && countSessionItems(visibleSessionListIndex) === 0) {
                 // A strict query can omit rows before local filters run. Restore only rows
@@ -1329,6 +1347,8 @@ export function useVisibleSessionListViewState(
                     inputs,
                     collapseContextKey: options.collapseContextKey,
                     validUntilMs: nextAtMs,
+                    rowAndReminderDeadlineMs,
+                    dateHeadingDeadlineMs,
                     hasHiddenInactiveSessions,
                     filterResult,
                     conditionValueCounts: projection.conditionValueCounts,

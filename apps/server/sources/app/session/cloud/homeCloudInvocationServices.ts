@@ -6,7 +6,7 @@ import {
     type PluginInvocationLogSink,
     type PluginInvocationSecretRedactionScope,
 } from '@happier-dev/agent-session-host/pluginLogger';
-import { redactSessionMessageContentSecrets, type TranscriptTextMask } from '@happier-dev/agent-session-host/transcriptContentProtection';
+import { redactProviderObservation, redactSessionMessageContentSecrets } from '@happier-dev/agent-session-host/transcriptContentProtection';
 import { createUnavailablePluginServices } from '@happier-dev/agent-session-host/pluginServices';
 import type { ConnectedAccountMaterialization } from '@happier-dev/cli-common/connectedAccounts';
 import {
@@ -20,6 +20,7 @@ import { PluginError, isPluginError } from '@happier-dev/plugin-sdk';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { readPluginActionError, readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
 import type { LoggerService, PluginInvocationContext, PluginServices } from '@happier-dev/plugin-sdk';
+import type { AgentSessionInputFilesService } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import type { ConnectedAccountMaterializationRequest } from '@happier-dev/protocol/connect/connected-account-purposes';
 
@@ -47,27 +48,41 @@ type InvocationSeed = PluginHttpInvocationSeed & Readonly<{
 type InvocationBinding = Readonly<{ networkRevocationSignal: AbortSignal }>;
 
 /** Bind the shared plugin HTTP transport to the effect that Home already admitted. */
+export type HomeCloudStopObservation = Readonly<{
+    onHttpDispatch(): void;
+    onProviderStopAccepted(): void;
+}>;
+
 export function createHomeCloudInvocationServices(params: Readonly<{
     plugin: Readonly<{ id: string; version: string }>;
     contribution: Readonly<{ id: string; qualifiedId: string }>;
     occurrenceId: string;
     signal: AbortSignal;
     logSink: PluginInvocationLogSink;
+    httpAdapter?: ReturnType<typeof createFetchPluginHttpRuntime>;
 }>): Readonly<{
     services: PluginServices;
-    protectProviderContent(content: unknown): unknown;
+    inputFiles: AgentSessionInputFilesService;
+    protectProviderContent(content: unknown, omitUnfinishedTail?: boolean): unknown;
+    protectProviderObservation(observation: unknown): unknown;
     readInvocation(): InvocationFacts | undefined;
     readAdmittedRequester(): HomeCloudRequester | undefined;
-    run<T>(invocation: HomeCloudInvocation, effect: () => T | Promise<T>): Promise<T>;
+    bindTurnUsage(read: () => Promise<void>): (() => Promise<void>) | undefined;
+    notifyProviderStopAccepted(): void;
+    run<T>(invocation: HomeCloudInvocation, effect: () => T | Promise<T>, stop?: HomeCloudStopObservation,
+        readVerifiedImage?: AgentSessionInputFilesService['readVerifiedImage']): Promise<T>;
 }> {
     const execution = new AsyncLocalStorage<Readonly<{
         http: HttpService;
         materialize: PluginServices['connectedAccounts']['materialize'];
         logger: LoggerService;
-        mask: TranscriptTextMask;
+        mask(text: string, omitUnfinishedTail?: boolean): string;
         facts: InvocationFacts;
         requester: HomeCloudRequester;
+        invocation: HomeCloudInvocation;
         signal: AbortSignal;
+        stop?: HomeCloudStopObservation;
+        readVerifiedImage?: AgentSessionInputFilesService['readVerifiedImage'];
     }>>();
     const purposeHost = createConnectedAccountHttpPurposeHost<InvocationSeed, InvocationBinding>({
         bind: ({ seed }) => ({
@@ -76,8 +91,19 @@ export function createHomeCloudInvocationServices(params: Readonly<{
             }),
         }),
     });
+    const fetch = globalThis.fetch;
     const host = createStablePluginHttpHost<InvocationSeed, InvocationBinding>({
-        adapter: createFetchPluginHttpRuntime(globalThis.fetch),
+        adapter: params.httpAdapter ?? createFetchPluginHttpRuntime((url, init) => {
+            const response = fetch(url, init);
+            const stop = execution.getStore()?.stop;
+            if (stop) {
+                // A response already available at dispatch belongs to the cancellation result.
+                void Promise.race([response, undefined]).then(available => {
+                    if (available === undefined) stop.onHttpDispatch();
+                }, () => {});
+            }
+            return response;
+        }),
         purposeHost,
         containsRegisteredSecret: ({ seed, value }) => seed.redactor.containsRegisteredValue(seed.redactionScope, value),
     });
@@ -112,6 +138,15 @@ export function createHomeCloudInvocationServices(params: Readonly<{
     };
     return {
         services: createUnavailablePluginServices({ bindings: { http, logger, connectedAccounts } }),
+        inputFiles: {
+            async readVerifiedImage(input, options) {
+                const active = execution.getStore();
+                if (!active?.readVerifiedImage || active.signal.aborted) return null;
+                return active.readVerifiedImage(input, {
+                    signal: options?.signal ? AbortSignal.any([active.signal, options.signal]) : active.signal,
+                });
+            },
+        },
         readInvocation() {
             const active = execution.getStore();
             return active && !active.signal.aborted ? active.facts : undefined;
@@ -120,14 +155,31 @@ export function createHomeCloudInvocationServices(params: Readonly<{
             const active = execution.getStore();
             return active && !active.signal.aborted ? active.requester : undefined;
         },
-        protectProviderContent(content) {
+        bindTurnUsage(read) {
+            const active = execution.getStore();
+            if (!active || active.signal.aborted) return;
+            const { invocation } = active;
+            // The terminal report can come from another invocation after the input effect ends.
+            return () => this.run(invocation, read);
+        },
+        protectProviderContent(content, omitUnfinishedTail) {
             const active = execution.getStore();
             if (!active || active.signal.aborted) {
                 throw new PluginError({ code: 'session_publisher_authority_lost', effectAttempted: false });
             }
-            return redactSessionMessageContentSecrets(content, active.mask);
+            return redactSessionMessageContentSecrets(content, text => active.mask(text, omitUnfinishedTail));
         },
-        async run(invocation, effect) {
+        protectProviderObservation(observation) {
+            const active = execution.getStore();
+            if (!active || active.signal.aborted) {
+                throw new PluginError({ code: 'session_publisher_authority_lost', effectAttempted: false });
+            }
+            return redactProviderObservation(observation, active.mask);
+        },
+        notifyProviderStopAccepted() {
+            execution.getStore()?.stop?.onProviderStopAccepted();
+        },
+        async run(invocation, effect, stop, readVerifiedImage) {
             const { requester } = invocation;
             const completion = new AbortController();
             const signal = AbortSignal.any([params.signal, invocation.signal, completion.signal]);
@@ -154,6 +206,9 @@ export function createHomeCloudInvocationServices(params: Readonly<{
             try {
                 return await execution.run({
                     requester,
+                    invocation,
+                    stop,
+                    readVerifiedImage,
                     http: host.bind(seed, { networkRevocationSignal: params.signal }),
                     materialize(purpose, request, options) {
                         if (options?.nativeService || request.kind !== 'httpHeaders') {
@@ -165,7 +220,7 @@ export function createHomeCloudInvocationServices(params: Readonly<{
                             registerSecret: value => redactor.registerRaw(redactionScope, value),
                         });
                     },
-                    mask: value => redactor.redactResult(redactionScope, value),
+                    mask: (value, omitUnfinishedTail) => redactor.redactResult(redactionScope, value, omitUnfinishedTail),
                     facts: {
                         requestId: requester.requestId,
                         requesterAccount: { accountId: requester.accountId },

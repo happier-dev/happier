@@ -38,7 +38,11 @@ export type SessionListQueryMembership = Readonly<{
     lastKnown?: true;
 }>;
 
-export type SessionListRowPlacement = Readonly<{ sessionId: string; facts: SessionListRowPlacementFacts }>;
+export type SessionListRowPlacement = Readonly<{
+    sessionId: string;
+    facts: SessionListRowPlacementFacts;
+    archiveChanged?: boolean;
+}>;
 
 export type CompleteSessionListQueryCoverage = Readonly<{
     sessionIds?: readonly string[];
@@ -93,14 +97,23 @@ const EMPTY_QUERY_HOME_STATE: SessionListQueryHomeState = {
     appliedSourceKind: null,
 };
 
-export function projectSessionListQueryIdentityRefusal(requestedQueryKey: string): SessionListQueryHomeState {
+export function projectUnmountedSessionListQueryHome(requestedQueryKey: string): SessionListQueryHomeState {
+    return { ...EMPTY_QUERY_HOME_STATE, requestedQueryKey, phase: 'not_selected' };
+}
+
+export type SessionListQueryDiscoveryRefusal = 'identity_conflict' | 'access_denied';
+
+export function projectSessionListQueryDiscoveryRefusal(
+    requestedQueryKey: string,
+    refusal: SessionListQueryDiscoveryRefusal,
+): SessionListQueryHomeState {
     return {
         ...EMPTY_QUERY_HOME_STATE,
         requestedQueryKey,
         phase: 'error',
         homeObservation: { phase: 'error', lastSuccessAt: null },
-        failureReason: 'identity_conflict',
-        failureCode: 'identity_conflict',
+        failureReason: refusal,
+        failureCode: refusal,
     };
 }
 
@@ -201,7 +214,7 @@ type ControllerInput = Readonly<{
     deferRead?: boolean;
     /** `null` means the selected Home's transport ownership is being transferred. */
     online: boolean | null;
-    supported?: boolean | null | 'identity_conflict';
+    supported?: boolean | null | SessionListQueryDiscoveryRefusal;
     /**
      * Secondary consumers may retain the strict query's exact membership in
      * this controller while sharing only hydrated rows with the store. That
@@ -763,7 +776,8 @@ export function createSessionListQueryHomeController(params: Readonly<{
                 publishPhase(nextQueryKey, nextInput.deferRead ? 'idle' : 'not_selected');
                 return;
             }
-            if (nextInput.online === false && nextInput.supported !== 'identity_conflict') {
+            const discoveryRefusal = typeof nextInput.supported === 'string' ? nextInput.supported : null;
+            if (nextInput.online === false && !discoveryRefusal) {
                 const previousPlan = resolvePageRequestPlan(previousInput);
                 if (previousPlan) {
                     offlineHold = inFlight === null && !refreshQueued && state.phase === 'ready'
@@ -784,15 +798,14 @@ export function createSessionListQueryHomeController(params: Readonly<{
                 publishPhase(nextQueryKey, 'offline');
                 return;
             }
-            if (nextInput.supported === 'identity_conflict' || nextInput.supported == null) {
-                const conflict = nextInput.supported === 'identity_conflict';
-                if (conflict) coveredCorpus = null;
+            if (discoveryRefusal || nextInput.supported == null) {
+                if (discoveryRefusal) coveredCorpus = null;
                 revision += 1;
                 activeAbortController?.abort('session-list-query-support-loading');
                 activeAbortController = null;
                 inFlight = null;
                 refreshQueued = false;
-                if (conflict) publishPhase(nextQueryKey, 'error', 'identity_conflict', 'identity_conflict');
+                if (discoveryRefusal) publishPhase(nextQueryKey, 'error', discoveryRefusal, discoveryRefusal);
                 else publishPhase(nextQueryKey, 'idle');
                 return;
             }
@@ -901,9 +914,10 @@ export function createSessionListQueryHomeController(params: Readonly<{
             }
             if (!input.online && !(offlineHold && input.online === false)) return true;
             const { query } = input;
-            if (!isSessionListQueryRowPlaceable(query)) return false;
-            // A row the facts cannot decide (a Space's manual branch) takes the Home's answer.
-            if (rows.some(({ facts }) => resolveSessionListQueryRowMembership(query, facts) === null)) {
+            const rowPlaceable = isSessionListQueryRowPlaceable(query);
+            if (!rowPlaceable && !rows.some(row => row.archiveChanged)) return false;
+            // A moved archive or a Space's manual branch can need the Home's selection answer.
+            if (!rowPlaceable || rows.some(({ facts }) => resolveSessionListQueryRowMembership(query, facts) === null)) {
                 if (!state.appliedQueryKey) return true;
                 // A held offline corpus re-reads on reconnect, as for any change it could not read.
                 if (!input.online) { if (offlineHold) offlineHold.missed = true; }

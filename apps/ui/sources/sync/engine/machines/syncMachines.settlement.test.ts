@@ -3,11 +3,12 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as platformCrypto from 'rn-encryption';
 import { readSessionDataKeyBundle } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
+import { MACHINE_PAIRING_STATUS_QUERY_V1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { StoredMachinePublishedMetadataV1Schema, StoredMachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 
 import { countStoreNotifications, createDeferred, createMachineFixture, createSessionFixture, renderHook } from '@/dev/testkit';
-import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { storage } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
@@ -727,6 +728,80 @@ describe('Machine-list settlement through sync and the real store', () => {
         }
         expect(storage.getState().machines.online?.daemonState).toEqual({ status: 'running' });
         expect(storage.getState().machines['offline-0']?.metadata).toEqual(metadata);
+    });
+
+    it.each([
+        { shared: true, overlap: false },
+        { shared: true, overlap: true },
+        { shared: false, overlap: true },
+    ])('opens offline details when the roster and addressed read settle (shared=$shared, overlap=$overlap)', async ({ shared, overlap }) => {
+        const inventory = createInventory();
+        const secret = new Uint8Array(32).fill(17);
+        const encryption = await Encryption.create(secret);
+        encryption.configureNativeCryptoWorker({ routing: { mode: 'off' } });
+        const machineId = 'offline-details';
+        const dataKey = new Uint8Array(32).fill(23);
+        const envelope = encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'machine' }), 'base64');
+        await encryption.initializeMachines(new Map([[machineId, dataKey]]));
+        const cipher = encryption.getMachineEncryption(machineId)!;
+        const metadata = createMachineFixture().metadata!;
+        const daemonState = { status: 'running', cliVersion: '0.3.0' } as const;
+        const encryptedMetadata = await cipher.encryptMetadata(metadata);
+        const encryptedDaemonState = await cipher.encryptDaemonState(daemonState);
+        encryption.removeMachineEncryption(machineId);
+        const row = {
+            ...createPlainMachineRowFixture({ id: machineId, accountId: 'account-1' }),
+            active: false, activeAt: 1, metadata: encryptedMetadata, metadataVersion: 3,
+            daemonState: encryptedDaemonState, daemonStateVersion: 4, dataEncryptionKey: envelope,
+            keyBasis: { dataEncryptionKey: envelope, metadataVersion: 3, daemonStateVersion: 4 },
+            access: { custodian: { accountId: shared ? 'owner' : 'account-1', displayName: 'Owner' },
+                role: shared ? 'use' : 'manage', resourceMode: 'e2ee', accessState: 'ready' },
+        };
+        const releaseMetadata = createDeferred<void>();
+        const openingMetadata = createDeferred<void>();
+        const decrypt = platformCrypto.decryptAsyncAES;
+        vi.spyOn(platformCrypto, 'decryptAsyncAES').mockImplementationOnce(async (payload, key) => {
+            openingMetadata.resolve();
+            await releaseMetadata.promise;
+            return decrypt(payload, key);
+        });
+        const enteredBatch = createDeferred<void>();
+        const releaseBatch = createDeferred<void>();
+        const reader = { ...inventory.callbacks, credentials: { ...credentials, secret: encodeBase64(secret, 'base64url') },
+            expectedAccountMode: 'e2ee' as const, encryption, machineDataKeys: new Map(), displayFirst: true, throwOnError: true };
+        const readStored = () => storage.getState().machines[machineId];
+        const census = fetchAndApplyMachines({ ...reader, replace: true, daemonStateScope: 'active',
+            request: async () => Response.json([{ ...row, daemonState: null }]) });
+        let exact: Promise<void> | undefined;
+        try {
+            await Promise.race([openingMetadata.promise, census]);
+            expect(readStored()).toMatchObject({ metadata: null, daemonState: null, offlineDaemonStateOmitted: true });
+            if (!overlap) {
+                releaseMetadata.resolve();
+                await census;
+            }
+            exact = fetchAndApplyMachines({ ...reader, exactSelection: true, machineIds: [machineId],
+                request: async (path, init) => {
+                    const url = new URL(path, 'https://home.test');
+                    expect(url.pathname).toBe('/v1/machines/read-batch');
+                    expect(url.searchParams.get(MACHINE_PAIRING_STATUS_QUERY_V1)).toBe('1');
+                    enteredBatch.resolve();
+                    await releaseBatch.promise;
+                    return createMachineReadBatchResponseFixture(init.body, () => row);
+                } });
+            await Promise.race([enteredBatch.promise, exact]);
+            releaseMetadata.resolve();
+            await census;
+            expect(readStored()).toMatchObject({ metadata, daemonState: null, offlineDaemonStateOmitted: true });
+            releaseBatch.resolve();
+            await exact;
+            expect(readStored()).toMatchObject({ metadata, daemonState, isShared: shared });
+            expect(readStored()?.offlineDaemonStateOmitted).toBeUndefined();
+        } finally {
+            releaseMetadata.resolve();
+            releaseBatch.resolve();
+            await Promise.allSettled([census, exact]);
+        }
     });
 
     it('does not settle on a socket row while the full Home list is still in flight', async () => {

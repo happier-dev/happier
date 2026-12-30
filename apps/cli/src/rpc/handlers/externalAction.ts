@@ -1,5 +1,6 @@
+import { readForeignRetainedSessionTranscriptTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { createExternalActionDaemonDispatchResponse, ExternalActionDaemonDispatchRequestSchema, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, prepareExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { createExternalActionDaemonDispatchResponse, ExternalActionDaemonDispatchRequestSchema, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, prepareExternalActionResponseEnvelopeV1, readExternalSessionCloudActionScopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ActionExecuteResult, ExternalActionDaemonDispatchRequest, ExternalActionDaemonDispatchResultV1 } from '@happier-dev/protocol';
 import type { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { isSocketRpcActionApiServerOriginAuthorizationContext } from '@happier-dev/protocol/socketRpc';
@@ -22,7 +23,7 @@ import { isManagedControllerCodecActionV1 } from '@happier-dev/protocol/sessions
 import { REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
 import { isDelegatedPresetStartV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
-import { matchesInstalledRestrictedActionScope, matchesInstalledRestrictedSpawnScope } from '@/auth/restrictedMachineCredentialScope';
+import { matchesInstalledRestrictedActionScope, matchesInstalledRestrictedSpawnScope, matchesInstalledScopedDetachedRun, matchesInstalledRestrictedWorkflowStartScope } from '@/auth/restrictedMachineCredentialScope';
 
 /** Receiving custody is host-private and never replaces the approved origin. */
 export type ExternalActionApprovalReplay = ReturnType<typeof createActionExecutor>['replayApprovedApprovalRequest'];
@@ -41,9 +42,9 @@ export type ExternalActionRpcRegistrationOptions = Readonly<{
   executor: ExternalActionExecutor & Partial<Pick<ReturnType<typeof createActionExecutor>,
     'continueConfidentialApprovalRequest'>> & Readonly<{ replayApprovedApprovalRequest?: ExternalActionApprovalReplay }>;
   resolveEncryption?: ResolveExternalActionEncryption;
-  admitPlainOwnAccount?: Parameters<typeof executeExternalAction>[0]['admitPlainOwnAccount'];
-  readInstalledAccountKeys?: Parameters<typeof executeExternalAction>[0]['readInstalledAccountKeys'];
+  receivingCustody: Parameters<typeof executeExternalAction>[0]['receivingCustody'];
   prepareRequesterAccountContext?: PrepareExternalActionRequesterAccountContext;
+  openRetainedSession?: Parameters<typeof executeExternalAction>[0]['openRetainedSession'];
   invokeResource?: Parameters<typeof executeExternalAction>[0]['invokeResource'];
   approvalAcknowledgement?: Parameters<typeof executeExternalAction>[0]['approvalAcknowledgement'];
   externalActionMachineRequestPrivateKey?: string | Uint8Array;
@@ -58,18 +59,23 @@ export type ExternalActionIngressOwner = Readonly<Pick<
   | 'currentServerId'
   | 'currentServerHttpBaseUrl'
   | 'prepareRequesterAccountContext'
+  | 'openRetainedSession'
   | 'resolveTarget'
   | 'executor'
   | 'resolveEncryption'
-  | 'admitPlainOwnAccount'
-  | 'readInstalledAccountKeys'
+  | 'receivingCustody'
   | 'externalActionMachineRequestPrivateKey'
   | 'acquirePluginRuntimeRegistryLease'
   | 'resolvePluginExecutionOriginContext'
   | 'resolveAccountPluginExecutionSelection'
   | 'invokeResource'
   | 'approvalAcknowledgement'
->>;
+> & {
+  createSessionApprovalExecutor?: (
+    runtime: import('@/daemon/sessionEncryption/requesterSessionCredentials').RequesterSessionRuntimeContext,
+    isCurrent: () => Promise<boolean>,
+  ) => import('./_actionDispatchAdapter').RpcActionExecutor;
+}>;
 
 function forbidden() {
   return {
@@ -163,11 +169,15 @@ export function registerExternalActionRpcHandler(
     const installationId = options.resolveInstallationId();
     const binding = request.executionAuthorization.binding;
     const restrictedMachineScope = options.resolveRestrictedMachineScope?.();
+    const installedScopedDetachedRun = options.sessionId === undefined
+      && matchesInstalledScopedDetachedRun(restrictedMachineScope, request.executionAuthorization);
     const installedRestrictedSpawn = options.sessionId === undefined && matchesInstalledRestrictedSpawnScope(
       restrictedMachineScope, request.executionAuthorization,
     );
     // Home admitted a member's start with a Team Preset; it brings its own one-use codec, never the member's sign-in.
     const delegatedPresetStart = options.sessionId === undefined && isDelegatedPresetStartV1(binding);
+    const installedRestrictedWorkflowStart = options.sessionId === undefined
+      && matchesInstalledRestrictedWorkflowStartScope(restrictedMachineScope, request.executionAuthorization);
     const requiresInstalledSpawn = binding.restrictedSessionSpawnCodec === true
       || (!delegatedPresetStart && (binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || binding.actionId === REVIEW_START_ACTION_ID_V1)
         && binding.restrictedTarget === true);
@@ -180,20 +190,25 @@ export function registerExternalActionRpcHandler(
     // A Home-admitted Local History PAT read uses the executor's requester
     // metadata projection. It does not open the requester's Account Settings.
     const tokenLocalHistoryRead = tokenAdmission && isGuestApiTokenLocalHistoryRead(binding);
+    const retainedGuestTranscript = options.sessionId === undefined
+      && 'authentication' in request.principal && request.principal.authority === 'present_user'
+      && !readExternalSessionCloudActionScopeV1(request.actionId, request.envelope)
+      && readForeignRetainedSessionTranscriptTargetV1(binding) !== undefined;
     const guestApiToken = tokenAdmission && options.prepareRequesterAccountContext !== undefined && isGuestApiTokenActionCustody(binding);
     const refusedTargetPhase = signal?.aborted ? 'target_cancelled'
       : accountId !== binding.custodianAccountId ? 'target_custodian'
       : installationId !== binding.installationId ? 'target_installation'
       // A Restricted computer takes only the starts that bring no sign-in, its own person's included, and what follows one up.
-      : requiresInstalledSpawn && !installedRestrictedSpawn || restrictedMachineScope !== undefined
+      : binding.restrictedWorkflowStart && !installedRestrictedWorkflowStart
+        || requiresInstalledSpawn && !installedRestrictedSpawn || restrictedMachineScope !== undefined
         && !matchesInstalledRestrictedActionScope(restrictedMachineScope, request.executionAuthorization) ? 'target_requester_context'
       // Shared Account effects need requester-owned dependency ports. Managed
       // effects instead open their exact invocation-only controller codec in
       // the execution owner below; they must not require requester Account keys.
       : (accountId !== request.principal.accountId
-        && !installedRestrictedSpawn
+        && !installedRestrictedSpawn && !installedRestrictedWorkflowStart && !installedScopedDetachedRun
         && !delegatedPresetStart
-        && !tokenLocalHistoryRead
+        && !tokenLocalHistoryRead && !retainedGuestTranscript
         && !guestApiToken
         && !isManagedControllerCodecActionV1(request.executionAuthorization.binding)
         && request.executionAuthorization.binding.restrictedReviewStartCodec !== true
@@ -214,7 +229,9 @@ export function registerExternalActionRpcHandler(
       currentAccountId: accountId ?? undefined,
       currentServerHttpBaseUrl: options.currentServerHttpBaseUrl,
       prepareRequesterAccountContext: options.prepareRequesterAccountContext,
+      openRetainedSession: options.openRetainedSession,
       currentInstallationId: installationId ?? undefined,
+      ...(options.resolveRestrictedMachineScope && restrictedMachineScope === undefined ? { receivingFullMachine: true } : {}),
       // HTTP-port reconstruction reuses this ingress's admitted root. Keep
       // installation retirement local; fresh effect admission stays below.
       isInstallationCurrent: () => options.resolveInstallationId() === installationId,
@@ -224,14 +241,15 @@ export function registerExternalActionRpcHandler(
         return current && options.resolveInstallationId() === installationId;
       },
       resolveEncryption: options.resolveEncryption,
-      admitPlainOwnAccount: options.admitPlainOwnAccount,
-      readInstalledAccountKeys: options.readInstalledAccountKeys,
+      receivingCustody: options.receivingCustody,
       resolveTarget: options.resolveTarget,
       executor: options.executor,
       approvalAcknowledgement: options.approvalAcknowledgement,
       ...(request.observeSessionBirth ? { observeSessionBirth: true } : {}),
       invokeResource: options.invokeResource,
       ...(sender ? { sendHostResourceWatchFrame: sender } : {}),
+      ...(context?.bindActionContinuation ? { bindActionContinuation: context.bindActionContinuation } : {}),
+      ...(context?.sendHandoffRecapFrame ? { sendHandoffRecapFrame: context.sendHandoffRecapFrame } : {}),
       acquirePluginRuntimeRegistryLease: options.acquirePluginRuntimeRegistryLease,
       resolvePluginExecutionOriginContext: options.resolvePluginExecutionOriginContext,
       resolveAccountPluginExecutionSelection: options.resolveAccountPluginExecutionSelection,

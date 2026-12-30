@@ -10,7 +10,7 @@ import { defineStoredReadProjection } from '../../json/storedReadSchema.js';
 import { ExecutionRunFollowSourceV1Schema } from './sessionDeliveryMuteV1.js';
 import { SessionFollowTerminalTurnV1Schema } from './sessionFollowFrontierV1.js';
 import { SessionFollowSelectedDeliveryV1Schema } from './sessionFollowSelectedDeliveryV1.js';
-import { SessionQuestionHandlerV1Schema } from '../permissions/questionV1.js';
+import { isSessionQuestionManagerHandlerV1, SessionQuestionHandlerV1Schema } from '../permissions/questionV1.js';
 
 /** Existing committed presence fence + exact in-flight Turn; not a Message or a delivery cursor. */
 export const SessionFollowStalledOccurrenceV1Schema = lazyZodSchema(() => z.strictObject({
@@ -52,19 +52,22 @@ export const SessionFollowSourceMessageV1Schema = lazyZodSchema(() => z.strictOb
 /** The host's persisted terminal Turn is the original, irrespective of native marker timing. */
 export const SessionFollowSourceTurnV1Schema = SessionFollowTerminalTurnV1Schema;
 export type SessionFollowSourceTurnV1 = z.infer<typeof SessionFollowSourceTurnV1Schema>;
+export const SessionSourceRequestIdentityFieldsV1 = {
+  requestId: z.string().check(z.minLength(1)),
+  createdAt: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)),
+  turnId: z.optional(TurnIdSchema),
+};
 export const SessionFollowSourceRequestsV1Schema = lazyZodSchema(() => z.strictObject({
   agentStateVersion: z.number().check(z.int(), z.positive(), z.maximum(Number.MAX_SAFE_INTEGER)),
   requests: z.array(z.strictObject({
-    requestId: z.string().check(z.minLength(1)),
-    createdAt: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)),
-    turnId: z.optional(TurnIdSchema),
+    ...SessionSourceRequestIdentityFieldsV1,
     /** Exact request-owner assignment; omitted for an ordinary informational notice. */
     currentHandler: z.optional(SessionQuestionHandlerV1Schema),
   })).check(z.minLength(1), z.superRefine((requests, context) => {
     const ids = new Set<string>();
     for (const [index, request] of requests.entries()) {
       if (ids.has(request.requestId)) context.addIssue({ code: 'custom', path: [index, 'requestId'], message: 'Request identities must be unique' });
-      if (request.currentHandler && (requests.length !== 1 || request.currentHandler.kind !== 'session')) {
+      if (request.currentHandler && (requests.length !== 1 || !isSessionQuestionManagerHandlerV1(request.currentHandler))) {
         context.addIssue({ code: 'custom', path: [index, 'currentHandler'], message: 'A question offer names one assigned Session handler' });
       }
       ids.add(request.requestId);

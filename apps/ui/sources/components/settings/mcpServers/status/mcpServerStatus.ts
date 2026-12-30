@@ -1,17 +1,20 @@
 import type { McpServerCatalogEntryV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
+import type { McpRemoteTestFailure } from '@happier-dev/protocol/mcp/servers/daemonRpcV1';
 import { listValueRefSecretIdsV1 } from '@happier-dev/protocol/valueRefs/valueRefV1';
+import { listToolServerSecretRefsV1 } from '@happier-dev/protocol/sessions/creation/restrictedStartToolServersV1';
 import type { SavedSecretCatalogProjection } from '@/components/secrets/useSavedSecretCatalog';
 
 import { capabilityStatusNeedsPerson, pickMostBlockingCapabilityStatus, type CapabilityStatus } from '@/components/capabilities/status/capabilityStatusPresentation';
 import type { SessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { describeCapabilityNoticeReason, readCapabilityNoticeReason } from '@/components/capabilities/status/capabilityNoticeReason';
+import { t } from '@/text';
 
 /**
  * A server's sign-in as the status owner reads it (T2 states, U7.9's `useMcpServerSignIn`). `null`: the
  * server does not sign in (no OAuth), so sign-in never speaks.
  */
 export type McpServerSignInFact =
-    | Readonly<{ state: 'not_connected' | 'did_not_finish' | 'no_machine_online' | 'client_refused' | 'invalid_client' }>
+    | Readonly<{ state: 'not_connected' | 'did_not_finish' | 'https_address_required' | 'no_machine_online' | 'client_refused' | 'invalid_client' }>
     | Readonly<{ state: 'signing' }>
     | Readonly<{ state: 'connected' }>
     | Readonly<{ state: 'needs_more_access' }>
@@ -20,9 +23,20 @@ export type McpServerSignInFact =
     | null;
 
 /** One machine's latest Test answer, held for the app session (T7). */
-export type McpServerTestFact =
-    | Readonly<{ ok: true; toolCount: number; checkedAt: number }>
-    | Readonly<{ ok: false; errorCode: string; runtimeMissing?: string; checkedAt: number }>;
+export type McpServerTestFact = Readonly<{ checkedAt: number; signedInAtStart: boolean }> & (
+    | Readonly<{ ok: true; toolCount: number }>
+    | Readonly<{ ok: false; errorCode: string; runtimeMissing?: string; remoteFailure?: McpRemoteTestFailure }>
+);
+
+/** A connected grant supersedes a sign-in challenge from before sign-in. */
+export function mcpServerTestForCurrentSignIn<T extends McpServerTestFact>(
+    test: T | undefined,
+    signIn: McpServerSignInFact,
+): T | undefined {
+    if (signIn?.state === 'connected' && test?.ok === false &&
+        test.errorCode === 'mcp_sign_in_required' && !test.signedInAtStart) return undefined;
+    return test;
+}
 
 /** A machine where the server is on (P2 projection), with REACH's presence. */
 export type McpServerMachineFact = Readonly<{ machineId: string; name: string; online: boolean | null; lastSeen?: string }>;
@@ -32,8 +46,8 @@ export type McpServerStatusFixes = Readonly<{
     reconnect: () => void;
     grantAccess: () => void;
     addKey?: () => void;
-    howToFix: (machineId: string) => void;
-    tryAgain: (machineId: string) => void;
+    howToFix?: (machineId: string) => void;
+    tryAgain?: (machineId: string) => void;
 }>;
 
 export type McpServerStatusInput = Readonly<{
@@ -51,15 +65,20 @@ export type McpServerStatusInput = Readonly<{
 export type McpSavedSecretAvailability = Pick<SavedSecretCatalogProjection, 'resolveReference'>;
 
 export function mcpServerNeedsKey(entry: McpServerCatalogEntryV1, catalog: McpSavedSecretAvailability): boolean {
-    return mcpServerMissingKeyNames(entry, catalog).size > 0;
+    return listToolServerSecretRefsV1(entry).some(ref => mcpSavedSecretIsMissing(catalog, ref));
 }
 
-/** The env and header names whose Saved Secret is missing: where the banner's "Add key" lands. */
+export function mcpSavedSecretIsMissing(catalog: McpSavedSecretAvailability, ref: string): boolean {
+    const { status } = catalog.resolveReference(ref);
+    return status === 'deleted' || status === 'access_removed';
+}
+
+/** The env and header names with a missing Saved Secret, used for field attention. */
 export function mcpServerMissingKeyNames(entry: McpServerCatalogEntryV1, catalog: McpSavedSecretAvailability): ReadonlySet<string> {
     const names = new Set<string>();
     const named = [...Object.entries(entry.env), ...Object.entries(entry.remote?.headers ?? {})];
     for (const [name, ref] of named) for (const secretId of listValueRefSecretIdsV1(ref)) {
-        if (catalog.resolveReference(secretId).status !== 'ready') names.add(name);
+        if (mcpSavedSecretIsMissing(catalog, secretId)) names.add(name);
     }
     return names;
 }
@@ -77,6 +96,7 @@ export function mcpServerStatus(input: McpServerStatusInput): readonly Capabilit
         switch (signIn.state) {
             case 'not_connected':
             case 'did_not_finish':
+            case 'https_address_required':
             case 'no_machine_online':
             case 'client_refused':
             case 'invalid_client':
@@ -119,9 +139,10 @@ export function mcpServerStatus(input: McpServerStatusInput): readonly Capabilit
             continue;
         }
         const machine = input.machines[0];
+        const { tryAgain } = fixes;
         statuses.push({ kind: 'error', ...(machine ? { machineName: machine.name } : {}),
             ...(reason ? { detail: describeCapabilityNoticeReason(reason) } : {}),
-            ...(machine ? { fix: { kind: 'try_again' as const, onPress: () => fixes.tryAgain(machine.machineId) } } : {}) });
+            ...(machine && tryAgain ? { fix: { kind: 'try_again' as const, onPress: () => tryAgain(machine.machineId) } } : {}) });
     }
     return statuses;
 }
@@ -150,10 +171,11 @@ export function mcpServerAttentionStatus(input: Pick<McpServerStatusInput, 'entr
 }
 
 /** Each machine's own status (offline, can't run, stopped), keyed by machine id; healthy machines are absent. */
-export function mcpServerMachineStatuses(input: Pick<McpServerStatusInput, 'tests' | 'machines' | 'fixes'>): ReadonlyMap<string, CapabilityStatus> {
+export function mcpServerMachineStatuses(input: Pick<McpServerStatusInput, 'signIn' | 'tests' | 'machines' | 'fixes'>): ReadonlyMap<string, CapabilityStatus> {
     const result = new Map<string, CapabilityStatus>();
+    const { howToFix, tryAgain } = input.fixes;
     for (const machine of input.machines) {
-        const test = input.tests[machine.machineId];
+        const test = mcpServerTestForCurrentSignIn(input.tests[machine.machineId], input.signIn);
         if (machine.online === null) continue;
         if (machine.online === false) {
             result.set(machine.machineId, { kind: 'offline', machineName: machine.name, ...(machine.lastSeen ? { detail: machine.lastSeen } : {}) });
@@ -163,8 +185,11 @@ export function mcpServerMachineStatuses(input: Pick<McpServerStatusInput, 'test
         result.set(machine.machineId, test.errorCode === 'mcp_sign_in_required'
             ? { kind: 'signin', machineName: machine.name, fix: { kind: 'sign_in', onPress: input.fixes.signIn } }
             : test.runtimeMissing
-            ? { kind: 'cantrun', machineName: machine.name, detail: test.runtimeMissing, fix: { kind: 'how_to_fix', onPress: () => input.fixes.howToFix(machine.machineId) } }
-            : { kind: 'error', machineName: machine.name, fix: { kind: 'try_again', onPress: () => input.fixes.tryAgain(machine.machineId) } });
+            ? { kind: 'cantrun', machineName: machine.name, detail: test.runtimeMissing,
+                ...(howToFix ? { fix: { kind: 'how_to_fix' as const, onPress: () => howToFix(machine.machineId) } } : {}) }
+            : { kind: 'error', machineName: machine.name,
+                ...(test.remoteFailure ? { detail: t(`capabilities.mcp.detail.remoteTest.${test.remoteFailure}`) } : {}),
+                ...(tryAgain ? { fix: { kind: 'try_again' as const, onPress: () => tryAgain(machine.machineId) } } : {}) });
     }
     return result;
 }

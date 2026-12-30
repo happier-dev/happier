@@ -1,6 +1,6 @@
 import { createDeferred } from '@/testkit/createDeferred';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { buildConnectedServicesAccountChangeV1, readSessionFollowReceiverAvailabilityChangedV1, readSessionFollowSourceChangedV1, readSessionMemoryInputsChangedV1, readSessionMemoryPushedFactsV1, readSessionTranscriptRevisedV1, readSessionUsageAccountingChangedV1 } from '@happier-dev/protocol/changes';
+import { buildConnectedServicesAccountChangeV1, readSessionFollowReceiverAvailabilityChangedV1, readSessionFollowSourceChangedV1, readSessionMemoryInputsChangedV1, readSessionMemoryPushedFactsV1, readSessionRetainedTranscriptRevisionTargetV1, readSessionTranscriptRevisedV1, readSessionUpdatedMessageChangeHintV1, readSessionUsageAccountingChangedV1 } from '@happier-dev/protocol/changes';
 
 import { markSessionProjectionRecipientsChanged } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
 import { markPendingStateChangedRecipients } from "@/app/session/pending/markPendingStateChangedRecipients";
@@ -11,6 +11,7 @@ import { afterTx, inReadSnapshot, inTx, transactionResult } from "@/storage/inTx
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { eventRouter } from "@/app/events/connectionEventRouter";
 import { afterAccountChangePublication, markAccountChanged, markAccountProjectionChanges, markAccountsChanged, markSessionAccountsChanged, type MarkAccountChangedParams } from "./markAccountChanged";
+import { assertAccountSelfChangeCatchUp } from './accountSelfChangeCatchUp.testkit';
 import { recordConnectedServiceAccountProfileChange } from '@/app/api/routes/connect/connectedServicesAccountProfileChange';
 import { markDiscussionPrivateReaderChangedInTx } from '@/app/discussions/changes';
 import { logger } from '@/utils/logging/log';
@@ -38,12 +39,21 @@ describe("terminal AccountChange publication on SQLite", () => {
                 }
             },
             initAuth: false,
-            initEncrypt: false,
+            initEncrypt: true,
             initFiles: false,
         });
     });
     afterEach(() => { eventRouter.clearIo(); accountSql = undefined; accountChangeSql = undefined; });
     afterAll(async () => { await harness?.close(); });
+
+    it('catches up a name edit across repeated settings saves', async () => {
+        const account = await db.account.create({ data: {
+            encryptionMode: 'plain', settingsVersion: 1, settings: JSON.stringify({ t: 'plain', v: {} }),
+        } });
+        const statements: string[] = [];
+        accountChangeSql = statements;
+        await assertAccountSelfChangeCatchUp(account.id, () => statements.length);
+    });
 
     it.each([1, 5, 25])("publishes recipient-specific Session hints with a bounded SQL budget (%i recipients)", async count => {
         const accounts = await db.account.createManyAndReturn({ data: Array.from({ length: count }, (_, index) =>
@@ -394,18 +404,36 @@ describe("terminal AccountChange publication on SQLite", () => {
         const append = await read();
         expect(readSessionTranscriptRevisedV1(append, append.cursor - 1)).toBe(false);
         // A writer cannot forge the server-owned revision cursor.
-        await point({ lastMessageSeq: 2, transcriptRevisedAtCursor: 1 });
+        await point({ lastMessageSeq: 2, transcriptRevisedAtCursor: 1, retainedTranscriptRevision: { messageId: 'forged', seq: 1 } });
+        expect(await read()).toMatchObject({ hint: { lastMessageSeq: 2 } });
+        expect((await read()).hint).not.toHaveProperty('retainedTranscriptRevision');
         expect(readSessionTranscriptRevisedV1(await read(), 0)).toBe(false);
-        await point({ updatedMessageSeq: 2, updatedMessageId: 'revised' });
+        await point({ updatedMessageSeq: 1, updatedMessageId: 'earlier' });
+        await point({ updatedMessageSeq: 2, updatedMessageId: 'revised', updatedMessageUpdatedAt: 123 });
         const revision = await read();
-        expect(readSessionTranscriptRevisedV1(revision, revision.cursor - 1)).toBe(true);
+        const assertRetained = async () => {
+            const row = await read();
+            expect(row.hint).toMatchObject({ transcriptRevisedAtCursor: revision.cursor,
+                retainedTranscriptRevision: { messageId: 'revised', seq: 2, updatedAt: 123 } });
+            expect(readSessionUpdatedMessageChangeHintV1(row)).toBeNull();
+            expect(row.hint).not.toHaveProperty('updatedMessageUpdatedAt');
+            expect(readSessionRetainedTranscriptRevisionTargetV1(row, revision.cursor - 1))
+                .toEqual({ messageId: 'revised', seq: 2, updatedAt: 123 });
+            expect(readSessionRetainedTranscriptRevisionTargetV1(row, revision.cursor)).toBeNull();
+            expect(readSessionTranscriptRevisedV1(row, revision.cursor - 1)).toBe(true);
+            expect(readSessionTranscriptRevisedV1(row, revision.cursor)).toBe(false);
+        };
+        await point(undefined);
+        await assertRetained();
         await point({ lastMessageSeq: 3 });
-        const coalesced = await read();
-        expect(readSessionTranscriptRevisedV1(coalesced, revision.cursor - 1)).toBe(true);
-        expect(readSessionTranscriptRevisedV1(coalesced, revision.cursor)).toBe(false);
+        await assertRetained();
         await inTx(tx => markSessionAccountsChanged(tx, new Map([[session.id, [account.id]]])));
-        expect(readSessionTranscriptRevisedV1(await read(), revision.cursor - 1)).toBe(true);
-        expect(readSessionTranscriptRevisedV1(await read(), revision.cursor)).toBe(false);
+        await assertRetained();
+        await point({ updatedMessageSeq: 3 });
+        const unnamed = await read();
+        await point({ lastMessageSeq: 4 });
+        expect(readSessionRetainedTranscriptRevisionTargetV1(await read(), revision.cursor - 1)).toBeNull();
+        expect(readSessionTranscriptRevisedV1(await read(), unnamed.cursor - 1)).toBe(true);
         await inTx(tx => markAccountChanged(tx, { accountId: account.id, kind: 'session', entityId: session.id,
             hint: { v: 1, lifecycle: 'deleted' } }));
         expect((await read()).hint).toEqual({ v: 1, lifecycle: 'deleted' });
@@ -623,13 +651,22 @@ describe("terminal AccountChange publication on SQLite", () => {
                 hint: { settingsVersion: 7 } });
         });
         expect(await readChanges()).toEqual([
-            firstChange, secondChange, { kind: 'account', entityId: 'self', hint: { settingsVersion: 7 } },
+            firstChange, secondChange, { kind: 'account', entityId: 'self',
+                hint: { settingsVersion: 7, accountChangedAtCursor: 1 } },
         ]);
         await inTx(tx => markAccountChanged(tx, { accountId: account.id, kind: 'account', entityId: 'self',
             hint: { username: true } }));
         expect((await readChanges()).at(-1)).toEqual({ kind: 'account', entityId: 'self', hint: { username: true } });
         await inTx(tx => markAccountsChanged(tx, { accountIds: [account.id], kind: 'account', entityId: 'self' }));
         expect((await readChanges()).at(-1)?.hint).toBeNull();
+        await inTx(tx => markAccountChanged(tx, { accountId: account.id, kind: 'account', entityId: 'self',
+            hint: { settingsVersion: 8 } }));
+        await inTx(tx => markAccountChanged(tx, { accountId: account.id, kind: 'account', entityId: 'self' }));
+        expect((await readChanges()).at(-1)?.hint).toBeNull();
+        const broadCursor = (await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } })).seq;
+        await inTx(tx => markAccountChanged(tx, { accountId: account.id, kind: 'account', entityId: 'self',
+            hint: { settingsVersion: 9 } }));
+        expect((await readChanges()).at(-1)?.hint).toEqual({ settingsVersion: 9, accountChangedAtCursor: broadCursor });
         await inTx(tx => recordConnectedServiceAccountProfileChange({ tx, accountId: account.id }));
         expect(await readChanges()).toHaveLength(4);
         expect((await readChanges()).at(-1)).toEqual(broadChange);

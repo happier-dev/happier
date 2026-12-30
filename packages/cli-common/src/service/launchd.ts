@@ -4,6 +4,10 @@ export function buildLaunchdPath(params: Readonly<{ execPath?: string; basePath?
   return buildServicePath({ ...params, platform: 'darwin' });
 }
 
+export function resolveLaunchdServiceDomain(scope: 'user' | 'system', uid: number | null): string | null {
+  return scope === 'system' ? 'system' : uid !== null ? `gui/${uid}` : null;
+}
+
 function xmlEscape(s: string): string {
   return String(s ?? '')
     .replaceAll('&', '&amp;')

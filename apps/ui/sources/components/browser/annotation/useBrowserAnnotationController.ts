@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { BrowserContextCapabilities} from '@happier-dev/protocol/features/payload/capabilities/browserCapabilities';
 import type { BrowserEventV1} from '@happier-dev/protocol/browser/events/v1';
 import type { RuntimeActionExecute } from '@happier-dev/protocol/actions/executor/types';
@@ -96,7 +97,7 @@ export type BrowserShellContextState = Readonly<{
     disabledReason?: string | null;
     annotationCaptureProvider?: BrowserAnnotationCaptureProvider | null;
     commitAnnotation?: (input: BrowserAnnotationCommitInput) => Promise<BrowserAnnotationCommitResult>;
-    queryElementAtPoint?: (point: ImagePointV1, navigationGeneration?: number) => Promise<BrowserDiagnosticsElementPickerResultV1 | null>;
+    queryElementAtPoint?: (point: ImagePointV1, navigationGeneration?: number, preview?: boolean) => Promise<BrowserDiagnosticsElementPickerResultV1 | null>;
     /** True when `annotationCaptureProvider` is the daemon managed-Chromium CDP producer. */
     managedAnnotationCaptureProvider?: boolean;
     /**
@@ -117,7 +118,7 @@ export type BrowserShellContextState = Readonly<{
     ) => Promise<BrowserAnnotationAdapterResult> | BrowserAnnotationAdapterResult;
     nowMs?: () => number;
     onStateChange: (state: BrowserContextState) => void;
-    onAttachPageReferenceChange?: (handler: (() => void) | null) => void;
+    onAttachPageReferenceChange?: (handler: () => void) => (() => void) | void;
     onAttachUnavailable?: (reason: BrowserContextUnavailableReason | RuntimeActionFailureResult) => void;
 }>;
 
@@ -126,7 +127,7 @@ export type BrowserAnnotationController = Readonly<{
     capturePending: boolean;
     changeDocument: (document: ImageMarksDocumentV1) => void;
     recordElement: (markId: string, element: BrowserAnnotationPickedElement) => void;
-    queryElementAtPoint: ((point: ImagePointV1) => Promise<BrowserDiagnosticsElementPickerResultV1 | null>) | null;
+    queryElementAtPoint: ((point: ImagePointV1, preview?: boolean) => Promise<BrowserDiagnosticsElementPickerResultV1 | null>) | null;
     /** True while annotation mode is active for the live view. */
     editorActive: boolean;
     captureCapability: BrowserAnnotationCaptureCapability;
@@ -284,13 +285,13 @@ export function useBrowserAnnotationController(input: Readonly<{
     }, [dispatchAnnotation]);
 
     const onAttachPageReferenceChange = browserContext?.onAttachPageReferenceChange;
+    const presentation = useLayoutPresentationSignal();
     React.useEffect(() => {
-        if (!onAttachPageReferenceChange) return undefined;
-        onAttachPageReferenceChange(activeView ? attachPageReference : null);
-        return () => {
-            onAttachPageReferenceChange(null);
-        };
-    }, [activeView, attachPageReference, onAttachPageReferenceChange]);
+        if (!activeView || !onAttachPageReferenceChange) return;
+        return followSignal(presentation, presented => {
+            if (presented) return onAttachPageReferenceChange(attachPageReference);
+        });
+    }, [activeView, attachPageReference, onAttachPageReferenceChange, presentation]);
 
     React.useEffect(() => {
         if (!browserContext || !activeView) return;
@@ -365,14 +366,15 @@ export function useBrowserAnnotationController(input: Readonly<{
         const draft = readFrozenBrowserAnnotationDraft(state, view.viewId);
         if (draft) pickedElementRef.current = { annotationId: draft.annotationId, viewId: view.viewId, markId, element };
     }, []);
-    const queryFrozenElement = React.useCallback((point: ImagePointV1) => {
+    const queryFrozenElement = React.useCallback((point: ImagePointV1, preview?: boolean) => {
         const context = browserContextRef.current;
         const view = activeViewRef.current;
         if (!context?.queryElementAtPoint || !view) return Promise.resolve(null);
         const draft = readFrozenBrowserAnnotationDraft(context.readState?.() ?? context.state, view.viewId);
         if (!draft) return Promise.resolve(null);
         // The diagnostics owner rejects a stale generation; never hit-test a new page for an old still.
-        return context.queryElementAtPoint(point, draft.navigationGeneration);
+        return preview ? context.queryElementAtPoint(point, draft.navigationGeneration, true)
+            : context.queryElementAtPoint(point, draft.navigationGeneration);
     }, []);
     const queryElementAtPoint = browserContext?.queryElementAtPoint ? queryFrozenElement : null;
 

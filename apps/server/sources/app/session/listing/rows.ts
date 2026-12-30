@@ -1,3 +1,4 @@
+import { projectSessionRuntimeIssueForRecipientV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { isSessionTranscriptKeptOutsideHomeV1 } from "@happier-dev/protocol/sessions/external/operationV1";
 import { isServerFeatureEnabledForHome, type HomeConfigSource } from "@/app/features/catalog/serverFeatureGate";
 import type { Prisma } from "@prisma/client";
@@ -26,6 +27,7 @@ import {
     type SessionMetadataOwnerAccountMode,
     type SessionMetadataRecipientAuthority,
 } from "@/app/session/metadata/sessionMetadataRecipientProjection";
+import { projectPendingActivationFailureDetailsForRecipient } from "@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1";
 import { mapPendingActivationAuthorization, mapPendingActivationFailureDetails } from "@/app/session/pending/pendingActivationAuthorization";
 import { projectViewerSessionDataKey } from "@/app/session/encryption/sessionDataKeyEnvelopePersistence";
 import {
@@ -34,6 +36,7 @@ import {
 } from "@/app/session/personal/discussionFacts";
 import { createSessionPersonalProjectionSelect, createSessionProjectionWithoutViewerSelect, projectSessionViewer, type SessionPendingFromOthersFact } from "@/app/session/personal/projection";
 import type { SessionRuleReadStates } from "@/app/session/personal/readState";
+import type { SessionAutoFollowPreferencesV1 } from "@happier-dev/protocol/sessions/follow/accountFollow";
 import type { AccountRecipientEnvelopeReadinessReadScope } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import {
     projectEffectiveSessionAccess,
@@ -401,6 +404,7 @@ type SessionRowMappingParams = Readonly<{
     discussionFacts?: ReadonlyMap<string, SessionPersonalDiscussionFacts>;
     latestFailureSequences?: ReadonlyMap<string, number>;
     ruleReadStates?: ReadonlyMap<string, SessionRuleReadStates>;
+    defaultFollowPreferences?: SessionAutoFollowPreferencesV1;
     hasOtherNamedCollaborator?: boolean;
     includeRuntimePlacement?: boolean;
     effectiveAccess?: EffectiveSessionAccess;
@@ -512,6 +516,7 @@ function mapV2SessionRow<TProjection>(params: SessionRowMappingParams,
             row,
             latestFailureSeq: params.latestFailureSequences?.get(row.id) ?? null,
             ruleReadStates: params.ruleReadStates?.get(row.id),
+            defaultFollowPreferences: params.defaultFollowPreferences,
             viewerAccountId: userId,
             recipientReadiness: params.recipientReadiness,
             discussion: params.discussionFacts?.get(row.id) ?? QUIET_SESSION_PERSONAL_DISCUSSION_FACTS,
@@ -540,7 +545,9 @@ function mapV2SessionRow<TProjection>(params: SessionRowMappingParams,
         encryptionMode,
         ...(placement && "kind" in placement ? { runtimePlacement: { kind: placement.kind } } : {}),
         ...metadataProjection,
-        effectiveAccess: projectSessionEffectiveAccessV1(effectiveAccess),
+        // The released projection leaves Teams out, so it can't say that there are none.
+        effectiveAccess: projectSessionEffectiveAccessV1(params.accessMode === 'legacy_owner_or_direct'
+            ? { ...effectiveAccess, audienceContext: undefined } : effectiveAccess),
         ...(params.hasOtherNamedCollaborator !== undefined
             ? { hasOtherNamedCollaborator: params.hasOtherNamedCollaborator }
             : {}),
@@ -563,7 +570,7 @@ function mapV2SessionRow<TProjection>(params: SessionRowMappingParams,
                 latestTurnStatus,
                 latestTurnStatusObservedAt,
                 ...(lifecycleStateReason ? { lifecycleStateReason } : {}),
-                lastRuntimeIssue: parseStoredSessionRuntimeIssue(row.lastRuntimeIssue),
+                lastRuntimeIssue: projectSessionRuntimeIssueForRecipientV1(parseStoredSessionRuntimeIssue(row.lastRuntimeIssue), receivesOwnerMetadata),
                 ...runtimeActivityProjection,
                 thinking,
                 thinkingAt,
@@ -573,7 +580,10 @@ function mapV2SessionRow<TProjection>(params: SessionRowMappingParams,
                     ? { pendingFromOthersCount: row.pendingFromOthersCount ?? 0 } : {}),
                 pendingVersion: row.pendingVersion,
                 ...(pendingActivationAuthorization
-                    ? { pendingActivationAuthorization, pendingActivationFailureDetails: mapPendingActivationFailureDetails(row) }
+                    ? { pendingActivationAuthorization,
+                        pendingActivationFailureDetails: projectPendingActivationFailureDetailsForRecipient(
+                            mapPendingActivationFailureDetails(row), row.accountId === userId),
+                    }
                     : {}),
               }
             : {}),

@@ -12,12 +12,21 @@ import type { PluginMachineMaterializationV1 } from '@happier-dev/protocol/plugi
 import { PluginAvailabilityMaterializationsReadActionInputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
 import { pluginSkillIdV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 import { FIRST_PARTY_SKILLS_V1 } from '@happier-dev/protocol/prompts/library/skills/firstPartySkillsV1';
-import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
+import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { resolvePluginMachineExecutionOrigin } from '@/plugins/runtime/resolvePluginMachineExecutionOrigin';
 import { bindApiSessionSocketMock, createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { artifactListResponse } from '@/testkit/http/artifactHome';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { readSkillBundleContentV1 } from '@happier-dev/protocol/prompts/library/promptBundleSchemas';
+import { buildSkillListSummaryV1 } from '@happier-dev/protocol/prompts/library/skills/skillListSummaryV1';
+import { parseSessionCreateSpawnOptions } from '@/cli/commands/session/create/parseSessionCreateSpawnOptions';
+import { normalizeSessionCreateSpawnRequest } from '@/cli/commands/session/create/normalizeSessionCreateSpawnRequest';
+import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { writeCredentialsTokenOnly } from '@/persistence';
+import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { createSkillStore } from '../store/skillStore';
 import { prepareSessionSkillPlan } from '../runtime/prepareSessionSkillPlan';
 import { resolveSessionCapabilitiesV1 } from '@happier-dev/protocol/reach/resolveSessionCapabilitiesV1';
@@ -82,8 +91,9 @@ describe('Account plugin skill sources', () => {
       ]) });
       const page = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.list'].parse(raw);
       expect(page.items.map(item => item.skillId)).toEqual(['written', 'registry', ...FIRST_PARTY_SKILLS_V1.map(skill => skill.skillId)]);
-      const names = await readSkillLibraryCatalog({ ...store, readPluginSkills,
-        list: async () => ({ coverage: 'complete', items: artifacts.map(artifact => ({ ...artifact, artifactId: artifact.id })) }) });
+      const names = await readSkillLibraryCatalog({ readPluginSkills,
+        read: async id => { const artifact = await store.read(id); return artifact ? { ...artifact, artifactId: id } : null; },
+        list: async () => ({ coverage: 'complete', items: artifacts.map(({ id, header }) => ({ artifactId: id, header })) }) });
       expect(names.map(item => item.id)).toEqual(expect.arrayContaining(['written', 'registry', 'happier:happier']));
       await expect(readPluginSkills(undefined, ['plugin:external.skills/guide'])).rejects.toMatchObject({ code: 'skill_content_unavailable' });
     });
@@ -127,9 +137,30 @@ describe('Account plugin skill sources', () => {
     // current schemas, source selection, packaged reads and P3 remain real.
     // Every Machine row the Home serializes for a skill read, and whether it was the full private projection.
     const machineRead = { rows: 0, fullProjectionReads: 0 };
+    const settingsRead = Promise.withResolvers<void>();
+    const settingsResponse = Promise.withResolvers<{ status: number; data: { version: number; content: null } }>();
+    const artifactId = '11111111-1111-4111-8111-111111111111';
+    const skillHeader = { v: 1, kind: 'prompt_bundle.v2', bundleSchemaId: 'skills.skill_md_v1', title: 'Local guide' };
+    const skillContent = readSkillBundleContentV1({ header: skillHeader, body: JSON.stringify({
+      v: 1, createdAtMs: 1, updatedAtMs: 1, entries: [{ path: 'SKILL.md', contentKind: 'utf8',
+        contentBase64: Buffer.from('---\nname: local-guide\n---\nInstructions').toString('base64') }],
+    }) });
+    if (!skillContent) throw new Error('Invalid Skill fixture');
     vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
       expect(String(url).startsWith(base)).toBe(true);
+      const path = new URL(url).pathname;
+      if (path === '/v1/features' || path === '/features') return { status: 200, data: { features: {}, capabilities: {} } };
       expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+      if (path === '/v2/account/settings') {
+        settingsRead.resolve();
+        return settingsResponse.promise;
+      }
+      if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(url, [{
+        id: artifactId, ownerAccountId: 'skill-account', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
+        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, header: encodePlainArtifactStoredContent({
+          ...skillHeader, skillListSummary: buildSkillListSummaryV1(skillContent),
+        }), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+      }]) };
       const sourceMachine = { ...machine, active: !offline, activeAt: offline ? 0 : machine.activeAt };
       if (String(url).includes('/v1/machines') && config?.headers?.Accept !== 'application/json;happier-machine-projection=host-facts') {
         machineRead.fullProjectionReads += 1;
@@ -151,7 +182,8 @@ describe('Account plugin skill sources', () => {
       if (String(url) === `${base}/v1/machines/read-batch`) {
         const request = MachineReadBatchRequestV1Schema.parse(input);
         expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
-        expect(config?.headers?.Accept).toBe('application/json;happier-machine-projection=host-facts');
+        // The batch knows this compact projection; any other label gets every private body.
+        expect(config?.headers?.Accept).toBe(MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1);
         const rows = request.machineIds.filter(id => id === machine.id || scaledUnrelated && unrelatedMachineIds.includes(id))
           .map(id => ({ ...machine, id, active: !offline, activeAt: offline ? 0 : machine.activeAt }));
         machineRead.rows += rows.length;
@@ -210,6 +242,26 @@ describe('Account plugin skill sources', () => {
       const fromA = await read();
       expect(fromA).toContainEqual(expect.objectContaining({ skillId, provenance: { kind: 'plugin', pluginId,
         occurrenceId } }));
+      await withConfiguredDaemonTestHome({
+        prefix: 'happier-cold-create-by-skill-', env: { HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto' },
+      }, () => runWithServerHttpBaseUrl(base, async () => {
+        await writeCredentialsTokenOnly(credentials);
+        const settings = await bootstrapAccountSettingsContext({ credentials, mode: 'fast', refresh: 'auto' });
+        try {
+          expect(settings.source).toBe('none');
+          expect(settings.whenRefreshed).not.toBeNull();
+          await settingsRead.promise;
+          const { spawnRequest } = parseSessionCreateSpawnOptions(['create', '--path', homeB,
+            '--agent', 'agent:happier.agent.claude/claude', '--machine-id', 'source-A',
+            '--skill', 'local-guide', '--skill', 'check']);
+          await expect(normalizeSessionCreateSpawnRequest(spawnRequest)).resolves.toMatchObject({
+            input: { capabilitySelection: { skills: { forceIncludeSkillIds: [artifactId, skillId] } } },
+          });
+        } finally {
+          settingsResponse.resolve({ status: 200, data: { version: 1, content: null } });
+          await settings.whenRefreshed;
+        }
+      }));
       unrelatedOffline = true;
       const readAvailable = () => runWithServerHttpBaseUrl(base, async () => {
         setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,

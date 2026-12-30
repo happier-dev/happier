@@ -1,21 +1,31 @@
-import { comparePendingRequestsByAge, type SessionPendingRequest } from '@happier-dev/session-core/pending';
+import type { PendingRequestOccurrence, SessionPendingRequest } from '@happier-dev/session-core/pending';
+import { comparePendingOccurrences, type PendingOccurrenceKind, type PendingOccurrenceOrder } from '../presentation/rankPendingOccurrences';
 import { areSessionAddressesEqual, sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
-import type { SessionPresentationRecord } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
+import { createSessionListPresentationSource, type SessionListPresentationSource, type SessionPresentationRecord } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { readSessionPersonalAttentionExpirationsForViewer, resolveSessionPersonalAttentionForViewer } from '@/sync/domains/session/readState/sessionViewerAttention';
-import { isTranscriptPendingRequestAnswerable as isPendingNavigationRequestAnswerable } from '@/utils/sessions/deriveTranscriptInteraction';
+import { deriveTranscriptInteractionFromSession, isTranscriptPendingRequestAnswerable as isPendingNavigationRequestAnswerable } from '@/utils/sessions/deriveTranscriptInteraction';
 import { isSessionContentReadable, readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
 import type { ActivityAttentionSource } from './activityAttentionSourceTypes';
-import { collectSourceSessions } from './buildActivityOverviewFromSource';
+import { collectSourceSessions, readActivityRequestMachineReachability, readHydratedSourceSession } from './buildActivityOverviewFromSource';
 
 /** What the session waits on, from the same viewer attention that admits it (a permission wins over input). */
 export type PendingNavigationWaitsFor = 'permission' | 'input';
-export type PendingNavigationCandidate = Readonly<{ address: SessionAddress; session: SessionPresentationRecord; waitsFor: PendingNavigationWaitsFor }>;
+export type PendingNavigationCandidate = Readonly<{
+    address: SessionAddress;
+    session: SessionPresentationRecord;
+    waitsFor: PendingNavigationWaitsFor;
+    hasPendingInput: boolean;
+    presentationSource?: SessionListPresentationSource;
+}>;
+
 export type PendingNavigationTarget = Readonly<{
     address: SessionAddress;
     requestId: string;
     requestKind: SessionPendingRequest['kind'];
+    requestClass: PendingOccurrenceKind;
     requestSource?: string;
     createdAt: number | null;
+    occurrence?: PendingRequestOccurrence;
 }>;
 
 export { isPendingNavigationRequestAnswerable };
@@ -35,31 +45,40 @@ export type PendingNavigationEntry = Readonly<{ candidate: PendingNavigationCand
 export function classifyPendingNavigationCandidates(source: ActivityAttentionSource, nowMs: number,
     addresses?: readonly SessionAddress[]): ReadonlyMap<string, PendingNavigationEntry> {
     const entries = new Map<string, PendingNavigationEntry>();
-    for (const { address, session, presentationSource } of collectSourceSessions(source, false, true, addresses)) {
+    for (const entry of collectSourceSessions(source, false, true, addresses)) {
+        const { address, session, presentationSource } = entry;
         if (!isSessionContentReadable(readSessionContentAvailability(session))) continue;
         // Explicit messages avoid borrowing an active Home's same-ID transcript. This
         // summary-only projection must never hydrate or scan messages just to count.
-        const attention = resolveSessionPersonalAttentionForViewer(session, nowMs, [], undefined, undefined, presentationSource);
-        // The list producer suppresses inactive native prompts, retaining only
-        // shared-metadata Action confirmations in its permission summary.
+        const machineReachability = readActivityRequestMachineReachability(source, entry, true);
+        const attention = resolveSessionPersonalAttentionForViewer(session, nowMs, [], undefined, undefined, presentationSource,
+            undefined, machineReachability);
+        if (attention.presentation === 'status_only'
+            || (!attention.reasons.includes('permission_required') && !attention.reasons.includes('user_action_required'))) continue;
         const active = presentationSource?.lifecycle.active ?? session.active;
-        const interaction = { active, access: session.access };
+        const interaction = session.active === active ? session : { ...session, active };
+        const transcript = deriveTranscriptInteractionFromSession(interaction, machineReachability);
+        // A summary has no request identity. Detail admission checks the exact request before navigating.
+        const waitsForMachine = transcript.machineOffline && transcript.permissionDisabledReason !== 'inactive';
         const inactiveAction = active !== true
             && source.sessionListRowsByServerId[address.serverId]?.[address.sessionId]?.hasPendingPermissionRequests === true;
-        const permission = attention.reasons.includes('permission_required') && isPendingNavigationRequestAnswerable(interaction, {
-            kind: 'permission', ...(inactiveAction ? { source: 'happier_action' } : {}),
-        });
-        const input = attention.reasons.includes('user_action_required') && isPendingNavigationRequestAnswerable(interaction, { kind: 'user_action' });
+        const permission = attention.reasons.includes('permission_required') && ((waitsForMachine && transcript.canApprovePermissions)
+            || isPendingNavigationRequestAnswerable(interaction, { kind: 'permission', ...(inactiveAction ? { source: 'happier_action' } : {}) }));
+        const input = attention.reasons.includes('user_action_required') && (waitsForMachine || transcript.processLost ? transcript.canSendMessages
+            : isPendingNavigationRequestAnswerable(interaction, { kind: 'user_action' }));
         if (!permission && !input) continue;
-        if (attention.presentation === 'status_only') continue;
         let nextAttentionBoundaryMs: number | null = null;
         for (const expiresAtMs of readSessionPersonalAttentionExpirationsForViewer(session, nowMs, [], presentationSource)) {
             if (expiresAtMs > nowMs && (nextAttentionBoundaryMs === null || expiresAtMs < nextAttentionBoundaryMs)) {
                 nextAttentionBoundaryMs = expiresAtMs;
             }
         }
+        const held = input && presentationSource && !presentationSource.baseSession ? readHydratedSourceSession(source, address) : null;
+        const requestSource = held && presentationSource ? createSessionListPresentationSource(presentationSource.row, {
+            serverId: address.serverId, baseSession: held,
+        }) : presentationSource;
         entries.set(sessionAddressKey(address), {
-            candidate: { address, session, waitsFor: permission ? 'permission' : 'input' },
+            candidate: { address, session, waitsFor: permission ? 'permission' : 'input', hasPendingInput: input, presentationSource: requestSource },
             nextAttentionBoundaryMs,
         });
     }
@@ -84,18 +103,15 @@ export function buildPendingNavigationOverviewFromSource(params: Readonly<{
     return { candidates, nextAttentionBoundaryMs };
 }
 
-export function selectPendingNavigationTarget(targets: readonly PendingNavigationTarget[]): PendingNavigationTarget | null {
-    let oldest: PendingNavigationTarget | null = null;
+export function selectPendingNavigationTarget<T extends PendingNavigationTarget>(
+    targets: readonly T[], order?: PendingOccurrenceOrder,
+): T | null {
+    let first: T | null = null;
     for (const target of targets) {
-        if (oldest === null) {
-            oldest = target;
-            continue;
-        }
-        const age = comparePendingRequestsByAge(
-            { id: target.requestId, createdAt: target.createdAt },
-            { id: oldest.requestId, createdAt: oldest.createdAt },
-        );
-        if (age < 0 || (age === 0 && sessionAddressKey(target.address) < sessionAddressKey(oldest.address))) oldest = target;
+        if (!first || comparePendingOccurrences(
+            { ...target.address, kind: target.requestClass, requestId: target.requestId, createdAt: target.createdAt },
+            { ...first.address, kind: first.requestClass, requestId: first.requestId, createdAt: first.createdAt }, order,
+        ) < 0) first = target;
     }
-    return oldest;
+    return first;
 }

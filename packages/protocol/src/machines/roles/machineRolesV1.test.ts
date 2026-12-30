@@ -5,7 +5,6 @@ import {
   CORE_MACHINE_ROLE_IDS_V1,
   MachineRoleDeclarationV1Schema,
   isMachineRoleActiveV1,
-  matchesManagedMachineEnrollmentRolesV1,
   mutateMachineRolesV1,
   projectMachineRolesListV1,
   readMachineRolesV1,
@@ -92,15 +91,6 @@ describe('Machine roles policy', () => {
     expect(resolveManagedMachineEnrollmentRolesV1(deployTarget, 'created')).toEqual({ active: ['deployments', 'sessions'] });
     expect(resolveManagedMachineEnrollmentRolesV1(deployTarget, 'created', true)).toEqual({ active: ['deployments', 'sessions', 'broker'] });
     expect(resolveManagedMachineEnrollmentRolesV1(deployTarget, undefined, true)).toEqual({ active: ['deployments', 'sessions'] });
-  });
-
-  it('lets a creation child write only its reviewed seed over the missing field', () => {
-    const target = { homeId: 'home', machineId: 'm1', enrollmentIdentity: { kind: 'guestProcess' as const, role: 'sandbox' as const } };
-    const seed = { serverId: 'home', machineId: 'm1', expectedMetadataVersion: 0, expectedPolicy: { active: allCore }, policy: { active: ['sessions'] } };
-    expect(matchesManagedMachineEnrollmentRolesV1(target, seed)).toBe(true);
-    // Sandboxes may hold broker later (not forbidden), but creation seeds only its reviewed default.
-    expect(matchesManagedMachineEnrollmentRolesV1(target, { ...seed, policy: { active: ['sessions', 'broker'] } })).toBe(false);
-    expect(matchesManagedMachineEnrollmentRolesV1(target, { ...seed, machineId: 'm2' })).toBe(false);
   });
 
   it('writes through field CAS and rebases unrelated metadata edits', async () => {

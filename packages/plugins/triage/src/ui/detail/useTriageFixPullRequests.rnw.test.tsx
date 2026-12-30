@@ -4,7 +4,7 @@ import { act } from 'react';
 import { createPluginUiActionControlTestHost, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import { defineUiSurface } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { useTriageFixPullRequests } from './useTriageFixPullRequests.js';
 import { TriageFixPullRequests } from './fixPullRequests.js';
@@ -53,4 +53,59 @@ describe('host-owned fix-PR write', () => {
       expect(reads).toBe(2);
     } finally { await act(async () => { await fixture.dispose(); }); }
   });
+});
+
+it('identifies same-titled pull requests by repository in More and links the selected one', async () => {
+  const ref = { source: { pluginId: 'happier.example.source', localId: 'example-forge' }, kindId: 'pull-request' };
+  const entryRef = { ...ref, kindId: 'issue', collisionScope: 'example/issues', entryId: '1' };
+  const linked = {
+    entryRef: { ...ref, collisionScope: 'example/initial', entryId: '5' },
+    origins: ['user'],
+    status: 'open',
+    display: { title: 'Initial fix', scopeLabel: 'example/initial' },
+  };
+  const title = 'Update validation';
+  const pickable = ['example/web', 'example/cli'].map(scopeLabel => ({
+    entryRef: { ...ref, collisionScope: scopeLabel, entryId: '17' }, title, scopeLabel,
+  }));
+  const selected = pickable[1]!;
+  const display = { title: 'Report', scopeLabel: 'example/issues' };
+  const writes: unknown[] = [];
+  const fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'fix-pr-menu', mountNonce: 'fix-pr-menu-mount' },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surfaceContext: createSurfaceContextFixture(),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+    surface: defineUiSurface(() => {
+      const state = useTriageFixPullRequests({ entryRef, display });
+      return state === null ? null : <TriageFixPullRequests state={state} pickable={pickable} />;
+    }),
+    handlers: { executeAction: ({ action, input }) => {
+      if (action === TRIAGE_READ_FIX_PULL_REQUESTS_ACTION_LOCAL_ID_V1) {
+        const candidates = writes.length === 0 ? [linked] : [
+          linked,
+          { ...linked, entryRef: selected.entryRef, display: { title, scopeLabel: selected.scopeLabel } },
+        ];
+        return { v: 1, candidates, primary: linked, incomplete: false };
+      }
+      if (action === TRIAGE_SET_FIX_PULL_REQUEST_ACTION_LOCAL_ID_V1) {
+        writes.push(input);
+        return { v: 1, status: 'linked' };
+      }
+      throw new Error(`Unexpected Action ${String(action)}`);
+    } },
+  });
+  try {
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'More for Initial fix' })); });
+    await expect(fixture.getByText('example/web')).resolves.toBeDefined();
+    await expect(fixture.getByText('example/cli')).resolves.toBeDefined();
+    await act(async () => {
+      await fixture.press(await fixture.getByRole('menuitem', { name: 'Update validation · example/cli' }));
+    });
+    await vi.waitFor(() => expect(writes).toEqual([{
+      v: 1, linked: true, entryRef, displayAtMark: display,
+      fixPullRequest: selected.entryRef, displayAtLink: { title, scopeLabel: selected.scopeLabel },
+    }]));
+    await expect(fixture.getByText('example/cli')).resolves.toBeDefined();
+  } finally { await act(async () => { await fixture.dispose(); }); }
 });

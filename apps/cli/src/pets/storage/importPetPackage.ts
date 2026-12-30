@@ -38,6 +38,8 @@ async function cleanupCreatedDestination(input: Readonly<{
 export async function importPetPackage(input: Readonly<{
   target: 'local' | 'account';
   packagePath: string;
+  /** The package the person was shown; one that changed since is not added in its place. */
+  shownDigest?: string;
   managedRoot?: string;
   petsSyncEnabled?: boolean;
   maxImportedPetsPerDevice?: number;
@@ -51,6 +53,9 @@ export async function importPetPackage(input: Readonly<{
   const validation = await validatePetPackage({ packagePath: input.packagePath, strict: true });
   if (!validation.ok) {
     return { ok: false, errorCode: 'validation_failed', error: 'Pet package validation failed.', validation };
+  }
+  if (input.shownDigest !== undefined && validation.digest !== input.shownDigest) {
+    return { ok: false, errorCode: 'validation_failed', error: 'The pet changed after it was shown.' };
   }
 
   if (input.target === 'account') {

@@ -6,14 +6,23 @@ import { configureConnectedServerSocketBoundary, installDisconnectedServerSocket
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { BUILT_IN_SETTINGS_DECLARATIONS_V1, buildBuiltInAccountSettingMutationV1, readBuiltInAccountSettingValueV1, readBuiltInSettingDeclarationV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { settingsParse } from '@/sync/domains/settings/settings';
+import { settingsParse, type Settings } from '@/sync/domains/settings/settings';
+import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { storage } from '@/sync/domains/state/storage';
-import { loadPendingAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
+import { loadPendingAccountSettings, savePendingAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
+import { pendingAccountSettingsKey } from '@/sync/domains/state/pendingAccountSettingsPersistence';
+import { getPersistenceStorage, getPersistenceStorageWebKey } from '@/sync/domains/state/persistenceStorage';
 import { resetAccountSettingsRawSnapshotsForTests } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { isAccountSettingAllowedToWait } from '@/sync/ops/actions/settingsDeclarationAction';
 
 const modal = vi.hoisted(() => ({ alert: vi.fn() }));
+/** The browser window that carries what other tabs store. */
+const browser = vi.hoisted(() => {
+    const window = Object.assign(new EventTarget(), { localStorage: {}, location: { href: 'https://app.test/' } });
+    vi.stubGlobal('window', window);
+    return window;
+});
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: { alert: modal.alert } }).module);
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -82,6 +91,8 @@ function createHome(serverUrl: string) {
             await settingsSync.invalidateAndAwait();
             opened.push(page.dispose);
             return { scope, close: page.dispose, sync: () => settingsSync.invalidateAndAwait(),
+                applyQuietly: (delta: Partial<Settings>) => sync.applySettings(delta, { expectedSettingsScope: scope }),
+                choose: (delta: Partial<Settings>) => sync.applyOwnAccountSetting(scope, () => delta),
                 set: (anchor: string, value: unknown, caller: Partial<ActionExecutorContext> = {}) => createFrontDoorActionExecute()(
                     'settings.set', { anchor, value }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
                         serverId: scope.serverId, expectedAccountId: scope.accountId, ...caller }) };
@@ -90,6 +101,10 @@ function createHome(serverUrl: string) {
     return home;
 }
 
+/** The browser tells this tab that another one changed what waits on this device. */
+const announceOtherTab = (scope: AccountSettingsScope) => browser.dispatchEvent(Object.assign(new Event('storage'), {
+    key: getPersistenceStorageWebKey(pendingAccountSettingsKey(scope)), storageArea: browser.localStorage,
+}));
 const opened: Array<() => Promise<void>> = [];
 const singleKey = () => storage.getState().settings.keyboardSingleKeyShortcutsEnabled;
 afterEach(async () => {
@@ -129,6 +144,116 @@ describe('a person changes one of their own settings', () => {
         await page.sync();
         expect(home.document('offline-account').writes).toHaveLength(1);
         expect(singleKey()).toBe(true);
+    });
+
+    it('keeps a change waiting in another tab and sends both after a reload', async () => {
+        const home = createHome('https://own-setting-two-tabs.test');
+        const page = await home.open('two-tabs-account');
+        home.saves = 'offline';
+        // The other tab opened with the same empty record and wrote its own change into it.
+        savePendingAccountSettings(page.scope, { analyticsOptOut: true });
+        expect(await page.set('keyboard.singleKey', true)).toMatchObject({ ok: true });
+        expect(loadPendingAccountSettings(page.scope)).toEqual({ analyticsOptOut: true, keyboardSingleKeyShortcutsEnabled: true });
+        await page.close();
+
+        home.saves = 'accept';
+        const reloaded = await home.open('two-tabs-account');
+        expect(storage.getState().settings).toMatchObject({ analyticsOptOut: true, keyboardSingleKeyShortcutsEnabled: true });
+        await reloaded.sync();
+        expect(home.document('two-tabs-account').raw).toMatchObject({ analyticsOptOut: true, keyboardSingleKeyShortcutsEnabled: true });
+        expect(loadPendingAccountSettings(reloaded.scope)).toEqual({});
+    });
+
+    it('stops reporting at once when another tab switched it off while the Home is away', async () => {
+        const home = createHome('https://own-setting-other-tab.test');
+        const page = await home.open('other-tab-account');
+        home.saves = 'offline';
+        expect(storage.getState().settings.analyticsOptOut).toBe(false);
+        savePendingAccountSettings(page.scope, { analyticsOptOut: true, crashReportsOptOut: true });
+        announceOtherTab(page.scope);
+        expect(storage.getState().settings).toMatchObject({ analyticsOptOut: true, crashReportsOptOut: true });
+        // This tab sends nothing of its own.
+        expect(home.attempts).toBe(0);
+    });
+
+    describe.each([
+        { last: 'off', older: { analyticsOptOut: false, crashReportsOptOut: false }, newer: { analyticsOptOut: true, crashReportsOptOut: true } },
+        { last: 'allow', older: { analyticsOptOut: true, crashReportsOptOut: true }, newer: { analyticsOptOut: false, crashReportsOptOut: false } },
+    ])('when another tab chose $last after this one chose the opposite', ({ last, older, newer }) => {
+        /** The Home has `newer` already when this tab chooses `older`. */
+        const start = async (name: string) => {
+            const home = createHome(`https://own-setting-last-${name}-${last}.test`);
+            Object.assign(home.document('last-account').raw, newer);
+            const page = await home.open('last-account');
+            return { home, page };
+        };
+
+        it.each([
+            { then: 'still waits', cleared: false, reload: false }, { then: 'is what the Home has', cleared: true, reload: false },
+            { then: 'still waits, after a reload', cleared: false, reload: true },
+        ])('keeps the last choice when it $then', async ({ cleared, reload }) => {
+            const { home, page } = await start(`${cleared}-${reload}`);
+            home.saves = 'offline';
+            page.choose(older);
+            await vi.waitFor(() => expect(home.attempts).toBeGreaterThan(0), { timeout: 5_000 });
+            expect(storage.getState().settings).toMatchObject(older);
+            savePendingAccountSettings(page.scope, newer);
+            announceOtherTab(page.scope);
+            expect(storage.getState().settings).toMatchObject(newer);
+            if (cleared) {
+                savePendingAccountSettings(page.scope, {});
+                announceOtherTab(page.scope);
+                expect(storage.getState().settings).toMatchObject(newer);
+            }
+            if (reload) await page.close();
+            home.saves = 'accept';
+            const current = reload ? await home.open('last-account') : page;
+            await current.sync();
+            // A choice still waiting is sent, equal or not; nothing goes out once it is confirmed.
+            expect(home.document('last-account').writes).toEqual(cleared ? [] : [expect.objectContaining(newer)]);
+            expect(home.document('last-account').raw).toMatchObject(newer);
+            expect(storage.getState().settings).toMatchObject(newer);
+            expect(loadPendingAccountSettings(current.scope)).toEqual({});
+        });
+
+        it('does not send its own again when the other tab was faster', async () => {
+            const { home, page } = await start('race');
+            home.saves = 'hold';
+            page.choose(older);
+            await vi.waitFor(() => expect(home.attempts).toBe(1), { timeout: 5_000 });
+            // The other tab's choice reaches the Home while this one's is still on its way.
+            const document = home.document('last-account');
+            document.version += 1;
+            savePendingAccountSettings(page.scope, {});
+            home.saves = 'accept';
+            home.late.resolve(Response.json({ success: false, error: 'version-mismatch', currentVersion: document.version,
+                currentContent: { t: 'plain', v: document.raw } }));
+            await page.sync();
+            expect(document.writes).toEqual([]);
+            expect(document.raw).toMatchObject(newer);
+            expect(storage.getState().settings).toMatchObject(newer);
+        });
+    });
+
+    it('still sends a change this device has no room for', async () => {
+        const home = createHome('https://own-setting-full-device.test');
+        const page = await home.open('full-device-account');
+        const persistence = getPersistenceStorage();
+        const store = persistence.set.bind(persistence);
+        const full = vi.spyOn(persistence, 'set').mockImplementation((key, value) => {
+            if (key === pendingAccountSettingsKey(page.scope)) throw new Error('This device is full.');
+            store(key, value);
+        });
+        try {
+            page.applyQuietly({ keyboardSingleKeyShortcutsEnabled: true });
+            expect(singleKey()).toBe(true);
+            await vi.waitFor(() => expect(home.document('full-device-account').raw.keyboardSingleKeyShortcutsEnabled).toBe(true), { timeout: 5_000 });
+            await page.sync();
+            expect(home.attempts).toBe(1);
+            expect(singleKey()).toBe(true);
+        } finally {
+            full.mockRestore();
+        }
     });
 
     it.each([400, 403, 'too large'] as const)('shows the Home value and the reason again when the Home finally refuses (%s)', async status => {

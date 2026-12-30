@@ -35,8 +35,10 @@ describe('session open latch', () => {
         expect(latch.initialFillStatus()).toBe('idle');
         expect(latch.onHostFacts({ ...facts, isLoaded: true }).effects).toContainEqual({ type: 'request-initial-fill' });
         expect(latch.markInitialFillInProgress('session-a')).toBe(true);
-        // A fill that actually started still has bounded authority.
-        expect(latch.onHostFacts({ ...facts, isLoaded: true, nowMs: 11_002 }).phase).toBe('done');
+        expect(latch.onHostFacts({ ...facts, isLoaded: true, nowMs: 11_002 }).phase).toBe('positioning');
+        const page = { ...facts, isLoaded: true, contentHeight: 1200, itemCount: 3, isScrollable: true };
+        expect(latch.onHostFacts({ ...page, nowMs: 12_000 }).phase).toBe('positioning');
+        expect(latch.onHostFacts({ ...page, nowMs: 22_000 }).phase).toBe('done');
     });
 
     it('still expires anchored confirmation after its real fill settles', () => {
@@ -44,7 +46,7 @@ describe('session open latch', () => {
         latch.arm(armInput({ entryKind: 'anchored', webOpenPhaseDeadlineDelayMs: 10_000 }));
         latch.markInitialFillInProgress('session-a');
         expect(latch.onInitialFillSettled({ sessionId: 'session-a', nowMs: 1_100 }).phase).toBe('confirming');
-        expect(latch.onHostFacts({
+        const page = {
             contentHeight: 1200,
             isLoaded: true,
             isNearOlderEdge: false,
@@ -53,7 +55,9 @@ describe('session open latch', () => {
             layoutHeight: 600,
             nowMs: 11_001,
             sessionId: 'session-a',
-        }).phase).toBe('done');
+        };
+        expect(latch.onHostFacts(page).phase).toBe('confirming');
+        expect(latch.onHostFacts({ ...page, nowMs: 21_001 }).phase).toBe('done');
     });
 
     it('arms once for a session and emits a single arm reset plan', () => {

@@ -1,14 +1,20 @@
+import { getAgentSessionModeDescriptor } from '@happier-dev/agents';
+import { PLAN_WRITE_REFUSED_REASON_V1, READ_ONLY_WRITE_REFUSED_REASON_V1 } from '@happier-dev/protocol/sessions/permissions/v1';
+import { namespaceSidechainCallId } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
+import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
 import { describe, expect, it, vi } from 'vitest';
 
 import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry.testkit';
+import { observeWorkflowDetachedExecutionRunInput } from '@/daemon/workflows/stepExecution';
 
-import { withCustomAcpEngine } from './acp';
+import { withCustomAcpEngine, withRecordedCopilotEngine, withRecordedKimiEngine, withRecordedQwenEngine } from './acp';
+import deniedTurns from './recordings/acp-denied-turns.json';
 import { createRunParentSession, openSession, startRun } from './host';
 
 describe.each([
   ['Session', openSession],
   ['detached kept Run', startRun],
-  ['one-time Run', (engine: Parameters<typeof startRun>[0], text: string) => startRun(engine, text, { bounded: true })],
+  ['one-time Run', (engine: Parameters<typeof startRun>[0], text: string) => startRun(engine, text, { bounded: true, workflowRunId: 'workflow-acp-stop-reason' })],
 ] as const)('ACP stop reasons in a %s', (surface, start) => {
   it('explains a provider refusal', () => withCustomAcpEngine(async engine => {
     const conversation = await start(engine, 'First message');
@@ -20,22 +26,82 @@ describe.each([
     } finally { await conversation.dispose(); }
   }));
 
-  it('explains an empty end_turn while keeping the turn completed', () => withCustomAcpEngine(async engine => {
+  it('settles a silent end_turn according to its surface', () => withCustomAcpEngine(async engine => {
     const conversation = await start(engine, 'First message');
     try {
       await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
       await engine.vendor.replay!([{ id: '$prompt', result: { stopReason: 'end_turn' } }]);
-      expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
-      const notice = 'finished without returning an answer';
-      if (surface === 'Session') await vi.waitFor(() => expect(conversation.shown()).toContain(notice), { timeout: 15_000 });
-      // A Run's text is its result; whoever reads it must not take our sentence for the Agent's answer.
-      else expect(conversation.shown()).not.toContain(notice);
+      if ('readRun' in conversation) {
+        expect(await conversation.outcome()).toEqual({ status: 'failed', reason: 'The agent finished without returning an answer.' });
+        if (surface === 'one-time Run') await conversation.waitForRunTerminal();
+        const run = conversation.readRun()!;
+        const input = run.inputTurns!.last!;
+        expect(input).toMatchObject({ state: 'failed', error: { code: 'acp_empty_provider_response' } });
+        expect(input.result).toBeUndefined();
+        if (surface === 'one-time Run') {
+          const observation = await observeWorkflowDetachedExecutionRunInput({
+            runId: run.runId, localInputId: input.inputIds[0]!, get: conversation.readRunResponse,
+          });
+          expect(observation).toMatchObject({
+            kind: 'failed', code: 'acp_empty_provider_response', message: 'The agent finished without returning an answer.',
+          });
+          expect(observation).not.toHaveProperty('result');
+        }
+      } else {
+        expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+        await vi.waitFor(() => expect(conversation.shown()).toContain('The agent finished without returning an answer.'), { timeout: 15_000 });
+      }
       expect(engine.vendor.prompts).toHaveLength(1);
     } finally { await conversation.dispose(); }
   }));
 });
 
-it('completes silent turns without an answer in a Session-owned kept ACP Run', () => withCustomAcpEngine(async engine => {
+describe.each([
+  {
+    agent: 'Copilot', withEngine: withRecordedCopilotEngine,
+    retry: 'Info: Request failed due to a transient API error. Retrying...',
+  },
+  {
+    agent: 'Kimi', withEngine: withRecordedKimiEngine,
+    retry: '\n\nModel request failed; retrying (attempt 2) · in 1s · overloaded · Overloaded\n\n',
+  },
+])('$agent resumes an interrupted answer', ({ withEngine, retry }) => {
+  const draft = 'The first unfinished';
+  const answer = 'The complete answer.';
+  const chunk = (text: string, messageId?: string) => ({
+    update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text },
+      ...(messageId === undefined ? {} : { messageId }) },
+  });
+  const recovery = () => [
+    chunk(draft, 'first-attempt'), chunk(retry), chunk(answer, 'replacement-attempt'), { stopReason: 'end_turn' },
+  ];
+
+  it('keeps only the replacement in the Session', () => withEngine(recovery)(async engine => {
+    const session = await openSession(engine, 'Report what happened.');
+    try {
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
+      const texts = session.readAppTranscriptSources().rows.flatMap(row =>
+        row.role === 'agent' ? row.content.flatMap(item => item.type === 'text' ? [item.text] : []) : []);
+      expect(texts.join('')).toBe(answer);
+    } finally { await session.dispose(); }
+  }));
+
+  it('returns only the replacement to a Workflow', () => withEngine(recovery)(async engine => {
+    const run = await startRun(engine, 'Report what happened.', {
+      bounded: true, workflowRunId: 'workflow-recovered-answer',
+    });
+    try {
+      expect(await run.outcome()).toMatchObject({ status: 'completed' });
+      const saved = run.readRun()!;
+      const observation = await observeWorkflowDetachedExecutionRunInput({
+        runId: saved.runId, localInputId: saved.inputTurns!.last!.inputIds[0]!, get: run.readRunResponse,
+      });
+      expect(observation).toMatchObject({ kind: 'completed', result: answer });
+    } finally { await run.dispose(); }
+  }));
+});
+
+it('fails a Session-owned kept ACP Run when its next turn is silent', () => withCustomAcpEngine(async engine => {
   const conversation = await startRun(engine, 'First message', { attached: createRunParentSession(engine) });
   try {
     await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
@@ -47,16 +113,11 @@ it('completes silent turns without an answer in a Session-owned kept ACP Run', (
     await conversation.send('Finish silently');
     await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2), { timeout: 15_000 });
     await engine.vendor.finishTurn();
-    expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
-    expect(conversation.readRun()).toMatchObject({ status: 'running', inputTurns: { last: { state: 'completed' } } });
-    expect(conversation.readRun()?.inputTurns?.last?.result).toEqual({ kind: 'text', value: '' });
-
-    await conversation.send('Answer again');
-    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(3), { timeout: 15_000 });
-    await engine.vendor.say('The next answer');
-    await engine.vendor.finishTurn();
-    expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
-    expect(conversation.readRun()?.inputTurns?.last?.result).toEqual({ kind: 'text', value: 'The next answer' });
+    expect(await conversation.outcome()).toMatchObject({ status: 'failed', reason: 'The agent finished without returning an answer.' });
+    expect(conversation.readRun()).toMatchObject({ status: 'failed', inputTurns: {
+      last: { state: 'failed', error: { code: 'acp_empty_provider_response' } },
+    } });
+    expect(conversation.readRun()?.inputTurns?.last?.result).toBeUndefined();
   } finally { await conversation.dispose(); }
 }));
 
@@ -170,3 +231,109 @@ describe.each([
     } finally { await conversation.dispose(); }
   }));
 });
+
+// Real ACP turns captured with the loopback model. The replay waits for the recorded permission reply.
+describe.each([
+  { name: 'Copilot', withEngine: withRecordedCopilotEngine(() => deniedTurns.copilot) },
+  { name: 'Qwen', withEngine: withRecordedQwenEngine(() => deniedTurns.qwen) },
+])('$name ends after the person says No', ({ withEngine }) => {
+  it.each(['Session', 'kept Run', 'one-task Run'] as const)('settles a %s after its pre-tool narration', surface =>
+    withEngine(async engine => {
+      const conversation = surface === 'Session'
+        ? await openSession(engine, 'Inspect the workspace.')
+        : await startRun(engine, 'Inspect the workspace.', surface === 'one-task Run'
+          ? { bounded: true, workflowRunId: 'workflow-refused-tool' }
+          : {});
+      try {
+        await vi.waitFor(() => expect(conversation.openAsks).toBe(1));
+        await conversation.answer('denied');
+        if (surface === 'Session') {
+          expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+        } else if (surface === 'kept Run') {
+          expect(await conversation.outcome()).toMatchObject({ status: 'cancelled' });
+        } else {
+          expect(await conversation.outcome()).toMatchObject({ status: 'failed' });
+          if (!('readRun' in conversation)) throw new Error('Expected the Workflow Run');
+          const run = conversation.readRun()!;
+          const input = run.inputTurns!.last!;
+          const result = await observeWorkflowDetachedExecutionRunInput({
+            runId: run.runId, localInputId: input.inputIds[0]!, get: conversation.readRunResponse,
+          });
+          expect(result).toMatchObject({ kind: 'failed', code: 'execution_run_tool_refused' });
+          expect(result).not.toHaveProperty('result');
+        }
+      } finally { await conversation.dispose(); }
+    }));
+});
+
+it.each([{}, { bounded: true }] as const)('fails a read-only Copilot Run that stops at a refused edit (%j)', options =>
+  withRecordedCopilotEngine(() => deniedTurns.copilotReadOnly)(async engine => {
+    const run = await startRun(engine, 'Inspect the workspace.', { ...options, permissionMode: 'read_only' });
+    try {
+      expect(await run.outcome()).toMatchObject({ status: 'failed', reason: expect.stringContaining('This Run is read-only') });
+      expect(run.openAsks).toBe(0);
+      expect(run.readRun()?.inputTurns?.last).toMatchObject({ state: 'failed', error: { code: 'execution_run_tool_refused' } });
+    } finally { await run.dispose(); }
+  }));
+
+it('completes when Kimi gives an answer after the refusal', () =>
+  withRecordedKimiEngine(() => deniedTurns.kimiContinued)(async engine => {
+    const run = await startRun(engine, 'Inspect the workspace.', { bounded: true, permissionMode: 'read_only' });
+    try {
+      expect(await run.outcome()).toMatchObject({ status: 'completed' });
+      expect(run.readRun()?.inputTurns?.last?.result).toMatchObject({ kind: 'text', value: expect.stringContaining('SAYLAST.') });
+    } finally { await run.dispose(); }
+  }));
+
+const copilotPlanMode = getAgentSessionModeDescriptor('copilot').planModeId!;
+
+it.each([
+  { label: 'Read only', permissionMode: 'read_only', selectedMode: undefined, reason: READ_ONLY_WRITE_REFUSED_REASON_V1 },
+  { label: 'Plan', permissionMode: 'plan', selectedMode: copilotPlanMode, reason: PLAN_WRITE_REFUSED_REASON_V1 },
+] as const)('stores and displays one refused Copilot write after the introduction in a delegated Run in $label', ({
+  permissionMode, selectedMode, reason,
+}) =>
+  withRecordedCopilotEngine(() => deniedTurns.copilotReadOnly.slice(4))(async engine => {
+    const run = await startRun({ ...engine, acpSessionModeId: selectedMode }, 'Write a short note.', {
+      exposeDrafts: true,
+      attached: createRunParentSession(engine),
+      delegatedByParent: true,
+      notifyParentOnCompletion: false,
+      ioMode: 'streaming',
+      permissionMode,
+    });
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      if (selectedMode) expect(engine.vendor.prompts[0]).toMatchObject({ mode: selectedMode });
+      expect(await run.outcome()).toMatchObject({ status: 'failed' });
+      expect(run.openAsks).toBe(0);
+      const { rows, sidechainId } = run.readRunTranscriptSources();
+      expect(sidechainId).toBeDefined();
+      const callId = namespaceSidechainCallId({ sidechainId: sidechainId!, toolCallId: 'call_7pzwsawz56' });
+      const contents = rows.filter(row => row.role === 'agent' && row.sidechainId === sidechainId)
+        .flatMap(row => row.role === 'agent' ? row.content : []);
+      const journal = contents.flatMap(content => {
+        if (content.type === 'text') return [content.text];
+        if (content.type === 'tool-call') return [content.permission ? `refusal:${content.permission.toolCallId}` : `call:${content.id}`];
+        if (content.type === 'tool-result') return [`result:${content.tool_use_id}`];
+        return [];
+      });
+      const toolRows = contents.filter(content => content.type === 'tool-call' && !content.permission);
+      expect.soft(toolRows.map(content => content.id), JSON.stringify(journal)).toEqual([callId]);
+      expect.soft(contents.flatMap(content => content.type === 'tool-result' ? [content.tool_use_id] : []), JSON.stringify(journal))
+        .toEqual([callId]);
+      const intro = contents.findIndex(content => content.type === 'text' && content.text.includes('SAYWRITE.'));
+      expect.soft(intro, JSON.stringify(journal)).toBeGreaterThanOrEqual(0);
+      expect.soft(intro, JSON.stringify(journal)).toBeLessThan(contents.indexOf(toolRows[0]!));
+      const state = createReducer();
+      reducer(state, rows, null, []);
+      const messages = projectSidechainMessages(state, sidechainId!);
+      const calls = messages.filter(message => message.kind === 'tool-call');
+      expect.soft(calls.map(message => message.tool)).toEqual([
+        expect.objectContaining({ id: callId, state: 'error', permission: expect.objectContaining({ reason }) }),
+      ]);
+      const narration = messages.findIndex(message => message.kind === 'agent-text' && message.text.includes('SAYWRITE.'));
+      expect.soft(narration).toBeGreaterThanOrEqual(0);
+      expect.soft(narration).toBeLessThan(messages.indexOf(calls[0]!));
+    } finally { await run.dispose(); }
+  }, undefined, ['default', copilotPlanMode]));

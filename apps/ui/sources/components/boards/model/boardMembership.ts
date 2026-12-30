@@ -8,6 +8,9 @@ import {
     type WorkBoardV1,
 } from '@happier-dev/protocol/boards/workBoardV1';
 import type { PluginWorkItemV1 } from '@happier-dev/protocol/plugins/contributions/workItems';
+import type { WorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
+
+export type BoardFilterRunRead = Readonly<Pick<WorkflowRunWindow, 'status' | 'failure'> & { retry: () => unknown }>;
 
 /** One item on a board, once, whatever brought it in. */
 export type BoardMember = Readonly<{
@@ -32,6 +35,8 @@ export type BoardMembership = Readonly<{
     refreshTaskItems?: () => void;
     /** The Work Items owner answered with incomplete source coverage. */
     taskItemsComplete?: boolean;
+    /** The Run read a filter or a section waits for or could not finish. */
+    filterRunRead?: BoardFilterRunRead;
 }>;
 
 /** Answered filter candidates whose membership remains unknown, never a negative match. */
@@ -44,6 +49,15 @@ export type BoardUndeterminedMembership = Readonly<{
     }>[];
 }>;
 export const NO_UNDETERMINED_BOARD_MEMBERSHIP: BoardUndeterminedMembership = Object.freeze({ count: 0, reasons: Object.freeze([]) });
+const UNREAD_RUNS: BoardUndeterminedMembership = Object.freeze({ count: 1,
+    reasons: Object.freeze([Object.freeze({ kind: 'workflow_run' as const, reason: 'filter_facts_unavailable' as const, count: 1 })]) });
+
+/** What qualifies the Board's counts: after a failed Run read they are a floor, though nobody knows how many Runs are missing. */
+export function readBoardCountQualifier(membership: Readonly<{
+    undetermined: BoardUndeterminedMembership; filterRunRead?: BoardFilterRunRead;
+}>): BoardUndeterminedMembership {
+    return membership.undetermined.count === 0 && membership.filterRunRead?.status === 'failed' ? UNREAD_RUNS : membership.undetermined;
+}
 
 /**
  * The live inputs of a board's source, each from its existing owner: Needs you from the Inbox model,

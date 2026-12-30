@@ -1,4 +1,5 @@
 import { createApprovalProfilePageTranslations } from '../approvalProfilePageTranslations.shared';
+import { fillCount } from '../fillTranslation';
 export const approvalProfilePage = createApprovalProfilePageTranslations({
     sectionDescription: "Um perfil define o que as sessões que o usam podem fazer.",
     offDescription: "Só as ações desta lista podem ser executadas. Todo o resto está desligado.",
@@ -16,7 +17,7 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     emptyExceptionsBody: "{name} funciona como as configurações da sua conta até você adicionar ações.",
     defaultTitle: "Padrão para as outras ações",
     defaultOff: "Desligadas (só o que eu adicionar)",
-    defaultOffDescription: "Tudo o que não está na lista fica desligado, inclusive ações adicionadas depois.",
+    defaultOffDescription: fillCount('pt', { other: "Tudo o que não está na lista ({count}) fica desligado, inclusive ações adicionadas depois." }),
     defaultInherit: "Herdar as configurações da minha conta",
     defaultInheritDescription: "Tudo o que não está na lista segue as configurações da sua conta.",
     remove: "Remover deste perfil",
@@ -34,6 +35,8 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     conflictTitle: "Este perfil mudou em outro lugar",
     conflictBody: "Suas alterações não podem ser salvas por cima. Cancele-as para ver o perfil atual e faça-as de novo.",
     widenTitle: "Permitir mais?",
+    widenTitleCount: fillCount('pt', { one: "Permitir mais {count} ação?", other: "Permitir mais {count} ações?" }),
+    widenConnectionsNamed: "Usam este perfil: {names}. Para essas conexões, as configurações da sua conta e os limites de cada chave continuam valendo.",
     widenBody: "{names}: poderá fazer mais onde {profile} for usado, mesmo onde as configurações da sua conta perguntam antes.",
     widenNamesMore: "{names} e mais {count}",
     widenDefault: "As ações fora da lista seguirão as configurações da sua conta em vez de ficarem desligadas.",
@@ -54,6 +57,9 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     copyFrom: "Copiar de",
     affects: "conexões afetadas: {count}",
     stopsEmbeds: "As chaves de incorporação criadas a partir de {names} param de funcionar quando você salvar ({count}). Crie novas depois em Incorporações. As conexões continuam.",
+    stopsEmbedsTitle: fillCount('pt', { one: "Ao salvar, {count} chave de incorporação criada a partir de {names} para de funcionar.", other: "Ao salvar, {count} chaves de incorporação criadas a partir de {names} param de funcionar." }),
+    stopsEmbedsAfter: "Crie novas depois em Incorporações.",
+    staysConnected: fillCount('pt', { one: "{names} continua conectado.", other: "{names} continuam conectados." }),
     stopsEmbedsUnknown: "Não foi possível ler as suas conexões. As chaves de incorporação das que usam este perfil param de funcionar quando você salvar; crie novas depois em Incorporações.",
     widenConnections: "Para as conexões, as configurações da sua conta e os limites de cada chave continuam valendo.",
     saveAsTitle: "Salvar como perfil",

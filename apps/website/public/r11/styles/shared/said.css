@@ -1,0 +1,25 @@
+/* What people said (src/r11/shared/said.js): a bubble with somebody's own words, who and where, and a switch to English when it was another language. */
+.said { box-sizing: border-box; display: flex; flex-direction: column; justify-content: space-between; gap: 14px; margin: 0; padding: 18px 20px 12px; border-radius: 20px; background: var(--said-bg, #1b1a18); box-shadow: 0 0 0 1px var(--said-line, rgba(255, 255, 255, .09)); color: var(--fg); text-align: start; }
+:root[data-theme="light"] .said { --said-bg: #fff; --said-line: rgba(0, 0, 0, .1); }
+.said blockquote { display: grid; margin: 0; padding: 0; border: 0; }
+.said blockquote > p { grid-area: 1 / 1; max-width: none; margin: 0; font-size: 16px; line-height: 1.45; letter-spacing: -.005em; color: var(--fg); text-wrap: pretty; transition: opacity .18s; }
+.said .said__o:lang(ja), .said .said__o:lang(zh) { line-height: 1.6; letter-spacing: 0; word-break: normal; overflow-wrap: anywhere; }
+.said .said__e { visibility: hidden; opacity: 0; }
+.said:has(input:checked) .said__e { visibility: visible; opacity: 1; }
+.said:has(input:checked) .said__o:not(:last-child) { visibility: hidden; opacity: 0; }
+.said figcaption { display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; margin: 0; font-size: 14px; line-height: 1.35; color: var(--fg-2); text-align: start; }
+.said figcaption > a { min-width: 0; padding: 8px 0; color: inherit; text-decoration: none; overflow-wrap: anywhere; }
+.said figcaption > a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.said figcaption b { font-weight: 500; color: var(--fg); }
+.said figcaption small { padding: 1px 7px; border-radius: 7px; font-size: 12px; line-height: 1.5; color: var(--fg-2); background: var(--fill-2); }
+.said__t { position: relative; display: grid; align-items: center; min-height: 40px; margin-inline-start: auto; padding: 0 10px; border-radius: 10px; font-size: 14px; font-weight: 500; color: var(--fg); cursor: pointer; }
+.said__t:hover { background: var(--fill-2); }
+.said__t input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.said__t:has(input:focus-visible) { outline: 2px solid currentColor; outline-offset: -2px; }
+.said__t span { grid-area: 1 / 1; text-align: end; }
+.said__t input:not(:checked) ~ span:last-child, .said__t input:checked ~ span:first-of-type { visibility: hidden; }
+/* Beside the chapter it is about: one sentence, set apart, quieter than the scene above it. */
+.said--by { width: min(620px, 100% - 2 * var(--gutter)); margin: clamp(48px, 5vw, 76px) auto 0; }
+/* Everybody (/community): columns, in the order they stand. */
+.said-wall { columns: 3 300px; column-gap: 16px; width: min(1160px, 100% - 2 * var(--gutter)); margin: 0 auto; padding: 0; list-style: none; }
+.said-wall .said { break-inside: avoid; margin-bottom: 16px; }

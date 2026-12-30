@@ -24,13 +24,16 @@ import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessi
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { TeamSummaryV1Schema, type TeamSummaryV1 } from '@happier-dev/protocol/teams/projections';
 import { buildBackendTargetKeyV2, type BackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { readRequesterWorkflowRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
+import { resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { readSessionRolesV1, snapshotSessionRolesAtSpawnV1, type SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import type { ResolvedRoleV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import type { RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import type { PermissionMode } from '@/api/types';
 import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import type { resolveSessionCreationAgentTarget } from '@/session/creation/resolveSessionCreationAgentTarget';
-import type { resolveWorkflowAuthorizedSession } from './invocationRecoveryObserver';
+import { resolveWorkflowAuthorizedSession } from './authorizedSession';
+import { isSessionNamedByHeldWorkflowStart } from './heldWorkflowStepSession';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import type { MachineActionDirectTargetTransport } from '@/session/actions/createCliActionDeps';
@@ -275,7 +278,7 @@ function buildWorkflowRoleResolver(params: Readonly<{
   );
   const leadTarget = resolveAgentExecutionTargetFromSessionMetadata(params.lead.metadata);
   const leadAgent = leadTarget ? deps.resolveSessionCreationAgentTarget(leadTarget) : null;
-  const launchFacts = params.credentials.heldWorkflowRun?.birth.launchFacts;
+  const launchFacts = params.credentials.heldWorkflowRun?.birth.launchFacts ?? params.credentials.pressedWorkflowRun?.launchFacts;
   // Pass params directly with a getter for workflowStepRoleDefaultEngine so concurrent/sequential
   // fresh Session steps in the same Run claim share one createCliActionDeps graph while preserving
   // each step's exact agent/model default engine and fresh private Account settings via AsyncLocalStorage.
@@ -388,12 +391,30 @@ export async function resolveScopedWorkflowOriginSessionRoles(params: Readonly<{
   runStartupScope?: WorkflowRunSessionStartupScope;
   stepAccountSettingsScope?: WorkflowStepAccountSettingsScope;
   signal?: AbortSignal;
-}>): Promise<SessionRolesV1> {
+}>): Promise<SessionRolesV1 | undefined> {
   params.signal?.throwIfAborted();
+  const workflowStepRoleDefaultEngine: RoleEngineV1 = {
+    agentTargetKey: buildBackendTargetKeyV2(params.resolvedAgentBackendTarget),
+    ...(params.authoredModelId ? { modelId: params.authoredModelId } : {}),
+  };
+  const held = params.credentials.heldWorkflowRun;
+  if (held) {
+    const roleIds = held.birth.originSelection?.roleIds;
+    if (!roleIds?.length) return undefined;
+    const layers = readRequesterWorkflowRoleSelectionV1(held.birth.roles);
+    const roles: Record<string, ResolvedRoleV1> = {};
+    for (const roleId of roleIds) {
+      const role = resolveRoleSelectionV1({ ...layers, roleId, defaultEngine: workflowStepRoleDefaultEngine });
+      if (!role.ok) throw new WorkflowSessionCompositionError(role.refusal.code);
+      roles[roleId] = role.selection;
+    }
+    if (params.frozenRole) roles[params.frozenRole.roleId] = params.frozenRole;
+    return snapshotSessionRolesAtSpawnV1({ leadSessionId: params.originSessionId, roles });
+  }
   const serverHttpBaseUrl = resolveServerHttpBaseUrl();
   const scopeState = readActiveStartupScopeState(params.runStartupScope);
   const fetchSignal = scopeState?.signal ?? params.signal;
-  const settingsPromise = params.credentials.heldWorkflowRun ? undefined : resolveScopedWorkflowAccountSettingsSnapshot({
+  const settingsPromise = params.credentials.pressedWorkflowRun ? undefined : resolveScopedWorkflowAccountSettingsSnapshot({
     credentials: params.credentials,
     serverHttpBaseUrl,
     ...(params.stepAccountSettingsScope ? { stepAccountSettingsScope: params.stepAccountSettingsScope } : {}),
@@ -414,7 +435,6 @@ export async function resolveScopedWorkflowOriginSessionRoles(params: Readonly<{
       && sameStoredCredentials(entry.credentials, params.credentials));
     if (!leadEntry) {
       const leadPromise = (async () => {
-        const { resolveWorkflowAuthorizedSession } = await import('./invocationRecoveryObserver');
         const resolved = await resolveWorkflowAuthorizedSession({
           credentials: params.credentials,
           sessionId: params.originSessionId,
@@ -505,10 +525,6 @@ export async function resolveScopedWorkflowOriginSessionRoles(params: Readonly<{
         isCurrent: async () => !(params.signal?.aborted ?? activeScopeState?.signal?.aborted ?? false),
       })
     : undefined;
-  const workflowStepRoleDefaultEngine: RoleEngineV1 = {
-    agentTargetKey: buildBackendTargetKeyV2(params.resolvedAgentBackendTarget),
-    ...(params.authoredModelId ? { modelId: params.authoredModelId } : {}),
-  };
   const startContext = await resolver.invocationStorage.run(
     {
       ...(params.signal ? { signal: params.signal } : {}),
@@ -561,6 +577,7 @@ function buildWorkflowStartupHarness(params: Readonly<{
     get connectedServices() { return invocationStorage.getStore()?.birthContext.connectedServices; },
     get sessionPlacement() { return invocationStorage.getStore()?.birthContext.sessionPlacement; },
     get projectFiles() { return invocationStorage.getStore()?.birthContext.projectFiles; },
+    get quietReport() { return invocationStorage.getStore()?.birthContext.quietReport; },
     get workflowRequesterCustody() { return invocationStorage.getStore()?.birthContext.workflowRequesterCustody; },
     projectCreationFailure: error => {
       const handler = invocationStorage.getStore()?.birthContext.projectCreationFailure;
@@ -594,7 +611,7 @@ function buildWorkflowStartupHarness(params: Readonly<{
     ? createForwardedSavedSecretOperationContext(() => invocationStorage.getStore()?.savedSecretOperationContext)
     : undefined;
   // Switched off for a saved start applies to that start, on every computer that runs it.
-  const armedActionChoices = params.credentials.heldWorkflowRun?.birth.launchFacts.actionChoices;
+  const armedActionChoices = (params.credentials.heldWorkflowRun?.birth.launchFacts ?? params.credentials.pressedWorkflowRun?.launchFacts)?.actionChoices;
   const { executor } = deps.createHarness({
     credentials: params.credentials,
     token: params.credentials.token,
@@ -703,6 +720,13 @@ export async function runObservedWorkflowSessionStartup(
   const observation = new AbortController();
   const serverHttpBaseUrl = resolveServerHttpBaseUrl();
   let address = input.retainedOperation;
+  let cancelAcceptedStartup: (() => void) | undefined;
+  const cancelStartup = async () => {
+    // The local owner admitted this exact start before the Workflow claim ended.
+    // Sending Stop through that claim would require its now-expired requester context.
+    if (cancelAcceptedStartup) cancelAcceptedStartup();
+    else if (address) await host.cancelOperation(address);
+  };
   const read = async (waitForTerminal: boolean, includeSetupReview: boolean, readSignal = observation.signal) => {
     if (!address || address.serverId !== host.serverId || address.machineId !== host.machineId) {
       throw new Error('workflow_invocation_fact_conflict');
@@ -732,14 +756,14 @@ export async function runObservedWorkflowSessionStartup(
     throw readWorkflowSessionStartupError(operation);
   };
   const abort = () => {
-    if (address && classifyWorkflowAbort(signal) !== 'interrupted') void host.cancelOperation(address).catch(() => undefined);
+    if (address && classifyWorkflowAbort(signal) !== 'interrupted') void cancelStartup().catch(() => undefined);
     observation.abort();
   };
   signal?.addEventListener('abort', abort, { once: true });
   try {
     if (signal?.aborted) {
       if (classifyWorkflowAbort(signal) === 'interrupted') throw new WorkflowRuntimeInterruption();
-      if (address) await host.cancelOperation(address);
+      await cancelStartup();
       signal.throwIfAborted();
     }
     let initialOperation: ActionOperationSnapshotV1 | undefined;
@@ -759,8 +783,9 @@ export async function runObservedWorkflowSessionStartup(
           executionTarget: { serverId: host.serverId, machineId: host.machineId },
           agentTarget: input.request.agentTarget, observeSessionCommit: true },
         actionRequestId: input.creationKey, rpcContext: { ...host.rpcContext, signal: observation.signal },
-        onOperation: operation => {
+        onOperation: (operation, cancel) => {
           address = { key: 'startup', serverId: host.serverId, machineId: host.machineId, operationId: operation.operationId };
+          cancelAcceptedStartup = cancel;
           if (signal?.aborted) abort();
           if (operation.state === 'running') {
             // An active same-key launch skips this caller's execute callback.
@@ -777,7 +802,7 @@ export async function runObservedWorkflowSessionStartup(
           if (!operationId) return { ok: false, errorCode: 'workflow_session_startup_observation_unavailable', error: 'workflow_session_startup_observation_unavailable' };
           address = { key: 'startup', serverId: host.serverId, machineId: host.machineId, operationId };
           if (signal?.aborted && classifyWorkflowAbort(signal) !== 'interrupted') {
-            await host.cancelOperation(address);
+            await cancelStartup();
             return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
           }
           try {
@@ -795,7 +820,7 @@ export async function runObservedWorkflowSessionStartup(
             // Workflow stop authority, or the operation's own cancellation,
             // may stop the admitted launch after that durable handoff.
             if (signal?.aborted && classifyWorkflowAbort(signal) !== 'interrupted') {
-              await host.cancelOperation(address);
+              await cancelStartup();
               signal.throwIfAborted();
             }
             operation.signal.throwIfAborted();
@@ -850,14 +875,23 @@ export async function runObservedWorkflowSessionStartup(
             const { resolveTokenStartContext } = await import('@/session/actions/tokenStartContext');
             const started = await resolveTokenStartContext(input.actionAdmission.context, { machineId: host.machineId, credentials: input.request.credentials,
               installation: host.sessionCreationInstallation, serverHttpBaseUrl, workflowStep: true, signal: operation.signal });
-            if (!started.ok) return started;
+            if (!started.ok) {
+              try { await host.cleanupOnFailure(); } catch { /* Preserve the original startup refusal. */ }
+              return started;
+            }
             const { enrichCliActionApprovalContext } = await import('@/session/actions/enrichCliActionApprovalContext');
             const context = await enrichCliActionApprovalContext({ context: started.context,
               fixedServerId: host.serverId, machineId: host.machineId,
               resolveServerFeaturesSnapshot: () => resolveScopedFeatures(operation.signal),
             });
             let spawnFailure: unknown;
-            const sessionId = context.defaultSessionId ?? 'cli';
+            // Keep the reporting address in the spawn context. Bind the executor only to a Session named at start.
+            const { credentials } = input.request;
+            const defaultSessionId = context.defaultSessionId ?? undefined;
+            const isHeldRun = context.actionCaller?.kind === 'workflowRun'
+              && credentials.heldWorkflowRun?.runId === context.actionCaller.runId;
+            const sessionId = isHeldRun && !isSessionNamedByHeldWorkflowStart(credentials, defaultSessionId)
+              ? 'cli' : defaultSessionId ?? 'cli';
             const [
               { createCliActionExecutorHarness },
               { createActionSettingsProvider, createSnapshotActionSettingsProvider },
@@ -939,6 +973,7 @@ export async function runObservedWorkflowSessionStartup(
                 ...(input.actionAdmission.connectedServices === null ? { connectedServices: null } : {}),
                 ...(input.actionAdmission.sessionPlacement ? { sessionPlacement: input.actionAdmission.sessionPlacement } : {}),
                 ...(input.actionAdmission.projectFiles ? { projectFiles: input.actionAdmission.projectFiles } : {}),
+                ...(input.actionAdmission.quietReport ? { quietReport: input.actionAdmission.quietReport } : {}),
                 projectCreationFailure: error => {
                   spawnFailure = error;
                   const refusal = readWorkflowSessionStartupRefusal(error);
@@ -1037,6 +1072,7 @@ export async function runObservedWorkflowSessionStartup(
           // The explicit review read publishes the hold. Its original operation
           // then owns consent and birth while this terminal-only read waits.
           operation = await read(true, false);
+          if (operation.state === 'failed') await input.onObservation?.(operation);
         }
       }
       if (operation.state === 'cancelled') throw Object.assign(new Error('cancelled'), { code: 'cancelled' });

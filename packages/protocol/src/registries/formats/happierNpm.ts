@@ -43,6 +43,12 @@ export const happierNpmRegistryAdapterV1: RegistryFormatAdapterV1 = {
         version: candidate.version, registryOrigin: resolved.registryOrigin, publisher: candidate.publisher });
     }));
     ctx.signal?.throwIfAborted();
+    // A limit is not a verdict on the packages: the page is asked for again at this cursor. Other unusable packages stay left out.
+    for (const outcome of outcomes) {
+      if (outcome.status === 'rejected' && outcome.reason instanceof RegistryFetchErrorV1 && outcome.reason.status.state === 'rate_limited') {
+        return { sourceId: req.source.id, status: outcome.reason.status, items: [], nextCursor: null };
+      }
+    }
     const entries: MarketplaceIndexEntryV1[] = outcomes.flatMap(outcome => outcome.status === 'fulfilled' && outcome.value.status === 'listed' ? [outcome.value.entry] : []);
     const body = response.value;
     const returned = body !== null && typeof body === 'object' && 'objects' in body && Array.isArray(body.objects) ? body.objects.length : 0;
@@ -50,7 +56,6 @@ export const happierNpmRegistryAdapterV1: RegistryFormatAdapterV1 = {
       items: entries.filter(entry => registryPluginSupportsKindV1(entry, req.kind)
         && (!req.contributionFamily || entry.summary.contributions.includes(req.contributionFamily)))
         .map(entry => registryPluginSummaryV1(req.source, entry)),
-      ...(req.kind === 'plugin' && !req.contributionFamily ? { total: search.total } : {}),
       nextCursor: returned > 0 && from + returned < search.total ? String(from + returned) : null };
   },
   async read(ctx, req) {

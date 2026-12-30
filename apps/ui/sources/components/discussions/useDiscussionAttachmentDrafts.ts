@@ -5,7 +5,7 @@ import { serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/
 import type { DiscussionDraftAddress } from './useDiscussionDraft';
 import { prepareAttachmentPayloads, type PreparedAttachmentPayloads } from '@/sync/domains/attachments/prepareAttachmentPayloads';
 import type { AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
-import type { DiscussionMutationStatus, DiscussionRepositoryMutation } from '@/sync/ops/discussions/discussionRepository';
+import type { DiscussionMutationStatus } from '@/sync/ops/discussions/discussionRepository';
 import type { PreparedAttachmentSource } from '@/sync/domains/attachments/prepareAttachmentPayloads';
 import { discussionFailureLabel } from './discussionFailureLabel';
 
@@ -75,44 +75,3 @@ export type DiscussionAttachmentSendSubmission = Readonly<{
     sources: readonly PreparedAttachmentSource[];
     settle: (status: DiscussionMutationStatus, errorCode?: string) => void;
 }>;
-
-type MutationFacts = Pick<DiscussionRepositoryMutation, 'status' | 'errorCode'>;
-
-/**
- * Feeds each tracked send's repository mutation status to its tray, including later transitions
- * (a Retry that succeeds, a checking send that turns out committed). Returns `track(localId, submission, mutation)`.
- */
-export function useDiscussionAttachmentSettlement(mutations: Readonly<Record<string, MutationFacts | undefined>>) {
-    const [trackedMap] = React.useState(() => new Map<string, { settle: DiscussionAttachmentSendSubmission['settle']; seen: string | null }>());
-    const tracked = React.useRef(trackedMap);
-    const apply = React.useCallback((current: Readonly<Record<string, MutationFacts | undefined>>) => {
-        for (const [localId, entry] of tracked.current) {
-            const mutation = current[localId];
-            if (!mutation) {
-                // Dismissed or acknowledged after we saw it: its last settlement stands.
-                if (entry.seen !== null) tracked.current.delete(localId);
-                continue;
-            }
-            const seen = `${mutation.status}:${mutation.errorCode ?? ''}`;
-            if (seen === entry.seen) continue;
-            entry.seen = seen;
-            entry.settle(mutation.status, mutation.errorCode);
-            if (mutation.status === 'observed_success') tracked.current.delete(localId);
-        }
-    }, []);
-    const latest = React.useRef(mutations);
-    latest.current = mutations;
-    React.useEffect(() => { apply(mutations); }, [apply, mutations]);
-    return React.useCallback(async <T extends Readonly<{ kind: string }>>(localId: string, submission: DiscussionAttachmentSendSubmission, mutation: Promise<T>): Promise<T> => {
-        tracked.current.set(localId, { settle: submission.settle, seen: null });
-        apply(latest.current);
-        const outcome = await mutation;
-        // A committed send can be acknowledged (and its mutation dropped) before a render observes it;
-        // the create/post's own success is the same observed success.
-        if (outcome.kind === 'succeeded' && tracked.current.has(localId)) {
-            tracked.current.delete(localId);
-            submission.settle('observed_success');
-        }
-        return outcome;
-    }, [apply]);
-}

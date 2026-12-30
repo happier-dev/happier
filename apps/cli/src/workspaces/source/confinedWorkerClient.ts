@@ -25,7 +25,7 @@ export type ConfinedTargetEntry = Readonly<{
 export type ConfinedTargetListEntry = Readonly<{
   name: string;
   kind: string;
-  stats?: Pick<ConfinedTargetEntry, 'size' | 'mtimeMs'> | null;
+  stats?: Pick<ConfinedTargetEntry, 'size' | 'mtimeMs'> & Partial<Pick<ConfinedTargetEntry, 'mode'>> | null;
 }>;
 
 export type ConfinedTargetResult = Readonly<{
@@ -63,6 +63,8 @@ export type ConfinedWorkerRequestOptions = Readonly<{
   signal?: AbortSignal;
   timeoutMs?: number;
 }>;
+
+export type ConfinedReadRange = Readonly<{ offset: number; length: number }>;
 
 export class ConfinedWorkerUnsupportedError extends Error {
   readonly code = 'confined_worker_unsupported';
@@ -605,12 +607,13 @@ export class ConfinedWorkerClient {
 
   async readFile(
     relativePath: string,
-    options?: Readonly<{ maxBytes?: number }> & ConfinedWorkerRequestOptions,
+    options?: Readonly<{ maxBytes?: number; range?: ConfinedReadRange }> & ConfinedWorkerRequestOptions,
   ): Promise<Readonly<{ result: ConfinedTargetResult; body: Buffer }>> {
     const { header, body } = await this.callSingle({
       op: 'readFile',
       relativePath,
       ...(options?.maxBytes === undefined ? {} : { maxBytes: options.maxBytes }),
+      ...(options?.range === undefined ? {} : { range: options.range }),
     }, undefined, options);
     if (!header.result || typeof header.result !== 'object') {
       throw ioFailed('Confined worker returned no readFile result');
@@ -1144,10 +1147,7 @@ class VirtualConfinedSyncProcess extends EventEmitter {
             this.stderr.push(`Unexpected worker frame: ${header.t}\n`);
             this.finishClose(1, null);
           },
-          reject: (error) => {
-            this.stderr.push(`${error.message}\n`);
-            this.finishClose(1, null);
-          },
+          reject: (error) => this.failDispatch(error),
           cleanup: () => undefined,
         });
 
@@ -1177,8 +1177,7 @@ class VirtualConfinedSyncProcess extends EventEmitter {
           }
         } catch (error) {
           worker.unregisterHandler(id);
-          this.stderr.push(`${error instanceof Error ? error.message : String(error)}\n`);
-          this.finishClose(1, null);
+          this.failDispatch(error);
         }
       },
       (error: unknown) => {
@@ -1187,10 +1186,15 @@ class VirtualConfinedSyncProcess extends EventEmitter {
           this.switchToFallback();
           return;
         }
-        this.stderr.push(`${error instanceof Error ? error.message : String(error)}\n`);
-        this.finishClose(1, null);
+        this.failDispatch(error);
       },
     );
+  }
+
+  private failDispatch(error: unknown): void {
+    if (error instanceof PluginError) this.emit('error', error);
+    else this.stderr.push(`${error instanceof Error ? error.message : String(error)}\n`);
+    this.finishClose(1, null);
   }
 
   private consumeDecisionText(text: string): boolean {

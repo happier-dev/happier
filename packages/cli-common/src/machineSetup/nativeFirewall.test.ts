@@ -1140,7 +1140,7 @@ describe('native firewall bounded transition owner', () => {
       externalInterfaces: ['ens18'], privateInterfaces: [{ providerId: 'selected-provider', networkIdentity: 'selected-network',
         hostAddress: '100.96.0.4', interfaceName: 'tun42' }], openedPorts: { tcp: ['22'] },
       retainedSshEndpoints: [{ interfaceName: 'ens18', hostAddress: '0.0.0.0', port: 22, sourceCidrs: ['0.0.0.0/0'] }] });
-    expect(candidate).toEqual({ status: 'review_required', reason: 'plan_changed' });
+    expect(candidate).toEqual({ status: 'review_required', reason: 'ssh_open_port_conflict' });
   });
 
   it('keeps reviewed private database publications alongside Caddy through a later Domain reconciliation', async () => {

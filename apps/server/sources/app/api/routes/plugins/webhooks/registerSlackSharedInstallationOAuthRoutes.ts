@@ -1,20 +1,20 @@
 import { decodeBase64, encodeBase64 } from "privacy-kit";
 import { z } from "zod/mini";
 import { createSlackInstallationAuthorizeUrl, exchangeSlackInstallationCode } from "@happier-dev/plugins-channel-slack/installation-oauth";
-import { SLACK_APP_WEBHOOK_CONTRIBUTION_V1, SLACK_HOME_APP_INSTALLATION_V1, SlackHomeAppInstallationCompletedV1Schema } from "@happier-dev/protocol/plugins/contributions/webhooks";
+import { SLACK_HOME_APP_INSTALLATION_V1, SlackHomeAppInstallationCompletedV1Schema } from "@happier-dev/protocol/plugins/contributions/webhooks";
 import { PluginWebhookEndpointBindingV1Schema } from "@happier-dev/protocol/plugins/webhooks/endpointV1";
 
+import { readPrivateDeploymentBrokerOrigin } from "@/app/deployments/privateBroker/submitPrivateBrokerOperation";
 import { createServerFeatureGatePreHandler } from "@/app/features/catalog/serverFeatureGate";
+import { readHomeConfigEnv } from "@/app/home/settings/homeSettings";
 import { createOutboundFetch } from "@/app/net/outboundIdentityFetch";
 import { vendorIdentityEndpointNetworkPolicy } from "@/app/net/outboundIdentityNetworkPolicy";
-import { findBoundProviderInstallationV1 } from "@/app/plugins/webhooks/endpointStore";
-import { readHomeSlackAppConfiguration } from "@/app/plugins/webhooks/homeSlackApp";
+import { readHomeSlackAppConfiguration, readHomeSlackInstallationRefusal } from "@/app/plugins/webhooks/homeSlackApp";
 import { slackProviderInstallationIdV1 } from "@/app/plugins/webhooks/routingKind";
-import { resolveSignedSharedWebhookRouteInTxV1 } from "@/app/plugins/webhooks/routeStore";
-import { issueSharedInstallationAuthorizationInTxV1 } from "@/app/plugins/webhooks/sharedInstallationAuthorization";
+import { authorizeHomeSlackInstallationInTx, resolveHomeSlackInstallationRoute } from "@/app/plugins/webhooks/homeSlackWebhookInstallation";
 import { decryptString, encryptString } from "@/modules/encrypt";
 import { db } from "@/storage/db";
-import { inReadSnapshot, inTx } from "@/storage/inTx";
+import { inTx } from "@/storage/inTx";
 
 import type { Fastify } from "../../../types";
 import { PresentUserRequiredResponseSchema, requirePresentUser } from "../../../utils/requirePresentUser";
@@ -23,7 +23,6 @@ import { oauthExternalRateLimitConnectParamsPerUser } from "../../connect/oauthE
 import { registerHomeAppInstallationRoutes } from "./homeAppInstallationRoutes";
 
 const PENDING_PURPOSE = "slackInstallation";
-const slackSharedWebhook = { ...SLACK_APP_WEBHOOK_CONTRIBUTION_V1, routingKind: "providerInstallation", verifierKind: "slack_events_hmac_v1" } as const;
 
 const pendingInstallationSchema = z.strictObject({
     accountId: z.string(),
@@ -37,18 +36,11 @@ function pendingBotTokenKey(accountId: string, pending: string): string[] {
     return ["user", accountId, "connect", "slack_shared_installation", "pending", pending];
 }
 
-async function readSlackInstallationConfig(env: NodeJS.ProcessEnv, configure = false) {
+async function readSlackInstallationConfig(env: NodeJS.ProcessEnv, mode: "read" | "initialize" | "reconcile") {
     const configuration = readHomeSlackAppConfiguration(env);
     if (!configuration) return null;
-    const { publicUrl, appId, clientId, clientSecret, scope, opaqueRouteId } = configuration;
-    const signingSecret = configure ? env.HAPPIER_ALWAYS_ON_SLACK_SIGNING_SECRET?.trim() : undefined;
-    const resolveRoute = (tx: Parameters<typeof resolveSignedSharedWebhookRouteInTxV1>[0]) =>
-        resolveSignedSharedWebhookRouteInTxV1(tx, {
-            opaqueRouteId, verifierKind: slackSharedWebhook.verifierKind, contribution: slackSharedWebhook,
-            ...(signingSecret ? { initialSecret: signingSecret } : {}),
-        });
-    const route = signingSecret ? await inTx(resolveRoute) : await inReadSnapshot(resolveRoute);
-    return route ? { publicUrl, appId, clientId, clientSecret, scope, routeId: route.id } : null;
+    const route = await resolveHomeSlackInstallationRoute(env, mode);
+    return route ? { ...configuration, routeId: route.id } : null;
 }
 
 export function registerSlackSharedInstallationOAuthRoutes(app: Fastify, options: Readonly<{
@@ -56,12 +48,26 @@ export function registerSlackSharedInstallationOAuthRoutes(app: Fastify, options
     request?: (url: string, init?: RequestInit) => Promise<Response>;
 }> = {}): void {
     const env = options.env ?? process.env;
+    if (env.HAPPIER_ALWAYS_ON_SLACK_SIGNING_SECRET?.trim()) {
+        app.addHook("onReady", async () => {
+            try {
+                const homeEnv = await readHomeConfigEnv(env);
+                if (readPrivateDeploymentBrokerOrigin(homeEnv) || readHomeSlackAppConfiguration(homeEnv)) {
+                    await resolveHomeSlackInstallationRoute(homeEnv, "reconcile");
+                }
+            } catch (error) {
+                app.log.warn({ error: error instanceof Error ? error.name : typeof error },
+                    "Could not take over the Home Slack app's signing secret; restart the Home to try again");
+            }
+        });
+    }
     const gate = createServerFeatureGatePreHandler("plugins.webhooks", env);
     registerHomeAppInstallationRoutes(app, options, {
         provider: "slack",
         installPath: SLACK_HOME_APP_INSTALLATION_V1.installPath,
         ask: z.unknown(),
-        readConfig: readSlackInstallationConfig,
+        readRefusal: readHomeSlackInstallationRefusal,
+        readConfig: (env, initialize) => readSlackInstallationConfig(env, initialize ? "initialize" : "read"),
         identity: ({ appId, clientId, routeId }) => ({ appId, clientId, routeId }),
         visit: ({ config, redirectUri, state }) => ({ url: createSlackInstallationAuthorizeUrl({ ...config, redirectUri, state }) }),
         async finish({ config, redirectUri, accountId, code, expiresAt, log }) {
@@ -102,11 +108,17 @@ export function registerSlackSharedInstallationOAuthRoutes(app: Fastify, options
             body: z.strictObject({ pending: z.string() }),
             response: {
                 200: SlackHomeAppInstallationCompletedV1Schema,
+                503: z.strictObject({ error: z.literal("broker_operation_unavailable") }),
                 403: z.union([z.strictObject({ error: z.literal("installation_conflict") }), PresentUserRequiredResponseSchema]),
             },
         },
     }, async (request, reply) => {
         reply.header("Cache-Control", "no-store");
+        const refusal = readHomeSlackInstallationRefusal(env);
+        if (refusal) return reply.code(503).send({ error: refusal });
+        if (readPrivateDeploymentBrokerOrigin(env)) {
+            return reply.code(403).send({ error: "installation_conflict" });
+        }
         const pending = await loadValidOAuthPending(request.body.pending, PENDING_PURPOSE);
         if (!pending) return reply.code(403).send({ error: "installation_conflict" });
         let value: unknown;
@@ -122,12 +134,11 @@ export function registerSlackSharedInstallationOAuthRoutes(app: Fastify, options
         const { accountId, routeId, providerInstallationId, encryptedBotToken, installerUserId } = installation.data;
         const result = await inTx(async tx => {
             if (!await consumeValidOAuthPendingInTx(tx, pending, PENDING_PURPOSE)) return null;
-            const existing = await findBoundProviderInstallationV1(tx, slackSharedWebhook, providerInstallationId);
-            if (existing && existing.accountId !== accountId) return null;
-            const botToken = decryptString(pendingBotTokenKey(accountId, pending.key), decodeBase64(encryptedBotToken));
-            const installationAuthorizationRef = await issueSharedInstallationAuthorizationInTxV1(tx, {
+            const installationAuthorizationRef = await authorizeHomeSlackInstallationInTx(tx, {
                 accountId, routeId, providerInstallationId, ...(installerUserId ? { installerUserId } : {}),
             }, pending.expiresAt);
+            if (!installationAuthorizationRef) return null;
+            const botToken = decryptString(pendingBotTokenKey(accountId, pending.key), decodeBase64(encryptedBotToken));
             return { botToken, installationAuthorizationRef };
         });
         return result ? reply.send(result) : reply.code(403).send({ error: "installation_conflict" });

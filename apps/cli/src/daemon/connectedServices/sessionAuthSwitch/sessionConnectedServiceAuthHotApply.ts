@@ -34,6 +34,7 @@ type HotApplyResult =
         | 'credential_revision_missing'
         | 'credential_revision_superseded';
       serviceId?: ConnectedAccountServiceKey;
+      liveApplied?: true;
       serviceResultsByServiceId?: Readonly<Record<string, SessionConnectedServiceAuthSwitchServiceResult>>;
     }>;
 
@@ -41,10 +42,6 @@ export type SessionConnectedServiceAuthSwitchServiceResult = Readonly<{
   status: 'applied' | 'failed' | 'not_attempted';
   errorCode?: string;
 }>;
-
-function resultApplied(result: Readonly<Record<string, unknown>>): boolean {
-  return result.applied === true || result.status === 'applied';
-}
 
 function readRecord(value: unknown): Readonly<Record<string, unknown>> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -228,8 +225,12 @@ export function createSessionConnectedServiceAuthHotApply(deps: Readonly<{
           if (!withdrawn) return { current: false as const, reason: 'credential_revision_superseded' };
           groupApplicationTarget = withdrawn;
         } else {
-          deps.runtimeRegistry.updateTarget({ pid: input.tracked.pid, sessionId: input.tracked.happySessionId,
-            connectedServicesBindingsRaw: null });
+          deps.runtimeRegistry.updateTarget({
+            pid: input.tracked.pid,
+            sessionId: input.tracked.happySessionId,
+            spawnTrackingKey: input.tracked.trackingKey,
+            connectedServicesBindingsRaw: null,
+          });
         }
         return { current: true as const };
       };
@@ -248,7 +249,7 @@ export function createSessionConnectedServiceAuthHotApply(deps: Readonly<{
         validateCurrentBeforeMutation,
       });
       const result = await adapter.hotApply(request);
-      if (!resultApplied(result)) {
+      if (result.status === 'failed' || (result.applied !== true && result.status !== 'applied')) {
         const errorCode = readHotApplyFailureErrorCode(result);
         serviceResultsByServiceId[serviceId] = {
           status: 'failed',
@@ -263,6 +264,7 @@ export function createSessionConnectedServiceAuthHotApply(deps: Readonly<{
           ok: false,
           errorCode,
           serviceId,
+          ...(result.applied === true ? { liveApplied: true as const } : {}),
           serviceResultsByServiceId,
         };
       }

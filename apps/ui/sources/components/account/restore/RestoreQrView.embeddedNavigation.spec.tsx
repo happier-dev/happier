@@ -31,14 +31,35 @@ const boundary = vi.hoisted(() => ({
     alertAsync: vi.fn<IModal['alertAsync']>(async () => {}),
     holdTiming: false,
     heldTiming: [] as Array<(finished: boolean) => void>,
+    certificateGateway: '',
+    certificateChoices: [] as string[],
+    certificateCommits: [] as string[],
 }));
 vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
     HomeClientCertificatePasswordInput: () => null,
     homeClientCertificateNative: {
-        async prepareBinding() { return { status: 'unbound' }; },
-        async startEndpoint() { throw new Error('No certificate is installed'); },
+        async prepareBinding(origin: string, attempt: string | null) {
+            if (origin !== boundary.certificateGateway) return { status: 'unbound' };
+            return attempt || boundary.certificateCommits.includes(origin)
+                ? { status: 'ready', bindingId: 'gateway-binding' }
+                : { status: 'failed', code: 'client_certificate_rejected' };
+        },
+        async startEndpoint() { return { handle: 'gateway', capability: 'local-only', port: 49152 }; },
+        async choose(origin: string) {
+            boundary.certificateChoices.push(origin);
+            return { status: 'selected', binding: {
+                label: 'Fixture certificate', issuer: 'Fixture CA', expiresAt: null,
+                status: 'available', managed: false, locked: false,
+            } };
+        },
+        async commitTrial(origin: string) {
+            boundary.certificateCommits.push(origin);
+            return { status: 'unchanged' };
+        },
+        async cancel() {},
+        addListener() { return { remove() {} }; },
         async stopEndpoint() {},
-        async isEndpointListening() { return false; },
+        async isEndpointListening() { return true; },
         async readBinding() { return null; },
     },
 }));
@@ -47,7 +68,7 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router'))
 vi.mock('expo-router/build/react-navigation/native/index', async () => (await import('@/dev/testkit/mocks/reactNavigation'))
     .createReactNavigationNativeMock({ usePreventRemove: locked => boundary.preventRemove(locked) }));
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal'))
-    .createModalModuleMock({ spies: { alertAsync: (...args) => boundary.alertAsync(...args) } }).module);
+    .createModalModuleMock({ renderCustomModals: true, spies: { alertAsync: (...args) => boundary.alertAsync(...args) } }).module);
 vi.mock('react-native-reanimated', async () => {
     const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
     const module = createReanimatedModuleMock({ settleTimingCallbacks: true });
@@ -69,10 +90,13 @@ const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilit
 const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
 const { parseHomeQrInviteDeepLink } = await import('@/auth/pairing/pairingUrl');
 const { AuthProvider } = await import('@/auth/context/AuthContext');
+const { ModalProvider } = await import('@/modal');
 const { beginHomeArrival, cancelHomeArrival } = await import('@/components/hub/homeArrival');
 const { RestoreQrView } = await import('./RestoreQrView');
 const { RestoreIndexEmbedded } = await import('@/components/onboarding/restore/RestoreIndexEmbedded');
 const { default: RestoreShowQrRoute } = await import('@/app/(app)/restore/show-qr');
+const { default: RestoreRoute } = await import('@/app/(app)/restore');
+const { RestoreScanComputerQrView } = await import('./RestoreScanComputerQrView');
 const { fetchAndApplyProfile } = await import('@/sync/engine/account/syncAccount');
 const { profileDefaults } = await import('@/sync/domains/profiles/profile');
 
@@ -169,6 +193,9 @@ beforeEach(async () => {
     resetServerFeaturesClientForTests();
     boundary.copy.mockClear(); boundary.preventRemove.mockClear(); boundary.replace.mockClear();
     boundary.holdTiming = false;
+    boundary.certificateGateway = '';
+    boundary.certificateChoices.length = 0;
+    boundary.certificateCommits.length = 0;
     boundary.heldTiming.length = 0;
     boundary.alertAsync.mockReset().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: vi.fn() } });
@@ -183,6 +210,26 @@ afterEach(async () => {
     await flushHookEffects();
     await disconnectActiveServerConnection();
     await homes.reset(); storage.restore(); vi.unstubAllGlobals(); vi.restoreAllMocks(); browser.restore();
+});
+
+describe('Standalone restore with one saved Home', () => {
+    it.each(['Scan', 'Paste'])('leaves and retires the displayed code when choosing %s', async (way) => {
+        await seedHome();
+        vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1440, height: 900, scale: 1, fontScale: 1 });
+        const screen = await renderScreen(<AuthProvider initialCredentials={null}><RestoreRoute /></AuthProvider>);
+        await vi.waitFor(() => {
+            expect(readRenderedQrLink(screen)).toBeTruthy();
+            expect(approvalPollSignal).not.toBeNull();
+        });
+        const inFlight = approvalPollSignal;
+        await screen.pressByTestIdAsync(way === 'Scan' ? 'restore-open-scan-qr' : 'restore-enter-pairing-link');
+        await vi.waitFor(() => {
+            if (way === 'Scan') expect(screen.findByType(RestoreScanComputerQrView)).toBeTruthy();
+            else expect(screen.findByTestId('restore-pairing-link-input')).not.toBeNull();
+            expect(readRenderedQrLink(screen)).toBeUndefined();
+        });
+        expect(inFlight?.aborted).toBe(true);
+    });
 });
 
 describe('Requested Approve step from a fresh browser tab', () => {
@@ -341,6 +388,14 @@ describe('RestoreQrView known-target requester QR', () => {
         expect(focusedFeatureReads() - before).toBe(1);
     });
 
+    it('reports the other device’s decision and offers a fresh requester code', async () => {
+        const screen = await mount();
+        await vi.waitFor(() => expect(approvalPollSignal).toBeTruthy());
+        await act(async () => poll.resolve(Response.json({ state: 'rejected' })));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('The other device didn’t add this one. You can try again.'));
+        expect(screen.findHostByTestId('restore-requester-create-new-qr')).toBeTruthy();
+    });
+
     it('registers the embedded requester QR without a focused Home features read', async () => {
         resetServerFeaturesClientForTests();
         const before = focusedFeatureReads();
@@ -420,6 +475,64 @@ describe('RestoreQrView known-target requester QR', () => {
         admitted = true;
         await screen.pressByTestIdAsync('restore-requester-retry');
         await vi.waitFor(() => expect(screen.findHostByTestId('restore-requester-qr')).toBeTruthy());
+    });
+
+    it.each([
+        ['its own', true, 1], ['another Home\'s', false, 2],
+    ] as const)('says once per Home, beside the code, that a private http address is not encrypted (the ways are %s)', async (_case, sameHome, times) => {
+        const { WelcomeDecisionPanel } = await import('@/components/onboarding/preAuth/WelcomeDecisionPanel');
+        const address = 'http://192.168.10.12:3005';
+        // An https page may not contact a plain http address at all.
+        vi.stubGlobal('location', new URL('http://app.test/restore'));
+        await seedHome(HomeConnectionDescriptorV1Schema.parse({
+            ...descriptor, homeServerIdentityId: 'srv_private_home', canonicalServerUrl: address, endpoints: [{ kind: 'https', url: address }],
+        }));
+        setRuntimeFetch((input, init) => {
+            const url = new URL(input instanceof Request ? input.url : String(input));
+            return pairingFetch(url.origin === address ? new URL(url.pathname + url.search, descriptor.canonicalServerUrl) : input, init);
+        });
+        const target = { kind: 'saved_profile', profileRef: sameHome ? profileId : focusedProfileId } as const;
+        const options: AuthEntryOptions = {
+            homeTarget: target, requestedHomeTarget: target, serverUrlForCopy: address, homeAddress: address,
+            authEntryUnavailable: false, serverAvailability: 'ready', showAuthActions: true, authenticationActions: [], retryServerCheck: () => {},
+        };
+        const screen = await mount({
+            renderAdditionalSignInWays: (onLeave, leading, onOpenTerminalLink, approvalVisible, repairProfileId, plainHttpSaidProfileId) =>
+                <WelcomeDecisionPanel showGreeting={false} restoreWays restoreApprovalVisible={approvalVisible} waysLeading={leading}
+                    onLeaveRestore={onLeave} onOpenTerminalLink={onOpenTerminalLink} pairingCertificateRepairProfileId={repairProfileId}
+                    pairingPlainHttpProfileId={plainHttpSaidProfileId} authEntryOptions={options} onOpenRestore={() => {}} onChangeRelay={() => {}} />,
+        });
+        expect(screen.getTextContent().split(t('errors.privateHomeHttpNotice'))).toHaveLength(times + 1);
+        expect(screen.findHostByTestId('restore-home-plain-http')).toBeTruthy();
+    });
+
+    it('replaces the certificate at the refused gateway and resumes the same Home pairing', async () => {
+        const gateway = 'https://pairing-gateway.example.test';
+        const throughGateway = HomeConnectionDescriptorV1Schema.parse({
+            ...descriptor, revision: 2, endpoints: [{ kind: 'https', url: gateway }],
+        });
+        await seedHome(throughGateway);
+        expect(profiles.getServerProfileById(profileId)?.serverUrl).toBe(descriptor.canonicalServerUrl);
+        boundary.certificateGateway = gateway;
+        setRuntimeFetch((input, init) => {
+            const url = new URL(input instanceof Request ? input.url : String(input));
+            if (url.port === '49152') {
+                if (url.pathname === '/health' || url.pathname === '/healthz') return Promise.resolve(Response.json({ status: 'ok' }));
+                return pairingFetch(new URL(url.pathname + url.search, descriptor.canonicalServerUrl), init);
+            }
+            return pairingFetch(input, init);
+        });
+        const screen = await renderScreen(<ModalProvider><AuthProvider initialCredentials={null}>
+            <RestoreQrView embedded entryIntent="enter_home" targetProfileId={profileId} />
+        </AuthProvider></ModalProvider>);
+        await vi.waitFor(() => expect(screen.findHostByTestId('home-unreachable-certificate')).toBeTruthy());
+        await screen.pressByTestIdAsync('home-unreachable-certificate');
+        await vi.waitFor(() => expect(screen.findHostByTestId('home-address-decision.choose-certificate')).toBeTruthy());
+        await screen.pressByTestIdAsync('home-address-decision.choose-certificate');
+        await vi.waitFor(() => expect(boundary.certificateChoices).toEqual([gateway]));
+        await vi.waitFor(() => expect(readRenderedQrLink(screen)).toBeTruthy());
+        expect(boundary.certificateCommits).toEqual([gateway]);
+        expect(parseHomeQrInviteDeepLink(readRenderedQrLink(screen) ?? '')?.invite.home).toEqual(throughGateway);
     });
 
     it('renders the exact known-target requester QR with no code or approval controls', async () => {

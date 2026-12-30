@@ -127,7 +127,12 @@ import { ConnectedServiceAuthGroupGenerationConsumer } from '../accountGroups/ge
 import { createProviderAccountUsageStore } from '../accountUsage/store';
 import { createConnectedServiceContinuationMessageDispatcher } from '../continuation/createConnectedServiceContinuationMessageDispatcher';
 import { GENERIC_CONTINUATION_RESUME_PROMPT } from '../continuation/continuationResumePrompt';
+import { createRuntimeAuthRecoverySchedulerForDaemon } from '../runtimeAuth/createRuntimeAuthRecoverySchedulerForDaemon';
+import { handleConnectedServiceRuntimeAuthFailureForSession } from '../runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
 import { RuntimeAuthRecoveryScheduler } from '../runtimeAuth/RuntimeAuthRecoveryScheduler';
+import { ConnectedServiceTemporaryThrottleRetryScheduler } from '../runtimeAuth/temporaryThrottleRetryScheduler';
+import { connectedServiceRecoveryScopeKey } from '../runtimeRegistry/target';
+import { createConnectedServicePredictiveSwitchGuard } from '../accountGroups/switching/connectedServicePredictiveSwitchGuard';
 import { subscribeRuntimeAuthQuota } from '../usageLimitRecovery/subscribeRuntimeAuthQuota';
 import { dispatchConnectedServiceAutomaticQuotaResetNotificationAsync } from '../notifications/dispatchConnectedServiceQuotaLifecycleNotification';
 import {
@@ -173,6 +178,7 @@ async function createQualifiedQuotaRuntimeFixture(profile: QualifiedConnectedAcc
   withoutQuotaReader?: true;
   nativeFailure?: Readonly<Record<string, unknown>>;
   scriptedObservation?: true;
+  encrypted?: true;
   unavailableProfileIds?: readonly string[];
   retryAfterMs?: number;
   resetAtMs?: number;
@@ -239,26 +245,41 @@ async function createQualifiedQuotaRuntimeFixture(profile: QualifiedConnectedAcc
           const scripted = ${options?.scriptedObservation
             ? `JSON.parse(await (await import('node:fs/promises')).readFile(${JSON.stringify(observationScript)}, 'utf8'))`
             : 'null'};
-          return { observedAtMs: scripted?.observedAtMs ?? ${now}, ${options?.failQuota ? `...(() => { throw new Error('Provider quota unavailable'); })(),` : ''} ${options?.organizationQuota ? `providerOrganizationId: await context.credentials.get('organizationUuid'),` : ''} limits: ${JSON.stringify(options?.quotaLimitsByProfileId ?? {})}[context.account.accountId] ?? [{ id: 'weekly', used: 100 - (${JSON.stringify(options?.remainingByProfileId ?? {})}[context.account.accountId] ?? 75), remaining: ${JSON.stringify(options?.remainingByProfileId ?? {})}[context.account.accountId] ?? 75 }] };
+          if (scripted?.failure) throw Object.assign(new Error('Private provider failure'), scripted.failure);
+          return { observedAtMs: scripted?.observedAtMs ?? ${now}, ${options?.failQuota ? `...(() => { throw new Error('Provider quota unavailable'); })(),` : ''} ${options?.organizationQuota ? `providerOrganizationId: await context.credentials.get('organizationUuid'),` : ''} limits: scripted?.limits ?? ${JSON.stringify(options?.quotaLimitsByProfileId ?? {})}[context.account.accountId] ?? [{ id: 'weekly', used: 100 - (${JSON.stringify(options?.remainingByProfileId ?? {})}[context.account.accountId] ?? 75), remaining: ${JSON.stringify(options?.remainingByProfileId ?? {})}[context.account.accountId] ?? 75 }] };
         }
       });
     }` },
   }] });
-  const credentials = { token: 'happy-token', encryption: null } satisfies StoredCredentials;
+  const accountMode = options?.encrypted ? 'e2ee' : 'plain';
+  const credentials: StoredCredentials = {
+    token: 'happy-token',
+    encryption: options?.encrypted ? { type: 'legacy', secret: new Uint8Array(32).fill(9) } : null,
+  };
+  const material = resolveCliAccountScopedCryptoMaterial(credentials);
+  if (accountMode === 'e2ee' && !material) throw new Error('Expected encrypted Account material');
   const readCredential = vi.fn(async ({ ref }: Readonly<{ ref: QualifiedConnectedAccountProfileV4['ref']; signal?: AbortSignal }>) => {
     const selectedProfile = (options?.profiles ?? [profile]).find(candidate =>
       candidate.ref.accountId === ref.accountId && candidate.ref.service.pluginId === ref.service.pluginId
       && candidate.ref.service.localId === ref.service.localId);
     if (!selectedProfile) throw new Error('Unexpected quota account credential read');
+    const payload = { v: 1 as const, values: { token: 'fixture-token',
+      ...(options?.organizationQuota ? { organizationUuid: selectedProfile.providerIdentity?.organizationId ?? '' } : {}) } };
+    const content = material
+      ? sealQualifiedConnectedAccountContentEnvelope({
+        kind: 'credential', payload, accountMode: 'e2ee', material,
+        writePolicy: predecessorUsageWritePolicy, randomBytes: length => new Uint8Array(length),
+      })
+      : { t: 'plain', v: payload };
     return QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ref, authenticationModeId: 'manual',
       revisionSemantics: 'revisioned', credentialRevision: selectedProfile.credentialRevision,
       configurationRevision: options?.accountConfiguredQuota ? selectedProfile.configurationRevision : null,
-      content: { t: 'plain', v: { v: 1, values: { token: 'fixture-token', ...(options?.organizationQuota ? { organizationUuid: selectedProfile.providerIdentity?.organizationId ?? '' } : {}) } } },
+      content,
       metadata: { providerIdentity: selectedProfile.providerIdentity, displayName: selectedProfile.displayName, scopes: [] } });
   });
   const unexpectedConfiguration = async (): Promise<never> => { throw new Error('Unexpected quota configuration I/O'); };
   const owner = createQualifiedConnectedAccountEstablishedRuntimeOwner({ reloadController: runtime.controller, credentials,
-    getAccountEncryptionMode: async () => 'plain', readCredential, readConfiguration: async ({ target }) => {
+    getAccountEncryptionMode: async () => accountMode, readCredential, readConfiguration: async ({ target }) => {
       if (!options?.accountConfiguredQuota) return null;
       const selected = options.profiles?.find(candidate => candidate.ref.accountId === target.ref.accountId);
       if (!selected?.configurationRevision || !selected.credentialRevision) return null;
@@ -1477,6 +1498,214 @@ it.each([
   expect(result).toMatchObject({ status, activeProfileId: selectedProfileId });
 });
 
+// The parked scheduler uses Node timers directly. Use the same clock for those timers while driving its wakes.
+const parkedTimers = vi.hoisted(() => ({ active: false }));
+vi.mock('node:timers', async (importOriginal) => {
+  const timers = await importOriginal<typeof import('node:timers')>();
+  return {
+    ...timers,
+    setTimeout: (...args: Parameters<typeof setTimeout>) =>
+      (parkedTimers.active ? globalThis.setTimeout : timers.setTimeout)(...args),
+    clearTimeout: (timer: Parameters<typeof clearTimeout>[0]) =>
+      (parkedTimers.active ? globalThis.clearTimeout : timers.clearTimeout)(timer),
+  };
+});
+
+type ParkedPoolCase = Readonly<{
+  agentId?: 'claude' | 'codex';
+  lateBy: number;
+  continuedAt: number | null;
+  readCount: number;
+  sessionCount?: number;
+  poolCount?: number;
+  futureReset?: boolean;
+  encrypted?: boolean;
+  unreadable?: boolean;
+}>;
+
+it.each<ParkedPoolCase>([
+  { lateBy: 0, continuedAt: 0, readCount: 1 },
+  { lateBy: 1_000, continuedAt: 1_000, readCount: 2 },
+  { lateBy: 20_000, continuedAt: 32_000, readCount: 7 },
+  ...(['claude', 'codex'] as const).flatMap(agentId => [
+    { agentId, lateBy: 900, continuedAt: 1_000, readCount: 2 },
+    { agentId, lateBy: 3_000, continuedAt: 4_000, readCount: 4 },
+    { agentId, lateBy: 60_000, continuedAt: 64_000, readCount: 8 },
+  ]),
+  { lateBy: 600_000, continuedAt: 604_000, readCount: 17 },
+  { lateBy: 900, continuedAt: 1_000, readCount: 2, sessionCount: 80, poolCount: 1 },
+  { lateBy: 900, continuedAt: 1_000, readCount: 2, sessionCount: 80, poolCount: 2 },
+  { lateBy: 20_000, continuedAt: 20_000, readCount: 2, futureReset: true },
+  { lateBy: 900, continuedAt: 1_000, readCount: 2, encrypted: true },
+  { lateBy: 900, continuedAt: null, readCount: 0, unreadable: true },
+])('continues a parked pool $lateBy ms after its announced reset ($agentId, $sessionCount Sessions in $poolCount pools, new reset $futureReset, encrypted $encrypted, unreadable $unreadable)',
+  async ({ agentId, lateBy, continuedAt, readCount, sessionCount = 3, poolCount = 1, futureReset = false, encrypted = false, unreadable = false }) => {
+  const startedAt = 1_000_000;
+  const resetAtMs = startedAt + 60_000;
+  const freeAtMs = resetAtMs + lateBy;
+  const backupResetAtMs = resetAtMs + 4 * 60 * 60_000;
+  const service = agentId === 'claude' ? { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }
+    : agentId === 'codex' ? { pluginId: 'happier.agent.codex', localId: 'openai-codex' }
+      : { pluginId: 'example.parked-usage', localId: 'account' };
+  const serviceId = buildQualifiedPluginContributionKey(service);
+  const sessionIds = Array.from({ length: sessionCount }, (_, index) => `session-${index}`);
+  const poolBySessionId = new Map(sessionIds.map((id, index) => [id, `pool-${index % poolCount}`]));
+  parkedTimers.active = true;
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  onTestFinished(() => {
+    parkedTimers.active = false;
+    vi.useRealTimers();
+  });
+  let now = startedAt;
+  const advance = (at: number) => { now = at; vi.setSystemTime(at); };
+  advance(startedAt);
+  const profiles = ['primary', 'backup'].map((accountId): QualifiedConnectedAccountProfileV4 => ({
+    ref: { service, accountId }, status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
+    credentialRevision: 'csr_abcdefghijklmnopqrstuv', configurationRevision: null, configurationReady: true,
+    providerIdentity: { accountId: `provider-${accountId}` }, scopes: [],
+  }));
+  const fixture = await createQualifiedQuotaRuntimeFixture(profiles[0]!, now, { profiles, scriptedObservation: true, ...(encrypted ? { encrypted: true } : {}),
+    ...(unreadable ? { withoutQuotaReader: true } : {}) });
+  const accountMode = encrypted ? 'e2ee' : 'plain' as const;
+  const replyWith = async (remaining: number, resetsAtMs = resetAtMs) => await writeFile(fixture.observationScript, JSON.stringify({
+    observedAtMs: now, limits: [{ id: 'weekly', used: 100 - remaining, remaining, resetsAtMs }],
+  }));
+  const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+    expect(new URL(String(url)).pathname).toBe('/v4/connect/qualified/provider-account-usage/day-summaries');
+    return { status: 200, data: { summaries: [], missingDays: [] } };
+  });
+  onTestFinished(() => get.mockRestore());
+  const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-parked-usage-'));
+  onTestFinished(async () => { await rm(activeServerDir, { recursive: true, force: true }); });
+  const accountUsageStore = createProviderAccountUsageStore();
+  const quotas = createQuotaCoordinatorFixture({
+    api: { getAccountEncryptionMode: async () => accountMode, getConnectedServiceQuotaSnapshotSealed: async () => null,
+      getConnectedServiceCredentialSealed: async () => null } satisfies QuotaApi,
+    credentials: fixture.credentials, now: () => now, randomBytes: length => new Uint8Array(length), accountUsageStore,
+    qualifiedConnectedAccountRuntime: { resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: fixture.owner,
+      listScheduledAccounts: async () => profiles,
+      listGroupQuotaTargets: async input => profiles.filter(profile => !input.accountIds || input.accountIds.includes(profile.ref.accountId))
+        .map(profile => ({ profile, groupGeneration: 1 })),
+      readQuota: async () => null, writeProviderAccountUsage: async () => ({ success: true }) },
+  });
+  onTestFinished(() => quotas.disposeInBandQuotaPersistence());
+  const pool = async ({ groupId }: { groupId: string }): Promise<ConnectedServiceAuthGroupSwitchState> => {
+    const group = { serviceId, groupId, activeProfileId: 'primary', generation: 1,
+      policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, autoSwitch: true, strategy: 'priority' as const, cooldownMs: 0 },
+      members: profiles.map(({ ref }, priority) => ({ profileId: ref.accountId, priority, enabled: true,
+        state: { lastFailureKind: 'usage_limit' as const,
+          quotaExhaustedUntilMs: ref.accountId === 'primary' ? resetAtMs : backupResetAtMs,
+          providerResetsAtMs: ref.accountId === 'primary' ? resetAtMs : backupResetAtMs }, createdAt: 1 })),
+    };
+    return buildConnectedServiceAuthGroupSwitchStateFromAccountUsage({ accountUsageStore, group })?.state
+      ?? { ...group, members: group.members.map(member => ({ ...member, createdAtMs: member.createdAt })),
+        memberStatesByProfileId: new Map(group.members.map(member => [member.profileId, member.state])) };
+  };
+  const switcher = new ConnectedServiceAuthGroupSwitchCoordinator({
+    leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(), nowMs: () => now, loadState: pool,
+    probeQuotaSnapshotsForGroup: input => quotas.probeGroupQuotaSnapshots(input),
+    commitSwitch: async input => ({ ...await pool(input), activeProfileId: input.toProfileId, generation: 2 }),
+    applyGeneration: async () => ({ ok: true }),
+  });
+  const starts: Array<{ sessionId: string; at: number; profileId: string }> = [];
+  const open = () => createRuntimeAuthRecoverySchedulerForDaemon({
+    activeServerDir, nowMs: () => now,
+    recover: input => handleConnectedServiceRuntimeAuthFailureForSession({
+      ...input, getChildren: () => [],
+      resolveInactiveSession: async () => ({ agentId: agentId ?? 'codex', continuesHere: true, connectedServices: {
+        v: 2, bindingsByServiceId: { [serviceId]: { source: 'connected', selection: 'group', groupId: poolBySessionId.get(input.sessionId)! } },
+      } }),
+      switchCoordinator: switcher,
+      continueAfterRuntimeAuthSwitch: async continuation => {
+        starts.push({ sessionId: continuation.sessionId, at: now, profileId: continuation.activeProfileId ?? '' });
+      },
+    }),
+  });
+  let scheduler = open();
+  onTestFinished(() => scheduler.dispose());
+  await replyWith(0);
+  for (const sessionId of sessionIds) {
+    const groupId = poolBySessionId.get(sessionId)!;
+    const classification = { kind: 'usage_limit', limitCategory: 'usage_limit', quotaScope: 'account', serviceId, groupId, profileId: 'primary',
+      providerLimitId: 'weekly', resetsAtMs: resetAtMs, planType: null, rateLimits: null, source: 'structured_provider_error' } as const;
+    const attempt = await scheduler.beginClassifiedFailure({ reportId: `${sessionId}:refused`, sessionId, classification });
+    if (attempt.status !== 'scheduled') throw new Error('Expected to admit the classified refusal');
+    const result = await switcher.switchAfterClassifiedFailure({
+      serviceId, groupId, sessionId, reason: 'usage_limit', observedProfileId: 'primary',
+      providerLimitId: 'weekly', quotaScope: 'account', resetsAtMs: resetAtMs,
+    });
+    await scheduler.settleResultByKey({ sessionId, serviceId, groupId, profileId: 'primary',
+      expectedAttemptId: attempt.attemptId, result: { status: 'switch_attempted', result },
+      classificationFailureKind: 'usage_limit', classificationResetsAtMs: resetAtMs });
+    expect(scheduler.read(sessionId)).toMatchObject({ status: 'waiting', nextRetryAtMs: resetAtMs });
+  }
+  await writeFile(fixture.marker, '');
+  scheduler.dispose();
+  scheduler = open();
+  const readAccounts = async () => (await readFile(fixture.marker, 'utf8').catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return '';
+  })).trim().split('\n').filter(Boolean);
+  const wakeDue = async () => {
+    for (const sessionId of sessionIds) {
+      const intent = scheduler.read(sessionId);
+      if (intent?.nextRetryAtMs === null || (intent?.nextRetryAtMs ?? Infinity) <= now) {
+        await scheduler.wake({ sessionId, reason: 'timer' });
+      }
+    }
+  };
+  advance(resetAtMs - 1);
+  await replyWith(0);
+  await wakeDue();
+  const readingsBeforeReset = await readAccounts();
+  const startsBeforeReset = [...starts];
+
+  advance(resetAtMs);
+  await replyWith(lateBy === 0 ? 50 : 0, futureReset ? freeAtMs : resetAtMs);
+  await wakeDue();
+  const readingsAtReset = await readAccounts();
+  const waitsAtReset = sessionIds.map(id => scheduler.read(id));
+
+  while (starts.length === 0) {
+    const nextWake = scheduler.read(sessionIds[0]!)?.nextRetryAtMs;
+    if (nextWake == null || nextWake > freeAtMs + 60_000 || nextWake <= now) break;
+    advance(nextWake);
+    await replyWith(now >= freeAtMs ? 50 : 0);
+    await wakeDue();
+  }
+  const bySession = new Map(starts.map(start => [start.sessionId, start]));
+  expect(starts).toHaveLength(continuedAt === null ? 0 : sessionCount);
+  expect({
+    readingsBeforeReset, startsBeforeReset, readingsAtReset, readings: await readAccounts(),
+    starts: sessionIds.flatMap(sessionId => {
+      const start = bySession.get(sessionId);
+      return start ? [{ ...start, at: start.at - resetAtMs }] : [];
+    }),
+    scheduled: sessionIds.map(id => scheduler.read(id)?.nextRetryAtMs ?? null),
+  }).toEqual({
+    readingsBeforeReset: [], startsBeforeReset: [],
+    readingsAtReset: Array.from({ length: unreadable ? 0 : poolCount }, () => 'primary'),
+    readings: Array.from({ length: readCount + poolCount - 1 }, () => 'primary'),
+    starts: continuedAt === null ? [] : sessionIds.map(sessionId => ({ sessionId, profileId: 'primary', at: continuedAt })),
+    scheduled: sessionIds.map(() => unreadable ? backupResetAtMs : null),
+  });
+  const nextAtReset = unreadable ? backupResetAtMs
+    : lateBy === 0 ? null
+    : futureReset ? freeAtMs : resetAtMs + 1_000;
+  expect(waitsAtReset.map(intent => intent?.nextRetryAtMs ?? null)).toEqual(sessionIds.map(() => nextAtReset));
+  if (nextAtReset !== null) {
+    for (const wait of waitsAtReset) {
+      expect(wait).toMatchObject({
+        status: 'waiting', classification: { kind: 'usage_limit', resetsAtMs: resetAtMs },
+        pendingVisibleEvents: expect.arrayContaining([expect.objectContaining({
+          transition: 'scheduled',
+          transcriptEvent: expect.objectContaining({ status: 'retry_scheduled', nextRetryAtMs: nextAtReset }),
+        })]),
+      });
+    }
+  }
+}, 120_000);
+
 const creditAtSpendLimit = { unit: 'credits', remaining: 5, remainingPct: 0, isExhausted: false } as const;
 
 it.each(['absolute', 'percentage-only', 'credit-percentage'] as const)('refreshes an exhausted parked %s quota reading once at its reset', async format => {
@@ -1615,9 +1844,9 @@ it('moves a pool on after a used-up limit when its service has no usage reader',
 });
 
 it.each([
-  { offered: ['five_hour'], spent: '' },
-  { offered: ['five_hour', 'weekly'], spent: 'weekly\n' },
-])('spends of the saved resets $offered only the one for the weekly limit, then waits for the 5-hour limit', async ({ offered, spent }) => {
+  { offered: ['five_hour'], spent: '', waitsFor: 'weekly' },
+  { offered: ['five_hour', 'weekly'], spent: 'weekly\n', waitsFor: 'five_hour' },
+] as const)('spends of the saved resets $offered only the one for the weekly limit, then waits for the $waitsFor limit', async ({ offered, spent, waitsFor }) => {
   const now = 1_000_000;
   const resetAtMs = { five_hour: now + 3_600_000, weekly: now + 259_200_000 };
   const profile: QualifiedConnectedAccountProfileV4 = {
@@ -1667,7 +1896,7 @@ it.each([
     expect(await readSpent()).toBe(spent);
     expect(resolveRuntimeAuthRecoveryResultDisposition({ result, classificationResetsAtMs: resetAtMs.weekly,
       classificationProfileId: 'work', classificationFailureKind: 'usage_limit', nowMs: now }))
-      .toMatchObject({ kind: 'durable_wait', nextRetryAtMs: resetAtMs.five_hour });
+      .toMatchObject({ kind: 'durable_wait', nextRetryAtMs: resetAtMs[waitsFor] });
   }
 });
 
@@ -1679,7 +1908,7 @@ type AccountLimitScenario = Readonly<{
   asked?: number;
   limits?: NonNullable<ConnectedAccountRuntimeEstablishedResult<{ kind: 'quota' }>>['limits'];
   withoutQuotaReader?: true;
-  failure?: Readonly<{ status: number }>;
+  failure?: Readonly<{ status?: number; quotaFetchErrorCode?: string }>;
 }>;
 
 it.each<AccountLimitScenario>([
@@ -1698,6 +1927,8 @@ it.each<AccountLimitScenario>([
   { name: 'a sign-in the refresh finds refused', failure: { status: 401 }, refresh: 'reconnect_required', answer: 'reconnect_required' },
   { name: 'a sign-in refused although the refresh had nothing to renew', failure: { status: 401 }, refresh: 'unchanged', answer: 'reconnect_required' },
   { name: 'a sign-in refused again after its refresh', failure: { status: 401 }, refresh: 'refreshed', asked: 2, answer: 'reconnect_required' },
+  { name: 'a sign-in its CLI refuses again after the refresh', failure: { quotaFetchErrorCode: 'auth_failure' }, refresh: 'refreshed', asked: 2, answer: 'reconnect_required' },
+  { name: 'a missing sign-in', failure: { quotaFetchErrorCode: 'missing_auth' }, refresh: 'refreshed', answer: 'unavailable' },
   { name: 'a sign-in somebody else renews right now', failure: { status: 401 }, refresh: 'refresh_failed', answer: 'unavailable' },
   { name: 'a refused token nothing could refresh', failure: { status: 401 }, answer: 'unavailable' },
   { name: 'a sign-in known as refused', before: 'needs_reauth', answer: 'reconnect_required' },
@@ -1865,6 +2096,191 @@ it('carries the qualified provider Retry-After through current-member observatio
   expect(replacement).not.toHaveProperty('retryAtMs');
   expect(resolveRuntimeAuthRecoveryResultDisposition({ result: replacement, classificationResetsAtMs: 9_000_000,
     classificationProfileId: 'primary', nowMs: now })).toMatchObject({ kind: 'durable_wait', nextRetryAtMs: 1_330_000 });
+});
+
+it.each([
+  { status: 401, renewal: 'refreshed', kind: 'oauth', knownSignIn: true, nextRevision: 'defer' },
+  { status: 401, renewal: 'refreshed', kind: 'oauth', knownSignIn: false, nextRevision: 'defer' },
+  { status: 'signed out CLI', renewal: 'refreshed', kind: 'oauth', knownSignIn: true, nextRevision: 'defer' },
+  { status: 401, renewal: 'refresh_failed', kind: 'oauth', knownSignIn: true, nextRevision: 'read' },
+  { status: 401, renewal: 'unchanged', kind: 'token', knownSignIn: false, nextRevision: 'read' },
+  { status: 403, renewal: 'none', kind: 'token', knownSignIn: false, nextRevision: 'read' },
+  { status: 403, renewal: 'none', kind: 'oauth', knownSignIn: true, nextRevision: 'defer' },
+  { status: 403, renewal: 'none', kind: 'oauth', knownSignIn: false, nextRevision: 'after backoff' },
+] as const)('handles a usage refusal across credential revisions ($status, $renewal, $kind, known sign-in=$knownSignIn)', async ({
+  status, renewal, kind, knownSignIn, nextRevision,
+}) => {
+  let now = 1_000_000;
+  const probeIntervalMs = 60_000;
+  const machine = { serverId: 'home', machineId: 'machine' };
+  let revision = 1;
+  const credentialRevision = () => 'csr_' + String(revision).padStart(22, '0');
+  const profile: QualifiedConnectedAccountProfileV4 = {
+    ref: { service: { pluginId: 'example.quota-auth', localId: 'account' }, accountId: 'work' },
+    status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
+    credentialRevision: credentialRevision(), configurationRevision: null, configurationReady: true,
+    providerIdentity: { accountId: 'provider-work' }, scopes: [], kind,
+    ...(knownSignIn ? { authenticationProvenance: { authenticatedAt: now - 1, machine } } : {}),
+  };
+  const profiles = [profile];
+  const replaceCredential = (authenticationProvenance = profiles[0]!.authenticationProvenance) => {
+    revision += 1;
+    profiles[0] = { ...profiles[0]!, credentialRevision: credentialRevision(), authenticationProvenance };
+  };
+  const fixture = await createQualifiedQuotaRuntimeFixture(profile, now, { profiles,
+    nativeFailure: status === 'signed out CLI' ? { status: null, quotaFetchErrorCode: 'auth_failure' } : { status } });
+  const refreshQualifiedCredential = vi.fn(async () => {
+    if (renewal === 'refreshed') replaceCredential();
+    return renewal === 'refreshed' || renewal === 'unchanged'
+      ? { status: renewal, credentialRevision: credentialRevision(), metadata: { scopes: [] } }
+      : { status: 'refresh_failed' as const };
+  });
+  const coordinator = createQuotaCoordinatorFixture({
+    credentials: fixture.credentials, probeIntervalMs, now: () => now, randomBytes: length => new Uint8Array(length),
+    api: { getAccountEncryptionMode: async () => 'plain',
+      getConnectedServiceQuotaSnapshotSealed: async () => null, getConnectedServiceCredentialSealed: async () => null },
+    qualifiedConnectedAccountRuntime: {
+      resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: fixture.owner,
+      listScheduledAccounts: async () => profiles, readQuota: async () => null,
+      writeProviderAccountUsage: async () => ({ success: true, source: { status: 'linked' } }),
+    },
+    qualifiedHealth: {
+      prepareScheduledQualifiedHealth: () => ({ due: false, nextDeadline: () => null, settle: async () => {} }),
+      retainScheduledQualifiedHealthAccounts() {},
+      refreshQualifiedCredential,
+    },
+  });
+  onTestFinished(() => coordinator.disposeInBandQuotaPersistence());
+  const readAttempts = () => readFile(fixture.marker, 'utf8');
+  const quotaReadsPerAttempt = renewal === 'refreshed' ? 'work\nwork\n' : 'work\n';
+  await coordinator.tickOnce();
+  expect(await readAttempts()).toBe(quotaReadsPerAttempt);
+  expect(refreshQualifiedCredential).toHaveBeenCalledTimes(status === 403 ? 0 : 1);
+
+  if (renewal !== 'refreshed') replaceCredential();
+  coordinator.invalidateInventory({ services: [profile.ref.service] });
+  await coordinator.tickOnce();
+  expect(await readAttempts()).toBe(quotaReadsPerAttempt.repeat(nextRevision === 'read' ? 2 : 1));
+
+  if (nextRevision === 'after backoff') {
+    now += probeIntervalMs;
+    await coordinator.tickOnce();
+    expect(await readAttempts()).toBe(quotaReadsPerAttempt.repeat(2));
+  }
+  if (nextRevision === 'defer') {
+    replaceCredential({ authenticatedAt: now, machine });
+    coordinator.invalidateInventory({ services: [profile.ref.service] });
+    await coordinator.tickOnce();
+    expect(await readAttempts()).toBe(quotaReadsPerAttempt.repeat(2));
+  }
+});
+
+it.each([
+  { status: 401 },
+  { quotaFetchErrorCode: 'auth_failure' },
+])('renews a persistently refused pool sign-in once across five probe intervals (%j)', async failure => {
+  let now = 1_000_000;
+  const probeIntervalMs = 60_000;
+  const service = { pluginId: 'example.pool-quota-auth', localId: 'account' };
+  const machine = { serverId: 'home', machineId: 'machine' };
+  const profile: QualifiedConnectedAccountProfileV4 = {
+    ref: { service, accountId: 'work' },
+    status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
+    credentialRevision: 'csr_' + '1'.padStart(22, '0'), configurationRevision: null, configurationReady: true,
+    providerIdentity: { accountId: 'provider-work' }, scopes: [], kind: 'oauth',
+    authenticationProvenance: { authenticatedAt: now - 1, machine },
+  };
+  const profiles = [profile];
+  let revision = 1;
+  const replaceCredential = (authenticatedAt = profile.authenticationProvenance!.authenticatedAt) => {
+    const credentialRevision = 'csr_' + String(++revision).padStart(22, '0');
+    profiles[0] = { ...profile, credentialRevision, authenticationProvenance: { authenticatedAt, machine } };
+    return credentialRevision;
+  };
+  const fixture = await createQualifiedQuotaRuntimeFixture(profile, now, { profiles, scriptedObservation: true });
+  const providerRespondsWith = (failure: Readonly<Record<string, unknown>> | null) =>
+    writeFile(fixture.observationScript, JSON.stringify({ failure }));
+  await providerRespondsWith(failure);
+  const refreshQualifiedCredential = vi.fn(async () => ({
+    status: 'refreshed' as const, credentialRevision: replaceCredential(), metadata: { scopes: [] },
+  }));
+  const coordinator = createQuotaCoordinatorFixture({
+    credentials: fixture.credentials, probeIntervalMs, now: () => now, randomBytes: length => new Uint8Array(length),
+    api: { getAccountEncryptionMode: async () => 'plain',
+      getConnectedServiceQuotaSnapshotSealed: async () => null, getConnectedServiceCredentialSealed: async () => null },
+    qualifiedConnectedAccountRuntime: {
+      resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: fixture.owner,
+      listScheduledAccounts: async () => profiles, listAccounts: async () => profiles,
+      listGroupQuotaTargets: async () => [{ profile: profiles[0]!, groupGeneration: 1 }],
+      readQuota: async () => null, writeProviderAccountUsage: async () => ({ success: true, source: { status: 'linked' } }),
+    },
+    qualifiedHealth: {
+      prepareScheduledQualifiedHealth: () => ({ due: false, nextDeadline: () => null, settle: async () => {} }),
+      retainScheduledQualifiedHealthAccounts() {},
+      refreshQualifiedCredential,
+    },
+  });
+  onTestFinished(() => coordinator.disposeInBandQuotaPersistence());
+  const serviceId = buildQualifiedPluginContributionKey(service);
+  coordinator.registerSpawnTarget({
+    pid: 123, sessionId: 'active-pool',
+    connectedServicesBindingsRaw: { v: 1, bindingsByServiceId: {
+      [serviceId]: { source: 'connected', selection: 'group', groupId: 'pool' },
+    } },
+    connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
+      kind: 'group', serviceId, groupId: 'pool', activeProfileId: 'work', fallbackProfileId: 'work', generation: 1,
+    }]) },
+  });
+  const checkLimit = () => coordinator.checkAccountLimit({ account: profile.ref, providerLimitId: 'weekly' });
+  await coordinator.tickOnce();
+  for (let interval = 0; interval < 5; interval++) {
+    now += probeIntervalMs;
+    await coordinator.tickOnce();
+  }
+  expect(refreshQualifiedCredential).toHaveBeenCalledTimes(1);
+  expect(await readFile(fixture.marker, 'utf8')).toBe('work\n'.repeat(7));
+  await providerRespondsWith({ status: 503 });
+  now += probeIntervalMs;
+  await coordinator.tickOnce();
+  await expect(checkLimit()).resolves.toBe('reconnect_required');
+  await expect(checkLimit()).resolves.toBe('reconnect_required');
+
+  // A rotation elsewhere keeps the existing quota probe deadline.
+  await providerRespondsWith(failure);
+  replaceCredential();
+  coordinator.invalidateInventory({ services: [service] });
+  await coordinator.tickOnce();
+  expect(refreshQualifiedCredential).toHaveBeenCalledTimes(1);
+  now += probeIntervalMs;
+  await coordinator.tickOnce();
+  expect(refreshQualifiedCredential).toHaveBeenCalledTimes(2);
+
+  // A fresh sign-in can lack usage permission and only later need renewal.
+  replaceCredential(now);
+  await providerRespondsWith({ status: 403 });
+  coordinator.invalidateInventory({ services: [service] });
+  await coordinator.tickOnce();
+  expect(refreshQualifiedCredential).toHaveBeenCalledTimes(2);
+  await providerRespondsWith({ status: 401 });
+  refreshQualifiedCredential.mockImplementationOnce(async () => {
+    await providerRespondsWith(null);
+    return { status: 'refreshed', credentialRevision: replaceCredential(), metadata: { scopes: [] } };
+  });
+  now += probeIntervalMs;
+  await expect(checkLimit()).resolves.toBe('ready');
+  expect(refreshQualifiedCredential).toHaveBeenCalledTimes(3);
+
+  // A provider that accepts the renewed sign-in again needs no new one.
+  await providerRespondsWith(failure);
+  now += probeIntervalMs;
+  await expect(checkLimit()).resolves.toBe('reconnect_required');
+  await expect(checkLimit()).resolves.toBe('reconnect_required');
+  now += probeIntervalMs;
+  await expect(checkLimit()).resolves.toBe('reconnect_required');
+  await providerRespondsWith(null);
+  now += probeIntervalMs;
+  await expect(checkLimit()).resolves.toBe('ready');
+  expect(refreshQualifiedCredential).toHaveBeenCalledTimes(4);
 });
 
 it('rechecks provider backoff when polling resumes after credential admission', async () => {
@@ -2067,11 +2483,8 @@ it('cancels a quota tick blocked on provider preparation at its existing configu
   } finally { release(); await loop.stop(); }
 });
 
-type AccountExhaustionInput = Parameters<ConnectedServiceQuotasCoordinator['recordAccountExhaustionAndFanout']>[0];
-type RuntimeUsageLimitInput = Parameters<ConnectedServiceQuotasCoordinator['recordRuntimeUsageLimitExhaustionAndFanout']>[0];
-
 function hardLimitCommittedGenerationForTest(input: Readonly<{
-  serviceId: AccountExhaustionInput['serviceId'];
+  serviceId: Parameters<ConnectedServiceQuotasCoordinator['applyCommittedRuntimeUsageLimitGeneration']>[0]['serviceId'];
   groupId: string;
   credentialRevision?: ConnectedServiceCredentialRevisionV1 | null;
 }>) {
@@ -2088,29 +2501,6 @@ function hardLimitCommittedGenerationForTest(input: Readonly<{
   });
 }
 
-function recordAccountExhaustionAndFanoutForTest(
-  coordinator: ConnectedServiceQuotasCoordinator,
-  input: AccountExhaustionInput,
-) {
-  const owner = coordinator;
-  return owner.recordAccountExhaustionAndFanout({
-    ...input,
-    committedGeneration: input.committedGeneration ?? hardLimitCommittedGenerationForTest(input),
-  });
-}
-
-function recordRuntimeUsageLimitExhaustionAndFanoutForTest(
-  coordinator: ConnectedServiceQuotasCoordinator,
-  input: RuntimeUsageLimitInput,
-) {
-  const owner = coordinator;
-  const groupId = typeof input.groupId === 'string' ? input.groupId : '';
-  return owner.recordRuntimeUsageLimitExhaustionAndFanout({
-    ...input,
-    committedGeneration: input.committedGeneration
-      ?? (groupId ? hardLimitCommittedGenerationForTest({ serviceId: input.serviceId, groupId }) : null),
-  });
-}
 import {
   buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota,
   ConnectedServiceQuotasCoordinator,
@@ -2149,7 +2539,6 @@ type LegacyQualifiedConnectedAccountGroupReader = (params: Readonly<{
   groupId: string;
   signal?: AbortSignal;
 }>) => Promise<QualifiedConnectedAccountGroupV4 | null>;
-type SameAccountFanoutStrategy = 'provider_account_id' | 'shared_group_auth_surface' | 'none';
 
 /** Canonical qualified service identity for the bundled Codex connected account. */
 const CODEX_QUALIFIED_SERVICE_ID = 'happier.agent.codex/openai-codex';
@@ -2254,53 +2643,6 @@ function createQuotaFixtureAccountStorageDependencies(): AccountPluginDataStorag
   });
 }
 
-type RuntimeIdentityFanoutCoordinator = ConnectedServiceQuotasCoordinator & Readonly<{
-  recordRuntimeAccountIdentityFromSnapshot(input: Readonly<{
-    sessionId: string;
-    // Identity records are keyed by the canonical qualified service key; the released scalar
-    // ids stay acceptable only because the record owner canonicalizes them at the boundary.
-    serviceId:
-      | 'happier.agent.codex/openai-codex'
-      | 'happier.agent.claude/claude-subscription'
-      | 'openai-codex'
-      | 'claude-subscription';
-    groupId: string | null;
-    profileId: string;
-    providerAccountId: string;
-    accountLabel: string | null;
-    observedAtMs: number;
-    source: 'runtime_quota_snapshot' | 'active_account_verification' | 'runtime_auth_failure_report';
-    proofStrength: 'exact' | 'weak';
-    groupGeneration: number | null;
-  }>): unknown;
-  recordAccountExhaustionAndFanout(input: Readonly<{
-    sourceSessionId: string;
-    serviceId: 'openai-codex' | 'claude-subscription';
-    groupId: string;
-    exhaustedProfileId: string;
-    providerAccountId: string;
-    resetAtMs: number | null;
-    reason: 'usage_limit';
-  }>): Promise<Readonly<{
-    status: 'recorded';
-    fanoutCandidates: number;
-      fanoutRequests: number;
-    }>>;
-  recordRuntimeUsageLimitExhaustionAndFanout(input: Readonly<{
-    sourceSessionId: string;
-    serviceId: 'openai-codex' | 'claude-subscription';
-    groupId: string | null;
-    exhaustedProfileId: string | null;
-    sourceProviderAccountId?: string | null;
-    sourceAccountLabel?: string | null;
-    sourceGroupGeneration?: number | null;
-    resetAtMs: number | null;
-  }>): Promise<Readonly<{
-    status: 'recorded';
-    fanoutCandidates: number;
-    fanoutRequests: number;
-  }>>;
-}>;
 
 function buildQuotaSnapshotFixture(input: Readonly<{
   serviceId: ConnectedServiceQuotaSnapshotV1['serviceId'];
@@ -2643,8 +2985,8 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     { name: 'account credits were exhausted', data: { limit: null, limit_remaining: null }, recovered: false,
       failureLimitId: 'openrouter_credits' },
     { name: 'waiting turn continues', data: { limit: null, limit_remaining: null }, recovered: true, wake: 'resume' },
-    { name: 'queued message goes first', data: { limit: null, limit_remaining: null }, recovered: true, wake: 'queued' },
     { name: 'pool probe finds the stopped account usable', data: { limit: null, limit_remaining: null }, recovered: true, wake: 'same' },
+    { name: 'pool reading clears a new blocker with unchanged headroom', data: { limit: null, limit_remaining: null }, recovered: true, wake: 'same', unchangedHeadroom: true },
     { name: 'pool probe publishes its account reading', data: { limit: null, limit_remaining: null }, recovered: true, poolProbe: true },
   ])('publishes OpenRouter key quota and reconciles active pools ($name)', async scenario => {
     let now = Date.now();
@@ -2765,14 +3107,14 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     if (scenario.wake) {
       const sessionId = 'openrouter-waiting';
       const otherAccountSessionId = 'other-account-waiting';
-      const queuedMessages = scenario.wake === 'queued' ? ['next user message'] : [];
       const sent: string[] = [];
       const dispatcher = createConnectedServiceContinuationMessageDispatcher({
         credentials,
         sendMessage: async input => {
-          const queued = input.pendingAdmissionMode === 'continuation_if_no_queued_user_input' ? queuedMessages.shift() : undefined;
-          sent.push(queued ?? input.message);
-          return { ok: true, sessionId: input.idOrPrefix, localId: input.localId!, waited: false, ...(queued !== undefined ? { suppressed: true as const } : {}) };
+          // The interrupted turn continues ahead of queued messages.
+          expect(input.pendingAdmissionMode).toBeUndefined();
+          sent.push(input.message);
+          return { ok: true, sessionId: input.idOrPrefix, localId: input.localId!, waited: false };
         },
       });
       const scheduler = new RuntimeAuthRecoveryScheduler({
@@ -2786,18 +3128,39 @@ describe('ConnectedServiceQuotasCoordinator', () => {
             : { status: 'switch_attempted', result: { status: 'switched', activeProfileId: 'backup', generation: 2 } };
         },
       });
+      const runIntents = new Map<string, unknown>();
+      const runScheduler = new ConnectedServiceTemporaryThrottleRetryScheduler({
+        nowMs: () => now, jitterMs: () => 0,
+        store: { read: key => runIntents.get(key) ?? null, write: (key, intent) => { runIntents.set(key, intent); } },
+        resume: async () => { throw new Error('The Run owns delivery of its continuation'); },
+      });
+      const stopRun = new AbortController();
       const wakes: Promise<void>[] = [];
       const stop = subscribeRuntimeAuthQuota({
         store: accountUsageStore, now: () => now, isQuiescing: () => false, readGroup,
         owns: async candidate => candidate === sessionId,
+        wakeMatchingRunQuotaRecoveries: input => {
+          const wake = runScheduler.wakeMatchingQuotaRecoveries(input);
+          wakes.push(wake);
+          return wake;
+        },
         wakeMatchingQuotaRecoveries: input => {
           const wake = scheduler.wakeMatchingQuotaRecoveries(input);
           wakes.push(wake);
           return wake;
         },
       });
-      onTestFinished(() => { stop(); scheduler.dispose(); });
+      onTestFinished(() => { stop(); stopRun.abort(); runScheduler.dispose(); scheduler.dispose(); });
+      if (scenario.unchangedHeadroom) keyAllowance = scenario.data;
       await coordinator.checkAccountLimit({ account: profile.ref, providerLimitId: 'openrouter_key_limit' });
+      if (scenario.unchangedHeadroom) {
+        // The last poll had room. A later refusal marks this connection blocked again.
+        const group = groups.get(groupIds[0]!)!;
+        groups.set(groupIds[0]!, { ...group, members: group.members.map(member => ({
+          ...member, state: 'connectedAccountId' in member && member.connectedAccountId === profile.ref.accountId
+            ? { ...exhausted, lastObservedAtMs: now } : member.state,
+        })) });
+      }
       const classification = {
         kind: 'usage_limit', limitCategory: 'usage_limit', serviceId, profileId: 'primary', groupId: groupIds[0]!,
         groupGeneration: 1, resetsAtMs: exhausted.providerResetsAtMs, retryAfterMs: null, quotaScope: 'account',
@@ -2813,6 +3176,44 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         expect(scheduler.read(waitingSessionId)).toMatchObject({ status: 'waiting', nextRetryAtMs: classification.resetsAtMs });
       }
 
+      const resumedRuns: string[] = [];
+      if (scenario.wake === 'same') {
+        for (const [runId, store] of [['waiting-run', accountUsageStore], ['other-account-run', createProviderAccountUsageStore()]] as const) {
+          const scope = { kind: 'run', runId } as const;
+          const armed = Promise.withResolvers<void>();
+          void runScheduler.waitForRecovery({
+            scope, serviceId, profileId: profile.ref.accountId, groupId: classification.groupId,
+            issueFingerprint: runId, resetAtMs: classification.resetsAtMs,
+            continuation: { interruptedOriginId: 'failed-turn', resumePromptMode: 'standard', customResumePrompt: null, recoveryKind: 'usage_limit' },
+            quotaWake: { store, readGroup, providerLimitId: classification.providerLimitId, isCurrent: () => true },
+          }, stopRun.signal, () => armed.resolve()).then(result => {
+            if (result.status === 'resumed') resumedRuns.push(runId);
+          });
+          await armed.promise;
+          expect(runScheduler.read(connectedServiceRecoveryScopeKey(scope))).toMatchObject({
+            status: 'waiting', nextRetryAtMs: classification.resetsAtMs,
+          });
+        }
+      }
+
+      if (scenario.unchangedHeadroom) {
+        const scope = { kind: 'run', runId: 'restored-run' } as const;
+        const sessionId = connectedServiceRecoveryScopeKey(scope);
+        await runScheduler.enable({
+          sessionId, scope, serviceId, profileId: profile.ref.accountId, groupId: classification.groupId,
+          issueFingerprint: scope.runId, resetAtMs: classification.resetsAtMs,
+          continuation: { interruptedOriginId: 'failed-turn', resumePromptMode: 'standard', customResumePrompt: null, recoveryKind: 'usage_limit' },
+        });
+        void runScheduler.restoreRunWait({
+          runId: scope.runId, signal: stopRun.signal,
+          quotaWake: { store: accountUsageStore, readGroup, isCurrent: () => true },
+        }).then(result => {
+          if (result.status === 'resumed' && 'input' in result && result.input === GENERIC_CONTINUATION_RESUME_PROMPT) {
+            resumedRuns.push(scope.runId);
+          }
+        });
+      }
+
       keyAllowance = scenario.data;
       now += cadenceMs;
       vi.setSystemTime(now);
@@ -2824,8 +3225,12 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         await expect(coordinator.checkAccountLimit({ account: profile.ref, providerLimitId: 'openrouter_key_limit' })).resolves.toBe('ready');
       }
       await Promise.all(wakes);
-      const expectedMessage = scenario.wake === 'queued' ? 'next user message' : GENERIC_CONTINUATION_RESUME_PROMPT;
-      expect(sent).toEqual([expectedMessage]);
+      if (scenario.wake === 'same') {
+        expect(groups.get(classification.groupId)?.members.find(member => 'connectedAccountId' in member
+          && member.connectedAccountId === profile.ref.accountId)?.state).toEqual({});
+        expect(resumedRuns.sort()).toEqual(scenario.unchangedHeadroom ? ['restored-run', 'waiting-run'] : ['waiting-run']);
+      }
+      expect(sent).toEqual([GENERIC_CONTINUATION_RESUME_PROMPT]);
       expect(scheduler.read(sessionId)).toMatchObject(scenario.wake === 'same'
         ? { status: 'resumed_awaiting_proof' }
         : { status: 'resumed_awaiting_proof', pendingTargetProfileId: 'backup' });
@@ -2835,7 +3240,8 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       vi.setSystemTime(now);
       await coordinator.checkAccountLimit({ account: profile.ref, providerLimitId: 'openrouter_key_limit' });
       await Promise.all(wakes);
-      expect(sent).toEqual([expectedMessage]);
+      expect(sent).toEqual([GENERIC_CONTINUATION_RESUME_PROMPT]);
+      if (scenario.wake === 'same') expect(resumedRuns.sort()).toEqual(scenario.unchangedHeadroom ? ['restored-run', 'waiting-run'] : ['waiting-run']);
       return;
     }
 
@@ -2881,9 +3287,9 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     { scenario: 'backup credit is unchanged', previousCredit: 5, currentCredit: 5, wakes: false },
     { scenario: 'backup still has no credit', previousCredit: 0, currentCredit: 0, wakes: false },
     { scenario: 'backup is still rate limited', previousCredit: 0, currentCredit: 5, rateLimited: true, wakes: false },
-    { scenario: 'the refused account adds credit', previousCredit: 0, currentCredit: 5, refusedAccount: true, wakes: false },
+    { scenario: 'the refused account becomes usable on credit', previousCredit: 0, currentCredit: 5, refusedAccount: true, wakes: true },
     { scenario: 'a single-account wait adds credit', previousCredit: 0, currentCredit: 5, single: true, wakes: false },
-    { scenario: 'backup was already usable on allowance', previousCredit: 0, currentCredit: 5, hasAllowance: true, wakes: false },
+    { scenario: 'backup has allowance and gains credit', previousCredit: 0, currentCredit: 5, hasAllowance: true, wakes: true },
   ])('wakes on an advanced quota observation only when $scenario', async ({
     previousCredit, currentCredit, rateLimited, refusedAccount, single, hasAllowance, wakes,
   }) => {
@@ -2902,9 +3308,9 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         ...base,
         recordKey, recordId: buildProviderAccountUsageRecordId(recordKey), providerId: recordKey.providerId,
         meters: [
-          ...base.meters.map(meter => rateLimited ? { ...meter, details: { limitCategory: 'rate_limit' } } : meter),
+          ...base.meters.map(meter => rateLimited ? { ...meter, details: { limitCategory: 'rate_limit' as const } } : meter),
           { meterId: 'credits', label: 'Credits', used: null, limit: null, remaining, unit: 'credits',
-            utilizationPct: null, resetsAt: null, status: 'ok' },
+            utilizationPct: null, resetsAt: null, status: 'ok', details: {} },
         ],
       }, { sources: [{ serviceId, profileId: observedProfile, bindingKind: 'profile' }], live: true });
     };
@@ -2914,7 +3320,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       nowMs: () => now,
       recover: async ({ sessionId }) => {
         recoveries.push(sessionId);
-        return { status: 'switch_attempted', result: { status: 'switched', activeProfileId: 'backup', generation: 2 } };
+        return { status: 'switch_attempted', result: { status: 'switched', activeProfileId: observedProfile, generation: 2 } };
       },
     });
     const work: Promise<void>[] = [];
@@ -2947,7 +3353,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     await Promise.all(work);
     expect(recoveries).toEqual(wakes ? [sessionId] : []);
     expect(scheduler.read(sessionId)).toMatchObject(wakes
-      ? { status: 'resumed_awaiting_proof', pendingTargetProfileId: 'backup' }
+      ? { status: 'resumed_awaiting_proof', pendingTargetProfileId: observedProfile }
       : { status: 'waiting', nextRetryAtMs: resetsAtMs });
   });
 
@@ -4145,6 +4551,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const persistenceTimeout = recoveryMode.startsWith('persistence_timeout');
     const persistenceRefused = recoveryMode.startsWith('persistence_refused');
     const persistenceFailure = persistenceTimeout || persistenceRefused;
+    const olderHome = recoveryMode === 'quota_refresh_marker';
     const coldNetwork = recoveryMode.startsWith('quota_error_idle_network');
     const networkReconnect = recoveryMode === 'quota_error_idle_network_reconnect';
     let rejectIdleDiagnostic = recoveryMode === 'quota_error_idle_network_publish';
@@ -4356,7 +4763,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
             ${recoveryMode === 'aggregate_network' ? "throw new Error('response lost after debit');" : ''}
             ${recoveryMode === 'aggregate_timeout' ? "await new Promise((resolve, reject) => { options.signal.addEventListener('abort', () => reject(new Error('provider result unknown')), { once: true }); });" : ''}
             ${recoveryMode === 'not_available' || recoveryMode === 'nothing_to_reset' || recoveryMode === 'already_consumed' || recoveryMode === 'manual_not_available' ? `return { status: '${recoveryMode === 'manual_not_available' ? 'not_available' : recoveryMode}' };` : ''}
-            return { status: 'consumed' };
+            return { status: 'consumed'${recoveryMode === 'manual_selected' ? ", clearedProviderLimitIds: ['five_hour', 'seven_day_opus']" : ''} };
           }
         },
         ${recoveryMode === 'settlement_init_no_quota' || recoveryMode === 'completion_observation_no_quota' || (recoveryMode.startsWith('deadline_no_quota') && recoveryMode !== 'deadline_no_quota_needs_reauth' && !summaryRefusal) ? '' : `async quota(context, options) {
@@ -4365,7 +4772,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
           throw new Error('Connection settlement must not invoke provider quota');` : ''}
           const token = await context.credentials.get('token');
           if (token !== 'novel-token') throw new Error('quota credential unavailable');
-          ${persistenceFailure ? `await (await import('node:fs/promises')).appendFile(${JSON.stringify(quotaInvocationMarker)}, 'invoked\\n');` : ''}
+          ${persistenceFailure || olderHome ? `await (await import('node:fs/promises')).appendFile(${JSON.stringify(quotaInvocationMarker)}, 'invoked\\n');` : ''}
           ${recoveryMode.startsWith('quota_timeout_') || recoveryMode === 'quota_stale_basis' ? `const fs = await import('node:fs/promises');
           await fs.writeFile(${JSON.stringify(quotaInvocationMarker)}, 'invoked');
           while ((${recoveryMode === 'quota_timeout_configured'} || !options?.signal?.aborted) && await fs.readFile(${JSON.stringify(automaticRefusalRelease)}, 'utf8').catch(() => '') !== 'release') {
@@ -4594,7 +5001,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     }) : null;
     let committedSourceWrite: QualifiedProviderAccountUsageWriteArgs['write'] | null = null;
     // An explicit Refresh still publishes a typed failure for a retained reading.
-    let persistenceRefreshRequestedAt = now;
+    let persistenceRefreshRequestedAt: number | undefined = olderHome ? now + 1_000 : now;
     let manualRefreshRequested = recoveryMode === 'quota_error'
       || recoveryMode.startsWith('quota_error_deferred_request')
       || recoveryMode === 'quota_error_native'
@@ -4604,7 +5011,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         if (readQuota.mock.calls.length === 1) throw new Error('Quota source transport unavailable');
         return null;
       }
-      const committed = inventoryRegistration || recoveryMode.startsWith('persistence_unchanged_')
+      const committed = inventoryRegistration || olderHome || recoveryMode.startsWith('persistence_unchanged_')
         || recoveryMode.startsWith('quota_error_deferred_request') || coldNetwork ? committedSourceWrite : null;
       let snapshot = committed?.snapshot ?? previous;
       if (committed?.sealedPayload) {
@@ -4632,9 +5039,9 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         }),
       },
       metadata: { fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs, status: (coldNetwork ? committed?.status : null) ?? 'ok' as const,
-        ...(persistenceFailure && recoveryMode !== 'persistence_timeout_scheduled'
+        ...(olderHome || persistenceFailure && recoveryMode !== 'persistence_timeout_scheduled'
           ? { refreshRequestedAt: persistenceRefreshRequestedAt }
-          : manualRefreshRequested || recoveryMode === 'quota_refresh_marker' || recoveryMode === 'quota_error_refresh_marker' ? { refreshRequestedAt: now } : {}),
+          : manualRefreshRequested || recoveryMode === 'quota_error_refresh_marker' ? { refreshRequestedAt: now } : {}),
       },
     });
     });
@@ -5308,6 +5715,27 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       }
       const schedule = await coordinator.tickOnce();
       manualRefreshRequested = false;
+      if (olderHome || persistenceRefused) {
+        expect(schedule).toEqual({ nextAutomaticRunAfterMs: null });
+        for (let index = 0; index < 10; index++) {
+          now += 60_000;
+          coordinator.invalidateInventory();
+          await coordinator.tickOnce();
+        }
+        expect(writeProviderAccountUsage).toHaveBeenCalledTimes(1);
+        await expect(readFile(quotaInvocationMarker, 'utf8')).resolves.toBe('invoked\n');
+        expect(usageWrites()[0]?.refreshRequestedAt).toBe(persistenceRefreshRequestedAt);
+        if (olderHome) {
+          expect(committedSourceWrite).toMatchObject({
+            status: 'ok', source: { ref: profile.ref, bindingKind: 'account' },
+            fetchedAt: persistenceRefreshRequestedAt! - 1_000,
+            snapshot: { accountLabel: 'Novel Work', meters: [expect.objectContaining({ used: 25, remaining: 75 })] },
+          });
+        } else {
+          expect(committedSourceWrite).toBeNull();
+        }
+        return;
+      }
       if (recoveryMode === 'deadline_no_quota_recovery') {
         expect(readQuota).toHaveBeenCalledTimes(1);
         expect(schedule.nextAutomaticRunAfterMs).toBeNull();
@@ -5385,11 +5813,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       if (persistenceFailure) {
         expect(committedSourceWrite).toBeNull();
         await expect(readFile(quotaInvocationMarker, 'utf8')).resolves.toBe('invoked\n');
-        if (persistenceRefused) {
-          expect(schedule.nextAutomaticRunAfterMs).toBeNull();
-          expect(writeProviderAccountUsage).toHaveBeenCalledTimes(1);
-          return;
-        }
         const retrySchedule = recoveryMode === 'persistence_timeout_inventory_wake' ? await coordinator.tickOnce() : schedule;
         expect(retrySchedule.nextAutomaticRunAfterMs).toBeGreaterThanOrEqual(24_000);
         for (let index = 0; index < 10; index++) await coordinator.tickOnce();
@@ -5407,6 +5830,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         if (recoveryMode === 'persistence_timeout_newer_reading') {
           previous.observedAtMs = now;
           previous.fetchedAtMs = now;
+          persistenceRefreshRequestedAt = undefined; // The peer also completed this refresh.
         }
         await coordinator.tickOnce();
         if (recoveryMode === 'persistence_timeout_newer_reading') {
@@ -5491,11 +5915,14 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         expect(readCredential).not.toHaveBeenCalled();
         if (recoveryMode === 'deadline_fresh') {
           manualRefreshRequested = true;
+          const refreshRequestedAt = now;
           coordinator.invalidateInventory({ quotaRefreshRecordIds: [previous.recordId] });
           await coordinator.tickOnce();
           expect(readQuota).toHaveBeenCalledTimes(initialQuotaReads + 1);
           expect(readCredential).toHaveBeenCalled();
-          expect(writeProviderAccountUsage).toHaveBeenCalled();
+          expect(writeProviderAccountUsage).toHaveBeenCalledWith(expect.objectContaining({
+            write: expect.objectContaining({ refreshRequestedAt, fetchedAt: previous.fetchedAtMs }),
+          }));
           return;
         }
         now += 1;
@@ -5528,7 +5955,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         return;
       }
 
-      if (['quota_future', 'quota_refresh_marker', 'quota_all_unavailable', 'quota_profile_separator', 'quota_data_key', 'quota_no_provider_identity'].includes(recoveryMode)) {
+      if (['quota_future', 'quota_all_unavailable', 'quota_profile_separator', 'quota_data_key', 'quota_no_provider_identity'].includes(recoveryMode)) {
         const write = usageWrites().at(-1);
         expect(write).toBeDefined();
         const snapshot = write?.snapshot ?? (write?.sealedPayload
@@ -6168,6 +6595,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         expect(repeated).toEqual(first);
       }
       if (manual) expect(first.receipt).toMatchObject({ idempotencyKey: 'manual-selected-reset', providerCreditId: recoveryMode === 'manual_missing' ? 'missing' : expectedProviderCreditId });
+      if (recoveryMode === 'manual_selected') expect(first.receipt?.clearedProviderLimitIds).toEqual(['five_hour', 'seven_day_opus']);
       if (manual) expect(accountUsageStore.resolveBySource({ serviceId: request.serviceId, profileId: request.profileId, bindingKind: 'profile' })).toMatchObject({
         meters: [expect.objectContaining(recoveryMode === 'manual_missing' || recoveryMode === 'manual_not_available'
           ? { used: 25, remaining: 75 } : { used: 0, remaining: 100 })],
@@ -7830,6 +8258,11 @@ describe('ConnectedServiceQuotasCoordinator', () => {
 
   it.each([
     'canonical_usage',
+    'during_refusal',
+    'during_refusal_without_report_id',
+    'before_refusal',
+    'other_refused_profile',
+    'other_refused_session',
     'unqualified_target',
     'exhausted_candidates',
     'marginal_candidate',
@@ -7842,6 +8275,27 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     'closed_gate',
   ] as const)('evaluates current soft-switch evidence through the canonical selector (%s)', async (scenario) => {
     let now = 1_000_000;
+    const sessionIdAfterAdoption = 'canonical-session-1';
+    const duringRefusal = scenario === 'during_refusal' || scenario === 'during_refusal_without_report_id';
+    const recoveryCase = duringRefusal || scenario === 'before_refusal'
+      || scenario === 'other_refused_profile' || scenario === 'other_refused_session';
+    const recoveringSessionId = scenario === 'other_refused_session' ? 'another-session' : sessionIdAfterAdoption;
+    const classification = {
+      kind: 'usage_limit', limitCategory: 'usage_limit', quotaScope: 'account',
+      serviceId: CODEX_QUALIFIED_SERVICE_ID, groupId: 'team',
+      profileId: scenario === 'other_refused_profile' ? 'backup' : 'active',
+      groupGeneration: 1, resetsAtMs: null, planType: null, rateLimits: null, source: 'structured_provider_error',
+    } as const;
+    const scheduler = new RuntimeAuthRecoveryScheduler({
+      nowMs: () => now,
+      recover: async () => { throw new Error('Expected the handler to settle the refusal'); },
+    });
+    onTestFinished(() => scheduler.dispose());
+    const beginRefusal = () => scheduler.beginClassifiedFailure({
+      ...(scenario === 'during_refusal_without_report_id' ? {} : { reportId: 'runtime-auth-report:overlapping-usage' }),
+      sessionId: recoveringSessionId, classification,
+    });
+    if (recoveryCase && scenario !== 'before_refusal') await beginRefusal();
     const accountUsageStore = createProviderAccountUsageStore();
     const runtimeQuotaSnapshots = new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore();
     const activeRemaining = scenario === 'forecast_only' ? 40 : scenario === 'above_threshold' || scenario === 'stale_cooldown'
@@ -7924,6 +8378,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       loadState,
       commitSwitch: async ({ toProfileId, expectedGeneration }) => {
         expect(expectedGeneration).toBe(group.generation);
+        if (scenario === 'before_refusal') await beginRefusal();
         commits.push(toProfileId);
         group = { ...group, activeConnectedAccountId: toProfileId, generation: group.generation + 1 };
         return await loadState();
@@ -7949,6 +8404,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       accountUsageStore,
       runtimeQuotaSnapshots,
       authGroupSwitchCoordinator: switcher,
+      ...(recoveryCase ? { predictiveSwitchGuard: createConnectedServicePredictiveSwitchGuard({ runtimeAuthRecovery: scheduler }) } : {}),
       groupSwitchCheckMinIntervalMs: scenario === 'shared_cadence' ? 60_000 : 0,
       groupSwitchCheckJitterMs: 0,
       ...(scenario === 'closed_gate' ? {
@@ -7978,7 +8434,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         }]),
       },
     });
-    coordinator.updateSpawnTargetSessionId({ pid: 123, sessionId: 'canonical-session-1', soleSessionOfProcess: true });
+    coordinator.updateSpawnTargetSessionId({ pid: 123, sessionId: sessionIdAfterAdoption, soleSessionOfProcess: true });
     const sessionId = runtimeRegistry.getByPid(123)?.sessionId;
     expect(sessionId).toBe('canonical-session-1');
     if (!sessionId) throw new Error('Expected the adopted canonical session');
@@ -7993,6 +8449,25 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       source: 'in_band' as const,
     };
     await coordinator.handleAccountUsageChanged(change);
+    if (duringRefusal) {
+      expect(group).toMatchObject({ activeConnectedAccountId: 'active', generation: 1 });
+      expect(applications).toEqual([]);
+      await expect(scheduler.markSucceededByKey({
+        sessionId: recoveringSessionId, serviceId: classification.serviceId, groupId: classification.groupId,
+        profileId: classification.profileId,
+      })).resolves.not.toBeNull();
+      now += 1_000;
+      const snapshot = buildConnectedGroupProviderAccountUsageSnapshot({
+        profileId: 'active', now, remainingPct: activeRemaining - 1, groupGeneration: 1, resetAtMs: now + 600_000,
+      });
+      accountUsageStore.recordSnapshot(snapshot, buildConnectedGroupProviderAccountUsageObservation({
+        profileId: 'active', groupGeneration: 1,
+      }));
+      await coordinator.handleAccountUsageChanged({ ...change, snapshot, recordId: snapshot.recordId });
+      expect(group).toMatchObject({ activeConnectedAccountId: 'backup', generation: 2 });
+      expect(applications).toEqual([{ sessionId, profileId: 'backup', generation: 2 }]);
+      return;
+    }
     if (scenario === 'exhausted_candidates' || scenario === 'shared_cadence' || scenario === 'unqualified_target') {
       expect(switchBeforeTurn).not.toHaveBeenCalled();
     }
@@ -8065,7 +8540,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         }));
       }
     } else {
-      if (scenario === 'canonical_usage') {
+      if (scenario === 'canonical_usage' || recoveryCase) {
         expect(commits).toEqual(['backup']);
         expect(group).toMatchObject({ activeConnectedAccountId: 'backup', generation: 2 });
         expect(applications).toEqual([{
@@ -8361,1296 +8836,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
   });
 
 
-
-  it('hot-applies only sibling sessions proven on the same live provider account after account exhaustion', async () => {
-    let now = 1_000_000;
-    const credentials: Credentials = {
-      token: 'happy-token',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
-    };
-    const api = {
-      getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
-      getConnectedServiceQuotaSnapshotPlain: vi.fn(async () => null),
-      getConnectedServiceCredentialPlain: vi.fn(async () => null),
-      getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
-      getConnectedServiceCredentialSealed: vi.fn(async () => null),
-    } as unknown as QuotaApi;
-    const switchBeforeTurn = vi.fn(async () => ({ status: 'switched' as const, activeProfileId: 'backup', generation: 2, mode: 'hot_apply' as const }));
-    const readRuntimeAccountIdentityForFanout = vi.fn(async ({ sessionId }: { sessionId: string }) => {
-      if (sessionId === 'same-account') {
-        return {
-          status: 'exact' as const,
-          providerAccountId: 'acct-a',
-          accountLabel: null,
-          profileId: 'primary',
-          groupId: 'team',
-          groupGeneration: 4,
-          observedAtMs: now,
-          inProviderTurn: false,
-          safeToApply: true,
-        };
-      }
-      if (sessionId === 'different-account') {
-        return {
-          status: 'exact' as const,
-          providerAccountId: 'acct-b',
-          accountLabel: null,
-          profileId: 'primary',
-          groupId: 'team',
-          groupGeneration: 4,
-          observedAtMs: now,
-          inProviderTurn: false,
-          safeToApply: true,
-        };
-      }
-      return { status: 'inexact' as const, reason: 'runtime_identity_probe_inexact' };
-    });
-    const diagnostics: unknown[] = [];
-    const coordinator = createQuotaCoordinatorFixture({
-      api,
-      credentials,
-      now: () => now,
-      randomBytes: (length: number) => randomBytes(length),
-      authGroupSwitchCoordinator: { switchBeforeTurn },
-      sameAccountFanoutMinIntervalMs: 0,
-      sameAccountFanoutStrategyResolver: async ({ agentId }: Readonly<{ agentId?: string | null }>): Promise<SameAccountFanoutStrategy> =>
-        agentId === 'codex' ? 'provider_account_id' : 'none',
-      readRuntimeAccountIdentityForFanout,
-      recordDiagnostic: (event) => diagnostics.push(event),
-    } as ConstructorParameters<typeof ConnectedServiceQuotasCoordinator>[0] & {
-      sameAccountFanoutMinIntervalMs: number;
-      sameAccountFanoutStrategyResolver: (input: Readonly<{ agentId?: string | null }>) => Promise<SameAccountFanoutStrategy>;
-      readRuntimeAccountIdentityForFanout: typeof readRuntimeAccountIdentityForFanout;
-    }) as RuntimeIdentityFanoutCoordinator;
-    const registerGroupSession = (sessionId: string, pid: number) => {
-      coordinator.registerSpawnTarget({
-        pid,
-        agentId: 'codex',
-        sessionId,
-        connectedServicesBindingsRaw: {
-          v: 1,
-          bindingsByServiceId: {
-            'openai-codex': {
-              source: 'connected',
-              selection: 'group',
-              groupId: 'team',
-            },
-          },
-        },
-        connectedServiceSelectionsEnv: {
-          [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
-            kind: 'group',
-            serviceId: 'openai-codex',
-            groupId: 'team',
-            activeProfileId: 'primary',
-            fallbackProfileId: 'backup',
-            generation: 4,
-          }]),
-        },
-      } as Parameters<ConnectedServiceQuotasCoordinator['registerSpawnTarget']>[0] & { agentId: string });
-    };
-    registerGroupSession('source', 101);
-    registerGroupSession('same-account', 102);
-    registerGroupSession('different-account', 103);
-    registerGroupSession('unknown-account', 104);
-
-    coordinator.recordRuntimeAccountIdentityFromSnapshot({
-      sessionId: 'source',
-      serviceId: 'openai-codex',
-      groupId: 'team',
-      profileId: 'primary',
-      providerAccountId: 'acct-a',
-      accountLabel: null,
-      observedAtMs: now,
-      source: 'runtime_quota_snapshot',
-      proofStrength: 'exact',
-      groupGeneration: 4,
-    });
-    coordinator.recordRuntimeAccountIdentityFromSnapshot({
-      sessionId: 'same-account',
-      serviceId: 'openai-codex',
-      groupId: 'team',
-      profileId: 'primary',
-      providerAccountId: 'acct-a',
-      accountLabel: null,
-      observedAtMs: now,
-      source: 'active_account_verification',
-      proofStrength: 'exact',
-      groupGeneration: 4,
-    });
-    coordinator.recordRuntimeAccountIdentityFromSnapshot({
-      sessionId: 'different-account',
-      serviceId: 'openai-codex',
-      groupId: 'team',
-      profileId: 'primary',
-      providerAccountId: 'acct-a',
-      accountLabel: null,
-      observedAtMs: now,
-      source: 'active_account_verification',
-      proofStrength: 'exact',
-      groupGeneration: 4,
-    });
-
-    // Warm proof is a candidate index, not authority over a later live account mismatch.
-    now += 6 * 60_000;
-    await expect(recordAccountExhaustionAndFanoutForTest(coordinator, {
-      sourceSessionId: 'source',
-      serviceId: 'openai-codex',
-      groupId: 'team',
-      exhaustedProfileId: 'primary',
-      providerAccountId: 'acct-a',
-      resetAtMs: null,
-      reason: 'usage_limit',
-    })).resolves.toEqual({
-      status: 'recorded',
-      fanoutCandidates: 1,
-      fanoutRequests: 0,
-    });
-
-    expect(switchBeforeTurn).not.toHaveBeenCalled();
-    expect(diagnostics).toContainEqual(expect.objectContaining({
-      event: 'quota_work_suppressed',
-      phase: 'same_account_fanout',
-      reason: 'runtime_identity_probe_account_mismatch',
-      sessionId: 'different-account',
-      expectedProviderAccountId: 'acct-a',
-      actualProviderAccountId: 'acct-b',
-      expectedProfileId: 'primary',
-      actualProfileId: 'primary',
-      expectedGroupId: 'team',
-      actualGroupId: 'team',
-      expectedGroupGeneration: 4,
-      actualGroupGeneration: 4,
-    }));
-    expect(readRuntimeAccountIdentityForFanout).toHaveBeenCalledWith(expect.objectContaining({
-      sessionId: 'same-account',
-      serviceId: 'happier.agent.codex/openai-codex',
-      groupId: 'team',
-      expectedProfileId: 'primary',
-      expectedGroupGeneration: 4,
-      reason: 'same_provider_account_exhausted',
-    }));
-  });
-
-  it('fans out runtime usage-limit reports through the supplied exact source account after the source session has switched', async () => {
-    const now = 1_000_000;
-    const credentials: Credentials = {
-      token: 'happy-token',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
-    };
-    const api = {
-      getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
-      getConnectedServiceQuotaSnapshotPlain: vi.fn(async () => null),
-      getConnectedServiceCredentialPlain: vi.fn(async () => null),
-      getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
-      getConnectedServiceCredentialSealed: vi.fn(async () => null),
-    } as unknown as QuotaApi;
-    const switchBeforeTurn = vi.fn(async () => ({ status: 'switched' as const, activeProfileId: 'backup', generation: 5, mode: 'hot_apply' as const }));
-    const readRuntimeAccountIdentityForFanout = vi.fn(async ({ sessionId }: { sessionId: string }) => {
-      if (sessionId === 'same-account') {
-        return {
-          status: 'exact' as const,
-          providerAccountId: 'acct-source',
-          accountLabel: 'source@example.test',
-          profileId: 'primary',
-          groupId: 'team',
-          groupGeneration: 4,
-          observedAtMs: now,
-          inProviderTurn: false,
-          safeToApply: true,
-        };
-      }
-      return {
-        status: 'exact' as const,
-        providerAccountId: 'acct-other',
-        accountLabel: null,
-        profileId: 'primary',
-        groupId: 'team',
-        groupGeneration: 4,
-        observedAtMs: now,
-        inProviderTurn: false,
-        safeToApply: true,
-      };
-    });
-    const coordinator = createQuotaCoordinatorFixture({
-      api,
-      credentials,
-      now: () => now,
-      randomBytes: (length: number) => randomBytes(length),
-      authGroupSwitchCoordinator: { switchBeforeTurn },
-      sameAccountFanoutMinIntervalMs: 0,
-      sameAccountFanoutStrategyResolver: async (): Promise<SameAccountFanoutStrategy> => 'provider_account_id',
-      readRuntimeAccountIdentityForFanout,
-    } as ConstructorParameters<typeof ConnectedServiceQuotasCoordinator>[0] & {
-      sameAccountFanoutMinIntervalMs: number;
-      sameAccountFanoutStrategyResolver: () => Promise<SameAccountFanoutStrategy>;
-      readRuntimeAccountIdentityForFanout: typeof readRuntimeAccountIdentityForFanout;
-    }) as RuntimeIdentityFanoutCoordinator;
-    const registerGroupSession = (sessionId: string, pid: number, activeProfileId: string) => {
-      coordinator.registerSpawnTarget({
-        pid,
-        agentId: 'codex',
-        sessionId,
-        connectedServicesBindingsRaw: {
-          v: 1,
-          bindingsByServiceId: {
-            'openai-codex': {
-              source: 'connected',
-              selection: 'group',
-              groupId: 'team',
-            },
-          },
-        },
-        connectedServiceSelectionsEnv: {
-          [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
-            kind: 'group',
-            serviceId: 'openai-codex',
-            groupId: 'team',
-            activeProfileId,
-            fallbackProfileId: 'backup',
-            generation: 4,
-          }]),
-        },
-      } as Parameters<ConnectedServiceQuotasCoordinator['registerSpawnTarget']>[0] & { agentId: string });
-    };
-    registerGroupSession('source', 201, 'backup');
-    registerGroupSession('same-account', 202, 'primary');
-    registerGroupSession('different-account', 203, 'primary');
-
-    await expect(recordRuntimeUsageLimitExhaustionAndFanoutForTest(coordinator, {
-      sourceSessionId: 'source',
-      serviceId: 'openai-codex',
-      groupId: 'team',
-      exhaustedProfileId: 'primary',
-      sourceProviderAccountId: 'acct-source',
-      sourceAccountLabel: 'source@example.test',
-      resetAtMs: null,
-    })).resolves.toEqual({
-      status: 'recorded',
-      fanoutCandidates: 1,
-      fanoutRequests: 0,
-    });
-
-    expect(switchBeforeTurn).not.toHaveBeenCalled();
-    expect(readRuntimeAccountIdentityForFanout).toHaveBeenCalledWith(expect.objectContaining({
-      sessionId: 'same-account',
-      serviceId: 'happier.agent.codex/openai-codex',
-      groupId: 'team',
-      expectedProfileId: 'primary',
-      expectedGroupGeneration: 4,
-      reason: 'same_provider_account_exhausted',
-    }));
-  });
-
-  it('fans out from an exact indexed same-account identity when no live identity reader is available', async () => {
-    const now = 1_000_000;
-    const credentials: Credentials = {
-      token: 'happy-token',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
-    };
-    const api = {
-      getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
-      getConnectedServiceQuotaSnapshotPlain: vi.fn(async () => null),
-      getConnectedServiceCredentialPlain: vi.fn(async () => null),
-      getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
-      getConnectedServiceCredentialSealed: vi.fn(async () => null),
-    } as unknown as QuotaApi;
-    const switchBeforeTurn = vi.fn(async () => ({ status: 'switched' as const, activeProfileId: 'backup', generation: 5, mode: 'hot_apply' as const }));
-    const diagnostics: unknown[] = [];
-    const coordinator = createQuotaCoordinatorFixture({
-      api,
-      credentials,
-      now: () => now,
-      randomBytes: (length: number) => randomBytes(length),
-      authGroupSwitchCoordinator: { switchBeforeTurn },
-      sameAccountFanoutMinIntervalMs: 0,
-      sameAccountFanoutStrategyResolver: async (): Promise<SameAccountFanoutStrategy> => 'provider_account_id',
-      readRuntimeAccountIdentityForFanout: null,
-      recordDiagnostic: (event) => diagnostics.push(event),
-    } as ConstructorParameters<typeof ConnectedServiceQuotasCoordinator>[0] & {
-      sameAccountFanoutMinIntervalMs: number;
-      sameAccountFanoutStrategyResolver: () => Promise<SameAccountFanoutStrategy>;
-    }) as RuntimeIdentityFanoutCoordinator;
-    const registerGroupSession = (sessionId: string, pid: number) => {
-      coordinator.registerSpawnTarget({
-        pid,
-        agentId: 'codex',
-        sessionId,
-        connectedServicesBindingsRaw: {
-          v: 1,
-          bindingsByServiceId: {
-            'openai-codex': {
-              source: 'connected',
-              selection: 'group',
-              groupId: 'team',
-            },
-          },
-        },
-        connectedServiceSelectionsEnv: {
-          [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
-            kind: 'group',
-            serviceId: 'openai-codex',
-            groupId: 'team',
-            activeProfileId: 'primary',
-            fallbackProfileId: 'backup',
-            generation: 4,
-          }]),
-        },
-      } as Parameters<ConnectedServiceQuotasCoordinator['registerSpawnTarget']>[0] & { agentId: string });
-    };
-    registerGroupSession('source', 251);
-    registerGroupSession('same-account', 252);
-    registerGroupSession('different-account', 253);
-    coordinator.recordRuntimeAccountIdentityFromSnapshot({
-      sessionId: 'same-account',
-      serviceId: 'openai-codex',
-      groupId: 'team',
-      profileId: 'primary',
-      providerAccountId: 'acct-a',
-      accountLabel: null,
-      observedAtMs: now,
-      source: 'runtime_quota_snapshot',
-      proofStrength: 'exact',
-      groupGeneration: 4,
-    });
-    coordinator.recordRuntimeAccountIdentityFromSnapshot({
-      sessionId: 'different-account',
-      serviceId: 'openai-codex',
-      groupId: 'team',
-      profileId: 'primary',
-      providerAccountId: 'acct-b',
-      accountLabel: null,
-      observedAtMs: now,
-      source: 'runtime_quota_snapshot',
-      proofStrength: 'exact',
-      groupGeneration: 4,
-    });
-
-    await expect(recordAccountExhaustionAndFanoutForTest(coordinator, {
-      sourceSessionId: 'source',
-      serviceId: 'openai-codex',
-      groupId: 'team',
-      exhaustedProfileId: 'primary',
-      providerAccountId: 'acct-a',
-      resetAtMs: null,
-      reason: 'usage_limit',
-    })).resolves.toEqual({
-      status: 'recorded',
-      fanoutCandidates: 1,
-      fanoutRequests: 0,
-    });
-
-    expect(switchBeforeTurn).not.toHaveBeenCalled();
-    expect(diagnostics).not.toContainEqual(expect.objectContaining({
-      reason: 'same_account_fanout_no_live_identity',
-    }));
-  });
-
-  it('does not fan out from a cached same-account identity without a fresh exact runtime proof', async () => {
-    const now = 1_000_000;
-    const credentials: Credentials = {
-      token: 'happy-token',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
-    };
-    const api = {
-      getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
-      getConnectedServiceQuotaSnapshotPlain: vi.fn(async () => null),
-      getConnectedServiceCredentialPlain: vi.fn(async () => null),
-      getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
-      getConnectedServiceCredentialSealed: vi.fn(async () => null),
-    } as unknown as QuotaApi;
-    const switchBeforeTurn = vi.fn(async () => ({ status: 'switched' as const, activeProfileId: 'backup', generation: 5, mode: 'hot_apply' as const }));
-    const readRuntimeAccountIdentityForFanout = vi.fn(async () => ({
-      status: 'inexact' as const,
-      reason: 'runtime_identity_probe_inexact',
-    }));
-    const diagnostics: unknown[] = [];
-    const coordinator = createQuotaCoordinatorFixture({
-      api,
-      credentials,
-      now: () => now,
-      randomBytes: (length: number) => randomBytes(length),
-      authGroupSwitchCoordinator: { switchBeforeTurn },
-      sameAccountFanoutMinIntervalMs: 0,
-      sameAccountFanoutStrategyResolver: async (): Promise<SameAccountFanoutStrategy> => 'provider_account_id',
-      readRuntimeAccountIdentityForFanout,
-      recordDiagnostic: (event) => diagnostics.push(event),
-    } as ConstructorParameters<typeof ConnectedServiceQuotasCoordinator>[0] & {
-      sameAccountFanoutMinIntervalMs: number;
-      sameAccountFanoutStrategyResolver: () => Promise<SameAccountFanoutStrategy>;
-      readRuntimeAccountIdentityForFanout: typeof readRuntimeAccountIdentityForFanout;
-    }) as RuntimeIdentityFanoutCoordinator;
-
-    for (const [sessionId, pid] of [['source', 301], ['same-account', 302]] as const) {
-      coordinator.registerSpawnTarget({
-        pid,
-        agentId: 'codex',
-        sessionId,
-        connectedServicesBindingsRaw: {
-          v: 1,
-          bindingsByServiceId: {
-            'openai-codex': {
-              source: 'connected',
-              selection: 'group',
-              groupId: 'team',
-            },
-          },
-        },
-        connectedServiceSelectionsEnv: {
-          [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
-            kind: 'group',
-            serviceId: 'openai-codex',
-            groupId: 'team',
-            activeProfileId: 'primary',
-            fallbackProfileId: 'backup',
-            generation: 4,
-          }]),
-        },
-      } as Parameters<ConnectedServiceQuotasCoordinator['registerSpawnTarget']>[0] & { agentId: string });
-    }
-    coordinator.recordRuntimeAccountIdentityFromSnapshot({
-      sessionId: 'same-account',
-      serviceId: CODEX_QUALIFIED_SERVICE_ID,
-      groupId: 'team',
-      profileId: 'primary',
-      providerAccountId: 'acct-a',
-      accountLabel: null,
-      observedAtMs: now,
-      source: 'runtime_quota_snapshot',
-      proofStrength: 'exact',
-      groupGeneration: 4,
-    });
-
-    await expect(recordAccountExhaustionAndFanoutForTest(coordinator, {
-      sourceSessionId: 'source',
-      serviceId: 'openai-codex',
-      groupId: 'team',
-      exhaustedProfileId: 'primary',
-      providerAccountId: 'acct-a',
-      resetAtMs: null,
-      reason: 'usage_limit',
-    })).resolves.toEqual({
-      status: 'recorded',
-      fanoutCandidates: 0,
-      fanoutRequests: 0,
-    });
-
-    expect(readRuntimeAccountIdentityForFanout).toHaveBeenCalledWith(expect.objectContaining({
-      sessionId: 'same-account',
-      serviceId: CODEX_QUALIFIED_SERVICE_ID,
-      groupId: 'team',
-      expectedProfileId: 'primary',
-      expectedGroupGeneration: 4,
-      reason: 'same_provider_account_exhausted',
-    }));
-    expect(switchBeforeTurn).not.toHaveBeenCalled();
-    expect(diagnostics).toContainEqual(expect.objectContaining({
-      reason: 'runtime_identity_probe_inexact',
-    }));
-  });
-
-  it('reconciles a same-account sibling again after an unsupported live probe', async () => {
-    // Live incident 2026-07-10 18:09: after a daemon restart the in-memory runtime identity index is
-    // cold and the live probe frequently cannot answer (busy/unsupported), starving same-account
-    // fanout to ZERO. When the probe is UNAVAILABLE/INEXACT (never a verified mismatch), the
-    // candidate's PERSISTED materialization identity + persisted credential provider-account id prove
-    // same-account membership durably, so the sibling still fans out and the index re-warms.
-    const now = 1_000_000;
-    const credentials: Credentials = {
-      token: 'happy-token',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
-    };
-    const api = {
-      getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
-      getConnectedServiceQuotaSnapshotPlain: vi.fn(async () => null),
-      getConnectedServiceCredentialPlain: vi.fn(async () => null),
-      getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
-      getConnectedServiceCredentialSealed: vi.fn(async () => null),
-    } as unknown as QuotaApi;
-    const switchBeforeTurn = vi.fn(async () => ({ status: 'switched' as const, activeProfileId: 'backup', generation: 5, mode: 'hot_apply' as const }));
-    const readRuntimeAccountIdentityForFanout = vi.fn(async () => ({
-      status: 'unavailable' as const,
-      reason: 'unsupported_session_runtime_method',
-    }));
-    const readPersistedSessionAccountIdentity = vi.fn(async () => ({
-      providerAccountId: 'acct-a',
-      serviceId: CODEX_QUALIFIED_SERVICE_ID,
-      groupId: 'team',
-      profileId: 'primary',
-      groupGeneration: 4,
-    }));
-    const diagnostics: unknown[] = [];
-    const coordinator = createQuotaCoordinatorFixture({
-      api,
-      credentials,
-      now: () => now,
-      randomBytes: (length: number) => randomBytes(length),
-      authGroupSwitchCoordinator: { switchBeforeTurn },
-      sameAccountFanoutMinIntervalMs: 0,
-      sameAccountFanoutStrategyResolver: async (): Promise<SameAccountFanoutStrategy> => 'provider_account_id',
-      readRuntimeAccountIdentityForFanout,
-      readPersistedSessionAccountIdentity,
-      recordDiagnostic: (event) => diagnostics.push(event),
-    } as ConstructorParameters<typeof ConnectedServiceQuotasCoordinator>[0] & {
-      sameAccountFanoutMinIntervalMs: number;
-      sameAccountFanoutStrategyResolver: () => Promise<SameAccountFanoutStrategy>;
-      readRuntimeAccountIdentityForFanout: typeof readRuntimeAccountIdentityForFanout;
-      readPersistedSessionAccountIdentity: typeof readPersistedSessionAccountIdentity;
-    }) as RuntimeIdentityFanoutCoordinator;
-
-    for (const [sessionId, pid] of [['source', 311], ['same-account', 312]] as const) {
-      coordinator.registerSpawnTarget({
-        pid,
-        agentId: 'codex',
-        sessionId,
-        connectedServicesBindingsRaw: {
-          v: 1,
-          bindingsByServiceId: {
-            'openai-codex': {
-              source: 'connected',
-              selection: 'group',
-              groupId: 'team',
-            },
-          },
-        },
-        connectedServiceSelectionsEnv: {
-          [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
-            kind: 'group',
-            serviceId: 'openai-codex',
-            groupId: 'team',
-            activeProfileId: 'primary',
-            fallbackProfileId: 'backup',
-            generation: 4,
-          }]),
-        },
-      } as Parameters<ConnectedServiceQuotasCoordinator['registerSpawnTarget']>[0] & { agentId: string });
-    }
-    coordinator.recordRuntimeAccountIdentityFromSnapshot({
-      sessionId: 'same-account',
-      serviceId: CODEX_QUALIFIED_SERVICE_ID,
-      groupId: 'team',
-      profileId: 'primary',
-      providerAccountId: 'acct-a',
-      accountLabel: null,
-      observedAtMs: now,
-      source: 'runtime_quota_snapshot',
-      proofStrength: 'exact',
-      groupGeneration: 4,
-    });
-
-    await expect(recordAccountExhaustionAndFanoutForTest(coordinator, {
-      sourceSessionId: 'source',
-      serviceId: 'openai-codex',
-      groupId: 'team',
-      exhaustedProfileId: 'primary',
-      providerAccountId: 'acct-a',
-      resetAtMs: null,
-      reason: 'usage_limit',
-    })).resolves.toEqual({
-      status: 'recorded',
-      fanoutCandidates: 1,
-      fanoutRequests: 0,
-    });
-
-    expect(readPersistedSessionAccountIdentity).toHaveBeenCalledWith(expect.objectContaining({
-      sessionId: 'same-account',
-      serviceId: CODEX_QUALIFIED_SERVICE_ID,
-      groupId: 'team',
-      profileId: 'primary',
-      expectedGroupGeneration: 4,
-    }));
-    expect(switchBeforeTurn).not.toHaveBeenCalled();
-    expect(diagnostics).toContainEqual(expect.objectContaining({
-      reason: 'same_account_fanout_retained_via_persisted_materialization_identity',
-    }));
-    // A new in-band observation restores the real identity while the same
-    // runtime remains registered; an old unsupported answer must not veto it.
-    coordinator.recordRuntimeAccountIdentityFromSnapshot({
-      sessionId: 'same-account', serviceId: CODEX_QUALIFIED_SERVICE_ID, groupId: 'team',
-      profileId: 'primary', providerAccountId: 'acct-a', accountLabel: null,
-      observedAtMs: now + 1, source: 'runtime_quota_snapshot', proofStrength: 'exact', groupGeneration: 4,
-    });
-    await expect(recordAccountExhaustionAndFanoutForTest(coordinator, {
-      sourceSessionId: 'source', serviceId: 'openai-codex', groupId: 'team',
-      exhaustedProfileId: 'primary', providerAccountId: 'acct-a', resetAtMs: null, reason: 'usage_limit',
-    })).resolves.toMatchObject({ fanoutCandidates: 1 });
-  });
-
-  it('reconciles cold active same-group sibling identity before declaring no same-account fanout target', async () => {
-    const now = 1_000_000;
-    const credentials: Credentials = {
-      token: 'happy-token',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
-    };
-    const api = {
-      getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
-      getConnectedServiceQuotaSnapshotPlain: vi.fn(async () => null),
-      getConnectedServiceCredentialPlain: vi.fn(async () => null),
-      getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
-      getConnectedServiceCredentialSealed: vi.fn(async () => null),
-    } as unknown as QuotaApi;
-    const switchBeforeTurn = vi.fn(async () => ({ status: 'switched' as const, activeProfileId: 'backup', generation: 5, mode: 'hot_apply' as const }));
-    const readRuntimeAccountIdentityForFanout = vi.fn(async ({ sessionId }: { sessionId: string }) => {
-      if (sessionId === 'same-account-cold') {
-        return {
-          status: 'exact' as const,
-          providerAccountId: 'acct-a',
-          accountLabel: null,
-          profileId: 'primary',
-          groupId: 'team',
-          groupGeneration: 4,
-          observedAtMs: now,
-          inProviderTurn: false,
-          safeToApply: true,
-        };
-      }
-      if (sessionId === 'different-account-cold') {
-        return {
-          status: 'exact' as const,
-          providerAccountId: 'acct-b',
-          accountLabel: null,
-          profileId: 'primary',
-          groupId: 'team',
-          groupGeneration: 4,
-          observedAtMs: now,
-          inProviderTurn: false,
-          safeToApply: true,
-        };
-      }
-      return { status: 'inexact' as const, reason: 'runtime_identity_probe_inexact' };
-    });
-    const diagnostics: unknown[] = [];
-    const coordinator = createQuotaCoordinatorFixture({
-      api,
-      credentials,
-      now: () => now,
-      randomBytes: (length: number) => randomBytes(length),
-      authGroupSwitchCoordinator: { switchBeforeTurn },
-      sameAccountFanoutMinIntervalMs: 0,
-      sameAccountFanoutStrategyResolver: async (): Promise<SameAccountFanoutStrategy> => 'provider_account_id',
-      readRuntimeAccountIdentityForFanout,
-      recordDiagnostic: (event) => diagnostics.push(event),
-    } as ConstructorParameters<typeof ConnectedServiceQuotasCoordinator>[0] & {
-      sameAccountFanoutMinIntervalMs: number;
-      sameAccountFanoutStrategyResolver: () => Promise<SameAccountFanoutStrategy>;
-      readRuntimeAccountIdentityForFanout: typeof readRuntimeAccountIdentityForFanout;
-    }) as RuntimeIdentityFanoutCoordinator;
-    const registerGroupSession = (sessionId: string, pid: number, groupId = 'team') => {
-      coordinator.registerSpawnTarget({
-        pid,
-        agentId: 'codex',
-        sessionId,
-        connectedServicesBindingsRaw: {
-          v: 1,
-          bindingsByServiceId: {
-            'openai-codex': {
-              source: 'connected',
-              selection: 'group',
-              groupId,
-            },
-          },
-        },
-        connectedServiceSelectionsEnv: {
-          [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
-            kind: 'group',
-            serviceId: 'openai-codex',
-            groupId,
-            activeProfileId: 'primary',
-            fallbackProfileId: 'backup',
-            generation: 4,
-          }]),
-        },
-      } as Parameters<ConnectedServiceQuotasCoordinator['registerSpawnTarget']>[0] & { agentId: string });
-    };
-    registerGroupSession('source', 501);
-    registerGroupSession('same-account-cold', 502);
-    registerGroupSession('different-account-cold', 503);
-    registerGroupSession('same-account-other-group', 504, 'other-team');
-
-    await expect(recordAccountExhaustionAndFanoutForTest(coordinator, {
-      sourceSessionId: 'source',
-      serviceId: 'openai-codex',
-      groupId: 'team',
-      exhaustedProfileId: 'primary',
-      providerAccountId: 'acct-a',
-      resetAtMs: null,
-      reason: 'usage_limit',
-    })).resolves.toEqual({
-      status: 'recorded',
-      fanoutCandidates: 1,
-      fanoutRequests: 0,
-    });
-
-    expect(readRuntimeAccountIdentityForFanout).toHaveBeenCalledTimes(2);
-    expect(readRuntimeAccountIdentityForFanout).toHaveBeenCalledWith(expect.objectContaining({
-      sessionId: 'same-account-cold',
-      serviceId: CODEX_QUALIFIED_SERVICE_ID,
-      groupId: 'team',
-      expectedProfileId: 'primary',
-      expectedGroupGeneration: 4,
-      reason: 'same_provider_account_exhausted',
-    }));
-    expect(readRuntimeAccountIdentityForFanout).toHaveBeenCalledWith(expect.objectContaining({
-      sessionId: 'different-account-cold',
-    }));
-    expect(switchBeforeTurn).not.toHaveBeenCalled();
-    expect(diagnostics).not.toContainEqual(expect.objectContaining({
-      reason: 'same_account_fanout_no_matching_sessions',
-    }));
-  });
-
-  it('uses exact runtime account proof before rejecting stale expected profile and generation', async () => {
-    const now = 1_000_000;
-    const credentials: Credentials = {
-      token: 'happy-token',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
-    };
-    const api = {
-      getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
-      getConnectedServiceQuotaSnapshotPlain: vi.fn(async () => null),
-      getConnectedServiceCredentialPlain: vi.fn(async () => null),
-      getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
-      getConnectedServiceCredentialSealed: vi.fn(async () => null),
-    } as unknown as QuotaApi;
-    const switchBeforeTurn = vi.fn(async () => ({ status: 'switched' as const, activeProfileId: 'backup', generation: 9, mode: 'hot_apply' as const }));
-    const readRuntimeAccountIdentityForFanout = vi.fn(async () => ({
-      status: 'exact' as const,
-      providerAccountId: 'acct-a',
-      accountLabel: null,
-      profileId: 'runtime-primary',
-      groupId: 'team',
-      groupGeneration: 8,
-      observedAtMs: now,
-      inProviderTurn: false,
-      safeToApply: true,
-    }));
-    const diagnostics: unknown[] = [];
-    const coordinator = createQuotaCoordinatorFixture({
-      api,
-      credentials,
-      now: () => now,
-      randomBytes: (length: number) => randomBytes(length),
-      authGroupSwitchCoordinator: { switchBeforeTurn },
-      sameAccountFanoutMinIntervalMs: 0,
-      sameAccountFanoutStrategyResolver: async (): Promise<SameAccountFanoutStrategy> => 'provider_account_id',
-      readRuntimeAccountIdentityForFanout,
-      recordDiagnostic: (event) => diagnostics.push(event),
-    } as ConstructorParameters<typeof ConnectedServiceQuotasCoordinator>[0] & {
-      sameAccountFanoutMinIntervalMs: number;
-      sameAccountFanoutStrategyResolver: () => Promise<SameAccountFanoutStrategy>;
-      readRuntimeAccountIdentityForFanout: typeof readRuntimeAccountIdentityForFanout;
-    }) as RuntimeIdentityFanoutCoordinator;
-
-    for (const [sessionId, pid] of [['source', 701], ['stale-sibling', 702]] as const) {
-      coordinator.registerSpawnTarget({
-        pid,
-        agentId: 'codex',
-        sessionId,
-        connectedServicesBindingsRaw: {
-          v: 1,
-          bindingsByServiceId: {
-            'openai-codex': {
-              source: 'connected',
-              selection: 'group',
-              groupId: 'team',
-            },
-          },
-        },
-        connectedServiceSelectionsEnv: {
-          [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
-            kind: 'group',
-            serviceId: 'openai-codex',
-            groupId: 'team',
-            activeProfileId: 'stale-primary',
-            fallbackProfileId: 'backup',
-            generation: 4,
-          }]),
-        },
-      } as Parameters<ConnectedServiceQuotasCoordinator['registerSpawnTarget']>[0] & { agentId: string });
-    }
-
-    await expect(recordAccountExhaustionAndFanoutForTest(coordinator, {
-      sourceSessionId: 'source',
-      serviceId: 'openai-codex',
-      groupId: 'team',
-      exhaustedProfileId: 'stale-primary',
-      providerAccountId: 'acct-a',
-      resetAtMs: null,
-      reason: 'usage_limit',
-    })).resolves.toEqual({
-      status: 'recorded',
-      fanoutCandidates: 1,
-      fanoutRequests: 0,
-    });
-    expect(diagnostics).not.toContainEqual(expect.objectContaining({
-      reason: 'same_account_fanout_candidate_stale_generation',
-    }));
-    expect(diagnostics).not.toContainEqual(expect.objectContaining({
-      reason: 'same_account_fanout_no_matching_sessions',
-    }));
-  });
-
-  it('hot-applies a cold sibling only after the host proves its exhausted account identity', async () => {
-    const now = 1_000_000;
-    const credentials: Credentials = {
-      token: 'happy-token',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
-    };
-    const api = {
-      getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
-      getConnectedServiceQuotaSnapshotPlain: vi.fn(async () => null),
-      getConnectedServiceCredentialPlain: vi.fn(async () => null),
-      getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
-      getConnectedServiceCredentialSealed: vi.fn(async () => null),
-    } as unknown as QuotaApi;
-    const switchBeforeTurn = vi.fn(async () => ({ status: 'switched' as const, activeProfileId: 'backup', generation: 5, mode: 'hot_apply' as const }));
-    const readRuntimeAccountIdentityForFanout = vi.fn(async () => ({
-      status: 'exact' as const,
-      providerAccountId: 'acct-a',
-      accountLabel: null,
-      profileId: 'primary',
-      groupId: 'team',
-      groupGeneration: 4,
-      observedAtMs: now,
-      inProviderTurn: true,
-      safeToApply: false,
-    }));
-    const diagnostics: unknown[] = [];
-    const coordinator = createQuotaCoordinatorFixture({
-      api,
-      credentials,
-      now: () => now,
-      randomBytes: (length: number) => randomBytes(length),
-      authGroupSwitchCoordinator: { switchBeforeTurn },
-      sameAccountFanoutMinIntervalMs: 0,
-      sameAccountFanoutStrategyResolver: async (): Promise<SameAccountFanoutStrategy> => 'provider_account_id',
-      readRuntimeAccountIdentityForFanout,
-      recordDiagnostic: (event) => diagnostics.push(event),
-    } as ConstructorParameters<typeof ConnectedServiceQuotasCoordinator>[0] & {
-      sameAccountFanoutMinIntervalMs: number;
-      sameAccountFanoutStrategyResolver: () => Promise<SameAccountFanoutStrategy>;
-      readRuntimeAccountIdentityForFanout: typeof readRuntimeAccountIdentityForFanout;
-    }) as RuntimeIdentityFanoutCoordinator;
-    for (const [sessionId, pid] of [['source', 601], ['busy-sibling', 602]] as const) {
-      coordinator.registerSpawnTarget({
-        pid,
-        agentId: 'codex',
-        sessionId,
-        connectedServicesBindingsRaw: {
-          v: 1,
-          bindingsByServiceId: {
-            'openai-codex': {
-              source: 'connected',
-              selection: 'group',
-              groupId: 'team',
-            },
-          },
-        },
-        connectedServiceSelectionsEnv: {
-          [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
-            kind: 'group',
-            serviceId: 'openai-codex',
-            groupId: 'team',
-            activeProfileId: 'primary',
-            fallbackProfileId: 'backup',
-            generation: 4,
-          }]),
-        },
-      } as Parameters<ConnectedServiceQuotasCoordinator['registerSpawnTarget']>[0] & { agentId: string });
-    }
-
-    await expect(recordAccountExhaustionAndFanoutForTest(coordinator, {
-      sourceSessionId: 'source',
-      serviceId: 'openai-codex',
-      groupId: 'team',
-      exhaustedProfileId: 'primary',
-      providerAccountId: 'acct-a',
-      resetAtMs: null,
-      reason: 'usage_limit',
-    })).resolves.toEqual({
-      status: 'recorded',
-      fanoutCandidates: 1,
-      fanoutRequests: 0,
-    });
-    expect(diagnostics).not.toContainEqual(expect.objectContaining({
-      event: 'quota_work_deferred',
-      phase: 'same_account_fanout',
-      reason: 'same_account_fanout_candidate_deferred_until_turn_boundary',
-    }));
-    expect(diagnostics).not.toContainEqual(expect.objectContaining({
-      reason: 'same_provider_account_exhaustion_restart_required',
-    }));
-  });
-
-  it('does not let quota fanout defer a committed busy-runtime generation', async () => {
-    const now = 1_000_000;
-    const credentials: Credentials = {
-      token: 'happy-token',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
-    };
-    const api = {
-      getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
-      getConnectedServiceQuotaSnapshotPlain: vi.fn(async () => null),
-      getConnectedServiceCredentialPlain: vi.fn(async () => null),
-      getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
-      getConnectedServiceCredentialSealed: vi.fn(async () => null),
-    } as unknown as QuotaApi;
-    const switchBeforeTurn = vi.fn(async () => ({ status: 'deferred' as const, reason: 'defer_until_turn_boundary' }));
-    const readRuntimeAccountIdentityForFanout = vi.fn(async () => ({
-      status: 'exact' as const,
-      providerAccountId: 'acct-a',
-      accountLabel: null,
-      profileId: 'primary',
-      groupId: 'team',
-      groupGeneration: 4,
-      observedAtMs: now,
-      inProviderTurn: true,
-      safeToApply: false,
-      safeToDirectLiveApply: true,
-      requiresTurnBoundaryForApply: false,
-    }));
-    const diagnostics: unknown[] = [];
-    const coordinator = createQuotaCoordinatorFixture({
-      api,
-      credentials,
-      now: () => now,
-      randomBytes: (length: number) => randomBytes(length),
-      authGroupSwitchCoordinator: { switchBeforeTurn },
-      sameAccountFanoutMinIntervalMs: 0,
-      sameAccountFanoutStrategyResolver: async (): Promise<SameAccountFanoutStrategy> => 'provider_account_id',
-      readRuntimeAccountIdentityForFanout,
-      recordDiagnostic: (event) => diagnostics.push(event),
-    } as ConstructorParameters<typeof ConnectedServiceQuotasCoordinator>[0] & {
-      sameAccountFanoutMinIntervalMs: number;
-      sameAccountFanoutStrategyResolver: () => Promise<SameAccountFanoutStrategy>;
-      readRuntimeAccountIdentityForFanout: typeof readRuntimeAccountIdentityForFanout;
-    }) as RuntimeIdentityFanoutCoordinator;
-    for (const [sessionId, pid] of [['source', 651], ['busy-sibling', 652]] as const) {
-      coordinator.registerSpawnTarget({
-        pid,
-        agentId: 'unsupported-provider',
-        sessionId,
-        connectedServicesBindingsRaw: {
-          v: 1,
-          bindingsByServiceId: {
-            'openai-codex': {
-              source: 'connected',
-              selection: 'group',
-              groupId: 'team',
-            },
-          },
-        },
-        connectedServiceSelectionsEnv: {
-          [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
-            kind: 'group',
-            serviceId: 'openai-codex',
-            groupId: 'team',
-            activeProfileId: 'primary',
-            fallbackProfileId: 'backup',
-            generation: 4,
-          }]),
-        },
-      } as Parameters<ConnectedServiceQuotasCoordinator['registerSpawnTarget']>[0] & { agentId: string });
-    }
-
-    await expect(recordAccountExhaustionAndFanoutForTest(coordinator, {
-      sourceSessionId: 'source',
-      serviceId: 'openai-codex',
-      groupId: 'team',
-      exhaustedProfileId: 'primary',
-      providerAccountId: 'acct-a',
-      resetAtMs: null,
-      reason: 'usage_limit',
-    })).resolves.toEqual({
-      status: 'recorded',
-      fanoutCandidates: 1,
-      fanoutRequests: 0,
-    });
-
-    expect(diagnostics).not.toContainEqual(expect.objectContaining({
-      event: 'quota_work_deferred',
-      phase: 'same_account_fanout',
-      reason: 'same_account_fanout_candidate_deferred_until_turn_boundary',
-    }));
-  });
-
-  it('does not create a quota-local turn-boundary deferral when provider capability is unavailable', async () => {
-    const now = 1_000_000;
-    const credentials: Credentials = {
-      token: 'happy-token',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
-    };
-    const api = {
-      getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
-      getConnectedServiceQuotaSnapshotPlain: vi.fn(async () => null),
-      getConnectedServiceCredentialPlain: vi.fn(async () => null),
-      getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
-      getConnectedServiceCredentialSealed: vi.fn(async () => null),
-    } as unknown as QuotaApi;
-    const switchBeforeTurn = vi.fn(async () => ({ status: 'deferred' as const, reason: 'defer_until_turn_boundary' }));
-    const readRuntimeAccountIdentityForFanout = vi.fn(async () => ({
-      status: 'exact' as const,
-      providerAccountId: 'acct-a',
-      accountLabel: null,
-      profileId: 'primary',
-      groupId: 'team',
-      groupGeneration: 4,
-      observedAtMs: now,
-      inProviderTurn: true,
-      safeToApply: false,
-    }));
-    const diagnostics: unknown[] = [];
-    const coordinator = createQuotaCoordinatorFixture({
-      api,
-      credentials,
-      now: () => now,
-      randomBytes: (length: number) => randomBytes(length),
-      authGroupSwitchCoordinator: { switchBeforeTurn },
-      sameAccountFanoutMinIntervalMs: 0,
-      sameAccountFanoutStrategyResolver: async (): Promise<SameAccountFanoutStrategy> => 'provider_account_id',
-      readRuntimeAccountIdentityForFanout,
-      recordDiagnostic: (event) => diagnostics.push(event),
-    } as ConstructorParameters<typeof ConnectedServiceQuotasCoordinator>[0] & {
-      sameAccountFanoutMinIntervalMs: number;
-      sameAccountFanoutStrategyResolver: () => Promise<SameAccountFanoutStrategy>;
-      readRuntimeAccountIdentityForFanout: typeof readRuntimeAccountIdentityForFanout;
-    }) as RuntimeIdentityFanoutCoordinator;
-    for (const [sessionId, pid] of [['source', 701], ['busy-sibling', 702]] as const) {
-      coordinator.registerSpawnTarget({
-        pid,
-        agentId: 'turn-boundary-agent',
-        sessionId,
-        connectedServicesBindingsRaw: {
-          v: 1,
-          bindingsByServiceId: {
-            'openai-codex': {
-              source: 'connected',
-              selection: 'group',
-              groupId: 'team',
-            },
-          },
-        },
-        connectedServiceSelectionsEnv: {
-          [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
-            kind: 'group',
-            serviceId: 'openai-codex',
-            groupId: 'team',
-            activeProfileId: 'primary',
-            fallbackProfileId: 'backup',
-            generation: 4,
-          }]),
-        },
-      } as Parameters<ConnectedServiceQuotasCoordinator['registerSpawnTarget']>[0] & { agentId: string });
-    }
-
-    await expect(recordAccountExhaustionAndFanoutForTest(coordinator, {
-      sourceSessionId: 'source',
-      serviceId: 'openai-codex',
-      groupId: 'team',
-      exhaustedProfileId: 'primary',
-      providerAccountId: 'acct-a',
-      resetAtMs: null,
-      reason: 'usage_limit',
-    })).resolves.toEqual({
-      status: 'recorded',
-      fanoutCandidates: 1,
-      fanoutRequests: 0,
-    });
-    expect(diagnostics).not.toContainEqual(expect.objectContaining({
-      event: 'quota_work_deferred',
-      phase: 'same_account_fanout',
-      reason: 'same_account_fanout_candidate_deferred_until_turn_boundary',
-    }));
-  });
-
-  it('does not create a quota-local turn-boundary deferral when runtime apply fields are absent', async () => {
-    const now = 1_000_000;
-    const credentials: Credentials = {
-      token: 'happy-token',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
-    };
-    const api = {
-      getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
-      getConnectedServiceQuotaSnapshotPlain: vi.fn(async () => null),
-      getConnectedServiceCredentialPlain: vi.fn(async () => null),
-      getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
-      getConnectedServiceCredentialSealed: vi.fn(async () => null),
-    } as unknown as QuotaApi;
-    const switchBeforeTurn = vi.fn(async () => ({ status: 'deferred' as const, reason: 'defer_until_turn_boundary' }));
-    const readRuntimeAccountIdentityForFanout = vi.fn(async () => ({
-      status: 'exact' as const,
-      strategy: 'provider_account_id' as const,
-      providerAccountId: 'acct-a',
-      accountLabel: null,
-      profileId: 'primary',
-      groupId: 'team',
-      groupGeneration: 4,
-      observedAtMs: now,
-      inProviderTurn: true,
-    }));
-    const diagnostics: unknown[] = [];
-    const coordinator = createQuotaCoordinatorFixture({
-      api,
-      credentials,
-      now: () => now,
-      randomBytes: (length: number) => randomBytes(length),
-      authGroupSwitchCoordinator: { switchBeforeTurn },
-      sameAccountFanoutMinIntervalMs: 0,
-      sameAccountFanoutStrategyResolver: async (): Promise<SameAccountFanoutStrategy> => 'provider_account_id',
-      readRuntimeAccountIdentityForFanout,
-      recordDiagnostic: (event) => diagnostics.push(event),
-    } as ConstructorParameters<typeof ConnectedServiceQuotasCoordinator>[0] & {
-      sameAccountFanoutMinIntervalMs: number;
-      sameAccountFanoutStrategyResolver: () => Promise<SameAccountFanoutStrategy>;
-      readRuntimeAccountIdentityForFanout: typeof readRuntimeAccountIdentityForFanout;
-    }) as RuntimeIdentityFanoutCoordinator;
-    for (const [sessionId, pid] of [['source', 801], ['busy-sibling', 802]] as const) {
-      coordinator.registerSpawnTarget({
-        pid,
-        agentId: 'turn-boundary-agent',
-        sessionId,
-        connectedServicesBindingsRaw: {
-          v: 1,
-          bindingsByServiceId: {
-            'openai-codex': {
-              source: 'connected',
-              selection: 'group',
-              groupId: 'team',
-            },
-          },
-        },
-        connectedServiceSelectionsEnv: {
-          [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
-            kind: 'group',
-            serviceId: 'openai-codex',
-            groupId: 'team',
-            activeProfileId: 'primary',
-            fallbackProfileId: 'backup',
-            generation: 4,
-          }]),
-        },
-      } as Parameters<ConnectedServiceQuotasCoordinator['registerSpawnTarget']>[0] & { agentId: string });
-    }
-
-    await expect(recordAccountExhaustionAndFanoutForTest(coordinator, {
-      sourceSessionId: 'source',
-      serviceId: 'openai-codex',
-      groupId: 'team',
-      exhaustedProfileId: 'primary',
-      providerAccountId: 'acct-a',
-      resetAtMs: null,
-      reason: 'usage_limit',
-    })).resolves.toEqual({
-      status: 'recorded',
-      fanoutCandidates: 1,
-      fanoutRequests: 0,
-    });
-    expect(diagnostics).not.toContainEqual(expect.objectContaining({
-      event: 'quota_work_deferred',
-      phase: 'same_account_fanout',
-      reason: 'same_account_fanout_candidate_deferred_until_turn_boundary',
-    }));
-  });
-
-  it('does not re-enter eligibility selection after the source commits a hard-limit generation', async () => {
-    const now = 1_000_000;
-    const credentials: Credentials = {
-      token: 'happy-token',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
-    };
-    const api = {
-      getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
-      getConnectedServiceQuotaSnapshotPlain: vi.fn(async () => null),
-      getConnectedServiceCredentialPlain: vi.fn(async () => null),
-      getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
-      getConnectedServiceCredentialSealed: vi.fn(async () => null),
-    } as unknown as QuotaApi;
-    const switchBeforeTurn = vi.fn(async () => ({
-      status: 'no_eligible_member' as const,
-      generation: 5,
-      groupExhausted: true as const,
-      retryAtMs: now + 5_000,
-      excluded: [
-        { profileId: 'backup', reason: 'quota_exhausted', retryAtMs: now + 5_000 },
-      ],
-    }));
-    const readRuntimeAccountIdentityForFanout = vi.fn(async () => ({
-      status: 'exact' as const,
-      strategy: 'provider_account_id' as const,
-      providerAccountId: 'acct-a',
-      accountLabel: null,
-      profileId: 'primary',
-      groupId: 'team',
-      groupGeneration: 4,
-      observedAtMs: now,
-      inProviderTurn: false,
-    }));
-    const diagnostics: unknown[] = [];
-    const coordinator = createQuotaCoordinatorFixture({
-      api,
-      credentials,
-      now: () => now,
-      randomBytes: (length: number) => randomBytes(length),
-      authGroupSwitchCoordinator: { switchBeforeTurn },
-      sameAccountFanoutMinIntervalMs: 0,
-      sameAccountFanoutStrategyResolver: async (): Promise<SameAccountFanoutStrategy> => 'provider_account_id',
-      readRuntimeAccountIdentityForFanout,
-      recordDiagnostic: (event) => diagnostics.push(event),
-    } as ConstructorParameters<typeof ConnectedServiceQuotasCoordinator>[0] & {
-      sameAccountFanoutMinIntervalMs: number;
-      sameAccountFanoutStrategyResolver: () => Promise<SameAccountFanoutStrategy>;
-      readRuntimeAccountIdentityForFanout: typeof readRuntimeAccountIdentityForFanout;
-    }) as RuntimeIdentityFanoutCoordinator;
-    for (const [sessionId, pid] of [['source', 851], ['idle-sibling', 852]] as const) {
-      coordinator.registerSpawnTarget({
-        pid,
-        agentId: 'codex',
-        sessionId,
-        connectedServicesBindingsRaw: {
-          v: 1,
-          bindingsByServiceId: {
-            'openai-codex': {
-              source: 'connected',
-              selection: 'group',
-              groupId: 'team',
-            },
-          },
-        },
-        connectedServiceSelectionsEnv: {
-          [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
-            kind: 'group',
-            serviceId: 'openai-codex',
-            groupId: 'team',
-            activeProfileId: 'primary',
-            fallbackProfileId: 'backup',
-            generation: 4,
-          }]),
-        },
-      } as Parameters<ConnectedServiceQuotasCoordinator['registerSpawnTarget']>[0] & { agentId: string });
-    }
-
-    await expect(recordAccountExhaustionAndFanoutForTest(coordinator, {
-      sourceSessionId: 'source',
-      serviceId: 'openai-codex',
-      groupId: 'team',
-      exhaustedProfileId: 'primary',
-      providerAccountId: 'acct-a',
-      resetAtMs: now + 5_000,
-      reason: 'usage_limit',
-    })).resolves.toEqual({
-      status: 'recorded',
-      fanoutCandidates: 1,
-      fanoutRequests: 0,
-    });
-
-    expect(switchBeforeTurn).not.toHaveBeenCalled();
-    expect(diagnostics).not.toContainEqual(expect.objectContaining({
-      reason: 'group_exhausted_no_eligible_target',
-    }));
-    expect(diagnostics).not.toContainEqual(expect.objectContaining({
-      reason: 'same_provider_account_exhaustion_restart_required',
-    }));
-  });
 
   it('emits quota lifecycle transitions from canonical account-usage changes', async () => {
     let now = Date.parse('2026-06-11T10:00:00.000Z');
@@ -10281,433 +9466,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     expect(onQuotaLifecycleTransition).not.toHaveBeenCalled();
   });
 
-  it('re-probes sibling runtime account identity before later fanout so stale proof is not reused', async () => {
-    let now = 1_000_000;
-    const credentials: Credentials = {
-      token: 'happy-token',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
-    };
-    const api = {
-      getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
-      getConnectedServiceQuotaSnapshotPlain: vi.fn(async () => null),
-      getConnectedServiceCredentialPlain: vi.fn(async () => null),
-      getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
-      getConnectedServiceCredentialSealed: vi.fn(async () => null),
-    } as unknown as QuotaApi;
-    const switchBeforeTurn = vi.fn(async () => ({ status: 'switched' as const, activeProfileId: 'backup', generation: 2, mode: 'hot_apply' as const }));
-    const readRuntimeAccountIdentityForFanout = vi.fn(async () => {
-      if (now === 1_000_000) {
-        return {
-          status: 'exact' as const,
-          providerAccountId: 'acct-a',
-          accountLabel: null,
-          profileId: 'primary',
-          groupId: 'team',
-          groupGeneration: 4,
-          observedAtMs: now,
-          inProviderTurn: false,
-          safeToApply: true,
-        };
-      }
-      return { status: 'inexact' as const, reason: 'runtime_identity_probe_inexact' };
-    });
-    const coordinator = createQuotaCoordinatorFixture({
-      api,
-      credentials,
-      now: () => now,
-      randomBytes: (length: number) => randomBytes(length),
-      authGroupSwitchCoordinator: { switchBeforeTurn },
-      sameAccountFanoutMinIntervalMs: 0,
-      sameAccountFanoutStrategyResolver: async (): Promise<SameAccountFanoutStrategy> => 'provider_account_id',
-      readRuntimeAccountIdentityForFanout,
-    } as ConstructorParameters<typeof ConnectedServiceQuotasCoordinator>[0] & {
-      sameAccountFanoutMinIntervalMs: number;
-      sameAccountFanoutStrategyResolver: () => Promise<SameAccountFanoutStrategy>;
-      readRuntimeAccountIdentityForFanout: typeof readRuntimeAccountIdentityForFanout;
-    }) as RuntimeIdentityFanoutCoordinator;
-
-    for (const [sessionId, pid] of [['source', 201], ['same-account', 202]] as const) {
-      coordinator.registerSpawnTarget({
-        pid,
-        agentId: 'codex',
-        sessionId,
-        connectedServicesBindingsRaw: {
-          v: 1,
-          bindingsByServiceId: {
-            'openai-codex': {
-              source: 'connected',
-              selection: 'group',
-              groupId: 'team',
-            },
-          },
-        },
-        connectedServiceSelectionsEnv: {
-          [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
-            kind: 'group',
-            serviceId: 'openai-codex',
-            groupId: 'team',
-            activeProfileId: 'primary',
-            fallbackProfileId: 'backup',
-            generation: 4,
-          }]),
-        },
-      } as Parameters<ConnectedServiceQuotasCoordinator['registerSpawnTarget']>[0] & { agentId: string });
-    }
-    coordinator.recordRuntimeAccountIdentityFromSnapshot({
-      sessionId: 'same-account',
-      serviceId: 'openai-codex',
-      groupId: 'team',
-      profileId: 'primary',
-      providerAccountId: 'acct-a',
-      accountLabel: null,
-      observedAtMs: now,
-      source: 'runtime_quota_snapshot',
-      proofStrength: 'exact',
-      groupGeneration: 4,
-    });
-
-    await expect(recordAccountExhaustionAndFanoutForTest(coordinator, {
-      sourceSessionId: 'source',
-      serviceId: 'openai-codex',
-      groupId: 'team',
-      exhaustedProfileId: 'primary',
-      providerAccountId: 'acct-a',
-      resetAtMs: null,
-      reason: 'usage_limit',
-    })).resolves.toEqual({
-      status: 'recorded',
-      fanoutCandidates: 1,
-      fanoutRequests: 0,
-    });
-
-    now += 1_000;
-    await expect(recordAccountExhaustionAndFanoutForTest(coordinator, {
-      sourceSessionId: 'source',
-      serviceId: 'openai-codex',
-      groupId: 'team',
-      exhaustedProfileId: 'primary',
-      providerAccountId: 'acct-a',
-      resetAtMs: null,
-      reason: 'usage_limit',
-    })).resolves.toEqual({
-      status: 'recorded',
-      fanoutCandidates: 0,
-      fanoutRequests: 0,
-    });
-    expect(switchBeforeTurn).not.toHaveBeenCalled();
-    expect(readRuntimeAccountIdentityForFanout).toHaveBeenCalledTimes(2);
-  });
-
-  it('coalesces same-account fanout across a minute edge while preserving independent groups', async () => {
-    let now = 1_000_000;
-    const credentials: Credentials = {
-      token: 'happy-token',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
-    };
-    const api = {
-      getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
-      getConnectedServiceQuotaSnapshotPlain: vi.fn(async () => null),
-      getConnectedServiceCredentialPlain: vi.fn(async () => null),
-      getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
-      getConnectedServiceCredentialSealed: vi.fn(async () => null),
-    } as unknown as QuotaApi;
-    const switchBeforeTurn = vi.fn(async () => ({ status: 'switched' as const, activeProfileId: 'backup', generation: 2, mode: 'hot_apply' as const }));
-    const readRuntimeAccountIdentityForFanout = vi.fn(async ({ groupId }: { groupId: string }) => ({
-      status: 'exact' as const,
-      providerAccountId: 'acct-a',
-      accountLabel: null,
-      profileId: 'primary',
-      groupId,
-      groupGeneration: 4,
-      observedAtMs: now,
-      inProviderTurn: false,
-      safeToApply: true,
-    }));
-    const coordinator = createQuotaCoordinatorFixture({
-      api,
-      credentials,
-      now: () => now,
-      randomBytes: (length: number) => randomBytes(length),
-      authGroupSwitchCoordinator: { switchBeforeTurn },
-      sameAccountFanoutMinIntervalMs: 60_000,
-      sameAccountFanoutStrategyResolver: async (): Promise<SameAccountFanoutStrategy> => 'provider_account_id',
-      readRuntimeAccountIdentityForFanout,
-    } as ConstructorParameters<typeof ConnectedServiceQuotasCoordinator>[0] & {
-      sameAccountFanoutMinIntervalMs: number;
-      sameAccountFanoutStrategyResolver: () => Promise<SameAccountFanoutStrategy>;
-      readRuntimeAccountIdentityForFanout: typeof readRuntimeAccountIdentityForFanout;
-    }) as RuntimeIdentityFanoutCoordinator;
-    const registerGroupSession = (sessionId: string, pid: number, groupId: string) => {
-      coordinator.registerSpawnTarget({
-        pid,
-        agentId: 'codex',
-        sessionId,
-        connectedServicesBindingsRaw: {
-          v: 1,
-          bindingsByServiceId: {
-            'openai-codex': {
-              source: 'connected',
-              selection: 'group',
-              groupId,
-            },
-          },
-        },
-        connectedServiceSelectionsEnv: {
-          [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
-            kind: 'group',
-            serviceId: 'openai-codex',
-            groupId,
-            activeProfileId: 'primary',
-            fallbackProfileId: 'backup',
-            generation: 4,
-          }]),
-        },
-      } as Parameters<ConnectedServiceQuotasCoordinator['registerSpawnTarget']>[0] & { agentId: string });
-    };
-    registerGroupSession('source-a', 301, 'team-a');
-    registerGroupSession('same-account-a', 302, 'team-a');
-    registerGroupSession('source-b', 303, 'team-b');
-    registerGroupSession('same-account-b', 304, 'team-b');
-    for (const [sessionId, groupId] of [
-      ['same-account-a', 'team-a'],
-      ['same-account-b', 'team-b'],
-    ] as const) {
-      coordinator.recordRuntimeAccountIdentityFromSnapshot({
-        sessionId,
-        serviceId: 'openai-codex',
-        groupId,
-        profileId: 'primary',
-        providerAccountId: 'acct-a',
-        accountLabel: null,
-        observedAtMs: now,
-        source: 'active_account_verification',
-        proofStrength: 'exact',
-        groupGeneration: 4,
-      });
-    }
-
-    await expect(recordAccountExhaustionAndFanoutForTest(coordinator, {
-      sourceSessionId: 'source-a',
-      serviceId: 'openai-codex',
-      groupId: 'team-a',
-      exhaustedProfileId: 'primary',
-      providerAccountId: 'acct-a',
-      resetAtMs: 1_199_999,
-      reason: 'usage_limit',
-    })).resolves.toMatchObject({ fanoutCandidates: 1 });
-    now += 10_000;
-    await expect(recordAccountExhaustionAndFanoutForTest(coordinator, {
-      sourceSessionId: 'source-a',
-      serviceId: 'openai-codex',
-      groupId: 'team-a',
-      exhaustedProfileId: 'primary',
-      providerAccountId: 'acct-a',
-      resetAtMs: 1_200_001,
-      reason: 'usage_limit',
-    })).resolves.toMatchObject({ fanoutCandidates: 0 });
-    await expect(recordAccountExhaustionAndFanoutForTest(coordinator, {
-      sourceSessionId: 'source-b',
-      serviceId: 'openai-codex',
-      groupId: 'team-b',
-      exhaustedProfileId: 'primary',
-      providerAccountId: 'acct-a',
-      resetAtMs: 1_200_001,
-      reason: 'usage_limit',
-    })).resolves.toMatchObject({ fanoutCandidates: 1 });
-
-    expect(switchBeforeTurn).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    { spawnGeneration: null, unprovenSessionId: 'source', newerGeneration: false },
-    { spawnGeneration: 2, unprovenSessionId: 'shared-sibling', newerGeneration: false },
-    { spawnGeneration: 2, unprovenSessionId: 'shared-sibling', newerGeneration: true },
-  ])('uses applied registry generations after adoption from spawn generation $spawnGeneration and excludes $unprovenSessionId (newer=$newerGeneration)', async ({ spawnGeneration, unprovenSessionId, newerGeneration }) => {
-    const now = Date.now();
-    const serviceId = 'happier.agent.claude/claude-subscription';
-    const runtimeRegistry = new ConnectedServiceRuntimeRegistry();
-    const diagnostics: unknown[] = [];
-    // Server/process boundaries must remain unused: fanout consumes an existing decision.
-    const unexpectedDecision = async (): Promise<never> => { throw new Error('fanout must not decide another generation'); };
-    const switching = new ConnectedServiceAuthGroupSwitchCoordinator({
-      leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(),
-      nowMs: () => now, loadState: unexpectedDecision,
-      commitSwitch: unexpectedDecision, applyGeneration: unexpectedDecision,
-    });
-    const coordinator = createQuotaCoordinatorFixture({
-      api: { getConnectedServiceQuotaSnapshotSealed: async () => null, getConnectedServiceCredentialSealed: async () => null },
-      credentials: { token: 'synthetic', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) } },
-      now: () => now, randomBytes,
-      runtimeRegistry, authGroupSwitchCoordinator: switching,
-      sameAccountFanoutMinIntervalMs: 0,
-      sameAccountFanoutStrategyResolver: () => 'shared_group_auth_surface',
-      // The live provider transport proves the shared credential surface; registry proof
-      // must independently exclude unknown/newer applications before asking this boundary.
-      readRuntimeAccountIdentityForFanout: async () => ({
-        status: 'exact', strategy: 'shared_group_auth_surface', sharedAuthSurfaceId: 'team',
-        profileId: 'primary', groupId: 'team', groupGeneration: 4, observedAtMs: now,
-      }),
-      recordDiagnostic: event => diagnostics.push(event),
-    });
-    for (const [sessionId, pid] of [['source', 561], ['shared-sibling', 562]] as const) {
-      coordinator.registerSpawnTarget({
-        pid, sessionId, agentId: 'claude',
-        connectedServicesBindingsRaw: { v: 1, bindingsByServiceId: {
-          [serviceId]: { source: 'connected', selection: 'group', groupId: 'team' },
-        } },
-        connectedServiceSelectionsEnv: spawnGeneration === null ? {} : {
-          [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
-            kind: 'group', serviceId, groupId: 'team', activeProfileId: 'old',
-            fallbackProfileId: 'primary', generation: spawnGeneration,
-          }]),
-        },
-      });
-      expect(runtimeRegistry.adoptExactGroupApplicationForSession({
-        sessionId, serviceId, groupId: 'team', profileId: 'primary', generation: 4,
-        credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
-      })?.activeBindings[0]).toMatchObject({ profileId: 'primary', groupGeneration: 4 });
-    }
-    const failure = {
-      sourceSessionId: 'source', serviceId, groupId: 'team', exhaustedProfileId: 'primary', resetAtMs: null,
-      committedGeneration: buildConnectedServiceAuthGroupCommittedGenerationFact({
-        decisionId: 'synthetic-hard-limit', provenance: 'hard_limit',
-        decisionCommittedTarget: { serviceId, groupId: 'team', profileId: 'backup', generation: 5 },
-      }),
-    } as const;
-    try {
-      await expect(coordinator.recordRuntimeUsageLimitExhaustionAndFanout(failure))
-        .resolves.toMatchObject({ fanoutCandidates: 1 });
-      if (newerGeneration) {
-        runtimeRegistry.adoptExactGroupApplicationForSession({
-          sessionId: unprovenSessionId, serviceId, groupId: 'team', profileId: 'primary',
-          generation: 6, credentialRevision: 'csr_bbbbbbbbbbbbbbbbbbbbbb',
-        });
-      } else {
-        expect(runtimeRegistry.adoptProviderObservedGroupAccountForSession({
-          sessionId: unprovenSessionId, serviceId, groupId: 'team',
-          profileId: 'provider-observed-member', observedAtMs: Date.now() + 1,
-        })?.activeBindings[0]).toMatchObject({ groupGeneration: null });
-      }
-      await expect(coordinator.recordRuntimeUsageLimitExhaustionAndFanout(failure))
-        .resolves.toMatchObject({ fanoutCandidates: 0 });
-      expect(diagnostics).toContainEqual(expect.objectContaining({
-        reason: newerGeneration ? 'registry_binding_group_generation_mismatch' : 'registry_binding_missing_group_generation',
-      }));
-      if (newerGeneration) {
-        // A delayed failure retains its captured generation even after both Sessions advance.
-        runtimeRegistry.adoptExactGroupApplicationForSession({
-          sessionId: 'source', serviceId, groupId: 'team', profileId: 'primary',
-          generation: 6, credentialRevision: 'csr_bbbbbbbbbbbbbbbbbbbbbb',
-        });
-        await expect(coordinator.recordRuntimeUsageLimitExhaustionAndFanout({ ...failure, sourceGroupGeneration: 4 }))
-          .resolves.toMatchObject({ fanoutCandidates: 0 });
-      }
-    } finally {
-      coordinator.disposeInBandQuotaPersistence();
-    }
-  });
-
-  it('fans out shared-auth-surface sessions without requiring provider account id', async () => {
-    const now = 1_000_000;
-    const credentials: Credentials = {
-      token: 'happy-token',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
-    };
-    const api = {
-      getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
-      getConnectedServiceQuotaSnapshotPlain: vi.fn(async () => null),
-      getConnectedServiceCredentialPlain: vi.fn(async () => null),
-      getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
-      getConnectedServiceCredentialSealed: vi.fn(async () => null),
-    } as unknown as QuotaApi;
-    const switchBeforeTurn = vi.fn(async () => ({ status: 'switched' as const, activeProfileId: 'backup', generation: 2, mode: 'hot_apply' as const }));
-    const readRuntimeAccountIdentityForFanout = vi.fn(async () => ({
-      status: 'exact' as const,
-      strategy: 'shared_group_auth_surface' as const,
-      sharedAuthSurfaceId: 'team',
-      accountLabel: null,
-      profileId: 'primary',
-      groupId: 'team',
-      groupGeneration: 4,
-      observedAtMs: now,
-      inProviderTurn: false,
-      safeToApply: true,
-    }));
-    const coordinator = createQuotaCoordinatorFixture({
-      api,
-      credentials,
-      now: () => now,
-      randomBytes: (length: number) => randomBytes(length),
-      authGroupSwitchCoordinator: { switchBeforeTurn },
-      sameAccountFanoutStrategyResolver: async (): Promise<SameAccountFanoutStrategy> => 'shared_group_auth_surface',
-      readRuntimeAccountIdentityForFanout,
-    } as ConstructorParameters<typeof ConnectedServiceQuotasCoordinator>[0] & {
-      sameAccountFanoutStrategyResolver: () => Promise<SameAccountFanoutStrategy>;
-      readRuntimeAccountIdentityForFanout: typeof readRuntimeAccountIdentityForFanout;
-    }) as RuntimeIdentityFanoutCoordinator;
-    for (const [sessionId, pid] of [['source', 301], ['same-account', 302]] as const) {
-      coordinator.registerSpawnTarget({
-        pid,
-        agentId: 'claude',
-        sessionId,
-        connectedServicesBindingsRaw: {
-          v: 1,
-          bindingsByServiceId: {
-            'claude-subscription': {
-              source: 'connected',
-              selection: 'group',
-              groupId: 'team',
-            },
-          },
-        },
-        connectedServiceSelectionsEnv: {
-          [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
-            kind: 'group',
-            serviceId: 'claude-subscription',
-            groupId: 'team',
-            activeProfileId: 'primary',
-            fallbackProfileId: 'backup',
-            generation: 4,
-          }]),
-        },
-      } as Parameters<ConnectedServiceQuotasCoordinator['registerSpawnTarget']>[0] & { agentId: string });
-      coordinator.recordRuntimeAccountIdentityFromSnapshot({
-        sessionId,
-        serviceId: 'happier.agent.claude/claude-subscription',
-        groupId: 'team',
-        profileId: 'primary',
-        providerAccountId: 'acct-claude',
-        accountLabel: null,
-        observedAtMs: now,
-        source: 'runtime_quota_snapshot',
-        proofStrength: 'exact',
-        groupGeneration: 4,
-      });
-    }
-
-    await expect(recordAccountExhaustionAndFanoutForTest(coordinator, {
-      sourceSessionId: 'source',
-      serviceId: 'claude-subscription',
-      groupId: 'team',
-      exhaustedProfileId: 'primary',
-      providerAccountId: '',
-      resetAtMs: null,
-      reason: 'usage_limit',
-    })).resolves.toEqual({
-      status: 'recorded',
-      fanoutCandidates: 1,
-      fanoutRequests: 0,
-    });
-    expect(readRuntimeAccountIdentityForFanout).toHaveBeenCalledWith(expect.objectContaining({
-      sessionId: 'same-account',
-      serviceId: 'happier.agent.claude/claude-subscription',
-      groupId: 'team',
-      expectedProfileId: 'primary',
-      expectedGroupGeneration: 4,
-      reason: 'same_provider_account_exhausted',
-    }));
-  });
-
   it('commits one hard-limit group decision and applies its immutable generation to every sibling', async () => {
     const now = 1_000_000;
     const credentials: Credentials = {
@@ -10777,17 +9535,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         return result;
       },
     );
-    const readRuntimeAccountIdentityForFanout = vi.fn(async (input: Readonly<{ sessionId: string }>) => ({
-      status: 'exact' as const,
-      providerAccountId: input.sessionId === 'sibling-d' ? 'acct-b' : 'acct-a',
-      accountLabel: null,
-      profileId: 'primary',
-      groupId: 'team',
-      groupGeneration: 4,
-      observedAtMs: now,
-      inProviderTurn: false,
-      safeToApply: true,
-    }));
     const coordinator = createQuotaCoordinatorFixture({
       api,
       credentials,
@@ -10795,18 +9542,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       randomBytes: (length: number) => randomBytes(length),
       authGroupSwitchCoordinator: { switchBeforeTurn, applyCommittedGeneration: fallbackApplyCommittedGeneration },
       consumeCommittedAuthGroupGeneration,
-      sameAccountFanoutMinIntervalMs: 0,
-      sameAccountFanoutStrategyResolver: async (): Promise<SameAccountFanoutStrategy> => 'provider_account_id',
-      readRuntimeAccountIdentityForFanout,
-    } as ConstructorParameters<typeof ConnectedServiceQuotasCoordinator>[0] & {
-      authGroupSwitchCoordinator: {
-        switchBeforeTurn: typeof switchBeforeTurn;
-        applyCommittedGeneration: typeof fallbackApplyCommittedGeneration;
-      };
-      sameAccountFanoutMinIntervalMs: number;
-      sameAccountFanoutStrategyResolver: () => Promise<SameAccountFanoutStrategy>;
-      readRuntimeAccountIdentityForFanout: typeof readRuntimeAccountIdentityForFanout;
-    }) as RuntimeIdentityFanoutCoordinator;
+    });
 
     for (const [sessionId, pid] of [
       ['source', 701],
@@ -10836,39 +9572,17 @@ describe('ConnectedServiceQuotasCoordinator', () => {
           }]),
         },
       } as Parameters<ConnectedServiceQuotasCoordinator['registerSpawnTarget']>[0] & { agentId: string });
-      if (sessionId !== 'source') {
-        coordinator.recordRuntimeAccountIdentityFromSnapshot({
-          sessionId,
-          serviceId: 'openai-codex',
-          groupId: 'team',
-          profileId: 'primary',
-          providerAccountId: sessionId === 'sibling-d' ? 'acct-b' : 'acct-a',
-          accountLabel: null,
-          observedAtMs: now,
-          source: 'runtime_quota_snapshot',
-          proofStrength: 'exact',
-          groupGeneration: 4,
-        });
-      }
+
     }
 
-    await expect(recordAccountExhaustionAndFanoutForTest(coordinator, {
+    await expect(coordinator.applyCommittedRuntimeUsageLimitGeneration({
       sourceSessionId: 'source',
       serviceId: 'openai-codex',
       groupId: 'team',
       exhaustedProfileId: 'primary',
-      providerAccountId: 'acct-a',
-      resetAtMs: null,
-      reason: 'usage_limit',
       committedGeneration: sourceCommittedGeneration,
       sourceRequiresConvergence: false,
-    })).resolves.toEqual({
-      status: 'recorded',
-      // Exact provider-account proof scopes exhaustion attribution only. The committed
-      // group generation still reaches the fourth group-bound sibling on acct-b.
-      fanoutCandidates: 3,
-      fanoutRequests: 4,
-    });
+    })).resolves.toBe(4);
     expect(switchBeforeTurn).not.toHaveBeenCalled();
     expect(fallbackApplyCommittedGeneration).not.toHaveBeenCalled();
     expect(consumeCommittedAuthGroupGeneration).toHaveBeenCalledOnce();
@@ -10946,18 +9660,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       outcome,
       appliedSessionCount: 1,
     }));
-    const readRuntimeAccountIdentityForFanout = vi.fn(async () => ({
-      status: 'exact' as const,
-      strategy: 'shared_group_auth_surface' as const,
-      sharedAuthSurfaceId: 'team',
-      accountLabel: null,
-      profileId: 'primary',
-      groupId: 'team',
-      groupGeneration: 4,
-      observedAtMs: now,
-      inProviderTurn: false,
-      safeToApply: true,
-    }));
     const coordinator = createQuotaCoordinatorFixture({
       api,
       credentials,
@@ -10965,14 +9667,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       randomBytes: (length: number) => randomBytes(length),
       authGroupSwitchCoordinator: { switchBeforeTurn, applyCommittedGeneration },
       consumeCommittedAuthGroupGeneration,
-      sameAccountFanoutMinIntervalMs: 0,
-      sameAccountFanoutStrategyResolver: async (): Promise<SameAccountFanoutStrategy> => 'shared_group_auth_surface',
-      readRuntimeAccountIdentityForFanout,
-    } as ConstructorParameters<typeof ConnectedServiceQuotasCoordinator>[0] & {
-      sameAccountFanoutMinIntervalMs: number;
-      sameAccountFanoutStrategyResolver: () => Promise<SameAccountFanoutStrategy>;
-      readRuntimeAccountIdentityForFanout: typeof readRuntimeAccountIdentityForFanout;
-    }) as RuntimeIdentityFanoutCoordinator;
+    });
     for (const [sessionId, pid] of [['source', 401], ['same-account', 402]] as const) {
       coordinator.registerSpawnTarget({
         pid,
@@ -11001,22 +9696,17 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       } as Parameters<ConnectedServiceQuotasCoordinator['registerSpawnTarget']>[0] & { agentId: string });
     }
 
-    await expect(recordRuntimeUsageLimitExhaustionAndFanoutForTest(coordinator, {
+    await expect(coordinator.applyCommittedRuntimeUsageLimitGeneration({
       sourceSessionId: 'source',
       serviceId: 'claude-subscription',
       groupId: 'team',
       exhaustedProfileId: 'primary',
-      resetAtMs: null,
       committedGeneration: hardLimitCommittedGenerationForTest({
         serviceId: 'claude-subscription',
         groupId: 'team',
         credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
       }),
-    })).resolves.toEqual({
-      status: 'recorded',
-      fanoutCandidates: 1,
-      fanoutRequests,
-    });
+    })).resolves.toBe(fanoutRequests);
     expect(consumeCommittedAuthGroupGeneration).toHaveBeenCalledWith(expect.objectContaining({
       committedGeneration: expect.objectContaining({
         decisionCommittedTarget: expect.objectContaining({

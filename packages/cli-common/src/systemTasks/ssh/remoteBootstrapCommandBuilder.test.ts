@@ -3,14 +3,15 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { buildDedicatedDaemonAccountCommand, buildDedicatedDaemonInvocationCommand } from './remoteBootstrapCommandBuilder.js';
+import { buildDedicatedDaemonAccountCommand, buildDedicatedDaemonInvocationCommand, buildInstalledHappierInvocationCommand } from './remoteBootstrapCommandBuilder.js';
 
 describe('dedicated daemon command identity', () => {
   it.skipIf(process.platform === 'win32').each([
-    { uid: '1000', trace: '' },
-    { uid: '0', trace: 'runuser\n' },
-    { uid: '2000', trace: 'sudo\nrunuser\n' },
-  ])('runs ordinary CLI work as happier from carrier UID $uid', async ({ uid, trace }) => {
+    { uid: '1000', trace: '', channel: 'stable', stateFolder: '.happier' },
+    { uid: '1000', trace: '', channel: 'alpha', stateFolder: '.happier-alpha' },
+    { uid: '0', trace: 'runuser\n', channel: 'alpha', stateFolder: '.happier-alpha' },
+    { uid: '2000', trace: 'sudo\nrunuser\n', channel: 'stable', stateFolder: '.happier' },
+  ])('runs ordinary CLI work as happier from carrier UID $uid', async ({ uid, trace, channel, stateFolder }) => {
     const root = await mkdtemp(join(tmpdir(), 'dedicated-daemon-command-'));
     try {
       const bin = join(root, 'bin'), home = join(root, 'dedicated home'), tracePath = join(root, 'trace');
@@ -32,16 +33,34 @@ describe('dedicated daemon command identity', () => {
       }
       const command = buildDedicatedDaemonInvocationCommand(
         'if ! test . -ef "$HOME"; then echo "wrong bootstrap working directory" >&2; exit 1; fi; '
-        + 'printf "%s\\n" "$USER" "$HOME" "$HAPPIER_HOME_DIR" "$XDG_RUNTIME_DIR" "$DBUS_SESSION_BUS_ADDRESS" "${FIXTURE_UID-unset}"; cat');
+        + 'printf "%s\\n" "$USER" "$HOME" "$HAPPIER_HOME_DIR" "$XDG_RUNTIME_DIR" "$DBUS_SESSION_BUS_ADDRESS" "${FIXTURE_UID-unset}"; cat', channel);
       const result = spawnSync('/bin/sh', ['-c', command], { encoding: 'utf8', input: 'fake stdin\n',
         cwd: root,
         env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FIXTURE_UID: uid,
           FIXTURE_HOME: home, FIXTURE_TRACE: tracePath } });
       expect({ status: result.status, stderr: result.stderr }).toEqual({ status: 0, stderr: '' });
-      expect(result.stdout).toBe(`happier\n${home}\n${home}/.happier\n/run/user/1000\nunix:path=/run/user/1000/bus\nunset\nfake stdin\n`);
+      expect(result.stdout).toBe(`happier\n${home}\n${home}/${stateFolder}\n/run/user/1000\nunix:path=/run/user/1000/bus\nunset\nfake stdin\n`);
       expect(await readFile(tracePath, 'utf8')).toBe(trace);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
+});
+
+it.skipIf(process.platform === 'win32')('discovers the selected system-wide shim with stable and alpha both installed', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dedicated-daemon-line-'));
+  try {
+    const installHome = join(root, 'system');
+    await mkdir(join(installHome, 'bin'), { recursive: true });
+    for (const [command, label] of [['happier', 'stable'], ['halpha', 'alpha']]) {
+      await writeFile(join(installHome, 'bin', command), `#!/bin/sh\nprintf '%s %s\n' '${label}' "$*"`, { mode: 0o755 });
+    }
+    const run = (channel: string, args: string[]) => spawnSync('/bin/sh', ['-c',
+      buildInstalledHappierInvocationCommand({ channel, args }).replaceAll('/opt/happier', installHome),
+    ], { encoding: 'utf8', env: { ...process.env, HOME: root, HAPPIER_HOME_DIR: join(root, '.fixture') } });
+    expect(run('alpha', ['service', 'stop']).stdout.trim()).toBe('alpha service stop');
+    expect(run('stable', ['service', 'stop']).stdout.trim()).toBe('stable service stop');
+    await rm(join(installHome, 'bin', 'halpha'));
+    expect(run('alpha', ['service', 'start']).status).toBe(127);
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 describe('dedicated daemon account runtime prerequisites', () => {

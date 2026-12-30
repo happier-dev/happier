@@ -296,6 +296,19 @@ describe('private recap composition', () => {
       linkedOutcomes: 1, allocatedContributions: 1, unallocatedContributions: 0 }, highlights: [{ kind: 'linked_outcomes', count: 1 }] },
       coverage: { sourceStatuses: expect.arrayContaining([{ status: 'partial' }]) } });
     expect(JSON.stringify(witnessed)).not.toContain('private-');
+    const row = value.contributions![0]!;
+    const noTurn = { ...row, id: 'private-no-turn', turnId: null };
+    const singleRows = [row, { ...row, id: 'private-another' }, noTurn, { ...noTurn, id: 'private-another-no-turn' }];
+    const joinedRows = [{ ...row, representedCount: 2 }, { ...noTurn, representedCount: 2 }];
+    const recapFor = (contributions: typeof singleRows) => composeUsageRecap({ input,
+      snapshot: resolveUsagePageAggregation({ queries: [query],
+        accounting: [{ query, value: { ...value, contributions }, status: 'available' }],
+        work: [{ query, status: 'partial', evidence: [witness] }] }, bundledUsageModelPriceCatalog).results[0]!,
+    });
+    const single = recapFor(singleRows);
+    expect(single).toMatchObject({ kind: 'composed', facts: { work: {
+      linkedOutcomes: 1, allocatedContributions: 2, unallocatedContributions: 2 } } });
+    expect(recapFor(joinedRows)).toEqual(single);
     const pending = resolveUsagePageAggregation({ queries: [query],
       accounting: [{ query, value, status: 'available' }], work: [{ query, status: 'pending' }], previous: partial }, bundledUsageModelPriceCatalog);
     expect(composeUsageRecap({ input, snapshot: pending.results[0]! })).toMatchObject({ kind: 'composed',

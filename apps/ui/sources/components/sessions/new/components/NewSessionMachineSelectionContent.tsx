@@ -90,7 +90,7 @@ export type NewSessionMachineSelectionContentProps<TMachine extends MachineDispl
     poolSelectionStatus?: MachinePoolSelectionStatus;
     /** The Pool a host holds itself (a Run's place), marked instead of a Machine. */
     selectedPool?: Readonly<{ serverId: string; poolId: string }> | null;
-    onRefreshMachines?: () => void;
+    onRefreshMachines?: (serverId: string) => void;
     onRefreshPools?: (serverId: string) => void;
     onOpenPoolSettings?: (target: Readonly<{ serverId: string; poolId: string }>) => void;
     onDismissPoolSelection?: () => void;
@@ -150,21 +150,29 @@ export function NewSessionMachineSelectionContent<TMachine extends MachineDispla
     const poolStart = props.poolSelectionStatus?.kind === 'start_preset' ? props.poolSelectionStatus : undefined;
     const offersServerId = poolStart?.serverId ?? props.selectedServerId;
     const expectedAccountId = poolStart?.accountId;
+    const poolPresetId = poolStart?.presetId;
     const [loadedOffers, setLoadedOffers] = React.useState<Readonly<{
         serverId: string; expectedAccountId: string | undefined; offers: readonly ManagedMachineSelectionOffer[];
         projection: ManagedMachineDestinationProjection;
+        poolPresetId: string | undefined;
+        poolOffer: ManagedMachineSelectionOffer | undefined;
     }> | null>(null);
     const projectionHandler = React.useRef(props.onManagedMachineProjection);
     projectionHandler.current = props.onManagedMachineProjection;
-    const receiveOffers = React.useCallback((serverId: string, offers: readonly ManagedMachineSelectionOffer[], projection: ManagedMachineDestinationProjection) => {
+    const receiveOffers = React.useCallback((serverId: string, offers: readonly ManagedMachineSelectionOffer[], projection: ManagedMachineDestinationProjection, poolOffer?: ManagedMachineSelectionOffer) => {
         setLoadedOffers(current => current?.serverId === serverId && current.expectedAccountId === expectedAccountId
             && current.offers === offers && current.projection.state === projection.state
-            ? current : { serverId, expectedAccountId, offers, projection });
+            && current.poolPresetId === poolPresetId && current.poolOffer === poolOffer
+            ? current : { serverId, expectedAccountId, offers, projection, poolPresetId, poolOffer });
         if (serverId === props.selectedServerId) projectionHandler.current?.(serverId, projection);
-    }, [expectedAccountId, props.selectedServerId]);
+    }, [expectedAccountId, poolPresetId, props.selectedServerId]);
     const managedMachines = props.managedMachines ?? (loadedOffers?.serverId === props.selectedServerId ? loadedOffers.offers : undefined);
-    const matchingPoolOffers = poolStart && loadedOffers?.serverId === poolStart.serverId && loadedOffers.expectedAccountId === poolStart.accountId
+    const matchingPoolOffers = poolStart && loadedOffers?.serverId === poolStart.serverId
+        && loadedOffers.expectedAccountId === poolStart.accountId && loadedOffers.poolPresetId === poolStart.presetId
         ? loadedOffers : undefined;
+    const poolStartOffers = React.useMemo(() => matchingPoolOffers?.poolOffer
+        ? [matchingPoolOffers.poolOffer]
+        : matchingPoolOffers?.offers.filter(offer => offer.kind !== 'cloud'), [matchingPoolOffers]);
     const [presetsFailure, setPresetsFailure] = React.useState<Readonly<{ onRetry: () => void }> | null>(null);
     // The session list's filter, Filter → Kind (machine-pick-1204 p-menu / p-filter): a funnel ending the search field
     // and, while a kind is on, the token line under it.
@@ -185,7 +193,7 @@ export function NewSessionMachineSelectionContent<TMachine extends MachineDispla
         temporaryComputers: props.temporaryComputers,
         destinations: props.destinations,
         managedMachines,
-        poolStartOffers: matchingPoolOffers?.offers,
+        poolStartOffers,
         poolStartOffersPending: !!poolStart && props.managedMachines === undefined
             && (matchingPoolOffers === undefined || matchingPoolOffers.projection.state === 'pending'),
         managedMachinesFailure: (props.managedMachines !== undefined ? props.managedMachinesFailure : presetsFailure) ?? undefined,
@@ -246,7 +254,7 @@ export function NewSessionMachineSelectionContent<TMachine extends MachineDispla
         <>
         {props.managedMachines === undefined && offersServerId && (props.onSelectManagedMachine || props.onSelectManagedPreset) ?
             <React.Suspense fallback={null}><ManagedMachineSelectionOffers key={offersServerId} serverId={offersServerId}
-                expectedAccountId={expectedAccountId}
+                expectedAccountId={expectedAccountId} poolPresetId={poolPresetId} selectedManagedMachine={props.selectedManagedMachine}
                 currentUiContextForegroundOverlay={props.currentUiContextForegroundOverlay}
                 onOffers={receiveOffers} onFailure={setPresetsFailure} onUse={props.onSelectManagedMachine} onChoosePreset={props.onSelectManagedPreset} startsSession={props.managedMachineStartsSession}
                 allowPrewarm={props.allowManagedMachinePrewarm ?? props.managedMachineStartsSession !== undefined}

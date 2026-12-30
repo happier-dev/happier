@@ -30,7 +30,7 @@ function readRequestedAgentTarget(
   return parsedTarget.kind === 'agent' ? parsedTarget : null;
 }
 
-function resolveExecutionRunCanonicalBackendTargetKey(
+export function resolveExecutionRunCanonicalBackendTargetKey(
   input: BackendTargetRefV1 | BackendTargetRefV2Input,
   catalog: ExecutionRunRoutingCatalog,
 ): string | null {
@@ -148,7 +148,7 @@ export function resolveExecutionRunPublicBackendId(
 
 export type ReviewCommentAgentActor = Extract<ReviewCommentPrincipalHeaderV1['actor'], { kind: 'agent' }>;
 /** Read by the Action bridge for each call; an external ingress resolves its admitted Session asynchronously. */
-export type ReviewCommentAgentActorResolver = () => ReviewCommentAgentActor | null | Promise<ReviewCommentAgentActor | null>;
+export type ReviewCommentAgentActorResolver = (defaultSessionId: string | undefined) => ReviewCommentAgentActor | null | Promise<ReviewCommentAgentActor | null>;
 
 /** The one Review comment Agent identity for a Session running this backend. */
 export function resolveReviewCommentAgentActor(

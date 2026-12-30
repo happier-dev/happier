@@ -272,6 +272,7 @@ export async function buildCliBinaryArtifacts(
           target,
           externals,
           includeIrohNativeReleaseEvidence: true,
+          controllerBuildOrigin: 'official',
           requiredCliDistInputFingerprint,
         });
         finalizeMacOSPayload({

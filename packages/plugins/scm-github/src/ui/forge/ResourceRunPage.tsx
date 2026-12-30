@@ -9,6 +9,7 @@ import { usePluginUiEphemeralSharedScope } from '@happier-dev/plugin-ui/hostApi'
 import { bindGithubCiMountedViewV1 } from '../../actions/mounted.js';
 import { parseGithubResourceUrl } from '../../triage/locator.js';
 import { useGithubCiBindingV1 } from '../actions/useGithubCiBinding.js';
+import { openGithubCiJob } from '../actions/openGithubCiJob.js';
 import { useGithubCiFixV1 } from '../actions/useGithubCiFix.js';
 import { GithubRunDeploymentReview } from './deployments/GithubRunDeploymentReview.js';
 import { GITHUB_PLUGIN_ID } from '../../observations/githubProviderContracts.js';
@@ -70,8 +71,8 @@ function ResourceRunDetail({ context, selection, url, appPage }: Readonly<{ cont
   const host = usePluginHostApi();
   const t = usePluginTranslation();
   const run = selection.kind === 'run' ? selection.run : selection.attempt.run;
-  const fix = useGithubCiFixV1({ signal: context.signal });
-  const ci = useGithubCiBindingV1(run.repository, { signal: context.signal, fix });
+  const fix = useGithubCiFixV1({ signal: context.signal, button: true });
+  const ci = useGithubCiBindingV1(run.repository, { signal: context.signal, fix, fixAgentLabel: fix.agentLabel });
   // The native detail and fallback subscribe to the same leased read; opening a URL never lists runs.
   const runQuery = useForgeCiQueryV1(ci.reads, 'readRun', { repository: run.repository, runId: run.runId });
   const loadedRun = useForgeCiQueryValueV1(runQuery);
@@ -95,7 +96,7 @@ function ResourceRunDetail({ context, selection, url, appPage }: Readonly<{ cont
       pageKind: { pluginId: GITHUB_PLUGIN_ID, localId: `${GITHUB_RESOURCE_RUN_PAGE_ID_V1}/run` } }
       : { presentation: 'pane' as const })}
     selectedJobId={state?.job?.jobId ?? null}
-    onOpenJob={job => { void view?.invoke({ mountId: view.mountId, operation: { kind: 'selectJob', job } }); }}
+    onOpenJob={job => { void openGithubCiJob(view, job); }}
     onOpenSummary={() => view?.openSummary()}
     deploymentReview={value => <GithubRunDeploymentReview reads={ci.reads} repository={run.repository} run={value} />} />
   </Stack>;

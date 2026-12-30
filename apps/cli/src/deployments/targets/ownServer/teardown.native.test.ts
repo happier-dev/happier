@@ -1,8 +1,8 @@
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { delimiter, join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { createHash, randomUUID } from 'node:crypto';
+import { delimiter, dirname, join } from 'node:path';
+import { tmpdir, userInfo } from 'node:os';
 import { promisify } from 'node:util';
 import { expect, it, vi } from 'vitest';
 import { nativeCaddyImage } from '@happier-dev/cli-common/machineSetup';
@@ -22,6 +22,7 @@ import type { OwnServerDeploymentTargetHostInput } from './ownServerDeploymentTa
 import type { DomainNativeSetupForHost } from './ownServerDomainNative';
 import { createOwnServerDockerBoundary } from './ownServerDeployment.testkit';
 import { createOwnServerTeardownForHost } from './teardown';
+import { nativeMysqlImage } from './nativeDatabaseContainer.testkit';
 import type { DeploymentReceiptDispatchV1 } from '../../createCliDeploymentActionDeps';
 import { acquirePrivateServiceContainerBridge, type PrivateServiceContainerBridge } from './privateServiceContainerBridge';
 import { createServiceReferenceForwardCustody } from './serviceReferenceForwardCustody';
@@ -493,7 +494,7 @@ it.skipIf(process.platform === 'win32').each((['local-remove-environment', 'loca
                 async findReceipt() { return null; },
                 async createCandidate() { throw new Error('Native child cannot create a candidate'); } });
             if (scenario === 'never-deployed') {
-                const { acquireTeardownReview: _review, ...withoutVolumeReview } = host.runtime;
+                const { acquireNativeRead: _review, ...withoutVolumeReview } = host.runtime;
                 const neverDeployed = createOwnServerTeardownForHost({ ...host, ...headers, runtime: withoutVolumeReview,
                     async findReceipt() { return null; },
                     async createCandidate() { throw new Error('Preview must not create a candidate'); } });
@@ -965,3 +966,149 @@ it.skipIf(process.platform === 'win32')('bounds docker ps and network ls spawns 
         await rm(root, { recursive: true, force: true });
     }
 });
+
+
+it.skipIf(!nativeMysqlImage)('erases the reviewed MySQL data and network while a neighbouring database stays live', async ({ onTestFailed, onTestFinished }) => {
+    let stage = 'initializing the installed runtime';
+    onTestFailed(() => { console.error(`MySQL teardown fixture stopped while ${stage}`); });
+    const root = await mkdtemp(join(tmpdir(), 'happier-teardown-mysql-'));
+    const cleanupProjects: Array<() => Promise<string>> = [];
+    onTestFinished(async () => {
+        const cleanup = await Promise.allSettled(cleanupProjects.map(close => close()));
+        await rm(root, { recursive: true, force: true });
+        for (const result of cleanup) {
+            if (result.status === 'rejected') throw result.reason;
+        }
+    });
+    const originalHome = configuration.happyHomeDir;
+    const dockerCommand = process.env.HAPPIER_TEST_NATIVE_DATABASE_DOCKER_COMMAND ?? 'docker';
+    const dockerConfig = join(userInfo().homedir, '.docker');
+    const run = promisify(execFile);
+    const docker = async (...args: string[]) => (await run(dockerCommand, args, {
+        env: { ...process.env, DOCKER_CONFIG: dockerConfig },
+    })).stdout.trim();
+    const environment = createDeploymentEnvironmentDetailV1();
+    const link = environment.targetLinks[0].targetLink;
+    const prior = createDeploymentReceiptDetailV1();
+    environment.environment.id = randomUUID();
+    link.environmentId = environment.environment.id;
+    link.activeDeploymentId = prior.deployment.id;
+    prior.deployment = { ...prior.deployment, environmentId: environment.environment.id,
+        targetLinkId: link.id, state: 'succeeded' };
+    const receipt = createDeploymentReceiptDetailV1();
+    receipt.deployment = { ...receipt.deployment, id: randomUUID(), operation: 'teardown', state: 'running',
+        environmentId: environment.environment.id, targetLinkId: link.id };
+    const settings = await persistence.readSettings();
+    const url = 'https://teardown-home.test';
+    const credentials = { token: 'test-token', encryption: null };
+    vi.spyOn(persistence, 'readSettingsWithServerProfileObservations').mockResolvedValue({ ...settings, servers: { home: {
+        id: 'home', name: 'Home', serverUrl: url, webappUrl: url, createdAt: 1, updatedAt: 1,
+        homeConnectionDescriptorAuthority: 'exact',
+        homeConnectionDescriptor: HomeConnectionDescriptorV1Schema.parse({ v: 1, homeServerIdentityId: 'srv_teardown_home',
+            canonicalServerUrl: url, revision: 1, endpoints: [{ kind: 'https', url }] }),
+    } } });
+    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
+    vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
+        installationId: 'installation-a', createdAt: 1, publicKey: '', privateKey: '' });
+    let mounted: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
+    try {
+        Reflect.set(configuration, 'happyHomeDir', root);
+        vi.stubEnv('PATH', [dirname(dockerCommand), process.env.PATH ?? ''].join(delimiter));
+        vi.stubEnv('DOCKER_CONFIG', dockerConfig);
+        mounted = await createAdmittedPluginRuntimeFixture({ happyHomeDir: root, runtimeOptions: { pluginIds: [] } });
+        const identity = await resolveOwnServerDeploymentIdentityForHost({ happierHomeDir: root,
+            serverId: 'home', environmentId: environment.environment.id });
+        await mkdir(identity.deploymentRoot, { recursive: true });
+        const target = resolveNativeComposeCandidateProjectName(identity.projectName, prior.deployment.id);
+        const neighbour = 'happier-w74-' + randomUUID();
+        const composePath = join(root, 'mysql.compose.json');
+        const mysql = ['mysql', '--protocol=TCP', '--host=127.0.0.1', '--user=root'];
+        await writeFile(composePath, JSON.stringify({
+            services: { database: { image: nativeMysqlImage,
+                // Two MySQL servers exceed the shared worker's native AIO budget.
+                command: ['--innodb-use-native-aio=OFF'],
+                environment: { MYSQL_ALLOW_EMPTY_PASSWORD: 'yes', MYSQL_DATABASE: 'native_fixture' },
+                volumes: ['data:/var/lib/mysql'],
+                healthcheck: { test: ['CMD', ...mysql, 'native_fixture', '-e', 'SELECT 1'], interval: '1s', retries: 60 },
+            } },
+            volumes: { data: {} },
+        }));
+        const compose = (project: string, ...args: string[]) =>
+            docker('compose', '--project-name', project, '--file', composePath, ...args);
+        const query = (project: string, sql: string) => compose(project, 'exec', '-T', 'database',
+            ...mysql, '--batch', '--skip-column-names', 'native_fixture', '-e', sql);
+        for (const [project, value] of [[target, 41], [neighbour, 73]] as const) {
+            cleanupProjects.push(() => compose(project, 'down', '--volumes'));
+            try {
+                stage = project === target ? 'starting the target database' : 'starting the neighbouring database';
+                await compose(project, 'up', '--detach', '--wait', '--wait-timeout', '60');
+            } catch (error) {
+                const logs = await compose(project, 'logs', '--no-color', 'database').catch(() => '');
+                throw new Error(`MySQL fixture failed to start: ${logs}`, { cause: error });
+            }
+            await query(project, `CREATE TABLE proof (marker INT); INSERT INTO proof VALUES (${value})`);
+        }
+        const readMarker = (project: string) => query(project, 'SELECT marker FROM proof');
+        expect(await readMarker(target)).toBe('41');
+        expect(await readMarker(neighbour)).toBe('73');
+
+        const teardown = createOwnServerTeardownForHost({
+            serverId: 'home', machineId: 'machine-a', credentials, serverHttpBaseUrl: url,
+            runtime: createOwnServerDeploymentRuntimeForHost({ credentials, serverId: 'home', serverHttpBaseUrl: url,
+                machineId: 'machine-a',
+                resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }),
+                async acquirePluginRuntimeRegistryLease() {
+                    const lease = mounted?.controller.tryAcquireRuntimeRegistry();
+                    if (!lease) throw new Error('Installed runtime unavailable');
+                    return lease;
+                },
+            }),
+            // Home receipt storage is the boundary here. Review and execution use the real Docker daemon.
+            async readEnvironment() { return environment; },
+            async *readBuildHistory() { yield prior; },
+            async *readHistoryHeaders() { yield prior.deployment; },
+            async readReceipt({ deploymentId }) { return deploymentId === prior.deployment.id ? prior : receipt; },
+            async writeTransition() { throw new Error('A native child cannot write the Home receipt'); },
+            async findReceipt() { return null; },
+            async createCandidate(_environment, content) {
+                receipt.content = DeploymentOwnServerContentV1Schema.parse(content);
+                return { contentArtifactId: receipt.deployment.contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1 };
+            },
+        });
+        const input = { serverId: 'home', environmentId: environment.environment.id,
+            targetLinkId: link.id, reason: 'manual' as const };
+        const targetVolume = `${target}_data`;
+        stage = 'reviewing the target volumes';
+        const preview = await teardown.preview({ ...input, mode: 'preview' }, {});
+        expect(preview).toEqual({ ok: true, kind: 'preview', volumes: [{ name: targetVolume, machineId: 'machine-a' }] });
+        const prepared = await teardown.prepare({
+            input: { ...input, removeEnvironment: true, requestKey: receipt.deployment.requestKey,
+                volumes: [{ name: targetVolume, machineId: 'machine-a', disposition: 'delete', confirmation: targetVolume }] },
+            context: {},
+            readWorkflowInvocation: async () => { throw new Error('Expected manual removal'); },
+        });
+        expect(prepared).toMatchObject({ preview: { removal: { volumes: [
+            { name: targetVolume, machineId: 'machine-a', removed: true },
+        ] } } });
+        if (!('input' in prepared) || 'nothingDeployed' in prepared.input) throw new Error('Expected native volume preparation');
+        expect(await teardown.admit(environment, link.id, receipt.content, prepared.input, {})).toBeNull();
+        const job = DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'teardown', mode: 'execute', step: 'removeTarget',
+            actionId: 'deployments.teardown', machineId: 'machine-a', installationId: 'installation-a',
+            deploymentId: receipt.deployment.id, actionOperationId: receipt.deployment.actionOperationId, input: prepared.input });
+        if (job.kind !== 'teardown') throw new Error('Expected teardown child job');
+        stage = 'executing native removal';
+        expect(await teardown.executeNative(job, {})).toMatchObject({ kind: 'proved' });
+        const volumes = (await docker('volume', 'ls', '--format', '{{.Name}}')).split('\n');
+        const networks = (await docker('network', 'ls', '--format', '{{.Name}}')).split('\n');
+        expect(volumes).not.toContain(targetVolume);
+        expect(volumes).toContain(`${neighbour}_data`);
+        expect(networks).not.toContain(`${target}_default`);
+        expect(networks).toContain(`${neighbour}_default`);
+        expect(await readMarker(neighbour)).toBe('73');
+    } finally {
+        await mounted?.dispose();
+        Reflect.set(configuration, 'happyHomeDir', originalHome);
+        vi.restoreAllMocks();
+        vi.unstubAllEnvs();
+    }
+}, 240_000);

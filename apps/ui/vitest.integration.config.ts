@@ -65,6 +65,7 @@ export default defineConfig({
     esbuild: base.esbuild,
     define: base.define,
     optimizeDeps: base.optimizeDeps,
+    server: base.server,
     plugins: [
         ...(base.plugins ?? []),
         serverWorkspacePackageSourcesPlugin,

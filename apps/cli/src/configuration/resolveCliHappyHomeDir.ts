@@ -3,8 +3,8 @@ import { readFileSync } from 'node:fs';
 import { isAbsolute, join, resolve as resolvePath } from 'node:path';
 
 import { getReleaseRingCatalogEntry, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
-import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel';
-import { expandHomeDirPath } from '@happier-dev/cli-common/path';
+import { readCliProcessReleaseRing } from '../cli/runtime/publicReleaseChannel';
+import { expandHomeDirPath, readHappierHomeDirOverride } from '@happier-dev/cli-common/path/homeDirPath';
 
 function isWindowsShapedAbsolutePath(pathLike: string): boolean {
   const value = String(pathLike ?? '').trim();
@@ -19,11 +19,11 @@ export function resolveCliHappyHomeDir(
   env: NodeJS.ProcessEnv,
   ring?: PublicReleaseRingId,
 ): string {
-  const override = typeof env.HAPPIER_HOME_DIR === 'string' ? env.HAPPIER_HOME_DIR.trim() : '';
+  const releaseRing = ring ?? readCliProcessReleaseRing(env);
+  const override = readHappierHomeDirOverride(env, releaseRing);
   if (!override) {
     const sudoInvokerHomeDir = resolveSudoInvokerHomeDir(env);
     const baseHomeDir = sudoInvokerHomeDir ?? expandHomeDirPath('~', env);
-    const releaseRing = ring ?? resolveManagedCliReleaseChannelSync({ processEnv: env, argv: process.argv }).ringId;
     return join(baseHomeDir, getReleaseRingCatalogEntry(releaseRing).defaultHomeDirName ?? '.happier');
   }
   const expandedOverride = expandHomeDirPath(override, env);
@@ -31,6 +31,19 @@ export function resolveCliHappyHomeDir(
     throw new Error(`Windows-shaped HAPPIER_HOME_DIR overrides are not supported on ${process.platform}`);
   }
   return isAbsolute(expandedOverride) ? expandedOverride : resolvePath(expandedOverride);
+}
+
+export function resolveCliHappyHomeDirForLightweightRead(
+  env: NodeJS.ProcessEnv,
+  ring: PublicReleaseRingId,
+): string | null {
+  const override = readHappierHomeDirOverride(env, ring);
+  if (override) {
+    if (!isAbsolute(override)) return null;
+  } else if (process.getuid?.() === 0 && (env.SUDO_USER?.trim() || env.SUDO_UID?.trim())) {
+    return null;
+  }
+  return resolveCliHappyHomeDir(env, ring);
 }
 
 export function resolveSudoInvokerHomeDir(env: NodeJS.ProcessEnv): string | null {

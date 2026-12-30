@@ -158,8 +158,8 @@ describe('/oauth/[provider] (auth flow)', () => {
     });
 
     it('uses the pending external auth serverUrl for finalize requests when present', async () => {
-        setActiveServerSnapshot({ serverId: 'srv_api', serverUrl: 'http://api.example.test' });
-        setPendingExternalAuthState({ provider: 'github', secret: OAUTH_SECRET, serverUrl: 'http://api.example.test' });
+        setActiveServerSnapshot({ serverId: 'srv_api', serverUrl: 'https://api.example.test' });
+        setPendingExternalAuthState({ provider: 'github', secret: OAUTH_SECRET, serverUrl: 'https://api.example.test' });
         replaceSpy.mockReset();
         modal.alert.mockClear();
         modal.prompt.mockReset();
@@ -179,7 +179,7 @@ describe('/oauth/[provider] (auth flow)', () => {
                     headers: { 'Content-Type': 'application/json' },
                 });
             }
-            if (urlString === 'http://api.example.test/v1/auth/external/github/finalize') {
+            if (urlString === 'https://api.example.test/v1/auth/external/github/finalize') {
                 expect(init?.method).toBe('POST');
                 return new Response(JSON.stringify(ExternalOAuthFinalizeAuthSuccessResponseSchema.parse({ success: true, token: createAccountTokenForTests('tok_1') })), {
                     status: 200,
@@ -193,7 +193,7 @@ describe('/oauth/[provider] (auth flow)', () => {
         await runWithOAuthScreen(async () => {
             await vi.waitFor(() => expect(replaceSpy).toHaveBeenCalledWith('/'));
             expect(fetchMock).toHaveBeenCalled();
-            expect(await TokenStorage.getCredentialsForServerUrl('http://api.example.test')).toEqual({ token: createAccountTokenForTests('tok_1'), secret: OAUTH_SECRET, encryptionOffAtMs: expect.any(Number) });
+            expect(await TokenStorage.getCredentialsForServerUrl('https://api.example.test')).toEqual({ token: createAccountTokenForTests('tok_1'), secret: OAUTH_SECRET, encryptionOffAtMs: expect.any(Number) });
         });
     });
 
@@ -450,13 +450,17 @@ describe('/oauth/[provider] (auth flow)', () => {
         });
     });
 
-    it('includes reset=true in finalize when pending external auth intent=reset', async () => {
-        setActiveServerSnapshot({ serverId: 'srv_api', serverUrl: 'http://api.example.test' });
+    it.each([
+        { count: 0, confirmed: true },
+        { count: 3, confirmed: true },
+        { count: 3, confirmed: false },
+        { count: 3, confirmed: true, revisedCount: 5 },
+    ])('asks after the provider verifies a reset (items $count, confirm $confirmed, revised $revisedCount)', async ({ count, confirmed, revisedCount }) => {
         setPendingExternalAuthState({
+            ...oauthDefaultHome,
             provider: 'github',
             secret: OAUTH_SECRET,
             intent: 'reset',
-            serverUrl: 'http://api.example.test',
         });
         replaceSpy.mockReset();
         modal.alert.mockClear();
@@ -468,25 +472,47 @@ describe('/oauth/[provider] (auth flow)', () => {
             pending: 'p1',
         });
 
-        const fetchMock = stubFetch(async (url, init) => {
+        modal.confirm.mockClear();
+        modal.confirm.mockResolvedValueOnce(confirmed);
+        if (revisedCount !== undefined) modal.confirm.mockResolvedValueOnce(false);
+        const confirmations: unknown[] = [];
+        stubFetch(async (url, init) => {
             const health = await handleHealthCheck(url);
             if (health) return health;
             if (url.endsWith('/v1/auth/external/github/finalize')) {
                 const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
                 expect(body.reset).toBe(true);
+                confirmations.push(body.resetConfirmation);
+                if (body.resetConfirmation === 'preview') {
+                    expect(modal.confirm).not.toHaveBeenCalled();
+                    return { ok: false, status: 409, body: {
+                        error: 'provider_reset_confirmation_required', teamArtifactCustodyLossCount: count,
+                    } };
+                }
+                if (revisedCount !== undefined) {
+                    return { ok: false, status: 409, body: {
+                        error: 'provider_reset_confirmation_required', teamArtifactCustodyLossCount: revisedCount,
+                    } };
+                }
                 return { ok: true, body: ExternalOAuthFinalizeAuthSuccessResponseSchema.parse({ success: true, token: createAccountTokenForTests('tok_1') }) };
             }
             throw new Error(`Unexpected fetch: ${url}`);
         });
 
         await runWithOAuthScreen(async () => {
-            await flushOAuthEffects();
-            expect(fetchMock).toHaveBeenCalledWith(
-                expect.stringContaining('/v1/auth/external/github/finalize'),
-                expect.anything(),
-            );
-            expect((await import('@/sync/domains/server/serverRuntime')).getActiveServerSnapshot().serverUrl).toBe('http://api.example.test');
-            expect(await TokenStorage.getCredentialsForServerUrl('http://api.example.test')).toEqual({ token: createAccountTokenForTests('tok_1'), secret: OAUTH_SECRET, encryptionOffAtMs: expect.any(Number) });
+            await vi.waitFor(() => expect(confirmations).toEqual(confirmed ? ['preview', count] : ['preview']));
+            const body = t('connect.lostAccessConfirmBody');
+            expect(modal.confirm).toHaveBeenNthCalledWith(1, expect.anything(),
+                expect.stringMatching(/including items you shared[\s\S]*their key/i), expect.anything());
+            expect(modal.confirm.mock.calls).toEqual((revisedCount === undefined ? [count] : [count, revisedCount]).map(items => [
+                t('connect.lostAccessConfirmTitle'),
+                items > 0 ? [body, t('connect.lostAccessTeamItemsWarning', { count: items })].join('\n\n') : body,
+                expect.objectContaining({ destructive: true }),
+            ]));
+            await vi.waitFor(async () => expect(await TokenStorage.getCredentialsForServerUrl(oauthDefaultHome.serverUrl))
+                .toEqual(confirmed && revisedCount === undefined
+                    ? { token: createAccountTokenForTests('tok_1'), secret: OAUTH_SECRET, encryptionOffAtMs: expect.any(Number) }
+                    : null));
         });
     });
 

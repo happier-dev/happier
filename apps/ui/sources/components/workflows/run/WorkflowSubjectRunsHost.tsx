@@ -44,7 +44,7 @@ export function WorkflowSubjectRunsHost({ subject, start, accountLifetime }: Wor
     }), [windowRows, window.activeWaits, window.hasMore]);
     const onOpenRun = React.useCallback((runId: string) => {
         const row = windowRows.find(row => row.id === runId);
-        if (row && accountLifetime.isCurrent()) router.push(createWorkflowRunListRowRoute(row, serverId) as Href);
+        if (row && accountLifetime.isCurrent()) router.push(createWorkflowRunListRowRoute(row, serverId, accountLifetime.scope.accountId) as Href);
     }, [accountLifetime, router, serverId, windowRows]);
     const onOpenWait = React.useCallback((runId: string, invocationId: string) => {
         if (accountLifetime.isCurrent()) router.push(createWorkflowInvocationRoute(runId, invocationId, serverId) as Href);

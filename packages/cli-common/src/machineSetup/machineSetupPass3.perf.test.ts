@@ -55,7 +55,8 @@ describe('machineSetup pass 3 cost contracts', () => {
                 SecurityOpt: ['no-new-privileges'],
             },
             NetworkSettings: { Networks: { [input.networkName]: {} } },
-            State: { Running: true, RestartCount: 0 },
+            State: { Running: true },
+            RestartCount: 0,
         }]));
 
         let inFlight = 0;

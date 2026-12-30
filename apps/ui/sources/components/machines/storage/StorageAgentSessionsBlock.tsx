@@ -8,7 +8,7 @@ import type { useMachineLocalHistory, useLocalHistoryDue, useLocalHistoryTotals 
 import { t } from '@/text';
 
 import { showLocalHistoryKeepSheet } from './LocalHistoryKeepSheet';
-import { describeAgentSessionFootprint, localHistorySourceKey } from './localHistoryPresentation';
+import { describeAgentSessionFootprint, localHistorySourceKey, presentLocalHistorySources } from './localHistoryPresentation';
 import { formatStorageDay } from './storageCategoryText';
 import { describeStorageFailure } from './storageViewModel';
 
@@ -46,7 +46,8 @@ export function StorageAgentSessionsBlock({ history, onOpen }: Readonly<{
     onOpen: () => void;
 }>) {
     const { target, totals, due } = history;
-    const sources = totals.value?.sources;
+    const statuses = totals.value?.sources;
+    const sources = React.useMemo(() => statuses && presentLocalHistorySources(statuses), [statuses]);
     const dueRows = due.value?.rows;
     return (
         <ItemGroup title={t('machineStorage.localHistory.title')}>

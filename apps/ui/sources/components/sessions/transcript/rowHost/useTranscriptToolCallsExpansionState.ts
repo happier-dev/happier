@@ -8,23 +8,28 @@ export type ToolCallsGroupExpansionRequest = Readonly<{
     expanded: boolean;
 }>;
 
-/** Find and pending-request navigation reveal through the same group (and plan step) disclosure owner. */
+/** Reveal a message through its turn's tool and plan-step disclosures. */
 export function expandTranscriptToolCallGroupsForMessage(messageId: string, items: readonly ChatTranscriptListItem[],
     setExpanded: (request: ToolCallsGroupExpansionRequest) => void,
-    setPlanStepExpanded?: (stepId: string, expanded: boolean) => void): void {
+    setPlanStepExpanded?: (stepId: string, expanded: boolean) => void,
+    showToolSteps?: (turnId: string) => void): void {
     for (const item of items) {
         if (item.kind === 'turn') {
             for (const content of item.turn.content) {
                 const holdsMessage = content.kind === 'tool_calls'
                     ? content.toolMessageIds.includes(messageId) : content.messageId === messageId;
-                if (holdsMessage && content.stepId !== undefined) setPlanStepExpanded?.(content.stepId, true);
-                if (content.kind === 'tool_calls' && holdsMessage) {
+                if (!holdsMessage) continue;
+                if (content.stepId !== undefined) setPlanStepExpanded?.(content.stepId, true);
+                if (content.kind === 'tool_calls') {
+                    showToolSteps?.(item.id);
                     setExpanded({ toolCallsGroupId: content.id, toolMessageIds: content.toolMessageIds, expanded: true });
                 }
+                return;
             }
-        } else if ('toolMessageIds' in item && item.toolMessageIds.includes(messageId)) {
+        } else if (item.kind !== 'transcript-plan-step' && 'toolMessageIds' in item && item.toolMessageIds.includes(messageId)) {
             setExpanded({ toolCallsGroupId: 'groupId' in item ? item.groupId : item.id,
                 toolMessageIds: item.toolMessageIds, expanded: true });
+            return;
         }
     }
 }

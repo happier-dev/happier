@@ -281,6 +281,28 @@ describe('hosted consent through the declared analytics view Action', () => {
         }
     });
 
+    it.each([
+        { analyticsSource: undefined, refusal: 'period_measure_mapping_required' },
+        { analyticsSource: { kind: 'product-analytics', query: { operation: 'breakdown', input: {
+            serverId: 'home', environmentId: 'prod', since: 0, until: 7_200_000, dimension: { kind: 'path' }, limit: 3,
+        } } }, refusal: 'series_unavailable' },
+    ] as const)('publishes the View and its digest but refuses an alert with $refusal', async ({ analyticsSource, refusal }) => {
+        const fixture = await createConsentFixture(analyticsSource === undefined ? {} : { analyticsSource });
+        const sourceApproval = analyticsSource === undefined ? consent : sourceConsent;
+        const deliveryBinding = { connectionId: 'selected-connection', connectionRevision: 3,
+            destinationDigest: 'a'.repeat(64), credentialResourceId: 'telegram-login', credentialRevision: 2 };
+        const reviewedConsent = { ...sourceApproval, deliveryBinding };
+        try {
+            expect(preparedPublication(await fixture.consent({ consent: sourceApproval }))).toHaveProperty('id');
+            expect(preparedPublication(await fixture.consent({ deliveryIntent: 'digest', consent: reviewedConsent })))
+                .toMatchObject({ deliveryIntent: 'digest' });
+            await expect(fixture.consent({ deliveryIntent: 'alert', consent: reviewedConsent }))
+                .rejects.toMatchObject({ code: refusal });
+        } finally {
+            await fixture.dispose();
+        }
+    });
+
     it('refuses PostgreSQL publication with the login bit omitted', async () => {
         const fixture = await createConsentFixture();
         try {
@@ -372,13 +394,14 @@ describe('hosted consent through the declared analytics view Action', () => {
     });
 
     it.each(['alert', 'digest'] as const)('leaves the View unlinked when %s delivery has no consent binding', async deliveryIntent => {
-        const fixture = await createConsentFixture();
+        const fixture = await createConsentFixture({ series: { periodColumn: 'period', measureColumn: 'orders', granularity: 'day' } });
+        const before = fixture.readBody();
         try {
             const publication = preparedPublication(await fixture.consent({ deliveryIntent }));
             expect(publication.deliveryIntent).toBe(deliveryIntent);
             expect(publication.consent.deliveryBinding).toBeUndefined();
             expect(fixture.effectOrder).toEqual([]);
-            expect(fixture.readBody()).toEqual(JSON.parse(originalBody));
+            expect(fixture.readBody()).toEqual(before);
         } finally {
             await fixture.dispose();
         }

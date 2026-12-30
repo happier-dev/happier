@@ -6,14 +6,20 @@ import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDeri
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { ActionExecuteResultSchema, ActionOperationAcceptedResultSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
+import { HomeGovernancePolicyProjectionV1Schema, HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
+import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1, AutomationActionAdmitRequestV1Schema } from '../../../protocol/src/automations/automationActionOccurrenceV1';
 import { FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, fakeClaudeFixturePath, readFakeClaudeLogEvents } from './fakeClaude';
 import type { RecordedHttpProxyRequest } from './httpRequestRecordingProxy';
 import { startProjectDaemonFixture } from './daemon/projectDaemon';
+import { fetchAccountId } from './socialFriends';
 import { runCliJson } from './uiE2e/cliJson';
 import { readDecryptedSessionMetadataV2 } from './sessionHandoffMetadata';
 import { waitFor } from './timing';
 import { waitForAssistantMessageContaining } from './providers/scenarios/sessionRuntime';
+
+/** Detail readers may opt in to the hosted Workflow Site, which adds a query string to the same read-only route. */
+export const isAutomationDefinitionQuery = (path: string) => path.split('?', 1)[0] === '/v3/automations/query';
 
 /** Team setup extends the canonical project journey startup with fake-Agent
  * defaults and scenario observations. Home pairing, auth and daemon lifecycle
@@ -55,7 +61,7 @@ export async function startTeamSetupFFixture(params: Readonly<{
         ...(params.requestBodyMaxBytes === undefined ? {} : { requestBodyMaxBytes: params.requestBodyMaxBytes }),
         captureUpgradedMessages: params.captureUpgradedMessages,
         captureRequestBody: (request: RecordedHttpProxyRequest) => request.path === AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1
-          || (params.observeSavedHealthSourceSelections === true && request.path === '/v3/automations/query')
+          || (params.observeSavedHealthSourceSelections === true && isAutomationDefinitionQuery(request.path))
           || params.captureRequestBody?.(request) === true,
         captureResponseBody: params.observeSavedHealthSourceSelections === true || params.observeAutomationWriteFailures === true
           ? true : params.captureResponseBody,
@@ -163,13 +169,14 @@ export async function startTeamSetupFFixture(params: Readonly<{
         options?: Readonly<{
           target?: NonNullable<Parameters<typeof core.assertKnownGoodSessionControl>[2]>['agentTarget'];
           permissionMode?: NonNullable<Parameters<typeof core.assertKnownGoodSessionControl>[2]>['permissionMode'];
+          connectedServices?: NonNullable<Parameters<typeof core.assertKnownGoodSessionControl>[2]>['connectedServices'];
           useApprovalProfileDefaults?: boolean;
           prompt?: string;
           assistantSubstring?: string;
         }>) {
         const control = await core.assertKnownGoodSessionControl(account, machine, {
           agentTarget: options?.target, permissionMode: options?.permissionMode,
-          useApprovalProfileDefaults: options?.useApprovalProfileDefaults,
+          connectedServices: options?.connectedServices, useApprovalProfileDefaults: options?.useApprovalProfileDefaults,
         });
         const execute = await core.resolveSessionControlExecute(account, machine);
         const sent = await execute('session.message.send', {
@@ -197,7 +204,7 @@ export async function startTeamSetupFFixture(params: Readonly<{
         // Credentials remain at the transport boundary; this projection has no headers.
         const observations = requestProxy.entries().map(request => {
           const { method, path, statusCode } = request;
-          if (!params.observeSavedHealthSourceSelections || path !== '/v3/automations/query' || !request.body?.complete || request.body.truncated) return { method, path, statusCode };
+          if (!params.observeSavedHealthSourceSelections || !isAutomationDefinitionQuery(path) || !request.body?.complete || request.body.truncated) return { method, path, statusCode };
           const query = AutomationDefinitionDetailsRequestSchema.safeParse(JSON.parse(request.body.text));
           if (!query.success || !('healthCheckSources' in query.data)) return { method, path, statusCode };
           const selection = query.data.healthCheckSources;
@@ -222,3 +229,51 @@ export async function startTeamSetupFFixture(params: Readonly<{
 }
 
 export type TeamSetupFFixture = Awaited<ReturnType<typeof startTeamSetupFFixture>>;
+
+type TeamworkAccount = Awaited<ReturnType<TeamSetupFFixture['createAccount']>>;
+type TeamworkMachineOptions = Pick<NonNullable<Parameters<TeamSetupFFixture['enrollDaemon']>[1]>, 'env' | 'workspaceDir'>;
+
+/** Two Team members with separate enrolled computers. Use a disposable Home with optional Account encryption. */
+export async function prepareTeamworkPeople(fixture: TeamSetupFFixture, options: Readonly<{
+  homeOwner?: TeamworkAccount;
+  sarahMachine?: TeamworkMachineOptions;
+  pasqualMachine?: TeamworkMachineOptions;
+}> = {}) {
+  const pasqual = await fixture.createAccount('Pasqual');
+  const homeOwner = options.homeOwner ?? pasqual;
+  if (!options.homeOwner) {
+    const { result } = await fixture.claimHomeOwner(homeOwner);
+    if (result.status !== 'claimed') throw new Error(`Teamwork Home owner claim failed (${result.status})`);
+  }
+
+  async function act(account: TeamworkAccount, actionId: ActionId, input: unknown) {
+    const result = await account.executeAsPerson(actionId, input);
+    if (!result.ok) throw createActionExecuteFailureError(result);
+    return result.result;
+  }
+
+  const home = HomeGovernanceProjectionV1Schema.parse(await act(homeOwner, 'home.governance.get', {}));
+  HomeGovernancePolicyProjectionV1Schema.parse(await act(homeOwner, 'home.policy.set', {
+    expectedRevision: home.policy.revision,
+    confirmWidening: true,
+    authenticationPolicy: { v: 1, permittedAccountModes: ['e2ee', 'plain'], recommendedProvisioningMode: 'plain' },
+  }));
+  const sarah = await fixture.createAccount('Sarah', { encryptionMode: 'plain' });
+  const [sarahId, pasqualId] = await Promise.all([
+    fetchAccountId(fixture.server.baseUrl, sarah.credentials.token),
+    fetchAccountId(fixture.server.baseUrl, pasqual.credentials.token),
+  ]);
+  const team = TeamSummaryV1Schema.parse(await act(homeOwner, 'teams.create', {
+    v: 1, name: 'Sarah and Pasqual', requestKey: randomUUID(), initialOwnerAccountId: sarahId,
+  }));
+  await act(sarah, 'teams.members.add', {
+    v: 1, teamId: team.id, accountId: pasqualId, role: 'member', historyAccess: 'all_existing',
+  });
+  const sarahMachine = await fixture.enrollDaemon(sarah, options.sarahMachine);
+  const pasqualMachine = await fixture.enrollDaemon(pasqual, options.pasqualMachine);
+  return {
+    team,
+    sarah: { account: sarah, accountId: sarahId, machine: sarahMachine },
+    pasqual: { account: pasqual, accountId: pasqualId, machine: pasqualMachine },
+  };
+}

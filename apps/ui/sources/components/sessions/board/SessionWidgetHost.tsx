@@ -38,11 +38,19 @@ import { SessionBoardDeclarativeContent } from './SessionBoardDeclarativeContent
 import { SessionWalkthroughWidgetContent } from './SessionWalkthroughWidgetContent';
 import { UnavailableInstalledWidget, WidgetAboutContext } from '@/components/widgets/InstalledWidgetSurface';
 import { WidgetSurface } from '@/components/widgets/surface/WidgetSurface';
+import { useViewCheckBell } from '@/components/workflows/checks/useViewCheckBell';
+import { useHoverCapablePrimaryPointer } from '@/utils/platform/webMobileHeuristics';
 import { useSessionWidgetSurface, useWidgetInputsEditor } from '@/components/widgets/surface/useWidgetInputsEditor';
 import { readSessionWidgetProvidedContext } from '@/components/widgets/surface/sessionWidgetContext';
 import { useWidgetDefinitionFlows, type WidgetDefinitionSessionItem } from '@/components/widgets/definitions/useWidgetDefinitionFlows';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { runWidgetDefinitionCommand } from '@/components/widgets/definitions/widgetDefinitionCommands';
+import { HostedHtmlVisualSnapshotCaptureContext, type HostedHtmlVisualSnapshotReader } from '@/components/plugins/hostedWeb/hostedHtmlVisualSnapshotCapture';
+import { isLivePage, useKeepPageMenu } from './kept/useKeepPageMenu';
+import { LivePageFacts } from './LivePageFacts';
+import { usePageParts } from './kept/usePageParts';
+import { ArrangePagePanel } from './ArrangePagePanel';
+import { useSessionPageSnapshotWindow } from './SessionPageSnapshotWindow';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { WidgetSnapshotCaptureContext } from '@/components/widgets/definitions/widgetSnapshotCapture';
 import type { WidgetSetupSubmitResult } from '@/components/widgets/add/widgetSetupModel';
@@ -60,7 +68,7 @@ import { useAppShellPluginUiProjectionCurrentness } from '@/components/appShell/
 import { resolveWidgetInstanceTitle } from '@/components/widgets/widgetCatalog';
 import { resolveBoardWidgetProvenance } from '@/components/widgets/boardWidgetProvenance';
 import type { SessionPluginRuntimeState } from '@/components/sessions/plugins/useSessionPluginRuntime';
-import type { SessionBoardHostActionBinding } from './sessionBoardHostActions';
+import { resolveSessionBoardActionAudience, type SessionBoardHostActionBinding } from './sessionBoardHostActions';
 import {
     resolveSessionBoardItemMark,
     resolveSessionBoardItemPresentation,
@@ -77,6 +85,8 @@ import { SessionSurfaceEntityDragHandle, SessionSurfaceEntityTargetFeedback, use
 import { buildSessionBoardItemActions, type SessionBoardItemMenuInput } from './sessionBoardItemMenu';
 import { SessionVisualCopyPanel } from './SessionVisualCopyPanel';
 import { copySessionVisualToSession } from './sessionVisualSessionCopy';
+import { resolveSessionBoardFailurePresentation } from './sessionBoardFailurePresentation';
+import { useSessionOwnedByViewer } from '@/components/sessions/shell/sessionViewStableSession';
 import { presentSessionAddressSelection } from '@/components/sessions/transcript/messageSelection/presentSessionAddressSelection';
 import { storage } from '@/sync/domains/state/storage';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
@@ -408,7 +418,7 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
         scope: viewerScope ?? { serverId: '', accountId: '' },
         roster: null,
         accountIds: posterId ? [posterId] : [],
-        enabled: !!posterId && cachedPoster === undefined && posterId !== viewerScope?.accountId,
+        enabled: props.bodyActive !== false && !!posterId && cachedPoster === undefined && posterId !== viewerScope?.accountId,
         accountLifetime: viewerLifetime,
     });
     const poster = cachedPoster ?? posterProfiles.accounts.get(posterId ?? '')?.profile;
@@ -443,12 +453,16 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
     });
     const beginRename = rename.begin;
 
+    const fromAnotherPerson = state.kind === 'ready' && state.item.fromAnotherPerson === true;
+    const sessionOwned = useSessionOwnedByViewer(props.sessionId, boardSurface.scope?.serverId);
+    const boardActionContentWrittenByViewer = resolveSessionBoardActionAudience(props.item, sessionOwned) === 'viewer' ? true : undefined;
     const inputs = useWidgetInputsEditor({
         instance: widgetInstance,
         candidate: widgetDescriptor,
         scope: boardSurface.scope,
         context: boardSurface.context,
         audience: 'shared',
+        othersCanWrite: fromAnotherPerson,
         ...(props.canEdit && props.onSetInputs ? { setInputs: props.onSetInputs } : {}),
         testID,
     });
@@ -476,7 +490,48 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
     const editNetwork = React.useMemo(() => props.canEdit && onSetNetwork && readyItem && readSessionVisualNetworkChoice(readyItem) !== null
         ? () => { card.reveal(); setNetworkFlow(true); } : undefined, [card, onSetNetwork, props.canEdit, readyItem]);
     const closeCopyFlow = React.useCallback(() => setCopyFlow(null), []);
+    const keepPage = useKeepPageMenu({
+        serverId: boardSurface.scope?.serverId ?? null, sessionId: props.sessionId, itemId: props.item.itemId,
+        item: readyItem, menuOpen, active: props.bodyActive !== false && props.density !== 'preview',
+    });
     const copyAccount = boardSurface.scope && viewerScope?.serverId === boardSurface.scope.serverId ? viewerScope : null;
+    const pageParts = usePageParts({
+        serverId: copyAccount?.serverId ?? '',
+        accountId: copyAccount?.accountId ?? null,
+        sessionId: props.sessionId,
+        itemId: props.item.itemId,
+        revision: props.item.revision,
+        enabled: copyAccount !== null && bodyActive && presentation.kind === 'content'
+            && readyItem?.source.kind === 'hostedHtml' && props.item.revision !== null && Boolean(props.callerHostedHtmlRuntime),
+    });
+    const [arrangeOpen, setArrangeOpen] = React.useState(false);
+    const closeArrange = React.useCallback(() => setArrangeOpen(false), []);
+    // Only a page that names its parts can be put in one's own order.
+    const arrangeable = (pageParts.parts?.length ?? 0) > 1;
+    const arrangePage = React.useMemo(() => arrangeable ? () => { card.reveal(); setArrangeOpen(true); } : undefined, [arrangeable, card]);
+    // The mounted page lends how to copy what it shows; it is asked only when the person posts a snapshot.
+    const pageReader = React.useRef<HostedHtmlVisualSnapshotReader | null>(null);
+    const lendPageReader = React.useCallback((read: HostedHtmlVisualSnapshotReader) => {
+        pageReader.current = read;
+        return () => { if (pageReader.current === read) pageReader.current = null; };
+    }, []);
+    const pageAvailability = {
+        readWaitingReason: props.callerHostedHtmlRuntime?.readWaitingReason,
+        waitingReason: presentation.kind === 'state' ? presentation.card.waitingReason : undefined,
+    };
+    const snapshotAvailability = React.useRef(pageAvailability);
+    snapshotAvailability.current = pageAvailability;
+    const readPage = React.useCallback<HostedHtmlVisualSnapshotReader>((revision, signal) => {
+        const { readWaitingReason, waitingReason } = snapshotAvailability.current;
+        const unavailable = readWaitingReason?.() ?? waitingReason;
+        if (unavailable) return Promise.resolve({ ok: false, code: unavailable });
+        return pageReader.current?.(revision, signal) ?? Promise.resolve({ ok: false, code: 'frame_missing' });
+    }, []);
+    const openPageSnapshot = useSessionPageSnapshotWindow();
+    const { revision: pageRevision, itemId: pageItemId } = props.item;
+    const pageSnapshot = React.useMemo(() => copyAccount && pageRevision !== null && readyItem && isLivePage(readyItem)
+        ? () => openPageSnapshot({ account: copyAccount, sessionId: props.sessionId, itemId: pageItemId, revision: pageRevision, item: readyItem, readPage })
+        : undefined, [copyAccount, openPageSnapshot, pageItemId, pageRevision, props.sessionId, readPage, readyItem]);
     const copyable = Boolean(readyItem && canPromoteSessionWidgetDefinitionSourceV1(readyItem.source) && copyAccount);
     const saveHtml = React.useMemo(() => copyable && readyItem?.source.kind === 'hostedHtml' ? () => { card.reveal(); setCopyFlow('save'); } : undefined, [card, copyable, readyItem?.source.kind]);
     const shareVisual = React.useMemo(() => copyable ? () => { card.reveal(); setCopyFlow('share'); } : undefined, [card, copyable]);
@@ -494,6 +549,11 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
             const destination = storage.getState().sessions[picked.sessionId];
             const name = destination ? getSessionName(destination, copyServerId) : t('session.untitled');
             const key = `${source.sessionId}:${source.itemId}:copyToSession`;
+            if (outcome.status === 'outcome_unknown') {
+                const { message, severity } = resolveSessionBoardFailurePresentation('outcome_unknown');
+                publishPresentationNotice({ key, message, severity, code: 'outcome_unknown' });
+                return;
+            }
             publishPresentationNotice(outcome.status === 'ok'
                 ? { key, severity: 'info', message: t('widgetDefinition.visualCopiedToSession', { session: name }), emphasis: name }
                 : outcome.status === 'pending_approval' ? { key, severity: 'info', message: t('widgetAdd.areaApprovalPending') }
@@ -540,6 +600,8 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
         card,
         editInputs: inputs.editInputs,
         sessionItem,
+        // A copy's preview leaves this Session's Board, so the Session's own ownership goes with it.
+        othersCanWrite: fromAnotherPerson || !sessionOwned,
         providedContext: boardSurface.scope ? readSessionWidgetProvidedContext({ serverId: boardSurface.scope.serverId, sessionId: props.sessionId, session: props.session }) : {},
         testID,
     });
@@ -567,7 +629,11 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
             }).finally(() => setSizeBusy(false));
         },
     } : undefined;
+    // A saved View can be read again; a posted snapshot of one can't, and a Companion item has the Companion's own controls.
+    const bell = useViewCheckBell(widgetInstance, title, !section && props.density !== 'preview' && sameHome && readyItem?.snapshot === undefined);
+    const menuBell = useHoverCapablePrimaryPointer() ? undefined : bell;
     const itemActions = React.useMemo(() => buildSessionBoardItemActions({
+        bell: menuBell,
         density: props.density,
         canEdit: props.canEdit,
         changesHeld: props.changesHeld,
@@ -592,6 +658,9 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
         sizeControl,
         reportedHeight: props.reportedHeight ?? hostedFrameReportedHeight,
         onSetHeight: props.onSetHeight,
+        keep: keepPage,
+        onArrangePage: arrangePage,
+        onPageSnapshot: pageSnapshot,
         onAddToCompanion: props.onAddToCompanion,
         onRemoveFromCompanion: props.onRemoveFromCompanion,
         onPinToBoard: props.onPinToBoard,
@@ -603,6 +672,7 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
         onRemove: props.onRemove,
         frame: props.frameOverride,
     }), [
+        menuBell,
         beginRename,
         props.changesHeld,
         inputs.editInputs,
@@ -630,6 +700,9 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
         props.reportedHeight,
         hostedFrameReportedHeight,
         props.onSetHeight,
+        keepPage,
+        arrangePage,
+        pageSnapshot,
         props.onAddToCompanion,
         props.onRemoveFromCompanion,
         props.onPinToBoard,
@@ -748,10 +821,14 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
         [props.session, props.sessionId, widgetScope],
     );
     const widgetRecordRevision = React.useMemo(
-        () => widgetInstance ? stableJsonStringify(widgetInstance) : null,
+        () => {
+            if (!widgetInstance) return null;
+            const { displayName: _displayName, ...executable } = widgetInstance;
+            return stableJsonStringify(executable);
+        },
         [widgetInstance],
     );
-    // An installed frame stays mounted when only Board chrome changes. Its
+    // An installed frame stays mounted when only Board chrome or the title changes. Its
     // reporter emits distinct heights, so Fit content must retain that measurement.
     // Native content stays mounted across revisions too, and the platform reports a layout only when
     // its size changes, so its last report stays true for a note saved again with as many lines.
@@ -820,7 +897,8 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
                         descriptor={widgetDescriptor}
                         // Presentation-only native height revisions do not change this configured executable.
                         recordRevision={widgetRecordRevision}
-                        othersCanWrite={state.item.fromAnotherPerson === true}
+                        othersCanWrite={fromAnotherPerson}
+                        boardActionContentWrittenByViewer={state.item.source.instance.definition.kind === 'inline' ? boardActionContentWrittenByViewer : undefined}
                         // The embedded plugin presentation describes the actual
                         // host composition, not persisted outer card chrome.
                         presentation={embeddedPresentation}
@@ -835,7 +913,7 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
                     && props.item.revision !== null
                     && props.callerHostedHtmlRuntime
                     ? (
-                        <HostedHtmlSurfaceAdapter
+                        <HostedHtmlVisualSnapshotCaptureContext.Provider value={lendPageReader}><HostedHtmlSurfaceAdapter
                             sessionId={props.sessionId}
                             title={state.item.title}
                             recordRevision={props.item.revision}
@@ -850,11 +928,13 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
                             requestedCapabilities={state.item.source.requestedCapabilities}
                             {...(state.item.input === undefined ? {} : { input: state.item.input })}
                             target={hostedHtmlTarget}
-                            contentFromAnotherPerson={state.item.fromAnotherPerson === true}
+                            contentFromAnotherPerson={fromAnotherPerson}
+                            boardActionContentWrittenByViewer={boardActionContentWrittenByViewer}
                             runtime={props.callerHostedHtmlRuntime}
+                            pageParts={pageParts.bridge}
                             onIntrinsicHeightChange={onReportIntrinsicHeight}
                             testID={`${testID}-hosted-html`}
-                        />
+                        /></HostedHtmlVisualSnapshotCaptureContext.Provider>
                     )
                 : presentation.kind === 'preview'
                         ? runningElsewhere
@@ -922,7 +1002,10 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
     // Shown at every density, including an inert preview: the source IS most of what a preview
     // says, and it is the only thing that tells two plugin widgets apart. The visible name may
     // clip (or leave first when the frame narrows); the announced one keeps the exact identity.
-    const source = provenance ? (
+    const pageFacts = props.expanded === true && state.kind === 'ready' && !state.item.snapshot && props.item.changedAt !== undefined && isLivePage(state.item) ? (
+        <LivePageFacts testID={`${testID}-provenance`} source={state.item.source} changedAt={props.item.changedAt} />
+    ) : null;
+    const source = pageFacts ?? (provenance ? (
         <View
             testID={`${testID}-provenance`}
             style={styles.provenanceStack}
@@ -940,7 +1023,7 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
                 </Text>
             )}
         </View>
-    ) : undefined;
+    ) : undefined);
 
     // A Companion section identifies its shared Board record. Board cards keep their header
     // clear; Companion membership still controls drag admission and the menu's inverse action.
@@ -997,6 +1080,10 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
                 <SessionVisualNetworkPanel current={readSessionVisualNetworkChoice(readyItem)} testID={`${testID}.network`} onClose={closeNetworkFlow}
                     onSave={(choice) => onSetNetwork?.(choice) ?? Promise.resolve({ ok: false, message: t('sessionBoard.item.network.failed') })} />
             </WidgetFlowShell> : null}
+            {arrangeOpen && readyItem ? <WidgetFlowShell anchorRef={card.anchorRef}
+                title={t('keptPages.arrangeTitle')} pageInView onRequestClose={closeArrange} testID={`${testID}.arrangeShell`}>
+                <ArrangePagePanel page={pageParts} onClose={closeArrange} testID={`${testID}.arrange`} />
+            </WidgetFlowShell> : null}
             {copyFlow && readyItem && copyAccount ? <WidgetFlowShell anchorRef={card.anchorRef}
                 title={t('widgetDefinition.visualSaveTitle')}
                 onRequestClose={closeCopyFlow} testID={`${testID}.copyShell`}>
@@ -1019,9 +1106,11 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
                 title={heading}
                 {...(source ? { source } : {})}
                 // A narrow card (the Board in a pane) reads its source whole, on its own line beneath the title; "Snapshot
-                // by you · as of 10:42" and a plugin's name are never squeezed out beside a long title.
-                {...(source && narrow ? { sourcePlacement: 'below' as const } : {})}
+                // by you · as of 10:42" and a plugin's name are never squeezed out beside a long title. A page's own
+                // sentence stands under its name at every width.
+                {...(source && (narrow || pageFacts) ? { sourcePlacement: 'below' as const } : {})}
                 meta={bodyMeta ? <>{meta}{bodyMeta}</> : meta}
+                {...(bell ? { bell } : {})}
                 menu={controls}
                 livePicture={readyItem?.source.kind === 'hostedHtml'}
                 {...(moveHandle ? { grip: moveHandle } : {})}

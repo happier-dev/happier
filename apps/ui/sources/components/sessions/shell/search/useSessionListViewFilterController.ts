@@ -96,7 +96,6 @@ export type SessionListViewFilterController = Readonly<{
     contextDefaultFilters: SessionListViewFilters;
     updateFilters: React.Dispatch<React.SetStateAction<SessionListViewFilters>>;
     setSearchQuery: React.Dispatch<React.SetStateAction<string>>;
-    removeAuthoritativelyDeletedSelections: ReturnType<typeof useSessionListViewFilters>['removeAuthoritativelyDeletedSelections'];
     resetFilters(): void;
     navigationRequest: ReturnType<typeof useSessionListViewFilters>['navigationRequest'];
     acknowledgeNavigationRequest(): void;
@@ -282,8 +281,8 @@ export function useSessionListViewFilterController(
     const hasProjectFilter = Boolean(displayFilters.projects?.include.length || displayFilters.projects?.exclude.length);
     const workspaceRefs = useWorkspaceRefs(hasProjectFilter);
     const projectRefs = hasProjectFilter ? workspaceRefs : undefined;
-    const queryHomes = React.useMemo(
-        () => buildSessionListFilterQueryHomes(displayFilters, {
+    const { queryHomes, unmountedQueryHomes } = React.useMemo(() => {
+        const queryOptions = {
             workspaceRefs: projectRefs,
             storage: corpusStorage,
             // Completed step Sessions still belong beneath their Run. The query
@@ -299,7 +298,17 @@ export function useSessionListViewFilterController(
             folderPlacement: library ? 'withLead' : undefined,
             spaceMembership,
             viewerAccountIdByServerId,
-        }).map((home) => ({
+        } satisfies Parameters<typeof buildSessionListFilterQueryHomes>[1];
+        // Saved Home clauses live inside Space membership, outside the temporary refinements.
+        // Project omitted Homes with the same qualified facets before marking them unsearched.
+        const unmountedServerIds = retained.filters.homeServerIds.filter(serverId => !mountedHomeServerIds.includes(serverId));
+        const unmountedQueryHomes = unmountedServerIds.length > 0
+            ? buildSessionListFilterQueryHomes({ ...displayFilters, homeServerIds: unmountedServerIds }, {
+                ...queryOptions, mountedHomeServerIds: unmountedServerIds, tagFacet: 'query',
+            }).filter(({ query }) => !query.membership || query.membership.filter || query.membership.tagIds.length > 0)
+                .map(home => ({ ...home, mounted: false as const }))
+            : [];
+        const queryHomes = buildSessionListFilterQueryHomes(displayFilters, queryOptions).map((home) => ({
             ...home,
             // The Library groups every admitted row before the viewport is known.
             // Settle missing display projections through the query's existing batched reader.
@@ -307,13 +316,13 @@ export function useSessionListViewFilterController(
             ordinaryAdapter: resolveSessionListFilterOrdinaryPageAdapter(displayFilters, home.query,
                 // On an already active mixed-Home query, keep the incumbent
                 // legacy corpus available across every Source value.
-                queryEnabled && homeSupportByServerId[home.serverId] === false
+                (queryEnabled || unmountedQueryHomes.length > 0) && homeSupportByServerId[home.serverId] === false
                     && resolveOrdinarySessionListHomeOwner(home.serverId) !== null),
-        })),
-        [corpusStorage, includeInactive, mountedHomeServerIds, queryEnabled, homeSupportByServerId, retained.filters.show,
-            displayFilters, library, spaceMembership, viewerAccountIdByServerId, projectRefs],
-    );
-    const useQuerySource = library || Boolean(spaceMembership) || shouldUseSessionListFilterQuerySource(displayFilters, {
+        }));
+        return { queryHomes, unmountedQueryHomes };
+    }, [corpusStorage, includeInactive, mountedHomeServerIds, queryEnabled, homeSupportByServerId, retained.filters.homeServerIds, retained.filters.show,
+        displayFilters, library, spaceMembership, viewerAccountIdByServerId, projectRefs]);
+    const useQuerySource = unmountedQueryHomes.length > 0 || library || Boolean(spaceMembership) || shouldUseSessionListFilterQuerySource(displayFilters, {
         mountedHomeServerIds,
         queryEnabled,
         hasOrdinaryAdapter: queryHomes.some((home) => home.ordinaryAdapter !== null),
@@ -325,15 +334,16 @@ export function useSessionListViewFilterController(
     const pagingHomes = React.useMemo(() => {
         if (savedSpacePending) return [];
         if (!useQuerySource) return undefined;
-        return holdSpaceQuery ? queryHomes.map((home) => ({ ...home, deferRead: true })) : queryHomes;
-    }, [holdSpaceQuery, queryHomes, savedSpacePending, useQuerySource]);
+        const homes = unmountedQueryHomes.length > 0 ? [...queryHomes, ...unmountedQueryHomes] : queryHomes;
+        return holdSpaceQuery ? homes.map((home) => ({ ...home, deferRead: true })) : homes;
+    }, [holdSpaceQuery, queryHomes, savedSpacePending, unmountedQueryHomes, useQuerySource]);
     const corpusPresentation: SessionListCorpusPresentation = queryEnabled || spaceMembership
         ? 'semantic_query'
         : 'legacy_owner_or_direct';
     const emptyQuerySelectionComplete = !savedSpacePending && isSessionListEmptyQuerySelectionComplete({
         useQuerySource,
         mountedHomeCount: mountedHomeServerIds.length,
-        queryHomeCount: queryHomes.length,
+        queryHomeCount: queryHomes.length + unmountedQueryHomes.length,
     });
     const homeOptions = React.useMemo(() => buildSessionListFilterHomeOptions(
         viewContext.kind === 'team' ? [viewContext.team.serverId] : mountedHomeServerIds,

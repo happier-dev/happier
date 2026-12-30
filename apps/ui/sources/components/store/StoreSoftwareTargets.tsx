@@ -9,7 +9,7 @@ import {
   type ReachMachine,
 } from '@/sync/domains/capabilities/reach/useReachProjection';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
-import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
+import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
 
@@ -23,6 +23,18 @@ export type SoftwareMachineTarget = Readonly<{
   machine: ReachMachine;
   target: StoreSoftwareTarget;
 }>;
+
+/** Choose a live transport for the exact selection. The receiving Plan decides where Apply runs. */
+export function selectSoftwarePlanningMachine(
+  machines: SoftwareMachines,
+  chosen: Pick<ReadonlySet<string>, 'has'>,
+  preferredMachineId?: string,
+) {
+  const reachable = ({ machine }: SoftwareMachineTarget) => machine.online === true && chosen.has(machine.machineId);
+  const preferred = preferredMachineId === undefined ? undefined
+    : machines.targets.find(entry => entry.machine.machineId === preferredMachineId && reachable(entry));
+  return (preferred ?? machines.targets.find(reachable))?.target.machine ?? null;
+}
 
 export function softwareMachineName(machine: ReachMachine): string {
   return machine.name ?? t('storeInstalled.machineFallback');
@@ -88,8 +100,8 @@ export function foldOfflineSoftwareTargets(
 }
 
 /** The Account's Machines as exact Software targets, from the one reach owner (no daemon reads). */
-export function useSoftwareMachines(): SoftwareMachines {
-  const reach = useReachMachines();
+export function useSoftwareMachines(scope?: ServerAccountScope): SoftwareMachines {
+  const reach = useReachMachines(scope ? { scope } : undefined);
   return React.useMemo(() => {
     const scope = reach.scope;
     const serverIdentityId = scope
@@ -234,5 +246,5 @@ export function useSoftwareTargetsDraft(openedFor?: StoreSoftwareTarget): Target
   const [chosen, setChosen] =
     React.useState<ReadonlyMap<string, StoreSoftwareTarget>>(() => openedFor?.machine
       ? new Map([[openedFor.machine.machineId, openedFor]]) : NO_TARGETS);
-  return page ?? { chosen, setChosen };
+  return openedFor?.machine || !page ? { chosen, setChosen } : page;
 }

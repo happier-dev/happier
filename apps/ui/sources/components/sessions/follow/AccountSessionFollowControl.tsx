@@ -19,6 +19,7 @@ import { FollowSessionMark } from './FollowSessionMark';
 import { useAccountSessionFollowController } from './useAccountSessionFollowController';
 import { useAccountVoiceFollowReadiness } from './useAccountVoiceFollowReadiness';
 import { useSessionFollowers } from './useSessionFollowers';
+import { useSessionMatchedFollowPolicies } from './useSessionMatchedFollowPolicies';
 import { useSessionInProgressTurnId } from './useSessionInProgressTurnId';
 
 /** The quiet-hours window in effect on this device ("22:00–07:00"), `on` for several, null when off. */
@@ -61,6 +62,9 @@ export function AccountSessionFollowControl(props: Readonly<{
     // Exact Home: the bare-id entity is whichever Home hydrated that id last, so on a
     // Session that exists on two Homes it could describe the other one's link.
     const session = useSessionListRenderableWithServerScope(serverId, sessionId);
+    const matchedPolicies = useSessionMatchedFollowPolicies(
+        enabled && state.projection ? serverId : null, sessionId, accountScope?.accountId, session,
+    );
     const metadata = session?.metadata ?? null;
     const sourceTurnId = useSessionInProgressTurnId(props.address);
     const notifyOnce = React.useMemo(() => ({ sourceTurnId, onOnce: controller.setOnce }), [controller, sourceTurnId]);
@@ -78,9 +82,10 @@ export function AccountSessionFollowControl(props: Readonly<{
     if (!enabled) return null;
     return <AccountSessionFollowEditor
         state={state}
+        matchedPolicies={matchedPolicies}
         onEditPolicy={(edit) => { void controller.editPolicy(edit); }}
         voiceReadiness={voiceReadiness}
-        archived={props.archived === true}
+        archived={session?.archivedAt === undefined ? props.archived === true : session.archivedAt !== null}
         externalBackgroundSyncOff={externalBackgroundSyncOff}
         notifyOnce={notifyOnce}
         onSet={(preferences) => { void controller.set(preferences); }}

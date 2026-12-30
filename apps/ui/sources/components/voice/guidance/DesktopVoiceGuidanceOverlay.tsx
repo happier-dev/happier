@@ -69,6 +69,7 @@ function GuidanceAnnotator({ snapshot }: Readonly<{ snapshot: VoiceVisualGuidanc
         tools: { crop: false },
         onDocumentChange: snapshot.edit,
     }));
+    React.useLayoutEffect(() => annotator.receiveDocument(snapshot.personDocument), [snapshot.personDocument, annotator]);
 
     return (
         <>

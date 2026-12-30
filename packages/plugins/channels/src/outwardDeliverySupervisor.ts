@@ -37,6 +37,7 @@ import {
 } from './outwardDeliveryProviderActions.js';
 import { finalizeConversationConnectionDeletesForInvocation } from './management.js';
 import { finishStartedConversationBinding } from './conversationStart.js';
+import { ConversationProviderContributionNotCurrentError, readCurrentProviderContributionForPersistedSelection } from './providerContributions.js';
 import { continueConversationAfterEmptyReply, readConversationSessionInputReplyRelations, markConversationSessionInputRepliesProjected } from './ingress.js';
 import { hasPendingConversationThreadBinding, isConversationDeliveryAutomaticTerminal, type ConversationDeliveryCustody } from './deliveryCustody.js';
 import {
@@ -122,7 +123,7 @@ export type ConversationOutwardDeliveryCycleOptions = Readonly<{
   scheduleWork?: (
     key: readonly ['binding' | 'custody', string],
     work: () => Promise<Pick<ConversationOutwardDeliveryCycleResult, 'nextWakeAt' | 'nextBindingIds' | 'hasPendingRetainedDeliveries'>>,
-    projectBinding: boolean,
+    demand: Readonly<{ projectBinding: boolean; hasRetainedRows: boolean }>,
   ) => void;
 }>;
 
@@ -255,6 +256,7 @@ function logOutwardDeliverySupervisorDeliveryOutcome(
   result: ConversationOutwardDeliveryResult | ConversationOutwardDeliveryRecoveryResult,
   retryable: boolean,
 ): boolean {
+  if (result.kind === 'notAttempted' && result.reason === 'keyCopyNotAccountMade') return false;
   if (result.kind === 'settled' && result.attemptSettlement === undefined) return false;
   const settlement = 'attemptSettlement' in result ? result.attemptSettlement : undefined;
   const providerResult = settlement?.providerResult;
@@ -575,6 +577,7 @@ export async function runConversationOutwardDeliveryCycle(
   const redriveRetainedDelivery = async (
     record: ConversationOutwardDeliveryRecord,
   ): Promise<void> => {
+    if (record.keyCopyNotAccountMade) return;
     const prefetched = prefetchedRetainedConnections.has(record.obligation.connectionId)
       ? prefetchedRetainedConnections.get(record.obligation.connectionId)
       : undefined;
@@ -693,9 +696,9 @@ export async function runConversationOutwardDeliveryCycle(
         for (const record of scanned.records) {
           if (context.signal.aborted) return cycleResult();
           retainedConnectionIds.add(record.obligation.connectionId);
-          if (record.obligation.source.kind === 'permissionWait') {
-            // A permission-wait can be redriven only after the generic Permission
-            // owner confirms its exact source tuple on this wake.
+          if (record.obligation.source.kind === 'permissionWait' && record.custody.state !== 'attempting') {
+            // A new send still needs confirmation from the Permission owner.
+            // Interrupted sends use the same recovery as other retained attempts.
             const bindingId = record.obligation.bindingId;
             if (bindingId !== undefined) {
               const records = retainedPermissionWaits.get(bindingId) ?? new Map<string, ConversationOutwardDeliveryRecord>();
@@ -836,13 +839,33 @@ export async function runConversationOutwardDeliveryCycle(
       }));
     }
     if (!context.signal.aborted && eligibleRequests.length > 0) {
+      const provider = source.connection.providerAction;
+      const contribution = await readCurrentProviderContributionForPersistedSelection({
+        context: { targetedContributions: context.services.targetedContributions, signal: context.signal },
+        providerPluginId: provider.providerPluginId,
+        providerContributionSelection: provider.providerContributionSelection,
+      }).catch((error: unknown) => {
+        if (error instanceof ConversationProviderContributionNotCurrentError) return null;
+        throw error;
+      });
+      const answersOnly = contribution?.descriptor?.answersOnly === true;
+      const relations = answersOnly ? await readConversationSessionInputReplyRelations({
+        stateCollection, bindingId, connectionId: source.source.connectionId, sessionId: source.source.sessionId,
+        consumedLocalIds: eligibleRequests.flatMap(request => request.startingInputId === undefined ? [] : [request.startingInputId]),
+        signal: context.signal,
+      }) : [];
+      const replyContexts = new Map(relations.map(relation => [relation.localId, relation.replyContext]));
       await Promise.all(eligibleRequests.map(async (request) => {
-        if (context.signal.aborted) return;
+        if (context.signal.aborted || contribution === null) return;
+        const replyContext = request.startingInputId === undefined ? undefined : replyContexts.get(request.startingInputId);
+        // Wait for ingress to retain the accepted input before admitting email custody.
+        if (answersOnly && replyContext === undefined) return;
         const accepted = await acceptConversationPermissionWaitOutwardDelivery({
           stateCollection,
           store: deliveryStore,
           source: source.source,
           request,
+          ...(replyContext === undefined ? {} : { replyContext }),
           signal: context.signal,
         });
         if ((accepted.kind === 'unavailable' || accepted.kind === 'invalid')
@@ -1120,7 +1143,11 @@ export async function runConversationOutwardDeliveryCycle(
   else for (const item of work) input.scheduleWork(item.key, async () => {
     await item.run();
     return takeSchedulingResult();
-  }, item.key[0] === 'binding' && projectionBindingIds.has(item.key[1]));
+  }, {
+    projectBinding: item.key[0] === 'binding' && projectionBindingIds.has(item.key[1]),
+    hasRetainedRows: item.key[0] === 'custody'
+      || retainedDeliveriesByBindingId.has(item.key[1]) || retainedPermissionWaits.has(item.key[1]),
+  });
 
   if (context.signal.aborted) return cycleResult();
 

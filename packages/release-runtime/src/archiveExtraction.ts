@@ -952,7 +952,8 @@ async function readValidatedZipEntries(params: Readonly<{
   validateEntry: (entry: ZipArchiveEntry) => ValidatedZipArchiveEntry;
   maxEntries?: number;
 }>): Promise<readonly ValidatedZipArchiveEntry[]> {
-  const yauzlMod = await import('yauzl');
+  // Split ESM bundles expose yauzl's CommonJS exports through the default export.
+  const { default: yauzlMod } = await import('yauzl');
   const entries: ValidatedZipArchiveEntry[] = [];
   await new Promise<void>((resolvePromise, rejectPromise) => {
     let zipFile: yauzl.ZipFile | null = null;
@@ -1095,10 +1096,16 @@ export async function inspectClosedZipArchiveEntries(params: Readonly<{
     await archiveFile.close().catch(() => undefined);
     throw new Error('[release-runtime] ZIP archive size does not match its authenticated size');
   }
-  const abortContext = createArchiveAbortContext({
-    externalSignal: params.signal,
-    timeoutMs: null,
-  });
+  let abortContext: ArchiveAbortContext;
+  try {
+    abortContext = createArchiveAbortContext({
+      externalSignal: params.signal,
+      timeoutMs: null,
+    });
+  } catch (error) {
+    await archiveFile.close().catch(() => undefined);
+    throw error;
+  }
   try {
     const validateEntry = createZipEntryValidator({
       allowedEntryRoots: params.allowedEntryRoots,

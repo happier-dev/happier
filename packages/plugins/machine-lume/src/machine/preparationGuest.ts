@@ -34,9 +34,10 @@ export function createLumePreparationBuildExecutor(input: Readonly<{
         build.signal?.throwIfAborted();
         const result = await guest.runPassword(command, stdin);
         if (!lumeProcessSucceeded(result)) throw new PluginError({ code: 'lume_preparation_guest_failed' });
-        return new TextDecoder().decode(result.stdout).trim();
+        return result;
       };
-      const stage = await run('umask 077; mktemp -d /tmp/happier-build.XXXXXX');
+      const staged = await run('umask 077; mktemp -d /tmp/happier-build.XXXXXX');
+      const stage = staged.stdoutTruncated ? '' : new TextDecoder().decode(staged.stdout).trim();
       // The directory crosses the SSH process boundary before becoming an rm target.
       if (!/^\/tmp\/happier-build\.[A-Za-z0-9]+$/u.test(stage)) throw new PluginError({ code: 'lume_preparation_guest_failed' });
       let cleaned = false;

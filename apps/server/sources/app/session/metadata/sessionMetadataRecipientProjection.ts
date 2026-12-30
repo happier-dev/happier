@@ -1,6 +1,7 @@
 import { parseSessionOwnerMetadataEnvelopeV1, SESSION_METADATA_LAYOUT_VERSION_V1, SessionSharedMetadataV1Schema, validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { SessionMetadataRecipientProjectionV1, SessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { validateSessionDisplayProjectionV1, type SessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { validateSessionOwnerDisplayEnvelopeForAccountModeV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import type { Prisma } from "@prisma/client";
 
 import {
@@ -174,8 +175,8 @@ export function projectSessionDisplayForRecipient(params: Readonly<{
     if (!shared.ok) return undefined;
     const isOwner = recipient.type !== 'shared' && recipient.accountId === session.accountId;
     if (!isOwner || recipient.type !== 'owner') return shared.projection;
-    const owner = validateSessionDisplayProjectionV1({ ...context, accountMode: recipient.accountMode, projection: stored });
-    return owner.ok ? owner.projection : shared.projection;
+    const owner = validateSessionOwnerDisplayEnvelopeForAccountModeV1({ envelope: storedRecord.owner, accountMode: recipient.accountMode });
+    return owner.ok ? { ...shared.projection, owner: owner.envelope } : shared.projection;
 }
 
 /** Full-document-free list admission shares the exact recipient authority of full detail. */

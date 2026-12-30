@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { compareVersions } from '@happier-dev/plugin-sdk/agents/runtime';
 import { expandHomePath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 import type {
   AgentExternalSessionHookMapEventRequest,
@@ -23,6 +24,7 @@ import {
 } from '../../../runtime/appServer/hookWire.js';
 import { resolveConfiguredCodexHomePath } from '../../../rollout/discovery/homeEntries.js';
 import { resolveCodexRuntimeHomeEnvironment } from '../../../auth/services/state/sharing/files.js';
+import { parseCodexCliStableVersion } from '../../../cli/detect.js';
 import { readExactCodexProviderSessionId } from '../../../../protocol/runtimeDescriptorV1.js';
 
 export const CODEX_EXTERNAL_SESSION_HOOK_VERSION = '0.145.0';
@@ -280,7 +282,8 @@ export function createCodexExternalSessionHooksContribution(
       request: AgentExternalSessionHookResolveInstallationRequest,
       context: PluginInvocationContext,
     ): Promise<AgentExternalSessionHookResolveInstallationResult> {
-      if (request.installation.installedVersion !== CODEX_EXTERNAL_SESSION_HOOK_VERSION) {
+      const installedRelease = parseCodexCliStableVersion(request.installation.installedVersion);
+      if (!installedRelease || compareVersions(installedRelease.value, CODEX_EXTERNAL_SESSION_HOOK_VERSION) < 0) {
         return {
           ok: true,
           value: { kind: 'unsupported', reason: 'version_unsupported' },

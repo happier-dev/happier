@@ -136,10 +136,10 @@ export function useStorageCollect(
   });
   const { items, set } = pile;
   const send = React.useCallback(
-    (delta: (StoragePileDelta & Readonly<{ clear?: true }>) | null) => {
+    (delta: (StoragePileDelta & Readonly<{ clear?: true }>) | null, explicitlyPicked?: boolean) => {
       if (!delta) return;
       fireAndForget(
-        set(delta).then(showStoragePileWriteFailure),
+        set(delta, explicitlyPicked).then(showStoragePileWriteFailure),
         { tag: 'StorageCollect.set' },
       );
     },
@@ -163,7 +163,7 @@ export function useStorageCollect(
       }
       anchor.current = row.itemId;
       cursor.current = row.itemId;
-      send(resolveStorageCollectToggle(row, items));
+      send(resolveStorageCollectToggle(row, items), true);
     },
     [items, send, sendRange],
   );
@@ -202,11 +202,6 @@ export function useStorageCollect(
     },
     [items, send],
   );
-  const stateOf = React.useCallback(
-    (row: StorageCollectable): StorageCollectState =>
-      input.readOnly ? 'none' : describeStorageCollect(row, items),
-    [input.readOnly, items],
-  );
   const groupOf = React.useCallback(
     (rows: readonly StorageCollectable[]) =>
       input.readOnly ? null : describeStorageGroupCollect(rows, items),
@@ -219,11 +214,10 @@ export function useStorageCollect(
       toggle,
       rowProps,
       collectAll,
-      stateOf,
       groupOf,
       clear: () => send({ clear: true }),
     }),
-    [pile, items, toggle, rowProps, collectAll, stateOf, groupOf, send],
+    [pile, items, toggle, rowProps, collectAll, groupOf, send],
   );
 }
 export type StorageCollectController = ReturnType<typeof useStorageCollect>;

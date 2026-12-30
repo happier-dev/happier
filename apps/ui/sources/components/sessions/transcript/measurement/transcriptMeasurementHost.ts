@@ -32,7 +32,6 @@ export type TranscriptMeasurementHost = Readonly<{
         sessionId: string;
         rawContentHeight: number;
         previousMeasuredContentHeight: number;
-        composerInsetHeight: number;
         sessionActive: boolean;
         latestCommittedActivityKey: string | null;
     }>): TranscriptMeasurementHostContentSizeObservation;
@@ -50,18 +49,6 @@ export type TranscriptMeasurementHostOptions = Readonly<{
 function normalizeNonNegativeHeight(value: number): number | null {
     if (!Number.isFinite(value)) return null;
     return Math.max(0, Math.trunc(value));
-}
-
-function resolveMeasuredContentHeight(input: Readonly<{
-    platform: TranscriptMeasurementHostPlatform;
-    rawContentHeight: number;
-    composerInsetHeight: number;
-}>): number | null {
-    const normalizedContentHeight = normalizeNonNegativeHeight(input.rawContentHeight);
-    if (normalizedContentHeight === null) return null;
-    if (input.platform === 'web') return normalizedContentHeight;
-    const normalizedComposerInsetHeight = normalizeNonNegativeHeight(input.composerInsetHeight) ?? 0;
-    return normalizedContentHeight + normalizedComposerInsetHeight;
 }
 
 export function createTranscriptMeasurementHost(
@@ -84,7 +71,9 @@ export function createTranscriptMeasurementHost(
         },
 
         observeContentSizeChange(input) {
-            const measuredContentHeight = resolveMeasuredContentHeight(input);
+            // The list includes the composer in its content size. Keep the same height for
+            // scroll events, history fill and distance restoration, including bottom-aligned lists.
+            const measuredContentHeight = normalizeNonNegativeHeight(input.rawContentHeight);
             if (measuredContentHeight === null) return { status: 'ignored' };
 
             const previousMeasuredContentHeight = input.previousMeasuredContentHeight;

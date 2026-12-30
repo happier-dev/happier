@@ -325,8 +325,7 @@ describe('EphemeralRunnerActivation PostgreSQL TOAST detoast avoidance & envelop
                 homeName: 'Happier Home',
                 requesterId: owner.id,
                 requesterName: 'Toast Runner Owner',
-                teamId,
-                teamName: 'Toast Team',
+                credentialScope: { kind: 'team' as const, teamId, teamName: 'Toast Team' },
             },
         };
         const consent = signRunnerConsentV1({

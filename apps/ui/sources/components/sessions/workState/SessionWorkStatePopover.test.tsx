@@ -1,6 +1,12 @@
 import React from 'react';
+import type { View } from 'react-native';
+import { AgentInputContentPopover } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import renderer, { act } from 'react-test-renderer';
+import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { WorkflowWaitSummary } from '@happier-dev/plugin-ui/presentation';
+import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
+import { SessionTaskListContent } from './SessionTaskListContent';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions';
 
@@ -71,6 +77,13 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 })());
 
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).installUnistylesMock()());
+
+const executeOnHome = vi.hoisted(() => vi.fn());
+// The Home's answer is the network boundary; the press, the step and its notice stay real.
+vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>(),
+    createFrontDoorUiActionExecutor: () => executeOnHome,
+}));
 
 const WORK_NOW = Date.now();
 
@@ -157,6 +170,41 @@ describe('SessionWorkStatePopover', () => {
         await act(async () => running.findByProps({ testID: 'session-work-row:session:shots' }).props.onPress());
         expect(openWork).toHaveBeenCalledOnce();
         await act(async () => tree?.unmount());
+    });
+
+    it('shows the managed Run awaiting review once and opens the exact wait', async () => {
+        const run = createWorkflowRunSummaryFixture({
+            id: 'awaiting-review', state: 'waiting_for_review', attentionRequired: true, invocationAttentionRequired: true,
+        });
+        const index = createWorkflowInvocationIndexFixture({ id: 'approval', runId: run.id, lifecycle: 'waiting_for_review' });
+        const groups = groupWorkByState(projectWork({
+            sessionId: 'lead', reportSessions: [], agentEntries: [], workflowHeadlineRuns: [],
+            managedRuns: [{ run, title: 'Release Run', word: 'Waiting for review' }], ownTriggerRunIds: new Set(),
+            describeAgentStatus: () => 'Running', describeProgress: () => '',
+        }));
+        expect(groups.needsYou.map(item => item.key)).toEqual([`run:${run.id}`]);
+        const openRun = vi.fn();
+        let tree!: renderer.ReactTestRenderer;
+        await act(async () => {
+            tree = renderer.create(<SessionWorkStatePopover open anchorRef={{ current: null }}
+                snapshot={null} onRequestClose={() => {}}
+                work={{ needsYou: groups.needsYou, running: groups.working, onOpenWork: vi.fn() }}
+                managedWorkflowRuns={{ phase: 'loaded', runs: [run], attentionRunIds: new Set([run.id]), refreshFailed: false,
+                    retry: () => {}, activeWaits: [{ index, parentRevision: run.revision, progress: {
+                        kind: 'happier.workflow-progress.v1', blockKind: 'wait', attempt: index.attempt,
+                        invocationPath: { blockId: 'wait', scope: [] }, logicalInvocationRecordId: index.id,
+                        wait: { waitKind: 'Release approval' },
+                    } }] }}
+                onOpenManagedWorkflowRun={openRun} />);
+        });
+        try {
+            expect(tree.root.findAllByProps({ testID: `session-work-row:run:${run.id}` })).toHaveLength(0);
+            const review = tree.root.findByType(WorkflowWaitSummary);
+            await act(async () => review.props.onOpen());
+            expect(openRun).toHaveBeenCalledExactlyOnceWith(run.id, index.id);
+        } finally {
+            await act(async () => tree.unmount());
+        }
     });
 
     it('leads to a running setup and its output', async () => {
@@ -284,6 +332,114 @@ describe('SessionWorkStatePopover', () => {
         act(() => tree?.unmount());
     });
 
+    it('offers Make it a task on an open step when the popover has a Session', async () => {
+        const session = { sessionId: 'session-with-steps', serverId: 'steps-home' };
+        const account = await activateStorageAccountScope({ accountId: 'steps-account', serverId: session.serverId });
+        const props = {
+            open: true,
+            anchorRef: { current: null },
+            snapshot: {
+                v: 1,
+                backendId: 'opencode',
+                updatedAt: 10,
+                items: [{ id: 'todo:active', kind: 'todo', origin: 'vendor', status: 'active', title: 'Run focused tests', updatedAt: 9 }],
+            } as const,
+            onRequestClose: vi.fn(),
+        };
+        let tree: renderer.ReactTestRenderer | undefined;
+        try {
+            await act(async () => { tree = renderer.create(<SessionWorkStatePopover {...props} />); });
+            expect(collectText(tree?.toJSON())).toContain('Run focused tests');
+            expect(collectText(tree?.toJSON())).not.toContain('taskFromStep.makeTask');
+            await act(async () => { tree?.update(<SessionWorkStatePopover {...props} session={session} />); });
+            expect(collectText(tree?.toJSON())).toContain('taskFromStep.makeTask');
+        } finally {
+            act(() => tree?.unmount());
+            account.dispose();
+        }
+    });
+
+    it('takes one press on Make it a task until the Home has answered', async () => {
+        const session = { sessionId: 'session-with-steps', serverId: 'steps-home' };
+        const account = await activateStorageAccountScope({ accountId: 'steps-account', serverId: session.serverId });
+        const answer = createDeferred<unknown>();
+        executeOnHome.mockReset().mockImplementation(() => answer.promise);
+        let tree: renderer.ReactTestRenderer | undefined;
+        const link = () => tree!.root.findAll((node) => node.props.testID === 'session-work-state-item-todo-active-make-task')[0]!;
+        try {
+            await act(async () => {
+                tree = renderer.create(<SessionTaskListContent session={session} snapshot={{ v: 1, backendId: 'opencode', updatedAt: 10,
+                    items: [{ id: 'todo:active', kind: 'todo', origin: 'vendor', status: 'active', title: 'Run focused tests', updatedAt: 9 }] }} />);
+            });
+            expect(link().props.disabled).toBe(false);
+            await act(async () => { link().props.onPress(); });
+            expect(executeOnHome).toHaveBeenCalledTimes(1);
+            expect(link().props.disabled).toBe(true);
+            await act(async () => { answer.resolve({ kind: 'failed' }); await answer.promise; });
+            expect(link().props.disabled).toBe(false);
+        } finally {
+            act(() => tree?.unmount());
+            account.dispose();
+        }
+    });
+
+    it('offers Make it a task on open steps only', async () => {
+        const session = { sessionId: 'session-with-steps', serverId: 'steps-home' };
+        const account = await activateStorageAccountScope({ accountId: 'steps-account', serverId: session.serverId });
+        let tree: renderer.ReactTestRenderer | undefined;
+        try {
+            await act(async () => {
+                tree = renderer.create(<SessionTaskListContent
+                    session={session}
+                    snapshot={{
+                        v: 1,
+                        backendId: 'opencode',
+                        updatedAt: 10,
+                        items: [
+                            { id: 'todo:active', kind: 'todo', origin: 'vendor', status: 'active', title: 'Run tests', updatedAt: 9 },
+                            { id: 'todo:complete', kind: 'todo', origin: 'vendor', status: 'complete', title: 'Read brief', updatedAt: 8 },
+                            { id: 'todo:cancelled', kind: 'todo', origin: 'vendor', status: 'cancelled', title: 'Rework setup', updatedAt: 7 },
+                        ],
+                    }}
+                />);
+            });
+            expect(tree?.root.findAllByProps({ testID: 'session-work-state-item-todo-active-make-task' }).length).toBeGreaterThan(0);
+            expect(tree?.root.findAllByProps({ testID: 'session-work-state-item-todo-complete-make-task' })).toHaveLength(0);
+            expect(tree?.root.findAllByProps({ testID: 'session-work-state-item-todo-cancelled-make-task' })).toHaveLength(0);
+        } finally {
+            act(() => tree?.unmount());
+            account.dispose();
+        }
+    });
+
+    it.each([false, true])('shows an unclassified task with completed work present: %s', async (includeComplete) => {
+        let tree: renderer.ReactTestRenderer | undefined;
+        await act(async () => {
+            tree = renderer.create(<SessionWorkStatePopover
+                open
+                anchorRef={{ current: null }}
+                snapshot={{
+                    v: 1,
+                    backendId: 'opencode',
+                    updatedAt: 10,
+                    items: [
+                        { id: 'todo:unclassified', kind: 'todo', origin: 'vendor', status: 'unknown', title: 'Verify output', updatedAt: 10 },
+                        ...(includeComplete ? [{
+                            id: 'todo:finished', kind: 'todo', origin: 'vendor', status: 'complete', title: 'Read instructions', updatedAt: 9,
+                        } as const] : []),
+                    ],
+                }}
+                editableGoal={false}
+                onRequestClose={vi.fn()}
+            />);
+        });
+
+        const text = collectText(tree?.toJSON());
+        expect(text.split('Verify output')).toHaveLength(2);
+        expect(text.split('Read instructions')).toHaveLength(includeComplete ? 2 : 1);
+        act(() => tree?.unmount());
+    });
+
     it('keeps dirty goal edits when outside close is cancelled', async () => {
         confirm.mockResolvedValueOnce(false);
         const onRequestClose = vi.fn();
@@ -326,6 +482,59 @@ describe('SessionWorkStatePopover', () => {
         expect(confirm).toHaveBeenCalled();
         expect(onRequestClose).not.toHaveBeenCalled();
 
+        act(() => tree?.unmount());
+    });
+
+    it('keeps a removed budget in the draft when the user declines to discard it', async () => {
+        confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+        const onRequestClose = vi.fn();
+        const onSetGoal = vi.fn();
+        let tree: renderer.ReactTestRenderer | undefined;
+        await act(async () => {
+            tree = renderer.create(<SessionWorkStatePopover
+                open anchorRef={React.createRef()} editableGoal
+                snapshot={{ v: 1, backendId: 'goal-backend', updatedAt: 10, primaryItemId: 'goal-1', items: [{
+                    id: 'goal-1', kind: 'goal', origin: 'vendor', status: 'active', title: 'Ship goals', updatedAt: 10, tokenBudget: 1000,
+                }] }}
+                onRequestClose={onRequestClose} onSetGoal={onSetGoal}
+            />);
+        });
+        const row = (testID: string) => tree!.root.findByProps({ testID });
+        await act(async () => { await row('session-goal-edit-button').props.onPress(); });
+        await act(async () => { await row('session-goal-budget-remove-button').props.onPress(); });
+        await act(async () => { await row('session-work-state-popover-surface').props.onRequestClose(); });
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(onRequestClose).not.toHaveBeenCalled();
+        expect(() => row('session-goal-budget-input')).toThrow();
+        await act(async () => { await row('session-work-state-popover-surface').props.onRequestClose(); });
+        expect(onRequestClose).toHaveBeenCalledTimes(1);
+        expect(onSetGoal).not.toHaveBeenCalled();
+        act(() => tree?.unmount());
+    });
+
+    it('keeps the first-goal draft when the chip popover dismiss is cancelled', async () => {
+        confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+        const { createGoalActionChip } = await import('../agentInput/definitions/createGoalActionChip');
+        const chip = createGoalActionChip({ snapshot: null, editableGoal: true, currentObjective: null });
+        const onRequestClose = vi.fn();
+        const anchorRef = React.createRef<React.ComponentRef<typeof View>>();
+        const renderContent = chip.collapsedContentPopover?.renderContent;
+        let tree: renderer.ReactTestRenderer | undefined;
+        await act(async () => {
+            tree = renderer.create(<>{chip.renderCollapsedPopover?.({ anchorRef, onRequestClose }) ?? (
+                <AgentInputContentPopover open anchorRef={anchorRef} onRequestClose={onRequestClose}
+                    content={typeof renderContent === 'function' ? () => renderContent({ requestClose: onRequestClose, maxHeight: 520 }) : () => renderContent} />
+            )}</>);
+        });
+        const input = () => tree!.root.findByProps({ testID: 'session-goal-objective-input' });
+        const dismiss = () => tree!.root.findByType(AgentInputContentPopover).props.onRequestClose();
+        await act(async () => { input().props.onChangeText('Keep this objective'); });
+        await act(async () => { await dismiss(); });
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(onRequestClose).not.toHaveBeenCalled();
+        expect(input().props.value).toBe('Keep this objective');
+        await act(async () => { await dismiss(); });
+        expect(onRequestClose).toHaveBeenCalledTimes(1);
         act(() => tree?.unmount());
     });
 
@@ -793,7 +1002,7 @@ describe('SessionWorkStatePopover', () => {
         openGoalActionsMenu(tree);
         const resumeButton = tree?.root.findByProps({ testID: 'session-goal-pause-resume-button' });
         expect(collectText(tree?.toJSON())).toContain('session.workState.goal.resume:');
-        expect(() => tree?.root.findByProps({ testID: 'session-goal-complete-button' })).toThrow();
+        expect(tree?.root.findByProps({ testID: 'session-goal-complete-button' })).toBeTruthy();
         expect(tree?.root.findByProps({ testID: 'session-goal-clear-button' })).toBeTruthy();
         expect(tree?.root.findByProps({ testID: 'session-goal-edit-button' })).toBeTruthy();
 
@@ -1001,6 +1210,29 @@ describe('SessionWorkStatePopover', () => {
 
         expect(onSetGoal).toHaveBeenCalledWith({ status: 'complete' }, expect.any(AbortSignal));
 
+        act(() => tree?.unmount());
+    });
+
+    it('keeps a finished goal and says so when its agent could not be told', async () => {
+        let tree: renderer.ReactTestRenderer | undefined;
+        await act(async () => {
+            tree = renderer.create(<SessionWorkStatePopover
+                open
+                anchorRef={{ current: null } as React.RefObject<any>}
+                snapshot={{ v: 1, backendId: 'codex', updatedAt: 10, primaryItemId: 'goal:codex', items: [
+                    { id: 'goal:codex', kind: 'goal', origin: 'vendor', status: 'active', title: 'Ship goals', updatedAt: 10 },
+                ] }}
+                editableGoal
+                onRequestClose={vi.fn()}
+                onSetGoal={vi.fn().mockResolvedValue({ ok: true, agentGoalFailure: 'codex_goal_thread_unavailable' })}
+                onClearGoal={vi.fn()}
+            />);
+        });
+        openGoalActionsMenu(tree);
+        await act(async () => {
+            await tree?.root.findByProps({ testID: 'session-goal-complete-button' }).props.onPress();
+        });
+        expect(alert).toHaveBeenCalledWith('goalControl.standing.finishedNotTold:', 'goalControl.standing.finishedNotToldNext:');
         act(() => tree?.unmount());
     });
 
@@ -1322,7 +1554,7 @@ describe('SessionWorkStatePopover', () => {
         act(() => tree?.unmount());
     });
 
-    it('exposes only edit and clear for a Claude goal carrying { canEdit, canClear } capabilities', async () => {
+    it('exposes edit, finish and clear for a Claude goal carrying { canEdit, canClear } capabilities', async () => {
         const anchorRef = { current: null } as React.RefObject<any>;
 
         let tree: renderer.ReactTestRenderer | undefined;
@@ -1354,10 +1586,10 @@ describe('SessionWorkStatePopover', () => {
             />);
         });
 
-        // Claude does not publish canStop → no pause/resume/complete and no token-budget editor.
+        // Claude does not publish canStop → no pause/resume and no token-budget editor. A person can finish any Goal.
         openGoalActionsMenu(tree);
         expect(() => tree?.root.findByProps({ testID: 'session-goal-pause-resume-button' })).toThrow();
-        expect(() => tree?.root.findByProps({ testID: 'session-goal-complete-button' })).toThrow();
+        expect(tree?.root.findByProps({ testID: 'session-goal-complete-button' })).toBeTruthy();
         expect(tree?.root.findByProps({ testID: 'session-goal-clear-button' })).toBeTruthy();
         expect(tree?.root.findByProps({ testID: 'session-goal-edit-button' })).toBeTruthy();
 

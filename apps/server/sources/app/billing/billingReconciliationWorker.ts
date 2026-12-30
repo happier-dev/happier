@@ -12,10 +12,10 @@ import { inTx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { log } from "@/utils/logging/log";
 
-import { LIVE_SUBSCRIPTION_STATUSES } from "./billingFacts";
+import { LIVE_SUBSCRIPTION_STATUSES, readPolarPlanSubscriptionState } from "./billingFacts";
 import { recoverPendingPolarAddOnChanges } from "./polarAddOnChange";
 import { createPolarClient } from "./polarClient";
-import { listMappedPolarAccountPlanProducts } from "./polarProductFacts";
+import { listMappedPolarAccountPlanProducts, readPolarAccountPlanRenewalFacts, type MappedPolarAccountPlanProduct } from "./polarProductFacts";
 import { BILLING_RECONCILE_PAGE_SIZE, readDueAccountBillingIds, readDueLocalPlanGrantAccountIds, readNextLocalPlanGrantBoundary, type DiscoveredPolarAccountProduct } from "./providerPlanCandidates";
 import { readBillingConfig } from "./readBillingConfig";
 import { reconcileBillingForRef, reconcileLocalBillingInTx } from "./reconcileBilling";
@@ -134,32 +134,40 @@ export function startBillingReconciliationWorker(input: Readonly<{
 
         const vault = polar ? readBackupVaultConfig(env) : null;
         const plans = polar ? readPlansConfig(env, now) : null;
-        const accountProducts = new Map<string, DiscoveredPolarAccountProduct>();
-        for (const product of plans?.ok ? listMappedPolarAccountPlanProducts(plans.config) : []) {
+        const accountProducts = new Map<string, MappedPolarAccountPlanProduct | null>();
+        const planProducts = plans?.ok ? listMappedPolarAccountPlanProducts(plans.config) : [];
+        for (const product of planProducts) {
             accountProducts.set(product.productId, product);
         }
         for (const productId of vault?.ok ? listBackupVaultPolarProductIds(vault.config) : []) {
-            accountProducts.set(productId, { productId, planId: null });
+            accountProducts.set(productId, null);
         }
         const discoverPaidAccounts = polar && accountProducts.size > 0 ? async () => {
-            const accounts = new Map<string, Set<DiscoveredPolarAccountProduct>>();
+            const accounts = new Map<string, DiscoveredPolarAccountProduct[]>();
             try {
                 const subscriptions = await polar.listSubscriptionOwnersForProducts(
                     [...accountProducts.keys()], "reference_id", LIVE_SUBSCRIPTION_STATUSES, shouldStop,
                 );
-                for (const { productId, ownerId } of subscriptions) {
+                if (shouldStop()) return null;
+                for (const subscription of subscriptions) {
+                    const { productId, ownerId, pendingProductId } = subscription;
                     const product = accountProducts.get(productId);
-                    if (!product || !isAccountIdForStorageKey(ownerId)) continue;
-                    const products = accounts.get(ownerId) ?? new Set<DiscoveredPolarAccountProduct>();
-                    products.add(product);
+                    if (product === undefined || !isAccountIdForStorageKey(ownerId)) continue;
+                    const products = accounts.get(ownerId) ?? [];
+                    products.push({
+                        ...(product ?? { productId, planId: null }),
+                        ...readPolarPlanSubscriptionState(subscription),
+                        ...(product && pendingProductId && readPolarAccountPlanRenewalFacts(product, accountProducts.get(pendingProductId))),
+                    });
                     accounts.set(ownerId, products);
                 }
             } catch (error) {
                 sweepComplete = false;
                 log({ module: "billing", level: "warn" }, "Daily Account product discovery deferred",
                     error instanceof Error ? error.name : "Error");
+                return null;
             }
-            return accounts;
+            return { accounts, planProducts };
         } : undefined;
         for await (const id of readDueAccountBillingIds(now, polar !== null, discoverPaidAccounts)) {
             if (shouldStop()) return false;
@@ -169,7 +177,7 @@ export function startBillingReconciliationWorker(input: Readonly<{
                 onVerifiedYearlyRenewalReadback: async (accountId, subscriptions, config) => {
                     if (shouldStop()) return;
                     try {
-                        await deliverYearlyPlusRenewalNotice({ accountId, subscriptions, config, env, mailDelivery });
+                        await deliverYearlyPlusRenewalNotice({ accountId, subscriptions, config, mailDelivery });
                     } catch (error) {
                         log({ module: 'billing', level: 'warn' }, 'Yearly Plus renewal notice deferred',
                             error instanceof Error ? error.name : 'Error');

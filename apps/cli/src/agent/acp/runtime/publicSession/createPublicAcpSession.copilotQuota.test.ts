@@ -1,12 +1,23 @@
 import type { AgentSessionConfigurationSnapshot, AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
-import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
-import { describe, expect, it, vi } from 'vitest';
+import { PluginAgentContributionV2Schema, PluginConnectedAccountDescriptorContributionV2Schema } from '@happier-dev/protocol';
+import { CONNECTED_ACCOUNT_USAGE_READS_SETTING_KEY } from '@happier-dev/protocol/connect/connectedAccountUsageReads';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { createAcpSessionRuntimeContextFixture } from '@/agent/acp/testkit/runtimeContextFixture';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { createNativeAgentSessionPublications } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications';
 import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
-import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
+import { createForegroundPurposeOwnerFixture } from '@/daemon/agentRuntime/prepareForegroundAdmission.connectedServices.testkit';
+import { materializeConnectedServicesForSpawn } from '@/daemon/connectedServices/materialize/materializeConnectedServicesForSpawn';
+import { resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { projectBuiltInAgents } from '@/plugins/projection/registry/builtIn/agents';
+import { loadEnabledBundledPluginLocatorResult } from '@/plugins/projection/registry/builtIn/locators';
+import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
+import { BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS } from '@/plugins/projection/registry/sources/generatedBundledPlugins';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
 import { createStableManagedExecutableResolver } from '@/plugins/runtime/invocation/services/managedExecutableResolver';
@@ -16,6 +27,7 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { COPILOT_GITHUB_PURPOSE_ID } from '../../../../../../../packages/plugins/copilot/src/agent/auth/services/accountPurposes';
 import { createCopilotAgentRuntime } from '../../../../../../../packages/plugins/copilot/src/agent/runtime/factory';
 import { COPILOT_PLUGIN } from '../../../../../../../packages/plugins/copilot/src/manifest';
+import { GITHUB_PLUGIN } from '../../../../../../../packages/plugins/scm-github/src/manifest';
 import { createPublicAcpSession } from './createPublicAcpSession';
 
 const { notifySnapshot } = vi.hoisted(() => ({ notifySnapshot: vi.fn() }));
@@ -25,6 +37,37 @@ vi.mock('@/daemon/controlClient', async (importOriginal) => ({
 }));
 
 describe('Copilot account allowance on the active Session', () => {
+  let admitted: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
+
+  beforeAll(async () => {
+    const copilot = COPILOT_PLUGIN.manifest;
+    const github = GITHUB_PLUGIN.manifest;
+    const githubDescriptors = github.contributes.connectedAccountDescriptors;
+    if (!githubDescriptors?.length) throw new Error('Expected the bundled GitHub account descriptor');
+    const provenance = { provenance: 'first_party', source: { kind: 'bundled' } } as const;
+    const pluginIds = [copilot.id, github.id];
+    const bundled = loadEnabledBundledPluginLocatorResult({ pluginIds: [copilot.id] });
+    const projected = projectLoadedPluginContributes({
+      loadResult: { loadedPlugins: bundled.loadedPlugins, diagnosticsByPluginId: {} },
+      provenance: 'first_party', admittedGraph: bundled.admittedGraph,
+    });
+    const contributes = createResolvedContributionRegistry({
+      ...projected,
+      managedDependencies: [],
+      agents: projectBuiltInAgents({
+        manifestAgents: projected.agents ?? [],
+        registrationBindings: BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS,
+      }),
+      connectedAccountDescriptors: githubDescriptors.map(definition => ({
+        ...provenance, pluginId: github.id, definition: PluginConnectedAccountDescriptorContributionV2Schema.parse(definition),
+      })),
+    });
+    admitted = await createAdmittedPluginRuntimeFixture({
+      controller: pluginReloadController, runtimeOptions: { contributes, pluginIds },
+    });
+  });
+  afterAll(async () => { await admitted?.dispose(); });
+
   it.each(['positive', 'exhausted-chat', 'signed-out', 'old-peer', 'malformed', 'no-consent'] as const)('uses the admitted account and native quota contract: %s', async scenario => {
     await withTempDir('copilot-quota-', async dir => {
       notifySnapshot.mockReset();
@@ -37,6 +80,7 @@ describe('Copilot account allowance on the active Session', () => {
         if (args.includes('--headless')) {
           assert.deepEqual(args, ['--headless', '--stdio', '--no-auto-update']);
           assert.equal(process.env.COPILOT_GITHUB_TOKEN, 'gho_synthetic_subject');
+          assert.equal(process.env.GH_TOKEN, 'gho_synthetic_subject');
           assert.equal(process.env.COPILOT_GH_HOST, 'github.com');
           assert.equal(process.env.COPILOT_HOME, process.cwd());
           let bytes = Buffer.alloc(0);
@@ -82,10 +126,38 @@ describe('Copilot account allowance on the active Session', () => {
       const service = { pluginId: 'happier.scm.forge.github', localId: 'github-account' };
       const profileId = 'selected-github';
       const serviceId = 'happier.scm.forge.github/github-account';
-      const selection = { purpose: COPILOT_GITHUB_PURPOSE_ID, account: { service, accountId: profileId },
-        ...(scenario === 'no-consent' ? {} : { accountStatusConsented: true as const }), };
-      const launchEnvironment = { values: { COPILOT_GITHUB_TOKEN: 'gho_synthetic_subject',
-        [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{ kind: 'profile', serviceId, profileId }]), }, unset: [] };
+      const declaration = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({
+        agentId: 'copilot', contributions: admitted.registry.contributes,
+      });
+      const purpose = declaration?.purposes.find(entry => entry.purpose === COPILOT_GITHUB_PURPOSE_ID);
+      if (!declaration || !purpose) throw new Error('Expected the Copilot GitHub purpose');
+      const fixture = createForegroundPurposeOwnerFixture({
+        ...purpose, service, accountId: profileId,
+        // The Account-store boundary supplies the selected credential.
+        materializeAccount: async () => ({ kind: 'environment', env: { COPILOT_GITHUB_TOKEN: 'gho_synthetic_subject' } }),
+      });
+      const bindings = [fixture.binding];
+      const bindingLease = fixture.owner.activateSessionPurposeBindings({ sessionId, purposes: declaration.purposes, bindings });
+      let materialized: Awaited<ReturnType<typeof materializeConnectedServicesForSpawn>>;
+      try {
+        materialized = await materializeConnectedServicesForSpawn({
+          agentId: 'copilot', materializationKey: sessionId, purposeBindingSessionId: sessionId,
+          activeServerDir: join(dir, 'server'), baseDir: join(dir, 'materialized'), recordsByServiceId: new Map(),
+          selectionsByServiceId: new Map([[serviceId, { kind: 'profile', serviceId, profileId }]]),
+          connectedAccountsOwner: fixture.owner,
+          connectedAccountMaterializationAuthority: { kind: 'qualified', purposeBindings: bindings, requestAuthPurposeBindings: [] },
+          qualifiedPurposeBindingSnapshot: { ...declaration, bindings },
+          processEnv: {}, allowNativeAccountState: false,
+          accountSettings: { [CONNECTED_ACCOUNT_USAGE_READS_SETTING_KEY]: {
+            [serviceId]: scenario !== 'no-consent',
+          } },
+        });
+      } finally {
+        bindingLease.dispose();
+      }
+      if (!materialized?.sessionConnectedAccounts) throw new Error('Expected an admitted GitHub account');
+      const connectedAccounts = materialized.sessionConnectedAccounts;
+      const launchEnvironment = { values: materialized.env, unset: materialized.unsetEnvKeys ?? [] };
       const configuration: AgentSessionConfigurationSnapshot = { mode: { value: null, updatedAtMs: 1 },
         model: { value: null, updatedAtMs: 1 }, permissionIntent: { value: 'default', updatedAtMs: 1 }, options: {} };
       const publications = createNativeAgentSessionPublications({ agentId: agent.id, session: null, signal,
@@ -116,9 +188,9 @@ describe('Copilot account allowance on the active Session', () => {
       try {
         const runtime = await createCopilotAgentRuntime({ plugin, agent: { id: agent.id }, signal });
         session = await runtime.sessions!.open({ kind: 'create', cwd: dir, sessionId, configuration, launchEnvironment,
-          connectedAccounts: [selection] }, loaded.context);
+          connectedAccounts }, loaded.context);
         const operations = createNativeAgentSessionOperations(session, sessionId, undefined, undefined, undefined, configuration, undefined, {
-          context: loaded.context, cwd: dir, connectedAccounts: [selection], launchEnvironment,
+          context: loaded.context, cwd: dir, connectedAccounts, launchEnvironment,
           capabilities: readAgentSessionCapabilities(agent)!, cancellation: { declared: false }, compaction: { capability: null },
           configuration: { declared: false },
         }, publications);
@@ -126,6 +198,8 @@ describe('Copilot account allowance on the active Session', () => {
           await vi.waitFor(() => expect(notifySnapshot).toHaveBeenCalledTimes(1));
           await operations.sendTurnPrompt('OK', { localId: 'test-input', turnId: 'test-turn' });
           await vi.waitFor(() => expect(notifySnapshot).toHaveBeenCalledTimes(2));
+        } else if (scenario === 'no-consent') {
+          await operations.sendTurnPrompt('OK', { localId: 'test-input', turnId: 'test-turn' });
         }
         const result = await operations.checkUsageLimitRecoveryNow?.({ sessionId });
         if (scenario === 'positive') {
@@ -149,7 +223,9 @@ describe('Copilot account allowance on the active Session', () => {
         }
       } finally {
         abort.abort();
-        try { await session?.dispose(); } finally { await loaded.dispose(); }
+        try { await session?.dispose(); } finally {
+          try { await loaded.dispose(); } finally { await materialized.cleanupOnExit?.(); }
+        }
       }
     });
   });

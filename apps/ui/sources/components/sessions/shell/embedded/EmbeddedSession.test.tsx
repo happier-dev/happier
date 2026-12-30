@@ -1,9 +1,10 @@
 import * as React from 'react';
 import Color from 'color';
-import { StyleSheet } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSessionFixture, createSessionMessagesFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installShippedNativeFrameScheduler } from '@/dev/testkit/legend/shippedNativeLegendRuntime';
@@ -13,15 +14,19 @@ import { projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/m
 import { parseDecryptedSessionMetadata } from '@/sync/engine/sessions/parsePlainSessionPayload';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { storage } from '@/sync/domains/state/storageStore';
+import { OverlayPortalHost, OverlayPortalProvider } from '@/components/ui/popover/OverlayPortal';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { AppPaneScopeHost } from '@/components/appShell/panes/AppPaneScopeHost';
+import { SessionCockpitChromeRegistryProvider, useSessionCockpitComposerChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { ChatList } from '@/components/sessions/transcript/ChatList';
 import { AgentInput } from '@/components/sessions/agentInput/AgentInput';
+import { sessionModelSelectionKey } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
 import { PermissionFooter } from '@/components/tools/shell/permissions/PermissionFooter';
 import { ToolView } from '@/components/tools/shell/views/ToolView';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { SessionView } from '../SessionView';
 import { EmbeddedSessionNewChat } from './EmbeddedSessionNewChat';
+import type { EmbeddedSessionNewChatTarget } from './embeddedSessionTarget';
 import { getSessionComposerDraftSnapshot, resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { SessionChat, SessionComposer, SessionProvider, SessionTranscript } from '@happier-dev/plugin-ui';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -125,18 +130,31 @@ beforeEach(async () => {
     previous = storage.getState();
     account = await restoreServerAccountForTest({
         serverUrl: 'https://embedded-session.test', accountId: 'account-1',
-        request: async (url) => {
+        request: createSessionReadBatchFetchBoundary(async (url, init) => {
             const path = new URL(String(url)).pathname;
             const json = (value: unknown) => new Response(JSON.stringify(value));
             if (path === '/v1/features' || path === '/v1/features/authenticated') {
-                return json(createRootLayoutFeaturesResponse({ features: { sessions: { drafts: { enabled: false } } } }));
+                return json(createRootLayoutFeaturesResponse({
+                    features: { sessions: { drafts: { enabled: false } } },
+                }));
             }
             if (path === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 1 });
             if (path === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === '/v2/sessions/created-chat') {
+                return json({ session: {
+                    id: 'created-chat', createdAt: 1, updatedAt: 1, seq: 0, active: false, activeAt: 0,
+                    encryptionMode: 'plain', dataEncryptionKey: null, metadataLayoutVersion: 0,
+                    metadataVersion: 1, metadata: JSON.stringify({ path: '/tmp', host: 'test-host', machineId: 'm1', flavor: 'opencode' }),
+                    agentStateVersion: 0, agentState: null, share: null, responsibleAccountId: null, responsibleAccount: null,
+                } });
+            }
+            if (path === '/v1/sessions/created-chat/turns') return json({ v: 1, sessionId: 'created-chat', updatedAt: 1, turns: [] });
+            if (path === '/v2/sessions/created-chat/pending') return json({ pending: [], pendingVersion: 0 });
+            if (path === '/v1/sessions/created-chat/messages') return json({ messages: [], hasMore: false, nextBeforeSeq: null });
             if (path === '/v2/sessions/s1/pending') return json({ pending: [] });
             if (path === '/v1/sessions/s1/messages') return json({ messages: [], hasMore: false, nextBeforeSeq: null });
             return new Response('{}', { status: 404 });
-        },
+        }),
     });
     storage.setState({ sessions: { s1: createSessionFixture({
         id: 's1', serverId: account.home.id, active: true,
@@ -151,6 +169,24 @@ afterEach(async () => {
 });
 
 describe('EmbeddedSessionProvider', () => {
+    it.each([true, false])('only includes the embedded composer in page chrome when enabled (%s)', async (reportPageComposerChrome) => {
+        function PageChrome() {
+            return <View testID="page-composer-chrome" accessibilityValue={{ now: useSessionCockpitComposerChromeHeight() }} />;
+        }
+        const screen = await renderScreen(host(<SessionCockpitChromeRegistryProvider>
+            {embedded({ ...CHAT, composerKeyboardLayout: {
+                keyboardLiftSuppressed: !reportPageComposerChrome, reportPageComposerChrome,
+            } })}
+            <PageChrome />
+        </SessionCockpitChromeRegistryProvider>));
+        await act(async () => {
+            screen.findByTestId('agent-content-input-footer')!.props.onLayout({
+                nativeEvent: { layout: { x: 0, y: 0, width: 280, height: 64 } },
+            });
+        });
+        expect(screen.findByTestId('page-composer-chrome')?.props.accessibilityValue.now)
+            .toBe(reportPageComposerChrome ? 64 : 0);
+    });
     it.each([true, false])('honors the read-only plugin presentation for inactive Action approvals (%s)', async readOnly => {
         const session = storage.getState().sessions.s1!;
         const approval = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
@@ -372,6 +408,75 @@ describe('EmbeddedSessionProvider', () => {
         await vi.waitFor(() => expect(sent).toEqual([expect.objectContaining({ executionTarget: { serverId: draftScope.serverId, machineId: 'machine-1' },
             modelSelection: expect.objectContaining({ ref: model }) })]));
         live = false;
+    });
+
+    it('hides the new chat model picker live without losing the first Send', async () => {
+        const draftScope = { serverId: account.home.id, accountId: 'account-1' };
+        const agentTargetKey = 'agent:happier.agent.opencode/opencode';
+        const { admitEmbedCreationRequester } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+        let live = true;
+        admitEmbedCreationRequester({ ...draftScope, credentials: account.credentials, isCurrent: () => live,
+            onRetire: () => ({ dispose: () => {} }) });
+        const nativeModels = [
+            { value: 'primary-model', label: 'Primary model', description: '' },
+            { value: 'alternate-model', label: 'Alternate model', description: '' },
+        ];
+        const allowedModels = nativeModels.map(model => ({ agentTargetKey, providerConnectionId: null, modelId: model.value }));
+        const optionId = (model: (typeof allowedModels)[number]) => `model-picker-overlay-option:${sessionModelSelectionKey(model)}`;
+        const draftId = '00000000-0000-4000-8000-000000000004';
+        let submittedText: string | undefined;
+        const onCreate = vi.fn<EmbeddedSessionNewChatTarget['onCreate']>(async () => {
+            submittedText = getSessionComposerDraftSnapshot(draftScope, { kind: 'newSession', draftId })?.composer.text.value;
+            return { sessionId: 'created-chat' };
+        });
+        const onPresented = vi.fn();
+        const target = {
+            kind: 'new' as const,
+            creation: {
+                draftId,
+                draftScope, machineId: 'm1', agentTargetKey,
+                allowedModels,
+                modelCatalog: { nativeModels, providerProjection: null },
+            },
+            onCreate, onPresented,
+        };
+        const render = (modelPicker: boolean) => host(<OverlayPortalProvider>
+            <EmbeddedSessionProvider target={target} serverId={draftScope.serverId} presentation={{ ...CHAT, modelPicker }}
+                surfaceFocused surfaceVisible />
+            <OverlayPortalHost />
+        </OverlayPortalProvider>);
+        const screen = await renderScreen(render(false), {
+            createNodeMock: () => ({
+                measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) => callback(0, 0, 320, 80),
+            }),
+        });
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('new-session-composer-input')).not.toBeNull(), { timeout: 15_000 });
+            expect(Boolean(screen.findByTestId('agent-input-agent-chip'))).toBe(false);
+            await act(async () => { screen.tree.changeTextByTestId('new-session-composer-input', 'First message'); });
+            await screen.update(render(true));
+            expect(screen.findByTestId('agent-input-agent-chip')).not.toBeNull();
+            await screen.pressByTestIdAsync('agent-input-agent-chip');
+            await vi.waitFor(() => expect(screen.findByTestId(optionId(allowedModels[0]!))).not.toBeNull());
+            await screen.pressByTestIdAsync(optionId(allowedModels[1]!));
+            await screen.update(render(false));
+            expect(Boolean(screen.findByTestId('agent-input-agent-chip'))).toBe(false);
+            expect(screen.findByTestId('new-session-composer-input')?.props.value).toBe('First message');
+            await vi.waitFor(() => expect(screen.findByTestId('new-session-composer-send')?.props.disabled).toBeFalsy());
+            await screen.pressByTestIdAsync('new-session-composer-send');
+            await vi.waitFor(() => expect(onPresented).toHaveBeenCalledOnce());
+            expect(onPresented).toHaveBeenCalledWith('created-chat');
+            expect(onCreate).toHaveBeenCalledExactlyOnceWith(
+                expect.objectContaining({ modelSelection: expect.objectContaining({ ref: expect.objectContaining({ modelId: 'alternate-model' }) }) }),
+                expect.objectContaining({ attemptId: expect.any(String) }),
+            );
+            expect(submittedText).toBe('First message');
+            expect(screen.findByTestId('new-session-composer-input')).toBeNull();
+            expect(screen.tree.findAll(matchesComponent(AgentInput)).map(node => node.props.sessionId)).toEqual(['created-chat']);
+        } finally {
+            live = false;
+            await screen.unmount();
+        }
     });
 
     it('renders the real transcript and composer without claiming a route pane', async () => {

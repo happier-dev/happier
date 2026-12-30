@@ -1,13 +1,17 @@
+import type { HostedDeploymentReviewV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
+import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { isDeploymentBrokerGrantResourceIdV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 import { ActionFailureCauseV1Schema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { DeploymentReceiptHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import type { DeploymentEnvironmentHeaderV1, DeploymentReceiptHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { readDeploymentHostedPreviewReadinessV1, readDeploymentManagedPreviewRuntimeV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import type { DeploymentPostgresBackupScopeV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import type { DeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentSourceLabelV1';
 import type { DeploymentBackupRestoreResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
 import { PrivateBrokerDeploymentEffectReviewV1Schema, type PrivateBrokerDeploymentEffectIntentV1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 import type { DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { isPrivateBrokerCredentialResourceId } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { DEPLOYMENT_TEARDOWN_STEPS_V1, type DeploymentTeardownContentV1 } from '@happier-dev/protocol/deployments/deploymentTeardownContentV1';
-import { isNativeDeploymentPromotionSourceV1 } from '@happier-dev/deployments/contracts/v1';
+import { isNativeDeploymentPromotionSourceV1, OWN_SERVER_MIGRATION_BACKUP_STEP_ID_V1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentEnvironmentContentV1, DeploymentMachineResultV1, DeploymentTargetLinkHeaderV1, DeploymentReceiptFailureV1, DeploymentReceiptDetailV1, DeploymentStepV1 } from '@happier-dev/deployments/contracts/v1';
 import { deploymentHealthSavedCheckCauseV1, isDeploymentServiceRunningWithoutCheckV1, type DeploymentEnvironmentReadDetailV1,
   type DeploymentHealthLeadingCauseV1 } from '@happier-dev/deployments';
@@ -24,6 +28,7 @@ import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServe
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import { getSettledMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { isMachineOnline } from '@/utils/sessions/machineUtils';
+import { joinList } from '@/utils/text/joinList';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { DEPLOYMENT_TARGET_REQUIRES_REPOSITORY_DEFINITION, type PublishTargetRecommendationInput } from '@happier-dev/protocol/deployments/resolvePublishTargetRecommendation';
 import { deploymentRevisionLabelV1 as deploymentRevisionLabel } from '@happier-dev/deployments';
@@ -107,9 +112,14 @@ export function deploymentWorkStatus(receiptState: ReceiptState): WorkStatusPres
   return resolveWorkStatusTone({ kind: 'deployment', facts: { state, word: deploymentStateLabel(state) } });
 }
 
-/** One step's state through the same owner; the step's own label is its word. */
+export function deploymentStepLabel(step: DeploymentStepV1): string {
+  return step.id === OWN_SERVER_MIGRATION_BACKUP_STEP_ID_V1
+    ? t('projects.deployments.backupBeforeMigrationStep') : step.label;
+}
+
+/** One step's state through the same owner. */
 export function deploymentStepWorkStatus(step: DeploymentStepV1): WorkStatusPresentation {
-  return resolveWorkStatusTone({ kind: 'deployment', facts: { state: step.state, word: step.label } });
+  return resolveWorkStatusTone({ kind: 'deployment', facts: { state: step.state, word: deploymentStepLabel(step) } });
 }
 
 const BACKUP_CREDENTIAL_LABEL: Readonly<Record<string, 'credentialAccessKeyId' | 'credentialSecretAccessKey'
@@ -172,6 +182,9 @@ export function deploymentOperationLabel(operation: DeploymentReceiptHeaderV1['o
 
 type ReceiptOperation = DeploymentReceiptHeaderV1['operation'];
 
+/** An own server records these in its activation phase, although the version had started. */
+const ACTIVATION_HEALTH_FAILURE_CODES: ReadonlySet<string> = new Set(['deployment_health_check_failed', 'deployment_health_failed']);
+
 /**
  * What failed, from the receipt's recorded operation and phase; a receipt that recorded no cause says only that
  * its operation failed. Every operation in the protocol's vocabulary names itself here, never as "the deploy".
@@ -183,34 +196,36 @@ export function deploymentFailureTitle(failure: DeploymentReceiptFailureV1 | nul
   if (failure?.phase === 'observe' && operation !== 'teardown' && !failure.code.includes('health')) {
     return deploymentFailureTitle(null, operation);
   }
+  const phase = failure?.phase === 'activate' && [failure.code, failure.failureCause?.errorCode]
+    .some(code => code != null && ACTIVATION_HEALTH_FAILURE_CODES.has(code)) ? 'observe' : failure?.phase;
   switch (operation) {
     // A rollback brings back a version that served before, so it never reads as "the new version" or "the deploy".
     case 'rollback':
-      switch (failure?.phase) {
+      switch (phase) {
         case 'activate': return t('projects.deployments.failureRollbackActivate');
         case 'observe': return t('projects.deployments.failureRollbackObserve');
         case 'admission': return t('projects.deployments.failureRollbackAdmission');
         case 'source':
         case 'build':
         case 'restore':
-        case 'cleanup': return deployFailureTitle(failure.phase);
+        case 'cleanup': return deployFailureTitle(phase);
         default: return t('projects.deployments.failureRollbackGeneric');
       }
     // A promotion reuses built images, so its activation and health check read like a deploy's; the rest is its own.
     case 'promote':
-      switch (failure?.phase) {
+      switch (phase) {
         case 'activate':
         case 'observe':
-        case 'restore': return deployFailureTitle(failure.phase);
+        case 'restore': return deployFailureTitle(phase);
         case 'admission': return t('projects.deployments.receipt.failurePromoteAdmission');
         default: return t('projects.deployments.receipt.failurePromote');
       }
     // Stopping and removing has no new version; it either never started or did not finish.
     case 'teardown':
-      return failure?.phase === 'admission'
+      return phase === 'admission'
         ? t('projects.deployments.receipt.failureRemoveAdmission') : t('projects.deployments.receipt.failureRemove');
     case 'deploy':
-      return deployFailureTitle(failure?.phase);
+      return deployFailureTitle(phase);
   }
 }
 
@@ -237,9 +252,12 @@ export function presentDeploymentRestoreReceiptGuidance(
   if (details.length > 0 || (managed && result.kind === 'recoveryRequired' && code === 'outcome_unknown')) {
     points.push(t('projects.deployments.receipt.restoreAccessNotReturned'));
   }
+  const notStarted = result.kind === 'restored' && Array.isArray(evidence?.notStarted) ? evidence.notStarted.map(String) : [];
   return {
     details,
-    title: snapshotIncomplete ? t('projects.deployments.receipt.restoreSnapshotIncompleteTitle') : undefined,
+    notStarted,
+    title: snapshotIncomplete ? t('projects.deployments.receipt.restoreSnapshotIncompleteTitle')
+      : notStarted.length > 0 ? t('projects.deployments.restoreNotStarted', { services: joinList(notStarted) }) : undefined,
     // A managed database is restored in place: only what the backup holds is replaced.
     reason: snapshotIncomplete || (managed && result.kind === 'restored') ? t('projects.deployments.receipt.restoreSnapshotIncompleteReason') : undefined,
     points: points.length > 0 ? points.map(point => [point]) : undefined,
@@ -297,7 +315,7 @@ export function deploymentHistoryLead(
  * says nothing more when there is none (DR4 D4).
  */
 export function deploymentHistorySubject(
-  attempt: Readonly<{ title?: string | undefined; source?: Parameters<typeof deploymentRevisionLabel>[0] | null | undefined }>,
+  attempt: Readonly<{ title?: string | undefined; source?: DeploymentReviewRevisionV1 | null | undefined }>,
 ): string | null {
   if (attempt.source?.kind === 'repository' && attempt.source.subject?.trim()) return attempt.source.subject.trim();
   const title = attempt.title?.trim() || null;
@@ -332,20 +350,26 @@ export function deploymentVolumeConfirmationText(volume: Readonly<{ name: string
 }
 
 /**
- * What a removal did to each volume, by name: the signed proofs say what is gone or kept; a volume no proof mentions
+ * What a removal did to each volume: the Machine's proofs say what is gone or kept; a volume no proof mentions
  * reads by the disposition the person chose.
  */
-export function deploymentRemovalVolumes(teardown: DeploymentTeardownContentV1 | undefined): Readonly<{
-  deleted: readonly string[]; kept: readonly string[];
-}> {
+export function deploymentRemovalVolumes(
+  teardown: DeploymentTeardownContentV1,
+  machineName: (machineId: string) => string,
+): Readonly<{ deleted: readonly string[]; kept: readonly string[] }> {
   const deleted: string[] = [];
   const kept: string[] = [];
-  for (const resource of teardown?.resources ?? []) {
+  for (const resource of teardown.resources) {
     if (resource.kind !== 'data') continue;
-    const proved = teardown!.proofs.flatMap(proof => proof.resources)
+    const proved = teardown.proofs
+      .filter(proof => resource.machineId === undefined || proof.machineId === resource.machineId)
+      .flatMap(proof => proof.resources)
       .filter(entry => entry.resourceId === resource.id).map(entry => entry.disposition);
     const gone = proved.includes('absent') || (proved.length === 0 && resource.disposition === 'remove');
-    (gone ? deleted : kept).push(deploymentVolumeDisplayName(resource.id));
+    const name = deploymentVolumeDisplayName(resource.id);
+    (gone ? deleted : kept).push(teardown.machines.length > 1 && resource.machineId
+      ? name + ' · ' + machineName(resource.machineId)
+      : name);
   }
   return { deleted, kept };
 }
@@ -421,9 +445,10 @@ export function deploymentCardRunWords(
       : t('projects.deployments.overviewStatus.deployingTitle'),
     lead: latest ? deploymentHistorySubject(latest) : null,
   };
+  const lead = latest && failure ? deploymentHistoryLead(latest, failure)?.text : undefined;
   return {
     title: deploymentFailedAttemptTitle(latest?.operation),
-    lead: latest ? deploymentHistoryLead(latest, failure)?.text ?? null : null,
+    lead: lead && lead !== t('projects.deployments.failureGeneric') ? lead : null,
   };
 }
 
@@ -489,6 +514,18 @@ export function deploymentEnvironmentRowState(item: EnvironmentHealthPresentatio
   return state ? deploymentRailState(state) : null;
 }
 
+/**
+ * Whether a version runs on the Environment's present link: the fact its page reads. The latest receipt can be a removal
+ * or belong to an earlier link, so it answers only while the link wasn't read.
+ */
+export function deploymentEnvironmentRunsVersion(item: Readonly<{
+  currentDeployment?: Pick<DeploymentReceiptHeaderV1, 'state'> | null;
+  runtimeTargetLink?: Pick<DeploymentTargetLinkHeaderV1, 'activeDeploymentId'> | null;
+}>): boolean {
+  if (item.runtimeTargetLink !== undefined) return item.runtimeTargetLink?.activeDeploymentId !== undefined;
+  return Boolean(item.currentDeployment);
+}
+
 /** A list's quiet State word for a settled deploy: a version running without a health check was still deployed. */
 export function deploymentSettledStateLabel(state: ReceiptState): string {
   return deploymentStateLabel(deploymentSettledReceiptState(state));
@@ -535,7 +572,7 @@ export function deploymentRailState(
 }
 
 export function deploymentMachineHealthLabel(
-  result: DeploymentMachineResultV1,
+  result: Pick<DeploymentMachineResultV1, 'health'>,
 ): string {
   switch (result.health) {
     case 'healthy':
@@ -586,20 +623,78 @@ export function deploymentPreviewAvailability(
   return detail.content.previewTemplate?.enabled === true ? 'on' : 'off';
 }
 
+type PreviewRuntimeUnavailable = 'branchVariablesUnsupported' | 'needsController' | 'needsGitConnection';
+type PreviewSettingsRuntime =
+  | { kind: 'ownServer' }
+  | { kind: 'vercel'; previewsAutoDeploy: boolean }
+  | { kind: 'unavailable'; reason: PreviewRuntimeUnavailable };
+
+export function readDeploymentPreviewSettingsRuntime(
+  detail: Pick<DeploymentEnvironmentReadDetailV1, 'environment' | 'runtimeTargetLink' | 'targetLinks'>,
+  targetLinkId = detail.environment.runtimeTargetLinkId ?? detail.runtimeTargetLink?.id,
+): PreviewSettingsRuntime {
+  const linked = detail.targetLinks.find(row => row.targetLink.id === targetLinkId);
+  const target = linked?.targetLink ?? (detail.runtimeTargetLink?.id === targetLinkId ? detail.runtimeTargetLink : null);
+  if (!target) return { kind: 'ownServer' };
+  const runtime = readDeploymentManagedPreviewRuntimeV1(target);
+  if (runtime === 'ownServer') return { kind: runtime };
+  if (runtime === null) return { kind: 'unavailable', reason: 'branchVariablesUnsupported' };
+  const readiness = readDeploymentHostedPreviewReadinessV1(detail.environment, linked?.content ?? undefined);
+  if (readiness.kind !== 'ready') return { kind: 'unavailable', reason: readiness.kind };
+  return { kind: runtime, previewsAutoDeploy: readiness.provider.preparedNative.previewsAutoDeploy === true };
+}
+
+export function previewRuntimeUnavailableMessage(reason: PreviewRuntimeUnavailable) {
+  switch (reason) {
+    case 'branchVariablesUnsupported': return t('projects.deployments.settingsSections.previewsBranchVariablesUnsupported');
+    case 'needsController': return t('projects.deployments.settingsSections.previewsVercelNeedsController');
+    case 'needsGitConnection': return t('projects.deployments.settingsSections.previewsVercelNeedsGitConnection');
+  }
+}
+
 export function readHostedDeploymentTarget(
-  detail: Pick<DeploymentEnvironmentReadDetailV1, 'environment' | 'runtimeTargetLink' | 'targetLinks'> | null | undefined,
+  detail: Pick<DeploymentEnvironmentReadDetailV1, 'environment' | 'runtimeTargetLink' | 'targetLinks' | 'hostedBrokerEntry'> | null | undefined,
   targetLinkId = detail?.runtimeTargetLink?.id,
   operation?: PrivateDeploymentReview,
+  facts?: Readonly<{ source?: ProjectSourceV1 | null; priorDeployment?: HostedDeploymentReviewV1['priorDeployment'] }>,
 ) {
   if (detail?.environment.controllerMachineId !== null || !targetLinkId) return null;
   const selected = detail.targetLinks.find(link => link.targetLink.id === targetLinkId);
   const principal = selected?.content?.credentialPrincipal;
-  return principal?.kind === 'account' && principal.target.kind === 'hosted'
-    ? { targetLinkId, hostedCredential: principal.target.hostedCredential,
-      ...privateDeploymentReview({ projectSourceId: detail.environment.projectSourceId, environmentId: detail.environment.id, targetLinkId,
-        expectedTargetLinkRevision: selected?.targetLink.revision, hostedCredential: principal.target.hostedCredential,
-        provider: selected?.content }, operation) }
-    : null;
+  if (!selected?.content || principal?.kind !== 'account' || principal.target.kind !== 'hosted') return null;
+  const { hostedCredential } = principal.target;
+  const { providerIdentity, providerEnvironment } = selected.content;
+  const { revision: targetLinkRevision, source, targetKind } = selected.targetLink;
+  const hostedBrokerEntry = targetLinkId === detail.runtimeTargetLink?.id ? detail.hostedBrokerEntry : undefined;
+  return { targetLinkId, hostedCredential,
+    ...(operation && hostedBrokerEntry ? { hostedBrokerEntry } : {}),
+    ...privateDeploymentReview({ projectSourceId: detail.environment.projectSourceId, environmentId: detail.environment.id, targetLinkId,
+      expectedTargetLinkRevision: targetLinkRevision, hostedCredential, provider: selected.content }, operation),
+    ...(operation && source.kind === 'plugin' && providerIdentity && providerEnvironment ? hostedDeploymentReview({
+      hostedCredential, claim: { ...selected.content, credentialPrincipal: principal, providerIdentity, providerEnvironment },
+      source: facts?.source,
+      priorDeployment: facts?.priorDeployment, target: { pluginId: source.contribution.pluginId, targetKind, targetId: source.contribution.localId },
+      environmentRevision: detail.environment.revision, targetLinkRevision,
+    }) : {}),
+  };
+}
+
+export function hostedDeploymentReview(input: Readonly<{
+  hostedCredential: Readonly<{ resourceId: string }>;
+  claim?: DeploymentTargetLinkProviderContentV1;
+  source?: ProjectSourceV1 | null;
+  priorDeployment?: HostedDeploymentReviewV1['priorDeployment'];
+  target?: Readonly<{ pluginId: string; targetKind: string; targetId: string }> | null;
+  environmentRevision: number;
+  targetLinkRevision?: number;
+}>): { hostedReview?: HostedDeploymentReviewV1 } {
+  const { hostedCredential, claim, source, priorDeployment, target, environmentRevision, targetLinkRevision } = input;
+  if (isDeploymentBrokerGrantResourceIdV1(hostedCredential.resourceId)
+    || !target || !claim || targetLinkRevision === undefined) return {};
+  return { hostedReview: { environmentRevision, targetLinkRevision, claim, priorDeployment,
+    target: `${target.pluginId}/${target.targetKind}`, targetLocalId: target.targetId,
+    ...(source ? { source: { id: source.id, revision: source.revision,
+      defaultBranch: source.repository?.repository.defaultBranch ?? undefined } } : {}) } };
 }
 
 type PrivateDeploymentReview = Pick<Extract<PrivateBrokerDeploymentEffectIntentV1, { operation: 'vercel.deploy' }>, 'operation' | 'branch' | 'commitSha'>
@@ -743,9 +838,9 @@ export function deploymentEnvironmentAttention(facts: DeploymentEnvironmentAtten
   if (facts.machineReinstalled) return { kind: 'machineReinstalled' };
   if (facts.noTarget) return { kind: 'noTarget' };
   if (facts.controller?.state === 'paused') return { kind: 'controllerPaused' };
-  // A press that ran and failed is the latest failure itself: one banner, the same before and after a reload (R15-D6).
-  const refusalIsLatestFailure = facts.latest?.state === 'failed' && facts.refusedDeploymentId === facts.latest.id;
-  if (facts.refused && !refusalIsLatestFailure) return { kind: 'actionRefused' };
+  // Once the matching receipt has an outcome, it speaks for the press (R15-D6).
+  const receiptHasOutcome = facts.latest && !openRun && facts.refusedDeploymentId === facts.latest.id;
+  if (facts.refused && !receiptHasOutcome) return { kind: 'actionRefused' };
   if (facts.latest?.state === 'failed') return { kind: 'latestFailed', deploymentId: facts.latest.id };
   // A deploy Happier could not confirm is said here once, as the rail says "Unconfirmed" (R18-D2).
   if (facts.latest?.state === 'outcome_unknown') return { kind: 'latestUnknown', deploymentId: facts.latest.id };
@@ -826,14 +921,7 @@ export function readDeploymentRefusalRecovery(
   const detailsCause = isRecord(details) ? details.failureCause : undefined;
   const cause = context?.failureCause ?? (detailsCause === undefined ? undefined : ActionFailureCauseV1Schema.safeParse(detailsCause).data);
   const recovery = readDeploymentRefusalRecoveryText(cause?.errorCode === 'deployment_image_rate_limited'
-    ? cause.errorCode : errorCode, details, request, cause);
-  if (recovery?.nextAction.destination === 'registryCredentials') {
-    const registry = cause && 'nativeErrorReason' in cause && cause.nativeErrorReason === 'docker_hub'
-      ? 'Docker Hub' : t('projects.deployments.settingsSections.registryGenericName');
-    return { ...recovery, remedy: t('projects.deployments.settingsSections.registryRateLimited', {
-      registry, machine: context?.machine ?? t('machine.thisMachineInSentence'),
-    }), nextAction: { ...recovery.nextAction, label: t('projects.deployments.settingsSections.registryTitle') } };
-  }
+    ? cause.errorCode : errorCode, details, request, cause, { machine: context?.machine });
   if (!recovery) return null;
   const { destination, machineId } = recovery.nextAction;
   const reason = destination === 'machineAdminAccess' && machineId && causeCode

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 
 import { PUBLIC_RELEASE_RING_IDS, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 
-import { resolveRelayRuntimeDefaults } from './relayRuntime.js';
+import { resolveLocalRelayRuntimeDefaults } from './relayRuntime.js';
 import { parseEnvText } from './selfHostServerEnv.js';
 
 const MAX_EPHEMERAL_PORT_ATTEMPTS = 10;
@@ -15,13 +15,15 @@ async function readRelayPortForChannel(params: Readonly<{
   mode: 'user' | 'system';
   channel: PublicReleaseRingId;
   homeDir: string;
+  installRoot?: string;
 }>): Promise<number | null> {
-  const defaults = resolveRelayRuntimeDefaults({
+  const defaults = await resolveLocalRelayRuntimeDefaults({
     platform: params.platform,
     mode: params.mode,
     channel: params.channel,
     homeDir: params.homeDir,
   });
+  if (defaults.installRoot === params.installRoot) return null;
   const envPath = join(defaults.configDir, 'server.env');
   if (!existsSync(envPath)) return null;
   const text = await readFile(envPath, 'utf8').catch(() => '');
@@ -34,6 +36,7 @@ export async function readSiblingRelayPorts(params: Readonly<{
   mode: 'user' | 'system';
   channel: PublicReleaseRingId;
   homeDir: string;
+  installRoot?: string;
 }>): Promise<ReadonlySet<number>> {
   const ports = new Set<number>();
   for (const channel of PUBLIC_RELEASE_RING_IDS) {
@@ -77,6 +80,7 @@ export async function resolveNonCollidingRelayPort(params: Readonly<{
   defaultPort: number;
   configuredPort: number | null;
   explicitConfiguredPort?: boolean;
+  installRoot?: string;
 }>): Promise<number> {
   const siblingPorts = await readSiblingRelayPorts(params);
   // A configured port may currently be held by this runtime because update planning happens

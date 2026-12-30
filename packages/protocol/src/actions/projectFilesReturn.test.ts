@@ -55,9 +55,9 @@ describe('reviewed Project files return', () => {
       sessionId: 'session-1', machineId: 'host', returnId: 'return-1', paths: ['src'],
     }, context)).resolves.toEqual({ ok: true, result: { appliedPaths: ['src/unrelated.ts'], conflicts: [{ path: 'src/file.ts', code: 'both_changed' }] } });
     await expect(executor.execute('session.workspace.return.apply', {
-      sessionId: 'session-1', machineId: 'host', returnId: 'return-1', paths: ['src/file.ts'],
-      replaceConflictPaths: ['src/file.ts'],
-    }, context)).resolves.toEqual({ ok: true, result: { appliedPaths: ['src/file.ts'], conflicts: [] } });
+      sessionId: 'session-1', machineId: 'host', returnId: 'return-1', paths: ['src/file.ts '],
+      replaceConflictPaths: ['src/file.ts '],
+    }, context)).resolves.toEqual({ ok: true, result: { appliedPaths: ['src/file.ts '], conflicts: [] } });
     hostChangedAfterReview = true;
     await expect(executor.execute('session.workspace.return.apply', {
       sessionId: 'session-1', machineId: 'host', returnId: 'return-1', paths: ['src'],

@@ -1,3 +1,4 @@
+import type { SessionStopIntent } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { TranscriptToolCalls } from '@happier-dev/protocol/sessions/metadata/transcriptToolCalls';
 import type { SessionReadStateAction } from '@/sync/domains/session/readState/sessionReadState';
@@ -86,11 +87,13 @@ export type SessionActionTarget = Readonly<{
     isOwnedByCurrentUser: boolean;
     canUnarchive: boolean;
     canStop: boolean;
+    canStopAfterPresenceExpiry: boolean;
     canArchive: boolean;
     canRename: boolean;
     /** Owner-private field edits require a readable same-Home owner projection. */
     canWriteOwnerMetadata: boolean;
     canClearStatus?: boolean;
+    answersWorkerQuestions: boolean;
     /** The Session's own choice. Absent follows the default. */
     toolCallsOverride?: TranscriptToolCalls | null;
     canResume: boolean;
@@ -104,6 +107,7 @@ export type SessionActionTarget = Readonly<{
 
 export type SessionActionOperationResult = Readonly<Pick<ActionExecuteFailure, 'failureCause' | 'effectAttempted' | 'requestId'> & {
     success: boolean;
+    stopped?: boolean;
     message?: string;
     code?: string;
     details?: unknown;
@@ -131,12 +135,12 @@ export type SessionActionExecutionOperations = Readonly<{
         hideInactiveSessions: boolean;
         isPinned: boolean;
         archiveAfterStop: 'always' | 'never';
-        stopSession: () => Promise<SessionActionOperationResult>;
+        stopSession: (stopIntent?: SessionStopIntent) => Promise<SessionActionOperationResult>;
         archiveSession: (operation?: SessionArchiveOperation) => Promise<SessionActionOperationResult>;
         stopErrorMessage: string;
         archiveErrorMessage: string;
     }) => Promise<void | false>;
-    stopSession?: (sessionId: string, opts?: Readonly<{ serverId?: string | null; signal?: AbortSignal; expectedAccountId?: string }>) => Promise<SessionActionOperationResult>;
+    stopSession?: (sessionId: string, opts?: Readonly<{ serverId?: string | null; signal?: AbortSignal; expectedAccountId?: string; stopIntent?: SessionStopIntent }>) => Promise<SessionActionOperationResult>;
     archiveSession?: (sessionId: string, opts?: Readonly<{ serverId?: string | null; alsoArchiveReports?: boolean; archiveOperation?: SessionArchiveOperation }>) => Promise<SessionActionOperationResult>;
     unarchiveSession?: (sessionId: string, opts?: Readonly<{ serverId?: string | null }>) => Promise<SessionActionOperationResult>;
     setSessionAnswersWorkerQuestions?: (sessionId: string, enabled: boolean, opts?: Readonly<{ serverId?: string | null }>) => Promise<Readonly<{ ok: boolean; error?: string }>>;

@@ -6,7 +6,9 @@ import { areSessionMachineTargetInputsEqual, resolveDisplayIdentityForSessionFro
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, captureServerProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
+import { readSessionListRowsForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import {
     readSessionRuntimePresentationFreshnessExpirations,
 } from '@/sync/domains/session/attention/runtimePresentation';
@@ -99,10 +101,15 @@ export function createProjectsTreeCheckoutFactsSelector(refs: readonly Workspace
         if (checkoutsByScope.has(old.scopeKey)) affected.add(old.scopeKey);
     };
 
-    const place = (state: ProjectsTreeCheckoutFactsState, serverId: string, sessionId: string, affected: Set<string>) => {
+    const place = (
+        state: ProjectsTreeCheckoutFactsState,
+        serverId: string,
+        sessionId: string,
+        row: SessionListRenderableSession | undefined,
+        affected: Set<string>,
+    ) => {
         const address = JSON.stringify([serverId, sessionId]);
         removePlacement(address, affected);
-        const row = state.sessionListRowsByServerId[serverId]?.[sessionId];
         if (!row) return;
         const direct = state.sessions[sessionId];
         const metadata = direct && areServerProfileIdentifiersEquivalent(direct.serverId, serverId)
@@ -150,9 +157,16 @@ export function createProjectsTreeCheckoutFactsSelector(refs: readonly Workspace
         }
         const affected = new Set<string>();
         const delta = state.sessionListRenderableDelta;
+        const resolveScopeId = captureServerProfileScopeResolver();
+        const rowsByHome = new Map(serverIds.map(serverId => [serverId,
+            readSessionListRowsForServerId(state.sessionListRowsByServerId, serverId, resolveScopeId)] as const));
+        const placeSession = (serverId: string, sessionId: string) =>
+            place(state, serverId, sessionId, rowsByHome.get(serverId)?.[sessionId], affected);
         // A different Home's arrivals do not change this tree's placement inputs.
-        const rowsChanged = serverIds.some(serverId => previousState?.sessionListRowsByServerId[serverId] !== state.sessionListRowsByServerId[serverId])
-            || previousState?.sessions !== state.sessions;
+        const previousRows = previousState?.sessionListRowsByServerId;
+        const rowsChanged = previousState?.sessions !== state.sessions
+            || previousRows !== state.sessionListRowsByServerId && serverIds.some(serverId =>
+                readSessionListRowsForServerId(previousRows, serverId, resolveScopeId) !== rowsByHome.get(serverId));
         const canApplyDelta = previousRevision !== null && delta.revision === previousRevision + 1;
         // Placement reads only the Machine facts its target resolver names; heartbeats and daemon
         // publications replace Machine records without moving any Session.
@@ -177,20 +191,20 @@ export function createProjectsTreeCheckoutFactsSelector(refs: readonly Workspace
                 scmScopeKeys.add(scope);
             }
             for (const serverId of serverIds) {
-                for (const sessionId of Object.keys(state.sessionListRowsByServerId[serverId] ?? {})) place(state, serverId, sessionId, affected);
+                for (const sessionId of Object.keys(rowsByHome.get(serverId) ?? {})) placeSession(serverId, sessionId);
             }
         } else if (canApplyDelta) {
             for (const serverId of serverIds) {
-                for (const sessionId of delta.removedSessionIds) place(state, serverId, sessionId, affected);
-                for (const sessionId of delta.changedSessionIds) place(state, serverId, sessionId, affected);
-                for (const sessionId of delta.hydratedSessionIds ?? []) place(state, serverId, sessionId, affected);
+                for (const sessionId of delta.removedSessionIds) placeSession(serverId, sessionId);
+                for (const sessionId of delta.changedSessionIds) placeSession(serverId, sessionId);
+                for (const sessionId of delta.hydratedSessionIds ?? []) placeSession(serverId, sessionId);
             }
         }
         if (!rebuild && change.scmScopeKey) {
             if (checkoutsByScope.has(change.scmScopeKey)) affected.add(change.scmScopeKey);
             for (const address of [...addressesByInputScope.get(change.scmScopeKey) ?? []]) {
                 const placement = placementByAddress.get(address)!;
-                place(state, placement.serverId, placement.sessionId, affected);
+                placeSession(placement.serverId, placement.sessionId);
             }
         }
         if (change.mobileSurfaceKey) for (const scope of scopesByMobileSurfaceKey.get(change.mobileSurfaceKey) ?? []) affected.add(scope);
@@ -206,7 +220,7 @@ export function createProjectsTreeCheckoutFactsSelector(refs: readonly Workspace
             let scopeWakeAtMs: number | null = null;
             for (const address of membersByScope.get(scope) ?? []) {
                 const placement = placementByAddress.get(address)!;
-                const row = state.sessionListRowsByServerId[placement.serverId]?.[placement.sessionId];
+                const row = rowsByHome.get(placement.serverId)?.[placement.sessionId];
                 if (!row) continue;
                 const runtimeInput = { ...row, hasPendingUserMessages: (row.pendingCount ?? 0) > 0, nowMs };
                 const status = resolveWorkStatusTone({ kind: 'session', facts: readSessionWorkStatusFacts(

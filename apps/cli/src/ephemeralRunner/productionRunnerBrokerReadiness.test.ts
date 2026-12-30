@@ -1,7 +1,8 @@
+import fastify from 'fastify';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import axios from 'axios';
-import { createRunnerBrokerReadinessApplicationLifecycle } from '@/daemon/peer/mediation/loopback/runnerBrokerReadinessApplication';
+import { registerRunnerBrokerReadinessApplication } from '@/daemon/peer/mediation/loopback/runnerBrokerReadinessApplication';
 import { RunnerBrokerReadinessResponseV1Schema } from '@happier-dev/protocol/teams/credentials/readinessV1';
 import { checkRunnerBrokerNonInferenceReadiness } from './runnerBrokerReadinessClient';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -206,7 +207,8 @@ describe('production Runner broker readiness', () => {
     const address = sourceApi.address();
     if (!address || typeof address === 'string') throw new Error('Missing source API address');
     const sourceUrl = `http://127.0.0.1:${address.port}`;
-    const broker = createRunnerBrokerReadinessApplicationLifecycle({
+    const broker = fastify();
+    registerRunnerBrokerReadinessApplication(broker, {
       authorize: async request => RunnerBrokerReadinessResponseV1Schema.parse((await axios.post(`${sourceUrl}/authorize`, request)).data),
       checkLocalCurrentness: async ({ selection, modelId }, signal) => await resolveRunnerCredentialSelectionCurrentness({
         registeredMachineId: 'broker-machine', selection, modelId, signal,
@@ -215,7 +217,10 @@ describe('production Runner broker readiness', () => {
       }),
     });
     try {
-      const localPort = await broker.ensureListening();
+      await broker.listen({ host: '127.0.0.1', port: 0 });
+      const brokerAddress = broker.server.address();
+      if (!brokerAddress || typeof brokerAddress === 'string') throw new Error('Missing readiness broker address');
+      const localPort = brokerAddress.port;
       let brokerStatus: number | undefined;
       const failed = await checkProductionRunnerBrokerReadiness({ ...checkInput,
         transportCheck: async input => await checkRunnerBrokerNonInferenceReadiness({ ...input,
@@ -231,7 +236,7 @@ describe('production Runner broker readiness', () => {
         failureCause: { errorCode: 'ERR_BAD_RESPONSE', httpStatus: 503 } });
       expect(JSON.stringify(failed)).not.toContain('ambient private');
     } finally {
-      await broker.stop();
+      await broker.close();
       sourceApi.closeAllConnections();
       await new Promise<void>(resolve => sourceApi.close(() => resolve()));
     }
@@ -363,7 +368,7 @@ describe('production Runner broker readiness', () => {
       expect(admitTeamCredentialSourceModelRowsV1(projected)).toMatchObject({ status: 'success' });
       const group = projected.groups[0];
       const row = group?.rows[0];
-      if (!group?.sourceRevision || !row?.application || !group.sourceAuthority) throw new Error(`Expected authoritative external Provider row: ${JSON.stringify(projected)}`);
+      if (!group?.sourceRevision || !row?.application || !('implementationIdentity' in row.application) || !group.sourceAuthority) throw new Error(`Expected authoritative external Provider row: ${JSON.stringify(projected)}`);
       const selection = { v: 1 as const, resourceId: 'resource-1', brokerMachineId: 'broker-machine', revision: 9, application: row.application, sourceRevision: group.sourceRevision };
       const resource = TeamCredentialResourceSummaryV1Schema.parse({
         id: selection.resourceId, teamId: 'team-1', custodianAccountId: 'custodian', sourceOwnerDisplayName: null,
@@ -407,7 +412,8 @@ describe('production Runner broker readiness', () => {
       // The persisted observation adapter performs a genuine failing OS read.
       // Every source catalog/eligibility/currentness owner above it stays real.
       failCatalogRead = true;
-      const readinessBroker = createRunnerBrokerReadinessApplicationLifecycle({
+      const readinessBroker = fastify();
+      registerRunnerBrokerReadinessApplication(readinessBroker, {
         authorize: async request => RunnerBrokerReadinessResponseV1Schema.parse({ v: 1,
           binding: { homeServerIdentityId: request.homeServerIdentityId, activationId: request.activationId,
             launchManifestCommitment: request.launchManifestCommitment, resourceId: request.resourceId,
@@ -416,7 +422,10 @@ describe('production Runner broker readiness', () => {
         checkLocalCurrentness: ({ modelId }) => currentness(modelId),
       });
       try {
-        const localPort = await readinessBroker.ensureListening();
+        await readinessBroker.listen({ host: '127.0.0.1', port: 0 });
+        const brokerAddress = readinessBroker.server.address();
+        if (!brokerAddress || typeof brokerAddress === 'string') throw new Error('Missing readiness broker address');
+        const localPort = brokerAddress.port;
         let brokerStatus: number | undefined;
         const refused = await checkProductionRunnerBrokerReadiness({ ...checkInput,
           transportCheck: async input => await checkRunnerBrokerNonInferenceReadiness({ ...input,
@@ -429,7 +438,7 @@ describe('production Runner broker readiness', () => {
         expect(brokerStatus).toBe(200);
         expect(refused).toMatchObject({ status: 'denied', reason: 'source_unavailable', failureCause: { errorCode: 'EISDIR' } });
         expect(JSON.stringify(refused)).not.toContain(brokerHome);
-      } finally { await readinessBroker.stop(); }
+      } finally { await readinessBroker.close(); }
       failCatalogRead = false;
       resource.enabled = false;
       expect(await checkProductionRunnerBrokerReadiness(checkInput)).toEqual({ status: 'denied', reason: 'source_unavailable' });

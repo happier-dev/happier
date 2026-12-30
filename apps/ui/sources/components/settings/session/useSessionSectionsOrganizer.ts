@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { resolveAnchoredListMoveV1 } from '@happier-dev/protocol/actions/anchoredListOrderV1';
 import type { EntityDragScopeV1 } from '@happier-dev/protocol/plugins/ui';
 
@@ -160,20 +161,18 @@ export function useSessionSectionsOrganizer() {
       }),
     [run],
   );
-  const archive = React.useCallback(
-    (sectionId: string) =>
-      run(async (home) => {
-        const row = latest.current.rows.find(candidate => candidate.sectionId === sectionId);
-        if (!row || !(await confirmSessionFolderArchive(row.title, row.memberCount))) return;
-        presentSessionSectionArchiveOutcome(
-          await archiveSessionSection({
-            scope: await requireSessionOrganizationMutationScope(home),
-            sectionId,
-          }),
-        );
-      }),
-    [run],
-  );
+  const archiveSection = React.useCallback(async (sectionId: string) => {
+    await run(async (home) => {
+      const { rows, viewState } = latest.current;
+      const row = rows.find(candidate => candidate.sectionId === sectionId);
+      if (!row) return;
+      const scope = await requireSessionOrganizationMutationScope(home);
+      const section = { address: { serverId: home, sectionId }, viewState };
+      if (!await confirmSessionFolderArchive(row.memberCount, section)) return;
+      presentSessionSectionArchiveOutcome(await archiveSessionSection({ scope, sectionId }));
+    });
+  }, [run]);
+  const [, archive] = useHappyAction(archiveSection);
 
   const dragScope = React.useMemo(
     (): EntityDragScopeV1 | null =>

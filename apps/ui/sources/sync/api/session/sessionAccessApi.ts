@@ -1,9 +1,11 @@
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { bindSessionAccessActionHttpRequestV1, isSessionAccessActionIdV1 } from '@happier-dev/protocol/actions/sessionAccessActionFamily';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
+import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { SessionGrantMutationV1Schema, type SessionGrantIntentV1, type SessionGrantMutationV1 } from '@happier-dev/protocol/sessions/access/sessionAccessGrantV1';
 import { sealPreparedSessionGrantRecipientV1, SessionRecipientEnvelopeBindingError } from '@happier-dev/protocol/sessions/access/sessionRecipientEnvelopeBindingV1';
-import { PrepareSessionGrantRecipientRequestV1Schema, RemoveSessionAccessGrantRequestV1Schema, SessionAccessGrantsListResponseV1Schema, SetSessionAccessContextRequestV1Schema, SetSessionAccessGrantResponseV1Schema, RemoveSessionAccessGrantResponseV1Schema, SetSessionAccessContextResponseV1Schema, ResolveSessionAccessPrincipalsRequestV1Schema, ResolveSessionAccessPrincipalsResponseV1Schema, type SessionAccessPrincipalSummaryV1, type SessionAccessCreationDecisionV1, type SessionAccessCreationRefusalV1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
+import { PrepareSessionGrantRecipientRequestV1Schema, RemoveSessionAccessGrantRequestV1Schema, SessionAccessGrantsListResponseV1Schema, SetSessionAccessContextRequestV1Schema, SetSessionAccessGrantResponseV1Schema, RemoveSessionAccessGrantResponseV1Schema, SetSessionAccessContextResponseV1Schema, ResolveSessionAccessPrincipalsRequestV1Schema, ResolveSessionAccessPrincipalsResponseV1Schema, type RemoveSessionAccessGrantRequestV1, type SessionAccessPrincipalSummaryV1, type SessionAccessCreationDecisionV1, type SessionAccessCreationRefusalV1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { SessionPublicLinkGetActionResultV1Schema, SessionPublicLinkRemoveActionResultV1Schema, SessionPublicLinkCreateActionInputV1Schema, SessionPublicLinkCreateActionResultV1Schema, projectSessionPublicLinkActionResultV1, projectSessionPublicLinkCreateActionResultV1 } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
@@ -19,7 +21,6 @@ import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestrat
 import { createOperationAccountCurrentnessSource } from '@/sync/runtime/orchestration/serverScopedRpc/fetchSessionByIdWithServerScope';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { readSessionSnapshotForAuthority, SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
-import { readTransferableSessionKey } from '@/sync/encryption/readTransferableSessionDataKey';
 import { encryptDataKeyForPublicShare } from '@/sync/encryption/publicShareEncryption';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { readOwnTransferableSessionKey } from './refreshOwnSessionDataKey';
@@ -41,9 +42,11 @@ import { readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePl
 import { readServedSessionKeyRow } from './servedSessionKeyRow';
 
 /** Batch preview from the same Home policy owner that admits a grant. Older Homes fail closed. */
-export async function inspectSessionAccessCandidates(options: SessionAccessRequestOptions & Readonly<{
+export async function inspectSessionAccessCandidates(options: Pick<SessionAccessRequestOptions, 'scope' | 'signal' | 'isCurrent'> & Readonly<{
     sessionId: string;
     subjects: readonly PrincipalRefV1[];
+    includeRecipientReadAccess?: boolean;
+    includeTeamSignIn?: boolean;
 }>) {
     const check = () => {
         if (options.signal?.aborted || options.isCurrent?.() === false) throw new SessionAccessApiError('session_access_stale_scope');
@@ -52,8 +55,13 @@ export async function inspectSessionAccessCandidates(options: SessionAccessReque
         activeRequest: async () => { throw new SessionAccessApiError('session_access_stale_scope'); },
     }, async (authority) => {
         check();
-        const body = SessionAccessCandidatesInspectRequestV1Schema.parse({ v: 1, sessionId: options.sessionId, subjects: options.subjects });
-        const response = await authority.request('/v2/sessions/access-candidates/inspect', {
+        const body = SessionAccessCandidatesInspectRequestV1Schema.parse({
+            v: 1, sessionId: options.sessionId, subjects: options.subjects, includeRecipientReadAccess: options.includeRecipientReadAccess,
+        });
+        const path = options.includeTeamSignIn
+            ? '/v2/sessions/access-candidates/inspect?includeTeamSignIn=1'
+            : '/v2/sessions/access-candidates/inspect';
+        const response = await authority.request(path, {
             method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: options.signal,
         });
         check();
@@ -114,9 +122,12 @@ async function withdrawFromShareStatement(params: Readonly<{
         const snapshot = await params.readSnapshot();
         params.check();
         if ((snapshot.session.encryptionMode ?? 'e2ee') === 'plain') return;
-        const key = await readTransferableSessionKey({
+        const key = await readOwnTransferableSessionKey({
+            authority: params.authority,
+            sessionId: params.sessionId,
             session: snapshot.servedKeyRow ?? null,
-            encryption: params.authority.context.encryption,
+            check: params.check,
+            signal: params.signal,
         });
         params.check();
         if (!key) {
@@ -189,7 +200,7 @@ async function readSessionShareSnapshot(params: Readonly<{
 
 type MissingShareSessionKey = 'historical' | 'unavailable';
 
-function classifyMissingShareSessionKey(snapshot: Awaited<ReturnType<typeof readSessionShareSnapshot>>): MissingShareSessionKey {
+function classifyMissingShareSessionKey(snapshot: Pick<Awaited<ReturnType<typeof readSessionShareSnapshot>>, 'accountEncryptionMode' | 'session'>): MissingShareSessionKey {
     return snapshot.accountEncryptionMode === 'plain' && isSessionAccessOwner(snapshot.session.access, snapshot.session.accessLevel)
         ? 'historical'
         : 'unavailable';
@@ -209,6 +220,24 @@ export async function readPublicLinkPreparationSnapshot(params: Parameters<typeo
     const failure = session.encryptionMode !== 'plain' && missing && classifyMissingShareSessionKey(snapshot) === 'historical'
         ? new HistoricalSessionSharingError() : undefined;
     return { session, failure };
+}
+
+/** Prepare the shared tuple only after the grant or publication has been admitted. */
+async function prepareSessionShareSnapshot(
+    params: Parameters<typeof readSessionShareSnapshot>[0],
+    snapshot: Awaited<ReturnType<typeof readSessionShareSnapshot>>,
+) {
+    if (readSessionMetadataLayoutVersion(snapshot.session.metadataLayoutVersion) !== 0) return snapshot;
+    await migrateSessionForSharing({
+        scope: params.authority.scope,
+        sessionId: params.sessionId,
+        isCurrent: () => { params.check(); return true; },
+    });
+    params.check();
+    return snapshot.session.encryptionMode === 'plain' ? snapshot : {
+        ...snapshot,
+        servedKeyRow: await readServedSessionKeyRow(params),
+    };
 }
 
 async function materializeSessionGrant(params: Readonly<{
@@ -232,24 +261,22 @@ async function materializeSessionGrant(params: Readonly<{
             throw new SessionAccessApiError('session_access_stale_scope');
         }
     };
-    const snapshot = await readSessionShareSnapshot({ ...params, check: checkEncryptionScope });
-    // Sharing a historical tuple first needs its owner/private split. This is
-    // preparation of the admitted grant, including generic approval replay;
-    // no mounted control may migrate before grant admission. The tuple owner
-    // rechecks ownership, currentness and CAS from the actual stored tuple.
-    const requiresLayoutMigration = readSessionMetadataLayoutVersion(snapshot.session.metadataLayoutVersion) === 0;
-    if (requiresLayoutMigration) {
-        await migrateSessionForSharing({ scope: params.authority.scope, sessionId: params.sessionId,
-            isCurrent: () => { checkEncryptionScope(); return true; } });
-        checkEncryptionScope();
+    const preparation = { ...params, check: checkEncryptionScope };
+    const admittedSnapshot = await readSessionShareSnapshot(preparation);
+    // Use the Home's decision before a share statement or layout migration can fail as a metadata edit.
+    if (admittedSnapshot.session.access?.capabilities.manageAccess === false) {
+        if ('atLeastView' in params.mutation && params.mutation.atLeastView) {
+            // Let the grant transaction return its own refusal without preparing an envelope.
+            return { mutation: params.mutation, missingSessionKey: null, checkCurrentness: checkEncryptionScope };
+        }
+        throw new SessionAccessApiError('session_access_forbidden', 403);
     }
+    const snapshot = await prepareSessionShareSnapshot(preparation, admittedSnapshot);
     if ((snapshot.session.encryptionMode ?? 'e2ee') === 'plain') {
         return { mutation: params.mutation, missingSessionKey: null, checkCurrentness: checkEncryptionScope };
     }
     const key = await readOwnTransferableSessionKey({ ...params, check: checkEncryptionScope,
-        session: requiresLayoutMigration
-            ? await readServedSessionKeyRow({ authority: params.authority, sessionId: params.sessionId, check: checkEncryptionScope })
-            : snapshot.servedKeyRow ?? null,
+        session: snapshot.servedKeyRow ?? null,
     });
     checkEncryptionScope();
     if (key) {
@@ -262,7 +289,9 @@ async function materializeSessionGrant(params: Readonly<{
     }
     if (!key) {
         // Only Home commit can decide whether a retained tuple can carry this grant.
-        return { mutation: params.mutation, missingSessionKey: classifyMissingShareSessionKey(snapshot), checkCurrentness: checkEncryptionScope };
+        return { mutation: params.mutation,
+            missingSessionKey: 'atLeastView' in params.mutation && params.mutation.atLeastView ? null : classifyMissingShareSessionKey(snapshot),
+            checkCurrentness: checkEncryptionScope };
     }
     const recipientAccountId = params.mutation.subject.accountId;
     const body = PrepareSessionGrantRecipientRequestV1Schema.parse({
@@ -317,7 +346,8 @@ async function materializePublicLinkCreateMaterial(params: Readonly<{
             throw new SessionAccessApiError('session_access_stale_scope');
         }
     };
-    const snapshot = await readSessionShareSnapshot({ ...params, check: checkEncryptionScope });
+    const preparation = { ...params, check: checkEncryptionScope };
+    const snapshot = await prepareSessionShareSnapshot(preparation, await readSessionShareSnapshot(preparation));
     // Authority stays with the Home transaction and with the mounted host's own
     // capability check; this leaf adds no second access decision.
     const material = generateStoredContentPublicShareMaterialV1(getRandomBytes);
@@ -443,6 +473,13 @@ export async function executeSessionAccessHttpAction(params: SessionAccessReques
             }
             if (actionId === 'session.access.grant.set') {
                 const { sessionId, requiredTeamCredential: _requiredTeamCredential, ...grant } = publicInput as Record<string, unknown> & { sessionId: string };
+                if (grant.atLeastView === true) {
+                    const snapshot = await getServerFeaturesSnapshot({ serverId: authority.scope.serverId, signal });
+                    check();
+                    if (snapshot.status !== 'ready' || readServerEnabledBit(snapshot.features, 'sharing.sessionMinimumView') !== true) {
+                        throw new SessionAccessApiError('session_access_sharing_unavailable');
+                    }
+                }
                 const materialized = await materializeSessionGrant({
                     authority,
                     check,
@@ -539,7 +576,7 @@ export async function executeSessionAccessHttpAction(params: SessionAccessReques
                     const publication = SessionPublicLinkCreateActionResultV1Schema.parse(value);
                     if (!publication.url) throw new Error('public_link_publication_unconfirmed');
                     await params.onPublicLinkIssued({ ...issuedPublicLink, shareId: publication.id,
-                        url: publication.url, audience: 'anonymous' });
+                        url: publication.url, audience: 'anonymous', subject: 'session' });
                     return projectSessionPublicLinkCreateActionResultV1(payload, issuedPublicLink,
                         SessionPublicLinkCreateActionInputV1Schema.parse(publicInput).networkOff === true, true);
                 }
@@ -547,6 +584,7 @@ export async function executeSessionAccessHttpAction(params: SessionAccessReques
                 if (actionId === 'session.access.grant.remove' || actionId === 'session.access.context.set') {
                     const removal = actionId === 'session.access.grant.remove'
                         ? RemoveSessionAccessGrantRequestV1Schema.parse(publicInput) : null;
+                    if (removal?.onlyUnapprovedView && !RemoveSessionAccessGrantResponseV1Schema.parse(result).changed) return result;
                     const sessionId = removal?.sessionId ?? SetSessionAccessContextRequestV1Schema.parse(publicInput).sessionId;
                     const change = removal?.subject.kind === 'account'
                         ? { kind: 'withdrawAccount' as const, accountId: removal.subject.accountId } : 'retainTeams';
@@ -619,7 +657,10 @@ export function createSessionAccessClient(options: SessionAccessRequestOptions &
         execute,
         list: async () => SessionAccessGrantsListResponseV1Schema.parse(await execute('session.access.grants.list', { sessionId: options.sessionId })),
         set: async (input: SessionGrantIntentV1) => SetSessionAccessGrantResponseV1Schema.parse(await execute('session.access.grant.set', { sessionId: options.sessionId, ...input })),
-        remove: async (subject: PrincipalRefV1) => RemoveSessionAccessGrantResponseV1Schema.parse(await execute('session.access.grant.remove', { sessionId: options.sessionId, subject })),
+        remove: async (subject: PrincipalRefV1, condition?: Pick<RemoveSessionAccessGrantRequestV1, 'onlyUnapprovedView'>) =>
+            RemoveSessionAccessGrantResponseV1Schema.parse(await execute('session.access.grant.remove', {
+                sessionId: options.sessionId, subject, ...condition,
+            })),
         setContext: async (primaryTeamId: string | null) => SetSessionAccessContextResponseV1Schema.parse(await execute('session.access.context.set', { sessionId: options.sessionId, primaryTeamId })),
         prepareAccess: async (recipientAccountId?: string) => SessionAccessEncryptionPrepareResultV1Schema.parse(await execute(
             recipientAccountId === undefined ? 'session.access.encryption.prepare' : 'session.access.encryption.reprepare',

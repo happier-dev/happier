@@ -24,15 +24,17 @@ import { ActionOperationGetV1ResponseSchema, FiniteCommandFailureDetailsV1Schema
 import { SESSION_TERMINAL_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/sessionTerminalActionFamily';
 import { SessionTerminalTargetV1Schema, type SessionTerminalViewTargetV1 } from '@happier-dev/protocol/terminal/workspace';
 import { decodeTerminalStreamBytesFrame, TerminalStreamReadResponseSchema } from '@happier-dev/protocol/terminal/stream';
-import { MACHINE_TERMINAL_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineTerminal';
 import { createProjectServiceDeclarationTargetIdV1, LocalServiceActionResultV1Schema, LocalServiceCopyUrlResultV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
 import type { LocalServiceManagedServiceActionTargetV1 } from '@happier-dev/protocol/local/services/actions/v1';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createEphemeralPeerRouteProofHandleV2 } from '@happier-dev/protocol';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { LocalServicePreviewNativeDirectAccessV1Schema } from '@happier-dev/protocol/local/services/preview/nativeDirect';
 import { loadIrohNodeNative } from '@happier-dev/iroh-native/node';
+import { sealOwnResourceDataKey } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { buildSessionMetadataEnvelopeCreateFields } from '../../../../apps/cli/src/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { appPaneReduce, createAppPaneState } from '../../../../apps/ui/sources/components/appShell/panes/model/appPaneReducer';
 import { buildProjectPaneScopeId } from '../../../../apps/ui/sources/components/projects/detail/projectPaneScope';
 import { registerSessionTerminalWorkspaceOwner } from '../../../../apps/ui/sources/components/sessions/terminal/sessionTerminalWorkspaceRuntime';
@@ -45,8 +47,10 @@ import { waitFor } from '../../src/testkit/timing';
 import { addFriend, setUsername } from '../../src/testkit/socialFriends';
 import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
 import type { CliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
-import { registerMachineIdentity } from '../../src/testkit/machineIdentity';
-import { createSessionWithCiphertexts } from '../../src/testkit/sessions';
+import { createTestTerminalAuth } from '../../src/testkit/auth';
+import { createMachineInstallationIdentityFixture, fetchMachineIdentities, registerMachineIdentity } from '../../src/testkit/machineIdentity';
+import { fetchJson } from '../../src/testkit/http';
+import { currentSessionContentHeaders } from '../../src/testkit/sessions';
 import { encryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
 import { runStressTasksWithConcurrencyLimit } from '../../src/testkit/stress/scenarios/runStressTasksWithConcurrencyLimit';
 import { spawnLoggedProcess } from '../../src/testkit/process/spawnProcess';
@@ -80,6 +84,8 @@ beforeAll(async () => {
     fixture = await startProjectDaemonFixture({ testDir, requestObservation: {}, advertiseRequestObservationEndpoint: true, serverEnv: {
         DATABASE_URL: databaseUrl, HAPPIER_E2E_PROVIDER_SKIP_SERVER_GENERATE: '1',
         HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: '1',
+        // A hundred unrelated computers sign in from this one address.
+        HAPPIER_AUTH_KEY_CHALLENGE_REDEEM_RATE_LIMIT_MAX: '0',
         HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED: '1',
         HAPPIER_FEATURE_SOCIAL_FRIENDS__ENABLED: '1', HAPPIER_FEATURE_SOCIAL_FRIENDS__ALLOW_USERNAME: '1',
     } });
@@ -110,7 +116,7 @@ beforeAll(async () => {
 // that reset while retaining the external server and daemon for the suite.
 beforeEach(async () => {
     if (!fixture) throw new Error('Fixture is unavailable');
-    ui = await connectUiActionClient({ serverUrl: fixture.server.baseUrl, credentials: starter.uiCredentials });
+    ui = await connectUiActionClient({ ...fixture.personActionConnection, credentials: starter.uiCredentials });
     // Enrollment already waited for the daemon's Machine control registration.
     // The UI Account must be ready after the renderer reset.
     await waitFor(() => ui!.isAccountReady(), { context: 'B UI Account readiness' });
@@ -522,28 +528,39 @@ it('TS.B.environment: two opted-in worktrees receive distinct retained ports and
     const baseUrl = fixture.server.baseUrl;
     const token = starter.credentials.token;
     const encryption = starter.credentials.encryption;
-    if (encryption.type !== 'dataKey') throw new Error('B encrypted census requires the fixture Account data key');
-    const wrap = (dataKey: Uint8Array, purpose: 'machine' | 'session') => Buffer.from(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose, dataKey,
-        recipientPublicKey: encryption.publicKey,
-        randomBytes: length => new Uint8Array(randomBytes(length)),
-    })).toString('base64');
+    const wrap = (dataKey: Uint8Array, purpose: 'machine' | 'session') => sealOwnResourceDataKey(encryption, purpose, dataKey);
+    // Like the enrolled computer: each has its own sign-in and installation, bound to the Account's content key.
+    const enrolledMachine = (await fetchMachineIdentities({ baseUrl, token })).find(machine => machine.id === machineId);
+    const contentPublicKeyFingerprint = enrolledMachine?.contentPublicKeyFingerprint;
+    if (!contentPublicKeyFingerprint) throw new Error('Enrolled computer omitted its content key fingerprint');
     const unrelatedMachines = await runStressTasksWithConcurrencyLimit(Array.from({ length: 100 }, (_, index) => index),
         16, async index => {
             const dataKey = new Uint8Array(randomBytes(32));
-            const created = await registerMachineIdentity({ baseUrl, token,
+            const signIn = await createTestTerminalAuth(baseUrl, starter.auth, starter.terminalProofSuite);
+            const created = await registerMachineIdentity({ baseUrl, token: signIn.token,
+                installation: createMachineInstallationIdentityFixture(), contentPublicKeyFingerprint,
                 metadata: encryptDataKeyBase64({ host: `unrelated-${index}`, platform: 'linux',
                     homeDir: '/home/test', happyHomeDir: '/home/test/.happier', happyCliVersion: 'test' }, dataKey),
                 dataEncryptionKey: wrap(dataKey, 'machine') });
-            expect(created.status).toBe(200);
+            expect(created.status, `unrelated computer ${index}: ${JSON.stringify((created.data as { reason?: unknown } | null)?.reason ?? null)}`).toBe(200);
             return created.machineId;
         });
+    const currentness = AccountEncryptionCurrentnessResponseSchema.parse((await fetchJson(`${baseUrl}${ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1}`,
+        { headers: { Authorization: `Bearer ${token}` } })).data);
+    const writePolicy = admitAccountWritePolicy({ mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null });
     await runStressTasksWithConcurrencyLimit(Array.from({ length: 1_000 }, (_, index) => index), 16, async index => {
         const dataKey = new Uint8Array(randomBytes(32));
-        return createSessionWithCiphertexts({ baseUrl, token,
-            metadataCiphertextBase64: encryptDataKeyBase64({ path: `/home/test/unrelated-${index}`,
-                machineId: unrelatedMachines[index % unrelatedMachines.length], host: 'unrelated', flavor: 'claude' }, dataKey),
-            dataEncryptionKeyBase64: wrap(dataKey, 'session'),
-            agentStateCiphertextBase64: encryptDataKeyBase64({ requests: {}, completedRequests: {} }, dataKey) });
+        const preparedFinalSessionId = randomUUID();
+        const created = await fetchJson(`${baseUrl}/v1/sessions`, { method: 'POST', timeoutMs: 60_000,
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...currentSessionContentHeaders },
+            body: JSON.stringify({ tag: `e2e-${preparedFinalSessionId}`, encryptionMode: 'e2ee', preparedFinalSessionId,
+                ...buildSessionMetadataEnvelopeCreateFields({ credentials: starter.credentials, accountEncryptionMode: 'e2ee', writePolicy,
+                    preparedFinalSessionId, storedContentMode: 'e2ee', encryptionKey: dataKey, encryptionVariant: 'dataKey',
+                    metadata: { path: `/home/test/unrelated-${index}`, homeDir: '/home/test', host: 'unrelated', flavor: 'claude',
+                        machineId: unrelatedMachines[index % unrelatedMachines.length] },
+                    agentState: { requests: {}, completedRequests: {} } }),
+                dataEncryptionKey: wrap(dataKey, 'session') }) });
+        expect(created.status, `unrelated Session ${index}: ${JSON.stringify(created.data)}`).toBe(200);
     });
     await Promise.all(workspaces.map(workspace => start(workspace)));
     expect(await readMarker(first.url)).toEqual(facts[0]);
@@ -702,8 +719,7 @@ describe('TS.B.composeRetire native setup', () => {
         expect(await readFile(resolve(roots[1]!, 'setup-runs'), 'utf8')).toBe('setup\n');
         console.info('[TS.B.composeRetire] reopening kept one setup effect');
         const stopped = await invoke('localServices.preview.openOrCreate', { machineId, launchTargetId: second.target.id });
-        expect(stopped).toMatchObject({ ok: false, errorCode: 'service_not_listening',
-            error: 'local_service_preview_lifecycle_refused:service_not_listening' });
+        expect(stopped).toMatchObject({ ok: false, errorCode: 'service_not_listening' });
     });
 
     it('retains failed teardown, releases only the approved root, then reconnects with scoped access', async () => {
@@ -757,8 +773,9 @@ describe('TS.B.composeRetire native setup', () => {
         expect(removed).toMatchObject({ ok: true, result: { success: true } });
         expect(teardownTrustRequests()).toEqual(oneTrustRead);
         await expect(access(roots[1]!)).rejects.toMatchObject({ code: 'ENOENT' });
+        // The removal answers first; its ports are released right after.
+        await waitFor(async () => !(physicalRoots[1]! in (await assignments()).assignments), { context: 'removed Worktree ports released' });
         const after = await assignments();
-        expect(after.assignments).not.toHaveProperty(physicalRoots[1]!);
         expect(after.assignments[physicalRoots[0]!]).toEqual(before.assignments[physicalRoots[0]!]);
         expect(await (await fetch(siblingUrl)).text()).toBe(siblingMarker);
         const retainedContainer = nativeOccurrence(roots[0]!);
@@ -812,8 +829,8 @@ it('TS.B.composeRetire: explicit removal reconciles a vanished Worktree without 
     expect([afterRefresh.ino, afterRefresh.mtimeNs]).toEqual([beforeRefresh.ino, beforeRefresh.mtimeNs]);
     expect(await action('scm.worktree.remove', { machineId, cwd: external.roots[0], worktreePath: external.roots[1],
         confirmed: true, authorizationToken: SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN }, { kind: 'machine', machineId })).toMatchObject({ success: true });
+    await waitFor(async () => !(externallyRemovedPhysicalRoot in (await assignments()).assignments), { context: 'vanished Worktree ports released' });
     const afterRemoval = await assignments();
-    expect(afterRemoval.assignments).not.toHaveProperty(externallyRemovedPhysicalRoot);
     expect(afterRemoval.assignments[retainedPhysicalRoot]).toEqual(beforeExternalRemoval.assignments[retainedPhysicalRoot]);
     expect(await (await fetch(sibling.url)).text()).toBe(siblingMarker);
 });
@@ -850,14 +867,10 @@ it('TS.B.terminal: interactive Start returns the existing service terminal witho
     await withOtherMachineManager('terminal', async otherUi => {
         const terminalIdentity = { serverId: workspaces[0]!.serverId, machineId, terminalId: terminal.terminalId };
         const readRefusal = await invokeAs(otherUi, 'machines.terminal.read', { ...terminalIdentity, byteOffset: 0 });
-        if (!readRefusal.ok) throw new Error(`Other Account terminal read failed at Action transport (${readRefusal.errorCode})`);
-        expect(MACHINE_TERMINAL_ACTION_OUTPUT_SCHEMAS['machines.terminal.read'].parse(readRefusal.result))
-            .toMatchObject({ ok: false, code: 'terminal_forbidden' });
+        expect(readRefusal).toMatchObject({ ok: false, errorCode: 'terminal_forbidden' });
         const writeRefusal = await invokeAs(otherUi, 'machines.terminal.write', { ...terminalIdentity,
             event: { t: 'key', key: 'c', modifiers: ['ctrl'] } });
-        if (!writeRefusal.ok) throw new Error(`Other Account terminal write failed at Action transport (${writeRefusal.errorCode})`);
-        expect(MACHINE_TERMINAL_ACTION_OUTPUT_SCHEMAS['machines.terminal.write'].parse(writeRefusal.result))
-            .toMatchObject({ ok: false, code: 'terminal_forbidden' });
+        expect(writeRefusal).toMatchObject({ ok: false, errorCode: 'terminal_forbidden' });
         expect(await invokeAs(otherUi, 'machines.services.logs.read', {
             serverId: workspaces[0]!.serverId, machineId, serviceId: initial.target.id,
         })).toMatchObject({ ok: false, errorCode: 'terminal_forbidden' });
@@ -1047,13 +1060,11 @@ it('TS.B.preview: two worktrees reconnect, then the same declaration locator fol
                 expect(oldGrant.body).not.toContain('foreign-marker');
             }
             const stopped = await invoke('localServices.preview.openOrCreate', request);
-            expect(stopped).toMatchObject({ ok: false, errorCode: 'service_not_listening',
-                error: 'local_service_preview_lifecycle_refused:service_not_listening' });
+            expect(stopped).toMatchObject({ ok: false, errorCode: 'service_not_listening' });
             const oldOccurrence = await invoke('localServices.preview.openOrCreate', {
                 machineId, serviceTarget: opened.preview.resource.serviceTarget,
             });
-            expect(oldOccurrence).toMatchObject({ ok: false, errorCode: 'preview_target_unresolved',
-                error: 'local_service_preview_lifecycle_refused:preview_target_unresolved' });
+            expect(oldOccurrence).toMatchObject({ ok: false, errorCode: 'preview_target_unresolved' });
         });
         const restarted = await start(workspaces[0]!);
         const restartedFacts = await (await fetch(restarted.url)).json();

@@ -324,6 +324,13 @@ describe("native password public-owner provider contract", () => {
                 nativeIdentityId: identity.id, expectedNativeIdentity: email,
             }));
             issuedProofKeys.add(createNativeAuthOneTimeOperationKeyV1("reset_plain_password", resetProof.rawBearer));
+            const preview = await app.inject({
+                method: "POST", url: "/v1/auth/password/reset/preview",
+                payload: { v: 1, token: resetProof.rawBearer },
+            });
+            expect.soft(preview.statusCode, preview.body).toBe(200);
+            expect.soft(preview.json()).toEqual({ v: 1, valid: false });
+
             const reset = await captureSqlTelemetry(() => app.inject({
                 method: "POST", url: "/v1/auth/password/reset/submit",
                 payload: { v: 1, token: resetProof.rawBearer, ...passwordSignInFixture(password) },

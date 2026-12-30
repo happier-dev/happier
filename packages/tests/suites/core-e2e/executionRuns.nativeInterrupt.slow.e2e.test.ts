@@ -92,8 +92,7 @@ it.each([
   const testDir = run.testDir(`execution-run-${scope}-interrupt-terminal`);
   const workspace = join(testDir, 'workspace');
   const native = await prepareMuseInterruptFixture(testDir, workspace, refuseInterrupt);
-  const fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite',
-    personActionSurface: 'coreAction' });
+  const fixture = await startProjectDaemonFixture({ testDir, personActionSurface: 'coreAction' });
   try {
     const account = await fixture.createAccount('standalone-interrupt-owner');
     const machine = await fixture.enrollDaemon(account, { workspaceDir: workspace, env: {
@@ -172,11 +171,13 @@ it.each([
       else expect(replaced.result).toEqual({ ok: true });
       await waitFor(async () => {
         const run = await readRun();
-        return run.turnInFlight === false;
+        return run.turnInFlight === false && run.inputTurns?.last?.inputIds.includes(localInputId) === false;
       }, { timeoutMs: 30_000, failFast: true, context: 'the replacement native turn settles' });
-      expect((await readRun()).inputTurns?.last).toMatchObject(sessionId
-        ? { state: 'completed', inputIds: [replacementInputId] }
-        : { state: 'cancelled', inputIds: [localInputId] });
+      // Detached Send uses the native input ID when the caller omits one.
+      expect((await readRun()).inputTurns?.last).toMatchObject({
+        state: 'completed',
+        inputIds: [sessionId ? replacementInputId : expect.any(String)],
+      });
       const { turnInputs } = await native.readNative();
       expect(turnInputs).toHaveLength(2);
       expect(turnInputs[1]).toEqual(expect.arrayContaining([

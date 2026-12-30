@@ -1,12 +1,21 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
 import { createIrohNodeNativeModule, IrohError } from '@happier-dev/iroh-native/node';
-import { createServer } from 'node:http';
+import { createServer, type RequestListener } from 'node:http';
+import { createServer as createHttpsServer, type ServerOptions } from 'node:https';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import { once } from 'node:events';
 import WebSocket, { WebSocketServer } from 'ws';
 import type { ServerProfile } from '@/server/serverProfiles';
-import { adoptServerProfileHomeConnectionDescriptor, getServerProfile, setServerProfileEndpointsById } from '@/server/serverProfiles';
-import { reloadConfiguration } from '@/configuration';
+import { addServerProfile, adoptServerProfileHomeConnectionDescriptor, getServerProfile, setServerProfileEndpointsById } from '@/server/serverProfiles';
+import { configuration, reloadConfiguration } from '@/configuration';
+import { buildDaemonOwnedSpawnChildEnv } from '@/daemon/spawn/daemonOwnedSpawnChildEnvironment';
+import { readStoredCredentials, writeCredentialsTokenOnly } from '@/persistence';
+import { resolveCurrentCliHomeTargetWithIroh, resolveCurrentCliHomeTargetWithProfile } from '@/server/homeTarget';
+import { applyEphemeralServerSelectionFromPrefixArgs, applyServerSelectionFromArgs } from '@/server/serverSelection';
+import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { resolveServerProfileApiUrl } from '@/configuration/serverSelection';
@@ -14,6 +23,7 @@ import { captureServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client
 import { logger } from '@/ui/logger';
 import { readHomeCarrierAdmissionHeaders } from '@/utils/proxy/homeCarrierAdmission';
 import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { createEphemeralTlsServerFixture } from '../../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 
 const axiosGet = vi.hoisted(() => vi.fn());
 // Axios is the HTTP boundary; its public defaults also back the credential wrapper.
@@ -22,7 +32,7 @@ vi.mock('axios', async importOriginal => {
   return { ...actual, default: { ...actual.default, get: axiosGet } };
 });
 
-import { prepareDaemonHomeIrohTransport } from './daemonHomeIrohTransport';
+import { prepareDaemonHomeIrohTransport, resolveCurrentDaemonHomeProfile } from './daemonHomeIrohTransport';
 import { createDaemonMachineIrohRuntime } from './daemonMachineIrohRuntime';
 
 const profile: ServerProfile = {
@@ -45,12 +55,11 @@ let envScope: ReturnType<typeof createEnvKeyScope>;
 beforeEach(async () => {
   homeDir = await createTempDir('happier-daemon-startup-profile-');
   envScope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
-    'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
+    'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID']);
   envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined,
     HAPPIER_SERVER_URL: undefined, HAPPIER_LOCAL_SERVER_URL: undefined,
     HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
   reloadConfiguration();
-  await saveHomeProfile(profile);
 });
 
 async function saveHomeProfile(saved: ServerProfile) {
@@ -73,11 +82,12 @@ async function prepareSavedHomeTransport(input: Parameters<typeof prepareDaemonH
   return await prepareDaemonHomeIrohTransport(input);
 }
 
-async function startHomeListener(upstreamAttempt: number) {
-  const server = createServer((_request, response) => {
+async function startHomeListener(upstreamAttempt: number, tls?: ServerOptions) {
+  const reply: RequestListener = (_request, response) => {
     response.setHeader('content-type', 'application/json');
     response.end(JSON.stringify({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_expected' } }, upstreamAttempt }));
-  });
+  };
+  const server = tls ? createHttpsServer(tls, reply) : createServer(reply);
   const websocket = new WebSocketServer({ server });
   websocket.on('connection', socket => {
     socket.send(String(upstreamAttempt));
@@ -85,7 +95,7 @@ async function startHomeListener(upstreamAttempt: number) {
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Expected loopback listener');
-  return { server, runtimeOrigin: `http://127.0.0.1:${address.port}` };
+  return { server, runtimeOrigin: `${tls ? 'https' : 'http'}://127.0.0.1:${address.port}` };
 }
 
 afterEach(async () => {
@@ -97,7 +107,476 @@ afterEach(async () => {
   await removeTempDir(homeDir);
 });
 
+describe('daemon saved sign-in route', () => {
+  const announced = 'https://ingress.example.test';
+  const saved = 'http://127.0.0.1:38001';
+  const nativeOrigin = 'http://127.0.0.1:38002';
+  const token = 'paired-home-token';
+
+  async function signInAt(address: string, withIroh = false, clientCertificate?: ServerProfile['clientCertificate']) {
+    if (clientCertificate) {
+      await addServerProfile({ name: 'Saved Home', serverUrl: address, webappUrl: address, use: true, clientCertificate });
+      reloadConfiguration();
+    } else {
+      await applyServerSelectionFromArgs(['--server-url', address, '--persist']);
+    }
+    const id = configuration.activeServerId;
+    await writeCredentialsTokenOnly({ token });
+    await adoptServerProfileHomeConnectionDescriptor({
+      expectedProfileId: id,
+      observation: 'exact',
+      descriptor: { v: 1, revision: 1, homeServerIdentityId: 'srv_expected',
+        canonicalServerUrl: profile.serverUrl, endpoints: [
+          { kind: 'https', url: announced },
+          ...(withIroh ? [{ kind: 'iroh' as const, endpointId: 'a'.repeat(64) }] : []),
+        ],
+      },
+    });
+    envScope.patch({ HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined,
+      HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
+    reloadConfiguration();
+    return id;
+  }
+
+  it.each(['offline', 'different Home'] as const)(
+    'uses the announced route when the named saved route fails with %s',
+    async failure => {
+      const address = saved;
+      const id = await signInAt(address);
+      if (failure === 'offline') {
+        envScope.patch({ HAPPIER_SERVER_URL: address });
+        reloadConfiguration();
+      } else {
+        const { rest } = await applyEphemeralServerSelectionFromPrefixArgs(['--server-url', address, 'daemon', 'start-sync']);
+        expect(rest).toEqual(['daemon', 'start-sync']);
+      }
+      expect(configuration.activeServerId).toBe(id);
+      const credentials = await readStoredCredentials();
+      expect(credentials?.token).toBe(token);
+      const fetchBoundary = vi.fn<typeof fetch>(async url => {
+        if (String(url) === announced + '/v1/features') return features();
+        if (failure === 'different Home') return features('srv_wrong');
+        throw new TypeError('Connection refused');
+      });
+      vi.stubGlobal('fetch', fetchBoundary);
+      axiosGet.mockResolvedValue({ status: 200 });
+      const transport = await prepareDaemonHomeIrohTransport({
+        runtime: null, profile: await resolveCurrentDaemonHomeProfile(), token: credentials?.token,
+      });
+      try {
+        expect(resolveServerHttpBaseUrl()).toBe(announced);
+        expect(fetchBoundary.mock.calls.map(([url]) => url)).toEqual([
+          address + '/v1/features', announced + '/v1/features',
+        ]);
+        expect(axiosGet.mock.calls.map(([url]) => url)).toEqual([announced + '/v1/auth/ping']);
+        const env = buildDaemonOwnedSpawnChildEnv();
+        expect(env.HAPPIER_PUBLIC_SERVER_URL).toBe(profile.serverUrl);
+        expect(env.HAPPIER_LOCAL_SERVER_URL).toBe(announced);
+      } finally {
+        await transport.release();
+      }
+    },
+  );
+
+  it.each(['environment', 'prefix'] as const)(
+    'reports missing files at the named saved route and retries there (%s)',
+    async source => {
+      const address = 'https://saved.example.test';
+      await signInAt(address);
+      if (source === 'environment') {
+        envScope.patch({ HAPPIER_SERVER_URL: address });
+        reloadConfiguration();
+      } else {
+        await applyEphemeralServerSelectionFromPrefixArgs(['--server-url', address, 'daemon', 'start-sync']);
+      }
+
+      let filesAvailable = true;
+      const fetchBoundary = vi.fn<typeof fetch>(async url => {
+        if (String(url) === address + '/v1/features' && !filesAvailable) {
+          throw new HomeClientCertificateUnavailableError('missing');
+        }
+        return features();
+      });
+      vi.stubGlobal('fetch', fetchBoundary);
+      axiosGet.mockResolvedValue({ status: 200 });
+      const transport = await prepareDaemonHomeIrohTransport({
+        runtime: null, profile: await resolveCurrentDaemonHomeProfile(), token,
+      });
+      try {
+        expect(resolveServerHttpBaseUrl()).toBe(address);
+        filesAvailable = false;
+        fetchBoundary.mockClear();
+        await expect(transport.reacquire()).resolves.toMatchObject({
+          status: 'server_unreachable',
+          failure: { code: 'client_certificate_unavailable', reason: 'missing', retryable: true },
+        });
+        expect(fetchBoundary.mock.calls.map(([url]) => url)).toEqual([address + '/v1/features']);
+        expect(resolveServerHttpBaseUrl()).toBe(address);
+
+        filesAvailable = true;
+        await expect(transport.reacquire()).resolves.toEqual({ status: 'ready' });
+        expect(fetchBoundary.mock.calls.map(([url]) => url)).toEqual([
+          address + '/v1/features', address + '/v1/features',
+        ]);
+        expect(resolveServerHttpBaseUrl()).toBe(address);
+      } finally {
+        await transport.release();
+      }
+    },
+  );
+
+  it('tries the announced endpoint first when the environment names the saved canonical address', async () => {
+    await signInAt(profile.serverUrl);
+    envScope.patch({ HAPPIER_SERVER_URL: profile.serverUrl });
+    reloadConfiguration();
+
+    const fetchBoundary = vi.fn<typeof fetch>(async () => features());
+    vi.stubGlobal('fetch', fetchBoundary);
+    axiosGet.mockResolvedValue({ status: 200 });
+    const transport = await prepareDaemonHomeIrohTransport({
+      runtime: null, profile: await resolveCurrentDaemonHomeProfile(), token,
+    });
+    try {
+      expect(resolveServerHttpBaseUrl()).toBe(announced);
+      expect(fetchBoundary.mock.calls.map(([url]) => url)).toEqual([announced + '/v1/features']);
+      expect(axiosGet.mock.calls.map(([url]) => url)).toEqual([announced + '/v1/auth/ping']);
+    } finally {
+      await transport.release();
+    }
+  });
+
+  it('hands the verified saved route to a Session Host that reconnects over the announced address', async () => {
+    await signInAt(saved);
+    const credentials = await readStoredCredentials();
+    expect(credentials?.token).toBe(token);
+    const cancellation = new AbortController();
+    const fetchBoundary = vi.fn<typeof fetch>(async url => {
+      if (String(url) === saved + '/v1/features') return features();
+      if (fetchBoundary.mock.calls.length > 1 && !fetchBoundary.mock.calls.some(([previous]) => previous === saved + '/v1/features')) {
+        cancellation.abort(); // Without a second candidate, stop at the next startup attempt.
+      }
+      throw new TypeError('Connection refused');
+    });
+    vi.stubGlobal('fetch', fetchBoundary);
+    axiosGet.mockResolvedValue({ status: 200 });
+    const startup = prepareDaemonHomeIrohTransport({
+      runtime: null, profile: await resolveCurrentDaemonHomeProfile(), token: credentials?.token, signal: cancellation.signal,
+    });
+    try {
+      const transport = await startup.catch((error: unknown) => {
+        expect(fetchBoundary.mock.calls.map(([url]) => url)).toEqual([announced + '/v1/features', saved + '/v1/features']);
+        throw error;
+      });
+      expect(resolveServerHttpBaseUrl()).toBe(saved);
+      await expect(transport.reacquire()).resolves.toEqual({ status: 'ready' });
+      expect(fetchBoundary.mock.calls.map(([url]) => url)).toEqual([
+        announced + '/v1/features', saved + '/v1/features', announced + '/v1/features', saved + '/v1/features',
+      ]);
+      const childEnv = buildDaemonOwnedSpawnChildEnv();
+      expect(childEnv.HAPPIER_LOCAL_SERVER_URL).toBe(saved);
+      envScope.patch(childEnv);
+      reloadConfiguration();
+      const { profile: runnerProfile } = await resolveCurrentCliHomeTargetWithProfile();
+      if (!runnerProfile) throw new Error('Expected the Session Host to select the daemon Home');
+      const runner = await prepareDaemonHomeIrohTransport({ runtime: null, profile: runnerProfile, runner: true });
+      try {
+        expect(fetchBoundary.mock.calls.at(-1)?.[0]).toBe(saved + '/v1/features');
+        expect(resolveServerHttpBaseUrl()).toBe(saved);
+        fetchBoundary.mockImplementation(async url => {
+          if (String(url) === announced + '/v1/features') return features();
+          throw new TypeError('Connection refused');
+        });
+        fetchBoundary.mockClear();
+        await expect(runner.reacquire()).resolves.toEqual({ status: 'ready' });
+        expect(fetchBoundary.mock.calls.map(([url]) => url)).toEqual([
+          saved + '/v1/features', announced + '/v1/features',
+        ]);
+        expect(resolveServerHttpBaseUrl()).toBe(announced);
+      } finally {
+        await runner.release();
+      }
+    } finally {
+      cancellation.abort();
+      await startup.then(transport => transport.release(), () => undefined);
+    }
+  });
+
+  it('retries bare startup with the announced failure when the saved route answers for a different Home', async () => {
+    await signInAt(saved);
+    const observeUnavailable = vi.fn();
+    const fetchBoundary = vi.fn<typeof fetch>(async url => {
+      if (String(url) === saved + '/v1/features') return features('srv_wrong');
+      return observeUnavailable.mock.calls.length > 0 ? features() : new Response('', { status: 503 });
+    });
+    vi.stubGlobal('fetch', fetchBoundary);
+    axiosGet.mockResolvedValue({ status: 200 });
+    const transport = await prepareDaemonHomeIrohTransport({
+      runtime: null, profile: await resolveCurrentDaemonHomeProfile(), token, observeUnavailable,
+    });
+    try {
+      expect(observeUnavailable).toHaveBeenCalledWith(expect.objectContaining({
+        status: 'retry_later', errorMessage: expect.stringContaining('503'),
+      }));
+      expect(fetchBoundary.mock.calls.map(([url]) => url)).toEqual([
+        announced + '/v1/features', saved + '/v1/features', announced + '/v1/features',
+      ]);
+      expect(axiosGet.mock.calls.map(([url]) => url)).toEqual([announced + '/v1/auth/ping']);
+    } finally {
+      await transport.release();
+    }
+  });
+
+  it.each(['different Home', 'offline'] as const)(
+    'uses Iroh when bare startup finds the announced route down and the saved route fails with %s',
+    async failure => {
+      const address = failure === 'different Home' ? saved : 'https://saved.example.test';
+      await signInAt(address, true);
+      const fetchBoundary = vi.fn<typeof fetch>(async url => {
+        if (String(url) === announced + '/v1/features') return new Response('', { status: 503 });
+        if (String(url) === address + '/v1/features') {
+          if (failure === 'different Home') return features('srv_wrong');
+          throw new TypeError('Connection refused');
+        }
+        expect(String(url)).toBe(nativeOrigin + '/v1/features');
+        return features();
+      });
+      vi.stubGlobal('fetch', fetchBoundary);
+      axiosGet.mockResolvedValue({ status: 200 });
+      const transport = await prepareDaemonHomeIrohTransport({
+        token, applicationCarrierEligibility: 'automatic', profile: await resolveCurrentDaemonHomeProfile(),
+        runtime: { ensureHomeTunnel: async () => ({
+          runtimeOrigin: nativeOrigin, observedPath: 'direct',
+          homeServerIdentityId: 'srv_expected', endpointId: 'a'.repeat(64), status: 'ready',
+          isConnectionActive: async () => true, release: async () => {},
+        }) },
+      });
+      try {
+        expect(transport.carrier).toBe('iroh');
+        const candidates = failure === 'different Home' ? [announced, address] : [address, announced];
+        expect(fetchBoundary.mock.calls.slice(0, 2).map(([url]) => url)).toEqual(
+          candidates.map(origin => origin + '/v1/features'),
+        );
+        expect(axiosGet.mock.calls.map(([url]) => url)).toEqual([nativeOrigin + '/v1/auth/ping']);
+      } finally {
+        await transport.release();
+      }
+    },
+  );
+
+  it.each([
+    ['expired', new HomeClientCertificateUnavailableError('expired')],
+    ['key mismatch', new HomeClientCertificateUnavailableError('key_mismatch')],
+    ['rejected', new HomeClientCertificateUnavailableError('rejected')],
+  ] as const)('reports a protected saved gateway failure at bare startup (%s) and retries there', async (_label, refusal) => {
+    const address = 'https://saved.example.test';
+    await signInAt(address, true);
+    const observeUnavailable = vi.fn();
+    const fetchBoundary = vi.fn<typeof fetch>(async url => {
+      if (String(url) === address + '/v1/features' && !observeUnavailable.mock.calls.length) throw refusal;
+      return features();
+    });
+    vi.stubGlobal('fetch', fetchBoundary);
+    axiosGet.mockResolvedValue({ status: 200 });
+    const ensureHomeTunnel = vi.fn(async () => ({
+      runtimeOrigin: nativeOrigin, observedPath: 'direct' as const,
+      homeServerIdentityId: 'srv_expected', endpointId: 'a'.repeat(64), status: 'ready' as const,
+      isConnectionActive: async () => true, release: async () => {},
+    }));
+    const transport = await prepareDaemonHomeIrohTransport({
+      token, applicationCarrierEligibility: 'automatic', profile: await resolveCurrentDaemonHomeProfile(),
+      runtime: { ensureHomeTunnel }, observeUnavailable,
+    });
+    try {
+      expect(observeUnavailable).toHaveBeenCalledWith(expect.objectContaining({
+        failure: expect.objectContaining({ code: refusal.code, reason: refusal.reason }),
+      }));
+      expect(transport.carrier).toBe('standard');
+      expect(fetchBoundary.mock.calls.map(([url]) => url)).toEqual([
+        address + '/v1/features', address + '/v1/features',
+      ]);
+      expect(ensureHomeTunnel).not.toHaveBeenCalled();
+      expect(axiosGet.mock.calls.map(([url]) => url)).toEqual([address + '/v1/auth/ping']);
+    } finally {
+      await transport.release();
+    }
+  });
+
+  it.each([400, 401, 403, 'different Home'] as const)(
+    'stays at the configured saved HTTPS address on bare startup refusal (%s)',
+    async reply => {
+      const fixture = await createEphemeralTlsServerFixture();
+      onTestFinished(fixture.cleanup);
+      const originalCAs = getCACertificates('default');
+      const [key, cert, ca] = await Promise.all([
+        readFile(fixture.privateKeyPath),
+        readFile(fixture.leafCertificatePath),
+        readFile(fixture.caCertificatePath, 'utf8'),
+      ]);
+      setDefaultCACertificates([...originalCAs, ca]);
+      onTestFinished(() => setDefaultCACertificates(originalCAs));
+      const savedRequests: string[] = [];
+      const listener = createHttpsServer({ key, cert }, (request, response) => {
+        savedRequests.push(request.url ?? '');
+        if (typeof reply === 'number') {
+          response.writeHead(reply, { 'content-type': 'text/plain' }).end('Gateway refusal');
+        } else {
+          response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+            features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_wrong' } },
+          }));
+        }
+      });
+      await new Promise<void>(resolve => listener.listen(0, '127.0.0.1', resolve));
+      onTestFinished(() => new Promise<void>((resolve, reject) => {
+        listener.close(error => error ? reject(error) : resolve());
+        listener.closeAllConnections();
+      }));
+      const bound = listener.address();
+      if (!bound || typeof bound === 'string') throw new Error('Expected the saved HTTPS listener');
+      const address = `https://127.0.0.1:${bound.port}`;
+      await signInAt(address, true, {
+        origin: address, certificatePath: fixture.leafCertificatePath, keyPath: fixture.privateKeyPath,
+      });
+      const fetchBoundary = vi.fn<typeof fetch>(async url => String(url) === announced + '/v1/features'
+        ? new Response('', { status: 503 }) : features());
+      vi.stubGlobal('fetch', fetchBoundary);
+      axiosGet.mockResolvedValue({ status: 200 });
+      const ensureHomeTunnel = vi.fn(async () => ({
+        runtimeOrigin: nativeOrigin, observedPath: 'direct' as const,
+        homeServerIdentityId: 'srv_expected', endpointId: 'a'.repeat(64), status: 'ready' as const,
+        isConnectionActive: async () => true, release: async () => {},
+      }));
+      const cancellation = new AbortController();
+      const observeUnavailable = vi.fn<NonNullable<Parameters<typeof prepareDaemonHomeIrohTransport>[0]['observeUnavailable']>>((readiness) => {
+        if (readiness.status === 'server_unreachable' && readiness.failure?.code === 'home_readiness_refused') cancellation.abort();
+      });
+      const startup = prepareDaemonHomeIrohTransport({
+        token, applicationCarrierEligibility: 'automatic', profile: await resolveCurrentDaemonHomeProfile(),
+        runtime: { ensureHomeTunnel }, signal: cancellation.signal, observeUnavailable,
+      });
+      void startup.then(transport => { onTestFinished(transport.release); }, () => {});
+      if (typeof reply === 'number') {
+        await expect(startup).rejects.toThrow('Home transport is released');
+        expect(observeUnavailable).toHaveBeenCalledWith(expect.objectContaining({
+          failure: expect.objectContaining({ code: 'home_readiness_refused', status: reply, retryable: true }),
+        }));
+      } else {
+        await expect(startup).rejects.toMatchObject({
+          probe: { status: 'auth_failed', reasonCode: 'home_identity_mismatch' },
+        });
+      }
+      expect(savedRequests).toEqual(['/v1/features']);
+      expect(fetchBoundary).not.toHaveBeenCalled();
+      expect(ensureHomeTunnel).not.toHaveBeenCalled();
+      expect(axiosGet).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([false, true])('stays at a saved HTTPS address with missing files on startup (explicit: %s)', async named => {
+    const address = 'https://saved.example.test';
+    await signInAt(address, true, {
+      origin: address, certificatePath: join(homeDir, 'missing.crt'), keyPath: join(homeDir, 'missing.key'),
+    });
+    if (named) {
+      await applyEphemeralServerSelectionFromPrefixArgs(['--server-url', address, 'daemon', 'start-sync']);
+    }
+
+    const fetchBoundary = vi.fn<typeof fetch>(async () => features());
+    vi.stubGlobal('fetch', fetchBoundary);
+    axiosGet.mockResolvedValue({ status: 200 });
+    const ensureHomeTunnel = vi.fn(async () => ({
+      runtimeOrigin: nativeOrigin, observedPath: 'direct' as const,
+      homeServerIdentityId: 'srv_expected', endpointId: 'a'.repeat(64), status: 'ready' as const,
+      isConnectionActive: async () => true, release: async () => {},
+    }));
+    const cancellation = new AbortController();
+    const observeUnavailable = vi.fn(() => cancellation.abort());
+    const starting = prepareDaemonHomeIrohTransport({
+      token, applicationCarrierEligibility: 'automatic', profile: await resolveCurrentDaemonHomeProfile(),
+      runtime: { ensureHomeTunnel }, signal: cancellation.signal, observeUnavailable,
+    });
+
+    await expect(starting.then(running => running.release())).rejects.toThrow('Home transport is released');
+    expect(observeUnavailable).toHaveBeenCalledWith(expect.objectContaining({
+      failure: { code: 'client_certificate_unavailable', reason: 'missing', retryable: true },
+    }));
+    expect(fetchBoundary.mock.calls.length).toBe(0);
+    expect(ensureHomeTunnel.mock.calls.length).toBe(0);
+    expect(axiosGet.mock.calls.length).toBe(0);
+  });
+
+  it('waits for named HTTPS certificate files at startup even when the announced address and peer are available', async () => {
+    const address = 'https://saved.example.test';
+    await signInAt(address, true);
+    envScope.patch({ HAPPIER_SERVER_URL: address });
+    reloadConfiguration();
+
+    const observeUnavailable = vi.fn();
+    const fetchBoundary = vi.fn<typeof fetch>(async url => {
+      if (String(url) === address + '/v1/features' && !observeUnavailable.mock.calls.length) {
+        throw new HomeClientCertificateUnavailableError('missing');
+      }
+      return features();
+    });
+    vi.stubGlobal('fetch', fetchBoundary);
+    axiosGet.mockResolvedValue({ status: 200 });
+    const ensureHomeTunnel = vi.fn(async () => ({
+      runtimeOrigin: nativeOrigin, observedPath: 'direct' as const,
+      homeServerIdentityId: 'srv_expected', endpointId: 'a'.repeat(64), status: 'ready' as const,
+      isConnectionActive: async () => true, release: async () => {},
+    }));
+    const transport = await prepareDaemonHomeIrohTransport({
+      token, applicationCarrierEligibility: 'automatic', profile: await resolveCurrentDaemonHomeProfile(),
+      runtime: { ensureHomeTunnel }, observeUnavailable,
+    });
+    try {
+      expect(observeUnavailable).toHaveBeenCalledWith(expect.objectContaining({
+        status: 'server_unreachable',
+        failure: { code: 'client_certificate_unavailable', reason: 'missing', retryable: true },
+      }));
+      expect(fetchBoundary.mock.calls.map(([url]) => url)).toEqual([
+        address + '/v1/features', address + '/v1/features',
+      ]);
+      expect(ensureHomeTunnel).not.toHaveBeenCalled();
+      expect(axiosGet.mock.calls.map(([url]) => url)).toEqual([address + '/v1/auth/ping']);
+      expect(transport.carrier).toBe('standard');
+      expect(resolveServerHttpBaseUrl()).toBe(address);
+    } finally {
+      await transport.release();
+    }
+  });
+
+  it('keeps Iroh for request approval and for a missing certificate at the announced gateway', async () => {
+    await signInAt(saved, true);
+    await expect(resolveCurrentCliHomeTargetWithIroh()).resolves.toMatchObject({
+      homeServerIdentityId: 'srv_expected',
+      applicationUrl: announced,
+    });
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async url => {
+      if (String(url) === announced + '/v1/features') throw new HomeClientCertificateUnavailableError('missing');
+      return features();
+    }));
+    axiosGet.mockResolvedValue({ status: 200 });
+    const transport = await prepareDaemonHomeIrohTransport({
+      token, applicationCarrierEligibility: 'automatic', profile: await resolveCurrentDaemonHomeProfile(),
+      runtime: { ensureHomeTunnel: vi.fn(async () => ({
+        runtimeOrigin: nativeOrigin, observedPath: 'direct' as const,
+        homeServerIdentityId: 'srv_expected', endpointId: 'a'.repeat(64), status: 'ready' as const,
+        isConnectionActive: async () => true, release: async () => {},
+      })) },
+    });
+    try {
+      expect(transport.carrier).toBe('iroh');
+      expect(transport.selectionReason).toBe('client_certificate_missing');
+      expect(axiosGet.mock.calls.map(([url]) => url)).toEqual([nativeOrigin + '/v1/auth/ping']);
+      expect(buildDaemonOwnedSpawnChildEnv().HAPPIER_LOCAL_SERVER_URL).toBe(configuration.apiServerUrl);
+    } finally {
+      await transport.release();
+    }
+  });
+});
+
 describe('daemon Home startup verification', () => {
+  beforeEach(async () => { await saveHomeProfile(profile); });
 
   it('makes authenticated direct Home transport ready without waiting for an optional native dial', async () => {
     const fetchBoundary = vi.fn<typeof fetch>(async () => features());
@@ -156,6 +635,21 @@ describe('daemon Home startup verification', () => {
       await transport.release();
     }
     expect(transport.authenticatedHomeServerIdentityId).toBeNull();
+  });
+
+  it('preserves the authenticated refusal of a URL-only Home', async () => {
+    const { homeConnectionDescriptor: _descriptor, ...baseProfile } = profile;
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () =>
+      Response.json({ error: 'not-eligible' }, { status: 403 })));
+    const transport = await prepareSavedHomeTransport({ runtime: null, profile: { ...baseProfile, id: 'url-only-home' } });
+    try {
+      await expect(transport.verifyAuthenticated('fixture-home-token')).resolves.toMatchObject({
+        status: 'auth_failed', statusCode: 403, reasonCode: 'not-eligible',
+      });
+      expect(transport.authenticatedHomeServerIdentityId ?? null).toBeNull();
+    } finally {
+      await transport.release();
+    }
   });
 
   it.each([
@@ -221,7 +715,8 @@ describe('daemon Home startup verification', () => {
 
   it('reconsiders Iroh on the existing startup wake when the declared application origin stays unreachable', async () => {
     vi.useFakeTimers();
-    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async url => String(url).startsWith('http://qa.localhost:3039/')
+    const declaredAddress = 'https://ingress.example.test';
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async url => String(url).startsWith(declaredAddress + '/')
       ? new Response('', { status: 503 }) : features()));
     axiosGet.mockResolvedValue({ status: 200 });
     let dials = 0;
@@ -245,7 +740,7 @@ describe('daemon Home startup verification', () => {
     const startup = prepareDaemonHomeIrohTransport({ runtime, token: 'fixture-home-token', signal: shutdown.signal,
       applicationCarrierEligibility: 'automatic', publishRuntimeOrigin: publish, profile: { ...profile,
         homeConnectionDescriptor: { ...profile.homeConnectionDescriptor!, endpoints: [
-          { kind: 'iroh', endpointId: 'a'.repeat(64) }, { kind: 'https', url: 'http://qa.localhost:3039' },
+          { kind: 'iroh', endpointId: 'a'.repeat(64) }, { kind: 'https', url: declaredAddress },
         ] } } });
     // Observe completion without waiting forever if carrier selection gets stuck on HTTPS.
     let transport: Awaited<typeof startup> | undefined;
@@ -267,8 +762,33 @@ describe('daemon Home startup verification', () => {
   });
 
   it.each(['iroh', 'https'] as const)('keeps the process-captured Home origin serving after its upstream listener closes (%s replacement)', async replacement => {
-    const servers: ReturnType<typeof createServer>[] = [];
-    const fallback = replacement === 'https' ? await startHomeListener(2) : null;
+    const servers: Awaited<ReturnType<typeof startHomeListener>>['server'][] = [];
+    const fixture = replacement === 'https' ? await createEphemeralTlsServerFixture() : null;
+    const originalCAs = getCACertificates('default');
+    let cleanup = async () => {};
+    let fallback: Awaited<ReturnType<typeof startHomeListener>> | null = null;
+    onTestFinished(async () => {
+      await cleanup();
+      try {
+        const listener = fallback?.server;
+        if (listener) await new Promise<void>((resolve, reject) => listener.close(error => error ? reject(error) : resolve()));
+      } finally {
+        if (fixture) {
+          setDefaultCACertificates(originalCAs);
+          await fixture.cleanup();
+        }
+      }
+    });
+    if (fixture) {
+      // The HTTPS descriptor must actually declare TLS when its canonical address is HTTPS.
+      const [key, cert, ca] = await Promise.all([
+        readFile(fixture.privateKeyPath),
+        readFile(fixture.leafCertificatePath),
+        readFile(fixture.caCertificatePath, 'utf8'),
+      ]);
+      setDefaultCACertificates([...originalCAs, ca]);
+      fallback = await startHomeListener(2, { key, cert });
+    }
     let dials = 0;
     const native = {
       createEndpoint: async () => ({ endpointHandle: 'bridge-owner', endpointId: 'b'.repeat(64) }),
@@ -298,9 +818,13 @@ describe('daemon Home startup verification', () => {
         ...(fallback ? [{ kind: 'https' as const, url: fallback.runtimeOrigin }] : []),
       ] } };
     const networkFetch = globalThis.fetch;
-    if (fallback) vi.stubGlobal('fetch', ((...args: Parameters<typeof fetch>) =>
-      String(args[0]).startsWith(fallback.runtimeOrigin) && servers.length === 0
-        ? Promise.resolve(new Response('', { status: 503 })) : networkFetch(...args)) satisfies typeof fetch);
+    if (fallback) {
+      const fallbackOrigin = fallback.runtimeOrigin;
+      vi.stubGlobal('fetch', ((...args: Parameters<typeof fetch>) =>
+        String(args[0]).startsWith(fallbackOrigin) && servers.length === 0
+          ? Promise.resolve(new Response('', { status: 503 })) : networkFetch(...args)) satisfies typeof fetch);
+    }
+    cleanup = async () => { await runtime.shutdown(); };
     const home = await prepareDaemonHomeIrohTransport({ runtime, token: 'fixture-token', profile: tunnelProfile,
       readProfile: async () => tunnelProfile });
     const retainedOrigin = resolveServerHttpBaseUrl();
@@ -322,6 +846,7 @@ describe('daemon Home startup verification', () => {
       expect(home.carrier).toBe(replacement === 'iroh' ? 'iroh' : 'standard');
       expect(readHome()).toBe(initialOrigin);
       expect(resolveServerHttpBaseUrl()).toBe(retainedOrigin);
+      if (fallback) expect(buildDaemonOwnedSpawnChildEnv().HAPPIER_LOCAL_SERVER_URL).toBe(fallback.runtimeOrigin);
       expect(await (await fetchWithConfiguredHomeTransport(`${retainedOrigin}/v1/features`)).json()).toMatchObject({ upstreamAttempt: 2 });
       expect((await fetchWithConfiguredHomeTransport(`${initialOrigin}/v2/account/settings`)).status).toBe(200);
       await expect(home.verifyAuthenticated('fixture-token')).resolves.toEqual({ status: 'ready' });
@@ -338,8 +863,6 @@ describe('daemon Home startup verification', () => {
       }
     } finally {
       await home.release();
-      await runtime.shutdown();
-      if (fallback) await new Promise<void>((resolve, reject) => fallback.server.close(error => error ? reject(error) : resolve()));
     }
     await expect(fetch(`${retainedOrigin}/v1/features`)).rejects.toThrow();
   });
@@ -357,7 +880,7 @@ describe('daemon Home startup verification', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
     axiosGet.mockResolvedValue({ status: 200 });
-    const warnings = vi.spyOn(logger, 'warn');
+    const warnings = vi.spyOn(logger, 'warnLocalFile');
     const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('Unexpected daemon exit'); });
     let dials = 0;
     const ok = (result: unknown) => JSON.stringify({ ok: true, result });
@@ -526,22 +1049,72 @@ describe('daemon Home startup verification', () => {
     expect(publish).not.toHaveBeenCalled();
   });
 
+  it.each([2_000, 5_000, 9_000])(
+    'settles startup with the accepted sign-in after two Home reads at %i ms each',
+    async delayMs => {
+      vi.useFakeTimers();
+      const exactProfile = { ...profile, homeConnectionDescriptorAuthority: 'exact' as const };
+      const answer = async <T>(value: T): Promise<T> => {
+        await new Promise<void>(resolve => setTimeout(resolve, delayMs));
+        return value;
+      };
+      vi.stubGlobal('fetch', vi.fn(async () => await answer(features())));
+      axiosGet.mockImplementation(async () => await answer({ status: 200 }));
+
+      const started = Date.now();
+      const preparation = prepareDaemonHomeIrohTransport({
+        runtime: null, profile: exactProfile, token: 'home-token',
+        readProfile: async () => exactProfile, publishRuntimeOrigin: () => () => undefined,
+      });
+      await vi.advanceTimersByTimeAsync(delayMs * 2);
+      const transport = await preparation;
+      try {
+        let startupElapsedMs: number | undefined;
+        const startup = transport.verifyAuthenticated('home-token', { reuseStartupVerification: true })
+          .then(result => {
+            startupElapsedMs = Date.now() - started;
+            return result;
+          });
+        await vi.advanceTimersByTimeAsync(delayMs * 2);
+        await expect(startup).resolves.toEqual({ status: 'ready' });
+        expect(startupElapsedMs).toBe(delayMs * 2);
+
+        let renewedElapsedMs: number | undefined;
+        const beforeRenewedVerification = Date.now();
+        const renewed = transport.verifyAuthenticated('renewed-token', { reuseStartupVerification: true })
+          .then(result => {
+            renewedElapsedMs = Date.now() - beforeRenewedVerification;
+            return result;
+          });
+        await vi.advanceTimersByTimeAsync(delayMs * 2);
+        await expect(renewed).resolves.toEqual({ status: 'ready' });
+        expect(renewedElapsedMs).toBe(delayMs * 2);
+        expect(axiosGet.mock.lastCall?.[1].headers.Authorization).toBe('Bearer renewed-token');
+      } finally {
+        await transport.release();
+      }
+    },
+  );
+
   it('retries transient authenticated verification after preparing a pre-auth transport', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('fetch', vi.fn(async () => features()));
     const transport = await prepareDaemonHomeIrohTransport({ runtime: null, profile, publishRuntimeOrigin: () => () => undefined });
     let observeAuthenticatedAttempt: () => void = () => undefined;
     const authenticatedAttempt = new Promise<void>(resolve => { observeAuthenticatedAttempt = resolve; });
-    axiosGet.mockImplementationOnce(async () => {
+    let acceptingAuthentication = false;
+    axiosGet.mockImplementation(async () => {
+      if (acceptingAuthentication) return { status: 200 };
       observeAuthenticatedAttempt();
       throw new Error('timeout');
-    }).mockResolvedValue({ status: 200 });
+    });
     const verification = transport.verifyAuthenticated('fresh-token');
     const settled = vi.fn();
     void verification.then(settled, settled);
     await authenticatedAttempt;
     await vi.advanceTimersByTimeAsync(0);
     expect(settled).not.toHaveBeenCalled();
+    acceptingAuthentication = true;
     await vi.advanceTimersByTimeAsync(DEFAULT_MANAGED_CONNECTION_POLICY.initialFastRetryDelayMs);
     await expect(verification).resolves.toEqual({ status: 'ready' });
     await transport.release();

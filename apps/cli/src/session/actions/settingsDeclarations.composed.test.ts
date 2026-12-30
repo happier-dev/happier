@@ -368,7 +368,7 @@ describe('CLI declared Account settings', () => {
       expect.objectContaining({ anchor: 'appearance.avatarStyle', storageScope: 'account' }),
     ]) } });
     expect(axios.get).not.toHaveBeenCalled();
-    expect(await owner.execute('settings.get', { anchor: 'delegation.workDepthLimit' }, user)).toEqual({ ok: true, result: { anchor: 'delegation.workDepthLimit', value: 4 } });
+    expect(await owner.execute('settings.get', { anchor: 'delegation.workDepthLimit' }, user)).toEqual({ ok: true, result: { anchor: 'delegation.workDepthLimit', value: null } });
     expect(await owner.execute('settings.get', { anchor: 'delegation.approvalReviewerEnabled' }, user)).toEqual({ ok: true, result: { anchor: 'delegation.approvalReviewerEnabled', value: false } });
   });
 
@@ -381,6 +381,21 @@ describe('CLI declared Account settings', () => {
     expect(await executor().execute('settings.set', { anchor, value: 'invented-mode' }, user))
       .toMatchObject({ ok: false, errorCode: 'invalid_setting_value' });
     expect(content).toEqual({ t: 'plain', v: { favoriteMachines: ['neighbor'], tabBarGitBadgeMode: 'off' } });
+  });
+
+  it('reads legacy Machine terminal preferences before any settings write', async () => {
+    const key = 'machine-a';
+    const anchor = 'machines.terminal.host';
+    content = { t: 'plain', v: {
+      sessionTerminalHostByMachineId: { [key]: 'zellij' },
+      sessionTmuxByMachineId: { [key]: { useTmux: false, sessionName: 'saved-work', isolated: true, tmpDir: null } },
+    } };
+
+    const response = await executor().execute('settings.get', { anchor, key }, user);
+    expect(response).toMatchObject({ ok: true });
+    const result = SettingsDeclarationActionOutputSchemasV1['settings.get'].parse(response.ok ? response.result : null);
+    expect(result).toEqual({ anchor, value: { host: 'zellij', tmux: { sessionName: 'saved-work', isolated: true } } });
+    expect(result).not.toHaveProperty('value.tmux.tmpDir');
   });
 
   it('rebases a keyed terminal-host change over another Machine without replacing Account settings', async () => {
@@ -402,8 +417,9 @@ describe('CLI declared Account settings', () => {
       favoriteMachines: ['concurrent'], futureSetting: 'preserved',
       sessionTmuxByMachineId: {
         neighbor: { useTmux: true, sessionName: 'neighbor-work', isolated: true, tmpDir: null },
-        'machine-a': { useTmux: false, sessionName: 'my-work' },
+        'machine-a': { useTmux: false },
       },
+      sessionTmuxOptionsByMachineId: { 'machine-a': { sessionName: 'my-work' } },
       sessionTerminalHostByMachineId: { neighbor: 'zellij', 'machine-a': 'herdr' },
     } });
   });
@@ -538,6 +554,25 @@ describe('CLI declared Account settings', () => {
       .toMatchObject({ ok: false, errorCode: 'account_settings_conflict' });
   });
 
+  it('conditionally resets one choice of a shared document and keeps the choices beside it', async () => {
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'settings-account' })).toString('base64url')}.signature`;
+    const anchor = 'actions.promptDocAgentEdits';
+    const neighbor = { disabledSurfaces: ['agent'], approvalRequiredSurfaces: ['mcp'] };
+    const actionsSettingsV1 = accountSettingsParse({}).actionsSettingsV1;
+    content = { t: 'plain', v: { favoriteMachines: ['neighbor'], actionsSettingsV1: { ...actionsSettingsV1, actions: {
+      ...actionsSettingsV1.actions, 'memory.search': neighbor,
+    } } } };
+    const context = { ...user, presentUserConfirmation: { actionId: 'settings.reset' as const } };
+    expect(await executor(token).execute('settings.set', { anchor, value: 'ask_first' }, user)).toMatchObject({ ok: true });
+    const current = await executor(token).execute('settings.get', { anchor }, user);
+    expect(current).toMatchObject({ ok: true, result: { value: 'ask_first' } });
+    expect(await executor(token).execute('settings.reset', { anchor, expected: { value: 'ask_first' } }, context))
+      .toMatchObject({ ok: true, result: { anchor, value: 'default' } });
+    expect(await executor(token).execute('settings.get', { anchor }, user)).toMatchObject({ ok: true, result: { value: 'default' } });
+    expect(content).toMatchObject({ t: 'plain', v: { favoriteMachines: ['neighbor'],
+      actionsSettingsV1: { actions: { 'memory.search': neighbor } } } });
+  });
+
   it('isolates provider state through the consent owner without requiring catalog evidence or replacing configuration', async () => {
     const sharing = accountSettingsParse({}).connectedServicesProviderStateSharingSettingsV1;
     content = { t: 'plain', v: { favoriteMachines: ['neighbor'], connectedServicesProviderStateSharingSettingsV1: {
@@ -627,7 +662,7 @@ describe('CLI declared Account settings', () => {
     const owner = executor(token);
     const anchor = 'delegation.workDepthLimit';
     expect(await owner.execute('settings.get', { anchor, includeVersion: true }, user))
-      .toMatchObject({ ok: true, result: { value: 4, settingsVersion: 1 } });
+      .toMatchObject({ ok: true, result: { value: null, settingsVersion: 1 } });
     const changed = await owner.execute('settings.set', { anchor, value: 8,
       expectedSettingsVersion: 1, reversal: { kind: 'capture' } }, user);
     expect(changed).toMatchObject({ ok: true, result: { anchor, value: 8, settingsVersion: 2, reversal: {
@@ -640,10 +675,10 @@ describe('CLI declared Account settings', () => {
     version += 1;
     concurrentContent = { t: 'plain', v: { ...(content.t === 'plain' ? content.v : {}), futureSetting: 'preserved' } };
     conflict = true;
-    expect(await owner.execute('settings.set', { anchor, value: 4, reversal }, user))
-      .toMatchObject({ ok: true, result: { value: 4 } });
+    expect(await owner.execute('settings.set', { anchor, value: null, reversal }, user))
+      .toMatchObject({ ok: true, result: { value: null } });
     expect(content).toEqual({ t: 'plain', v: { favoriteMachines: ['concurrent'], futureSetting: 'preserved' } });
-    expect(await owner.execute('settings.set', { anchor, value: 4, reversal }, user))
+    expect(await owner.execute('settings.set', { anchor, value: null, reversal }, user))
       .toMatchObject({ ok: false, errorCode: 'account_settings_conflict' });
     expect(version).toBe(5);
   });
@@ -929,7 +964,7 @@ describe('CLI declared Account settings', () => {
   it('reads defaults from an observed empty Account document', async () => {
     content = { t: 'plain', v: {} };
     expect(await executor().execute('settings.get', { anchor: 'delegation.workDepthLimit' }, user))
-      .toMatchObject({ ok: true, result: { value: 4 } });
+      .toMatchObject({ ok: true, result: { value: null } });
   });
 
   it('lets agents read Account defaults and proposes configuration approval without changing the Account', async () => {
@@ -956,7 +991,7 @@ describe('CLI declared Account settings', () => {
     });
     const agent = { surface: 'agent', authority: 'account_automation', actionsSettings } as const;
     const owner = executor();
-    expect(await owner.execute('settings.get', { anchor: 'delegation.workDepthLimit' }, agent)).toMatchObject({ ok: true, result: { value: 4 } });
+    expect(await owner.execute('settings.get', { anchor: 'delegation.workDepthLimit' }, agent)).toMatchObject({ ok: true, result: { value: null } });
     const proposed = await owner.execute('settings.set', { anchor: 'delegation.approvalReviewerEnabled', value: true }, agent);
     const artifactWrite = vi.mocked(axios.post).mock.calls.find(([url]) => url.endsWith('/v1/artifacts'));
     if (!artifactWrite) throw new Error('Missing configuration approval Artifact');

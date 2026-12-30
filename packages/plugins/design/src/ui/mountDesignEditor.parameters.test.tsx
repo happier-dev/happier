@@ -118,8 +118,10 @@ it('uses a saved and reopened Layers rename in Fill and exports the new Work wit
     expect(revision.bodyVersion).toBe(2);
     expect(leads()).toBe(true);
 
-    await press('Brand name Text');
     type('Parameter key', 'companyName');
+    await act(async () => {
+        host.querySelector('input[aria-label="Parameter key"]')!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
     await press('Save parameter');
     expect(revision.bodyVersion).toBe(3);
     const saved = read().work;

@@ -1,45 +1,67 @@
+import { deriveScopedWorkProofKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { encrypt } from '@/api/encryption';
 import { signMachineInstallationXWingKeyV1 } from '@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
-import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import { deleteRetainedExecutionRunHistory, retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { readProcessIdentityByPid } from '@/daemon/processIdentity';
 import { WorkflowAcceptedAuthorizationV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
+import { createWorkflowRunMachineTransport } from '@/daemon/workflows/workflowMachineTransport';
 import { createWithheldRequesterAccountSettings } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { sealEncryptedDataKeyEnvelopeV1, sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { sealExternalActionRequestV2, openExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { prepareAccountSettingsV2Content } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
-import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
-import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { createAccountSealCurrentnessFixture, createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
+import { resolveRolesSnapshotV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
+import { snapshotSessionRolesAtSpawnV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { createAccountArtifactStore, createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { encodeRequesterCredentials, type StoredCredentials } from '@/persistence';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction';
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
-import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema, parseExternalActionDaemonDispatchResult } from '@happier-dev/protocol/actions/externalActionApi';
-import type { RpcHandler } from '@/api/rpc/types';
+import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema, parseExternalActionDaemonDispatchResult } from '@happier-dev/protocol/actions/externalActionApi';
+import type { RpcHandler, RpcRequest } from '@/api/rpc/types';
 import { randomBytes } from 'node:crypto';
+import { createServer } from 'node:http';
+import { accountSettingsParse, DEFAULT_PROVIDER_SETTINGS_V1, formatSharedSavedSecretRefV1, ProviderSettingsV1Schema, splitProviderSettingsV1 } from '@happier-dev/protocol';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/selection/v1';
+import { lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
+import type { WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
+import { prepareExecutionRunRuntimeProviderLaunch } from '@/agent/runtime/bridges/executionRun/runtime/providerPreparation';
+import { createRuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
+import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import axios from 'axios';
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
-import { ActionsSettingsV1Schema, MACHINE_PLAIN_DATA_KEY_MARKER, projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
+import { ActionsSettingsV1Schema, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1, MACHINE_PLAIN_DATA_KEY_MARKER, projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
+import { readInitialReviewEngineRunSelectionV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
 import { createActionExecutor, computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
-import { projectExternalActionRequesterInvocationV1, sealManagedControllerActionCodecV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { ReviewArtifactBodyV1Schema, ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { projectExternalActionRequesterInvocationV1, sealManagedControllerActionCodecV1, sealExternalActionRequesterAccountContextV1, sealRestrictedReviewBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { createReviewRecordPortV1, ReviewArtifactBodyV1Schema, ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { WorkflowRunStartRequestV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
+import { decodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -47,12 +69,19 @@ import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRu
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
-import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { registerScmHandlers } from '@/rpc/handlers/scm';
+import { executeScmActionOperation } from '@/scm/actions/executeScmActionOperation';
+import { createTestGitScmBackendRegistry } from '@/scm/rpc/__tests__/testRpcHarness';
 import { projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
 import { type RequesterAccountActionContext, prepareInstalledRequesterAccountActionContext } from '../sessionEncryption/requesterAccountActionProjection';
 import { createDaemonExternalActionTargetResolver } from './daemonExternalActionTargetResolver';
 
+import { captureProcessBirthWitness } from '@/daemon/processIdentity';
+import { enableLocalSessionRpcCalls, registerLocalSessionRpcTarget, resolveLocalSessionRpcRoute, type LocalSessionRpcActionContext } from '@/session/transport/rpc/localSessionRpcChannel';
+import { readPendingRunReviewSignIns, retirePendingRunHandoversForHost } from '@/daemon/connectedServices/runs/pendingRunTeamAccount';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { authorizeMachineRpcRequest, readMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
 import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import { createTestExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/testkit';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
@@ -62,18 +91,66 @@ import { executionRunsCapability } from '@/capabilities/registry/toolExecutionRu
 import { registerDaemonContributionRegistryProjectionHandler } from '@/rpc/handlers/daemonContributionRegistryProjection';
 import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { registerExecutionRunActionRpcHandlers } from '@/rpc/handlers/executionRuns/actionRpcRegistration';
+import { acquireExecutionRunRuntimeSnapshot } from '@/rpc/handlers/executionRuns/acquireExecutionRunRuntimeSnapshot';
 import { readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
+import type { ApiMachineClient } from '@/api/apiMachine';
+import { createExecutionRunConnectedServicesRunnerIdentityCapture } from '@/daemon/connectedServices/runs/runnerIdentity';
+import { createDeferred } from '@/testkit/async/deferred';
+import { createCliReviewCommentActionExecutorFromCredentials, resolveCliReviewCommentPrincipalSigningContext } from '@/agent/reviews/comments/executor';
+import { createReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
+import { ReviewCommentPrincipalHeaderV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
+import {
+  deriveReviewCommentStructuralMutationV1, ReviewCommentCommitMutationRequestV1Schema,
+  ReviewCommentPrepareMutationRequestV1Schema, type ReviewCommentPreparedRecordV1,
+} from '@happier-dev/protocol/reviews/comments/mutation';
+import { StoredReviewCommentV1Schema, type StoredReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/content';
+import { ReviewCommentMutationBatchRequestV1Schema } from '@happier-dev/protocol/reviews/comments/transport';
+import { deriveAdmittedDetachedReviewIdV1, ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
+import { EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_LIST_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ReviewNativeNewRoundResultV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
+import { deriveExecutionRunIdFromActionRequestId } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import { openRunStartChoicesReceiptV1, sealRunStartChoicesReceiptV1 } from '@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1';
 
+const reviewRuntimeOptions = vi.hoisted(() => [] as Array<Parameters<typeof import('@/agent/runtime/bridges/executionRun/createExecutionRunBridgeRuntime').createExecutionRunBridgeRuntime>[0]>);
 const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () => (
   import('@/plugins/projection/registry/builtIn/locators.testkit')
 ));
 vi.mock('node:fs', async importOriginal => createBundledPluginPublicationFsFixture(await importOriginal<typeof import('node:fs')>()));
 
+let reviewTurn: ReturnType<typeof createDeferred> | undefined;
+let reviewReturnsFinding = true;
+
 // The vendor process is the boundary. The receiver still admits and retains the Run.
 vi.mock('@/agent/runtime/bridges/executionRun/createExecutionRunBridgeRuntime', () => ({
-  createExecutionRunBridgeRuntime: () => createTestExecutionRunHostRuntime(),
+  createExecutionRunBridgeRuntime: (options: (typeof reviewRuntimeOptions)[number]) => {
+    reviewRuntimeOptions.push(options);
+    const turn = reviewTurn;
+    const runtime = createTestExecutionRunHostRuntime(turn ? { onWaitForTurnCompletion: () => turn.promise } : {});
+    if (!turn) return runtime;
+    return { ...runtime, async deliverInput(...args: Parameters<typeof runtime.deliverInput>) {
+      runtime.emitMessage({ type: 'model-output', fullText: JSON.stringify({
+        reviewOutcome: 'complete', summary: 'One place to check.', overviewMarkdown: 'One place to check.',
+        findings: reviewReturnsFinding ? [{ id: 'guest-finding', title: 'Validate input', severity: 'high', category: 'correctness', summary: 'Reject invalid input.' }] : [],
+        questions: [], assumptions: [],
+      }) });
+      return runtime.deliverInput(...args);
+    } };
+  },
 }));
 
+const requesterReviewer = { roleId: 'reviewer', workspaceWrites: 'allow' as const,
+  instructionsOverride: [{ kind: 'inline' as const, id: 'guest-rules', scope: 'session' as const, text: 'Apply the guest’s review rules.' }] };
+const ownerReviewer = { ...requesterReviewer,
+  instructionsOverride: [{ ...requesterReviewer.instructionsOverride[0]!, text: 'Apply the computer owner’s review rules.' }] };
+const reviewSignInAccount = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'guest-choice' };
+const secondReviewSignInAccount = { ...reviewSignInAccount, accountId: 'guest-second-choice' };
+const reviewSignInSelectionFor = (profileId: string) => ({ v: 2 as const, bindingsByServiceId: {
+  'happier.agent.codex/openai-codex': { source: 'connected' as const, selection: 'profile' as const, profileId },
+} });
+const reviewSignInSelection = reviewSignInSelectionFor(reviewSignInAccount.accountId);
+const secondReviewSignInSelection = reviewSignInSelectionFor(secondReviewSignInAccount.accountId);
 const requesterId = 'review-requester';
 const machineId = 'review-machine';
 const homeId = 'srv_review';
@@ -91,9 +168,18 @@ type ReviewRequest = Readonly<{
   installedAccountId?: string;
   encrypted?: boolean;
   detachedEngine?: boolean;
+  attachedEngine?: boolean;
+  /** As the command line asks: the Session's uncommitted changes, without naming its folder. */
+  sessionChanges?: boolean;
+  stopAttached?: boolean;
+  restrictedDaemonBearer?: boolean;
+  twoReviewers?: boolean;
+  provider?: Readonly<{ selection: ReturnType<typeof ProviderBoundModelRefSchema.parse>;
+    signIns: Pick<WorkflowRunSignInsV1, 'providers' | 'providerKeys'> }>;
   /** Asks for a new round of a finished Run this Machine keeps, started by this Account, instead of a new Review. */
   newRoundOf?: Readonly<{ startedBy: string; sessionId?: string }>;
   restricted?: boolean;
+  restrictedInstallation?: boolean;
   /** An agent Session, not the person, asks for the Review. */
   agentSession?: boolean;
   /** That Session runs on the sign-in the Home made for this Machine. */
@@ -105,6 +191,11 @@ type ReviewRequest = Readonly<{
   /** The sender writes its own admitted Session into the authorization it sends. */
   forgedAdmission?: boolean;
   executorKeyPin?: 'missing' | 'mismatched';
+  checkOtherTarget?: boolean;
+  repeatReviewerFromRunRead?: boolean;
+  tryApp?: boolean;
+  checkRunProofRequired?: boolean;
+  checkClaimedWorkflow?: boolean;
   /** Runs inside the admitted request, with the context the real ingress produced. */
   afterStart?: (execute: ReturnType<typeof createCliActionExecutorFromCredentials>['execute'],
     context: ActionExecutorContext) => Promise<void>;
@@ -120,23 +211,41 @@ const reviewInput = (reviewedSessionId: string) => ({
 
 /** Sends one Review through the daemon's real ingress and the requester's real executor. */
 async function startReview(request: ReviewRequest = {}) {
+  const homeVerifications = { ingress: 0, fresh: 0, otherTarget: 0, replay: 0 };
+  let verificationPhase: keyof typeof homeVerifications = 'ingress';
   const actionId = request.newRoundOf ? 'review.new_round' as const : 'review.start' as const;
   const channel = await createRequesterCurrentnessSocketHarness();
   const receiverStages: string[] = [];
   const homeUrl = channel.serverUrl;
-  // The asking Session's own runner, reached through Home, reports what its agent runs with.
-  channel.server.on('connection', socket => socket.on(SOCKET_RPC_EVENTS.CALL, (call: { method: string }, answer: (reply: unknown) => void) =>
+  const restrictedAttachedReview = request.attachedEngine && request.restrictedInstallation;
+  let relaySessionStart: ((packet: RpcRequest) => Promise<unknown>) | undefined;
+  let receivedReviewAdmission: LocalSessionRpcActionContext | undefined;
+  channel.server.on('connection', socket => socket.on(SOCKET_RPC_EVENTS.CALL, async (call: RpcRequest, answer: (reply: unknown) => void) => {
+    if (call.method === `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}` && relaySessionStart) {
+      if (socket.handshake.auth.token !== tokenFor(requesterId)) {
+        answer({ ok: false, errorCode: 'RPC_FORBIDDEN', error: 'Invalid Session owner' });
+        return;
+      }
+      answer(await relaySessionStart({
+        ...call, authorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' },
+      }));
+      return;
+    }
     answer(call.method === `${sessionId}:${SESSION_RPC_METHODS.SESSION_AGENT_START_SELECTION_READ_V1}`
       ? { ok: true, result: { sessionId, turnId: 'asking-turn', selection: { status: 'applied',
         backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' }, modelId: null, connectedServices: null } } }
-      : { ok: false, errorCode: 'method_not_found', error: 'method_not_found' })));
+      : { ok: false, errorCode: 'method_not_found', error: 'method_not_found' });
+  }));
   try { return await withConfiguredDaemonTestHome({ prefix: 'happier-admitted-review-', machineId,
     env: { HAPPIER_SERVER_URL: homeUrl, HAPPIER_EXPERIMENTAL_EXECUTION_RUNS: '1' } }, async ({ homeDir }) => {
     resetServerFeaturesClientForTests();
     const cwd = join(homeDir, 'review-repository');
-    if (request.detachedEngine) {
+    const nativeEngine = request.detachedEngine || request.attachedEngine;
+    if (nativeEngine) {
       mkdirSync(cwd);
       execFileSync('git', ['init', '--quiet', cwd]);
+      writeFileSync(join(cwd, 'change.txt'), 'Original file.\n');
+      execFileSync('git', ['-C', cwd, 'add', 'change.txt']);
       execFileSync('git', ['-C', cwd, '-c', 'user.name=Review fixture', '-c', 'user.email=review@example.invalid',
         'commit', '--quiet', '--allow-empty', '-m', 'Review fixture base']);
       writeFileSync(join(cwd, 'change.txt'), 'Review this file.\n');
@@ -149,38 +258,70 @@ async function startReview(request: ReviewRequest = {}) {
     const mode = request.encrypted ? 'e2ee' as const : 'plain' as const;
     const credentials: StoredCredentials = { token, encryption: request.encrypted
       ? { type: 'legacy', secret: new Uint8Array(32).fill(41) } : null };
-    const installed: StoredCredentials = { token: tokenFor(custodianAccountId), encryption: request.encrypted
+    const installedToken = request.restrictedDaemonBearer
+      ? `fixture.${Buffer.from(JSON.stringify({ sub: custodianAccountId, sid: 'fixture-machine-sign-in', tokenEpoch: 7,
+        provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
+        restrictedMachine: { v: 1, homeId, machineId, installationId: installation.installationId },
+      })).toString('base64url')}.signature`
+      : tokenFor(custodianAccountId);
+    const installed: StoredCredentials = { token: installedToken, encryption: request.encrypted && !request.restrictedInstallation
       ? { type: 'legacy', secret: new Uint8Array(32).fill(79) } : null };
     const currentness = { ...await createAccountSealCurrentnessFixture(credentials, homeId), accountScopedWriteV2At: null };
     const settings = { actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: {},
       approvalWaivedSurfaces: { [actionId]: ['ui', 'agent'] } }) };
     const settingsContent = prepareAccountSettingsV2Content({ credentials, raw: settings,
       envelopeKind: request.encrypted ? 'encrypted' : 'plain', writePolicy: admitAccountWritePolicy(currentness), randomBytes });
-    const installedSettingsContent = prepareAccountSettingsV2Content({ credentials: installed, raw: settings,
-      envelopeKind: request.encrypted ? 'encrypted' : 'plain', writePolicy: admitAccountWritePolicy(currentness), randomBytes });
+    const installedSettingsContent = prepareAccountSettingsV2Content({ credentials: installed,
+      raw: { ...settings, rolesV1: { overrides: { reviewer: ownerReviewer } } },
+      envelopeKind: installed.encryption ? 'encrypted' : 'plain',
+      writePolicy: installed.encryption ? admitAccountWritePolicy(currentness) : admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), randomBytes });
     const material = resolveCliAccountScopedCryptoMaterial(credentials);
+    const inspectRunner = request.detachedEngine && request.encrypted && !request.restricted && !request.newRoundOf
+      && !request.agentSession && custodianAccountId !== requesterId;
+    const inspectPlainFindings = request.detachedEngine && !request.encrypted && !request.restricted
+      && !request.restrictedInstallation && !request.newRoundOf && !request.agentSession && custodianAccountId !== requesterId;
+    const turn = inspectRunner || inspectPlainFindings || request.attachedEngine ? createDeferred() : undefined;
+    if (turn) onTestFinished(() => turn.resolve());
     // Foreign encrypted requests carry only independent invocation and Review keys.
     // The requester's Account root is used here, on the sending side, to wrap the Review key.
     const invocationMaterial = material ? { type: 'dataKey' as const, machineKey: randomBytes(32) } : null;
     const reviewKey = material ? randomBytes(32) : null;
-    const restrictedReviewBirth = material?.contentRoot && reviewKey ? {
-      reviewDataKey: reviewKey.toString('base64'),
-      dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'artifact',
-        dataKey: reviewKey, contentRoot: material.contentRoot, randomBytes })).toString('base64'),
-    } : undefined;
+    const restrictedReviewBirth = material?.contentRoot && reviewKey ? await sealRestrictedReviewBirthV1({
+      accountId: requesterId, homeId, contentRoot: material.contentRoot, dataKey: reviewKey, currentness, randomBytes,
+    }) : undefined;
     const authentication = { kind: request.guestSignIn ? 'terminal' as const : 'account' as const, tokenEpoch: 7 };
     const binding = { accountId: requesterId, authentication,
       serverIdentityId: homeId, actionId, requestId: 'review-request', target };
 
     const { sessionId: reviewedSessionId, ...review } = reviewInput(sessionId);
+    const tryStep = request.tryApp ? { steps: [{ kind: 'try', instructions: 'Try the saved filter.',
+      reviewers: review.reviewers, tryIt: { app: { url: 'https://ledger.example.test' },
+        targets: [{ targetId: 'ledger-browser', kind: 'browser' }] } }] } : {};
     const plainEnvelope = { v: 1 as const, requestId: 'review-request', target,
+      ...(!request.encrypted && request.provider ? { workflowRunProviderSignIns: request.provider.signIns } : {}),
       input: request.newRoundOf ? { runId: retainedRunId,
         ...(request.newRoundOf.sessionId ? { sessionId: request.newRoundOf.sessionId } : { target: { kind: 'detached' as const } }) }
+        : request.attachedEngine
+        ? { sessionId: reviewedSessionId, ...(request.sessionChanges ? {} : { cwd, scope: 'repository' as const }), instructions: review.instructions,
+          reviewers: [{ kind: 'engine' as const, engineId: 'codex',
+            connectedServices: restrictedAttachedReview ? reviewSignInSelection : null },
+            ...(request.twoReviewers ? [{ kind: 'engine' as const, engineId: 'codex',
+              connectedServices: secondReviewSignInSelection }] : [])] }
         : request.detachedEngine
         ? { ...review, target: { kind: 'detached' as const }, cwd,
-          reviewers: [{ kind: 'engine' as const, engineId: 'codex', connectedServices: null }] }
+          ...(request.encrypted ? { scope: 'changes' as const,
+            reviewers: [{ kind: 'engine' as const, engineId: 'roborev', connectedServices: reviewSignInSelection, options: { panel: 'none' },
+              runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+              ...(request.provider ? { modelSelection: request.provider.selection } : {}) }] }
+            : { reviewers: [{ kind: 'engine' as const, engineId: 'codex', connectedServices: null,
+              ...(request.provider ? { modelSelection: request.provider.selection } : {}) }] }) }
         : (request.unsignedForeignCaller || request.restricted) ? { ...review, target: { kind: 'detached' as const } }
-        : { ...review, sessionId: reviewedSessionId } };
+        : { ...review, ...tryStep, sessionId: reviewedSessionId } };
+    const attachedChoice = restrictedAttachedReview && !request.twoReviewers
+      ? readInitialReviewEngineRunSelectionV1(plainEnvelope.input, { allowAttached: true }) : undefined;
+    if (restrictedAttachedReview && !request.twoReviewers) {
+      expect(attachedChoice?.selection.connectedServices).toEqual(reviewSignInSelection);
+    }
     const envelope = ExternalActionRequestEnvelopeSchema.parse(material ? sealExternalActionRequestV2({
       writePolicy: admitAccountWritePolicy(currentness), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding, material: invocationMaterial!, input: plainEnvelope.input, randomBytes,
@@ -188,6 +329,8 @@ async function startReview(request: ReviewRequest = {}) {
     const sessionActionOrigin = { v: 1 as const, requestId: envelope.requestId, sourceTurnId: 'asking-turn',
       callerPermissionMode: 'default' as const,
       caller: { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 } };
+    const machineAdmission = { actorAccountId: requesterId, custodianAccountId, machineId,
+      installationId: installation.installationId, role: 'manage' as const, encryptionMode: mode };
     const rootAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'review-root', binding: {
       accountId: requesterId, custodianAccountId, authentication,
       accountEncryptionMode: mode, serverIdentityId: homeId, machineId, installationId: installation.installationId,
@@ -196,7 +339,7 @@ async function startReview(request: ReviewRequest = {}) {
         sessionActionSource: { machineId, installationId: installation.installationId } } : {}),
     } });
     const recipient = await readOwnInstallationRecipient(installation);
-    const accountAuthorization = request.encrypted ? rootAuthorization : sealExternalActionRequesterAccountContextV1({ authorization: rootAuthorization,
+    const accountAuthorization = request.encrypted || request.restrictedInstallation ? rootAuthorization : sealExternalActionRequesterAccountContextV1({ authorization: rootAuthorization,
       credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials), purpose: { kind: 'external_action' }, ...recipient, randomBytes,
       ...(request.agentSession ? {} : {
         invocation: request.unsignedForeignCaller ? {
@@ -213,30 +356,68 @@ async function startReview(request: ReviewRequest = {}) {
       requesterPolicy: { requestId: envelope.requestId, input: plainEnvelope.input,
         settings: settings.actionsSettingsV1, settingsVersion: 1 } });
     if (!invocation || 'ok' in invocation) throw new Error('Requester invocation could not be projected');
+    const reviewer = request.repeatReviewerFromRunRead ? ReviewStartInputSchema.parse(plainEnvelope.input).reviewers[0] : undefined;
+    const reviewChoicesReceipt = reviewer?.kind === 'engine' && material?.contentRoot
+      ? sealRunStartChoicesReceiptV1(material.contentRoot, {
+        ...rootAuthorization.binding, runId: deriveExecutionRunIdFromActionRequestId(envelope.requestId),
+      }, [{ reviewer }], randomBytes)
+      : undefined;
     const authorization = request.encrypted ? sealManagedControllerActionCodecV1({
       authorization: { v: 1, token: 'review-root', binding: { ...accountAuthorization.binding,
-        ...(request.restricted ? { restrictedTarget: true } : {}), restrictedReviewStartCodec: true, admittedMachineRole: 'manage' } },
+        ...(request.restricted || request.restrictedInstallation ? { restrictedTarget: true } : {}),
+        restrictedReviewStartCodec: true, admittedMachineRole: 'manage' } },
       material: invocationMaterial!, restrictedReviewBirth, invocation,
+      ...((request.checkRunProofRequired || request.checkClaimedWorkflow) && material?.contentRoot ? {
+        guestWorkKey: deriveScopedWorkProofKeyV1(material.contentRoot, {
+          homeId, accountId: requesterId, installationId: installation.installationId,
+        }),
+      } : {}),
+      // A Full guest's own Session holds their sign-in, so nothing else goes along for a Run in it.
+      ...(nativeEngine && !request.restricted && !request.newRoundOf && !request.agentSession && (!request.attachedEngine || request.restrictedInstallation)
+        && (custodianAccountId !== requesterId || request.restrictedInstallation) ? {
+          runSignIns: { ...request.provider?.signIns, ...(reviewChoicesReceipt ? { reviewChoicesReceipt } : {}),
+            defaultsByAgentTargetKey: {}, accounts: [
+              ...(!restrictedAttachedReview || attachedChoice || request.twoReviewers ? [[reviewSignInAccount, 'guest-fixture-sign-in'] as const] : []),
+              ...(request.twoReviewers ? [[secondReviewSignInAccount, 'guest-second-fixture-sign-in'] as const] : []),
+            ].map(([account, accessToken]) => ({ account, content: {
+              kind: 'connectedService' as const, authenticationModeId: 'oauth', credentialRevision: `csr_${'a'.repeat(22)}`,
+              payload: { v: 1 as const, values: { accessToken } },
+            } })) },
+          reviewRoles: { changes: { status: 'ready' as const, overrides: { reviewer: requesterReviewer } },
+            own: { status: 'ready' as const, entries: [] }, leftOut: [] },
+        } : {}),
       ...recipient, installationXWingKeySignature: signMachineInstallationXWingKeyV1({ installationId: installation.installationId,
         installationXWingPublicKey: encodeBase64(recipient.installationXWing.publicKey, 'base64url') }, installationPrivateKey), randomBytes,
       executorKeyPin: request.executorKeyPin === 'missing' ? null : { machineId,
         installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(request.executorKeyPin === 'mismatched'
           ? randomBytes(32) : installationKey) },
-    }) : request.restricted ? { v: 1 as const, token: 'review-root', binding: {
+    }) : request.restricted || request.restrictedInstallation ? { v: 1 as const, token: 'review-root', binding: {
       ...accountAuthorization.binding, restrictedTarget: true as const, admittedMachineRole: 'manage' as const,
     } } : accountAuthorization;
     // Validate the actual sender-produced payload, including the sealed context, at the wire schema.
     expect(ExternalActionExecutionAuthorizationV1Schema.parse(authorization)).toEqual(authorization);
-    const artifacts = new Map<string, Record<string, unknown> & { bodyVersion: number }>();
+    const artifacts = new Map<string, Record<string, unknown> & { seq: number; headerVersion: number; bodyVersion: number }>();
+    const enforcePlainAccounts = request.attachedEngine && !request.encrypted;
+    const artifactAccount = (headers: Readonly<Record<string, unknown>> | undefined) => {
+      if (!enforcePlainAccounts) return requesterId;
+      if (headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === authorization.token
+        && typeof headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER] === 'string') return requesterId;
+      if (headers?.Authorization === `Bearer ${token}`) return requesterId;
+      if (headers?.Authorization === `Bearer ${installed.token}`) return custodianAccountId;
+      return undefined;
+    };
     const readWith = (artifactId: string, held: StoredCredentials) => runWithServerHttpBaseUrl(homeUrl, () => createAccountArtifactStore({
-      accountContent: { accountId: requesterId, encryption: held.encryption }, serverIdentityId: homeId,
+      accountContent: { accountId: held.token === token ? requesterId : custodianAccountId, encryption: held.encryption }, serverIdentityId: homeId,
       getAccountEncryptionMode: async () => mode,
     }).read(artifactId, { prepareRecipients: false, includeSharedAudience: false,
-      authorizationHeaders: async () => ({ Authorization: `Bearer ${token}` }) }));
+      authorizationHeaders: async () => ({ Authorization: `Bearer ${held.token}` }) }));
+    const keptSessionKey = request.attachedEngine && request.encrypted ? new Uint8Array(32).fill(5) : undefined;
+    const sessionMetadata = (metadata: object) => keptSessionKey
+      ? encodeBase64(encrypt(keptSessionKey, 'dataKey', metadata), 'base64') : JSON.stringify(metadata);
     const sessionRow = (id: string) => ({ id, machineId: request.session === 'another Machine' ? 'another-machine' : machineId,
-      seq: 0, createdAt: 1, updatedAt: 1, active: false, activeAt: 1, encryptionMode: 'plain',
-      metadata: JSON.stringify({ machineId: request.session === 'another Machine' ? 'another-machine' : machineId,
-        flavor: 'claude', path: '/repo' }), metadataVersion: 1, metadataLayoutVersion: 0, agentState: null, agentStateVersion: 0,
+      seq: 0, createdAt: 1, updatedAt: 1, active: request.attachedEngine === true, activeAt: 1,
+      encryptionMode: keptSessionKey ? 'e2ee' : 'plain', metadata: sessionMetadata({ machineId: request.session === 'another Machine' ? 'another-machine' : machineId,
+        flavor: 'claude', path: request.attachedEngine ? cwd : '/repo' }), metadataVersion: 1, metadataLayoutVersion: 0, agentState: null, agentStateVersion: 0,
       dataEncryptionKey: null, latestTurnStatus: 'completed', pendingCount: 0, pendingPermissionRequestCount: 0,
       pendingUserActionRequestCount: 0, effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
         capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) } });
@@ -250,6 +431,7 @@ async function startReview(request: ReviewRequest = {}) {
         && installed.token !== token ? installedSettingsContent : settingsContent, version: 1 } };
       if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
       if (path === '/v1/account/encryption/currentness' || path === '/v1/account/encryption/seal-currentness') return { status: 200, data: currentness };
+      if (path === '/v2/sessions' || path === '/v2/sessions/archived') return { status: 200, data: { sessions: [], nextCursor: null, hasNext: false } };
       if (path.startsWith('/v2/sessions/')) {
         const requestedSessionId = path.split('/')[3]!;
         if (request.unsignedForeignCaller && requestedSessionId === otherSessionId) {
@@ -257,8 +439,20 @@ async function startReview(request: ReviewRequest = {}) {
           return { status: 404, data: { error: 'Not Found' } };
         }
         if (request.session === 'another person') return { status: 403, data: { error: 'Forbidden' } };
+        // The Home hides the guest's private Session from the computer's own Account.
+        if (request.attachedEngine && custodianAccountId !== requesterId
+          && config?.headers?.Authorization === `Bearer ${installed.token}`) return { status: 404, data: { error: 'Session not found' } };
         openedSessionReads.push(requestedSessionId);
         return { status: 200, data: { session: sessionRow(requestedSessionId) } };
+      }
+      if (nativeEngine && material?.contentRoot && path === `/v1/machines/${machineId}`) {
+        const dataEncryptionKey = Buffer.from(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'machine',
+          dataKey: randomBytes(32), contentRoot: material.contentRoot, randomBytes })).toString('base64');
+        return { status: 200, data: { machine: { id: machineId, installationId: installation.installationId,
+          installationPublicKey: installationKey.toString('base64'), dataEncryptionKey, storageMode: mode,
+          managedMachineRef: null, metadata: null, metadataVersion: 1, daemonState: null, daemonStateVersion: 0,
+          access: { custodian: { accountId: custodianAccountId, displayName: 'Machine custodian' },
+            role: machineAdmission.role, resourceMode: mode, accessState: 'ready' } } } };
       }
       if (path === `/v1/machines/${machineId}`) return { status: 200, data: { machine: { id: machineId,
         installationId: installation.installationId, installationPublicKey: installationKey.toString('base64'),
@@ -270,27 +464,100 @@ async function startReview(request: ReviewRequest = {}) {
       if (path === '/v1/artifacts') return { status: 200, data: { items: [], hasUnclassified: false,
         coverage: { status: 'complete', unclassifiedCount: 0 } } };
       const artifact = artifacts.get(path.split('/')[3] ?? '');
+      if (path.startsWith('/v1/artifacts/') && artifact?.ownerAccountId !== artifactAccount(config?.headers)) {
+        return { status: 404, data: {} };
+      }
       if (path.endsWith('/access/recipients') && artifact) return { status: 200, data: {
         artifactId: artifact.id, ownerAccountId: requesterId, access: 'owner', encryptionMode: mode,
-        dataEncryptionKey: artifact.dataEncryptionKey, callerDataEncryptionKey: artifact.dataEncryptionKey, recipients: [],
+        dataEncryptionKey: artifact.dataEncryptionKey, callerDataEncryptionKey: artifact.dataEncryptionKey,
+        provenanceDataEncryptionKey: artifact.provenanceDataEncryptionKey ?? null, recipients: [],
       } };
       return path.startsWith('/v1/artifacts/') && artifact ? { status: 200, data: artifact } : { status: 404, data: {} };
     });
-    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    const findingPrepares: { body: unknown; signature: unknown }[] = [];
+    const preparedFindings = new Map<string, ReviewCommentPreparedRecordV1>();
+    const savedFindings: StoredReviewCommentV1[] = [];
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
       const path = new URL(String(url)).pathname;
-      if (path === `/v1/actions/${actionId}/execution-authorization/verify`) return { status: 200, data: { ok: true } };
+      if (path === '/v2/sessions/lookup-by-tags') return { status: 200, data: { sessions: [] } };
+      if (path === `/v1/actions/${actionId}/execution-authorization/verify`
+        || request.checkRunProofRequired && [EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_LIST_ACTION_ID_V1]
+          .some(id => path === `/v1/actions/${id}/execution-authorization/verify`)) {
+        homeVerifications[verificationPhase]++;
+        const resolvedTarget = decodeExternalActionResolvedTargetV1(String(config?.headers?.[EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]));
+        if (resolvedTarget?.kind === 'session' && resolvedTarget.sessionId === otherSessionId) {
+          return { status: 403, data: { ok: false, code: 'issuer_target' } };
+        }
+        return { status: 200, data: { ok: true } };
+      }
+      if (path === `/v1/machines/${machineId}/admission/verify`) {
+        expect(body).toMatchObject({ context: machineAdmission });
+        const methods = [RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE, ...(request.sessionChanges ? [RPC_METHODS.SCM_STATUS_SNAPSHOT] : []), ...(request.repeatReviewerFromRunRead ? [SESSION_RPC_METHODS.EXECUTION_RUN_GET] : [])];
+        expect(methods.map(method => `${machineId}:${method}`)).toContain((body as { method: string }).method);
+        return { status: 200, data: { v: 1, ok: true, receivingMachineAdmission: machineAdmission } };
+      }
       if (path.startsWith('/v1/account/project-rows/')) return projectAccountRowsReadHttpResponse([], path, body);
+      if (path === '/v1/reviews/comments/mutations/prepareBatch') {
+        const signature = config?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER];
+        findingPrepares.push({ body, signature });
+        if (!request.attachedEngine) return { status: 403, data: { error: 'review_comment_permission_denied' } };
+        expect(signature).toEqual(expect.any(String));
+        const items = ReviewCommentMutationBatchRequestV1Schema.parse(body).items.map(item => {
+          const prepare = ReviewCommentPrepareMutationRequestV1Schema.parse(item.input);
+          const principal = ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(
+            Buffer.from(item.principalHeader!, 'base64url').toString('utf8')));
+          const reviewId = deriveAdmittedDetachedReviewIdV1(authorization.binding);
+          expect(artifacts.get(reviewId)?.reviewMetadata).toMatchObject({
+            sourceKind: 'direct', currentRoundOrdinal: 1, state: 'running',
+          });
+          expect(prepare.mutation).toMatchObject({ actionId: 'reviews.comments.create', input: { reviewId, appearance: expect.objectContaining({ roundOrdinal: 1 }) } });
+          expect(principal.proof).toMatchObject({ machineId, installationId: installation.installationId });
+          const change = deriveReviewCommentStructuralMutationV1({
+            mutation: prepare.mutation, accountId: requesterId, actor: principal.actor, current: [],
+            runtime: { now: Date.now, createId: prefix => `${prefix}-${randomBytes(8).toString('hex')}` },
+          });
+          const record = change.records[0]!;
+          const receipt = record.structural.id;
+          preparedFindings.set(receipt, record);
+          return { ok: true, value: { ...change, v: 1, receipt, request: prepare, replayed: false } };
+        });
+        return { status: 200, data: { items } };
+      }
+      if (path === '/v1/reviews/comments/mutations/commitBatch' && request.attachedEngine) {
+        expect(config?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]).toEqual(expect.any(String));
+        const items = ReviewCommentMutationBatchRequestV1Schema.parse(body).items.map(item => {
+          const commit = ReviewCommentCommitMutationRequestV1Schema.parse(item.input);
+          const prepared = preparedFindings.get(commit.receipt);
+          if (!prepared) throw new Error('Review finding was not prepared');
+          expect(commit.records).toHaveLength(1);
+          const record = commit.records[0]!;
+          expect(record.commentId).toBe(prepared.structural.id);
+          const stored = StoredReviewCommentV1Schema.parse({
+            v: 1, structural: prepared.structural, sensitiveEnvelope: record.sensitiveEnvelope,
+          });
+          savedFindings.push(stored);
+          return { ok: true, value: { v: 1, comments: [stored], replayed: false, failed: [] } };
+        });
+        return { status: 200, data: { items } };
+      }
       if (!path.startsWith('/v1/artifacts')) return { status: 404, data: {} };
       const mutation = readCarrierMutation(body);
       const id = String(mutation.id ?? path.split('/')[3]);
       const previous = artifacts.get(id);
-      const version = (previous?.bodyVersion ?? 0) + 1;
-      const row = { ...previous, ...mutation, id, ownerAccountId: requesterId, access: 'owner', encryptionMode: mode,
-        publicAudience: 'none', seq: version, createdAt: 1, updatedAt: version, headerVersion: version, bodyVersion: version };
+      const accountId = artifactAccount(config?.headers);
+      if (!accountId || previous && previous.ownerAccountId !== accountId) return { status: 404, data: {} };
+      const version = (previous?.seq ?? 0) + 1;
+      const writesHeader = mutation.header !== undefined;
+      const writesBody = mutation.body !== undefined;
+      const row = { ...previous, ...mutation, id, ownerAccountId: accountId, access: 'owner', encryptionMode: mode,
+        publicAudience: 'none', seq: version, createdAt: 1, updatedAt: version,
+        headerVersion: previous ? previous.headerVersion + Number(writesHeader) : 1,
+        bodyVersion: previous ? previous.bodyVersion + Number(writesBody) : 1,
+        provenance: writesBody ? mutation.provenance ?? null : previous?.provenance ?? null };
       artifacts.set(id, row);
       return { status: 200, data: { ...row, success: true } };
     });
-    if (request.detachedEngine) vi.spyOn(axios, 'request').mockImplementation(async config => {
+    if (nativeEngine) vi.spyOn(axios, 'request').mockImplementation(async config => {
       const path = new URL(String(config.url)).pathname;
       if (path === '/v1/home/governance/get') {
         expect(config.data).toEqual({ projection: 'session_defaults' });
@@ -312,11 +579,46 @@ async function startReview(request: ReviewRequest = {}) {
         startedAtMs: 1, finishedAtMs: 2, intentInput: { reviewRound: { reviewId: 'finished-review', roundOrdinal: 1 } },
         requesterWorkAttributionV1: startedBy }, undefined, startedBy);
     }
-    const executionRuns = request.detachedEngine ? new ExecutionRunHostBridge({
-      parentProvider: 'codex', cwd, machineId, runtimeAccountId: custodianAccountId, sendAcp: async () => {},
+    const attachedSessionId = request.attachedEngine ? sessionId : null;
+    const parent = attachedSessionId ? createMutableApiSessionClientFixture({
+      sessionId: attachedSessionId, serverBinding: { serverId: homeId, serverUrl: homeUrl },
+      metadata: createTestMetadata({ path: cwd, machineId, work: { sessionRolesV1: snapshotSessionRolesAtSpawnV1({
+        leadSessionId: attachedSessionId, roles: resolveRolesSnapshotV1({}),
+      }) } }),
+    }) : undefined;
+    const ownReviewPorts = parent && !restrictedAttachedReview ? {
+      execute: createCliReviewCommentActionExecutorFromCredentials({
+        credentials, resolvePrincipalSigningContext: () => resolveCliReviewCommentPrincipalSigningContext(machineId),
+      }),
+      reviewRecords: createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(
+        createCredentialedAccountArtifactStore(credentials, { serverIdentityId: homeId }))),
+    } : { execute: async () => { throw new Error('Review findings must use the guest’s admitted ports'); } };
+    const executionRuns = nativeEngine ? new ExecutionRunHostBridge({
+      parentProvider: 'codex', cwd, machineId, runtimeAccountId: parent ? requesterId : custodianAccountId, sendAcp: async () => {},
+      ...(parent ? {
+        resolveRunReportPolicy: async () => ({ preset: 'important' as const }),
+        sessionInteractionHost: {
+          session: parent, machineId, readOwnerAccountCredentials: async () => restrictedAttachedReview ? null : credentials,
+          permissionHandler: new ProviderEnforcedPermissionHandler(parent, { logPrefix: '[Attached Review fixture]' }),
+          readAppliedChildSelection: () => ({ status: 'applied' as const,
+            backendTarget: { kind: 'builtInAgent' as const, agentId: 'codex' as const }, modelId: null, connectedServices: null }),
+        },
+      } : {}),
+      reviewComments: createReviewRunCommentService({ cwd, scope: { workspace: { machineId, path: cwd } },
+        ...ownReviewPorts,
+      }),
+      resolveExecutionRunProfileCatalog: async () => acquireExecutionRunRuntimeSnapshot({ sessionId: attachedSessionId, machineId }),
     }) : undefined;
     const runRpc = executionRuns ? new RpcHandlerManager({
-      scopePrefix: machineId, localMachineId: machineId, encryptionMode: 'plain',
+      scopePrefix: machineId, localMachineId: machineId, encryptionMode: mode,
+      authorizeRequest: request => authorizeMachineRpcRequest(request, {
+        machineId, resolveHomeServerIdentityId: async () => homeId, resolveCustodianAccountId: async () => custodianAccountId,
+        resolveInstallationId: () => installation.installationId,
+        verifyMachineAdmission: ({ onFailure, ...admission }) => readMachineRpcAdmissionCurrent({
+          ...admission, privateKey: installationPrivateKey, daemonToken: installed.token, serverHttpBaseUrl: homeUrl,
+        }, onFailure),
+      }),
+      ...(request.encrypted ? { encryptionKey: randomBytes(32), encryptionVariant: 'dataKey' as const } : {}),
     }) : undefined;
     if (executionRuns && runRpc) {
       onTestFinished(() => executionRuns.dispose());
@@ -338,9 +640,11 @@ async function startReview(request: ReviewRequest = {}) {
               const requester = readRunRequesterAuthorization({
                 callerInputAuthorization: context.callerInputAuthorization, localActionContext: context,
               });
-              if (!signal || !requester) return null;
+              const bootstrap = context.requesterSessionBootstrap;
+              if (!signal || !requester && !bootstrap) return null;
               return {
                 ingress: { signal, callerInputAuthorization: requester },
+                ...(bootstrap ? { requester: { bootstrap, isCurrent: bootstrap.isCurrent } } : {}),
                 isCurrent: () => !signal.aborted,
                 resolveRuntime: async () => { throw new Error('The substituted vendor must not launch native Project work'); },
               };
@@ -351,6 +655,15 @@ async function startReview(request: ReviewRequest = {}) {
           } }), isExecutionRunsEnabled: () => true }),
       });
       registerDaemonContributionRegistryProjectionHandler(runRpc);
+      const registry = createTestGitScmBackendRegistry();
+      registerScmHandlers(runRpc, cwd, { machineId, registry, actionExecutor: createActionExecutor({
+        actionAutomations: createEmptyActionAutomationPort(custodianAccountId),
+        scmActionExecute: input => executeScmActionOperation({
+          ...input, actionContext: input.context, workingDirectory: cwd,
+          ...(request.sessionChanges ? { authorizeSession: async (reviewedSession: string) => reviewedSession === sessionId } : {}),
+          accessPolicy: { kind: 'restrictedRoots', roots: [cwd] }, registry,
+        }),
+      }) });
       const capabilities = createCapabilitiesService({
         capabilities: [executionRunsCapability],
         checklists: { [CHECKLIST_IDS.NEW_SESSION]: [], [CHECKLIST_IDS.MACHINE_DETAILS]: [] },
@@ -358,8 +671,43 @@ async function startReview(request: ReviewRequest = {}) {
       });
       runRpc.registerHandler(RPC_METHODS.CAPABILITIES_DESCRIBE, async () => capabilities.describe());
     }
+    const sessionRpc = parent && executionRuns
+      ? new RpcHandlerManager({ scopePrefix: sessionId, scopeKind: 'session', localMachineId: machineId, encryptionMode: 'plain' })
+      : undefined;
+    if (sessionRpc && executionRuns) {
+      registerExecutionRunActionRpcHandlers(sessionRpc, {
+        defaultSessionId: sessionId, machineId, serverId: homeId, runtimeAccountId: requesterId,
+        executor: createExecutionRunRpcActionExecutor({ manager: executionRuns,
+          context: { sessionId, cwd, machineId, serverId: homeId, runtimeAccountId: requesterId,
+            readHomeServerIdentityId: () => homeId,
+            // A Restricted Session holds no sign-in of its person, so it can't name them.
+            readRequesterWorkAttributionV1: async () => restrictedAttachedReview ? null
+              : { serverId: homeId, accountId: requesterId, machineId, installationId: installation.installationId } },
+          policy: resolveExecutionRunPolicy({ defaults: {
+            boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null,
+          } }), isExecutionRunsEnabled: () => true }),
+      });
+      enableLocalSessionRpcCalls();
+      const daemonBirth = await captureProcessBirthWitness(process.pid);
+      expect(daemonBirth).not.toBeNull();
+      const retire = await registerLocalSessionRpcTarget({
+        sessionId, credentialToken: restrictedAttachedReview ? installed.token : token, readTrustedCaller: async () => daemonBirth,
+        ...(restrictedAttachedReview ? { rpcCalls: false, admittedStarts: { reviewAccountId: requesterId } } as const
+          : request.encrypted ? { rpcCalls: false, admittedStarts: true } as const : {}),
+        handleRequest: (rpcRequest, context) => {
+          receivedReviewAdmission = context;
+          return sessionRpc.handleRequest(rpcRequest, undefined, 'local_session_channel', context);
+        },
+        cancelRequest: requestId => sessionRpc.cancelTransportRequest(requestId),
+        keepStopReason: () => { throw new Error('No Stop requested'); },
+        readLiveWork: async () => ({ session: 'settled', input: 'settled' }),
+      });
+      onTestFinished(retire);
+      if (restrictedAttachedReview) relaySessionStart = packet => sessionRpc.handleRequest(packet, undefined, 'authenticated_home_socket');
+    }
     const settleWorkflows: Array<() => Promise<void>> = [];
     let settledArtifactId: string | undefined;
+    let reviewerWorkflow: ReturnType<typeof WorkflowRunStartRequestV1Schema.parse> | undefined;
     const createNativeExecutor = (admitted?: RequesterAccountActionContext) => {
           if (request.encrypted) expect(admitted).toBeUndefined();
           const executor = createCliActionExecutorFromCredentials({ // Restricted daemon ports use the installed Account; ordinary
@@ -387,6 +735,7 @@ async function startReview(request: ReviewRequest = {}) {
               if (invocation.actionId !== 'workflow.run.start') return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
               const workflow = WorkflowRunStartRequestV1Schema.parse(invocation.input);
               const runId = workflow.runId!;
+              reviewerWorkflow = workflow;
               launched.push(runId);
               if (request.encrypted) settleWorkflows.push(async () => {
                 const reviewRound = ReviewRoundBindingV1Schema.parse(workflow.inputs?.reviewRound);
@@ -399,6 +748,7 @@ async function startReview(request: ReviewRequest = {}) {
                 })));
                 const context = buildWorkflowActionContext({ runId, authorization });
                 expect(context.runtimeAccountId).toBe(requesterId);
+                verificationPhase = 'replay';
                 const services = await executor.resolveReviewServices?.(context);
                 expect(services?.records).toBeDefined();
                 if (!services?.records) throw new Error('Admitted Workflow Review records unavailable');
@@ -425,36 +775,56 @@ async function startReview(request: ReviewRequest = {}) {
                   inspectExecution: true, disabledReasons: [] },
                 createdAt: '2026-12-15T00:00:00.000Z', updatedAt: '2026-12-15T00:00:00.000Z' } });
             } });
-          return { ...executor, execute: async (id, input, context) => {
+          return { ...executor, execute: async (...[id, input, context]: Parameters<typeof executor.execute>) => {
+            verificationPhase = 'fresh';
             const started = await executor.execute(id, input, context);
+            if (request.checkOtherTarget && context) {
+              verificationPhase = 'otherTarget';
+              const services = await executor.resolveReviewServices?.({
+                ...context, externalActionTarget: { kind: 'session', sessionId: otherSessionId },
+              });
+              expect(services?.records).toBeUndefined();
+            }
+            verificationPhase = 'ingress';
             if (context) await request.afterStart?.(executor.execute, context);
             return started;
           } };
     };
     const handlers = new Map<string, RpcHandler>();
     registerExternalActionRpcHandler({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
+      receivingCustody: testAccountActionCustody,
       currentServerId: homeId, currentServerHttpBaseUrl: homeUrl,
       machineId, resolveAccountId: async () => custodianAccountId,
-      ...(request.restricted ? { resolveRestrictedMachineScope: () => ({ v: 1 as const, homeId, machineId,
-        installationId: installation.installationId }) } : {}),
+      ...(request.restricted || request.restrictedInstallation ? { resolveRestrictedMachineScope: () => ({ v: 1 as const, homeId, machineId,
+        installationId: installation.installationId }) } : nativeEngine
+        ? { resolveRestrictedMachineScope: () => undefined } : {}),
       resolveInstallationId: () => installation.installationId,
       externalActionMachineRequestPrivateKey: installationPrivateKey,
       verifyExecutionAuthorization: current => verifyExternalActionExecutionAuthorizationCurrent({ ...current,
         privateKey: installationPrivateKey, installationId: installation.installationId, serverHttpBaseUrl: homeUrl }),
       resolveTarget: createDaemonExternalActionTargetResolver({ credentials: request.encrypted ? installed : credentials }),
-      executor: request.restricted || request.encrypted ? createNativeExecutor() : createActionExecutor(createUnavailableActionTransportDeps()),
+      // This computer keeps the start of a Session it runs for somebody else.
+      ...(keptSessionKey ? { openRetainedSession: async (kept, keptSessionId) =>
+        kept.accountId === requesterId && keptSessionId === sessionId ? { stoppedByPerson: false,
+          material: { mode: 'e2ee' as const, dataEncryptionKey: keptSessionKey.slice() },
+          directory: cwd, readProjectWorkspace: async () => ({ rows: { workspaceRefs: [] }, resolution: { kind: 'none' as const } }) } : undefined } : {}),
+      executor: request.restricted || request.restrictedInstallation || request.encrypted ? createNativeExecutor() : createActionExecutor(createUnavailableActionTransportDeps()),
       prepareRequesterAccountContext: preparation => prepareInstalledRequesterAccountActionContext({ ...preparation,
         purpose: { kind: 'external_action' }, machineId, serverId: homeId, serverHttpBaseUrl: homeUrl,
         resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId }),
         createExecutor: createNativeExecutor,
         }) });
+    reviewTurn = turn;
     const raw = await handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!({ actionId, envelope,
       executionAuthorization: request.forgedAdmission ? { ...authorization, requesterHttpProjection: {
         accountId: requesterId, serverId: homeId, serverIdentityId: homeId, admittedSessionId: sessionId } } : authorization,
       principal: { accountId: requesterId, authority: request.agentSession ? 'account_automation' : 'present_user',
         authentication, ...(request.agentSession ? { sessionActionOrigin } : {}) },
       placement: { machineId, target },
-    }, { authorization: ACTION_API_SERVER_ORIGIN });
+    }, { authorization: ACTION_API_SERVER_ORIGIN,
+      ...(nativeEngine && (request.encrypted || request.restrictedInstallation)
+        ? { signal: new AbortController().signal, machineAdmission } : {}),
+    });
     receiverStages.push('signed action returned');
     const result = parseExternalActionDaemonDispatchResult(raw);
     const response = result?.kind === 'response' ? result.prepared.response : null;
@@ -468,17 +838,344 @@ async function startReview(request: ReviewRequest = {}) {
       const id = [...artifacts.keys()][0]!;
       const requesterArtifact = await readWith(id, credentials);
       expect(requesterArtifact).toMatchObject({ artifactId: id });
-      expect(settledArtifactId).toBe(id);
       expect(typeof requesterArtifact?.body).toBe('string');
-      expect(ReviewArtifactBodyV1Schema.parse(JSON.parse(String(requesterArtifact?.body))).rounds[0]).toMatchObject({ state: 'cancelled' });
+      const body = ReviewArtifactBodyV1Schema.parse(JSON.parse(String(requesterArtifact?.body)));
+      if (!nativeEngine) {
+        expect(settledArtifactId).toBe(id);
+        expect(body.rounds[0]).toMatchObject({ state: 'cancelled' });
+      }
       expect(artifacts.get(id)?.dataEncryptionKey).toBe(restrictedReviewBirth?.dataEncryptionKey);
       await expect(readWith(id, installed)).rejects.toThrow();
     }
+    if (request.twoReviewers) {
+      expect(execution, JSON.stringify({ execution, receiverStages, machineRequests })).toMatchObject({ ok: true });
+      const source = reviewerWorkflow?.source;
+      if (source?.kind !== 'inline') throw new Error('Review did not hand off an inline Workflow');
+      const leaves = source.definition.blocks.flatMap(block => block.kind === 'parallel'
+        ? block.branches.flatMap(branch => branch.blocks.filter(leaf => leaf.kind === 'action' && leaf.actionId === 'review.start'))
+        : []);
+      expect(leaves).toMatchObject([reviewSignInSelection, secondReviewSignInSelection].map(selection => ({
+        kind: 'action', input: {
+          target: { kind: 'literal', value: { kind: 'detached' } },
+          permissionMode: { kind: 'literal', value: 'read_only' },
+          reviewers: { kind: 'literal', value: [{ kind: 'engine', connectedServices: selection }] },
+        },
+      })));
+      expect(new Set(leaves.map(({ id }) => id)).size).toBe(2);
+    }
+    if (request.attachedEngine && !request.twoReviewers) {
+      const reviewId = deriveAdmittedDetachedReviewIdV1(authorization.binding);
+      expect(execution, JSON.stringify({ execution, receiverStages, machineRequests })).toMatchObject({
+        ok: true, result: { results: [{ ok: true, result: { runId: expect.any(String) } }] },
+      });
+      expect(artifacts.has(reviewId)).toBe(true);
+      const run = executionRuns?.listPublic()[0];
+      if (!run || !executionRuns || !turn) throw new Error('Expected the attached Review Run');
+      expect(executionRuns.get(run.runId)?.sessionId).toBe(sessionId);
+      // Null refuses every program of the Run. The guest's own Session supplies the identity its reviewer runs under.
+      if (!request.restrictedInstallation) expect(executionRuns.get(run.runId)?.nativeRequester).toBeUndefined();
+      if (restrictedAttachedReview) {
+        expect(reviewRuntimeOptions).toEqual(expect.arrayContaining([expect.objectContaining({ workspaceWrites: 'deny' })]));
+        if (!receivedReviewAdmission) throw new Error('Review admission did not cross the daemon channel');
+        const routeReview = { sessionId, token: installed.token, method: SESSION_RPC_METHODS.EXECUTION_RUN_START,
+          request: { intent: 'review' }, localActionContext: receivedReviewAdmission };
+        expect(resolveLocalSessionRpcRoute(routeReview)).not.toBeNull();
+        expect(resolveLocalSessionRpcRoute({ ...routeReview, method: SESSION_RPC_METHODS.EXECUTION_RUN_GET })).toBeNull();
+        expect(resolveLocalSessionRpcRoute({ ...routeReview, method: SESSION_RPC_METHODS.EXECUTION_RUN_WAIT })).toBeNull();
+        expect(resolveLocalSessionRpcRoute({ ...routeReview, request: { intent: 'delegate' } })).toBeNull();
+        expect(resolveLocalSessionRpcRoute({ ...routeReview, localActionContext: {
+          ...receivedReviewAdmission, admittedSessionRunStarter: { sessionId, accountId: 'other-guest' },
+        } })).toBeNull();
+        expect(resolveLocalSessionRpcRoute({ ...routeReview, localActionContext: {
+          ...receivedReviewAdmission, admittedSessionRunStarter: { sessionId: otherSessionId, accountId: requesterId },
+        } })).toBeNull();
+        const processIdentity = await readProcessIdentityByPid(process.pid);
+        const tracked = { trackingKey: mintSessionTrackingKey(), happySessionId: sessionId, pid: process.pid,
+          sessionRunnerPid: process.pid, processStartTimeMs: processIdentity?.processStartTimeMs, startedBy: 'daemon' as const,
+          scopedSessionRequester: { homeServerIdentityId: homeId, start: authorization,
+            attribution: { serverId: homeId, accountId: requesterId, machineId, installationId: installation.installationId } } };
+        const capture = createExecutionRunConnectedServicesRunnerIdentityCapture({ machineId, serverId: homeId,
+          externalActionAccountId: custodianAccountId, trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+          isCurrent: () => true, getApiMachineForSessions: () => null });
+        const runner = { runId: run.runId, runnerPid: process.pid, expectedParentSessionId: sessionId };
+        for (const preparation of [await capture(runner), await capture(runner)]) {
+          if (!preparation || !('identity' in preparation)) throw new Error('Review runner unavailable');
+          expect(preparation.lentConnectedAccounts?.(reviewSignInSelection)).toMatchObject({
+            ok: true, accounts: new Map([['happier.agent.codex/openai-codex', {
+              account: reviewSignInAccount, content: { payload: { values: { accessToken: 'guest-fixture-sign-in' } } },
+            }]]),
+          });
+          expect(preparation.lentConnectedAccounts?.({ v: 2, bindingsByServiceId: {
+            'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'owner-choice' },
+          } })).toMatchObject({ ok: false, code: 'connected_account_not_lent' });
+        }
+        await expect(capture({ ...runner, runId: retainedRunId })).resolves.toBeNull();
+        onTestFinished(() => retirePendingRunHandoversForHost(sessionId, process.pid));
+        if (!request.stopAttached) {
+          // Keep the retained Run and Session while dropping the daemon's process-local handoff.
+          retirePendingRunHandoversForHost(sessionId, process.pid);
+          const reopened = await capture(runner);
+          if (!reopened || !('identity' in reopened)) throw new Error('Retained Review runner unavailable');
+          expect(reopened.lentConnectedAccounts?.(reviewSignInSelection)).toMatchObject({
+            ok: false, code: 'connected_account_not_lent',
+          });
+        }
+      }
+      if (!sessionRpc) throw new Error('Expected the guest’s Session RPC');
+      if (request.stopAttached) {
+        const stopped = await sessionRpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId: run.runId }, {
+          verifiedPeerAuthority: 'present_user',
+          admissionResult: { ok: true, localSessionAuthorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' } },
+        });
+        expect(stopped).toMatchObject({ ok: true });
+      }
+      turn.resolve();
+      await executionRuns.waitForTerminal(run.runId);
+      const settled = executionRuns.get(run.runId);
+      expect(settled?.status, JSON.stringify(settled?.error)).toBe(request.stopAttached ? 'cancelled' : 'succeeded');
+      if (!request.stopAttached) {
+        expect(savedFindings).toEqual([
+          expect.objectContaining({ structural: expect.objectContaining({ reviewId, runId: run.runId }),
+            sensitiveEnvelope: expect.objectContaining({ t: request.encrypted ? 'encrypted' : 'plain' }) }),
+        ]);
+        expect(findingPrepares).toHaveLength(1);
+      }
+      expect(await readWith(reviewId, credentials)).toMatchObject({ artifactId: reviewId });
+      if (enforcePlainAccounts && custodianAccountId !== requesterId) {
+        expect(await readWith(reviewId, installed)).toBeNull();
+      }
+      if (restrictedAttachedReview && request.stopAttached) {
+        const reviewHost = { runId: run.runId, sessionId, hostPid: process.pid, requesterAccountId: requesterId };
+        expect(Boolean(readPendingRunReviewSignIns(reviewHost)?.signIns)).toBe(true);
+        await deleteRetainedExecutionRunHistory(run.runId);
+        expect(Boolean(readPendingRunReviewSignIns(reviewHost))).toBe(false);
+      }
+      if (!restrictedAttachedReview) {
+        reviewReturnsFinding = false;
+        const nextTurn = createDeferred();
+        onTestFinished(() => nextTurn.resolve());
+        reviewTurn = nextTurn;
+        const next = await sessionRpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, {
+          runId: run.runId, actionId: REVIEW_NEW_ROUND_ACTION_ID_V1, input: { fresh: true },
+        }, {
+          verifiedPeerAuthority: 'present_user',
+          localActionContext: { surface: 'ui', authority: 'present_user' },
+          admissionResult: { ok: true, localSessionAuthorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' } },
+        });
+        const nextRun = ReviewNativeNewRoundResultV1Schema.parse(next);
+        expect(nextRun.reviewRound).toEqual({ reviewId, roundOrdinal: 2 });
+        expect(nextRun.runId).not.toBe(run.runId);
+        expect(executionRuns.get(nextRun.runId)?.sessionId).toBe(sessionId);
+        expect(executionRuns.get(nextRun.runId)?.requesterWorkAttributionV1?.accountId).toBe(requesterId);
+        nextTurn.resolve();
+        await executionRuns.waitForTerminal(nextRun.runId);
+        expect(executionRuns.get(nextRun.runId)?.status).toBe('succeeded');
+        const reopened = await readWith(reviewId, credentials);
+        const body = ReviewArtifactBodyV1Schema.parse(JSON.parse(String(reopened?.body)));
+        expect(body.rounds.map(round => round.runs)).toMatchObject([
+          [{ kind: 'execution', runId: run.runId }], [{ kind: 'execution', runId: nextRun.runId }],
+        ]);
+      }
+    }
     const runOwnerEntered = receiverStages.includes('Run owner entered');
-    const runs = executionRuns?.listPublic().map(run => ({
-      runId: run.runId, requester: executionRuns.get(run.runId)?.requesterWorkAttributionV1,
-    })) ?? [];
-    return { execution, launched, artifacts, openedSessionReads, machineRequests, runs, runOwnerEntered };
+    const publicRuns = executionRuns?.listPublic() ?? [];
+    const runs = publicRuns.map(run => ({
+      runId: run.runId, requester: executionRuns?.get(run.runId)?.requesterWorkAttributionV1,
+    }));
+    const reviewInstructions = runs.map(({ runId }) => executionRuns?.get(runId)?.instructions);
+    if (inspectRunner && turn && executionRuns && runs[0]) {
+      const [{ runId }] = runs;
+      const captureIdentity = createExecutionRunConnectedServicesRunnerIdentityCapture({
+        machineId, serverId: homeId, externalActionAccountId: custodianAccountId, trackedSessionsByKey: new Map(),
+        getApiMachineForSessions: () => ({
+          captureExecutionRunRequester: executionRuns.captureRequester.bind(executionRuns),
+        } as ApiMachineClient),
+        isCurrent: () => true,
+      });
+      const runner = { runId, runnerPid: process.pid };
+      try {
+        const identity = await captureIdentity(runner);
+        if (!identity || 'failureCause' in identity || !identity.lentConnectedAccounts) throw new Error('Review runner has no guest sign-in');
+        expect(identity.lentConnectedAccounts(reviewSignInSelection)).toMatchObject({
+          ok: true, accounts: new Map([['happier.agent.codex/openai-codex', {
+            account: reviewSignInAccount, content: { payload: { values: { accessToken: 'guest-fixture-sign-in' } } },
+          }]]),
+        });
+        expect(identity.lentConnectedAccounts({ v: 2, bindingsByServiceId: {
+          'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'owner-choice' },
+        } })).toMatchObject({ ok: false, code: 'connected_account_not_lent' });
+        await expect(captureIdentity({ ...runner, runId: retainedRunId })).resolves.toBeNull();
+      } finally {
+        turn.resolve();
+      }
+      await executionRuns.waitForTerminal(runId);
+      await expect(captureIdentity(runner)).resolves.toBeNull();
+      expect(executionRuns.get(runId)?.executionAuthorization).toBeUndefined();
+      const settled = executionRuns.get(runId);
+      expect(findingPrepares, JSON.stringify({ status: settled?.status, error: settled?.error,
+        output: settled?.latestToolResult })).toHaveLength(1);
+      const [item] = ReviewCommentMutationBatchRequestV1Schema.parse(findingPrepares[0]?.body).items;
+      expect(item!.input).toMatchObject({ mutation: { actionId: 'reviews.comments.create', input: {
+        reviewId: deriveAdmittedDetachedReviewIdV1(authorization.binding), runId,
+      } } });
+      const proof = ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(Buffer.from(item!.principalHeader!, 'base64url').toString('utf8')));
+      expect(proof).toMatchObject({ actor: { kind: 'executionRun', runId }, proof: { machineId, installationId: installation.installationId } });
+    }
+    if (inspectPlainFindings && runs[0]) {
+      turn?.resolve();
+      await executionRuns?.waitForTerminal(runs[0].runId);
+    }
+    if (request.checkRunProofRequired) {
+      const firstRun = runs[0];
+      if (!runRpc || !firstRun || !material?.contentRoot) throw new Error('Expected the guest’s detached Run');
+      expect.soft(Boolean(executionRuns?.get(firstRun.runId)?.guestWorkKey), 'kept Run has a proof key').toBe(true);
+      const person = { rpcContext: { machineAdmission }, verifiedPeerAuthority: 'present_user' as const };
+      for (const method of [SESSION_RPC_METHODS.EXECUTION_RUN_GET, SESSION_RPC_METHODS.EXECUTION_RUN_WAIT,
+        SESSION_RPC_METHODS.EXECUTION_RUN_STOP, SESSION_RPC_METHODS.EXECUTION_RUN_CANCEL_TURN_V1,
+        SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START]) {
+        expect.soft(await runRpc.invokeLocal(method, { sessionId: null, runId: firstRun.runId }, person), method)
+          .toMatchObject({ errorCode: 'account_key_proof_required' });
+      }
+      expect(await runRpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_LIST, { sessionId: null }, person))
+        .toMatchObject({ runs: [], runsOmittedForProof: 1 });
+      const guestWorkKey = deriveScopedWorkProofKeyV1(material.contentRoot, {
+        homeId, accountId: requesterId, installationId: installation.installationId,
+      });
+      const deviceReads = [
+        { actionId: EXECUTION_RUN_GET_ACTION_ID_V1, input: { sessionId: null, runId: firstRun.runId },
+          result: { run: { runId: firstRun.runId } } },
+        { actionId: EXECUTION_RUN_LIST_ACTION_ID_V1, input: { sessionId: null },
+          result: { runs: [{ runId: firstRun.runId }] } },
+      ];
+      for (const read of deviceReads) {
+        const readBinding = { ...binding, actionId: read.actionId, requestId: read.actionId };
+        const material = { type: 'dataKey' as const, machineKey: randomBytes(32) };
+        const envelope = sealExternalActionRequestV2({ writePolicy: 'invocation',
+          projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: readBinding, material, input: read.input, randomBytes });
+        const requestEnvelopeDigest = computeExternalActionRequestEnvelopeDigestV1(envelope);
+        const executionAuthorization = sealManagedControllerActionCodecV1({
+          authorization: { v: 1, token: read.actionId, binding: {
+            ...rootAuthorization.binding, ...readBinding, admittedMachineRole: 'manage', requestEnvelopeDigest,
+          } }, material, guestWorkProofKeys: [guestWorkKey], ...recipient, randomBytes,
+        });
+        const raw = await handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!({
+          actionId: read.actionId, envelope, executionAuthorization,
+          principal: { accountId: requesterId, authority: 'present_user', authentication }, placement: { machineId, target },
+        }, { authorization: ACTION_API_SERVER_ORIGIN, signal: new AbortController().signal, machineAdmission });
+        const delivery = parseExternalActionDaemonDispatchResult(raw);
+        const response = delivery?.kind === 'response' ? delivery.prepared.response : undefined;
+        expect(response?.v).toBe(2);
+        if (response?.v !== 2) throw new Error('Expected the protected Run response');
+        const execution = openExternalActionResponseV2({ envelope: response, request: envelope,
+          binding: { ...readBinding, requestEnvelopeDigest }, material });
+        expect(execution, JSON.stringify(execution)).toMatchObject({ ok: true, result: read.result });
+      }
+    }
+    if (request.checkClaimedWorkflow) {
+      const firstRun = runs[0];
+      if (!runRpc || !firstRun?.requester) throw new Error('Expected the guest’s detached Run');
+      await seedTestServerProfile({ id: firstRun.requester.serverId, serverUrl: homeUrl, homeId });
+      const signal = new AbortController().signal;
+      const makeWorkflow = (workflowCredentials: typeof credentials) => createWorkflowRunMachineTransport({
+        runId: 'claimed-workflow', credentials: workflowCredentials, requesterWorkAttributionV1: firstRun.requester, machineAdmission,
+        boundary: { serverId: firstRun.requester.serverId, serverHttpBaseUrl: homeUrl, happyHomeDir: homeDir,
+          getObservedServerIdentityId: () => homeId },
+        isCurrent: async () => true, signal,
+        transport: { machineId, invoke: (method, input, options) => runRpc.invokeLocal(method, input, { ...options, signal }) },
+      });
+      const key = executionRuns?.get(firstRun.runId)?.guestWorkKey;
+      if (!key || !material?.contentRoot) throw new Error('Expected the guest’s encryption material');
+      const contentRoot = material.contentRoot;
+      const { bindHeldWorkflowRun } = await import('@/persistence');
+      const claimWorkflow = (guestWorkKey?: string) => {
+        const runDataKey = randomBytes(32);
+        const workflow = makeWorkflow(bindHeldWorkflowRun({ ...credentials, encryption: null }, {
+          runId: 'claimed-workflow', birth: {
+            runDataKey: encodeBase64(runDataKey),
+            dataEncryptionKey: encodeBase64(sealOwnResourceDataKeyEnvelopeV1({
+              purpose: 'workflow-run', contentRoot, dataKey: runDataKey, randomBytes,
+            })),
+            ...(guestWorkKey ? { guestWorkKey } : {}),
+            launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+              workDepthLimit: 4, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 },
+          },
+        }));
+        onTestFinished(() => workflow.dispose());
+        return workflow;
+      };
+      const workflow = claimWorkflow(key);
+      const invoke = (claim: typeof workflow, method: string, input: object) => claim.transport.invoke(method, { sessionId: null, ...input }, {
+        localActionContext: { surface: 'agent', authority: 'account_automation',
+          executionRunWorkflowRunId: 'claimed-workflow', requesterWorkAttributionV1: firstRun.requester,
+          actionRequestId: claim === workflow ? 'guest-workflow-step' : 'legacy-workflow-step', agentStartWorkDepth: 1,
+          actionCaller: { kind: 'workflowRun', runId: 'claimed-workflow',
+            authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } },
+      });
+      // Open the protected Run through the captured Workflow, without a device request.
+      expect(await workflow.transport.invoke(SESSION_RPC_METHODS.EXECUTION_RUN_GET,
+        { sessionId: null, runId: firstRun.runId })).toMatchObject({ run: { runId: firstRun.runId } });
+      reviewTurn = undefined;
+      const childInput = {
+        cwd, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'opencode' },
+        instructions: 'Summarize the result.', permissionMode: 'read_only',
+        retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+      };
+      const child = await invoke(workflow, SESSION_RPC_METHODS.EXECUTION_RUN_START, childInput);
+      expect(child).toMatchObject({ runId: expect.any(String) });
+      const { runId } = child as { runId: string };
+      expect(await invoke(workflow, SESSION_RPC_METHODS.EXECUTION_RUN_WAIT, { runId }))
+        .toMatchObject({ result: { run: { runId, status: 'succeeded' } } });
+      expect(await invoke(workflow, SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId }))
+        .toMatchObject({ run: { runId, status: 'succeeded' } });
+      expect(executionRuns?.get(runId)?.requesterWorkAttributionV1).toEqual(firstRun.requester);
+      expect(executionRuns?.get(runId)?.guestWorkKey === key).toBe(true);
+      const legacy = claimWorkflow();
+      const target = { sessionId: null, runId };
+      expect.soft(await legacy.transport.invoke(SESSION_RPC_METHODS.EXECUTION_RUN_SEND,
+        { ...target, message: 'Continue the task.' })).toMatchObject({ errorCode: 'account_key_proof_required' });
+      expect.soft(await legacy.transport.invoke(SESSION_RPC_METHODS.EXECUTION_RUN_GET, target))
+        .toMatchObject({ errorCode: 'account_key_proof_required' });
+      const legacyChild = await invoke(legacy, SESSION_RPC_METHODS.EXECUTION_RUN_START, childInput);
+      expect(legacyChild).toMatchObject({ runId: expect.any(String) });
+      const legacyRunId = (legacyChild as { runId: string }).runId;
+      expect(legacyRunId).not.toBe(runId);
+      expect(await invoke(legacy, SESSION_RPC_METHODS.EXECUTION_RUN_WAIT, { runId: legacyRunId }))
+        .toMatchObject({ result: { run: { runId: legacyRunId, status: 'succeeded' } } });
+      expect(await invoke(legacy, SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId: legacyRunId }))
+        .toMatchObject({ run: { runId: legacyRunId, status: 'succeeded' } });
+      expect(executionRuns?.get(legacyRunId)?.guestWorkKey).toBeUndefined();
+    }
+    if (request.repeatReviewerFromRunRead) {
+      const firstRun = runs[0];
+      if (!runRpc || !firstRun || !material?.contentRoot || !reviewer) throw new Error('Expected the guest’s first detached Run');
+      const contentRoot = material.contentRoot;
+      const { run } = ExecutionRunGetResponseSchema.parse(await runRpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET, {
+        sessionId: null, runId: firstRun.runId, includeStructured: false, includeLatestToolResult: false,
+      }, { rpcContext: { machineAdmission }, verifiedPeerAuthority: 'present_user' }));
+      if (!run.reviewChoicesReceipt) throw new Error('The Run read did not return a reviewer receipt');
+      const nextRound = { runId: 'next-run', callId: 'next-call', sidechainId: 'next-sidechain',
+        reviewRound: { reviewId: deriveAdmittedDetachedReviewIdV1(authorization.binding), roundOrdinal: 2 } };
+      const sendRound = vi.fn<NonNullable<Parameters<typeof createActionExecutor>[0]['executionRunAction']>>(async () =>
+        ({ ok: true, result: nextRound }));
+      const executor = createActionExecutor({
+        executionRunCheckProtocolV2: async (_sessionId, request) => ({ ok: true, exactMachineId: request.targetMachineId }),
+        executionRunAction: sendRound,
+      });
+      const sent = await executor.execute(REVIEW_NEW_ROUND_ACTION_ID_V1, {
+        runId: run.runId, target: { kind: 'detached' }, reviewChoicesReceipt: run.reviewChoicesReceipt,
+      }, { surface: 'ui', authority: 'present_user', serverId: homeId, executionRunTargetMachineId: machineId });
+      expect(sent).toEqual({ ok: true, result: nextRound });
+      expect(sendRound).toHaveBeenCalledOnce();
+      const [sessionId, input, options] = sendRound.mock.calls[0]!;
+      expect(sessionId).toBeNull();
+      expect(input).toEqual({ runId: run.runId, actionId: REVIEW_NEW_ROUND_ACTION_ID_V1, input: {} });
+      const receipt = options?.runtimeAccountContext?.reviewNewRoundChoicesReceipt;
+      if (!receipt) throw new Error('The New round dispatcher dropped the receipt returned by the Run read');
+      expect(openRunStartChoicesReceiptV1(contentRoot, { ...rootAuthorization.binding, runId: run.runId }, receipt))
+        .toEqual([{ reviewer }]);
+    }
+    const runOmissions = publicRuns.map(run => run.startContentOmissions);
+    return { execution, launched, artifacts, openedSessionReads, machineRequests, runs, runOmissions, reviewInstructions, runOwnerEntered, homeVerifications, findingPrepares };
   }); } finally { await channel.close(); }
 }
 
@@ -486,12 +1183,24 @@ let runtimeFixture: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture
 beforeAll(async () => {
   // Use the installed catalog and real Git owner for the detached Run subject.
   runtimeFixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
-    runtimeOptions: { pluginIds: ['happier.agent.codex', 'happier.scm.backend.git'] } });
+    runtimeOptions: { pluginIds: ['happier.agent.codex', 'happier.agent.opencode', 'happier.review.roborev', 'happier.scm.backend.git'] } });
 });
 afterAll(async () => { await runtimeFixture?.dispose(); });
-afterEach(() => { vi.restoreAllMocks(); resetServerFeaturesClientForTests(); });
+afterEach(() => { reviewRuntimeOptions.length = 0; reviewTurn = undefined; reviewReturnsFinding = true; vi.restoreAllMocks(); resetServerFeaturesClientForTests(); });
 
 describe('a Review with a model reviewer sent to the Machine that holds its Session', () => {
+  it.each([false, true])('admits a Try it Review for an agent requester on a different Account’s Machine (encrypted: %s)', async encrypted => {
+    const options = { tryApp: true, agentSession: true, installedAccountId: 'machine-custodian', encrypted };
+    const review = await startReview(options);
+    expect(review.execution, JSON.stringify(review.execution)).toMatchObject({ ok: true });
+    expect(review.launched).toHaveLength(1);
+
+    const refused = await startReview({ ...options, session: 'another person' });
+    expect(refused.execution).toMatchObject({ ok: false });
+    expect(refused.launched).toEqual([]);
+    expect(refused.artifacts.size).toBe(0);
+  });
+
   it.each([
     ['the person who installed the Machine', {}],
     ['a person who did not install the Machine', { installedAccountId: 'machine-custodian' }],
@@ -526,6 +1235,24 @@ describe('a Review with a model reviewer sent to the Machine that holds its Sess
     expect(review.artifacts.size).toBe(0);
   });
 
+  it.each([false, true])('carries the Full guest’s Review admission into an attached finding (encrypted: %s)', async encrypted => {
+    await startReview({ attachedEngine: true, installedAccountId: 'machine-custodian', encrypted });
+  });
+
+  it('reviews the uncommitted changes in the folder of the encrypted guest’s Session', async () => {
+    await startReview({ attachedEngine: true, installedAccountId: 'machine-custodian', encrypted: true, sessionChanges: true });
+  });
+
+  it.each([false, true])('starts and reopens the Restricted guest’s attached Review (stop: %s)', async stopAttached => {
+    await startReview({ attachedEngine: true, installedAccountId: 'machine-custodian', encrypted: true, restrictedInstallation: true,
+      stopAttached, restrictedDaemonBearer: stopAttached });
+  });
+
+  it('composes one Restricted guest Review with separate sign-in selections for two reviewers', async () => {
+    await startReview({ attachedEngine: true, installedAccountId: 'machine-custodian', encrypted: true,
+      restrictedInstallation: true, twoReviewers: true });
+  });
+
   it('creates a signed detached native Run for the requester with one passive readiness read', async () => {
     const review = await startReview({ detachedEngine: true, installedAccountId: 'machine-custodian' });
 
@@ -537,6 +1264,167 @@ describe('a Review with a model reviewer sent to the Machine that holds its Sess
     expect(review.machineRequests.filter(method => method === RPC_METHODS.CAPABILITIES_DESCRIBE))
       .toEqual([RPC_METHODS.CAPABILITIES_DESCRIBE]);
     expect(review.machineRequests).not.toContain(RPC_METHODS.CAPABILITIES_DETECT);
+    expect(review.findingPrepares).toEqual([{ body: expect.anything(), signature: expect.any(String) }]);
+  });
+
+  it('starts the guest’s detached Review on a Full installation with their named sign-in and read-only workspace access', async () => {
+    const review = await startReview({ detachedEngine: true, encrypted: true, installedAccountId: 'machine-custodian' });
+
+    expect(review.machineRequests.slice(0, 2), JSON.stringify(review.execution)).toEqual([
+      RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE,
+      RPC_METHODS.CAPABILITIES_DESCRIBE,
+    ]);
+    expect(review.machineRequests.filter(method => method === RPC_METHODS.CAPABILITIES_DESCRIBE))
+      .toEqual([RPC_METHODS.CAPABILITIES_DESCRIBE]);
+    expect(review.machineRequests).not.toContain(RPC_METHODS.CAPABILITIES_DETECT);
+    expect(review.execution, JSON.stringify(review.execution)).toMatchObject({
+      ok: true, result: {
+        reviewRound: { reviewId: expect.any(String), roundOrdinal: 1 },
+        results: [{ ok: true, result: { runId: expect.any(String) } }],
+      },
+    });
+    expect(review.runs).toEqual([{ runId: expect.any(String),
+      requester: expect.objectContaining({ accountId: requesterId, machineId, serverId: homeId }) }]);
+    expect(review.artifacts.size).toBe(1);
+    expect(review.reviewInstructions[0]).toContain(requesterReviewer.instructionsOverride[0]!.text);
+    expect(review.reviewInstructions[0]).not.toContain(ownerReviewer.instructionsOverride[0]!.text);
+    expect(reviewRuntimeOptions).toEqual(expect.arrayContaining([expect.objectContaining({ workspaceWrites: 'deny' })]));
+  });
+
+  it('starts the guest’s detached Review on a Restricted installation with their named sign-in', async () => {
+    const review = await startReview({ detachedEngine: true, encrypted: true, restrictedInstallation: true,
+      installedAccountId: 'machine-custodian' });
+
+    expect(review.execution, JSON.stringify(review.execution)).toMatchObject({
+      ok: true, result: { results: [{ ok: true, result: { runId: expect.any(String) } }] },
+    });
+    expect(review.runs).toEqual([{ runId: expect.any(String),
+      requester: expect.objectContaining({ accountId: requesterId, machineId, serverId: homeId }) }]);
+    expect(review.reviewInstructions[0]).toContain(requesterReviewer.instructionsOverride[0]!.text);
+  });
+
+  it.each([
+    { encrypted: true, installedAccountId: undefined },
+    { encrypted: false, installedAccountId: 'machine-custodian' },
+    { encrypted: false, installedAccountId: undefined },
+  ])('starts a detached Review on a Restricted installation ($encrypted, $installedAccountId)', async request => {
+    const review = await startReview({ ...request, detachedEngine: true, restrictedInstallation: true });
+
+    expect(review.execution, JSON.stringify(review.execution)).toMatchObject({
+      ok: true, result: { results: [{ ok: true, result: { runId: expect.any(String) } }] },
+    });
+    expect(review.runs).toEqual([{ runId: expect.any(String),
+      requester: expect.objectContaining({ accountId: requesterId, machineId, serverId: homeId }) }]);
+    if (!request.encrypted && request.installedAccountId) {
+      expect(review.runOmissions).toEqual([['project_setup', 'skill']]);
+    }
+  });
+
+  it('requires a device proof to open an encrypted guest’s detached Run', async () => {
+    await startReview({ detachedEngine: true, encrypted: true, installedAccountId: 'machine-custodian', checkRunProofRequired: true });
+  });
+
+  it.each(['full', 'restricted'] as const)('requires the claimed Workflow key to send to or read a finished Run (%s)', async accessClass => {
+    await startReview({ detachedEngine: true, encrypted: true, installedAccountId: 'machine-custodian',
+      restrictedInstallation: accessClass === 'restricted', checkClaimedWorkflow: true });
+  });
+
+  it('carries the reviewer from the first detached Run read into New round', async () => {
+    await startReview({ detachedEngine: true, encrypted: true, installedAccountId: 'machine-custodian', repeatReviewerFromRunRead: true });
+  });
+
+  it.each(['encrypted', 'plain'] as const)('starts a %s guest Review with a probed Provider connection absent from the Machine owner’s catalog', async mode => {
+    const key = 'synthetic-guest-provider-key';
+    const vendor = createServer((request, response) => {
+      response.statusCode = request.headers.authorization !== `Bearer ${key}` ? 401
+        : request.method === 'POST' && request.url === '/v1/responses' ? 200 : 404;
+      response.end('{}');
+    });
+    const vendorFetch = globalThis.fetch;
+    await new Promise<void>(resolve => vendor.listen(0, '127.0.0.1', resolve));
+    try {
+      const address = vendor.address();
+      if (!address || typeof address === 'string') throw new Error('Expected a local vendor');
+      const endpoint = `http://127.0.0.1:${address.port}/v1`;
+      const selection = ProviderBoundModelRefSchema.parse({ agentTargetKey: 'agent:happier.agent.codex/codex',
+        providerConnectionId: 'guest-provider', modelId: 'fixture' });
+      const connectionId = ProviderConnectionIdSchema.parse('guest-provider');
+      const secretRef = formatSharedSavedSecretRefV1('guest-provider-key');
+      const settings = ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1, connections: [{
+        v: 1, id: connectionId, role: 'named', displayName: 'Guest Provider', displayNameMode: 'custom',
+        revision: 1, createdAt: 1, updatedAt: 1, source: { kind: 'custom', template: {
+          v: 1, name: 'Guest Provider',
+          endpointTemplates: [{ id: 'responses', protocol: 'openai-responses', baseUrl: endpoint,
+            capabilities: { streaming: 'unknown', toolRoundTrips: 'unknown', statefulResponses: 'unknown', reasoningControls: 'unknown' } }],
+          catalog: { source: 'probe', manualModelPolicy: 'allowed',
+            probes: [{ endpointTemplateId: 'responses', path: '/models', parser: 'openai-models' }] },
+          credential: { kind: 'apiKey', slotId: 'apiKey', required: true,
+            transports: [{ id: 'bearer', uses: ['probe', 'runtime'], protocols: ['openai-responses'],
+              destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } }] },
+        } },
+      }], secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: secretRef } } } });
+      const resolved = resolveProviderConnectionForMachine({ connectionId, machineId, providerSettings: settings,
+        registry: { providersByContributionKey: new Map() }, dnsEvidenceByEndpointUrl: new Map() });
+      if (resolved.status !== 'resolved') throw new Error(`Expected the guest Provider connection: ${resolved.status}`);
+      const { connectionSecurityFingerprint, endpointSetFingerprint } = resolved.record;
+      const { catalog } = splitProviderSettingsV1({ ...settings, machineGrants: [{
+        v: 1, connectionId, machineId, connectionSecurityFingerprint, endpointSetFingerprint, confirmedAt: 1,
+      }] });
+      const providers = readRunProvidersV1([connectionId], { snapshot: { status: 'ready', revision: 1, catalog },
+        definitions: [], computer: { kind: 'machine', machineId } });
+      const providerKeys = await lendRunProviderKeysV1(listRunProviderKeyRefsV1(providers, { machineId, own: false }),
+        async () => new Map([[secretRef, { value: key, sendable: true }]]));
+      let launchFailed: unknown;
+      const review = await startReview({ encrypted: mode === 'encrypted', detachedEngine: true,
+        restrictedInstallation: mode === 'plain', installedAccountId: 'machine-custodian',
+        provider: { selection, signIns: { providers, providerKeys } },
+        afterStart: async (_execute, context) => {
+          const options = reviewRuntimeOptions[0];
+          expect(options?.modelSelection).toEqual(selection);
+          if (!options?.runId || !options.backendTarget) throw new Error('Expected the admitted Review Run');
+          const resolver = createExecutionRunAccountSettingsSnapshotResolver({ machineId,
+            serverHttpBaseUrl: 'https://review-home.test', isOwnerCurrent: () => true,
+            readCredentials: async () => { throw new Error('Unexpected installed Account read'); }, onSettings() {} });
+          const signal = context.signal ?? new AbortController().signal;
+          try {
+            const ownerProjection = createRuntimeProviderModelManagementServices({
+              machineId, happyHomeDir: runtimeFixture.happyHomeDir, featureGate: { isEnabled: () => true },
+              getAccountSettingsSnapshot: () => ({ source: 'network', settings: accountSettingsParse({}),
+                settingsVersion: 1, loadedAtMs: 1, scopeKey: 'machine-custodian', settingsSecretsReadKeys: [],
+                providerConnectionsCatalog: { status: 'ready', revision: 1,
+                  catalog: splitProviderSettingsV1(DEFAULT_PROVIDER_SETTINGS_V1).catalog } }),
+              acquireRuntimeLease: async () => {
+                const lease = runtimeFixture.controller.tryAcquireRuntimeRegistry();
+                if (!lease) throw new Error('Expected the Machine’s agent registry');
+                return lease;
+              },
+              modelSettingsMutation: async () => { throw new Error('Unexpected Provider catalog write'); },
+            });
+            const launch = await prepareExecutionRunRuntimeProviderLaunch({
+              runnerAgentTarget: options.runnerAgentTarget,
+              scope: 'detached', runId: options.runId, selection: options.modelSelection, machineId, agentId: 'codex',
+              backendTarget: options.backendTarget, connectedServices: null, happyHomeDir: runtimeFixture.happyHomeDir,
+              resolveProvidersFeatureEnabled: () => true, readModelProjection: (request, signal) => ownerProjection.projectModels(request, signal),
+              resolveAccountSettingsSnapshot: resolver.forInvocation({ signal, localActionContext: context }),
+              signal, runtimeRegistryLease: runtimeFixture.lease,
+            });
+            try {
+              expect(launch.providerBinding).toMatchObject({ connectionId, model: { id: selection.modelId } });
+              // The stand-in consumes the URL and credential the real launch prepared.
+              const url = launch.providerBinding?.upstream.normalizedUrl;
+              if (!url) throw new Error('Expected the admitted vendor URL');
+              const response = await vendorFetch(`${url}/responses`, {
+                method: 'POST', headers: { authorization: `Bearer ${launch.environment.HAPPIER_CODEX_PROVIDER_API_KEY}` },
+              });
+              await response.arrayBuffer();
+              expect(response.status).toBe(200);
+            } finally { await launch.cleanupOnExit?.(); }
+          } catch (error) { launchFailed = error; }
+          finally { await resolver.dispose(); }
+        } });
+      if (launchFailed) throw launchFailed;
+      expect(review.execution, JSON.stringify(review.execution)).toMatchObject({ ok: true, result: { results: [{ ok: true }] } });
+    } finally { await new Promise<void>((resolve, reject) => vendor.close(error => error ? reject(error) : resolve())); }
   });
 
   it.each([
@@ -569,6 +1457,20 @@ describe('a Review with a model reviewer sent to the Machine that holds its Sess
     expect(review.runs).toEqual([]);
     expect(review.machineRequests).toEqual([]);
     expect(review.artifacts.size).toBe(0);
+  });
+
+  it('reuses the fresh Review admission and reopens its records after replay', async () => {
+    const review = await startReview({ restricted: true, encrypted: true, installedAccountId: 'machine-custodian' });
+    expect(review.execution).toMatchObject({ ok: true });
+    expect(review.launched).toHaveLength(1);
+    expect(review.artifacts.size).toBe(1);
+    expect(review.homeVerifications).toEqual({ ingress: 1, fresh: 0, otherTarget: 0, replay: 1 });
+  });
+
+  it('does not use the ingress Review ports for another target', async () => {
+    const review = await startReview({ restricted: true, encrypted: true, installedAccountId: 'machine-custodian', checkOtherTarget: true });
+    expect(review.execution).toMatchObject({ ok: true });
+    expect(review.homeVerifications.otherTarget).toBe(1);
   });
 
   it('refuses a second Session under the same admitted request', async () => {

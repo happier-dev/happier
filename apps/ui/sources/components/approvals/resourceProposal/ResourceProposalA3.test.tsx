@@ -65,12 +65,44 @@ describe('A3 · what is using memory', () => {
         .map((node) => String(node.props.testID)),
     );
     expect(memoryCells.size).toBeGreaterThanOrEqual(answer.owners.length);
+    expect(memoryCells.has('machine-processes-memory-o:session:refactor')).toBe(true);
     // Read-only: no row menu, no stop control.
     expect(
       screen.findAll((node) =>
         String(node.props.testID ?? '').startsWith('machine-processes-menu-'),
       ),
     ).toHaveLength(0);
+  });
+
+  it.each([
+    {
+      label: 'an Editor-only answer',
+      answer: createProcessesAnswer({
+        owners: [],
+        leftBehind: [],
+        totals: {
+          happier: { memoryBytes: 0, cpuPercent: 0, processCount: 0 },
+          leftBehind: { memoryBytes: 0, cpuPercent: 0, processCount: 0 },
+        },
+        notHappier: [{ appGroup: 'Editor', members: [
+          { name: 'Editor', appGroup: 'Editor', pid: 900, ref: 'editor', memoryBytes: 64 * PROCESSES_FIXTURE_BYTES.MB },
+        ] }],
+      }),
+      title: 'Editor',
+    },
+    {
+      label: 'an All answer with no other applications',
+      answer: createProcessesAnswer({ notHappier: [] }),
+      title: t('machineProcesses.allRows.happier', { owners: 3, processes: 10 }),
+    },
+  ])('draws the All projection for $label', async ({ answer, title }) => {
+    const screen = await renderScreen(
+      <ItemList>
+        <MachineResourcesToolBody call={{ kind: 'processes', answer, machineId: answer.machineId, serverId: null }} />
+      </ItemList>,
+    );
+    await measureMountedCollections(screen, { width: 1200 });
+    expect(screen.getTextContent()).toContain(title);
   });
 
   it('lists what the guard keeps with its reason and eases the memory meter by the selected stops', async () => {

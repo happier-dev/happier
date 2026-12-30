@@ -35,7 +35,6 @@ import {
 import {
     isLocalServicePublicExposureLive,
     selectLocalServicePublicExposureExpiry,
-    selectLocalServicePublicPreviewRows,
     selectLocalServicePublicPreviewRowsForBinding,
     type LocalServicePublicPreviewState,
     type LocalServiceTemporaryAddressOffer,
@@ -252,11 +251,6 @@ function visibleExposuresForBinding(
     return hasExposureEnded(latest, now) ? [...open, latest] : open;
 }
 
-function countOpenExposures(state: LocalServicePublicPreviewState): number {
-    const now = Date.now();
-    return selectLocalServicePublicPreviewRows(state).filter((exposure) => isLocalServicePublicExposureLive(exposure, now)).length;
-}
-
 function visibleExposuresForTarget(
     state: LocalServicePublicPreviewState,
     target: PublicPreviewTarget,
@@ -393,6 +387,7 @@ async function requestPublicLink(input: Readonly<{
         ...(input.homeRoute ? { homeRoute: input.homeRoute } : {}),
         testIDPrefix: `local-service-exposure-sheet:${target.targetKey}`,
         ...(input.actions.serverId ? { serverId: input.actions.serverId } : {}),
+        ...(input.actions.accountScope ? { accountScope: input.actions.accountScope } : {}),
     });
     if (!decision) return;
     await input.run({
@@ -414,12 +409,10 @@ export type LocalServicePublicLinkOffer =
 function publicLinkOfferForTarget(
     target: PublicPreviewTarget,
     state: LocalServicePublicPreviewState,
-    activeExposureCount: number,
     capabilityDisabledReasons: LocalServiceCapabilityDisabledReasons | undefined,
 ): LocalServicePublicLinkOffer {
     const homeDisabledSubtitle = resolveLocalServicePublicPreviewCreateDisabledSubtitle({
         state,
-        activeExposureCount,
         previewId: target.previewId,
         homeFeatureEnabled: capabilityDisabledReasons?.sharing?.home,
         capabilityDisabledReasons: capabilityDisabledReasons?.publicPreview,
@@ -460,7 +453,7 @@ export function resolveLocalServicePublicLinkOffer(input: Readonly<{
     if (!state || !target || awaitsSharingStatus(state, input.capabilityDisabledReasons)) return null;
     const now = Date.now();
     if (visibleExposuresForTarget(state, target).some((exposure) => !hasExposureEnded(exposure, now))) return null;
-    return publicLinkOfferForTarget(target, state, countOpenExposures(state), input.capabilityDisabledReasons);
+    return publicLinkOfferForTarget(target, state, input.capabilityDisabledReasons);
 }
 
 function pad2(value: number): string {
@@ -852,11 +845,10 @@ export function LocalServicePublicPreviewControls(props: Readonly<{
 
     // One scan of the exposure set for the whole pane. This used to run once per service row
     // because the group was mounted inside the row (U-10).
-    const activeExposureCount = countOpenExposures(state);
     const targetRows = targets.map((target) => ({
         target,
         exposures: visibleExposuresForTarget(state, target),
-        offer: publicLinkOfferForTarget(target, state, activeExposureCount, capabilityDisabledReasons),
+        offer: publicLinkOfferForTarget(target, state, capabilityDisabledReasons),
     }));
     const exposureRows = targetRows.flatMap((row) => row.exposures);
     const hostedCreatableTargets = props.shareInActionLine ? [] : targetRows.flatMap(({ target, offer }) =>

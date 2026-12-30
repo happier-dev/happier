@@ -1,4 +1,4 @@
-import type { DeploymentTemplateV1 } from '@happier-dev/protocol/registries';
+import { HAPPIER_PICKS_SOURCE_ID, type DeploymentTemplateV1 } from '@happier-dev/protocol/registries';
 import type { RegistryCatalogItemSummary } from '@/registries/registryBrandMark';
 import { parseDocument } from 'yaml';
 import { storeCuratedRegistryItems } from './storeRegistryCuration';
@@ -52,6 +52,39 @@ export function curatedListingSentence(
     }
   }
   return null;
+}
+
+/** Public code hosts file a project under the account that makes it: `https://github.com/louislam/uptime-kuma`. */
+const CODE_HOSTS: ReadonlySet<string> = new Set(['github.com', 'gitlab.com', 'codeberg.org', 'bitbucket.org']);
+
+function projectAccount(projectUrl: string | null | undefined): string | null {
+  const [, host = '', account = ''] = /^https:\/\/([^/]+)\/([^/?#]+)\/[^/?#]/.exec(projectUrl ?? '') ?? [];
+  return CODE_HOSTS.has(host.toLowerCase()) ? account : null;
+}
+
+/**
+ * The line under an App's name (lab store `h:detail`): who makes it, who vouches for it here, and the version the
+ * install runs. Happier's own pick says so in place of the catalog it came through, which Source still names.
+ */
+export function appListingByline(input: Readonly<{
+  summary: Pick<RegistryCatalogItemSummary, 'kind' | 'sourceId' | 'itemId' | 'publisher'>;
+  curation: Parameters<typeof storeCuratedRegistryItems>[0];
+  /** The App's own project: its repository, or its website where the catalog files the project there. */
+  repository: string | null;
+  website?: string | null;
+  sourceTitle: string | null;
+  version: string | null;
+}>) {
+  const { summary } = input;
+  const pickedByHappier = input.curation.some(page => page.sourceId === HAPPIER_PICKS_SOURCE_ID
+    && page.discovery.items.some(({ reference }) => reference.type === 'registryItem' && reference.kind === summary.kind
+      && reference.sourceId === summary.sourceId && reference.itemId === summary.itemId));
+  return {
+    maker: summary.publisher?.name ?? projectAccount(input.repository) ?? projectAccount(input.website),
+    pickedByHappier,
+    sourceTitle: pickedByHappier ? null : input.sourceTitle,
+    version: input.version,
+  };
 }
 
 export type AppListingHeadlineFact =

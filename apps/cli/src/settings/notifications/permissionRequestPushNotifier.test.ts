@@ -1,3 +1,6 @@
+import { readNotificationQuestionAnswer } from '@happier-dev/protocol/push/notificationQuestionActions';
+import { PUSH_NOTIFICATION_ACTION_IDS } from '@happier-dev/protocol/push/pushNotificationActions';
+
 import * as pinnedHttp from '@/network/pinnedHttp';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -87,6 +90,39 @@ describe('PermissionRequestPushNotifier', () => {
     const body = sendToAllDevicesAsync.mock.calls[0][1];
     for (const text of ['Which environments should be updated?', 'Production', 'Customer-facing deployment', 'Staging', 'Select multiple', 'Custom answer']) expect(body).toContain(text);
     notifier.dispose();
+  });
+
+  it.each([true, false])('uses admitted choice values only with previews enabled (%s)', async (preview) => {
+    const sendToAllDevicesAsync = vi.fn<PermissionRequestPushSender['sendToAllDevicesAsync']>(async () => true);
+    const toolInput = { questions: [{
+      id: 'release-mode', question: 'Where should this deploy?',
+      options: [{ label: 'Production', value: 'live-target' }, { label: 'Staging', value: 'test-target' }],
+    }] };
+    const notifier = new PermissionRequestPushNotifier({
+      pushSender: { fetchSessionNotificationContext, readAccountSessionDeliveryMutedScopes: async () => [], sendToAllDevicesAsync },
+      getSettings: () => accountSettingsParse({ notificationsSettingsV1: { requestIncludeMessageText: preview } }),
+      prepareRequestNotification: async () => ({ turnId: 'turn-1', isCurrent: () => true, liveActivityRequest: { sinceMs: 1, turnStartedAtMs: null, toolInput } }),
+      sessionId: 's1', logPrefix: '[test]',
+    });
+    try {
+      notifier.notify({ permissionId: 'q1', toolName: 'AskUserQuestion', toolInput });
+      await vi.waitFor(() => expect(sendToAllDevicesAsync).toHaveBeenCalledOnce());
+      const [, body, data] = sendToAllDevicesAsync.mock.calls[0]!;
+      if (preview) {
+        expect(body).toBe('Where should this deploy?\n1. Production\n2. Staging');
+        expect(readNotificationQuestionAnswer(data?.questionAnswerV1, PUSH_NOTIFICATION_ACTION_IDS.questionChoice1V1, null))
+          .toEqual({ 'release-mode': ['live-target'] });
+        expect(readNotificationQuestionAnswer(data?.questionAnswerV1, PUSH_NOTIFICATION_ACTION_IDS.questionChoice2V1, null))
+          .toEqual({ 'release-mode': ['test-target'] });
+      } else {
+        expect(data).not.toHaveProperty('questionAnswerV1');
+        for (const secret of ['Production', 'Staging', 'live-target', 'test-target']) {
+          expect(JSON.stringify([body, data])).not.toContain(secret);
+        }
+      }
+    } finally {
+      notifier.dispose();
+    }
   });
 
   it('does not send when disabled by settings', async () => {

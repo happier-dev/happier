@@ -29,6 +29,60 @@ describe("transcript observation appends on SQLite", () => {
     beforeEach(() => harness.resetEnv());
     afterAll(async () => await harness.close());
 
+    it("publishes and acknowledges an observation once when its approval was deleted", async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID() } });
+        const machineId = randomUUID();
+        await db.machine.create({ data: { id: machineId, accountId: owner.id, metadata: "{}" } });
+        const session = await db.session.create({
+            data: { accountId: owner.id, tag: randomUUID(), metadata: "{}", encryptionMode: "e2ee" },
+        });
+        await db.accessKey.create({ data: { accountId: owner.id, machineId, sessionId: session.id, data: "encrypted" } });
+
+        const socket = createAuthenticatedFakeSocket();
+        sessionUpdateHandler(
+            owner.id,
+            socket as never,
+            { connectionType: "session-scoped", socket, userId: owner.id, sessionId: session.id } as never,
+            { presence: createSessionPublisherPresence(), binding: { accountId: owner.id, machineId, sessionId: session.id } },
+        );
+        await getSocketHandler(socket, "session-runtime-activity-snapshot")({
+            sessionId: session.id,
+            mutationId: randomUUID(),
+            snapshot: { state: "idle", activeCount: 0 },
+        }, () => {});
+
+        const approvalId = randomUUID();
+        const opaqueBytes = new Uint8Array([1]);
+        await db.artifact.create({ data: {
+            id: approvalId, accountId: owner.id, approvalSessionId: session.id, kind: "approval_request.v1",
+            header: opaqueBytes, body: opaqueBytes, dataEncryptionKey: opaqueBytes, deletedAt: new Date(),
+        } });
+        const localId = randomUUID();
+        const observation = {
+            v: 2, sessionId: session.id, localId, messageRole: "agent", content: "native-result",
+            createdAt: 1, updatedAt: 1, provenance: { kind: "non_dependent", source: "external" },
+            approvalRequestArtifactId: approvalId,
+        };
+        const observe = async () => {
+            const acks: unknown[] = [];
+            await getSocketHandler(socket, "transcript-observation-v1")(observation, (ack: unknown) => acks.push(ack));
+            return acks;
+        };
+        const publication = vi.spyOn(eventRouter, "emitUpdate").mockImplementation(() => undefined);
+        try {
+            const first = await observe();
+            const row = await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId } } });
+            expect(first).toEqual([expect.objectContaining({ ok: true, id: row.id, didWrite: true })]);
+            expect(await observe()).toEqual([expect.objectContaining({ ok: true, id: row.id, didWrite: false })]);
+            expect(await db.sessionMessage.count({ where: { sessionId: session.id } })).toBe(1);
+            expect(row.surfaceItemReference).toBeNull();
+            expect(publication.mock.calls.map(([update]) => update.payload.body).filter(body => body.t === "new-message"))
+                .toEqual([expect.objectContaining({ message: expect.objectContaining({ id: row.id, localId }) })]);
+        } finally {
+            publication.mockRestore();
+        }
+    });
+
     it("keeps the detached part with each admitted revision and never resurrects an expired part", async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID() }, select: { id: true } });
         const machineId = randomUUID();
@@ -64,7 +118,7 @@ describe("transcript observation appends on SQLite", () => {
             const acks: unknown[] = [];
             await getSocketHandler(socket, "transcript-observation-v1")({
                 v: 2, sessionId: session.id, localId, messageRole: "agent", content: shell,
-                toolOutputPart: { t: "encrypted", c: part }, createdAt: sourceTime, updatedAt: sourceTime + sourceRevision,
+                futureObservation: true, toolOutputPart: { t: "encrypted", c: part }, createdAt: sourceTime, updatedAt: sourceTime + sourceRevision,
                 provenance: { kind: "non_dependent", source: "external" },
             }, (value: unknown) => acks.push(value));
             expect(acks).toHaveLength(1);
@@ -74,7 +128,7 @@ describe("transcript observation appends on SQLite", () => {
             where: { sessionId: session.id, localId },
             select: { id: true, seq: true, content: true, toolOutputBytes: true, toolOutputExpiredAfterDays: true },
         });
-        expect(await observe("first-shell", "Zmlyc3Q=", 0)).toMatchObject({ ok: true, didWrite: true });
+        expect(await observe("first-shell", "Zmlyc3Q=", 0)).toMatchObject({ ok: true, status: "observed", didWrite: true });
         expect(await read()).toMatchObject({ seq: 1, toolOutputBytes: new TextEncoder().encode("first") });
         expect(await observe("corrected-shell", "Y29ycmVjdGVk", 1)).toMatchObject({ ok: true, didUpdate: true });
         expect(await read()).toMatchObject({ seq: 1, toolOutputBytes: new TextEncoder().encode("corrected") });
@@ -138,14 +192,30 @@ describe("transcript observation appends on SQLite", () => {
         // Encrypted envelopes are opaque to Home; a ciphertext string stands in for the encrypted record.
         const record = (text: string) => text;
         const lines = (from: number, to: number) => Array.from({ length: to - from }, (_, index) => `${from + index}-numbered-line|`).join("");
-        const observe = async (text: string, updatedAt: number, append?: Readonly<{ text: string; baseLength: number; baseUpdatedAt: number }>) => {
+        const send = async (fields: Record<string, unknown>) => {
             const acks: unknown[] = [];
             await getSocketHandler(socket, "transcript-observation-v1")({
-                v: 1, sessionId: session.id, localId, messageRole: "agent", content: record(text), createdAt, updatedAt,
+                v: 1, sessionId: session.id, localId, messageRole: "agent", content: record("sample"), createdAt, updatedAt: createdAt,
                 provenance: { kind: "non_dependent", source: "external" },
-                ...(append ? { append: { content: record(append.text), baseLength: append.baseLength, baseUpdatedAt: append.baseUpdatedAt } } : {}),
+                ...fields,
             }, (value: unknown) => acks.push(value));
-            expect(acks).toEqual([expect.objectContaining({ ok: true })]);
+            return acks;
+        };
+        for (const fields of [
+            { updatedAt: "later" },
+            { provenance: { kind: "non_dependent", source: "external", futureProvenance: true } },
+            { content: { t: "encrypted", c: 7 } },
+        ]) {
+            expect(await send(fields)).toEqual([{ ok: false, error: "invalid_observation" }]);
+        }
+        expect(await db.sessionMessage.count({ where: { sessionId: session.id, localId } })).toBe(0);
+        const observe = async (text: string, updatedAt: number, append?: Readonly<{ text: string; baseLength: number; baseUpdatedAt: number }>) => {
+            const acks = await send({
+                content: append ? record(text) : { t: "encrypted", c: record(text), futureEnvelope: true },
+                updatedAt, futureObservation: true,
+                ...(append ? { append: { content: record(append.text), baseLength: append.baseLength, baseUpdatedAt: append.baseUpdatedAt, futureAppend: true } } : {}),
+            });
+            expect(acks).toEqual([expect.objectContaining({ ok: true, status: "observed" })]);
         };
 
         // A growing message: each commit names the previous acknowledged commit as its base.

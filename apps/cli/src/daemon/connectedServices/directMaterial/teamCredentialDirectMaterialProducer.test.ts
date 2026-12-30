@@ -20,6 +20,7 @@ const snapshot = Object.freeze({
   currentness: Object.freeze({
     sourceMember,
     sourceVersion: 'canonical-source-version',
+    readCurrentness: async () => 'current' as const,
     isCurrent: vi.fn(async () => true),
   }),
   material: Object.freeze({

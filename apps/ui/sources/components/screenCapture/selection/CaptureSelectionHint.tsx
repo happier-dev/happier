@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 import { GLASS_BLUR_RADIUS_PX } from '@/components/ui/glass/glassMaterial';
+import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
 import { KeyHint } from '@/components/ui/keyboard/KeyHint';
 import { WordCrossFade } from '@/components/ui/motion/WordCrossFade';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
@@ -21,6 +22,7 @@ export const CaptureSelectionHint = React.memo(function CaptureSelectionHint(pro
     dragging: boolean;
     keyboardStage?: 'position' | 'region';
     onCancel: () => void;
+    commitError?: string;
 }>) {
     const { theme } = useUnistyles();
     const pillBackdrop = React.useMemo(() => createBackdropWebStyle({
@@ -37,18 +39,25 @@ export const CaptureSelectionHint = React.memo(function CaptureSelectionHint(pro
             <SegmentedTabBar<CaptureSelectionMode>
                 compact
                 segmentSizing="content"
+                iconPlacement="leading"
                 accessibilityLabel={t('screenCapture.selection.modeLabel')}
                 tabs={[
-                    { id: 'still', label: t('screenCapture.selection.screenshot'), shortcut: props.shortcutLabel },
-                    { id: 'recording', label: t('screenCapture.selection.recording') },
+                    { id: 'still', label: t('screenCapture.selection.screenshot'), shortcut: props.shortcutLabel,
+                        icon: <Icon name="image" size={ICON_SIZE.sm} color={theme.colors.text.primary} /> },
+                    { id: 'recording', label: t('screenCapture.selection.recording'),
+                        icon: <Icon name="circle" weight="fill" size={ICON_SIZE.xxs} color={theme.colors.text.primary} /> },
                 ]}
                 activeTabId={props.mode}
                 onSelectTab={props.onModeChange}
                 testIDPrefix="capture-selection-mode"
             />
-            <WordCrossFade wordKey={instruction}>
-                <Text variant="body" numberOfLines={1} style={styles.ink}>{instruction}</Text>
-            </WordCrossFade>
+            {props.commitError ? (
+                <Text role="alert" variant="body" style={styles.ink}>{t('screenCapture.failed.title')} · {props.commitError}</Text>
+            ) : (
+                <WordCrossFade wordKey={instruction}>
+                    <Text variant="body" numberOfLines={1} style={styles.ink}>{instruction}</Text>
+                </WordCrossFade>
+            )}
             <HappierPressable accessibilityRole="button" accessibilityLabel={t('common.cancel')} onPress={props.onCancel}>
                 <View style={styles.cancel}>
                     <KeyHint label="esc" />

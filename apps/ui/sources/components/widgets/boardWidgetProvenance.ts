@@ -64,7 +64,8 @@ export function resolveBoardWidgetProvenance(
         const root = (source.document as { root?: { kind?: unknown } } | undefined)?.root?.kind;
         return provenance(root === 'chart' ? t('sessionBoard.item.provenance.chart')
             : root === 'table' ? t('sessionBoard.item.provenance.table')
-                : t('sessionBoard.item.provenance.note'));
+                : root === 'countedGroups' ? t('sessionBoard.item.provenance.groups')
+                    : t('sessionBoard.item.provenance.note'));
     }
     if (source.kind === 'walkthrough') return provenance(resolveSessionScmReviewComparisonLabel({ kind: source.comparison }));
     if (source.kind !== 'widget' || source.instance.definition.kind !== 'installed') {

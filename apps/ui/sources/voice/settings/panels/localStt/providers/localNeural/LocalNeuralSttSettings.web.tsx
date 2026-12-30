@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { resolveLocalVoiceDaemonSttPackId } from '@/voice/local/localVoiceSettings';
 
 import type { VoiceLocalSttSettings } from '@/sync/domains/settings/voiceLocalSttSettings';
 import type { VoiceDaemonRouteDiagnosticReason } from '@/voice/settings/voiceProviderLocalAvailability';
@@ -8,7 +9,7 @@ import { SelectedDaemonModelPackRow } from '@/voice/settings/panels/modelCatalog
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { useVoiceSttPurpose, useVoiceSttSettingRefs } from '@/voice/settings/useVoiceSttSettingRefs';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { getSherpaSttPackOptions } from '@/voice/sherpa/stt/sherpaStreamingSttPacks';
+import { getConversationSttPackOptions, getSherpaSttPackOptions, isWholeUtteranceSttPack } from '@/voice/sherpa/stt/sherpaStreamingSttPacks';
 import { t } from '@/text';
 import { LocalNeuralSttLanguageItem } from './LocalNeuralSttLanguageItem';
 
@@ -18,6 +19,8 @@ export function LocalNeuralSttSettings(props: {
   popoverBoundaryRef?: React.RefObject<any> | null;
   daemonRouteDiagnosticReason?: VoiceDaemonRouteDiagnosticReason | null;
   hideLanguage?: boolean;
+  recognitionLanguage?: string | null;
+  onInstalledChange?: (packId: string, installed: boolean | null) => void;
 }) {
   const settings = useVoiceSttSettingRefs();
   const purpose = useVoiceSttPurpose();
@@ -27,13 +30,14 @@ export function LocalNeuralSttSettings(props: {
     requestedExecution: props.cfg.localNeural.execution,
     platformOs: 'web',
   }), [props.cfg.localNeural.execution]);
-  const execution = executionPolicy.selectableExecution as 'auto' | 'daemon';
-  const packOptions = getSherpaSttPackOptions({ streamingOnly: purpose !== 'dictation' });
+  const packOptions = purpose === 'dictation' ? getSherpaSttPackOptions({ streamingOnly: false })
+    : getConversationSttPackOptions(executionPolicy.preferredExecution);
+  const daemonPackId = resolveLocalVoiceDaemonSttPackId(props.cfg.localNeural.assetId, props.recognitionLanguage ?? null);
   return (
     <>
       <SettingAnchor setting={settings.sttExecution}>
       <DaemonVoiceInferenceExecutionChoice
-        execution={execution}
+        execution={executionPolicy.selectableExecution}
         setExecution={(execution) => props.setCfg({
           ...props.cfg,
           provider: 'local_neural',
@@ -61,7 +65,9 @@ export function LocalNeuralSttSettings(props: {
           }}
           items={packOptions}
           onSelect={(assetId) => {
-            props.setCfg({ ...props.cfg, localNeural: { ...props.cfg.localNeural, assetId } });
+            props.setCfg({ ...props.cfg, localNeural: { ...props.cfg.localNeural, assetId,
+              // Automatic is this computer here and the phone itself on a phone, which can't run this model.
+              ...(purpose !== 'dictation' && isWholeUtteranceSttPack(assetId) ? { execution: 'daemon' as const } : {}) } });
             setPackOpen(false);
           }}
         />
@@ -77,11 +83,11 @@ export function LocalNeuralSttSettings(props: {
           localNeural: { ...props.cfg.localNeural, language },
         })}
       />}
-      <SelectedDaemonModelPackRow
-        packId={props.cfg.localNeural.assetId}
+      {executionPolicy.preferredExecution === 'daemon' && daemonPackId ? <SelectedDaemonModelPackRow
+        packId={daemonPackId}
         kind="stt_sherpa"
         setting={settings.sttAssetId}
-      />
+      /> : null}
     </>
   );
 }

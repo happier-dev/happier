@@ -3,9 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
-import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
+import type { DeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/deployments/deploymentHeadersV1';
+import type { DeploymentTargetLinkHeaderWithContentV1 } from '@happier-dev/protocol/deployments/deploymentTargetLinkHeaderV1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
-import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { ENVIRONMENT_SAVED_HEALTH_READ_ACTION_REF_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -13,9 +15,14 @@ import { openExternalActionRequestV2, prepareExternalActionResponseV2, projectEx
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { resolveArtifactDataKeyPurposeV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { addSealingAccountHomeForTests, makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
+import { projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
@@ -85,6 +92,115 @@ function artifactReadRequests() {
 }
 
 describe('externalActionAccountTransport telemetry collector key-pin coalescing', () => {
+    it.each([
+        { count: 2, ownerMode: 'plain' },
+        { count: 2, ownerMode: 'e2ee' },
+        { count: 20, ownerMode: 'e2ee' },
+    ] as const)('opens shared $ownerMode runtime Links for an encrypted reader ($count Environments)', async ({ count, ownerMode }) => {
+        const ownerId = 'collector-owner';
+        const guestId = 'collector-guest';
+        const guestSecret = new Uint8Array(32).fill(32);
+        const homeId = 'srv_shared_runtime_pins';
+        const home = { name: 'Shared runtime Links', serverUrl: 'https://shared-runtime-pins.test',
+            serverIdentityId: homeId, accountId: ownerId, active: false };
+        const sharedHome = ownerMode === 'plain' ? await homes.addHome({ ...home, accountEncryptionMode: 'plain' })
+            : (await addSealingAccountHomeForTests(homes, {
+                ...home, credentials: { token: createAccountTokenForTests(ownerId), secret: encodeBase64(new Uint8Array(32).fill(31), 'base64url') },
+            })).serverId;
+        const guestRecipient = ownerMode === 'e2ee'
+            ? await makeSignedAccountResourceRecipient({ homeId, accountId: guestId, recoverySecret: guestSecret }) : undefined;
+        const owner = await captureLazyActionAccountContext(sharedHome);
+        const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(18));
+        const collector = { machineId, installationId: 'collector-installation',
+            installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installation.publicKey) };
+        const items: DeploymentEnvironmentHeaderV1[] = [];
+        const runtimeTargetLinks: DeploymentTargetLinkHeaderWithContentV1[] = [];
+        const kind = DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1;
+        try {
+            const { encryption } = await owner.resolveAccountEncryption();
+            for (let index = 0; index < count; index += 1) {
+                const environmentId = `shared-env-${index}`;
+                const link = createDeploymentTargetLinkHeaderV1({ id: `link-${index}`, environmentId, contentArtifactId: `link-content-${index}` });
+                const header = createDeploymentEnvironmentHeaderV1({
+                    id: environmentId, serverId: homeId, contentRedacted: true, runtimeTargetLinkId: link.id,
+                    owner: { kind: 'account', accountId: ownerId }, createdByAccountId: ownerId,
+                    buildMachineId: undefined, telemetryMachineId: machineId, contentArtifactId: `private-env-${index}`,
+                    capabilities: { role: 'reader', read: true, deploy: false, editData: false, manage: false,
+                        manageBindings: false, manageTargets: false, delete: false },
+                });
+                items.push(header);
+                runtimeTargetLinks.push(link);
+                homes.answer(sharedHome, `/v1/deployments/environments/${environmentId}`, {
+                    body: { ok: true, environment: header, targetLinks: [link] },
+                });
+
+                await owner.createArtifactDocument({ artifactId: link.contentArtifactId,
+                    header: { kind, title: 'Runtime', ...(guestRecipient ? { telemetryCollectorPin: { environmentId, collector } } : {}) },
+                    body: '{}' });
+                const stored = homes.artifacts(sharedHome).read(link.contentArtifactId)!;
+                if (!guestRecipient) {
+                    homes.answer(sharedHome, `/v1/artifacts/${link.contentArtifactId}`, {
+                        body: projectArtifactBoundaryReadRow({ ...stored, access: 'view' }),
+                    });
+                    continue;
+                }
+                if (!encryption) throw new Error('Expected the owner to have encryption');
+                const opened = await owner.readArtifactPublicLinkResource(link.contentArtifactId, undefined, { prepareRecipientKeys: false });
+                if (!opened?.dataKey) throw new Error('Expected the owner to open the sealed Link');
+                const privateKey = await encryption.decryptEncryptionKey(stored.provenanceDataEncryptionKey!, {
+                    dataKeyPurpose: 'artifact-provenance',
+                });
+                if (!privateKey) throw new Error('Expected the owner to open the Link private metadata key');
+                const recipient = { kind: 'other' as const, recipient: guestRecipient.verified };
+                const [content, provenance] = await Promise.all([
+                    sealAccountRecipientDataKey({ recipient, purpose: resolveArtifactDataKeyPurposeV1(kind),
+                        dataKey: opened.dataKey, randomBytes: getRandomBytes }),
+                    sealAccountRecipientDataKey({ recipient, purpose: 'artifact-provenance', dataKey: privateKey, randomBytes: getRandomBytes }),
+                ]);
+                homes.answer(sharedHome, `/v1/artifacts/${link.contentArtifactId}`, { body: projectArtifactBoundaryReadRow({
+                    ...stored, access: 'view', dataEncryptionKey: content.encryptedDataKey,
+                    provenanceDataEncryptionKey: provenance.encryptedDataKey,
+                }) });
+            }
+        } finally { owner.dispose(); }
+
+        await homes.switchAccount(sharedHome, guestId, {
+            token: createAccountTokenForTests(guestId), secret: encodeBase64(guestSecret, 'base64url'),
+        });
+        homes.answer(sharedHome, '/v1/account/encryption/currentness', {
+            body: await createSealingLegacyAccountEncryptionCurrentnessFixture({ accountId: guestId, homeId, secret: guestSecret }),
+        });
+        const guest = await captureLazyActionAccountContext(sharedHome);
+        const environmentPath = '/v1/deployments/environments';
+        const answerPage = (links?: typeof runtimeTargetLinks) => homes.answer(sharedHome, environmentPath, { body: {
+            ok: true, items, nextCursor: null, coverage: 'complete', ...(links ? { runtimeTargetLinks: links } : {}),
+        } });
+        const expected = items.map(({ id }) => ({ environmentId: id, runtimeLinkPin: ownerMode === 'plain' ? 'plain' : collector }));
+        const read = () => readAccountTelemetryCollectorKeyPins(guest, items.map(({ id }) => id));
+        const measure = (from: number) => {
+            const paths = homes.requests.slice(from).map(({ path }) => path.split('?')[0]!);
+            return {
+                headers: paths.filter(path => path === environmentPath).length,
+                details: paths.filter(path => path.startsWith(environmentPath + '/')).length,
+                artifacts: paths.filter(path => path.startsWith('/v1/artifacts/')).sort(),
+            };
+        };
+        const artifacts = runtimeTargetLinks.map(link => `/v1/artifacts/${link.contentArtifactId}`).sort();
+        try {
+            if (count === 2) {
+                answerPage();
+                const fallback = homes.requests.length;
+                await expect(read()).resolves.toEqual(expected);
+                expect(measure(fallback)).toEqual({ headers: 1, details: count, artifacts });
+            }
+
+            answerPage(runtimeTargetLinks);
+            const projected = homes.requests.length;
+            await expect(read()).resolves.toEqual(expected);
+            expect(measure(projected)).toEqual({ headers: 1, details: 0, artifacts });
+        } finally { guest.dispose(); }
+    });
+
     it('coalesces 4 concurrent telemetry pin reads for the same Environment into 1 /v1/deployments/environments request and reads fresh pins after settlement', async () => {
         let current = await seedEnvironmentFixture('env-prod', 7);
         let gateArmed = true;

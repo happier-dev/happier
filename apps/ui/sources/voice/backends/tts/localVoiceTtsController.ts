@@ -116,6 +116,8 @@ export function createLocalVoiceTtsController(options?: Readonly<{
           if (failure && !cancelled) throw failure.error;
         },
         cancel: () => { cancelled = true; preparedPlayback.interrupt(); release(); },
+        beginInterruptionCandidate: preparedPlayback.beginInterruptionCandidate,
+        resolveInterruptionCandidate: preparedPlayback.resolveInterruptionCandidate,
         done: outcome.then(() => {}),
       };
     },

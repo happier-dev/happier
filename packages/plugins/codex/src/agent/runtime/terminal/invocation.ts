@@ -14,6 +14,7 @@ export const DEFAULT_CODEX_TERMINAL_ROLLOUT_DISCOVERY_CONFIG: CodexTerminalRollo
 
 export type CodexTerminalPermissionPolicy = Readonly<{
   approvalPolicy: string;
+  approvalsReviewer?: 'user' | 'auto_review';
   sandbox: string;
 }>;
 

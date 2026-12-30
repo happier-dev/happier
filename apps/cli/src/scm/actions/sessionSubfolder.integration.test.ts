@@ -6,6 +6,8 @@ import { createActionExecutor, type ApprovalRequest } from '@happier-dev/protoco
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { ScmDiffFileResponseSchema } from '@happier-dev/protocol/scm';
+import { decodeVoiceActionRequest, VOICE_ACTION_EXECUTE_TOOL_NAME } from '@happier-dev/protocol/voice/actions';
 import { createRpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { configuration } from '@/configuration';
 import type { FilesystemAccessPolicy } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
@@ -86,7 +88,7 @@ describe('Git for a Session in a folder inside its repository', () => {
 
   it.each(['voice', 'cli', 'agent'] as const)('discards for its owner all the files the question named (%s)', async surface => {
     const { asks, saysYes, asked } = person(computer(), surface);
-    const question = await asks(everything);
+    const question = await asks(surface === 'voice' ? { file: '*' } : everything);
     expect(question, JSON.stringify(question)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
     expect((asked[0]!.actionArgs as { entries: { path: string }[] }).entries.map(entry => entry.path).sort()).toEqual(['new.txt', 'outside.txt', 'packages/x/inside.txt']);
     expect(changes()).toEqual(all);
@@ -95,11 +97,71 @@ describe('Git for a Session in a folder inside its repository', () => {
     expect(changes()).toEqual([]);
   });
 
+  it.each(['voice', 'cli', 'agent'] as const)('resolves a named discard before asking (%s)', async surface => {
+    const { asks, saysYes, asked } = person(computer(), surface);
+    const question = await asks({ file: 'new' });
+    expect(question).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(asked[0]).toMatchObject({ actionArgs: { entries: [{ path: 'new.txt', kind: 'untracked' }] } });
+    expect(asked[0]!.summary).toContain('new.txt');
+    expect(changes()).toEqual(all);
+    await saysYes();
+    expect(asked.at(-1)).toMatchObject({ status: 'executed', execution: { result: { success: true } } });
+    expect(changes()).toEqual(['M outside.txt', 'M packages/x/inside.txt']);
+  });
+
+  it('asks which changed file when the name is ambiguous or missing', async () => {
+    await writeFile(join(folder, 'new.md'), 'another new file\n');
+    const { asks, asked } = person(computer(), 'voice');
+    expect(await asks({ file: 'new' })).toMatchObject({ ok: false,
+      details: { candidates: [{ path: './new.txt' }, { path: 'packages/x/new.md' }] } });
+    expect(await asks({ file: 'missing.txt' })).toMatchObject({ ok: false,
+      details: { candidates: [] } });
+    expect(asked).toEqual([]);
+    expect(changes()).toEqual([...all, '?? packages/x/new.md']);
+  });
+
+  it('discards only the selected working-tree change after a yes to Voice action_execute', async () => {
+    const path = 'packages/x/inside.txt';
+    const file = join(root, path);
+    const between = Array.from({ length: 10 }, (_, index) => `line ${index}\n`).join('');
+    await writeFile(file, `before one\n${between}before two\n`);
+    git('add', path); git('commit', '-m', 'Two original lines');
+    const changed = `after one\n${between}after two\n`;
+    await writeFile(file, changed);
+    const call = computer();
+    const diff = ScmDiffFileResponseSchema.parse(await call(RPC_METHODS.SCM_DIFF_FILE, inFolder({ path, area: 'both' })));
+    expect(diff).toMatchObject({ success: true, reviewUnits: [{ key: expect.any(String) }, { key: expect.any(String) }] });
+    const entries = [{ path, kind: 'comparison', against: { source: { kind: 'workingTree' } }, changeKeys: [diff.reviewUnits![0]!.key] }];
+    const voice = decodeVoiceActionRequest({ t: VOICE_ACTION_EXECUTE_TOOL_NAME, args: { actionId: 'scm.change.discard', input: { entries } } });
+    expect(voice).toMatchObject({ actionId: 'scm.change.discard', input: { entries } });
+    if (!('input' in voice)) throw new Error(JSON.stringify(voice));
+    const { asks, saysYes, asked } = person(call, 'voice');
+    expect(await asks(voice.input)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(asked[0]).toMatchObject({ actionArgs: { entries } });
+    expect(await readFile(file, 'utf8')).toBe(changed);
+    await saysYes();
+    expect(asked.at(-1)).toMatchObject({ status: 'executed', execution: { result: { success: true } } });
+    expect(await readFile(file, 'utf8')).toBe(`before one\n${between}after two\n`);
+  });
+
+  it('discards one rename selected by its former path with Windows separators', async () => {
+    git('mv', 'packages/x/inside.txt', 'packages/x/renamed.txt');
+    const { asks, saysYes, asked } = person(computer(), 'voice');
+    expect(await asks({ file: 'packages\\x\\inside.txt' })).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(asked[0]).toMatchObject({ actionArgs: { entries: [
+      { path: 'packages/x/renamed.txt', kind: 'renamed' }, { path: 'packages/x/inside.txt', kind: 'deleted' },
+    ] } });
+    await saysYes();
+    expect(changes()).toEqual(['M outside.txt', '?? new.txt']);
+  });
+
   it.each([
     { sender: 'guest', surface: 'voice' }, { sender: 'guest', surface: 'agent' }, { sender: 'unproven', surface: 'voice' },
   ] as const)('asks nothing about files the sender may not change: $sender, $surface', async ({ sender, surface }) => {
     const { asks, asked } = person(computer({ sender }), surface);
-    for (const input of [everything, { entries: [{ path: 'outside.txt', kind: 'modified' }] }]) {
+    const inputs = surface === 'voice' ? [{ file: '*' }, { file: 'outside.txt' }]
+      : [everything, { entries: [{ path: 'outside.txt', kind: 'modified' }] }];
+    for (const input of inputs) {
       const refused = await asks(input);
       expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, errorCode: 'INVALID_PATH',
         details: { explanation: 'Not every one of these files is in a folder you may change, so nothing was discarded.' } });
@@ -107,7 +169,9 @@ describe('Git for a Session in a folder inside its repository', () => {
     expect(asked).toEqual([]);
     expect(changes()).toEqual(all);
     // Their own folder is theirs.
-    expect(await asks({ entries: [{ path: 'packages/x/inside.txt', kind: 'modified' }] })).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    const ownFile = surface === 'voice' ? { file: 'packages/x/inside.txt' }
+      : { entries: [{ path: 'packages/x/inside.txt', kind: 'modified' }] };
+    expect(await asks(ownFile)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
   });
 
   const inFolder = (input: object) => ({ v: 1, kind: 'targeted_action_rpc', target: { kind: 'machine', machineId: 'machine', project: { machineId: 'machine', directory: folder } }, input });

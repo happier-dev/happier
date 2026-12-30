@@ -4,6 +4,7 @@ import nacl from 'tweetnacl';
 import type { Prisma } from '@prisma/client';
 import { DeploymentAppEnrollmentCorrelationV1Schema, type DeploymentAppEnrollmentCorrelationV1,
     type DeploymentAppMachineAssociationV1 } from '@happier-dev/protocol/machines/enrollmentV1';
+import { readHostedForegroundPairingManagedId } from '@/app/machines/managed/hostedForegroundPairing';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
@@ -62,7 +63,8 @@ export async function admitDeploymentAppEnrollmentInTx(tx: Tx, input: Deployment
             where: { publicKey: privacyKit.encodeHex(key) },
             select: { id: true, createdAt: true, responseAccountId: true, deploymentAppEnrollment: true },
         });
-        if (!request || Date.now() >= terminalAuthRequestExpiresAt(request.createdAt, resolveTerminalAuthRequestPolicyFromEnv(process.env))
+        if (!request || readHostedForegroundPairingManagedId(request.id) !== null
+            || Date.now() >= terminalAuthRequestExpiresAt(request.createdAt, resolveTerminalAuthRequestPolicyFromEnv(process.env))
             || request.responseAccountId !== null && request.responseAccountId !== row.requestedByAccountId
             || request.deploymentAppEnrollment !== null && !isDeepStrictEqual(request.deploymentAppEnrollment, canonical)) {
             return { ok: false as const, error: 'deployment_conflict' as const };

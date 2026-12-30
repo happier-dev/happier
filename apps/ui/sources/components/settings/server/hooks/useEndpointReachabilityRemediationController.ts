@@ -116,7 +116,7 @@ export function useEndpointReachabilityRemediationController(
         setError(null);
         setTaskId(null);
 
-        if (!endpoint) {
+        if (!endpoint || endpoint !== endpointRef.current || !remediationRef.current) {
             return;
         }
 

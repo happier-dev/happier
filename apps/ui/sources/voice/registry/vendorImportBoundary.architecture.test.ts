@@ -19,12 +19,13 @@ describe('first-party voice UI package boundary', () => {
       // The generated build-time projection is emitted per host platform by
       // `apps/cli/scripts/build-owned/generateBundledPluginEntries.ts`; every emitted
       // variant is the same generated boundary, not a hand-written import.
-      if (/\/voice\/registry\/generatedBundledVoice(?:Entries|RuntimeEntries)(?:\.(?:web|ios|android))?\.ts$/u.test(file.pathname)) continue;
+      if (/\/voice\/registry\/generatedBundledVoice(?:Entries|RuntimeEntries|DirectSpeech)(?:\.(?:web|ios|android))?\.ts$/u.test(file.pathname)) continue;
       const source = await readFile(file, 'utf8');
       if (
         source.includes('@happier-dev/plugins-elevenlabs/')
         || source.includes('@happier-dev/plugins-google/')
         || source.includes('@happier-dev/plugins-openai/')
+        || source.includes('@happier-dev/plugins-openai-compat/')
         || source.includes('@happier-dev/plugins-xai/')
       ) {
         violations.push(file.pathname.slice(root.pathname.length));

@@ -89,6 +89,24 @@ describe('archive confirmation scope', () => {
         expect(Modal.show).not.toHaveBeenCalled();
     });
 
+    it.each([false, true])('offers to archive all live reports when the report list is incomplete (partial: %s)', async (partial) => {
+        lead(partial ? [
+            createSessionFixture({ id: 'live', serverId: 'home-a', manager: { sessionId: 'lead' } }),
+            createSessionFixture({ id: 'archived', serverId: 'home-a', manager: { sessionId: 'lead' }, archivedAt: 4 }),
+            createSessionFixture({ id: 'foreign', serverId: 'home-b', manager: { sessionId: 'lead' } }),
+        ] : []);
+        const session = createSessionFixture({ id: 'lead', serverId: 'home-a', managedSessions: {
+            total: 4, archived: 1, working: 0, needsYou: 0, stalled: 0, finished: 3, attentionPrimary: null,
+        } });
+        vi.mocked(Modal.show).mockClear();
+        const pending = confirmSessionArchive({ leadSessionId: session.id, serverId: 'home-a', lead: session });
+        await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledOnce());
+        const shown = vi.mocked(Modal.show).mock.calls[0]![0] as unknown as { props: { reportCount: number; onResolve: (r: { confirmed: boolean; alsoArchiveReports: boolean }) => void } };
+        expect(shown.props.reportCount).toBe(3);
+        shown.props.onResolve({ confirmed: true, alsoArchiveReports: true });
+        await expect(pending).resolves.toEqual({ confirmed: true, alsoArchiveReports: true });
+    });
+
     it('counts only the sub-sessions the cascade would archive', async () => {
         lead([
             createSessionFixture({ id: 'live', serverId: 'home-a', manager: { sessionId: 'lead' } }),
@@ -96,6 +114,7 @@ describe('archive confirmation scope', () => {
         ]);
         vi.mocked(Modal.show).mockClear();
         const pending = confirmSessionArchive({ leadSessionId: 'lead', serverId: 'home-a' });
+        await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledOnce());
         const shown = vi.mocked(Modal.show).mock.calls[0]![0] as unknown as { props: { reportCount: number; onResolve: (r: { confirmed: boolean; alsoArchiveReports: boolean }) => void } };
         expect(shown.props.reportCount).toBe(1);
         shown.props.onResolve({ confirmed: false, alsoArchiveReports: false });
@@ -111,6 +130,7 @@ describe('archive confirmation scope', () => {
         getStorage().setState({ sessionListRowsByServerId: { 'home-a': { child: buildSessionListRenderableFromSession(child) } } });
         vi.mocked(Modal.show).mockClear();
         const pending = confirmSessionArchive({ leadSessionId: 'lead', serverId: 'home-a' });
+        await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledOnce());
         const shown = vi.mocked(Modal.show).mock.calls[0]![0] as unknown as { props: { reportCount: number; onResolve: (r: { confirmed: boolean; alsoArchiveReports: boolean }) => void } };
         expect(shown.props.reportCount).toBe(1);
         shown.props.onResolve({ confirmed: false, alsoArchiveReports: false });

@@ -10,8 +10,9 @@ export type MachineServiceDisclosureRequest = Readonly<{
     requesterAccountId?: string | null;
     context?: Pick<ActionExecutorContext, 'externalActionExecutionAuthorization' | 'machineAdmission'
         | 'actionCaller' | 'authenticatedLocalRootCustody'>;
-    machineAdmission?: MachineResourceRpcAdmission;
+    machineAdmission?: Pick<MachineResourceRpcAdmission, 'isCustodian'>;
     canReadEnvironments?: (environmentIds: readonly string[]) => Promise<ReadonlySet<string>>;
+    admitEnvironmentWatch?: (environmentIds: readonly string[]) => Promise<ReadonlySet<string>>;
     observeEnvironmentAccessChanges?: (listener: Parameters<import('@/deployments/createCliDeploymentActionDeps').CliDeploymentEnvironmentAccessObserve>[2]) => ReturnType<import('@/deployments/createCliDeploymentActionDeps').CliDeploymentEnvironmentAccessObserve>;
 }>;
 
@@ -62,7 +63,8 @@ export async function selectVisibleMachineProjectServices<T extends DisclosableP
         ? [...new Set(projects.flatMap(handle => handle.kind === 'environment' ? [handle.environmentId] : []))]
         : [environmentId];
     // The Source owner admits the demanded set under one current Account read.
-    const readable = environmentIds.length ? await request.canReadEnvironments?.(environmentIds) : undefined;
+    const readable = request.admitEnvironmentWatch ? await request.admitEnvironmentWatch(environmentIds)
+        : environmentIds.length ? await request.canReadEnvironments?.(environmentIds) : undefined;
     if (environmentId !== undefined && readable?.has(environmentId) !== true) {
         throw { ok: false, errorCode: 'deployment_access_denied', error: 'deployment_access_denied' };
     }

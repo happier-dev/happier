@@ -1,4 +1,6 @@
 import { ingestPluginManifestV2 } from '@happier-dev/protocol';
+import { projectConnectedAccountLendableMaterialV1, resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { projectConnectedServiceSessionGrantContentV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { describe, expect, it, vi } from 'vitest';
 
 import { CLAUDE_PLUGIN, PLUGIN_MANIFEST } from './manifest.js';
@@ -107,6 +109,40 @@ describe('Claude plugin manifest', () => {
         })]),
       }),
     }));
+  });
+
+  it('preserves Team delivery of a subscription while refusing personal delivery to someone else’s computer', () => {
+    const admitted = ingestPluginManifestV2(PLUGIN_MANIFEST);
+    if (!admitted.ok) throw new Error(JSON.stringify(admitted.diagnostics));
+    const service = admitted.manifest.contributes.connectedAccountDescriptors.find(entry => entry.id === 'claude-subscription');
+    const modes = service?.authentication?.modes;
+    if (!modes) throw new Error('Expected Claude subscription modes');
+    expect(modes).toHaveLength(3);
+    for (const mode of modes) {
+      const credential = { v: 1 as const, values: mode.accessOnlyExport
+        ? { accessToken: 'guest-access', expiresAtMs: '2000', refreshToken: 'guest-refresh' }
+        : { token: 'guest-setup' } };
+      const declaration = resolveConnectedAccountExportDeclarationV1(mode, mode.accessOnlyExport ? 'oauth' : 'token');
+      const input = { ...declaration, credential, nowMs: 1000, authenticationModeId: mode.id,
+        credentialRevision: `csr_${'a'.repeat(22)}` as const, configuration: null };
+      expect(projectConnectedAccountLendableMaterialV1(input)).toMatchObject({ ok: true });
+      expect(projectConnectedServiceSessionGrantContentV1(input))
+        .toEqual({ ok: false, code: 'connected_account_own_machine_required' });
+      expect(projectConnectedServiceSessionGrantContentV1({ ...input, ownMachine: true })).toMatchObject({ ok: true });
+    }
+  });
+
+  it('still hands over a personal Anthropic API key', () => {
+    const admitted = ingestPluginManifestV2(PLUGIN_MANIFEST);
+    if (!admitted.ok) throw new Error(JSON.stringify(admitted.diagnostics));
+    const mode = admitted.manifest.contributes.connectedAccountDescriptors.find(entry => entry.id === 'anthropic')
+      ?.authentication?.modes[0];
+    if (!mode) throw new Error('Expected the API key mode');
+    const credential = { v: 1 as const, values: { token: 'guest-api-key' } };
+    expect(projectConnectedServiceSessionGrantContentV1({
+      ...resolveConnectedAccountExportDeclarationV1(mode, 'token'), credential, nowMs: 1000,
+      authenticationModeId: mode.id, credentialRevision: `csr_${'a'.repeat(22)}`, configuration: null,
+    })).toMatchObject({ ok: true, content: { payload: credential } });
   });
 
   it('declares canonical session runtime activity snapshots', () => {

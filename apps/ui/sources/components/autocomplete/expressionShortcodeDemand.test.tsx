@@ -10,8 +10,9 @@ vi.mock('react-native', async () => {
 });
 
 await initializeArtifactInventoryDemandHarness();
-const { NEW_SESSION_COMPOSER_SUGGESTION_KINDS: kinds } = await import('./composerSuggestionKinds');
+const { NEW_SESSION_COMPOSER_SUGGESTION_KINDS: kinds, resolveComposerSuggestionKind } = await import('./composerSuggestionKinds');
 const { findActiveWord } = await import('./findActiveWord');
+const { applySuggestion } = await import('./applySuggestion');
 const { getSuggestions } = await import('./suggestions');
 const { useActiveSuggestions } = await import('./useActiveSuggestions');
 const { useInstalledAssetPacks } = await import('@/components/store/catalog/storeAssetsInstalled');
@@ -73,6 +74,30 @@ it('shows Unicode during cold shortcode search and discovers installed emoji and
         expect(fixture.pages).toEqual([{ kinds: JSON.stringify([ASSET_PACK_ARTIFACT_KIND_V1]), headers: 2 }]);
         expect(fixture.bodyReads).toEqual([[emoji.id, sticker.id]]);
         expect(fixture.exactReads).toEqual([]);
+
+        const onExpressionAttachment = vi.fn();
+        const results = [];
+        for (const [prefix, suffix, pick] of [
+            [':ship:', '. Next', '🚢'],
+            [':ship', '. Next', '🚢'],
+            [':shipit:', '/next', ':shipit:'],
+            [':shipi', 't:—next', ':shipit:'],
+        ] as const) {
+            const inputText = prefix + suffix;
+            const selection = { start: prefix.length, end: prefix.length };
+            const activeWord = findActiveWord(inputText, selection, kinds)!;
+            const rows = await composerSuggestions(activeWord.activeWord, new AbortController().signal, () => {});
+            const suggestion = rows.find(row => row.text === pick)!;
+            expect(suggestion).toBeDefined();
+            const result = await resolveComposerSuggestionKind('expression').applySelection!({
+                suggestion, inputText, selection, activeWord, onExpressionAttachment,
+            });
+            results.push(result.handled ? result.text : applySuggestion(inputText, selection, suggestion.text, kinds).text);
+        }
+        expect(onExpressionAttachment).toHaveBeenCalledTimes(2);
+        expect(results).toEqual(['🚢 . Next', '🚢 . Next', '/next', '—next']);
+        expect(applySuggestion('Open @README.md next', { start: 13, end: 13 }, '@guide.md', kinds).text)
+            .toBe('Open @guide.md next');
     } finally {
         bodies.resolve();
         await hook.unmount();

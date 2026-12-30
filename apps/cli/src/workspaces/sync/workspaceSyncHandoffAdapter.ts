@@ -1,3 +1,4 @@
+import { readWorkspaceTransferUnsupportedMessage } from '@/scm/workspace/workspaceTransferErrors';
 import { type ManagedWorkspaceSync, type WorkspaceSyncCopyOnceV1 } from './workspaceSyncTypes';
 import { validateWorkspaceSyncContentPolicy } from './workspaceSyncSettings';
 import type {
@@ -46,7 +47,8 @@ import {
 export type WorkspaceSyncHandoffAction = HandoffWorkspaceActionV1;
 
 export type WorkspaceSyncPrivateExecution = Readonly<{
-  credentials: StoredCredentials;
+  /** Absent for the finite signed Project copy on a restricted receiver. */
+  credentials?: StoredCredentials;
   accountRowsCustody: ProjectAccountSessionCustody;
   executionIdentity?: HostRequesterExecutionIdentity;
   nativeSync?: PrivateProjectNativeSync;
@@ -110,6 +112,7 @@ export type PrepareWorkspaceSyncHandoffInput = Readonly<{
   targetRootPath: string;
   signal?: AbortSignal;
   onCopyStarted?: () => void;
+  onTargetAbortFailure?: (error: unknown) => void;
   onEffectsIssued?: (phase: 'prepare' | 'finalize' | 'commit') => void;
 }>;
 
@@ -202,7 +205,8 @@ function copyPreparationRefusal(request: PrepareWorkspaceSyncHandoffInput, error
   const refusedBeforeEffect = error && typeof error === 'object' && 'effectAttempted' in error && error.effectAttempted === false;
   if (!refusedBeforeEffect && !(request.action.contentPolicy.contentOnly && code === 'workspace_root_in_use')) return undefined;
   return new WorkspaceSyncPreparationRefusal(code, {
-    ok: false, errorCode: code, error: code,
+    ok: false, errorCode: code, error: readWorkspaceTransferUnsupportedMessage(error) ?? code,
+    ...(refusedBeforeEffect ? { effectAttempted: false } : {}),
     failureCause: projectActionFailureCauseV1(error, 'projects.open', { allowUnknownErrorCode: true }),
   });
 }
@@ -521,8 +525,11 @@ export function createWorkspaceSyncHandoffAdapter(deps: WorkspaceSyncHandoffAdap
         let traversed = prepared.traversed;
         if (prepared.action.kind === 'copy_once') {
           if (!preparedInput) throw adapterError('workspace_sync_prepare_missing', 'Workspace sync preparation authority is unavailable');
-          const seededContentOnly = prepared.action.contentPolicy.contentOnly && prepared.copyOnceBaseline !== undefined;
-          if (!seededContentOnly && !sameExecutionWorkspace(preparedInput)) {
+          const { isSharedProjectSourceSeed } = await import('./workspaceSyncSeedTransfer');
+          const seededCopy = prepared.copyOnceBaseline !== undefined
+            && (prepared.action.contentPolicy.contentOnly || isSharedProjectSourceSeed(prepared.action.contentPolicy.selection, operation?.context));
+          if (!seededCopy && !sameExecutionWorkspace(preparedInput)) {
+            operation?.admittedInput.onCopyStarted?.();
             status = assertWorkspaceSyncStatusClean(await deps.sync.copyOnce(copyOnceInput(preparedInput), input.signal, operation?.fence?.ownershipHandles));
           }
         } else if (prepared.action.kind === 'relationship' && prepared.action.flushBeforeCommit) {

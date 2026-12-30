@@ -2,14 +2,22 @@ import type { Prisma } from "@prisma/client";
 
 import { readFromSimpleCache, writeToSimpleCache } from '@/storage/cache/simpleCache';
 import { deleteMessageReactionsForMessageIdsInTx } from '@/app/expressions/deleteMessageReactions';
+import { acquireSessionAccountCursorLocksInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
 import { createRecoverableExternalSessionHistoricalImportMessageWhere } from '@/app/session/externalSessionHistoricalImportCommand';
-import { db } from '@/storage/db';
-import { inTx } from '@/storage/inTx';
+import { getDbProviderFromEnv } from '@/config/databaseProvider';
+import { db, getActivePrismaRuntime } from '@/storage/db';
+import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { notifySessionTranscriptMutationAfterCommit } from '@/app/session/sessionTranscriptMutationObserver';
 import { readElapsedSessionRetentionNoticeAccounts, type SessionRetentionNoticeIdentity } from '@/app/retention/sessionRetentionNoticeDelivery';
 
 const SIDECHAIN_RETENTION_CURSOR_KEY = 'server.retention.session-sidechain-messages.cursor.v1';
+// At 100,000 1 KB messages, MySQL exceeded its 15 s transaction deadline and SQLite
+// blocked other writes for 15.6 s. Keep deletion transactions to the measured 10,000-row size.
+const MAX_SIDECHAIN_DELETES_PER_TRANSACTION = 10_000;
+// Even with primary-key deletes, 10,000-row portions hit MySQL's deadline in
+// a 300,000-message sidechain. Halve the write work for chains already split.
+const MAX_MYSQL_SIDECHAIN_DELETES_PER_PORTION = MAX_SIDECHAIN_DELETES_PER_TRANSACTION / 2;
 
 export type SidechainRetentionCursor = Readonly<{
     sessionId: string;
@@ -102,169 +110,96 @@ async function findFirstSidechainAfter(cursor: SidechainRetentionCursor | null, 
     return { sessionId: firstSidechain.sessionId, sidechainId: firstSidechain.sidechainId };
 }
 
-async function readLatestSidechainMessage(cursor: SidechainRetentionCursor, includeAccount = false) {
-    return db.sessionMessage.findFirst({
-        where: cursor,
-        orderBy: { seq: 'desc' },
-        select: { createdAt: true, session: includeAccount ? { select: { accountId: true } } : false },
-    });
+function planSidechainPortion(
+    count: number,
+    remainingDeletes: number,
+    sweepLimit: number,
+    portionLimit: number,
+    alreadyPortioned: boolean,
+) {
+    const mustDefer = !alreadyPortioned && count <= sweepLimit && count > remainingDeletes;
+    const deleted = mustDefer
+        ? 0
+        : Math.min(count, remainingDeletes, portionLimit);
+    return { deleted, remaining: count - deleted };
 }
 
-async function countDryRunRows(params: {
-    cursor: SidechainRetentionCursor;
-    limit: number;
-}): Promise<number> {
-    let counted = 0;
-    let afterSeq: number | null = null;
-
-    while (counted < params.limit) {
-        const pageLimit = Math.min(100, params.limit - counted);
-        const rows: Array<{ seq: number }> = await db.sessionMessage.findMany({
-            where: {
-                ...params.cursor,
-                ...(afterSeq === null ? {} : { seq: { gt: afterSeq } }),
-            },
-            orderBy: { seq: 'asc' },
-            take: pageLimit,
-            select: { seq: true },
-        });
-        if (rows.length === 0) break;
-        counted += rows.length;
-        afterSeq = rows[rows.length - 1]?.seq ?? null;
-        if (rows.length < pageLimit) break;
+async function deleteSidechainMessageChunkInTx(tx: Tx, ids: readonly string[], mysql: boolean): Promise<number> {
+    if (mysql) {
+        // MySQL scanned the whole SessionMessage table for 950 selected IDs.
+        // Keep each chunk on the existing primary key, independent of table size.
+        const sql = getActivePrismaRuntime();
+        return await tx.$executeRaw`
+            DELETE m FROM SessionMessage AS m FORCE INDEX (PRIMARY)
+            WHERE m.id IN (${sql.join([...ids])})
+        `;
     }
-
-    return counted;
+    return (await tx.sessionMessage.deleteMany({ where: { id: { in: [...ids] } } })).count;
 }
 
-function createOperationOwnedSidechainWhere(params: {
-    cursor: SidechainRetentionCursor;
-    records: readonly Readonly<{
-        namespace: unknown;
-        kind: unknown;
-        content: unknown;
-    }>[];
-}) {
-    const operationOwnedWhere = createRecoverableExternalSessionHistoricalImportMessageWhere({
-        sessionId: params.cursor.sessionId,
-        records: params.records,
-    });
-    return operationOwnedWhere === null
-        ? null
-        : {
-            AND: [
-                { sidechainId: params.cursor.sidechainId },
-                operationOwnedWhere,
-            ],
-        };
-}
-
-async function isSidechainProtectedByRecoverableHistoricalImport(
-    cursor: SidechainRetentionCursor,
-): Promise<boolean> {
-    const records = await db.sessionSystemRecord.findMany({
-        where: { sessionId: cursor.sessionId },
-        select: { namespace: true, kind: true, content: true },
-    });
-    const ownedSidechainWhere = createOperationOwnedSidechainWhere({ cursor, records });
-    if (ownedSidechainWhere === null) return false;
-    return await db.sessionMessage.findFirst({
-        where: ownedSidechainWhere,
-        select: { id: true },
-    }) !== null;
-}
-
-async function deleteExpiredSidechainBatch(params: {
-    cursor: SidechainRetentionCursor;
+async function retainSidechainPortion(params: {
+    candidate: SidechainRetentionCursor;
     cutoff: Date;
-    limit: number;
+    dryRun: boolean;
+    remainingDeletes: number;
+    sweepLimit: number;
+    portionLimit: number;
+    alreadyPortioned: boolean;
+    mysql: boolean;
     sessionWhere?: Prisma.SessionWhereInput;
-}): Promise<Readonly<{ deleted: number; protected: boolean }>> {
-    // The eligibility rule -- prune only a sidechain whose every message is
-    // expired -- is carried by the DELETE predicate itself rather than by a
-    // preceding read, because a preceding read cannot see a live message that
-    // commits after it answers. Isolation cannot supply that: the canonical
-    // live transcript writer runs at ReadCommitted
-    // (`sessionWriteService.createSessionMessageAttempt`), so PostgreSQL SSI
-    // never reports the read/write conflict to a Serializable sweep, and a
-    // Serializable snapshot is blind to the commit by construction. At
-    // ReadCommitted the guarded delete evaluates liveness on its own statement
-    // snapshot, so a sidechain that gained a message before the delete matches
-    // nothing instead of losing its history.
-    return await inTx(async (tx) => {
-        const rows = await tx.sessionMessage.findMany({
-            where: params.cursor,
-            orderBy: { seq: 'asc' },
-            take: params.limit,
+}): Promise<Readonly<{ deleted: number; remaining: number }>> {
+    const { candidate, cutoff, dryRun, remainingDeletes, sweepLimit, portionLimit, alreadyPortioned, mysql, sessionWhere } = params;
+    const retain = async (tx: Tx) => {
+        // The transcript writer takes this same lock before inserting. Once we
+        // hold it, eligibility and all deletion statements share one decision.
+        if (!dryRun) await acquireSessionAccountCursorLocksInTx(tx, [candidate.sessionId]);
+        const freshMessage = await tx.sessionMessage.findFirst({
+            where: { ...candidate, createdAt: { gte: cutoff } },
             select: { id: true },
         });
-        if (rows.length === 0) return { deleted: 0, protected: false };
+        if (freshMessage) return { deleted: 0, remaining: 0 };
+
+        // Live deletion only needs to know whether the whole chain fits or a
+        // suffix follows this portion. Preview keeps the exact snapshot count.
+        const count = await tx.sessionMessage.count({
+            where: { ...candidate, ...(sessionWhere ? { session: sessionWhere } : {}) },
+            take: !dryRun && mysql ? (alreadyPortioned ? portionLimit : Math.max(sweepLimit, portionLimit)) + 1 : undefined,
+        });
+        if (count === 0) return { deleted: 0, remaining: 0 };
 
         const records = await tx.sessionSystemRecord.findMany({
-            where: { sessionId: params.cursor.sessionId },
+            where: { sessionId: candidate.sessionId },
             select: { namespace: true, kind: true, content: true },
         });
-        const ownedSidechainWhere = createOperationOwnedSidechainWhere({
-            cursor: params.cursor,
+        const operationOwnedWhere = createRecoverableExternalSessionHistoricalImportMessageWhere({
+            sessionId: candidate.sessionId,
             records,
         });
-        if (
-            ownedSidechainWhere !== null
-            && await tx.sessionMessage.findFirst({
-                where: ownedSidechainWhere,
+        if (operationOwnedWhere && await tx.sessionMessage.findFirst({
+            where: { AND: [candidate, operationOwnedWhere] },
+            select: { id: true },
+        })) return { deleted: 0, remaining: 0 };
+
+        const portion = planSidechainPortion(count, remainingDeletes, sweepLimit, portionLimit, alreadyPortioned);
+        if (!dryRun && portion.deleted > 0) {
+            const rows = await tx.sessionMessage.findMany({
+                where: candidate,
+                orderBy: [{ seq: 'asc' }, { id: 'asc' }],
+                take: portion.deleted,
                 select: { id: true },
-            })
-        ) {
-            return { deleted: 0, protected: true };
-        }
-
-        const rowIds = rows.map((row) => row.id);
-        let deletedCount = 0;
-        for (const idChunk of portableQueryChunks({ values: rowIds, bindingsPerValue: 1, fixedBindings: 16 })) {
-            const result = await tx.sessionMessage.deleteMany({
-                where: {
-                    id: { in: [...idChunk] },
-                    ...params.cursor,
-                    createdAt: { lt: params.cutoff },
-                    session: {
-                        ...(params.sessionWhere ? { AND: [params.sessionWhere] } : {}),
-                        messages: {
-                            none: {
-                                sidechainId: params.cursor.sidechainId,
-                                createdAt: { gte: params.cutoff },
-                            },
-                        },
-                    },
-                },
             });
-            deletedCount += result.count;
-        }
-        if (deletedCount > 0) {
-            const survivorIds = new Set<string>();
-            for (const idChunk of portableQueryChunks({ values: rowIds, bindingsPerValue: 1 })) {
-                const survivors = await tx.sessionMessage.findMany({
-                    where: { id: { in: [...idChunk] } },
-                    select: { id: true },
-                });
-                for (const row of survivors) survivorIds.add(row.id);
+            const messageIds = rows.map(row => row.id);
+            let actualDeletes = 0;
+            for (const ids of portableQueryChunks({ values: messageIds, bindingsPerValue: 1 })) {
+                actualDeletes += await deleteSidechainMessageChunkInTx(tx, ids, mysql);
             }
-            const deletedMessageIds = rowIds.filter((id) => !survivorIds.has(id));
-            await deleteMessageReactionsForMessageIdsInTx(tx, deletedMessageIds);
-            notifySessionTranscriptMutationAfterCommit(tx, {
-                kind: 'remove-messages',
-                messageIds: deletedMessageIds,
-            });
+            if (actualDeletes !== portion.deleted) throw new Error('Sidechain deletion count changed inside its transaction');
+            await deleteMessageReactionsForMessageIdsInTx(tx, messageIds);
+            notifySessionTranscriptMutationAfterCommit(tx, { kind: 'remove-messages', messageIds });
         }
-        return { deleted: deletedCount, protected: false };
-    }, { isolationLevel: 'ReadCommitted' });
-}
-
-async function sidechainStillExpired(params: {
-    cursor: SidechainRetentionCursor;
-    cutoff: Date;
-}): Promise<boolean> {
-    const latest = await readLatestSidechainMessage(params.cursor);
-    return latest !== null && latest.createdAt < params.cutoff;
+        return portion;
+    };
+    return dryRun ? await inReadSnapshot(retain) : await inTx(retain, { isolationLevel: 'ReadCommitted' });
 }
 
 export async function runSessionSidechainMessageRetentionRule(params: {
@@ -272,6 +207,7 @@ export async function runSessionSidechainMessageRetentionRule(params: {
     batchSize: number;
     dryRun: boolean;
     maxDeletesPerRulePerRun: number;
+    remainingDeletes?: number;
     maxCandidatesPerRulePerRun?: number;
     shouldContinue?: () => boolean;
     startCursor?: SidechainRetentionCursor | null;
@@ -284,101 +220,75 @@ export async function runSessionSidechainMessageRetentionRule(params: {
     candidatesExamined: number;
     hasMore: boolean;
     nextCursor: SidechainRetentionCursor | null;
+    stopReason?: 'row_budget';
 }> {
     const batchSize = positiveIntOrDefault(params.batchSize, 1);
-    const maxDeletes = positiveIntOrDefault(params.maxDeletesPerRulePerRun, batchSize);
+    const sweepLimit = positiveIntOrDefault(params.maxDeletesPerRulePerRun, batchSize);
+    const mysql = getDbProviderFromEnv(process.env, 'postgres') === 'mysql';
+    const portionLimit = mysql ? MAX_MYSQL_SIDECHAIN_DELETES_PER_PORTION : MAX_SIDECHAIN_DELETES_PER_TRANSACTION;
+    const remainingDeletes = params.remainingDeletes ?? sweepLimit;
     const maxCandidates = positiveIntOrDefault(params.maxCandidatesPerRulePerRun, batchSize);
     const key = params.tierKey ? `${SIDECHAIN_RETENTION_CURSOR_KEY}.${params.tierKey}` : SIDECHAIN_RETENTION_CURSOR_KEY;
-    const persistedCursor = Object.prototype.hasOwnProperty.call(params, 'startCursor')
+    const persistedCursor: SidechainRetentionCursor | null = Object.prototype.hasOwnProperty.call(params, 'startCursor')
         ? params.startCursor ?? null
         : await readCursor(key);
-    let scanCursor = persistedCursor;
     let lastCompletedCursor = persistedCursor;
     let deleted = 0;
     let scanned = 0;
-    let yielded = false;
+    let reachedEnd = false;
+    let stopReason: 'row_budget' | undefined;
     let sessionNotice: { sessionId: string; elapsed: boolean } | undefined;
 
-    let reachedEnd = false;
-    while (scanned < maxCandidates && deleted < maxDeletes) {
-        if (params.shouldContinue && !params.shouldContinue()) {
-            yielded = true;
-            break;
-        }
-        const candidate = await findFirstSidechainAfter(scanCursor, params.sessionWhere);
+    candidates: while (scanned < maxCandidates && deleted < remainingDeletes) {
+        if (params.shouldContinue?.() === false) break;
+        const candidate = await findFirstSidechainAfter(lastCompletedCursor, params.sessionWhere);
         if (!candidate) {
             lastCompletedCursor = null;
             reachedEnd = true;
             break;
         }
-        scanCursor = candidate;
         scanned += 1;
 
-        if (sessionNotice?.sessionId === candidate.sessionId && !sessionNotice.elapsed) {
+        if (params.notice && sessionNotice?.sessionId !== candidate.sessionId) {
+            const session = await db.session.findUnique({ where: { id: candidate.sessionId }, select: { accountId: true } });
+            const elapsed = session !== null &&
+                (await readElapsedSessionRetentionNoticeAccounts(params.notice.identity, [session.accountId], params.notice.now))
+                    .has(session.accountId);
+            sessionNotice = { sessionId: candidate.sessionId, elapsed };
+        }
+        if (sessionNotice?.elapsed === false) {
             lastCompletedCursor = candidate;
             continue;
         }
 
-        const checkNotice = params.notice !== undefined && sessionNotice?.sessionId !== candidate.sessionId;
-        const latest = await readLatestSidechainMessage(candidate, checkNotice);
-        if (latest === null || latest.createdAt >= params.cutoff) {
-            lastCompletedCursor = candidate;
-            continue;
-        }
-        if (checkNotice && params.notice) {
-            const { accountId } = latest.session;
-            const elapsed = await readElapsedSessionRetentionNoticeAccounts(params.notice.identity, [accountId], params.notice.now);
-            sessionNotice = { sessionId: candidate.sessionId, elapsed: elapsed.has(accountId) };
-            if (!sessionNotice.elapsed) {
-                lastCompletedCursor = candidate;
-                continue;
+        const portionParams = {
+            candidate,
+            cutoff: params.cutoff,
+            dryRun: params.dryRun,
+            sweepLimit,
+            portionLimit,
+            mysql,
+            sessionWhere: params.sessionWhere,
+        };
+        let portion = await retainSidechainPortion({
+            ...portionParams, remainingDeletes: remainingDeletes - deleted, alreadyPortioned: false,
+        });
+        for (;;) {
+            deleted += portion.deleted;
+            if (portion.remaining === 0) break;
+            // Leave the cursor before the deferred or partly deleted sidechain.
+            if (portion.deleted === 0 || deleted === remainingDeletes) {
+                stopReason = 'row_budget';
+                break candidates;
             }
-        }
+            if (params.shouldContinue?.() === false) break candidates;
 
-        if (params.dryRun) {
-            if (await isSidechainProtectedByRecoverableHistoricalImport(candidate)) {
-                lastCompletedCursor = candidate;
-                continue;
-            }
-            deleted += await countDryRunRows({
-                cursor: candidate,
-                limit: maxDeletes - deleted,
-            });
-            lastCompletedCursor = candidate;
-            continue;
-        }
-
-        let madeProgress = false;
-        let protectedByRecoverableHistoricalImport = false;
-        while (deleted < maxDeletes) {
-            const limit = Math.min(batchSize, maxDeletes - deleted);
-            const batch = await deleteExpiredSidechainBatch({
-                cursor: candidate,
-                cutoff: params.cutoff,
-                sessionWhere: params.sessionWhere,
-                limit,
-            });
-            if (batch.protected) {
-                protectedByRecoverableHistoricalImport = true;
-                break;
-            }
-            if (batch.deleted === 0) break;
-            madeProgress = true;
-            deleted += batch.deleted;
-            if (batch.deleted < limit) break;
-        }
-
-        if (protectedByRecoverableHistoricalImport) {
-            lastCompletedCursor = candidate;
-            continue;
-        }
-
-        const remainsExpired = await sidechainStillExpired({ cursor: candidate, cutoff: params.cutoff });
-        if (remainsExpired) {
-            // Keep the persisted cursor before this sidechain so the next sweep resumes it. A zero
-            // progress result also stops the run instead of spinning on a contended or raced row.
-            if (!madeProgress || deleted >= maxDeletes) break;
-            continue;
+            const budget = remainingDeletes - deleted;
+            // Preview keeps the first read snapshot's count. Live deletion takes
+            // the writer's lock again so a fresh append can preserve the remainder.
+            portion = params.dryRun
+                ? planSidechainPortion(portion.remaining, budget, sweepLimit, portionLimit, true)
+                : await retainSidechainPortion({ ...portionParams, remainingDeletes: budget, alreadyPortioned: true });
         }
         lastCompletedCursor = candidate;
     }
@@ -390,7 +300,8 @@ export async function runSessionSidechainMessageRetentionRule(params: {
     return {
         deleted,
         candidatesExamined: scanned,
-        hasMore: yielded || (!reachedEnd && (scanned >= maxCandidates || deleted >= maxDeletes)),
+        hasMore: !reachedEnd,
+        ...(stopReason ? { stopReason } : {}),
         nextCursor: lastCompletedCursor,
     };
 }

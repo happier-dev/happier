@@ -1,8 +1,5 @@
 import type { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { PublicProfileOwnerReadV1Schema } from '@happier-dev/protocol/account/publicProfilePublication';
-
-import type { PublicProfileRefreshActions } from './publicProfileRefresh';
-import type { startPublicProfileRefresh } from './publicProfileRefresh';
+import type { PublicProfileRefreshActions, startPublicProfileRefresh } from './publicProfileRefresh';
 import type { StoredCredentials } from '@/persistence';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
@@ -16,21 +13,11 @@ export function createNativePublicProfileRefreshActions(params: Readonly<{
   serverId: string;
 }>): PublicProfileRefreshActions {
   return {
-    readMaintenanceState: async context => {
-      const result = await params.executor.execute('account.public_profile.get', {}, {
-        ...context, serverId: params.serverId, authority: 'account_automation',
-      });
-      if (!result.ok) throw Object.assign(new Error(result.errorCode), { code: result.errorCode });
-      const owner = PublicProfileOwnerReadV1Schema.parse(result.result);
-      if (owner.kind !== 'ready' || owner.record.state !== 'published' || owner.record.restriction) {
-        return { kind: 'inactive' };
-      }
-      return { kind: 'published', computedAtMs: owner.record.snapshot?.computedAtMs ?? null };
-    },
-    refresh: async context => {
+    refresh: async (context, intervalMs) => {
       const actionId = 'account.public_profile.refresh';
       return await params.executor.execute(actionId, {}, {
         ...context, serverId: params.serverId, authority: 'account_automation', interactivePresentation: 'unavailable',
+        publicProfileRefreshIntervalMs: intervalMs,
       });
     },
   };

@@ -15,6 +15,7 @@ const dbMocks = createDbMocks({
     homeGovernancePolicy: ["findUnique"],
     voiceSessionLease: ["findFirst", "findUnique", "updateMany"],
     voiceConversation: ["findUnique", "findFirst", "create"],
+    voicePackCreditEntry: ["findUnique"],
 } as const);
 
 const leaseFindFirst = dbMocks.db.voiceSessionLease.findFirst;
@@ -111,25 +112,31 @@ describe("voiceRoutes (session complete)", () => {
         await app.close();
     });
 
-    it("stores the first attested Hosted settlement without a legacy lookup", async () => {
-        const route = createRouteTestBuilder({
-            method: "POST",
-            path: "/v1/voice/session/complete",
-            registerRoutes(app) {
-                voiceRoutes(app as any, () => false);
-            },
-        });
-        const { response: res, reply } = await route.invoke({
-            userId: "u1",
-            body: { leaseId: "lease_1", providerConversationId: "conv_123" },
-        });
-
-        expect(reply.code).not.toHaveBeenCalled();
-        expect(res).toEqual(expect.objectContaining({ ok: true, durationSeconds: 42 }));
-        expect(globalThis.fetch).not.toHaveBeenCalled();
-        expect(conversationCreate).toHaveBeenCalledTimes(1);
-        expect(conversationFindUnique).toHaveBeenCalledOnce();
-        expect(conversationFindFirst).not.toHaveBeenCalled();
+    it("replays a settled duration when its pack debit is temporarily unavailable", async () => {
+        const { createVoiceProviderConversationIdentity } = await import('./voiceProviderConversationIdentity');
+        leaseFindFirst.mockResolvedValue({ ...await leaseFindFirst(), packReservedSeconds: 2, conversation: {
+            accountId: "u1", durationSeconds: 42, billedUnits: 40, grantedBy: "free", grantPeriodKey: "2026-11",
+            ...createVoiceProviderConversationIdentity({ providerId: hostedRealtimeBridgeProviderId, providerConversationId: "conv_123" }),
+        } });
+        dbMocks.db.voicePackCreditEntry.findUnique
+            .mockRejectedValueOnce(new Error("db-down"))
+            .mockResolvedValueOnce({ seconds: -2 });
+        const { createAuthenticatedTestApp } = await import('../../testkit/sqliteFastify');
+        const app = createAuthenticatedTestApp();
+        const { registerVoiceSessionCompleteRoute } = await import('./registerVoiceSessionCompleteRoute');
+        registerVoiceSessionCompleteRoute(app);
+        try {
+            const replay = () => app.inject({ method: "POST", url: "/v1/voice/session/complete",
+                headers: { "x-test-user-id": "u1" }, payload: { leaseId: "lease_1", providerConversationId: "conv_123" } });
+            const unavailable = await replay();
+            expect(unavailable.statusCode).toBe(200);
+            expect(unavailable.json()).toEqual({ ok: true, durationSeconds: 42 });
+            const recovered = await replay();
+            expect(recovered.statusCode).toBe(200);
+            expect(recovered.json()).toEqual({ ok: true, durationSeconds: 42, fundingSplit: { monthlySeconds: 40, packSeconds: 2 } });
+        } finally {
+            await app.close();
+        }
     });
 
     it("returns 404 when Happier Voice is disabled", async () => {

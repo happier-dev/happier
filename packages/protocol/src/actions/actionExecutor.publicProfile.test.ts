@@ -5,9 +5,9 @@ import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
 import { bindHomeDomainActionHttpRequestV1, bindPublicProfilePreparedHttpRequestV1 } from './homeDomainActionFamily.js';
 import { bindPublicProfileActionPorts, type PreparedPublicProfileAction, type PublicProfilePreviewAdmission } from './executor/publicProfileActions.js';
-import { normalizeUsageQuery, type UsageQuery } from '../inputs/usageQuery.js';
+import { getUsageQueryKey, normalizeUsageQuery, type UsageQuery } from '../inputs/usageQuery.js';
 import { DEFAULT_PUBLIC_PROFILE_POLICY_V1, PUBLIC_PROFILE_FIELDS_V1, PublicProfileSnapshotV1Schema } from '../account/publicProfile.js';
-import { DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, PublicProfileOwnerReadV1Schema, PublicProfileViewV1Schema, type PublicProfilePreparedAppearanceV1 } from '../account/publicProfilePublication.js';
+import { DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, PublicProfileRefreshBodyV1Schema, PublicProfileOwnerReadV1Schema, PublicProfileViewV1Schema, type PublicProfilePreparedAppearanceV1 } from '../account/publicProfilePublication.js';
 import { PublicProfilePreviewResultV1Schema, PublicProfileUpdateResultV1Schema } from '../account/publicProfileIntents.js';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '../approvals/approvalRequestV1.js';
 import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
@@ -122,6 +122,66 @@ describe('public-profile Actions through the shared executor', () => {
     }, context);
     expect(result).toMatchObject({ ok: true, result: { kind: 'unavailable', reason: 'project_visibility_unavailable' } });
   });
+  it.each(['unavailable', 'machine_unreachable', 'authority_refused', 'thrown'] as const)('preserves the published project link when Refresh meets a %s repository lookup', async failure => {
+    const link = { label: 'owner/repository', url: 'https://forge.test/owner/repository' };
+    const current = owner();
+    if (current.kind !== 'ready') throw new Error('Expected existing edition');
+    const policy = { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1, fields: { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1.fields } };
+    for (const field of PUBLIC_PROFILE_FIELDS_V1) policy.fields[field] = field === 'projects';
+    current.record.policy = policy;
+    current.record.metadata = { projects: [link] };
+    current.record.projectSelections = [{
+      provider: { id: 'example/forge', kind: 'custom', displayName: 'Forge', baseUrl: 'https://forge.test' },
+      repository: { nameWithOwner: link.label }, protocol: 'https',
+    }];
+    let lookup: 'failure' | 'public' | 'private' | 'gone' | 'no_route' | 'unsupported' = 'failure';
+    const writes: ReturnType<typeof bindPublicProfilePreparedHttpRequestV1>[] = [];
+    const homeDomainAction: NonNullable<ActionExecutorDeps['homeDomainAction']> = async args => {
+      if (args.actionId === 'account.public_profile.get') return current;
+      writes.push(bindPublicProfilePreparedHttpRequestV1(args.actionId, args.preparedRequest));
+      return { kind: 'updated', record: null };
+    };
+    const executor = createActionExecutor({ homeDomainAction, readActionsSettings: approvalRequired,
+      publicProfileActions: bindPublicProfileActionPorts({ homeDomainAction, assertCurrent: () => {},
+        getRepository: async selector => {
+          if (lookup === 'public') return { success: true, kind: 'public', repository: link };
+          if (lookup === 'private') return { success: true, kind: 'private' };
+          if (lookup === 'gone') return { success: true, kind: 'not_found' };
+          if (lookup === 'no_route') return { success: true, kind: 'unknown' };
+          if (failure === 'thrown') throw new Error('connection reset');
+          if (lookup === 'unsupported') return { success: true, kind: 'unsupported' };
+          if (failure === 'authority_refused') return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
+          return failure === 'machine_unreachable' ? { ok: false, errorCode: 'machine_unreachable', error: 'machine_unreachable' }
+            : { success: false, kind: 'failed', code: 'repository_unavailable' };
+        },
+      }),
+    } as ActionExecutorDeps);
+    const refresh = () => executor.execute('account.public_profile.refresh', {}, context);
+
+    const interrupted = await refresh();
+    if (failure === 'authority_refused' || failure === 'thrown') {
+      expect(writes).toEqual([]);
+      expect(interrupted).toMatchObject({ ok: false,
+        ...(failure === 'authority_refused' ? { errorCode: 'action_account_scope_changed' } : {}),
+      });
+      return;
+    }
+    expect(interrupted).toMatchObject({ ok: true, result: { kind: 'updated' } });
+    expect(writes.pop()).not.toHaveProperty('body.projectWithdrawals');
+
+    for (const [next, removes] of [['public', false], ['private', true], ['gone', true], ['no_route', false], ['unsupported', false]] as const) {
+      lookup = next;
+      await expect(refresh()).resolves.toMatchObject({ ok: true, result: { kind: 'updated' } });
+      const request = writes.pop();
+      if (removes) {
+        const withdrawal = PublicProfileRefreshBodyV1Schema.safeParse(request?.body);
+        const projects = withdrawal.success ? withdrawal.data.projectWithdrawals : undefined;
+        expect(projects?.length).toBe(1);
+        expect(projects?.[0] === link.url, 'withdrawal identifies the stored URL').toBe(true);
+      }
+      else expect(request).not.toHaveProperty('body.projectWithdrawals');
+    }
+  });
   it.each(['account.public_profile.preview', 'account.public_profile.update', 'account.public_profile.publish'] as const)(
     'retains the repository authentication cause when %s metadata cannot be prepared', async actionId => {
     const failureCause = { phase: 'scm.repository.read', errorClass: 'Error', errorCode: 'authentication_required',
@@ -142,21 +202,36 @@ describe('public-profile Actions through the shared executor', () => {
     }, context);
     expect(result).toMatchObject({ ok: false, failureCause });
   });
-  it('prepares metadata-only All with the incumbent bounded artifact period and no Usage read', async () => {
+  it.each([
+    { query: {}, period: { relative: 'all' }, startMs: 0, endMs: expect.any(Number) },
+    { query: { period: { relative: '30days' } }, period: { relative: '30days' }, startMs: expect.any(Number), endMs: expect.any(Number) },
+    { query: { period: { startMs: 100, endMs: 1_000 } }, period: { startMs: 100, endMs: 1_000 }, startMs: 100, endMs: 1_000 },
+  ])('prepares metadata-only Preview and Publish without Usage reads for $period', async ({ query, period, startMs, endMs }) => {
     const current = owner();
     const policy = { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1, fields: { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1.fields } };
     for (const field of PUBLIC_PROFILE_FIELDS_V1) policy.fields[field] = field === 'name';
+    const writes: unknown[] = [];
+    const queryUsage = vi.fn(async () => { throw new Error('Metadata-only profiles need no Usage facts'); });
     const homeDomainAction: NonNullable<ActionExecutorDeps['homeDomainAction']> = async args => {
       if (args.actionId === 'account.public_profile.get') return current;
-      throw new Error('Preview cannot mutate Home');
+      writes.push(bindPublicProfilePreparedHttpRequestV1(args.actionId, args.preparedRequest));
+      return { kind: 'updated', record: null };
     };
     const executor = createActionExecutor({ homeDomainAction, readActionsSettings: approvalRequired,
-      publicProfileActions: bindPublicProfileActionPorts({ homeDomainAction, assertCurrent: () => {} }),
+      publicProfileActions: bindPublicProfileActionPorts({ homeDomainAction, assertCurrent: () => {},
+        usage: { query: queryUsage }, buildSnapshot: buildPublicProfileSnapshot,
+      }),
     } as ActionExecutorDeps);
-    const result = await executor.execute('account.public_profile.preview', { policy, metadataSelection: {},
-      query: normalizeUsageQuery({ period: { relative: 'all' } }), layout, appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1 }, context);
-    expect(result).toMatchObject({ ok: true, result: { kind: 'ready', view: { snapshot: { period: { startMs: 0,
-      endMs: expect.any(Number) }, facts: {} } } } });
+    const input = { policy, metadataSelection: {}, query, layout, appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1 };
+    const preview = await executor.execute('account.public_profile.preview', input, context);
+    const published = await executor.execute('account.public_profile.publish', { ...input, intent: 'publish' }, {
+      ...context, surface: 'ui', actionCaller: { kind: 'host' }, reviewPublicProfilePreparedAction: async () => true,
+    });
+    const snapshot = { period: { startMs, endMs, timeZoneOffsetMinutes: 0 }, facts: {} };
+    expect(queryUsage).not.toHaveBeenCalled();
+    expect.soft(preview).toMatchObject({ ok: true, result: { kind: 'ready', view: { snapshot } } });
+    expect.soft(published).toMatchObject({ ok: true, result: { kind: 'updated' } });
+    expect(writes).toMatchObject([{ body: { query: { period }, snapshot } }]);
   });
   it.each([
     { fields: ['tokens'], session: false, work: false, activity: false },
@@ -200,6 +275,70 @@ describe('public-profile Actions through the shared executor', () => {
       includeQuotaHistory: false, includeTranscriptEvidence: false });
     expect(writes).toHaveLength(1);
     expect(writes[0]).toMatchObject({ path: '/v1/account/public-profile/policy', body: { policy, snapshot: { v: 1, facts: {} } } });
+  });
+  it.each([false, true])('publishes the Day and night split with Calendar %s while withholding the hourly grid', async calendar => {
+    const policy = { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1, fields: { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1.fields } };
+    for (const field of PUBLIC_PROFILE_FIELDS_V1) policy.fields[field] = field === 'dayNightActivity' || (field === 'calendar' && calendar);
+    const endMs = 86_400_000;
+    const nightHours = { startHour: 23, endHour: 7 };
+    const queries: UsageQuery[] = [];
+    const writes: unknown[] = [];
+    const homeDomainAction: NonNullable<ActionExecutorDeps['homeDomainAction']> = async args => {
+      if (args.actionId === 'account.public_profile.get') return owner();
+      writes.push(bindPublicProfilePreparedHttpRequestV1(args.actionId, args.preparedRequest));
+      return { kind: 'updated', record: null };
+    };
+    const executor = createActionExecutor({ homeDomainAction, readActionsSettings: approvalRequired,
+      publicProfileActions: bindPublicProfileActionPorts({ homeDomainAction, assertCurrent: () => {}, buildSnapshot: buildPublicProfileSnapshot,
+        usage: { query: async request => {
+          queries.push(...request.queries);
+          return resolveUsagePageAggregation({ queries: request.queries, nightHours,
+            accounting: request.queries.map(query => ({
+              query, status: 'available', asOfMs: endMs, value: UsageAnalyticsQueryResponseSchema.parse({
+                v: 1, contributions: [],
+                totals: { eventCount: 4, tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+                  cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } },
+                coverage: { status: 'complete', reasons: [], missingDimensions: [], ranked: [], sources: [],
+                  range: { startMs: 0, endMs, complete: true } },
+                ...(query.includeActivity ? { activity: {
+                  ...(query.activityResolution !== 'weekdayHour' ? { calendarDays: [{ date: '1970-01-01', eventCount: 4 }] } : {}),
+                  ...(query.activityResolution !== 'calendar' ? { weekdayHourBuckets: [
+                    { weekday: 4, hour: 0, eventCount: 1 }, { weekday: 4, hour: 12, eventCount: 3 },
+                  ] } : {}),
+                } } : {}),
+              }),
+            })),
+          }, bundledUsageModelPriceCatalog);
+        } },
+      }),
+    } as ActionExecutorDeps);
+    const input = { policy, metadataSelection: {}, query: { period: { startMs: 0, endMs } }, layout,
+      appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1 };
+    const preview = await executor.execute('account.public_profile.preview', input, context);
+    const published = await executor.execute('account.public_profile.publish', { ...input, intent: 'publish' }, {
+      ...context, surface: 'ui', actionCaller: { kind: 'host' }, reviewPublicProfilePreparedAction: async () => true,
+    });
+    const facts = { dayNightActivity: { window: nightHours, dayShare: 0.75, nightShare: 0.25,
+      coverage: { status: 'complete_for_supplied_facts', method: 'runtime' } },
+      ...(calendar ? { calendar: expect.any(Array) } : {}),
+    };
+    expect(preview, JSON.stringify(preview)).toMatchObject({ ok: true, result: { kind: 'ready', view: { snapshot: {
+      facts: expect.objectContaining(facts),
+    } } } });
+    expect(published).toMatchObject({ ok: true, result: { kind: 'updated' } });
+    expect(writes).toMatchObject([{ body: { snapshot: { facts } } }]);
+    for (const [output, path] of [[preview, 'result.view.snapshot'], [writes[0], 'body.snapshot']] as const) {
+      expect(output).toHaveProperty(`${path}.facts.dayNightActivity.window`, nightHours);
+      expect(output).not.toHaveProperty(`${path}.facts.punch`);
+      expect(output).not.toHaveProperty(`${path}.fieldCoverage.punch`);
+      expect(JSON.stringify(output)).not.toContain('"weekdayHourBuckets"');
+      if (!calendar) {
+        expect(output).not.toHaveProperty(`${path}.facts.calendar`);
+        expect(output).not.toHaveProperty(`${path}.fieldCoverage.calendar`);
+      }
+    }
+    expect(queries.map(query => [query.includeActivity, query.activityResolution])).toEqual(
+      Array.from({ length: 2 }, () => [true, calendar ? 'both' : 'weekdayHour']));
   });
   it.each(['ui', 'cli', 'agent', 'mcp', 'plugin'] as const)('allows facts-only Refresh by default on %s while respecting explicit Ask', surface => {
     const defaults = ActionsSettingsV1Schema.parse({ v: 1 });
@@ -547,6 +686,52 @@ describe('public-profile Actions through the shared executor', () => {
     })).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
     expect(reviewed).toHaveLength(1);
     expect(queries).toHaveLength(scenario === 'retained' ? 1 : 2);
+  });
+
+  it('previews only the requested Usage slice after validating its query keys once', async () => {
+    let foreign = false;
+    let responseKeys = 0;
+    let validatedKeys = 0;
+    const stringify = JSON.stringify;
+    const stringifySpy = vi.spyOn(JSON, 'stringify').mockImplementation((value, replacer, space) => {
+      if (Array.isArray(replacer) && replacer.includes('includeAccounting') && replacer.includes('agents')) responseKeys++;
+      return Reflect.apply(stringify, JSON, [value, replacer, space]);
+    });
+    const homeDomainAction: NonNullable<ActionExecutorDeps['homeDomainAction']> = async () => owner();
+    const executor = createActionExecutor({ homeDomainAction, readActionsSettings: approvalRequired,
+      publicProfileActions: bindPublicProfileActionPorts({ homeDomainAction, assertCurrent: () => {},
+        buildSnapshot: input => {
+          validatedKeys = responseKeys;
+          return buildPublicProfileSnapshot(input);
+        }, usage: { query: async ({ queries }) => {
+          const requested = queries[0]!;
+          const query = foreign ? normalizeUsageQuery({ ...requested, agents: ['foreign'] }) : requested;
+          const result = resolveUsagePageAggregation({ queries: [query], accounting: [{ query,
+            status: 'available', asOfMs: 1_000, value: UsageAnalyticsQueryResponseSchema.parse({ v: 1,
+              totals: { eventCount: 0, tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+                cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } }, contributions: [],
+              coverage: { status: 'complete', reasons: [], missingDimensions: [], ranked: [],
+                range: { startMs: 0, endMs: 1_000, complete: true }, sources: [] },
+            }),
+          }] }, bundledUsageModelPriceCatalog);
+          getUsageQueryKey(requested);
+          responseKeys = 0;
+          return result;
+        } },
+      }),
+    } as ActionExecutorDeps);
+    const intent = { policy: DEFAULT_PUBLIC_PROFILE_POLICY_V1, metadataSelection: {},
+      query: normalizeUsageQuery({ period: { relative: '30days' } }), layout, appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1 };
+    try {
+      await expect(executor.execute('account.public_profile.preview', intent, context))
+        .resolves.toMatchObject({ ok: true, result: { kind: 'ready' } });
+      foreign = true;
+      await expect(executor.execute('account.public_profile.preview', intent, context))
+        .resolves.toMatchObject({ ok: true, result: { kind: 'unavailable', reason: 'usage_unavailable' } });
+      expect(validatedKeys).toBe(2);
+    } finally {
+      stringifySpy.mockRestore();
+    }
   });
 
   it.each([

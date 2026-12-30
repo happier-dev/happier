@@ -7,10 +7,12 @@ import { workflowDefinitionPreviewReviewScopesV1 } from '@happier-dev/protocol/w
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { hasWorkingWorkflowLibraryRun } from './workflowRunStrip';
 import { useWorkflowDefinitionLibrary, type WorkflowLibraryDefinition } from './workflowLibraryReads';
-import { useWorkflowLibrarySummaries, useWorkflowAutomationSummaries, type WorkflowLibraryRunSummary } from './useWorkflowLibrarySummaries';
+import { useWorkflowLibrarySummaries, useWorkflowAutomationSummaries, useWorkflowTestRunSummaries, type WorkflowLibraryRunSummary, type WorkflowTestRunStop } from './useWorkflowLibrarySummaries';
 import { projectWorkflowLibraryRecords, readHostedViewTitleArtifactId, type WorkflowLibraryRecordRow } from './workflowLibraryCollection';
 import { useWorkflowSections } from './useWorkflowSections';
 import { useWorkflowTriggerSets } from '../triggers/useWorkflowTriggerSets';
+import { groupAccountWorkflowTriggerSets } from './workflowDefinitionToggle';
+import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { splitLibraryDefinitions } from '../column/workflowsColumnModel';
 import type { WorkflowLibraryView } from '@happier-dev/protocol/actions/scopeActionFamily';
 import { useActiveServerAccountScopeLifetime, useAuthoringMemoryField, useProjectAccountRows } from '@/sync/domains/state/storage';
@@ -30,20 +32,30 @@ import { useArtifactTitleProjections } from '@/components/artifacts/useArtifactT
 
 export type { WorkflowLibraryView } from '@happier-dev/protocol/actions/scopeActionFamily';
 
-export type WorkflowLibraryRow = WorkflowLibraryRecordRow | Readonly<{ key: string; group: 'fromPlugins'; plugin: WorkflowPluginSourceV1 }>
+export type WorkflowLibraryRow = WorkflowLibraryRecordRow | Readonly<{
+    key: string;
+    group: 'fromPlugins';
+    plugin: WorkflowPluginSourceV1;
+    /** A missing value leaves the start unknown until Account trigger membership is read. */
+    triggers?: readonly WorkflowTriggerSetV1['triggers'][number][];
+}>
     /** Protocol's built-ins are filter rows like the others (R8-7); their sections render them, not the Collection. */
     | Readonly<{ key: string; group: 'builtin'; entry: BuiltinWorkflowCatalogEntryV1 }>;
 export const workflowLibraryRowTitle = (row: WorkflowLibraryRow) => row.group === 'fromPlugins' ? row.plugin.title
     : row.group === 'builtin' ? tLoose(row.entry.titleKey) : row.name;
 
-/** A definition no Account trigger or library run belongs to (a built-in, plugin or example): only its shape is a fact. */
+/** A definition no Account trigger or library run belongs to (a built-in or example): only its shape is a fact. */
 function workflowDefinitionFilterFacts(definition: Pick<WorkflowDefinitionV1, 'blocks'>): WorkflowListFilterFactsV1 {
     return { triggered: false, running: false, hunts: workflowDefinitionPreviewReviewScopesV1(definition.blocks).includes('repository') };
 }
 
 /** Adapt only facts already admitted by the library and its shared summary owner. */
 export function workflowLibraryRowFilterFacts(row: WorkflowLibraryRow | Readonly<{ key: string; group: 'library' | 'sharedWithYou'; definition: WorkflowLibraryDefinition }>, summaries: ReadonlyMap<string, WorkflowLibraryRunSummary> | null): WorkflowListFilterFactsV1 {
-    if (row.group === 'fromPlugins' || row.group === 'builtin') return workflowDefinitionFilterFacts((row.group === 'builtin' ? row.entry : row.plugin).definition);
+    if (row.group === 'builtin') return workflowDefinitionFilterFacts(row.entry.definition);
+    if (row.group === 'fromPlugins') {
+        const { triggered, ...definition } = workflowDefinitionFilterFacts(row.plugin.definition);
+        return row.triggers === undefined ? definition : { ...definition, triggered: row.triggers.length > 0 };
+    }
     if ('accountTrigger' in row) {
         const lastRun = row.lastRunSummary?.lastRun;
         return {
@@ -63,6 +75,16 @@ export function workflowLibraryRowFilterFacts(row: WorkflowLibraryRow | Readonly
     };
 }
 
+/** Every other summary keeps its identity, so only the rows of stopped tests draw again. */
+function withWorkflowTestRunStops(summaries: ReadonlyMap<string, WorkflowLibraryRunSummary> | null, stops: ReadonlyMap<string, WorkflowTestRunStop> | null) {
+    if (!summaries || !stops?.size) return summaries;
+    return new Map([...summaries].map(([id, summary]) => [id, !summary.recent.some(run => stops.has(run.runId)) ? summary : { ...summary,
+        recent: summary.recent.map(run => {
+            const { errorCode, failedStepTitle } = stops.get(run.runId) ?? {};
+            return { ...run, ...(errorCode ? { errorCode } : {}), ...(failedStepTitle ? { failedStepTitle } : {}) };
+        }) }]));
+}
+
 function resolveLibraryViews(rows: readonly WorkflowLibraryRow[], summaries: ReadonlyMap<string, WorkflowLibraryRunSummary> | null) {
     let triggered = false;
     let running = false;
@@ -77,6 +99,7 @@ function resolveLibraryViews(rows: readonly WorkflowLibraryRow[], summaries: Rea
 }
 
 const ACCOUNT_ALL = { scope: 'account_all' } as const;
+const EMPTY_CATALOG_TRIGGERS: readonly WorkflowTriggerSetV1['triggers'][number][] = Object.freeze([]);
 const DEMANDED = { demanded: true } as const;
 const UNDEMANDED = { demanded: false } as const;
 const UNOBSERVED = { demanded: false, observed: false } as const;
@@ -101,6 +124,7 @@ const EMPTY_FILTER_STATE = Object.freeze({
 export type UseWorkflowLibraryViewOptions = Readonly<{
     enabled?: boolean;
     projectGrouping?: boolean;
+    focused?: boolean;
 }>;
 
 /** The one Workflow draft every mounted library list narrows through (column and library home, R8-7). */
@@ -111,14 +135,15 @@ const workflowLibraryDraft = createCollectionSpaceDraftStore<'workflow'>();
  * narrowed by the selected space, its added conditions and the free-text search. The Workflows column and
  * the library home both read it; presented columns and focused homes answer the same Workflow scope Actions.
  */
-export function useWorkflowLibraryView(focused: boolean, observesSummaries = true, options?: UseWorkflowLibraryViewOptions) {
+export function useWorkflowLibraryView(presented: boolean, observesSummaries = true, options?: UseWorkflowLibraryViewOptions) {
     const enabled = options?.enabled !== false;
     const projectGrouping = options?.projectGrouping ?? true;
-    const activeFocus = enabled && focused;
+    const activePresentation = enabled && presented;
+    const activeFocus = activePresentation && options?.focused !== false;
     const language = usePreferredLanguage();
-    // Unfocused, the library releases its demand but keeps its last-good rows: a hidden list that
+    // Hidden, the library releases its demand but keeps its last-good rows: a hidden list that
     // returns shows them as they stood rather than rebuilding every row (P03-TAB-CONTENT-2 W6).
-    const demand = activeFocus ? DEMANDED : UNDEMANDED;
+    const demand = activePresentation ? DEMANDED : UNDEMANDED;
     const libraryRef = React.useRef<ReturnType<typeof useWorkflowDefinitionLibrary> | undefined>(undefined);
     const library = retainShallow(libraryRef.current, useWorkflowDefinitionLibrary({ ...demand, enabled }));
     libraryRef.current = library;
@@ -134,9 +159,15 @@ export function useWorkflowLibraryView(focused: boolean, observesSummaries = tru
     // The same per-definition summary read for every reader (one request owner, shared demand).
     const summaryIds = React.useMemo(() => enabled ? [...split.library, ...split.sharedWithYou].map((definition) => definition.definitionId) : EMPTY_STRING_IDS,
         [enabled, split.library, split.sharedWithYou]);
-    const summaryObservation = enabled && observesSummaries ? (activeFocus && !inventoryPending ? DEMANDED : UNDEMANDED) : UNOBSERVED;
+    const summaryObservation = enabled && observesSummaries ? (activePresentation && !inventoryPending ? DEMANDED : UNDEMANDED) : UNOBSERVED;
     const sourceSummaries = useWorkflowLibrarySummaries(summaryIds, summaryObservation);
-    const { summaries } = sourceSummaries;
+    // Which saved Runs are a test's or a suite's is known here; those that failed also say why.
+    const stoppedTestRunIds = React.useMemo(() => [...split.library, ...split.sharedWithYou].flatMap(definition =>
+        definition.contentStatus === 'available' && (definition.purpose === 'test' || definition.purpose === 'suite')
+            ? (sourceSummaries.summaries?.get(definition.definitionId)?.recent ?? []).flatMap(run => run.state === 'failed' ? [run.runId] : []) : []),
+        [sourceSummaries.summaries, split.library, split.sharedWithYou]);
+    const { summaries: testRuns } = useWorkflowTestRunSummaries(stoppedTestRunIds, summaryObservation);
+    const summaries = React.useMemo(() => withWorkflowTestRunStops(sourceSummaries.summaries, testRuns), [sourceSummaries.summaries, testRuns]);
     const automationIds = React.useMemo(() => enabled ? accountWorkflows.sets.map(set => set.automationId) : EMPTY_STRING_IDS,
         [enabled, accountWorkflows.sets]);
     const automationSummaries = useWorkflowAutomationSummaries(automationIds, summaryObservation);
@@ -145,7 +176,7 @@ export function useWorkflowLibraryView(focused: boolean, observesSummaries = tru
         const id = readHostedViewTitleArtifactId(set);
         return id === undefined ? [] : [id];
     }))] : EMPTY_STRING_IDS, [enabled, accountWorkflows.sets]);
-    const artifactTitles = useArtifactTitleProjections(lifetime?.scope ?? null, hostedViewArtifactIds, activeFocus);
+    const artifactTitles = useArtifactTitleProjections(lifetime?.scope ?? null, hostedViewArtifactIds, activePresentation);
     const hostedViewTitles = React.useMemo(() => new Map(hostedViewArtifactIds.flatMap((id, index) => {
         const title = normalizeNonEmptyString(artifactTitles[index]);
         return title ? [[id, title] as const] : [];
@@ -172,9 +203,9 @@ export function useWorkflowLibraryView(focused: boolean, observesSummaries = tru
         [owner, ownerGroups]);
     const libraryRows = React.useMemo(() => records.filter(row => row.group === 'library'), [records]);
     const libraryCount = libraryRows.length;
-    const workflowSections = useWorkflowSections(activeFocus, lifetime, summaryIds);
+    const workflowSections = useWorkflowSections(activePresentation, lifetime, summaryIds);
     const census = useProjectAccountRows();
-    const projectDisplay = useWorkflowProjectGroupDisplay(census, activeFocus && projectGrouping);
+    const projectDisplay = useWorkflowProjectGroupDisplay(census, activePresentation && projectGrouping);
     const placements = useAuthoringMemoryField('workflowProjectTargetsByDefinitionId');
     const projectsByWorkflow = React.useMemo(() => {
         if (!enabled || !projectGrouping) return EMPTY_PROJECT_MAP;
@@ -197,11 +228,20 @@ export function useWorkflowLibraryView(focused: boolean, observesSummaries = tru
         }
         return result;
     }, [enabled, projectGrouping, lifetime, census, placements, projectDisplay, records]);
+    const setsByDefinition = React.useMemo(() => groupAccountWorkflowTriggerSets(accountWorkflows.sets), [accountWorkflows.sets]);
+    const accountTriggersReady = accountWorkflows.status === 'ready';
     const rows = React.useMemo((): readonly WorkflowLibraryRow[] => enabled ? [
         ...records,
-        ...split.fromPlugins.map(plugin => ({ key: plugin.workflow, group: 'fromPlugins' as const, plugin })),
+        ...split.fromPlugins.map(plugin => {
+            const sets = setsByDefinition.get(plugin.workflow);
+            const triggers = sets?.flatMap(set => set.triggers);
+            return {
+                key: plugin.workflow, group: 'fromPlugins' as const, plugin,
+                triggers: triggers?.length ? triggers : accountTriggersReady ? EMPTY_CATALOG_TRIGGERS : undefined,
+            };
+        }),
         ...getBuiltinWorkflowCatalogV1().map(entry => ({ key: entry.id, group: 'builtin' as const, entry })),
-    ] : EMPTY_LIBRARY_ROWS, [enabled, records, split.fromPlugins]);
+    ] : EMPTY_LIBRARY_ROWS, [enabled, records, split.fromPlugins, setsByDefinition, accountTriggersReady]);
     const libraryRowCount = enabled ? rows.length - getBuiltinWorkflowCatalogV1().length : 0;
     const sourceCoverage: EntityListFilterResultV1['coverage'] = !enabled ? 'unavailable'
         : inventoryPending && libraryRowCount === 0 ? 'unavailable'
@@ -281,6 +321,7 @@ export function useWorkflowLibraryView(focused: boolean, observesSummaries = tru
         summaries,
         sourceSummaries,
         accountWorkflows,
+        setsByDefinition,
         automationSummaries,
         libraryRows,
         libraryCount,
@@ -295,7 +336,7 @@ export function useWorkflowLibraryView(focused: boolean, observesSummaries = tru
         binding.setFilters, binding.spaceSettingsScope, binding.spaces, binding.spacesEnabled, binding.spacesReady,
         filter, filteredToNoMatches, filterResult, filters, hasActiveFilter, inventoryPending, isDefinitionVisible, isVisible, library, libraryCount, libraryIsEmpty,
         libraryRows, lifetime, needle, offeredViews, ownerFilter, ownerGroups, projectsByWorkflow, reset, rows, searchQuery,
-        selectedSpaceId, setSearchQuery, setView, sourceCoverage, sourceSummaries, split, summaries, update,
+        selectedSpaceId, setSearchQuery, setsByDefinition, setView, sourceCoverage, sourceSummaries, split, summaries, update,
         visibleKeys, visibleLibraryRows, workflowSections,
     ]);
     const controllerRef = React.useRef<typeof candidateController | undefined>(undefined);

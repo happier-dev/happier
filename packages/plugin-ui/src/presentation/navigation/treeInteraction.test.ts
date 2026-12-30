@@ -39,11 +39,15 @@ describe('shared tree interaction', () => {
     expect(resolveHappierTreeKeyIntent(nodes, child.key, ' ')).toBeNull();
   });
 
-  it('retains disabled rows for inspection but refuses disclosure and activation', () => {
+  it('excludes disabled rows from keyboard focus, disclosure and activation', () => {
     const disabled = { ...branch, disabled: true, expanded: false };
     expect(resolveHappierTreeKeyIntent([disabled, other], disabled.key, 'Enter')).toBeNull();
     expect(resolveHappierTreeKeyIntent([disabled, other], disabled.key, 'ArrowRight')).toBeNull();
-    expect(resolveHappierTreeKeyIntent([disabled, other], other.key, 'Home')).toEqual({ kind: 'focus', key: disabled.key });
+    expect(resolveHappierTreeKeyIntent([disabled, other], other.key, 'Home')).toEqual({ kind: 'focus', key: other.key });
+    expect(resolveHappierTreeKeyIntent([other, disabled], other.key, 'End')).toEqual({ kind: 'focus', key: other.key });
+    const placeholder = { ...child, disabled: true };
+    expect(resolveHappierTreeFocusKey([other, branch, placeholder], placeholder.key)).toBe(branch.key);
+    expect(resolveHappierTreeFocusKey([disabled], disabled.key)).toBeNull();
   });
 
   it('repairs to the nearest known visible ancestor without inventing a path parent', () => {

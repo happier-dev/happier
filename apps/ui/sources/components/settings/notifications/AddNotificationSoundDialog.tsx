@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
@@ -24,6 +25,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 type AddNotificationSoundRequest = Readonly<{
   /** The row it was opened from, in a sentence ("action requests"). */
   eventTitle: string;
+  accountScope: ServerAccountScope;
   /** The Happier sound phone alerts and other devices play instead. */
   fallbackLabel: string;
   /** This device's sound volume, for hearing the clip before adding it. */
@@ -52,7 +54,7 @@ function baseName(fileName: string): string {
  * Picks a file and keeps it on this device straight away (decoded, levelled, at most 30 s), so the
  * dialog states the truth about it; Cancel removes it again and Add names and chooses it.
  */
-async function pickNotificationSound(): Promise<PickedSound | null> {
+async function pickNotificationSound(accountScope: ServerAccountScope): Promise<PickedSound | null> {
   const [picked] = await nativePickFiles({ multiple: false, type: 'audio/*' });
   if (!picked) return null;
   const fileName = picked.kind === 'web' ? picked.file.name : picked.name;
@@ -64,6 +66,7 @@ async function pickNotificationSound(): Promise<PickedSound | null> {
     const { sound, truncated } = await notificationSoundLibrary.put(
       baseName(fileName),
       bytes,
+      accountScope,
     );
     return { kind: 'added', fileName, sound, truncated };
   } catch {
@@ -74,12 +77,12 @@ async function pickNotificationSound(): Promise<PickedSound | null> {
 export async function addNotificationSound(
   request: AddNotificationSoundRequest,
 ): Promise<void> {
-  const picked = await pickNotificationSound();
+  const picked = await pickNotificationSound(request.accountScope);
   if (!picked) return;
   // Leaving without Add (Cancel, close, Escape) leaves nothing behind on this device.
   const discard = () => {
     if (picked.kind === 'added') {
-      fireAndForget(notificationSoundLibrary.remove(picked.sound.id), {
+      fireAndForget(notificationSoundLibrary.remove(picked.sound.id, request.accountScope), {
         tag: 'AddNotificationSoundDialog.discard',
       });
     }
@@ -101,7 +104,7 @@ function AddNotificationSoundDialog(
     CustomModalInjectedProps,
 ) {
   const { theme } = useUnistyles();
-  const { picked, onClose, onAdded, eventTitle, fallbackLabel, volume } = props;
+  const { picked, onClose, onAdded, eventTitle, fallbackLabel, volume, accountScope } = props;
   const [name, setName] = React.useState(
     picked.kind === 'added' ? picked.sound.label : '',
   );
@@ -120,18 +123,18 @@ function AddNotificationSoundDialog(
     const renamed =
       label === added.label
         ? added
-        : ((await notificationSoundLibrary.rename(added.id, label)) ?? added);
+        : ((await notificationSoundLibrary.rename(added.id, label, accountScope)) ?? added);
     onAdded(renamed);
     onClose();
-  }, [added, name, onAdded, onClose]);
+  }, [accountScope, added, name, onAdded, onClose]);
 
   const chooseAnother = React.useCallback(() => {
     onClose();
     fireAndForget(
-      addNotificationSound({ eventTitle, fallbackLabel, volume, onAdded }),
+      addNotificationSound({ accountScope, eventTitle, fallbackLabel, volume, onAdded }),
       { tag: 'AddNotificationSoundDialog.chooseAnother' },
     );
-  }, [eventTitle, fallbackLabel, onAdded, onClose, volume]);
+  }, [accountScope, eventTitle, fallbackLabel, onAdded, onClose, volume]);
 
   const footer = React.useMemo(
     () => (
@@ -218,7 +221,7 @@ function AddNotificationSoundDialog(
             iconName="play"
             accessibilityLabel={t('settingsNotifications.sounds.playSound')}
             onPress={() => {
-              playNotificationSound({ id: picked.sound.id, volume }).catch(() => undefined);
+              playNotificationSound({ id: picked.sound.id, volume }, 'preview').catch(() => undefined);
             }}
           />
           <Text variant="meta" style={{ flex: 1, color: theme.colors.text.secondary }}>

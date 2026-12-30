@@ -8,7 +8,7 @@ import { WorkflowProjectTargetControl } from '@/components/workflows/editor/Work
 import { WorkflowStartDetailsBody, isWorkflowStartResource,
     type WorkflowStartResource } from '@/components/workflows/run/WorkflowStartDetails';
 import { createWorkflowRunPeekDetailsTab } from '@/components/sessions/work/createWorkflowRunPeekDetailsTab';
-import { createDiscussionClient } from '@/sync/api/discussions/discussionActions';
+import { createDiscussionClient, type DiscussionExecutableParticipantInviteOutcome } from '@/sync/api/discussions/discussionActions';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
@@ -16,9 +16,10 @@ import type { DiscussionRepository } from '@/sync/ops/discussions/discussionRepo
 import { discussionMutationBlocksComposer } from '@/sync/ops/discussions/discussionRepository';
 import { getDiscussionRepository } from '@/sync/ops/discussions/discussionRepositoryRegistry';
 import { useDiscussionRepositorySnapshot } from '@/sync/ops/discussions/useDiscussionRepositorySnapshot';
-import { reconcileStructuredInputMentionsWithText } from '@/components/sessions/agentInput/structuredInputMentions';
+import { composerReferencesFromStructuredMentions, composerStructuredMentionsFromReferences,
+    placePositionlessComposerReferences } from '@/components/sessions/composer/composerScopeAdapters';
 import { readSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
-import { buildDiscussionContent, readDiscussionMentionParticipant } from './discussionComposerDocument';
+import { prepareDiscussionParticipantMentions } from './prepareDiscussionParticipantMentions';
 import { readCurrentDiscussionComposer, useDiscussionDraft } from './useDiscussionDraft';
 import { useDiscussionWorkflowRunStarted } from './useDiscussionManagedWorkflowRuns';
 import { useDiscussionWorkflowProject } from './useDiscussionWorkflowProject';
@@ -82,12 +83,30 @@ function DiscussionWorkflowStartBody(props: Readonly<{
     const prepareOrigin = React.useCallback<NonNullable<React.ComponentProps<typeof WorkflowStartDetailsBody>['prepareOrigin']>>(async request => {
         if (!accountLifetime.isCurrent()) throw new WorkflowActionError({ message: 'action_account_scope_changed', rawCode: 'action_account_scope_changed' });
         const localId = buildDiscussionWorkflowQuestionLocalId(request.runId);
+        if (request.supersededRunId !== undefined) {
+            repository.supersedePost(discussionId, buildDiscussionWorkflowQuestionLocalId(request.supersededRunId));
+        }
         const snapshot = repository.getSnapshot();
         const thread = snapshot.threads[discussionId];
         const otherPosts = Object.values(snapshot.mutations).filter(mutation => mutation.kind === 'post'
             && mutation.discussionId === discussionId && mutation.localId !== localId);
         const occupied = otherPosts.some(discussionMutationBlocksComposer);
         if (occupied || !thread?.summary?.capabilities.postMessages || thread.summary.archivedAt !== null) throw new Error('discussion_post_unavailable');
+        const committed = repository.readOwnPost(discussionId, localId);
+        if (committed) return { kind: 'discussion', discussion, addressingMessageId: committed.id };
+        const pending = snapshot.mutations[localId];
+        if (pending?.kind === 'post' && pending.discussionId === discussionId
+            && (pending.status === 'checking' || pending.status === 'outcome_unknown' || pending.status === 'observed_success')) {
+            if (pending.status !== 'observed_success') {
+                const outcome = await repository.retry(localId, undefined, { waitForObservation: true });
+                if (outcome.kind === 'failed') throw discussionWorkflowActionError(outcome);
+                if (outcome.kind === 'approval_request_created') {
+                    throw discussionWorkflowActionError({ ...outcome, actionId: 'discussion.post' });
+                }
+            }
+            if (!accountLifetime.isCurrent()) throw new WorkflowActionError({ message: 'action_account_scope_changed', rawCode: 'action_account_scope_changed' });
+            return { kind: 'discussion', discussion, addressingMessageId: committedPostId(repository, discussionId, localId) };
+        }
         // Choosing a Session to answer brings it into the Discussion, exactly as Invite does.
         // Before the question is posted, so a refused Session leaves no unanswered question behind.
         const askedSessionIds = [...new Set(Object.values(request.inputs ?? {}).flat()
@@ -98,18 +117,11 @@ function DiscussionWorkflowStartBody(props: Readonly<{
                 selection: { kind: 'session', session: { serverId: discussion.serverId, sessionId } } }) })));
         for (const { sessionId, outcome } of invitations) {
             if (outcome.kind === 'succeeded') continue;
-            const code = outcome.kind === 'failed' ? outcome.errorCode : 'approval_required';
             const participantLabel = readSessionDisplayTitle({ serverId: discussion.serverId, sessionId }) ?? sessionId;
-            throw new WorkflowActionError({ message: code, rawCode: code, rawDetails: { participantLabel } });
+            throw discussionWorkflowActionError(outcome, participantLabel);
         }
         const composer = request.submittedDraft === null ? readCurrentDiscussionComposer(accountLifetime.scope, draftAddress) : retained;
         const submittedDraft = request.submittedDraft ?? composer.text;
-        const mentions = reconcileStructuredInputMentionsWithText({ previousText: composer.text, nextText: submittedDraft, mentions: composer.mentions })
-            .filter(mention => {
-                // The pattern itself asks its Sessions this question; addressing them too would ask it twice.
-                const participant = readDiscussionMentionParticipant(mention);
-                return participant?.kind === 'session' && !askedSessionIds.includes(participant.sessionId);
-            });
         const previousOrigin = request.previousOrigin;
         const postedQuestion = previousOrigin?.kind === 'discussion'
             ? thread.messages.find(message => message.id === previousOrigin.addressingMessageId
@@ -117,9 +129,20 @@ function DiscussionWorkflowStartBody(props: Readonly<{
         if (postedQuestion && !submittedDraft.trim()) {
             return { kind: 'discussion', discussion, addressingMessageId: postedQuestion.id };
         }
-        let content: ReturnType<typeof buildDiscussionContent>;
-        try { content = buildDiscussionContent(submittedDraft, mentions); }
-        catch { throw new WorkflowActionError({ message: 'discussion_invalid_content', rawCode: 'discussion_invalid_content' }); }
+        // The question field returns text alone, after any number of edits: each mention is placed where its token still stands.
+        const mentions = composerStructuredMentionsFromReferences({ existing: composer.mentions,
+            references: placePositionlessComposerReferences({ text: submittedDraft,
+                references: composerReferencesFromStructuredMentions({ text: composer.text, mentions: composer.mentions }) }) });
+        const prepared = await prepareDiscussionParticipantMentions({
+            document: { text: submittedDraft, mentions }, discussionId, repository,
+            inviteExecutable: (selection, options) => repository.inviteExecutableParticipant({ discussionId, selection, ...options }),
+            isCurrent: () => accountLifetime.isCurrent(),
+            alreadyAskedSessionIds: askedSessionIds,
+        }).catch(() => {
+            throw new WorkflowActionError({ message: 'discussion_invalid_content', rawCode: 'discussion_invalid_content' });
+        });
+        if (prepared.kind === 'refused') throw discussionWorkflowActionError(prepared.outcome);
+        const { content } = prepared;
         if (postedQuestion && sameStrictJsonValue(content, postedQuestion.content)) {
             return { kind: 'discussion', discussion, addressingMessageId: postedQuestion.id };
         }
@@ -129,15 +152,14 @@ function DiscussionWorkflowStartBody(props: Readonly<{
         }
         const draftSubmission = draft.captureSubmittedCurrentness({ kind: 'post', discussionId, localId },
             { content, ...(request.submittedDraft === null ? {} : { retainedCurrentness: retained.currentness }) });
-        const outcome = await repository.post({ discussionId, localId, content, draftSubmission });
-        const messageId = outcome.kind === 'succeeded' ? outcome.value.message.id
-            : outcome.kind === 'checking' ? await observeCommittedPost(repository, discussionId, localId)
-                : null;
-        if (messageId === null) {
-            const code = outcome.kind === 'failed' ? outcome.errorCode : 'approval_required';
-            throw new WorkflowActionError({ message: code, rawCode: code });
+        const outcome = await repository.post({ discussionId, localId, content, draftSubmission }, undefined, { waitForObservation: true });
+        if (outcome.kind === 'failed') throw discussionWorkflowActionError(outcome);
+        if (outcome.kind === 'approval_request_created') {
+            throw discussionWorkflowActionError({ ...outcome, actionId: 'discussion.post' });
         }
         if (!accountLifetime.isCurrent()) throw new WorkflowActionError({ message: 'action_account_scope_changed', rawCode: 'action_account_scope_changed' });
+        const messageId = outcome.kind === 'succeeded' ? outcome.value.message.id
+            : committedPostId(repository, discussionId, localId);
         return { kind: 'discussion', discussion, addressingMessageId: messageId };
     }, [accountLifetime, discussion, discussionId, draft, draftAddress, repository, retained]);
     const onStarted = React.useCallback<React.ComponentProps<typeof WorkflowStartDetailsBody>['onStarted']>((result, serverId) => {
@@ -145,7 +167,6 @@ function DiscussionWorkflowStartBody(props: Readonly<{
         props.input.callbacks.replaceTab?.(props.input.tab.key,
             createWorkflowRunPeekDetailsTab({ runId: result.run.id, serverId, title: props.input.tab.title }), { intent: 'pinned' });
     }, [props.input.callbacks, props.input.tab.key, props.input.tab.title, publishStarted]);
-    if (!props.resource.source) return <DetailsSurfaceFallback status="missing" />;
     if (!thread?.summary) return <DetailsSurfaceFallback
         status={!thread || thread.status === 'idle' || thread.status === 'loading' ? 'pending' : 'stale'}
         reason={thread?.errorCode} onRetry={() => { void repository.refreshSummary(discussionId); }} />;
@@ -156,22 +177,25 @@ function DiscussionWorkflowStartBody(props: Readonly<{
     </WorkflowStartDetailsBody>;
 }
 
-/** Rejoin the repository's existing reconciliation, using the same Run/post local identity. */
-function observeCommittedPost(repository: DiscussionRepository, discussionId: string, localId: string): Promise<string> {
-    return new Promise((resolve, reject) => {
-        const check = (): boolean => {
-            const snapshot = repository.getSnapshot();
-            const committed = snapshot.threads[discussionId]?.messages.find(message => message.localId === localId);
-            if (committed) { resolve(committed.id); return true; }
-            const status = snapshot.mutations[localId]?.status;
-            if (status === 'failed' || status === 'approval_pending' || status === undefined) {
-                const code = snapshot.mutations[localId]?.errorCode ?? 'discussion_post_unresolved';
-                reject(new WorkflowActionError({ message: code, rawCode: code }));
-                return true;
-            }
-            return false;
-        };
-        if (check()) return;
-        const unsubscribe = repository.subscribe(() => { if (check()) unsubscribe(); });
-    });
+function discussionWorkflowActionError(
+    outcome: Exclude<DiscussionExecutableParticipantInviteOutcome, { kind: 'succeeded' }>,
+    participantLabel?: string,
+): WorkflowActionError {
+    const code = outcome.kind === 'failed' ? outcome.errorCode
+        : outcome.kind === 'checking' ? 'outcome_unknown' : 'approval_required';
+    return new WorkflowActionError({ message: code, rawCode: code, rawDetails: { origin: 'discussion', participantLabel },
+        ...(outcome.kind === 'approval_request_created' ? { approval: outcome } : {}) });
+}
+
+function committedPostId(repository: DiscussionRepository, discussionId: string, localId: string): string {
+    const committed = repository.readOwnPost(discussionId, localId);
+    if (committed) return committed.id;
+    const mutation = repository.getSnapshot().mutations[localId];
+    if (mutation?.status === 'approval_pending' && mutation.artifactId) {
+        throw discussionWorkflowActionError({ kind: 'approval_request_created', artifactId: mutation.artifactId, actionId: 'discussion.post' });
+    }
+    if (mutation?.status === 'failed') {
+        throw discussionWorkflowActionError({ kind: 'failed', errorCode: mutation.errorCode ?? 'outcome_unknown' });
+    }
+    throw discussionWorkflowActionError({ kind: 'checking' });
 }

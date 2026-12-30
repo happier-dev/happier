@@ -11,7 +11,7 @@ import { createCaptureRuntime, type CaptureRuntime } from './runtime.js';
 import { captureDatabaseDefinition, type CaptureChangeKind, type CapturePublish } from './store/capture.js';
 import { createClickHouseAnalyticsStore } from './analytics/clickhouseStore.js';
 import { analyticsDatabaseDefinition, createSqliteAnalyticsStore } from './analytics/sqliteStore.js';
-import type { CaptureProjectScope } from './configuration.js';
+import { capturePreferenceChangeKey, type CaptureProjectScope } from './configuration.js';
 import { createDatabaseFindingPublisher, selectWorktreeFindingSubjects } from './telemetry/databaseFindings.js';
 
 export type LocalCaptureInput = Omit<Parameters<typeof bindLocalCapture>[0], 'runtime' | 'onWorktreeTracesCommitted'> & Readonly<{
@@ -88,9 +88,10 @@ export function createCaptureBackgroundOwner() {
   for (const partition of change.keys) publishAnalytics(partition);
  } };
  const clickHouseUrl = process.env.HAPPIER_TELEMETRY_ANALYTICS_CLICKHOUSE_URL?.trim();
+ const retentionDays = resolveAnalyticsRetentionDays(process.env.HAPPIER_ANALYTICS_RETENTION_DAYS);
  const clickHouse = clickHouseUrl ? createClickHouseAnalyticsStore({
   url: clickHouseUrl, publish: publishAnalytics,
-  retentionDays: resolveAnalyticsRetentionDays(process.env.HAPPIER_ANALYTICS_RETENTION_DAYS),
+  retentionDays,
  }) : undefined;
  function analyticsStore(context: CaptureRuntimeContext) {
   if (clickHouse) return { ...clickHouse, changeRevision };
@@ -103,10 +104,14 @@ export function createCaptureBackgroundOwner() {
    execute: async (...args) => (await active()).execute(...args),
    transaction: async (...args) => (await active()).transaction(...args),
   };
-  const store = createSqliteAnalyticsStore(database, publishAnalytics);
+  const store = createSqliteAnalyticsStore(database, publishAnalytics, retentionDays);
   return {
    ...store,
    changeRevision,
+   async clear(partition: string) {
+    if (!opened && await context.services.storage.daemon.databaseExists?.('analytics', { signal: context.signal }) === false) return;
+    await store.clear(partition);
+   },
    async listPartitions(prefix: string) {
     if (!opened && await context.services.storage.daemon.databaseExists?.('analytics', { signal: context.signal }) !== true) return [];
     return store.listPartitions(prefix);
@@ -264,6 +269,9 @@ export function createCaptureBackgroundOwner() {
     }
    }
    return status;
+  },
+  publishCapturePreferenceChange(scope: CaptureProjectScope, accountId: string): void {
+   publish([capturePreferenceChangeKey(scope, accountId)]);
   },
   /** Stops only the requesting Account's own recordings of this project. */
   async stopProjectCapture(scope: CaptureProjectScope, ownerAccountId: string): Promise<void> {

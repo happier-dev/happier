@@ -184,21 +184,24 @@ const TAB_GROUPS: readonly BrowserBridgeTabGroupSummaryV1[] = [
 ];
 
 /** The phone's Tab groups page in each of its states, drawn through the page's own view and cards. */
-function TabGroupsSpecimen(props: Readonly<{ state: 'working' | 'paused' | 'skipped' | 'empty' | 'offline' | 'coldOffline' }>) {
+function TabGroupsSpecimen(props: Readonly<{ state: 'working' | 'paused' | 'skipped' | 'empty' | 'offline' | 'coldOffline' | 'notInstalled'; underPageHead?: boolean }>) {
     const { theme } = useUnistyles();
     const frameUrl = theme.dark ? LUMEN_LOGIN_FRAME_DARK : LUMEN_LOGIN_FRAME_LIGHT;
     const [nowMs] = React.useState(Date.now);
-    const offline = props.state === 'offline' || props.state === 'coldOffline';
+    const notInstalled = props.state === 'notInstalled';
+    const offline = props.state === 'offline' || props.state === 'coldOffline' || notInstalled;
+    const status = notInstalled ? 'not_installed' : offline ? 'disconnected' : 'connected';
     const [auth, billing] = TAB_GROUPS;
-    const groups = props.state === 'empty' || props.state === 'coldOffline' ? [] : [
+    const groups = props.state === 'empty' || props.state === 'coldOffline' || notInstalled ? [] : [
         { ...auth!, lastStep: { kind: 'click' as const, target: 'Sign in', at: nowMs },
             ...(props.state === 'paused' ? { pausedTabCount: 1 } : {}),
-            ...(props.state === 'skipped' ? { skippedTabs: [{ tabId: 9, title: 'Settings', reason: 'browser_page' as const }] } : {}) },
-        { ...billing!, lastStep: { kind: 'scroll' as const, at: nowMs - 8 * 60_000 } },
+            ...(props.state === 'skipped' ? { skippedTabs: [{ tabId: 9, title: 'Settings', reason: 'browser_page' as const }, { tabId: 10, title: 'Help center', reason: 'daemon_unavailable' as const }] } : {}) },
+        { ...billing!, lastStep: { kind: 'scroll' as const, at: nowMs - 8 * 60_000 },
+            ...(props.state === 'skipped' ? { tabCount: 1, skippedTabs: [{ tabId: 11, title: 'Invoices', reason: 'daemon_unavailable' as const }] } : {}) },
     ];
     return <ItemList>
-        <BrowserTabGroupsView presentation={presentBrowserBridgeStatus(offline ? 'disconnected' : 'connected')} automationAvailable={!offline} machineName="MacBook Pro" groups={groups}
-            bridge={{ status: offline ? 'disconnected' : 'connected', attachedTabCount: groups.length }}
+        <BrowserTabGroupsView presentation={presentBrowserBridgeStatus(status, null, NOOP)} underPageHead={props.underPageHead} automationAvailable={!offline} machineName="MacBook Pro" groups={groups}
+            bridge={{ status, attachedTabCount: groups.length }}
             renderGroup={group => <TabGroupCardView group={group} seenAtMs={offline ? nowMs - 12 * 60_000 : null}
                 pictureUrl={group.browserSessionId === SESSION ? frameUrl : domainReferenceFrame(theme.dark)} onOpen={NOOP} />} />
     </ItemList>;
@@ -346,7 +349,7 @@ function SpecimenShell(props: Readonly<{
             headerAccessory={props.chrome ? <BrowserTargetSwitcher selectedTarget="userBrowser" extensionConnected={props.chrome !== 'extension_disconnected'}
                 extensionAutomationAvailable={props.chrome !== 'extension_disconnected'}
                 group={TAB_GROUPS[0]} machineName="MacBook Pro" session={{ id: SESSION, title: 'Auth refactor' }}
-                onSelectTarget={NOOP} bridgePresentation={presentBrowserBridgeStatus(props.chrome === 'extension_disconnected' ? 'not_installed' : 'connected', null, NOOP)} /> : null}
+                onSelectTarget={NOOP} bridgePresentation={presentBrowserBridgeStatus(props.chrome !== 'extension_disconnected' ? 'connected' : props.stream === 'unavailable' ? 'not_installed' : 'disconnected', null, NOOP)} /> : null}
             browserRecording={{
                 state: recordingState,
                 recordingCapabilities: RECORDING_CAPABILITIES,
@@ -481,10 +484,12 @@ const FRAMES: readonly Frame[] = [
     { id: 'CGn', title: 'Chrome · not connected, no picture', render: () => <SpecimenShell kind="streamed" controller="agent" stream="unavailable" chrome="extension_disconnected" /> },
     { id: 'TG', title: 'Tab groups', render: () => <TabGroupsSpecimen state="working" /> },
     { id: 'TGp', title: 'Tab groups · paused', render: () => <TabGroupsSpecimen state="paused" /> },
-    { id: 'TGs', title: 'Tab groups · a tab skipped', render: () => <TabGroupsSpecimen state="skipped" /> },
+    { id: 'TGs', title: 'Tab groups · tabs skipped, for each reason', render: () => <TabGroupsSpecimen state="skipped" /> },
     { id: 'TGe', title: 'Tab groups · none yet', render: () => <TabGroupsSpecimen state="empty" /> },
     { id: 'TGo', title: 'Tab groups · Chrome away, last pictures', render: () => <TabGroupsSpecimen state="offline" /> },
     { id: 'TGx', title: 'Tab groups · Chrome away', render: () => <TabGroupsSpecimen state="coldOffline" /> },
+    { id: 'TGn', title: 'Tab groups · browser not connected yet', render: () => <TabGroupsSpecimen state="notInstalled" /> },
+    { id: 'TGm', title: 'Tab groups · under the Machine page’s head', render: () => <TabGroupsSpecimen state="working" underPageHead /> },
     { id: 'M', title: 'M · motion (takeover, stream)', render: () => <MotionSpecimen /> },
     { id: 'Ha', title: 'Human input · page alert', render: () => <SpecimenShell kind="streamed" controller="agent" human={{ controlling: false,
         interaction: { ...NO_INTERACTION, dialog: { dialogId: 'd1', type: 'alert', message: 'Your session expired. Sign in again to keep your changes.' } } }} /> },

@@ -6,7 +6,7 @@ import type { BotTemplateDraftRefV1Schema } from '../../bots/templates/botTempla
 
 import type { ModelOverrideV1 } from '../metadata/metadataOverridesV1.js';
 import type { SessionRoleConfigurationV1 } from '../../prompts/roles/sessionRolesSnapshot.js';
-import type { SessionContextIntentV1 } from '../context/sessionContextV1.js';
+import type { AdmittedSessionContextIntentV1 } from '../context/sessionContextV1.js';
 import type { SessionVoicePreferenceV1 } from '../instructions/sessionVoicePreferenceV1.js';
 import type { SessionModelSelectionIntentV1 } from '../../providers/selection/v1.js';
 import type { RuntimeDescriptorV1 } from '../metadata/runtimeDescriptorV1.js';
@@ -68,11 +68,12 @@ export interface SessionStateFieldRegistry {
   'intent.role': { value: string };
   'intent.sessionRoles': { value: SessionRoleConfigurationV1 };
   'intent.memoryEnabled': { value: boolean };
+  'intent.workCapacityLimit': { value: number | null };
   'intent.approvalProfileId': { value: string | null };
   'intent.voicePreference': { value: SessionVoicePreferenceV1 | null };
   'intent.templateDraftRef': { value: z.infer<typeof BotTemplateDraftRefV1Schema> | null };
   'intent.templateInstance': { value: BotTemplateInstance | null };
-  'intent.context': { value: SessionContextIntentV1 };
+  'intent.context': { value: AdmittedSessionContextIntentV1 };
   'intent.permissionMode': { value: PermissionModeIntentV1 };
   'intent.acpSessionMode': { value: AcpSessionModeIntentV1 };
   'intent.acpConfigOption': { value: AcpConfigOptionIntentV1 };

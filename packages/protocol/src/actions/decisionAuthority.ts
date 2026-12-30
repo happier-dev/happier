@@ -1,10 +1,10 @@
-import { API_TOKEN_FULL_GRANT_V1, evaluateApiTokenGrantV1, isApiTokenGrantImplicitActionV1, isApiTokenGrantRestrictedV1, type ApiTokenGrantV1 } from '../auth/apiTokenGrant.js';
+import { API_TOKEN_FULL_GRANT_V1, evaluateApiTokenGrantV1, hasApiTokenGrantLimitsV1, isApiTokenGrantImplicitActionV1, type ApiTokenGrantV1 } from '../auth/apiTokenGrant.js';
 import type { ActionRequiredAuthority } from './metadata.js';
 import type { ActionSpec } from './actionSpecs.js';
 import type { ActionId } from './actionIds.js';
 import { computeActionInputApprovalDigestV1 } from './actionInputApprovalDigestV1.js';
 export { computeActionInputApprovalDigestV1 } from './actionInputApprovalDigestV1.js';
-import { DECISION_ACTION_IDS, EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, PERSON_PROMPT_ANSWER_ACTION_IDS, SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
+import { DECISION_ACTION_IDS, EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, PERSON_PROMPT_ANSWER_ACTION_IDS, SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1, WORKSPACE_FILES_EXEC_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import { DISCUSSION_REACTION_MUTATE_ACTION_ID_V1 } from '../discussions/idsV1.js';
 export { DECISION_ACTION_IDS } from './actionIds.js';
 import {
@@ -29,7 +29,7 @@ import { isRoleActionIdV1 } from '../prompts/roles/roleActionIdsV1.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
-import { DEPLOYMENT_TEARDOWN_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
+import { DEPLOYMENT_PROMOTE_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1, isDeploymentRolloutActionIdV1 } from '../deployments/deploymentActionIdsV1.js';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation } from './invocationAuthority.js';
 import type { ActionExecutorContext } from './executor/types.js';
 
@@ -46,12 +46,22 @@ export function hasPresentUserActionConsentV1(actionId: ActionId, input: unknown
     || isHomeAdmittedPresentUserHostInvocation(context, actionId));
 }
 
-/** Safe Session relocation can contain an explicitly chosen workspace-writing effect. */
+type ReadOnlyWorkspaceShellCommand = (command: string, cwd?: string, toolInput?: unknown) => boolean;
+
+/** Classify the Action's workspace effect, including effects determined by its input. */
 export function isActionWorkspaceWriteV1(
   spec: Pick<ActionSpec, 'id' | 'workspaceWrite'>,
   actionInput?: unknown,
+  isReadOnlyWorkspaceShellCommand?: ReadOnlyWorkspaceShellCommand,
 ): boolean {
-  if (spec.workspaceWrite) return true;
+  if (spec.workspaceWrite) {
+    if (spec.id === WORKSPACE_FILES_EXEC_ACTION_ID_V1 && isReadOnlyWorkspaceShellCommand) {
+      const { command, rootPath } = readRecord(actionInput);
+      return typeof command !== 'string'
+        || !isReadOnlyWorkspaceShellCommand(command, typeof rootPath === 'string' ? rootPath : undefined, actionInput);
+    }
+    return true;
+  }
   if (spec.id !== 'session.handoff') return false;
   const action = HandoffWorkspaceActionV1Schema.safeParse(readRecord(actionInput).workspaceAction);
   return action.success && (action.data.kind === 'copy_once' || action.data.kind === 'create_relationship');
@@ -64,10 +74,11 @@ export function resolveWorkspaceWriteActionAdmissionV1(input: Readonly<{
   workspaceWrites?: 'allow' | 'deny';
   currentWorkspaceWrites?: 'allow' | 'deny';
   agentCaller: boolean;
+  isReadOnlyWorkspaceShellCommand?: ReadOnlyWorkspaceShellCommand;
 }>): { ok: true } | { ok: false; errorCode: 'workspace_write_denied' | 'workspace_write_escalation_denied' } {
   const workspaceWrites = input.workspaceWrites === 'deny' || input.currentWorkspaceWrites === 'deny'
     ? 'deny' : input.currentWorkspaceWrites ?? input.workspaceWrites;
-  if (workspaceWrites === 'deny' && isActionWorkspaceWriteV1(input.spec, input.actionInput)) {
+  if (workspaceWrites === 'deny' && isActionWorkspaceWriteV1(input.spec, input.actionInput, input.isReadOnlyWorkspaceShellCommand)) {
     return { ok: false, errorCode: 'workspace_write_denied' };
   }
   if (input.agentCaller && workspaceWrites !== 'allow' && isRoleActionIdV1(input.spec.id)
@@ -96,6 +107,25 @@ export function isAutomationApprovalRequestSurface(
       || isProjectSetupTrustRequestV1(spec?.id ?? '', input)));
 }
 
+function omitReceivingImageStagingDisk(review: unknown): unknown {
+  const { receivingImageStagingDisk, ...machine } = readRecord(review);
+  return receivingImageStagingDisk === undefined ? review : machine;
+}
+
+function deploymentReviewForDigest(review: unknown): unknown {
+  const projected = omitReceivingImageStagingDisk(review);
+  const deployment = readRecord(projected);
+  if (!Array.isArray(deployment.runtimeMachines)) return projected;
+  return {
+    ...deployment,
+    runtimeMachines: deployment.runtimeMachines.map((member: unknown) => {
+      const row = readRecord(member);
+      const machineReview = omitReceivingImageStagingDisk(row.review);
+      return machineReview === row.review ? member : { ...row, review: machineReview };
+    }),
+  };
+}
+
 /**
  * The exact reviewed consequences a receiving executor would run for this invocation: the operands and the
  * receiving-side facts its review binds. A person's confirmation bound to this digest admits only that review.
@@ -110,6 +140,19 @@ export function computeActionReviewDigestV1(actionId: ActionId, review: Readonly
       summary: _summary, hostReviewedChildren: _steps, ...reviewed } = readRecord(preview);
     preview = reviewed;
   }
+  if (isDeploymentRolloutActionIdV1(actionId)) {
+    const carried = readRecord(preview);
+    // Disk facts are observed for display: free space moves, and archive sizes are read only once the
+    // candidate names them. The receiving archive filesystem enforces available space at transfer.
+    const review = carried.deploymentReview;
+    if (review !== undefined) {
+      const promotion = readRecord(review);
+      const deploymentReview = actionId === DEPLOYMENT_PROMOTE_ACTION_ID_V1 && promotion.deployment !== undefined
+        ? { ...promotion, deployment: deploymentReviewForDigest(promotion.deployment) }
+        : deploymentReviewForDigest(review);
+      preview = { ...carried, deploymentReview };
+    }
+  }
   if (actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1) {
     const carried = readRecord(preview);
     const deploymentReview = readRecord(carried.deploymentReview);
@@ -117,9 +160,24 @@ export function computeActionReviewDigestV1(actionId: ActionId, review: Readonly
     // The inventory estimate can change. The reviewed service and its other consequences stay bound.
     if (volumeRemoval !== undefined) preview = { ...carried, deploymentReview: { ...deploymentReview, removal } };
   }
+  let actionArgs = review.actionArgs;
+  const setup = actionId === 'projects.prepare' ? readRecord(preview).setupReview : undefined;
+  if (setup !== undefined) {
+    // Confirming adds "these commands, this time" to the input. The review itself already binds these commands.
+    const withoutConfirmedSetup = (value: unknown): unknown => {
+      const { expectedEffectDigest, consentScope, ...input } = readRecord(value);
+      return consentScope === 'thisTime' && expectedEffectDigest === readRecord(setup).reviewedEffectDigest ? input : value;
+    };
+    actionArgs = withoutConfirmedSetup(actionArgs);
+    preview = { ...readRecord(preview), actionArgs: withoutConfirmedSetup(readRecord(preview).actionArgs) };
+  }
   return computeCanonicalDomainSeparatedDigest('action.present-user-review.v1', [actionId,
-    createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(review.actionArgs ?? null)),
+    createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(actionArgs ?? null)),
     createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(preview ?? null))]);
+}
+
+export function canCredentialAnswerDetachedRunV1(grant: ApiTokenGrantV1 | null | undefined): boolean {
+  return grant?.approve === true && !hasApiTokenGrantLimitsV1(grant);
 }
 
 export function canCredentialDecideV1(input: Readonly<{ authority: ActionRequiredAuthority; grant: ApiTokenGrantV1 | null }>): boolean {
@@ -185,9 +243,8 @@ export function resolveCredentialActionAdmissionV1(input: Readonly<{
   // Scoped external credentials (the API surface) are never a person.
   if (!input.hasExternalCredential && !input.grant && input.surface !== 'api') return { ok: true };
   if ((DECISION_ACTION_IDS as readonly string[]).includes(input.spec.id) && canCredentialDecideV1(input)) return { ok: true };
-  // The owner let this token approve, and set no limits: it answers their background Runs as it answers their Sessions.
-  if (input.spec.id === EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 && input.grant?.approve
-    && !isApiTokenGrantRestrictedV1(input.grant)) return { ok: true };
+  // A full grant with Approve can answer. The Run receiver checks which Account owns the Run.
+  if (input.spec.id === EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 && canCredentialAnswerDetachedRunV1(input.grant)) return { ok: true };
   if (input.grant && (TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS as readonly string[]).includes(input.spec.id)
     && evaluateApiTokenGrantV1({ grant: { ...input.grant, targets: null }, actionId: input.spec.id }).ok) return { ok: true };
   return { ok: false, errorCode: 'present_user_required' };

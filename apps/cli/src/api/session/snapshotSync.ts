@@ -17,6 +17,7 @@ import {
 import {
     readSessionMetadataEnvelopeTupleSnapshot,
     readSessionMetadataSharedEditorTupleSnapshot,
+    readSessionKeyRuntimeTupleSnapshot,
     type SessionMetadataEnvelopeTupleSnapshot,
     type SessionMetadataSharedEditorSnapshot,
 } from '@/session/metadata/updateSessionMetadataWithRetry';
@@ -42,6 +43,7 @@ export async function fetchOpenedSessionStateFromServer(
     opts: Parameters<typeof fetchSessionSnapshotUpdateFromServer>[0],
 ): Promise<OpenedSessionStateSnapshot> {
     const update = await fetchSessionSnapshotUpdateFromServer(opts);
+    if (!update) return { agentState: null, sharedMetadata: null };
     const state = opts.metadataAuthority === 'shared_editor' ? null : update.metadataTuple
         ? { version: update.metadataTuple.agentStateVersion, value: update.metadataTuple.value.agentState }
         : update.agentState
@@ -150,12 +152,13 @@ export async function fetchSessionSnapshotUpdateFromServer(opts: {
     /**
      * Owner is the default. A `shared_editor` client holds no Account content
      * key, so it reads the layout-1 shared projection instead of the owner
-     * tuple and never receives owner metadata or full Agent state.
+     * tuple and never receives owner metadata or full Agent state. A caller
+     * with admitted `session_key` custody can open the Session-key fields Home
+     * served, while the Account owner envelope stays sealed.
      */
-    metadataAuthority?: 'owner' | 'shared_editor';
+    metadataAuthority?: 'owner' | 'shared_editor' | 'session_key';
     /**
-     * Owner Account currentness. A shared editor supplies null: it must not
-     * read Account-scoped encryption state with its Session runtime token.
+     * Currentness for the owner Account opener. Session-key readers supply null.
      */
     accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse | null;
     appliedOwnerTuple?: AppliedSessionOwnerTuple;
@@ -167,6 +170,7 @@ export async function fetchSessionSnapshotUpdateFromServer(opts: {
     reason: SessionSnapshotRefreshReason;
 } & SessionStoredContentCryptoContext): Promise<{
     archivedAt?: number | null;
+    acceptedTeamCredentialBinding?: { binding: NonNullable<RawSessionSnapshot>['acceptedTeamCredentialBinding']; metadataVersion: number };
     projectKey?: V2SessionByIdResponse['session']['projectKey'];
     organization?: Pick<V2SessionByIdResponse['session'], 'manager' | 'origin'>;
     metadataLayoutVersion?: number;
@@ -179,15 +183,16 @@ export async function fetchSessionSnapshotUpdateFromServer(opts: {
     pendingExecutionRunIds?: readonly string[];
     latestTurnStatus?: LatestTurnStatusSnapshot;
     latestTurnStatusObservedAt?: number;
-}> {
+} | null> {
     const raw = await fetchRawSessionSnapshotOnce({ token: opts.token, sessionId: opts.sessionId, reason: opts.reason, sessionDetailProof: opts.sessionDetailProof });
-    if (!raw) return {};
+    if (!raw) return null;
 
     const sessionEncryptionMode: 'e2ee' | 'plain' =
         (raw as any)?.encryptionMode === 'plain' ? 'plain' : 'e2ee';
 
     const out: {
         archivedAt?: number | null;
+        acceptedTeamCredentialBinding?: { binding: NonNullable<RawSessionSnapshot>['acceptedTeamCredentialBinding']; metadataVersion: number };
         projectKey?: V2SessionByIdResponse['session']['projectKey'];
         organization?: Pick<V2SessionByIdResponse['session'], 'manager' | 'origin'>;
         metadataLayoutVersion?: number;
@@ -203,6 +208,9 @@ export async function fetchSessionSnapshotUpdateFromServer(opts: {
     } = {};
     if (raw.archivedAt !== undefined) out.archivedAt = raw.archivedAt;
     out.projectKey = readSessionProjectKeyProjection(raw);
+    if (opts.sessionDetailProof && raw.acceptedTeamCredentialBinding !== undefined) {
+        out.acceptedTeamCredentialBinding = { binding: raw.acceptedTeamCredentialBinding, metadataVersion: raw.metadataVersion };
+    }
     out.organization = {
         ...(raw.manager ? { manager: raw.manager } : {}),
         ...(raw.origin ? { origin: raw.origin } : {}),
@@ -252,6 +260,11 @@ export async function fetchSessionSnapshotUpdateFromServer(opts: {
                     ? { mode: 'plain' as const, ctx: null }
                     : { mode: 'e2ee' as const, ctx: opts.ctx }),
             });
+            return out;
+        }
+        if (opts.metadataAuthority === 'session_key') {
+            out.metadataLayoutVersion = SESSION_METADATA_LAYOUT_VERSION_V1;
+            out.metadataTuple = readSessionKeyRuntimeTupleSnapshot({ rawSession: raw, ...opts });
             return out;
         }
         if (

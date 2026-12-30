@@ -6,6 +6,7 @@ import {
 import { numericId, object, string, invalidJira } from '../api.js';
 import { JIRA_PLUGIN_ID, JIRA_SOURCE_ID } from '../contracts.js';
 import { parseJiraConfiguration, type JiraConfiguration } from './configurationContract.js';
+import type { JiraOverview } from './detailContract.js';
 export type { JiraConfiguration } from './configurationContract.js';
 
 export function readJiraConfiguration(token: string): JiraConfiguration {
@@ -56,6 +57,11 @@ function relations(issue: JiraIssue, origin: string) {
     };
 }
 
+export function jiraIssueUpdatedAtMs(issue: JiraIssue): number | undefined {
+    const updated = Date.parse(String(issue.fields.updated));
+    return Number.isFinite(updated) ? updated : undefined;
+}
+
 export function projectJiraIssue(issue: JiraIssue, origin: string, viewerId: string): Extract<TriageGetResultV1, { kind: 'present' }> {
     const fields = issue.fields;
     let truncated = false;
@@ -82,7 +88,7 @@ export function projectJiraIssue(issue: JiraIssue, origin: string, viewerId: str
     const createdAtMs = Date.parse(String(fields.created));
     const dueAtMs = Date.parse(String(fields.duedate));
     const completedAtMs = Date.parse(String(fields.resolutiondate));
-    const updated = Date.parse(String(fields.updated));
+    const updated = jiraIssueUpdatedAtMs(issue);
     const involvement: ('author' | 'assignee' | 'subscribed')[] = [];
     if (object(fields.creator).accountId === viewerId) involvement.push('author');
     if (object(fields.assignee).accountId === viewerId) involvement.push('assignee');
@@ -99,8 +105,27 @@ export function projectJiraIssue(issue: JiraIssue, origin: string, viewerId: str
             state, relations: relations(issue, origin), facts,
             ...(truncated ? { projectionTruncated: true } : {}),
         }),
-        viewer: { involvement }, ...(Number.isFinite(updated) ? { sourceUpdatedAtMs: updated } : {}),
+        viewer: { involvement }, ...(updated === undefined ? {} : { sourceUpdatedAtMs: updated }),
     };
+}
+
+/** ADF which the paragraph-only writer can replace without stripping rich content. */
+export function isPlainJiraDescription(raw: unknown): boolean {
+    if (raw === null) return true;
+    const doc = object(raw);
+    if (doc.type !== 'doc' || doc.version !== 1 || !Array.isArray(doc.content)
+        || Object.keys(doc).some(key => key !== 'type' && key !== 'version' && key !== 'content')) return false;
+    return doc.content.every(value => {
+        const paragraph = object(value);
+        return paragraph.type === 'paragraph'
+            && Object.keys(paragraph).every(key => key === 'type' || key === 'content')
+            && (paragraph.content === undefined || Array.isArray(paragraph.content) && paragraph.content.every(value => {
+                const text = object(value);
+                return text.type === 'text' && typeof text.text === 'string'
+                    && Object.keys(text).every(key => key === 'type' || key === 'text' || key === 'marks')
+                    && (text.marks === undefined || Array.isArray(text.marks) && text.marks.length === 0);
+            }));
+    });
 }
 
 const JIRA_ADF_BLOCK_TYPES = new Set(['paragraph', 'heading', 'blockquote', 'codeBlock', 'listItem', 'tableRow']);
@@ -122,15 +147,43 @@ export function jiraAdfText(raw: unknown): string {
     return typeof node.type === 'string' && JIRA_ADF_BLOCK_TYPES.has(node.type) ? `${content}\n` : content;
 }
 
+export function jiraDescriptionText(raw: unknown): string | undefined {
+    if (raw === null) return '';
+    if (typeof raw === 'string') return raw;
+    const doc = object(raw);
+    return doc.type === 'doc' && Array.isArray(doc.content) ? jiraAdfText(raw) : undefined;
+}
+
+/** The native Overview displays this projection of the exact issue. */
+export function projectJiraOverview(issue: JiraIssue, body = jiraAdfText(issue.fields.description)): JiraOverview {
+    const fields: { label: string; value: string }[] = [];
+    const add = (label: string, value: unknown) => { if (typeof value === 'string' && value.length > 0) fields.push({ label, value }); };
+    add('Issue type', object(issue.fields.issuetype).name);
+    add('Priority', object(issue.fields.priority).name);
+    if (Array.isArray(issue.fields.labels)) add('Labels', issue.fields.labels.filter((value) => typeof value === 'string').join(', '));
+    for (const [id, schema] of Object.entries(issue.schema)) {
+        if (object(schema).custom !== 'com.pyxis.greenhopper.jira:gh-sprint') continue;
+        const sprints = issue.fields[id];
+        if (Array.isArray(sprints)) add('Sprint', sprints.map((sprint) => string(object(sprint).name)).filter(Boolean).join(', '));
+    }
+    const designation = (raw: unknown) => {
+        const row = object(raw); return [string(row.key), string(object(row.fields).summary)].filter(Boolean).join(' · ');
+    };
+    add('Parent', designation(issue.fields.parent));
+    if (Array.isArray(issue.fields.subtasks)) add('Subtasks', issue.fields.subtasks.map(designation).filter(Boolean).join('\n'));
+    if (Array.isArray(issue.fields.issuelinks)) add('Is blocked by', issue.fields.issuelinks
+        .filter((raw) => String(object(object(raw).type).inward).toLowerCase() === 'is blocked by')
+        .map((raw) => designation(object(raw).inwardIssue)).filter(Boolean).join('\n'));
+    return { body, fields };
+}
+
 /** Full values from Get issue, distinct from the normalized row projection. */
 export function jiraTaskFields(issue: JiraIssue, origin: string) {
     const fields = issue.fields;
-    const description = fields.description;
-    const descriptionAvailable = description === null || typeof description === 'string'
-        || (object(description).type === 'doc' && Array.isArray(object(description).content));
+    const description = jiraDescriptionText(fields.description);
     return TriageTaskFieldsV1Schema.parse({
         ...(typeof fields.summary === 'string' && fields.summary.length > 0 ? { title: fields.summary } : {}),
-        ...(descriptionAvailable ? { body: description === null ? '' : jiraAdfText(description) } : {}),
+        ...(description === undefined ? {} : { body: description }),
         ...(Array.isArray(fields.labels) && fields.labels.every(label => typeof label === 'string') ? { labelIds: fields.labels } : {}),
         ...(fields.assignee === null ? { assigneeIds: [] } : typeof object(fields.assignee).accountId === 'string'
             ? { assigneeIds: [object(fields.assignee).accountId] } : {}),

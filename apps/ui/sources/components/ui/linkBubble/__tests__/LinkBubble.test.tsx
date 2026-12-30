@@ -19,7 +19,7 @@ vi.mock('@/text', async () => {
 
 const capturedPortal: { current: React.ComponentProps<typeof Popover>['portal'] | null } = { current: null };
 
-vi.mock('@/components/ui/popover', async (importOriginal) => {
+vi.mock('@/components/ui/popover/Popover', async (importOriginal) => {
     const { createInlinePopoverModuleMock } = await import('@/dev/testkit/mocks/popover');
     return createInlinePopoverModuleMock(importOriginal, undefined, {
         onRender: (props) => { capturedPortal.current = props.portal; },
@@ -104,7 +104,7 @@ describe('LinkBubble', () => {
         expect(screen.findByTestId('link-bubble:open')).toBeNull();
     });
 
-    it('calls onSetLink and exits edit mode when Save is pressed', async () => {
+    it('keeps the edit open until the host publishes the accepted address', async () => {
         const onSetLink = vi.fn();
         const screen = await renderScreen(
             <LinkBubble {...defaultProps({ onSetLink })} />,
@@ -118,8 +118,10 @@ describe('LinkBubble', () => {
         // Save.
         await screen.pressByTestIdAsync('link-bubble:edit-input:save');
         expect(onSetLink).toHaveBeenCalledWith('https://new.com');
-        // Should be back in display mode.
+        expect(screen.findByTestId('link-bubble:edit-input:input')).toBeTruthy();
+        await screen.update(<LinkBubble {...defaultProps({ onSetLink, href: 'https://new.com' })} />);
         expect(screen.findByTestId('link-bubble:edit-input:input')).toBeNull();
+        expect(screen.getTextContent()).toContain('https://new.com');
     });
 
     it('exits edit mode without calling onSetLink when Cancel is pressed', async () => {

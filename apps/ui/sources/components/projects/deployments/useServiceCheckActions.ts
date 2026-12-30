@@ -12,7 +12,7 @@ import type {
 import { refreshAccountPlan } from '@/sync/domains/plans/accountPlanResource';
 import { isPluginEventAutomationTrigger } from '@/sync/domains/automations/automationTypes';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { removeWorkflowTrigger, writeAccountTriggerEnabled } from '@/sync/domains/workflows/workflowTriggerActions';
 import { writeHomeMonitorPlacement } from '@/sync/ops/plans/alwaysOnLookAfter';
@@ -52,6 +52,7 @@ export function sharedCheckWatcherMachineId(row: ManagedConfiguredCheckRow): str
 export function useServiceCheckActions(row: ManagedConfiguredCheckRow | null, options: Readonly<{
   checkId?: string | null;
   seeds?: ServiceCheckSeeds;
+  accountLifetime?: ServerAccountScopeLifetime | null;
   /** The check's settings are being saved: neither runs until that is done. */
   blocked?: boolean;
   onDeleted?: () => void;
@@ -59,23 +60,26 @@ export function useServiceCheckActions(row: ManagedConfiguredCheckRow | null, op
   const [pendingPaused, setPendingPaused] = React.useState<boolean | null>(null);
   const [deleting, setDeleting] = React.useState(false);
   const busy = pendingPaused !== null || deleting || options.blocked === true;
+  const captureLifetime = () => options.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : options.accountLifetime;
   const setPaused = async (paused: boolean) => {
-    const lifetime = captureActiveServerAccountScopeLifetime();
-    if (busy || !row || !lifetime || !areServerAccountScopesEqual(lifetime.scope, row.scope)) return;
+    const lifetime = captureLifetime();
+    if (busy || !row || !lifetime?.isCurrent() || !areServerAccountScopesEqual(lifetime.scope, row.scope)) return;
     setPendingPaused(paused);
     try {
       const { automationId, triggerId } = row;
       const trigger = row.native.triggers.find(candidate => candidate.id === triggerId);
-      let revision = row.native.templateVersion;
-      if (!paused && !row.native.enabled) {
-        // Its Automation was turned off as a whole, and no check runs inside one that is off.
-        revision = (await writeAccountTriggerEnabled({ automationId, revision }, null, true, lifetime)).set.revision;
-        if (trigger?.enabled) return;
-      }
+      const revision = row.native.templateVersion;
       if (isPluginEventAutomationTrigger(trigger) && isHomeMonitorEventSourceV1(trigger)) {
+        // Turned off as a whole: turning it on through this trigger leaves its other triggers off.
+        const resumeWhole = (savedRevision: number) =>
+          writeAccountTriggerEnabled({ automationId, revision: savedRevision }, AutomationTriggerIdSchema.parse(trigger.id), true, lifetime);
+        if (!paused && !row.native.enabled && trigger.enabled) {
+          await resumeWhole(revision);
+          return;
+        }
         const target = { automationId, triggerId: AutomationTriggerIdSchema.parse(trigger.id), expectedRevision: trigger.revision };
         const home = homeCheckOf(row);
-        const seed = !paused && !home ? (await sync.getHealthCheckEditAndPlacementSeed(automationId, triggerId))?.placementSeed : null;
+        const seed = !paused && !home ? (await sync.getHealthCheckEditAndPlacementSeed(automationId, triggerId, undefined, { accountLifetime: lifetime }))?.placementSeed : null;
         const definition = home?.definition ?? (seed?.placement === 'home' ? seed.definition : undefined);
         if (!lifetime.isCurrent()) return;
         if (!paused && !definition) {
@@ -90,7 +94,9 @@ export function useServiceCheckActions(row: ManagedConfiguredCheckRow | null, op
         }
         if (lifetime.isCurrent()) {
           await readSavedCheckAgain(lifetime, automationId);
-          void refreshAccountPlan();
+          void refreshAccountPlan({ serverId: lifetime.scope.serverId });
+          // Saving the placement advanced the set by one and dropped its arming, so the whole is turned on after it.
+          if (!paused && !row.native.enabled && lifetime.isCurrent()) await resumeWhole(revision + 1);
         }
       } else {
         await writeAccountTriggerEnabled({ automationId, revision }, AutomationTriggerIdSchema.parse(triggerId), !paused, lifetime);
@@ -104,49 +110,51 @@ export function useServiceCheckActions(row: ManagedConfiguredCheckRow | null, op
     }
   };
   const remove = async () => {
-    const lifetime = captureActiveServerAccountScopeLifetime();
-    if (busy || !row || !lifetime || !areServerAccountScopesEqual(lifetime.scope, row.scope)) return;
+    const lifetime = captureLifetime();
+    if (busy || !row || !lifetime?.isCurrent() || !areServerAccountScopesEqual(lifetime.scope, row.scope)) return;
     setDeleting(true);
     try {
       const home = homeCheckOf(row);
       const checkId = options.checkId ?? null;
-      const read = options.seeds ? null : await sync.getHealthCheckEditAndPlacementSeed(row.automationId, row.triggerId);
+      const read = options.seeds ? null : await sync.getHealthCheckEditAndPlacementSeed(row.automationId, row.triggerId, undefined, { accountLifetime: lifetime });
       const seed = options.seeds ? options.seeds.seed : read?.editSeed ?? null;
       const placementSeed = options.seeds ? options.seeds.placementSeed : read?.placementSeed ?? null;
       if (!lifetime.isCurrent()) return;
       const settings = readServiceCheckSettings(seed, checkId);
       const shown = serviceCheckShownDefinition(row.definitionFacts, checkId);
       const definition = shown.kind === 'available' ? shown.definition : null;
-      const saved = home ? { triggerId: home.triggerId, name: definition?.targetLabel ?? row.native.name }
-        : seed && settings ? { triggerId: seed.triggerId, name: settings.address ?? serviceCheckTitle(definition,
-          row.definitionFacts.kind === 'available' ? row.definitionFacts.environmentNames : undefined, settings.label).title } : null;
-      if (!saved) {
+      const triggerId = home?.triggerId ?? (settings ? seed?.triggerId : undefined);
+      if (!triggerId) {
         void Modal.alert(t(`${k}.deleteCheck`), t(`${k}.checkEditSourceUnreachable`));
         return;
       }
+      const { title } = serviceCheckTitle(definition,
+        row.definitionFacts.kind === 'available' ? row.definitionFacts.environmentNames : undefined);
+      const address = settings?.address ?? definition?.targetLabel;
+      const subject = address && address !== title ? `${title}\n${address}` : title;
       const confirmDelete = (body: string) => Modal.confirm(t(`${k}.deleteCheck`), body, { confirmText: t('common.delete'), destructive: true });
       if (home || settings?.sourceCheckCount === 1) {
         // The computer's source that waited for this check goes with it, unless it holds more.
         const source = placementSeed?.placement === 'home' ? placementSeed.machineSource : undefined;
-        const waiting = source?.cameFrom && !source.enabled && source.config.checks.length <= 1 && !source.config.alerts ? source.triggerId : null;
+        const waiting = source?.waitsForThisCheck && !source.config.alerts ? source.triggerId : null;
         // An observation-only Automation with no other trigger can be withdrawn as a whole.
         const withdrawAutomation = row.native.observationOnly
-          && row.native.triggers.every(trigger => trigger.id === saved.triggerId || trigger.id === waiting);
+          && row.native.triggers.every(trigger => trigger.id === triggerId || trigger.id === waiting);
         const confirmed = await confirmDelete(
-          !withdrawAutomation && row.native.workflowDefinitionId ? `${saved.name}\n\n${t(`${h}.deleteKeepsWorkflow`)}` : saved.name);
+          !withdrawAutomation && row.native.workflowDefinitionId ? `${subject}\n\n${t(`${h}.deleteKeepsWorkflow`)}` : subject);
         if (!confirmed || !lifetime.isCurrent()) return;
         if (withdrawAutomation) {
           await removeWorkflowTrigger({ automationId: row.automationId }, { accountLifetime: lifetime, confirmed: true });
         } else {
-          for (const triggerId of waiting === null ? [saved.triggerId] : [waiting, saved.triggerId]) {
-            await removeWorkflowTrigger({ automationId: row.automationId, triggerId }, { accountLifetime: lifetime });
+          for (const id of waiting === null ? [triggerId] : [waiting, triggerId]) {
+            await removeWorkflowTrigger({ automationId: row.automationId, triggerId: id }, { accountLifetime: lifetime });
           }
         }
       } else {
         const machineId = sharedCheckWatcherMachineId(row);
-        if (!machineId || !settings || !await confirmDelete(saved.name) || !lifetime.isCurrent()) return;
+        if (!machineId || !settings || !await confirmDelete(subject) || !lifetime.isCurrent()) return;
         const outcome = await removeCheckFromSharedHealthSource(lifetime, {
-          automationId: row.automationId, triggerId: saved.triggerId, checkId: settings.run.check.checkId, machineId,
+          automationId: row.automationId, triggerId, checkId: settings.run.check.checkId, machineId,
         });
         if (outcome.status !== 'removed') return;
       }
@@ -161,5 +169,10 @@ export function useServiceCheckActions(row: ManagedConfiguredCheckRow | null, op
       setDeleting(false);
     }
   };
-  return { busy, enabled: pendingPaused === null ? row !== null && serviceCheckEnabled(row) : !pendingPaused, setPaused, remove };
+  const enabled = pendingPaused === null ? row !== null && serviceCheckEnabled(row) : !pendingPaused;
+  const pauseLabel = row?.sourceHasSiblingChecks
+    ? t(enabled ? `${h}.pauseSource` : `${h}.resumeSource`)
+    : t(enabled ? `${h}.pause` : `${h}.resume`);
+  const pausedLabel = row?.sourceHasSiblingChecks ? t(`${h}.sourcePaused`) : t(`${k}.paused`);
+  return { busy, enabled, pauseLabel, pausedLabel, setPaused, remove };
 }

@@ -2,6 +2,8 @@
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
+import { Freeze } from 'react-freeze';
+import { encodeV2SessionListCursorV1 } from '@happier-dev/protocol/sessions/control/contract';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createSessionListQuerySourceHarness, waitForSessionListQueryState, type SessionListQuerySourceHarness } from '@/dev/testkit/harness/sessionListQuerySourceHarness';
@@ -77,11 +79,59 @@ async function mountRoster(serverId: string) {
         state.current = useProjectSessions(project);
         return null;
     }
-    await act(async () => root.render(<Roster />));
-    return { state, async unmount() { await act(async () => root.unmount()); container.remove(); } };
+    const render = (covered: boolean) => root.render(<Freeze freeze={covered}><Roster /></Freeze>);
+    await act(async () => render(false));
+    return {
+        state,
+        async setCovered(covered: boolean) { await act(async () => render(covered)); },
+        async unmount() { await act(async () => root.unmount()); container.remove(); },
+    };
 }
 
 describe('Project Session roster paging', () => {
+    it('reopens a covered Project with its settled Session and working continuation', async () => {
+        const home = boundary.serverIds[0]!;
+        await advertiseProjectSelector(home);
+        const nextCursor = encodeV2SessionListCursorV1('first-member');
+        const cursors: Array<string | null> = [];
+        boundary.http.answer(home, '/v2/sessions/query', { select(input) {
+            const query = input as Readonly<{ projectKeys?: { include: readonly string[] }; cursor?: string }>;
+            expect(query.projectKeys?.include).toContain('project-without-sessions');
+            const cursor = query.cursor ?? null;
+            cursors.push(cursor);
+            const id = cursor === null ? 'first-member' : 'next-member';
+            const session = createSessionFixture({ id, projectKey: 'project-without-sessions' });
+            return { body: {
+                sessions: [{ ...createPlainSessionCurrentProjectionRecordFixture({ id, projectKey: session.projectKey }),
+                    viewer: createSessionOwnerViewerFixture(session) }],
+                nextCursor: cursor === null ? nextCursor : null,
+                hasNext: cursor === null,
+                attentionNextCursor: null,
+                attentionHasNext: false,
+            } };
+        } });
+        const roster = await mountRoster(home);
+        const visibleRoster = () => ({
+            presentation: roster.state.current?.presentation.kind,
+            rows: roster.state.current?.items.map(item => item.sessionId),
+            canLoadMore: typeof roster.state.current?.loadMore === 'function',
+        });
+        const settled = { presentation: 'ready', rows: ['first-member'], canLoadMore: true };
+        try {
+            await waitForSessionListQueryState(() => expect(visibleRoster()).toEqual(settled));
+            await roster.setCovered(true);
+            await roster.setCovered(false);
+
+            expect(visibleRoster()).toEqual(settled);
+            expect(cursors).toEqual([null]);
+            await act(async () => roster.state.current?.loadMore?.());
+            expect(roster.state.current?.items.map(item => item.sessionId).sort()).toEqual(['first-member', 'next-member']);
+            expect(cursors).toEqual([null, nextCursor]);
+        } finally {
+            await roster.unmount();
+        }
+    });
+
     it.each([300, 3000])('reads only the 53 Project members across pages in a %i Session Account with published identities', async (inventorySize) => {
         const home = boundary.serverIds[0]!;
         await advertiseProjectSelector(home);

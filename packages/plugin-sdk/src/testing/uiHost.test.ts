@@ -52,6 +52,39 @@ const initialSurface = createSurfaceContextFixture();
 const firstDigest = `sha256:${'1'.repeat(64)}`;
 const secondDigest = `sha256:${'2'.repeat(64)}`;
 
+it('delivers an openable file invalidation through the hosted client until the subscription is disposed', async () => {
+    const ref = { kind: 'workspaceFile', handle: 'opaque-file' } as const;
+    const release = vi.fn();
+    let invalidate: () => void = () => { throw new Error('watch was not established'); };
+    const fixture = await createPluginUiTestkit({
+        identity,
+        authorPlugin: { id: 'com.acme.fixture', version: '1.0.0' },
+        surface: { kind: 'author-surface' },
+        surfaceContext: initialSurface,
+        adapter: createSemanticAdapter().adapter,
+        handlers: {
+            watchOpenableContent: ({ ref: observed, publish }) => {
+                expect(observed).toEqual(ref);
+                invalidate = publish;
+                return { dispose: release };
+            },
+        },
+    });
+    try {
+        expect(fixture.context.hostApi.version().methods).toContain('watchOpenableContent');
+        const observed = vi.fn();
+        const subscription = await fixture.context.hostApi.watchOpenableContent(ref, observed);
+        invalidate();
+        expect(observed).toHaveBeenCalledTimes(1);
+        subscription.dispose();
+        expect(release).toHaveBeenCalledTimes(1);
+        invalidate();
+        expect(observed).toHaveBeenCalledTimes(1);
+    } finally {
+        await fixture.retire('openable-content-test-complete');
+    }
+});
+
 it('round-trips Artifact presence through the negotiated hosted client and retires the watch', async () => {
     const release = vi.fn();
     const location = { kind: 'artifact' as const, artifactId: 'design-a' };

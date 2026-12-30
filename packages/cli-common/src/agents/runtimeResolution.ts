@@ -11,8 +11,10 @@ import type {
   AgentCliManagedInstallSpec,
   AgentCliSourcePreference,
 } from '@happier-dev/agents/cli/runtime';
+import { getAgentCliBinaryNamesForRuntime, resolveAgentCliOverrideEnvKey } from '@happier-dev/protocol/agents/cliProgram';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionKey';
 
+import { absolutePathFromWorkingDirectory } from '../path/absolutePathFromWorkingDirectory.js';
 import { expandHomeDirPath, resolveHomeDirFromEnvironment } from '../path/expandHomeDirPath.js';
 import { resolveExecutableCommand } from '../process/resolveExecutableCommand.js';
 import { resolveWindowsCommandPath } from '../../windowsCommandInvocation.mjs';
@@ -21,6 +23,7 @@ import { resolveManagedPackageBin } from './managedPackageBin.js';
 import { readChosenAgentProgram, type AgentProgramPathSetting } from './chosenAgentProgram.js';
 
 export * from './chosenAgentProgram.js';
+export { resolveAgentCliOverrideEnvKey };
 
 export type AgentCliResolutionSource = 'override' | 'system' | 'managed';
 
@@ -51,6 +54,8 @@ export type AgentCliCommandResolutionOptions = Readonly<
 export type AgentCliRuntimeDescriptor = Readonly<
   Omit<AgentCliRuntimeSpec, 'id'> & {
     id: string;
+    /** Ordered executable names from the selected Agent CLI tool. */
+    systemBinaryNames?: readonly string[];
     /** The vendor can invoke GitHub CLI by name for native authentication. */
     usesGithubCliFallback?: true;
     programPathSetting?: AgentProgramPathSetting;
@@ -140,11 +145,6 @@ export function resolveAgentCliManagedCommandRelativePathForRuntime(
   return join('bin', resolveManagedCommandBasename(managedInstall, platform));
 }
 
-export function resolveAgentCliOverrideEnvKey(agentId: string): string {
-  const normalized = agentId.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '').toUpperCase();
-  return `HAPPIER_${normalized || agentId.toUpperCase()}_PATH`;
-}
-
 /** The one program choice that replaces the search: the Agent's own setting, then its environment variable. */
 export function readAgentCliOverrideForRuntime(
   runtimeSpec: AgentCliRuntimeDescriptor,
@@ -189,8 +189,10 @@ export function resolveAgentCliOverrideForRuntime(
     const normalizedOverride = resolveWindowsCommandPath(override, processEnv);
     if (normalizedOverride) return normalizedOverride;
   }
-  if (!isAbsolute(override)) return null;
-  return agentCliCandidatePathExists(runtimeSpec, override) ? override : null;
+  if (isAbsolute(override)) return agentCliCandidatePathExists(runtimeSpec, override) ? override : null;
+  if (!runtimeOptions.cwd || !override.includes('/')) return null;
+  const candidatePath = absolutePathFromWorkingDirectory(override, runtimeOptions.cwd);
+  return agentCliCandidatePathExists(runtimeSpec, candidatePath) ? candidatePath : null;
 }
 
 export function resolveAgentCliManagedCommandPathForRuntime(
@@ -274,7 +276,7 @@ export function agentCliPathRequiresJavaScriptRuntime(candidatePath: string): bo
 }
 
 export function resolveBunRuntimeCommandWithDeps(
-  commandPath: string,
+  commandPath: string | null,
   processEnv: Readonly<Record<string, string | undefined>>,
   runtimeOptions: RuntimeResolutionOptions,
   deps: Pick<JavaScriptRuntimeResolutionDeps, 'resolveExplicitJavaScriptRuntimeCommand'>,
@@ -300,6 +302,10 @@ export function resolveBunRuntimeCommandWithDeps(
     } catch {
       // Fall through to sibling/PATH lookup.
     }
+  }
+
+  if (commandPath === null) {
+    return resolveExecutableCommand(process.platform === 'win32' ? 'bun.exe' : 'bun', { env: processEnv, cwd: runtimeOptions.cwd });
   }
 
   const siblingBun = join(
@@ -420,7 +426,7 @@ export function collectAgentCliSystemCandidatesForRuntime(
   processEnv: NodeJS.ProcessEnv,
   runtimeOptions: RuntimeResolutionOptions,
 ): readonly string[] {
-  const binaryNames = [runtimeSpec.binaryName, ...(runtimeSpec.alternativeBinaryNames ?? [])];
+  const binaryNames = runtimeSpec.systemBinaryNames ?? getAgentCliBinaryNamesForRuntime(runtimeSpec, processEnv);
   const candidates = binaryNames.map((binaryName) => ({
     knownUserCommand: resolveCommandInKnownUserDirs(runtimeSpec, binaryName, processEnv),
     pathCommand: resolveExecutableCommand(binaryName, { env: processEnv, cwd: runtimeOptions.cwd }),

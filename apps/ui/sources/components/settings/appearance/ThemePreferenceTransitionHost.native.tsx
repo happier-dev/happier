@@ -15,72 +15,73 @@ import { createNativeThemePreferenceTransitionController } from './nativeThemePr
 import { registerNativeThemePreferenceTransitionController } from './themePreferenceTransition';
 import { THEME_TRANSITION_DURATION_MS, THEME_TRANSITION_EASING_BEZIER } from './themePreferenceTransitionMotion';
 
-type Overlay = Readonly<{ image: SkImage; direction: 'sunrise' | 'night'; horizon: boolean; ink: string }>;
+type Overlay = Readonly<{ image: SkImage; direction: 'sunrise' | 'night'; horizon: boolean; ink: string; onDone: () => void }>;
+type OverlayCompletion = { finish: () => void; resolve?: () => void };
 const FLEX_ONE_STYLE = { flex: 1 } as const;
 
 /** Reveals the incoming theme with the Horizon or the native wipe. */
 export function ThemePreferenceTransitionHost(props: Readonly<{ children: React.ReactNode }>) {
     const surface = React.useRef<View>(null);
     const sizeRef = React.useRef({ width: 0, height: 0 });
-    const overlayActiveRef = React.useRef(false);
+    const activeOverlay = React.useRef<OverlayCompletion | null>(null);
     const [size, setSize] = React.useState({ width: 0, height: 0 });
     const [overlay, setOverlay] = React.useState<Overlay | null>(null);
     const [playing, setPlaying] = React.useState(false);
     const signedIn = useOptionalAuth()?.isAuthenticated === true;
     const signedInRef = React.useRef(signedIn);
     signedInRef.current = signedIn;
-    const complete = React.useRef<(() => void) | null>(null);
-    const disposed = React.useRef(false);
-    const finish = React.useCallback(() => { complete.current?.(); complete.current = null; }, []);
     const handleLayout = React.useCallback((event: LayoutChangeEvent) => {
         const { width, height } = event.nativeEvent.layout;
         if (sizeRef.current.width === width && sizeRef.current.height === height) return;
         sizeRef.current = { width, height };
-        if (overlayActiveRef.current) {
+        if (activeOverlay.current) {
             setSize({ width, height });
         }
     }, []);
     React.useEffect(() => {
-        disposed.current = false;
         const controller = createNativeThemePreferenceTransitionController({
-            async captureSurface() {
+            captureSurface() {
                 const view = surface.current;
-                if (!view) return null;
-                const image = await captureNativeLayer(view);
-                if (disposed.current) {
-                    image?.dispose();
-                    return null;
-                }
-                return image;
+                return view ? captureNativeLayer(view) : null;
             },
             showOverlay(image, direction = 'sunrise') {
                 const horizon = signedInRef.current && isAtmosphereMomentOn(readAtmosphereMoments(), 'themeSwitch');
-                overlayActiveRef.current = true;
+                const completion: OverlayCompletion = { finish() {
+                    const resolve = completion.resolve;
+                    completion.resolve = undefined;
+                    resolve?.();
+                } };
+                activeOverlay.current = completion;
                 const latestSize = sizeRef.current;
                 setSize(prev => (prev.width === latestSize.width && prev.height === latestSize.height ? prev : latestSize));
                 // The switch applied before the overlay shows: its digits take the incoming theme's ink.
-                setOverlay({ image, direction, horizon, ink: readThemeRuntimeInk() });
+                setOverlay({ image, direction, horizon, ink: readThemeRuntimeInk(), onDone: completion.finish });
             },
             waitForFrame: () => new Promise<void>(resolve => requestAnimationFrame(() => resolve())),
-            animateOverlay: () => disposed.current ? undefined : new Promise<void>(resolve => {
-                complete.current = resolve;
-                setPlaying(true);
-            }),
+            animateOverlay() {
+                const completion = activeOverlay.current;
+                if (!completion) return;
+                return new Promise<void>(resolve => {
+                    completion.resolve = resolve;
+                    setPlaying(true);
+                });
+            },
             hideOverlay() {
-                overlayActiveRef.current = false;
+                activeOverlay.current?.finish();
+                activeOverlay.current = null;
                 setPlaying(false); setOverlay(null);
             },
             releaseSurface: image => image.dispose(),
         });
         const unregister = registerNativeThemePreferenceTransitionController(controller);
-        return () => { disposed.current = true; overlayActiveRef.current = false; unregister(); finish(); };
-    }, [finish]);
+        return () => { unregister(); controller.cancel(); };
+    }, []);
     return <View style={FLEX_ONE_STYLE} onLayout={handleLayout}>
         <View ref={surface} collapsable={false} style={FLEX_ONE_STYLE}>{props.children}</View>
         {overlay ? <View pointerEvents="none" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={StyleSheet.absoluteFill}>
             {overlay.horizon
-                ? <HorizonOverlay overlay={overlay} size={size} playing={playing} onDone={finish} />
-                : <ThemeWipeOverlay image={overlay.image} size={size} playing={playing} onDone={finish} />}
+                ? <HorizonOverlay overlay={overlay} size={size} playing={playing} onDone={overlay.onDone} />
+                : <ThemeWipeOverlay image={overlay.image} size={size} playing={playing} onDone={overlay.onDone} />}
         </View> : null}
     </View>;
 }
@@ -122,18 +123,18 @@ function HorizonOverlay({ overlay, size, playing, onDone }: Readonly<{
     playing: boolean;
     onDone: () => void;
 }>) {
-    const [loadError, setLoadError] = React.useState(false);
-    const onLoadError = React.useCallback(() => setLoadError(true), []);
+    const { direction, image } = overlay;
+    const [failedImage, setFailedImage] = React.useState<SkImage | null>(null);
+    const onLoadError = React.useCallback(() => setFailedImage(image), [image]);
     const env = useNativeMomentEnvironment(size.width, size.height, PixelRatio.get(), onLoadError);
     const environment = React.useRef(env);
     environment.current = env;
     const horizon = React.useMemo(createThemeHorizonGlyphSampler, []);
     const ink = React.useMemo(() => themeHorizonInk(overlay.ink), [overlay.ink]);
     const sampled = React.useRef<ReturnType<typeof horizon> | null>(null);
-    const [drawn, setDrawn] = React.useState(false);
-    const drawnRef = React.useRef(false);
+    const [drawnImage, setDrawnImage] = React.useState<SkImage | null>(null);
+    const drawnRef = React.useRef<SkImage | null>(null);
     const ready = env !== null && size.width > 0 && size.height > 0;
-    const { direction, image } = overlay;
     const duration = FURTHER_PLANET_MOMENT_TIMINGS.TH.DUR;
     const motion = React.useMemo<GlyphMotion>(() => {
         if (!playing) return null;
@@ -165,13 +166,13 @@ function HorizonOverlay({ overlay, size, playing, onDone }: Readonly<{
         drawGlyphs(canvas);
     }, size), [image, size]);
     const onPaint = React.useCallback(() => {
-        if (!sampled.current || drawnRef.current) return;
-        drawnRef.current = true;
-        setDrawn(true);
-    }, []);
-    React.useEffect(() => { if (playing && loadError) onDone(); }, [loadError, onDone, playing]);
+        if (!sampled.current || drawnRef.current === image) return;
+        drawnRef.current = image;
+        setDrawnImage(image);
+    }, [image]);
+    React.useEffect(() => { if (playing && failedImage === image) onDone(); }, [failedImage, image, onDone, playing]);
     return <>
-        {!drawn ? <CapturedTheme image={image} size={size} /> : null}
+        {drawnImage !== image ? <CapturedTheme image={image} size={size} /> : null}
         <GlyphSurface width={size.width} height={size.height} scene={scene} motion={motion}
             theme={direction === 'sunrise' ? 'light' : 'dark'} cell={themeHorizonGlyphCell}
             style={StyleSheet.absoluteFill} composePicture={composePicture} onPaint={onPaint} />

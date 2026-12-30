@@ -263,7 +263,11 @@ export async function previewDaemonServiceInstall(options: Readonly<{
     strategy,
     services: discoveredServices,
   });
-  const installedTarget = discoveredServices.find((service) => daemonServiceMatchesInstallTarget(service, target));
+  const exactTargets = discoveredServices.filter((service) => daemonServiceMatchesInstallTarget(service, target));
+  const installedTarget = exactTargets[0];
+  const survivingExactTargets = exactTargets.filter((service) =>
+    !conflictPlan.servicesToRemove.some((removedService) => removedService.path === service.path),
+  );
   const installedOptions = installedTarget ? readDaemonServicePreservedInstallOptions({ platform, path: installedTarget.path }) : null;
   const requestedIrohRelayConfig = resolveDaemonServiceIrohRelayConfig({ processEnv: process.env });
   const irohRelayConfig = requestedIrohRelayConfig.explicitlyConfigured
@@ -299,6 +303,7 @@ export async function previewDaemonServiceInstall(options: Readonly<{
     systemUser: options.systemUser,
     channel,
     targetMode,
+    strategy,
     darwinInstallMode,
     enablement: options.enablement,
     preserveRunningWhenDisabled: options.preserveRunningWhenDisabled,
@@ -324,23 +329,21 @@ export async function previewDaemonServiceInstall(options: Readonly<{
   let plan = buildPlan();
   // Compare the whole prior definition: only a login-trigger change can preserve Linux activity.
   const priorFile = installedTarget && options.autostart ? buildPlan(options.darwinInstallMode, { autostart: installedAutostart }).files[0] : null;
-  if (installedTarget && priorFile && options.restartRunningDaemon !== true
+  if (installedTarget && survivingExactTargets.includes(installedTarget) && priorFile && options.restartRunningDaemon !== true
     && priorFile.path === installedTarget.path && doesInstalledDaemonServiceDefinitionMatchExpected({ installedPath: installedTarget.path, expectedContents: priorFile.content })) {
     plan = buildPlan(options.darwinInstallMode, { autostart, triggerOnly: true });
   }
   const expectedInstalledFile = previewPlanFileForTarget({
     plan,
   });
-  const exactTargetMatchesExpectedDefinition = conflictPlan.exactTargetExists && (
+  const exactTargetMatchesExpectedDefinition = survivingExactTargets.length > 0 && (
     !expectedInstalledFile
-    || discoveredServices
-      .filter((service) => daemonServiceMatchesInstallTarget(service, target))
-      .some((service) => service.path === expectedInstalledFile.path
-        && service.windowsLauncherUpgradeNeeded !== true
-        && doesInstalledDaemonServiceDefinitionMatchExpected({
-          installedPath: service.path,
-          expectedContents: expectedInstalledFile.content,
-        }))
+    || survivingExactTargets.some((service) => service.path === expectedInstalledFile.path
+      && service.windowsLauncherUpgradeNeeded !== true
+      && doesInstalledDaemonServiceDefinitionMatchExpected({
+        installedPath: service.path,
+        expectedContents: expectedInstalledFile.content,
+      }))
   );
   // kickstart runs launchd's loaded definition, not a newly written plist.
   if (platform === 'darwin' && options.darwinInstallMode === 'kickstart'
@@ -368,6 +371,9 @@ function previewPlanFileForTarget(params: Readonly<{
       }
     : null;
 }
+
+/** `lingerRefused`: installed and running, but this account's services wait for a login after a restart. */
+export type DaemonServiceInstallOutcome = Readonly<{ lingerRefused?: true }>;
 
 export async function installDaemonService(options: Readonly<{
   platform?: SupportedPlatform;
@@ -406,7 +412,7 @@ export async function installDaemonService(options: Readonly<{
   beforeApply?: () => Promise<void>;
   commandFailureMode?: DaemonServiceCommandFailureMode;
   deadlineMs?: number;
-}> = {}): Promise<void> {
+}> = {}): Promise<DaemonServiceInstallOutcome> {
   const platformInput = options.platform ?? process.platform;
   const platform = resolveSupportedPlatform(platformInput);
   if (!platform) {
@@ -468,8 +474,8 @@ export async function installDaemonService(options: Readonly<{
       deadlineMs: options.deadlineMs,
     });
   };
-  if (!definitionPath) return await apply();
-  await withDesktopResourceOwnership({
+  if (!definitionPath) await apply();
+  else await withDesktopResourceOwnership({
     resourcePath: definitionPath, bundleId: options.desktopBundleId, preserve: options.preserveDesktopOwnership,
     operation: async () => {
       const exists = await lstat(definitionPath).then(() => true).catch((error: unknown) => {
@@ -480,9 +486,15 @@ export async function installDaemonService(options: Readonly<{
       return { value: undefined, created: !exists };
     },
   });
+  // A systemd user service that starts by itself still needs its account to linger: without that it waits for a login
+  // after a restart. Linger belongs to the account running this command, so another account's service is left alone.
+  const startsByItself = preview.plan.commands.some((command) => command.cmd === 'systemctl' && command.args.includes('enable'));
+  if (platform !== 'linux' || options.mode === 'system' || options.runCommands === false || !startsByItself || uid !== process.getuid?.()) return {};
+  const { keepUserServicesRunningWithoutLogin } = await import('./userServiceLinger');
+  return await keepUserServicesRunningWithoutLogin(options.deadlineMs) ? {} : { lingerRefused: true };
 }
 
-function resolveDaemonServiceInstallerStrategyFromEnv(processEnv: NodeJS.ProcessEnv): DaemonServiceInstallStrategy {
+export function resolveDaemonServiceInstallerStrategyFromEnv(processEnv: NodeJS.ProcessEnv): DaemonServiceInstallStrategy {
   const raw = String(processEnv.HAPPIER_INSTALLER_DAEMON_SERVICE_STRATEGY ?? '').trim().toLowerCase();
   if (raw === 'add') return 'add';
   if (raw === 'replace-ring') return 'replace-ring';

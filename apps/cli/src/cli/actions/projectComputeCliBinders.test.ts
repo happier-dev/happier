@@ -89,6 +89,15 @@ describe('Project compute CLI binders', () => {
     }
   });
 
+  it('binds accepted exit codes from the named Project script command', () => {
+    const argv = ['project', 'script', 'run', 'inspect', '--workspace-json', JSON.stringify(workspace)];
+    expect(composeCommand([...argv, '--success-exit-codes-json', '[0, 1]'])).toMatchObject({
+      ok: true, input: { selection: { kind: 'named', name: 'inspect' }, successExitCodes: [0, 1] },
+    });
+    expect(composeCommand([...argv, '--success-exit-codes-json', '[256]'])).toMatchObject({ ok: false });
+    expect(composeCommand(argv)).not.toHaveProperty('input.successExitCodes');
+  });
+
   it('preserves backwards-compatible `--selection-json` and `--choice-json` flags on projects.script.run and rejects duplicates', () => {
     const legacy = composeCommand([
       'project', 'script', 'run',
@@ -153,6 +162,20 @@ describe('Project compute CLI binders', () => {
         argv: [],
         cwd: '/repo',
       },
+    });
+  });
+
+  it('derives compute cwd from the canonical JSON checkout when mixed with CLI arguments', () => {
+    const baseArgs = ['project', 'compute', 'exec', '--input-json', JSON.stringify({ workspace })];
+    expect(composeCommand([...baseArgs, '--', 'pwd'])).toMatchObject({
+      ok: true, input: { workspace, executable: 'pwd', argv: [], cwd: '/repo' },
+    });
+    expect(composeCommand([...baseArgs, '--cwd', 'sub', '--on', 'worker-1', '--', 'pwd'])).toMatchObject({
+      ok: true, input: { workspace, executable: 'pwd', cwd: '/repo/sub',
+        choice: { kind: 'workers', destination: { kind: 'machine', machineId: 'worker-1' } } },
+    });
+    expect(composeCommand([...baseArgs, '--cwd', '/repo/other', '--', 'pwd'])).toMatchObject({
+      ok: true, input: { workspace, executable: 'pwd', cwd: '/repo/other' },
     });
   });
 
@@ -572,7 +595,7 @@ describe('Project compute CLI binders', () => {
     }
   });
 
-  it('supports --pool <poolId> on script run & compute exec, rejects conflicting placement flags, and resolves relative --cwd safely', async () => {
+  it('supports --pool, rejects conflicting placement flags, and preserves compute cwd spelling', async () => {
     const poolId = '00000000-0000-4000-8000-000000000001';
     const scriptOnPool = composeCommand([
       'project', 'script', 'run', 'test',
@@ -632,6 +655,12 @@ describe('Project compute CLI binders', () => {
     expect(bound).toMatchObject({ workspace, cwd: '/repo/subdir' });
 
     // Standalone CLI resolves relative --cwd after inferring workspace from cwd, and rejects traversal.
+    for (const cwd of ['notes ', '/repo/notes ']) {
+      expect.soft(composeCommand([
+        'project', 'compute', 'exec', '--cwd', cwd,
+        '--workspace-json', JSON.stringify(workspace), '--', 'pwd',
+      ])).toMatchObject({ ok: true, input: { cwd: '/repo/notes ' } });
+    }
     const execCommand = findCompiledActionCliCommand(['project', 'compute', 'exec', '--', 'pwd'])!;
     const calls: Array<Readonly<{ actionId: string; input: unknown }>> = [];
     const stdoutChunks: string[] = [];
@@ -661,15 +690,17 @@ describe('Project compute CLI binders', () => {
           resolveSessionTarget: async () => ({ ok: false as const, code: 'session_not_found' as const }),
         }),
       };
-      await runCompiledActionCliCommand({
-        command: execCommand,
-        argv: ['project', 'compute', 'exec', '--cwd', 'subdir', '--json', '--', 'pwd'],
-        deps: baseDeps,
-      });
-      expect(calls).toEqual([{
+      for (const cwd of ['subdir', 'notes ', '/repo/notes ']) {
+        await runCompiledActionCliCommand({
+          command: execCommand,
+          argv: ['project', 'compute', 'exec', '--cwd', cwd, '--json', '--', 'pwd'],
+          deps: baseDeps,
+        });
+      }
+      expect(calls).toEqual(['/repo/subdir', '/repo/notes ', '/repo/notes '].map(cwd => ({
         actionId: 'projects.compute.exec',
-        input: { workspace, executable: 'pwd', argv: [], cwd: '/repo/subdir' },
-      }]);
+        input: { workspace, executable: 'pwd', argv: [], cwd },
+      })));
 
       calls.length = 0;
       stdoutChunks.length = 0;
@@ -1002,6 +1033,41 @@ describe('Project compute CLI binders', () => {
     );
     expect(driveRelativeRes).toMatchObject({ ok: false, errorCode: 'invalid_action_input' });
     expect(executed).toEqual([]);
+  });
+
+  it('preserves compute cwd spelling in the direct and generic agent tools on a spaced checkout', async () => {
+    const spacedWorkspace = { ...workspace, rootPath: '/repo ' };
+    const resolved = resolveSessionDefaultWorkspaceAddress({
+      serverId: spacedWorkspace.serverId,
+      metadata: { workspaceId: spacedWorkspace.workspaceId, machineId: spacedWorkspace.machineId, path: spacedWorkspace.rootPath },
+    });
+    expect.soft(resolved).toEqual(spacedWorkspace);
+    const executed: unknown[] = [];
+    const bridge = createActionToolExecutorBridge({
+      surface: 'agent',
+      requiredDirectActionIds: ['projects.compute.exec'],
+      defaultSessionWorkspace: spacedWorkspace,
+      executor: {
+        execute: async (actionId, input) => {
+          executed.push(getActionSpec(actionId).inputSchema.parse(input));
+          return { ok: true, result: { accepted: true } };
+        },
+      },
+    });
+    const input = { executable: 'pwd', argv: [] };
+    expect.soft(await bridge.executeActionByToolName(
+      'projects_compute_exec', { ...input, cwd: 'notes ' }, 'session-1',
+    )).toMatchObject({ ok: true });
+    expect.soft(await bridge.executeActionByToolName(
+      'action_execute', { actionId: 'projects.compute.exec', input: { ...input, cwd: '/repo /notes ' } }, 'session-1',
+    )).toMatchObject({ ok: true });
+    expect.soft(await bridge.executeActionByToolName(
+      'projects_compute_exec', { ...input, cwd: '/repo/notes ' }, 'session-1',
+    )).toMatchObject({ ok: false, errorCode: 'outside_root' });
+    expect(executed).toEqual([
+      { ...input, workspace: spacedWorkspace, cwd: '/repo /notes ' },
+      { ...input, workspace: spacedWorkspace, cwd: '/repo /notes ' },
+    ]);
   });
 
   it('prevents cross-Home fallback in resolveSessionDefaultWorkspaceAddress when profile Home identity is known or snapshot scope mismatches', async () => {

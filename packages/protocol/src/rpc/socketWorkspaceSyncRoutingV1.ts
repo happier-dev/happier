@@ -10,6 +10,7 @@ import { SessionInputCausalPermissionAuthorityV1Schema } from '../sessions/messa
 import { ActionRequestAttributionV1Schema } from '../actions/actionRequestAttributionSchemaV1.js';
 import { SocketRpcMachineAdmissionContextV1Schema } from '../machines/machineAccessV1.js';
 import { ManagedWorkspaceRefV2WriteSchema } from '../workspaces/workspaceRefV1.js';
+import { WorkspacePathSpellingV1Schema } from '../workspaces/workspacePathSpellingV1.js';
 
 export const SessionActionRpcOriginV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
@@ -51,7 +52,7 @@ export const WorkspaceSyncTargetRoutingV1Schema = lazyZodSchema(() => z.strictOb
   targetMachineId: z.string().check(z.trim(), z.minLength(1)),
   /** The managed Machine behind this controller that holds the target folder. */
   targetManaged: z.optional(z.pick(ManagedWorkspaceRefV2WriteSchema, { managedId: true, controller: true })),
-  targetRootPath: z.string().check(z.trim(), z.minLength(1)),
+  targetRootPath: WorkspacePathSpellingV1Schema,
   targetContext: WorkspaceSyncSourceContextV1Schema,
 }));
 export type WorkspaceSyncTargetRoutingV1 = Readonly<z.infer<typeof WorkspaceSyncTargetRoutingV1Schema>>;

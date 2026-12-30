@@ -76,7 +76,7 @@ describe('cold destination Home through boot and root redirect admission', () =>
         const href = `${origin}${documentPath}${query.size ? `?${query}` : ''}#retained-target`;
         vi.stubGlobal('window', {
             localStorage: globalThis.localStorage,
-            location: { href, origin, hostname: new URL(origin).hostname },
+            location: { href, origin, hostname: new URL(origin).hostname, assign: vi.fn() },
             history: { replaceState: vi.fn() },
             __HAPPIER_WEB_RUNTIME_CONFIG__: { organizationPolicyJson },
         });
@@ -289,7 +289,7 @@ describe('cold destination Home through boot and root redirect admission', () =>
         } finally { await screen.unmount(); }
     });
 
-    it.each([
+    it.each<{ label: string; params: Record<string, string>; options: { switchHome?: boolean } }>([
         { label: 'another Home', params: {}, options: { switchHome: true } },
         { label: 'another Account', params: { accountId: 'account-b' }, options: {} },
     ])('settles at Home after $label', async ({ params, options }) => {
@@ -389,6 +389,10 @@ describe('cold destination Home through boot and root redirect admission', () =>
             expect(screen.findByTestId('root-destination-unknown-home')).not.toBeNull();
             expect(screen.findByTestId('root-destination-unknown-home-action')).not.toBeNull();
             expect(screen.findByTestId('root-destination-unknown-home-reason')).toBeNull();
+            // The refused boot left this document signed out: only a fresh load returns to the saved sign-in.
+            await screen.pressByTestIdAsync('root-destination.back');
+            expect(window.location.assign).toHaveBeenCalledExactlyOnceWith('/');
+            expect(navigation.replace).not.toHaveBeenCalled();
             expect(screen.findAllByType('Redirect' as never)).toHaveLength(0);
             expect(protectedMount).not.toHaveBeenCalled();
             expect(networkReads).not.toHaveBeenCalled();

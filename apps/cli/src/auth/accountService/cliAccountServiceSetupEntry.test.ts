@@ -13,6 +13,16 @@ import {
   getHomeLoginAdmissionId,
   type HomeLoginAssertionV1,
 } from '@happier-dev/protocol/auth/accountDirectory';
+import {
+  ACCOUNT_RECOVERY_HISTORY_PATH_V1,
+  computeAccountRecoveryHistoryDigestV1,
+  createAccountRecoveryRotationPossessionSigningInputV1,
+} from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
+import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import { sealHomeEnrollmentTokenOther } from '@happier-dev/protocol/crypto/homeEnrollmentTokenOther';
 import { readHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
@@ -20,11 +30,12 @@ import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/enc
 import { sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { deriveAccountXWingDraft11PublicKey, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import axios from 'axios';
 import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 
 import { configuration, reloadConfiguration } from '@/configuration';
-import { readStoredCredentials, updateSettings, writeCredentialsTokenOnly, type StoredCredentials } from '@/persistence';
+import { readStoredCredentialCustodyForServerId, readStoredCredentials, updateSettings, writeCredentialsTokenOnly, type StoredCredentials } from '@/persistence';
 import { captureConsoleText } from '@/testkit/logger/captureOutput';
 import { setStdioTtyForTest } from '@/testkit/process/stdio';
 import {
@@ -92,6 +103,7 @@ vi.mock('./cliAuthEntryClient', () => ({
 vi.mock('@/auth/terminalAuthEnrollmentRuntime', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/auth/terminalAuthEnrollmentRuntime')>();
   return {
+    ...actual,
     acquireTerminalAuthEnrollmentRuntime: (...args: Parameters<typeof actual.acquireTerminalAuthEnrollmentRuntime>) =>
       'descriptor' in args[0] && !args[0].descriptor
         ? actual.acquireTerminalAuthEnrollmentRuntime(...args)
@@ -335,6 +347,8 @@ async function configureProductionJourney(options: Readonly<{
   accountContentPrivateKey?: Uint8Array;
   accountContentRoot?: Uint8Array;
   directoryLabel?: AccountDirectoryHomeEntryV1['label'];
+  sameServiceProvision?: boolean;
+  directorySignIn?: (path: string, init?: RequestInit) => Response | undefined;
   selection?: 'explicit' | 'preferred' | 'sole' | 'chooser';
   authenticatedObservationProvenance?: 'authenticated' | 'public';
   /** Redeem on the first attempt instead of requiring Home approval first. */
@@ -358,15 +372,19 @@ async function configureProductionJourney(options: Readonly<{
   setModeStatus(status: number): void;
   setAuthenticatedObservationProvenance(provenance: 'authenticated' | 'public'): void;
 }>> {
+  const service = options.sameServiceProvision
+    ? { ...accountService, endpoint: home.canonicalServerUrl, canonicalServerUrl: home.canonicalServerUrl,
+        serverIdentityId: home.homeServerIdentityId }
+    : accountService;
   const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-approval-'));
   roots.push(happyHomeDir);
   process.env.HAPPIER_HOME_DIR = happyHomeDir;
   reloadConfiguration();
   const activeServerIdBeforeJourney = configuration.activeServerId;
   const session = createCliAccountServiceSessionOwner({ happyHomeDir });
-  await session.selectService(accountService);
-  await session.replaceCredential({
-    service: accountService,
+  await session.selectService(service);
+  if (!options.directorySignIn) await session.replaceCredential({
+    service,
     credential: {
       token: 'account-service-token',
       ...(options.accountContentPrivateKey
@@ -378,11 +396,16 @@ async function configureProductionJourney(options: Readonly<{
 
   let authenticatedObservationProvenance = options.authenticatedObservationProvenance ?? 'authenticated';
   fetchServerFeaturesSnapshotMock.mockImplementation(async (input: Readonly<{ serverUrl: string; token?: string }>) => {
-    if (input.serverUrl === accountService.endpoint) {
+    if (input.serverUrl === service.endpoint) {
+      if (options.sameServiceProvision) {
+        const ready = readyAccountServiceFeatures(service, service.serverIdentityId, 'provision');
+        return { ...ready, features: { ...ready.features, homeConnectionDescriptor: home.connectionDescriptor } };
+      }
+      if (options.directorySignIn) return readyAccountServiceFeatures(service);
       return {
         status: 'ready',
         provenance: 'authenticated',
-        serverIdentityId: accountService.serverIdentityId,
+        serverIdentityId: service.serverIdentityId,
         features: {
           features: {},
           capabilities: {
@@ -396,8 +419,8 @@ async function configureProductionJourney(options: Readonly<{
                 publicKeyBase64Url: 'A'.repeat(43),
               },
             },
-            server: { canonicalServerUrl: accountService.canonicalServerUrl },
-            ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: accountService.serverIdentityId },
+            server: { canonicalServerUrl: service.canonicalServerUrl },
+            ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: service.serverIdentityId },
             auth: { methods: [{ id: 'key_challenge', actions: [{ id: 'provision', enabled: true, mode: 'keyed' }] }], keyChallenge: { v2: true } },
             oauth: { providers: {} },
           },
@@ -450,6 +473,8 @@ async function configureProductionJourney(options: Readonly<{
     const url = String(urlInput);
     const path = new URL(url).pathname;
     options.requests?.push(path);
+    const signInResponse = options.directorySignIn?.(path, init);
+    if (signInResponse) return signInResponse;
     const redirected = new URL(url).origin === 'https://other.example.test';
     if (path === options.redirectPath && !redirected) {
       return new Response(null, { status: 307, headers: { Location: `https://other.example.test${path}` } });
@@ -485,7 +510,7 @@ async function configureProductionJourney(options: Readonly<{
       return Response.json({
         v: 1,
         purpose: 'happier.home-login',
-        issuerServerIdentityId: accountService.serverIdentityId,
+        issuerServerIdentityId: service.serverIdentityId,
         issuerSubjectId: 'account-1',
         audienceHomeServerIdentityId: home.homeServerIdentityId,
         credentialDestinationDigestBase64Url: createHomeCredentialDestinationDigestV1(home.connectionDescriptor),
@@ -623,7 +648,7 @@ describe('production CLI Account Service approval continuation', () => {
     authAndSetupMachineIfNeededMock.mockClear();
     registerMachineWithAuthenticatedHomeRuntimeMock.mockClear();
     closeHomeTransportMock.mockClear();
-    promptMultipleChoiceMock.mockClear();
+    promptMultipleChoiceMock.mockReset();
     authenticateCliAccountServiceMock.mockClear();
     runCliAccountServiceHomeEntryMock.mockReset().mockImplementation(
       (...args) => runCliAccountServiceHomeEntryActual.fn!(...args),
@@ -704,60 +729,171 @@ describe('production CLI Account Service approval continuation', () => {
     )?.name).toBe('Private Home');
   });
 
-  it('refuses a Plain Directory Home label under the captured E2EE Account mode before enrollment', async () => {
-    const accountContentPrivateKey = new Uint8Array(32).fill(43);
+  it('uses recovered Directory history to open the existing Home name during setup', async () => {
+    const oldSecret = new Uint8Array(32).fill(42);
+    const recoverySecret = new Uint8Array(32).fill(43);
+    const predecessorRoot = deriveAccountContentRootV2(oldSecret);
+    const currentRoot = deriveAccountContentRootV2(recoverySecret);
+    const signingSeed = deriveAccountSigningSeedV2(recoverySecret);
+    const locator = tweetnacl.sign.keyPair.fromSeed(oldSecret).publicKey;
+    const legacyContentKey = new Uint8Array(32).fill(41);
+    const scope = { homeId: accountService.serverIdentityId, accountId: 'account-1', locator };
+    const capsule = sealAccountRecoveryHistoryV1({ scope, recoverySecret, legacyContentKey, legacySecretboxKey: oldSecret,
+      predecessorContentRoots: [predecessorRoot], randomBytes: tweetnacl.randomBytes });
+    const jwt = (kind: string) => `e30.${Buffer.from(JSON.stringify({ sub: scope.accountId, extras: { kind } })).toString('base64url')}.signature`;
+    const binding = { v: 2 as const, homeId: scope.homeId, accountId: scope.accountId, ed25519Pk: encodeBase64(locator, 'base64url'),
+      mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url'),
+      xWingDraft11Pk: encodeBase64(await deriveAccountXWingDraft11PublicKey(currentRoot), 'base64url'),
+      previousBindingDigest: computeAccountRecoveryHistoryDigestV1(predecessorRoot),
+      historyDigest: computeAccountRecoveryHistoryDigestV1(capsule), expectedPasswordRevision: null, passwordEnvelopeDigest: null };
+    const possessionSignature = encodeBase64(await signAccountMlDsa65(createAccountRecoveryRotationPossessionSigningInputV1(binding),
+      signingSeed, tweetnacl.randomBytes), 'base64url');
+    authenticateCliAccountServiceMock.mockImplementation(async (auth, deps) =>
+      await authenticateCliAccountServiceActual.fn!(auth as Parameters<NonNullable<typeof authenticateCliAccountServiceActual.fn>>[0],
+        deps as Parameters<NonNullable<typeof authenticateCliAccountServiceActual.fn>>[1]));
     const harness = await configureProductionJourney({
-      immediateRedemption: true,
-      accountContentPrivateKey,
-      directoryEncryptionMode: 'e2ee',
-      directoryLabel: plainDirectoryLabel('Stale Home label'),
+      immediateRedemption: true, directoryEncryptionMode: 'e2ee',
+      directoryLabel: await encryptedDirectoryLabelForAccountKey(legacyContentKey, predecessorRoot),
+      directorySignIn(path, init) {
+        if (path.endsWith('/challenge')) return Response.json({
+          challengeId: 'rotation-directory-challenge', nonce: 'bm9uY2U',
+          audience: { origin: accountService.canonicalServerUrl, serverIdentityId: accountService.serverIdentityId },
+          issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        });
+        if (path === '/v1/auth/account-directory') return Response.json({ token: jwt('account_directory') });
+        if (path === '/v1/auth') return Response.json({ token: jwt('terminal') });
+        if (path === ACCOUNT_RECOVERY_HISTORY_PATH_V1) {
+          expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${jwt('terminal')}`);
+          return Response.json({ binding, possessionSignature, historyCapsule: encodeBase64(capsule, 'base64url') });
+        }
+        return undefined;
+      },
+    });
+    await expect(runCliAccountServiceSetupEntry({
+      endpoint: accountService.endpoint, promptInputFn: async () => 'k',
+      promptSecretInputFn: async () => formatRecoveryKey(recoverySecret, locator),
+      timeoutMs: 10_000, continueMachineAndService: harness.continueMachineAndService,
+    })).resolves.toMatchObject({ kind: 'home_entered', homeServerIdentityId: home.homeServerIdentityId });
+    expect((await listServerProfiles()).find(
+      profile => profile.homeConnectionDescriptor?.homeServerIdentityId === home.homeServerIdentityId,
+    )?.name).toBe('Private Home');
+  });
+
+  it('preserves the account-mode refusal for a retained Directory credential before enrollment', async () => {
+    const harness = await configureProductionJourney({
+      accountContentPrivateKey: new Uint8Array(32).fill(43),
+      directoryEncryptionMode: 'plain',
     });
 
     await expect(runCliAccountServiceSetupEntry({
       endpoint: accountService.endpoint,
-      promptInputFn: async () => 'k',
-      promptSecretInputFn: async () => encodeBase64(new Uint8Array(32), 'base64url'),
       timeoutMs: 10_000,
       continueMachineAndService: harness.continueMachineAndService,
-    })).resolves.toEqual({ kind: 'account_service_unavailable' });
+    })).rejects.toMatchObject({
+      code: 'account_mode_downgrade_unverified',
+      message: expect.stringContaining('sign-in service'),
+    });
 
     expect(harness.assertionRequestCount()).toBe(0);
     expect(acquireTerminalAuthEnrollmentRuntimeMock).not.toHaveBeenCalled();
   });
 
-  it('uses a transient neutral label only for a null Directory bootstrap marker', async () => {
-    const harness = await configureProductionJourney({ immediateRedemption: true, directoryLabel: null });
+  it.each(['plain', 'e2ee'] as const)('uses the address for a Home with no Directory label on a saved %s sign-in', async (mode) => {
+    const requests: string[] = [];
+    const harness = await configureProductionJourney({ immediateRedemption: true, directoryEncryptionMode: mode, directoryLabel: null, requests });
 
     await expect(runCliAccountServiceSetupEntry({
-      endpoint: accountService.endpoint,
-      promptInputFn: async () => 'k',
-      promptSecretInputFn: async () => encodeBase64(new Uint8Array(32), 'base64url'),
+      timeoutMs: 10_000,
+      continueMachineAndService: harness.continueMachineAndService,
+    })).resolves.toMatchObject({ kind: 'home_entered', homeServerIdentityId: home.homeServerIdentityId });
+
+    expect(requests.filter(path => path === '/v1/account-directory/me')).toHaveLength(1);
+    expect(requests.filter(path => path === '/v1/account-directory/homes')).toHaveLength(1);
+    expect((await listServerProfiles()).find(
+      (profile) => profile.homeConnectionDescriptor?.homeServerIdentityId === home.homeServerIdentityId,
+    )?.name).toBe(new URL(home.canonicalServerUrl).hostname);
+  });
+
+  it('lists Homes after certificate sign-in and only requests material when entering the encrypted Home', async () => {
+    const requests: string[] = [];
+    const harness = await configureProductionJourney({
+      selection: 'chooser',
+      immediateRedemption: true,
+      mode: 'e2ee',
+      directoryEncryptionMode: 'e2ee',
+      directoryLabel: await encryptedDirectoryLabelForAccountKey(new Uint8Array(32).fill(47)),
+      requests,
+      directorySignIn: (path) => path === '/v1/auth/mtls'
+        ? Response.json({ success: true, token: 'account-service-token' })
+        : undefined,
+    });
+    fetchCliHomeAuthEntryMock.mockResolvedValue({
+      kind: 'ready',
+      projection: {
+        v: 1, scope: { kind: 'home' }, state: 'ready',
+        actions: [{ kind: 'authenticate', origin: 'home', methodId: 'mtls', action: 'login', mode: 'keyed', presentation: { displayName: 'Certificate' } }],
+        autoRedirect: { methodId: 'mtls', action: 'login', mode: 'keyed' },
+      },
+    });
+    const signIn = authenticateCliAccountServiceActual.fn!;
+    const promptSecretInputFn = vi.fn(async () => { throw new Error('Unexpected Account Service unlock'); });
+    const input = {
+      promptInputFn: async () => '1',
+      promptSecretInputFn,
+      timeoutMs: 10_000,
+      continueMachineAndService: harness.continueMachineAndService,
+    };
+    const previousAuth = authenticateCliAccountServiceMock.getMockImplementation();
+    const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    authenticateCliAccountServiceMock.mockImplementation((auth, deps) =>
+      signIn(auth as Parameters<typeof signIn>[0], deps as Parameters<typeof signIn>[1]));
+    try {
+      promptMultipleChoiceMock.mockResolvedValueOnce('cancel');
+      await expect(runCliAccountServiceSetupEntry(input)).resolves.toEqual({ kind: 'cancelled' });
+      expect(harness.assertionRequestCount()).toBe(0);
+      expect(promptMultipleChoiceMock.mock.calls[0]?.[0]).toContain(home.canonicalServerUrl);
+      expect(stdout.mock.calls.map(([line]) => String(line)).join('')).toMatch(/listed by address/i);
+
+      promptMultipleChoiceMock.mockResolvedValueOnce(home.homeServerIdentityId);
+      await expect(runCliAccountServiceSetupEntry(input)).resolves.toMatchObject({
+        kind: 'home_material_required',
+        homeServerIdentityId: home.homeServerIdentityId,
+        reason: 'missing_material',
+      });
+      expect(requests.filter(path => path === '/v1/auth/mtls')).toHaveLength(1);
+      expect(requests.filter(path => path === '/v1/account-directory/homes')).toHaveLength(2);
+      expect(harness.assertionRequestCount()).toBe(1);
+      expect(promptSecretInputFn).not.toHaveBeenCalled();
+      expect(registerMachineWithAuthenticatedHomeRuntimeMock).not.toHaveBeenCalled();
+    } finally {
+      stdout.mockRestore();
+      authenticateCliAccountServiceMock.mockReset();
+      if (previousAuth) authenticateCliAccountServiceMock.mockImplementation(previousAuth);
+    }
+  });
+
+  it.each(['wrong mode', 'missing recipient envelope'] as const)('uses the address when a Directory label has %s', async (reason) => {
+    const accountContentPrivateKey = new Uint8Array(32).fill(43);
+    const encrypted = reason === 'missing recipient envelope'
+      ? await encryptedDirectoryLabelForAccountKey(accountContentPrivateKey)
+      : null;
+    const harness = await configureProductionJourney({
+      immediateRedemption: true,
+      accountContentPrivateKey,
+      directoryEncryptionMode: 'e2ee',
+      directoryLabel: encrypted
+        ? { ...encrypted, recipientEnvelope: null }
+        : plainDirectoryLabel('Stale Home label'),
+    });
+
+    await expect(runCliAccountServiceSetupEntry({
       timeoutMs: 10_000,
       continueMachineAndService: harness.continueMachineAndService,
     })).resolves.toMatchObject({ kind: 'home_entered', homeServerIdentityId: home.homeServerIdentityId });
 
     expect((await listServerProfiles()).find(
       (profile) => profile.homeConnectionDescriptor?.homeServerIdentityId === home.homeServerIdentityId,
-    )?.name).toBe('Home');
-  });
-
-  it('fails closed before enrollment when an E2EE Directory label lacks this reader envelope', async () => {
-    const encrypted = await encryptedDirectoryLabelForAccountKey(new Uint8Array(32).fill(47));
-    const harness = await configureProductionJourney({
-      immediateRedemption: true,
-      directoryLabel: { ...encrypted, recipientEnvelope: null },
-    });
-
-    await expect(runCliAccountServiceSetupEntry({
-      endpoint: accountService.endpoint,
-      promptInputFn: async () => 'k',
-      promptSecretInputFn: async () => encodeBase64(new Uint8Array(32), 'base64url'),
-      timeoutMs: 10_000,
-      continueMachineAndService: harness.continueMachineAndService,
-    })).resolves.toEqual({ kind: 'account_service_unavailable' });
-
-    expect(harness.assertionRequestCount()).toBe(0);
-    expect(acquireTerminalAuthEnrollmentRuntimeMock).not.toHaveBeenCalled();
+    )?.name).toBe(new URL(home.canonicalServerUrl).hostname);
   });
 
   it.each([
@@ -775,14 +911,8 @@ describe('production CLI Account Service approval continuation', () => {
       timeoutMs: 10_000,
       continueMachineAndService: harness.continueMachineAndService,
     })).resolves.toMatchObject({ kind: 'home_entered', homeServerIdentityId: home.homeServerIdentityId });
-    // A stored credential is first validated through `/me`; the directory
-    // read then captures that same endpoint's persisted mode for label opening.
-    const redirectCount = redirectPath === '/v1/account-directory/me' ? 2 : 1;
-    expect(requests.filter(path => path === redirectPath)).toHaveLength(redirectCount * 2);
-    expect(redirectedRequests).toEqual(Array.from({ length: redirectCount }, () => ({
-      authorizationPresent: false,
-      bodyPresent: false,
-    })));
+    expect(requests.filter(path => path === redirectPath)).toHaveLength(2);
+    expect(redirectedRequests).toEqual([{ authorizationPresent: false, bodyPresent: false }]);
     expect(harness.continueMachineAndService).toHaveBeenCalledOnce();
   });
 
@@ -1010,6 +1140,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-self-carrier-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     const descriptor = {
       v: 1 as const,
       homeServerIdentityId: accountService.serverIdentityId,
@@ -1091,10 +1222,36 @@ describe('production CLI Account Service approval continuation', () => {
     expect(authenticateCliAccountServiceMock).not.toHaveBeenCalled();
   });
 
+  it('signs in directly to a private HTTP Home that is its own sign-in service', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-private-home-'));
+    roots.push(happyHomeDir);
+    process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
+    const homeUrl = 'http://10.200.95.2:3005';
+    const snapshot = readyAccountServiceFeatures({ ...accountService, canonicalServerUrl: homeUrl });
+    fetchServerFeaturesSnapshotMock.mockResolvedValue({
+      ...snapshot,
+      features: { ...snapshot.features, signInService: { v: 1, mode: 'self' } },
+    });
+
+    await expect(runCliAccountServiceSetupEntry({
+      context: {
+        kind: 'explicit',
+        target: { kind: 'https_url', url: homeUrl },
+      },
+      promptInputFn: async () => 'd',
+    })).resolves.toEqual({ kind: 'direct_home_selected' });
+    // A plain private address can't be a sign-in service, so there is nothing to choose.
+    expect(promptMultipleChoiceMock).not.toHaveBeenCalled();
+    expect(fetchCliHomeAuthEntryMock).toHaveBeenCalledWith(expect.objectContaining({ serverUrl: homeUrl, purpose: 'home' }));
+    expect(authenticateCliAccountServiceMock).not.toHaveBeenCalled();
+  });
+
   it('requires an explicit targeted choice before reading a valid stored service credential', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-target-choice-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     const session = createCliAccountServiceSessionOwner({ happyHomeDir });
     await session.selectService(accountService);
     await session.replaceCredential({ service: accountService, credential: { token: 'stored-service-token' } });
@@ -1171,6 +1328,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-home-policy-selection-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     const session = createCliAccountServiceSessionOwner({ happyHomeDir });
     await session.selectService(accountService);
     await session.replaceCredential({ service: accountService, credential: { token: 'device-service-token' } });
@@ -1275,6 +1433,99 @@ describe('production CLI Account Service approval continuation', () => {
       homeServerIdentityId: home.homeServerIdentityId,
       selection: 'explicit',
     });
+  });
+
+  it.each([
+    { signOut: 'confirmed', answerLost: false },
+    { signOut: 'unavailable', answerLost: false },
+    { signOut: 'confirmed', answerLost: true },
+  ] as const)('connects the same Home terminal after creating an Account key (old sign-out $signOut, answer lost $answerLost)', async ({ signOut, answerLost }) => {
+    const homeToken = createJwtWithSub('account-1', 'restricted-home');
+    const accountToken = createJwtWithSub('account-1', 'recovery-account');
+    const challenge = {
+      challengeId: 'fresh-account-key-challenge', nonce: 'bm9uY2U',
+      audience: { origin: home.canonicalServerUrl, serverIdentityId: home.homeServerIdentityId },
+      issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+    let provisionedPublicKey: string | undefined;
+    let keyQuestions = 0;
+    authenticateCliAccountServiceMock.mockImplementation(async (auth, deps) =>
+      await authenticateCliAccountServiceActual.fn!(
+        auth as Parameters<NonNullable<typeof authenticateCliAccountServiceActual.fn>>[0],
+        deps as Parameters<NonNullable<typeof authenticateCliAccountServiceActual.fn>>[1],
+      ));
+    const harness = await configureProductionJourney({
+      sameServiceProvision: true, directoryLabel: null, mode: 'e2ee', directoryEncryptionMode: 'e2ee', immediateRedemption: true, homeToken,
+      directorySignIn(path, init) {
+        if (path === '/v1/auth/account-directory/challenge') return Response.json(challenge);
+        if (path === '/v1/auth/account-directory') {
+          const body = JSON.parse(String(init?.body));
+          if (body.requireExistingAccount) {
+            keyQuestions += 1;
+            // Unreachable at first, so the person sees the key and is asked to check again.
+            if (keyQuestions === 1) throw new TypeError('fetch failed');
+            if (body.proofSuite === 'ml-dsa-65') return Response.json({ error: 'Invalid signature' }, { status: 401 });
+            expect(body.publicKey).toBe(provisionedPublicKey);
+            return Response.json({ token: createJwtWithSub('account-1', 'directory') });
+          }
+          provisionedPublicKey = body.publicKey;
+          if (answerLost) throw new TypeError('fetch failed');
+          return Response.json({ token: createJwtWithSub('account-1', 'directory') });
+        }
+        return undefined;
+      },
+    });
+    const signOutRequests: { url: string; authorization: unknown }[] = [];
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+      if (url.endsWith(ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1)) {
+        signOutRequests.push({ url, authorization: config?.headers?.Authorization });
+        if (signOut === 'unavailable') throw new Error('Sign-out transport unavailable');
+        return { status: 200, data: { status: 'signed_out' } };
+      }
+      if (url === `${home.canonicalServerUrl}/v1/auth/challenge`) return { status: 200, data: challenge };
+      if (url === `${home.canonicalServerUrl}/v1/auth`) {
+        expect(provisionedPublicKey).toBeTruthy();
+        expect(body).toMatchObject({ publicKey: provisionedPublicKey, requireExistingAccount: true });
+        expect(body).not.toHaveProperty('credentialKind', 'terminal');
+        if (body && typeof body === 'object' && 'proofSuite' in body && body.proofSuite === 'ml-dsa-65') return { status: 401, data: { error: 'Invalid signature' } };
+        return { status: 200, data: { token: accountToken } };
+      }
+      return { status: 404, data: {} };
+    });
+    const get = vi.spyOn(axios, 'get').mockResolvedValue({ status: 404, data: {} });
+    const promptSecretInputFn = vi.fn(async () => { throw new Error('No second recovery-key prompt expected'); });
+    promptMultipleChoiceMock.mockResolvedValueOnce('key:provision:keyed');
+    const output = captureConsoleText();
+    try {
+      const outcome = await runCliAccountServiceSetupEntry({
+        endpoint: home.canonicalServerUrl, promptSecretInputFn,
+        promptInputFn: async (question) => question.startsWith('Check again') ? 'y' : 'n',
+        timeoutMs: 10_000, continueMachineAndService: harness.continueMachineAndService,
+      });
+      expect(outcome).toMatchObject({ kind: 'home_entered', homeServerIdentityId: home.homeServerIdentityId });
+      if (outcome.kind !== 'home_entered') throw new Error('Expected the Home profile created by setup');
+      expect(promptSecretInputFn).not.toHaveBeenCalled();
+      expect(output.text().match(/Account recovery key:/gu)).toHaveLength(1);
+      expect(keyQuestions).toBe(answerLost ? 3 : 0);
+      expect(registerMachineWithAuthenticatedHomeRuntimeMock).toHaveBeenCalledWith(expect.objectContaining({
+        credentials: { token: accountToken, encryption: expect.objectContaining({ type: 'dataKey' }) },
+        runtimeOrigin: home.canonicalServerUrl,
+      }));
+      expect(await readStoredCredentialCustodyForServerId(outcome.profileId)).toMatchObject({
+        token: accountToken, encryption: { type: 'dataKey' },
+      });
+      expect(harness.continueMachineAndService).toHaveBeenCalledWith({
+        profileId: outcome.profileId, homeServerIdentityId: home.homeServerIdentityId,
+      });
+      expect(signOutRequests).toEqual([{
+        url: `${home.canonicalServerUrl}${ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1}`,
+        authorization: `Bearer ${homeToken}`,
+      }]);
+    } finally {
+      output.restore();
+      post.mockRestore();
+      get.mockRestore();
+    }
   });
 
   it('retains the Home bearer and returns material recovery for an E2EE Home without material', async () => {
@@ -1423,7 +1674,7 @@ describe('production CLI Account Service approval continuation', () => {
     expect(registerMachineWithAuthenticatedHomeRuntimeMock).not.toHaveBeenCalled();
   });
 
-  it('commits the verified Home bearer before a failed mode read and retries only material readiness', async () => {
+  it('continues once after retrying material readiness even if releasing the Home connection fails', async () => {
     const harness = await configureProductionJourney({ modeStatus: 503 });
     const result = runCliAccountServiceSetupEntry({
       endpoint: accountService.endpoint,
@@ -1453,6 +1704,7 @@ describe('production CLI Account Service approval continuation', () => {
     harness.setModeStatus(200);
     if (failed.kind !== 'failure' || !failed.retry) throw new Error('Expected material retry continuation');
     const acquisitionsBeforeRetry = acquireTerminalAuthEnrollmentRuntimeMock.mock.calls.length;
+    closeHomeTransportMock.mockRejectedValueOnce(new Error('Home connection close failed'));
     const retried = await failed.retry();
     expect(acquireTerminalAuthEnrollmentRuntimeMock).toHaveBeenCalledTimes(acquisitionsBeforeRetry + 1);
     expect(harness.modeRequests).toHaveLength(2);
@@ -1825,6 +2077,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-method-selection-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     fetchServerFeaturesSnapshotMock.mockResolvedValue({
       status: 'ready',
       provenance: 'authenticated',
@@ -1869,6 +2122,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-method-presentation-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     fetchServerFeaturesSnapshotMock.mockResolvedValue({
       status: 'ready',
       provenance: 'authenticated',
@@ -1895,6 +2149,7 @@ describe('production CLI Account Service approval continuation', () => {
                 actions: [
                   { id: 'login', enabled: true, mode: 'keyless' },
                   { id: 'provision', enabled: true, mode: 'keyed' },
+                  { id: 'provision', enabled: true, mode: 'keyless' },
                 ],
                 ui: { displayName: 'GitHub Enterprise' },
               },
@@ -1911,7 +2166,8 @@ describe('production CLI Account Service approval continuation', () => {
     authenticateCliAccountServiceMock.mockResolvedValue({ kind: 'failed' });
     promptMultipleChoiceMock.mockImplementationOnce(async (message: string) => {
       expect(message).toContain('Continue with GitHub Enterprise');
-      expect(message).toContain('New here? Continue with GitHub Enterprise');
+      expect(message).toContain('New here? Continue with GitHub Enterprise (with end-to-end encryption)');
+      expect(message).toContain('New here? Continue with GitHub Enterprise (without encryption)');
       expect(message).toContain('Use an account key');
       expect(message).toContain('Continue with Google Workspace');
       expect(message.indexOf('Continue with GitHub Enterprise')).toBeLessThan(message.indexOf('Use an account key'));
@@ -1938,6 +2194,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-key-provision-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     fetchServerFeaturesSnapshotMock.mockResolvedValue(
       readyAccountServiceFeatures(accountService, accountService.serverIdentityId, 'provision'),
     );
@@ -1966,6 +2223,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-persisted-selection-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     const session = createCliAccountServiceSessionOwner({ happyHomeDir });
     const previouslyAdvertisedService = {
       ...accountService,
@@ -2014,6 +2272,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-session-reuse-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     const session = createCliAccountServiceSessionOwner({ happyHomeDir });
     await session.selectService(accountService);
     await session.replaceCredential({
@@ -2049,10 +2308,95 @@ describe('production CLI Account Service approval continuation', () => {
     });
   });
 
+  it('carries the chosen service from an encrypted browser return into account-key sign-in', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-browser-return-'));
+    roots.push(happyHomeDir);
+    process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
+    const ready = readyAccountServiceFeatures(accountService);
+    fetchServerFeaturesSnapshotMock.mockResolvedValue({
+      ...ready,
+      features: { ...ready.features, capabilities: {
+        ...ready.features.capabilities,
+        auth: { ...ready.features.capabilities.auth, methods: [
+          { id: 'github', actions: [{ id: 'login', enabled: true, mode: 'keyless' }] },
+          ...ready.features.capabilities.auth.methods,
+        ] },
+        oauth: { providers: { github: { configured: true, enabled: true } } },
+      } },
+    });
+    promptMultipleChoiceMock.mockResolvedValueOnce('provider:github:login:keyless');
+    const requests: URL[] = [];
+    const keyToken = createJwtWithSub('account-1', 'account-key-sign-in');
+    vi.stubGlobal('fetch', async (input: string | URL | Request) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      requests.push(url);
+      if (url.pathname === '/v1/auth/external/github/params') {
+        return Response.json({
+          url: 'https://provider.example.test/authorize',
+          purpose: 'account_directory', credentialTarget: 'account_directory',
+          endpointUrl: accountService.endpoint, endpointServerIdentityId: accountService.serverIdentityId,
+          canonicalServerUrl: accountService.canonicalServerUrl,
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        });
+      }
+      if (url.pathname === '/v1/auth/external/github/finalize-keyless') {
+        return Response.json({ error: 'keyed-authentication-required' }, { status: 403 });
+      }
+      if (url.pathname === '/v1/auth/account-directory/challenge') {
+        return Response.json({
+          challengeId: 'directory-challenge', nonce: 'bm9uY2U',
+          audience: { origin: accountService.endpoint, serverIdentityId: accountService.serverIdentityId },
+          issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        });
+      }
+      if (url.pathname === '/v1/auth/account-directory') return Response.json({ token: keyToken });
+      if (url.pathname === '/v1/account-directory/me') return Response.json(directoryAccountSummary('e2ee'));
+      return new Response(null, { status: 404 });
+    });
+    const authenticate = authenticateCliAccountServiceActual.fn!;
+    const authenticateWithBrowser: Parameters<typeof authenticateCliAccountServiceMock.mockImplementationOnce>[0] = (input, deps) => authenticate(
+      input as Parameters<typeof authenticate>[0],
+      {
+        ...(deps as Parameters<typeof authenticate>[1]),
+        runBrowserCallback: async ({ expected, resolveAuthorizationUrl }) => {
+          await resolveAuthorizationUrl('http://127.0.0.1:34567');
+          return { pending: 'browser-return', ...expected };
+        },
+      },
+    );
+
+    authenticateCliAccountServiceMock.mockImplementationOnce(authenticateWithBrowser).mockImplementationOnce(authenticateWithBrowser);
+
+    const options = {
+      stopAfter: 'sign_in' as const,
+      promptInputFn: async () => '',
+      builtInNoTargetDefault: { endpoint: 'https://default.example.test' },
+      timeoutMs: 10_000,
+    };
+    const result = await runCliAccountServiceSetupEntry({ ...options, endpoint: accountService.endpoint });
+    expect(result).toEqual({ kind: 'key_required', service: {
+      endpoint: accountService.endpoint, expectedServerIdentityId: accountService.serverIdentityId,
+    } });
+    if (result.kind !== 'key_required') throw new Error('Missing recovery destination');
+    promptMultipleChoiceMock.mockResolvedValueOnce('key:login:keyed');
+    await expect(runCliAccountServiceSetupEntry({
+      ...options,
+      ...result.service,
+      promptSecretInputFn: async () => formatRecoveryKey(new Uint8Array(32).fill(13)),
+    })).resolves.toEqual({ kind: 'signed_in', endpoint: accountService.endpoint });
+    expect([...new Set(requests.map(({ origin }) => origin))]).toEqual([accountService.endpoint]);
+    expect(requests.map(({ pathname }) => pathname)).toContain('/v1/auth/account-directory');
+    const session = createCliAccountServiceSessionOwner({ happyHomeDir });
+    await expect(session.readSelection()).resolves.toEqual(accountServiceAuthority);
+    await expect(session.readCredential(accountService)).resolves.toMatchObject({ token: keyToken });
+  });
+
   it('stores the OAuth refresh handoff in the selected Account Service session', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-oauth-refresh-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     const session = createCliAccountServiceSessionOwner({ happyHomeDir });
     const issuedToken = createJwtWithSub('account-1', 'legacy-account-service-sign-in');
     const renewedToken = createJwtWithSub('account-1', 'renewed');
@@ -2092,6 +2436,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-oauth-renew-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     const session = createCliAccountServiceSessionOwner({ happyHomeDir });
     await session.selectService(accountService);
     const expiringToken = [
@@ -2128,6 +2473,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-oauth-offline-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     const session = createCliAccountServiceSessionOwner({ happyHomeDir });
     await session.selectService(accountService);
     const expiredToken = [
@@ -2150,6 +2496,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-oauth-abort-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     const session = createCliAccountServiceSessionOwner({ happyHomeDir });
     await session.selectService(accountService);
     const credential = {
@@ -2176,6 +2523,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-explicit-missing-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     const session = createCliAccountServiceSessionOwner({ happyHomeDir });
     await session.selectService(accountService);
     await session.replaceCredential({ service: accountService, credential: { token: 'account-service-token' } });
@@ -2203,6 +2551,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-session-replacement-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     const session = createCliAccountServiceSessionOwner({ happyHomeDir });
     await session.selectService(accountService);
     await session.replaceCredential({
@@ -2221,7 +2570,7 @@ describe('production CLI Account Service approval continuation', () => {
       const url = String(urlInput);
       if (url.endsWith('/v1/account-directory/me')) {
         return new Headers(init?.headers).get('Authorization') === 'Bearer rejected-account-service-token'
-          ? new Response(null, { status: 401 })
+          ? Response.json({ error: 'invalid_token' }, { status: 401 })
           : Response.json(directoryAccountSummary());
       }
       if (url.endsWith('/v1/account-directory/homes')) {
@@ -2288,6 +2637,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-session-unavailable-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     const session = createCliAccountServiceSessionOwner({ happyHomeDir });
     await session.selectService(accountService);
     await session.replaceCredential({
@@ -2315,6 +2665,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-persisted-unavailable-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     const session = createCliAccountServiceSessionOwner({ happyHomeDir });
     await session.selectService(accountService);
 
@@ -2337,6 +2688,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-default-selection-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
 
     const observedEndpoints: string[] = [];
     fetchServerFeaturesSnapshotMock.mockImplementation(async (input: Readonly<{ serverUrl: string }>) => {
@@ -2357,6 +2709,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-policy-cancel-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     const controller = new AbortController();
     fetchServerFeaturesSnapshotMock.mockImplementation(async () => {
       controller.abort();
@@ -2374,6 +2727,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-persisted-identity-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     const session = createCliAccountServiceSessionOwner({ happyHomeDir });
     await session.selectService(accountService);
 
@@ -2393,6 +2747,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-auth-entry-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     fetchServerFeaturesSnapshotMock.mockResolvedValue(readyAccountServiceFeatures(accountService, undefined, 'provision'));
     fetchCliHomeAuthEntryMock.mockResolvedValue({
       kind: 'ready',
@@ -2424,6 +2779,75 @@ describe('production CLI Account Service approval continuation', () => {
       expect.objectContaining({ method: { kind: 'key', action: 'login', mode: 'keyed' } }),
       expect.anything(),
     );
+  });
+
+  it('starts the published Directory certificate action when signed out by expiry, but pauses after deliberate sign-out', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-certificate-entry-'));
+    roots.push(happyHomeDir);
+    process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
+    const session = createCliAccountServiceSessionOwner({ happyHomeDir });
+    await session.selectService(accountService);
+    await session.rejectCredential(accountService);
+    fetchServerFeaturesSnapshotMock.mockResolvedValue(readyAccountServiceFeatures(accountService));
+    fetchCliHomeAuthEntryMock.mockResolvedValue({
+      kind: 'ready',
+      projection: {
+        v: 1, scope: { kind: 'home' }, state: 'ready',
+        actions: [{ kind: 'authenticate', origin: 'home', methodId: 'mtls', action: 'login', mode: 'keyed', presentation: { displayName: 'Certificate' } }],
+        autoRedirect: { methodId: 'mtls', action: 'login', mode: 'keyed' },
+      },
+    });
+    authenticateCliAccountServiceMock.mockResolvedValue({ kind: 'identity_mismatch' });
+
+    const headless = { endpoint: accountService.endpoint, stopAfter: 'sign_in' as const, timeoutMs: 10_000 };
+    await expect(runCliAccountServiceSetupEntry(headless)).resolves.toEqual({ kind: 'cancelled' });
+    expect(authenticateCliAccountServiceMock).not.toHaveBeenCalled();
+    const input = { ...headless, promptInputFn: async () => 'x' };
+    await expect(runCliAccountServiceSetupEntry(input)).resolves.toEqual({ kind: 'identity_mismatch' });
+    expect(authenticateCliAccountServiceMock).toHaveBeenCalledWith(
+      expect.objectContaining({ method: { kind: 'certificate', action: 'login', mode: 'keyed' } }),
+      expect.anything(),
+    );
+
+    authenticateCliAccountServiceMock.mockClear();
+    await session.logout();
+    promptMultipleChoiceMock.mockResolvedValueOnce('cancel');
+    await expect(runCliAccountServiceSetupEntry(input)).resolves.toEqual({ kind: 'cancelled' });
+    expect(authenticateCliAccountServiceMock).not.toHaveBeenCalled();
+  });
+
+  it('lets the person select the advertised certificate after the service automatic provider refuses', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-auto-provider-'));
+    roots.push(happyHomeDir);
+    process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
+    fetchServerFeaturesSnapshotMock.mockResolvedValue(readyAccountServiceFeatures(accountService));
+    const action = { methodId: 'company', action: 'login', mode: 'keyless' } as const;
+    fetchCliHomeAuthEntryMock.mockResolvedValue({
+      kind: 'ready',
+      projection: {
+        v: 1, scope: { kind: 'home' }, state: 'ready', autoRedirect: action,
+        actions: [
+          { ...action, kind: 'authenticate', origin: 'home', presentation: { displayName: 'Company', providerKind: 'oidc' } },
+          { ...action, methodId: 'mtls', kind: 'authenticate', origin: 'home', presentation: { displayName: 'Certificate' } },
+        ],
+      },
+    });
+    const requested: unknown[] = [];
+    authenticateCliAccountServiceMock.mockImplementation(async (request) => {
+      const { method } = request as Parameters<typeof import('./cliAccountServiceAuth').authenticateCliAccountService>[0];
+      requested.push(method);
+      return method.kind === 'provider' ? { kind: 'account_service_unavailable' } : { kind: 'identity_mismatch' };
+    });
+    promptMultipleChoiceMock.mockResolvedValueOnce('certificate:login:keyless');
+    await expect(runCliAccountServiceSetupEntry({
+      endpoint: accountService.endpoint, stopAfter: 'sign_in', promptInputFn: async () => 'c', timeoutMs: 10_000,
+    })).resolves.toEqual({ kind: 'identity_mismatch' });
+    expect(requested).toEqual([
+      { kind: 'provider', providerId: 'company', action: 'login', mode: 'keyless' },
+      { kind: 'certificate', action: 'login', mode: 'keyless' },
+    ]);
   });
 
   it('does not downgrade to feature methods when auth-entry fails with a supported-endpoint error', async () => {
@@ -2484,6 +2908,49 @@ describe('CLI named-account key login accepts the displayed recovery-key form', 
     const session = createCliAccountServiceSessionOwner({ happyHomeDir });
     expect.soft(await session.readCredential(accountService)).toBeNull();
     expect(await readStoredCredentials()).toMatchObject({ token: installedToken, encryption: null });
+  });
+
+  it.each([undefined, 'sign_in'] as const)('says that no Account uses the entered key and saves no sign-in (stopAfter=%s)', async (stopAfter) => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-unknown-key-'));
+    roots.push(happyHomeDir);
+    process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
+    fetchServerFeaturesSnapshotMock.mockResolvedValue(readyAccountServiceFeatures(accountService));
+    authenticateCliAccountServiceMock.mockImplementation(async (input: unknown) =>
+      await authenticateCliAccountServiceActual.fn!(
+        input as Parameters<NonNullable<typeof authenticateCliAccountServiceActual.fn>>[0],
+      ));
+    vi.stubGlobal('fetch', vi.fn(async (urlInput: string | URL | Request, init?: RequestInit) => {
+      const url = String(urlInput);
+      if (url.endsWith('/v1/auth/account-directory/challenge')) {
+        return Response.json({
+          challengeId: 'challenge_unknown_key', nonce: 'bm9uY2U',
+          audience: { origin: accountService.canonicalServerUrl, serverIdentityId: accountService.serverIdentityId },
+          issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        });
+      }
+      if (url.endsWith('/v1/auth/account-directory')) {
+        const proof = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        if (proof.proofSuite !== 'ed25519') return Response.json({ error: 'Invalid signature' }, { status: 401 });
+        return proof.requireExistingAccount
+          ? Response.json({ error: 'account-not-found' }, { status: 401 })
+          : Response.json({ token: 'new-empty-account-token' });
+      }
+      if (url.endsWith('/v1/account-directory/me')) return Response.json(directoryAccountSummary());
+      if (url.endsWith('/v1/account-directory/homes')) {
+        return Response.json({ v: 1, homes: [], preferredHomeServerIdentityId: null });
+      }
+      return new Response(null, { status: 404 });
+    }));
+
+    await expect(runCliAccountServiceSetupEntry({
+      endpoint: accountService.endpoint,
+      promptInputFn: async () => 'k',
+      promptSecretInputFn: async () => 'AAAQE-AYEAU-DAOCA-JBIFQ-YDIOB-4IBCE-QTCQK-RMFYY-DENBW-HA5DY-PQ',
+      timeoutMs: 10_000,
+      ...(stopAfter ? { stopAfter } : {}),
+    })).resolves.toEqual({ kind: 'account-not-found' });
+    await expect(createCliAccountServiceSessionOwner({ happyHomeDir }).readCredential(accountService)).resolves.toBeNull();
   });
 
   it('authenticates a displayed dashed recovery key through the real parser and real auth owner', async () => {

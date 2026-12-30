@@ -74,8 +74,8 @@ export function previewStatusTransport(options: Readonly<{
   nativeProviderFailure?: 'refused' | 'unreachable'; legacyNativePreviewQuery?: 'deployment_invalid' | 'invalid_parameters';
   native?: boolean; loseResponse?: boolean; publicationNotObserved?: boolean; deny?: boolean; existing?: boolean;
   deletedChild?: boolean; deletedTemplate?: boolean; retiredLink?: boolean; advanceHeadAfterRead?: boolean; childId?: string;
-  receiptState?: 'running' | 'failed' | 'cancelled'; operation?: 'deploy' | 'teardown'; pullRequestState?: 'open';
-  domainState?: 'active' | 'failed'; domainHostname?: string; domainPath?: string; supersededReceipt?: boolean; inactiveReceipt?: boolean;
+  receiptState?: 'running' | 'failed' | 'cancelled' | 'outcome_unknown'; operation?: 'deploy' | 'teardown'; pullRequestState?: PullRequestShape['state'];
+  domainState?: 'pending' | 'active' | 'failed'; domainHostname?: string; domainPath?: string; supersededReceipt?: boolean; inactiveReceipt?: boolean;
   multiplePreviews?: boolean; unavailableFirstPreview?: boolean; previewQueryError?: 'deployment_access_denied'; previewReadDenied?: boolean;
   publicationDispatchFailure?: boolean;
   /** The commit an earlier deployment still serves while the newest receipt did not take over. */
@@ -86,6 +86,7 @@ export function previewStatusTransport(options: Readonly<{
   receiptHealth?: readonly ('unknown' | 'healthy' | 'unhealthy' | 'unverified')[];
   receiptServices?: readonly string[];
 }> = {}) {
+  let domainState = options.domainState;
   const childId = options.childId ?? 'preview-child';
   const pullRequestId = options.pullRequestId ?? '1284';
   const repository = { kind: 'github', deployment: 'https://github.com', repository: REPOSITORY_KEY };
@@ -204,7 +205,7 @@ export function previewStatusTransport(options: Readonly<{
           || options.native) return { ok: true, deployment };
         const { templateEnvironmentId, runtimeTargetLinkId, pullRequestNumber } = provenance;
         const targetUrl = second ? 'https://second.example.test/' : options.operation === 'deploy'
-          && !options.inactiveReceipt && !options.receiptState && options.domainState === 'active'
+          && !options.inactiveReceipt && !options.receiptState && domainState === 'active'
           ? readDeploymentDomainServingUrlV1({ hostname: options.domainHostname ?? 'pr-1284.example.test',
               target: { service: 'app', containerPort: 3000, ...(options.domainPath ? { path: options.domainPath } : {}) } })
           : null;
@@ -217,19 +218,20 @@ export function previewStatusTransport(options: Readonly<{
         return { ok: true, deployment, previewStatus: { templateEnvironmentId: second ? 'preview-second-template' : templateEnvironmentId,
           runtimeTargetLinkId: second ? 'preview-second-template-runtime' : runtimeTargetLinkId,
           repository, pullRequestId, pullRequestNumber, deployedSha: OBSERVED_HEAD, targetUrl,
+          ...(domainState === 'failed' ? { domainFailed: true } : {}),
           machineId: 'preview-machine',
           ...(previewHealth ? { health: previewHealth } : {}),
           ...(previewServices.length > 0 ? { services: previewServices } : {}),
-          ...(!second && options.operation === 'deploy' && !options.receiptState && !options.domainState ? { domainless: true } : {}) } };
+          ...(!second && options.operation === 'deploy' && !options.receiptState && !domainState ? { domainless: true } : {}) } };
       }
       if (actionId === 'deployments.domains.list' && request.environmentId === 'preview-second') return { ok: true,
         environmentId: 'preview-second', revision: 1, nextCursor: null,
         domains: [{ v: 1, id: 'preview-second-domain', environmentId: 'preview-second', targetLinkId: 'preview-second-runtime',
           revision: 1, state: 'active', createdByAccountId: 'preview-owner', createdAtMs: 1, updatedAtMs: 1, ...reference('preview-second-domain') }] };
       if (actionId === 'deployments.domains.list') return { ok: true, environmentId: childId, revision: 1,
-        domains: options.domainState ? [{ v: 1, id: 'preview-domain', environmentId: childId, targetLinkId: 'preview-runtime',
+        domains: domainState ? [{ v: 1, id: 'preview-domain', environmentId: childId, targetLinkId: 'preview-runtime',
           revision: 1, createdByAccountId: 'preview-owner', createdAtMs: 1, updatedAtMs: 1,
-          state: options.domainState, ...reference('preview-domain') }] : [], nextCursor: null };
+          state: domainState, ...reference('preview-domain') }] : [], nextCursor: null };
       if (actionId === 'projects.sources.read') return { ok: true, canManage: true, source: { id: 'preview-source', revision: 1,
         name: 'Preview source', audience: [], createdByAccountId: 'preview-owner', owner: { kind: 'account', accountId: 'preview-owner' },
         repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
@@ -293,14 +295,15 @@ export function previewStatusTransport(options: Readonly<{
       if (request.method === 'POST' && path === `${REPOSITORY_PATH}/statuses/${OBSERVED_HEAD}`) {
         if (options.deny) return json({ message: 'Resource not accessible by integration' }, 403);
         if (options.publicationDispatchFailure) throw new Error('Provider unavailable before accepting the write');
-        published = { id: 91, ...(readRecordedJsonBody(request) as Readonly<Record<string, unknown>>) };
+        published = { id: published === null ? 91 : Number(published.id) + 1, ...(readRecordedJsonBody(request) as Readonly<Record<string, unknown>>) };
         if (options.loseResponse) throw new Error('Provider response lost');
         return json(published, 201);
       }
       return undefined;
     },
   });
-  return { ...transport, completedPublication: () => published };
+  return { ...transport, completedPublication: () => published,
+    setDomainState(state: typeof domainState) { domainState = state; } };
 }
 
 export type PullRequestShape = Readonly<{

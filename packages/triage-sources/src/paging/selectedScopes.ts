@@ -3,7 +3,7 @@ import {
 } from '@happier-dev/plugin-sdk/protocol';
 import {
   decodeTriagePagingTokenV1, encodeTriagePagingTokenV1,
-  TriageScanContinuationV1Schema, TriageSourceScanEvidenceV1Schema,
+  TriageSourceScanEvidenceV1Schema,
   type TriageConfiguredSourceInstanceV1, type TriageScanInputV1, type TriageScanResultV1,
   type TriageSourceScopeSelectionV1, type TriageSourceScanEvidenceV1,
 } from '@happier-dev/triage-protocol/v1';
@@ -16,7 +16,9 @@ const frontierSchema = defineProtocolObject({
   index: defineProtocolNumber({ integer: true, minimum: 0 }),
   unitId: defineProtocolString({ minLength: 1 }),
   limit: defineProtocolNumber({ integer: true, minimum: 1 }),
-  native: TriageScanContinuationV1Schema.optional(),
+  // Carry only the native bytes. A nested `token` field inside the outer JSON
+  // string looks like a credential assignment to Action result redaction.
+  native: defineProtocolString({ minLength: 1 }).optional(),
   evidence: TriageSourceScanEvidenceV1Schema.optional(),
 }, { policy: 'closed' });
 
@@ -65,7 +67,7 @@ export async function scanTriageSelectedScopeUnitsV1(input: Readonly<{
     limit = parsed.data.limit;
     previous = parsed.data.evidence === undefined ? undefined : withoutCount(parsed.data.evidence);
     page = parsed.data.native === undefined ? { kind: 'initial', limit }
-      : { kind: 'continuation', continuation: parsed.data.native };
+      : { kind: 'continuation', continuation: { v: 1, token: parsed.data.native } };
   }
   const unitId = input.selection.unitIds[index];
   if (unitId === undefined) return { kind: 'failed', failure: { class: 'unsupportedContract', code: 'triage_scope_selection_invalid' } };
@@ -78,7 +80,7 @@ export async function scanTriageSelectedScopeUnitsV1(input: Readonly<{
   const retainedEvidence = result.kind === 'page' ? previous : withoutCount(evidence);
   const token = encodeTriagePagingTokenV1({
     v: 1, kind: 'selected-scopes', instanceDigest, index: nextIndex, unitId: nextId, limit,
-    ...(result.kind === 'page' ? { native: result.continuation } : {}),
+    ...(result.kind === 'page' ? { native: result.continuation.token } : {}),
     ...(retainedEvidence === undefined ? {} : { evidence: retainedEvidence }),
   });
   if (token === null) return { kind: 'complete', observations: result.observations,

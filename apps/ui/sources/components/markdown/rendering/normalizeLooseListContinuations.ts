@@ -1,3 +1,5 @@
+import { readMarkdownLineContent } from '../markdownLineContent';
+
 type OrderedListMarker = Readonly<{
     indent: string;
     number: number;
@@ -9,8 +11,8 @@ const orderedListMarkerPattern = /^( {0,3})(\d+\.)(\s+)(.*)$/;
 const orderedListCandidatePattern = /(?:^|\n) {0,3}\d+\.[^\S\n]/;
 const openingCodeFencePattern = /^( {0,3})(`{3,}|~{3,})(.*)$/;
 const closingCodeFencePattern = /^( {0,3})(`{3,}|~{3,})[ \t]*$/;
-const thematicBreakPattern = /^( {0,3})(?:-{3,}|\*{3,}|_{3,})\s*$/;
-const headingBoundaryPattern = /^( {0,3})#{1,6}\s+/;
+const thematicBreakPattern = /^( {0,3})(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})\s*$/;
+const headingBoundaryPattern = /^( {0,3})#{1,6}(?:[ \t]|\r?$)/;
 const fenceBoundaryPattern = /^( {0,3})(`{3,}|~{3,})/;
 const boldLineBoundaryPattern = /^(?:\*\*[^*\n].*\*\*|__[^_\n].*__)$/;
 const outlineBoldPattern = /^(?:\*\*[^*\n]+\*\*|__[^_\n]+__)$/;
@@ -27,10 +29,78 @@ type TopLevelLineEvent = Readonly<{
     isHardBoundary: boolean;
 }>;
 
+// Each edit replaces [sourceStart, sourceEnd) with the rendered interval ending at renderedEnd.
+type SourceEdit = Readonly<{ sourceStart: number; sourceEnd: number; renderedEnd: number }>;
+
+type SourcePosition = Readonly<{ offset: number; editCount: number }>;
+
+type Normalization = Readonly<{
+    markdown: string;
+    position?: (offset: number) => SourcePosition;
+}>;
+
 type StreamingNormalizationCheckpoint = Readonly<{
     rawPrefix: string;
     normalizedPrefix: string;
+    edits: SourceEdit[];
 }>;
+
+function readSourcePosition(edits: readonly SourceEdit[], count: number, offset: number): SourcePosition {
+    let low = 0;
+    let high = count;
+    while (low < high) {
+        const middle = (low + high) >>> 1;
+        if (edits[middle]!.renderedEnd <= offset) low = middle + 1;
+        else high = middle;
+    }
+    const previous = edits[low - 1];
+    const shifted = offset + (previous ? previous.sourceEnd - previous.renderedEnd : 0);
+    return { offset: low < count ? Math.min(shifted, edits[low]!.sourceStart) : shifted, editCount: low };
+}
+
+function finishNormalization(
+    markdown: string,
+    checkpoint: StreamingNormalizationCheckpoint | null,
+    tailEdits: readonly SourceEdit[],
+): Normalization {
+    const prefixEdits = checkpoint?.edits;
+    const prefixCount = prefixEdits?.length ?? 0;
+    if (prefixCount === 0 && tailEdits.length === 0) return { markdown };
+    const sourceBoundary = checkpoint?.rawPrefix.length ?? 0;
+    const renderBoundary = checkpoint?.normalizedPrefix.length ?? 0;
+    return {
+        markdown,
+        position: (offset) => {
+            if (offset < renderBoundary) {
+                return prefixEdits ? readSourcePosition(prefixEdits, prefixCount, offset) : { offset, editCount: 0 };
+            }
+            const tail = readSourcePosition(tailEdits, tailEdits.length, offset - renderBoundary);
+            return { offset: sourceBoundary + tail.offset, editCount: prefixCount + tail.editCount };
+        },
+    };
+}
+
+function advanceCheckpoint(
+    previous: StreamingNormalizationCheckpoint | null,
+    rawPrefix: string,
+    normalizedPrefix: string,
+    tailEdits: readonly SourceEdit[],
+): StreamingNormalizationCheckpoint {
+    const edits = previous?.edits ?? [];
+    const sourceBoundary = previous?.rawPrefix.length ?? 0;
+    const renderBoundary = previous?.normalizedPrefix.length ?? 0;
+    // Existing projections captured a fixed prefix length before this append.
+    for (const edit of tailEdits) {
+        const renderedEnd = renderBoundary + edit.renderedEnd;
+        if (renderedEnd > normalizedPrefix.length) break;
+        edits.push({
+            sourceStart: sourceBoundary + edit.sourceStart,
+            sourceEnd: sourceBoundary + edit.sourceEnd,
+            renderedEnd,
+        });
+    }
+    return { rawPrefix, normalizedPrefix, edits };
+}
 
 let lastStreamingCheckpoint: StreamingNormalizationCheckpoint | null = null;
 /** The joiner's own settled prefix: it reads the outline's result, so its raw text is not the source text. */
@@ -62,7 +132,7 @@ function parseOpeningCodeFence(line: string, leadingSpaces: number): CodeFenceMa
     if (leadingSpaces > 3) return null;
     const first = line.charCodeAt(leadingSpaces);
     if (first !== 96 && first !== 126) return null; // '`' or '~'
-    const match = line.match(openingCodeFencePattern);
+    const match = readMarkdownLineContent(line).match(openingCodeFencePattern);
     if (!match) return null;
 
     const fence = match[2] ?? '';
@@ -79,7 +149,7 @@ function isClosingCodeFence(line: string, openingFence: CodeFenceMarker): boolea
     if (leadingSpaces > 3) return false;
     const expected = openingFence.marker === '`' ? 96 : 126;
     if (line.charCodeAt(leadingSpaces) !== expected) return false;
-    const match = line.match(closingCodeFencePattern);
+    const match = readMarkdownLineContent(line).match(closingCodeFencePattern);
     if (!match) return false;
 
     const fence = match[2] ?? '';
@@ -148,11 +218,12 @@ function indentLooseContinuationLine(line: string, continuationIndent: string): 
 
 function normalizeSegment(segment: string): Readonly<{
     normalized: string;
+    edits: readonly SourceEdit[];
     settledRawCut: number;
     settledNormalizedCut: number;
 }> {
     if (segment.length < 3 || !orderedListCandidatePattern.test(segment)) {
-        return { normalized: segment, settledRawCut: 0, settledNormalizedCut: 0 };
+        return { normalized: segment, edits: [], settledRawCut: 0, settledNormalizedCut: 0 };
     }
     const lines = segment.split('\n');
     const lineCount = lines.length;
@@ -161,14 +232,22 @@ function normalizeSegment(segment: string): Readonly<{
     // Valid code fences are skipped as atomic units so findLooseContinuationBoundary semantics match
     // exactly without ever rescanning lines in O(L^2).
     const events: TopLevelLineEvent[] = [];
+    const lineStarts: number[] = [];
+    let lineStart = 0;
     for (let i = 0; i < lineCount; i += 1) {
         const line = lines[i]!;
+        lineStarts[i] = lineStart;
+        lineStart += line.length + 1;
         if (isBlankLine(line)) continue;
         const leadingSpaces = readLeadingSpaceCount(line);
         const openingFence = parseOpeningCodeFence(line, leadingSpaces);
         if (openingFence) {
             i += 1;
-            while (i < lineCount && !isClosingCodeFence(lines[i]!, openingFence)) {
+            while (i < lineCount) {
+                const fencedLine = lines[i]!;
+                lineStarts[i] = lineStart;
+                lineStart += fencedLine.length + 1;
+                if (isClosingCodeFence(fencedLine, openingFence)) break;
                 i += 1;
             }
             continue;
@@ -183,8 +262,10 @@ function normalizeSegment(segment: string): Readonly<{
         }
     }
 
-    let changed = false;
+    const edits: SourceEdit[] = [];
+    let inserted = 0;
     let lastSettledBoundaryLine = -1;
+    let settledInsertion = 0;
 
     for (let evIndex = 0; evIndex < events.length; evIndex += 1) {
         const event = events[evIndex]!;
@@ -192,12 +273,16 @@ function normalizeSegment(segment: string): Readonly<{
             // A complete hard block boundary (not the last unterminated line) isolates prefix from any appended suffix.
             if (event.isHardBoundary && event.index > 0 && event.index + 1 < lineCount) {
                 lastSettledBoundaryLine = event.index;
+                settledInsertion = inserted;
             }
             continue;
         }
 
         // A complete marker line closes the item above it for good, as a hard boundary does.
-        if (event.index > 0 && event.index + 1 < lineCount) lastSettledBoundaryLine = event.index;
+        if (event.index > 0 && event.index + 1 < lineCount) {
+            lastSettledBoundaryLine = event.index;
+            settledInsertion = inserted;
+        }
         const marker = event.marker;
         if (!isOutlineStyleMarker(marker)) continue;
 
@@ -239,7 +324,9 @@ function normalizeSegment(segment: string): Readonly<{
             const indentedLine = indentLooseContinuationLine(line, continuationIndent);
             if (indentedLine !== line) {
                 lines[lineIndex] = indentedLine;
-                changed = true;
+                const sourceStart = lineStarts[lineIndex]!;
+                inserted += indentedLine.length - line.length;
+                edits.push({ sourceStart, sourceEnd: sourceStart, renderedEnd: sourceStart + inserted });
             }
         }
 
@@ -247,40 +334,15 @@ function normalizeSegment(segment: string): Readonly<{
         evIndex = nextEvIndex - 1;
     }
 
-    const normalized = changed ? lines.join('\n') : segment;
-
-    let settledRawCut = 0;
-    let settledNormalizedCut = 0;
-    if (lastSettledBoundaryLine > 0) {
-        // Compute UTF-16 byte offsets right before `lastSettledBoundaryLine`.
-        if (!changed) {
-            let rawPos = 0;
-            for (let i = 0; i < lastSettledBoundaryLine; i += 1) {
-                rawPos += lines[i]!.length + 1;
-            }
-            settledRawCut = rawPos;
-            settledNormalizedCut = rawPos;
-        } else {
-            let rawPos = 0;
-            let nlCount = 0;
-            while (nlCount < lastSettledBoundaryLine) {
-                const nl = segment.indexOf('\n', rawPos);
-                if (nl === -1) break;
-                rawPos = nl + 1;
-                nlCount += 1;
-            }
-            let normPos = 0;
-            for (let i = 0; i < lastSettledBoundaryLine; i += 1) {
-                normPos += lines[i]!.length + 1;
-            }
-            if (nlCount === lastSettledBoundaryLine) {
-                settledRawCut = rawPos;
-                settledNormalizedCut = normPos;
-            }
-        }
-    }
-
-    return { normalized, settledRawCut, settledNormalizedCut };
+    const normalized = edits.length > 0 ? lines.join('\n') : segment;
+    if (lastSettledBoundaryLine <= 0) return { normalized, edits, settledRawCut: 0, settledNormalizedCut: 0 };
+    const settledRawCut = lineStarts[lastSettledBoundaryLine]!;
+    return {
+        normalized,
+        edits,
+        settledRawCut,
+        settledNormalizedCut: settledRawCut + settledInsertion,
+    };
 }
 
 const wrappedContinuationCandidatePattern = /\n {2,}\S/;
@@ -299,11 +361,17 @@ const listItemFencePattern = /^\s*(?:(?:[-*+]|\d+[.)])\s+)*(?:`{3,}|~{3,})/;
  */
 export function continuesListItem(previous: string, line: string): boolean {
     if (isBlankLine(previous) || isBlankLine(line) || readLeadingSpaceCount(line) < 2) return false;
-    if (previous.endsWith('  ') || previous.endsWith('\\')) return false;
+    const previousLine = readMarkdownLineContent(previous).trimStart();
+    const previousContent = previousLine.replace(listItemPrefixPattern, '');
+    const nextContent = line.trimStart();
+    if (previousContent.endsWith('  ') || previousContent.endsWith('\\')) return false;
+    if (isHardBlockBoundary(previousContent, 0) || isHardBlockBoundary(nextContent, 0)) return false;
+    // A spaced rule can also look like a nested list prefix.
+    if (previousLine !== previousContent && isHardBlockBoundary(previousLine, 0)) return false;
     if (listItemFencePattern.test(previous) || listItemFencePattern.test(line)) return false;
     if (listItemLinePattern.test(line) || line.includes('|')) return false;
-    const first = line.trimStart().charAt(0);
-    return first !== '>' && first !== '#' && first !== '<';
+    const first = nextContent.charAt(0);
+    return first !== '>' && first !== '<';
 }
 
 /**
@@ -311,8 +379,8 @@ export function continuesListItem(previous: string, line: string): boolean {
  * indented source lines is one paragraph, so its continuation lines join onto the line above.
  * A trailing backslash or two trailing spaces is the author's own hard break and stays.
  */
-function joinListItemSoftWraps(markdown: string): string {
-    if (!wrappedContinuationCandidatePattern.test(markdown)) return markdown;
+function joinListItemSoftWraps(markdown: string): Normalization {
+    if (!wrappedContinuationCandidatePattern.test(markdown)) return { markdown };
     const checkpoint = lastJoinCheckpoint !== null && markdown.startsWith(lastJoinCheckpoint.rawPrefix) ? lastJoinCheckpoint : null;
     const settledLength = checkpoint?.rawPrefix.length ?? 0;
     const lines = (settledLength > 0 ? markdown.slice(settledLength) : markdown).split('\n');
@@ -328,7 +396,8 @@ function joinListItemSoftWraps(markdown: string): string {
     let itemContentIndent = 0;
     let inIndentedCode = false;
     let fence: (CodeFenceMarker & Readonly<{ indent: number }>) | null = null;
-    let changed = false;
+    const edits: SourceEdit[] = [];
+    let removed = 0;
     for (const line of lines) {
         const leadingSpaces = readLeadingSpaceCount(line);
         if (!fence && leadingSpaces < 2 && !isBlankLine(line)) {
@@ -337,10 +406,11 @@ function joinListItemSoftWraps(markdown: string): string {
             if (ordered || !outlineOpen) {
                 cutStart = lineStart;
                 cutLines = out.length;
-                cutChanged = changed;
+                cutChanged = edits.length > 0;
             }
             if (ordered) outlineOpen = true;
         }
+        const currentStart = lineStart;
         lineStart += line.length + 1;
         if (fence) {
             // The closing fence is measured from the opening one, which an item can indent by any amount.
@@ -367,20 +437,29 @@ function joinListItemSoftWraps(markdown: string): string {
                 && (inIndentedCode || isBlankLine(previous));
         }
         if (!inIndentedCode && inItem && continuesListItem(previous, line)) {
-            out[out.length - 1] = `${previous} ${line.trim()}`;
-            changed = true;
+            const preceding = readMarkdownLineContent(previous);
+            const continuation = line.trimStart();
+            const sourceStart = currentStart - 1 - (previous.length - preceding.length);
+            const sourceEnd = currentStart + line.length - continuation.length;
+            removed += sourceEnd - sourceStart - 1;
+            edits.push({ sourceStart, sourceEnd, renderedEnd: sourceEnd - removed });
+            out[out.length - 1] = `${preceding} ${continuation}`;
             continue;
         }
         out.push(line);
     }
     const settledText = checkpoint?.normalizedPrefix ?? '';
+    const result = finishNormalization(
+        edits.length === 0 && (!checkpoint || checkpoint.normalizedPrefix === checkpoint.rawPrefix)
+            ? markdown : settledText + (edits.length > 0 ? out.join('\n') : markdown.slice(settledLength)),
+        checkpoint, edits,
+    );
     if (cutStart > 0) {
         const rawPrefix = markdown.slice(0, settledLength + cutStart);
         const normalizedTail = cutChanged ? `${out.slice(0, cutLines).join('\n')}\n` : rawPrefix.slice(settledLength);
-        lastJoinCheckpoint = { rawPrefix, normalizedPrefix: settledText + normalizedTail };
+        lastJoinCheckpoint = advanceCheckpoint(checkpoint, rawPrefix, settledText + normalizedTail, edits);
     }
-    if (!changed && (checkpoint === null || checkpoint.normalizedPrefix === checkpoint.rawPrefix)) return markdown;
-    return settledText + (changed ? out.join('\n') : markdown.slice(settledLength));
+    return result;
 }
 
 /**
@@ -394,41 +473,47 @@ function joinListItemSoftWraps(markdown: string): string {
  * it is indented. Normalize only clear ordered-list outline continuations so the
  * transcript renders the intended structure without changing unrelated prose.
  */
-function normalizeLooseListOutline(markdown: string): string {
-    if (markdown.length < 3) {
-        return markdown;
-    }
-
-    const checkpoint = lastStreamingCheckpoint;
-    if (
-        checkpoint !== null
-        && markdown.length >= checkpoint.rawPrefix.length
-        && markdown.startsWith(checkpoint.rawPrefix)
-    ) {
-        const tail = markdown.slice(checkpoint.rawPrefix.length);
-        const { normalized: normalizedTail, settledRawCut, settledNormalizedCut } = normalizeSegment(tail);
-        if (settledRawCut > 0) {
-            lastStreamingCheckpoint = {
-                rawPrefix: markdown.slice(0, checkpoint.rawPrefix.length + settledRawCut),
-                normalizedPrefix: checkpoint.normalizedPrefix + normalizedTail.slice(0, settledNormalizedCut),
-            };
-        }
-        if (checkpoint.normalizedPrefix === checkpoint.rawPrefix && normalizedTail === tail) {
-            return markdown;
-        }
-        return checkpoint.normalizedPrefix + normalizedTail;
-    }
-
-    const { normalized, settledRawCut, settledNormalizedCut } = normalizeSegment(markdown);
+function normalizeLooseListOutline(markdown: string): Normalization {
+    const checkpoint = lastStreamingCheckpoint !== null && markdown.startsWith(lastStreamingCheckpoint.rawPrefix)
+        ? lastStreamingCheckpoint : null;
+    const settledLength = checkpoint?.rawPrefix.length ?? 0;
+    const tail = markdown.slice(settledLength);
+    const { normalized, edits, settledRawCut, settledNormalizedCut } = normalizeSegment(tail);
+    const prefix = checkpoint?.normalizedPrefix ?? '';
+    const result = finishNormalization(
+        prefix === checkpoint?.rawPrefix && normalized === tail ? markdown : prefix + normalized,
+        checkpoint, edits,
+    );
     if (settledRawCut > 0) {
-        lastStreamingCheckpoint = {
-            rawPrefix: markdown.slice(0, settledRawCut),
-            normalizedPrefix: normalized.slice(0, settledNormalizedCut),
-        };
+        lastStreamingCheckpoint = advanceCheckpoint(checkpoint,
+            markdown.slice(0, settledLength + settledRawCut), prefix + normalized.slice(0, settledNormalizedCut), edits);
     }
-    return normalized;
+    return result;
 }
 
-export function normalizeLooseListContinuations(markdown: string): string {
-    return joinListItemSoftWraps(normalizeLooseListOutline(markdown));
+export type NormalizedMarkdownSource = Readonly<{
+    markdown: string;
+    sourcePosition?: (offset: number) => Readonly<{ offset: number; joinedLines: number; outlineEdits: number }>;
+}>;
+
+export function normalizeLooseListContinuations(markdown: string): string;
+export function normalizeLooseListContinuations(markdown: string, withSource: true): NormalizedMarkdownSource;
+export function normalizeLooseListContinuations(markdown: string, withSource?: true): string | NormalizedMarkdownSource {
+    const outline = normalizeLooseListOutline(markdown);
+    const joined = joinListItemSoftWraps(outline.markdown);
+    if (!withSource) return joined.markdown;
+    if (!outline.position && !joined.position) return { markdown: joined.markdown };
+    return {
+        markdown: joined.markdown,
+        sourcePosition: (offset) => {
+            const unjoined = joined.position?.(offset);
+            const outlineOffset = unjoined?.offset ?? offset;
+            const outlined = outline.position?.(outlineOffset);
+            return {
+                offset: outlined?.offset ?? outlineOffset,
+                outlineEdits: outlined?.editCount ?? 0,
+                joinedLines: unjoined?.editCount ?? 0,
+            };
+        },
+    };
 }

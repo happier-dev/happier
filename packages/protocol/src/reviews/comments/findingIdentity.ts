@@ -3,7 +3,9 @@ import { z } from '../../zodRuntimePolicy.js';
 
 import { computeCanonicalDomainSeparatedHexDigest } from '../../crypto/canonicalDigest.js';
 import type { ReviewCommentEvidenceV1, ReviewCommentFingerprintV1, ReviewCommentV1 } from './v1.js';
-import { readReviewRoundRangeV1, type ReviewArtifactBodyV1, type ReviewRoundBindingV1 } from '../reviewArtifactV1.js';
+import type { ReviewDocumentSubjectV1 } from '../reviewKindsV1.js';
+import { isSameReviewEngineV1, readReviewRoundRangeV1, readReviewRoundReviewerEngineV1, type ReviewArtifactBodyV1, type ReviewRoundBindingV1,
+  type ReviewRoundEngineRosterV1 } from '../reviewArtifactV1.js';
 
 export type ReviewFindingRoundContextV1 = Readonly<ReviewRoundBindingV1 &
   Pick<ReviewArtifactBodyV1['rounds'][number], 'state' | 'reviewerIds' | 'comparisonCapture'>>;
@@ -13,6 +15,8 @@ export type ReviewFindingRoundStatusV1 = 'new' | 'still_there' | 'looks_addresse
 export function projectReviewFindingRoundStatusV1(
   comment: Pick<ReviewCommentV1, 'reviewId' | 'findingIdentity' | 'parentCommentId' | 'appearances'>,
   round: ReviewFindingRoundContextV1,
+  /** Every round's roster: a slot another engine took over rechecks nothing of the one before it. */
+  rounds?: readonly ReviewRoundEngineRosterV1[],
 ): ReviewFindingRoundStatusV1 | null {
   if (comment.reviewId !== round.reviewId || !comment.findingIdentity || comment.parentCommentId) return null;
   const appearances = comment.appearances ?? [];
@@ -21,7 +25,13 @@ export function projectReviewFindingRoundStatusV1(
   if (earlier.length === 0) return 'unknown';
   if (readReviewRoundRangeV1(round)) return 'not_rechecked';
   if (round.state !== 'completed' || round.reviewerIds.length === 0) return 'unknown';
-  return earlier.some(appearance => round.reviewerIds.includes(appearance.reviewerId)) ? 'looks_addressed' : 'not_rechecked';
+  const rechecked = earlier.some(({ reviewerId, roundOrdinal }) => {
+    if (!round.reviewerIds.includes(reviewerId)) return false;
+    const reported = readReviewRoundReviewerEngineV1(rounds, roundOrdinal, reviewerId);
+    const present = readReviewRoundReviewerEngineV1(rounds, round.roundOrdinal, reviewerId);
+    return !reported || !present || isSameReviewEngineV1(reported, present);
+  });
+  return rechecked ? 'looks_addressed' : 'not_rechecked';
 }
 
 /** Why a round opened a finding again, and what marks its reviewer's new words among the finding's replies. */
@@ -87,15 +97,21 @@ export function normalizeReviewFindingPathV1(path: string | undefined): string {
   return (path ?? '').normalize('NFC').replace(/\\/gu, '/').replace(/^(?:\.\/)+/u, '');
 }
 
-/** One semantic finding across review rounds and engines, independent of line/file changes. */
-export function createReviewFindingIdentityV1(input: Readonly<{
+/** A code finding keeps its identity as lines change. A Document finding belongs to its saved edition. */
+export function createReviewFindingIdentityV1(input: Readonly<{ toolFindingKey: string } | {
   path?: string;
   title: string;
   fingerprint: ReviewCommentFingerprintV1;
+  documentSubject?: ReviewDocumentSubjectV1;
 }>): ReviewFindingIdentityV1 {
+  if ('toolFindingKey' in input) {
+    return computeCanonicalDomainSeparatedHexDigest('happier.reviewToolFindingIdentity.v1', [input.toolFindingKey]);
+  }
+  const { documentSubject } = input;
   return computeCanonicalDomainSeparatedHexDigest('happier.reviewFindingIdentity.v1', [
     normalizeReviewFindingPathV1(input.path),
     input.fingerprint.ruleId ?? normalizeReviewFindingTextV1(input.title),
     input.fingerprint.normalizedMessageHash,
+    ...(documentSubject ? [documentSubject.kind, documentSubject.artifactId, String(documentSubject.bodyVersion)] : []),
   ]);
 }

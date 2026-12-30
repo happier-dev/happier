@@ -61,7 +61,7 @@ describe('readDoctorWarnings', () => {
       }));
 
       const { readDoctorWarnings } = await import('./warnings');
-      const warnings = await readDoctorWarnings({});
+      const { warnings } = await readDoctorWarnings({});
 
       expect(warnings).toContainEqual({
         code: 'homeIdentityProfileConflict',
@@ -82,17 +82,17 @@ describe('readDoctorWarnings', () => {
       const { readDoctorWarnings } = await import('./warnings');
       const { renderDoctorHappierRuntimeInventory } = await import('@/ui/doctorRuntimeInventory');
       const { resolveFirstPartyVersionInstallPath } = await import('@happier-dev/cli-common/firstPartyRuntime');
-      const source = await readDoctorWarnings({ runtimeProvenance: 'source-module' });
+      const { warnings: source } = await readDoctorWarnings({ runtimeProvenance: 'source-module' });
       expect(source).not.toContainEqual(expect.objectContaining({ code: 'irohNativeAddonMissing' }));
 
-      const missing = await readDoctorWarnings({ runtimeProvenance: 'packaged-module' });
+      const { warnings: missing } = await readDoctorWarnings({ runtimeProvenance: 'packaged-module' });
       const warning = missing.find(({ code }) => code === 'irohNativeAddonMissing');
       expect(warning).toMatchObject({
         severity: 'warning',
         repairCommands: ['happier daemon restart'],
       });
       const server = { activeServerId: 'test', serverUrl: 'https://test.invalid', publicServerUrl: 'https://test.invalid', webappUrl: 'https://test.invalid' };
-      const serviceWarnings = await readDoctorWarnings({
+      const { warnings: serviceWarnings } = await readDoctorWarnings({
         runtimeProvenance: 'packaged-module',
         daemonStatus: {
           server: { ...server, localServerUrl: null, comparableKey: 'test.invalid' },
@@ -122,7 +122,7 @@ describe('readDoctorWarnings', () => {
       }), 'happier-iroh-native-lifecycle.node');
       await mkdir(dirname(installedPath), { recursive: true });
       await writeFile(installedPath, '');
-      const installed = await readDoctorWarnings({ runtimeProvenance: 'packaged-module' });
+      const { warnings: installed } = await readDoctorWarnings({ runtimeProvenance: 'packaged-module' });
       expect(installed).not.toContainEqual(expect.objectContaining({ code: 'irohNativeAddonMissing' }));
     });
   });

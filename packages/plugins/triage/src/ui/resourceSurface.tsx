@@ -25,6 +25,8 @@ import { useTriageCurrentUiContextPublication } from './currentContextPublicatio
 import { projectTriageEntryDisplay } from './window/entryDisplay.js';
 import type { TriageDetailAvailableTabV1 } from './detail/body.js';
 import { openTriageActionEditorV1 } from './actions/openActionEditor.js';
+import { takeTriageCreatedTaskStart } from './taskDraftHandoff.js';
+import type { TriageDetailRegionProps } from './detail/region.js';
 
 const EMPTY_LANES: readonly TriageListLaneV1[] = Object.freeze([]);
 
@@ -35,29 +37,56 @@ export function TriageResourceSurface({ resource }: Readonly<{ resource: PluginU
 
 function TriageResourceDetail({ resource }: Readonly<{ resource: PluginUiResourceIntentV1 }>): React.ReactElement {
   const host = usePluginHostApi();
-  const context = useSurfaceContext();
-  const scope = usePluginUiEphemeralSharedScope();
-  const activity = usePluginSurfaceActivity();
-  const mountId = React.useId();
-  const text = usePluginTranslation();
   const [resolveGeneration, setResolveGeneration] = React.useState(0);
-  const [result, setResult] = React.useState<Readonly<{ resource: PluginUiResourceIntentV1; launch: TriageEntryDetailLaunchInputV1 | null; failure?: PluginError }> | null>(null);
+  const [result, setResult] = React.useState<Readonly<{
+    resource: PluginUiResourceIntentV1;
+    launch: TriageEntryDetailLaunchInputV1 | null;
+    remedy?: string;
+    failure?: PluginError;
+  }> | null>(null);
   React.useEffect(() => {
     const controller = new AbortController();
     void host.executeAction(TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1, { v: 1, resource }, { signal: controller.signal }).then(raw => {
       const value = TriageResolveResourceActionResultV1Schema.parse(raw);
-      if (!controller.signal.aborted) setResult({ resource, launch: value.kind === 'resolved'
-        ? buildTriageEntryDetailLaunchInput({ sourceInstance: value.sourceInstance, entryRef: value.entryRef }) : null });
+      if (!controller.signal.aborted) setResult(value.kind === 'resolved'
+        ? { resource, launch: buildTriageEntryDetailLaunchInput({ sourceInstance: value.sourceInstance, entryRef: value.entryRef }) }
+        : { resource, launch: null, remedy: value.remedy });
     }).catch((error: unknown) => {
       if (!controller.signal.aborted) setResult({ resource, launch: null,
         ...(isPluginError(error) ? { failure: error } : {}) });
     });
     return () => { controller.abort(); };
   }, [host, resource, resolveGeneration]);
-  const launch = result?.resource === resource ? result.launch : null;
+  const current = result?.resource === resource ? result : null;
+  const retryResolution = React.useCallback(() => {
+    setResult(null);
+    setResolveGeneration(value => value + 1);
+  }, []);
+  return <TriageEntryDetail launch={current?.launch ?? null} resource={resource}
+    resolutionFailure={current?.launch === null ? current : null} retryResolution={retryResolution} />;
+}
+
+/** A qualified launch already names the connection and needs no app page location. */
+export function TriageEntryDetail({ launch, resource, resolutionFailure, retryResolution }: Readonly<{
+  launch: TriageEntryDetailLaunchInputV1 | null;
+  resource?: PluginUiResourceIntentV1;
+  resolutionFailure?: Readonly<{ remedy?: string; failure?: PluginError }> | null;
+  retryResolution?: () => void;
+}>): React.ReactElement {
+  const host = usePluginHostApi();
+  const context = useSurfaceContext();
+  const scope = usePluginUiEphemeralSharedScope();
+  const takeCreatedTaskStart = React.useCallback<NonNullable<TriageDetailRegionProps['takeCreatedTaskStart']>>(
+    (entryRef, sourceInstanceId) => takeTriageCreatedTaskStart(scope, entryRef, sourceInstanceId), [scope]);
+  const activity = usePluginSurfaceActivity();
+  const mountId = React.useId();
+  const text = usePluginTranslation();
   const selection = React.useMemo(() => launch === null ? null : ({ sectionId: null, entryRef: launch.entryRef,
     sourceInstanceId: launch.sourceInstance.sourceInstanceId }), [launch]);
-  const { row, completePostMutation, readFailed, exactRead, failure: exactFailure } = useTriagePostMutationRow(null, EMPTY_LANES, selection);
+  const [refreshGeneration, setRefreshGeneration] = React.useState(0);
+  const { row, completePostMutation, readFailed, exactRead, taskInventory, failure: exactFailure } = useTriagePostMutationRow(
+    null, EMPTY_LANES, selection, null, undefined, { observeTaskInventory: true, onTaskReadWake: () => setRefreshGeneration(generation => generation + 1) },
+  );
   const actions = useTriageActions();
   const pins = useTriagePinnedEntries();
   const identity = launch === null ? null : JSON.stringify(launch.entryRef);
@@ -73,19 +102,17 @@ function TriageResourceDetail({ resource }: Readonly<{ resource: PluginUiResourc
   }, []);
   const [fixRetry, setFixRetry] = React.useState<(() => void) | null>(null);
   const reportFixRetry = React.useCallback((retry: (() => void) | null) => { setFixRetry(() => retry); }, []);
-  const [refreshGeneration, setRefreshGeneration] = React.useState(0);
   // Where the list page stops splitting, the entry opened on its own page is the pushed detail, as from the list.
   const paneMinimumWidths = useTriagePaneMinimumWidthsV1();
   // The mounted detail owns its available tabs; page chrome is an optional consumer.
   const [tabs, reportTabs] = React.useState<readonly TriageDetailAvailableTabV1[] | null>(null);
-  const unavailable = (result?.resource === resource && result.launch === null) || readFailed;
+  const unavailable = resolutionFailure != null || readFailed;
   const runOperation = React.useCallback(async (operation: TriageMountedUiOperationV1, signal: AbortSignal): Promise<TriageMountedUiResultV1> => {
     if (signal.aborted) return { status: 'unavailable' };
     if (operation.kind === 'refresh') {
-      if (unavailable) {
-        setResult(null);
-        setResolveGeneration(value => value + 1);
-      } else if (row !== null) {
+      if (unavailable && retryResolution) {
+        retryResolution();
+      } else if (readFailed || row !== null) {
         setRefreshGeneration(value => value + 1);
         await completePostMutation();
       } else return { status: 'unavailable' };
@@ -94,7 +121,8 @@ function TriageResourceDetail({ resource }: Readonly<{ resource: PluginUiResourc
     if (row === null || unavailable) return { status: 'unavailable' };
     switch (operation.kind) {
       case 'closeDetail':
-        await host.openSurface(TRIAGE_APP_PAGE_DESTINATION_V1, undefined, { signal });
+        if (resource) await host.openSurface(TRIAGE_APP_PAGE_DESTINATION_V1, undefined, { signal });
+        else await host.settleEphemeralInput({ kind: 'cancelled' }, { signal });
         break;
       case 'selectDetailTab':
         if (!tabs?.some(item => item.value === operation.tab)) return { status: 'unavailable' };
@@ -116,7 +144,7 @@ function TriageResourceDetail({ resource }: Readonly<{ resource: PluginUiResourc
       default: return { status: 'unavailable' };
     }
     return { status: 'applied' };
-  }, [completePostMutation, fixRetry, host, loadMore, row, sessions, tabs, unavailable]);
+  }, [completePostMutation, fixRetry, host, loadMore, readFailed, resource, retryResolution, row, sessions, tabs, unavailable]);
   const operationRef = React.useRef(runOperation);
   React.useLayoutEffect(() => { operationRef.current = runOperation; }, [runOperation]);
   React.useLayoutEffect(() => scope === null || !activity.active ? undefined : bindTriageMountedUiActions(
@@ -143,7 +171,7 @@ function TriageResourceDetail({ resource }: Readonly<{ resource: PluginUiResourc
       commands: [
         command(unavailable ? text('plugins.triage.surface.actions.retry', 'Retry') : text('plugins.triage.surface.actions.refresh', 'Refresh'), { kind: 'refresh' }),
         ...(visibleRow === null ? [] : [
-          command(TRIAGE_DISPLAY_NAME, { kind: 'closeDetail' }),
+          command(resource ? TRIAGE_DISPLAY_NAME : text('common.back', 'Back'), { kind: 'closeDetail' }),
           ...(tabs ?? []).map(item => command(item.title, { kind: 'selectDetailTab', tab: item.value })),
           ...sessions.map(session => command(session.displayTitle ?? text('session.untitled', 'Untitled session'), { kind: 'selectLinkedSession', sessionId: session.sessionId })),
           ...(loadMore === null ? [] : [command(text('plugins.triage.surface.loadMore', 'Load more'), { kind: 'loadMore', section: 'linkedSessions' })]),
@@ -154,18 +182,19 @@ function TriageResourceDetail({ resource }: Readonly<{ resource: PluginUiResourc
         ]),
       ],
     };
-  }, [fixRetry, loadMore, mountId, row, sessionId, sessions, sourcePanel.commands, tabs, text, unavailable]);
+  }, [fixRetry, loadMore, mountId, resource, row, sessionId, sessions, sourcePanel.commands, tabs, text, unavailable]);
   useTriageCurrentUiContextPublication(host, currentContext);
   if (unavailable) {
-    const failure = exactFailure ?? result?.failure;
+    const failure = exactFailure ?? resolutionFailure?.failure;
     const retry = () => execute({ kind: 'refresh' });
-    const openSource = <Button title="Open source" titleKey="plugins.triage.tasks.write.openSource" variant="plain"
-      onPress={() => host.openExternalLink(resource.url)} />;
+    const openSource = resource ? <Button title="Open source" titleKey="plugins.triage.tasks.write.openSource" variant="plain"
+      onPress={() => host.openExternalLink(resource.url)} /> : null;
     if (failure !== undefined) return <Stack gap="small">
       <TriageDetailReadFailure failure={failure} retry={retry} />
-      <Row>{openSource}</Row>
+      {openSource && <Row>{openSource}</Row>}
     </Stack>;
-    return <ErrorState title="These details are unavailable" titleKey="plugins.triage.resource.unavailable" action={
+    return <ErrorState title="These details are unavailable" titleKey="plugins.triage.resource.unavailable"
+      {...(resolutionFailure?.remedy ? { descriptionKey: 'plugins.triage.resource.connect', description: resolutionFailure.remedy } : {})} action={
       <Row gap="small"><Button title="Retry" titleKey="plugins.triage.surface.actions.retry" variant="secondary" onPress={retry} />
         {openSource}</Row>
     } />;
@@ -176,20 +205,21 @@ function TriageResourceDetail({ resource }: Readonly<{ resource: PluginUiResourc
   // The entry's title band, read by the same owners as the list page's pushed detail, so both pages read alike.
   const band = renderTriageDetailHeaderV1({ text, locale: context.locale, nowMs: Date.now(), pin,
     header: projectTriageDetailHeaderV1({ row, lanes: EMPTY_LANES, connectionLabel: null, linkedSessions: [], linkedSessionsHasMore: false,
-      sourceDescriptor: readTriageSourceDescriptorV1(context, row.entryRef.source, text), text }) });
+      sourceDescriptor: readTriageSourceDescriptorV1(context, row.entryRef.source, text), taskList: taskInventory.list, text }) });
   // Opened by its address, the entry is its own page: on a phone the pushed detail, its way back to PRs & Issues.
   return <DetailPage title={band.title} leading={band.leading} actions={band.actions}
     {...(band.subtitle === undefined ? {} : { subtitle: band.subtitle, subtitleLeading: band.subtitleLeading })}
     pushedBelowWidthPx={paneMinimumWidths.minListWidth + paneMinimumWidths.minDetailWidth}
-    backLabel={TRIAGE_DISPLAY_NAME}
+    backLabel={resource ? TRIAGE_DISPLAY_NAME : text('common.back', 'Back')}
     onBack={() => execute({ kind: 'closeDetail' })}>
-    {({ pushed, headerHosted }) => <TriageDetailRegion exactRead={exactRead} sourcePanelActions={sourcePanel.actions} row={row} completePostMutation={completePostMutation}
+    {({ pushed, headerHosted }) => <TriageDetailRegion exactRead={exactRead} taskInventory={taskInventory} sourcePanelActions={sourcePanel.actions} row={row} completePostMutation={completePostMutation}
       pushed={pushed} headerHosted={headerHosted}
       refreshGeneration={refreshGeneration} onFixPullRequestsRetryChange={reportFixRetry} onRetryFixPullRequests={() => execute({ kind: 'retryFixPullRequests' })}
       tabSelection={{ value: tab, onChange: value => execute({ kind: 'selectDetailTab', tab: value }), onAvailableTabsChange: reportTabs }}
       sessionSelection={{ value: sessionId, onChange: id => execute({ kind: 'selectLinkedSession', sessionId: id }),
         onAvailableSessionsChange: reportSessions, onLoadMore: () => execute({ kind: 'loadMore', section: 'linkedSessions' }) }}
       lanes={EMPTY_LANES} rows={[row]} connectionLabel={null} target={resolveTriageActionTargetV1({ selection })}
-      actions={actions} onEditAction={editAction} originComposer={null} pin={pin} />}
+      actions={actions} onEditAction={editAction} originComposer={null} pin={pin}
+      takeCreatedTaskStart={takeCreatedTaskStart} />}
   </DetailPage>;
 }

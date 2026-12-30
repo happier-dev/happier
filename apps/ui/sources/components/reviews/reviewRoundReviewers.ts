@@ -2,7 +2,7 @@ import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identit
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { projectExecutionRunAttentionKinds, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { collectReviewRoundOutcomes } from '@happier-dev/protocol/actions/executor/review/settlement';
-import { projectReviewRoundReviewerOutcomeV1, type ReviewArtifactV1, type ReviewRoundReviewerOutcomeV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { projectReviewRoundReviewerOutcomeV1, type ReviewArtifactV1, type ReviewRoundReviewerOutcomeV1, type ReviewSubjectKindV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { isTerminalWorkflowInvocationLifecycleV1, type WorkflowInvocationDetailV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readReviewReviewerSlotV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
@@ -14,14 +14,79 @@ import { ProviderErrorCodeV1Schema, type ProviderErrorCodeV1 } from '@happier-de
 import { normalizeAgentCatalogId, resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { resolveAgentIdFromFlavor, type AgentId } from '@/agents/catalog/catalog';
 import { resolveSessionAgentActivityAttention } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
-import { presentSessionAgentAuthRequired } from '@/components/sessions/presentation/sessionAgentAuthRequiredPresentation';
-import { presentExecutionRunFailureSummary, presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { createSessionAgentSignInRoute, presentSessionAgentAuthRequired } from '@/components/sessions/presentation/sessionAgentAuthRequiredPresentation';
+import { isUsageLimitedRuntimeIssue, presentExecutionRunFailureSummary, presentProviderRuntimeRefusal, presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { t } from '@/text';
 import { reviewStateLabel } from './list/reviewStateLabel';
 
 type ReviewRound = ReviewArtifactV1['rounds'][number];
+
+/** Who works on a round, or on one of its steps: reviewers read the changes, testers try the running app. */
+export type ReviewRoundCrew = 'reviewers' | 'testers' | 'everyone';
+type CrewRound = Pick<ReviewRound, 'reviewerIds' | 'tryItReviewerIds' | 'reviewerOutcomes'>;
+
+/** The round names its testers when it starts; an older round knows a tester only once it reported what it tried. */
+function roundTesterIds(round: CrewRound): string[] {
+  return round.tryItReviewerIds ?? (round.reviewerOutcomes ?? []).flatMap(outcome => outcome.tryIt ? [outcome.reviewerId] : []);
+}
+
+export function reviewRoundCrew(round: CrewRound, reviewerIds: readonly string[] = round.reviewerIds): ReviewRoundCrew {
+  const testerIds = roundTesterIds(round);
+  const testers = reviewerIds.filter(id => testerIds.includes(id)).length;
+  return testers === 0 ? 'reviewers' : testers === reviewerIds.length ? 'testers' : 'everyone';
+}
+
+/** How many of the round's reviewers can score the changes: a tester only counts once it gave a score. */
+export function reviewRoundScorerCount(round: CrewRound & Pick<ReviewRound, 'reviewerQuality'>): number {
+  const testerIds = roundTesterIds(round);
+  return round.reviewerIds.filter(id => !testerIds.includes(id) || round.reviewerQuality?.some(quality => quality.reviewerId === id)).length;
+}
+
+/** Every phrase that says who works on a round. A step holds one kind, so only a whole round reads "everyone". */
+export const REVIEW_CREW_WORDS = {
+  count: { reviewers: 'reviewWalkthrough.detail.reviewersCount', testers: 'reviewWalkthrough.detail.testers.count',
+    everyone: 'reviewWalkthrough.detail.everyone.count' },
+  step: { reviewers: 'reviewWalkthrough.detail.stepReviewers', testers: 'reviewWalkthrough.detail.testers.step',
+    everyone: 'reviewWalkthrough.detail.stepReviewers' },
+  running: { reviewers: 'reviewWalkthrough.detail.glanceRunning', testers: 'reviewWalkthrough.detail.testers.running',
+    everyone: 'reviewWalkthrough.detail.glanceRunning' },
+  runningProgress: { reviewers: 'reviewWalkthrough.detail.glanceRunningProgress', testers: 'reviewWalkthrough.detail.testers.runningProgress',
+    everyone: 'reviewWalkthrough.detail.everyone.runningProgress' },
+  stop: { reviewers: 'workflows.transcriptCard.stopReviewing', testers: 'reviewWalkthrough.detail.testers.stop',
+    everyone: 'workflows.transcriptCard.stopReviewing' },
+  title: { reviewers: 'reviewWalkthrough.detail.reviewers', testers: 'reviewWalkthrough.detail.testers.title',
+    everyone: 'reviewWalkthrough.detail.everyone.title' },
+  retry: { reviewers: 'reviewWalkthrough.detail.retryUnfinished', testers: 'reviewWalkthrough.detail.testers.retry',
+    everyone: 'reviewWalkthrough.detail.everyone.retry' },
+  retryOneDescription: { reviewers: 'reviewWalkthrough.detail.retryRoundDescription', testers: 'reviewWalkthrough.detail.testers.retryOneDescription',
+    everyone: 'reviewWalkthrough.detail.retryRoundDescription' },
+  retryManyDescription: { reviewers: 'reviewWalkthrough.detail.retryRoundDescriptionMany', testers: 'reviewWalkthrough.detail.testers.retryManyDescription',
+    everyone: 'reviewWalkthrough.detail.everyone.retryManyDescription' },
+  retryAllDescription: { reviewers: 'reviewWalkthrough.detail.retryRoundDescriptionAll', testers: 'reviewWalkthrough.detail.testers.retryAllDescription',
+    everyone: 'reviewWalkthrough.detail.everyone.retryAllDescription' },
+  newRoundDescription: { reviewers: 'reviewWalkthrough.detail.newRoundDescription', testers: 'reviewWalkthrough.detail.testers.newRoundDescription',
+    everyone: 'reviewWalkthrough.detail.everyone.newRoundDescription' },
+  roundPartial: { reviewers: 'reviewWalkthrough.detail.eventRoundPartial', testers: 'reviewWalkthrough.detail.testers.roundPartial',
+    everyone: 'reviewWalkthrough.detail.everyone.roundPartial' },
+  finishedOf: { reviewers: 'reviewWalkthrough.detail.reviewersFinishedOf', testers: 'reviewWalkthrough.detail.testers.finishedOf',
+    everyone: 'reviewWalkthrough.detail.everyone.finishedOf' },
+} as const satisfies Record<string, Record<ReviewRoundCrew, string>>;
+
+const REVIEWERS_READ_KEYS = {
+  repository: 'reviewWalkthrough.detail.reviewersReadRepository',
+  comparison: 'reviewWalkthrough.detail.reviewersReadComparison',
+  pull_request: 'reviewWalkthrough.detail.reviewersReadPullRequest',
+  document: 'reviewWalkthrough.detail.reviewersReadDocument',
+} as const satisfies Record<ReviewSubjectKindV1, string>;
+
+/** What the round's agents did, in one line ("Each read the same changes."). */
+export function reviewCrewWorkLabel(crew: ReviewRoundCrew, subjectKind: ReviewSubjectKindV1 | null | undefined): string | undefined {
+  if (crew === 'testers') return t('reviewWalkthrough.detail.testers.tried');
+  if (crew === 'everyone') return t('reviewWalkthrough.detail.everyone.did');
+  return subjectKind ? t(REVIEWERS_READ_KEYS[subjectKind]) : undefined;
+}
 
 /** How one reviewer of a round ended, as the page says it beside its name. */
 export type ReviewRoundReviewerOutcome =
@@ -62,7 +127,11 @@ export type ReviewRoundReviewer = Readonly<{
   run: ExecutionRunPublicState | null;
   /** Its step in the running round's Workflow run waits for a person's approval. */
   waitsForApproval?: true;
+  /** How far its own tool says it is, while it runs. */
+  progress?: ReviewerProgress;
 }>;
+
+export type ReviewerProgress = NonNullable<ExecutionRunPublicState['reviewProgress']>;
 
 /** One reviewer run's last read, keyed by run id (`useReviewQuestionRuns`). */
 export type ReviewRoundReviewerRead = Readonly<{
@@ -84,10 +153,16 @@ export function reviewRoundReviewerWaitingLabel(
   return resolveSessionAgentActivityAttention(projectExecutionRunAttentionKinds(attention) ?? [])?.label ?? null;
 }
 
+/** Where the running reviewers' own tools are ("Part 3 of 12"), each by name once more than one reviews. */
+export function reviewerProgressFacts(reviewers: readonly Readonly<{ name: string | null; progress?: ReviewerProgress }>[]): readonly string[] {
+  return reviewers.flatMap(({ name, progress }) => progress ? [t('reviewWalkthrough.detail.reviewerProgress',
+    { index: progress.index, total: progress.total, ...(reviewers.length > 1 && name ? { name } : {}) })] : []);
+}
+
 /** A failed reviewer's typed cause is its status; a waiting one says what it needs; a partial result keeps its coverage label. */
-export function reviewRoundReviewerStateLabel(reviewer: Pick<ReviewRoundReviewer, 'outcome' | 'reason'> & Partial<Pick<ReviewRoundReviewer, 'run' | 'waitsForApproval'>>): string | null {
+export function reviewRoundReviewerStateLabel(reviewer: Pick<ReviewRoundReviewer, 'outcome' | 'reason'> & Partial<Pick<ReviewRoundReviewer, 'run' | 'waitsForApproval' | 'progress'>>): string | null {
   return reviewRoundReviewerWaitingLabel(reviewer) ?? (reviewer.outcome === 'failed' && reviewer.reason ? reviewer.reason
-    : reviewer.outcome ? reviewRoundReviewerOutcomeLabel(reviewer.outcome) : null);
+    : reviewer.outcome ? joinHappierFacts(reviewRoundReviewerOutcomeLabel(reviewer.outcome), ...reviewerProgressFacts([{ name: null, progress: reviewer.progress }])) : null);
 }
 
 /** The same state where only a few words fit: a provider refusal's own title instead of its advice. */
@@ -98,7 +173,7 @@ export function reviewRoundReviewerShortStateLabel(reviewer: Pick<ReviewRoundRev
   return refusal && reviewer.reason === t(refusal.descriptionKey) ? t(refusal.titleKey) : reviewRoundReviewerStateLabel(reviewer);
 }
 
-type NamedRound = Pick<ReviewRound, 'reviewerIds' | 'reviewerDisplayNames' | 'reviewerAgentIds' | 'reviewerEngineIds'>;
+type NamedRound = Pick<ReviewRound, 'reviewerIds' | 'reviewerDisplayNames' | 'reviewerAgentIds' | 'reviewerEngineIds' | 'tryItReviewerIds'>;
 type ReviewerReason = ReviewRoundReviewerOutcomeV1['reason'];
 
 function readReviewerRuntimeIssue(reason: ReviewerReason | undefined, agentId?: AgentId | null): SessionRuntimeIssueV1 | undefined {
@@ -122,18 +197,22 @@ export function reviewRoundReviewerReasonWords(reason: ReviewerReason | undefine
   if (issue?.code === PAIRING_CONTENT_RELINK_REQUIRED) {
     return presentExecutionRunFailureSummary({ code: issue.code, runtimeIssueV1: issue }).summary;
   }
+  if (reason.errorCode === 'provider_endpoint_unauthorized') {
+    return t(presentProviderError(reason.errorCode).descriptionKey);
+  }
   // A runtime issue the run-failure owner names is the reviewer's own cause ("This model isn't available."). Without
   // one, the action owner's words for the code lead ("Choose another model…"), unless they are only the producer's
   // composed text, which carries the code inline and its CLI recovery (J5 N2): then a code the run-failure owner names
   // takes its words ("Provider is rate limited"). The code stays in Details.
-  const named = (code: string | undefined) => code && presentSessionStartupFailureCause(code, issue) !== null
+  const named = (code: string | undefined) => code
+    && (isUsageLimitedRuntimeIssue(issue) || presentSessionStartupFailureCause(code, issue) !== null)
     ? presentExecutionRunFailureSummary({ code, ...(issue ? { runtimeIssueV1: issue } : {}) }).summary : null;
   const issueWords = named(issue?.code);
   if (issueWords) return issueWords;
   const message = reason.errorCode ? resolveActionExecutionFailureMessage({ ...reason, ok: false,
     errorCode: reason.errorCode, error: reason.error ?? reason.errorCode }, '') : null;
   if (message && message !== reason.error?.trim()) return message;
-  const codeWords = named(reason.errorCode);
+  const codeWords = named(reason.errorCode) ?? presentProviderRuntimeRefusal(issue);
   if (codeWords) return codeWords;
   if (message) return message;
   const failure = issue || reason.errorCode ? presentExecutionRunFailureSummary({ code: reason.errorCode ?? issue!.code,
@@ -312,7 +391,8 @@ export function reviewRoundReviewerIdentity(round: NamedRound, reviewerId: strin
     : (rosterIndex.recordedById.get(reviewerId) ?? recordedReviewer(roster, reviewerId));
   if (!base) {
     const index = round.reviewerIds.indexOf(reviewerId);
-    return { name: t('reviewWalkthrough.detail.reviewerRun', { count: index >= 0 ? index + 1 : 1 }), named: false, agentId };
+    return { name: t(reviewRoundCrew(round, [reviewerId]) === 'testers' ? 'reviewWalkthrough.detail.testers.place'
+      : 'reviewWalkthrough.detail.reviewerRun', { count: index >= 0 ? index + 1 : 1 }), named: false, agentId };
   }
   // Namesakes across the whole Review, so a reviewer retried alone in a later round keeps its step.
   const group = rosterIndex.namesakeGroupsByBase.get(base);
@@ -384,13 +464,17 @@ export function projectRoundReviewerSteps(
 }
 
 /** The Machine, not the reviewer's Agent or model, is why these stopped it. */
-const MACHINE_PROVIDER_ERRORS: ReadonlySet<string> = new Set<ProviderErrorCodeV1>(['machine_offline', 'provider_machine_unavailable']);
+const MACHINE_PROVIDER_ERRORS: ReadonlySet<string> = new Set<ProviderErrorCodeV1>([
+  'machine_offline',
+  'provider_machine_unavailable',
+  'provider_gateway_machine_offline',
+]);
 
 /** A usage limit, a sign-in or model problem stops the same Agent and model again, so the way on is another one. */
 function reviewerEngineStopped(reason: ReviewerReason | undefined): boolean {
   if (!reason || reason.run === 'cancelled') return false;
   const { source, code } = reason.runtimeIssue ?? {};
-  return source === 'usage_limit' || source === 'auth_error' || source === 'team_credential'
+  return isUsageLimitedRuntimeIssue(reason.runtimeIssue) || source === 'auth_error' || source === 'team_credential'
     || code === 'agent_startup_model_reconciliation_failed'
     || [reason.errorCode, code].some(value => ProviderErrorCodeV1Schema.safeParse(value).success && !MACHINE_PROVIDER_ERRORS.has(value!));
 }
@@ -414,6 +498,18 @@ function endedReviewer(reviewer: ReviewRoundReviewerOutcomeV1, identity: ReturnT
   };
 }
 
+/** A failed round's one cause, when its reviewers ended for one recorded reason ("Usage limit reached"); else none. */
+export function reviewRoundFailureReason(reviewers: readonly ReviewRoundReviewer[] | undefined): string | null {
+  const reasons = new Set((reviewers ?? []).flatMap(reviewer => reviewer.outcome === 'failed' && reviewer.reason ? [reviewer.reason] : []));
+  return reasons.size === 1 ? [...reasons][0]! : null;
+}
+
+/** Where a reviewer's Agent signs in on the computer that ran it; null when that isn't what stopped it. */
+export function reviewerSignInRoute(reviewer: ReviewRoundReviewer, runs: ReviewRound['runs'], serverId: string | null | undefined): string | null {
+  const run = reviewer.signInIssue && runs.find(item => item.kind === 'execution' && item.runId === reviewer.runId);
+  return run?.kind === 'execution' ? createSessionAgentSignInRoute(reviewer.signInIssue, run.machineId, serverId) : null;
+}
+
 /**
  * Settlement owns individual results and timing. Continued executions can outlive a round, so their current state
  * supplies progress only while the round is open. Older settled rounds keep names without inventing individual facts.
@@ -425,15 +521,17 @@ export function projectReviewRoundReviewers(
   roster?: NamedRound,
   /** The running round's reviewers that ended or wait, from its Workflow run (`projectRoundReviewerSteps`). */
   steps?: ReadonlyMap<string, ReviewRoundReviewerStep>,
+  /** Where the running reviewers' own tools are, when their runs are named by the Workflow run alone. */
+  progress?: ReadonlyMap<string, ReviewerProgress>,
 ): readonly ReviewRoundReviewer[] {
   if (round.state !== 'running') {
     if (round.reviewerOutcomes === undefined) return round.reviewerIds.map(reviewerId => ({
       reviewerId, ...reviewRoundReviewerIdentity(round, reviewerId, roster), outcome: null, reason: null, findingsCount: null, run: null,
     }));
     // A settled result keeps its own recorded name and facts; a continued execution's later state never overrides them.
-    const named = reviewRosterOf([{ reviewerIds: round.reviewerOutcomes.map(reviewer => reviewer.reviewerId),
+    const named = { ...reviewRosterOf([{ reviewerIds: round.reviewerOutcomes.map(reviewer => reviewer.reviewerId),
       reviewerDisplayNames: round.reviewerDisplayNames, reviewerAgentIds: round.reviewerAgentIds,
-      reviewerEngineIds: round.reviewerEngineIds, reviewerOutcomes: round.reviewerOutcomes }]);
+      reviewerEngineIds: round.reviewerEngineIds, reviewerOutcomes: round.reviewerOutcomes }]), tryItReviewerIds: roundTesterIds(round) };
     return round.reviewerOutcomes.map(reviewer =>
       endedReviewer(reviewer, reviewRoundReviewerIdentity(named, reviewer.reviewerId, roster ?? named)));
   }
@@ -447,9 +545,11 @@ export function projectReviewRoundReviewers(
     const status = read?.run?.status ?? null;
     const settled: ReviewRoundReviewerOutcome | null = status === null || status === 'running' ? null
       : status === 'succeeded' ? 'completed' : status === 'cancelled' ? 'cancelled' : 'failed';
+    const position = settled === null ? read?.run?.reviewProgress ?? progress?.get(reviewerId) : undefined;
     return { reviewerId, ...reviewRoundReviewerIdentity(round, reviewerId, roster), outcome: settled ?? 'running', reason: null,
       runId: reference?.runId, startedAt: read?.run?.startedAtMs, finishedAt: read?.run?.finishedAtMs,
-      findingsCount: read?.findingsCount ?? null, run: read?.run ?? null, ...(own ? { waitsForApproval: true as const } : {}) };
+      findingsCount: read?.findingsCount ?? null, run: read?.run ?? null,
+      ...(position ? { progress: position } : {}), ...(own ? { waitsForApproval: true as const } : {}) };
   });
 }
 

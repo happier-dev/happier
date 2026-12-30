@@ -75,33 +75,29 @@ export function createProviderAccountSettingsController(params: Readonly<{
             readMaterializedRoots(),
             readHomeSelections(),
           ]);
+          const materializedDirectoryName = nativeHome.materializedDirectoryName;
+          if (homeSelections.length > 0 && !materializedDirectoryName) {
+            throw new Error('Agent Account settings materialized home is undeclared');
+          }
           const statDir = (directory: string) => lstat(directory).catch((error: unknown) => {
             if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
             throw error;
           });
-          const materializedProbes = Promise.all(materializedRoots.map(async root => {
-            const directory = join(root.path, declaration.id);
-            const observed = await statDir(directory);
-            return observed?.isDirectory() ? { id: root.name, directory } : null;
-          }));
-          let selectionTargets: readonly ({ id: string; directory: string } | null)[] = [];
-          if (homeSelections.length > 0) {
-            // Only Claude declares Account settings today, and it names its materialized home. An Agent
-            // without one fails this Agent's report as before rather than silently skipping its homes.
-            const materializedDirectoryName = nativeHome.materializedDirectoryName;
-            if (!materializedDirectoryName) throw new Error('Agent Account settings materialized home is undeclared');
-            selectionTargets = await Promise.all(homeSelections.map(async selection => {
+          const probedTargets = await Promise.all([
+            ...materializedRoots.map(async root => {
+              const directory = join(root.path, declaration.id);
+              const observed = await statDir(directory);
+              return observed?.isDirectory() ? { id: root.name, directory } : null;
+            }),
+            ...(materializedDirectoryName ? homeSelections.map(async selection => {
               const directory = join(selection.directory, declaration.id, materializedDirectoryName);
               const observed = await statDir(directory);
               return observed?.isDirectory()
                 ? { id: `${selection.serviceDirectoryName}:${selection.kind}:${selection.selectionId}`, directory }
                 : null;
-            }));
-          }
-          for (const target of await materializedProbes) {
-            if (target) targets.push(target);
-          }
-          for (const target of selectionTargets) {
+            }) : []),
+          ]);
+          for (const target of probedTargets) {
             if (target) targets.push(target);
           }
           if (!isCurrentAccount()) return;

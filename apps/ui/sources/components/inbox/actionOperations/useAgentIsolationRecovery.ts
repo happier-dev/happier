@@ -4,6 +4,8 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import { subscribeMachineRpcRecovery } from '@/sync/runtime/orchestration/serverScopedRpc/subscribeMachineRpcRecovery';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { storage } from '@/sync/domains/state/storageStore';
+import { readMachineField } from '@/sync/store/machineFieldRead';
+import { subscribeMachineField } from '@/sync/store/machineFieldSubscription';
 import { actionOperationStore, isActionOperationTerminal } from '@/sync/domains/actionOperations/actionOperationStore';
 import type { QualifiedActionOperation } from '@/sync/domains/actionOperations/qualifiedActionOperation';
 
@@ -39,7 +41,7 @@ export function useAgentIsolationRecovery(operation: QualifiedActionOperation | 
         setState('checking');
         if (!unknown || !serverId || !operationId || !machineId || !accountId) return;
         const execute = createFrontDoorActionExecute();
-        let disposed = false, recoveryQueued = false;
+        let disposed = false, checkQueued = false;
         let controller: AbortController | undefined;
         const check = async (): Promise<boolean> => {
             if (disposed) return false;
@@ -71,15 +73,29 @@ export function useAgentIsolationRecovery(operation: QualifiedActionOperation | 
             }
             return false;
         };
-        const release = subscribeMachineRpcRecovery({ serverId, machineId, expectedAccountId: accountId }, () => {
-            if (disposed || recoveryQueued) return;
-            recoveryQueued = true;
+        const queueCheck = () => {
+            if (disposed || checkQueued) return;
+            checkQueued = true;
             controller?.abort();
-            void Promise.resolve().then(() => { recoveryQueued = false; return check(); });
+            void Promise.resolve().then(() => { checkQueued = false; return check(); });
+        };
+        const releaseRecovery = subscribeMachineRpcRecovery({ serverId, machineId, expectedAccountId: accountId }, queueCheck);
+        const readIsolation = () => readMachineField(storage.getState(), machineId, 'daemonState', 'agentIsolation', serverId);
+        let wasApplying = readIsolation()?.kind === 'applying';
+        const releaseIsolation = subscribeMachineField(storage, { serverId, machineId, section: 'daemonState', field: 'agentIsolation' }, () => {
+            const isolation = readIsolation();
+            const settled = wasApplying && isolation && isolation.kind !== 'applying';
+            wasApplying = isolation?.kind === 'applying';
+            if (settled) queueCheck();
         });
         checkNowRef.current = check;
         void check();
-        return () => { disposed = true; controller?.abort(); release(); };
+        return () => {
+            disposed = true;
+            controller?.abort();
+            releaseRecovery();
+            releaseIsolation();
+        };
     }, [unknown, serverId, operationId, machineId, accountId]);
     return { state, recheck };
 }

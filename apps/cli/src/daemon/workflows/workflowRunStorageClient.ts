@@ -1,6 +1,7 @@
 import axios from '@/api/client/credentialAxios';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
-import { isWorkflowRunExecutorStorageOperationV1, WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { isWorkflowRunExecutorStorageOperationV1, PRESSED_WORKFLOW_RUN_HEADER_V1, WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { WorkflowRunHomeOriginResponseV1Schema, type WorkflowRunHomeOriginCancelV1, type WorkflowRunHomeOriginInputV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import type { WorkflowRunStorageOperation } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 export type { WorkflowRunStorageOperation } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -22,6 +23,13 @@ import {
 } from '@/plugins/installations/publisherProof';
 
 export { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+
+export function createWorkflowHomeOriginInput(storage: Pick<ReturnType<typeof createWorkflowRunStorageClient>, 'execute'>) {
+  return async (runId: string, request: Readonly<{ input?: WorkflowRunHomeOriginInputV1; cancel?: WorkflowRunHomeOriginCancelV1 }>,
+    signal?: AbortSignal) =>
+    WorkflowRunHomeOriginResponseV1Schema.parse(await storage.execute({ operation: 'origin-input.home', runId, ...request },
+      signal ? { signal } : {}));
+}
 
 /** Keep the first storage boundary's safe cause when the coordinator parks a Run. */
 export function readWorkflowRunStorageFailure(error: unknown): Readonly<{ failureCause: ActionFailureCauseV1; message: string }> | null {
@@ -207,6 +215,7 @@ function acquireSharedProgressRunObserver(params: Readonly<{
 export function createWorkflowRunStorageClient(params: Readonly<{
   token: string;
   machineId?: string;
+  pressedRunId?: string;
   serverHttpBaseUrl?: string;
   createPublisherHeader?: CreatePluginInstallationPublisherHeader;
   resolveAuthorizationHeaders?: (request: Readonly<{ method: 'POST'; path: string; body: unknown }>) => Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
@@ -241,8 +250,9 @@ export function createWorkflowRunStorageClient(params: Readonly<{
       try {
         const sendOperation = async (currentOperation: WorkflowRunStorageOperation) => {
           const executorOperation = isWorkflowRunExecutorStorageOperationV1(currentOperation.operation);
-          const publisherMachineId = options.publisherMachineId ?? (executorOperation ? params.machineId : undefined) ?? restrictedMachineId;
-          if (executorOperation && !publisherMachineId) {
+          const pressedRun = params.pressedRunId !== undefined && params.pressedRunId === currentOperation.runId;
+          const publisherMachineId = options.publisherMachineId ?? (executorOperation || pressedRun ? params.machineId : undefined) ?? restrictedMachineId;
+          if ((executorOperation || pressedRun) && !publisherMachineId) {
             throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
           }
           const body = { ...currentOperation, ...(publisherMachineId ? { publisherMachineId } : {}) };
@@ -262,6 +272,7 @@ export function createWorkflowRunStorageClient(params: Readonly<{
                 ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
                 ...authorizationHeaders,
                 'Content-Type': 'application/json',
+                ...(pressedRun ? { [PRESSED_WORKFLOW_RUN_HEADER_V1]: params.pressedRunId } : {}),
                 ...(publisherHeader ? { [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: publisherHeader } : {}),
               },
               // The containing Action, worker or recovery lifetime owns cancellation;

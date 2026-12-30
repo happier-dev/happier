@@ -4,13 +4,14 @@ import { useRouter } from 'expo-router';
 import { usePhoneWorkspaceTabs } from '@/components/appShell/workspace/usePhoneWorkspaceTabs';
 import {
     buildSessionSwitcherAddressIndex,
+    normalizeSessionSwitcherMru,
     readSessionSwitcherRows,
     type SessionSwitcherRow,
     type SessionSwitcherTabPresentation,
 } from '@/components/navigation/mobile/chrome/lateralSwipe/sessionSwitcherRows';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
-import { buildServerScopedSessionKey, moveSessionMruEntryToFront } from '@/sync/domains/session/navigation/sessionNavigationOrder';
+import { buildServerScopedSessionKey } from '@/sync/domains/session/navigation/sessionNavigationOrder';
 import { resolveSessionSwitcherRecentPool } from '@/sync/domains/session/navigation/sessionSwitcherOrder';
 import { readSessionMruOrder } from '@/sync/domains/session/navigation/recentSessions';
 import { storage } from '@/sync/domains/state/storage';
@@ -73,14 +74,12 @@ export function readSessionAllTabs(params: Readonly<{
         ...(session.serverId ? [{ sessionId: session.sessionId, serverId: session.serverId }] : []),
         ...tabs.flatMap(tab => tab.session?.serverId ? [{ sessionId: tab.session.sessionId, serverId: tab.session.serverId }] : []),
     ];
-    const addressByKey = buildSessionSwitcherAddressIndex(state as never, extra);
-    const normalizedMru = moveSessionMruEntryToFront({ order: Array.isArray(mru) ? mru : [], activeSessionKey: null,
-        maxEntries: Array.isArray(mru) ? mru.length : 0,
-        knownSessionEntries: Array.from(addressByKey, ([sessionKey, address], index) => ({ index, sessionKey, ...address })) });
+    const addressByKey = buildSessionSwitcherAddressIndex(mru.length ? state : {}, extra);
     const entries = resolveSessionSwitcherRecentPool({
         currentKey,
-        mruSessionKeys: normalizedMru,
+        mruSessionKeys: normalizeSessionSwitcherMru(mru, addressByKey),
         openTabs,
+        includeSingleOpenTab: true,
     });
     const tabsById = new Map<string, SessionSwitcherTabPresentation>(tabs.map((tab) => [tab.id, {
         tabId: tab.id,
@@ -94,7 +93,7 @@ export function readSessionAllTabs(params: Readonly<{
     }]));
     const rows = readSessionSwitcherRows({
         entries,
-        state: state as never,
+        state,
         addressByKey,
         tabsById,
         draftScope: getActiveServerAccountScope(),

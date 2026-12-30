@@ -12,25 +12,29 @@ import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import type { WorkflowMaterializedLeafV1 } from './workflowDefinitionV1.js';
 import { normalizeAuthoredExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
-import type { WorkflowAcceptedStepExecutionSelectionV1, WorkflowStepExecutionSelection, WorkflowStepSelectionV1, WorkflowLeafExecutionTargetV1 } from './workflowV1.js';
+import type { WorkflowAcceptedStepExecutionSelectionV1, WorkflowDefaultsV1, WorkflowStepExecutionSelection, WorkflowStepSelectionV1 } from './workflowV1.js';
+import type { WorkflowLeafExecutionTargetV1 } from './workflowExecutionTargetV1.js';
 import type { ConnectedServiceBindingsV2 } from '../connect/connectedServiceBindings.js';
 import { readAuthoredSessionModelSelection, replaceProviderModelCredentialBinding } from '../teams/credentials/sessionBindingIntentV1.js';
-export { WorkflowLeafExecutionTargetV1Schema, WorkflowStepSelectionV1Schema,
-  type WorkflowLeafExecutionTargetV1, type WorkflowStepSelectionV1 } from './workflowV1.js';
+export { WorkflowLeafExecutionTargetV1Schema, type WorkflowLeafExecutionTargetV1 } from './workflowExecutionTargetV1.js';
+export { WorkflowStepSelectionV1Schema, type WorkflowStepSelectionV1 } from './workflowV1.js';
 
-export type WorkflowResolvedStepSelectionV1 = Omit<WorkflowStepSelectionV1, 'roleId' | 'engine' | 'participant' | 'executionTarget' | 'connectedServices'>
+export type WorkflowResolvedStepSelectionV1 = Omit<WorkflowStepSelectionV1, 'roleId' | 'engine' | 'participant' | 'executionTarget' | 'connectedServices' | 'settings'>
   & Readonly<{ connectedServices?: ConnectedServiceBindingsV2 | null }>
-  & Pick<WorkflowAcceptedStepExecutionSelectionV1, 'workspaceWrites'>;
+  & Pick<WorkflowAcceptedStepExecutionSelectionV1, 'workspaceWrites' | 'helperQuietReport'>;
 
 /** Host context for the default engine; bindings stay in the existing leaf selection. */
 export type WorkflowRoleSelectionContextV1 = Omit<ResolveRoleSelectionV1Input, 'roleId'> & Readonly<{
   defaultProfileId?: string;
+  /** Saved owner choices of the Bot that directly started the Workflow. */
+  botSettings?: import('../teams/leveledSettingChoicesV1.js').LeveledSettingChoicesV1;
+  defaultMemoryEnabled?: boolean;
   defaultConnectedServices?: ConnectedServiceBindingsV2 | null;
   defaultModelSelection?: SessionModelSelection;
 }>;
 
 export type ResolveWorkflowStepSelectionV1Input = Readonly<{
-  defaults: WorkflowStepSelectionV1;
+  defaults: WorkflowDefaultsV1;
   step?: WorkflowStepSelectionV1;
   roleSelection?: WorkflowRoleSelectionContextV1;
   runExecutionTarget?: WorkflowLeafExecutionTargetV1;
@@ -157,13 +161,18 @@ const bindingLookupIndexCache = new WeakMap<readonly unknown[], ReadonlyMap<stri
 function getOrBuildBindingLookupIndex<T>(
   entries: readonly T[],
   keyOf: (entry: T) => unknown,
+  alternateKeysOf?: (entry: T) => readonly unknown[],
 ): ReadonlyMap<string, T> {
   const cached = bindingLookupIndexCache.get(entries);
   if (cached !== undefined) return cached as ReadonlyMap<string, T>;
   const index = new Map<string, T>();
-  for (const entry of entries) {
-    const key = createCanonicalJsonSigningInput(keyOf(entry));
+  const add = (value: unknown, entry: T) => {
+    const key = createCanonicalJsonSigningInput(value);
     if (!index.has(key)) index.set(key, entry);
+  };
+  for (const entry of entries) {
+    add(keyOf(entry), entry);
+    for (const value of alternateKeysOf?.(entry) ?? []) add(value, entry);
   }
   bindingLookupIndexCache.set(entries, index);
   return index;
@@ -171,7 +180,10 @@ function getOrBuildBindingLookupIndex<T>(
 
 /** Resolve the current lexical value without consulting a mutable catalog or role default. */
 export function resolveWorkflowAcceptedStepSelectionV1(leaf: WorkflowMaterializedLeafV1, itemValue?: JsonValue,
-  inputs?: Readonly<Record<string, JsonValue>>): WorkflowMaterializedLeafV1 {
+  inputs?: Readonly<Record<string, JsonValue>>, continued?: Readonly<{
+    target: WorkflowMaterializedLeafV1['executionTarget']['kind'];
+    inheritedEngineBinding: boolean;
+  }>): WorkflowMaterializedLeafV1 {
   if (leaf.participantBindings) {
     const reference = leaf.participantBindings.reference;
     const raw = reference.kind === 'item' ? itemValue : inputs?.[reference.name];
@@ -201,10 +213,15 @@ export function resolveWorkflowAcceptedStepSelectionV1(leaf: WorkflowMaterialize
   const raw = reference.kind === 'item' ? itemValue : inputs?.[reference.name];
   const value = raw === undefined ? undefined : readWorkflowValuePathV1(raw, reference.path ?? []);
   const parsed = parseWorkflowLiteralEngineSelectionV1(value);
-  const selected = parsed.success
-    ? getOrBuildBindingLookupIndex(leaf.engineBindings.selections, candidate => candidate.value)
-      .get(createCanonicalJsonSigningInput(parsed.data))
-    : undefined;
+  const conversation = leaf.selection.conversation;
+  const index = getOrBuildBindingLookupIndex(leaf.engineBindings.selections, candidate => candidate.value,
+    conversation?.kind === 'from_step' && conversation.producer.scope.kind === 'previous_iteration'
+      ? candidate => [[candidate.value, candidate.executionTarget.kind], [candidate.executionTarget.kind]] : undefined);
+  // Identical engine choices may continue different target classes in different rounds.
+  const continuedKey = continued?.inheritedEngineBinding ? [continued.target]
+    : continued && parsed.success ? [parsed.data, continued.target] : undefined;
+  const selected = (continuedKey ? index.get(createCanonicalJsonSigningInput(continuedKey)) : undefined)
+    ?? (parsed.success ? index.get(createCanonicalJsonSigningInput(parsed.data)) : undefined);
   if (!selected) throw new WorkflowStepSelectionErrorV1({ code: 'invalid_input' });
   return { ...leaf, selection: { ...selected.selection,
     ...(leaf.sessionBindings ? { conversation: leaf.selection.conversation } : {}) }, executionTarget: selected.executionTarget, role: selected.role,
@@ -215,12 +232,12 @@ export function resolveWorkflowAcceptedStepSelectionV1(leaf: WorkflowMaterialize
 export function resolveWorkflowStepSelectionV1(input: Readonly<{
   defaults: WorkflowStepExecutionSelection & { engine?: never; executionTarget?: never };
   step?: WorkflowStepExecutionSelection & { engine?: never; executionTarget?: never };
-}>): Omit<ResolveWorkflowStepSelectionV1Result, 'selection'> & Readonly<{ selection: WorkflowStepExecutionSelection }>;
+}>): Omit<ResolveWorkflowStepSelectionV1Result, 'selection'> & Readonly<{ selection: Omit<WorkflowStepExecutionSelection, 'settings'> }>;
 export function resolveWorkflowStepSelectionV1(input: ResolveWorkflowStepSelectionV1Input): ResolveWorkflowStepSelectionV1Result;
 export function resolveWorkflowStepSelectionV1(input: ResolveWorkflowStepSelectionV1Input): ResolveWorkflowStepSelectionV1Result {
   const engine = resolveWorkflowEngineSelectionV1(input);
-  const { engine: _defaultEngine, roleId: _defaultRoleId, participant: defaultParticipant, executionTarget: defaultTarget, ...defaults } = input.defaults;
-  const { engine: _stepEngine, roleId: _stepRoleId, participant: stepParticipant, executionTarget: stepTarget, ...step } = input.step ?? {};
+  const { browserProfileId, engine: _defaultEngine, roleId: _defaultRoleId, participant: defaultParticipant, executionTarget: defaultTarget, settings: defaultSettings, ...defaults } = input.defaults;
+  const { engine: _stepEngine, roleId: _stepRoleId, participant: stepParticipant, executionTarget: stepTarget, settings: _stepSettings, ...step } = input.step ?? {};
   const participant = stepParticipant ?? defaultParticipant;
   // Optional fields are unset when undefined; explicit null remains an override.
   for (const key of Object.keys(step) as (keyof typeof step)[]) {
@@ -228,7 +245,7 @@ export function resolveWorkflowStepSelectionV1(input: ResolveWorkflowStepSelecti
   }
   const inherited = replacesInheritedEngineV1(defaults, input.step) ? withoutWorkflowEngineFieldsV1(defaults)
     : step.modelSelection !== undefined ? withoutWorkflowModelBinding(defaults) : defaults;
-  let selection: WorkflowResolvedStepSelectionV1 = input.step === undefined && engine === undefined && participant === undefined && defaultTarget === undefined
+  let selection: WorkflowResolvedStepSelectionV1 = input.step === undefined && browserProfileId === undefined && engine === undefined && participant === undefined && defaultTarget === undefined && defaultSettings === undefined
     ? input.defaults
     : { ...inherited, ...step };
   let role: ResolvedRoleV1 | undefined;

@@ -108,6 +108,8 @@ const EXACT: Readonly<Record<string, IdentityAdministrationFailureKind>> = Objec
     directory_snapshot_incomplete: 'provider_unavailable',
     team_identity_not_allowed: 'not_allowed',
     workos_platform_unavailable: 'setup_required',
+    workos_organization_link_required: 'invalid',
+    workos_portal_link_lost: 'provider_unavailable',
     home_policy_prohibited: 'not_allowed',
     home_policy_unavailable: 'policy_unavailable',
     provider_disabled: 'disabled',
@@ -137,6 +139,7 @@ const EXACT: Readonly<Record<string, IdentityAdministrationFailureKind>> = Objec
     blocked: 'in_use',
     not_found: 'missing',
     forbidden: 'forbidden',
+    broker_signer_unavailable: 'forbidden',
 });
 
 /**
@@ -313,6 +316,10 @@ export function identityAdministrationFailureMessage(code: string, context?: 'ma
     }
     switch (code) {
         case 'outcome_unknown': return t('homeGovernance.errorOutcomeUnknown');
+        case 'broker_signer_unavailable': return t('identityAdministration.errorKeysOtherDevice');
+        case 'broker_operation_unavailable': return t('identityAdministration.errorKeyServiceRefused');
+        case 'workos_organization_link_required': return t('identityAdministration.errorWorkosLinkRequired');
+        case 'workos_portal_link_lost': return t('identityAdministration.workosPortalLinkLost');
         case 'team_archived': return t('teams.errors.archived');
         case 'oidc_discovery_failed': return t('identityAdministration.oidcDiscoveryFailed');
         case 'oidc_endpoint_forbidden': return t('identityAdministration.oidcEndpointForbidden');

@@ -1,4 +1,5 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { planTriageDetailTabsV1 } from '../../../triage/src/ui/detail/tabs.js';
 import { randomBytes } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -22,78 +23,20 @@ import {
   exceptionLocalRefV1,
   getTelemetryException,
   scanTelemetryExceptions,
-  TELEMETRY_EXCEPTION_SOURCE_DRAFT_V1,
+  TELEMETRY_EXCEPTION_SOURCE_DESCRIPTOR_V1,
   TELEMETRY_EXCEPTION_SOURCE_V1,
 } from './source.js';
 import { TELEMETRY_ENVIRONMENT_ISSUE_FACTS_READ } from './serviceFactIds.js';
-import { TELEMETRY_EXCEPTION_SOURCE_ACTIONS, environmentFactsResult } from './sourceActions.js';
+import { TELEMETRY_EXCEPTION_SOURCE_ACTIONS, TELEMETRY_EXCEPTION_SOURCE_ACTION_IDS, environmentFactsResult } from './sourceActions.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
 
-const instance = {
-  v: 1 as const,
-  instance: {
-    source: TELEMETRY_EXCEPTION_SOURCE_V1,
-    sourceInstanceId: '0b0e57a0-3c7e-4c7a-9f39-6a4f1f0a1b2c',
-  },
-  binding: TELEMETRY_EXCEPTION_SOURCE_DRAFT_V1.binding,
-  localInstanceKey: TELEMETRY_EXCEPTION_SOURCE_DRAFT_V1.localInstanceKey,
-  configuration: TELEMETRY_EXCEPTION_SOURCE_DRAFT_V1.configuration,
-};
-const record = (
-  id: string,
-  status: ExceptionIssueRecord['status'],
-  updatedAtMs: number,
-): ExceptionIssueRecord => ({
-  id,
-  environmentId: 'production',
-  fingerprint: `fp-${id}`,
-  title: 'TypeError: cart 12 is undefined',
-  serviceName: 'api',
-  topFrame: 'total (/srv/app/cart.js)',
-  status,
-  ...(status === 'open' && id === 'b' ? { regressed: true as const } : {}),
-  count: 3,
-  firstSeenAtMs: 1,
-  lastSeenAtMs: updatedAtMs,
-  asOfMs: updatedAtMs,
-  lastServiceVersion: 'build-2',
-  ...(status === 'resolved'
-    ? { resolution: { atMs: updatedAtMs, priorVersions: ['build-1'] } }
-    : {}),
-  createdAtMs: 1,
-  updatedAtMs,
-});
+import { context, instance, record } from '../testing/exceptionSourceFixture.js';
 
-function context(sharing?: unknown, beforeOwnRead?: () => Promise<void>) {
-  const account = createInMemoryAccountCollection({
-    definition: TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1,
-    pluginId: 'happier.telemetry',
-  });
-  for (const [id, status, at] of [
-    ['a', 'resolved', 10],
-    ['c', 'ignored', 20],
-    ['b', 'open', 30],
-  ] as const)
-    account.control.seed(record(id, status, at));
-  const collection = {
-    ...account.collection,
-    ...(sharing === undefined ? {} : { sharing }),
-    async query(...args: Parameters<typeof account.collection.query>) {
-      await beforeOwnRead?.();
-      return account.collection.query(...args);
-    },
-  };
-  // Account storage is the persistent-store boundary; everything above it is the real source code.
-  return {
-    signal: new AbortController().signal,
-    services: { storage: { account: { collection: () => collection } } },
-  } as unknown as PluginInvocationContext;
-}
-
-function memberWithUnavailablePersonalIssues() {
+function memberWithUnavailablePersonalIssues(sharedCollectionAvailable = false) {
   const { fingerprint: _fingerprint, ...issue } = record('collector-issue', 'open', 40);
   const account = context({
     sharedWithMe: async () => {
+      if (sharedCollectionAvailable) return { rows: [] };
       throw new PluginError({ code: 'collection_unavailable' });
     },
   }, async () => {
@@ -124,8 +67,17 @@ function memberWithUnavailablePersonalIssues() {
 }
 
 describe('built-in Happier exceptions Triage source', () => {
+  it('lets the Action host ask for the requester’s Account data', async () => {
+    const unavailable = new PluginError({ code: 'requester_account_material_unavailable' });
+    const invocation = context(undefined, async () => { throw unavailable; });
+
+    await expect(TELEMETRY_EXCEPTION_SOURCE_ACTIONS[TELEMETRY_EXCEPTION_SOURCE_ACTION_IDS.scan].run(
+      { v: 1, instance, page: { kind: 'initial', limit: 5 } }, invocation,
+    )).rejects.toMatchObject({ code: unavailable.code });
+  });
+
   it('reads an admitted Environment issue when the member has no personal Collection', async () => {
-    const { issue, invocation, withdraw } = memberWithUnavailablePersonalIssues();
+    const { issue, invocation, withdraw } = memberWithUnavailablePersonalIssues(true);
     const scanned = TriageScanResultV1Schema.parse(await scanTelemetryExceptions(
       { v: 1, instance, page: { kind: 'initial', limit: 5 } }, invocation,
     ));
@@ -133,7 +85,7 @@ describe('built-in Happier exceptions Triage source', () => {
     expect(scanned).toMatchObject({
       kind: 'complete',
       observations: [{ kind: 'present', localRef: expectedRef, snapshot: { scopeUnitId: issue.environmentId } }],
-      evidence: { kind: 'partial' },
+      evidence: { kind: 'partial', reason: 'sharedIssuesUnavailable', failure: { code: 'collection_unavailable' } },
     });
     const [entry] = scanned.kind === 'complete' ? scanned.observations : [];
     if (!entry || entry.kind !== 'present') throw new Error('Expected the exact admitted issue');
@@ -150,6 +102,26 @@ describe('built-in Happier exceptions Triage source', () => {
       .toMatchObject({ kind: 'unresolved', failure: { code: 'source_access_denied' } });
   });
 
+  it('settles an empty Environment when its collector has exception capture disabled', async () => {
+    const account = context();
+    const invocation = {
+      ...account,
+      accountScope: { serverId: 'home', accountId: 'distinct-member' },
+      services: { ...account.services, actions: {
+        async execute(action: string | { localId: string }) {
+          if (action === 'deployments.environments.list') {
+            return { ok: true, items: [{ id: 'empty', serverId: 'home', telemetryMachineId: 'collector' }], nextCursor: null };
+          }
+          if (typeof action === 'object') return { kind: 'disabled' };
+          throw new Error('Unexpected collector request');
+        },
+      } },
+    } as unknown as PluginInvocationContext;
+    const action = TELEMETRY_EXCEPTION_SOURCE_ACTIONS[TELEMETRY_ENVIRONMENT_ISSUE_FACTS_READ.localId];
+    const result = await action.run({ environmentIds: ['empty'] }, invocation as Parameters<typeof action.run>[1]);
+    expect(environmentFactsResult.parse(result)).toEqual([{ environmentId: 'empty', openCount: 0, complete: true }]);
+  });
+
   it('keeps facts from the admitted collector when personal Collection reads fail', async () => {
     const { issue, invocation } = memberWithUnavailablePersonalIssues();
     const action = TELEMETRY_EXCEPTION_SOURCE_ACTIONS[TELEMETRY_ENVIRONMENT_ISSUE_FACTS_READ.localId];
@@ -163,7 +135,7 @@ describe('built-in Happier exceptions Triage source', () => {
   it('keeps healthy exception rows and gives an admitted member verification after a collector recovers', async () => {
     const { fingerprint: _fingerprint, ...resolved } = record('fixed', 'resolved', 40);
     const issue = { ...resolved, resolution: { ...resolved.resolution!, version: 'build-2' } };
-    const account = context();
+    const account = context({ sharedWithMe: async () => ({ rows: [] }) });
     const environments = [
       { id: 'production', serverId: 'home', telemetryMachineId: 'healthy' },
       { id: 'staging', serverId: 'home', telemetryMachineId: 'recovering' },
@@ -182,7 +154,7 @@ describe('built-in Happier exceptions Triage source', () => {
             return { status: 'verification', fixVerification: { status: 'verified', requestCount: 6, window: { since: 40, until: 60 } } };
           }
           if (input.environmentId === 'staging') {
-            if (!recovered) throw new PluginError({ code: 'telemetry_collector_unavailable' });
+            if (!recovered) throw new PluginError({ code: 'telemetry_collector_unavailable', retryable: true });
             return { kind: 'page', items: [{ ...issue, id: 'staging-issue', environmentId: 'staging' }], changeCursor: 3 };
           }
           return input.selection === 'exact' ? { kind: 'present', item: issue } : { kind: 'page', items: [issue], changeCursor: 3 };
@@ -193,7 +165,7 @@ describe('built-in Happier exceptions Triage source', () => {
     const partial = await scan();
     expect(partial).toMatchObject({ kind: 'complete', evidence: {
       kind: 'partial', reason: 'sharedIssuesUnavailable',
-      failure: { class: 'transient', code: 'exceptionIssuesUnavailable' },
+      failure: { class: 'transient', code: 'telemetry_collector_unavailable' },
     },
       observations: expect.arrayContaining([expect.objectContaining({ localRef: expect.objectContaining({ entryId: issue.id }) })]) });
     const entry = partial.kind === 'complete' ? partial.observations.find(row => row.localRef.entryId === issue.id) : undefined;
@@ -355,6 +327,18 @@ describe('built-in Happier exceptions Triage source', () => {
     );
     await expect(done).resolves.toMatchObject({ kind: 'complete', evidence: { kind: 'walkFinished' } });
   });
+  it('keeps the saved issue estimate off the live Occurrences tab', async () => {
+    const issue = await getTelemetryException({ v: 1, instance, localRef: exceptionLocalRefV1('a') }, context());
+    if (issue.kind !== 'present') throw new Error('Expected the saved issue');
+    const [kind] = TELEMETRY_EXCEPTION_SOURCE_DESCRIPTOR_V1.kinds;
+    const detail = planTriageDetailTabsV1({ workflowSubject: 'errorIssue',
+      entryTabs: kind.detailTabs, entryFacts: issue.snapshot.facts, fixPullRequest: null });
+    if (detail.kind !== 'tabs') throw new Error('Expected the issue tabs');
+    expect(issue.snapshot.facts).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'events' })]));
+    const occurrences = detail.tabs.find(tab => tab.id === 'occurrences');
+    expect(occurrences).toBeDefined();
+    expect(occurrences).not.toHaveProperty('summary');
+  });
   it('hands the detail surface what its occurrence and stack reads need, on the exact read only', async () => {
     const got = TriageGetResultV1Schema.parse(
       await getTelemetryException(
@@ -462,7 +446,7 @@ describe('built-in Happier exceptions Triage source', () => {
     const all = [...scan.observations, ...rest.observations];
     expect(
       all.map((row) => row.kind === 'present' && row.localRef.collisionScope),
-    ).toEqual(['personal', 'personal', 'personal', 'account:owner-1']);
+    ).toEqual(['environment:production', 'environment:production', 'environment:production', 'account:owner-1']);
     expect(JSON.stringify(all)).not.toContain('fp-s');
 
     const exact = TriageGetResultV1Schema.parse(
@@ -476,8 +460,9 @@ describe('built-in Happier exceptions Triage source', () => {
     expect(JSON.stringify(exact)).not.toContain('fp-s');
     const legacy = await getTelemetryException({ v: 1, instance, localRef: exceptionLocalRefV1(environmentIssue.id, 'owner-1') },
       context(sharing));
-    expect(legacy).toMatchObject({ kind: 'unresolved' });
-    expect(JSON.stringify(legacy)).not.toContain(environmentIssue.title);
+    expect(legacy).toMatchObject({ kind: 'present', snapshot: { title: environmentIssue.title } });
+    expect(legacy.kind === 'present' && legacy.detailData).not.toHaveProperty('fingerprint');
+    expect(legacy.kind === 'present' && legacy.detailData).not.toHaveProperty('memberCollectorId');
     const revoked = TriageGetResultV1Schema.parse(
       await getTelemetryException(
         { v: 1, instance, localRef: exceptionLocalRefV1('x', 'owner-1') },

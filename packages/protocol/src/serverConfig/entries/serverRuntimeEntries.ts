@@ -131,6 +131,7 @@ export const SERVER_RUNTIME_SERVER_CONFIG = defineServerConfigRegistry({
     },
     HAPPIER_SOCKET_HEARTBEAT_DIAGNOSTICS: {
         type: 'boolean',
+        booleanEnvEncoding: 'one',
         default: false,
         sensitivity: 'plain',
         apply: 'restart',

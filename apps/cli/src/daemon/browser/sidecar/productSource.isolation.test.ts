@@ -40,10 +40,10 @@ describe('product browser session isolation', () => {
         let failNextSpawn = false;
         const navigationScopes: Array<Readonly<{ deadlineMs?: number; signal?: AbortSignal }>> = [];
         const cdpListeners = new Map<string, Set<BrowserSidecarCdpEventSubscriber>>();
-        function navigateFromEngine(sessionId: string, url: string): void {
+        function navigateFromEngine(sessionId: string, url: unknown, loaderId = 'loader'): void {
             for (const listener of cdpListeners.get(sessionId) ?? []) {
                 listener({ method: 'Page.frameNavigated', sessionId: 'cdp',
-                    params: { frame: { id: 'frame', loaderId: 'loader', url } } });
+                    params: { frame: { id: 'frame', loaderId, url } } });
             }
         }
         const factory = createProductBrowserSidecarControlAdapterFactory({
@@ -77,7 +77,11 @@ describe('product browser session isolation', () => {
                             // Separate CDP connections may return the same session/target ids.
                             openPage: async () => ({ targetId: 'target', sessionId: 'cdp' }),
                             dispatchPageCommand: async (command) => {
-                                if (command.method === 'Page.navigate') navigationScopes.push({ deadlineMs: command.deadlineMs, signal: command.signal });
+                                if (command.method === 'Page.navigate') {
+                                    navigationScopes.push({ deadlineMs: command.deadlineMs, signal: command.signal });
+                                    // Chromium reports the new document: only then is the page there.
+                                    navigateFromEngine(input.browserSessionId, command.params?.url, 'next-loader');
+                                }
                                 return command.method === 'Page.captureScreenshot' ? { data: pngBase64 } : { ownerSession: input.browserSessionId };
                             },
                             dispatchBrowserCommand: async (command: Readonly<{ method: string }>) => {
@@ -100,10 +104,14 @@ describe('product browser session isolation', () => {
             expect(result.ok).toBe(true);
             if (!result.ok) return;
             const unboundSessions: string[] = [];
+            const destroyedSources: string[] = [];
             const browserEvents: BrowserEventV1[] = [];
             result.contextCapture?.subscribeBrowserEvents?.(event => { browserEvents.push(event); });
             result.contextCapture?.subscribeViewLifecycle?.(event => {
-                if (event.type === 'unbound') unboundSessions.push(event.browserSessionId);
+                if (event.type === 'unbound') {
+                    if (event.sourceDestroyed) destroyedSources.push(event.browserSessionId);
+                    else unboundSessions.push(event.browserSessionId);
+                }
             });
             expect(result.adapter.supportsOpenView(open('happier_session_a'))).toBe(true);
             expect(spawnArgs).toHaveLength(0);
@@ -112,7 +120,7 @@ describe('product browser session isolation', () => {
             browserEvents.length = 0;
             navigateFromEngine('happier_session_a', 'https://example.test/engine-a');
             expect(result.contextCapture?.getNavigationState?.({ browserSessionId: 'happier_session_a', viewId: 'view' }))
-                .toMatchObject({ currentUrl: 'https://example.test/engine-a', navigationGeneration: 1 });
+                .toMatchObject({ currentUrl: 'https://example.test/engine-a', navigationGeneration: 0 });
             expect(result.contextCapture?.getNavigationState?.({ browserSessionId: 'happier_session_b', viewId: 'view' }))
                 .toMatchObject({ currentUrl: 'https://example.test', navigationGeneration: 0 });
             expect(browserEvents).toMatchObject([{ browserSessionId: 'happier_session_a', viewId: 'view',
@@ -153,7 +161,7 @@ describe('product browser session isolation', () => {
                 contextCapture: result.contextCapture, workingDirectory: root,
                 pathAllowanceRegistry: createTransferPathAllowanceRegistry(),
             });
-            expect(await context.captureScreenshot({ browserSessionId: 'happier_session_a', viewId: 'view', navigationGeneration: 0 }))
+            expect(await context.captureScreenshot({ browserSessionId: 'happier_session_a', viewId: 'view', navigationGeneration: 1 }))
                 .toMatchObject({ ok: true, media: { width: 1, height: 1 } });
             const mediaRoot = join(root, '.happier', 'uploads', 'artifacts');
             expect(await readdir(mediaRoot)).toEqual(['happier_session_a']);
@@ -183,8 +191,10 @@ describe('product browser session isolation', () => {
             expect(spawnArgs[2]?.find(arg => arg.startsWith('--user-data-dir='))).toBe(directories[0]);
             expect(await readFile(markerA.profile, 'utf8')).toBe('happier_session_a');
             expect(await readFile(markerA.partition, 'utf8')).toBe('happier_session_a');
+            expect(destroyedSources).toEqual(['happier_session_a']);
             children.get('happier_session_a')!.emit('exit', 1, null);
             expect(await result.adapter.dispatchCommand(open('happier_session_a'))).toMatchObject({ status: 'dispatched' });
+            expect(destroyedSources).toEqual(['happier_session_a', 'happier_session_a']);
             expect(spawnArgs).toHaveLength(4);
             expect(spawnArgs[3]?.find(arg => arg.startsWith('--user-data-dir='))).toBe(directories[0]);
             expect(await readFile(markerA.profile, 'utf8')).toBe('happier_session_a');
@@ -200,7 +210,8 @@ describe('product browser session isolation', () => {
             expect(purged.failedProfileIds).toEqual([]);
             expect(purged.purgedProfileIds).toHaveLength(1);
             expect(stopped).toEqual(['happier_session_a', 'happier_session_a']);
-            expect(unboundSessions).toEqual(['happier_session_a', 'happier_session_a', 'happier_session_a']);
+            expect(unboundSessions).toEqual(['happier_session_a']);
+            expect(destroyedSources).toEqual(['happier_session_a', 'happier_session_a', 'happier_session_a']);
             expect(removed).toHaveLength(1);
             await expect(stat(markerA.profile)).rejects.toMatchObject({ code: 'ENOENT' });
             await expect(stat(markerA.partition)).rejects.toMatchObject({ code: 'ENOENT' });
@@ -212,7 +223,7 @@ describe('product browser session isolation', () => {
             expect(browserEvents).toEqual([]);
             navigateFromEngine('happier_session_b', 'https://example.test/engine-b');
             expect(result.contextCapture.getNavigationState?.({ browserSessionId: 'happier_session_b', viewId: 'view' }))
-                .toMatchObject({ currentUrl: 'https://example.test/engine-b', navigationGeneration: 1 });
+                .toMatchObject({ currentUrl: 'https://example.test/engine-b', navigationGeneration: 0 });
             expect(browserEvents).toMatchObject([{ browserSessionId: 'happier_session_b', viewId: 'view',
                 kind: 'navigationStateChanged', currentUrl: 'https://example.test/engine-b' }]);
             store.register({ profileId: 'other_session_profile', storageMode: 'session',
@@ -221,7 +232,8 @@ describe('product browser session isolation', () => {
             const markerB = markers.get('happier_session_b')!;
             expect(await readFile(markerB.profile, 'utf8')).toBe('happier_session_b');
             await result.dispose?.();
-            expect(unboundSessions).toEqual(['happier_session_a', 'happier_session_a', 'happier_session_a', 'happier_session_b']);
+            expect(unboundSessions).toEqual(['happier_session_a']);
+            expect(destroyedSources).toEqual(['happier_session_a', 'happier_session_a', 'happier_session_a', 'happier_session_b']);
             // Adapter disposal ends a Chromium runtime, not its owning Session.
             expect(await readFile(markerB.profile, 'utf8')).toBe('happier_session_b');
             expect(await readFile(markerB.partition, 'utf8')).toBe('happier_session_b');

@@ -6,6 +6,8 @@ import type {
 import type { CodeIntelligenceSnapshot } from '@/sync/domains/workspaces/languageIntelligence/createCodeIntelligenceController';
 import { t } from '@/text';
 
+import type { CodeReferencesListProps } from './CodeReferencesList';
+
 /** What a hover answer says, read once from the servers' Markdown: the signature, then the prose. */
 export type CodeHoverContent = Readonly<{
   signature: Readonly<{ code: string; language: string | null }> | null;
@@ -47,12 +49,25 @@ export function readCodeHoverContent(
   };
 }
 
-/** Semantic replies and fallback searches carry their own completeness facts. */
-export function isCodeReferenceResultPartial(result: CodeIntelligenceSnapshot['result']): boolean {
-  return Boolean(result && (
-    ('hasMore' in result && result.hasMore)
-    || ('coverage' in result && result.coverage === 'partial')
-  ));
+export type CodeReferencesPresentation = Pick<CodeReferencesListProps, 'rows' | 'textMatches' | 'partial' | 'searching'>
+  & Readonly<{ failureReason: CodeIntelligenceSnapshot['reason'] }>;
+
+export function projectCodeReferences(snapshot: CodeIntelligenceSnapshot): CodeReferencesPresentation {
+  const { result, status, reason } = snapshot;
+  return {
+    rows: result && 'locations' in result ? result.locations.map(location => ({
+      path: location.path,
+      line: location.range.start.line,
+      startCharacter: location.range.start.character,
+      endCharacter: location.range.end.line === location.range.start.line
+        ? location.range.end.character : location.range.start.character,
+      lineText: 'lineText' in location ? location.lineText : '',
+    })) : [],
+    textMatches: snapshot.mode === 'fallback',
+    partial: Boolean(result && (('hasMore' in result && result.hasMore) || ('coverage' in result && result.coverage === 'partial'))),
+    searching: status === 'searching' || status === 'loading',
+    failureReason: status === 'unavailable' ? reason : undefined,
+  };
 }
 
 /** The language server that speaks for this file, by its own label ("TypeScript"). */

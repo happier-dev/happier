@@ -16,6 +16,7 @@ import { useScmSessionAutoRefresh } from './useScmSessionAutoRefresh';
 import { ingestWorkspaceMutationMessages } from './workspaceMutationIngestionRuntime';
 import { buildScmFileDiffSnapshotSignature } from '@/scm/diffCache/scmDiffCacheKey';
 import { buildWorkspaceCacheKey } from '@/sync/domains/workspaces/workspaceScope';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { projectManager } from '@/sync/runtime/orchestration/projectManager';
 import { getCachedWorkspaceRepositoryDirectoryEntries, setCachedWorkspaceRepositoryDirectoryEntries } from '@/sync/domains/workspaces/files/workspaceRepositoryDirectory';
 
@@ -47,6 +48,7 @@ describe('presented workspace push through Session and Project demand', () => {
     let revision = 0;
     let change: ((reply: unknown) => void) | undefined;
     let observation: ((reply: unknown) => void) | undefined;
+    const observationsByHome = new Map<string, (reply: unknown) => void>();
     let liveSubscriptions = 0;
     let peakSubscriptions = 0;
     let holdStatus: ((snapshot: unknown) => Promise<unknown>) | undefined;
@@ -79,6 +81,7 @@ describe('presented workspace push through Session and Project demand', () => {
         revision = 0;
         change = undefined;
         observation = undefined;
+        observationsByHome.clear();
         liveSubscriptions = 0;
         peakSubscriptions = 0;
         holdStatus = undefined;
@@ -110,6 +113,7 @@ describe('presented workspace push through Session and Project demand', () => {
             return new Promise(resolve => {
                 if (payload.observationOnly) {
                     observation = resolve;
+                    if (request.serverId) observationsByHome.set(request.serverId, resolve);
                     liveSubscriptions++;
                     peakSubscriptions = Math.max(peakSubscriptions, liveSubscriptions);
                 } else change = resolve;
@@ -216,6 +220,59 @@ describe('presented workspace push through Session and Project demand', () => {
         const hiddenReads = statusReads();
         await advance(600_000);
         expect(statusReads()).toBe(hiddenReads);
+        await hook.unmount();
+    });
+
+    it('invalidates Files on watch changes even when SCM returns the same summary', async () => {
+        const { hook } = await mount();
+        const workspaceCacheKey = buildWorkspaceCacheKey(scope);
+        setCachedWorkspaceRepositoryDirectoryEntries({ workspaceCacheKey, directoryPath: '',
+            entries: [{ name: 'replaced.txt', type: 'file' }] });
+        const before = statusReads();
+        await act(async () => {
+            change?.({ status: 'changed', revision: ++revision });
+            await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(statusReads() - before).toBe(1);
+        expect(getCachedWorkspaceRepositoryDirectoryEntries({ workspaceCacheKey, directoryPath: '' })).toBeNull();
+        await hook.unmount();
+    });
+
+    it('reattaches once for the returning Home even when two Homes share a Machine id', async () => {
+        const other = { ...scope, serverId: 'other-watch-home' };
+        const { hook } = await mount();
+        storage.getState().updateWorkspaceScmSnapshot(other, null);
+        storage.setState(state => ({
+            machineListByServerId: { ...state.machineListByServerId, [other.serverId]: state.machineListByServerId[scope.serverId] },
+        }));
+        const otherHook = await renderHook(() => useWorkspaceScmSnapshotController(other));
+        await advance(0);
+        const counts = (serverId: string) => {
+            const requests = rpc.mock.calls.map(([request]) => request).filter(request => request.serverId === serverId);
+            return {
+                watches: requests.filter(request => request.method === RPC_METHODS.SCM_WORKSPACE_WATCH
+                    && (request.payload as { observationOnly?: boolean }).observationOnly).length,
+                reads: requests.filter(request => request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT).length,
+            };
+        };
+        expect(counts(scope.serverId).watches).toBe(1);
+        expect(counts(other.serverId).watches).toBe(1);
+        const before = counts(scope.serverId);
+        const otherBefore = counts(other.serverId);
+        await act(async () => {
+            for (const disconnect of observationsByHome.values()) {
+                disconnect({ status: 'unavailable', reason: { code: 'holder_disconnected', message: 'Connection lost' } });
+            }
+        });
+        await act(async () => { publishHomeAccountChange(other.serverId, undefined, { source: 'connected' }); });
+        await advance(0);
+        expect(counts(scope.serverId)).toEqual(before);
+        expect(counts(other.serverId)).toEqual({ watches: otherBefore.watches + 1, reads: otherBefore.reads + 1 });
+        await act(async () => { publishHomeAccountChange(scope.serverId, undefined, { source: 'connected' }); });
+        await advance(0);
+        expect(counts(scope.serverId)).toEqual({ watches: before.watches + 1, reads: before.reads + 1 });
+        expect(counts(other.serverId)).toEqual({ watches: otherBefore.watches + 1, reads: otherBefore.reads + 1 });
+        await otherHook.unmount();
         await hook.unmount();
     });
 

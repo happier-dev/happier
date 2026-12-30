@@ -71,7 +71,10 @@ describe('Claude SDK tool permission continuation', () => {
     const services = createNativeAgentSessionServices({
       sessionId, permissionHandler, pluginId: 'happier.agent.claude', contributionId: 'claude',
       runtimeId: 'claude-test-runtime', occurrenceId: 'claude-test-occurrence', isCurrent: () => true,
-      signal: lifetime.signal, applyPermissionModeIntent: async nextMode => { permissionHandler.setPermissionMode(nextMode); },
+      signal: lifetime.signal,
+      preparePermissionModeIntent: () => async ({ mode: selectedMode }) => {
+        if (selectedMode !== undefined) permissionHandler.setPermissionMode(selectedMode);
+      },
     });
     const exec = createSdkExecFixture();
     const fixture = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
@@ -131,6 +134,7 @@ describe('Claude SDK tool permission continuation', () => {
       const permission = readReply()!.response.response;
       if (approvesPlan) {
         expect(permission).toMatchObject({ updatedPermissions: [{ type: 'setMode', mode: 'acceptEdits' }] });
+        expect(permissionHandler.getPermissionMode()).toBe('acceptEdits');
         const modeControls = () => exec.written.filter((record): record is { request_id: string; request: { mode: string } } =>
           typeof record === 'object' && record !== null && Reflect.get(record, 'type') === 'control_request'
           && Reflect.get(record, 'request')?.subtype === 'set_permission_mode');
@@ -162,9 +166,10 @@ describe('Claude SDK tool permission continuation', () => {
       expect(toolEffects).toEqual(behavior === 'allow' ? [input] : []);
       if (interrupt) {
         expect(modelRequests).toEqual([]);
-        await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ turnId, kind: 'turn-failed',
-          diagnostic: expect.objectContaining({ code: 'claude_error_during_execution' }),
-        })));
+        // The person stopped the turn, so Claude's error result ends it as cancelled.
+        await vi.waitFor(() => expect(events.filter(event => event.turnId === turnId
+          && (event.kind === 'turn-failed' || event.kind === 'turn-complete' || event.kind === 'turn-cancelled'))
+          .map(event => event.kind)).toEqual(['turn-cancelled']));
       } else {
         await vi.waitFor(() => expect(events.filter(event => event.turnId === turnId
           && (event.kind === 'turn-failed' || event.kind === 'turn-complete')).map(event => event.kind)).toEqual(['turn-complete']));

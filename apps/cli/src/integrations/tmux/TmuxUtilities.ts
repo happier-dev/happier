@@ -1,3 +1,4 @@
+import { StringDecoder } from 'node:string_decoder';
 import { spawn, type SpawnOptions } from 'child_process';
 import { mkdir } from 'node:fs/promises';
 import { classifySpawnFailure, spawnFailureMessage, SpawnFailureError, type SpawnFailure, type SpawnFailureLimitsReader } from '@/processes/spawnFailure/classifySpawnFailure';
@@ -314,10 +315,8 @@ export class TmuxUtilities {
         env: mergedEnv,
       });
 
-      if (stdin !== undefined) {
-        child.stdin?.end(stdin);
-      }
-
+      const stdoutDecoder = new StringDecoder('utf8');
+      const stderrDecoder = new StringDecoder('utf8');
       let stdout = '';
       let stderr = '';
       let timedOut = false;
@@ -329,8 +328,8 @@ export class TmuxUtilities {
         if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
         resolve({
           exitCode: normalizeExitCode(code),
-          stdout,
-          stderr,
+          stdout: stdout + stdoutDecoder.end(),
+          stderr: stderr + stderrDecoder.end(),
           ...(timedOut ? { timedOut: true } : {}),
         });
       };
@@ -357,12 +356,12 @@ export class TmuxUtilities {
         }, commandTimeoutMs);
       }
 
-      child.stdout?.on('data', (data) => {
-        stdout += data.toString();
+      child.stdout?.on('data', (data: Buffer) => {
+        stdout += stdoutDecoder.write(data);
       });
 
-      child.stderr?.on('data', (data) => {
-        stderr += data.toString();
+      child.stderr?.on('data', (data: Buffer) => {
+        stderr += stderrDecoder.write(data);
       });
 
       child.on('close', (code) => {
@@ -376,12 +375,17 @@ export class TmuxUtilities {
         settle(code);
       });
 
-      child.on('error', (error) => {
+      const fail = (error: Error): void => {
         if (settled) return;
         if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
         settled = true;
         reject(error);
-      });
+      };
+      child.on('error', fail);
+      if (stdin !== undefined) {
+        child.stdin?.on('error', fail);
+        child.stdin?.end(stdin);
+      }
     });
   }
 
@@ -455,8 +459,8 @@ export class TmuxUtilities {
   async ensureSessionExists(sessionName?: string, spawnOptions?: Readonly<{ throwSpawnFailure?: boolean; readSpawnFailureLimits?: SpawnFailureLimitsReader }>): Promise<boolean> {
     const targetSession = sessionName || this.sessionName;
 
-    // Check if session exists
-    const result = await this.executeTmuxCommand(['has-session', '-t', targetSession], undefined, undefined, undefined, undefined, undefined, spawnOptions);
+    const exactSession = formatTmuxSessionIdentifier({ session: targetSession }, { exactSession: true });
+    const result = await this.executeTmuxCommand(['has-session', '-t', exactSession], undefined, undefined, undefined, undefined, undefined, spawnOptions);
     if (result && result.returncode === 0) {
       return true;
     }
@@ -646,6 +650,7 @@ export class TmuxUtilities {
         sessionName = candidates[0]?.name ?? TmuxUtilities.DEFAULT_SESSION_NAME;
       }
 
+      const exactSession = formatTmuxSessionIdentifier({ session: sessionName }, { exactSession: true });
       const generatedWindowName = options.windowName === undefined;
       const windowName = options.windowName || `happy-${randomUUID()}`;
       const windowNameIsUnique = generatedWindowName || options.windowNameIsUnique === true;
@@ -672,8 +677,8 @@ export class TmuxUtilities {
       }
 
       if (!requireNewSession) {
-        // Add target session explicitly so option ordering is correct.
-        createWindowArgs.push('-t', sessionName);
+        // The empty window selector lets tmux allocate an index in this exact session.
+        createWindowArgs.push('-t', `${exactSession}:`);
       }
 
       // Validate the exact environment that the one-shot window launcher will
@@ -719,8 +724,8 @@ export class TmuxUtilities {
         return copy;
       };
 
-      const resolveNextWindowIndex = async (targetSessionName: string): Promise<number | null> => {
-        const listResult = await executeSpawnCommand(['list-windows', '-t', targetSessionName, '-F', '#{window_index}']);
+      const resolveNextWindowIndex = async (): Promise<number | null> => {
+        const listResult = await executeSpawnCommand(['list-windows', '-t', exactSession, '-F', '#{window_index}']);
         if (!listResult || listResult.returncode !== 0) return null;
 
         const indices = listResult.stdout
@@ -789,14 +794,14 @@ export class TmuxUtilities {
         // In high-concurrency starts, tmux may keep retrying the same conflicting index.
         // Allocate an explicit next index as a deterministic fallback.
         const conflictingIndex = parseWindowIndexConflict(stderr);
-        const nextIndexFromList = await resolveNextWindowIndex(sessionName);
+        const nextIndexFromList = await resolveNextWindowIndex();
         const conflictPlusOne = conflictingIndex !== null ? conflictingIndex + 1 : null;
         const nextIndex =
           nextIndexFromList !== null && conflictPlusOne !== null
             ? Math.max(nextIndexFromList, conflictPlusOne)
             : (nextIndexFromList ?? conflictPlusOne);
         if (nextIndex !== null) {
-          createWindowArgsForAttempt = withExplicitTargetWindowIndex(createWindowArgs, `${sessionName}:${nextIndex}`);
+          createWindowArgsForAttempt = withExplicitTargetWindowIndex(createWindowArgs, `${exactSession}:${nextIndex}`);
         }
 
         logTmuxDebug(`[TMUX] new-window failed with window index conflict; retrying (attempt ${attempt}/${maxAttempts})`);
@@ -837,7 +842,7 @@ export class TmuxUtilities {
           const listed = await executeSpawnCommand([
             'list-windows',
             '-t',
-            sessionName,
+            exactSession,
             '-F',
             '#{window_id}\t#{window_name}\t#{pane_pid}',
           ]);
@@ -880,7 +885,7 @@ export class TmuxUtilities {
           if (!absenceVerified) {
             const exactKillTarget = createdWindowId
               ?? (windowNameIsUnique
-                ? recoveredWindow?.windowId ?? `${sessionName}:${windowName}`
+                ? recoveredWindow?.windowId ?? `${exactSession}:=${windowName}`
                 : null);
             if (exactKillTarget) {
               const killResult = await executeSpawnCommand(['kill-window', '-t', exactKillTarget]);

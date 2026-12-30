@@ -2,6 +2,8 @@
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { motionTokens } from '@/components/ui/motion';
 import { describe, expect, it, vi } from 'vitest';
 
 // The OS view boundary uses RNW elements so real web focus and Escape are exercised.
@@ -25,6 +27,63 @@ function PluginColumnProbe() {
 }
 
 describe('app shell column focus on web', () => {
+    it.each(['keyboard', 'input', 'escape', 'hover'] as const)('keeps the delayed Projects column focus intent for %s', async (interaction) => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const projects = createDeferred<void>();
+        function Projects() {
+            React.use(projects.promise);
+            return <button data-testid="project-control">Project</button>;
+        }
+        let hoverProjects: (() => void) | undefined;
+        function ProjectsTrigger() {
+            const peek = useAppShellPeek();
+            hoverProjects = peek?.triggerProps('projects')?.onPointerEnter;
+            return <button onKeyDown={event => {
+                if (event.key === 'ArrowRight') peek?.openFocused('projects');
+            }}>Projects</button>;
+        }
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const root = createRoot(container);
+        try {
+            await act(async () => root.render(<AppShellPeekProvider enabled currentId="sessions" columnShown>
+                <ProjectsTrigger />
+                <AppShellPeekLayer widthPx={320}
+                    resolveColumn={() => ({ kind: 'builtin', id: 'projects' })}
+                    renderColumn={() => <React.Suspense fallback={<span data-testid="project-loading" />}><Projects /></React.Suspense>} />
+            </AppShellPeekProvider>));
+            const trigger = container.querySelector('button')!;
+            trigger.focus();
+            await act(async () => {
+                if (interaction === 'hover') {
+                    hoverProjects?.();
+                    await vi.advanceTimersByTimeAsync(motionTokens.overlay.popover.dockHoverOpenDelayMs);
+                } else {
+                    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+                }
+            });
+            expect(container.querySelector('[data-testid="project-loading"]')).not.toBeNull();
+            expect(document.activeElement).toBe(trigger);
+            if (interaction === 'input') {
+                trigger.dispatchEvent(new Event('input', { bubbles: true }));
+            } else if (interaction === 'escape') {
+                await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+            }
+            await act(async () => projects.resolve());
+            if (interaction === 'keyboard') {
+                const row = container.querySelector('[data-testid="project-control"]');
+                expect(row).not.toBeNull();
+                expect(document.activeElement).toBe(row);
+            } else {
+                expect(document.activeElement).toBe(trigger);
+            }
+        } finally {
+            await act(async () => root.unmount());
+            container.remove();
+            vi.useRealTimers();
+        }
+    });
+
     it('withdraws covered navigation input and presentation until the peek closes, keeping its controls mounted', async () => {
         const container = document.createElement('div');
         document.body.appendChild(container);

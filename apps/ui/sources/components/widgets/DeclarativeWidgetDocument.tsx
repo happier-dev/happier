@@ -50,7 +50,7 @@ type DataNodeFreshness = Readonly<{
     /** When this mount first saw the shown bytes current; absent when it never did. */
     asOf?: number;
     /** The frozen node on screen and its read identity, for an explicit Post a snapshot. */
-    shown: PluginDeclarativeDataNodeV1;
+    shown: PluginDeclarativeDataNodeV1 | null;
     digest?: string;
     refresh: () => Promise<void>;
 }>;
@@ -78,41 +78,9 @@ type DataFreshnessStore = ReturnType<typeof createDataFreshnessStore>;
 const DataFreshnessContext = React.createContext<DataFreshnessStore | null>(null);
 
 function freshnessOf(projected: DeclarativeDataSourceProjection): DataNodeFreshness['state'] {
-    if (projected.pending === 'refresh') return 'refreshing';
+    if (projected.pending === 'initial' || projected.pending === 'refresh') return 'refreshing';
     if (projected.errorCode) return 'failed';
     return projected.freshness === 'stale' ? 'stale' : 'fresh';
-}
-
-/**
- * Last good content stays at full strength under its header while it refreshes, while its machine is
- * away and after a failed read (lab ST): the node keeps its component identity, and the document says
- * as of when, why, and offers one Retry. Content whose read authority is gone is never shown.
- */
-function RetainedDataNode(props: Readonly<{
-    readIdentity: string;
-    reportKey: string;
-    node: PluginDeclarativeDataNodeV1;
-    projected: DeclarativeDataSourceProjection;
-    refresh: () => Promise<void>;
-    context: DeclarativeNodeRenderContext;
-}>): React.ReactElement | null {
-    const store = React.useContext(DataFreshnessContext);
-    const seen = React.useRef<Readonly<{ digest: string | undefined; at: number }> | null>(null);
-    const state = freshnessOf(props.projected);
-    const digest = props.projected.digest;
-    if (state === 'fresh' && seen.current?.digest !== digest) seen.current = { digest, at: Date.now() };
-    const asOf = seen.current?.digest === digest ? seen.current?.at : undefined;
-    const reasonCode = props.projected.errorCode;
-    const refresh = props.refresh;
-    const shown = props.node;
-    // Capture follows the committed visible node before paint. A passive report
-    // can arrive after Refresh's completion has already settled the confirm.
-    React.useLayoutEffect(() => {
-        store?.report(props.reportKey, { readIdentity: props.readIdentity, state, shown, ...(digest ? { digest } : {}), ...(reasonCode ? { reasonCode } : {}),
-            ...(asOf !== undefined ? { asOf } : {}), refresh });
-    }, [store, props.reportKey, props.readIdentity, state, shown, digest, reasonCode, asOf, refresh]);
-    React.useLayoutEffect(() => () => store?.report(props.reportKey, null), [store, props.reportKey]);
-    return <>{renderDeclarativeNode(props.node, { ...props.context, renderDataNode: undefined }, props.reportKey)}</>;
 }
 
 /** Retain a validated presentation only while the exact read still discloses bytes. */
@@ -131,8 +99,21 @@ function ProjectedResourceDataNode(props: Readonly<{
     // No bytes means the Resource owner withdrew them (or has not admitted a
     // first read). Keeping a typed model then would bypass its authority.
     lastGood.current = projected.node ? projected : null;
-    if (projected.node) return <RetainedDataNode readIdentity={props.readIdentity} reportKey={props.reportKey} node={projected.node} projected={projected}
-        refresh={props.refresh} context={props.context} />;
+    const store = React.useContext(DataFreshnessContext);
+    const seen = React.useRef<Readonly<{ digest: string | undefined; at: number }> | null>(null);
+    const state = freshnessOf(projected);
+    const { node: shown, digest, errorCode: reasonCode } = projected;
+    if (shown && state === 'fresh' && seen.current?.digest !== digest) seen.current = { digest, at: Date.now() };
+    const asOf = shown && seen.current?.digest === digest ? seen.current?.at : undefined;
+    const { isCurrent, readIdentity, refresh, reportKey } = props;
+    // Register the refresh even when the admitted first read has yet to produce bytes.
+    // The report follows the committed node before the confirm settles its Refresh.
+    React.useLayoutEffect(() => {
+        store?.report(reportKey, isCurrent ? { readIdentity, state, shown, ...(digest ? { digest } : {}), ...(reasonCode ? { reasonCode } : {}),
+            ...(asOf !== undefined ? { asOf } : {}), refresh } : null);
+    }, [store, isCurrent, reportKey, readIdentity, state, shown, digest, reasonCode, asOf, refresh]);
+    React.useLayoutEffect(() => () => store?.report(reportKey, null), [store, reportKey]);
+    if (shown) return <>{renderDeclarativeNode(shown, { ...props.context, renderDataNode: undefined }, reportKey)}</>;
     // A first read draws the node's own loading shape from its authored fields (a metric's lines, rows, a chart's
     // frame), so its data lands in place instead of replacing a generic list of rows.
     if (projected.pending === 'initial' && !projected.errorCode) return <View testID={`${props.testID}-data-loading`}>
@@ -168,7 +149,7 @@ function ResourceDataNode(props: DeclarativeWidgetDocumentProps & Readonly<{
 function DataFreshnessLine(props: Readonly<{ testID: string }>): React.ReactElement | null {
     const store = React.useContext(DataFreshnessContext)!;
     const reports = React.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-    const all = [...reports.values()];
+    const all = [...reports.values()].filter(report => report.shown !== null);
     const failed = all.filter(report => report.state === 'failed');
     const stale = all.filter(report => report.state === 'stale');
     const affected = failed.length > 0 ? failed : stale;
@@ -199,12 +180,14 @@ export function DeclarativeWidgetDocument(props: DeclarativeWidgetDocumentProps)
     // Post a snapshot reads exactly what this document shows, only when the person asks for it.
     const readSnapshot = React.useMemo(() => (): WidgetSnapshotCapture => {
             const reports = [...freshness.getSnapshot()];
-            return { document, frozenByPath: new Map(reports.map(([path, report]) => [path, report.shown])),
+            const visible = reports.flatMap(([path, report]) => report.shown ? [{ path, shown: report.shown, report }] : []);
+            const readAuthorized = props.isCurrent() && props.accountLifetime.isCurrent();
+            return { document, frozenByPath: new Map(visible.map(({ path, shown }) => [path, shown])),
                 readIdentity: JSON.stringify([props.accountLifetime.scope, props.sessionId, props.input, document,
-                    reports.map(([path, report]) => [path, report.readIdentity])]),
-                readAuthorized: props.isCurrent() && props.accountLifetime.isCurrent(),
-                digests: reports.flatMap(([, report]) => (report.digest ? [report.digest] : [])),
-                current: props.isCurrent() && props.accountLifetime.isCurrent() && reports.every(([, report]) => report.state === 'fresh'),
+                    visible.map(({ path, report }) => [path, report.readIdentity])]),
+                readAuthorized,
+                digests: visible.flatMap(({ report }) => (report.digest ? [report.digest] : [])),
+                current: readAuthorized && reports.every(([, report]) => report.shown && report.state === 'fresh'),
                 refresh: () => Promise.all(reports.map(([, report]) => report.refresh())) };
         }, [document, freshness, props.isCurrent, props.accountLifetime, props.sessionId, props.input]);
     useDeclarativeWidgetSnapshotCapture(readSnapshot, freshness.subscribe);

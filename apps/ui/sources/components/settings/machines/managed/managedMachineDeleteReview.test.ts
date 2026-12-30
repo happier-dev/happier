@@ -36,12 +36,14 @@ describe('the question before a computer is deleted', () => {
         expect(await question({ deleteKeepsWorkspace: true }, sandbox)).toContain(t('managedMachines.dependencies.help', { name: 'Box' }));
     });
 
-    it('says on which computer the workspace files stay, only when the provider keeps them and the computer was made', async () => {
+    it('names the computer that keeps the workspace even when container setup was not confirmed', async () => {
         const joined = { ...made, enrolledMachineId: 'guest' };
         expect(await question({ deleteKeepsWorkspace: true }, joined)).toContain('Studio');
         expect(await question({}, joined)).not.toContain('Studio');
-        const { resource: _resource, ...unmade } = joined;
-        expect(await question({ deleteKeepsWorkspace: true }, { ...unmade, allocation: 'may-exist' })).not.toContain('Studio');
+        const { resource: _resource, enrolledMachineId: _guest, ...pending } = joined;
+        const failedSetup = { ...pending, allocation: 'may-exist' } satisfies ManagedMachineV1;
+        expect(await question({ deleteKeepsWorkspace: true }, failedSetup))
+            .toContain(t('managedMachines.dependencies.helpKeepsWorkspace', { name: 'Box', computer: 'Studio' }));
     });
 
     it('names what is deleted, and speaks of references only when there are some', async () => {

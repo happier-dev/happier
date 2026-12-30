@@ -50,6 +50,7 @@ import { createOwnServerDeploymentRuntimeForHost } from '@/deployments/targets/o
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -106,6 +107,7 @@ const source = { id: 'source/a', revision: 2, name: 'App', repository: {
   audience: [], createdByAccountId: 'project-owner' };
 
 beforeAll(async () => {
+  vi.stubEnv('HAPPIER_DB_PROVIDER', 'postgres');
   vi.stubEnv('HANDY_MASTER_SECRET', 'project-account-test-secret');
   vi.stubEnv('AUTH_REQUIRED_LOGIN_PROVIDERS', '');
   vi.stubEnv('AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS', '0');
@@ -230,7 +232,7 @@ async function run(actionId: SignedRootActionId, input: Readonly<Record<string, 
       ...(context ? { savedSecretOperationContext: context.savedSecretOperationContext } : {}),
       projectWorkerAccountAction: createAccountServerActionDeps(accountInput).projectWorkerAction }).executor;
   };
-  return executeExternalAction({ actionId, ...request, executionAuthorization: request.authorization,
+  return executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, ...request, executionAuthorization: request.authorization,
     currentMachineId: target.machineId, currentServerId: profileId, currentServerHttpBaseUrl: serverUrl,
     currentInstallationId: 'project-installation', externalActionMachineRequestPrivateKey: installation.secretKey,
     surface: kind === 'terminal' ? 'cli' : 'ui', resolveTarget: async () => target,
@@ -311,6 +313,7 @@ describe('paired terminal Project Account Actions through CLI custody and signed
   ] as const)('retains the admitted %s deployment root through real review-child signing with %s content mode', async (kind, contentMode) => withHome(async currentness => {
     const environment = createDeploymentEnvironmentDetailV1();
     environment.environment.serverId = homeId;
+    environment.environment.owner = source.owner;
     environment.environment.controllerMachineId = target.machineId;
     environment.environment.buildMachineId = 'deployment-member';
     storage.state.deploymentEnvironment = { id: environment.environment.id,
@@ -438,7 +441,7 @@ describe('paired terminal Project Account Actions through CLI custody and signed
         ...(context ? { savedSecretOperationContext: context.savedSecretOperationContext } : {}),
       }, deployment).executor;
     };
-    const result = await executeExternalAction({ actionId: 'deployments.deploy', ...request,
+    const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: 'deployments.deploy', ...request,
       executionAuthorization: request.authorization, currentMachineId: target.machineId, currentServerId: profileId,
       currentServerHttpBaseUrl: serverUrl, currentInstallationId: 'project-installation', externalActionMachineRequestPrivateKey: installation.secretKey,
       surface: kind === 'terminal' ? 'cli' : 'ui', resolveTarget: createDaemonExternalActionTargetResolver({ credentials }),

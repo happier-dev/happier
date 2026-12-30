@@ -11,10 +11,13 @@ import {
 } from '@/auth/accountDirectory/accountDirectoryKeyAuth';
 import type { AccountDirectoryAuthTransport, AccountServiceEmailPasswordExecution, VerifiedAccountServiceAuthority } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import { AccountServicePasswordForm, type AccountServicePasswordFormView } from './AccountServicePasswordForm';
+import { authenticationErrorMessage } from '@/auth/flows/authenticationErrorMessage';
+import { HappyError } from '@/utils/errors/errors';
 import { SecretKeyEntryForm } from '@/components/account/restore/SecretKeyEntryForm';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { AccountServiceContinuation } from './AccountServiceContinuation';
+import { discloseProvisionedRecoveryKey } from './completeHomeCredentialAuthentication';
 import { describeAccountServiceFailure, describeSignInError, type AccountServiceFailurePresentation } from './accountServiceFailurePresentation';
 import {
     completeAccountServicePostAuth,
@@ -159,6 +162,13 @@ const AccountDirectoryKeyLoginFormBody = React.memo(function AccountDirectoryKey
 
     const submit = React.useCallback(async (key: Readonly<{ secret: Uint8Array; locator?: Uint8Array }>) => {
         const result = await authenticate(key);
+        if (result.kind === 'failed' && result.error instanceof HappyError
+            && (result.error.code === 'account-not-found' || result.error.code === 'invalid-signature')) {
+            return {
+                kind: 'failed' as const,
+                message: authenticationErrorMessage(result.error, props.service.endpointUrl, { isRecoveryKeySignIn: true }) ?? undefined,
+            };
+        }
         return result.kind === 'stopped'
             ? { kind: 'cancelled' as const }
             : result.kind === 'invalid_key'
@@ -168,7 +178,7 @@ const AccountDirectoryKeyLoginFormBody = React.memo(function AccountDirectoryKey
                     : result.kind === 'failed' || result.kind === 'unavailable' || result.kind === 'relink_required'
                         ? { kind: 'failed' as const, message: describeKeySignInFailure(result)?.title }
             : { kind: 'completed' as const };
-    }, [authenticate]);
+    }, [authenticate, props.service.endpointUrl]);
 
     React.useEffect(() => {
         if (props.mode !== 'provision' || generatedProvisionRef.current) return;
@@ -198,11 +208,26 @@ const AccountDirectoryKeyLoginFormBody = React.memo(function AccountDirectoryKey
                     if (!abortController.signal.aborted) props.onBack();
                     return;
                 }
-                const result = await completeAuthentication(await authenticateSelectedAccountServiceWithGeneratedKey({
+                const { recoverySecret, ...auth } = await authenticateSelectedAccountServiceWithGeneratedKey({
                     service: props.service,
                     signal: abortController.signal,
                     transport: props.transport,
-                }));
+                });
+                if (recoverySecret) {
+                    // The Account already exists. The backup must outlive local saving and the form.
+                    const decision = await discloseProvisionedRecoveryKey(
+                        recoverySecret,
+                        { kind: 'account_service', serverIdentityId: props.service.serverIdentityId },
+                        true,
+                    );
+                    if (decision === 'interrupted') {
+                        const active = !abortController.signal.aborted;
+                        abortController.abort();
+                        if (active) props.onBack();
+                        return;
+                    }
+                }
+                const result = await completeAuthentication(abortController.signal.aborted ? { kind: 'cancelled' } : auth);
                 if (result.kind === 'cancelled' && !abortController.signal.aborted) props.onBack();
                 const failure = describeKeySignInFailure(result);
                 if (failure) setProvisionFailure(failure);

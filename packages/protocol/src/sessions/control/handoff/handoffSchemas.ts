@@ -8,6 +8,7 @@ import { RuntimeDescriptorV1Schema } from '../../metadata/runtimeDescriptorV1.js
 import { AgentExecutionTargetV1Schema } from '../../../agents/executionTargetV1.js';
 import { NonBlankOpaqueIdentifierSchema } from '../../../strings/opaqueIdentifier.js';
 import { ActionFailureCauseV1Schema } from '../../../actions/actionExecutionResult.js';
+import { MACHINE_ENDPOINT_PROOF_REQUIRED } from '../../../connectivity/iroh/endpointDescriptorV1.js';
 
 import {
   SessionHandoffStorageModeSchema,
@@ -368,6 +369,11 @@ export const SessionHandoffStartResponseSchema = lazyZodSchema(() => z.looseObje
   }).check(z.superRefine(rejectLegacyInlineTransferFields)));
 export type SessionHandoffStartResponse = z.infer<typeof SessionHandoffStartResponseSchema>;
 
+const SessionHandoffWarningSchema = lazyZodSchema(() => z.strictObject({
+  code: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
+  message: z.string().check(z.trim(), z.minLength(1), z.maxLength(SESSION_HANDOFF_PREPARE_TARGET_FAILURE_MESSAGE_MAX_LENGTH)),
+}));
+
 /**
  * The single public terminal result of the `session.handoff` Action. Transport
  * and coordinator success envelopes stay behind their owning adapters; Action
@@ -377,10 +383,7 @@ export const SessionHandoffActionResultV1Schema = lazyZodSchema(() => z.strictOb
     handoffId: z.string().check(z.minLength(1), z.maxLength(MAX_HANDOFF_ID_LENGTH)),
     status: SessionHandoffStatusSchema,
     workspace: HandoffWorkspaceOutcomeV1Schema,
-    warning: z.optional(z.strictObject({
-        code: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
-        message: z.string().check(z.trim(), z.minLength(1), z.maxLength(SESSION_HANDOFF_PREPARE_TARGET_FAILURE_MESSAGE_MAX_LENGTH)),
-      })),
+    warning: z.optional(SessionHandoffWarningSchema),
   }));
 export type SessionHandoffActionResultV1 = z.infer<typeof SessionHandoffActionResultV1Schema>;
 
@@ -426,6 +429,9 @@ const SessionHandoffPrepareTargetResultGetFailureResponseSchema = lazyZodSchema(
       'handoff_existing_state_update_required',
       'transport_unavailable',
       'handoff_admission_mismatch',
+      MACHINE_ENDPOINT_PROOF_REQUIRED,
+      'agent_isolation_unavailable',
+      'workspace_private_checkout_review_required',
     ]),
     error: z
       .string().check(z.minLength(1), z.maxLength(SESSION_HANDOFF_PREPARE_TARGET_FAILURE_MESSAGE_MAX_LENGTH)),
@@ -491,12 +497,14 @@ export type SessionHandoffPrepareTargetResumeResponse = z.infer<
 export const SessionHandoffCommitResponseSchema = lazyZodSchema(() => z.strictObject({
     handoffId: z.string().check(z.minLength(1), z.maxLength(MAX_HANDOFF_ID_LENGTH)),
     status: SessionHandoffStatusSchema,
+    warning: z.optional(SessionHandoffWarningSchema),
   }));
 export type SessionHandoffCommitResponse = z.infer<typeof SessionHandoffCommitResponseSchema>;
 
 export const SessionHandoffAbortResponseSchema = lazyZodSchema(() => z.strictObject({
     handoffId: z.string().check(z.minLength(1), z.maxLength(MAX_HANDOFF_ID_LENGTH)),
     status: SessionHandoffStatusSchema,
+    warning: z.optional(SessionHandoffWarningSchema),
   }));
 export type SessionHandoffAbortResponse = z.infer<typeof SessionHandoffAbortResponseSchema>;
 

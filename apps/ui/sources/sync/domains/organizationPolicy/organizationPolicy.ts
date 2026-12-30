@@ -7,6 +7,7 @@ import {
     type OrganizationPolicyLoadResult,
     type OrganizationPolicyLock,
 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { getCanonicalFeatureId, type FeatureId } from '@happier-dev/protocol/features/catalog';
 import { isDevice } from 'expo-device';
 import { Platform } from 'react-native';
 import { homeClientCertificateNative } from '@/sync/runtime/homeClientCertificates/native';
@@ -17,12 +18,18 @@ import { readWebRuntimeConfig, type HappierWebRuntimeConfig } from '@/sync/runti
 const absent: OrganizationPolicyLoadResult = Object.freeze({ status: 'absent' });
 let loadedConfig: HappierWebRuntimeConfig | null = null;
 let loadedPolicy: OrganizationPolicyLoadResult = absent;
-let loadedDeniedFeatures: ReadonlySet<string> | null = null;
+let loadedDeniedFeatures: ReadonlySet<FeatureId> | null = null;
 let loadedFeatureLock: OrganizationPolicyLock | null = null;
 
 let mobilePolicy: { raw: string | null; result: OrganizationPolicyLoadResult } | undefined;
 let mobileRead: Promise<void> | undefined;
 const mobileHomeSelectionListeners = new Set<() => void>();
+const mobilePolicyListeners = new Set<() => void>();
+
+export function subscribeToOrganizationPolicy(listener: () => void): () => void {
+    mobilePolicyListeners.add(listener);
+    return () => { mobilePolicyListeners.delete(listener); };
+}
 const mobileCertificatePolicyListeners = new Set<(previous: OrganizationPolicyLoadResult, next: OrganizationPolicyLoadResult) => void>();
 
 /** A policy change can replace the grant even when its reference stays the same. */
@@ -44,25 +51,26 @@ function readPolicyHome(result: OrganizationPolicyLoadResult) {
     return result.status === 'loaded' ? result.policy.home : undefined;
 }
 
-function readLockedHomeCertificate(result: OrganizationPolicyLoadResult) {
+function readHomeCertificateSelection(result: OrganizationPolicyLoadResult) {
     const home = readPolicyHome(result);
     const selector = home && getOrganizationPolicyClientCertificateSelector(result, 'home', home.url);
-    const origin = home && selector?.locked ? resolveHomeClientCertificateOrigin(home.url) : null;
-    return origin && selector ? { origin, reference: selector.reference } : null;
+    const origin = home && selector ? resolveHomeClientCertificateOrigin(home.url) : null;
+    return origin && selector ? { origin, reference: selector.reference, locked: selector.locked } : null;
 }
 
 export function subscribeToMobileHomeCertificateConnectionChange(
     listener: (origin: string, kind: 'binding_policy_changed' | 'binding_available') => void,
 ): () => void {
     function onPolicyChange(previous: OrganizationPolicyLoadResult, next: OrganizationPolicyLoadResult): void {
-        const before = readLockedHomeCertificate(previous);
-        const after = readLockedHomeCertificate(next);
+        const before = readHomeCertificateSelection(previous);
+        const after = readHomeCertificateSelection(next);
         if (before && after && before.origin === after.origin) {
-            if (before.reference !== after.reference) listener(after.origin, 'binding_available');
+            if (before.locked !== after.locked) listener(after.origin, 'binding_policy_changed');
+            else if (before.reference !== after.reference) listener(after.origin, 'binding_available');
             return;
         }
-        if (before) listener(before.origin, 'binding_policy_changed');
-        if (after) listener(after.origin, 'binding_policy_changed');
+        if (before?.locked) listener(before.origin, 'binding_policy_changed');
+        if (after) listener(after.origin, after.locked ? 'binding_policy_changed' : 'binding_available');
     }
     mobileCertificatePolicyListeners.add(onPolicyChange);
     return () => { mobileCertificatePolicyListeners.delete(onPolicyChange); };
@@ -81,6 +89,7 @@ function commitMobilePolicy(raw: string | null, result: OrganizationPolicyLoadRe
     if (previous) {
         for (const listener of mobileCertificatePolicyListeners) listener(previous.result, result);
     }
+    for (const listener of mobilePolicyListeners) listener();
 }
 
 /** Managed authority is resolved by Home selection and protected requests. */
@@ -88,9 +97,9 @@ export function initializeMobileOrganizationPolicy(): Promise<void> | undefined 
     if (mobileRead) return mobileRead;
     const native = homeClientCertificateNative;
     if (!native?.readManagedOrganizationPolicy || (Platform.OS !== 'ios' && Platform.OS !== 'android')) return;
-    // The local iOS development simulator cannot receive a managed app deployment.
-    // ManagedApp can keep its first configuration read pending there.
-    if (Platform.OS === 'ios' && __DEV__ && isDevice === false) return;
+    // No iOS simulator can receive a managed app deployment, and ManagedApp never answers
+    // its first configuration read there, in a Release build either.
+    if (Platform.OS === 'ios' && isDevice === false) return;
     const kind = Platform.OS === 'ios' ? 'ios_managed' : 'android_managed';
     const read = native.readManagedOrganizationPolicy.bind(native);
 
@@ -162,7 +171,7 @@ export function readOrganizationPolicy(): OrganizationPolicyLoadResult {
     loadedPolicy = resolveInstalledOrganizationPolicy({ file, macosManaged: config.organizationPolicyManaged });
     if (loadedPolicy.status === 'loaded') {
         const deny = loadedPolicy.policy.features?.deny;
-        loadedDeniedFeatures = deny && deny.length > 0 ? new Set(deny) : null;
+        loadedDeniedFeatures = deny && deny.length > 0 ? new Set(deny.map(getCanonicalFeatureId)) : null;
         loadedFeatureLock = loadedDeniedFeatures
             ? Object.freeze({
                 organization: loadedPolicy.policy.organization,
@@ -181,13 +190,14 @@ export function getOrganizationPolicyFieldLock(field: OrganizationPolicyField): 
 }
 
 /** The organization that turned a feature off, so Settings can show it as managed rather than missing. */
-export function getOrganizationPolicyFeatureDenial(featureId: string): OrganizationPolicyLock | null {
+export function getOrganizationPolicyFeatureDenial(featureId: FeatureId): OrganizationPolicyLock | null {
+    const canonicalFeatureId = getCanonicalFeatureId(featureId);
     const result = readOrganizationPolicy();
     if (result.status !== 'loaded') return null;
     if (result === loadedPolicy) {
-        return loadedDeniedFeatures?.has(featureId) ? loadedFeatureLock : null;
+        return loadedDeniedFeatures?.has(canonicalFeatureId) ? loadedFeatureLock : null;
     }
-    if (!result.policy.features?.deny.some((denied) => denied === featureId)) return null;
+    if (!result.policy.features?.deny.some(denied => getCanonicalFeatureId(denied) === canonicalFeatureId)) return null;
     return { organization: result.policy.organization, ...(result.policy.supportUrl ? { supportUrl: result.policy.supportUrl } : {}) };
 }
 

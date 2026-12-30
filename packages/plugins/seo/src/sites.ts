@@ -1,4 +1,4 @@
-import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { defineAccountCollection, PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/plugin-sdk/collections';
@@ -7,7 +7,9 @@ import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage'
 import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
 import { defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from './seoActionIds.js';
-import { deleteSiteHistory } from './database.js';
+import { deleteSiteHistory, historyImportProgressKey } from './database.js';
+import { matchesSiteTriggerPlacement } from './siteTriggerPlacement.js';
+export { matchesSiteTriggerPlacement, wantsTrigger } from './siteTriggerPlacement.js';
 import { defineProtocolArray } from '@happier-dev/plugin-sdk/protocol';
 
 export const SITE_PAGE_LIMIT = 500;
@@ -20,6 +22,7 @@ const triggerRef = defineProtocolObject({ automationId: text, triggerId: text,
     placementKind: defineProtocolUnion([defineProtocolLiteral('machine'), defineProtocolLiteral('cloud')]).optional() }, { policy: 'closed' });
 const triggerRefs = defineProtocolObject({ deploy: triggerRef.optional(), daily: triggerRef.optional() }, { policy: 'closed' });
 export const cloudGscSecret = defineProtocolObject({ resourceId: text, revision: defineProtocolNumber({ integer: true, minimum: 1 }) }, { policy: 'closed' });
+export const brokerGscSiteCredential = defineProtocolObject({ accountId: text, custody: defineProtocolLiteral('broker') }, { policy: 'closed' });
 const keywordTarget = defineProtocolObject({ termId: text, targetUrl: text }, { policy: 'closed' });
 const keywordAttachment = defineProtocolObject({ listId: text, targets: defineProtocolArray(keywordTarget) }, { policy: 'closed' });
 const checkPolicy = defineProtocolObject({
@@ -53,7 +56,7 @@ export const sites = defineAccountCollection({
     identityFields: ['id'], serverReadable: ['id'], indexes: [],
 });
 export const saveSiteInput = defineProtocolObject({ ...settings, id: text.optional(),
-    expectedMachineId: text.optional() }, { policy: 'closed' });
+    expectedMachineId: text.optional(), gscCredential: brokerGscSiteCredential.optional() }, { policy: 'closed' });
 export const siteInput = defineProtocolObject({ siteId: text }, { policy: 'closed' });
 export const listSitesInput = defineProtocolUnion([
     siteInput,
@@ -62,7 +65,8 @@ export const listSitesInput = defineProtocolUnion([
 export type Site = ReturnType<typeof siteSchema.parse>;
 
 export function cloudCrawlLimits(site: Pick<Site, 'sitemapPageLimit' | 'noSitemapPageLimit'>) {
-    return { maxPages: site.sitemapPageLimit ?? site.noSitemapPageLimit, noSitemapPageLimit: site.noSitemapPageLimit };
+    return { ...(site.sitemapPageLimit === undefined ? {} : { maxPages: site.sitemapPageLimit }),
+        noSitemapPageLimit: site.noSitemapPageLimit };
 }
 type SiteActionContext = PluginInvocationContext | PluginAccountActionContext;
 type GrowthPlacementService = NonNullable<SiteActionContext['services']['growthPlacement']>;
@@ -123,21 +127,37 @@ export async function readSite(siteId: string, context: SiteActionContext, onHom
     return row;
 }
 
-/** Home owns the site's history placement, including when its history remains on a Machine. */
-export async function readHistoryPlacement(siteId: string, context: SiteActionContext): Promise<{
+type HistoryAccess = 'read' | 'write' | 'machineWrite' | 'transfer';
+
+/** Until cutover, reads use the source and a competing write restores it through Home. */
+export async function readHistoryPlacement(siteId: string, context: SiteActionContext,
+    access: HistoryAccess = 'read'): Promise<{
     service: GrowthPlacementService;
     placement: Awaited<ReturnType<GrowthPlacementService['read']>>;
 }> {
     const service = context.services.growthPlacement;
     if (!service) throw new PluginError({ code: 'growth_placement_unavailable' });
-    return { service, placement: await service.read(siteId, { signal: context.signal }) };
+    const options = { signal: context.signal };
+    const placement = await service.read(siteId, options);
+    if (placement?.placement.kind !== 'moving' || access === 'transfer') return { service, placement };
+    const source = placement.placement.from;
+    if (access === 'read' || (access === 'machineWrite' && source.kind === 'cloud')) {
+        return { service, placement: { revision: placement.revision, placement: source } };
+    }
+    const restored = await service.move(siteId, placement.revision, source, undefined, options);
+    if (!restored.ok) throw new PluginError({ code: restored.error });
+    return { service, placement: restored };
 }
 
 /** Read the site record and its history placement concurrently while preserving site-first error precedence. */
-export async function readSiteAndPlacement(siteId: string, context: SiteActionContext) {
+export async function readSiteAndPlacement(siteId: string, context: SiteActionContext, access: HistoryAccess = 'read') {
+    if (access === 'write') {
+        const { value: site } = await readSite(siteId, context);
+        return { site, ...await readHistoryPlacement(siteId, context, access) };
+    }
     const [siteResult, placementResult] = await Promise.allSettled([
         readSite(siteId, context),
-        readHistoryPlacement(siteId, context),
+        readHistoryPlacement(siteId, context, access),
     ]);
     if (siteResult.status === 'rejected') throw siteResult.reason;
     if (placementResult.status === 'rejected') throw placementResult.reason;
@@ -162,12 +182,16 @@ export function trackAdmittedHistoryWork<T>(siteId: string, context: PluginInvoc
     return result;
 }
 
+export async function requireMachineHistory(siteId: string, context: PluginInvocationContext, access: 'read' | 'machineWrite' = 'read') {
+    const { placement } = await readHistoryPlacement(siteId, context, access);
+    if (placement && placement.placement.kind !== 'machine') {
+        throw new PluginError({ code: 'seo_history_machine_unavailable' });
+    }
+}
+
 export function trackMachineHistoryWork<T>(siteId: string, context: PluginInvocationContext, work: () => Promise<T>): Promise<T> {
     return trackAdmittedHistoryWork(siteId, context, async () => {
-        const { placement } = await readHistoryPlacement(siteId, context);
-        if (placement && placement.placement.kind !== 'machine') {
-            throw new PluginError({ code: 'seo_history_machine_unavailable' });
-        }
+        await requireMachineHistory(siteId, context, 'machineWrite');
         return work();
     });
 }
@@ -216,19 +240,9 @@ export const triggerKinds: readonly TriggerKind[] = ['deploy', 'daily'];
 type TriggerRef = ReturnType<typeof triggerRef.parse>;
 export type SiteTriggers = Partial<Record<TriggerKind, TriggerRef>>;
 
-export function wantsTrigger(site: Site, kind: TriggerKind) {
-    return kind === 'deploy' ? site.crawlAfterDeploy : site.syncGscDaily;
-}
-
 export function requireCloudDailySyncSecret(site: Site): NonNullable<Site['cloudGscSecret']> {
     if (!site.cloudGscSecret) throw new PluginError({ code: 'cloud_credential_missing' });
     return site.cloudGscSecret;
-}
-
-export function matchesSiteTriggerPlacement(site: Site, kind: TriggerKind, ref: TriggerRef | undefined,
-    placementKind: 'cloud' | 'machine'): boolean {
-    if (!wantsTrigger(site, kind)) return ref === undefined;
-    return ref !== undefined && (ref.placementKind ?? 'machine') === placementKind;
 }
 
 export function siteTriggersNeedRebinding(site: Site, placementKind: 'cloud' | 'machine'): boolean {
@@ -239,10 +253,18 @@ export function hasSiteTriggerWork(site: Site, refs = site.workflowTriggers): bo
     return Boolean(site.crawlAfterDeploy || site.syncGscDaily || refs?.deploy || refs?.daily);
 }
 async function removeTrigger(ref: TriggerRef, context: SiteActionContext) {
+    const { signal, services: { actions } } = context;
     // Removing only the trigger preserves the Workflow's retained Runs.
-    const result = await context.services.actions.execute('workflow.trigger.remove',
-        { automationId: ref.automationId, triggerId: ref.triggerId }, { signal: context.signal });
-    if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'approval_required' });
+    const result = await actions.execute('workflow.trigger.remove',
+        { automationId: ref.automationId, triggerId: ref.triggerId }, { signal }).catch(async (error: unknown) => {
+        if (!isPluginError(error) || error.code !== 'content_unavailable') throw error;
+        // A schedule deleted in Workflows is gone already. One that is there but can't be read stays in the list of all.
+        const listed = await actions.execute('workflow.trigger.list',
+            { scope: 'account_all' }, { signal }).catch(() => null);
+        if (!listed || isPluginActionApprovalRequestCreated(listed) || listed.sets.some(set => set.automationId === ref.automationId)) throw error;
+        return null;
+    });
+    if (result && isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'approval_required' });
 }
 
 type TriggerRetirement = (kind: TriggerKind, ref: TriggerRef) => boolean;
@@ -261,13 +283,71 @@ export async function retireSiteTriggers(refs: SiteTriggers, context: SiteAction
     }
 }
 
-export async function updateSavedSiteTriggers(row: Awaited<ReturnType<typeof readSite>>, context: PluginAccountActionContext,
+function siteWriteWasRefused(error: unknown): boolean {
+    // These are pre-write validation or acknowledged Home refusals. Unrecognized errors,
+    // including malformed acknowledgements, cannot establish that the write was refused.
+    return isPluginError(error) && (error.code === 'plugin_collection_conflict'
+        || error.code === 'plugin_collection_invalid_value' || error.code === 'collection_mutation_invalid'
+        || error.code === 'collection_quota_exceeded' || error.code === 'collection_quota_incompatible');
+}
+
+export function unreferencedTriggers(candidates: SiteTriggers, saved: SiteTriggers | undefined): SiteTriggers {
+    const unused: SiteTriggers = {};
+    for (const kind of triggerKinds) {
+        const ref = candidates[kind];
+        const retained = saved?.[kind];
+        if (ref && (ref.automationId !== retained?.automationId || ref.triggerId !== retained.triggerId)) unused[kind] = ref;
+    }
+    return unused;
+}
+
+export async function cleanUpSiteTriggers(refs: SiteTriggers, context: SiteActionContext) {
+    try {
+        await retireSiteTriggers(refs, context);
+    } catch (error) {
+        // These are ordinary Account Triggers and remain removable there if cleanup is refused.
+        const details = {
+            code: isPluginError(error) ? error.code : 'unknown',
+            triggers: Object.values(refs).map(({ automationId, triggerId }) => ({ automationId, triggerId })),
+        };
+        if ('logger' in context.services) context.services.logger.warn('SEO site trigger cleanup failed', details);
+        else console.warn('SEO site trigger cleanup failed', details);
+    }
+}
+
+export async function putSiteWithTriggerCleanup(desired: Site, previous: Awaited<ReturnType<typeof readSite>> | null,
+    superseded: SiteTriggers, context: SiteActionContext) {
+    const store = siteCollection(context);
+    const old = previous?.value;
+    try {
+        return await store.put(desired,
+            { expectedRevision: previous?.revision ?? 'absent', signal: context.signal });
+    } catch (error) {
+        const added = unreferencedTriggers(desired.workflowTriggers ?? {}, old?.workflowTriggers);
+        if (siteWriteWasRefused(error)) {
+            if (Object.keys(added).length) await cleanUpSiteTriggers(added, context);
+        } else if (Object.keys(added).length || Object.keys(superseded).length) {
+            const saved = await store.get(desired.id, { signal: context.signal }).catch(() => null);
+            // An absent or unchanged row can race a write still in flight. A newer
+            // revision consumed the expected revision and establishes which refs survived.
+            if (saved && (!previous || saved.revision > previous.revision)) {
+                const retained = saved.value.workflowTriggers;
+                await Promise.all([
+                    cleanUpSiteTriggers(unreferencedTriggers(added, retained), context),
+                    cleanUpSiteTriggers(unreferencedTriggers(superseded, retained), context),
+                ]);
+            }
+        }
+        throw error;
+    }
+}
+
+export async function updateSavedSiteTriggers(row: Awaited<ReturnType<typeof readSite>>, context: SiteActionContext,
     update: (refs: SiteTriggers) => Promise<void>) {
-    const { value, revision } = row;
+    const { value } = row;
     const refs = { ...value.workflowTriggers };
     const persist = () => triggerKinds.some(kind => refs[kind] !== value.workflowTriggers?.[kind])
-        ? siteCollection(context).put({ ...value, workflowTriggers: refs, updatedAt: Date.now() },
-            { expectedRevision: revision, signal: context.signal })
+        ? putSiteWithTriggerCleanup({ ...value, workflowTriggers: refs, updatedAt: Date.now() }, row, {}, context)
         : Promise.resolve(row);
     try {
         await update(refs);
@@ -309,13 +389,18 @@ export function saveSiteKeywordAttachment(siteId: string, listId: string,
 export function removeMachineSite(siteId: string, context: PluginInvocationContext) {
     return mutateHistory(siteId, context, async () => {
         await readSite(siteId, context, true);
-        const { service, placement } = await readHistoryPlacement(siteId, context);
+        const { service, placement } = await readHistoryPlacement(siteId, context, 'machineWrite');
         if (placement && placement.placement.kind !== 'machine') {
             throw new PluginError({ code: 'seo_history_machine_unavailable' });
         }
         const erased = await service.eraseSite(siteId, { signal: context.signal });
         if (!erased.ok) throw new PluginError({ code: erased.error });
         await deleteSiteHistory(siteId, context);
+        await context.services.storage.daemon.delete(historyImportProgressKey(siteId), { signal: context.signal }).catch(error => {
+            context.services.logger.warn('SEO import progress cleanup failed', {
+                siteId, code: isPluginError(error) ? error.code : 'unknown',
+            });
+        });
         for (const work of admittedHistoryWork.get(siteId)?.values() ?? []) work.removed = true;
         return { removed: true as const };
     });
@@ -324,8 +409,7 @@ export function removeMachineSite(siteId: string, context: PluginInvocationConte
 /** The Account action chooses the site history owner before doing destructive work. */
 export async function removeSite(siteId: string, context: PluginAccountActionContext) {
     const row = await readSite(siteId, context);
-    const { service, placement: record } = await readHistoryPlacement(siteId, context);
-    if (record?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
+    const { service, placement: record } = await readHistoryPlacement(siteId, context, 'write');
     const retired = await retireSavedSiteTriggers(row, context);
     if (record?.placement.kind === 'cloud') {
         const erased = await service.eraseSite(siteId, { signal: context.signal });

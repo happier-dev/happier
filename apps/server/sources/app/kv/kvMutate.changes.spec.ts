@@ -1,6 +1,9 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ACCOUNT_KV_MUTATION_BATCH_MAX } from '@happier-dev/protocol/account/accountJsonKv';
+import { createTodoItemV1 } from "@happier-dev/protocol/todos/todoSessionLinkV1";
+
+import { changesRoutes } from "@/app/api/routes/changes/changesRoutes";
+import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 
 import { eventRouter } from "@/app/events/eventRouter";
 import { db } from "@/storage/db";
@@ -29,18 +32,30 @@ describe("kvMutate (AccountChange integration)", () => {
         ]);
     });
 
-    it.each([2, ACCOUNT_KV_MUTATION_BATCH_MAX])("publishes the committed row versions, cursor and bounded hint for %i keys", async keyCount => {
+    it.each([99, 100, 101])("publishes the socket batch and a recoverable change page for %i Task keys", async keyCount => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
-        const mutations = Array.from({ length: keyCount }, (_, index) => ({ key: `k${index}`, value: "dmFs", version: -1 }));
-        expect(await kvMutate({ uid: account.id }, mutations)).toMatchObject({ success: true });
+        const mutations = Array.from({ length: keyCount }, (_, index) => {
+            const task = createTodoItemV1({ id: `task-${index}`, title: `Task ${index}` }, 1);
+            return { key: `todo.${task.id}`, value: Buffer.from(JSON.stringify({ t: "plain", v: task })).toString("base64"), version: -1 };
+        });
+        expect(await kvMutate({ uid: account.id }, mutations, { supportsCurrentProtocol: true })).toMatchObject({ success: true });
         const accountRow = await db.account.findUniqueOrThrow({ where: { id: account.id } });
-        const change = await db.accountChange.findFirstOrThrow({ where: { accountId: account.id, kind: "kv" } });
-        expect(change.cursor).toBe(accountRow.seq);
-        expect(change.hint).toEqual({ keys: mutations.map(mutation => mutation.key) });
+        const keys = mutations.map(mutation => mutation.key);
+        const expectedHint = keyCount <= 100 ? { keys } : { full: true };
         const expectedChanges = mutations.map(mutation => ({ key: mutation.key, value: mutation.value, version: 0 }));
         expect(await db.userKVStore.count({ where: { accountId: account.id, version: 0 } })).toBe(keyCount);
-        expect(socketEmit.mock.calls).toContainEqual(["update", expect.objectContaining({ seq: accountRow.seq,
+        const batch = socketEmit.mock.calls.find(([, update]) => (update as { body?: { t?: string } }).body?.t === "kv-batch-update");
+        expect(batch).toEqual(["update", expect.objectContaining({ seq: accountRow.seq,
             body: { t: "kv-batch-update", changes: expectedChanges } })]);
+
+        await withAuthenticatedTestApp(changesRoutes, async app => {
+            const response = await app.inject({ method: "GET", url: "/v2/changes?after=0", headers: { "x-test-user-id": account.id } });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({ changes: [{ kind: "kv", entityId: "self", cursor: accountRow.seq, hint: expectedHint }],
+                nextCursor: accountRow.seq });
+            console.info("Task change delivery", { keys: keyCount, socketBytesPerRecipient: Buffer.byteLength(JSON.stringify(batch?.[1])),
+                changePageBytes: Buffer.byteLength(response.body) });
+        });
     });
 
     it("keeps a stale Todo revision and its Account cursor unchanged", async () => {

@@ -14,9 +14,10 @@ import { buildRepositoryCheckpointRefs } from '@/scm/checkpoints';
 import { NormalizedToolTurnChangeTracker } from '@/agent/tools/diff/normalizedToolTurnChangeTracker';
 import { buildTurnChangeSetDiffInput } from '@/agent/tools/diff/buildTurnChangeSetDiffInput';
 import { deriveTurnChangeSetsFromMessages } from '../../../../../ui/sources/sync/domains/session/changes/derivation/deriveTurnChangeSetsFromMessages';
+import { listUnreviewedSessionChangedFilesV1 } from '@happier-dev/protocol/reviews/reviewSessionCoverageV1';
 import type { Message } from '@happier-dev/session-core';
 
-import { createRepositoryCheckpointPromptLifecycle } from './repositoryCheckpointPromptLifecycle';
+import { createRepositoryCheckpointCodeRollback, createRepositoryCheckpointPromptLifecycle } from './repositoryCheckpointPromptLifecycle';
 import { createWorktreeAttributionRegistry } from './worktreeAttributionRegistry';
 import * as scmRuntime from '@/scm/runtime';
 import { readRepositoryCheckpointInitialEvidence } from '@/scm/checkpoints/sessionEvidence';
@@ -37,6 +38,7 @@ import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
  * test can interleave a peer capture interval at the exact final-capture and diff boundaries.
  */
 const checkpointBoundaryHooks = vi.hoisted(() => ({
+    beforeMessageCapture: null as null | (() => Promise<void>),
     beforeFinalCapture: null as null | (() => void),
     beforeDiff: null as null | (() => Promise<void>),
     beforeAlias: null as null | (() => Promise<void>),
@@ -53,6 +55,9 @@ vi.mock('@/scm/checkpoints/gitCheckpointAdapter', async (importOriginal) => {
                 return await actual.gitCheckpointAdapter.alias(request);
             },
             async capture(request: Parameters<typeof actual.gitCheckpointAdapter.capture>[0]) {
+                if (request.checkpointRef.phase === 'message-start') {
+                    await checkpointBoundaryHooks.beforeMessageCapture?.();
+                }
                 if (request.checkpointRef.phase === 'turn-final') {
                     checkpointBoundaryHooks.beforeFinalCapture?.();
                 }
@@ -113,6 +118,126 @@ function readCheckpointMeta(messages: readonly ACPMessageData[]): Record<string,
 }
 
 describe('createRepositoryCheckpointPromptLifecycle', () => {
+    it.each([
+        'hand edits outside the turn',
+        'an independent process writing during the turn',
+        'a hand edit to a turn file',
+        'a recorded overlap',
+        'an older checkpoint without attribution',
+        'a later turn that changed a neighbour',
+        'a later final checkpoint without retained evidence',
+    ] as const)('rewinds using retained checkpoint evidence with %s', async (scenario) => {
+        const repoRoot = await createGitRepo();
+        const { session } = createMessageCapturingSession('rewind-session');
+        const attributionRegistry = createWorktreeAttributionRegistry();
+        const lifecycle = createRepositoryCheckpointPromptLifecycle({
+            session, runtimeDirectory: repoRoot, provider: 'codex',
+            source: { protocol: 'native', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            attributionRegistry,
+        });
+        const scopeId = `${session.sessionId}:${repoRoot}`;
+        const tracked = join(repoRoot, 'tracked.txt');
+        const neighbour = join(repoRoot, 'neighbour.txt');
+        const deleted = join(repoRoot, 'deleted.txt');
+        const untracked = join(repoRoot, 'untracked.txt');
+        const neighbourBytes = Buffer.from([0x00, 0xff, 0x0d, 0x0a]);
+        const evidenceDirectory = join(repoRoot, await runGit(repoRoot, ['rev-parse', '--git-path', 'happier/checkpoint-evidence']),
+            encodeRepositoryCheckpointScope(scopeId), 'turns');
+        const evidencePath = (turnId: string) => join(evidenceDirectory, `${encodeRepositoryCheckpointScope(turnId)}.json`);
+        const begin = async (turnId: string, sequence: number) => {
+            await lifecycle.onBeforePromptDispatch?.({ messageId: turnId });
+            await lifecycle.onTurnStarted?.({ messageId: turnId, turnId, sequence });
+        };
+        const finish = async (turnId: string, sequence: number) => {
+            await lifecycle.onTurnFinal?.({ messageId: turnId, turnId, status: 'completed', sequence });
+        };
+
+        try {
+            await writeFile(neighbour, 'original neighbour\n');
+            await writeFile(deleted, 'original deleted file\n');
+            await runGit(repoRoot, ['add', '--', 'neighbour.txt', 'deleted.txt']);
+            await runGit(repoRoot, ['commit', '-m', 'Add neighbours']);
+            if (scenario === 'hand edits outside the turn') {
+                await begin('earlier-turn', 1);
+                await writeFile(neighbour, 'earlier turn edit\n');
+                await finish('earlier-turn', 2);
+            }
+            await begin('rewound-turn', 3);
+            const peer = scenario === 'a recorded overlap'
+                ? attributionRegistry.begin({ repoRoot, intervalId: 'peer-session:peer-turn' })
+                : undefined;
+            await writeFile(tracked, 'turn edit\n');
+            const independentWriter = scenario === 'an independent process writing during the turn';
+            const turnFileContents = independentWriter ? 'turn edit\nindependent edit\n' : 'turn edit\n';
+            if (independentWriter) {
+                await execFile(process.execPath, ['-e',
+                    'const fs = require("node:fs"); fs.appendFileSync(process.argv[1], "independent edit\\n"); fs.writeFileSync(process.argv[2], "independent edit\\n");',
+                    tracked, deleted]);
+            }
+            await finish('rewound-turn', 4);
+            if (peer) attributionRegistry.end(peer);
+
+            if (scenario === 'an older checkpoint without attribution') {
+                const stored = JSON.parse(await readFile(evidencePath('rewound-turn'), 'utf8')) as {
+                    repositoryCheckpoint: { attributionScope?: unknown };
+                };
+                delete stored.repositoryCheckpoint.attributionScope;
+                await writeFile(evidencePath('rewound-turn'), JSON.stringify(stored));
+            }
+            const later = scenario === 'a later turn that changed a neighbour'
+                || scenario === 'a later final checkpoint without retained evidence';
+            if (later) await begin('later-turn', 5);
+            await writeFile(neighbour, neighbourBytes);
+            if (later) await finish('later-turn', 6);
+            if (scenario === 'a later final checkpoint without retained evidence') await rm(evidencePath('later-turn'));
+            const trackedAfter = scenario === 'a hand edit to a turn file' ? 'hand edit to turn file\n' : turnFileContents;
+            if (scenario === 'a hand edit to a turn file') await writeFile(tracked, trackedAfter);
+            if (scenario === 'hand edits outside the turn') {
+                await rm(deleted);
+                await writeFile(untracked, neighbourBytes);
+            }
+
+            const refs = buildRepositoryCheckpointRefs({ scopeId, turnId: 'rewound-turn' });
+            const rollback = createRepositoryCheckpointCodeRollback({ session, runtimeDirectory: repoRoot });
+            const result = await rollback({
+                v: 1, sessionId: session.sessionId, turnId: 'rewound-turn', cwd: repoRoot,
+                codeMode: 'code_only_without_stash', backupMode: 'happier_checkpoint_only',
+                expectedStartRef: refs.turnStart!.ref, expectedFinalRef: refs.turnFinal!.ref,
+                codeOnlyTranscriptDivergenceConfirmed: true,
+            });
+
+            expect(await readFile(neighbour)).toEqual(neighbourBytes);
+            expect(result.backupCheckpointRef).toBeDefined();
+            expect(await runGit(repoRoot, ['show', `${result.backupCheckpointRef}:tracked.txt`])).toBe(trackedAfter.trim());
+            if (independentWriter) {
+                expect(result).toMatchObject({
+                    status: 'applied', changedPaths: ['deleted.txt', 'tracked.txt'],
+                    receipts: ['checkpoint.rollback_backup_captured', 'checkpoint.rollback_applied'],
+                });
+                expect(await readFile(tracked, 'utf8')).toBe('initial\n');
+                expect(await readFile(deleted, 'utf8')).toBe('original deleted file\n');
+                expect(await runGit(repoRoot, ['show', `${result.backupCheckpointRef}:deleted.txt`])).toBe('independent edit');
+            } else if (scenario === 'hand edits outside the turn') {
+                expect(result).toMatchObject({
+                    status: 'applied', changedPaths: ['tracked.txt'],
+                    receipts: ['checkpoint.rollback_backup_captured', 'checkpoint.rollback_applied'],
+                });
+                expect(await readFile(tracked, 'utf8')).toBe('initial\n');
+                await expect(readFile(deleted)).rejects.toMatchObject({ code: 'ENOENT' });
+                expect(await readFile(untracked)).toEqual(neighbourBytes);
+            } else {
+                expect(result).toMatchObject({
+                    status: 'conflict', changedPaths: [], skippedPaths: ['tracked.txt'],
+                    diagnostics: ['checkpoint_rollback_worktree_diverged'],
+                });
+                expect(await readFile(tracked, 'utf8')).toBe(trackedAfter);
+            }
+        } finally {
+            await lifecycle.onSessionEnd?.();
+            await rm(repoRoot, { recursive: true, force: true });
+        }
+    });
+
     it('captures the target workspace diff when the controller Agent runs in a different directory', async () => {
         const [controller, target] = await Promise.all([createGitRepo(), createGitRepo()]);
         const { session, messages } = createMessageCapturingSession('controller-target-diff');
@@ -152,34 +277,58 @@ describe('createRepositoryCheckpointPromptLifecycle', () => {
         }
     });
 
-    it('joins a zero-tool terminal that arrives before baseline resolution', async () => {
+    it.each([
+        { kind: 'turn-complete', agentTurnId: 'native-turn' },
+        { kind: 'turn-failed', agentTurnId: 'native-turn', diagnostic: { code: 'provider_error', severity: 'error' } },
+        { kind: 'turn-cancelled', agentTurnId: 'native-turn', cause: 'user' },
+    ] as const)('projects $kind for a turn without tools while Git is still capturing its baseline', async event => {
         const repoRoot = await createGitRepo();
         const { session, messages } = createMessageCapturingSession('fast-zero-tool');
         const entered = createDeferred<void>();
         const release = createDeferred<void>();
-        session.fetchEarliestCommittedUserMessageLocalId = async () => {
-            entered.resolve(); await release.promise; return 'message';
+        checkpointBoundaryHooks.beforeMessageCapture = async () => {
+            entered.resolve();
+            await release.promise;
         };
+        const source = { protocol: 'native', agent: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
         const lifecycle = createRepositoryCheckpointPromptLifecycle({ session, runtimeDirectory: repoRoot,
-            provider: 'claude', source: { protocol: 'native', agent: { pluginId: 'happier.agent.claude', localId: 'claude' } } });
+            provider: 'claude', source });
+        const bridge = createKeyedStreamedTranscriptBridge({ provider: 'claude', createSessionForStream: () => session });
+        const project = createRuntimeTranscriptProjector();
+        const tracker = new NormalizedToolTurnChangeTracker({ provider: 'claude' });
+        const facts: Array<{ turnId: string; changedFiles: boolean | null }> = [];
+        let sequence = 0;
+        const projectEvent = (input: Record<string, unknown>) => project({
+            session, provider: 'claude', runtimeMessageDeltaBridge: bridge, normalizedToolTurnChangeTracker: tracker,
+            toolNormalizationSource: source, publishTurnChangeSet: lifecycle.publishTurnChangeSet,
+            onTurnChangeFacts: result => facts.push(result),
+            event: AgentSessionRuntimeEventSchema.parse({ sessionId: session.sessionId, turnId: 'turn', emittedAtMs: ++sequence, sequence, ...input }),
+        });
         const capturing = Promise.resolve(lifecycle.onBeforePromptDispatch?.({ messageId: 'message' }));
         let starting: Promise<void> | undefined;
-        let terminal: Promise<void> | undefined;
+        let terminal: ReturnType<typeof projectEvent> | undefined;
         try {
             await entered.promise;
             starting = Promise.resolve(lifecycle.onTurnStarted?.({ messageId: 'message', turnId: 'turn', sequence: 1 }));
-            let settled = false;
-            terminal = lifecycle.publishTurnChangeSet({ eventKind: 'turn-complete', hasToolActivity: false,
-                turnChangeSet: { sessionId: session.sessionId, turnId: 'turn', seqRange: { startSeqInclusive: 1, endSeqInclusive: 2 },
-                    status: 'completed', provider: 'claude', derivedAt: 1, files: [] } }).then(() => { settled = true; });
-            await new Promise<void>(resolve => setImmediate(resolve));
-            expect(settled).toBe(false);
+            await projectEvent({ kind: 'turn-start', startedBy: 'host' });
+            let projected = false;
+            terminal = projectEvent(event).then(result => {
+                projected = result.projected;
+                return result;
+            });
+            await vi.waitFor(() => expect(projected).toBe(true));
+            expect(facts).toEqual([{ turnId: 'turn', changedFiles: false }]);
             release.resolve();
             await Promise.all([capturing, starting, terminal]);
+            await lifecycle.onTurnFinal?.({ messageId: 'message', turnId: 'turn', status: 'unknown', sequence });
             expect(messages.filter(message => message.type === 'tool-call' && message.name === 'Diff')).toHaveLength(0);
+            const refs = buildRepositoryCheckpointRefs({ scopeId: `${session.sessionId}:${repoRoot}`, messageId: 'message', turnId: 'turn' });
+            expect(await runGit(repoRoot, ['show', `${refs.turnStart!.ref}:tracked.txt`])).toBe('initial');
         } finally {
             release.resolve();
             await Promise.allSettled([capturing, starting, terminal]);
+            checkpointBoundaryHooks.beforeMessageCapture = null;
+            bridge.clear();
             await lifecycle.onSessionEnd?.();
             await rm(repoRoot, { recursive: true, force: true });
         }
@@ -225,6 +374,60 @@ describe('createRepositoryCheckpointPromptLifecycle', () => {
             }
         } finally {
             bridge.clear(); await lifecycle.onSessionEnd?.(); await rm(repoRoot, { recursive: true, force: true });
+        }
+    });
+
+    // The Write and ExitPlanMode inputs have the shape recorded from Claude Code 2.1.358 (claude-plan.conversation.json).
+    it.each([
+        { checkpoint: 'git', edits: false }, { checkpoint: 'not_repo', edits: false },
+        { checkpoint: 'git', edits: true }, { checkpoint: 'not_repo', edits: true },
+    ] as const)('leaves the proposed plan out of the changed files and keeps every other edit ($checkpoint, edits=$edits)', async ({ checkpoint, edits }) => {
+        const outside = await mkdtemp(join(tmpdir(), 'happier-plan-file-'));
+        const repoRoot = checkpoint === 'git' ? await createGitRepo() : await mkdtemp(join(tmpdir(), 'happier-plan-project-'));
+        const { session, messages } = createMessageCapturingSession(`plan-file-${checkpoint}-${edits}`);
+        const source = { protocol: 'native', agent: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+        const lifecycle = createRepositoryCheckpointPromptLifecycle({ session, runtimeDirectory: repoRoot, provider: 'claude', source });
+        const bridge = createKeyedStreamedTranscriptBridge({ provider: 'claude', createSessionForStream: () => session });
+        const project = createRuntimeTranscriptProjector();
+        const tracker = new NormalizedToolTurnChangeTracker({ provider: 'claude' });
+        const lifecycleFacts: Array<{ turnId: string; changedFiles: boolean | null }> = [];
+        let sequence = 0;
+        const projectEvent = (event: Record<string, unknown>) => project({
+            session, provider: 'claude', runtimeMessageDeltaBridge: bridge, normalizedToolTurnChangeTracker: tracker,
+            toolNormalizationSource: source, publishTurnChangeSet: lifecycle.publishTurnChangeSet,
+            onTurnChangeFacts: facts => lifecycleFacts.push(facts),
+            event: AgentSessionRuntimeEventSchema.parse({ sessionId: session.sessionId, turnId: 'turn', emittedAtMs: ++sequence, sequence, ...event }),
+        });
+        const planFilePath = join(outside, 'write-a-plan-quiet-squid.md');
+        // A folder added while the Agent runs, a folder from its own settings and a home file all look like this.
+        const edited = edits ? [join(repoRoot, 'local.txt'), join(outside, 'added-folder.txt')] : [];
+        try {
+            await lifecycle.onBeforePromptDispatch?.({ messageId: 'message' });
+            await lifecycle.onTurnStarted?.({ messageId: 'message', turnId: 'turn', sequence: 1 });
+            await projectEvent({ kind: 'turn-start', startedBy: 'host' });
+            for (const filePath of [planFilePath, ...edited]) {
+                await projectEvent({ kind: 'tool-call', toolCallId: filePath, toolName: 'Write', input: { file_path: filePath, content: 'new\n' } });
+                await writeFile(filePath, 'new\n');
+                await projectEvent({ kind: 'tool-result', toolCallId: filePath, output: { status: 'completed' } });
+            }
+            await projectEvent({ kind: 'tool-call', toolCallId: 'plan', toolName: 'ExitPlanMode', input: { plan: 'new\n', planFilePath } });
+            await projectEvent({ kind: 'tool-result', toolCallId: 'plan', output: { status: 'completed' } });
+            await projectEvent({ kind: 'turn-complete' });
+            expect(messages).toContainEqual(expect.objectContaining({ type: 'tool-call', name: 'Write', input: expect.objectContaining({ file_path: planFilePath }) }));
+            const cards = messages.flatMap((message): Message[] => message.type === 'tool-call' && message.name === 'Diff' ? [{
+                kind: 'tool-call', id: 'card', localId: null, createdAt: 1, children: [],
+                tool: { name: 'Diff', state: 'completed', input: message.input, createdAt: 1, startedAt: 1,
+                    completedAt: 1, description: null, result: { status: 'completed' } },
+            }] : []);
+            const changeSet = mergeTurnChangeSets({ sessionId: session.sessionId, turns: deriveTurnChangeSetsFromMessages(cards) });
+            const unreviewed = listUnreviewedSessionChangedFilesV1({ sessionId: session.sessionId, changeSet, reviews: [] });
+            expect(unreviewed.map(file => file.filePath.split(/[\\/]/).pop()).sort())
+                .toEqual(edits ? ['added-folder.txt', 'local.txt'] : []);
+            expect(lifecycleFacts).toEqual([{ turnId: 'turn', changedFiles: edits ? true : checkpoint === 'git' ? false : null }]);
+        } finally {
+            bridge.clear();
+            await lifecycle.onSessionEnd?.();
+            await Promise.all([outside, repoRoot].map(path => rm(path, { recursive: true, force: true })));
         }
     });
 

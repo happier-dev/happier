@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { StyleProp, TextStyle } from 'react-native';
-import { Pressable, View } from 'react-native';
+import { Platform, Pressable, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { EnrichedMarkdownTextAdapter } from '../enriched/EnrichedMarkdownTextAdapter';
@@ -53,7 +53,7 @@ type MarkdownSegmentViewProps = Readonly<{
 export const MarkdownSegmentView = React.memo((props: MarkdownSegmentViewProps) => {
     const sourceAction = React.useMemo<MarkdownSourceRangeAction>(() => ({
         sourceRange: props.segment.sourceRange,
-        markdown: props.segment.markdown,
+        markdown: props.segment.sourceMarkdown ?? props.segment.markdown,
         renderMarkdown: props.segment.type === 'enriched-markdown' ? props.segment.renderMarkdown ?? props.segment.markdown : props.segment.markdown,
         sourceStart: props.segment.sourceStart,
         sourceLength: props.segment.sourceLength,
@@ -68,7 +68,7 @@ export const MarkdownSegmentView = React.memo((props: MarkdownSegmentViewProps) 
     const contextMenuItems = useMarkdownSelectionMenu(selectionActions, sourceAction);
     const content = props.segment.type === 'enriched-markdown' && (props.findActive || marked)
         ? <MarkdownFindFallback markdown={props.segment.markdown} sourceStart={props.segment.sourceStart}
-            renderMarkdown={props.segment.renderMarkdown} contextMenuItems={contextMenuItems}
+            renderMarkdown={props.segment.renderMarkdown} sourceOffset={props.segment.sourceOffset} contextMenuItems={contextMenuItems}
             ranges={props.findSourceRanges ?? EMPTY_FIND_RANGES} profile={props.profile} selectable={props.selectable}
             first={props.segment.first} last={props.segment.last} onLinkPress={props.onLinkPress}
             onOptionPress={props.onOptionPress} onOptionLongPress={props.onOptionLongPress} textStyle={props.textStyle}
@@ -114,9 +114,10 @@ export const MarkdownSegmentView = React.memo((props: MarkdownSegmentViewProps) 
                 images={props.images}
                 imageScope={props.imageScope}
                 imageDocument={props.imageDocument}
-                findSourceRanges={props.findSourceRanges}
+                findSourceRanges={marked ? props.findSourceRanges : undefined}
                 sourceStart={props.segment.sourceStart}
                 markdown={props.segment.markdown}
+                sourceOffset={props.segment.sourceOffset}
                 first={props.segment.first}
                 last={props.segment.last}
                 selectable={props.selectable}
@@ -137,11 +138,12 @@ export const MarkdownSegmentView = React.memo((props: MarkdownSegmentViewProps) 
     const testID = `markdown-source-range-trigger:${props.segment.sourceRange.startLine}-${props.segment.sourceRange.endLine}`;
     // One element type, always. Review-comment mode flips `onPressSourceRange` for every segment of
     // the open file at once; swapping `Pressable` for `View` on that flip would remount all of them.
-    // An inactive range passes pointer handling to its descendants. Disabling the wrapper would
-    // also mark loaded image/link controls inside it disabled for assistive technologies.
     const pressable = props.onPressSourceRange !== undefined && (props.sourceRangePressable?.(sourceAction) ?? true);
     const requestSelection = marked && selectionActions?.length === 1;
     const interactive = pressable || Boolean(requestSelection);
+    // On Android an enabled Pressable claims the descendant's responder even with box-none.
+    // Hide the inert host from accessibility while keeping its native links and text exposed.
+    const androidPassiveRange = Platform.OS === 'android' && !interactive;
     return (
         <View style={styles.sourceRangeContainer}
             onLayout={props.sourceRangeLayoutObserver
@@ -150,9 +152,15 @@ export const MarkdownSegmentView = React.memo((props: MarkdownSegmentViewProps) 
         >
             <Pressable
                 testID={testID}
+                {...(Platform.OS === 'web' ? { dataSet: {
+                    markdownSourceStart: String(props.segment.sourceRange.startLine),
+                    markdownSourceEnd: String(props.segment.sourceRange.endLine),
+                } } : {})}
                 accessibilityRole={pressable ? 'button' : undefined}
                 pointerEvents={interactive ? 'auto' : 'box-none'}
                 accessible={interactive}
+                disabled={androidPassiveRange ? true : undefined}
+                importantForAccessibility={androidPassiveRange ? 'no' : undefined}
                 focusable={interactive}
                 tabIndex={interactive ? undefined : -1}
                 onPress={pressable ? () => props.onPressSourceRange?.(sourceAction) : undefined}

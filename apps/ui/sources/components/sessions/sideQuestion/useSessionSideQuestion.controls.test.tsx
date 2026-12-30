@@ -10,6 +10,7 @@ import { resolveSessionComposerSend } from '@/sync/domains/input/slashCommands/r
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { fetchAndApplyMessages } from '@/sync/engine/sessions/syncSessions';
 import * as workflowActions from '@/sync/domains/workflows/callWorkflowAction';
+import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { notifyExecutionRunActivity } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 import {
   dismissSessionSideQuestion,
@@ -18,6 +19,7 @@ import {
 } from '@/sync/domains/session/subagents/sideQuestions/sessionSideQuestionUiState';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
+import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 
 import {
   useSessionSideQuestion,
@@ -79,6 +81,36 @@ async function settle(work: () => unknown) {
 afterEach(() => vi.restoreAllMocks());
 
 describe('useSessionSideQuestion controls', () => {
+  it('settles a refused saved Run read and dismisses it without stopping the Run', async () => {
+    let refuseRead!: (error: WorkflowActionError) => void;
+    vi.spyOn(workflowActions, 'callWorkflowAction').mockImplementation(
+      () => new Promise<never>((_resolve, reject) => { refuseRead = reject; }),
+    );
+    const execute = vi.fn(async () => ({ ok: true as const, result: null }));
+    const { target, hook, current } = await mount(execute);
+    try {
+      await settle(() => openSessionSideQuestion(target, FIRST));
+      expect(current()).toMatchObject({ kind: 'run', status: { phase: 'running', dismissStops: true } });
+
+      await settle(() => refuseRead(new WorkflowActionError({
+        rawCode: 'execution_run_not_allowed',
+        message: 'This Run is no longer shared with you.',
+      })));
+
+      expect(current()).toMatchObject({ kind: 'run', status: {
+        phase: 'failed',
+        mark: 'warning',
+        dismissStops: false,
+        readFailure: { code: 'execution_run_not_allowed', message: 'This Run is no longer shared with you.' },
+      } });
+      await settle(() => current()?.dismiss());
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      dismissSessionSideQuestion(target, FIRST.runId);
+      await hook.unmount();
+    }
+  });
+
   it('retires a saved chip after its promotion arrives in the initial main page and bare /btw opens without another read', async () => {
     const sessionId = 'side-question-promoted-elsewhere';
     const target = { scope, sessionId };
@@ -122,6 +154,7 @@ describe('useSessionSideQuestion controls', () => {
   });
 
   it('keeps the chip and opens the surface on the typed cause when Stop and dismiss is refused', async () => {
+    vi.spyOn(workflowActions, 'callWorkflowAction').mockImplementation(() => new Promise<never>(() => {}));
     const execute = vi.fn(async () => REFUSED);
     const { target, hook, current } = await mount(execute);
     try {
@@ -259,6 +292,46 @@ describe('useSessionSideQuestion controls', () => {
     }
   });
 
+  it('marks a new collapsed answer and keeps it read after reopening the Session', async () => {
+    let status: 'running' | 'succeeded' = 'running';
+    const pending = (runStatus: typeof status) => ({
+      runId: FIRST.runId, callId: 'call-first', sidechainId: FIRST.sidechainId, intent: 'side_question',
+      permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'streaming',
+      status: runStatus, startedAtMs: 1, backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+    });
+    let finishReload: (() => void) | undefined;
+    let loadingAfterReload = false;
+    vi.spyOn(workflowActions, 'callWorkflowAction').mockImplementation(async ({ parseResult }) => {
+      if (loadingAfterReload) await new Promise<void>(resolve => { finishReload = resolve; });
+      return parseResult({ run: pending(status) });
+    });
+    const execute = vi.fn(async () => ({ ok: true as const, result: null }));
+    const mounted = await mount(execute);
+    const { target, current } = mounted;
+    let hook = mounted.hook;
+    try {
+      await settle(() => openSessionSideQuestion(target, FIRST));
+      await settle(() => current()?.setOpen(false));
+      status = 'succeeded';
+      await settle(() => notifyExecutionRunActivity({ serverId: scope.serverId, sessionId: target.sessionId }, { runId: FIRST.runId }));
+      await vi.waitFor(() => expect(readSessionSideQuestionState(target).unread).toBe(true));
+      await settle(() => current()?.setOpen(true));
+      await settle(() => current()?.setOpen(false));
+      expect(readSessionSideQuestionState(target).unread).toBe(false);
+      await hook.unmount();
+
+      loadingAfterReload = true;
+      hook = await renderHook(() => useSessionSideQuestion({ sessionId: target.sessionId, accountLifetime, actionExecutor: { execute } }));
+      await vi.waitFor(() => expect(finishReload).toBeTypeOf('function'));
+      await settle(() => finishReload?.());
+      await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ status: { phase: 'answered' } }));
+      expect(readSessionSideQuestionState(target).unread).toBe(false);
+    } finally {
+      dismissSessionSideQuestion(target, FIRST.runId);
+      await hook.unmount();
+    }
+  });
+
   it('ends the empty question field when it is collapsed: there is no chip to collapse into', async () => {
     const execute = vi.fn(async () => ({ ok: true as const, result: null }));
     const { target, hook, current } = await mount(execute);
@@ -305,6 +378,45 @@ describe('useSessionSideQuestion controls', () => {
       unregister();
     } finally {
       dismissSessionSideQuestion(target, SECOND.runId);
+      await hook.unmount();
+    }
+  });
+
+  it.each(['dismiss', 'promote'] as const)('settles %s on the bound Home and preserves a replacement question', async (action) => {
+    expect(getActiveServerAccountScope()?.serverId).not.toBe(scope.serverId);
+    vi.spyOn(workflowActions, 'callWorkflowAction').mockImplementation(() => new Promise<never>(() => {}));
+    let finish!: (result: ActionExecuteResult) => void;
+    const execute = vi.fn(() => new Promise<ActionExecuteResult>((resolve) => { finish = resolve; }));
+    const { target, hook, current } = await mount(execute);
+    const openDetails = vi.fn();
+    const perform = () => {
+      const question = current();
+      if (question?.kind !== 'run') throw new Error('Expected the saved question');
+      return action === 'dismiss' ? question.dismiss() : question.promote(openDetails);
+    };
+    try {
+      await settle(() => openSessionSideQuestion(target, FIRST));
+      let actionResult: Promise<unknown> | undefined;
+      await settle(() => { actionResult = perform(); });
+      await settle(async () => {
+        finish({ ok: true, result: null });
+        await actionResult;
+      });
+      expect(current()).toBeNull();
+      if (action === 'promote') expect(openDetails).toHaveBeenCalledWith(FIRST.runId);
+      openDetails.mockClear();
+
+      await settle(() => openSessionSideQuestion(target, FIRST));
+      await settle(() => { actionResult = perform(); });
+      await settle(() => openSessionSideQuestion(target, SECOND));
+      await settle(async () => {
+        finish({ ok: true, result: null });
+        await actionResult;
+      });
+      expect(current()).toMatchObject({ kind: 'run', run: SECOND });
+      expect(openDetails).not.toHaveBeenCalled();
+    } finally {
+      dismissSessionSideQuestion(target, readSessionSideQuestionState(target).run?.runId ?? null);
       await hook.unmount();
     }
   });

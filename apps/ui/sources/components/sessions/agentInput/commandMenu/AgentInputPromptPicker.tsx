@@ -10,6 +10,7 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { KeyHint } from '@/components/ui/keyboard/KeyHint';
 import { SelectionListSearchHeader } from '@/components/ui/selectionList/SelectionListSearchHeader';
 import { useHardwareKeyboard } from '@/components/ui/selectionList/useHardwareKeyboard';
+import { resolveCommandMenuComboboxAccessibility } from '@/components/ui/commandMenu/commandMenuAccessibility';
 import { useCommandMenuKeyboard } from '@/components/ui/commandMenu/useCommandMenuKeyboard';
 import type { CommandMenuAnchor, CommandMenuItem } from '@/components/ui/commandMenu';
 import { useUserMessageHistoryEntries, type UserMessageHistoryEntriesSnapshot } from '@/hooks/session/useUserMessageHistoryEntries';
@@ -257,7 +258,7 @@ export function PromptPickerView(props: PromptPickerViewProps) {
         // to the provider bridge; its consumed Return must not also insert via TextInput.
         if (Platform.OS !== 'web') return;
         const keyEvent: PickerKeyEvent = { ...(event.nativeEvent as PickerKeyEvent | undefined), ...('key' in event ? event as PickerKeyEvent : {}) };
-        if (!keyEvent.key) return;
+        if (!keyEvent.key || keyEvent.key === 'Tab') return;
         if (handleKey({ key: keyEvent.key, code: keyEvent.code ?? '',
             metaKey: keyEvent.metaKey === true, ctrlKey: keyEvent.ctrlKey === true, shiftKey: keyEvent.shiftKey === true,
             altKey: keyEvent.altKey === true, repeat: keyEvent.repeat === true, isComposing: keyEvent.isComposing === true })) {
@@ -282,13 +283,17 @@ export function PromptPickerView(props: PromptPickerViewProps) {
     const libraryUnavailable = library.error || (!library.isLoading && library.coverage === 'unavailable');
     const hasFavorites = rows.some((row) => row.group === 'favorites');
     const wide = width >= 760;
+    const menuTestID = 'agent-input-prompt-picker';
+    const searchAccessibility = items.length > 0
+        ? resolveCommandMenuComboboxAccessibility({ testID: menuTestID, items, selectedIndex })
+        : undefined;
     return <AgentInputCommandMenu
         open anchor={props.anchor} query={query} items={items} selectedIndex={selected ? selectedIndex : -1}
         onMoveUp={() => move(-1)} onMoveDown={() => move(1)} onSelect={(_, index) => { void apply(rows[index], 'insert'); }}
         onRequestClose={props.onRequestClose} preserveHostFocus={false} maxWidth={width} placement="top" phoneSheetTitle={t('agentInput.promptPicker.title')}
         // Where a preview stands beside the list, the picker takes the room both need, centred on the composer.
         {...(wide ? { centerOnAnchorMaxWidth: Math.min(PICKER_WIDTH_WITH_PREVIEW, width - PICKER_WINDOW_MARGIN_PX * 2) } : { matchAnchorWidth: true })} fillHeight emptyStateAlign="start" maxHeight={wide ? PICKER_HEIGHT_WITH_PREVIEW : PICKER_HEIGHT}
-        testID="agent-input-prompt-picker"
+        testID={menuTestID}
         leadingEmptyGroup={!query && !library.isLoading && !libraryUnavailable && !hasFavorites && rows.length > 0
             ? { title: groups.favorites, hint: t('agentInput.promptPicker.favoritesInvite') } : undefined}
         emptyState={library.isLoading && !rows.length ? <PromptPickerSkeletonRow testID="prompt-picker-loading" />
@@ -301,6 +306,7 @@ export function PromptPickerView(props: PromptPickerViewProps) {
                 placeholder={t('agentInput.promptPicker.placeholder')} canPop={false} onKeyPress={onKeyPress}
                 onSubmitEditing={() => { void apply(selected, 'insert'); }}
                 onInputFocus={() => setInputFocused(true)} onInputBlur={() => setInputFocused(false)}
+                {...searchAccessibility}
                 testID="prompt-picker-header" inputTestID="prompt-picker-search" inputRef={searchInputRef}
                 // The phone sheet carries its own title and close, so the field keeps only itself.
                 rightAdornment={isPhone ? undefined : hardwareKeyboard ? <KeyHint label="esc" />

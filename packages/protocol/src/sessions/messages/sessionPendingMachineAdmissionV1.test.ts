@@ -85,6 +85,9 @@ describe('Session Pending machine admission V1', () => {
     expect(SessionPendingEnqueueByMachineRequestV1Schema.safeParse({ ...request, v: 1 }).success).toBe(false);
     const materialize = { v: 2, sessionId: 'session-1', recipient, sidechainId: 'sidechain-1', deliveryTiming: 'after_runtime_idle', foregroundState: 'ready' };
     expect(SessionPendingExecutionRunMaterializeNextRequestV2Schema.safeParse(materialize).success).toBe(true);
+    expect(SessionPendingExecutionRunMaterializeNextRequestV2Schema.parse({
+      ...materialize, foregroundState: 'active_steerable', togetherWithLocalId: 'opening-input',
+    })).toMatchObject({ togetherWithLocalId: 'opening-input' });
     expect(SessionPendingExecutionRunMaterializeNextRequestV2Schema.safeParse({ ...materialize, authorAccountId: 'spoofed' }).success).toBe(false);
     expect(SessionPendingExecutionRunAcceptedRequestV2Schema.safeParse({ v: 2, sessionId: 'session-1', recipient, localId: 'target-input' }).success).toBe(false);
   });

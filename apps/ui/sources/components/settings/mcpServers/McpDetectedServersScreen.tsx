@@ -117,9 +117,12 @@ export const McpDetectedServersScreen = React.memo(function McpDetectedServersSc
 
     const open = React.useCallback((id: string, replace: boolean) => {
         // Only a finished Add replaces this page; the server's page then tests it once, which also finds its events.
-        const result = runGuardedNavigation(() => replace ? router.replace(mcpServerRoute(id, { afterAdd: true }) as never)
-            : router.push(mcpServerRoute(id) as never));
-        if (result !== true) fireAndForget(result, { tag: 'McpDetectedServersScreen.open' });
+        if (replace) {
+            const result = runGuardedNavigation(() => router.replace(mcpServerRoute(id, { afterAdd: true }) as never));
+            if (result !== true) fireAndForget(result, { tag: 'McpDetectedServersScreen.open' });
+        } else {
+            router.push(mcpServerRoute(id) as never);
+        }
     }, [router]);
 
     const scanOf = React.useCallback((machine: ReachMachine): McpFoundScan =>
@@ -297,6 +300,7 @@ const McpFoundMachineSection = React.memo(function McpFoundMachineSection(props:
             machine={machine}
             body={body}
             failed={scan.failure === 'failed'}
+            scanning={scan.scanning}
             cause={scan.cause}
             hasLastKnown={result !== null}
             count={servers.length}

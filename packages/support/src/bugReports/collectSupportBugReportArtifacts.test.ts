@@ -40,4 +40,34 @@ describe('collectSupportBugReportArtifacts', () => {
     expect(artifacts[3]?.content).not.toContain('secret-value');
     expect(artifacts[0]?.content).not.toContain('/opt/happier/bin/happier');
   });
+
+  it('keeps folders out of uploaded IDs and still says which service uses which installation', () => {
+    const stable = '/home/example-person/.happier/cli/current';
+    const preview = '/home/example-person/.happier/cli-preview/current';
+    const checkout = '/home/example-person/work/secret-project';
+    const local: SupportReport = { ...report, inventory: { ...report.inventory,
+      installations: [
+        { id: `managed:stable:${stable}`, kind: 'installation', label: 'Happier CLI', path: stable },
+        { id: `managed:preview:${preview}`, kind: 'installation', label: 'Happier CLI', path: preview },
+      ],
+      services: [
+        { id: 'systemd:happier', kind: 'daemon', label: 'Daemon', linkedInstallationId: `managed:preview:${preview}` },
+        { id: 'systemd:source', kind: 'daemon', label: 'Source daemon', linkedRuntimeTargetId: `source-checkout:${checkout}` },
+      ],
+      runtimeTargets: [{ id: `source-checkout:${checkout}`, kind: 'runtime-target', category: 'source-checkout',
+        label: 'Source checkout', path: checkout, linkedServiceIds: ['systemd:source'], linkedServiceLabels: ['Source daemon'] }],
+    } };
+    const before = structuredClone(local);
+    const artifacts = collectSupportBugReportArtifacts(local, { acceptedKinds: ['cli', 'daemon'], maxArtifactBytes: 8192 });
+
+    const uploaded = artifacts.map((artifact) => artifact.content).join('\n');
+    expect(uploaded).not.toContain('example-person');
+    expect(uploaded).not.toContain('secret-project');
+    const { installations } = JSON.parse(artifacts[0]!.content).inventory;
+    const { services } = JSON.parse(artifacts[1]!.content);
+    expect(installations[0].id).not.toBe(installations[1].id);
+    expect(services[0]).toMatchObject({ id: 'systemd:happier', linkedInstallationId: installations[1].id });
+    expect(services[1].linkedRuntimeTargetId).toEqual(expect.any(String));
+    expect(local).toEqual(before);
+  });
 });

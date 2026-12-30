@@ -46,7 +46,7 @@ export async function createSignedArm(input: Readonly<{
     maxLeaseSeconds?: number;
     /** The saved Workflows the person's device put into the start. */
     workflowCopy?: ArmedWorkflowRunMaterialV1['workflowCopy'];
-    change?: Partial<Pick<PrivateProvisionBrokerArmV1, 'funding' | 'maxLeaseSeconds' | 'setupDigest'>>;
+    change?: Partial<Pick<PrivateProvisionBrokerArmV1, 'funding' | 'maxLeaseSeconds' | 'setupDigest' | 'home'>>;
 }>) {
     const signingSeed = deriveAccountSigningSeedV2(input.recoverySecret);
     const armId = randomUUID();

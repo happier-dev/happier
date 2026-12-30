@@ -449,7 +449,8 @@ it.each([390, 860])('pauses actor display work and offers the exact failed page 
   const scope = { serverId, accountId };
   publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
   storage.getState().activateProfileScope(scope);
-  await publishMachineInventoryForTest(scope, [createMachineFixture({ id: 'release-machine', active: true, activeAt: Date.now() })]);
+  await publishMachineInventoryForTest(scope, [createMachineFixture({ id: 'release-machine', active: true, activeAt: Date.now(),
+    metadata: createMachineMetadataFixture({ displayName: 'Release Machine' }) })]);
   machineRpc.mockRejectedValue(new Error('machine_rpc_unavailable'));
   await homes.setActionPolicy(serverId, 'machines.activity.list', 'ui', 'allowed');
 
@@ -605,6 +606,7 @@ it.each([390, 860])('pauses actor display work and offers the exact failed page 
     await press(warning);
     const emptyRetry = 'machines.activity.partialEmpty.retry';
     await vi.waitFor(() => expect(screen.findHostByTestId(emptyRetry)).not.toBeNull());
+    expect.soft(screen.getTextContent(), 'the unread Machine is named').toContain('Release Machine');
     noReceipts = false;
     holdEmptyRetry = true;
     await press(emptyRetry);

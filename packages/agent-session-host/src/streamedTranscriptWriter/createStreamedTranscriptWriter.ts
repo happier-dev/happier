@@ -1,5 +1,5 @@
 import type { HolderReplayCommit } from '../sessionHolderReplayPosition.js';
-import { appendHolderReplayRange, readCommittedHolderReplayCoverage, type CommittedHolderReplayRow } from './holderReplayCoverage.js';
+import { appendHolderReplayRange, readCommittedHolderReplayCoverage, readCommittedHolderReplayStream, type CommittedHolderReplayRow } from './holderReplayCoverage.js';
 import { randomUUID } from 'node:crypto';
 
 import type { EphemeralSendOutcome } from '../ephemeralSendOutcome.js';
@@ -20,6 +20,7 @@ import {
   buildStreamedTranscriptSegmentDeltaBody,
   buildStreamedTranscriptSegmentSnapshotBody,
   buildStreamedTranscriptSegmentSnapshotMeta,
+  hasVisibleTranscriptText,
 } from './buildStreamedTranscriptSegmentSnapshot.js';
 import { normalizeSidechainId } from './normalizeSidechainId.js';
 import { waitForSegmentDrain, type StreamedTranscriptSegmentRuntime, type StreamedTranscriptSegmentState } from './segmentRuntime.js';
@@ -39,6 +40,7 @@ import {
 import type {
   StreamedTranscriptFlushSummary,
   StreamedTranscriptSegmentFlushSummary,
+  StreamedTranscriptCheckpoint,
   StreamedTranscriptWriter,
   StreamedTranscriptWriterSession,
   StreamedTranscriptWriterRuntime,
@@ -53,6 +55,13 @@ type SegmentRuntime = StreamedTranscriptSegmentRuntime;
 
 const DURABLE_COMMIT_FAILURE_RETRY_DELAY_MS = 2_000;
 
+function isUnpublishedBlankAssistantSegment(segment: SegmentRuntime): boolean {
+  return segment.kind === 'assistant' && !segment.didWriteDurable && !segment.isCommittingDurable
+    && !segment.liveDelivery.locallyAccepted && !segment.liveDelivery.inFlight
+    && !segment.terminalIntent?.withdrawn
+    && !hasVisibleTranscriptText(segment.accumulatedText);
+}
+
 function didSegmentDurablyFlush(segment: SegmentRuntime, expectedState: SegmentState): boolean {
   if (segment.accumulatedText.length === 0 && segment.sourceMessageId === undefined) return false;
   return segment.lastCommittedTextVersion === segment.textVersion && segment.lastCommittedState === expectedState;
@@ -61,6 +70,7 @@ function didSegmentDurablyFlush(segment: SegmentRuntime, expectedState: SegmentS
 function buildFlushSummary(params: {
   flushedSegments: ReadonlyArray<SegmentRuntime>;
   expectedState: (segment: SegmentRuntime) => SegmentState;
+  namedMessageId?: string;
   nameInterrupted: (segment: SegmentRuntime, sourceMessageId: string, admission?: CommittedTranscriptAdmission) => Promise<StreamedTranscriptFlushSummary>;
 }): StreamedTranscriptFlushSummary {
   const segments: StreamedTranscriptSegmentFlushSummary[] = params.flushedSegments.map((segment) => ({
@@ -68,14 +78,19 @@ function buildFlushSummary(params: {
     meta: segment.meta,
     kind: segment.kind,
     sidechainId: segment.sidechainId,
-    sawText: segment.accumulatedText.length > 0 || segment.sourceMessageId !== undefined,
+    sawText: !segment.terminalIntent?.withdrawn && (segment.accumulatedText.length > 0 || segment.sourceMessageId !== undefined),
+    ...(segment.terminalIntent?.withdrawn ? { withdrawn: true as const } : {}),
     didDurablyFlush: didSegmentDurablyFlush(segment, params.expectedState(segment)),
     didDeliver: didSegmentDurablyFlush(segment, params.expectedState(segment)) && segment.lastCommittedDelivered,
     ...(didSegmentDurablyFlush(segment, params.expectedState(segment)) && segment.lastCommittedDelivered
       && segment.lastCommittedSequence !== undefined ? { committedSequence: segment.lastCommittedSequence } : {}),
     lastCommittedState: segment.lastCommittedState,
-    ...(params.expectedState(segment) === 'interrupted' ? { interrupted: { text: segment.accumulatedText,
-      nameSource: (sourceMessageId, admission) => params.nameInterrupted(segment, sourceMessageId, admission) } } : {}),
+    ...(params.expectedState(segment) === 'interrupted' ? { interrupted: {
+      text: segment.accumulatedText,
+      sourceMessageId: segment.sourceMessageId ?? params.namedMessageId,
+      streamMessageId: segment.streamMessageId,
+      nameSource: (sourceMessageId, admission) => params.nameInterrupted(segment, sourceMessageId, admission),
+    } } : {}),
   }));
 
   const buildAggregate = (kind: SegmentKind, sidechainId?: string | null) => {
@@ -110,6 +125,7 @@ export type CreateStreamedTranscriptWriterInput = {
   liveSnapshotMinChars?: number | null;
   liveDeltas?: boolean;
   durableCommitsRequireExplicitEnable?: boolean;
+  namedMessageId?: string;
   committedHolderReplayMetadata?: readonly CommittedHolderReplayRow[];
 };
 
@@ -121,6 +137,8 @@ export function createStreamedTranscriptWriter(
   const provider = params.provider;
   const session = params.session;
   const sessionScoped = params.runtimeTurnId === null;
+  const getNamedSessionAssistantId = (kind: SegmentKind, sidechainId: string | null) =>
+    sessionScoped && kind === 'assistant' && sidechainId === null ? params.namedMessageId : undefined;
   const turnAssistantTextSnapshotStore = sessionScoped ? undefined : session.turnAssistantTextSnapshotStore;
   const makeLocalId = typeof params.makeLocalId === 'function' ? params.makeLocalId : () => randomUUID();
   let durableCommitsEnabled = params.durableCommitsRequireExplicitEnable !== true;
@@ -150,7 +168,7 @@ export function createStreamedTranscriptWriter(
       return;
     }
     clearDurableCheckpointTimer(segment);
-    if (!durableCommitsEnabled && opts.force !== true) return;
+    if (opts.force !== true && (!durableCommitsEnabled || isUnpublishedBlankAssistantSegment(segment))) return;
     commitStreamedTranscriptSegmentSnapshot({
       runtime,
       provider,
@@ -165,29 +183,42 @@ export function createStreamedTranscriptWriter(
     });
   };
 
-  const getOrCreateSegment = (kind: SegmentKind, sidechainId: string | null, meta?: Readonly<Record<string, unknown>>): SegmentRuntime => {
+  const getOrCreateSegment = (
+    kind: SegmentKind,
+    sidechainId: string | null,
+    meta?: Readonly<Record<string, unknown>>,
+    holderReplay?: HolderReplayCommit,
+    resumeOnly?: true,
+    checkpoint?: StreamedTranscriptCheckpoint,
+  ): SegmentRuntime | null => {
     const key = buildStreamedTranscriptSegmentKey(kind, sidechainId);
     const existing = findAppendableSegment(key);
     if (existing) return existing;
 
-    const nowMs = Date.now();
+    const namedMessageId = getNamedSessionAssistantId(kind, sidechainId);
+    const holderCheckpoint = namedMessageId && holderReplay?.adopted && params.committedHolderReplayMetadata
+      ? readCommittedHolderReplayStream(params.committedHolderReplayMetadata, namedMessageId, holderReplay.range.holderInstanceId)
+      : undefined;
+    const saved = checkpoint ?? holderCheckpoint;
+    if (resumeOnly && !saved) return null;
     const created: SegmentRuntime = {
       key,
       kind,
       sidechainId,
-      segmentLocalId: makeLocalId(),
+      segmentLocalId: saved?.localId ?? makeLocalId(),
       meta: sessionScoped ? { ...meta, runtimeTurnId: null } : meta && { ...meta },
-      startedAtMs: nowMs,
-      accumulatedText: '',
+      startedAtMs: saved?.startedAtMs ?? Date.now(),
+      accumulatedText: saved?.text ?? '',
+      ...(holderCheckpoint ? { holderReplayRanges: [...holderCheckpoint.ranges] } : {}),
       textVersion: 0,
-      textGeneration: 0,
-      didWriteDurable: false,
+      textGeneration: saved?.textGeneration ?? 0,
+      didWriteDurable: saved !== undefined,
       appendOnlySinceLastDurableSnapshot: true,
-      lastDurableText: '',
+      lastDurableText: saved?.text ?? '',
       lastCheckpointAtMs: 0,
-      lastCheckpointTextLen: 0,
+      lastCheckpointTextLen: saved?.text.length ?? 0,
       lastCommittedTextVersion: 0,
-      lastCommittedState: null,
+      lastCommittedState: saved ? 'streaming' : null,
       lastCommittedDelivered: false,
       lastCommitFailedAtMs: 0,
       durableCommitFailure: null,
@@ -418,6 +449,7 @@ export function createStreamedTranscriptWriter(
   const requestLivePublication = (segment: SegmentRuntime, intent: LiveDeliveryIntent): void => {
     if (typeof session.sendAgentMessageEphemeral !== 'function') return;
     clearLiveSnapshotTimer(segment);
+    if (isUnpublishedBlankAssistantSegment(segment)) return;
     queueLiveDeliveryIntent(segment.liveDelivery, intent);
     ensureLiveDeliveryDrain(segment);
   };
@@ -478,7 +510,7 @@ export function createStreamedTranscriptWriter(
   };
 
   const maybeCommitDurableStreamingSnapshot = (segment: SegmentRuntime) => {
-    if (!durableCommitsEnabled) {
+    if (!durableCommitsEnabled || isUnpublishedBlankAssistantSegment(segment)) {
       clearDurableCheckpointTimer(segment);
       return;
     }
@@ -517,12 +549,19 @@ export function createStreamedTranscriptWriter(
     scheduleDurableCheckpoint(segment);
   };
 
+  const trackHolderReplayCommit = (segment: SegmentRuntime, holderReplay: HolderReplayCommit): void => {
+    appendHolderReplayRange(segment.holderReplayRanges ??= [], holderReplay.range);
+    (segment.pendingHolderReplayCommits ??= []).push(holderReplay);
+  };
+
   const appendDelta = (
     kind: SegmentKind,
     deltaText: string,
     sidechainId: string | null,
     meta?: Readonly<Record<string, unknown>>,
     holderReplay?: HolderReplayCommit,
+    sourceMessageId?: string,
+    streamMessageId?: string,
   ) => {
     const reused = holderReplay && findCommittedHolderRange?.(holderReplay.range);
     if (holderReplay && (!deltaText || reused)) {
@@ -531,10 +570,12 @@ export function createStreamedTranscriptWriter(
     }
     if (!deltaText) return;
 
-    const segment = getOrCreateSegment(kind, sidechainId, meta);
+    const segment = getOrCreateSegment(kind, sidechainId, meta, holderReplay)!;
+    segment.sourceMessageId ??= sourceMessageId;
+    if (streamMessageId !== undefined) segment.streamMessageId = streamMessageId;
     if (holderReplay) {
-      appendHolderReplayRange(segment.holderReplayRanges ??= [], holderReplay.range);
-      (segment.pendingHolderReplayCommits ??= []).push(holderReplay);
+      segment.finishFromStream ??= holderReplay.finishFromStream;
+      trackHolderReplayCommit(segment, holderReplay);
     }
     segment.accumulatedText += deltaText;
     segment.textVersion += 1;
@@ -551,10 +592,9 @@ export function createStreamedTranscriptWriter(
     maybeCommitDurableStreamingSnapshot(segment);
   };
 
-  const overrideSegmentText = (kind: SegmentKind, text: string, sidechainId: string | null): boolean => {
-    const segment = getExistingSegment(kind, sidechainId);
-    if (!segment) return false;
-    if (segment.accumulatedText === text) return true;
+  const replaceSegmentText = (segment: SegmentRuntime, text: string): void => {
+    if (segment.accumulatedText === text) return;
+    const { kind, sidechainId } = segment;
     if (!text.startsWith(segment.accumulatedText)) segment.textGeneration += 1;
     segment.accumulatedText = text;
     segment.textVersion += 1;
@@ -569,34 +609,61 @@ export function createStreamedTranscriptWriter(
         source: 'streaming',
       });
     }
-    maybeEmitLiveStreamingSnapshot(segment);
-    maybeCommitDurableStreamingSnapshot(segment);
+    if (!segment.terminalIntent) {
+      maybeEmitLiveStreamingSnapshot(segment);
+      maybeCommitDurableStreamingSnapshot(segment);
+    }
+  };
+
+  const overrideSegmentText = (kind: SegmentKind, text: string, sidechainId: string | null, sourceMessageId?: string, streamMessageId?: string): boolean => {
+    const segment = getExistingSegment(kind, sidechainId);
+    if (!segment) return false;
+    segment.sourceMessageId ??= sourceMessageId;
+    if (streamMessageId !== undefined) segment.streamMessageId = streamMessageId;
+    replaceSegmentText(segment, text);
     return true;
   };
 
   const flushSegments = async (flushedSegments: SegmentRuntime[], opts: {
-    reason: 'tool-call-boundary' | 'turn-end' | 'abort';
+    reason: 'tool-call-boundary' | 'turn-end' | 'abort' | 'handover';
     interruptedReason?: string;
     admission?: CommittedTranscriptAdmission;
     retainForTurnEnd?: boolean;
+    retainNamedForTurnEnd?: true;
     keepOpen?: boolean;
   }): Promise<StreamedTranscriptFlushSummary> => {
     const drainPromises: Promise<void>[] = [];
+    const publishedSegments: SegmentRuntime[] = [];
     const boundaryIntent = {
       state: opts.reason === 'abort' ? 'interrupted' : 'complete',
       interruptedReason: opts.interruptedReason,
     } as const;
 
+    // Keep a named reply open when the adopted holder can deliver its completion notice.
+    const checkpointOnHandover = (segment: SegmentRuntime) => opts.reason === 'handover'
+      && getNamedSessionAssistantId(segment.kind, segment.sidechainId) !== undefined
+      && segment.finishFromStream === true;
     for (const segment of flushedSegments) {
-      const intent = segment.terminalIntent ?? boundaryIntent;
-      if (!opts.keepOpen) segment.terminalIntent = intent;
+      const checkpoint = checkpointOnHandover(segment) && !segment.terminalIntent;
+      const keepOpen = opts.keepOpen || checkpoint;
+      if (!keepOpen) segment.terminalIntent ??= boundaryIntent;
+      const intent = segment.terminalIntent ?? (checkpoint ? { state: 'streaming', interruptedReason: undefined } as const : boundaryIntent);
       const { state, interruptedReason } = intent;
       clearDurableCheckpointTimer(segment);
       clearLiveSnapshotTimer(segment);
+      if (isUnpublishedBlankAssistantSegment(segment)) {
+        if (!keepOpen) {
+          segments.delete(segment);
+          for (const replay of segment.pendingHolderReplayCommits ?? []) replay.onCommitted();
+        }
+        continue;
+      }
+      publishedSegments.push(segment);
       const didFlush = () => isCommittedTranscriptAdmissionSatisfied(opts.admission, {
         persisted: didSegmentDurablyFlush(segment, state), delivered: segment.lastCommittedDelivered,
       });
-      if (opts.keepOpen && didFlush()) continue;
+      const retain = opts.retainForTurnEnd || opts.retainNamedForTurnEnd && segment.sourceMessageId !== undefined;
+      if ((keepOpen || retain) && didFlush()) continue;
       requestLivePublication(segment, intent);
       drainPromises.push((async () => {
         // A delayed ephemeral completion must settle before the same-localId durable terminal row.
@@ -612,7 +679,7 @@ export function createStreamedTranscriptWriter(
           segments.has(segment)
           && didFlush()
         ) {
-          if (!opts.keepOpen && !opts.retainForTurnEnd) segments.delete(segment);
+          if (!keepOpen && !retain) segments.delete(segment);
         } else if (segments.has(segment)) {
           logger.infoFile('[StreamedTranscriptWriter] Terminal snapshot delivery unresolved; retained for retry', {
             localId: segment.segmentLocalId,
@@ -626,7 +693,12 @@ export function createStreamedTranscriptWriter(
     }
 
     await Promise.all(drainPromises);
-    return buildFlushSummary({ flushedSegments, expectedState: (segment) => segment.terminalIntent?.state ?? boundaryIntent.state, nameInterrupted });
+    return buildFlushSummary({
+      flushedSegments: publishedSegments,
+      expectedState: (segment) => segment.terminalIntent?.state ?? (checkpointOnHandover(segment) ? 'streaming' : boundaryIntent.state),
+      namedMessageId: params.namedMessageId,
+      nameInterrupted,
+    });
   };
 
   const nameInterrupted = async (segment: SegmentRuntime, sourceMessageId: string, admission?: CommittedTranscriptAdmission) => {
@@ -663,23 +735,51 @@ export function createStreamedTranscriptWriter(
   };
 
   return {
-    appendAssistantDelta: (deltaText, opts) => appendDelta('assistant', deltaText, normalizeSidechainId(opts?.sidechainId), opts?.meta, opts?.holderReplay),
+    restoreCheckpoint(kind, checkpoint, streamMessageId) {
+      const segment = getOrCreateSegment(kind, null, undefined, undefined, true, checkpoint);
+      if (segment && streamMessageId) segment.streamMessageId = streamMessageId;
+    },
+    appendAssistantDelta: (deltaText, opts) => appendDelta('assistant', deltaText, normalizeSidechainId(opts?.sidechainId), opts?.meta, opts?.holderReplay, opts?.sourceMessageId, opts?.streamMessageId),
     appendThinkingDelta: (deltaText, opts) => appendDelta('thinking', deltaText, normalizeSidechainId(opts?.sidechainId), undefined, opts?.holderReplay),
-    overrideAssistantText: (text, opts) => overrideSegmentText('assistant', text, normalizeSidechainId(opts?.sidechainId)),
+    overrideAssistantText: (text, opts) => overrideSegmentText('assistant', text, normalizeSidechainId(opts?.sidechainId), opts?.sourceMessageId, opts?.streamMessageId),
     overrideThinkingText: (text, opts) => overrideSegmentText('thinking', text, normalizeSidechainId(opts?.sidechainId)),
     enableDurableCommits,
     discard,
     hasPendingSegments: () => segments.size > 0,
     finalizeSegment: async (opts) => {
       const key = buildStreamedTranscriptSegmentKey(opts.kind, opts.sidechainId);
-      const segment = Array.from(segments).find((candidate) => candidate.key === key && candidate.sourceMessageId === opts.sourceMessageId)
-        ?? getExistingSegment(opts.kind, opts.sidechainId);
+      const named = (candidate: SegmentRuntime) => candidate.key === key
+        && (candidate.sourceMessageId ?? params.namedMessageId) === opts.sourceMessageId;
+      if (opts.withdrawn) {
+        const withdrawn = Array.from(segments).filter(named);
+        if (!withdrawn.length) return null;
+        const withdrawnMessageSeqs = withdrawn.flatMap(segment =>
+          segment.lastCommittedSequence === undefined ? [] : [segment.lastCommittedSequence]);
+        for (const segment of withdrawn) {
+          segment.sourceMessageId ??= opts.sourceMessageId;
+          segment.terminalIntent = { state: 'complete', withdrawn: true };
+          replaceSegmentText(segment, '');
+        }
+        const summary = await flushSegments(withdrawn, { reason: 'turn-end', admission: opts.admission });
+        return { ...summary, withdrawnMessageSeqs };
+      }
+      const open = findAppendableSegment(key);
+      const segment = (open && named(open) ? open : Array.from(segments).reverse().find(named))
+        ?? (opts.holderReplay?.finishFromStream
+          ? getOrCreateSegment(opts.kind, opts.sidechainId, undefined, opts.holderReplay, true)
+          : getExistingSegment(opts.kind, opts.sidechainId));
       if (!segment) return null;
       if (segment.sourceMessageId !== opts.sourceMessageId) {
         segment.sourceMessageId = opts.sourceMessageId;
         segment.textVersion += 1;
       }
-      overrideSegmentText(opts.kind, opts.text, opts.sidechainId);
+      if (opts.holderReplay && !segment.pendingHolderReplayCommits?.includes(opts.holderReplay)) {
+        trackHolderReplayCommit(segment, opts.holderReplay);
+        segment.textVersion += 1;
+      }
+      if (opts.text !== undefined && (!opts.textForOpenSegmentOnly || !segment.terminalIntent)) {
+        replaceSegmentText(segment, opts.text);
+      }
       return await flushSegments([segment], { reason: 'turn-end', admission: opts.admission,
         retainForTurnEnd: opts.retainForTurnEnd });
     },

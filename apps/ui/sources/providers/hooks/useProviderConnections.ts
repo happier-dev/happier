@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useProviderReadOnOpen } from './useProviderReadOnOpen';
-import type { DaemonProviderConnectionsDescribeResponseV1 } from '@happier-dev/protocol/rpc';
+import type { DaemonProviderConnectionsDescribeResponseV1, DaemonProviderConnectionViewV1 } from '@happier-dev/protocol/rpc';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { describeAccountProviderConnectionsV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
@@ -9,7 +9,7 @@ import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { providerErrorFromRpcFailure } from '@/providers/actions/client';
 import { useProviderActionClient, type ProviderPendingApproval } from '@/providers/actions/useProviderActionClient';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
-import { PROVIDER_DECLARATION_CONTEXT_SECTIONS, isAccountProviderDeclarationDisabled, readAccountProviderDeclarations, type ProviderDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
+import { PROVIDER_DECLARATION_CONTEXT_SECTIONS, isAccountProviderDeclarationDisabled, readAccountAgentProviderDeclarations, readAccountProviderDeclarations, type ProviderDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
 import { useAccountProviderDeclarationContext } from './useAccountProviderDeclarationContext';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import {
@@ -136,8 +136,14 @@ export function useProviderConnections(input: Readonly<{
             ? { ...current, catalog: catalogAdmission } : current);
     }, [accountLifetime, accountScopeKey, catalogAdmission]);
     const baseData = React.useMemo(() => catalog ? describeAccountProviderConnectionsV1(
-        catalog, readAccountProviderDeclarations(declarationContext), input.connectionId, { declarationsStatus },
-    ) : null, [catalog, declarationContext, declarationsStatus, input.connectionId]);
+        catalog, readAccountProviderDeclarations(declarationContext), input.connectionId, {
+            declarationsStatus,
+            ...(input.connectionId ? {
+                agents: readAccountAgentProviderDeclarations(declarationContext),
+                ...(input.machineId ? { compatibilityMachineId: input.machineId } : {}),
+            } : {}),
+        },
+    ) : null, [catalog, declarationContext, declarationsStatus, input.connectionId, input.machineId]);
     const data = React.useMemo(() => {
         if (!baseData) return baseData;
         const checks = new Map(cachedMachine?.connections.map(row => [row.connectionId, row]));
@@ -145,9 +151,12 @@ export function useProviderConnections(input: Readonly<{
             const checked = checks.get(row.connectionId);
             checks.delete(row.connectionId);
             if (!checked || isAccountProviderDeclarationDisabled(row.contributionKey, declarationContext)) return row;
+            const compatibility = checked.revision === row.revision
+                && (checked.compatibility.length > 0 || row.compatibility.length === 0)
+                ? checked.compatibility : row.compatibility;
             return checked.revision === row.revision && checked.displayName === row.displayName
-                && checked.displayNameMode === row.displayNameMode ? checked
-                : { ...checked, revision: row.revision, displayName: row.displayName, displayNameMode: row.displayNameMode };
+                && checked.displayNameMode === row.displayNameMode && compatibility === checked.compatibility ? checked
+                : { ...checked, revision: row.revision, displayName: row.displayName, displayNameMode: row.displayNameMode, compatibility };
         });
         // Preserve Machine-only rows whose IDs the Account has not deleted.
         const machineBasis = stateMatchesScope && state.accountAnswered ? state.data : cachedMachine;
@@ -217,12 +226,25 @@ export function useProviderConnections(input: Readonly<{
             // The shared catalog loader owns Account I/O. Readers only project its admitted facts.
             if (!binding?.isCurrent()) return null;
             const needsAccountRefresh = mode === 'account' || readCatalogAdmission()?.status !== 'ready';
+            let earlyObservations: DaemonProviderConnectionViewV1[] | null = null;
+            let publishObservation: ((row: DaemonProviderConnectionViewV1) => void) | null = null;
+            const options = machineQueryKey && binding.credentialKey && !input.connectionId
+                ? {
+                    signal: controller.signal,
+                    onConnectionObserved(row: DaemonProviderConnectionViewV1) {
+                        if (requestGeneration !== generation.current || !requestStillCurrent()) return;
+                        if (publishObservation) publishObservation(row);
+                        // Cold Machine results wait for the real Account catalog admission.
+                        else (earlyObservations ??= []).push(row);
+                    },
+                }
+                : { signal: controller.signal };
             // On cold open, launch the daemon check concurrently with the Account catalog read so
             // first paint pays one network round-trip instead of two sequential hops.
             const earlyMachinePromise = machineId && mode === 'initial' && needsAccountRefresh
                 ? describeProviderConnections({ machineId, serverId,
                     ...(input.connectionId ? { connectionId: input.connectionId } : {}),
-                }, { signal: controller.signal })
+                }, options)
                 : null;
             // Prevent unhandled rejections if the daemon RPC fails before we await it or if the Account read returns early.
             earlyMachinePromise?.catch(() => {});
@@ -273,9 +295,14 @@ export function useProviderConnections(input: Readonly<{
             if (!machineId) return accountData;
             const publishMachine = machineQueryKey && binding?.credentialKey
                 ? beginProviderConnectionCheckRead(binding.scope, binding.credentialKey, machineQueryKey) : null;
+            if (publishMachine) {
+                publishObservation = row => publishMachine.observeConnection(row, accountResult);
+                for (const row of earlyObservations ?? []) publishObservation(row);
+                earlyObservations = null;
+            }
             const result = await (earlyMachinePromise ?? describeProviderConnections({ machineId, serverId,
                 ...(input.connectionId ? { connectionId: input.connectionId } : {}),
-            }, { signal: controller.signal }));
+            }, options));
             if (requestGeneration !== generation.current || !requestStillCurrent()) return;
             if (result.status === 'success') {
                 publishMachine?.(result);

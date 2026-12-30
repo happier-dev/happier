@@ -1,10 +1,9 @@
 import type { LocalServiceLaunchTarget } from '@/sync/domains/local/services/launch';
 import type { LocalServicePreviewState } from '@/sync/domains/local/services/preview/store';
 import type { ServiceRow } from '@/sync/domains/local/services/serviceRow';
-import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
-import { Modal } from '@/modal';
 import { t } from '@/text';
 
+import { presentLocalServiceActionFailure, readLocalServiceActionOutcome } from './localServiceActionOutcome';
 import type { LocalServicePublicPreviewActions } from './publicPreviewActions';
 import { readLocalServiceLogOccurrence, type LocalServiceLogOccurrence } from './localServiceOccurrenceActions';
 import type {
@@ -166,16 +165,11 @@ export async function copyLocalServiceAddress(
   onCopyServiceUrl: ServiceRowCopyUrlHandler | undefined,
   copyToClipboard: (value: string) => Promise<boolean>,
 ): Promise<boolean> {
-  const copied = onCopyServiceUrl
+  const outcome = onCopyServiceUrl
     ? await onCopyServiceUrl(target, address)
-    : target.source === 'managed_service'
-      ? false
-      : await copyToClipboard(address);
-  if (!copied) {
-    Modal.alert(
-      t('localServices.actions.failureTitle.copyAddress'),
-      resolveReasonCopy({ reasonCode: null, kind: 'localServiceAction' }).body,
-    );
+    : readLocalServiceActionOutcome(target.source === 'managed_service' ? false : await copyToClipboard(address));
+  if (outcome.kind === 'failed' || outcome.kind === 'outcome_unknown') {
+    presentLocalServiceActionFailure({ ...outcome, title: t('localServices.actions.failureTitle.copyAddress') });
   }
-  return copied;
+  return outcome.kind === 'succeeded';
 }

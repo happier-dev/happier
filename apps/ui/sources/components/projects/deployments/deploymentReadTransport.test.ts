@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
+import nacl from 'tweetnacl';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -8,7 +14,13 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { openManagedControllerActionCodecV1, sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { readTelemetryCollectorKeyPinsV1 } from '@happier-dev/deployments/telemetry';
+import { installationRecipientFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
@@ -28,7 +40,7 @@ import { createDeploymentReadControllerV1 } from '@happier-dev/deployments';
 import { buildDeploymentAccountChangeV1, DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1, DeploymentDomainPageSuccessV1Schema, DeploymentEnvironmentListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentDomainHeaderV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import * as storedAppInput from '@happier-dev/protocol/deployments/storedAppInputV1';
-import { DATABASE_PLUGIN_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1,
+import { DATABASE_PLUGIN_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1, TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1,
     databaseActionLocalIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { databaseActionMetadata } from '@happier-dev/plugin-sdk/actions';
 import { type DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
@@ -96,6 +108,11 @@ describe('deployment scoped read transport', () => {
         const artifactRequests = () => requestsTo(`/v1/artifacts/${artifactId}`) + requestsTo('/v1/artifacts/read');
         try {
             const before = artifactRequests();
+            homes.answer(serverId, `/v1/deployments/environments/${deployment.environmentId}/deployments`,
+                { body: { ok: true, items: [deployment], nextCursor: null } });
+            expect(await transport.listHistory(scope, deployment.environmentId, { attemptsOnly: true, headersOnly: true }, options))
+                .toMatchObject({ ok: true, value: { items: [{ id: deployment.id, startedAtMs: deployment.startedAtMs, state: 'running' }], nextCursor: null } });
+            expect(artifactRequests() - before).toBe(0);
             expect(await read()).toMatchObject({ ok: true, value: { content: fixture.content, deployment: { revision: 1 } } });
             for (const revision of [2, 3, 4]) {
                 deployment = { ...deployment, revision };
@@ -1515,7 +1532,7 @@ describe('deployment scoped read transport', () => {
         const beforeExactHeaders = homes.requests.length;
         expect(await transport.listEnvironments(scope, exactHeaderQuery, options)).toMatchObject({ ok: true,
             value: { items: [{ environment: environmentHeader, title: detail.content.name,
-                catalogTemplate: detail.content.template.templateRef }] } });
+                catalogTemplate: detail.content.template.templateRef, metricsEnabled: false }] } });
         const exactHeaderRequests = homes.requests.slice(beforeExactHeaders);
         const exactList = exactHeaderRequests.find(request => request.path.split('?')[0] === root);
         expect(new URLSearchParams(exactList?.path.split('?')[1]).getAll('environmentIds')).toEqual([environmentHeader.id]);
@@ -1935,6 +1952,180 @@ describe('deployment scoped read transport', () => {
             expect(startedWhileFirstHeld).toBe(2);
             expect(maxConcurrent).toBe(2);
         } finally { parseSpy.mockRestore(); }
+    });
+
+    async function openCollectorPinFixture(alreadyPinned: boolean, foreign?: Readonly<{ savedMachineId: string; differentKey?: true | undefined }>) {
+        const homeId = 'srv_collector_pin_home';
+        const accountId = 'owner';
+        const machineId = 'collector';
+        const installationId = 'installation';
+        const serverId = await addDeploymentArtifactHome({ name: 'Collector pin', serverUrl: 'https://collector-pin.test',
+            serverIdentityId: homeId, accountId, mode: 'e2ee' });
+        const scope = { serverId, accountId };
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const account = await captureLazyActionAccountContext(serverId);
+        const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+        const xWingKey = new Uint8Array(XWING_DRAFT11_PUBLIC_KEY_BYTES).fill(19);
+        const deliveredKeys = foreign?.differentKey ? nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(25)) : keys;
+        const installationPublicKey = encodeBase64(deliveredKeys.publicKey);
+        const access = { custodian: { accountId: foreign ? 'computer-custodian' : accountId, displayName: 'Owner' }, resourceMode: 'e2ee', accessState: 'ready', role: 'manage' } as const;
+        const machine = createMachineFixture({ id: machineId, installationId, installationPublicKey, access, storageMode: 'e2ee' });
+        const row = { ...createPlainMachineRowFixture({ id: machineId, accountId, machine }), access, installationId, installationPublicKey,
+            installationXWingPublicKey: encodeBase64(xWingKey, 'base64url'),
+            ...(!foreign ? { installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({
+                contentRoot: deriveAccountContentRootV2(new Uint8Array(32).fill(11)),
+                target: { homeId, accountId, machineId, installationId, installationPublicKey: keys.publicKey,
+                    installationXWingPublicKey: xWingKey }, randomBytes: nacl.randomBytes,
+            }) } : {}),
+        };
+        homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async input => ({
+            body: await createMachineReadBatchResponseFixture(input, id => id === machineId ? row : null).json(),
+        }) });
+        await publishMachineInventoryForTest(scope, [machine]);
+        const environment = createDeploymentEnvironmentHeaderV1({ serverId: homeId, owner: { kind: 'account', accountId },
+            telemetryMachineId: machineId });
+        const detail = createDeploymentEnvironmentDetailV1({ environment });
+        const runtimeLink = detail.targetLinks[0]!.targetLink;
+        const artifactId = runtimeLink.contentArtifactId;
+        const artifactStore = homes.artifacts(serverId);
+        const collector = { machineId, installationId, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(keys.publicKey) };
+        await account.createArtifactDocument({ artifactId: environment.contentArtifactId,
+            header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: detail.content.name },
+            body: JSON.stringify({ ...detail.content,
+                ...(foreign ? { telemetryCollector: { machineId: foreign.savedMachineId,
+                    installationKeyFingerprint: collector.installationKeyFingerprint } } : {}) }) });
+        await account.createArtifactDocument({ artifactId,
+            header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Runtime',
+                ...(alreadyPinned ? { telemetryCollectorPin: { environmentId: environment.id, collector } } : {}) },
+            body: JSON.stringify(detail.targetLinks[0]!.content) });
+        const currentLink = () => {
+            const stored = artifactStore.read(artifactId);
+            if (stored?.headerVersion == null || stored.bodyVersion == null) throw new Error('Expected the stored Link content revisions');
+            return { ...runtimeLink, contentHeaderVersion: stored.headerVersion, contentBodyVersion: stored.bodyVersion };
+        };
+        homes.answer(serverId, `/v1/deployments/environments/${environment.id}`, { select: () => ({ body: {
+            ok: true, environment, targetLinks: [currentLink()],
+            artifacts: [environment.contentArtifactId, artifactId].map(id => projectArtifactBoundaryReadRow(artifactStore.read(id)!)),
+        } }) });
+        const read = () => createDeploymentReadTransport(account.accountLifetime).readEnvironment(
+            scope, environment.id, { signal: new AbortController().signal });
+        const extraRequests = () => homes.requests.filter(({ path }) => path.split('?')[0] === `/v1/artifacts/${artifactId}`
+            || path.split('?')[0] === '/v1/machines/read-batch' || path.split('?')[0] === '/v1/artifacts/read');
+        const writes = () => extraRequests().filter(({ method, path }) => method === 'POST' && path.split('?')[0] === `/v1/artifacts/${artifactId}`);
+        return { account, artifactStore, artifactId, environment, currentLink, read, extraRequests, writes, collector, deliveredKeys, keys, homeId };
+    }
+
+    it('opens an encrypted Environment whose collector pin is current with zero extra requests', async () => {
+        const fixture = await openCollectorPinFixture(true);
+        try {
+            const before = fixture.extraRequests().length;
+            expect(await fixture.read()).toMatchObject({ ok: true, value: { environment: fixture.environment } });
+            expect(fixture.extraRequests().slice(before).map(({ method, path }) => [method, path])).toEqual([]);
+        } finally { fixture.account.dispose(); }
+    });
+
+    it('returns the Environment while the collector pin CAS hangs and coalesces another open', async () => {
+        const fixture = await openCollectorPinFixture(false);
+        const release = createDeferred<void>();
+        const casStarted = createDeferred<void>();
+        fixture.artifactStore.beforeNextUpdate(() => { casStarted.resolve(); return release.promise; });
+        const before = fixture.writes().length;
+        const opening = fixture.read();
+        try {
+            await vi.waitFor(() => expect(fixture.writes()).toHaveLength(before + 1));
+            await casStarted.promise;
+            const blocked = Symbol('CAS still pending');
+            const result = await Promise.race([opening, Promise.resolve().then(() => blocked)]);
+            expect(result).toMatchObject({ ok: true, value: { environment: fixture.environment } });
+            expect(await fixture.read()).toMatchObject({ ok: true, value: { environment: fixture.environment } });
+            expect(fixture.writes()).toHaveLength(before + 1);
+        } finally {
+            release.resolve();
+            await opening;
+            await vi.waitFor(() => expect(fixture.currentLink().contentHeaderVersion).toBe(2));
+            fixture.account.dispose();
+        }
+    });
+
+    it('skips pin work when a refresh opens the Link revision advanced by its own CAS', async () => {
+        const fixture = await openCollectorPinFixture(false);
+        try {
+            const before = fixture.writes().length;
+            expect(await fixture.read()).toMatchObject({ ok: true });
+            await vi.waitFor(() => expect(fixture.currentLink().contentHeaderVersion).toBe(2));
+            const beforeWake = fixture.extraRequests().length;
+            expect(await fixture.read()).toMatchObject({ ok: true, value: { targetLinks: [
+                { targetLink: { contentHeaderVersion: 2 } },
+            ] } });
+            expect(fixture.writes()).toHaveLength(before + 1);
+            expect(fixture.extraRequests().slice(beforeWake).map(({ method, path }) => [method, path])).toEqual([]);
+        } finally { fixture.account.dispose(); }
+    });
+
+    it.each([undefined, true] as const)('keeps the saved foreign collector fingerprint when the guest reads (different delivered key: %s)', async differentKey => {
+        const fixture = await openCollectorPinFixture(false, { savedMachineId: 'collector', differentKey });
+        const beforeWrites = fixture.writes().length;
+        try {
+            expect(await fixture.read()).toMatchObject({ ok: true, value: { environment: fixture.environment } });
+            await vi.waitFor(() => expect(fixture.currentLink().contentHeaderVersion).toBe(2));
+            const saved = await fixture.account.readArtifactPublicLinkResource(fixture.artifactId, undefined, { prepareRecipientKeys: false });
+            expect(saved?.header).toMatchObject({ telemetryCollectorPin: {
+                environmentId: fixture.environment.id, collector: fixture.collector,
+            } });
+            const before = fixture.extraRequests().length;
+            expect(await fixture.read()).toMatchObject({ ok: true });
+            expect(fixture.extraRequests().slice(before)).toEqual([]);
+            expect(fixture.writes()).toHaveLength(beforeWrites + 1);
+
+            const revision = saved?.revision;
+            if (!revision) throw new Error('Expected the committed Link revision');
+            const link = fixture.currentLink();
+            const environmentId = fixture.environment.id;
+            const collectorKeyPins = await readTelemetryCollectorKeyPinsV1([environmentId], {
+                listEnvironments: async () => [{ ...fixture.environment, contentRedacted: true as const,
+                    runtimeTargetLinkId: link.id }],
+                readArtifacts: async () => { throw new Error('Guests cannot open Environment content'); },
+                readRuntimeLink: async () => link,
+                // The Artifact recipient gets these exact opened Link bytes from the Account opener.
+                readArtifactWithKey: async id => id === fixture.artifactId
+                    ? { ...saved, revision, access: 'read', body: typeof saved.body === 'string' ? saved.body : null }
+                    : null,
+            });
+            const { machineId, installationId } = fixture.collector;
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'telemetry-read', binding: {
+                accountId: 'friend', custodianAccountId: 'computer-custodian', authentication: { kind: 'account', tokenEpoch: 0 },
+                serverIdentityId: fixture.homeId, machineId, installationId, accountEncryptionMode: 'e2ee',
+                actionId: ACTION_INVOKE_ACTION_ID_V1, requestId: 'read', requestEnvelopeDigest: 'a'.repeat(43),
+                target: { kind: 'machine', machineId }, telemetryCollectorCodec: true,
+                deploymentReadAdmission: { actionId: ACTION_INVOKE_ACTION_ID_V1,
+                    action: parseQualifiedPluginActionId(TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1),
+                    telemetryCollector: { serverId: fixture.homeId, environmentIds: [environmentId] } },
+                deploymentTelemetryRead: [{ environmentId, revision: 1, capabilities: { exceptions: true } }],
+            } });
+            const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(8) };
+            const seal = () => sealManagedControllerActionCodecV1({
+                authorization, material, collectorKeyPins, ...installationRecipientFixture(fixture.deliveredKeys, installationId),
+                randomBytes: nacl.randomBytes,
+            });
+            if (differentKey) {
+                expect(await Promise.resolve().then(seal).catch(parseActionExecuteFailure)).toMatchObject({
+                    ok: false, errorCode: 'telemetry_collector_owner_open_required', effectAttempted: false,
+                });
+            } else {
+                expect(openManagedControllerActionCodecV1({ authorization: seal(), machineId, installationId,
+                    serverIdentityId: fixture.homeId, installationXWing: installationXWingFixture(fixture.keys.secretKey) })).toEqual(material);
+            }
+        } finally { fixture.account.dispose(); }
+    });
+
+    it('leaves the Link untouched when Home names a different foreign collector than the sealed Environment', async () => {
+        const fixture = await openCollectorPinFixture(false, { savedMachineId: 'other-collector' });
+        try {
+            const before = fixture.extraRequests().length;
+            expect(await fixture.read()).toMatchObject({ ok: true, value: { environment: fixture.environment } });
+            expect(fixture.extraRequests().slice(before)).toEqual([]);
+            expect(fixture.currentLink().contentHeaderVersion).toBe(1);
+        } finally { fixture.account.dispose(); }
     });
 
     it('opens readEnvironment in 1 HTTP request when Home returns inline artifacts and falls back cleanly when omitted', async () => {

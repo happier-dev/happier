@@ -663,27 +663,19 @@ function createExternalSessionsBehavior(
 
 function createPayloadBehavior(descriptor: EnvironmentDescriptor): NonNullable<AgentUiBehavior['payload']> {
     return {
-        buildSpawnSessionExtras: ({ agentId, settings, newSessionOptions, sessionConfigOptionOverrides, updatedAt }) => {
+        buildSpawnSessionExtras: ({ agentId, settings, sessionConfigOptionOverrides, updatedAt }) => {
             if (agentId !== descriptor.providerId) return {};
-            const values = readRuntimeSettings({
-                descriptor,
-                settings,
-                newSessionOptions,
-                allowLegacySettingsServerBaseUrl: false,
-                allowActiveServerFallback: true,
-            });
             // The Agent's declared setting ids own its Session configuration
             // options. Raw environment remains a predecessor resume carrier.
             // A mode that wasn't read is no choice: the Machine then follows the Account itself.
             const modeSetting = descriptor.backendMode.settingKey;
+            const configuredMode = readSetting(settings, modeSetting);
             return {
                 sessionConfigOptionOverrides: mergeSpawnConfigOptionAliases({
                     sessionConfigOptionOverrides: sessionConfigOptionOverrides ?? undefined,
                     configOptions: {
-                        ...(readSetting(settings, modeSetting) === undefined ? {} : { [modeSetting.localId]: values.backendMode }),
-                        ...(values.serverBaseUrl && descriptor.serverBaseUrl
-                            ? { [descriptor.serverBaseUrl.settingKey.localId]: values.serverBaseUrl }
-                            : {}),
+                        ...(configuredMode === undefined ? {}
+                            : { [modeSetting.localId]: normalizeEnumValue(configuredMode, descriptor.backendMode) }),
                     },
                     updatedAt,
                 }),

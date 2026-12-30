@@ -179,12 +179,25 @@ describe('KeyboardShortcutsSettingsView', () => {
         await vi.waitFor(() => expect(scrollIntoView).toHaveBeenCalledWith(expect.objectContaining({ block: 'center' })));
     });
 
-    it('opens a conflict at the command it names: the row expands and the page reveals it', async () => {
+    it('reveals the command named in a conflict when Search by Key hides it', async () => {
+        storage.setState({ settings: { ...settingsFixture, keyboardShortcutOverridesV1: {
+            ...settingsFixture.keyboardShortcutOverridesV1,
+            'composer.focus': [{ binding: 'Alt+F' }],
+            'session.new': [{ binding: 'Alt+Shift+0' }],
+        } } });
         const { KeyboardShortcutsSettingsView } = await import('./KeyboardShortcutsSettingsView');
         const screen = await renderSettingsView(<KeyboardShortcutsSettingsView />);
+        await screen.pressByTestIdAsync('settings-keyboard-search-by-key');
+        await act(async () => { capturedShortcutModalProps?.onResolve('Alt+F'); });
 
-        expect(screen.findByTestId('settings-keyboard-shortcut-reset-commandPalette.open')).toBeFalsy();
-        await screen.pressByTestIdAsync('settings-keyboard-shortcuts-conflict-duplicate:commandPalette.open:session.new');
+        expect(screen.findByTestId('settings-keyboard-shortcut-row-commandPalette.open')).toBeFalsy();
+        expect(screen.findByTestId('settings-keyboard-shortcut-row-composer.focus')).toBeTruthy();
+        await screen.pressByTestIdAsync('settings-keyboard-shortcut-row-composer.focus');
+        await screen.pressByTestIdAsync('settings-keyboard-shortcut-add-composer.focus');
+        await act(async () => { capturedShortcutModalProps?.onResolve('Mod+K'); });
+        await vi.waitFor(() => expect(storage.getState().settings.keyboardShortcutOverridesV1['composer.focus'])
+            .toEqual([{ binding: 'Alt+F' }, { binding: 'Mod+K' }]));
+        await screen.pressByTestIdAsync('settings-keyboard-shortcuts-conflict-duplicate:commandPalette.open:composer.focus');
 
         expect(screen.findByTestId('settings-keyboard-shortcut-reset-commandPalette.open')).toBeTruthy();
         // The command's own search anchor scrolls it into view and pulses it.
@@ -299,6 +312,46 @@ describe('KeyboardShortcutsSettingsView', () => {
         await screen.pressByTestIdAsync('settings-keyboard-shortcut-remove-commandPalette.open-0');
         await vi.waitFor(() => expect(storage.getState().settings.keyboardShortcutOverridesV1['commandPalette.open'])
             .toEqual([{ binding: 'Mod+Shift+K' }]));
+    });
+
+    it.each([false, true])('preserves the Off choice (%s) when removing both saved alternatives', async (off) => {
+        const commandId = 'commandPalette.open';
+        const disabled = off ? ['session.new', commandId] : ['session.new'];
+        storage.setState({ settings: {
+            ...settingsFixture,
+            keyboardShortcutDisabledCommandIdsV1: disabled,
+            keyboardShortcutOverridesV1: {
+                ...settingsFixture.keyboardShortcutOverridesV1,
+                [commandId]: [{ binding: 'Alt+Shift+8' }, { binding: 'Alt+Shift+9' }],
+            },
+        } });
+        const { KeyboardShortcutsSettingsView } = await import('./KeyboardShortcutsSettingsView');
+        const { getEffectiveKeyboardBindings } = await import('@/keyboard/runtime');
+        const rowId = `settings-keyboard-shortcut-row-${commandId}`;
+        const removeId = `settings-keyboard-shortcut-remove-${commandId}-0`;
+        const first = await renderSettingsView(<KeyboardShortcutsSettingsView />);
+        await first.pressByTestIdAsync(rowId);
+        await first.pressByTestIdAsync(removeId);
+        await vi.waitFor(() => expect(storage.getState().settings.keyboardShortcutOverridesV1[commandId])
+            .toEqual([{ binding: 'Alt+Shift+9' }]));
+        expect(storage.getState().settings.keyboardShortcutDisabledCommandIdsV1).toEqual(disabled);
+        await first.unmount();
+
+        const second = await renderSettingsView(<KeyboardShortcutsSettingsView />);
+        await second.pressByTestIdAsync(rowId);
+        await second.pressByTestIdAsync(removeId);
+        await vi.waitFor(() => expect(storage.getState().settings.keyboardShortcutOverridesV1)
+            .toEqual({ 'session.new': [{ binding: 'Mod+K' }] }));
+        expect(storage.getState().settings.keyboardShortcutDisabledCommandIdsV1).toEqual(disabled);
+        expect(storage.getState().settings.keyboardSingleKeyShortcutsEnabled).toBe(true);
+        await second.unmount();
+
+        const reopened = await renderSettingsView(<KeyboardShortcutsSettingsView />);
+        await reopened.pressByTestIdAsync(rowId);
+        const toggle = reopened.findAllByType(Switch).find(node => node.props.testID === `settings-keyboard-shortcut-enabled-${commandId}`);
+        expect(toggle?.props.value).toBe(!off);
+        const effective = getEffectiveKeyboardBindings(commandId, storage.getState().settings.keyboardShortcutOverridesV1);
+        expect(effective).toEqual(getEffectiveKeyboardBindings(commandId, {}));
     });
 
     it('offers no shortcut control for an Action the keyboard cannot run', async () => {

@@ -1,9 +1,9 @@
-import { ACCOUNT_EMAIL_CHANGE_PATH_V1, ACCOUNT_PASSWORD_CHANGE_PATH_V1, ACCOUNT_PASSWORD_ENROLL_PATH_V1, ACCOUNT_PASSWORD_ENROLL_EMAIL_REQUEST_PATH_V1, ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1, ACCOUNT_PASSWORD_REMOVE_PATH_V1, ACCOUNT_EMAIL_CHANGE_REQUEST_PATH_V1, ACCOUNT_SECURITY_PATH_V1, ACCOUNT_SECURITY_RECOVERY_ROTATION_ACCEPT_V1, AccountPasswordMutationResponseV1Schema, AccountEmailChangeRequestResponseV1Schema, AccountSecurityGetResponseV1Schema, AccountSecurityRouteErrorV1Schema, PasswordMutationPreparationResponseV1Schema, type AccountPasswordChangeRequestV1, type AccountPasswordEnrollRequestV1, type AccountPasswordEnrollEmailRequestV1, type AccountPasswordRemoveRequestV1, type AccountSecurityGetResponseV1 } from '@happier-dev/protocol/auth/accountSecurity';
+import { ACCOUNT_SECURITY_ENCRYPTION_OFF_PREVIEW_PURPOSE_V1, ACCOUNT_EMAIL_CHANGE_PATH_V1, ACCOUNT_PASSWORD_CHANGE_PATH_V1, ACCOUNT_PASSWORD_ENROLL_PATH_V1, ACCOUNT_PASSWORD_ENROLL_EMAIL_REQUEST_PATH_V1, ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1, ACCOUNT_PASSWORD_REMOVE_PATH_V1, ACCOUNT_EMAIL_CHANGE_REQUEST_PATH_V1, ACCOUNT_SECURITY_PATH_V1, ACCOUNT_SECURITY_RECOVERY_ROTATION_ACCEPT_V1, AccountPasswordMutationResponseV1Schema, AccountEmailChangeRequestResponseV1Schema, AccountSecurityGetResponseV1Schema, AccountSecurityRouteErrorV1Schema, PasswordMutationPreparationResponseV1Schema, type AccountPasswordChangeRequestV1, type AccountPasswordEnrollRequestV1, type AccountPasswordEnrollEmailRequestV1, type AccountPasswordRemoveRequestV1, type AccountSecurityGetResponseV1 } from '@happier-dev/protocol/auth/accountSecurity';
 import { createAccountEncryptionMigrateRequestBindingDigestV1, type AccountEncryptionMigrateRequest, type AccountEncryptionMigrateTransitionPasswordCredential } from '@happier-dev/protocol/account/encryptionMigrate';
 import { buildE2eeAccountPasswordEnrollRequestV1, buildE2eeAccountPasswordChangeRequestV1, buildE2eeAccountPasswordRemoveRequestV1, createE2eePasswordMutationChallengeProofV1, readE2eePasswordPreparationV1 } from '@happier-dev/protocol/auth/accountSecurityCrypto';
 import { createPasswordCredentialTargetDigestV1 } from '@happier-dev/protocol/auth/passwordMutationChallenge';
 import { PlainAccountPasswordCredentialV1Schema, type PlainAccountPasswordCredentialV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
-import { classifyHomeDomainHttpMutationFailureV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
+import { classifyHomeDomainHttpMutationFailureV1, readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import type { KeyChallengeV2Audience } from '@happier-dev/protocol/auth/keyChallenge';
 import type { z } from 'zod/mini';
 
@@ -43,13 +43,21 @@ async function call(
     body: unknown | null,
     signal?: AbortSignal,
     mutationOutput?: z.ZodMiniType,
+    includeEncryptionOffPreview?: boolean,
 ): Promise<unknown> {
     signal?.throwIfAborted();
     let issued = false;
     let response: Response;
     try {
         response = await request(path, body === null
-        ? { method: 'GET', headers: { Accept: ACCOUNT_SECURITY_RECOVERY_ROTATION_ACCEPT_V1 }, ...(signal ? { signal } : {}) }
+        ? {
+            method: 'GET',
+            headers: {
+                Accept: ACCOUNT_SECURITY_RECOVERY_ROTATION_ACCEPT_V1,
+                ...(includeEncryptionOffPreview ? { 'x-happier-request-purpose': ACCOUNT_SECURITY_ENCRYPTION_OFF_PREVIEW_PURPOSE_V1 } : {}),
+            },
+            ...(signal ? { signal } : {}),
+        }
         : {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -67,13 +75,20 @@ async function call(
     const payload: unknown = await response.json().catch(() => null);
     if (!response.ok) {
         const parsed = AccountSecurityRouteErrorV1Schema.safeParse(payload);
-        if (mutationOutput && !parsed.success) {
+        const rollback = readHomeDomainConfirmedRollbackV1(response.status, payload);
+        const code = parsed.success ? parsed.data.error
+            : rollback?.code ?? (response.status === 429 ? 'rate_limited' : undefined);
+        if (mutationOutput && !code) {
             throw new HappyError('Account security mutation outcome is unknown', false, { code: 'outcome_unknown' });
         }
         throw new HappyError('Account security request failed', response.status >= 500 || response.status === 429, {
             kind: response.status >= 500 ? 'server' : 'auth',
             status: response.status,
-            ...(parsed.success ? { code: parsed.data.error } : {}),
+            ...(code ? { code, failureCause: {
+                phase: rollback ? 'home.database.transaction' : 'home.http',
+                errorClass: 'HttpStatusError', errorCode: code, httpStatus: response.status,
+            } } : {}),
+            ...(rollback ? { effectAttempted: false } : {}),
         });
     }
     if (mutationOutput && !mutationOutput.safeParse(payload).success) {
@@ -82,8 +97,14 @@ async function call(
     return payload;
 }
 
-export async function fetchAccountSecurity(request: ServerFetch, signal?: AbortSignal): Promise<AccountSecurityProjectionV1> {
-    return AccountSecurityGetResponseV1Schema.parse(await call(request, ACCOUNT_SECURITY_PATH_V1, null, signal));
+export async function fetchAccountSecurity(
+    request: ServerFetch,
+    signal?: AbortSignal,
+    options?: Readonly<{ includeEncryptionOffPreview: true }>,
+): Promise<AccountSecurityProjectionV1> {
+    return AccountSecurityGetResponseV1Schema.parse(await call(
+        request, ACCOUNT_SECURITY_PATH_V1, null, signal, undefined, options?.includeEncryptionOffPreview,
+    ));
 }
 
 /** Exact-Home HTTP leaf used by the shared Account Security Action adapter. */

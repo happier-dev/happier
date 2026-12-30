@@ -8,6 +8,8 @@ import {
   type PluginUiTestkit,
 } from '@happier-dev/plugin-sdk/testing';
 import { Button, defineUiSurface } from '@happier-dev/plugin-ui';
+import { TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -23,7 +25,7 @@ import {
   type TriageEntryActionRequestV1,
 } from './entryActionControls.js';
 import type { TriageAgentEntryV1 } from '../detail/storyRail.js';
-import type { TriageDetailPrimaryWriteV1 } from '@happier-dev/triage-sources/ui';
+import { TriageEvidenceDisclosureProvider, TriageSourceWrites, type TriageDetailPrimaryWriteV1 } from '@happier-dev/triage-sources/ui';
 import { TriageSourceWriteCluster } from './sourceWriteCluster.js';
 import { operationOffers } from '../../sessions/testkit/sessionPullRequestOperations.test-support.js';
 
@@ -86,16 +88,16 @@ describe('the mounted configured entry action controls', () => {
     expect(writes.filter(write => write.action.startsWith('tasks/'))).toEqual([{ action: 'tasks/open-create-v1', input: { title: originError.display.title, originError } }]);
   });
   it('quiets the agent action while the entry asks for a decision first, keeping its place and press', async () => {
-    const fillOfFix = async (decisionFirst: boolean) => {
+    const fillOfFix = async (decisionFirst: boolean, agentAtWork = false) => {
       const requests: TriageEntryActionRequestV1[] = [];
       const fixture = await createPluginUiTestkit({
-        identity: { instanceId: 'fixture-instance-decision', mountNonce: `decision-${String(decisionFirst)}` },
+        identity: { instanceId: 'fixture-instance-decision', mountNonce: `decision-${String(decisionFirst)}-${String(agentAtWork)}` },
         authorPlugin: { id: 'happier.triage', version: '0.0.0' },
         surface: defineUiSurface(() => <TriageEntryActionControls
           target={{ kind: 'entry', sectionId: 'open', entryRef: REVIEW_ENTRY,
             sourceInstanceId: '11111111-1111-4111-8111-111111111111' }}
           actions={TRIAGE_DEFAULT_ACTIONS_V1} workflowSubject="issue" viewerIsAuthor={false}
-          reviewPreparation="unsupported"
+          reviewPreparation="unsupported" agentAtWork={agentAtWork}
           onAction={(request) => { requests.push(request); }} />),
         surfaceContext: createSurfaceContextFixture(),
         adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
@@ -115,6 +117,8 @@ describe('the mounted configured entry action controls', () => {
     // Same action, same press; only its emphasis yields to the body's way to decide.
     expect(deciding.pressed).toEqual(leading.pressed);
     expect(deciding.fill).not.toBe(leading.fill);
+    // An Agent already on it: another start stays possible, but no longer leads as if nothing ran.
+    expect(await fillOfFix(false, true)).toEqual(deciding);
   });
   it('names the seeded Fix "Start" on an entry with no code repository, and leads the row with its status control', async () => {
     const requests: TriageEntryActionRequestV1[] = [];
@@ -281,7 +285,7 @@ describe('the mounted configured entry action controls', () => {
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
       handlers: {
         readResource: async ({ resource }) => {
-          expect(resource).toEqual({ hostRead: 'review.get', input: { reviewId: 'review-1' } });
+          expect(resource).toEqual({ hostRead: 'review.get', input: { reviewId: 'review-1', includeWalkthrough: false } });
           await pending.promise;
           return reviewResource(total);
         },
@@ -302,6 +306,48 @@ describe('the mounted configured entry action controls', () => {
     await act(async () => { pending.resolve(); });
     if (total === 0) await expect(fixture.queryByRole('button', { name: 'Fix' })).resolves.toBeUndefined();
     else await expect(fixture.findByRole('button', { name: 'Fix' })).resolves.toBeDefined();
+  });
+
+  it('disables the start face and work-launch choices during a pause while Ask stays available', async () => {
+    const launch = vi.fn();
+    const reason = 'New work is paused';
+    let allowNewWork: () => void = () => {};
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'paused-start', mountNonce: 'paused-start' },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surface: defineUiSurface(() => {
+        const [pauseReason, setPauseReason] = React.useState<string | undefined>(reason);
+        allowNewWork = () => setPauseReason(undefined);
+        return <TriageEntryActionControls
+          target={{ kind: 'entry', sectionId: 'open', entryRef: testkitEntryRef({ entryId: 'task', kindId: 'task' }),
+            sourceInstanceId: '11111111-1111-4111-8111-111111111111' }}
+          actions={PR_AGENT_ACTIONS.map(action => ({ ...action, appliesTo: ['task'] }))}
+          workflowSubject="task" viewerIsAuthor={false} reviewPreparation="ready" withoutRepository
+          startDisabledReason={pauseReason} onAction={launch}
+        />;
+      }),
+      surfaceContext: createSurfaceContextFixture(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      handlers: {},
+    });
+    mounted.push(fixture);
+    const start = document.querySelector('[aria-label="Start"]');
+    expect(start?.getAttribute('aria-disabled')).toBe('true');
+    expect(document.getElementById(start!.getAttribute('aria-describedby')!)?.textContent).toBe(reason);
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Start options' })); });
+    const choices = [...document.querySelectorAll('[role="menuitem"]')];
+    for (const name of ['Start now', 'Add instructions…']) {
+      const row = choices.find(item => item.textContent?.includes(name));
+      expect(row?.getAttribute('aria-disabled')).toBe('true');
+      expect(document.getElementById(row!.getAttribute('aria-describedby')!)?.textContent).toBe(reason);
+    }
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Ask' })); });
+    expect(launch).toHaveBeenCalledWith(expect.objectContaining({ action: expect.objectContaining({ actionId: 'ask' }) }));
+    await act(async () => { allowNewWork(); });
+    const allowedStart = document.querySelector('[aria-label="Start"]');
+    expect(allowedStart?.getAttribute('aria-disabled')).not.toBe('true');
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Start' })); });
+    expect(launch).toHaveBeenLastCalledWith(expect.objectContaining({ action: expect.objectContaining({ actionId: 'fix' }) }));
   });
 
   it('names the settled agent on a row-opened pull request from first paint, while its workspace still reads (F10)', async () => {
@@ -372,8 +418,6 @@ describe('the mounted configured entry action controls', () => {
       <TriageEntryActionControls
         target={{ kind: 'entry', sectionId: 'open', entryRef: testkitEntryRef({ entryId: 'pr-preferred', kindId: 'pull-request' }),
           sourceInstanceId: '11111111-1111-4111-8111-111111111111' }}
-        // A repository no earlier entry in this document settled, so no last-known default answers for it.
-        repository={{ kind: 'github', deployment: 'github.com', repository: 'acme/preferred-agent' }}
         actions={PR_AGENT_ACTIONS}
         workflowSubject="pullRequest"
         viewerIsAuthor={false}
@@ -415,6 +459,28 @@ describe('the mounted configured entry action controls', () => {
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
     });
     expect(row()).toEqual(firstPaint);
+  });
+
+  it('leaves the row to Ask when the entry’s work came back, and keeps the start as a row of ⋯', async () => {
+    const requests: TriageEntryActionRequestV1[] = [];
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'fixture-instance-came-back', mountNonce: 'came-back' },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surface: defineUiSurface(() => <TriageEntryActionControls
+        target={{ kind: 'entry', sectionId: 'open', entryRef: testkitEntryRef({ entryId: 'came-back', kindId: 'issue' }),
+          sourceInstanceId: '11111111-1111-4111-8111-111111111111' }}
+        actions={TRIAGE_DEFAULT_ACTIONS_V1} workflowSubject="issue" viewerIsAuthor={false}
+        reviewPreparation="ready" leadInstead={null} withoutRepository
+        onAction={(request) => { requests.push(request); }} />),
+      surfaceContext: createSurfaceContextFixture(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+    });
+    mounted.push(fixture);
+    expect(await fixture.findByRole('button', { name: 'Ask' })).toBeDefined();
+    expect((await fixture.queryAllByRole('button')).filter(button => button.name?.startsWith('Start'))).toEqual([]);
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'More actions' })); });
+    await act(async () => { await fixture.press(await fixture.findByRole('menuitem', { name: 'Start' })); });
+    expect(requests.map(request => request.action.actionId)).toEqual([TRIAGE_DEFAULT_FIX_ACTION_ID_V1]);
   });
 
   it('orders the wide row as the house header does: Ask, the primary, then ⋯ on the trailing edge', async () => {
@@ -536,7 +602,7 @@ describe('the mounted configured entry action controls', () => {
     await fixture.press(await fixture.getByRole('menuitem', { name: 'Start now' }));
     expect(requests.map((request) => request.launchMode)).toEqual(['review', 'start']);
     expect(requests.every((request) => request.destinationChoice === undefined)).toBe(true);
-    // Edit action… follows the two launches and opens the actions editor on the primary action itself.
+    // Edit action… follows the launches, parted from them, and opens the actions editor on the primary action itself.
     await fixture.press(await fixture.getByRole('button', { name: 'Start options' }));
     const items = Array.from(document.querySelectorAll('[role="menuitem"]')).map((node) => node.textContent?.trim());
     expect(items.slice(0, 3)).toEqual(['Start now', 'Add instructions…', 'Edit action…']);
@@ -639,7 +705,7 @@ describe('the mounted configured entry action controls', () => {
       .resolves.toBeDefined();
   });
 
-  it('keeps the primary\'s whole word in a narrow phone band: Ask yields into ⋯, and comes back when the band widens', async () => {
+  it('keeps the primary\'s whole word in a narrow phone band: Fix yields into ⋯, and comes back when the band widens', async () => {
     const requests: TriageEntryActionRequestV1[] = [];
     const entryRef = testkitEntryRef({ kindId: 'error-issue', entryId: 'narrow-band' });
     const fixture = await createPluginUiTestkit({
@@ -655,25 +721,26 @@ describe('the mounted configured entry action controls', () => {
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
     });
     mounted.push(fixture);
-    await fixture.getByRole('button', { name: 'Ask' });
+    await fixture.getByRole('button', { name: 'Investigate' });
+    await fixture.getByRole('button', { name: 'Fix' });
     // RNW reports layout through the element's handler; jsdom lays nothing out, so the test hands it the widths.
     const layout = (testID: string, width: number) => act(() => {
       const node = document.querySelector(`[data-testid="${testID}"]`) as unknown as
         { __reactLayoutHandler?: (event: { nativeEvent: { layout: { x: number; y: number; width: number; height: number } } }) => void } | null;
       node?.__reactLayoutHandler?.({ nativeEvent: { layout: { x: 0, y: 0, width, height: 36 } } });
     });
-    // The band has 200 px; the primary, Ask and ⋯ need 260 at their own widths.
+    // The band has 200 px; the primary, Fix and ⋯ need 260 at their own widths.
     layout(TRIAGE_ACTION_BAND_ROOM_TEST_ID_V1, 200);
     layout(TRIAGE_ACTION_BAND_CONTROLS_TEST_ID_V1, 260);
-    await expect(fixture.queryByRole('button', { name: 'Ask' })).resolves.toBeUndefined();
+    await expect(fixture.queryByRole('button', { name: 'Fix' })).resolves.toBeUndefined();
     await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'More actions' })); });
     // The question that left the band leads the menu, ahead of rarer rows such as Make task.
-    expect((await fixture.getAllByRole('menuitem'))[0]?.name).toBe('Ask');
-    await act(async () => { await fixture.press(await fixture.getByRole('menuitem', { name: 'Ask' })); });
-    expect(requests.map((request) => request.action.actionId)).toEqual(['ask']);
-    // Room for all three again: Ask returns beside the primary.
+    expect((await fixture.getAllByRole('menuitem'))[0]?.name).toBe('Fix');
+    await act(async () => { await fixture.press(await fixture.getByRole('menuitem', { name: 'Fix' })); });
+    expect(requests.map((request) => request.action.actionId)).toEqual([TRIAGE_DEFAULT_FIX_ACTION_ID_V1]);
+    // Room for all three again: Fix returns beside the primary.
     layout(TRIAGE_ACTION_BAND_ROOM_TEST_ID_V1, 300);
-    await expect(fixture.getByRole('button', { name: 'Ask' })).resolves.toBeDefined();
+    await expect(fixture.getByRole('button', { name: 'Fix' })).resolves.toBeDefined();
   });
 });
 
@@ -710,6 +777,47 @@ async function mountSourceWrite(sourceWrite: TriageDetailPrimaryWriteV1, id: str
 }
 
 describe("the source's own write in the header", () => {
+  it('shows the source failure when the host refuses Resolve pressed in the phone menu', async () => {
+    const input = { environmentId: 'shared-environment', issueId: 'opened-exception', action: 'resolve' };
+    const refusal = { ok: false as const, errorCode: 'credential_scope_denied', error: 'credential_scope_denied', effectAttempted: false };
+    const execute = vi.fn(async () => refusal);
+    const host = createPluginUiActionControlTestHost(execute);
+    const action = parseQualifiedPluginActionId(TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1)!;
+    const writes = [{ id: 'resolve', title: 'Resolve', action, input }];
+    const surface = defineUiSurface(() => {
+      const [write, offer] = React.useState<TriageDetailPrimaryWriteV1 | null>(null);
+      const disclosure = React.useMemo(() => ({
+        primaryWrite: { offer },
+        available: false,
+        disclose: async () => ({ kind: 'inert' as const }),
+      }), []);
+      return <TriageEvidenceDisclosureProvider disclosure={disclosure}>
+        <TriageSourceWrites headerWrite="resolve" sourceName="Telemetry" writes={writes} />
+        <TriageEntryActionControls
+          target={{
+            kind: 'entry', sectionId: 'open',
+            entryRef: testkitEntryRef({ entryId: 'opened-exception', kindId: 'pull-request' }),
+            sourceInstanceId: '11111111-1111-4111-8111-111111111111',
+          }}
+          actions={[]} workflowSubject="pullRequest" viewerIsAuthor={false} reviewPreparation="ready"
+          onAction={() => null} sourceWrite={write ?? undefined} compact
+        />
+      </TriageEvidenceDisclosureProvider>;
+    });
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'compact-source-refusal', mountNonce: 'compact-source-refusal' },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surface,
+      surfaceContext: createSurfaceContextFixture(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true, actionBindings: host }),
+    });
+    mounted.push(fixture);
+    await fixture.press(await fixture.getByRole('button', { name: 'More actions' }));
+    await fixture.press(await fixture.getByRole('menuitem', { name: 'Resolve' }));
+    expect(execute).toHaveBeenCalledExactlyOnceWith({ action, input, signal: expect.any(AbortSignal) });
+    await expect(fixture.getByText('Telemetry could not make this change.')).resolves.toBeDefined();
+  });
+
   it('lets the host own an offered PR button press without calling plugin automation', async () => {
     const sent: unknown[] = [];
     const host = createPluginUiActionControlTestHost(async request => { sent.push(request); return { ok: true, result: null }; });

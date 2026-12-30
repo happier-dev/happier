@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View, type LayoutChangeEvent } from 'react-native';
+import { Platform, View, type LayoutChangeEvent } from 'react-native';
 import Animated, {
     Easing,
     runOnJS,
@@ -15,6 +15,7 @@ import { CardGrid, CardGridCell } from '@/components/ui/cardGrid/CardGrid';
 import { resolveInPlaceMorphTiming, type InPlaceMorphTiming } from '@/components/ui/motion/motionTokens';
 import { reanimatedMotionTokens } from '@/components/ui/motion/reanimatedMotionTokens';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
+import { resolvePaneUnderlayAccessibilityProps } from '@/components/ui/panels/ModalPaneBoundary';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 
@@ -278,6 +279,30 @@ export const SetupBlockGrid = React.memo(function SetupBlockGrid(props: Readonly
         if (controlled) reportOpen(null);
     }, [controlled, finishClose, orphaned, reportOpen]);
 
+    // A new width concerns the open panel only, so it leaves the tiles as they are.
+    const tiles = React.useMemo(() => (
+        <View onLayout={onGridLayout}>
+            <CardGrid columns={props.columns}>
+                {props.items.map((item) => (
+                    <CardGridCell key={item.id} span={item.span}>
+                        <MorphSlot
+                            testID={`${props.testID}.slot.${item.id}`}
+                            role={open === null ? 'rest' : open.id === item.id ? 'origin' : 'covered'}
+                            clock={clock}
+                            tracks={tracks}
+                            slotRef={(node) => {
+                                if (node) slotRefs.current.set(item.id, node);
+                                else slotRefs.current.delete(item.id);
+                            }}
+                        >
+                            {item.renderTile({ open: () => openItem(item.id) })}
+                        </MorphSlot>
+                    </CardGridCell>
+                ))}
+            </CardGrid>
+        </View>
+    ), [clock, onGridLayout, open, openItem, props.columns, props.items, props.testID, tracks]);
+
     return (
         <Animated.View
             ref={containerRef as never}
@@ -285,26 +310,7 @@ export const SetupBlockGrid = React.memo(function SetupBlockGrid(props: Readonly
             onLayout={onContainerLayout}
             style={[styles.container, open ? styles.containerCovered : null, containerStyle]}
         >
-            <View onLayout={onGridLayout}>
-                <CardGrid columns={props.columns}>
-                    {props.items.map((item) => (
-                        <CardGridCell key={item.id} span={item.span}>
-                            <MorphSlot
-                                testID={`${props.testID}.slot.${item.id}`}
-                                role={open === null ? 'rest' : open.id === item.id ? 'origin' : 'covered'}
-                                clock={clock}
-                                tracks={tracks}
-                                slotRef={(node) => {
-                                    if (node) slotRefs.current.set(item.id, node);
-                                    else slotRefs.current.delete(item.id);
-                                }}
-                            >
-                                {item.renderTile({ open: () => openItem(item.id) })}
-                            </MorphSlot>
-                        </CardGridCell>
-                    ))}
-                </CardGrid>
-            </View>
+            {tiles}
             {open && panel ? (
                 <MorphFrame
                     testID={`${props.testID}.panel`}
@@ -348,10 +354,7 @@ function MorphSlot(props: Readonly<{
             ref={props.slotRef as never}
             testID={props.testID}
             style={[styles.slot, animatedStyle]}
-            pointerEvents={hidden ? 'none' : 'auto'}
-            accessibilityElementsHidden={hidden}
-            importantForAccessibility={hidden ? 'no-hide-descendants' : 'auto'}
-            aria-hidden={hidden || undefined}
+            {...resolvePaneUnderlayAccessibilityProps(hidden, Platform.OS === 'web')}
         >
             {props.children}
         </Animated.View>

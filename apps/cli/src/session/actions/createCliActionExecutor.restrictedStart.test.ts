@@ -12,6 +12,7 @@ import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActio
 import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction';
 import { projectSpawnValidationFailure } from '@/session/shared/spawnSessionContract';
 import { createCliActionExecutor } from './createCliActionExecutor';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const homeId = 'restricted-start-home';
 const target = { kind: 'machine', machineId: 'owner-machine' } as const;
@@ -48,6 +49,7 @@ function createOwnerDaemon() {
     pluginActionExecutionOwner: 'current_process', sessionSpawnDirectTargetTransport });
   const handlers = new Map<string, RpcHandler>();
   registerExternalActionRpcHandler({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
+    receivingCustody: testAccountActionCustody,
     machineId: target.machineId, currentServerId: homeId,
     resolveAccountId: async () => 'owner', resolveInstallationId: () => installationId,
     resolveTarget: createDaemonExternalActionTargetResolver({ credentials }),

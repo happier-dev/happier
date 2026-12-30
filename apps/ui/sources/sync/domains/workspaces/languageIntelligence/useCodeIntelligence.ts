@@ -124,7 +124,7 @@ export function useCodeIntelligence(input: UseCodeIntelligenceInput) {
         bindEditor();
         return () => { editorBinding.current?.(); editorBinding.current = null; };
     }, [bindEditor]);
-    const runAtCursor = React.useCallback((kind: 'hover' | 'definition' | 'references') => {
+    const runAtCursor = React.useCallback((kind: 'definition' | 'references') => {
         if (!controller) return 'pass' as const;
         const cursor = latest.current.editorHandleRef?.current?.getCursorPosition?.();
         const position = cursor ? { line: cursor.line - 1, character: cursor.character } : controller.getSnapshot().selection?.position;
@@ -141,7 +141,6 @@ export function useCodeIntelligence(input: UseCodeIntelligenceInput) {
     useKeyboardShortcutHandlers(React.useMemo(() => input.active && controller ? {
         'code.goToDefinition': () => runAtCursor('definition'),
         'code.findReferences': () => runAtCursor('references'),
-        'code.showInfo': () => runAtCursor('hover'),
         'code.showProblems': () => { latest.current.showProblems?.(); void controller.checkProblems(); return 'handled' as const; },
         'code.problem.next': () => runProblem(1),
         'code.problem.previous': () => runProblem(-1),

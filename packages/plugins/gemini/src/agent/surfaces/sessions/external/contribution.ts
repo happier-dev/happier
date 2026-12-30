@@ -13,7 +13,7 @@ import { createAgentExternalSessionsProducerOverflowFailure, createExternalSessi
 import { createExternalSessionContentSearchControl, discoverAgentAccountingJsonlSource,
   ExternalSessionContentSearchYield, searchExternalSessionContent } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { geminiChatSessionFileNameMatchesSessionId, listGeminiChatSessionFiles,
-  readGeminiChatSessionFileSessionId, readGeminiProjectsMap } from '../../../connectedServices/chatSessionFiles.js';
+  readGeminiChatSessionFileSessionId, readGeminiProjectWorkspaces } from '../../../connectedServices/chatSessionFiles.js';
 import { resolveGeminiSource } from './source.js';
 import { geminiGenerationFromStat, geminiItemText, readGeminiTranscript, readGeminiTranscriptDelta,
   readGeminiTranscriptMetadata, UnsupportedGeminiTranscript, type GeminiTranscriptFileMeta } from './transcript.js';
@@ -312,11 +312,10 @@ export const geminiExternalSessionsContribution: AgentExternalSessionsContributi
         || typeof cursor.partial !== 'boolean')) return fail('invalid_request');
       const inventory = await listGeminiChatSessionFiles(source.configDir, request.signal);
       const files = inventory.filter(file => !cursor || file.filePath > String(cursor.after));
-      const projects = await readGeminiProjectsMap(source.configDir);
-      const cwdBySlug = new Map<string, string>();
-      for (const [cwdPath, slug] of Object.entries(projects)) {
-        if (!cwdBySlug.has(slug)) cwdBySlug.set(slug, cwdPath);
-      }
+      const workspaces = await readGeminiProjectWorkspaces(source.configDir, {
+        projectSlugs: files.map(file => file.projectSlug),
+        signal: request.signal,
+      });
 
       const candidates: AgentExternalSessionCandidate[] = [];
       const deadlineAtMs = request.scanDeadlineAtMs ?? request.deadlineAtMs;
@@ -367,7 +366,7 @@ export const geminiExternalSessionsContribution: AgentExternalSessionsContributi
             const meta = outcome.meta;
             if (meta.subagent && !threads) { after = file.filePath; continue; }
             partial ||= meta.partial;
-            const cwd = cwdBySlug.get(file.projectSlug);
+            const cwd = workspaces.get(file.projectSlug)?.[0];
             let candidate: AgentExternalSessionCandidate | null = {
               remoteSessionId: meta.sessionId,
               ...(meta.title ? { title: meta.title } : {}),
@@ -426,7 +425,7 @@ export const geminiExternalSessionsContribution: AgentExternalSessionsContributi
           const transcript = outcome.transcript;
           if (transcript.subagent && !threads) { after = file.filePath; continue; }
           partial ||= transcript.partial;
-          const cwd = cwdBySlug.get(file.projectSlug);
+          const cwd = workspaces.get(file.projectSlug)?.[0];
           let candidate: AgentExternalSessionCandidate | null = {
             remoteSessionId: transcript.sessionId,
             ...(transcript.title ? { title: transcript.title } : {}),

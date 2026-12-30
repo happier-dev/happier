@@ -10,6 +10,7 @@ export function captureArtifactSignedInLinkSecret(input: Readonly<{
     const url = new URL(input.url, 'https://native.invalid');
     input.replaceUrl(`${url.pathname}${url.search}`);
     let secret = readStoredContentPublicShareSecretV1(url.hash);
+    if (!secret) return null;
     return {
         consumeSecret: async (lookupId: string) => {
             if (lookupId !== addressedLookupId) return null;
@@ -21,13 +22,13 @@ export function captureArtifactSignedInLinkSecret(input: Readonly<{
     };
 }
 
-type CapturedSecret = ReturnType<typeof captureArtifactSignedInLinkSecret>;
+type CapturedSecret = NonNullable<ReturnType<typeof captureArtifactSignedInLinkSecret>>;
 /** An opening whose page isn't mounted yet: a native link, or one waiting in this App's memory for its sign-in. */
 let pendingOpening: Readonly<{ lookupId: string; captured: CapturedSecret }> | null = null;
 
-export function holdArtifactSignedInLinkSecret(lookupId: string, captured: CapturedSecret): void {
+export function holdArtifactSignedInLinkSecret(lookupId: string, captured: CapturedSecret | null): void {
     if (pendingOpening?.captured !== captured) pendingOpening?.captured.dispose();
-    pendingOpening = { lookupId, captured };
+    pendingOpening = captured ? { lookupId, captured } : null;
 }
 
 /** Recognize Artifact routes even when unusable; their fragments never reach routing. */

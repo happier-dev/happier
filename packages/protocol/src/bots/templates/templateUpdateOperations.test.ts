@@ -40,6 +40,7 @@ const baseId = '70f7dabe-1f05-44b7-8e44-d98f2127f523';
 const ref = { serverId: 'home', sessionId: 'recipient-bot' };
 const roleId = '20f7dabe-1f05-44b7-8e44-d98f2127f523';
 const presetId = '30f7dabe-1f05-44b7-8e44-d98f2127f523';
+const privateVariable = { name: 'PRIVATE_CONFIG', value: 'recipient-environment-value', isSecret: true };
 const roleRevision = { headerVersion: 1, bodyVersion: 1 };
 const base: BotTemplateReleaseV1 = { v: 1, version: '1.0.0', changelog: '', releasedAtMs: 1,
   content: { v: 1, identity: { name: 'Helper', description: '' }, startsAs: {
@@ -71,7 +72,8 @@ async function fixture(options: Pick<ActionExecutorDeps, 'machineSetupPlan' | 'm
     revision: roleRevision, ownerAccountId: 'recipient', access: 'owner', shared: false });
   let presetRevision = 1;
   let presetRecord: ProfileRecordV1 = { v: 1, id: presetId, enabled: true, promptStack: [], secretBindings: {}, definition: {
-    kind: 'inline', profile: { ...base.content.startsAs.preset, id: presetId, name: 'My setup', startsAs: { kind: 'role', roleId } },
+    kind: 'inline', profile: { ...base.content.startsAs.preset, id: presetId, name: 'My setup', startsAs: { kind: 'role', roleId },
+      extraEnvironmentVariables: [privateVariable] },
   } };
   const roleActionExecute = createAccountRoleActionExecutorV1({ generateId: () => roleId,
     artifactStore: { ...boundary.transport, read: localArtifacts.read, create: localArtifacts.create } });
@@ -114,6 +116,7 @@ async function fixture(options: Pick<ActionExecutorDeps, 'machineSetupPlan' | 'm
   let sourceReads = 0;
   let failSettlement = false;
   let refuseReport = false;
+  let savedBases = 0;
   let failCapability: boolean | 'refused' = false;
   let failFace = false;
   let title = 'My helper';
@@ -149,7 +152,7 @@ async function fixture(options: Pick<ActionExecutorDeps, 'machineSetupPlan' | 'm
   })(actionId, input, { surface: context.surface ?? null, invocationServices: context.invocationServices }, context.signal);
   const port: BotTemplateOperationPortV1 = { artifacts: { ...boundary.forAccount('recipient'), delete: boundary.transport.delete, read: async (id, options) => {
     sourceReads++; return boundary.forAccount('recipient').read(id, options);
-  } }, randomId: () => '60f7dabe-1f05-44b7-8e44-d98f2127f523',
+  } }, randomId: () => `60f7dabe-1f05-44b7-8e44-${String(++savedBases).padStart(12, '0')}`,
     readDraftSource: async () => ({ draftRef: null, metadata: {} }), writeSourceDraftRef: async () => {}, grant: async () => {},
     ...(pluginRelease ? { resolvePluginRelease: pluginRelease } : {}),
     ...(registryRelease ? { resolveRegistryRelease: registryRelease } : {}),
@@ -253,6 +256,19 @@ describe('template update composition', () => {
     expect(f.docs.get(f.memory.artifactId)?.body).toContain('learned private fact');
   });
 
+  it('keeps a withheld Preset value when applying an offered template change', async () => {
+    const f = await fixture({}, undefined, { surface: 'cli' });
+    const read = await f.executor.execute('launch_profiles.read', { id: presetId }, f.context);
+    expect(read).toMatchObject({ ok: true, result: { status: 'present' } });
+    expect(JSON.stringify(read)).not.toContain(privateVariable.value);
+    const review = await f.diff();
+    const result = await f.apply(review, { startsAs: { preset: { expectedRevision: 1 } } });
+    expect(result).toMatchObject({ ok: true, result: { applied: ['preset'] } });
+    expect(f.preset().definition).toMatchObject({ kind: 'inline', profile: {
+      toolCalls: 'hidden', extraEnvironmentVariables: [privateVariable],
+    } });
+  });
+
   it('reconciles recovered skill bytes with a newly reviewed release before accepting its base', async () => {
     const f = await fixture();
     const entries = (text: string) => [skillFileFromBytesV1('SKILL.md', new TextEncoder().encode(`---\nname: guide\ndescription: Review\n---\n${text}\n`))];
@@ -289,15 +305,18 @@ describe('template update composition', () => {
     expect(result).toMatchObject({ ok: false, errorCode: failure === 'refused' ? 'conflict' : 'session_metadata_unavailable' });
     expect(f.state().instance.acceptedVersion).toBe('1.0.0');
     expect(f.docs.size).toBe(2);
-    if (failure === 'refused') {
-      if (result.ok) throw new Error('Expected inclusion refusal');
-      const retained = BotTemplateUpdateFailureDetailsV1Schema.parse(result.details);
-      f.failCapability(false);
-      expect(await f.apply(await f.diff(), { skills: { guide: { choice: 'take' } },
-        recovery: { skillIds: retained.skillIds ?? {}, mcpServerIds: retained.mcpServerIds ?? {} } }))
-        .toMatchObject({ ok: true, result: { acceptedVersion: '1.1.0' } });
-      expect(f.docs.size).toBe(2);
-    }
+    if (result.ok) throw new Error('Expected inclusion refusal');
+    const skillId = [...f.docs.keys()].find(id => id !== f.memory.artifactId);
+    if (!skillId) throw new Error('Expected one saved Skill before the inclusion refusal');
+    const retained = BotTemplateUpdateFailureDetailsV1Schema.parse(result.details);
+    expect(retained.skillIds).toEqual({ guide: skillId });
+    f.failCapability(false);
+    expect(await f.apply(await f.diff(), { skills: { guide: { choice: 'take' } },
+      recovery: { skillIds: retained.skillIds ?? {}, mcpServerIds: retained.mcpServerIds ?? {} } }))
+      .toMatchObject({ ok: true, result: { acceptedVersion: '1.1.0' } });
+    expect(f.docs.size).toBe(2);
+    expect(f.state().instance.skillIds.guide).toBe(skillId);
+    expect(readSessionCapabilityOverrideV1(readSessionCapabilitySelectionFromMetadataV1(f.metadata()), 'skill', skillId)).toBe('on');
   });
   it.each(['machines.setup.plan', 'machines.setup.apply'] as const)('refuses software Update before content or identity changes when its token lacks %s', async missing => {
     let plans = 0;
@@ -404,6 +423,15 @@ describe('template update composition', () => {
     expect(f.state().instance.skippedVersion).toBeUndefined();
   });
 
+  it('names a tool the new version no longer needs', async () => {
+    const f = await fixture();
+    f.accepted({ ...base, content: { ...base.content, needs: { ...base.content.needs, connectedAccounts: [
+      { key: 'mail', name: 'Mail', requirement: 'optional', purpose: '', skipConsequence: '', serviceId: 'mail' }] } } });
+    const review = await f.diff();
+    expect(review.acceptedSuggestions).toEqual({ needs: ['Mail'] });
+    expect(review.needs.connectedAccounts).toEqual([]);
+  });
+
   it('previews a pinned plugin release and adopts the offered release through reviewed update preparation', async () => {
     // Plugin acquisition is a transport boundary; the real update/diff/child owners remain beneath it.
     const f = await fixture({}, async (source, _context, _signal, purpose?: 'update') => readBotTemplateReleaseV1(
@@ -504,6 +532,80 @@ describe('template update composition', () => {
     expect(f.docs.get(skillId)).toEqual(before);
     expect(f.state().instance.skillIds.guide).toBeUndefined();
   });
+  it('reviews a restored upstream skill against the recipient copy kept at removal', async () => {
+    const f = await fixture();
+    const skill = (instructions: string) => ({
+      key: 'guide', title: 'Guide', bundleSchemaId: 'skills.skill_md_v1' as const,
+      entries: [skillFileFromBytesV1('SKILL.md', new TextEncoder().encode(
+        `---\nname: guide\ndescription: Review\n---\n${instructions}\n`))],
+    });
+    const original = skill('Original checklist');
+    const skillId = await f.seedSkill('guide', { name: 'guide', files: original.entries });
+    f.accepted({ ...base, content: { ...base.content, startsAs: { ...base.content.startsAs, skills: [original] } } });
+    const removal = await f.diff();
+    expect(removal.skills[0]).toMatchObject({ key: 'guide', skillId, status: 'removed' });
+    expect(await f.apply(removal, { skills: { guide: { choice: 'keep' } } }))
+      .toMatchObject({ ok: true, result: { acceptedVersion: '1.1.0' } });
+    expect(f.state().instance.skillIds.guide).toBe(skillId);
+    expect(readSessionCapabilityOverrideV1(readSessionCapabilitySelectionFromMetadataV1(f.metadata()), 'skill', skillId)).toBe('on');
+
+    const restored = skill('Restored checklist');
+    f.release({ ...upstream, version: '1.2.0', content: { ...upstream.content, startsAs: {
+      ...upstream.content.startsAs, skills: [restored],
+      role: { ...upstream.content.startsAs.role, instructions: roleInstructionsFromTextV1('author\ntwo\nnew three\nAdded review step\n') },
+    } } });
+    const review = await f.diff();
+    expect(review.skills[0]).toMatchObject({
+      key: 'guide', skillId, status: 'existing', canTake: true,
+      files: [{ path: 'SKILL.md', base: null, changed: true }],
+    });
+    expect(await f.apply(review, { skills: { guide: {
+      choice: 'take', expectedRevision: review.skills[0].revision, choices: { 'SKILL.md': 'theirs' },
+    } } })).toMatchObject({
+      ok: true, result: { acceptedVersion: '1.2.0', applied: expect.arrayContaining(['role', 'skill:guide']) },
+    });
+    expect(f.state().instance.skillIds.guide).toBe(skillId);
+    expect(f.docs.size).toBe(2);
+    expect(f.role()).toMatchObject({
+      instructions: roleInstructionsFromTextV1('mine\ntwo\nnew three\nAdded review step\n'),
+    });
+    const stored = await f.executor.execute('skills.updates.diff', {
+      skillId, candidate: { baseFiles: restored.entries, files: restored.entries },
+    }, f.context);
+    expect(stored).toMatchObject({ ok: true, result: { files: [{ path: 'SKILL.md', changed: false }] } });
+  });
+
+  it.each([false, true])('reopens the installed skill after whole-file choices (explicit keep=%s)', async (keep) => {
+    const f = await fixture();
+    const text = (path: string, value: string) => skillFileFromBytesV1(path, new TextEncoder().encode(value));
+    const guide = text('SKILL.md', '---\nname: guide\ndescription: Review\n---\nGuide\n');
+    const notes = text('notes.txt', 'original instructions');
+    const local = text('local.txt', 'recipient instructions');
+    const binary = skillFileFromBytesV1('image.bin', Uint8Array.of(0, 255));
+    const replacement = skillFileFromBytesV1('image.bin', Uint8Array.of(0, 254));
+    const skill = { key: 'guide', title: 'Guide', bundleSchemaId: 'skills.skill_md_v1' as const };
+    const accepted = { ...skill, entries: [guide, notes, text('local.txt', 'author instructions'), binary] };
+    const offered = { ...skill, entries: [guide, replacement] };
+    const skillId = await f.seedSkill('guide', { name: 'guide', files: [guide, notes, local, binary] });
+    f.accepted({ ...base, content: { ...base.content, startsAs: { ...base.content.startsAs, skills: [accepted] } } });
+    f.release({ ...upstream, content: { ...upstream.content, startsAs: { ...upstream.content.startsAs, skills: [offered] } } });
+    const review = await f.diff();
+    expect(await f.apply(review, { skills: { guide: {
+      choice: 'take', expectedRevision: review.skills[0].revision,
+      ...(keep ? { choices: { 'notes.txt': 'mine', 'image.bin': 'mine' } } : {}),
+    } } })).toMatchObject({ ok: true });
+
+    const reopened = await f.executor.execute('skills.updates.diff', {
+      skillId, candidate: { baseFiles: offered.entries, files: offered.entries },
+    }, f.context);
+    expect(reopened).toMatchObject({ ok: true });
+    if (!reopened.ok) throw new Error('Unable to reopen the installed skill');
+    const { files } = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.updates.diff'].parse(reopened.result);
+    const installed = files.flatMap(file => file.mine ? [file.mine] : []);
+    expect(installed).toHaveLength(keep ? 4 : 3);
+    expect(installed).toEqual(expect.arrayContaining(keep ? [guide, notes, local, binary] : [guide, local, replacement]));
+  });
+
   it('refuses unavailable skill choices before changing any bound content', async () => {
     const f = await fixture();
     const entries = [skillFileFromBytesV1('SKILL.md', new TextEncoder().encode('---\nname: guide\ndescription: Review\n---\nGuide\n'))];
@@ -539,6 +641,25 @@ describe('template update composition', () => {
       .toMatchObject({ ok: true, result: { acceptedVersion: '1.1.0', resourceIds: [] } });
     expect(f.roleRevision()).toEqual({ headerVersion: 2, bodyVersion: 2 });
     expect(f.reports).toHaveLength(1);
+  });
+  it('takes a newer release after a failed settlement when that release dropped the saved skill', async () => {
+    const f = await fixture();
+    const skill = { key: 'guide', title: 'Guide', bundleSchemaId: 'skills.skill_md_v1' as const,
+      entries: [skillFileFromBytesV1('SKILL.md', new TextEncoder().encode('---\nname: guide\ndescription: Review\n---\nGuide\n'))] };
+    f.release({ ...upstream, content: { ...upstream.content, startsAs: { ...upstream.content.startsAs, skills: [skill] } } });
+    f.failSettlement();
+    const partial = await f.apply(await f.diff(), { skills: { guide: { choice: 'take' } } });
+    if (partial.ok) throw new Error('expected failed metadata boundary');
+    const saved = BotTemplateUpdateFailureDetailsV1Schema.parse(partial.details);
+    expect(saved).toMatchObject({ acceptedBaseId: expect.any(String), skillIds: { guide: expect.any(String) } });
+    f.failSettlement(false);
+    const newer = { ...upstream, version: '1.2.0' };
+    f.release(newer);
+    expect(await f.apply(await f.diff(), { recovery: { skillIds: saved.skillIds ?? {}, mcpServerIds: saved.mcpServerIds ?? {}, acceptedBaseId: saved.acceptedBaseId } }))
+      .toMatchObject({ ok: true, result: { acceptedVersion: '1.2.0' } });
+    const { acceptedBase, skillIds } = f.state().instance;
+    expect(JSON.parse(f.boundary.rows.get(acceptedBase.artifactId)!.body!)).toMatchObject({ release: newer });
+    expect(skillIds).toEqual({});
   });
   it('advances the upstream base across a skipped new skill so the next release preserves its absence', async () => {
     const f = await fixture();
@@ -687,6 +808,10 @@ describe('template update composition', () => {
     expect(readSessionCapabilityOverrideV1(selection, 'skill', incumbentId)).toBe('off');
     expect(readSessionCapabilityOverrideV1(selection, 'skill', addedId)).toBe('on');
     expect(f.docs.get(incumbentId)).toEqual(incumbent);
+    const reopened = await f.executor.execute('skills.updates.diff', {
+      skillId: addedId, candidate: { baseFiles: entries, files: entries },
+    }, f.context);
+    expect(reopened).toMatchObject({ ok: true, result: { files: [{ path: 'SKILL.md', mine: entries[0], changed: false }] } });
   });
   it('keeps the accepted base behind terminal setup failure and accepts only after a successful reviewed retry', async () => {
     const recipe = { pluginId: 'test.tools', recipeId: 'git', revision: '1' };

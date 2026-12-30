@@ -14,6 +14,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { buildCustomProviderTemplate, createCustomProviderDraft } from '@/providers/authoring/state';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { t } from '@/text';
 
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 
@@ -157,6 +158,25 @@ describe('Provider mutation deferred approval', () => {
         expect(machineRpc).not.toHaveBeenCalled();
     });
 
+    it.each([
+        ['for every machine', { account: { apiKey: 'secret-a' } }, true],
+        ['for one machine', { byMachineId: { 'machine-a': { apiKey: 'secret-a' } } }, true],
+        ['nowhere', undefined, false],
+    ] as const)('says before removing a provider whose key is saved %s whether that key stays', async (_where, bindings, stays) => {
+        const saved = connectionCatalog();
+        const { serverId } = await scopedAccount.restore({ accountId: 'account-a', machines: [], catalog: ProviderConnectionsCatalogV1Schema.parse({
+            ...saved, ...(bindings ? { secretBindingsByConnectionId: { pc_a: bindings } } : {}) }) });
+        await harness.requireUiApproval(serverId, 'providers.connections.delete');
+        const hook = await renderHook(() => useProviderConnectionMutation({ serverId, resolveTarget: () => ({ machineId: 'machine-a', serverId }), refresh: async () => {} }));
+        const review = await pressWithNativeReview(async () => hook.getCurrent().run({ action: 'delete', connectionId: 'pc_a' }), 'reject');
+        const { done } = await review.start();
+        await act(async () => { await done; });
+        expect(review.confirm).toHaveBeenCalledOnce();
+        const question = String(review.confirm.mock.calls[0]?.[1]);
+        expect(question).toContain(t('settingsProviders.detail.deleteDescription'));
+        expect(question.includes(t('settingsProviders.detail.deleteKeyStays'))).toBe(stays);
+    });
+
     it('holds the mutation at its native review and runs it once after the person confirms', async () => {
         const { serverId } = await scopedAccount.restore({ accountId: 'account-a', catalog: connectionCatalog(), machines: [] });
         const catalog = installWritableCatalog(serverId);
@@ -199,23 +219,19 @@ describe('Provider mutation deferred approval', () => {
         expect(machineRpc).not.toHaveBeenCalled();
     });
 
-    it.each(['saved probe', 'draft probe', 'legacy preparation'] as const)(
+    it.each(['saved probe', 'draft probe'] as const)(
         'settles a rejected native review of a %s without a machine effect', async kind => {
             const { serverId } = await scopedAccount.restore({ accountId: 'account-a', catalog: connectionCatalog() });
-            const actionId = kind === 'legacy preparation' ? 'providers.legacy.prepare' : 'providers.probe';
-            await harness.requireUiApproval(serverId, actionId);
+            await harness.requireUiApproval(serverId, 'providers.probe');
             const hook = await renderHook(() => useProviderActionClient(serverId));
             await waitForHomeGovernance(() => expect(hook.getCurrent().ready).toBe(true));
             const client = hook.getCurrent();
-            const press = () => kind === 'legacy preparation'
-                ? client.prepareLegacyProfileMigrationSource({ serverId,
-                    request: { machineId: 'machine-a', expectedSettingsVersion: 0 } })
-                : kind === 'draft probe'
-                    ? client.probeProviderDraft({ serverId, machineId: 'machine-a', draftConnectionId: 'pc_draft',
-                        template: buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-responses'),
-                            name: 'Draft approval source', baseUrl: 'https://models.example.test/v1', requiresApiKey: false }),
-                        savedSecretId: null })
-                    : client.probeProviderConnection({ serverId, machineId: 'machine-a', connectionId: 'pc_a' });
+            const press = () => kind === 'draft probe'
+                ? client.probeProviderDraft({ serverId, machineId: 'machine-a', draftConnectionId: 'pc_draft',
+                    template: buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-responses'),
+                        name: 'Draft approval source', baseUrl: 'https://models.example.test/v1', requiresApiKey: false }),
+                    savedSecretId: null })
+                : client.probeProviderConnection({ serverId, machineId: 'machine-a', connectionId: 'pc_a' });
             const review = await pressWithNativeReview(press, 'reject');
             let failure: unknown;
             const { done } = await review.start();

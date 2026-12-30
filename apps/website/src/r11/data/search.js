@@ -1,138 +1,34 @@
+// Search (/features/search): you remember half a sentence, and it finds the conversation, the file, the decision, the setting. Eight live
+// scenes (../scenes/search) tell it, each one familiar thing: a truffle pig, a lost property office, a parachute jump, a sofa, snowmen,
+// goldfish, three attics. Truth: apps/docs organize/search and organize/local-memory-search; the screenshots are real captures.
+// Next has a screenshot only, because Sessions and Decisions tell the rest; finding a file by its folder belongs to Files.
 import { NATIVE_HISTORY_AGENT_COUNT } from '../generated/bundled-plugins';
 import { KEYBOARD } from '../generated/actions-catalog.js';
-// Round 11 · Search & Find v1. Copy: locked Neon Copy Sheet r11/copy/search.md, applied verbatim.
-// Accuracy: r11/briefs/search-complete-inventory.md. Composition: centred hero (desktop + mobile) →
-// 14-mark 48px dotted ecosystem wall → 14-row feature index (#capabilities) → 5-step Travelling Query walkthrough
-// (#travelling-query) → Spotlights 1: Quick Open, Guarded Replace, Symbols & LSP (#code-search) →
-// Spotlights 2: One Find & Next pending (#in-surface-find) → 4-step living diagram for native Agent histories
-// & All-machines fan-out (#native-history) → interactive 3-mode privacy architecture breakdown (#privacy-sim) →
-// 5-tab showcase (#more-tabs) → Empty-Seat E2EE band (#e2ee) → 10 Everything Else tiles (#everything-else) →
-// 4-row Under the Hood ledger (#under-the-hood) → 8 FAQs (#faq) → 0.3 Alpha close.
-import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
-import { theme } from '../engines/runtime.ts';
 import { row as auiRow, group as auiGroup, toggle as auiToggle, btn as auiBtn, icon as auiIcon } from '../engines/aui.js';
+import { facts } from '../scenes/markup.js';
+import * as attics from '../scenes/search/attics.js';
+import * as fish from '../scenes/search/fish.js';
+import * as jump from '../scenes/search/jump.js';
+import * as lost from '../scenes/search/lost.js';
+import * as pig from '../scenes/search/pig.js';
+import * as snow from '../scenes/search/snow.js';
+import * as sofa from '../scenes/search/sofa.js';
+import * as tide from '../scenes/search/tide.js';
 
-const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
-const dotIcon = (name, size) => `<canvas data-dot-icon="${name}" data-size="${size}" aria-hidden="true"></canvas>`;
-const paintIcons = (root) => root.querySelectorAll('canvas[data-dot-icon]').forEach((c) => {
-  const size = +c.dataset.size;
-  paintDotIcon(c, DOT_ICONS[c.dataset.dotIcon], { size, theme: theme(), pitch: size < 32 ? 1.6 : 2.0, depth: 0.9, accent: 0.5 });
-});
+/** A part of a real capture; `mcrop` is what a phone shows of it. */
+const pic = (id, crop, alt, mcrop = crop) => ({ r11: `search/${id}`, size: [2880, 1880], crop, mcrop, alt });
+/** A scene from edge to edge and what else is true about it. `id` is what older links use. */
+const scene = (s, list, id = '') => ({ html: `${id ? `<article id="${id}">${s.html}</article>` : s.html}${facts(list)}`, mount: s.mount, bleed: true });
 
-/* ── Bespoke Interactive Block: Where Does My Query Run? (#privacy-sim) ─────────────────────────────────────────────── */
-const PRIVACY_MODES = [
-  {
-    id: 'ram',
-    icon: 'lock',
-    label: 'Search on demand',
-    badge: 'Nothing saved to disk',
-    tone: 'ok',
-    flow: [
-      { icon: 'phone', k: 'Your device', title: 'Decrypted in memory', sub: 'Find in a chat (⌘F) matches on your device', hot: true },
-      { icon: 'lock', k: 'In transit', title: 'Encrypted data only', sub: 'The server never sees what you searched', hot: false },
-      { icon: 'machines', k: 'Your machines', title: 'Read-only scan', sub: 'Online machines answer when you ask', hot: false },
-    ],
-    rows: [
-      ['Where text lives', 'In memory on your device and machines'],
-      ['Saved index', 'None'],
-      ['What travels', 'Encrypted data only; the server never sees your search'],
-      ['Offline machines', 'Shown as offline, cannot answer'],
-    ],
-  },
-  {
-    id: 'sqlite',
-    icon: 'database',
-    label: 'Memory search on your machine',
-    badge: 'Index stays on the machine',
-    tone: 'warn',
-    flow: [
-      { icon: 'phone', k: 'Your device', title: 'Sends an encrypted request', sub: 'Asks the online machines in your Home', hot: false },
-      { icon: 'lock', k: 'In transit', title: 'Encrypted requests only', sub: 'Never copied to Happier’s server', hot: false },
-      { icon: 'database', k: 'Your machine', title: 'A search index on the machine', sub: 'Unencrypted, never leaves that machine', hot: true },
-    ],
-    rows: [
-      ['Where text lives', 'An unencrypted index on the machine that built it (never on Happier’s server)'],
-      ['Saved index', 'On that machine; Clear index deletes it and it rebuilds if indexing stays on'],
-      ['What travels', 'Encrypted requests to your machine'],
-      ['Outside Happier', 'Conversations from other agent apps are indexed only for the agents you pick'],
-    ],
-  },
-  {
-    id: 'home',
-    icon: 'homes',
-    label: 'Your own server, without end-to-end encryption',
-    badge: 'Self-hosted plain Homes only',
-    tone: 'ok',
-    flow: [
-      { icon: 'phone', k: 'Your device', title: 'Signed-in search', sub: 'A search request to your server', hot: false },
-      { icon: 'server', k: 'Your server', title: 'Optional search index', sub: 'Only on a Home that stores plain text', hot: true },
-      { icon: 'machines', k: 'Coverage', title: 'Always available', sub: 'Finds Home sessions while laptops sleep', hot: false },
-    ],
-    rows: [
-      ['Where text lives', 'Your own server, when you run a Home without end-to-end encryption'],
-      ['Saved index', 'On your server, if its operator turns search on'],
-      ['What travels', 'A signed-in search request to your server'],
-      ['Coverage', 'Home sessions, even while your laptops sleep'],
-    ],
-  },
+/** Three ways to search, side by side: the attics show them, this says exactly what each one stores and sends. */
+const WAYS = [
+  ['Search on demand', 'Nothing saved to disk', [['On your device', 'Find in a chat (⌘F) decrypts in memory and matches on your device'], ['On your machines', 'A read-only scan; online machines answer when you ask'], ['Saved index', 'None'], ['What travels', 'Encrypted data only; the server never sees your search'], ['Offline machines', 'Shown as offline, cannot answer']]],
+  ['Memory search on your machine', 'Index stays on the machine', [['Where text lives', 'An unencrypted index on the machine that built it (never on Happier’s server)'], ['Saved index', 'On that machine; Clear index deletes it and it rebuilds if indexing stays on'], ['What travels', 'Encrypted requests to the online machines in your Home'], ['Outside Happier', 'Conversations from other agent apps are indexed only for the agents you pick']]],
+  ['Your own server, without end-to-end encryption', 'Self-hosted plain Homes only', [['Where text lives', 'Your own server, when you run a Home without end-to-end encryption'], ['Saved index', 'On your server, if its operator turns search on'], ['What travels', 'A signed-in search request to your server'], ['Coverage', 'Home sessions, even while your laptops sleep']]],
 ];
+const waysHTML = `<div class="se-cmp">${WAYS.map(([title, badge, rows]) => `<div><h3>${title}</h3><p>${badge}</p><dl>${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl></div>`).join('')}</div>`;
 
-/** The card for one storage model; the server HTML draws the first, so the plate has its height before the script runs. */
-const psimCardHTML = (m) => `
-      <div class="psim__head">
-        <div class="psim__title">${dotIcon(m.icon, 28)}<h3>${esc(m.label)}</h3></div>
-        <span class="psim__badge" data-tone="${m.tone}"><i></i>${esc(m.badge)}</span>
-      </div>
-      <div class="psim__flow">
-        ${m.flow.map((n) => `<div class="psim__node"${n.hot ? ' data-hot' : ''}><span class="psim__node-top">${dotIcon(n.icon, 16)}<span>${esc(n.k)}</span></span><b>${esc(n.title)}</b><small>${esc(n.sub)}</small></div>`).join('')}
-      </div>
-      <dl class="psim__grid">
-        ${m.rows.map(([k, v]) => `<div class="psim__row"><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}
-      </dl>`;
-
-const privacySimHTML = () => `<div class="psim" data-psim>
-  <div class="psim__rail" role="radiogroup" aria-label="Search storage models">
-    ${PRIVACY_MODES.map((m, i) => `<button type="button" class="psim__btn" role="radio" aria-checked="${i === 0}" tabindex="${i === 0 ? 0 : -1}" data-pm="${m.id}">${dotIcon(m.icon, 18)}<span>${esc(m.label)}</span></button>`).join('')}
-  </div>
-  <div class="ed-plate psim__plate" data-palette="glacier" data-disc="0.5,0.2,1.05"><canvas class="art" aria-hidden="true"></canvas>
-    <div class="psim__card" data-psim-card aria-live="polite">${psimCardHTML(PRIVACY_MODES[0])}</div>
-  </div>
-</div>`;
-
-function mountPrivacySim(sec) {
-  const root = sec.querySelector('[data-psim]');
-  const btns = [...root.querySelectorAll('[data-pm]')];
-  const card = root.querySelector('[data-psim-card]');
-
-  const render = (id) => {
-    const m = PRIVACY_MODES.find((x) => x.id === id) || PRIVACY_MODES[0];
-    btns.forEach((b) => {
-      const on = b.dataset.pm === m.id;
-      b.setAttribute('aria-checked', String(on));
-      b.tabIndex = on ? 0 : -1;
-    });
-    card.innerHTML = psimCardHTML(m);
-    paintIcons(root);
-  };
-
-  btns.forEach((b, i) => {
-    b.addEventListener('click', () => render(b.dataset.pm));
-    b.addEventListener('keydown', (e) => {
-      const d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
-      if (!d) return;
-      e.preventDefault();
-      const next = btns[(i + d + btns.length) % btns.length];
-      render(next.dataset.pm);
-      next.focus();
-    });
-  });
-
-  render(PRIVACY_MODES[0].id);
-  new MutationObserver(() => paintIcons(root)).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-}
-
-/* ── Semantic memory recreations (#memory): Search answering a question in plain words, and a machine's memory settings.
-   Strings follow docs organize/local-memory-search + organize/search (Messages group, coverage, embeddings presets). ── */
+/* The app's own Search answering a question in plain words, and one machine's memory settings. */
 const MEMORY_PALETTE = `<div class="aui sr-pal">
   <div class="sr-pal__in">${auiIcon('search', 16)}<span class="sr-pal__q">where did we decide the retry cap for deploys?</span><span class="sr-chip">${auiIcon('monitor', 13)}All machines</span></div>
   <p class="sr-pal__g">Memory</p>
@@ -192,7 +88,7 @@ const NATIVE_HISTORY_MODEL = {
       focus: ['you'],
       flows: [],
       states: [{ at: 0.2, actor: 'you', set: { chip: 'All machines' } }],
-      shot: { r11: 'search/history-results', size: [1440, 940], mcrop: [235, 65, 460, 368], alt: 'History search results across machines in Happier.' },
+      shot: { r11: 'search/history-local', size: [2880, 1880], crop: [441, 200, 1000, 530], mcrop: [441, 200, 1000, 530], alt: 'A search for “flaky e2e” with a session and a message.' },
       cap: 'Type a query in Universal Search or History for one machine or All machines.',
     },
     {
@@ -211,7 +107,7 @@ const NATIVE_HISTORY_MODEL = {
         { at: 0.2, actor: 'box', set: { chip: 'Online' } },
         { at: 0.5, actor: 'studio', set: { chip: 'Offline', tone: 'need' } },
       ],
-      shot: { r11: 'search/browse-conversations', size: [1440, 940], mcrop: [445, 25, 480, 384], alt: 'Browse Conversations across online machines in your Home.' },
+      shot: { r11: 'search/history-local', size: [2880, 1880], crop: [441, 680, 1230, 565], mcrop: [441, 680, 1230, 565], alt: 'Conversations found on MacBook Pro, two of them held outside Happier.' },
       cap: 'Each online machine searches its own history in parallel, so no server keeps an index.',
     },
     {
@@ -231,14 +127,14 @@ const NATIVE_HISTORY_MODEL = {
         { at: 1.2, actor: 'sqlite', set: { chip: 'Best matches' } },
         { at: 1.4, actor: 'corpora', set: { chip: `${NATIVE_HISTORY_AGENT_COUNT} readers` } },
       ],
-      shot: { r11: 'search/history-local', size: [2880, 1880], mcrop: [460, 650, 840, 672], alt: 'Local index and coding agent history results.' },
+      shot: { r11: 'search/history-local', size: [2880, 1880], crop: [1692, 300, 752, 500], mcrop: [1692, 300, 752, 500], alt: 'A Claude Code conversation from outside Happier, read on the machine it lives on.' },
       cap: `A local index or a read-only scan across the history of ${NATIVE_HISTORY_AGENT_COUNT} supported coding agents.`,
     },
     {
       id: 'merged',
       label: 'Merged',
       icon: 'review',
-      title: 'Merged newest-first, with clear coverage',
+      title: 'Newest first, and honest about who answered',
       say: 'Results merge newest-first while clearly surfacing Offline, Needs an update, or Partial results for any unreachable machine.',
       focus: ['you', 'mac', 'box', 'studio'],
       flows: [
@@ -249,7 +145,7 @@ const NATIVE_HISTORY_MODEL = {
         { at: 1.3, actor: 'you', set: { chip: 'Merged · 1 offline' } },
         { at: 0.2, actor: 'studio', set: { chip: 'Offline', tone: 'need' } },
       ],
-      shot: { r11: 'search/diff-find', size: [2880, 1880], mcrop: [1590, 340, 900, 720], alt: 'In-Surface Diff Find after opening a result.' },
+      shot: { r11: 'search/diff-find-ok', size: [2880, 1880], mcrop: [1590, 340, 900, 720], alt: 'In-Surface Diff Find after opening a result.' },
       cap: 'Merged newest-first with explicit Offline, Needs an update, and Partial results notes.',
     },
   ],
@@ -293,20 +189,22 @@ const ACTIONS_CODE = {
 };
 
 export default {
-  docs: 'https://docs.happier.dev/features/search',
+  docs: 'https://docs.happier.dev/organize/search',
+
+  // The look around live scenes, and its styles.
+  look: 'scenes',
+  styles: ['scenes'],
 
   hero: {
     layout: 'center',
-    title: 'Find any file, line, or conversation, and land right on it',
-    lede: `One Universal Search (⌘K) across commands, sessions, code, commits, PRs, memory, and ${NATIVE_HISTORY_AGENT_COUNT} native Agent histories. One In-Surface Find (⌘F) across decrypted chat, diffs, files, PDFs, and terminals. One Next (⌘⇧J) to jump straight to the oldest agent waiting on you.`,
-    desk: { r11: 'search/quick-open-typed', size: [2880, 1880], alt: 'Search open in Happier with matching files on the left and a live preview of the exact line on the right.' },
-    narrow: { r11: 'search/search-phone', size: [390, 844], alt: 'Phone-native keyboard-seated Search showing Text in files matches on mobile.' },
-    cap: 'Type part of a name and a line number; Search previews the exact line before you open it.',
-    disc: '0.5,0.12,1.15',
+    title: 'You remember half of it.<br>Happier finds the rest.',
+    lede: `One search box (⌘K) for every conversation, file, decision and setting, across all your computers and ${NATIVE_HISTORY_AGENT_COUNT} coding agents.`,
+    scene: pig.html,
+    mount: pig.mount,
   },
 
   sections: [
-    /* 1. Ecosystem Wall */
+    /* Ecosystem Wall */
     {
       type: 'ecosystem',
       style: 'wall',
@@ -330,13 +228,275 @@ export default {
       ],
     },
 
-    /* 2. Full Feature Index */
+    {
+      type: 'custom',
+      id: 'memory',
+      title: 'Describe it badly.<br>It still finds it.',
+      lede: 'You don’t need the right word. Ask what you decided weeks ago the way you would ask a teammate, and Search looks for what you meant.',
+      ...scene(lost, [
+        ['By meaning, if you like', 'Turn on meaning-based ranking and a search for “retry cap” also finds “five attempts with backoff”. The model runs on your own machine.'],
+        ['By words, always', 'It keeps names like <code>session_handoff</code> whole, matches the start of a word and mends a typo.'],
+        ['Everything your agents said', 'Every session on every machine you choose, the memory your agents keep, and conversations you had outside Happier.'],
+        ['It opens at the spot', 'A result takes you to the exact message, not to the top of a long chat.'],
+      ]),
+    },
+    {
+      type: 'spotlights',
+      id: 'ask-it',
+      label: 'A question in Search',
+      items: [
+        {
+          id: 'memory-ask',
+          title: 'One question, every machine.',
+          text: 'Type it the way you would say it. What your agents wrote down as a decision comes first, then the messages, with the machine each one lives on.',
+          points: [
+            '<b>Finds what you meant.</b> The words can differ; the result shows you why it matched.',
+            '<b>Your agents use it too.</b> Agents recall past decisions with the same memory search instead of guessing.',
+            '<b>Honest coverage.</b> An offline machine is named, never counted as “no results”.',
+          ],
+          pic: { html: MEMORY_PALETTE, ar: 1.12, w: 560, alt: 'Search answering “where did we decide the retry cap for deploys?” across all machines: a Memory decision, three matching messages including one from outside Happier, two machines answered and one offline.' },
+        },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'travelling-query',
+      title: 'Land on the line,<br>not near it.',
+      lede: 'Type your query once. Press Enter and you stand on the exact line or message, with Find already open on the same words.',
+      ...scene(jump, [
+        ['Your words travel with you', 'Search hands them to Find, so nothing has to be typed twice. They stay in memory and never end up in a link.'],
+        ['It remembers where', 'A result knows its Home, machine, session and folder, and opens exactly that one.'],
+        ['Gone or offline?', 'Then Search says so, instead of opening something that looks similar.'],
+      ]),
+    },
+    {
+      type: 'walk',
+      id: 'one-search',
+      title: 'One search, start to finish.',
+      lede: 'From the first keystroke to the next agent that is waiting for you.',
+      beats: [
+        { station: 'Open', icon: 'search', title: 'Press ⌘K to open Search', text: 'It opens instantly on what you used recently, before you type a letter.', pic: pic('quick-open', [445, 182, 1120, 686], 'Search open on recent and changed files.') },
+        { station: 'Type once', icon: 'keyboard', title: 'Type once, search everywhere', text: 'Sessions and files filter instantly, while messages, text in files, commits, pull requests and issues stream in as they are found.', pic: pic('search-inline-ok', [806, 198, 1268, 892], 'Universal Search with a message, a file and text in files for “routeKey”.') },
+        { station: 'Text in files', icon: 'file', title: 'Narrow to text in files', text: 'Matches grouped by file, with the lines around each one, and switches for case and patterns.', pic: pic('search-textfiles', [466, 190, 1214, 850], 'Text in files: 11 matches in 4 files, grouped by file.') },
+        { station: 'Land', icon: 'target', title: 'Press Enter and land on the line', text: 'The file opens at the exact line with Find already holding your search, so the next match is one key away.', pic: pic('search-landed-ok', [1582, 80, 1200, 1160], 'SettingsModal.tsx open at line 23 with Find on “routeKey”, 3 of 3.') },
+        { station: 'Step on', icon: 'bell', title: 'Step through matches, then jump to what is waiting', text: 'Press ⌘G for each match, then ⌘⇧J to go straight to the next session waiting on you.', pic: pic('next-landed-ok', [1060, 196, 1330, 560], 'Next opens Review #2481 with its question and the focus on Allow.') },
+      ],
+    },
+
+    /* The calm part between the scenes: one search, four steps, every machine. */
+    {
+      type: 'diagram',
+      id: 'native-history',
+      title: 'Even what you never did<br>in Happier.',
+      lede: 'Search your agents’ past conversations on every machine: months of Claude Code, Codex, Antigravity, Cursor or OpenCode sessions from the terminal, without vendor exports.',
+      model: NATIVE_HISTORY_MODEL,
+    },
+
+    {
+      type: 'custom',
+      id: 'keep-history',
+      title: 'Gone after 30 days?<br>Not if you want it.',
+      lede: 'Claude Code quietly deletes its old conversations after a month. You decide how long they stay, and which ones are kept for&nbsp;longer.',
+      ...scene(tide, [
+        ['Asked before it goes', 'Keep a conversation for another round. Before that one ends you are asked again: keep it, or let it go.'],
+        ['Shorter only with your yes', 'If you choose a shorter time, you first see how many conversations would go.'],
+        ['The old ones of all your agents', 'See what lies on a computer, agent by agent: how many conversations, how old they are and how much space they take.'],
+        ['One place to choose', 'It holds for the claude you start in a terminal, too, not only for the sessions in Happier.'],
+      ]),
+    },
+
+    {
+      type: 'custom',
+      id: 'in-surface-find',
+      title: 'It looks under<br>the cushions, too.',
+      lede: 'Press ⌘F in a chat, a review, a PDF or a terminal. Find opens what is folded away to show you the match.',
+      ...scene(sofa, [
+        ['Chats stay on your device', 'Find decrypts and matches strictly there. Loaded turns come first, then older ones on demand, with Stop and Retry.'],
+        ['Reviews fold up again', 'Search a whole change across many files. It opens the folded context, and Fold again closes it when you’re done.'],
+        ['Editor and terminal', 'The desktop editor uses its own Find widget, filled in by Search. Terminal Find works in the web terminal and the fallback mobile view, not in native Ghostty or Termux.'],
+        ['One bar, on phones too', 'Never two overlapping bars. On a phone, Find swaps places with the terminal’s row of keys.'],
+      ], 'surface-find'),
+    },
+
+    {
+      type: 'spotlights',
+      id: 'code-search',
+      label: 'Quick Open',
+      items: [
+        {
+          id: 'quick-open',
+          wide: true,
+          title: 'Half a file name is plenty.',
+          text: 'Press ⌘P for the files of your workspace. Before you type, you see what you opened and changed last, with its + and − lines. Type a name, a folder or a pasted <code>path:line:col</code>, and read the code beside it before you open it.',
+          points: [
+            '<b>Only this workspace and Home.</b> Recent files never mix projects.',
+            '<b>Paste a stack trace, on Windows too.</b> A compiler path takes you to the exact line and column.',
+            '<b>The same Search.</b> Quick Open is one lens on ⌘K, so there is no second palette to learn.',
+          ],
+          pic: pic('quick-open', [445, 182, 1990, 1180], 'Quick Open with recent and changed files, their + and − lines, and a preview of the selected file.', [445, 182, 1120, 686]),
+        },
+      ],
+    },
+    {
+      type: 'custom',
+      id: 'symbols',
+      label: 'Symbols, definitions and callers',
+      html: `<article class="se-sym" id="symbols-lsp"><h3>Or go by the name of the function.</h3><p>Press ⌘⇧O to jump to any symbol, definition or caller in the project, through your machine’s own language server.</p>${facts([
+        ['Definition and references', 'F12 goes to the definition, Shift+F12 lists who uses it. Without a language server you get plain text matches.'],
+        ['Who calls whom', 'Call Hierarchy follows calls in and out, from the code intelligence menu.'],
+        ['Always says what it covers', 'Without a project index it shows the outline and Markdown headings of the open file, with its name on it.'],
+        ['Nothing runs idle', 'Language servers start when you first need one and stop when you close the documents.'],
+      ])}</article>`,
+    },
+
+    {
+      type: 'custom',
+      id: 'replace',
+      title: 'Change it everywhere.<br>Take it back in one go.',
+      lede: 'Search every file (⌘⇧F), replace across them (⌘⇧H), and look at each change before it happens.',
+      ...scene(snow, [
+        ['Never over an agent’s work', 'Every file is checked right before writing. Changed since you searched, unsaved or binary: it’s skipped.'],
+        ['Pick what changes', 'Take single files or single matches, and read the whole diff first. A replacement stays within one line.'],
+        ['One Undo for all of it', 'Roll back a replacement across many files in one step.'],
+        ['Search your way', 'Exact words, upper and lower case or a regular expression. Cancel a long search or replacement whenever you like. In a browser, Replace is Alt+Shift+H.'],
+      ], 'replace-files'),
+    },
+
+    {
+      type: 'spotlights',
+      id: 'whats-next',
+      label: 'Next: the agent waiting for you',
+      items: [
+        {
+          id: 'next-pending',
+          flip: true,
+          title: 'And who is waiting for me?',
+          text: 'Running ten agents at once? Press ⌘⇧J (⌥⇧J in a browser), or the N need you pill, and go from one open question, permission or approval to the next, with the focus already on its button.',
+          points: [
+            '<b>Approve, answer, Next.</b> After each answer a Next pill waits above the composer. No hunting through the sidebar.',
+            '<b>One thumb on a phone.</b> An amber capsule takes you through everything that waits.',
+            '<b>Shared sessions count too.</b> Approvals in sessions you haven’t opened show up as well, so teammates aren’t left hanging.',
+          ],
+          pic: pic('next-pill-ok', [1030, 1400, 1400, 440], 'The Next pill above the composer: Craft pass lab asks which empty-state copy to keep, with Go.'),
+        },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'agents-remember',
+      title: 'Your agents remember, too.',
+      lede: 'Without a memory, every session starts from zero. With Memory search, an agent looks up what you decided instead of guessing.',
+      ...scene(fish, [
+        ['Any agent, any session', 'Claude can look up what you settled with Codex last month. Voice uses the same memory.'],
+        ['It reads around the match', 'An agent opens the part of the conversation around a hit before it answers.'],
+        ['Nothing found? It says so', 'It tells you, rather than inventing something.'],
+      ]),
+    },
+    {
+      type: 'spotlights',
+      id: 'depth',
+      label: 'What each machine remembers',
+      items: [
+        {
+          id: 'memory-settings',
+          title: 'You choose how much each machine remembers.',
+          text: 'Every machine keeps its own index, built from the sessions it ran and, if you want, the conversations your agents had outside Happier. Nothing is copied to a shared server. Pick keyword search, deep search, or add meaning-based ranking with a model that runs right on the machine.',
+          points: [
+            '<b>No setup.</b> The ranking model downloads on first use; no Python or separate service to run.',
+            '<b>Or bring your own.</b> Point it at your own model or an OpenAI-compatible endpoint.',
+            '<b>Yours to clear.</b> Clear the index any time; it asks first and keeps your settings.',
+          ],
+          pic: { html: MEMORY_SETTINGS, ar: 0.86, w: 470, alt: 'Local memory search settings on build-box: memory search on, deep indexing, Claude Code and Codex conversations from the last 90 days, meaning-based ranking set to Balanced, memory hints off, and Clear index.' },
+        },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'privacy-sim',
+      title: 'The question travels.<br>Your words stay home.',
+      lede: 'Every computer looks through its own attic. Only what it found comes back to you, sealed.',
+      html: `${attics.html}${waysHTML}`,
+      mount: attics.mount,
+      bleed: true,
+    },
+    /* Empty-Seat Encryption Band */
+    {
+      type: 'seat',
+      id: 'e2ee',
+      title: 'Search runs where your keys live.',
+      lede: 'Your transcripts stay encrypted. Happier never builds a central cloud search index over your end-to-end encrypted sessions.',
+      people: [
+        { kind: 'person', id: 'you@happier', label: 'Your device', sub: 'Decrypts Chat Find' },
+        { kind: 'bot', id: 'scout', label: 'Your Machines', sub: 'Local index & ripgrep' },
+        { kind: 'empty', id: 'happier', label: 'Happier Cloud', sub: 'Zero cloud index' },
+      ],
+      vows: [
+        { title: 'On-device Chat Find', text: '⌘F decrypts and searches session transcripts strictly inside your device’s memory.' },
+        { title: 'Per-machine local fan-out', text: 'All-machines conversation search queries each online machine directly over an end-to-end encrypted connection, zero central server aggregation.' },
+        { title: 'Clear local-index disclosure', text: 'Opt-in daemon Memory Search keeps an unencrypted search index strictly on the machine you enable it on, never on Happier Cloud.' },
+      ],
+    },
+
+    /* Tabbed Feature Showcase */
+    {
+      type: 'tabs',
+      id: 'more-tabs',
+      title: 'It searches the rest, too.',
+      lede: 'Memory pages, saved prompts, issues and pull requests, on your computer and on your phone. Search reaches everything you keep in Happier, with the same ranking and the same clear scope everywhere.',
+      railLabel: 'Search & Find surfaces',
+      items: [
+        {
+          id: 'memory',
+          icon: 'database',
+          label: 'Memory pages',
+          title: 'Search the memory your agents keep',
+          text: 'Memory pages hold the decisions and notes your agents follow. Search covers all of it, including archived and expired facts, and understands code names, fixes typos, handles Chinese, Japanese and Korean, and filters by date.',
+          pic: { r11: 'bots/memory-K2', size: [2880, 1880], crop: [1560, 300, 1290, 656], alt: 'A Memory page for payments: decisions and notes, with the retry cap decision open showing its reason, who approved it and its history.' },
+        },
+        {
+          id: 'prompts',
+          icon: 'bookmark',
+          label: 'Saved prompts',
+          title: 'Find a prompt you wrote before with ⌃R',
+          text: 'Press ⌃R in any composer for your favourites, your prompt library and everything you sent before across sessions, decrypted on your device. Save a message as a prompt in two seconds.',
+          pic: { real: 'prompt-library-picker', crop: [546, 640, 1788, 1108], alt: 'The prompt picker above the composer, searching “test”: a favourite e2e prompt, two Library prompts and messages sent before in other sessions, with a preview of the selected prompt and Insert, Send now and Favourite shortcuts.' },
+        },
+        {
+          id: 'triage',
+          icon: 'issue',
+          label: 'Issues and pull requests',
+          title: 'Search issues and pull requests from ⌘K',
+          text: 'Find issues and pull requests from GitHub, GitLab, Linear, Jira, Sentry, PostHog and Happier Tasks right in Search, and add any other source with a plugin.',
+          pic: { r11: 'search/triage-search', size: [2880, 1800], crop: [510, 618, 1602, 888], alt: 'Pull requests and issues from GitHub, GitLab and Sentry in one list, each with why it is there.' },
+        },
+        {
+          id: 'phone',
+          icon: 'phone',
+          label: 'On your phone',
+          title: 'Search with one thumb on your phone',
+          text: 'The search field sits right above the keyboard, Find takes the place of the terminal key row when you need it, and one tap switches between session titles and conversations.',
+          pic: { r11: 'search/phone-find', size: [780, 1688], alt: 'Phone-native Chat Find bar positioned above the mobile keyboard.' },
+        },
+        {
+          id: 'settings',
+          icon: 'machines',
+          label: 'Settings',
+          title: 'Find any setting, search settings included',
+          text: 'Type “density” and you land on the row, with a ring round it. For Search itself you decide per machine: search on demand, which outside conversations to index (pick the agents, the last 30 days, 90 days, a year or everything, with or without tool output), live status for each source, and Clear index with approval.',
+          pic: { r11: 'search/search-settings', size: [2880, 1880], crop: [926, 136, 1476, 996], alt: 'Appearance settings opened from a search for “density”, with the Density row ringed.' },
+        },
+      ],
+    },
+
+    /* Full Feature Index */
     {
       type: 'gets',
       id: 'capabilities',
-      eyebrow: 'Search, Find, Next',
-      title: 'Search, Find, and Next: three keys that take you anywhere',
-      lede: 'Click any capability to jump straight to how it works.',
+      title: 'Three keys:<br>Search, Find and Next.',
+      lede: 'Everything they do. Pick one to jump to it.',
       items: [
         { icon: 'search', title: 'One search for everything (⌘K)', text: 'Sessions, messages, projects, files, text in files, commits, settings, commands and plugin results from one box, with recent items before you type.', href: '#travelling-query' },
         { icon: 'target', title: 'Your query travels with you', text: 'Opening any Search hit lands on the exact line or message with Find already pre-filled.', href: '#travelling-query' },
@@ -355,267 +515,11 @@ export default {
       ],
     },
 
-    /* 3. 5-Step Walkthrough: The Travelling Query */
-    {
-      type: 'walk',
-      id: 'travelling-query',
-      eyebrow: 'Never lose your place',
-      title: 'Type your query once and land on the exact line',
-      lede: 'Follow one search from the first keystroke to stepping through matches and jumping to the next waiting agent.',
-      beats: [
-        {
-          time: 'Step 1',
-          station: 'Open Search',
-          title: 'Press ⌘K to open Search',
-          text: 'It opens instantly on what you used recently, before you type a letter.',
-          pic: { r11: 'search/quick-open', size: [2880, 1880], crop: [400, 120, 2100, 1320], alt: 'Search open on recent and changed files with a preview of the selected file.' },
-        },
-        {
-          time: 'Step 2',
-          station: 'Type once',
-          title: 'Type once, search everywhere',
-          text: 'Sessions and files filter instantly, while messages, text in files, commits, pull requests and issues stream in as they are found.',
-          pic: { r11: 'search/search-inline', size: [2880, 1880], alt: 'Universal Search streaming local and remote hits across sessions, Text in files, commits, and issues.' },
-        },
-        {
-          time: 'Step 3',
-          station: 'Text in files',
-          title: 'Narrow to text in files',
-          text: 'Matches grouped by file, with the lines around each one, and switches for case and patterns.',
-          pic: { r11: 'search/search-textfiles', size: [2880, 1880], crop: [400, 120, 2100, 1340], alt: 'Text in files scope showing ripgrep hits grouped by file with 2-line context previews.' },
-        },
-        {
-          time: 'Step 4',
-          station: 'Land with Find',
-          title: 'Press Enter and land on the line',
-          text: 'The file opens at the exact line with Find already holding your search, so the next match is one key away.',
-          pic: { r11: 'search/search-landed', size: [2880, 1880], alt: 'Exact file and line opened with In-Surface Find already pre-seeded in memory.' },
-        },
-        {
-          time: 'Step 5',
-          station: 'Step & Next',
-          title: 'Step through matches, then jump to what is waiting',
-          text: 'Press ⌘G for each match, then ⌘⇧J to go straight to the next session waiting on you.',
-          pic: { r11: 'search/next-landed', size: [2880, 1880], alt: 'Next pending jump landing focused on the primary approval button of the oldest waiting agent.' },
-        },
-      ],
-    },
-
-    /* 4. Spotlights 1: Code Search, Guarded Replace & Symbols */
-    {
-      type: 'spotlights',
-      id: 'code-search',
-      label: 'Code search, guarded replace, and symbols',
-      items: [
-        {
-          id: 'quick-open',
-          flip: false,
-          eyebrow: 'Quick Open (⌘P)',
-          title: 'Jump to any file or stack-trace line with a live preview',
-          text: 'Press ⌘P to open Universal Search pre-scoped to workspace files. An empty query surfaces Recent and Changed (+/- diff stats) files immediately; type a filename, directory path, or pasted path:line:col to preview syntax-highlighted code side by side before opening.',
-          points: [
-            '<b>Scoped to your workspace and Home.</b> Recent files stay scoped to your current workspace and Home without mixing projects.',
-            '<b>Windows-safe path:line jumping.</b> Paste compiler or stack-trace paths directly into ⌘P and land on the exact line and column.',
-            '<b>Same engine, zero duplicate palettes.</b> Quick Open is simply a scoped lens over Universal Search, one mental model everywhere.',
-          ],
-          pic: { r11: 'search/quick-open', size: [2880, 1880], crop: [400, 120, 2100, 1320], alt: 'Quick Open showing Recent and Changed files with +/- diff stats and a side preview column.' },
-        },
-        {
-          id: 'replace-files',
-          flip: true,
-          eyebrow: 'Text in files (⌘⇧F) & Replace (⌘⇧H)',
-          title: 'Search every file, and replace across them with one Undo',
-          text: 'Run fast workspace text search with literal, case-sensitive, or regex matching on your workspace Machine. Arm Replace in files (⌘⇧H / Alt+Shift+H on web) to pick individual files or matches, inspect a unified diff preview, and apply single-line replacements safely, checking every file for changes before writing.',
-          points: [
-            '<b>Refuses dirty drafts &amp; concurrent edits.</b> Skips binary or unsaved dirty files and checks every file before writing so you never clobber an agent’s work.',
-            '<b>One-step Undo all.</b> Roll back a multi-file replacement cleanly in one step if anything looks off.',
-            '<b>Cancel anytime.</b> Stop large workspace searches or replacements mid-flight without freezing the UI.',
-          ],
-          pic: { r11: 'search/search-textfiles', size: [2880, 1880], crop: [400, 120, 2100, 1340], alt: 'Text in files ripgrep search grouped by file with context previews.' },
-        },
-        {
-          id: 'symbols-lsp',
-          flip: false,
-          eyebrow: 'Symbols (⌘⇧O) & Code Navigation',
-          title: 'Jump to any symbol, definition, or caller on demand',
-          text: 'Press ⌘⇧O to search project-wide symbols through your machine\'s on-demand language server, or fall back transparently to the active file\'s outline and Markdown headings (explicitly labelled with its filename, never faking project-wide coverage).',
-          points: [
-            '<b>Go to definition (F12) &amp; References (Shift+F12).</b> Inspect callers and references across the repo, with a plain text-match fallback when no language server is running.',
-            '<b>Call Hierarchy.</b> Trace incoming and outgoing callers directly from the code intelligence menu.',
-            '<b>Zero idle RAM tax.</b> Language servers start on first explicit navigation and shut down when documents close.',
-          ],
-          pic: { r11: 'search/quick-open-typed', size: [2880, 1880], crop: [400, 120, 2100, 1240], alt: 'Quick Open typed query showing symbol and line jump with syntax-highlighted preview.' },
-        },
-      ],
-    },
-
-    /* 5. Spotlights 2: In-Surface Find & Next Pending */
-    {
-      type: 'spotlights',
-      id: 'in-surface-find',
-      label: 'In-surface Find and Next pending jump',
-      items: [
-        {
-          id: 'surface-find',
-          flip: false,
-          eyebrow: 'One Find (⌘F / ⌘G)',
-          title: 'Find inside chats, diffs, PDFs, and terminals',
-          text: 'Press ⌘F anywhere in Happier for one consistent Find bar, never two overlapping bars. Chat Find decrypts and matches strictly on-device (loaded turns first, then on-demand older paging with Stop and Retry) and reveals collapsed tool output automatically.',
-          points: [
-            '<b>Review Find with Fold again.</b> Search across an entire multi-file review changeset, expand matching folded context automatically, and click Fold again when done.',
-            '<b>Editor &amp; terminal behavior.</b> The desktop editor uses its native Find widget (pre-seeded by Search); Terminal Find works in the web terminal and fallback mobile view (not native Ghostty or Termux yet).',
-            '<b>PDF &amp; mobile ready.</b> Search inside PDF documents, and on phones the Find bar swaps cleanly with the terminal key rail.',
-          ],
-          pic: { r11: 'search/chat-find', size: [2880, 1880], crop: [1000, 120, 1880, 1000], alt: 'In-Surface Chat Find searching decrypted conversation turns and revealing collapsed tool output.' },
-        },
-        {
-          id: 'next-pending',
-          flip: true,
-          eyebrow: 'Next (⌘⇧J / ⌥⇧J)',
-          title: 'Jump straight to the oldest agent waiting on your decision',
-          text: 'Running ten parallel agents? Click the N need you header pill, tap the post-answer Next pill above the composer, or press ⌘⇧J (⌥⇧J on web) to walk across every waiting question, permission request, and shared-editor approval in creation-time order, landing focused on the primary button.',
-          points: [
-            '<b>Keyboard-first triage.</b> Approve, answer, press Next, repeat, zero tab-hunting across sidebars.',
-            '<b>Phone amber capsule.</b> One-thumb Next capsule on mobile moves you through every waiting request while away from your desk.',
-            '<b>Includes shared approvals.</b> Surfaces waiting approvals on unopened shared sessions too so teammates aren’t left hanging.',
-          ],
-          pic: { r11: 'search/next-pill', size: [2880, 1880], crop: [800, 1040, 1700, 800], alt: 'Post-answer Next pill above the composer ready to jump to the next waiting agent.' },
-        },
-      ],
-    },
-
-    /* 6. Living Diagram: Native Agent Histories & All-Machines Fan-Out */
-    {
-      type: 'diagram',
-      id: 'native-history',
-      eyebrow: 'Conversations outside Happier',
-      title: 'Search your agents’ past conversations on every machine',
-      lede: 'Find months of terminal-native Claude Code, Codex, Antigravity, Cursor, or OpenCode sessions without vendor exports.',
-      model: NATIVE_HISTORY_MODEL,
-    },
-
-    /* Semantic memory: ask in your own words, choose how deep each machine remembers. */
-    {
-      type: 'spotlights',
-      id: 'memory',
-      label: 'Memory search across past conversations',
-      items: [
-        {
-          id: 'memory-ask',
-          eyebrow: 'Memory search',
-          title: 'Ask what you decided weeks ago, in your own words',
-          text: 'Type a question the way you would ask a teammate. Search looks through the conversations on every machine you choose, plus the memory your agents keep, and opens the session at the exact message.',
-          points: [
-            '<b>Finds what you meant.</b> Turn on meaning-based ranking and a search for “retry cap” also finds “five attempts with backoff”.',
-            '<b>Your agents use it too.</b> Agents recall past decisions with the same memory search instead of guessing.',
-            '<b>Honest coverage.</b> An offline machine is named, never counted as “no results”.',
-          ],
-          pic: { html: MEMORY_PALETTE, ar: 1.12, w: 560, alt: 'Search answering “where did we decide the retry cap for deploys?” across all machines: a Memory decision, three matching messages including one from outside Happier, two machines answered and one offline.' },
-        },
-        {
-          id: 'memory-settings',
-          flip: true,
-          eyebrow: 'Each machine remembers',
-          title: 'Choose how deep each machine remembers',
-          text: 'Every machine keeps its own index, built from the sessions it ran and, if you want, the conversations your agents had outside Happier. Nothing is copied to a shared server. Pick keyword search, deep search, or add meaning-based ranking with a model that runs right on the machine.',
-          points: [
-            '<b>No setup.</b> The ranking model downloads on first use; no Python or separate service to run.',
-            '<b>Or bring your own.</b> Point it at your own model or an OpenAI-compatible endpoint.',
-            '<b>Yours to clear.</b> Clear the index any time; it asks first and keeps your settings.',
-          ],
-          pic: { html: MEMORY_SETTINGS, ar: 0.86, w: 470, alt: 'Local memory search settings on build-box: memory search on, deep indexing, Claude Code and Codex conversations from the last 90 days, meaning-based ranking set to Balanced, memory hints off, and Clear index.' },
-        },
-      ],
-    },
-
-    /* 7. Bespoke Interactive Block: Where Does My Query Run? */
-    {
-      type: 'custom',
-      id: 'privacy-sim',
-      eyebrow: 'Where your data lives',
-      title: 'See where your text is decrypted and what leaves your devices',
-      lede: 'Search can work three ways. Pick one to see exactly what it stores, where, and what travels over the network.',
-      html: privacySimHTML(),
-      mount: mountPrivacySim,
-    },
-
-    /* 8. Tabbed Feature Showcase */
-    {
-      type: 'tabs',
-      id: 'more-tabs',
-      eyebrow: 'More across Search & Find',
-      title: 'Memory pages, saved prompts, issues and search on your phone',
-      lede: 'Search reaches everything you keep in Happier, with the same ranking and the same clear scope everywhere.',
-      railLabel: 'Search & Find surfaces',
-      items: [
-        {
-          id: 'memory',
-          icon: 'database',
-          label: 'Memory pages',
-          title: 'Search the memory your agents keep',
-          text: 'Memory pages hold the decisions and notes your agents follow. Search covers all of it, including archived and expired facts, and understands code names, fixes typos, handles Chinese, Japanese and Korean, and filters by date.',
-          pic: { r11: 'bots/memory-K2', size: [2880, 1880], crop: [560, 0, 2320, 1500], alt: 'A Memory page for payments: decisions and notes, with the retry cap decision open showing its reason, who approved it and its history.' },
-        },
-        {
-          id: 'prompts',
-          icon: 'bookmark',
-          label: 'Saved prompts',
-          title: 'Find a prompt you wrote before with ⌃R',
-          text: 'Press ⌃R in any composer for your favourites, your prompt library and everything you sent before across sessions, decrypted on your device. Save a message as a prompt in two seconds.',
-          pic: { real: 'prompt-library-picker', crop: [546, 640, 1788, 1108], alt: 'The prompt picker above the composer, searching “test”: a favourite e2e prompt, two Library prompts and messages sent before in other sessions, with a preview of the selected prompt and Insert, Send now and Favourite shortcuts.' },
-        },
-        {
-          id: 'triage',
-          icon: 'issue',
-          label: 'Issues and pull requests',
-          title: 'Search issues and pull requests from ⌘K',
-          text: 'Find issues and pull requests from GitHub, GitLab, Linear, Jira, Sentry, PostHog and Happier Tasks right in Search, and add any other source with a plugin.',
-          pic: { r11: 'search/triage-search', size: [1440, 900], alt: 'PRs, Issues, and plugin search providers inside Universal Search.' },
-        },
-        {
-          id: 'phone',
-          icon: 'phone',
-          label: 'On your phone',
-          title: 'Search with one thumb on your phone',
-          text: 'The search field sits right above the keyboard, Find takes the place of the terminal key row when you need it, and one tap switches between session titles and conversations.',
-          pic: { r11: 'search/phone-find', size: [780, 1688], alt: 'Phone-native Chat Find bar positioned above the mobile keyboard.' },
-        },
-        {
-          id: 'settings',
-          icon: 'machines',
-          label: 'Search settings',
-          title: 'Decide what each machine searches',
-          text: 'Per machine: search on demand, which outside conversations to index (pick the agents, the last 30 days, 90 days, a year or everything, with or without tool output), live status for each source, and Clear index with approval.',
-          pic: { r11: 'search/search-settings', size: [1440, 940], alt: 'Settings Search screen with per-machine toggles, native Agent picker, and live per-source status.' },
-        },
-      ],
-    },
-
-    /* 9. Empty-Seat Encryption Band */
-    {
-      type: 'seat',
-      id: 'e2ee',
-      eyebrow: 'Search comes to your machines',
-      title: 'Your transcripts stay encrypted: search runs where your keys live',
-      lede: 'Happier never builds a central cloud search index over your end-to-end encrypted sessions.',
-      people: [
-        { kind: 'person', id: 'you@happier', label: 'Your device', sub: 'Decrypts Chat Find' },
-        { kind: 'bot', id: 'scout', label: 'Your Machines', sub: 'Local index & ripgrep' },
-        { kind: 'empty', id: 'happier', label: 'Happier Cloud', sub: 'Zero cloud index' },
-      ],
-      vows: [
-        { title: 'On-device Chat Find', text: '⌘F decrypts and searches session transcripts strictly inside your device’s memory.' },
-        { title: 'Per-machine local fan-out', text: 'All-machines conversation search queries each online machine directly over an end-to-end encrypted connection, zero central server aggregation.' },
-        { title: 'Clear local-index disclosure', text: 'Opt-in daemon Memory Search keeps an unencrypted search index strictly on the machine you enable it on, never on Happier Cloud.' },
-      ],
-    },
-
-    /* 10. Everything Else */
+    /* Everything Else */
     {
       type: 'extras',
       id: 'everything-else',
-      eyebrow: 'More built into Search & Find',
-      title: 'Fast navigation across every corner of Happier',
+      title: 'Quick ways around Happier.',
       items: [
         { icon: 'search', title: 'Session-list search escalation', text: 'Filter your session list and press one button to Search everything for that query.' },
         { icon: 'apps', title: 'Saved Spaces & list filters', text: 'Jump between Spaces with Ctrl/Alt+1..9 and toggle filters with Alt+F.' },
@@ -632,12 +536,11 @@ export default {
       ],
     },
 
-    /* 11. Under the Hood */
+    /* Under the Hood */
     {
       type: 'ledger',
       id: 'under-the-hood',
-      eyebrow: 'Under the hood',
-      title: 'How search finds results and reads your agents’ history',
+      title: 'How search finds things.',
       rows: [
         {
           title: 'One search box for everything',
@@ -649,7 +552,7 @@ export default {
             ['Memory', 'The same memory search for you, your agents and voice'],
             ['Clarity', 'Offline, Needs an update, and Partial results surfaced explicitly'],
           ],
-          pic: { r11: 'search/search-inline', size: [2880, 1880], alt: 'Universal Search streaming local and remote domains independently.' },
+          pic: { r11: 'search/search-inline-ok', size: [2880, 1880], crop: [806, 198, 1268, 892], alt: 'Universal Search streaming local and remote domains independently.' },
           cap: 'Results stream in from every source, local first.',
         },
         {
@@ -662,7 +565,7 @@ export default {
             ['Not included', 'Custom external agents; CodeRabbit and DeepSec are searched through their Happier sessions'],
             ['Default', 'Off, with no agents selected, until you turn it on per machine'],
           ],
-          pic: { r11: 'search/history-results', size: [1440, 940], alt: 'Native Agent history search results across machines.' },
+          pic: { r11: 'search/history-local', size: [2880, 1880], crop: [441, 200, 2000, 1200], mcrop: [441, 680, 1230, 565], alt: 'Conversations from Claude Code and Codex found on MacBook Pro.' },
           cap: `History from ${NATIVE_HISTORY_AGENT_COUNT} supported coding agents, off by default until opted in per machine.`,
         },
         {
@@ -694,13 +597,16 @@ export default {
       ],
     },
 
-    /* 12. FAQ */
+    /* FAQ */
     {
       type: 'faq',
       id: 'faq',
-      eyebrow: 'Questions',
-      title: 'Frequently asked questions',
+      title: 'Questions about Search',
       items: [
+        [
+          'Why are some of my old Claude Code conversations gone?',
+          'Claude Code deletes its local conversations after 30 days unless you tell it otherwise. In Happier you can choose a longer time or Never for each computer, and keep single conversations for another round. What it has already deleted can’t be brought back.',
+        ],
         [
           'Does Happier index my end-to-end encrypted sessions on a server?',
           'No. Happier has no central cloud search index over encrypted sessions. Chat Find (⌘F) runs strictly in your device\'s memory, and All-machines conversation search fans out client-side to your online machines over an end-to-end encrypted connection.',
@@ -727,20 +633,19 @@ export default {
         ],
         [
           'Does Terminal Find work in every terminal renderer?',
-          'Terminal Find (⌘F) works in the web terminal and fallback mobile terminal. Native Ghostty and Termux mobile terminal views do not support Find yet, and the desktop editor uses its own built-in Find widget.',
+          'Terminal Find (⌘F) works in the web terminal and fallback mobile terminal. Native Ghostty and Termux mobile terminal views do not support Find, and the desktop editor uses its own built-in Find widget.',
         ],
         [
           'Which Search & Find features can I use today?',
-          'Session filtering, jumping between turns and pins, and Memory are in the current stable release. Universal Search (⌘K), Find (⌘F), Quick Open (⌘P), Replace (⌘⇧H), Symbols (⌘⇧O), coding agent history search, Prompt Picker (⌃R), and Next (⌘⇧J) are in the preview release.',
+          'Session filtering, jumping between turns and pins, and Memory are in the current stable release. Universal Search (⌘K), Find (⌘F), Quick Open (⌘P), Replace (⌘⇧H), Symbols (⌘⇧O), coding agent history search, Prompt Picker (⌃R), and Next (⌘⇧J) are in the 0.3 Alpha.',
         ],
       ],
     },
   ],
 
-  /* 13. Close */
   close: {
-    title: 'One keystroke from any line, chat, or waiting agent',
-    text: `Join the 0.3 alpha for Universal Search, In-Surface Find, ${NATIVE_HISTORY_AGENT_COUNT} native Agent histories, and #0-3-alpha on Discord.`,
+    title: 'It’s in there somewhere.<br>Go and find it.',
+    text: `Join the 0.3 Alpha for Universal Search, Find and the history of ${NATIVE_HISTORY_AGENT_COUNT} coding agents, and say hello in #0-3-alpha on Discord.`,
     gaTitle: 'One keystroke from any line, chat, or waiting agent',
     gaText: `Install Happier for Universal Search, ${NATIVE_HISTORY_AGENT_COUNT} native Agent histories, and In-Surface Find.`,
   },

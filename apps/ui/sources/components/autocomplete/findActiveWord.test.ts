@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { formatInlineReferenceTokenV1, scanInlineReferenceTokensV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import type { ComposerSuggestionKindId } from './composerSuggestionKinds';
 import { findActiveWord } from './findActiveWord';
 
@@ -437,6 +438,19 @@ describe('findActiveWord input methods (plan 7.3)', () => {
             expect(findActiveWord(content, { start: cursor, end: cursor }, ALL_KINDS, references)).toBeUndefined();
         }
         expect(findActiveWord(content, { start: content.length, end: content.length }, ALL_KINDS, references)?.word).toBe('@next');
+    });
+
+    it('ends an unfinished quoted completion before a bound reference and its trailing text', () => {
+        const reference = formatInlineReferenceTokenV1({ label: 'Keep me', ref: 'file:src/keep.ts' });
+        const prefix = 'Open @"partial file ';
+        const suffix = ' and explain why';
+        const content = prefix + reference + suffix;
+        const references = scanInlineReferenceTokensV1(content);
+        expect(references).toHaveLength(1);
+        const cursor = prefix.length - 1;
+        const active = findActiveWord(content, { start: cursor, end: cursor }, ALL_KINDS, references);
+        expect(active?.activeWord).toBe('@"partial file');
+        expect(content.slice(active?.endOffset)).toBe(reference + suffix);
     });
 
     it('resolves offsets in UTF-16 code units when the token contains astral characters', () => {

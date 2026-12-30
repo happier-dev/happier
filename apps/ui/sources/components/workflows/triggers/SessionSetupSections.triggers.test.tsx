@@ -93,10 +93,17 @@ const configureWorkflowSocket: Parameters<typeof installDisconnectedServerSocket
 };
 installDisconnectedServerSocketBoundary(configureWorkflowSocket);
 
-const { SessionHabitsSection, SessionSetupSections } =
+const { SessionAutomationsRow, SessionHabitsSection, SessionSetupSections } =
   await import('@/components/sessions/work/SessionSetupSections');
 const { SessionWorkComingUp } = await import('@/components/sessions/work/SessionWorkComingUp');
 const { SessionAutomationsPane } = await import('@/components/sessions/panes/SessionAutomationsPane');
+const { PaneHeaderSlotProvider, PaneHeaderSlotScope, usePublishedPaneHeaderContent } = await import('@/components/appShell/panes/paneHeaderSlot');
+
+/** The header above the pane, reading what the Automations tab publishes. */
+function AutomationsPaneHeaderLine() {
+  const line = usePublishedPaneHeaderContent('automations')?.line;
+  return <>{line?.segments.map(segment => typeof segment === 'string' ? segment : segment.text).join(' · ') ?? null}</>;
+}
 
 function SessionInfoSetup(props: Readonly<{ sessionId: string; offlineStatedAbove?: boolean }>) {
   const session = useSessionViewShellSession(props.sessionId, home.serverId);
@@ -176,6 +183,7 @@ let workflowInventory = WorkflowDefinitionListResultV1Schema.parse({ definitions
 let runListInputs: unknown[] = [];
 let subjectQueries: unknown[] = [];
 const contextAttachmentsBySession = new Map<string, WorkflowAttachedTriggerV1[]>();
+let attachmentContinuation: { cursor: string; rows: WorkflowAttachedTriggerV1[]; respondAfter?: Promise<void> } | null = null;
 
 /** The Home returns direct Session attachments and inherited all-Session Account habits. */
 function attachedTo(sessionId: string) {
@@ -186,7 +194,7 @@ function attachedTo(sessionId: string) {
     enabled: row.enabled && trigger.enabled, revision: trigger.revision,
     summary: trigger.kind === 'schedule'
       ? { kind: 'schedule' as const, schedule: trigger.schedule, remainingOccurrences: null }
-      : { kind: 'sessionLifecycle' as const, events: ['parentTurnCompleted' as const] },
+      : { kind: 'sessionLifecycle' as const, events: trigger.kind === 'sessionLifecycle' ? trigger.events : ['parentTurnCompleted' as const] },
     setUpBy: { accountId: fixtureAccountId, displayName: 'Owner' },
   })));
 }
@@ -197,9 +205,13 @@ const automationHttp = vi.fn(async (url: URL, init?: RequestInit): Promise<Respo
   if (body !== null && 'subject' in body) {
     if (failAutomationReads) return Response.json({ error: 'temporarily_unavailable' }, { status: 503 });
     subjectQueries.push(body.subject);
+    const continuation = attachmentContinuation && body.cursor === attachmentContinuation.cursor
+      ? attachmentContinuation : null;
+    await continuation?.respondAfter;
     return Response.json(AutomationDefinitionListResponseSchema.parse({ automations: [],
-      attached: [...attachedTo(body.subject.sessionId), ...(contextAttachmentsBySession.get(body.subject.sessionId) ?? [])],
-      nextCursor: null, skippedNotSharedCount: 0 }));
+      attached: continuation ? continuation.rows
+        : [...attachedTo(body.subject.sessionId), ...(contextAttachmentsBySession.get(body.subject.sessionId) ?? [])],
+      nextCursor: continuation ? null : attachmentContinuation?.cursor ?? null, skippedNotSharedCount: 0 }));
   }
   const detailQuery = body === null ? null : AutomationDefinitionDetailsRequestSchema.parse(body);
   if ((method === 'GET' || detailQuery !== null) && failAutomationReads) return Response.json({ error: 'temporarily_unavailable' }, { status: 503 });
@@ -239,11 +251,17 @@ const automationHttp = vi.fn(async (url: URL, init?: RequestInit): Promise<Respo
   if (!row) return Response.json({ error: 'not_found' }, { status: 404 });
   if (method === 'PUT') {
     const input = AutomationDefinitionReconcileRequestSchema.parse(JSON.parse(String(init?.body)));
-    const updated = AutomationDefinitionDetailSchema.parse({ ...row, templateVersion: row.templateVersion + 1,
-      enabled: input.enabled ?? row.enabled, executionRecipe: input.executionRecipe ?? row.executionRecipe,
+    const templateVersion = row.templateVersion + 1;
+    const executionRecipe = input.executionRecipe ?? (row.executionRecipe && { ...row.executionRecipe, templateVersion });
+    const updated = AutomationDefinitionDetailSchema.parse({ ...row, templateVersion,
+      enabled: input.enabled ?? row.enabled, executionRecipe,
       triggers: row.triggers.map(trigger => {
         const patch = input.triggers.find(item => item.kind === 'existing' && item.triggerId === trigger.id);
-        return patch?.kind === 'existing' ? { ...trigger, enabled: patch.enabled ?? trigger.enabled } : trigger;
+        if (patch?.kind !== 'existing') return trigger;
+        if (patch.trigger?.kind === 'sessionLifecycle') return createWorkflowAutomationTriggerDetailFixture(id, {
+          triggerId: trigger.id, trigger: { ...patch.trigger, enabled: patch.enabled ?? trigger.enabled },
+        }, trigger.revision + 1);
+        return { ...trigger, enabled: patch.enabled ?? trigger.enabled };
       }),
     });
     rows = rows.map(candidate => candidate.id === id ? updated : candidate);
@@ -262,6 +280,7 @@ function answer(sets: readonly WorkflowTriggerSetV1[]) {
     executionRecipe: AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({ v: 2, templateVersion: set.revision,
       workflow: { t: 'plain', v: AutomationStoredWorkflowDefinitionV2Schema.parse({ workspace: { directory: '/repo' },
         executionTarget: { kind: 'session' },
+        ...(set.context?.inputs ? { inputs: set.context.inputs } : {}),
         ...(set.target?.kind === 'workflow' ? {} : { inlineDefinition: set.target?.kind === 'inline' ? set.target.definition : definition }) }) }, triggerEvidence: null }), triggers: set.triggers.map(trigger => trigger.kind === 'sessionLifecycle'
         ? createWorkflowAutomationTriggerDetailFixture(set.automationId, { triggerId: trigger.id, trigger: {
             kind: trigger.kind, enabled: trigger.enabled, ...(trigger.subject === undefined ? {} : { subject: trigger.subject }),
@@ -309,6 +328,7 @@ beforeEach(async () => {
   runListInputs = [];
   subjectQueries = [];
   contextAttachmentsBySession.clear();
+  attachmentContinuation = null;
   machineRow = createPlainMachineRowFixture({ id: 'machine-a', accountId: fixtureAccountId,
     machine: createMachineFixture({ id: 'machine-a', activeAt: Date.now(), accessClass: 'full' }) });
   fixtureSession = createSessionFixture({ id: 'session-1', serverId: home.serverId, active: true,
@@ -576,6 +596,115 @@ describe('the Session Info page Automations section', () => {
     await vi.waitFor(() => expect(screen.findByTestId('subject-triggers-empty')).not.toBeNull());
   });
 
+  it.each(['first', 'later'] as const)('opens a read-only Automation from the %s Coming up page', async page => {
+    const workflowId = 'builtin:review-and-converge';
+    const attachment = {
+      automationId: 'shared-set', triggerId: 'shared-trigger', workflowDefinitionId: workflowId,
+      relation: 'context', enabled: true, revision: 1,
+      summary: { kind: 'sessionLifecycle', events: ['parentTurnCompleted'] },
+      setUpBy: { accountId: 'other-account', displayName: 'Shared by a teammate' },
+    };
+    const shared = WorkflowAttachedTriggerV1Schema.parse(attachment);
+    contextAttachmentsBySession.set('session-1', page === 'first' ? [shared] : [
+      WorkflowAttachedTriggerV1Schema.parse({ ...attachment, automationId: 'disabled-set', triggerId: 'disabled-trigger', enabled: false }),
+    ]);
+    if (page === 'later') attachmentContinuation = { cursor: 'next-page', rows: [shared] };
+    const { router } = await import('expo-router');
+    const push = vi.mocked(router.push);
+    push.mockClear();
+
+    const work = await renderScreen(<InjectedAuthProvider credentials={workflowHttp.credentials}>
+      <AppPaneProvider><ItemList>
+        <SessionWorkComingUp sessionId="session-1" serverId={home.serverId} />
+      </ItemList></AppPaneProvider>
+    </InjectedAuthProvider>);
+    const comingUpRow = 'session-work-coming-up:shared-set';
+    await vi.waitFor(() => expect(work.findByTestId(comingUpRow)).not.toBeNull());
+    expect(work.findByTestId('session-work-coming-up:disabled-set')).toBeNull();
+    await work.pressByTestIdAsync(comingUpRow);
+    const href = push.mock.lastCall?.[0];
+    if (typeof href !== 'string') throw new Error('Expected the Session Automations route from Coming up');
+    const query = new URL(href, 'https://app.test').searchParams;
+    expect(query.get('trigger')).toBe(shared.automationId);
+    expect(query.get('triggerId')).toBe(shared.triggerId);
+    routeParams.current = Object.fromEntries(query);
+    await work.unmount();
+
+    await renderScreen(<SessionAutomationsTestPane />);
+    await vi.waitFor(() => expect(push).toHaveBeenLastCalledWith({
+      pathname: '/workflows/[id]', params: { id: workflowId, serverId: home.serverId },
+    }));
+  });
+
+  it.each(['Info', 'Automations'] as const)('shows the complete %s total after a cold attachment read', async surface => {
+    const attachment = {
+      automationId: 'shared-set', workflowDefinitionId: null, relation: 'context', enabled: true, revision: 1,
+      summary: { kind: 'sessionLifecycle', events: ['parentTurnCompleted'] },
+      setUpBy: { accountId: 'other-account', displayName: 'Shared by a teammate' },
+    };
+    const completedAt = '2026-10-01T09:00:00.000Z';
+    contextAttachmentsBySession.set('session-1', [
+      WorkflowAttachedTriggerV1Schema.parse({ ...attachment, triggerId: 'first-page', lastRun: {
+        id: 'failed-run', state: 'failed', createdAt: completedAt, startedAt: completedAt,
+        workflowCustodyState: null, attentionRequired: true, failureUnseen: true, invocationAttentionRequired: false,
+      } }),
+    ]);
+    const continuation = createDeferred<void>();
+    attachmentContinuation = { cursor: 'next-page', rows: [
+      WorkflowAttachedTriggerV1Schema.parse({ ...attachment, triggerId: 'second-page' }),
+      WorkflowAttachedTriggerV1Schema.parse({ ...attachment, triggerId: 'disabled', enabled: false }),
+    ], ...(surface === 'Info' ? { respondAfter: continuation.promise } : {}) };
+    if (surface === 'Info') {
+      const { SessionInfoBody } = await import('@/components/sessions/info/SessionInfoBody');
+      const { MainAppTabStateProvider } = await import('@/components/navigation/mobile/chrome/MainAppTabStateProvider');
+      const { CurrentUiContextProvider } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+      const info = (presented: boolean) => <InjectedAuthProvider credentials={workflowHttp.credentials}>
+        <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
+          <PluginSurfaceFocusEligibilityProvider active={presented}>
+            <SessionInfoBody address={{ sessionId: 'session-1', serverId: home.serverId }}
+              presentation="pane" onRequestClose={() => {}} />
+          </PluginSurfaceFocusEligibilityProvider>
+        </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
+      </InjectedAuthProvider>;
+      const requestedCursors = () => automationHttp.mock.calls.flatMap(([url, init]) => {
+        if (url.pathname !== '/v3/automations/query') return [];
+        const query = JSON.parse(String(init?.body));
+        return query.subject?.sessionId === 'session-1' ? [query.cursor] : [];
+      });
+      const screen = await renderScreen(info(false));
+      try {
+        await flushHookEffects();
+        expect(requestedCursors()).toEqual([]);
+        await screen.update(info(true));
+        await vi.waitFor(() => expect(screen.findByTestId('session-info-automations-summary')).not.toBeNull());
+        const summaryDetail = () => screen.findAllByProps({ testID: 'session-info-automations-summary' })
+          .find(node => typeof node.props.detail === 'string')?.props.detail;
+        expect(summaryDetail()).toBeUndefined();
+        await vi.waitFor(() => expect(requestedCursors()).toEqual([undefined, 'next-page']));
+        expect(summaryDetail()).toBeUndefined();
+        await act(async () => continuation.resolve());
+        await vi.waitFor(() => {
+          expect(summaryDetail()).toContain('sessionWork.comingUp.enabledCount(count=2)');
+          expect(summaryDetail()).toContain('sessionWork.comingUp.failedCount(count=1)');
+        });
+        expect(requestedCursors()).toEqual([undefined, 'next-page']);
+      } finally {
+        continuation.resolve();
+        await screen.unmount();
+      }
+      return;
+    }
+
+    const pane = await renderScreen(<PaneHeaderSlotProvider>
+      <AutomationsPaneHeaderLine />
+      <PaneHeaderSlotScope slotKey="automations"><SessionAutomationsTestPane /></PaneHeaderSlotScope>
+    </PaneHeaderSlotProvider>);
+    await vi.waitFor(() => expect(pane.findByTestId('subject-triggers-more')).not.toBeNull());
+    expect(pane.getTextContent()).not.toContain('sessionWork.comingUp.enabledCount');
+    await pane.pressByTestIdAsync('subject-triggers-more');
+    await vi.waitFor(() => expect(pane.getTextContent()).toContain('sessionWork.comingUp.enabledCount(count=2)'));
+  });
+
   it('shares the admitted failures with Work even when inherited triggers group into one editor row', async () => {
     const attachment = {
       automationId: 'set-1', workflowDefinitionId: null, relation: 'context', enabled: true, revision: 1,
@@ -593,7 +722,7 @@ describe('the Session Info page Automations section', () => {
     const openEditor = vi.fn();
     const screen = await renderScreen(<InjectedAuthProvider credentials={workflowHttp.credentials}>
       <AppPaneProvider><ItemList>
-        <SessionHabitsSection sessionId="session-1" serverId={home.serverId} onOpenEditor={openEditor} />
+        <SessionAutomationsRow sessionId="session-1" serverId={home.serverId} onPress={openEditor} />
         <SessionWorkComingUp sessionId="session-1" serverId={home.serverId} onOpenAutomations={openEditor} />
       </ItemList></AppPaneProvider>
     </InjectedAuthProvider>);
@@ -608,6 +737,27 @@ describe('the Session Info page Automations section', () => {
     expect(reads.filter(read => 'subject' in read)).toEqual([expect.objectContaining({ subject: expect.objectContaining({ kind: 'session', sessionId: 'session-1' }) })]);
     await screen.pressByTestIdAsync('session-work-coming-up:all');
     expect(openEditor).toHaveBeenCalledOnce();
+  });
+  it('closes Setup with Automations as the last row, saying None when the Session has none', async () => {
+    const openAutomations = vi.fn();
+    function Setup() {
+      const session = useSessionViewShellSession('session-1', home.serverId);
+      return session ? <SessionSetupSections session={session} serverId={home.serverId} onOpenAutomations={openAutomations} /> : null;
+    }
+    const screen = await renderScreen(<InjectedAuthProvider credentials={workflowHttp.credentials}>
+      <AppPaneProvider><ItemList><Setup /></ItemList></AppPaneProvider>
+    </InjectedAuthProvider>);
+    try {
+      const rowIds = () => screen.findByTestId('session-setup')!.findAll(node => typeof node.props.testID === 'string')
+        .map(node => String(node.props.testID));
+      await vi.waitFor(() => expect(rowIds()).toContain('session-info-automations-summary'));
+      expect(rowIds().indexOf('session-info-automations-summary')).toBeGreaterThan(rowIds().lastIndexOf('session-setup-role-value'));
+      expect(rowIds().at(-1)).toMatch(/^session-info-automations-summary/);
+      await vi.waitFor(() => expect(screen.findAllByProps({ testID: 'session-info-automations-summary' })
+        .find(node => typeof node.props.detail === 'string')?.props.detail).toBe('sessionPages.info.automationsNone'));
+      await screen.pressByTestIdAsync('session-info-automations-summary');
+      expect(openAutomations).toHaveBeenCalledOnce();
+    } finally { await screen.unmount(); }
   });
   it('profiles an empty Session among Account Habits and publishes no work for unchanged read results', async () => {
     const { resetWorkflowLibraryReadsForTests } = await import('@/components/workflows/library/workflowLibraryReads');
@@ -1161,33 +1311,39 @@ describe('the Session Info page Automations section', () => {
     expect(automationHttp.mock.calls.some(([url, init]) => url.pathname === '/v3/automations' && init?.method === 'POST')).toBe(false);
   });
 
-  it('does not offer Each commit without a published Session-bound after-commit producer', async () => {
-    const { findActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
-    const { serializeActionSpec } = await import('@happier-dev/protocol/actions/actionCatalog');
-    const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
-    const { buildResourceWorkflowTriggerStartOptions } = await import('./workflowTriggerStarts');
-    const { projectWorkflowHostActionSpecs } = await import('../presentation/workflowActionCatalog');
-    const commit = findActionSpec(RPC_METHODS.SCM_COMMIT_CREATE);
-    if (!commit) throw new Error('The published commit Action must exist');
-    // Generic after-Action settlement is live. The Session binder has not published
-    // a Session operand for this Action, so it cannot start this Session's habit.
-    const published = serializeActionSpec(commit, { includeOutputSchema: false });
-    expect(published.automation?.after).toBe(true);
-    expect(published.automation?.subjectKinds).not.toContain('session');
-    expect(buildResourceWorkflowTriggerStartOptions({
-      subject: { kind: 'session', serverId: home.serverId, sessionId: 'session-1' },
-      actions: projectWorkflowHostActionSpecs([commit], undefined, 'automation'), events: [], machineId: 'machine-a',
-    })).toEqual([]);
-
-    answer([]);
+  it('replaces the timing of the existing Session habit between Each turn and Each commit', async () => {
+    const ref = 'builtin:review-and-converge';
+    const trigger = lifecycleTrigger('trig-1', true);
+    const reviewers = [{ kind: 'engine', engineId: 'coderabbit' }];
+    answer([WorkflowTriggerSetV1Schema.parse({
+      ...triggerSet([trigger]), target: { kind: 'workflow', ref },
+      context: { executionTarget: { kind: 'session' }, inputs: { reviewers } },
+    })]);
+    const original = rows[0]?.triggers[0];
+    const recipe = rows[0]?.executionRecipe;
+    if (original?.kind !== 'sessionLifecycle' || !original.subjectKey || recipe?.v !== 2) {
+      throw new Error('Review habit fixture requires a bound Session and a stored workflow recipe');
+    }
     const screen = await renderScreen(<SessionInfoSetup sessionId="session-1" />);
-    await vi.waitFor(() => expect(screen.findByTestId('review-habit:off')?.props.accessibilityState).toMatchObject({ checked: true }));
-    expect(screen.findByTestId('review-habit:eachCommit')).toBeNull();
+    await vi.waitFor(() => expect(screen.findByTestId('review-habit:eachTurn')?.props.accessibilityState).toMatchObject({ checked: true }));
+    expect(screen.findByTestId('review-habit:eachCommit')).not.toBeNull();
+    await screen.pressByTestIdAsync('review-habit:eachCommit');
+    await vi.waitFor(() => expect(screen.findByTestId('review-habit:eachCommit')?.props.accessibilityState).toMatchObject({ checked: true }));
+    expect(rows[0]?.triggers).toMatchObject([{
+      id: 'trig-1', enabled: true, events: ['turnCommitted'],
+      subjectKind: 'session', subjectKey: original.subjectKey, policy: trigger.policy,
+    }]);
+    expect(rows[0]?.triggers[0]).not.toHaveProperty('filter');
+
     await screen.pressByTestIdAsync('review-habit:eachTurn');
-    await settle();
-    expect(screen.findByTestId('review-habit-reviewer-setup')).not.toBeNull();
-    expect(screen.findByTestId('review-habit:eachCommit')).toBeNull();
-    expect(automationHttp.mock.calls.some(([url, init]) => url.pathname === '/v3/automations' && init?.method === 'POST')).toBe(false);
+    await vi.waitFor(() => expect(screen.findByTestId('review-habit:eachTurn')?.props.accessibilityState).toMatchObject({ checked: true }));
+    expect(rows[0]?.triggers).toMatchObject([{
+      id: 'trig-1', enabled: true, events: ['parentTurnCompleted'],
+      subjectKind: 'session', subjectKey: original.subjectKey, policy: trigger.policy,
+      filter: { v: 1, all: [{ op: 'eq', field: '/changedFiles', value: true }] },
+    }]);
+    expect(rows[0]?.executionRecipe).toMatchObject({ workflow: recipe.workflow });
+    expect(rows).toHaveLength(1);
   });
 
   it('opens the first automation builder from an empty Automations pane', async () => {

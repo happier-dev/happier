@@ -15,6 +15,7 @@ export type PruneLogsParams = Readonly<{
   maxTotalBytes?: number;
   keepPath?: string;
   keepPaths?: readonly string[];
+  resolveKeepPaths?: (matchingNames: readonly string[]) => readonly string[];
   measure?: (paths: readonly string[]) => Promise<ReadonlyMap<string, number>>;
   beforeEffect?: () => Promise<void>;
 }>;
@@ -39,13 +40,17 @@ export async function pruneLogs(params: PruneLogsParams): Promise<PruneLogsResul
     const result: { pruned: number; freedBytes: number; oldestRemainingAtMs: number | null; failures: { path: string; error: unknown }[] } = {
       pruned: 0, freedBytes: 0, oldestRemainingAtMs: null, failures: [],
     };
-    const keepPaths = new Set([...(params.keepPaths ?? []), ...(params.keepPath ? [params.keepPath] : [])].map(path => resolve(path)));
     let names: string[];
     try { names = await readdir(params.dir); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return result; throw error; }
     const entries = names
       .filter((entry) => entry.endsWith(params.suffix))
       .filter((entry) => !params.excludeSuffix || !entry.endsWith(params.excludeSuffix))
       .sort(sortNewestFirst);
+    const keepPaths = new Set([
+      ...(params.keepPaths ?? []),
+      ...(params.keepPath ? [params.keepPath] : []),
+      ...(params.resolveKeepPaths?.(entries) ?? []),
+    ].map(path => resolve(path)));
 
     const normalizedKeepCount = params.keepCount !== undefined ? normalizeKeepCount(params.keepCount) : undefined;
     const inspected = await mapWithConcurrency(entries, PRUNE_LOG_STAT_CONCURRENCY, async (name, index) => {
@@ -96,7 +101,14 @@ export async function pruneLogs(params: PruneLogsParams): Promise<PruneLogsResul
       result.oldestRemainingAtMs = Math.min(result.oldestRemainingAtMs ?? Infinity, entry.mtimeMs);
     }
     if (candidates.length) await params.beforeEffect?.();
-    const measured = candidates.length && params.measure ? await params.measure(candidates.map(candidate => candidate.path)) : undefined;
+    let measured: ReadonlyMap<string, number> | undefined;
+    if (candidates.length && params.measure) {
+      try { measured = await params.measure(candidates.map(candidate => candidate.path)); }
+      catch (error) {
+        if (error instanceof Error && error.name === 'AbortError') throw error;
+        result.failures.push({ path: params.dir, error });
+      }
+    }
     for (const candidate of candidates) {
       try {
         await removeStoragePath(candidate.path, { allowedRoot: params.dir, expectedIdentity: candidate.identity,

@@ -1,7 +1,13 @@
+import { spawn } from 'node:child_process';
 import { describe, expect, it, vi } from 'vitest';
 import { mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { Readable } from 'node:stream';
+import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
+import { prepareSessionMcpLocalTransport } from '@/mcp/runtime/sessionMcpLocalTransport';
+import { authorizeResolvedProjectExecLaunchForHost } from '@/plugins/runtime/invocation/services/exec';
+import { withTempDir } from '@/testkit/fs/tempDir';
 
 import { createManagedServiceDurabilityOwner } from '@/plugins/runtime/invocation/services/managedServiceDurability';
 import { createDaemonManagedServiceEndpointReadOwner } from '@/plugins/runtime/invocation/services/daemonManagedServiceEndpointReadOwner';
@@ -12,7 +18,8 @@ import {
     resolveOpenCodeAttachReachability,
 } from '../../../../../packages/plugins/opencode/src/agent/surfaces/sessions/attach/descriptor';
 
-import { createProviderCliAttachSurface, probeLocalSocket } from './providerCliAttach';
+import { logger } from '@/ui/logger';
+import { attachObservedNativeClient, createProviderCliAttachSurface, probeLocalSocket } from './providerCliAttach';
 import { createTerminalLauncherFixture } from '@/testkit/process/terminalLauncher';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
@@ -27,6 +34,67 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 });
 
 describe('createProviderCliAttachSurface', () => {
+    it.skipIf(process.platform !== 'linux')('delivers the declared Session directory through Separate users launch authority', async () => {
+        await withTempDir('happier-attach-isolated-', async cwd => {
+            const agentUid = process.getuid!();
+            const transport = await prepareSessionMcpLocalTransport({ agentUid });
+            const controller = new AbortController();
+            const folderKey = 'VENDOR_AGENT_DIR';
+            const folder = join(cwd, 'configured agent directory');
+            const fixture = createTerminalLauncherFixture();
+            fixture.child.once('message', () => setImmediate(() => fixture.child.emit('exit', 0, null)));
+            const surface = createProviderCliAttachSurface({
+                agentId: 'opencode',
+                resolveTarget: () => ({ ok: true, value: {} }),
+                createArgs: () => ['attach'],
+                resolveLaunchSpec: () => ({ command: '/managed/agent', args: [] }),
+                nonSecretLaunchEnvironmentKeys: [folderKey],
+                env: { [folderKey]: join(cwd, 'attach-default') },
+                spawnProcess: fixture.spawnProcess,
+            });
+            let nativeEnvironment: Readonly<Record<string, string>> | undefined;
+            try {
+                const result = await surface.attachManaged({
+                    sessionId: 'member-session', metadata: {}, workingDirectory: cwd,
+                    readSessionLaunchEnvironment: keys => Object.fromEntries(
+                        keys.filter(key => key === folderKey).map(key => [key, folder]),
+                    ),
+                    async onAttached() {},
+                    nativeLaunchAuthority: {
+                        signal: controller.signal,
+                        async admit() {},
+                        async resolveSystemTool() { throw new Error('Already resolved'); },
+                        async authorize(launch) {
+                            if (!launch.cwd) throw new Error('Expected the Session workspace');
+                            const authorized = await authorizeResolvedProjectExecLaunchForHost({
+                                launch: { ...launch, cwd: launch.cwd },
+                                signal: controller.signal, assertCurrent() {}, agentNativeLaunch: true,
+                                // Supply the OS observation and decode the real launch frame without starting sudo.
+                                agentIsolation: { read: () => ({
+                                    enabled: true,
+                                    status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' },
+                                    workspaceRoots: [cwd],
+                                    localTransport: { agentUid },
+                                    launch: { managedHappierBinaryPath: '/opt/happier/cli/current/happier',
+                                        runtimeHome: join(cwd, 'runtime'), selectedEnvironmentKeys: [], selectedMaterials: [],
+                                        sessionMcpContext: transport.localContext },
+                                }) },
+                            });
+                            if (!authorized.stdinPreamble) throw new Error('Expected a Separate users launch frame');
+                            const frame = await readAgentLaunchFrame(Readable.from([authorized.stdinPreamble], { objectMode: false }));
+                            nativeEnvironment = frame.environment;
+                            return authorized;
+                        },
+                    },
+                });
+                expect(result).toMatchObject({ ok: true });
+                expect(nativeEnvironment).toHaveProperty(folderKey, folder);
+            } finally {
+                controller.abort();
+                await transport.retire();
+            }
+        });
+    });
     it.each(['session', 'explicit'] as const)('keeps hosted Session environments isolated in %s attach probes and native launches', async (environmentSource) => {
         vi.stubEnv('ATTACH_SCOPE_MARKER', 'host-process');
         try {
@@ -153,7 +221,7 @@ describe('createProviderCliAttachSurface', () => {
             }),
             resolveLaunchSpec: () => ({ source: 'managed', resolvedPath: '/fixture/opencode', command: '/fixture/opencode', args: [] }),
             env: { OPENCODE_SERVER_PASSWORD: 'ambient-wrong', OPENCODE_PASSWORD: 'ambient-wrong' },
-            fetchFn,
+            fetchFn: fetchFn as unknown as typeof fetch,
             spawnProcess,
         });
         const metadata = {
@@ -169,6 +237,43 @@ describe('createProviderCliAttachSurface', () => {
             expect(spawnProcess).not.toHaveBeenCalled();
         } finally {
             await owner.dispose();
+        }
+    });
+
+    it('preserves the foreground exit when the detach acknowledgement is lost', async () => {
+        const diagnostic = vi.spyOn(logger, 'infoFile');
+        const providerSessionId = 'native-session';
+        // At the OS boundary, this stands in for a launcher that started and then returned the Agent's code.
+        let launcher: ReturnType<typeof spawn> | undefined;
+        let exited: Promise<void> | undefined;
+        const surface = createProviderCliAttachSurface({
+            agentId: 'opencode', resolveTarget: () => ({ ok: true, value: {} }), createArgs: () => ['attach'],
+            resolveLaunchSpec: () => ({ source: 'managed', resolvedPath: '/managed/agent', command: '/managed/agent', args: [] }),
+            spawnProcess: () => {
+                const child = spawn(process.execPath, ['-e',
+                    "process.on('message', () => process.exit(37)); process.send({ type: 'terminal-native-spawned' });",
+                ], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+                launcher = child;
+                exited = new Promise<void>(resolve => child.once('close', () => resolve()));
+                return child;
+            },
+        });
+        try {
+            await expect(attachObservedNativeClient({
+                surface, request: { sessionId: 'foreground-session', metadata: {} }, providerSessionId,
+                herdr: { sessionName: 'work', socketPath: '/tmp/terminal.sock', paneId: 'pane-1', terminalId: 'terminal-1' },
+                observe: async ({ terminalClient }) => {
+                    if (terminalClient?.attached === false) throw new Error('RPC transport disconnected');
+                    if (terminalClient?.attached) launcher!.send('exit');
+                    return { ok: true, providerSessionId };
+                },
+            })).resolves.toEqual({ ok: true, value: { exitCode: 37 } });
+            expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining('cleanup failed'),
+                expect.objectContaining({ error: 'provider_attach_cleanup_failed', sessionId: 'foreground-session' }));
+        } finally {
+            if (launcher?.exitCode === null && launcher.signalCode === null) launcher.kill();
+            await exited;
+            diagnostic.mockRestore();
         }
     });
 

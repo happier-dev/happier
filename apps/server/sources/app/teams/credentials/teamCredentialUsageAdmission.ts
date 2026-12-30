@@ -73,7 +73,7 @@ export async function admitTeamCredentialUsageInTx(
         externalKey: input.requestId,
         modelId: input.modelId,
         authority: input.authority,
-    });
+    }, input.usageRoute === 'brokered_action' ? { rejectReplayByRequestIdentity: true } : undefined);
     if (existing) {
         return {
             ok: true,
@@ -83,12 +83,13 @@ export async function admitTeamCredentialUsageInTx(
             budgetGroupIds: existing.groupIds,
         };
     }
+    const routeCapabilities = resolveCurrentTeamCredentialUsageCapabilitiesForRoute(input.usageRoute);
     const limits = await evaluateTeamCredentialUsageAdmissionLimitsInTx(tx, {
         resourceId: input.authority.resourceId,
         actorAccountId: input.authority.requestingAccountId,
         now: input.observedAt,
+        metric: routeCapabilities.tokenObservation === 'not_applicable' ? 'inference_requests' : undefined,
     });
-    const routeCapabilities = resolveCurrentTeamCredentialUsageCapabilitiesForRoute(input.usageRoute);
     const applied = limits.ok || 'denied' in limits ? limits.applied : [];
     const tokenLimit = applied.find((limit) => limit.metric === 'total_tokens');
     if (tokenLimit && routeCapabilities.totalTokens !== 'available') {

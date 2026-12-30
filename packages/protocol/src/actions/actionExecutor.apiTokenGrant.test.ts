@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { SESSION_COMPOSER_OPTIONS_SOURCE_ID_V1 } from '../embed/embedSessionOptionsV1.js';
+import { createDefaultWorkspaceContentPolicyV1 } from '../sessions/control/handoff/workspaceSyncSchemas.js';
 import { createActionExecutorWithEmptyAutomationPort as createActionExecutor } from './executor/actionAutomationAdmission.testkit.js';
 
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
@@ -14,6 +16,7 @@ import { createDeploymentEnvironmentHeaderV1 } from '../testing/deploymentHeader
 import { executeActionOperationActionV1 } from './executor/actionOperationActions.js';
 import { ActionOperationGetV2RequestSchema } from './operations/v1.js';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, evaluateApiTokenGrantV1 } from '../auth/apiTokenGrant.js';
+import { SESSION_MODEL_SET_ACTION_ID_V1, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1 } from './actionIds.js';
 import { ExternalActionExecutionAuthorizationV1Schema } from './externalActionApi.js';
 
 function context(ids: string[], sessions = ['s1']): ActionExecutorContext {
@@ -27,6 +30,16 @@ function context(ids: string[], sessions = ['s1']): ActionExecutorContext {
 }
 
 describe('ActionExecutor API token grant admission', () => {
+  it('does not offer the Inbox to a full token, only to the person’s own Agent', async () => {
+    const executor = createActionExecutor({} as unknown as ActionExecutorDeps);
+    const token = context([]);
+    const offered = async (ctx: ActionExecutorContext) => JSON.stringify(await executor.execute('action.spec.search', { query: 'inbox', limit: 100 }, ctx));
+    const full: ActionExecutorContext = { ...token, surface: 'mcp', externalActionCredential: { ...token.externalActionCredential!, grant: API_TOKEN_FULL_GRANT_V1 } };
+    expect(await offered(full)).not.toContain('"id":"inbox.get"');
+    expect(await executor.execute('action.spec.get', { id: 'inbox.get' }, full)).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+    expect(await offered({ surface: 'agent', authority: 'account_automation' })).toContain('"id":"inbox.get"');
+  });
+
   it('keeps safe metadata in a Read-only token and refuses Actions returning sensitive content', () => {
     const grant = { ...API_TOKEN_FULL_GRANT_V1, approvalProfile: { profileId: 'builtin:read_only' as const } };
     const refused = [
@@ -156,6 +169,7 @@ describe('ActionExecutor API token grant admission', () => {
     await run('own', 'second');
     expect(calls).toHaveLength(1);
     expect(await run('own', 'other')).toMatchObject({ ok: false, errorCode: 'credential_scope_denied',
+      error: 'The token does not allow access to this target.',
       details: { reason: 'target_not_granted', actionId } });
     expect(calls).toHaveLength(1);
   });
@@ -238,6 +252,87 @@ describe('ActionExecutor API token grant admission', () => {
     expect(await executor.execute(actionId, input, { ...ctx, externalActionExecutionAuthorization: undefined }))
       .toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
     expect(effects).toEqual(['staging']);
+  });
+
+  it.each([
+    { actionId: 'deployments.targets.link' as const, operands: (machines: string[]) => ({ expectedRevision: 1, targetId: 'own-server', role: 'runtime',
+      machines: machines.map(machineId => ({ machineId, installationId: `${machineId}-installation` })),
+      contentArtifactId: 'link', contentHeaderVersion: 1, contentBodyVersion: 1 }) },
+    { actionId: 'deployments.teardown' as const, operands: (machines: string[]) => ({ targetLinkId: 'runtime', reason: 'manual', machines }) },
+  ])('keeps $actionId of a token limited to computers on those computers', async ({ actionId, operands }) => {
+    const effects: string[] = [];
+    // Only the HTTP storage boundary is substituted; scope and token policy stay real.
+    const deploymentAction: NonNullable<ActionExecutorDeps['deploymentAction']> = async calledId => {
+      effects.push(calledId);
+      return { ok: false, error: 'deployment_conflict' };
+    };
+    const executor = createActionExecutor({ deploymentAction,
+      resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(deploymentAction) } as unknown as ActionExecutorDeps);
+    const run = (machines: string[], targets: typeof API_TOKEN_FULL_GRANT_V1.targets) => {
+      const ctx = { ...context([actionId], []), serverId: 'home', bypassApprovals: true,
+        externalActionTarget: { kind: 'machine' as const, machineId: 'chosen' } };
+      ctx.externalActionCredential!.grant.targets = targets;
+      return executor.execute(actionId, { serverId: 'home', environmentId: 'staging', requestKey: 'a', ...operands(machines) }, ctx);
+    };
+    const chosen = { sessions: [], machines: ['chosen'] };
+    expect.soft(await run(['chosen', 'other'], chosen)).toMatchObject({ ok: false, errorCode: 'credential_scope_denied',
+      details: { reason: 'target_not_granted' } });
+    expect.soft(effects).toEqual([]);
+    expect(await run(['chosen'], chosen)).toMatchObject({ ok: false, errorCode: 'deployment_conflict' });
+    expect(await run(['chosen', 'other'], null)).toMatchObject({ ok: false, errorCode: 'deployment_conflict' });
+  });
+
+  const forms = (input: (machineId: string) => object) => ({ other: input('other'), own: input('chosen') });
+  const adoptedService = { serverId: 'home', machineId: 'chosen', serviceId: 'web', expectedGeneration: 'g1', requestKey: 'a', profiles: [], mode: 'apply',
+    reviewedDigest: `sha256:${'a'.repeat(64)}`, bindingsConfirmed: true, bindings: [] };
+  const domainOn = (machineId: string) => ({ serverId: 'home', environmentId: 'staging', domainId: 'web', expectedRevision: 1,
+    requestKey: 'a', targetLinkId: 'runtime', expectedTargetLinkRevision: 1, contentArtifactId: 'domain', contentHeaderVersion: 1, contentBodyVersion: 1,
+    placements: [{ machineId, installationId: 'i', nativeServer: 'caddy', dockerEngineId: 'docker', listener: 'public' }] });
+  const updateWith = (patch: object) => ({ serverId: 'home', environmentId: 'staging', expectedRevision: 1,
+    contentArtifactId: 'content', contentHeaderVersion: 1, contentBodyVersion: 1, patch });
+  const retiredCopy = { workspace: { serverId: 'home', refId: 'folder' }, machineId: 'chosen', expectedRelationship: { v: 1, relationshipId: 'pair',
+    controllerMachineId: 'chosen', alphaWorkspaceRefId: 'folder', betaWorkspaceRefId: 'copy', mode: 'keep_synced',
+    contentPolicy: createDefaultWorkspaceContentPolicyV1(), enabled: true, createdAtMs: 1, updatedAtMs: 1 } };
+  const conflict = { workspaceRefId: 'folder', path: 'a.txt' };
+  it.each([
+    // The input names the computer that runs it, never the one that holds the copy.
+    { name: 'the removal of a synced copy', actionId: 'projects.worker.copy.retire' as const, own: retiredCopy,
+      other: { ...retiredCopy, removeTargetCopy: { workspaceRefId: 'copy', rootFingerprint: 'a'.repeat(64) } } },
+    { name: 'a sync conflict', actionId: 'workspace.sync.conflict.inspect' as const, other: conflict, own: { ...conflict, controllerMachineId: 'chosen' } },
+    { name: 'the build computer of an Environment', actionId: 'deployments.environments.update' as const, ...forms(buildMachineId => updateWith({ buildMachineId })) },
+    { name: 'the edge computer of an Environment', actionId: 'deployments.environments.update' as const,
+      ...forms(edgeMachineId => updateWith({ ingress: { kind: 'edgeCaddy', edgeMachineId } })) },
+    { name: 'the watcher computer of an Environment', actionId: 'deployments.environments.update' as const,
+      ...forms(machineId => updateWith({ savedHealthWatcherPin: { machineId, installationId: 'i', installationKeyFingerprint: 'a'.repeat(43) } })) },
+    { name: 'a teardown of a whole link', actionId: 'deployments.teardown' as const, other: { serverId: 'home', environmentId: 'staging', targetLinkId: 'runtime', reason: 'manual' },
+      own: { serverId: 'home', environmentId: 'staging', targetLinkId: 'runtime', reason: 'manual', machines: ['chosen'] } },
+    { name: 'a template', actionId: 'deployments.templates.instantiate' as const, ...forms(buildMachineId => ({ mode: 'apply', serverId: 'home', machineId: 'chosen',
+      projectSourceId: 'source', templateRef: { sourceId: 'registry', itemId: 'app', version: '1.0.0', ref: { kind: 'version', version: '1.0.0' } },
+      environment: { kind: 'create', name: 'Staging', requestKey: 'a', protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+        controllerMachineId: 'chosen', buildMachineId }, target: { kind: 'new', installationId: 'i' }, destination: { kind: 'stored' }, bindings: [] })) },
+    { name: 'a Domain', actionId: 'deployments.domains.add' as const, ...forms(domainOn) },
+    { name: 'a Domain of a whole link', actionId: 'deployments.domains.add' as const, other: { ...domainOn('chosen'), placements: undefined }, own: domainOn('chosen') },
+    { name: 'a telemetry collector', actionId: 'deployments.environments.telemetry.set' as const, ...forms(machineId => ({ serverId: 'home', environmentId: 'staging',
+      expectedRevision: 1, collector: { machineId } })) },
+    { name: 'an adopted service', actionId: 'machines.services.adopt' as const, ...forms(buildMachineId => ({ ...adoptedService,
+      destination: { name: 'Staging', projectSourceId: 'source', protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+        controllerMachineId: 'chosen', buildMachineId } })) },
+  ])('keeps $name of a token limited to computers on those computers', async ({ actionId, other, own }) => {
+    const executor = createActionExecutor({} as unknown as ActionExecutorDeps);
+    const run = (input: unknown, targets: typeof API_TOKEN_FULL_GRANT_V1.targets) => {
+      const ctx = { ...context([actionId], []), serverId: 'home', bypassApprovals: true,
+        externalActionTarget: { kind: 'machine' as const, machineId: 'chosen' } };
+      ctx.externalActionCredential!.grant.targets = targets;
+      return executor.execute(actionId, input, ctx);
+    };
+    const chosen = { sessions: [], machines: ['chosen'] };
+    // The host behind the policy is absent, so an admitted call ends there.
+    const stopped = ['credential_scope_denied', 'invalid_parameters'];
+    expect(await run(other, chosen)).toMatchObject({ ok: false, errorCode: 'credential_scope_denied', details: { reason: 'target_not_granted' } });
+    for (const [input, targets] of [[own, chosen], [other, null]] as const) {
+      const admitted = await run(input, targets);
+      expect(admitted.ok ? 'ok' : admitted.errorCode).not.toSatisfy((code: string) => stopped.includes(code));
+    }
   });
 
   it.each(['action.invoke', 'wait', 'account.security.get', 'approval.request.create'] as const)('refuses %s effects when Home-origin preparation is cancelled', async actionId => {
@@ -370,6 +465,72 @@ describe('ActionExecutor API token grant admission', () => {
       .toMatchObject({ kind: 'settled', result: { ok: false, errorCode: 'credential_scope_denied' } });
     expect(writes).toBe(1);
   });
+  it('searches memory for a limited token only inside a Session it was given', async () => {
+    const searched: unknown[] = [];
+    const executor = createActionExecutor({
+      daemonMemorySearch: async ({ query }: { query: { scope: unknown } }) => { searched.push(query.scope); return { v: 1, ok: true, hits: [] }; },
+      resolveApiTokenGrantSessionMachineId: async ({ sessionId }: { sessionId: string }) => sessionId === 'on-m1' ? 'm1' : 'm2',
+    } as unknown as ActionExecutorDeps);
+    const ctx = (targets: { sessions: string[]; machines: string[] } | null): ActionExecutorContext => {
+      const base = context(['memory.search'], []);
+      if (!base.externalActionCredential?.grant) throw new Error('Expected grant');
+      base.externalActionTarget = { kind: 'machine', machineId: 'm1' };
+      base.externalActionCredential.grant.targets = targets;
+      return base;
+    };
+    const search = (targets: { sessions: string[]; machines: string[] } | null, scope: unknown, corpora?: string[]) => executor.execute('memory.search',
+      { machineId: 'm1', query: { v: 1, query: 'blue heron', mode: 'deep', scope, ...(corpora ? { corpora } : {}) } }, ctx(targets));
+    const limited = { sessions: ['s1'], machines: ['m1'] };
+    const refused = { ok: false, errorCode: 'credential_scope_denied', details: { reason: 'target_not_granted' } };
+    // The computer's index holds every Session of the Account, also the ones that were withheld.
+    expect(await search(limited, { type: 'global' })).toMatchObject(refused);
+    expect(await search(limited, { type: 'session', sessionId: 'withheld' })).toMatchObject(refused);
+    expect(await search(limited, { type: 'session', sessionId: 's1' }, ['sessions', 'documents'])).toMatchObject(refused);
+    expect(searched).toEqual([]);
+    expect(await search(limited, { type: 'session', sessionId: 's1' })).toMatchObject({ ok: true });
+    expect(await search(limited, { type: 'session', sessionId: 'on-m1' }, ['sessions'])).toMatchObject({ ok: true });
+    expect(await search(null, { type: 'global' })).toMatchObject({ ok: true });
+    expect(searched).toEqual([{ type: 'session', sessionId: 's1' }, { type: 'session', sessionId: 'on-m1' }, { type: 'global' }]);
+  });
+
+  it('offers a limited token no choices that name the Account’s other things', async () => {
+    const asked: string[] = [];
+    const listed = (name: string, result: unknown) => async () => { asked.push(name); return result; };
+    const executor = createActionExecutor({
+      workflowAction: listed('workflows', { definitions: [] }),
+      spawnProfilesList: listed('profiles', { items: [{ value: 'p1', label: 'Withheld profile' }] }),
+      spawnConnectedServicesList: listed('accounts', { items: [{ value: 'c1', label: 'Withheld account' }] }),
+      pathsListRecent: listed('paths', { items: [{ path: '/work/app', label: 'app' }] }),
+      machinesList: listed('machines', { items: [{ id: 'm1', label: 'Chosen' }] }),
+      resolveApiTokenGrantSessionMachineId: async () => null,
+    } as unknown as ActionExecutorDeps);
+    const choices = (targets: { sessions: string[]; machines: string[] } | null, input: Record<string, unknown>) => {
+      const base = context([], []);
+      if (!base.externalActionCredential?.grant) throw new Error('Expected grant');
+      Object.assign(base.externalActionCredential.grant, { actions: null, targets });
+      return executor.execute('action.options.resolve', { machineId: 'm1', ...input }, {
+        ...base, externalActionTarget: { kind: 'machine', machineId: 'm1' } });
+    };
+    const limited = { sessions: ['s1'], machines: ['m1'] };
+    const refused = { ok: false, errorCode: 'credential_scope_denied', details: { reason: 'target_not_granted' } };
+    const accountSources = ['workflows.references.available', 'sessions.spawn.machines.available', 'sessions.spawn.profiles.available', 'sessions.spawn.connected_services.available'];
+    for (const optionsSourceId of accountSources) expect(await choices(limited, { optionsSourceId }), optionsSourceId).toMatchObject(refused);
+    expect(await choices(limited, { actionId: 'session.spawn_new', fieldPath: 'profileId' })).toMatchObject(refused);
+    // A computer or Session outside the limit answers nothing, wherever the form names it.
+    expect(await choices(limited, { machineId: 'm2', optionsSourceId: 'sessions.spawn.paths.recent' })).toMatchObject(refused);
+    expect(await choices(limited, { draftInput: { executionTarget: { machineId: 'm2' } }, optionsSourceId: 'sessions.spawn.paths.recent' })).toMatchObject(refused);
+    const board = { serverId: 'home', accountId: 'account', owner: { kind: 'sessionBoard', sessionId: 'withheld' } };
+    for (const draftInput of [{ sessionId: 'withheld' }, { session: { serverId: 'home', sessionId: 'withheld' } }, { surface: board },
+      { ref: { surface: board } }, { capture: { surface: board } }, { to: { surface: board } }, { targets: [{ machineId: 'm2' }] }]) {
+      expect(await choices(limited, { draftInput, optionsSourceId: 'sessions.spawn.paths.recent' }), JSON.stringify(draftInput)).toMatchObject(refused);
+    }
+    expect(asked).toEqual([]);
+    expect(await choices(limited, { optionsSourceId: 'sessions.spawn.paths.recent' })).toMatchObject({ ok: true });
+    for (const optionsSourceId of ['sessions.spawn.profiles.available', 'sessions.spawn.machines.available']) {
+      expect(await choices(null, { optionsSourceId }), optionsSourceId).toMatchObject({ ok: true });
+    }
+  });
+
   it('admits machine-granted persisted Session reads only through authenticated source attribution', async () => {
     const sessionTranscriptGet = async () => ({ ok: true as const, sessionId: 's1', items: [], nextCursor: null, hasMore: false,
       diagnostics: { rawRowsScanned: 0, pagesFetched: 0, scanLimitReached: false, payloadTruncations: 0 } });
@@ -440,6 +601,26 @@ describe('ActionExecutor API token grant admission', () => {
     }
   });
 
+  it('names the occurrence and the giving in a give or take back and never carries an answer with it', () => {
+    const occurrence = { id: 'q1', requestCreatedAt: 200 };
+    const handover = { to: { kind: 'person', accountId: 'sam' }, message: { localId: 'm1', discussionId: 'd1' } };
+    const give = { ...occurrence, disposition: 'hand_over', handover };
+    const takeBack = { ...occurrence, disposition: 'take_back', handoverLocalId: 'm1' };
+    for (const accepted of [give, { ...give, handoverLocalId: 'm0' }, takeBack]) {
+      expect(SessionUserActionAnswerRpcParamsV1Schema.parse(accepted)).toEqual(accepted);
+    }
+    for (const refused of [
+      { ...occurrence, disposition: 'hand_over' },
+      { ...occurrence, disposition: 'take_back' },
+      { id: 'q1', disposition: 'hand_over', handover },
+      { id: 'q1', disposition: 'take_back', handoverLocalId: 'm1' },
+      { ...give, answers: { branch: ['dev'] } },
+      { ...takeBack, approved: true },
+      { ...give, handover: { ...handover, to: { kind: 'automation' } } },
+      { ...give, handover: { ...handover, byAccountId: 'somebody-else' } },
+    ]) expect(SessionUserActionAnswerRpcParamsV1Schema.safeParse(refused).success, JSON.stringify(refused)).toBe(false);
+  });
+
   it.each(['approved_for_session', 'abort'] as const)('preserves %s and response metadata at the Session RPC boundary', async (decision) => {
     const requests: SessionPermissionRespondRpcParamsV1[] = [];
     const sessionPermissionRespond: NonNullable<ActionExecutorDeps['sessionPermissionRespond']> = async (args) => {
@@ -463,6 +644,26 @@ describe('ActionExecutor API token grant admission', () => {
     }, ctx)).toMatchObject({ ok: true });
     expect(requests).toEqual([{ id: 'permission-one', turnId: 'turn-one', approved: decision !== 'abort',
       decision, mode: 'plan', reason: 'human choice' }]);
+  });
+
+  it('gives a key’s Allow only in the Sessions it names, and only with Approve', async () => {
+    const answered: string[] = [];
+    const sessionPermissionRespond: NonNullable<ActionExecutorDeps['sessionPermissionRespond']> = async args => {
+      answered.push(args.sessionId);
+      return { ok: true };
+    };
+    const executor = createActionExecutor({ sessionPermissionRespond } as unknown as ActionExecutorDeps);
+    const answer = (sessionId: string, approve: boolean) => {
+      const ctx = context(['session.message.send']);
+      if (!ctx.externalActionCredential?.grant) throw new Error('Expected grant');
+      ctx.externalActionCredential.grant.approve = approve;
+      return executor.execute('session.permission.respond', { sessionId, requestId: 'permission-one', decision: 'approved' },
+        { ...ctx, actionsSettings: normalizeActionsSettingsV1({ v: 1 }) });
+    };
+    expect(await answer('s1', true)).toMatchObject({ ok: true });
+    expect(await answer('s2', true)).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+    expect(await answer('s1', false)).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    expect(answered).toEqual(['s1']);
   });
 
   it('checks the parsed spawn binding before dispatch and carries verified launch authorization', async () => {
@@ -516,6 +717,25 @@ describe('ActionExecutor API token grant admission', () => {
     ctx.externalActionCredential.grant.actions = { families: [], ids: ['acme.leads/actions/update'] };
     expect(await executor.execute('action.invoke', input, ctx)).toMatchObject({ ok: true });
     expect(invokeContributedAction).toHaveBeenCalledOnce();
+  });
+
+  it('lists what a given Session follows, never what the whole Account follows', async () => {
+    const listed: unknown[] = [];
+    const executor = createActionExecutor({ sessionFollowAction: async ({ input }: { input: unknown }) => {
+      listed.push(input);
+      return { ok: false, errorCode: 'home_answered', error: 'home_answered' };
+    } } as unknown as ActionExecutorDeps);
+    const ctx: ActionExecutorContext = { ...context(['follow.list']), serverId: 'home', externalActionTarget: { kind: 'session', sessionId: 's1' } };
+    const refused = { ok: false, errorCode: 'credential_scope_denied', details: { reason: 'target_not_granted' } };
+    for (const input of [{ direction: 'following', receiver: { kind: 'account' } }, { direction: 'following', receiver: { kind: 'session', sessionId: 's2' } },
+      { direction: 'followers', source: { kind: 'session', sessionId: 's2' } }]) {
+      expect(await executor.execute('follow.list', input, ctx), JSON.stringify(input)).toMatchObject(refused);
+    }
+    expect(listed).toEqual([]);
+    for (const input of [{ direction: 'following', receiver: { kind: 'session', sessionId: 's1' } }, { direction: 'followers', source: { kind: 'session', sessionId: 's1' } }]) {
+      expect(await executor.execute('follow.list', input, ctx), JSON.stringify(input)).toMatchObject({ errorCode: 'home_answered' });
+    }
+    expect(listed).toHaveLength(2);
   });
 
   it('refuses a Session-restricted grant an omitted declared Session operand instead of substituting its routing target', async () => {
@@ -644,6 +864,50 @@ describe('ActionExecutor API token grant admission', () => {
       .toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
   });
 
+  it.each([[SESSION_MODEL_SET_ACTION_ID_V1, 'modelId'], [SESSION_PERMISSION_MODE_SET_ACTION_ID_V1, 'permissionMode']] as const)(
+    'keeps %s a text field for ordinary Action callers', async (id, fieldPath) => {
+      const executor = createActionExecutor({} as unknown as ActionExecutorDeps);
+      for (const ctx of [{ surface: 'ui', authority: 'present_user' }, { surface: 'agent', authority: 'account_automation' }] as const) {
+        expect(await executor.execute('action.options.resolve', { actionId: id, fieldPath }, ctx))
+          .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+        const discovery = await executor.execute('action.spec.get', { id }, ctx);
+        expect(discovery).toMatchObject({ ok: true, result: { actionSpec: { inputHints: { fields: expect.arrayContaining([
+          expect.objectContaining({ path: fieldPath, widget: 'text' }),
+        ]) } } } });
+        expect(JSON.stringify(discovery)).not.toContain(SESSION_COMPOSER_OPTIONS_SOURCE_ID_V1);
+      }
+    },
+  );
+
+  it('reads only granted composer choices for the Session bound to the invocation', async () => {
+    const readSessionComposerMetadata = vi.fn(async () => ({
+      ok: true, result: { permissionMode: 'read-only', modelOverrideV1: { v: 1, modelId: 'private-model', updatedAt: 12 },
+        path: '/private' },
+    } as const));
+    const deps = { readSessionComposerMetadata };
+    const executor = createActionExecutor(deps as unknown as ActionExecutorDeps);
+    const base = context(['session.permission_mode.set']);
+    const target = { kind: 'session' as const, sessionId: 's1' };
+    const principal = { accountId: 'a1', principalId: 't1', credentialId: 't1' };
+    const ctx: ActionExecutorContext = {
+      ...base, externalActionTarget: target,
+      externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-root', binding: {
+        ...principal, grant: base.externalActionCredential?.grant, patSurface: 'api', target,
+        serverIdentityId: 'home', custodianAccountId: 'a1', machineId: 'worker', installationId: 'install',
+        actionId: 'action.options.resolve', requestId: 'options', requestEnvelopeDigest: 'a'.repeat(43),
+      } }),
+    };
+    const permission = { actionId: 'session.permission_mode.set', fieldPath: 'permissionMode', optionsSourceId: SESSION_COMPOSER_OPTIONS_SOURCE_ID_V1 };
+    expect(await executor.execute('action.options.resolve', { ...permission, sessionId: 's1' }, ctx))
+      .toMatchObject({ ok: true, result: { composerOptionsInput: { permissionMode: 'read-only' } } });
+    const read = await executor.execute('action.options.resolve', { ...permission, sessionId: 's1' }, ctx);
+    expect(JSON.stringify(read)).not.toContain('private');
+    expect(await executor.execute('action.options.resolve', { ...permission, sessionId: 's2' }, ctx))
+      .toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+    expect(await executor.execute('action.options.resolve', { actionId: 'session.model.set', fieldPath: 'modelId', sessionId: 's1', optionsSourceId: SESSION_COMPOSER_OPTIONS_SOURCE_ID_V1 }, ctx))
+      .toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+  });
+
   it('refuses a permission mode outside the per-input grant before the setter', async () => {
     const sessionPermissionModeSet = vi.fn(async () => ({}));
     const executor = createActionExecutor({ sessionPermissionModeSet } as unknown as ActionExecutorDeps);
@@ -669,5 +933,43 @@ describe('ActionExecutor API token grant admission', () => {
     }, context(['session.title.set'])))
       .toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
     expect(agentsBackendsList).not.toHaveBeenCalled();
+  });
+
+  it('offers the volumes of a computer to a connection that may read its vitals', async () => {
+    const machineVitalsAction = vi.fn(async () => ({ state: 'reporting', series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] }, sample: {
+      v: 1, sampledAt: 1, intervalMs: 2_000, cpu: { reported: false, reason: 'platform' }, memory: { reported: false, reason: 'platform' },
+      network: { reported: false, reason: 'platform' }, disk: { reported: true, volumes: [
+        { id: 'root', label: 'System', mount: '/', totalBytes: 100, availableBytes: 30 }] },
+    } }));
+    const executor = createActionExecutor({ machineVitalsAction } as unknown as ActionExecutorDeps);
+    const resolve = (ids: string[], machineId = 'm1') => {
+      const base = context(ids);
+      const credential = base.externalActionCredential!;
+      return executor.execute('action.options.resolve', { optionsSourceId: 'machines.volumes.available',
+        draftInput: { machine: { serverId: 'home', machineId } } }, { surface: 'mcp', authority: 'account_automation', serverId: 'home',
+        externalActionTarget: { kind: 'machine', machineId }, externalActionCredential: { ...credential, grant: { ...credential.grant!,
+          targets: { sessions: [], machines: ['m1'] } } } });
+    };
+    expect(await resolve(['machines.vitals.get'])).toMatchObject({ ok: true, result: { options: [{ value: 'root', label: 'System' }] } });
+    expect(machineVitalsAction).toHaveBeenCalledTimes(1);
+    expect(await resolve(['session.title.set'])).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+    expect(await resolve(['machines.vitals.get'], 'm2')).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+    expect(machineVitalsAction).toHaveBeenCalledTimes(1);
+  });
+
+  it('says that a choice waits for approval when the read behind it asks first', async () => {
+    const actionId = 'machines.vitals.get';
+    const read = vi.fn();
+    const approvalsCreate = vi.fn(async () => ({ artifactId: 'ask-1' }));
+    const executor = createActionExecutor({ machineVitalsAction: read, approvalsCreate,
+      readActionsSettings: () => normalizeActionsSettingsV1({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['mcp'] } } }),
+    } as unknown as ActionExecutorDeps);
+    expect(await executor.execute('action.options.resolve', { optionsSourceId: 'machines.volumes.available',
+      draftInput: { machine: { serverId: 'home', machineId: 'm1' } } }, { surface: 'mcp', authority: 'account_automation',
+      serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account', actionCaller: { kind: 'host' }, actionRequestId: 'choices',
+      externalActionTarget: { kind: 'machine', machineId: 'm1' } }))
+      .toMatchObject({ ok: false, errorCode: 'approval_request_created', details: { artifactId: 'ask-1', actionId } });
+    expect(approvalsCreate).toHaveBeenCalledTimes(1);
+    expect(read).not.toHaveBeenCalled();
   });
 });

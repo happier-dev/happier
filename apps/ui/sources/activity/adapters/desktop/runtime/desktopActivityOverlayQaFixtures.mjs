@@ -132,7 +132,6 @@ export function buildDesktopActivityOverlayQaModel(mode) {
                     toolLabel: 'Bash',
                     questionText: null,
                     count: 1,
-                    risk: 'high',
                     openActionIdentifier: `open-session:${sessionId}`,
                     denyActionIdentifier: 'session.permission.respond',
                     actions: [
@@ -175,7 +174,6 @@ export function buildDesktopActivityOverlayQaModel(mode) {
                     toolLabel: 'Edit',
                     questionText: null,
                     count: 1,
-                    risk: 'low',
                     openActionIdentifier: `open-session:${sessionId}`,
                     allowActionIdentifier: 'session.permission.respond',
                     denyActionIdentifier: 'session.permission.respond',

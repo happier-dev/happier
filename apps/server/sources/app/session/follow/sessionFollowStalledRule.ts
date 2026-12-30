@@ -153,13 +153,6 @@ async function hasPotentialStalledFollowRulesInTx(tx: Tx, accountId: string): Pr
     return rows.some(row => bufferMayContainStalledEntry(row.value));
 }
 
-/** Account recovery consumes the same unrepresented stalled selections as receiver observation. */
-export async function readPendingStalledSessionFollowReceiverIdsInTx(tx: Tx, input: Readonly<{ accountId: string }>): Promise<string[]> {
-    if (!await hasPotentialStalledFollowRulesInTx(tx, input.accountId)) return [];
-    const listed = await listAccountFollowRuleRowsInTx(tx, input);
-    return [...new Set(collectStalledRuleCandidates(listed, input).map(candidate => candidate.progress.destinationSessionId))];
-}
-
 /**
  * Batch-reads live, unrepresented stalled rule candidates across the Account
  * once for reconnect discovery, avoiding per-destination UserKVStore scans.

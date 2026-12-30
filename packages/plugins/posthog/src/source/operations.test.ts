@@ -1,3 +1,4 @@
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { activate as activateAccount } from '../accountRuntime.js';
 import type { JsonValue, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -10,6 +11,7 @@ import {
 import {
     MAX_TRIAGE_CONFIGURATION_TOKEN_UTF8_BYTES_V1,
     MAX_TRIAGE_PAGING_TOKEN_UTF8_BYTES_V1,
+    TRIAGE_SOURCE_SORT_UNSUPPORTED_CODE_V1,
     TriageGetResultV1Schema,
     TriageListInstancesResultV1Schema,
     TriageScanResultV1Schema,
@@ -239,6 +241,69 @@ describe('PostHog Triage source operations', () => {
         }, secondHost.value));
         expect(second.kind).toBe('complete');
         expect(secondHost.request.mock.calls.at(-1)?.[0].url).toContain('/api/projects/4822/');
+    });
+
+    const localRef = {
+        kindId: 'error-issue',
+        collisionScope: 'posthog:https://eu.posthog.com:00000000-0000-4000-8000-0000000000d1',
+        entryId: '00000000-0000-4000-8000-000000000001',
+    };
+
+    it('reads an issue in a retained selected environment even if a sibling is missing', async () => {
+        const base = configuredInstance();
+        const configuration = decodePosthogConfiguration(base.configuration)!;
+        const encoded = encodePosthogConfiguration({
+            ...configuration,
+            include: { kind: 'selected', unitIds: [
+                configuration.environments[0]!.teamUuid, '00000000-0000-4000-8000-0000000000d2',
+            ] },
+        });
+        if (!encoded.ok) throw new Error('fixture config');
+        const instance = { ...base, configuration: { v: 1, token: encoded.token } };
+        const host = context([crudIssueRead, queryIssueDetail]);
+        await expect(getPosthogSourceEntry({ v: 1, instance, localRef }, host.value))
+            .resolves.toMatchObject({ kind: 'present' });
+        expect(host.request.mock.calls.map(([request]) => new URL(request.url).pathname))
+            .toEqual([expect.stringContaining('/api/projects/4821/'), expect.stringContaining('/api/projects/4821/')]);
+
+        const excluded = context([]);
+        await expect(getPosthogSourceEntry({ v: 1, instance, localRef: {
+            ...localRef, collisionScope: localRef.collisionScope.replace(/d1$/u, 'd3'),
+        } }, excluded.value)).resolves.toMatchObject({
+            kind: 'unresolved', failure: { code: POSTHOG_FAILURE_CODES.environmentNotConfigured },
+        });
+        expect(excluded.request).not.toHaveBeenCalled();
+    });
+
+    it('stops the live directory at the exact environment and refuses an absent one', async () => {
+        const organization = '00000000-0000-4000-8000-0000000000a1';
+        const directory = {
+            next: `https://eu.posthog.com/api/organizations/${organization}/projects/?offset=1`,
+            results: [{ ...projectsPage.results[0], organization }],
+        };
+        const host = context([], [], {
+            request: async ({ url, method }) => {
+                const continuation = new URL(url).searchParams.has('offset');
+                const body = continuation ? {} : url.includes('/organizations/') ? directory
+                    : method === 'POST' ? queryIssueDetail : crudIssueRead;
+                return {
+                    status: continuation ? 429 : 200,
+                    finalUrl: url,
+                    headers: { 'content-type': 'application/json' },
+                    body: new TextEncoder().encode(JSON.stringify(body)),
+                };
+            },
+        });
+        const instance = allEnvironmentsInstance();
+        await expect(getPosthogSourceEntry({ v: 1, instance, localRef }, host.value))
+            .resolves.toMatchObject({ kind: 'present' });
+        expect(host.request.mock.calls.map(([request]) => new URL(request.url).pathname))
+            .toEqual([expect.stringContaining('/organizations/'), expect.stringContaining('/api/projects/4821/'), expect.stringContaining('/api/projects/4821/')]);
+
+        const absent = context([{ ...directory, next: null, results: [] }]);
+        await expect(getPosthogSourceEntry({ v: 1, instance, localRef }, absent.value))
+            .resolves.toMatchObject({ kind: 'unresolved', failure: { code: POSTHOG_FAILURE_CODES.environmentNotConfigured } });
+        expect(absent.request).toHaveBeenCalledTimes(1);
     });
 
     it('does not call an incomplete All environment directory a clean empty scan', async () => {
@@ -1419,13 +1484,11 @@ describe('the PostHog provider-failure projection', () => {
  * page report a PostHog this source never contacted.
  */
 describe('PostHog listInstances with no connected account', () => {
-    function unboundContext(binding: unknown) {
+    function listingFailureContext(reasonCode: 'unselected' | 'target_unavailable') {
         const listAccounts = vi.fn(async () => {
-            throw Object.assign(new Error('resource not selected'), {
-                code: 'plugin_host_access_resource_not_selected',
-            });
+            throw new PluginError({ code: 'plugin_connected_account_binding_unavailable', details: { reasonCode } });
         });
-        const getBinding = vi.fn(async () => binding);
+        const getBinding = vi.fn(async () => null);
         const request = vi.fn(async () => {
             throw new Error('listInstances must reach no provider with nothing connected');
         });
@@ -1443,23 +1506,20 @@ describe('PostHog listInstances with no connected account', () => {
     }
 
     it('reports an unbound purpose as a complete empty candidate set', async () => {
-        const host = unboundContext(null);
+        const host = listingFailureContext('unselected');
 
         const result = await listPosthogInstances({ v: 1 }, host.value);
 
         expect(result).toEqual({ kind: 'complete', candidates: [], failures: [] });
-        expect(host.getBinding).toHaveBeenCalledWith(
-            POSTHOG_CONNECTED_ACCOUNT_PURPOSE,
-            { signal: expect.anything() },
-        );
+        expect(host.getBinding).not.toHaveBeenCalled();
         expect(host.request).not.toHaveBeenCalled();
     });
 
     it('still propagates a refused listing while the purpose is bound', async () => {
-        const host = unboundContext({ purpose: POSTHOG_CONNECTED_ACCOUNT_PURPOSE });
+        const host = listingFailureContext('target_unavailable');
 
         await expect(listPosthogInstances({ v: 1 }, host.value)).rejects.toMatchObject({
-            code: 'plugin_host_access_resource_not_selected',
+            code: 'plugin_connected_account_binding_unavailable', details: { reasonCode: 'target_unavailable' },
         });
     });
 });
@@ -1975,6 +2035,64 @@ describe('PostHog sampled occurrence coverage', () => {
 
 
 describe('PostHog source-global field ordering', () => {
+    it.each([
+        ['updated', 10, 400],
+        ['created', 12, 190],
+        ['updated', 4, 850],
+    ] as const)('continues in ordinary order if %s cannot fit %s environment pages', async (field, environmentCount, descriptionLength) => {
+        const base = configuredInstance();
+        const configuration = decodePosthogConfiguration(base.configuration)!;
+        const id = (number: number) => '00000000-0000-4000-8000-' + String(number).padStart(12, '0');
+        const environments = Array.from({ length: environmentCount }, (_, index) => ({
+            teamPathId: 4821 + index, teamUuid: id(9000 + index), displayName: 'Environment ' + index,
+        }));
+        const encoded = encodePosthogConfiguration({
+            ...configuration,
+            environments,
+            include: { kind: 'selected', unitIds: environments.map(environment => environment.teamUuid) },
+        });
+        if (!encoded.ok) throw new Error('fixture config');
+        const instance = { ...base, configuration: { v: 1, token: encoded.token } };
+        const limit = 56;
+        const host = context([], [], {
+            request: async (request) => {
+                const team = Number(new URL(request.url).pathname.split('/')[3]) - 4821;
+                return {
+                    status: 200, finalUrl: request.url, headers: { 'content-type': 'application/json' },
+                    body: new TextEncoder().encode(JSON.stringify({
+                        results: Array.from({ length: limit }, (_, index) => ({
+                            ...queryIssuesPage2.results[0],
+                            id: id(team * limit + index + 1),
+                            description: 'x'.repeat(descriptionLength),
+                        })),
+                        hasMore: false, offset: 0, limit,
+                    })),
+                };
+            },
+        });
+        const sort = { field, direction: 'desc' } as const;
+        const scan = { v: 1, instance, sort } as const;
+        let result = await scanPosthogSource({ ...scan, page: { kind: 'initial', limit } }, host.value);
+        const ids: string[] = [];
+        let ordinary = false;
+        for (let call = 0; call <= 2 * environmentCount; call++) {
+            expect(TriageScanResultV1Schema.safeParse(result).success).toBe(true);
+            if (result.kind === 'failed') throw new Error(result.failure.code);
+            ordinary ||= result.evidence.kind === 'partial' && result.evidence.failure?.code === TRIAGE_SOURCE_SORT_UNSUPPORTED_CODE_V1;
+            ids.push(...result.observations.map(entry => entry.localRef.entryId));
+            if (result.kind === 'complete') break;
+            if (ordinary && ids.length === limit) {
+                const page = { kind: 'continuation', continuation: result.continuation };
+                await expect(scanPosthogSource({ v: 1, instance, page }, host.value)).resolves.toMatchObject({ kind: 'failed' });
+                await expect(scanPosthogSource({ ...scan, sort: { ...sort, direction: 'asc' }, page }, host.value))
+                    .resolves.toMatchObject({ kind: 'failed' });
+            }
+            result = await scanPosthogSource({ ...scan, page: { kind: 'continuation', continuation: result.continuation } }, host.value);
+        }
+        expect(ids).toEqual(Array.from({ length: environmentCount * limit }, (_, index) => id(index + 1)));
+        expect(ordinary).toBe(true);
+    });
+
     it.each([['updated', 'desc'], ['updated', 'asc'], ['created', 'desc'], ['created', 'asc']] as const)('merges native %s %s heads across environments and retains unshown rows', async (field, direction) => {
         const base = configuredInstance();
         const configuration = decodePosthogConfiguration(base.configuration);
@@ -2098,6 +2216,122 @@ describe('saved PostHog trends through the portable Actions', () => {
         } finally {
             await kit.dispose();
         }
+    });
+});
+
+describe('connected releases through the PostHog Account Actions', () => {
+    const list = POSTHOG_ACTION_IDS.listConnectedReleases;
+    const toggle = POSTHOG_ACTION_IDS.setConnectedFlagEnabled;
+    const target = {
+        binding: { purpose: POSTHOG_CONNECTED_ACCOUNT_PURPOSE, account: ACCOUNT },
+        scope: { projectId: '4821' },
+    };
+    const flag = {
+        id: 53, version: 3, name: 'Checkout', key: 'checkout-v2', active: true, archived: false,
+        filters: { groups: [{ rollout_percentage: 25, properties: [{ type: 'person', key: 'plan', operator: 'exact', value: ['pro'] }] }] },
+    };
+    const access = { surface: 'agent' } as const;
+    async function withActions(host: ReturnType<typeof context>, run: (kit: Awaited<ReturnType<typeof createPluginTestkit>>) => Promise<void>) {
+        const kit = await createPluginTestkit({
+            manifest: PLUGIN_MANIFEST, module: { activate: POSTHOG_PLUGIN.activate, activateAccount },
+            services: host.value.services,
+        });
+        try {
+            await run(kit);
+        } finally {
+            await kit.dispose();
+        }
+    }
+
+    it('returns one provider page, continues on request, and reads experiment traffic from its linked flag', async () => {
+        const flagPath = '/api/projects/4821/feature_flags/';
+        const host = context([
+            { count: 101, next: `https://eu.posthog.com${flagPath}?limit=100&offset=0100`, results: [flag] },
+            { count: 101, next: null, results: [{ ...flag, id: 89, active: false }] },
+            { count: 1, next: null, results: [{
+                id: 14, name: 'Checkout layout', start_date: '2025-12-01T00:00:00Z', end_date: null,
+                archived: false, feature_flag_key: flag.key, feature_flag: flag,
+            }] },
+        ]);
+        await withActions(host, async (kit) => {
+            const first = await kit.invokeAction(list, { ...target, kind: 'flags' }, access);
+            expect(first).toMatchObject({
+                kind: 'page', nextCursor: '100',
+                rows: [{ id: '53', title: 'Checkout', state: 'enabled', provider: 'happier.posthog', flagVersion: '3',
+                    url: 'https://eu.posthog.com/project/4821/feature_flags/53',
+                    audience: { kind: 'rules', rules: [{ rolloutPercentage: 25, conditions: flag.filters.groups[0]!.properties }] } }],
+            });
+            expect(host.request).toHaveBeenCalledTimes(1);
+            expect(await kit.invokeAction(list, { ...target, kind: 'flags', cursor: '100' }, access))
+                .toMatchObject({ kind: 'page', nextCursor: null, rows: [{ id: '89', state: 'disabled' }] });
+            expect(await kit.invokeAction(list, { ...target, kind: 'experiments' }, access))
+                .toMatchObject({ kind: 'page', rows: [{ id: '14', state: 'running', flagId: '53',
+                    url: 'https://eu.posthog.com/project/4821/experiments/14',
+                    audience: { kind: 'rules', rules: [{ rolloutPercentage: 25 }] } }] });
+            expect(host.request.mock.calls.map(([request]) => new URL(request.url).pathname))
+                .toEqual([flagPath, flagPath, '/api/projects/4821/experiments/']);
+            expect(new URL(host.request.mock.calls[1]![0].url).searchParams.get('offset')).toBe('100');
+        });
+    });
+
+    it('reads a counted last page with no next field and keeps good rows around a bad one', async () => {
+        const host = context([{ count: 3, results: [flag, { id: 'broken' }, { ...flag, id: 89, active: false }] }]);
+        await withActions(host, async (kit) => {
+            const result = await kit.invokeAction(list, { ...target, kind: 'flags' }, access);
+            expect(result).toMatchObject({
+                kind: 'page', nextCursor: null, rows: [{ id: '53', state: 'enabled' }, { id: '89', state: 'disabled' }],
+            });
+        });
+    });
+
+    it('uses the experiment state and does not report the whole flag as the audience for a single rule', async () => {
+        const host = context([{ count: 1, next: null, results: [{
+            id: 14, name: 'Checkout layout', start_date: '2025-12-01T00:00:00Z', end_date: null,
+            status: 'exposure_frozen', feature_flag_rule_id: '98cbf5da-2111-42a4-be96-0ee7db0c8b3c',
+            feature_flag: flag,
+        }] }]);
+        await withActions(host, async (kit) => {
+            expect(await kit.invokeAction(list, { ...target, kind: 'experiments' }, access))
+                .toMatchObject({ kind: 'page', rows: [{ id: '14', state: 'exposureFrozen', audience: { kind: 'unknown' } }] });
+        });
+    });
+
+    it('reports an unavailable list and refuses a toggle with a read-only key', async () => {
+        const host = context([{ detail: 'Unauthorized' }, { detail: 'Missing scope' }], [401, 403]);
+        await withActions(host, async (kit) => {
+            expect(await kit.invokeAction(list, { ...target, kind: 'experiments' }, access))
+                .toMatchObject({ kind: 'unavailable', failure: { class: 'authentication' } });
+            expect(await kit.invokeAction(toggle, { ...target, flagId: '53', enabled: false }, access))
+                .toMatchObject({ kind: 'refused', failure: { class: 'permission' } });
+        });
+    });
+
+    it.each([
+        [400, 'refused'], [404, 'refused'], [409, 'refused'], [429, 'refused'],
+        // Written by something between us and PostHog: the flag may have changed.
+        [408, 'notKnown'], [499, 'notKnown'], [504, 'notKnown'],
+    ] as const)('reports a toggle answered with %i as %s', async (status, kind) => {
+        const host = context([{ detail: 'Synthetic answer' }], [status]);
+        await withActions(host, async (kit) => {
+            expect(await kit.invokeAction(toggle, { ...target, flagId: '53', enabled: false }, access)).toMatchObject({ kind });
+            expect(host.request).toHaveBeenCalledTimes(1);
+        });
+    });
+
+    it('confirms only the returned flag identity and state, and never replays an unknown write', async () => {
+        const host = context([{ ...flag, active: false }, { ...flag, id: 54 }]);
+        await withActions(host, async (kit) => {
+            expect(await kit.invokeAction(toggle, { ...target, flagId: '53', flagVersion: '3', enabled: false }, access))
+                .toEqual({ kind: 'confirmed', flagId: '53', enabled: false });
+            expect(await kit.invokeAction(toggle, { ...target, flagId: '53', enabled: true }, access))
+                .toMatchObject({ kind: 'notKnown' });
+            expect(host.request.mock.calls.map(([request]) => [request.method, new URL(request.url).pathname]))
+                .toEqual([
+                    ['POST', '/api/projects/4821/feature_flags/53/disable/'],
+                    ['POST', '/api/projects/4821/feature_flags/53/enable/'],
+                ]);
+            expect(new TextDecoder().decode(host.request.mock.calls[0]![0].body)).toBe('{"version":3}');
+        });
     });
 });
 

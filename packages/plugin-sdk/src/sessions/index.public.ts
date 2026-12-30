@@ -3,6 +3,10 @@ export { resolveDefaultSessionApprovalProfileIdForSource } from '../protocol/act
 export {
     SESSION_MEDIA_IMAGE_MIME_TYPES_V1,
     SessionImageReadReferenceV1Schema,
+    SessionImageFileReferenceV1Schema,
+    SessionImageMediaReferenceV1Schema,
+    ComputerProviderIdV1Schema,
+    ComputerTargetV1Schema,
 } from './mediaReferences.js';
 export type { SessionImageReadReferenceV1 } from './mediaReferences.js';
 export { PluginSessionInputIdempotencyKeyV1Schema } from './inputHandoff.js';
@@ -21,7 +25,7 @@ export { openSessionInputAuthoringV1, openSessionInputDestinationV1, completeSes
 export type { SessionInputAuthoringHostV1, SessionInputAuthoringResultV1, SessionInputOpenInvokerV1,
     SessionInputLifecycleFailureV1, SessionInputLifecycleDeliveryV1, SessionInputLifecycleResultV1,
     SessionInputSpawnInvokerV1 } from './inputLifecycle.js';
-export { deliverSessionInputV1, composeSessionInputV1 } from './inputDelivery.js';
+export { deliverSessionInputV1, composeSessionInputV1, isSessionInputClearlyRefusedV1 } from './inputDelivery.js';
 export type { SessionInputDeliveryPlanV1, SessionInputDeliveryFailureV1, SessionInputDeliveryOutcomeV1, SessionInputCompositionPlanV1 } from './inputDelivery.js';
 export { SessionTargetV1Schema, ActionSessionAddressV1Schema } from './sessionTargets.js';
 export type { SessionTargetV1, SessionTargetSelectorV1, ActionSessionTargetDeclarationV1, ActionSessionAddressV1 } from './sessionTargets.js';
@@ -76,6 +80,7 @@ export type { SessionMessageRole } from '../services/sessions.js';
 export type { SessionPage } from '../services/sessions.js';
 export type { SessionPermissionDecision } from '../services/sessions.js';
 export type { NativePermissionChoicesV1, NativePermissionChoiceAnswerV1 } from '../services/sessions.js';
+export { CLAUDE_ALLOW_ALL_EDITS_CHOICE_ID } from '../services/sessions.js';
 export type { SessionPermissionDecisionRequest } from '../services/sessions.js';
 export type { SessionPermissionDecisionResult } from '../services/sessions.js';
 export type { SessionPermissionFollowUpPromptDelivery } from '../services/sessions.js';
@@ -90,7 +95,7 @@ export type { SessionRuntimeAuthRefreshResult } from '../services/sessions.js';
 export type { SessionRuntimeAuthServices } from '../services/sessions.js';
 export type { SessionRuntimeIssueV1 } from '../services/sessions.js';
 export { SessionRuntimeIssueV1Schema } from '../services/sessions.js';
-export { SessionRuntimeIssueSourceV1Schema } from './runtimeIssue.js';
+export { readContextCompactionFailurePreview, SessionRuntimeIssueSourceV1Schema } from './runtimeIssue.js';
 export type { SessionCapabilityNoticeV1 } from '../services/sessions.js';
 export { SESSION_CAPABILITY_NOTICE_SIDECAR_KEY, SessionCapabilityNoticeV1Schema } from '../services/sessions.js';
 export type { SessionSystemRecord } from '../services/sessions.js';

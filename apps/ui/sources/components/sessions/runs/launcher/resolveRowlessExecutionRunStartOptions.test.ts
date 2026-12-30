@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { buildComposerExpressionAttachmentV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 
+import { applyExecutionRunChildSelection } from './executionRunChildChoice';
 import { resolveRowlessExecutionRunStartOptions } from './resolveRowlessExecutionRunStartOptions';
 import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
 
@@ -15,6 +17,37 @@ const choice = {
 const conversation = { sessionId: 'session_1', text: 'Inspect this', localInputId: 'input_1' };
 
 describe('resolveRowlessExecutionRunStartOptions', () => {
+    it.each(['session_1', null])('starts with the picked connected-account model for parent %s', (sessionId) => {
+        const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+        const modelSelection = {
+            source: 'connected_account' as const, agentTargetKey: choice.targetKey, modelId: 'gpt-5',
+            endpointTemplateId: 'codex-responses', purpose: { consumer: choice.backendTarget.identity, purpose: 'model-inference' },
+        };
+        const input = applyExecutionRunChildSelection({ permissionMode: 'read_only' }, modelSelection, {
+            purpose: modelSelection.purpose, target: { kind: 'account', account: { service, accountId: 'work-account' } },
+        });
+        expect(resolveRowlessExecutionRunStartOptions({ choice, input, conversation: { ...conversation, sessionId } }))
+            .toMatchObject({ ok: true, options: { modelSelection, connectedServices: { v: 2, bindingsByServiceId: {
+                'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'work-account' },
+            } } } });
+    });
+
+    it.each(['session_1', null])('keeps the selected Team account on first Send for parent %s', (sessionId) => {
+        const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+        const connectedServices = { v: 2, bindingsByServiceId: {
+            'happier.agent.codex/openai-codex': { source: 'team_resource', resourceId: 'resource-team',
+                deliveryMode: 'direct', disclosedMember: { service, accountId: 'shared-codex' } },
+        } };
+        const teamCredentialBindings = [{ v: 1, teamId: 'team-1', resourceId: 'resource-team',
+            expectedResourceRevision: 7, deliveryMode: 'direct',
+            slot: { kind: 'connected_service_purpose', purpose: { consumer: choice.backendTarget.identity, purpose: 'primary' } },
+        }];
+        expect(resolveRowlessExecutionRunStartOptions({
+            conversation: { ...conversation, sessionId },
+            choice, input: { permissionMode: 'read_only', connectedServices, teamCredentialBindings },
+        })).toMatchObject({ ok: true, options: { connectedServices, teamCredentialBindings } });
+    });
+
     it.each(['native', null])('preserves explicit native connected-service choice %s instead of inheriting', (connectedServices) => {
         expect(resolveRowlessExecutionRunStartOptions({
             conversation,
@@ -185,15 +218,9 @@ describe('resolveRowlessExecutionRunStartOptions', () => {
     it('projects the prepared structured input only onto the detached Run that owns the initial turn', () => {
         const structuredInput = {
             v: 1 as const,
-            composerAttachments: [{
-                v: 1 as const,
-                kind: 'expression' as const,
-                expression: {
-                    v: 1 as const,
-                    source: { kind: 'pack_asset' as const, packId: 'launch-crew', assetId: 'ship-it', version: '2' },
-                    label: 'Ship it', presentation: 'Sticker' as const,
-                },
-            }],
+            composerAttachments: [buildComposerExpressionAttachmentV1({
+                kind: 'pack_asset', packId: 'launch-crew', assetId: 'ship-it', version: '2', label: 'Ship it',
+            }, 'ship-it-attachment', 'Sticker')],
         };
         const detached = resolveRowlessExecutionRunStartOptions({
             conversation: { sessionId: null, text: 'Use this reaction as context', localInputId: 'prepared-input', structuredInput },

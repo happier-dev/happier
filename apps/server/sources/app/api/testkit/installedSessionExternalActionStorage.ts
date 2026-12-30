@@ -11,6 +11,7 @@ import type { TeamRecord } from '../../teams/projections';
 import type { ResourceGrantAccessFacts } from '../../teams/resourceGrantAccess';
 import type { ProjectSourceAccessCapture } from '../../projects/sources/projectSourceReadCapture';
 import type { Prisma } from '@prisma/client';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 
 /** Database I/O boundary for the real Home issuer and installed-Session MCP journey. */
 export function createInstalledSessionExternalActionStorage() {
@@ -40,8 +41,8 @@ export function createInstalledSessionExternalActionStorage() {
         },
         deploymentRead: {
             enabled: false, sourceReadable: true,
-            candidate: { id: 'candidate', headerVersion: 1, bodyVersion: 1 },
-            source: { id: 'source', revision: 1, deletedAt: null as Date | null, name: 'App', repository: null, defaultRef: null, subdir: null,
+            candidate: { id: 'candidate', headerVersion: 1, bodyVersion: 1, kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 },
+            source: { id: 'source', revision: 1, deletedAt: null as Date | null, name: 'App', repository: null, repositorySetByAccountId: null, defaultRef: null, subdir: null,
                 audience: [], owner: ProjectSourceOwnerV1Schema.parse({ kind: 'account', accountId: 'account' }), createdByAccountId: 'account', attachments: [],
                 createdAt: new Date(1), updatedAt: new Date(1) },
             environment: { id: 'staging', projectSourceId: 'source', revision: 1, runtimeTargetLinkId: 'runtime',
@@ -167,7 +168,9 @@ export function createInstalledSessionExternalActionStorage() {
             }
             throw new Error('Unexpected fixture SQL');
         },
-        account: { findUnique: readAccount, findUniqueOrThrow: async (args: { where: { id: string } }) => {
+        account: { findMany: async ({ where }: { where: { id: { in: string[] } } }) =>
+            (await Promise.all(where.id.in.map(id => readAccount({ where: { id } })))).filter(row => row !== null),
+            findUnique: readAccount, findUniqueOrThrow: async (args: { where: { id: string } }) => {
             const row = await readAccount(args);
             if (!row) throw new Error('Unknown fixture Account');
             return row;
@@ -226,7 +229,10 @@ export function createInstalledSessionExternalActionStorage() {
             findFirst: async ({ where }: { where: unknown }) => {
                 const row = { ...state.creation.artifact, account, teamGrants: [], groupGrants: [],
                     pluginUiArtifact: null, packageAssetRelease: null, deletedAt: null };
-                return matchesDbMockWhere(row, where) ? row : null;
+                const { enabled, candidate } = state.deploymentRead;
+                const prepared = { ...row, ...candidate, accountId: state.accountId, accountGrants: [],
+                    deploymentEnvironments: [], deploymentTargetLinks: [], deployments: [], deploymentDomains: [] };
+                return [row, ...(enabled ? [prepared] : [])].find(artifact => matchesDbMockWhere(artifact, where)) ?? null;
             },
         },
         deploymentEnvironment: {
@@ -234,7 +240,7 @@ export function createInstalledSessionExternalActionStorage() {
             findFirst: async ({ where }: { where: unknown }) => environmentRows().find(row => matchesDbMockWhere(row, where)) ?? null,
             findMany: async ({ where }: { where: unknown }) => environmentRows().filter(row => matchesDbMockWhere(row, where)),
         },
-        deploymentDomain: { count: async () => 0, findFirst: async () => null },
+        deploymentDomain: { count: async () => 0, findFirst: async () => null, findMany: async () => [] },
         deploymentTargetLink: {
             count: async ({ where }: { where: unknown }) => Number(state.deploymentRead.enabled
                 && matchesDbMockWhere(state.deploymentRead.link, where)),

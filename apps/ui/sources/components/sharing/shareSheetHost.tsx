@@ -12,6 +12,8 @@ import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Item } from '@/components/ui/lists/Item';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { PageHeaderMenu } from '@/components/ui/layout/PageHeaderEntityParts';
+import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
+import { useBottomFooterReport } from '@/modal/components/card/bottomFooterExtent';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { resolvePublicShareApplicationBaseUrl } from '@/components/sessions/sharing/publicShareApplicationUrl';
@@ -23,8 +25,9 @@ import { useSharePresentationHost, useShareGrantRowPresentation, ShareSheetButto
 const styles = StyleSheet.create(theme => ({
     helpLine: { color: theme.colors.text.secondary },
     description: { color: theme.colors.text.secondary, paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s16 },
-    // The tabs sit under the sheet's title on the rows' edge, one step above the add field.
-    tabs: { paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s12 },
+    // The tabs belong to the sheet's head: a hairline parts them from the pane under them.
+    tabs: { paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s12,
+        borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.border.subtle },
     // The navigation row under both panes, parted from them by the sheet's hairline.
     navigationRow: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.subtle },
     headerActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
@@ -99,7 +102,13 @@ function ConnectedPeoplePrompt(props: React.ComponentProps<ShareSheetHost['Conne
         action={{ label: props.actionLabel, testID: `${props.testID}-find-friends`, onPress: () => router.push('/friends') }} />;
 }
 export const SHARE_SHEET_HOST: ShareSheetHost = {
-    usePresentation() { return { host: useSharePresentationHost(), phone: useDeviceType() === 'phone', writeClipboard: useClipboardWrite() }; },
+    usePresentation() {
+        const phone = useDeviceType() === 'phone';
+        const { bottom } = useChromeSafeAreaInsets();
+        // On a phone the sheet owns the window's bottom edge; its own footer reports as the card frame's does.
+        const onFooterLayout = useBottomFooterReport(phone ? bottom : null);
+        return { host: useSharePresentationHost(), phone, writeClipboard: useClipboardWrite(), onFooterLayout };
+    },
     useSharePresentation: useSharePresentationHost,
     useGrantRowPresentation: useShareGrantRowPresentation,
     text: key => t(key),

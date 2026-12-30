@@ -15,6 +15,14 @@ import {
 } from './sessionCockpitState';
 
 describe('sessionCockpitState', () => {
+    it('keeps a legacy Terminal URL until the Terminal decision settles', () => {
+        const input = { leaf: 'terminal', sessionId: 's1', params: { serverId: 'home-b' }, terminalTabAvailable: false } as const;
+        const pending = { ...input, terminalDecisionPending: true };
+        expect(resolveSessionCockpitLegacyLeafRedirect(pending)).toBeNull();
+        expect(resolveSessionCockpitLegacyLeafRedirect(input)).toContain('mobileSurface=chat');
+        expect(resolveSessionCockpitLegacyLeafRedirect({ ...input, terminalTabAvailable: true })).toContain('mobileSurface=terminal');
+    });
+
     it('opens the same Skills destination from retained pane state and an exact Home route', () => {
         expect(resolveSessionMobileSurfaceIntent({ routeKind: 'index', activeRightTabId: 'skills' })).toBe('skills');
         expect(resolveSessionMobileSurfaceIntent({ routeKind: 'index', persistedSurface: 'skills' })).toBe('skills');

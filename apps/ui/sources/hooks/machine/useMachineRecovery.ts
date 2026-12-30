@@ -13,6 +13,8 @@ export type MachineRecovery = Readonly<{ kind: 'unavailable'; reason: MachineRec
 export type MachineRecoveryOptions = Readonly<{
     managed: ManagedMachineReadSnapshotV1 | null;
     online: boolean | null;
+    /** When it last answered; one the Home just started has not since. */
+    activeAt?: number;
     /** From the Home payload comparison owner, never a public release version. */
     guestPayloadStale?: boolean;
     operation?: ActionOperationProjection | null;
@@ -25,7 +27,7 @@ export type MachineRecoveryOptions = Readonly<{
 export function useMachineRecovery(options: MachineRecoveryOptions): MachineRecovery {
     const { managed, online, execute } = options;
     const kind = managed ? resolveManagedInstallationRecovery(managed, options.operation, {
-        guestOnline: online, guestPayloadStale: online === true && options.guestPayloadStale, providerAvailable: options.providerAvailable,
+        guestOnline: online, guestActiveAt: options.activeAt, guestPayloadStale: online === true && options.guestPayloadStale, providerAvailable: options.providerAvailable,
     }) : null;
     const recovery = useMemo(() => {
         if (!managed || !kind) return null;

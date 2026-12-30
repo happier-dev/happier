@@ -1,5 +1,6 @@
 import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import React from 'react';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { View, Platform } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { useWindowWidthAtLeast } from '@/utils/platform/useViewportClass';
@@ -16,7 +17,6 @@ import { ProfileRequirementsBadge } from '@/components/profiles/ProfileRequireme
 import { ignoreNextRowPress } from '@/utils/ui/ignoreNextRowPress';
 import { toggleFavoriteProfileId } from '@/sync/domains/profiles/profileGrouping';
 import { buildProfileActions } from '@/components/profiles/profileActions';
-import { getProfileSubtitle } from '@/components/profiles/profileListModel';
 import { usePresetOwnerGroups } from './usePresetOwnerGroups';
 import { useProfilesListModel } from '@/components/profiles/useProfilesListModel';
 import { getProfileDisplayName } from '@/components/profiles/profileDisplay';
@@ -52,7 +52,7 @@ export interface ProfilesListProps {
     footer?: React.ReactNode;
     groupByOwner?: boolean;
     /** Settings administration binds its rows to the shared selection owner; pickers remain single-choice. */
-    selection?: Readonly<{ multiple: Readonly<{ store: ListMultiSelectionStore }> }>;
+    selection?: Readonly<{ multiple: Readonly<{ store: ListMultiSelectionStore; eligibleKeys: ReadonlySet<string> }> }>;
 
     includeDefaultEnvironmentRow?: boolean;
     includeAddProfileRow?: boolean;
@@ -71,6 +71,7 @@ export interface ProfilesListProps {
     getHasEnvironmentVariables?: (profile: AIBackendProfile) => boolean;
     onViewEnvironmentVariables?: (profile: AIBackendProfile) => void;
     extraActions?: (profile: AIBackendProfile) => ItemAction[];
+    renderPageRowMenu?: (profile: AIBackendProfile) => React.ReactNode;
 
     onSecretBadgePress?: (profile: AIBackendProfile) => void;
 
@@ -82,13 +83,9 @@ export interface ProfilesListProps {
     /**
      * `page` renders the list as a configuration page (Settings › Profiles): sections carry
      * descriptions and adding a profile is the last row of your own profiles, which always shows.
-     * Pickers keep the default grouped look. `embedded` is a picker that is itself one section of a page
-     * (the New Session wizard's Profile section): one sheet of flat rows under `section`'s heading, with
-     * no list chrome and no sub-headings, on the page's own edge.
+     * Pickers keep the default grouped look.
      */
-    presentation?: 'page' | 'grouped' | 'embedded';
-    /** Embedded presentation: the page section this list is (its heading and purpose line). */
-    section?: { title: string; description?: string };
+    presentation?: 'page' | 'grouped';
     /** Page presentation: what each section holds, above its rows. */
     groupDescriptions?: {
         favorites?: string;
@@ -138,12 +135,6 @@ type ProfileRowProps = {
     getSecretMachineEnvOverride?: (profile: AIBackendProfile) => { isReady: boolean; isLoading: boolean } | null;
 };
 
-/**
- * An embedded list marks its chosen profile with the check, as the page's other choices do (permissions,
- * machines, folders): the sheet shows no row fill, which a section of more than one selectable row would draw.
- */
-const EMBEDDED_SELECTABLE_COUNT = 1;
-
 /** The size every leading mark in this list takes: a profile's compatibility mark (its default size). */
 const PROFILE_ROW_MARK_PX = 32;
 
@@ -161,7 +152,7 @@ function ProfileRowGlyph(props: Readonly<{ name: React.ComponentProps<typeof Ico
 
 const ProfileRow = React.memo(function ProfileRow(props: ProfileRowProps) {
     const theme = useUnistyles().theme;
-    const selection = useCollectionRowSelection(props.profile.isBuiltIn ? undefined : props.selectionStore, props.profile.id);
+    const selection = useCollectionRowSelection(props.selectionStore, props.profile.id);
 
     const subtitle = React.useMemo(() => {
         if (!props.showMobileBadge) return props.subtitleText;
@@ -218,7 +209,7 @@ const ProfileRow = React.memo(function ProfileRow(props: ProfileRowProps) {
             selected={selection.isSelectionMode ? selection.isSelected : props.isSelected}
             disabled={props.isDisabled}
             onPress={onPress}
-            {...(props.selectionStore && !props.profile.isBuiltIn ? { onLongPress: selection.onLongPress, pressableRef: selection.pressableRef,
+            {...(props.selectionStore ? { onLongPress: selection.onLongPress, pressableRef: selection.pressableRef,
                 onFocus: selection.onFocus, onKeyDown: selection.onKeyDown,
                 accessibilityRole: selection.isSelectionMode ? 'checkbox' as const : 'button' as const,
                 accessibilityChecked: selection.isSelectionMode ? selection.isSelected : undefined } : {})}
@@ -232,9 +223,8 @@ export function ProfilesList(props: ProfilesListProps) {
     const { theme, rt } = useUnistyles();
     const {
         groups,
-        enabledAgentIds,
+        describeProfile,
         resolvedBackendEntries,
-        strings,
     } = useProfilesListModel({
         customProfiles: props.customProfiles,
         favoriteProfileIds: props.favoriteProfileIds,
@@ -255,20 +245,21 @@ export function ProfilesList(props: ProfilesListProps) {
     const ignoreRowPressRef = React.useRef(false);
     const selectedIndicatorColor = rt.themeName === 'dark' ? theme.colors.text.primary : theme.colors.button.primary.background;
     const isMobile = !useWindowWidthAtLeast(580);
-    const selectionStore = props.selection?.multiple.store;
+    const { store: selectionStore, eligibleKeys } = props.selection?.multiple ?? {};
     const owner = usePresetOwnerGroups(groups, props.groupByOwner === true);
     React.useEffect(() => {
-        if (!selectionStore) return;
-        const rows = [...groups.favoriteProfiles, ...groups.customProfiles, ...groups.sharedProfiles, ...groups.builtInProfiles];
+        if (!selectionStore || !eligibleKeys) return;
+        const saved = props.groupByOwner ? owner.visibleGroups.flatMap(group => group.items) : [...groups.customProfiles, ...groups.sharedProfiles];
+        // A range follows this order, so it is the one the rows are drawn in.
+        const shown = owner.owner ? saved : [...groups.favoriteProfiles, ...saved, ...groups.builtInProfiles];
         selectionStore.updateScope({ scopeKey: selectionStore.getSnapshot().scopeKey,
-            visibleOrderedKeys: (owner.owner ? owner.visibleGroups.flatMap(group => group.items) : rows).map(profile => profile.id),
-            eligibleKeys: rows.filter(profile => !profile.isBuiltIn).map(profile => profile.id) });
-    }, [selectionStore, groups, owner.owner, owner.visibleGroups]);
+            visibleOrderedKeys: shown.map(profile => profile.id),
+            eligibleKeys });
+    }, [selectionStore, eligibleKeys, groups, owner.owner, owner.visibleGroups, props.groupByOwner]);
 
     const isDefaultEnvironmentFavorite = groups.favoriteIds.has('');
     // A picker selects one choice; a page lists them, so it draws no selection.
     const isPage = props.presentation === 'page';
-    const embedded = props.presentation === 'embedded';
     const showsSelection = !isPage;
     const defaultEnvironmentSelected = showsSelection && !props.selectedProfileId;
     // On a page, adding happens in the collection it adds to: the last row of your own profiles.
@@ -366,10 +357,13 @@ export function ProfilesList(props: ProfilesListProps) {
     }, [isDefaultEnvironmentFavorite, isPage, selectedIndicatorColor, theme.colors.text.secondary, toggleFavorite]);
 
     const getProfileStatus = props.getProfileStatus;
+    const renderPageRowMenu = props.renderPageRowMenu;
     const renderProfileRightElement = React.useCallback((profile: AIBackendProfile, displayName: string, isSelected: boolean, isFavorite: boolean) => {
         if (isPage) {
             const state = getProfileStatus?.(profile);
-            return state ? <CollectionStatusGlyph status={state.status} label={state.label} /> : null;
+            const status = state ? <CollectionStatusGlyph status={state.status} label={state.label} /> : null;
+            const menu = renderPageRowMenu?.(profile);
+            return menu ? <View style={{ flexDirection: 'row', alignItems: 'center' }}>{status}{menu}</View> : status;
         }
         const entry = actionsByProfileId.get(profile.id);
         const actions = entry?.actions ?? [];
@@ -413,28 +407,24 @@ export function ProfilesList(props: ProfilesListProps) {
         isMobile,
         isPage,
         props,
+        renderPageRowMenu,
         selectedIndicatorColor,
     ]);
 
     /** A saved profile row: your own, or one shared with you (same anatomy, same actions). */
-    const renderSavedProfileRow = (profile: AIBackendProfile, isLast: boolean) => {
+    const renderSavedProfileRow = (profile: AIBackendProfile, isLast: boolean, heading?: string) => {
         const displayName = getProfileDisplayName(profile);
         const isFavorite = groups.favoriteIds.has(profile.id);
         const isSelected = showsSelection && props.selectedProfileId === profile.id;
         const isDisabled = props.getProfileDisabled ? props.getProfileDisabled(profile) : false;
-        const baseSubtitle = getProfileSubtitle({
-            profile,
-            enabledAgentIds,
-            backendEntries: resolvedBackendEntries,
-            strings,
-        });
+        const baseSubtitle = describeProfile(profile);
         const extra = props.getProfileSubtitleExtra?.(profile);
-        const subtitleText = extra ? `${baseSubtitle} · ${extra}` : baseSubtitle;
+        const subtitleText = joinHappierFacts(owner.describeOwner(profile, heading), baseSubtitle, extra);
         const showMobileBadge = isMobile && hasRequiredSecret(profile) && Boolean(props.onSecretBadgePress);
         return (
             <ProfileRow
                 key={profile.id}
-                selectionStore={selectionStore}
+                selectionStore={eligibleKeys?.has(profile.id) ? selectionStore : undefined}
                 testID={`profiles-list-row:${profile.id}`}
                 profile={profile}
                 backendEntries={resolvedBackendEntries}
@@ -442,7 +432,7 @@ export function ProfilesList(props: ProfilesListProps) {
                 isSelected={isSelected}
                 isFavorite={isFavorite}
                 isDisabled={isDisabled}
-                showDivider={embedded || !isLast}
+                showDivider={!isLast}
                 isMobile={isMobile}
                 machineId={props.machineId}
                 serverId={props.serverId}
@@ -459,11 +449,8 @@ export function ProfilesList(props: ProfilesListProps) {
         );
     };
 
-    // Embedded in a page section, the groups' rows run flat in one sheet: no sub-headings, one
-    // edge, and the hairlines fall between every pair of rows (the sheet drops the last).
-    const group = (key: string, groupProps: Omit<React.ComponentProps<typeof ItemGroup>, 'children'>, rows: React.ReactNode) => (embedded
-        ? <React.Fragment key={key}>{rows}</React.Fragment>
-        : <ItemGroup key={key} {...groupProps}>{rows}</ItemGroup>);
+    const group = (key: string, groupProps: Omit<React.ComponentProps<typeof ItemGroup>, 'children'>, rows: React.ReactNode) => (
+        <ItemGroup key={key} {...groupProps}>{rows}</ItemGroup>);
 
     const content = (
         <>
@@ -494,7 +481,7 @@ export function ProfilesList(props: ProfilesListProps) {
                                 props.onPressDefaultEnvironment?.();
                             }}
                             rightElement={renderDefaultEnvironmentRightElement(defaultEnvironmentSelected)}
-                            showDivider={embedded || groups.favoriteProfiles.length > 0}
+                            showDivider={groups.favoriteProfiles.length > 0}
                         />
                     )}
                     {groups.favoriteProfiles.map((profile, index) => {
@@ -502,19 +489,14 @@ export function ProfilesList(props: ProfilesListProps) {
                         const isLast = index === groups.favoriteProfiles.length - 1;
                         const isSelected = showsSelection && props.selectedProfileId === profile.id;
                         const isDisabled = props.getProfileDisabled ? props.getProfileDisabled(profile) : false;
-                        const baseSubtitle = getProfileSubtitle({
-                            profile,
-                            enabledAgentIds,
-                            backendEntries: resolvedBackendEntries,
-                            strings,
-                        });
+                        const baseSubtitle = describeProfile(profile);
                         const extra = props.getProfileSubtitleExtra?.(profile);
-                        const subtitleText = extra ? `${baseSubtitle} · ${extra}` : baseSubtitle;
+                        const subtitleText = joinHappierFacts(owner.describeOwner(profile), baseSubtitle, extra);
                         const showMobileBadge = isMobile && hasRequiredSecret(profile) && Boolean(props.onSecretBadgePress);
                         return (
                             <ProfileRow
                                 key={profile.id}
-                                selectionStore={selectionStore}
+                                selectionStore={eligibleKeys?.has(profile.id) ? selectionStore : undefined}
                                 testID={`profiles-list-row:${profile.id}`}
                                 profile={profile}
                                 backendEntries={resolvedBackendEntries}
@@ -522,7 +504,7 @@ export function ProfilesList(props: ProfilesListProps) {
                                 isSelected={isSelected}
                                 isFavorite={true}
                                 isDisabled={isDisabled}
-                                showDivider={embedded || !isLast}
+                                showDivider={!isLast}
                                 isMobile={isMobile}
                                 machineId={props.machineId}
                                 serverId={props.serverId}
@@ -543,7 +525,7 @@ export function ProfilesList(props: ProfilesListProps) {
 
             {props.groupByOwner && owner.visibleGroups.filter(section => section.items.length > 0).map(section =>
                 group(section.key, { title: section.title, selectableItemCountOverride: Math.max(2, section.items.length) },
-                    section.items.map((profile, index) => renderSavedProfileRow(profile, index === section.items.length - 1))))}
+                    section.items.map((profile, index) => renderSavedProfileRow(profile, index === section.items.length - 1, section.key))))}
             {!props.groupByOwner && (groups.customProfiles.length > 0 || addsInCustomGroup) && group('custom', {
                 title: props.groupTitles?.custom ?? t('profiles.groups.custom'),
                 description: props.groupDescriptions?.custom,
@@ -560,7 +542,7 @@ export function ProfilesList(props: ProfilesListProps) {
                             title={t('profiles.addProfile')}
                             leftElement={<ProfileRowGlyph name="plus" size={20} color={theme.colors.text.secondary} />}
                             onPress={props.onAddProfilePress}
-                            showDivider={embedded}
+                            showDivider={false}
                         />
                     ) : null}
                 </>
@@ -597,7 +579,7 @@ export function ProfilesList(props: ProfilesListProps) {
                             props.onPressDefaultEnvironment?.();
                         }}
                         rightElement={renderDefaultEnvironmentRightElement(defaultEnvironmentSelected)}
-                        showDivider={embedded || groups.builtInProfiles.length > 0}
+                        showDivider={groups.builtInProfiles.length > 0}
                     />
                 )}
                 {groups.builtInProfiles.map((profile, index) => {
@@ -606,19 +588,14 @@ export function ProfilesList(props: ProfilesListProps) {
                     const isFavorite = groups.favoriteIds.has(profile.id);
                     const isSelected = showsSelection && props.selectedProfileId === profile.id;
                     const isDisabled = props.getProfileDisabled ? props.getProfileDisabled(profile) : false;
-                    const baseSubtitle = getProfileSubtitle({
-                        profile,
-                        enabledAgentIds,
-                        backendEntries: resolvedBackendEntries,
-                        strings,
-                    });
+                    const baseSubtitle = describeProfile(profile);
                     const extra = props.getProfileSubtitleExtra?.(profile);
                     const subtitleText = extra ? `${baseSubtitle} · ${extra}` : baseSubtitle;
                     const showMobileBadge = isMobile && hasRequiredSecret(profile) && Boolean(props.onSecretBadgePress);
                     return (
                         <ProfileRow
                             key={profile.id}
-                            selectionStore={selectionStore}
+                            selectionStore={eligibleKeys?.has(profile.id) ? selectionStore : undefined}
                             testID={`profiles-list-row:${profile.id}`}
                             profile={profile}
                             backendEntries={resolvedBackendEntries}
@@ -626,7 +603,7 @@ export function ProfilesList(props: ProfilesListProps) {
                             isSelected={isSelected}
                             isFavorite={isFavorite}
                             isDisabled={isDisabled}
-                            showDivider={embedded || !isLast}
+                            showDivider={!isLast}
                             isMobile={isMobile}
                             machineId={props.machineId}
                             serverId={props.serverId}
@@ -663,13 +640,6 @@ export function ProfilesList(props: ProfilesListProps) {
         </>
     );
 
-    if (embedded) {
-        return (
-            <ItemGroup title={props.section?.title} description={props.section?.description} selectableItemCountOverride={EMBEDDED_SELECTABLE_COUNT}>
-                {content}
-            </ItemGroup>
-        );
-    }
     return (
         <ItemList style={{ paddingTop: 0 }} presentation={props.presentation === 'page' ? 'page' : 'grouped'}>
             {content}

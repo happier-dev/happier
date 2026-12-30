@@ -1,15 +1,13 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { act, renderHook, standardCleanup } from '@/dev/testkit';
 
-import { useTextInputCaretRect } from '../useTextInputCaretRect.web';
+import { useTextInputCaretRect } from '../useTextInputCaretRect';
 import type { CaretRect } from '../useTextInputCaretRect.types';
 
 function createInput() {
     let rect: CaretRect | null = { left: 130, top: 220, height: 18 };
     const listeners = new Set<() => void>();
     const handle = {
-        measureInWindow: vi.fn(),
-        getReactNodeTag: () => null,
         getCaretRect: () => rect,
         subscribeCaretRect: (listener: () => void) => {
             listeners.add(listener);
@@ -24,7 +22,7 @@ function createInput() {
     };
 }
 
-describe('useTextInputCaretRect (web)', () => {
+describe('useTextInputCaretRect', () => {
     beforeEach(() => { standardCleanup(); });
 
     it('uses viewport coordinates from the editor handle without a DOM element', async () => {

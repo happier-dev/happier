@@ -14,6 +14,10 @@ export {
 /** Client-generated so a sealed label can bind itself to the persisted key id. */
 export const TeamCredentialExternalApiKeyIdV1Schema = lazyZodSchema(() => z.string().check(z.uuid()));
 
+/** The key id a bearer can carry: a lowercase UUIDv4. */
+const BEARER_KEY_ID_PATTERN = '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
+const NewExternalApiKeyIdV1Schema = lazyZodSchema(() => z.string().check(z.uuid(), z.regex(new RegExp(`^${BEARER_KEY_ID_PATTERN}$`, 'u'))));
+
 /** A key label is a separately persisted private resource, not its credential's display label. */
 export function teamCredentialExternalApiKeyLabelPrivateLabelBindingV1(keyId: string): PrivateLabelBindingV1 {
   return {
@@ -28,7 +32,7 @@ const ExternalApiKeyInstantV1Schema = lazyZodSchema(() => z.string().check(z.iso
 /** Resource-scoped external inference credentials are deliberately distinct from Account PATs. */
 export const TEAM_CREDENTIAL_EXTERNAL_API_KEY_PREFIX_V1 = 'hapek_v1' as const;
 
-const ExternalApiKeyBearerV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^hapek_v1_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}_[A-Za-z0-9_-]{43}$/u)));
+const ExternalApiKeyBearerV1Schema = lazyZodSchema(() => z.string().check(z.regex(new RegExp(`^${TEAM_CREDENTIAL_EXTERNAL_API_KEY_PREFIX_V1}_${BEARER_KEY_ID_PATTERN}_[A-Za-z0-9_-]{43}$`, 'u'))));
 
 export const TeamCredentialExternalApiKeySummaryV1Schema = lazyZodSchema(() => z.strictObject({
   keyId: TeamCredentialExternalApiKeyIdV1Schema,
@@ -48,7 +52,7 @@ export type TeamCredentialExternalApiKeySummaryV1 = z.infer<typeof TeamCredentia
 export const TeamCredentialExternalApiKeyCreateInputV1Schema = lazyZodSchema(() => z.strictObject({
   resourceId: z.string().check(z.minLength(1)),
   teamMembershipId: z.string().check(z.minLength(1)),
-  keyId: TeamCredentialExternalApiKeyIdV1Schema,
+  keyId: NewExternalApiKeyIdV1Schema,
   label: PrivateLabelStoredV1Schema,
   expiresAt: z._default(z.optional(z.nullable(ExternalApiKeyInstantV1Schema)), null),
 }));

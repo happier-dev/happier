@@ -366,6 +366,28 @@ describe('useNewSessionRepoScmSnapshot', () => {
         await hook.unmount();
     });
 
+    it('drops the previous repository when the same Machine id and path are selected on another Home', async () => {
+        const previous = makeSnapshot();
+        readCachedSnapshotForMachinePathMock.mockImplementation(({ serverId }: { serverId: string }) =>
+            serverId === 'home-a' ? previous : null);
+        readCachedWorktreesEnrichmentMock.mockReturnValue(null);
+        fetchSnapshotForMachinePathMock.mockResolvedValue(null);
+        fetchWorktreesEnrichmentMock.mockResolvedValue(null);
+        const hook = await renderHook(
+            ({ serverId }: { serverId: string }) => useNewSessionRepoScmSnapshot({
+                serverId, machineId: 'machine-a', path: '/repo/src',
+            }),
+            { initialProps: { serverId: 'home-a' } },
+        );
+        try {
+            expect(hook.getCurrent().snapshot?.repo.rootPath).toBe('/repo');
+            await hook.rerender({ serverId: 'home-b' });
+            expect(hook.getCurrent().snapshot).toBeNull();
+        } finally {
+            await hook.unmount();
+        }
+    });
+
     it('resets the snapshot when switching to a path in a DIFFERENT repo', async () => {
         // The keep-on-same-repo guard must not mask a genuine repo switch: a path
         // outside the current repo (and not one of its worktrees) still clears the

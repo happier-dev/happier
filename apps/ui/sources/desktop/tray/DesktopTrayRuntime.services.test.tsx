@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { renderScreen } from '@/dev/testkit';
+import { createDeferred, renderScreen } from '@/dev/testkit';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { UPDATES_ROUTE } from '@/components/updates/updatesRoute';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -49,7 +49,10 @@ vi.mock('@/utils/platform/desktopHost', async () => {
     };
 });
 
-const bridge = vi.hoisted(() => ({ nextId: 0, statusReads: 0, statusData: {} as Record<string, unknown> }));
+const bridge = vi.hoisted(() => ({ nextId: 0, statusReads: 0, statusData: {} as Record<string, unknown>,
+    holdStatus: null as null | ((spec: unknown) => Promise<Record<string, unknown>>),
+    heldStatus: new Map<string, Promise<Record<string, unknown>>>(),
+}));
 vi.mock('@/components/systemTasks/systemTasksRuntime', async () => {
     const { createSystemTaskRunner } = await import('@/components/systemTasks/createSystemTaskRunner');
     const runner = createSystemTaskRunner({
@@ -58,10 +61,20 @@ vi.mock('@/components/systemTasks/systemTasksRuntime', async () => {
                 if (spec.kind === 'daemon.service.status.v1') bridge.statusReads += 1;
                 // Unique across tests: the runner keeps every task it has seen by id.
                 bridge.nextId += 1;
-                return `task_${bridge.nextId}:${spec.kind}`;
+                const taskId = `task_${bridge.nextId}:${spec.kind}`;
+                if (spec.kind === 'daemon.service.status.v1' && bridge.holdStatus) {
+                    bridge.heldStatus.set(taskId, bridge.holdStatus(spec));
+                }
+                return taskId;
             },
             async subscribe(taskId, listenerSet) {
-                queueMicrotask(() => listenerSet.onResult({ protocolVersion: 1, taskId, ok: true, data: bridge.statusData as never }));
+                const held = bridge.heldStatus.get(taskId);
+                bridge.heldStatus.delete(taskId);
+                if (held) {
+                    void held.then(data => listenerSet.onResult({ protocolVersion: 1, taskId, ok: true, data: data as never }));
+                } else {
+                    queueMicrotask(() => listenerSet.onResult({ protocolVersion: 1, taskId, ok: true, data: bridge.statusData as never }));
+                }
                 return () => {};
             },
             async cancel() {},
@@ -143,6 +156,8 @@ describe('DesktopTrayRuntime — this computer\'s services (R16 c)', () => {
     });
 
     afterEach(() => {
+        bridge.holdStatus = null;
+        bridge.heldStatus.clear();
         host.listeners.clear();
         host.trayStates.length = 0;
         host.nextDestination = null;
@@ -161,6 +176,28 @@ describe('DesktopTrayRuntime — this computer\'s services (R16 c)', () => {
         expect(state.taskParams).toMatchObject({ relayUrl: 'https://home.example.test' });
         expect(state.labels.sessions).toBe('settingsDesktop.tray.sessions');
         await act(async () => screen.tree.unmount());
+    });
+
+    it('refreshes only the renamed Home row with the daemon status unchanged', async () => {
+        const { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const screen = await mountTray();
+        const before = host.trayStates.at(-1)!;
+        expect(before.services.rows[1]).toMatchObject({ name: 'work' });
+        try {
+            await act(async () => primeServerFeaturesSnapshot({
+                serverId: 'work',
+                snapshot: {
+                    status: 'ready',
+                    features: { ...createRootLayoutFeaturesResponse(), homePresentation: { v: 1, displayName: 'Renamed Work' } },
+                },
+            }));
+            await vi.waitFor(() => expect(host.trayStates.at(-1)?.services.rows[1]).toMatchObject({ name: 'Renamed Work' }));
+            expect(host.trayStates.at(-1)?.services.rows[0]).toBe(before.services.rows[0]);
+        } finally {
+            await screen.unmount();
+            resetServerFeaturesClientForTests();
+        }
     });
 
     it('opens the screen a rebuilt window was asked for, and re-reads after a native service change', async () => {
@@ -281,6 +318,68 @@ describe('DesktopTrayRuntime — this computer\'s services (R16 c)', () => {
             applyThemeStylesheet(null, 'light');
             vi.unstubAllGlobals();
             window.close();
+        }
+    });
+
+    it('reads the new Home once for mounted surfaces and ignores the old Home’s late status', async () => {
+        bridge.statusData = {
+            ...bridge.statusData, daemonRunning: false, needsAuth: false, machineId: 'machine-home', daemonAccountId: 'account-home',
+        };
+        const { useThisComputerSetupPreflight } = await import('@/components/onboarding/checklists/setupThisComputer/useThisComputerSetupPreflight');
+        const bannerTitle = vi.fn<(title: string | null) => void>();
+        const pendingChecks = vi.fn<(relayUrl: string | null, checking: boolean | undefined) => void>();
+        function SecondConsumer() {
+            const preflight = useThisComputerSetupPreflight();
+            bannerTitle(preflight.relayDriftBanner?.title ?? null);
+            pendingChecks(preflight.activeRelayUrl, preflight.checking);
+            return null;
+        }
+        const screen = await renderScreen(<AuthProvider initialCredentials={null}><DesktopTrayRuntime /><SecondConsumer /></AuthProvider>);
+        await vi.waitFor(() => expect(host.trayStates.at(-1)?.services?.status).toBe('listed'));
+        expect(bannerTitle).toHaveBeenLastCalledWith('machine.thisComputer.title.daemon_not_running');
+        const oldHome = createDeferred<Record<string, unknown>>();
+        const newHome = createDeferred<Record<string, unknown>>();
+        const readsBefore = bridge.statusReads;
+        bridge.holdStatus = spec => (spec as { params: { relayUrl: string } }).params.relayUrl === 'https://work.example.test'
+            ? newHome.promise : oldHome.promise;
+        try {
+            await act(async () => host.listeners.get('desktop_background_services_changed')?.(null));
+            expect(bridge.statusReads).toBe(readsBefore + 1);
+            const { setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
+            await act(async () => { await setActiveServerId('work'); });
+            expect(host.trayStates.at(-1)).toMatchObject({
+                taskParams: { relayUrl: 'https://work.example.test' },
+                services: { status: 'pending' },
+                detail: 'status.unknown',
+            });
+            expect(bannerTitle).toHaveBeenLastCalledWith(null);
+            const newHomeChecks = pendingChecks.mock.calls
+                .filter(([relayUrl]) => relayUrl === 'https://work.example.test').map(([, checking]) => checking);
+            expect(newHomeChecks).toEqual(expect.arrayContaining([true]));
+            expect(newHomeChecks).not.toContain(false);
+            expect(bridge.statusReads).toBe(readsBefore + 2);
+
+            await act(async () => newHome.resolve({
+                ...bridge.statusData, daemonRunning: true, daemonServerUrl: 'https://work.example.test',
+                machineId: 'machine-work', daemonAccountId: 'account-work',
+                serviceRows: [row('https://work.example.test')],
+            }));
+            expect(host.trayStates.at(-1)).toMatchObject({
+                services: { status: 'listed', rows: [expect.objectContaining({ relayUrl: 'https://work.example.test', state: 'connected' })] },
+                detail: 'status.unknown',
+            });
+
+            const healthy = host.trayStates.at(-1);
+            await act(async () => oldHome.resolve(bridge.statusData));
+            expect(host.trayStates.at(-1)).toBe(healthy);
+            expect(bannerTitle).toHaveBeenLastCalledWith(null);
+            expect(bridge.statusReads).toBe(readsBefore + 2);
+        } finally {
+            await act(async () => {
+                oldHome.resolve(bridge.statusData);
+                newHome.resolve(bridge.statusData);
+                screen.tree.unmount();
+            });
         }
     });
 

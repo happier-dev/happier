@@ -37,7 +37,7 @@ describe('Browser opening through Action approval and daemon dispatch', () => {
       sessionSpawnNew: unexpected, pathsListRecent: unexpected, machinesList: unexpected, serversList: unexpected,
       reviewEnginesList: unexpected, agentsBackendsList: unexpected, agentsModelsList: unexpected,
       sessionSendMessage: unexpected, sessionModeSet: unexpected, sessionModesList: unexpected,
-      sessionList: unexpected, sessionActivityGet: unexpected, sessionRecentMessagesGet: unexpected,
+      sessionList: unexpected, sessionActivityGet: unexpected,
       resetGlobalVoiceAgent: unexpected, daemonMemorySearch: unexpected, daemonMemoryGetWindow: unexpected,
       daemonMemoryEnsureUpToDate: unexpected, runtimeActionExecute,
       // Account-private Artifact persistence and the human decision are system boundaries.

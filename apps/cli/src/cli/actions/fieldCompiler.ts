@@ -26,6 +26,8 @@ export type ActionCliField = Readonly<{
   title: string | null;
   description: string | null;
   choices: readonly string[] | null;
+  /** The schema admits only `true`: `--no-…` leaves the field out instead of sending a refused `false`. */
+  onlyTrue?: true;
   optionsSourceId: string | null;
   listSeparator: 'comma' | 'newline' | null;
   maxSelections: number | null;
@@ -262,6 +264,7 @@ export function compileActionCliFieldsFromJsonSchema(params: Readonly<{
       title: typeof hint?.title === 'string' ? hint.title : null,
       description: typeof hint?.description === 'string' ? hint.description : null,
       choices: kind === 'boolean' ? choices : readHintChoices(hint) ?? choices,
+      ...(variants.every(variant => unwrapNullableSchema(variant).const === true) ? { onlyTrue: true as const } : {}),
       optionsSourceId: typeof hint?.optionsSourceId === 'string' ? hint.optionsSourceId : null,
       listSeparator: hint?.listSeparator ?? null,
       maxSelections: hint?.maxSelections ?? null,

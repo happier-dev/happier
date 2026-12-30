@@ -77,9 +77,9 @@ const colors = new Proxy({} as PluginUiThemeV1['colors'], {
       : undefined,
 });
 // The palette reads only the snapshot's colours; here each is the frame's property for that colour.
-const palette = resolveHappierUiPalette({
-  colors,
-} as unknown as PluginUiThemeV1);
+const theme = { colors } as unknown as PluginUiThemeV1;
+const palette = resolveHappierUiPalette(theme, 'light');
+const darkPalette = resolveHappierUiPalette(theme, 'dark');
 const radiusControl = themeVariable({ radii: { control: 0 } as never });
 const spacingLarge = themeVariable({ spacing: { large: 0 } as never });
 const spacingMedium = themeVariable({ spacing: { medium: 0 } as never });
@@ -154,9 +154,10 @@ export const HAPPIER_HTML_KIT_CSS = [
     `border-right:${px(chevron.strokePx)} solid ${colors.secondaryText};border-bottom:${px(chevron.strokePx)} solid ${colors.secondaryText};transform:translateY(-70%) rotate(45deg)}`,
   // Switch over a native checkbox; the thumb is a gradient so no pseudo-element on <input> is needed.
   'happier-toggle{display:block}',
+  `:root.dark{--happier-switch-thumb-off:${darkPalette.switchThumbOff}}`,
   `happier-toggle>label{display:flex;align-items:center;justify-content:space-between;gap:${spacingMedium};cursor:pointer}`,
   `happier-toggle input[type=checkbox]{-webkit-appearance:none;appearance:none;flex:none;width:${px(switchBox.trackWidth)};height:${px(switchBox.trackHeight)};margin:0;border-radius:${px(switchBox.trackHeight / 2)};cursor:pointer;` +
-    `background-color:${palette.switchTrackOff};background-image:radial-gradient(circle,${palette.switchThumbOff ?? palette.switchThumb} ${px(switchBox.thumbSize / 2 - 0.5)},transparent ${px(switchBox.thumbSize / 2)});` +
+    `background-color:${palette.switchTrackOff};background-image:radial-gradient(circle,var(--happier-switch-thumb-off,${palette.switchThumbOff}) ${px(switchBox.thumbSize / 2 - 0.5)},transparent ${px(switchBox.thumbSize / 2)});` +
     `background-size:${px(switchBox.trackHeight)} ${px(switchBox.trackHeight)};background-repeat:no-repeat;background-position:0 0;` +
     `transition:background-color ${ms(HAPPIER_MOTION_V1.fastMs)} ${ease},background-position ${ms(HAPPIER_MOTION_V1.baseMs)} ${ease}}`,
   `happier-toggle input[type=checkbox]:checked{background-color:${palette.switchTrackOn};background-image:radial-gradient(circle,${palette.switchThumb} ${px(switchBox.thumbSize / 2 - 0.5)},transparent ${px(switchBox.thumbSize / 2)});background-position:${px(switchBox.trackWidth - switchBox.trackHeight)} 0}`,

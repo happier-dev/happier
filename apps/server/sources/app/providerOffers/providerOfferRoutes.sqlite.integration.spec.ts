@@ -32,6 +32,28 @@ async function seedConnectedAccount(accountId: string, service: typeof connected
     if (result.status !== 'written') throw new Error('Expected an owned fixture credential');
 }
 
+it('returns a configuration error when a catalog offer URL is invalid', async () => {
+    const harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-provider-offer-config-' });
+    try {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await withAuthenticatedTestApp(app => registerProviderOfferRoutes(app, {
+            HAPPIER_FEATURE_PLANS__ENABLED: 'true', HAPPIER_PLANS__CONFIG: 'cloud',
+            HAPPIER_PROVIDER_OFFERS__CONFIG: JSON.stringify({ v: 1, offers: [
+                { ...offer(publicOffer, 'all'), url: 'example.test/offer' },
+            ] }),
+        }), async app => {
+            const response = await app.inject({
+                url: '/v1/provider-offers?region=NL&platformMode=web',
+                headers: { 'x-test-user-id': account.id },
+            });
+            expect(response.statusCode, response.body).toBe(503);
+            expect(response.json()).toEqual({ error: 'provider_offers_config_invalid' });
+        });
+    } finally {
+        await harness.close();
+    }
+});
+
 it('reads only distinct, eligible offer service identities from a populated Account', async () => {
     const harness = await createLightSqliteHarness({
         tempDirPrefix: 'happier-provider-offer-census-', initEncrypt: true,

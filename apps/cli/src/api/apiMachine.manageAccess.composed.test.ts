@@ -24,7 +24,9 @@ import { createLocalServiceActionRoutes } from '@/daemon/local/services/actions/
 import { createLocalServiceInventoryRegistry } from '@/daemon/local/services/inventory/registry';
 import { createDaemonMachineAdminAccessRoutes } from '@/machines/adminAccess/createDaemonMachineAdminAccessRoutes';
 import { createLocalServicesDaemonRuntimeActionExecutor } from '@/daemon/local/services/actions/runtimeActionExecutor';
+import { resolveLocalServiceActionCredentials } from '@/daemon/local/services/credentialAdmission';
 import { createLocalServicesDaemonFeatureGate } from '@/daemon/local/services/featureGate';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const installedDatabase = vi.hoisted(() => ({ current: null as ReturnType<typeof createInstalledMachineRpcDatabaseBoundary> | null }));
 // Home derives current access from persisted Machine and grant facts. Neither
@@ -57,6 +59,7 @@ it('refuses Can-use Machine administration through real Home before installed ef
   const executor = createCliActionExecutor(executorParams);
   f.machine.setRPCHandlers({ spawnSession: async () => { throw new Error('No Session spawn expected'); },
     stopSession: async () => true, requestShutdown() {} }, { externalActionIngressOwner: {
+      receivingCustody: testAccountActionCustody,
       currentServerId: f.serverId, executor, resolveTarget: async () => ({ kind: 'machine', machineId: f.machineId }),
     } });
   const serviceActions = createLocalServiceActionRoutes({ machineId: f.machineId,
@@ -72,9 +75,22 @@ it('refuses Can-use Machine administration through real Home before installed ef
   f.machine.registerLocalServicesRoutes({ machineId: f.machineId, serverId: f.serverId, accountId: 'requester',
     projectManagedServices: runtime.registry.projectManagedServices,
     localServicesActions: serviceActions,
-    resolveLauncherActionExecutor: ({ ingress }) => createCliActionExecutor({ ...executorParams,
-      runtimeActionExecute: createLocalServicesDaemonRuntimeActionExecutor({ featureGate: serviceGate, ingress,
-        routes: { actionRoutes: serviceActions } }),
+    resolveLauncherActionExecutor: ({ ingress }) => ({
+      execute: async (actionId, input, context) => {
+        const admission = ingress?.machineAdmission;
+        if (!admission || !await ingress.verifyMachineAdmissionCurrent?.()) {
+          throw new Error('Expected current Machine admission for the Services action');
+        }
+        const selected = await resolveLocalServiceActionCredentials({
+          credentials: f.bootstrap.credentials, readCredentials: async () => f.bootstrap.credentials,
+          actorAccountId: admission.actorAccountId, requester: ingress.requesterSessionBootstrap ?? null,
+        });
+        if (!selected.ok) return { ...selected, error: selected.errorCode };
+        return createCliActionExecutor({ ...executorParams, credentials: selected.credentials, token: selected.credentials.token,
+          runtimeActionExecute: createLocalServicesDaemonRuntimeActionExecutor({ featureGate: serviceGate, ingress,
+            routes: { actionRoutes: serviceActions } }),
+        }).execute(actionId, input, context);
+      },
     }) });
   f.machine.registerMachineAdminAccessRoutes(createDaemonMachineAdminAccessRoutes({
     target: () => ({ serverId: f.serverId, machineId: f.machineId, installationId: f.installation.installationId,
@@ -121,7 +137,6 @@ it('refuses Can-use Machine administration through real Home before installed ef
     { name: 'semantic service control', method: RPC_METHODS.MACHINES_SERVICE_CONTROL,
       request: MachineServiceControlInputV1Schema.parse({ ...machine, serviceId: 'missing-service',
         expectedGeneration: 'missing-generation', operation: 'stop' }) },
-    { name: 'detected service stop', method: RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_TERMINATE_DETECTED, request: serviceStop },
     { name: 'Machine reboot', method: RPC_METHODS.MACHINES_REBOOT,
       request: MachineRebootInputV1Schema.parse({ ...machine, expectedInstallationId: f.installation.installationId }) },
     { name: 'administrator elevation policy', method: RPC_METHODS.MACHINE_ADMIN_ACCESS_SET,
@@ -130,7 +145,8 @@ it('refuses Can-use Machine administration through real Home before installed ef
   ];
   const relay = await createInstalledMachineRpcRelay({ manager: f.rpcHandlerManager, machineId: f.machineId,
     transportOwnerAccountId: 'requester', ui: { installation: f.installation },
-    methods: [...requests.map(request => request.method), RPC_METHODS.MACHINES_AGENT_ISOLATION_STATUS, RPC_METHODS.DAEMON_AGENTS_INSTALL_START] });
+    methods: [...requests.map(request => request.method), RPC_METHODS.MACHINES_AGENT_ISOLATION_STATUS,
+      RPC_METHODS.DAEMON_AGENTS_INSTALL_START, RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_TERMINATE_DETECTED] });
   // Keep one legitimate member read on this exact Home/grant fixture, so a
   // blanket authentication or publication failure cannot pass every denial.
   expect(await relay.invokeUi(RPC_METHODS.MACHINES_AGENT_ISOLATION_STATUS, machine, { actorAccountId: 'member-use' }))
@@ -143,4 +159,8 @@ it('refuses Can-use Machine administration through real Home before installed ef
     expect.soft(await relay.invokeUiRaw(method, request, { actorAccountId: 'member-use' }), name)
       .toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
   }
+  // Home admits detected-service Stop for the guest's own Session. Without
+  // that Session's custody the daemon must still reject a Machine-wide stop.
+  expect(await relay.invokeUi(RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_TERMINATE_DETECTED,
+    serviceStop, { actorAccountId: 'member-use' })).toMatchObject({ ok: false, errorCode: 'custodian_only' });
 });

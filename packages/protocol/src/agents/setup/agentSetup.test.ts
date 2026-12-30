@@ -59,6 +59,21 @@ describe('agent setup metadata', () => {
       .toEqual({ supported: false, reason: 'arch' });
   });
 
+  it('supports every dependency source that Happier installs itself', () => {
+    const packaged = { ...dependency, sources: [{ kind: 'managedJavaScriptPackage' as const, installId: 'dep.acp', packageName: '@acme/acp', version: '1.2.3' }] };
+    expect(resolveAgentSetupPlatform({ cli, dependencies: [packaged], platform: 'linux', arch: 'x64' })).toEqual({ supported: true });
+    expect(resolveAgentSetupPlatform({ cli, dependencies: [{ ...packaged, architectures: undefined }], platform: 'linux', arch: 'ia32' }))
+      .toEqual({ supported: false, reason: 'arch' });
+    const release = { ...dependency, sources: [{ kind: 'githubReleaseBinary' as const, installId: 'dep.acp', repo: 'acme/acp', assetNamePrefix: 'acp',
+      targetByPlatform: { 'darwin-arm64': 'aarch64-apple-darwin', 'linux-x64-gnu': 'x86_64-unknown-linux-gnu' } }] };
+    const setup = (platform: string, arch: string) => resolveAgentSetupPlatform({ cli, dependencies: [release], platform, arch });
+    expect(setup('linux', 'x64')).toEqual({ supported: true });
+    expect(setup('darwin', 'x64')).toEqual({ supported: false, reason: 'arch' });
+    expect(setup('win32', 'x64')).toEqual({ supported: false, reason: 'os' });
+    expect(resolveAgentSetupPlatform({ cli, dependencies: [{ ...release, sources: [{ kind: 'githubReleaseBinary', installId: 'dep.acp', repo: 'acme/acp' }] }],
+      platform: 'win32', arch: 'x64' })).toEqual({ supported: true });
+  });
+
   it('distinguishes recipe OS restrictions from managed release architecture restrictions', () => {
     const linuxCli = { install: { manual: { kind: 'vendor_recipe' as const, recipes: { linux: [{ cmd: 'sh', args: [] }] } } } };
     expect(resolveAgentSetupPlatform({ cli: linuxCli, platform: 'win32', arch: 'x64' })).toEqual({ supported: false, reason: 'os' });

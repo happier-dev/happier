@@ -4,12 +4,13 @@ import { randomUUID } from 'node:crypto';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerAccountUsageRoutes } from '@/app/api/routes/account/registerAccountUsageRoutes';
 import { expect, it } from 'vitest';
-import { UsageEventIngestRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { UsageAnalyticsQueryRequestSchema, UsageEventIngestRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { db } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
 import { deleteNativeUsageHistory, recordUsageEvent, recordTeamCredentialExternalTerminalUsageEventInTx } from '@/app/usage/usageWriteService';
 import { createUsageEventRetentionRule } from '@/app/retention/rules/usageEventRetentionRule';
 import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
+import { querySettledUsage } from '@/app/usage/counted/usageCount.testkit';
 import { evaluateTeamCredentialUsageAdmissionLimitsInTx, projectTeamCredentialUsageLimitsInTx } from './teamCredentialUsageLimits';
 import { parseUsageLimitRows } from './teamCredentialUsageLimitEvaluation';
 import { refreshTeamCredentialUsageCountersInTx } from './teamCredentialUsageCounters';
@@ -210,7 +211,48 @@ export function defineTeamCredentialUsageCounterContract(options: Readonly<{ con
         await expect(f.read()).resolves.toMatchObject({ ok: true, applied: [
             { limitId: f.limit.id, recorded: 0 }, { limitId: day.id, recorded: 0 },
         ] });
-        expect(await db.usageEvent.count({ where: { accountId: f.member.id } })).toBe(0);
+        expect(await db.usageEvent.findMany({
+            where: { accountId: f.member.id },
+            select: { scope: true, requestCount: true, teamCredentialResourceId: true, totalTokens: true },
+        })).toEqual([{ scope: 'retention_boundary', requestCount: 0, teamCredentialResourceId: null, totalTokens: 30 }]);
+    });
+
+    it.each([
+        { checkpointCredential: 'Team', recordedBeforeSweep: 50 },
+        { checkpointCredential: 'personal', recordedBeforeSweep: 110 },
+    ])('keeps the surviving Team delta when the swept checkpoint used a $checkpointCredential credential', async ({
+        checkpointCredential, recordedBeforeSweep,
+    }) => {
+        const f = await fixture();
+        await db.teamCredentialUsageLimit.update({ where: { id: f.limit.id }, data: { maximum: '100' } });
+        const earlier = f.observation('earlier', new Date('2026-09-06T09:00:00Z'), 80);
+        const checkpoint = f.observation('checkpoint', new Date('2026-09-06T10:00:00Z'), 100);
+        const beforeCutoff = checkpointCredential === 'Team'
+            ? [{ ...earlier, turnId: 'personal' }, checkpoint]
+            : [earlier, { ...checkpoint, turnId: 'personal' }];
+        for (const observation of beforeCutoff) {
+            expect(await recordUsageEvent(f.member.id, observation)).toMatchObject({ ok: true });
+        }
+        expect(await recordUsageEvent(f.member.id, f.observation('team-after-cutoff', f.now, 130))).toMatchObject({ ok: true });
+        await expect(f.read()).resolves.toMatchObject({ applied: [{ limitId: f.limit.id, recorded: recordedBeforeSweep }] });
+
+        const base = readRetentionPolicyFromEnv({});
+        await createUsageEventRetentionRule().run({ policy: { ...base, enabled: true,
+            domains: { ...base.domains, usageEvents: { mode: 'delete_older_than', days: 1 } } },
+            now: new Date('2026-09-07T13:00:00Z'), batchSize: 5000, maxDeletesPerRulePerRun: 5000, dryRun: false });
+
+        await expect(f.read()).resolves.toMatchObject({ ok: true, applied: [{ limitId: f.limit.id, recorded: 30 }] });
+        expect(await db.usageEvent.findMany({
+            where: { accountId: f.member.id, scope: 'retention_boundary' },
+            select: { totalTokens: true, requestCount: true, teamCredentialResourceId: true,
+                teamCredentialActorAccountId: true, brokerMachineId: true, credentialDeliveryMode: true },
+        })).toEqual([{ totalTokens: 100, requestCount: 0, teamCredentialResourceId: null,
+            teamCredentialActorAccountId: null, brokerMachineId: null, credentialDeliveryMode: null }]);
+        const personalUsage = await querySettledUsage(f.member.id, UsageAnalyticsQueryRequestSchema.parse({ dateRange: {
+            startMs: f.limit.createdAt.getTime(), endMs: f.now.getTime() + 1,
+        } }));
+        expect(personalUsage).toMatchObject({ totals: { tokens: { total: 30 } },
+            coverage: { range: { complete: false }, reasons: expect.arrayContaining(['incomplete_history']) } });
     });
 
     it.each(['scalar', 'batch'] as const)('keeps %s native settlement and deletion aligned with the canonical linked-Session fold', async mode => {

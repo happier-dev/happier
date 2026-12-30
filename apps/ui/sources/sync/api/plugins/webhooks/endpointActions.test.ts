@@ -60,6 +60,14 @@ describe('plugin webhook Account administration HTTP client', () => {
         { method: 'discardDelivery', actionId: 'plugin.webhook.delivery.discard', path: '/v1/plugins/webhooks/deliveries/discard', kind: 'discarded' },
     ] as const;
 
+    function replayApprovalOverrides(operation: typeof deliveryOperations[number]): Partial<ActionExecutorDeps> {
+        if (operation.method !== 'replayDelivery') return {};
+        const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
+            [operation.actionId]: { approvalRequiredSurfaces: ['ui'] },
+        } });
+        return { readActionsSettings: () => settings };
+    }
+
     function deliveryFixture(overrides: Partial<ActionExecutorDeps> = {}) {
         const storedApprovals = new Map<string, ApprovalRequest>();
         const request = vi.fn(async (path: string) => Response.json({
@@ -121,12 +129,15 @@ describe('plugin webhook Account administration HTTP client', () => {
     it.each(deliveryOperations)('confirms $method in place before recording the accepted receipt once', async operation => {
         const entered = createDeferred<void>();
         const decision = createDeferred<boolean>();
-        const { client, request, storedApprovals } = deliveryFixture({ presentUserActionConfirmation: async () => {
-            entered.resolve();
-            return decision.promise;
-        } });
+        const { client, request, storedApprovals } = deliveryFixture({
+            ...replayApprovalOverrides(operation),
+            presentUserActionConfirmation: async () => {
+                entered.resolve();
+                return decision.promise;
+            },
+        });
         const pending = client[operation.method]({ deliveryId: 'delivery-1', expectedRevision: 3 });
-        await entered.promise;
+        await expect(Promise.race([entered.promise.then(() => 'confirming'), pending])).resolves.toBe('confirming');
         expect(request).not.toHaveBeenCalled();
         expect(storedApprovals.size).toBe(0);
         decision.resolve(true);
@@ -146,8 +157,12 @@ describe('plugin webhook Account administration HTTP client', () => {
     });
 
     it.each(deliveryOperations)('keeps $method unexecuted when the present user cancels confirmation', async operation => {
-        const { client, request, storedApprovals } = deliveryFixture({ presentUserActionConfirmation: async () => false });
-        await expect(client[operation.method]({ deliveryId: 'delivery-1', expectedRevision: 3 })).rejects.toThrow();
+        const { client, request, storedApprovals } = deliveryFixture({
+            ...replayApprovalOverrides(operation),
+            presentUserActionConfirmation: async () => false,
+        });
+        await expect(client[operation.method]({ deliveryId: 'delivery-1', expectedRevision: 3 }))
+            .rejects.toMatchObject({ code: 'approval_canceled' });
         expect(storedApprovals.size).toBe(0);
         expect(request).not.toHaveBeenCalled();
     });

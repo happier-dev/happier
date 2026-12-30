@@ -19,6 +19,7 @@ import {
     sealSessionSharedDisplayEnvelopeV1Sync,
 } from '@happier-dev/protocol/sessions/metadata/sessionDisplayEnvelopesV1';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { getPersistenceStorageWebKey } from '../../../../apps/ui/sources/sync/domains/state/persistenceStorageKeys';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { createTestAuthMtls } from '../../src/testkit/auth';
@@ -758,9 +759,14 @@ test.describe('ui e2e: session composer draft continuity', () => {
         const accountEncryptionMode = await readAccountEncryptionMode({ baseUrl: server.baseUrl, token });
         expect(accountEncryptionMode).toBe('plain');
         const launcher = page.getByTestId('side-chat-launcher').first();
-        const picker = page.getByTestId('side-chat-session-picker-list');
         const recentA = page.getByTestId(`side-chat-switcher-recent-${sessionA.id}`);
         const recentB = page.getByTestId(`side-chat-switcher-recent-${sessionB.id}`);
+        const readRecentSessions = () => page.evaluate((prefix) => Object.keys(localStorage)
+            .filter(key => key.startsWith(prefix))
+            .flatMap(key => {
+                const state = JSON.parse(localStorage.getItem(key) ?? '{}') as { recents?: { sessionId: string }[] };
+                return state.recents?.map(address => address.sessionId) ?? [];
+            }), getPersistenceStorageWebKey('side-chat-presentation-v1:'));
         const aWindow = page.getByTestId('side-chat-window').filter({ hasText: sessionA.title });
         const aTranscript = aWindow.getByTestId('transcript-chat-list');
         const bWindow = page.getByTestId('side-chat-window').filter({ hasText: sessionB.title });
@@ -770,14 +776,14 @@ test.describe('ui e2e: session composer draft continuity', () => {
         };
 
         await expect(launcher).toBeVisible({ timeout: 120_000 });
-        await launcher.click();
-        await expect(recentA).toHaveCount(0);
-        const pickerPageRead = page.waitForResponse(response => {
-            const url = new URL(response.url());
-            return response.request().method() === 'GET' && url.pathname === '/v2/sessions';
-        });
-        await page.getByTestId('side-chat-switcher-open-session').click();
-        const pickerPageResponse = await pickerPageRead;
+        expect(await readRecentSessions()).not.toContain(sessionA.id);
+        const [pickerPageResponse] = await Promise.all([
+            page.waitForResponse(response => {
+                const url = new URL(response.url());
+                return response.request().method() === 'GET' && url.pathname === '/v2/sessions';
+            }),
+            launcher.click(),
+        ]);
         expect(pickerPageResponse.status()).toBe(200);
         const pickerPageResult = V2SessionListResponseSchema.safeParse(await pickerPageResponse.json());
         if (!pickerPageResult.success) throw new Error('Invalid ordinary Session picker page response');
@@ -814,44 +820,15 @@ test.describe('ui e2e: session composer draft continuity', () => {
             readTranscript: true,
             displayProjection: { shared: 'plain', owner: 'plain' },
         });
-        await expect(picker).toBeVisible({ timeout: 60_000 });
-        const selectA = page.getByTestId(`side-chat-session-picker-option-${sessionA.id}`);
-        const emptyPicker = page.getByTestId('side-chat-session-picker-list:empty');
-        const loadingPicker = page.getByTestId('side-chat-session-picker-list:pagination:loading');
-        const retryPicker = page.getByTestId('side-chat-session-picker-list:pagination:retry');
-        let pickerTerminalState = {
-            selectedAVisible: false,
-            emptyVisible: false,
-            loadingVisible: true,
-            retryVisible: false,
-        };
-        await expect.poll(async () => {
-            pickerTerminalState = {
-                selectedAVisible: await selectA.isVisible(),
-                emptyVisible: await emptyPicker.isVisible(),
-                loadingVisible: await loadingPicker.isVisible(),
-                retryVisible: await retryPicker.isVisible(),
-            };
-            if (pickerTerminalState.selectedAVisible) return 'option';
-            if (pickerTerminalState.retryVisible) return 'retry';
-            if (!pickerTerminalState.loadingVisible && pickerTerminalState.emptyVisible) return 'empty';
-            return 'pending';
-        }, {
-            timeout: 60_000,
-            message: `Side Chat picker did not settle (safeRowFacts=${JSON.stringify(pickerRowFacts)})`,
-        }).not.toBe('pending');
-        expect(pickerTerminalState, `Unexpected Side Chat picker terminal state (safeRowFacts=${JSON.stringify(pickerRowFacts)})`).toEqual({
-            selectedAVisible: true,
-            emptyVisible: false,
-            loadingVisible: false,
-            retryVisible: false,
-        });
-        await selectA.click();
+        await expect(recentA, `Side Chat picker did not display Session A (safeRowFacts=${JSON.stringify(pickerRowFacts)})`)
+            .toBeVisible({ timeout: 60_000 });
+        await recentA.click();
         await expect(aWindow).toBeVisible({ timeout: 60_000 });
         await expect(aTranscript).toBeVisible({ timeout: 60_000 });
         await expect(aTranscript.getByText(marker, { exact: true })).toBeVisible({ timeout: 60_000 });
 
         await close(aWindow);
+        await expect.poll(readRecentSessions).toContain(sessionA.id);
         await launcher.click();
         await expect(recentA).toBeVisible({ timeout: 60_000 });
         await recentA.click();
@@ -860,11 +837,8 @@ test.describe('ui e2e: session composer draft continuity', () => {
 
         await close(aWindow);
         await launcher.click();
-        await page.getByTestId('side-chat-switcher-open-session').click();
-        await expect(picker).toBeVisible({ timeout: 60_000 });
-        const selectB = page.getByTestId(`side-chat-session-picker-option-${sessionB.id}`);
-        await expect(selectB).toBeVisible({ timeout: 60_000 });
-        await selectB.click();
+        await expect(recentB).toBeVisible({ timeout: 60_000 });
+        await recentB.click();
         await expect(bWindow).toBeVisible({ timeout: 60_000 });
         const bComposer = bWindow.getByTestId('session-composer-input');
         await expect(bComposer).toBeVisible({ timeout: 60_000 });
@@ -877,6 +851,7 @@ test.describe('ui e2e: session composer draft continuity', () => {
         })).composer.text.value).toBe(draftB);
 
         await close(bWindow);
+        await expect.poll(readRecentSessions).toEqual(expect.arrayContaining([sessionA.id, sessionB.id]));
         await launcher.click();
         await expect(recentA).toBeVisible({ timeout: 60_000 });
         await recentA.click();

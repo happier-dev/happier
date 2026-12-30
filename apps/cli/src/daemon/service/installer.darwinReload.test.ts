@@ -1,14 +1,41 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveInstalledFirstPartyComponentPaths } from '@happier-dev/cli-common/firstPartyRuntime';
 
 import { withTempDir } from '@/testkit/fs/tempDir';
-import { previewDaemonServiceInstall } from './installer';
+import { installDaemonService, previewDaemonServiceInstall } from './installer';
 import { planDaemonServiceInstall } from './plan';
 
 describe('launchd install reloads a changed CLI definition', () => {
   afterEach(() => vi.unstubAllEnvs());
+
+  it('restores the current launch agent when replacement removes duplicate definitions', async () => {
+    await withTempDir('happier-service-launchd-replace-', async (userHomeDir) => {
+      const happierHomeDir = join(userHomeDir, '.happier');
+      vi.stubEnv('HAPPIER_HOME_DIR', happierHomeDir);
+      const options = {
+        platform: 'darwin', mode: 'user', channel: 'stable', targetMode: 'default-following',
+        uid: 501, userHomeDir, happierHomeDir, nodePath: '/opt/happier/bin/happier', entryPath: '',
+        strategy: 'replace-all', darwinInstallMode: 'kickstart', runCommands: false,
+      } as const;
+      const installed = (await previewDaemonServiceInstall(options)).plan.files[0]!;
+      const legacy = join(dirname(installed.path), 'com.happier.cli.daemon.plist');
+      mkdirSync(dirname(installed.path), { recursive: true });
+      writeFileSync(installed.path, installed.content);
+      writeFileSync(legacy, installed.content.replaceAll('com.happier.cli.daemon.default', 'com.happier.cli.daemon'));
+
+      const preview = await previewDaemonServiceInstall(options);
+      await installDaemonService(options);
+
+      expect(existsSync(legacy)).toBe(false);
+      expect(existsSync(installed.path)).toBe(true);
+      expect(readFileSync(installed.path, 'utf8')).toBe(installed.content);
+      expect(preview.plan.commands).toEqual(expect.arrayContaining([
+        expect.objectContaining({ args: ['bootstrap', 'gui/501', installed.path] }),
+      ]));
+    });
+  });
 
   it('reloads a CLI choice change even when the existing service is running', async () => {
     await withTempDir('happier-service-launchd-reload-', async (userHomeDir) => {

@@ -1,4 +1,3 @@
-// @happier-test-preparation source-condition
 import test from 'node:test';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { createMinimalMonorepoFixture } from '../../testkit/core/minimal_monorepo_layout.mjs';
@@ -398,10 +397,17 @@ export async function ensureUiWorkspacePackagesBuilt() {
     const statePath = getExpoStatePaths({ baseDir: fixture.root, kind: 'expo-dev', projectDir: uiDir }).statePath;
     if (failure === 'state publication') await mkdir(statePath, { recursive: true });
     let output = '';
-    t.mock.method(process.stderr, 'write', chunk => { output += String(chunk); return true; });
+    let observeWriterWait;
+    const waitingForWriter = new Promise(resolve => { observeWriterWait = resolve; });
+    t.mock.method(process.stderr, 'write', chunk => {
+      output += String(chunk);
+      if (String(chunk).includes('waiting for dependency refresh lock')) observeWriterWait();
+      return true;
+    });
     let outcome = 'pending', startupError;
     const env = { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: uiDir }),
       HAPPIER_STACK_SKIP_REFRESH_DEPS: '1', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '1',
+      HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS: '0',
       HAPPIER_STACK_EXPO_RESTART_BASE_DELAY_MS: '100', HAPPIER_STACK_EXPO_RESTART_MAX_DELAY_MS: '100' };
     startup = ensureDevExpoServer({ startUi: true, uiDir, autostart: { baseDir: fixture.root },
       baseEnv: env, apiServerUrl: 'http://127.0.0.1:1', stackMode: true,
@@ -421,13 +427,15 @@ export async function ensureUiWorkspacePackagesBuilt() {
       assert.equal(await readFile(attempted, 'utf8'), 'attempted');
       let entered;
       const admitted = new Promise(resolve => { entered = resolve; });
-      writer = withDependencyRefreshLock({ installDir: uiDir, env }, async () => {
+      const install = { installDir: uiDir, env };
+      writer = withDependencyRefreshLock(install, async () => {
+        await markDependencyMutation(install);
         entered();
         await new Promise(resolve => { releaseWriter = resolve; });
       });
-      await admitted;
+      await Promise.race([admitted, writer]);
       await rm(blocked);
-      await new Promise(resolve => setTimeout(resolve, 250));
+      await Promise.race([waitingForWriter, startup]);
       assert.equal(outcome, 'pending');
       assert.equal(children.length, 0, 'a retry cannot race an active dependency writer');
       releaseWriter();

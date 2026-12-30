@@ -10,7 +10,9 @@ import { readAccountDeliveryPresence } from '@/app/activity/readAccountDeliveryP
 import { readRemoteHostCatalogRowInTx } from '@/app/account/remoteHosts/remoteHostRows';
 import { inReadSnapshot } from '@/storage/inTx';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
-import type { ProjectAccountRowKeyV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { buildProjectAccountRowPhysicalKeyV1, type ProjectAccountRowKeyV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { encodeAccountScopedKvJson } from '@/app/kv/accountScopedKv';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 
 const graphKey = { kind: 'relationship-graph' } as const;
@@ -111,6 +113,46 @@ describe('Project & Account reserved KV row SQL cost contract (SQLite integratio
             expect(accountSelects, diag).toBeLessThanOrEqual(2);
             expect(kvSelects, diag).toBeLessThanOrEqual(3);
             expect(summary!.txCount, diag).toBe(1);
+        });
+    });
+
+    it('reads each exact Project row with one SELECT and no explicit transaction', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const key = graphKey;
+        await withAuthenticatedTestApp(registerProjectAccountRowRoutes, async (app) => {
+            const headers = { 'x-test-user-id': account.id };
+            const read = () => captureSqlTelemetry(() => app.inject({
+                method: 'POST', url: '/v1/account/project-rows/read', headers, payload: { key },
+            }));
+            const missing = await read();
+            expect(missing.result.statusCode).toBe(200);
+            expect(missing.result.json()).toEqual({ status: 'absent' });
+
+            const graph = { relationships: [] };
+            const content = plain(key, graph);
+            const seed = await app.inject({
+                method: 'POST', url: '/v1/account/project-rows/mutate', headers,
+                payload: { topologyChange: true, expectedRefs: [], mutations: [mutation(key, 'absent', graph)] },
+            });
+            expect(seed.json()).toMatchObject({ status: 'updated' });
+            const present = await read();
+            expect(present.result.statusCode).toBe(200);
+            expect(present.result.json()).toEqual({ status: 'present', row: { key, revision: 0, content } });
+
+            const encoded = encodeAccountScopedKvJson({ t: 'encrypted', c: 'opaque' });
+            if (encoded === null) throw new Error('fixture encoding failed');
+            await db.userKVStore.update({
+                where: { accountId_key: { accountId: account.id, key: buildProjectAccountRowPhysicalKeyV1(key) } },
+                data: { value: decodeBase64(encoded) },
+            });
+            const mismatch = await read();
+            expect(mismatch.result.statusCode).toBe(200);
+            expect(mismatch.result.json()).toEqual({ status: 'account-mode-mismatch' });
+
+            for (const { summary } of [missing, present, mismatch]) {
+                expect(countTableVerb(summary!, 'SELECT', 'Account')).toBe(1);
+                expect(summary!.txCount).toBe(0);
+            }
         });
     });
 

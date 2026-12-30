@@ -56,6 +56,15 @@ export function listRealCliAgentIds(): AgentId[] {
     && getAgentCore(id).resume.vendorResume !== 'unsupported');
 }
 
+/** What `providers:run … check` asks for. Without the variable nothing is chosen and the check is skipped; an empty one is a mistake. */
+export function readRealCliSelection(env: NodeJS.ProcessEnv) {
+  const selection = env.HAPPIER_E2E_REAL_CLI_CHECK;
+  if (selection === undefined) return null;
+  const journeys = (['session', 'run'] as const).filter((journey) => (env.HAPPIER_E2E_REAL_CLI_JOURNEY ?? journey) === journey);
+  if (journeys.length === 0) throw new Error('HAPPIER_E2E_REAL_CLI_JOURNEY is neither session nor run');
+  return { chosen: selectRealCliAgentIds(selection), journeys, all: selection.trim() === 'all' };
+}
+
 /** `all`, or a comma-separated list of catalog Agent ids. */
 export function selectRealCliAgentIds(selection: string): AgentId[] {
   const known = listRealCliAgentIds();

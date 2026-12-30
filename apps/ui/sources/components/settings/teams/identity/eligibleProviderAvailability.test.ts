@@ -76,6 +76,21 @@ describe('resolveEligibleProviderRecovery', () => {
     ).toEqual({ kind: 'fix_on_home', destination: 'reach' });
   });
 
+  it('distinguishes a named GitHub App without an installation from missing Reach', () => {
+    const owner = { viewerHomeRole: 'owner' as const, administratorNames: [] };
+    const missingReach = unavailable('provider_setup_unavailable', 'github_app_identity');
+    expect(resolveEligibleProviderRecovery(missingReach, owner))
+      .toEqual({ kind: 'fix_on_home', destination: 'reach' });
+    const suspended = { ...missingReach, providerId: 'named-app-provider', displayName: 'Engineering GitHub' };
+    expect(resolveEligibleProviderRecovery(suspended, owner))
+      .toEqual({ kind: 'fix_on_home', destination: 'home_github_apps' });
+    const teamManager = { viewerHomeRole: 'member' as const, administratorNames: [], canManageTeamAuthentication: true };
+    expect(resolveEligibleProviderRecovery({ ...suspended, owner: 'team' }, teamManager))
+      .toEqual({ kind: 'fix_on_team', destination: 'team_github_apps' });
+    expect(resolveEligibleProviderRecovery(suspended, teamManager))
+      .toEqual({ kind: 'ask', names: [] });
+  });
+
   it('names who can fix it for a Team owner who does not own the Home', () => {
     expect(
       resolveEligibleProviderRecovery(

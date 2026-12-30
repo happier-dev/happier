@@ -2,7 +2,9 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createDeferred, createRootLayoutFeaturesResponse, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createRootLayoutFeaturesResponse, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
+import { accountDirectoryAuthCredentials } from '@/auth/storage/tokenStorage';
 import type { AuthEntryOptions } from '@/components/account/auth/useAuthEntryOptions';
 
 const network = vi.hoisted(() => ({ request: vi.fn() }));
@@ -42,7 +44,47 @@ describe('AccountServiceSelectionForm', () => {
         vi.unstubAllGlobals();
     });
 
-    it('continues with the managed service while a different service remains disabled', async () => {
+    it.each(['?', '#'])('reuses the saved sign-in after selecting an address ending in %s', async (delimiter) => {
+        const browser = await installBrowserRuntimeForTests({ url: 'https://app.example.test' });
+        try {
+            const endpoint = 'https://saved-service.example.test/sign-in';
+            const serverIdentityId = 'srv_saved_service';
+            const credentials = { token: 'saved-account-service-token' };
+            expect(await accountDirectoryAuthCredentials.set({ endpoint, serverIdentityId }, credentials)).toBe(true);
+            network.request.mockImplementation(async (_endpoint: string, path: string) => path === '/sign-in/v1/auth/entry'
+                ? authEntryResponse() : Response.json(supportedAccountService(serverIdentityId)));
+
+            const { AccountServiceSelectionForm } = await import('./AccountServiceSelectionForm');
+            const onSelect = vi.fn(selectAccountServiceEndpoint);
+            const screen = await renderScreen(
+                <AccountServiceSelectionForm currentEndpoint={null} onBack={vi.fn()} onSelect={onSelect} />,
+            );
+            const input = screen.findByTestId('account-service-url-input');
+            if (!input) throw new Error('Expected service URL form');
+            await act(async () => input.props.onChangeText(`${endpoint}${delimiter}`));
+            await screen.pressByTestIdAsync('account-service-url-submit');
+
+            await expect(onSelect.mock.results[0]?.value).resolves.toEqual({ kind: 'selected' });
+            const selected = getAccountServiceEndpointSnapshot();
+            if (!selected) throw new Error('Expected a selected Account service');
+            expect(selected).toMatchObject({ serverIdentityId });
+            await expect(accountDirectoryAuthCredentials.get({
+                endpoint: selected.url,
+                serverIdentityId,
+            })).resolves.toEqual(credentials);
+            expect(selected.url).toBe(endpoint);
+        } finally {
+            browser.restore();
+        }
+    });
+
+    it.each(['?region=test', '#sign-in'])('refuses an address with a populated delimiter %s', async (suffix) => {
+        await expect(selectAccountServiceEndpoint(`https://saved-service.example.test${suffix}`, {
+            signal: new AbortController().signal,
+        })).resolves.toEqual({ kind: 'invalid' });
+    });
+
+    it.each(['selected', 'unavailable'] as const)('shows a %s result with the managed URL editor hidden', async (outcome) => {
         vi.stubGlobal('isTauri', true);
         vi.stubGlobal('document', {});
         vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn(), __HAPPIER_WEB_RUNTIME_CONFIG__: {
@@ -50,8 +92,11 @@ describe('AccountServiceSelectionForm', () => {
                 supportUrl: 'https://support.example.test',
                 accountService: { url: 'https://directory.example.test', locked: true } }),
         } });
-        network.request.mockImplementation(async (_endpoint: string, requestPath: string) => requestPath === '/v1/auth/entry'
-            ? authEntryResponse() : Response.json(supportedAccountService('srv_managed_service')));
+        network.request.mockImplementation(async (_endpoint: string, requestPath: string) => {
+            if (outcome === 'unavailable') throw new TypeError('Service is offline');
+            return requestPath === '/v1/auth/entry'
+                ? authEntryResponse() : Response.json(supportedAccountService('srv_managed_service'));
+        });
         const onBack = vi.fn();
         const onSelect = vi.fn(selectAccountServiceEndpoint);
         const selectedPreference = getAccountServiceEndpointSnapshot();
@@ -67,9 +112,11 @@ describe('AccountServiceSelectionForm', () => {
         expect(screen.findByTestId('organization-policy-accountService')).not.toBeNull();
         expect(screen.findByTestId('organization-policy-accountService-support')).not.toBeNull();
         await screen.pressByTestIdAsync('account-service-current-choice');
-        await expect(onSelect.mock.results[0]?.value).resolves.toEqual({ kind: 'selected' });
+        await expect(onSelect.mock.results[0]?.value).resolves.toEqual({ kind: outcome });
         expect(getAccountServiceEndpointSnapshot()).toEqual(selectedPreference);
-        expect(screen.findByTestId('account-service-url-error')).toBeNull();
+        const notice = screen.findByTestId('account-service-url-error');
+        if (outcome === 'unavailable') expect(notice).not.toBeNull();
+        else expect(notice).toBeNull();
         expect(screen.findByTestId('account-service-url-input')).toBeNull();
 
         await screen.pressByTestIdAsync('unauth-shell-back-chevron');
@@ -355,6 +402,92 @@ describe('AccountServiceSelectionForm', () => {
         expect(onBack).toHaveBeenCalledTimes(1);
         expect(resolveSelectedAccountServiceEndpoint()).toEqual(priorEndpoint);
     });
+
+    it.each(['journey-service', 'journey-home', 'settings', 'wizard'] as const)(
+        'retires discovery on address edit before checking the new address in %s',
+        async (surface) => {
+            const previous = getAccountServiceEndpointSnapshot();
+            const first = `https://first-${surface}.example.test`;
+            const second = `https://second-${surface}.example.test`;
+            const secondIdentity = `srv_second_${surface.replace('-', '_')}`;
+            const firstResponse = createDeferred<Response>();
+            const firstRequest = createDeferred<AbortSignal | null | undefined>();
+            network.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+                if (path === '/v1/auth/entry') return authEntryResponse();
+                if (endpoint === first) {
+                    firstRequest.resolve(init?.signal);
+                    return firstResponse.promise;
+                }
+                if (endpoint === second) return Response.json(supportedAccountService(secondIdentity));
+                return new Response(null, { status: 404 });
+            });
+            const onUseService = vi.fn();
+            const onConnectAsHome = vi.fn();
+            const onClose = vi.fn();
+            const onSelect = vi.fn(selectAccountServiceEndpoint);
+            const { OtherServicePathPane } = await import('@/components/homes/journeys/alreadyUse/OtherServicePathPane');
+            const { AccountServiceChooser } = await import('@/components/settings/account/AccountServiceChooser');
+            const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
+            const wizard = surface === 'wizard';
+            const settings = surface === 'settings';
+            const inputId = wizard ? 'account-service-url-input' : settings ? 'settings-account-service-address'
+                : 'already-use-happier.service-address';
+            const checkId = wizard ? 'account-service-url-submit' : settings ? 'settings-account-service-check'
+                : 'already-use-happier.service-check';
+            const screen = await renderScreen(wizard ? (
+                <OnboardingWizardSurface layout="portrait" isDesktopShell={false} wizardChromeMode="bare"
+                    initialStepId="auth_service_select" authEntryOptions={authEntryOptions} onSelectAccountService={onSelect} />
+            ) : settings ? (
+                <AccountServiceChooser currentEndpoint={{ url: 'https://current-service.example.test', source: 'user' }}
+                    profiles={[]} homeTitle={(profile) => profile.name} activeServerId={null} signedIn={false}
+                    showHeading={false} onClose={onClose} />
+            ) : (
+                <OtherServicePathPane onUseService={onUseService} onConnectAsHome={onConnectAsHome} />
+            ));
+            try {
+                if (settings) await screen.pressByTestIdAsync('settings-account-service-choice-another');
+                if (wizard && !screen.findByTestId(inputId)) await screen.pressByTestIdAsync('account-service-another-choice');
+                await act(async () => screen.changeTextByTestId(inputId, first));
+                act(() => screen.pressByTestId(checkId));
+                const firstSignal = await firstRequest.promise;
+                await act(async () => screen.changeTextByTestId(inputId, second));
+
+                await act(async () => {
+                    firstResponse.resolve(Response.json(surface === 'journey-home' ? createRootLayoutFeaturesResponse({
+                        capabilities: { serverIdentity: { serverIdentityId: 'srv_first_home' }, server: { canonicalServerUrl: first } },
+                    }) : supportedAccountService('srv_first_service')));
+                    if (wizard) await onSelect.mock.results[0]?.value;
+                });
+                await flushHookEffects();
+                expect(getAccountServiceEndpointSnapshot()).toEqual(previous);
+                if (wizard) expect(screen.findByTestId(inputId)?.props.value).toBe(second);
+                else if (settings) expect(screen.findByTestId('settings-account-service-chooser-verified')).toBeNull();
+                else {
+                    expect(screen.findByTestId('already-use-happier.service-use')).toBeNull();
+                    expect(screen.findByTestId('already-use-happier.connect-as-home')).toBeNull();
+                }
+                expect(firstSignal?.aborted).toBe(true);
+                expect(onConnectAsHome).not.toHaveBeenCalled();
+
+                await screen.pressByTestIdAsync(checkId);
+                if (settings) {
+                    await vi.waitFor(() => expect(screen.findByTestId('settings-account-service-chooser-verified')).toBeTruthy());
+                    await screen.pressByTestIdAsync('settings-account-service-use');
+                    await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+                } else if (!wizard) {
+                    await vi.waitFor(() => expect(screen.findByTestId('already-use-happier.service-use')).toBeTruthy());
+                    await screen.pressByTestIdAsync('already-use-happier.service-use');
+                    await vi.waitFor(() => expect(onUseService).toHaveBeenCalledOnce());
+                }
+                await vi.waitFor(() => expect(getAccountServiceEndpointSnapshot()).toMatchObject({
+                    url: second, serverIdentityId: secondIdentity,
+                }));
+            } finally {
+                firstResponse.resolve(new Response(null, { status: 503 }));
+                await screen.unmount();
+            }
+        },
+    );
 
     it('persists a verified selection through the real onboarding surface and controller', async () => {
         network.request.mockImplementation(async (_endpointUrl: string, path: string) => (

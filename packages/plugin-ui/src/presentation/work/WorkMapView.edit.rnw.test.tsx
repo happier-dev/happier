@@ -7,6 +7,8 @@ import { projectHappierUiEnvironment } from '../../environment/projectEnvironmen
 import * as authorBarrel from '../../index.public.js';
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import { createSurfaceContext } from '../../surfaceFixture.testSupport.js';
+import type { HappierLayoutChangeEvent } from '../portableTypes.js';
+import { resolveHappierWorkflowMapNodePresentation } from './workflowMapPresentation.js';
 
 const { HappierWorkMapView, buildHappierWorkMap } = authorBarrel;
 
@@ -38,6 +40,26 @@ function slotIds(root: Element): readonly string[] {
 }
 
 describe('Work map edit mode', () => {
+  it('gives a connection control a box of its own, so a screen reader on a phone can reach it', () => {
+    const mounted = mountThroughReactNativeWeb(inSurface(
+      <HappierWorkMapView map={map} mode="edit" rootLayout="sequence" selectedNodeId={null} testIDPrefix="map"
+        accessibilityLabelForNode={(node) => node.label} header={<View testID="starts" />}
+        renderSlot={(slot) => <View testID={`slot:${slot.parentNodeId ?? 'root'}:${slot.index}/${slot.count}`} />} />,
+    ));
+    try {
+      const slots = [...mounted.container.querySelectorAll<HTMLElement>('[data-testid^="slot:"]')];
+      expect(slots.length).toBeGreaterThan(0);
+      for (const slot of slots) {
+        const { width, height } = getComputedStyle(slot.parentElement!);
+        // Android leaves out everything inside a box without a size.
+        expect([parseFloat(width), parseFloat(height)]).toEqual([expect.any(Number), expect.any(Number)]);
+        expect(Math.min(parseFloat(width), parseFloat(height))).toBeGreaterThan(0);
+      }
+    } finally {
+      mounted.unmount();
+    }
+  });
+
   it('puts the producer slot on every connection of an editable list, in reading order', () => {
     const mounted = mountThroughReactNativeWeb(
       inSurface(
@@ -72,6 +94,70 @@ describe('Work map edit mode', () => {
         'slot:empty:0/0',
         'slot:root:3/3',
       ]);
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it.each([
+    { main: true, success: true, widths: [960, 960 / 1.3, 960] },
+    { main: false, success: false, widths: [960, 280] },
+  ])('keeps the handlers after Result and preserves edit addresses at $widths', ({ main, success, widths }) => {
+    const afterRun = 'After the run';
+    const mounted = mountThroughReactNativeWeb(inSurface(
+      <HappierWorkMapView
+        map={buildHappierWorkMap({
+          relationships: 'authored',
+          nodes: [
+            ...(main ? [
+              { nodeId: 'fetch', label: 'Fetch', kind: 'step', parentNodeId: null },
+              { nodeId: 'post', label: 'Post', kind: 'step', parentNodeId: null },
+            ] : []),
+            { nodeId: 'failure', label: 'If it fails', kind: 'onRunFailure', parentNodeId: null },
+            { nodeId: 'notify', label: 'Notify', kind: 'step', parentNodeId: 'failure' },
+            ...(success ? [{ nodeId: 'always', label: 'Always at the end', kind: 'alwaysAtEnd', parentNodeId: null }] : []),
+          ],
+        })}
+        mode="edit"
+        rootLayout="sequence"
+        selectedNodeId={null}
+        testIDPrefix="map"
+        accessibilityLabelForNode={(node) => node.label}
+        header={<View testID="starts" />}
+        footer={<View testID="result" />}
+        presentNode={(node) => ({
+          ...resolveHappierWorkflowMapNodePresentation(node, {
+            or: () => 'or',
+            allLanesFinish: () => 'All lanes finish',
+            afterTheRun: () => afterRun,
+          }),
+          slots: node.kind === 'onRunFailure' || node.kind === 'alwaysAtEnd',
+        })}
+        renderSlot={({ parentNodeId, index, count }) => <View testID={`slot:${parentNodeId ?? 'root'}:${index}/${count}`} />}
+      />,
+    ));
+    const byId = (id: string) => mounted.container.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
+    const mapBox = byId('map') as HTMLElement & { __reactLayoutHandler: (event: HappierLayoutChangeEvent) => void };
+    try {
+      for (const [index, width] of widths.entries()) {
+        const stacked = index === 1;
+        act(() => mapBox.__reactLayoutHandler({ nativeEvent: { layout: { x: 0, y: 0, width, height: 900 } } }));
+        expect(mapBox.dataset.layout).toBe(stacked ? 'map' : 'spine');
+        const handlers = byId('map-after-run');
+        expect(handlers?.getAttribute('aria-label')).toBe(afterRun);
+        expect(handlers.contains(byId('map-item-failure'))).toBe(true);
+        if (success) expect(handlers.contains(byId('map-item-always'))).toBe(true);
+        expect(byId('result').compareDocumentPosition(handlers) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+        const rootSlots = main ? ['slot:root:0/4', 'slot:root:1/4', 'slot:root:2/4'] : ['slot:root:0/1'];
+        expect(slotIds(mapBox)).toEqual([
+          ...rootSlots,
+          ...(stacked ? ['slot:failure:0/1'] : []),
+          'slot:failure:1/1',
+          ...(success ? ['slot:always:0/0'] : []),
+        ]);
+        expect(byId(rootSlots.at(-1)!).compareDocumentPosition(byId('result')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      }
     } finally {
       mounted.unmount();
     }

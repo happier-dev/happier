@@ -161,14 +161,21 @@ export function createPublicAcpPermissionHandler(params: Readonly<{
             name: toolName,
             input: parsedInput.data,
           }),
-          allowSessionPersistence: context?.requireExplicitApproval !== true && context?.nativePlanReview !== true,
+          allowSessionPersistence:
+            context?.requireExplicitApproval !== true
+            && context?.nativePlanReview !== true
+            && context?.origin !== 'host_acp_terminal',
           ...(context?.nativeChoices ? { nativeChoices: context.nativeChoices } : {}),
         }, {
           signal: AbortSignal.any([params.signal, controller.signal, ...(context?.signal ? [context.signal] : [])]),
           ...(context?.buildNativeChoices ? { buildNativeChoices: context.buildNativeChoices } : {}),
           ...(context?.origin
             ? (custody.permissionContext ? { permissionContext: custody.permissionContext } : {})
-            : { permissionContext: { ...custody.permissionContext, toolCallId } }),
+            : { permissionContext: {
+              ...custody.permissionContext,
+              toolCallId,
+              ...(context?.sidechainId ? { sidechainId: context.sidechainId } : {}),
+            } }),
         });
 
         if (result.status === 'declined') {

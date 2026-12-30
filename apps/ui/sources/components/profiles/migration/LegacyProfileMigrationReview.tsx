@@ -1,6 +1,9 @@
 import * as React from 'react';
 import type { AIBackendProfile} from '@happier-dev/protocol/profiles/backendProfileSchema';
-import type { ProviderErrorV1} from '@happier-dev/protocol/providers/errors';
+import { slimLegacyProfile } from '@happier-dev/protocol/providers/migrations/legacyProfilesV1';
+import { parseProviderManualModelInput } from '@happier-dev/protocol/providers/manualModelInput';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { ProviderWireProtocol } from '@happier-dev/protocol/providers/capabilities/v1';
 
 import { MachineEnrollTextField } from '@/components/ui/forms/MachineEnrollTextField';
@@ -20,6 +23,7 @@ import {
     buildLegacyProfileMigrationDraft,
     buildLegacyProfileReviewedMapping,
     inferLegacyProfileCredentialStyle,
+    readLegacyProfileReviewedRouting,
     type LegacyProfileMigrationDraft,
     type SupportedMigrationCredentialStyle,
 } from './reviewedMapping';
@@ -112,8 +116,9 @@ export const LegacyProfileMigrationReview = React.memo(function LegacyProfileMig
                 },
             });
             if (controller.signal.aborted) return;
-            if (result.status === 'success') setSourceFingerprint(result.sourceFingerprint);
-            else setOperationError({ error: result.error, retry: preview });
+            if (result.status === 'error') setOperationError({ error: result.error, retry: preview });
+            else if ('sourceFingerprint' in result) setSourceFingerprint(result.sourceFingerprint);
+            else throw createProviderErrorV1('provider_settings_invalid', { sourceProfileId: props.profile.id });
         } catch (caught) {
             if (controller.signal.aborted) return;
             setOperationError({
@@ -146,7 +151,7 @@ export const LegacyProfileMigrationReview = React.memo(function LegacyProfileMig
                         reviewedMapping: buildMapping(),
                         expectedSourceFingerprint: sourceFingerprint,
                     },
-                });
+                }, { presentUserConfirmation: { actionId: 'launch_profiles.legacy.convert' } });
             } catch (caught) {
                 const error = providerErrorFromRpcFailure(caught, {
                     machineId: props.machineId,
@@ -192,10 +197,20 @@ export const LegacyProfileMigrationReview = React.memo(function LegacyProfileMig
     const credentialChoiceRequired = draft.credentialCandidateEnvVarNames.length > 0
         && !draft.credentialSelectionReviewed;
     const credentialStyleChoiceRequired = Boolean(draft.credentialEnvVarName && !draft.credentialStyle);
-    const movedEnvironmentNames = React.useMemo(() => new Set([
-        ...draft.routingEnvironmentVariableNames,
-        ...(draft.credentialEnvVarName ? [draft.credentialEnvVarName] : []),
-    ]), [draft.credentialEnvVarName, draft.routingEnvironmentVariableNames]);
+    const { movedEnvironmentNames, retained } = React.useMemo(() => {
+        const { routingEnvironmentVariableNames, selectedModel } = readLegacyProfileReviewedRouting(
+            draft, parseProviderManualModelInput(draft.manualModelsText).accepted,
+        );
+        const moved = [
+            ...routingEnvironmentVariableNames,
+            ...(draft.credentialEnvVarName ? [draft.credentialEnvVarName] : []),
+        ];
+        const projection = selectedModel ? slimLegacyProfile(props.profile, {
+            v: 1, ref: { ...selectedModel, providerConnectionId: ProviderConnectionIdSchema.parse(connectionId) }, updatedAt: connectionCreatedAt,
+        }, moved) : props.profile;
+        const retained = !credentialChoiceRequired && projection === props.profile;
+        return { movedEnvironmentNames: new Set(retained ? [] : moved), retained };
+    }, [connectionCreatedAt, connectionId, credentialChoiceRequired, draft, props.profile]);
     const keptEnvironmentNames = React.useMemo(() => [...new Set([
         ...props.profile.environmentVariables.map((entry) => entry.name),
         ...props.profile.envVarRequirements.map((entry) => entry.name),
@@ -316,14 +331,19 @@ export const LegacyProfileMigrationReview = React.memo(function LegacyProfileMig
                     />
                 ) : null}
             </ItemGroup>
-            <ItemGroup
-                title={t('settingsProviders.migration.willMoveTitle')}
-                description={t('settingsProviders.migration.willMoveFooter')}
-            >
-                {[...movedEnvironmentNames].map((name) => (
-                    <Item key={name} mode="info" title={name} showChevron={false} />
-                ))}
-            </ItemGroup>
+            {retained ? (
+                <ItemGroup>
+                    <Item mode="info" title={t('settingsProviders.migration.retainedTitle')}
+                        subtitle={t('settingsProviders.migration.retainedDescription')} />
+                </ItemGroup>
+            ) : (
+                <ItemGroup title={t('settingsProviders.migration.willMoveTitle')}
+                    description={t('settingsProviders.migration.willMoveFooter')}>
+                    {[...movedEnvironmentNames].map((name) => (
+                        <Item key={name} mode="info" title={name} showChevron={false} />
+                    ))}
+                </ItemGroup>
+            )}
             <ItemGroup
                 title={t('settingsProviders.migration.willKeepTitle')}
                 description={t('settingsProviders.migration.willKeepFooter')}
@@ -342,7 +362,7 @@ export const LegacyProfileMigrationReview = React.memo(function LegacyProfileMig
                 <ProviderErrorItems error={operationError.error} retry={operationError.retry} />
             </ItemGroup> : null}
             <ItemGroup title={t('settingsProviders.migration.actionsTitle')}>
-                {sourceFingerprint ? (
+                {retained ? null : sourceFingerprint ? (
                     <Item
                         title={t('settingsProviders.migration.confirm')}
                         subtitle={t('settingsProviders.migration.confirmDescription')}

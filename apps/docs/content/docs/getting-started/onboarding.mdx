@@ -36,7 +36,7 @@ your coding Agents.
 4. Open the **Setup wizard** and choose **Set up this computer**.
    - This configures the local service against the Home you selected.
    - If the app detects Home drift later, it shows a repair action instead of silently leaving the service on another Home.
-   - To restore access with a recovery key, choose **Use a key** on Welcome.
+   - To restore access with a recovery key, choose **Recovery key** on Welcome.
 
 Optional CLI path:
 
@@ -49,7 +49,7 @@ happier setup
 
 The app-first setup is the recommended control-panel flow; the CLI is the terminal equivalent:
 
-- With no usable active Home, `happier setup` offers to find linked Homes through your selected sign-in service (recommended), connect to an existing Home (saved Home, HTTPS address, or Home descriptor file), create a Personal Home on this computer, or exit.
+- With no usable active Home, `happier setup` offers to find linked Homes through your selected sign-in service (recommended), connect to an existing Home (saved Home, HTTPS or private network address, or Home descriptor file), create a Personal Home on this computer, or exit.
 - Passing `--home`, `--home-url`, or `--home-descriptor-file <path|->` skips the Home-selection menus.
 - A Home that recommends account sign-in still lets you choose direct authentication before contacting the optional service.
 - Setup performs any required interactive approval, registers the machine, and reconciles the service; run `happier setup plan` to preview the steps without making changes.
@@ -120,7 +120,7 @@ If you want to bootstrap a *remote machine* over SSH instead, use:
 ```bash
 happier machine enroll --ssh user@host
 ```
-If you want to use a strict Iroh-only descriptor on a fresh machine, pass `--home-descriptor-file <path|->`. Manual HTTPS remains available through `--home-url`.
+If you want to use a strict Iroh-only descriptor on a fresh machine, pass `--home-descriptor-file <path|->`. A direct address can be supplied through `--home-url`. The native App and terminal also accept HTTP on a private network. This address isn't encrypted. Others in this network could read along, including your sign-in. An ordinary browser uses HTTPS for a Home at a LAN address.
 
 ### Option C — Generic/operator server runtime
 

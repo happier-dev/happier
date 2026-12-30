@@ -1,0 +1,20 @@
+{
+  "deepSec.options.limit.title": "前 N 个文件",
+  "deepSec.options.limit.description": "最多审查扫描发现的这么多个文件。",
+  "deepSec.options.limit.unset": "所有文件",
+  "deepSec.options.folder.unset": "整个仓库",
+  "deepSec.options.concurrency.description": "设置 DeepSec 可同时调查的批次数。",
+  "deepSec.options.concurrency.unset": "5 个批次",
+  "deepSec.options.thinkingLevel.description": "设置模型在审查时使用的推理强度。",
+  "deepSec.options.thinkingLevel.unset": "xhigh（DeepSec 默认值）",
+  "deepSec.options.count.title": "统计文件",
+  "deepSec.options.count.description": "在应用文件数量上限或开始付费调查之前统计文件。",
+  "deepSec.options.changedOnly.title": "仅审核自上次审计以来更改的文件",
+  "deepSec.options.changedOnly.description": "沿用同一运行器和模型在上次审计中已完成的文件结果。DeepSec 仍会检查新增的文件和上次未完成检查的文件。",
+  "deepSec.options.openAiAccess.title": "OpenAI 安全访问",
+  "deepSec.options.openAiAccess.description": "仅当 OpenAI 已为你的 ChatGPT 账户开通该计划时才选择。使用 API 密钥时无效。",
+  "deepSec.options.openAiAccess.unset": "Codex 默认值",
+  "deepSec.options.openAiAccess.standard": "标准",
+  "deepSec.options.openAiAccess.daybreakBlue": "Daybreak Blue",
+  "deepSec.options.openAiAccess.daybreakRed": "Daybreak Red"
+}

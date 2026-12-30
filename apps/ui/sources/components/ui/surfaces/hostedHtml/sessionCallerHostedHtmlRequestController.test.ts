@@ -19,6 +19,11 @@ import {
     type PluginUiProjectionModel,
 } from '@/sync/domains/plugins/ui/projection';
 
+import { registerMountedWorkReadOwner } from '@/sync/ops/actions/mountedWorkReadAction';
+import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
+import { projectWork } from '@/components/sessions/work/workProjection';
+
 import { createSessionCallerHostedHtmlRequestController } from './sessionCallerHostedHtmlRequestController';
 
 const DIGEST = `sha256:${'a'.repeat(64)}` as const;
@@ -292,7 +297,7 @@ describe('Session caller-hosted HTML request controller', () => {
             payload: { resource: { pluginId: 'acme.preview', localId: 'status' } } })).resolves.toMatchObject({ bytesBase64: 'e30=' });
         expect(reads).toEqual([{ machineId: 'machine-1', options: expect.objectContaining({ context: { kind: 'global' } }) }]);
         for (const localId of ['session-only', 'foreign']) await expect(controller.handleRequest({ requestId: localId, method: 'readResource',
-            payload: { resource: { pluginId: 'acme.preview', localId } } })).rejects.toThrow('plugin_resource_not_found');
+            payload: { resource: { pluginId: 'acme.preview', localId } } })).resolves.toMatchObject({ code: 'unavailable', diagnostics: ['plugin_resource_not_found'] });
         expect(reads).toHaveLength(1);
         current = false;
         await expect(controller.handleRequest({ requestId: 'retired', method: 'readResource',
@@ -610,7 +615,7 @@ describe('Session caller-hosted HTML request controller', () => {
             requestId: 'resource-missing',
             method: 'readResource',
             payload: { resource: { pluginId: 'acme.preview', localId: 'missing' } },
-        })).rejects.toThrow('plugin_resource_not_found');
+        })).resolves.toMatchObject({ code: 'unavailable', diagnostics: ['plugin_resource_not_found'] });
         await expect(controller.handleRequest({
             requestId: 'bare-resource',
             method: 'readResource',
@@ -619,7 +624,7 @@ describe('Session caller-hosted HTML request controller', () => {
         targetCurrent = false;
         await expect(controller.handleRequest({ requestId: 'retired-target', method: 'readResource',
             payload: { resource: { pluginId: 'acme.preview', localId: 'status' } },
-        })).rejects.toThrow('plugin_resource_not_found');
+        })).resolves.toMatchObject({ code: 'unavailable', diagnostics: ['plugin_resource_not_found'] });
         expect(reads).toHaveLength(1);
         controller.dispose();
     });
@@ -678,5 +683,129 @@ describe('Session caller-hosted HTML request controller', () => {
             payload: { action: 'session.board.get' },
         })).rejects.toThrow('caller_surface_retired');
         controller.dispose();
+    });
+});
+
+describe('mounted Session Work Resource', () => {
+    it('admits the viewer once, parks its observer and refuses Ask before demand', async () => {
+        const listeners = new Set<() => void>();
+        const scope = { serverId: 'home-1', accountId: 'viewer' };
+        let title = 'Allowed report';
+        let current = true;
+        const now = 1700000000000;
+        const report = createSessionListRenderableSessionFixture({
+            active: true, activeAt: now, latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: now,
+        });
+        const readProjection = (owned: boolean) => ({
+            projection: projectWork({
+                sessionId: 'session-1', agentEntries: [], ownTriggerRunIds: new Set(), workflowHeadlineRuns: [], managedRuns: [],
+                describeAgentStatus: () => '', describeProgress: () => '',
+                reportSessions: [
+                    { sessionId: 'private-report-id', managerSessionId: 'session-1', title, agentId: null,
+                        facts: ['private detail'], statusFacts: readSessionWorkStatusFacts(report, now), stalled: false,
+                        archived: false, atMs: now },
+                    ...(owned ? [{
+                        sessionId: 'withheld-report-id', managerSessionId: 'session-1', title: 'withheld report',
+                        agentId: null, facts: [], statusFacts: readSessionWorkStatusFacts(report, now), stalled: false, archived: false,
+                    }] : []),
+                ],
+            }),
+            transcriptLoaded: true, managedRuns: { phase: 'loaded' as const, refreshFailed: false },
+        });
+        const release = registerMountedWorkReadOwner({
+            scope, sessionId: 'session-1', isCurrent: () => true,
+            read: () => readProjection(true),
+            readGuest: () => readProjection(false),
+            subscribe(listener: () => void) {
+                listeners.add(listener);
+                return () => { listeners.delete(listener); };
+            },
+        });
+        const events: unknown[] = [];
+        const notify = vi.fn();
+        const open = vi.fn();
+        const ended = vi.fn();
+        let changePolicy: (settings: ReturnType<typeof normalizeActionsSettingsV1>) => void = () => {};
+        const resource = { hostRead: 'session.work.get', input: {} };
+        const make = (rule: 'allowed' | 'ask_first') => createSessionCallerHostedHtmlRequestController({
+            ...scope, serverIdentityId: 'identity-1', sessionId: 'session-1', sessionWork: true,
+            isSessionOwned: () => false, isSessionCurrent: () => true, isAccountCurrent: () => current,
+            openWorkRow: open,
+            readActionsSettings: async () => normalizeActionsSettingsV1({ v: 1, actions: {}, callerSurfacePolicies: {
+                foreign_session_html: { 'session.work.get': rule },
+            } }),
+            executeHostAction: async () => ({ ok: true, result: null }),
+            pluginTarget: { machineId: 'machine-1', serverId: 'home-1', projection: projection(), isCurrent: () => true },
+            publishResourceEvent: event => events.push(event), notify,
+            subscribeWorkPolicy: listener => { changePolicy = listener; return () => {}; }, onWorkAccessEnded: ended,
+        });
+        const watch = { method: 'watchResource' as const, requestId: 'watch', payload: { resource, subscriptionId: 'one' } };
+        const read = { method: 'readResource' as const, requestId: 'read', payload: { resource } };
+        const allowed = make('allowed');
+        const ask = make('ask_first');
+        try {
+            await expect(allowed.handleRequest(watch)).resolves.toMatchObject({ subscriptionId: 'one' });
+            expect(listeners.size).toBe(1);
+            const readValue = async () => {
+                const result = await allowed.handleRequest(read);
+                expect(result).toMatchObject({ contentType: 'application/json' });
+                const bytes = Buffer.from((result as { bytesBase64: string }).bytesBase64, 'base64').toString();
+                expect(bytes).not.toMatch(/private-report-id|private detail|withheld report/);
+                return JSON.parse(bytes);
+            };
+            const first = await readValue();
+            expect(first).toMatchObject({ status: 'ready', summary: { sessions: 1 }, rows: [{
+                title: 'Allowed report', status: { bucket: 'working' }, openable: true, atMs: now,
+            }] });
+            const key = first.rows[0].key;
+            expect(allowed.readWorkSnapshot?.()).toContain('Allowed report');
+            expect(allowed.readWorkSnapshot?.()).not.toContain(key);
+            title = 'Changed report';
+            listeners.forEach(listener => listener());
+            expect(events).toHaveLength(1);
+            expect((await readValue()).rows).toMatchObject([{ key, title }]);
+            // A commit moves the Session's Git target under the same mounted page.
+            if (!allowed.updateSurfaceTarget) throw new Error('Expected the mounted controller to update its Session target');
+            for (const headOid of ['1'.repeat(40), '2'.repeat(40)]) {
+                allowed.updateSurfaceTarget({ kind: 'session', sessionId: 'session-1', headOid });
+            }
+            title = 'Report after a commit';
+            listeners.forEach(listener => listener());
+            expect((await readValue()).rows).toMatchObject([{ key, title }]);
+            const openRow = { method: 'openResource' as const, requestId: 'open', payload: { kind: 'sessionWorkRow', key } };
+            await expect(allowed.handleRequest(openRow)).resolves.toMatchObject({ code: 'denied' });
+            await expect(allowed.handleRequest(openRow, { consumeHostTransientActivation: () => true })).resolves.toBeNull();
+            expect(open).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ open: { kind: 'session', sessionId: 'private-report-id' } }));
+            expect(listeners.size).toBe(1);
+            allowed.setPresentationActive?.(false);
+            expect(listeners.size).toBe(0);
+            await expect(allowed.handleRequest(read)).resolves.toMatchObject({ code: 'unavailable' });
+            allowed.setPresentationActive?.(true);
+            expect(listeners.size).toBe(1);
+            expect(events).toContainEqual(expect.objectContaining({ kind: 'invalidated', subscriptionId: 'one' }));
+            expect(events).toHaveLength(3);
+            const heldRead = allowed.handleRequest(read);
+            current = false;
+            allowed.retireWork?.('stale_surface');
+            await expect(heldRead).resolves.toMatchObject({ code: 'stale_surface' });
+            expect(events.at(-1)).toMatchObject({ kind: 'error', code: 'stale_surface', subscriptionId: 'one' });
+            expect(allowed.readWorkSnapshot?.()).toBeUndefined();
+            allowed.dispose();
+            expect(listeners.size).toBe(0);
+            current = true;
+            const turnedOff = make('allowed');
+            await expect(turnedOff.handleRequest(watch)).resolves.toMatchObject({ subscriptionId: 'one' });
+            if (!turnedOff.updateSurfaceTarget) throw new Error('Expected the mounted controller to update its Session target');
+            turnedOff.updateSurfaceTarget({ kind: 'session', sessionId: 'session-1', headOid: '3'.repeat(40) });
+            changePolicy(normalizeActionsSettingsV1({ v: 1, actions: {}, callerSurfacePolicies: {
+                foreign_session_html: { 'session.work.get': 'ask_first' },
+            } }));
+            expect(ended).toHaveBeenCalledTimes(1);
+            expect(listeners.size).toBe(0);
+            await expect(turnedOff.handleRequest(read)).resolves.toMatchObject({ code: 'denied' });
+            await expect(ask.handleRequest(watch)).resolves.toMatchObject({ code: 'approval_required' });
+            expect(listeners.size).toBe(0);
+            expect(notify).not.toHaveBeenCalled();
+        } finally { allowed.dispose(); ask.dispose(); release(); }
     });
 });

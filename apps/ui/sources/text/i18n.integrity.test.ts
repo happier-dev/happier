@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { getThemeSurfaceReference } from '@happier-dev/plugin-sdk/ui';
 import { ACTION_ID_FAMILIES_V1, type ActionIdFamilyV1 } from '@happier-dev/protocol/actions/actionIds';
+import { BrowserAutomationActionKindV1Schema } from '@happier-dev/protocol/browser/automation/v1';
+import { resolvePluginUiFrameworkTranslations } from '@/components/plugins/surfaces/pluginUiFrameworkTranslations';
 import { actionIdFamilyTitleKey } from '@/components/settings/actions/actionSettingsFamily';
 
 import { en } from './translations/en';
@@ -114,6 +116,16 @@ describe('i18n integrity', () => {
             }
         }
     });
+    it('localizes each Home picture refusal in every supported locale', () => {
+        for (const [locale, root] of Object.entries({ ca, de, es, fr, it: itLocale, ja, pl, pt, ru, zhHans, zhHant })) {
+            for (const key of ['homePictureInvalid', 'homePictureUploadUnavailable', 'homePictureEncryptionMismatch'] as const) {
+                const message = root.attachments.alerts[key];
+                expect(message, `${locale}: ${key}`).toMatch(/\S/);
+                expect(message, `${locale}: ${key}`).not.toBe(en.attachments.alerts[key]);
+            }
+        }
+        expect(zhHant.attachments.alerts.homePictureEncryptionMismatch).not.toBe(zhHans.attachments.alerts.homePictureEncryptionMismatch);
+    });
     it('resolves every canonical Action family title at each public locale root', () => {
         for (const family of Object.keys(ACTION_ID_FAMILIES_V1) as ActionIdFamilyV1[]) {
             const key = actionIdFamilyTitleKey(family);
@@ -219,6 +231,12 @@ describe('i18n integrity', () => {
     // Shape parity is asserted rather than key presence alone so that a leaf which changes from a
     // string to a formatter in `en` — a real source of runtime `t(...)` breakage — also fails here.
     it('keeps the browser and local-services namespaces complete in every supported locale', () => {
+        const missingActionLabels = BrowserAutomationActionKindV1Schema.options.filter((kind) => {
+            const label = readTranslationLeaf(en, `browserShell.devtools.automation.action.${kind}`);
+            return typeof label !== 'string' || label.trim().length === 0;
+        });
+        expect(missingActionLabels).toEqual([]);
+
         const locales = [
             { code: 'ru', root: ru },
             { code: 'pl', root: pl },
@@ -292,6 +310,19 @@ describe('i18n integrity', () => {
         // It is closed: every Voice leaf now exists in all eleven locales, and a missing
         // key here would silently render that Voice surface in English again.
         expect(missing).toEqual([]);
+    });
+
+    it('ships the job Workflow example and job input copy in every locale', () => {
+        for (const [locale, root] of Object.entries({ en, ru, pl, es, fr, it: itLocale, pt, ca, de, zhHans, zhHant, ja })) {
+            for (const key of [
+                'workflows.examples.workThroughAJob.title',
+                'workflows.examples.workThroughAJob.description',
+                'workflows.examples.jobTask.title',
+                'workflows.examples.jobTask.description',
+            ]) {
+                expect(readTranslationLeaf(root, key), `${locale}.${key}`).toEqual(expect.stringMatching(/\S/));
+            }
+        }
     });
 
     it('keeps plural Automation trigger and exact-turn copy localized with stable identities', () => {
@@ -1091,7 +1122,7 @@ describe('i18n integrity', () => {
 });
 
 import { readdirSync, readFileSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 
@@ -1110,9 +1141,10 @@ it('resolves literal translation call-site keys to English leaves', () => {
         }
     }
     collect(join(repo, 'apps/ui/sources'));
-    for (const plugin of readdirSync(join(repo, 'packages/plugins'), { withFileTypes: true })) {
+    const pluginRoot = join(repo, 'packages/plugins');
+    for (const plugin of readdirSync(pluginRoot, { withFileTypes: true })) {
         if (!plugin.isDirectory()) continue;
-        const src = join(repo, 'packages/plugins', plugin.name, 'src');
+        const src = join(pluginRoot, plugin.name, 'src');
         try {
             if (readdirSync(src).includes('ui')) collect(join(src, 'ui'));
         } catch (error) {
@@ -1121,16 +1153,18 @@ it('resolves literal translation call-site keys to English leaves', () => {
     }
     const english = new Set(flattenTranslationLeaves(en).map(({ key }) => key));
     for (const key of Object.keys(englishBundle)) english.add(key);
+    const frameworkKeys = new Set(Object.keys(resolvePluginUiFrameworkTranslations()));
     const missing = new Set<string>();
     for (const file of files.sort()) {
+        const pluginFile = file.startsWith(pluginRoot + sep);
         const text = readFileSync(file, 'utf8');
         if (!/\bt\s*\(/.test(text)) continue;
-        const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+        const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
         function visit(node: ts.Node): void {
             if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 't'
                 && node.arguments[0] && ts.isStringLiteral(node.arguments[0])) {
                 const key = node.arguments[0].text;
-                if (!english.has(key)) missing.add(`${relative(repo, file).split('\\').join('/')}:${key}`);
+                if (!english.has(key) && !(pluginFile && frameworkKeys.has(key))) missing.add(`${relative(repo, file).split('\\').join('/')}:${key}`);
             }
             ts.forEachChild(node, visit);
         }

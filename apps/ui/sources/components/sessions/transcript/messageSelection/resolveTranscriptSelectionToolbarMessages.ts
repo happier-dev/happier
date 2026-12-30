@@ -1,4 +1,3 @@
-import { parseSessionMediaMessageMeta } from '@/sync/domains/session/media/sessionMediaMessageMeta';
 import type { Message } from "@happier-dev/session-core/messages";
 import { readUnsupportedContentMeta } from "@happier-dev/session-core/messages";
 import { resolveUnsupportedContentLabel } from '@/sync/domains/messages/resolveUnsupportedContentLabel';
@@ -24,14 +23,9 @@ export function resolveTranscriptSelectionToolbarMessages(
         if (message.kind !== 'user-text' && message.kind !== 'agent-text') continue;
         if (shouldExcludeMessageFromTranscriptSelection(message, visibilityOptions)) continue;
         if (message.kind === 'user-text' && isCommittedMessageDiscarded(metadata ?? null, message.localId ?? null)) continue;
-        const parsedSessionMediaMeta = parseSessionMediaMessageMeta(message.meta);
-        const hasLegacyAttachments = parsedSessionMediaMeta != null
-            && 'legacyAttachments' in parsedSessionMediaMeta
-            && parsedSessionMediaMeta.legacyAttachments != null;
         const selectable = resolveSelectableMessageText({
             message,
             isStructuredOnly: false,
-            hasAttachmentBlockToStrip: message.kind === 'user-text' && hasLegacyAttachments,
             sessionRestart,
         });
         if (!selectable) continue;

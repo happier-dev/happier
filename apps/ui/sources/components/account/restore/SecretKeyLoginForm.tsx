@@ -15,6 +15,7 @@ import { scheduleCreatedAccountPqEnrollment } from '@/auth/flows/scheduleCreated
 import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import { holdsAccountE2eeMaterial, TokenStorage, withAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
+import { hasAcceptedPlainAccount, savePlainAccountAcceptance } from '@/sync/ops/account/accountE2eeMaterialCustody';
 import {
     resolveCurrentVerifiedServerFeaturesSnapshotForTarget,
     type VerifiedHomeServerFeaturesObservation,
@@ -39,13 +40,14 @@ import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { parseToken } from '@/utils/auth/parseToken';
 
 export type SecretKeyLoginTarget = Readonly<Pick<AuthGetTokenAtEndpointParams,
-    'endpointUrl' | 'serverId' | 'runtimeOrigin' | 'homeCarrier' | 'certificateEndpoint' | 'signal' | 'expectedAccountId' | 'admission'
+    'endpointUrl' | 'serverId' | 'runtimeOrigin' | 'homeCarrier' | 'certificateEndpoint' | 'signal' | 'expectedAccountId'
 > & { canonicalServerUrl: string; serverIdentityId: string }>;
 
 export type SecretKeyLoginFormProps = Readonly<{
     embedded?: boolean;
     returnTo?: string;
     verifiedServerFeatures?: VerifiedHomeServerFeaturesObservation;
+    provisioningAdmission?: AuthGetTokenAtEndpointParams['admission'];
     onSuccess?: () => void;
     submitTitle?: string;
     /** Focus the key field on arrival (default); off when it is not the first way on the screen. */
@@ -96,8 +98,8 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
         props.target?.homeCarrier,
         props.target?.certificateEndpoint,
         props.target?.expectedAccountId,
-        props.target?.admission?.kind,
-        props.target?.admission?.token,
+        props.provisioningAdmission?.kind,
+        props.provisioningAdmission?.token,
         props.target?.signal,
     ]);
 
@@ -172,7 +174,9 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
                 signal: cancellation.signal, isCurrent,
                 // Restore never provisions: an unknown key comes back as account-not-found, and only the
                 // person's explicit "Create a new Account instead" resubmits through the sign-up path.
-                ...(input.createAccount ? {} : { requireExistingAccount: true as const }),
+                ...(input.createAccount
+                    ? { admission: props.provisioningAdmission }
+                    : { requireExistingAccount: true as const }),
                 onRedeemedKeyProof: proof => {
                     if (!input.locator) originalHomeId = proof.homeId;
                     else if (proof.suite === 'ml-dsa-65') rotatedHomeId = proof.homeId;
@@ -186,19 +190,11 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
             if (!isCurrent()) return { kind: 'cancelled' };
             const request = createServerFetchAtEndpoint({ ...target, credentials: authenticated });
             const recoveryHomeId = input.createAccount ? undefined : originalHomeId;
+            const statementHomeId = input.createAccount ? undefined : originalHomeId ?? rotatedHomeId ?? target.serverIdentityId;
             const { mode, identity } = await fetchAccountEncryptionMode(authenticated, {
                 request: (path, init) => request(path, { ...init, signal: cancellation.signal }, { includeAuth: false, retry: 'none' }),
-                ...(recoveryHomeId ? { usage: 'fresh-authority' as const, includeIdentity: true as const } : {}),
+                ...(statementHomeId ? { usage: 'fresh-authority' as const, includeIdentity: true as const } : {}),
             });
-            if (mode === 'plain') {
-                // This device holds nothing of the Account to compare with, but a typed key is a reason to ask.
-                // Active keys are asked about where the sign-in is saved; historical keys were already answered.
-                const held = await TokenStorage.getCredentialsForServerUrl(home, { serverId: persistenceTarget.serverId });
-                const holdsAccountKeys = held !== null && holdsAccountE2eeMaterial(held)
-                    && parseToken(held.token) === parseToken(authenticated.token);
-                if (!holdsAccountKeys && !await confirmUnencryptedAccountSignIn({ deviceHoldsKeys: false })) return { kind: 'cancelled' };
-                if (!isCurrent()) return { kind: 'cancelled' };
-            }
             let legacyContentKey: string | undefined;
             if (recoveryHomeId && mode === 'e2ee' && identity) {
                 const { ensureRecoveryAccountPqRecipientAtHome } = await import('@/auth/flows/enrollCreatedAccountPq');
@@ -227,6 +223,16 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
                     ...(legacyContentKey ? { legacyContentKey } : {}) },
                 mode === 'plain' ? 'historical' : 'active',
             );
+            if (mode === 'plain') {
+                // A stored active pin is handled when the new sign-in is saved. Historical keys already have a local answer.
+                const held = await TokenStorage.getCredentialsForServerUrl(home, { serverId: persistenceTarget.serverId });
+                const holdsAccountKeys = held !== null && holdsAccountE2eeMaterial(held)
+                    && parseToken(held.token) === parseToken(authenticated.token);
+                if (!holdsAccountKeys && !hasAcceptedPlainAccount(credentials, statementHomeId, identity?.encryptionOffStatement)) {
+                    if (!await confirmUnencryptedAccountSignIn() || !isCurrent()) return { kind: 'cancelled' };
+                    await savePlainAccountAcceptance(credentials, statementHomeId, request, cancellation.signal);
+                }
+            }
             if (mode === 'e2ee') await createEncryptionFromAuthCredentials(credentials);
             if (!isCurrent()) return { kind: 'cancelled' };
 

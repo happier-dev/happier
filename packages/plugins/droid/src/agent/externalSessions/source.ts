@@ -1,5 +1,5 @@
 import { opendir, realpath } from 'node:fs/promises';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { canonicalAbsolutePathsEqual, canonicalizePath, canonicalizePathSync, isCanonicalAbsolutePathInsideRoot,
   resolveConfiguredPath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 import { discoverAgentAccountingJsonlSource } from '@happier-dev/plugin-sdk/sessions/file-stores';
@@ -18,8 +18,11 @@ export function prepareOpenedDroidTranscriptSource(env: NodeJS.ProcessEnv) {
   return () => ({ kind: 'droidFactoryDir', factoryDir } satisfies DroidSource);
 }
 
-export async function resolveDroidSource(source: AgentExternalSessionSource, env: NodeJS.ProcessEnv): Promise<DroidSource> {
+export async function resolveDroidSource(source: AgentExternalSessionSource, env: NodeJS.ProcessEnv, recordedNativeSource?: true): Promise<DroidSource> {
   if (source.kind !== 'droidFactoryDir') throw new DroidReadError('source_invalid', 'Expected a Droid native session source.');
+  if (recordedNativeSource && typeof source.factoryDir === 'string' && isAbsolute(source.factoryDir)) {
+    return { kind: 'droidFactoryDir', factoryDir: await canonicalizePath(source.factoryDir) };
+  }
   const home = resolveHomeDirFromEnvironment(env);
   const configured = await canonicalizePath(join(home, '.factory'));
   const requested = typeof source.factoryDir === 'string'

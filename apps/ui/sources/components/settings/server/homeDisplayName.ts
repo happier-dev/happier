@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { t } from '@/text';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { getCachedServerFeaturesSnapshot, subscribeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import {
     areServerProfileIdentifiersEquivalent,
@@ -10,6 +11,7 @@ import {
     resolveServerProfileScopeId,
     resolveServerProfileForPortableIdentity,
     subscribeActiveServer,
+    subscribeServerProfiles,
     type ServerProfile,
 } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
@@ -84,6 +86,19 @@ export function resolveLinkedHomeDisplayAddress(link: Readonly<{
 export function resolveDirectoryHomeDisplayAddress(homeServerIdentityId: string, advertisedUrl: string): string {
     const saved = resolveServerProfileForPortableIdentity(homeServerIdentityId);
     return saved.kind === 'resolved' ? resolveHomeDisplayAddress(saved.profile) : toServerUrlDisplay(advertisedUrl);
+}
+
+/** A directory label stays absent in storage. Present the saved name or address when it is absent. */
+export function resolveDirectoryHomeDisplayLabel(entry: Readonly<{
+    homeServerIdentityId: string;
+    canonicalServerUrl: string;
+    label: string | null;
+}>): string {
+    if (entry.label !== null) return entry.label;
+    const saved = resolveServerProfileForPortableIdentity(entry.homeServerIdentityId);
+    return saved.kind === 'resolved'
+        ? resolveHomeDisplayName(saved.profile) ?? resolveHomeDisplayAddress(saved.profile)
+        : toServerUrlDisplay(entry.canonicalServerUrl);
 }
 
 /**
@@ -170,7 +185,10 @@ function resolveHomeLabel(
     }
     const link = profile ? resolveLinkOnlyHomeDescriptor(profile) : null;
     const linked = link?.endpoints.find((endpoint) => endpoint.kind === 'https');
-    const address = link ? (linked ? toServerUrlDisplay(linked.url) : '') : profile ? resolveHomeDisplayAddress(profile) : '';
+    // The sign-in service lists a Home with its address, so that address tells it apart even when the Home is reached
+    // directly. A link's own claim never becomes a name.
+    const address = linked ? toServerUrlDisplay(linked.url)
+        : profile && (!link || profile.source === 'account-directory') ? resolveHomeDisplayAddress(profile) : '';
     return (addressStyle === 'compact' ? address.replace(/^[a-z][a-z0-9+.-]*:\/\//iu, '') : address) || t('common.homeProductName');
 }
 
@@ -186,10 +204,34 @@ export function resolveHomeNameOrHost(profile: HomeDisplayProfile | null | undef
     return (address ? toServerHostDisplay(address) : '') || t('common.homeProductName');
 }
 
+/** The resolved names of a mounted surface's relay rows, with stable identity across unrelated changes. */
+export function useHomeDisplayNamesForRelayUrls(relayUrls: readonly string[]): Readonly<Record<string, string | null>> {
+    const hasRelays = relayUrls.length > 0;
+    const subscribe = React.useCallback((listener: () => void) => {
+        if (!hasRelays) return () => {};
+        const unsubscribeFeatures = subscribeServerFeaturesSnapshot(listener);
+        const unsubscribeProfiles = subscribeServerProfiles(listener);
+        return () => {
+            unsubscribeFeatures();
+            unsubscribeProfiles();
+        };
+    }, [hasRelays]);
+    const getSnapshot = React.useMemo(() => {
+        let names: Readonly<Record<string, string | null>> | undefined;
+        return () => {
+            names = retainDeep(names, Object.fromEntries(relayUrls.map(url => [url, resolveHomeDisplayNameForRelayUrl(url)])));
+            return names;
+        };
+    }, [relayUrls]);
+    return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+const subscribeCachedHomeFeatures = (listener: () => void) => subscribeServerFeaturesSnapshot(listener, []);
+
 /** `resolveHomeDisplayName` for a mounted surface; null while the Home has no name. */
 export function useHomeDisplayName(profile: HomeDisplayProfile | null | undefined): string | null {
     const getName = React.useCallback(() => resolveHomeDisplayName(profile), [profile]);
-    return React.useSyncExternalStore(subscribeServerFeaturesSnapshot, getName, getName);
+    return React.useSyncExternalStore(subscribeCachedHomeFeatures, getName, getName);
 }
 
 /** Mounted Home labels observe only their resolved text, so unrelated feature changes stay local. */
@@ -205,7 +247,7 @@ export function useHomeSentenceLabel(profile: HomeDisplayProfile | null | undefi
 }
 
 function subscribeHomeDisplayLabel(listener: () => void): () => void {
-    const unsubscribeFeatures = subscribeServerFeaturesSnapshot(listener);
+    const unsubscribeFeatures = subscribeCachedHomeFeatures(listener);
     const unsubscribeActive = subscribeActiveServer(listener);
     return () => {
         unsubscribeFeatures();
@@ -219,4 +261,10 @@ function subscribeHomeDisplayLabel(listener: () => void): () => void {
  */
 export function resolveHomeDisplayNameForRelayUrl(relayUrl: string): string | null {
     return resolveHomeDisplayName(resolveUniqueServerProfileByUrl(relayUrl));
+}
+
+/** The saved Home's label in a relay comparison, or null when the address has no unique profile. */
+export function resolveHomeDisplayLabelForRelayUrl(relayUrl: string): string | null {
+    const profile = resolveUniqueServerProfileByUrl(relayUrl);
+    return profile ? resolveHomeDisplayLabel(profile, profile.id) : null;
 }

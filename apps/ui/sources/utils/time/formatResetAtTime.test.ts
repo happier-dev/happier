@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { formatResetAtTime } from './formatResetAtTime';
 
-const time = (at: number) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+const time = (at: number) => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
 describe('formatResetAtTime', () => {
     it('says when a limit comes back the way a person reads it: the time today, the weekday this week, the date later', () => {

@@ -112,9 +112,11 @@ export async function listQwenCandidates(source: QwenSource, request: AgentExter
 
   if (base.target !== 'content') {
     const matchesMetadata = createExternalSessionCandidateMetadataMatcher(base.query);
-    for (let batchStart = 0; batchStart < remaining.length; batchStart += QWEN_IO_CONCURRENCY) {
+    const updatedAfterMs = request.updatedAfterMs;
+    const eligible = updatedAfterMs === undefined ? remaining : remaining.filter(file => file.updatedAtMs >= updatedAfterMs);
+    for (let batchStart = 0; batchStart < eligible.length; batchStart += QWEN_IO_CONCURRENCY) {
       request.signal.throwIfAborted();
-      const batch = remaining.slice(batchStart, batchStart + QWEN_IO_CONCURRENCY);
+      const batch = eligible.slice(batchStart, batchStart + QWEN_IO_CONCURRENCY);
       const readBatch = await Promise.all(batch.map(async file => {
         try { return { ok: true as const, file, transcript: await readQwenTranscript(file, request.signal) }; }
         catch (error) {
@@ -145,7 +147,7 @@ export async function listQwenCandidates(source: QwenSource, request: AgentExter
         }
         candidates.push(candidate); scan.after = file.relativePath; delete scan.pending;
         if (candidates.length >= request.maxItems) {
-          if (batchStart + i + 1 < remaining.length) nextCursor = encode(scan);
+          if (batchStart + i + 1 < eligible.length) nextCursor = encode(scan);
           stopped = true; break;
         }
       }

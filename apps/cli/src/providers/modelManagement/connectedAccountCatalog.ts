@@ -6,12 +6,12 @@ import { resolveProviderBindingCompatibilityFromSourceFactsV1 } from '@happier-d
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import type { AgentProviderRequirementsV1, ProviderBrokerApplicationBindingV1, TeamCredentialResourceCatalogEntryV1, ConnectedAccountPurposeDeclarationV1, ConnectedServiceBindingsV2, QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol';
 import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
-import type { DaemonProviderModelProjectionGroupV1, DaemonProviderModelProjectionRequestV1 } from '@happier-dev/protocol/rpc/providers';
+import type { DaemonProviderModelProjectionGroupV1, DaemonProviderModelProjectionRequestV1, DaemonProviderModelProjectionResponseV1 } from '@happier-dev/protocol/rpc/providers';
 
 import type { ConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { preserveConnectedAccountSourceHealthFailure } from '@/daemon/connectedServices/purposeBindings/sourceHealth';
-import { projectApplicationEndpoint } from '@happier-dev/protocol/providers/catalog/brokerApplicationProjectionV1';
+import { projectApplicationEndpoint, projectOwnApiKeyAccountBrokerPurpose } from '@happier-dev/protocol/providers/catalog/brokerApplicationProjectionV1';
 import type { ProviderContributionRegistryView } from '@/providers/registry';
 import type { ResolvedProviderContribution } from '@/plugins/projection/registry/types';
 import { isCpxBrokerApplication } from '@/providers/broker/teamCredentialBrokerSourceOwner';
@@ -24,7 +24,7 @@ import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-acc
 import { projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot } from '@/daemon/connectedServices/requestAuth/firstPartyConnectedAccountRequestAuthAdapter';
 import { projectProviderModelSourceStateV1, type ProviderModelBindingSourceV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import { projectProviderModelReasoningForAgent } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
-import { observedConnectedAccountDescriptors, type ObserveConnectedAccountModels } from './connectedAccountModelObservation';
+import { projectConnectedAccountObservation, type ObserveConnectedAccountModels } from './connectedAccountModelObservation';
 import type { ProviderBrokerSourceApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { projectCurrentProviderSourceModelCatalogs, type ProviderSourceModelCatalog, type ProviderSourceModelCatalogRequest } from './sourceCatalog';
 import type { ProviderRuntimeModelProjectionReader } from '@/providers/spawn/runtimeCatalog';
@@ -41,6 +41,13 @@ export type ReadPoolTeamModels = (input: Readonly<{
   signal?: AbortSignal;
 }>) => Promise<TeamCredentialResourceCatalogEntryV1['providerModels'] | null>;
 
+/** The own-key broker declaration belongs to sharing. The Agent owns personal sign-in. */
+export function readPersonalProviderConnectedAccountDeclarations(provider: ResolvedProviderContribution) {
+  const brokerPurpose = projectOwnApiKeyAccountBrokerPurpose(provider);
+  return (provider.connectedAccountDeclarations?.connectedAccounts ?? []).filter(declaration =>
+    declaration.purpose !== brokerPurpose?.purpose);
+}
+
 /** Project the effective Session choice through the shared purpose-binding writer. */
 export function readProviderConnectedAccountSessionBindings(input: Readonly<{
   registry: ProviderContributionRegistryView;
@@ -50,10 +57,10 @@ export function readProviderConnectedAccountSessionBindings(input: Readonly<{
   const { connectedServices, purpose } = input;
   if (!connectedServices) return [];
   return [...input.registry.providersByContributionKey.values()].flatMap(provider => {
-    const declarations = provider.connectedAccountDeclarations?.connectedAccounts;
-    if (!declarations?.length) return [];
-    const matching = purpose ? declarations.filter(declaration =>
-      qualifiedPurposeKey({ consumer: provider.identity, purpose: declaration.purpose }) === qualifiedPurposeKey(purpose)) : declarations;
+    const matching = purpose
+      ? (provider.connectedAccountDeclarations?.connectedAccounts ?? []).filter(declaration =>
+        qualifiedPurposeKey({ consumer: provider.identity, purpose: declaration.purpose }) === qualifiedPurposeKey(purpose))
+      : readPersonalProviderConnectedAccountDeclarations(provider);
     if (!matching.length) return [];
     return projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot({
       consumer: provider.identity, declarations: matching, bindings: connectedServices,
@@ -66,6 +73,7 @@ export function readProviderConnectedAccountSessionBindings(input: Readonly<{
 type ConnectedAccountCatalogDeclarationQuery = Readonly<{
   registry: ProviderContributionRegistryView;
   target: NonNullable<DaemonProviderModelProjectionRequestV1['connectedAccountTarget']>;
+  personalAgentSource?: boolean;
   protocols?: readonly string[];
   endpointTemplateId?: string;
   provider?: ResolvedProviderContribution;
@@ -84,7 +92,8 @@ export function readConnectedAccountCatalogDeclarations(input: ConnectedAccountC
   return [...providers].flatMap(provider => {
     const declarations = provider.connectedAccountDeclarations;
     if (!declarations) return [];
-    return declarations.connectedAccounts.flatMap(family => {
+    const families = input.personalAgentSource ? readPersonalProviderConnectedAccountDeclarations(provider) : declarations.connectedAccounts;
+    return families.flatMap(family => {
       if ((input.purpose !== undefined && family.purpose !== input.purpose)
         || family.service.pluginId !== service.pluginId || family.service.localId !== service.localId) return [];
       const endpoints = provider.definition.endpointTemplates.filter(endpoint =>
@@ -184,6 +193,8 @@ type ConnectedAccountCatalogInput = Readonly<{
   pickPoolAccount?: PickPoolAccount;
   poolModel?: ProviderSourceModelCatalogRequest['poolModel'];
   poolModelExclusions?: Set<string>;
+  /** Called when an account's list could not be read, so whether it offers the model is unknown. */
+  onPoolCatalogUnread?: () => void;
   acquireIfMissing?: ProviderSourceModelCatalogRequest['acquireIfMissing'];
   includeNativeCandidates?: boolean;
   observeModels?: ObserveConnectedAccountModels;
@@ -233,9 +244,9 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
   const groups: ConnectedAccountSourceGroup[] = [];
   const selections = new Set<NonNullable<Awaited<ReturnType<ResolveManagedProviderPurposeBindingIntentSelection>>>>();
   const observations = new Map<CatalogObservationSource['selection'],
-    ReturnType<typeof observedConnectedAccountDescriptors>>();
+    ReturnType<typeof projectConnectedAccountObservation>>();
   const declarations = {
-    registry: input.registry, target,
+    registry: input.registry, target, personalAgentSource: input.agentPurpose !== undefined,
     protocols: input.request.application ? [input.request.application.protocol] : undefined,
     endpointTemplateId: input.request.application?.endpointTemplateId ?? input.endpointTemplateId,
     provider: input.provider, purpose: input.purpose,
@@ -263,9 +274,9 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
     if (borrowed && !borrowedEndpointUrl) return null;
     const connectionId = connectedAccountCatalogConnectionId(application, target);
     if (selection && !observations.has(selection)) {
-      let observed: ReturnType<typeof observedConnectedAccountDescriptors> = null;
+      let observed: ReturnType<typeof projectConnectedAccountObservation> = null;
       if (input.observeModels && !input.catalogCustodianMachineId) {
-        observed = observedConnectedAccountDescriptors(await input.observeModels({
+        observed = projectConnectedAccountObservation(await input.observeModels({
           account: selection.resolved.account, machineId: input.request.machineId, source: { ...source, selection },
           exactAccount: Boolean(input.pickPoolAccount),
           currentOnly: input.request.refreshPolicy === 'current_only',
@@ -288,8 +299,7 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
           machineId: input.request.machineId, connectedAccountTarget: target } };
         const observationId = observationTarget === target ? connectionId : connectedAccountCatalogConnectionId(application, observationTarget);
         const group = projection.groups.find(group => group.connectionId === observationId && group.catalogObserved);
-        if (group) observed = { descriptors: group.rows.map(row => row.descriptor),
-          stale: group.rows.some(row => row.catalog.stale), candidate: false };
+        if (group) observed = { rows: group.rows, candidate: false };
       }
       signal.throwIfAborted();
       if (!observed && family.catalogObservation) return {
@@ -300,12 +310,11 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
       observations.set(selection, observed);
     }
     const observed = selection ? observations.get(selection) ?? null : poolTeamModels ? {
-      descriptors: poolTeamModels.filter(model => model.availability === 'available'
-        && pluginJsonValuesEqual(model.application, application)).map(model => model.descriptor),
-      stale: false,
+      rows: poolTeamModels.filter(model => model.availability === 'available'
+        && pluginJsonValuesEqual(model.application, application)).map(({ descriptor }) => ({ descriptor, catalog: { stale: false } })),
       candidate: false,
     } : null;
-    if (poolTeamModels && !observed?.descriptors.length) return null;
+    if (poolTeamModels && !observed?.rows.length) return null;
     // The registry has already admitted these Provider declarations.
     const sourceFacts: ProviderModelBindingSourceV1 = { endpoint: {
       id: endpoint.id, protocol: endpoint.protocol, capabilities: endpoint.capabilities,
@@ -313,7 +322,8 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
     }, ...(provider.definition.credential ? { credential: provider.definition.credential } : {}),
       compatibilityOverrides: provider.definition.compatibilityOverrides,
     };
-    const rows: ProviderSourceModelCatalog['rows'] = (observed?.descriptors ?? family.staticModels ?? []).map(descriptor => {
+    const modelRows = observed?.rows ?? (family.staticModels ?? []).map(descriptor => ({ descriptor, catalog: { stale: false } }));
+    const rows: ProviderSourceModelCatalog['rows'] = modelRows.map(({ descriptor, catalog }) => {
         const compatibility = projectProviderModelSourceStateV1(sourceFacts, descriptor);
         return {
           descriptor,
@@ -323,13 +333,13 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
           sources: { manual: false, static: !observed || observed.candidate, probe: Boolean(observed && !observed.candidate) },
           confidence: observed?.candidate ? 'verified_static' : observed ? 'probe' : borrowed ? 'verified_static' : 'account_unverified',
           compatibility: { ...compatibility, confirmed: false },
-          endpointHealth: 'not_checked', catalog: { stale: observed?.stale ?? false }, loadState: 'unknown', visibility: 'visible',
+          endpointHealth: 'not_checked', catalog, loadState: 'unknown', visibility: 'visible',
         };
       });
     const sourceRevision = computeCanonicalDomainSeparatedDigest('happier.connected-source-model-catalog.v1', [
       JSON.stringify({ implementationIdentity: application.implementationIdentity, endpointTemplateId: application.endpointTemplateId,
         protocol: application.protocol }), JSON.stringify(target), JSON.stringify(rows.map(row => ({
-        descriptor: row.descriptor, catalog: row.catalog, compatibilityFingerprint: row.compatibility.compatibilityFingerprint,
+        descriptor: row.descriptor, catalog: { stale: row.catalog.stale }, compatibilityFingerprint: row.compatibility.compatibilityFingerprint,
         sources: row.sources,
         selectedProtocol: row.compatibility.result.status === 'incompatible' ? null : row.compatibility.result.selectedProtocol,
       }))),
@@ -373,6 +383,7 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
     if (!group) return false;
     if ('error' in group) {
       poolCatalogError ??= group.error;
+      input.onPoolCatalogUnread?.();
       return false;
     }
     if (!group.sourceRevision || (poolModel.sourceRevision && group.sourceRevision !== poolModel.sourceRevision)) return false;
@@ -380,7 +391,9 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
       checkedPoolCatalog ||= group.catalogObserved === true || source.family.staticModels !== undefined;
       const matches = group.rows.some(({ descriptor }) =>
         poolModel.modelId === undefined || descriptor.id === poolModel.modelId || descriptor.aliases?.includes(poolModel.modelId));
-      if (!matches && group.catalogObserved && group.rows.length > 0 && !group.rows.some(row => row.catalog.stale)) {
+      const read = group.catalogObserved && !group.rows.some(row => row.catalog.stale);
+      if (!read) input.onPoolCatalogUnread?.();
+      if (!matches && read && group.rows.length > 0) {
         input.poolModelExclusions?.add(source.selection.resolved.account.accountId);
       }
       return matches;
@@ -466,7 +479,8 @@ export async function projectConnectedAccountCatalog(input: ConnectedAccountCata
     currentSelection?: PersonalSessionModelRef;
   }>;
 }>) {
-  const source = await readConnectedAccountModelCatalog({
+  const source: Awaited<ReturnType<typeof readConnectedAccountModelCatalog>>
+    & Pick<Extract<DaemonProviderModelProjectionResponseV1, { status: 'error' }>, 'teamCredentialReadiness'> = await readConnectedAccountModelCatalog({
     ...input, includeNativeCandidates: input.agentPurpose !== undefined && !input.request.sourceCatalog && !input.poolModel,
   }).catch(error => {
     if (!(error instanceof ProviderBrokerApplicationFailureError) || error.failure.reasonCode !== 'team_credential_usage_limit') throw error;

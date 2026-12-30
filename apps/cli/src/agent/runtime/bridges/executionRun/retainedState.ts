@@ -1,11 +1,14 @@
 import { z } from 'zod/mini';
+import { parseDelegateOutputV1 } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
+import { SessionUpdatePostInputV1Schema, type WorkerDeliverableReferenceV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { AgentIsolationMemberNativeIdentitySchema } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
 import { PERMISSION_INTENTS } from '@happier-dev/agents/types';
 import { CodingPromptBehaviorOverridesV1Schema } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
 import { AcpConfigOptionOverridesV1Schema } from '@happier-dev/protocol/sessions/metadata/overrides';
 import { BackendTargetRefSchema } from '@happier-dev/protocol/backends/targets/backendTargetRef';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { ExecutionRunClassSchema, ExecutionRunIntentSchema, ExecutionRunIoModeSchema, ExecutionRunRetentionPolicySchema } from '@happier-dev/protocol/execution/runs/runPrimitives';
-import { ExecutionRunDisplaySchema, ExecutionRunLaunchOriginSchema, ExecutionRunResumeHandleSchema, ExecutionRunVoiceAgentIntentInputV1Schema } from '@happier-dev/protocol/execution/runs/startRequest';
+import { ExecutionRunDisplaySchema, ExecutionRunHostLaunchOriginSchema, ExecutionRunResumeHandleSchema, ExecutionRunVoiceAgentIntentInputV1Schema, readExecutionRunStartedByV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import { ExecutionRunStatusSchema, ExecutionRunInputTurnV1Schema, ExecutionRunErrorSchema, ExecutionRunPermissionAttentionSchema, ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { PluginSourceCustodyV1Schema } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { PortableRuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
@@ -14,6 +17,8 @@ import { RunSecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profile
 import { SessionCapabilitySelectionV1Schema } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import { TeamCredentialProviderModelSelectionV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { ExecutionRunState } from './executionRunTypes';
+import { hasRestingExecutionRunInputTurn } from './publicState';
+import { resolveExecutionRunLifecycle } from './resolveExecutionRunLifecycle';
 import { RequesterWorkAttributionV1Schema } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { AgentSessionToolPolicyShapeV1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { FollowPolicyV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
@@ -29,12 +34,21 @@ import { ProjectSourcesReadInputV1Schema } from '@happier-dev/protocol/projects/
 import { QualifiedProjectKeyV1Schema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { ExecutionRunNativeRequesterIdentitySchema } from '@/agent/runtime/session/process/executionRunSnapshotProtocol';
 
+export function readRetainedExecutionRunStarter(run: ExecutionRunState | undefined) {
+    return run && readExecutionRunStartedByV1({
+        sessionId: run.sessionId,
+        parentRunId: run.parentRunId,
+        launchOrigin: run.launch?.launchOrigin,
+    });
+}
+
 /** Private lifecycle custody, independent of the daemon's disposable visibility marker. */
 const RetainedRunStateSchema = z.strictObject({
   promoted: z.optional(z.boolean()),
   runId: z.string().check(z.minLength(1)), callId: z.string().check(z.minLength(1)), sidechainId: z.string().check(z.minLength(1)),
   parentRunId: z.optional(z.string().check(z.minLength(1))),
   originWorkflowRunId: z.optional(z.string().check(z.minLength(1))),
+  workflowOwnsRunFailure: z.optional(z.literal(true)),
   workflowOriginSessionId: z.optional(z.string().check(z.minLength(1))),
   personStarterAccountId: z.optional(z.string().check(z.minLength(1))),
   admittedAccountId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
@@ -45,6 +59,9 @@ const RetainedRunStateSchema = z.strictObject({
   intent: ExecutionRunIntentSchema, roleId: z.optional(z.string()), launchProfileId: z.optional(z.string()),
   profileId: z.optional(z.nullable(z.string())), profileSourceCustody: z.optional(z.nullable(PluginSourceCustodyV1Schema)),
   backendTarget: BackendTargetRefSchema, backendId: z.string().check(z.minLength(1)), instructions: z.string(),
+  authoredInstructions: z.optional(z.string()),
+  authoredWorkingFolder: z.optional(z.literal(true)),
+  authoredConnectedServiceIds: z.optional(z.array(z.string())),
   intentInput: z.optional(z.unknown()), display: z.optional(ExecutionRunDisplaySchema),
   permissionMode: z.string().check(z.minLength(1)), workspaceWrites: z.optional(z.enum(['allow', 'deny'])),
   approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
@@ -64,8 +81,10 @@ const RetainedRunStateSchema = z.strictObject({
     ...AgentSessionToolPolicyShapeV1,
     selectionSource: z.optional(z.enum(['explicit', 'inherited', 'independent', 'retained'])),
     modelSelectionSource: z.optional(AgentSessionModelSelectionSourceV1Schema),
+    workspace: ExecutionRunPublicStateSchema.shape.workspace,
     cwd: z.optional(z.string()), capabilitySelection: z.optional(SessionCapabilitySelectionV1Schema), acpSessionModeId: z.optional(z.string()),
-    runtimeDescriptorV1: z.optional(PortableRuntimeDescriptorV1Schema), launchOrigin: z.optional(ExecutionRunLaunchOriginSchema),
+    runtimeDescriptorV1: z.optional(PortableRuntimeDescriptorV1Schema), launchOrigin: z.optional(ExecutionRunHostLaunchOriginSchema),
+    tellLeadWhenQuietAfterMs: z.optional(z.nullable(z.number().check(z.int(), z.positive()))),
     actionRequestAttributionV1: z.optional(ActionRequestAttributionV1Schema),
     workPermissionAuthority: z.optional(asHostProtocolZod(SessionInputCausalPermissionAuthorityV1Schema)),
     modelId: z.optional(z.string()), modelSelection: z.optional(PersonalSessionModelRefSchema),
@@ -73,6 +92,7 @@ const RetainedRunStateSchema = z.strictObject({
     sessionConfigOptionOverrides: z.optional(AcpConfigOptionOverridesV1Schema),
     connectedServicesSelection: z.optional(z.nullable(ConnectedServiceBindingsV2Schema)),
     secretReferenceOverlay: z.optional(RunSecretReferenceOverlayV1Schema),
+    reviewChoicesReceipt: z.optional(z.base64()),
     startEnvironment: z.optional(z.object({
       receipt: z.optional(z.base64()),
       names: z.array(z.string()).check(z.minLength(1)),
@@ -80,11 +100,21 @@ const RetainedRunStateSchema = z.strictObject({
   })),
   status: ExecutionRunStatusSchema, startedAtMs: z.number().check(z.int(), z.nonnegative()), finishedAtMs: z.optional(z.number().check(z.int(), z.nonnegative())),
   reviewWorkPreparedCwd: z.optional(z.string().check(z.minLength(1))),
+  reviewWorkMember: z.optional(AgentIsolationMemberNativeIdentitySchema),
   terminalOccurrenceId: z.optional(z.string().check(z.minLength(1))),
   ownedVendorSessionId: z.optional(z.string().check(z.minLength(1))),
   attention: z.optional(ExecutionRunPermissionAttentionSchema),
   turnInFlight: ExecutionRunPublicStateSchema.shape.turnInFlight,
+  usageLimitRecovery: ExecutionRunPublicStateSchema.shape.usageLimitRecovery,
+  interruptedInput: z.optional(z.strictObject({
+    continuationInputId: z.string().check(z.minLength(1)),
+    turnId: z.string().check(z.minLength(1)),
+    text: z.string(),
+    reachedAgent: z.boolean(),
+  })),
+  nativeRuntimeActivity: z.optional(z.literal('active')),
   startContentOmissions: ExecutionRunPublicStateSchema.shape.startContentOmissions,
+  connectedServicesDefaultWarning: ExecutionRunPublicStateSchema.shape.connectedServicesDefaultWarning,
   error: z.optional(z.strictObject(ExecutionRunErrorSchema.shape)),
   summary: z.optional(z.string()), structuredMeta: z.optional(z.pipe(z.strictObject({ kind: z.string(), payload: z.unknown() }), z.transform((value) => ({ kind: value.kind, payload: value.payload })))),
   latestToolResult: z.optional(z.unknown()),
@@ -108,10 +138,14 @@ const RetainedRunStateSchema = z.strictObject({
 });
 
 export const RetainedExecutionRunRecordSchema = z.strictObject({
-  ownerPid: z.number().check(z.int(), z.positive()), ownerProcessStartTimeMs: z.optional(z.number().check(z.int(), z.nonnegative())),
+  /** Home identity owning the attached Session in this installation-wide store. */
+  sessionHomeId: z.optional(z.string().check(z.minLength(1))),
+  // A retired host leaves its resting checkpoint without a process owner.
+  ownerPid: z.nullable(z.number().check(z.int(), z.positive())), ownerProcessStartTimeMs: z.optional(z.number().check(z.int(), z.nonnegative())),
   requesterWorkAttributionV1: z.optional(RequesterWorkAttributionV1Schema),
   /** Original signed admission for requester hints after host loss; sealed with the private record. */
   executionAuthorizationToken: z.optional(z.string().check(z.minLength(1))),
+  guestWorkKey: z.optional(z.string().check(z.base64())),
   state: RetainedRunStateSchema,
   /** Stable identity for redelivery if recovery is interrupted after the loss commit. */
   terminalEventId: z.optional(z.string().check(z.minLength(1))),
@@ -122,10 +156,19 @@ export function projectRetainedExecutionRunState(run: ExecutionRunState): Retain
   // Materialized auth, transient registrations, Account settings and turn authority
   // are deliberately not restart inputs. Resume re-resolves current material.
   const { runtimeSettings: _settings, requesterWorkAttributionV1: _attribution, projectSetup: _setup,
-    executionAuthorization: _authorization, scmComparisonOperations: _comparisonOperations,
-    actionInvocation: _invocation, requesterReviewPorts: _reviewPorts, workflowUsage: _workflowUsage, launch, ...state } = run;
+    executionAuthorization: _authorization, guestWorkKey: _guestWorkKey, scmComparisonOperations: _comparisonOperations,
+    actionInvocation: _invocation, requesterReviewPorts: _reviewPorts, workflowUsage: _workflowUsage,
+    broughtStartContent, launch, ...state } = run;
   const { connectedServicesRegistration: _registration, connectedServicesSelectionAgent: _agent, ...selection } = launch ?? {};
-  return RetainedRunStateSchema.parse({ ...state, ...(launch ? { launch: selection } : {}) });
+  // Keep the omission notice for a resume on a host that lacks the opened content.
+  const omissions = new Set(state.startContentOmissions);
+  if (state.retentionPolicy === 'resumable' && broughtStartContent) {
+    if (broughtStartContent.skills?.length) omissions.add('skill');
+    if (broughtStartContent.mcp?.servers.some(({ entry }) => entry !== undefined)) omissions.add('mcp_server');
+    if (broughtStartContent.project) omissions.add('project_setup');
+  }
+  return RetainedRunStateSchema.parse({ ...state, ...(launch ? { launch: selection } : {}),
+    ...(omissions.size ? { startContentOmissions: [...omissions] } : {}) });
 }
 
 /** Begins the occurrence id of every Run whose host was lost before it could end the Run. */
@@ -143,7 +186,7 @@ export function isExecutionRunResultSettled(
 }
 
 export function projectInterruptedExecutionRun(run: Pick<ExecutionRunState, 'runId' | 'callId' | 'sidechainId'>, finishedAtMs: number) {
-  const summary = 'Execution host lost; output may be partial. Resume this run if recovery is available.';
+  const summary = 'Execution host lost. Output may be partial.';
   const code = 'execution_run_host_lost';
   return {
     status: 'failed' as const, finishedAtMs, summary, error: { code, message: summary },
@@ -152,17 +195,56 @@ export function projectInterruptedExecutionRun(run: Pick<ExecutionRunState, 'run
   };
 }
 
+/** The computer ended a Run nobody used for its idle time. The code tells it from a Run somebody stopped. */
+export function projectIdleEndedExecutionRun(finishedAtMs: number) {
+  const summary = 'Cancelled after inactivity';
+  return { status: 'cancelled' as const, finishedAtMs, summary, error: { code: 'execution_run_idle_ended', message: summary } };
+}
+
+/** A checkpoint that can take ordinary input again after losing its host. */
+export function isRestingExecutionRunAfterHostLoss(run: ExecutionRunState): boolean {
+  return run.status === 'running' && run.finishedAtMs === undefined
+    && run.runClass === 'long_lived' && run.turnInFlight === false && !run.attention
+    && hasRestingExecutionRunInputTurn(run.inputTurns)
+    && resolveExecutionRunLifecycle(run, null, 'input').projection.state === 'recoverable';
+}
+
+function projectFileReturnsAfterHostLoss(run: Pick<ExecutionRunState, 'structuredMeta' | 'latestToolResult'>) {
+  function markFiles<Report extends Readonly<{ deliverables?: readonly WorkerDeliverableReferenceV1[] }>>(report: Report): Report {
+    if (!report.deliverables?.some(file => file.kind === 'workspace_file' && !file.notKept)) return report;
+    return { ...report, deliverables: report.deliverables.map(file => file.kind === 'workspace_file' && !file.notKept
+      ? { ...file, notKept: { code: 'execution_run_host_lost' } } : file) };
+  }
+
+  if (run.structuredMeta?.kind === 'delegate_output.v1') {
+    const delegate = parseDelegateOutputV1(run.structuredMeta.payload);
+    if (!delegate?.workerReport) return {};
+    const workerReport = markFiles(delegate.workerReport);
+    if (workerReport === delegate.workerReport) return {};
+    const structuredMeta = { ...run.structuredMeta, payload: { ...delegate, workerReport } };
+    return { structuredMeta };
+  }
+  const parsed = SessionUpdatePostInputV1Schema.safeParse(run.latestToolResult);
+  if (!parsed.success) return {};
+  const report = markFiles(parsed.data);
+  return report === parsed.data ? {} : { latestToolResult: report };
+}
+
 export function projectExecutionRunHostLoss(record: RetainedExecutionRunRecord, nowMs: number): RetainedExecutionRunRecord {
-  const run = record.state;
-  if (run.status !== 'running') return record;
+  if (record.state.status !== 'running') return record;
+  const { usageLimitRecovery: _waitDisplay, interruptedInput: _interruptedInput, ...run } = record.state;
   const current = run.inputTurns?.current;
   const terminalOccurrenceId = `${EXECUTION_RUN_HOST_LOSS_OCCURRENCE_PREFIX}${run.runId}:${record.ownerProcessStartTimeMs ?? record.ownerPid}:${run.inputTurns?.occurrenceId ?? run.startedAtMs}`;
   if (run.finishedAtMs !== undefined) {
     // On a running Run only its finished answer sets this: the work was done, the host was lost before it ended the Run.
-    return { ...record, terminalEventId: terminalOccurrenceId, state: { ...run, status: 'succeeded', terminalOccurrenceId,
+    return { ...record, terminalEventId: terminalOccurrenceId, state: { ...run, ...projectFileReturnsAfterHostLoss(run), status: 'succeeded', terminalOccurrenceId,
       ...(run.inputTurns && current?.state === 'active'
         ? { inputTurns: { occurrenceId: run.inputTurns.occurrenceId, last: { ...current, state: 'completed' } } } : {}),
     } };
+  }
+  if (!record.state.interruptedInput && isRestingExecutionRunAfterHostLoss(run)) {
+    // The existing checkpoint already describes an idle conversation.
+    return record;
   }
   if (isExecutionRunResultSettled(run)) {
     return { ...record, terminalEventId: terminalOccurrenceId,

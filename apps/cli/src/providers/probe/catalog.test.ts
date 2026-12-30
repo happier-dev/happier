@@ -12,10 +12,14 @@ import {
   type ProviderCatalogProbeV1,
 } from '@happier-dev/protocol';
 
+import { logger } from '@/ui/logger';
+import { ProviderManagedSourceModelCatalogsV1Schema } from '@happier-dev/protocol/providers/catalog/merge';
+import { createProviderLaunchResourceScope } from '../lifecycle/resourceScope';
+import { readCurrentManagedSourceModelCatalogs } from '../modelManagement/catalog';
 import { createProviderRuntimeStateStore } from '../runtimeState';
 import type { ProviderProbeAuthorizationPort } from './authorization';
 import { createProviderProbeHttpClient, type ProviderProbeTransport, type ProviderProbeManagedServiceRequest } from './client';
-import { createProviderLocalCatalogFallbackRunner } from './localCommand';
+import { createProviderLocalCatalogFallbackRunner, type ProviderLocalCatalogFallbackResult } from './localCommand';
 import {
   createProviderCatalogRefreshFingerprint,
   createProviderCatalogService,
@@ -891,10 +895,15 @@ describe('provider catalog service', () => {
       isCurrent: () => true,
       close,
     }));
-    const fallback = vi.fn(async () => ({
-      status: 'success' as const,
-      models: [{ id: 'local-model', name: 'Local model' }],
-    }));
+    let fallbackAvailable = true;
+    const fallbackError = createProviderErrorV1('provider_catalog_unavailable', { connectionId, machineId });
+    const fallback = vi.fn(async (): Promise<ProviderLocalCatalogFallbackResult> => fallbackAvailable
+      ? { status: 'success', models: [{ id: 'local-model', name: 'Local model' }] }
+      : { status: 'unavailable', error: fallbackError });
+    const upstream = ProviderManagedSourceModelCatalogsV1Schema.parse([{
+      purpose: { consumer: managedSource.implementationIdentity, purpose: 'upstream' },
+      sourceRevision: 'revision-a', models: [{ id: 'upstream-model' }],
+    }]);
     const transport = vi.fn<ProviderProbeTransport>(async () => {
       throw new Error('managed catalog must not use the raw HTTP transport');
     });
@@ -906,6 +915,7 @@ describe('provider catalog service', () => {
       }),
       authorization: authPort(),
       managedCatalogRuntime: { launch },
+      readManagedModelCatalogs: async () => ({ ok: true, modelCatalogs: upstream }),
       localCatalogFallback: { run: fallback },
       runtimeStore,
       now: () => 10_000,
@@ -931,14 +941,15 @@ describe('provider catalog service', () => {
       endpointEnvName: 'GATEWAY_HOST',
     };
 
-    await expect(service.refresh({
+    const refresh = () => service.refresh({
       connectionId,
       machineId,
       endpoints: [],
       probes,
       catalogFallback,
       managedSources,
-    })).resolves.toMatchObject({
+    });
+    await expect(refresh()).resolves.toMatchObject({
       status: 'success',
       models: [{ id: 'local-model', name: 'Local model' }],
     });
@@ -955,6 +966,53 @@ describe('provider catalog service', () => {
     }));
     expect(transport).not.toHaveBeenCalled();
     expect(close).toHaveBeenCalledTimes(1);
+    const fresh = (await runtimeStore.read()).catalogs[0];
+    if (!fresh || !('catalogObservationId' in fresh.state)) throw new Error('Expected the fresh catalog observation');
+    expect(readCurrentManagedSourceModelCatalogs(fresh)).toEqual(upstream);
+
+    fallbackAvailable = false;
+    await expect(refresh()).resolves.toEqual({ status: 'error', error: fallbackError });
+    const aged = (await runtimeStore.read()).catalogs[0]!;
+    expect(aged.state).toMatchObject({
+      catalogObservationId: fresh.state.catalogObservationId,
+      snapshot: { models: [{ id: 'local-model' }], stale: true, observedAt: fresh.state.snapshot?.observedAt },
+    });
+    expect(readCurrentManagedSourceModelCatalogs(aged)).toBeUndefined();
+  });
+
+  it.each([200, 503])('preserves the catalog outcome for HTTP %i when launch disposal fails', async (status) => {
+    const released = vi.fn();
+    const resources = createProviderLaunchResourceScope();
+    resources.register(released);
+    resources.register(async () => { throw Object.assign(new TypeError('private cleanup detail'), { code: 'EIO' }); });
+    const diagnostic = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+    try {
+      const runtimeStore = await store();
+      const service = createProviderCatalogService({
+        client: createProviderProbeHttpClient({ resolveAddresses: async () => ['127.0.0.1'] }),
+        authorization: authPort(),
+        managedCatalogRuntime: { launch: async () => ({
+          ok: true, isCurrent: () => true, endpointUrl: () => 'http://127.0.0.1:45123/v1',
+          access: { request: async () => ({ status, headers: { 'content-type': 'application/json' },
+            body: new Response('{"object":"list","data":[{"id":"local-model","object":"model"}]}').body }) },
+          close: resources.release,
+        }) },
+        runtimeStore,
+        createObservationId: () => 'managed-observation',
+      });
+
+      await expect(service.refresh({
+        connectionId, machineId, endpoints: [], managedSources: [managedSource],
+        probes: [{ endpointTemplateId: managedSource.endpointTemplateId, path: '/v1/models', parser: 'openai-models' }],
+      })).resolves.toMatchObject(status === 200
+        ? { status: 'success', models: [{ id: 'local-model' }] }
+        : { status: 'error', error: { code: 'provider_endpoint_unavailable' } });
+      expect((await runtimeStore.read()).catalogs.map(({ state }) => 'catalogObservationId' in state ? state.catalogObservationId : undefined))
+        .toEqual(status === 200 ? ['managed-observation'] : []);
+      expect(released).toHaveBeenCalledOnce();
+      expect(diagnostic).toHaveBeenCalledWith('[Provider] Managed catalog cleanup failed',
+        { errorClass: 'TypeError', errorCode: 'EIO' });
+    } finally { diagnostic.mockRestore(); }
   });
 
   it('discards a managed result when source authority changes and still closes the runtime', async () => {

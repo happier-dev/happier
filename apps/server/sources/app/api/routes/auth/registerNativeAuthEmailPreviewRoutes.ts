@@ -23,6 +23,8 @@ import {
 import { resolveTeamInvitationMailboxVerificationAdmissionInTx } from "@/app/teams/invitations/freshAccountAdmission";
 import { isAccountDirectoryServiceEnabled } from "@/app/features/accountDirectoryFeature";
 import { loadValidFreshAccountAuthContinuation } from "@/app/api/routes/connect/connectRoutes.oauthPending";
+import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
+import { resolvePublicSignupProvisioningActionMode } from "@/app/integrations/publicUrl/publicSignupProvisioningPolicy";
 
 const NO_REFERRER_HEADER = "Referrer-Policy";
 const NO_REFERRER_VALUE = "no-referrer";
@@ -67,16 +69,25 @@ export function registerNativeAuthEmailOperationRoutes(
                 return { resolved, methods };
             })
             : null;
+        const requestHomeEnv = recipient && emailDeliveryReady && !request.body.admission && deps.env === process.env
+            ? await readRequestHomeEnv(request)
+            : deps.env;
         const methods = recipient && emailDeliveryReady
             ? request.body.admission ? invitation?.methods ?? null
-                : await resolveEffectiveHomeAuthMethods({ env: deps.env, emailDeliveryReady })
+                : await resolveEffectiveHomeAuthMethods({ env: requestHomeEnv, emailDeliveryReady })
             : null;
         const continuation = recipient && !request.body.admission && request.body.continuationId
             ? await loadValidFreshAccountAuthContinuation(request.body.continuationId)
             : null;
         const provisionEnabled = methods?.status === "ready" && methods.decisions.some((decision) =>
             decision.id === "email_password"
-            && decision.actions.some((action) => action.id === "provision" && action.enabled));
+            && decision.actions.some((action) => action.id === "provision" && action.enabled
+                && (invitation !== null || resolvePublicSignupProvisioningActionMode({
+                    env: requestHomeEnv,
+                    requestIp: request.ip,
+                    methodId: decision.id,
+                    mode: action.mode,
+                }) !== null)));
         const continuationAccepted = request.body.continuationId === undefined || continuation !== null;
         if (recipient && provisionEnabled && continuationAccepted) {
             await requestNativeEmailVerification({ delivery: deps.delivery, resolveApplicationLinkTarget: deps.resolveApplicationLinkTarget }, {
@@ -131,6 +142,10 @@ export function registerNativeAuthEmailOperationRoutes(
                                 status: true,
                                 encryptionMode: true,
                                 AccountPasswordCredential: { select: { revision: true, credential: true } },
+                                AccountEmail: {
+                                    where: { normalizedEmail: recipient.normalizedEmail },
+                                    select: { address: true, normalizedEmail: true },
+                                },
                             },
                         },
                     },
@@ -146,18 +161,25 @@ export function registerNativeAuthEmailOperationRoutes(
                     nativeIdentityId: identity.id,
                     revision: identity.account.AccountPasswordCredential.revision,
                     mode: identity.account.encryptionMode,
+                    // Different spellings find the same Account; only its stored address receives mail.
+                    recipient: identity.account.AccountEmail[0]
+                        ?? { address: identity.providerUserId, normalizedEmail: identity.providerUserId },
                 } as const;
             });
             if (eligible?.mode === "plain") {
+                const query = request.query;
+                const accountService = query && typeof query === "object" && "purpose" in query
+                    && query.purpose === "account_service" && isAccountDirectoryServiceEnabled(deps.env);
                 await requestPlainPasswordReset({ delivery: deps.delivery, resolveApplicationLinkTarget: deps.resolveApplicationLinkTarget }, {
-                    recipient,
+                    recipient: eligible.recipient,
                     accountId: eligible.accountId,
                     credentialRevision: eligible.revision,
                     nativeIdentityId: eligible.nativeIdentityId,
                     expectedNativeIdentity: eligible.identity,
+                    ...(accountService ? { linkPurpose: "account_service" } : {}),
                 });
             } else if (eligible?.mode === "e2ee") {
-                await sendE2eePasswordRecoveryGuidance({ delivery: deps.delivery, resolveApplicationLinkTarget: deps.resolveApplicationLinkTarget }, { recipient });
+                await sendE2eePasswordRecoveryGuidance({ delivery: deps.delivery, resolveApplicationLinkTarget: deps.resolveApplicationLinkTarget }, { recipient: eligible.recipient });
             }
         }
         return reply.send({ accepted: true });
@@ -211,6 +233,13 @@ export function registerNativeAuthEmailOperationRoutes(
             purpose: "reset_plain_password",
             token: request.body.token,
         });
-        return reply.send({ v: 1, valid: operation?.purpose === "reset_plain_password" });
+        if (operation?.purpose !== "reset_plain_password") {
+            return reply.send({ v: 1, valid: false });
+        }
+        const credential = await db.accountPasswordCredential.findUnique({
+            where: { accountId: operation.accountId },
+            select: { revision: true },
+        });
+        return reply.send({ v: 1, valid: credential?.revision === operation.credentialRevision });
     });
 }

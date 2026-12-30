@@ -18,8 +18,12 @@ export function mapLiveStreamPointToContent(input: Readonly<{
 }>): HappierLiveStreamPoint | null {
     const { viewport, content } = input;
     if (!(viewport.width > 0 && viewport.height > 0 && content.width > 0 && content.height > 0)) return null;
-    const x = (input.point.x * viewport.width - content.x) / content.width;
-    const y = (input.point.y * viewport.height - content.y) / content.height;
-    if (x < 0 || x > 1 || y < 0 || y > 1) return null;
-    return { x, y };
+    const { x, y } = input.point;
+    if (!(x >= content.x / viewport.width && x <= (content.x + content.width) / viewport.width
+        && y >= content.y / viewport.height && y <= (content.y + content.height) / viewport.height)) return null;
+    // The point is inside the inclusive bounds. Clamp any rounding introduced by rescaling.
+    return {
+        x: Math.max(0, Math.min(1, (x * viewport.width - content.x) / content.width)),
+        y: Math.max(0, Math.min(1, (y * viewport.height - content.y) / content.height)),
+    };
 }

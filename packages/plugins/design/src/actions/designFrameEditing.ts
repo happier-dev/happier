@@ -2,7 +2,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
 import { includeDesignWorkAssetIds } from '../artifacts/designPackageV1.js';
 import type { DesignBreakpointProjection, DesignTokenModeV1 } from '../artifacts/designSystemV1.js';
-import { editDesignWorkLayers, type DesignLayerEditV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import { editDesignWorkLayers, findMissingDesignParameterDefaults, type DesignLayerEditV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
 import { designCheckHint } from './designActionIds.js';
 
@@ -21,7 +21,12 @@ export function applyDesignFrameOperations(work: DesignWorkV1, frameId: string, 
             }
         }
     }
-    return editDesignWorkLayers(withAsset, frameId, operations, revision, { allowLocked });
+    const edited = editDesignWorkLayers(withAsset, frameId, operations, revision, { allowLocked });
+    // Only a changed declaration can name something new; an untouched one keeps the frame edit cheap.
+    if (edited.work.parameters !== work.parameters && findMissingDesignParameterDefaults(edited.work).length) {
+        throw new PluginError({ code: 'design_invalid_edit', message: 'A default image or mode is not in this design. Add it first, or leave out the default.' });
+    }
+    return edited;
 }
 
 export async function checksAfterEdit<T extends object>(address: T, work: DesignWorkV1, frameIds: readonly string[],

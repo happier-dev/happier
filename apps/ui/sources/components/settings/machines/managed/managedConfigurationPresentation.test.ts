@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildManagedConfigurationReceipt, describeManagedConfigurationSummary, describeManagedPresetOffer, describeManagedPresetSize, formatManagedSizeBytes, describeLocalHeadroom, managedCredentialReceiptTargets, managedCredentialPresentations } from './managedConfigurationPresentation';
+import { readDeclaredManagedBilling, buildManagedConfigurationReceipt, describeManagedConfigurationSummary, describeManagedPresetOffer, describeManagedPresetSize, formatManagedSizeBytes, describeLocalHeadroom, managedCredentialReceiptTargets, managedCredentialPresentations } from './managedConfigurationPresentation';
 import { actionInputOptionValueKey } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { ValidatedLaunchSnapshotV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { presentQualifiedConnectedAccountTarget } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
@@ -10,7 +10,9 @@ import { describeRetention, describeRetentionPolicy, formatRetentionDuration } f
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { describeApprovalActionFields } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { InputHintsSchema, LocalizedInputHintsSchema, normalizeInputHintsText } from '@happier-dev/protocol/inputs/inputFields';
+import { MachineProvisionerContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { PLUGIN as E2B_PLUGIN } from '../../../../../../../packages/plugins/machine-e2b/src/manifest';
+import { CRABBOX_PLUGIN } from '../../../../../../../packages/plugins/machine-crabbox/src/manifest';
 import { DEVCONTAINER_PLUGIN } from '../../../../../../../packages/plugins/devcontainer/src/manifest';
 
 const fallbackText = (text: string | Readonly<{ fallback: string }>) => typeof text === 'string' ? text : text.fallback;
@@ -51,6 +53,21 @@ describe('saved image roles', () => {
     });
 });
 
+describe('the declared billing of a provider that also makes machines elsewhere', () => {
+    const descriptor = MachineProvisionerContributionV1Schema.parse(
+        CRABBOX_PLUGIN.manifest.contributes?.machineProvisioners?.find(entry => entry.id === 'crabbox'),
+    );
+    it.each([
+        ['nothing is chosen', {}, 'unpriced'],
+        ['a cloud way is chosen', { transport: 'direct', backendId: 'aws' }, 'unpriced'],
+        ['the managing computer is chosen', { transport: 'direct', backendId: 'local-container' }, 'local'],
+    ])('answers when %s', (_case, choices, kind) => {
+        const receipt = buildManagedConfigurationReceipt({ providerTitle: 'Crabbox', declaredBilling: readDeclaredManagedBilling(descriptor, choices),
+            launch: { provider: { pluginId: CRABBOX_PLUGIN.manifest.id, localId: 'crabbox' }, schemaVersion: 1, name: 'Guest', choices } });
+        expect(receipt.cost?.kind).toBe(kind);
+    });
+});
+
 describe('who pays for a created machine', () => {
     const launch = { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} };
     const receipt = (input: Partial<Parameters<typeof buildManagedConfigurationReceipt>[0]>) => buildManagedConfigurationReceipt({ launch,
@@ -84,7 +101,7 @@ describe('saved option size roles', () => {
         const saved = { provider: { pluginId: 'custom.vm', localId: 'vm' }, schemaVersion: 1, name: 'Guest',
             choices: { arbitrary: { cores: 2 }, ram: 4 * (bytes ? 1024 ** 3 : 1), storage: 20 * (bytes ? 1024 ** 3 : 1) } };
         const receipt = buildManagedConfigurationReceipt({ launch: saved, providerTitle: 'Custom', savedLaunchPresentation });
-        const size = [t('managedMachines.receipt.cores', { count: 2 }), formatManagedSizeBytes(4 * 1024 ** 3),
+        const size = [t('machineSummary.sizeCpu', { count: 2 }), formatManagedSizeBytes(4 * 1024 ** 3),
             formatManagedSizeBytes(20 * 1024 ** 3)].map(part => part.replace(/ /g, '\u00a0')).join(' · ');
         expect(receipt.spec).toBe(size);
         expect(receipt.facts.filter(fact => fact.id.startsWith('saved:'))).toEqual([]);
@@ -175,8 +192,15 @@ describe('the phone summary of a configuration', () => {
             billing: { location: 'local' as const, stoppedBilling: 'not-billed' as const } });
         expect(summary).toBe(['CX32', 'Ubuntu 24.04', describeRetention(retention)].join(' · '));
     });
-    it('says nothing of its own when the provider returned no native dimensions', () => {
-        expect(describeManagedConfigurationSummary(reviewedFacts)).toBeNull();
+    it('still names the Keep rule when the provider returned no native dimensions, after the title it was given', () => {
+        const rule = describeRetention(reviewedFacts.retention);
+        expect(describeManagedConfigurationSummary(reviewedFacts)).toBe(rule);
+        expect(describeManagedConfigurationSummary(reviewedFacts, undefined, { title: 'Small' })).toBe(`Small · ${rule}`);
+    });
+    it('names the provider\'s own end instead of a rule it would not follow', () => {
+        const facts = { ...reviewedFacts, nativeFacts };
+        expect(describeManagedConfigurationSummary(facts, undefined, { nativeEnd: 'Ends after 1 h' })).toBe('CX32 · Falkenstein · Ends after 1 h');
+        expect(describeManagedConfigurationSummary(facts, undefined, { nativeEnd: null })).toBe('CX32 · Falkenstein');
     });
 });
 describe('a preset offered as a new machine in the picker (lab m-pick)', () => {
@@ -301,7 +325,7 @@ describe('one managed configuration receipt projection', () => {
         const degraded = buildManagedConfigurationReceipt({ launch, providerTitle: 'Lima', lastSaved });
         // Never current state: the line says the facts are the last saved ones, size and image only.
         expect(degraded.spec).toBe(t('managedMachines.receipt.lastSaved', {
-            facts: `${t('managedMachines.receipt.cores', { count: 2 }).replace(/ /g, '\u00a0')} · 2\u00a0GiB · Ubuntu` }));
+            facts: `${t('machineSummary.sizeCpu', { count: 2 }).replace(/ /g, '\u00a0')} · 2\u00a0GiB · Ubuntu` }));
         expect(degraded.facts.some(fact => fact.id === 'location')).toBe(false);
         // Current facts win: a readable receipt never shows the last saved line.
         const current = buildManagedConfigurationReceipt({ launch, providerTitle: 'Lima', lastSaved,
@@ -314,7 +338,7 @@ describe('one managed configuration receipt projection', () => {
         const receipt = buildManagedConfigurationReceipt({ launch, providerTitle, reviewedFacts: { ...reviewedFacts,
             nativeFacts: { size: { id: 'custom', title: 'Custom size', cpuCores: 4,
                 memoryBytes: 4 * 1024 ** 3, diskBytes: 100 * 1024 ** 3 } } } });
-        expect(receipt.spec).toBe(`Custom size · ${t('managedMachines.receipt.cores', { count: 4 }).replace(/ /g, '\u00a0')} · 4\u00a0GiB · 100\u00a0GiB`);
+        expect(receipt.spec).toBe(`Custom size · ${t('machineSummary.sizeCpu', { count: 4 }).replace(/ /g, '\u00a0')} · 4\u00a0GiB · 100\u00a0GiB`);
     });
     it.each([
         [{ kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user', role: 'server', adminAccessAtCreation: 'ask',
@@ -392,13 +416,13 @@ describe('one managed configuration receipt projection', () => {
             localized: (_pluginId, value) => typeof value === 'string' ? value : value.fallback });
         // A cloud receipt names the place before the image; the size and its dimensions are the spec line.
         expect(receipt.facts.filter(fact => ['size', 'image', 'location', 'duration'].includes(fact.id)).map(fact => fact.value)).toEqual(['West', 'Linux', formatRetentionDuration(7_200_000)]);
-        expect(receipt.spec).toBe(`Small · ${t('managedMachines.receipt.cores', { count: 2 }).replace(/ /g, '\u00a0')}`);
+        expect(receipt.spec).toBe(`Small · ${t('machineSummary.sizeCpu', { count: 2 }).replace(/ /g, '\u00a0')}`);
     });
     it('does not repeat the machine name when a local size is titled with it (UIR5c)', () => {
         const receipt = buildManagedConfigurationReceipt({ launch, providerTitle: 'Compute', reviewedFacts: { ...reviewedFacts,
             nativeFacts: { size: { id: 'own', title: launch.name, cpuCores: 2 } } },
             localized: (_pluginId, value) => typeof value === 'string' ? value : value.fallback });
-        expect(receipt.spec).toBe(t('managedMachines.receipt.cores', { count: 2 }).replace(/ /g, '\u00a0'));
+        expect(receipt.spec).toBe(t('machineSummary.sizeCpu', { count: 2 }).replace(/ /g, '\u00a0'));
     });
     it('keeps captured launch identity and exact price provenance independent from later live choices', () => {
         const receipt = buildManagedConfigurationReceipt({ launch, reviewedFacts, providerTitle: 'Compute', controllerName: 'Captured controller' });
@@ -482,7 +506,7 @@ describe('one managed configuration receipt projection', () => {
     it('meters a local size against what its computer reported free, and says what it leaves (RV-C F13)', () => {
         const receipt = buildManagedConfigurationReceipt({ launch, providerTitle: 'Lume', controllerName: 'MacBook Pro', reviewedFacts: { ...localFacts,
             localResources: { observedAt: 5, availableCpuCores: 12, availableMemoryBytes: 36 * 2 ** 30 } } });
-        expect(receipt.spec).toBe(`Medium · ${t('managedMachines.receipt.cores', { count: 6 }).replace(/ /g, '\u00a0')} · 16\u00a0GiB · 128\u00a0GiB`);
+        expect(receipt.spec).toBe(`Medium · ${t('machineSummary.sizeCpu', { count: 6 }).replace(/ /g, '\u00a0')} · 16\u00a0GiB · 128\u00a0GiB`);
         // A local VM names what it runs before where it is.
         expect(receipt.facts[0]).toMatchObject({ id: 'image', value: 'macOS Tahoe' });
         expect(receipt.cost).toEqual({ kind: 'local', computer: 'MacBook Pro', meters: [
@@ -512,6 +536,11 @@ describe('one managed configuration receipt projection', () => {
         // Creation-time headroom no longer describes the host.
         // A sentence never says "Runs on Unknown": an unnamed controller is the computer that manages it.
         expect(receipt.cost).toEqual({ kind: 'local', computer: t('managedMachines.receipt.managingComputer'), meters: [] });
+    });
+    it('reports no failed check for a container that has neither a chosen size nor a measurement', () => {
+        const receipt = buildManagedConfigurationReceipt({ launch, providerTitle: 'Docker', controllerName: 'Build Mac',
+            reviewedFacts: { ...localFacts, nativeFacts: { image: localFacts.nativeFacts.image } } });
+        expect(receipt.cost).toEqual({ kind: 'local', computer: 'Build Mac', meters: [] });
     });
     it('names a pool-backed controller as the pool and checks no single machine\'s headroom', () => {
         const sentence = t('machinePresets.controllerPoolIn', { pool: 'Build servers' });

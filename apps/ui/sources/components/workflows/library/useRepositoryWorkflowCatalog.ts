@@ -9,9 +9,31 @@ import { subscribeWorkspaceRepositoryDirectoryRevision } from '@/sync/domains/wo
 import { tryBuildWorkspaceCacheKey } from '@/sync/domains/workspaces/workspaceScope';
 import { normalizeRelativeLocalPath } from '@/utils/path/resolvePathRelativeToRoot';
 
-const EMPTY: readonly RepositoryWorkflowRow[] = [];
+import { repositoryWorkflowTitle } from '../presentation/repositoryWorkflowPresentation';
 
-function reconcileRows(previous: readonly RepositoryWorkflowRow[], next: readonly RepositoryWorkflowRow[]) {
+export type RepositoryWorkflowCatalogRow = RepositoryWorkflowRow & Readonly<{
+    displayTitle: string;
+    duplicateTitleFile?: string;
+}>;
+
+const EMPTY: readonly RepositoryWorkflowCatalogRow[] = [];
+
+function presentRows(rows: readonly RepositoryWorkflowRow[]): readonly RepositoryWorkflowCatalogRow[] {
+    const titleCounts = new Map<string, number>();
+    for (const row of rows) {
+        if (row.status === 'available' && row.title !== undefined) {
+            titleCounts.set(row.title, (titleCounts.get(row.title) ?? 0) + 1);
+        }
+    }
+    return rows.map(row => {
+        const title = row.status === 'available' ? row.title : undefined;
+        const fileName = repositoryWorkflowTitle(row.path);
+        return { ...row, displayTitle: title ?? fileName,
+            ...(title !== undefined && (titleCounts.get(title) ?? 0) > 1 ? { duplicateTitleFile: fileName } : {}) };
+    });
+}
+
+function reconcileRows(previous: readonly RepositoryWorkflowCatalogRow[], next: readonly RepositoryWorkflowCatalogRow[]) {
     const previousByKey = new Map(previous.map(row => [row.workflow, row]));
     const rows = next.map(row => {
         const prior = previousByKey.get(row.workflow);
@@ -25,7 +47,7 @@ export function useRepositoryWorkflowCatalog(project: WorkflowProjectTargetV1 | 
     const [attempt, retry] = React.useReducer((value: number) => value + 1, 0);
     const [state, setState] = React.useState<{
         project: WorkflowProjectTargetV1; lifetime: ServerAccountScopeLifetime; attempt: number;
-        result?: Readonly<{ rows: readonly RepositoryWorkflowRow[]; truncated: boolean }>; failure?: unknown;
+        result?: Readonly<{ rows: readonly RepositoryWorkflowCatalogRow[]; truncated: boolean }>; failure?: unknown;
     }>();
     const machineId = project?.machineId;
     const rootPath = project?.directory;
@@ -49,9 +71,11 @@ export function useRepositoryWorkflowCatalog(project: WorkflowProjectTargetV1 | 
         const controller = new AbortController();
         const retirement = lifetime.onRetire(() => controller.abort());
         void listRepositoryWorkflows({ project, accountLifetime: lifetime, signal: controller.signal }).then(result => {
-            if (!controller.signal.aborted) setState(previous => ({ project, lifetime, attempt, result: {
+            if (controller.signal.aborted) return;
+            const rows = presentRows(result.rows);
+            setState(previous => ({ project, lifetime, attempt, result: {
                 ...result, rows: reconcileRows(previous?.project === project && previous?.lifetime === lifetime
-                    ? previous.result?.rows ?? EMPTY : EMPTY, result.rows),
+                    ? previous.result?.rows ?? EMPTY : EMPTY, rows),
             } }));
         }, failure => {
             if (!controller.signal.aborted) setState(previous => ({ project, lifetime, attempt, failure,

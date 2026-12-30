@@ -97,7 +97,7 @@ async function mountGlance(
       target: { kind: 'session', sessionId: SESSION_ID, agentId: 'codex' },
       accountScope: { serverId: 'home-1', accountId: 'viewer-1' },
     }),
-    adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+    adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ overlays: true, actionBindings: controls }),
     handlers: {
       readResource: async () => ({
         contentType: 'application/json',
@@ -140,6 +140,37 @@ describe('Companion PR glance controls', () => {
     await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Details' })); });
     await expect(fixture.getByText('sessionLinksSourceInstanceRequired')).resolves.toBeDefined();
     expect((await fixture.getAllByRole('button')).some(button => button.name === 'Try again')).toBe(false);
+  });
+
+  it.each([
+    { failure: { class: 'transient', code: 'watchUnavailable' }, canRetry: true },
+    { failure: { class: 'permission', code: 'sessionUnavailable' }, canRetry: false },
+  ])('offers Retry in the Companion PR glance according to the $failure.class read refusal', async ({ failure, canRetry }) => {
+    let current = SessionPullRequestStatusResourceResultV1Schema.parse({ kind: 'unavailable', sessionId: SESSION_ID, failure });
+    let digest = `sha256:${'a'.repeat(64)}`;
+    const fixture = await mountGlance(() => { throw new Error('Retry reads the Resource'); }, {
+      handlers: {
+        readResource: () => ({
+          contentType: 'application/json',
+          digest,
+          bytes: new TextEncoder().encode(JSON.stringify(current)),
+        }),
+        watchResource: () => ({ digest }),
+      },
+    });
+    await fixture.getByText('Pull request status can’t be read');
+    await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Details' })); });
+    await fixture.getByText(failure.code);
+    if (!canRetry) {
+      expect(await fixture.queryByRole('button', { name: 'Try again' })).toBeUndefined();
+      return;
+    }
+    const retry = await fixture.findByRole('button', { name: 'Try again' });
+    current = SessionPullRequestStatusResourceResultV1Schema.parse(snapshot);
+    digest = `sha256:${'b'.repeat(64)}`;
+    await act(async () => { await fixture.press(retry); });
+    expect(document.querySelector('[data-testid="pr-glance"]')?.textContent).toContain('acme/widgets #42');
+    expect(await fixture.queryByRole('button', { name: 'Try again' })).toBeUndefined();
   });
 
   it('keeps the composer empty while a PR link is loading or its read fails and retires its demand', async () => {
@@ -345,8 +376,14 @@ describe('Companion PR glance controls', () => {
     expect((await fixture.getByRole('button', { name: 'Leave queue' })).state?.disabled).not.toBe(true);
   });
 
-  it.each(['merge', 'dequeue', 'cancelAutoMerge'] as const)('executes the original source %s offer from the actual Companion with one shared native demand', async operation => {
-    const binding = createSessionPullRequestOperationGlanceBinding(operation);
+  it.each([
+    ['merge', false], ['dequeue', false], ['cancelAutoMerge', false], ['dequeue', true],
+  ] as const)('handles the original source %s offer in Companion (stale: %s)', async (operation, stale) => {
+    const original = createSessionPullRequestOperationGlanceBinding(operation);
+    if (original.nativeStatus.kind !== 'current') throw new Error('Expected source offer');
+    const binding = { ...original, nativeStatus: stale
+      ? { ...original.nativeStatus, kind: 'stale', failure: { class: 'transient', code: 'unavailable' } }
+      : original.nativeStatus };
     const calls: { action: unknown; input: unknown }[] = [];
     let reads = 0;
     let watches = 0;
@@ -364,6 +401,13 @@ describe('Companion PR glance controls', () => {
     });
     expect(reads).toBe(1);
     expect(watches).toBe(1);
+    if (stale) {
+      const offer = await fixture.findByRole('button', { name: 'Leave queue' });
+      if (!offer.state?.disabled) await act(async () => { await fixture.press(offer); });
+      expect(calls).toEqual([]);
+      expect(offer.state?.disabled).toBe(true);
+      return;
+    }
     if (operation === 'merge') {
       await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Merge' })); });
       expect(calls).toEqual([]); // Opening the existing method menu is not consent to a default method.
@@ -419,6 +463,20 @@ describe('Companion PR glance controls', () => {
       await act(async () => { await Promise.resolve(); });
       expect(navigated).toEqual([]);
     } finally { release(); }
+  });
+
+  it('can unlink a merged pull request directly from Companion', async () => {
+    const linked = snapshot.pullRequests[0]!;
+    const calls: unknown[] = [];
+    const fixture = await mountGlance(({ input }) => {
+      calls.push(input);
+      return { kind: 'removed' };
+    }, { resource: { ...snapshot, pullRequests: [{ ...linked,
+      link: { ...linked.link, state: 'merged' }, watch: { ...linked.watch, reason: 'terminal' },
+    }] } });
+    await expect(fixture.queryByRole('button', { name: 'Watch mode: Notify' })).resolves.toBeUndefined();
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Unlink from this session' })); });
+    expect(calls).toEqual([{ kind: 'unlink', sessionId: SESSION_ID, bindingId: 'binding-1', expectedRevision: 7 }]);
   });
 
   it('changes the mode through the Watch Action at the revision it shows, and unlinks through the binding Action', async () => {

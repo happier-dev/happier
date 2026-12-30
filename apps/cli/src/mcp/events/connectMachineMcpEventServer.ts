@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { McpServersSettingsV1 } from '@happier-dev/protocol';
 import { canonicalMcpOAuthResourceUrlV1 } from '@happier-dev/protocol/mcp/oauth/mcpOAuthResourceV1';
 import { isMcpProtocol2026OrNewer, readSep3415HomeRenewalUrlV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import type { Sep3415HomeRenewalV1 } from '@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1';
 import { listMcpServerCatalogSavedSecretRefsV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { canWatchMcpServerEventsOnMachineV1, readMachineMcpServerEventsObservationV1, readMcpServerConnectionV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 
@@ -90,8 +91,11 @@ export async function connectMachineMcpEventServer(input: Readonly<{
         const homeRenewalUrl = !requiresMachineOnlySecret && config.transport === 'http' && config.url === remote.url
             && isMcpProtocol2026OrNewer(negotiated?.protocolVersion) ? readSep3415HomeRenewalUrlV1(remote.url) : undefined;
         return { client, close, transport: createMcpClientSep3415Transport(client, redaction), requiresMachineOnlySecret,
-            // Home cannot read the event list, so this computer renews an event whose arguments travel in headers.
-            homeRenewalUrlFor: (eventName: string) => negotiated?.eventHasArgumentHeaders?.(eventName) ? undefined : homeRenewalUrl };
+            homeRenewalFor(eventName: string, args: unknown): string | Sep3415HomeRenewalV1 | undefined {
+                if (!homeRenewalUrl) return undefined;
+                const argumentHeaders = negotiated?.readEventArgumentHeaders?.(eventName, args);
+                return argumentHeaders ? { url: homeRenewalUrl, argumentHeaders } : homeRenewalUrl;
+            } };
     } catch (error) {
         await close().catch(() => undefined);
         throw error;
@@ -124,7 +128,7 @@ export function createMachineMcpEventConnector(input: Readonly<{
         const connected = await connectMachineMcpEventServer({ ...input, machineId, settings, serverId, signal, operation });
         if (!connected) return null;
         const transport: Sep3415ClientTransport = { ...connected.transport,
-            async publishCatalogObservation(descriptors, observationSignal) {
+            async publishCatalogObservation(observed, observationSignal, neededNames) {
                 if (!await isCurrent(observationSignal)) return;
                 await runWithServerHttpBaseUrl(operation.serverHttpBaseUrl, async () => {
                     const refreshStore = createCliMcpServerStore({ credentials: input.credentials, signal: observationSignal });
@@ -132,8 +136,11 @@ export function createMachineMcpEventConnector(input: Readonly<{
                     if (refreshed.status !== 'ready' || refreshed.authority !== 'active') return;
                     const current = refreshed.catalog.servers.find(server => server.id === serverId);
                     if (!current?.toolsSnapshot || !readMachineMcpServerEventsObservationV1(current, refreshed.catalog.bindings, machineId)
-                        || !isDeepStrictEqual(readMcpServerConnectionV1(current), readMcpServerConnectionV1(declared))
-                        || isDeepStrictEqual(current.toolsSnapshot.events?.descriptors, descriptors)) return;
+                        || !isDeepStrictEqual(readMcpServerConnectionV1(current), readMcpServerConnectionV1(declared))) return;
+                    const presentNames = new Set(observed.map(event => event.name));
+                    const previous = current.toolsSnapshot.events?.descriptors ?? [];
+                    const descriptors = [...observed, ...previous.filter(event => neededNames.has(event.name) && !presentNames.has(event.name))];
+                    if (isDeepStrictEqual(previous, descriptors)) return;
                     await refreshStore.mutate({ kind: 'tools-snapshot', serverId, snapshot: { ...current.toolsSnapshot,
                         events: { v: 1, configUpdatedAt: current.updatedAt, descriptors } } }, refreshed.revision, refreshed);
                 });

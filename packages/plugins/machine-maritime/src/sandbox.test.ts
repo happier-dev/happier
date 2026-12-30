@@ -17,16 +17,25 @@ const snapshot = { name, sourceSandboxId: 'sbx-builder', resources: { vcpu: 1, m
 const input = { operationId: 'operation-one', input: { launch: { provider: { pluginId: 'happier.machine.maritime', localId: 'maritime-sandbox' }, schemaVersion: 1, choices: launch },
   cli: { identity: 'release:0.3', versionId: '0.3', binaryPath: '/opt/happier/cli/happier', installScript: 'printf install', files: [{ path: 'payload.tar.gz', contentsBase64: 'AAEC' }] }, setupScript: 'printf setup' } };
 
-function vendor(options: { injectSecrets?: boolean; commandFails?: boolean; interruptSave?: boolean; dataPlaneUrl?: string } = {}) {
+function vendor(options: { injectSecrets?: boolean; commandFails?: boolean; interruptSave?: boolean; dataPlaneUrl?: string; acquireRefusal?: string } = {}) {
   const calls: { method: string; path: string; body?: unknown }[] = [];
   const boxes = new Map<string, ReturnType<typeof sandbox>>();
   let saved: (Omit<typeof snapshot, 'sourceSandboxId' | 'resources'> & { sourceSandboxId: string | null; resources: typeof snapshot.resources | null }) | null = null;
-  const http = async (request: { url: string; method: string; body?: Uint8Array }) => {
-    const path = new URL(request.url).pathname;
+  const http: NonNullable<PluginTestServicesFixture['http']>['request'] = async (request, requestOptions) => {
+    const url = new URL(request.url);
+    const method = request.method ?? 'GET';
+    const path = url.pathname;
+    if (url.hostname !== 'api.maritime.sh') {
+      const body = path.endsWith('/files') ? request.body : new TextDecoder().decode(request.body);
+      const response = await data(request.url, { method, headers: request.headers, body, signal: requestOptions?.signal });
+      return { status: response.status, finalUrl: request.url, headers: Object.fromEntries(response.headers),
+        body: new Uint8Array(await response.arrayBuffer()) };
+    }
     const body: unknown = request.body?.length ? JSON.parse(new TextDecoder().decode(request.body)) : undefined;
-    calls.push({ method: request.method, path, body });
+    calls.push({ method, path, body });
     const answer = (status: number, value: unknown) => ({ status, finalUrl: request.url, headers: {}, body: new TextEncoder().encode(JSON.stringify(value)) });
     if (path === '/v1/sandboxes' && request.method === 'POST') {
+      if (options.acquireRefusal) return answer(402, { code: options.acquireRefusal });
       const fields = body as { name: string; forEndUser: boolean };
       const box = sandbox(fields.name === builderName ? 'sbx-builder' : 'sbx-launch', fields.name, {
         forEndUser: !options.injectSecrets,
@@ -50,7 +59,7 @@ function vendor(options: { injectSecrets?: boolean; commandFails?: boolean; inte
   // Only the vendor control/data HTTP and host credential store are substituted.
   const services = { connectedAccounts: { materialize: async () => ({ kind: 'httpHeaders', headers: { authorization: 'Bearer account-only-key' } }) },
     http: { request: http } } as unknown as PluginTestServicesFixture;
-  const data = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+  const data = vi.fn<typeof fetch>(async (url, init) => {
     expect(String(url)).toMatch(/^https?:\/\/api-sbx-(builder|launch)\.sb\.mtm\.sh\/v1\/(commands|files)/);
     const headers = new Headers(init?.headers);
     expect(headers.get('authorization')).toBeNull(); expect(headers.get('x-maritime-token')).toBe('sandbox-only-secret');
@@ -81,6 +90,7 @@ describe('Maritime native sandbox and preparation through public Actions', () =>
     writeFileSync(join(directory, 'id'), '#!/bin/sh\nprintf "%s\\n" "$MARITIME_TEST_UID"\n', { mode: 0o700 });
     writeFileSync(join(directory, 'sudo'), '#!/bin/sh\n[ "$1" = -n ] && [ "$2" = -- ] || exit 74\nshift 2\nexport MARITIME_TEST_UID=0\nexec "$@"\n', { mode: 0o700 });
     writeFileSync(join(directory, 'chmod'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+    writeFileSync(join(directory, 'mkdir'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
     const v = vendor();
     v.data.mockImplementation(async (_url, init) => {
       const { cmd } = JSON.parse(String(init?.body)) as { cmd: string[] };
@@ -95,7 +105,7 @@ describe('Maritime native sandbox and preparation through public Actions', () =>
           installScript: '[ "$(id -u)" = 0 ] || exit 73; touch "$MARITIME_TEST_BIN"; /bin/chmod +x "$MARITIME_TEST_BIN"' },
         setupScript: '[ "$(id -u)" = 0 ] || exit 73' } }, { surface: 'plugin' });
       expect(result).toMatchObject({ kind: 'ready' });
-    } finally { await kit.dispose(); v.data.mockRestore(); rmSync(directory, { recursive: true, force: true }); }
+    } finally { await kit.dispose(); rmSync(directory, { recursive: true, force: true }); }
   });
   it('builds without account-secret injection, launches saved image, executes and destroys both native resources', async () => {
     const v = vendor(); const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry.PLUGIN, services: v.services });
@@ -120,11 +130,24 @@ describe('Maritime native sandbox and preparation through public Actions', () =>
       expect(await kit.invokeAction('prepare-destroy', { artifact: built.artifact }, { surface: 'plugin' })).toEqual({ kind: 'confirmed' });
       expect(v.boxes.size).toBe(0);
       expect(JSON.stringify(built)).not.toMatch(/sandbox-only-secret|account-only-key/);
-    } finally { await kit.dispose(); v.data.mockRestore(); }
+    } finally { await kit.dispose(); }
   });
 
-  it('keeps the builder removable without sending its sandbox token to an HTTP data plane', async () => {
-    const v = vendor({ dataPlaneUrl: 'http://api-sbx-builder.sb.mtm.sh/v1' });
+  it.each([
+    ['plan_required', 'native_billing_required'],
+    ['other_payment_error', 'provider_unavailable'],
+  ])('returns the provider refusal when create answers HTTP 402 with %s', async (acquireRefusal, code) => {
+    const v = vendor({ acquireRefusal });
+    const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry.PLUGIN, services: v.services });
+    try {
+      expect(await kit.invokeAction('sandbox-acquire', { launch, managedId: 'refused-launch' }, { surface: 'plugin' }))
+        .toEqual({ kind: 'rejected', code, nativeCause: { httpStatusClass: '4xx' } });
+      expect(v.boxes.size).toBe(0);
+    } finally { await kit.dispose(); }
+  });
+
+  it.each(['http://api-sbx-builder.sb.mtm.sh/v1', 'https://api.maritime.sh/v1', 'https://foreign.example/v1'])('refuses an invalid sandbox data endpoint %s and keeps the cleanup reference', async dataPlaneUrl => {
+    const v = vendor({ dataPlaneUrl });
     const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry.PLUGIN, services: v.services });
     try {
       const result = MachineProvisionerPreparationBuildResultV1Schema.parse(await kit.invokeAction('prepare-build', input, { surface: 'plugin' }));
@@ -133,7 +156,7 @@ describe('Maritime native sandbox and preparation through public Actions', () =>
       if (result.kind !== 'unknown') throw new Error('Expected cleanup reference');
       expect(await kit.invokeAction('prepare-destroy', { nativeOperation: result.nativeOperationRef }, { surface: 'plugin' })).toEqual({ kind: 'confirmed' });
       expect(v.boxes.size).toBe(0);
-    } finally { await kit.dispose(); v.data.mockRestore(); }
+    } finally { await kit.dispose(); }
   });
 
   it.each([{ injectSecrets: true, code: 'maritime_builder_secret_exclusion_unconfirmed' }, { commandFails: true, code: 'maritime_preparation_command_failed' }])('retains cleanup reference and never saves unsafe builder: %s', async failure => {
@@ -148,7 +171,7 @@ describe('Maritime native sandbox and preparation through public Actions', () =>
       if (result.kind !== 'unknown') throw new Error('Expected cleanup reference');
       expect(await kit.invokeAction('prepare-destroy', { nativeOperation: result.nativeOperationRef }, { surface: 'plugin' })).toEqual({ kind: 'confirmed' });
       expect(v.boxes.size).toBe(0);
-    } finally { await kit.dispose(); v.data.mockRestore(); }
+    } finally { await kit.dispose(); }
   });
 
   it('adopts a completed save after response loss and cleans its leftover builder in a new runtime', async () => {
@@ -159,7 +182,7 @@ describe('Maritime native sandbox and preparation through public Actions', () =>
       v.setSnapshot({ ...snapshot, sourceSandboxId: null });
       const ready = await kit.invokeAction('prepare-inspect', { operationId: input.operationId, launch }, { surface: 'plugin' });
       expect(ready).toMatchObject({ kind: 'ready', artifact: { value: { sourceSandboxId: 'sbx-builder' } } }); expect(v.boxes.size).toBe(0);
-    } finally { await kit.dispose(); v.data.mockRestore(); }
+    } finally { await kit.dispose(); }
   });
 
   it.each(['somebody-else', null])('never deletes a stock template or a saved snapshot from a different builder: %s', async sourceSandboxId => {
@@ -169,7 +192,7 @@ describe('Maritime native sandbox and preparation through public Actions', () =>
       expect(await kit.invokeAction('prepare-destroy', { artifact: { contributionRef: { pluginId: 'happier.machine.maritime', localId: 'maritime-sandbox' }, schemaVersion: 1,
         value: { name, sourceSandboxId: snapshot.sourceSandboxId, launch: { ...launch, from: name } } } }, { surface: 'plugin' })).toMatchObject({ kind: 'refused', code: 'maritime_snapshot_identity_mismatch' });
       expect(v.calls.some(c => c.method === 'DELETE')).toBe(false);
-    } finally { await kit.dispose(); v.data.mockRestore(); }
+    } finally { await kit.dispose(); }
   });
 
   it('settles an unfinished builder as interrupted and deletes it on the next admission without build input', async () => {
@@ -181,7 +204,7 @@ describe('Maritime native sandbox and preparation through public Actions', () =>
       expect(await kit.invokeAction('prepare-destroy', { nativeOperation: { contributionRef: { pluginId: 'happier.machine.maritime', localId: 'maritime-sandbox' }, schemaVersion: 1,
         value: { name, launch } } }, { surface: 'plugin' })).toEqual({ kind: 'confirmed' });
       expect(v.boxes.size).toBe(0); expect(v.calls.some(c => c.method === 'POST')).toBe(false);
-    } finally { await kit.dispose(); v.data.mockRestore(); }
+    } finally { await kit.dispose(); }
   });
 
   it('recovers and deletes a saved snapshot after the source sandbox identity is no longer returned', async () => {
@@ -192,7 +215,7 @@ describe('Maritime native sandbox and preparation through public Actions', () =>
       expect(result).toMatchObject({ kind: 'ready', artifact: { value: { name, launch: { ...launch, from: name } } } });
       if (result.kind !== 'ready') throw new Error('Expected saved snapshot');
       expect(await kit.invokeAction('prepare-destroy', { artifact: result.artifact }, { surface: 'plugin' })).toEqual({ kind: 'confirmed' });
-    } finally { await kit.dispose(); v.data.mockRestore(); }
+    } finally { await kit.dispose(); }
   });
 
   it.each(['prepare-build', 'prepare-inspect', 'prepare-destroy'])('preserves typed host credential refusals through %s', async action => {
@@ -213,6 +236,6 @@ describe('Maritime native sandbox and preparation through public Actions', () =>
       const result = await kit.invokeAction('sandbox-exec', { resource: { sandboxId: 'sbx-launch', name: 'happier-warm-launch' },
         argv: ['sh', '-c', 'cat; printf "\\000\\377\\200" >&2; exit 7'], inputBase64: 'AP+A', allowWake: false }, { surface: 'plugin' });
       expect(result).toMatchObject({ stdoutBase64: 'AP+A', stderrBase64: 'AP+A', termination: { observed: { kind: 'exit', exitCode: 7 } }, stdoutTruncated: false, stderrTruncated: false });
-    } finally { await kit.dispose(); v.data.mockRestore(); }
+    } finally { await kit.dispose(); }
   });
 });

@@ -18,10 +18,22 @@ import {
 } from '@happier-dev/cli-common/systemTasks';
 import { createFakeTailscaleCli } from '@happier-dev/tests/testkit/tailscale/fakeTailscaleCli';
 import { buildLaunchdPlistXml, renderSystemdServiceUnit } from '@happier-dev/cli-common/service';
-import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createFakeHappierCli, restoreEnvVar } from './fakeHappierCli.testkit.js';
 import { createHsetupSystemTaskRegistry } from './registry.js';
+
+// The default registry reads and saves this computer's own settings; no test may meet a person's.
+const ownHomeDir = process.env.HAPPIER_HOME_DIR;
+let testHomeDir: string;
+beforeEach(() => {
+  testHomeDir = mkdtempSync(join(tmpdir(), 'happier-registry-home-'));
+  process.env.HAPPIER_HOME_DIR = testHomeDir;
+});
+afterEach(() => {
+  restoreEnvVar('HAPPIER_HOME_DIR', ownHomeDir);
+  rmSync(testHomeDir, { recursive: true, force: true });
+});
 
 function prepareInstalledDaemonFixture(cliPath: string): void {
   const homeDir = join(cliPath, '..');
@@ -242,7 +254,7 @@ describe('createHsetupSystemTaskRegistry', () => {
           daemonServerUrl: 'https://relay.example.test',
           daemonMachineRegistered: true,
           daemonAccountId: null,
-          daemonComparableKey: null,
+          daemonComparableKey: 'https://relay.example.test',
         }),
       });
       expect(fakeCli.readInvocations()).toContainEqual(['daemon', 'status', '--json']);
@@ -318,7 +330,7 @@ describe('createHsetupSystemTaskRegistry', () => {
           daemonServerUrl: 'https://relay.example.test',
           daemonMachineRegistered: true,
           daemonAccountId: null,
-          daemonComparableKey: null,
+          daemonComparableKey: 'https://relay.example.test',
         }),
       });
       expect(fakeCli.readInvocations()).toContainEqual(['service', 'start', '--json']);
@@ -394,7 +406,7 @@ describe('createHsetupSystemTaskRegistry', () => {
           daemonServerUrl: 'https://relay.example.test',
           daemonMachineRegistered: true,
           daemonAccountId: null,
-          daemonComparableKey: null,
+          daemonComparableKey: 'https://relay.example.test',
         }),
       });
       expect(fakeCli.readInvocations()).toContainEqual(['service', 'stop', '--json']);
@@ -470,7 +482,7 @@ describe('createHsetupSystemTaskRegistry', () => {
           daemonServerUrl: 'https://relay.example.test',
           daemonMachineRegistered: true,
           daemonAccountId: null,
-          daemonComparableKey: null,
+          daemonComparableKey: 'https://relay.example.test',
         }),
       });
       expect(fakeCli.readInvocations()).toContainEqual(['service', 'restart', '--json']);
@@ -846,7 +858,7 @@ describe('createHsetupSystemTaskRegistry', () => {
           needsAuth: false,
           machineId: 'machine-local-1',
           daemonServerUrl: 'https://relay.example.test',
-          daemonComparableKey: null,
+          daemonComparableKey: 'https://relay.example.test',
           daemonAccountId: null,
           daemonMachineRegistered: true,
           daemonAccountLabel: null,
@@ -859,6 +871,7 @@ describe('createHsetupSystemTaskRegistry', () => {
       });
       expect(fakeCli.readInvocations()).toEqual([
         ['daemon', 'status', '--json'],
+        ['--version'],
       ]);
     } finally {
       restoreEnvVar('PATH', previousPath);
@@ -1037,7 +1050,10 @@ describe('createHsetupSystemTaskRegistry', () => {
         ['serve', 'status'],
       ]);
       expect(JSON.parse(readFileSync(join(accessHome, 'relay', 'access', 'local.json'), 'utf8')))
-        .toEqual(relaySelection('tailscaleServe'));
+        .toEqual({
+          ...relaySelection('tailscaleServe'),
+          route: { hostname: '127.0.0.1', httpsPort: 443, path: '/', upstream: 'http://127.0.0.1:3005' },
+        });
     } finally {
       restoreEnvVar('HAPPIER_HOME_DIR', previousAccessHome);
       restoreEnvVar('HAPPIER_TAILSCALE_BIN', previousTailscaleBin);

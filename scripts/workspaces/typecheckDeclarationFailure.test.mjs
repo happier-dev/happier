@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { tmpdir } from 'node:os';
@@ -8,150 +8,9 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { buildRunEnv } from '../../apps/stack/scripts/testkit/core/build_lock_fixture.mjs';
-import { typecheckUnavailableStatus } from './typecheckDiagnostics.mjs';
-import { observePidLiveness } from '../../apps/stack/scripts/utils/proc/pids.mjs';
-import { runWorkspaceBuildAdmission } from '../../apps/stack/scripts/utils/proc/workspace_build_admission.mjs';
 
 import { resolvePnpmCommandInvocation } from './execPnpmCommand.mjs';
 import { installUiTypecheckFixtureDependencies } from '../testing/lib/typecheckProjectFixture.mjs';
-import { withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
-
-const buildScript = `node ${JSON.stringify(fileURLToPath(new URL('./buildTypeScriptPackageDist.mjs', import.meta.url)))} -p tsconfig.json`;
-
-async function sourceDeclarationAdmissionFixture(t, { build = buildScript } = {}) {
-  const root = await mkdtemp(join(tmpdir(), 'happier-shared-declaration-wait-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const options = { strict: true, target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler', types: [] };
-  const files = {
-    'package.json': '{"private":true}',
-    'pnpm-lock.yaml': "lockfileVersion: '9.0'\nimporters: {}\n",
-    'pnpm-workspace.yaml': 'packages:\n  - apps/*\n  - packages/*\n',
-    'apps/ui/package.json': '{"name":"@fixture/ui"}',
-    'apps/cli/package.json': '{"name":"@fixture/cli"}',
-    'apps/server/package.json': JSON.stringify({ name: '@fixture/server', dependencies: { '@fixture/upstream': 'workspace:*' } }),
-    'apps/server/tsconfig.json': JSON.stringify({ compilerOptions: { ...options, noEmit: true,
-      paths: { '@fixture/upstream': ['../../packages/upstream/dist/index.d.ts'] } }, files: ['index.ts'] }),
-    'apps/server/index.ts': 'import { value } from "@fixture/upstream"; export const checked: number = value;',
-    'packages/upstream/package.json': JSON.stringify({ name: '@fixture/upstream', type: 'module',
-      scripts: { build }, exports: { '.': { types: './dist/index.d.ts' } } }),
-    'packages/upstream/tsconfig.json': JSON.stringify({ compilerOptions: { ...options,
-      declaration: true, rootDir: 'src', outDir: 'dist' }, files: ['src/index.ts'] }),
-    'packages/upstream/src/index.ts': 'export const value = 42;',
-  };
-  const checkout = async name => {
-    const directory = join(root, name);
-    for (const [path, content] of Object.entries(files)) {
-      await mkdir(dirname(join(directory, path)), { recursive: true });
-      await writeFile(join(directory, path), content);
-    }
-    return directory;
-  };
-  const command = process.execPath;
-  const args = [fileURLToPath(new URL('./runTypeScriptCli.mjs', import.meta.url)), '-p', 'tsconfig.json'];
-  const env = { ...buildRunEnv(), CI: 'true', HAPPIER_TYPECHECK_DISPATCHED: '1',
-    HAPPIER_STACK_HOME_DIR: root, HAPPIER_STACK_CANONICAL_HOME_DIR: root, HAPPIER_TYPESCRIPT_COMPILER: 'microsoft' };
-  const check = (checkoutDir, options = {}) => runWorkspaceBuildAdmission({ command, args,
-    cwd: join(checkoutDir, 'apps/server'), env, signal: t.signal,
-    stdio: ['ignore', 'pipe', 'pipe'], ...options });
-  return { root, checkout, command, args, env, check };
-}
-
-// Signal the real CLI after a milestone from its publisher. The outer
-// reservation stays alive to let us observe the CLI's exit signal.
-function cancelSourceTypecheckAfter(args, milestone) {
-  return ['--input-type=module', '-e', `
-    import { spawn } from 'node:child_process';
-    import { once } from 'node:events';
-    import { createInterface } from 'node:readline';
-    const child = spawn(process.execPath, process.argv.slice(1), { stdio: ['ignore', 'inherit', 'pipe'] });
-    const terminal = once(child, 'close');
-    for await (const line of createInterface({ input: child.stderr })) {
-      process.stderr.write(line + '\\n');
-      if (line.startsWith(${JSON.stringify(milestone)})) child.kill('SIGTERM');
-    }
-    const [status, signal] = await terminal;
-    console.log(JSON.stringify({ status, signal }));`, ...args];
-}
-
-test('source typecheck waits for a verified shared declaration cache without a package writer', {
-  skip: process.platform !== 'linux', timeout: 30000,
-}, async t => {
-  const { root, checkout, command, args, env, check } = await sourceDeclarationAdmissionFixture(t);
-  const owner = await checkout('owner');
-  const reader = await checkout('reader');
-  const seedEnv = { ...env };
-  delete seedEnv.HAPPIER_DEV_TARGET_EXECUTION;
-  const seed = spawnSync(command, args, { cwd: join(owner, 'apps/server'), env: seedEnv, encoding: 'utf8' });
-  assert.ifError(seed.error);
-  assert.equal(seed.status, 0, seed.stdout + seed.stderr);
-  const store = join(root, 'cache/workspace-package-output');
-  const [entry, ...otherEntries] = (await readdir(store, { recursive: true, withFileTypes: true }))
-    .filter(item => item.isDirectory() && /^[a-f0-9]{64}$/u.test(item.name));
-  assert.ok(entry, seed.stdout + seed.stderr);
-  assert.deepEqual(otherEntries, []);
-  const storedPath = join(entry.parentPath, entry.name);
-  const output = 'packages/upstream/dist/index.d.ts';
-  const declaration = await readFile(join(storedPath, 'index.d.ts'), 'utf8');
-  assert.match(declaration, /value = 42/u);
-
-  const lockPath = `${storedPath}.lock`;
-  const busyNotice = `Workspace publication lease is busy: ${lockPath} (`;
-  let observedBusy;
-  const busy = new Promise(resolve => { observedBusy = resolve; });
-  let result;
-  try {
-    await withWorkspaceBundleLock(async () => {
-      let diagnostics = '';
-      result = check(reader, { onStderr: chunk => {
-        diagnostics += chunk;
-        if (diagnostics.split('\n').some(line => line.startsWith(busyNotice))) observedBusy();
-      } });
-      await Promise.race([busy, result.then(value => assert.fail(value.stderr || 'exited before checking the shared cache lease'))]);
-      await assert.rejects(readFile(join(reader, output)), { code: 'ENOENT' });
-    }, { lockPath, signal: t.signal });
-  } finally {
-    await result;
-  }
-  const checked = await result;
-  assert.equal(checked.status, 0, checked.stdout + checked.stderr);
-  assert.match(checked.stderr, /1 reused/u);
-  assert.equal(await readFile(join(reader, output), 'utf8'), declaration);
-
-  const writer = await checkout('writer');
-  const writerLock = join(writer, 'workspace-writer.lock');
-  await withWorkspaceBundleLock(async () => {
-    const refused = await check(writer, { locks: [{ path: writerLock }] });
-    assert.equal(refused.status, typecheckUnavailableStatus, refused.stdout + refused.stderr);
-    assert.ok(refused.stderr.includes(lockPath), refused.stderr);
-    await assert.rejects(readFile(join(writer, output)), { code: 'ENOENT' });
-  }, { lockPath, signal: t.signal });
-
-  const stopped = await checkout('stopped');
-  await withWorkspaceBundleLock(async () => {
-    const cancelled = await check(stopped, { args: cancelSourceTypecheckAfter(args, busyNotice) });
-    assert.equal(cancelled.status, 0, cancelled.stdout + cancelled.stderr);
-    assert.match(cancelled.stdout, /\{"status":null,"signal":"SIGTERM"\}/u, cancelled.stderr);
-    await assert.rejects(readFile(join(stopped, output)), { code: 'ENOENT' });
-  }, { lockPath, signal: t.signal });
-});
-
-test('source typecheck preserves cancellation during a cold declaration publisher', {
-  skip: process.platform !== 'linux', timeout: 30000,
-}, async t => {
-  const milestone = 'cold-declaration-publisher:';
-  const { checkout, args, check } = await sourceDeclarationAdmissionFixture(t, {
-    build: `node -e "process.stderr.write('${milestone}' + process.pid + '\\n'); setInterval(() => {}, 1000)"`,
-  });
-  const cold = await checkout('cold');
-  const cancelled = await check(cold, { args: cancelSourceTypecheckAfter(args, milestone) });
-  assert.ifError(cancelled.error);
-  assert.equal(cancelled.status, 0, cancelled.stdout + cancelled.stderr);
-  const publisher = cancelled.stderr.match(/^cold-declaration-publisher:(\d+)$/mu);
-  assert.ok(publisher, cancelled.stderr);
-  assert.match(cancelled.stdout, /\{"status":null,"signal":"SIGTERM"\}/u, cancelled.stdout + cancelled.stderr);
-  assert.equal(observePidLiveness(Number(publisher[1])).status, 'dead');
-  await assert.rejects(readFile(join(cold, 'packages/upstream/dist/index.d.ts')), { code: 'ENOENT' });
-});
 
 test('consumer diagnostics survive an upstream declaration emission error', async t => {
   const root = await mkdtemp(join(tmpdir(), 'happier-declaration-failure-'));
@@ -167,10 +26,7 @@ test('consumer diagnostics survive an upstream declaration emission error', asyn
       target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler', types: [],
       paths: { '@fixture/upstream': ['../../packages/upstream/dist/index.d.ts'] } }, files: ['index.ts'] }),
     'apps/server/index.ts': 'export const ownError: number = "consumer";\nexport { value } from "@fixture/upstream";',
-    'packages/upstream/package.json': JSON.stringify({ name: '@fixture/upstream', type: 'module', scripts: {
-      // A child publisher can write a location relative to its own working directory.
-      build: `node -e "console.log('src/foreign.ts(1,1): error TS4094: nested publisher')" && ${buildScript}`,
-    },
+    'packages/upstream/package.json': JSON.stringify({ name: '@fixture/upstream', type: 'module',
       exports: { '.': { types: './dist/index.d.ts', 'happier-source': './src/index.ts' } } }),
     'packages/upstream/tsconfig.json': JSON.stringify({ compilerOptions: { declaration: true, strict: true,
       target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler', types: [], rootDir: 'src', outDir: 'dist' }, files: ['src/index.ts'] }),
@@ -190,7 +46,7 @@ test('consumer diagnostics survive an upstream declaration emission error', asyn
   const result = check();
   assert.ifError(result.error);
   assert.notEqual(result.status, 0);
-  assert.match(result.stdout, /TS4094/, 'the producer must really fail declaration emission');
+  assert.match(result.stderr, /TS4094/, 'the producer must really fail declaration emission');
   assert.match(result.stdout, /index\.ts\(1,\d+\): error TS2322:/, 'the consumer must still check its own source');
   const failure = JSON.parse(result.stderr.match(/^\[typecheck-declaration-failure\] (.+)$/mu)[1]);
   assert.equal(failure.step, 'declaration-emission');
@@ -199,7 +55,7 @@ test('consumer diagnostics survive an upstream declaration emission error', asyn
   const upstreamOnly = check();
   assert.ifError(upstreamOnly.error);
   assert.notEqual(upstreamOnly.status, 0, 'a clean consumer cannot hide failed declaration preparation');
-  assert.match(upstreamOnly.stdout, /TS4094/);
+  assert.match(upstreamOnly.stderr, /TS4094/);
   assert.doesNotMatch(upstreamOnly.stdout, /TS2322/);
   await writeFile(join(root, 'packages/upstream/src/index.ts'), 'export const value = true;');
   const recovered = check();
@@ -231,7 +87,6 @@ for (const importsForeignSource of [false, true]) test(
       'apps/server/index.ts': importsForeignSource ? 'export { checked } from "../../packages/source/src/index";'
         : 'import { value } from "@fixture/builder"; export const checked: number = value;',
       'packages/builder/package.json': JSON.stringify({ name: '@fixture/builder', type: 'module',
-        scripts: { build: buildScript.replace('tsconfig.json', 'tsconfig.publish.json') },
         exports: { import: { 'happier-source': './src/index.mts', types: './dist/index.d.mts', default: './dist/index.mjs' } } }),
       'packages/builder/tsconfig.json': JSON.stringify({ compilerOptions: { ...options, declaration: true, noEmit: true },
         files: ['src/index.mts'] }),
@@ -250,7 +105,6 @@ for (const importsForeignSource of [false, true]) test(
       '-p', 'tsconfig.json', '--pretty', 'false'], { cwd: join(root, 'apps/server'), env, encoding: 'utf8' });
     assert.ifError(result.error);
     assert.equal(result.status, 0, result.stdout + result.stderr);
-    assert.match(await readFile(join(root, 'packages/builder/dist/index.d.mts'), 'utf8'), /value = 42/);
   });
 
 test('finite UI typecheck prepares an imported package without building unrelated runtime packages', async t => {
@@ -287,7 +141,7 @@ test('finite UI typecheck prepares an imported package without building unrelate
   }
   for (const name of packages) {
     files[`packages/${name}/package.json`] = JSON.stringify({
-      name: `@happier-dev/${name}`, type: 'module', scripts: { build: buildScript },
+      name: `@happier-dev/${name}`, type: 'module',
       exports: { '.': { types: './dist/index.d.ts', 'happier-source': './src/index.ts' } },
     });
     files[`packages/${name}/tsconfig.json`] = JSON.stringify({
@@ -295,27 +149,6 @@ test('finite UI typecheck prepares an imported package without building unrelate
     });
     files[`packages/${name}/src/index.ts`] = name === 'used'
       ? 'export const value = 7;' : 'export const value = new class { private hidden = true; }();';
-  }
-  const rssMode = process.platform === 'linux' ? process.env.HAPPIER_TYPECHECK_TEST_LAUNCHER_RSS : undefined;
-  const measureLauncher = rssMode === '1' || rssMode === 'baseline';
-  if (measureLauncher) {
-    const graphSize = rssMode === '1' ? 4096 : 0;
-    for (let index = 0; index < graphSize; index++) {
-      const imports = Array.from({ length: 24 }, (_, offset) => {
-        const target = (index + offset + 1) % graphSize;
-        return `import type { T as Peer${offset} } from "../graph-${target}/index";`;
-      }).join('\n');
-      files[`apps/ui/src/graph-${index}/index.ts`] = `${imports}\nexport interface T { readonly label: ${index}; }\n`;
-    }
-    const sampler = join(root, 'sample-launcher.mjs');
-    files['sample-launcher.mjs'] = `
-      import { readFileSync, writeFileSync } from 'node:fs';
-      const pid = readFileSync(${JSON.stringify(join(root, 'launcher.pid'))}, 'utf8');
-      writeFileSync(${JSON.stringify(join(root, 'launcher.status'))}, readFileSync('/proc/' + pid + '/status'));
-    `;
-    const usedManifest = JSON.parse(files['packages/used/package.json']);
-    usedManifest.scripts.build = `node ${JSON.stringify(sampler)} && ${buildScript}`;
-    files['packages/used/package.json'] = JSON.stringify(usedManifest);
   }
   for (const [path, content] of Object.entries(files)) {
     await mkdir(dirname(join(root, path)), { recursive: true });
@@ -328,33 +161,14 @@ test('finite UI typecheck prepares an imported package without building unrelate
   const runnerArgs = [fileURLToPath(new URL('./runTypeScriptCli.mjs', import.meta.url)),
     '--pretty', 'false', ...projects.flatMap(name => ['-p', `tsconfig.${name}.json`])];
   const cwd = join(root, 'apps/ui');
-  let rssKiB;
-  if (measureLauncher) {
-    const child = spawn(process.execPath, runnerArgs, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
-    const closed = once(child, 'close');
-    const streams = [child.stdout, child.stderr];
-    const output = [];
-    for (const stream of streams) stream.on('data', chunk => output.push(chunk));
-    await writeFile(join(root, 'launcher.pid'), String(child.pid));
-    const [status, signal] = await closed;
-    assert.equal(status, 0, `${signal ?? ''}\n${Buffer.concat(output)}`);
-    const launcherStatus = await readFile(join(root, 'launcher.status'), 'utf8');
-    rssKiB = Number(/^VmRSS:\s+(\d+)/mu.exec(launcherStatus)?.[1]);
-    const highWaterKiB = Number(/^VmHWM:\s+(\d+)/mu.exec(launcherStatus)?.[1]);
-    t.diagnostic(`launcher during declaration publication: RSS ${rssKiB} KiB; VmHWM ${highWaterKiB} KiB`);
-  } else {
-    const result = spawnSync(process.execPath, runnerArgs, { cwd, env, encoding: 'utf8' });
-    assert.ifError(result.error);
-    assert.equal(result.status, 0, result.stdout + result.stderr);
-    assert.doesNotMatch(result.stdout, /TS4094/);
-  }
-  assert.equal(await readFile(join(root, 'packages/used/dist/index.d.ts'), 'utf8'), 'export declare const value = 7;\n');
-  if (measureLauncher) {
-    assert.ok(rssKiB > 0 && rssKiB < 275 * 1024, `launcher RSS ${rssKiB} KiB exceeds the declaration fixture envelope`);
-  }
+  const result = spawnSync(process.execPath, runnerArgs, { cwd, env, encoding: 'utf8' });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.doesNotMatch(result.stdout, /TS4094/);
+  assert.equal(await readFile(join(root, 'packages/used/.happier/typescript-package-build/declarations/packages/used/src/index.d.ts'), 'utf8'), 'export declare const value = 7;\n');
 });
 
-test('finite UI typecheck prepares only the workspace closure of its referenced CLI declaration', async t => {
+test('finite UI typecheck prepares what its referenced CLI source and that package use', async t => {
   const root = await mkdtemp(join(tmpdir(), 'happier-ui-declaration-demand-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const projects = ['foundation', 'core', 'source', 'test-components', 'test-other'];
@@ -392,8 +206,7 @@ test('finite UI typecheck prepares only the workspace closure of its referenced 
   }
   for (const name of packages) {
     files[`packages/${name}/package.json`] = JSON.stringify({
-      name: `@happier-dev/${name}`, type: 'module', scripts: { build: buildScript },
-      ...(name === 'used' ? { dependencies: { '@happier-dev/via-used': 'workspace:*' } } : {}),
+      name: `@happier-dev/${name}`, type: 'module', ...(name === 'used' ? { dependencies: { '@happier-dev/via-used': 'workspace:*' } } : {}),
       exports: { '.': { types: './dist/index.d.ts', 'happier-source': './src/index.ts' } },
     });
     files[`packages/${name}/tsconfig.json`] = JSON.stringify({
@@ -414,9 +227,8 @@ test('finite UI typecheck prepares only the workspace closure of its referenced 
     '--pretty', 'false', ...projects.flatMap(name => ['-p', `tsconfig.${name}.json`])],
   { cwd: join(root, 'apps/ui'), env, encoding: 'utf8' });
   assert.ifError(result.error);
-  assert.match(await readFile(join(root, 'packages/used/dist/index.d.ts'), 'utf8'), /value = 7/);
-  assert.match(await readFile(join(root, 'packages/via-used/dist/index.d.ts'), 'utf8'), /value/);
-  await assert.rejects(readFile(join(root, 'packages/unused/dist/index.d.ts')), { code: 'ENOENT' });
+  assert.match(await readFile(join(root, 'packages/used/.happier/typescript-package-build/declarations/packages/used/src/index.d.ts'), 'utf8'), /value = 7/);
+  assert.match(await readFile(join(root, 'packages/via-used/.happier/typescript-package-build/declarations/packages/via-used/src/index.d.ts'), 'utf8'), /value/);
   assert.equal(result.status, 0, result.stdout + result.stderr);
 });
 

@@ -1,5 +1,6 @@
 import {
   definePlugin,
+  PluginError,
 } from '@happier-dev/plugin-sdk';
 import type { TargetedContributionPointRef } from '@happier-dev/plugin-sdk/contributions';
 import {
@@ -93,43 +94,6 @@ function readTeamCredentialParityInput(input: unknown): TeamCredentialParityInpu
     throw new Error('team_credential_parity_resourceId_required');
   }
   return { teamId: value.teamId, resourceId: value.resourceId };
-}
-
-type SharedSecretUpdateInput = Readonly<{
-  resourceId: string;
-  expectedRevision: number;
-  displayName: string;
-  kind: 'apiKey' | 'token' | 'password' | 'other';
-  value: string;
-}>;
-
-function readSharedSecretUpdateInput(input: unknown): SharedSecretUpdateInput {
-  if (input === null || typeof input !== 'object') {
-    throw new Error('shared_secret_update_input_required');
-  }
-  const value = input as Readonly<Record<string, unknown>>;
-  if (typeof value.resourceId !== 'string' || value.resourceId.length === 0) {
-    throw new Error('shared_secret_update_resourceId_required');
-  }
-  if (typeof value.expectedRevision !== 'number' || !Number.isSafeInteger(value.expectedRevision) || value.expectedRevision < 0) {
-    throw new Error('shared_secret_update_expectedRevision_invalid');
-  }
-  if (typeof value.displayName !== 'string' || value.displayName.length === 0) {
-    throw new Error('shared_secret_update_displayName_required');
-  }
-  if (value.kind !== 'apiKey' && value.kind !== 'token' && value.kind !== 'password' && value.kind !== 'other') {
-    throw new Error('shared_secret_update_kind_invalid');
-  }
-  if (typeof value.value !== 'string' || value.value.length === 0) {
-    throw new Error('shared_secret_update_value_required');
-  }
-  return {
-    resourceId: value.resourceId,
-    expectedRevision: value.expectedRevision,
-    displayName: value.displayName,
-    kind: value.kind,
-    value: value.value,
-  };
 }
 
 function isPendingApproval(value: unknown): value is ActionApprovalRequestCreatedResult {
@@ -471,49 +435,6 @@ const plugin = definePlugin({
         };
       },
     },
-    'update-shared-secret': {
-      title: 'Update a shared Saved Secret',
-      description: 'Updates one shared Saved Secret through the canonical Action, preserving approval deferral and typed host failures without returning secret material.',
-      surfaces: ['cli', 'plugin'],
-      execution: { target: 'daemon' },
-      dangerLevel: 'writesRemote',
-      inputHints: { fields: [{ path: 'value', title: 'Secret value', widget: 'secret' }] },
-      confirmation: {
-        title: 'Update this shared Saved Secret?',
-        body: 'This replaces the selected shared Saved Secret for its current recipients.',
-        confirmLabel: 'Update secret',
-      },
-      inputSchema: {
-        type: 'object',
-        properties: {
-          resourceId: { type: 'string', minLength: 1 },
-          expectedRevision: { type: 'number', minimum: 0 },
-          displayName: { type: 'string', minLength: 1 },
-          kind: { type: 'string', enum: ['apiKey', 'token', 'password', 'other'] },
-          value: { type: 'string', minLength: 1 },
-        },
-        required: ['resourceId', 'expectedRevision', 'displayName', 'kind', 'value'],
-        additionalProperties: false,
-      },
-      run: async (input, context) => {
-        const request = readSharedSecretUpdateInput(input);
-        return context.services.actions.execute('secrets.shared.update', {
-          resourceId: request.resourceId,
-          expectedRevision: request.expectedRevision,
-          displayName: request.displayName,
-          kind: request.kind,
-          storedContent: {
-            t: 'plain',
-            v: {
-              v: 1,
-              name: request.displayName,
-              kind: request.kind,
-              value: request.value,
-            },
-          },
-        }, { signal: context.signal });
-      },
-    },
     'open-document-review': {
       title: 'Open document review',
       surfaces: ['plugin'],
@@ -530,11 +451,18 @@ const plugin = definePlugin({
       toolExposure: { agent: 'direct', mcp: 'direct' },
       surfaces: ['cli', 'mcp', 'agent', 'plugin'],
       execution: { target: 'daemon' },
-      run: async (_input, context) => context.services.notifications.send({
-        clientRequestId: 'document-review-ready',
-        categoryId: 'document-review-ready',
-        title: 'Document review ready',
-      }, { signal: context.signal }),
+      run: async (_input, context) => {
+        // Stays the same when an approved request is replayed; a later request notifies again.
+        const clientRequestId = context.invocationId;
+        if (!clientRequestId) {
+          throw new PluginError({ code: 'request_id_missing', message: 'This Action needs a host request id.' });
+        }
+        return context.services.notifications.send({
+          clientRequestId,
+          categoryId: 'document-review-ready',
+          title: 'Document review ready',
+        }, { signal: context.signal });
+      },
     },
     'rotate-document-review-webhook-token': {
       title: 'Rotate the document review webhook token',

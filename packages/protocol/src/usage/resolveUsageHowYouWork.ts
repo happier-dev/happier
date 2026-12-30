@@ -9,7 +9,7 @@ import { isUsageNightHour, prepareUsageWorkIntervals, projectPreparedUsageWorkIn
     type UsageWorkPermissionFact, type UsageWorkIntervalsInput } from './usageWorkIntervals.js';
 import { createUsageSteeringHourResolver, prepareUsageSteeringEvidence, projectPreparedUsageSteering, UsageSteeringSummarySchema,
     type PreparedUsageSteeringEvidence } from './usageSteering.js';
-import { prepareUsageCollaborationFacts, readUsageSessionTurnWitnesses, resolvePreparedUsageCollaboration, resolveUsageCollaborationHistoricalSource,
+import { prepareUsageCollaborationFacts, resolvePreparedUsageCollaboration, resolveUsageCollaborationHistoricalSource,
     UsageCollaborationSummarySchema, type UsageCollaborationFact } from './usageCollaboration.js';
 import { projectUsageAgentCalendar, resolveUsageAccountingCalendarPeriod, UsageAgentCalendarSchema, type UsageAgentAccountingCalendar } from './usageAgentCalendar.js';
 import type { UsageCostMode } from './usageCostFacts.js';
@@ -160,8 +160,7 @@ type UsagePrivateDetailState = {
     intervals: WeakMap<UsageWorkIntervalsInput['period'], ReturnType<typeof prepareUsageWorkIntervals>>;
     prepared: WeakMap<UsageWorkIntervalsInput['period'], UsagePrivateSourceProjection>;
     projections: WeakMap<UsageWorkIntervalsInput['period'], UsagePrivateDetailProjection>;
-    historicalSources: Map<UsageCollaborationFact, Readonly<{ source: OpenedUsageSession | undefined;
-        membership: readonly boolean[] | undefined; value: UsageCollaborationFact }>>;
+    historicalSources: Map<UsageCollaborationFact, UsageCollaborationFact>;
 };
 // Opened evidence can outlive many rolling queries. Prepared populations belong
 // to each admitted period, so retiring that query also retires its preparation.
@@ -214,19 +213,14 @@ export function retainUsagePrivateDetailPartitions(detail: UsageHowYouWorkDetail
     Object.defineProperty(detail, privateDetailPartitions, { value: { sources, collaborationSources } });
     return detail;
 }
-/** Reuse a historical join only while its actual source Session and admitted turn membership stay unchanged. */
+/** Reuse the projected fact when the current historical join yields the same Agent. */
 export function projectUsagePrivateCollaborationSources(detail: UsageHowYouWorkDetailInput,
     sessions: ReadonlyMap<string, OpenedUsageSession>, admittedWork?: ReadonlySet<string>): readonly UsageCollaborationFact[] {
     const state = privateDetailState(detail);
     return (detail.collaboration ?? []).map(fact => {
         const source = fact.sourceSessionId === null ? undefined : sessions.get(fact.sourceSessionId);
-        const membership = source && admittedWork ? readUsageSessionTurnWitnesses(source).map(turn => admittedWork.has(JSON.stringify([source.id, turn.turnId]))) : undefined;
-        const previous = state.historicalSources.get(fact);
-        if (previous && previous.source === source && (previous.membership === membership
-            || previous.membership && membership && previous.membership.length === membership.length
-            && previous.membership.every((value, index) => value === membership[index]))) return previous.value;
-        const value = resolveUsageCollaborationHistoricalSource(fact, source, admittedWork);
-        state.historicalSources.set(fact, { source, membership, value });
+        const value = resolveUsageCollaborationHistoricalSource(fact, source, admittedWork, state.historicalSources.get(fact));
+        state.historicalSources.set(fact, value);
         return value;
     });
 }

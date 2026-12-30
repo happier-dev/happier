@@ -5,16 +5,18 @@ import type { TeamCredentialAutomationScopeV1, TeamCredentialRouteV1, TeamCreden
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { Switch } from '@/components/ui/forms/Switch';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { getTeamCredentialResource, setTeamCredentialAudience } from '@/sync/ops/teams/teamCredentialOperations';
+import { refreshTeamCredentialResource } from '@/sync/engine/teams/teamsDirectoryEngine';
+import { setTeamCredentialAudience } from '@/sync/ops/teams/teamCredentialOperations';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useTeamGroups } from '@/hooks/teams/useTeamGroups';
 import { useTeamGroupDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
 import { useTeamMembersRoster } from '@/hooks/teams/useTeamMembersRoster';
-import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
+import { formatSharePrincipalDisplayLine, presentSharePrincipal } from '@/components/sharing/sharePrincipalPresentation';
 import { t } from '@/text';
 
+import { useLockedTeamGroup } from '../groups/useLockedTeamGroup';
 import type { TeamSectionContext } from '../teamSectionContext';
 import { credentialApprovalFailureMessage, credentialDirectExportFailureMessage, credentialFailureMessage, deliveryModeLabel } from './teamCredentialPresentation';
 import { TeamCredentialAudiencePicker } from './TeamCredentialAudiencePicker';
@@ -33,37 +35,31 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
     busy: boolean;
     automationScopesDisabled: boolean;
     nameOfRef: React.Ref<(key: string) => string | undefined>;
+    accountIdOfRef: React.Ref<(membershipId: string) => string | undefined>;
     onRequestDraftChange: (nextDraft: TeamCredentialResourceDraft) => void;
 }>) {
     const { context, resource, draft, busy, onRequestDraftChange } = props;
-    const [scopes, setScopes] = React.useState<TeamCredentialResourceSummaryV1['automationScopes']>();
     const [scopeSaving, setScopeSaving] = React.useState(false);
     const [scopeFailure, setScopeFailure] = React.useState<string | null>(null);
     const scopeSavingRef = React.useRef(false);
     const scopeLifetime = React.useRef<AbortController | null>(null);
     const { serverId, accountId } = context.scope;
-    const { id: resourceId, revision, teamId } = resource;
+    const { id: resourceId, revision, teamId, automationScopes: scopes } = resource;
     React.useEffect(() => {
         const abort = new AbortController();
         scopeLifetime.current = abort;
-        setScopes(undefined);
         setScopeFailure(null);
-        void getTeamCredentialResource({ scope: { serverId, accountId }, resourceId,
-            includeAutomationScopes: true, signal: abort.signal }).then(outcome => {
-            if (!abort.signal.aborted && outcome.kind === 'succeeded' && outcome.value.revision === revision
-                && outcome.value.id === resourceId && outcome.value.teamId === teamId) setScopes(outcome.value.automationScopes);
-        }, () => {
-            // The optional projection can be unavailable on older Homes.
-        });
         return () => abort.abort();
     }, [accountId, resourceId, revision, serverId, teamId]);
     const [expanded, setExpanded] = React.useState<string | null>(null);
     const [pickedNames, setPickedNames] = React.useState<ReadonlyMap<string, string>>(() => new Map());
+    const [pickedAccounts, setPickedAccounts] = React.useState<ReadonlyMap<string, string>>(() => new Map());
     const targetKey = `${context.scope.serverId}:${context.scope.accountId}:${context.address.teamId}:${resource.id}`;
 
     React.useEffect(() => {
         setExpanded(null);
         setPickedNames(new Map());
+        setPickedAccounts(new Map());
     }, [targetKey]);
 
     const groups = useTeamGroups({
@@ -78,12 +74,25 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
         filter: 'all',
         enabled: true,
     });
+    React.useImperativeHandle(props.accountIdOfRef, () => membershipId =>
+        pickedAccounts.get(membershipId) ?? members.rows.find(row => row.id === membershipId)?.accountId,
+    [members.rows, pickedAccounts]);
     const groupDisplayNames = useTeamGroupDisplayNames({ scope: context.scope, groups: groups.rows });
+    const lockedGroup = useLockedTeamGroup(context.scope, groups.rows);
     const nameOf = React.useCallback((key: string) => {
-        if (key.startsWith('group:')) return groupDisplayNames.get(key.slice('group:'.length)) ?? pickedNames.get(key);
+        if (key.startsWith('group:')) {
+            const groupId = key.slice('group:'.length);
+            const group = groups.rows.find(row => row.id === groupId);
+            return groupDisplayNames.get(groupId) ?? (group && lockedGroup(group)?.title) ?? pickedNames.get(key);
+        }
         const membership = members.rows.find(row => `member:${row.id}` === key);
-        return (membership ? formatAccountDisplayName(membership.account) : null) ?? pickedNames.get(key);
-    }, [groupDisplayNames, members.rows, pickedNames]);
+        if (!membership) return pickedNames.get(key);
+        return formatSharePrincipalDisplayLine(presentSharePrincipal({
+            ref: { kind: 'account', accountId: membership.accountId },
+            profile: membership.account,
+            viewerAccountId: accountId,
+        }));
+    }, [accountId, groupDisplayNames, groups.rows, lockedGroup, members.rows, pickedNames]);
     React.useImperativeHandle(props.nameOfRef, () => nameOf, [nameOf]);
     const modes = offeredDeliveryModes({
         deliveryPolicy: draft.deliveryPolicy,
@@ -110,22 +119,14 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
     // A saved grant can point past the roster's first page. Continue the same
     // canonical paged directory until every selected subject has a display row,
     // preserving the grant while the next page is loading.
+    const missingGroups = selectedGroupIds.some((groupId) => !groups.rows.some((row) => row.id === groupId));
+    const missingMembers = selectedMemberIds.some((membershipId) => !members.rows.some((row) => row.id === membershipId));
     React.useEffect(() => {
-        if (groups.status !== 'loading_more'
-            && groups.hasMore
-            && selectedGroupIds.some((groupId) => !groups.rows.some((row) => row.id === groupId))) {
-            void groups.loadMore();
-        }
-    }, [groups.hasMore, groups.loadMore, groups.rows, groups.status, selectedGroupIds]);
+        if (missingGroups && groups.status === 'ready' && groups.hasMore) void groups.loadMore();
+    }, [missingGroups, groups.status, groups.hasMore, groups.loadMore, groups.rows]);
     React.useEffect(() => {
-        if (members.status !== 'loading_more'
-            && members.hasMore
-            && selectedMemberIds.some((membershipId) => !members.rows.some((row) => row.id === membershipId))) {
-            void members.loadMore();
-        }
-    }, [members.hasMore, members.loadMore, members.rows, members.status, selectedMemberIds]);
-    const groupPrincipals = selectedGroupIds;
-    const memberPrincipals = selectedMemberIds;
+        if (missingMembers && members.status === 'ready' && members.hasMore) void members.loadMore();
+    }, [missingMembers, members.status, members.hasMore, members.loadMore, members.rows]);
 
     const requestAudienceChange = (audience: TeamCredentialResourceDraft['audience']) => {
         onRequestDraftChange({ ...draft, audience });
@@ -157,10 +158,8 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
         scopeSavingRef.current = true;
         setScopeSaving(true);
         setScopeFailure(null);
-        const finish = () => {
-            if (lifetime.signal.aborted) return;
-            const key = automationScopeKey(automationScope.grant);
-            setScopes(current => current?.map(scope => automationScopeKey(scope.grant) === key ? automationScope : scope));
+        const finish = async () => {
+            if (!lifetime.signal.aborted) await refreshTeamCredentialResource(context.scope, context.address, resourceId);
         };
         try {
             const result = await setTeamCredentialAudience({
@@ -172,7 +171,7 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
                 },
             });
             if (lifetime.signal.aborted) return;
-            if (result.kind === 'succeeded') finish();
+            if (result.kind === 'succeeded') await finish();
             else setScopeFailure(credentialFailureMessage(result.failure));
         } catch (cause) {
             if (lifetime.signal.aborted) return;
@@ -189,11 +188,8 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
                 <ItemGroup title={t('secrets.catalog.allowTeamAutomations')}>
                     {scopes.map(({ grant, allowed }) => {
                         const key = automationScopeKey(grant);
-                        const group = grant.kind === 'team_group' ? groups.rows.find(row => row.id === grant.teamGroupId) : undefined;
-                        const member = grant.kind === 'team_member' ? members.rows.find(row => row.id === grant.teamMembershipId) : undefined;
                         const name = grant.kind === 'team' ? t('teams.credentials.audience.everyone')
-                            : (group ? groupDisplayNames.get(group.id) : member ? formatAccountDisplayName(member.account) : null)
-                                ?? t('teams.credentials.limits.unknownSubject');
+                            : nameOf(key) ?? t('teams.credentials.limits.unknownSubject');
                         return <Item key={key} title={name} rightElement={
                             <Switch value={allowed} testID={`team-credential-automation-scope-${key}`}
                                 disabled={busy || scopeSaving || props.automationScopesDisabled}
@@ -228,9 +224,9 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
                 )}
             </ItemGroup>
 
-            {groupPrincipals.length > 0 ? (
+            {selectedGroupIds.length > 0 ? (
                 <ItemGroup title={t('teams.credentials.audience.groupsSection')}>
-                    {groupPrincipals.map((groupId) => {
+                    {selectedGroupIds.map((groupId) => {
                         const mode = draft.audience.groups.get(groupId) ?? null;
                         const group = groups.rows.find((row) => row.id === groupId);
                         const key = `group:${groupId}`;
@@ -254,12 +250,14 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
                             </React.Fragment>
                         );
                     })}
+                    {missingGroups && groups.error ? <Item testID="team-credential-audience-groups-retry"
+                        title={t('common.retry')} onPress={() => { void groups.reload(); }} showChevron={false} /> : null}
                 </ItemGroup>
             ) : null}
 
-            {memberPrincipals.length > 0 ? (
+            {selectedMemberIds.length > 0 ? (
                 <ItemGroup title={t('teams.credentials.audience.membersSection')}>
-                    {memberPrincipals.map((membershipId) => {
+                    {selectedMemberIds.map((membershipId) => {
                         const mode = draft.audience.members.get(membershipId) ?? null;
                         const membership = members.rows.find((row) => row.id === membershipId);
                         const key = `member:${membershipId}`;
@@ -285,6 +283,8 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
                             </React.Fragment>
                         );
                     })}
+                    {missingMembers && members.error ? <Item testID="team-credential-audience-members-retry"
+                        title={t('common.retry')} onPress={() => { void members.reload(); }} showChevron={false} /> : null}
                 </ItemGroup>
             ) : null}
 
@@ -293,10 +293,13 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
                     testID="team-credential-audience-add"
                     scope={context.scope}
                     address={context.address}
-                    excludedGroupIds={groupPrincipals}
-                    excludedMemberIds={memberPrincipals}
+                    excludedGroupIds={selectedGroupIds}
+                    excludedMemberIds={selectedMemberIds}
                     disabled={busy || modes.length === 0 || draft.deliveryPolicy.preferredAllowedModes.includes('vendor-native')}
                     onChoose={(principal) => {
+                        if (principal.kind === 'member') {
+                            setPickedAccounts(accounts => new Map(accounts).set(principal.id, principal.accountId));
+                        }
                         setPickedNames((names) => new Map(names).set(`${principal.kind}:${principal.id}`, principal.name));
                         requestAudienceChange(principal.kind === 'group'
                             ? { ...draft.audience, groups: withAudienceEntry(draft.audience.groups, principal.id, [...draft.deliveryPolicy.preferredAllowedModes]) }

@@ -20,7 +20,8 @@ export { ReachPlaceV1Schema } from '../../reach/reachPlaceV1.js';
 export type { ReachPlaceV1 } from '../../reach/reachPlaceV1.js';
 
 const SERVER_NAME_REGEX = /^[a-z0-9_-]+$/;
-const RESERVED_SERVER_NAMES = new Set(['happier', '__proto__', 'prototype', 'constructor']);
+export const RESERVED_MCP_SERVER_NAMES_V1 = Object.freeze(['happier', '__proto__', 'prototype', 'constructor']);
+const RESERVED_SERVER_NAMES = new Set(RESERVED_MCP_SERVER_NAMES_V1);
 
 const ENV_KEY_REGEX = /^[A-Z_][A-Z0-9_]*$/;
 const HEADER_KEY_REGEX = /^[A-Za-z0-9-]+$/;
@@ -120,12 +121,20 @@ export function readMcpServerConnectionV1({ transport, remote, env, configOverri
   return { transport, remote, env, configOverrides };
 }
 
-/** The server a saved trigger's Event belongs to, and whether the trigger's Machine can still watch that Event. */
+/** The saved Event's server, whether its Machine can watch it, and whether the Event offers webhook delivery. */
 export function readMcpEventTriggerSourceV1(catalog: Readonly<{ servers: readonly McpServerCatalogEntryV1[]; bindings: readonly McpServerRuleV1[] }>,
-  eventLocalId: string, machineId: string): Readonly<{ serverId: string; offered: boolean }> | null {
-  const server = catalog.servers.find(({ id, toolsSnapshot }) => toolsSnapshot?.events?.descriptors
-    .some(({ name }) => buildMcpEventContributionLocalId(id, name) === eventLocalId));
-  return server ? { serverId: server.id, offered: readMachineMcpServerEventsObservationV1(server, catalog.bindings, machineId) !== undefined } : null;
+  eventLocalId: string, machineId: string): Readonly<{ serverId: string; offered: boolean; supportsWebhook: boolean }> | null {
+  for (const server of catalog.servers) {
+    const event = server.toolsSnapshot?.events?.descriptors.find(({ name }) =>
+      buildMcpEventContributionLocalId(server.id, name) === eventLocalId);
+    if (event === undefined) continue;
+    return {
+      serverId: server.id,
+      offered: readMachineMcpServerEventsObservationV1(server, catalog.bindings, machineId) !== undefined,
+      supportsWebhook: event.delivery?.includes('webhook') === true,
+    };
+  }
+  return null;
 }
 export const McpServerPluginSettingsV1Schema = lazyZodSchema(() => z.strictObject({
   tools: z.optional(McpServerToolPolicyV1Schema), toolsSnapshot: z.optional(McpServerToolsSnapshotV1Schema),

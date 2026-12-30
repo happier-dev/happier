@@ -1,5 +1,7 @@
 import { SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_MANAGED_TARGET_BUSY_CODE } from '@happier-dev/protocol/spawnSession';
 
+import { ManagedCreationBusyError } from '@/app/machines/managed/managedCreationBirth';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { publishCommittedUnarchive, unarchiveSessionInTx } from '@/app/session/archive/unarchiveSessionInTx';
 import { prepareSessionAccountCursorLocks } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
@@ -50,6 +52,7 @@ export async function keepLeavingSession(input: Readonly<{
         return { ok: true as const, pin: kept.pin, publication: publishCommittedUnarchive(sessionId, kept.unarchived) };
     } catch (error) {
         if (error instanceof RollBackKeep) return { ok: false as const, ...error.refusal };
+        if (error instanceof ManagedCreationBusyError) return { ok: false as const, error: SESSION_MANAGED_TARGET_BUSY_CODE as typeof SESSION_MANAGED_TARGET_BUSY_CODE };
         throw error;
     }
 }

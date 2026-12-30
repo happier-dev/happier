@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { getHeapStatistics } from 'node:v8';
 import type * as tar from 'tar';
+import { parsePersonalHomeRestorableConfigurationJsonV1 } from './configuration.js';
 import {
   assertAllowedPersonalHomeBackupDirectoryPath,
   assertAllowedPersonalHomeBackupPath,
@@ -66,13 +67,13 @@ export async function createPersonalHomeArchive(params: Readonly<{ stagingDir: s
     const tarMod = await import('tar');
     await tarMod.create({ cwd: staging, file: temporary, mode: 0o600, portable: true, noMtime: true, follow: false, noDirRecurse: true }, names);
     const sha256 = await sha256File(temporary);
-    await verifyPersonalHomeArchive(temporary);
+    await verifyPersonalHomeArchiveSnapshot(temporary);
     await publishPersonalHomeFileNoClobberDurably(temporary, output);
     return { path: output, sha256, archiveBytes: (await stat(output)).size };
   } finally { await rm(privateOutputDirectory, { recursive: true, force: true }); }
 }
 
-type ArchiveEntry = { path: string; type: 'File' | 'OldFile' | 'Directory'; declaredSize: number; actualSize: number; sha256?: string; manifestBytes?: Buffer };
+type ArchiveEntry = { path: string; type: 'File' | 'OldFile' | 'Directory'; declaredSize: number; actualSize: number; sha256?: string; metadataBytes?: Buffer };
 export type PersonalHomeArchiveInspection = Readonly<{ manifest: PersonalHomeBackupManifestV1; archiveBytes: number; entryCount: number; extractedBytes: number }>;
 export type PersonalHomeArchiveManifestMetadata = Readonly<{
   manifest: PersonalHomeBackupManifestV1;
@@ -234,6 +235,10 @@ async function readArchiveBytesExactly(source: FileHandle, target: Buffer, posit
 }
 
 export async function inspectPersonalHomeArchiveSnapshot(path: string, suppliedCapacity?: PersonalHomeArchiveResourceCapacity): Promise<PersonalHomeArchiveInspection> {
+  return inspectArchiveSnapshot(path, suppliedCapacity, false);
+}
+
+async function inspectArchiveSnapshot(path: string, suppliedCapacity: PersonalHomeArchiveResourceCapacity | undefined, readHomeAddress: boolean): Promise<PersonalHomeArchiveInspection & Readonly<{ canonicalServerUrl?: string }>> {
   const archiveInfo = await stat(path);
   if (!archiveInfo.isFile()) throw new PersonalHomeArchiveError('invalid_archive', 'Personal Home backup archive is not a regular file');
   // Verification streams payload bytes and never materializes extracted file content. It retains
@@ -261,11 +266,17 @@ export async function inspectPersonalHomeArchiveSnapshot(path: string, suppliedC
       }
       if (entry.linkpath) throw new Error(`Archive links are not supported: ${entryPath}`);
       if (!Number.isSafeInteger(entry.size) || entry.size < 0) throw new PersonalHomeArchiveError('invalid_archive', `Invalid archive entry size: ${entryPath}`);
-      if (entry.size > capacity.availableBytes) throw new PersonalHomeArchiveError('resource_limit', `Personal Home backup entry exceeds destination byte capacity: ${entryPath}`);
+      if (entry.size > capacity.availableBytes) {
+        const message = suppliedCapacity
+          ? `Personal Home backup entry exceeds destination byte capacity: ${entryPath}`
+          : `Personal Home backup file is incomplete: ${entryPath}`;
+        throw new PersonalHomeArchiveError('resource_limit', message);
+      }
       parserMemory.charge(512 + Buffer.byteLength(entryPath, 'utf8') * 4, 'entry metadata');
-      if (entryPath === 'manifest.json') {
-        if (entry.size > bufferConstants.MAX_LENGTH) throw new PersonalHomeArchiveError('resource_limit', 'Personal Home backup manifest exceeds the runtime buffer contract');
-        parserMemory.charge(manifestWorkingSetBytes(entry.size), 'manifest working set');
+      const retainMetadata = entryPath === 'manifest.json' || (readHomeAddress && entryPath === 'configuration/home.env.json');
+      if (retainMetadata) {
+        if (entry.size > bufferConstants.MAX_LENGTH) throw new PersonalHomeArchiveError('resource_limit', `Personal Home backup metadata exceeds the runtime buffer contract: ${entryPath}`);
+        parserMemory.charge(manifestWorkingSetBytes(entry.size), 'archive metadata working set');
       }
       const components = entryPath.split('/');
       for (let length = 1; length <= components.length; length += 1) {
@@ -279,11 +290,11 @@ export async function inspectPersonalHomeArchiveSnapshot(path: string, suppliedC
         }
       }
       const inspected: ArchiveEntry = { path: entryPath, type: entry.type, declaredSize: entry.size, actualSize: 0 };
-      if (entryPath === 'manifest.json') inspected.manifestBytes = Buffer.allocUnsafe(entry.size);
+      if (retainMetadata) inspected.metadataBytes = Buffer.allocUnsafe(entry.size);
       entries.push(inspected);
       const hash = createHash('sha256');
       for await (const chunk of entry.body) {
-        if (inspected.manifestBytes) inspected.manifestBytes.set(chunk, inspected.actualSize);
+        if (inspected.metadataBytes) inspected.metadataBytes.set(chunk, inspected.actualSize);
         inspected.actualSize += chunk.length;
         extractedBytes += chunk.length;
         if (!Number.isSafeInteger(inspected.actualSize) || !Number.isSafeInteger(extractedBytes)) {
@@ -300,8 +311,8 @@ export async function inspectPersonalHomeArchiveSnapshot(path: string, suppliedC
   for (const entry of entries) if (entry.actualSize !== entry.declaredSize) throw new PersonalHomeArchiveError('hash_mismatch', `Personal Home backup entry size does not match its header: ${entry.path}`);
   assertNonCollidingPersonalHomeBackupPaths(entries.map((entry) => ({ path: entry.path, kind: entry.type === 'Directory' ? 'directory' : 'file' })));
   const manifestEntry = entries.find((entry) => entry.path === 'manifest.json' && entry.type !== 'Directory');
-  if (!manifestEntry?.manifestBytes) throw new Error('Personal Home backup manifest is missing');
-  const manifest = parseArchiveManifestBytes(manifestEntry.manifestBytes);
+  if (!manifestEntry?.metadataBytes) throw new Error('Personal Home backup manifest is missing');
+  const manifest = parseArchiveManifestBytes(manifestEntry.metadataBytes);
   const expectedFiles = new Set(['manifest.json', ...manifest.entries.map((entry) => entry.path)]);
   const archiveFiles = entries.filter((entry) => entry.type !== 'Directory');
   if (archiveFiles.length !== expectedFiles.size || archiveFiles.some((entry) => !expectedFiles.has(entry.path))) throw new Error('Archive file entries do not match manifest');
@@ -310,7 +321,13 @@ export async function inspectPersonalHomeArchiveSnapshot(path: string, suppliedC
     const actual = byPath.get(expected.path);
     if (!actual || actual.declaredSize !== expected.size || actual.actualSize !== expected.size || actual.sha256 !== expected.sha256) throw new PersonalHomeArchiveError('hash_mismatch', 'Personal Home backup content hash does not match its manifest');
   }
-  return Object.freeze({ manifest, archiveBytes: archiveInfo.size, entryCount: entries.length, extractedBytes });
+  const configuration = readHomeAddress ? byPath.get('configuration/home.env.json')?.metadataBytes : undefined;
+  const canonicalServerUrl = configuration
+    ? parsePersonalHomeRestorableConfigurationJsonV1(configuration.toString('utf8'), manifest.homeServerIdentityId).canonicalServerUrl
+    : undefined;
+  return Object.freeze({ manifest, archiveBytes: archiveInfo.size, entryCount: entries.length, extractedBytes,
+    ...(canonicalServerUrl === undefined ? {} : { canonicalServerUrl }),
+  });
 }
 
 export async function withPrivatePersonalHomeArchiveSnapshot<T>(archivePath: string, useSnapshot: (snapshotPath: string) => Promise<T>, suppliedCapacity?: PersonalHomeArchiveResourceCapacity): Promise<T> {
@@ -390,6 +407,22 @@ async function sha256File(path: string): Promise<string> { const hash = createHa
 export async function verifyPersonalHomeArchive(path: string): Promise<PersonalHomeBackupManifestV1> {
   try { return await withPrivatePersonalHomeArchiveSnapshot(path, verifyPersonalHomeArchiveSnapshot); }
   catch (error) { if (error instanceof PersonalHomeArchiveError) throw error; throw new PersonalHomeArchiveError('invalid_archive', 'Personal Home backup archive is invalid'); }
+}
+
+export async function withVerifiedPersonalHomeRestoreArchive<T>(path: string, use: (backup: Readonly<{
+  archivePath: string;
+  homeServerIdentityId: string;
+  canonicalServerUrl?: string;
+}>) => Promise<T>): Promise<T> {
+  return withPrivatePersonalHomeArchiveSnapshot(path, async (archivePath) => {
+    const inspection = await inspectArchiveSnapshot(archivePath, undefined, true).catch((error: unknown) => {
+      if (error instanceof PersonalHomeArchiveError) throw error;
+      throw new PersonalHomeArchiveError('invalid_archive', 'Personal Home backup archive is invalid');
+    });
+    return use({ archivePath, homeServerIdentityId: inspection.manifest.homeServerIdentityId,
+      ...(inspection.canonicalServerUrl === undefined ? {} : { canonicalServerUrl: inspection.canonicalServerUrl }),
+    });
+  });
 }
 
 export async function inspectPersonalHomeArchive(path: string): Promise<PersonalHomeArchiveInspection> {

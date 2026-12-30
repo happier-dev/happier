@@ -89,6 +89,7 @@ export function SessionLifecycleFilterFields(props: Readonly<{
         selectableFieldPointers,
         payloadSchema: AUTOMATION_SESSION_LIFECYCLE_FILTER_PAYLOAD_SCHEMA_V1,
         initialFilter: props.when.filter,
+        initialClauses: props.when.filterDraft,
         reservedField: props.when.kind === 'needsYou' ? SESSION_ATTENTION_KIND_FILTER_POINTER
             // The Home sends this Event once, at its fixed moment: a longer waiting time would never match.
             : props.when.kind === 'sessionIdle' ? IDLE_MINUTES_FILTER_POINTER : undefined,
@@ -100,18 +101,19 @@ export function SessionLifecycleFilterFields(props: Readonly<{
         editsAttention ? clause.field === SESSION_ATTENTION_KIND_FILTER_POINTER
             : thresholdPreset !== null && isSessionNumericThresholdClause(clause, thresholdPreset.field)
     ), [editsAttention, thresholdPreset]);
-    const reportedFilter = React.useRef({ value: props.when.filter, invalid: props.when.filterInvalid });
+    const reportedFilter = React.useRef({ value: props.when.filter, draft: props.when.filterDraft });
     // Undo and restored Sentence snapshots replace the editable clauses. Our own published edit
     // already has those clauses, so it must preserve the person's operand text and focus.
     React.useEffect(() => {
-        if (props.when.filter === reportedFilter.current.value && props.when.filterInvalid === reportedFilter.current.invalid) return;
-        reportedFilter.current = { value: props.when.filter, invalid: props.when.filterInvalid };
-        model.setFilterClauses(readPluginEventAutomationFilterClauses(props.when.filter ?? null));
-    }, [props.when.filter, props.when.filterInvalid, model.setFilterClauses]);
+        const { filter, filterDraft } = props.when;
+        if (filter === reportedFilter.current.value && filterDraft === reportedFilter.current.draft) return;
+        reportedFilter.current = { value: filter, draft: filterDraft };
+        model.setFilterClauses(filterDraft ?? readPluginEventAutomationFilterClauses(filter ?? null));
+    }, [props.when.filter, props.when.filterDraft, model.setFilterClauses]);
     React.useEffect(() => {
         if (!edited.current) return;
         edited.current = false;
-        const { filter: _filter, filterInvalid: _invalid, ...when } = props.when;
+        const { filter: _filter, filterInvalid: _invalid, filterDraft: _draft, ...when } = props.when;
         let filter = model.filter.value ?? undefined;
         if (!model.filter.valid && (editsAttention || thresholdPreset !== null)) {
             // Keep the chip selection visible while the complete draft still blocks saving.
@@ -119,10 +121,10 @@ export function SessionLifecycleFilterFields(props: Readonly<{
                 () => editsAttention ? 'string' : 'number');
             if (chipDraft.valid) filter = chipDraft.filter ?? undefined;
         }
-        const invalid = model.filter.valid ? undefined : true;
-        reportedFilter.current = { value: filter, invalid };
+        const filterDraft = model.filter.valid ? undefined : model.filterClauses;
+        reportedFilter.current = { value: filter, draft: filterDraft };
         props.onChange({ ...when, ...(filter === undefined ? {} : { filter }),
-            ...(invalid === undefined ? {} : { filterInvalid: invalid }) });
+            ...(filterDraft === undefined ? {} : { filterInvalid: true, filterDraft }) });
     }, [model.filter, model.filterClauses, props.when, props.onChange, editsAttention, thresholdPreset, isChipClause]);
 
     const selectedAttentionKind = props.when.kind === 'needsYou'

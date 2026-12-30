@@ -119,6 +119,20 @@ export async function statFxLog(root: string, id: string, canonicalRoot?: string
   }
 }
 
+export async function readFxBrowseActivity(root: string, id: string, canonicalRoot: string, indexed?: FxSessionMetadata) {
+  try {
+    const store = await resolveFxSessionStore(root, id, canonicalRoot);
+    const log = await lstat(join(store.dir, store.transcript));
+    if (!log.isFile()) return null;
+    const metadata = store.kind === 'journal' ? indexed : undefined;
+    return { remoteSessionId: id, store, indexed: metadata,
+      updatedAtMs: metadata?.updatedAtMs ?? Math.max(0, Math.trunc(log.mtimeMs)) };
+  } catch (error) {
+    if (isMissingFxLog(error)) return null;
+    throw error;
+  }
+}
+
 export async function readFxSessionBlob(dir: string, digest: string, signal: AbortSignal): Promise<Buffer> {
   if (!/^[a-f0-9]{64}$/u.test(digest)) throw new FxSourceError('unsupported');
   const blobRoot = await fxDirectory(dir, FX_JOURNAL_BLOBS);
@@ -158,7 +172,7 @@ export type FxSessionMetadata = Readonly<{
 const METADATA_FIELDS = new Set(['schema_version', 'id', 'origin_workspace_root', 'workspace_root', 'created_at_ms',
   'updated_at_ms', 'conversation_language', 'provider', 'model', 'effort', 'fast_mode', 'ultrafast_mode', 'title', 'subagent_child']);
 
-export async function fxSidecarWitness(store: FxSessionStore, signal: AbortSignal, excludeNames?: ReadonlySet<string>): Promise<string> {
+export async function readFxSidecarFacts(store: FxSessionStore, signal: AbortSignal) {
   signal.throwIfAborted();
   const entries: { key: string; path: string }[] = [];
   for (const kind of fxSidecarDirectories(store)) {
@@ -171,23 +185,26 @@ export async function fxSidecarWitness(store: FxSessionStore, signal: AbortSigna
     if (!dirents) continue;
     for (const entry of dirents) {
       const key = `${kind}/${entry.name}`;
-      if (excludeNames && (excludeNames.has(entry.name) || excludeNames.has(key))) continue;
       entries.push({ key, path: join(directory, entry.name) });
     }
   }
-  if (entries.length === 0) return '';
-  entries.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   const stats = await mapWithConcurrency(entries, FX_IO_CONCURRENCY, async entry => {
     signal.throwIfAborted();
     const info = await lstat(entry.path, { bigint: true }).catch((error: unknown) => {
       if (isFxRecord(error) && error.code === 'ENOENT') return null;
       throw error;
     });
-    if (!info) return `${entry.key}:missing`;
-    return `${entry.key}:${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}:${info.isFile() ? 1 : 0}:${info.isSymbolicLink() ? 1 : 0}`;
+    const fact = info ? `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}:${info.isFile() ? 1 : 0}:${info.isSymbolicLink() ? 1 : 0}` : 'missing';
+    return [entry.key, fact] as const;
   });
+  return new Map(stats);
+}
+
+export function fxSidecarWitness(facts: ReadonlyMap<string, string>, keys: Iterable<string> = facts.keys()): string {
+  const sortedKeys = [...keys].sort();
+  if (sortedKeys.length === 0) return '';
   const digest = createHash('sha256');
-  for (const row of stats) digest.update(row).update('\n');
+  for (const key of sortedKeys) digest.update(`${key}:${facts.get(key) ?? 'missing'}\n`);
   return digest.digest('base64url');
 }
 

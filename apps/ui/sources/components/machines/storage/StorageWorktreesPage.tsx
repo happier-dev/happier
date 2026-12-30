@@ -16,8 +16,7 @@ import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { useMachineStorageCleanup } from '@/sync/domains/machines/storage/useMachineStorageCleanup';
-import { useMachineStorageItems } from '@/sync/domains/machines/storage/useMachineStorageItems';
+import { useMachineStorageItems, type MachineStorageItemsHookResult } from '@/sync/domains/machines/storage/useMachineStorageItems';
 import { useMachineStorageSummary } from '@/sync/domains/machines/storage/useMachineStorageSummary';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
@@ -34,10 +33,8 @@ import { StorageItemRow } from './StorageItemRow';
 import { StoragePileDock } from './StoragePileDock';
 import { renderStorageListState, StorageReadNotice } from './StorageReadNotice';
 import { describeStorageVerdict, storageEvidenceLabel } from './storageReasonPresentation';
-import { toStorageItemRef } from '@/sync/domains/machines/storage/pileRef';
-import { storageVerdictStartsTicked } from '@/sync/domains/machines/storage/storageVerdictSelection';
 import { StorageVolumeRow } from './StorageVolumes';
-import { selectStorageHeadlineVolume } from './storageViewModel';
+import { describeStorageFailure, selectStorageHeadlineVolume } from './storageViewModel';
 
 type Filter = 'all' | 'canDelete' | 'keep';
 type Sort = 'size' | 'used' | 'name';
@@ -54,6 +51,7 @@ function nameOf(path: string): string {
 }
 const canDelete = (item: StorageItemV1) =>
   item.verdict === 'safe' || item.verdict === 'caution';
+const keep = (item: StorageItemV1) => item.verdict === 'keep';
 
 /**
  * Worktrees (plan 40 STO-7/8, lab `rs` W / Wp): every Happier-created worktree grouped by Project,
@@ -75,7 +73,6 @@ export const StorageWorktreesPage = React.memo(function StorageWorktreesPage(
   const target = { machineId: props.machineId, serverId: props.serverId };
   const summary = useMachineStorageSummary(target);
   const list = useMachineStorageItems({ ...target, list: 'worktrees' });
-  const cleanup = useMachineStorageCleanup(target);
   const collect = useStorageCollect({ ...target, readOnly: summary.offline });
   const { homeDir } = useMachineTabFacts(props.serverId, props.machineId);
   const [filter, setFilter] = React.useState<Filter>('all');
@@ -89,7 +86,7 @@ export const StorageWorktreesPage = React.memo(function StorageWorktreesPage(
     () => ({
       all: items.length,
       canDelete: items.filter(canDelete).length,
-      keep: items.filter((item) => !canDelete(item)).length,
+      keep: items.filter(keep).length,
     }),
     [items],
   );
@@ -97,7 +94,7 @@ export const StorageWorktreesPage = React.memo(function StorageWorktreesPage(
     const needle = query.trim().toLowerCase();
     const shown = items.filter(
       (item) =>
-        (filter === 'all' || (filter === 'canDelete') === canDelete(item)) &&
+        (filter === 'all' || (filter === 'canDelete' ? canDelete(item) : keep(item))) &&
         (!needle ||
           item.title.toLowerCase().includes(needle) ||
           item.evidence.some((line) => storageEvidenceLabel(line).toLowerCase().includes(needle))),
@@ -130,14 +127,6 @@ export const StorageWorktreesPage = React.memo(function StorageWorktreesPage(
   const headline = summary.summary
     ? selectStorageHeadlineVolume(summary.summary)
     : null;
-  const checkNow = React.useCallback(
-    (item: StorageItemV1) => {
-      void cleanup
-        .check([toStorageItemRef(item)])
-        .then(() => list.retry());
-    },
-    [cleanup, list],
-  );
   const number = (value: number) =>
     formatWithCachedNumberFormatter(value);
 
@@ -222,7 +211,8 @@ export const StorageWorktreesPage = React.memo(function StorageWorktreesPage(
             onExpand={() =>
               setExpanded((current) => new Set([...current, group.repo]))
             }
-            onCheckNow={checkNow}
+            onCheckNow={list.checkItem}
+            machineName={props.machineName}
             homeDir={homeDir}
           />
         ))
@@ -252,16 +242,15 @@ const WorktreeGroup = React.memo(function WorktreeGroup(
     compact: boolean;
     expanded: boolean;
     onExpand: () => void;
-    onCheckNow: (item: StorageItemV1) => void;
+    onCheckNow: MachineStorageItemsHookResult['checkItem'];
+    machineName: string;
     homeDir: string | undefined;
   }>,
 ) {
   const { collect } = props;
   const name = nameOf(props.repo);
-  const groupState = collect.groupOf(props.rows);
-  const sweep = props.rows.filter(
-    (row) => storageVerdictStartsTicked(row.verdict) && collect.stateOf(row) === 'available',
-  ).length;
+  const group = collect.groupOf(props.rows);
+  const sweep = group?.availableCount ?? 0;
   const shown = props.expanded
     ? props.rows
     : props.rows.slice(0, GROUP_PREVIEW_ROWS);
@@ -274,9 +263,9 @@ const WorktreeGroup = React.memo(function WorktreeGroup(
     <ItemGroup
       title={name}
       titleLeading={
-        groupState ? (
+        group ? (
           <StorageCollectToggle
-            state={`group-${groupState}`}
+            state={`group-${group.state}`}
             label={t('machineStorage.worktrees.collectGroup', { name })}
             onPress={() => collect.collectAll(props.rows)}
             testID={`machine-storage-worktrees-group-${name}-collect`}
@@ -295,45 +284,18 @@ const WorktreeGroup = React.memo(function WorktreeGroup(
         ) : undefined
       }
     >
-      {shown.map((row, index) => {
-        const used = row.lastUsedAt ?? row.lastChangedAt;
-        const evidence = [
-          ...row.evidence.map(storageEvidenceLabel),
-          ...(used !== undefined
-            ? [
-                t('machineStorage.page.used', {
-                  when: formatRelativeTime(used),
-                }),
-              ]
-            : []),
-        ].join(' · ');
-        return (
-          <StorageItemRow
-            key={row.itemId}
-            testID={`machine-storage-worktree-${row.itemId}`}
-            title={row.title}
-            evidence={evidence}
-            bytes={row.size.allocatedBytes}
-            atLeast={row.size.atLeast}
-            largest={props.largest}
-            freesBytes={row.size.freesBytes}
-            chip={describeStorageVerdict(row)}
-            compact={props.compact}
-            collect={collect.rowProps(row, shown)}
-            trailing={
-              row.verdict === 'check' ? (
-                <TextLinkButton
-                  testID={`machine-storage-worktree-${row.itemId}-check`}
-                  tone="strong"
-                  label={t('machineStorage.worktrees.checkNow')}
-                  onPress={() => props.onCheckNow(row)}
-                />
-              ) : undefined
-            }
-            showDivider={index < shown.length - 1 || hidden > 0}
-          />
-        );
-      })}
+      {shown.map((row, index) => (
+        <WorktreeRow
+          key={row.itemId}
+          row={row}
+          largest={props.largest}
+          compact={props.compact}
+          collect={collect.rowProps(row, shown)}
+          showDivider={index < shown.length - 1 || hidden > 0}
+          machineName={props.machineName}
+          onCheckNow={props.onCheckNow}
+        />
+      ))}
       {hidden > 0 ? (
         <View style={styles.more}>
           <Text style={styles.meta}>
@@ -350,6 +312,62 @@ const WorktreeGroup = React.memo(function WorktreeGroup(
     </ItemGroup>
   );
 });
+
+function WorktreeRow({ row, machineName, onCheckNow, ...layout }: Pick<
+  React.ComponentProps<typeof StorageItemRow>, 'largest' | 'compact' | 'collect' | 'showDivider'
+> & Readonly<{
+  row: StorageItemV1;
+  machineName: string;
+  onCheckNow: MachineStorageItemsHookResult['checkItem'];
+}>) {
+  const [check, setCheck] = React.useState<'checking' | Awaited<ReturnType<typeof onCheckNow>>>();
+  const pending = React.useRef(false);
+  const checkNow = async () => {
+    if (pending.current) return;
+    pending.current = true;
+    setCheck('checking');
+    try {
+      setCheck(await onCheckNow(row));
+    } finally {
+      pending.current = false;
+    }
+  };
+  const checking = check === 'checking';
+  const failure = check && check !== 'checking' ? check : undefined;
+  const failureText = failure && (describeStorageFailure(failure, { machine: machineName, closedCopyOnly: true }).reason
+    ?? t('machineStorage.states.error', { machine: machineName }));
+  const reason = row.reason.code === 'facts_unavailable' && !row.reason.detail?.cause
+    ? t('machineStorage.reasons.worktree_facts_unavailable') : undefined;
+  const chip = describeStorageVerdict(row);
+  const used = row.lastUsedAt ?? row.lastChangedAt;
+  const evidence = [
+    ...row.evidence.map(storageEvidenceLabel),
+    ...(used === undefined ? [] : [t('machineStorage.page.used', { when: formatRelativeTime(used) })]),
+  ].join(' · ');
+  const needsCheck = row.verdict === 'check';
+  return (
+    <StorageItemRow
+      {...layout}
+      testID={`machine-storage-worktree-${row.itemId}`}
+      title={row.title}
+      evidence={evidence}
+      notice={needsCheck ? failureText || reason || chip.detail : undefined}
+      bytes={row.size.allocatedBytes}
+      atLeast={row.size.atLeast}
+      freesBytes={row.size.freesBytes}
+      chip={chip}
+      trailing={needsCheck ? (
+        <TextLinkButton
+          testID={`machine-storage-worktree-${row.itemId}-check`}
+          tone="strong"
+          disabled={checking}
+          label={checking ? t('machineVitals.checking') : t('machineStorage.worktrees.checkNow')}
+          onPress={checkNow}
+        />
+      ) : undefined}
+    />
+  );
+}
 
 const styles = StyleSheet.create((theme) => ({
   tools: {

@@ -42,6 +42,7 @@ export async function withConfinedWorkspaceSyncParent<T>(input: Readonly<{
   rootPath: string;
   relativePath: string;
   assertCurrentAuthority?: () => Promise<void>;
+  onMissingParent?: () => T;
   run(parent: ConfinedWorkspaceSyncParent): Promise<T>;
 }>): Promise<T> {
   const parts = validateRelativePath(input.relativePath);
@@ -65,10 +66,18 @@ export async function withConfinedWorkspaceSyncParent<T>(input: Readonly<{
       .catch(() => { throw unsafe('workspace root changed during confinement'); });
     handles.push(handle);
     for (const component of parts.slice(0, -1)) {
-      handle = await open(
-        resolve(descriptorRoot(handle.fd), component),
-        constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
-      ).catch(() => { throw unsafe('workspace path parent changed during confinement'); });
+      try {
+        handle = await open(
+          resolve(descriptorRoot(handle.fd), component),
+          constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
+        );
+      } catch (error) {
+        if (input.onMissingParent && (error as NodeJS.ErrnoException).code === 'ENOENT') {
+          await input.assertCurrentAuthority?.();
+          return input.onMissingParent();
+        }
+        throw unsafe('workspace path parent changed during confinement');
+      }
       handles.push(handle);
     }
     await input.assertCurrentAuthority?.();

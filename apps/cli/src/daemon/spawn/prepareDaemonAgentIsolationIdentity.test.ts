@@ -141,6 +141,17 @@ describe.skipIf(process.platform !== 'linux')('managed cwd native identity prepa
     }
   });
 
+  it('reports a start cut off by shutdown as that cancellation, not as missing isolation setup', async () => {
+    const shutdown = new AbortController();
+    const preparation = prepareDaemonAgentIsolationIdentity({ hasAgentRuntime: true, signal: shutdown.signal,
+      prepareAgentIsolationMember: async ({ signal }) => {
+        // The OS process is the boundary: the shutdown ends the native identity read while it runs.
+        await readAgentIsolationNativeIdentity(signal, async () => { shutdown.abort(); throw new Error('PRIVATE_KILLED_PROCESS'); });
+        return undefined;
+      } });
+    await expect(preparation).rejects.toBe(shutdown.signal.reason);
+  });
+
   it('refuses ambiguous shared managed placement before creating daemon-private payloads', async () => {
     const result = await prepareDaemonAgentIsolationIdentity({ hasAgentRuntime: true,
       prepareAgentIsolationMember: sharedPreparation(),

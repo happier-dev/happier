@@ -53,6 +53,23 @@ describe('tryAdmitInternalRouteHref', () => {
         expect(tryAdmitInternalRouteHref('/share/opaque-capability#key%2F%3D')).toBe('/share/opaque-capability#key%2F%3D');
     });
 
+    it('encodes a decoded Workflow reference as one segment while retaining opaque query and fragment values', () => {
+        const path = '/workflows/plugin:example.workflows/review/secrets?serverId=home%252Fone#part%2523';
+        expect(tryAdmitInternalRouteHref(path))
+            .toBe('/workflows/plugin%3Aexample.workflows%2Freview%2Fsecrets?serverId=home%252Fone#part%2523');
+        expect(coerceRelativeRoute('/workflows/builtin%3Afirst-review')).toBeNull();
+    });
+
+    it('rejects traversal disguised as a Workflow reference', () => {
+        for (const path of [
+            '/workflows/plugin%3Aexample.workflows%2F..%2Fsettings',
+            '/workflows/plugin%3Aexample.workflows%2F%252e%252e%252fsettings',
+            '/workflows/builtin%3A%2F%2Felsewhere.test',
+        ]) {
+            expect(tryAdmitInternalRouteHref(path)).toBeNull();
+        }
+    });
+
     it('declines hostile paths and malformed route input without throwing', () => {
         for (const path of ['https://elsewhere.test', '//elsewhere.test', '%2Felsewhere.test', '/%2Felsewhere.test', '/%5celsewhere.test', '/%', '/settings?state=x\nnext']) {
             expect(tryAdmitInternalRouteHref(path)).toBeNull();

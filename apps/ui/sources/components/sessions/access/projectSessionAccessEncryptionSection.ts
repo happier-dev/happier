@@ -174,7 +174,9 @@ export function projectSessionAccessEncryptionSection(input: Readonly<{
                 announcement: failureLabel,
                 summaryLabel: failureLabel,
                 accessibilityLabel: failureLabel,
-                actionLabel: t('session.access.retryAction'),
+                ...(preparation.origin === 'discovery'
+                    ? { retryReadLabel: t('session.access.retryAction') }
+                    : { actionLabel: t('session.access.retryAction') }),
                 error: preparation.error,
                 showAllLabel,
                 ...expansion,

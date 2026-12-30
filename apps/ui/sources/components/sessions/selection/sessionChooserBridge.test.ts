@@ -1,5 +1,6 @@
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { IDBFactory } from 'fake-indexeddb';
+import { IDBFactory, IDBObjectStore } from 'fake-indexeddb';
 import { storage } from '@/sync/domains/state/storageStore';
 import { dispatchDesktopCaptureWindowAction } from '@/utils/platform/desktopWindowActionDispatch';
 import { readSessionChooserFromCaptureWindow } from './sessionChooserSource';
@@ -15,13 +16,16 @@ import { loadAttachmentDraftsForKey } from '@/components/sessions/attachments/at
 import { resolveNewSessionDraftAttachmentFlowId } from '@/components/sessions/new/attachments/newSessionDraftAttachmentFlowId';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { createNativeScreenCaptureAction } from '@/sync/ops/actions/screenCaptureActions';
 import type { NativeCaptureResult } from '@/desktop/capture/nativeCapture';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 
 const host = vi.hoisted(() => ({
-    invoke: vi.fn(), listeners: new Map<string, (value: unknown) => void>(),
+    invoke: vi.fn(), listeners: new Map<string, Set<(value: unknown) => void>>(),
     push: vi.fn(),
 }));
 vi.mock('expo-router', async () => {
@@ -32,10 +36,16 @@ vi.mock('expo-router', async () => {
 vi.mock('@/utils/platform/desktopHost', async importOriginal => ({
     ...await importOriginal<typeof import('@/utils/platform/desktopHost')>(),
     desktopHostKind: () => 'tauri',
+    isDesktopHost: () => true,
     invokeDesktopHost: (command: string, args: unknown) => host.invoke(command, args),
     listenDesktopHostEvent: async (event: string, listener: (value: unknown) => void) => {
-        host.listeners.set(event, listener);
-        return () => { host.listeners.delete(event); };
+        const listeners = host.listeners.get(event) ?? new Set();
+        listeners.add(listener);
+        host.listeners.set(event, listeners);
+        return () => {
+            listeners.delete(listener);
+            if (listeners.size === 0) host.listeners.delete(event);
+        };
     },
 }));
 
@@ -53,7 +63,7 @@ function installNativeBridge() {
         if (command === 'desktop_window_emit_action') await dispatchDesktopCaptureWindowAction(args.payload, executor);
         if (command === 'desktop_window_emit_action_result') {
             emitted.push(args.payload);
-            host.listeners.get('desktopWindow://action-result')?.(args.payload);
+            for (const listener of host.listeners.get('desktopWindow://action-result') ?? []) listener(args.payload);
         }
     });
     return { emitted, executor };
@@ -117,22 +127,24 @@ describe('Capture chooser New Session handoff', () => {
                 await dispatchDesktopCaptureWindowAction(args.payload as Parameters<typeof dispatchDesktopCaptureWindowAction>[0], executor);
             } else if (command === 'desktop_window_emit_action_result') {
                 emitted.push(args.payload);
-                host.listeners.get('desktopWindow://action-result')?.(args.payload);
-            } else if (command === 'desktop_capture_read_result' || command === 'desktop_capture_retain_prepared_png') {
+                for (const listener of host.listeners.get('desktopWindow://action-result') ?? []) listener(args.payload);
+            } else if (command === 'desktop_capture_start') {
+                return { status: 'selecting', operationRef: 7, mode: 'still', inventory: { displays: [], windows: [] } };
+            } else if (command === 'desktop_capture_read_result') {
                 if (options.readFailure) throw options.readFailure;
-                // A draft keeps its own saved copy of the marked picture, beside the capture it came from.
-                return { captureRef: command === 'desktop_capture_retain_prepared_png' ? 'retained-capture' : 'capture-1',
+                return { captureRef: 'capture-1',
                     kind: 'still', path: '/captures/marked.png', mimeType: 'image/png',
                     byteSize: 4, pixelSize: { width: 1, height: 1 }, scale: 1, origin: null,
                     source: null, windowTextRef: null } satisfies NativeCaptureResult;
             } else if (command === 'desktop_capture_read_delivery_state') {
                 return { inUse: true, disclosure: { hasMarks: true, includeWindowText: options.includeWindowText ?? false },
                     windowText: { status: 'ready', text: 'Private whole-window text', source: { appName: 'Terminal' } } };
-            } else if (command === 'desktop_capture_read_source_png' && args.captureRef === 'retained-capture') {
+            } else if (command === 'desktop_capture_read_prepared_png') {
                 if (options.retireDuringRead) retireActiveServerAccountScopeLifetime();
                 return [137, 80, 78, 71];
             } else if (command === 'desktop_capture_settle') {
                 if (options.settleFailure) throw 'file_io';
+                for (const listener of host.listeners.get('desktopCapture://state') ?? []) listener({ status: 'idle' });
                 return { status: 'idle' };
             } else if (command === 'desktop_show_main_window') {
                 if (options.showFailure) throw 'window_unavailable';
@@ -202,6 +214,26 @@ describe('Capture chooser New Session handoff', () => {
         expect(host.invoke.mock.calls.some(([command]) => command === 'desktop_capture_settle')).toBe(false);
     });
 
+    it('reports an attachment save failure with the opened draft receipt', async () => {
+        installCaptureBridge();
+        const put = IDBObjectStore.prototype.put;
+        const write = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (this: IDBObjectStore, ...args) {
+            if (String(args[1]).includes('composer-attachment-sources-v1')) throw new DOMException('Storage full', 'QuotaExceededError');
+            return put.apply(this, args);
+        });
+        try {
+            const result = await request();
+            expect(host.push).toHaveBeenCalledTimes(1);
+            const draftId: string = host.push.mock.calls[0]?.[0].params.draftId;
+            expect(result).toMatchObject({ ok: false, errorCode: 'attachment_persistence_failed',
+                details: { captureStaged: true, delivered: { kind: 'opened', draftId, captureRef: 'capture-1' } } });
+            expect(readNewSessionDraftFromRepository({ scope, draftId })?.input).toContain('Look here');
+            expect(readNewSessionAttachmentDrafts(resolveNewSessionDraftAttachmentFlowId(draftId), scope)).toHaveLength(1);
+            expect(host.invoke.mock.calls.some(([command]) => command === 'desktop_show_main_window')).toBe(true);
+            expect(host.invoke.mock.calls.some(([command]) => command === 'desktop_capture_settle')).toBe(false);
+        } finally { write.mockRestore(); }
+    });
+
     it('does not navigate or settle into a retired main Account lifetime', async () => {
         installCaptureBridge({ retireDuringRead: true });
         await expect(request()).resolves.toMatchObject({ ok: false, result: { kind: 'stale', reason: 'host_retired' } });
@@ -216,6 +248,42 @@ describe('Capture chooser New Session handoff', () => {
         const draftId: string = host.push.mock.calls[0]?.[0].params.draftId;
         expect(readNewSessionDraftFromRepository({ scope, draftId })?.input).toContain('Look here');
         expect(host.invoke.mock.calls.some(([command]) => command === 'desktop_capture_settle')).toBe(false);
+    });
+
+    it.each([false, true])('settles the requesting agent when the chooser opens a draft, cleanup warning=%s', async settleFailure => {
+        installCaptureBridge({ settleFailure });
+        const settings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'screenCapture.start': ['agent'] } });
+        const executor = createActionExecutor({ screenCaptureAction: createNativeScreenCaptureAction(), readActionsSettings: () => settings });
+        const controller = new AbortController();
+        const target = { ...scope, sessionId: 'requesting-session' };
+        let outcome: Awaited<ReturnType<typeof executor.execute>> | undefined;
+        const pending = executor.execute('screenCapture.start', { mode: 'screenshot', targetSession: target }, {
+            surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' },
+            serverId: scope.serverId, runtimeAccountId: scope.accountId, defaultSessionId: target.sessionId,
+            defaultSessionMachineId: 'client', signal: controller.signal,
+        }).then(result => { outcome = result; return result; });
+        try {
+            await vi.waitFor(() => {
+                expect(outcome).toBeUndefined();
+                expect(host.invoke).toHaveBeenCalledWith('desktop_capture_start', expect.anything());
+            });
+            const result = await host.invoke('desktop_capture_read_result', { captureRef: 'capture-1' });
+            for (const listener of host.listeners.get('desktopCapture://state') ?? []) {
+                listener({ status: 'completed', operationRef: 7, result, targetSession: target });
+            }
+            const receipt = await requestCaptureNewSession({ captureRef: 'capture-1', note: 'Look here' });
+            const draftId: string = host.push.mock.calls[0]?.[0].params.draftId;
+            const opened = { captureRef: 'capture-1', kind: 'opened', draftId, dataId: null };
+            expect(receipt).toMatchObject(settleFailure
+                ? { ok: false, errorCode: 'file_io', details: { delivered: opened } }
+                : { ok: true, result: opened });
+            expect(readNewSessionDraftFromRepository({ scope, draftId })?.input).toContain('Look here');
+            await vi.waitFor(() => expect(outcome).toMatchObject({ ok: true, result: opened }));
+            const settled = await pending;
+            if (!settled.ok) throw new Error('Expected the settled agent receipt');
+            expect(getActionSpec('screenCapture.start').outputSchema?.parse(settled.result)).toEqual(opened);
+        } finally { controller.abort(); await pending; }
+        expect(host.listeners.size).toBe(0);
     });
 
     it('reports a native settlement failure without losing the opened draft or claiming success', async () => {

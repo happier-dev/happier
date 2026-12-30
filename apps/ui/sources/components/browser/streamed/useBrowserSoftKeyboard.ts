@@ -6,6 +6,10 @@ import type { BrowserEditableTargetV1 } from '@happier-dev/protocol';
 // backspace at the start still produce a native text change without reading the page.
 const SENTINEL = '\u200b';
 
+function readSentinelText(text: string): string {
+    return text.startsWith(SENTINEL) ? text.slice(SENTINEL.length) : text;
+}
+
 type SentinelHost = TextInput & Readonly<{ setNativeProps?: (props: Readonly<{ text: string }>) => void }>;
 
 /** Native hosts take the sentinel through native props; React Native Web's host is the DOM input itself. */
@@ -24,9 +28,8 @@ export function useBrowserSoftKeyboard(input: Readonly<{
     sendText(text: string): void;
     sendKey(key: string): void;
 }>) {
-    const inputRef = React.useRef<TextInput>(null);
+    const hostRef = React.useRef<TextInput>(null);
     const composing = React.useRef(false);
-    const pendingComposition = React.useRef('');
     const justCommitted = React.useRef<string | null>(null);
     const [focused, setFocused] = React.useState(false);
     const available = input.enabled && (input.manual === true || input.target?.editable === true && input.target.inputMode !== 'none');
@@ -37,12 +40,11 @@ export function useBrowserSoftKeyboard(input: Readonly<{
 
     const reset = React.useCallback(() => {
         composing.current = false;
-        pendingComposition.current = '';
         justCommitted.current = null;
-        writeSentinel(inputRef.current);
+        writeSentinel(hostRef.current);
     }, []);
-    const showKeyboard = React.useCallback(() => { if (availableRef.current) inputRef.current?.focus(); }, []);
-    const hideKeyboard = React.useCallback(() => { inputRef.current?.blur(); reset(); }, [reset]);
+    const showKeyboard = React.useCallback(() => { if (availableRef.current) hostRef.current?.focus(); }, []);
+    const hideKeyboard = React.useCallback(() => { hostRef.current?.blur(); reset(); }, [reset]);
 
     React.useEffect(() => {
         if (!available) hideKeyboard();
@@ -53,28 +55,45 @@ export function useBrowserSoftKeyboard(input: Readonly<{
 
     const onChangeText = React.useCallback((text: string) => {
         if (!availableRef.current) { reset(); return; }
-        if (composing.current) { pendingComposition.current = text; return; }
+        if (composing.current) return;
+        const committed = readSentinelText(text);
         const previousCommit = justCommitted.current;
-        justCommitted.current = null;
-        if (previousCommit !== null && (text === previousCommit || text === SENTINEL)) { reset(); return; }
+        if (previousCommit !== null && (committed === previousCommit || text === SENTINEL)) { reset(); return; }
         if (!text) callbacks.current.sendKey('Backspace');
-        else {
-            const committed = text.startsWith(SENTINEL) ? text.slice(SENTINEL.length) : text;
-            if (committed) callbacks.current.sendText(committed);
-        }
+        else if (committed) callbacks.current.sendText(committed);
         reset();
     }, [reset]);
 
-    // Web hosts wire their composition events here. Candidate text is never relayed.
     const beginComposition = React.useCallback(() => {
-        composing.current = true; pendingComposition.current = ''; justCommitted.current = null;
+        composing.current = true;
+        justCommitted.current = null;
     }, []);
-    const endComposition = React.useCallback((text?: string) => {
-        const committed = text ?? pendingComposition.current;
-        composing.current = false;
-        if (committed) { onChangeText(committed); justCommitted.current = committed; }
-        else reset();
-    }, [onChangeText, reset]);
+    const endComposition = React.useCallback((event: Event) => {
+        if (!composing.current) return;
+        const committed = readSentinelText((event as CompositionEvent).data);
+        reset();
+        if (availableRef.current && committed) {
+            callbacks.current.sendText(committed);
+            justCommitted.current = committed;
+        }
+    }, [reset]);
+    const inputRef = React.useCallback((host: TextInput | null) => {
+        // React Native Web exposes the DOM input. Subscribe at the host because
+        // TextInput does not forward composition props.
+        const previous = hostRef.current;
+        if (previous && 'removeEventListener' in previous) {
+            const input = previous as unknown as EventTarget;
+            input.removeEventListener('compositionstart', beginComposition);
+            input.removeEventListener('compositionend', endComposition);
+        }
+        reset();
+        hostRef.current = host;
+        if (host && 'addEventListener' in host) {
+            const input = host as unknown as EventTarget;
+            input.addEventListener('compositionstart', beginComposition);
+            input.addEventListener('compositionend', endComposition);
+        }
+    }, [beginComposition, endComposition, reset]);
 
     const target = input.target?.editable ? input.target : null;
     const sentinelProps: TextInputProps = {
@@ -88,7 +107,7 @@ export function useBrowserSoftKeyboard(input: Readonly<{
         onChangeText,
         onFocus: () => setFocused(true),
         onBlur: () => { setFocused(false); reset(); },
-        onSubmitEditing: () => { if (availableRef.current) callbacks.current.sendKey('Enter'); },
+        onSubmitEditing: () => { if (availableRef.current && !composing.current) callbacks.current.sendKey('Enter'); },
     };
-    return { inputRef, sentinelProps, available, focused, showKeyboard, hideKeyboard, beginComposition, endComposition };
+    return { inputRef, sentinelProps, available, focused, showKeyboard, hideKeyboard };
 }

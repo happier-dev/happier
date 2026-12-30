@@ -4,6 +4,7 @@ import {
     DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema,
 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createPassThroughModule } from '@/dev/testkit/mocks/components';
 import { getPluginExecutionOriginCandidateOrigin, type PluginMachineExecutionOriginCandidateV1 } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
@@ -21,7 +22,8 @@ installAutomationComponentCommonModuleMocks({
     },
     text: async () => {
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-        return createTextModuleMock({ hasTranslation: key => key === 'plugins.database.failure.database_connection_refused' });
+        return createTextModuleMock({ hasTranslation: key => key === 'plugins.database.failure.database_connection_refused'
+            || key === 'plugins.scm.forge.github.failure.webhook_endpoint_unavailable' });
     },
 });
 
@@ -47,6 +49,7 @@ function createModel(options: Readonly<{
     webhookEndpoint?: PluginEventAutomationComposerModel['webhookEndpoint'];
     refreshWebhookEndpoint?: PluginEventAutomationComposerModel['refreshWebhookEndpoint'];
     webhookEndpointRefreshing?: boolean;
+    pluginName?: string | null;
 }> = {}): PluginEventAutomationComposerModel {
     const eventAvailable = options.eventAvailable ?? false;
     const watcherCurrent = options.watcherCurrent ?? true;
@@ -112,7 +115,7 @@ function createModel(options: Readonly<{
         getEventPresentation: (candidate: { event: { title: string; description: string | null } }) => ({ title: candidate.event.title, description: candidate.event.description }),
         getPluginPresentation: () => ({
             eventKey: 'acme.github:events/repository',
-            displayName: 'Acme GitHub',
+            displayName: options.pluginName === undefined ? 'Acme GitHub' : options.pluginName,
             availability: eventAvailable ? 'available' : 'unavailable',
             installedPackage: null,
             expectedOccurrenceId: null,
@@ -236,6 +239,19 @@ describe('PluginEventAutomationComposerContent currentness', () => {
         expect(stale.getTextContent()).not.toContain('whsec-account-a-private');
     });
 
+    it('asks for no manual webhook when Happier subscribed on an MCP server itself', async () => {
+        const model = createModel({ eventAvailable: true, webhookEndpoint: {
+            webhookEndpointId: 'wh_ep_AAAAAAAAAAAAAAAAAAAAAQ', publicUrl: 'https://ingress.example/hooks/abc',
+            readiness: 'providerConfirmationRequired', oneTimeGeneratedSecret: null,
+        } as PluginEventAutomationComposerModel['webhookEndpoint'] });
+        const event = model.selectedEvent!;
+        const mcp = { ...event, event: { ...event.event, identity: { pluginId: 'happier.mcp.events', localId: 'bike-returned' } } };
+        const screen = await renderScreen(<PluginEventAutomationComposerContent
+            model={{ ...model, selectedEvent: mcp, eligibleEvents: [mcp] }} />);
+        expect(screen.findByTestId('automation-event-configure-source')).not.toBeNull();
+        expect(screen.findByTestId('automation-event-webhook-endpoint')).toBeNull();
+    });
+
     it('offers a recheck beside the unconfirmed webhook alert and withdraws both once it reports ready', async () => {
         const refreshWebhookEndpoint = vi.fn();
         const endpoint = (readiness: string) => ({
@@ -335,6 +351,58 @@ describe('PluginEventAutomationComposerContent currentness', () => {
             .toBe('errors.machineNotAnswering');
     });
 
+    it('says that this Home receives no webhooks when that is why the source could not be set up', async () => {
+        const screen = await renderScreen(<PluginEventAutomationComposerContent model={{
+            ...createModel({ eventAvailable: true }),
+            sourceStatus: 'unavailable',
+            sourceFailure: { code: 'webhook_endpoint_unavailable', reason: 'webhook_endpoint_unavailable',
+                failureCause: { phase: 'plugin.webhook.endpoint.ensure', errorClass: 'AxiosError', errorCode: 'not_found', httpStatus: 404 } },
+        }} />);
+
+        expect(screen.findByProps({ testID: 'automation-event-source-unavailable' }).props.children)
+            .toBe('errors.heartbeatPluginWebhooksDisabled');
+    });
+
+    it('says that this Home receives no webhooks even where the plugin has a sentence of its own for a missing webhook', async () => {
+        const model = createModel({ eventAvailable: true });
+        const selected = model.selectedEvent!;
+        const failed = (failureCause?: ActionFailureCauseV1) => (
+            <PluginEventAutomationComposerContent model={{
+                ...model,
+                selectedEvent: { ...selected, event: { ...selected.event,
+                    identity: { ...selected.event.identity, pluginId: 'happier.scm.forge.github' } } },
+                sourceStatus: 'unavailable',
+                sourceFailure: { code: 'webhook_endpoint_unavailable', reason: 'webhook_endpoint_unavailable',
+                    ...(failureCause ? { failureCause } : {}) },
+            }} />
+        );
+        const homeOff = await renderScreen(failed({ phase: 'plugin.webhook.endpoint.ensure', errorClass: 'AxiosError',
+            errorCode: 'not_found', httpStatus: 404 }));
+        expect(homeOff.findByProps({ testID: 'automation-event-source-unavailable' }).props.children)
+            .toBe('errors.heartbeatPluginWebhooksDisabled');
+
+        // Without a word from the Home it is this repository that has none.
+        const repositoryOnly = await renderScreen(failed());
+        expect(repositoryOnly.findByProps({ testID: 'automation-event-source-unavailable' }).props.children)
+            .toBe('plugins.scm.forge.github.failure.webhook_endpoint_unavailable');
+    });
+
+    it('shows Webhook as unavailable, with the reason beside it, while this Home receives none', async () => {
+        const setObservationTransport = vi.fn();
+        const model = { ...createModel({ eventAvailable: true }),
+            availableObservationTransports: ['checkpointedPull', 'durablePush'] as const, setObservationTransport };
+        const off = await renderScreen(<PluginEventAutomationComposerContent model={{ ...model, webhooksOff: true }} />);
+        expect(off.findHostByTestId('automation-event-observation-durablePush')?.props.accessibilityState).toMatchObject({ disabled: true });
+        expect(off.findHostByTestId('automation-event-observation-checkpointedPull')?.props.accessibilityState?.disabled).not.toBe(true);
+        expect(off.findByTestId('automation-event-webhooks-off')?.props.children).toBe('errors.heartbeatPluginWebhooksDisabled');
+        await off.pressByTestIdAsync('automation-event-observation-durablePush');
+        expect(setObservationTransport).not.toHaveBeenCalled();
+
+        const on = await renderScreen(<PluginEventAutomationComposerContent model={{ ...model, webhooksOff: false }} />);
+        expect(on.findHostByTestId('automation-event-observation-durablePush')?.props.accessibilityState?.disabled).not.toBe(true);
+        expect(on.findByTestId('automation-event-webhooks-off')).toBeNull();
+    });
+
     it("says a plugin's own set-up refusal in that plugin's words", async () => {
         const model = createModel({ eventAvailable: true });
         const selected = model.selectedEvent!;
@@ -407,6 +475,27 @@ describe('PluginEventAutomationComposerContent webhook endpoint readiness', () =
         expect(confirmed.findByTestId('automation-event-webhook-endpoint-readiness')).toBeNull();
         expect(confirmed.getTextContent())
             .not.toContain('automations.form.trigger.webhookEndpointAwaitingConfirmation');
+    });
+
+    it.each([
+        ['GitLab', 'automations.form.trigger.webhookEndpointTitle(service=GitLab)'],
+        ['Linear', 'automations.form.trigger.webhookEndpointTitle(service=Linear)'],
+        // A plugin without a name is never called by its raw id, nor by another service's name.
+        [null, 'automations.form.trigger.observationDurablePush'],
+    ])('heads the webhook with the service its trigger belongs to (%s)', async (pluginName, title) => {
+        const screen = await renderScreen(
+            <PluginEventAutomationComposerContent
+                model={createModel({ eventAvailable: true, watcherCurrent: true, pluginName, webhookEndpoint: {
+                    webhookEndpointId: 'whep_a',
+                    publicUrl: 'https://ingress.example/hooks/abc',
+                    readiness: 'providerConfirmationRequired',
+                    oneTimeGeneratedSecret: 'whsec-account-a-private',
+                } })}
+            />,
+        );
+        const text = screen.getTextContent();
+        expect(text).toContain(title);
+        if (pluginName === null) expect(text).not.toContain('automations.form.trigger.webhookEndpointTitle');
     });
 
     it('does not demand a credential rotation for an endpoint the provider already confirmed', async () => {

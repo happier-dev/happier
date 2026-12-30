@@ -1,3 +1,6 @@
+import { sha256 } from '@noble/hashes/sha2.js';
+import { utf8ToBytes } from '@noble/hashes/utils.js';
+import { encodeBase64 } from '../../crypto/base64.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -10,17 +13,24 @@ import {
   ConnectedAccountServiceKeyIngressSchema,
   readBuiltInLegacyConnectedAccountServiceKeyIngress,
 } from '../../connect/connectedServiceBindings.js';
+import { DeferredGuestConnectedAccountRefusalSchema } from '../../connect/sessionConnectedServiceAuthSwitch.js';
 import { ConnectedServiceUxDiagnosticV1Schema } from '../../connect/connectedServiceUxDiagnostics.js';
 import {
   SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY,
   readSessionTransitionDivider,
 } from '../agentTransitionDivider.js';
 import { createSessionMessageMetaSchema } from './sessionMessageMeta.js';
-import { SESSION_CAPABILITY_NOTICE_SIDECAR_KEY } from './sessionCapabilityNoticeV1.js';
+import { SESSION_CAPABILITY_NOTICE_LOCAL_ID_PREFIX, SESSION_CAPABILITY_NOTICE_SIDECAR_KEY } from './sessionCapabilityNoticeV1.js';
 import { SESSION_EVENT_ACTION_SIDECAR_KEY } from './sessionEventActionV1.js';
+import {
+  readSessionWorkEventV1,
+  SESSION_NOTICE_LOCAL_ID_PREFIX,
+  SESSION_WORK_EVENT_LOCAL_ID_PREFIX,
+  SESSION_WORK_EVENT_SIDECAR_KEY,
+} from './sessionWorkEventV1.js';
 import type { SessionMessageMeta } from './sessionMessageMeta.js';
 import { AgentIdV1Schema } from '../../agents/agentIdV1.js';
-import { WorkerUpdateV1Schema, SessionUpdatePostInputV1Schema, refineWorkerDeliverableResultV1 } from '../relations/workerUpdateV1.js';
+import { WorkerUpdateV1Schema, SessionWorkerReportV1Schema, refineWorkerDeliverableResultV1 } from '../relations/workerUpdateV1.js';
 import { UsagePromptCompositionSchema } from '../../usage/coach/usagePromptComposition.js';
 import { UsageMcpBindingUsageSchema } from '../../usage/coach/usageMcpBindingUsage.js';
 import { isSessionFollowWakeEventLocalId } from '../follow/sessionFollowTransportV1.js';
@@ -162,14 +172,9 @@ function preprocessMessageContent(data: unknown): unknown {
   const maybeArray = (value: unknown) => (Array.isArray(value) ? value : null);
 
   if (record.role === 'agent' && record.content?.type === 'output') {
-    const assistantContent = maybeArray(record.content?.data?.message?.content);
-    if (assistantContent) {
-      record.content.data.message.content = assistantContent.map(normalizeContent);
-    }
-
-    const userContent = maybeArray(record.content?.data?.message?.content);
-    if (record.content?.data?.type === 'user' && userContent) {
-      record.content.data.message.content = userContent.map(normalizeContent);
+    const messageContent = maybeArray(record.content?.data?.message?.content);
+    if (messageContent) {
+      record.content.data.message.content = messageContent.map(normalizeContent);
     }
 
     // Forward compatibility: usage payloads are unstable and frequently evolve.
@@ -266,6 +271,24 @@ const ContextCompactionSourceSchema = lazyZodSchema(() => z.enum([
   'user-command',
   'runtime',
 ]));
+
+/**
+ * Safe failure facts that can be shown on a compaction row, including rows
+ * written by older daemons. Provider messages may contain conversation text.
+ */
+export function readContextCompactionFailurePreview(preview: string | undefined):
+  | { kind: 'http'; status: number; text: string }
+  | { kind: 'empty' | 'invalidFormat'; text: string }
+  | undefined {
+  if (preview === undefined) return undefined;
+  if (/^HTTP [45][0-9]{2}$/u.test(preview)) return { kind: 'http', status: Number(preview.slice(5)), text: preview };
+  switch (preview) {
+    case 'Compaction produced no summary':
+      return { kind: 'empty', text: preview };
+    case 'Compaction summary did not match the required template':
+      return { kind: 'invalidFormat', text: preview };
+  }
+}
 
 const ContextCompactionShape = {
   phase: ContextCompactionPhaseSchema,
@@ -652,6 +675,8 @@ const AgentEventSchema = lazyZodSchema(() => z.pipe(z.discriminatedUnion('type',
   z.looseObject({
       type: z.literal('message'),
       message: z.string(),
+      // A projected transcript only needs to know whether the waiting line stands.
+      visitorWaitV1: z.optional(z.unknown()),
       // Presentation-only source Ask/Send record. Keep the informational text
       // readable when an unknown/malformed sidecar is ignored; its reader owns
       // strict admission before offering any result or operation identity.
@@ -659,6 +684,8 @@ const AgentEventSchema = lazyZodSchema(() => z.pipe(z.discriminatedUnion('type',
       // The canonical stop reader validates this presentation sidecar; stored
       // transcript reads must retain it without rejecting the fallback prose.
       sessionStopV1: z.optional(z.unknown()),
+      // Older readers can still show the plain message.
+      savedModelFallbackV1: z.optional(z.unknown()),
       /**
        * Same-Session cross-Agent transition divider. This is a strict nested
        * sidecar on the EXISTING passthrough `message` arm, never a new
@@ -684,6 +711,7 @@ const AgentEventSchema = lazyZodSchema(() => z.pipe(z.discriminatedUnion('type',
       // Its canonical reader validates it without erasing the fallback message.
       [SESSION_CAPABILITY_NOTICE_SIDECAR_KEY]: z.optional(z.unknown()),
       [SESSION_EVENT_ACTION_SIDECAR_KEY]: z.optional(z.unknown()),
+      [SESSION_WORK_EVENT_SIDECAR_KEY]: z.optional(z.unknown()),
     }),
   z.looseObject({
       type: z.literal('context-compaction'),
@@ -694,6 +722,7 @@ const AgentEventSchema = lazyZodSchema(() => z.pipe(z.discriminatedUnion('type',
       type: z.literal('connected-service-account-switch'),
       serviceId: ConnectedAccountServiceKeyIngressSchema,
       groupId: z.nullable(ConnectedServiceAuthGroupIdSchema),
+      fromGroupId: z.optional(ConnectedServiceAuthGroupIdSchema),
       fromProfileId: z.nullable(ConnectedServiceProfileIdSchema),
       toProfileId: z.nullable(ConnectedServiceProfileIdSchema),
       // Ids only: everyone the Session is shared with reads this event, so each reader names the
@@ -733,6 +762,7 @@ const AgentEventSchema = lazyZodSchema(() => z.pipe(z.discriminatedUnion('type',
       partialState: z.optional(z.nullable(z
         .enum(['metadata_may_reference_new_binding', 'runtime_auth_applied', 'runtime_auth_partially_applied']))),
       verificationByServiceId: z.optional(ConnectedServiceSwitchAttemptVerificationByServiceIdV1Schema),
+      guestSelectionRefusal: z.optional(DeferredGuestConnectedAccountRefusalSchema),
     }),
   z.looseObject({
       type: z.literal('connected-service-runtime-auth-recovery'),
@@ -788,7 +818,7 @@ const AgentEventSchema = lazyZodSchema(() => z.pipe(z.discriminatedUnion('type',
       message: 'Expected a canonical Session Follow wake event id',
     }))),
   }),
-  z.strictObject({ type: z.literal('worker-report'), ...SessionUpdatePostInputV1Schema.shape }),
+  z.strictObject({ type: z.literal('worker-report'), ...SessionWorkerReportV1Schema.shape }),
   z.strictObject({ type: z.literal('goal-changed') }),
 ]).check(z.superRefine((event, ctx) => {
     if (event.type === 'worker-report') refineWorkerDeliverableResultV1(event, ctx);
@@ -1009,6 +1039,28 @@ export type TranscriptRawUsageDataV1 = z.infer<typeof TranscriptRawUsageDataV1Sc
 export const TranscriptRawAgentEventV1Schema = AgentEventSchema;
 export type TranscriptRawAgentEventV1 = z.infer<typeof TranscriptRawAgentEventV1Schema>;
 
+export const PUBLIC_LINK_KEPT_AGENT_EVENT_KINDS: ReadonlySet<string> = new Set([
+  'message', 'worker-report', 'worker-update',
+] satisfies readonly TranscriptRawAgentEventV1['type'][]);
+
+let publicLinkOmittedAgentEventKinds: ReadonlySet<string> | undefined;
+
+export function getPublicLinkOmittedAgentEventKinds(): ReadonlySet<string> {
+  return publicLinkOmittedAgentEventKinds ??= new Set(AgentEventSchema.def.in.def.options
+    .flatMap(option => option.shape.type.def.values)
+    .filter(kind => !PUBLIC_LINK_KEPT_AGENT_EVENT_KINDS.has(kind)));
+}
+
+export function isPublicLinkOmittedSessionEventLocalId(localId: string | null): boolean {
+  if (localId === null) return false;
+  if (localId.startsWith(SESSION_NOTICE_LOCAL_ID_PREFIX)
+    || localId.startsWith(SESSION_WORK_EVENT_LOCAL_ID_PREFIX)
+    || localId.startsWith(SESSION_CAPABILITY_NOTICE_LOCAL_ID_PREFIX)) return true;
+
+  const separator = localId.indexOf(':');
+  return separator !== -1 && getPublicLinkOmittedAgentEventKinds().has(localId.slice(0, separator));
+}
+
 export const SessionMessageAttentionImpactSchema = lazyZodSchema(() => z.strictObject({
   affectsUnread: z.boolean(),
   affectsMeaningfulActivity: z.boolean(),
@@ -1074,6 +1126,33 @@ export function buildAgentEventLocalId(
   return [normalizedType, ...normalizedParts].join(':');
 }
 
+export function buildRuntimeAuthRecoveryAttemptId(reportId: `runtime-auth-report:sign-in:${string}`): string;
+export function buildRuntimeAuthRecoveryAttemptId(reportId: string | undefined): string | undefined;
+export function buildRuntimeAuthRecoveryAttemptId(reportId: string | undefined): string | undefined {
+  return reportId ? `runtime-auth-attempt:${reportId.replace(/^runtime-auth-report:/, '')}` : undefined;
+}
+
+export function buildRuntimeAuthRecoveryAttemptTransitionLocalId(input: Readonly<{
+  attemptId: string;
+  transition: string;
+}>): string {
+  const digest = encodeBase64(sha256(utf8ToBytes(input.attemptId)), 'base64url');
+  return buildAgentEventLocalId('connected-service-runtime-auth-recovery', [digest, input.transition]);
+}
+
+/** A sign-in report follows the failed Turn's diagnostic, with no account identity in the key. */
+export function buildRuntimeAuthSignInReportId(diagnosticLocalId: string): `runtime-auth-report:sign-in:${string}` {
+  const digest = encodeBase64(sha256(utf8ToBytes(diagnosticLocalId)), 'base64url');
+  return `runtime-auth-report:sign-in:${digest}`;
+}
+
+export function buildRuntimeAuthSignInRecoveredLocalId(diagnosticLocalId: string): string {
+  return buildRuntimeAuthRecoveryAttemptTransitionLocalId({
+    attemptId: buildRuntimeAuthRecoveryAttemptId(buildRuntimeAuthSignInReportId(diagnosticLocalId)),
+    transition: 'recovered',
+  });
+}
+
 function readAgentEventLocalIdType(value: string | null | undefined): TranscriptRawAgentEventV1['type'] | null {
   if (typeof value !== 'string') return null;
   const candidateType = value.trim().split(':', 1)[0];
@@ -1130,6 +1209,8 @@ export function agentEventAttentionImpact(
   if (readSessionTransitionDivider({ localId, event }) !== null) {
     return SESSION_MESSAGE_NO_USER_ATTENTION_IMPACT;
   }
+  // A person's own press is not news to answer.
+  if (readSessionWorkEventV1(event) !== null) return SESSION_MESSAGE_NO_USER_ATTENTION_IMPACT;
   if (type === 'connected-service-runtime-auth-recovery') {
     const parsedStatus = ConnectedServiceRuntimeAuthRecoveryTranscriptStatusV1Schema.safeParse(readAgentEventStatus(event));
     return parsedStatus.success && RUNTIME_AUTH_RECOVERY_STATUSES_WITHOUT_USER_ATTENTION.has(parsedStatus.data)
@@ -1142,6 +1223,7 @@ export function agentEventAttentionImpact(
 }
 
 export function agentEventLocalIdAttentionImpact(localId: string | null | undefined): SessionMessageAttentionImpact | null {
+  if (localId?.startsWith(SESSION_WORK_EVENT_LOCAL_ID_PREFIX)) return SESSION_MESSAGE_NO_USER_ATTENTION_IMPACT;
   const type = readAgentEventLocalIdType(localId);
   if (type === null || typeof localId !== 'string') return null;
   if (type === 'context-compaction') {

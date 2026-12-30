@@ -26,6 +26,7 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import type { RpcHandlerRegistrar, RpcRequest } from '@/api/rpc/types';
 import { resolveMachineSessionInputAdmissionCapability } from '@/api/clientCompatibility/sessionSyncPendingInputServerContract';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { resolvePeerMediationTrustRoots } from '@/daemon/peer/mediation/resolvePeerMediationTrustRoots';
 import { registerMachinePeerTcpTunnelRelayRuntime } from '@/daemon/machine/registerMachinePeerTcpTunnelRelayRuntime';
 import { logger } from '@/ui/logger';
 
@@ -315,6 +316,7 @@ export function createRestrictedMachineRpcClient(input: Readonly<{
             accountId: input.principal.accountId,
             machineId: input.principal.machineId,
             serverFeatures: serverFeaturesSnapshot.features,
+            resolveRelayAuthorizationTrustRoots: () => resolvePeerMediationTrustRoots(serverFeaturesSnapshot, Date.now()),
             nowMs: () => Date.now(),
             resolvePreviewApplication: input.resolvePreviewApplication,
             eventPort: {

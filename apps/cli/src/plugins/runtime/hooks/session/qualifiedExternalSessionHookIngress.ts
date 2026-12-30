@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import {
@@ -464,6 +464,13 @@ export function createQualifiedExternalSessionHookIngress(
             if (!principal) return { state: 'revoked' };
             transition(principal, 'revoked');
             return { state: principal.state };
+        },
+
+        /** Shows an installed hook that this listener knows its secret, before the hook sends anything. */
+        async proveListener(challenge: string, signal: AbortSignal): Promise<readonly string[]> {
+            await params.waitForBootstrap?.(signal);
+            return Array.from(principalsByToken.keys(), token =>
+                createHmac('sha256', token).update(`happier-hook-listener:${challenge}`).digest('base64url'));
         },
 
         async handleAuthenticatedEvent(

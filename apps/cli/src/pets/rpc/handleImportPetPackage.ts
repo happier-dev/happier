@@ -179,9 +179,11 @@ export async function handleImportAccountPetPackage(
     return { ok: false, errorCode: 'invalid_request', error: 'Pet package source was not found.' };
   }
 
+  const shownDigest = parsed.data.packagePath || !parsed.data.sourceKey ? undefined : deps.discoveryCache?.get(parsed.data.sourceKey)?.digest;
   return importPetPackage({
     target: 'account',
     packagePath,
+    ...(shownDigest ? { shownDigest } : {}),
     petsSyncEnabled: await resolvePetsSyncEnabled(deps),
     createAccountPet: deps.createAccountPet,
   });

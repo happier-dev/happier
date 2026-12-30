@@ -63,7 +63,7 @@ export async function openNewSessionSourceContextNavigation(params: Readonly<{
     forkPoint: SessionForkPoint;
     serverId: string | null;
     accountLifetime?: ServerAccountScopeLifetime | null;
-    /** Restored user text when the fork point is an editable user message. */
+    /** Restored user text from an editable fork point or a refused Send. */
     restoredDraftText?: string | null;
     /** The restored text is the Session's own unsent draft: its files are copied along with it. */
     withDraftFiles?: true;
@@ -113,19 +113,22 @@ export async function openNewSessionSourceContextNavigation(params: Readonly<{
         ? await readDraftFilesForNewSession(resolveSessionAttachmentDraftScope({ serverId,
             accountId: lifetime.scope.accountId, sessionId: params.sourceSessionId }))
         : [];
+    const restoredText = params.restoredDraftText?.trim() ? projectInlineReferenceLabelsV1(params.restoredDraftText) : '';
     return openSessionAuthoringSeed({
         ...(params.continuation ? { continuation: waiting && (waiting.messages.length > 0 || waiting.someStay)
             ? { waiting: { messages: [...waiting.messages], someStay: waiting.someStay } } : {} } : {}),
         sourceSession: { serverId, sessionId: params.sourceSessionId },
         replay: params.forkPoint,
         // The seed carries words only, so a reference in them keeps its name.
-        seed: params.restoredDraftText?.trim() ? { prompt: projectInlineReferenceLabelsV1(params.restoredDraftText) } : {},
+        seed: restoredText ? { prompt: restoredText } : {},
         accountLifetime: lifetime,
         scope: lifetime.scope, isCurrent: lifetime.isCurrent, createDraftId: params.createDraftId,
         navigateToNewSession: ({ draftId }) => {
             if (waiting && waiting.messages.length > 0) {
                 createNewSessionComposerDocumentOwner({ scope: lifetime.scope, ref: { kind: 'newSession', instanceId: draftId } })
-                    .replaceDocument(waiting.document);
+                    .replaceDocument(restoredText
+                        ? { ...waiting.document, text: `${waiting.document.text}\n\n${restoredText}` }
+                        : waiting.document);
             }
             if (draftFiles.length > 0) {
                 writeNewSessionAttachmentDrafts(resolveNewSessionDraftAttachmentFlowId(draftId), draftFiles, lifetime.scope);

@@ -1,4 +1,5 @@
 import { installationRecipientFixture, machineRowKeysFixture, installationXWingFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import type { MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { Socket } from 'socket.io-client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RPC_ERROR_CODES, RPC_METHODS, SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS } from '@happier-dev/protocol/rpc';
@@ -52,7 +53,13 @@ type MachineCall = Readonly<{
     params: unknown;
     wire: SocketRpcRequestPayload;
 }>;
-type Refusal = Readonly<{ ok: false; error: string; errorCode?: string }>;
+type Refusal = Readonly<{
+    ok: false;
+    error: string;
+    errorCode?: string;
+    failureCause?: Readonly<{ phase: string; errorClass: string; errorCode: string; httpStatus: number }>;
+    machineAvailabilityDiagnostic?: MachineAvailabilityDiagnosticV1;
+}>;
 
 const URLS = { a: 'https://server-a.example.test', b: 'https://server-b.example.test' } as const;
 const MACHINE = 'machine-1';
@@ -235,6 +242,159 @@ describe('machineRpcWithServerScope', () => {
         const answered = readMachineRequestReachabilityObservation(scope, MACHINE);
         expect(answered).toMatchObject({ outcome: 'succeeded' });
         expect(answered).toHaveProperty('lastAnsweredAtMs', answered?.observedAtMs);
+    });
+
+    it.each([
+        { reason: 'machine_operation_capability_unconfirmed', requiredFact: 'machine_operation_capability', remedy: 'reconnect_machine' },
+        { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' },
+    ] as const)('preserves the capabilities refusal $reason and only records an offline Machine as unreachable', async (diagnostic) => {
+        const { a } = await openHomes();
+        await applyMachines(MACHINE);
+        const scope = { serverId: a.id, accountId: 'account-a' };
+        const reply: Refusal = {
+            ok: false, error: 'Machine unavailable', errorCode: RPC_ERROR_CODES.FORBIDDEN,
+            failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'machine_unavailable', httpStatus: 403 },
+            machineAvailabilityDiagnostic: diagnostic,
+        };
+        refuse = call => call.method === RPC_METHODS.CAPABILITIES_DETECT ? reply : null;
+
+        await expect(machineRpcWithServerScope({
+            ...scope, machineId: MACHINE, method: RPC_METHODS.CAPABILITIES_DETECT, payload: {},
+        })).rejects.toMatchObject({
+            rpcErrorCode: reply.errorCode, failureCause: reply.failureCause, details: diagnostic,
+        });
+        expect(calls).toMatchObject([{ home: 'a', machineId: MACHINE, method: RPC_METHODS.CAPABILITIES_DETECT }]);
+        const observation = readMachineRequestReachabilityObservation(scope, MACHINE);
+        if (diagnostic.reason === 'machine_offline') {
+            expect(observation).toMatchObject({ outcome: 'failed' });
+        } else {
+            expect(observation).toBeNull();
+        }
+    });
+
+    describe('SCM on a disconnected computer', () => {
+        const offline = {
+            ok: false, error: 'RPC target unavailable', errorCode: 'target_unavailable', effectAttempted: false,
+            machineAvailabilityDiagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' },
+        } as const;
+
+        it('decodes the Home refusal at the Machine RPC owner', async () => {
+            const { a } = await openHomes();
+            await applyMachines(MACHINE);
+            refuse = () => offline;
+
+            await expect(machineRpcWithServerScope({
+                serverId: a.id, machineId: MACHINE, method: RPC_METHODS.SCM_BACKEND_DESCRIBE, payload: { cwd: '/repo' },
+            })).rejects.toMatchObject({
+                rpcErrorCode: 'target_unavailable', effectAttempted: false, details: offline.machineAvailabilityDiagnostic,
+            });
+            expect(calls.map(call => call.method)).toEqual([RPC_METHODS.SCM_BACKEND_DESCRIBE]);
+        });
+
+        it('uses the same offline reason for push, pull, commit, and stage', async () => {
+            const { a } = await openHomes();
+            await applyMachines(MACHINE);
+            const { machineScmRemotePush, machineScmRemotePull, machineScmCommitCreate, machineScmChangeInclude } =
+                await import('@/sync/ops/scm/machineScm');
+            const { getScmUserFacingError } = await import('@/scm/operations/userFacingErrors');
+            const { t } = await import('@/text');
+            const request = { cwd: '/repo' };
+            const remoteRequest = { ...request, remote: 'origin', branch: 'main' };
+            const options = { serverId: a.id, confirmedByPerson: true };
+            refuse = ({ method }) => method.startsWith('scm.') ? offline : null;
+
+            const writes = [
+                [RPC_METHODS.SCM_REMOTE_PUSH, await machineScmRemotePush(MACHINE, remoteRequest, options)],
+                [RPC_METHODS.SCM_REMOTE_PULL, await machineScmRemotePull(MACHINE, remoteRequest, options)],
+                [RPC_METHODS.SCM_COMMIT_CREATE, await machineScmCommitCreate(MACHINE, { ...request, message: 'Test commit' }, options)],
+                [RPC_METHODS.SCM_CHANGE_INCLUDE, await machineScmChangeInclude(MACHINE, { ...request, paths: ['a.ts'] }, options)],
+            ] as const;
+
+            expect(calls.filter(call => call.method.startsWith('scm.')).map(call => call.method)).toEqual(writes.map(([method]) => method));
+            expect(Object.fromEntries(writes.map(([method, response]) => [method, {
+                errorCode: response.errorCode,
+                detail: getScmUserFacingError({ ...response, fallback: response.error ?? 'SCM failed' }),
+            }]))).toEqual(Object.fromEntries(writes.map(([method]) => [method, {
+                errorCode: 'BACKEND_UNAVAILABLE',
+                detail: t('errors.daemonUnavailableBody'),
+            }])));
+        });
+
+        it('keeps the offline refusal when a write first describes the checkout', async () => {
+            const { a } = await openHomes();
+            await applyMachines(MACHINE);
+            const { machineScmCommitCreate, machineScmRemotePull, machineScmRemotePush } = await import('@/sync/ops/scm/machineScm');
+            const request = { cwd: '/repo' };
+            const remoteRequest = { ...request, remote: 'origin', branch: 'main' };
+            const options = { serverId: a.id, confirmedByPerson: true };
+            refuse = ({ method }) => method === RPC_METHODS.SCM_BACKEND_DESCRIBE ? offline : null;
+
+            const writes = [
+                await machineScmCommitCreate(MACHINE, { ...request, message: 'Test commit', signOff: true }, options),
+                await machineScmRemotePull(MACHINE, { ...remoteRequest, reconcile: 'rebase' }, options),
+                await machineScmRemotePush(MACHINE, { ...remoteRequest, pushMode: 'force_with_lease', expectedRemoteOid: 'a'.repeat(40) }, options),
+            ];
+
+            expect(calls.filter(call => call.method.startsWith('scm.')).map(call => call.method)).toEqual([
+                RPC_METHODS.SCM_BACKEND_DESCRIBE, RPC_METHODS.SCM_BACKEND_DESCRIBE, RPC_METHODS.SCM_BACKEND_DESCRIBE,
+            ]);
+            expect(writes).toMatchObject(writes.map(() => ({
+                success: false, errorCode: 'BACKEND_UNAVAILABLE', actionErrorCode: 'target_unavailable', effectAttempted: false,
+            })));
+        });
+
+        it('keeps the uncertain-outcome sentence when the Home cannot confirm a dispatched write', async () => {
+            const { a } = await openHomes();
+            await applyMachines(MACHINE);
+            const { machineScmRemotePush } = await import('@/sync/ops/scm/machineScm');
+            const { getScmUserFacingError } = await import('@/scm/operations/userFacingErrors');
+            const { t } = await import('@/text');
+            refuse = ({ method }) => method === RPC_METHODS.SCM_REMOTE_PUSH
+                ? { ok: false, errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN, error: 'Connection closed' }
+                : null;
+
+            const response = await machineScmRemotePush(MACHINE, { cwd: '/repo', remote: 'origin', branch: 'main' },
+                { serverId: a.id, confirmedByPerson: true });
+
+            expect(response).toMatchObject({ success: false, errorCode: 'COMMAND_OUTCOME_UNKNOWN', outcome: { kind: 'outcome_unknown' } });
+            expect(getScmUserFacingError({ ...response, fallback: 'SCM failed' })).toBe(t('errors.scmOutcomeUnknown'));
+        });
+
+        it.each(['Project', 'Session'])('reports that the computer cannot be reached when Undo runs in the %s pane', async (pane) => {
+            const { a } = await openHomes();
+            await applyMachines(MACHINE);
+            const scope = { serverId: a.id, machineId: MACHINE, rootPath: '/repo' };
+            const expectedHeadOid = 'a'.repeat(40);
+            const refreshAfterUndo = vi.fn(async () => {});
+            const { t } = await import('@/text');
+            refuse = ({ method }) => method === RPC_METHODS.SCM_BACKEND_DESCRIBE ? offline : null;
+            let readLog: () => ReturnType<ReturnType<typeof storage.getState>['getWorkspaceScmOperationLog']>;
+            if (pane === 'Project') {
+                const { executeWorkspaceScmCommitUndoLast } = await import('@/components/projects/scm/executeWorkspaceScmCommit');
+                await executeWorkspaceScmCommitUndoLast({ scope, expectedHeadOid, refreshScmData: refreshAfterUndo });
+                readLog = () => storage.getState().getWorkspaceScmOperationLog(scope);
+            } else {
+                const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+                const { renderHook } = await import('@/dev/testkit');
+                const { useSessionGitRepositoryMutations } = await import('@/components/sessions/panes/git/useSessionGitRepositoryMutations');
+                const sessionId = 'offline-undo-session';
+                storage.getState().applySessions([createSessionFixture({
+                    id: sessionId, serverId: a.id, encryptionMode: 'plain', metadata: { path: '/repo', host: 'localhost', machineId: MACHINE },
+                })]);
+                const hook = await renderHook(() => useSessionGitRepositoryMutations({
+                    sessionId, serverId: a.id, sessionPath: '/repo', refreshAfterUndo,
+                }));
+                await hook.getCurrent().undoLastCommit(expectedHeadOid);
+                readLog = () => storage.getState().getSessionProjectScmOperationLog(sessionId, a.id);
+            }
+
+            expect(calls.filter(call => call.method.startsWith('scm.')).map(call => call.method)).toEqual([RPC_METHODS.SCM_BACKEND_DESCRIBE]);
+            expect(refreshAfterUndo).not.toHaveBeenCalled();
+            expect(readLog()[0]).toMatchObject({
+                operation: 'commit_undo', status: 'failed',
+                detail: t('errors.daemonUnavailableBody'),
+            });
+        });
     });
 
     it('binds an omitted target to the applied Home while another Home is staged', async () => {
@@ -632,6 +792,17 @@ describe('machineRpcWithServerScope', () => {
         const port = createUiUsageSourceActionPort({ serverId: b.id, accountId: 'account-b', assertCurrent() {} });
         await expect(port({ actionId: 'usage.sources.discover', input: payload }, { surface: 'ui', serverId: b.id }))
             .resolves.toEqual({ sources: [source] });
+
+        // A Stop that never left keeps its own reason; one that was sent without a usable answer stays uncertain.
+        const sent = calls.length;
+        const stop = (machineId: string) => port({ actionId: 'usage.sources.stop',
+            input: { serverId: b.id, machineId, sourceId: source.sourceId } }, { surface: 'ui', serverId: b.id });
+        const refused = await stop('machine-absent');
+        expect(calls).toHaveLength(sent);
+        expect(refused).toMatchObject({ ok: false, errorCode: expect.not.stringMatching('usage_source_mutation_outcome_unknown') });
+        answer = () => { throw new Error('connection lost after sending'); };
+        await expect(stop('machine-plain')).resolves.toMatchObject({ ok: false, errorCode: 'usage_source_mutation_outcome_unknown' });
+        expect(calls.length).toBeGreaterThan(sent);
     });
 
     it('keeps the requester sign-in installation-sealed on the existing Plain Machine carrier', async () => {

@@ -15,7 +15,6 @@ export type PluginHostedWebUnavailableDiagnosticCode =
     | 'directory_listing_disabled'
     | 'invalid_request_path'
     | 'mime_type_not_allowed'
-    | 'source_map_unavailable'
     | 'artifact_file_not_declared'
     | 'artifact_bytes_rpc_unavailable'
     | 'artifact_bytes_response_invalid'
@@ -92,7 +91,6 @@ export function readPluginHostedWebUnavailableDiagnosticCode(
         case 'directory_listing_disabled':
         case 'invalid_request_path':
         case 'mime_type_not_allowed':
-        case 'source_map_unavailable':
         case 'artifact_file_not_declared':
         case 'artifact_bytes_rpc_unavailable':
         case 'artifact_bytes_response_invalid':
@@ -166,6 +164,8 @@ export function PluginHostedWebUnavailable(props: Readonly<{
     diagnosticCode?: string | null;
     /** Mount-local retry; source selection and capability issuance remain with their incumbent owners. */
     onRetry?: () => void;
+    /** A visible file preview keeps acquisition recovery available alongside the refusal. */
+    preferRetry?: boolean;
     /** Route-owned recovery callback; the shared presentation owner supplies its semantic label. */
     recoveryAction?: SurfaceStateAction;
     /** The destination owner can reopen this route in a separately authenticated web client. */
@@ -184,7 +184,9 @@ export function PluginHostedWebUnavailable(props: Readonly<{
     usePublishPluginSurfaceStateTitle(card.title);
     const action = (props.diagnosticCode === DESKTOP_HOSTED_ARTIFACT_WAYLAND_UNAVAILABLE && props.webRecoveryAction)
         || resolvePluginSurfaceStateAction({
-            recoveryAction: presentation.recoveryAction,
+            recoveryAction: props.preferRetry && presentation.recoveryAction?.kind !== 'retry'
+                ? null
+                : presentation.recoveryAction,
             onRetry: props.onRetry,
             manageAction: props.recoveryAction,
         });

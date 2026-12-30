@@ -1,3 +1,4 @@
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { createPluginHomeMediaFixture, createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { expect, it, onTestFinished, vi } from 'vitest';
 
@@ -16,7 +17,7 @@ const result = {
     },
 };
 
-async function setup(appKey: string | null, enabled: boolean | undefined = true, homeConfigured = false) {
+async function setup(appKey: string | null | PluginError, enabled: boolean | undefined = true, homeConfigured = false) {
     const request = vi.fn<Parameters<typeof createPluginHttpFixture>[0]['request']>()
         .mockResolvedValue(vendorResponse(result));
     vi.stubGlobal('fetch', async () => { throw new Error('Bypassed the client HTTP service'); });
@@ -32,8 +33,14 @@ async function setup(appKey: string | null, enabled: boolean | undefined = true,
     const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
         homeMedia,
         http: createPluginHttpFixture({ request }),
-        settings: { forScope: () => ({ get: vi.fn().mockResolvedValue(appKey),
-            snapshot: unused, describe: unused, set: unused, reset: unused, watch: unused }) },
+        secrets: {
+            async get() {
+                if (appKey instanceof PluginError) throw appKey;
+                if (appKey === null) throw new PluginError({ code: 'plugin_secret_missing' });
+                return appKey;
+            },
+            status: unused, set: unused, delete: unused, saveShared: unused, readSavedSecret: unused,
+        },
     } });
     onTestFinished(async () => {
         vi.unstubAllGlobals();
@@ -67,7 +74,7 @@ it('prefers the personal key over the configured Home using vendor slugs and tra
 });
 
 it('returns unavailable without outbound requests if the operator clears the app key', async () => {
-    const { request, invoke, source } = await setup('');
+    const { request, invoke, source } = await setup(null);
     expect(await invoke(source.search, { kind: 'gif', query: 'hello' })).toEqual({ kind: 'refused', code: 'klipy_not_configured' });
     expect(await invoke(source.acquire, { itemRef: 'hello-hi-662' })).toEqual({ kind: 'refused', code: 'klipy_not_configured' });
     expect(request).not.toHaveBeenCalled();
@@ -83,7 +90,10 @@ it('does not contact the vendor when Home disables built-in media, even with a p
 it('falls back to the admitted Home only when the personal key is absent', async () => {
     const { request, homeRequest, invoke, source } = await setup(null, true, true);
     expect(await invoke(source.search, { kind: 'gif', query: 'hello' })).toEqual({ kind: 'results', items: [] });
+    homeRequest.mockResolvedValueOnce({ kind: 'link', url: media, rights: { label: 'KLIPY API Terms' }, credit: null });
+    expect(await invoke(source.acquire, { itemRef: 'hello-hi-662' })).toEqual({ kind: 'link', url: media, rights: { label: 'KLIPY API Terms' }, credit: null });
     expect(request).not.toHaveBeenCalled();
+    expect(homeRequest).toHaveBeenCalledWith({ path: '/v1/media-sources/klipy/acquire', method: 'POST', body: { itemRef: 'hello-hi-662' } });
     expect(homeRequest).toHaveBeenCalledWith({ path: '/v1/media-sources/klipy/search', method: 'POST', body: { kind: 'gif', query: 'hello' } });
 });
 
@@ -100,4 +110,14 @@ it('treats a removed GIF as unavailable and never opens a stale media URL', asyn
     request.mockResolvedValueOnce(vendorResponse({ result: true, data: { data: [] } }));
     expect(await invoke(source.acquire, { itemRef: 'hello-hi-662' })).toEqual({ kind: 'refused', code: 'klipy_item_unavailable' });
     expect(request).toHaveBeenCalledTimes(1);
+});
+
+it('preserves a personal secret read failure without using the configured Home', async () => {
+    const { request, homeRequest, invoke, source } = await setup(new PluginError({ code: 'plugin_secret_unavailable' }), true, true);
+    await expect(invoke(source.search, { kind: 'gif', query: 'hello' }))
+        .rejects.toMatchObject({ code: 'plugin_secret_unavailable' });
+    await expect(invoke(source.acquire, { itemRef: 'hello-hi-662' }))
+        .rejects.toMatchObject({ code: 'plugin_secret_unavailable' });
+    expect(request).not.toHaveBeenCalled();
+    expect(homeRequest).not.toHaveBeenCalled();
 });

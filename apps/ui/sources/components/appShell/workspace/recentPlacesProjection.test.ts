@@ -9,7 +9,14 @@ import { resolveCompactAppDestinations } from '../destinations/compactAppDestina
 import { createWorkspaceState, reduceWorkspaceState, type WorkspaceTab } from './workspaceState';
 import { readRecentPlaces } from './recentPlacesProjection';
 import { createRecentPlacesSwitcher } from './recentPlaces';
-import { openDesktopAppWindow, registerDesktopAppWindowWorkspace, focusDesktopAppWindow } from '@/desktop/window/appWindowRuntime';
+import {
+    closeDesktopAppWindowTab, focusDesktopAppWindow, focusDesktopAppWindowTab, getDesktopAppWindowWorkspaceLayouts,
+    getDesktopAppWindowTabPresentations, getDesktopAppWindows, openDesktopAppWindow, registerDesktopAppWindowWorkspace,
+    returnDesktopAppWindowTab,
+} from '@/desktop/window/appWindowRuntime';
+import { appPaneReduce, createAppPaneState } from '../panes/model/appPaneReducer';
+import { listPaneWindowTabs, preparePaneTabWindowTransfer, resolvePaneTabWindowTarget } from '../panes/paneTabWindowTransfer';
+import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import { createWorkspaceActionAdapter, type WorkspaceActionOutcome } from './workspaceActions';
 import { createWorkspaceNavigationAdapter } from './workspaceNavigationAdapter';
@@ -107,6 +114,73 @@ describe('workspace recent places projection', () => {
         switcher.commit();
         expect(await outcome).toMatchObject({ ok: false, errorCode: 'workspace_tab_not_found' });
         expect(commits).toEqual([]);
+    });
+
+    it('focuses a detached Details file once and withholds it while its Session is private', async () => {
+        host.invoke.mockImplementation(async (command: string, args?: { record?: { windowId: string } }) => {
+            if (command === 'desktop_app_window_restore') return [];
+            if (command === 'desktop_app_window_placement') return { frame: null, previousFrame: null, workArea: null };
+            if (command === 'desktop_app_window_open') return { windowId: args!.record!.windowId, ready: true, reused: false };
+        });
+        const owner = { serverId: 'home-a', accountId: 'alice', layoutId: 'main' };
+        const scopeId = createSessionPaneScopeId('a', owner.serverId);
+        const tabKey = 'file:/repo/notes.txt';
+        const address = { kind: 'paneTab' as const, ...owner, scopeId, tabKey };
+        let paneState = appPaneReduce(createAppPaneState({ maxScopesInMemory: 3 }), { type: 'openDetailsTab', scopeId,
+            tab: { key: tabKey, kind: 'file', title: 'notes.txt', resource: { path: '/repo/notes.txt' } }, openAs: 'pinned' });
+        // The pane operations under test only read the reducer snapshot; no mounted pane driver is needed.
+        const pane = { getReadState: () => paneState } as Parameters<typeof listPaneWindowTabs>[0];
+        let state = createWorkspaceState(tab('a'));
+        const dispatch = (action: Parameters<typeof reduceWorkspaceState>[1]) => { state = reduceWorkspaceState(state, action); };
+        const dispose = registerDesktopAppWindowWorkspace({ windowId: 'main', layoutId: 'main', scope: owner,
+            getState: () => state, dispatch, catalog, activateTab: () => {}, placementMetrics: { cascadeOffset: 24, screenInset: 24 },
+            panes: {
+                list: target => listPaneWindowTabs(pane, { ...target, scopeIds: [target.scopeId] }),
+                prepare: target => preparePaneTabWindowTransfer(pane, target),
+                resolveTarget: target => resolvePaneTabWindowTarget(pane, target),
+                setPresentation: (target, windowId) => { paneState = appPaneReduce(paneState, {
+                    type: 'setDetailsTabPresentation', scopeId: target.scopeId, tabKey: target.tabKey,
+                    presentation: windowId ? { windowId } : null,
+                }); },
+                clearPresentations: () => {}, activate: () => {}, close: async () => false, move: async () => false,
+            },
+        });
+        try {
+            const opened = await openDesktopAppWindow({ target: address });
+            if (opened.status !== 'opened') throw new Error('Expected a detached Details window');
+            const places = readRecentPlaces(state, catalog);
+            expect(places.slice(1)).toEqual([expect.objectContaining({
+                title: 'notes.txt', request: { actionId: 'workspace.tabs.activate', input: { address } },
+            })]);
+            host.invoke.mockClear();
+            const navigation = createWorkspaceNavigationAdapter({ getState: () => state, getCatalog: () => catalog,
+                dispatch, createId: () => 'new', onChange: () => {}, transport: { commit: () => {} } });
+            const execute = createWorkspaceActionAdapter({ getState: () => state, navigation, owner,
+                readCanvas: () => null, createId: () => 'new', appWindows: {
+                    scope: owner, readWindows: () => getDesktopAppWindows(owner),
+                    activateWindow: id => focusDesktopAppWindow(id, owner), readLayouts: () => getDesktopAppWindowWorkspaceLayouts(owner),
+                    readPresentations: getDesktopAppWindowTabPresentations, activateTab: focusDesktopAppWindowTab,
+                    returnTab: returnDesktopAppWindowTab, closeTab: closeDesktopAppWindowTab,
+                } });
+            let activation: Promise<WorkspaceActionOutcome> | null = null;
+            const switcher = createRecentPlacesSwitcher({ read: () => places, restoreFocus: () => {}, activate: place => {
+                if (place.request.actionId !== 'workspace.tabs.activate') throw new Error('Expected to activate a workspace tab');
+                activation = execute.presented(place.request.actionId, place.request.input);
+            } });
+            switcher.cycle(1);
+            expect(host.invoke).not.toHaveBeenCalled();
+            switcher.commit();
+            expect(await activation).toMatchObject({ ok: true });
+            expect(host.invoke.mock.calls.filter(([command]) => command === 'desktop_app_window_open')).toEqual([['desktop_app_window_open', { record: expect.objectContaining({
+                windowId: opened.windowId, selectedAddress: expect.objectContaining({ kind: 'paneTab', scopeId, tabKey }),
+            }) }]]);
+
+            storage.setState({ settingsScope: storage.getState().profileScope,
+                settings: { ...storage.getState().settings, sessionListHiddenTagIdsWhileRecording: { 'home-a': ['private'] } } });
+            storage.getState().setSessionTagAssignmentsOptimistic('home-a', 'a', ['private']);
+            setScreenSharingPrivacyActive(true);
+            expect(readRecentPlaces(state, catalog)).toEqual([]);
+        } finally { host.events.get('desktopAppWindow://records')?.([]); dispose(); host.invoke.mockReset(); }
     });
 
     it('captures another window once and focuses it only on commitment', async () => {

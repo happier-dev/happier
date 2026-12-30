@@ -514,7 +514,7 @@ export function createRuntimeProviderOperationsProducer(input: Readonly<{
               dispatch: async (parsed) => await dispatchWhenProvidersEnabled({
                 featureGate: input.featureGate,
                 request: parsed,
-                dispatch: async () => await input.machineServices.previewProfileMigration(parsed),
+                dispatch: async () => await input.machineServices.previewProfileMigration(parsed, composeOperationSignal(binding, options)),
               }),
               parseResult: (value) => DaemonProviderProfileMigrationPreviewResponseV1Schema.parse(value),
             }),

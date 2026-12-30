@@ -113,6 +113,43 @@ describe('GitBranchButton', () => {
         await act(async () => pending.resolve({ success: true, branches }));
     });
 
+    it('shows refreshed branches when the open picker is revealed again', async () => {
+        const { GitBranchButton } = await import('./GitBranchButton');
+        const { RetainedPanelSurface } = await import('@/components/ui/panels/RetainedPanelSurface');
+        const { WorkspaceScmBranchPopover } = await import('@/components/workspaces/scm/branches/WorkspaceScmBranchPopover');
+        const picker = <GitBranchButton sessionId="s1" serverId={runtime.serverId} snapshot={snapshot} />;
+        const panel = (active: boolean) => (
+            <runtime.Wrapper>
+                <RetainedPanelSurface isActive={active} hiddenMode="activity">{picker}</RetainedPanelSurface>
+            </runtime.Wrapper>
+        );
+        const screen = await renderScreen(panel(true));
+        try {
+            const initialPopover = await menu(screen);
+            expect(initialPopover.props.branchItems).toContainEqual(expect.objectContaining({ id: 'branch:feature/test' }));
+
+            await screen.update(panel(false));
+            const refreshed = createDeferred<unknown>();
+            listResponse = () => refreshed.promise;
+            rpc.mockClear();
+            await screen.update(panel(true));
+            expect(rpc.mock.calls.some(([method]) => method === RPC_METHODS.SCM_BRANCH_LIST)).toBe(true);
+
+            await act(async () => refreshed.resolve({
+                success: true,
+                branches: [
+                    branches[0]!,
+                    { name: 'feature/after-reveal', type: 'local', isCurrent: false, upstream: null },
+                ],
+            }));
+            const popover = screen.findByType(WorkspaceScmBranchPopover)!;
+            expect(popover.props.branchItems).toContainEqual(expect.objectContaining({ id: 'branch:feature/after-reveal' }));
+            expect(popover.props.branchItems).not.toContainEqual(expect.objectContaining({ id: 'branch:feature/test' }));
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('keeps cached branches visible and reports a failed refresh in the list', async () => {
         const { repoScmBranchService } = await import('@/scm/repository/repoScmBranchService');
         await repoScmBranchService.fetchBranchesForSession({ sessionId: 's1', serverId: runtime.serverId });

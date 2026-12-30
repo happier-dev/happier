@@ -11,13 +11,11 @@ import { useMachinePageState } from '@/components/machines/page/machinePageConte
 import { useMachinePagePresenceOnline } from '@/components/machines/page/machinePagePresence';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import type {
-  MachinePageTabBarAccessoryProps,
   MachinePageTabBodyProps,
   MachinePageTabParams,
 } from '@/components/machines/page/machinePageTabQuery';
 import { useMachinesDoor } from '@/components/machines/page/machinesDoor';
 import { useMachineStartSession } from '@/components/machines/page/useMachineStartSession';
-import { MachineFreshnessChip, type MachineFreshness } from '@/components/machines/page/MachineFreshnessChip';
 import { useMachineHeadlineResources } from '@/components/machines/summary/useMachineHeadlineResources';
 import { resolveMachineCpuCapacityCores } from '@/components/machines/vitals/machineVitalsPresentation';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -36,11 +34,13 @@ import { useMachineResourcesPolicy } from '@/sync/domains/machines/resources/use
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useDeviceType } from '@/utils/platform/responsive';
+import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { ProcessesDetailView } from './ProcessesDetailView';
 import { ProcessesCollection, useProcessesCollectionModel } from './ProcessesCollection';
 import { ProcessesOwnerPage } from './ProcessesOwnerPage';
+import { ProcessesFreshnessChip, useProcessesFreshness } from './processesFreshness';
 import { ProcessesStateCard } from './ProcessesStateCard';
 import { MachineOfflineNotice } from '@/components/machines/page/MachineOfflineNotice';
 import {
@@ -51,7 +51,6 @@ import { MachineGuardLine } from '@/components/machines/guard/MachineGuardLine';
 import { ProcessRowPresence } from './processesMotion';
 import {
   buildProcessesSummaryRows,
-  ProcessesRowNotesContext,
   formatProcessCpu,
   formatProcessMemory,
   useProcessesCollectionAnatomy,
@@ -80,40 +79,7 @@ type Scope = 'happier' | 'all';
 /** The owners a person opened, per machine, for this app session (lab `rp` ST: the tree keeps what was open). */
 const OPEN_OWNERS_THIS_SESSION = new Map<string, readonly string[]>();
 
-/**
- * The tree decides its one freshness (only it knows the scope and the open detail it reads). On a wide page the tab
- * bar's end says it (lab b2, as Storage and Guard do), so the tree publishes it here for that accessory and leaves it
- * out of its toolbar; a phone keeps it in the toolbar.
- */
-const PUBLISHED_FRESHNESS = new Map<string, MachineFreshness>();
-const PUBLISHED_FRESHNESS_LISTENERS = new Set<() => void>();
-const NO_FRESHNESS: MachineFreshness = { kind: 'none' };
-const freshnessKeyOf = (serverId: string, machineId: string) => `${serverId}\u0000${machineId}`;
-function publishProcessesFreshness(key: string, freshness: MachineFreshness | null) {
-  if (freshness === null) PUBLISHED_FRESHNESS.delete(key);
-  else PUBLISHED_FRESHNESS.set(key, freshness);
-  for (const listener of PUBLISHED_FRESHNESS_LISTENERS) listener();
-}
-function subscribeProcessesFreshness(listener: () => void) {
-  PUBLISHED_FRESHNESS_LISTENERS.add(listener);
-  return () => {
-    PUBLISHED_FRESHNESS_LISTENERS.delete(listener);
-  };
-}
-
-/** "Sampled only while you're looking · Live" at the end of a wide page's tab bar (lab b2). */
-export const ProcessesBarAccessory = React.memo(function ProcessesBarAccessory(props: MachinePageTabBarAccessoryProps) {
-  const key = freshnessKeyOf(props.serverId, props.machineId);
-  const read = React.useCallback(() => PUBLISHED_FRESHNESS.get(key) ?? NO_FRESHNESS, [key]);
-  const freshness = React.useSyncExternalStore(subscribeProcessesFreshness, read, read);
-  return (
-    <MachineFreshnessChip
-      testID={`machine-processes-${freshness.kind}`}
-      lead={t('machineProcesses.sampledWhileLooking')}
-      freshness={freshness}
-    />
-  );
-});
+export { ProcessesBarAccessory } from './processesFreshness';
 
 const groupOf = (item: ProcessesItem) => item.group;
 
@@ -262,30 +228,13 @@ function MachineProcessesTree(
     [paramsSort, setParams],
   );
 
-  const stale = answer !== null && processes.status === 'error';
-  // The tab's one freshness chip (lab `rp` ST 2–3): Live or Paused while sampling, "As of 10:42 · Retry" once the
-  // machine stopped answering, "As of …" offline. Rows stay at full strength; the cause is said once, here.
-  const capturedAtMs = answer?.capturedAtMs ?? null;
-  const retryProcesses = processes.retry;
-  const freshness = React.useMemo((): MachineFreshness => {
-    if (online === null) return { kind: 'none' };
-    if (online === false) return capturedAtMs !== null ? { kind: 'offline', at: capturedAtMs } : { kind: 'none' };
-    if (stale && capturedAtMs !== null) return { kind: 'stale', at: capturedAtMs, onRetry: retryProcesses };
-    if (capturedAtMs === null) return processes.status === 'loading' && !processes.paused
-      ? { kind: 'checking', at: null } : { kind: 'none' };
-    return processes.paused ? PAUSED : LIVE;
-  }, [capturedAtMs, online, processes.paused, processes.status, retryProcesses, stale]);
+  const { heldCaptureAtMs } = processes;
   const freshnessInBar = props.barAccessoryShown === true;
-  const freshnessKey = freshnessKeyOf(serverId, machineId);
-  React.useLayoutEffect(() => {
-    if (!freshnessInBar) return;
-    publishProcessesFreshness(freshnessKey, freshness);
-    return () => publishProcessesFreshness(freshnessKey, null);
-  }, [freshness, freshnessInBar, freshnessKey]);
+  const freshness = useProcessesFreshness({ processes, online, serverId, machineId, barAccessoryShown: freshnessInBar });
   // Actions follow whether the Machine answers requests: presence chooses the state card, a failed request blocks them.
   const unavailableReason = online === null ? t('common.unknown') : online === false
     ? t('machineProcesses.states.offlineTitle', { machine: machineName })
-    : stale || pageOnline === false
+    : heldCaptureAtMs !== null || pageOnline === false
       ? t('machineProcesses.menu.unavailable', { machine: machineName })
       : null;
 
@@ -449,22 +398,19 @@ function MachineProcessesTree(
   }, [expanded, model.actions]);
 
   const [revealed] = React.useState<{ current: ReadonlySet<string> }>(() => ({ current: new Set() }));
-  React.useEffect(() => {
-
-    OPEN_OWNERS_THIS_SESSION.set(openMemoryKey, [...model.openBranches].filter((key) => !revealed.current.has(key)));
-
-  }, [model.openBranches, openMemoryKey]);
-
-  // A search opens the owners its matches sit in, and closes them again when it is cleared.
+  // Only branches opened by the search are closed when the matches change.
   const revealKeys = view?.revealKeys;
   React.useEffect(() => {
-    const next = new Set(revealKeys ?? []);
-    for (const key of next)
+    const next = new Set<string>();
+    for (const key of revealKeys ?? []) {
+      if (revealed.current.has(key) || !model.openBranches.has(key)) next.add(key);
       if (!model.openBranches.has(key)) model.actions.setBranchOpen(key, true);
+    }
     for (const key of revealed.current)
       if (!next.has(key)) model.actions.setBranchOpen(key, false);
+    OPEN_OWNERS_THIS_SESSION.set(openMemoryKey, [...model.openBranches].filter((key) => !revealed.current.has(key)));
     revealed.current = next;
-  }, [model.actions, model.openBranches, revealKeys]);
+  }, [model.actions, model.openBranches, openMemoryKey, revealKeys]);
 
   const showDetails = React.useCallback(
     (key: string) => {
@@ -712,9 +658,9 @@ function MachineProcessesTree(
   const onSortChange = React.useCallback(
     (key: string) => {
       if (key === 'cpu' || key === 'memory')
-        setParams({ id: 'processes', sort: key });
+        setParams({ ...props.params, sort: key });
     },
-    [setParams],
+    [props.params, setParams],
   );
   const sortProp = React.useMemo(
     () => ({
@@ -725,17 +671,25 @@ function MachineProcessesTree(
     [onSortChange, sort.direction, sort.key],
   );
 
-  const turnOn = React.useCallback(() => {
-    fireAndForget(policy.set({ processes: { allProcessesVisible: true } }), {
-      tag: 'MachineProcesses.allOn',
-    });
-  }, [policy]);
-  const turnOff = React.useCallback(() => {
-    setScope('happier');
-    fireAndForget(policy.set({ processes: { allProcessesVisible: false } }), {
-      tag: 'MachineProcesses.allOff',
-    });
-  }, [policy]);
+  const setAllProcessesVisible = React.useCallback((visible: boolean) => {
+    const binding = processes.accountBinding;
+    fireAndForget((async () => {
+      const result = await policy.set({ processes: { allProcessesVisible: visible } });
+      if (result.reason === 'account_scope_changed' || binding?.isCurrent() === false) return;
+      if (!result.saved) {
+        publishPresentationNotice({
+          key: `machine-processes:visibility:${serverId}:${machineId}`,
+          severity: 'warning',
+          message: t('machineVitals.alerts.saveFailed'),
+          code: result.reason ?? result.status,
+        });
+        return;
+      }
+      if (!visible && result.policy?.processes.allProcessesVisible === false) setScope('happier');
+    })(), { tag: 'MachineProcesses.setAllProcessesVisible' });
+  }, [machineId, policy.set, processes.accountBinding, serverId]);
+  const turnOn = React.useCallback(() => setAllProcessesVisible(true), [setAllProcessesVisible]);
+  const turnOff = React.useCallback(() => setAllProcessesVisible(false), [setAllProcessesVisible]);
   const openDoctor = React.useCallback(() => {
     router.push(
       machinePageHref({
@@ -815,7 +769,7 @@ function MachineProcessesTree(
         ) : null}
         {freshnessInBar ? null : (
           <View style={styles.chip}>
-            <MachineFreshnessChip testID={`machine-processes-${freshness.kind}`} lead={t('machineProcesses.sampledWhileLooking')} freshness={freshness} />
+            <ProcessesFreshnessChip freshness={freshness} />
           </View>
         )}
         {search}
@@ -993,7 +947,6 @@ function MachineProcessesTree(
     >
       <MachinePortActionsProvider serverId={serverId} machineId={machineId}>
       <ProcessesShowDetailsContext.Provider value={showDetails}>
-          <ProcessesRowNotesContext.Provider value={controller.notes}>
         <View
           testID="machine-processes"
           onPointerMove={stableOrder.onPointerMove}
@@ -1040,7 +993,6 @@ function MachineProcessesTree(
           </ItemGroup>
           </ListPresentationProvider>
         </View>
-        </ProcessesRowNotesContext.Provider>
         </ProcessesShowDetailsContext.Provider>
       </MachinePortActionsProvider>
     </ProcessesControllerContext.Provider>
@@ -1062,8 +1014,6 @@ function LeavingRow(
 }
 
 const PHONE_HEADER_SLOTS: CollectionHeaderSlots = { title: null, search: null, selection: null, pageActions: null };
-const LIVE = { kind: 'live' } as const;
-const PAUSED = { kind: 'paused' } as const;
 
 const styles = StyleSheet.create((theme) => ({
   toolbar: {

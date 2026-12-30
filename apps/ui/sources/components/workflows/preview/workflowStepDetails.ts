@@ -20,9 +20,10 @@ import {
 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { findRoleDisplayName } from '@/sync/domains/roles/roleCatalog';
-import { workflowBlockKindLabel, workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
+import { indexWorkflowProducerReferenceLabels, workflowBlockCardName, workflowBlockKindLabel, workflowBlockShownKind, type WorkflowBlockShownKind } from '@/sync/domains/workflows/workflowBlockLabel';
 import { t } from '@/text';
 
+import { formatWorkflowWaitRule } from '@/sync/domains/workflows/workflowWaitDate';
 import { formatWorkflowConditionSentence } from '../presentation/workflowConditionPresentation';
 import { failurePolicyLabel, formatWorkflowGroupSentence, formatWorkflowLoopSentence, formatWorkflowRoundLimit } from '../presentation/workflowContainerSentences';
 import {
@@ -45,7 +46,7 @@ export type WorkflowStepDetailSection = Readonly<{
 }>;
 export type WorkflowStepDetails = Readonly<{
     blockId: string;
-    kind: WorkflowBlock['kind'];
+    kind: WorkflowBlockShownKind;
     kindLabel: string;
     title: string;
     /** The step's visible number and how many there are; a container (If, Repeat, lanes) has no number. */
@@ -58,7 +59,7 @@ export type WorkflowStepDetails = Readonly<{
 export function summarizeWorkflowPreview(definition: WorkflowDefinitionV1): readonly string[] {
     const blocks = workflowDefinitionInvocationBlocksV1(definition);
     const agents = workflowDefinitionPreviewAgentsV1({ ...definition, blocks }).length;
-    const approvals = walkWorkflowBlocks(blocks).filter(block => block.kind === 'wait').length;
+    const approvals = walkWorkflowBlocks(blocks).filter(block => workflowBlockShownKind(block) === 'wait').length;
     return [
         t('workflowPreview.steps', { count: listWorkflowBlockOrdinalsV1(blocks).size }),
         ...(agents === 0 ? [] : [t('workflowPreview.agents', { count: agents })]),
@@ -190,7 +191,7 @@ function whenSection(definition: WorkflowDefinitionV1, block: WorkflowBlock, enc
     if (definition.onRunFailure?.some(entry => entry.id === block.id)) rows.push(fact(t('workflows.map.whenRunFails')));
     if (definition.alwaysAtEnd?.some(entry => entry.id === block.id)) rows.push(fact(t('workflows.map.alwaysAtEnd')));
     for (const { block: parent, list } of enclosing) {
-        if (list === 'onFailure') rows.push(fact(`${workflowBlockReferenceLabel(parent)} · ${t('workflows.stepFailure.title')}`));
+        if (list === 'onFailure') rows.push(fact(`${workflowBlockCardName(parent)} · ${t('workflows.stepFailure.title')}`));
         else if (parent.kind === 'if') {
             const condition = formatWorkflowConditionSentence(definition, parent.when);
             rows.push(fact(list === 'then' ? t('workflows.page.inspector.ifSentence', { condition })
@@ -215,7 +216,7 @@ function failureSection(block: WorkflowBlock): WorkflowStepDetailSection[] {
     if (attempts === undefined && failure === undefined) return [];
     return [{ id: 'failure', title: t('workflows.stepFailure.title'), rows: [
         ...(attempts === undefined ? [] : [{ label: t('workflows.stepFailure.attempts'), value: String(attempts) }]),
-        ...(failure?.steps ?? []).map(step => ({ label: workflowBlockReferenceLabel(step), value: '' })),
+        ...(failure?.steps ?? []).map(step => ({ label: workflowBlockCardName(step), value: '' })),
         ...(failure === undefined ? [] : [{ label: t(failure.then === 'stop' ? 'workflows.stepFailure.stop' : 'workflows.stepFailure.continue'), value: '' }]),
     ] }];
 }
@@ -233,7 +234,8 @@ function ownSections(definition: WorkflowDefinitionV1, block: WorkflowBlock): Wo
             ];
         }
         case 'wait': return [
-            { id: 'question', title: t('workflowPreview.question'), text: readableText(definition, block.document.text, block.input ?? []) },
+            { id: 'question', title: t('workflowPreview.question'), text: readableText(definition, block.document.text, block.input ?? []),
+                ...(block.waitEndsAt === undefined ? {} : { note: formatWorkflowWaitRule(block) ?? undefined }) },
             ...(block.choices === undefined ? [] : [{
                 id: 'choices' as const, title: t('workflowPreview.choices'),
                 rows: block.choices.map(choice => ({ label: choice.label, value: choice.requireNote ? t('workflowPreview.needsNote') : '' })),
@@ -281,6 +283,7 @@ export type WorkflowPreview = Readonly<{
 export function projectWorkflowPreview(definition: WorkflowDefinitionV1): WorkflowPreview {
     const blocks = workflowDefinitionInvocationBlocksV1(definition);
     const ordered = walkWorkflowBlocks(blocks, 'execution');
+    const presentation = { ...definition, producerLabels: indexWorkflowProducerReferenceLabels(ordered) };
     const ordinals = listWorkflowBlockOrdinalsV1(blocks);
     const enclosing = indexEnclosingTrails(blocks);
     const details = new Map<string, WorkflowStepDetails>();
@@ -289,14 +292,14 @@ export function projectWorkflowPreview(definition: WorkflowDefinitionV1): Workfl
         const ordinal = ordinals.get(block.id);
         details.set(block.id, {
             blockId: block.id,
-            kind: block.kind,
-            kindLabel: workflowBlockKindLabel(block.kind),
-            title: workflowBlockReferenceLabel(block),
+            kind: workflowBlockShownKind(block),
+            kindLabel: workflowBlockKindLabel(workflowBlockShownKind(block)),
+            title: workflowBlockCardName(block),
             ordinal: ordinal === undefined ? null : Number(ordinal),
             count: ordinals.size,
             sections: [
-                ...ownSections(definition, block),
-                ...whenSection(definition, block, enclosing.get(block.id) ?? []),
+                ...ownSections(presentation, block),
+                ...whenSection(presentation, block, enclosing.get(block.id) ?? []),
                 ...failureSection(block),
                 ...('pauseForReview' in block && block.pauseForReview ? [{
                     id: 'choices' as const, title: t('workflows.page.inspector.reviewTitle'),

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { actionInputOptionValueKey, isSameActionInputOptionValue } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
-import { MachineSetupToolchainSoftwareChoiceV1Schema } from '@happier-dev/protocol/plugins/contributions/projectNativeAdapters';
+import { MachineSetupToolchainSoftwareChoiceV1Schema, projectMachineSetupToolchainSoftwareOptionsV1 } from '@happier-dev/protocol/plugins/contributions/projectNativeAdapters';
 import { MachineRecipeReferenceV1Schema } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import { normalizePluginActionInputHintsV2 } from '@happier-dev/protocol/plugins/actions/v2';
 
@@ -32,8 +32,7 @@ import { Text } from '@/components/ui/text/Text';
 import { resolvePluginProjectedActionPresentation } from '@/sync/domains/plugins/ui/actionPresentation';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { t } from '@/text';
-import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useIsPresented } from '@/components/appShell/workspace/destinationRoute';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 
 import type {
@@ -45,6 +44,7 @@ import {
   StoreKindFrame,
   type DirectoryGroup,
   type DirectoryRow,
+  directoryKeyOf,
 } from './StoreKindPage';
 import { StoreSoftwareKind, type StoreKindList } from './StoreKindScreen';
 import {
@@ -68,6 +68,7 @@ import {
   SoftwareMachineMark,
   SoftwareMachineSelect,
   foldOfflineSoftwareTargets,
+  selectSoftwarePlanningMachine,
   type SoftwareMachineTarget,
   SoftwareTargetsDraftProvider,
   softwareMachineFacts,
@@ -80,6 +81,8 @@ import {
 
 /** The catalog row's mark box draws a bare mark at this size (S10 catalogRow), as every kind page does. */
 const ROW_MARK_PX = 26;
+
+const toolchainOfferings = projectMachineSetupToolchainSoftwareOptionsV1();
 
 const isToolchain = (item: StoreSoftwareItem) =>
   MachineSetupToolchainSoftwareChoiceV1Schema.safeParse(item.value).success;
@@ -142,7 +145,7 @@ export function StoreSoftwarePage(
             list={list}
             query={input.query}
             open={openItem}
-            selectedKey={selected?.type === 'software' ? actionInputOptionValueKey(selected.value) : null}
+            selectedKey={selected?.type === 'software' ? directoryKeyOf(selected) : null}
             onClear={() => directory.setQuery('')}
           />
           {/* The Account's presets hold software for any Machine. */}
@@ -245,10 +248,7 @@ export function StoreSoftwareRouteListing(props: Readonly<{
 }>) {
   const machines = useSoftwareMachines();
   const scope = useAccountSettingsScope();
-  // Exact selected details are read from a Machine that can answer; with none, the listing still shows what it is.
-  const target = props.reference.target ?? machines.targets.find((entry) => entry.machine.online === true)?.target
-    ?? { scope, machine: null };
-  return <SoftwareListing target={target} initialInputs={props.reference.inputs} openedFor={props.reference.target}
+  return <SoftwareListing target={{ scope, machine: null }} initialInputs={props.reference.inputs} openedFor={props.reference.target}
     item={{ value: props.reference.value, label: t('capabilities.store.kinds.software.title') }}
     machines={machines} pushed={props.pushed} onClose={props.onClose} />;
 }
@@ -267,17 +267,16 @@ export function SoftwareListing(
     openedFor?: StoreSoftwareTarget;
   }>,
 ): React.ReactNode {
-  const focused = useIsFocused();
-  const visible = useLayoutPresentationActive();
-  const demand = React.useMemo(() => ({ presented: focused && visible }), [focused, visible]);
+  const presented = useIsPresented();
+  const demand = React.useMemo(() => ({ presented }), [presented]);
+  const targetsDraft = useSoftwareTargetsDraft(props.openedFor);
+  const declarationTarget = React.useMemo(() => ({ scope: props.target.scope, machine: null }), [props.target.scope]);
+  const toolchainOffering = toolchainOfferings.find(option => isSameActionInputOptionValue(option.value, props.item.value));
   return (
-    <StoreSoftwareEntry
-      target={props.target}
-      selection={props.item}
-      demand={demand}
-    >
-      {(state) => <SoftwareListingBody {...props} item={state.options.find(option =>
-        isSameActionInputOptionValue(option.value, props.item.value)) ?? props.item} state={state} />}
+    <StoreSoftwareEntry target={declarationTarget} selection={props.item} demand={demand}>
+      {(state) => <SoftwareListingBody {...props} targetsDraft={targetsDraft}
+        item={toolchainOffering ?? state.options.find(option =>
+          isSameActionInputOptionValue(option.value, props.item.value)) ?? props.item} state={state} />}
     </StoreSoftwareEntry>
   );
 }
@@ -291,7 +290,7 @@ function SoftwareListingBody(
     onClose: () => void;
     state: StoreSoftwareEntryState;
     initialInputs?: SoftwareInputDraft;
-    openedFor?: StoreSoftwareTarget;
+    targetsDraft: ReturnType<typeof useSoftwareTargetsDraft>;
   }>,
 ): React.ReactNode {
   const { theme } = useUnistyles();
@@ -300,16 +299,14 @@ function SoftwareListingBody(
   const [config, setConfig] = React.useState('');
   // A recipe's schema and presentation hints ask for its inputs; what is typed is the draft.
   const [draft, setDraft] = React.useState<SoftwareInputDraft>(() => props.initialInputs ?? {});
-  // Browsing chooses no Machine for the person: each one they turn on joins the one review. The Store page holds the
-  // choice, so closing this listing and opening it again keeps it.
-  const { chosen, setChosen } = useSoftwareTargetsDraft(props.openedFor);
+  const { chosen, setChosen } = props.targetsDraft;
   const [showOffline, setShowOffline] = React.useState(false);
   // A Machine the person toggled here keeps its row while the listing is open, so turning off an offline one
   // never pulls it out from under them into the fold.
   const [touched, setTouched] = React.useState<ReadonlySet<string>>(() => new Set());
   const ready = state.status === 'ready';
   // The owner's own validation says whether this recipe asks for values the listing cannot collect.
-  const needsInputs = ready && !toolchain && props.target.machine !== null && !state.configure({}).ok;
+  const needsInputs = ready && !toolchain && !state.configure({}).ok;
   // The recipe's field titles are the declaring plugin's localized text, read by the one Action-presentation resolver.
   const localize = usePluginLocalizedTextResolver({ projection: null });
   const hints = React.useMemo(() => {
@@ -339,34 +336,42 @@ function SoftwareListingBody(
     hasForm && form.missing === null ? state.configure(packageInputs) : null;
   const firewallRules = hasForm && packageChecked?.ok
     ? readSoftwareFirewallRules(state.machineRecipeDetails?.[0]?.definition, packageInputs) : null;
-  const unsupported = item.disabled === true;
   // A reachability/roster refresh cannot change the exact set the person chose.
   const selectedTargets = [...chosen.values()];
-  const disabledReason = unsupported
-    ? t('capabilities.store.softwarePage.unsupported')
-    : state.status === 'failed'
-      ? t('capabilities.store.softwarePage.readFailed')
-      : !ready
-        ? t('common.loading')
-        : unaskable
-          ? t('capabilities.store.softwarePage.needsPackagesTitle')
-          : hasForm && form.missing !== null
-            ? t('capabilities.store.softwarePage.needsField', {
-                field: form.missing,
-              })
-            : packageChecked && !packageChecked.ok
-              ? t('capabilities.store.softwarePage.invalidPackage')
-              : (selectedTargets.length === 0 || props.target.machine === null)
-                ? t('capabilities.store.softwarePage.chooseMachines')
-                : toolchain && !config.trim()
-                  ? t('capabilities.store.softwarePage.configLabel')
-                  : undefined;
+  const disabledReason = state.status === 'failed'
+    ? t('capabilities.store.softwarePage.readFailed')
+    : !ready
+      ? t('common.loading')
+      : unaskable
+        ? t('capabilities.store.softwarePage.needsPackagesTitle')
+        : hasForm && form.missing !== null
+          ? t('capabilities.store.softwarePage.needsField', {
+              field: form.missing,
+            })
+          : packageChecked && !packageChecked.ok
+            ? t('capabilities.store.softwarePage.invalidPackage')
+            : selectedTargets.length === 0
+              ? t('capabilities.store.softwarePage.chooseMachines')
+              : toolchain && !config.trim()
+                ? t('capabilities.store.softwarePage.configLabel')
+                : undefined;
   const review = async () => {
-    const request = {
-      inputs: toolchain ? config : packageInputs,
-      targets: selectedTargets,
+    const singleTarget = selectedTargets.length === 1;
+    const prepare = (machineId?: string) => {
+      const selected = machineId === undefined
+        ? (singleTarget ? selectedTargets[0] : undefined)
+        : props.machines.targets.find(({ machine }) => machine.machineId === machineId)?.target;
+      const planningMachine = singleTarget || machineId !== undefined
+        ? selected?.machine ?? null
+        : selectSoftwarePlanningMachine(props.machines, chosen);
+      return state.prepare({
+        inputs: toolchain ? config : packageInputs,
+        targets: singleTarget && selected ? [selected] : selectedTargets,
+        planningMachine,
+        selectedMachineId: selected?.machine?.machineId,
+      });
     };
-    const prepared = await state.prepare(request);
+    const prepared = await prepare();
     if (!prepared.ok) {
       const nameOf = (machineId: string) => {
         const machine = props.machines.targets.find((entry) => entry.machine.machineId === machineId)?.machine;
@@ -379,7 +384,8 @@ function SoftwareListingBody(
       prepared,
       machines: props.machines,
       apply: state.apply,
-      prepareOn: (selectedMachineId) => state.prepare({ ...request, selectedMachineId }),
+      prepareOn: prepare,
+      retargetOnHostChange: singleTarget,
       scope: props.target.scope!,
     });
     return null;
@@ -447,14 +453,6 @@ function SoftwareListingBody(
                 {...(item.description ? { purpose: item.description } : {})}
                 facts={{ extra: [storeKindWord('software')] }}
               />
-              {unsupported ? (
-                <Text
-                  variant="meta"
-                  style={{ color: theme.colors.status.actionRequired }}
-                >
-                  {t('capabilities.store.softwarePage.unsupported')}
-                </Text>
-              ) : null}
               <CapabilityAddDetailAction />
             </View>
           </BareSectionContent>
@@ -551,7 +549,7 @@ function SoftwareListingBody(
             });
             const row = (entry: SoftwareMachineTarget) => {
               const reason = softwareMachineUnavailableReason(entry.machine);
-              const reachable = reason === null && !unsupported && !unaskable;
+              const reachable = reason === null;
               const on = chosen.has(entry.machine.machineId);
               return (
                 <Item

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { MANAGED_DELETE_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
 import { getActionSpec } from './actionSpecs.js';
 import {
   PRESENT_USER_FOR_SOME_INPUTS_ACTION_IDS_V1,
@@ -12,6 +13,12 @@ import {
  * intent, whose shapes deploymentDeployIntentV1 owns; those two are listed for its `hostedCredential` clause.
  */
 const NEEDS_PERSON: Readonly<Record<string, unknown>> = {
+  [MANAGED_DELETE_ACTION_ID_V1]: {
+    homeId: 'home-1',
+    providerInventory: { providerId: 'provider-1', nativeId: 'native-1', managedId: 'managed-1' },
+    intent: 'delete',
+    reviewedDependencies: true,
+  },
   'projects.prepare': { consentScope: 'untilChanged' },
   'workflow.trigger.add': { armingCustody: {} },
   'workflow.trigger.update': { confirmLegacyConversion: true },

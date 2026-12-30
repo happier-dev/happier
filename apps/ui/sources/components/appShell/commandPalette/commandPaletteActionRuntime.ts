@@ -2,6 +2,7 @@ import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } fr
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { Command } from './types';
 import type { KeyboardCommandId } from '@/keyboard/types';
+import { isActionKeyboardCommand } from '@/keyboard/runtime';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -38,9 +39,9 @@ function findPaletteKeyboardCommand(commandId: KeyboardCommandId): Command | und
             || entry.id === `plugin-action:${actionSpecId}`) : undefined);
 }
 
-/** Additional availability for catalog Actions. Other shortcuts retain their own owners. */
+/** Additional availability for shortcuts that use a palette presenter. */
 export function isPaletteActionShortcutAvailable(commandId: KeyboardCommandId): boolean {
-    return !commandId.startsWith('action:') || findPaletteKeyboardCommand(commandId) !== undefined;
+    return !isActionKeyboardCommand(commandId) || findPaletteKeyboardCommand(commandId) !== undefined;
 }
 
 /** A bound shortcut consumes the same current command and UI invocation as its palette row. */

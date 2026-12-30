@@ -1,3 +1,4 @@
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import * as React from 'react';
 import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -39,6 +40,7 @@ import {
   type NewAppSessionDraftDoor as Door,
 } from './newAppDraftSession';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { PageFrame } from '@/components/ui/layout/PageFrame';
@@ -57,7 +59,6 @@ import type { CustomModalInjectedProps } from '@/modal/types';
 import { randomUUID } from '@/platform/randomUUID';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { useStorage } from '@/sync/domains/state/storageStore';
-import { holdsConnectedAccountForService } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID } from '@happier-dev/protocol/connect/generatedBuiltInLegacyConnectedAccountCompatibility';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useActiveMachineFacts, useMachineListForServer } from '@/sync/store/hooks';
@@ -66,6 +67,7 @@ import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { resolveMachineActionCandidates } from '@/utils/sessions/resolveMachineActionCandidates';
+import { isMachineUnreachableFailureCode } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { t } from '@/text';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
@@ -88,7 +90,9 @@ import { projectCheckoutParentPath } from '../activation/projectOpenChoices';
 import type { ProjectSourceRepositorySelectorV1, ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { StoreItemMark } from '@/components/store/catalog/StoreItemMark';
 import type { DeploymentDraftFrame } from '@/components/projects/deployments/DeploymentEnvironmentDraft';
+import { useGithubRepositories } from '@/components/projects/sources/useGithubRepositories';
 import { NewAppCodeSources } from './NewAppCodeSources';
+import type { StoreAppChoice } from '@/components/store/StoreAppChooseModal';
 import type { NewAppDeploySource } from './NewAppDeploySteps';
 import type { TransientQuestionAnswerState } from '@/components/appShell/plugins/TransientQuestionForm';
 import { useNewAppAutoSuggestions, type NewAppAutoChosen } from './auto/useNewAppAutoSuggestions';
@@ -96,7 +100,7 @@ import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins
 import { applyDeploySuggestion, openStarterBuildSession, readDeploySuggestionRoute } from './applyDeploySuggestion';
 import type { NewAppProjectCheckoutContext, NewAppStarterReceipt, NewAppSuggestionContext } from './newAppPresentation';
 import { forgePublishTargetKey, useNewAppForges, type ForgeOwnerFact } from './useNewAppForges';
-import { isRepositoryAddressCandidate } from '@/components/projects/sources/projectSourceAddress';
+import { isRepositoryAddressCandidate, readRepositoryAddressName } from '@/components/projects/sources/projectSourceAddress';
 import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import {
@@ -131,7 +135,7 @@ const catalogDoor = (item: RegistryCatalogItemSummary): Door => `catalog:${JSON.
 const catalogDeploySource = ({ sourceId, itemId, version }: RegistryCatalogItemSummary): NewAppDeploySource =>
   ({ kind: 'catalogApp', app: { sourceId, itemId, ...(version ? { version } : {}) } });
 const GITHUB_SERVICE = BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID.github.service;
-const CONNECTED_ACCOUNT_KEYS = { profile: ['connectedAccountsV4'], profileScope: true } as const;
+const PROFILE_SCOPE_KEYS = { profileScope: true } as const;
 /** A starter's tile among Something new or already built, whose other tiles are doors. */
 export type StarterReference = RegistryCatalogItemSummary | Readonly<{ itemId: string; sourceId?: string; version?: string }>;
 const starterOption = (item: RegistryCatalogItemSummary) => `starter:${JSON.stringify([item.sourceId, item.itemId])}`;
@@ -244,7 +248,6 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     [knownMachines, presenceNowMs, reachabilityRevision, scope],
   );
   const thisComputerMachineId = useThisComputerMachineId();
-  const draftScopeKey = !starterReceipt && scope ? `${scope.serverId}:${scope.accountId}` : null;
   const scopedCheckout = props.projectCheckout
     && !props.projectSourceId
     && (!scope || areServerProfileIdentifiersEquivalent(props.projectCheckout.serverId, scope.serverId))
@@ -253,8 +256,9 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   const hasExplicitEntry = Boolean(
     props.starter || props.projectSourceId || props.projectCheckout || props.startOn || props.suggestion || props.prepareRailpack || props.catalogApp,
   );
+  const draftScopeKey = !hasExplicitEntry && !starterReceipt && scope ? `${scope.serverId}:${scope.accountId}` : null;
   const initialSessionDraft = React.useMemo(
-    () => (draftScopeKey && !hasExplicitEntry ? readNewAppSessionDraft(draftScopeKey) : null),
+    () => (draftScopeKey ? readNewAppSessionDraft(draftScopeKey) : null),
     // Read once on mount for the bound scope when already available synchronously.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
@@ -263,30 +267,32 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   const userInteractedRef = React.useRef(false);
   const [restoredFromClosed, setRestoredFromClosed] = React.useState(initialSessionDraft !== null);
   // The step's one search (lab f1src): Your code narrows its repositories, starters and the catalog ask their
-  // registry read with the same query (the Store's search owner).
+  // registry read with the same query (the Store's search owner). A repository address asks the catalog for that app.
   const [query, setQuery] = React.useState(initialSessionDraft?.query ?? '');
-  const [search, setSearch] = React.useState(
-    initialSessionDraft?.query && !isRepositoryAddressCandidate(initialSessionDraft.query)
-      ? initialSessionDraft.query.trim()
-      : '',
-  );
-  const registrySearch = React.useMemo(() => createAdvancedDebounce(setSearch,
+  const [settledQuery, setSettledQuery] = React.useState(initialSessionDraft?.query.trim() ?? '');
+  const typedRepositoryName = readRepositoryAddressName(query);
+  const settledRepositoryName = readRepositoryAddressName(settledQuery);
+  const search = typedRepositoryName || settledRepositoryName || isRepositoryAddressCandidate(query)
+    || isRepositoryAddressCandidate(settledQuery) ? '' : settledQuery;
+  const addressedRepository = typedRepositoryName ? settledRepositoryName ?? '' : '';
+  const registrySearch = React.useMemo(() => createAdvancedDebounce(setSettledQuery,
     { delay: REGISTRY_SEARCH_PAUSE_MS, immediateCount: 0 }), []);
   React.useEffect(() => registrySearch.cancel, [registrySearch]);
-  // Your code → a pasted link to a repository that is not a Project here yet (P30-R21: carried as a draft operand until final review).
+  // Your code → a listed or pasted repository that is not a Project here yet (P30-R21: carried as a draft operand until final review).
   const [pastedRepository, setPastedRepository] = React.useState<ProjectSourceRepositorySelectorV1 | null>(null);
   const changeQuery = React.useCallback((next: string) => {
     userInteractedRef.current = true;
     setQuery(next);
-    // The pasted repository is the field's own reading: other text withdraws it until that text is read in turn.
-    setPastedRepository(null);
-    const term = isRepositoryAddressCandidate(next) ? '' : next.trim();
+    // A pasted repository is the field's own reading: other text withdraws it until that text is read in turn. One
+    // chosen from the list stands while the person searches on.
+    if (isRepositoryAddressCandidate(query) || isRepositoryAddressCandidate(next)) setPastedRepository(null);
+    const term = next.trim();
     if (term) registrySearch.debounced(term);
     else {
       registrySearch.cancel();
-      setSearch('');
+      setSettledQuery('');
     }
-  }, [registrySearch]);
+  }, [query, registrySearch]);
   const startsWithRailpack = Boolean(props.prepareRailpack && props.projectSourceId);
   const [incomingSuggestionRoute] = React.useState(() => props.suggestion
     ? readDeploySuggestionRoute(props.suggestion.recommendation, props.suggestion.catalog) : null);
@@ -304,7 +310,6 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     useDeploymentStarterList(
       { query: search, scope: scope ?? undefined },
       { presented: (step === 'start' || resolvingStarter) && scope !== null },
-      machines.length > 0,
     );
   // Describe your app (journey-deploy S1/S2/S!): the suggestion owner's last report, and the setup the person chose.
   const auto = useNewAppAutoSuggestions({ serverId: scope?.serverId ?? null, active: step === 'auto',
@@ -334,9 +339,12 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       ? { kind: 'catalogApp', app: incomingSuggestionRoute.app, targetId: incomingSuggestionRoute.targetId }
       : null);
   const [deployFrame, setDeployFrame] = React.useState<DeploymentDraftFrame | null>(null);
-  const leaveDeploy = React.useCallback(() => {
+  const [deployGeneration, setDeployGeneration] = React.useState(0);
+  // Back to the source step keeps the draft mounted out of sight, so choosing the same source again continues with every
+  // entered value; its last frame is what says there is one.
+  const leaveDeploy = React.useCallback((kept: boolean) => {
     setStep(deploySource?.kind === 'catalogApp' && deploySource.targetId ? 'auto' : 'start');
-    setDeployFrame(null);
+    if (!kept) setDeployFrame(null);
   }, [deploySource]);
   const [footerLogOutlet] = React.useState(createHappierNodeOutlet);
   const deploySteps = React.useMemo(() => ({
@@ -345,10 +353,13 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     ...(dialog ? { footerLogOutlet } : {}),
   }), [dialog, footerLogOutlet, leaveDeploy]);
   const startDeploy = React.useCallback((next: NewAppDeploySource) => {
-    setDeploySource(next);
-    setDeployFrame(null);
+    if (deployFrame === null || retainDeep(deploySource, next) !== deploySource) {
+      setDeploySource(next);
+      setDeployFrame(null);
+      setDeployGeneration((current) => current + 1);
+    }
     setStep('deploy');
-  }, []);
+  }, [deployFrame, deploySource]);
   const chooseCode = React.useCallback((next: Pick<ProjectSourceV1, 'id' | 'name'> | null) => {
     userInteractedRef.current = true;
     setCodeSource(next);
@@ -403,20 +414,28 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     { query: search, scope: scope ?? undefined },
     { presented: step === 'start' && scope !== null },
   );
+  const repositoryApps = useAppList(
+    { query: addressedRepository, scope: scope ?? undefined },
+    { presented: step === 'start' && scope !== null && addressedRepository !== '' },
+  );
   // Keep the selected version if the catalog refreshes or the draft is reopened.
-  const [chosenCatalogApp, setChosenCatalogApp] = React.useState<RegistryCatalogItemSummary | null>(props.catalogApp ?? initialSessionDraft?.catalogApp ?? null);
+  const [catalogChoice, setCatalogChoice] = React.useState<StoreAppChoice | null>(() => {
+    const item = props.catalogApp ?? initialSessionDraft?.catalogApp;
+    return item ? { item } : null;
+  });
+  const chosenCatalogApp = catalogChoice?.item;
   React.useEffect(() => {
-    if (!draftScopeKey || hasExplicitEntry || restoredDraftScopeRef.current !== null || userInteractedRef.current) return;
+    if (!draftScopeKey || restoredDraftScopeRef.current !== null || userInteractedRef.current) return;
     restoredDraftScopeRef.current = draftScopeKey;
     const saved = readNewAppSessionDraft(draftScopeKey);
     if (!saved) return;
     setRestoredFromClosed(true);
     setQuery(saved.query);
-    setSearch(saved.query && !isRepositoryAddressCandidate(saved.query) ? saved.query.trim() : '');
+    setSettledQuery(saved.query.trim());
     setCodeSource(saved.codeSource);
     setDoor(saved.door);
-    setChosenCatalogApp(saved.catalogApp ?? null);
-  }, [draftScopeKey, hasExplicitEntry]);
+    setCatalogChoice(saved.catalogApp ? { item: saved.catalogApp } : null);
+  }, [draftScopeKey]);
   // Back from the chooser the chosen tile is brought into view: on a phone the catalog sits below the fold.
   const [revealChosenApp, setRevealChosenApp] = React.useState(0);
   const bodyScrollRef = React.useRef<ScrollView>(null);
@@ -431,13 +450,17 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   }, [revealChosenApp, scrollSource, reducedMotion]);
   const catalogApps = React.useMemo(() => {
     // Only two show, so the app that is called what was searched for leads, as in the Store's own search.
-    const first = rankByTitleMatch(appCatalog.items, search).slice(0, CATALOG_TILES);
+    // The app a pasted repository is leads the same way; the others stay, so a repository no app has empties nothing.
+    const named = addressedRepository ? rankByTitleMatch(repositoryApps.items, addressedRepository) : [];
+    const namedDoors = new Set(named.map(catalogDoor));
+    const first = [...named, ...rankByTitleMatch(appCatalog.items, search).filter(item => !namedDoors.has(catalogDoor(item)))]
+      .slice(0, CATALOG_TILES);
     if (!chosenCatalogApp || catalogDoor(chosenCatalogApp) !== door) return first;
     const index = first.findIndex((item) => catalogDoor(item) === door);
     if (index < 0) return [chosenCatalogApp, ...first.slice(0, CATALOG_TILES - 1)];
     first[index] = chosenCatalogApp;
     return first;
-  }, [appCatalog.items, search, chosenCatalogApp, door]);
+  }, [appCatalog.items, repositoryApps.items, addressedRepository, search, chosenCatalogApp, door]);
   const builtOptions = React.useMemo((): Array<HappierRadioChoiceOption<Door>> => [
     {
       id: 'built:image',
@@ -585,7 +608,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
 
   // Already built and a catalog app continue in this flow's deploy steps, whose draft asks for the Project (journey-deploy
   // imgCfg, catWhere); a catalog app picked here takes the same source as a suggested one. Browse steps aside first.
-  const continueThroughDoor = (chosen: Door) => {
+  const continueThroughDoor = async (chosen: Door) => {
     if (!scope) return;
     if (chosen === 'describe') {
       setStep('auto');
@@ -607,6 +630,20 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     }
     const item = catalogApps.find((candidate) => catalogDoor(candidate) === chosen);
     if (!item) return;
+    if (catalogChoice?.item === item && catalogChoice.corrected) {
+      const { ready, lifetime } = catalogChoice.corrected;
+      const { showStoreAppPreparation } = await import('@/components/store/StoreAppPreparation');
+      if (!lifetime.isCurrent()) return;
+      showStoreAppPreparation({
+        ready, lifetime, name: item.title, initialMachine: storeMachine,
+        initialProjectSourceId: props.projectSourceId ?? undefined,
+        onCreated: () => {
+          latestSessionDraftRef.current.skipSave = true;
+          stepAside();
+        },
+      });
+      return;
+    }
     startDeploy(catalogDeploySource(item));
   };
   // The Store reads the person's sources through this one: the form's own proposal counts only when they hold it.
@@ -621,9 +658,9 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       machine: storeMachine,
       scope,
       lifetime,
-      onChoose: (item) => {
-        setChosenCatalogApp(item);
-        chooseDoor(catalogDoor(item));
+      onChoose: (choice) => {
+        setCatalogChoice(choice);
+        chooseDoor(catalogDoor(choice.item));
         setRevealChosenApp((count) => count + 1);
       },
     });
@@ -639,12 +676,19 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     await presentConnectSheet({ scope, service, intent: 'link' });
     forge.recheck();
   }, [forge.recheck, scope]);
-  const connectGithub = React.useCallback(() => {
-    void connectForge(GITHUB_SERVICE);
-  }, [connectForge]);
+  const profileMatchesHome = useStorage((state) => scope !== null && areServerAccountScopesEqual(state.profileScope, scope), PROFILE_SCOPE_KEYS);
   // Start offers GitHub from the Account's own profile; a sign-in that is only on a Machine still sees the offer (f-b4).
-  const githubMissing = useStorage((state) => scope !== null && areServerAccountScopesEqual(state.profileScope, scope)
-    && !holdsConnectedAccountForService(state.profile.connectedAccountsV4 ?? [], GITHUB_SERVICE), CONNECTED_ACCOUNT_KEYS);
+  const github = useGithubRepositories(scope, { profileMatchesTarget: profileMatchesHome, presented: step === 'start',
+    searching: query.trim().length > 0 && !isRepositoryAddressCandidate(query) });
+  const connectGithub = React.useCallback(async () => {
+    const { presentConnectSheet } = await import('@/components/settings/connectedServices/setup/ConnectedServiceSetupModal');
+    // The account is for this person's repositories, not for an agent: the sheet says so and leads with GitHub's own
+    // method, never an agent's device sign-in, which GitHub lets read public repositories only. Every saved account
+    // that can list is already listed here, so only a new sign-in helps.
+    await presentConnectSheet({ scope, service: GITHUB_SERVICE, intent: 'add', methodOrder: 'declaredDefault',
+      reason: t('newApp.connectGithubTitle') });
+    forge.recheck();
+  }, [forge.recheck, scope]);
   // Code lives on · <forge> · owner/name · Private (journey-deploy F5). The forge is a choice only when more than one fits.
   const forgeTitle = forge.forges.find((candidate) => candidate.providerKind === forge.chosen)?.title
     ?? (owner.kind === 'ready' ? owner.target.provider.displayName : owner.kind === 'loading' ? null : owner.providerName)
@@ -721,16 +765,16 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   );
 
   const submit = React.useCallback(async (retry = false) => {
-    const reviewedInput = retry ? submittedInput.current ?? input : input;
-    if (!reviewedInput || !scope || !lifetime || !lifetime.isCurrent()) return;
-    const actionInput = retry && (create?.kind === 'failed' || create?.kind === 'outcomeUnknown') && create.resume
-      ? { ...reviewedInput, resume: create.resume }
-      : reviewedInput;
+    const receiptRetry = retry ? starterReceipt?.retry : undefined;
+    const reviewedInput = receiptRetry ? null : retry ? submittedInput.current ?? input : input;
+    if ((!reviewedInput && !receiptRetry) || !scope || !lifetime || !lifetime.isCurrent()) return;
+    const resume = retry && (create?.kind === 'failed' || create?.kind === 'outcomeUnknown') ? create.resume : undefined;
+    const actionInput = reviewedInput && resume ? { ...reviewedInput, resume } : reviewedInput;
     // A visible retry keeps the submitted operands, including an earlier continuation after transport failure.
     submittedInput.current = actionInput;
     setStep('create');
     setCreate({ kind: 'running' });
-    if (suggestion) {
+    if (suggestion && actionInput) {
       const { serverId: _serverId, starterId: _starterId, source: _source, description: submittedDescription, ...createInput } = actionInput;
       // The reviewed setup names the forge the person kept.
       const applied = await applyDeploySuggestion({ serverId: scope.serverId,
@@ -753,6 +797,9 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       } else if (settled.kind === 'needsAnotherName') setStep('describe');
       return;
     }
+    const invocation = receiptRetry ?? actionInput;
+    if (!invocation) return;
+    const acknowledgedResume = actionInput?.resume ?? resume;
     let outcome: StarterCreateOutcome;
     try {
       const execute = createFrontDoorUiActionExecutor(undefined, {
@@ -761,8 +808,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       });
       // This review is the Action's designed confirmation (uiConfirmation: 'direct').
       outcome = readStarterCreateOutcome(
-        await execute(CREATE_ACTION, actionInput, { confirmed: true }),
-        actionInput.resume,
+        await execute(CREATE_ACTION, invocation, { confirmed: true }),
+        acknowledgedResume,
       );
     } catch (error) {
       const code =
@@ -772,7 +819,10 @@ export const NewAppScreen = React.memo(function NewAppScreen(
         typeof error.code === 'string'
           ? error.code
           : 'starter_create_failed';
-      outcome = readStarterCreateOutcome({ kind: 'failed', code }, actionInput.resume);
+      outcome = readStarterCreateOutcome({ kind: 'failed', code }, acknowledgedResume);
+      if (receiptRetry && outcome.kind === 'failed' && (code === 'target_unavailable' || isMachineUnreachableFailureCode(code))) {
+        outcome = { ...outcome, remediation: t('newSession.machineOfflineInlineTitle') };
+      }
     }
     setCreate(outcome);
     if (outcome.kind === 'needsScmAccount') {
@@ -782,7 +832,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     }
     if (outcome.kind === 'needsAnotherName') setStep('describe');
     if (outcome.kind === 'created') settleCreated(outcome, await startSession(outcome, lifetime));
-  }, [create, forge.markNeedsAccount, input, lifetime, scope, settleCreated, startSession, suggestion]);
+  }, [create, forge.markNeedsAccount, input, lifetime, scope, settleCreated, startSession, starterReceipt, suggestion]);
 
   // Use this setup (journey-deploy F4): the suggestion owner routes it. A starter continues in this flow's review, which
   // creates through the owner with the plan brief; a catalog app continues in this dialog's Where it runs.
@@ -817,7 +867,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       // With nowhere to go back to, a page's arrow leaves: what was saved or started stays.
       if (deployFrame?.canGoBack === false) close();
       else if (deployFrame) deployFrame.back();
-      else leaveDeploy();
+      else leaveDeploy(false);
     }
     // A setup chosen from the suggestions goes back to those cards, kept; a starter picked by hand, to the source step.
     else if (step === 'describe') setStep(suggestion ? 'auto' : 'start');
@@ -885,8 +935,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
               return;
             }
             if (door !== null) {
-              continueThroughDoor(door);
-              return;
+              return continueThroughDoor(door);
             }
             if (projectCheckoutSelected && scopedCheckout) {
               startDeploy({
@@ -932,7 +981,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
           && (submittedInput.current || input))
           ? {
               title: t('newApp.retry'),
-              disabled: !submittedInput.current && !input,
+              disabled: !starterReceipt?.retry && !submittedInput.current && !input,
               onPress: () => {
                 void submit(true);
               },
@@ -985,13 +1034,20 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     (step === 'create' && (create?.kind === 'failed' || create?.kind === 'outcomeUnknown'))
   );
   // The step's quieter ways out, before Back and the primary (lab autoThink: Stop · Close; autoNoAgent: Choose a starter myself).
+  const suggestAgain = useEventCallback(() => {
+    const note = adjustNote.trim();
+    if (!note) return;
+    setAdjusting(false);
+    setAdjustNote('');
+    auto.suggestAgain(note);
+  });
   const autoStop = auto.view.kind === 'working' ? (typeof auto.view.stop === 'object' ? 'refused' : auto.view.stop) : null;
   const autoSecondary: ReadonlyArray<Readonly<{ title: string; testID: string; onPress: () => void; loading?: boolean; disabled?: boolean }>> | null =
     step !== 'auto' || addingMachine ? null
     : adjustingNow ? [
         { title: t('common.back'), testID: 'newApp.auto.adjustBack', onPress: () => setAdjusting(false) },
         { title: t('newApp.auto.suggestAgain'), testID: 'newApp.auto.suggestAgain', disabled: !adjustNote.trim() || !auto.runnerReady,
-          onPress: () => { const note = adjustNote.trim(); if (!note) return; setAdjusting(false); setAdjustNote(''); auto.suggestAgain(note); } },
+          onPress: suggestAgain },
       ]
     : autoKind === 'recommendations' ? [{ title: t('newApp.auto.adjust'), testID: 'newApp.auto.adjust', disabled: auto.chosen === null,
         onPress: () => setAdjusting(true) }]
@@ -1066,7 +1122,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
               value={codeSourceId} onChange={chooseCode} columns={columns}
               chosenRepository={pastedRepository} onChooseRepository={choosePastedRepository}
               query={query} onQueryChange={changeQuery} machineMissingSaid={starterState === 'needsMachine'}
-              showConnectGithub={githubMissing} onConnectGithub={connectGithub} />
+              github={github} showConnectGithub={github.needsAccount} onConnectGithub={() => { void connectGithub(); }} />
           </View>
         ) : null}
         {/* A person's own code comes before the catalog, also when none of it is here yet. */}
@@ -1109,7 +1165,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
                     accessibilityLabel={t('newApp.fromCatalog')}
                     value={door}
                     onChange={(next) => {
-                      setChosenCatalogApp(catalogApps.find((item) => catalogDoor(item) === next) ?? null);
+                      const item = catalogApps.find((candidate) => catalogDoor(candidate) === next);
+                      if (item !== catalogChoice?.item) setCatalogChoice(item ? { item } : null);
                       chooseDoor(next);
                     }}
                     options={catalogOptions}
@@ -1122,8 +1179,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
         })()}
         {/* Something new or already built: Describe your app (it suggests a starter), an image, a Compose file or a
             folder. Starters themselves are one press away (All starters) or found by the step's search. */}
-        {/* All starters leaves the step for the Store's starter kind; with nothing there (no Machine online, or none
-            listed) it would open an empty page, so the cause line below stands alone (DESIGN-ACCEPT-OWNED-1202 §1). */}
+        {/* When the catalog is empty or requires a Machine, the cause line takes the place of All starters
+            (DESIGN-ACCEPT-OWNED-1202 §1). */}
         <ItemGroup testID="newApp.other" surface="none" title={t('newApp.startNew')}
           action={starterState === 'needsMachine' || starterState === 'empty' ? undefined
             : <TextLinkButton testID="newApp.allStarters" size="meta" label={t('newApp.allStarters')} onPress={browseStarters} />}>
@@ -1148,9 +1205,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
             {searchingStarters && starterState === 'loading' ? (
               <SurfaceStateCard testID="newApp.loading" kind="loading" layout="inline" title={t('common.loading')} />
             ) : null}
-            {/* One cause, one line: starters are read on a Machine, so a person without one online is offered the
-                Add a computer flow that keeps this draft, instead of one Retry card per source. These cause lines stand at
-                rest too: they say why All starters and the search have nothing to offer. */}
+            {/* When the catalog requires a Machine, offer the Add a computer flow that keeps this draft. */}
             {starterState === 'needsMachine' ? (
               <SurfaceStateCard
                 testID="newApp.needsMachine"
@@ -1205,15 +1260,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       : name && handoffPhase === 'deploying' ? t('newApp.deploy.liveDeploying', { name }) : t('newApp.title'));
     // A Compose, image or catalog run has no branch to say in its lead, so its head says what went where instead (R5 D3).
     const bandSubtitle = runHead?.lead ?? deployFrame?.route ?? '';
-    body = (
-      <View testID="newApp.deploy">
-        {header(deployHandedOff ? bandTitle : title, deployHandedOff ? bandSubtitle : heroDescription)}
-        <React.Suspense fallback={<SurfaceStateCard kind="loading" layout="inline" title={t('common.loading')} />}>
-          <NewAppDeploySteps serverId={lifetime.scope.serverId} lifetime={lifetime} source={deploySource} machine={scopedMachine}
-            projectSourceId={props.projectSourceId ?? null} phone={phone} steps={deploySteps} setupActive={deployStep === 'configure'} onLeave={stepAside} />
-        </React.Suspense>
-      </View>
-    );
+    body = header(deployHandedOff ? bandTitle : title, deployHandedOff ? bandSubtitle : heroDescription);
   } else if (step === 'auto') {
     const recommending = auto.view.kind === 'recommendations';
     const chosenCard = auto.view.kind === 'recommendations' ? auto.view.cards.find((card) => card.id === auto.chosenCardId) ?? null : null;
@@ -1241,7 +1288,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
             chosenCardId={auto.chosenCardId}
             onChooseCard={auto.chooseCard}
             onEditDescription={auto.backToDescription}
-            onTryAgain={auto.suggest}
+            onTryAgain={auto.retry}
             onChooseStarter={back}
             onQuestionState={setQuestionAnswers}
             phone={phone}
@@ -1423,6 +1470,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
             tone="warning"
             placement="page-section"
             title={t('newApp.outcomeUnknown')}
+            description={create.directory}
             action={
               create.repositoryUrl
                 ? {
@@ -1439,6 +1487,22 @@ export const NewAppScreen = React.memo(function NewAppScreen(
             <NewAppMakingSteps opening={madeAndOpening} codeLivesOn={owner.kind === 'ready' ? codeLivesOnLine : null} />
           </React.Suspense>
         )}
+      </>
+    );
+  }
+
+  const deployShown = step === 'deploy';
+  if (deploySource && lifetime && (deployShown || deployFrame !== null)) {
+    body = (
+      <>
+        {deployShown ? null : body}
+        <View key="deploy" testID={deployShown ? 'newApp.deploy' : undefined} style={deployShown ? undefined : styles.deployKept}>
+          {deployShown ? body : null}
+          <React.Suspense fallback={<SurfaceStateCard kind="loading" layout="inline" title={t('common.loading')} />}>
+            <NewAppDeploySteps key={deployGeneration} serverId={lifetime.scope.serverId} lifetime={lifetime} source={deploySource} machine={scopedMachine}
+              projectSourceId={props.projectSourceId ?? null} phone={phone} steps={deploySteps} setupActive={deployStep === 'configure'} onLeave={stepAside} />
+          </React.Suspense>
+        </View>
       </>
     );
   }
@@ -1472,7 +1536,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   }>({ scopeKey: draftScopeKey, skipSave: false, query, codeSource, door });
   latestSessionDraftRef.current = {
     scopeKey: draftScopeKey,
-    skipSave: deployHandedOff || Boolean(deployFrame?.savedNote) || create?.kind === 'projectReady',
+    skipSave: deployHandedOff || (deployStep !== null && Boolean(deployFrame?.savedNote)) || create?.kind === 'projectReady',
     query,
     codeSource,
     door,
@@ -1498,11 +1562,11 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     registrySearch.cancel();
     setRestoredFromClosed(false);
     setQuery('');
-    setSearch('');
+    setSettledQuery('');
     setProjectCheckoutSelected(false);
     setCodeSource(null);
     setDoor(null);
-    setChosenCatalogApp(null);
+    setCatalogChoice(null);
     setPastedRepository(null);
     setPickedStarter(null);
     setAppliedSuggestion(null);
@@ -1701,11 +1765,12 @@ function NewAppCatalogReadFailure(props: Readonly<{
   testID: string;
 }>) {
   const { read } = props;
-  // The listing already carries the failing source's name. The rows it still serves take precedence over empty-state copy.
+  // The listing already carries the failing source's name. Rows it still shows aren't hidden, and with none there is no
+  // "everything else" beside the line either, so the line never adds that note.
   if (read.loading) return null;
   const failures = read.sourceFailures.map(failure => ({ key: failure.sourceId,
     ...registrySourceFailureLine(failure, failure.sourceTitle ?? t('capabilities.store.unnamedCatalog')), onRetry: failure.onRetry }));
-  if (failures.length > 0) return <RegistrySourcesUnavailable size="line" failures={failures} showHiddenNote={!props.hasVisibleItems}
+  if (failures.length > 0) return <RegistrySourcesUnavailable size="line" failures={failures} showHiddenNote={false}
     testID={failures.length === 1 ? `${props.testID}:${failures[0]!.key}` : props.testID} />;
   // A failed refresh over items still shown hides nothing: the line would say their items are hidden above them
   // (PAGE-ACCEPT-176 R3-D3). The Store keeps the refresh failure and its Retry; here the tiles stand.
@@ -1760,6 +1825,7 @@ function NewAppStepHeading(props: Readonly<{ title: string; description: string 
 const styles = StyleSheet.create((theme) => ({
   stepHeading: { gap: theme.space.s4 },
   root: { flex: 1 },
+  deployKept: { display: 'none' },
   list: { flex: 1 },
   // The line stands on the section titles' edge, as the lab's callout does.
   haveCode: {

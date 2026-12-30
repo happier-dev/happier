@@ -25,9 +25,10 @@ import { captureSessionReactionAccountLifetime, clearSessionMessageReactions, pu
     readSessionMessageReactions, readSessionMessageReactionState } from '@/sync/api/session/sessionMessageReactions';
 import { buildNewSessionFromSocketUpdate } from '@/sync/engine/sessions/syncSessions';
 import { getSavedSecretCatalogSnapshot } from '@/sync/store/settings/savedSecretCatalogSnapshot';
-import { fetchAndApplyArtifactsList } from '@/sync/engine/artifacts/syncArtifacts';
+import { fetchAndApplyArtifactChanges, fetchAndApplyArtifactsList } from '@/sync/engine/artifacts/syncArtifacts';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { readHomeTransportFailure } from '@/sync/http/client';
 import { ArtifactEncryption } from './artifactEncryption';
 import { Encryption } from './encryption';
 import { resolveScopedAccountEncryption } from './scopedAccountEncryption';
@@ -162,12 +163,20 @@ it('opens earlier Documents on the next read after the history could not be fetc
         const encryption = await resolveScopedAccountEncryption({ serverId: home.id, serverUrl: url, credentials });
         if (!encryption) throw new Error('Expected the signed-in Account reader');
         const rows = new Map<string, DecryptedArtifact>();
+        // The whole list keeps a device checkpoint; an unchanged Home must still open the rows it left locked.
         const readList = () => fetchAndApplyArtifactsList({
-            credentials, request, encryption, artifactDataKeys: new Map(), kinds: [PROMPT_DOC_ARTIFACT_KIND_V2],
+            credentials, encryption, artifactDataKeys: new Map(), inventoryScope: { serverId: home.id, accountId },
+            request: async (path, init) => path === '/v2/cursor'
+                ? new Response(JSON.stringify({ cursor: 10, changesFloor: 0 })) : await request(path, init),
             applyArtifacts: artifacts => artifacts.forEach(row => rows.set(row.id, row)),
         });
         await expect(readList()).rejects.toMatchObject({ code: 'encryption-material-unavailable' });
-        await expect(readList()).rejects.toBeInstanceOf(Error);
+        expect(rows.get('older-document-a')).toMatchObject({ isDecrypted: false });
+        // A read by id has no later walk of its own: it fails and leaves the shown row for its caller to ask again.
+        await expect(fetchAndApplyArtifactChanges({ credentials, encryption, request, artifactIds: ['older-document-a'],
+            artifactDataKeys: new Map(), getCurrentArtifacts: () => Object.fromEntries(rows),
+            applyArtifacts: () => { throw new Error('must not publish'); }, deleteArtifact: () => undefined,
+        })).rejects.toSatisfy(error => readHomeTransportFailure(error) !== null);
         await readList();
         expect(requests.filter(path => path === ACCOUNT_RECOVERY_HISTORY_PATH_V1)).toHaveLength(3);
         expect(rows.get('older-document-a')).toMatchObject({ title: 'Earlier notes A', isDecrypted: true });

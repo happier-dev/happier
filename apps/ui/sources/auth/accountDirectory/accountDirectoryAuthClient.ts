@@ -23,6 +23,7 @@ import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { encodeHex } from '@/encryption/hex';
 import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
 import { finalizeKeyedExternalOAuth } from '@/auth/flows/finalizeKeyedExternalOAuth';
+import { buildContentKeyBinding } from '@/auth/oauth/contentKeyBinding';
 import { canonicalizeKeyChallengeV2AudienceOrigin } from '@happier-dev/protocol/auth/keyChallenge';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { createAccountServiceReturn } from './accountDirectoryNavigation';
@@ -96,6 +97,8 @@ export type AccountDirectoryKeyLoginInput = Readonly<{
     /** Present when the entered recovery key replaced an earlier one: it names the existing Account. */
     locator?: Uint8Array;
     signal?: AbortSignal;
+    /** Provisioning has issued an Account token. Local sign-in custody still has to finish. */
+    onAccountProvisioned?: () => void;
     verifiedServerFeaturesSnapshot: ServerFeaturesSnapshot & { status: 'ready' };
 }> & AccountDirectoryAuthTransport;
 
@@ -111,6 +114,8 @@ export type AccountDirectoryOAuthExchangeInput = Readonly<{
     pendingKey: string;
     mode: string | null;
     pending: PendingAccountDirectoryAuth | null;
+    username?: string;
+    provisioningMode?: 'plain' | 'e2ee';
     termsAcceptance?: { version: typeof HAPPIER_CLOUD_TERMS_VERSION };
     /** Non-secret presentation boundary: cancellation is no longer clean once credential persistence starts. */
     onCredentialCommitStarted?: () => void;
@@ -140,6 +145,7 @@ export type AccountDirectoryAuthMethodDiscovery = Readonly<{
     preferredProvisionProviderId: string | null;
     authenticationCatalog: ProjectedAuthenticationCatalog;
     authenticationActions: readonly AccountDirectoryAuthenticationAction[];
+    automaticAuthenticationAction?: AccountDirectoryAuthenticationAction;
     accountServiceDisplayName: string | null;
     /** Exact endpoint observation reused by key authentication to avoid a second discovery probe. */
     snapshot: ServerFeaturesSnapshot & { status: 'ready' };
@@ -152,6 +158,7 @@ export type AccountDirectoryAuthenticationAction = Readonly<{
         | Readonly<{ kind: 'generated_key' }>
         | Readonly<{ kind: 'key_entry' }>
         | AccountServiceEmailPasswordExecution
+        | Extract<HomeAuthenticationAction['execution'], { kind: 'mtls' }>
         | Readonly<{ kind: 'oauth'; providerId: string; mode: 'keyed' | 'keyless' }>;
 }>;
 
@@ -177,7 +184,14 @@ export type AccountServiceEmailPasswordExecution = Readonly<{
 function selectAccountServiceAuthenticationActions(
     actions: readonly HomeAuthenticationAction[],
     snapshot: ServerFeaturesSnapshot & { status: 'ready' },
+    sameServiceHome = false,
 ): readonly AccountDirectoryAuthenticationAction[] {
+    // When the Home advertises both signup actions, the keyless return can
+    // finish either one after the callback applies the Home policy.
+    const providersWithKeylessSignup = new Set(sameServiceHome ? actions.flatMap(({ action, execution }) => (
+        action.id === 'provision' && execution.kind === 'oauth' && execution.mode === 'keyless'
+            ? [execution.providerId] : []
+    )) : []);
     return actions.flatMap(({ method, action, execution }): AccountDirectoryAuthenticationAction[] => {
         if (execution.kind === 'generated_key' || execution.kind === 'key_entry') {
             return snapshot.features.capabilities.auth.keyChallenge.v2 === true
@@ -188,7 +202,9 @@ function selectAccountServiceAuthenticationActions(
             if (execution.action === 'connect') return [];
             return [{ method, action, execution: { ...execution, action: execution.action } }];
         }
+        if (execution.kind === 'mtls') return action.id === 'login' || action.id === 'provision' ? [{ method, action, execution }] : [];
         if (execution.kind !== 'oauth') return [];
+        if (action.id === 'provision' && execution.mode === 'keyed' && providersWithKeylessSignup.has(execution.providerId)) return [];
         return [{ method, action, execution }];
     });
 }
@@ -329,10 +345,16 @@ function buildSupportedDiscoveryFromAuthEntry(
     );
     if (!serverIdentityId || !canonicalServerUrl) return null;
     const projected = projectAuthEntryMethodCapabilities(projection);
-    const authenticationActions = selectAccountServiceAuthenticationActions(projected.authenticationActions, snapshot);
+    const authenticationActions = selectAccountServiceAuthenticationActions(
+        projected.authenticationActions, snapshot, projection.signInService?.mode === 'self',
+    );
     const oauthProviderIds = [...new Set(authenticationActions.flatMap(({ execution }) => (
         execution.kind === 'oauth' ? [execution.providerId] : []
     )))];
+    const automaticAuthenticationAction = authenticationActions.find(({ method, action, execution }) =>
+        execution.kind === 'mtls' && action.id === 'login'
+        && method === projected.automaticAuthenticationAction?.method && action === projected.automaticAuthenticationAction.action,
+    );
     const preferredProvision = authenticationActions.find(({ action, execution }) => (
         action.id === 'provision' && execution.kind === 'oauth'
     ))?.execution;
@@ -348,13 +370,14 @@ function buildSupportedDiscoveryFromAuthEntry(
             : null,
         authenticationCatalog: projected.catalog,
         authenticationActions,
+        ...(automaticAuthenticationAction ? { automaticAuthenticationAction } : {}),
         accountServiceDisplayName: snapshot.features.accountServicePresentation?.displayName ?? null,
         snapshot,
     };
 }
 
 /** Every Account-service contact admits its explicit endpoint through the machine policy owner. */
-async function resolveAccountServiceContactEndpoint(rawEndpoint: string): Promise<string | null> {
+export async function resolveAccountServiceContactEndpoint(rawEndpoint: string): Promise<string | null> {
     await initializeMobileOrganizationPolicy();
     const endpoint = normalizeAccountDirectoryEndpoint(rawEndpoint);
     assertOrganizationPolicyEndpointAllowed(readOrganizationPolicy(), 'accountService', endpoint ?? '');
@@ -446,12 +469,46 @@ export async function acquireAccountServiceAuthTransport(
         serverIdentityId: string;
         canonicalServerUrl: string;
         savedAddress?: string;
+        endpoint?: string;
         signal?: AbortSignal;
         certificateScope?: 'home' | 'accountService';
     }>,
     transport?: AccountDirectoryAuthTransport,
 ): Promise<Readonly<{ transport: AccountDirectoryAuthTransport; close: () => Promise<void> }>> {
-    return acquireHomeAuthenticationTransport({ ...target, certificateScope: target.certificateScope ?? 'accountService' }, transport);
+    return acquireHomeAuthenticationTransport({
+        ...target, fallbackAddress: target.endpoint, certificateScope: target.certificateScope ?? 'accountService',
+    }, transport);
+}
+
+export async function completeAccountServiceCredential(
+    pending: PendingAccountDirectoryAuth,
+    token: string,
+    provisionedKey?: Uint8Array,
+    signal?: AbortSignal,
+): Promise<AccountDirectoryOAuthExchangeResult> {
+    const destination = createAccountServiceReturn(pending);
+    if (!destination) return { kind: 'failed', code: 'invalid-pending', retryable: false, accountCredentialCommitted: false };
+    const credentialCommit = await TokenStorage.commitAccountDirectoryOAuthCredential({
+        expectedPending: pending,
+        credentials: { token },
+        retention: provisionedKey
+            ? deriveAccountDirectoryCredentialRetention({ token, secret: encodeBase64(provisionedKey, 'base64url') })
+            : undefined,
+    });
+    if (credentialCommit.kind !== 'committed') return {
+        kind: 'failed', retryable: false,
+        code: credentialCommit.kind === 'custody_lost' ? 'invalid-pending' : 'credential-storage-failed',
+        accountCredentialCommitted: credentialCommit.kind === 'storage_failed' && credentialCommit.accountCredentialCommitted,
+    };
+    const recorded = await TokenStorage.recordAccountDirectoryOAuthReturn({
+        endpoint: pending.endpoint, serverIdentityId: pending.serverIdentityId, canonicalServerUrl: pending.canonicalServerUrl,
+        entryIntent: pending.entryIntent, returnTo: destination.pathname, signInProviderId: pending.provider,
+        ...(pending.accountEntryReturnTo ? { accountEntryReturnTo: pending.accountEntryReturnTo } : {}),
+        ...(provisionedKey ? { keyAuthSecret: provisionedKey } : {}),
+    }, { expectedCredentialToken: token });
+    if (!recorded) return { kind: 'failed', code: 'invalid-pending', retryable: false, accountCredentialCommitted: true };
+    if (signal?.aborted) return { kind: 'cancelled', accountCredentialCommitted: true };
+    return { kind: 'authenticated', destination };
 }
 
 async function commitAccountDirectoryCredentials(
@@ -467,7 +524,7 @@ async function commitAccountDirectoryCredentials(
 }
 
 /** Retain the Account openers with local Directory custody. Transport uses only the bearer. */
-function deriveAccountDirectoryCredentialRetention(
+export function deriveAccountDirectoryCredentialRetention(
     credentials: AuthCredentials,
 ): AccountDirectoryCredentialRetention | undefined {
     if (isDataKeyAuthCredentials(credentials)) {
@@ -621,6 +678,7 @@ export const accountDirectoryAuthClient = {
                 ...keyProof,
                 proofSuite: input.action === 'provision' ? 'ed25519' : 'discover',
                 credentialTarget: 'account_directory',
+                ...(input.action === 'provision' ? {} : { requireExistingAccount: true as const }),
             }).catch((error: unknown) => {
                 if (error instanceof HappyError && error.status !== undefined) {
                     const parsed = AccountDirectoryRouteErrorResponseV1Schema.safeParse({ error: error.code });
@@ -631,6 +689,7 @@ export const accountDirectoryAuthClient = {
             if (!isTokenOnlyAuthCredentials(credentials)) {
                 throw new Error('Account Service returned non-Directory credentials');
             }
+            if (input.action === 'provision') input.onAccountProvisioned?.();
             input.signal?.throwIfAborted();
             const account = await readDirectoryAccountForSignIn(createServerFetchAtEndpoint({
                 ...target, credentials, signal: input.signal,
@@ -786,6 +845,8 @@ export const accountDirectoryAuthClient = {
         };
         if (!await ownsCustody()) return failed('invalid-pending');
         let committed = false;
+        let provisionedKey: Uint8Array | undefined;
+        let provisioningUnconfirmed = false;
         let closeTransport = async () => {};
         try {
             const acquired = await acquireAccountServiceAuthTransport({ ...pending, signal: input.signal }, input.transport);
@@ -806,46 +867,79 @@ export const accountDirectoryAuthClient = {
             if (verified.canonicalServerUrl !== canonicalServerUrl) return failed('canonical-url-changed');
             if (verified.capability?.homeDirectory !== true) return failed('service-unavailable');
             input.signal?.throwIfAborted();
-            const request = createServerFetchAtEndpoint({
-                endpointUrl: endpoint, serverId: pending.serverIdentityId, credentials: null, signal: input.signal,
+            const endpointContext = {
+                endpointUrl: endpoint, serverId: pending.serverIdentityId,
                 ...(transport.runtimeOrigin ? { runtimeOrigin: transport.runtimeOrigin } : {}),
                 ...(transport.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
                 ...(transport.certificateEndpoint ? { certificateEndpoint: transport.certificateEndpoint } : {}),
-            });
-            let response: Response;
-            if (pending.mode === 'keyless') {
-                if (!pending.proof) return failed('invalid-pending');
+            };
+            const request = createServerFetchAtEndpoint({ ...endpointContext, credentials: null, signal: input.signal });
+            const finalizePending = {
+                pending: input.pendingKey,
+                ...(pending.proof ? { proof: pending.proof } : {}),
+                ...(input.username ? { username: input.username } : {}),
+                ...(input.termsAcceptance ? { termsAcceptance: input.termsAcceptance } : {}),
+            };
+            const provisionsE2ee = input.provisioningMode === 'e2ee';
+            const generatesSignupKey = pending.mode === 'keyless' && provisionsE2ee;
+            if (pending.mode === 'keyless' && !pending.proof) return failed('invalid-pending');
+            let response: Response | undefined;
+            let body: unknown;
+            if (pending.mode === 'keyless' && !generatesSignupKey) {
                 response = await request(
                     `/v1/auth/external/${encodeURIComponent(input.providerId)}/finalize-keyless`,
                     { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ pending: input.pendingKey, proof: pending.proof,
-                            ...(input.termsAcceptance ? { termsAcceptance: input.termsAcceptance } : {}) }), signal: input.signal },
+                        body: JSON.stringify({ ...finalizePending,
+                            ...(input.provisioningMode === 'plain' ? { provisionPlain: true } : {}) }), signal: input.signal },
                     { includeAuth: false, retry: 'none' },
                 );
+                body = await response.json();
             } else {
                 const origin = canonicalizeKeyChallengeV2AudienceOrigin(canonicalServerUrl);
-                if (!origin || !pending.secret) return failed('invalid-pending');
-                const secret = decodeBase64(pending.secret, 'base64url');
+                if (!origin) return failed('invalid-pending');
+                const secret = generatesSignupKey ? await getRandomBytesAsync(32)
+                    : pending.secret ? decodeBase64(pending.secret, 'base64url') : null;
+                if (!secret) return failed('invalid-pending');
                 try {
                     if (secret.length !== 32) return failed('invalid-pending');
-                    // Directory OAuth start creates an attempt-local key. Existing enrolled
-                    // Accounts use the Directory recovery-key sign-in with their actual key.
                     response = await finalizeKeyedExternalOAuth({
                         providerId: input.providerId,
-                        pending: { pending: input.pendingKey, ...(pending.proof ? { proof: pending.proof } : {}),
-                            ...(input.termsAcceptance ? { termsAcceptance: input.termsAcceptance } : {}) },
+                        pending: {
+                            ...finalizePending,
+                            ...(provisionsE2ee ? await buildContentKeyBinding(secret) : {}),
+                        },
                         secret,
                         expectedAudience: { origin, serverIdentityId: pending.serverIdentityId },
                         credentialKind: 'account_directory', bootstrapping: true,
                         request, ownsCustody, signal: input.signal,
+                        provisioningFinalize: {
+                            request: createServerFetchAtEndpoint({ ...endpointContext, credentials: null }),
+                            endpoint: {
+                                ...endpointContext, addressAnchorUrl: canonicalServerUrl,
+                                serverIdentityId: pending.serverIdentityId, credentialTarget: 'account_directory',
+                            },
+                            onUnconfirmed: async (key) => {
+                                if (!generatesSignupKey) return;
+                                provisioningUnconfirmed = true;
+                                const { discloseUnconfirmedProvisionedRecoveryKey } = await import('@/components/account/auth/completeHomeCredentialAuthentication');
+                                await discloseUnconfirmedProvisionedRecoveryKey(key, {
+                                    kind: 'account_service', serverIdentityId: pending.serverIdentityId,
+                                }, canonicalServerUrl);
+                            },
+                        },
                     });
+                    body = await response.json();
+                    // As with onAccountProvisioned for key signup, take custody before checking for cancellation or saving credentials.
+                    if (response?.ok !== false && body && typeof body === 'object'
+                        && 'accountCreated' in body && body.accountCreated === true) {
+                        provisionedKey = secret;
+                    }
                 } finally {
-                    secret.fill(0);
+                    if (provisionedKey !== secret) secret.fill(0);
                 }
             }
-            const body: unknown = await response.json();
             input.signal?.throwIfAborted();
-            if (!response.ok) {
+            if (response && !response.ok) {
                 const parsed = AccountDirectoryRouteErrorResponseV1Schema.safeParse(body);
                 const error = new AccountDirectoryRequestError(response.status, parsed.success ? parsed.data.error : undefined);
                 if (isAccountDirectoryRelinkConflict(error)) return { kind: 'relink_required', error };
@@ -856,43 +950,32 @@ export const accountDirectoryAuthClient = {
             if (!body || typeof body !== 'object' || !('token' in body) || typeof body.token !== 'string' || !body.token.trim()) {
                 return failed('invalid-response');
             }
+            const token = body.token.trim();
             input.signal?.throwIfAborted();
             input.onCredentialCommitStarted?.();
-            const credentialCommit = await TokenStorage.commitAccountDirectoryOAuthCredential({
-                expectedPending: pending,
-                credentials: { token: body.token.trim() },
-            });
-            if (credentialCommit.kind === 'custody_lost') return failed('invalid-pending');
-            if (credentialCommit.kind === 'storage_failed') {
-                committed = credentialCommit.accountCredentialCommitted;
-                return failed(
-                    'credential-storage-failed',
-                    false,
-                    undefined,
-                    credentialCommit.accountCredentialCommitted,
-                );
-            }
-            committed = true;
-            const keyAuthSecret = pending.mode === 'keyed' && pending.secret ? decodeBase64(pending.secret, 'base64url') : undefined;
-            try {
-                const recorded = await TokenStorage.recordAccountDirectoryOAuthReturn({
-                    endpoint, serverIdentityId: pending.serverIdentityId, canonicalServerUrl,
-                    entryIntent: pending.entryIntent, returnTo: destination.pathname,
-                    signInProviderId: pending.provider,
-                    ...(pending.accountEntryReturnTo ? { accountEntryReturnTo: pending.accountEntryReturnTo } : {}),
-                    ...(keyAuthSecret ? { keyAuthSecret } : {}),
-                }, { expectedCredentialToken: body.token.trim() });
-                if (!recorded) return failed('invalid-pending', false, undefined, true);
-            } finally {
-                keyAuthSecret?.fill(0);
-            }
-            if (input.signal?.aborted) return { kind: 'cancelled', accountCredentialCommitted: true };
-            return { kind: 'authenticated', destination };
+            const result = await completeAccountServiceCredential(pending, token, provisionedKey, input.signal);
+            committed = result.kind === 'authenticated' || ('accountCredentialCommitted' in result && result.accountCredentialCommitted);
+            if (result.kind !== 'authenticated') return result;
+            provisionedKey?.fill(0);
+            provisionedKey = undefined;
+            return result;
         } catch (error) {
             if (input.signal?.aborted) return { kind: 'cancelled', accountCredentialCommitted: committed };
-            return failed('token-exchange-failed', isExplicitlyRetryableError(error), error);
+            return failed('token-exchange-failed', !provisioningUnconfirmed && isExplicitlyRetryableError(error), error);
         } finally {
             await closeTransport().catch(() => {});
+            if (provisionedKey) {
+                try {
+                    const { discloseProvisionedRecoveryKey } = await import('@/components/account/auth/completeHomeCredentialAuthentication');
+                    await discloseProvisionedRecoveryKey(provisionedKey, {
+                        kind: 'account_service', serverIdentityId: pending.serverIdentityId,
+                    }, true);
+                } catch {
+                    // Disclosure cleanup cannot replace the exchange result.
+                } finally {
+                    provisionedKey.fill(0);
+                }
+            }
         }
     },
 
@@ -930,7 +1013,9 @@ export const accountDirectoryAuthClient = {
             : null;
         let closeTransport = async () => {};
         try {
-        const acquired = await acquireAccountServiceAuthTransport({ serverIdentityId: endpointServerIdentityId, canonicalServerUrl, signal: input.signal }, input.transport);
+        const acquired = await acquireAccountServiceAuthTransport({
+            serverIdentityId: endpointServerIdentityId, canonicalServerUrl, endpoint: endpointUrl, signal: input.signal,
+        }, input.transport);
         closeTransport = acquired.close;
         input.signal?.throwIfAborted();
         const request = createServerFetchAtEndpoint({

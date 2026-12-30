@@ -6,7 +6,7 @@
  */
 import { useEffect } from 'react';
 import { useTheme } from '../islands/themeStore';
-import { labTag, BARS_SAY } from './editorialRenderer';
+import { BARS_SAY } from './editorialRenderer';
 import { armStepRail, armWalk } from './engines/step-rail.js';
 import { armCopy } from './engines/lab-shim.js';
 
@@ -34,6 +34,7 @@ const DATA_LOADERS: Record<string, () => Promise<{ default: AnyRec }>> = {
     design: () => import('./data/design.js'),
     desktop: () => import('./data/desktop.js'),
     discussions: () => import('./data/discussions.js'),
+    enterprise: () => import('./data/enterprise.js'),
     extensibility: () => import('./data/extensibility.js'),
     files: () => import('./data/files.js'),
     issues: () => import('./data/issues.js'),
@@ -51,6 +52,7 @@ const DATA_LOADERS: Record<string, () => Promise<{ default: AnyRec }>> = {
     reviews: () => import('./data/reviews.js'),
     search: () => import('./data/search.js'),
     secrets: () => import('./data/secrets.js'),
+    security: () => import('./data/security.js'),
     'self-hosting': () => import('./data/self-hosting.js'),
     servers: () => import('./data/servers.js'),
     sessions: () => import('./data/sessions.js'),
@@ -60,7 +62,24 @@ const DATA_LOADERS: Record<string, () => Promise<{ default: AnyRec }>> = {
     usage: () => import('./data/usage.js'),
     voice: () => import('./data/voice.js'),
     'voice-control': () => import('./data/voice-control.js'),
+    open: () => import('./data/open.js'),
+    why: () => import('./data/why.js'),
+    community: () => import('./data/community.js'),
     workflows: () => import('./data/workflows.js'),
+    'ci-releases': () => import('./data/ci-releases.js'),
+    projects: () => import('./data/projects.js'),
+    'little-things': () => import('./data/little-things.js'),
+    'office-files': () => import('./data/office-files.js'),
+    store: () => import('./data/store.js'),
+    'your-home': () => import('./data/your-home.js'),
+    'parallel-agents': () => import('./data/parallel-agents.js'),
+    'built-as-designed': () => import('./data/built-as-designed.js'),
+    'ab-testing': () => import('./data/ab-testing.js'),
+    'feature-flags': () => import('./data/feature-flags.js'),
+    'tell-me-when': () => import('./data/tell-me-when.js'),
+    'shared-access': () => import('./data/shared-access.js'),
+    goals: () => import('./data/goals.js'),
+    tasks: () => import('./data/tasks.js'),
 };
 
 function isReduced(): boolean {
@@ -132,7 +151,6 @@ function armLedger(el: HTMLElement, rowsData: AnyRec[]) {
     const rows = [...el.querySelectorAll<HTMLElement>('.ed-lg__row')];
     const layers = [...el.querySelectorAll<HTMLElement>('[data-lp]')];
     const cap = el.querySelector<HTMLElement>('[data-lp-cap]');
-    const tag = el.querySelector<HTMLElement>('[data-lp-tag]');
     const narrowQ = window.matchMedia('(max-width: 899px)');
     const open = (i: number) => {
         rows.forEach((r, k) => {
@@ -145,7 +163,6 @@ function armLedger(el: HTMLElement, rowsData: AnyRec[]) {
         if (i < 0 || !rowsData[i]) return;
         layers.forEach((l, k) => l.toggleAttribute('data-on', k === i));
         if (cap) cap.textContent = rowsData[i].cap || '';
-        if (tag) tag.innerHTML = labTag(rowsData[i].pic);
     };
     open(0);
     rows.forEach((r, i) => {
@@ -371,18 +388,6 @@ export function R11EditorialIsland({ slug }: { slug: string }) {
 
             armCopy(main);
 
-            // Smooth hash jump links
-            const onJump = (e: MouseEvent) => {
-                const a = (e.target as HTMLElement | null)?.closest<HTMLAnchorElement>('a.ed-bn__link[href^="#"], a.ed-gets__row[href^="#"]');
-                if (!a) return;
-                const target = document.getElementById(a.getAttribute('href')!.slice(1));
-                if (!target) return;
-                e.preventDefault();
-                target.scrollIntoView({ behavior: isReduced() ? 'auto' : 'smooth', block: 'start' });
-            };
-            main.addEventListener('click', onJump);
-            cleanups.push(() => main.removeEventListener('click', onJump));
-
             // Standard interactive widgets
             main.querySelectorAll<HTMLElement>('[data-tabs]').forEach(armTabs);
             main.querySelectorAll<HTMLElement>('[data-walk]').forEach(armWalk);
@@ -419,7 +424,8 @@ export function R11EditorialIsland({ slug }: { slug: string }) {
             });
 
             // Plates + cast-backed widgets (seats, moods, living diagram)
-            const plates = [...main.querySelectorAll<HTMLElement>('.ed-plate[data-palette], .ed-cd__stage[data-palette], .ed-frame[data-palette]')];
+            // The scenes look shows pictures without the dotted art behind them, so there is nothing to paint.
+            const plates = D.look === 'scenes' ? [] : [...main.querySelectorAll<HTMLElement>('.ed-plate[data-palette], .ed-cd__stage[data-palette], .ed-frame[data-palette]')];
             const paintNear = () =>
                 plates.forEach((h) => {
                     const r = h.getBoundingClientRect();

@@ -111,6 +111,14 @@ async function executeSecretFileOperation(input: Readonly<{
   await executeMemberSecretFileOperation({ prepareNativeOperation, custody, operation, signal });
 }
 
+export function removeSessionCommandSecretFiles(input: Readonly<{
+  custody: SessionCommandSecretCustody; sessionId: string; prepareNativeOperation?: PrepareNativeOperation;
+}>): Promise<void> {
+  return executeSecretFileOperation({ custody: input.custody, prepareNativeOperation: input.prepareNativeOperation,
+    operation: { kind: 'session_secret_file', operation: 'remove', path: join(input.custody.stateRoot, sessionFolderName(input.sessionId)) },
+  }).catch(() => logger.warnLocalFile('[SESSION SECRET] Session file cleanup was unconfirmed'));
+}
+
 /**
  * Takes over the secret files an earlier daemon wrote. A running Session's go when it ends, like those this daemon
  * writes; those of a Session that ended while no daemon ran go now, unless it isn't certain what still runs.
@@ -130,9 +138,7 @@ export async function adoptSessionSecretFiles(input: Readonly<{
     registerSessionSpawnResourceCleanup({ trackingKey: tracked.trackingKey, spawnResourceCleanupByKey: input.cleanup,
       isCurrentOwner: () => isCurrentTrackedSession(input.trackedSessions, tracked), label: 'earlier command secrets',
       // Not known to have files, so a failure here must not hold up the Session's end.
-      cleanup: () => executeSecretFileOperation({ custody, prepareNativeOperation: input.prepareNativeOperation,
-        operation: { kind: 'session_secret_file', operation: 'remove', path: join(custody.stateRoot, sessionFolderName(sessionId)) },
-      }).catch(() => logger.warnLocalFile('[SESSION SECRET] Session file cleanup was unconfirmed')) });
+      cleanup: () => removeSessionCommandSecretFiles({ custody, sessionId, prepareNativeOperation: input.prepareNativeOperation }) });
   }
   if (!input.inventoryReliable) return;
   const root = localStateRoot();

@@ -8,7 +8,7 @@ import { isVoiceConversationHistorySessionMetadata } from '@/voice/persistence/v
 import { LruMap } from '@/utils/cache/lruMap';
 import { readSessionListShellCacheMaxEntriesFromEnv } from '../sessionListShellCacheConfig';
 import type { SessionMachineReachability } from '@/sync/domains/machines/reachability/resolveSessionMachineReachability';
-import type { SessionMachineListing } from '@/components/sessions/access/sessionMachineAccessRemoved';
+import type { MachineListing } from '@/sync/store/machineListing';
 import type { SessionViewEmbeddedPresentation } from '../embedded/embeddedSessionPresentation';
 import type { SessionViewExternalControlFooter } from './resolveSessionViewExternalControlFooter';
 
@@ -39,7 +39,7 @@ type Input = Readonly<{
     machineName: string;
     machineAccessRemoved: boolean;
     /** What the Home's computer list says about this Session's computer (`useSessionMachineListing`). */
-    machineListing: SessionMachineListing;
+    machineListing: MachineListing;
 }>;
 
 const SESSION_VIEW_RUNTIME_DISPLAY_STATE_CACHE = new LruMap<string, SessionViewRuntimeDisplayState>({

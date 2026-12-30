@@ -14,6 +14,7 @@ import {
     type NativeCryptoWorkerAesGcmJsonItem,
     type NativeCryptoWorkerBatchResult,
     type NativeCryptoWorkerCapability,
+    type NativeCryptoWorkerDataKeyEnvelopeItem,
     type NativeCryptoWorkerDataKeyEnvelopeMaterial,
     type NativeCryptoWorkerDataKeyEnvelopeRequest,
     type NativeCryptoWorkerOperation,
@@ -40,6 +41,10 @@ type HappierCryptoWorkerNativeModule = Readonly<{
     echoBatchForDiagnostics?: (values: readonly string[]) => Promise<readonly string[]>;
     decryptDataKeyEnvelopeV1SharedMaterialBatch?: (
         envelopes: readonly string[],
+        material: NativeCryptoWorkerDataKeyEnvelopeMaterial,
+    ) => Promise<readonly (string | null)[]>;
+    decryptDataKeyEnvelopeV1PerItemMaterialBatch?: (
+        items: readonly NativeCryptoWorkerDataKeyEnvelopeItem[],
         material: NativeCryptoWorkerDataKeyEnvelopeMaterial,
     ) => Promise<readonly (string | null)[]>;
     decryptOtherDataKeyEnvelopeV1Batch?: (
@@ -243,6 +248,14 @@ export function createNativeCryptoWorker(): NativeCryptoWorker {
                         otherRecipientSeedBase64: request.other.recipientSeedBase64,
                         otherPurpose: request.other.purpose,
                     }),
+                };
+            }
+            if (request.items.some(item => item.selfWrappingKeyBase64 !== undefined)) {
+                if (!module?.decryptDataKeyEnvelopeV1PerItemMaterialBatch) return unavailableResult(request);
+                return {
+                    status: 'ok',
+                    source: 'native',
+                    items: await module.decryptDataKeyEnvelopeV1PerItemMaterialBatch(request.items, request.material),
                 };
             }
             if (!module?.decryptDataKeyEnvelopeV1SharedMaterialBatch) {

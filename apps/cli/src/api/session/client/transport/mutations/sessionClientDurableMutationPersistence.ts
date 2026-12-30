@@ -1,3 +1,4 @@
+import { SessionExplicitStopV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import * as z from 'zod/mini';
 import { UsageTimingBoundsV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
@@ -25,13 +26,14 @@ import { RuntimeDescriptorV1Schema as SessionStateRuntimeDescriptorValueSchema }
 import { SessionStateTitleValueSchema } from '@happier-dev/protocol/sessions/state/valueSchemas/title';
 import { SessionStateUsageLimitRecoveryValueSchema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { SessionTurnProgressV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/turnProgress';
+import { AdmittedSessionGoalEditV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { SessionWorkStateV1Schema as SessionStateWorkStateValueSchema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { SessionStoredMessageContentSchema, StrictSessionStoredMessageContentEnvelopeSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { SessionTranscriptObservationProvenanceV1Schema, SessionTranscriptSurfaceItemReferenceInputV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { ExactSessionTurnEndMutationV1Schema, isExactSessionTurnEndMutationV1, SessionTurnMutationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import type { SessionTurnMutationV1 } from '@happier-dev/protocol';
 import { SessionRuntimeActivitySnapshotSchema } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
-import { SessionContextIntentV1Schema, SessionPromptStackV1Schema, migrateRetainedSessionWorkContextV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
+import { AdmittedSessionContextIntentV1Schema, SessionPromptStackV1Schema, migrateRetainedSessionWorkContextV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { StoredSessionVoicePreferenceV1Schema } from '@happier-dev/protocol/sessions/instructions/sessionVoicePreferenceV1Schema';
 
 import type {
@@ -121,7 +123,7 @@ const getStoredUsageTimingBoundsV1Schema = createLazySchema(() => createStoredRe
 const getStoredSessionTranscriptObservationProvenanceV1Schema = createLazySchema(() => createStoredReadSchema(SessionTranscriptObservationProvenanceV1Schema));
 const getStoredSessionTranscriptSurfaceItemReferenceInputV1Schema = createLazySchema(() => createStoredReadSchema(SessionTranscriptSurfaceItemReferenceInputV1Schema));
 const getStoredSessionPromptStackV1Schema = createLazySchema(() => createStoredReadSchema(SessionPromptStackV1Schema));
-const getStoredSessionContextIntentV1Schema = createLazySchema(() => createStoredReadSchema(SessionContextIntentV1Schema));
+const getStoredAdmittedSessionContextIntentV1Schema = createLazySchema(() => createStoredReadSchema(AdmittedSessionContextIntentV1Schema));
 const getStoredSessionStateRuntimeDescriptorValueSchema = createLazySchema(() => createStoredReadSchema(SessionStateRuntimeDescriptorValueSchema));
 const getStoredSessionStateModelValueSchema = createLazySchema(() => createStoredReadSchema(SessionStateModelValueSchema));
 const getStoredSessionStatePermissionModeValueSchema = createLazySchema(() => createStoredReadSchema(SessionStatePermissionModeValueSchema));
@@ -448,7 +450,8 @@ function createDeadLetterEntry(params: Readonly<{
 
 function resolveQueuedMutationKind(value: unknown): SessionClientDurableMutationDeadLetterEntry['kind'] {
     if (
-        value === 'agent_state_request_settlement'
+        value === 'daemon_session_stop_hold'
+        || value === 'agent_state_request_settlement'
         || value === 'session_turn_mutation'
         || value === 'session_end'
         || value === 'transcript_message_append'
@@ -717,6 +720,16 @@ function parseRegisteredSessionStateFieldPayload(value: unknown, stored: boolean
         if (value.op.valueFingerprint !== undefined && typeof value.op.valueFingerprint !== 'string') {
             return null;
         }
+        if (value.op.previousFingerprint !== undefined
+            && ((fieldId.data !== 'runtime.usageLimitRecovery' && fieldId.data !== 'runtime.workState') || value.source !== 'daemon'
+                || typeof value.op.previousFingerprint !== 'string')) return null;
+        let goalEdit: Extract<RegisteredSessionStateFieldMutationV1['op'], { kind: 'set' }>['goalEdit'];
+        if (value.op.goalEdit !== undefined) {
+            if (fieldId.data !== 'runtime.workState' || value.source !== 'daemon') return null;
+            const parsed = AdmittedSessionGoalEditV1Schema.safeParse(value.op.goalEdit);
+            if (!parsed.success) return null;
+            goalEdit = parsed.data;
+        }
         let storedValue = value.op.value;
         if (fieldId.data === 'intent.sessionRoles') {
             try {
@@ -734,8 +747,12 @@ function parseRegisteredSessionStateFieldPayload(value: unknown, stored: boolean
         op = {
             kind: 'set',
             value: parsedValue.value,
+            ...(goalEdit === undefined ? {} : { goalEdit }),
             ...(typeof value.op.valueFingerprint === 'string'
                 ? { valueFingerprint: value.op.valueFingerprint }
+                : {}),
+            ...(typeof value.op.previousFingerprint === 'string'
+                ? { previousFingerprint: value.op.previousFingerprint }
                 : {}),
         };
     }
@@ -763,7 +780,7 @@ function parseRegisteredSessionStateFieldValue(
     stored: boolean,
 ): Readonly<{ ok: true; value: unknown }> | Readonly<{ ok: false }> {
     if (fieldId === 'intent.context') {
-        const parsed = (stored ? getStoredSessionContextIntentV1Schema() : SessionContextIntentV1Schema).safeParse(value);
+        const parsed = (stored ? getStoredAdmittedSessionContextIntentV1Schema() : AdmittedSessionContextIntentV1Schema).safeParse(value);
         return parsed.success ? { ok: true, value: parsed.data } : { ok: false };
     }
     if (fieldId === 'intent.memoryEnabled') return typeof value === 'boolean' ? { ok: true, value } : { ok: false };
@@ -1030,6 +1047,20 @@ function parseQueuedSessionClientDurableMutation(value: unknown, sessionId: stri
         };
     }
 
+    if (value.kind === 'daemon_session_stop_hold') {
+        const payload = isRecord(value.payload) ? value.payload : null;
+        const hold = SessionExplicitStopV1Schema.safeParse(payload?.hold);
+        if (!hold.success || hold.data.managerSessionId !== undefined || hold.data.requestId !== mutationId
+            || payload?.sessionId !== sessionId || typeof payload.accountId !== 'string' || !payload.accountId
+            || typeof payload.machineId !== 'string' || !payload.machineId || dependsOn.length || paused) {
+            return { mutations: [], deadLetters: [createDeadLetterEntry({ sessionId, kind: value.kind,
+                reason: 'invalid_daemon_custody_mutation', mutationId, attempts, createdAt, payload })] };
+        }
+        return { mutations: [{ kind: value.kind, mutationId: hold.data.requestId,
+            payload: { sessionId, accountId: payload.accountId, machineId: payload.machineId, hold: hold.data },
+            createdAt, attempts, nextAttemptAt, ...attemptAccounting.value }], deadLetters: [] };
+    }
+
     if (value.kind === 'agent_state_request_settlement') {
         const payload = getAgentStateRequestSettlementPayloadSchema().safeParse(value.payload);
         if (!payload.success || payload.data.sessionId !== sessionId || payload.data.mutationId !== mutationId) return {
@@ -1270,9 +1301,35 @@ export function parseRuntimeSessionClientDurableMutation(
     };
 }
 
+/** The start of this turn that a Session host saved and Home has not confirmed yet. Reads only; the host owns its journal. */
+export async function readUnconfirmedRuntimeTurnBegin(params: Readonly<{
+    activeServerDir: string;
+    sessionId: string;
+    turnId: string;
+}>): Promise<SessionTurnMutationV1 | null> {
+    const contents = await readSessionMutationFile(resolveSessionClientDurableMutationJournalPaths({
+        activeServerDir: params.activeServerDir, sessionId: params.sessionId, custody: 'runtime',
+    }).queuePath);
+    if (contents === null) return null;
+    let file: unknown;
+    try {
+        file = JSON.parse(contents);
+    } catch {
+        // The journal loader owns reporting unreadable rows.
+        return null;
+    }
+    if (!isRecord(file) || file.v !== 1 || !Array.isArray(file.mutations)) return null;
+    for (const row of file.mutations) {
+        const mutation = parseRuntimeSessionClientDurableMutation(row, params.sessionId, true).mutations[0];
+        if (mutation?.kind === 'session_turn_mutation' && mutation.payload.action === 'begin'
+            && mutation.payload.turnId === params.turnId) return mutation.payload;
+    }
+    return null;
+}
+
 /**
  * Parsed daemon-custody admission. Daemon custody accepts only host-authored
- * exact-turn settlement, usage-limit recovery, and canonical transcript rows.
+ * exact-turn settlement with the start it ends, usage-limit recovery, and canonical transcript rows.
  */
 export function parseDaemonSessionClientDurableMutation(
     value: unknown,
@@ -1311,6 +1368,11 @@ export function parseDaemonSessionClientDurableMutation(
         && mutation.mutationId === exactTurnEnd.data.mutationId
         && mutation.dependsOn === undefined
         && mutation.paused === undefined;
+    const admittedTurnBegin = mutation.kind === 'session_turn_mutation'
+        && mutation.payload.action === 'begin'
+        && mutation.payload.sessionId === expectedSessionId
+        && mutation.dependsOn === undefined
+        && mutation.paused === undefined;
     const admittedDaemonField = mutation.kind === 'registered_session_state_field'
         && mutation.payload.sessionId === expectedSessionId
         && (mutation.payload.fieldId === 'runtime.usageLimitRecovery' || mutation.payload.fieldId === 'runtime.workState')
@@ -1324,7 +1386,7 @@ export function parseDaemonSessionClientDurableMutation(
         && mutation.mutationId === mutation.payload.mutationId
         && mutation.dependsOn === undefined
         && mutation.paused === undefined;
-    if (admittedExactTurnEnd || admittedDaemonField || admittedTranscriptMessage) return parsed;
+    if (mutation.kind === 'daemon_session_stop_hold' || admittedExactTurnEnd || admittedTurnBegin || admittedDaemonField || admittedTranscriptMessage) return parsed;
 
     const record = isRecord(value) ? value : null;
     return {

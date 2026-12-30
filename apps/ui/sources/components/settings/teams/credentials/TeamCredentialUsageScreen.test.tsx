@@ -661,6 +661,7 @@ describe('TeamCredentialUsageScreen', () => {
                 limits: [
                     { id: 'limit-group', subjectKind: 'team_group', subjectId: 'group-devs', period: 'month', metric: 'inference_requests', maximum: '100', enabled: true, currentWindow: window },
                     { id: 'limit-member', subjectKind: 'team_member', subjectId: 'account-grace', period: 'month', metric: 'inference_requests', maximum: '12', enabled: true, currentWindow: window },
+                    { id: 'limit-each', subjectKind: 'each_member', subjectId: '', period: 'month', metric: 'inference_requests', maximum: '1', enabled: true, currentWindow: { ...window, recorded: '0' } },
                     { id: 'limit-resource', subjectKind: 'resource', subjectId: '', period: 'month', metric: 'inference_requests', maximum: '1000', enabled: true, currentWindow: window },
                 ],
             }),
@@ -680,10 +681,14 @@ describe('TeamCredentialUsageScreen', () => {
         expect(String(declaredRow('team-credential-usage-limit:limit-member')?.props.subtitle))
             .not.toContain('teams.credentials.limits.groupShared');
 
-        // Most restrictive first: 2 remaining, then 90, then 990.
+        expect(String(declaredRow('team-credential-usage-limit:limit-each')?.props.subtitle)).toContain('teams.members.you');
+        expect(String(groupRow?.props.subtitle)).not.toContain('teams.members.you');
+
+        // Most restrictive first: 1 remaining, then 2, 90 and 990.
         const order = collectRenderedTestIds(screen.tree.toJSON())
             .filter((testID) => testID.startsWith('team-credential-usage-limit:'));
         expect(order).toEqual([
+            'team-credential-usage-limit:limit-each',
             'team-credential-usage-limit:limit-member',
             'team-credential-usage-limit:limit-group',
             'team-credential-usage-limit:limit-resource',
@@ -994,7 +999,8 @@ describe('TeamCredentialUsageScreen', () => {
             .toBe('CI runner');
     });
 
-    it('loads every usage page without replacing already visible slices', async () => {
+    it('finishes loading usage pages when the Home announces new usage', async () => {
+        const { handleEphemeralSocketUpdate } = await import('@/sync/engine/socket/socket');
         const serverId = await addHome();
         harness.answer(serverId, USAGE_QUERY_PATH, { body: usageResult() });
 
@@ -1029,7 +1035,25 @@ describe('TeamCredentialUsageScreen', () => {
             });
         });
         expect(screen.getTextContent()).toContain('Maya Chen');
-        releaseSecondPage();
+        harness.answer(serverId, USAGE_QUERY_PATH, {
+            body: usageResult({ breakdown: [{ key: 'account-maya', label: 'Maya Chen', requestCount: 8, tokens: 1000 }],
+                nextCursor: 'refreshed-page-2' }),
+        });
+        try {
+            await act(async () => {
+                await handleEphemeralSocketUpdate({
+                    update: { type: 'team-credential-usage-changed', resourceId: 'resource-1' },
+                    sourceServerId: serverId,
+                    addActivityUpdate: () => {},
+                    addMachineActivityUpdate: () => {},
+                    getSessionEncryption: () => null,
+                    getSession: () => undefined,
+                    applyMessages: () => {},
+                });
+            });
+        } finally {
+            releaseSecondPage();
+        }
 
         await waitForTestId(screen, 'team-credential-usage-slice:account-lin');
         expect(screen.getTextContent()).toContain('Maya Chen');
@@ -1354,29 +1378,76 @@ describe('TeamCredentialUsageScreen', () => {
         now.mockRestore();
     });
 
-    it('does not offer the retained period as a file after the new period fails', async () => {
+    it('withholds the previous breakdown while a selected dimension fails and recovers', async () => {
         const serverId = await addHome();
-        harness.answer(serverId, USAGE_QUERY_PATH, { body: usageResult({ totalTokens: 4200 }) });
+        harness.answer(serverId, USAGE_QUERY_PATH, { body: usageResult() });
+        const screen = await renderUsage(serverId);
+        await waitForTestId(screen, 'team-credential-usage.requests');
+        await screen.pressByTestIdAsync('team-credential-usage-breakdown-trigger');
+        await waitForTestId(screen, 'team-credential-usage-breakdown:model');
+        harness.answer(serverId, USAGE_QUERY_PATH, {
+            body: usageResult({ breakdown: [{ key: 'model-before-retry', requestCount: 1, tokens: 100 }] }),
+        });
+        await screen.pressByTestIdAsync('team-credential-usage-breakdown:model');
+        await waitForTestId(screen, 'team-credential-usage-slice:model-before-retry');
+
+        await screen.pressByTestIdAsync('team-credential-usage-breakdown-trigger');
+        await waitForTestId(screen, 'team-credential-usage-breakdown:member');
+        const failure = createDeferred<void>();
+        harness.answer(serverId, USAGE_QUERY_PATH, { status: 503, body: { error: 'unavailable' }, respondAfter: failure.promise });
+        screen.pressByTestId('team-credential-usage-breakdown:member');
+        await vi.waitFor(() => {
+            expect(harness.requestsFor(USAGE_QUERY_PATH).at(-1)?.input).toMatchObject({ breakdown: 'member' });
+        });
+        expect.soft(screen.findByTestId('team-credential-usage-slice:model-before-retry')).toBeNull();
+
+        failure.resolve();
+        await waitForTestId(screen, 'team-credential-usage-retry');
+        expect.soft(screen.findByTestId('team-credential-usage-slice:model-before-retry')).toBeNull();
+        expect(screen.findByTestId('team-credential-usage-breakdown-empty')).toBeNull();
+
+        harness.answer(serverId, USAGE_QUERY_PATH, {
+            body: usageResult({ breakdown: [{ key: 'account-maya', label: 'Maya Chen', requestCount: 7, tokens: 900 }] }),
+        });
+        await screen.pressByTestIdAsync('team-credential-usage-retry');
+        await waitForTestId(screen, 'team-credential-usage-slice:account-maya');
+    });
+
+    it('withholds the chart and export until the selected period has answered', async () => {
+        const serverId = await addHome();
+        const day = Date.UTC(2026, 8, 14);
+        vi.spyOn(Date, 'now').mockReturnValue(day + 12 * 3_600_000);
+        harness.answer(serverId, USAGE_QUERY_PATH, { body: usageResult({ totalTokens: 4200, series: [
+            { bucketStartMs: day, bucketEndMs: day + 86_400_000, requestCount: 2, tokens: 4200 },
+        ] }) });
 
         const screen = await renderUsage(serverId);
         await waitForTestId(screen, 'team-credential-usage-export');
+        expect(seriesPoint(screen, day)?.y).toBe(4200);
         expect(screen.findAllByTestId('team-credential-usage-export')[0]?.props.disabled).toBeFalsy();
 
-        harness.answer(serverId, USAGE_QUERY_PATH, { status: 503, body: { error: 'unavailable' } });
+        const failure = createDeferred<void>();
+        harness.answer(serverId, USAGE_QUERY_PATH, { status: 503, body: { error: 'unavailable' }, respondAfter: failure.promise });
         screen.pressByTestId('team-credential-usage-filters.period:today');
         await vi.waitFor(() => {
             expect(harness.requestsFor(USAGE_QUERY_PATH).at(-1)?.input).toMatchObject({ granularity: 'hour' });
         });
-
-        // Settle on the FAILED state, not the loading window on the way to it:
-        // the old gate covered `status === 'loading'` and would pass there.
+        expect.soft(screen.findAllByType(StackedSeriesChart)).toHaveLength(0);
+        failure.resolve();
         await waitForTestId(screen, 'team-credential-usage-retry');
 
-        // The previous period's numbers deliberately stay on screen, but the
-        // file would stamp the NEW period's dates on them, so it is withheld
-        // until the query that produced these numbers is the one being asked.
+        expect.soft(screen.findAllByType(StackedSeriesChart)).toHaveLength(0);
         expect(screen.findAllByTestId('team-credential-usage-export')[0]?.props.disabled).toBe(true);
-        expect(screen.getTextContent()).toContain('4,200');
+        const failureText = screen.getTextContent();
+        expect(failureText).toMatch(/teams\.unavailable\.retry[\s\S]*usage\.last30Days[\s\S]*4,200/);
+
+        const hour = day + 3_600_000;
+        harness.answer(serverId, USAGE_QUERY_PATH, { body: usageResult({ totalTokens: 180, series: [
+            { bucketStartMs: hour, bucketEndMs: hour + 3_600_000, requestCount: 1, tokens: 180 },
+        ] }) });
+        await screen.pressByTestIdAsync('team-credential-usage-retry');
+        await waitForTestId(screen, 'team-credential-usage-series.chart');
+        expect(seriesPoint(screen, hour)?.y).toBe(180);
     });
 
     it('asks the Home for the canonical period the reader selected', async () => {

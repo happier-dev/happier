@@ -1,4 +1,4 @@
-import { readMessageDisplayText, type Message } from '@happier-dev/session-core/messages';
+import { isHostWrittenInput, readMessageDisplayText, type Message } from '@happier-dev/session-core/messages';
 import type { OrderedTranscript } from '@happier-dev/session-core/transcript';
 import { markChangedStorageKeys } from '@/sync/domains/state/storageSubscriptions';
 import type { SessionMessageChange } from './sessionMessageChanges';
@@ -12,6 +12,8 @@ export type UserMessageHistoryFact = Readonly<{
     transcriptBlockIndex: number | undefined;
     createdAt: number;
     text: string;
+    /** The host wrote this for the Agent: it's no prompt of the person, so nobody gets it back to send again. */
+    hostWritten?: true;
 }>;
 export type SessionUserMessageHistory = Readonly<Record<string, Readonly<Record<string, UserMessageHistoryFact>>>>;
 export const EMPTY_SESSION_USER_MESSAGE_HISTORY: SessionUserMessageHistory = Object.freeze({});
@@ -20,10 +22,12 @@ export const EMPTY_USER_MESSAGE_HISTORY: Readonly<Record<string, UserMessageHist
 function projectHistoryFact(message: Extract<Message, { kind: 'user-text' }>, previous?: UserMessageHistoryFact): UserMessageHistoryFact {
     const text = readMessageDisplayText(message);
     const realID = message.realID ?? null;
-    if (previous && previous.text === text && previous.realID === realID && previous.seq === message.seq
+    const hostWritten = isHostWrittenInput(message);
+    if (previous && previous.text === text && previous.hostWritten === (hostWritten || undefined) && previous.realID === realID && previous.seq === message.seq
         && previous.transcriptBlockIndex === message.transcriptBlockIndex && previous.createdAt === message.createdAt) return previous;
     return { kind: 'user-text', id: message.id, realID, seq: message.seq,
-        transcriptBlockIndex: message.transcriptBlockIndex, createdAt: message.createdAt, text };
+        transcriptBlockIndex: message.transcriptBlockIndex, createdAt: message.createdAt, text,
+        ...(hostWritten ? { hostWritten } : {}) };
 }
 
 /** Changed-row publication; only first admission/replacement reads the full transcript. */

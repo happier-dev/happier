@@ -13,11 +13,10 @@ import { SessionMessageContentSchema, type PermissionMode, type SessionMessageCo
 import { extractSemanticTranscriptItemFromDecryptedPayload } from '@/session/services/transcript/extractSemanticTranscriptItem';
 import { openSessionMessageContent, SessionMessageContentError } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchEncryptedTranscriptMessagesPage, MAX_TRANSCRIPT_MESSAGES_PAGE_SIZE } from '@/session/replay/fetchEncryptedTranscriptMessages';
-import { loadCommittedTranscriptLocalIdBaseline, type CommittedTranscriptLocalIdBaseline } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
+import { loadCommittedTranscriptLocalIdBaseline, readCommittedToolLaunch, type CommittedTranscriptLocalIdBaseline, type ObserveCommittedTranscriptMeta } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
+import { HOLDER_REPLAY_METADATA_KEY } from './streamedTranscriptWriter/holderReplayCoverage';
 import { createReplayedAcpToolIdentity } from '@happier-dev/agent-session-host/acpToolIdentity';
-import { readStreamedTranscriptSourceMessageId } from '@happier-dev/agent-session-host/streamedTranscriptSourceMessageId';
-import { isAsyncSubAgentLaunchToolResult } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
-import { decodeTranscriptBody } from '@/session/services/transcript/transcriptBodyDecoder';
+import { readStreamedTranscriptCheckpoint, readStreamedTranscriptSourceMessageId } from '@happier-dev/agent-session-host/streamedTranscriptSourceMessageId';
 import {
   createSessionTranscriptStoredContentUnavailableError,
   resolveSessionTranscriptStoredContentUnavailableError,
@@ -78,9 +77,8 @@ export async function fetchEarliestCommittedUserMessage(
     });
     for (const row of page.messages) {
       if (row.sidechainId) continue;
-      const body = decodeTranscriptBody(openTranscriptMessage(row, params));
-      if (!body) return null;
-      if (body.semanticRole === 'user') {
+      const payload = openTranscriptMessage(row, params);
+      if (payload && typeof payload === 'object' && 'role' in payload && payload.role === 'user') {
         return { id: row.id, seq: row.seq, localId: row.localId || null };
       }
     }
@@ -95,13 +93,6 @@ export async function fetchEarliestCommittedUserMessageLocalId(
   return (await fetchEarliestCommittedUserMessage(params))?.localId ?? null;
 }
 
-function readLaunchCreatedAtMs(payload: object, sourceCreatedAt: number | undefined): number | null {
-  const content: unknown = Reflect.get(payload, 'content');
-  const data: unknown = content && typeof content === 'object' ? Reflect.get(content, 'data') : null;
-  return sourceCreatedAt !== undefined && data && typeof data === 'object' && Reflect.get(data, 'type') === 'tool-result'
-    && isAsyncSubAgentLaunchToolResult(Reflect.get(data, 'output')) ? sourceCreatedAt : null;
-}
-
 function readReplayedToolLocalId(payload: object, sessionId: string, rowSidechainId: string | null | undefined): string | null {
   const content: unknown = Reflect.get(payload, 'content');
   const data: unknown = content && typeof content === 'object' ? Reflect.get(content, 'data') : null;
@@ -113,13 +104,25 @@ function readReplayedToolLocalId(payload: object, sessionId: string, rowSidechai
   return type === 'tool-call' ? replayed.callLocalId : replayed.resultLocalId;
 }
 
+function readOpenHolderReplayStream(payload: object, row: Readonly<{
+  localId?: string | null;
+  sidechainId?: string | null;
+  sourceCreatedAt?: number;
+}>) {
+  const meta: unknown = Reflect.get(payload, 'meta');
+  if (!meta || typeof meta !== 'object' || Reflect.get(meta, 'runtimeTurnId') !== null
+    || !Reflect.has(meta, HOLDER_REPLAY_METADATA_KEY)) return;
+  const checkpoint = readStreamedTranscriptCheckpoint(payload, row);
+  return checkpoint?.kind === 'assistant' ? checkpoint : undefined;
+}
+
 /** Source identity lives inside the Session's mode-protected message metadata. */
 export async function fetchCommittedTranscriptLocalIdBaseline(
   params: SessionTranscriptQueryParams & Readonly<{
     signal?: AbortSignal;
     deadlineAtMs?: number;
     localIds?: Set<string>;
-    observeCommittedMeta?: (meta: unknown, seq?: unknown) => void;
+    observeCommittedMeta?: ObserveCommittedTranscriptMeta;
   }>,
 ): Promise<CommittedTranscriptLocalIdBaseline> {
   return await loadCommittedTranscriptLocalIdBaseline({
@@ -139,10 +142,15 @@ export async function fetchCommittedTranscriptLocalIdBaseline(
           throw createSessionTranscriptStoredContentUnavailableError();
         }
         const replayLocalId = readReplayedToolLocalId(payload, params.sessionId, row.sidechainId);
-        const launchCreatedAtMs = readLaunchCreatedAtMs(payload, row.sourceCreatedAt);
+        const content: unknown = Reflect.get(payload, 'content');
+        const launch = readCommittedToolLaunch(
+          content && typeof content === 'object' ? Reflect.get(content, 'data') : null, row.sourceCreatedAt,
+        );
+        const openStream = params.observeCommittedMeta ? readOpenHolderReplayStream(payload, row) : undefined;
         return { localId: row.localId, seq: row.seq, meta: Reflect.get(payload, 'meta'),
+          ...(openStream ? { openStream } : {}),
           ...(replayLocalId ? { replayLocalId } : {}),
-          ...(launchCreatedAtMs === null ? {} : { launchCreatedAtMs }) };
+          ...(launch === undefined ? {} : { launch }) };
       }) };
     },
   });
@@ -245,7 +253,7 @@ export async function fetchRecentTranscriptTextItemsForAcpImportFromServer(
     const raw = data && typeof data === 'object' ? (data as Record<string, unknown>).messages : null;
     const rows = requireAvailableTranscriptRows(raw);
 
-    const items: Array<{ role: 'user' | 'agent'; text: string; createdAt: number }> = [];
+    const items: Array<{ role: 'user' | 'agent'; text: string }> = [];
 
     for (let index = 0; index < rows.length && items.length < take; index += 1) {
       const msg = rows[index].row;
@@ -274,18 +282,16 @@ export async function fetchRecentTranscriptTextItemsForAcpImportFromServer(
       items.push({
         role: extracted.role === 'user' ? 'user' : 'agent',
         text: extracted.text,
-        createdAt: extracted.createdAt,
       });
     }
 
-    // API returns newest first; normalize to chronological.
-    items.sort((a, b) => a.createdAt - b.createdAt);
-    return items.map((item) => ({ role: item.role, text: item.text }));
+    // Home returns descending sequence order.
+    return items.reverse();
   } catch (error) {
     if (isAuthenticationError(error)) throw error;
     rethrowUnavailableTranscriptQueryError(error);
     logTranscriptQueryFailure('[API] Failed to fetch transcript messages for ACP import', error);
-    return [];
+    throw error;
   }
 }
 

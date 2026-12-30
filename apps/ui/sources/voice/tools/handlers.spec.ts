@@ -18,8 +18,9 @@ import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/se
 import { PENDING_INPUT_PROTOCOL_VERSION_V4 } from '@happier-dev/protocol/clientCompatibility/primitives';
 import { SessionMessageV1Schema, SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { RawRecordSchema } from '@happier-dev/session-core/raw';
+import { readSessionWorkEventV1, SESSION_WORK_EVENT_LOCAL_ID_PREFIX } from '@happier-dev/protocol/sessions/messages/sessionWorkEventV1';
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
-import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_ACTIVITY_GET_ACTION_ID_V1, SESSION_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec, SessionSendMessageInputSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, readSessionMessageProvenanceV1, SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -98,7 +99,9 @@ const coldEncryptedSend = 'sends by name to a cold encrypted Session';
 const coldEncryptedSendKey = createSessionDataKeyFixture();
 
 async function executeReverseVoiceAction(actionId: import('@happier-dev/protocol/actions/actionIds').ActionId,
-  input: unknown, actionRequestId: string) {
+  input: unknown, actionRequestId: string, turnOrigin: 'person' | 'synthetic' = 'person',
+  signal: AbortSignal = new AbortController().signal, observedRequestKey?: string,
+  playHostText?: import('@happier-dev/plugin-sdk/voice/client').VoiceHostTextPlayback, controlSessionId = 'voice-refusal-control') {
   const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
   const actionAccount = await captureLazyActionAccountContext(homeA);
   const { DaemonVoiceAgentClient } = await import('@/voice/agent/daemonVoiceAgentClient');
@@ -107,14 +110,22 @@ async function executeReverseVoiceAction(actionId: import('@happier-dev/protocol
     client: new DaemonVoiceAgentClient(actionAccount.accountLifetime.scope), voiceAgentId: 'refused-action-run', backend: 'daemon',
     rpcSessionId: 'voice-refusal-carrier', agentBackendId: 'codex',
     actionInvocation: { caller: { kind: 'host' }, surface: 'voice', authority: 'present_user' },
-    toolTurnContext: { current: { turnOrigin: 'person' } },
+    toolTurnContext: { current: { turnOrigin } },
   };
+  if (observedRequestKey) {
+    const { readLocalVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+    const ledger = readLocalVoiceSpokenDecisionLedger(handle)!;
+    ledger.beginPersonTurn();
+    ledger.recordRequestObserved(observedRequestKey);
+    ledger.markReadoutBegun();
+    handle.toolTurnContext!.current = { turnOrigin, personTurnSeq: ledger.beginPersonTurn(), playHostText };
+  }
   try {
     const { createVoiceRunActionReverseHandler } = await import('@/voice/agent/voiceRunActionReverseHandler');
-    return await createVoiceRunActionReverseHandler(handle, 'voice-refusal-control')({ v: 1, actionId, input,
+    return await createVoiceRunActionReverseHandler(handle, controlSessionId)({ v: 1, actionId, input,
       voiceRun: { runId: handle.voiceAgentId, sessionId: handle.rpcSessionId, occurrenceId: 'refusal-occurrence',
         turnId: 'refusal-turn', actionRequestId },
-    }, { signal: new AbortController().signal });
+    }, { signal });
   } finally { actionAccount.dispose(); }
 }
 
@@ -442,10 +453,11 @@ function sessionHttpRecord(sessionId: string, serverId: string,
   const metadata = typeof summaryText === 'string'
     ? { ...createSessionFixture().metadata, ...ownerMetadata, summary: { text: summaryText, updatedAt: fixture.updatedAt } }
     : { ...createSessionFixture().metadata, ...ownerMetadata };
-  return createPlainSessionByIdResponseFixture(createSessionFixture({
+  const source = createSessionFixture({
     ...(serverId === homeA ? state.sessions[sessionId] : undefined), ...fixture,
     id: sessionId, serverId, metadata, activeAt: fixture.presence === 'online' ? Date.now() : fixture.activeAt,
-  })).session;
+  });
+  return { ...createPlainSessionByIdResponseFixture(source).session, pendingBlockedCount: source.pendingBlockedCount };
 }
 
 async function encryptSessionHttpRecord(record: ReturnType<typeof sessionHttpRecord>, dataKey = getRandomBytes(32)) {
@@ -567,6 +579,7 @@ async function createElevenLabsToolHarness({ spokenDecisions = false } = {}) {
       pickWorkspaceFile: async () => unavailableUi(),
       openConnectedAccounts: async () => unavailableUi(), settleEphemeralInput: async () => unavailableUi(),
       readResource: async () => unavailableUi(), statOpenableContent: async () => unavailableUi(),
+      watchOpenableContent: async () => unavailableUi(),
       readOpenableContent: async () => unavailableUi(), watchResource: async () => unavailableUi(),
       readStoredImage: async () => unavailableUi(), watchLiveStream: async () => unavailableUi(),
       watchPresence: async () => unavailableUi(),
@@ -624,12 +637,12 @@ async function createElevenLabsToolHarness({ spokenDecisions = false } = {}) {
   };
   onTestFinished(close);
   return {
-    sent, failures, directEffect, connection, close,
+    sent, failures, directEffect, connection, close, controlSessionId,
     beginPersonTurn() { personTurnSeq = decisionLedger.beginPersonTurn(); },
     beginReadout() { decisionLedger.markReadoutBegun(); },
     deliver(callId: string | undefined, message: string) {
       return incoming({ type: 'client_tool_call', client_tool_call: {
-        tool_name: 'sendSessionMessage', tool_call_id: callId, parameters: { message },
+        tool_name: 'sendSessionMessage', tool_call_id: callId, parameters: { sessionTitle: null, message },
       } });
     },
     deliverTool(callId: string, name: string, parameters: Record<string, unknown>) {
@@ -637,6 +650,7 @@ async function createElevenLabsToolHarness({ spokenDecisions = false } = {}) {
         tool_name: name, tool_call_id: callId, parameters,
       } });
     },
+    settleTools: () => Promise.all(tasks),
   };
 }
 
@@ -732,11 +746,11 @@ function retainOrdinaryVoiceSessionReferenceCorpus(input: Readonly<{
 }
 
 /** The Homes stop answering their Sessions list at this page, until the returned call. */
-function failSessionListPage(page: 'first' | 'second'): () => void {
+function failSessionListPage(page: 'first' | 'second', serverUrl?: string): () => void {
   const answers = account.request.getMockImplementation()!;
   account.request.mockImplementation(async (input, init) => {
     const url = new URL(String(input));
-    if (url.pathname !== '/v2/sessions') return answers(input, init);
+    if (url.pathname !== '/v2/sessions' || (serverUrl && url.origin !== serverUrl)) return answers(input, init);
     if (page === 'first' || url.searchParams.has('cursor')) return Response.json({}, { status: 503 });
     const first = await answers(input, init);
     return Response.json({ ...await first!.json(), hasNext: true, nextCursor: 'page-two' });
@@ -744,13 +758,9 @@ function failSessionListPage(page: 'first' | 'second'): () => void {
   return () => { account.request.mockImplementation(answers); };
 }
 
-// The mounted Sessions pane, not retained lookup rows, owns Voice membership.
-function retainFixtureSessionListCorpus(): void {
-  retainVoiceSessionReferenceCorpus({
-    addresses: Object.entries(state.sessionListIndexByServerId).flatMap(([serverId, entries]) =>
-      (entries as Array<{ sessionId: string }>).map(({ sessionId }) => ({ serverId, sessionId }))),
-    complete: true,
-  });
+async function refreshFixtureOrdinarySessionList(): Promise<void> {
+  const { refreshOrdinarySessionList } = await import('@/sync/domains/session/listing/sessionListQueryRuntime');
+  await refreshOrdinarySessionList(homeA);
 }
 
 vi.mock('socket.io-client', async (importOriginal) => (
@@ -819,8 +829,49 @@ describe('voice tool handlers', () => {
     expect(harness.connection.state()).toBe('open');
   });
 
-  it('lets a call bound to one signed-in Home open and message a Session on another signed-in Home by title and id under the calling Session’s policy', async () => {
-    account.replaceVoice({ ...storage.getState().settings.voice, canApproveRequests: true });
+  it('keeps the recipient question when a concurrent Hosted send finishes resolving a clear name', async () => {
+    const request = account.request.getMockImplementation()!;
+    const listingStarted = createDeferred<void>();
+    const releaseListing = createDeferred<void>();
+    let paused = false;
+    account.request.mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (!paused && url.origin === homeUrlA && url.pathname === '/v2/sessions') {
+        paused = true;
+        listingStarted.resolve();
+        await releaseListing.promise;
+      }
+      return request(input, init);
+    });
+    const harness = await createElevenLabsToolHarness();
+    harness.beginPersonTurn();
+    const clear = harness.deliverTool('clear-recipient', 'sendSessionMessage', {
+      sessionTitle: 'S2 summary', serverId: homeA, message: 'Clear delivery',
+    });
+    const result = (id: string) => {
+      const rendered = String(harness.sent.find(event => event.tool_call_id === id)?.result);
+      return JSON.parse(rendered.slice(rendered.indexOf('{')));
+    };
+    try {
+      await Promise.race([listingStarted.promise, clear.then(() => { throw new Error('Expected to pause Session lookup'); })]);
+      await harness.deliverTool('unclear-recipient', 'sendSessionMessage', { sessionTitle: null, sessionId: 's2', message: 'Unclear delivery' });
+      expect(result('unclear-recipient')).toMatchObject({ ok: false, errorCode: 'invalid_parameters', details: {
+        nextStep: expect.stringMatching(/ask which Session/i),
+      } });
+    } finally {
+      releaseListing.resolve();
+      await clear;
+    }
+    expect(result('clear-recipient')).toMatchObject({ ok: true, status: 'accepted' });
+    await harness.deliverTool('retry-unclear', 'sendSessionMessage', { sessionTitle: null, message: 'Unclear delivery' });
+    expect(result('retry-unclear')).toMatchObject({ ok: false, errorCode: 'voice_tool_requires_user_input' });
+    expect(pendingEnqueue.mock.calls.map(([delivery]) => delivery.sessionId)).toEqual(['s2']);
+    expect(harness.failures).toEqual([]);
+  });
+
+  it('lets a call open by title or ID and send by title on another signed-in Home under the calling Session’s policy', async () => {
+    const voice = storage.getState().settings.voice;
+    account.replaceVoice({ ...voice, canApproveRequests: true, privacy: { ...voice.privacy, shareSessionSummary: true } });
     const other = getServerProfileById(homeB);
     if (!other) throw new Error('Second Home is missing');
     const credentials = { token: createAccountTokenForTests('account-b', { currentAccount: true }) };
@@ -856,21 +907,28 @@ describe('voice tool handlers', () => {
     let sourceReadable = true;
     let sourceRefusals = 0;
     const delivered: Array<{ sessionId: string; message: string }> = [];
+    const waited: Array<{ sessionId: string; message: string }> = [];
     const target = { serverUrl: other.serverUrl, serverIdentityId: 'srv_voice_tools_b', accountId: 'account-b', machineId: 'm1', tokenEpoch: 0 };
     const send = await createExternalActionAccountHttpBoundary({ ...target, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
       execute(input, { requestId }) {
         const message = SessionSendMessageInputSchema.parse(input);
         if (!('message' in message) || typeof message.sessionId !== 'string') throw new Error('Expected addressed Voice message');
+        if (message.reply === 'wait') {
+          waited.push({ sessionId: message.sessionId, message: message.message });
+          return SessionMessageSendResultV1Schema.parse({ status: 'replied', localId: message.localId ?? requestId,
+            outcome: { kind: 'answer', text: 'Checks passed.', messageRef: { kind: 'session',
+              session: { serverId: target.serverIdentityId, sessionId: message.sessionId }, messageId: 'other-home-answer' } } });
+        }
         delivered.push({ sessionId: message.sessionId, message: message.message });
         return SessionMessageSendResultV1Schema.parse({ status: 'accepted', localId: message.localId ?? requestId });
       },
     });
     sessionDetailReplies.set('s_other', createSessionFixture({ id: 's_other', serverId: homeB, active: true,
-      metadata: { ...createSessionFixture().metadata!, machineId: target.machineId },
+      metadata: { ...createSessionFixture().metadata!, machineId: target.machineId, summary: { text: 'Other summary', updatedAt: 1 } },
     }));
     const describe = await createExternalActionAccountHttpBoundary({ ...target, actionId: 'action.spec.get',
       execute: () => ({ actionSpec: actionSpecToActionDefinitionV1(getActionSpec(SESSION_MESSAGE_SEND_ACTION_ID_V1), {
-        surface: 'voice', includeOutputSchema: false,
+        surface: 'ui', includeOutputSchema: false,
       }) }),
     });
     account.request.mockImplementation(async (input, init) => {
@@ -892,8 +950,11 @@ describe('voice tool handlers', () => {
         }
         readsOnB.push(url.pathname);
         if (url.pathname === '/v1/account/profile') return Response.json({ id: 'account-b' });
-        if (url.pathname === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body,
-          id => id === target.machineId ? send.projectMachineRow(init) : null);
+        if (url.pathname === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => {
+          const machine = id === target.machineId ? send.projectMachineRow(init) : null;
+          return machine && { ...machine, operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: { sessionMessageReply: { protocolVersions: [1] } } };
+        });
         const action = await send.handle(url, init) ?? await describe.handle(url, init);
         if (action) return action;
         if (url.pathname === '/v1/actions/approval.request.decide') return Response.json(await executeOwnMachineApprovalDecisionBoundary({
@@ -924,7 +985,48 @@ describe('voice tool handlers', () => {
       await waitForTestEvent(storage.subscribe, () => isSessionListQueryHomeOnline(homeB), Boolean);
       expect(isSessionListQueryHomeOnline(homeB)).toBe(true);
 
+      const mounted = await mountCurrentUiContext();
+      const { createVoiceToolHandlers } = await import('./handlers');
+      const screenTools = createVoiceToolHandlers({
+        resolveSessionId: () => null,
+        currentUiContext: { ...mounted.port, readCurrentSessionId: () => 's2' },
+      });
+      const invokingHome = { serverId: homeB };
+      expect(JSON.parse(await screenTools.readCurrentUiContext!({}, invokingHome))).toMatchObject({ ok: false });
+      const otherList = JSON.parse(await screenTools.listSessions!({ limit: 1 }, invokingHome));
+      expect(otherList).toMatchObject({ serverId: homeB, sessions: expect.any(Array) });
+      expect(otherList).not.toHaveProperty('openSession');
+
       const harness = await createElevenLabsToolHarness({ spokenDecisions: true });
+      harness.beginPersonTurn();
+      await harness.deliverTool('cross-home-miss', 'sendSessionMessage', {
+        sessionTitle: 'Other summry', serverId: homeB, message: 'Please run the checks.',
+      });
+      const miss = String(harness.sent.find(event => event.tool_call_id === 'cross-home-miss')?.result);
+      expect(JSON.parse(miss.slice(miss.indexOf('{')))).toMatchObject({
+        ok: false,
+        errorCode: 'session_not_found',
+        details: { sessions: [{ title: 'Other summary' }] },
+      });
+      expect(miss).not.toContain('S1 summary');
+      harness.beginPersonTurn();
+      await harness.deliverTool('cross-home-return', 'sendSessionMessage', {
+        sessionTitle: 'Other summary', serverId: homeB, message: 'Please run the checks.', reply: 'return',
+      });
+      await harness.deliverTool('cross-home-return-retry-unnamed', 'sendSessionMessage', {
+        sessionTitle: null, message: 'Please run the checks.',
+      });
+      await harness.deliverTool('cross-home-return-retry-none', 'sendSessionMessage', {
+        sessionTitle: 'Other summary', serverId: homeB, message: 'Please run the checks.', reply: 'none',
+      });
+      for (const id of ['cross-home-return-retry-unnamed', 'cross-home-return-retry-none']) {
+        const rendered = String(harness.sent.find(event => event.tool_call_id === id)?.result);
+        expect(JSON.parse(rendered.slice(rendered.indexOf('{')))).toMatchObject({
+          ok: false, errorCode: 'voice_tool_requires_user_input',
+        });
+      }
+      expect(delivered).toEqual([]);
+      expect(pendingEnqueue).not.toHaveBeenCalled();
       harness.beginPersonTurn();
       await harness.deliverTool('cross-home-open', 'openSession', { sessionTitle: 'Other summary', serverId: homeB });
       await harness.deliverTool('cross-home-send', 'sendSessionMessage', {
@@ -932,7 +1034,7 @@ describe('voice tool handlers', () => {
       });
       await harness.deliverTool('cross-home-open-id', 'openSession', { sessionId: 's_other', serverId: homeB });
       await harness.deliverTool('cross-home-send-id', 'sendSessionMessage', {
-        sessionId: 's_other', message: 'Please check the logs.',
+        sessionTitle: null, sessionId: 's_other', serverId: homeB, message: 'Please check the logs.',
       });
       const result = (id: string) => harness.sent.find(event => event.type === 'client_tool_result' && event.tool_call_id === id);
       expect(readsOnB).toContain('/v1/auth/ping');
@@ -947,7 +1049,7 @@ describe('voice tool handlers', () => {
         open: { is_error: false },
         send: { is_error: false },
         exactOpen: { is_error: false },
-        exactSend: { is_error: false },
+        exactSend: { is_error: true },
       });
       const { areServerProfileIdentifiersEquivalent } = await import('@/sync/domains/server/serverProfiles');
       expect(routerNavigate).toHaveBeenCalledTimes(2);
@@ -958,9 +1060,48 @@ describe('voice tool handlers', () => {
       }
       expect(delivered).toEqual([
         { sessionId: 's_other', message: 'Please run the checks.' },
-        { sessionId: 's_other', message: 'Please check the logs.' },
       ]);
+      const renderedReturn = String(result('cross-home-return')?.result);
+      const cannotReturn = JSON.parse(renderedReturn.slice(renderedReturn.indexOf('{')));
+      expect(cannotReturn).toMatchObject({ ok: false, errorCode: 'server_target_mismatch', details: {
+        nextStep: expect.stringMatching(/later answer.*another Home.*without an answer.*wait here/i),
+      } });
+      expect(cannotReturn.details.nextStep).not.toMatch(/which Session/i);
 
+      const sameIdOnCallingHome = createSessionFixture({ id: 's_other', serverId: homeA, active: true,
+        metadata: { ...createSessionFixture().metadata!, summary: { text: 'Calling Home notes', updatedAt: 1 } },
+      });
+      storage.getState().applySessions([sameIdOnCallingHome]);
+      const { useSessionSurfaceActivation } = await import('@/components/sessions/shell/view/useSessionSurfaceActivation');
+      const { getFocusedSessionAddress } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+      const { resolveVoiceBindingBySessionId } = await import('@/voice/binding/resolveVoiceBindingBySessionId');
+      const foreground = await renderHook(() => useSessionSurfaceActivation({
+        sessionId: 's2', serverId: homeA, surfaceFocused: true, surfaceVisible: true, routeAnchor: false,
+      }));
+      const { voiceHooks } = await import('@/voice/context/voiceHooks');
+      const heardAnswer = vi.spyOn(voiceHooks, 'onSessionAnswerDelivered');
+      try {
+        expect(getFocusedSessionAddress()).toEqual({ serverId: homeA, sessionId: 's2' });
+        expect(resolveVoiceBindingBySessionId({ sessionId: harness.controlSessionId })?.targetSessionAddress)
+          .toEqual({ serverId: homeA, sessionId: 's1' });
+        harness.beginPersonTurn();
+        await harness.deliverTool('cross-home-wait', 'sendSessionMessage', {
+          sessionTitle: 'Other summary', serverId: homeB, message: 'Please run the checks.', reply: 'wait',
+        });
+        await harness.settleTools();
+        const waitedResult = String(result('cross-home-wait')?.result);
+        expect(JSON.parse(waitedResult.slice(waitedResult.indexOf('{')))).toMatchObject({
+          ok: true, status: 'replied', outcome: { kind: 'answer', text: 'Checks passed.', messageRef: { kind: 'session',
+            session: { serverId: target.serverIdentityId, sessionId: 's_other' }, messageId: 'other-home-answer' } },
+        });
+        expect(waited).toEqual([{ sessionId: 's_other', message: 'Please run the checks.' }]);
+        expect(heardAnswer).toHaveBeenCalledExactlyOnceWith({ serverId: target.serverIdentityId, sessionId: 's_other' });
+      } finally {
+        heardAnswer.mockRestore();
+        await foreground.unmount();
+      }
+
+      harness.beginPersonTurn();
       await selectPolicy('cross-home-policy-off', { disabledSurfaces: ['voice'] });
       await harness.deliverTool('cross-home-off-open', 'openSession', { sessionTitle: 'Other summary' });
       await harness.deliverTool('cross-home-off-send', 'sendSessionMessage', { sessionTitle: 'Other summary', message: 'Refused' });
@@ -968,7 +1109,7 @@ describe('voice tool handlers', () => {
         expect(String(result(id)?.result)).toContain('action_disabled');
       }
       expect(routerNavigate).toHaveBeenCalledTimes(2);
-      expect(delivered).toHaveLength(2);
+      expect(delivered).toHaveLength(1);
       expect(policyReads).toContainEqual({ home: homeUrlA, id: 'cross-home-policy-off' });
 
       await selectPolicy('cross-home-policy-ask', { approvalRequiredSurfaces: ['voice'] });
@@ -1017,7 +1158,7 @@ describe('voice tool handlers', () => {
         expect(ApprovalRequestSchema.parse(JSON.parse(otherArtifacts.readPlainBody(asked.artifactId) ?? 'null')),
           JSON.stringify(result(answerId)?.result)).toMatchObject({ status: expectedStatus });
       }
-      expect(delivered.slice(2)).toEqual([{ sessionId: 's_other', message: 'Send the approved message' }]);
+      expect(delivered.slice(1)).toEqual([{ sessionId: 's_other', message: 'Send the approved message' }]);
 
       const focusedHomeBeforeRefusal = getActiveServerSnapshot().serverId;
       sourceReadable = false;
@@ -1029,7 +1170,70 @@ describe('voice tool handlers', () => {
       expect(sourceRefusals).toBeGreaterThan(0);
       expect(getActiveServerSnapshot().serverId).toBe(focusedHomeBeforeRefusal);
       expect(routerNavigate).toHaveBeenCalledTimes(3);
-      expect(delivered).toHaveLength(3);
+      expect(delivered).toHaveLength(2);
+      sourceReadable = true;
+
+      const { Modal } = await import('@/modal');
+      let dismissedArtifactId: string | undefined;
+      for (const [requestId, input, decision] of [
+        ['reverse-open-other-id', { sessionId: 's_other', serverId: homeB }, 'dismiss'],
+        ['reverse-open-other-id', { sessionId: 's_other', serverId: homeB }, 'approve'],
+        ['reverse-open-other-title', { sessionTitle: 'Other summary' }, 'approve'],
+        ['reverse-open-reject', { sessionTitle: 'Other summary' }, 'reject'],
+      ] as const) {
+        const presentation = createDeferred<{ serverId: string; artifactId: string; dismiss(): void }>();
+        const unregister = Modal.registerProvider({
+          showModal: config => {
+            if (config.type === 'custom') {
+              const { serverId, artifactId } = config.props ?? {};
+              if (typeof serverId === 'string' && typeof artifactId === 'string' && config.onRequestClose) {
+                presentation.resolve({ serverId, artifactId, dismiss: config.onRequestClose });
+              }
+            }
+            return requestId;
+          },
+          hideModal: () => {},
+          hideAllModals: () => {},
+          updateCustomModalProps: () => {},
+        });
+        const cancel = new AbortController();
+        const reverse = executeReverseVoiceAction(SESSION_OPEN_ACTION_ID_V1, input, requestId, 'person', cancel.signal,
+          undefined, undefined, harness.controlSessionId);
+        try {
+          const pending = await Promise.race([presentation.promise, reverse]);
+          expect.soft(pending).toMatchObject({ serverId: homeB, artifactId: expect.any(String) });
+          if (!('artifactId' in pending) || pending.serverId !== homeB) continue;
+          expect(otherArtifacts.readPlainBody(pending.artifactId)).toBeTruthy();
+          const beforeApproval = routerNavigate.mock.calls.length;
+          if (decision === 'dismiss') {
+            dismissedArtifactId = pending.artifactId;
+            pending.dismiss();
+            await expect(reverse).resolves.toMatchObject({ execution: { ok: false, errorCode: 'cancelled' } });
+            expect(ApprovalRequestSchema.parse(JSON.parse(otherArtifacts.readPlainBody(pending.artifactId) ?? 'null')).status).toBe('open');
+            expect(routerNavigate).toHaveBeenCalledTimes(beforeApproval);
+            continue;
+          }
+          if (requestId === 'reverse-open-other-id') expect(pending.artifactId).toBe(dismissedArtifactId);
+          const accepted = await createDefaultActionExecutor().execute(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, {
+            artifactId: pending.artifactId, decision,
+          }, { surface: 'ui', serverId: homeB });
+          expect(accepted).toMatchObject({ ok: true, result: { status: decision === 'approve' ? 'executed' : 'rejected' } });
+          if (decision === 'reject') {
+            await expect(reverse).resolves.toMatchObject({ execution: { ok: false, errorCode: 'approval_rejected' } });
+            expect(routerNavigate).toHaveBeenCalledTimes(beforeApproval);
+            continue;
+          }
+          await expect(reverse).resolves.toMatchObject({ execution: { ok: true } });
+          expect(routerNavigate).toHaveBeenCalledTimes(beforeApproval + 1);
+          const route = new URL(String(routerNavigate.mock.calls.at(-1)?.[0]), 'https://app.example.test');
+          expect(route.pathname).toBe('/session/s_other');
+          expect(areServerProfileIdentifiersEquivalent(route.searchParams.get('serverId'), homeB)).toBe(true);
+        } finally {
+          cancel.abort();
+          await reverse;
+          unregister();
+        }
+      }
     } finally {
       stopConcurrentSessionCacheSync();
       if (previousSelection) await updateEffectiveHomeViewState(() => previousSelection, { scope: 'device' });
@@ -1207,7 +1411,7 @@ describe('voice tool handlers', () => {
       actionId: 'action.spec.get', tokenEpoch: 0,
       ...(account.encryption ? { encryption: account.encryption } : {}),
       execute: () => ({ actionSpec: actionSpecToActionDefinitionV1(getActionSpec(SESSION_MESSAGE_SEND_ACTION_ID_V1), {
-        surface: 'voice', includeOutputSchema: false,
+        surface: 'ui', includeOutputSchema: false,
       }) }),
     });
     account.request.mockImplementation(createCompactSessionListFetchBoundary(async (input, init) => {
@@ -1351,11 +1555,146 @@ describe('voice tool handlers', () => {
     const { createVoiceToolHandlers } = await import('./handlers');
     const tools = createVoiceToolHandlers({ resolveSessionId: (explicit) => (explicit ? (explicit as any) : 's1') });
 
-    const result = await tools.sendSessionMessage({ message: 'hi' });
+    const result = await tools.sendSessionMessage({ sessionTitle: null, message: 'hi' });
 
     expect(JSON.parse(result), result).toMatchObject({ ok: true, status: 'accepted' });
     expectVoicePendingInput('s1', 'hi');
 
+  });
+
+  it('carries the stored recipient title to the Local Voice confirmation', async () => {
+    const { resolveVoiceToolResultHumanSummary } = await import('@/voice/context/resolveVoiceToolResultHumanSummary');
+    const voice = storage.getState().settings.voice;
+    account.replaceVoice({ ...voice, privacy: { ...voice.privacy, shareSessionSummary: true } });
+    storage.getState().applyServerScopedSessionListRows(homeA, [createSessionListRenderableSessionFixture({
+      id: 's2', metadata: { summaryText: 'S2 summary', path: '/tmp/s2' },
+    })], { source: 'ordinary', mode: 'append' });
+    retainVoiceSessionReferenceCorpus({ addresses: [{ serverId: homeA, sessionId: 's2' }], complete: true });
+    const input = { sessionTitle: 's2 summary', message: 'Please run the checks.', reply: 'none' };
+    const { execution } = await executeReverseVoiceAction(SESSION_MESSAGE_SEND_ACTION_ID_V1, input, 'voice-title-send');
+    expect(execution, JSON.stringify(execution)).toMatchObject({ ok: true, result: { status: 'accepted', title: 'S2 summary' } });
+    expectVoicePendingInput('s2', input.message);
+    expect(resolveVoiceToolResultHumanSummary({ toolName: 'action_execute',
+      toolInput: { actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, input }, toolResult: execution,
+      shareSessionSummary: true, shareFilePaths: false, outcomeOnly: true })).toContain('S2 summary');
+  });
+
+  it.each(['Local', 'Hosted'] as const)('carries the person’s Voice authority and the stopped Send outcome (%s)', async route => {
+    const { createDefaultRealtimeToolBarrier } = await import('./defaultRealtimeToolBarrier');
+    const { resolveVoiceToolResultHumanSummary } = await import('@/voice/context/resolveVoiceToolResultHumanSummary');
+    const { t } = await import('@/text');
+    const previous = account.request.getMockImplementation();
+    if (!previous) throw new Error('Voice Home boundary is missing');
+    const authorities: string[] = [];
+    const held = SessionMessageSendResultV1Schema.parse({ status: 'held', localId: 'stopped-send',
+      code: 'session_input_target_unavailable',
+      failureCause: projectActionFailureCauseV1({ code: 'held_by_person' }, 'session.message.send', { allowUnknownErrorCode: true }),
+    });
+    const boundary = await createExternalActionAccountHttpBoundary({
+      serverUrl: homeUrlA, serverIdentityId: 'srv_voice_tools_a', accountId: 'account-a', machineId: 'm1',
+      actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, tokenEpoch: 0,
+      execute: (_input, { invocation }) => {
+        authorities.push(invocation.authority);
+        return held;
+      },
+    });
+    account.request.mockImplementation(async (request, init) =>
+      await boundary.handle(new URL(String(request)), init) ?? previous(request, init));
+    if (route === 'Local') {
+      const owner = createVoiceRuntimeAttemptBindingOwner();
+      const address = { serverId: homeA, sessionId: 's1' };
+      bindVoiceRuntimeAttemptBinding({ owner, binding: {
+        adapterId: 'happier.voice.local/conversation', controlSessionId: 'voice-refusal-control',
+        conversationSessionId: 's1', conversationSessionAddress: address,
+        lifetime: 'runtime_attempt', transcriptMode: 'synthetic', targetSessionAddress: address, updatedAt: 1,
+      } });
+      onTestFinished(() => { unbindVoiceRuntimeAttemptBindingIfOwned({ conversationSessionId: 's1', owner }); });
+    }
+    const input = { sessionTitle: null, message: 'Pick this back up', localId: 'stopped-send', reply: 'none' };
+    const prefs = { shareFilePaths: false, shareSessionSummary: false, sharePermissionRequests: false };
+    const barrier = createDefaultRealtimeToolBarrier({ resolveSessionId: () => 's1', currentServerId: homeA,
+      submitResults: async () => {}, continueResponse: async () => {} });
+    try {
+      const run = async (turnOrigin: 'person' | 'synthetic', requestId: string) => {
+        if (route === 'Local') {
+          const { execution } = await executeReverseVoiceAction(SESSION_MESSAGE_SEND_ACTION_ID_V1, input, requestId, turnOrigin);
+          return { errorCode: !execution.ok ? execution.errorCode : undefined,
+            summary: resolveVoiceToolResultHumanSummary({ ...prefs, toolName: 'action_execute',
+              toolInput: { actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, input }, toolResult: execution }) };
+        }
+        const { results } = await barrier.run({ responseId: requestId, turnOrigin,
+          calls: [{ v: 1, responseId: requestId, callId: requestId, order: 0, toolName: 'sendSessionMessage', arguments: input }] });
+        return results[0];
+      };
+      account.replaceVoice({ ...storage.getState().settings.voice, canApproveRequests: true });
+      await run('person', 'voice-person-send');
+      expect(authorities).toEqual(['present_user']);
+      expect(await run('synthetic', 'voice-self-report')).toMatchObject({ errorCode: 'voice_tool_requires_user_input' });
+      expect(authorities).toEqual(['present_user']);
+      account.replaceVoice({ ...storage.getState().settings.voice, canApproveRequests: false });
+      expect(await run('person', 'voice-switch-off-send')).toMatchObject({ summary: t('errors.sessionHeldByPerson') });
+      expect(authorities).toEqual(['present_user', 'account_automation']);
+    } finally {
+      barrier.dispose();
+      account.request.mockImplementation(previous);
+    }
+  });
+
+  it.each([
+    { outcome: 'accepted', sharing: true },
+    { outcome: 'accepted', sharing: false },
+    { outcome: 'held and refused', sharing: true },
+    { outcome: 'held and refused', sharing: false },
+  ])('reads the native fanout send result as $outcome with sharing $sharing', async ({ outcome, sharing }) => {
+    const { redactVoiceToolResultForProvider } = await import('@/voice/context/redactVoiceToolResult');
+    const { readActionReadoutDisposition } = await import('@/voice/context/spokenActionOutcome');
+    const { resolveVoiceToolResultHumanSummary } = await import('@/voice/context/resolveVoiceToolResultHumanSummary');
+    const { t } = await import('@/text');
+    const previous = account.request.getMockImplementation();
+    if (!previous) throw new Error('Voice Home boundary is missing');
+    const accepted = outcome === 'accepted';
+    const refused = { errorCode: 'permission_denied', error: 'permission_denied' };
+    const held = { status: 'held', localId: 'fanout-send', code: 'session_input_target_unavailable',
+      failureCause: projectActionFailureCauseV1({ code: 'held_by_person' }, SESSION_MESSAGE_SEND_ACTION_ID_V1, { allowUnknownErrorCode: true }) };
+    if (!accepted) {
+      const boundary = await createExternalActionAccountHttpBoundary({
+        serverUrl: homeUrlA, serverIdentityId: 'srv_voice_tools_a', accountId: 'account-a', machineId: 'm1',
+        actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, tokenEpoch: 0,
+        execute: input => SessionSendMessageInputSchema.parse(input).sessionId === 's1'
+          ? SessionMessageSendResultV1Schema.parse(held)
+          : refused,
+        failure: result => result === refused ? refused : null,
+      });
+      account.request.mockImplementation(async (request, init) =>
+        await boundary.handle(new URL(String(request)), init) ?? previous(request, init));
+    }
+    const addresses = ['s1', 's2'].map(sessionId => ({ sessionId, serverId: homeA }));
+    const args = { sessionId: { selector: 'sessions', addresses }, message: 'Please run the checks.', reply: 'none' };
+    const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+    try {
+      const delivery = await createFrontDoorActionExecute()(SESSION_MESSAGE_SEND_ACTION_ID_V1, args, {
+        surface: 'voice', authority: 'present_user', serverId: homeA, actionRequestId: 'addressed-readout-send',
+      });
+      const raw: unknown = JSON.parse(serializeVoiceActionExecuteResult(SESSION_MESSAGE_SEND_ACTION_ID_V1, delivery));
+      const expected = addresses.map((target, index) => ({ target, result: accepted
+        ? { ok: true, result: { status: 'accepted' } }
+        : index === 0 ? { ok: true, result: held } : { ok: false, errorCode: refused.errorCode } }));
+      expect(raw, JSON.stringify(raw)).toMatchObject({ ok: true, kind: 'fanout', results: expected });
+      const result = redactVoiceToolResultForProvider('sendSessionMessage', raw, {
+        shareFilePaths: sharing, shareSessionSummary: sharing, shareRecentMessages: sharing,
+        sharePermissionRequests: sharing, shareDeviceInventory: sharing,
+      });
+      const names = sharing ? ['S1 summary', 'S2 summary']
+        : [1, 2].map(number => t('voiceSurface.sessionSendBatchRecipient', { number }));
+      expect(resolveVoiceToolResultHumanSummary({ toolName: 'sendSessionMessage', toolInput: args, toolResult: result,
+        shareSessionSummary: sharing, shareFilePaths: sharing })).toBe(accepted
+        ? names.map(title => t('voiceSurface.sessionSendQueued', { title })).join('\n')
+        : `${names[0]}: ${t('errors.sessionHeldByPerson')}\n${names[1]}: ${t('session.askRecord.notSent')}. ${t('errors.permissionDenied')}`);
+      expect(readActionReadoutDisposition(result)).toBe(accepted ? 'told' : 'end');
+      expect(result).toMatchObject({ ok: true, kind: 'fanout', results: expected });
+    } finally {
+      account.request.mockImplementation(previous);
+    }
   });
 
   it.each(['named', 'generic'] as const)('sends a message only for the person, and otherwise has Voice ask first (%s)', async route => {
@@ -1373,7 +1712,7 @@ describe('voice tool handlers', () => {
       personTurnSeq,
       calls: [{ v: 1, responseId: message, callId: message, order: 0,
         toolName: route === 'named' ? 'sendSessionMessage' : 'action_execute',
-        arguments: route === 'named' ? { message } : { actionId: 'session.message.send', input: { message } },
+        arguments: route === 'named' ? { sessionTitle: null, message } : { actionId: 'session.message.send', input: { sessionTitle: null, message } },
       }],
     });
     try {
@@ -1397,6 +1736,57 @@ describe('voice tool handlers', () => {
     }
   });
 
+  it.each([
+    ['named', false], ['named', true], ['generic', false], ['generic', true],
+  ] as const)('continues a realtime send batch only after acceptance (%s, rejected=%s)', async (route, rejected) => {
+    if (rejected) pendingEnqueue.mockResolvedValueOnce(Response.json({ code: 'session_input_invalid' }, { status: 422 }));
+    const { createRealtimeToolBarrierForVoiceHandlers } = await import('./defaultRealtimeToolBarrier');
+    const barrier = createRealtimeToolBarrierForVoiceHandlers({
+      handlers: createVoiceToolHandlers({ resolveSessionId: () => 's1' }),
+      readRedactionPrefs: () => ({ shareFilePaths: false, shareSessionSummary: false, sharePermissionRequests: false }),
+      submitResults: async () => {},
+      continueResponse: async () => {},
+    });
+    try {
+      const { results } = await barrier.run({ responseId: 'message-batch', turnOrigin: 'person',
+        calls: ['s1', 's2'].map((sessionId, order) => {
+          const input = { message: 'Run the checks', sessionTitle: order === 0 ? 'S1 summary' : 'S2 summary' };
+          return { v: 1, responseId: 'message-batch', callId: 'send-' + sessionId, order,
+            toolName: route === 'named' ? 'sendSessionMessage' : 'action_execute',
+            arguments: route === 'named' ? input : { actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, input } };
+        }),
+      });
+      const receipt = rejected ? { status: 'rejected', code: 'session_input_invalid' } : { status: 'accepted' };
+      expect(results[0]).toMatchObject({ status: 'success',
+        output: route === 'named' ? { ok: true, ...receipt } : { ok: true, result: receipt } });
+      expect(pendingEnqueue.mock.calls.map(([request]) => request.sessionId)).toEqual(rejected ? ['s1'] : ['s1', 's2']);
+    } finally { barrier.dispose(); }
+  });
+
+  it.each([
+    ['refused', () => pendingEnqueue.mockResolvedValueOnce(Response.json({ error: 'forbidden' }, { status: 403 }))],
+    ['unconfirmed', () => pendingEnqueue.mockRejectedValueOnce(new Error('connection lost'))],
+  ] as const)('sends nothing further after an addressed Session message was %s', async (outcome, answerFirst) => {
+    answerFirst();
+    const { createRealtimeToolBarrierForVoiceHandlers } = await import('./defaultRealtimeToolBarrier');
+    const barrier = createRealtimeToolBarrierForVoiceHandlers({
+      handlers: createVoiceToolHandlers({ resolveSessionId: () => 's1' }),
+      readRedactionPrefs: () => ({ shareFilePaths: false, shareSessionSummary: false, sharePermissionRequests: false }),
+      submitResults: async () => {},
+      continueResponse: async () => {},
+    });
+    try {
+      const { results } = await barrier.run({ responseId: 'addressed-batch', turnOrigin: 'person',
+        calls: ['s1', 's2'].map((sessionId, order) => ({ v: 1, responseId: 'addressed-batch', callId: 'send-' + sessionId, order,
+          toolName: 'action_execute', arguments: { actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, input: {
+            sessionTitle: order === 0 ? 'S1 summary' : 'S2 summary', message: 'Run the checks' } } })),
+      });
+      if (outcome === 'unconfirmed') expect(results[0]).toMatchObject({ status: 'error', errorCode: 'outcome_unknown' });
+      else expect(results[0]?.status, JSON.stringify(results[0])).toBe('success');
+      expect([...new Set(pendingEnqueue.mock.calls.map(([request]) => request.sessionId))]).toEqual(['s1']);
+    } finally { barrier.dispose(); }
+  });
+
   it('preserves an execution-run recipient through canonical Voice Message admission', async () => {
     const { createVoiceToolHandlers } = await import('./handlers');
     const tools = createVoiceToolHandlers({
@@ -1405,7 +1795,7 @@ describe('voice tool handlers', () => {
     });
 
     const result = await tools.sendSessionMessage({
-      message: 'Continue this run',
+      sessionTitle: null, message: 'Continue this run',
       recipient: { kind: 'execution_run', runId: 'run-1' },
     });
 
@@ -1419,7 +1809,7 @@ describe('voice tool handlers', () => {
     const { createVoiceToolHandlers } = await import('./handlers');
     const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1' });
 
-    const result = await (tools.sendSessionMessage as any)({ message: 'hi' }, { signal: controller.signal });
+    const result = await (tools.sendSessionMessage as any)({ sessionTitle: null, message: 'hi' }, { signal: controller.signal });
 
     expect(JSON.parse(result)).toMatchObject({ ok: false, errorCode: 'tool_cancelled' });
     expect(pendingEnqueue).not.toHaveBeenCalled();
@@ -1441,7 +1831,7 @@ describe('voice tool handlers', () => {
     });
 
     const result = JSON.parse(await tools.sendSessionMessage(
-      { message: 'requires approval' },
+      { sessionTitle: null, message: 'requires approval' },
       { effectId: 'effect-message-approval' },
     ));
 
@@ -1476,9 +1866,9 @@ describe('voice tool handlers', () => {
     const tools = createVoiceToolHandlers({ resolveSessionId: () => 'another-visible-session',
       currentSessionAddress: { serverId: homeA, sessionId: 's1' } });
     const callerContext = { effectId: 'voice-return-approval', authority: 'present_user', bypassApprovals: true };
-    const input = { sessionId: 's2', message: 'Return the result here.', reply: 'return', localId: 'voice-later-return' };
-    const wireResult = JSON.parse(await (route === 'named' ? tools.sendSessionMessage(input, callerContext)
-      : tools.action_execute({ actionId: 'session.message.send', input }, callerContext)));
+    const input = { message: 'Return the result here.', reply: 'return', localId: 'voice-later-return' };
+    const wireResult = JSON.parse(await (route === 'named' ? tools.sendSessionMessage({ ...input, sessionTitle: 'S2 summary' }, callerContext)
+      : tools.action_execute({ actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, input: { ...input, sessionTitle: 'S2 summary' } }, callerContext)));
     // Generic execution retains the canonical Action result envelope.
     const result = route === 'named' ? wireResult : { ok: wireResult.ok, ...wireResult.result };
     expect(result).toMatchObject({ ok: true, kind: 'approval_request_created', actionId: 'session.message.send' });
@@ -1511,12 +1901,19 @@ describe('voice tool handlers', () => {
       ...(scenario === 'unbound' ? {} : { currentSessionAddress: { serverId: homeA, sessionId: 's1' } }) });
     const controller = new AbortController();
     if (scenario === 'cancelled') controller.abort();
-    const result = JSON.parse(await tools.sendSessionMessage({ sessionId: 's2', message: 'Return here.', reply: 'return' }, {
+    const result = JSON.parse(await tools.sendSessionMessage({ sessionTitle: 'S2 summary', sessionId: 's2', message: 'Return here.', reply: 'return' }, {
       effectId: `voice-return-${scenario}`, signal: controller.signal,
       ...(scenario === 'different-home' ? { serverId: homeB } : {}),
     }));
     expect(result).toMatchObject({ ok: false, errorCode: scenario === 'unbound' ? 'session_not_selected'
       : scenario === 'different-home' ? 'server_target_mismatch' : 'tool_cancelled' });
+    if (scenario === 'unbound') {
+      const { redactVoiceToolResultForProvider } = await import('@/voice/context/redactVoiceToolResult');
+      const projected = redactVoiceToolResultForProvider('sendSessionMessage', result, {
+        shareSessionSummary: false, shareFilePaths: false, sharePermissionRequests: false,
+      });
+      expect(projected).toMatchObject({ details: { explanation: expect.any(String) } });
+    }
     expect(account.artifacts.list()).toEqual([]);
     expect(pendingEnqueue).not.toHaveBeenCalled();
   });
@@ -1524,7 +1921,7 @@ describe('voice tool handlers', () => {
   it('refuses a caller-authored Voice return destination instead of treating it as a bound source', async () => {
     const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1',
       currentSessionAddress: { serverId: homeA, sessionId: 's1' } });
-    const result = JSON.parse(await tools.sendSessionMessage({ sessionId: 's2', message: 'Return it elsewhere.',
+    const result = JSON.parse(await tools.sendSessionMessage({ sessionTitle: 'S2 summary', sessionId: 's2', message: 'Return it elsewhere.',
       reply: 'return', returnToSessionId: 'unrelated-session' }, { effectId: 'voice-forged-return' }));
     expect(result).toMatchObject({ ok: false, errorCode: 'invalid_parameters', details: {
       issues: expect.arrayContaining([expect.objectContaining({ path: ['returnToSessionId'] })]),
@@ -1538,7 +1935,7 @@ describe('voice tool handlers', () => {
     const { createVoiceToolHandlers } = await import('./handlers');
     const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1' });
 
-    const result = await tools.sendSessionMessage({ message: 'hi' });
+    const result = await tools.sendSessionMessage({ sessionTitle: null, message: 'hi' });
 
     expect(JSON.parse(result)).toEqual({
       ok: true,
@@ -1599,16 +1996,29 @@ describe('voice tool handlers', () => {
   });
 
   it('names the Session the person is looking at in the screen read', async () => {
-    const current = await mountCurrentUiContext();
+    const { renderScreen } = await import('@/dev/testkit');
+    const { createMountedCurrentUiContextWrapper } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+    const { CurrentRouteLocationProvider } = await import('@/components/appShell/workspace/currentRouteLocation');
+    const { useSessionSurfaceActivation } = await import('@/components/sessions/shell/view/useSessionSurfaceActivation');
+    const { useCurrentUiContextVoiceToolPort } = await import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort');
     const { createVoiceToolHandlers } = await import('./handlers');
-    let open: string | null = 's1';
-    const tools = createVoiceToolHandlers({
-      resolveSessionId: () => null,
-      currentUiContext: { ...current.port, readCurrentSessionId: () => open },
-    });
+    const Wrapper = await createMountedCurrentUiContextWrapper({ withAppShellActions: true });
+    const observed: { port: ReturnType<typeof useCurrentUiContextVoiceToolPort> } = { port: null };
+    function ObserveVoice() { observed.port = useCurrentUiContextVoiceToolPort(); return null; }
+    function SessionSurface({ sessionId }: { sessionId: string }) {
+      useSessionSurfaceActivation({ sessionId, serverId: homeA, surfaceFocused: true, surfaceVisible: true, routeAnchor: false });
+      return null;
+    }
+    function tree(pathname: string, params: Record<string, string>) {
+      return React.createElement(CurrentRouteLocationProvider, { value: { pathname, params } },
+        React.createElement(Wrapper, null,
+          params.id && React.createElement(SessionSurface, { sessionId: params.id, key: params.id }), React.createElement(ObserveVoice)));
+    }
+    const mounted = await renderScreen(tree('/session/s1', { id: 's1' }));
+    const tools = createVoiceToolHandlers({ resolveSessionId: () => null, currentUiContext: observed.port! });
 
     expect(JSON.parse(await tools.readCurrentUiContext({}))).toMatchObject({ session: { sessionId: 's1' } });
-    open = 's2';
+    await mounted.update(tree('/session/s2', { id: 's2' }));
     expect(JSON.parse(await tools.readCurrentUiContext({}))).toMatchObject({ session: { sessionId: 's2' } });
     // The list says which one is open, both as the direct tool and through action_execute; Voice hears exactly that.
     const { redactVoiceToolResultValue } = await import('@/voice/context/redactVoiceToolResult');
@@ -1617,20 +2027,70 @@ describe('voice tool handlers', () => {
       .map(result => redactVoiceToolResultValue(result, { shareFilePaths: false, shareSessionSummary: false, sharePermissionRequests: false }));
     const named = await lists();
     for (const list of named) expect(list).toMatchObject({ sessions: expect.any(Array), openSession: { sessionId: 's2' } });
-    expect(named[0]).toHaveProperty('sessions[0].address');
+    expect(named[0]).toMatchObject({ serverId: homeA, boundHomeId: homeA });
     // A tool that needs a Session and was given none says which one is open, so Voice can go on.
     const commit = () => tools.action_execute!({ actionId: 'scm.commit.create', input: { message: 'Commit changes', scope: { kind: 'all-pending' } } })
       .then(result => JSON.parse(result));
     expect(await commit()).toMatchObject({ ok: false, errorCode: 'session_not_selected', details: { openSession: { sessionId: 's2' } } });
+    const { CURRENT_UI_CONTEXT_READ_ACTION_ID } = await import('@happier-dev/protocol/actions/actionIds');
+    storage.getState().applySettingsLocal({ actionsSettingsV1: ActionsSettingsV1Schema.parse({
+      v: 1, actions: { [CURRENT_UI_CONTEXT_READ_ACTION_ID]: { enabled: false } },
+    }) });
+    expect(JSON.parse(await tools.readCurrentUiContext({}))).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+    for (const list of await lists()) {
+      expect(list).toMatchObject({ sessions: expect.any(Array) });
+      expect(list).not.toHaveProperty('openSession');
+    }
+    const missingSession = await commit();
+    expect(missingSession).toMatchObject({ ok: false, errorCode: 'session_not_selected' });
+    expect(missingSession).not.toHaveProperty('details.openSession');
+
+    storage.getState().applySettingsLocal({ actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1 }) });
     account.replaceVoice({ ...storage.getState().settings.voice,
       privacy: { ...storage.getState().settings.voice.privacy, currentUiContextMode: 'off' } });
     expect(JSON.stringify(await commit())).not.toContain('s2');
     for (const list of await lists()) expect(list).not.toHaveProperty('openSession');
     account.replaceVoice({ ...storage.getState().settings.voice,
       privacy: { ...storage.getState().settings.voice.privacy, currentUiContextMode: 'on_demand' } });
-    open = null;
+    await mounted.update(tree('/workflows/new', {}));
     expect(JSON.parse(await tools.readCurrentUiContext({}))).not.toHaveProperty('session');
     expect(await commit()).not.toHaveProperty('details.openSession');
+  });
+
+  it('keeps pending Git requests attached to their own Session', async () => {
+    const { setVoiceSessionSnapshot, resetVoiceSessionStoreForTests } = await import('@/voice/session/voiceSessionStore');
+    setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'git-call',
+      status: 'connected', mode: 'listening', canStop: true });
+    onTestFinished(resetVoiceSessionStoreForTests);
+    account.replaceVoice({ ...storage.getState().settings.voice, canApproveRequests: false });
+    const { createScmCapabilities, ScmStatusSnapshotResponseSchema } = await import('@happier-dev/protocol/scm');
+    daemonRpc.mockImplementation(async ({ method }) => {
+      if (method !== RPC_METHODS.SCM_STATUS_SNAPSHOT) throw new Error(`Unexpected Git RPC: ${method}`);
+      return ScmStatusSnapshotResponseSchema.parse({ success: true, snapshot: {
+        projectKey: 'm1:/repo', fetchedAt: 1,
+        repo: { isRepo: true, rootPath: '/repo', backendId: 'git', mode: '.git' },
+        capabilities: createScmCapabilities(),
+        branch: { head: 'main', upstream: null, ahead: 0, behind: 0, detached: false },
+        hasConflicts: false,
+        entries: [{ path: 'changed.txt', kind: 'modified', includeStatus: '.', pendingStatus: 'M', hasPendingDelta: true }],
+        totals: { includedFiles: 0, pendingFiles: 1, untrackedFiles: 0, includedAdded: 0, includedRemoved: 0,
+          pendingAdded: 1, pendingRemoved: 0 },
+      } });
+    });
+    const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1',
+      currentSessionAddress: { serverId: homeA, sessionId: 's1' } });
+    const commit = async (sessionId: string, effectId: string) => {
+      const result = JSON.parse(await tools.action_execute!({ actionId: 'scm.commit.create',
+        input: { sessionId, message: 'Save the changes', scope: { kind: 'all-pending' } },
+      }, { effectId, serverId: homeA, turnOrigin: 'person' }));
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: expect.any(String) } });
+      return result.result;
+    };
+    const first = await commit('s1', 'commit-first');
+    const second = await commit('s2', 'commit-second');
+    expect(second.artifactId).not.toBe(first.artifactId);
+    expect(await commit('s1', 'commit-first-again')).toEqual(first);
+    expect(artifactCreateRequests).toHaveBeenCalledTimes(2);
   });
 
   it('does not expose current UI read or command tools when UI context sharing is off', async () => {
@@ -2229,7 +2689,6 @@ describe('voice tool handlers', () => {
     state.sessionListIndexByServerId[homeA].push({
       type: 'session', sessionId: child.id, serverId: homeA, serverName: 'Server A',
     });
-    retainFixtureSessionListCorpus();
     const listed = JSON.parse(await tools.listSessions({ limit: 20 }));
     expect(listed.sessions, JSON.stringify(listed)).toEqual(expect.arrayContaining([
       expect.objectContaining({ sessionId: response.sessionId }),
@@ -2242,10 +2701,10 @@ describe('voice tool handlers', () => {
         accountId: 'account-a', machineId: 'm1', tokenEpoch: 0, actionId,
         execute: (input, context) => {
           if (actionId === 'action.spec.get') return { actionSpec: actionSpecToActionDefinitionV1(getActionSpec('session.message.send'), {
-            surface: 'voice', includeOutputSchema: true,
+            surface: 'ui', includeOutputSchema: true,
           }) };
           if (!inputAllowed) return { status: 'rejected', code: 'session_input_unauthorized' };
-          delivered.push({ input, invocation: context.invocation, saidByApp: [...saidByApp] });
+          delivered.push({ input, invocation: context.invocation });
           return { status: 'replied', localId: 'voice-maple-followup', outcome: { kind: 'answer', text: 'MAPLE READY',
             messageRef: { kind: 'session', session: { serverId: homeA, sessionId: child.id }, messageId: 'maple-answer' } } };
         },
@@ -2266,21 +2725,20 @@ describe('voice tool handlers', () => {
       return previousHttp(url, init);
     }));
     const followupTools = createVoiceToolHandlers({ currentServerId: homeA,
-      currentSessionAddress: sourceSessionId ? { serverId: homeA, sessionId: sourceSessionId } : null, playHostText,
-      resolveSessionId: () => sourceSessionId || null });
+      currentSessionAddress: { serverId: homeA, sessionId: child.id }, playHostText,
+      resolveSessionId: () => child.id });
     if (realtime) bindTarget(child.id);
     saidByApp.length = 0;
     const followup = decodeVoiceAssistantActions([{
-      t: 'sendSessionMessage', args: { ...(!realtime ? { sessionId: child.id } : {}), message: 'Reply MAPLE READY.', reply: 'wait' },
+      t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Reply MAPLE READY.', reply: 'wait' },
     }]).actions[0]!;
     const reply = JSON.parse(await (realtime ? invokeRealtime('voice-maple-followup', followup.t, followup.args)
       : followupTools[followup.t]!(followup.args, { effectId: 'voice-maple-followup' })));
     expect(reply, JSON.stringify(reply)).toMatchObject({ ok: true, status: 'replied', outcome: { text: 'MAPLE READY' } });
     expect(delivered).toEqual([{ input: expect.objectContaining({ sessionId: child.id, message: 'Reply MAPLE READY.', reply: 'wait' }),
-      invocation: expect.objectContaining({ authority: 'account_automation', surface: 'voice', caller: { kind: 'host' } }),
-      // The answer can take minutes, so the person hears once that it is awaited, before it is there.
-      saidByApp: [(await import('@/text')).t('voiceSurface.sessionReplyAwaited')] }]);
-    expect(saidByApp).toHaveLength(1);
+      invocation: expect.objectContaining({ authority: 'account_automation', surface: 'voice', caller: { kind: 'host' } }) }]);
+    expect(saidByApp).toEqual([(await import('@/text')).t('voiceSurface.sessionReplyAwaited',
+      reply.title ? { title: reply.title } : {})]);
     inputAllowed = false;
     const refused = JSON.parse(await (realtime ? invokeRealtime('voice-maple-refused', followup.t, followup.args)
       : followupTools[followup.t]!(followup.args, { effectId: 'voice-maple-refused' })));
@@ -2804,36 +3262,44 @@ describe('voice tool handlers', () => {
     expect(routerNavigate).toHaveBeenCalledWith(`/session/s_matrix?serverId=${homeA}`, expect.any(Object));
   });
 
-  it('opens and sends by title with the Home supplied in the Voice tool arguments', async () => {
+  it.each([0, 1])('opens and sends by title with the Home supplied and %i blocked messages', async pendingBlockedCount => {
     const reference = { sessionTitle: 'S2 summary', serverId: homeA };
+    const session = createSessionFixture({ ...storage.getState().sessions.s2, pendingVersion: 1, pendingBlockedCount });
+    sessionDetailReplies.set(session.id, session);
+    storage.getState().applySessions([session]);
     storage.getState().applyServerScopedSessionListRows(homeA, [createSessionListRenderableSessionFixture({
-      id: 's2', metadata: { summaryText: reference.sessionTitle, path: '/tmp/s2' },
+      id: session.id, metadata: { summaryText: reference.sessionTitle, path: '/tmp/s2' }, pendingVersion: 1, pendingBlockedCount,
     })], { source: 'ordinary', mode: 'append' });
-    retainVoiceSessionReferenceCorpus({ addresses: [{ serverId: homeA, sessionId: 's2' }], complete: true });
+    retainVoiceSessionReferenceCorpus({ addresses: [{ serverId: homeA, sessionId: session.id }], complete: true });
 
     const tools = createVoiceToolHandlers({ resolveSessionId: () => null });
     const open = JSON.parse(await tools.openSession(reference));
-    const send = JSON.parse(await tools.sendSessionMessage({ ...reference, message: 'Send the notes.', reply: 'none' },
-      { effectId: 'qualified-title-send' }));
+    const input = { ...reference, message: 'Send the notes.', reply: 'none' };
+    const send = JSON.parse(await tools.sendSessionMessage(input, { effectId: 'qualified-title-send' }));
 
     expect(open).toMatchObject({ ok: true, sessionId: 's2' });
     expect(routerNavigate).toHaveBeenCalledWith(`/session/s2?serverId=${homeA}`, expect.any(Object));
-    expect(send, JSON.stringify(send)).toMatchObject({ ok: true });
+    expect(send, JSON.stringify(send)).toMatchObject({ ok: true, status: 'accepted' });
     expectVoicePendingInput('s2', 'Send the notes.');
+    const { resolveSpokenActionOutcome } = await import('@/voice/context/spokenActionOutcome');
+    const { t } = await import('@/text');
+    const queued = t('voiceSurface.sessionSendQueued', { title: reference.sessionTitle });
+    expect(resolveSpokenActionOutcome({ t: 'sendSessionMessage', args: input, result: send }), JSON.stringify({
+      send, storedBlockedCount: storage.getState().sessions[session.id]?.pendingBlockedCount,
+    })).toBe(pendingBlockedCount > 0
+      ? `${queued}. ${t('voiceSurface.sessionSendBehindBlockedMessage')}`
+      : queued);
   });
 
-  it('finds a Session by its name beside the hidden Session that keeps Voice’s own history, not beside one that can’t be read', async () => {
-    const openMatrixBeside = async (sessionId: string) => {
-      retainVoiceSessionReferenceCorpus({ addresses: ['s_matrix', sessionId].map(id => ({ serverId: homeA, sessionId: id })), complete: true });
-      return JSON.parse(await createVoiceToolHandlers({ resolveSessionId: () => null }).openSession({ sessionTitle: 'Session QA Voice Matrix' }));
-    };
-    expect(await openMatrixBeside('sys_voice')).toMatchObject({ ok: true, sessionId: 's_matrix' });
+  it('finds a Session by its name beside the hidden Session that keeps Voice’s own history, not while the rest of the list can’t be read', async () => {
+    const openMatrix = async () => JSON.parse(await createVoiceToolHandlers({ resolveSessionId: () => null })
+      .openSession({ sessionTitle: 'Session QA Voice Matrix' }));
+    state.sessionListIndexByServerId[homeA].push({ type: 'session', sessionId: 'sys_voice', serverId: homeA });
+    expect(await openMatrix()).toMatchObject({ ok: true, sessionId: 's_matrix' });
     routerNavigate.mockClear();
 
-    state.sessionListRowsByServerId[homeA].s_unreadable = createSessionListRenderableSessionFixture({
-      id: 's_unreadable', metadataLayoutVersion: 1, metadataUnavailable: true, metadata: null,
-    });
-    const unreadable = await openMatrixBeside('s_unreadable');
+    failSessionListPage('second');
+    const unreadable = await openMatrix();
     const { redactVoiceToolResultForProvider } = await import('@/voice/context/redactVoiceToolResult');
     expect(redactVoiceToolResultForProvider('openSession', unreadable, {
       shareSessionSummary: false, shareFilePaths: false, sharePermissionRequests: false,
@@ -2845,13 +3311,13 @@ describe('voice tool handlers', () => {
   it.each([
     ['with its Home', () => ({ serverId: homeA })],
     ['without its Home', () => ({})],
-  ])('resolves the spoken name when an id %s points somewhere else', async (_case, home) => {
+  ])('refuses to open by title when an id %s points somewhere else', async (_case, home) => {
     const ledger = createSessionFixture({ id: 'red-ledger', serverId: homeA, active: true, encryptionMode: 'plain',
       metadata: { summaryText: 'Red Ledger', path: '/work/ledger', host: 'm1', machineId: 'm1' } });
     state.sessionListRowsByServerId[homeA][ledger.id] = createSessionListRenderableSessionFixture({
       id: ledger.id, metadata: { summaryText: 'Red Ledger', path: '/work/ledger' },
     });
-    retainVoiceSessionReferenceCorpus({ addresses: ['s_matrix', ledger.id].map(sessionId => ({ serverId: homeA, sessionId })), complete: true });
+    state.sessionListIndexByServerId[homeA].push({ type: 'session', sessionId: ledger.id, serverId: homeA });
     const tools = createVoiceToolHandlers({ resolveSessionId: () => null });
 
     const missing = JSON.parse(await tools.openSession({ ...home(), sessionId: 's_matrix', sessionTitle: 'Missing ledger' }));
@@ -2859,8 +3325,9 @@ describe('voice tool handlers', () => {
     expect(missing.details.candidates).toBeUndefined();
     expect(routerNavigate).not.toHaveBeenCalled();
 
-    const opened = JSON.parse(await tools.openSession({ ...home(), sessionId: 's_matrix', sessionTitle: 'Red Ledger' }));
-    expect(opened).toMatchObject({ ok: true, sessionId: ledger.id });
+    const conflicting = JSON.parse(await tools.openSession({ ...home(), sessionId: 's_matrix', sessionTitle: 'Red Ledger' }));
+    expect(conflicting).toMatchObject({ ok: false, errorCode: 'session_reference_mismatch' });
+    expect(routerNavigate).not.toHaveBeenCalled();
 
     for (const chosen of [{ sessionId: 's_matrix' }, {}]) {
       const named = JSON.parse(await tools.openSession({ ...home(), ...chosen, sessionTitle: 'session qa voice matrix' }));
@@ -2922,38 +3389,17 @@ describe('voice tool handlers', () => {
     expect(routerNavigate).toHaveBeenCalledWith(`/session/s_matrix?serverId=${homeA}`, expect.any(Object));
   });
 
-  it('fails duplicate natural Session ids and titles as ambiguous through the mounted Sessions corpus', async () => {
-    state.sessionListRowsByServerId[homeB].s_matrix = {
-      ...state.sessionListRowsByServerId[homeA].s_matrix,
-      metadata: { summaryText: 'Session QA Voice Matrix', path: '/tmp/other' },
-    };
-    state.ordinarySessionListMembershipByServerId[homeB] = ['s_matrix'];
-    retainVoiceSessionReferenceCorpus({
-      addresses: [
-        { serverId: homeA, sessionId: 's_matrix' },
-        { serverId: homeB, sessionId: 's_matrix' },
-      ],
-      complete: true,
-    });
-
-    const tools = createVoiceToolHandlers({ resolveSessionId: () => null });
-    const titleResult = JSON.parse(await tools.openSession({ sessionTitle: 'Session QA Voice Matrix' }));
-    const idResult = JSON.parse(await tools.openSession({ sessionId: 's_matrix' }));
-
-    expect(titleResult).toMatchObject({ ok: false, errorCode: 'session_id_ambiguous' });
-    expect(idResult).toMatchObject({ ok: false, errorCode: 'session_id_ambiguous' });
-    expect(routerNavigate).not.toHaveBeenCalled();
-  });
-
   it('tells two Sessions of one name apart for the person, with only what they share with Voice', async () => {
     state.sessionListRowsByServerId[homeA].s_older = {
       ...state.sessionListRowsByServerId[homeA].s_matrix,
       id: 's_older', updatedAt: 1, metadata: { summaryText: 'Session QA Voice Matrix', path: '/work/backend' },
     };
+    for (const [id, path] of [['s_matrix', '/work/website'], ['s_older', '/work/backend']] as const) {
+      const matrix = state.sessions.s_matrix;
+      state.sessions[id] = { ...matrix, id, updatedAt: state.sessionListRowsByServerId[homeA][id].updatedAt, metadata: { ...matrix.metadata, path } };
+    }
     state.sessionListRowsByServerId[homeA].s_matrix.metadata = { summaryText: 'Session QA Voice Matrix', path: '/work/website' };
-    retainVoiceSessionReferenceCorpus({
-      addresses: ['s_matrix', 's_older'].map(sessionId => ({ serverId: homeA, sessionId })), complete: true,
-    });
+    state.sessionListIndexByServerId[homeA].push({ type: 'session', sessionId: 's_older', serverId: homeA });
 
     const refused = JSON.parse(await createVoiceToolHandlers({ resolveSessionId: () => null })
       .openSession({ sessionTitle: 'Session QA Voice Matrix' }));
@@ -2974,14 +3420,20 @@ describe('voice tool handlers', () => {
   });
 
   it.each(['open', 'send'] as const)('can %s the older qualified candidate offered from page three', async (action) => {
-    const title = 'Winter plan';
-    const newer = createSessionFixture({ id: 'winter-newer', serverId: homeA, updatedAt: 20,
-      active: true, encryptionMode: 'plain', metadata: { summaryText: title, path: '/work/newer', host: 'm1', machineId: 'm1' } });
+    const { createVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+    const ledger = createVoiceSpokenDecisionLedger();
+    const title = 'Willow Plan';
+    const message = 'The staging check is green.';
+    const newer = createSessionFixture({ id: 'willow-website', serverId: homeA, updatedAt: 20,
+      active: true, encryptionMode: 'plain', metadata: { summaryText: title, path: '/work/website', host: 'm1', machineId: 'm1' } });
     const other = createSessionFixture({ id: 'spring-preview', serverId: homeA, updatedAt: 15,
       active: true, encryptionMode: 'plain', metadata: { summaryText: 'Spring preview', path: '/work/spring', host: 'm1', machineId: 'm1' } });
-    const older = createSessionFixture({ id: 'winter-older', serverId: homeA, updatedAt: 10,
-      active: true, encryptionMode: 'plain', metadata: { summaryText: title, path: '/work/older', host: 'm1', machineId: 'm1' } });
-    sessionDetailReplies.set(older.id, older);
+    const older = createSessionFixture({ id: 'willow-backend', serverId: homeA, updatedAt: 10,
+      active: true, encryptionMode: 'plain', metadata: { summaryText: title, path: '/work/backend', host: 'm1', machineId: 'm1' } });
+    for (const session of [newer, older]) {
+      sessionDetailReplies.set(session.id, session);
+      state.sessions[session.id] = session;
+    }
     const answers = account.request.getMockImplementation()!;
     account.request.mockImplementation(createCompactSessionListFetchBoundary(async (input, init) => {
       const url = new URL(String(input));
@@ -2993,61 +3445,110 @@ describe('voice tool handlers', () => {
         hasNext: nextCursor !== null, nextCursor }));
     }));
 
-    const tools = createVoiceToolHandlers({ resolveSessionId: () => null });
-    const refused = JSON.parse(await tools.openSession({ sessionId: 's_matrix', sessionTitle: title }));
+    const tools = createVoiceToolHandlers({ resolveSessionId: () => null, decisionLedger: ledger });
+    const refused = JSON.parse(action === 'open'
+      ? await tools.openSession({ sessionTitle: title })
+      : await tools.sendSessionMessage({ sessionTitle: title, message, reply: 'none' },
+        { effectId: 'winter-ambiguous-send', turnOrigin: 'person', personTurnSeq: ledger.beginPersonTurn() }));
     expect(refused).toMatchObject({ ok: false, errorCode: 'session_id_ambiguous', details: { nextStep: expect.any(String), candidates: [
       expect.objectContaining({ sessionId: newer.id }),
       expect.objectContaining({ sessionId: older.id }),
     ] } });
     expect(routerNavigate).not.toHaveBeenCalled();
     expect(pendingEnqueue).not.toHaveBeenCalled();
-    const { sessionId, serverId } = refused.details.candidates[1];
+    // The person's follow-up chooses the backend project from the offered facts.
+    const backend = refused.details.candidates.find((candidate: { locationLabel?: string }) => candidate.locationLabel === 'backend');
+    expect(backend, JSON.stringify(refused)).toBeDefined();
+    const { sessionId, serverId } = backend;
     if (action === 'open') {
-      const opened = JSON.parse(await tools.openSession({ sessionId, serverId }));
+      const opened = JSON.parse(await tools.openSession({ sessionId, serverId, sessionTitle: title }));
       expect(opened, JSON.stringify(opened)).toMatchObject({ ok: true, sessionId: older.id });
       expect(routerNavigate).toHaveBeenCalledOnce();
       expect(routerNavigate).toHaveBeenCalledWith(`/session/${older.id}?serverId=${serverId}`, expect.any(Object));
     } else {
-      const sent = JSON.parse(await tools.sendSessionMessage({ sessionId: { selector: 'sessions', addresses: [{ sessionId, serverId }] },
-        message: 'Please run the checks.', reply: 'none' },
-        { effectId: 'winter-candidate-send' }));
-      expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true, kind: 'fanout', results: [
-        { target: { sessionId, serverId }, result: { ok: true } },
-      ] });
-      expectVoicePendingInput(older.id, 'Please run the checks.');
+      const sent = JSON.parse(await tools.action_execute({
+        actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
+        input: { sessionId, serverId, sessionTitle: title, message, reply: 'none' },
+      }, { effectId: 'winter-candidate-send', turnOrigin: 'person', personTurnSeq: ledger.beginPersonTurn() }));
+      expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true, result: { status: 'accepted' } });
+      expectVoicePendingInput(older.id, message);
+      expect(pendingEnqueue).toHaveBeenCalledOnce();
 
       const finished = JSON.parse(await tools.sendSessionMessage({ sessionId: 's_matrix', sessionTitle: title,
         message: 'Please run these too.', reply: 'none' }, { effectId: 'winter-named-send' }));
-      expect(finished).toMatchObject({ ok: false, errorCode: 'session_id_ambiguous', details: { candidates: [
-        expect.objectContaining({ sessionId: newer.id }), expect.objectContaining({ sessionId: older.id }),
-      ] } });
+      expect(finished).toMatchObject({ ok: false, errorCode: 'session_reference_mismatch' });
 
       pendingEnqueue.mockClear();
-      const sentByName = JSON.parse(await tools.sendSessionMessage({ sessionId: older.id, sessionTitle: title,
+      const matching = JSON.parse(await tools.sendSessionMessage({ sessionId: older.id, sessionTitle: title, serverId,
         message: 'Please run these too.', reply: 'none' }, { effectId: 'winter-matching-send' }));
-      expect(sentByName, JSON.stringify(sentByName)).toMatchObject({ ok: true });
+      expect(matching, JSON.stringify(matching)).toMatchObject({ ok: true });
       expectVoicePendingInput(older.id, 'Please run these too.');
+      expect(pendingEnqueue).toHaveBeenCalledOnce();
     }
   });
 
-  it('sends through the generic Voice Action to the spoken title when the id points to a different Home', async () => {
+  it('refuses conflicting references before sending through the generic Voice Action by title', async () => {
     const target = createSessionFixture({ id: 'named-checks', serverId: homeA, active: true, encryptionMode: 'plain',
       metadata: { summaryText: 'Named checks', path: '/work/checks', host: 'm1', machineId: 'm1' } });
     sessionDetailReplies.set(target.id, target);
     state.sessionListRowsByServerId[homeA][target.id] = createSessionListRenderableSessionFixture({
       id: target.id, metadata: { summaryText: 'Named checks', path: '/work/checks' },
     });
-    retainVoiceSessionReferenceCorpus({ addresses: [
-      { serverId: homeA, sessionId: target.id }, { serverId: homeB, sessionId: 's_other' },
-    ], complete: true });
+    state.sessionListIndexByServerId[homeA].push({ type: 'session', sessionId: target.id, serverId: homeA });
     const tools = createVoiceToolHandlers({ resolveSessionId: () => null });
-    const result = JSON.parse(await tools.action_execute({
+    const conflicting = JSON.parse(await tools.action_execute({
       actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
       input: { sessionId: 's_other', sessionTitle: 'named checks.', message: 'Please run the checks.', reply: 'none' },
+    }, { effectId: 'conflicting-checks-send' }));
+    expect(conflicting).toMatchObject({ ok: false, errorCode: 'session_reference_mismatch', details: { nextStep: expect.any(String) } });
+    expect(pendingEnqueue).not.toHaveBeenCalled();
+
+    const result = JSON.parse(await tools.action_execute({
+      actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
+      input: { sessionTitle: 'named checks.', message: 'Please run the checks.', reply: 'none' },
     }, { effectId: 'named-checks-send' }));
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
     expectVoicePendingInput(target.id, 'Please run the checks.');
     expect(pendingEnqueue).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses an undeclared bare ID on the named Voice send tool and still accepts an unnamed send', async () => {
+    const tools = createVoiceToolHandlers({ currentSessionAddress: { serverId: homeA, sessionId: 's1' }, resolveSessionId: () => 's1' });
+    const refused = JSON.parse(await tools.sendSessionMessage({ sessionTitle: null, sessionId: 's1', message: 'Please run the checks.' },
+      { effectId: 'bare-id-send' }));
+    expect(refused).toMatchObject({ ok: false, errorCode: 'invalid_parameters', details: { nextStep: expect.any(String) } });
+    expect(pendingEnqueue).not.toHaveBeenCalled();
+
+    const sent = JSON.parse(await tools.sendSessionMessage({ sessionTitle: null, message: 'Please run the checks.' }, { effectId: 'unnamed-send' }));
+    expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true });
+    expectVoicePendingInput('s1', 'Please run the checks.');
+  });
+
+  it('refuses bare IDs through action_execute and still accepts an unnamed send', async () => {
+    const tools = createVoiceToolHandlers({ currentSessionAddress: { serverId: homeA, sessionId: 's1' }, resolveSessionId: () => 's1' });
+    const send = async (sessionId: string) => JSON.parse(await tools.action_execute({
+      actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, input: { sessionTitle: null, sessionId, message: 'Please run the checks.' },
+    }, { serverId: homeA, effectId: `bare-id-${sessionId}` }));
+    expect(await send('s2')).toMatchObject({ ok: false, errorCode: 'invalid_parameters', details: { nextStep: expect.any(String) } });
+    expect(pendingEnqueue).not.toHaveBeenCalled();
+    expect(await send('s1')).toMatchObject({ ok: false, errorCode: 'invalid_parameters', details: { nextStep: expect.any(String) } });
+    expect(pendingEnqueue).not.toHaveBeenCalled();
+    expect(JSON.parse(await tools.action_execute({ actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
+      input: { sessionTitle: null, message: 'Please run the checks.' },
+    }, { serverId: homeA, effectId: 'unnamed-after-bare-ids' }))).toMatchObject({ ok: true });
+    expectVoicePendingInput('s1', 'Please run the checks.');
+    expect(pendingEnqueue).toHaveBeenCalledOnce();
+  });
+
+  it.each(['self', 'sessions'] as const)('asks when a person-turn send has no single qualified recipient (%s)', async selector => {
+    const tools = createVoiceToolHandlers({ currentSessionAddress: { serverId: homeA, sessionId: 's1' }, resolveSessionId: () => 's1' });
+    const sessionId = selector === 'self' ? { selector, of: 's2' }
+      : { selector, addresses: ['s1', 's2'].map(sessionId => ({ sessionId, serverId: homeA })) };
+    const result = JSON.parse(await tools.action_execute({
+      actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, input: { sessionTitle: null, sessionId, message: 'Please run the checks.' },
+    }, { serverId: homeA, personTurnSeq: 1, effectId: 'unqualified-selector' }));
+    expect(result).toMatchObject({ ok: false, errorCode: 'invalid_parameters', details: { nextStep: expect.stringMatching(/ask which Session/i) } });
+    expect(pendingEnqueue).not.toHaveBeenCalled();
   });
 
   it('acquires an absent Session title corpus while preserving known absence and incomplete coverage', async () => {
@@ -3060,12 +3561,10 @@ describe('voice tool handlers', () => {
       .toMatchObject({ ok: false, errorCode: 'session_not_found' });
 
     resetSessionListPaneRetentionForTests();
-    const corpusHome = getServerProfileById(homeA);
-    if (!corpusHome) throw new Error('Session corpus Home profile is missing');
     const absentCorpusTools = createVoiceToolHandlers({ resolveSessionId: () => null });
     expect(JSON.parse(await absentCorpusTools.openSession({ sessionTitle: 'Session QA Voice Matrix' })))
-      .toMatchObject({ ok: true, status: 'opened', address: { serverId: corpusHome.id, sessionId: 's_matrix' } });
-    expect(routerNavigate).toHaveBeenCalledWith(`/session/s_matrix?serverId=${corpusHome.id}`, expect.any(Object));
+      .toMatchObject({ ok: true, status: 'opened', address: { serverId: homeA, sessionId: 's_matrix' } });
+    expect(routerNavigate).toHaveBeenCalledWith(`/session/s_matrix?serverId=${homeA}`, expect.any(Object));
     routerNavigate.mockClear();
 
     retainVoiceSessionReferenceCorpus({
@@ -3240,17 +3739,23 @@ describe('voice tool handlers', () => {
   });
 
   /** Voice reads the request out in one turn; only the person's next turn may answer it. */
-  async function readOutSpokenDecision(requestKey: string) {
-    const { createVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+  async function readOutSpokenDecision(requestId: string) {
+    const { createVoiceSpokenDecisionLedger, resolveVoiceSpokenDecisionRequestKey } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
     const ledger = createVoiceSpokenDecisionLedger();
     const requestTurn = ledger.beginPersonTurn();
-    ledger.recordRequestObserved(requestKey);
+    const key = resolveVoiceSpokenDecisionRequestKey('session.user_action.answer', { sessionId: 's1', requestId },
+      homeA)!;
+    ledger.recordRequestObserved(key);
     ledger.markReadoutBegun();
-    return { ledger, requestTurn, replyTurn: ledger.beginPersonTurn() };
+    return { ledger, key, requestTurn, replyTurn: ledger.beginPersonTurn() };
   }
 
-  it('keeps the active turn’s authority through a named tool', async () => {
-    account.replaceVoice({ ...storage.getState().settings.voice, canApproveRequests: true });
+  it.each([
+    { name: 'announced and enabled', announced: true, enabled: true },
+    { name: 'unannounced', announced: false, enabled: true },
+    { name: 'disabled', announced: true, enabled: false },
+  ])('keeps the active turn’s authority for a permission ($name)', async ({ announced, enabled }) => {
+    account.replaceVoice({ ...storage.getState().settings.voice, canApproveRequests: enabled });
     state = storage.getState();
     state.sessions.s1.agentState.requests = {
       currentRequest: { id: 'currentRequest', tool: 'Bash', kind: 'permission', arguments: { command: 'true' } },
@@ -3260,14 +3765,21 @@ describe('voice tool handlers', () => {
       if (request.method === RPC_METHODS.SESSION_PERMISSION_RESPOND) return { ok: true };
       throw new Error(`Unexpected Voice RPC: ${request.method}`);
     });
-    const decision = await readOutSpokenDecision('permission:s1:currentRequest');
-    const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1', decisionLedger: decision.ledger,
-      currentSessionAddress: { serverId: homeA, sessionId: 's1' } });
-    const input = { sessionId: 's1', requestId: 'currentRequest', decision: 'deny' };
+    const { createVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+    const ledger = createVoiceSpokenDecisionLedger();
+    const requestTurn = ledger.beginPersonTurn();
+    if (announced) ledger.recordRequestObserved('permission:s1:currentRequest');
+    const { resetVoiceSessionStoreForTests, setVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
+    setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'permission-call',
+      status: 'connected', mode: 'listening', canStop: true });
+    onTestFinished(resetVoiceSessionStoreForTests);
+    const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1', decisionLedger: ledger,
+      currentSessionAddress: { serverId: homeA, sessionId: 's1' }, playHostText: async () => ({ status: 'completed' }) });
+    const input = { sessionId: 's1', requestId: 'currentRequest', decision: 'allow' };
     const effect = { actionId: 'session.permission.respond', input };
     for (const turnOrigin of ['synthetic', 'before_person_input'] as const) {
       const refusal = JSON.parse(await tools.action_execute!(effect, {
-        serverId: homeA, callId: turnOrigin, turnOrigin, personTurnSeq: decision.replyTurn,
+        serverId: homeA, callId: turnOrigin, turnOrigin, personTurnSeq: requestTurn,
       }));
       expect(refusal, 'Voice must preserve the turn refusal').toMatchObject({ ok: false, errorCode: 'present_user_required' });
       expect(daemonRpc).not.toHaveBeenCalled();
@@ -3279,18 +3791,25 @@ describe('voice tool handlers', () => {
         shareFilePaths: false, shareSessionSummary: false,
       })).toBe(t('voiceSurface.approvalTapRequired'));
     }
-    // The words that only led up to the read-out decide nothing; the reply after it does.
-    expect(JSON.parse(await tools.action_execute!(effect, {
-      serverId: homeA, callId: 'earlier-turn', turnOrigin: 'person', personTurnSeq: decision.requestTurn,
-    }))).toMatchObject({ ok: false, errorCode: 'spoken_decision_required' });
+    const refusal = JSON.parse(await tools.action_execute!(effect, {
+      serverId: homeA, callId: 'earlier-turn', turnOrigin: 'person', personTurnSeq: requestTurn,
+    }));
+    expect(refusal).toMatchObject({ ok: false, errorCode: 'spoken_decision_required' });
     expect(daemonRpc).not.toHaveBeenCalled();
+    if (!announced || !enabled) {
+      expect(refusal.details?.nextStep).toBe('Nothing was decided. Ask the person to answer the permission request on the Session’s card.');
+      return;
+    }
+    expect(refusal.details?.nextStep).toBe('Nothing was decided. Ask the person this permission question again now, and wait for the answer.');
+    ledger.markReadoutBegun();
+    ledger.markReadoutFinished();
     const response = JSON.parse(await tools.action_execute!(effect, {
-      serverId: homeA, callId: 'person-turn', turnOrigin: 'person', personTurnSeq: decision.replyTurn,
+      serverId: homeA, callId: 'person-turn', turnOrigin: 'person', personTurnSeq: ledger.beginPersonTurn(),
     }));
     expect(response, JSON.stringify(response)).toMatchObject({ ok: true });
     expect(daemonRpc.mock.calls.map(([request]) => request)).toEqual([
       expect.objectContaining({ sessionId: 's1', method: RPC_METHODS.SESSION_PERMISSION_RESPOND,
-        payload: expect.objectContaining({ id: 'currentRequest' }) }),
+        payload: expect.objectContaining({ id: 'currentRequest', approved: true }) }),
     ]);
   });
 
@@ -3299,6 +3818,7 @@ describe('voice tool handlers', () => {
     { name: 'consequential complete', tool: 'generic', decision: 'approve', enabled: true, origin: 'person', playback: 'completed', expected: 'done' },
     { name: 'consequential cancel', tool: 'named', decision: 'approve', enabled: true, origin: 'person', playback: 'cancelled', expected: 'withdrawn' },
     { name: 'OFF', tool: 'generic', decision: 'approve', enabled: false, origin: 'person', playback: 'completed', expected: 'approval' },
+    { name: 'named OFF', tool: 'named', decision: 'approve', enabled: false, origin: 'person', playback: 'completed', expected: 'approval' },
     { name: 'app turn', tool: 'named', decision: 'approve', enabled: true, origin: 'synthetic', playback: 'completed', expected: 'refused' },
     { name: 'initial turn', tool: 'named', decision: 'approve', enabled: true, origin: 'before_person_input', playback: 'completed', expected: 'refused' },
     { name: 'End', tool: 'generic', decision: 'approve', enabled: true, origin: 'person', playback: 'end', expected: 'cancelled' },
@@ -3318,7 +3838,7 @@ describe('voice tool handlers', () => {
     setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'answer-call',
       status: 'connected', mode: 'listening', canStop: true });
     let readBack = false;
-    const spoken = await readOutSpokenDecision('user_action:s1:req_plan');
+    const spoken = await readOutSpokenDecision('req_plan');
     const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1', decisionLedger: spoken.ledger, playHostText: async ({ text }) => {
       expect(text).toBeTruthy();
       expect(daemonRpc).not.toHaveBeenCalled();
@@ -3345,7 +3865,19 @@ describe('voice tool handlers', () => {
         expect(result, JSON.stringify(response)).toMatchObject(scenario.expected === 'approval'
           ? { ok: true, kind: 'approval_request_created', actionId: 'session.user_action.answer' }
           : { ok: false, errorCode: ({ refused: 'present_user_required', withdrawn: 'approval_canceled', cancelled: 'cancelled' } as const)[scenario.expected] });
-        if (scenario.expected === 'approval') expect(artifactCreateRequests).toHaveBeenCalledOnce();
+        if (scenario.expected === 'approval') {
+          const { isVoiceActionApprovalPending, splitVoiceApprovalAsk } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+          const { ActionApprovalRequestCreatedResultSchema, ActionExecuteResultSchema } =
+            await import('@happier-dev/protocol/actions/actionExecutionResult');
+          expect(isVoiceActionApprovalPending(response)).toBe(true);
+          expect(splitVoiceApprovalAsk(response).ask.voiceApprovalGuidance).toBe('tap_required');
+          if (scenario.tool === 'generic') {
+            const canonical = ActionExecuteResultSchema.parse(splitVoiceApprovalAsk(response).body);
+            expect(ActionApprovalRequestCreatedResultSchema.parse(canonical.ok ? canonical.result : undefined))
+              .toMatchObject({ kind: 'approval_request_created', actionId: 'session.user_action.answer' });
+          }
+          expect(artifactCreateRequests).toHaveBeenCalledOnce();
+        }
         expect(daemonRpc).not.toHaveBeenCalled();
         expect(state.sessions.s1.agentState.requests.req_plan).toBeDefined();
       }
@@ -3353,10 +3885,433 @@ describe('voice tool handlers', () => {
   });
 
   it.each([
-    { tool: 'named', staleId: undefined },
-    { tool: 'generic', staleId: undefined },
-    { tool: 'generic', staleId: 'old' },
-  ] as const)('binds a spoken answer to the exact question ($tool, requestId=$staleId)', async ({ tool, staleId }) => {
+    ['run', 'approve'], ['run', 'reject'], ['realtime', 'approve'], ['realtime', 'reject'],
+  ] as const)('waits for a tap before answering a coding Session question (%s, %s)', async (surface, decision) => {
+    account.replaceVoice({ ...storage.getState().settings.voice, canApproveRequests: false });
+    account.replaceSettings(settingsParse({ ...storage.getState().settings, actionsSettingsV1: { v: 1 } }));
+    const agentState = { ...storage.getState().sessions.s1.agentState, requests: {
+      req_plan: { id: 'req_plan', tool: 'ExitPlanMode', kind: 'user_action' as const, arguments: {} },
+    } };
+    storage.getState().sessions.s1.agentState = agentState;
+    sessionDetailReplies.set('s1', createSessionFixture({ ...storage.getState().sessions.s1, agentState }));
+    const { executeOwnMachineApprovalDecisionBoundary } = await import('@/dev/testkit/harness/approvalInbox');
+    const answer = vi.fn(async () => ({ ok: true }));
+    const machineId = storage.getState().sessions.s1.metadata!.machineId!;
+    const http = account.request.getMockImplementation()!;
+    account.request.mockImplementation(async (request, init) => {
+      if (new URL(String(request)).pathname !== '/v1/actions/approval.request.decide') return http(request, init);
+      return Response.json(await executeOwnMachineApprovalDecisionBoundary({
+        serverId: homeA, machineId, body: JSON.parse(String(init?.body)), signal: init?.signal, sessionUserActionAnswer: answer,
+      }));
+    });
+    const { setVoiceSessionSnapshot, resetVoiceSessionStoreForTests } = await import('@/voice/session/voiceSessionStore');
+    setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'answer-tap',
+      status: 'connected', mode: 'listening', canStop: true });
+    onTestFinished(resetVoiceSessionStoreForTests);
+    const { createRealtimeToolBarrierForVoiceHandlers } = await import('./defaultRealtimeToolBarrier');
+    const spoken = await readOutSpokenDecision('req_plan');
+    const barrier = createRealtimeToolBarrierForVoiceHandlers({
+      handlers: createVoiceToolHandlers({ resolveSessionId: () => 's1', currentServerId: homeA, decisionLedger: spoken.ledger }),
+      readRedactionPrefs: () => ({ shareFilePaths: false, shareSessionSummary: false, sharePermissionRequests: false }),
+      submitResults: async () => {},
+      continueResponse: async () => {},
+    });
+    const input = { sessionId: 's1', requestId: 'req_plan', decision: 'approve' };
+    const effect = { actionId: 'session.user_action.answer', input } as const;
+    const waiting = createDeferred<void>();
+    if (surface === 'realtime') account.artifacts.afterNextCreate(async () => { waiting.resolve(); });
+    const controller = new AbortController();
+    const pending = surface === 'run'
+      ? executeReverseVoiceAction(effect.actionId, effect.input, 'tap-answer-run', 'person', controller.signal, spoken.key, async () => {
+        waiting.resolve();
+        return { status: 'completed' };
+      })
+      : barrier.run({ responseId: 'tap-answer', turnOrigin: 'person', personTurnSeq: spoken.replyTurn, calls: [
+        { v: 1, responseId: 'tap-answer', callId: 'answer', order: 0, toolName: 'action_execute', arguments: effect },
+        { v: 1, responseId: 'tap-answer', callId: 'send', order: 1, toolName: 'sendSessionMessage',
+          arguments: { sessionTitle: 'S2 summary', sessionId: 's2', message: 'Continue after approval' } },
+      ] });
+    try {
+      const beforeTap = await Promise.race([waiting.promise, pending]);
+      if (surface === 'run') expect(beforeTap).toBeUndefined();
+      const { ApprovalRequestSchema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
+      const approvals = account.artifacts.list().filter(row =>
+        ApprovalRequestSchema.safeParse(JSON.parse(account.artifacts.readPlainBody(row.id) ?? 'null')).success);
+      expect(approvals, JSON.stringify(beforeTap)).toHaveLength(1);
+      expect(answer).not.toHaveBeenCalled();
+      expect(daemonRpc).not.toHaveBeenCalled();
+      expect(pendingEnqueue).not.toHaveBeenCalled();
+      const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+      const result = await createDefaultActionExecutor().execute('approval.request.decide', {
+        artifactId: approvals[0].id, decision,
+      }, { surface: 'ui', serverId: homeA });
+      expect(result, JSON.stringify(result)).toMatchObject({
+        ok: true, result: { status: decision === 'approve' ? 'executed' : 'rejected' },
+      });
+      const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+      publishHomeAccountChange(homeA, [approvals[0].id], { changeKinds: ['artifact'] });
+      const outcome = await pending;
+      if ('execution' in outcome) {
+        expect(outcome.execution).toMatchObject(decision === 'approve' ? { ok: true } : { ok: false });
+      } else {
+        expect(outcome.results[0]).toMatchObject({ status: 'success', output: { ok: true, result: {
+          kind: 'approval_request_created', artifactId: approvals[0].id,
+        } } });
+      }
+      expect(answer).toHaveBeenCalledTimes(decision === 'approve' ? 1 : 0);
+      if (decision === 'approve') expect(answer).toHaveBeenCalledWith(expect.objectContaining(input));
+      expect(pendingEnqueue).not.toHaveBeenCalled();
+    } finally {
+      controller.abort();
+      barrier.dispose();
+      account.request.mockImplementation(http);
+    }
+  });
+
+  it.each([
+    { scenario: 'accepted with a lead', hasLead: true, refused: false },
+    { scenario: 'refused with a lead', hasLead: true, refused: true },
+    { scenario: 'accepted without a lead', hasLead: false, refused: false },
+    { scenario: 'walk on another Home', hasLead: true, refused: false, crossHome: true },
+    { scenario: 'single question on another Home', hasLead: true, refused: false, crossHome: true, single: true },
+    { scenario: 'single question when its lead line fails', hasLead: true, refused: false, crossHome: true, single: true, writeFails: true },
+  ])('records confirmed Voice helper answers ($scenario)', async ({ hasLead, refused, crossHome, single, writeFails }) => {
+    account.replaceVoice({ ...storage.getState().settings.voice, canApproveRequests: true,
+      privacy: { ...storage.getState().settings.voice.privacy, sharePermissionRequests: true, shareToolNames: true, shareToolArgs: true } });
+    account.replaceSettings(settingsParse({ ...storage.getState().settings, actionsSettingsV1: { v: 1 } }));
+    const { buildInboxSessionPresentation } = await import('@/activity/presentation/buildInboxSessionPresentation');
+    const { buildSessionActivityAttention } = await import('@/activity/attention/buildSessionActivityAttention');
+    const { buildActivityOverviewFromCandidates } = await import('@/activity/attention/buildActivityOverviewSnapshot');
+    const { buildInboxWorkGroups } = await import('@/activity/presentation/buildInboxWorkGroups');
+    const { buildInboxItems } = await import('@/components/inbox/inboxItems');
+    const { createInboxAttentionFixture } = await import('@/dev/testkit/fixtures/inboxFixtures');
+    const { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } =
+      await import('@/sync/domains/scope/serverCredentialAccountScope');
+    const { registerMountedInboxReadOwner } = await import('@/sync/ops/actions/mountedWorkReadAction');
+    const { createVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+    const { setVoiceSessionSnapshot, resetVoiceSessionStoreForTests } = await import('@/voice/session/voiceSessionStore');
+    const { createActionExecuteFailureError } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+    const { Modal } = await import('@/modal');
+    const { questionSet } = await import('@/components/tools/renderers/workflow/questionSet');
+    onTestFinished(questionSet.close);
+    const show = vi.fn((_config: unknown) => 'check-window');
+    onTestFinished(Modal.registerProvider({ showModal: show, hideModal: () => {},
+      hideAllModals: () => {}, updateCustomModalProps: () => {} }));
+    setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'questions-call',
+      status: 'connected', mode: 'listening', canStop: true });
+    onTestFinished(resetVoiceSessionStoreForTests);
+    const boundHome = await resolveServerCredentialAccountScope(homeA);
+    const boundOther = await resolveServerCredentialAccountScope(homeB);
+    if (boundHome.kind !== 'bound' || boundOther.kind !== 'bound') throw new Error('Review Homes must be signed in');
+    const { scope } = captureServerCredentialAccountScopeLifetime(boundHome);
+    const { scope: otherScope } = captureServerCredentialAccountScopeLifetime(boundOther);
+    const answerHome = crossHome ? homeB : homeA;
+    const answerOrigin = crossHome ? 'https://server-b.test' : homeUrlA;
+    const helperId = crossHome ? 'remote-helper' : 's1';
+    const leadId = crossHome ? 'remote-lead' : 's2';
+    if (crossHome) {
+      expect(getActiveServerSnapshot().serverId).toBe(homeA);
+      expect(answerHome).not.toBe(homeA);
+      const { saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
+      saveAccountSettings(otherScope, storage.getState().settings, 1);
+    }
+    const now = Date.now();
+    const ask = (question: string, createdAt: number) => ({
+      tool: 'AskUserQuestion', arguments: { questions: [{ question, options: [{ label: 'Blue' }, { label: 'Red' }] }] },
+      kind: 'user_action' as const, createdAt, questionV1: { mode: 'wait' as const, lasting: false },
+    });
+    const sessions = [
+      createSessionFixture({ ...storage.getState().sessions.s1, id: helperId, serverId: answerHome, activeAt: now,
+        manager: hasLead ? { sessionId: leadId } : null,
+        agentState: { requests: { first: ask('First question?', now - 4), second: ask('Second question?', now - 3) } },
+        pendingUserActionRequestCount: 2 }),
+      createSessionFixture({ ...storage.getState().sessions.s2, id: leadId, serverId: answerHome, presence: 'online', activeAt: now,
+        agentState: { requests: { third: ask('Third question?', now - 2) } }, pendingUserActionRequestCount: 1 }),
+      ...(!crossHome ? [createSessionFixture({ id: 's-private', serverId: homeB, active: true, activeAt: now,
+        agentState: { requests: { private: ask('Other Home private text?', now - 1) } }, pendingUserActionRequestCount: 1 })] : []),
+    ];
+    for (const session of sessions) {
+      storage.getState().sessions[session.id] = session;
+      sessionDetailReplies.set(session.id, session);
+    }
+    const setReminder = vi.fn<import('@/hooks/inbox/useInboxModel').InboxModel['setReminder']>().mockResolvedValue(undefined);
+    const order = 'oldest' as const;
+    onTestFinished(registerMountedInboxReadOwner({ scope, isCurrent: () => true, read: () => {
+      const overview = buildActivityOverviewFromCandidates(sessions.map(session => buildSessionActivityAttention({ session, nowMs: Date.now() })));
+      const sessionPresentation = buildInboxSessionPresentation({ overview, order });
+      const workGroups = buildInboxWorkGroups({ order, sessionEntries: sessionPresentation.sessionsNeedingAttention,
+        workflowRuns: [], automationRuns: [], automationServerId: null, openApprovals: [], stalledSessions: [],
+        landings: [], snoozed: [], resolveSession: () => null, resolveOriginRunId: () => null });
+      const items = buildInboxItems({ order, workGroups, sessionPresentation, accountServerId: homeA,
+        workflowServerId: null, notices: [] });
+      return {
+      liveItemsIncomplete: false,
+      model: { ...createInboxAttentionFixture(homeA), order, items, sessionPresentation, workGroups,
+        sessionCandidates: overview.candidates,
+        source: { isDataReady: true, activeServerId: homeA, sessionsById: Object.fromEntries(sessions.map(session => [session.id, session])),
+          audienceScopes: new Map([[homeA, scope], [homeB, otherScope]]), sessionListRowsByServerId: {},
+          personalSessionListMembershipByServerId: { [answerHome]: [helperId, leadId] },
+          ordinarySessionListMembershipByServerId: {}, sessionListIndexByServerId: {}, concurrentSessionListCacheByServerId: {} },
+        hasContent: true, hasPrimaryAttention: true, showCaughtUp: false, spansHomes: false, isLoading: false,
+        openApprovals: [], openUsageNotices: [], friendRequests: [], actionOperationEntries: [], pendingReadKeys: new Set(),
+        targetBySessionAddress: new Map(), readUnavailableReasonBySessionAddress: new Map(), markAllReadUnavailableReason: null,
+        markAllPending: false, markRead: async () => new Map(), resolveActionOperation: () => {}, dismissFailedReceipt: () => {},
+        invokePluginSessionControl: async () => ({ kind: 'unavailable' }), dismissUsageNotice: async () => {},
+        confirmMachineSignIn: async () => { throw new Error('Unexpected sign-in'); }, settle: async () => {}, setReminder,
+        sharedCauses: [],
+      },
+      };
+    } }));
+    daemonRpc.mockImplementation(async request => {
+      if (request.method === RPC_METHODS.SESSION_USER_ACTION_ANSWER) {
+        return refused ? { ok: false, errorCode: 'permission_request_not_found' } : { ok: true };
+      }
+      throw new Error(`Unexpected Voice RPC: ${request.method}`);
+    });
+    // Observe the lead's actual persisted transcript event at the Home HTTP boundary.
+    const writes: Array<{ url: string; localId: string; event: ReturnType<typeof readSessionWorkEventV1> }> = [];
+    const http = account.request.getMockImplementation()!;
+    const localId = `${SESSION_WORK_EVENT_LOCAL_ID_PREFIX}answered:first`;
+    account.request.mockImplementation(async (request, init) => {
+      const url = new URL(String(request));
+      if (url.pathname.includes('/messages/by-local-id/')) return Response.json({}, { status: 404 });
+      if (init?.method === 'POST' && /^\/v2\/sessions\/[^/]+\/messages$/.test(url.pathname)) {
+        const body = JSON.parse(String(init.body)) as { localId: string; content: unknown };
+        const content = StrictSessionStoredMessageContentEnvelopeSchema.parse(body.content);
+        const record = content.t === 'plain' ? RawRecordSchema.parse(content.v) : null;
+        const event = record?.role === 'agent' && record.content.type === 'event' ? readSessionWorkEventV1(record.content.data) : null;
+        writes.push({ url: url.href, localId: body.localId, event });
+        if (writeFails) return Response.json({ error: 'unavailable' }, { status: 503 });
+        return Response.json({ didWrite: true, message: { id: 'work-event', seq: 1, localId: body.localId, createdAt: now } });
+      }
+      return http(request, init);
+    });
+    onTestFinished(() => { account.request.mockImplementation(http); });
+    const ledger = createVoiceSpokenDecisionLedger();
+    const assertAnswerAndLine = async () => {
+      expect(daemonRpc.mock.calls.map(([request]) => request)).toEqual([
+        expect.objectContaining({ serverUrl: answerOrigin, sessionId: helperId, method: RPC_METHODS.SESSION_USER_ACTION_ANSWER,
+          payload: expect.objectContaining({ id: 'first', answers: expect.objectContaining({ 'First question?': ['Blue'] }) }) }),
+      ]);
+      expect(getActiveServerSnapshot().serverId).toBe(homeA);
+      await vi.waitFor(() => expect(writes).toEqual([{
+        url: `${answerOrigin}/v2/sessions/${leadId}/messages`, localId,
+        event: expect.objectContaining({
+          kind: 'answered', accountId: crossHome ? otherScope.accountId : scope.accountId, requestId: 'first',
+          helpers: [expect.objectContaining({ sessionId: helperId })],
+        }),
+      }]));
+    };
+    if (single) {
+      const tools = createVoiceToolHandlers({ resolveSessionId: () => helperId, currentServerId: homeA, decisionLedger: ledger });
+      const result = JSON.parse(await tools.answerUserActionRequest({
+        requestId: 'first', answers: [{ question: 'First question?', values: ['Blue'] }],
+      }, { serverId: answerHome, callId: 'single-answer', turnOrigin: 'person', personTurnSeq: ledger.beginPersonTurn() }));
+      expect(result).toMatchObject({ ok: true, status: 'done' });
+      await assertAnswerAndLine();
+      return;
+    }
+    const connect = () => createVoiceToolHandlers({ resolveSessionId: () => null, currentServerId: homeA, decisionLedger: ledger });
+    let tools = connect();
+    let call = 0;
+    const review = async (input: unknown, personTurnSeq = ledger.beginPersonTurn()) => JSON.parse(await tools.action_execute!({
+      actionId: 'ui.voice_global.questions.review', input,
+    }, { serverId: homeA, callId: `review-${++call}`, turnOrigin: 'person', personTurnSeq }));
+    const first = await review({ operation: 'start' });
+    expect(first).toMatchObject({ ok: true, result: { status: 'question', privateCount: crossHome ? 0 : 1 } });
+    expect(JSON.stringify(first)).not.toContain('Other Home private text?');
+    expect(JSON.stringify(first)).toContain('First question?');
+    ledger.markReadoutBegun();
+    const earlyTurn = ledger.beginPersonTurn();
+    const firstAnswer = { operation: 'propose', answers: [{ question: 'First question?', values: ['Blue'] }] };
+    const interrupted = await review(firstAnswer, earlyTurn);
+    expect(interrupted).toMatchObject({
+      ok: false, errorCode: 'spoken_decision_required', details: { nextStep: first.result.question },
+    });
+    const { resolveSpokenActionOutcome } = await import('@/voice/context/spokenActionOutcome');
+    expect(resolveSpokenActionOutcome({ t: 'reviewMyQuestions', args: firstAnswer, result: interrupted })).toBeNull();
+    ledger.markReadoutFinished();
+    await expect(review(firstAnswer, earlyTurn)).resolves.toMatchObject({ ok: false, errorCode: 'spoken_decision_required' });
+    expect(daemonRpc).not.toHaveBeenCalled();
+    // "Go through my questions" while one is open and unanswered reads that one again.
+    await expect(review({ operation: 'start' })).resolves.toEqual(first);
+    ledger.markReadoutFinished();
+    const aroundReview = await createVoiceToolHandlers({ resolveSessionId: () => helperId, currentServerId: homeA, decisionLedger: ledger })
+      .answerUserActionRequest!({ requestId: 'first',
+      answers: [{ question: 'First question?', values: ['Blue'] }] },
+    { serverId: answerHome, callId: 'around-review', turnOrigin: 'person', personTurnSeq: ledger.beginPersonTurn() });
+    expect(JSON.parse(aroundReview)).toMatchObject({ ok: false, errorCode: 'spoken_decision_required' });
+    expect(aroundReview).toContain('reviewMyQuestions');
+    expect(daemonRpc).not.toHaveBeenCalled();
+    await expect(review({ operation: 'propose', answers: [{ question: 'First question?', values: ['Blue'] }] }))
+      .resolves.toMatchObject({ ok: true, result: { status: 'confirmation' } });
+    expect(daemonRpc).not.toHaveBeenCalled();
+    ledger.markReadoutFinished();
+    const restartedTurn = ledger.beginPersonTurn();
+    await expect(review({ operation: 'start' }, restartedTurn))
+      .resolves.toMatchObject({ ok: true, result: { status: 'confirmation' } });
+    expect(ledger.snapshotPendingReadout().size).toBe(1);
+    await expect(review({ operation: 'confirm' }, restartedTurn))
+      .resolves.toMatchObject({ ok: false, errorCode: 'spoken_decision_required' });
+    expect(daemonRpc).not.toHaveBeenCalled();
+    ledger.markReadoutFinished();
+    const confirmationTurn = ledger.beginPersonTurn();
+    const second = await review({ operation: 'confirm' }, confirmationTurn);
+    if (refused) {
+      expect(second).toMatchObject({ ok: false, errorCode: 'permission_request_not_found' });
+      expect(daemonRpc).toHaveBeenCalledOnce();
+      expect(writes).toEqual([]);
+      return;
+    }
+    expect(JSON.stringify(second)).toContain('Second question?');
+    if (crossHome) {
+      await assertAnswerAndLine();
+      return;
+    }
+    ledger.markReadoutBegun();
+    tools = connect();
+    const repeated = await review({ operation: 'confirm' }, confirmationTurn);
+    expect(JSON.stringify(repeated)).not.toContain('Second question?');
+    const third = await review({ operation: 'skip' });
+    expect(JSON.stringify(third)).toContain('Third question?');
+    ledger.markReadoutFinished();
+    await expect(review({ operation: 'skip' }))
+      .resolves.toMatchObject({ ok: true, result: { status: 'finished', sent: 1, waiting: 0, open: 3, privateCount: 1 } });
+    // No question is open now, so there is nothing to wait for.
+    await expect(review(firstAnswer)).resolves.toMatchObject({ ok: false, errorCode: 'action_unavailable' });
+    const { createRealtimeToolBarrierForVoiceHandlers } = await import('./defaultRealtimeToolBarrier');
+    const barrier = createRealtimeToolBarrierForVoiceHandlers({
+      handlers: tools,
+      readRedactionPrefs: () => ({ shareFilePaths: false, shareSessionSummary: true, sharePermissionRequests: false }),
+      submitResults: async () => {},
+      continueResponse: async () => {},
+    });
+    const check = (responseId: string, callId: string) => ({
+      v: 1 as const, responseId, callId, toolName: 'action_execute', order: 0,
+      arguments: { actionId: 'ui.voice_global.questions.review', input: { operation: 'check' } },
+    });
+    const beforeWindow = show.mock.calls.length;
+    try {
+      const result = await barrier.run({ responseId: 'check-and-send', turnOrigin: 'person',
+        personTurnSeq: ledger.beginPersonTurn(), calls: [
+          check('check-and-send', 'check'),
+          { v: 1, responseId: 'check-and-send', callId: 'send', order: 1, toolName: 'sendSessionMessage',
+            arguments: { sessionTitle: 'Second', message: 'Run checks', reply: 'none' } },
+        ],
+      });
+      expect(result.results).toEqual([
+        expect.objectContaining({ callId: 'check', status: 'success' }),
+        expect.objectContaining({ callId: 'send', status: 'cancelled' }),
+      ]);
+      expect(show).toHaveBeenCalledTimes(beforeWindow + 1);
+      expect(show).toHaveBeenLastCalledWith(expect.objectContaining({ props: expect.objectContaining({ view: 'check' }) }));
+      const fresh = await barrier.run({ responseId: 'fresh-check', turnOrigin: 'person',
+        personTurnSeq: ledger.beginPersonTurn(), calls: [check('fresh-check', 'fresh')] });
+      expect(fresh.results).toEqual([expect.objectContaining({ callId: 'fresh', status: 'success' })]);
+    } finally { barrier.dispose(); }
+    const replaceSecond = (text: string, createdAt: number) => {
+      const session = sessions[0];
+      sessions[0] = createSessionFixture({ ...session, agentState: { requests: { second: ask(text, createdAt) } } });
+      storage.getState().sessions.s1 = sessions[0];
+      sessionDetailReplies.set('s1', sessions[0]);
+    };
+    replaceSecond('Reopened question?', now + 1);
+    expect(JSON.stringify(await review({ operation: 'start' }))).toContain('Reopened question?');
+    ledger.markReadoutFinished();
+    await expect(review({ operation: 'propose', answers: [{ question: 'Reopened question?', values: ['Blue'] }] }))
+      .resolves.toMatchObject({ ok: true, result: { status: 'confirmation' } });
+    ledger.markReadoutFinished();
+    replaceSecond('Replacement question?', now + 2);
+    const replaced = await review({ operation: 'confirm' });
+    expect(replaced).toMatchObject({ ok: true, result: { status: 'question', replaced: true } });
+    expect(JSON.stringify(replaced)).toContain('Replacement question?');
+    ledger.markReadoutFinished();
+    await expect(review({ operation: 'propose', answers: [{ question: 'Replacement question?', values: ['Red'] }] }))
+      .resolves.toMatchObject({ ok: true, result: { status: 'confirmation' } });
+    await expect(review({ operation: 'check' })).resolves.toMatchObject({ ok: true, result: { status: 'check' } });
+    expect(questionSet.readState().entries).toEqual(expect.arrayContaining([
+      expect.objectContaining({ member: expect.objectContaining({ request: expect.objectContaining({ id: 'second', createdAt: now + 2 }) }), words: ['Red'] }),
+    ]));
+    replaceSecond('Reminder question?', now + 3);
+    expect(JSON.stringify(await review({ operation: 'start' }))).toContain('Reminder question?');
+    ledger.markReadoutFinished();
+    await expect(review({ operation: 'later' })).resolves.toMatchObject({ ok: true, result: { status: 'ask_when' } });
+    expect(setReminder).not.toHaveBeenCalled();
+    const remindAt = now + 60_000;
+    setReminder.mockRejectedValueOnce(createActionExecuteFailureError({
+      ok: false, errorCode: 'session_unavailable', error: 'session_unavailable',
+    }));
+    await expect(review({ operation: 'later', remindAt })).resolves.toMatchObject({ ok: false, errorCode: 'session_unavailable' });
+    await expect(review({ operation: 'later', remindAt })).resolves.toMatchObject({ ok: true, result: { status: 'finished' } });
+    expect(setReminder).toHaveBeenLastCalledWith(expect.objectContaining({ id: 's1', serverId: homeA }), remindAt, undefined);
+    expect(daemonRpc.mock.calls.map(([request]) => request)).toEqual([
+      expect.objectContaining({ serverUrl: homeUrlA, sessionId: 's1', method: RPC_METHODS.SESSION_USER_ACTION_ANSWER,
+        payload: expect.objectContaining({ id: 'first', answers: expect.objectContaining({ 'First question?': ['Blue'] }) }) }),
+    ]);
+    if (hasLead) {
+      await vi.waitFor(() => expect(writes).toEqual([{
+        url: `${homeUrlA}/v2/sessions/s2/messages`, localId,
+        event: expect.objectContaining({
+          kind: 'answered', accountId: 'account-a', requestId: 'first',
+          helpers: [expect.objectContaining({ sessionId: 's1' })],
+        }),
+      }]));
+    } else {
+      expect(writes).toEqual([]);
+    }
+
+    // Two Sessions ask the same thing: each question and its confirmation say whose it is, and only then.
+    const title = (index: number, summaryText: string) => ({ ...sessions[index].metadata!, summary: { text: summaryText, updatedAt: now }, summaryText });
+    const askBoth = (cedar: string, willow: string, createdAt: number) => {
+      for (const [index, id, text, name] of [[0, 'same-cedar', cedar, 'Cedar relay'], [1, 'same-willow', willow, 'Willow docs']] as const) {
+        const session = createSessionFixture({ ...sessions[index], metadata: title(index, name),
+          agentState: { requests: { [id]: ask(text, createdAt + index) } }, pendingUserActionRequestCount: 1 });
+        sessions[index] = session;
+        storage.getState().sessions[session.id] = session;
+        sessionDetailReplies.set(session.id, session);
+      }
+    };
+    const shareTitles = (shareSessionSummary: boolean) => account.replaceVoice({ ...storage.getState().settings.voice,
+      privacy: { ...storage.getState().settings.voice.privacy, shareSessionSummary } });
+    const answer = async (question: string, value: string) => {
+      ledger.markReadoutFinished();
+      const confirmation = await review({ operation: 'propose', answers: [{ question, values: [value] }] });
+      ledger.markReadoutFinished();
+      return { confirmation, next: await review({ operation: 'confirm' }) };
+    };
+    shareTitles(true);
+    daemonRpc.mockClear();
+    askBoth('Which color?', 'Which color?', now + 10);
+    expect(await review({ operation: 'start' })).toMatchObject({ ok: true, result: { status: 'question', session: 'Cedar relay' } });
+    const cedar = await answer('Which color?', 'Blue');
+    expect(cedar.confirmation).toMatchObject({ ok: true, result: { status: 'confirmation', session: 'Cedar relay' } });
+    // The first one is answered and gone, but the person has just heard the same words.
+    expect(cedar.next).toMatchObject({ ok: true, result: { status: 'question', session: 'Willow docs' } });
+    const willow = await answer('Which color?', 'Red');
+    expect(willow.confirmation).toMatchObject({ ok: true, result: { status: 'confirmation', session: 'Willow docs' } });
+    expect(daemonRpc.mock.calls.map(([request]) => [request.sessionId, (request.payload as { answers: unknown }).answers])).toEqual([
+      ['s1', expect.objectContaining({ 'Which color?': ['Blue'] })],
+      ['s2', expect.objectContaining({ 'Which color?': ['Red'] })],
+    ]);
+    askBoth('Which font?', 'Which size?', now + 20);
+    const onlyOne = await review({ operation: 'start' });
+    expect(JSON.stringify(onlyOne)).toContain('Which font?');
+    expect(onlyOne.result).not.toHaveProperty('session');
+    await review({ operation: 'skip' });
+    await review({ operation: 'skip' });
+    shareTitles(false);
+    askBoth('Which icon?', 'Which icon?', now + 30);
+    const unnamed = await review({ operation: 'start' });
+    expect(JSON.stringify(unnamed)).toContain('Which icon?');
+    expect(JSON.stringify(unnamed)).not.toContain('Cedar relay');
+  });
+
+  it.each([
+    { tool: 'named', staleId: undefined, reuse: false },
+    { tool: 'generic', staleId: undefined, reuse: false },
+    { tool: 'generic', staleId: 'old', reuse: false },
+    { tool: 'generic', staleId: 'old', reuse: true },
+  ] as const)('binds a spoken answer to the exact question ($tool, requestId=$staleId, reused=$reuse)', async ({ tool, staleId, reuse }) => {
     account.replaceVoice({ ...storage.getState().settings.voice, canApproveRequests: true });
     account.replaceSettings(settingsParse({ ...storage.getState().settings, actionsSettingsV1: { v: 1 } }));
     state = storage.getState();
@@ -3364,9 +4319,9 @@ describe('voice tool handlers', () => {
     setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'answer-call',
       status: 'connected', mode: 'listening', canStop: true });
     onTestFinished(resetVoiceSessionStoreForTests);
-    const show = (id: string, question: string) => {
+    const show = (id: string, question: string, createdAt?: number) => {
       state.sessions.s1.agentState.requests = {
-        [id]: { id, tool: 'AskUserQuestion', kind: 'user_action',
+        [id]: { id, tool: 'AskUserQuestion', kind: 'user_action', createdAt,
           arguments: { questions: [{ question, options: [{ label: 'Yes' }] }] } },
       };
       sessionDetailReplies.set('s1', createSessionFixture({ ...state.sessions.s1, agentState: state.sessions.s1.agentState }));
@@ -3381,17 +4336,24 @@ describe('voice tool handlers', () => {
     expect(JSON.parse(await seen.answerUserActionRequest({ answers: [{ question: 'Which one?', values: ['Yes'] }] },
       { callId: 'seen', turnOrigin: 'person', personTurnSeq: 1 }))).toMatchObject({ ok: true });
     daemonRpc.mockClear();
-    show('old', 'Start the draft?');
-    const spoken = await readOutSpokenDecision('user_action:s1:old');
-    const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1', decisionLedger: spoken.ledger });
-    const answer = async (question: string, personTurnSeq: number, requestId?: string) => {
-      const input = { requestId, answers: [{ question, values: ['Yes'] }] };
+    show('old', 'Start the draft?', reuse ? 100 : undefined);
+    const ledger = createVoiceSpokenDecisionLedger();
+    const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1', decisionLedger: ledger });
+    const first = ledger.beginPersonTurn();
+    const offered = JSON.parse(await tools.answerUserActionRequest({ requestId: 'old', decision: 'approve' },
+      { callId: 'offer-first', turnOrigin: 'person', personTurnSeq: first }));
+    expect(offered).toMatchObject({ ok: false, errorCode: 'spoken_decision_required' });
+    expect(JSON.stringify(offered)).toContain('Start the draft?');
+    ledger.markReadoutBegun();
+    const spoken = { ledger, replyTurn: ledger.beginPersonTurn() };
+    const answer = async (question: string | null, personTurnSeq: number, requestId?: string) => {
+      const input = question === null ? { requestId, decision: 'approve' } : { requestId, answers: [{ question, values: ['Yes'] }] };
       const context = { callId: `answer-${personTurnSeq}`, turnOrigin: 'person' as const, personTurnSeq };
       return JSON.parse(await (tool === 'named' ? tools.answerUserActionRequest(input, context)
         : tools.action_execute!({ actionId: 'session.user_action.answer', input }, context)));
     };
-    show('new', 'Send the draft?');
-    const stale = await answer('Send the draft?', spoken.replyTurn, staleId);
+    show(reuse ? 'old' : 'new', 'Send the draft?', reuse ? 200 : undefined);
+    const stale = await answer(reuse ? null : 'Send the draft?', spoken.replyTurn, staleId);
     expect(stale).toMatchObject({ ok: false, errorCode: 'spoken_decision_required' });
     expect(JSON.stringify(stale)).toContain('Send the draft?');
     expect(daemonRpc).not.toHaveBeenCalled();
@@ -3399,11 +4361,11 @@ describe('voice tool handlers', () => {
     expect(await answer('Send the draft?', spoken.ledger.beginPersonTurn())).toMatchObject({ ok: true });
 
     show('next', 'Send the draft?');
-    spoken.ledger.recordRequestObserved('user_action:s1:next');
+    expect(await answer('Send the draft?', spoken.ledger.beginPersonTurn())).toMatchObject({ ok: false, errorCode: 'spoken_decision_required' });
     spoken.ledger.markReadoutBegun();
     expect(await answer('Send the draft?', spoken.ledger.beginPersonTurn())).toMatchObject({ ok: true });
     expect(daemonRpc.mock.calls.map(([request]) => request.payload)).toEqual([
-      expect.objectContaining({ id: 'new' }),
+      expect.objectContaining({ id: reuse ? 'old' : 'new' }),
       expect.objectContaining({ id: 'next' }),
     ]);
   });
@@ -3463,7 +4425,7 @@ describe('voice tool handlers', () => {
       sessionId: 's1',
     });
     expect(daemonRpc.mock.calls.map(([request]) => request.method)).not.toContain(RPC_METHODS.SESSION_USER_ACTION_ANSWER);
-    expect(ensureVisible.mock.calls.filter(([, options]) => options?.forceRefresh)).toEqual([['s1', { forceRefresh: true }]]);
+    expect(ensureVisible.mock.calls.filter(([, options]) => options?.forceRefresh)).toEqual([['s1', { forceRefresh: true, serverId: homeA }]]);
   });
 
   it('says that the Session cannot be read instead of waiting for its transcript', async () => {
@@ -3483,6 +4445,22 @@ describe('voice tool handlers', () => {
     expect(daemonRpc).not.toHaveBeenCalled();
   });
 
+  it('leaves a marked question for the App and keeps pass-up authority with its owner', async () => {
+    state.sessions.s1.agentState.requests = {
+      marked: { id: 'marked', tool: 'AskUserQuestion', kind: 'user_action', createdAt: 17,
+        arguments: { questions: [{ id: 'phrase', question: 'Enter the access phrase?', isSecret: true }] } },
+    };
+    const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1' });
+    const answer = JSON.parse(await tools.answerUserActionRequest({ requestId: 'marked',
+      answers: [{ question: 'phrase', values: ['spoken fixture'] }] }));
+    expect(answer).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
+    expect(JSON.stringify(answer)).not.toContain('spoken fixture');
+    expect(daemonRpc).not.toHaveBeenCalled();
+    const passUp = JSON.parse(await tools.answerUserActionRequest({ requestId: 'marked', disposition: 'pass_up' }));
+    expect(passUp, JSON.stringify(passUp)).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    expect(daemonRpc).not.toHaveBeenCalled();
+  });
+
   it('answers the pending question under the saved waiver without granting present-user authority', async () => {
     state.sessions.s1.agentState.requests = {
       req_question: { id: 'req_question', tool: 'AskUserQuestion', kind: 'user_action' },
@@ -3492,9 +4470,22 @@ describe('voice tool handlers', () => {
     const { createVoiceToolHandlers } = await import('./handlers');
     const tools = createVoiceToolHandlers({ resolveSessionId: (explicit) => (explicit ? (explicit as any) : 's1') });
 
-    const result = await (tools as any).answerUserActionRequest({
-      answers: [{ question: 'Continue?', values: ['Yes'] }],
-    });
+    const { createBundledConversationRuntimeHostLease } = await import('@/voice/registry/bundledConversationRuntimeHost');
+    const { compilePluginJsonSchema } = await import('@happier-dev/plugin-sdk/manifest');
+    const { decodeVoiceToolInput } = await import('./voiceActionExecution');
+    const lease = createBundledConversationRuntimeHostLease();
+    onTestFinished(() => lease.revoke());
+    const tool = lease.host.getRealtimeClientToolDefinitions({ exposure: 'voice_assistant' })
+      .find(({ name }) => name === 'answerUserActionRequest');
+    expect(tool).toBeDefined();
+    const { $schema: _dialect, ...schema } = tool!.parameters;
+    const validate = compilePluginJsonSchema(schema);
+    expect(validate({ answers: [{ values: 'Yes' }] })).toBe(false);
+    const reply = { answers: [{ question: 'Continue?', values: ['Yes'] }] };
+    expect(validate(reply)).toBe(true);
+    const decoded = decodeVoiceToolInput(tool!.name, reply);
+    if (!decoded.ok) throw new Error(JSON.stringify(decoded));
+    const result = await tools[decoded.toolName]!(decoded.arguments);
 
     expect(JSON.parse(result)).toEqual({ ok: true, status: 'done', sessionId: 's1', requestId: 'req_question' });
     expect(daemonRpc.mock.calls.map(([request]) => request)).toEqual([{
@@ -3514,7 +4505,8 @@ describe('voice tool handlers', () => {
     }) }));
     state = storage.getState();
     state.sessions.s1.agentState.requests = {
-      req_question: { id: 'req_question', tool: 'AskUserQuestion', kind: 'user_action' },
+      req_question: { id: 'req_question', tool: 'AskUserQuestion', kind: 'user_action', createdAt: 17,
+        arguments: { questions: [{ question: 'Continue?', options: [{ label: 'Yes' }] }] } },
     };
 
     const { createVoiceToolHandlers } = await import('./handlers');
@@ -3664,7 +4656,7 @@ describe('voice tool handlers', () => {
     expect(JSON.parse(result)).toEqual({ ok: true, status: 'done', sessionId: 's1', requestId: 'req_question_after_refresh' });
     expect(daemonRpc.mock.calls.map(([request]) => request)).toEqual([{
       serverUrl: homeUrlA, sessionId: 's1', method: RPC_METHODS.SESSION_USER_ACTION_ANSWER,
-      payload: { id: 'req_question_after_refresh', approved: true, answers: { 'Continue with the write?': ['Yes'] }, answeringClientCategory: undefined },
+      payload: { id: 'req_question_after_refresh', requestCreatedAt: 16, approved: true, answers: { 'Continue with the write?': ['Yes'] }, answeringClientCategory: undefined },
     }]);
   });
 
@@ -3701,6 +4693,7 @@ describe('voice tool handlers', () => {
     sessionDetailReplies.set('s1', createSessionFixture({ ...state.sessions.s1, agentState: { requests: {
         req_question_after_force_refresh: {
           id: 'req_question_after_force_refresh',
+          createdAt: 17,
           tool: 'AskUserQuestion',
           kind: 'user_action',
           arguments: { questions: [{ question: 'Continue with local voice QA?' }] },
@@ -3718,7 +4711,7 @@ describe('voice tool handlers', () => {
     expect(JSON.parse(result)).toEqual({ ok: true, status: 'done', sessionId: 's1', requestId: 'req_question_after_force_refresh' });
     expect(daemonRpc.mock.calls.map(([request]) => request)).toEqual([{
       serverUrl: homeUrlA, sessionId: 's1', method: RPC_METHODS.SESSION_USER_ACTION_ANSWER,
-      payload: { id: 'req_question_after_force_refresh', approved: true, answers: { 'Continue with local voice QA?': ['Yes'] }, answeringClientCategory: undefined },
+      payload: { id: 'req_question_after_force_refresh', requestCreatedAt: 17, approved: true, answers: { 'Continue with local voice QA?': ['Yes'] }, answeringClientCategory: undefined },
     }]);
   });
 
@@ -3728,18 +4721,66 @@ describe('voice tool handlers', () => {
     const tools = createVoiceToolHandlers({ currentServerId: homeA, resolveSessionId: explicit => explicit || 's1' });
     const discovery = JSON.parse(await tools.getActionSpec({ id: 'session.list' }));
     expect(discovery.ok, JSON.stringify(discovery)).toBe(true);
-    expect(Object.keys(discovery.actionSpec.inputSchema.properties).sort()).toEqual(['cursor', 'limit']);
+    expect(Object.keys(discovery.actionSpec.inputSchema.properties).sort()).toEqual(['cursor', 'limit', 'serverId']);
     expect(discovery.actionSpec.inputSchema.required ?? []).toEqual([]);
 
     const listed = JSON.parse(await tools.listSessions({}));
     expect(listed.ok, JSON.stringify(listed)).toBe(true);
     const target = listed.sessions.find((session: { sessionId: string }) => session.sessionId === 's2');
     expect(target, JSON.stringify(listed)).toMatchObject({ sessionId: 's2' });
-    const sent = JSON.parse(await tools.sendSessionMessage({ sessionId: target.sessionId, message: 'MAPLE', reply: 'none' },
-      { serverId: homeA, effectId: 'run97-other-session' }));
+    const sent = JSON.parse(await tools.action_execute({ actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, input: {
+      sessionTitle: target.title, message: 'MAPLE', reply: 'none',
+    } }, { serverId: homeA, effectId: 'run97-other-session' }));
     expect(sent).toMatchObject({ ok: true });
     expectVoicePendingInput('s2', 'MAPLE');
     expect(pendingEnqueue.mock.calls.every(([request]) => request.sessionId === 's2')).toBe(true);
+  });
+
+  it.each([true, false])('uses the Voice list titles to clarify an unknown recipient (sharing: %s)', async (shareSessionSummary) => {
+    const { createVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+    const { listSessionsForVoiceTool } = await import('./actionImpl/sessionList');
+    const { projectVoiceToolResultsForDelivery } = await import('@/voice/context/buildVoiceToolResultsFollowUp');
+    const voice = storage.getState().settings.voice;
+    account.replaceVoice({ ...voice, privacy: { ...voice.privacy, shareSessionSummary } });
+    retainVoiceSessionReferenceCorpus({ complete: true, addresses: [
+      { serverId: homeA, sessionId: 's2' }, { serverId: homeA, sessionId: 's1' },
+    ] });
+    const ledger = createVoiceSpokenDecisionLedger();
+    const tools = createVoiceToolHandlers({ currentSessionAddress: { serverId: homeA, sessionId: 's1' },
+      decisionLedger: ledger, resolveSessionId: explicit => explicit ?? 's1' });
+    const personTurnSeq = ledger.beginPersonTurn();
+    const input = { sessionTitle: 'Ess Two', message: 'Check the envelope.', reply: 'none' };
+    const refusal = JSON.parse(await tools.sendSessionMessage(input, { personTurnSeq, turnOrigin: 'person', effectId: 'unknown-recipient' }));
+    expect(refusal).toMatchObject({ ok: false, errorCode: 'session_not_found' });
+    const listed = await listSessionsForVoiceTool({});
+    if (!('ok' in listed) || !listed.ok || !('sessions' in listed)) throw new Error('Expected the Voice summary page');
+    const titles = listed.sessions.flatMap(row =>
+      'title' in row && typeof row.title === 'string' && row.title ? [{ title: row.title }] : []);
+    if (shareSessionSummary) {
+      expect(titles).toEqual(expect.arrayContaining([{ title: 'S1 summary' }, { title: 'S2 summary' }]));
+      expect(refusal.details.sessions).toEqual(titles);
+    } else {
+      expect(titles).toEqual([]);
+      expect(refusal.details).not.toHaveProperty('sessions');
+    }
+    const toolResults = [{ t: 'sendSessionMessage', args: input, result: refusal }];
+    const privacy = { shareSessionSummary, shareFilePaths: false, sharePermissionRequests: false };
+    if (shareSessionSummary) {
+      expect(projectVoiceToolResultsForDelivery(toolResults, privacy)[0]?.result)
+        .toMatchObject({ details: { sessions: titles } });
+    }
+    const [privateResult] = projectVoiceToolResultsForDelivery(toolResults, { ...privacy, shareSessionSummary: false });
+    expect(JSON.stringify(privateResult.result)).not.toContain('S2 summary');
+
+    const confirmedTitle = { ...input, sessionTitle: 'S2 summary' };
+    expect(JSON.parse(await tools.sendSessionMessage(confirmedTitle, { personTurnSeq, turnOrigin: 'person', effectId: 'too-early' })))
+      .toMatchObject({ ok: false, errorCode: 'voice_tool_requires_user_input' });
+    expect(pendingEnqueue).not.toHaveBeenCalled();
+    expect(JSON.parse(await tools.sendSessionMessage(confirmedTitle, {
+      personTurnSeq: ledger.beginPersonTurn(), turnOrigin: 'person', effectId: 'confirmed-recipient',
+    }))).toMatchObject({ ok: true, status: 'accepted' });
+    expectVoicePendingInput('s2', input.message);
+    expect(pendingEnqueue.mock.calls.map(([delivery]) => delivery.sessionId)).toEqual(['s2']);
   });
 
   it.each([
@@ -3750,28 +4791,205 @@ describe('voice tool handlers', () => {
     if (!complete) failSessionListPage('second');
     const tools = createVoiceToolHandlers({ currentServerId: homeA,
       resolveSessionId: explicit => explicit ?? 's1' });
-    const result = JSON.parse(await tools.sendSessionMessage({ sessionId: 'cmw8g2fvf002nmcyaoup36tyj',
+    const result = JSON.parse(await tools.sendSessionMessage({ sessionTitle: 'Unknown Session',
       message: 'Reply CEDAR.', reply: 'none' }));
     expect(result).toMatchObject({ ok: false, errorCode });
     expect(pendingEnqueue).not.toHaveBeenCalled();
   });
 
-  it('returns the same recovery from Open and Send when an unqualified title cannot be resolved', async () => {
-    retainOrdinaryVoiceSessionReferenceCorpus({ selectedServerIds: [homeA] });
-    failSessionListPage('first');
-    const tools = createVoiceToolHandlers({ currentServerId: homeA, resolveSessionId: () => null });
-    const reference = { sessionTitle: 'Session QA Voice Matrix' };
-
-    const open = JSON.parse(await tools.openSession(reference));
-    const send = JSON.parse(await tools.sendSessionMessage({ ...reference, message: 'Send the notes.' }));
-
-    expect(open).toMatchObject({ ok: false, errorCode: 'session_lookup_incomplete', details: { nextStep: expect.any(String) } });
-    expect(send).toMatchObject({ ok: false, errorCode: 'session_lookup_incomplete', details: open.details });
-    expect(routerNavigate).not.toHaveBeenCalled();
+  it.each([
+    { route: 'ID and Home after a question about a different name', input: () => ({ sessionTitle: 'S2 summary', sessionId: 's2', serverId: homeA }),
+      contextHome: false, errorCode: 'session_id_ambiguous', priorQuestion: { turnsAgo: 1, title: 'S1 summary' } },
+    { route: 'Home alone thirty turns after a question about a different name', input: () => ({ sessionTitle: 'S2 summary', serverId: homeA }),
+      contextHome: false, errorCode: null, priorQuestion: { turnsAgo: 30, title: 'S1 summary' } },
+    { route: 'ID and Home after a name with no matches', input: () => ({ sessionTitle: 'S2 summary', sessionId: 's2', serverId: homeA }),
+      contextHome: false, errorCode: 'session_id_ambiguous', priorQuestion: { turnsAgo: 1, title: 'Nitely bild' } },
+    { route: 'captured Home', input: { sessionTitle: 'S2 summary' }, contextHome: true, errorCode: 'session_id_ambiguous' },
+    { route: 'reply return', input: { sessionTitle: 'S2 summary', reply: 'return' }, contextHome: false, errorCode: 'session_id_ambiguous' },
+    { route: 'first title and address', input: () => ({ sessionTitle: 'S2 summary', sessionId: 's2', serverId: homeA }), contextHome: false, errorCode: 'session_id_ambiguous' },
+    { route: 'first selector without a name', input: () => ({ sessionId: { selector: 'sessions', addresses: [{ serverId: homeA, sessionId: 's2' }] } }), contextHome: false, errorCode: 'invalid_parameters' },
+  ])('routes Session sends by $route', async ({ input, contextHome, errorCode, priorQuestion }) => {
+    const { createVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+    const { startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } = await import('@/sync/runtime/orchestration/concurrentSessionCache');
+    const { isSessionListQueryHomeOnline } = await import('@/sync/domains/session/listing/sessionListQueryRuntime');
+    const { loadEffectiveHomeViewState, updateEffectiveHomeViewState } = await import('@/sync/domains/server/selection/homeViewSelectionState');
+    const previousSelection = loadEffectiveHomeViewState() ?? {
+      version: 1 as const, groups: [], activeTargetKind: null, activeTargetId: null,
+    };
+    const previousConcurrentFlag = process.env.EXPO_PUBLIC_HAPPY_MULTI_SERVER_CONCURRENT;
+    process.env.EXPO_PUBLIC_HAPPY_MULTI_SERVER_CONCURRENT = '1';
+    onTestFinished(async () => {
+      stopConcurrentSessionCacheSync();
+      await updateEffectiveHomeViewState(() => previousSelection, { scope: 'device' });
+      if (previousConcurrentFlag === undefined) delete process.env.EXPO_PUBLIC_HAPPY_MULTI_SERVER_CONCURRENT;
+      else process.env.EXPO_PUBLIC_HAPPY_MULTI_SERVER_CONCURRENT = previousConcurrentFlag;
+    });
+    startConcurrentSessionCacheSync();
+    await updateEffectiveHomeViewState(current => ({ ...current,
+      groups: [{ id: 'recipient-v5-homes', name: 'Voice Homes', serverIds: [homeA, homeB] }],
+      activeTargetKind: 'group', activeTargetId: 'recipient-v5-homes',
+    }), { scope: 'device' });
+    await waitForTestEvent(storage.subscribe, () => isSessionListQueryHomeOnline(homeB), Boolean);
+    state.sessionListRowsByServerId[homeB].s_twin = createSessionListRenderableSessionFixture({
+      id: 's_twin', active: true, updatedAt: 90, metadata: { path: '/tmp/twin', host: 'b-host', summaryText: 'S2 summary' },
+    });
+    state.sessionListIndexByServerId[homeB].push({ type: 'session', sessionId: 's_twin', serverId: homeB, serverName: 'Server B' });
+    if (priorQuestion?.title === 'S1 summary') {
+      state.sessionListRowsByServerId[homeB].s_other_twin = createSessionListRenderableSessionFixture({
+        id: 's_other_twin', active: true, updatedAt: 91, metadata: { path: '/tmp/other', host: 'b-host', summaryText: 'S1 summary' },
+      });
+      state.sessionListIndexByServerId[homeB].push({ type: 'session', sessionId: 's_other_twin', serverId: homeB, serverName: 'Server B' });
+    }
+    retainVoiceSessionReferenceCorpus({ complete: true, addresses: [
+      { serverId: homeA, sessionId: 's1' }, { serverId: homeA, sessionId: 's2' },
+      { serverId: homeB, sessionId: 's_twin' },
+    ] });
+    const ledger = createVoiceSpokenDecisionLedger();
+    const tools = createVoiceToolHandlers({
+      currentSessionAddress: { serverId: homeA, sessionId: 's1' }, decisionLedger: ledger,
+      resolveSessionId: explicit => explicit ?? 's1',
+    });
+    if (priorQuestion) {
+      const question = JSON.parse(await tools.sendSessionMessage({ sessionTitle: priorQuestion.title, message: 'An earlier request.' }, {
+        turnOrigin: 'person', personTurnSeq: ledger.beginPersonTurn(), effectId: 'earlier-question',
+      }));
+      expect(question).toMatchObject({ ok: false, errorCode: priorQuestion.title === 'S1 summary' ? 'session_id_ambiguous' : 'session_not_found' });
+      for (let elapsed = 1; elapsed < priorQuestion.turnsAgo; elapsed++) ledger.beginPersonTurn();
+    }
+    const result = JSON.parse(await tools.action_execute({
+      actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, input: { sessionTitle: null, message: 'Send the notes.', ...(typeof input === 'function' ? input() : input) },
+    }, {
+      turnOrigin: 'person', personTurnSeq: ledger.beginPersonTurn(), effectId: 'first-send',
+      ...(contextHome ? { serverId: homeA } : {}),
+    }));
+    if (errorCode === null) {
+      expect(result).toMatchObject({ ok: true, result: { status: 'accepted' } });
+      expect(pendingEnqueue.mock.calls.map(([delivery]) => delivery.sessionId)).toEqual(['s2']);
+      return;
+    }
+    expect(result).toMatchObject({ ok: false, errorCode, details: { nextStep: expect.stringMatching(/ask which Session/i) } });
+    if (errorCode === 'session_id_ambiguous') {
+      expect(result.details.candidates).toEqual(expect.arrayContaining([
+        expect.objectContaining({ serverId: homeA, sessionId: 's2' }),
+        expect.objectContaining({ serverId: homeB, sessionId: 's_twin' }),
+      ]));
+    }
     expect(pendingEnqueue).not.toHaveBeenCalled();
+
+    if (errorCode === 'session_id_ambiguous') {
+      const unnamed = JSON.parse(await tools.sendSessionMessage({ sessionTitle: null, message: 'Send this here.' }, {
+        turnOrigin: 'person', personTurnSeq: ledger.beginPersonTurn(), effectId: 'unnamed-answer',
+      }));
+      expect(unnamed).toMatchObject({ ok: true, status: 'accepted' });
+      const later = JSON.parse(await tools.action_execute({
+        actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
+        input: { sessionTitle: 'S2 summary', serverId: homeA, sessionId: 's2', message: 'Send the notes.' },
+      }, { turnOrigin: 'person', personTurnSeq: ledger.beginPersonTurn(), effectId: 'later-send' }));
+      expect(later).toMatchObject({ ok: false, errorCode: 'session_id_ambiguous' });
+      expect(pendingEnqueue.mock.calls.map(([request]) => request.sessionId)).toEqual(['s1']);
+    }
   });
 
-  it('routes sendSessionMessage to an explicit sessionId through canonical Voice admission', async () => {
+  it.each([
+    ['ID and Home', () => ({ sessionId: 's2', serverId: homeA })],
+    ['title and selector', () => ({ sessionTitle: 'S2 summary', sessionId: { selector: 'sessions', addresses: [{ sessionId: 's2', serverId: homeA }] } })],
+    ['Home without a title', () => ({ serverId: homeB })],
+  ] as const)('holds a Hosted turn after refusing a recipient with %s', async (_label, target) => {
+    const harness = await createElevenLabsToolHarness();
+    const result = (id: string) => {
+      const rendered = String(harness.sent.find(event => event.tool_call_id === id)?.result);
+      return JSON.parse(rendered.slice(rendered.indexOf('{')));
+    };
+    harness.beginPersonTurn();
+    await harness.deliverTool('invalid-recipient', 'action_execute', { actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
+      input: { sessionTitle: null, message: 'Please run the checks.', ...target() },
+    });
+    await harness.deliverTool('unnamed-retry', 'sendSessionMessage', { sessionTitle: null, message: 'Please run the checks.' });
+    expect(result('unnamed-retry')).toMatchObject({ ok: false, errorCode: 'voice_tool_requires_user_input' });
+    expect(result('invalid-recipient')).toMatchObject({ ok: false, errorCode: 'invalid_parameters',
+      details: { nextStep: expect.stringMatching(/ask which Session/i) } });
+    expect(pendingEnqueue).not.toHaveBeenCalled();
+
+    harness.beginPersonTurn();
+    await harness.deliverTool('named-answer', 'sendSessionMessage', {
+      sessionTitle: 'S2 summary', message: 'Please run the checks.',
+    });
+    expect(result('named-answer')).toMatchObject({ ok: true, status: 'accepted' });
+    expect(pendingEnqueue.mock.calls.map(([delivery]) => delivery.sessionId)).toEqual(['s2']);
+    expect(harness.failures).toEqual([]);
+  });
+
+  it('lets a clear named send correct an invalid timeout in the same person turn', async () => {
+    const { createVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+    const ledger = createVoiceSpokenDecisionLedger();
+    const tools = createVoiceToolHandlers({
+      currentSessionAddress: { sessionId: 's1', serverId: homeA }, decisionLedger: ledger,
+      resolveSessionId: explicit => explicit ?? 's1',
+    });
+    const ctx = { turnOrigin: 'person' as const, personTurnSeq: ledger.beginPersonTurn() };
+    const input = { sessionTitle: 'S2 summary', message: 'Please run the checks.' };
+    const invalid = JSON.parse(await tools.sendSessionMessage({ ...input, timeoutSeconds: 'later' }, {
+      ...ctx, effectId: 'invalid-timeout',
+    }));
+    const corrected = JSON.parse(await tools.sendSessionMessage(input, { ...ctx, effectId: 'fixed-timeout' }));
+    expect(corrected).toMatchObject({ ok: true, status: 'accepted' });
+    expect(invalid).toMatchObject({ ok: false, errorCode: 'invalid_parameters',
+      details: { issues: expect.arrayContaining([expect.objectContaining({ path: ['timeoutSeconds'] })]) } });
+    expect(invalid.details.nextStep).toBeUndefined();
+    expect(pendingEnqueue.mock.calls.map(([delivery]) => delivery.sessionId)).toEqual(['s2']);
+  });
+
+  it('recipient v5 holds a named or unnamed retry until the person answers an incomplete lookup', async () => {
+    const { createVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+    retainOrdinaryVoiceSessionReferenceCorpus({ selectedServerIds: [homeA, homeB] });
+    failSessionListPage('first', getServerProfileById(homeB)!.serverUrl);
+    const ledger = createVoiceSpokenDecisionLedger();
+    const tools = createVoiceToolHandlers({
+      currentSessionAddress: { serverId: homeA, sessionId: 's1' }, decisionLedger: ledger,
+      resolveSessionId: explicit => explicit ?? 's1',
+    });
+    let personTurnSeq = ledger.beginPersonTurn();
+    const reference = { sessionTitle: 'S2 summary' };
+    const send = async (effectId: string, input: Record<string, unknown> = {}) =>
+      JSON.parse(await tools.sendSessionMessage({ sessionTitle: null, message: 'Send the notes.', ...input }, { turnOrigin: 'person', personTurnSeq, effectId }));
+
+    const incomplete = await send('lookup', reference);
+    expect(incomplete).toMatchObject({ ok: false, errorCode: 'session_lookup_incomplete', details: {
+      nextStep: expect.stringMatching(/Home.*try again later/i),
+    } });
+    expect(incomplete.details.nextStep).not.toContain('Session ID');
+    const namedHome = { ...reference, serverId: homeA };
+    expect(await send('same-turn-named-home', namedHome)).toMatchObject({ ok: false, errorCode: 'voice_tool_requires_user_input' });
+    expect(await send('same-turn-unnamed')).toMatchObject({ ok: false, errorCode: 'voice_tool_requires_user_input' });
+    expect(pendingEnqueue).not.toHaveBeenCalled();
+
+    personTurnSeq = ledger.beginPersonTurn();
+    expect(await send('next-turn-named-home', namedHome)).toMatchObject({ ok: true });
+    expectVoicePendingInput('s2', 'Send the notes.');
+    expect(pendingEnqueue.mock.calls.map(([request]) => request.sessionId)).toEqual(['s2']);
+  });
+
+  it('keeps an earlier receipt when a later unclear name holds a third send', async () => {
+    const { createVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+    const ledger = createVoiceSpokenDecisionLedger();
+    const tools = createVoiceToolHandlers({
+      currentSessionAddress: { serverId: homeA, sessionId: 's1' }, decisionLedger: ledger,
+      resolveSessionId: explicit => explicit ?? 's1',
+    });
+    const ctx = { turnOrigin: 'person' as const, personTurnSeq: ledger.beginPersonTurn() };
+    const send = async (message: string, sessionTitle?: string) => JSON.parse(await tools.sendSessionMessage(
+      { message, sessionTitle: sessionTitle ?? null }, { ...ctx, effectId: message }));
+    expect(await send('First message')).toMatchObject({ ok: true, status: 'accepted' });
+    expect(await send('Second message', 'Will Opland')).toMatchObject({ ok: false, errorCode: 'session_not_found' });
+    const third = await send('Third message', 'S2 summary');
+    expect(third).toMatchObject({ ok: false, errorCode: 'voice_tool_requires_user_input', details: {
+      nextStep: expect.stringMatching(/this message was not sent.*wait for the person.s answer.*earlier messages/i),
+    } });
+    expectVoicePendingInput('s1', 'First message');
+    expect(pendingEnqueue.mock.calls.map(([request]) => request.sessionId)).toEqual(['s1']);
+  });
+
+  it('routes sendSessionMessage to its spoken title through canonical Voice admission', async () => {
     const { buildLocalVoiceAgentSystemPrompt } = await import('@happier-dev/agents');
     const { decodeVoiceAssistantActions } = await import('@happier-dev/protocol/voice/actions');
     const prompt = buildLocalVoiceAgentSystemPrompt({ sessionId: 's1' });
@@ -3786,7 +5004,7 @@ describe('voice tool handlers', () => {
     expect(parsed.actions).toHaveLength(1);
     const example = parsed.actions[0]!;
     if (!example.args || typeof example.args !== 'object' || Array.isArray(example.args)) throw new Error('Expected published Action arguments');
-    const action = { t: example.t, args: { ...example.args, sessionId: 's2', message: 'hello', reply: 'none' } };
+    const action = { t: example.t, args: { ...example.args, sessionTitle: 'S2 summary', message: 'hello', reply: 'none' } };
     const result = await tools[action.t]!(action.args, { serverId: homeA, effectId: 'run96-session-send' });
 
     expect(JSON.parse(result), result).toMatchObject({ ok: true });
@@ -3796,9 +5014,9 @@ describe('voice tool handlers', () => {
 
   it.each(['named', 'discovered'] as const)('retains the invalid Session-message field through the real Voice action (%s)', async route => {
     const tools = createVoiceToolHandlers({ currentServerId: homeA, resolveSessionId: explicit => explicit || 's1' });
-    const input = { sessionId: 's2', message: { text: 'private request content' }, reply: 'none' };
+    const input = { sessionTitle: null, message: { text: 'private request content' }, reply: 'none' };
     const result = await (route === 'named' ? tools.sendSessionMessage(input)
-      : tools.action_execute({ actionId: 'session.message.send', input }));
+      : tools.action_execute({ actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, input: { ...input, sessionId: 's2' } }));
     expect(JSON.parse(result)).toMatchObject({ ok: false, errorCode: 'invalid_parameters', details: {
       issues: expect.arrayContaining([expect.objectContaining({ path: ['message'] })]),
     } });
@@ -3933,9 +5151,11 @@ describe('voice tool handlers', () => {
     expect(bound, JSON.stringify(bound)).toMatchObject({ ok: true, result: { hits: [hit] } });
     const { decodeVoiceToolInput } = await import('./voiceActionExecution');
     expect(decodeVoiceToolInput('memorySearch', { machineId, query })).toMatchObject({ ok: true });
+    // The shared fixture signs in on both Homes. This search targets a signed-out Home.
+    await restoreCredentials?.();
+    restoreCredentials = undefined;
     const foreignHome = JSON.parse(await tools.action_execute!({ actionId: 'memory.search', input: { machineId, query } }, { serverId: homeB }));
-    // Admission uses the bound Session's profile. Memory still requires the destination's exact Account scope.
-    expect(foreignHome).toMatchObject({ ok: false, errorCode: 'memory_invalid_query' });
+    expect(foreignHome).toMatchObject({ ok: false, errorCode: 'action_home_signed_out' });
     storage.setState({ projectAccountRows: null });
     expect(await search({ machineId, query })).toMatchObject({ ok: true, result: { hits: [] } });
     expect(daemonRpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_MEMORY_SEARCH)
@@ -4002,7 +5222,6 @@ describe('voice tool handlers', () => {
   });
 
   it('pages the recent Sessions and never lets Voice ask the list for message text', async () => {
-    retainFixtureSessionListCorpus();
     const tools = createVoiceToolHandlers({ resolveSessionId: explicit => explicit || 's1' });
 
     const firstRaw = await tools.listSessions({ limit: 1 });
@@ -4020,18 +5239,49 @@ describe('voice tool handlers', () => {
       .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
   });
 
-  it('lists sessions only for the captured Home and reaches another Home through its explicit scope', async () => {
-    retainFixtureSessionListCorpus();
-    const { createVoiceToolHandlers } = await import('./handlers');
-    const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1' });
+  it('reads all three Home pages in bound Voice with only the first page loaded in the App', async () => {
+    const ids = ['first-page-session', 'second-page-session', 'last-page-session'];
+    const cursors = [null, 'second-page', 'last-page', null];
+    const records = ids.map(id => sessionHttpRecord(id, homeA, createSessionFixture({ id, serverId: homeA, active: false })));
+    const answers = account.request.getMockImplementation()!;
+    account.request.mockImplementation(createCompactSessionListFetchBoundary(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname !== '/v2/sessions' || url.origin !== homeUrlA) return answers(input, init);
+      const page = cursors.indexOf(url.searchParams.get('cursor'));
+      if (page < 0) throw new Error('Voice did not reuse the Home cursor');
+      return Response.json(createSessionListSourceFixture({
+        sessions: [records[page]!], nextCursor: cursors[page + 1] ?? null, hasNext: page < 2,
+      }));
+    }));
+    await refreshFixtureOrdinarySessionList();
+    expect(storage.getState().ordinarySessionListMembershipByServerId[homeA]?.filter(id => ids.includes(id))).toEqual([ids[0]]);
+    const tools = createVoiceToolHandlers({
+      resolveSessionId: () => 's1',
+      currentSessionAddress: { serverId: homeA, sessionId: 's1' },
+    });
+    let cursor: string | null = null;
+    for (const [page, sessionId] of ids.entries()) {
+      const raw = await tools.listSessions(cursor === null ? {} : { cursor }, { serverId: homeA });
+      const result = JSON.parse(raw);
+      expect(result, raw).toMatchObject({
+        ok: true, sessions: [expect.objectContaining({ sessionId })], nextCursor: cursors[page + 1] ?? null, hasNext: page < 2,
+      });
+      cursor = result.nextCursor;
+    }
+  });
 
-    const res = await tools.listSessions({ limit: 10 });
-    const parsed = JSON.parse(res) as any;
-    expect(parsed, res).toHaveProperty('sessions');
-
-    const homeIds = parsed.sessions.map((session: { sessionId: string }) => session.sessionId);
-    expect(homeIds).toContain('s1');
-    expect(homeIds).not.toContain('s_other');
+  it('discovers and reads a Session on another signed-in Home from a bound Voice call', async () => {
+    const tools = createVoiceToolHandlers({
+      resolveSessionId: () => 's1',
+      currentServerId: homeA,
+      currentSessionAddress: { serverId: homeA, sessionId: 's1' },
+    });
+    const callContext = { serverId: homeA };
+    const invoiceRow = state.sessionListRowsByServerId[homeB]!.s_other!;
+    state = { ...state, sessionListRowsByServerId: { ...state.sessionListRowsByServerId,
+      [homeB]: { s_other: { ...invoiceRow, metadata: { ...invoiceRow.metadata!,
+        summary: { text: 'Invoices on Home B', updatedAt: 1 }, summaryText: 'Invoices on Home B' } } },
+    } };
 
     const { startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } = await import('@/sync/runtime/orchestration/concurrentSessionCache');
     const { isSessionListQueryHomeOnline } = await import('@/sync/domains/session/listing/sessionListQueryRuntime');
@@ -4047,10 +5297,46 @@ describe('voice tool handlers', () => {
       }), { scope: 'device' });
       await waitForTestEvent(storage.subscribe, () => isSessionListQueryHomeOnline(homeB), Boolean);
       expect(isSessionListQueryHomeOnline(homeB)).toBe(true);
-      const otherRaw = await tools.listSessions({ limit: 10 }, { serverId: homeB });
-      const otherHome = JSON.parse(otherRaw);
-      expect(otherHome, otherRaw).toMatchObject({ ok: true, sessions: [{ sessionId: 's_other' }] });
-      expect(otherHome.sessions).toHaveLength(1);
+      const raw = await tools.listSessions({}, callContext);
+      const result = JSON.parse(raw);
+      expect(result, raw).toMatchObject({
+        ok: true,
+        homes: expect.arrayContaining([
+          { serverId: homeA, serverName: 'Server A', availability: expect.any(String) },
+          { serverId: homeB, serverName: 'Server B', availability: 'online' },
+        ]),
+        boundHomeId: homeA, serverId: homeA,
+        sessions: expect.arrayContaining([expect.objectContaining({ sessionId: 's1' })]),
+      });
+      expect(result.homes).toHaveLength(2);
+      expect(result.sessions.map((session: { sessionId: string }) => session.sessionId)).not.toContain('s_other');
+
+      const otherHomeId = result.homes.find((home: { serverName: string }) => home.serverName === 'Server B').serverId;
+      const { execution: other } = await executeReverseVoiceAction(
+        SESSION_LIST_ACTION_ID_V1, { serverId: otherHomeId }, 'voice-other-home-list',
+      );
+      expect(other, JSON.stringify(other)).toMatchObject({
+        ok: true, result: { boundHomeId: homeA, serverId: homeB,
+          sessions: [expect.objectContaining({ sessionId: 's_other', title: 'Invoices on Home B' })] },
+      });
+      if (!other.ok) throw new Error(other.errorCode);
+      const page = other.result as { serverId: string; sessions: Array<{ sessionId: string }> };
+      expect(page.sessions[0]).not.toHaveProperty('address');
+
+      const { execution: activity } = await executeReverseVoiceAction(SESSION_ACTIVITY_GET_ACTION_ID_V1, {
+        sessionId: page.sessions[0]!.sessionId, serverId: page.serverId, view: 'awareness',
+      }, 'voice-other-home-activity');
+      expect(activity, JSON.stringify(activity)).toMatchObject({
+        ok: true, result: { sessionId: 's_other', title: 'Invoices on Home B' },
+      });
+
+      stopConcurrentSessionCacheSync();
+      const offline = await tools.listSessions({ serverId: otherHomeId }, callContext);
+      expect(JSON.parse(offline), offline).toMatchObject({
+        ok: false, errorCode: 'home_unavailable',
+        details: { boundHomeId: homeA, serverId: homeB,
+          homes: expect.arrayContaining([{ serverId: homeB, serverName: 'Server B', availability: 'offline' }]) },
+      });
       expect(getActiveServerSnapshot().serverId).toBe(homeA);
     } finally {
       stopConcurrentSessionCacheSync();
@@ -4198,7 +5484,7 @@ describe('voice tool handlers', () => {
     const { createVoiceToolHandlers } = await import('./handlers');
     const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1' });
 
-    const result = await tools.sendSessionMessage({ message: 'hi' });
+    const result = await tools.sendSessionMessage({ sessionTitle: null, message: 'hi' });
     const parsed = JSON.parse(result);
 
     // Should fail because action is disabled for voice_tool surface

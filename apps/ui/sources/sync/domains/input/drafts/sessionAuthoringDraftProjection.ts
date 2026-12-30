@@ -130,11 +130,13 @@ export function projectNewSessionDraftSyncedAuthoringFields(params: Readonly<{
             ? { temporaryComputerActivationRef: draft.temporaryComputerActivationRef }
             : {}),
         ...(draft.selectedPath ? { directory: draft.selectedPath } : {}),
-        ...(draft.directoryKind === 'managed' ? { directoryKind: 'managed' as const } : {}),
+        // An absent kind beside a chosen folder means that folder; it must replace a saved 'managed'.
+        ...(draft.directoryKind || draft.selectedPath ? { directoryKind: draft.directoryKind ?? 'path' } : {}),
         ...(draft.checkoutCreationDraft !== undefined ? { checkoutCreationDraft: draft.checkoutCreationDraft } : {}),
         ...(draft.access !== undefined ? { access: draft.access } : {}),
         ...(draft.initialTriggers !== undefined ? { initialTriggers: draft.initialTriggers } : {}),
         ...(draft.primaryTeamId !== undefined ? { primaryTeamId: draft.primaryTeamId } : {}),
+        ...(draft.projectContext !== undefined ? { projectContext: draft.projectContext } : {}),
         ...(draft.organizationPlacement ? { organizationPlacement: draft.organizationPlacement } : {}),
         agentTarget: draft.agentTarget !== undefined
             ? draft.agentTarget

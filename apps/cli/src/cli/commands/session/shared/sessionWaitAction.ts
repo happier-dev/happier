@@ -22,7 +22,7 @@ export function readSessionWaitTimeoutSecondsFlag(argv: readonly string[]): numb
 }
 
 export async function executeSessionWaitAction(params: Readonly<{
-  executor: ReturnType<typeof createCliActionExecutorFromCredentials>;
+  executor: Pick<ReturnType<typeof createCliActionExecutorFromCredentials>, 'execute'>;
   sessionId: string;
   timeoutSeconds: number;
 }>): Promise<NormalizedCliActionExecuteResult> {

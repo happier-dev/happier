@@ -1,6 +1,6 @@
 import { parseSshTarget } from '@happier-dev/protocol/ssh/sshTarget';
 import { SystemTaskJsonValueSchema } from '@happier-dev/protocol/system/tasks/spec';
-import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import { normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import {
     buildRemoteBootstrapCommand,
     buildDedicatedDaemonInvocationCommand,
@@ -13,12 +13,14 @@ import {
     normalizeRemoteReleaseArch,
     normalizeRemoteReleaseOs,
     parseRemoteBootstrapMachineParamsAsync,
+    readManagedGuestCliInstallIdentity,
     resolveRemoteSelfDownloadFirstPartyInstallPlan,
     resolveSshBootstrapHostKeyPin,
     SystemTaskExecutionError,
     type DedicatedDaemonBootstrapExec,
     type RemoteCliInstallation,
     type RemoteSelfDownloadFirstPartyInstallPlan,
+    normalizeRemoteBootstrapCliJsonResult,
 } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 
 import type { NativeSshModule } from '@happier-dev/ssh-native';
@@ -129,32 +131,36 @@ async function installRemoteCliViaNativeSelfDownload(params: Readonly<{
     const target = readRecord(JSON.parse(preflight.stdout.trim() || '{}'));
     const os = normalizeRemoteReleaseOs(target.platform);
     const arch = normalizeRemoteReleaseArch(target.arch);
-    const channel = params.channel === 'dev'
-        ? 'publicdev'
-        : params.channel === 'stable' || params.channel === 'preview' || params.channel === 'publicdev'
-            ? params.channel
-            : 'stable';
-    if (params.requireHomePayload) {
-        return await withHomeCertificateFetch(params.homeUrl, params.signal, homeFetchImpl => installManagedGuestCliViaRemoteDownload({
-            homeUrl: params.homeUrl, channel, os, arch, remoteHomeDir: params.remoteHomeDir,
-            ...(params.guestCli ? { guestCli: params.guestCli } : {}),
-            signal: params.signal, ...(homeFetchImpl ? { homeFetchImpl } : {}), fetchImpl: runtimeFetch,
-            transferArchive: ({ path, chunks }) => {
-                const exec: DedicatedDaemonBootstrapExec = request => params.runTextCommand(params.daemonUsername
-                    ? buildDedicatedDaemonInvocationCommand(request.command) : request.command,
-                    { input: request.input });
-                return deliverManagedNativeArchive({ chunks, guestPath: path, resource: {}, signal: params.signal }, {
-                    exec,
-                    putFile: async ({ path, bytes, signal }) => {
-                        signal?.throwIfAborted();
-                        const result = await exec({ command: `umask 077; base64 -d > ${safeBashSingleQuote(path)}`, input: encodeBase64(bytes) });
-                        if (result.status !== 0) throw new SystemTaskExecutionError('remote_command_failed', 'Native SSH payload transfer failed.');
-                    },
-                });
-            },
-            runRemoteText: command => params.runTextCommand(params.daemonUsername
-                ? buildDedicatedDaemonInvocationCommand(command) : command),
-        }));
+    const channel = normalizePublicReleaseRingId(params.channel) || 'stable';
+    const { homeUrl } = params;
+    if (homeUrl) {
+        const installed = await withHomeCertificateFetch(homeUrl, params.signal, async homeFetchImpl => {
+            const guestCli = await readManagedGuestCliInstallIdentity({
+                homeUrl, requireHomePayload: params.requireHomePayload, guestCli: params.guestCli,
+                signal: params.signal, homeFetchImpl, fetchImpl: runtimeFetch,
+            });
+            if (!guestCli) return undefined;
+            return await installManagedGuestCliViaRemoteDownload({
+                homeUrl, channel, os, arch, remoteHomeDir: params.remoteHomeDir, guestCli,
+                signal: params.signal, ...(homeFetchImpl ? { homeFetchImpl } : {}), fetchImpl: runtimeFetch,
+                transferArchive: ({ path, chunks }) => {
+                    const exec: DedicatedDaemonBootstrapExec = request => params.runTextCommand(params.daemonUsername
+                        ? buildDedicatedDaemonInvocationCommand(request.command, channel) : request.command,
+                        { input: request.input });
+                    return deliverManagedNativeArchive({ chunks, guestPath: path, resource: {}, signal: params.signal }, {
+                        exec,
+                        putFile: async ({ path, bytes, signal }) => {
+                            signal?.throwIfAborted();
+                            const result = await exec({ command: `umask 077; base64 -d > ${safeBashSingleQuote(path)}`, input: encodeBase64(bytes) });
+                            if (result.status !== 0) throw new SystemTaskExecutionError('remote_command_failed', 'Native SSH payload transfer failed.');
+                        },
+                    });
+                },
+                runRemoteText: command => params.runTextCommand(params.daemonUsername
+                    ? buildDedicatedDaemonInvocationCommand(command, channel) : command),
+            });
+        });
+        if (installed) return installed;
     }
     const plan = params.resolveInstallPlan
         ? await params.resolveInstallPlan({ channel, os, arch, ...(params.remoteHomeDir ? { remoteHomeDir: params.remoteHomeDir } : {}) })
@@ -167,10 +173,10 @@ async function installRemoteCliViaNativeSelfDownload(params: Readonly<{
             ...(params.remoteHomeDir ? { remoteHomeDir: params.remoteHomeDir } : {}),
         });
     const installResult = await executeRemoteSelfDownloadFirstPartyInstallPlan({
-        componentId: 'happier-cli', channel, plan,
+        componentId: 'happier-cli', channel, plan, keepNewer: true,
         ...(params.remoteHomeDir ? { remoteHomeDir: params.remoteHomeDir } : {}),
         runRemoteText: (command) => params.runTextCommand(
-            params.daemonUsername ? buildDedicatedDaemonInvocationCommand(command) : command,
+            params.daemonUsername ? buildDedicatedDaemonInvocationCommand(command, channel) : command,
             { execTimeoutMs: 600_000 },
         ),
     });
@@ -401,10 +407,7 @@ function normalizeNativeRemoteCommandResult(output: unknown, label: string): Rea
     const record = readRecord(output);
     if (typeof record.ok === 'boolean') {
         if (label === 'auth.status' && record.ok === false) {
-            return {
-                ok: true,
-                data: { authenticated: false },
-            };
+            return normalizeRemoteBootstrapCliJsonResult(record, true);
         }
         return {
             ok: record.ok,

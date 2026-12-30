@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { artifactSavedByFromActionContextV1, ArtifactBlobStoredContentV1Schema, ArtifactBlobUploadInitV1Schema, ArtifactBodyEnvelopeV1Schema, ArtifactBodyEnvelopeV1StoredSchema } from './artifactBinaryV1';
-import type { ActionCaller } from '../actions/executor/types.js';
+import { artifactSavedByFromActionContextV1, artifactWriteAttributionFromActionContextV1, artifactWriteAuthorityCeilingFromActionContextV1, ArtifactBlobStoredContentV1Schema, ArtifactBlobUploadInitV1Schema, ArtifactBodyEnvelopeV1Schema, ArtifactBodyEnvelopeV1StoredSchema } from './artifactBinaryV1';
+import { createArtifactBodyEnvelopeV1 } from './artifactBinaryV1';
+import { readArtifactRevisionDisplayAuthorV1, readArtifactSavedByV1 } from './artifactSavedByV1';
+import type { ActionCaller, ActionExecutorContext } from '../actions/executor/types.js';
 
 describe('Artifact author attribution', () => {
     it('does not relabel automated host and Run authors as people', () => {
@@ -12,8 +14,8 @@ describe('Artifact author attribution', () => {
             { kind: 'automationRun', runId: 'run-one', automationId: 'automation-one', cause: { kind: 'manual', invokedAt: 1 } },
         ];
         for (const actionCaller of runs) {
-            expect(artifactSavedByFromActionContextV1({ ...base, authority: 'present_user', actionCaller }))
-                .toEqual({ kind: 'agent', accountId: 'account-one' });
+            expect(artifactWriteAttributionFromActionContextV1({ ...base, authority: 'present_user', actionCaller }, true))
+                .toMatchObject({ savedBy: { kind: 'agent', accountId: 'account-one' } });
         }
         expect(artifactSavedByFromActionContextV1({ ...base, authority: 'present_user' }))
             .toEqual({ kind: 'person', accountId: 'account-one' });
@@ -25,7 +27,64 @@ describe('Artifact author attribution', () => {
     });
 });
 
+describe('Artifact write authority', () => {
+    const activeMount = {
+        surface: 'plugin',
+        authority: 'account_automation',
+        actionCaller: { kind: 'plugin', pluginId: 'design', originSurface: 'ui' },
+        mountedHostedUiEffect: true,
+    } as const satisfies ActionExecutorContext;
+
+    it('uses the person’s credential for active mounted content updates only', () => {
+        expect(artifactWriteAuthorityCeilingFromActionContextV1(activeMount, true)).toBeUndefined();
+        expect(artifactWriteAuthorityCeilingFromActionContextV1(activeMount)).toBe('account_automation');
+        expect(artifactWriteAttributionFromActionContextV1({ ...activeMount, runtimeAccountId: 'account-one' }, true))
+            .toEqual({ savedBy: { kind: 'person', accountId: 'account-one' } });
+    });
+
+    it('keeps an Agent’s content save attributed to its originating Session', () => {
+        expect(artifactWriteAttributionFromActionContextV1({ ...activeMount, runtimeAccountId: 'account-one',
+            actionCaller: { ...activeMount.actionCaller, originSurface: 'agent',
+                initiatingCaller: { kind: 'session', sessionId: 'agent-session' } },
+            defaultSessionId: 'agent-session',
+        }, true)).toEqual({ authorityCeiling: 'account_automation',
+            savedBy: { kind: 'agent', accountId: 'account-one', sessionId: 'agent-session' } });
+    });
+
+    it('retains the automation ceiling outside the active person’s own mounted effect', () => {
+        const restricted: ActionExecutorContext[] = [
+            { ...activeMount, mountedHostedUiEffect: undefined },
+            { ...activeMount, callerSurface: 'foreign_session_html' },
+            { ...activeMount, actionCaller: { ...activeMount.actionCaller,
+                initiatingCaller: { kind: 'session', sessionId: 'agent-session' } } },
+            { ...activeMount, approvedActionReplay: { artifactId: 'approved-save',
+                origin: { surface: 'ui', accountId: 'requester', caller: { kind: 'host' } } } },
+        ];
+        for (const context of restricted) {
+            expect(artifactWriteAttributionFromActionContextV1({ ...context, runtimeAccountId: 'account-one' }, true))
+                .toMatchObject({ authorityCeiling: 'account_automation', savedBy: { kind: 'agent' } });
+        }
+    });
+});
+
 describe('Artifact body envelope read and write admission', () => {
+    it('opens only the display attribution in a Team body and keeps it out of the trusted author check', () => {
+        const author = { kind: 'agent', accountId: 'agent-account', sessionId: 'private-session' } as const;
+        const team = { kind: 'team', teamId: 'team-one' } as const;
+        const envelope = createArtifactBodyEnvelopeV1('Design', team, author);
+        const savedBy = { kind: 'agent', accountId: author.accountId };
+        expect(envelope).toStrictEqual({ body: 'Design', savedBy });
+        expect(ArtifactBodyEnvelopeV1Schema.parse(envelope)).toStrictEqual(envelope);
+        expect(ArtifactBodyEnvelopeV1StoredSchema.parse(envelope)).toStrictEqual(envelope);
+        expect(ArtifactBodyEnvelopeV1Schema.safeParse({ ...envelope, savedBy: author }).success).toBe(false);
+        expect(ArtifactBodyEnvelopeV1StoredSchema.parse({ ...envelope, savedBy: { ...author, path: '/private' } })).toStrictEqual(envelope);
+        expect(createArtifactBodyEnvelopeV1('Design', { kind: 'account', accountId: author.accountId }, author)).toStrictEqual({ body: 'Design' });
+        const forged = { bodySavedBy: envelope.savedBy, bodyWrittenBy: author.accountId, authoredBy: 'account' as const };
+        expect(readArtifactRevisionDisplayAuthorV1(forged)).toEqual(savedBy);
+        expect(readArtifactRevisionDisplayAuthorV1({ ...forged, provenance: { savedBy: author } })).toEqual(author);
+        expect(readArtifactSavedByV1(forged, { accountId: author.accountId, accountMode: 'e2ee' })).toBeUndefined();
+    });
+
     it('projects retained envelope and blob extensions without weakening canonical writes or known fields', () => {
         const reference = { blobId: '00000000-0000-4000-8000-000000000001', mime: 'image/png', sizeBytes: 4, sha256: 'a'.repeat(64) };
         const provenance = { savedBy: { kind: 'person', accountId: 'untrusted-actor' } };

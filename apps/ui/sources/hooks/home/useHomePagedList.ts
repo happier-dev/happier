@@ -24,6 +24,7 @@ export type HomePagedList<Row, PageData = undefined> = Readonly<{
     hasMore: boolean;
     loadMore: () => void;
     reload: () => void;
+    refresh: () => void;
 }>;
 
 export type HomePage<Row, PageData = undefined> = Readonly<{
@@ -40,6 +41,7 @@ type PagedState<Row, PageData = undefined> = Readonly<{
     readAt: number | null;
     /** The position the Home last handed back; null once it has no further page. */
     cursor: string | null;
+    pages: number;
 }>;
 
 const EMPTY: PagedState<never, never> = Object.freeze({
@@ -49,10 +51,11 @@ const EMPTY: PagedState<never, never> = Object.freeze({
     failure: null,
     readAt: null,
     cursor: null,
+    pages: 0,
 });
 
 /**
- * One keyset-paged Home read: the first page on open, Load more from the Home's cursor, Reload from the top.
+ * One keyset-paged Home read: open or reload from the top, load more from the Home's cursor, or refresh the requested range.
  *
  * A new `key` or a new Account credential starts over (null reads nothing). Answers for a superseded key, a
  * superseded reload or a credential that is no longer current are dropped. `retained` rows (an earlier visit's answer) show while the
@@ -62,10 +65,11 @@ export function useHomePagedList<Row, PageData = undefined>(input: Readonly<{
     key: string | null;
     read: (cursor: string | null) => Promise<HomeGovernanceQueryOutcome<HomePage<Row, PageData>>>;
     lifetime?: ServerAccountScopeLifetime | null;
+    canRefresh?: () => boolean;
     retained?: readonly Row[];
     observe?: (rows: readonly Row[] | null) => void;
 }>): HomePagedList<Row, PageData> {
-    const { key, retained } = input;
+    const { key, retained, canRefresh } = input;
     // The rows follow the Account's credential, not the reader bound to it: a return visit shows them under the
     // Account's own lifetime before its reader binds, and that hand-over is the same credential, so it reads once.
     const lifetime = input.lifetime ? readServerAccountScopeOwnerLifetime(input.lifetime) : input.lifetime;
@@ -94,32 +98,48 @@ export function useHomePagedList<Row, PageData = undefined>(input: Readonly<{
         setSequence({ key, lifetime, state: next });
     }, [key, lifetime]);
 
-    const load = React.useCallback((mode: 'reset' | 'refresh' | 'more') => {
-        if (!current) return;
+    const load = React.useCallback((mode: 'reset' | 'reload' | 'refresh' | 'more') => {
+        const refreshAllowed = mode === 'refresh' ? canRefresh : undefined;
+        if (!current || refreshAllowed?.() === false) return;
         const previous = latest.current;
-        if (mode === 'more' && (previous.cursor === null || previous.status === 'loading_more')) return;
-        const cursor = mode === 'more' ? previous.cursor : null;
+        const loadingMore = previous.status === 'loading_more';
+        if (mode === 'more' && (previous.cursor === null || loadingMore || previous.status === 'refreshing')) return;
         const run = mode === 'more' ? generation.current : (generation.current += 1);
-        // A reload starts from the top, so nothing continues the old pages while it runs.
-        publish(mode === 'reset' ? seedRef.current
-            : mode === 'refresh' ? { ...previous, cursor: null, status: previous.rows.length > 0 ? 'refreshing' : 'loading' }
-                : { ...previous, status: 'loading_more' });
+        // Refresh follows fresh cursors for all the pages the person asked to see, including a pending More.
+        const pageCount = mode === 'refresh' ? Math.max(1, previous.pages + (loadingMore ? 1 : 0)) : 1;
+        const status = mode === 'more' || (mode === 'refresh' && loadingMore) ? 'loading_more'
+            : previous.rows.length > 0 ? 'refreshing' : 'loading';
+        publish(mode === 'reset' ? seedRef.current : { ...previous, status, cursor: mode === 'reload' ? null : previous.cursor });
 
+        const read = readRef.current;
         const observe = observeRef.current;
-        void readRef.current(cursor).then((outcome) => {
-            if (run !== generation.current || (lifetime && !lifetime.isCurrent())) return;
-            if (outcome.kind === 'failed') {
-                const withdrawn = isAuthoritativeScopedSnapshotRefusalKind(outcome.failure.kind);
-                if (withdrawn) observe?.(null);
-                publish({ ...(withdrawn ? EMPTY : latest.current), status: 'ready', failure: outcome.failure });
-                return;
+        const readPages = async () => {
+            const rows = mode === 'more' ? [...previous.rows] : [];
+            let cursor = mode === 'more' ? previous.cursor : null;
+            let pageData = mode === 'more' ? previous.pageData : undefined;
+            let pages = mode === 'more' ? previous.pages : 0;
+            for (let index = 0; index < pageCount; index += 1) {
+                const outcome = await read(cursor);
+                if (run !== generation.current || (lifetime && !lifetime.isCurrent())) return;
+                if (outcome.kind === 'failed') {
+                    const withdrawn = isAuthoritativeScopedSnapshotRefusalKind(outcome.failure.kind);
+                    if (withdrawn) observe?.(null);
+                    publish({ ...(withdrawn ? EMPTY : latest.current), status: 'ready', failure: outcome.failure });
+                    return;
+                }
+                // Keep the requested range (including any pending More) for the next visible refresh.
+                if (refreshAllowed?.() === false) return;
+                if (pages === 0) pageData = outcome.value.pageData;
+                for (const row of outcome.value.items) rows.push(row);
+                pages += 1;
+                cursor = outcome.value.nextCursor;
+                if (cursor === null) break;
             }
-            const rows = mode === 'more' ? [...previous.rows, ...outcome.value.items] : outcome.value.items;
             observe?.(rows);
-            const pageData = mode === 'more' ? previous.pageData : outcome.value.pageData;
-            publish({ rows, pageData, status: 'ready', failure: null, readAt: Date.now(), cursor: outcome.value.nextCursor });
-        });
-    }, [current, lifetime, publish]);
+            publish({ rows, pageData, pages, status: 'ready', failure: null, readAt: Date.now(), cursor });
+        };
+        void readPages();
+    }, [canRefresh, current, lifetime, publish]);
 
     React.useEffect(() => {
         load('reset');
@@ -127,7 +147,8 @@ export function useHomePagedList<Row, PageData = undefined>(input: Readonly<{
     }, [load]);
 
     const loadMore = React.useCallback(() => { load('more'); }, [load]);
-    const reload = React.useCallback(() => { load('refresh'); }, [load]);
+    const reload = React.useCallback(() => { load('reload'); }, [load]);
+    const refresh = React.useCallback(() => { load('refresh'); }, [load]);
 
     return React.useMemo(() => Object.freeze({
         rows: state.rows,
@@ -138,7 +159,8 @@ export function useHomePagedList<Row, PageData = undefined>(input: Readonly<{
         hasMore: state.cursor !== null,
         loadMore,
         reload,
-    }), [state, loadMore, reload]);
+        refresh,
+    }), [state, loadMore, reload, refresh]);
 }
 
 /**

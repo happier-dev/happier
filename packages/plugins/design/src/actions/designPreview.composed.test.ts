@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
-import { definePlugin, type JsonValue } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, definePlugin, type JsonValue } from '@happier-dev/plugin-sdk';
 import { decodeBase64, encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { PROJECT_SOURCE_READ_ACTION_ID_V1, type ActionsService, type ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -18,15 +18,22 @@ import { TransferSessionStore } from '../../../../transfers/src/node/transferSes
 import { configuration } from '../../../../../apps/cli/src/configuration';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { decodeDesignRepoManifest } from '../artifacts/designRepoFormat.js';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import { stampDesignBlockProvenance } from '../artifacts/designBlocks.js';
+import { freezePublishedDesignSystemV1 } from '../artifacts/publishedDesignContentV1.js';
+import { projectDesignLibraryPlacements } from '../ui/editor/designLibraryPlacements.js';
+import { DEFAULT_DESIGN_BREAKPOINTS } from '../artifacts/designSystemV1.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import * as design from '../manifest.js';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from './designActionIds.js';
 import { designAccountStorageAccess, designActions } from './designActions.js';
+import { designExportActions } from './designExportActions.js';
 import { designPreviewActions, designPreviewSources } from './designPreviewActions.js';
-import { DesignRepoWorkReadResultSchema, encodeDesignRepoActionMedia } from './designRepoContracts.js';
+import { readRepoDesignEditor } from '../ui/repoDesignEditor.js';
+import { DesignRepoPagesResultSchema, DesignRepoWorkReadResultSchema, encodeDesignRepoActionMedia } from './designRepoContracts.js';
 
 const plugin = definePlugin({ id: DESIGN_PLUGIN_ID, version: '0.0.0',
-    hostAccess: { required: [designAccountStorageAccess] }, actions: { ...designActions, ...designPreviewActions },
+    hostAccess: { required: [designAccountStorageAccess] }, actions: { ...designActions, ...designPreviewActions, ...designExportActions },
     accountCollections: { [designPreviewSources.id]: designPreviewSources },
 });
 
@@ -92,8 +99,13 @@ async function setup({ packaged = false, denied = false, access = 'owner', repo 
                 }
                 if (id.localId !== DESIGN_ACTION_IDS.repoRead) throw new Error('Unexpected contributed Action');
                 const { designSystem: _designSystem, ...scene } = DesignWorkV1Schema.parse(JSON.parse(snapshot));
-                return { ref: repoRef, title: workTitle, diagnostics: [], repoSaveBasis: remoteState,
+                const opened = { ref: repoRef, title: workTitle, diagnostics: [], repoSaveBasis: remoteState,
                     work: { ...scene, frames: { frame: { ...scene.frames.frame!, frameRevision: currentFrameRevision } } } };
+                if (value !== null && typeof value === 'object' && 'workReadPreferences' in value) {
+                    return { ...opened, header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: workTitle },
+                        breakpoints: [...DEFAULT_DESIGN_BREAKPOINTS] };
+                }
+                return opened;
             }
             if (id === PROJECT_SOURCE_READ_ACTION_ID_V1) return { ok: true, source: { designBreakpoints: [1200, 360] } };
             // The nested host Action crosses the Cloud transport boundary.
@@ -117,8 +129,8 @@ async function setup({ packaged = false, denied = false, access = 'owner', repo 
                 });
             }
             if (id === 'registries.items.read') {
-                const { version } = value as { version: string };
-                expect(value).toEqual({ kind: 'designTemplate', sourceId: 'community', itemId: 'review', version });
+                const { kind, version } = value as { kind: string; version: string };
+                expect(value).toEqual({ kind, sourceId: 'community', itemId: 'review', version });
                 expect(['4', '5']).toContain(version);
                 const contentBase64 = readStoreVersion?.(version) ?? (() => {
                     const preview = [...created.values()].find(item => item.header.kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1);
@@ -129,8 +141,8 @@ async function setup({ packaged = false, denied = false, access = 'owner', repo 
                     });
                     return encodeBase64(body);
                 })();
-                return { item: { summary: { sourceId: 'community', itemId: 'review', kind: 'designTemplate',
-                    title: 'Review', version }, payload: { kind: 'designTemplate', version, contentBase64 },
+                return { item: { summary: { sourceId: 'community', itemId: 'review', kind,
+                    title: 'Review', version }, payload: { kind, version, contentBase64, ...(kind === 'designSystem' ? { state: 'published' } : {}) },
                     fetchedAt: 1 } };
             }
             if (id === 'artifact.get') {
@@ -309,6 +321,48 @@ it('replaces a Store copy at its reviewed revision and leaves it intact after a 
     expect(created.size).toBe(2);
     await expect(kit.invokeAction(DESIGN_ACTION_IDS.restore, replacement, caller)).rejects.toMatchObject({ code: 'version_mismatch' });
     expect(created.get(artifactId)).toBe(saved);
+});
+
+it('offers a refresh when Store replacement brings different content at the placed revision', async () => {
+    const block = {
+        id: 'hero', title: 'Hero', revision: 2,
+        layerTree: { roots: ['hero'], nodes: { hero: {
+            kind: 'element' as const, namespace: 'html' as const, tag: 'section', children: [],
+            attributes: { title: 'Publisher' }, styles: {},
+        } } },
+    };
+    const unchanged = { ...block, id: 'footer', title: 'Footer', revision: 1 };
+    const system = {
+        v: 1 as const, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '', tokenModes: [],
+        provenance: [], specimens: [], assets: [], blocks: [block, unchanged],
+    };
+    const { kit, created, snapshot } = await setup({
+        readStoreVersion: () => encodeBase64(freezePublishedDesignSystemV1(system, undefined)),
+    });
+    onTestFinished(() => kit.dispose());
+    const caller = { accountScope, surface: 'ui' } as const;
+    const source = { sourceId: 'community', itemId: 'review', version: '4' };
+    const { artifactId } = await kit.invokeAction(DESIGN_ACTION_IDS.storeAdopt, { kind: 'designSystem', source }, caller) as { artifactId: string };
+    const adopted = created.get(artifactId)!;
+    const localTree = { ...block.layerTree, nodes: { hero: {
+        ...block.layerTree.nodes.hero, attributes: { title: 'Local' },
+    } } };
+    created.set(artifactId, { ...adopted, body: JSON.stringify({ ...system,
+        blocks: [{ ...block, layerTree: localTree }, { ...unchanged, revision: 3 }],
+    }) });
+    const work = DesignWorkV1Schema.parse(JSON.parse(snapshot));
+    const localPlacement = stampDesignBlockProvenance(localTree, { systemId: artifactId, blockId: block.id, revision: 2 });
+    const placed = { ...work, frames: { frame: { ...work.frames.frame!, layerTree: localPlacement } } };
+    await kit.invokeAction(DESIGN_ACTION_IDS.restore, {
+        ref: { serverId: accountScope.serverId, artifactId }, expectedRevision: adopted.revision,
+        store: { kind: 'designSystem', source: { ...source, version: '5' } },
+    }, caller);
+    const saved = created.get(artifactId)!;
+    const savedSystem = JSON.parse(saved.body as string) as typeof system;
+    const libraries = new Map([[artifactId, { bodyVersion: saved.revision.bodyVersion, blocks: savedSystem.blocks }]]);
+    expect(projectDesignLibraryPlacements(placed, libraries).behind).toMatchObject([{ blockId: 'hero', latest: 3 }]);
+    expect(savedSystem.blocks[0]?.layerTree).toEqual(block.layerTree);
+    expect(savedSystem.blocks[1]?.revision).toBe(3);
 });
 
 it('preserves repo conflicts and routes an edit from its own admitted read', async () => {
@@ -574,6 +628,68 @@ it('round-trips an independent Account Work with its media and saves an agent ed
             try { await daemon?.dispose(); } finally { await kit.dispose(); }
         }
     } finally { await store.dispose(); await rm(root, { force: true, recursive: true }); }
+});
+
+it.each(['page', 'viewport'] as const)('exports and publishes exactly the checkout picture seen after adding a %s', async mutation => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-design-observed-picture-'));
+    const store = new TransferSessionStore({ ttlMs: configuration.filesTransferSessionTtlMs });
+    const transfers = createWorktreeReadTransferHost(store);
+    const signal = new AbortController().signal;
+    const admission = { surface: 'agent', authority: 'account_automation', serverId: accountScope.serverId,
+        machineAdmission: { actorAccountId: accountScope.accountId, custodianAccountId: 'installed-owner', machineId: repoRef.machineId,
+            installationId: 'installation', role: 'use', encryptionMode: 'plain' } } as const;
+    let daemon: Awaited<ReturnType<typeof createPluginTestkit>>;
+    const { kit, created, actions } = await setup({ packaged: true, repo: true,
+        repoTransport: (id, value) => daemon.invokeAction(id, value, { surface: 'plugin', requesterAccount: { accountId: accountScope.accountId } }),
+    });
+    daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+        actions,
+        worktreeEnvironment: {
+            readDotenv: async () => undefined, listDotenv: async () => undefined,
+            readTransfer: input => transfers.read(admission, input),
+            closeTransfer: input => transfers.close(admission, input),
+            admitCheckout: () => transfers.open({ context: admission, signal, retainCleanup: cleanup => onTestFinished(() => cleanup.dispose()),
+                open: signal => openLocalWorktreeCheckout({ rootPath: root, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY, signal }) }),
+        },
+    } });
+    try {
+        const invoke = (action: string, value: JsonValue) => kit.invokeAction(action, value, { accountScope, surface: 'ui' });
+        await invoke(DESIGN_ACTION_IDS.copyToRepo, { ref, target: repoRef });
+        const opened = await readRepoDesignEditor(invoke, repoRef, signal);
+        const workPath = join(root, repoRef.path);
+        const { value: manifest } = decodeDesignRepoManifest(await readFile(workPath));
+        const picture = manifest.assets[unusedImage.assetId]!.file;
+        const framePath = join(dirname(workPath), manifest.frames.frame!.file);
+        expect(opened.media?.assets.get(image.assetId)?.bytes).toEqual(image.bytes);
+        expect(opened.repoSaveBasis.files[picture]).toBeUndefined();
+        const raw = await readFile(framePath, 'utf8');
+        await writeFile(framePath, raw.replace(image.assetId, unusedImage.assetId));
+
+        const source = { ref: repoRef, repoSaveBasis: opened.repoSaveBasis };
+        const receipt = DesignRepoPagesResultSchema.parse(mutation === 'page'
+            ? await invoke(DESIGN_ACTION_IDS.pages, { ...source, roots: ['frame', 'page'],
+                nodes: { ...opened.work.nodes, page: { kind: 'screen', title: 'New page', children: [] } } })
+            : await invoke(DESIGN_ACTION_IDS.viewports, { ...source,
+                viewports: [...opened.work.viewports, { id: 'poster', name: 'Poster', width: 550, height: 700 }] }));
+        expect(receipt.work.frames.frame!.layerTree.nodes.image).toMatchObject({ assetId: unusedImage.assetId });
+        const exportCode = () => invoke(DESIGN_ACTION_IDS.exportCode, {
+            ref: repoRef, repoSaveBasis: receipt.repoSaveBasis, frameId: 'frame', format: 'html-css',
+        });
+        await expect(exportCode()).resolves.toMatchObject({ code: expect.stringContaining(encodeBase64(unusedImage.bytes)) });
+        expect(receipt.repoSaveBasis.files[picture]).toBe(computeSha256HexDigest(unusedImage.bytes));
+        const preview = await invoke(DESIGN_ACTION_IDS.previewPublish, { ref: repoRef, repoSaveBasis: receipt.repoSaveBasis }) as { ref: { artifactId: string } };
+        expect(decodeDesignPackageV1(created.get(preview.ref.artifactId)!.body as Uint8Array).assets.get(unusedImage.assetId)?.bytes)
+            .toEqual(unusedImage.bytes);
+        await writeFile(join(dirname(workPath), picture), image.bytes);
+        await expect(exportCode()).rejects.toMatchObject({ code: 'version_mismatch', details: { file: picture } });
+        await expect(invoke(DESIGN_ACTION_IDS.previewPublish, { ref: repoRef, repoSaveBasis: receipt.repoSaveBasis }))
+            .rejects.toMatchObject({ code: 'version_mismatch', details: { file: picture } });
+    } finally {
+        await kit.dispose();
+        await daemon.dispose();
+        await store.dispose();
+        await rm(root, { force: true, recursive: true });
+    }
 });
 
 it.each([false, true])('publishes the selected Work as a distinct Preview with packaged media %s', async packaged => {

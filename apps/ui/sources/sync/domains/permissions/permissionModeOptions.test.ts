@@ -37,6 +37,20 @@ describe('permissionModeOptions', () => {
         expect(normalizePermissionModeForAgentType('plan', resolved.agentId, resolved.sessionModeDescriptor)).toBe('plan');
         expect(normalizePermissionModeForAgentType('plan', 'acme.agent')).toBe('read-only');
     });
+    it('promises no question for Default where the Agent itself may start in Auto', () => {
+        const describeDefault = (agent: string) => getPermissionModeOptionsForAgentType(agent)
+            .find(option => option.value === 'default')?.description;
+        for (const agent of ['claude', 'qwen'] as const) {
+            expect(describeDefault(agent)).toBe(t('agentInput.permissionMode.ownDefaultDescription', {
+                agent: t(`agentInput.agent.${agent}`),
+            }));
+        }
+        // These two are started asking, whatever their own settings say.
+        for (const agent of ['muse', 'gemini'] as const) {
+            expect(describeDefault(agent)).toBe(t('agentInput.permissionMode.defaultDescription'));
+        }
+    });
+
     it('exposes canonical intents in option lists', () => {
         const claude = getPermissionModeOptionsForAgentType('claude').map((o) => o.value);
         expect(claude).toContain('safe-yolo');

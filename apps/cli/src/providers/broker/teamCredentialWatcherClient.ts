@@ -15,6 +15,7 @@ import {
 import type { ProviderBrokerMachineCarrierTunnel } from '@/daemon/peer/iroh/providerBrokerMachineCarrierTunnelOpen';
 import { providerBrokerRouteGrantExpectedBindingV1 } from '@/daemon/peer/mediation/verifyProviderBrokerRouteGrantV1';
 import type { PluginHttpRuntimeAdapter } from '@/plugins/runtime/fetch/service';
+import { logger } from '@/ui/logger';
 import { readTrustedProviderBrokerApplicationFailure } from './providerBrokerApplicationFailure';
 
 type OpenedWatcherBroker = Extract<ProviderBrokerWatcherOpenResponseV1, { ok: true }>;
@@ -35,7 +36,7 @@ export type TeamCredentialWatcherRepository = Readonly<{ owner: string; name: st
 export function createTeamCredentialWatcherRead(input: TeamCredentialWatcherTransport & Readonly<{
   caller: ProviderBrokerWatcherOpenRequestV1['caller'];
   activation: ProviderBrokerWatcherRefreshRequestV1['activation'];
-  teamId: string;
+  teamId: string | null;
   resourceId: string;
   purpose: QualifiedConnectedAccountPurposeV1;
   repository: TeamCredentialWatcherRepository;
@@ -90,10 +91,20 @@ export function createTeamCredentialWatcherRead(input: TeamCredentialWatcherTran
     const current = await pending;
     lifetime.signal.throwIfAborted();
     if (input.preview || Date.now() + ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS < current.brokerOpen.authority.payload.expiresAt) return current;
-    // Concurrent reads and new streams join the same lazy refresh. A failed
-    // renewal retains only the original witness for the next authorized attempt.
     if (admitted === pending) {
-      admitted = requestAuthority(current.brokerOpen).catch(error => { admitted = pending; throw error; });
+      admitted = requestAuthority(current.brokerOpen).catch(error => {
+        if (!(error instanceof PluginError) || error.code !== 'resource_forbidden') {
+          admitted = pending;
+          throw error;
+        }
+        // Home has refused this renewal witness. All waiters share a fresh admission.
+        const previousTunnel = opened;
+        opened = undefined;
+        void previousTunnel?.then(tunnel => tunnel.close()).catch(() => {
+          logger.debug('Could not close the previous Team watcher HTTP transport');
+        });
+        return requestAuthority().catch(failure => { admitted = undefined; throw failure; });
+      });
     }
     return admitted;
   };
@@ -128,9 +139,15 @@ export function createTeamCredentialWatcherRead(input: TeamCredentialWatcherTran
       }
       const { brokerOpen, authorization } = await raceWithAbort(readAuthority(), signal);
       signal.throwIfAborted();
-      opened ??= input.openTunnel({ brokerOpen,
-        ...(input.preview ? {} : { refreshBrokerOpen: async () => (await readAuthority()).brokerOpen }),
-        signal: lifetime.signal }).catch(error => { opened = undefined; throw error; });
+      if (!opened) {
+        const opening = input.openTunnel({ brokerOpen,
+          ...(input.preview ? {} : { refreshBrokerOpen: async () => (await readAuthority()).brokerOpen }),
+          signal: lifetime.signal }).catch(error => {
+          if (opened === opening) opened = undefined;
+          throw error;
+        });
+        opened = opening;
+      }
       const tunnel = await raceWithAbort(opened, signal);
       headers.set('authorization', authorization);
       headers.set(MACHINE_HTTP_LOCAL_CAPABILITY_HEADER, tunnel.localCapability);

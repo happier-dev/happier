@@ -5,6 +5,7 @@ import {
   defineComposerRegion,
   definePlugin,
 } from '@happier-dev/plugin-sdk';
+import { buildComposerReferenceMentionPayloadV1 } from '@happier-dev/plugin-sdk/ui';
 import { defineContributionPoint } from '@happier-dev/plugin-sdk/contributions';
 import { defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
 
@@ -171,13 +172,13 @@ export const { manifest, activate } = definePlugin({
             // validates.
             kind: 'reference.insert',
             reference: {
-              kind: 'happier.composerReference',
-              ref: `composerReference:${QA_REFERENCE_CANDIDATE_ID}`,
+              ...buildComposerReferenceMentionPayloadV1({
+                reference: { pluginId, localId: 'qa-references' },
+                candidate: { id: QA_REFERENCE_CANDIDATE_ID, label: QA_REFERENCE_LABEL },
+              }),
               token: '@qa-ref',
-              label: QA_REFERENCE_LABEL,
               start: 0,
               end: 7,
-              composerReference: { pluginId, localId: 'qa-references' },
             },
           }, {
             kind: 'attachment.add', attachmentLocalId: 'qa-item', value: {

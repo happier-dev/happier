@@ -23,7 +23,7 @@ import { contentRefLabel } from '../updates/useSkillsUpdates';
 import type { SkillChange, SkillChangeResult } from './useSkillDetail';
 
 const SKILL_SOURCE_TIME_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
-  hour: '2-digit',
+  hour: 'numeric',
   minute: '2-digit',
 });
 const SKILL_SOURCE_DAY_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({

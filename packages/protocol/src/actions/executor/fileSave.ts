@@ -35,7 +35,11 @@ export async function executeFileSave(input: FileSaveInput, context: ActionExecu
         return { ok: false, errorCode: 'source_changed', error: 'source_changed' };
       revision = logs.page.sourceRevision;
       text += logs.page.text;
-      cursor = logs.page.nextCursor;
+      const { nextCursor, truncated } = logs.page;
+      // The stage reader retains its end cursor so a live tail can reconnect.
+      if (!truncated && logs.page.text === '' && cursor && nextCursor?.sourceRevision === cursor.sourceRevision
+        && nextCursor.token === cursor.token) break;
+      cursor = nextCursor;
     } while (cursor !== null);
   }
   context.signal?.throwIfAborted();

@@ -151,11 +151,14 @@ describe('web Shiki worker_wasm off-main-thread highlighting', () => {
     });
 
     afterEach(() => {
+        vi.unstubAllEnvs();
         vi.unstubAllGlobals();
         vi.restoreAllMocks();
     });
 
-    it('highlights blocks via the real Oniguruma WASM worker runtime, caches unchanged blocks, and deduplicates concurrent requests', async () => {
+    it.each(['', '/app'])('highlights and caches blocks in the real Oniguruma runtime from export base %j', async (basePath) => {
+        vi.stubEnv('EXPO_BASE_URL', basePath);
+        vi.stubGlobal('location', { origin: 'https://app.example' });
         const { handles } = installMockWorkerBoundary({ autoRespondWithRealRuntime: true });
         const { owner } = await importFreshWebTokenizer();
         const release = owner.retainShikiWorker();
@@ -172,7 +175,7 @@ describe('web Shiki worker_wasm off-main-thread highlighting', () => {
             );
 
             expect(handles).toHaveLength(1);
-            expect(handles[0]!.url).toBe('/happier-shiki-worker.js');
+            expect(handles[0]!.url).toBe(`https://app.example${basePath}/happier-shiki-worker.js`);
             expect(handles[0]!.requests.filter((r) => r.type === 'tokenizeLines')).toHaveLength(1);
             expect(results[0]!.tokensByLine.map((row) => row.map((t) => t.text).join(''))).toEqual(lines);
             expect(results[0]!.tokensByLine[0]?.find((t) => t.text === 'const')?.color).toBe('#123456');
@@ -331,6 +334,8 @@ describe('web Shiki worker_wasm off-main-thread highlighting', () => {
             bundle: true,
             format: 'cjs',
             platform: 'browser',
+            // Workspace packages are read from source: a test computer has no built copy of them.
+            conditions: ['happier-source'],
             write: false,
             metafile: true,
             resolveExtensions: ['.web.ts', '.web.tsx', '.ts', '.tsx', '.mjs', '.js', '.json'],

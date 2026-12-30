@@ -45,6 +45,14 @@ describe('filterConfiguredSshHostSuggestions', () => {
                 source: 'known-hosts',
             },
             {
+                id: 'known:reports',
+                alias: 'reports',
+                hostname: 'reports.internal',
+                port: 2222,
+                username: null,
+                source: 'known-hosts',
+            },
+            {
                 id: 'ssh-config:devbox-deploy',
                 alias: 'devbox',
                 hostname: '10.0.0.5',
@@ -65,7 +73,7 @@ describe('filterConfiguredSshHostSuggestions', () => {
         const filtered = filterConfiguredSshHostSuggestions({
             suggestions,
             remoteHosts: [
-                remoteHost({ name: 'Dev box' }),
+                remoteHost({ name: 'reports' }),
                 remoteHost({
                     id: 'host-2',
                     name: 'prod-db',
@@ -79,9 +87,17 @@ describe('filterConfiguredSshHostSuggestions', () => {
         });
 
         expect(filtered.map((suggestion) => suggestion.id)).toEqual([
+            'known:reports',
             'ssh-config:devbox-deploy',
             'ssh-config:devbox-alt-port',
         ]);
+    });
+
+    it('removes a config alias that was saved without a port of its own', () => {
+        const suggestion = { id: 'ssh-config:devbox', alias: 'devbox', hostname: '10.0.0.5', port: 2222, username: 'ubuntu' };
+        const remoteHosts = [remoteHost({ ssh: { target: 'devbox', port: null, authMode: 'agent' } })];
+        expect(filterConfiguredSshHostSuggestions({ suggestions: [{ ...suggestion, source: 'ssh-config' }], remoteHosts })).toEqual([]);
+        expect(filterConfiguredSshHostSuggestions({ suggestions: [{ ...suggestion, source: 'known-hosts' }], remoteHosts })).toHaveLength(1);
     });
 
     it('treats a saved host without username as matching a discovered host with username', () => {

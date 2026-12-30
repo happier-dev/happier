@@ -103,8 +103,9 @@ function EasedMeterFill(props: Readonly<{ theme: HappierUiTheme; percentage: num
     borderRadius: props.theme.radii.pill,
     overflow: 'hidden' as const,
     width: width.interpolate({ inputRange: [0, 100], outputRange: ['0%', '100%'], extrapolate: 'clamp' }),
-    backgroundColor: from === to ? to : tone.interpolate({ inputRange: [0, 1], outputRange: [from, to] }),
-  }), [from, props.theme.radii.pill, to, tone, width]);
+    backgroundColor: props.hatched ? 'transparent'
+      : from === to ? to : tone.interpolate({ inputRange: [0, 1], outputRange: [from, to] }),
+  }), [from, props.hatched, props.theme.radii.pill, to, tone, width]);
   useLayoutEffect(() => {
     if (Platform.OS !== 'web') return;
     // RNW exposes the DOM element through View's native-typed ref.
@@ -115,7 +116,7 @@ function EasedMeterFill(props: Readonly<{ theme: HappierUiTheme; percentage: num
       if (element) element.style.width = `${value}%`;
     });
     const color = style.backgroundColor;
-    if (element) element.style.backgroundColor = reducedMotion ? to : from;
+    if (element) element.style.backgroundColor = typeof color === 'string' ? color : reducedMotion ? to : from;
     // RNW interpolation nodes only receive notifications while attached to an
     // Animated.View. Subscribe to the source and read its real interpolation.
     const colorListener = typeof color === 'string' ? undefined : tone.addListener(() => {
@@ -128,7 +129,7 @@ function EasedMeterFill(props: Readonly<{ theme: HappierUiTheme; percentage: num
     };
   }, [style, reducedMotion, from, to, width, tone]);
   if (Platform.OS === 'web') return (
-    <View ref={webView} testID={props.testID} style={{ ...style, ...initialWebPaint }}>
+    <View ref={webView} testID={props.testID} style={{ ...style, ...initialWebPaint, ...(props.hatched ? { backgroundColor: 'transparent' } : {}) }}>
       {props.hatched ? <HappierDataHatch theme={props.theme} /> : null}
     </View>
   );

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import type { MachineWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
-import { selectSourceCheckoutWorkspaceRefs } from '@/sync/domains/workspaces/workspaceRefs';
+import { selectMostRecentSourceCheckout } from '@/sync/domains/workspaces/workspaceRefs';
 import {
   useMachineDisplayNamesById,
   useMachineField,
@@ -33,18 +33,7 @@ export function useOwnSourceCheckout(
   const refs = useWorkspaceRefs();
   return React.useMemo(
     () =>
-      selectSourceCheckoutWorkspaceRefs(
-        Array.isArray(refs) ? refs : [],
-        projectSourceId,
-        serverId,
-        target,
-      ).reduce<WorkspaceRefV1 | null>(
-        (latest, ref) =>
-          latest === null || (ref.lastOpenedAtMs ?? 0) > (latest.lastOpenedAtMs ?? 0)
-            ? ref
-            : latest,
-        null,
-      ),
+      selectMostRecentSourceCheckout(Array.isArray(refs) ? refs : [], projectSourceId, serverId, target),
     [refs, projectSourceId, serverId, target],
   );
 }
@@ -80,7 +69,7 @@ export function DeploymentSourceCheckoutRow(
         title={t('projects.deployments.editors.openSourceCheckout')}
         subtitle={props.purpose}
         onPress={() =>
-          router.push(projectSourceRoute(props.projectSourceId) as never)
+          router.push(projectSourceRoute(props.projectSourceId, props.serverId) as never)
         }
       />
     );

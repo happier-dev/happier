@@ -1,6 +1,8 @@
 import { ActionFailureCauseV1Schema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HAPPIER_CLOUD_TERMS_REQUIRED_MESSAGE, HOSTED_TERMS_OPT_IN_CONTEXTS_HEADER,
     parseHostedTermsOptInContextsHeader } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+import { WorkflowRecipientKeyUnavailableDetailsV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { AutomationApiError } from './automationApiError';
 import { createServerFetchForActiveServer, StaleServerGenerationError, type ServerFetch, type ServerFetchOptions } from '@/sync/http/client';
@@ -89,6 +91,7 @@ export async function readAutomationJsonOrThrow(response: Response): Promise<unk
         let message = `Automation API request failed: ${response.status}`;
         let code = 'automation_api_request_failed';
         let failureCause: ActionFailureCauseV1 | undefined;
+        let details: AutomationApiError['details'];
         try {
             const error = await response.json();
             const record = error && typeof error === 'object'
@@ -97,6 +100,15 @@ export async function readAutomationJsonOrThrow(response: Response): Promise<unk
             if (typeof record?.error === 'string') {
                 message = record.error;
                 code = message;
+            }
+            if (code === 'recipient_key_unavailable') {
+                details = WorkflowRecipientKeyUnavailableDetailsV1Schema.safeParse({ reason: record?.reason }).data;
+            }
+            const checkoutDetails = record?.details;
+            if (code === 'target_unavailable' && checkoutDetails && typeof checkoutDetails === 'object'
+                && 'reason' in checkoutDetails && checkoutDetails.reason === WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1) {
+                details = { reason: checkoutDetails.reason };
+                if (typeof record?.message === 'string') message = record.message;
             }
             const parsedCause = ActionFailureCauseV1Schema.safeParse(record?.failureCause);
             if (parsedCause.success) failureCause = parsedCause.data;
@@ -108,7 +120,7 @@ export async function readAutomationJsonOrThrow(response: Response): Promise<unk
                 hostedTermsContexts: parseHostedTermsOptInContextsHeader(response.headers.get(HOSTED_TERMS_OPT_IN_CONTEXTS_HEADER)),
                 ...(failureCause === undefined ? {} : { failureCause }) });
         }
-        throw new AutomationApiError({ code, status: response.status, message,
+        throw new AutomationApiError({ code, status: response.status, message, details,
             ...(failureCause === undefined ? {} : { failureCause }) });
     }
     return await response.json();

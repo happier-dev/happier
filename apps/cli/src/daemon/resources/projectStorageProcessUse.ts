@@ -1,14 +1,26 @@
-import { isAbsolute } from 'node:path';
+import { realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute } from 'node:path';
 import { compareProcessPrincipals } from '@/processes/ownership/principal';
 import type { createProcessOwnershipRuntime } from '@/daemon/processes/ownership/processOwnershipRuntime';
 import type { StoragePathUse } from '@/storage/categories/types';
+import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 
 type ProcessOwnershipRead = Awaited<ReturnType<ReturnType<typeof createProcessOwnershipRuntime>['readOwners']>>;
+
+/** Services, desktop programs and sandboxes name home or a folder above it; that says nothing about the folders below. */
+function createStartFolderCheck(): (path: string) => boolean {
+    const home = homedir();
+    const homes = [home];
+    try { homes.push(realpathSync.native(home)); } catch { /* The configured spelling still applies. */ }
+    return path => dirname(path) === path || homes.some(home => isCanonicalAbsolutePathInsideRoot(path, home));
+}
 
 /**
  * Projects the ownership runtime's census into Storage "in use" facts (plan 40 §4.6, §7(h)).
  * The census exposes cwd only for the same principal; Windows exposes none. Other programs
- * hold their cwd, ancestors and ordinary descendants. A registered workspace is
+ * hold their cwd, ancestors and ordinary descendants. A cwd or argument at or
+ * above home holds nothing. A registered workspace is
  * also a cwd fact, allowing the worktree owner to exempt an unused exact child
  * worktree. Explicit executables and absolute arguments remain dependency paths.
  */
@@ -36,16 +48,20 @@ export function projectStorageProcessUse(owners: ProcessOwnershipRead): StorageP
             && owner.evidence.some(fact => fact.kind === 'marker' && fact.state === 'not_met'));
     }).map(owner => owner.pid));
     const liveSessions = new Set(owners.roots.flatMap(root => root.live && root.owner.kind === 'session' ? [root.owner.sessionId] : []));
+    const isStartFolder = createStartFolderCheck();
     for (const owner of owners.rows) {
         const row = byPid.get(owner.pid);
-        if (row?.cwd) cwdPaths.push(row.cwd);
+        if (row?.cwd && !isStartFolder(row.cwd)) cwdPaths.push(row.cwd);
+        const heldPaths = [row?.executablePath,
+            // argv[0] may be a display title. The census supplies the executable path separately.
+            ...(row?.argv ?? []).filter((arg, index) => index > 0 && isAbsolute(arg) && !isStartFolder(arg))].filter((path): path is string => !!path);
         if (owner.level === 'not_happier') {
+            // A project folder named by an editor doesn't hold its unused child worktrees.
+            cwdPaths.push(...heldPaths);
             continue;
         }
-        if (owner.workspacePath) cwdPaths.push(owner.workspacePath);
-        const heldPaths = [row?.executablePath,
-            ...(row?.argv ?? []).filter(arg => isAbsolute(arg))].filter((path): path is string => !!path);
         paths.push(...heldPaths);
+        if (owner.workspacePath) cwdPaths.push(owner.workspacePath);
         // Ownership already selected the canonical live root; storage only projects its session binding.
         const ownerSessionId = owner.owner?.kind === 'session' && !owner.ownerEnded ? owner.owner.sessionId : undefined;
         if (ownerSessionId && liveSessions.has(ownerSessionId)) {

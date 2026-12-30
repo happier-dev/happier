@@ -1,12 +1,14 @@
 import type { PluginTranslate } from '@happier-dev/plugin-ui';
+import type { PieceGroup, PieceGroupInput } from '@happier-dev/plugin-ui/components';
 import type { TodoReadinessV1 } from '@happier-dev/plugin-sdk/protocol';
 import { readTriageTaskDueV1 } from './taskDue.js';
 import type { TriageEntryLocatorV1, TriageEntryRelationsV1, TriageEntryStateV1, TriageSourceWorkflowSubjectV1, TriageTaskCapabilitiesV1,
   TriageTaskTransitionRequiredFieldV1 } from '@happier-dev/triage-protocol/v1';
 import { presentTriageStatusWordV1, projectTriageDetailFieldsV1, projectTriageDetailFieldTextV1, triageTaskStatusCategoryV1 } from '@happier-dev/triage-protocol/v1';
 
+import { sameTriageSourceIdentity } from '../../corpus/identity/components.js';
 import { CORPUS_LANE } from '../../corpus/fold/lane.js';
-import { createTriageListLensMatcherV1, triageEntryRowKey, triageTaskCompletionMatchesWindowV1,
+import { createTriageListLensMatcherV1, TRIAGE_LIST_NO_FILTERS_V1, triageEntryRowKey, triageTaskCompletionMatchesWindowV1,
   type TriageListLensV1, type TriageListRowV1 } from '../../projection/listWindow.js';
 import type { TriagePinnedEntryV1 } from '../marks/pinCommand.js';
 import {
@@ -19,7 +21,10 @@ import {
 import type { TriageEntryDisplayTextV1 } from '../window/entryDisplay.js';
 import { readTriageSelectedObservationV1 } from '../window/selectedObservation.js';
 import { readTriageEntryAgentStatusV1, type TriageAgentStateV1, type TriageAgentStatusV1 } from '../detail/agentState.js';
-import { isPersonalTaskReferenceV1 } from '../../internalTasks/identity.js';
+import { INTERNAL_TASK_OWNERSHIP_SCOPE_V1, INTERNAL_TASK_SOURCE_V1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
+import { internalTaskStateV1 } from '../../internalTasks/source.js';
+import { indexTriagePersonalTaskOrderV1 } from '../../internalTasks/listProjection.js';
+import { triageJobPhaseStatus } from '../detail/job/jobWords.js';
 import { TRIAGE_PR_VIEW_INVENTORY_V1 } from './viewInventory.js';
 
 /**
@@ -85,8 +90,12 @@ export type TriageListItemV1 = Readonly<{
 /** A task row's status and relation facts, read from the source's live snapshot (never stored by Happier). */
 export type TriageListTaskFactsV1 = Readonly<{
   category: ReturnType<typeof triageTaskStatusCategoryV1>;
-  /** The source's own word ("In Review", "Open"); `null` when the source names none. */
+  /** A finished phase borrows the Done mark while the workflow keeps its stored category. */
+  displayCategory?: 'completed';
+  /** The word shown on the row; null when the source names none. */
   statusLabel: string | null;
+  /** When the row shows a derived status, the workflow menu still selects the stored state. */
+  storedStatusLabel?: string;
   /** Null is source-confirmed unassigned; omission is unknown. */
   assigneeLabel?: string | null;
   /** The source says the reader is an assignee, so the owner reads as You rather than the reader's own handle. */
@@ -109,11 +118,13 @@ export function readTriageTaskBlockerNameV1(item: TriageListItemV1 | undefined):
 }
 
 function readTaskFacts(row: TriageListRowV1 | null, declared?: TriageTaskCapabilitiesV1): TriageListTaskFactsV1 | null {
-  const snapshot = row?.content?.outcome.snapshot;
+  if (row === null) return null;
+  const snapshot = row.content?.outcome.snapshot;
   if (snapshot === undefined) return null;
   // Display content may come from a different connection. A write affordance
   // uses only the exact selected connection's workflow, as the detail does.
-  const selected = row === null ? null : readTriageSelectedObservationV1(row);
+  const selected = readTriageSelectedObservationV1(row);
+  const readiness = snapshot.taskReadiness;
   const capabilities = selected === null ? undefined : selected.observation.snapshot.taskCapabilities ?? declared;
   const completing = capabilities?.transitions?.find(transition => transition.id === capabilities.completingTransitionId
     && triageTaskStatusCategoryV1(transition.state) === 'completed');
@@ -123,7 +134,7 @@ function readTaskFacts(row: TriageListRowV1 | null, declared?: TriageTaskCapabil
     ...(snapshot.assigneeLabel === undefined ? {} : { assigneeLabel: snapshot.assigneeLabel }),
     ...(row?.content?.outcome.viewer.involvement.includes('assignee') === true ? { assignedToViewer: true as const } : {}),
     relations: snapshot.relations ?? null,
-    ...(snapshot.taskReadiness === undefined ? {} : { readiness: snapshot.taskReadiness }),
+    ...(readiness === undefined ? {} : { readiness }),
     ...(snapshot.dueDate === undefined ? {} : { dueDate: snapshot.dueDate }),
     ...(snapshot.completedAtMs === undefined ? {} : { completedAtMs: snapshot.completedAtMs }),
     ...(completing === undefined ? {} : { completingTransitionId: completing.id }),
@@ -199,6 +210,7 @@ export function planTriageListItemsV1(input: Readonly<{
    */
   readRows?: readonly TriageListRowV1[];
   lens?: Pick<TriageListLensV1, 'query' | 'filters' | 'sort'>;
+  groupOf?: (item: TriageListItemV1) => TriageListGroupIdV1;
   locale?: string;
   /** The admitted source contribution's workflow subject for this kind, or `null` when none was declared. */
   workflowSubjectOf: (entryRef: TriageListRowV1['entryRef']) => TriageSourceWorkflowSubjectV1 | null;
@@ -208,6 +220,7 @@ export function planTriageListItemsV1(input: Readonly<{
    * column are read from it, so they cannot disagree about one entry.
    */
   agentStatesOf?: (key: string) => readonly TriageAgentStateV1[];
+  readStartedTaskGroup?: (key: string, readiness: PieceGroupInput['readiness']) => PieceGroup | null;
   /** How the rows say the words this plugin authors, and whether the window they came from is current. */
   display?: TriageListRowProjectionOptionsV1;
   tasks?: Readonly<{
@@ -215,6 +228,7 @@ export function planTriageListItemsV1(input: Readonly<{
     /** Home's urgency order; the full page retains its own status bands and manual order. */
     urgency?: Readonly<{ nowMs: number; locale: string; text: PluginTranslate }>;
     isTask: (entryRef: TriageListRowV1['entryRef']) => boolean;
+    isGroupTask?: (key: string) => boolean;
     hasSessions: (key: string) => boolean;
     capabilitiesOf?: (entryRef: TriageListRowV1['entryRef']) => TriageTaskCapabilitiesV1 | undefined;
     /** Caller supplies its calendar boundary. Unknown completion times cannot claim membership. */
@@ -226,6 +240,12 @@ export function planTriageListItemsV1(input: Readonly<{
 }>, previous: readonly TriageListItemV1[] = []): readonly TriageListItemV1[] {
   const pinIndex = indexTriagePinsByEntry(input.pins);
   const matchesLens = input.lens === undefined ? undefined : createTriageListLensMatcherV1(input.lens);
+  const sharedTaskScopes = input.tasks?.audience === 'mine' ? input.lens?.filters.scopes.filter(
+    scope => sameTriageSourceIdentity(scope.source, INTERNAL_TASK_SOURCE_V1) && scope.unitId === INTERNAL_TASK_OWNERSHIP_SCOPE_V1.shared,
+  ) : undefined;
+  const matchesSharedTaskScope = sharedTaskScopes?.length
+    ? createTriageListLensMatcherV1({ query: '', filters: { ...TRIAGE_LIST_NO_FILTERS_V1, scopes: sharedTaskScopes } })
+    : undefined;
   const agentStatesOf = (key: string) => input.agentStatesOf?.(key) ?? NO_AGENT_STATES;
   const projectedByKey = new Map<string, TriageListRowV1>();
   for (const row of input.readRows ?? []) projectedByKey.set(triageEntryRowKey(row.entryRef), row);
@@ -241,6 +261,8 @@ export function planTriageListItemsV1(input: Readonly<{
     if (snapshot !== undefined && !triageTaskCompletionMatchesWindowV1(snapshot, input.tasks.completedSinceMs)) return false;
     if (input.tasks.audience === 'everyone') return true;
     if (input.tasks.audience === 'agents') return input.tasks.hasSessions(triageEntryRowKey(ref));
+    // An explicit shared-task Scope includes Team shares even without personal involvement.
+    if (row !== null && matchesSharedTaskScope?.(row, [])) return true;
     return row?.observations.some((observation) => observation.outcome.kind === 'present'
       && observation.outcome.viewer.involvement.some(role => role === 'assignee' || role === 'author' || role === 'shared')) ?? false;
   };
@@ -251,53 +273,76 @@ export function planTriageListItemsV1(input: Readonly<{
       workflowSubject: input.workflowSubjectOf(row.entryRef),
       agentActive: agentStatesOf(key).some((state) => state.workStatus.bucket === 'working'),
     }));
+  const projectTaskRow = (row: TriageListDisplayRowV1, projected: TriageListRowV1 | null) => {
+    const internal = isInternalTaskReferenceV1(row.entryRef);
+    if (input.tasks === undefined && !internal) return { row };
+    const task = readTaskFacts(projected, input.tasks?.capabilitiesOf?.(row.entryRef));
+    if (!internal || task === null) return { row, task };
+    const children = task.relations?.children;
+    const finishedPhase = task.relations?.parent !== undefined && children?.completed !== undefined
+      && input.tasks?.isGroupTask?.(row.key) === true
+      && triageJobPhaseStatus({ done: children.completed, total: children.total, complete: children.complete === true }) === 'completed';
+    const status = finishedPhase ? 'completed'
+      : task.statusLabel === internalTaskStateV1('started').nativeLabel
+        && input.readStartedTaskGroup?.(row.key, task.readiness) === 'ready_for_review' ? 'ready_for_review' : null;
+    if (status === null || task.statusLabel === null) return { row, task };
+    const statusLabel = internalTaskStateV1(status).nativeLabel;
+    return {
+      row: Object.freeze({ ...row, lifecycleLabel: presentTriageStatusWordV1(statusLabel, input.display?.text ?? englishText) }),
+      task: Object.freeze({ ...task, statusLabel, storedStatusLabel: task.statusLabel,
+        ...(finishedPhase ? { displayCategory: 'completed' as const } : {}) }),
+    };
+  };
   const items: TriageListItemV1[] = input.pins.filter((pin) => {
     const projected = projectedByKey.get(triageEntryRowKey(pin.entryRef)) ?? null;
     return included(pin.entryRef, projected) && (matchesLens?.(projected ?? pin) ?? true);
   }).map((pin) => {
     const projected = projectedByKey.get(triageEntryRowKey(pin.entryRef)) ?? null;
     const row = projectTriagePinnedRow(pin, projected, input.display);
+    const shown = projectTaskRow(row, projected);
     return Object.freeze({
       key: row.key,
-      row,
+      ...shown,
       group: 'pinned' as const,
       // A pin the window never walked has no facts to file it by.
-      statusGroup: projected === null ? 'everythingElse' : statusGroupOf(projected, row.key),
+      statusGroup: projected === null ? 'everythingElse' : shown.task?.displayCategory ?? statusGroupOf(projected, row.key),
       summary: projected?.content?.outcome.snapshot.summary ?? null,
       signal: readSignal(projected, input.locale ?? 'en', input.display?.text),
       agent: readTriageEntryAgentStatusV1(agentStatesOf(row.key)),
       locator: projected === null ? null : readTriageSelectedObservationV1(projected)?.observation.locator ?? null,
-      ...(input.tasks === undefined ? {} : { task: readTaskFacts(projected, input.tasks.capabilitiesOf?.(pin.entryRef)) }),
     });
   });
   for (const windowRow of input.rows) {
     if (!included(windowRow.entryRef, windowRow)) continue;
     const row = projectTriageWindowRow(windowRow, pinIndex, input.display);
     if (row.pinned) continue;
-    const statusGroup = statusGroupOf(windowRow, row.key);
+    const shown = projectTaskRow(row, windowRow);
+    // A finished phase stands under the word it shows.
+    const statusGroup = shown.task?.displayCategory ?? statusGroupOf(windowRow, row.key);
     items.push(Object.freeze({
       key: row.key,
-      row,
+      ...shown,
       group: statusGroup,
       statusGroup,
       summary: windowRow.content?.outcome.snapshot.summary ?? null,
       signal: readSignal(windowRow, input.locale ?? 'en', input.display?.text),
       agent: readTriageEntryAgentStatusV1(agentStatesOf(row.key)),
       locator: readTriageSelectedObservationV1(windowRow)?.observation.locator ?? null,
-      ...(input.tasks === undefined ? {} : { task: readTaskFacts(windowRow, input.tasks.capabilitiesOf?.(windowRow.entryRef)) }),
     }));
   }
   if (input.lens?.sort === undefined && input.tasks?.personalOrder !== undefined) {
-    const rank = new Map(input.tasks.personalOrder.map((id, index) => [id, index]));
-    const groups = new Map<TriageListGroupIdV1, { slots: number[]; items: TriageListItemV1[] }>();
+    const rankOf = indexTriagePersonalTaskOrderV1(input.tasks.personalOrder, input.tasks.personalAccountId);
+    const groups = new Map<TriageListGroupIdV1, { slots: number[]; items: { item: TriageListItemV1; rank: number }[] }>();
     for (const [index, item] of items.entries()) {
-      if (!isPersonalTaskReferenceV1(item.row.entryRef, input.tasks.personalAccountId) || !rank.has(item.row.entryRef.entryId)) continue;
-      const group = groups.get(item.group) ?? { slots: [], items: [] };
-      group.slots.push(index); group.items.push(item); groups.set(item.group, group);
+      const rank = rankOf(item.row.entryRef);
+      if (rank === undefined) continue;
+      const key = input.groupOf?.(item) ?? item.group;
+      const group = groups.get(key) ?? { slots: [], items: [] };
+      group.slots.push(index); group.items.push({ item, rank }); groups.set(key, group);
     }
     for (const group of groups.values()) {
-      group.items.sort((left, right) => rank.get(left.row.entryRef.entryId)! - rank.get(right.row.entryRef.entryId)!);
-      group.slots.forEach((slot, index) => { items[slot] = group.items[index]!; });
+      group.items.sort((left, right) => left.rank - right.rank);
+      group.slots.forEach((slot, index) => { items[slot] = group.items[index]!.item; });
     }
   }
   if (input.tasks?.urgency !== undefined) {
@@ -371,11 +416,17 @@ function sameAgentStatus(left: TriageAgentStatusV1 | null, right: TriageAgentSta
     && samePlainValue(left.agent, right.agent);
 }
 
+export function sameTriageTaskTransitionsV1(left: TriageListItemV1, right: TriageListItemV1): boolean {
+  return samePlainValue(left.task?.transitions, right.task?.transitions);
+}
+
 function sameTaskFacts(left: TriageListTaskFactsV1 | null | undefined, right: TriageListTaskFactsV1 | null | undefined): boolean {
   if (left === right) return true;
   if (left == null || right == null) return false;
   return left.category === right.category
+    && left.displayCategory === right.displayCategory
     && left.statusLabel === right.statusLabel
+    && left.storedStatusLabel === right.storedStatusLabel
     && left.assigneeLabel === right.assigneeLabel
     && left.assignedToViewer === right.assignedToViewer
     && samePlainValue(left.readiness, right.readiness)

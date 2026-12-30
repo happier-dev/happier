@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { PluginDeclarativeNodeV2Schema } from './v2.js';
+import { PLUGIN_DECLARATIVE_DATA_NODE_V1_KINDS } from './declarativeDataV1.js';
 import {
   PLUGIN_TRANSCRIPT_PRESENTATION_NODE_V1_KINDS,
   PluginTranscriptPresentationNodeV1Schema,
@@ -57,10 +58,7 @@ describe('PluginTranscriptPresentationNodeV1', () => {
 
     expect(PluginTranscriptPresentationNodeV1Schema.safeParse(snapshot).success).toBe(true);
     expect(PLUGIN_TRANSCRIPT_PRESENTATION_NODE_V1_KINDS).toEqual([
-      'metric',
-      'table',
-      'rows',
-      'chart',
+      ...PLUGIN_DECLARATIVE_DATA_NODE_V1_KINDS,
       'text',
       'markdown',
       'stack',

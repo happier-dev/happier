@@ -1,6 +1,7 @@
 {
   "name": "@happier-dev/plugins-database-clickhouse",
-  "version": "0.1.0",
+  "version": "0.0.0",
+  "private": true,
   "type": "module",
   "keywords": ["happier-plugin"],
   "main": "./dist/index.js",
@@ -24,22 +25,16 @@
     ".happier-plugin-build"
   ],
   "scripts": {
-    "build": "happier plugins dev build .",
+    "build": "node ../../../scripts/workspaces/buildTypeScriptPackageDist.mjs -p tsconfig.json",
+    "build:finite": "pnpm --silent run build",
+    "project:finite": "node --experimental-strip-types ../../../apps/cli/scripts/build-owned/checkBundledPluginWorkspace.mjs",
     "test": "../../../apps/stack/bin/hstack-exec -- pnpm exec vitest run --passWithNoTests",
-    "typecheck": "happier plugins dev typecheck .",
-    "pack:plugin": "happier plugins pack ."
+    "typecheck": "../../../apps/stack/bin/hstack-exec --script=typecheck:local",
+    "typecheck:local": "node ../../../scripts/workspaces/runTypeScriptCli.mjs --noEmit -p tsconfig.json"
   },
   "dependencies": {
-    "@happier-dev/databases": "0.0.0",
     "@happier-dev/plugin-sdk": "0.0.0"
   },
-  "description": "Opt-in ClickHouse database engine for Happier Workbench.",
-  "license": "MIT",
-  "happier": {
-    "bundled": false,
-    "manifest": ".happier-plugin/plugin.json"
-  },
-  "publishConfig": {
-    "access": "public"
-  }
+  "description": "ClickHouse database engine for Happier Workbench.",
+  "license": "MIT"
 }

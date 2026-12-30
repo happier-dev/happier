@@ -4,9 +4,6 @@ import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '../../crypto/base64.js';
 import { signMachineInstallationProof } from '../../machines/identity/installationIdentity.js';
 import { signRunnerClaimV1 } from '../../ephemeralRunner/endpoint.js';
-import {
-  IrohMachineAdmissionHandshakeV1Schema,
-} from '../../connectivity/iroh/machineAdmissionHandshakeV1.js';
 import { IrohMachineHandshakeV1Schema } from '../../connectivity/iroh/machineHandshakeV1.js';
 import {
   createRunnerBrokerReadinessSigningInputV1,
@@ -108,7 +105,6 @@ describe('Runner broker readiness protocol', () => {
     const { request } = fixture();
     expect(RunnerBrokerReadinessRequestV1Schema.parse(request)).toEqual(request);
     expect(IrohRunnerBrokerReadinessHandshakeV1Schema.parse(request)).toEqual(request);
-    expect(IrohMachineAdmissionHandshakeV1Schema.parse(request)).toEqual(request);
     expect(IrohMachineHandshakeV1Schema.safeParse(request).success).toBe(false);
 
     for (const changed of [

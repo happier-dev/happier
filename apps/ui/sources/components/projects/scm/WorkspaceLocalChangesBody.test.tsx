@@ -1,7 +1,9 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { getWidgetSizeFootprintV1 } from '@happier-dev/protocol/widgets';
 
 import { createDeferred, standardCleanup } from '@/dev/testkit';
 import { ScmCommitComposerCard } from '@/components/workspaces/scm/commitComposer/ScmCommitComposerCard';
@@ -23,6 +25,58 @@ let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>> | undefin
 afterEach(async () => { standardCleanup(); await fixture?.dispose(); });
 
 describe('WorkspaceLocalChangesBody', () => {
+    it('replaces line selections in several rows when selecting all files for commit', async () => {
+        const paths = ['a.ts', 'b.ts', 'c.ts'];
+        const snapshot = fileViewSnapshot({
+            rootPath: '/repo',
+            capabilities: { writeCommit: true },
+            entries: paths.map(path => ({
+                path, previousPath: null, kind: 'modified', includeStatus: '', pendingStatus: 'M',
+                hasIncludedDelta: false, hasPendingDelta: true,
+                stats: { includedAdded: 0, includedRemoved: 0, pendingAdded: 2, pendingRemoved: 0, isBinary: false },
+            })),
+        });
+        const currentFixture = await createSessionFilesViewFixture({
+            rootPath: '/repo',
+            settings: { scmCommitStrategy: 'atomic' },
+            rpc: request => {
+                if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) return { success: true, snapshot };
+                if (request.method === RPC_METHODS.SCM_COMMIT_CREATE) return { success: true, commitSha: 'abc' };
+                return undefined;
+            },
+        });
+        fixture = currentFixture;
+        const { scope, storage } = currentFixture;
+        storage.getState().updateWorkspaceScmSnapshot(scope, snapshot);
+        for (const path of paths.slice(0, 2)) {
+            storage.getState().upsertWorkspaceScmCommitSelectionPatch(scope, {
+                path,
+                patch: `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1,2 @@\n original\n+Selected line\n`,
+            });
+        }
+        const screen = await currentFixture.render(
+            <WidgetPresentationProvider value={{
+                size: 'tall', footprint: getWidgetSizeFootprintV1('home', 'tall')!, geometry: { width: 480, height: 640 },
+            }}>
+                <WorkspaceLocalChangesBody scope={scope} onOpenReview={() => {}} />
+            </WidgetPresentationProvider>,
+        );
+        const all = screen.findAllByProps({ accessibilityLabel: t('common.all') })
+            .find(node => typeof node.props.onPress === 'function');
+        expect(all).toBeDefined();
+        await act(async () => { all!.props.onPress(); });
+
+        expect.soft(storage.getState().getWorkspaceScmCommitSelectionPaths(scope)).toEqual(paths);
+        expect.soft(storage.getState().getWorkspaceScmCommitSelectionPatches(scope)).toEqual([]);
+        const message = 'Commit the whole files';
+        await act(async () => screen.changeTextByTestId('scm-commit-message', message));
+        await screen.pressByTestIdAsync('scm-commit-submit');
+        const commitRequest = () => currentFixture.requests.find(request => request.method === RPC_METHODS.SCM_COMMIT_CREATE);
+        await vi.waitFor(() => expect(commitRequest()).toBeDefined());
+        expect(commitRequest()?.payload).toMatchObject({ cwd: scope.rootPath, message, scope: { kind: 'paths', include: paths } });
+        expect(commitRequest()?.payload).not.toHaveProperty('patches');
+    });
+
     it('shows commit identity guidance and keeps the draft and selected paths', async () => {
         const diagnostic = 'Author identity unknown';
         const errorCode = 'COMMIT_IDENTITY_REQUIRED';
@@ -194,6 +248,37 @@ describe('WorkspaceLocalChangesBody', () => {
         expect(screen.findByTestId('scm-commit-message')).toBeNull();
         await act(async () => { currentFixture.storage.getState().updateWorkspaceScmSnapshot(scope, snapshot); });
         expect(screen.findByTestId('scm-commit-message')).not.toBeNull();
+    });
+
+    it('summarizes staged lines separately from pending edits to the same file', async () => {
+        const working = fileViewSnapshot({
+            rootPath: '/repo',
+            capabilities: { writeCommit: true, changeSetModel: 'index' },
+            entries: [
+                { path: 'src/a.ts', previousPath: null, kind: 'modified', includeStatus: 'M', pendingStatus: 'M',
+                    hasIncludedDelta: true, hasPendingDelta: true,
+                    stats: { includedAdded: 2, includedRemoved: 0, pendingAdded: 5, pendingRemoved: 0, isBinary: false } },
+                { path: 'src/b.ts', previousPath: null, kind: 'modified', includeStatus: '', pendingStatus: 'M',
+                    hasIncludedDelta: false, hasPendingDelta: true,
+                    stats: { includedAdded: 0, includedRemoved: 0, pendingAdded: 3, pendingRemoved: 0, isBinary: false } },
+            ],
+        });
+        const snapshot = { ...working, totals: { ...working.totals, includedFiles: 1, includedAdded: 2, pendingAdded: 8 } };
+        const currentFixture = await createSessionFilesViewFixture({ rootPath: '/repo', settings: { scmCommitStrategy: 'git_staging' },
+            rpc: request => request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT ? { success: true, snapshot } : undefined });
+        fixture = currentFixture;
+        const { scope, storage } = currentFixture;
+        storage.getState().updateWorkspaceScmSnapshot(scope, snapshot);
+        const screen = await currentFixture.render(<WorkspaceLocalChangesBody scope={scope} />);
+        const summary = () => screen.findByType(ScmCommitComposerCard).props.selectionSummary;
+        expect(screen.getTextContent()).toContain(t('projects.localChanges.filesNotCommitted', { count: 2 }));
+        expect(summary()).toEqual({ fileCount: 1, linesAdded: 2, linesRemoved: 0 });
+
+        await act(async () => storage.getState().applySettingsLocal({ scmCommitStrategy: 'atomic' }));
+        expect(summary()).toEqual({ fileCount: 2, linesAdded: 10, linesRemoved: 0 });
+        await act(async () => storage.getState().markWorkspaceScmCommitSelectionPaths(scope, ['src/b.ts']));
+        expect(summary()).toEqual({ fileCount: 1, linesAdded: 3, linesRemoved: 0 });
+        await act(async () => storage.getState().clearWorkspaceScmCommitSelectionPaths(scope));
     });
 
     it('says on the summary row how many files the shared Changes selection includes for commit', async () => {

@@ -199,20 +199,55 @@ describe('managed provider failures through the real Action client', () => {
         expect(screen.findByTestId('identity-provider-save')?.props.disabled).toBe(false);
     });
 
-    it('confirms the update and secret replacement separately and saves the final server revision', async () => {
+    it('asks once and rotates the secret at the original revision without updating configuration', async () => {
         await harness.requireUiApproval(serverId, 'identity.providers.update');
         await harness.requireUiApproval(serverId, 'identity.providers.secret.replace');
         harness.answer(serverId, updatePath, { body: provider(5) });
-        harness.answer(serverId, '/v1/identity/providers/secret/replace', { body: { ...provider(6), securityRevision: 4 } });
+        harness.answer(serverId, '/v1/identity/providers/secret/replace', { body: { ...provider(5), securityRevision: 4 } });
         const onSaved = vi.fn(() => ({ kind: 'completed' as const }));
         const screen = await renderEditor(onSaved);
         await act(async () => screen.changeTextByTestId('identity-provider-client-secret', 'replacement-secret'));
         await screen.pressByTestIdAsync('identity-provider-save');
+        expect(Modal.confirm).toHaveBeenCalledOnce();
+        expect(harness.requestsFor(updatePath)).toHaveLength(0);
         expect(harness.requestsFor('/v1/identity/providers/secret/replace')).toEqual([
-            expect.objectContaining({ input: expect.objectContaining({ expectedRevision: 5, clientSecret: 'replacement-secret' }) }),
+            expect.objectContaining({ input: expect.objectContaining({ expectedRevision: 4, clientSecret: 'replacement-secret' }) }),
         ]);
-        expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ revision: 6, securityRevision: 4 }), expect.objectContaining({ onApprovalFailed: expect.any(Function) }));
+        expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ revision: 5, securityRevision: 4 }), expect.objectContaining({ onApprovalFailed: expect.any(Function) }));
         expect(harness.artifacts(serverId).list()).toHaveLength(0);
+    });
+
+    it('keeps the fields closed while a secret is being replaced and open again after a failure', async () => {
+        const held = createDeferred<void>();
+        const secretPath = '/v1/identity/providers/secret/replace';
+        harness.answer(serverId, secretPath, { status: 403, body: { error: 'forbidden' }, respondAfter: held.promise });
+        const screen = await renderEditor();
+        const editable = () => screen.findByTestId('identity-provider-name')?.props.editable;
+        await act(async () => screen.changeTextByTestId('identity-provider-client-secret', 'replacement-secret'));
+        expect(editable()).toBe(true);
+        const saving = screen.pressByTestIdAsync('identity-provider-save');
+        await waitForHomeGovernance(() => expect(harness.requestsFor(secretPath)).toHaveLength(1));
+        expect(editable()).toBe(false);
+        await act(async () => held.resolve());
+        await saving;
+        expect(editable()).toBe(true);
+        expect(screen.findByTestId('identity-provider-client-secret')?.props.value).toBe('replacement-secret');
+    });
+
+    it('opens the fields for a retry when the secret is refused after an approved update', async () => {
+        await harness.requireUiApproval(serverId, 'identity.providers.update');
+        const secretPath = '/v1/identity/providers/secret/replace';
+        harness.answer(serverId, updatePath, { body: { ...provider(5), displayName: 'Edited OIDC' } });
+        harness.answer(serverId, secretPath, { status: 403, body: { error: 'forbidden' } });
+        const screen = await renderEditor();
+        await act(async () => {
+            screen.changeTextByTestId('identity-provider-name', 'Edited OIDC');
+            screen.changeTextByTestId('identity-provider-client-secret', 'replacement-secret');
+        });
+        await screen.pressByTestIdAsync('identity-provider-save');
+        await waitForHomeGovernance(() => expect(harness.requestsFor(secretPath)).toHaveLength(1));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('identity-provider-name')?.props.editable).toBe(true));
+        expect(screen.findByTestId('identity-provider-save')?.props.disabled).toBe(false);
     });
 
     it('marks configuration validated only when the real response settles', async () => {

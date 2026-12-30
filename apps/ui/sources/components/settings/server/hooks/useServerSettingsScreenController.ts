@@ -23,7 +23,7 @@ import {
     normalizeServerSelectionSettingsForProfileScopeIds,
 } from '@/sync/domains/server/selection/serverSelectionProfileScopeIds';
 import { resolveActiveServerSelectionFromRawSettings } from '@/sync/domains/server/selection/serverSelectionResolution';
-import type { ServerSelectionGroup } from '@/sync/domains/server/selection/serverSelectionTypes';
+import type { ServerSelectionGroup, ServerSelectionPresentation } from '@/sync/domains/server/selection/serverSelectionTypes';
 import { useShallow } from 'zustand/react/shallow';
 import { useAuth } from '@/auth/context/AuthContext';
 import { Modal } from '@/modal';
@@ -96,7 +96,7 @@ export type ServerSettingsController = Readonly<{
     editedServerGroupName: string | null;
     selectedGroupServerIds: ReadonlySet<string>;
     onEditGroupMembers: (profile: ServerSelectionGroup) => void;
-    onToggleGroupPresentation: () => void;
+    onSelectGroupPresentation: (presentation: ServerSelectionPresentation) => void;
     onToggleGroupServer: (serverId: string) => void;
 }>;
 
@@ -306,16 +306,19 @@ export function useServerSettingsScreenController(): ServerSettingsController {
 
     const concurrentActionInputs = React.useMemo(() => ({
         activeGroupId: editedGroupId,
-        serverSelectionGroupsRaw: serverSelectionGroups,
-        setServerSelectionGroups: (value: ServerSelectionGroup[]) => setHomeViewSelectionSettings(
+        updateServerSelectionGroups: (
+            update: (current: readonly ServerSelectionGroup[]) => readonly ServerSelectionGroup[],
+        ) => setHomeViewSelectionSettings(
             (current) => ({
                 ...current,
-                serverSelectionGroups: normalizeServerSelectionGroupsForSettings(value),
+                serverSelectionGroups: normalizeServerSelectionGroupsForSettings(
+                    update(normalizeStoredServerSelectionGroups(current.serverSelectionGroups)),
+                ),
             }),
             { targetScope: routineSelectionScope },
         ),
-    }), [editedGroupId, routineSelectionScope, serverSelectionGroups, setHomeViewSelectionSettings]);
-    const { onTogglePresentation, onToggleConcurrentServer } = useServerSettingsConcurrentActions(concurrentActionInputs);
+    }), [editedGroupId, routineSelectionScope, setHomeViewSelectionSettings]);
+    const { onSelectPresentation, onToggleConcurrentServer } = useServerSettingsConcurrentActions(concurrentActionInputs);
 
     const onAfterSignedOutSwitch = React.useCallback(() => router.replace('/'), [router]);
     const profileActionInputs = React.useMemo(() => ({
@@ -381,12 +384,12 @@ export function useServerSettingsScreenController(): ServerSettingsController {
         editedServerGroupName,
         selectedGroupServerIds: selectedConcurrentServerIds,
         onEditGroupMembers,
-        onToggleGroupPresentation: onTogglePresentation,
+        onSelectGroupPresentation: onSelectPresentation,
         onToggleGroupServer: onToggleConcurrentServer,
     }), [
         activeGroupId, activeLocalRelayUrl, activeServerIdValue, activeServerUrl, authStatusByServerId, deviceDefaultServerId,
         editedGroupId, editedServerGroupName, groupSelectionPresentation, homeConnectionSummaryByServerId, normalizedGroupProfiles,
         onCreateServerGroup, onEditGroupMembers, onRemoveGroup, onRemoveServer, onRenameGroup, onRenameServer, onSwitchGroup,
-        onSwitchServer, onToggleConcurrentServer, onTogglePresentation, relayDriftBanner, route.recovery, selectedConcurrentServerIds, servers,
+        onSwitchServer, onToggleConcurrentServer, onSelectPresentation, relayDriftBanner, route.recovery, selectedConcurrentServerIds, servers,
     ]);
 }

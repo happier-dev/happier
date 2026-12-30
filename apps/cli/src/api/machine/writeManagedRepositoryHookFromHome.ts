@@ -56,7 +56,7 @@ export function registerManagedRepositoryHookFromHome(input: Readonly<{
                 if (opened.kind !== 'available') return unavailable;
                 const definition = createStoredReadSchema(AutomationEventTriggerDefinitionStoredPayloadV1Schema).safeParse(opened.definition);
                 if (!definition.success) return unavailable;
-                if (request.kind === 'subscribeSep3415') {
+                if (request.kind === 'subscribeSep3415' || request.kind === 'unsubscribeSep3415') {
                     const config = McpSep3415AutomationEventSourceConfigV1Schema.safeParse(definition.data.sourceConfig);
                     if (!config.success
                         || binding.eventRef.pluginId !== SEP3415_MCP_EVENTS_PLUGIN_ID_V1
@@ -64,7 +64,7 @@ export function registerManagedRepositoryHookFromHome(input: Readonly<{
                         || definition.data.sourceInstanceId !== buildSep3415EventSourceInstanceIdV1(config.data)
                         || !input.connectMcpEventServer) return unavailable;
                     const encrypted = encryption.witness.mode === 'e2ee';
-                    if (encrypted && request.sourceInstanceId !== definition.data.sourceInstanceId) {
+                    if ((encrypted || request.kind === 'unsubscribeSep3415') && request.sourceInstanceId !== definition.data.sourceInstanceId) {
                         return { kind: 'unavailable', code: 'mcp_webhook_source_identity_mismatch' };
                     }
                     if (input.awaitMcpEventSourcesReady) await raceWithAbort(input.awaitMcpEventSourcesReady(), signal);
@@ -84,18 +84,27 @@ export function registerManagedRepositoryHookFromHome(input: Readonly<{
                         const connection = await input.connectMcpEventServer(config.data.serverId, signal);
                         if (!connection) return unavailable;
                         try {
-                            const subscription = await connection.transport.subscribeWebhook?.({
+                            const callback = {
                                 name: config.data.eventName,
                                 ...(config.data.input ? { arguments: config.data.input } : {}),
                                 callbackUrl: request.publicUrl,
+                            };
+                            if (request.kind === 'unsubscribeSep3415') {
+                                if (!connection.transport.unsubscribeWebhook) return unavailable;
+                                await connection.transport.unsubscribeWebhook(callback, signal);
+                                return { kind: 'removed' };
+                            }
+                            const subscription = await connection.transport.subscribeWebhook?.({
+                                ...callback,
                                 signingSecret: request.signingSecret,
                                 cursor: request.cursor,
                                 ttlMs: request.ttlMs,
                             }, signal);
-                            const homeRenewalUrl = encrypted ? undefined : connection.homeRenewalUrlFor(config.data.eventName);
-                            return subscription ? { kind: 'subscribedSep3415', subscription,
+                            const homeRenewal = encrypted ? undefined : connection.homeRenewalFor(callback.name, callback.arguments);
+                            return subscription ? { kind: 'subscribedSep3415',
+                                subscription: typeof homeRenewal === 'object' ? { ...subscription, homeRenewal } : subscription,
                                 requiresMachineOnlySecret: encrypted || connection.requiresMachineOnlySecret,
-                                ...(homeRenewalUrl ? { homeRenewalUrl } : {}) } : unavailable;
+                                ...(typeof homeRenewal === 'string' ? { homeRenewalUrl: homeRenewal } : {}) } : unavailable;
                         } finally {
                             await connection.close().catch(() => logger.debug('MCP webhook connection cleanup failed'));
                         }
@@ -120,7 +129,7 @@ export function registerManagedRepositoryHookFromHome(input: Readonly<{
                 }
             } catch (error) {
                 // Errors from the writer may have seen verifier bytes. Only typed statuses return.
-                if (request.kind === 'subscribeSep3415') {
+                if (request.kind === 'subscribeSep3415' || request.kind === 'unsubscribeSep3415') {
                     if (isRemoteMcpRequestAuthFailure(error)) return { kind: 'unavailable', code: error.code };
                     if (error instanceof RemoteMcpAuthenticationRequiredError) return { kind: 'unavailable', code: 'mcp_sign_in_required' };
                     // The MCP client is loaded by the connection that failed, never by daemon start.

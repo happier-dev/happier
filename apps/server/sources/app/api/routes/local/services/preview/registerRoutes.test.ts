@@ -609,6 +609,30 @@ describe('local service preview routes', () => {
                 expect(refused.send.mock.calls[0]?.[0]).toMatchObject({ reasonCode: 'session_not_authorized' });
                 revokeAtAdmissionReply = undefined;
             }
+            if (observation === 'refused') {
+                machineFindUnique.mockResolvedValue(facts);
+                const viewerPolicy = createReplyStub();
+                await getRouteHandler(app, 'POST', '/v1/local-services/preview')({ userId: 'viewer_1', body: { ...resource,
+                    initialPath: { pathname: '/viewer', search: '' }, policy: { allowedMethods: ['GET'], cookiePolicy: 'drop',
+                        compressionPolicy: 'identity', redirectPolicy: 'preserve_host_origin', maxRequestBodyBytes: 1024, maxResponseBodyBytes: 1024 } } }, viewerPolicy);
+                expect(viewerPolicy.statusCode).toBe(201);
+                expect(new URL((viewerPolicy.send.mock.calls[0]?.[0] as { accessUrl: string }).accessUrl).pathname).toBe('/viewer');
+                expect(runtimes.preview.resolvePreview(resource.previewId)).toEqual(resource);
+                const end = async (userId: string) => {
+                    const reply = createReplyStub();
+                    await getRouteHandler(app, 'DELETE', '/v1/local-services/preview/:previewId')({ userId, params: { previewId: resource.previewId } }, reply);
+                    return reply.statusCode;
+                };
+                expect(await end('viewer_1')).toBe(403);
+                expect(runtimes.preview.resolvePreview(resource.previewId)).toEqual(resource);
+                // The starter, and the owner of the computer it runs on, may each end it.
+                expect(await end('starter_1')).toBe(200);
+                expect(runtimes.preview.resolvePreview(resource.previewId)).toBeNull();
+                await getRouteHandler(app, 'POST', '/v1/local-services/preview')({ userId: 'viewer_1', body: resource }, createReplyStub());
+                expect(await end('user_1')).toBe(200);
+                expect(runtimes.preview.resolvePreview(resource.previewId)).toBeNull();
+                await getRouteHandler(app, 'POST', '/v1/local-services/preview')({ userId: 'viewer_1', body: resource }, createReplyStub());
+            }
             retire();
             await new Promise<void>((resolve) => setImmediate(resolve));
             expect(runtimes.preview.resolvePreview(resource.previewId)).toEqual(observation === 'retired' ? null : resource);
@@ -784,6 +808,7 @@ describe('local service preview routes', () => {
     });
 
     it.each([
+        { context: 'cross-site HTTPS iframe', publicBaseUrl: 'https://app.happier.test', hostOriginBaseDomain: 'preview.usercontent.test', destination: 'iframe', sameSite: 'None', secure: true },
         { context: 'HTTPS document', publicBaseUrl: 'https://app.happier.test', hostOriginBaseDomain: 'preview.usercontent.test', destination: 'document', sameSite: 'None', secure: true },
         { context: 'HTTPS loopback document behind TLS termination', publicBaseUrl: 'https://home.localhost:8181', hostOriginBaseDomain: 'localhost', destination: 'document', sameSite: 'None', secure: true },
         { context: 'HTTP loopback document', publicBaseUrl: 'http://home.localhost:8181', hostOriginBaseDomain: 'localhost', destination: 'document', sameSite: 'Lax', secure: false },
@@ -804,7 +829,7 @@ describe('local service preview routes', () => {
             [FEATURE_ENV_KEYS.localServicesPublicPreviewAllowTestRateLimitChecker]: '1',
             [FEATURE_ENV_KEYS.machinesTunnelServerRoutedEnabled]: '1',
             [FEATURE_ENV_KEYS.machinesTunnelAllowedPorts]: '5173' };
-        const network = tunnelBoundary('HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Type: text/plain\r\n\r\nok');
+        const network = tunnelBoundary('HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Type: text/plain\r\nSet-Cookie: sid=service; SameSite=Lax; Path=/; HttpOnly\r\n\r\nok');
         const app = fastify({ logger: false });
         app.setValidatorCompiler(validatorCompiler);
         app.setSerializerCompiler(serializerCompiler);
@@ -836,6 +861,14 @@ describe('local service preview routes', () => {
                 expect(attributes.includes('Partitioned')).toBe(secure);
                 expect(attributes.some((part) => part.startsWith('Domain='))).toBe(false);
             };
+            const cookieContext = (kind: 'private' | 'public') => destination === 'iframe' && publicBaseUrl.startsWith('https:')
+                ? kind === 'private'
+                    ? { 'sec-fetch-dest': 'iframe', 'sec-fetch-site': 'cross-site', 'sec-fetch-storage-access': 'none' }
+                    : { 'sec-fetch-dest': 'empty', 'sec-fetch-site': 'same-origin', 'sec-fetch-storage-access': 'none' }
+                : {};
+            const serviceCookie = destination === 'iframe' && publicBaseUrl.startsWith('https:')
+                ? 'sid=service; Path=/; SameSite=None; Secure; Partitioned; HttpOnly'
+                : 'sid=service; Path=/; SameSite=Lax; HttpOnly';
             const open = async (url: URL) => {
                 const target = '/asset%2fpart?x=a%20b&a=1&b=2&a=3&flag&&previewTokenHint=app&empty=';
                 const response = await app.inject({ method: 'GET',
@@ -845,9 +878,10 @@ describe('local service preview routes', () => {
                 assertCookieAttributes(response.headers['set-cookie']);
                 const cookie = String(response.headers['set-cookie']).split(';')[0]!;
                 const loaded = await app.inject({ method: 'GET', url: target + '&previewToken=&%70reviewToken=',
-                    headers: { host: url.host, cookie } });
+                    headers: { ...exchangeHeaders(url), ...cookieContext('private'), cookie } });
                 expect(loaded.statusCode).toBe(200);
                 expect(loaded.body).toBe('ok');
+                expect(loaded.headers['set-cookie']).toBe(serviceCookie);
                 expect.soft(network.writes.at(-1)?.split('\r\n')[0]).toBe(`GET ${target} HTTP/1.1`);
                 return cookie;
             };
@@ -881,11 +915,12 @@ describe('local service preview routes', () => {
             expect(exchanged.statusCode).toBe(303);
             expect.soft(exchanged.headers.location).toBe(publicTarget);
             assertCookieAttributes(exchanged.headers['set-cookie']);
-            const publicHeaders = { host: publicUrl.host, cookie: String(exchanged.headers['set-cookie']).split(';')[0]! };
+            const publicHeaders = { ...exchangeHeaders(publicUrl), ...cookieContext('public'), cookie: String(exchanged.headers['set-cookie']).split(';')[0]! };
             const publicLoaded = await app.inject({ method: 'GET', url: publicTarget + '&publicToken=&%70ublicToken=', headers: publicHeaders });
             expect.soft(network.writes.at(-1)?.split('\r\n')[0]).toBe(`GET ${publicTarget} HTTP/1.1`);
             expect(publicLoaded.statusCode).toBe(200);
             expect(publicLoaded.body).toBe('ok');
+            expect(publicLoaded.headers['set-cookie']).toBe(serviceCookie);
             const freshUrl = await acquire();
             env.HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED = '0';
             const disabledAdmission = await app.inject({ method: 'GET', url: freshUrl.pathname + freshUrl.search,
@@ -1785,6 +1820,32 @@ describe('local service preview routes', () => {
             await getRouteHandler(app, 'GET', '/*')({ params: { '*': '' }, headers: { host: HOST, cookie: cookieHeader } }, denied);
             expect(denied.statusCode).toBe(401);
         }
+    });
+
+    it('forwards a write only from the preview\'s own pages or a client that isn\'t a browser page', async () => {
+        const network = tunnelBoundary();
+        const { app, cookie } = fixture(network.openTunnel);
+        const send = async (method: 'GET' | 'POST', headers: Record<string, string>) => {
+            const before = network.writes.length;
+            const reply = createReplyStub();
+            await getRouteHandler(app, method, '/*')({ method, raw: { url: '/save' }, headers: { host: HOST, cookie, ...headers } }, reply);
+            return { status: reply.statusCode, forwarded: network.writes.length > before };
+        };
+        const other = 'https://preview-2.preview.usercontent.test';
+        const rejectedHeaders: Record<string, string>[] = [
+            { origin: other, 'sec-fetch-site': 'same-site', 'sec-fetch-dest': 'empty' },
+            { origin: 'null', 'sec-fetch-site': 'cross-site', 'sec-fetch-dest': 'iframe' },
+            { origin: other },
+        ];
+        for (const headers of rejectedHeaders) expect(await send('POST', headers)).toEqual({ status: 403, forwarded: false });
+        const acceptedHeaders: Record<string, string>[] = [
+            { origin: 'null', 'sec-fetch-site': 'same-origin', 'sec-fetch-dest': 'iframe' },
+            { origin: other, 'sec-fetch-site': 'same-site', 'sec-fetch-dest': 'document' },
+            { origin: `https://${HOST}` },
+            {},
+        ];
+        for (const headers of acceptedHeaders) expect(await send('POST', headers)).toMatchObject({ forwarded: true });
+        expect(await send('GET', { 'sec-fetch-site': 'same-site', 'sec-fetch-dest': 'empty' })).toMatchObject({ forwarded: true });
     });
 
     it('exchanges a fresh URL token once into a Secure HTTP-only host cookie and tokenless redirect', async () => {

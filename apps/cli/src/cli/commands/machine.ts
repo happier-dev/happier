@@ -8,13 +8,13 @@ import type { SystemTaskEvent, SystemTaskJsonObject, SystemTaskResult, SystemTas
 
 import { showMachineHelp } from './machine/help';
 import type { CliSystemTasksRunnerAdapter } from './systemTaskCliRunner';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 export type MachineCommandDeps = Readonly<{
   createRunner: () => CliSystemTasksRunnerAdapter;
   readRelaySelection: () => Readonly<{
     relayUrl: string;
     webappUrl: string;
-    publicRelayUrl?: string;
   }>;
   resolveHomeTarget: () => Promise<ResolvedHomeTarget>;
   parseHomeTargetArgs: typeof parseCliHomeTargetArgs;
@@ -133,7 +133,6 @@ async function buildMachineSetupSpec(params: Readonly<{
   relaySelection: Readonly<{
     relayUrl: string;
     webappUrl: string;
-    publicRelayUrl?: string;
   }>;
 }>) {
   let args = [...params.args];
@@ -233,10 +232,12 @@ async function buildMachineSetupSpec(params: Readonly<{
     throw new MachineUsageError('--ssh-auth=keyfile requires --identity-file <path>.');
   }
   const sshAuthMode = explicitSshAuth ?? (identityFile.value && identityFile.value.trim() ? 'keyfile' : 'agent');
-  const [{ normalizeTrustedHostKeyFlag }, { ManagedMachineEnrollmentIdentityV1Schema }] = await Promise.all([
+  const [{ normalizeTrustedHostKeyFlag }, { ManagedMachineEnrollmentIdentityV1Schema }, { createTransferableHomeTargetInput }] = await Promise.all([
     import('./sshHostTrustPrompt'),
     import('@happier-dev/protocol/machines/managed/managedMachineV1'),
+    import('@happier-dev/cli-common/homeTarget'),
   ]);
+  const guestTarget = createTransferableHomeTargetInput(params.homeTarget);
   const normalizedTrustedHostKey = normalizeTrustedHostKeyFlag(trustedHostKey.value);
   const selectedRole = role.value?.trim() ?? 'personal';
   const dedicated = selectedRole === 'server' || selectedRole === 'deployTarget';
@@ -281,7 +282,9 @@ async function buildMachineSetupSpec(params: Readonly<{
         webappUrl: params.homeTarget.homeServerIdentityId
           ? params.homeTarget.webappUrl
           : params.relaySelection.webappUrl,
-        ...(params.relaySelection.publicRelayUrl ? { publicRelayUrl: params.relaySelection.publicRelayUrl } : {}),
+        // This computer may reach the Home by an address of its own; the other computer gets the Home's address.
+        ...(guestTarget.kind === 'https_url' && guestTarget.url !== params.homeTarget.applicationUrl
+          ? { publicRelayUrl: guestTarget.url } : {}),
       },
       homeTarget: params.homeTarget,
       enrollmentIdentity,
@@ -401,8 +404,12 @@ async function resolvePromptAnswer(params: Readonly<{
   }
 
   if (params.prompt.kind === 'auth.approveRemoteProvisioning') {
-    const answer = await params.promptInput(`${message}\nApprove pairing? [Y/n]: `);
-    return { approved: !/^n(?:o)?$/i.test(answer.trim()) };
+    const { promptConfirmYesNo } = await import('@/terminal/prompts/promptConfirmYesNo');
+    const approved = await promptConfirmYesNo(`${message}\nApprove pairing?`, {
+      default: 'no',
+      promptInputFn: params.promptInput,
+    });
+    return { approved };
   }
   await params.promptInput(`${message}\nPress Enter to continue...`);
   return {};
@@ -450,9 +457,6 @@ async function runEnrollSubcommand(argsRaw: string[], deps: Partial<MachineComma
     return {
       relayUrl: configuration.serverUrl,
       webappUrl: configuration.webappUrl,
-      ...(configuration.publicServerUrl && configuration.publicServerUrl !== configuration.serverUrl
-        ? { publicRelayUrl: configuration.publicServerUrl }
-        : {}),
     };
   })();
   const spec = await buildMachineSetupSpec({
@@ -536,7 +540,7 @@ async function runEnrollSubcommand(argsRaw: string[], deps: Partial<MachineComma
       out.line(warn('The remote relay URL is a loopback address and is only reachable from the remote machine.'));
       out.line('  Set up remote access (Tailscale/Cloudflare/reverse proxy) before switching other devices to it.');
     } else {
-      out.line(`  Switch this computer to it with: ${cmd(`happier relay set ${relayRuntimeUrl} --use`)}`);
+      out.line(`  Switch this computer to it with: ${cmd(`${readCliToolName()} relay set ${relayRuntimeUrl} --use`)}`);
     }
   }
   console.log(out.render());

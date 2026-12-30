@@ -11,7 +11,7 @@ import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLO
 import { runCheckpointedPluginEventObserverV1, type BackgroundServiceContext,
     type PluginCheckpointedEventSourceAdapterV1, type PluginCheckpointedEventSourceDefinitionV1 } from '@happier-dev/plugin-sdk/background-services';
 import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
-import { classifyAcceptedDeploymentObservationFailureV1, deploymentSettledReceiptStateV1, isOwnServerPreviewTargetV1, isReadyDeploymentPreviewDomainV1, projectDeploymentPreviewPublicationStatusV1, type AcceptedDeploymentObservationFailureInputV1 } from '@happier-dev/plugin-sdk/protocol';
+import { classifyAcceptedDeploymentObservationFailureV1, deploymentSettledReceiptStateV1, isOwnServerPreviewTargetV1, projectDeploymentPreviewDomainStateV1, projectDeploymentPreviewPublicationStatusV1, startsOnlyPreviewDatabase, type AcceptedDeploymentObservationFailureInputV1 } from '@happier-dev/plugin-sdk/protocol';
 import { admitNativeActionCompletionObservation } from './eventCompletion.js';
 
 const pluginId = DEPLOYMENT_RECEIPT_EVENT_REFS_V1.failed.pluginId;
@@ -23,8 +23,7 @@ type EnvironmentRead = Extract<PluginActionResultById['deployments.environments.
 type Environment = EnvironmentRead['environment'];
 type RuntimeLink = EnvironmentRead['targetLinks'][number];
 type Domain = Extract<PluginActionResultById['deployments.domains.list'], { ok: true }>['domains'][number];
-/** What the serving preview offers: a ready address, no Domain at all, or a Domain that is not ready yet. */
-type PreviewServing = 'ready' | 'domainless' | 'pending';
+type PreviewServing = ReturnType<typeof projectDeploymentPreviewDomainStateV1>;
 type Receipt = ReceiptRead['deployment'] & Pick<ReceiptRead, 'failureSummary'> & {
     environment?: Environment;
     /** Null when the preview does not serve this receipt; absent until read. */
@@ -51,9 +50,7 @@ function readPreviewServing(receipt: Receipt, environment: Environment, link: Ru
     if (!link || environment.deletedAtMs !== undefined || link.id !== environment.runtimeTargetLinkId || link.id !== receipt.targetLinkId
         || link.deletedAtMs !== undefined || link.detachedAtMs !== undefined || !isOwnServerPreviewTargetV1(link)
         || link.activeDeploymentId !== receipt.id) return null;
-    if (domains.some(domain => isReadyDeploymentPreviewDomainV1(domain, link))) return 'ready';
-    return domains.some(domain => domain.environmentId === link.environmentId && domain.targetLinkId === link.id
-        && domain.deletedAtMs === undefined) ? 'pending' : 'domainless';
+    return projectDeploymentPreviewDomainStateV1(domains, link);
 }
 
 async function readReceiptEnvironment(
@@ -587,6 +584,7 @@ async function mapWithConcurrency<TInput, TOutput>(
                     let previewStatus: ReturnType<typeof projectDeploymentPreviewPublicationStatusV1> = null;
                     let domainless: true | undefined;
                     if (event === changedEvent && source.previewChildren) {
+                        if (startsOnlyPreviewDatabase(receipt)) return null;
                         let serving: PreviewServing | null = 'pending';
                         if (receipt.operation !== 'teardown' && deploymentSettledReceiptStateV1(receipt.state) === 'succeeded') {
                             if (receipt.previewServing === undefined) {
@@ -599,7 +597,7 @@ async function mapWithConcurrency<TInput, TOutput>(
                             if (serving === 'domainless') domainless = true;
                         }
                         previewStatus = serving === 'ready' ? 'ready'
-                            : projectDeploymentPreviewPublicationStatusV1(receipt, null, domainless);
+                            : projectDeploymentPreviewPublicationStatusV1(receipt, null, domainless, serving === 'failed' ? true : undefined);
                         if (previewStatus === null) return null;
                     }
                     let observedReceipt = receipt;

@@ -66,6 +66,7 @@ import {
 import type { AccountDirectoryCredentialCustody, AccountDirectoryCredentialTarget, AuthCredentials } from '@/auth/storage/tokenStorage';
 import { captureAccountDirectoryCredentialCustody } from '@/auth/storage/tokenStorage';
 import type { HomeAuthenticationTransport, HomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
+import { ensureRecoveryAccountPqRecipientAtHome } from '@/auth/flows/enrollCreatedAccountPq';
 import { withAccountServiceContactTransport } from '@/auth/accountDirectory/accountServiceContactTransport';
 import type { AccountDirectoryAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 
@@ -155,7 +156,9 @@ export function createAccountDirectoryClient(
     const requestResponse = async <T>(
         path: string, init: RequestInit | undefined, read: (response: Response, transport: HomeAuthenticationTransport) => Promise<T>, onIssued?: () => void,
     ): Promise<T> => {
-        if (!path.startsWith('/v1/account-directory/')) throw new Error('Account Service path is not an Account Directory route');
+        if (!path.startsWith('/v1/account-directory/') && !(path === '/v1/account/encryption' && init?.method === 'PATCH')) {
+            throw new Error('Account Service path is not an Account Directory route');
+        }
         const credentials = await custody.read();
         if (!custody.isCurrent()) throw new Error('Account Service credential custody superseded');
         const headers = new Headers(init?.headers);
@@ -209,7 +212,7 @@ export function createAccountDirectoryClient(
     async function openHome(entry: WireAccountDirectoryHomeEntryV1,
         labelContext?: Awaited<ReturnType<typeof privateLabels>>): Promise<OpenedAccountDirectoryHomeEntryV1> {
         // Bootstrap can publish a descriptor before any client owns its label.
-        if (entry.label === null) return { ...entry, label: 'Home' };
+        if (entry.label === null) return { ...entry, label: null };
         const { client, contentEncryptionMode } = labelContext ?? await privateLabels();
         if (!contentEncryptionMode) throw new AccountDirectoryResponseError('home_label_unavailable');
         const label = await client.open({
@@ -221,11 +224,11 @@ export function createAccountDirectoryClient(
         return { ...entry, label };
     }
 
-    async function putHome(home: Readonly<{
+    async function prepareHome(home: Readonly<{
         homeServerIdentityId: string;
         label: string;
         connectionDescriptor: HomeConnectionDescriptorV1;
-    }>): Promise<OpenedAccountDirectoryHomeEntryV1> {
+    }>): Promise<() => Promise<OpenedAccountDirectoryHomeEntryV1>> {
         const labelContext = await privateLabels();
         const { accountId, client } = labelContext;
         const label = await client.seal({
@@ -235,10 +238,35 @@ export function createAccountDirectoryClient(
         });
         if (!label) throw new AccountDirectoryResponseError('home_label_sealing_unavailable');
         const body = AccountDirectoryHomePutRequestV1Schema.parse({ v: 1, label, connectionDescriptor: home.connectionDescriptor });
-        const entry = await request(buildAccountDirectoryHomeHttpPathV1(home.homeServerIdentityId), {
-            method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-        }, AccountDirectoryHomePutResponseV1Schema);
-        return await openHome(entry, labelContext);
+        return async () => {
+            const entry = await request(buildAccountDirectoryHomeHttpPathV1(home.homeServerIdentityId), {
+                method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+            }, AccountDirectoryHomePutResponseV1Schema);
+            return await openHome(entry, labelContext);
+        };
+    }
+
+    async function putHome(home: Parameters<typeof prepareHome>[0]): Promise<OpenedAccountDirectoryHomeEntryV1> {
+        return await (await prepareHome(home))();
+    }
+
+    async function ensureRecoveryRecipient(input: Readonly<{
+        accountId: string;
+        recoverySecret: Uint8Array;
+        isCurrent: () => boolean;
+    }>): Promise<void> {
+        await ensureRecoveryAccountPqRecipientAtHome((path, init, consume) =>
+            requestResponse(path, init, async response => {
+                if (!response.ok && response.status !== 409) {
+                    throw new AccountDirectoryRequestError(response.status, await readErrorCode(response));
+                }
+                return await consume(response);
+            }), {
+            homeId: serverIdentityId,
+            accountId: input.accountId,
+            recoverySecret: input.recoverySecret,
+            credentialIsCurrent: async () => input.isCurrent() && custody.isCurrent(),
+        });
     }
 
     async function listHomes(): Promise<AccountDirectoryHomesResponseV1> {
@@ -256,7 +284,9 @@ export function createAccountDirectoryClient(
         requestResponse,
         getMe: (signal?: AbortSignal) => request(ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, { signal }, AccountDirectoryMeResponseV1Schema),
         listHomes,
+        prepareHome,
         putHome,
+        ensureRecoveryRecipient,
         publishHomeDescriptor: async (home: Readonly<{
             homeServerIdentityId: string;
             label: string;

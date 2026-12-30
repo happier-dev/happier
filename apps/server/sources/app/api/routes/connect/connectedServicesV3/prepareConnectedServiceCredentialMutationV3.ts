@@ -27,10 +27,6 @@ export function prepareConnectedServiceCredentialMutationV3(params: Readonly<{
     token: Uint8Array<ArrayBuffer>;
     metadata: ConnectedServiceCredentialMetadataV3;
     expiresAt: Date | null;
-    incomingIdentity: Readonly<{
-        providerEmail: string | null;
-        providerAccountId: string | null;
-    }>;
 }> {
     const parsed =
         ConnectedServiceCredentialRecordV1Schema.safeParse(params.record);
@@ -105,9 +101,5 @@ export function prepareConnectedServiceCredentialMutationV3(params: Readonly<{
             && Number.isFinite(record.expiresAt)
                 ? new Date(record.expiresAt)
                 : null,
-        incomingIdentity: {
-            providerEmail,
-            providerAccountId,
-        },
     };
 }

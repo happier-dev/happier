@@ -3,7 +3,6 @@ import { resolvePreferredHappierCliInstallation } from '../installations/resolve
 import { isHappierRuntimePathWithinRoot, normalizeHappierRuntimePath } from '../runtimePathMatching.js';
 import {
     buildCliUninstallPlan,
-    resolveManualUninstallCommandForSource,
     type CliUninstallPlan,
     type UnsupportedInstallSource,
 } from './cliUninstall.js';
@@ -62,7 +61,7 @@ function resolvePreviewCommand(
     plan: Extract<CliUninstallPlan, { kind: 'managed-installation' | 'npm-global-installation' }>,
 ): string {
     return plan.kind === 'npm-global-installation'
-        ? [plan.command.cmd, ...plan.command.args].join(' ')
+        ? plan.previewCommand
         : `uninstall Happier CLI at ${plan.installation.path}`;
 }
 
@@ -72,10 +71,9 @@ function buildActionsForShim(params: Readonly<{
     services: readonly HappierService[];
     keepService: boolean;
 }>): PathInstallationCleanupPlan {
-    const onPathCandidates = params.inventory.installations
+    const onPathCandidates = params.inventory.pathInstallations
         .filter((entry) => (
-            entry.onPath
-            && entry.components.includes('happier-cli')
+            entry.components.includes('happier-cli')
             && entry.shimName === params.shimName
         ));
     if (onPathCandidates.length <= 1) {
@@ -125,13 +123,13 @@ function buildActionsForShim(params: Readonly<{
             });
             continue;
         }
-        const source = uninstallPlan.kind === 'unsupported-install-source' ? uninstallPlan.source : 'unknown';
+        if (uninstallPlan.kind !== 'unsupported-install-source') continue;
         actions.push({
             kind: 'manual-installation-cleanup',
             shimName: params.shimName,
             installation: canonicalInstallation,
-            source,
-            previewCommand: resolveManualUninstallCommandForSource(source),
+            source: uninstallPlan.source,
+            previewCommand: uninstallPlan.manualCommands[0]!,
         });
     }
 

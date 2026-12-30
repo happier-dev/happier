@@ -113,6 +113,8 @@ export type MachineAdministrationTargetSelectorProps = Readonly<{
     onChipOpenChange?: (open: boolean) => void;
     /** Context after the Machine choices in the chip picker. */
     chipPickerFooter?: React.ReactNode;
+    /** An alternative in the chip picker is active while the Machine choice is remembered. */
+    chipAlternativeSelected?: boolean;
     /** Opt in only for choices owned by the mounted page or draft. */
     currentUiContextDraftCommandScope?: string;
 }>;
@@ -461,8 +463,9 @@ export function useMachineAdministrationTargetFilter(
     const testIDPrefix = props.testIDPrefix ?? 'machine-administration-target';
     const namedByPage = React.useContext(MachineScopeNamedByPageContext) && props.chipLabel === undefined;
     const groupTitle = namedByPage ? t('sessionsList.filtersMachine') : props.groupTitle ?? t('settingsProviders.detail.targetMachine');
+    const alternativeSelected = props.chipAlternativeSelected === true;
     const current = presentCurrentTarget(
-        props.selection.state,
+        alternativeSelected ? { kind: 'unselected', candidates: [] } : props.selection.state,
         props.chosenTitle ?? props.unselectedTitle,
         props.missingTargetTitle,
         props.missingTargetSubtitle,
@@ -471,13 +474,13 @@ export function useMachineAdministrationTargetFilter(
         true,
         props.selection.pickerRows,
     );
-    const selectedRow = props.selection.selectedTarget
+    const selectedRow = !alternativeSelected && props.selection.selectedTarget
         ? props.selection.pickerRows.find((row) => machineAdministrationTargetsEqual(
             row.candidate.target,
             props.selection.selectedTarget!,
         ))
         : undefined;
-    const hasTarget = props.selection.selectedTarget !== null && !current.gone;
+    const hasTarget = !alternativeSelected && props.selection.selectedTarget !== null && !current.gone;
     const presence = props.selection.state.kind === 'online' || props.selection.state.kind === 'offline'
         ? props.selection.state.kind
         : undefined;
@@ -487,11 +490,12 @@ export function useMachineAdministrationTargetFilter(
     // Like the compact section, a chip with a stored target stays openable: a consumer reading only that row
     // still recovers a missing target, and its choices are read once the chooser opens.
     const canOpen = (hasPickerChoices(selection, resolveCandidateAvailability) || selection.selectedTarget !== null
-        || props.chipOpen === true) && props.disabled !== true;
+        || alternativeSelected || props.chipOpen === true) && props.disabled !== true;
     const renderPopoverContent = React.useCallback(({ close, maxHeight }: Readonly<{ close: () => void; maxHeight: number }>) => (
         <MachineTargetChipList
             selection={selection}
             selectedServerId={selectedServerId}
+            alternativeSelected={alternativeSelected}
             resolveCandidateAvailability={resolveCandidateAvailability}
             resolveCandidatePresentation={resolveCandidatePresentation}
             selectionPolicy={selectionPolicy}
@@ -505,7 +509,7 @@ export function useMachineAdministrationTargetFilter(
                 close();
             })}
         />
-    ), [changeTarget, chipPickerFooter, currentUiContextDraftCommandScope, resolveCandidateAvailability, resolveCandidatePresentation, selectedServerId, selection, selectionPolicy, testIDPrefix]);
+    ), [alternativeSelected, changeTarget, chipPickerFooter, currentUiContextDraftCommandScope, resolveCandidateAvailability, resolveCandidatePresentation, selectedServerId, selection, selectionPolicy, testIDPrefix]);
     return {
         id: props.filterId ?? 'machine',
         label: props.chipLabel ?? groupTitle,
@@ -647,6 +651,7 @@ MachineAdministrationTargetSelector.happierHeaderFold = (
 function MachineTargetChipList(props: Readonly<{
     selection: MachineAdministrationTargetSelectionV1;
     selectedServerId: string | null;
+    alternativeSelected: boolean;
     resolveCandidateAvailability: MachineAdministrationTargetSelectorProps['resolveCandidateAvailability'];
     resolveCandidatePresentation: MachineAdministrationTargetSelectorProps['resolveCandidatePresentation'];
     selectionPolicy: MachineAdministrationTargetSelectorProps['selectionPolicy'];
@@ -659,7 +664,7 @@ function MachineTargetChipList(props: Readonly<{
 }>) {
     const { resolveCandidateAvailability, resolveCandidatePresentation, selectionPolicy } = props;
     const activeSelection = useOpenTargetSelectionChoices(props.selection);
-    const selectedTarget = activeSelection.selectedTarget;
+    const selectedTarget = props.alternativeSelected ? null : activeSelection.selectedTarget;
     const groups = React.useMemo(
         () => buildPickerGroups(activeSelection, resolveCandidateAvailability),
         [activeSelection, resolveCandidateAvailability],

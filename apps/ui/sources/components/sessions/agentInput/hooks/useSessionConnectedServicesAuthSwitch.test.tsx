@@ -7,9 +7,13 @@ import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/c
 import { readSessionConnectedServiceBindings } from '@/sync/domains/connectedServices/readSessionConnectedServiceBindings';
 import { createRpcCallError, MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD, ConnectedServicePoolSelectionGetResponseV1Schema } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { CONNECTED_PRESENTATION_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
+import { SESSION_AGENT_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1';
+import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { MultiProviderPoolPinV1Schema } from '@happier-dev/protocol/connect/multiProviderPoolV1';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { ServerScopedMachineRpcParams } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
@@ -21,7 +25,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import type { IModal } from '@/modal';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createServedHomeAccountToken, installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -30,7 +34,7 @@ import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { deriveSessionIntentionalRestartSignals, resolveSessionIntentionalRestartRecoveryEvidenceAtMs, type SessionIntentionalRestartSourceEvent } from './sessionIntentionalRestartSignal';
+import { deriveSessionIntentionalRestartSignals, type SessionIntentionalRestartSourceEvent } from './sessionIntentionalRestartSignal';
 import {
     CONNECTED_SERVICE_UX_DIAGNOSTIC_ACTIONS,
     CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES} from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
@@ -46,7 +50,8 @@ import {
 } from '@/sync/domains/connectedServices/connectedAccountDescriptorProjection';
 import { installConnectedAccountDescriptorProjection } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { applyConnectedAccountCatalogSnapshot } from '@/sync/store/settings/connectedAccountCatalogSnapshot';
-import { buildNewSessionConnectedServicesSelectionListModel, foldUnavailableSelectionRows, type ConnectedServicesSelectionOptionAvailability } from '@/components/sessions/new/components/buildNewSessionConnectedServicesSelectionListModel';
+import { SelectionList } from '@/components/ui/selectionList';
+import { buildNewSessionConnectedServicesSelectionListModel, createConnectedServiceOptionId, foldUnavailableSelectionRows, type ConnectedServicesSelectionOptionAvailability } from '@/components/sessions/new/components/buildNewSessionConnectedServicesSelectionListModel';
 
 const useFeatureEnabledMock = vi.hoisted(() => vi.fn());
 const setSessionConnectedServiceAuthBindingMock = vi.hoisted(() => vi.fn());
@@ -460,7 +465,7 @@ function useSessionConnectedServicesAuthSwitch(params: Omit<AuthSwitchParams, 'r
                         teamCredentialBindings: [{ v: 1, slot, resourceId: resource.id,
                             expectedResourceRevision: resource.resourceRevision, deliveryMode: selection.deliveryMode }],
                         previousTeamCredentialBindings: [{ v: 1, slot, resourceId: null }],
-                        ...(resource.sessionUsePolicy === 'team_visibility_required' ? {
+                        ...(resource.teamId !== null && resource.sessionUsePolicy === 'team_visibility_required' ? {
                             teamVisibilityGrantConsent: { teamId: resource.teamId },
                         } : {}),
                     } : {});
@@ -605,9 +610,15 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
                 teamCredentialBindings: [{ v: 1, slot: { kind: 'connected_service_purpose', purpose: { consumer, purpose } }, resourceId: null }],
             },
         } satisfies SessionConnectedServiceAuthSwitchOption));
-        const profile = AccountProfileSchema.parse({ ...profileDefaults, id: 'account-a', connectedAccountsV4: scenario === 'ready' || scenario === 'retry' ? [{
+        const profile = AccountProfileSchema.parse({ ...profileDefaults, id: 'account-a', connectedAccountsV4: scenario === 'ready' || scenario === 'retry' || scenario === 'pinned legs' ? [{
             ...v4Account({ ...service, accountId: healthyBinding.profileId, displayName: 'Muse subscription', kind: 'oauth' }),
             configurationReady: false, accessMode: 'subscription',
+        }] : [], connectedAccountGroupsV4: scenario === 'pinned legs' ? [{
+            v: 1, ref: { service, groupId: 'backup' }, incarnation: 'backup:1', displayName: 'Backup Pool',
+            policy: {}, activeConnectedAccountId: healthyBinding.profileId,
+            generation: 1, runtimeStateRevision: 1, state: {},
+            createdAt: 0, updatedAt: 0,
+            members: [{ v: 1, connectedAccountId: healthyBinding.profileId, priority: 1, enabled: true, state: {}, createdAt: 0, updatedAt: 0 }],
         }] : [] });
         const reply = createDeferred<unknown>();
         const nextReply = createDeferred<unknown>();
@@ -615,14 +626,20 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         if (scenario === 'pinned Session retarget') authOptionsRpc.mockReturnValueOnce(nextReply.promise);
         poolSelectionRpc.mockReset().mockResolvedValue({ status: 'unavailable' });
         const pin = MultiProviderPoolPinV1Schema.parse({ v: 1, activeLegIndex: 0, pool: {
-            id: 'muse-pool', label: 'Pinned plan', models: [], legs: ['current', 'shared', 'shared', 'unrelated'].map(groupId => ({ group: { service, groupId } })),
+            id: 'muse-pool', label: 'Pinned plan', models: [], legs: ['current', 'work', 'current', 'backup'].map(groupId => ({ group: { service, groupId } })),
         } });
-        const features = createRootLayoutFeaturesResponse();
+        const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, agentSwitching: { enabled: true } } } });
         const sessionId = 'muse-route-picker';
         const nextSessionId = 'muse-next-route-picker';
         const pinned = scenario === 'pinned legs' || scenario === 'pinned Session retarget';
-        const source = createSessionFixture({ id: sessionId, metadata: { machineId: 'machine-1', flavor: 'muse', host: 'test', path: '/test' } });
-        const connection = await restoreServerAccountForTest({ serverUrl: 'https://muse-route-picker.test', accountId: 'account-a',
+        const source = createSessionFixture({ id: sessionId, active: true, metadata: { machineId: 'machine-1', flavor: 'muse', host: 'test', path: '/test' } });
+        const transition = vi.fn((_input: unknown) => ({ type: 'accepted', localId: 'muse-pool-transition' }));
+        const host = { serverUrl: 'https://muse-route-picker.test', serverIdentityId: 'srv_muse_route_picker_home', accountId: 'account-a' };
+        const transitions = scenario === 'pinned legs' ? await createExternalActionAccountHttpBoundary({
+            ...host, sessionId, machineId: 'machine-1', actionId: SESSION_AGENT_TRANSITION_ACTION_ID_V1, tokenEpoch: 0, execute: transition,
+        }) : undefined;
+        const connection = await restoreServerAccountForTest({ ...host,
+            ...(transitions ? { credentials: { token: createServedHomeAccountToken(host.accountId, true) } } : {}),
             request: async (url, init) => {
                 const path = new URL(String(url)).pathname;
                 if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
@@ -630,11 +647,22 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
                 if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
                 if (path === `/v2/sessions/${sessionId}`) return Response.json(createPlainSessionByIdResponseFixture(source));
                 if (path === `/v2/sessions/${nextSessionId}`) return Response.json(createPlainSessionByIdResponseFixture({ ...source, id: nextSessionId }));
+                if (transitions && path === CONNECTED_PRESENTATION_ROWS_ROUTE_V1) {
+                    return Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: {
+                        v: 1, entries: [{ v: 1, subject: { kind: 'group', service, groupId: 'work' }, label: 'Work Pool' }],
+                    } } });
+                }
+                const transitioned = await transitions?.handle(new URL(String(url)), init);
+                if (transitioned) return transitioned;
                 const machine = createPlainMachineReadHttpResponseFixture(path, init, 'account-a');
                 if (machine) return machine;
                 return createEmptyAccountBootstrapHttpResponse(path, init);
             },
         });
+        if (transitions) {
+            const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+            primeServerFeaturesSnapshot({ serverId: connection.home.id, snapshot: { status: 'ready', features } });
+        }
         const transport = observePickerRpc();
         const restoreExecutor = await installRealActionExecutorModuleLoader();
         const account = await captureLazyActionAccountContext(connection.home.id);
@@ -700,7 +728,7 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
                             reply.resolve(scenario === 'retry' ? { ok: false, errorCode: 'unavailable' }
                                 : { ok: true, options: scenario === 'empty' ? [] : scenario === 'removed account' ? options.slice(1) : options,
                                     ...(scenario === 'pinned legs' ? { manualPinnedLegs: {
-                                        label: pin.pool.label, agentId: 'muse', choices: [{ legIndex: 2, serviceId }],
+                                        label: pin.pool.label, agentId: 'muse', choices: [{ legIndex: 1, serviceId }, { legIndex: 3, serviceId }],
                                     } } : {}) });
                         }
                     });
@@ -708,9 +736,21 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
                         expect(authOptionsRpc).toHaveBeenCalledTimes(1);
                         expect(poolSelectionRpc).toHaveBeenCalledTimes(0);
                         await vi.waitFor(() => expect(picker.getTextContent()).toContain('Pinned plan'));
-                        expect(picker.findByTestId('provider-pool-leg-2')).toBeTruthy();
-                        expect(picker.findByTestId('provider-pool-leg-1')).toBeFalsy();
-                        expect(picker.findByTestId('provider-pool-leg-3')).toBeFalsy();
+                        expect(picker.findByTestId('provider-pool-leg-2')).toBeFalsy();
+                        const choices = [[1, 'Work Pool'], [3, 'Backup Pool']] as const;
+                        for (const [legIndex, name] of choices) {
+                            const testID = `provider-pool-leg-${legIndex}`;
+                            await vi.waitFor(() => {
+                                const row = picker.findByTestId(testID);
+                                expect(row).toBeTruthy();
+                                expect(picker.getTextContent(row ?? undefined)).toContain(name);
+                                expect(picker.getTextContent(row ?? undefined)).toContain('Muse');
+                            });
+                            await picker.pressByTestIdAsync(testID);
+                            await vi.waitFor(() => expect(transition, JSON.stringify(modalAlertMock.mock.calls)).toHaveBeenLastCalledWith(expect.objectContaining({
+                                sessionId, selection: expect.objectContaining({ multiProviderPoolLegIndex: legIndex }),
+                            }), expect.anything()));
+                        }
                     }
                     if (scenario === 'empty') {
                         await vi.waitFor(() => expect(picker.getTextContent()).toContain(empty));
@@ -853,7 +893,6 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
     });
 
     it.each([
-        { machineId: 'machine-1', reason: 'active_turn' as const, label: 'connectedServices.authSwitch.activeTurnDisabled' },
         { machineId: 'machine-1', reason: 'read_only' as const, label: 'connectedServices.authSwitch.readOnlyDisabled' },
         { machineId: null, reason: null, label: 'session.collaboration.readiness.cause.machineMissing' },
     ])('keeps usable personal accounts outside Unavailable while switching is blocked by $reason / $machineId', async ({ machineId, reason, label }) => {
@@ -1598,6 +1637,98 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         expect(routerPushMock).not.toHaveBeenCalled();
         expect(hook.getCurrent().statusBadges).toEqual([]);
         expect(hook.getCurrent().connectedServicesAuthChip?.collapsedContentPopover?.label).toBe('connectedServices.authModal.nativeAuthTitle');
+    });
+
+    it.each([
+        { selected: 'happier', version: 0, refused: false, active: 'happier', label: 'Happier' },
+        { selected: 'other', version: 0, refused: true, active: 'happier', label: 'Happier' },
+        { selected: 'other', version: 1, refused: true, active: 'other', label: 'Other' },
+    ])('names and checks $active after reopening a guest Session (pick $version, refusal $refused)', async ({
+        selected, version, refused, active, label,
+    }) => {
+        const appTime = Date.UTC(2026, 11, 30);
+        const computerTime = appTime + 24 * 60 * 60 * 1000;
+        seedCodexProfile();
+        profileState.current.connectedAccountsV4?.push(v4Account({
+            pluginId: 'happier.agent.codex', localId: 'openai-codex', accountId: 'other',
+            email: 'other@example.com', kind: 'oauth', displayName: 'Other',
+        }));
+        const events = !refused ? [] : [{
+            createdAtMs: 21,
+            event: TranscriptRawAgentEventV1Schema.parse({
+                type: 'connected-service-account-switch-attempt', ok: false, action: 'restart_requested',
+                attemptedContinuityMode: 'restart', outcome: 'failed', errorCode: 'restart_failed',
+                guestSelectionRefusal: { selectionUpdatedAt: computerTime, serviceId: CODEX_SERVICE_KEY, profileId: 'happier' },
+            }),
+        }];
+        const agentTargetKey = 'agent:happier.agent.codex/codex';
+        const hook = await renderHook(() => useSessionConnectedServicesAuthSwitch({
+            applyBinding: setSessionConnectedServiceAuthBindingMock,
+            guestAccountPicker: true,
+            sessionId: 'session-shared-native',
+            sessionActive: true,
+            agentId: 'codex',
+            agentTitle: 'Codex',
+            nativeAgentTargetKey: agentTargetKey,
+            machineId: 'machine-1',
+            serverId: 'server-1',
+            connectedAccounts: CODEX_CONNECTED_ACCOUNTS,
+            sessionMetadata: {
+                connectedServicesUpdatedAt: appTime + version,
+                ...(refused ? { deferredGuestConnectedAccountSelectionV1: {
+                    selectionUpdatedAt: computerTime, bindingsUpdatedAt: appTime,
+                } } : {}),
+                connectedServices: { v: 2, bindingsByServiceId: {
+                    [CODEX_SERVICE_KEY]: { source: 'connected', selection: 'profile', profileId: selected },
+                } },
+            },
+            intentionalRestartSourceEvents: events,
+            intentionalRestartSignals: deriveSessionIntentionalRestartSignals({ events, runtimeIssue: null }),
+            settings: { connectedServicesDefaultProfileByServiceId: {} },
+            switchingDisabledReason: null,
+            route: { phase: 'running', selection: null, appliedSelection: null,
+                reportedSelection: { agentTargetKey, providerConnectionId: null, modelId: 'reported-model' } },
+        }));
+        try {
+            const chip = hook.getCurrent().connectedServicesAuthChip?.collapsedContentPopover;
+            expect(chip?.label).toBe(t('connectedServices.authChip.runsThrough', { source: `Codex · ${label}` }));
+            const renderContent = chip?.renderContent;
+            if (typeof renderContent !== 'function') throw new Error('Expected an account picker renderer');
+            const content = renderContent({ requestClose: vi.fn(), maxHeight: 320 });
+            if (!React.isValidElement(content)) throw new Error('Expected the account picker');
+            const picker = await renderScreen(<InjectedAuthProvider credentials={null}>{content}</InjectedAuthProvider>);
+            try {
+                expect(picker.findByType(SelectionList).props.selectedOptionId)
+                    .toBe(createConnectedServiceOptionId(CODEX_SERVICE_KEY, active));
+            } finally { await picker.unmount(); }
+        } finally { await hook.unmount(); }
+    });
+
+    it('says a guest needs a new Session without sending them to their connected services', async () => {
+        seedNovelProfile();
+        const hook = await renderHook(() =>
+            useSessionConnectedServicesAuthSwitch({
+                applyBinding: vi.fn().mockResolvedValue({ ok: false, errorCode: 'session_connected_account_new_session_required' }),
+                guestAccountPicker: true,
+                sessionId: 'session-novel',
+                agentId: 'acme.review/reviewer',
+                machineId: 'machine-1',
+                serverId: 'server-1',
+                connectedAccounts: NOVEL_CONNECTED_ACCOUNTS,
+                sessionMetadata: {
+                    connectedServices: { v: 1, bindingsByServiceId: { [NOVEL_SERVICE_KEY]: { source: 'native' } } },
+                },
+                settings: { connectedServicesDefaultProfileByServiceId: {} },
+                switchingDisabledReason: null,
+            }),
+        );
+        await act(async () => {
+            renderChipPopover(hook).setBindingForService(NOVEL_SERVICE_KEY, { source: 'connected', selection: 'profile', profileId: 'reviewer' });
+            await Promise.resolve();
+        });
+        expect(modalAlertMock.mock.calls).toEqual([
+            ['connectedServices.authChip.popoverTitle', 'connectedServices.authSwitch.errors.newSessionRequired'],
+        ]);
     });
 
     it('enables Codex native-to-connected session switches when provider state sharing is shared', async () => {
@@ -2370,12 +2501,29 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         await hook.unmount();
     });
 
-    it('routes passive Provider daemon/runtime failures into the incumbent recovery owner', async () => {
+    it('retries the selected account from the Provider switch warning', async () => {
         seedCodexProfile();
-
+        setSessionConnectedServiceAuthBindingMock.mockResolvedValueOnce({
+            ok: false,
+            errorCode: 'provider_session_state_unavailable_for_resume',
+            serviceId: CODEX_SERVICE_KEY,
+            diagnostics: {
+                uxDiagnostic: {
+                    code: CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.providerSessionStateUnavailableForResume,
+                    failurePhase: 'continuity',
+                    source: 'manual_auth_switch',
+                    serviceId: CODEX_SERVICE_KEY,
+                    agentId: 'codex',
+                    profileId: 'happier',
+                    retryable: true,
+                    suggestedActions: ['retry', 'dismiss'],
+                    diagnostics: { reason: 'no_resumable_session_file' },
+                },
+            },
+        });
         const hook = await renderHook(() => useSessionConnectedServicesAuthSwitch({
-                applyBinding: setSessionConnectedServiceAuthBindingMock,
-            sessionId: 'session-passive-provider',
+            applyBinding: setSessionConnectedServiceAuthBindingMock,
+            sessionId: 'session-1',
             agentId: 'codex',
             machineId: 'machine-1',
             serverId: 'server-1',
@@ -2383,13 +2531,7 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
             sessionMetadata: {
                 connectedServices: {
                     v: 1,
-                    bindingsByServiceId: {
-                        [CODEX_SERVICE_KEY]: {
-                            source: 'connected',
-                            selection: 'profile',
-                            profileId: 'happier',
-                        },
-                    },
+                    bindingsByServiceId: { [CODEX_SERVICE_KEY]: { source: 'native' } },
                 },
             },
             settings: {
@@ -2402,38 +2544,26 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
                 },
             },
             switchingDisabledReason: null,
-            passiveProviderRecoveryServiceId: CODEX_SERVICE_KEY,
         }));
+        const selectedBinding = { source: 'connected', selection: 'profile', profileId: 'happier' } as const;
+        const props = renderChipPopover(hook);
+        await act(async () => { await props.setBindingForService(CODEX_SERVICE_KEY, selectedBinding); });
 
-        await act(async () => { await Promise.resolve(); });
-        expect(hook.getCurrent().actionableState).toEqual(expect.objectContaining({
-            kind: 'provider_session_state_unavailable_for_resume',
-            recovery: 'retry_required',
-            diagnostic: expect.objectContaining({
-                code: CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.providerSessionStateUnavailableForResume,
-                source: 'runtime_auth_recovery',
-                serviceId: CODEX_SERVICE_KEY,
-            }),
-        }));
-        const recoveryBadge = hook.getCurrent().statusBadges.find(
-            (badge) => badge.testID === 'session-connected-services-auth-switch-retry-required',
+        const warning = hook.getCurrent().statusBadges.find(
+            badge => badge.testID === 'session-connected-services-auth-switch-retry-required',
         );
-        expect(recoveryBadge?.onPress).toEqual(expect.any(Function));
-        await act(async () => {
-            recoveryBadge?.onPress?.();
-            await Promise.resolve();
+        if (!warning?.onPress) throw new Error('Expected Provider switch warning');
+        modalAlertMock.mockClear();
+        await act(async () => { warning.onPress?.(); });
+        const buttons = modalAlertMock.mock.calls[0]?.[2] as Array<{ text: string; onPress?: () => void }>;
+        expect(buttons.map(button => button.text)).toEqual(['common.retry', 'common.cancel']);
+        const retry = buttons.find(button => button.text === 'common.retry');
+        await act(async () => { retry?.onPress?.(); });
+        expect(setSessionConnectedServiceAuthBindingMock).toHaveBeenCalledTimes(2);
+        expect(setSessionConnectedServiceAuthBindingMock.mock.calls[1]?.[0]).toMatchObject({
+            bindings: { bindingsByServiceId: { [CODEX_SERVICE_KEY]: selectedBinding } },
         });
-        const alertButtons = modalAlertMock.mock.calls.at(-1)?.[2] as Array<{
-            text: string;
-            onPress?: () => void;
-        }>;
-        expect(alertButtons.some(button => button.text === 'newSession.connectedServiceSwitchUnavailable.startFreshAction')).toBe(false);
-        await act(async () => {
-            alertButtons.find((button) => button.text === 'newSession.connectedServiceSwitchUnavailable.startFreshAction')?.onPress?.();
-            await Promise.resolve();
-        });
-        expect(setSessionConnectedServiceAuthBindingMock).not.toHaveBeenCalled();
-        expect(modalConfirmMock).not.toHaveBeenCalled();
+        await hook.unmount();
     });
 
     it.each([
@@ -3561,7 +3691,7 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
     it.each([
         { activeAt: 2_500 },
         { latestReadyEventAt: 2_500 },
-        { latestTurnStatus: 'completed', latestTurnStatusObservedAt: 2_500 },
+        { latestTurnStatus: 'completed' as const, latestTurnStatusObservedAt: 2_500 },
     ])('consumes typed recovery after restart failure without timers: %j', async (evidence) => {
         vi.useFakeTimers();
         vi.setSystemTime(1_000);
@@ -3572,10 +3702,10 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
             } } };
             type HookProps = Readonly<{
                 events: readonly SessionIntentionalRestartSourceEvent[];
-                recoveryEvidenceAtMs: number | null;
                 sessionMetadata: unknown;
             }>;
-            const initialProps: HookProps = { events: [], recoveryEvidenceAtMs: null, sessionMetadata: nativeMetadata };
+            storage.getState().applySessions([createSessionFixture({ id: 'session-1', serverId: 'server-1', activeAt: 999 })]);
+            const initialProps: HookProps = { events: [], sessionMetadata: nativeMetadata };
             const hook = await renderHook((props: HookProps) => useSessionConnectedServicesAuthSwitch({
                 applyBinding: setSessionConnectedServiceAuthBindingMock,
                 sessionId: 'session-1', agentId: 'claude', machineId: 'machine-1', serverId: 'server-1',
@@ -3583,7 +3713,6 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
                 settings: { connectedServicesDefaultProfileByServiceId: {} },
                 switchingDisabledReason: null, sessionActive: false,
                 intentionalRestartSignals: deriveSessionIntentionalRestartSignals({ runtimeIssue: null, events: props.events }),
-                intentionalRestartRecoveryEvidenceAtMs: props.recoveryEvidenceAtMs,
             }), { initialProps });
             await act(async () => {
                 renderChipPopover(hook).setBindingForService(CLAUDE_SERVICE_KEY, { source: 'connected', selection: 'profile', profileId: 'work' });
@@ -3594,9 +3723,19 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
                 type: 'connected-service-account-switch-attempt', ok: false, action: 'restart_requested',
                 attemptedContinuityMode: 'restart', outcome: 'failed',
             } }];
-            await hook.rerender({ events, recoveryEvidenceAtMs: 999, sessionMetadata: nativeMetadata });
+            await hook.rerender({ events, sessionMetadata: nativeMetadata });
             expect(hook.getCurrent().restartState?.status).toBe('failed');
-            await hook.rerender({ events, recoveryEvidenceAtMs: resolveSessionIntentionalRestartRecoveryEvidenceAtMs(evidence), sessionMetadata: connectedMetadata });
+            await act(async () => {
+                if (typeof evidence.latestReadyEventAt === 'number') {
+                    storage.getState().applyMessages('session-1', [{
+                        id: 'recovery-ready', localId: null, createdAt: evidence.latestReadyEventAt,
+                        isSidechain: false, role: 'event', content: { type: 'ready' },
+                    }]);
+                } else {
+                    storage.getState().applySessions([{ ...storage.getState().sessions['session-1'], ...evidence }]);
+                }
+            });
+            await hook.rerender({ events, sessionMetadata: connectedMetadata });
             expect(hook.getCurrent().restartState).toBeNull();
             expect(hook.getCurrent().statusBadges).toEqual([]);
             expect(vi.getTimerCount()).toBe(0);

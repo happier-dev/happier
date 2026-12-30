@@ -17,6 +17,7 @@ import { spawnSync } from 'node:child_process';
 
 import * as ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
+import { PLUGIN_MANIFEST as inspectorManifest } from '../../../plugins/inspector/src/manifest.js';
 import {
     compilePluginJsonSchema,
     isValidPluginJsonSchemaValue,
@@ -161,9 +162,9 @@ const requiredExamples = [
 // external-author contract.
 const copyableExamples = [
     { name: 'background-indexer', sourceEntry: 'src/index.ts', ui: 'none', coldManifest: false },
-    { name: 'descriptor-only', sourceEntry: 'src/index.ts', ui: 'none', coldManifest: true },
+    { name: 'descriptor-only', sourceEntry: 'src/descriptor.ts', ui: 'none', coldManifest: true },
     { name: 'hosted-web', sourceEntry: 'src/index.ts', ui: 'hostedWeb', coldManifest: true },
-    { name: 'react-native-installed', sourceEntry: 'src/index.ts', ui: 'reactNative', coldManifest: true },
+    { name: 'react-native-installed', sourceEntry: 'src/descriptor.ts', ui: 'reactNative', coldManifest: true },
     { name: 'projects-tasks', sourceEntry: 'src/index.ts', ui: 'reactNative', coldManifest: true },
     { name: 'react-native-dev-hot-reload', sourceEntry: 'src/index.ts', ui: 'reactNative', coldManifest: true },
     { name: 'multi-mode-fallback', sourceEntry: 'src/index.ts', ui: 'both', coldManifest: true },
@@ -175,6 +176,12 @@ const copyableExamples = [
     { name: 'public-authoring', sourceEntry: 'index.ts', ui: 'both', coldManifest: false },
     { name: 'advanced-package-root', sourceEntry: 'index.ts', ui: 'none', coldManifest: false },
 ] as const;
+
+function requiredExampleSourceEntry(name: (typeof requiredExamples)[number]): string {
+    const example = copyableExamples.find((candidate) => candidate.name === name);
+    if (!example) throw new Error(`Missing copyable example ${name}`);
+    return example.sourceEntry;
+}
 
 type ReviewSessionStatusValue = Readonly<{
     id: string;
@@ -298,6 +305,7 @@ function createReviewSessionStatusAccountStorage(summary: string | null) {
             async setGrant() { throw new Error('review_session_status_fixture_sharing_not_expected'); },
             async listGrants() { throw new Error('review_session_status_fixture_sharing_not_expected'); },
             async revokeGrant() { throw new Error('review_session_status_fixture_sharing_not_expected'); },
+            async revokeTeamGrants() { throw new Error('review_session_status_fixture_sharing_not_expected'); },
             async sharedWithMe() { throw new Error('review_session_status_fixture_sharing_not_expected'); },
             async get() { throw new Error('review_session_status_fixture_sharing_not_expected'); },
             async put() { throw new Error('review_session_status_fixture_sharing_not_expected'); },
@@ -1199,7 +1207,11 @@ describe('public SDK authoring examples', { timeout: 60_000 }, () => {
             expect(packageJson.type).toBe('module');
             expect(packageJson.happier?.manifest).toBe('.happier-plugin/plugin.json');
             expect(packageJson.keywords).toContain('happier-plugin');
-            expect(packageJson.files).toContain('dist');
+            if (example.name === 'descriptor-only') {
+                expect(packageJson.files).toEqual(['.happier-plugin']);
+            } else {
+                expect(packageJson.files).toContain('dist');
+            }
             expect(packageJson.scripts).toMatchObject({
                 build: 'happier plugins dev build .',
                 typecheck: 'happier plugins dev typecheck .',
@@ -1274,15 +1286,6 @@ describe('public SDK authoring examples', { timeout: 60_000 }, () => {
 
     it('keeps the production Inspector RN and hosted references distinct, lifecycle-bearing packages', () => {
         const inspectorRoot = join(repoRoot, 'packages', 'plugins', 'inspector');
-        const inspectorManifest = JSON.parse(readFileSync(
-            join(inspectorRoot, '.happier-plugin', 'plugin.json'),
-            'utf8',
-        )) as {
-            contributes?: {
-                resources?: readonly { id?: string; kind?: string; path?: string }[];
-                ui?: { renderers?: readonly { artifact?: string; id?: string; kind?: string }[] };
-            };
-        };
         const publicAuthoringCompanionReadme = readFileSync(
             join(examplesRoot, 'public-authoring', 'README.md'),
             'utf8',
@@ -1371,7 +1374,7 @@ describe('public SDK authoring examples', { timeout: 60_000 }, () => {
                 existsSync(join(examplesRoot, exampleName, 'manifest.ts')),
                 `${exampleName} must not teach an executable TypeScript manifest`,
             ).toBe(false);
-            const sourceEntryPath = join(examplesRoot, exampleName, 'src', 'index.ts');
+            const sourceEntryPath = join(examplesRoot, exampleName, requiredExampleSourceEntry(exampleName));
             if (existsSync(sourceEntryPath)) {
                 expect(readFileSync(sourceEntryPath, 'utf8')).not.toMatch(
                     /\bexport\s+const\s+manifest\b/u,
@@ -2822,7 +2825,7 @@ describe('public SDK authoring examples', { timeout: 60_000 }, () => {
         expect(manifest.contributes.accountCollections).toContainEqual(expect.objectContaining({
             id: 'review-session-statuses',
             rowIdField: 'id',
-            serverReadable: ['summary'],
+            serverReadable: ['id'],
         }));
         expect(manifest.contributes.resources).toContainEqual(expect.objectContaining({
             id: 'review-session-status',
@@ -3726,7 +3729,7 @@ describe('public SDK authoring examples', { timeout: 60_000 }, () => {
             const files = [
                 'README.md',
                 '.happier-plugin/plugin.json',
-                'src/index.ts',
+                requiredExampleSourceEntry(exampleName),
             ];
             for (const file of files) {
                 try {
@@ -3807,9 +3810,6 @@ describe('public SDK authoring examples', { timeout: 60_000 }, () => {
             join(repoRoot, 'apps', 'docs', 'content', 'docs', 'plugins', 'testing', 'index.mdx'),
             'utf8',
         );
-        // Availability is stated per host, derived from the frame-adapter owner each host
-        // runs. A single global sentence cannot be true: it is wrong for Linux/Wayland (no
-        // adapter) and wrong for Windows and Linux/X11 (direct-Wry child, same as macOS).
         const hostedRuntimePerHost = 'each host then reports the one physical frame adapter it can construct, so packaged runtime availability is per host rather than a single global claim';
         const retiredGlobalClaim = 'packaged runtime support remains unavailable until the platform-specific frame adapter is present and verified';
 
@@ -3821,9 +3821,8 @@ describe('public SDK authoring examples', { timeout: 60_000 }, () => {
         // including the one it refuses, so no reader infers generic packaged-desktop support.
         for (const perHostRow of [
             '| Browser | DOM iframe |',
-            '| Packaged desktop — macOS |',
-            '| Packaged desktop — Windows |',
-            '| Packaged desktop — Linux/X11 |',
+            '| Packaged desktop — macOS, Windows, Linux/X11 | DOM iframe when available |',
+            '| Same desktops without iframe support | Direct Wry child (macOS `WKWebView`, Windows WebView2 or X11 container window) |',
             '| Packaged desktop — Linux/Wayland |',
             'desktop_hosted_artifact_wayland_gtk_container_unimplemented',
             'desktop_hosted_artifact_linux_display_unavailable',
@@ -4158,8 +4157,12 @@ describe('public SDK authoring examples', { timeout: 60_000 }, () => {
                 const emittedFile = join(copiedRoot, sourceFile.replace(/\.tsx?$/u, '.js'));
                 const documentedModule = await import(pathToFileURL(emittedFile).href) as Readonly<{
                     manifest?: unknown;
+                    default?: Readonly<{ manifest?: unknown }>;
                 }>;
-                const parsed = parsePluginManifest(documentedModule.manifest);
+                const manifest = Object.hasOwn(documentedModule, 'manifest')
+                    ? documentedModule.manifest
+                    : documentedModule.default?.manifest;
+                const parsed = parsePluginManifest(manifest);
                 expect(
                     parsed.ok,
                     parsed.ok
@@ -4352,7 +4355,7 @@ describe('public SDK authoring examples', { timeout: 60_000 }, () => {
     it('keeps executable source modules from becoming a second manifest owner', async () => {
         for (const exampleName of requiredExamples) {
             const module = await import(pathToFileURL(
-                join(examplesRoot, exampleName, 'src/index.ts'),
+                join(examplesRoot, exampleName, requiredExampleSourceEntry(exampleName)),
             ).href) as { manifest?: unknown };
             expect(module).not.toHaveProperty('manifest');
         }

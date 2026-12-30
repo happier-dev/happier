@@ -272,9 +272,9 @@ export function createInjectedPageAutomationOwner(
                         status: 'canceled',
                         errorCode: readAbortReason(context.signal),
                     });
-                    // Only waitFor retains page timers. Its nonce-bound command retires that exact
+                    // The nonce-bound cancel command retires the exact
                     // wait; physical input still has the existing uncertain-cancellation contract.
-                    if (request.actionKind === 'waitFor') {
+                    if (request.actionKind === 'waitFor' || request.actionKind === 'check') {
                         const cancel = { ...expected, commandId: request.automationRequestId, commandName: 'cancel' };
                         try {
                             void Promise.resolve(input.transport.sendCommand(

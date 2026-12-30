@@ -28,3 +28,17 @@ it('hides the preview URL once the observed pull request head is newer', () => {
     assert.deepEqual(applyDeploymentPreviewHeadV1(preview, 'abcd1'), { state: 'outdated', targetUrl: null });
     assert.deepEqual(applyDeploymentPreviewHeadV1({ ...preview, state: 'failed', targetUrl: null }, 'abcd1'), { state: 'failed', targetUrl: null });
 });
+
+it('keeps a first deployment pending when the pull request head advances before it has an address', () => {
+    const receipt = { operation: 'deploy', state: 'running' } as const;
+    const preview = { ...receipt, state: projectDeploymentPreviewStateV1(receipt, null), servingSha: 'abcd', targetUrl: null };
+    assert.deepEqual(applyDeploymentPreviewHeadV1(preview, 'abcd1'), { state: 'deploying', targetUrl: null });
+});
+
+it('preserves an unconfirmed outcome across head changes without publishing a status', () => {
+    const receipt = { operation: 'deploy', state: 'outcome_unknown' } as const;
+    const preview = { ...receipt, state: projectDeploymentPreviewStateV1(receipt, null, true), servingSha: 'abcd', targetUrl: null };
+    assert.deepEqual(applyDeploymentPreviewHeadV1(preview, 'abcd'), { state: 'outcome_unknown', targetUrl: null });
+    assert.deepEqual(applyDeploymentPreviewHeadV1(preview, 'abcd1'), { state: 'outcome_unknown', targetUrl: null });
+    assert.equal(projectDeploymentPreviewPublicationStatusV1(receipt, null, true), null);
+});

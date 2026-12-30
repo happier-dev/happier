@@ -1,5 +1,9 @@
 import { Buffer } from 'node:buffer';
 import { existsSync, readFileSync } from 'node:fs';
+import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PassThrough, Readable } from 'node:stream';
 import { createRequire } from 'node:module';
 import { resolveWindowsCommandInvocation } from '@happier-dev/cli-common/process';
 
@@ -26,7 +30,8 @@ import { terminateProcessCustodyByJob, waitForProcessCustodyHandshake } from '@/
 import { authorizeResolvedProjectExecLaunchForHost } from '@/plugins/runtime/invocation/services/exec';
 import type { Disposable, PtyExitEvent, PtyProcess, PtyProvider, PtySpawnParams } from './provider';
 import { executeHostFiniteTerminalProcess } from './finiteProcess';
-import { encodeAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
+import { encodeAgentLaunchFrame, readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
+import { executeAgentLaunchPayload } from '@/daemon/agentIsolation/agentLaunchShim';
 import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
 import { createPythonPtyRelayProvider, resolvePythonPtyRelayExecutable } from './pythonRelay';
 import { readDaemonTerminalPtyConfig } from './config';
@@ -546,6 +551,69 @@ describe('TerminalPtySessionManager', () => {
       expect(lines).toEqual(observed);
     } finally { manager.dispose(); }
   });
+  it.each([500, 1000])('projects progress through %i quiet terminal writes using only the arriving bytes', async arrivals => {
+    const provider = new FakeByteHookProvider();
+    const manager = createTerminalPtySessionManager({
+      ptyProvider: provider, platform: 'linux', env: BASH_ENV,
+      config: defaultConfig({ bufferMaxEvents: arrivals + 10 }),
+    });
+    try {
+      const terminal = await manager.ensure({ terminalKey: 'progress', cwd: '/project' });
+      if (!terminal.ok) throw new Error(terminal.errorCode);
+      const pty = provider.spawned[0]!.pty;
+      pty.emitByteHookData(Buffer.from('previous\nworking\n'));
+      let latest = '';
+      const release = manager.observeOutput({ terminalId: terminal.terminalId, maxLength: 80, onOutput: line => { latest = line; } });
+      const quiet = Buffer.from('\u001b[0m\r');
+      const toString = Buffer.prototype.toString;
+      let decodedBytes = 0;
+      const observeDecoding = vi.spyOn(Buffer.prototype, 'toString').mockImplementation(function (
+        this: Buffer, ...args: unknown[]
+      ): string {
+        if (args.length === 1 && args[0] === 'utf8') decodedBytes += this.length;
+        return Reflect.apply(toString, this, args);
+      });
+      try {
+        for (let i = 0; i < arrivals; i += 1) pty.emitByteHookData(quiet);
+      } finally {
+        observeDecoding.mockRestore();
+      }
+      expect(latest).toBe('working');
+
+      const unicode = Buffer.from('界');
+      pty.emitByteHookData(Buffer.from('first\rnext \u001b['));
+      pty.emitByteHookData(Buffer.concat([Buffer.from('32m'), unicode.subarray(0, 1)]));
+      pty.emitByteHookData(Buffer.concat([unicode.subarray(1), Buffer.from('\u001b[0m')]));
+      expect(latest).toBe('next 界');
+      release();
+      pty.emitByteHookData(Buffer.from('\rfinished'));
+      expect(latest).toBe('next 界');
+
+      // Each write may decode its own bytes once.
+      expect(decodedBytes).toBeLessThanOrEqual(quiet.length * arrivals);
+    } finally { manager.dispose(); }
+  });
+
+  it('updates the visible label when a quiet write evicts part of the retained line', async () => {
+    const provider = new FakeByteHookProvider();
+    const manager = createTerminalPtySessionManager({
+      ptyProvider: provider, platform: 'linux', env: BASH_ENV,
+      config: defaultConfig({ bufferMaxEvents: 2 }),
+    });
+    try {
+      const terminal = await manager.ensure({ terminalKey: 'progress-eviction', cwd: '/project' });
+      if (!terminal.ok) throw new Error(terminal.errorCode);
+      const pty = provider.spawned[0]!.pty;
+      pty.emitByteHookData(Buffer.from('loading '));
+      pty.emitByteHookData(Buffer.from('resources'));
+      let latest = '';
+      manager.observeOutput({ terminalId: terminal.terminalId, maxLength: 80, onOutput: line => { latest = line; } });
+      expect(latest).toBe('loading resources');
+      pty.emitByteHookData(Buffer.from('\u001b[0m\r'));
+      expect(latest).toBe('resources');
+    } finally { manager.dispose(); }
+  });
+
   it('refuses fresh terminal starts and restarts during drain without disturbing attached terminal custody', async () => {
     const provider = new FakePtyProvider();
     const admissionDrain = createDaemonAdmissionDrain();
@@ -1222,7 +1290,7 @@ describe('TerminalPtySessionManager', () => {
     });
   });
 
-  it('includes detected URL control frames in byte-stream reads', async () => {
+  it('emits one auth URL frame for the visible URL inside an OSC 8 hyperlink', async () => {
     const provider = new FakePtyProvider();
     const manager = createTerminalPtySessionManager({
       ptyProvider: provider,
@@ -1238,19 +1306,20 @@ describe('TerminalPtySessionManager', () => {
     const pty = provider.spawned[0]?.pty;
     if (!pty) throw new Error('missing fake pty');
 
-    pty.emitData(Buffer.from('Open https://example.com/path\n', 'utf8'));
+    pty.emitData(Buffer.from('\u001b]8;;https://example.com/link-target\u001b\\https://example.com/oauth/authorize\u001b]8;;\u001b\\\n', 'utf8'));
 
     const read = manager.readByteStream({ terminalId: ensured.terminalId, byteOffset: 0, maxBytes: 1024, maxFrames: 10 });
     expect(read).toMatchObject({ ok: true, terminalId: ensured.terminalId });
     if (!read.ok) throw new Error('expected ok');
-    expect(read.frames).toEqual(expect.arrayContaining([
+    expect(read.frames.filter((frame) => frame.t === 'url')).toEqual([
       expect.objectContaining({
         t: 'url',
         terminalId: ensured.terminalId,
-        url: 'https://example.com/path',
-        kind: 'generic',
+        url: 'https://example.com/oauth/authorize',
+        kind: 'auth',
+        suggestOpen: true,
       }),
-    ]));
+    ]);
   });
 
   it('keeps URL control frames available to independent byte and control readers', async () => {
@@ -1651,6 +1720,31 @@ describe('TerminalPtySessionManager', () => {
       exitCode: 7,
       signal: null,
     }]);
+  });
+
+  it.each([
+    { name: 'left the shell', output: ['/ # sleep 600 &\r\n', 'read escape ', 'sequence\r\n'], exitCode: 1, detachNotice: 'read escape sequence', detached: true },
+    { name: 'ended the shell with a failure', output: ['read escape sequence\r\n', '/ # exit 1\r\n'], exitCode: 1, detachNotice: 'read escape sequence' },
+    { name: 'left another program', output: ['read escape sequence\r\n'], exitCode: 1 },
+  ])('says in the exit frame whether the person $name', async ({ output, exitCode, detachNotice, detached }) => {
+    const provider = new FakePtyProvider();
+    const manager = createTerminalPtySessionManager({ ptyProvider: provider, env: { SHELL: '/bin/bash' }, platform: 'linux',
+      config: { bufferMaxBytes: 10_000, bufferMaxEvents: 100, urlParseBufferLimit: 1024, maxWriteChunkBytes: 1024, defaultCols: 80, defaultRows: 24 } });
+    const ensured = await manager.ensure({ terminalKey: 'k-detach', cwd: '/tmp', cols: 80, rows: 24,
+      launchProcess: { file: 'docker', args: ['exec'], ...(detachNotice ? { detachNotice } : {}) } });
+    if (!ensured.ok) throw new Error('expected ok');
+    const pty = provider.spawned[0]!.pty;
+    for (const text of output) pty.emitData(Buffer.from(text));
+    pty.emitExit({ exitCode });
+
+    const read = { terminalId: ensured.terminalId, maxBytes: 1024, maxFrames: 10 };
+    const first = manager.readByteStream({ ...read, byteOffset: 0 });
+    if (!first.ok) throw new Error('expected ok');
+    const exit = { t: 'exit', terminalId: ensured.terminalId, byteOffset: first.nextByteOffset, exitCode, signal: null,
+      ...(detached ? { detached } : {}) };
+    expect(first.frames.at(-1)).toEqual(exit);
+    // A window that opens later without room for more output reads the same end.
+    expect(manager.readByteStream({ ...read, byteOffset: first.nextByteOffset, creditBytes: 0 })).toMatchObject({ frames: [exit] });
   });
 
   it('keeps byte-stream reads open when the exit frame is deferred by the frame budget', async () => {
@@ -2487,77 +2581,41 @@ describe('native requester PTY transport', () => {
       expect(manager.list()).toHaveLength(0);
     } finally { manager.dispose(); }
   });
-  it('marks operation runtime self-retired only on explicit stripped marker and falls back on SIGKILL/137 or unmarked exit', async () => {
-    const AGENT_LAUNCH_OPERATION_RUNTIME_RETIRED = '\x1b]777;happier-agent-launch-operation-runtime-retired\x07';
+  it.skipIf(process.platform === 'win32')('keeps XDG files between successive finite PTYs sharing an operation home', async () => {
     const provider = new FakeByteHookProvider();
-    const manager = createTerminalPtySessionManager({
-      ptyProvider: provider,
-      platform: 'linux',
-      env: BASH_ENV,
-      config: defaultConfig(),
-      probeProcessGroup: () => 'absent',
-    });
+    const manager = createTerminalPtySessionManager({ ptyProvider: provider, platform: 'linux', env: BASH_ENV,
+      config: defaultConfig(), probeProcessGroup: () => 'absent', stopProcessTree: async () => {} });
+    const root = await mkdtemp(join(tmpdir(), 'shared-project-operation-'));
+    const runtimeHome = join(root, 'runtime/operations/0123456789abcdef01234567');
+    const scripts = [
+      "const fs=require('node:fs');const dir=process.env.XDG_CONFIG_HOME;fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(dir+'/setup','ready')",
+      "const fs=require('node:fs');if(fs.readFileSync(process.env.XDG_CONFIG_HOME+'/setup','utf8')!=='ready')process.exit(7)",
+    ];
+    const streams = () => ({ agentHome: root, input: Readable.from([]), stdout: new PassThrough(), stderr: new PassThrough() });
     try {
-      // (a) Clean in-process retirement emits marker (even fragmented + synchronous exit), stripped from output.
-      let selfRetiredCount = 0;
-      const cleanLaunch = {
-        ...nativeLaunch(),
-        onOperationRuntimeSelfRetired: () => { selfRetiredCount += 1; },
-      };
-      const cleanPending = manager.ensure({
-        terminalKey: 'self-retire-clean',
-        cwd: '/fixture',
-        sessionId: 'member-session',
-        custody,
-        holdUntilExit: true,
-        nativeExecutionIdentity: member,
-        authorizedNativeLaunch: cleanLaunch,
-        launchProcess: { file: '/bin/sh', args: [] },
-      });
-      await Promise.resolve();
-      const cleanPty = provider.spawned[0]!.pty;
-      cleanPty.ownedProcessGroupId = 4242;
-      cleanPty.emitByteHookData(Buffer.from(AGENT_LAUNCH_TERMINAL_READY));
-      // Coalesced accepted + user bytes + fragmented retired marker + synchronous exit in same tick!
-      cleanPty.emitByteHookData(Buffer.from(AGENT_LAUNCH_TERMINAL_ACCEPTED + 'hello' + AGENT_LAUNCH_OPERATION_RUNTIME_RETIRED.slice(0, 12)));
-      cleanPty.emitByteHookData(Buffer.from(AGENT_LAUNCH_OPERATION_RUNTIME_RETIRED.slice(12)));
-      cleanPty.emitExit({ exitCode: 0, signal: 0 });
-      const cleanOpened = await cleanPending;
-      if (!cleanOpened.ok) throw new Error(cleanOpened.errorCode);
-      expect(selfRetiredCount).toBe(1);
-      const cleanBytes = manager.readBytes({ terminalId: cleanOpened.terminalId, byteOffset: 0, maxBytes: 1000, maxChunks: 10 });
-      if (!cleanBytes.ok || cleanBytes.mode !== 'bytes') throw new Error('Expected bytes');
-      expect(Buffer.concat(cleanBytes.chunks.map(c => c.bytes)).toString('utf8')).toBe('hello');
-
-      // (b) sudo SIGKILL/OOM (exitCode=137, signal=0) or cleanup throw (exitCode=1, signal=null) without marker MUST NOT self-retire.
-      for (const [label, exit] of [
-        ['sigkill-137', { exitCode: 137, signal: 0 }],
-        ['cleanup-throw', { exitCode: 1, signal: null }],
-      ] as const) {
-        let unmarkedSelfRetired = 0;
-        const unmarkedLaunch = {
-          ...nativeLaunch(),
-          onOperationRuntimeSelfRetired: () => { unmarkedSelfRetired += 1; },
+      for (const [index, script] of scripts.entries()) {
+        // The PTY boundary delivers the production frame to the real RunAs shim.
+        const authorizedNativeLaunch = { ...nativeLaunch(), cwd: root,
+          stdinPreamble: encodeAgentLaunchFrame({ v: 1, executable: process.execPath, args: ['-e', script], cwd: root,
+            runtimeHome, environment: {}, selectedMaterials: [] }),
+          onOperationRuntimeSelfRetired() {},
         };
-        const pending = manager.ensure({
-          terminalKey: `self-retire-${label}`,
-          cwd: '/fixture',
-          sessionId: 'member-session',
-          custody,
-          holdUntilExit: true,
-          nativeExecutionIdentity: member,
-          authorizedNativeLaunch: unmarkedLaunch,
-          launchProcess: { file: '/bin/sh', args: [] },
-        });
+        const pending = manager.ensure({ terminalKey: `setup-${index}`, cwd: root, holdUntilExit: true,
+          authorizedNativeLaunch, launchProcess: { file: process.execPath, args: [] } });
         await Promise.resolve();
-        const pty = provider.spawned.at(-1)!.pty;
-        pty.ownedProcessGroupId = 4243;
-        pty.emitByteHookData(Buffer.from(AGENT_LAUNCH_TERMINAL_READY + AGENT_LAUNCH_TERMINAL_ACCEPTED + 'partial'));
+        const pty = provider.spawned[index]!.pty;
+        pty.ownedProcessGroupId = 4242 + index;
+        pty.emitByteHookData(Buffer.from(AGENT_LAUNCH_TERMINAL_READY + AGENT_LAUNCH_TERMINAL_ACCEPTED));
         const opened = await pending;
         if (!opened.ok) throw new Error(opened.errorCode);
-        pty.emitExit({ exitCode: exit.exitCode, ...(exit.signal !== null ? { signal: exit.signal } : {}) });
-        expect(unmarkedSelfRetired).toBe(0);
+        const frame = await readAgentLaunchFrame(Readable.from([Buffer.from(pty.writes[0]!, 'base64')], { objectMode: false }));
+        const exit = await executeAgentLaunchPayload(frame, streams());
+        pty.emitExit({ exitCode: exit.code ?? 1 });
+        expect(await manager.waitForExit({ terminalId: opened.terminalId }),
+          `Setup step ${index + 1} must exit successfully`).toMatchObject({ kind: 'exited', exit: { exitCode: 0 } });
       }
-    } finally { manager.dispose(); }
+      await executeAgentLaunchPayload({ v: 1, action: 'retire_operation', runtimeHome }, streams());
+      await expect(stat(runtimeHome)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally { manager.dispose(); await rm(root, { recursive: true, force: true }); }
   });
 });

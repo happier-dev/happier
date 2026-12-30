@@ -131,7 +131,7 @@ describe('SessionTurnV1 protocol', () => {
     expect(parsed.success).toBe(false);
   });
 
-  it('passes through additive transcript anchor fields', () => {
+  it('drops additive transcript anchor fields on writes', () => {
     const parsed = SessionTurnMutationV1Schema.safeParse({
       v: 1,
       sessionId: 'session-1',
@@ -147,8 +147,8 @@ describe('SessionTurnV1 protocol', () => {
 
     expect(parsed.success).toBe(true);
     if (parsed.success) {
-      const anchors = parsed.data.transcriptAnchors as Record<string, unknown>;
-      expect(anchors.providerContinuationToken).toBe('anchor-v2');
+      // A newer computer's unknown anchor must never become stored Turn data.
+      expect(parsed.data.transcriptAnchors).toEqual({ startUserMessageSeq: 1 });
     }
   });
 

@@ -56,6 +56,7 @@ export function rerankHitsWithEmbeddings(params: Readonly<{
 }>): EmbeddingRerankResult {
   const wFts = clampFinite(params.weights.wFts, 0, 10);
   const wEmb = clampFinite(params.weights.wEmb, 0, 10);
+  const blendScale = Math.max(1, wFts + wEmb);
   const queryNorm = computeVectorNorm(params.queryEmbedding);
 
   const enriched = params.hits.map((hit, index) => {
@@ -66,7 +67,7 @@ export function rerankHitsWithEmbeddings(params: Readonly<{
     const finalScore =
       embScore === null
         ? baseScore
-        : clampFinite(wFts * baseScore + wEmb * clampFinite(embScore, 0, 1), 0, 10);
+        : clampFinite((wFts * baseScore + wEmb * clampFinite(embScore, 0, 1)) / blendScale, 0, 1);
 
     return {
       index,

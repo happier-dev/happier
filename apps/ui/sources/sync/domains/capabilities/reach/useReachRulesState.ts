@@ -2,7 +2,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import * as React from 'react';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ReachRulesV1 } from '@happier-dev/protocol/reach/reachRuleV1';
-import { applyReachRulesChangeV1, reachRulesToDraftsV1, ReachRulesChangeV1Schema, type ReachRulesChangeV1 } from '@happier-dev/protocol/reach/reachRulesChangeV1';
+import { applyReachRulesChangeV1, normalizeReachRulesV1, reachRuleKeyV1, reachRulesToDraftsV1, ReachRulesChangeV1Schema, type ReachRulesChangeV1 } from '@happier-dev/protocol/reach/reachRulesChangeV1';
 import { readReachRulesAcknowledgment } from './reachRulesAcknowledgment';
 import { projectMcpServerActionFailureV1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
 import { randomUUID } from '@/platform/randomUUID';
@@ -25,7 +25,7 @@ type PendingChange = {
 };
 type State = {
     rules: ReachRulesV1; written: ReachRulesV1; revision: number | 'absent';
-    previous: ReachRulesV1 | null; pending: PendingChange[]; running: boolean; active: boolean;
+    undo: ReachRulesChangeV1 | null; pending: PendingChange[]; running: boolean; active: boolean;
     publishOptimistic?: (rules: ReachRulesV1 | null) => void;
 };
 
@@ -40,13 +40,22 @@ function project(state: State): ReachRulesV1 {
     }, state.written);
 }
 
+/** One place returns to its own previous state, so rules written elsewhere since then stay. */
+function undoOf(change: ReachRulesChangeV1, previous: ReachRulesV1): ReachRulesChangeV1 {
+    if (change.kind === 'replace') return { kind: 'replace', rules: reachRulesToDraftsV1(previous) };
+    const { place, agentId } = change.write;
+    const key = reachRuleKeyV1({ target: place, agentId });
+    const rule = normalizeReachRulesV1(previous).find(candidate => reachRuleKeyV1(candidate) === key);
+    return { kind: 'write', write: { ...change.write, state: !rule ? 'inherit' : rule.enabled ? 'on' : 'off' } };
+}
+
 /** One optimistic/Undo owner, retained by the operation whose lifetime it serves. */
 export function createReachRulesController(source: ReachRulesSource, execute: ExecuteReachRules,
-    publishOptimistic?: (rules: ReachRulesV1 | null) => void, previous: ReachRulesV1 | null = null) {
+    publishOptimistic?: (rules: ReachRulesV1 | null) => void, undo: ReachRulesChangeV1 | null = null) {
     let latest = source;
     let latestExecute = execute;
     const state: State = { rules: source.rules,
-        written: source.rules, revision: source.revision, previous, pending: [], running: false, active: true, publishOptimistic };
+        written: source.rules, revision: source.revision, undo, pending: [], running: false, active: true, publishOptimistic };
     let snapshot = { rules: state.rules, revision: state.revision };
     const listeners = new Set<() => void>();
     const publish = (current: State, operation = false) => {
@@ -79,7 +88,7 @@ export function createReachRulesController(source: ReachRulesSource, execute: Ex
                             current.written = acknowledgment.item.rules;
                             current.revision = acknowledgment.revision;
                         }
-                        current.previous = acknowledgment.item.previous;
+                        current.undo = undoOf(operation.change, acknowledgment.item.previous);
                         result = { ok: true };
                     }
                 } catch (error) {
@@ -111,10 +120,11 @@ export function createReachRulesController(source: ReachRulesSource, execute: Ex
             void drain(state);
         });
     };
-    const undoLast = () => state.previous ? change({ kind: 'replace', rules: reachRulesToDraftsV1(state.previous) })
+    const undoLast = () => state.undo ? change(state.undo)
         : Promise.resolve<ReachRulesWriteResult>({ ok: false, message: 'nothing_to_undo' });
-    return { change, undoLast, getSnapshot: () => snapshot, getUndoRules: () => state.previous,
+    return { change, undoLast, getSnapshot: () => snapshot, getUndoChange: () => state.undo,
         subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+        isActive: () => state.active,
         activate() { state.active = true; },
         retire() { state.active = false; if (state.pending.length) state.publishOptimistic?.(null); },
         updateSource(next: ReachRulesSource, nextExecute = latestExecute) {
@@ -134,11 +144,12 @@ export function useReachRulesState(source: ReachRulesSource, execute: ExecuteRea
     publishOptimistic?: (rules: ReachRulesV1 | null) => void) {
     const controller = React.useMemo(() => createReachRulesController(source, execute, publishOptimistic), [source.key]);
     React.useLayoutEffect(() => { controller.updateSource(source, execute); });
-    React.useEffect(() => {
+    React.useLayoutEffect(() => {
         controller.activate();
         return () => controller.retire();
     }, [controller]);
     const snapshot = React.useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
     return { rules: source.valueAvailable ? snapshot.rules : source.rules, revision: snapshot.revision,
-        status: source.status, valueAvailable: source.valueAvailable, change: controller.change, undoLast: controller.undoLast };
+        status: source.status, valueAvailable: source.valueAvailable, isActive: controller.isActive,
+        change: controller.change, undoLast: controller.undoLast };
 }

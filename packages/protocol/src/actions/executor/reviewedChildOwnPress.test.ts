@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ActionsSettingsV1Schema } from '../actionSettings.js';
 import type { ExternalActionExecutionAuthorizationV1 } from '../externalActionApi.js';
 import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1,
-  DEPLOYMENT_TELEMETRY_BINDINGS_CHILD_ROLE_V1 } from '../../deployments/deploymentActionIdsV1.js';
+  DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1, DEPLOYMENT_TELEMETRY_BINDINGS_CHILD_ROLE_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { prepareHostReviewedChildPolicyV1 } from './deploymentRoleApproval.js';
 import type { ActionExecutorContext } from './types.js';
 
@@ -28,12 +28,13 @@ describe('the steps of an Action the person pressed in the App', () => {
   });
 
   it.each([
-    ['the person saved "Ask first" for the step', bindings, delivered({ savedAsk: bindings.action })],
-    ['the step has a confirmation of its own', { action: DEPLOYMENT_DEPLOY_ACTION_ID_V1, role: 'deploy' }, delivered()],
-    ["it is another person's computer", bindings, delivered({ custodian: 'bob' })],
-    ['the press was for another Action', bindings, delivered({ pressed: 'machines.roles.set' })],
-    ['a connected assistant called it', bindings, delivered({ surface: 'mcp' })],
-  ])('still ask when %s', (_reason, child, context) => {
-    expect(prepareHostReviewedChildPolicyV1(child, context, undefined, false, root)?.requiredActionIds).toEqual([child.action]);
+    ['the person saved "Ask first" for the step', bindings, delivered({ savedAsk: bindings.action }), root],
+    ['the step has a confirmation of its own', { action: DEPLOYMENT_ROLLBACK_ACTION_ID_V1, role: DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 },
+      delivered({ pressed: DEPLOYMENT_DEPLOY_ACTION_ID_V1 }), DEPLOYMENT_DEPLOY_ACTION_ID_V1],
+    ["it is another person's computer", bindings, delivered({ custodian: 'bob' }), root],
+    ['the press was for another Action', bindings, delivered({ pressed: 'machines.roles.set' }), root],
+    ['a connected assistant called it', bindings, delivered({ surface: 'mcp' }), root],
+  ])('still ask when %s', (_reason, child, context, parent = root) => {
+    expect(prepareHostReviewedChildPolicyV1(child, context, undefined, false, parent)?.requiredActionIds).toEqual([child.action]);
   });
 });

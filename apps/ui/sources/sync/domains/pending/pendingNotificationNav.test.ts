@@ -151,22 +151,26 @@ describe('pendingNotificationNav', () => {
         expect(mod.getPendingNotificationNav()).toBeNull();
     });
 
-    it('does not promote server-scoped pending navigation into an active account scope', async () => {
+    it.each([
+        { accountId: 'account-b', readable: true },
+        { accountId: 'account-a', readable: false },
+        { accountId: undefined, readable: false },
+    ])('reads an existing Home-level tap for the restored Account only ($accountId)', async ({ accountId, readable }) => {
         const mod = await import('./pendingNotificationNav');
 
         await activateServerWithoutAccount('https://nav-shared-fallback.example.test');
         mod.clearPendingNotificationNav();
-        mod.setPendingNotificationNav({
+        const tap = {
             serverUrl: 'https://nav-shared-fallback.example.test',
             route: '/session/s_server_scoped',
-        });
+            ...(accountId ? { accountId } : {}),
+        };
+        mod.setPendingNotificationNav(tap);
+        expect(mod.getPendingNotificationNav()).toEqual(tap);
 
-        expect(mod.getPendingNotificationNav()).toEqual({
-            serverUrl: 'https://nav-shared-fallback.example.test',
-            route: '/session/s_server_scoped',
-        });
-
-        await activateServerAccount('https://nav-shared-fallback.example.test', 'account-b');
+        await activateServerAccount(tap.serverUrl, 'account-b');
+        expect(mod.getPendingNotificationNav()).toEqual(readable ? tap : null);
+        mod.clearPendingNotificationNav();
         expect(mod.getPendingNotificationNav()).toBeNull();
     });
 });

@@ -190,6 +190,24 @@ describe('WalkthroughView (lab WT1-A)', () => {
         const one = await renderScreen(<WalkthroughView reading={{ ...reading, codeMap: reading.codeMap.slice(0, 1) }} scopeLabel="This session" layout="wide" />);
         expect(Boolean(one.findByTestId('walkthrough-overview'))).toBe(false);
     });
+    it('exposes an Overview tile as a button only when it can jump to a stop', async () => {
+        const reading = buildWalkthroughReading(COMPLETE);
+        const linkedFile = reading.codeMap.find(file => file.stopIds.length > 0)!;
+        const uncoveredFile = { ...linkedFile, path: 'package-lock.json', label: 'package-lock.json', stopIds: [] };
+        const onToggleReviewed = vi.fn();
+        const initialStopId = reading.stops.find(stop => stop.id !== linkedFile.stopIds[0])!.id;
+        const screen = await renderScreen(<WalkthroughView reading={{ ...reading, codeMap: [linkedFile, uncoveredFile] }}
+            scopeLabel="This session" layout="phone" initialStopId={initialStopId} onToggleReviewed={onToggleReviewed} />);
+        await screen.pressByTestIdAsync('walkthrough-overview-toggle');
+        const tile = (path: string) => screen.findHostByTestId(`walkthrough-overview-file-${path}`)!;
+        const role = (path: string) => tile(path).props.role ?? tile(path).props.accessibilityRole;
+        expect(role(linkedFile.path)).toBe('button');
+        expect(tile(uncoveredFile.path)).toBeTruthy();
+        expect(role(uncoveredFile.path)).toBeUndefined();
+        await screen.pressByTestIdAsync(`walkthrough-overview-file-${linkedFile.path}`);
+        await screen.pressByTestIdAsync('walkthrough-phone-mark');
+        expect(onToggleReviewed.mock.calls[0]?.[0]).toMatchObject({ id: linkedFile.stopIds[0] });
+    });
     it('holds the reviewed fact\u2019s room, unseen, while the marks are read, and never claims progress it cannot read', async () => {
         const hiddenFact = (screen: Awaited<ReturnType<typeof renderScreen>>) => {
             let node = screen.findHostByTestId('walkthrough-reviewed-fact') ?? null;
@@ -375,7 +393,7 @@ describe('WalkthroughView (lab WT1-A)', () => {
         const failed = await renderScreen(view({ ...COMPLETE, walkthrough: { state: 'failed', value: SPECIMEN_WALKTHROUGH, reason: 'overloaded' } }));
         expect(failed.findHostByTestId('walkthrough-notice-failed')?.props.accessibilityRole).toBe('alert');
         const quiet = await renderScreen(view(COMPLETE, {
-            update: { title: 'Merged stops 2 and 3', onUndo: vi.fn() },
+            update: { title: 'Merged stops 2 and 3', undo: { onPress: vi.fn(), disabled: false } },
             stale: { onRefresh: vi.fn() },
         }));
         for (const testID of ['walkthrough-notice-update', 'walkthrough-notice-stale']) {

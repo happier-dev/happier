@@ -74,7 +74,7 @@ vi.mock('./useSideChatSwitcherShortcut', () => ({
 }));
 
 import { SideChatHost } from './SideChatHost';
-import { SideChatContext, useSideChatRecordSession } from './SideChatProvider';
+import { SideChatContext, useSideChatOpenForRecord, useSideChatRecordSession } from './SideChatProvider';
 import { SideChatTitleStripLauncherSlot } from './sideChatLauncherReserve';
 import { serverAccountScopedStorageKey } from '@/sync/domains/scope/serverAccountScope';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
@@ -179,7 +179,13 @@ async function renderDesktopHost(children: React.ReactNode) {
 describe('SideChatHost on a desktop window', () => {
   it('hands the unsaved Document pin to the new Session', async () => {
     let context: React.ContextType<typeof SideChatContext> = null;
-    function CaptureContext() { context = React.useContext(SideChatContext); return null; }
+    const open: Record<string, boolean> = {};
+    function CaptureContext() {
+      context = React.useContext(SideChatContext);
+      open.notes = useSideChatOpenForRecord(context, { kind: 'artifact', id: 'release-notes' });
+      open.other = useSideChatOpenForRecord(context, { kind: 'artifact', id: 'other' });
+      return null;
+    }
     getPersistenceStorage().set(deviceKey, JSON.stringify({ recents: [], rects: {}, placement: 'floating' }));
     const host = await renderDesktopHost(<CaptureContext />);
     const draftPin = { kind: 'artifact', id: 'release-notes' };
@@ -190,11 +196,15 @@ describe('SideChatHost on a desktop window', () => {
         await vi.dynamicImportSettled();
       });
       expect(composer()?.getAttribute('data-record-kind')).toBe('artifact');
+      expect(open).toEqual({ notes: true, other: false });
       await act(async () => namedButton(composer()!, 'First send').click());
       expect(context!.presentation!.read()).toEqual([expect.objectContaining({
         address: { serverId: scope.serverId, sessionId: 'created' },
         recordRef: { kind: 'artifact', id: 'release-notes' },
       })]);
+      expect(open).toEqual({ notes: true, other: false });
+      await act(async () => { context!.presentation!.close('created'); });
+      expect(open).toEqual({ notes: false, other: false });
     } finally { await host.dispose(); }
   });
 
@@ -448,6 +458,7 @@ describe('SideChatHost on a desktop window', () => {
     getPersistenceStorage().set(deviceKey, JSON.stringify({
       recents: [{ serverId: 'home', sessionId: 'previous' }], rects: {}, dockWidth: 414,
     }));
+    const sessionsBefore = storage.getState().sessions;
     const host = await renderDesktopHost(<CaptureContext />);
     try {
       expect(context!.presentation!.readDevice().recents).toEqual([{ serverId: 'home', sessionId: 'previous' }]);
@@ -506,7 +517,17 @@ describe('SideChatHost on a desktop window', () => {
       expect(input.value).toBe('Unsaved wording');
       expect(draft.dataset.record).toBe('editor-1');
 
-      await act(async () => { namedButton(draft, 'First send').click(); });
+      await act(async () => {
+        // The draft double issues the callback. The real create also publishes the saved Session record.
+        storage.setState(state => ({ sessions: { ...state.sessions, created: createSessionFixture({
+          id: 'created', serverId: scope.serverId, metadata: {
+            host: 'runner', path: '/workspace', sideChatUiRouteV1: {
+              rendererId: null, recordPin: { kind: 'workflow-definition', id: 'editor-1' },
+            },
+          },
+        }) } }));
+        namedButton(draft, 'First send').click();
+      });
       await act(async () => { await vi.dynamicImportSettled(); });
       expect(host.container.querySelector('[data-testid="transcript-created"]')).not.toBeNull();
       const after = floatingFrame(host.container);
@@ -528,6 +549,7 @@ describe('SideChatHost on a desktop window', () => {
       expect(savedDevice.rects.created).toMatchObject({ width: Number.parseFloat(geometry[1]!), height: Number.parseFloat(geometry[2]!) });
     } finally {
       await host.dispose();
+      storage.setState({ sessions: sessionsBefore });
     }
   });
 
@@ -669,6 +691,36 @@ it('moves the front window between Float and Dock from the keyboard command, as 
     expect(namedButton(container, t('sideChat.float'))).toBeDefined();
     await act(async () => { run!('sideChat.window.togglePlacement'); });
     expect(namedButton(container, t('sideChat.dock'))).toBeDefined();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it('docks the front visible Side Chat when the newest Session body is on the page', async () => {
+  let context: React.ContextType<typeof SideChatContext> = null;
+  let run: ReturnType<typeof useKeyboardCommand> | null = null;
+  const onPage = { serverId: 'home', sessionId: 'on-page' };
+  function Page() {
+    context = React.useContext(SideChatContext);
+    run = useKeyboardCommand();
+    useSessionComposerSeat(onPage, { placement: 'route', presented: true, focused: true });
+    return null;
+  }
+  getPersistenceStorage().set(deviceKey, JSON.stringify({ recents: [], rects: {}, placement: 'floating' }));
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<KeyboardShortcutProvider handlers={{}}>
+      <SideChatHost enabled><Page /></SideChatHost>
+    </KeyboardShortcutProvider>));
+    await act(async () => { context!.presentation!.open({ serverId: 'home', sessionId: 'visible' }); });
+    await act(async () => { context!.presentation!.open(onPage); });
+    await vi.waitFor(() => expect(container.querySelector('[data-testid="transcript-visible"]')).not.toBeNull());
+    expect(container.querySelector('[data-testid="transcript-on-page"]')).toBeNull();
+    await act(async () => { expect(run!('sideChat.window.togglePlacement')).toBe(true); });
+    expect(context!.presentation!.read().find(chat => chat.address.sessionId === 'visible')?.placement).toBe('docked');
+    expect(context!.presentation!.read().find(chat => chat.address.sessionId === onPage.sessionId)?.placement).toBe('floating');
   } finally {
     await act(async () => root.unmount());
     container.remove();

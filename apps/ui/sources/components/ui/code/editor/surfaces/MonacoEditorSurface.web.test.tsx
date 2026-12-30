@@ -81,7 +81,7 @@ function assertCallable(value: unknown, label: string): (...args: unknown[]) => 
 /** The installed Monaco 0.55.1 boundary always includes both language-service defaults. */
 function createMonacoLanguageServicesBoundary() {
     const service = (setModeConfiguration: typeof typescriptModeSpy) => ({ modeConfiguration: { foldingRanges: true, colors: true }, setModeConfiguration });
-    return { KeyCode: { Tab: 2, RightArrow: 17, Escape: 9, Backslash: 88 }, KeyMod: { CtrlCmd: 2048, WinCtrl: 256, Alt: 512 },
+    return { KeyCode: { Tab: 2, RightArrow: 17, Escape: 9, Backslash: 88, F12: 70 }, KeyMod: { CtrlCmd: 2048, WinCtrl: 256, Alt: 512, Shift: 1024 },
         json: { jsonDefaults: service(webLanguageModeSpies.json) },
         css: { cssDefaults: service(webLanguageModeSpies.css), scssDefaults: service(webLanguageModeSpies.scss), lessDefaults: service(webLanguageModeSpies.less) },
         html: { htmlDefaults: service(webLanguageModeSpies.html), handlebarDefaults: service(webLanguageModeSpies.handlebar), razorDefaults: service(webLanguageModeSpies.razor) },
@@ -103,6 +103,7 @@ function setupMonacoGlobals() {
     (globalThis as any).window.monaco = {
         ...createMonacoLanguageServicesBoundary(),
         editor: {
+            addKeybindingRule: () => ({ dispose() {} }),
             createModel: (...args: unknown[]) => {
                 const model = createModelSpy(...args);
                 const defaults = { uri: { scheme: 'inmemory', path: '/surface-test' }, getLanguageId: () => 'plaintext',
@@ -187,6 +188,35 @@ import { dispatchEscapeToLayerStack, ESCAPE_LAYER_PRIORITIES, EscapeLayerProvide
 
 
 describe('MonacoEditorSurface (web)', () => {
+    it('loads Monaco and its AMD modules from the export base on first open', async () => {
+        vi.stubEnv('EXPO_BASE_URL', '/app');
+        setupMonacoGlobals();
+        const monaco = window.monaco;
+        const config = vi.fn();
+        const requireAmd = Object.assign((deps: string[], done: () => void) => {
+            if (deps.includes('vs/editor/editor.main')) window.monaco = monaco;
+            done();
+        }, { config });
+        window.monaco = undefined;
+        window.require = undefined;
+        const screen = await renderScreen(<MonacoEditorSurface resetKey="cold-load" value="hello" language={null} onChange={() => {}} />);
+        const loader = document.querySelector<HTMLScriptElement>('script[data-happier-monaco-loader]');
+        try {
+            expect(loader?.src).toBe(`${location.origin}/app/monaco/vs/loader.js`);
+            window.require = requireAmd;
+            await act(async () => { loader?.dispatchEvent(new Event('load')); });
+            expect(config).toHaveBeenCalledWith({ paths: { vs: `${location.origin}/app/monaco/vs` } });
+            expect(createModelSpy).toHaveBeenCalledWith('hello', 'plaintext');
+        } finally {
+            // Settle the external script load even if an address assertion failed.
+            loader?.dispatchEvent(new Event('load'));
+            loader?.remove();
+            await screen.unmount();
+            setupMonacoGlobals();
+            vi.unstubAllEnvs();
+        }
+    });
+
     it('commits once per controlled edit after Monaco takes over from the fallback', async () => {
         setupMonacoGlobals();
         let text = 'select 1';
@@ -238,6 +268,7 @@ describe('MonacoEditorSurface (web)', () => {
         createEditorSpy.mockReturnValueOnce({ ...createEditorSpy.getMockImplementation()!(), trigger: vi.fn(),
             getDomNode: () => node, getModel: () => model, getPosition: () => ({ lineNumber: 1, column }),
             getSelections: () => [{ isEmpty: () => true }], focus() {},
+            hasTextFocus: () => true,
             setPosition: (position: { column: number }) => { column = position.column; for (const listener of selected) listener(); },
             createDecorationsCollection: () => ({ set() {}, clear() {} }),
             onDidChangeModelContent: (listener: Parameters<typeof changed.add>[0]) => { changed.add(listener); return { dispose: () => changed.delete(listener) }; },
@@ -303,7 +334,7 @@ describe('MonacoEditorSurface (web)', () => {
             expect(controller.nextEditSuggestions.getSnapshot().suggestion).toBeNull();
         } finally { unbind(); controller.dispose(); await screen.unmount(); vi.useRealTimers(); }
     });
-    it('dismisses a visible inline suggestion before its containing modal on Escape', async () => {
+    it('dismisses inline suggestions and lets Monaco close signature help before the containing modal on Escape', async () => {
         setupMonacoGlobals();
         const node = document.createElement('div');
         const input = document.createElement('textarea');
@@ -331,12 +362,19 @@ describe('MonacoEditorSurface (web)', () => {
             const escape = () => {
                 const event = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
                 Object.defineProperty(event, 'target', { value: input });
-                return dispatchEscapeToLayerStack(event);
+                expect(dispatchEscapeToLayerStack(event)).toBe(true);
+                return event.defaultPrevented;
             };
             expect(escape()).toBe(true);
             expect(ref.current!.inlineSuggestions!.getSuggestion()).toBeNull();
             expect(ref.current!.getValue()).toBe('x');
             expect(closeModal).not.toHaveBeenCalled();
+            const signature = document.createElement('div');
+            signature.className = 'parameter-hints-widget visible';
+            node.append(signature);
+            expect(escape()).toBe(false);
+            expect(closeModal).not.toHaveBeenCalled();
+            signature.classList.remove('visible');
             expect(escape()).toBe(true);
             expect(closeModal).toHaveBeenCalledOnce();
         } finally { unregister(); await screen.unmount(); }
@@ -578,26 +616,47 @@ describe('MonacoEditorSurface (web)', () => {
         expect(updateOptions).toHaveBeenLastCalledWith({ lineDecorationsWidth: 111 - Math.round(12 * digitWidth) });
         expect(style.get('--happier-line-number-slack')).toBe(`${Math.round(12 * digitWidth) - 93}px`);
     });
-    it('captures Monaco goto chords and dispatches the app commands before built-in handlers', async () => {
+    it('uses the shortcut settings for semantic keys before Monaco can handle them', async () => {
         setupMonacoGlobals();
+        const { storage } = await import('@/sync/domains/state/storage');
+        const previous = storage.getState().settings;
+        storage.setState({ settings: { ...previous,
+            keyboardShortcutDisabledCommandIdsV1: ['code.rename'],
+            keyboardShortcutOverridesV1: { 'code.goToDefinition': [{ binding: 'Alt+G' }], 'files.editor.change.next': [{ binding: 'Alt+N' }] },
+        } });
+        const rename = vi.fn();
         const definition = vi.fn();
-        const references = vi.fn();
-        const peek = vi.fn(); const typeDefinition = vi.fn(); const implementation = vi.fn();
-        await renderScreen(<KeyboardShortcutProvider handlers={{ 'code.goToDefinition': definition, 'code.findReferences': references,
-            'code.peekReferences': peek, 'code.goToTypeDefinition': typeDefinition, 'code.goToImplementation': implementation }}>
+        const nextChange = vi.fn();
+        const previousChange = vi.fn();
+        const input = document.createElement('textarea');
+        document.body.append(input);
+        input.focus();
+        const screen = await renderScreen(<KeyboardShortcutProvider handlers={{ 'code.rename': rename, 'code.goToDefinition': definition,
+            'files.editor.change.next': nextChange, 'files.editor.change.previous': previousChange }}>
             <MonacoEditorSurface resetKey="intelligence-keys" value="const value = 1" language="typescript" onChange={vi.fn()} />
         </KeyboardShortcutProvider>);
-        const capture = monacoDom.listeners.get('keydown');
-        expect(capture).toEqual(expect.any(Function));
-        for (const modifiers of [{}, { altKey: true }, { shiftKey: true }, { ctrlKey: true }, { ctrlKey: true, shiftKey: true }]) {
-            const event = { key: 'F12', ...modifiers, preventDefault: vi.fn(), stopImmediatePropagation: vi.fn(), isComposing: false };
-            capture!(event as unknown as Event);
-            expect(event.preventDefault).toHaveBeenCalledOnce();
-            expect(event.stopImmediatePropagation).toHaveBeenCalledOnce();
+        const capture = monacoDom.listeners.get('keydown')!;
+        input.addEventListener('keydown', capture);
+        const press = (key: string, extra?: KeyboardEventInit) =>
+            input.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...extra }));
+        try {
+            press('F2');
+            press('F12');
+            expect(rename).not.toHaveBeenCalled();
+            expect(definition).not.toHaveBeenCalled();
+            expect(press('g', { code: 'KeyG', altKey: true })).toBe(false);
+            expect(definition).toHaveBeenCalledOnce();
+            expect(press('F5', { altKey: true })).toBe(true);
+            expect(nextChange).not.toHaveBeenCalled();
+            expect(press('n', { code: 'KeyN', altKey: true })).toBe(false);
+            expect(nextChange).toHaveBeenCalledOnce();
+            expect(press('F5', { altKey: true, shiftKey: true })).toBe(false);
+            expect(previousChange).toHaveBeenCalledOnce();
+        } finally {
+            input.remove();
+            await screen.unmount();
+            storage.setState({ settings: previous });
         }
-        expect(definition).toHaveBeenCalledOnce();
-        expect(references).toHaveBeenCalledOnce();
-        expect(peek).toHaveBeenCalledOnce(); expect(typeDefinition).toHaveBeenCalledOnce(); expect(implementation).toHaveBeenCalledOnce();
     });
     it('reads the live selection, rounds its anchor range and releases selection subscriptions', async () => {
         setupMonacoGlobals();
@@ -1051,6 +1110,7 @@ describe('MonacoEditorSurface (web)', () => {
         (globalThis as any).window.monaco = {
             ...createMonacoLanguageServicesBoundary(),
             editor: {
+                addKeybindingRule: () => ({ dispose() {} }),
                 createModel: () => ({
                     uri: { scheme: 'inmemory', path: '/surface-test' },
                     getValue: () => currentValue,
@@ -1124,6 +1184,7 @@ describe('MonacoEditorSurface (web)', () => {
         (globalThis as any).window.monaco = {
             ...createMonacoLanguageServicesBoundary(),
             editor: {
+                addKeybindingRule: () => ({ dispose() {} }),
                 createModel: () => ({
                     uri: { scheme: 'inmemory', path: '/surface-test' },
                     getValue: () => currentValue,
@@ -1193,6 +1254,7 @@ describe('MonacoEditorSurface (web)', () => {
         (globalThis as any).window.monaco = {
             ...createMonacoLanguageServicesBoundary(),
             editor: {
+                addKeybindingRule: () => ({ dispose() {} }),
                 createModel: () => ({
                     uri: { scheme: 'inmemory', path: '/surface-test' },
                     getValue: () => currentValue,
@@ -1270,6 +1332,7 @@ describe('MonacoEditorSurface (web)', () => {
         (globalThis as any).window.monaco = {
             ...createMonacoLanguageServicesBoundary(),
             editor: {
+                addKeybindingRule: () => ({ dispose() {} }),
                 createModel: () => ({
                     uri: { scheme: 'inmemory', path: '/surface-test' },
                     getValue: () => currentValue,
@@ -1340,6 +1403,7 @@ describe('MonacoEditorSurface (web)', () => {
         (globalThis as any).window.monaco = {
             ...createMonacoLanguageServicesBoundary(),
             editor: {
+                addKeybindingRule: () => ({ dispose() {} }),
                 createModel: () => ({
                     getValue: () => currentValue,
                     getFullModelRange: () => ({ startLineNumber: 1, startColumn: 1, endLineNumber: 2, endColumn: 12 }),
@@ -1403,6 +1467,7 @@ describe('MonacoEditorSurface (web)', () => {
         (globalThis as any).window.monaco = {
             ...createMonacoLanguageServicesBoundary(),
             editor: {
+                addKeybindingRule: () => ({ dispose() {} }),
                 createModel: () => ({
                     getValue: () => 'hello',
                     setValue: () => {},
@@ -1465,6 +1530,7 @@ describe('MonacoEditorSurface (web)', () => {
                         (globalThis as any).window.monaco = {
                             ...createMonacoLanguageServicesBoundary(),
                             editor: {
+                                addKeybindingRule: () => ({ dispose() {} }),
                                 createModel: () => ({
                                     getValue: () => 'hello',
                                     setValue: () => {},

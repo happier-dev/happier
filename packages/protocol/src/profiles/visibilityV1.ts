@@ -3,10 +3,8 @@ import { isCanonicalProviderSavedSecretIdV1 } from '../providers/settings/v1.js'
 import type { AIBackendProfile } from './backendProfileSchema.js';
 import { SESSION_PRESET_BODY_VERSION, type LaunchProfileV2 } from './v2/schema.js';
 import { lazyDefinition } from '../lazyZodSchema.js';
-import {
-  DEFAULT_BUILT_IN_BACKEND_PROFILES,
-  PROVIDER_MIGRATION_SOURCE_PROFILE_IDS,
-} from './builtInBackendProfiles.js';
+import { DEFAULT_BUILT_IN_BACKEND_PROFILES } from './builtInBackendProfiles.js';
+import { readLegacyProviderBuiltInProfilesV1 } from './read.js';
 import { projectHistoricalBuiltInAiLaunchProfileV1 } from './historicalCompatibilityV1.js';
 
 export { projectHistoricalBuiltInAiLaunchProfileV1 } from './historicalCompatibilityV1.js';
@@ -67,13 +65,10 @@ export function resolveVisibleBuiltInAiLaunchProfilesV1(input: Readonly<{
   const completedSourceIds = new Set(
     input.migration?.completedSources.map((outcome) => outcome.sourceProfileId) ?? [],
   );
-  const migratableIds = new Set<string>(PROVIDER_MIGRATION_SOURCE_PROFILE_IDS);
-  return DEFAULT_BUILT_IN_BACKEND_PROFILES
-    .filter((profile) => {
-      if (profile.authMode === 'machineLogin') return false;
-      if (!evidenceIds.has(profile.id)) return false;
-      if (migratableIds.has(profile.id) && completedSourceIds.has(profile.id)) return false;
-      return true;
-    })
-    .map(projectHistoricalBuiltInAiLaunchProfileV1);
+  return [
+    ...DEFAULT_BUILT_IN_BACKEND_PROFILES
+      .filter((profile) => profile.authMode !== 'machineLogin' && evidenceIds.has(profile.id))
+      .map(projectHistoricalBuiltInAiLaunchProfileV1),
+    ...readLegacyProviderBuiltInProfilesV1(evidenceIds, completedSourceIds),
+  ];
 }

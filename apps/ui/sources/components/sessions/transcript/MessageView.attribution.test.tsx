@@ -4,6 +4,7 @@ import { act } from 'react-test-renderer';
 import type { Message, UserTextMessage } from "@happier-dev/session-core/messages";
 import { installMessageViewCommonModuleMocks } from './messageViewTestHelpers';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import type { SessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { EnsureSessionVisibleForRouteResult } from '@/sync/domains/session/sessionRouteHydrationState';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -19,7 +20,7 @@ const attributionBoundaries = vi.hoisted(() => ({
 vi.mock('@/sync/sync', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@/sync/sync')>()),
     // The feed of people the viewer knows is a Home read as well.
-    sync: { ensureSessionVisibleForMessageRoute: attributionBoundaries.ensureSession, acquirePeripheralFeed: () => () => {} },
+    sync: { ensureSessionVisibleForMessageRoute: attributionBoundaries.ensureSession, hydrateSessionListRows: async () => {}, acquirePeripheralFeed: () => () => {} },
 }));
 // The native list draws only measured rows; the queue's own suites cover its scrolling.
 vi.mock('@legendapp/list/react-native', async () =>
@@ -176,6 +177,106 @@ describe('MessageView Account attribution', () => {
         </SessionTranscriptSourceProvider>);
         expect(screen.findByTestId('approval-prompt-execution-failure')).toBeTruthy();
         expect(screen.findByTestId('approvals.technical-details')).toBeTruthy();
+    });
+
+    it('keeps the way back at the delivered result of a declined cleanup without a tool origin', async () => {
+        const { buildApprovalDecisionResult } = await import('@happier-dev/protocol/actions/executor/approvalResults');
+        const sessionId = 'garden';
+        const serverId = 'home';
+        const artifactId = 'old-build';
+        const actionId = 'machines.storage.trash.move';
+        const localId = `approval-result:${artifactId}`;
+        const approval = ApprovalRequestV2Schema.parse({
+            v: 2, status: 'rejected', createdAtMs: 1, updatedAtMs: 2, createdBy: { surface: 'agent', sessionId },
+            requestedSurface: 'agent', actionId, summary: 'Move storage items to Trash',
+            executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', actionId,
+                caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 }, serverId, requestId: 'cleanup' },
+            actionArgs: { machineId: 'machine', items: [{
+                ref: { itemId: 'old-build', path: '/garden/old-build', identity: { dev: '1', ino: '2', kind: 'directory' },
+                    collectedAt: 1, collectedBy: { accountId: 'account', kind: 'agent' } },
+                expect: 'claimed', claimedVerdict: 'safe', reason: { code: 'rebuilds' },
+            }] },
+            decision: { kind: 'reject', decidedAtMs: 2 },
+            delivery: { status: 'accepted', localId },
+        });
+        const observed = buildApprovalDecisionResult(approval);
+        if (!observed.ok) throw new Error('Expected a delivered decision result');
+        const { provenance, request } = buildTrustedHostSessionInputAdmissionV1('mcp');
+        const message: UserTextMessage = {
+            kind: 'user-text', id: 'cleanup-result', localId, createdAt: 4,
+            text: JSON.stringify({ artifactId, actionId, ...observed.result as object }),
+            meta: {
+                ...withSessionInputAuthorityV1({}, { ...request, permission: { admittedPermissionCeiling: 'read-only' } }),
+                [SESSION_MESSAGE_PROVENANCE_META_KEY]: provenance,
+            },
+        };
+        const requests = listTranscriptApprovalArtifactsForSession([{
+            id: artifactId, isDecrypted: true, header: buildApprovalRequestArtifactHeaderV1(approval), body: JSON.stringify(approval),
+            title: approval.summary, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 2,
+        }], { serverId, sessionId }, { settledPresentations: TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS });
+        const source = createReadOnlySessionTranscriptSource({ sessionId, serverId, messages: [message],
+            reducerState: null, metadata: null, agentState: null });
+        const screen = await renderBareScreen(<SessionTranscriptSourceProvider source={source}>
+            <MessageView sessionId={sessionId} serverId={serverId} metadata={null} message={message} approvalRequests={requests} />
+        </SessionTranscriptSourceProvider>);
+        expect(screen.findByTestId('resource-proposal-reopen')).toBeTruthy();
+    });
+
+    it('reopens the saved Browser image for readers of the Session that captured it', async () => {
+        const { buildApprovalDecisionResult } = await import('@happier-dev/protocol/actions/executor/approvalResults');
+        const { deriveTranscriptInteractionFromSession } = await import('@/utils/sessions/deriveTranscriptInteraction');
+        const sessionId = 'garden';
+        const serverId = 'home';
+        const artifactId = 'approved-screenshot';
+        const actionId = 'browser.context.captureScreenshot';
+        const path = 'media/sessions/garden/shot.png';
+        const testId = `transcript-browser-action-${actionId}-inline-image:${path}`;
+        const localId = `approval-result:${artifactId}`;
+        const approval = ApprovalRequestV2Schema.parse({
+            v: 2, status: 'executed', createdAtMs: 1, updatedAtMs: 3, createdBy: { surface: 'agent', sessionId },
+            requestedSurface: 'agent', actionId, summary: 'Capture Browser screenshot',
+            executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', actionId,
+                caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 }, serverId, requestId: 'capture' },
+            actionArgs: {}, decision: { kind: 'approve', decidedAtMs: 2 },
+            execution: { ok: true, executedAtMs: 3, result: {
+                v: 1, kind: 'browserScreenshot', contextId: 'shot', sourceViewId: 'page', capturedAtMs: 3,
+                sourceAdapterKind: 'chromiumSidecar', fidelity: 'cdp', navigationGeneration: 0,
+                lifecycleState: 'available', redactionLevel: 'metadataOnly',
+                media: { mediaId: 'image', mediaKind: 'image', width: 780, height: 437, sizeBytes: 49873,
+                    file: { sessionId, storage: 'daemon', path, sha256: 'a'.repeat(64), mimeType: 'image/png' } },
+            } },
+            delivery: { status: 'accepted', localId },
+        });
+        const observed = buildApprovalDecisionResult(approval);
+        if (!observed.ok) throw new Error('Expected a delivered decision result');
+        const { provenance, request } = buildTrustedHostSessionInputAdmissionV1('mcp');
+        const message: UserTextMessage = {
+            kind: 'user-text', id: 'screenshot-result', localId, createdAt: 4,
+            text: JSON.stringify({ artifactId, actionId, ...observed.result as object }),
+            meta: {
+                ...withSessionInputAuthorityV1({}, { ...request, permission: { admittedPermissionCeiling: 'read-only' } }),
+                [SESSION_MESSAGE_PROVENANCE_META_KEY]: provenance,
+            },
+        };
+        const sharedReader = deriveTranscriptInteractionFromSession(createSessionFixture({ accessLevel: 'view' }));
+        const renderReceipt = (rowSessionId: string, interaction?: typeof sharedReader, savedMessage = message) => {
+            const source = createReadOnlySessionTranscriptSource({
+                sessionId: rowSessionId, serverId, messages: [savedMessage], reducerState: null, metadata: null, agentState: null,
+            });
+            return renderBareScreen(<SessionTranscriptSourceProvider source={source}>
+                <MessageView key={rowSessionId} sessionId={rowSessionId} serverId={serverId} metadata={null}
+                    message={savedMessage} interaction={interaction} />
+            </SessionTranscriptSourceProvider>);
+        };
+
+        const first = await renderReceipt(sessionId, sharedReader);
+        expect(first.findByTestId(testId)).toBeTruthy();
+        await first.unmount();
+        const reopened = await renderReceipt(sessionId, sharedReader, { ...message });
+        expect(reopened.findByTestId(testId)).toBeTruthy();
+        expect((await renderReceipt('another-session', sharedReader)).findByTestId(testId)).toBeFalsy();
+        expect((await renderReceipt(sessionId)).findByTestId(testId)).toBeFalsy();
+        expect((await renderReceipt(sessionId, sharedReader, { ...message, meta: {} })).findByTestId(testId)).toBeFalsy();
     });
 
     it.each(['host result', 'another approval', 'person message', 'originating tool'] as const)(
@@ -428,6 +529,26 @@ describe('MessageView Account attribution', () => {
             expect(screen.getTextContent()).toContain('message.provenanceFrom(source=Rollback review)');
             expect(screen.getTextContent()).not.toContain('session.pendingMessages.deliveryStatus.nextTurn');
         } else expect(screen.getTextContent()).toContain(text);
+    });
+
+    it('says what a queued report is about: who, and what became of it', async () => {
+        const { PendingMessagesTranscriptBlock } = await import('../pending/PendingMessagesTranscriptBlock');
+        storage.getState().applySessions([createSessionFixture({ id: 'checkout',
+            metadata: { path: '/work', host: 'test', summary: { text: 'Checkout', updatedAt: 1 } } })]);
+        const words = async (original: object, event: object) => {
+            const screen = await renderBareScreen(<AppSessionTranscriptSourceProvider sessionId="lead">
+                <PendingMessagesTranscriptBlock sessionId="lead" discardedMessages={[]} pendingMessages={[{ id: 'report', localId: 'report',
+                    text: 'for the Agent', createdAt: 1, updatedAt: 1, rawRecord: {}, pendingHostFollowInput: SessionFollowInputV1Schema.parse({
+                        v: 1, delivery: 'next_turn', original: { sourceSessionId: 'checkout', ...original }, event }) }]} />
+            </AppSessionTranscriptSourceProvider>);
+            const text = screen.getTextContent();
+            await screen.unmount();
+            return text;
+        };
+        const quiet = { sourceMessage: { localId: 'quiet', seq: 4 } };
+        expect(await words({ sourceTurn: { id: 'turn', status: 'cancelled' } }, { kind: 'failed_or_stopped' })).toContain('Checkout sessionWork.workerUpdate.state.stopped');
+        expect(await words({ sourceTurn: { id: 'turn', status: 'completed' } }, { kind: 'finished' })).toContain('Checkout sessionWork.workerUpdate.state.finished');
+        expect(await words(quiet, { kind: 'stalled' })).toContain('Checkout sessionWork.workerUpdate.state.stalled');
     });
 
     it('keeps the LIVE-11B app turn distinct from an adjacent workflow-injected turn', async () => {
@@ -852,6 +973,29 @@ describe('MessageView Account attribution', () => {
         expect(text).not.toContain('message.provenanceSession');
         expect(text).toContain('Fix total() too');
         expect(text).not.toContain('requestId');
+    });
+
+    it('links a Workflow returned answer to the Workflow step that answered', async () => {
+        const home = await upsertServerProfile({ serverUrl: 'https://returned-workflow-answer.example.test' });
+        storage.getState().activateProfileScope({ serverId: home.id, accountId: 'question-viewer' });
+        const run = createWorkflowRunSummaryFixture({ id: 'release-review' });
+        storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(run, { kind: 'available', value: { title: 'Release review' } })]);
+        const message = returnedAnswerMessage(home.id, 'host', 'The release notes are ready.');
+        const authority = message.meta!.happierInputAuthorityV1 as Record<string, unknown>;
+        authority.returnedAnswer = { requestSessionId: 'asker', requestLocalId: 'question/1', outcome: 'answer', delivery: 'wake',
+            answeredBy: { v: 2, kind: 'workflow_invocation', runId: run.id, invocationRecordId: 'review-step' } };
+
+        const screen = await renderBareScreen(<AppSessionTranscriptSourceProvider sessionId="asker" serverId={home.id}>
+            <MessageViewWithSessionCommon sessionId="asker" serverId={home.id} metadata={null} message={message}
+                forkCommon={{ ...settingsDefaults, executionRunsEnabled: false, agentSwitchingEnabled: false, sessionForkSupportSource: null }}
+                messageDisplayCommon={{ ...settingsDefaults, workspacePath: null, debugInformationEnabled: false }}
+                toolChromeCommon={settingsDefaults} toolRouteCommon={{ reducerState: null }} />
+        </AppSessionTranscriptSourceProvider>);
+        expect(screen.getTextContent()).toContain('The release notes are ready.');
+        const chip = 'transcript-provenance-attribution:returned-answer';
+        expect(screen.findHostByTestId(chip)?.props.accessibilityLabel).toBe('message.provenanceFrom(source=Release review)');
+        await screen.pressByTestIdAsync(chip);
+        expect(attributionBoundaries.push).toHaveBeenCalledWith(createWorkflowInvocationRoute(run.id, 'review-step', home.id));
     });
 
     it.each(['host', 'happierSession'] as const)('quotes a %s returned answer as information instead of a host notice or person’s bubble', async (origin) => {

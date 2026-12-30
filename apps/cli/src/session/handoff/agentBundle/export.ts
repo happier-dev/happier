@@ -1,4 +1,5 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 import type { SessionHandoffAgentBundle } from '../types';
 import { readDeclaredVendorHandoffRefusal } from '@happier-dev/agents/session/controls/vendorHandoffPolicy';
 import { projectSessionMetadataForAgentHandoff } from '@happier-dev/agents/runtime/surfaces';
@@ -116,7 +117,7 @@ async function prepareAgentExportRequest(params: ExportPreparation) {
     throw new Error(`Session is not eligible for handoff: ${eligibility.reasonCode}`);
   }
 
-  const targetPath = typeof metadata.path === 'string' ? metadata.path.trim() : '';
+  const targetPath = readWorkspacePathSpellingV1(metadata.path);
   if (!targetPath) {
     throw new Error('Session path is unavailable for handoff');
   }

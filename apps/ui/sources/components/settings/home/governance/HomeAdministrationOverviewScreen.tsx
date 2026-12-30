@@ -29,6 +29,7 @@ import { observeHomeGovernance, readHomeGovernanceOwnership } from '@/sync/engin
 import { subscribeHomeGovernanceSnapshots } from '@/sync/store/home/governance/homeGovernanceSnapshots';
 import { useHomeAccountRoster } from '@/hooks/home/useHomeAccountRoster';
 import { useHomeSettings } from '@/hooks/home/useHomeSettings';
+import { HOME_NAME_SETTING_KEY, isHomeNameSettingEditable, selectHomeNameSetting } from '@/sync/domains/home/governance/homeNameSetting';
 import { useHomeAdministrationRead } from '@/hooks/home/useHomeAdministrationRead';
 import { homeMailDeliveryRead, homeReachabilityRead } from '@/sync/engine/home/governance/homeAdministrationReads';
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
@@ -52,7 +53,7 @@ import {
     homeAdministrationRuntimePath,
     homeAdministrationServerSettingsPath,
 } from './homeAdministrationRoutes';
-import { resolveHomeConsoleDestinations } from './homeConsoleDestinations';
+import { resolveHomeConsoleDestinations, type HomeConsoleDestination } from './homeConsoleDestinations';
 import { HomeEconomicsGlance } from '../economics/HomeEconomicsGlance';
 import { homeRoleLabel } from './homeGovernanceLabels';
 import { HomePagedReadFailure } from './HomePagedReadFailure';
@@ -60,7 +61,7 @@ import { homeAdmitsStrangers, publicAddressCaption, reachAddressHost } from './h
 import { homeServerSettingTitle, homeSettingIgnoredReasonLabel } from './homeServerSettingLabels';
 import { homeSettingTitle } from './homeServerSettingsRows';
 import { homePendingRestartSummary } from './HomeSettingRowState';
-import { HOME_OVERVIEW_SETTINGS, HOME_NAME_SETTING_KEY } from './homeOverviewSettings';
+import { HOME_OVERVIEW_SETTINGS } from './homeOverviewSettings';
 import { useHomeSettingsWrite } from './useHomeSettingsWrite';
 import {
     homeSignInPlatformForKeys,
@@ -234,6 +235,9 @@ const HomeOverviewHeader = React.memo(function HomeOverviewHeader(props: Readonl
 type OverviewReads = ReturnType<typeof useHomeSettings> & Readonly<{
     mail: ReturnType<typeof useHomeAdministrationRead<HomeMailDeliveryReadinessV1>>['snapshot'];
     reach: ReturnType<typeof useHomeAdministrationRead<HomeReachabilityV1>>['snapshot'];
+    refreshMail: () => void;
+    refreshReach: () => void;
+    reloadOverview: ReturnType<typeof useHomeSettings>['reload'];
 }>;
 
 const HomeOverview = React.memo(function HomeOverview(props: Readonly<{ context: HomeAdministrationContext }>) {
@@ -244,30 +248,30 @@ const HomeOverview = React.memo(function HomeOverview(props: Readonly<{ context:
     const settings = useHomeSettings(context.scope, enabled);
     const { snapshot: mail, refresh: refreshMail } = useHomeAdministrationRead(homeMailDeliveryRead, enabled ? context.scope : null);
     const { snapshot: reach, refresh: refreshReach } = useHomeAdministrationRead(homeReachabilityRead, enabled ? context.scope : null);
-    const reload = React.useCallback(async (reason?: Parameters<typeof settings.reload>[0]) => {
+    const reloadOverview = React.useCallback(async (reason?: Parameters<typeof settings.reload>[0]) => {
         refreshMail();
         refreshReach();
         await settings.reload(reason);
     }, [refreshMail, refreshReach, settings.reload]);
-    const reads = React.useMemo(() => ({ ...settings, mail, reach, reload }), [settings, mail, reach, reload]);
+    const reads = React.useMemo(
+        () => ({ ...settings, mail, reach, refreshMail, refreshReach, reloadOverview }),
+        [settings, mail, reach, refreshMail, refreshReach, reloadOverview],
+    );
     const router = useRouter();
-    // The console's destination owner decides whether this Home sells plans and this person may see its money.
-    const features = useHomeConsoleFeatures(context.scope.serverId);
-    const sells = React.useMemo(() => {
-        const ids = new Set(resolveHomeConsoleDestinations(context.projection, features).flat().map((destination) => destination.id));
-        return { economics: ids.has('economics'), plans: ids.has('plans') };
-    }, [context.projection, features]);
+    const features = useHomeConsoleFeatures(context.scope.serverId, context.scope, context.projection);
+    const destinations = React.useMemo(() => resolveHomeConsoleDestinations(context.projection, features).flat(),
+        [context.projection, features]);
     return (
         <>
             <HomeOverviewAttention context={context} reads={reads} />
-            {sells.economics ? (
+            {destinations.some(({ id }) => id === 'economics') ? (
                 <HomeEconomicsGlance context={context}
                     onOpen={() => router.push(homeAdministrationEconomicsPath(context.scope.serverId) as never)} />
             ) : null}
             {/* On a phone the console has no sidebar or menu: Overview lists its pages (lab `hcOverview-P`). */}
-            {navigation === 'index' ? <HomeConsoleIndex serverId={context.scope.serverId} projection={context.projection} /> : null}
+            {navigation === 'index' ? <HomeConsoleIndex serverId={context.scope.serverId} projection={context.projection} destinations={destinations} /> : null}
             <HomeOverviewOwnership context={context} />
-            <HomeOverviewFacts context={context} reads={reads} sellsPlans={sells.plans} />
+            <HomeOverviewFacts context={context} reads={reads} offersPlans={destinations.some(({ id }) => id === 'plans')} />
         </>
     );
 });
@@ -287,10 +291,22 @@ const HomeOverviewAttention = React.memo(function HomeOverviewAttention(props: R
     const items = resolveHomeOverviewAttention({ serverId, settings: reads.settings, mail, reach });
     const homeServerIds = [serverId];
     const failures = [
-        reads.failure && !reads.settings ? { id: 'settings', reason: t('homeGovernance.overviewPage.settingsFailed') } : null,
-        reads.mail?.failure ? { id: 'email', reason: t('homeGovernance.overviewPage.emailFailed') } : null,
-        reads.reach?.failure ? { id: 'reach', reason: t('homeGovernance.overviewPage.reachFailed') } : null,
-    ].filter((failure): failure is { id: string; reason: string } => failure !== null);
+        reads.failure ? {
+            id: 'settings',
+            reason: t('homeGovernance.overviewPage.settingsFailed'),
+            onRetry: reads.failure.retryable ? reads.reload : undefined,
+        } : null,
+        reads.mail?.failure ? {
+            id: 'email',
+            reason: t('homeGovernance.overviewPage.emailFailed'),
+            onRetry: reads.mail.failure.retryable ? reads.refreshMail : undefined,
+        } : null,
+        reads.reach?.failure ? {
+            id: 'reach',
+            reason: t('homeGovernance.overviewPage.reachFailed'),
+            onRetry: reads.reach.failure.retryable ? reads.refreshReach : undefined,
+        } : null,
+    ].filter((failure) => failure !== null);
     // Until every owner has answered once, the section keeps its place with quiet placeholders.
     const loading = (reads.loading && !reads.settings && !reads.failure) || (!mail && !reads.mail?.failure) || (!reach && !reads.reach?.failure);
     if (!loading && items.length === 0 && failures.length === 0) return null;
@@ -333,7 +349,7 @@ const HomeOverviewAttention = React.memo(function HomeOverviewAttention(props: R
                 <ItemLoadStateRows
                     key={failure.id}
                     testID={`home-overview-attention-failed:${failure.id}`}
-                    state={{ kind: 'failed', reason: failure.reason, onRetry: reads.reload, homeServerIds }}
+                    state={{ kind: 'failed', reason: failure.reason, onRetry: failure.onRetry, homeServerIds }}
                 />
             ))}
             {loading ? (
@@ -366,7 +382,7 @@ const HomeOverviewPendingRestart = React.memo(function HomeOverviewPendingRestar
             executor={executor}
             pendingCount={reads.settings?.entries.filter((entry) => entry.applied?.pending === true).length ?? 0}
             pendingSummary={props.summary}
-            onRestarted={reads.reload}
+            onRestarted={reads.reloadOverview}
             onReview={props.onReview}
         />
     );
@@ -520,7 +536,7 @@ const HomeOverviewNameRow = React.memo(function HomeOverviewNameRow(props: Reado
     reads: OverviewReads;
 }>) {
     const { context, reads } = props;
-    const entry = reads.settings?.entries.find((candidate) => candidate.key === HOME_NAME_SETTING_KEY);
+    const entry = selectHomeNameSetting(reads.settings);
     const [draft, setDraft] = React.useState<string | null>(null);
     const [error, setError] = React.useState<string | null>(null);
     const onFieldError = React.useCallback((_key: string, message: string | null) => {
@@ -535,7 +551,7 @@ const HomeOverviewNameRow = React.memo(function HomeOverviewNameRow(props: Reado
     }, []);
     useUnsavedDraftNavigationGuard({
         navigation,
-        isDirty: entry !== undefined && draft !== null && draft.trim() !== current,
+        isDirty: entry !== null && draft !== null && draft.trim() !== current,
         onDiscard: discard,
         tag: 'HomeOverviewNameRow.beforeRemove',
     });
@@ -549,7 +565,7 @@ const HomeOverviewNameRow = React.memo(function HomeOverviewNameRow(props: Reado
         }
     }, [context, current, draft, write, writing]);
     if (!entry) return null;
-    const canRename = context.projection.capabilities.manageHomeSettings && !entry.fixed && entry.editable === 'home';
+    const canRename = context.projection.capabilities.manageHomeSettings && isHomeNameSettingEditable(entry);
     return (
         <SettingAnchor setting={HOME_OVERVIEW_SETTINGS.settings.homeName}>
             <Item
@@ -597,7 +613,7 @@ const HomeOverviewNameRow = React.memo(function HomeOverviewNameRow(props: Reado
 const HomeOverviewFacts = React.memo(function HomeOverviewFacts(props: Readonly<{
     context: HomeAdministrationContext;
     reads: OverviewReads;
-    sellsPlans: boolean;
+    offersPlans: boolean;
 }>) {
     const { context, reads } = props;
     const router = useRouter();
@@ -614,11 +630,11 @@ const HomeOverviewFacts = React.memo(function HomeOverviewFacts(props: Readonly<
     return (
         <ItemGroup title={t('homeGovernance.overviewPage.thisHome')}>
             <HomeOverviewNameRow context={context} reads={reads} />
-            {props.sellsPlans ? (
+            {props.offersPlans ? (
                 <Item
                     testID="home-overview-plans"
                     title={t('homeGovernance.overviewPage.plans')}
-                    subtitle={t('homeGovernance.overviewPage.plansBody')}
+                    subtitle={t('homeGovernance.plansEditor.descriptionUnnamed')}
                     onPress={() => router.push(homeAdministrationPlansPath(serverId) as never)}
                 />
             ) : null}
@@ -665,12 +681,10 @@ const HomeOverviewFacts = React.memo(function HomeOverviewFacts(props: Readonly<
 const HomeConsoleIndex = React.memo(function HomeConsoleIndex(props: Readonly<{
     serverId: string;
     projection: HomeGovernanceProjectionV1;
+    destinations: readonly HomeConsoleDestination[];
 }>) {
     const router = useRouter();
-    const features = useHomeConsoleFeatures(props.serverId);
-    const destinations = resolveHomeConsoleDestinations(props.projection, features)
-        .flat()
-        .filter((destination) => destination.id !== 'overview');
+    const destinations = props.destinations.filter((destination) => destination.id !== 'overview');
     if (destinations.length === 0) return null;
     return (
         <ItemGroup title={t('homeGovernance.console.administer')}>

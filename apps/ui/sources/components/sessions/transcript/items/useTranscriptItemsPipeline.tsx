@@ -8,10 +8,9 @@ import type { TranscriptListOrientation } from '@/components/sessions/transcript
 import type { ChatTranscriptListItem } from '@/components/sessions/transcript/chatListTypes';
 import { buildTranscriptTurnUnits } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurnUnits';
 import { useUnistyles } from 'react-native-unistyles';
-import { buildTranscriptFoldBodyRowIds, buildTranscriptRunRowTrailingGaps } from '@/components/sessions/transcript/rowHost/transcriptRowRhythm';
+import { buildTranscriptFoldBodyHeaders, buildTranscriptRunRowTrailingGaps } from '@/components/sessions/transcript/rowHost/transcriptRowRhythm';
 import { resolveTranscriptRhythmLayout, resolveTranscriptRunPitchPx } from '@/components/sessions/transcript/messageActions/messageActionNeighbourGap';
 import { useQuietWorkflowTurnIds } from './useQuietWorkflowTurnIds';
-import { useTranscriptFindActive } from '../find/TranscriptFindContext';
 import { resolveTranscriptToolCallsCollapsedPreviewCount } from '@/sync/domains/settings/transcriptToolCallsCollapsedPreviewCount';
 import { shouldAutoExpandToolCallsGroupForShortTranscript } from '@/components/sessions/transcript/toolCalls/resolveToolCallsGroupAutoExpandPolicy';
 import {
@@ -67,8 +66,10 @@ import {
 } from '@/components/sessions/transcript/viewport/entryRestore/entryPresentation';
 import { useCommittedTranscriptProjectionSnapshot } from '@/components/sessions/transcript/items/useCommittedTranscriptProjectionSnapshot';
 import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
+import { placeAnswerResults } from '@/components/sessions/transcript/markers/answerResults';
 import { insertTranscriptMarkers, type TranscriptMarkerInputs } from '@/components/sessions/transcript/markers/transcriptMarkers';
 import {
+    isTranscriptPlanStepActive,
     toolMessageAwaitsApproval,
     type TranscriptPlanSteps,
 } from '@/components/sessions/transcript/planSteps/transcriptPlanSteps';
@@ -116,6 +117,7 @@ export type TranscriptItemsPipelineDeps = Readonly<{
     resolveSuggestedRepliesAnswered: (message: Message) => boolean;
     resolveThinkingExpanded: (messageId: string) => boolean;
     groupThinking?: boolean;
+    findActive?: boolean;
     rollbackActionsByMessageId?: Readonly<Record<string, unknown>>;
     /** An inline thought folded to its one line joins its run (`transcriptRowRhythm.ts`). */
     resolveThinkingFolded?: (messageId: string) => boolean;
@@ -124,6 +126,7 @@ export type TranscriptItemsPipelineDeps = Readonly<{
     sessionActive: boolean;
     sessionId: string;
     sessionThinking: boolean;
+    sessionWorking: boolean;
     tailContiguousBoundary?: SessionMessagesTailBoundary | null;
     targetWindowActiveRef: Ref<boolean>;
     targetWindowState?: TranscriptTargetWindowState;
@@ -167,6 +170,7 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
         sessionActive,
         sessionId,
         sessionThinking,
+        sessionWorking,
         tailContiguousBoundary,
         targetWindowActiveRef,
         targetWindowState,
@@ -212,7 +216,7 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
         sessionId,
     });
     const { isSeqRangeLoaded } = jumpWindowFacts;
-    const findActive = useTranscriptFindActive();
+    const findActive = deps.findActive === true;
     const quietWorkflowTurnIds = useQuietWorkflowTurnIds(items, getTurnMessageById, { findActive, jumpToSeq });
     const hasPendingToolApproval = React.useMemo(() => {
         const matches = deps.hasPendingToolApproval;
@@ -225,13 +229,13 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
     // Plan steps: the turn still running shows its steps' durations; each step's default disclosure reads its own
     // facts (still active, rows unread at the open, a call waiting for approval) through the expansion owner.
     const runningTurnId = React.useMemo(() => {
-        if (!sessionThinking) return null;
+        if (!sessionWorking) return null;
         for (let index = items.length - 1; index >= 0; index -= 1) {
             const item = items[index]!;
             if (item.kind === 'turn') return item.id;
         }
         return null;
-    }, [items, sessionThinking]);
+    }, [items, sessionWorking]);
     const planStepUnits = React.useMemo<TranscriptPlanStepUnitBuild | null>(() => {
         if (!planSteps || !resolvePlanStepDisclosure) return null;
         const isUnread = (messageId: string) => {
@@ -244,7 +248,7 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
             steps: planSteps,
             runningTurnId,
             resolveDisclosure: ({ step, memberMessageIds, toolMessageIds }) => resolvePlanStepDisclosure(step.id, {
-                active: step.status !== 'complete' && step.status !== 'cancelled',
+                active: isTranscriptPlanStepActive(step),
                 holdsUnread: memberMessageIds.some(isUnread),
                 awaitsApproval: (hasPendingToolApproval ? memberMessageIds : toolMessageIds).some((messageId) => {
                     const message = getTurnMessageById(messageId);
@@ -285,11 +289,12 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
             latestNonRenderableSeq,
             isSeqRangeLoaded,
         });
+        const withResults = placeAnswerResults({ items, rows: marked, getMessageById: getTurnMessageById });
         const grouped = groupThinking ? groupAdjacentThinkingRows({
-            items: marked,
+            items: withResults,
             getMessageById: getTurnMessageById,
             rollbackActionsByMessageId: deps.rollbackActionsByMessageId,
-        }) : marked;
+        }) : withResults;
         const retained = retainKeyedRows(previousDecomposedItemsRef.current, grouped, (item) => item.id, { freeze: false });
         previousDecomposedItemsRef.current = retained;
         return retained as ChatTranscriptListItem[];
@@ -403,8 +408,8 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
         [runRowTrailingGaps],
     );
     // The rows an open plan step holds draw indented under its title (`TranscriptFoldBody`), decided over the list once.
-    const foldBodyRowIds = React.useMemo(() => buildTranscriptFoldBodyRowIds(listData), [listData]);
-    const resolveRowInFoldBody = React.useCallback((itemId: string): boolean => foldBodyRowIds.has(itemId), [foldBodyRowIds]);
+    const foldBodyHeaders = React.useMemo(() => buildTranscriptFoldBodyHeaders(listData), [listData]);
+    const resolveRowInFoldBody = React.useCallback((itemId: string): boolean => foldBodyHeaders.has(itemId), [foldBodyHeaders]);
 
     useCommittedTranscriptProjectionSnapshot({
         canonicalWindowedItems,
@@ -501,7 +506,7 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
             fontScaleKey: rowFontScaleKey,
         }),
         runRowTrailingGaps.get(item.id),
-        foldBodyRowIds.has(item.id),
+        foldBodyHeaders.has(item.id),
     ), [
         activeThinkingMessageId,
         expandedToolCallsAnchorMessageIds,
@@ -515,7 +520,7 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
         rowFontScaleKey,
         rowWidthBucket,
         runRowTrailingGaps,
-        foldBodyRowIds,
+        foldBodyHeaders,
         sessionActive,
     ]);
 
@@ -628,6 +633,7 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
 
     return React.useMemo(() => ({
         activePlanStepPin,
+        foldBodyHeaders,
         buildRowShellSignature,
         resolveRunRowTrailingGapPx,
         resolveRowInFoldBody,
@@ -652,12 +658,14 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
         resolveRestoreAnchorRendererTargetFromLoadedItems,
         resolveSeqForMessageId,
         resolveSeqForViewportAnchor,
+        isJumpSeqLoaded: jumpWindowFacts.isSeqLoaded,
         resolveTargetWindowItemSeq: jumpWindowFacts.resolveTargetWindowItemSeq,
         resolveToolCallMessagesForIds,
         targetWindowActive,
         targetWindowHostFacts,
     }), [
         activePlanStepPin,
+        foldBodyHeaders,
         buildRowShellSignature,
         canonicalWindowedItems,
         decomposedItems,
@@ -685,6 +693,7 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
         runPitchPx,
         targetWindowActive,
         targetWindowHostFacts,
+        jumpWindowFacts.isSeqLoaded,
         jumpWindowFacts.resolveTargetWindowItemSeq,
     ]);
 }
@@ -803,6 +812,7 @@ export type TranscriptFirstPaintStateDeps = Readonly<{
     nativeMountSettleStable: boolean;
     nativeViewportPaintObserved: boolean;
     nativeViewportPaintObservedRef: Ref<boolean>;
+    onFirstPaintRevealed?: () => void;
     pinThresholdPx: number;
     platformOS: string;
     routeHydrationPending: boolean;
@@ -1019,6 +1029,7 @@ export function useTranscriptFirstPaintState(deps: TranscriptFirstPaintStateDeps
         const record = revealedPaintedContentRef.current;
         if (record.revealed || record.generation !== renderedRevealRecordGeneration) return;
         revealedPaintedContentRef.current = { ...record, revealed: true };
+        deps.onFirstPaintRevealed?.();
     });
     const canCloseInitialRichContentDiscovery =
         platformOS === 'web' &&

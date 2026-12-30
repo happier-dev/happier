@@ -1,5 +1,7 @@
 import { admitAccountWritePolicy } from '../crypto/accountScopedCipher.js';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { parseBuiltInLegacyProviderAccountUsageSnapshotV1 } from './legacyConnectedServiceCompatibility.js';
 
 import {
   CONNECTED_ACCOUNT_V4_PROTOCOL_VERSION,
@@ -20,6 +22,7 @@ import {
   QualifiedConnectedAccountGroupListResponseV4Schema,
   QualifiedConnectedAccountGroupResponseV4Schema,
   QualifiedConnectedAccountGroupDeleteV4Schema,
+  QualifiedConnectedAccountGroupMemberAddV4Schema,
   QualifiedConnectedAccountGroupMemberDeleteV4Schema,
   QualifiedConnectedAccountGroupMemberMutationV4Schema,
   QualifiedConnectedAccountListResponseV4Schema,
@@ -56,6 +59,7 @@ import {
   buildProviderAccountUsageRecordId,
   sealProviderAccountUsageSnapshot,
   sealProviderAccountUsageSnapshotCiphertext,
+  ProviderAccountUsageSnapshotV1Schema,
   type ProviderAccountUsageSnapshotV1,
 } from './accountUsage.js';
 
@@ -995,7 +999,7 @@ describe('qualified connected-account V4 wire contract', () => {
     expect(QualifiedProviderAccountUsageWriteV4Schema.safeParse({
       ...base,
       recordId: 'paug_v1_abcdefgh',
-    }).success).toBe(false);
+    }).error?.issues).toMatchObject([{ path: ['recordId'] }]);
     expect(QualifiedProviderAccountUsageWriteV4Schema.safeParse({
       ...base,
       sealedPayload: {
@@ -1008,6 +1012,23 @@ describe('qualified connected-account V4 wire contract', () => {
       payloadMode: 'plain_json_v1',
       status: 'ok',
     }).success).toBe(false);
+    const snapshot = {
+      v: 1, recordId, recordKey, providerId: recordKey.providerId,
+      accountSubject: { kind: 'providerSubject', id: recordKey.accountSubjectId },
+      observedAtMs: 1, fetchedAtMs: 1, staleAfterMs: 1000, source: 'providerHttp',
+      confidence: 'confirmed', meters: [{ meterId: 'week', label: 'Weekly', used: 25, limit: 100,
+        unit: 'credits', utilizationPct: 25, resetsAt: 60_000, status: 'ok', details: {} }],
+    } as const;
+    const write = { ...base, status: 'ok', payloadMode: 'plain_json_v1', snapshot } as const;
+    const admission = vi.spyOn(ProviderAccountUsageSnapshotV1Schema._zod, 'run');
+    try {
+      expect(QualifiedProviderAccountUsageWriteV4Schema.parse(write).snapshot).toMatchObject(snapshot);
+      expect(admission).toHaveBeenCalledTimes(1);
+      expect(QualifiedProviderAccountUsageWriteV4Schema.safeParse({ ...write, status: 'refresh_requested' }).error?.issues)
+        .toMatchObject([{ path: ['status'] }]);
+    } finally {
+      admission.mockRestore();
+    }
   });
 
   it('projects and opens plain or encrypted PAU quota content through one qualified owner', () => {
@@ -1119,11 +1140,23 @@ describe('qualified connected-account V4 wire contract', () => {
       },
       metadata,
     });
-    expect(openQualifiedConnectedAccountQuotaResponseV4({
-      response: encrypted,
-      expectedRef: ref,
-      material,
-    })).toEqual(projected);
+    const storedAdmission = vi.spyOn(createStoredReadSchema(ProviderAccountUsageSnapshotV1Schema)._zod, 'run');
+    const strictAdmission = vi.spyOn(ProviderAccountUsageSnapshotV1Schema._zod, 'run');
+    try {
+      expect(projectProviderAccountUsageSnapshotToQualifiedConnectedAccountQuotaSnapshotV4({
+        snapshot: parseBuiltInLegacyProviderAccountUsageSnapshotV1(snapshot), ref,
+      })).toEqual(projected);
+      expect(storedAdmission).toHaveBeenCalledTimes(1);
+      expect(strictAdmission).toHaveBeenCalledTimes(0);
+      storedAdmission.mockClear();
+      expect(openQualifiedConnectedAccountQuotaResponseV4({ response: encrypted, expectedRef: ref, material }))
+        .toEqual(projected);
+      expect(storedAdmission).toHaveBeenCalledTimes(1);
+      expect(strictAdmission).toHaveBeenCalledTimes(0);
+    } finally {
+      strictAdmission.mockRestore();
+      storedAdmission.mockRestore();
+    }
     expect(openQualifiedConnectedAccountQuotaResponseV4({
       response: encrypted,
       expectedRef: ref,
@@ -1448,4 +1481,14 @@ describe('qualified connected-account V4 wire contract', () => {
       authenticationModeId: 'OAuth Device',
     }).success).toBe(false);
   });
+});
+
+it('rejects adding a personal credential grant to a Team credential pool', () => {
+  const request = { group: { service, groupId: 'pool' }, expectedGeneration: 1 };
+  expect(QualifiedConnectedAccountGroupMemberAddV4Schema.safeParse({
+    ...request, teamCredential: { teamId: 'team', resourceId: 'resource' },
+  }).success).toBe(true);
+  expect(QualifiedConnectedAccountGroupMemberAddV4Schema.safeParse({
+    ...request, teamCredential: { teamId: null, resourceId: 'resource' },
+  }).success).toBe(false);
 });

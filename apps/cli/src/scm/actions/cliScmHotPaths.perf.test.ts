@@ -101,7 +101,7 @@ describe('CLI SCM hot-path cost contracts', () => {
             if (!truncated.ok) throw new Error(truncated.error);
             expect(truncated.diffsByPath).toEqual([
                 { path: files[0], diff: `diff:${files[0]}\n` },
-                { path: files[1], diff: `diff:${files[1]}\n`.slice(0, 4) },
+                { path: files[1], diff: 'dif…' },
             ]);
         } finally {
             rmSync(repoDir, { recursive: true, force: true });

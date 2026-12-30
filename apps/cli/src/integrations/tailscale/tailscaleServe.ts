@@ -5,7 +5,7 @@
  * - CLI connects to a local server via loopback (e.g. http://127.0.0.1:<port>)
  * - Other devices need a public (tailnet) URL for QR/deep links
  *
- * This module reads `tailscale serve status` output and returns the https base URL
+ * This module reads `tailscale serve status` output and returns the HTTPS URL with its mount path
  * when it appears to proxy the given internal server URL.
  */
 

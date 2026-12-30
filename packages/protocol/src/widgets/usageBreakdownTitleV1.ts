@@ -24,9 +24,13 @@ const titles = {
   machine: { title: 'Machines', titleKey: USAGE_BREAKDOWN_DIMENSION_HEADING.machine },
 } as const satisfies Record<UsageAnalyticsBreakdownDimension, Readonly<{ title: string; titleKey: string }>>;
 
+export const USAGE_CREW_STYLE = 'crew';
+
 /** One explicit dimension names the card; defaults and multiple dimensions keep its descriptor title. */
 export function readUsageBreakdownsInstanceTitleV1(instance: Pick<WidgetInstanceV1, 'definition' | 'bindings'>) {
   if (instance.definition.kind !== 'builtin' || instance.definition.id !== 'usage_breakdowns') return null;
+  const style = instance.bindings.style;
+  if (style?.kind === 'value' && style.value === USAGE_CREW_STYLE) return titles.agent;
   const binding = instance.bindings.breakdown;
   if (binding?.kind !== 'value' || !Array.isArray(binding.value) || binding.value.length !== 1) return null;
   const dimension = binding.value[0];

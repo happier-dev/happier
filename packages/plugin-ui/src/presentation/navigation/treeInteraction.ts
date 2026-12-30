@@ -35,16 +35,18 @@ export function resolveHappierTreeFocusKey(
   previousNodes: readonly HappierTreeNode[] = [],
 ): string | null {
   const visible = new Map(nodes.map(node => [node.key, node]));
-  if (focusedKey !== null && visible.has(focusedKey)) return focusedKey;
+  const focused = focusedKey === null ? undefined : visible.get(focusedKey);
+  if (focused && !focused.disabled) return focused.key;
   const previous = new Map(previousNodes.map(node => [node.key, node]));
   const visited = new Set<string>();
   let key = focusedKey;
   while (key !== null && !visited.has(key)) {
     visited.add(key);
-    key = previous.get(key)?.parentKey ?? null;
-    if (key !== null && visible.has(key)) return key;
+    key = (visible.get(key) ?? previous.get(key))?.parentKey ?? null;
+    const parent = key === null ? undefined : visible.get(key);
+    if (parent && !parent.disabled) return parent.key;
   }
-  return nodes[0]?.key ?? null;
+  return nodes.find(node => !node.disabled)?.key ?? null;
 }
 
 /** Disclosure and activation are distinct intents at the shared keyboard owner. */
@@ -55,21 +57,28 @@ export function resolveHappierTreeKeyIntent(
 ): HappierTreeKeyIntent | null {
   const index = nodes.findIndex(node => node.key === key);
   const node = nodes[index];
-  if (!node) return null;
+  if (!node || node.disabled) return null;
   let next: HappierTreeNode | undefined;
-  if (keyboardKey === 'ArrowDown') next = nodes[index + 1];
-  else if (keyboardKey === 'ArrowUp') next = nodes[index - 1];
-  else if (keyboardKey === 'Home') next = nodes[0];
-  else if (keyboardKey === 'End') next = nodes[nodes.length - 1];
+  if (keyboardKey === 'ArrowDown' || keyboardKey === 'ArrowUp' || keyboardKey === 'End') {
+    const step = keyboardKey === 'ArrowDown' ? 1 : -1;
+    const start = keyboardKey === 'End' ? nodes.length - 1 : index + step;
+    for (let cursor = start; cursor >= 0 && cursor < nodes.length; cursor += step) {
+      const candidate = nodes[cursor]!;
+      if (!candidate.disabled) {
+        next = candidate;
+        break;
+      }
+    }
+  } else if (keyboardKey === 'Home') next = nodes.find(candidate => !candidate.disabled);
   else if (keyboardKey === 'ArrowRight') {
-    if (node.kind === 'branch' && !node.expanded && !node.disabled) return { kind: 'disclose', key, expanded: true };
-    if (node.kind === 'branch' && node.expanded) next = nodes.find(child => child.parentKey === key);
+    if (node.kind === 'branch' && !node.expanded) return { kind: 'disclose', key, expanded: true };
+    if (node.kind === 'branch' && node.expanded) next = nodes.find(child => child.parentKey === key && !child.disabled);
   } else if (keyboardKey === 'ArrowLeft') {
-    if (node.kind === 'branch' && node.expanded && !node.disabled) return { kind: 'disclose', key, expanded: false };
-    next = nodes.find(parent => parent.key === node.parentKey);
-  } else if (keyboardKey === 'Enter' && !node.disabled) return { kind: 'activate', key };
+    if (node.kind === 'branch' && node.expanded) return { kind: 'disclose', key, expanded: false };
+    next = nodes.find(parent => parent.key === node.parentKey && !parent.disabled);
+  } else if (keyboardKey === 'Enter') return { kind: 'activate', key };
   // Space toggles a branch in place (plan 13 §2 / plan 10 §2), never scrolls the page; a leaf has nothing to toggle.
-  else if ((keyboardKey === ' ' || keyboardKey === 'Spacebar') && node.kind === 'branch' && !node.disabled) {
+  else if ((keyboardKey === ' ' || keyboardKey === 'Spacebar') && node.kind === 'branch') {
     return { kind: 'disclose', key, expanded: !node.expanded };
   }
   return next ? { kind: 'focus', key: next.key } : null;

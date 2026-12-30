@@ -10,7 +10,7 @@ import { Typography } from '@/constants/Typography';
 import { useElapsedTime } from '@/hooks/ui/useElapsedTime';
 import { t } from '@/text';
 
-import { deploymentStepWorkStatus } from './deploymentPresentation';
+import { deploymentStepLabel, deploymentStepWorkStatus } from './deploymentPresentation';
 
 /**
  * A content-sized track's minimum width, derived from the longest four-stage label: "Install Happier" in semibold meta
@@ -69,9 +69,10 @@ export function deploymentStepCaption(
 ): string | null {
   const current = currentStep(steps);
   if (current) {
+    const label = deploymentStepLabel(current);
     return current.durationMs !== undefined
-      ? `${current.label} · ${formatActiveStepElapsed(current.durationMs)}`
-      : current.label;
+      ? `${label} · ${formatActiveStepElapsed(current.durationMs)}`
+      : label;
   }
   return steps.length > 0 && steps.every((step) => step.state === 'succeeded')
     ? t('projects.deployments.allStepsPassed', { count: steps.length })
@@ -137,7 +138,7 @@ export const DeploymentStepStrip = React.memo(function DeploymentStepStrip(
         return (
           <React.Fragment key={step.id}>
             {index > 0 ? <View style={styles.connector} /> : null}
-            <View accessibilityLabel={`${step.label}: ${status.word}`}>
+            <View accessibilityLabel={`${deploymentStepLabel(step)}: ${status.word}`}>
               <WorkStatusGlyph
                 status={status}
                 testIDSuffix={`deployment-strip-${step.id}`}
@@ -212,7 +213,7 @@ function DeploymentStepTracks(
             <View
               key={step.id}
               testID={`${props.testID}.${step.id}`}
-              accessibilityLabel={`${step.label}: ${status.word}`}
+              accessibilityLabel={`${deploymentStepLabel(step)}: ${status.word}`}
               style={[styles.track, props.content ? styles.trackContent : null,
                 edge === 'start' ? styles.trackStart : edge === 'end' ? styles.trackEnd : null]}
             >
@@ -277,7 +278,7 @@ function DeploymentStepTracks(
                           : null,
                 ]}
               >
-                {step.label}
+                {deploymentStepLabel(step)}
               </Text>
               {tone === 'now' ? (
                 step.durationMs !== undefined ? (
@@ -336,7 +337,7 @@ function DeploymentStepDots(
           <React.Fragment key={step.id}>
             {index > 0 ? <View style={[styles.dotRail,
               trackTone(props.steps[index - 1]!) === 'done' ? styles.railDone : styles.railPending]} /> : null}
-            <View testID={`${props.testID}.${step.id}.dot`} accessibilityLabel={`${step.label}: ${deploymentStepWorkStatus(step).word}`}
+            <View testID={`${props.testID}.${step.id}.dot`} accessibilityLabel={`${deploymentStepLabel(step)}: ${deploymentStepWorkStatus(step).word}`}
               style={[styles.dot, tone === 'done' ? styles.dotDone : tone === 'now' ? styles.dotNow
                 : tone === 'failed' ? styles.dotFailed : tone === 'unknown' ? styles.dotUnknown : styles.dotTodo]} />
           </React.Fragment>
@@ -345,12 +346,12 @@ function DeploymentStepDots(
       {current ? (
         <Text testID={`${props.testID}.caption`} numberOfLines={1} style={[styles.dotsCaption, currentTone === 'failed' ? styles.labelFail
           : currentTone === 'unknown' ? styles.labelUnknown : null]}>
-          {current.state === 'skipped' ? `${current.label} · ${t('projects.deployments.stateSkipped')}`
+          {current.state === 'skipped' ? `${deploymentStepLabel(current)} · ${t('projects.deployments.stateSkipped')}`
             : current.durationMs !== undefined
-            ? `${current.label} · ${formatActiveStepElapsed(current.durationMs)}`
+            ? `${deploymentStepLabel(current)} · ${formatActiveStepElapsed(current.durationMs)}`
             : current.state === 'running' && props.activeStepStartedAtMs !== null
-              ? <ActiveStepElapsedWords label={current.label} startedAtMs={current.startedAtMs ?? props.activeStepStartedAtMs} />
-              : current.label}
+              ? <ActiveStepElapsedWords label={deploymentStepLabel(current)} startedAtMs={current.startedAtMs ?? props.activeStepStartedAtMs} />
+              : deploymentStepLabel(current)}
         </Text>
       ) : null}
     </View>

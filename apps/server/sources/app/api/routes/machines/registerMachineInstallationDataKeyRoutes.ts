@@ -4,6 +4,7 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readMachineInstallationDataKeyInTx, setMachineInstallationDataKeyInTx } from '@/app/machines/machineInstallationDataKey';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { PresentUserRequiredResponseSchema, requireOwnSignIn } from '@/app/api/utils/requirePresentUser';
 import type { Fastify } from '../../types';
 
 const params = z.strictObject({ id: z.string().check(z.minLength(1)) });
@@ -27,13 +28,14 @@ export function registerMachineInstallationDataKeyRoutes(app: Fastify): void {
     });
 
     app.put('/v1/machines/:id/installation-data-key', {
-        preHandler: app.authenticate,
+        preHandler: [app.authenticate, requireOwnSignIn],
         schema: {
             params,
             body: z.strictObject({ installationDataEncryptionKey: z.string() }),
             response: {
                 200: z.strictObject({ success: z.literal(true) }),
                 400: z.strictObject({ error: z.literal('invalid-envelope') }),
+                403: PresentUserRequiredResponseSchema,
                 404: z.strictObject({ error: z.literal('machine-not-found') }),
                 409: z.strictObject({ error: z.enum(['installation-data-key-already-set', 'machine-recipient-unavailable']) }),
             },

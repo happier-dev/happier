@@ -44,6 +44,7 @@ EVENT_AUTOMATIONS = "20260816231000_add_event_automations_v1"
 SESSION_ENVELOPES = "20260906160000_expand_session_data_key_envelopes"
 VOICE_GRANT = "20260729102000_add_voice_conversation_grant_provenance"
 VOICE_LEASE_REBUILD = "20261202172000_hosted_voice_lease_reservation"
+DISCUSSION_MENTIONS = "20261019120000_discussion_typed_account_mentions"
 NAMES = CFG["names"]  # base (sqlite only), expand, contract
 LOG = open(os.path.join(CFG["job"], f"{PROVIDER}.log"), "a")
 
@@ -604,6 +605,9 @@ def upgraded_step(name, sql):
     elif name == VOICE_LEASE_REBUILD and PROVIDER == "sqlite":
         cut('DROP TRIGGER "VoiceSessionLease_preserve_conversation_grant";', "\n")
         cut('CREATE TRIGGER "VoiceSessionLease_preserve_conversation_grant"', "\nEND;\n\n")
+    elif name == DISCUSSION_MENTIONS and PROVIDER == "sqlite":
+        # Its ordered aggregate needs SQLite 3.44; Bun uses the older system SQLite of a Mac.
+        sql = "-- No released Home has Discussions, so there is no mention to rewrite.\n"
     return sql
 
 
@@ -618,7 +622,7 @@ def upgrade_sources(released, only):
 
     first = only[0]
     correct(first, released_rows() + "\n" + (Path(sources[first]) / "migration.sql").read_text())
-    for name in (V4, EVENT_AUTOMATIONS, SESSION_ENVELOPES, VOICE_GRANT, VOICE_LEASE_REBUILD):
+    for name in (V4, EVENT_AUTOMATIONS, SESSION_ENVELOPES, VOICE_GRANT, VOICE_LEASE_REBUILD, DISCUSSION_MENTIONS):
         if name in sources:
             authored = (Path(sources[name]) / "migration.sql").read_text()
             if (sql := upgraded_step(name, authored)) != authored:

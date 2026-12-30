@@ -2,7 +2,14 @@ import type { EffectiveInputField  as EffectiveActionInputField} from '@happier-
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { START_AS_ICONS } from '@/components/sessions/new/startAs/startAsPickerTypes';
+import { Icon } from '@/components/ui/icons/Icon';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { ExpandableItem, type ExpandableItemProps } from '@/components/ui/lists/ExpandableItem';
 
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { useInputFieldOptions } from '@/components/sessions/actions/useInputFieldOptions';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { ActionInputFields } from '@/components/sessions/actions/ActionInputFields';
 import type { ResolveSessionActionFieldOptions } from '@/components/sessions/actions/sessionActionFieldOptions';
 import { PermissionModePicker } from '@/components/sessions/agentInput/components/PermissionModePicker';
@@ -18,15 +25,22 @@ import { useProjectedPluginLocalizedTextResolver } from '@/components/appShell/p
 import { buildSessionActionFieldOptionsResolver } from '@/components/sessions/actions/sessionActionFieldOptions';
 import type { ExecutionRunProfileCapability } from '@/sync/domains/executionRuns/extractExecutionRunsBackendsFromMachineCapabilities';
 
+/** A reviewer owns the disclosure of its options wherever several reviewers share a form. */
+export function ExecutionRunProfileOptionsDisclosure({ children, ...props }: Pick<ExpandableItemProps, 'children' | 'header' | 'testID'>) {
+    const [expanded, setExpanded] = React.useState(false);
+    return <ExpandableItem {...props} expanded={expanded} onExpandedChange={setExpanded}>{children}</ExpandableItem>;
+}
+
 const resolveProfileFieldOptions = buildSessionActionFieldOptionsResolver({});
 
 /** Profile declarations name their public controls; the validation schema can also contain private options. */
 export function ExecutionRunProfileOptionFields(props: Readonly<{
-    profile: ExecutionRunProfileCapability;
+    profile: Pick<ExecutionRunProfileCapability, 'id' | 'optionsInputHints'>;
     options: Record<string, unknown>;
     predicateContext?: Readonly<Record<string, unknown>>;
     editable: boolean;
     onPatch: (patch: Record<string, unknown>) => void;
+    onUseDefaults?: () => void;
 }>) {
     const localize = useProjectedPluginLocalizedTextResolver();
     const hints = React.useMemo(() => {
@@ -39,8 +53,14 @@ export function ExecutionRunProfileOptionFields(props: Readonly<{
     const fields = React.useMemo(() => resolveEffectiveInputFields({ inputHints: hints },
         props.predicateContext ? { ...props.options, ...props.predicateContext } : props.options),
     [hints, props.options, props.predicateContext]);
-    return fields.length === 0 ? null : <View style={stylesheet.root}><ActionInputFields fields={fields} input={props.options}
-        editable={props.editable} resolveFieldOptions={resolveProfileFieldOptions} onPatch={props.onPatch} /></View>;
+    const useDefaults = props.editable && Object.keys(props.options).length > 0 ? props.onUseDefaults : undefined;
+    if (fields.length === 0 && !useDefaults) return null;
+    return <View style={stylesheet.root}>
+        {fields.length > 0 ? <ActionInputFields fields={fields} input={props.options}
+            editable={props.editable} resolveFieldOptions={resolveProfileFieldOptions} onPatch={props.onPatch} /> : null}
+        {useDefaults ? <TextLinkButton testID="review-start-use-defaults" size="meta" tone="quiet"
+            label={t('reviewWalkthrough.start.useDefaults')} onPress={useDefaults} /> : null}
+    </View>;
 }
 
 const alwaysCustomFieldPaths = new Set([
@@ -126,6 +146,8 @@ export const ExecutionRunLauncherOptions = React.memo((props: Readonly<{
     input: Record<string, unknown>;
     editable: boolean;
     resolveFieldOptions: ResolveSessionActionFieldOptions;
+    actionId: ActionId;
+    accountLifetime?: ServerAccountScopeLifetime | null;
     /** Which decisions to show; all of them when omitted. */
     sections?: readonly ExecutionRunLauncherOptionsSection[];
     /** Narrows the `fields` section to the paths a chip owns (the review scope, or everything else). */
@@ -140,6 +162,23 @@ export const ExecutionRunLauncherOptions = React.memo((props: Readonly<{
         fields: props.fields,
         hasSpecializedPermissionOptions: props.permissionModeOptions.length > 0,
     }).filter((field) => !includeFieldPath || includeFieldPath(field.path)), [includeFieldPath, props.fields, props.permissionModeOptions.length]);
+    const showFields = sections.includes('fields') && optionFields.length > 0;
+    const presetField = showFields ? optionFields.find(field => field.optionsSourceId === 'sessions.spawn.profiles.available') : undefined;
+    const requests = React.useMemo(() => presetField ? [{ field: presetField, actionId: props.actionId }] : [], [presetField, props.actionId]);
+    const { resolveOptions: presetOptions, state: presetOptionState } = useInputFieldOptions({
+        requests, enabled: requests.length > 0, accountLifetime: props.accountLifetime ?? null,
+    });
+    const resolveFieldOptions = React.useMemo<ResolveSessionActionFieldOptions>(() => {
+        const fallback = props.resolveFieldOptions;
+        if (!presetField) return fallback;
+        const matchesPreset = (field: Parameters<ResolveSessionActionFieldOptions>[0]) => field.path === presetField.path;
+        return Object.assign(
+            (field: Parameters<ResolveSessionActionFieldOptions>[0]) => matchesPreset(field) ? presetOptions(field) : fallback(field),
+            { state: (field: Parameters<NonNullable<ResolveSessionActionFieldOptions['state']>>[0]) => matchesPreset(field)
+                ? presetOptionState(field) : fallback.state?.(field) ?? { status: 'ready' as const, options: fallback(field) },
+            retry: presetOptions.retry },
+        );
+    }, [presetField, presetOptions, presetOptionState, props.resolveFieldOptions]);
     const showPermissions = sections.includes('permissions') && props.permissionModeOptions.length > 1;
     const showProfiles = sections.includes('profiles') && props.profileChoices.length > 0;
 
@@ -174,12 +213,14 @@ export const ExecutionRunLauncherOptions = React.memo((props: Readonly<{
                     ) : null}
                 </View>
             ) : null}
-            {sections.includes('fields') && optionFields.length > 0 ? (
+            {showFields ? (
                 <ActionInputFields
                     fields={optionFields}
                     input={props.input}
                     editable={props.editable}
-                    resolveFieldOptions={props.resolveFieldOptions}
+                    resolveFieldOptions={resolveFieldOptions}
+                    presentMarkedOptions={presetField !== undefined}
+                    resolveOptionMark={field => field === presetField ? <Icon name={START_AS_ICONS.preset} /> : undefined}
                     onPatch={props.onPatch}
                 />
             ) : null}

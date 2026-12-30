@@ -19,6 +19,7 @@ import {
 import { PluginHostedArtifactDesktopViewHost } from './PluginHostedArtifactDesktopViewHost';
 import type { PluginHostedWebSandboxPolicy } from './sandbox';
 import type { HostedInlineDocumentFrameUnavailableCode } from './hostedInlineDocumentFrameTypes';
+import type { HostedArtifactRuntimeResources } from './replyToHostedArtifactResourceRequest';
 import type { McpAppFramePresentation } from './mcpAppFramePresentation';
 const McpAppSandboxFrame = React.lazy(async () => ({
     default: (await import('./McpAppSandboxFrame.web')).McpAppSandboxFrame,
@@ -30,9 +31,9 @@ export function PluginHostedWebFrame(props: Readonly<{
     url?: string;
     bundle?: ArtifactHtmlBundleV1;
     mcpApp?: McpAppFramePresentation;
-    onMcpAppSandboxUnavailable?: () => void;
     /** Host-selected generated Artifact profile; never a caller HTML grant. */
     generatedArtifact?: boolean;
+    runtimeResources?: HostedArtifactRuntimeResources;
     networkOrigins?: readonly UiSurfaceNetworkOriginV1[];
     network?: 'none' | 'open';
     bootstrapConfig?: PluginHostedWebBridgeBootstrapConfigV1;
@@ -81,7 +82,7 @@ export function PluginHostedWebFrame(props: Readonly<{
     if (props.mcpApp) {
         return <React.Suspense fallback={null}>
             <McpAppSandboxFrame title={props.title} testID={props.testID} presentation={props.mcpApp}
-                onUnavailable={props.onMcpAppSandboxUnavailable} onError={props.onError} onRetired={props.onUnexpectedNavigation} />
+                onError={props.onError} onRetired={props.onUnexpectedNavigation} />
         </React.Suspense>;
     }
     if (props.desktopArtifact) {
@@ -112,6 +113,7 @@ export function PluginHostedWebFrame(props: Readonly<{
             title={props.title}
             {...source}
             generatedArtifact={props.generatedArtifact}
+            runtimeResources={props.runtimeResources}
             networkOrigins={props.networkOrigins}
             network={props.network}
             bootstrapConfig={props.bootstrapConfig}

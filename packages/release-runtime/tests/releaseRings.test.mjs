@@ -20,6 +20,11 @@ test('release-runtime exports release ring helpers and canonical ring identities
 
   const entries = releaseRuntime.listReleaseRingCatalogEntries();
   assert.deepEqual(entries, commonJsReleaseRings.listReleaseRingCatalogEntries());
+  assert.deepEqual(releaseRuntime.PUBLIC_RELEASE_RING_IDS.map(releaseRuntime.resolveNpmDistTagForChannel), ['latest', 'next', 'dev', 'alpha']);
+  assert.deepEqual(
+    releaseRuntime.PUBLIC_RELEASE_RING_IDS.map(releaseRuntime.resolveNpmDistTagForChannel),
+    commonJsReleaseRings.PUBLIC_RELEASE_RING_IDS.map(commonJsReleaseRings.resolveNpmDistTagForChannel),
+  );
   assert.equal(releaseRuntime.normalizePublicReleaseRingId('alpha'), 'alpha');
   assert.equal(releaseRuntime.resolveCliInvokerNameForPublicRing('alpha'), 'halpha');
   assert.equal(releaseRuntime.resolvePublicReleaseRingIdForCliInvokerName('halpha'), 'alpha');

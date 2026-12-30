@@ -157,15 +157,19 @@ export const MachineSignInsSection = React.memo(function MachineSignInsSection(
         agentId: row.id,
         agentTitle: row.title,
       };
+      const openTerminal = () => {
+        if (!isCurrent()) return;
+        if (terminalHost) terminalHost.open(target);
+        else showAgentSignInTerminalSheet(target);
+      };
+      if (row.signIn.phase === 'waiting') {
+        openTerminal();
+        return;
+      }
       // A sign-in into an OS user other people's Sessions run as is theirs to use too: the start sequence has the
       // person confirm it from the daemon's prepared scope before anything launches, and the terminal opens then.
       const review = reviewMachineSignInLaunch({ tool: row.title, machine: props.machineName, hostUser, owner,
-        account: row.authentication?.connectedServices[0]?.title ?? row.title,
-        onLaunch: () => {
-          if (!isCurrent()) return;
-          if (terminalHost) terminalHost.open(target);
-          else showAgentSignInTerminalSheet(target);
-        } });
+        account: row.authentication?.connectedServices[0]?.title ?? row.title, onLaunch: openTerminal });
       fireAndForget(start(row.id, { method: 'native', ...(launchId ? { launchId } : {}) }, review), { tag: 'MachineSignIns.startNative' });
     },
     [hostUser, isCurrent, owner, props.machineId, props.machineName, props.serverId, start, terminalHost],
@@ -267,7 +271,7 @@ export const MachineSignInsList = React.memo(function MachineSignInsList(
           subtitle={describeSignIn(row)}
           showChevron={false}
           rightElement={
-            props.editable && (canStartNativeSignIn(row) || readConnectedChoice(row)) ? (
+            props.editable && (row.signIn.phase === 'waiting' || canStartNativeSignIn(row) || readConnectedChoice(row)) ? (
               // Natural width when the row stacks it under the words on a phone, not the row's full width.
               <View style={styles.action}>
                 {readConnectedChoice(row) ? (
@@ -279,7 +283,13 @@ export const MachineSignInsList = React.memo(function MachineSignInsList(
                     onPress={() => props.onUseConnected(row, readConnectedChoice(row)!)}
                   />
                 ) : null}
-                {canStartNativeSignIn(row) ? <RoundButton
+                {row.signIn.phase === 'waiting' ? <RoundButton
+                  testID={`machine-setup-sign-in-show-terminal:${row.id}`}
+                  size="small"
+                  display="secondary"
+                  title={t('machineAgents.actionShowTerminal')}
+                  onPress={() => props.onSignIn(row)}
+                /> : canStartNativeSignIn(row) ? <RoundButton
                   testID={`machine-setup-sign-in-start:${row.id}`}
                   size="small"
                   display="secondary"

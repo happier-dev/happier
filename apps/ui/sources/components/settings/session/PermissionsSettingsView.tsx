@@ -24,6 +24,7 @@ import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { SettingAnchor, SettingSection } from '@/components/settings/shell/SettingRow';
 import { PERMISSIONS_SETTINGS } from '@/components/settings/session/permissionsSettings';
+import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { useAgentPreferenceWriter } from '@/components/settings/agents/useAgentPreferenceWriter';
 
 type PermissionApplyTiming = 'immediate' | 'next_prompt';
@@ -49,7 +50,8 @@ export const PermissionsSettingsView = React.memo(function PermissionsSettingsVi
     const [permissionModeApplyTiming, setPermissionModeApplyTiming] = useSettingMutable('sessionPermissionModeApplyTiming');
     const [permissionPromptSurface, setPermissionPromptSurface] = useSettingMutable('permissionPromptSurface');
     const [defaultTranscriptStorageMode, setDefaultTranscriptStorageMode] = useSettingMutable('newSessionDefaultPersistenceModeV1');
-    const [defaultTranscriptStorageModeByTargetKey, setDefaultTranscriptStorageModeByTargetKey] = useSettingMutable('newSessionDefaultPersistenceModeByTargetKeyV1');
+    const defaultTranscriptStorageModeByTargetKey = useSetting('newSessionDefaultPersistenceModeByTargetKeyV1');
+    const { setSetting } = useSettingActionFeedback();
 
     const getDefaultPermission = React.useCallback((agent: AgentId): PermissionMode => {
         const targetKey = resolveBackendTargetKeyV2({ kind: 'backend', backendId: agent });
@@ -79,18 +81,8 @@ export const PermissionsSettingsView = React.memo(function PermissionsSettingsVi
 
     const setAgentDefaultTranscriptStorage = React.useCallback((agent: AgentId, mode: SessionTranscriptStorageMode | null) => {
         const targetKey = resolveBackendTargetKeyV2({ kind: 'backend', backendId: agent });
-        const next = {
-            ...(defaultTranscriptStorageModeByTargetKey ?? {}),
-        } as Record<string, SessionTranscriptStorageMode>;
-
-        if (mode === null) {
-            delete next[targetKey];
-        } else {
-            next[targetKey] = mode;
-        }
-
-        setDefaultTranscriptStorageModeByTargetKey(next as any);
-    }, [defaultTranscriptStorageModeByTargetKey, setDefaultTranscriptStorageModeByTargetKey]);
+        void setSetting(PERMISSIONS_SETTINGS.settings.agentStorage, { agentTargetKey: targetKey, value: mode });
+    }, [setSetting]);
 
     const [openProvider, setOpenProvider] = React.useState<null | AgentId>(null);
 

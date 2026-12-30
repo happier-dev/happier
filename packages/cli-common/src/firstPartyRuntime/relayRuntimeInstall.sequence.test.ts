@@ -1119,6 +1119,9 @@ describe('installOrUpdateRelayRuntimeLocal sequencing', () => {
       await mkdir(join(stableDefaults.installRoot, 'bin'), { recursive: true });
       await writeFile(join(stableDefaults.installRoot, 'bin', 'happier-server'), '#!/bin/sh\necho legacy-runtime\n', 'utf8');
 
+      await mkdir(stableDefaults.configDir, { recursive: true });
+      await writeFile(join(stableDefaults.configDir, 'server.env'), 'PORT=3005\n', 'utf8');
+
       checkRelayRuntimeHealthMock.mockResolvedValue({
         reachable: false,
         url: 'http://127.0.0.1:3005',

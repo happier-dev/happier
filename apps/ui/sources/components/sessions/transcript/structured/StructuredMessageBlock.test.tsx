@@ -8,6 +8,9 @@ import { ScmDiffSummaryGenerateOutputSchema, ScmDiffSummaryGenerateSuccessSchema
 import { ScmDiffSummaryPublicationReceiptSchema } from '@happier-dev/protocol/scm/diffSummaryResult';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { createToolCallMessageFixture, renderWithSessionTranscriptSource as renderScreen } from '@/dev/testkit';
+import { matchFindText } from '@happier-dev/plugin-ui/presentation';
+import { TranscriptFindProvider } from '../find/TranscriptFindContext';
+import { createTranscriptFindRowStore } from '../find/transcriptFindRowStore';
 import { buildCapturedComparisonFiles } from '@/components/sessions/files/comparison/capturedComparisonFiles';
 import { createTestSessionTranscriptSource } from '@/dev/testkit/sessionTranscriptSource';
 import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -138,7 +141,7 @@ describe('StructuredMessageBlock', () => {
                 title: 'Coupons apply per line', intro: '', stops: [], otherChangeRefs: [] } } },
             analysis: { suppliedChangeRefs: [], analysedChangeRefs: [], remainingChangeRefs: [] } });
         const notice = { kind: 'agent-text' as const, id: 'notice-published', localId: null, createdAt: 1, text: 'Walkthrough written.',
-            meta: { happier: { kind: 'scm_diff_summary.v1', payload },
+            meta: { scmResultCwd: '/repo/packages/ui', happier: { kind: 'scm_diff_summary.v1', payload },
                 scmResultUpdate: { status: 'published', canUndo: true, outputs: [{ kind: 'walkthrough', change: 'created' }] } } };
         const base = createToolCallMessageFixture();
         const message = shape === 'sidechain' ? notice : createToolCallMessageFixture({
@@ -160,6 +163,7 @@ describe('StructuredMessageBlock', () => {
         const href = String(navigate.mock.calls[0]?.[0]);
         expect(href).toContain('details=scmReview');
         expect(href).toContain('cmp-7');
+        expect(decodeURIComponent(href)).toContain('/repo/packages/ui');
         expect(href).toContain('walkthrough');
 
         for (const publicationCarrier of [
@@ -184,7 +188,7 @@ describe('StructuredMessageBlock', () => {
         ]));
     });
 
-    it('says what an update changed from the owner facts, never inferring a merge from vanished stops', async () => {
+    it('shows and searches only the visible update facts, never inferring a merge from vanished stops', async () => {
         const stop = (id: string, title: string) => ({ id, title, explanationMarkdown: 'Why.', changeRefs: [] as string[] });
         const payload = ScmDiffSummaryGenerateSuccessSchema.parse({ success: true, sourceKey: 'cmp-8', resultId: 'saved-2', revision: 4,
             metadata: { source: { kind: 'workingTree' }, sourceKey: 'cmp-8' },
@@ -199,13 +203,28 @@ describe('StructuredMessageBlock', () => {
                 scmResultUpdate: { status: 'published', canUndo: true, titleEditKept: true,
                     updateNotice: { revision: 4, ...notice }, outputs: [{ kind: 'walkthrough', change: 'updated' }] } } });
         const facts = (notice: Record<string, unknown>) => projectStructuredMessageFindText(message(notice))
-            ?.find((block) => block.id === 'structured-scm-receipt:facts')?.text;
+            ?.find((block) => block.id === 'structured-scm-receipt:facts')?.text.trimStart().replace(/^· /, '');
 
         expect(facts({ kind: 'generation', affectedStopIds: ['checkout', 'tests', 'mechanical'] }))
             .toBe('stops 2–3 changed · 1 stop removed · your title edit kept');
         expect(facts({ kind: 'edit', affectedStopIds: ['checkout', 'mechanical'], mergedStopIds: ['checkout', 'mechanical'] }))
             .toBe('2 stops merged into stop 2 · your title edit kept');
         expect(facts({ kind: 'undo', affectedStopIds: ['checkout'] })).toBe('last change undone · your title edit kept');
+
+        const update = message({ kind: 'undo', affectedStopIds: ['checkout'] });
+        const blocks = projectStructuredMessageFindText(update)!;
+        const factBlock = blocks.find(block => block.id === 'structured-scm-receipt:facts')!;
+        const options = { regex: false, matchCase: true };
+        const matches = matchFindText(factBlock.text, 'last change', options);
+        const ranges = 'ranges' in matches ? matches.ranges : [];
+        const store = createTranscriptFindRowStore();
+        store.publish(new Map([[update.id, { blocks: [{ id: factBlock.id,
+            sourceRanges: ranges.map(([start, end]) => ({ start, end, current: true })) }] }]]));
+        const screen = await renderScreen(<TranscriptFindProvider store={store}>
+            <StructuredMessageBlock message={update} sessionId="s1" interaction={editableInteraction} onJumpToAnchor={() => {}} />
+        </TranscriptFindProvider>);
+        expect.soft(screen.findAllHostsByTestId('find-match-current').map(node => node.children.join(''))).toEqual(['last change']);
+        expect(blocks.map(block => block.text).join(' ')).not.toContain('Kept title');
     });
 
     it('renders a persisted structured snapshot without resolving current daemon content', async () => {
@@ -683,7 +702,10 @@ describe('StructuredMessageBlock', () => {
         expect(serialized).toContain('src/a.ts');
     });
 
-    it('renders participant message card for valid payload', async () => {
+    it.each([
+        { recipient: { kind: 'agent_team_member', teamId: 'team_1', memberId: 'beta' }, label: 'beta' },
+        { recipient: { kind: 'agent_team_broadcast', teamId: 'team_1' }, label: 'Broadcast: team_1' },
+    ])('shows the original teammate message and its recipient ($label)', async ({ recipient, label }) => {
         let tree: renderer.ReactTestRenderer | null = null;
         tree = (await renderScreen(<StructuredMessageBlock
                     message={{
@@ -691,17 +713,12 @@ describe('StructuredMessageBlock', () => {
                         id: 'm1',
                         localId: null,
                         createdAt: 1,
-                        text: 'hello there',
+                        text: '/clear',
                         meta: {
                             happier: {
                                 kind: 'participant_message.v1',
                                 payload: {
-                                    recipient: {
-                                        kind: 'agent_team_member',
-                                        teamId: 'team_1',
-                                        memberId: 'agent_1',
-                                        memberLabel: 'Alice',
-                                    },
+                                    recipient,
                                 },
                             },
                         },
@@ -712,12 +729,13 @@ describe('StructuredMessageBlock', () => {
 
         const serialized = JSON.stringify(tree!.toJSON());
         expect(serialized).toContain('To:');
-        expect(serialized).toContain('Alice');
-        expect(serialized).toContain('hello there');
+        expect(serialized).toContain(label);
+        expect(serialized).toContain('/clear');
 
         const findTextNode = (text: string) =>
             tree!.findAll((n: any) => n.type === 'Text' && n.props?.children === text)[0]!;
-        expect(findTextNode('hello there').props.selectable).toBe(true);
+        expect(findTextNode('/clear').props.selectable).toBe(true);
+        expect(findTextNode('Claude is asked to forward this message.')).toBeDefined();
     });
 
     it('renders subagent launch card for valid payload', async () => {

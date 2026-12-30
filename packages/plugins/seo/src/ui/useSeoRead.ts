@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { projectPluginActionRejectionV1, usePluginTranslation, type PluginActionExecution } from '@happier-dev/plugin-ui';
+import { projectPluginActionRejectionV1, usePluginTranslation, usePluginUiEphemeralSharedScope, type PluginActionExecution } from '@happier-dev/plugin-ui';
 import type { SeoWords } from './words.js';
 
 /** What a screen hands to `ActionFailure`: the App says the code in the person's language. */
@@ -19,6 +19,13 @@ export const errorCode = (error: unknown) =>
     : 'seo_read_failed';
 export function seoFailure(error: unknown, text: SeoWords['text']): SeoFailure {
   const settled = projectPluginActionRejectionV1(error, text);
+  const code = errorCode(error);
+  if (code === 'seo_read_failed' || code === 'internal_error') {
+    if (settled.status === 'error' || settled.status === 'outcomeUnknown') {
+      const message = text('plugins.seo.ui.theReadFailed', 'The read failed.');
+      return { ...settled, message, authoredMessage: message };
+    }
+  }
   return settled.status === 'error' || settled.status === 'outcomeUnknown' ? settled
     : seoSentence(errorCode(error), text('plugins.seo.ui.theReadFailed', 'The read failed.'));
 }
@@ -32,28 +39,54 @@ export function useSeoRead<T>(
   read: ((signal: AbortSignal) => Promise<T>) | null,
   deps: readonly unknown[],
   resetOnRead = false,
+  options?: Readonly<{ retainKey?: string; active?: boolean }>,
 ): [Read<T>, () => void, (value: T) => void] {
   const text = usePluginTranslation();
-  const [state, setState] = useState<Read<T>>({ kind: 'loading' });
+  const hostScope = usePluginUiEphemeralSharedScope();
+  const { active, retainKey } = options ?? {};
+  const scope = retainKey === undefined ? null : hostScope;
+  const [state, setState] = useState<{
+    scope: typeof scope;
+    key: typeof retainKey;
+    read: Read<T>;
+    completedInputs?: readonly unknown[];
+  }>();
   const [attempt, setAttempt] = useState(0);
+  const receive = useCallback((value: T, completedInputs?: readonly unknown[]) =>
+    setState({ scope, key: retainKey, read: { kind: 'ready', value }, completedInputs }), [scope, retainKey]);
+  const inputs = [...deps, attempt, read === null, resetOnRead, scope, retainKey];
   useEffect(() => {
-    if (!read) return;
-    if (resetOnRead) setState({ kind: 'loading' });
+    if (active === false) return;
+    // A tab can pause a read and reuse a settled result when it opens on the same inputs.
+    if (active === true && state?.completedInputs?.every((input, index) => Object.is(input, inputs[index]))) return;
+    const lease = retainKey === undefined ? null : scope?.acquire(retainKey, () => {
+      const value: { latest?: T } = {};
+      return { value, retainWhenIdle: true, dispose: () => { delete value.latest; } };
+    });
+    if (lease?.value.latest !== undefined) receive(lease.value.latest);
+    else if (read && resetOnRead) setState({ scope, key: retainKey, read: { kind: 'loading' } });
+
+    if (!read) return () => lease?.release();
     const controller = new AbortController();
     read(controller.signal).then(
       (value) => {
-        if (!controller.signal.aborted) setState({ kind: 'ready', value });
+        if (controller.signal.aborted) return;
+        if (lease) lease.value.latest = value;
+        receive(value, active === true ? inputs : undefined);
       },
       (error) => {
-        if (!controller.signal.aborted)
-          setState({ kind: 'failed', code: errorCode(error), failure: seoFailure(error, text) });
+        if (!controller.signal.aborted) setState({ scope, key: retainKey,
+          read: { kind: 'failed', code: errorCode(error), failure: seoFailure(error, text) } });
       },
     );
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      lease?.release();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the caller names the read's inputs.
-  }, [...deps, attempt, read === null, resetOnRead]);
-  return [state, useCallback(() => setAttempt((value) => value + 1), []),
-    useCallback((value: T) => setState({ kind: 'ready', value }), [])];
+  }, [...inputs, active]);
+  const current = state && state.scope === scope && state.key === retainKey ? state.read : { kind: 'loading' as const };
+  return [current, useCallback(() => setAttempt((value) => value + 1), []), receive];
 }
 
 /** A continuation belongs to the first page that supplied it. Keep prior rows visible during retries. */

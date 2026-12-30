@@ -135,7 +135,7 @@ it('keeps a phone submenu open when its opening touch retargets the compatibilit
         // release/click targets its viewport shell instead of the now-covered parent row.
         await act(async () => {
             parentSheet.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0 }));
-            parentSheet.click();
+            parentSheet.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, detail: 1 }));
         });
         expect(document.querySelector('[data-testid="touch-move-trigger"]')?.getAttribute('aria-expanded')).toBe('true');
         expect(document.querySelector('[data-testid="touch-move-destination"]')).not.toBeNull();

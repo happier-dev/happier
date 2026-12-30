@@ -4,7 +4,7 @@ import { machinePresentationLabel, machineCheckPresentation, configurationLabel 
 import { definePlugin, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { observeMachineProvisionerNativeRead, MachineProvisionerBootstrapCarrierV1Schema, MachineProvisionerCheckResultV1Schema,
     MachineProvisionerNativeExecResultV1Schema, MachineProvisionerNativeStreamResultV1Schema, MachineProvisionerObservationV1Schema, MachineProvisionerOptionsResultV1Schema,
-    MachineProvisionerPowerResultV1Schema, MachineProvisionerPutFileResultV1Schema, projectMachineProvisionerActionFailure,
+    MachineProvisionerPowerResultV1Schema, MachineProvisionerPutFileResultV1Schema, disposeMachineProvisionerProcess, projectMachineProvisionerActionFailure,
     type MachineProvisionerAuthorDefinitionV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { CuaLocalProvisionerSchemas as schemas, CuaLocalNativeOperationV1Schema, CuaLocalReconciliationSchemas, localReconciliationOperation } from './machine/localProvisionerSchemas.js';
 import { CuaLocalLaunchV1Schema, CuaLocalOptionsQueryV1Schema, CuaLocalResourceV1Schema,
@@ -68,7 +68,7 @@ function roles(id: CuaLocalProvisionerId) {
             async run(input: ReturnType<typeof schemas.streamInput.parse>, context: PluginInvocationContext) {
                 const channel = await (await provider(id, context)).stream(input.resource, input.argv, context.services.exec);
                 try { return { termination: await channel.waitForExit() }; }
-                finally { await channel.dispose(); }
+                finally { await disposeMachineProvisionerProcess(channel); }
             } },
         reconcile: { ...defaults, title: { key: 'plugins.machine.cua.actions.local-reconcile', fallback: 'Recover the exact Cua local allocation' }, dangerLevel: 'safe' as const,
             inputSchema: CuaLocalReconciliationSchemas.input, resultSchema: CuaLocalReconciliationSchemas.result,

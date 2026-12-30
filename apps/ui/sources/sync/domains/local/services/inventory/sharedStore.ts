@@ -178,6 +178,7 @@ const store = createSharedSubscriptionStore<
     },
     defaultWatchClient,
     watchAfterRefresh: true,
+    canResumeFromSnapshot: state => state.generatedAt !== null && state.refreshState === 'idle',
     shouldWatch: state => state.refreshState !== 'unavailable',
     // One cancellation-owned observation spans every snapshot answer/re-arm gap.
     observeWatch: async ({ input, watchClient, signal }) => {
@@ -293,6 +294,7 @@ export function subscribeLocalServiceInventoryStore(
         snapshotClient?: LocalServiceInventorySnapshotClient;
         watchClient?: LocalServiceInventoryWatchClient;
         nowMs?: () => number;
+        resumeFromSnapshot?: boolean;
     }>,
 ): () => void {
     return store.subscribe(input, listener, options);

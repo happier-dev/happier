@@ -11,7 +11,7 @@ import { useSessionDisplayNameSource } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 
-import type { SessionViewEmbeddedPresentation } from './embeddedSessionPresentation';
+import { resolveEmbeddedComposerControls, type SessionViewEmbeddedPresentation } from './embeddedSessionPresentation';
 import { EmbeddedSessionNewChat } from './EmbeddedSessionNewChat';
 import type { EmbeddedSessionTarget } from './embeddedSessionTarget';
 import { EmbeddedSessionStablePartsScope } from './EmbeddedSessionPartSlots';
@@ -100,6 +100,7 @@ export function EmbeddedSessionProvider(props: EmbeddedSessionProviderProps) {
                     target={target}
                     serverId={props.serverId}
                     arrangement={props.children}
+                    engineControls={resolveEmbeddedComposerControls(props.presentation)?.engineControls}
                     onCreated={handleCreated}
                 />
             ) : null;

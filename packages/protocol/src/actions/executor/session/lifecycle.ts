@@ -253,7 +253,7 @@ export async function dispatchSessionLifecycle2(inv: Pick<CoreInvocation, 'actio
               const childContext = { ...ctx, ...(serverId ? { serverId } : {}),
                 // A decision about the lead is not approval for a different target.
                 bypassApprovals: false, presentUserConfirmation: undefined,
-                sessionTargetsV1: undefined };
+                sessionTargetsV1: undefined, expectedSessionAddress: undefined, expectedSessionMachineId: undefined };
               let archived: ActionExecuteResult;
               try {
                 archived = report.active ? await stopThenArchiveSession(report.id, childContext)

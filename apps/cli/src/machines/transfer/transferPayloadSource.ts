@@ -119,6 +119,29 @@ async function createTransferManifestHashFromFile(filePath: string, sourceOffset
   return `sha256:${hash.digest('hex')}`;
 }
 
+export function resolveTransferPayloadChunkRange(
+  sourceOffsetBytes: number | undefined,
+  sizeBytes: number,
+  input: Readonly<{ offset: number; length: number }>,
+): Readonly<{ offset: number; length: number }> | null {
+  if (!Number.isSafeInteger(input.offset) || input.offset < 0 || input.offset >= sizeBytes || input.length <= 0) {
+    return null;
+  }
+  return {
+    offset: (sourceOffsetBytes ?? 0) + input.offset,
+    length: Math.min(input.length, sizeBytes - input.offset),
+  };
+}
+
+export async function readTransferPayloadFileChunk(
+  file: FileHandle,
+  range: Readonly<{ offset: number; length: number }>,
+): Promise<Buffer> {
+  const buffer = Buffer.allocUnsafe(range.length);
+  const { bytesRead } = await file.read(buffer, 0, range.length, range.offset);
+  return buffer.subarray(0, bytesRead);
+}
+
 export type TransferPayloadChunkReader = Readonly<{
   readChunk: (input: Readonly<{ offset: number; length: number }>) => Promise<Buffer>;
   close: () => Promise<void>;
@@ -153,24 +176,11 @@ export function createTransferPayloadChunkReader(
       if (cachedSizeBytes === null) {
         cachedSizeBytes = await resolveTransferPayloadSizeBytes(source);
       }
-      if (!Number.isSafeInteger(input.offset) || input.offset < 0 || input.offset >= cachedSizeBytes || input.length <= 0) {
-        return Buffer.alloc(0);
-      }
-      const boundedLength = Math.min(input.length, cachedSizeBytes - input.offset);
-      if (source.kind === 'native') {
-        return await source.readChunk({ offset: input.offset, length: boundedLength });
-      }
-      if (!fileHandle) {
-        fileHandle = await open(source.filePath, 'r');
-      }
-      const chunkBuffer = Buffer.allocUnsafe(boundedLength);
-      const { bytesRead } = await fileHandle.read(
-        chunkBuffer,
-        0,
-        boundedLength,
-        (source.sourceOffsetBytes ?? 0) + input.offset,
-      );
-      return chunkBuffer.subarray(0, bytesRead);
+      const range = resolveTransferPayloadChunkRange(source.kind === 'file' ? source.sourceOffsetBytes : undefined, cachedSizeBytes, input);
+      if (!range) return Buffer.alloc(0);
+      if (source.kind === 'native') return await source.readChunk(range);
+      if (!fileHandle) fileHandle = await open(source.filePath, 'r');
+      return await readTransferPayloadFileChunk(fileHandle, range);
     },
     async close() {
       if (closed) return;
@@ -193,21 +203,12 @@ export async function readTransferPayloadChunk(input: Readonly<{
     return Buffer.from(input.source.payload.subarray(input.offset, input.offset + input.length));
   }
   const sizeBytes = await resolveTransferPayloadSizeBytes(input.source);
-  if (!Number.isSafeInteger(input.offset) || input.offset < 0 || input.offset >= sizeBytes || input.length <= 0) {
-    return Buffer.alloc(0);
-  }
-  const boundedLength = Math.min(input.length, sizeBytes - input.offset);
-  if (input.source.kind === 'native') return await input.source.readChunk({ offset: input.offset, length: boundedLength });
+  const range = resolveTransferPayloadChunkRange(input.source.kind === 'file' ? input.source.sourceOffsetBytes : undefined, sizeBytes, input);
+  if (!range) return Buffer.alloc(0);
+  if (input.source.kind === 'native') return await input.source.readChunk(range);
   const file = await open(input.source.filePath, 'r');
   try {
-    const chunkBuffer = Buffer.allocUnsafe(boundedLength);
-    const { bytesRead } = await file.read(
-      chunkBuffer,
-      0,
-      boundedLength,
-      (input.source.sourceOffsetBytes ?? 0) + input.offset,
-    );
-    return chunkBuffer.subarray(0, bytesRead);
+    return await readTransferPayloadFileChunk(file, range);
   } finally {
     await file.close();
   }

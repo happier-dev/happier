@@ -1,3 +1,4 @@
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { createAcpConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { join } from 'node:path';
 import { createSecureTempDirectorySync, writeAtomicTextFile } from '@happier-dev/plugin-sdk/fs';
@@ -19,13 +20,15 @@ import { COPILOT_ACP_COMMAND } from '../acp/preflight.js';
 import { COPILOT_PROVIDERS_CONFIG_ENV_KEY, prepareCopilotConnectedAccount } from './connectedAccount.js';
 import { createCopilotSessionQuotaReader } from './sessionQuota.js';
 import { prepareOpenedCopilotTranscriptSource } from '../externalSessions/source.js';
+import { prepareCopilotAutoTierReadback } from '../externalSessions/transcript.js';
+import { readCopilotAutoTierId } from '../acp/autoTiers.js';
 
 export { copilotExternalSessionsContribution } from '../externalSessions/contribution.js';
 
 function createCopilotAcpOptions(
   configuration: AgentSessionConfigurationSnapshot | undefined,
   refreshSessionAccountUsage: AgentAcpRuntimeOptions['refreshSessionAccountUsage'],
-  prepared: Pick<Awaited<ReturnType<typeof prepareCopilotConnectedAccount>>, 'models' | 'connectedServiceId'>,
+  prepared: Pick<Awaited<ReturnType<typeof prepareCopilotConnectedAccount>>, 'models' | 'connectedServiceId' | 'request'>,
 ) {
   if (!configuration) throw new Error('Copilot requires the host-projected Agent session configuration');
   return {
@@ -44,7 +47,9 @@ function createCopilotAcpOptions(
       sessionUpdates: {
         ...COPILOT_ACP_RUNTIME_DEFINITION.sessionUpdates,
         projectTerminalEvidence: evidence => projectCopilotTerminalEvidence(evidence, prepared.connectedServiceId),
-        projectOutputDiagnostic: text => projectCopilotOutputDiagnostic(text, prepared.connectedServiceId),
+        projectOutputDiagnostic: (text, turn) => projectCopilotOutputDiagnostic(
+          text, prepared.connectedServiceId, turn?.hasNativeMessageId, prepared.request.providerBinding,
+        ),
       },
     },
     prepareExternalTranscriptSource: ({ environment }) => prepareOpenedCopilotTranscriptSource(environment),
@@ -75,6 +80,19 @@ async function prepareCopilot(
   try {
     let options: AgentAcpRuntimeOptions & Pick<ReturnType<typeof createCopilotAcpOptions>, 'transport'> = createCopilotAcpOptions(
       request.configuration, context.session ? createCopilotSessionQuotaReader(prepared.request, context) : undefined, prepared);
+    const modelId = request.configuration?.model.value;
+    const autoTier = readCopilotAutoTierId(modelId);
+    if (modelId && autoTier) {
+      if (prepared.models?.catalogConfidence === 'account_unverified') throw new PluginError({
+        code: 'copilot_auto_tier_unavailable',
+        message: 'Copilot Auto tiers require a GitHub Copilot model source.',
+      });
+      options = {
+        ...options,
+        transport: { ...options.transport, args: [...options.transport.args, '--model', 'auto', '--auto-tier', autoTier] },
+        launchModel: { id: modelId, prepareReadback: prepareCopilotAutoTierReadback },
+      };
+    }
     if (prepared.emptyProvidersFile) {
       // Only the private empty registry is launch policy. The Provider still supplies the credentials.
       options = { ...options, hostPolicyEnvKeys: [COPILOT_PROVIDERS_CONFIG_ENV_KEY],

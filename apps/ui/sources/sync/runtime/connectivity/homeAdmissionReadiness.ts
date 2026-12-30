@@ -152,8 +152,10 @@ export function readHomeAdmissionRequestRejection(error: unknown): HomeAdmission
             ? { kind: 'offline', code: SERVER_UNREACHABLE_ERROR_CODE, retryable: true }
             : { kind: 'auth_failed', status: error.status, code: 'forbidden', retryable: false };
     }
-    const code = readServerUnreachableFetchCode(error);
-    return code ? { kind: 'offline', code, retryable: true } : null;
+    // A request that ended at its time limit got no answer either; the HTTP client names it.
+    const unanswered = readServerUnreachableFetchCode(error) !== null
+        || (error instanceof Error && error.name === 'ServerFetchWriteTimeoutError');
+    return unanswered ? { kind: 'offline', code: SERVER_UNREACHABLE_ERROR_CODE, retryable: true } : null;
 }
 
 /** Why a person's switch to a Home failed. An error no owner types still ends as a failed attempt they can repeat. */
@@ -205,7 +207,7 @@ export function publishHomeAdmission(
     const target = { serverId, serverUrl, generation };
     if (verdict.kind === 'auth_failed') {
         retireLocalAccountPresentation(target);
-        if (accountId) forgetAccountWarmCache(serverId, accountId);
+        if (accountId) void forgetAccountWarmCache(serverId, accountId);
     }
     readRegisteredStorageState()?.setHomeAdmission({ target, verdict });
 }

@@ -1,4 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { createRetainedExecutionRunTranscriptAppender } from '@/daemon/executionRunRegistry';
+import { logger } from '@/ui/logger';
+import { readExecutionRunErrorCode } from './errors';
+import { projectExecutionRunPublicLaunchOrigin } from './publicState';
+import { prepareAcpTranscriptDispatch, type TranscriptDispatchToolMaps } from '@/api/session/outbound/prepareAcpTranscriptDispatch';
+import { resolveAcpSessionMessageRole } from '@/api/session/messageRole';
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
@@ -26,6 +32,39 @@ export type ExecutionRunTranscriptPublisher = (
   body: ACPMessageData,
   opts?: Partial<Pick<CommittedTranscriptMessageOptions, 'localId' | 'meta' | 'toolNormalizationSource' | 'retainOnPersistenceFailure'>>,
 ) => Promise<void>;
+
+/** Uses the Session row codec at the same committed publication boundary. */
+export function createDetachedExecutionRunTranscriptPublisher(runId: string, rootSidechainId: string): ExecutionRunTranscriptPublisher {
+  const append = createRetainedExecutionRunTranscriptAppender(runId);
+  const toolMaps: TranscriptDispatchToolMaps = {
+    toolCallCanonicalNameByProviderAndId: new Map(),
+    permissionToolCallRawInputByProviderAndId: new Map(),
+    toolCallInputByProviderAndId: new Map(),
+  };
+  return async (provider, body, opts) => {
+    const localId = opts?.localId ?? ('id' in body && typeof body.id === 'string' ? body.id : undefined);
+    // The Run is the root here. Preserve the sidechain of any helper inside it.
+    const transcriptBody = body.sidechainId === rootSidechainId ? { ...body, sidechainId: undefined } : body;
+    const prepared = prepareAcpTranscriptDispatch({
+      ...toolMaps, provider, body: transcriptBody, localId, source: opts?.toolNormalizationSource, meta: opts?.meta,
+    });
+    const now = Date.now();
+    const row = {
+      id: prepared.localId,
+      localId: prepared.localId,
+      sidechainId: prepared.sidechainId,
+      messageRole: resolveAcpSessionMessageRole(prepared.normalizedBody),
+      content: { t: 'plain' as const, v: redactTranscriptSecrets(prepared.content) },
+      createdAt: now,
+      updatedAt: now,
+    };
+    try {
+      await append(row);
+    } catch (error) {
+      logger.warn('[ExecutionRun] Could not append detached transcript', { code: readExecutionRunErrorCode(error) ?? 'unknown' });
+    }
+  };
+}
 
 /** Commits Run observations through their parent Session's existing custody boundary. */
 export function createCommittedExecutionRunTranscriptPublisher(params: Readonly<{
@@ -99,7 +138,7 @@ export function isExecutionRunTranscriptCustodyError(error: unknown): boolean {
 
 export function projectExecutionRunTranscriptIntentInput(intentInput: unknown): unknown {
   if (intentInput && typeof intentInput === 'object' && !Array.isArray(intentInput)) {
-    const { comparison: _comparison, ...selector } = intentInput as Record<string, unknown>;
+    const { comparison: _comparison, reviewDocumentEdition: _reviewDocumentEdition, ...selector } = intentInput as Record<string, unknown>;
     return selector;
   }
   return intentInput;
@@ -109,6 +148,7 @@ export function buildExecutionRunTranscriptCall(
   run: ExecutionRunState & Pick<ExecutionRunStartResult, 'requestedConfiguration' | 'resolvedSelection'>,
 ): ACPMessageData {
   const intentInput = projectExecutionRunTranscriptIntentInput(run.intentInput);
+  const launchOrigin = projectExecutionRunPublicLaunchOrigin(run);
   return {
     type: 'tool-call',
     callId: run.callId,
@@ -120,7 +160,7 @@ export function buildExecutionRunTranscriptCall(
       instructions: run.instructions,
       ...(intentInput !== undefined ? { intentInput } : {}),
       ...(run.display ? { display: run.display } : {}),
-      ...(run.launch?.launchOrigin ? { launchOrigin: run.launch.launchOrigin } : {}),
+      ...(launchOrigin ? { launchOrigin } : {}),
       ...(run.requestedConfiguration ? { requestedConfiguration: run.requestedConfiguration } : {}),
       ...(run.resolvedSelection ? { resolvedSelection: run.resolvedSelection } : {}),
       permissionMode: run.permissionMode,

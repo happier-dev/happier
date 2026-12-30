@@ -40,6 +40,7 @@ describe("Artifact host-reference adapter", () => {
             where: {
                 id: "artifact-1",
                 accountId: "account-1",
+                deletedAt: null,
                 pluginUiArtifact: { is: null },
                 packageAssetRelease: { is: null },
             },
@@ -60,6 +61,7 @@ describe("Artifact host-reference adapter", () => {
             where: {
                 id: "artifact-1",
                 accountId: "account-1",
+                deletedAt: null,
                 pluginUiArtifact: { is: null },
                 packageAssetRelease: { is: null },
             },

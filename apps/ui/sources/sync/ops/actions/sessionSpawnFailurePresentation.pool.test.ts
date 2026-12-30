@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 import { Modal } from '@/modal/ModalManager';
+import { presentSessionActivationFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { resolveResumeFailurePresentation } from '@/sync/domains/session/resume/resolveResumeFailurePresentation';
 import { joinList } from '@/utils/text/joinList';
 import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
 import type { ModalConfig } from '@/modal/types';
@@ -25,6 +27,23 @@ const failure = {
 
 afterEach(() => setPreferredLanguageFromSettings('en'));
 describe('connected-account pool start failure presentation', () => {
+    it('explains a deleted pool and offers account selection when a stopped Session cannot activate', async () => {
+        await preloadTranslations('en');
+        const code = 'connected_service_auth_group_authority_group_missing';
+        const failure = {
+            type: 'error', code: 'spawn_failed', retryable: false,
+            launchError: { kind: 'launch_error', code, message: 'The selected Connected Account group is unavailable in your Account.' },
+        } satisfies SessionSpawnNewResultV1;
+
+        const message = resolveSessionSpawnNewResultFailureMessage(failure, undefined, 'unknown-only');
+        expect(message).toMatch(/pool.*deleted/i);
+        expect(message).toMatch(/choose another account/i);
+        expect(presentSessionActivationFailure({ reason: 'spawn-rejected', runtimeReason: code })).toEqual({
+            message, recovery: 'choose_account',
+        });
+        expect(resolveResumeFailurePresentation({ errorCode: 'resume_failed', errorDetail: failure.launchError }, 'Resume failed'))
+            .toMatchObject({ message, recovery: 'choose_account' });
+    });
     it('uses the canonical refusal cause projection for nested launch causes and preserves an explicit admission cause', () => {
         const cause = { phase: 'session.multi_provider_pool', errorClass: 'Error', errorCode: 'multi_provider_pool_no_eligible_leg', httpStatus: null };
         const nested = SessionSpawnNewResultV1Schema.parse({ type: 'error', code: 'spawn_failed', retryable: false,

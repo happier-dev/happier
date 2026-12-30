@@ -12,7 +12,7 @@ import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountS
 import { resolveVoiceExecutionMachinePresentationFromState } from '@/voice/credentials/useExecutionMachinePresentation';
 import { t, tLoose } from '@/text';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
-import { parseLocalVoiceSttSettings, parseLocalVoiceTtsSettings } from '@/voice/local/localVoiceSettings';
+import { parseLocalVoiceSttSettings, parseLocalVoiceTtsSettings, resolveLocalVoiceDaemonSttPackId } from '@/voice/local/localVoiceSettings';
 import { resolveLocalNeuralExecutionPolicy } from '@/voice/runtime/daemonInference/daemonVoiceInferencePolicy';
 import { DaemonVoiceInferenceClient } from '@/voice/runtime/daemonInference/DaemonVoiceInferenceClient';
 import { DAEMON_VOICE_INFERENCE_CLIENT_ERROR_CODES, type DaemonVoiceInferenceClientErrorCode } from '@/voice/runtime/daemonInference/daemonVoiceInferenceErrors';
@@ -20,7 +20,7 @@ import { projectVoiceDictationRuntimeSettings } from '@/voice/dictation/voiceDic
 import { createVoiceDiagnosticsClientForMachine } from '@/voice/diagnostics/client';
 import { applyVoiceDiagnosticsMachinePolicy, retryVoiceDiagnosticsRevocation, revokeVoiceDiagnosticsSessionAuthorization } from '@/voice/diagnostics/runtimeRevocation';
 import { readVoiceDiagnosticsRuntimeStatus } from '@/voice/diagnostics/runtimeStatus';
-import { resolveVoiceDiagnosticsCaptureAuthorizationId, selectVoiceDiagnosticsMachineId } from '@/voice/diagnostics/capturePolicy';
+import { resolveVoiceDiagnosticsCaptureAuthorizationId, resolveVoiceDiagnosticsSessionId, selectVoiceDiagnosticsMachineId } from '@/voice/diagnostics/capturePolicy';
 import { resolveVoiceExecutionMachineId } from './executionMachine';
 import { updateVoiceLocalConversationSetting } from './voiceSettingBinding';
 import { buildModelCatalogRows } from './panels/modelCatalog/buildModelCatalogRows';
@@ -61,10 +61,13 @@ export async function invokeVoiceSettingsOperation(operation: VoiceSettingsOpera
     }
     try {
         if (operation === 'history_inspect') {
-            const { getDefaultVoiceHistoryConsumer } = await import('@/voice/history/defaultVoiceHistoryConsumer');
+            const [{ getDefaultVoiceHistoryConsumer }, { executeVoiceHistorySearchAction }] = await Promise.all([
+                import('@/voice/history/defaultVoiceHistoryConsumer'), import('@/voice/history/voiceHistoryActions'),
+            ]);
             if (!current()) return { status: 'cancelled' };
-            const history = await getDefaultVoiceHistoryConsumer().search();
-            return current() ? completed(history) : { status: 'cancelled' };
+            const history = await executeVoiceHistorySearchAction(getDefaultVoiceHistoryConsumer(), current);
+            if (!current()) return { status: 'cancelled' };
+            return 'ok' in history ? unavailable(history.errorCode) : completed(history);
         }
         if (operation === 'privacy_policy_open') {
             const { openExternalUrl } = await import('@/utils/url/openExternalUrl');
@@ -137,7 +140,7 @@ export async function invokeVoiceSettingsOperation(operation: VoiceSettingsOpera
             if (runtime.machineId !== input.machineId || runtime.phase === 'inactive_confirmed') return unavailable('diagnostics_session_unavailable');
             const { getVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
             const attempt = getVoiceSessionSnapshot();
-            if (attempt.sessionId !== input.sessionId || !attempt.canStop) return unavailable('diagnostics_session_unavailable');
+            if (resolveVoiceDiagnosticsSessionId(attempt.sessionId) !== input.sessionId || !attempt.canStop) return unavailable('diagnostics_session_unavailable');
             if (!current()) return { status: 'cancelled' };
             const result = await revokeVoiceDiagnosticsSessionAuthorization({ machineId: input.machineId, sessionId: input.sessionId,
                 authorizationId: resolveVoiceDiagnosticsCaptureAuthorizationId(input.sessionId), signal: context.signal });
@@ -168,12 +171,9 @@ export async function invokeVoiceSettingsOperation(operation: VoiceSettingsOpera
                 return current() ? completed() : { status: 'cancelled' };
             }
             if (operation === 'diagnostics_export' && input?.kind === 'diagnostics_export') {
-                const status = await client.status(context.signal);
-                const artifact = status.artifacts.find(candidate => candidate.id === input.artifactId);
-                if (!artifact) return unavailable('diagnostics_artifact_not_found');
                 const { exportVoiceDiagnosticArtifact } = await import('@/voice/diagnostics/exportDiagnosticArtifact');
-                if (!current()) return { status: 'cancelled' };
-                return { status: await exportVoiceDiagnosticArtifact({ client, artifact, signal: context.signal, isCurrent: current }) };
+                const status = await exportVoiceDiagnosticArtifact({ client, artifactId: input.artifactId, signal: context.signal, isCurrent: current });
+                return status === 'not_found' ? unavailable('diagnostics_artifact_not_found') : { status };
             }
         }
 
@@ -240,10 +240,15 @@ export async function invokeVoiceSettingsOperation(operation: VoiceSettingsOpera
         const isRoleModel = operation.startsWith('stt_') || operation.startsWith('tts_');
         if (isRoleModel && purpose === 'conversation' && voice.providerId !== 'local_conversation') return unavailable('local_voice_service_not_selected');
         if (isRoleModel && (dictation?.source === 'hosted' || selected.provider !== 'local_neural')) return unavailable('local_neural_engine_not_selected');
-        const packId = input?.kind === 'model_pack' ? resolveCanonicalModelPackId(input.packId)
-            : resolveCanonicalModelPackId(selected.localNeural.assetId ?? getDefaultModelPackId(role) ?? '');
-        if (isRoleModel && input?.kind === 'model_pack' && packId !== resolveCanonicalModelPackId(selected.localNeural.assetId ?? getDefaultModelPackId(role) ?? '')) return unavailable('selected_model_pack_changed');
         const execution = isRoleModel ? resolveLocalNeuralExecutionPolicy({ requestedExecution: selected.localNeural.execution }).preferredExecution : 'daemon';
+        const usesDaemonStt = isRoleModel && role === 'stt_sherpa' && execution === 'daemon';
+        const selectedPackId = usesDaemonStt
+            ? resolveLocalVoiceDaemonSttPackId(stt.localNeural.assetId, dictation ? voice.dictation.language : stt.localNeural.language)
+            : selected.localNeural.assetId ?? getDefaultModelPackId(role);
+        if (usesDaemonStt && selectedPackId === null) return unavailable('stt_language_unavailable');
+        const canonicalSelectedPackId = resolveCanonicalModelPackId(selectedPackId);
+        const packId = input?.kind === 'model_pack' ? resolveCanonicalModelPackId(input.packId) : canonicalSelectedPackId;
+        if (isRoleModel && input?.kind === 'model_pack' && packId !== canonicalSelectedPackId) return unavailable('selected_model_pack_changed');
         if (cancelsModel) {
             if (!cancellation || cancellation.target.execution !== execution
                 || execution === 'daemon' && cancellation.target.machineId !== machineId) return unavailable('model_operation_changed');
@@ -298,7 +303,8 @@ export async function invokeVoiceSettingsOperation(operation: VoiceSettingsOpera
         if (!current()) return { status: 'cancelled' };
         const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : null;
         // Error messages can contain provider/credential material; return only structural known codes.
-        if (code === 'connected_purpose_catalog_unavailable' || code === 'invalid_response'
+        if (code === 'machine_unavailable') return unavailable('execution_machine_unavailable');
+        if (code === 'connected_purpose_catalog_unavailable' || code === 'invalid_response' || code === 'speech_endpoint_unreachable'
             || code && DAEMON_VOICE_INFERENCE_CLIENT_ERROR_CODES.has(code as DaemonVoiceInferenceClientErrorCode)) {
             return unavailable(code);
         }

@@ -8,6 +8,7 @@ import { flushHookEffects, renderHook, renderScreen } from '@/dev/testkit';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { NEW_SESSION_MODEL_PROBE_TIMEOUT_MS } from '@/components/sessions/new/modules/newSessionCapabilityProbeTimeoutMs';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { AgentModelsProbeObservationSchema } from '@happier-dev/protocol/capabilities/agentProbeObservation';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -60,6 +61,28 @@ describe('useNewSessionPreflightModelsState', () => {
       method: 'probeModels',
       params: expect.objectContaining({ cwd: '/repo' }),
     });
+  });
+
+  it.each([
+    ['agent_startup_transport_failed', 'managed_service.health', 'plugin_managed_server_process_exited',
+      'SQLiteError: table account_state already exists', 'OpenCode stopped before it was ready.'],
+    [undefined, 'capabilities.preflight.models', 'plugin_exec_system_tool_unavailable',
+      'No runnable executable for opencode-cli-v2 was found on this machine.',
+      'No runnable executable for opencode-cli-v2 was found on this machine.'],
+  ])('explains a failed OpenCode model list (%s)', async (code, phase, errorCode, reason, headline) => {
+    const observation = AgentModelsProbeObservationSchema.parse({
+      source: 'unavailable', availableModels: [], supportsFreeform: true, refreshError: true,
+      failureCause: { ...(code ? { code } : {}), phase: 'client_start', failureReason: 'unknown', providerErrorCode: errorCode,
+        providerErrorMessage: reason, actionCause: { phase, errorClass: 'Error', errorCode, httpStatus: null } },
+    });
+    capabilityRpc.mockResolvedValueOnce({ ok: true, result: observation } as never);
+    const hook = await renderHook(() => useNewSessionPreflightModelsState({
+      backendTarget: { kind: 'backend', backendId: 'opencode' },
+      selectedMachineId: 'machine-1', capabilityServerId: preflight.serverId, cwd: '/repo',
+    }));
+    try {
+      await waitForHomeGovernance(() => expect(hook.getCurrent().probe.refreshErrorMessage).toBe(headline));
+    } finally { await hook.unmount(); }
   });
 
   it('probes a caller-named externally installed Agent under its own id', async () => {
@@ -285,8 +308,7 @@ describe('useNewSessionPreflightModelsState', () => {
     expect(latest.probe.phase).toBe('idle');
   });
 
-  it('uses the runtime carrier agent id when probing a configured backend target', async () => {
-
+  it('discovers and selects a configured Agent favorite on a cold open', async () => {
     capabilityRpc.mockClear();
     resetDynamicModelProbeCacheForTests();
     const catalog = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{ id: 'review-bot', name: 'review-bot',
@@ -297,41 +319,57 @@ describe('useNewSessionPreflightModelsState', () => {
         enabled: true, source: { kind: 'path', locator: '/plugins/custom-acp' } } },
       agentsById: { 'custom-acp': { id: 'custom-acp', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1,
         title: 'Configured ACP', catalogAgentId: 'codex' } } });
-    preflight.network.setHttpResponder(async input => new URL(String(input)).pathname === '/v1/account/entity-rows/acp'
-      ? Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: catalog } }) : preflight.respondHttp(input));
+    preflight.network.setHttpResponder(async input => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (new URL(url, 'https://new-session-preflight.test').pathname === '/v1/account/entity-rows/acp') {
+        return Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: catalog } });
+      }
+      return preflight.respondHttp(url);
+    });
     preflight.network.setRpcResponder(async request => request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
       ? { protocolVersion: 1, projection } : preflight.respondRpc(request));
 
-    function Harness() {
-      useNewSessionPreflightModelsState({
-        backendTarget: { kind: 'backend', backendId: 'review-bot', configuredBackendId: 'review-bot', sourceKind: 'configured' },
-        runtimeCarrierAgentId: 'codex',
-        selectedMachineId: 'machine-1',
-        capabilityServerId: preflight.serverId,
-        cwd: '/repo',
-      });
-      return null;
-    }
-
-    let root!: renderer.ReactTestRenderer;
-    root = (await renderScreen(React.createElement(Harness))).tree;
-    await waitForHomeGovernance(async () => {
-      await flushHookEffects();
-      expect(capabilityRpc).toHaveBeenCalledTimes(1);
+    const { getResolvedBackendCatalogEntries } = await import('@/agents/backendCatalog/getResolvedBackendCatalogEntries');
+    const { NewSessionFavoriteModelsDetail } = await import('../../components/NewSessionFavoriteModelsDetail');
+    const entry = getResolvedBackendCatalogEntries({
+      enabledAgentIds: [],
+      acpCatalogSnapshot: { status: 'ready', revision: 1, record: catalog },
+      mergedProviderProjectionById: null,
+    }).find(item => item.kind === 'configuredBackend');
+    if (!entry) throw new Error('Configured Agent missing from the catalog');
+    const selection = { v: 1 as const, updatedAt: 1,
+      ref: { agentTargetKey: entry.backendTargetKey, providerConnectionId: null, modelId: 'model-a' } };
+    const onSelectFavoriteModel = vi.fn();
+    const screen = await renderScreen(<NewSessionFavoriteModelsDetail
+      favoriteModelSelections={[{ selection }]}
+      resolvedBackendEntries={[entry]}
+      selectedBackendTargetKey={entry.backendTargetKey}
+      selectedModelId="default"
+      selectedMachineId="machine-1"
+      capabilityServerId={preflight.serverId}
+      projectionCurrent
+      cwd="/repo"
+      settings={{}}
+      onSelectFavoriteModel={onSelectFavoriteModel}
+      onToggleFavoriteModel={vi.fn()}
+    />);
+    await waitForHomeGovernance(() => expect(capabilityRpc).toHaveBeenCalledTimes(1));
+    const { OptionPickerOverlay } = await import('@/components/sessions/pickers/OptionPickerOverlay');
+    const option = JSON.stringify([entry.backendTargetKey, null, 'model-a']);
+    const findPicker = () => screen.tree.root.findByType(OptionPickerOverlay);
+    await waitForHomeGovernance(() => {
+      const rows = findPicker().props.options;
+      const row = rows.find(row => row.value === option);
+      expect(row).toBeDefined();
+      expect(row?.disabled ?? false).toBe(false);
     });
-    await act(async () => {
-      root.unmount();
-    });
-
-    expect(capabilityRpc).toHaveBeenCalledTimes(1);
+    await act(async () => findPicker().props.onSelect(option));
+    expect(onSelectFavoriteModel.mock.calls[0]?.[0].backendTargetKey).toBe(entry.backendTargetKey);
+    expect(onSelectFavoriteModel.mock.calls[0]?.[1].ref).toEqual(selection.ref);
     const request = capabilityRpc.mock.calls[0]?.[1];
-    expect(request).toMatchObject({
-      id: 'cli.codex',
-      method: 'probeModels',
-      params: expect.objectContaining({
-        cwd: '/repo',
-        backendTarget: { kind: 'backend', backendId: 'review-bot', configuredBackendId: 'review-bot', sourceKind: 'configured' },
-      }),
-    });
+    expect(request?.id).toBe('cli.codex');
+    expect(request?.method).toBe('probeModels');
+    expect(request?.params?.cwd).toBe('/repo');
+    expect(request?.params?.backendTarget?.configuredBackendId).toBe('review-bot');
   });
 });

@@ -38,7 +38,7 @@ export function resolveLazyDirectoryTreeMutationDirectories(input: Readonly<{
         while (slash >= 0) {
             const candidate = path.slice(0, slash);
             if (nearest !== null && candidate.length <= nearest.length) break;
-            if (input.directoryEntriesByPath.has(candidate)) {
+            if (input.directoryEntriesByPath.has(candidate) || input.loadingDirectories.has(candidate)) {
                 nearest = candidate;
                 break;
             }
@@ -48,7 +48,8 @@ export function resolveLazyDirectoryTreeMutationDirectories(input: Readonly<{
         if (nearest !== null) directories.add(nearest);
     }
     const reload = [...directories].filter(directory => {
-        if (directory === root) return true;
+        // A listing that is still being read may miss the write, so it is read once more, open or closed.
+        if (directory === root || input.loadingDirectories.has(directory)) return true;
         if (!input.expandedDirectories.has(directory)) return false;
         let slash = directory.lastIndexOf('/');
         while (slash >= 0) {

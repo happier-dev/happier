@@ -2,6 +2,8 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { Text } from '@/components/ui/text/Text';
+
 import type { WorkflowRunStrip } from './workflowRunStrip';
 
 /**
@@ -31,6 +33,11 @@ export const WorkflowRunStripView = React.memo(function WorkflowRunStripView(pro
     );
 });
 
+/** The sentence after a Workflow's name in a table ("It stopped at Pay the order."): it shortens before the name does. */
+export function renderWorkflowRowNote(note: string | null): React.ReactNode {
+    return note === null ? null : <Text variant="meta" numberOfLines={1} style={styles.note}>{note}</Text>;
+}
+
 const BAR_WIDTH = 3;
 const BAR_HEIGHT = 10;
 
@@ -44,6 +51,7 @@ const styles = StyleSheet.create((theme) => ({
         height: BAR_HEIGHT,
         flexShrink: 0,
     },
+    note: { color: theme.colors.text.secondary, flexShrink: 1 },
     slot: bar,
     // An empty place is a whisper of ink (the strong border weight), so the strip reads as one object of eight places.
     none: { ...bar, backgroundColor: theme.colors.border.strong },

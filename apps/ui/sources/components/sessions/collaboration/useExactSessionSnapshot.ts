@@ -147,6 +147,7 @@ export function useExactSessionSnapshot(
             async (authority) => await readSessionSnapshotForAuthority({
                 authority,
                 sessionId,
+                includeTurns: false,
                 isCurrent: () => current,
             }),
         ).then(

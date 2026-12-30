@@ -103,6 +103,20 @@ describe('sessionHandoffPreflightMachineRpc (W4-LOCAL-2)', () => {
     });
   });
 
+  it('explains how to retry when the target cannot resume existing native state', async () => {
+    const rpc = createSessionHandoffPreflightMachineRpc({
+      callMachine: async ({ method }) => method === RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET
+        ? { protocolVersion: 3, atomicTargetResume: true, targetCleanup: true, existingState: true }
+        : { ok: false, errorCode: 'existing_session_state_unsupported', error: 'existing_session_state_unsupported' },
+    });
+
+    await expect(admitSessionHandoffExistingState({ credentials, request, rpc })).resolves.toMatchObject({
+      ok: false,
+      errorCode: 'existing_session_state_unsupported',
+      error: expect.stringContaining('Transfer session data'),
+    });
+  });
+
   it('checks isRequesterSessionLifecycleCurrent once per loadSessionMetadata call (not 3 times)', async () => {
     const isCurrent = vi.fn(async () => true);
     const context = {

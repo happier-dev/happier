@@ -35,6 +35,7 @@ export {
 
 export {
   closeOpenSshLocalPortForward,
+  isOpenSshLocalPortForwardRunning,
   openSshLocalPortForward,
   withOpenSshLocalPortForward,
   type CloseOpenSshLocalPortForwardRequest,

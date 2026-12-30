@@ -105,6 +105,7 @@ export function OtherServicePathPane(props: Readonly<{
     React.useLayoutEffect(() => (onPrimaryChange ? () => onPrimaryChange(null) : undefined), [onPrimaryChange]);
 
     const changeAddress = (value: string) => {
+        selection.cancel();
         setAddress(value);
         setVerified(null);
         setHomeAddress(null);

@@ -61,12 +61,12 @@ describe('MCP OAuth callback controller', () => {
         expect(postMessage).toHaveBeenCalledWith({ type: 'happier.mcp.oauth', code: 'code', state: 'attempt.nonce', iss: '' }, 'https://cloud.happier.dev');
     });
 
-    it('rejects retired Account custody before Action work', async () => {
+    it('offers paste without executing an Action under retired Account custody', async () => {
         const executeAction = vi.fn();
         await expect(completeMcpOAuthCallback({ callbackUrl, account: {
             serverId: 'home', expectedAccountId: 'old-account', executeAction,
             assertCurrent: () => { throw new Error('account_retired'); },
-        } })).rejects.toThrow('account_retired');
+        } })).resolves.toEqual({ kind: 'paste', answer: callbackUrl });
         expect(executeAction).not.toHaveBeenCalled();
     });
 

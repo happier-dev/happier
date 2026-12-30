@@ -4,10 +4,8 @@ import { relayAccess, systemTasks } from '@happier-dev/cli-common';
 import { TailscaleCommandError } from '@happier-dev/cli-common/tailscale';
 import { resolveHappyHomeDirFromEnvironment } from '@happier-dev/cli-common/agents';
 import type { RelayAccessExecutionContext } from '@happier-dev/cli-common/relayAccess';
-import { runOpenSshRemoteCommand, safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
+import { readKnownHostsText, runOpenSshRemoteCommand, safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
 import { SystemTaskJsonValueSchema, type SystemTaskJsonObject, type SystemTaskJsonValue } from '@happier-dev/protocol';
-
-import { buildScpCommand, redactSshText } from '../ssh/index.js';
 
 import { createSecureAccessTailscaleHandler } from './kinds/secureAccessTailscale.js';
 import { createTailscaleEnsureReadyHandler } from './kinds/tailscaleEnsureReady.js';
@@ -19,6 +17,7 @@ import {
   createDaemonServiceStatusHandler,
   createDaemonServiceStopHandler,
 } from './kinds/daemonService.js';
+import { createSshTrustedHostKeyRegistryEntries } from './kinds/sshTrustedHostKeys.js';
 import { createDaemonSshTunnelRegistryEntries } from './kinds/daemonSshTunnel.js';
 import { createCliUpdateHandler } from './kinds/cliUpdate.js';
 import {
@@ -44,7 +43,7 @@ import {
   readRelayRuntimeStatusDefault,
 } from './relayRuntimeTasks.js';
 import { createRelayAccessConfigStore } from './relayAccessConfigStore.js';
-import { runCommandCapture } from './taskRuntime.js';
+import { resolveBootstrapSshKnownHosts, runCommandCapture, uploadBootstrapSshFile } from './taskRuntime.js';
 
 function stableStringify(value: SystemTaskJsonValue): string {
   if (value === null) return 'null';
@@ -90,8 +89,8 @@ type RelayRuntimeDeps = Readonly<{
 type RemoteSshBootstrapDeps = systemTasks.RemoteSshBootstrapMachineDeps;
 
 type RelayAccessDeps = Readonly<{
-  readConfig: (params: Readonly<{ target: systemTasks.RelayAccessTaskTarget }>) => Promise<relayAccess.RelayAccessConfig | null>;
-  writeConfig: (params: Readonly<{ target: systemTasks.RelayAccessTaskTarget; config: relayAccess.RelayAccessConfig | null }>) => Promise<void>;
+  readConfig: (params: Readonly<{ target: systemTasks.RelayAccessTaskTarget }>) => Promise<relayAccess.LocalRelayAccessConfig | null>;
+  writeConfig: systemTasks.RelayAccessConfigureKindDeps['writeConfig'];
   getProvider: (provider: relayAccess.RelayAccessConfig['provider']) => relayAccess.RelayAccessProvider;
   createExecutionContext: (params: Readonly<{ target: systemTasks.RelayAccessTaskTarget; upstreamUrl: string | null }>) => relayAccess.RelayAccessExecutionContext;
 }>;
@@ -173,12 +172,8 @@ export function createHsetupSystemTaskRegistry(deps: HsetupRegistryDeps = {}): S
   );
   const relayAccessConfigureHandler = systemTasks.createExecutionRunnerFromKind(
     systemTasks.createRelayAccessConfigureTaskKind({
-      writeConfig: async (params) => {
-        await relayAccessDeps.writeConfig({
-          target: params.target,
-          config: params.config,
-        });
-      },
+      readConfig: relayAccessDeps.readConfig,
+      writeConfig: relayAccessDeps.writeConfig,
       getProvider: relayAccessDeps.getProvider,
       createExecutionContext: relayAccessDeps.createExecutionContext,
     }),
@@ -206,6 +201,7 @@ export function createHsetupSystemTaskRegistry(deps: HsetupRegistryDeps = {}): S
       handler: systemTasks.createExecutionRunnerFromKind(systemTasks.createDiscoverConfiguredSshHostsSystemTaskKind()),
     },
     ...createDaemonSshTunnelRegistryEntries(),
+    ...createSshTrustedHostKeyRegistryEntries(),
     { kind: 'daemon.service.autostart.set.v1', handler: createDaemonServiceAutostartSetHandler() },
     {
       kind: 'daemon.service.status.v1',
@@ -474,6 +470,18 @@ function createRemoteSshManageHostDeps(
   };
 }
 
+/** A computer the person trusted in the App is known in the App's own file. Any other one is known to the person's own SSH, or not at all. */
+async function resolveRelayAccessKnownHosts(ssh: systemTasks.SystemTaskSshConnectionConfig) {
+  const app = resolveBootstrapSshKnownHosts(ssh, 'app');
+  if (ssh.knownHostsPath) return { knownHostsMode: app.mode, knownHostsPath: app.path };
+  const entries = systemTasks.parseKnownHostsText(await readKnownHostsText(app.path));
+  if (entries.length === 0) return { knownHostsMode: 'system' as const };
+  const { host, port } = await systemTasks.resolveSshEndpoint({ ssh });
+  const known = port && port !== 22 ? `[${host}]:${port}` : host;
+  return entries.some(entry => entry.host.split(',').includes(known))
+    ? { knownHostsMode: app.mode, knownHostsPath: app.path } : { knownHostsMode: 'system' as const };
+}
+
 function createRelayAccessDeps(overrides?: Partial<RelayAccessDeps>): RelayAccessDeps {
   const store = createRelayAccessConfigStore({
     resolveHappyHomeDir: () => resolveHappyHomeDirFromEnvironment(process.env),
@@ -488,35 +496,14 @@ function createRelayAccessDeps(overrides?: Partial<RelayAccessDeps>): RelayAcces
             : ssh.auth === 'password'
               ? { mode: 'password', password: String(ssh.password ?? '') }
               : { mode: 'agent' },
-          knownHostsMode: ssh.knownHostsPath ? 'app' : 'system',
-          knownHostsPath: ssh.knownHostsPath,
+          ...await resolveRelayAccessKnownHosts(ssh),
           remoteCommand: ['bash', '-lc', safeBashSingleQuote(remoteCommand)],
-          rejectOnNonZero: false,
           errorPrefix: `Relay access SSH command failed for ${ssh.target}`,
         });
       },
-      copyLocalFileToRemote: async ({ ssh, localPath, remotePath }) => {
-        const invocation = buildScpCommand({
-          target: ssh.target,
-          port: ssh.port,
-          auth: {
-            kind: ssh.auth,
-            identityFile: ssh.identityFile,
-            ...(ssh.auth === 'password' ? { password: ssh.password } : {}),
-          },
-          knownHosts: ssh.knownHostsPath ? { mode: 'app', path: ssh.knownHostsPath } : { mode: 'system' },
-          localPath,
-          remotePath,
-        });
-        const result = await runCommandCapture({
-          command: invocation.command,
-          args: invocation.args,
-          ...(invocation.env ? { env: invocation.env } : {}),
-        });
-        if (result.status !== 0) {
-          throw new Error(redactSshText(result.stderr || result.stdout || `SCP command failed for ${ssh.target}.`));
-        }
-      },
+      copyLocalFileToRemote: async (params) => await uploadBootstrapSshFile({
+        ...params, knownHostsMode: (await resolveRelayAccessKnownHosts(params.ssh)).knownHostsMode,
+      }),
     },
   });
 
@@ -551,8 +538,7 @@ function createRelayAccessDeps(overrides?: Partial<RelayAccessDeps>): RelayAcces
                 : ssh.auth === 'password'
                   ? { mode: 'password', password: String(ssh.password ?? '') }
                   : { mode: 'agent' },
-              knownHostsMode: ssh.knownHostsPath ? 'app' : 'system',
-              knownHostsPath: ssh.knownHostsPath,
+              ...await resolveRelayAccessKnownHosts(ssh),
               remoteCommand: ['bash', '-lc', safeBashSingleQuote(remoteCommand)],
               timeoutMs,
               rejectOnNonZero: false,

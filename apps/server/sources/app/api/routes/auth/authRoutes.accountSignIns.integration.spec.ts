@@ -1,3 +1,4 @@
+import { createTerminalPairingClaim } from "@/testkit/terminalPairingHome.testkit";
 import { createDeferred } from '@/testkit/createDeferred';
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
@@ -133,7 +134,7 @@ it.each(["plain", "e2ee", "quota"] as const)("publishes the new sign-in push wit
     }
 });
 
-it("lists and signs out only the caller's devices, closes their live access, and refuses terminal re-poll", async () => {
+it("lists and signs out only the caller's devices, closes their live access, and keeps terminal re-poll credential-free", async () => {
     async function createAccount() {
         return await db.account.create({ data: { publicKey: randomBytes(32).toString("hex"), encryptionMode: "plain" } });
     }
@@ -245,9 +246,11 @@ it("lists and signs out only the caller's devices, closes their live access, and
         await db.accountPushToken.create({ data: { accountId: own.id, token: phone } });
         const { publicKey } = box.keyPair();
         const publicKeyBase64 = encodeBase64(publicKey);
+        const { claimSecret, claimSecretHash } = createTerminalPairingClaim();
         const poll = () => app.inject({ method: "POST", url: "/v1/auth/request",
-            payload: { publicKey: publicKeyBase64, supportsV2: true } });
-        expect((await poll()).json()).toMatchObject({ state: "requested" });
+            payload: { publicKey: publicKeyBase64, supportsV2: true, claimSecretHash } });
+        const pending = await poll();
+        expect(pending.json()).toMatchObject({ state: "requested" });
         const approved = await app.inject({
             method: "POST",
             url: "/v1/auth/response",
@@ -265,7 +268,10 @@ it("lists and signs out only the caller's devices, closes their live access, and
             },
         });
         expect(approved.statusCode, approved.body).toBe(200);
-        const terminal = (await poll()).json();
+        const claim = () => app.inject({ method: "POST", url: "/v1/auth/request/claim",
+            payload: { publicKey: publicKeyBase64, claimSecret } });
+        const claimed = await claim();
+        const terminal = claimed.json();
         expect(terminal).toMatchObject({ state: "authorized", token: expect.any(String) });
         const terminalList = await request(terminal.token, "list", {});
         expect(terminalList.statusCode).toBe(200);
@@ -273,8 +279,12 @@ it("lists and signs out only the caller's devices, closes their live access, and
         expect(terminalSignIn).toMatchObject({ kind: "terminal", current: true });
         expect((await request(terminal.token, "logout", {})).statusCode).toBe(200);
         const rePoll = await poll();
-        expect(rePoll.statusCode).toBe(410);
-        expect(rePoll.json()).toEqual({ error: "consumed" });
+        expect(rePoll.statusCode).toBe(200);
+        expect(Object.keys(rePoll.json())).toEqual(["state"]);
+        expect(rePoll.json<{ state: string }>().state).toBe("authorized");
+        const reClaim = await claim();
+        expect(reClaim.statusCode).toBe(410);
+        expect(reClaim.json()).toEqual({ error: "consumed" });
         expect((await request(terminal.token, "list", {})).statusCode).toBe(401);
         await expect.poll(() => send.mock.calls.flatMap(([messages]) => messages)).toEqual([
             expect.objectContaining({ to: phone }),

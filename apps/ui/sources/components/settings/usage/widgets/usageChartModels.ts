@@ -38,6 +38,7 @@ export type UsagePlanetFamilyModels = Readonly<{
 /** Private producer over the canonical admitted Usage facts, using the same finite art models. */
 export function projectUsagePlanetFamilyModels(calendar: UsageAgentCalendar, slice: UsageQueryResultSlice | null,
   referenceMs: number, projects?: UsageProjectsModel['links']): UsagePlanetFamilyModels {
+  const period = { ...calendar.period, timeZoneOffsetMinutes: calendar.timeZoneOffsetMinutes };
   const byDate = new Map(calendar.days.map(day => [day.date, day.totals.eventCount]));
   const dates = periodDates(calendar);
   const observations = dates.map(date => ({ date, eventCount: byDate.has(date) ? byDate.get(date)!
@@ -46,7 +47,7 @@ export function projectUsagePlanetFamilyModels(calendar: UsageAgentCalendar, sli
   const streaks = resolveUsageDayStreaks({ days: observations, referenceMs, timeZoneOffsetMinutes: calendar.timeZoneOffsetMinutes,
     range: calendar.period, coverage: calendar.coverage.accounting === 'complete_for_supplied_facts' ? 'complete' : 'partial' });
   const known = observations.some(day => day.eventCount !== null);
-  const calendarArt = projectUsageCalendarArtModel({ period: { ...calendar.period, timeZoneOffsetMinutes: calendar.timeZoneOffsetMinutes },
+  const calendarArt = projectUsageCalendarArtModel({ period,
     days: observations.map((day, index) => ({ date: day.date, level: levels[index]! })),
     ...(known && streaks.currentStreakDays !== null ? { currentStreakDays: streaks.currentStreakDays } : {}),
     ...(known && streaks.longestStreakDays !== null ? { bestStreakDays: streaks.longestStreakDays } : {}),
@@ -55,7 +56,7 @@ export function projectUsagePlanetFamilyModels(calendar: UsageAgentCalendar, sli
     moons: { agents: projectUsageAgentShares(calendar, 'tokens'), periodDays: calendarArt.days.length },
     // A private Project label or allocation is not an SCM-admitted public link.
     projects: { links: projects ?? null },
-    atmosphere: calendar.coverage.busy === 'unavailable' ? null : { weeks: calendar.weeklyPeakParallel.map(week => ({
+    atmosphere: calendar.coverage.busy === 'unavailable' ? null : { period, weeks: calendar.weeklyPeakParallel.map(week => ({
       startMs: week.startMs, endMs: week.endMs, peak: week.peak, coverage: { status: week.coverage, method: 'runtime' },
     })), ...(slice?.howYouWork?.intervals ? {
       peakParallel: slice.howYouWork.intervals.maxParallel,
@@ -70,8 +71,15 @@ const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
 const METRIC_FIELDS = { tokens: 'tokens', cost: 'cost', sessions: 'sessions', busy: 'busyMs', steering: 'steeringCount', peakParallel: 'peakParallel' } as const;
 
-export function readUsageCalendarMetric(metrics: CalendarMetrics, metric: UsageChartMetric): number | null {
-  if (metric === 'cost') return metrics.cost?.amountUsd ?? null;
+type UsageChartCostUnit = Readonly<{ currency: string | null }>;
+
+/** The period's selected cost supplies the comparable unit for charts and records. */
+function readUsageCalendarCurrency(calendar: UsageAgentCalendar, metric: UsageChartMetric): string | null {
+  return metric === 'cost' ? calendar.periodSummary.totals.cost?.currency ?? null : null;
+}
+
+function readUsageCalendarMetric(metrics: CalendarMetrics, metric: UsageChartMetric, currency: string | null): number | null {
+  if (metric === 'cost') return metrics.cost && metrics.cost.currency === currency ? metrics.cost.amountUsd : null;
   return metrics[METRIC_FIELDS[metric]];
 }
 
@@ -122,11 +130,12 @@ export function projectUsageSkyModel(
   period: UsageQuery['period'],
   costTimeline?: Readonly<{ timeline: UsageAnalyticsQueryResponse['engineTimeline']; selection: UsagePageCostSelection | null }>,
   accounting?: UsageQueryResultSlice['accounting'],
-): UsageSkyModel & Readonly<{ streakLowerBound?: true }> {
+): UsageSkyModel & UsageChartCostUnit & Readonly<{ streakLowerBound?: true }> {
+  const currency = readUsageCalendarCurrency(calendar, metric);
   const byDate = new Map(calendar.days.map((bucket) => [bucket.date, bucket]));
   const dates = periodDates(calendar);
   const field = METRIC_FIELDS[metric];
-  const costByDate = metric === 'cost' && colourBy === 'leadingAgent' && costTimeline
+  const costByDate = currency !== null && colourBy === 'leadingAgent' && costTimeline?.selection?.currency === currency
     ? new Map(costTimeline.timeline?.map(bucket => [
       resolveUsageCalendarInstant(bucket.bucketStartMs, calendar.timeZoneOffsetMinutes).date,
       projectUsageTimelineCosts(bucket, costTimeline.selection, agentIdFromEngineKey).amounts,
@@ -138,7 +147,7 @@ export function projectUsageSkyModel(
   const days: UsageSkyDay[] = dates.map((date) => {
     const bucket = byDate.get(date);
     if (!bucket) return { date, state: emptyCalendarMetric(calendar, metric) === 0 ? 'inactive' : 'unknown' };
-    const value = readUsageCalendarMetric(bucket.totals, metric);
+    const value = readUsageCalendarMetric(bucket.totals, metric, currency);
     if (value === null) return { date, state: 'unknown' };
     const incomplete = isPartialUsageCalendarMetric(bucket.totals, metric);
     if (value <= 0) return incomplete ? { date, state: 'unknown' } : { date, state: 'inactive', value: 0 };
@@ -163,7 +172,7 @@ export function projectUsageSkyModel(
   // Asked for leaders but none is known: the sky draws intensity, so the model says so for its caption (USAGE-ACCEPT 1118 #19).
   const drawnColourBy = colourBy === 'leadingAgent' && days.some((day) => day.leader != null) ? 'leadingAgent' : 'intensity';
   const streak = readUsageStreak(streaks.longestStreakDays, accounting?.coverage ?? streaks.coverage);
-  return { encoding: 'amount', days, colourBy: drawnColourBy, best, current,
+  return { encoding: 'amount', currency, days, colourBy: drawnColourBy, best, current,
     ...(streak?.bound === 'at_least' ? { streakLowerBound: true } : {}) };
 }
 
@@ -226,28 +235,30 @@ function emptyCalendarMetric(calendar: UsageAgentCalendar, metric: UsageChartMet
 }
 
 /** Monday-first 7×24; the canonical owner already resolves each measure's reduction and coverage. */
-export function projectUsageWeekHours(calendar: UsageAgentCalendar, metric: UsageChartMetric): UsageWeekHourModel | null {
+export function projectUsageWeekHours(calendar: UsageAgentCalendar, metric: UsageChartMetric): (UsageWeekHourModel & UsageChartCostUnit) | null {
+  const currency = readUsageCalendarCurrency(calendar, metric);
   const empty = emptyCalendarMetric(calendar, metric);
   const grid = Array.from({ length: 7 }, () => Array.from<number | null>({ length: 24 }).fill(empty));
   const peakIneligibleCells: (readonly [weekday: number, hour: number])[] = [];
   let known = empty === 0;
   for (const bucket of calendar.weekdayHourBuckets) {
-    const value = readUsageCalendarMetric(bucket.totals, metric);
+    const value = readUsageCalendarMetric(bucket.totals, metric, currency);
     if (value !== null) known = true;
     const row = (bucket.weekday + 6) % 7;
     grid[row]![bucket.hour] = value;
     if (isPartialUsageCalendarMetric(bucket.totals, metric)) peakIneligibleCells.push([row, bucket.hour]);
   }
-  return known ? { encoding: 'amount', grid, ...(peakIneligibleCells.length ? { peakIneligibleCells } : {}) } : null;
+  return known ? { encoding: 'amount', currency, grid, ...(peakIneligibleCells.length ? { peakIneligibleCells } : {}) } : null;
 }
 
-export function projectUsageDaylight(calendar: UsageAgentCalendar, metric: UsageChartMetric, slice: UsageQueryResultSlice): UsageDaylightModel | null {
+export function projectUsageDaylight(calendar: UsageAgentCalendar, metric: UsageChartMetric, slice: UsageQueryResultSlice): (UsageDaylightModel & UsageChartCostUnit) | null {
+  const currency = readUsageCalendarCurrency(calendar, metric);
   const empty = emptyCalendarMetric(calendar, metric);
   const hours = Array.from<number | null>({ length: 24 }).fill(empty);
   const peakIneligibleHours: number[] = [];
   let known = empty === 0;
   for (const bucket of calendar.hourOfDayBuckets) {
-    const value = readUsageCalendarMetric(bucket.totals, metric);
+    const value = readUsageCalendarMetric(bucket.totals, metric, currency);
     if (value !== null) known = true;
     hours[bucket.hour] = value;
     if (isPartialUsageCalendarMetric(bucket.totals, metric)) peakIneligibleHours.push(bucket.hour);
@@ -265,7 +276,7 @@ export function projectUsageDaylight(calendar: UsageAgentCalendar, metric: Usage
     if (window && isUsageNightHour(bucket.hour, window)) nightBusy += amount;
   }
   const share = window && busyTotal !== null && busyTotal > 0 ? nightBusy / busyTotal : null;
-  return { encoding: 'amount', hours, night: window ? { fromHour: window.startHour, toHour: window.endHour, share } : null,
+  return { encoding: 'amount', currency, hours, night: window ? { fromHour: window.startHour, toHour: window.endHour, share } : null,
     ...(peakIneligibleHours.length ? { peakIneligibleHours } : {}) };
 }
 
@@ -419,20 +430,21 @@ export function projectUsageAgentShares(calendar: UsageAgentCalendar, metric: Us
 }
 
 export function projectUsageRiverModel(calendar: UsageAgentCalendar, metric: UsageChartMetric,
-  coverage?: UsageRiverModel['coverage']): UsageRiverModel | null {
+  coverage?: UsageRiverModel['coverage']): (UsageRiverModel & UsageChartCostUnit) | null {
+  const currency = readUsageCalendarCurrency(calendar, metric);
   const weeks = calendar.weeks.map(week => {
-    const total = readUsageCalendarMetric(week.totals, metric);
+    const total = readUsageCalendarMetric(week.totals, metric, currency);
     const tokenMix = calendar.weeklyAgentMix.find(mix => mix.startMs === week.startMs);
     const measuredShares = metric === 'tokens'
       ? tokenMix?.mix.map(({ agentId, share }) => ({ agentId, share })) ?? []
       : week.agents.flatMap(entry => {
-        const value = readUsageCalendarMetric(entry.metrics, metric);
+        const value = readUsageCalendarMetric(entry.metrics, metric, currency);
         return value !== null && total !== null && total > 0 ? [{ agentId: entry.agentId, share: value / total }] : [];
       });
     const shares = total !== null && (measuredShares.length || total === 0 && !coverage) ? measuredShares : null;
     return { ...projectUsageRiverWeekRange(week, calendar.timeZoneOffsetMinutes), total, shares };
   });
-  return weeks.length >= 2 ? { width: 'amount', weeks, ...(coverage ? { coverage } : {}) } : null;
+  return weeks.length >= 2 ? { width: 'amount', currency, weeks, ...(coverage ? { coverage } : {}) } : null;
 }
 
 /**
@@ -550,6 +562,7 @@ export function readUsagePersonalCalendar(slice: UsageQueryResultSlice): UsageAg
 export type UsageRecordFacts = Readonly<{
   longestStreak: Readonly<{ days: number; startDate: string; endDate: string; ongoing: boolean; bound: 'exact' | 'at_least' }> | null;
   busiestDay: Readonly<{ date: string; value: number }> | null;
+  currency: string | null;
   peakParallel: Readonly<{ date: string; count: number }> | null;
   longestClosedTurn: Readonly<{ agentId: string | null; ms: number }> | null;
   mostAgents: Readonly<{ date: string; count: number }> | null;
@@ -563,11 +576,12 @@ export function projectUsageRecordFacts(slice: UsageQueryResultSlice, metric: Us
   if (!calendar && mergedPrs === null) return null;
   const streaks = calendar ? readCalendarUsageDayStreaks(calendar, referenceMs, slice.accounting) : null;
   const streak = streaks ? readUsageStreak(streaks.longestStreakDays, slice.accounting?.coverage ?? streaks.coverage) : null;
+  const currency = calendar ? readUsageCalendarCurrency(calendar, metric) : null;
   let busiest: { date: string; value: number } | null = null;
   let peak: { date: string; count: number } | null = null;
   let most: { date: string; count: number } | null = null;
   for (const bucket of calendar?.days ?? []) {
-    const value = readUsageCalendarMetric(bucket.totals, metric);
+    const value = readUsageCalendarMetric(bucket.totals, metric, currency);
     if (value !== null && value > (busiest?.value ?? 0) && !isPartialUsageCalendarMetric(bucket.totals, metric)) {
       busiest = { date: bucket.date, value };
     }
@@ -579,6 +593,6 @@ export function projectUsageRecordFacts(slice: UsageQueryResultSlice, metric: Us
   for (const row of slice.howYouWork?.runLengths?.byAgent ?? []) for (const ms of row.durationsMs) if (ms > (longest?.ms ?? 0)) longest = { agentId: row.agentId, ms };
   return {
     longestStreak: streak && streaks?.longestRange ? { ...streak, ...streaks.longestRange } : null,
-    busiestDay: busiest, peakParallel: peak, longestClosedTurn: longest, mostAgents: most, mergedPrs,
+    busiestDay: busiest, currency, peakParallel: peak, longestClosedTurn: longest, mostAgents: most, mergedPrs,
   };
 }

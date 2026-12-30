@@ -1,8 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
 
 import { createSystemTasksRunner, type EnrollMachineFlowExecutor } from '@happier-dev/cli-common/systemTasks';
 
-import { createSetupThisComputerInteractiveTaskKind } from './setupThisComputerInteractiveKind.js';
+import { createProductionSetupThisComputerInteractiveDeps, createSetupThisComputerInteractiveTaskKind } from './setupThisComputerInteractiveKind.js';
 
 /** The CLI acquisition the executor reports: managed install path, with the command it resolved. */
 const MANAGED_CLI = { provenance: 'managed', command: '/home/tester/.happier/bin/happier' } as const;
@@ -68,6 +73,48 @@ function createFlowExecutor(invocations: string[]): EnrollMachineFlowExecutor {
 }
 
 describe('createSetupThisComputerInteractiveTaskKind', () => {
+  it.each(['stable', 'dev', 'alpha'] as const)('acquires %s CLI for This computer', async (channel) => {
+    const home = await mkdtemp(join(tmpdir(), 'happier-setup-release-'));
+    const releaseRequests: string[] = [];
+    const server = createServer((request, response) => {
+      releaseRequests.push(request.url ?? '');
+      response.writeHead(503).end('fixture stops at the release request');
+    });
+    try {
+      const listening = once(server, 'listening');
+      server.listen(0, '127.0.0.1');
+      await listening;
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected TCP release listener');
+      vi.stubEnv('NODE_ENV', 'development');
+      vi.stubEnv('HAPPIER_FIRST_PARTY_RELEASE_API_BASE_URL', `http://127.0.0.1:${address.port}`);
+      vi.stubEnv('HOME', home);
+      vi.stubEnv('USERPROFILE', home);
+      vi.stubEnv('PATH', home);
+      vi.stubEnv('HAPPIER_STACK_REPO_DIR', home);
+      vi.stubEnv('HAPPIER_HOME_DIR', join(home, 'install'));
+      vi.stubEnv('HAPPIER_FIRST_PARTY_INSTALL_HOME', join(home, 'install'));
+      const kind = createSetupThisComputerInteractiveTaskKind({
+        ...createProductionSetupThisComputerInteractiveDeps(),
+        cliChoice: undefined,
+      });
+      const taskId = `setup-${channel}`;
+      const runner = createSystemTasksRunner({ kinds: { 'setup.thisComputer.v1': kind } });
+      await runner.start({ taskId, kind: 'setup.thisComputer.v1', params: {
+        surface: 'desktop.ui', target: 'thisComputer', channel,
+        activeRelayUrl: 'https://relay.example.test', activeWebappUrl: 'https://app.example.test',
+      } });
+      await vi.waitFor(async () => expect((await runner.poll({ taskId, cursor: 0 })).result).toBeTruthy(), { timeout: 10000 });
+      const { result } = await runner.poll({ taskId, cursor: 0 });
+      expect([...new Set(releaseRequests)], JSON.stringify(result)).toEqual([expect.stringMatching(new RegExp(`/releases/tags/cli-${channel}$`))]);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      vi.unstubAllEnvs();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it('ensures the local Happier tools before running the rest of setup', async () => {
     const invocations: string[] = [];
     const kind = createSetupThisComputerInteractiveTaskKind({

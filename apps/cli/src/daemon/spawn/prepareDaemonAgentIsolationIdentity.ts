@@ -55,6 +55,8 @@ export async function prepareDaemonAgentIsolationIdentity(input: Readonly<{
         return { ok: true, ...(requesterNativeIdentity ? { requesterNativeIdentity } : {}), ...(memberIdentity ? { memberIdentity } : {}), ...(nativeIdentity ? { nativeIdentity } : {}),
             ...(payloadPlacement ? { payloadPlacement } : {}) };
     } catch (error) {
+        // An ended preparation is its own cause (a shutdown, a cancel), whatever the interrupted read reported.
+        input.signal?.throwIfAborted();
         const refusal = projectAgentIsolationLaunchRefusal(error);
         if (!refusal) throw error;
         return { ok: false, result: projectSessionRunnerLaunchAdmissionFailure(refusal)! };

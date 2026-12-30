@@ -54,8 +54,10 @@ function resolveNextApiTokenPresentationChangeAt(
 export function useApiTokenSettingsClock(
     tokens: readonly Readonly<{ createdAt: string; lastUsedAt: string | null; expiresAt: string | null }>[],
     active: boolean,
+    onTick?: (previousNowMs: number, nowMs: number) => void,
 ): number {
     const [nowMs, setNowMs] = React.useState(() => Date.now());
+    const lastObservedNowMs = React.useRef(nowMs);
     const tokensRef = React.useRef(tokens);
     tokensRef.current = tokens;
     const timingKey = tokens.map((token) => [
@@ -71,7 +73,13 @@ export function useApiTokenSettingsClock(
         let disposed = false;
         const scheduleNextChange = () => {
             const currentNowMs = Date.now();
-            setNowMs((previousNowMs) => previousNowMs === currentNowMs ? previousNowMs : currentNowMs);
+            // The first sample after becoming active again still crosses deadlines reached while hidden.
+            const previousNowMs = lastObservedNowMs.current;
+            if (previousNowMs !== currentNowMs) {
+                lastObservedNowMs.current = currentNowMs;
+                onTick?.(previousNowMs, currentNowMs);
+                setNowMs(currentNowMs);
+            }
 
             const nextAtMs = resolveNextApiTokenPresentationChangeAt(tokensRef.current, currentNowMs);
             if (nextAtMs === null || disposed) return;
@@ -83,7 +91,7 @@ export function useApiTokenSettingsClock(
             disposed = true;
             if (timeout) clearTimeout(timeout);
         };
-    }, [active, timingKey]);
+    }, [active, onTick, timingKey]);
 
     return nowMs;
 }

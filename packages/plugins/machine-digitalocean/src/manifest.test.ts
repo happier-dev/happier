@@ -306,22 +306,43 @@ describe('public digitalocean machine provisioner', () => {
     expect(runtime.requests.filter(request => request.method === 'POST')).toHaveLength(1);
   });
 
-  it.each([[403, 'forbidden', 'rejected'], [500, 'server_error', 'pending']] as const)(
-    'retains a documented POST refusal after real discovery and preserves create uncertainty (%s)', async (status, code, kind) => {
+  it.each([[403, 'forbidden', 'rejected'], [500, 'server_error', 'pending'], [202, undefined, 'pending']] as const)(
+    'retains a documented POST refusal and recovers a possibly accepted Droplet across a throttled read (%s)', async (status, code, kind) => {
       const catalog = {
         sizes: [{ slug: launch.sizeSlug, memory: 1024, vcpus: 1, disk: 25, transfer: 1, price_hourly: 0.02, regions: ['nyc3'], available: true }],
         regions: [{ slug: 'nyc3', name: 'New York 3', available: true, sizes: [launch.sizeSlug] }],
         images: [{ id: 1, name: 'Ubuntu', distribution: 'Ubuntu', regions: ['nyc3'], status: 'available', type: 'base' }], links: {},
       };
-      const runtime = await activated(catalog, 200, url => new URL(url).pathname === '/v2/droplets'
-        ? { body: { id: code, message: 'captured-private content' }, status } : { body: catalog, status: 200 });
       const managedId = 'cmvnxb7gn009mmcagisyszwlh';
+      const tag = `happier-${managedId}`;
+      let firstRecovery = true;
+      const runtime = await activated(catalog, 200, (url, method) => {
+        const path = new URL(url);
+        if (path.pathname !== '/v2/droplets') return { body: catalog, status: 200 };
+        if (method === 'POST') return { body: code ? { id: code, message: 'captured-private content' } : { droplet: {} }, status };
+        if (firstRecovery) {
+          firstRecovery = false;
+          return { body: { id: 'too_many_requests' }, status: 429 };
+        }
+        const droplets = path.searchParams.get('tag_name') === tag
+          ? [{ id: 42, name: tag, status: 'new', tags: [tag], volume_ids: [] }] : [];
+        return { body: { droplets, links: {} }, status: 200 };
+      });
       const result = exports.ROLE_SCHEMAS.acquireResult.parse(await runtime.handlers.get('acquire')!(
         { launch, managedId, bootstrapPublicKey: 'ssh-ed25519 public' }, runtime.context));
-      expect(result).toMatchObject({ kind, nativeCause: { httpStatusClass: status === 500 ? '5xx' : '4xx', code } });
+      expect(result).toMatchObject({ kind, ...(code ? { nativeCause: { httpStatusClass: status === 500 ? '5xx' : '4xx', code } } : {}) });
+      if (result.kind === 'pending') {
+        expect(result.nativeOperationRef.value).toEqual({ recoveryTag: tag });
+        const retained = { nativeOperation: result.nativeOperationRef.value };
+        const reconcile = runtime.handlers.get('reconcile')!;
+        expect(await reconcile(retained, runtime.context)).toMatchObject({
+          kind: 'pending', nativeOperationRef: result.nativeOperationRef,
+        });
+        expect(await reconcile(retained, runtime.context)).toMatchObject({ kind: 'bound', resource: { value: { dropletId: 42 } } });
+      }
       const submitted = runtime.requests.filter(request => request.method === 'POST');
       expect(submitted).toHaveLength(1);
-      expect(JSON.parse(new TextDecoder().decode(submitted[0]!.body))).toMatchObject({ name: `happier-${managedId}`, tags: [`happier-${managedId}`] });
+      expect(JSON.parse(new TextDecoder().decode(submitted[0]!.body))).toMatchObject({ name: tag, tags: [tag] });
       expect(JSON.stringify(result)).not.toContain('captured-private');
     });
 
@@ -457,6 +478,17 @@ describe('public digitalocean machine provisioner', () => {
     expect(JSON.stringify(result)).not.toContain('captured-private');
     expect(JSON.stringify(result)).not.toContain('countryCode');
     expect(JSON.stringify(result)).not.toContain('preview');
+  });
+  it('keeps the original Connected Account refusal when inspecting a recovery tag', async () => {
+    const runtime = await activated({});
+    const refusal = new PluginError({ code: 'credential_unavailable', message: 'Select a Connected Account' });
+    const context = { ...runtime.context, services: { ...runtime.context.services, connectedAccounts: {
+      ...runtime.context.services.connectedAccounts, materialize: async () => { throw refusal; },
+    } } };
+    const reconcile = runtime.handlers.get('reconcile')!;
+    await expect(reconcile({ nativeOperation: { recoveryTag: 'happier-pending-1' } }, context)).rejects.toBe(refusal);
+    expect(await reconcile({ nativeOperation: resource }, context)).toMatchObject({ kind: 'bound', resource: { value: resource } });
+    expect(runtime.requests).toEqual([]);
   });
   it.each([
     { nativeOperation: { recoveryTag: 'happier-pending-1' } },

@@ -23,7 +23,7 @@ afterEach(standardCleanup);
 it('composes one exact failed receipt through the public Action, chosen Agent and Machine, pushed finding and cold reopen', async () => {
     const { runTriageConfiguredHandoffV1 } = await import('../../../../../packages/plugins/triage/src/sessions/configuredActionRun');
     const { TriageRunConfiguredActionInputV1Schema } = await import('../../../../../packages/plugins/triage/src/actions/configuredActionRunProtocol');
-    const { TriageLinkEntryToSessionInputV1Schema } = await import('../../../../../packages/plugins/triage/src/actions/sessionLinksProtocol');
+    const { TriageLinkExistingSessionInputV1Schema } = await import('../../../../../packages/plugins/triage/src/actions/sessionLinksProtocol');
     const { createTestkitCorpusCollections } = await import('../../../../../packages/plugins/triage/src/corpus/testkit/corpusCollections.test-support');
     const { createTestkitEmptyInternalTaskSource } = await import('../../../../../packages/plugins/triage/src/corpus/testkit/internalTaskSource.test-support');
     const { createTestkitSourceSessionRelations, readTestkitSourceSessionLinks, createTestkitActionInvoker,
@@ -56,7 +56,7 @@ it('composes one exact failed receipt through the public Action, chosen Agent an
                     seededFallbackInstruction: 'Investigate the exact failure. Read its masked logs, health and code; report uncertainty and the next useful action.', delivery: 'send' },
             }] };
             if (localId === 'sessions/link-entry-v1') {
-                const link = TriageLinkEntryToSessionInputV1Schema.parse(input);
+                const link = TriageLinkExistingSessionInputV1Schema.parse(input);
                 // The Action's one-Session target is resolved by the host before the plugin writes the relation.
                 const { sessionId } = link;
                 if (typeof sessionId !== 'string') throw new Error('Expected one resolved Session target');
@@ -96,8 +96,10 @@ it('composes one exact failed receipt through the public Action, chosen Agent an
                 observedAtMs: null, freshness: 'unavailable', native: null, health: 'unknown', evidence: [] };
             throw new Error(`Unexpected deployment diagnostic: ${id}`);
         };
+    const opened: unknown[] = [];
     const executor = createActionExecutor(createActionExecutorBoundaryFixture({
         deploymentAction: deploymentTransport,
+        sessionOpen: async input => { opened.push(input); return { ok: true }; },
         resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(deploymentTransport),
         filesystemActionExecute: async ({ input, context }) => {
             expect(context.externalActionTarget).toEqual({ kind: 'machine', machineId: machine.machineId });
@@ -120,6 +122,7 @@ it('composes one exact failed receipt through the public Action, chosen Agent an
     try {
         const started = await owner.launch(subject, { actionId: 'investigate' }, { placement: { machine, workspace } });
         expect(started, JSON.stringify({ started, sessionBoundaryCalls: invoker.calls })).toMatchObject({ kind: 'started', handoff: { kind: 'sendResult', result: { status: 'accepted' } } });
+        expect(opened).toEqual([{ serverId: scope.serverId, sessionId: 'investigation' }]);
         expect(reads).toEqual([{ id: 'deployments.receipts.get', input: { serverId: scope.serverId,
             environmentId: subject.environmentId, deploymentId: subject.deploymentId, projection: 'investigation' } }]);
         expect(invoker.callsFor('session.spawn_new')[0]?.input).toMatchObject({ executionTarget: machine, agentTarget,

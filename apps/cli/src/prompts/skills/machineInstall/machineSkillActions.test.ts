@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import * as os from 'node:os';
 import { describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema, PromptLibraryRecordV1Schema, PromptLibraryRowMutationV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -15,6 +16,7 @@ import { publishServerHttpRuntimeOrigin, resolveServerHttpBaseUrl, runWithServer
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createMachineSkillActions } from './machineSkillActions';
+import { createMachineSkillActionExecutor } from './machineSkillActionExecutor';
 import { SkillFoundListResultV1Schema } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
 import { ApiMachineClient } from '@/api/apiMachine';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
@@ -23,7 +25,7 @@ import { resolveAgentSkillsCapability } from '@/agent/skills/resolveAgentSkillsC
 import { bindApiSessionSocketMock, createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import * as persistence from '@/persistence';
 import { FeaturesResponseSchema, HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol';
-import { configuration } from '@/configuration';
+import { configuration, reloadConfiguration } from '@/configuration';
 import { ApiClient } from '@/api/api';
 import { createDaemonMachineBootstrapRuntime } from '@/daemon/startup/createDaemonMachineBootstrapRuntime';
 import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
@@ -38,12 +40,14 @@ vi.mock('node:os', async importOriginal => {
   return { ...actual, homedir: vi.fn(actual.homedir) };
 });
 
+const customAcpAgentId = buildConfiguredAcpAgentSelectionV1('fixture').agentId;
+
 async function fixture(run: (fixture: Readonly<{
   service: ReturnType<typeof createMachineSkillActions>; home: string;
   credentials: persistence.StoredCredentials; base: string;
-  state: { text: string; homeIdentity: string; conflict: boolean; retireOnRead: boolean; retireOnWrite: boolean; unavailable: boolean; missingArtifact: boolean; malformedSkillHeader: boolean; unreadableNeighbour: boolean; writes: number; artifactListKinds: Array<string | null>; requests: string[] };
+  state: { text: string; attachment: Buffer | null; homeIdentity: string; conflict: boolean; retireOnRead: boolean; retireOnWrite: boolean; unavailable: boolean; missingArtifact: boolean; malformedSkillHeader: boolean; unreadableNeighbour: boolean; writes: number; artifactListKinds: Array<string | null>; requests: string[] };
   readLinks(): Extract<ReturnType<typeof PromptLibraryRecordV1Schema.parse>, { key: 'external-links' }>;
-}>) => Promise<void>) {
+}>) => Promise<void>, installedAgents: readonly string[] = ['codex']) {
   const home = mkdtempSync(join(tmpdir(), 'happier-machine-actions-'));
   const database = new DatabaseSync(':memory:');
   database.exec('CREATE TABLE rows (key TEXT PRIMARY KEY, revision INTEGER NOT NULL, record TEXT NOT NULL)');
@@ -51,12 +55,15 @@ async function fixture(run: (fixture: Readonly<{
     machineId: 'machine', serverIdentityId: 'srv_elsewhere', externalRef: { skillName: 'foreign' }, lastExternalDigest: 'untouched' };
   for (const key of PromptLibraryCatalogKeyV1Schema.options) database.prepare('INSERT INTO rows VALUES (?, 1, ?)')
     .run(key, JSON.stringify(key === 'external-links' ? { key, value: { v: 1, links: [foreign] } } : emptyPromptLibraryRecordV1(key)));
-  const state = { text: 'initial', homeIdentity: 'srv_home', conflict: false, retireOnRead: false, retireOnWrite: false, unavailable: false, missingArtifact: false, malformedSkillHeader: false, unreadableNeighbour: false, writes: 0, artifactListKinds: [] as Array<string | null>, requests: [] as string[] };
+  const state = { text: 'initial', attachment: null as Buffer | null, homeIdentity: 'srv_home', conflict: false, retireOnRead: false, retireOnWrite: false, unavailable: false, missingArtifact: false, malformedSkillHeader: false, unreadableNeighbour: false, writes: 0, artifactListKinds: [] as Array<string | null>, requests: [] as string[] };
   const artifact = () => ({ id: 'skill', ownerAccountId: 'fixture-account', access: 'owner', encryptionMode: 'plain',
     dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
     header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_bundle.v2', ...(state.malformedSkillHeader ? {} : { title: 'example' }), bundleSchemaId: 'skills.skill_md_v1' }),
     body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, createdAtMs: 1, updatedAtMs: 1, entries: [{ path: 'SKILL.md', contentKind: 'utf8', unixMode: 0o644,
-      contentBase64: Buffer.from(`---\nname: example\n---\n${state.text}`).toString('base64') }] }) }) });
+      contentBase64: Buffer.from(`---\nname: example\n---\n${state.text}`).toString('base64') },
+      ...(state.attachment ? [{ path: 'assets/data.bin', contentKind: 'binary', unixMode: 0o644,
+        contentBase64: state.attachment.toString('base64') }] : []),
+    ] }) }) });
   // Only the remote Home boundary is a fixture; real CLI codecs, catalog reads and CAS transport run beneath the service.
   const server = createServer(async (request, response) => {
     try {
@@ -108,15 +115,17 @@ async function fixture(run: (fixture: Readonly<{
   const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'fixture-account' })).toString('base64url')}.signature`,
     encryption: null, credentialProvenance: 'stored_session' as const };
   try {
-    await runWithServerHttpBaseUrl(base, async () => {
+    const localHome = { serverId: configuration.activeServerId, serverApiUrl: base };
+    await runWithServerHttpBaseUrl(localHome, async () => {
       setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1,
         loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
       const store = createCliApprovalsArtifactStore({ credentials, serverId: 'srv_home', getAccountEncryptionMode: async () => 'plain' });
       const service = createMachineSkillActions({ store: store.promptLibraryStore, readPluginSkills: store.readPluginSkills,
         target: { machineId: 'machine', serverIdentityId: 'srv_home' },
         libraryServerIdentityId: 'srv_home', homeDirectory: home, happierHomeDirectory: join(home, '.happier'),
-        agents: [{ agentId: 'claude', nativeRoots: { user: [['.claude', 'skills']] } }, { agentId: 'codex', nativeRoots: { user: [['.agents', 'skills']], plugin: [['.codex', 'plugins', 'cache', '*', '{plugin}', '*', 'skills']] } }],
-        readInstalledAgents: async () => ['codex'], nowMs: () => 1 });
+        agents: [{ agentId: 'claude', nativeRoots: { user: [['.claude', 'skills']] } }, { agentId: 'codex', nativeRoots: { user: [['.agents', 'skills']], plugin: [['.codex', 'plugins', 'cache', '*', '{plugin}', '*', 'skills']] } },
+          { agentId: customAcpAgentId, nativeRoots: resolveAgentSkillsCapability(customAcpAgentId).nativeRoots }],
+        readInstalledAgents: async () => installedAgents, nowMs: () => 1 });
       await run({ service, state, home, credentials, base, readLinks: () => {
         const row = database.prepare('SELECT record FROM rows WHERE key = ?').get('external-links')!;
         const record = PromptLibraryRecordV1Schema.parse(JSON.parse(String(row.record)));
@@ -242,7 +251,7 @@ describe('machine skill service through real Account HTTP and SQLite CAS', () =>
         .toMatchObject({ ok: false, errorCode: 'scope-retired' });
       expect(readLinks().value.links).toHaveLength(1);
       const effect = machine.createMachineSkillActionExecutor({ credentials });
-      const executor = createCliActionExecutorFromCredentials({ credentials, serverId: 'srv_home', serverApiUrl: base,
+      const executor = createCliActionExecutorFromCredentials({ credentials, serverId: configuration.activeServerId, serverIdentityId: 'srv_home', serverApiUrl: base,
         skillMachineActionExecute: effect, machineId: 'machine', readCredentials: async () => credentials,
         pluginActionExecutionOwner: 'current_process' });
       const result = await executor.execute('skills.machine.install', { skillId: 'skill', machineId: 'machine', agents: [agentId] },
@@ -266,7 +275,7 @@ describe('machine skill service through real Account HTTP and SQLite CAS', () =>
       const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot,
         serverHttpBaseUrl: base, isCurrent: async () => true });
       const scopedEffect = machine.createMachineSkillActionExecutor({ credentials, operationContext });
-      const scopedExecutor = createCliActionExecutorFromCredentials({ credentials, serverId: 'srv_home', serverApiUrl: base,
+      const scopedExecutor = createCliActionExecutorFromCredentials({ credentials, serverId: configuration.activeServerId, serverIdentityId: 'srv_home', serverApiUrl: base,
         savedSecretOperationContext: operationContext, skillMachineActionExecute: scopedEffect, machineId: 'machine',
         readCredentials: async () => credentials, pluginActionExecutionOwner: 'current_process' });
       const removed = await scopedExecutor.execute(request.actionId, request.input, { ...request.context,
@@ -321,12 +330,79 @@ describe('machine skill service through real Account HTTP and SQLite CAS', () =>
     expect((await service.uninstall({ skillId: 'skill', force: true })).results[0]?.status).toBe('removed');
     expect(readLinks().value.links.map(link => link.id)).toEqual(['foreign']); expect(state.writes).toBe(3);
   }));
+  it('tracks a native copy with an attachment larger than the export budget', async () => {
+    vi.stubEnv('HAPPIER_PROMPT_TRANSFER_JSON_MAX_BYTES', '2500000');
+    reloadConfiguration();
+    try {
+      await fixture(async ({ service, state, home, readLinks }) => {
+        const attachment = Buffer.alloc(1_900_000, 0xff);
+        state.attachment = attachment;
+        const target = join(home, '.agents/skills/example');
+
+        const installed = await service.install({ skillId: 'skill' });
+        expect(installed.results[0]?.status).toBe('installed');
+        expect(installed.row.status).toBe('updated');
+        expect(readFileSync(join(target, 'assets/data.bin')).equals(attachment)).toBe(true);
+        const receipt = readLinks().value.links.find(link => link.artifactId === 'skill');
+        expect(receipt).toMatchObject({ lastExternalDigest: installed.results[0]?.digest });
+        expect((await service.found()).items).toEqual([
+          expect.objectContaining({ path: target, digest: receipt?.lastExternalDigest, happierInstalled: true }),
+        ]);
+
+        state.text = 'updated guidance';
+        const refreshed = await service.refresh({ artifactIds: ['skill'] });
+        expect(refreshed.results[0]?.status).toBe('refreshed');
+        expect(readFileSync(join(target, 'SKILL.md'), 'utf8')).toContain(state.text);
+        expect(readFileSync(join(target, 'assets/data.bin')).equals(attachment)).toBe(true);
+        expect(readLinks().value.links.find(link => link.artifactId === 'skill')).toMatchObject({
+          id: receipt?.id,
+          lastExternalDigest: refreshed.results[0]?.digest,
+        });
+
+        const removed = await service.uninstall({ skillId: 'skill' });
+        expect(removed.results[0]?.status).toBe('removed');
+        expect(existsSync(target)).toBe(false);
+        expect(readLinks().value.links.map(link => link.id)).toEqual(['foreign']);
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      reloadConfiguration();
+    }
+  });
   it('retains actual filesystem effects when receipt CAS conflicts, without retrying', async () => fixture(async ({ service, state, home, readLinks }) => {
     state.conflict = true; const result = await service.install({ skillId: 'skill' });
     expect(result.results[0]?.status).toBe('installed'); expect(result.row.status).toBe('conflict');
     expect(existsSync(join(home, '.agents/skills/example/SKILL.md'))).toBe(true); expect(state.writes).toBe(1);
     expect(readLinks().value.links.map(link => link.id)).toEqual(['foreign']);
   }));
+  it('reports an unavailable native install for explicit and automatic selections with no user roots', async () => fixture(async ({ service, credentials, base, home, readLinks }) => {
+    const machineId = 'machine';
+    const executor = createCliActionExecutorFromCredentials({
+      credentials, serverId: configuration.activeServerId, serverIdentityId: 'srv_home', serverApiUrl: base, machineId, readCredentials: async () => credentials,
+      skillMachineActionExecute: createMachineSkillActionExecutor({ machineId, service }),
+      pluginActionExecutionOwner: 'current_process',
+    });
+    const input = { machineId, skillId: 'skill' };
+    const context = {
+      surface: 'rpc', serverId: 'srv_home', authority: 'present_user',
+      externalActionTarget: { kind: 'machine', machineId },
+    } as const;
+
+    const explicit = await executor.execute('skills.machine.install', { ...input, agents: [customAcpAgentId] }, context);
+    const automatic = await executor.execute('skills.machine.install', input, context);
+    expect([explicit, automatic]).toEqual([
+      expect.objectContaining({ ok: false, errorCode: 'no_install_roots' }),
+      expect.objectContaining({ ok: false, errorCode: 'no_install_roots' }),
+    ]);
+    expect(readLinks().value.links.map(link => link.id)).toEqual(['foreign']);
+    expect(existsSync(join(home, '.agents'))).toBe(false);
+
+    const target = join(home, '.agents/skills/example');
+    const mixed = await executor.execute('skills.machine.install', { ...input, agents: [customAcpAgentId, 'codex'] }, context);
+    expect(mixed).toMatchObject({ ok: true, result: { receipts: [{ path: target }] } });
+    expect(readFileSync(join(target, 'SKILL.md'), 'utf8')).toContain('initial');
+    expect(readLinks().value.links.map(link => link.artifactId)).toEqual(['other', 'skill']);
+  }, [customAcpAgentId]));
   it('rejects unknown Agents and retired Account authority before native writes', async () => fixture(async ({ service, state, home }) => {
     await expect(service.install({ skillId: 'skill', agents: ['unknown'] })).rejects.toMatchObject({ code: 'unknown_agent' });
     expect(existsSync(join(home, '.agents'))).toBe(false);

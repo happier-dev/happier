@@ -1,6 +1,6 @@
 import type { CreateMicSessionOptions, MicSession, MicSessionFailureKind } from './MicSession';
 import { normalizeVoiceRuntimeLevel } from '@/voice/runtime/levels/voiceRuntimeLevelStore';
-import { isPermissionDeniedMicrophoneError, resolveEndedMicrophoneKind } from '@/utils/platform/microphonePermissions';
+import { isMicrophoneUnavailableError, isPermissionDeniedMicrophoneError, rejectRefusedMicrophone, resolveEndedMicrophoneKind } from '@/utils/platform/microphonePermissions';
 import {
     createMicLifecycleInvalidation,
     joinMicAcquisition,
@@ -394,8 +394,11 @@ export function createWebMicSession(options: CreateWebMicSessionOptions = {}): M
                     attachEnvironmentListeners();
                     startLevelMetering(acquired);
                 } catch (error) {
+                    if (isMicrophoneUnavailableError(error)) {
+                        rejectRefusedMicrophone({ granted: false, unavailable: true });
+                    }
                     if (isPermissionDeniedMicrophoneError(error)) {
-                        throw new Error('mic_permission_denied');
+                        rejectRefusedMicrophone({ granted: false });
                     }
                     throw error;
                 }
@@ -458,5 +461,6 @@ export function createWebMicSession(options: CreateWebMicSessionOptions = {}): M
         },
         getStream: () => stream,
         getAudioContext: () => audioContext,
+        getCaptureInvalidation: () => lifecycleInvalidated.invalidated,
     };
 }

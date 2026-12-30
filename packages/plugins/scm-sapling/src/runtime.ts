@@ -47,7 +47,7 @@ export function runSaplingCommand(input: Readonly<{
 
 export function normalizePathspec(rawPath: string, cwd: string): { ok: true; pathspec: string } | { ok: false; error: string } {
     const selectedPath = ScmSelectedMutationPathSchema.safeParse(rawPath);
-    if (!selectedPath.success) {
+    if (!selectedPath.success || rawPath.startsWith(':')) {
         return { ok: false, error: 'Path must identify a file or subdirectory' };
     }
     const canonicalCwd = path.resolve(cwd);

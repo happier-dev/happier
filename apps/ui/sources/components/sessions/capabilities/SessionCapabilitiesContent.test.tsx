@@ -7,15 +7,22 @@ import { readSessionCapabilityOverrideV1, setSessionCapabilitySelectionItemV1 } 
 import type { SessionCapabilitiesChange } from './SessionCapabilitiesContent';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { t } from '@/text';
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
+const viewport = vi.hoisted(() => ({ os: 'web' as 'web' | 'ios' }));
 vi.mock('react-native', async () => {
   const { createReactNativeWebMock } =
     await import('@/dev/testkit/mocks/reactNative');
-  return createReactNativeWebMock();
+  return createReactNativeWebMock({
+    Platform: { get OS() { return viewport.os; } },
+    useWindowDimensions: () => viewport.os === 'ios'
+      ? { width: 390, height: 844, scale: 3, fontScale: 1 }
+      : { width: 800, height: 600, scale: 2, fontScale: 1 },
+  });
 });
 vi.mock('react-native-unistyles', async () => {
   const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
@@ -24,6 +31,7 @@ vi.mock('react-native-unistyles', async () => {
 
 afterEach(() => {
   standardCleanup();
+  viewport.os = 'web';
 });
 
 // Collect the real component graph before starting a test's renderer lifetime.
@@ -93,6 +101,8 @@ async function render(
   state: 'ready' | 'error' | 'machine_unreachable' | 'resolving' = 'ready',
   options: Readonly<{
     preview?: boolean;
+    accountPreview?: Parameters<typeof buildSessionCapabilitiesModel>[0]['accountPreview'];
+    mcpStatus?: Parameters<typeof buildSessionCapabilitiesModel>[0]['mcpStatus'];
     knownRows?: Readonly<{ skills: number; mcp: number }>;
     kind?: Parameters<typeof SessionCapabilitiesContent>[0]['kind'];
     presentation?: 'popover' | 'embedded' | 'connections';
@@ -107,6 +117,7 @@ async function render(
   const model = buildSessionCapabilitiesModel({
     view: options.preview === false ? null : view(entries),
     state,
+    ...(options.accountPreview ? { accountPreview: options.accountPreview } : {}),
     readOnly: false,
     names,
     rules: (_kind, id) => [
@@ -118,7 +129,7 @@ async function render(
         updatedAt: 1,
       },
     ],
-    mcpStatus: () => [],
+    mcpStatus: options.mcpStatus ?? (() => []),
     skillStatus: () => [],
     cost: () => ({ tokensWhenUsed: 1200 }),
   });
@@ -173,6 +184,29 @@ describe('SessionCapabilitiesContent', () => {
     const { act } = await import('react');
     await act(async () => { control!.props.onValueChange(false); });
     expect(changes).toEqual([{ kind: 'mcp_server', id: 'session-server', state: 'off' }]);
+  });
+
+  it.each(['web', 'ios'] as const)('offers sign-in recovery alongside the Connections switch on %s', async (os) => {
+    viewport.os = os;
+    const reconnect = vi.fn();
+    const { screen, changes } = await render([
+      { kind: 'mcp_server', id: 'expired', ruleOn: true, override: null },
+      { kind: 'mcp_server', id: 'healthy', ruleOn: true, override: null },
+    ], 'ready', {
+      kind: 'mcp',
+      presentation: 'connections',
+      mcpStatus: id => id === 'expired' ? [{ kind: 'signin', fix: { kind: 'sign_in', onPress: reconnect } }] : [],
+    });
+    const row = 'caps:row:mcp_server:expired';
+    const control = screen.findAll(node => node.props?.testID === `${row}:switch`
+      && typeof node.props.onValueChange === 'function')[0];
+    expect(control?.props.value).toBe(true);
+    await press(screen, `${row}:fix`);
+    expect(reconnect).toHaveBeenCalledOnce();
+    expect(changes).toEqual([]);
+    expect(screen.findAll(node => node.props?.testID === 'caps:row:mcp_server:healthy:fix')).toHaveLength(0);
+    expect(screen.findAll(node => node.props?.testID === 'caps:row:mcp_server:healthy:switch'
+      && typeof node.props.onValueChange === 'function')[0]?.props.value).toBe(true);
   });
 
   it('opens MCP settings and offers only MCP additions from the MCP section', async () => {
@@ -356,6 +390,19 @@ describe('SessionCapabilitiesContent', () => {
         (node) => node.props?.testID === 'caps:empty:skills',
       ),
     ).toHaveLength(0);
+  });
+
+  it('explains a refused Machine preview while accepting an Account Skill selection', async () => {
+    const { screen, changes } = await render(
+      [{ kind: 'skill', id: 'code-review', ruleOn: false, override: null }],
+      'error',
+      { accountPreview: { machineError: 'agent_isolation_unavailable', machineSelected: true, portableOnly: false } },
+    );
+    expect(screen.findByTestId('caps:error')).toBeNull();
+    expect(screen.getTextContent()).toContain(t('errors.agentIsolationUnavailable'));
+    await press(screen, 'caps:add');
+    await press(screen, 'caps:add:pick:skill:code-review');
+    expect(changes).toEqual([{ kind: 'skill', id: 'code-review', state: 'on' }]);
   });
 
   it('holds the groups open while the first preview loads: both headings, placeholder rows, a silent footer cost, and no empty claim', async () => {

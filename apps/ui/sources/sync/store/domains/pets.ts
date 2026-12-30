@@ -1,5 +1,6 @@
 import type { AccountPetMetadata, AccountPetLibraryStatus } from "@/sync/domains/pets/accountPetLibraryTypes";
 import type { LocalPetSourceMetadata } from "@/sync/domains/pets/localPetSourceTypes";
+import { resolveLocalPetCatalogKey } from "@/sync/domains/pets/normalizeLocalPetSources";
 import { normalizeAccountPetsById } from "@/sync/domains/pets/normalizeAccountPetLibrary";
 import {
     loadLocalPetSourcesBySourceKey,
@@ -17,7 +18,7 @@ export type PetsDomain = {
     applyAccountPets: (pets: AccountPetMetadata[]) => void;
     upsertAccountPet: (pet: AccountPetMetadata) => void;
     removeAccountPet: (petId: string) => void;
-    upsertLocalPetSources: (sources: readonly LocalPetSourceMetadata[]) => void;
+    upsertLocalPetSources: (sources: readonly LocalPetSourceMetadata[]) => readonly string[];
     removeLocalPetSource: (sourceKey: string) => void;
 };
 
@@ -60,13 +61,17 @@ export function createPetsDomain<S extends PetsDomain>({
                     accountPetsById: next,
                 };
             }),
-        upsertLocalPetSources: (sources) =>
+        upsertLocalPetSources: (sources) => {
+            const keys: string[] = [];
             set((state) => {
                 let next: Record<string, LocalPetSourceMetadata> | null = null;
                 for (const source of sources) {
-                    if (sameStrictJsonValue((next ?? state.localPetSourcesBySourceKey)[source.sourceKey], source)) continue;
+                    const catalog = next ?? state.localPetSourcesBySourceKey;
+                    const key = resolveLocalPetCatalogKey(catalog, source);
+                    keys.push(key);
+                    if (sameStrictJsonValue(catalog[key], source)) continue;
                     next ??= { ...state.localPetSourcesBySourceKey };
-                    next[source.sourceKey] = source;
+                    next[key] = source;
                 }
                 if (next === null) return state;
                 saveLocalPetSourcesBySourceKey(next);
@@ -74,7 +79,9 @@ export function createPetsDomain<S extends PetsDomain>({
                     ...state,
                     localPetSourcesBySourceKey: next,
                 };
-            }),
+            });
+            return keys;
+        },
         removeLocalPetSource: (sourceKey) =>
             set((state) => {
                 if (!Object.prototype.hasOwnProperty.call(state.localPetSourcesBySourceKey, sourceKey)) return state;

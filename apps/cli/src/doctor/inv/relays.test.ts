@@ -9,6 +9,7 @@ const { readStatusMock } = vi.hoisted(() => ({
 vi.mock('@happier-dev/cli-common/relayHost', () => ({
   createRelayHostEngine: () => ({
     readStatus: readStatusMock,
+    readLocalStatuses: (requests: Parameters<RelayHostEngine['readLocalStatuses']>[0]) => Promise.all(requests.map((request) => readStatusMock(request))),
   }),
 }));
 
@@ -34,10 +35,10 @@ describe('readDoctorRelays', () => {
       };
       await new Promise<void>((resolve) => setTimeout(resolve, delayMsById[id] ?? 1_000));
 
-      const included = id === 'stable:user' || id === 'preview:system' || id === 'dev:user';
+      const included = id === 'stable:user' || id === 'preview:system' || id === 'dev:user' || id === 'alpha:user';
       return {
-        installed: id === 'stable:user',
-        version: id === 'stable:user' ? '1.2.3' : null,
+        installed: id === 'stable:user' || id === 'alpha:user',
+        version: id === 'stable:user' ? '1.2.3' : id === 'alpha:user' ? '1.3.0-alpha.1' : null,
         service: {
           active: id === 'dev:user' ? true : null,
           enabled: id === 'preview:system' ? true : null,
@@ -63,6 +64,8 @@ describe('readDoctorRelays', () => {
       'preview:system',
       'dev:user',
       'dev:system',
+      'alpha:user',
+      'alpha:system',
     ]);
     await expect(inventoryPromise).resolves.toEqual({
       relays: [
@@ -96,6 +99,16 @@ describe('readDoctorRelays', () => {
           running: true,
           serviceEnabled: null,
         },
+        {
+          id: 'alpha:user',
+          releaseChannel: 'alpha',
+          installed: true,
+          version: '1.3.0-alpha.1',
+          relayUrl: 'http://127.0.0.1/alpha:user',
+          healthy: true,
+          running: null,
+          serviceEnabled: null,
+        },
       ],
     });
   });
@@ -126,11 +139,11 @@ describe('readDoctorRelays', () => {
       const inventoryPromise = readDoctorRelays();
       const rejectionExpectation = expect(inventoryPromise).rejects.toThrow('first probe failed');
 
-      expect(readStatusMock).toHaveBeenCalledTimes(6);
       await vi.runAllTimersAsync();
       await rejectionExpectation;
       await Promise.resolve();
 
+      expect(readStatusMock).toHaveBeenCalledTimes(8);
       expect(unhandledRejections).toEqual([]);
     } finally {
       process.off('unhandledRejection', recordUnhandledRejection);

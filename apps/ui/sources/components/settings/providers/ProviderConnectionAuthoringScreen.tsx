@@ -1,11 +1,13 @@
 import * as React from 'react';
 import { providerConnectionDetailRoute } from './collection/providerCollectionModel';
-import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
+import { useIsFocused, useIsPresented } from '@/components/appShell/workspace/destinationRoute';
 import type { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Redirect, useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useUnistyles } from 'react-native-unistyles';
 import { areProviderContributionKeysEqualV1 } from '@happier-dev/protocol/providers/contribution-identity';
 import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { ProviderEndpointUrlSyntaxSchema } from '@happier-dev/protocol/providers/endpoint-url';
+import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { findLocalProviderAddress, turnOnWhereLocalAddressCounts } from '@/providers/connection/enableMutation';
 import { parseProviderManualModelInput } from '@happier-dev/protocol/providers/manualModelInput';
 import type { DaemonProviderConnectionsDescribeResponseV1, DaemonProviderContributionAuthoringPreviewV1 } from '@happier-dev/protocol/rpc';
@@ -45,7 +47,8 @@ import { providerErrorFromRpcFailure } from '@/providers/actions/client';
 import { useServerScopedMachine } from '@/sync/domains/state/storage';
 import { isMachineVisibleForSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { useProviderCatalogForServer } from '@/sync/store/useProviderCatalog';
+import { useProviderCatalog } from '@/sync/store/useProviderCatalog';
+import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { ProviderFeatureAvailabilityNotice, useProviderFeatureAvailability } from './ProviderFeatureAvailability';
@@ -65,9 +68,13 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import { ProviderFieldRow } from './authoring/ProviderFieldRow';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
-import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 
 const EMPTY_ENDPOINT_TEMPLATES = [] as const;
+const SAVE_ENABLE_KEY = 'save:enable';
+
+function isInvalidEnteredProviderAddress(value: string) {
+    return value.trim() !== '' && !ProviderEndpointUrlSyntaxSchema.safeParse(value).success;
+}
 
 type AuthoringDescription = Readonly<{
     serverId: string | null;
@@ -121,14 +128,14 @@ function draftProbeObservationFacts(draft: CustomProviderDraft): Readonly<Record
         return {
             advanced: true,
             manualModelsText,
+            requiresApiKey: draft.requiresApiKey,
             endpoints: draft.endpoints.filter((endpoint) => endpoint.enabled).map((endpoint) => ({
                 protocol: endpoint.protocol,
                 baseUrl: endpoint.baseUrl,
                 publicHeadersText: endpoint.publicHeadersText,
                 probePathsText: endpoint.probePathsText,
                 probeParser: endpoint.probeParser,
-                requiresApiKey: endpoint.requiresApiKey,
-                ...(endpoint.requiresApiKey ? {
+                ...(draft.requiresApiKey ? {
                     credentialStyle: endpoint.credentialStyle,
                     credentialHeader: endpoint.credentialHeader,
                 } : {}),
@@ -168,11 +175,11 @@ export type ProviderConnectionAuthoringScreenProps = Readonly<{
     fixedTarget?: boolean;
     edit?: ProviderCustomConnectionEdit;
     /** Collection callers settle the same acknowledged create without a Providers jump. */
-    onCreated?: (connectionId: string) => void;
+    onCreated?: (connectionId: string, serverId: string | null) => void;
     onDiscard?: () => void;
     /** The existing authoring owner holds this buffer; collection composition supplies its fields. */
     renderManagedDeployment?: (input: Readonly<{
-        scope: AccountSettingsScope | null;
+        binding: ServerCredentialAccountScopeBinding | null;
         deployment: ProviderManagedGatewayDraft;
         declarations: NonNullable<ReturnType<typeof readProviderGatewayContributionPurposesV1>>;
         families: NonNullable<ReturnType<typeof readProviderGatewayFamilyAvailability>>;
@@ -207,12 +214,14 @@ export function useProviderConnectionEditor(
     presented = true,
     hosted = false,
 ) {
+    const routePresented = useIsPresented();
+    const shown = presented && routePresented;
     const router = useRouter();
     const navigation = useNavigation();
     const { theme } = useUnistyles();
     const { enabled, presentation: availabilityPresentation } = useProviderFeatureAvailability();
     // Managed gateway drafts author slots/placement, never Saved Secret credentials.
-    const savedSecretCatalog = useSavedSecretCatalog(!presented || props.managedDeployment ? { scope: null } : undefined);
+    const savedSecretCatalog = useSavedSecretCatalog(!shown || props.managedDeployment ? { scope: null } : undefined);
     const providerTarget = useProviderSettingsTarget({
         rows: props.renderManagedDeployment ? 'choices' : undefined,
         initialTarget: props.initialTarget,
@@ -228,14 +237,14 @@ export function useProviderConnectionEditor(
     const targetMachineName = useServerScopedMachine(serverId, machineId, selectVisibleMachineSentenceName);
     // Route seeds belong to the selected target, whose identity exists before
     // its credential/presence resolution can admit machine execution.
-    const candidateMachineId = props.managedDeployment ? null : providerTarget.selection.selectedTarget?.machineId ?? null;
-    const { describeProviderConnections, probeProviderDraft, accountScope: { resolution } } = useProviderActionClient(serverId, accountAddressAvailable ? undefined : null);
+    const candidateMachineId = props.managedDeployment ? null : providerTarget.connectionRouteTarget.machine?.machineId ?? null;
+    const { describeProviderConnections, probeProviderDraft, accountScope: { resolution, binding } } = useProviderActionClient(serverId, accountAddressAvailable ? undefined : null);
     const addressedScope = accountAddressAvailable && resolution.kind === 'bound' ? resolution.scope : null;
     const focused = useIsFocused() && presented;
     // A preview the Machine refuses describes no Provider, so one only the Machine declares needs its list to show its form.
     const [machineListNeeded, setMachineListNeeded] = React.useState(false);
     // Built-in drafts already receive the Machine facts in their exact preview response.
-    const query = useProviderConnections({ enabled: enabled && accountAddressAvailable, active: focused, machineId, serverId,
+    const query = useProviderConnections({ enabled: enabled && accountAddressAvailable, active: shown, machineId, serverId,
         machineConnectionChecks: !props.contributionKey || Boolean(props.managedDeployment) || machineListNeeded });
     const refreshConnections = React.useCallback(async (scope?: ProviderConnectionRefreshScope): Promise<void> => {
         await query.refresh(scope);
@@ -246,6 +255,9 @@ export function useProviderConnectionEditor(
         initiatingLifetime: accountAddressAvailable ? undefined : null,
         refresh: refreshConnections,
     });
+    const mountedRef = useMountedRef();
+    const savedEndpointEnableFailed = mutation.errorKey === SAVE_ENABLE_KEY;
+    const savedEndpointEnablePending = mutation.isPending(SAVE_ENABLE_KEY);
     const connectionId = React.useRef(props.edit?.connectionId ?? `pc_${randomUUID()}`).current;
     const [draft, setDraft] = React.useState<CustomProviderDraft>(() => props.edit?.initialDraft ?? createCustomProviderDraft('openai-responses'));
     const [secretId, setSecretId] = React.useState<string | null>(null);
@@ -268,6 +280,7 @@ export function useProviderConnectionEditor(
     const [contextWindowError, setContextWindowError] = React.useState<string | null>(null);
     const [selectedCandidateId, setSelectedCandidateId] = React.useState<string | null>(props.candidateId ?? null);
     const [contributionDisplayName, setContributionDisplayName] = React.useState<string | null>(props.displayName ?? null);
+    const connectionName = contributionDisplayName?.trim() || null;
     const initialManagedDeployment = React.useRef<ProviderManagedGatewayDraft | null>(props.managedDeployment ?? null);
     const [managedDeployment, setManagedDeployment] = React.useState(initialManagedDeployment.current);
     const managed = managedDeployment !== null;
@@ -345,10 +358,16 @@ export function useProviderConnectionEditor(
     const contributionEndpointPublicHeaders = endpointDraft.publicHeaders;
     const contributionEndpointOverrides = endpointDraft.overrides;
     const endpointEditPending = endpointDraft.unsettledBaseUrls.size > 0;
+    const invalidContributionEndpoints = React.useMemo(() => new Set(contributionEndpointOverrides
+        .filter(({ baseUrl }) => baseUrl !== undefined && isInvalidEnteredProviderAddress(baseUrl))
+        .map(({ endpointTemplateId }) => endpointTemplateId)), [contributionEndpointOverrides]);
+    const invalidCustomEndpoints = React.useMemo(() => new Set(draft.advanced ? draft.endpoints
+        .filter(({ enabled, baseUrl }) => enabled && isInvalidEnteredProviderAddress(baseUrl))
+        .map(({ protocol }) => protocol) : []), [draft.advanced, draft.endpoints]);
+    const customBaseUrlInvalid = !draft.advanced && isInvalidEnteredProviderAddress(draft.baseUrl);
+    const invalidAddress = invalidContributionEndpoints.size > 0 || invalidCustomEndpoints.size > 0 || customBaseUrlInvalid;
     const contributionEndpointOverridesKey = JSON.stringify(contributionEndpointOverrides);
-    const draftRequiresApiKey = draft.advanced
-        ? draft.endpoints.some((endpoint) => endpoint.enabled && endpoint.requiresApiKey)
-        : draft.requiresApiKey;
+    const draftRequiresApiKey = draft.requiresApiKey;
     const draftHasProbe = draft.advanced
         ? draft.endpoints.some((endpoint) => endpoint.enabled && customProviderAdvancedEndpointHasProbe(endpoint))
         : draft.catalog === 'probe';
@@ -519,12 +538,13 @@ export function useProviderConnectionEditor(
     React.useEffect(() => {
         const generation = authoringPreviewGenerationRef.current + 1;
         authoringPreviewGenerationRef.current = generation;
-        if (!focused) {
+        if (!shown) {
             setAuthoringPreviewLoading(false);
             return;
         }
-        if (!accountStillCurrent() || !enabled || !props.contributionKey || managed) {
-            setAuthoringDescription(null);
+        if (!accountStillCurrent() || !enabled || !props.contributionKey || managed || invalidAddress) {
+            // The described fields stay while an address among them is being corrected.
+            if (!invalidAddress) setAuthoringDescription(null);
             setAuthoringPreview(null);
             setAuthoringPreviewError(null);
             setAuthoringPreviewLoading(false);
@@ -541,7 +561,7 @@ export function useProviderConnectionEditor(
             authoringPreview: {
                 connectionId,
                 contributionKey: props.contributionKey,
-                displayName: contributionDisplayName,
+                displayName: connectionName,
                 selectedCandidateId,
                 endpointOverrides: contributionEndpointOverrides,
             },
@@ -570,7 +590,7 @@ export function useProviderConnectionEditor(
             authoringPreviewGenerationRef.current += 1;
             controller.abort();
         };
-    }, [accountLifetime, accountStillCurrent, describeProviderConnections, authoringPreviewRefreshNonce, bundledDefinition, connectionId, contributionDisplayName === null, contributionEndpointOverridesKey, enabled, focused, managed, previewDefinition, previewMachineId, props.contributionKey, selectedCandidateId, serverId]);
+    }, [accountLifetime, accountStillCurrent, describeProviderConnections, authoringPreviewRefreshNonce, bundledDefinition, connectionId, connectionName === null, contributionEndpointOverridesKey, enabled, shown, invalidAddress, managed, previewDefinition, previewMachineId, props.contributionKey, selectedCandidateId, serverId]);
     const retryAuthoringPreview = React.useCallback(async (): Promise<void> => {
         if (!accountStillCurrent()) return;
         setAuthoringPreviewRefreshNonce((current) => current + 1);
@@ -578,13 +598,13 @@ export function useProviderConnectionEditor(
 
     const pickSecret = React.useCallback(() => {
         if (!accountStillCurrent() || !selectedTargetServerMatchesActiveAccount) return;
-        void presentConnectSheet({ intent: 'link', service: { kind: 'key', keyKind: 'apiKey', suggestedName: contributionDisplayName?.trim() || contribution?.name || draft.name.trim() || t('settingsProviders.authoring.apiKey') }, scope: addressedScope, ...(props.contributionKey ? { bindingTarget: { kind: 'provider', contributionKey: props.contributionKey, slot: 'apiKey' } } : {}), ...(secretId ? { current: secretId } : {}) }).then(result => {
+        void presentConnectSheet({ intent: 'link', service: { kind: 'key', keyKind: 'apiKey', suggestedName: connectionName || contribution?.name || draft.name.trim() || t('settingsProviders.authoring.apiKey') }, scope: addressedScope, ...(props.contributionKey ? { bindingTarget: { kind: 'provider', contributionKey: props.contributionKey, slot: 'apiKey' } } : {}), ...(secretId ? { current: secretId } : {}) }).then(result => {
             if (result.kind === 'dismissed' || !accountStillCurrent()) return;
             setSecretId(result.secretRef);
             setInvalidField((current) => current === 'apiKey' ? null : current);
             setLocalError((current) => current === 'provider_secret_missing' ? null : current);
         });
-    }, [accountStillCurrent, addressedScope, contribution?.name, contributionDisplayName, draft.name, props.contributionKey, secretId, selectedTargetServerMatchesActiveAccount]);
+    }, [accountStillCurrent, addressedScope, contribution?.name, connectionName, draft.name, props.contributionKey, secretId, selectedTargetServerMatchesActiveAccount]);
 
     const reviewConnectionDraft = React.useCallback(() => {
         if (!accountStillCurrent()) return;
@@ -598,18 +618,93 @@ export function useProviderConnectionEditor(
         if (!accountStillCurrent()) return;
         isDirtyRef.current = false;
         ignoreUnsavedGuardRef.current = true;
-        if (!props.edit && props.onCreated) props.onCreated(savedConnectionId);
+        if (!props.edit && props.onCreated) props.onCreated(savedConnectionId, serverId);
         else router.replace(providerConnectionDetailRoute(savedConnectionId, {
-            machine: providerTarget.selection.selectedTarget ?? undefined,
+            ...providerTarget.connectionRouteTarget,
             connected: !props.edit && Boolean(props.contributionKey),
         }) as never);
-    }, [accountStillCurrent, props.contributionKey, props.edit, props.onCreated, providerTarget.selection.selectedTarget, router]);
+    }, [accountStillCurrent, props.contributionKey, props.edit, props.onCreated, providerTarget.connectionRouteTarget, router, serverId]);
     const reviewCurrentState = React.useCallback(() => {
         if (mutation.error?.connectionId) openSavedConnection(mutation.error.connectionId);
     }, [mutation.error, openSavedConnection]);
 
+    const canValidateDraft = React.useCallback(() => accountStillCurrent() && !endpointEditPending, [accountStillCurrent, endpointEditPending]);
+    const validateDraft = React.useCallback((reportErrors: boolean) => {
+        if (invalidAddress) return null;
+        const previewCredential = managed ? null : authoringPreview?.credential ?? contribution?.credential ?? null;
+        const contributionSecretId = effectiveSecretId;
+        const manualModels = parseProviderManualModelInput(draft.manualModelsText);
+        let contextWindowTokens: number | undefined;
+        let template: ReturnType<typeof buildCustomProviderTemplate> | null = null;
+        if (props.contributionKey) {
+            if (managed ? !managedCanCreate : authoringPreview?.status !== 'resolved') return null;
+            if (previewCredential?.required && !contributionSecretId) {
+                if (reportErrors) {
+                    setLocalError('provider_secret_missing');
+                }
+                return null;
+            }
+        } else {
+            if (!draft.name.trim()) {
+                if (reportErrors) {
+                    setInvalidField('name');
+                    setLocalError('provider_connection_invalid');
+                    nameFieldRef.current?.focus();
+                }
+                return null;
+            }
+            if (!draft.advanced && !draft.baseUrl.trim()) {
+                if (reportErrors) {
+                    setInvalidField('baseUrl');
+                    setLocalError('provider_connection_invalid');
+                    baseUrlFieldRef.current?.focus();
+                }
+                return null;
+            }
+            if (manualModels.rejected.length > 0) {
+                if (reportErrors) {
+                    setManualModelsError(t('settingsProviders.models.invalidModelIds', {
+                        ids: manualModels.rejected.map(entry => entry.value).join(', '),
+                    }));
+                    manualModelsFieldRef.current?.focus();
+                }
+                return null;
+            }
+            if (!props.edit) {
+                const contextWindow = parseProviderModelContextWindow(draft.manualContextWindowText);
+                if (!contextWindow.success) {
+                    if (reportErrors) {
+                        setContextWindowError(t('settingsProviders.models.outputAllowanceInvalid'));
+                        contextWindowFieldRef.current?.focus();
+                    }
+                    return null;
+                }
+                contextWindowTokens = contextWindow.data;
+            }
+            try { template = buildCustomProviderTemplate(draft); }
+            catch {
+                if (reportErrors) {
+                    setLocalError('provider_connection_invalid');
+                }
+                return null;
+            }
+            if (draftRequiresApiKey && !contributionSecretId && !props.edit) {
+                if (reportErrors) {
+                    setInvalidField('apiKey');
+                    setLocalError('provider_secret_missing');
+                    apiKeyControlRef.current?.focus?.();
+                }
+                return null;
+            }
+        }
+        return { contributionSecretId, contextWindowTokens, manualModels, template };
+    }, [authoringPreview, contribution?.credential, draft, draftRequiresApiKey, effectiveSecretId, invalidAddress, managed, managedCanCreate, props.contributionKey, props.edit]);
+    const saveBlocked = savedEndpointEnableFailed || savedEndpointEnablePending;
+    const canSave = React.useCallback(() => !saveBlocked && canValidateDraft() && validateDraft(false) !== null,
+        [canValidateDraft, saveBlocked, validateDraft]);
+
     const executeSave = React.useCallback(async (signal: AbortSignal): Promise<boolean> => {
-        if (!accountStillCurrent() || signal.aborted || endpointEditPending) return false;
+        if (!canValidateDraft() || signal.aborted) return false;
         probeGenerationRef.current += 1;
         pendingProbe.current?.abort();
         pendingProbe.current = null;
@@ -619,58 +714,9 @@ export function useProviderConnectionEditor(
         setManualModelsError(null);
         setContextWindowError(null);
         setInvalidField(null);
-        const previewCredential = managed ? null : authoringPreview?.credential ?? contribution?.credential ?? null;
-        const contributionSecretId = effectiveSecretId;
-        const manualModels = parseProviderManualModelInput(draft.manualModelsText);
-        let contextWindowTokens: number | undefined;
-        let template: ReturnType<typeof buildCustomProviderTemplate> | null = null;
-        if (props.contributionKey) {
-            if (managed ? !managedCanCreate : authoringPreview?.status !== 'resolved') return false;
-            if (previewCredential?.required && !contributionSecretId) {
-                setLocalError('provider_secret_missing');
-                return false;
-            }
-        } else {
-            if (!draft.name.trim()) {
-                setInvalidField('name');
-                setLocalError('provider_connection_invalid');
-                nameFieldRef.current?.focus();
-                return false;
-            }
-            if (!draft.advanced && !draft.baseUrl.trim()) {
-                setInvalidField('baseUrl');
-                setLocalError('provider_connection_invalid');
-                baseUrlFieldRef.current?.focus();
-                return false;
-            }
-            if (manualModels.rejected.length > 0) {
-                setManualModelsError(t('settingsProviders.models.invalidModelIds', {
-                    ids: manualModels.rejected.map(entry => entry.value).join(', '),
-                }));
-                manualModelsFieldRef.current?.focus();
-                return false;
-            }
-            if (!props.edit) {
-                const contextWindow = parseProviderModelContextWindow(draft.manualContextWindowText);
-                if (!contextWindow.success) {
-                    setContextWindowError(t('settingsProviders.models.outputAllowanceInvalid'));
-                    contextWindowFieldRef.current?.focus();
-                    return false;
-                }
-                contextWindowTokens = contextWindow.data;
-            }
-            try { template = buildCustomProviderTemplate(draft); }
-            catch {
-                setLocalError('provider_connection_invalid');
-                return false;
-            }
-            if (draftRequiresApiKey && !contributionSecretId && !props.edit) {
-                setInvalidField('apiKey');
-                setLocalError('provider_secret_missing');
-                apiKeyControlRef.current?.focus?.();
-                return false;
-            }
-        }
+        const validated = validateDraft(true);
+        if (!validated) return false;
+        const { contributionSecretId, contextWindowTokens, manualModels, template } = validated;
         try {
             if (props.edit) {
                 // The connection's own update owner: same identity, its bindings and manual models kept.
@@ -678,18 +724,24 @@ export function useProviderConnectionEditor(
                     connectionId,
                     expectedRevision: props.edit.expectedRevision,
                     template: template!,
+                    ...(template!.name !== props.edit.initialDraft.name ? { displayName: template!.name } : {}),
                 }, 'save');
                 if (!accountStillCurrent() || signal.aborted || result?.status !== 'success' || result.action !== 'update') return false;
-                await turnOnWhereLocalAddressCounts({ run: mutation.run, machineId, saved: result.connection,
-                    previousAddresses: draftAddresses(props.edit.initialDraft) });
-                if (!accountStillCurrent() || signal.aborted) return false;
-                openSavedConnection(connectionId);
-                return true;
+                return await turnOnWhereLocalAddressCounts({
+                    run: mutation.run,
+                    machineId: candidateMachineId,
+                    saved: result.connection,
+                    previousAddresses: draftAddresses(props.edit.initialDraft),
+                    key: SAVE_ENABLE_KEY,
+                    onSuccess: () => {
+                        if (mountedRef.current && !signal.aborted) openSavedConnection(connectionId);
+                    },
+                });
             }
             let savedConnectionId: string | null;
             if (managedDeployment && managedChoice?.status === 'selected') {
                 savedConnectionId = await createProviderGateway({ run: mutation.run, contribution: managedChoice.contribution,
-                    connectionId, machineId, displayName: contributionDisplayName, configuration: managedDeployment, key: 'save' });
+                    connectionId, machineId, displayName: connectionName, configuration: managedDeployment, key: 'save' });
             } else {
                 const request = props.contributionKey ? (() => {
                     if (authoringPreview?.status !== 'resolved') return null;
@@ -697,7 +749,7 @@ export function useProviderConnectionEditor(
                         action: 'createContribution' as const,
                         ...(machineId ? { machineId } : {}), connectionId, contributionKey: props.contributionKey,
                         // One step (PA1): a provider someone just connected is simply on.
-                        displayName: contributionDisplayName, savedSecretId: contributionSecretId, enable: true,
+                        displayName: connectionName, savedSecretId: contributionSecretId, enable: true,
                         authoringReview: {
                             candidateId: authoringPreview.candidateId,
                             fingerprint: authoringPreview.fingerprint,
@@ -728,10 +780,11 @@ export function useProviderConnectionEditor(
             if (accountStillCurrent() && !signal.aborted) setLocalError('provider_connection_invalid');
         }
         return false;
-    }, [accountStillCurrent, authoringPreview, connectionId, contribution?.credential, contribution?.name, contributionDisplayName, contributionEndpointOverrides, draft, draftRequiresApiKey, effectiveSecretId, enableAfterSaving, endpointEditPending, machineId, managed, managedCanCreate, managedChoice, managedDeployment, mutation, openSavedConnection, props.contributionKey, props.edit]);
+    }, [accountStillCurrent, authoringPreview, canValidateDraft, candidateMachineId, connectionId, connectionName, contributionEndpointOverrides, draft.manualReasoningEffortLevels, draftRequiresApiKey, enableAfterSaving, machineId, managedChoice, managedDeployment, mountedRef, mutation, openSavedConnection, props.contributionKey, props.edit, validateDraft]);
     const save = React.useCallback((): Promise<boolean> => {
         if (!accountStillCurrent()) return Promise.resolve(false);
         if (saveOperation.current?.promise) return saveOperation.current.promise;
+        if (saveBlocked) return Promise.resolve(false);
         const operation = { promise: null as Promise<boolean> | null, controller: new AbortController() };
         saveOperation.current = operation;
         setSaveInProgress(true);
@@ -741,20 +794,20 @@ export function useProviderConnectionEditor(
             setSaveInProgress(false);
         });
         return operation.promise;
-    }, [accountStillCurrent, executeSave]);
+    }, [accountStillCurrent, executeSave, saveBlocked]);
 
     const chooseAuthoringCandidate = React.useCallback((candidateId: string) => {
         const candidate = currentDescription?.discoveryCandidates.find((entry) => entry.candidateId === candidateId);
         if (!accountStillCurrent()) return;
         let displayName = contributionDisplayName;
-        if (candidate?.connection.status === 'requires_named_connection' && !displayName?.trim()) {
+        if (candidate?.connection.status === 'requires_named_connection' && connectionName === null) {
             displayName = t('settingsProviders.local.defaultConnectionName', {
                 provider: candidate.providerName,
             });
         }
         setContributionDisplayName(displayName);
         setSelectedCandidateId(candidateId);
-    }, [accountStillCurrent, contributionDisplayName, currentDescription?.discoveryCandidates]);
+    }, [accountStillCurrent, connectionName, contributionDisplayName, currentDescription?.discoveryCandidates]);
 
     const testDraft = React.useCallback(async () => {
         // Re-resolve immediately before the probe so a draft is never tested
@@ -815,11 +868,11 @@ export function useProviderConnectionEditor(
             title: t('common.discardChanges'),
             message: t('settingsProviders.authoring.unsavedDescription'),
             discardText: t('common.discard'),
-            saveText: t('common.save'),
+            ...(canSave() ? { saveText: t('common.save') } : {}),
             keepEditingText: t('common.keepEditing'),
         });
         return accountStillCurrent() ? decision : 'keepEditing';
-    }, [accountStillCurrent]);
+    }, [accountStillCurrent, canSave]);
     const continueNavigation = React.useCallback((action: unknown) => {
         if (!accountStillCurrent()) return;
         if (action) (navigation as { dispatch?: (value: unknown) => void } | null)?.dispatch?.(action);
@@ -844,13 +897,13 @@ export function useProviderConnectionEditor(
     })), []);
     const leaveDraft = React.useCallback(() => {
         if (!accountStillCurrent()) return;
-        discardAuthoringDraft();
+        // The page's or the dialog's own guard asks first and clears the draft on Discard.
         const result = runGuardedNavigation(() => {
             if (props.onDiscard) props.onDiscard();
             else router.replace('/(app)/settings/providers' as never);
         });
         if (result !== true) fireAndForget(result, { tag: 'ProviderConnectionAuthoringScreen.discard' });
-    }, [accountStillCurrent, discardAuthoringDraft, props.onDiscard, router]);
+    }, [accountStillCurrent, props.onDiscard, router]);
     // While Connect or Save waits for its approval the page says so and reopens that approval; the
     // request's continuation then lands on the saved provider.
     const pendingApprovalHref = mutation.pendingApproval?.href;
@@ -869,10 +922,11 @@ export function useProviderConnectionEditor(
     React.useEffect(() => hosted ? undefined : () => publishProviderDraftTitle(''), [hosted, publishProviderDraftTitle]);
     const retryMutation = React.useCallback(async (): Promise<void> => {
         if (!accountStillCurrent() || !mutation.retry) return;
-        await save();
-    }, [accountStillCurrent, mutation.retry, save]);
+        if (savedEndpointEnableFailed) await mutation.retry();
+        else await save();
+    }, [accountStillCurrent, mutation.retry, save, savedEndpointEnableFailed]);
 
-    return { dirtyRef: isDirtyRef, discard: discardAuthoringDraft, save, render };
+    return { dirtyRef: isDirtyRef, discard: discardAuthoringDraft, canSave, save, render };
 
     function render() {
     // A custom endpoint is tested on one computer before it is saved; its editor keeps that scope.
@@ -936,11 +990,11 @@ export function useProviderConnectionEditor(
                 )}
                 gatewayDraft={managedDeployment ? {
                     // The draft is called what its row in the column says, the name it will be saved under.
-                    title: contributionDisplayName?.trim() || t('settingsProvidersCollection.gateway.mainGatewayName'),
+                    title: connectionName || t('settingsProvidersCollection.gateway.mainGatewayName'),
                     ready: managedCanCreate,
                     // While the families load, Create waits without a reason; the reason is for a loaded draft.
                     ...(managedReady && !managedCanCreate ? { blockedReason: t('settingsProvidersCollection.gateway.createNeedsAccount') } : {}),
-                    fields: props.renderManagedDeployment?.({ scope: addressedScope, deployment: managedDeployment,
+                    fields: props.renderManagedDeployment?.({ binding: accountAddressAvailable ? binding : null, deployment: managedDeployment,
                         declarations: managedPurposes, families: managedFamilies, modelRoles: managedModelRoles, machines: providerTarget.machineRows,
                         disabled: saveInProgress || !managedReady, onChange: next => {
                             if (accountStillCurrent()) setManagedDeployment(next);
@@ -963,14 +1017,16 @@ export function useProviderConnectionEditor(
                     ? null : configuredContribution?.provenance ?? null)}
 
                 keyUrl={contribution?.credential?.keyUrl}
+                websiteUrl={contribution?.websiteUrl}
                 previewCredential={previewCredential}
                 endpointTemplates={managed ? [] : contributionEndpointTemplates}
                 endpointValues={contributionEndpointValues}
+                invalidEndpointIds={invalidContributionEndpoints}
                 endpointPublicHeaders={contributionEndpointPublicHeaders}
                 secretSelected={selectedSecretObservation?.status === 'present'}
                 selectedSecretName={selectedSecretObservation?.status === 'present' ? selectedSecretObservation.name : null}
                 savedSecretSelectionEnabled={selectedTargetServerMatchesActiveAccount}
-                preview={endpointEditPending ? null : authoringPreview}
+                preview={endpointEditPending || invalidAddress ? null : authoringPreview}
                 previewLoading={authoringPreviewLoading}
                 savePending={saveInProgress}
                 pendingApproval={pendingApproval}
@@ -1014,10 +1070,11 @@ export function useProviderConnectionEditor(
                 presets,
                 presetOpen,
                 invalidField,
+                baseUrlInvalid: customBaseUrlInvalid,
+                invalidEndpointProtocols: invalidCustomEndpoints,
                 localEndpoint,
                 enableAfterSaving,
                 editing: props.edit !== undefined,
-                draftRequiresApiKey,
                 secretSelected: selectedSecretObservation?.status === 'present',
                 selectedSecretName: selectedSecretObservation?.status === 'present' ? selectedSecretObservation.name : null,
                 savedSecretSelectionEnabled: selectedTargetServerMatchesActiveAccount,
@@ -1025,7 +1082,9 @@ export function useProviderConnectionEditor(
                 contextWindowError,
                 draftHasProbe,
                 probeState,
-                savePending: saveInProgress,
+                savePending: saveInProgress || savedEndpointEnablePending,
+                savedEndpointEnableFailed,
+                savedEndpointEnablePending,
                 pendingApproval,
                 error: displayError,
                 errorRetry: displayErrorRetry,
@@ -1074,7 +1133,7 @@ export function useProviderConnectionEditor(
                     if (accountStillCurrent()) setEnableAfterSaving(enable);
                 },
                 onPickSecret: pickSecret,
-                onReviewConnection: reviewConnectionDraft,
+                onReviewConnection: savedEndpointEnableFailed ? () => openSavedConnection(connectionId) : reviewConnectionDraft,
                 onReviewCurrentState: reviewCurrentState,
                 onTest: () => { void testDraft(); },
                 onSave: () => { void save(); },
@@ -1091,23 +1150,32 @@ export function useProviderConnectionEditor(
  * not custom) opens its detail instead.
  */
 export function ProviderCustomConnectionEditScreen(props: Readonly<{ connectionId: string }>) {
-    const { serverId, selection } = useProviderSettingsTarget();
-    const catalog = useProviderCatalogForServer(serverId);
+    const { accountServerId, connectionRouteTarget } = useProviderSettingsTarget();
+    const scopeBinding = useServerCredentialAccountScopeBinding(accountServerId);
+    const scope = scopeBinding.binding?.scope ?? null;
+    const catalog = useProviderCatalog(scope);
     const saved = catalog?.data?.connections.find((connection) => connection.id === props.connectionId) ?? null;
-    const editRef = React.useRef<ProviderCustomConnectionEdit | 'unsupported' | null>(null);
+    const editorKey = JSON.stringify([scope?.serverId, scope?.accountId, props.connectionId]);
+    const editRef = React.useRef<{ key: string; edit: ProviderCustomConnectionEdit | 'unsupported' | null }>({
+        key: editorKey, edit: null,
+    });
+    if (editRef.current.key !== editorKey) editRef.current = { key: editorKey, edit: null };
+    const captured = editRef.current;
     // Loaded without this connection (removed, or another Account's target): its detail page explains.
-    if (editRef.current === null && !saved && catalog?.data) editRef.current = 'unsupported';
-    if (editRef.current === null && saved) {
+    if (captured.edit === null && !saved && catalog?.data) captured.edit = 'unsupported';
+    if (captured.edit === null && saved) {
         const initialDraft = saved.source.kind === 'custom' ? createCustomProviderDraftFromTemplate(saved.source.template) : null;
-        editRef.current = initialDraft
-            ? { connectionId: saved.id, expectedRevision: saved.revision, initialDraft,
+        captured.edit = initialDraft
+            ? { connectionId: saved.id, expectedRevision: saved.revision, initialDraft: { ...initialDraft, name: saved.displayName },
                 onForAllMachines: catalog?.data?.accountGrants.some((grant) => grant.connectionId === saved.id) === true }
             : 'unsupported';
     }
-    const edit = editRef.current;
-    if (edit === 'unsupported') return <Redirect href={providerConnectionDetailRoute(props.connectionId, {
-        machine: selection.selectedTarget ?? undefined,
-    }) as never} />;
+    const edit = captured.edit;
+    if (edit === 'unsupported') return <Redirect href={providerConnectionDetailRoute(props.connectionId, connectionRouteTarget) as never} />;
     if (edit === null) return <ItemList testID="settings-provider-edit-loading">{null}</ItemList>;
-    return <ProviderConnectionAuthoringScreen edit={edit} />;
+    return (
+        <ServerCredentialAccountScopeBindingProvider serverId={accountServerId} state={scopeBinding}>
+            <ProviderConnectionAuthoringScreen key={editorKey} edit={edit} />
+        </ServerCredentialAccountScopeBindingProvider>
+    );
 }

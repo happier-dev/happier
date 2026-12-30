@@ -19,15 +19,22 @@ export type DatabaseReadRoleFailure = Readonly<{
 }>;
 
 /** The password is returned only to the binding owner for private storage. */
-export type DatabaseReadRoleSetupResult = Readonly<{ ok: true; password: string }> | DatabaseReadRoleFailure;
+export type DatabaseReadRoleSetupResult = Readonly<{ ok: true; password: string; omittedSchemas?: readonly string[] }> | DatabaseReadRoleFailure;
+export type DatabaseReadRoleLogin = Readonly<{ username: string; password: string }>;
+export type DatabaseReadRoleExactSetupResult = Readonly<{ ok: true; omittedSchemas?: readonly string[] }>
+    | (DatabaseReadRoleFailure & Readonly<{ effectAttempted?: false }>);
 export type DatabaseReadRoleVerificationResult = Readonly<{ ok: true }> | DatabaseReadRoleFailure;
+
+type DatabaseReadRoleRetirementOptions = Readonly<{ remove?: true }>;
 
 export type DatabaseReadRoleConnection = Readonly<{
     prepareReadRole(role: string, signal?: AbortSignal): Promise<DatabaseReadRolePlan>;
     setupReadRole(plan: DatabaseReadRolePlan, signal?: AbortSignal): Promise<DatabaseReadRoleSetupResult>;
+    /** Creates or verifies the binding owner's private login without returning its credentials. */
+    setupExactReadRole(plan: DatabaseReadRolePlan, login: DatabaseReadRoleLogin, signal?: AbortSignal): Promise<DatabaseReadRoleExactSetupResult>;
     verifyReadRole(signal?: AbortSignal): Promise<DatabaseReadRoleVerificationResult>;
-    /** Disables a login this owner created; the database refuses it from the next connection. */
-    retireReadRole(role: string, signal?: AbortSignal): Promise<DatabaseReadRoleVerificationResult>;
+    /** Retires a managed login for new connections. MySQL removes it when a fresh password must be set on replacement. */
+    retireReadRole(role: string, signal?: AbortSignal, options?: DatabaseReadRoleRetirementOptions): Promise<DatabaseReadRoleVerificationResult>;
 }>;
 
 type PlanInput = Readonly<{ database: string; role: string }> & (
@@ -41,6 +48,11 @@ const deriveKeys = promisify(pbkdf2);
 const readRolePrefix = 'happier_ro_';
 const readRoleRandomBytes = 8;
 const readRoleName = new RegExp(`^${readRolePrefix}[a-f0-9]{${readRoleRandomBytes * 2}}$`, 'u');
+
+export function validDatabaseReadRolePassword(password: string): boolean {
+    // The App's base64url password can be quoted safely in MySQL account syntax and cannot be changed by SCRAM SASLprep.
+    return /^[A-Za-z0-9_-]+$/u.test(password);
+}
 
 export function generateDatabaseReadRoleName(): string {
     return `${readRolePrefix}${randomBytes(readRoleRandomBytes).toString('hex')}`;
@@ -100,10 +112,18 @@ export function planDatabaseReadRoleSetup(input: PlanInput): DatabaseReadRolePla
     ] };
 }
 
-/** Only a role this owner named can be retired; its grants stay so an audit can still see what it could read. */
-export function planDatabaseReadRoleRetirement(engine: DatabaseReadRolePlan['engine'], role: string): string {
+/** Only a role this owner named can be retired. Disable it in place where exact setup can replace its password. */
+export function planDatabaseReadRoleRetirement(engine: DatabaseReadRolePlan['engine'], role: string,
+    options?: DatabaseReadRoleRetirementOptions): string {
     if (!readRoleName.test(role)) throw new DatabaseReadRoleError(readRoleFailure('database_read_role_invalid'));
-    return engine === 'mysql' ? `ALTER USER ${mysqlReadRoleAccount(role)} ACCOUNT LOCK` : `ALTER ROLE ${quotePostgresqlIdentifier(role)} NOLOGIN`;
+    if (engine === 'postgresql') return `ALTER ROLE ${quotePostgresqlIdentifier(role)} NOLOGIN`;
+    const account = mysqlReadRoleAccount(role);
+    return options?.remove === true ? `DROP USER IF EXISTS ${account}` : `ALTER USER ${account} ACCOUNT LOCK`;
+}
+
+// Used only for a role accepted by the planner and verified to have its intended grants.
+export function postgresqlReadRoleRestoration(role: string): string {
+    return `ALTER ROLE ${quotePostgresqlIdentifier(role)} LOGIN PASSWORD ${passwordPlaceholder}`;
 }
 
 export function matchesDatabaseReadRolePlan(reviewed: DatabaseReadRolePlan, current: DatabaseReadRolePlan): boolean {
@@ -112,20 +132,23 @@ export function matchesDatabaseReadRolePlan(reviewed: DatabaseReadRolePlan, curr
         && current.statements.every((statement, index) => statement === reviewed.statements[index]);
 }
 
-export async function postgresqlReadRolePassword(serverVerified: boolean): Promise<Readonly<{
+export async function postgresqlReadRolePassword(serverVerified: boolean, password = randomBytes(32).toString('base64url')): Promise<Readonly<{
     password: string;
     /** Runs before `statement`, in its transaction. */
     prepare?: Readonly<{ text: string; values: string[] }>;
     statement(reviewed: string): string;
 }>> {
-    const password = randomBytes(32).toString('base64url');
     // Neon refuses a password that arrives as a verifier, so a verified server hashes it itself.
     // Bound rather than written into CREATE ROLE, whose text pg_stat_statements keeps.
     if (serverVerified) return {
         password,
         prepare: { text: `SELECT pg_catalog.set_config('password_encryption', 'scram-sha-256', true), pg_catalog.set_config('${passwordSetting}', $1, true)`, values: [password] },
+        // Re-raise the SQLSTATE without the expanded CREATE or ALTER statement in its error context.
         statement: reviewed => `DO $happier$ BEGIN EXECUTE pg_catalog.format($create$${
-            reviewed.replace(passwordPlaceholder, '%L')}$create$, pg_catalog.current_setting('${passwordSetting}')); END $happier$`,
+            reviewed.replace(passwordPlaceholder, '%L')}$create$, pg_catalog.current_setting('${passwordSetting}'));
+            EXCEPTION WHEN query_canceled OR assert_failure OR OTHERS THEN
+                RAISE EXCEPTION USING ERRCODE = SQLSTATE, MESSAGE = 'Could not set up the database read role';
+            END $happier$`,
     };
     // A server whose identity isn't verified only ever receives the verifier.
     // Base64url is ASCII, so applying SCRAM's SASLprep normalization would leave the password unchanged.

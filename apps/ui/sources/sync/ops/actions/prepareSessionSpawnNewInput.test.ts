@@ -2,9 +2,14 @@ import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { describe, expect, it } from 'vitest';
 import { buildManagedSessionDefaultsContext, resolveManagedSessionDefaults } from '@happier-dev/protocol/teams/managedDefaults';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/selection/v1';
 import { projectSessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { buildNewSessionAuthoringDraftFromResolvedInputs, buildSessionSpawnNewInputV2FromAuthoringDraft } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
 import { ExternalActionRequesterInvocationV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { readProjectTitle } from '@/sync/domains/workspaces/projectGroupDisplay';
+import { prepareSessionStartActionInvocationV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
+import { buildCrewArtifactHeaderV1, CrewArtifactV1Schema } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createUiPrepareSessionSpawnNewInput } from './prepareSessionSpawnNewInput';
 
 const projectAgent = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
@@ -12,7 +17,7 @@ const authoredAgent = { kind: 'agent', identity: { pluginId: 'happier.agent.clau
 const executionTarget = { serverId: 'home', machineId: 'selected' };
 const projectTarget = { serverId: 'home', machineId: 'project-machine' };
 const work = { id: 'work', label: 'Work', models: [], legs: [
-    { group: { service: { pluginId: 'test.provider', localId: 'first' }, groupId: 'one' } },
+    { group: { service: { pluginId: 'test.provider', localId: 'first' }, groupId: 'one' }, fallback: { agentTarget: projectAgent, modelId: 'fallback' } },
     { group: { service: { pluginId: 'test.provider', localId: 'second' }, groupId: 'two' } },
 ] };
 
@@ -41,6 +46,22 @@ describe('UI Session authoring preparation', () => {
         expect(prepared.input.executionTarget).toEqual(executionTarget);
         expect(prepared.input.agentTarget).toEqual(multiProviderPoolId === null ? projectAgent : undefined);
         expect(prepared.input.multiProviderPoolId).toBe(multiProviderPoolId);
+    });
+
+    it.each([undefined, 'mapped'] as const)('captures the implicit pool only when the authored model %s has a route', async modelId => {
+        const { fallback: _fallback, ...leg } = work.legs[0]!;
+        const pool = { ...work, legs: [leg], models: [[{ agentTarget: authoredAgent, modelId: 'mapped' }]] };
+        const prepare = createUiPrepareSessionSpawnNewInput({
+            readSettings: async () => ({ ...settingsDefaults, defaultMultiProviderPoolIdV1: 'work', multiProviderPoolsV1: [pool] }),
+            createLoader: () => ({ readSource: async () => { throw new Error('No Source was requested'); } }),
+            resolveDefaultAgentTarget: async () => projectAgent,
+        });
+        const prepared = await prepare({
+            executionTarget, directory: { kind: 'path', path: '/repo' },
+            ...(modelId ? { modelSelectionInput: { modelId, updatedAt: 1 } } : {}),
+        }, { surface: 'ui' });
+        expect(prepared.defaults).toMatchObject({ multiProviderPool: modelId ? pool : null });
+        expect(prepared.input.agentTarget).toEqual(modelId ? undefined : projectAgent);
     });
 
     it('preserves an omitted Agent when captured Project defaults coexist with an Account default pool', async () => {
@@ -76,6 +97,31 @@ describe('UI Session authoring preparation', () => {
         expect(prepared.input.primaryTeamId).toBe('requester-team');
     });
 
+    it('sends No primary Team with a Team grant and the separately captured defaults', async () => {
+        const teamId = 'requester-team';
+        const approvalProfileId = 'team-approval';
+        const grants = [{ subject: { kind: 'team' as const, teamId }, accessLevel: 'view' as const, canApprovePermissions: false }];
+        const draft = buildNewSessionAuthoringDraftFromResolvedInputs({
+            executionTarget: { kind: 'machine', target: executionTarget },
+            directory: '/repo', prompt: 'Start', agentTarget: authoredAgent, connectedServices: null,
+            access: { grants }, primaryTeamId: null,
+        });
+        const input = buildSessionSpawnNewInputV2FromAuthoringDraft({
+            draft, creationKey: 'no-primary-team', permissionMode: 'default', configurationUpdatedAtMs: 1,
+        });
+        const request = projectSessionSpawnNewActionAuthoringInputV2(input);
+        expect.soft(request.primaryTeamId).toBeNull();
+        const unexpectedRead = async (): Promise<never> => { throw new Error('Captured defaults must not reread'); };
+        const prepare = createUiPrepareSessionSpawnNewInput({ readSettings: unexpectedRead, createLoader: () => ({ readSource: unexpectedRead }) });
+        const context = buildManagedSessionDefaultsContext({ primaryTeamId: null, sharedTeamIds: [teamId],
+            team: { id: teamId, policy: { managedDefaults: { team: { approvalProfileId }, groups: {} } } } });
+        const prepared = await prepare(request, {
+            surface: 'ui', sessionCreationDefaults: { context, authoredChoices: { executionTarget } },
+        });
+        expect(prepared.defaults.context).toMatchObject({ primaryTeamId: teamId, teamDefaults: { team: { approvalProfileId } } });
+        expect(prepared.input).toMatchObject({ primaryTeamId: null, initialAccess: { grants } });
+    });
+
     it.each([false, true])('preserves typed optional defaults notes without refusing authored creation, captured=%s', async captured => {
         const failure = { ok: false as const, errorCode: 'defaults_unavailable', error: 'defaults_unavailable', effectAttempted: false };
         const unexpectedRead = async (): Promise<never> => { throw new Error('captured defaults must not reread'); };
@@ -94,16 +140,61 @@ describe('UI Session authoring preparation', () => {
         const unexpectedRead = async (): Promise<never> => { throw new Error('captured Project defaults must not reread'); };
         const prepare = createUiPrepareSessionSpawnNewInput({ readSettings: unexpectedRead,
             createLoader: () => ({ readSource: unexpectedRead }), readDefaultSubagentsCrewId: () => 'account-list',
+            readProjectTitle: project => readProjectTitle({ workspaceRefs: [
+                { id: 'checkout', serverId: 'home', machineId: 'selected', rootPath: '/home/ana/code/storefront', projectKey: 'web', createdAtMs: 1 },
+            ], organizations: [] }, project),
         });
-        const prepared = await prepare({ executionTarget, agentTarget: authoredAgent, directory: { kind: 'path', path: '/repo' },
+        let defaultSubagentsList: unknown;
+        await prepare({ executionTarget, agentTarget: authoredAgent, directory: { kind: 'path', path: '/repo' },
             projectContext: { projectRef: { serverId: executionTarget.serverId, projectKey: 'web' } },
         }, { surface: 'ui', sessionCreationDefaults: {
             context: buildManagedSessionDefaultsContext({ personalDefaultsRow: { subagentsCrewId: projectList } }),
             authoredChoices: { executionTarget, agentTarget: authoredAgent },
-        } });
-        expect(prepared.defaultSubagentsList).toEqual(projectList
-            ? { crewId: projectList, source: { kind: 'project_personal' } }
+        } }, undefined, undefined, readList => { defaultSubagentsList = readList(); });
+        expect(await defaultSubagentsList).toEqual(projectList
+            ? { crewId: projectList, source: { kind: 'project_personal', name: 'storefront' } }
             : { crewId: 'account-list', source: { kind: 'account' } });
+    });
+
+    it('opens the applicable Project roster once while the independent Agent lookup is pending', async () => {
+        const agentEntered = createDeferred<void>();
+        const agentResult = createDeferred<typeof authoredAgent>();
+        const reads: string[] = [];
+        const crew = CrewArtifactV1Schema.parse({ name: 'Release crew', members: [
+            { rowId: 'check', label: 'Checker', as: 'subagent', job: 'Check the release' },
+        ] });
+        const prepare = createUiPrepareSessionSpawnNewInput({
+            readSettings: async () => { throw new Error('Captured defaults already include their inputs'); },
+            createLoader: () => ({ readSource: async () => { throw new Error('Captured Project defaults already include their inputs'); } }),
+            readDefaultSubagentsCrewId: () => 'account-list',
+            resolveDefaultAgentTarget: () => {
+                agentEntered.resolve();
+                return agentResult.promise;
+            },
+        });
+        const start = prepareSessionStartActionInvocationV1(prepare, {
+            executionTarget, directory: { kind: 'path', path: '/repo' },
+            projectContext: { projectRef: { serverId: executionTarget.serverId, projectKey: 'web' } },
+        }, { surface: 'ui', sessionCreationDefaults: {
+            context: buildManagedSessionDefaultsContext({ personalDefaultsRow: { subagentsCrewId: 'project-list' } }),
+            authoredChoices: { executionTarget },
+        } }, { artifactAction: async ({ input }) => {
+            const artifactId = (input as { artifactId: string }).artifactId;
+            reads.push(artifactId);
+            return { artifact: { artifactId, ownerAccountId: 'account', access: 'view', publicAudience: 'none',
+                header: buildCrewArtifactHeaderV1(crew), body: JSON.stringify(crew),
+                revision: { headerVersion: 1, bodyVersion: 1 }, seq: 1, createdAt: 1, updatedAt: 1 } };
+        } });
+        await Promise.race([agentEntered.promise, start]);
+        const whileAgentWasPending = [...reads];
+        agentResult.resolve(authoredAgent);
+        const admitted = await start;
+        expect(whileAgentWasPending).toEqual(['project-list']);
+        expect(reads).toEqual(['project-list']);
+        expect(admitted.input.agentTarget).toEqual(authoredAgent);
+        expect(admitted.context.admittedSessionRolesV1?.crew).toMatchObject({
+            source: { kind: 'project_personal' }, rows: crew.members,
+        });
     });
 
     it('applies the controller approval profile to fresh Cloud and preserves retained defaults', async () => {
@@ -136,7 +227,9 @@ describe('UI Session authoring preparation', () => {
         }, { surface: 'ui' });
         const retained = await prepare({
             ...base, configuration: { ...configuration, providerSessionResume: { ...selection, providerSessionId: 'thread-8' } },
-        }, { surface: 'ui' });
+        }, { surface: 'ui' }, undefined, undefined, () => {
+            throw new Error('A retained Session must not open a roster from current defaults');
+        });
 
         expect(fresh.defaults.context.memberDefaults?.approvalProfileId).toBe('cloud-controller-approval');
         expect(fresh.input.configuration?.providerEnvironment).toEqual({ selection: { savedEnvironmentId: 'environment-5' } });
@@ -189,7 +282,7 @@ describe('UI Session authoring preparation', () => {
         ['the start names its own Agent', { agentTarget: projectAgent }, undefined, undefined],
     ] as const)('starts the Agent used last with the model used last: %s', async (_case, authored, homeModel, expected) => {
         const key = buildBackendTargetKeyV2(projectAgent);
-        const model = (modelId: string, providerConnectionId: string | null) => ({ v: 1 as const, updatedAt: 1,
+        const model = (modelId: string, providerConnectionId: string | null) => SessionModelSelectionV1Schema.parse({ v: 1, updatedAt: 1,
             ref: { agentTargetKey: key, providerConnectionId, modelId } });
         const unexpectedRead = async (): Promise<never> => { throw new Error('captured defaults must not reread'); };
         const prepare = createUiPrepareSessionSpawnNewInput({ readSettings: unexpectedRead, createLoader: () => ({ readSource: unexpectedRead }),
@@ -213,7 +306,7 @@ describe('UI Session authoring preparation', () => {
         } } as const;
         const draft = buildNewSessionAuthoringDraftFromResolvedInputs({
             executionTarget: { kind: 'machine', target: executionTarget },
-            directory: '/project/checkout', prompt: 'Build this app', agentTarget: muse, modelSelection,
+            directory: '/project/checkout', prompt: 'Build this app', agentTarget: muse, modelSelection, connectedServices: null,
         });
         const input = buildSessionSpawnNewInputV2FromAuthoringDraft({
             draft, creationKey: 'project-build-first-send', permissionMode: 'default',
@@ -224,24 +317,25 @@ describe('UI Session authoring preparation', () => {
             readSettings: unexpectedRead, createLoader: () => ({ readSource: unexpectedRead }),
             resolveDefaultAgentTarget: async () => projectAgent,
         });
-        // Project ready authors exact placement and the prompt. Muse is the
-        // composer's effective Agent from the personal connected-account preference,
-        // while the Home default names another Agent and its own model.
+        // The composer selected Muse. The Account fallback would select another Agent, which has its own Home model default.
         const homeModel = { v: 1, updatedAt: 1, ref: { agentTargetKey: buildBackendTargetKeyV2(projectAgent),
             providerConnectionId: null, modelId: 'gpt-default' } } as const;
-        const context = buildManagedSessionDefaultsContext({ home: { defaultAgentTarget: projectAgent,
+        const context = buildManagedSessionDefaultsContext({ home: {
             modelByAgentTargetKey: { [buildBackendTargetKeyV2(projectAgent)]: homeModel } } });
         const prepared = await prepare(projectSessionSpawnNewActionAuthoringInputV2(input), { surface: 'ui', sessionCreationDefaults: {
             context, authoredChoices: { executionTarget },
         } });
         expect(prepared.input).toMatchObject({ agentTarget: muse, modelSelection,
             initialInput: { text: 'Build this app' } });
-        expect(prepared.input.modelSelection?.ref.agentTargetKey).toBe(buildBackendTargetKeyV2(prepared.input.agentTarget));
+        const preparedAgent = prepared.input.agentTarget;
+        if (!preparedAgent) throw new Error('Expected the prepared start to select an Agent');
+        const preparedAgentKey = buildBackendTargetKeyV2(preparedAgent);
+        expect(prepared.input.modelSelection?.ref.agentTargetKey).toBe(preparedAgentKey);
         // The receiving Machine resolves model defaults from these choices; they must key by Muse too.
         const machineDecision = resolveManagedSessionDefaults({ ...prepared.defaults.context,
-            agentTargetKey: buildBackendTargetKeyV2(prepared.input.agentTarget),
+            agentTargetKey: preparedAgentKey,
             explicitChoices: { defaultAgentTarget: prepared.defaults.authoredChoices.agentTarget,
-                modelByAgentTargetKey: { [buildBackendTargetKeyV2(prepared.input.agentTarget)]: modelSelection } } });
+                modelByAgentTargetKey: { [preparedAgentKey]: modelSelection } } });
         expect(machineDecision.model.value?.ref.agentTargetKey).toBe(buildBackendTargetKeyV2(muse));
     });
 

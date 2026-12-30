@@ -18,7 +18,7 @@ export interface MachineVitalsMinuteCountersV1 {
     monotonicMs: number;
     cpu: { busy: number; total: number } | null;
     containerCpu?: { usageUsec: number; effectiveCores: number };
-    network: { interfaceIds: string[]; rxBytes: number; txBytes: number } | null;
+    network: Readonly<Record<string, number>> | null;
     swap?: { in: number; out: number };
 }
 

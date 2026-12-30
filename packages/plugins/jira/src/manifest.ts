@@ -82,7 +82,7 @@ export const JIRA_PLUGIN = definePlugin({
             descriptor: { v: 1, purpose: JIRA_ACCOUNT_PURPOSE, sortFields: Array.from(JIRA_SORT_COLUMNS.keys()), displayName: 'Jira', settingsPageId: 'jira-sources',
                 scopeUnit: { singularLabel: 'Project', pluralLabel: 'Projects', pluralLabelKey: 'plugins.jira.kind.projects' },
                 kinds: [{ id: 'issue', workflowSubject: 'issue', displayName: 'Issue', displayNameKey: 'plugins.jira.kind.issue', pluralDisplayName: 'Issues', pluralDisplayNameKey: 'plugins.jira.settings.issues',
-                    task: true, taskCapabilities: { completedScan: true, createFields: JIRA_TASK_FIELDS, editFields: JIRA_TASK_FIELDS },
+                    task: true, versionedEdits: true, taskCapabilities: { completedScan: true, createFields: JIRA_TASK_FIELDS, editFields: JIRA_TASK_FIELDS },
                     detailTabs: [{ kind: 'shared', id: 'overview' }] }] },
             operations: {
                 listCreationPlaces: sources.operations.listCreationPlaces.bind(JIRA_ACTIONS.listCreationPlaces),

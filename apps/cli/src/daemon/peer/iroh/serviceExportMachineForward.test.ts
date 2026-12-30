@@ -1,7 +1,8 @@
 import { once } from 'node:events';
-import { createServer, connect, type Socket } from 'node:net';
+import { createServer, connect, Socket } from 'node:net';
 import tweetnacl from 'tweetnacl';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { createDeferred } from '@/testkit/async/deferred';
 import { createDirectRouteGrantSigningInputV2, type DirectRouteGrantRequestV2 } from '@happier-dev/protocol';
 import type { TcpTunnelServiceExportBindingV1 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantScopesV1';
 import { startPeerMediationLoopbackServer } from '../mediation/loopback/server';
@@ -21,7 +22,7 @@ async function readAll(socket: Socket): Promise<Buffer> {
 }
 
 describe('Machine service export forward', () => {
-  it.each(['privacy', 'commitment mismatch', 'binary and recovery'] as const)('protects service export %s through the real inner HTTP owner', async mode => {
+  it.each(['privacy', 'commitment mismatch', 'binary and recovery', 'concurrent responses'] as const)('protects service export %s through the real inner HTTP owner', async mode => {
     const sockets = new Set<Socket>();
     const destination = createServer({ allowHalfOpen: true }, socket => {
       sockets.add(socket);
@@ -50,6 +51,7 @@ describe('Machine service export forward', () => {
     let target = await startTarget();
     let carrierClosed = 0;
     let carrierEndpoint = targetEndpoint;
+    let expectedRemoteEndpointId: string | null | undefined;
     let grantAccountId = accountId;
     let grants = 0;
     let homeRequest = "";
@@ -58,7 +60,7 @@ describe('Machine service export forward', () => {
         // Native Iroh is the external boundary. The real inner HTTP/WebSocket server and frame owners remain live.
         openHttpTunnel: async () => ({ localPort: Number(new URL(target.url).port), localCapability: 'c'.repeat(64),
           remoteEndpointId: carrierEndpoint, observedPath: 'relay', close: async () => { carrierClosed++; } }) },
-      readTargetMachine: async () => ({ id: targetId, operationProtocolCapabilitiesRevision: 1,
+      readTargetMachine: async () => ({ id: targetId, expectedRemoteEndpointId, operationProtocolCapabilitiesRevision: 1,
         operationProtocolCapabilities: { irohMachineEndpoint: { protocolVersions: [1], endpointId: targetEndpoint } } }),
       mintGrant: async (request: DirectRouteGrantRequestV2) => {
         grants++;
@@ -87,6 +89,50 @@ describe('Machine service export forward', () => {
           allowedPorts: [binding.destination.port], serviceExport: { commitment: expect.stringMatching(/^sha256:[0-9a-f]{64}$/u) } });
         return;
       }
+      if (mode === 'concurrent responses') {
+        const slow = connect({ host: forward.host, port: forward.port, allowHalfOpen: true });
+        sockets.add(slow);
+        await once(slow, 'connect');
+        const slowPort = slow.localPort;
+        const slowResponse = readAll(slow);
+        const firstWrite = createDeferred();
+        const releaseWrite = createDeferred();
+        const socketWrite = Socket.prototype.write;
+        const writes = vi.spyOn(Socket.prototype, 'write').mockImplementation(function (
+          this: Socket,
+          data: string | Uint8Array,
+          encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void),
+          callback?: (error?: Error | null) => void,
+        ) {
+          if (this.remotePort === slowPort && typeof encodingOrCallback === 'function') {
+            return socketWrite.call(this, data, undefined, error => {
+              firstWrite.resolve();
+              void releaseWrite.promise.then(() => encodingOrCallback(error));
+            });
+          }
+          return typeof encodingOrCallback === 'function'
+            ? socketWrite.call(this, data, undefined, encodingOrCallback)
+            : socketWrite.call(this, data, encodingOrCallback, callback);
+        });
+        try {
+          slow.end('slow response');
+          await firstWrite.promise;
+          const fast = connect({ host: forward.host, port: forward.port, allowHalfOpen: true });
+          sockets.add(fast);
+          let fastResponse: Buffer | undefined;
+          const completed = readAll(fast).then(value => { fastResponse = value; });
+          fast.end('fast response');
+          await vi.waitFor(() => expect(fastResponse).toEqual(Buffer.from('fast response').reverse()));
+          releaseWrite.resolve();
+          expect(await slowResponse).toEqual(Buffer.from('slow response').reverse());
+          await completed;
+          expect(grants).toBe(1);
+        } finally {
+          releaseWrite.resolve();
+          writes.mockRestore();
+        }
+        return;
+      }
       expect(forward.host).toBe('127.0.0.1');
       expect(forward.observedPath).toBe('relay');
       const values = [Buffer.from([0, 255, 128, 1]), Buffer.alloc(256 * 1024, 17)];
@@ -113,6 +159,14 @@ describe('Machine service export forward', () => {
       await expect(acquire({ targetMachineId: targetId, serviceExport: binding })).rejects.toMatchObject({ code: 'handshake_account_mismatch' });
       expect(carrierClosed).toBe(2);
       grantAccountId = accountId;
+      for (const publishedEndpoint of ['c'.repeat(64), null]) {
+        expectedRemoteEndpointId = publishedEndpoint;
+        await expect(acquire({ targetMachineId: targetId, serviceExport: binding }).then(async created => {
+          await created.close();
+        })).rejects.toMatchObject({ code: 'transport_identity_mismatch' });
+        expect(carrierClosed).toBe(2);
+      }
+      expectedRemoteEndpointId = targetEndpoint;
       const recovered = await acquire({ targetMachineId: targetId, serviceExport: binding, preferredListenPort: forward.port });
       try {
         expect(recovered.port).toBe(forward.port);
@@ -136,6 +190,7 @@ describe('Machine service export forward', () => {
         const clientClosed = once(failedClient, 'close');
         failedClient.end(Buffer.from('first real dial'));
         await clientClosed;
+        expect(failures).toEqual(['tcp_connect_failed']);
         expect(recoveries).toBe(0);
         const oldResponse = readAll(oldClient);
         oldClient.end(Buffer.from('older connected client'));
@@ -152,6 +207,17 @@ describe('Machine service export forward', () => {
         expect(await recoveredResponse).toEqual(Buffer.from('actual recovered client').reverse());
         recoveredClient.destroy();
         expect(recoveries).toBe(1);
+        const resettingDestinationAccepted = new Promise<Socket>(resolve => destination.once('connection', resolve));
+        const resettingClient = connect({ host: unavailableDestination.host, port: unavailableDestination.port });
+        sockets.add(resettingClient);
+        const resettingClientClosed = once(resettingClient, 'close');
+        const resettingDestination = await resettingDestinationAccepted;
+        const resettingDestinationReceived = once(resettingDestination, 'data');
+        resettingClient.write(Buffer.from([41]));
+        expect(await resettingDestinationReceived).toEqual([Buffer.from([41])]);
+        resettingDestination.resetAndDestroy();
+        await resettingClientClosed;
+        expect(failures).toEqual(['tcp_connect_failed']);
         await unavailableDestination.close();
         await target.stop();
         target = await startTarget();

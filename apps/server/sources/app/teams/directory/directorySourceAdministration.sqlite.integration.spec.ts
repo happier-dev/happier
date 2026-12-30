@@ -19,7 +19,7 @@ import {
     syncDirectorySourceForActor,
 } from "./directorySourceAdministration";
 import { deriveWorkosDirectoryExternalSourceKey } from "./directorySourceBinding";
-import { registerEnterpriseIdentitySyncNudge } from "./runtime/directorySyncWake";
+import { subscribeHomeWorkerWake } from "@/app/workers/homeWorkerWake";
 import {
     createGitHubAppRegistrationConfigV1,
     encryptGitHubAppRegistrationSecretsV1,
@@ -953,7 +953,7 @@ describe("directory source administration", () => {
     it("coalesces sync, fences pause/resume, and removes the source-owned lifetime atomically", async () => {
         const f = await createFixture();
         const nudge = vi.fn();
-        const unregisterNudge = registerEnterpriseIdentitySyncNudge(nudge);
+        const unregisterNudge = subscribeHomeWorkerWake("directory", nudge, false);
 
         const setupProvider = await db.identityProviderInstance.create({
             data: {

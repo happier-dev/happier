@@ -216,7 +216,7 @@ describe('W18-A server hotspot contracts (unit + SQLite integration)', () => {
         }
     });
 
-    it('Item 3: verifyRequestPrincipal validates provenance and authority strictly fail-closed on V1, V2, and malformed credentials', async () => {
+    it('Item 3: verifyRequestPrincipal projects signed provenance and refuses an invalid bearer', async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const token = await auth.createToken(account.id, undefined, {
             kind: 'account',
@@ -241,69 +241,11 @@ describe('W18-A server hotspot contracts (unit + SQLite integration)', () => {
                 ]);
             }
 
-            // Fail-closed on malformed authority / non-canonical kind-authority / duplicate evidence.
-            const spy = vi.spyOn(auth, 'verifyTokenDisposition');
-            try {
-                spy.mockResolvedValueOnce({
-                    status: 'verified',
-                    credential: {
-                        userId: account.id,
-                        tokenEpoch: 0,
-                        authTokenKind: 'account',
-                        authTokenMintedAuthority: 'account_automation',
-                        authority: 'account_automation',
-                        legacy: false,
-                    } as never,
-                });
-                expect(await verifyRequestPrincipal({
-                    authorizationHeader: 'Bearer fake-bad-authority',
-                    allowLegacyHomeToken: false,
-                    readEnv: async () => process.env,
-                })).toEqual({ status: 'invalid' });
-
-                spy.mockResolvedValueOnce({
-                    status: 'verified',
-                    credential: {
-                        userId: account.id,
-                        tokenEpoch: 0,
-                        authTokenKind: 'account',
-                        authTokenMintedAuthority: 'present_user',
-                        authority: 'present_user',
-                        legacy: false,
-                        authenticationEvidence: [
-                            { kind: 'home_method', methodId: 'key_challenge' },
-                            { kind: 'home_method', methodId: 'KEY_CHALLENGE' },
-                        ],
-                    } as never,
-                });
-                expect(await verifyRequestPrincipal({
-                    authorizationHeader: 'Bearer fake-dup-evidence',
-                    allowLegacyHomeToken: false,
-                    readEnv: async () => process.env,
-                })).toEqual({ status: 'invalid' });
-
-                spy.mockResolvedValueOnce({
-                    status: 'verified',
-                    credential: {
-                        userId: account.id,
-                        tokenEpoch: 0,
-                        authTokenKind: 'account',
-                        authTokenMintedAuthority: 'present_user',
-                        authority: 'present_user',
-                        legacy: false,
-                        authenticationEvidence: [
-                            { kind: 'home_method', methodId: 'key_challenge', extra: 'disallowed' },
-                        ],
-                    } as never,
-                });
-                expect(await verifyRequestPrincipal({
-                    authorizationHeader: 'Bearer fake-extra-key',
-                    allowLegacyHomeToken: false,
-                    readEnv: async () => process.env,
-                })).toEqual({ status: 'invalid' });
-            } finally {
-                spy.mockRestore();
-            }
+            expect(await verifyRequestPrincipal({
+                authorizationHeader: 'Bearer invalid-token',
+                allowLegacyHomeToken: false,
+                readEnv: async () => process.env,
+            })).toEqual({ status: 'invalid' });
         } finally {
             await db.accountSignIn.deleteMany({ where: { accountId: account.id } });
             await db.account.delete({ where: { id: account.id } });

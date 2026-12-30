@@ -19,12 +19,13 @@ import { createOpenCodeExecutionRunConversation } from '../../../../../packages/
 import type { OpenCodeServerClient } from '../../../../../packages/plugins/opencode/src/agent/runtime/server/openCodeServerClient';
 import { createOpenCodeServerRuntime } from '../../../../../packages/plugins/opencode/src/agent/runtime/server/runtime';
 import { createOpenCodeExternalSessionsContribution } from '../../../../../packages/plugins/opencode/src/agent/surfaces/sessions/external/contribution';
+import { finishUsageCountDiscovery, querySettledUsage } from './counted/usageCount.testkit';
 import { ingestNativeUsageEvents, ingestUsageEvent } from './ingestUsageEvent';
-import { queryUsageAnalytics } from './usageQueryService';
 
 let harness: LightSqliteHarness;
 beforeAll(async () => {
     harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-opencode-run-usage-', initAuth: false });
+    await finishUsageCountDiscovery();
 }, 120_000);
 afterAll(async () => { await harness.close(); });
 
@@ -121,7 +122,7 @@ it('counts OpenCode native history when a direct Run has no accounting witness',
         subscribeSource: async () => ({ dispose() {} }), publishNativeBatch: publisher.publishNativeBatch,
         deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
     });
-    const total = async () => (await queryUsageAnalytics(account.id, UsageAnalyticsQueryRequestSchema.parse({}))).totals.tokens.total ?? 0;
+    const total = async () => (await querySettledUsage(account.id, UsageAnalyticsQueryRequestSchema.parse({}))).totals.tokens.total ?? 0;
     try {
         await host.provisionRuntime({ initialPrompt: 'say ready' });
         const now = Date.now();

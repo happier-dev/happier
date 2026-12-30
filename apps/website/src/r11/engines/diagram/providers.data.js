@@ -30,7 +30,7 @@ const D = {
       openrouter: { fig: 'icon:cloud', size: 56, sizeN: 34, at: [650, 95], atN: [305, 70], label: 'OpenRouter', sub: 'API key · 14 models', subN: '14 models' },
       ollama: { fig: 'icon:machines', size: 54, sizeN: 32, at: [880, 290], atN: [305, 205], label: 'Ollama', sub: 'on mac-studio', subN: 'mac-studio' },
       pool: { fig: 'icon:key', size: 58, sizeN: 34, at: [650, 480], atN: [170, 380], label: 'Codex pool', sub: '3 ChatGPT accounts', subN: '3 accounts' },
-      gw: { fig: 'icon:server', size: 52, sizeN: 30, at: [890, 500], atN: [305, 345], label: 'Main gateway', labelN: 'Gateway', sub: 'on nl2-devbox', subN: 'nl2-devbox', from: 5 },
+      gw: { fig: 'icon:server', size: 52, sizeN: 30, at: [890, 500], atN: [305, 345], label: 'Main gateway', labelN: 'Gateway', sub: 'on dev-box-2', subN: 'dev-box-2', from: 5 },
     },
     links: {
       lc: { a: 'picker', b: 'claude', bend: 0.04 }, lx: { a: 'picker', b: 'codex' }, lo: { a: 'picker', b: 'opencode', bend: -0.04 },
@@ -47,7 +47,7 @@ const D = {
         focus: ['you', 'openrouter'],
         flows: [{ link: 'lyou', dir: 1, kind: 'job', at: 0.2, dur: 1.3, label: 'API key' }, { link: 'lyou', dir: -1, kind: 'ok', at: 2.0 }],
         states: [{ at: 1.7, actor: 'openrouter', set: { chip: 'Connected', tone: 'ok' } }],
-        shot: { lab: 'providers/crConnect-provider', size: [2880, 1880], crop: '1690,410,930,790', alt: 'Adding DeepSeek: pick a saved key, such as the DeepSeek key, the Work key or the OpenAI API key.' },
+        shot: { lab: 'providers/crConnect-provider-ok', size: [2880, 1880], crop: '1690,410,930,790', alt: 'Adding DeepSeek: pick a saved key, such as the DeepSeek key, the Work key or the OpenAI API key.' },
         cap: 'Adding DeepSeek with a key you already saved.' },
       { id: 'agents', label: 'Every Agent', icon: 'agent', title: 'Its models, in every compatible Agent',
         say: 'OpenRouter’s models appear in the normal model picker of Claude Code, Codex and OpenCode. Nothing to set up per Agent, nothing new to learn.',
@@ -96,7 +96,7 @@ const D = {
         focus: ['pool', 'gw', 'picker', 'opencode'],
         flows: [{ link: 'lgw', dir: 1, kind: 'job', at: 0.2, label: 'bound', shift: 0.25 }, { link: 'lgwp', dir: 1, kind: 'evidence', at: 1.4 }, { link: 'lo', dir: 1, kind: 'talk', at: 2.5 }],
         states: [{ at: 1.0, actor: 'gw', set: { chip: 'On · 2 families', chipN: 'On' } }, { at: 3.0, actor: 'opencode', set: { chip: 'Via gateway' } }],
-        shot: { lab: 'providers/mgGw-fold', size: [2880, 2200], crop: '1375,80,1290,1000', alt: 'Main gateway on nl2-devbox: a Claude pool and a ChatGPT account answer its requests, and it serves OpenCode and Pi.' },
+        shot: { lab: 'providers/gateway', size: [2880, 2200], crop: '1375,80,1290,1000', alt: 'Main gateway on dev-box-2: a Claude pool and a ChatGPT account answer its requests, and it serves OpenCode and Pi.' },
         cap: 'A gateway: which accounts answer, and which Agents it serves.' },
     ],
   },
@@ -141,7 +141,7 @@ const D = {
         { t: 'Local models', d: 'Ollama and LM Studio, found on the chosen Machine.', icon: 'machines', lights: ['ollama', 'picker'] },
         { t: 'Custom endpoints', d: 'Pick the compatibility contract, then fetch or enter model IDs.', icon: 'server', lights: ['picker'] },
       ] },
-      { title: 'Accounts and Pools', proof: { pic: { lab: 'providers/mgGw-fold', size: [2880, 2200], crop: '1375,80,1290,560', alt: 'Main gateway: a Claude pool with two accounts and a ChatGPT account answer its requests.' } }, items: [
+      { title: 'Accounts and Pools', proof: { pic: { lab: 'providers/gateway', size: [2880, 2200], crop: '1375,80,1290,560', alt: 'Main gateway: a Claude pool with two accounts and a ChatGPT account answer its requests.' } }, items: [
         { t: 'Connected accounts', d: 'Your subscriptions sign your Agents in, each with its own identity.', icon: 'key', lights: ['pool', 'codex'] },
         { t: 'Pools', d: 'Several accounts of one service, with what each has left and when it resets.', icon: 'team', lights: ['pool'] },
         { t: 'Moves on its own', d: 'Least limited, expiring first or in order; near a supported limit it picks a member with room.', icon: 'gauge', lights: ['pool', 'picker', 'codex'] },

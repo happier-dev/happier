@@ -69,6 +69,7 @@ vi.mock('@/hooks/server/useFeatureEnabled', () => ({
         id === 'files.markdownRichEditor' ? settingsState.markdownRichEditor : false,
 }));
 
+import * as eligibility from './core/eligibility/markdownRichEligibility';
 import { useMarkdownEditMode } from './useMarkdownEditMode';
 import { Modal } from '@/modal';
 
@@ -116,6 +117,17 @@ beforeEach(() => {
 });
 
 describe('useMarkdownEditMode', () => {
+    it.each(['feature off', 'non-Markdown'] as const)('does not read eligibility with no toggle (%s)', async (reason) => {
+        settingsState.markdownRichEditor = reason !== 'feature off';
+        const evaluate = vi.spyOn(eligibility, 'evaluateMarkdownRichEligibility');
+        try {
+            await renderScreen(<Probe value="Apples | pears." language={reason === 'feature off' ? 'markdown' : 'typescript'}
+                editorHandleRef={makeRef()} onValueChange={vi.fn()} />);
+            expect(captured.state?.showRich).toBe(false);
+            expect(evaluate).not.toHaveBeenCalled();
+        } finally { evaluate.mockRestore(); }
+    });
+
     it('keeps raw until an explicit rich request after an initially unsupported draft becomes eligible', async () => {
         let text = 'A note[^1]\n\n[^1]: unsupported\n';
         const listeners = new Set<() => void>();
@@ -132,21 +144,24 @@ describe('useMarkdownEditMode', () => {
         expect(captured.state?.seedText).toBe(text);
     });
 
-    it('preserves the admitted rich buffer when its live eligibility changes', async () => {
+    it('keeps the admitted rich buffer as live typing publishes', async () => {
         let text = '# Clean';
         const listeners = new Set<() => void>();
         const liveValue = { get: () => text, subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; } };
         await renderScreen(<Probe value={text} language="markdown" editorHandleRef={makeRef()} liveValue={liveValue} onValueChange={vi.fn()} />);
         expect(captured.state?.showRich).toBe(true);
+        captured.state!.onRichSeedAccepted();
         text = 'A note[^1]\n\n[^1]: unsupported\n';
         await act(async () => { listeners.forEach((listener) => listener()); });
-        expect(captured.state?.richEligible).toBe(false);
+        expect(captured.state?.richEligible).toBe(true);
         expect(captured.state?.showRich).toBe(true);
     });
 
     it('regates a host reseed instead of admitting unsupported content into the previous rich surface', async () => {
         const ref = makeRef();
-        const element = (value: string, baseResetKey: string) => <Probe value={value} baseResetKey={baseResetKey} language="markdown" editorHandleRef={ref} onValueChange={vi.fn()} />;
+        const liveValue = { get: () => '# Clean', subscribe: () => () => {} };
+        const element = (value: string, baseResetKey: string) => <Probe value={value} baseResetKey={baseResetKey}
+            language="markdown" editorHandleRef={ref} liveValue={liveValue} onValueChange={vi.fn()} />;
         const screen = await renderScreen(element('# Clean', 'one'));
         expect(captured.state?.showRich).toBe(true);
         const unsupported = 'A note[^1]\n\n[^1]: external version\n';

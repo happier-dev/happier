@@ -162,7 +162,7 @@ describe.runIf(process.platform !== 'win32')('administrator policy host reconcil
         expect(readPolicy).not.toHaveBeenCalled();
         expect(await readFile(resolveManagedSudoersPath('alice'), 'utf8')).toBe(policy.mode === 'preauthorized'
             ? 'alice ALL=(ALL:ALL) NOPASSWD: ALL\n'
-            : 'Defaults:alice targetpw, timestamp_timeout=0\nalice ALL=(ops.admin) PASSWD: ALL\n');
+            : 'Defaults>ops.admin targetpw, timestamp_timeout=0\nalice ALL=(ops.admin) PASSWD: ALL\n');
         expect(await readFile(MANAGED_SUDOERS_PATH, 'utf8')).toBe(existingGrant);
     });
 
@@ -176,6 +176,17 @@ describe.runIf(process.platform !== 'win32')('administrator policy host reconcil
         expect(f.launches).toEqual([]);
         expect(f.requests).toEqual([]);
         await expect(readFile(MANAGED_SUDOERS_PATH, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    it.each([none, ask])('changes the installed Preauthorized grant to $mode after a refused Ask choice', async policy => {
+        const f = await fixture(preauthorized, policy, 'alice');
+        // Saved, but refused: Happier's own account can't be the administrator, so the earlier grant stayed.
+        const refusedAsk = { version: 1, mode: 'ask', administratorUsername: 'alice' } as const;
+        expect(await createMachineAdminAccessHost(f.dependencies).reconcile({ ...f.input, previousPolicy: refusedAsk }))
+            .toMatchObject({ outcome: 'applied' });
+        const installed = readFile(resolveManagedSudoersPath('alice'), 'utf8');
+        if (policy.mode === 'none') await expect(installed).rejects.toMatchObject({ code: 'ENOENT' });
+        else expect(await installed).toBe('Defaults>ops.admin targetpw, timestamp_timeout=0\nalice ALL=(ops.admin) PASSWD: ALL\n');
     });
 
     it('refuses an unknown daemon principal before spawning or writing a grant', async () => {

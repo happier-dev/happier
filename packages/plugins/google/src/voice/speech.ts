@@ -1,4 +1,4 @@
-import { readPaddedBase64DecodedLength } from '@happier-dev/plugin-sdk/protocol';
+import { decodeBase64, encodeBase64, readPaddedBase64DecodedLength } from '@happier-dev/plugin-sdk/protocol';
 import {
   classifyVoiceProviderHttpFailure,
   type VoiceCredentialAccess,
@@ -67,12 +67,23 @@ async function materializeApiKey(
     headerNames: [GOOGLE_API_KEY_HEADER],
   }, { signal });
   if (materialized.kind !== 'httpHeaders') throw providerError('credential_unavailable');
-  const entry = Object.entries(materialized.headers).find(
+  return Object.entries(materialized.headers).find(
     ([name]) => name.toLowerCase() === GOOGLE_API_KEY_HEADER,
-  );
-  const apiKey = entry?.[1].trim();
+  )?.[1] ?? '';
+}
+
+type DirectSpeechContext = Pick<VoiceSpeechOperationContext, 'settings' | 'signal' | 'http'> & {
+  readApiKey(): Promise<string | null>;
+};
+
+function checkApiKey(value: string | null): string {
+  const apiKey = value?.trim();
   if (!apiKey || apiKey.length > 16_384) throw providerError('credential_unavailable');
   return apiKey;
+}
+
+function bindGoogleKey(context: VoiceSpeechOperationContext, origin: string): DirectSpeechContext {
+  return { ...context, readApiKey: () => materializeApiKey(context.credentials, origin, context.signal) };
 }
 
 type HttpResponse = Awaited<ReturnType<VoiceSpeechOperationContext['http']['request']>>;
@@ -90,7 +101,7 @@ function encodeJson(value: unknown): Uint8Array {
 }
 
 function utf8ByteLength(value: string): number {
-  return Buffer.byteLength(value, 'utf8');
+  return UTF8_ENCODER.encode(value).byteLength;
 }
 
 function textContainsSensitiveValues(text: string, values: readonly string[]): boolean {
@@ -169,15 +180,13 @@ function joinBounded(values: readonly string[], maximum: number): string {
 /**
  * The catalog rows as the provider returned them.
  *
- * A missing or non-array field is an unreadable payload, not an account that
- * owns nothing: normalizing it to `[]` reports "no models/voices available" for
- * a malformed provider response and hides the real failure. A genuinely empty
- * array stays a legitimate empty catalog.
+ * A filtered Cloud TTS response may omit an empty list. Other missing fields
+ * and explicitly malformed lists are unreadable payloads.
  */
-function readCatalogEntries(value: unknown, field: 'models' | 'voices'): readonly unknown[] {
-  const entries = value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Readonly<Record<string, unknown>>)[field]
-    : undefined;
+function readCatalogEntries(value: unknown, field: 'models' | 'voices', allowOmitted = false): readonly unknown[] {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw providerError('provider_response_invalid');
+  if (allowOmitted && !Object.hasOwn(value, field)) return [];
+  const entries = (value as Readonly<Record<string, unknown>>)[field];
   if (!Array.isArray(entries)) throw providerError('provider_response_invalid');
   return entries;
 }
@@ -208,8 +217,8 @@ function collectGeminiModels(
   }
 }
 
-function parseGoogleVoices(value: unknown): readonly VoiceProviderCatalogItem[] {
-  const voices = readCatalogEntries(value, 'voices');
+function parseGoogleVoices(value: unknown, filtered: boolean): readonly VoiceProviderCatalogItem[] {
+  const voices = readCatalogEntries(value, 'voices', filtered);
   const rows = voices.slice(0, 500).flatMap((raw) => {
     if (!raw || typeof raw !== 'object') return [];
     const record = raw as Record<string, unknown>;
@@ -241,7 +250,7 @@ function parseGoogleVoices(value: unknown): readonly VoiceProviderCatalogItem[] 
 
 async function transcribe(
   request: VoiceSpeechTranscribeRequest,
-  context: VoiceSpeechOperationContext,
+  context: DirectSpeechContext,
 ) {
   if (!request.bytes.byteLength || request.bytes.byteLength > GOOGLE_GEMINI_STT_MAX_INPUT_BYTES) {
     throw providerError('invalid_parameters');
@@ -253,12 +262,12 @@ async function transcribe(
   const disableThinking = /^gemini-2\.5-flash(?:-lite)?(?:-preview-\d{2}-\d{2,4})?$/u.test(model);
   const body = encodeJson({ contents: [{ role: 'user', parts: [
     { text: instruction },
-    { inline_data: { mime_type: request.mimeType === 'audio/mp4' ? 'audio/m4a' : request.mimeType, data: Buffer.from(request.bytes.buffer, request.bytes.byteOffset, request.bytes.byteLength).toString('base64') } },
+    { inline_data: { mime_type: request.mimeType === 'audio/mp4' ? 'audio/m4a' : request.mimeType, data: encodeBase64(request.bytes) } },
   ] }], ...(disableThinking ? { generationConfig: { thinkingConfig: { thinkingBudget: 0 } } } : {}) });
   if (body.byteLength > GOOGLE_GEMINI_INLINE_REQUEST_MAX_BYTES) {
     throw providerError('invalid_parameters');
   }
-  const secret = await materializeApiKey(context.credentials, GEMINI_ORIGIN, context.signal);
+  const secret = checkApiKey(await context.readApiKey());
   const response = await context.http.request(
     {
       url: `${GEMINI_ORIGIN}/v1beta/models/${encodeURIComponent(model)}:generateContent`,
@@ -277,12 +286,12 @@ async function transcribe(
 
 async function synthesize(
   request: VoiceSpeechSynthesizeRequest,
-  context: VoiceSpeechOperationContext,
+  context: DirectSpeechContext,
 ) {
   if (!request.input.length || utf8ByteLength(request.input) > GOOGLE_CLOUD_TTS_MAX_INPUT_UTF8_BYTES) {
     throw providerError('invalid_parameters');
   }
-  const secret = await materializeApiKey(context.credentials, GOOGLE_CLOUD_TTS_ORIGIN, context.signal);
+  const secret = checkApiKey(await context.readApiKey());
   const response = await context.http.request({
     url: `${GOOGLE_CLOUD_TTS_ORIGIN}/v1/text:synthesize`,
     method: 'POST',
@@ -303,77 +312,88 @@ async function synthesize(
   if (!encoded || readPaddedBase64DecodedLength(encoded) === null) {
     throw providerError('provider_response_invalid');
   }
-  const decoded = Buffer.from(encoded, 'base64');
-  const bytes = new Uint8Array(decoded.buffer, decoded.byteOffset, decoded.byteLength);
+  const bytes = decodeBase64(encoded);
   if (!bytes.byteLength || bytes.byteLength > GOOGLE_CLOUD_TTS_MAX_OUTPUT_BYTES) throw providerError('provider_response_invalid');
   return { requestId: request.requestId, bytes, mimeType: request.format === 'wav' ? 'audio/wav' as const : 'audio/mpeg' as const };
 }
 
+export const GOOGLE_GEMINI_DIRECT_SPEECH = Object.freeze({
+  catalog: Object.freeze({
+    async list(
+      request: Readonly<{ catalog: 'voices' | 'models' }>,
+      context: DirectSpeechContext,
+    ) {
+      if (request.catalog !== 'models') throw providerError('invalid_parameters');
+      const secret = checkApiKey(await context.readApiKey());
+      const unique = new Map<string, VoiceProviderCatalogItem>();
+      const seenPageTokens = new Set<string>();
+      let pageToken: string | null = null;
+      do {
+        const query = new URLSearchParams({ pageSize: String(GEMINI_MODELS_PAGE_SIZE) });
+        if (pageToken) query.set('pageToken', pageToken);
+        const page = readJson(await context.http.request({
+          url: `${GEMINI_ORIGIN}/v1beta/models?${query.toString()}`,
+          method: 'GET',
+          headers: { [GOOGLE_API_KEY_HEADER]: secret },
+          redirect: 'error',
+        }, { signal: context.signal }), [secret]);
+        collectGeminiModels(readCatalogEntries(page, 'models'), unique);
+        const nextPageToken = readNextPageToken(page);
+        // Every audio-input model in the allowlist has been observed; later pages cannot add or replace entries.
+        if (unique.size === GEMINI_AUDIO_INPUT_MODEL_IDS.size) break;
+        if (!nextPageToken) {
+          pageToken = null;
+        } else {
+          if (seenPageTokens.has(nextPageToken)) throw providerError('provider_response_invalid');
+          seenPageTokens.add(nextPageToken);
+          pageToken = nextPageToken;
+        }
+      } while (pageToken);
+      return [...unique.values()].sort((left, right) => left.name.localeCompare(right.name));
+    },
+  }),
+  transcribe,
+});
+
+export const GOOGLE_CLOUD_DIRECT_SPEECH = Object.freeze({
+  catalog: Object.freeze({
+    async list(
+      request: Readonly<{ catalog: 'voices' | 'models' }>,
+      context: DirectSpeechContext,
+    ) {
+      if (request.catalog !== 'voices') throw providerError('invalid_parameters');
+      const secret = checkApiKey(await context.readApiKey());
+      // Google itself returns only the voices that speak this language.
+      const languageCode = clean(context.settings.languageCode, 64);
+      const url = new URL('/v1/voices', GOOGLE_CLOUD_TTS_ORIGIN);
+      if (languageCode) url.searchParams.set('languageCode', languageCode);
+      return parseGoogleVoices(readJson(await context.http.request({
+        url: url.href,
+        method: 'GET',
+        headers: { [GOOGLE_API_KEY_HEADER]: secret },
+        redirect: 'error',
+      }, { signal: context.signal }), [secret]), Boolean(languageCode));
+    },
+  }),
+  synthesize,
+});
+
 export function createGoogleGeminiSttRuntime(): SpeechProviderRuntime {
   return Object.freeze({
-    kind: 'speech' as const,
-    catalog: Object.freeze({
-      async list(
-        request: Readonly<{ catalog: 'voices' | 'models' }>,
-        context: VoiceSpeechOperationContext,
-      ) {
-        if (request.catalog !== 'models') throw providerError('invalid_parameters');
-        const secret = await materializeApiKey(context.credentials, GEMINI_ORIGIN, context.signal);
-        const unique = new Map<string, VoiceProviderCatalogItem>();
-        const seenPageTokens = new Set<string>();
-        let pageToken: string | null = null;
-        do {
-          const query = new URLSearchParams({ pageSize: String(GEMINI_MODELS_PAGE_SIZE) });
-          if (pageToken) query.set('pageToken', pageToken);
-          const page = readJson(await context.http.request({
-            url: `${GEMINI_ORIGIN}/v1beta/models?${query.toString()}`,
-            method: 'GET',
-            headers: { [GOOGLE_API_KEY_HEADER]: secret },
-            redirect: 'error',
-          }, { signal: context.signal }), [secret]);
-          collectGeminiModels(readCatalogEntries(page, 'models'), unique);
-          const nextPageToken = readNextPageToken(page);
-          // Every audio-input model in the allowlist has been observed; later pages cannot add or replace entries.
-          if (unique.size === GEMINI_AUDIO_INPUT_MODEL_IDS.size) break;
-          if (!nextPageToken) {
-            pageToken = null;
-          } else {
-            if (seenPageTokens.has(nextPageToken)) throw providerError('provider_response_invalid');
-            seenPageTokens.add(nextPageToken);
-            pageToken = nextPageToken;
-          }
-        } while (pageToken);
-        return [...unique.values()].sort((left, right) => left.name.localeCompare(right.name));
-      },
-    }),
-    async transcribe(request: VoiceSpeechTranscribeRequest, context: VoiceSpeechOperationContext) {
-      return await transcribe(request, context);
-    },
-  });
+    kind: 'speech',
+    catalog: { list: (request, context) =>
+      GOOGLE_GEMINI_DIRECT_SPEECH.catalog.list(request, bindGoogleKey(context, GEMINI_ORIGIN)) },
+    transcribe: (request, context) => transcribe(request, bindGoogleKey(context, GEMINI_ORIGIN)),
+  } satisfies SpeechProviderRuntime);
 }
 
 export function createGoogleCloudTtsRuntime(): SpeechProviderRuntime {
   return Object.freeze({
-    kind: 'speech' as const,
-    catalog: Object.freeze({
-      async list(
-        request: Readonly<{ catalog: 'voices' | 'models' }>,
-        context: VoiceSpeechOperationContext,
-      ) {
-        if (request.catalog !== 'voices') throw providerError('invalid_parameters');
-        const secret = await materializeApiKey(context.credentials, GOOGLE_CLOUD_TTS_ORIGIN, context.signal);
-        return parseGoogleVoices(readJson(await context.http.request({
-          url: `${GOOGLE_CLOUD_TTS_ORIGIN}/v1/voices`,
-          method: 'GET',
-          headers: { [GOOGLE_API_KEY_HEADER]: secret },
-          redirect: 'error',
-        }, { signal: context.signal }), [secret]));
-      },
-    }),
-    async synthesize(request: VoiceSpeechSynthesizeRequest, context: VoiceSpeechOperationContext) {
-      return await synthesize(request, context);
-    },
-  });
+    kind: 'speech',
+    catalog: { list: (request, context) =>
+      GOOGLE_CLOUD_DIRECT_SPEECH.catalog.list(request, bindGoogleKey(context, GOOGLE_CLOUD_TTS_ORIGIN)) },
+    synthesize: (request, context) => synthesize(request, bindGoogleKey(context, GOOGLE_CLOUD_TTS_ORIGIN)),
+  } satisfies SpeechProviderRuntime);
 }
 
 export const GOOGLE_GEMINI_STT_RUNTIME: SpeechProviderRuntime = createGoogleGeminiSttRuntime();

@@ -4,8 +4,14 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
-import { TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1 } from '@happier-dev/triage-protocol/v1';
+import {
+  MAX_TRIAGE_CONFIGURATION_TOKEN_UTF8_BYTES_V1,
+  TRIAGE_SOURCES_ADMINISTER_ACTION_REF_V1,
+  TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1,
+  TriageSourceAdministrationActionInputV1Schema,
+} from '@happier-dev/triage-protocol/v1';
 import { CONNECTED_SERVICES_ACCOUNTS_LIST_ACTION_ID_V1, emptySavedAccounts } from '../../../../../triage-sources/src/settings/connectedAccounts.test-support.js';
+import { encodeGitlabConfiguration, GITLAB_CONFIGURATION_RECORD_V1 } from '../../triage/configuration.js';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
@@ -50,7 +56,7 @@ async function executeAction(
   return { kind: 'read', status: 'complete', instances: [] };
 }
 
-async function mountSettings(): Promise<PluginUiTestkit> {
+async function mountSettings(handler = executeAction): Promise<PluginUiTestkit> {
   let fixture!: PluginUiTestkit;
   await act(async () => {
     fixture = await createPluginUiTestkit({
@@ -62,7 +68,7 @@ async function mountSettings(): Promise<PluginUiTestkit> {
       } }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
       handlers: {
-        executeAction: async ({ action, input }) => await executeAction({ action, input }),
+        executeAction: async ({ action, input }) => await handler({ action, input }),
         openConnectedAccounts: async ({ request }) => { openedPurposes.push(request); },
       },
     });
@@ -78,6 +84,76 @@ afterEach(async () => {
 });
 
 describe('the mounted GitLab PRs & Issues settings page', () => {
+  it('saves and reopens All after selecting too many projects to save individually', async () => {
+    const units = Array.from({ length: 70 }, (_, index) => ({
+      id: String(index + 1), label: `Project ${index + 1} ${'long label '.repeat(12)}here`,
+    }));
+    const selected = (count: number) => ({
+      v: 1 as const, selection: { kind: 'selected' as const, unitIds: units.slice(0, count).map(unit => unit.id) },
+      units: units.slice(0, count),
+    });
+    const firstTooLarge = units.findIndex((_, index) => encodeGitlabConfiguration(selected(index + 1)) === null);
+    expect(firstTooLarge).toBeGreaterThan(0);
+    const oversizedAll = units.findIndex((_, index) => new TextEncoder().encode(JSON.stringify({
+      ...GITLAB_CONFIGURATION_RECORD_V1, units: units.slice(0, index + 1),
+    })).length > MAX_TRIAGE_CONFIGURATION_TOKEN_UTF8_BYTES_V1);
+    expect(oversizedAll).toBeGreaterThanOrEqual(firstTooLarge);
+    const initial = selected(firstTooLarge);
+    let configuration = encodeGitlabConfiguration(initial)!;
+    const sourceInstanceId = '11111111-1111-4111-8111-111111111111';
+    const candidate = {
+      v: 1, localInstanceKey: 'https://gitlab.com', keyStability: 'locatorDerived',
+      configuration: { v: 1, token: JSON.stringify(GITLAB_CONFIGURATION_RECORD_V1) },
+      locator: { v: 1, displayLabel: 'GitLab.com', webUrl: 'https://gitlab.com' },
+      binding: { purpose: GITLAB_CONNECTED_ACCOUNT_PURPOSE, account: {
+        service: { pluginId: GITLAB_PLUGIN_ID, localId: GITLAB_CONNECTED_ACCOUNT_ID }, accountId: 'account-1',
+      } },
+    };
+    const handler: typeof executeAction = async ({ action, input }) => {
+      const ref = action as Readonly<{ localId?: string }>;
+      if (ref.localId === GITLAB_TRIAGE_ACTION_IDS.listInstances) {
+        return { kind: 'complete', candidates: [candidate], failures: [] };
+      }
+      if (ref.localId === GITLAB_TRIAGE_ACTION_IDS.listScopeUnits) {
+        return { kind: 'page', status: 'complete', selection: initial.selection, units };
+      }
+      if (ref.localId === TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1.localId) {
+        return { kind: 'read', status: 'complete', instances: [{
+          v: 1, lifecycle: 'active', configured: {
+            v: 1, instance: { source: { pluginId: GITLAB_PLUGIN_ID, localId: GITLAB_TRIAGE_CONTRIBUTION_LOCAL_ID }, sourceInstanceId },
+            binding: candidate.binding, localInstanceKey: candidate.localInstanceKey, locator: candidate.locator, configuration,
+          },
+        }] };
+      }
+      if (ref.localId === TRIAGE_SOURCES_ADMINISTER_ACTION_REF_V1.localId) {
+        const administration = TriageSourceAdministrationActionInputV1Schema.parse(input);
+        if (administration.kind !== 'reconfigure') throw new Error(`Unexpected ${administration.kind}`);
+        configuration = administration.draft.configuration;
+        return { kind: 'active', sourceInstanceId };
+      }
+      return executeAction({ action, input });
+    };
+    async function openEditor() {
+      const page = await mountSettings(handler);
+      await act(async () => { await page.press(await page.getByRole('button', { name: 'Update GitLab.com from the provider' })); });
+      return page;
+    }
+    const page = await openEditor();
+    await expect(page.queryByRole('button', { name: 'Save selection', state: { disabled: true } })).resolves.toBeUndefined();
+    for (const unit of units.slice(firstTooLarge, oversizedAll + 1)) {
+      await act(async () => { await page.press(await page.getByRole('checkbox', { name: unit.label })); });
+    }
+    await expect(page.getByRole('button', { name: 'Save selection', state: { disabled: true } })).resolves.toBeDefined();
+    await act(async () => { await page.press(await page.getByRole('radio', { name: 'All' })); });
+    await expect(page.queryByRole('button', { name: 'Save selection', state: { disabled: true } })).resolves.toBeUndefined();
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'Save selection' })); });
+    expect(configuration).toEqual({ v: 1, token: JSON.stringify(GITLAB_CONFIGURATION_RECORD_V1) });
+    await act(async () => { await page.dispose(); });
+    mounted.splice(mounted.indexOf(page), 1);
+    const reopened = await openEditor();
+    await expect(reopened.getByRole('radio', { name: 'All', state: { checked: true } })).resolves.toBeDefined();
+  });
+
   it('asks its own plugin what it can reach, and the target for the rest', async () => {
     await mountSettings();
 

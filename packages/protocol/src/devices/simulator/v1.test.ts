@@ -130,49 +130,28 @@ describe('Simulator device protocol V1', () => {
     });
   });
 
-  it('projects each visible stream-control bit from the backable-control set (capability-truth)', async () => {
-    const mod = await import('./v1').catch((error: unknown) => ({ importError: error }));
-    const backing = await import('./runtimeActionBacking').catch((error: unknown) => ({ importError: error }));
-
-    expect(mod).toHaveProperty('normalizeSimulatorDeviceResourceVisibleCapabilitiesV1');
-    expect(backing).toHaveProperty('BACKABLE_SIMULATOR_STREAM_CONTROLS_V1');
-    if (!('normalizeSimulatorDeviceResourceVisibleCapabilitiesV1' in mod)) return;
-    if (!('BACKABLE_SIMULATOR_STREAM_CONTROLS_V1' in backing)) return;
-
-    const backable = backing.BACKABLE_SIMULATOR_STREAM_CONTROLS_V1;
-
-    const resource = mod.SimulatorDeviceResourceV1Schema.parse({
-      v: 1,
-      simulatorId: 'sim_1',
-      platform: 'android',
-      deviceId: 'emulator-5554',
-      displayName: 'Pixel 9',
-      capture: {
-        sourceId: 'sim_1:screen',
-        supportedCodecs: ['h264.avcc'],
-        inputMode: 'exclusive',
-        streamControls: {
-          requestKeyframe: true,
-          snapshot: true,
-          setQuality: true,
-          setFps: true,
-          setScale: true,
-        },
-      },
+  it('preserves every parsed per-resource control combination and supplies disabled controls only when omitted', async () => {
+    const { SimulatorDeviceResourceV1Schema, normalizeSimulatorDeviceResourceVisibleCapabilitiesV1 } = await import('./v1');
+    const capture = { sourceId: 'sim_1:screen', supportedCodecs: ['h264.avcc'], inputMode: 'exclusive' };
+    const device = { v: 1, simulatorId: 'sim_1', platform: 'android', deviceId: 'emulator-5554', displayName: 'Pixel 9' };
+    for (let bits = 0; bits < 32; bits++) {
+      const streamControls = {
+        requestKeyframe: Boolean(bits & 1),
+        snapshot: Boolean(bits & 2),
+        setQuality: Boolean(bits & 4),
+        setFps: Boolean(bits & 8),
+        setScale: Boolean(bits & 16),
+      };
+      const resource = SimulatorDeviceResourceV1Schema.parse({ ...device, capture: { ...capture, streamControls } });
+      expect(normalizeSimulatorDeviceResourceVisibleCapabilitiesV1(resource)).toBe(resource);
+      expect(resource.capture).toMatchObject({ streamControls });
+    }
+    const omitted = SimulatorDeviceResourceV1Schema.parse({ ...device, capture });
+    expect(normalizeSimulatorDeviceResourceVisibleCapabilitiesV1(omitted).capture).toMatchObject({
+      streamControls: { requestKeyframe: false, snapshot: false, setQuality: false, setFps: false, setScale: false },
     });
-    const normalized = mod.normalizeSimulatorDeviceResourceVisibleCapabilitiesV1(resource);
-    if (normalized.capture.status !== 'available') throw new Error('expected available capture');
-
-    // A control's advertised bit survives normalization iff it is in the backable set; every other
-    // control is forced false even though the resource advertised it true.
-    const controls = normalized.capture.streamControls ?? {};
-    expect(controls).toEqual({
-      requestKeyframe: backable.has('requestKeyframe'),
-      snapshot: backable.has('snapshot'),
-      setQuality: backable.has('setQuality'),
-      setFps: backable.has('setFps'),
-      setScale: backable.has('setScale'),
-    });
+    const unavailable = SimulatorDeviceResourceV1Schema.parse({ ...device, capture: { status: 'unavailable', reasonCode: 'not_running' } });
+    expect(normalizeSimulatorDeviceResourceVisibleCapabilitiesV1(unavailable)).toBe(unavailable);
   });
 
   it('rejects ad hoc simulator sideband fields outside typed schemas', async () => {

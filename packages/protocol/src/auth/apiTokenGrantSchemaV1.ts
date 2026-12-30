@@ -266,8 +266,15 @@ export function readApiTokenGrantAvailabilityV1(grant: ApiTokenGrantV1): 'creden
     ? 'credential_grant_updating' : undefined;
 }
 
+/** Whether the grant narrows what the credential can do within the Account. */
+export function hasApiTokenGrantLimitsV1(grant: ApiTokenGrantV1): boolean {
+  return grant.approvalProfile !== undefined || grant.actionPolicy !== undefined || grant.actions !== null
+    || grant.targets !== null || grant.models !== null || grant.permissionModes !== null
+    || grant.create !== null || grant.automationIds != null;
+}
+
 export function isApiTokenGrantRestrictedV1(grant: ApiTokenGrantV1): boolean {
-  return grant.approvalProfile !== undefined || grant.actionPolicy !== undefined || grant.actions !== null || grant.targets !== null || grant.models !== null || grant.permissionModes !== null || grant.create !== null || grant.automationIds != null || grant.oauth !== undefined;
+  return hasApiTokenGrantLimitsV1(grant) || grant.oauth !== undefined;
 }
 
 /** App accounting can spend the parent Account scope or its named Environment scope. */

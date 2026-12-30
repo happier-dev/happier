@@ -2,7 +2,7 @@ import { actionTargetUnavailable as sessionActionTargetUnavailable } from '@happ
 import { createHash, randomUUID } from 'node:crypto';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
-import { ACTION_ID_FAMILIES_V1, ActionIdSchema, isPluginDevLoopActionIdV1, isSessionUsageLimitDaemonControlActionIdV1, SECRET_REQUEST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_WAKE_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, ActionIdSchema, isPluginDevLoopActionIdV1, isSessionListActionId, isSessionUsageLimitDaemonControlActionIdV1, SECRET_REQUEST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_WAKE_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { BrowserAutomationActionRequestV1Schema } from '@happier-dev/protocol/browser/automation/v1';
@@ -10,6 +10,7 @@ import { resolveOriginalAccountActionPlacement } from '@/api/externalActionExecu
 import { isHostExternalSessionActionId } from '@happier-dev/protocol/actions/executor/actionFamilies';
 import { isSessionActionRpcMethodV1 } from '@happier-dev/protocol/socketRpc';
 import { WaitActionInputV1Schema } from '@happier-dev/protocol/actions/specs/wait';
+import { projectUnsupportedWaitObservationV1 } from '@happier-dev/protocol/actions/executor/waitAction';
 import type { ActionExecuteResult, ActionExecutorContext, ActionId } from '@happier-dev/protocol';
 import { isSessionFieldLeftToOwnProcessV1, isSessionStateFieldActionId, type SessionStateFieldActionId } from '@happier-dev/protocol/actions/sessionStateFieldActions';
 import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
@@ -61,8 +62,8 @@ export function createSessionAccountActionExecutor(params: Readonly<{
   client: HappyMcpSessionClient;
   /** Local Account ports do not replace the Session's daemon admission. */
   hasAccountAuthority?: boolean;
-  /** The host was lent a reader for its admitted Session corpus, as Runs are. */
-  hasSessionReader?: boolean;
+  /** Actions served by the host's admitted Session reader. */
+  sessionReader?: 'list' | 'list_and_targets';
   executeInCurrentProcess?(actionId: ActionId, input: unknown, context?: ActionExecutorContext): Promise<CurrentProcessPluginActionExecutionAttempt>;
   /** Saves a field of this Session with the Session's own key, after the daemon admitted the Action. */
   writeOwnSessionField?(actionId: SessionStateFieldActionId, input: unknown, context?: ActionExecutorContext): Promise<ActionExecuteResult>;
@@ -82,10 +83,9 @@ export function createSessionAccountActionExecutor(params: Readonly<{
         && (actionId === 'action.spec.search' || actionId === 'action.spec.get')) {
         return await params.base.execute(actionId, input, context);
       }
-      // Restricted child reads use the bound Session's admitted corpus reader.
-      // Account forwarding would replace that authority with the daemon's scope.
-      // A host without a reader asks the daemon, which answers as the requester.
-      if (!voiceRun && params.hasSessionReader && (actionId === 'session.list' || actionId === 'session.targets.resolve') && context?.sessionListAccess === 'current_session') {
+      // The bound runtime owns reads of its admitted Session corpus.
+      if (!voiceRun && context?.sessionListAccess === 'current_session' && params.sessionReader
+        && (isSessionListActionId(actionId) || (params.sessionReader === 'list_and_targets' && actionId === 'session.targets.resolve'))) {
         return await params.base.execute(actionId, input, context);
       }
       // Contributed ids remain with the existing plugin catalog/execution owner.
@@ -220,8 +220,7 @@ export function createSessionAccountActionExecutor(params: Readonly<{
           && await isServerProfileHomeIdentity(params.client.getServerBinding().serverId, target.serverId)) {
           return await params.base.execute(actionId, input, context);
         }
-        return { ok: true, result: { target: request.data.target, condition: request.data.condition,
-          disposition: 'unsupported_condition' } };
+        return { ok: true, result: projectUnsupportedWaitObservationV1(request.data, context.signal) };
       }
       const hostWitness = params.client.getActiveTurnAdmissionWitness?.();
       const signals = [context?.signal, params.client.getRuntimeLifetimeSignal?.(), hostWitness?.signal]
@@ -274,6 +273,7 @@ export function createSessionAccountActionExecutor(params: Readonly<{
           createRequest: (capability) => ({ v: 1,
             context: { token: capability, sessionId: params.client.sessionId },
             operation: { kind: 'action.execute', requestId, actionId, input, witness,
+              ...(context?.agentStartWorkCapacityV1 ? { workCapacityV1: context.agentStartWorkCapacityV1 } : {}),
               ...(scmWorkspace?.success ? { scmWorkspace: scmWorkspace.data } : {}),
               ...(context?.reviewCommentPrincipal ? { reviewCommentPrincipal: context.reviewCommentPrincipal } : {}),
               ...(executionRun ? { executionRun: { runId: executionRun.runId, occurrenceId: executionRun.occurrenceId } } : {}),

@@ -40,6 +40,7 @@ function createFakeEditor(initialMarkdown: string) {
         },
         view: {
             dom: {
+                ownerDocument: { addEventListener: vi.fn(), removeEventListener: vi.fn() },
                 parentElement: { scrollTop: 0, scrollLeft: 0 },
                 style: { setProperty: () => undefined },
             },
@@ -157,9 +158,9 @@ vi.mock('@tiptap/react', () => ({
     EditorContent: (props: any) => React.createElement('EditorContent', props),
 }));
 
-vi.mock('../core/tiptap/markdownSerialization', () => ({
+vi.mock(import('../core/tiptap/markdownSerialization'), async (importOriginal) => ({
+    ...await importOriginal(),
     markdownToDoc: (markdown: string) => ({ type: 'doc', markdownValue: markdown }),
-    docToMarkdown: (doc: any) => (doc?.markdownValue ?? ''),
 }));
 
 vi.mock('../core/tiptap/markdownEditorCommands', () => ({

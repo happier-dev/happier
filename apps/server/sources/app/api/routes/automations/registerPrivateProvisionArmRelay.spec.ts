@@ -5,6 +5,7 @@ import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fas
 import { expect, it, vi } from 'vitest';
 
 import { PRIVATE_PROVISION_BROKER_ARM_RELAY_HTTP_PATH_V1, PRIVATE_PROVISION_BROKER_ARM_WITHDRAWAL_RELAY_HTTP_PATH_V1, PRIVATE_PROVISION_BROKER_KEY_RELAY_HTTP_PATH_V1, PrivateProvisionBrokerArmAcceptedV1Schema } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
+import { ArmedWorkflowCopyV1Schema } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -114,12 +115,12 @@ it('relays a signed arm larger than 1 MiB from Home to the Broker', async () => 
         vi.stubGlobal('fetch', brokerTransport);
         const { arm } = await createSignedArm({
             ...scope, ...key, recoverySecret: randomBytes(32),
-            workflowCopy: { children: { [randomUUID()]: {
+            workflowCopy: ArmedWorkflowCopyV1Schema.parse({ children: { [randomUUID()]: {
                 definition: { version: 1, blocks: [{ kind: 'wait', id: 'large',
                     document: { text: 'x'.repeat(768 * 1024), references: [], attachments: [] } }] },
                 revision: { headerVersion: 1, bodyVersion: 1 },
                 savedBy: { kind: 'person', accountId: scope.accountId },
-            } } },
+            } } }),
         });
         const payload = JSON.stringify(arm);
         expect(Buffer.byteLength(payload)).toBeGreaterThan(1024 * 1024);

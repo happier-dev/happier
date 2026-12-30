@@ -7,6 +7,45 @@ import { createGithubPullRequestUpdatesFixture as fixture, githubPullRequestUpda
 } from './testkit/githubPullRequestUpdates.test-support.js';
 
 describe('native PR updates in the incumbent Channels poll', () => {
+  it.each(['renamed', 'renamed and replaced'])('reads only the watched PR feedback when its repository is %s', async rename => {
+    const watched = fixture();
+    const previousName = fixture();
+    const request = watched.input.client.request.bind(watched.input.client);
+    let renamed = false;
+    Object.assign(watched.input.client, { request: (input: Parameters<typeof request>[0]) => {
+      const byPreviousName = new URL(input.url).pathname.startsWith('/repos/acme/widgets/');
+      return rename === 'renamed and replaced' && renamed && byPreviousName
+        ? previousName.input.client.request(input) : request(input);
+    } });
+    await watched.poll();
+    renamed = true;
+    const feedback = (repository: string, id: number, body: string) => {
+      const issueUrl = `https://api.github.com/repos/${repository}/issues/1`;
+      const pullRequestUrl = `https://api.github.com/repos/${repository}/pulls/1`;
+      const stamp = { created_at: later, updated_at: later, user };
+      return {
+        comments: [{ id, body, issue_url: issueUrl, ...stamp }],
+        inline: [{ id: id + 1, body, pull_request_url: pullRequestUrl, pull_request_review_id: id + 2,
+          path: 'src/file.ts', line: 1, diff_hunk: 'diff', ...stamp }],
+        reviews: [{ id: id + 2, body, state: 'COMMENTED', submitted_at: later, user }],
+      };
+    };
+    Object.assign(watched.state, feedback('acme/renamed-widgets', 50, 'Watched feedback'));
+    Object.assign(previousName.state, feedback('acme/widgets', 70, 'Other feedback'));
+
+    const rows = await watched.poll();
+    const events = rows.flatMap(row => row.pullRequestUpdate ? [row.pullRequestUpdate.event] : []);
+    expect(events).toHaveLength(3);
+    expect(events).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'comment', id: '50', body: 'Watched feedback' }),
+      expect.objectContaining({ kind: 'inlineComment', id: '51', body: 'Watched feedback' }),
+      expect.objectContaining({ kind: 'review', id: '52', body: 'Watched feedback', inlineCommentIds: ['51'] }),
+    ]));
+    expect(rows.every(row => row.actor.repositoryWriteAccess === true)).toBe(true);
+    expect(watched.requests.map(url => new URL(url).pathname)).toContain('/repositories/77/collaborators/owner/permission');
+    expect(previousName.requests).toEqual([]);
+  });
+
   it('carries the source-owned resource intent for a retained PR comment', async () => {
     const f = fixture();
     await f.poll();

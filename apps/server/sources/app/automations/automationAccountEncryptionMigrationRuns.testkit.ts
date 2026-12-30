@@ -800,12 +800,31 @@ function expectedMigratedRun(
 
 /**
  * The canonical all-cause retained-Run migration-participant assertion. Both
- * SQLite integration and PostgreSQL DB-contract suites call this exact scenario.
+ * SQLite integration and the native DB-contract suite call this exact scenario.
  */
 export async function assertAllCauseAutomationRunMigrationToE2ee(params?: Readonly<{
     onAccountCreated?: (accountId: string) => void;
 }>) {
     const seeded = await seedAllCauseRuns(params?.onAccountCreated);
+    const errorCode = "directory_approval_required";
+    const errorMessage = "Directory creation requires approval: /fixtures/retained-directory";
+    await db.automationRun.update({
+        where: { id: seeded.scheduledRun.id },
+        data: { state: "failed", errorCode, errorMessage },
+    });
+    const textOnlyRun = await db.automationRun.create({
+        data: {
+            automationId: seeded.eventAutomation.id,
+            accountId: seeded.account.id, linkedAccountId: seeded.account.id,
+            state: "failed",
+            ...encodeAutomationRunCause({ kind: "manual", invokedAt: 1_723_247_202_000 }),
+            scheduledAt: new Date("2026-08-10T10:08:00.000Z"),
+            dueAt: new Date("2026-08-10T10:08:00.000Z"),
+            finishedAt: new Date("2026-08-10T10:09:00.000Z"),
+            errorCode,
+            errorMessage,
+        },
+    });
     const directive = buildDirective(seeded);
     const targetsByRunId = new Map(directive.runs!.map((target) => [target.runId, target] as const));
     const eventTarget = targetsByRunId.get(seeded.eventRun.id)!;
@@ -835,10 +854,18 @@ export async function assertAllCauseAutomationRunMigrationToE2ee(params?: Readon
         where: { id: seeded.conversationRun.id },
         select: runContentSelect,
     })).resolves.toEqual(expectedMigratedRun(seeded.conversationRun, conversationTarget!));
-    await expect(db.automationRun.findUniqueOrThrow({
+    await expect.soft(db.automationRun.findUniqueOrThrow({
         where: { id: seeded.scheduledRun.id },
         select: runContentSelect,
     })).resolves.toEqual(expectedMigratedRun(seeded.scheduledRun, scheduledTarget!));
+    const failedRuns = await db.automationRun.findMany({
+        where: { id: { in: [seeded.scheduledRun.id, textOnlyRun.id] } },
+        select: { state: true, errorCode: true, errorMessage: true },
+    });
+    expect(failedRuns).toEqual([
+        { state: "failed", errorCode, errorMessage: null },
+        { state: "failed", errorCode, errorMessage: null },
+    ]);
     // A Session lifecycle Run is a full cause participant: its immutable
     // policy/request columns must survive the transition census, the staged
     // source match, and the exact cause-guarded update.

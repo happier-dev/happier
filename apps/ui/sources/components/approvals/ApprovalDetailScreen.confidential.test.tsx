@@ -40,7 +40,7 @@ import { DestinationInstanceHost, type DestinationNavigation } from '@/component
 import type { InboxModel } from '@/hooks/inbox/useInboxModel';
 import { createInboxAttentionFixture } from '@/dev/testkit/fixtures/inboxFixtures';
 import { readOpenApprovalInboxEntry } from '@/sync/domains/artifacts/approvalArtifactAdmission';
-import { createAnsweredMachineFixture, createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture, createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createSessionListSourceFixture, createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -91,6 +91,7 @@ let commandRefusal: string | null = null;
 let home: ArtifactStoreBoundary | null = null;
 let homeWritesUnavailable = false;
 let machineActive: boolean | null = null;
+let machineRow: ReturnType<typeof createPlainMachineRowFixture> | ReturnType<typeof createPlainSharedMachineRowFixture> | null = null;
 let rememberSucceeds = false;
 let rememberOutcomeUnknown = false;
 let holdPrivateReply: Promise<void> | null = null;
@@ -214,7 +215,7 @@ describe('confidential approval human continuation', () => {
         materialReads = 0;
         legacySettingsUnavailable = false;
         sessionInventory = [];
-        home = null; commandRefusal = null; homeWritesUnavailable = false; machineActive = null;
+        home = null; commandRefusal = null; homeWritesUnavailable = false; machineActive = null; machineRow = null;
         deliveries = []; writes = []; uncertain = false; submitUnknown = false; refusal = null; rememberSucceeds = false; rememberOutcomeUnknown = false; rememberedResource = null; holdPrivateReply = null;
         connection = await restoreServerAccountForTest({ serverUrl: 'https://confidential-approval.example.test',
             serverIdentityId: 'srv_confidential-home', accountId: 'account-a', request: createSessionReadBatchFetchBoundary(async (url, init) => {
@@ -223,20 +224,19 @@ describe('confidential approval human continuation', () => {
                 if (homeWritesUnavailable && path === '/v1/artifacts/approval-1' && (init?.method ?? 'GET') !== 'GET') return new Response('{}', { status: 503 });
                 const stored = path.startsWith('/v1/artifacts') ? home?.handle(path, init) : null;
                 if (stored) return await stored;
-                if (machineActive !== null && path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init!.body,
-                    id => id === 'machine-1' ? createPlainMachineRowFixture({ id, accountId: 'account-a', machine: presentMachine(machineActive!) }) : null);
+                const readMachine = () => machineRow ?? createPlainMachineRowFixture({
+                    id: 'machine-1', accountId: 'account-a', ...(machineActive === null ? {} : { machine: presentMachine(machineActive) }),
+                });
                 if (legacySettingsUnavailable && path === '/v2/account/settings') return new Response('{}', { status: 503 });
-                if (machineActive !== null && path === '/v1/machines/machine-1') return Response.json({
-                    machine: createPlainMachineRowFixture({ id: 'machine-1', accountId: 'account-a', machine: presentMachine(machineActive) }) });
                 if (path === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body,
-                    id => id === 'machine-1' ? createPlainMachineRowFixture({ id, accountId: 'account-a' }) : null);
+                    id => id === 'machine-1' ? readMachine() : null);
                 if (sessionInventory.length > 0 && (init?.method ?? 'GET') === 'GET' && (path === '/v2/sessions' || path === '/v2/sessions/active')) {
                     return Response.json(createSessionListSourceFixture({
                         sessions: path === '/v2/sessions/active' ? sessionInventory.filter(session => session.active) : sessionInventory, nextCursor: null,
                         hasNext: false, attentionNextCursor: null, attentionHasNext: false }));
                 }
                 if (path === '/v1/machines' && (init?.method ?? 'GET') === 'GET') {
-                    return Response.json([createPlainMachineRowFixture({ id: 'machine-1', accountId: 'account-a' })]);
+                    return Response.json([readMachine()]);
                 }
                 // The catalog below is populated; the empty-Account adapter is only a fallback.
                 const bootstrap = path.startsWith('/v1/account/saved-secrets/resources')
@@ -261,7 +261,7 @@ describe('confidential approval human continuation', () => {
                 if (path === '/v2/cursor') return Response.json(CurrentCursorResponseSchema.parse({ cursor: 0, changesFloor: 0 }));
                 if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
                 if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
-                if (path === '/v1/machines/machine-1') return Response.json({ machine: createPlainMachineRowFixture({ id: 'machine-1', accountId: 'account-a' }) });
+                if (path === '/v1/machines/machine-1') return Response.json({ machine: readMachine() });
                 if (path === '/v1/artifacts/approval-1') {
                     const artifact = storage.getState().artifacts['approval-1'];
                     if (!artifact?.isDecrypted || typeof artifact.body !== 'string') return new Response('{}', { status: 404 });
@@ -365,6 +365,11 @@ describe('confidential approval human continuation', () => {
         const screen = await renderScreen(<ApprovalDetailScreen artifactId="approval-1" />);
         expect(Boolean(screen.findByTestId('approvals.approve'))).toBe(false);
         await vi.waitFor(() => expect(screen.findByTestId('approvals.secret-value')?.props.secureTextEntry).toBe(true));
+        // The person can check what they typed (lab request-type), and hide it again.
+        await screen.pressByTestIdAsync('approvals.secret-value.reveal');
+        expect(screen.findByTestId('approvals.secret-value')?.props.secureTextEntry).toBe(false);
+        await screen.pressByTestIdAsync('approvals.secret-value.reveal');
+        expect(screen.findByTestId('approvals.secret-value')?.props.secureTextEntry).toBe(true);
         expect(screen.findByTestId('approvals.secret-remember')?.props.value).toBe(false);
         await enterOnceValue(screen);
         await vi.waitFor(() => expect(screen.findByTestId('approvals.secret-continue')?.props.disabled).toBe(false));
@@ -1340,8 +1345,14 @@ describe('confidential approval human continuation', () => {
         othersResourceForChoice = true;
         othersResourceIsOfTheirTeam = 'ofTheirTeam' in rest;
         const request = applyCommandSecretRequest();
-        await act(async () => storage.getState().applyMachines([{ ...presentMachine(true), id: 'machine-1', isShared: foreign,
-            access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } }], false, { sourceServerId: request.serverId }));
+        const machine = presentMachine(true);
+        machineRow = foreign
+            ? createPlainSharedMachineRowFixture({ id: machine.id, custodianAccountId: custodian.accountId, machine })
+            : createPlainMachineRowFixture({ id: machine.id, accountId: custodian.accountId, machine });
+        if (!machineRow.access) throw new Error('Expected machine access in the Home response');
+        machineRow = { ...machineRow, access: { ...machineRow.access, custodian } };
+        const { sync } = await import('@/sync/sync');
+        await act(async () => { await sync.refreshMachines({ serverId: request.serverId, machineId: machine.id }); });
         const { screen } = await renderSecretTray(request);
         await settleTray(screen);
         const consequence = 'approvals.confidential.commandConsequence';

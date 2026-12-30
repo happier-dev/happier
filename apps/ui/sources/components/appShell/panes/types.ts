@@ -21,19 +21,21 @@ export type PaneScopeId = string;
  * their registered scope adapter rather than being reconstructed from that id
  * or copied into persisted pane selection.
  */
-export type PaneSurfaceScope =
+export type PaneSurfaceScope = Readonly<{
+    pluginUiProjection?: PluginUiProjectionModel | null;
+    accountLifetime?: ServerAccountScopeLifetime | null;
+    projectionPhase: PluginUiProjectionPhase;
+    machineId?: string | null;
+    serverId?: string | null;
+    platform?: LocalServicePreviewPlatform;
+    interactionEnabled?: boolean;
+}> & (
+    | Readonly<{ targetKind: 'app' }>
     | Readonly<{
         targetKind: 'session';
         sessionId: string;
         agentId?: string | null;
-        pluginUiProjection?: PluginUiProjectionModel | null;
         pluginBrowserProjection?: PluginBrowserProjectionModel | null;
-        accountLifetime?: ServerAccountScopeLifetime | null;
-        projectionPhase: PluginUiProjectionPhase;
-        machineId?: string | null;
-        serverId?: string | null;
-        platform?: LocalServicePreviewPlatform;
-        interactionEnabled?: boolean;
     }>
     | Readonly<{
         targetKind: 'project';
@@ -41,14 +43,7 @@ export type PaneSurfaceScope =
         projectId?: string | null;
         projectContext?: ProjectWidgetAreaContextV1 | null;
         policyContext?: PluginUiPolicyEvaluationContext;
-        pluginUiProjection?: PluginUiProjectionModel | null;
-        accountLifetime?: ServerAccountScopeLifetime | null;
-        projectionPhase: PluginUiProjectionPhase;
-        machineId?: string | null;
-        serverId?: string | null;
-        platform?: LocalServicePreviewPlatform;
-        interactionEnabled?: boolean;
-    }>;
+    }>);
 
 /**
  * A host-owned built-in pane adapter. It participates in the same selected
@@ -71,6 +66,8 @@ export type PaneBuiltinAdapter = Readonly<{
  * selected-destination resolver has already proved belongs to `rightSidebarTab`.
  */
 export type PaneRightSidebarAdapter = Readonly<{
+    /** This sidebar can render an App destination selected by a shell opener. */
+    supportsAppTabs?: boolean;
     /** The catalog owner may retain its selected pane while offering no tab to open. */
     available?: boolean;
     /** Command-time admission of an App panel selection; never execution authority or persisted state. */

@@ -122,7 +122,7 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
   readonly #onDelayed: ((input: { sessionId: string; intent: TIntent; retryAtMs: number; reason: string }) => void) | null;
   readonly #onExhausted: ((input: { sessionId: string; intent: TIntent; lastError: string | null }) => void) | null;
   readonly #onSettled: ((input: { sessionId: string; intent: TIntent }) => void) | null;
-  readonly #onSuperseded: ((input: { sessionId: string; intent: TIntent; reason: string | null }) => void) | null;
+  readonly #onSuperseded: ((input: { sessionId: string; intent: TIntent; reason: string | null; wakeResult?: Readonly<Record<string, unknown>> }) => void) | null;
   readonly #exhaustAfterWait: boolean;
   readonly #honorTimerNotBefore: boolean;
   /** Claims found at startup, left by attempts of the process before this one. */
@@ -154,7 +154,7 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
     onExhausted?: (input: { sessionId: string; intent: TIntent; lastError: string | null }) => void;
     /** After an attempt went on without proof, or ended for good; the other outcomes have their own callback. */
     onSettled?: (input: { sessionId: string; intent: TIntent }) => void;
-    onSuperseded?: (input: { sessionId: string; intent: TIntent; reason: string | null }) => void;
+    onSuperseded?: (input: { sessionId: string; intent: TIntent; reason: string | null; wakeResult?: Readonly<Record<string, unknown>> }) => void;
     exhaustAfterWait?: boolean;
     honorTimerNotBefore?: boolean;
   }>) {
@@ -711,6 +711,7 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
         sessionId: input.sessionId,
         intent: checking,
         reason: sanitizeLastError(recovery.reason),
+        wakeResult: recovery.wakeResult,
       });
       return recovery.wakeResult ?? { status: 'superseded' };
     }

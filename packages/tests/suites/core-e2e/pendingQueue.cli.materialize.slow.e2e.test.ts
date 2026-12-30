@@ -1,87 +1,61 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
 import { createRunDirs } from '../../src/testkit/runDir';
-import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createTestAuth } from '../../src/testkit/auth';
+import { startFinJourneyFixture } from '../../src/testkit/finJourney';
+import { createTempDirHandle } from '../../src/testkit/fs/tempDir';
 import { createSessionWithCiphertexts, fetchAllMessages, fetchSessionV2 } from '../../src/testkit/sessions';
 import { encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
 import { writeCliSessionAttachFile } from '../../src/testkit/cliAttachFile';
 import { writeTestManifestForServer } from '../../src/testkit/manifestForServer';
-import { ensureCliDistBuilt } from '../../src/testkit/process/cliDist';
-import { spawnLoggedProcess, type SpawnedProcess } from '../../src/testkit/process/spawnProcess';
+import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
+import { spawnLoggedProcess } from '../../src/testkit/process/spawnProcess';
 import { repoRootDir } from '../../src/testkit/paths';
-import { waitFor } from '../../src/testkit/timing';
+import { sleep, waitForApi } from '../../src/testkit/timing';
 import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
 import { stopDaemonFromHomeDir } from '../../src/testkit/daemon/daemon';
 import { enqueuePendingQueueV2, listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
-import { seedCliAuthForServer, seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
-import { waitForRegexInFile } from '../../src/testkit/waitForRegexInFile';
+import { seedCliAuthForServer } from '../../src/testkit/cliAuth';
+import { prepareRetainedEncryptedSession } from '../../src/testkit/retainedEncryptedSession';
+import { encryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
 
 const run = createRunDirs({ runLabel: 'core' });
 
-function countOccurrences(haystack: string, needle: string): number {
-  if (!needle) return 0;
-  return haystack.split(needle).length - 1;
-}
-
 describe('core e2e: CLI materializes server pending queue v2', () => {
-  let server: StartedServer | null = null;
-  let proc: SpawnedProcess | null = null;
-
-  afterEach(async () => {
-    await proc?.stop().catch(() => {});
-    proc = null;
-    await server?.stop();
-    server = null;
-  });
-
-  it('drains pending queue into transcript for an existing session', async () => {
+  it('drains pending queue into transcript for an existing session', async ({ onTestFinished }) => {
     const testDir = run.testDir('pending-queue-v2-cli-materialize');
     const startedAt = new Date().toISOString();
 
-    // Use sqlite for determinism; pglite wasm/socket can be flaky in some environments.
-    server = await startServerLight({ testDir, dbProvider: 'sqlite' });
-    const auth = await createTestAuth(server.baseUrl);
+    const fixture = await startFinJourneyFixture({ testDir });
+    onTestFinished(() => fixture.stop());
+    const home = fixture.server;
+    const account = await fixture.createAccount('pending-queue');
+    const { auth, credentials } = account;
+    const machine = await fixture.enrollDaemon(account);
+    const cliHome = machine.homeDir;
+    // Keep provider discovery out of the repository under test.
+    const workspace = await createTempDirHandle({ prefix: 'pending-queue-cli-' });
+    onTestFinished(() => workspace.cleanup());
+    const workspaceDir = workspace.path;
 
-    const cliHome = resolve(join(testDir, 'cli-home'));
-    const workspaceDir = resolve(join(testDir, 'workspace'));
-    await mkdir(cliHome, { recursive: true });
-    await mkdir(workspaceDir, { recursive: true });
-
-    const secret = auth.accountSigningSeed;
-    await seedCliAuthForTestAccount({ cliHome, serverUrl: server.baseUrl, auth, mode: 'legacy' });
-
-    const metadataCiphertextBase64 = encryptLegacyBase64(
-      {
-        path: workspaceDir,
-        host: 'e2e',
-        name: 'pending-queue-cli-materialize',
-        createdAt: Date.now(),
-      },
-      secret,
-    );
-
-    const { sessionId } = await createSessionWithCiphertexts({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      tag: `e2e-pending-queue-cli-materialize-${randomUUID()}`,
-      metadataCiphertextBase64,
-      agentStateCiphertextBase64: null,
+    const seedSession = await prepareRetainedEncryptedSession(home.baseUrl, credentials);
+    const { sessionId, dataKey } = await seedSession({
+      path: workspaceDir,
+      host: 'e2e',
+      machineId: machine.target.machineId,
+      flavor: 'claude',
+      name: 'pending-queue-cli-materialize',
     });
-
     const attachFile = await writeCliSessionAttachFile({
-      cliHome,
-      sessionId,
-      secret,
-      encryptionVariant: 'legacy',
+      cliHome, sessionId, secret: dataKey, encryptionVariant: 'dataKey',
     });
 
     writeTestManifestForServer({
       testDir,
-      server,
+      server: home,
       startedAt,
       runId: run.runId,
       testName: 'pending-queue-v2-cli-materialize',
@@ -90,39 +64,44 @@ describe('core e2e: CLI materializes server pending queue v2', () => {
     });
 
     const fakeClaudePath = fakeClaudeFixturePath();
-    const cliDistEntrypoint = await ensureCliDistBuilt({ testDir, env: { ...process.env, CI: '1' } });
 
     const cliEnv: NodeJS.ProcessEnv = {
       ...process.env,
       CI: '1',
       HAPPIER_VARIANT: 'dev',
       HAPPIER_HOME_DIR: cliHome,
-      HAPPIER_SERVER_URL: server.baseUrl,
-      HAPPIER_WEBAPP_URL: server.baseUrl,
-      HAPPIER_SESSION_ATTACH_FILE: attachFile,
+      HAPPIER_SERVER_URL: home.baseUrl,
+      HAPPIER_WEBAPP_URL: home.baseUrl,
+      HAPPIER_STACK_INVOKED_CWD: workspaceDir,
+      HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1',
+      NODE_OPTIONS: fixture.sourceOptions,
       HAPPIER_DISABLE_CAFFEINATE: '1',
       HAPPIER_CLAUDE_PATH: fakeClaudePath,
     };
 
-    proc = spawnLoggedProcess({
-      command: process.execPath,
-      args: [cliDistEntrypoint, 'claude', '--existing-session', sessionId, '--started-by', 'terminal', '--happy-starting-mode', 'remote'],
-      cwd: repoRootDir(),
-      env: cliEnv,
+    const launch = await resolveCliTestLaunchSpec({ testDir, env: cliEnv }, { preferSourceEntrypoint: true });
+    const proc = spawnLoggedProcess({
+      command: launch.command,
+      args: [...launch.args, 'claude', '--existing-session', sessionId, '--cd', workspaceDir, '--started-by', 'terminal', '--happy-starting-mode', 'remote'],
+      cwd: launch.cwd ?? repoRootDir(),
+      env: { ...cliEnv, ...launch.env, HAPPIER_SESSION_ATTACH_FILE: attachFile },
       stdoutPath: resolve(join(testDir, 'cli.stdout.log')),
       stderrPath: resolve(join(testDir, 'cli.stderr.log')),
     });
 
     try {
-      await waitFor(async () => {
-        const snap: any = await fetchSessionV2(server!.baseUrl, auth.token, sessionId);
+      await waitForApi(async () => {
+        if (proc.child.exitCode != null || proc.child.signalCode != null) {
+          throw new Error('Foreground CLI exited before activating the retained Session');
+        }
+        const snap = await fetchSessionV2(home.baseUrl, auth.token, sessionId);
         return snap.active === true;
-      }, { timeoutMs: 30_000 });
+      }, { timeoutMs: 30_000, failFast: true, context: 'foreground CLI activates the retained Session' });
 
       const mkPrompt = (text: string) => {
         const localId: string = randomUUID();
         const msg = { role: 'user', content: { type: 'text', text }, localId, meta: { source: 'ui', sentFrom: 'e2e' } };
-        return { localId, ciphertext: encryptLegacyBase64(msg, secret) };
+        return { localId, ciphertext: encryptDataKeyBase64(msg, dataKey) };
       };
 
       const a = mkPrompt('pending-a');
@@ -131,44 +110,42 @@ describe('core e2e: CLI materializes server pending queue v2', () => {
       const expected = [a.localId, b.localId, c.localId];
 
       for (const item of [a, b, c]) {
-        const res = await enqueuePendingQueueV2({ baseUrl: server.baseUrl, token: auth.token, sessionId, localId: item.localId, ciphertext: item.ciphertext });
+        const res = await enqueuePendingQueueV2({ baseUrl: home.baseUrl, token: auth.token, sessionId, localId: item.localId, ciphertext: item.ciphertext });
         expect(res.status).toBe(200);
       }
 
-      await waitFor(async () => {
-        const messages = await fetchAllMessages(server!.baseUrl, auth.token, sessionId);
+      await waitForApi(async () => {
+        const messages = await fetchAllMessages(home.baseUrl, auth.token, sessionId);
         const present = new Set(expected);
         const matched = messages.filter((m) => typeof m.localId === 'string' && present.has(m.localId)).length;
         return matched >= expected.length;
       }, { timeoutMs: 60_000 });
 
-      const messages = await fetchAllMessages(server.baseUrl, auth.token, sessionId);
+      const messages = await fetchAllMessages(home.baseUrl, auth.token, sessionId);
       const present = new Set(expected);
       const observed = messages
         .map((m) => m.localId)
         .filter((localId): localId is string => typeof localId === 'string' && present.has(localId));
       expect(observed).toEqual(expected);
 
-      await waitFor(async () => {
-        const pending = await listPendingQueueV2({ baseUrl: server!.baseUrl, token: auth.token, sessionId });
+      await waitForApi(async () => {
+        const pending = await listPendingQueueV2({ baseUrl: home.baseUrl, token: auth.token, sessionId });
         return pending.status === 200 && Array.isArray(pending.data?.pending) && pending.data.pending.length === 0;
       }, { timeoutMs: 60_000 });
     } finally {
       await proc.stop().catch(() => {});
-      proc = null;
-      await stopDaemonFromHomeDir(cliHome).catch(() => {});
     }
   }, 240_000);
 
-  it('stops after terminal auth failure before session socket binding without retry storms or accidental materialization', async () => {
+  it('stops after terminal auth failure before session socket binding without retry storms or accidental materialization', async ({ onTestFinished }) => {
     const testDir = run.testDir('pending-queue-v2-cli-auth-invalid-stops');
     const startedAt = new Date().toISOString();
 
-    server = await startServerLight({
-      testDir,
-      dbProvider: 'sqlite',
-    });
-    const auth = await createTestAuth(server.baseUrl);
+    const fixture = await startFinJourneyFixture({ testDir, requestObservation: {} });
+    onTestFinished(() => fixture.stop());
+    const { server, requestProxy: proxy } = fixture;
+    if (!proxy) throw new Error('Pending queue refusal requires HTTP request observation');
+    const auth = await createTestAuth(proxy.baseUrl);
 
     const cliHome = resolve(join(testDir, 'cli-home'));
     const workspaceDir = resolve(join(testDir, 'workspace'));
@@ -178,7 +155,7 @@ describe('core e2e: CLI materializes server pending queue v2', () => {
     const secret = Uint8Array.from(randomBytes(32));
     await seedCliAuthForServer({
       cliHome,
-      serverUrl: server.baseUrl,
+      serverUrl: proxy.baseUrl,
       token: 'invalid-cli-token',
       secret,
     });
@@ -236,45 +213,62 @@ describe('core e2e: CLI materializes server pending queue v2', () => {
       ciphertext,
     });
     expect(enqueue.status).toBe(200);
+    proxy.clear();
 
     const fakeClaudePath = fakeClaudeFixturePath();
-    const cliDistEntrypoint = await ensureCliDistBuilt({ testDir, env: { ...process.env, CI: '1' } });
     const cliEnv: NodeJS.ProcessEnv = {
       ...process.env,
       CI: '1',
       HAPPIER_VARIANT: 'dev',
       HAPPIER_HOME_DIR: cliHome,
-      HAPPIER_SERVER_URL: server.baseUrl,
-      HAPPIER_WEBAPP_URL: server.baseUrl,
+      NODE_OPTIONS: fixture.sourceOptions,
+      HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1',
+      HAPPIER_SERVER_URL: proxy.baseUrl,
+      HAPPIER_WEBAPP_URL: proxy.baseUrl,
+      HAPPIER_SESSION_AUTOSTART_DAEMON: '1',
       HAPPIER_SESSION_ATTACH_FILE: attachFile,
       HAPPIER_DISABLE_CAFFEINATE: '1',
       HAPPIER_CLAUDE_PATH: fakeClaudePath,
     };
 
-    proc = spawnLoggedProcess({
-      command: process.execPath,
-      args: [cliDistEntrypoint, 'claude', '--existing-session', sessionId, '--started-by', 'terminal', '--happy-starting-mode', 'remote'],
-      cwd: repoRootDir(),
-      env: cliEnv,
+    const launch = await resolveCliTestLaunchSpec({ testDir, env: cliEnv }, { preferSourceEntrypoint: true });
+    const proc = spawnLoggedProcess({
+      command: launch.command,
+      args: [...launch.args, 'claude', '--existing-session', sessionId, '--cd', workspaceDir, '--started-by', 'terminal', '--happy-starting-mode', 'remote'],
+      cwd: launch.cwd ?? repoRootDir(),
+      env: { ...cliEnv, ...launch.env },
       stdoutPath: resolve(join(testDir, 'cli.stdout.log')),
       stderrPath: resolve(join(testDir, 'cli.stderr.log')),
     });
 
     try {
-      const serverLogPath = resolve(join(testDir, 'server.stdout.log'));
-      await waitForRegexInFile({
-        path: serverLogPath,
-        regex: /"url": "\/v2\/account\/settings"/,
-        timeoutMs: 60_000,
-        context: 'initial auth-invalid account settings probe',
-      });
+      const pathOf = (entry: { path: string }) => entry.path.split('?', 1)[0].replace(/\/$/, '');
+      const requestsTo = (path: string) => proxy.entries().filter((entry) => pathOf(entry) === path);
+      const refusedRequests = () => proxy.entries().filter((entry) => entry.statusCode === 401);
+      await waitForApi(
+        () => proc.child.exitCode !== null && refusedRequests().length > 0,
+        { timeoutMs: 60_000, context: 'foreground CLI reports a sign-in refusal and exits' },
+      );
 
-      await new Promise((resolvePromise) => setTimeout(resolvePromise, 2_000));
+      await sleep(2_000);
 
-      const serverLog = await readFile(serverLogPath, 'utf8');
-      expect(countOccurrences(serverLog, '"url": "/v2/account/settings"')).toBe(1);
-      expect(countOccurrences(serverLog, '"url": "/v1/machines"')).toBe(1);
-      expect(countOccurrences(serverLog, 'Auth failed - invalid token')).toBe(2);
+      for (const entry of proxy.entries()) {
+        const path = pathOf(entry);
+        // Keep the worker evidence to public route names and status codes.
+        const recordedPath = /^\/(?:healthz?|v1\/(?:features|updates|machines|account\/encryption\/(?:mode|currentness)|plugins\/availability\/intents\/list)|v2\/account\/settings)$/.test(path)
+          ? path : '/other';
+        console.info(`CORE-PENDING auth route=${recordedPath} status=${entry.statusCode ?? 'pending'}`);
+      }
+      console.info(`CORE-PENDING auth cli_exit=${proc.child.exitCode ?? 'pending'}`);
+
+      const refusedPaths = refusedRequests().map(pathOf);
+      expect(refusedPaths.length).toBeGreaterThan(0);
+      expect.soft(new Set(refusedPaths).size, 'one sign-in refusal per route').toBe(refusedPaths.length);
+      expect(requestsTo('/v1/machines')).toHaveLength(0);
+      expect(requestsTo('/v1/updates')).toHaveLength(0);
+      expect(proc.child.exitCode).toBe(1);
+      const stderr = await readFile(resolve(join(testDir, 'cli.stderr.log')), 'utf8');
+      expect.soft(stderr.includes('auth login --force'), 'CLI directs the user to sign in again').toBe(true);
 
       const pending = await listPendingQueueV2({
         baseUrl: server.baseUrl,
@@ -289,7 +283,6 @@ describe('core e2e: CLI materializes server pending queue v2', () => {
       expect(messages.some((message) => message.localId === localId)).toBe(false);
     } finally {
       await proc.stop().catch(() => {});
-      proc = null;
       await stopDaemonFromHomeDir(cliHome).catch(() => {});
     }
   }, 240_000);

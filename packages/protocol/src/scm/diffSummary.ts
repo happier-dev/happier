@@ -4,15 +4,20 @@ import { ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js'
 import { lazyZodSchema } from '../lazyZodSchema.js';
 
 import { ScmBackendPreferenceSchema } from './backendIdentity.js';
-import { ScmComparisonSchema, ScmComparisonSourceSchema, ScmPullRequestHeadEvidenceV1Schema, scmComparisonSourceSupportsCommitPlan, type ScmComparison } from './comparison.js';
-import { ReviewRoundBindingV1Schema } from '../reviews/reviewRoundBindingV1.js';
+import { ScmComparisonSchema, ScmComparisonSourceSchema, ScmPullRequestHeadEvidenceV1Schema, ScmTurnCheckpointEvidenceModeSchema, scmComparisonSourceSupportsCommitPlan, type ScmComparison } from './comparison.js';
+import { ReviewRoundBindingV1Schema } from '../reviews/reviewRoundAddressV1.js';
 import { ReviewLaunchFailureSchema } from '../reviews/reviewLaunchFailure.js';
 import { ReviewPublicationEvidenceSchema } from '../reviews/reviewPublicationEvidence.js';
 import { ExecutionRunTransportErrorCodeSchema } from '../execution/runs/runPrimitives.js';
 import { AGENT_START_REFUSAL_CODES_V1 } from '../account/settings/agentStartRefusalCodesV1.js';
 import { SessionModelRefSchema } from '../providers/selection/v2.js';
 import { ConnectedServiceBindingsV2Schema } from '../connect/connectedServiceBindings.js';
+import { LlmTaskRunnerAutoV1Schema } from '../llm/tasks/llmTaskRunnerConfigV1.js';
 import { AcpConfigOptionOverridesV1Schema } from '../sessions/metadata/metadataOverridesV1.js';
+import { ManagedWorkspaceAddressV2Schema } from '../workspaces/workspaceRefV1.js';
+import { ScmSelectedMutationPathSchema } from './selectedMutationPath.js';
+import { SCM_COMMIT_PATCH_MAX_COUNT, ScmCommitPatchSchema } from './commitPublication.js';
+
 export * from './comparison.js';
 export * from './reviewedMarks.js';
 
@@ -28,11 +33,7 @@ export const ScmDiffSummarySourceSchema = ScmComparisonSourceSchema;
 export type ScmDiffSummarySource =
   z.infer<typeof ScmDiffSummarySourceSchema>;
 
-export const ScmDiffSummaryTurnEvidenceModeSchema = lazyZodSchema(() => z.enum([
-  'reconciled',
-  'agent_reported',
-  'checkpoint',
-]));
+export const ScmDiffSummaryTurnEvidenceModeSchema = ScmTurnCheckpointEvidenceModeSchema;
 export type ScmDiffSummaryTurnEvidenceMode =
   z.infer<typeof ScmDiffSummaryTurnEvidenceModeSchema>;
 
@@ -78,6 +79,7 @@ export const ScmDiffSummaryGenerateInputSchema = lazyZodSchema(() => z.strictObj
     checkpointReceiptId: z.optional(z.string().check(z.minLength(1))),
     turnEvidenceMode: z.optional(ScmDiffSummaryTurnEvidenceModeSchema),
     modelSelector: z.optional(ScmDiffSummaryModelSelectorSchema),
+    runnerChoice: z.optional(LlmTaskRunnerAutoV1Schema),
     cachePolicy: z.optional(ScmDiffSummaryCachePolicySchema),
     investigateSurroundingFiles: z.optional(z.boolean()),
     outputLanguage: z.optional(ScmDiffSummaryOutputLanguageSchema),
@@ -85,6 +87,9 @@ export const ScmDiffSummaryGenerateInputSchema = lazyZodSchema(() => z.strictObj
     pullRequestDraft: z.optional(z.strictObject({ providerId: z.optional(z.string().check(z.minLength(1))) })),
     outputs: z.optional(z.array(z.enum(['summary', 'walkthrough', 'commitPlan'])).check(z.minLength(1))),
   }).check(z.superRefine((value, ctx) => {
+    if (value.runnerChoice && value.modelSelector) {
+      ctx.addIssue({ code: 'custom', path: ['runnerChoice'], message: 'Choose Auto or a model for this run' });
+    }
     if (value.source.kind === 'turnCheckpoint') {
       for (const [key, sourceValue, requestValue] of [
         ['turnId', value.source.turnId, value.turnId],
@@ -136,40 +141,66 @@ const ScmComparisonIndexProjectionSchema = lazyZodSchema(() => z.strictObject({ 
   cursor: z.optional(z.number().check(z.int(), z.nonnegative())),
   limit: z.optional(z.number().check(z.int(), z.positive())),
   path: z.optional(z.string().check(z.minLength(1))),
+  openEndpoints: z.optional(z.literal(true)),
 }));
 const ScmComparisonActionProjectionSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   ScmComparisonIndexProjectionSchema, z.strictObject({ kind: z.literal('pullRequestHead') }),
 ]));
 
-function createScmComparisonRequestSchema<TSessionId extends z.ZodMiniType,
+function createScmComparisonRequestShape<TSessionId extends z.ZodMiniType,
   TProjection extends z.ZodMiniType<z.infer<typeof ScmComparisonActionProjectionSchema>>>(sessionId: TSessionId, projection: TProjection) {
-  return z.strictObject({
+  return {
     cwd: z.string().check(z.minLength(1)), sessionId: z.optional(sessionId),
     comparisonId: z.optional(z.string().check(z.regex(/^[a-f0-9]{64}$/))),
+    commitSelection: z.optional(z.strictObject({
+      paths: z.array(ScmSelectedMutationPathSchema),
+      patches: z.array(ScmCommitPatchSchema).check(z.maxLength(SCM_COMMIT_PATCH_MAX_COUNT)),
+    })),
     projection: z.optional(projection),
     backendPreference: z.optional(ScmBackendPreferenceSchema), source: z.optional(ScmDiffSummarySourceSchema),
     turnId: z.optional(z.string().check(z.minLength(1))), checkpointReceiptId: z.optional(z.string().check(z.minLength(1))),
     turnEvidenceMode: z.optional(ScmDiffSummaryTurnEvidenceModeSchema),
-  }).check(z.superRefine((value, ctx) => {
-    if (value.projection?.kind === 'pullRequestHead' && (value.comparisonId || value.source?.kind !== 'pullRequest')) {
-      ctx.addIssue({ code: 'custom', message: 'A current PR head requires a live pull-request source.', path: ['projection'] });
-    }
-    if (value.comparisonId && !value.source) return;
-    const { comparisonId: _comparisonId, projection: _projection, ...selectors } = value;
-    // Public selectors are resolved by Action admission before this same check sees a concrete Session.
-    const parsed = ScmDiffSummaryGenerateInputSchema.safeParse({ ...selectors,
-      sessionId: typeof value.sessionId === 'string' ? value.sessionId : undefined });
-    if (!parsed.success) for (const issue of parsed.error.issues) {
-      ctx.addIssue({ code: "custom", message: issue.message, path: issue.path });
-    }
-  }));
+  };
+}
+
+type ScmComparisonRequest = z.infer<z.ZodMiniObject<ReturnType<typeof createScmComparisonRequestShape>>> & {
+  workspace?: z.infer<typeof ManagedWorkspaceAddressV2Schema>;
+};
+
+function refineScmComparisonRequest(value: ScmComparisonRequest, ctx: z.core.$RefinementCtx) {
+  if (value.workspace && (value.sessionId !== undefined || value.source?.kind !== 'workingTree' || value.source.area !== 'included')) {
+    ctx.addIssue({ code: 'custom', message: 'A managed Workspace capture requires its selected working-tree scope.', path: ['workspace'] });
+  }
+  if (value.projection?.kind === 'pullRequestHead' && (value.comparisonId || value.source?.kind !== 'pullRequest')) {
+    ctx.addIssue({ code: 'custom', message: 'A current PR head requires a live pull-request source.', path: ['projection'] });
+  }
+  if (value.projection?.kind === 'index' && value.projection.openEndpoints
+    && (!value.comparisonId || value.source?.kind !== 'workingTree')) {
+    ctx.addIssue({ code: 'custom', message: 'Opening endpoints requires a retained working-tree comparison.', path: ['projection'] });
+  }
+  if (value.commitSelection && (value.comparisonId || value.source?.kind !== 'workingTree' || value.source.area !== 'included'
+    || (!value.commitSelection.paths.length && !value.commitSelection.patches.length))) {
+    ctx.addIssue({ code: 'custom', message: 'A new included comparison requires a nonempty commit selection.', path: ['commitSelection'] });
+  }
+  if (value.comparisonId && !value.source) return;
+  const { comparisonId: _comparisonId, projection: _projection, commitSelection: _commitSelection, workspace: _workspace, ...selectors } = value;
+  // Public selectors are resolved by Action admission before this same check sees a concrete Session.
+  const parsed = ScmDiffSummaryGenerateInputSchema.safeParse({ ...selectors,
+    sessionId: typeof value.sessionId === 'string' ? value.sessionId : undefined });
+  if (!parsed.success) for (const issue of parsed.error.issues) {
+    ctx.addIssue({ code: "custom", message: issue.message, path: issue.path });
+  }
 }
 export function createScmComparisonCaptureInputSchema<TSessionId extends z.ZodMiniType>(sessionId: TSessionId) {
-  return createScmComparisonRequestSchema(sessionId, ScmComparisonIndexProjectionSchema);
+  return z.strictObject(createScmComparisonRequestShape(sessionId, ScmComparisonIndexProjectionSchema))
+    .check(z.superRefine(refineScmComparisonRequest));
 }
 
 export function createScmComparisonCaptureActionInputSchema<TSessionId extends z.ZodMiniType>(sessionId: TSessionId) {
-  return createScmComparisonRequestSchema(sessionId, ScmComparisonActionProjectionSchema);
+  return z.strictObject({
+    ...createScmComparisonRequestShape(sessionId, ScmComparisonActionProjectionSchema),
+    workspace: z.optional(ManagedWorkspaceAddressV2Schema),
+  }).check(z.superRefine(refineScmComparisonRequest));
 }
 
 export const ScmComparisonCaptureActionInputSchema = lazyZodSchema(() => createScmComparisonCaptureActionInputSchema(z.string().check(z.minLength(1))));
@@ -278,7 +309,7 @@ export const ScmDiffSummaryFailureReasonCodeSchema = lazyZodSchema(() => z.union
   z.enum(['generation_cancelled', 'invalid_output', 'RPC_CLIENT_NOT_AVAILABLE', 'DIFF_UNAVAILABLE', 'MODEL_UNAVAILABLE', 'SUMMARY_FAILED',
     'action_failed', 'approval_required', 'provider_input_too_large', 'provider_request_rejected', 'agent_context_window_exceeded', 'FreeUsageLimitError',
     // Auto found nothing ready on the Session's (or default) Agent.
-    'LLM_TASK_RUNNER_UNAVAILABLE']),
+    'LLM_TASK_RUNNER_UNAVAILABLE', 'native_sign_in_required']),
 ]));
 
 function progress<T extends z.ZodMiniType>(value: T) {

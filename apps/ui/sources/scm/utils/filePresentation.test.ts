@@ -61,6 +61,7 @@ describe('resolveFileViewerKind', () => {
             ['logo.png', 'image', 'image/png', true],
             ['icon.svg', 'svg', 'image/svg+xml', true],
             ['README.md', 'markdown', 'text/markdown', false],
+            ['README.mdown', 'markdown', 'text/markdown', false],
             ['report.html', 'html', 'text/html', false],
             ['legacy.HTM', 'html', 'text/html', false],
             ['app.ts', 'code', 'text/plain', false],
@@ -99,6 +100,36 @@ describe('resolveFileViewerKind', () => {
         expect(resolveFileViewerKind({ path: 'upload', head: new TextEncoder().encode('%PDF-1.7'), isBinaryContent: true })).toMatchObject({ kind: 'pdf', mimeType: 'application/pdf', previewable: true });
         for (const path of ['unknown.asset', 'README.md', 'script.ts']) {
             expect(resolveFileViewerKind({ path, isBinaryContent: true })).toMatchObject({ kind: 'binary', mimeType: 'application/octet-stream', previewable: false });
+        }
+    });
+
+    it.each([
+        ['a UTF-8 BOM', '\uFEFF'],
+        ['same-line junk', 'padding '],
+        ['a bracketed label', '[job export] '],
+        ['a braced label', '{job export} '],
+    ])('recognizes a PDF with %s before the header', (_description, prefix) => {
+        const head = new TextEncoder().encode(prefix + '%PDF-1.7');
+        expect(resolveFileViewerKind({ path: 'report.pdf', mimeType: 'application/pdf', head }).kind).toBe('pdf');
+    });
+
+    it('keeps a JSON object containing PDF magic readable as text', () => {
+        const head = new TextEncoder().encode(' \t{\r\n "message":"%PDF-1.7"}');
+        expect(resolveFileViewerKind({ path: 'upload', head })).toMatchObject({ kind: 'code', mimeType: 'text/plain' });
+    });
+
+    it('keeps the type of a format stored in a ZIP container', () => {
+        const head = new Uint8Array([80, 75, 3, 4]);
+        for (const [path, mimeType] of [
+            ['Letter.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+            ['Prices.XLSX', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+            ['Deck.pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'],
+            ['book.epub', 'application/epub+zip'],
+            ['archive.zip', 'application/zip'],
+            ['upload', 'application/zip'],
+            ['photo.png', 'application/zip'],
+        ] as const) {
+            expect(resolveFileViewerKind({ path, head })).toMatchObject({ kind: 'binary', mimeType });
         }
     });
 

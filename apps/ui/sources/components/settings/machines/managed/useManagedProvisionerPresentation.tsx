@@ -4,7 +4,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/ui/text/Text';
 import { useItemSubtitleTextStyle } from '@/components/ui/lists/ItemSubtitleText';
 import { describeManagedPresetFacts, describeManagedPresetOffer, describeManagedPresetSize, type ManagedConfigurationReceiptInput } from './managedConfigurationPresentation';
-import { MachineSizeColumns, MachineSizeFact } from '@/components/machines/summary/MachineSummaryStrip';
+import { CompactMachineSizeColumnsContext, MachineSizeColumns, MachineSizeFact } from '@/components/machines/summary/MachineSummaryStrip';
 import type { ManagedControllerV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { ManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { describeArchiveChoiceConsequence } from './managedRetentionPresentation';
@@ -349,7 +349,7 @@ export function ManagedPresetMark(props: Readonly<{
 }
 
 /** A preset's provisioner as its mark reads it: the same identity-only read serves its mark and its cost. */
-function useManagedPresetMarkPresentation(props: Readonly<{ serverId: string; accountScope?: ServerAccountScope | null; preset: ManagedPresetMarkSource }>, purpose: 'mark' | 'offer' = 'mark') {
+function useManagedPresetMarkPresentation(props: Readonly<{ serverId: string; accountScope?: ServerAccountScope | null; preset: ManagedPresetMarkSource | null }>, purpose: 'mark' | 'offer' = 'mark') {
     const creation = hasOpenedManagedMachinePresetCreationV1(props.preset) ? props.preset : null;
     const presentation = useManagedProvisionerPresentation({ serverId: props.serverId, accountScope: props.accountScope,
         controller: creation && !creation.teamAcquireDelegated ? creation.controller : undefined,
@@ -431,10 +431,11 @@ export function ManagedPresetPickerColumns(props: Readonly<{
     preset: ManagedPresetMarkSource & Parameters<typeof describeManagedPresetSize>[0];
     phone: boolean;
 }>) {
+    const compact = React.useContext(CompactMachineSizeColumnsContext);
     const { creation, presentation } = useManagedPresetMarkPresentation(props, 'offer');
     const size = describeManagedPresetSize({ ...props.preset,
         ...(creation ? { launch: creation.launch, savedLaunchPresentation: presentation.savedLaunchPresentation } : {}) });
-    return props.phone ? <MachineSizeFact size={size} /> : <MachineSizeColumns size={size} metrics={MANAGED_PRESET_PICKER_METRICS} omitUnknown />;
+    return props.phone || compact ? <MachineSizeFact size={size} /> : <MachineSizeColumns size={size} metrics={MANAGED_PRESET_PICKER_METRICS} omitUnknown />;
 }
 const MANAGED_PRESET_PICKER_METRICS = ['cpu', 'memory', 'disk'] as const;
 
@@ -445,11 +446,16 @@ const MANAGED_PRESET_PICKER_METRICS = ['cpu', 'memory', 'disk'] as const;
 export function useManagedPresetFacts(props: Readonly<{
     serverId: string;
     accountScope?: ServerAccountScope | null;
-    preset: ManagedPresetMarkSource & Parameters<typeof describeManagedPresetOffer>[0];
+    preset: (ManagedPresetMarkSource & Parameters<typeof describeManagedPresetOffer>[0]) | null;
 }>) {
+    const { preset } = props;
     const { creation, presentation } = useManagedPresetMarkPresentation(props, 'offer');
-    return describeManagedPresetFacts({ ...props.preset, providerTitle: creation ? presentation.title : null,
-        ...(creation ? { launch: creation.launch, savedLaunchPresentation: presentation.savedLaunchPresentation } : {}) });
+    const providerTitle = creation ? presentation.title : null;
+    const launch = creation?.launch;
+    const savedLaunchPresentation = creation ? presentation.savedLaunchPresentation : undefined;
+    return React.useMemo(() => preset && describeManagedPresetFacts({
+        ...preset, providerTitle, ...(launch ? { launch, savedLaunchPresentation } : {}),
+    }), [preset, providerTitle, launch, savedLaunchPresentation]);
 }
 
 /** The glyph a setup-only preset stands under (lab `setup/over` Tools row): what it sets up, not who makes it. */

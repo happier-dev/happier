@@ -79,7 +79,7 @@ type EntityTagReplyLike = Pick<FastifyReply, 'header' | 'code' | 'send'>
 
 /** Emit a strong content-exact ETag, canonical cache policy, and short-circuit matching conditional GETs with 304 (0 body bytes). */
 export function sendJsonWithHttpEntityTag<T>(
-    request: Pick<FastifyRequest, 'headers'> & Partial<Pick<FastifyRequest, 'apiTokenPrincipal'>>,
+    request: Pick<FastifyRequest, 'headers'> & Partial<Pick<FastifyRequest, 'apiTokenPrincipal' | 'externalActionExecutionAuthorized'>>,
     reply: EntityTagReplyLike,
     answer: T,
     answerEtag?: string,

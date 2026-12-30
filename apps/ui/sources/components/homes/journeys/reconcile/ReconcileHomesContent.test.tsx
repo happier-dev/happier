@@ -2,6 +2,7 @@ import * as React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
+import { resolveViewportClass, type ViewportClass } from '@/utils/platform/viewportClass';
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { getActiveServerId, upsertServerProfile, type ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { loadEffectiveHomeViewState } from '@/sync/domains/server/selection/homeViewSelectionState';
@@ -9,10 +10,10 @@ import type { IModal } from '@/modal';
 
 const spies = vi.hoisted(() => ({
     push: vi.fn(),
-    switchServer: vi.fn(async (_input: unknown) => 'switched' as const),
+    switchServer: vi.fn<typeof import('@/sync/domains/server/activeServerSwitch').setActiveServerAndSwitch>(async () => 'switched'),
     showModal: vi.fn<IModal['show']>(() => 'modal-id'),
 }));
-const viewport = vi.hoisted(() => ({ klass: 'medium' as 'compact' | 'medium' }));
+const viewport = vi.hoisted(() => ({ klass: 'medium' as ViewportClass }));
 
 vi.mock('@/utils/platform/useViewportClass', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/utils/platform/useViewportClass')>(),
@@ -85,18 +86,22 @@ describe('ReconcileHomesContent', () => {
         await screen.unmount();
     });
 
-    it('shows the phone its sessions across Homes without configuring this computer or changing its active Home', async () => {
-        viewport.klass = 'compact';
+    it('shows a 390 px window the unnamed Home address and a sessions action', async () => {
+        viewport.klass = resolveViewportClass({ width: 390, height: 844 });
         const settle = vi.fn();
         const onClose = vi.fn();
         const { ReconcileHomesContent } = await import('./ReconcileHomesSheet');
-        const savedStudio = await upsertServerProfile({ serverUrl: studio.serverUrl, name: studio.name });
+        const address = 'https://a-long-home-address-from-the-account-directory.example.test';
+        const savedStudio = await upsertServerProfile({ serverUrl: address });
         const savedPersonal = await upsertServerProfile({ serverUrl: personal.serverUrl, name: personal.name });
         const activeAtEntry = getActiveServerId();
         const screen = await renderScreen(<ReconcileHomesContent found={[savedStudio]} personal={savedPersonal} settle={settle} onClose={onClose} />);
 
         expect(Boolean(screen.findByTestId('reconcile-homes.run-in'))).toBe(false);
         expect(Boolean(screen.findByTestId('reconcile-homes.keep-both'))).toBe(false);
+        expect(screen.findByTestId('reconcile-homes.use')).toBeFalsy();
+        expect(screen.findAll((node) => typeof node.props.children === 'string' && address.includes(node.props.children)
+            && node.props.children.includes('account-directory.example.test')).length).toBeGreaterThan(0);
         await screen.pressByTestIdAsync('reconcile-homes.show-sessions');
         expect(loadEffectiveHomeViewState()).toMatchObject({ activeTargetKind: 'group', activeTargetId: '@all-homes' });
         expect(getActiveServerId()).toBe(activeAtEntry);
@@ -147,6 +152,21 @@ describe('ReconcileHomesContent', () => {
         const screen = await renderScreen(<ReconcileHomesContent found={[studio]} personal={personal} settle={() => {}} onClose={() => {}} />);
 
         expect(screen.findByTestId('homes-journeys.remove-empty-personal-home')).toBeFalsy();
+        await screen.unmount();
+    });
+
+    it('dismisses the offer without starting setup when the Home switch is blocked', async () => {
+        spies.switchServer.mockResolvedValueOnce('blocked');
+        const settle = vi.fn();
+        const onClose = vi.fn();
+        const { ReconcileHomesContent } = await import('./ReconcileHomesSheet');
+        const screen = await renderScreen(<ReconcileHomesContent found={[studio]} personal={personal} settle={settle} onClose={onClose} />);
+
+        await screen.pressByTestIdAsync('reconcile-homes.use');
+
+        expect(settle).toHaveBeenCalledOnce();
+        expect(onClose).toHaveBeenCalledOnce();
+        expect(spies.push).not.toHaveBeenCalled();
         await screen.unmount();
     });
 });

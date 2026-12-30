@@ -68,7 +68,11 @@ export function selectJiraProjects(token: string, scope: TriageSourceScopeSelect
     if (current === null) return null;
     const { projectId, issueTypeId, ...base } = current;
     const keepCreate = projectId !== undefined && (scope.kind === 'all' || scope.unitIds.includes(projectId));
-    const retained = new Map([...(current.scopeUnits ?? []), ...units].map((unit) => [unit.id, unit]));
+    const retained = new Map((current.scopeUnits ?? []).map((unit) => [unit.id, unit]));
+    for (const unit of units) {
+        // The picker shows an ID while its saved labels are loading.
+        if (unit.label !== unit.id || unit.secondaryText !== undefined || !retained.has(unit.id)) retained.set(unit.id, unit);
+    }
     return encodeJiraConfiguration({ ...base, scope,
         scopeUnits: scope.kind === 'all' ? [] : scope.unitIds.map((id) => {
             const unit = retained.get(id);

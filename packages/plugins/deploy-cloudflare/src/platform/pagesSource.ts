@@ -40,7 +40,8 @@ export function pagesRepositoryAccess(source: unknown, repository: Repository, a
     grantUrl: cloudflareGitGrantUrl('pages', accountId) };
 }
 
-export function cloudflareGitGrantUrl(product: 'pages' | 'workers', accountId: string): string {
-  const root = `https://dash.cloudflare.com/?to=/${encodeURIComponent(accountId)}/workers-and-pages`;
-  return product === 'pages' ? `${root}/create/pages` : root;
+export function cloudflareGitGrantUrl(product: 'pages' | 'workers', accountId?: string): string {
+  const account = accountId === undefined ? ':account' : encodeURIComponent(accountId);
+  const root = `https://dash.cloudflare.com/?to=/${account}/workers-and-pages`;
+  return product === 'pages' && accountId !== undefined ? `${root}/create/pages` : root;
 }

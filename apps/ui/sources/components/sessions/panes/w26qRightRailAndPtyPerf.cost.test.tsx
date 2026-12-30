@@ -20,22 +20,9 @@ installNavigationCommonModuleMocks({
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
         return createTextModuleMock({ translate: (key) => key });
     },
-    reactNative: async () => {
-        const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-        return createReactNativeWebMock({
-            FlatList: ({ data, renderItem, keyExtractor, ...rest }: any) => React.createElement(
-                'FlatList',
-                { ...rest, data },
-                (data ?? []).map((item: any, index: number) => React.createElement(
-                    React.Fragment,
-                    { key: keyExtractor ? keyExtractor(item, index) : String(index) },
-                    renderItem?.({ item, index }),
-                )),
-            ),
-        });
-    },
 });
 
+vi.mock('@legendapp/list/react-native', async () => (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('@/hooks/ui/useReducedMotionPreference', async () => {
     const { createReducedMotionPreferenceModuleMock } = await import('@/dev/testkit/mocks/reducedMotionPreference');
@@ -97,11 +84,12 @@ describe('W26-Q right-rail & PTY UI cost contracts', () => {
         vi.setSystemTime(noon);
 
         const entries = Array.from({ length: 12 }, (_, index) => makeOutlineEntry(index, noon - (12 - index) * 10_000));
-        const onEntryPress = vi.fn(() => ({ status: 'jumped' as const }));
+        const onEntryPress = vi.fn(() => ({ status: 'scrolled' as const }));
         const WrappedList = (props: { newestTurn: 'working' | 'waiting' | null }) => (
             <TranscriptNavigationEntryList
                 entries={entries}
                 activeEntryId={null}
+                newestEntryId={'entry-11'}
                 newestTurn={props.newestTurn}
                 onEntryPress={onEntryPress}
                 testIDPrefix="outline"

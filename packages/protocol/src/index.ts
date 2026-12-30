@@ -530,7 +530,6 @@ export {
   type IrohMachineCarrierFlowV1,
   type IrohMachineHandshakeV1,
 } from './connectivity/iroh/machineHandshakeV1.js';
-export * from './connectivity/iroh/machineAdmissionHandshakeV1.js';
 
 export {
   PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE,
@@ -599,14 +598,10 @@ export {
   MessageActionProvenanceCategoryV1Schema,
   MessageActionReferenceV1Schema,
   MessageActionResolutionV1Schema,
-  issueMessageActionReferenceV1,
   projectMessageActionProvenanceCategoryV1,
-  resolveMessageActionReferenceV1,
-  type CurrentMessageActionReferenceV1,
   type MessageActionAvailableSnapshotV1,
   type MessageActionContentCategoryV1,
   type MessageActionDurableResolutionV1,
-  type MessageActionCurrentStateV1,
   type MessageActionProvenanceCategoryV1,
   type MessageActionReferenceV1,
   type MessageActionResolutionV1,
@@ -924,6 +919,7 @@ export {
   PersistedAgentTargetRefV1Schema,
   PersistedBackendTargetRefV2Schema,
   buildBackendTargetKeyV2,
+  isBackendTargetKeyV2,
   normalizeBackendTargetKeyV2Input,
   convertBackendTargetRefV2ToV1,
   parseBackendTargetKeyV2,
@@ -3475,7 +3471,7 @@ export {
   McpServerCatalogMutationV1Schema, applyMcpServerCatalogMutationV1, type McpServerCatalogMutationV1,
   listMcpServerCatalogSavedSecretRefsV1, rewriteMcpServerCatalogSavedSecretRefsV1,
   remapMcpServerCatalogSavedSecretReferencesV1,
-  McpServerCatalogSnapshotV1Schema, type McpServerCatalogSnapshotV1, type McpServerCatalogSourceTransferV1,
+  McpServerCatalogSnapshotV1Schema, type McpServerCatalogSnapshotV1,
   type McpServerCatalogSourceCleanupV1, type McpServerCatalogUnavailableReasonV1,
 } from './mcp/servers/serverCatalogV1.js';
 export {
@@ -3831,7 +3827,6 @@ export {
   DaemonVoiceInferenceInstallProgressSchema,
   DaemonVoiceInferenceModelInstallStateSchema,
   DaemonVoiceInferenceModelRuntimeStateSchema,
-  DaemonVoiceModelPackArtifactBindingV1Schema,
   DaemonVoiceModelPackLicenseReviewV1Schema,
   DaemonVoiceInferenceModelStatusSchema,
   DaemonVoiceInferenceErrorCodeSchema,
@@ -3888,7 +3883,6 @@ export {
   type DaemonVoiceInferenceInstallProgress,
   type DaemonVoiceInferenceModelInstallState,
   type DaemonVoiceInferenceModelRuntimeState,
-  type DaemonVoiceModelPackArtifactBindingV1,
   type DaemonVoiceModelPackLicenseReviewV1,
   type DaemonVoiceInferenceModelStatus,
   type DaemonVoiceInferenceErrorCode,
@@ -4089,17 +4083,12 @@ export type {
   VoiceVisualBrowserCondition,
   VoiceVisualBrowserPicker,
   VoiceVisualBrowserPickerInput,
-  VoiceVisualCapture,
   VoiceVisualComputerShare,
-  VoiceVisualDraftReceipt,
   VoiceVisualFeatureHost,
   VoiceVisualFeatureModule,
   VoiceVisualGuidanceResult,
   VoiceVisualGuidanceSource,
   VoiceVisualGuidanceTerminal,
-  VoiceVisualHandoff,
-  VoiceVisualHandoffDestination,
-  VoiceVisualHandoffHost,
   VoiceVisualHeldPicture,
   VoiceVisualHeldPoint,
   VoiceVisualMediaResult,
@@ -4139,22 +4128,12 @@ export {
   type VoiceProviderSettingsRecordV1,
 } from './voice/realtime/providerSettings.js';
 export {
-  VoiceBundledUiDescriptorV1Schema,
-  VoiceConversationProviderDescriptorV1Schema,
   VoiceReadinessRequirementSchema,
   VoiceReadinessRoleSchema,
   VoiceRuntimePlatformSchema,
-  VoiceProviderSelectionOptionV1Schema,
-  VoiceSpeechEngineDescriptorV1Schema,
-  VoiceTurnSupportDescriptorV1Schema,
-  type VoiceBundledUiDescriptorV1,
-  type VoiceConversationProviderDescriptorV1,
   type VoiceReadinessRequirement,
   type VoiceReadinessRole,
   type VoiceRuntimePlatform,
-  type VoiceProviderSelectionOptionV1,
-  type VoiceSpeechEngineDescriptorV1,
-  type VoiceTurnSupportDescriptorV1,
 } from './voice/realtime/capabilities.js';
 export {
   VoiceRealtimeJsonValueSchema,
@@ -8362,13 +8341,11 @@ export {
   AccountEncryptionCurrentnessErrorResponseSchema,
   AccountRecipientEnvelopeReadinessSchema,
   AccountRecipientEnvelopeUnavailableReasonSchema,
-  AccountEncryptionModeUpdateRequestSchema,
   type AccountEncryptionModeResponse,
   type AccountEncryptionCurrentnessResponse,
   type AccountEncryptionCurrentnessErrorResponse,
   type AccountRecipientEnvelopeReadiness,
   type AccountRecipientEnvelopeUnavailableReason,
-  type AccountEncryptionModeUpdateRequest,
 } from './account/encryptionMode.js';
 export { AccountEncryptionModeSchema } from './features/payload/capabilities/encryptionCapabilities.js';
 
@@ -8376,29 +8353,6 @@ export {
   AccountEncryptionMigrateToModeSchema,
   AccountEncryptionMigrateUnsignedKeyProofSchema,
   AccountEncryptionMigrateKeyProofSchema,
-  AccountEncryptionMigrateTransitionIdSchema,
-  AccountEncryptionMigrateCollectionInventoryItemSchema,
-  AccountEncryptionMigrateCollectionStageItemSchema,
-  AccountEncryptionMigrateTransitionPrepareRequestSchema,
-  AccountEncryptionMigrateTransitionPrepareResponseSchema,
-  AccountEncryptionMigrateTransitionAuthorizeRequestSchema,
-  AccountEncryptionMigrateCollectionInventoryPageRequestSchema,
-  AccountEncryptionMigrateCollectionInventoryPageSchema,
-  AccountEncryptionMigrateCollectionStageBatchRequestSchema,
-  AccountEncryptionMigrateTransitionCancelRequestSchema,
-  AccountEncryptionMigrateCollectionDirectiveSchema,
-  AccountEncryptionMigrateAutomationInventoryItemSchema,
-  AccountEncryptionMigrateAutomationStageItemSchema,
-  AccountEncryptionMigrateAutomationInventoryPageRequestSchema,
-  AccountEncryptionMigrateAutomationInventoryPageSchema,
-  AccountEncryptionMigrateAutomationStageBatchRequestSchema,
-  AccountEncryptionMigrateAutomationDirectiveSchema,
-  AccountEncryptionMigrateTransitionActivateRequestSchema,
-  AccountEncryptionMigrateTransitionAuthorizeResponseSchema,
-  AccountEncryptionMigrateTransitionCancelResponseSchema,
-  AccountEncryptionMigrateCollectionStageBatchResponseSchema,
-  AccountEncryptionMigrateAutomationStageBatchResponseSchema,
-  AccountEncryptionMigrateTransitionActivateResponseSchema,
   AccountEncryptionMigrateSessionDraftItemSchema,
   AccountEncryptionMigrateSessionDraftsDirectiveSchema,
   AccountEncryptionMigrateAuthoringMemoryDirectiveSchema,
@@ -8406,10 +8360,8 @@ export {
   AccountEncryptionMigrateWorkspaceExecutionConfigDirectiveSchema,
   AccountEncryptionMigrateProjectRowsDirectiveSchema,
   ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS,
-  ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_STAGE_BATCH_MAX_UTF8_BYTES,
   AccountEncryptionMigrateConnectedServicesDirectiveSchema,
   AccountEncryptionMigrateAutomationsDirectiveSchema,
-  ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATIONS_MAX_ITEMS,
   AccountEncryptionMigrateMachinesDirectiveSchema,
   AccountEncryptionMigrateTodosDirectiveSchema,
   AccountEncryptionMigrateArtifactsDirectiveSchema,
@@ -8418,56 +8370,30 @@ export {
   AccountEncryptionMigrateReviewCommentsDirectiveSchema,
   AccountEncryptionMigrateSessionOrganizationDirectiveSchema,
   AccountEncryptionMigratePetsDirectiveSchema,
-  ACCOUNT_ENCRYPTION_MIGRATE_REQUEST_MAX_UTF8_BYTES,
   AccountEncryptionMigrateExternalAuthProofSchema,
   AccountEncryptionMigrateUnsignedRequestSchema,
   AccountEncryptionMigrateRequestSchema,
   AccountEncryptionMigrateSuccessResponseSchema,
   AccountEncryptionMigrateInvalidParamsReasonSchema,
   AccountEncryptionMigrateBadRequestResponseSchema,
+  AccountEncryptionMigrateTooLargeResponseSchema,
   AccountEncryptionMigrateForbiddenResponseSchema,
   AccountEncryptionMigrateNotFoundResponseSchema,
   AccountEncryptionMigrateConflictResponseSchema,
   AccountEncryptionMigrateInternalResponseSchema,
   AccountEncryptionMigrateAnyErrorResponseSchema,
   AccountEncryptionMigrateRequestBindingDigestV1Schema,
-  AccountEncryptionMigrateTransitionAuthorizationBindingDigestV1Schema,
   AccountEncryptionMigrateExternalAuthBindingDigestV1Schema,
   ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS,
   computeAccountEncryptionMigrateKeyFingerprintV1,
   convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
   createAccountEncryptionMigrateRequestBindingDigestV1,
   createAccountEncryptionMigrateProofSigningInputV1,
-  createAccountEncryptionMigrateTransitionAuthorizationBindingDigestV1,
-  createAccountEncryptionMigrateTransitionAuthorizationProofSigningInputV1,
   attachAccountEncryptionMigrateProofSignatureV1,
   type AccountEncryptionMigrateToMode,
   type AccountEncryptionMigrateUnsignedKeyProof,
   type AccountEncryptionMigrateKeyProof,
-  type AccountEncryptionMigrateTransitionId,
-  type AccountEncryptionMigrateCollectionInventoryItem,
-  type AccountEncryptionMigrateCollectionStageItem,
-  type AccountEncryptionMigrateTransitionPrepareRequest,
-  type AccountEncryptionMigrateTransitionPrepareResponse,
-  type AccountEncryptionMigrateTransitionAuthorizeRequest,
-  type AccountEncryptionMigrateCollectionInventoryPageRequest,
-  type AccountEncryptionMigrateCollectionInventoryPage,
-  type AccountEncryptionMigrateCollectionStageBatchRequest,
-  type AccountEncryptionMigrateTransitionCancelRequest,
-  type AccountEncryptionMigrateCollectionDirective,
-  type AccountEncryptionMigrateAutomationInventoryItem,
-  type AccountEncryptionMigrateAutomationStageItem,
-  type AccountEncryptionMigrateAutomationInventoryPageRequest,
-  type AccountEncryptionMigrateAutomationInventoryPage,
-  type AccountEncryptionMigrateAutomationStageBatchRequest,
-  type AccountEncryptionMigrateAutomationDirective,
-  type AccountEncryptionMigrateTransitionActivateRequest,
   type AccountEncryptionMigrateTransitionPasswordCredential,
-  type AccountEncryptionMigrateTransitionAuthorizeResponse,
-  type AccountEncryptionMigrateTransitionCancelResponse,
-  type AccountEncryptionMigrateCollectionStageBatchResponse,
-  type AccountEncryptionMigrateAutomationStageBatchResponse,
-  type AccountEncryptionMigrateTransitionActivateResponse,
   type AccountEncryptionMigrateSessionDraftItem,
   type AccountEncryptionMigrateSessionDraftsDirective,
   type AccountEncryptionMigrateAuthoringMemoryDirective,
@@ -8501,7 +8427,6 @@ export {
   type AccountEncryptionMigrateInternalResponse,
   type AccountEncryptionMigrateAnyErrorResponse,
   type AccountEncryptionMigrateRequestBindingDigestV1,
-  type AccountEncryptionMigrateTransitionAuthorizationBindingDigestV1,
   type AccountEncryptionMigrateExternalAuthBindingDigestV1,
 } from './account/encryptionMigrate.js';
 export { AccountEncryptionMigrateWorkspaceDirectiveSchema, type AccountEncryptionMigrateWorkspaceDirective } from './account/encryptionMigrate.js';
@@ -8866,8 +8791,6 @@ export {
   type BugReportLogSelection,
   type BugReportDiagnosticsRequest,
   type BugReportSessionDiagnostics,
-  sanitizeBugReportDaemonDiagnosticsPayload,
-  sanitizeBugReportStackContextPayload,
   sanitizeBugReportUrl,
   searchBugReportSimilarIssues,
   buildBugReportExportBundle,
@@ -8885,11 +8808,6 @@ export {
   type BugReportFormPayload,
   type BugReportFrequency,
   type BugReportSimilarIssue,
-  type BugReportMachineDaemonLogLike,
-  type BugReportMachineDaemonStateLike,
-  type BugReportMachineDiagnosticsLike,
-  type BugReportMachineRuntimeLike,
-  type BugReportMachineStackContextLike,
   type BugReportServiceSubmitInput,
   type BugReportSeverity,
 } from './bugs/reports/index.js';
@@ -9146,6 +9064,7 @@ export {
   InteractionTransientAuthorRequestV1Schema,
   InteractionTransientChoiceV1Schema,
   InteractionTransientQuestionV1Schema,
+  InteractionTransientQuestionArtifactReferenceV1Schema,
   InteractionTransientQuestionAnswerV1Schema,
   InteractionTransientRequestStampV1Schema,
   InteractionTransientRequestV1Schema,
@@ -9173,6 +9092,7 @@ export {
   type InteractionTransientConfirmationResultV1,
   type InteractionTransientQuestionAnswerV1,
   type InteractionTransientQuestionV1,
+  type InteractionTransientQuestionArtifactReferenceV1,
   type InteractionTransientQuestionsAuthorRequestV1,
   type InteractionTransientQuestionsResultV1,
   type InteractionTransientRequestV1,
@@ -9905,6 +9825,7 @@ export * from './artifacts/artifactPassageV1.js';
 export * from './artifacts/artifactCollaborationActionsV1.js';
 export * from './artifacts/artifactCollaborationActionIdsV1.js';
 export * from './artifacts/artifactBinaryV1.js';
+export * from './artifacts/artifactDesignBuildV1.js';
 export * from './storage/binaryBlobV1.js';
 export * from './transfers/attachments/attachmentPayloadV1.js';
 export * from './transfers/attachments/attachmentLimitsV1.js';
@@ -9943,6 +9864,8 @@ export {
   type SessionProviderCliAttachPrepareResultV1,
 } from './sessions/control/sessionProviderCliAttachPrepareV1.js';
 export * from './reviews/reviewPublicationEvidence.js';
+export { REVIEW_IMPROVE_STOP_REASON_V1, readReviewImproveStopReasonV1, type ReviewImproveStopReasonV1 } from './reviews/reviewApplyV1.js';
+export * from './reviews/reviewTryItV1.js';
 export * from './projects/openProjectV1.js';
 export * from './projects/openProjectDraftV1.js';
 export {
@@ -9999,3 +9922,11 @@ export * from './account/settings/themeProfiles.js';
 export * from './bots/templates/botTemplateV1.js';
 export * from './bots/templates/botTemplateArtifactSharingV1.js';
 export * from './mcp/servers/portableMcpDefinitionV1.js';
+
+export * from './deployments/deploymentVersionsV1.js';
+export {
+    DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1, DEPLOYMENT_VERSION_PAUSE_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID_V1,
+    DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1, DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1,
+    DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, DEPLOYMENT_VERSION_ASK_ACTION_ID_V1,
+} from './deployments/deploymentActionIdsV1.js';
+export { deploymentVersionWriteHttpPathV1 } from './actions/specs/deploymentVersions.js';

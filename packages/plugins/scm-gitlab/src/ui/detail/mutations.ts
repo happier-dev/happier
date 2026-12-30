@@ -49,6 +49,7 @@ import {
   GitlabMergeRequestReviewerChangeInputV1Schema,
   GitlabMergeRequestReviewerChangeResultV1Schema,
   GitlabMergeRequestDiscussionResolutionInputV1Schema,
+  type GitlabMergeRequestDiscussionResolutionResultV1,
   GitlabMergeRequestDiscussionResolutionResultV1Schema,
   GitlabIssueCloseInputV1Schema,
   GitlabIssueCloseResultV1Schema,
@@ -324,11 +325,20 @@ export function buildGitlabMergeRequestMarkReadyInputV1(
 export type GitlabWriteEffectV1 =
   | 'merged' | 'scheduled' | 'ready' | 'closed' | 'reopened'
   | 'reviewersChanged' | 'discussionStateChanged' | 'assigneesChanged' | 'labelsChanged';
+export type GitlabConfirmedDiscussionV1 = Extract<GitlabMergeRequestDiscussionResolutionResultV1, {
+  kind: 'discussionStateChanged';
+}>['discussion'];
+
 type GitlabMutationStateRowV1 = GitlabMergeRequestStateRowV1 | GitlabIssueStateRowV1;
 
 export type GitlabWriteOutcomeV1 =
   /** GitLab proved the requested state, by a confirming read. */
-  | Readonly<{ kind: 'applied'; effect: GitlabWriteEffectV1; item: GitlabMutationStateRowV1 }>
+  | Readonly<{
+    kind: 'applied';
+    effect: GitlabWriteEffectV1;
+    item: GitlabMutationStateRowV1;
+    discussion?: GitlabConfirmedDiscussionV1;
+  }>
   /** The item moved under the user and NOTHING was written. */
   | Readonly<{ kind: 'reconfirmationRequired'; observed: GitlabMutationStateRowV1 }>
   /** GitLab, or this client's preflight, performed no transition. */
@@ -443,7 +453,12 @@ export function projectGitlabWriteOutcomeV1(
       const effect = APPLIED_EFFECT_BY_KIND[result.kind];
       return effect === undefined
         ? Object.freeze({ kind: 'unreadable' as const })
-        : Object.freeze({ kind: 'applied' as const, effect, item: result.item });
+        : Object.freeze({
+          kind: 'applied' as const,
+          effect,
+          item: result.item,
+          ...(result.kind === 'discussionStateChanged' ? { discussion: result.discussion } : {}),
+        });
     }
   }
 }

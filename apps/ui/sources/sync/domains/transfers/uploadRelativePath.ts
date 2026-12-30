@@ -4,7 +4,7 @@ import { normalizeAttachmentRelativePathV1 } from '@happier-dev/protocol/transfe
 export function resolveUploadRelativePath(parentDir: string, relativePath: string): string | null {
     const relative = normalizeAttachmentRelativePathV1(relativePath);
     if (!relative) return null;
-    if (!parentDir.trim()) return relative;
+    if (!parentDir) return relative;
     const parent = normalizeAttachmentRelativePathV1(parentDir);
     return parent ? normalizeAttachmentRelativePathV1(`${parent}/${relative}`) : null;
 }

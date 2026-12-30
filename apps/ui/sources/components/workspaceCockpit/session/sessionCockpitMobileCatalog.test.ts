@@ -79,7 +79,7 @@ describe('sessionCockpitMobileCatalog', () => {
             pageTabs: 'top', slotCount: 7, alwaysSwipe: false,
         });
         expect(visibility.top.map(entry => entry.id)).toEqual(['chat', 'tabs']);
-        expect(visibility.visible.map(entry => entry.id)).toEqual(['browse', 'git', 'companion', 'terminal']);
+        expect(visibility.visible.map(entry => entry.id)).toEqual(['companion', 'browse', 'git']);
         expect(visibility.overflow.map(entry => entry.id)).not.toContain('tabs');
         expect(resolveSessionCockpitMobileTabVisibility({ catalog, pageTabs: 'bottom', preferences: null,
             slotCount: 7, alwaysSwipe: false }).visible.map(entry => entry.id)[0]).toBe('chat');
@@ -90,7 +90,21 @@ describe('sessionCockpitMobileCatalog', () => {
             catalog, preferences: null, pageTabs: 'top', slotCount: 7, alwaysSwipe: false,
         });
         expect(visibility.top).toEqual([]);
-        expect(visibility.visible.map(entry => entry.id)).toEqual(['chat', 'browse', 'git', 'companion', 'terminal']);
+        expect(visibility.visible.map(entry => entry.id)).toEqual(['chat', 'companion', 'browse', 'git']);
+        expect(visibility.overflow.map(entry => entry.id)).toEqual(expect.arrayContaining(['terminal', 'agents']));
+    });
+
+    it('keeps a saved phone bar order and a pinned Terminal', () => {
+        const catalog = resolveSessionCockpitMobileCatalog({ terminalTabAvailable: true });
+        const visibility = resolveSessionCockpitMobileTabVisibility({
+            catalog, preferences: {
+                orderedIds: ['git', 'terminal', 'browse', 'companion'],
+                placements: { git: 'pinned', terminal: 'pinned', browse: 'pinned', companion: 'pinned' },
+            },
+            slotCount: 7, alwaysSwipe: false,
+        });
+        expect(visibility.visible.map(entry => entry.id)).toEqual(['chat', 'git', 'terminal', 'browse', 'companion']);
+        expect(visibility.overflow.map(entry => entry.id)).not.toContain('terminal');
     });
     it('includes admitted App panels in the same phone destination catalog as Session panels', () => {
         const original = createMobilePluginPlacement({ pluginId: 'acme.triage', destinationId: 'triage', label: 'PRs & Issues' });
@@ -156,10 +170,10 @@ describe('sessionCockpitMobileCatalog', () => {
 
         expect(catalog.map((entry) => entry.id)).toEqual([
             'chat',
+            'companion',
             'browse',
             'git',
             'tabs',
-            'companion',
             'agents',
             'collaboration',
             'connections',
@@ -180,7 +194,7 @@ describe('sessionCockpitMobileCatalog', () => {
             alwaysSwipe: false,
         })).toMatchObject({
             mode: 'fit',
-            visible: [{ id: 'chat' }, { id: 'browse' }, { id: 'git' }, { id: 'companion' }, { id: 'terminal' }],
+            visible: [{ id: 'chat' }, { id: 'companion' }, { id: 'browse' }, { id: 'git' }],
             held: [],
             overflow: expect.arrayContaining([
                 expect.objectContaining({ id: 'plugin:acme.review:session-review' }),

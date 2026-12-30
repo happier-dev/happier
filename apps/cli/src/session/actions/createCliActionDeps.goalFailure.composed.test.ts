@@ -24,6 +24,7 @@ import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketH
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { buildTestCodexRuntimeDescriptorV1 } from '@/testkit/runtimeDescriptorFixtures';
 import { createCliActionDeps } from './createCliActionDeps';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 // Only Home/socket I/O and repository build preparation are substituted. The
 // CLI entry, Action, daemon registration, router, runtime activation and native
@@ -94,7 +95,7 @@ describe('normal CLI early native Goal failure', () => {
         stopSession: async () => { throw new Error('Unexpected process stop'); },
         spawnSession: async () => { throw new Error('Unexpected process spawn'); },
         requestShutdown: () => { throw new Error('Unexpected process shutdown'); }, onHappySessionWebhook: () => {},
-        externalActionApi: { currentServerId: 'goal-server', executor,
+        externalActionApi: { receivingCustody: testAccountActionCustody, currentServerId: 'goal-server', executor,
           verifyPat: async () => { throw new Error('Signed root does not use PAT verification'); },
           resolveTarget: createDaemonExternalActionTargetResolver({ credentials }),
         },

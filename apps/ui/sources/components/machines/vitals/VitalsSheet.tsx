@@ -177,12 +177,9 @@ export const VitalsTile = React.memo(function VitalsTile(
   const stacked = React.useContext(VitalsSheetStackedContext);
   const room = useVitalsTileRoom();
   const side = room.layout === 'side' && props.children != null;
-  const figure = (
-    <>
-      <View style={styles.valueRow}>{props.value}</View>
-      {props.sub ? <View style={styles.sub}>{props.sub}</View> : null}
-    </>
-  );
+  const hasMeta = props.meta !== undefined && props.meta !== null;
+  const reading = <View style={styles.valueRow}>{props.value}</View>;
+  const sub = props.sub ? <View style={styles.sub}>{props.sub}</View> : null;
   if (room.layout === 'line') {
     return (
       <View testID={props.testID} style={[styles.tile, styles.lineTile]}>
@@ -225,42 +222,46 @@ export const VitalsTile = React.memo(function VitalsTile(
   return (
     <View testID={props.testID} style={[styles.tile, room.inset ? null : styles.tileFlush, side ? styles.tileSide : null, room.fill ? styles.tileFill : null]}>
       <View style={side ? styles.sideLead : null}>
-      {room.title || props.labelAccessory || (props.meta !== undefined && props.meta !== null) ? (
-      <View style={[styles.labelRow, room.title ? null : styles.labelRowUntitled]}>
-        {!room.title ? null : open ? (
-          <HappierPressable
-            testID={props.testID ? `${props.testID}.open` : undefined}
-            accessibilityRole="button"
-            accessibilityLabel={open.accessibilityLabel}
-            onPress={open.onOpen}
-          >
-            {(state) => (
-              <Text numberOfLines={1} style={[styles.label, state.hovered ? styles.labelHovered : null]}>
-                {props.label}
-              </Text>
+        <View style={hasMeta ? styles.leadWithMeta : null}>
+          <View style={hasMeta ? styles.readingLead : null}>
+            {room.title || props.labelAccessory || hasMeta ? (
+              <View style={[styles.labelRow, room.title ? null : styles.labelRowUntitled]}>
+                {!room.title ? null : open ? (
+                  <HappierPressable
+                    testID={props.testID ? `${props.testID}.open` : undefined}
+                    accessibilityRole="button"
+                    accessibilityLabel={open.accessibilityLabel}
+                    onPress={open.onOpen}
+                  >
+                    {(state) => (
+                      <Text numberOfLines={1} style={[styles.label, state.hovered ? styles.labelHovered : null]}>
+                        {props.label}
+                      </Text>
+                    )}
+                  </HappierPressable>
+                ) : (
+                  <Text accessibilityRole="header" numberOfLines={1} style={styles.label}>
+                    {props.label}
+                  </Text>
+                )}
+                {props.labelAccessory}
+              </View>
+            ) : null}
+            {room.title || !open ? reading : (
+              <HappierPressable
+                testID={props.testID ? `${props.testID}.open` : undefined}
+                accessibilityRole="button"
+                accessibilityLabel={open.accessibilityLabel}
+                onPress={open.onOpen}
+              >
+                {reading}
+                {sub}
+              </HappierPressable>
             )}
-          </HappierPressable>
-        ) : (
-          <Text accessibilityRole="header" numberOfLines={1} style={styles.label}>
-            {props.label}
-          </Text>
-        )}
-        {props.labelAccessory}
-        {props.meta !== undefined && props.meta !== null ? (
-          <View style={styles.meta}>{props.meta}</View>
-        ) : null}
-      </View>
-      ) : null}
-      {room.title || !open ? figure : (
-        <HappierPressable
-          testID={props.testID ? `${props.testID}.open` : undefined}
-          accessibilityRole="button"
-          accessibilityLabel={open.accessibilityLabel}
-          onPress={open.onOpen}
-        >
-          {figure}
-        </HappierPressable>
-      )}
+          </View>
+          {hasMeta ? <View style={styles.meta}>{props.meta}</View> : null}
+        </View>
+        {room.title || !open ? sub : null}
       </View>
       {props.children ? (
         <View style={[side ? styles.sideBody : styles.body, room.fill ? styles.bodyFill : null]}>{props.children}</View>
@@ -333,7 +334,7 @@ export function VitalsMeta(
   return (
     <View style={styles.metaRow}>
       {props.leading}
-      <Text numberOfLines={1} style={styles.metaText}>
+      <Text style={styles.metaText}>
         {props.children}
       </Text>
     </View>
@@ -387,10 +388,20 @@ const styles = StyleSheet.create((theme) => ({
   labelHovered: {
     color: theme.colors.text.primary,
   },
+  leadWithMeta: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'flex-start',
+    columnGap: theme.space.s8,
+  },
+  readingLead: {
+    maxWidth: '100%',
+  },
   meta: {
     marginLeft: 'auto',
-    minWidth: 0,
-    flexShrink: 1,
+    maxWidth: '100%',
+    minHeight: 18,
+    justifyContent: 'center',
   },
   metaRow: {
     flexDirection: 'row',
@@ -407,6 +418,7 @@ const styles = StyleSheet.create((theme) => ({
   valueRow: {
     marginTop: theme.space.s6,
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'baseline',
     gap: theme.space.s4,
     minHeight: HAPPIER_DATA_METRICS.statValue.lineHeight,

@@ -1093,10 +1093,11 @@ describe('scoped Account workflow Artifact operations', () => {
         { scenario: 'unset', name: 'preserves visible unset when restoring a scalar with no default' },
     ])('$name', async ({ scenario }) => {
         const previous = storage.getState();
-        const home = await upsertAndActivateServer({ serverUrl: 'https://settings-reversal.test', scope: 'tab' });
+        const home = await upsertAndActivateServer({ serverUrl: `https://${scenario.toLowerCase()}.settings-reversal.test`, scope: 'tab' });
         const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'settings-account' })), 'base64url')}.signature`;
         vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
         let raw: Record<string, unknown> = { futureSibling: { retained: true } };
+        if (scenario === 'coach') raw.showLineNumbers = true;
         if (scenario === 'coach' || scenario === 'coachPreferences') raw.actionsSettingsV1 = ActionsSettingsV1Schema.parse({ v: 1,
             approvalWaivedSurfaces: { 'usage.coach.apply': ['ui'], 'usage.coach.undo': ['ui'], 'usage.coach.dismiss': ['ui'],
                 'usage.coach.snooze': ['ui'], 'settings.set': ['ui'] } });
@@ -1173,7 +1174,7 @@ describe('scoped Account workflow Artifact operations', () => {
         storage.setState({ settingsScope: { serverId: home.id, accountId: 'settings-account' }, settingsVersion: 4 });
         const account = await captureLazyActionAccountContext(home.id);
         let releaseUsage: (() => void) | undefined;
-        const createAction = (captured: typeof account) => createSettingsDeclarationAction({ host: { os: 'web', desktop: false }, tauriDesktop: false,
+        const createAction = (captured: typeof account) => createSettingsDeclarationAction({ host: { os: 'web', desktop: false },
             readPageGate: readSettingsPageGate, isFeatureEnabled: async () => true, isCurrent: captured.accountLifetime.isCurrent,
             readAccountSettings: captured.readSettings,
             accountScope: captured.accountLifetime.scope,
@@ -1294,8 +1295,6 @@ describe('scoped Account workflow Artifact operations', () => {
                 .toEqual({ anchor: 'usage.coachPreferences', value: { v: 1, disabledChecks: [], modelSuggestion: 'suggest_with_estimates' }, settingsVersion: 10 });
                 return;
             }
-            await action({ actionId: 'settings.set', input: { anchor: 'sourceControl.showLineNumbersInDiffs', value: true } });
-            const beforeVersion = version;
             const query = normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 }, timeZoneOffsetMinutes: 0,
                 ...(scenario === 'coachPreferences' ? { session: 'coach-session' } : {}) });
             // Undo deliberately needs no surviving finding. Its proof is the real
@@ -1374,6 +1373,8 @@ describe('scoped Account workflow Artifact operations', () => {
                 if (!('value' in receipt) || !receipt.reversal) throw new Error('Expected real setting owner capture');
                 return UsageCoachReversalSchema.parse({ kind: 'setting', anchor: receipt.anchor, appliedValue: receipt.value, owner: receipt.reversal });
             };
+            // The first write rebases over the fixture’s concurrent sibling update.
+            const beforeVersion = version + 1;
             const reversal = await capture();
             expect(reversal).toMatchObject({ kind: 'setting', owner: { beforeVersion, appliedVersion: beforeVersion + 1,
                 before: { value: true }, applied: { value: false } } });
@@ -1438,6 +1439,90 @@ describe('scoped Account workflow Artifact operations', () => {
             expect(runtimeFetch.mock.calls.some(([url]) => new URL(String(url)).pathname === '/v1/public-shares')).toBe(false);
         } finally { account.dispose(); storage.setState(previous); }
     });
+    it('carries the Home view-only refusal from a shared Design save to the person', async () => {
+        const previous = storage.getState();
+        const home = await upsertAndActivateServer({ serverUrl: 'https://artifact-view-only.test', scope: 'tab' });
+        const accountId = 'artifact-account';
+        const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: accountId })), 'base64url')}.signature`;
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
+        const artifactId = '11111111-1111-4111-8111-111111111111';
+        const artifact = { ...createPlainArtifactHttpFixture({ id: artifactId, title: 'Design',
+            header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Design' }, body: '{}',
+            isDecrypted: true, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, 'design-owner'),
+            access: 'view' as const };
+        runtimeFetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/health' || path === '/v1/auth/ping') return json({});
+            if (path === '/v1/features') return json({ features: {} });
+            if (path === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
+            if (path === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === `/v1/artifacts/${artifactId}`) return init?.method === 'POST'
+                ? json({ error: 'artifact_view_only' }, 403) : json(projectArtifactBoundaryReadRow(artifact));
+            if (path === '/v1/artifacts/read') return createArtifactReadBatchHttpResponse(JSON.parse(String(init?.body)), id =>
+                ({ artifactId: id, ok: true, artifact: projectArtifactBoundaryReadRow(artifact), recipientCensus: null }));
+            throw new Error(`Unexpected route ${path}`);
+        });
+        storage.setState({ settingsScope: { serverId: home.id, accountId }, artifacts: {} });
+        const account = await captureLazyActionAccountContext(home.id);
+        try {
+            const failure = await createUiArtifactAction(account)({
+                actionId: 'artifact.update',
+                input: { artifactId, expectedRevision: { headerVersion: 1, bodyVersion: 1 },
+                    header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Design' }, body: 'Updated Design' },
+                context: { surface: 'plugin' },
+            });
+            expect.soft(failure).toMatchObject({ ok: false, errorCode: 'artifact_view_only' });
+            expect(resolveActionExecutionFailureMessage(failure, t('common.requestFailed')))
+                .toBe(t('session.sharing.viewOnly'));
+        } finally { account.dispose(); storage.setState(previous); }
+    });
+
+    it('says that an encrypted Team Design is waiting for its recipient key', async () => {
+        const previous = storage.getState();
+        const accountId = 'artifact-account';
+        const secret = new Uint8Array(32).fill(24);
+        const { home, currentness } = await prepareArtifactActionHome('https://artifact-team-key.test', 'e2ee', secret);
+        const serverId = home.serverIdentityId ?? home.id;
+        const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: accountId })), 'base64url')}.signature`;
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token, secret: encodeBase64(secret, 'base64url') });
+        const artifactId = '11111111-1111-4111-8111-111111111111';
+        const locked = { id: artifactId, owner: { kind: 'team', teamId: 'design-team' }, access: 'view',
+            encryptionMode: 'e2ee', publicAudience: 'none', kindHint: DESIGN_WORK_ARTIFACT_KIND_V1,
+            availability: { kind: 'locked', reason: 'encryption_material_unavailable' },
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+        runtimeFetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/health' || path === '/v1/auth/ping') return json({});
+            if (path === '/v1/features') return json({ features: {}, capabilities: { accountStoredContentCompatibility: {
+                v: 1, minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+                currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, declarationTransport: 'http-header-and-socket-auth-v1',
+            } } });
+            if (path === '/v1/account/encryption') return json({ mode: 'e2ee', updatedAt: 0 });
+            if (path === '/v1/account/encryption/currentness') return json(currentness);
+            if (path === `/v1/artifacts/${artifactId}`) return json({ error: 'artifact_content_unavailable', reason: 'key_not_held' }, 409);
+            if (path === '/v1/artifacts/read') {
+                const request = JSON.parse(String(init?.body));
+                return createArtifactReadBatchHttpResponse(request, id => request.projection === 'headers'
+                    ? { artifactId: id, ok: true, artifact: locked }
+                    : { artifactId: id, ok: false, error: 'artifact_content_unavailable', status: 409, retryable: false });
+            }
+            throw new Error(`Unexpected route ${path}`);
+        });
+        storage.setState({ settingsScope: { serverId, accountId }, artifacts: {} });
+        const account = await captureLazyActionAccountContext(serverId);
+        try {
+            const failure = await createUiArtifactAction(account)({
+                actionId: 'artifact.get', input: { artifactId }, context: { surface: 'plugin' },
+            });
+            expect.soft(storage.getState().artifacts[artifactId], JSON.stringify(failure)).toMatchObject({
+                isDecrypted: false, access: 'view', availability: { kind: 'locked', reason: 'key_not_held' },
+            });
+            expect.soft(failure).toMatchObject({ ok: false, errorCode: 'content_unavailable', details: { reason: 'key_not_held' } });
+            expect(resolveActionExecutionFailureMessage(failure, t('common.requestFailed')))
+                .toContain(t('artifacts.browser.locked.title'));
+        } finally { account.dispose(); storage.setState(previous); }
+    });
+
     it('tells a Home-managed recipient why a shared encrypted Design or Workflow cannot open', async () => {
         const previous = storage.getState();
         const home = await upsertAndActivateServer({ serverUrl: 'https://artifact-plain-recipient.test', scope: 'tab' });
@@ -2406,7 +2491,7 @@ describe('scoped Account workflow Artifact operations', () => {
         const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
         vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue(mode === 'plain'
             ? { token } : { token, secret: encodeBase64(secret, 'base64url') });
-        let stored: Artifact | undefined;
+        let stored: (Artifact & { bodyVersion: number }) | undefined;
         const recipientCensus = () => {
             if (!stored) throw new Error('Expected stored Artifact');
             return { artifactId: stored.id, ownerAccountId: stored.ownerAccountId, access: stored.access, encryptionMode: stored.encryptionMode,
@@ -2451,8 +2536,9 @@ describe('scoped Account workflow Artifact operations', () => {
             stored = { ...stored, header: update.header!, body: update.body!, provenance: update.provenance,
                 ...(update.kind === undefined ? {} : projectArtifactStoredKind(update.kind)),
                 ...(update.provenanceDataEncryptionKey === undefined ? {} : { provenanceDataEncryptionKey: update.provenanceDataEncryptionKey }),
-                headerVersion: 2, bodyVersion: 2 };
-            return json({ success: true, headerVersion: 2, bodyVersion: 2 });
+                headerVersion: stored.headerVersion + Number(update.header !== undefined),
+                bodyVersion: stored.bodyVersion + Number(update.body !== undefined) };
+            return json({ success: true, headerVersion: stored.headerVersion, bodyVersion: stored.bodyVersion });
         });
         const context = await captureLazyActionAccountContext(home.id);
         try {
@@ -2524,6 +2610,46 @@ describe('scoped Account workflow Artifact operations', () => {
             await expect(port.read('locked')).rejects.toMatchObject({ code: mode === 'e2ee' ? 'artifact_content_unavailable' : 'content_unavailable' });
             expect(await port.delete(artifactId, undefined)).toEqual({ ok: true });
             expect(await port.read(artifactId)).toBeNull();
+            const promptHeader = { v: 1, kind: 'prompt_doc.v2', title: 'Saved prompt' };
+            const prompt = await context.createArtifactDocument({ header: promptHeader, body: 'Saved prompt' });
+            const promptId = prompt.artifactId;
+            expect(await context.readArtifactContent(promptId)).toMatchObject({ body: 'Saved prompt', storageMode: mode });
+            if (mode === 'e2ee') {
+                const markdown = await context.updateArtifactDocument({
+                    artifactId: promptId, expectedRevision: prompt.revision, header: { ...promptHeader, kind: 'markdown' }, body: 'Saved prompt',
+                });
+                expect(markdown).toMatchObject({ ok: true });
+                const coldContext = await captureLazyActionAccountContext(home.id);
+                try {
+                    const opened = await coldContext.readArtifactContent(promptId, { fresh: true });
+                    expect(opened).toMatchObject({ header: { kind: 'markdown' }, body: 'Saved prompt' });
+                    expect(opened).not.toHaveProperty('authoredBy');
+                    await expect(coldContext.updateArtifactDocument({
+                        artifactId: promptId, expectedRevision: opened!.revision, header: promptHeader, body: 'Saved prompt',
+                    })).resolves.toMatchObject({ ok: true });
+                } finally { coldContext.dispose(); }
+                await expect(context.readArtifactContent(promptId, { fresh: true })).resolves.toMatchObject({
+                    header: { kind: 'prompt_doc.v2' }, body: 'Saved prompt', authoredBy: 'account',
+                });
+                const dataKey = new Uint8Array(32).fill(34);
+                const cipher = new ArtifactEncryption(dataKey);
+                const otherArtifactId = '22222222-2222-4222-8222-222222222222';
+                const otherEnvelope = encodeBase64(await encryption!.sealOwnResourceDataKey(dataKey, {
+                    custody: 'content-root', purpose: 'library-item', artifactId: otherArtifactId,
+                }), 'base64');
+                const base = stored!;
+                stored = { ...base,
+                    header: await cipher.encryptHeader({ ...promptHeader, sealedFor: { artifactId: promptId, ownerAccountId: 'artifact-account' } }),
+                    body: await cipher.encryptBody({ body: 'Saved prompt' }), provenance: null, provenanceDataEncryptionKey: null,
+                    dataEncryptionKey: otherEnvelope };
+                const keys = await encryption!.decryptEncryptionKeys([otherEnvelope, otherEnvelope], {
+                    dataKeyPurpose: 'library-item', artifactIds: [otherArtifactId, promptId],
+                });
+                expect(keys).toEqual([dataKey, null]);
+                await expect(context.readArtifactContent(promptId, { fresh: true }))
+                    .rejects.toMatchObject({ code: 'saved_content_authorship_required' });
+                stored = base;
+            }
         } finally { context.dispose(); }
     });
 
@@ -2640,13 +2766,13 @@ describe('scoped Account workflow Artifact operations', () => {
         });
         const context = await captureLazyActionAccountContext(home.id);
         try {
-            const ids = [1, 2, 3, 4, 5].map(index => `2222222${index}-2222-4222-8222-222222222222`);
-            for (const artifactId of ids) {
-                await context.workflowArtifacts.create({
-                    artifactId,
-                    header: { kind: 'launch-profile.v1', title: `Profile ${artifactId}` },
-                    body: JSON.stringify({ id: artifactId, name: `Profile ${artifactId}` }),
+            const ids: string[] = [];
+            for (const index of [1, 2, 3, 4, 5]) {
+                const created = await context.workflowArtifacts.create({
+                    header: { kind: 'launch-profile.v1', title: `Profile ${index}` },
+                    body: JSON.stringify({ id: `profile-${index}`, name: `Profile ${index}` }),
                 });
+                ids.push(created!.artifactId);
             }
             const { loadAiLaunchProfileArtifacts } = await import('@happier-dev/protocol/profiles/read');
             const rawProfiles = ids.map((artifactId, index) => ({

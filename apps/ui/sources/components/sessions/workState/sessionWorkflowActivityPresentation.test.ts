@@ -55,18 +55,19 @@ describe('readSessionWorkflowActivityHeadlineFromMetadata', () => {
 });
 
 describe('resolveActiveWorkflowRunHeadlines', () => {
-    it('sorts active runs by W1 ordering (blocked before active)', () => {
-        const h = headline([
-            headlineRun({ runId: 'a', status: 'active', updatedAt: 5 }),
+    it('keeps interrupted active work visible and excludes stopped work', () => {
+        const h = headline([], { activeRuns: [
+            headlineRun({ runId: 'a', status: 'active', statusReason: 'interrupted', updatedAt: 5 }),
             headlineRun({ runId: 'b', status: 'blocked', updatedAt: 1 }),
-        ]);
+            headlineRun({ runId: 'c', status: 'stopped', statusReason: 'interrupted', updatedAt: 10 }),
+        ] });
         const active = resolveActiveWorkflowRunHeadlines(h);
         expect(active.map((r) => r.runId)).toEqual(['b', 'a']);
     });
 
     it('returns no runs when there are no active runs', () => {
         expect(resolveActiveWorkflowRunHeadlines(null)).toEqual([]);
-        const terminalOnly = headline([headlineRun({ runId: 'x', status: 'complete' })]);
+        const terminalOnly = headline([], { activeRuns: [headlineRun({ runId: 'x', status: 'complete' })] });
         expect(resolveActiveWorkflowRunHeadlines(terminalOnly)).toEqual([]);
     });
 });

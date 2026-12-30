@@ -1,4 +1,4 @@
-import type { DeploymentImageV1, DeploymentReceiptDetailV1, DeploymentReceiptFailureV1, DeploymentStepV1, DeploymentReceiptHeaderV1, DeploymentTargetLinkHeaderV1, DeploymentReceiptHistoryV1 } from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentMachineResultV1, DeploymentImageV1, DeploymentReceiptDetailV1, DeploymentReceiptFailureV1, DeploymentStepV1, DeploymentReceiptHeaderV1, DeploymentTargetLinkHeaderV1, DeploymentReceiptHistoryV1 } from '@happier-dev/deployments/contracts/v1';
 import { DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { DeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import type { ActionActorV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -9,14 +9,26 @@ import type { DeploymentArtifactDocumentV1 } from '@happier-dev/protocol/deploym
 import { getDeploymentTargetLinkLineageV1, isDeploymentRollbackSourceEligibleV1, OWN_SERVER_DATABASE_RESTORE_STEP_ID_V1 } from '@happier-dev/deployments/contracts/v1';
 import { areDeploymentSourceLabelsEqualV1, projectDeploymentDowntimeClassV1, projectDeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 
+import type { HostedDeploymentReviewV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
+import { deriveDeploymentMemberVersionsV1 } from './deploymentStepProjection.js';
+
 type Version = Readonly<{ deploymentId: string; revision: DeploymentReviewRevisionV1 }>;
-export function deploymentRevisionLabelV1(revision: DeploymentReviewRevisionV1): string {
-    return deploymentRevisionShortLabelV1(revision);
+type ServingVersion = Readonly<{ deploymentId: string; revision: DeploymentReviewRevisionV1 | null; requestedAtMs: number }>;
+type ServingMember = Readonly<{ version: ServingVersion | null; health: DeploymentMachineResultV1['health'] }>;
+type HostedPrior = NonNullable<HostedDeploymentReviewV1['priorDeployment']>;
+type RetainedRollbackTarget = (Version & Readonly<{ hostedPrior?: HostedPrior }>)
+    | Readonly<{ deploymentId: string; revision: null; hostedPrior: HostedPrior }>;
+
+export function deploymentRevisionLabelV1(value: DeploymentReviewRevisionV1 | Version | RetainedRollbackTarget): string {
+    if ('kind' in value) return deploymentRevisionShortLabelV1(value);
+    return value.revision === null ? value.hostedPrior.providerDeploymentId : deploymentRevisionShortLabelV1(value.revision);
 }
 /** Shared with native release retention: eligible settled receipts, newest first, within the authored policy. */
 export function selectDeploymentRetainedPreviousV1<T extends DeploymentReceiptHeaderV1>(receipts: readonly T[],
     activeDeploymentId: string | undefined, retainPreviousDeployments: number | undefined): readonly T[] {
-    return receipts.filter(row => row.id !== activeDeploymentId && isDeploymentRollbackSourceEligibleV1(row.state))
+    // A removal settles as succeeded too, but it left no release to go back to.
+    return receipts.filter(row => row.id !== activeDeploymentId && row.operation !== 'teardown'
+        && isDeploymentRollbackSourceEligibleV1(row.state))
         .sort((left, right) => right.requestedAtMs - left.requestedAtMs || right.id.localeCompare(left.id))
         .slice(0, retainPreviousDeployments);
 }
@@ -31,7 +43,7 @@ export type DeploymentReceiptRetainedHistoryV1 = Readonly<{
     placement: DeploymentReceiptFactsV1['placement'];
 }>;
 
-type RetainedHistoryFacts = Pick<DeploymentReceiptFactsV1, 'previousVersion' | 'servingVersion' | 'retainedPreviousCount'
+type RetainedHistoryFacts = Pick<DeploymentReceiptFactsV1, 'previousVersion' | 'servingVersion' | 'servingMembers' | 'retainedPreviousCount'
     | 'retainedRollbackTarget' | 'retainedRollbackContentMissing' | 'releasePruned' | 'automaticRecovery'>;
 
 /** Every displayed retained-history fact comes from the same opened history prefix. */
@@ -67,21 +79,48 @@ export function projectDeploymentReceiptRetainedHistoryV1(input: DeploymentRecei
         : replaced ? replaced.source ? { deploymentId: replaced.id, revision: replaced.source } : undefined
             : input.complete ? null : undefined;
     const active = entries.find(row => row.id === input.runtime.activeDeploymentId);
+    const activeReceipt = active && openedHistoryReceipts.get(active);
+    const activeProviderDeploymentId = activeReceipt?.content.platform?.observation.providerDeploymentId;
     const failed = input.receipt.state === 'failed' || input.receipt.state === 'outcome_unknown';
-    // The target's serving settlement decides what is serving now. History only supplies its revision label.
-    const servingVersion = failed && active?.source && active.id !== input.receipt.id
-        ? { deploymentId: active.id, revision: active.source, requestedAtMs: active.requestedAtMs } : undefined;
+    // A native health failure can leave the attempted version running without becoming a successful release.
+    const latest = entries[0];
+    const activation = readFailedDeploymentActivationV1(input.runtime, latest);
+    const serving = activation ? activation.runningDeploymentId ? latest : undefined
+        : active?.id === input.receipt.id ? undefined : active;
+    const servingMembers = failed && input.runtime.source.kind === 'host' && input.runtime.members.length > 1
+        ? projectFleetServingMembers(input.runtime, entries, input.targetLinks) : undefined;
+    const versions = servingMembers && Object.values(servingMembers);
+    const uniform = versions?.[0]?.version;
+    const servingVersion = versions
+        ? uniform && versions.every(member => member.version?.deploymentId === uniform.deploymentId) ? uniform : undefined
+        : failed && serving && (serving.source || serving === active && activeProviderDeploymentId)
+            ? { deploymentId: serving.id, revision: serving.source ?? null, requestedAtMs: serving.requestedAtMs } : undefined;
     const usesPrevious = input.receipt.id === input.runtime.activeDeploymentId || !released;
-    const candidate = usesPrevious ? previous : retained.find(row => row.id === input.receipt.id);
+    // The latest failure can leave the recorded active release displaced or no workload running.
+    const displaced = latest?.id === input.receipt.id && activation
+        && active && active.id === input.receipt.predecessorDeploymentId
+        && openedHistoryReceipts.get(latest)?.content.ownServer?.rollbackTarget?.deploymentId === active.id
+        && active.operation !== 'teardown' && isDeploymentRollbackSourceEligibleV1(active.state) ? active : undefined;
+    // Without a displaced incumbent to restore, retry the same release this rollback attempted.
+    const retryId = !displaced && input.receipt.state === 'failed' && input.receipt.operation === 'rollback'
+        ? input.receipt.rollbackOfDeploymentId : undefined;
+    const candidate = displaced ?? (retryId !== undefined
+        ? retained.find(row => row.id === retryId)
+        : usesPrevious ? previous : retained.find(row => row.id === input.receipt.id));
     const source = candidate?.source;
-    const servingSource = active?.source;
-    const sourceDistinct = areDeploymentSourceLabelsEqualV1(source, servingSource) === false;
-    const imagesDistinct = candidate && active
-        ? areDeploymentImageSetsDistinctV1(openedHistoryReceipts.get(candidate)?.content.images, openedHistoryReceipts.get(active)?.content.images)
-        : false;
-    const distinct = candidate && active && candidate.id !== active.id && source
-        && (sourceDistinct || imagesDistinct) ? { candidate, source } : null;
-    const available = distinct && hasDeploymentReceiptContentV1(distinct.candidate);
+    const targetReceipt = candidate && openedHistoryReceipts.get(candidate);
+    const providerDeploymentId = targetReceipt?.content.platform?.observation.providerDeploymentId;
+    // Provider release IDs identify platform versions even when their source labels match or are missing.
+    const distinctVersion = providerDeploymentId && activeProviderDeploymentId
+        ? providerDeploymentId !== activeProviderDeploymentId
+        : areDeploymentSourceLabelsEqualV1(source, active?.source) === false
+            || areDeploymentImageSetsDistinctV1(targetReceipt?.content.images, activeReceipt?.content.images);
+    const eligible = candidate && (source || providerDeploymentId)
+        && (retryId !== undefined || displaced || active && candidate.id !== active.id && distinctVersion) ? candidate : null;
+    const available = eligible && hasDeploymentReceiptContentV1(eligible) ? eligible : null;
+    const missingContent = retryId !== undefined
+        ? !available && (candidate !== undefined || input.complete && retryId !== input.runtime.activeDeploymentId) ? retryId : undefined
+        : eligible && !available ? eligible.id : undefined;
     const completeMachineHistory = input.placement === 'machine' && input.complete;
     const releasePruned = completeMachineHistory && released && active !== undefined
         && active.id !== input.receipt.id && lineage.has(input.receipt.targetLinkId) && candidate === undefined;
@@ -99,15 +138,43 @@ export function projectDeploymentReceiptRetainedHistoryV1(input: DeploymentRecei
     const needsOlderPages = !input.complete && (
         (recoveryRequestKey !== null && !recovery && (!oldest || oldest.requestedAtMs >= input.receipt.requestedAtMs))
         || (input.runtime.activeDeploymentId !== undefined && !active)
+        || (released && !replaced)
         || (input.placement === 'machine' ? retained.length < input.retainPreviousDeployments
-            : (released && !previous) || (!!active && !candidate)));
+            : !candidate && (!!active || retryId !== undefined)));
+    const hostedPrior = available && providerDeploymentId ? { environmentId: available.environmentId,
+        deploymentId: available.id, expectedRevision: available.revision, providerDeploymentId } : undefined;
+    const retainedRollbackTarget: RetainedRollbackTarget | null = available
+        ? source ? { deploymentId: available.id, revision: source, ...(hostedPrior ? { hostedPrior } : {}) }
+            : hostedPrior ? { deploymentId: available.id, revision: null, hostedPrior } : null
+        : null;
     return { needsOlderPages, facts: { previousVersion,
-        retainedPreviousCount: completeMachineHistory ? retained.length : null,
-        retainedRollbackTarget: distinct && available ? { deploymentId: distinct.candidate.id, revision: distinct.source } : null,
+        // A full retention is counted: older pages can't add to it.
+        retainedPreviousCount: completeMachineHistory
+            || input.placement === 'machine' && retained.length >= input.retainPreviousDeployments ? retained.length : null,
+        retainedRollbackTarget,
         ...(releasePruned ? { releasePruned: true } : {}),
         ...(servingVersion ? { servingVersion } : {}),
+        ...(servingMembers ? { servingMembers } : {}),
         ...(automaticRecovery ? { automaticRecovery } : {}),
-        ...(distinct && !available ? { retainedRollbackContentMissing: distinct.candidate.id } : {}) } };
+        ...(missingContent ? { retainedRollbackContentMissing: missingContent } : {}) } };
+}
+
+function projectFleetServingMembers(
+    runtime: DeploymentTargetLinkHeaderV1,
+    entries: DeploymentReceiptHistoryV1['items'],
+    targetLinks: readonly DeploymentTargetLinkHeaderV1[],
+): Readonly<Record<string, ServingMember>> {
+    const rows = new Map(entries.map(row => [row.id, row]));
+    const receipts = entries.flatMap(row => openedHistoryReceipts.get(row) ?? []);
+    const members = deriveDeploymentMemberVersionsV1(runtime, receipts, targetLinks);
+    return Object.fromEntries(Object.values(members).map(member => {
+        const health = member.health ?? 'unknown';
+        const serving = !member.uncertain && member.deploymentId && (health === 'healthy' || health === 'unverified')
+            ? rows.get(member.deploymentId) : undefined;
+        const version = serving ? { deploymentId: serving.id, revision: serving.source ?? null,
+            requestedAtMs: serving.requestedAtMs } : null;
+        return [member.machineId, { health, version }];
+    }));
 }
 
 /** Exact operands for the existing deployments.logs.read stage-log owner. */
@@ -138,8 +205,10 @@ export type DeploymentReceiptFactsV1 = Readonly<{
     /** undefined = not captured; null = admitted first deploy without an incumbent. Display only. */
     rollbackTarget: Readonly<{ deploymentId: string; revision: DeploymentReviewRevisionV1 }> | null | undefined;
     previousVersion: Version | null | undefined;
-    /** The target's currently serving release beside a failed attempt, when its revision is available. */
-    servingVersion?: Version & Readonly<{ requestedAtMs: number }>;
+    /** The target's currently serving release beside a failed attempt, with its source label when captured. */
+    servingVersion?: ServingVersion;
+    /** For a failed fleet, settled evidence by current Machine. A null version means serving was not established. */
+    servingMembers?: Readonly<Record<string, ServingMember>>;
     /** The rollback requested by this failed deploy, as recorded on the rollback receipt. */
     automaticRecovery?: Readonly<{
         deploymentId: string;
@@ -147,7 +216,7 @@ export type DeploymentReceiptFactsV1 = Readonly<{
         code: DeploymentReceiptHeaderV1['state'];
     }>;
     retainedPreviousCount: number | null;
-    retainedRollbackTarget: Version | null;
+    retainedRollbackTarget: RetainedRollbackTarget | null;
     /** Complete Machine history places this previous receipt outside the retention policy. */
     releasePruned?: true;
     /** Exact previous release that would be offered for rollback if it still had its definition. */
@@ -205,6 +274,29 @@ export function readOpenedDeploymentHistoryReceiptFactsV1(
     const facts = projectDeploymentReceiptFactsV1(detail);
     openedHistoryFacts.set(item, facts);
     return facts;
+}
+
+/** Current single-machine activation evidence from the already-opened latest attempt. */
+export function readFailedDeploymentActivationV1(link: DeploymentTargetLinkHeaderV1 | null,
+    latest: DeploymentReceiptHistoryV1['items'][number] | null | undefined): Readonly<{ runningDeploymentId: string | null | undefined }> | null {
+    if (!link || link.source.kind !== 'host' || link.members.length !== 1 || latest?.targetLinkId !== link.id
+        || latest.environmentId !== link.environmentId || latest.state !== 'failed') return null;
+    const receipt = openedHistoryReceipts.get(latest);
+    const member = link.members[0]!;
+    const observed = receipt?.content.machineResults.find(result => result.machineId === member.machineId
+        && result.installationId === member.installationId);
+    if (!observed || observed.restoration !== undefined || observed.health !== 'unhealthy') return null;
+    if (observed.activation === 'failed') {
+        if (observed.incumbentStopped && !observed.currentDeploymentId) return { runningDeploymentId: null };
+        const failure = receipt?.content.failure;
+        if (failure?.phase === 'activate' && failure.failureCause?.errorCode === 'deployment_health_check_failed') {
+            // The member can still carry the previous deployment ID after Compose reached
+            // candidate health. The failed receipt does not establish a serving version.
+            return { runningDeploymentId: undefined };
+        }
+    }
+    if (observed.activation !== 'succeeded') return null;
+    return { runningDeploymentId: observed.currentDeploymentId === latest.id ? latest.id : null };
 }
 
 /** Use the same row and opened facts when History or an exact receipt carries its content. */
@@ -312,7 +404,7 @@ export function projectDeploymentReceiptFactsV1(receipt: DeploymentReceiptDetail
 function projectRestoration(content: DeploymentReceiptDetailV1['content']): DeploymentReceiptFactsV1['restoration'] {
     const restored = content.machineResults.filter(member => member.restoration !== undefined);
     if (content.failure?.phase === 'restore' || restored.some(member => member.restoration === 'failed'
-        || member.restoration === 'unreachable' || member.health === 'unhealthy')) return { kind: 'failed' };
+        || member.restoration === 'unreachable' || member.restoration === 'succeeded' && member.health === 'unhealthy')) return { kind: 'failed' };
     if (!restored.length) return { kind: 'not_attempted' };
     const restoredMachines = new Set(restored.map(member => member.machineId));
     if (restored.some(member => member.restoration !== 'succeeded' || member.health === 'unknown')

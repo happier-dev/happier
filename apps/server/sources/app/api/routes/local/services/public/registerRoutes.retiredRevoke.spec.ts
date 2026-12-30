@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -173,6 +173,34 @@ describe('revoking a public link after its Service lifetime ended', () => {
         await starter.app.close();
       }
     } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('confirms withdrawal and disconnects viewers when recording the audit fails', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'happier-revoke-audit-'));
+    const auditPath = join(dir, 'audit.jsonl');
+    const { app, runtime, share, revoke } = await createHome(auditPath);
+    try {
+      const link = share('preview_audit_unavailable');
+      await rm(auditPath);
+      await mkdir(auditPath); // The audit filesystem becomes unwritable after sharing.
+      const closedViewers: string[] = [];
+      runtime.retainConnection(link.exposureId, () => { closedViewers.push('first'); });
+      runtime.retainConnection(link.exposureId, () => { closedViewers.push('second'); });
+      const withdrawn = await revoke('owner', link);
+      expect(closedViewers).toEqual(['first', 'second']);
+      expect.soft(withdrawn.statusCode).toBe(200);
+      expect.soft(withdrawn.json()).toMatchObject({
+        ok: true,
+        snapshot: { exposures: [{ exposureId: link.exposureId, state: 'revoked' }] },
+      });
+      expect(runtime.resolveExposure(link.exposureId)).toBeNull();
+      const absent = await revoke('owner', link);
+      expect(absent.statusCode).toBe(404);
+      expect(absent.json()).toEqual({ error: 'public_preview_not_found', reasonCode: 'exposure_not_found' });
+    } finally {
+      await app.close();
       await rm(dir, { recursive: true, force: true });
     }
   });

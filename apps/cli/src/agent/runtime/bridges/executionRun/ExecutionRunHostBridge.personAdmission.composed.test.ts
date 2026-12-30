@@ -1,4 +1,5 @@
 import { Socket } from 'socket.io-client';
+import { SESSION_PENDING_EXECUTION_RUN_ACCEPTED_EVENT_V2 } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
 import { SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, SESSION_MESSAGE_REPLY_RELEASE_SOURCE_TURN_EVENT_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
@@ -9,10 +10,14 @@ vi.mock('node:fs', async importOriginal => {
     return createBundledPluginPublicationFsFixture(actual);
 });
 
-import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol';
+import { buildMentionRefForKindV1, ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema, MENTION_KIND_V1 } from '@happier-dev/protocol';
+import { setActionAudiencePolicy } from '@happier-dev/protocol/actions/actionAudiencePolicy';
+import { normalizeActionsSettingsV1, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
 import * as daemonControl from '@/daemon/controlClient';
+import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { gcExecutionRunMarkers, readExecutionRunMarker, reconcileRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import { reattestRunningExecutionRunConnectedServices } from '@/daemon/connectedServices/runs/rehydrateExecutionRunTargets';
@@ -20,7 +25,7 @@ import { withSessionInputRequestV1, type SessionInputRequestV1 } from '@happier-
 import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import { NON_BYPASSING_SESSION_PERMISSION_MODES } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
-import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
+import { createExecutionRunRpcActionDeps, createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { runRequesterAttributionCase, withAdmittedSessionRun, type AdmittedSessionRunFixture } from './testkit/admittedSessionRun.composed';
 import type { ExecutionRunProviderLaunchServices } from './runtime/providerLaunch';
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
@@ -42,7 +47,7 @@ async function enqueuePersonMessage(
     expect(response.status, await response.text()).toBe(200);
 }
 
-function admittedRunActions(fixture: AdmittedSessionRunFixture) {
+function admittedRunActions(fixture: AdmittedSessionRunFixture, actionsSettings?: ActionsSettingsV1) {
     const bridge = fixture.bridge;
     if (!bridge) throw new Error('Expected the attached Session Run owner');
     const context = {
@@ -52,6 +57,7 @@ function admittedRunActions(fixture: AdmittedSessionRunFixture) {
         readRequesterWorkAttributionV1: async () => fixture.requesterWorkAttributionV1,
     };
     const actions = createExecutionRunRpcActionExecutor({ manager: bridge, context,
+        ...(actionsSettings ? { actionsSettingsProvider: { getActionsSettings: () => actionsSettings } } : {}),
         isExecutionRunsEnabled: () => true,
         policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
     });
@@ -60,17 +66,83 @@ function admittedRunActions(fixture: AdmittedSessionRunFixture) {
     return { actions, bridge, context, runtimeAccountId };
 }
 
-it('opens a carried guest conversation on the Session’s inherited Z.AI GLM-4.7 model', { timeout: 75_000 }, async () => {
+it("keeps an unattributed owner Agent's resumed turn separate from the last guest", { timeout: 75_000 }, async () => {
+    await withAdmittedSessionRun({ parentRuntime: true, directOwner: true, resume: true, run: async fixture => {
+        const native = createNativeSessionBoundary();
+        fixture.nativeOpen.mockImplementation(native.open);
+        const { actions, bridge, context, runtimeAccountId } = admittedRunActions(fixture);
+        const { sessionId, serverId } = context;
+        const deps = createExecutionRunRpcActionDeps({ manager: bridge,
+            context: { ...context, readHomeServerIdentityId: () => serverId }, isExecutionRunsEnabled: () => true,
+            policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+        });
+        const guest = { requestRef: 'guest-turn', requester: { serverId, accountId: 'guest' },
+            persona: { serverId, sessionId }, origin: null };
+        const started = await actions.execute('execution.run.start', {
+            sessionId, intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
+            instructions: 'Answer the chat.', permissionMode: 'read_only',
+            retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+            modelSelection: null, connectedServices: null,
+        }, { surface: 'rpc', authority: 'present_user', runtimeAccountId, defaultSessionId: sessionId,
+            actionRequestAttributionV1: guest });
+        if (!started.ok) throw new Error(JSON.stringify(started));
+        const { runId } = ExecutionRunStartResponseSchema.parse(started.result);
+        const finish = async (turn: number) => {
+            await vi.waitFor(() => expect(native.inputs).toHaveLength(turn), { timeout: 30_000 });
+            native.complete(JSON.stringify({ summary: 'Done.', deliverables: [] }));
+            await vi.waitFor(() => expect(bridge.getPublic(runId)).toMatchObject({
+                status: 'succeeded', lifecycle: { state: 'recoverable_with_input' },
+            }), { timeout: 30_000 });
+        };
+        try {
+            await finish(1);
+            expect((await readRetainedExecutionRunRecord(runId))?.state.launch?.actionRequestAttributionV1).toEqual(guest);
+
+            // Exercise the Run action with the verified Session Action context from the Home.
+            const sessionActionOrigin = SessionActionRpcOriginV1Schema.parse({ v: 1, requestId: 'follow-wake',
+                sourceTurnId: 'woken-turn', callerPermissionMode: 'read-only',
+                caller: { kind: 'session', sessionId: 'following-session', starterDepth: 0, turnDepth: 0 },
+                causalPermissionAuthority: null, workspaceWrites: 'deny' });
+            const caller = buildActionExecutorContextForRpc({ callerAuthority: 'account_automation', sessionActionOrigin,
+                rpcSessionAuthorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' } });
+            const sent = await deps.detachedExecutionRunSend!(sessionId, {
+                runId, resume: true, message: '@Release continue after the follow wake.', localInputId: 'follow-wake',
+                structuredInput: { v: 1, mentions: [{
+                    kind: MENTION_KIND_V1.session, ref: buildMentionRefForKindV1(MENTION_KIND_V1.session, 'release-thread'),
+                    token: '@Release', start: 0, end: 8,
+                }] },
+            }, { authority: 'account_automation', runtimeAccountContext: caller });
+            expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true });
+            await finish(2);
+            expect(native.inputs.at(-1)?.input.text).toContain('release-thread');
+            const attribution = (await readRetainedExecutionRunRecord(runId))?.state.launch?.actionRequestAttributionV1;
+            expect(attribution).toMatchObject({ requestRef: 'follow-wake', requester: null });
+            expect(attribution?.fromAnotherPerson).toBeUndefined();
+        } finally {
+            await bridge.stop(runId);
+        }
+    } });
+});
+
+it.each([
+    { starter: 'owner', source: 'personal' }, { starter: 'colleague', source: 'personal' },
+    { starter: 'owner', source: 'directly shared' }, { starter: 'colleague', source: 'directly shared' },
+] as const)('opens a Full access guest Session Run started by the $starter on its inherited $source model', { timeout: 75_000 }, async ({ starter, source }) => {
     const prepareHome = vi.spyOn(daemonControl, 'requestExecutionRunConnectedServicesMaterialization')
         .mockImplementation(async request => ({ ok: true, result: { activationId: 'guest-run-activation', env: {},
             connectedServicesBindings: request.connectedServices } }));
     const releaseHome = vi.spyOn(daemonControl, 'releaseExecutionRunConnectedServices').mockResolvedValue({ ok: true, released: true });
     onTestFinished(() => { releaseHome.mockRestore(); prepareHome.mockRestore(); });
     const modelSelection = { providerConnectionId: 'pc_zai', agentTargetKey: 'agent:test.c42.attribution/agent', modelId: 'glm-4.7' };
-    const prepareLaunch = vi.fn<ExecutionRunProviderLaunchServices['prepareLaunch']>(async () => ({ environment: {}, unsetEnvKeys: [], additionalRedactionValues: [],
+    const teamCredentialModel = { kind: 'team_credential_provider_model' as const, resourceId: 'shared-model', teamId: 'team', expectedResourceRevision: 3,
+        agentTargetKey: modelSelection.agentTargetKey, modelId: modelSelection.modelId, deliveryMode: 'direct' as const };
+    const direct = source === 'directly shared';
+    const prepareLaunch = vi.fn<ExecutionRunProviderLaunchServices['prepareLaunch']>(async () => ({ environment: direct ? { SHARED_KEY: 'fixture-lent-key' } : {},
+        unsetEnvKeys: [], additionalRedactionValues: direct ? ['fixture-lent-key'] : [],
         sanitizeDiagnosticText: (value: string) => value, revalidateBeforeCommit: async () => ({ ok: true as const }), cleanupOnExit: null }));
     await runRequesterAttributionCase('protected child', false, { directOwner: true, resume: true, computerOwnerAccountId: 'computer-owner',
-        parentModel: { modelId: modelSelection.modelId, modelSelection }, providerLaunch: { prepareLaunch }, run: async fixture => {
+        ...(starter === 'colleague' ? { parentPermissionMode: 'yolo' as const } : {}),
+        parentModel: { modelId: modelSelection.modelId, ...(direct ? { teamCredentialModel } : { modelSelection }) }, providerLaunch: { prepareLaunch }, run: async fixture => {
             const native = createNativeSessionBoundary();
             fixture.nativeOpen.mockImplementation(native.open);
             const { actions, bridge, runtimeAccountId } = admittedRunActions(fixture);
@@ -78,7 +150,7 @@ it('opens a carried guest conversation on the Session’s inherited Z.AI GLM-4.7
             const launchOrigin = { kind: 'session' as const, sessionId, draftCorrelationId: 'guest-draft' };
             const input = {
                 sessionId, intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
-                permissionMode: 'read_only', retentionPolicy: 'resumable',
+                ...(starter === 'owner' ? { permissionMode: 'read_only' } : {}), retentionPolicy: 'resumable',
                 runClass: 'long_lived', ioMode: 'streaming', launchOrigin,
             };
             const startFor = async (accountId: string) => {
@@ -91,17 +163,278 @@ it('opens a carried guest conversation on the Session’s inherited Z.AI GLM-4.7
                     actionAutomationPort.dispose();
                 }
             };
-            await expect(startFor('another-account')).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_invalid_action_input' });
-            const started = await startFor(runtimeAccountId);
+            if (starter === 'owner') {
+                await expect(startFor('another-account')).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_invalid_action_input' });
+            }
+            const started = starter === 'owner' ? await startFor(runtimeAccountId) :
+                await actions.execute(EXECUTION_RUN_START_ACTION_ID_V1, input, buildActionExecutorContextForRpc({
+                    actionId: EXECUTION_RUN_START_ACTION_ID_V1, defaultSessionId: sessionId, callerAuthority: 'present_user',
+                    localActionContext: { admittedSessionRunStarter: { sessionId, accountId: 'colleague', useSessionSelection: true } },
+                }));
             if (!started.ok) throw new Error(JSON.stringify(started));
             const { runId } = ExecutionRunStartResponseSchema.parse(started.result);
             try {
                 await vi.waitFor(() => expect(native.opens, JSON.stringify(bridge.getPublic(runId)?.error))
                     .toMatchObject([{ configuration: { model: { value: 'glm-4.7' } } }]), { timeout: 15_000 });
-                expect(prepareLaunch.mock.calls[0]?.[0]).toMatchObject({ selection: modelSelection });
+                expect(prepareLaunch.mock.calls[0]?.[0]).toMatchObject(direct ? { teamCredentialModel } : { selection: modelSelection });
+                if (direct) {
+                    // Nobody reads the key from the Run: not from its record, not from what its page shows.
+                    expect(JSON.stringify([bridge.getPublic(runId), await readRetainedExecutionRunRecord(runId)])).not.toContain('fixture-lent-key');
+                    if (starter === 'colleague') {
+                        const another = { teamCredentialModel: { ...teamCredentialModel, modelId: 'another-model' } };
+                        await expect(actions.execute(EXECUTION_RUN_START_ACTION_ID_V1, { ...input, ...another }, buildActionExecutorContextForRpc({
+                            actionId: EXECUTION_RUN_START_ACTION_ID_V1, defaultSessionId: sessionId, callerAuthority: 'present_user',
+                            localActionContext: { admittedSessionRunStarter: { sessionId, accountId: 'colleague', useSessionSelection: true } },
+                        }))).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_selection_mismatch' });
+                    }
+                }
                 expect(bridge.get(runId)?.launch?.launchOrigin).toEqual(launchOrigin);
+                if (starter === 'colleague') {
+                    expect(runtimeAccountId).not.toBe('computer-owner');
+                    expect(bridge.get(runId)).toMatchObject({ admittedAccountId: runtimeAccountId,
+                        requesterWorkAttributionV1: { accountId: runtimeAccountId } });
+                    expect(bridge.getPublic(runId)).toMatchObject({ startedByAccountId: 'colleague' });
+                }
             } finally {
                 await bridge.stop(runId);
+            }
+        },
+    });
+});
+
+it.each(['inherited', 'chosen'] as const)('refuses the next message of an open Run once the sharing of its own %s model is withdrawn', { timeout: 75_000 }, async source => {
+    const shared = (resourceId: string) => ({ kind: 'team_credential_provider_model' as const, resourceId, teamId: 'team', expectedResourceRevision: 3,
+        agentTargetKey: 'agent:test.c42.attribution/agent', modelId: 'glm-4.7', deliveryMode: 'direct' as const });
+    const own = source === 'inherited' ? 'session-model' : 'run-model';
+    const withdrawn = new Set<string>();
+    const asked: string[] = [];
+    await withAdmittedSessionRun({ parentRuntime: true, directOwner: true, resume: true, steer: true, verifiedRunPendingSender: 'authenticatedAccount',
+        parentModel: { modelId: 'glm-4.7', teamCredentialModel: shared('session-model') },
+        readDirectModelWithdrawal: model => { asked.push(model.resourceId); return withdrawn.has(model.resourceId) ? 'team' : null; },
+        run: async fixture => {
+            const native = createNativeSessionBoundary();
+            fixture.nativeOpen.mockImplementation(native.open);
+            const { sessionId } = fixture.session;
+            const { actions, bridge, runtimeAccountId } = admittedRunActions(fixture);
+            const started = await actions.execute(EXECUTION_RUN_START_ACTION_ID_V1, { sessionId, intent: 'delegate',
+                backendTarget: { kind: 'agent', identity: fixture.agentIdentity }, permissionMode: 'read_only', instructions: 'first',
+                retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+                ...(source === 'chosen' ? { modelId: 'glm-4.7', teamCredentialModel: shared(own), connectedServices: null } : {}),
+            }, { surface: 'rpc', authority: 'present_user', runtimeAccountId, rpcSessionAuthorization: { kind: 'session.write', authority: 'sessionOwner', sessionId } });
+            if (!started.ok) throw new Error(JSON.stringify(started));
+            const { runId } = ExecutionRunStartResponseSchema.parse(started.result);
+            const send = (message: string, delivery?: string) => bridge.send(runId, { message, ...(delivery ? { delivery } : {}) });
+            const finish = async () => {
+                native.complete('Done.');
+                await vi.waitFor(() => expect(bridge.getPublic(runId)).toMatchObject({ status: 'running', turnInFlight: false }), { timeout: 15_000 });
+            };
+            const refused = { ok: false, errorCode: 'session_team_credential_binding_rejected', failureCause: { errorCode: 'access_removed', nativeErrorReason: 'team' } };
+            try {
+                await vi.waitFor(() => expect(native.inputs, JSON.stringify(bridge.getPublic(runId))).toHaveLength(1), { timeout: 30_000 });
+                await finish();
+                asked.length = 0;
+                // Another sharing isn't this Run's, also when it is the one the Session runs on.
+                withdrawn.add(source === 'inherited' ? 'run-model' : 'session-model');
+                await fixture.restartDaemon();
+                expect(await send('still shared')).toMatchObject({ ok: true });
+                await vi.waitFor(() => expect(native.inputs).toHaveLength(2));
+
+                // The turn that runs goes on and takes what joins it; the next message is refused.
+                withdrawn.add(own);
+                expect(await send('joins the running turn', 'steer_if_supported')).toMatchObject({ ok: true });
+                expect(native.inputs).toHaveLength(3);
+                await finish();
+                expect(await send('next')).toMatchObject(refused);
+                await enqueuePersonMessage(fixture, runId, 'waiting');
+                await vi.waitFor(async () => expect(await fixture.session.listExecutionRunPendingDeliveryStatuses(runId)).toMatchObject([{ localId: 'waiting',
+                    deliveryStatus: { status: 'blocked', reason: 'team_access_removed' } }]), { timeout: 15_000 });
+                expect(native.inputs).toHaveLength(3);
+                expect(bridge.getPublic(runId)).toMatchObject({ status: 'running', turnInFlight: false });
+
+                withdrawn.clear();
+                expect(await send('shared again')).toMatchObject({ ok: true });
+                await vi.waitFor(() => expect(native.inputs).toHaveLength(4));
+                // A refused "Stop and send" leaves the running turn alone.
+                withdrawn.add(own);
+                expect(await send('stop and send', 'interrupt')).toMatchObject(refused);
+                expect(bridge.getPublic(runId)).toMatchObject({ status: 'running', turnInFlight: true });
+                await finish();
+                // Once for each message with its own turn, and never for the one that joined.
+                expect(asked).toEqual([own, own, own, own, own]);
+            } finally {
+                await bridge.stop(runId);
+            }
+        } });
+});
+
+it('records the owner who starts the Session Run in the CLI', { timeout: 75_000 }, async () => {
+    await withAdmittedSessionRun({ directOwner: true, resume: true, run: async fixture => {
+        fixture.nativeOpen.mockImplementation(createNativeSessionBoundary().open);
+        const { actions, bridge, runtimeAccountId } = admittedRunActions(fixture);
+        const { sessionId } = fixture.session;
+        const started = await actions.execute(EXECUTION_RUN_START_ACTION_ID_V1, {
+            sessionId, intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
+            instructions: 'Inspect the Session changes.', permissionMode: 'read_only',
+            retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+            modelSelection: null, connectedServices: null,
+        }, buildActionExecutorContextForRpc({
+            actionId: EXECUTION_RUN_START_ACTION_ID_V1, defaultSessionId: sessionId, callerAuthority: 'present_user',
+            rpcSessionAuthorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' },
+        }));
+        if (!started.ok) throw new Error(JSON.stringify(started));
+        const { runId } = ExecutionRunStartResponseSchema.parse(started.result);
+        try {
+            expect(bridge.get(runId)?.personStarterAccountId).toBe(runtimeAccountId);
+            expect(bridge.getPublic(runId)).toMatchObject({ startedByAccountId: runtimeAccountId });
+        } finally {
+            await bridge.stop(runId);
+        }
+    } });
+});
+
+it('keeps the Session sign-in and the colleague starter when an attached Run reopens', { timeout: 75_000 }, async () => {
+    const serviceId = 'happier.agent.codex/openai-codex';
+    const bindings = (profileId: string) => ({ v: 2 as const, bindingsByServiceId: {
+        [serviceId]: { source: 'connected' as const, selection: 'profile' as const, profileId },
+    } });
+    const signIns: string[] = [];
+    const sessionOptions = { directOwner: true, resume: true, agentNativeHome: true,
+        parentPermissionMode: 'default',
+        parentModel: { modelId: 'session-model', reasoningEffort: { optionId: 'reasoning_effort', value: 'high' } },
+        parentConnectedServices: bindings('owner-session-sign-in'),
+        connectedAccounts(request) {
+            const profile = request.connectedServices?.bindingsByServiceId[serviceId];
+            if (profile?.source !== 'connected' || profile.selection !== 'profile') throw new Error('Expected the Session sign-in');
+            signIns.push(profile.profileId);
+            return { ACME_ACCOUNT: profile.profileId };
+        }, run: async fixture => {
+            const native = createNativeSessionBoundary();
+            fixture.nativeOpen.mockImplementation(native.open);
+            let hosted = admittedRunActions(fixture);
+            const { sessionId } = fixture.session;
+            const shared = { surface: 'rpc' as const, authority: 'present_user' as const,
+                admittedSessionRunStarter: { sessionId, accountId: 'colleague', useSessionSelection: true as const } };
+            const input = {
+                sessionId, intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
+                launchOrigin: { kind: 'session', sessionId, draftCorrelationId: 'colleague-start' },
+                retentionPolicy: 'resumable', runClass: 'long_lived',
+                ioMode: 'streaming',
+            };
+            for (const change of [{ connectedServices: bindings('owner-other-sign-in') },
+                { connectedServices: bindings('colleague-sign-in') },
+                { modelSelection: { providerConnectionId: 'other-provider', modelId: 'other-model',
+                    agentTargetKey: 'agent:test.c42.attribution/agent' } }, { permissionMode: 'yolo' }, { permissionMode: 'read_only' }]) {
+                await expect(hosted.actions.execute(EXECUTION_RUN_START_ACTION_ID_V1, { ...input, ...change }, shared))
+                    .resolves.toMatchObject({ ok: false, errorCode: 'execution_run_selection_mismatch' });
+            }
+            expect(signIns).toEqual([]);
+            const started = await hosted.actions.execute(EXECUTION_RUN_START_ACTION_ID_V1, input, shared);
+            if (!started.ok) throw new Error(JSON.stringify(started));
+            const { runId } = ExecutionRunStartResponseSchema.parse(started.result);
+            const starter = { requester: { accountId: 'colleague' }, persona: { sessionId } };
+            const control = { surface: 'rpc' as const, authority: 'present_user' as const,
+                rpcSessionAuthorization: { kind: 'session.write' as const, sessionId } };
+            try {
+                await vi.waitFor(() => {
+                    const state = hosted.bridge.get(runId);
+                    expect(state, JSON.stringify(state?.error))
+                        .toMatchObject({ status: 'running', resumeHandle: { kind: 'provider_session.v1' } });
+                }, { timeout: 30_000 });
+                expect(signIns).toEqual(['owner-session-sign-in']);
+                expect.soft(hosted.bridge.getPublic(runId)?.requestedConfiguration?.reasoningEffort).toBe('high');
+                expect.soft(hosted.bridge.get(runId)?.launch?.actionRequestAttributionV1).toMatchObject(starter);
+                expect.soft(hosted.bridge.getPublic(runId)).toMatchObject({ startedByAccountId: 'colleague' });
+                await expect(hosted.actions.execute('execution.run.stop', { sessionId, runId }, {
+                    ...control, rpcSessionAuthorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' },
+                })).resolves.toMatchObject({ ok: true });
+                await hosted.bridge.waitForTerminal(runId);
+                // The Session has switched to the owner's other sign-in. This retained Run must keep its own.
+                sessionOptions.parentConnectedServices = bindings('owner-other-sign-in');
+                const reopened = await fixture.restartRunHost();
+                hosted = admittedRunActions({ ...fixture, bridge: reopened });
+                expect(await reopened.getForRequest(runId, sessionId, fixture.requesterWorkAttributionV1, { scopedWorkProof: undefined })).toMatchObject({
+                    admittedAccountId: fixture.requesterWorkAttributionV1.accountId,
+                    launch: { actionRequestAttributionV1: starter, connectedServicesSelection: bindings('owner-session-sign-in') },
+                });
+                await expect(reopened.ensure(runId, { resume: true })).resolves.toEqual({ ok: true });
+                await vi.waitFor(() => expect(signIns).toEqual(['owner-session-sign-in', 'owner-session-sign-in']));
+                expect(reopened.getPublic(runId)).toMatchObject({ startedByAccountId: 'colleague', requestedConfiguration: { reasoningEffort: 'high' } });
+                expect(reopened.get(runId)?.admittedAccountId).toBe(fixture.requesterWorkAttributionV1.accountId);
+                expect(reopened.get(runId)?.requesterWorkAttributionV1?.accountId).not.toBe('colleague');
+                await expect(hosted.actions.execute('execution.run.stop', { sessionId, runId }, { ...control, runtimeAccountId: 'colleague' }))
+                    .resolves.toMatchObject({ ok: true });
+            } finally {
+                await hosted.bridge.stop(runId);
+            }
+        } } satisfies Parameters<typeof withAdmittedSessionRun>[0];
+    await withAdmittedSessionRun(sessionOptions);
+});
+
+it('keeps the colleague’s caller authority and enforces the token grant on the inherited Run selection', { timeout: 75_000 }, async () => {
+    const actionId = EXECUTION_RUN_START_ACTION_ID_V1;
+    const actionsSettingsV1 = setActionAudiencePolicy(normalizeActionsSettingsV1({ v: 1 }), actionId, 'agent', 'ask_first');
+    await withAdmittedSessionRun({ directOwner: true, resume: true,
+        parentPermissionMode: 'default', parentModel: { modelId: 'session-model' }, run: async fixture => {
+            const native = createNativeSessionBoundary();
+            fixture.nativeOpen.mockImplementation(native.open);
+            const { actions, bridge } = admittedRunActions(fixture, actionsSettingsV1);
+            const { sessionId } = fixture.session;
+            const launchOrigin = { kind: 'session', sessionId, draftCorrelationId: 'colleague-draft' };
+            const input = {
+                sessionId, intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
+                instructions: 'Inspect the Session changes.', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', launchOrigin,
+            };
+            const localActionContext = {
+                admittedSessionRunStarter: { sessionId, accountId: 'colleague', useSessionSelection: true as const },
+            };
+            const sessionActionOrigin = { v: 1 as const,
+                caller: { kind: 'session' as const, sessionId: 'colleague-source-session', starterDepth: 0, turnDepth: 1 },
+                sourceTurnId: 'colleague-turn', requestId: 'colleague-action', callerPermissionMode: 'read_only' as const,
+            };
+            const runIds: string[] = [];
+            const recordStart = (result: Awaited<ReturnType<typeof actions.execute>>) => {
+                if (!result.ok) return undefined;
+                const { runId } = ExecutionRunStartResponseSchema.parse(result.result);
+                runIds.push(runId);
+                return runId;
+            };
+            try {
+                const press = await actions.execute(actionId, input, buildActionExecutorContextForRpc({
+                    actionId, defaultSessionId: sessionId, callerAuthority: 'present_user', localActionContext,
+                }));
+                const pressedRunId = recordStart(press);
+                expect.soft(press).toMatchObject({ ok: true });
+                if (pressedRunId) {
+                    expect.soft(bridge.get(pressedRunId)?.launch?.launchOrigin).toEqual(launchOrigin);
+                    await bridge.stop(pressedRunId);
+                }
+
+                const ownerAgent = await actions.execute(actionId, { ...input, launchOrigin: undefined, permissionMode: 'read_only' },
+                    buildActionExecutorContextForRpc({ actionId, defaultSessionId: sessionId, sessionActionOrigin: {
+                        ...sessionActionOrigin, caller: { ...sessionActionOrigin.caller, sessionId },
+                    } }));
+                recordStart(ownerAgent);
+                expect.soft(ownerAgent, JSON.stringify(ownerAgent)).toMatchObject({ ok: false });
+                const colleagueAgent = await actions.execute(actionId, input, buildActionExecutorContextForRpc({
+                    actionId, defaultSessionId: sessionId, sessionActionOrigin, localActionContext,
+                }));
+                recordStart(colleagueAgent);
+                expect.soft(colleagueAgent).toMatchObject(ownerAgent.ok ? { ok: false } : { ok: false, errorCode: ownerAgent.errorCode });
+
+                const tokenStart = (modelId: string, permissionModes: ('default' | 'read-only')[]) =>
+                    actions.execute(actionId, input, buildActionExecutorContextForRpc({
+                        actionId, defaultSessionId: sessionId, callerAuthority: 'account_automation', localActionContext,
+                        callerInputConstraints: { models: [{ agentTargetKey: 'agent:test.c42.attribution/agent',
+                            providerConnectionId: null, modelId }], permissionModes },
+                    }));
+                await expect.soft(tokenStart('other-model', ['default'])).resolves.toMatchObject({ ok: false, errorCode: 'model_not_granted' });
+                await expect.soft(tokenStart('session-model', ['read-only'])).resolves.toMatchObject({ ok: false, errorCode: 'permission_mode_not_granted' });
+                const token = await tokenStart('session-model', ['default']);
+                const tokenRunId = recordStart(token);
+                expect.soft(token).toMatchObject({ ok: true });
+                if (tokenRunId) expect.soft(bridge.get(tokenRunId)?.launch?.launchOrigin).not.toEqual(launchOrigin);
+            } finally {
+                for (const runId of runIds) await bridge.stop(runId);
             }
         },
     });
@@ -185,8 +518,10 @@ it.each([
     { sender: 'unverified owner', modes: ['read-only'], models: null, refused: 'permission_mode_not_granted' },
     { sender: 'unverified owner', modes: null, models: [{ agentTargetKey: 'agent:other:agent', providerConnectionId: null, modelId: 'other-model' }], refused: 'model_not_granted' },
     { sender: 'unverified owner', modes: ['read-only', 'safe-yolo'], models: null, refused: null },
-    // A collaborator's receipt carries what sharing allows, which has never been compared with the Run.
+    // Sharing never limits models, so a collaborator's receipt names a token's; its modes may be what sharing allows.
+    { sender: 'shared editor', modes: ['read-only'], models: [{ agentTargetKey: 'agent:test.c42.attribution/agent', providerConnectionId: null, modelId: 'other-model' }], refused: 'model_not_granted' },
     { sender: 'shared editor', modes: ['read-only'], models: null, refused: null },
+    { sender: 'shared editor', modes: ['read-only'], models: [{ agentTargetKey: 'agent:test.c42.attribution/agent', providerConnectionId: null, modelId: 'granted-model' }], refused: null },
     { sender: 'shared editor', modes: NON_BYPASSING_SESSION_PERMISSION_MODES, models: null, refused: null },
 ] as const)('takes a message with limits (%j) only within them, and keeps the Run open', { timeout: 75_000 }, async limits => {
     await withAdmittedSessionRun({ parentRuntime: true, directOwner: true, resume: true, runPendingSender: limits.sender,
@@ -197,10 +532,12 @@ it.each([
             const { actions, bridge, runtimeAccountId } = admittedRunActions(fixture);
             const sessionId = fixture.session.sessionId;
             const launchOrigin = { kind: 'session' as const, sessionId, draftCorrelationId: 'owner-draft' };
+            const modelId = limits.sender === 'shared editor' && limits.models ? 'granted-model' : undefined;
             const result = await actions.execute('execution.run.start', {
                 sessionId, intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
                 permissionMode: 'workspace_write', retentionPolicy: 'resumable', runClass: 'long_lived',
                 ioMode: 'streaming', launchOrigin, modelSelection: null, connectedServices: null,
+                ...(modelId ? { modelId } : {}),
             }, { surface: 'rpc', authority: 'present_user', runtimeAccountId, executionRunLaunchOrigin: launchOrigin,
                 rpcSessionAuthorization: { kind: 'session.write', authority: 'sessionOwner', sessionId } });
             if (!result.ok) throw new Error(JSON.stringify(result));
@@ -210,6 +547,7 @@ it.each([
                 surface: 'rpc', authority: 'present_user', runtimeAccountId, rpcSessionAuthorization: { kind: 'session.write', authority: 'sessionOwner', sessionId } });
             const waiting = limits.refused ? waitForInput() : null;
             try {
+                if (modelId) expect(bridge.getPublic(runId)?.requestedConfiguration).toMatchObject({ modelId });
                 await enqueuePersonMessage(fixture, runId, 'limited-input');
                 if (limits.refused) {
                     const pendingUrl = `${fixture.serverHttpBaseUrl}/v2/sessions/${sessionId}/execution-runs/${runId}/pending`;
@@ -553,14 +891,10 @@ it.each([
             const outcome = await Promise.race([ended.then(() => 'ended'),
                 new Promise(resolve => { setTimeout(resolve, 10_000, 'still waiting for Home'); })]);
             expect(outcome).toBe('ended');
-            expect(bridge.getPublic(runId)?.status).not.toBe('running');
-            if (end === 'daemon end') {
-                expect(bridge.getPublic(runId)).toMatchObject({
-                    status: 'failed', error: { code: 'execution_run_host_lost' },
-                });
-            } else {
-                expect(bridge.getPublic(runId)?.error).toBeUndefined();
-            }
+            // A daemon that ends normally leaves an answered Run available for the next one.
+            if (end === 'daemon end') expect(bridge.getPublic(runId)?.status).toBe('running');
+            else expect(bridge.getPublic(runId)?.status).not.toBe('running');
+            expect(bridge.getPublic(runId)?.error).toBeUndefined();
 
             homeAnswers.resolve();
             if (run === 'kept') {
@@ -613,7 +947,8 @@ it.each([
             const outcome = await Promise.race([ended.then(() => 'ended'),
                 new Promise(resolve => { setTimeout(resolve, 10_000, 'still waiting for Home'); })]);
             expect(outcome).toBe('ended');
-            expect(bridge.getPublic(runId)?.status).not.toBe('running');
+            if (end === 'daemon end') expect(bridge.getPublic(runId)?.status).toBe('running');
+            else expect(bridge.getPublic(runId)?.status).not.toBe('running');
             // Home was asked, also when the Run no longer waits for its answer.
             await vi.waitFor(() => expect(asked).toBe(1));
             if (turn === 'finished') {
@@ -630,53 +965,72 @@ it.each([
     } });
 });
 
-it.each(['daemon end', 'Stop', 'Stop after an answered message'] as const)('keeps the finished answer of a one-task Run when Home went silent just before it ($0)', { timeout: 75_000 }, async end => {
+it.each(['daemon end', 'Stop', 'Stop after an answered message', 'Stop during the next answer'] as const)('keeps the answer of a one-task Run when Home went silent just before it ($0)', { timeout: 75_000 }, async end => {
     const transcript: unknown[] = [];
     await withAdmittedSessionRun({ parentRuntime: true, directOwner: true, observeLiveTranscript: () => {},
         verifiedRunPendingSender: 'authenticatedAccount',
         observeTranscriptObservation: row => transcript.push(row), run: async fixture => {
         const native = createNativeSessionBoundary();
+        const { bridge } = admittedRunActions(fixture);
         fixture.nativeOpen.mockImplementation(native.open);
         const homeAnswers = Promise.withResolvers<void>();
         let homeIsSilent = false;
+        let holdFollowUpAcceptance = false;
         const unanswered: string[] = [];
         // The connection stays open and nothing is refused; Home only stops answering.
         const send = Socket.prototype.emitWithAck;
         const wire = vi.spyOn(Socket.prototype, 'emitWithAck').mockImplementation(async function (this: Socket, event, ...args) {
-            if (homeIsSilent) { unanswered.push(event); await homeAnswers.promise; }
+            if (homeIsSilent || (holdFollowUpAcceptance && event === SESSION_PENDING_EXECUTION_RUN_ACCEPTED_EVENT_V2)) {
+                unanswered.push(event);
+                await homeAnswers.promise;
+            }
             return await send.call(this, event, ...args);
         });
-        const { bridge } = admittedRunActions(fixture);
         const { runId } = await fixture.start({ instructions: 'Begin.', intent: 'delegate', permissionMode: 'read_only',
             retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'streaming' });
         try {
             await vi.waitFor(() => expect(native.inputs).toHaveLength(1), { timeout: 30_000 });
-            if (end === 'Stop after an answered message') {
-                // This answer also belongs to a sender, so its own row and the end of the turn are stored too.
+            const incomplete = end === 'Stop during the next answer';
+            if (end === 'Stop after an answered message' || incomplete) {
+                // Keep Home's acknowledgement pending after the Agent takes the follow-up.
+                holdFollowUpAcceptance = true;
                 await enqueuePersonMessage(fixture, runId, 'one more thing');
                 native.complete(JSON.stringify({ summary: 'First answer.', deliverables: [] }));
                 await vi.waitFor(() => expect(native.inputs).toHaveLength(2), { timeout: 30_000 });
+                await vi.waitFor(() => expect(bridge.getPublic(runId)?.inputTurns?.current?.state).toBe('active'));
+                await vi.waitFor(() => expect(unanswered).toContain(SESSION_PENDING_EXECUTION_RUN_ACCEPTED_EVENT_V2));
             }
             homeIsSilent = true;
-            native.complete(JSON.stringify({ summary: 'Finished while Home was silent.', deliverables: [] }));
-            await vi.waitFor(() => expect(unanswered).not.toEqual([]), { timeout: 15_000 });
-            await new Promise(resolve => { setTimeout(resolve, 1_000); });
+            const answer = incomplete ? 'Half of the next answer.' : 'Finished while Home was silent.';
+            if (incomplete) native.emit({ kind: 'message-delta', text: answer });
+            else native.complete(JSON.stringify({ summary: answer, deliverables: [] }));
+            if (holdFollowUpAcceptance && !incomplete) {
+                await vi.waitFor(() => expect(bridge.getPublic(runId)?.inputTurns?.last?.state).toBe('completed'));
+            } else if (!incomplete) {
+                await vi.waitFor(() => expect(unanswered).not.toEqual([]), { timeout: 15_000 });
+            }
             expect(bridge.getPublic(runId)?.status).toBe('running');
 
             const ended = end === 'daemon end' ? bridge.dispose() : bridge.stop(runId);
             const outcome = await Promise.race([ended.then(() => 'ended'),
                 new Promise(resolve => { setTimeout(resolve, 10_000, 'still waiting for Home'); })]);
             expect({ outcome, unanswered }).toMatchObject({ outcome: 'ended' });
-            expect(bridge.getPublic(runId)?.status).toBe('succeeded');
+            const status = incomplete ? 'cancelled' : 'succeeded';
+            expect(bridge.getPublic(runId)?.status).toBe(status);
             expect((await readRetainedExecutionRunRecord(runId))?.state).toMatchObject({
-                status: 'succeeded', summary: 'Finished while Home was silent.' });
+                status, summary: incomplete ? 'Cancelled' : answer,
+                ...(incomplete ? { inputTurns: { last: { state: 'cancelled', result: { kind: 'text', value: answer } } } } : {}),
+            });
 
             homeIsSilent = false;
+            holdFollowUpAcceptance = false;
             homeAnswers.resolve();
             await vi.waitFor(() => expect(transcript.filter(row => JSON.stringify(row).includes('tool-result'))).toHaveLength(1), { timeout: 15_000 });
-            expect(JSON.stringify(transcript)).toContain('Finished while Home was silent.');
-            expect(JSON.stringify(transcript)).not.toContain('Cancelled');
-        } finally { homeIsSilent = false; homeAnswers.resolve(); wire.mockRestore(); }
+            if (!incomplete) {
+                await vi.waitFor(() => expect(JSON.stringify(transcript)).toContain(answer), { timeout: 15_000 });
+                expect(JSON.stringify(transcript)).not.toContain('Cancelled');
+            }
+        } finally { homeIsSilent = false; holdFollowUpAcceptance = false; homeAnswers.resolve(); wire.mockRestore(); }
     } });
 });
 

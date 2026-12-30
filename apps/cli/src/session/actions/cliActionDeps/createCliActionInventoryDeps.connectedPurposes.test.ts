@@ -288,7 +288,7 @@ describe('direct CLI and Action inventory purpose authority', () => {
     await runWithServerHttpBaseUrl(home, async () => {
       if (owner === 'direct') {
         const operation = resolveDirectCliConnectedServiceBindings({ agentId: 'codex', credentials,
-          accountSettings: snapshot.settings, authRaw: 'default', authJsonRaw: undefined });
+          authRaw: 'default', authJsonRaw: undefined });
         if (outcome === 'ready') await expect(operation).resolves.toBeNull();
         else await expect(operation).rejects.toMatchObject({ code: 'connected_services_default_unavailable' });
         expect(getActiveAccountSettingsSnapshot()?.connectedPurposeCatalog).toMatchObject(outcome === 'ready'

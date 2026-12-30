@@ -4,6 +4,7 @@ import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { reloadConfiguration } from '@/configuration';
+import { readRetainedExecutionRunRecords } from '@/daemon/executionRunRegistry';
 import type { WindowsProtectedAclCommandResult } from '@happier-dev/cli-common/fs/windowsProtectedAcl';
 import { withCodexEngine } from './codex';
 import { openSession, startRun } from './host';
@@ -28,12 +29,6 @@ vi.mock('@/utils/fs/protectedLocalState', async importOriginal => {
       return (act as (...input: unknown[]) => unknown)(...given);
     }])) };
 });
-// Isolate only the OS-user startup lock of the Codex client.
-vi.mock('node:os', async importOriginal => {
-  const actual = await importOriginal<typeof import('node:os')>();
-  return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: process.env.TMPDIR || actual.userInfo().homedir }) };
-});
-
 const USER = 'S-1-5-21-1000';
 const rules = (sids: readonly string[], inherited: boolean, folder: boolean) => sids.map(sid => ({
   sid, type: 'Allow', inherited, rights: 'FullControl', appliesTo: folder ? 'ContainerInherit, ObjectInherit/None' : 'None/None' }));
@@ -74,30 +69,37 @@ afterEach(() => {
 
 // Each PowerShell start costs Windows a quarter of a second; the first conversation of a process also sets and checks its folders.
 it.each([
-  { surface: 'Session', start: openSession, folders: [], reads: 0 },
-  // The registry's folder is protected with the Home folder above it; the Run's last state is read back once, after it has ended.
-  { surface: 'background Run', start: startRun, folders: ['home', 'daemon-execution-runs', 'tmp'], reads: 1 },
-])('a $surface with one message starts a Windows program only for its folders and for what it reads back', async ({ start, folders, reads }) => {
+  { surface: 'Session', start: openSession, folders: [], retained: false },
+  { surface: 'background Run', start: startRun, folders: ['home', 'daemon-execution-runs', 'tmp'], retained: true },
+])('a $surface with one message starts Windows programs for setup and protects later reads', async ({ start, folders, retained }) => {
   await withCodexEngine(async engine => {
-    const converse = async () => {
+    const converse = async (answer: string) => {
       windows.started.length = 0;
       const prompts = engine.vendor.prompts.length;
       const conversation = await start(engine, 'First message');
       try {
         await vi.waitFor(() => expect(engine.vendor.prompts.length).toBeGreaterThan(prompts), { timeout: 5_000 });
-        await engine.vendor.say('Hello');
+        await engine.vendor.say(answer);
         await engine.vendor.finishTurn();
         expect((await conversation.outcome()).status).toBe('completed');
       } finally { await conversation.dispose(); }
       return [...windows.started];
     };
-    const readBack = Array.from({ length: reads }, () => expect.stringMatching(/^powershell\.exe check state-/u));
-    expect({ first: await converse(), next: await converse() }).toEqual({
+    expect({ first: await converse('First answer'), next: await converse('Second answer') }).toEqual({
       first: [...(folders.length ? ['whoami.exe'] : []), ...folders.flatMap(name => {
         const folder = name === 'home' ? basename(home) : name;
         return [`icacls.exe owner ${folder}`, `powershell.exe set ${folder}`];
-      }), ...readBack],
-      next: readBack,
+      })],
+      next: [],
     });
+    if (retained) {
+      // Inventory opens the saved files through the reader that another process uses.
+      windows.started.length = 0;
+      const records = await readRetainedExecutionRunRecords();
+      expect(records.map(({ ownerPid, state }) => [ownerPid, state.latestToolResult]).sort()).toEqual([
+        [null, 'First answer'], [null, 'Second answer'],
+      ]);
+      expect(windows.started.filter(command => command.startsWith('powershell.exe check state-'))).toHaveLength(records.length);
+    }
   });
 });

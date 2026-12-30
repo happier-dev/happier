@@ -453,6 +453,7 @@ export type GitlabProjectedPipelineRowV1 = Readonly<{
   status: string;
   ref?: string;
   sha?: string;
+  sourceSha?: string;
   source?: string;
   webUrl?: string;
   createdAtMs?: number;
@@ -520,22 +521,33 @@ function projectGitlabCheckState(status: string | undefined): GitlabJobRowV1['st
         : normalized === 'canceled' || normalized === 'skipped' || normalized === 'manual' ? 'neutral' : 'unknown';
 }
 
+/** Resolve the first pipeline against the observed MR head, preserving an unknown answer. */
+export function selectGitlabCurrentPipeline(
+  page: Readonly<{ rows: readonly GitlabProjectedPipelineRowV1[]; omittedRowCount: number; hasMore: boolean }> | null,
+  headSha: string | null,
+): GitlabProjectedPipelineRowV1 | 'empty' | null {
+  if (page === null || headSha === null || page.omittedRowCount !== 0) return null;
+  const newest = page.rows[0];
+  if (newest === undefined) return page.hasMore ? null : 'empty';
+  return (newest.sourceSha ?? newest.sha) === headSha ? newest : null;
+}
+
 /** A native pipeline status proves its summary, never a count of its jobs. */
 export function projectGitlabOpeningChecksFact(
   page: GitlabDetailPageV1<GitlabProjectedPipelineRowV1> | null,
   headSha: string | null,
 ): TriageRowFactV1 {
   let value: TriageRowFactV1['value'] = { kind: 'status', value: 'Checks unavailable', tone: 'warning' };
-  if (page !== null && headSha !== null && page.omittedRowCount === 0) {
-    const newest = page.rows[0];
-    if (newest === undefined && page.nextUrl === null && page.incomplete === null) {
-      value = { kind: 'status', value: 'No pipelines', tone: 'neutral' };
-    } else if (newest?.sha === headSha) {
-      const state = projectGitlabCheckState(newest.status);
-      if (state === 'passed') value = { kind: 'status', value: 'All passing', tone: 'success' };
-      else if (state === 'failed') value = { kind: 'status', value: 'Failing', tone: 'danger' };
-      else if (state === 'pending') value = { kind: 'status', value: 'Running', tone: 'info' };
-    }
+  const current = selectGitlabCurrentPipeline(page === null ? null : {
+    rows: page.rows, omittedRowCount: page.omittedRowCount, hasMore: page.nextUrl !== null || page.incomplete !== null,
+  }, headSha);
+  if (current === 'empty') {
+    value = { kind: 'status', value: 'No pipelines', tone: 'neutral' };
+  } else if (current !== null) {
+    const state = projectGitlabCheckState(current.status);
+    if (state === 'passed') value = { kind: 'status', value: 'All passing', tone: 'success' };
+    else if (state === 'failed') value = { kind: 'status', value: 'Failing', tone: 'danger' };
+    else if (state === 'pending') value = { kind: 'status', value: 'Running', tone: 'info' };
   }
   return { id: 'gitlab/checks', importance: 'primary', value };
 }

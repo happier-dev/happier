@@ -6,6 +6,7 @@ import axios from 'axios';
 import { stubUndiciFetch } from '@/testkit/http/stubUndiciFetch';
 import { beforeEach, afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ActionDefinitionV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
@@ -141,7 +142,7 @@ function plainSessionAdmission(token: string) {
 }
 
 /** Bob's plain Session as Home returns it; its owner metadata carries the approval profile. */
-function ownedSessionRecord(owner: Readonly<{ approvalProfileId?: string; workspaceId?: string; path?: string }> = {}, token = 'alice-daemon-token', machineId = 'alice-machine') {
+function ownedSessionRecord(owner: Readonly<{ approvalProfileId?: string; workspaceId?: string; path?: string; workspaceWrites?: 'allow' | 'deny' }> = {}, token = 'alice-daemon-token', machineId = 'alice-machine') {
   const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: plainSessionAdmission(token).credentials, accountEncryptionMode: 'plain',
     storedContentMode: 'plain', metadata: { ...createTestMetadata({ machineId, permissionMode: 'default' }), ...owner }, agentState: null });
   return { ...createSessionRecordFixture({ id: 'bob-session', share: null }), encryptionMode: 'plain',
@@ -207,7 +208,7 @@ function createHarness(prepareExternalActionAuthorization?: Parameters<typeof cr
 }
 
 describe('daemon Session Account authority', () => {
-  it('binds controller Agent file Actions to the admitted guest checkout before signing', async () => {
+  function controllerWorkspaceFixture() {
     const token = 'controller-agent-token';
     const machineId = 'controller-machine';
     const workspace = { v: 2, kind: 'managed', serverId: 'home', workspaceId: 'guest-checkout',
@@ -227,6 +228,11 @@ describe('daemon Session Account authority', () => {
         },
       } satisfies SessionCreationCorrespondenceV1,
     };
+    return { token, machineId, workspace, ownerMetadata };
+  }
+
+  it('binds controller Agent file Actions to the admitted guest checkout before signing', async () => {
+    const { token, machineId, workspace, ownerMetadata } = controllerWorkspaceFixture();
     const record = ownedSessionRecord({ workspaceId: workspace.workspaceId, ...ownerMetadata }, token, machineId);
     vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { session: record } });
     const prepared: unknown[] = [];
@@ -271,6 +277,46 @@ describe('daemon Session Account authority', () => {
     expect(await execute({ ...list, input: { rootPath: '/tmp/other' } }, authority))
       .toMatchObject({ ok: false, errorCode: 'workspace_target_unavailable' });
     expect(prepared).toHaveLength(5);
+  });
+
+  it.each([
+    { actionId: 'workspace.files.exec', input: { command: 'touch' }, denied: true },
+    { actionId: 'workspace.files.replace', input: {
+      operation: { kind: 'replace', matcher: { query: 'before', replacement: 'after' },
+        files: [{ path: 'example.txt', expectedHash: 'a'.repeat(64) }] },
+    }, denied: true },
+    { actionId: 'daemon.filesystem.writeFile', input: { path: 'example.txt', content: 'aGk=', expectedHash: null }, denied: true },
+    { actionId: 'workspace.files.exec', input: { command: 'git status' }, denied: false },
+  ] as const)('applies the controller Session workspace policy to $actionId with $input', async ({ actionId, input, denied }) => {
+    const { token, machineId, workspace, ownerMetadata } = controllerWorkspaceFixture();
+    const record = ownedSessionRecord({ workspaceId: workspace.workspaceId, ...ownerMetadata, workspaceWrites: 'deny' }, token, machineId);
+    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { session: record } });
+    const target = { kind: 'machine' as const, machineId };
+    const execute = createDaemonSessionAccountActionExecutor({
+      ...plainSessionAdmission(token), token, machineId, serverId: 'home', serverHttpBaseUrl: 'https://controller-agent.test',
+      // Home signs the exact Session origin and workspace input the daemon supplies.
+      prepareExternalActionAuthorization: async ({ operation: action, sessionActionOrigin }) => {
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: action.requestId, target, input: action.input });
+        return { target, authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'proof', binding: {
+          accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: 'home',
+          machineId, custodianAccountId: 'owner', installationId: 'installation', target, accountEncryptionMode: 'plain',
+          actionId: action.actionId, requestId: action.requestId, sessionActionOrigin,
+          sessionActionSource: { machineId, installationId: 'installation' },
+          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+        } }) };
+      },
+      createExecutor: () => createActionExecutor({
+        ...createCliActionDeps({ token, sessionId: '', mode: 'plain', ctx: null }),
+        actionAutomations: createEmptyActionAutomationPort('owner'),
+        // The guest is outside this daemon. Neither a refusal nor an approval prompt dispatches there.
+        workspaceFilesExec: async () => { throw new Error('Unexpected workspace shell execution'); },
+        workspaceFilesReplace: async () => { throw new Error('Unexpected workspace replacement'); },
+        filesystemActionExecute: async () => { throw new Error('Unexpected filesystem write'); },
+      }),
+    });
+    const result = await execute({ ...operation, surface: 'agent', actionId, input: StrictJsonValueSchema.parse(input) },
+      { sessionId: 'bob-session', isCurrent: async () => true });
+    expect(result).toMatchObject({ ok: false, errorCode: denied ? 'workspace_write_denied' : 'approvals_not_supported' });
   });
 
   it.each([
@@ -2457,6 +2503,28 @@ describe('daemon Session Account authority', () => {
       .toMatchObject({ ok: false, errorCode: 'handoff_owner_reached' });
     expect(network).toHaveBeenCalled();
   });
+
+  it.each([[404, 'preset_not_found'], [403, 'permission_denied']] as const)(
+    'preserves a preset placement refusal from Home (HTTP %i)', async (status, code) => {
+      vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { session: ownedSessionRecord() } });
+      const readPreset = vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
+        expect(new URL(String(url)).pathname).toBe('/v1/machines/presets/get');
+        expect(body).toEqual({ homeId: 'srv_home', id: 'chosen-preset' });
+        expect(options?.headers?.Authorization).toBe('Bearer alice-daemon-token');
+        return { status, data: { kind: 'refused', code } };
+      });
+      const prepare = vi.fn(async () => { throw new Error('A refused preset cannot be placed'); });
+      const harness = createHarness(prepare);
+      const acquire: Operation = { ...operation, actionId: 'machines.managed.acquire', input: {
+        selection: { kind: 'preset', homeId: 'srv_home', id: 'chosen-preset', revision: 1 },
+        agentStart: { creationKey: 'first-message', directory: { kind: 'managed' },
+          agentTarget: { kind: 'agent', identity: { pluginId: 'fixture.agent', localId: 'agent' } } },
+      } };
+      expect(await harness.execute(acquire, { sessionId: 'bob-session', isCurrent: async () => true }))
+        .toMatchObject({ ok: false, errorCode: code });
+      expect(readPreset).toHaveBeenCalledOnce();
+      expect(prepare).not.toHaveBeenCalled();
+    });
 
   it('refuses the originating Account creation preference before minting its managed Action proof', async () => {
     const serverHttpBaseUrl = 'https://source-home.test';

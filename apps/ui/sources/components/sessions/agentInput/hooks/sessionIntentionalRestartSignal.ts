@@ -4,7 +4,6 @@ import type { AgentEvent } from "@happier-dev/session-core/raw";
 export type SessionIntentionalRestartReason =
     | 'manual_auth_switch'
     | 'runtime_auth_recovery'
-    | 'refresh_auth_update'
     | 'usage_limit_account_switch';
 
 export type SessionIntentionalRestartSignal = Readonly<{
@@ -72,15 +71,6 @@ export type SessionIntentionalRestartSourceEvent = Readonly<{
     createdAtMs: number;
 }>;
 
-function mapConnectedServiceAccountSwitchReason(
-    reason: Extract<AgentEvent, { type: 'connected-service-account-switch' }>['reason'],
-): SessionIntentionalRestartReason {
-    if (reason === 'refresh_failure') return 'refresh_auth_update';
-    if (reason === 'auth_expired' || reason === 'account_changed') return 'runtime_auth_recovery';
-    if (reason === 'manual') return 'manual_auth_switch';
-    return 'usage_limit_account_switch';
-}
-
 function deriveRuntimeIssueRestartSignal(
     runtimeIssue: SessionRuntimeIssueV1 | null | undefined,
 ): SessionIntentionalRestartSignal | null {
@@ -94,26 +84,15 @@ function deriveRuntimeIssueRestartSignal(
     };
 }
 
-function deriveConnectedServiceEventRestartSignal(
-    sourceEvent: SessionIntentionalRestartSourceEvent,
-): SessionIntentionalRestartSignal | null {
+function deriveFailedRestartSignal(sourceEvent: SessionIntentionalRestartSourceEvent): SessionIntentionalRestartSignal | null {
     const event = sourceEvent.event;
-    if (event.type === 'connected-service-account-switch-attempt') {
-        if (event.attemptedContinuityMode !== 'restart' && event.action !== 'restart_requested') return null;
-        if (event.outcome !== 'failed' && event.outcome !== 'terminal') return null;
-        return {
-            status: 'failed',
-            attemptId: `connected-service-account-switch-attempt:${Math.trunc(sourceEvent.createdAtMs)}`,
-            reason: 'runtime_auth_recovery',
-            startedAtMs: sourceEvent.createdAtMs,
-        };
-    }
-    if (event.type !== 'connected-service-account-switch') return null;
-    if (event.mode !== 'restart_resume') return null;
+    if (event.type !== 'connected-service-account-switch-attempt') return null;
+    if (event.attemptedContinuityMode !== 'restart' && event.action !== 'restart_requested') return null;
+    if (event.outcome !== 'failed' && event.outcome !== 'terminal') return null;
     return {
-        status: 'restarting',
-        attemptId: `connected-service-account-switch:${event.reason}:${Math.trunc(sourceEvent.createdAtMs)}`,
-        reason: mapConnectedServiceAccountSwitchReason(event.reason),
+        status: 'failed',
+        attemptId: `connected-service-account-switch-attempt:${Math.trunc(sourceEvent.createdAtMs)}`,
+        reason: 'runtime_auth_recovery',
         startedAtMs: sourceEvent.createdAtMs,
     };
 }
@@ -126,7 +105,9 @@ export function deriveSessionIntentionalRestartSignals(input: Readonly<{
     const runtimeIssueSignal = deriveRuntimeIssueRestartSignal(input.runtimeIssue);
     if (runtimeIssueSignal) signals.push(runtimeIssueSignal);
     for (let index = input.events.length - 1; index >= 0; index -= 1) {
-        const signal = deriveConnectedServiceEventRestartSignal(input.events[index]);
+        // The computer writes the switch once it is done, so it reports no restart and ends an older failure.
+        if (input.events[index].event.type === 'connected-service-account-switch') break;
+        const signal = deriveFailedRestartSignal(input.events[index]);
         if (signal) {
             signals.push(signal);
             break;

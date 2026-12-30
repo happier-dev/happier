@@ -1,3 +1,7 @@
+import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { AgentSessionConfigurationSnapshotV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { openFiniteAgentConversation } from '../../../../../../../plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
 import { assertAgentExecutionRunConversationContract } from '../../../../../../../plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
@@ -16,6 +20,7 @@ import {
     createEventsFixture,
     createPluginContextFixture,
     createSdkExecFixture,
+    createSessionHooksFixture,
     createTerminalHostFixture,
 } from '../../engine.testkit.js';
 import { createClaudeAgentSdkTurnOperations } from './session.js';
@@ -84,6 +89,36 @@ describe('Claude SDK turn failure diagnostics', () => {
             ]));
             expect(transcript).toEqual([]);
         } finally { await native.dispose(); }
+    });
+
+    it.each([
+        { code: 'long_context_credits_required',
+            text: 'API Error: Usage credits required for 1M context \u00b7 turn on usage credits at https://claude.ai/settings/usage?from=cc_cli_limit_message (they take effect in a new session)' },
+        { code: 'model_requires_usage_credits', text: 'Fable 5.2 requires usage credits. Switch to another model to continue.' },
+    ])('settles $code as a plain turn failure with Claude’s explanation', async ({ code, text }) => {
+        const exec = createSdkExecFixture();
+        const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+        const operations = createClaudeAgentSdkTurnOperations({
+            ctx, directory: '/tmp/claude-diagnostics', launchEnv: {}, happierSessionId: 'claude-credits', permissionMode: 'default',
+        });
+        const issues: unknown[] = [];
+        operations.subscribeProviderEvents(event => { if (event.kind === 'turn-failed') issues.push(event.issue); });
+        try {
+            operations.beginProviderTurn('credits-turn');
+            await operations.sendProviderTurnPrompt('prompt');
+            const completion = operations.waitForProviderTurnCompletion().catch(() => undefined);
+            const refusal = { api_error: code, api_error_type: 'rate_limit_error', api_error_status: 429 };
+            await exec.emit({ ...refusal, type: 'assistant', error: 'rate_limit', is_api_error_message: true,
+                parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'text', text }] } });
+            await exec.emit({ ...refusal, type: 'result', subtype: 'success', is_error: true, result: text });
+            await completion;
+            expect(issues).toEqual([expect.objectContaining({
+                source: 'agent_session_error',
+                failureCause: expect.objectContaining({ phase: 'turn', failureReason: 'unclassified_provider_error',
+                    providerErrorMessage: text }),
+            })]);
+            expect(issues[0]).not.toHaveProperty('usageLimit');
+        } finally { await operations.disposeProviderSession(); }
     });
 
     it('offers recovery when the reopened Claude conversation is absent', async () => {
@@ -341,7 +376,10 @@ describe('Claude SDK turn failure diagnostics', () => {
         }
     });
 
-    it.each(['assistant', 'result'] as const)('carries the recorded Claude SDK allowance into a terminal %s failure', async terminal => {
+    it.each([
+        { terminal: 'assistant', skewMs: -10_000 }, { terminal: 'assistant', skewMs: 20_000 },
+        { terminal: 'result', skewMs: -60_000 }, { terminal: 'result', skewMs: 60_000 },
+    ])('carries the recorded Claude SDK allowance into a terminal $terminal failure at $skewMs ms', async ({ terminal, skewMs }) => {
         const exec = createSdkExecFixture();
         const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
         const operations = createClaudeAgentSdkTurnOperations({
@@ -349,7 +387,10 @@ describe('Claude SDK turn failure diagnostics', () => {
         });
         const issues: unknown[] = [];
         operations.subscribeProviderEvents(event => { if (event.kind === 'turn-failed') issues.push(event.issue); });
-        const resetsAt = Math.ceil(Date.now() / 1000) + 60;
+        const resetAtMs = Date.parse('2026-12-29T08:13:00Z');
+        const resetsAt = resetAtMs / 1000;
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(resetAtMs + skewMs);
+        const refusal = "You've hit your 5-hour limit · resets 9:13am (Europe/Amsterdam)";
         try {
             operations.beginProviderTurn('allowance-turn');
             await operations.sendProviderTurnPrompt('prompt');
@@ -361,16 +402,95 @@ describe('Claude SDK turn failure diagnostics', () => {
             } });
             if (terminal === 'assistant') {
                 await exec.emit({ type: 'assistant', error: 'rate_limit', isApiErrorMessage: true, apiErrorStatus: 429,
-                    message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: "You've hit your 5-hour limit" }] } });
+                    message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: refusal }] } });
             }
             await exec.emit({ type: 'result', subtype: 'success', is_error: true, api_error_status: 429,
-                result: "You've hit your session limit", session_id: 'native-allowance' });
+                result: refusal, session_id: 'native-allowance' });
             await completion;
             expect(issues).toEqual([expect.objectContaining({ usageLimit: expect.objectContaining({
                 limitCategory: 'usage_limit', quotaScope: 'account', providerLimitId: 'five_hour',
-                resetAtMs: resetsAt * 1000,
+                resetAtMs, retryAfterMs: Math.max(0, -skewMs),
             }) })]);
-        } finally { await operations.disposeProviderSession(); }
+        } finally {
+            clock.mockRestore();
+            await operations.disposeProviderSession();
+        }
+    });
+
+    it.each([
+        ['queued', { kind: 'rejected_before_effect', code: 'native_steer_requires_turn_admission' }],
+        ['saved', { kind: 'accepted' }],
+        ['other uuid', { kind: 'effect_may_have_occurred' }],
+    ] as const)('settles a steer on account quota retirement with a %s receipt', async (receipt, expected) => {
+        const directory = await mkdtemp(join(tmpdir(), 'claude-allowance-'));
+        const sessionId = 'claude-allowance-session';
+        const path = join(directory, sessionId + '.jsonl');
+        await writeFile(path, '');
+        const hooks = createSessionHooksFixture();
+        const saveUser = (uuid: string, content: string) => appendFile(path, JSON.stringify({
+            type: 'user', uuid, sessionId, message: { role: 'user', content },
+        }) + '\n');
+        const exec = createSdkExecFixture({ providerExitOwnership: 'direct', acknowledgePrompts: false });
+        let releaseExit!: () => void;
+        const exit = new Promise<void>(resolve => { releaseExit = resolve; });
+        const spawn = exec.spawnClient.getMockImplementation()!;
+        exec.spawnClient.mockImplementation(async (...args) => {
+            const handle = await spawn(...args);
+            return { ...handle, async dispose() {
+                await exit;
+                if (receipt !== 'queued') {
+                    const uuid = userRecord('queued steer')!.uuid;
+                    await exec.emit({ type: 'command_lifecycle', state: 'started', command_uuid: uuid });
+                    await saveUser(receipt === 'saved' ? uuid : 'other', 'queued steer');
+                }
+                await exec.exitWith({ exitCode: null, signal: 'SIGTERM' });
+            } };
+        });
+        const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service, sessionHooks: hooks.service });
+        const operations = createClaudeAgentSdkTurnOperations({
+            ctx, directory, enableSessionResumability: true, launchEnv: {}, happierSessionId: 'claude-allowance-session', permissionMode: 'default',
+        });
+        const userRecord = (content: string) => exec.written.find((record): record is { uuid: string } =>
+            record !== null && typeof record === 'object' && 'uuid' in record && typeof record.uuid === 'string'
+            && 'message' in record && JSON.stringify(record.message).includes(content));
+        try {
+            operations.beginProviderTurn('allowance-turn');
+            const prompt = operations.sendProviderTurnPrompt('first prompt');
+            await vi.waitFor(() => expect(userRecord('first prompt')).toBeDefined());
+            const first = userRecord('first prompt')!.uuid;
+            await exec.emit({ type: 'command_lifecycle', state: 'started', command_uuid: first });
+            await expect(prompt).resolves.toMatchObject({ kind: 'accepted' });
+
+            const receive = hooks.service.startServer.mock.calls.at(-1)?.[0].onSessionHook;
+            if (!receive) throw new Error('Missing Claude session hook');
+            await receive(sessionId, { hook_event_name: 'SessionStart', session_id: sessionId, source: 'startup', transcript_path: path });
+            await exec.emitSessionHook(sessionId, { hook_event_name: 'UserPromptSubmit', session_id: sessionId, prompt: 'first prompt' });
+            await saveUser(first, 'first prompt');
+            const steer = operations.steerProviderTurn('queued steer');
+            await vi.waitFor(() => expect(userRecord('queued steer')).toBeDefined());
+            await exec.emit({ type: 'command_lifecycle', state: 'queued', command_uuid: userRecord('queued steer')!.uuid });
+            await exec.emit({ type: 'rate_limit_event', rate_limit_info: {
+                status: 'rejected', rateLimitType: 'five_hour', resetsAt: Math.floor(Date.now() / 1000) + 3600,
+            } });
+            let failure: unknown;
+            const completion = operations.waitForProviderTurnCompletion().catch(error => { failure = error; });
+            if (receipt === 'saved') {
+                await exec.emit({ type: 'assistant', error: 'rate_limit', isApiErrorMessage: true, apiErrorStatus: 429,
+                    message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: "You've hit your 5-hour limit" }] } });
+            } else {
+                await exec.emit({ type: 'result', subtype: 'error_during_execution', is_error: true, api_error_status: 429,
+                    errors: ["You've hit your 5-hour limit"], user_message_uuids: [first], queued_turn_count: 1 });
+            }
+            // The person sees the failure even while Claude is still draining the steer receipts.
+            await vi.waitFor(() => expect(failure).toBeInstanceOf(Error));
+            await completion;
+            releaseExit();
+            await expect(steer).resolves.toMatchObject(expected);
+        } finally {
+            releaseExit();
+            await operations.disposeProviderSession();
+            await rm(directory, { recursive: true, force: true });
+        }
     });
 
     it.each([false, true])('keeps a plain SDK 429 out of account quota (configured Provider: %s)', async configuredProvider => {
@@ -569,19 +689,40 @@ describe('Claude SDK turn failure diagnostics', () => {
         });
     });
 
-    it.each(['create', 'resume'] as const)('leaves unselected effort to Claude on SDK Session and Run %s', async kind => {
+    it.each([
+        { kind: 'create', model: 'claude-opus-5-5' },
+        { kind: 'resume', model: 'claude-opus-5-5' },
+        { kind: 'create', model: 'muse-spark-1.2', requested: 'low', expected: 'low', provider: true },
+        { kind: 'create', model: 'muse-spark-1.2', requested: 'max', provider: true },
+    ] as const)('passes the admitted effort to Claude on SDK Session and Run $kind for $model ($requested)', async row => {
+        const { kind, model } = row;
+        const requested = 'requested' in row ? row.requested : undefined;
+        const expected = 'expected' in row ? row.expected : undefined;
         const terminal = createTerminalHostFixture();
         const boundary = createPluginContextFixture(terminal.service, createEventsFixture().service, { enabledFeatures: [] });
         const signal = new AbortController().signal;
         const runtime = createClaudeAgentRuntime({ plugin: { id: 'happier.agent.claude', version: '0.0.0' },
             agent: { id: 'claude' }, signal });
-        const model = 'claude-opus-5-5';
         const providerSessionId = 'native-checkpoint';
         const cwd = '/tmp/claude-diagnostics';
         const configuration = AgentSessionConfigurationSnapshotV1Schema.parse({
             mode: { value: null, updatedAtMs: 1 }, model: { value: model, updatedAtMs: 1 },
-            permissionIntent: { value: 'default', updatedAtMs: 1 }, options: {},
+            permissionIntent: { value: 'default', updatedAtMs: 1 },
+            options: requested === undefined ? {} : { reasoning_effort: { value: requested, updatedAtMs: 1 } },
         });
+        const providerBinding = 'provider' in row ? {
+            connectionId: 'pc_selected_claude',
+            model: {
+                id: model, name: 'Muse Spark 1.2',
+                capabilities: { reasoningControls: 'supported' as const },
+                modelOptions: [{
+                    id: 'reasoning_effort', name: 'Thinking', type: 'select' as const, currentValue: 'xhigh',
+                    options: [{ value: 'low', name: 'Low' }, { value: 'xhigh', name: 'XHigh' }],
+                }],
+            },
+            upstream: { protocol: 'anthropic' as const, normalizedUrl: null, credential: 'apiKey' as const },
+            materialization: { v: 1 as const, kind: 'spawnEnv' as const },
+        } : undefined;
         const services = (exec: ReturnType<typeof createDetachedClaudeExec>) => ({
             exec, logger: boundary.logger, settings: boundary.settings, storage: boundary.storage,
         });
@@ -592,7 +733,7 @@ describe('Claude SDK turn failure diagnostics', () => {
         const sessionId = 'claude-effort-session';
         const runId = 'claude-effort-run';
         const session = await runtime.sessions.open({
-            ...(kind === 'resume' ? { kind, providerSessionId } : { kind }), sessionId, cwd, configuration,
+            ...(kind === 'resume' ? { kind, providerSessionId } : { kind }), sessionId, cwd, configuration, providerBinding,
         }, {
             signal, services: services(sessionExec), session: { id: sessionId, services: {
                 features: boundary.features, terminalHost: terminal.service, sessionHooks: boundary.agentRuntime.sessionHooks,
@@ -605,7 +746,7 @@ describe('Claude SDK turn failure diagnostics', () => {
         try {
             const conversation = await runtime.sessions.open({
                 ...(kind === 'resume' ? { kind, checkpointId: providerSessionId } : { kind, input: { text: 'first input' } }),
-                runId, cwd, profile: { pluginId: 'happier.agent.claude', localId: 'claude' }, configuration,
+                runId, cwd, profile: { pluginId: 'happier.agent.claude', localId: 'claude' }, configuration, providerBinding,
             }, {
                 signal, services: services(runExec), scope: { kind: 'execution_run', executionRunId: runId },
                 executionRun: { id: runId, services: {} },
@@ -625,7 +766,8 @@ describe('Claude SDK turn failure diagnostics', () => {
                 const runArgs = selectedArgs(runLaunch.mock.calls[0]![0].launch.args ?? []);
                 expect(sessionArgs).toContain('--model');
                 expect(sessionArgs).toContain(model);
-                expect(sessionArgs).not.toContain('--effort');
+                const effortArgs = sessionArgs.flatMap((arg, index) => arg === '--effort' ? [sessionArgs[index + 1]] : []);
+                expect(effortArgs).toEqual(expected === undefined ? [] : [expected]);
                 expect(runArgs).toEqual(sessionArgs);
             } finally { await conversation.dispose(); }
         } finally { await session.dispose(); }
@@ -927,17 +1069,19 @@ it.each(['proven', 'unavailable', 'profile', 'rekey'] as const)('retains the dis
     row: {type: 'attachment', attachment: {type: 'credential_org', organizationUuid}, sessionId: 'native-issued', timestamp, ...extra},
   });
   try {
-    await observe('proof-org', 1000, 'initial_replay');
+    await observe('earlier-org', Date.now() - 1000, 'initial_replay');
     expect(events.filter(event => event.kind === 'connected-account-identity-observed')).toEqual([]);
     expect(readFiles).not.toHaveBeenCalled();
     await native.send({inputIds: ['issued-input'], input: {text: 'prompt'}, delivery: {kind: 'newTurn', turnId: 'issued-turn'}});
     await vi.waitFor(() => expect(exec.spawnClient).toHaveBeenCalledOnce());
     expect(readFiles).toHaveBeenCalledWith(['.claude.json', '.credentials.json', '.happier-claude-connected-service-home.json']);
     accountId = 'later-account'; profileId = 'later-profile'; generation = 5;
-    await observe('future-org', 3000);
-    await observe('foreign-org', 1500, undefined, {sessionId: 'foreign'});
-    await observe('sidechain-org', 1600, undefined, {isSidechain: true});
-    await observe('future-org', 4000);
+    const sentAtMs = Date.now();
+    await observe('proof-org', sentAtMs + 1000, 'initial_replay');
+    await observe('future-org', sentAtMs + 3000);
+    await observe('foreign-org', sentAtMs + 1500, undefined, {sessionId: 'foreign'});
+    await observe('sidechain-org', sentAtMs + 1600, undefined, {isSidechain: true});
+    await observe('future-org', sentAtMs + 4000);
     expect(events.filter(event => event.kind === 'connected-account-identity-observed')).toMatchObject(identityMode === 'profile' ? [] : [
       {nativeSessionId: 'native-issued', providerOrganizationId: 'future-org'},
       {nativeSessionId: 'native-issued', providerOrganizationId: 'future-org'},
@@ -945,7 +1089,7 @@ it.each(['proven', 'unavailable', 'profile', 'rekey'] as const)('retains the dis
     expect(readFiles.mock.calls.filter(([files]) => files.includes('.happier-claude-connected-service-home.json'))).toHaveLength(1);
     if (identityMode === 'rekey') await exec.emit({type: 'system', subtype: 'init', session_id: 'native-next'});
     const reportedOrganizationId = identityMode === 'rekey' ? null : 'proof-org';
-    await exec.emit({type: 'assistant', timestamp: 2000, error: 'rate_limit_error', isApiErrorMessage: true,
+    await exec.emit({type: 'assistant', timestamp: sentAtMs + 2000, error: 'rate_limit_error', isApiErrorMessage: true,
       message: {role: 'assistant', content: [{type: 'text', text: 'Usage limit reached'}]}});
     await exec.emit({type: 'result', subtype: 'error_during_execution', is_error: true, session_id: identityMode === 'rekey' ? 'native-next' : 'native-issued', errors: ['Usage limit reached']});
     await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({kind: 'turn-failed', diagnostic: expect.objectContaining({details: expect.objectContaining({

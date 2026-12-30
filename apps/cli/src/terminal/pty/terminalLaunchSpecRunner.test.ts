@@ -16,7 +16,7 @@ import { createHappierTempDir, getHappierTempDirOwnerPath, removeHappierTempDirA
 function createRunnerScriptHarness() {
   const scriptPath = resolve(__dirname, '../../../scripts/terminal_launch_spec_runner.cjs');
   const source = readFileSync(scriptPath, 'utf8').replace(/^#!.*\n/, '');
-  const child = new EventEmitter();
+  const child = Object.assign(new EventEmitter(), { pid: 8172 });
   const spawn = vi.fn((
     _command: string,
     _args: readonly string[],
@@ -83,7 +83,7 @@ describe('terminal_launch_spec_runner.cjs', () => {
       child.emit('spawn');
       child.emit('error', new Error('native operation failed after startup'));
       await failed;
-      expect(JSON.parse(await readFile(receipt, 'utf8'))).toEqual({ status: 'spawned' });
+      expect(JSON.parse(await readFile(receipt, 'utf8'))).toEqual({ status: 'spawned', pid: child.pid });
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
 

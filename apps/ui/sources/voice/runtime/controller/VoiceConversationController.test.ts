@@ -18,6 +18,7 @@ import { createXaiVoiceRuntimeEnvironment, XaiVoiceWebSocket } from '@/dev/testk
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { log } from '@/log';
+import { t } from '@/text';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { VoiceRealtimeProtocolAdapter } from '@/voice/runtime/protocol/VoiceRealtimeProtocolAdapter';
 import { createRealtimeToolBarrier } from '@/voice/tools/realtimeToolBarrier';
@@ -598,6 +599,48 @@ describe('VoiceConversationController', () => {
     });
   });
 
+  it('takes permitted words into the first ElevenLabs SDK request of the next two calls', async () => {
+    const { withGeneratedElevenLabsVoiceRuntime } = await import('@/dev/testkit/harness/elevenLabsVoiceRuntime');
+    const { readStoredSessionMessages } = await import('@happier-dev/session-core/messages');
+    const { persistVoiceConversationSpokenAssistantText } = await import('@/voice/transcript/voiceConversationTranscript');
+    let read = deferred<void>();
+    let starts = 0;
+    elevenLabsSdk.startSession.mockImplementation(async () => {
+      starts += 1;
+      return createElevenLabsSdkSession(`elevenlabs-replay-${starts}`);
+    });
+    await withGeneratedElevenLabsVoiceRuntime(async ({ adapter }) => {
+      const start = () => adapter.start({ sessionId: '', requestedTargetSessionAddress: null });
+      const stop = () => adapter.stop({ sessionId: adapter.getSnapshot().sessionId ?? '' });
+      await start();
+      elevenLabsSdk.startSession.mock.calls[0]?.[0].onMessage?.({
+        source: 'user', role: 'user', event_id: 43, message: 'words spoken only to ElevenLabs',
+      });
+      await waitForTestEvent(storage.subscribe, () => readStoredSessionMessages(storage.getState(), 'qa-history'),
+        rows => rows.some(row => row.kind === 'user-text' && row.text === 'words spoken only to ElevenLabs'));
+      await stop();
+      await persistVoiceConversationSpokenAssistantText({ conversationSessionId: 'qa-history', text: 'retained Local-only draft' });
+
+      for (let index = 1; index <= 2; index += 1) {
+        if (index === 2) {
+          storage.setState(state => {
+            const sessions = { ...state.sessions };
+            delete sessions['qa-history'];
+            return { sessions, sessionMessages: {} };
+          });
+        }
+        read = deferred<void>();
+        await start();
+        await read.promise;
+        const variables = JSON.stringify(elevenLabsSdk.startSession.mock.calls[index]?.[0]?.dynamicVariables);
+        expect(variables).toContain('words spoken only to ElevenLabs');
+        expect(variables).not.toContain('retained Local-only draft');
+        expect(variables).not.toContain("doesn't know what was said before");
+        await stop();
+      }
+    }, { onTranscriptPage: () => read.resolve() });
+  });
+
   it('retains ElevenLabs user and assistant SDK messages through the generated runtime', async () => {
     const { withGeneratedElevenLabsVoiceRuntime } = await import('@/dev/testkit/harness/elevenLabsVoiceRuntime');
     const { readStoredSessionMessages } = await import('@happier-dev/session-core/messages');
@@ -648,8 +691,16 @@ describe('VoiceConversationController', () => {
     });
   });
 
-  it('admits actual OpenAI client authority before acquiring media and creating its offer', async () => {
+  it.each([
+    ['coral', 'Coral'],
+    ['studio-voice', t('voicePresence.customVoice')],
+  ])('admits actual OpenAI client authority before acquiring media and names %s', async (voiceId, displayName) => {
     const environment = await createOpenAiVoiceRuntimeEnvironment();
+    const voice = environment.persistedAccountSettings.voiceSettingsV1;
+    const providerId = environment.entry.providerId;
+    await environment.configureVoice({ ...voice, providers: { ...voice.providers,
+      [providerId]: { schemaVersion: 1, config: { ...readVoiceProviderSettingsConfig(voice, providerId), voice: voiceId } },
+    } });
     const browser = installVoiceWebRtcBrowserBoundary();
     const composed = await environment.createRuntime(browser);
     try {
@@ -667,7 +718,9 @@ describe('VoiceConversationController', () => {
       const offerOrder = browser.peer.createOffer.mock.invocationCallOrder[0]!;
       expect(mintOrder).toBeLessThan(captureOrder);
       expect(captureOrder).toBeLessThan(offerOrder);
-      expect(composed.runtime.adapter.getSnapshot().status).toBe('connected');
+      expect(composed.runtime.adapter.getSnapshot()).toMatchObject({
+        status: 'connected', inUseVoice: { value: voiceId, displayName },
+      });
     } finally {
       await composed.runtime.dispose();
       composed.hostLease.revoke();
@@ -1938,14 +1991,18 @@ describe('VoiceConversationController', () => {
     }
   });
 
-  it('settles a typed preparation decline during reconnect without retrying it', async () => {
+  it('settles a typed credential renewal decline during reconnect without retrying it', async () => {
     const environment = await createOpenAiVoiceRuntimeEnvironment();
     const respond = environment.providerFetch.getMockImplementation();
     if (!respond) throw new Error('OpenAI HTTP boundary is absent');
     let admittedExpiresAtMs: number | null = null;
     environment.providerFetch.mockImplementation(async (...args) => {
+      const isMint = String(args[0]).endsWith('/client_secrets');
+      if (isMint && admittedExpiresAtMs !== null) {
+        return Response.json({ error: 'credential_unavailable' }, { status: 401 });
+      }
       const response = await respond(...args);
-      if (String(args[0]).endsWith('/client_secrets')) {
+      if (isMint) {
         const artifact: unknown = await response.clone().json();
         if (!artifact || typeof artifact !== 'object' || !('expires_at' in artifact)
           || typeof artifact.expires_at !== 'number') throw new Error('Native OpenAI auth artifact has no expiry');
@@ -1955,6 +2012,7 @@ describe('VoiceConversationController', () => {
     });
     const browser = installVoiceWebRtcBrowserBoundary();
     const composed = await environment.createRuntime(browser);
+    const clock = vi.spyOn(Date, 'now');
     try {
       const starting = composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null });
       await Promise.race([browser.peerCreated().then(peer => peer.remoteDescriptionSet), starting]);
@@ -1962,20 +2020,21 @@ describe('VoiceConversationController', () => {
       browser.peer.channel.open();
       await starting;
       if (admittedExpiresAtMs === null) throw new Error('Actual OpenAI preparation did not admit client authority');
-      vi.spyOn(Date, 'now').mockReturnValue(admittedExpiresAtMs);
+      clock.mockReturnValue(admittedExpiresAtMs);
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       const reconnecting = composed.requestReconnect();
       await waitForTestEvent(useVoiceConversationRuntimeStore.subscribe, () => createVoiceConversationRuntimeMachine().getSnapshot().reconnecting, value => value === true);
       expect(createVoiceConversationRuntimeMachine().getSnapshot().reconnecting).toBe(true);
       await vi.advanceTimersByTimeAsync(VOICE_RUNTIME_CONFIG_DEFAULTS.realtime.reconnect.baseBackoffMs);
-      await expect(reconnecting).resolves.toBe(false);
-      expect(composed.runtime.adapter.getSnapshot()).toMatchObject({ status: 'error', errorCode: 'voice_auth_expired' });
+      await expect(Promise.race([reconnecting, browser.peerCreated(1)])).resolves.toBe(false);
+      expect(composed.runtime.adapter.getSnapshot()).toMatchObject({ status: 'error', errorCode: 'provider_auth_invalid' });
       expect(composed.controller?.getOwnedControlSessionId()).toBeNull();
       expect(browser.peers).toHaveLength(1);
-      expect(environment.providerFetch.mock.calls.filter(([url]) => String(url).endsWith('/client_secrets'))).toHaveLength(1);
+      expect(environment.providerFetch.mock.calls.filter(([url]) => String(url).endsWith('/client_secrets'))).toHaveLength(2);
       expect(browser.peer.close).toHaveBeenCalledTimes(1);
       expect(browser.micSession.teardown).toHaveBeenCalledTimes(1);
     } finally {
+      clock.mockRestore();
       vi.useRealTimers();
       await composed.runtime.dispose();
       composed.hostLease.revoke();
@@ -1984,25 +2043,56 @@ describe('VoiceConversationController', () => {
     }
   });
 
-  it('routes a terminal WebRTC event-queue loss through the shared reconnect owner', async () => {
+  it('renews expired WebRTC auth after event-queue loss with the voice admitted for the call', async () => {
     const environment = await createOpenAiVoiceRuntimeEnvironment();
+    const respond = environment.providerFetch.getMockImplementation();
+    if (!respond) throw new Error('OpenAI HTTP boundary is absent');
+    let latestExpiryMs: number | null = null;
+    environment.providerFetch.mockImplementation(async (...args) => {
+      const response = await respond(...args);
+      if (String(args[0]).endsWith('/client_secrets')) {
+        const artifact: unknown = await response.clone().json();
+        if (!artifact || typeof artifact !== 'object' || !('expires_at' in artifact)
+          || typeof artifact.expires_at !== 'number') throw new Error('Native OpenAI auth artifact has no expiry');
+        latestExpiryMs = artifact.expires_at * 1_000;
+      }
+      return response;
+    });
+    await environment.installSavedSecretSettings();
+    const providerId = environment.entry.providerId;
+    const chooseVoice = (value: string) => {
+      const voice = environment.persistedAccountSettings.voiceSettingsV1;
+      return environment.configureVoice({ ...voice, providers: { ...voice.providers,
+        [providerId]: { schemaVersion: 1, config: { ...readVoiceProviderSettingsConfig(voice, providerId), voice: value } },
+      } });
+    };
+    await chooseVoice('coral');
     const browser = installVoiceWebRtcBrowserBoundary();
-    const composed = await environment.createRuntime(browser);
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const composed = await environment.createRuntime(browser, { useProductionAccountOperations: true });
+    const clock = vi.spyOn(Date, 'now');
     try {
       const starting = composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null });
       await Promise.race([browser.peerCreated().then(peer => peer.remoteDescriptionSet), starting]);
       expect(browser.peer.setRemoteDescription).toHaveBeenCalled();
       browser.peer.channel.open();
       await starting;
+      const mint = environment.providerFetch.mock.calls.find(([url]) => String(url).endsWith('/client_secrets'));
+      expect(await new Response(mint?.[1]?.body).json()).toMatchObject({ session: { audio: { output: { voice: 'coral' } } } });
+      await chooseVoice('sage');
+      if (latestExpiryMs === null) throw new Error('Actual OpenAI preparation did not admit client authority');
+      clock.mockReturnValue(latestExpiryMs);
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       const firstPeer = browser.peer;
       const attemptId = composed.controller?.getOwnedAttemptId();
       firstPeer.channel.close();
       await waitForTestEvent(useVoiceConversationRuntimeStore.subscribe, () => createVoiceConversationRuntimeMachine().getSnapshot().reconnecting, value => value === true);
       expect(createVoiceConversationRuntimeMachine().getSnapshot().reconnecting).toBe(true);
       expect(browser.peers).toHaveLength(1);
+      const controller = composed.controller;
+      if (!controller) throw new Error('OpenAI attempt has no controller');
+      const reconnecting = controller.waitForCurrentReconnect(composed.controlSessionId);
       await vi.advanceTimersByTimeAsync(VOICE_RUNTIME_CONFIG_DEFAULTS.realtime.reconnect.baseBackoffMs);
-      await browser.peerCreated(1).then(peer => peer.remoteDescriptionSet);
+      await Promise.race([browser.peerCreated(1).then(peer => peer.remoteDescriptionSet), reconnecting]);
       expect(browser.peers).toHaveLength(2);
       expect(browser.peer.setRemoteDescription).toHaveBeenCalled();
       expect(browser.peer).not.toBe(firstPeer);
@@ -2011,10 +2101,31 @@ describe('VoiceConversationController', () => {
       expect(createVoiceConversationRuntimeMachine().getSnapshot()).toMatchObject({ state: 'connected', reconnecting: false });
       expect(composed.controller?.getOwnedAttemptId()).toBe(attemptId);
       expect(composed.controller?.getActiveControlSessionId()).toBe(composed.controlSessionId);
-      expect(composed.runtime.adapter.getSnapshot()).toMatchObject({ status: 'connected' });
+      expect(composed.runtime.adapter.getSnapshot()).toMatchObject({ status: 'connected', inUseVoice: { value: 'coral' } });
+      await reconnecting;
       expect(firstPeer.close).toHaveBeenCalledTimes(1);
-      expect(environment.providerFetch.mock.calls.filter(([url]) => String(url).endsWith('/client_secrets'))).toHaveLength(1);
+      const mints = environment.providerFetch.mock.calls.filter(([url]) => String(url).endsWith('/client_secrets'));
+      expect(mints).toHaveLength(2);
+      expect(await new Response(mints[1]?.[1]?.body).json())
+        .toMatchObject({ session: { audio: { output: { voice: 'coral' } } } });
+
+      // The preference change was harmless. Replacing the actual key must
+      // retire the admitted source before it contacts the provider again.
+      await environment.replaceSavedSecretMaterial('sk_replaced_during_call');
+      clock.mockReturnValue(latestExpiryMs);
+      const reconnectingAfterReplacement = composed.requestReconnect();
+      await waitForTestEvent(useVoiceConversationRuntimeStore.subscribe, () => createVoiceConversationRuntimeMachine().getSnapshot().reconnecting, value => value === true);
+      await vi.advanceTimersByTimeAsync(VOICE_RUNTIME_CONFIG_DEFAULTS.realtime.reconnect.baseBackoffMs);
+      await expect(Promise.race([reconnectingAfterReplacement, browser.peerCreated(2)])).resolves.toBe(false);
+      expect(createVoiceConversationRuntimeMachine().getSnapshot()).toMatchObject({
+        state: 'error',
+        error: { reason: 'voice_account_operation_cancelled' },
+      });
+      expect(controller.getOwnedControlSessionId()).toBeNull();
+      expect(browser.peers).toHaveLength(2);
+      expect(environment.providerFetch.mock.calls.filter(([url]) => String(url).endsWith('/client_secrets'))).toHaveLength(2);
     } finally {
+      clock.mockRestore();
       vi.useRealTimers();
       await composed.runtime.dispose();
       composed.hostLease.revoke();
@@ -2389,7 +2500,7 @@ describe('VoiceConversationController', () => {
       callId: 'call-controller-1',
       toolName: 'sendSessionMessage',
       order: 0,
-      arguments: { message: 'controller projection effect' },
+      arguments: { sessionTitle: null, message: 'controller projection effect' },
     }];
     connection.events.push({ type: 'session.created', event_id: 'controller-session-created' }, {
       type: 'conversation.item.input_audio_transcription.completed',
@@ -2522,7 +2633,7 @@ describe('VoiceConversationController', () => {
       await new Promise(resolve => setTimeout(resolve, 0));
       controller.stopActiveResponse();
       fixture.emitControl({ type: 'tool_calls', responseId: 'stopped', calls: [
-        { v: 1, responseId: 'stopped', callId: 'late-call', toolName: 'sendSessionMessage', order: 0, arguments: { message: 'late' } },
+        { v: 1, responseId: 'stopped', callId: 'late-call', toolName: 'sendSessionMessage', order: 0, arguments: { sessionTitle: null, message: 'late' } },
       ] });
       expect(await submitted.promise).toEqual([expect.objectContaining({ callId: 'late-call', status: 'cancelled' })]);
       expect(executeCall).not.toHaveBeenCalled();
@@ -2536,9 +2647,9 @@ describe('VoiceConversationController', () => {
     const connection = createConnectionFixture();
     const first = {
       v: 1 as const, responseId: 'stopped-response', callId: 'admitted-call',
-      toolName: 'sendSessionMessage', order: 0, arguments: { message: 'first' },
+      toolName: 'sendSessionMessage', order: 0, arguments: { sessionTitle: null, message: 'first' },
     };
-    const second = { ...first, callId: 'next-call', order: 1, arguments: { message: 'second' } };
+    const second = { ...first, callId: 'next-call', order: 1, arguments: { sessionTitle: null, message: 'second' } };
     connection.events.push(openAiToolResponse(first.responseId, [first, second]));
     const entered = deferred<void>();
     const release = deferred<void>();
@@ -2588,7 +2699,7 @@ describe('VoiceConversationController', () => {
       callId: 'call-no-resume',
       toolName: 'sendSessionMessage',
       order: 0,
-      arguments: { message: 'do not rerun' },
+      arguments: { sessionTitle: null, message: 'do not rerun' },
     }];
     first.events.push(openAiToolResponse('response-no-resume', calls));
     const deliveryStarted = vi.fn();
@@ -2818,6 +2929,34 @@ describe('VoiceConversationController', () => {
     }
   });
 
+  it.each(['stop', 'fail', 'replace'] as const)('retires the closed voice approval observer on %s', async (boundary) => {
+    const { recordActiveVoiceSpokenRequestObserved } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+    const ledgers: import('@/sync/ops/actions/voiceActionApprovalAuthority').VoiceSpokenDecisionLedger[] = [];
+    const controller = createVoiceConversationController({
+      adapter: createAdapter(),
+      machine: createMachineFixture().machine,
+      createConnection: async () => createConnectionFixture('sdk_handle').connection,
+      isSelectionCurrent: () => true,
+      onCanonicalEvent: async () => {},
+      createToolBarrier: ({ decisionLedger }) => {
+        ledgers.push(decisionLedger);
+        return { run: async () => ({ status: 'submitted' }), cancel: () => {}, dispose: () => {} };
+      },
+    });
+
+    try {
+      await controller.start({ controlSessionId: 'old-approval-call' });
+      if (boundary === 'stop') await controller.stop();
+      if (boundary === 'fail') await controller.fail('provider_error');
+      await controller.start({ controlSessionId: 'new-approval-call' });
+
+      recordActiveVoiceSpokenRequestObserved('approval:only-for-new-call');
+      expect(ledgers.map(ledger => ledger.hasObservedRequest('approval:only-for-new-call'))).toEqual([false, true]);
+    } finally {
+      await controller.stop();
+    }
+  });
+
   it('binds a spoken decision to the question playing when the person started talking', async () => {
     const fixture = createConnectionFixture('sdk_handle');
     const machine = createMachineFixture();
@@ -2905,6 +3044,105 @@ describe('VoiceConversationController', () => {
     expect(ledger.consumeDecision('approval:req-mid', 'person', ledger.currentPersonTurnSeq())).toBe(true);
     expect(ledger.canDecide('approval:req-mid', 'person', ledger.currentPersonTurnSeq())).toBe(false);
 
+    // What can't be undone waits for the end of the reply that asks, unless it was cut off.
+    recordActiveVoiceSpokenRequestObserved('approval:req-final', { requiresCompletion: true });
+    const answerAfter = async (responseId: string, stopped: { interrupted?: true }) => {
+      await emitAndFlush({ type: 'response_created', responseId });
+      await emitAndFlush({ type: 'assistant_output_started', responseId });
+      await emitAndFlush({ type: 'response_finished', responseId });
+      await emitAndFlush({ type: 'input_transcript_finished' });
+      expect(ledger.canDecide('approval:req-final', 'person', ledger.currentPersonTurnSeq())).toBe(false);
+      await emitAndFlush({ type: 'assistant_output_stopped', responseId, ...stopped });
+      await emitAndFlush({ type: 'input_transcript_finished' });
+      return ledger.canDecide('approval:req-final', 'person', ledger.currentPersonTurnSeq());
+    };
+    expect(await answerAfter('r-cut-off', { interrupted: true })).toBe(false);
+    expect(await answerAfter('r-whole', {})).toBe(true);
+
+    recordVoiceSpokenDecisionRequestsFromResult(ledger, 'approval.request.get', {
+      ok: true,
+      result: { artifactId: 'listed-atlas', request: { status: 'open', summary: 'Start the Atlas session.' } },
+    });
+    await emitAndFlush({ type: 'response_created', responseId: 'r-written' });
+    await emitAndFlush({ type: 'transcript', event: {
+      v: 1, type: 'voice.transcript.final', epoch: 1, sequence: 1, revision: 1,
+      eventId: 'e-written', itemId: 'assistant-written', role: 'assistant', provenance: 'live', text: 'Start Atlas?',
+    } });
+    await emitAndFlush({ type: 'response_finished', responseId: 'r-written', textOnly: true });
+    await emitAndFlush({ type: 'input_transcript_finished' });
+    expect(ledger.canDecide('approval:listed-atlas', 'person', ledger.currentPersonTurnSeq())).toBe(true);
+
+    await controller.stop();
+  });
+
+  // This service names no replies, and its mode turns to listening as soon as the person is the louder one.
+  it.each([
+    { name: 'looked up and heard without an assistant transcript', lookup: true, signs: ['speaking', 'listening', 'yes'], counts: true },
+    { name: 'looked up and cut off without an assistant transcript', lookup: true, signs: ['speaking', 'listening', 'interruption', 'yes'], counts: false },
+    { name: 'heard to its end', signs: ['speaking', 'listening', 'yes'], counts: true },
+    { name: 'cut off, the mode first', signs: ['speaking', 'listening', 'interruption', 'yes'], counts: false },
+    { name: 'cut off, the interruption first', signs: ['speaking', 'interruption', 'listening', 'yes'], counts: false },
+    { name: 'cut off, the words first', signs: ['speaking', 'listening', 'yes', 'interruption'], counts: false },
+    { name: 'cut off, with sound left over', signs: ['speaking', 'interruption', 'listening', 'speaking', 'listening', 'yes'], counts: false },
+    { name: 'answered after a pause, while it goes on', signs: ['speaking', 'listening', 'speaking', 'yes'], counts: false },
+    { name: 'heard to its end after a pause', signs: ['speaking', 'listening', 'speaking', 'listening', 'yes'], counts: true },
+    { name: 'answered, and Voice speaks again', signs: ['speaking', 'listening', 'yes', 'speaking'], counts: true },
+    { name: 'cut off, then asked again', signs: ['speaking', 'listening', 'interruption', 'yes', 'speaking', 'listening', 'yes'], counts: true },
+    { name: 'cut off, then asked again after a tool', signs: ['speaking', 'interruption', 'listening', 'tool', 'speaking', 'listening', 'yes'], counts: true },
+  ])('reads a final question from the mode of the service: $name', async ({ signs, counts, lookup }) => {
+    const { createElevenLabsProtocolAdapter } = await import('../../../../../../packages/plugins/elevenlabs/src/ui/voice/runtime/protocol');
+    const { createElevenLabsEventMapper } = await import('../../../../../../packages/plugins/elevenlabs/src/ui/voice/runtime/eventMapper');
+    const { recordActiveVoiceSpokenRequestObserved, recordVoiceSpokenDecisionRequestsFromResult } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+    const eventMapper = createElevenLabsEventMapper();
+    eventMapper.beginConversation();
+    const { createElevenLabsSessionPreparationService } = await import('../../../../../../packages/plugins/elevenlabs/src/ui/voice/runtime/sessionPreparation');
+    const { createElevenLabsSessionLifecycle } = await import('../../../../../../packages/plugins/elevenlabs/src/ui/voice/runtime/sessionLifecycle');
+    const { ELEVENLABS_VOICE_PROVIDER_CONTRIBUTION_ID } = await import('../../../../../../packages/plugins/elevenlabs/src/constants');
+    const service = createElevenLabsProtocolAdapter({
+      eventMapper,
+      preparation: createElevenLabsSessionPreparationService({
+        providerId: ELEVENLABS_VOICE_PROVIDER_CONTRIBUTION_ID,
+        projectVoiceSettings: () => null,
+        alert() {},
+      }),
+      lifecycle: createElevenLabsSessionLifecycle({ takeHostedConversation: () => null }),
+      onDiagnosticError() {},
+      rememberHostedConversation() {},
+    }).adapter;
+    const fixture = createConnectionFixture('sdk_handle');
+    let ledger!: import('@/sync/ops/actions/voiceActionApprovalAuthority').VoiceSpokenDecisionLedger;
+    const controller = createVoiceConversationController({
+      adapter: createAdapter({ decodeControl: raw => service.decodeControl(raw) as readonly VoiceRealtimeCanonicalEvent[] }),
+      machine: createMachineFixture().machine,
+      createConnection: async () => fixture.connection,
+      isSelectionCurrent: () => true,
+      onCanonicalEvent: async () => {},
+      createToolBarrier: ({ decisionLedger }) => {
+        ledger = decisionLedger;
+        return { run: async () => ({ status: 'submitted' as const }), cancel: () => {}, dispose: () => {} };
+      },
+    });
+    await controller.start({ controlSessionId: 'mode-only' });
+    if (lookup) {
+      recordVoiceSpokenDecisionRequestsFromResult(ledger, 'approval.request.get', {
+        ok: true,
+        result: { artifactId: 'final', request: { status: 'open', summary: 'Start the Atlas session.' } },
+      });
+    } else {
+      recordActiveVoiceSpokenRequestObserved('approval:final', { requiresCompletion: true });
+    }
+    let eventId = 0;
+    for (const sign of signs) {
+      eventId += 1;
+      fixture.emitControl(sign === 'yes'
+        ? { type: 'elevenlabs.user_transcript', message: { role: 'user', message: 'Yes', event_id: eventId } }
+        : sign === 'tool'
+          ? { type: 'elevenlabs.client_tool_call', call: { v: 1, callId: `call-${eventId}`, responseId: `call-${eventId}`, toolName: 'one', order: 0, arguments: {} } }
+          : sign === 'interruption' ? { type: 'elevenlabs.interruption' } : { type: 'elevenlabs.mode', mode: sign });
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    expect(ledger.currentPersonTurnSeq()).toBe(signs.filter(sign => sign === 'yes').length);
+    expect(ledger.canDecide('approval:final', 'person', ledger.currentPersonTurnSeq())).toBe(counts);
     await controller.stop();
   });
 
@@ -2935,6 +3173,51 @@ describe('VoiceConversationController', () => {
     expect(await emit({ type: 'response_created', responseId: 'answer' })).toBe(false);
     expect(await emit({ type: 'response_finished', responseId: 'answer' })).toBe(true);
     await controller.stop();
+  });
+
+  it('retires a rejected reply and accepts the next reply', async () => {
+    const fixture = createConnectionFixture('webrtc');
+    const projectTranscript = vi.fn();
+    const run = vi.fn(async () => ({ status: 'submitted' as const }));
+    const controller = createVoiceConversationController({
+      adapter: createAdapter(),
+      machine: createMachineFixture().machine,
+      createConnection: async () => fixture.connection,
+      isSelectionCurrent: () => true,
+      onCanonicalEvent: async () => {},
+      projectTranscript,
+      createToolBarrier: () => ({ run, cancel: () => {}, dispose: () => {} }),
+    });
+    await controller.start({ controlSessionId: 'refused-reply' });
+    try {
+      fixture.emitControl({ type: 'response.created', event_id: 'created-refused', response: { id: 'refused' } });
+      await vi.waitFor(() => expect(controller.isTurnQuiet()).toBe(false));
+      fixture.emitControl({ type: 'response.done', event_id: 'done-refused', response: {
+        id: 'refused', status: 'completed', output: [
+          { type: 'message', id: 'refused-text', role: 'assistant', content: [{ type: 'output_text', text: 'Discard this.' }] },
+          { type: 'function_call', call_id: 'refused-call', name: 'one', arguments: '{}' },
+          { detail: 'x'.repeat(64 * 1024 + 1) },
+        ],
+      } });
+      await vi.waitFor(() => expect(controller.isTurnQuiet()).toBe(true));
+      expect(projectTranscript).not.toHaveBeenCalled();
+      expect(run).not.toHaveBeenCalled();
+
+      fixture.emitControl({ type: 'response.created', event_id: 'created-next', response: { id: 'next' } });
+      await vi.waitFor(() => expect(controller.isTurnQuiet()).toBe(false));
+      fixture.emitControl({ type: 'response.done', event_id: 'done-next', response: {
+        id: 'next', status: 'completed', output: [
+          { type: 'message', id: 'next-text', role: 'assistant', content: [{ type: 'output_text', text: 'Ready.' }] },
+        ],
+      } });
+      await vi.waitFor(() => expect(controller.isTurnQuiet()).toBe(true));
+      expect(projectTranscript).toHaveBeenCalledWith(expect.objectContaining({
+        event: expect.objectContaining({ itemId: 'next-text', text: 'Ready.' }),
+      }));
+      expect(controller.getActiveControlSessionId()).toBe('refused-reply');
+    } finally {
+      await controller.stop();
+    }
   });
 
   it.each([

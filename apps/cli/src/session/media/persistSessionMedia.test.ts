@@ -3,12 +3,13 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { SessionMediaItemV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
+import { SessionMediaFailureV1Schema, SessionMediaItemV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
 
 import { createTransferPathAllowanceRegistry } from '@/transfers/targets/createTransferPathAllowanceRegistry';
 import { createOneBitGrayscalePng } from '@/testkit/media/pngFixtures';
 import { describe, expect, it } from 'vitest';
 
+import { sanitizeSessionMediaFailureName } from './names';
 import { garbageCollectSessionMedia, persistSessionMedia } from './persistSessionMedia';
 
 const pngBytes = Buffer.from(
@@ -25,6 +26,25 @@ const nonImageBytes = Buffer.from('not an image', 'utf8');
 function sha256Hex(bytes: Buffer): string {
   return createHash('sha256').update(bytes).digest('hex');
 }
+
+describe('session media failure names', () => {
+  it.each([
+    { name: 'capture.png', allowed: true },
+    { name: '$HOME/private.png', allowed: false },
+    { name: 'C:\\Users\\owner\\private.png', allowed: false },
+    { name: 'https://example.test/private.png', allowed: false },
+    { name: 'c2NyZWVuc2hvdA==', allowed: false },
+  ])('applies the same metadata policy in the CLI and Protocol for $name', ({ name, allowed }) => {
+    const failure = {
+      index: 0, code: 'invalid_source_file', role: 'output', category: 'generated',
+      mediaKind: 'image', origin: { source: 'provider-generated' },
+    };
+    expect(SessionMediaFailureV1Schema.safeParse({ ...failure, name }).success).toBe(allowed);
+    const safeName = sanitizeSessionMediaFailureName(name, 'media.png');
+    expect(safeName).toBe(allowed ? name : 'media.png');
+    expect(SessionMediaFailureV1Schema.parse({ ...failure, name: safeName }).name).toBe(safeName);
+  });
+});
 
 describe('persistSessionMedia', () => {
   it('persists base64 generated image bytes as workspace-local metadata', async () => {

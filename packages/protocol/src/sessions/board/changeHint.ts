@@ -61,6 +61,11 @@ export const SessionPendingActivationCoalescedHintV1Schema = z.strictObject({
   pendingVersion: sequence,
   afterCursor: z.number().check(z.int(), z.minimum(1)),
 });
+export const SessionRetainedTranscriptRevisionTargetV1Schema = z.strictObject({
+  messageId: z.string().check(z.minLength(1)),
+  seq: sequence,
+  updatedAt: z.optional(sequence),
+});
 // Publication and HTTP projection enrich known row facts without changing physical records.
 const rowHintFacts = {
   pendingActivationHint: z.optional(SessionPendingActivationCoalescedHintV1Schema),
@@ -84,6 +89,7 @@ const rowHintFacts = {
   followReceiverAvailabilityChangedAtCursor: z.optional(sequence),
   /** The Account cursor of the latest durable transcript row revision this coalesced row retains. */
   transcriptRevisedAtCursor: z.optional(sequence),
+  retainedTranscriptRevision: z.optional(SessionRetainedTranscriptRevisionTargetV1Schema),
 };
 /**
  * A durable Message row revised at an unchanged seq. `updatedMessageUpdatedAt` is the
@@ -313,6 +319,9 @@ export function isSessionSystemRecordUnchangedHintV1(hint: unknown): boolean {
       case 'followReceiverAvailabilityChangedAtCursor':
       case 'transcriptRevisedAtCursor':
         if (value !== undefined && !isNonNegativeSafeInt(value)) return false;
+        break;
+      case 'retainedTranscriptRevision':
+        if (value !== undefined && !SessionRetainedTranscriptRevisionTargetV1Schema.safeParse(value).success) return false;
         break;
       default:
         return false;

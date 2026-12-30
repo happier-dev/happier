@@ -27,6 +27,9 @@ import { t } from '@/text';
 import { useWindowWidthAtLeast } from '@/utils/platform/useViewportClass';
 
 import {
+  formatHappierVoiceDuration,
+  formatHappierVoiceLastCall,
+  formatHappierVoiceMonthPair,
   formatHappierVoicePackExpiry,
   formatHappierVoiceResetDate,
   happierVoiceMinutesLight,
@@ -163,15 +166,15 @@ export function HappierVoiceMinutesSheet(props: HappierVoiceMinutesSheetProps) {
     }
   }, [account, checkout]);
 
-  // The Home credits the pack while this sheet waits: more pack minutes are the sign to read this checkout's receipt.
-  const packMinutes = minutes?.packMinutes ?? null;
-  const seenPackMinutes = React.useRef(packMinutes);
+  // The Home credits the pack while this sheet waits; the added seconds signal a receipt read.
+  const packSeconds = minutes?.packRemainingSeconds ?? null;
+  const seenPackSeconds = React.useRef(packSeconds);
   React.useEffect(() => {
     if (busy) return;
-    const seen = seenPackMinutes.current;
-    seenPackMinutes.current = packMinutes;
-    if (seen !== null && packMinutes !== null && packMinutes > seen) void checkAgain();
-  }, [busy, checkAgain, packMinutes]);
+    const seen = seenPackSeconds.current;
+    seenPackSeconds.current = packSeconds;
+    if (seen !== null && packSeconds !== null && packSeconds > seen) void checkAgain();
+  }, [busy, checkAgain, packSeconds]);
 
   const { onClose, onResume } = props;
   const finish = React.useCallback(() => {
@@ -279,6 +282,12 @@ export function HappierVoiceMinutesSheetBody(props: Readonly<{
   );
 }
 
+/** "18 / 30 min": the month's minutes where the row or line already says what they are. */
+function monthRatio(month: NonNullable<HappierVoiceMinutes['month']>): string {
+  const { left, total } = formatHappierVoiceMonthPair(month);
+  return `${left} / ${total}`;
+}
+
 function MinutesStage(
   props: Readonly<{
     minutes: HappierVoiceMinutes | null;
@@ -292,7 +301,7 @@ function MinutesStage(
     props.planName,
     minutes
       ? t('settingsVoice.pages.minutes.minLeft', {
-          minutes: minutes.leftMinutes,
+          duration: formatHappierVoiceDuration(minutes.remainingSeconds),
         })
       : null,
   ]
@@ -300,11 +309,9 @@ function MinutesStage(
     .join(' · ');
   const tele = minutes
     ? [
-        t('settingsVoice.pages.minutes.minutesValue', {
-          minutes: minutes.leftMinutes,
-        }),
-        minutes.monthlyIncludedMinutes > 0
-          ? `${minutes.monthlyLeftMinutes} / ${minutes.monthlyIncludedMinutes}`
+        formatHappierVoiceDuration(minutes.remainingSeconds),
+        minutes.month
+          ? monthRatio(minutes.month)
           : null,
         Number.isFinite(minutes.resetsAtMs)
           ? t('settingsVoice.pages.minutes.resets', {
@@ -315,7 +322,8 @@ function MinutesStage(
       ]
         .filter((part): part is string => part !== null)
     : null;
-  const out = minutes !== null && minutes.leftMinutes === 0;
+  const lastCall = formatHappierVoiceLastCall(minutes);
+  const out = minutes !== null && minutes.remainingSeconds === 0;
   return (
     <View
       style={[
@@ -359,6 +367,7 @@ function MinutesStage(
             {tele.slice(1).map((part) => ` · ${part}`).join('')}
           </Text>
         ) : null}
+        {lastCall ? <Text style={styles.fine} testID="voice-minutes-last-call">{lastCall}</Text> : null}
       </View>
     </View>
   );
@@ -377,7 +386,7 @@ function AddMinutesPane(
 ) {
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
-  const left = props.minutes?.leftMinutes ?? 0;
+  const leftSeconds = props.minutes?.remainingSeconds ?? 0;
   const offer = props.minutes?.canPurchaseTopUp
     ? props.minutes.packOffers.find((candidate) => candidate.minutes === props.packMinutes) ?? null
     : null;
@@ -428,7 +437,7 @@ function AddMinutesPane(
               entries={[
                 {
                   label: t('settingsVoice.pages.minutes.leftNow'),
-                  value: t('settingsVoice.pages.minutes.minutesValue', { minutes: left }),
+                  value: formatHappierVoiceDuration(leftSeconds),
                   glyph: <Icon name="waveform" size={14} color={theme.colors.text.secondary} />,
                 },
                 {
@@ -439,7 +448,7 @@ function AddMinutesPane(
               ]}
               total={{
                 label: t('settingsVoice.pages.minutes.afterYouPay'),
-                value: t('settingsVoice.pages.minutes.minutesValue', { minutes: left + offer.minutes }),
+                value: formatHappierVoiceDuration(leftSeconds + offer.minutes * 60),
               }}
               theme={pluginTheme}
               testID="voice-minutes-recap"
@@ -581,9 +590,7 @@ function AddedPane(
     ? [
         {
           label: t('settingsVoice.pages.minutes.leftNow'),
-          value: t('settingsVoice.pages.minutes.minutesValue', {
-            minutes: minutes.leftMinutes,
-          }),
+          value: formatHappierVoiceDuration(minutes.remainingSeconds),
           glyph: (
             <Icon
               name="waveform"
@@ -592,11 +599,11 @@ function AddedPane(
             />
           ),
         },
-        ...(minutes.monthlyIncludedMinutes > 0
+        ...(minutes.month
           ? [
               {
                 label: t('settingsVoice.pages.minutes.thisMonth'),
-                value: `${minutes.monthlyLeftMinutes} / ${minutes.monthlyIncludedMinutes}`,
+                value: monthRatio(minutes.month),
                 glyph: (
                   <Icon
                     name="calendar"

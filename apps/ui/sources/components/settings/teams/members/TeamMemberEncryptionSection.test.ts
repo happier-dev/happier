@@ -18,13 +18,14 @@ import {
 } from '@/dev/testkit';
 import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { Modal } from '@/modal';
 import { encodeBase64 } from '@/encryption/base64';
 import { encodeHex } from '@/encryption/hex';
 import { SessionAccessApiError } from '@/sync/api/session/sessionAccessApi';
 import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { storage } from '@/sync/domains/state/storage';
-import { encryptDataKeyForRecipientV0 } from '@/sync/encryption/directShareEncryption';
+import { sealLegacySessionDataKeyEnvelopeFixtureV1 as encryptDataKeyForRecipientV0 } from '@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture';
 import { AES256Encryption } from '@/sync/encryption/encryptor';
 import { t } from '@/text';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -36,6 +37,8 @@ import {
     projectTeamMemberEncryptionReadyState,
     projectTeamMemberPreparationOutcome,
 } from './TeamMemberEncryptionSection';
+
+import { leaveTeamMemberHistoryPreparation, teamMemberHistoryArrivalKey } from './teamMemberHistoryHandoff';
 
 const announcements = vi.hoisted(() => vi.fn());
 vi.mock('@/modal', async () => {
@@ -194,6 +197,7 @@ describe('member encrypted-access state', () => {
             actionable: false,
             callerRepairRequired: true,
             nonTransferableHistory: true,
+            missingTeamShareStatementCount: 0,
         });
     });
 
@@ -214,6 +218,7 @@ describe('member encrypted-access state', () => {
             actionable: true,
             callerRepairRequired: true,
             nonTransferableHistory: true,
+            missingTeamShareStatementCount: 0,
         });
     });
 
@@ -235,6 +240,7 @@ describe('member encrypted-access state', () => {
             actionable: false,
             callerRepairRequired: true,
             nonTransferableHistory: true,
+            missingTeamShareStatementCount: 0,
         });
     });
 
@@ -253,6 +259,7 @@ describe('member encrypted-access state', () => {
             actionable: true,
             callerRepairRequired: false,
             nonTransferableHistory: true,
+            missingTeamShareStatementCount: 0,
         });
     });
 
@@ -525,9 +532,12 @@ describe('TeamMemberEncryptionSection mounted membership history', () => {
         storage.setState({ settings: { ...storage.getState().settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({
             v: 1, actions: { 'teams.members.history.prepare': { disabledSurfaces: ['ui'] } },
         }) } });
+        const context = createMountedContext(setup.profile.id, vi.fn());
+        leaveTeamMemberHistoryPreparation(teamMemberHistoryArrivalKey(
+            context.scope, context.address.teamId, context.membership.id, context.membership.accountId, 'group-1',
+        ));
         const screen = await renderSettingsView(React.createElement(TeamMemberEncryptionSection, {
-            context: createMountedContext(setup.profile.id, vi.fn()), autoStartPreparation: true,
-            target: { kind: 'group', teamGroupId: 'group-1', accountId: 'recipient-1' },
+            context, target: { kind: 'group', teamGroupId: 'group-1', accountId: 'recipient-1' },
         }));
         await vi.waitFor(() => expect(screen.findRow('team-member-encryption-unavailable')).not.toBeNull());
         expect(screen.getTextContent()).toContain(t('actionConfirmations.openActionSettings'));
@@ -535,8 +545,9 @@ describe('TeamMemberEncryptionSection mounted membership history', () => {
         expect(request.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(false);
     });
 
-    it('rechecks later Account setup in the same mounted detail and announces only material preparation changes', async () => {
+    it.each([false, true])('rechecks later Account setup and prepares history with explicit Ask set to %s', async (ask) => {
         announcements.mockClear();
+        vi.mocked(Modal.confirm).mockClear();
         const recipientContent = tweetnacl.box.keyPair();
         const recipientSigning = tweetnacl.sign.keyPair();
         const commit = createDeferred<Response>();
@@ -571,8 +582,13 @@ describe('TeamMemberEncryptionSection mounted membership history', () => {
         });
         const setup = await setupMountedMemberRequest(request, { accountEncryption: 'e2ee' });
         managerKeys = setup.managerKeys;
+        if (ask) {
+            storage.setState({ settings: { ...storage.getState().settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({
+                v: 1, actions: { 'teams.members.history.prepare': { approvalRequiredSurfaces: ['ui'] } },
+            }) } });
+        }
         const screen = await renderSettingsView(React.createElement(TeamMemberEncryptionSection, {
-            context: createMountedContext(setup.profile.id, vi.fn()),
+            context: createMountedContext(setup.profile.id, vi.fn(), `membership-prepare-${ask}`),
         }));
         await vi.waitFor(() => expect(screen.findRow('team-member-encryption-setup-required')).not.toBeNull());
         announcements.mockClear();
@@ -589,6 +605,48 @@ describe('TeamMemberEncryptionSection mounted membership history', () => {
         await vi.waitFor(() => expect(screen.findRow('team-member-encryption-prepare')).toBeNull());
         await vi.waitFor(() => expect(screen.findRow('team-member-encryption-status')).not.toBeNull());
         expect(announcements).toHaveBeenCalledTimes(2);
+        expect(Modal.confirm).toHaveBeenCalledTimes(ask ? 1 : 0);
+    });
+
+    it('shows the history as ready once the automatic catch-up has prepared it while the page is open', async () => {
+        const recipientContent = tweetnacl.box.keyPair();
+        const recipientSigning = tweetnacl.sign.keyPair();
+        let prepared = false;
+        let managerKeys!: ReturnType<typeof tweetnacl.box.keyPair>;
+        const request = vi.fn(async (url: string, init?: RequestInit) => {
+            const path = new URL(url).pathname;
+            if (path === '/v2/sessions/data-key/envelopes/due') return Response.json({ items: [], embeds: [], nextCursor: null,
+                teamMembers: [{ teamId: 'team-1', teamMembershipId: 'membership-catch-up', recipientAccountId: 'recipient-1' }] });
+            expect(path).toBe('/v2/teams/team-1/members/membership-catch-up/sessions/data-key/envelopes');
+            if (init?.method === 'PATCH') {
+                prepared = true;
+                return Response.json({ appliedCount: 1 });
+            }
+            return Response.json({ status: 'ready', recipientAccountId: 'recipient-1', currentRecipient: CURRENT_RECIPIENT,
+                contentKey: { status: 'available', accountSigningPublicKey: encodeHex(recipientSigning.publicKey),
+                    contentPublicKey: encodeBase64(recipientContent.publicKey, 'base64'),
+                    contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({
+                        accountSigningSecretKey: recipientSigning.secretKey, contentPublicKey: recipientContent.publicKey,
+                    }), 'base64') },
+                items: prepared ? [] : [{ sessionId: 'session-1', callerDataKeyEnvelope: encryptDataKeyForRecipientV0(
+                    new Uint8Array(32).fill(7), encodeBase64(managerKeys.publicKey, 'base64')), ...SESSION_1_BOUND_METADATA }],
+                exceptions: { callerEnvelopeRepairRequiredCount: 0, callerVisibleNonTransferableSessionCount: 0 }, nextCursor: null,
+            });
+        });
+        const setup = await setupMountedMemberRequest(request, { accountEncryption: 'e2ee' });
+        managerKeys = setup.managerKeys;
+        const context = createMountedContext(setup.profile.id, vi.fn(), 'membership-catch-up');
+        const screen = await renderSettingsView(React.createElement(TeamMemberEncryptionSection, { context }));
+        await vi.waitFor(() => expect(screen.findRow('team-member-encryption-prepare')).not.toBeNull());
+
+        const { deliverDueSessionDataKeyEnvelopes } = await import('@/sync/api/session/sessionDataKeyEnvelopesApi');
+        await act(async () => {
+            await deliverDueSessionDataKeyEnvelopes({ scope: context.scope, scopeGeneration: 1, requestConcurrencyLimit: 2 });
+        });
+        expect(prepared).toBe(true);
+
+        await vi.waitFor(() => expect(screen.findRow('team-member-encryption-prepare')).toBeNull());
+        expect(screen.findRow('team-member-encryption-status')?.props.detail).toBe(t('teams.members.encryption.ready'));
     });
     it.each([
         [
@@ -678,6 +736,41 @@ describe('TeamMemberEncryptionSection mounted membership history', () => {
         await vi.waitFor(() => expect(screen.findGroup('Encrypted access')).toBeNull());
         expect(screen.findRow('team-member-encryption-retry')).toBeNull();
         expect(collectionPatches).toBe(1);
+    });
+
+    it('explains why a Session without a Team share statement was skipped', async () => {
+        const sessionKey = new Uint8Array(32).fill(7);
+        const metadata = encodeBase64((await new AES256Encryption(sessionKey).encrypt([{ v: 1 }]))[0]!, 'base64');
+        let managerKeys!: ReturnType<typeof tweetnacl.box.keyPair>;
+        const request = vi.fn(async (_url: string, init?: RequestInit) => {
+            if (init?.method === 'PATCH') return Response.json({ appliedCount: 1 });
+            return Response.json({
+                status: 'ready',
+                recipientAccountId: 'recipient-1',
+                currentRecipient: CURRENT_RECIPIENT,
+                contentKey: { status: 'unavailable', reason: 'encryption_setup_required' },
+                items: [{
+                    sessionId: 'session-without-team-statement',
+                    metadata,
+                    metadataLayoutVersion: 1,
+                    callerDataKeyEnvelope: encryptDataKeyForRecipientV0(
+                        sessionKey, encodeBase64(managerKeys.publicKey, 'base64'),
+                    ),
+                }],
+                exceptions: { callerEnvelopeRepairRequiredCount: 0, callerVisibleNonTransferableSessionCount: 0 },
+                nextCursor: null,
+            });
+        });
+        const setup = await setupMountedMemberRequest(request, { accountEncryption: 'e2ee' });
+        managerKeys = setup.managerKeys;
+        const screen = await renderSettingsView(React.createElement(TeamMemberEncryptionSection, {
+            context: createMountedContext(setup.profile.id, vi.fn(), 'membership-without-team-statement'),
+        }));
+        await vi.waitFor(() => expect(screen.findRow('team-member-encryption-prepare')).not.toBeNull());
+        await act(async () => { screen.pressRow('team-member-encryption-prepare'); });
+
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('1 skipped'));
+        expect(request.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(false);
     });
 
     it('renders an inconsistent recipient binding as repair rather than setup', async () => {

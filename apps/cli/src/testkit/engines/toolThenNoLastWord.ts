@@ -69,12 +69,13 @@ export async function playToolThenNoLastWord(agent: string, vendor: SimulatedVen
     case 'Codex': return replay([...codex.steps[0]!.frames, ...codex.steps[1]!.frames].filter(frame =>
       (frame.method === 'item/started' || frame.method === 'item/completed') && frame.params?.item?.type === 'commandExecution'
         || frame.method === 'turn/completed'));
-    case 'Claude': {
-      await replay(claude.steps[0]!.frames.filter(frame =>
+    case 'Claude': return replay([
+      ...claude.steps[0]!.frames.filter(frame =>
         (frame.type === 'assistant' && frame.message?.content?.some(block => block.type === 'tool_use'))
-        || (frame.type === 'user' && frame.message?.content?.some(block => block.type === 'tool_result'))));
-      return vendor.finishTurn();
-    }
+        || (frame.type === 'user' && frame.message?.content?.some(block => block.type === 'tool_result'))),
+      { type: 'result', uuid: '$id', session_id: '$conversation', subtype: 'success', is_error: false,
+        api_error_status: null, stop_reason: 'end_turn', terminal_reason: 'completed', result: '' },
+    ]);
     default: {
       if (vendor.acp) return replay([...acpToolFrames, { result: { stopReason: 'end_turn' } }]);
       throw new Error(`Missing tool-only ending for ${agent}`);

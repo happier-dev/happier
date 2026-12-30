@@ -1,22 +1,28 @@
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { installationKeysAnswerFixture, installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createPlainProjectAccountRowsSnapshotFixture } from '@/workspaces/projectAccountRowsFixture.testkit';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import * as fileSystem from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import os, { tmpdir } from 'node:os';
 import { connect } from 'node:net';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { once } from 'node:events';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionMachineRpcExecutionV1Schema, ExternalActionRequestEnvelopeSchema,
   projectExternalActionManagedAdmissionV1, deriveWorkspaceSyncRelationshipId,
   type ExternalActionRequesterAccountProjectionV1, type ExternalActionRequesterHttpProjectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { readProjectAccountRows, getActiveProjectAccountRowsSnapshot, withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import type { MachineMetadata } from '@/api/types';
+import { refreshMachineMetadataForCurrentDaemon } from '@/daemon/machine/metadata';
 import { createWorkspaceDestinationApprovalAuthorizer } from '@/daemon/startup/createProductionDaemonWorkspaceSyncRuntime';
 import axios from 'axios';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
@@ -27,10 +33,11 @@ import { socketRpcCodec } from '@happier-dev/sync-client';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { composeBindChildSourcePhaseTestRuntime } from '@/daemon/startup/createProductionDaemonWorkspaceSyncRuntime.testkit';
+import { composeBindChildSourcePhaseTestRuntime, composeInstalledBindTargetTransport } from '@/daemon/startup/createProductionDaemonWorkspaceSyncRuntime.testkit';
 import * as productionWorkspaceSync from '@/daemon/startup/createProductionDaemonWorkspaceSyncRuntime';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
-import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
+import { authorizeMachineRpcRequest, doesWorkspaceSyncSourceWriterTargetRootMatchRouting,
+  doesWorkspaceSyncTargetRequestMatchRouting, verifyMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SocketRpcMachineAdmissionContextV1Schema, WorkspaceSyncSourceRoutingV1Schema,
   WorkspaceSyncSourceWriterTargetRoutingV1Schema } from '@happier-dev/protocol/socketRpc';
@@ -218,9 +225,18 @@ describe('bind-child replacement approval at the physical target owner', () => {
       method: string }> | undefined;
     let current = true;
     let prepareAdmissionReads = 0;
+    let seedTransport: Awaited<ReturnType<typeof composeInstalledBindTargetTransport>> | undefined;
     const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, separateTargetParent: true, targetCredentials,
+      remoteSeed: true, withScmRuntime: true,
+      callWorkspaceSeedExport: (request, context) => {
+        if (!seedTransport) throw new Error('The seed transport is unavailable');
+        return seedTransport.callSeed(request, context);
+      },
       readAdditionalHttpPostResponse: async (url, raw) => {
         if (!url.endsWith('/admission/verify')) return undefined;
+        if (raw && typeof raw === 'object' && 'workspaceSyncSeedRouting' in raw) {
+          return await seedTransport?.homeResponse(url, raw);
+        }
         if (!binding || !raw || typeof raw !== 'object' || !('proof' in raw)) throw new Error('Missing installed admission proof');
         const isWriter = url === `https://bind-child-home.invalid/v1/machines/${binding.routing.sourceWriter.machineId}/admission/verify`;
         const proofMachineId = isWriter ? binding.routing.sourceWriter.machineId : binding.machineId;
@@ -371,7 +387,7 @@ describe('bind-child replacement approval at the physical target owner', () => {
           alphaWorkspaceRefId: fixture.sourceRef.id, betaWorkspaceRefId: fixture.targetRef.id, mode: 'keep_both_in_sync',
           contentPolicy: fixture.prepareInput.action.contentPolicy, enabled: true, createdAtMs: 1, updatedAtMs: 1 },
         targetWorkspaceRefId: fixture.targetRef.id, endpointRole: 'beta',
-        policyDigest: fixture.prepareInput.action.contentPolicy.policyDigest, createIfMissing: true,
+        policyDigest: fixture.prepareInput.action.contentPolicy.policyDigest, createIfMissing: true, seedRequestKey: 'a'.repeat(64),
         targetBootstrap: 'materialize_from_source_workspace' } });
     expect(forged).toMatchObject({ errorCode: 'RPC_FORBIDDEN',
       failureCause: { phase: 'rpc.admission.project_input_binding' } });
@@ -379,19 +395,28 @@ describe('bind-child replacement approval at the physical target owner', () => {
     // Home admitted that call before the binding refused it; the honest prepare is counted alone.
     prepareAdmissionReads = 0;
     current = true;
-    const prepared = await rpc.handleRequest({ ...request, method: prepareMethod,
-      workspaceSyncSourceWriterTargetRouting: prepareRouting,
-      params: { v: 1, bootstrapOperationId: operationId,
-        owner: { kind: 'copy_once', operation: { v: 1, operationId,
-          controllerMachineId: fixture.sourceRef.machineId, alphaWorkspaceRefId: fixture.sourceRef.id,
-          betaWorkspaceRefId: fixture.targetRef.id, contentPolicy: fixture.prepareInput.action.contentPolicy } },
-        targetWorkspaceRefId: fixture.targetRef.id, endpointRole: 'beta',
-        policyDigest: fixture.prepareInput.action.contentPolicy.policyDigest, createIfMissing: true,
-        targetBootstrap: 'materialize_from_source_workspace' } });
+    const transport = seedTransport = await composeInstalledBindTargetTransport(fixture, { operationId, originalRoot: root,
+      sourceRouting: source, sourceExecution: packet, installedIdentities: new Map([
+        [fixture.sourceRef.machineId, identity(true)], [machineId, identity(false)],
+      ]) });
+    const copy = { v: 1 as const, operationId,
+      controllerMachineId: fixture.sourceRef.machineId, alphaWorkspaceRefId: fixture.sourceRef.id,
+      betaWorkspaceRefId: fixture.targetRef.id, contentPolicy: fixture.prepareInput.action.contentPolicy };
+    const sourceLoan = await fixture.probeSource();
+    if ('kind' in sourceLoan) throw new Error('The source folder must be available for the test copy');
+    const prepared = await fixture.parentManagedWorkspaceSync.withSourceSeedAuthorization(copy, [sourceLoan], async seedRequestKey =>
+      await transport.withInstalledMachine(machineId, () => rpc.handleRequest({ ...request, method: prepareMethod,
+        workspaceSyncSourceWriterTargetRouting: prepareRouting,
+        params: { v: 1, bootstrapOperationId: operationId, owner: { kind: 'copy_once', operation: copy },
+          targetWorkspaceRefId: fixture.targetRef.id, endpointRole: 'beta',
+          policyDigest: fixture.prepareInput.action.contentPolicy.policyDigest, createIfMissing: true, seedRequestKey,
+          targetBootstrap: 'materialize_from_source_workspace' } })),
+      { acceptedSource: fixture.sourceRef, acceptedTarget: fixture.targetRef }).finally(() => sourceLoan.release());
     expect(prepared).toMatchObject({ state: 'ready', targetWorkspaceRefId: fixture.targetRef.id,
       targetWorkspace: fixture.targetRef });
     expect(prepareAdmissionReads).toBe(1);
     expect(await fixture.probeTarget()).toMatchObject({ kind: 'overlap' });
+    expect(await readFile(join(fixture.targetPath, 'payload.txt'), 'utf8')).toBe('before quiesce');
   });
 
   it.each([
@@ -642,7 +667,7 @@ describe('bind-child replacement approval at the physical target owner', () => {
           alphaWorkspaceRefId: fixture.sourceRef.id, betaWorkspaceRefId: fixture.targetRef.id, contentPolicy } },
         targetWorkspaceRefId: fixture.targetRef.id, targetMachineId: admission.machineId,
         admittedTarget: { machineId: admission.machineId, rootPath: fixture.targetRef.rootPath },
-        endpointRole: 'beta', policyDigest: contentPolicy.policyDigest, createIfMissing: true,
+        endpointRole: 'beta', policyDigest: contentPolicy.policyDigest, createIfMissing: true, seedRequestKey: 'a'.repeat(64),
         targetBootstrap: 'materialize_from_source_workspace',
         ...(lostAcknowledgement ? { signal: workAbort.signal } : {}) }, sourceContext);
       const preparation = prepareTarget();
@@ -866,7 +891,7 @@ describe('private requester finite target bootstrap', () => {
       owner: { kind: 'copy_once' as const, operation: { v: 1 as const, operationId: 'private-target-open', controllerMachineId: 'machine-b',
         alphaWorkspaceRefId: sourceRef.id, betaWorkspaceRefId: targetRef.id, contentPolicy } }, targetMachineId: 'machine-b',
       targetWorkspaceRefId: targetRef.id, endpointRole: 'beta' as const, policyDigest: contentPolicy.policyDigest,
-      createIfMissing: true, targetBootstrap: 'use_existing' as const };
+      createIfMissing: true, seedRequestKey: 'a'.repeat(64), targetBootstrap: 'use_existing' as const };
     const prepare: (request: Parameters<typeof authority.prepareBootstrapAtTarget>[0], context?: RpcHandlerContext)
       => ReturnType<typeof authority.prepareBootstrapAtTarget> = authority.prepareBootstrapAtTarget;
     expect(await prepare(request, context)).toMatchObject({ state: 'ready', targetWorkspaceRefId: targetRef.id });
@@ -928,6 +953,49 @@ function snapshot(
   });
 }
 
+describe('recap workspace copy controller', () => {
+  it.each([
+    { controller: 'machine-b', operationController: 'machine-b', expectedCode: 'bootstrap_definition_conflict' },
+    { controller: 'machine-b', operationController: 'machine-a', expectedCode: 'bootstrap_definition_conflict' },
+    { controller: undefined, operationController: 'machine-b', expectedCode: 'bootstrap_definition_conflict' },
+    { controller: undefined, operationController: 'machine-a', expectedCode: null },
+  ])('keeps copy on its source until the return can read an admitted folder ($controller, $operationController)', async ({ controller, operationController, expectedCode }) => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-recap-copy-controller-'));
+    const targetRoot = join(root, 'target');
+    await mkdir(targetRoot);
+    const getProjectSnapshot = () => snapshot(join(root, 'source'), targetRoot, { includeRelationship: false });
+    const harness = createAuthorityHarness({ getProjectSnapshot, localAccountId: 'requester' });
+    onTestFinished(async () => {
+      await harness.authority.releaseAllRetainedBootstraps();
+      await harness.cleanup();
+      await rm(root, { force: true, recursive: true });
+    });
+    const requestId = 'recap-copy';
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-handoff-proof', binding: {
+      accountId: 'requester', authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: 'server-1',
+      machineId: 'machine-b', custodianAccountId: 'requester', installationId: 'target-installation', actionId: 'session.handoff',
+      requestId, requestEnvelopeDigest: 'A'.repeat(43), target: { kind: 'machine', machineId: 'machine-b' }, accountEncryptionMode: 'e2ee',
+      handoffAdmission: { recap: true, sessionId: 'session-1', sourceMachineId: 'machine-a', sourceInstallationId: 'source-installation',
+        sourceCustodianAccountId: 'friend', targetMachineId: 'machine-b', targetInstallationId: 'target-installation',
+        targetCustodianAccountId: 'requester', ...(controller ? { controllerMachineId: controller } : {}) },
+    } });
+    const context: RpcHandlerContext = { signal: new AbortController().signal,
+      machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'requester', machineId: 'machine-b',
+        installationId: 'target-installation', role: 'manage', encryptionMode: 'e2ee' },
+      localActionContext: { externalActionExecutionAuthorization: authorization } };
+    const prepare = harness.authority.prepareBootstrapHere({
+      v: 1, bootstrapOperationId: requestId, owner: { kind: 'copy_once', operation: {
+        v: 1, operationId: requestId, controllerMachineId: operationController, alphaWorkspaceRefId: 'workspace-alpha',
+        betaWorkspaceRefId: 'workspace-beta', contentPolicy,
+      } },
+      endpointRole: 'beta', targetWorkspaceRefId: 'workspace-beta', policyDigest: contentPolicy.policyDigest,
+      targetBootstrap: 'use_existing', createIfMissing: true, seedRequestKey: 'a'.repeat(64),
+    }, context.signal, context);
+    if (expectedCode) await expect(prepare).rejects.toMatchObject({ code: expectedCode });
+    else expect(await prepare).toMatchObject({ state: 'ready', targetWorkspaceRefId: 'workspace-beta' });
+  });
+});
+
 type AuthorityHarness = Readonly<{
   authority: ReturnType<typeof createWorkspaceSyncTargetAuthority>;
   rootOwnershipManager: WorkspaceRootOwnershipManager;
@@ -940,6 +1008,68 @@ type AuthorityHarness = Readonly<{
 let harnessCounter = 0;
 
 describe('current child storage at the Sync authority', () => {
+  it('accepts a fresh image container when the daemon publishes its observed native user', async () => {
+    // Replayed from the image-backed nl3 guest. The provider observed root in
+    // /workspace on a Docker volume, with no configured workspaceFolder.
+    const homeId = 'srv_E3WfOM2rh0MTDzgGGMFYipi1rrfQuBqd';
+    const managedId = 'cmy6smf2f01eb4amcpbq6zlei';
+    const machineId = '13061278-985c-4c94-8ca6-13b0c8134e2c';
+    const installationId = '76b18540-4892-4929-819d-36f8471a2b9b';
+    const containerId = 'd06383b1dac15c635684f6a4fc83cc030094e3b0a15eabd807ae1c691c26a534';
+    const provider = { pluginId: 'happier.devcontainer', localId: 'devcontainer' };
+    const storage = { kind: 'child' as const, childPath: '/workspace' };
+    const observation = { nativeResourceId: containerId, user: 'root', workspaceFolder: '/workspace', storage };
+    const controller = { machineId: '077b46cc-55f9-4940-a60e-b795efce573c',
+      installationId: '6a725f8e-882c-4f4c-b87f-58a21cee2467' };
+    const projection = { relation: { managedMachineId: managedId, managedMachineKind: 'devcontainer' as const,
+      parentMachineId: controller.machineId }, observation };
+    const choices = { configuration: { kind: 'image', image: 'node:24-bookworm-slim' }, runtime: 'docker' };
+    const retained: ManagedMachineV1 = { id: managedId, homeId, custodianAccountId: 'account', controller,
+      launch: { provider, schemaVersion: 1, name: 'pb-projbox-predicate', choices },
+      resource: {
+        contributionRef: provider, schemaVersion: 1, devcontainerObservation: observation,
+        value: { ...choices, managedMachineId: managedId, containerId, user: 'root', workspaceRoot: '/workspace',
+          storage, volumes: [{ name: 'happier636d7936736d6632663031656234616d63706271367a6c6569-workspace', childPath: '/workspace' }],
+          homeOnControllerHost: true, reviewedEffectDigest: '00d964c6f0d2d9e4523da66a411e998471f69c600f72731f805eed499bcb6900' },
+      },
+      allocation: 'bound', creationState: 'active', enrolledMachineId: machineId, desired: 'start', desiredWhen: 'now', intentRevision: 0,
+      retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
+    const fields = { host: containerId.slice(0, 12), platform: 'linux', happyCliVersion: 'test',
+      homeDir: '/root', happyHomeDir: '/root/.happier', happyLibDir: '/root/.happier' };
+    const expectedFacts = [{ machineId, installationId, projection }];
+    let metadata: MachineMetadata = { ...fields, username: 'root' };
+    const userInfo = vi.spyOn(os, 'userInfo').mockReturnValue({ username: 'root', uid: 0, gid: 0, homedir: '/root', shell: '/bin/bash' });
+    const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (!url.endsWith(`/v1/machines/${machineId}`)) throw new Error(`Unexpected Home boundary: ${url}`);
+      return { status: 200, data: { machine: { id: machineId, active: true, devcontainerChild: projection, installationId,
+        dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, metadataVersion: 1, daemonStateVersion: 0, daemonState: null,
+        metadata: encodePlainMachineStoredContent(metadata) } } };
+    });
+    const post = vi.spyOn(axios, 'post').mockImplementation(async url => {
+      if (!url.endsWith('/machines/managed/actions/get')) throw new Error(`Unexpected Home boundary: ${url}`);
+      return { status: 200, data: opaquePresetRead(retained) };
+    });
+    const readFacts = () => readWorkspaceSyncChildMachineFacts({ serverId: homeId, serverHttpBaseUrl: 'https://home.example',
+      credentials: { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`,
+        encryption: null }, machineIds: [machineId], purpose: 'physical_sync' });
+    try {
+      await expect(readFacts()).resolves.toMatchObject(expectedFacts);
+      // The daemon must supply its username independently of the provider.
+      // Refreshing from older stored metadata must populate the missing field.
+      metadata = refreshMachineMetadataForCurrentDaemon(fields, fields);
+      await expect(readFacts()).resolves.toMatchObject(expectedFacts);
+
+      userInfo.mockReturnValue({ username: 'operator', uid: 1000, gid: 1000, homedir: '/home/operator', shell: '/bin/bash' });
+      metadata = refreshMachineMetadataForCurrentDaemon(metadata, fields);
+      await expect(readFacts()).rejects.toMatchObject({ code: 'workspace_sync_child_unavailable' });
+    } finally {
+      userInfo.mockRestore();
+      get.mockRestore();
+      post.mockRestore();
+    }
+  });
+
   it.each(['same', 'requester', 'controller'] as const)('admits a container folder as its own endpoint without asking its host or borrowing the host folder\'s link (%s)', async role => {
     const foreign = role !== 'same';
     const homeId = 'srv_sync_native_home';
@@ -1614,6 +1744,7 @@ function ownedRootedAgent(stream = new PassThrough()) {
 }
 
 function createAuthorityHarness(options: Readonly<{
+  localServerId?: string;
   localMachineId?: string;
   localAccountId?: string;
   getProjectSnapshot: () => ActiveProjectAccountRowsSnapshot | null;
@@ -1645,7 +1776,7 @@ function createAuthorityHarness(options: Readonly<{
     readPolicy: async () => ({ status: 'ready', policy: { accepting: true, runAtMost: null }, source: 'default', metadataVersion: 1 }),
   });
   const authority = createWorkspaceSyncTargetAuthority({
-    localServerId: 'server-1',
+    localServerId: options.localServerId ?? 'server-1',
     localMachineId: options.localMachineId ?? 'machine-b',
     ...(options.localAccountId ? { localAccountId: options.localAccountId } : {}),
     getProjectSnapshot: options.getProjectSnapshot,
@@ -1716,7 +1847,7 @@ function prepareRequest(overrides: Record<string, unknown> = {}) {
     targetWorkspaceRefId: 'workspace-beta',
     endpointRole: 'beta' as const,
     policyDigest: contentPolicy.policyDigest,
-    createIfMissing: true,
+    createIfMissing: true, seedRequestKey: 'a'.repeat(64),
     targetBootstrap: 'materialize_from_source_workspace' as const,
     ...overrides,
   };
@@ -1741,6 +1872,100 @@ function copyOncePrepareRequest(overrides: Record<string, unknown> = {}) {
     ...overrides,
   });
 }
+
+function ownEncryptedLinkSnapshot(alphaRoot: string, betaRoot: string, options: Parameters<typeof snapshot>[2]): ActiveProjectAccountRowsSnapshot {
+  const rows = snapshot(alphaRoot, betaRoot, options);
+  return { ...rows, accountMode: 'e2ee', workspaceRefs: rows.workspaceRefs.map(ref => ({ ...ref, serverId: 'srv_sync' })) };
+}
+
+function ownEncryptedLinkPrepareContext(alphaRoot: string, betaRoot: string, operationId: string, bootstrapOperationId: string) {
+  const binding = {
+    accountId: 'account-1', serverIdentityId: 'srv_sync',
+    authentication: { kind: 'account' as const, tokenEpoch: 0 },
+    actionId: 'workspace.sync.relationship.create' as const, requestId: operationId,
+    target: { kind: 'machine' as const, machineId: 'machine-a' },
+  };
+  const envelope = sealExternalActionRequestV2({
+    binding,
+    input: { v: 1, sourceWorkspaceRefId: 'workspace-alpha', targetMachineId: 'machine-b',
+      targetPath: betaRoot, mode: 'keep_both_in_sync', contentPolicy, destinationIntent: 'use_existing' },
+    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+    projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(17) },
+    randomBytes: tweetnacl.randomBytes,
+  });
+  const callerInputAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+    v: 1, token: 'verified-link-root', binding: { ...binding, custodianAccountId: binding.accountId,
+      accountEncryptionMode: 'e2ee', admittedMachineRole: 'manage', machineId: binding.target.machineId,
+      installationId: 'installation-a', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
+  });
+  const sourceAdmission = SocketRpcMachineAdmissionContextV1Schema.parse({ actorAccountId: binding.accountId,
+    custodianAccountId: binding.accountId, machineId: binding.target.machineId,
+    installationId: 'installation-a', role: 'manage', encryptionMode: 'e2ee' });
+  const machineAdmission = { ...sourceAdmission, machineId: 'machine-b', installationId: 'installation-b' };
+  const workspaceSyncSourceWriterTargetRouting = WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse({
+    v: 1,
+    sourceWriter: { machineId: sourceAdmission.machineId, installationId: sourceAdmission.installationId },
+    source: { v: 1, phase: 'prepare', operationId, accountServerId: binding.serverIdentityId, sourceMachineId: sourceAdmission.machineId,
+      sourceRootPath: alphaRoot, originalActionEnvelope: envelope,
+      sourceContext: { callerAuthority: 'present_user', machineAdmission: sourceAdmission } },
+    target: { v: 1, phase: 'prepare', operationId: bootstrapOperationId, accountServerId: binding.serverIdentityId,
+      targetMachineId: machineAdmission.machineId, targetRootPath: betaRoot },
+  });
+  expect(doesWorkspaceSyncSourceWriterTargetRootMatchRouting(callerInputAuthorization, workspaceSyncSourceWriterTargetRouting, machineAdmission)).toBe(true);
+  return {
+    signal: new AbortController().signal, callerAuthority: 'present_user', callerInputAuthorization,
+    machineAdmission, verifyMachineAdmissionCurrent: async () => true, workspaceSyncSourceWriterTargetRouting,
+  } satisfies RpcHandlerContext;
+}
+
+it('does not prepare a finite copy from an encrypted relationship Action', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'workspace-sync-link-owner-')));
+  const alphaRoot = join(root, 'alpha');
+  const betaRoot = join(root, 'beta');
+  await mkdir(alphaRoot);
+  await mkdir(betaRoot);
+  const ownRows = ownEncryptedLinkSnapshot(alphaRoot, betaRoot, { includeRelationship: false });
+  const harness = createAuthorityHarness({ localServerId: 'srv_sync', localAccountId: 'account-1', getProjectSnapshot: () => ownRows });
+  try {
+    const operationId = 'copy-op-1';
+    const request = copyOncePrepareRequest({ bootstrapOperationId: operationId, targetBootstrap: 'use_existing' });
+    const context = ownEncryptedLinkPrepareContext(alphaRoot, betaRoot, operationId, operationId);
+    expect(doesWorkspaceSyncTargetRequestMatchRouting(request, {
+      ...context.workspaceSyncSourceWriterTargetRouting.target,
+      targetContext: { callerAuthority: context.callerAuthority, machineAdmission: context.machineAdmission },
+    })).toBe(true);
+    await expect(harness.authority.prepareBootstrapHere(request, undefined, context))
+      .rejects.toMatchObject({ code: 'bootstrap_definition_conflict' });
+  } finally {
+    await harness.authority.releaseAllRetainedBootstraps();
+    await harness.cleanup();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('matches a same-Account encrypted link prepare with its Account row', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'workspace-sync-account-link-')));
+  const alphaRoot = join(root, 'alpha');
+  const betaRoot = join(root, 'beta');
+  await mkdir(alphaRoot);
+  await mkdir(betaRoot);
+  const ownRows = ownEncryptedLinkSnapshot(alphaRoot, betaRoot, { relationshipEnabled: false });
+  const harness = createAuthorityHarness({ localServerId: 'srv_sync', localAccountId: 'account-1', getProjectSnapshot: () => ownRows });
+  try {
+    const context = ownEncryptedLinkPrepareContext(alphaRoot, betaRoot, handoffOperationId, relationshipId);
+    const request = prepareRequest({ targetBootstrap: 'use_existing' });
+    await expect(harness.authority.prepareBootstrapHere({
+      ...request, transientRelationship: { ...request.transientRelationship, mode: 'keep_synced' },
+    }, undefined, context)).rejects.toMatchObject({ code: 'relationship_not_owned' });
+    await expect(harness.authority.prepareBootstrapHere(request, undefined, context))
+      .resolves.toMatchObject({ state: 'ready', targetWorkspaceRefId: 'workspace-beta' });
+  } finally {
+    await harness.authority.releaseAllRetainedBootstraps();
+    await harness.cleanup();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 it.each([{ contentOnly: true, git: false }, { contentOnly: false, git: true }, { contentOnly: false, git: false }])('retains the remote copied base and includes portable Git only for a forward copy (%j)', async ({ contentOnly, git }) => {
   const root = await mkdtemp(join(tmpdir(), 'content-only-target-base-'));
@@ -2207,6 +2432,61 @@ describe('workspace sync target authority', () => {
       }
     },
   );
+  it.runIf(process.platform === 'linux' && Boolean(process.env.HAPPIER_PROCESS_CUSTODY_LIVE_BIN))(
+    'recovers a different root after a short native recovery-record write',
+    async () => {
+      const executable = process.env.HAPPIER_PROCESS_CUSTODY_LIVE_BIN!;
+      const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-authority-short-record-'));
+      try {
+        const alphaRoot = join(fixture, 'alpha');
+        const betaRoot = join(fixture, 'beta');
+        const realProfile = join(fixture, 'real-profile');
+        const linkedProfile = join(fixture, 'linked-profile');
+        await Promise.all([mkdir(alphaRoot), mkdir(betaRoot), mkdir(realProfile)]);
+        await symlink(realProfile, linkedProfile);
+        const recoveryDirectory = join(linkedProfile, 'resolution');
+        await mkdir(recoveryDirectory, { mode: 0o700 });
+        const target = join(betaRoot, 'reviewed.bin');
+        const materialPath = join(fixture, 'selected.bin');
+        await writeFile(target, 'original');
+        await writeFile(materialPath, 'selected');
+        const expectation = (content: string) => ({
+          kind: 'file' as const, digest: createHash('sha1').update(content).digest('hex'),
+          executable: false, size: Buffer.byteLength(content),
+        });
+        const native = { resolveExecutable: () => executable };
+        const input = {
+          rootPath: betaRoot, relativePath: 'reviewed.bin', expectedDestination: expectation('original'),
+          selectedExpectation: expectation('selected'), materialPath, recoveryDirectory, operationId: 'short-record',
+        };
+        await expect(runNativeConfinedWorkspaceSyncApply({ ...input, assertCurrentAuthority: async () => undefined }, {
+          ...native,
+          // A real short write: the record exceeds 128 bytes and the entry and material do not.
+          spawnChild: (path, args, options) => spawn('/bin/sh', [
+            '-c', 'trap "" XFSZ; exec /usr/bin/prlimit --fsize=128:128 -- "$@"', 'short-write', path, ...args,
+          ], options),
+        })).rejects.toThrow('workspace recovery evidence could not be retained');
+        await expect(readFile(target, 'utf8')).resolves.toBe('original');
+
+        const authority = createWorkspaceSyncTargetAuthority({
+          localServerId: 'server-1', localMachineId: 'machine-a',
+          getProjectSnapshot: () => snapshot(alphaRoot, betaRoot, { betaMachineId: 'machine-a' }),
+          callMachineRpc: async () => { throw new Error('unexpected machine RPC'); },
+          resolutionMaterialDirectory: recoveryDirectory,
+          resolveLocalResolutionEndpoint: async () => ({ canonicalRoot: alphaRoot, assertCurrentAuthority: async () => undefined }),
+          discoverConflictRecovery: async (request) => await discoverNativeConfinedWorkspaceSyncRecovery(request, native),
+        });
+        await expect(authority.recoverConflictResolutionHere({
+          relationshipId, targetMachineId: 'machine-a', targetWorkspaceRefId: 'workspace-alpha',
+        })).resolves.toEqual({ status: 'settled' });
+        await expect(readdir(recoveryDirectory)).resolves.toEqual([]);
+        await expect(runNativeConfinedWorkspaceSyncApply(input, native)).resolves.toMatchObject({ status: 'installed' });
+        await expect(readFile(target, 'utf8')).resolves.toBe('selected');
+      } finally {
+        await rm(fixture, { recursive: true, force: true });
+      }
+    },
+  );
   it('exports one captured source for two reviewed linked destinations even after a source edit', async () => {
     const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-authority-capture-once-'));
     const alphaRoot = join(fixture, 'alpha');
@@ -2430,6 +2710,28 @@ describe('workspace sync target authority', () => {
       if (!('kind' in ownership)) await ownership.release();
     } finally {
       await harness.authority.releaseAllRetainedBootstraps().catch(() => undefined);
+      await harness.cleanup();
+      await rm(fixture, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a handoff destination below a regular file as an unsafe workspace root', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-target-preflight-'));
+    const alphaRoot = join(fixture, 'alpha');
+    const betaRoot = join(fixture, 'beta');
+    await Promise.all([mkdir(alphaRoot), mkdir(betaRoot)]);
+    const file = join(betaRoot, 'existing.txt');
+    await writeFile(file, 'preserve');
+    const harness = createAuthorityHarness({
+      getProjectSnapshot: () => snapshot(alphaRoot, betaRoot),
+    });
+    try {
+      await expect(harness.authority.preflightHandoffTargetReplacementHere({
+        v: 1, serverId: 'server-1', machineId: 'machine-b',
+        operationId: 'handoff-action-1', targetPath: join(file, 'destination'),
+      })).rejects.toMatchObject({ code: 'workspace_root_unsafe' });
+      await expect(readFile(file, 'utf8')).resolves.toBe('preserve');
+    } finally {
       await harness.cleanup();
       await rm(fixture, { recursive: true, force: true });
     }
@@ -3387,6 +3689,7 @@ describe('workspace sync target bootstrap authority', () => {
         request.targetReplacementApprovalReceiptId,
         request.targetReplacementApprovalActionInput,
         preflight.approval,
+        ...(mode === 'same-Account confirmation' ? ['copy_once'] : []),
       );
     } finally {
       await harness.authority.releaseAllRetainedBootstraps();
@@ -3653,7 +3956,7 @@ describe('workspace sync target bootstrap authority', () => {
       const restarted = create();
       await expect(restarted.prepareBootstrapHere(copyOncePrepareRequest({
         bootstrapOperationId: 'copy-op-1',
-        createIfMissing: false,
+        createIfMissing: false, seedRequestKey: 'a'.repeat(64),
         targetBootstrap: undefined,
       }))).resolves.toMatchObject({
         bootstrapOperationId: 'copy-op-1',

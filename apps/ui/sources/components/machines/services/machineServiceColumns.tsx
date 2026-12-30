@@ -3,16 +3,19 @@ import { CollectionCellText, Status, type CollectionField } from '@happier-dev/p
 import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import type { MachineServiceRowV1 } from '@happier-dev/protocol';
 
+import { formatVitalsPercent } from '@/components/machines/vitals/vitalsFormat';
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
 import { describeMachineUptime, describeMachineUptimeSpan } from '@/components/machines/vitals/vitalsFormat';
 import { InlineCode } from '@/components/ui/text/InlineCode';
 import { t } from '@/text';
 
 import {
+  isMachineServiceListener,
   machineServiceExpectedStop,
   machineServiceHealthQualifier,
   machineServiceIdentityLine,
   machineServiceRunFacts,
+  machineServiceStateLabel,
   machineServiceStateSpeaks,
   machineServiceStateTone,
 } from './machineServicesPresentation';
@@ -33,8 +36,19 @@ export function renderMachineServicePort(
  * on a phone. Machine → Services and Services → Watched draw the same columns; `serviceOf` picks the service an item
  * stands for (none: the cells stay empty).
  */
+function formatServiceCpu(usage: MachineServiceRowV1['usage']): string | null {
+  const cpu = usage?.cpuPercent;
+  return cpu == null ? null : `${formatVitalsPercent(cpu)}%`;
+}
+
+export function formatServiceUsage(usage: MachineServiceRowV1['usage']): string | null {
+  const memory = usage?.memoryBytes;
+  return [formatServiceCpu(usage), memory == null ? null : formatMachineBytes(memory, 'memory')].filter(Boolean).join(' · ') || null;
+}
+
 export function machineServiceColumnFields<Item>(
   serviceOf: (item: Item) => MachineServiceRowV1 | null,
+  usageFor?: (serviceId: string) => MachineServiceRowV1['usage'],
 ): CollectionField<Item>[] {
   return [
     {
@@ -48,6 +62,18 @@ export function machineServiceColumnFields<Item>(
         return row ? renderMachineServicePort(row) : null;
       },
     },
+    ...(usageFor ? [{
+      key: 'cpu',
+      title: t('machineServices.usage.cpu'),
+      align: 'end' as const,
+      minWidth: 48,
+      priority: 2,
+      listColumn: true,
+      render: (item: Item) => {
+        const row = serviceOf(item);
+        return row ? formatServiceCpu(usageFor(row.serviceId)) : null;
+      },
+    }] : []),
     {
       key: 'memory',
       title: t('machineServices.columns.memory'),
@@ -57,9 +83,10 @@ export function machineServiceColumnFields<Item>(
       listColumn: true,
       render: (item) => {
         const row = serviceOf(item);
-        const memoryBytes = row
-          ? machineServiceRunFacts(row, Date.now()).memoryBytes
-          : null;
+        const usage = row ? usageFor?.(row.serviceId) : undefined;
+        const memoryBytes = usage === undefined
+          ? row ? machineServiceRunFacts(row, Date.now()).memoryBytes : null
+          : usage?.memoryBytes ?? null;
         return memoryBytes === null
           ? null
           : formatMachineBytes(memoryBytes, 'memory');
@@ -91,15 +118,22 @@ const NO_RUN_FACTS = Object.freeze({ memoryBytes: null, upMs: null });
  * Up: only known values, never a zero for unknown), which a wide page's own columns say. There the line wraps, so a
  * long service name never cuts the figures after it.
  */
-export function machineServiceByline(row: MachineServiceRowV1, runFactsInColumns: boolean, railpack?: true): React.ReactNode {
+export function machineServiceByline(
+  row: MachineServiceRowV1,
+  runFactsInColumns: boolean,
+  railpack?: true,
+  usage?: MachineServiceRowV1['usage'],
+): React.ReactNode {
   const qualifier = machineServiceHealthQualifier(row);
-  const health = qualifier ? t('machineServices.health.running', { health: t(`machineServices.health.${qualifier}`) }) : null;
+  const health = qualifier ? t(`machineServices.health.${qualifier}`) : null;
+  const healthLine = health && !isMachineServiceListener(row) ? t('machineServices.health.running', { health }) : health;
   const run = runFactsInColumns ? NO_RUN_FACTS : machineServiceRunFacts(row, Date.now());
   // A wrapping line keeps the figure beside its unit: this formatter joins them with a non-breaking space.
   const memory = run.memoryBytes === null ? null : formatAppDataBytes(run.memoryBytes, { kind: 'memory' });
+  const usageLine = runFactsInColumns ? null : usage === undefined ? memory : formatServiceUsage(usage);
   // Up reads like the Machine header's own Up ("Up 1 d 4 h"), from the service's last start.
   const up = run.upMs === null ? null : describeMachineUptime(Date.now() - run.upMs, Date.now());
-  const line = [machineServiceIdentityLine(row, railpack), health, memory, up].filter(Boolean).join(' · ');
+  const line = [machineServiceIdentityLine(row, railpack), health, usageLine, up].filter(Boolean).join(' · ');
   return !line || runFactsInColumns ? line || null : <CollectionCellText numberOfLines={0}>{line}</CollectionCellText>;
 }
 
@@ -109,7 +143,8 @@ export function machineServiceByline(row: MachineServiceRowV1, runFactsInColumns
  */
 export function machineServiceBylineLead(row: MachineServiceRowV1, stateInColumn = false): React.ReactNode {
   if (stateInColumn) return null;
-  return machineServiceExpectedStop(row) !== null || machineServiceStateSpeaks(row.state) ? <MachineServiceStateWord row={row} /> : null;
+  return isMachineServiceListener(row) || machineServiceExpectedStop(row) !== null || machineServiceStateSpeaks(row.state)
+    ? <MachineServiceStateWord row={row} /> : null;
 }
 
 /**
@@ -122,7 +157,7 @@ export function MachineServiceStateWord(props: Readonly<{ row: MachineServiceRow
   return (
     <Status
       tone={speaks ? machineServiceStateTone(props.row.state) : 'secondary'}
-      label={expectedStop ? t(`machineServices.expectedDown.${expectedStop}`) : t(`machineServices.state.${props.row.state}`)}
+      label={machineServiceStateLabel(props.row)}
       presentation="inline"
     />
   );

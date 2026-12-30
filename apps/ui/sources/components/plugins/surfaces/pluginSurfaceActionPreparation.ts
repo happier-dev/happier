@@ -32,7 +32,7 @@ export async function executePreparedPluginSurfaceAction(args: Readonly<{
     const { input, identity, action } = args;
     const spoken = input.spokenActionRequest!;
     const isCurrent = () => input.isCurrent?.() !== false && input.signal?.aborted !== true;
-    const presentation = await preparePluginActionConfirmation({ pluginUiProjection: input.pluginUiProjection, isCurrent },
+    const presentation = await preparePluginActionConfirmation({ pluginUiProjection: input.pluginUiProjection, isCurrent, accountScope: input.actionAccountLifetime?.scope },
         { action, input: args.normalizedInput, signal: input.signal });
     if (!presentation) return clientActionFailure('plugin_action_generation_retired');
     const wrapper = projectNativeJsonValueForTransport({ action: identity, input: args.normalizedInput ?? null });

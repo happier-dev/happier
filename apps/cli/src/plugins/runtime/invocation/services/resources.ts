@@ -83,8 +83,10 @@ type BindPluginResources = Readonly<{
     onReadAuthorityRetired?: () => void;
     /** Host-private dependency chain of invocation-bound own Resource reads. */
     readChain?: readonly DynamicResourceContextState[];
-    /** Only producer composition consumes an already demanded snapshot. Host reads stay fresh. */
+    /** Allow an ordinary read to reuse the live demand's current observation. */
     preferDemandedSnapshot?: boolean;
+    /** A foreground refresh requires a new acquisition through the same producer. */
+    fresh?: true;
 }>;
 
 const sessionResourceAccessAdmissionBrand = Symbol('sessionResourceAccessAdmission');
@@ -1064,7 +1066,7 @@ export async function createStableImmutablePluginResourcesOwner(
         resolveSessionResourceAccess?: ResolveSessionResourceAccess;
         isOccurrenceCurrent?: () => boolean | Promise<boolean>;
     }>,
-): Promise<StablePluginResourcesOwner> {
+): Promise<PackagedPluginResourcesOwner> {
     if (!Array.isArray(params.declarations)) {
         return fail(
             'plugin_resource_capacity_exceeded',
@@ -1127,61 +1129,30 @@ export async function createStableRetainedPluginResourcesOwner(
         brandMonochrome?: boolean;
         isSourceCurrent?: () => boolean | Promise<boolean>;
     }>,
-): Promise<StablePluginResourcesOwner> {
+): Promise<PackagedPluginResourcesOwner> {
     if (!Array.isArray(params.declarations)) {
         return fail(
             'plugin_resource_capacity_exceeded',
             'Resource source exceeds its declaration bound',
         );
     }
-    const filesByPath = new Map<
-        string,
-        ImmutablePluginGenerationRecord['files'][number]
-    >();
-    for (const declaration of params.declarations) {
-        const normalized = normalizeImmutableContribution({
+    return await createStablePluginResourcesOwnerFromNormalized({
+        contributions: params.declarations.map(declaration => normalizeImmutableContribution({
             pluginId: params.pluginId,
             pluginRootPath: params.rootPath,
             declaration,
-        });
-        if (normalized.source === 'dynamic') continue;
-        const declaredPath = normalized.path
-            ?? fail(
-                'plugin_resource_declaration_invalid',
-                'Resource declaration is invalid',
-            );
-        // Inventory keys use the same canonical relative path as their reader,
-        // including declarations spelled './resources/prompt.md'.
-        const relativePath = resolvePluginResourcePath({
-            pluginRootPath: params.rootPath,
-            resourcePath: declaredPath,
-        })?.relativePath ?? fail('plugin_resource_path_denied', 'Resource path is denied');
-        if (filesByPath.has(relativePath)) continue;
-        const absolutePath = await resolveAdmittedPath(
-            params.rootPath,
-            relativePath,
-        );
-        const info = await lstat(absolutePath);
-        filesByPath.set(relativePath, Object.freeze({
-            relativePath,
-            byteLength: info.size,
-        }));
-    }
-    return await createStableImmutablePluginResourcesOwner({
-        generationId: params.sourceIdentity,
-        pluginId: params.pluginId,
-        rootPath: params.rootPath,
-        files: [...filesByPath.values()],
-        declarations: params.declarations,
-        ...(params.brandIconResourceId === undefined
-            ? {}
-            : { brandIconResourceId: params.brandIconResourceId }),
-        ...(params.brandMonochrome === undefined
-            ? {}
-            : { brandMonochrome: params.brandMonochrome }),
-        ...(params.isSourceCurrent
-            ? { isOccurrenceCurrent: params.isSourceCurrent }
-            : {}),
+        })),
+        generations: new Map([[params.pluginId, {
+            pluginId: params.pluginId,
+            immutableGenerationId: params.sourceIdentity,
+            rootPath: params.rootPath,
+            files: null,
+            ...(params.brandIconResourceId === undefined ? {} : { brandIconResourceId: params.brandIconResourceId }),
+            ...(params.brandMonochrome === undefined ? {} : { brandMonochrome: params.brandMonochrome }),
+        }]]),
+        inspectRetainedPackagedFiles: true,
+        dynamicProducers: [],
+        ...(params.isSourceCurrent ? { isPluginCurrent: params.isSourceCurrent } : {}),
     });
 }
 
@@ -1231,7 +1202,7 @@ export async function createRetainedRunnerPluginResources(
         owner,
         describe(service: PluginResourcesService): Record<string, PluginResourceDescriptor> {
             const descriptors: Record<string, PluginResourceDescriptor> = {};
-            for (const { id } of packaged) descriptors[id] = service.describe(id);
+            for (const id of filesOwner.listAdmittedPackagedResourceIds(params.pluginId)) descriptors[id] = service.describe(id);
             for (const id of dynamicIds) {
                 try {
                     descriptors[id] = service.describe(id);
@@ -1246,10 +1217,15 @@ export async function createRetainedRunnerPluginResources(
     };
 }
 
+type PackagedPluginResourcesOwner = StablePluginResourcesOwner & Readonly<{
+    listAdmittedPackagedResourceIds(pluginId: string): readonly string[];
+}>;
+
 async function createStablePluginResourcesOwnerFromNormalized(
     params: Readonly<{
         contributions: readonly NormalizedResourceContribution[];
         generations: ReadonlyMap<string, ResourceGeneration>;
+        inspectRetainedPackagedFiles?: true;
         dynamicOccurrenceIdsByPluginId?: ReadonlyMap<string, string>;
         isDynamicOccurrenceCurrent?: (pluginId: string, occurrenceId: string) => boolean | Promise<boolean>;
         dynamicProducers: readonly StableDynamicPluginResourceProducer[];
@@ -1259,7 +1235,7 @@ async function createStablePluginResourcesOwnerFromNormalized(
         resolveSessionResourceAccess?: ResolveSessionResourceAccess;
         isPluginCurrent?: (pluginId: string) => boolean | Promise<boolean>;
     }> & ResourceDemandHost,
-): Promise<StablePluginResourcesOwner> {
+): Promise<PackagedPluginResourcesOwner> {
     const generationsByPluginId = new Map<string, ReturnType<typeof normalizeGeneration>>();
     const immutableGenerationIdsByPluginId = new Map<string, string>();
     for (const [pluginId, rawGeneration] of params.generations) {
@@ -1402,11 +1378,11 @@ async function createStablePluginResourcesOwnerFromNormalized(
                     admitted, MAX_PLUGIN_RESOURCE_BYTES, () => undefined, file.byteLength,
                 ));
                 if (qualifiesAsBrand) dimensions = await decodePortablePluginBrandPng(bytes);
-            } else if (qualifiesAsBrand) {
+            } else if (params.inspectRetainedPackagedFiles || qualifiesAsBrand) {
                 const bytes = await withStableResourceErrors(() => observePackagedBytes(
-                    admitted, MAX_PLUGIN_BRAND_ICON_BYTES, () => undefined,
+                    admitted, qualifiesAsBrand ? MAX_PLUGIN_BRAND_ICON_BYTES : MAX_PLUGIN_RESOURCE_BYTES, () => undefined,
                 ));
-                dimensions = await decodePortablePluginBrandPng(bytes);
+                if (qualifiesAsBrand) dimensions = await decodePortablePluginBrandPng(bytes);
             }
             if (qualifiesAsBrand && !dimensions) {
                 brandAssetsByPluginId.set(contribution.pluginId, brandAssetFallback('invalid'));
@@ -1785,18 +1761,28 @@ async function createStablePluginResourcesOwnerFromNormalized(
         guard: () => void,
         options: Readonly<{
             preferDemandedSnapshot?: boolean;
+            fresh?: true;
             readChain?: readonly DynamicResourceContextState[];
             invalidatedScopes?: DynamicResourceInvalidatedScopes;
         }> = {},
     ): Promise<ResourceSnapshot> {
         guard();
-        const { preferDemandedSnapshot, readChain = [], invalidatedScopes } = options;
+        const { fresh, preferDemandedSnapshot, readChain = [], invalidatedScopes } = options;
         const parent = readChain.at(-1);
         if (readChain.includes(context) || (parent && reachesReadDependency(context, parent))) {
             return fail('plugin_resource_dependency_cycle', 'Resource dependency contains a cycle');
         }
+        // A foreground refresh needs an acquisition started after this request: let
+        // the one already running settle, then start or join the next.
+        if (fresh && context.inFlight) {
+            try {
+                await readSharedDynamicBytes(resource, context, signal, guard, { readChain });
+            } catch {
+                guard();
+            }
+        }
         parent?.readDependencies.add(context);
-        if (!context.inFlight && preferDemandedSnapshot && context.demandedSnapshot) {
+        if (!context.inFlight && !fresh && preferDemandedSnapshot && context.demandedSnapshot) {
             return context.demandedSnapshot;
         }
         const consumerCurrent = () => {
@@ -2922,7 +2908,7 @@ async function createStablePluginResourcesOwnerFromNormalized(
         });
     }
 
-    let resourceOwner!: StablePluginResourcesOwner;
+    let resourceOwner!: PackagedPluginResourcesOwner;
     resourceOwner = Object.freeze({
         async invokeProducer(input) {
             const resource = admittedByPlugin.get(input.pluginId)?.get(input.resourceId);
@@ -2970,6 +2956,13 @@ async function createStablePluginResourcesOwnerFromNormalized(
                 readable: available.length > 0,
                 dynamic: available.some((resource) => resource.source === 'dynamic'),
             });
+        },
+        listAdmittedPackagedResourceIds(pluginId: string): readonly string[] {
+            const brandId = generationsByPluginId.get(pluginId)?.brandIconResourceId;
+            const brandAvailable = brandAssetsByPluginId.get(pluginId)?.state === 'available';
+            return [...(admittedByPlugin.get(pluginId)?.values() ?? [])]
+                .filter(resource => resource.source === 'packaged' && (resource.id !== brandId || brandAvailable))
+                .map(resource => resource.id);
         },
         getPluginBrandAsset(pluginId: string): PluginProjectionBrandAssetV2 | undefined {
             const asset = brandAssetsByPluginId.get(pluginId);
@@ -3195,7 +3188,7 @@ async function createStablePluginResourcesOwnerFromNormalized(
                                 acquired.context,
                                 operationSignal,
                                 guardDynamicRead,
-                                { preferDemandedSnapshot: bindParams.preferDemandedSnapshot, readChain: bindParams.readChain },
+                                { preferDemandedSnapshot: bindParams.preferDemandedSnapshot, fresh: bindParams.fresh, readChain: bindParams.readChain },
                             ));
                             if (observed.bytes.byteLength > normalizedOptions.maxBytes) {
                                 return fail('plugin_resource_too_large', 'Resource read exceeds its byte limit');

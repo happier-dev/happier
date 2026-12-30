@@ -77,6 +77,43 @@ test('Bash accepts --channel alpha and resolves dedicated rolling tags', (t) => 
   }
 });
 
+test('Bash keeps the alpha out of a folder of the person\'s choice that 0.2 uses', (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'happier-alpha-chosen-folder-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  writeFileSync(join(home, 'curl'), '#!/usr/bin/env bash\nprintf \'%s\' \'{"assets":[]}\'\n', { mode: 0o755 });
+  const alphaRoot = join(home, '.happier-alpha', 'cli-alpha');
+  mkdirSync(join(alphaRoot, 'current'), { recursive: true });
+  const chosen = join(home, 'chosen');
+  mkdirSync(chosen);
+  const log = join(home, 'service.log');
+  const run = (...args) => spawnSync('bash', ['scripts/release/installers/install.sh', '--channel', 'alpha', ...args], {
+    encoding: 'utf8',
+    env: { ...process.env, HOME: home, PATH: home + delimiter + process.env.PATH, HAPPIER_HOME_DIR: chosen, HAPPIER_INSTALL_DIR: '',
+      HAPPIER_PRODUCT: 'cli', HAPPIER_NONINTERACTIVE: '1', HAPPIER_NO_PATH_UPDATE: '1', HAPPIER_WITH_DAEMON: '1',
+      HAPPIER_GITHUB_TOKEN: '', GITHUB_TOKEN: '', HAPPIER_RELEASE_ASSETS_DIR: '', HAPPIER_TEST_LOG: log },
+  });
+  const homeOfTheService = () => {
+    mkdirSync(join(alphaRoot, 'current'), { recursive: true });
+    writeFileSync(join(alphaRoot, 'current', 'happier'), [
+      '#!/usr/bin/env bash',
+      'if [[ "$*" == "service uninstall --help --json" ]]; then echo \'{"options":["--install-root"]}\'; exit 0; fi',
+      'printf "%s" "${HAPPIER_HOME_DIR:-unset}" > "$HAPPIER_TEST_LOG"',
+    ].join('\n'), { mode: 0o755 });
+    const result = run('--uninstall');
+    assert.equal(result.status, 0, result.stderr);
+    return readFileSync(log, 'utf8');
+  };
+  const told = /Another Happier uses .*chosen\. The alpha keeps its own data in .*\.happier-alpha\./;
+
+  // Nobody else's yet: the person's choice counts.
+  assert.equal(homeOfTheService(), chosen);
+  assert.doesNotMatch(run().stderr, told);
+
+  writeFileSync(join(chosen, 'settings.json'), '{\n  "machineIdByServerId": { "cloud": "machine-1" }\n}');
+  assert.equal(homeOfTheService(), 'unset');
+  assert.match(run().stderr, told);
+});
+
 test('Bash uninstalls halpha and its service without touching the stable payload', (t) => {
   const home = mkdtempSync(join(tmpdir(), 'happier-alpha-uninstall-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));

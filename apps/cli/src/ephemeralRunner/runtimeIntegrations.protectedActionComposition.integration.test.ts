@@ -57,6 +57,8 @@ import {
 } from '@/plugins/testkit/samplePackage';
 import { seedCurrentLocalPathPluginFixture } from '@/plugins/store/registry/currentState.testkit';
 import { encrypt } from '@/api/encryption';
+import { admitOwnAccountAction } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { authorizedDispatch } from '@/rpc/handlers/externalAction.testkit';
 import {
   PROVIDER_BROKER_ENDPOINT_PATH_HEADER,
@@ -113,6 +115,10 @@ const SESSION_ID = 'session-1';
 const INSTALLATION_ID = 'installation-1';
 const ACTIVATION_ID = '00000000-0000-4000-8000-000000000013';
 const CREDENTIAL_ID = '123e4567-e89b-42d3-a456-426614174000';
+const RUNNER_TOKEN = `fixture.${Buffer.from(JSON.stringify({
+  sub: ACCOUNT_ID,
+  provenance: { v: 1, kind: 'ephemeral_session_runner', authority: 'session_runtime' },
+})).toString('base64url')}.fixture`;
 /** Matched X25519 pair: the Account content key and its published public half. */
 const ACCOUNT_CONTENT_KEY = Uint8Array.from({ length: 32 }, (_, index) => index + 1);
 const ACCOUNT_CONTENT_PUBLIC_KEY = 'B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=';
@@ -471,6 +477,39 @@ export const sampleAgentRuntimeFactory = () => ({
   });
 }
 
+describe('Runner Action admission', () => {
+  const actionId = 'session.message.send';
+  const target = { kind: 'session', sessionId: SESSION_ID } as const;
+  const { executionAuthorization: { binding } } = authorizedDispatch({
+    actionId,
+    envelope: { v: 1, target, input: { sessionId: SESSION_ID, message: 'Continue.' } },
+    placement: { machineId: MACHINE_ID, target: { kind: 'machine', machineId: MACHINE_ID } },
+    principal: {
+      accountId: ACCOUNT_ID, principalId: 'principal-1', credentialId: CREDENTIAL_ID,
+      grant: API_TOKEN_FULL_GRANT_V1, authority: 'account_automation',
+    },
+  });
+  const receiver = { installedAccountId: ACCOUNT_ID, receivingCustody: { kind: 'encrypted-runner' } as const };
+  const { accountEncryptionMode: _mode, ...withoutMode } = binding;
+
+  it.each([
+    { name: 'plain Account', binding },
+    { name: 'Account with no reported mode', binding: withoutMode },
+    { name: 'connected assistant', binding: { ...binding, homeMcp: true as const } },
+    { name: 'another Account', binding: { ...binding, accountId: 'another-account' } },
+    { name: 'no authorization', binding: undefined },
+  ])('requires the encrypted Runner to open a call from $name', async ({ binding }) => {
+    const refusal = await admitOwnAccountAction({ ...receiver, binding }).catch(parseActionExecuteFailure);
+    expect(refusal).toMatchObject({ errorCode: 'account_key_proof_required', effectAttempted: false });
+  });
+
+  it('admits a plain Runner call without a sealed envelope', async () => {
+    await expect(admitOwnAccountAction({
+      binding, installedAccountId: ACCOUNT_ID, receivingCustody: { kind: 'plain-runner' },
+    })).resolves.toBeUndefined();
+  });
+});
+
 describe('production Ephemeral Runner composition under an e2ee bootstrap', () => {
   it('executes a protected SDK Action relayed to the Runner inside its own Session and refuses a substituted key', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-runner-production-composition-'));
@@ -596,7 +635,7 @@ describe('production Ephemeral Runner composition under an e2ee bootstrap', () =
           const headers = new Headers(
             init?.headers ?? (request instanceof Request ? request.headers : undefined),
           );
-          expect(headers.get('authorization')).toBe('Bearer runner-token');
+          expect(headers.get('authorization')).toBe(`Bearer ${RUNNER_TOKEN}`);
         }
         const features = FeaturesResponseSchema.parse({
           features: {
@@ -608,6 +647,7 @@ describe('production Ephemeral Runner composition under an e2ee bootstrap', () =
                 serverRouted: { enabled: false },
               },
             },
+            workflows: { enabled: false },
             sharing: {
               session: { enabled: true },
               public: { enabled: true },
@@ -694,6 +734,7 @@ describe('production Ephemeral Runner composition under an e2ee bootstrap', () =
               encryptionMode: 'e2ee',
               metadataLayoutVersion: 1,
               share: { accessLevel: 'edit', canApprovePermissions: false },
+              computerMachineBinding: { homeId: HOME_SERVER_IDENTITY_ID, machineId: MACHINE_ID },
               effectiveAccess: {
                 v: 1,
                 level: 'edit',
@@ -721,7 +762,15 @@ describe('production Ephemeral Runner composition under an e2ee bootstrap', () =
         sharedMetadata: { version: 2 },
       },
     } as never);
-    vi.spyOn(axios, 'post').mockImplementation(async (url: string, _body?: unknown, config?: Parameters<typeof axios.get>[1]) => {
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url: string, body?: unknown, config?: Parameters<typeof axios.get>[1]) => {
+      if (url.endsWith('/v2/sessions/session-1/pending')) {
+        const input = body as { localId: string; ciphertext: string };
+        recordHomeRequest(new URL(url).pathname, config);
+        return {
+          status: 200,
+          data: { didWrite: true, pending: { localId: input.localId }, pendingCount: 1, pendingVersion: 2 },
+        } as never;
+      }
       if (url.endsWith('/v1/sessions/session-1/end')) {
         return { status: 200, data: { success: true, applied: true } } as never;
       }
@@ -861,7 +910,7 @@ describe('production Ephemeral Runner composition under an e2ee bootstrap', () =
         },
         materialized: {
           runtimeOrigin: 'https://home.example.test',
-          runtimeToken: 'runner-token',
+          runtimeToken: RUNNER_TOKEN,
           // The e2ee arm of the same production composition: the Machine
           // content key this bootstrap carries is the only material that opens
           // a protected Action sealed for this Runner.
@@ -1006,6 +1055,21 @@ describe('production Ephemeral Runner composition under an e2ee bootstrap', () =
         // plugin runtime in-process and has no daemon to route to.
         const spec = await sdk.machine(MACHINE_ID).actions.get({ id: 'session.activity.get' });
         expect(spec).toMatchObject({ actionSpec: { id: 'session.activity.get' } });
+
+        const message = 'Continue on the temporary computer.';
+        await expect(sdk.machine(MACHINE_ID).actions.session.message.send({
+          sessionId: SESSION_ID, message, localId: 'runner-sealed-input',
+        })).resolves.toMatchObject({ status: 'accepted', localId: 'runner-sealed-input' });
+        expect(post).toHaveBeenCalledWith(
+          expect.stringContaining('/v2/sessions/session-1/pending'),
+          expect.objectContaining({ localId: 'runner-sealed-input', ciphertext: expect.any(String) }),
+          expect.objectContaining({
+            headers: expect.objectContaining({
+              [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: 'session.message.send',
+              [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: expect.any(String),
+            }),
+          }),
+        );
 
         // A substituted Runner binding fails closed at the SDK: no Action is
         // dispatched at all, so the Home never carries the request.

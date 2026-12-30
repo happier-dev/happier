@@ -3,17 +3,16 @@ import { DesignFrameV1Schema, DesignWorkV1Schema, editLayers, restoreDesignWork 
 import { resolveDesignBreakpoints } from '../artifacts/designSystemV1.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { generateDesignCode } from '../artifacts/designCode.js';
-import { createPluginActionPresentUserGate, executeCanvasEditDecisionV1 } from '../../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
+import {
+    ACTION_INVOKE_ACTION_ID_V1, createPluginActionPresentUserGate, executeCanvasEditDecisionV1,
+    ExternalActionExecutionAuthorizationV1Schema, readExternalActionBindingAuthority,
+} from '../../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
 import { decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { manifest } from '../manifest.js';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from './designActionIds.js';
 import { prepareCanvasEditCandidate } from './designProposalActions.js';
 
 describe('inline Design scene', () => {
-    it('keeps deciding a Design proposal a present-person action', () => {
-        const action = manifest.contributes.actions.find(candidate => candidate.id === DESIGN_ACTION_IDS.proposalsDecide);
-        expect(action?.personOnly).toBe(true);
-    });
     it.each([
         DESIGN_ACTION_IDS.restore, DESIGN_ACTION_IDS.attach, DESIGN_ACTION_IDS.previewPublish, DESIGN_ACTION_IDS.mixApply,
         DESIGN_ACTION_IDS.mixHandoff,
@@ -83,14 +82,50 @@ describe('inline Design scene', () => {
         expect(await executeCanvasEditDecisionV1(accept, { ...person, surface: 'agent', authority: 'account_automation',
             actionCaller: { kind: 'session', sessionId: 'design-side-chat', starterDepth: 0, turnDepth: 0 } }, ports))
             .toMatchObject({ ok: false, errorCode: 'doc_edit_proposal_present_person_required' });
+        const action = manifest.contributes.actions.find(candidate => candidate.id === DESIGN_ACTION_IDS.proposalsDecide)!;
+        const authorize = createPluginActionPresentUserGate({
+            resolve: () => ({ status: 'resolved', action, policy: {
+                ...action, qualifiedId: `${DESIGN_PLUGIN_ID}/actions/${action.id}`, occurrenceId: 'design-test',
+                authorization: {
+                    generation: { targetGeneration: '1', desiredGeneration: '1', appliedGeneration: '1' },
+                    resourceSelections: [], scopedGrants: [], serviceAvailability: [], operatingSystemAuthorization: [],
+                },
+            } }),
+            requestCurrentIntent: async () => ({ status: 'deferred', artifactId: 'unexpected-approval' }),
+        });
+        type Binding = NonNullable<Parameters<typeof executeCanvasEditDecisionV1>[1]['externalActionExecutionAuthorization']>['binding'];
+        const cliContext = (origin: Partial<Binding> = {}) => {
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-proof', binding: {
+                serverIdentityId: 'srv_design_home', accountId: 'reviewer', custodianAccountId: 'reviewer',
+                authentication: { kind: 'account', tokenEpoch: 0 }, installationId: 'installation',
+                machineId: 'machine', actionId: ACTION_INVOKE_ACTION_ID_V1, requestId: 'request',
+                requestEnvelopeDigest: 'A'.repeat(43), target: { kind: 'machine', machineId: 'machine' }, ...origin,
+            } });
+            return { ...person, surface: 'cli' as const, authority: readExternalActionBindingAuthority(authorization.binding),
+                actionCaller: { kind: 'host' as const }, externalActionExecutionAuthorization: authorization };
+        };
+        const cli = cliContext();
+        const command = { surface: 'cli', invocationSurface: 'cli', invocationAuthority: cli.authority, input: accept } as const;
+        for (const context of [cliContext({ sessionActionOrigin: { v: 1,
+            caller: { kind: 'session', sessionId: 'design-side-chat', starterDepth: 0, turnDepth: 1 },
+            sourceTurnId: 'turn', callerPermissionMode: 'default', requestId: 'request' },
+            sessionActionSource: { machineId: 'source-machine', installationId: 'source-installation' } }),
+        cliContext({ workflowActionOrigin: { runId: 'run', requestId: 'request' } }),
+        cliContext({ authentication: { kind: 'terminal', tokenEpoch: 0 } })]) {
+            expect(await authorize.admit({ ...command, invocationAuthority: context.authority }))
+                .toMatchObject({ status: 'unavailable', code: 'present_user_required' });
+            expect(await executeCanvasEditDecisionV1(accept, context, ports))
+                .toMatchObject({ ok: false, errorCode: 'doc_edit_proposal_present_person_required' });
+        }
         expect(current).toEqual(stored);
+        expect(await authorize.admit(command)).toMatchObject({ status: 'admitted' });
         expect(await executeCanvasEditDecisionV1({ ...accept, proposalRef: {
             ...proposalRef, discussion: { ...proposalRef.discussion, serverId: 'srv_other_home' },
         } }, person, ports)).toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
-        expect(await executeCanvasEditDecisionV1({ decision: 'decline', proposalRef: { ...profileRef, messageId: 'other-review' } }, person, ports))
+        expect(await executeCanvasEditDecisionV1({ decision: 'decline', proposalRef: { ...profileRef, messageId: 'other-review' } }, cli, ports))
             .toMatchObject({ docEditProposalDispositionV1: { state: 'declined' } });
         expect(current).toEqual(stored);
-        expect(await executeCanvasEditDecisionV1(accept, person, ports))
+        expect(await executeCanvasEditDecisionV1(accept, cli, ports))
             .toMatchObject({ docEditProposalDispositionV1: { state: 'accepted' } });
         expect(JSON.parse(decodeDesignPackageV1(current).snapshot)).toEqual({ ...work, frames: { ...work.frames, desktop: {
             ...work.frames.desktop, frameRevision: 4, styles: { width: '320px' },

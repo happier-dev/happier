@@ -5,7 +5,21 @@ import { projectCodexRolloutRecord, type CodexRolloutAction } from './actions.js
 import { projectCodexNativeHistoryItem } from '../../runtime/appServer/projection/historyItems.js';
 
 describe('mapCodexRolloutLineToExternalMessages', () => {
-  it('retains the native user media projection when recovering from a rollout', () => {
+  it.each([
+    { text: '# AGENTS.md instructions', hidden: true },
+    { text: '# AGENTS.md instructions for /repo\n\n<INSTRUCTIONS>\nUse the project conventions.\n</INSTRUCTIONS>', hidden: true },
+    { text: '# AGENTS.md instructions\nWhat does this heading mean?', hidden: false },
+    { text: 'What does "# AGENTS.md instructions" mean?', hidden: false },
+  ])('projects the same user text in rollout and App Server history ($text)', ({ text, hidden }) => {
+    const rollout = projectCodexRolloutRecord({
+      type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] },
+    }, { debug: false });
+    const native = projectCodexNativeHistoryItem({ type: 'userMessage', content: [{ type: 'text', text }] });
+    const expected = hidden ? [] : [{ type: 'user-text', text }];
+    expect({ rollout: rollout.actions, native }).toEqual({ rollout: expected, native: expected });
+  });
+
+  it('keeps user media labels in the external transcript without carrying media bytes', () => {
     const text = 'Review the diagram';
     const url = 'https://example.invalid/diagram.png';
     const line = { type: 'response_item', payload: { type: 'message', role: 'user',
@@ -17,12 +31,14 @@ describe('mapCodexRolloutLineToExternalMessages', () => {
 
     const items = mapCodexRolloutLineToExternalMessages({ fileRelPath: 'sessions/rollout-test.jsonl',
       lineStartOffsetBytes: 10, lineValue: line, actions: rollout.actions });
-    expect(items).toMatchObject([{ raw: { role: 'user', meta: { nativeContent } } }]);
+    expect(items.map(item => item.raw)).toEqual([{
+      role: 'user', content: { type: 'text', text: expect.stringContaining(text) },
+    }]);
+    expect(JSON.stringify(items)).toContain('preview unavailable');
   });
 
-  it('filters harness blobs and preserves stable external transcript rows for rollout actions', () => {
+  it('preserves stable external transcript rows for rollout actions', () => {
     const actions: readonly CodexRolloutAction[] = [
-      { type: 'user-text', text: '# AGENTS.md instructions\nignore this blob' },
       { type: 'user-text', text: 'Investigate external transcript paging parity' },
       { type: 'assistant-text', text: 'Working on it' },
       { type: 'tool-call', callId: 'call-1', name: 'read_file', input: { path: 'README.md' } },
@@ -38,10 +54,10 @@ describe('mapCodexRolloutLineToExternalMessages', () => {
 
     expect(items).toHaveLength(4);
     expect(items.map((item) => item.id)).toEqual([
+      'codex:sessions/rollout-test.jsonl:000000000042:000',
       'codex:sessions/rollout-test.jsonl:000000000042:001',
       'codex:sessions/rollout-test.jsonl:000000000042:002',
       'codex:sessions/rollout-test.jsonl:000000000042:003',
-      'codex:sessions/rollout-test.jsonl:000000000042:004',
     ]);
     expect(items.map((item) => item.createdAtMs)).toEqual([
       Date.parse('2026-03-06T12:34:56.000Z'),
@@ -76,7 +92,7 @@ describe('mapCodexRolloutLineToExternalMessages', () => {
           callId: 'call-1',
           name: 'read_file',
           input: { path: 'README.md' },
-          id: 'codex:sessions/rollout-test.jsonl:000000000042:003',
+          id: 'codex:sessions/rollout-test.jsonl:000000000042:002',
         },
       },
     });
@@ -88,7 +104,7 @@ describe('mapCodexRolloutLineToExternalMessages', () => {
           type: 'tool-call-result',
           callId: 'call-1',
           output: { ok: true },
-          id: 'codex:sessions/rollout-test.jsonl:000000000042:004',
+          id: 'codex:sessions/rollout-test.jsonl:000000000042:003',
         },
       },
     });

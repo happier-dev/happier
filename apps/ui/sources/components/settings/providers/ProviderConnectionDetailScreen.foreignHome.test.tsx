@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { NavigationContext, useNavigation } from 'expo-router/build/react-navigation/native/index';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ProviderConnectionV1Schema, type ProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/v1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import {
     DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
@@ -11,13 +12,25 @@ import {
 import { createProviderSettingsAccountHarness, createProviderSettingsHarness, installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
 import { buildCustomProviderTemplate, createCustomProviderDraft } from '@/providers/authoring/state';
 
-installSettingsViewCommonModuleMocks({ storage: 'real' });
+const route = vi.hoisted(() => ({ params: {} as Record<string, string>, push: vi.fn() }));
+installSettingsViewCommonModuleMocks({ storage: 'real', router: async () => {
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    return createExpoRouterMock({ params: () => route.params, router: { push: route.push } }).module;
+} });
+
+function followRoute(href: string) {
+    const url = new URL(href, 'https://app.test');
+    route.params = Object.fromEntries(url.searchParams);
+    return url;
+}
 vi.mock('expo-router/build/react-navigation/native/index', async () => {
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
     return { ...createReactNavigationNativeMock(), useIsFocused: () => true };
@@ -32,13 +45,228 @@ installProviderSettingsRpcBoundary(rpc);
 const account = createProviderSettingsAccountHarness();
 // Cold graph compilation is collection setup, outside the behavioral hook deadline.
 await loadSyncSingletonForTests();
-afterEach(async () => { standardCleanup(); await account.reset(); rpc.reset(); });
+afterEach(async () => {
+    standardCleanup();
+    await account.reset();
+    rpc.reset();
+    route.params = {};
+    route.push.mockClear();
+});
 
 function NavigationBoundary(props: React.PropsWithChildren) {
     return <NavigationContext.Provider value={useNavigation()}>{props.children}</NavigationContext.Provider>;
 }
 
 describe('Provider Detail addressed Account custody', () => {
+    it('opens the Provider account from the Session’s Home and Machine', async () => {
+        const connectionId = 'pc_session_link';
+        const machineId = 'session-machine';
+        const selectedMachine = createMachineFixture({ id: machineId, activeAt: Date.now() });
+        const catalog = (displayName: string) => ProviderConnectionsCatalogV1Schema.parse({
+            ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+            connections: [ProviderConnectionV1Schema.parse({ v: 1, id: connectionId,
+                source: { kind: 'contribution', contributionKey: 'happier.provider.openrouter/openrouter' },
+                role: 'named', displayName, displayNameMode: 'custom',
+                deployment: { kind: 'external' }, revision: 1, createdAt: 1, updatedAt: 1 })],
+        });
+        await account.restore({ catalog: catalog('Focused connection'), serverIdentityId: 'srv_session_link_focused',
+            machines: [selectedMachine] });
+        await account.selectMachine(account.serverId, machineId);
+        const peerIdentity = 'srv_session_link_peer';
+        const peerServerId = await account.addHome({ name: 'Session Home', serverUrl: 'https://provider-session-peer.test',
+            serverIdentityId: peerIdentity, accountId: 'peer-account', active: false, machines: [selectedMachine] });
+        account.home.answer(peerServerId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
+            body: { status: 'present', revision: 1, content: { t: 'plain', v: catalog('Session connection') } },
+        });
+        const sessionId = 'c123456789012345678901234';
+        const { getStorage } = await import('@/sync/domains/state/storageStore');
+        const session = createSessionFixture({ id: sessionId, serverId: peerServerId, metadata: {
+            path: '/repo', host: 'Session machine', machineId, providerBindingV1: {
+                v: 1, connectionId, contributionKey: null, connectionRevision: 1, protocol: 'openai-responses',
+                materialization: 'engineConfig', compatibilityFingerprint: 'compatibility:v1:session',
+                bindingSecurityFingerprint: 'binding-security:v1:session',
+                displaySnapshot: { providerName: 'OpenRouter', connectionName: 'Session connection',
+                    connectionRole: 'named', connectionDisplayNameMode: 'custom' },
+            },
+        } });
+        getStorage().setState(state => ({ sessions: { ...state.sessions, [sessionId]: session } }));
+        const { SessionConnectionAccounts } = await import('@/components/sessions/panes/SessionConnectionAccounts');
+        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+        const connections = await renderScreen(<NavigationBoundary><InjectedAuthProvider credentials={account.credentials}>
+            <SessionConnectionAccounts address={{ sessionId, serverId: peerServerId }} active />
+        </InjectedAuthProvider></NavigationBoundary>);
+        await connections.pressByTestIdAsync(`session-connections.account:${connectionId}`);
+        const url = followRoute(route.push.mock.lastCall?.[0]);
+        route.params.connectionId = url.pathname.split('/').at(-1)!;
+        expect.soft(route.params).toMatchObject({ connectionId, serverId: peerServerId, serverIdentityId: peerIdentity, machineId });
+
+        const { ProviderConnectionRoute } = await import('@/app/(app)/settings/providers/[connectionId]');
+        const detail = await renderScreen(<NavigationBoundary><ProviderConnectionRoute /></NavigationBoundary>);
+        await waitForHomeGovernance(() => expect(detail.getTextContent()).toContain('Session connection'));
+        const { useProviderSettingsTarget } = await import('@/providers/hooks/targetMachine');
+        const target = await renderHook(() => useProviderSettingsTarget());
+        await waitForHomeGovernance(() => expect(target.getCurrent()).toMatchObject({ serverId: peerServerId, machineId }));
+        expect(getStorage().getState().settingsScope?.serverId).toBe('srv_session_link_focused');
+    });
+
+    it('opens the saved Gateway from its Connected services Home with another Provider target selected', async () => {
+        const gateway = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_gateway_home',
+            source: { kind: 'contribution', contributionKey: 'happier.provider.cliproxyapi/cliproxyapi' },
+            role: 'named', displayName: 'Subscriptions gateway', displayNameMode: 'custom',
+            deployment: { kind: 'managedLocal' }, gatewayPlacement: { kind: 'sessionMachine' },
+            revision: 3, createdAt: 1, updatedAt: 1 });
+        const catalog = ProviderConnectionsCatalogV1Schema.parse({
+            ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [gateway],
+        });
+        await account.restore({ catalog, serverIdentityId: 'srv_gateway_active', machines: [] });
+        const peerServerId = await account.addHome({ name: 'Provider target Home', serverUrl: 'https://gateway-peer.test',
+            serverIdentityId: 'srv_gateway_peer', accountId: 'peer-account', active: false,
+            machines: [createMachineFixture({ id: 'peer-machine', activeAt: Date.now() })] });
+        account.home.answer(peerServerId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
+            body: { status: 'absent', revision: 0 },
+        });
+        await account.selectMachine(peerServerId, 'peer-machine');
+        const { useProviderSettingsTarget } = await import('@/providers/hooks/targetMachine');
+        const providerTarget = await renderHook(() => useProviderSettingsTarget());
+        await waitForHomeGovernance(() => expect(providerTarget.getCurrent().machineId).toBe('peer-machine'));
+        const { useConnectedServicesIndex } = await import('../connectedServices/model/useConnectedServicesIndex');
+        const index = await renderHook(() => useConnectedServicesIndex({ agents: 'cached', gateways: true }));
+        await waitForHomeGovernance(() => expect(index.getCurrent().gateways).toContainEqual(
+            expect.objectContaining({ connectionId: gateway.id })));
+        const detailRoute = index.getCurrent().gateways?.find(row => row.connectionId === gateway.id)?.detailRoute;
+        if (!detailRoute) throw new Error('Expected the foreign Home gateway detail route');
+        followRoute(detailRoute);
+        const { ConnectedServiceGatewayPage } = await import('../connectedServices/ConnectedServiceGatewayPage');
+        const screen = await renderScreen(<NavigationBoundary><ConnectedServiceGatewayPage /></NavigationBoundary>);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(gateway.displayName));
+        expect(rpc.state.requests).toEqual([]);
+
+        await screen.pressByTestIdAsync('provider-connection-models-row');
+        const url = followRoute(route.push.mock.lastCall?.[0]);
+        route.params.connectionId = url.pathname.split('/').at(-2)!;
+        const { ProviderConnectionModelsRoute } = await import('@/app/(app)/settings/providers/[connectionId]/models');
+        const models = await renderScreen(<NavigationBoundary><ProviderConnectionModelsRoute /></NavigationBoundary>);
+        await waitForHomeGovernance(() => expect(models.findByTestId('provider-connection-models-header')).not.toBeNull());
+    });
+
+    it('opens the selected Home’s custom editor from Detail and saves that Home’s revision', async () => {
+        const row = (displayName: string, baseUrl: string, revision: number): ProviderConnectionV1 => ProviderConnectionV1Schema.parse({
+            v: 1, id: 'pc_colliding', source: { kind: 'custom', template: buildCustomProviderTemplate({
+                ...createCustomProviderDraft('openai-responses'), name: displayName, baseUrl, requiresApiKey: false, catalog: 'manual',
+            }) }, role: 'named', displayName, displayNameMode: 'custom', revision, createdAt: 1, updatedAt: 1,
+        });
+        const active = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+            connections: [row('Active provider', 'https://active-provider.test/v1', 1)],
+            manualModelsByConnectionId: { pc_colliding: [{ id: 'active-only', addedAt: 1 }] },
+        });
+        await account.restore({ catalog: active, serverIdentityId: 'srv_edit_active', machines: [] });
+        const peerServerId = await account.addHome({ name: 'Editor Home', serverUrl: 'https://custom-editor-peer.test',
+            serverIdentityId: 'srv_edit_peer', accountId: 'peer-account', active: false });
+        const peerRow = row('Peer provider', 'https://peer-provider.test/v1', 3);
+        let peer = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+            connections: [peerRow],
+            manualModelsByConnectionId: { [peerRow.id]: [{ id: 'peer-one', addedAt: 1 }, { id: 'peer-two', addedAt: 1 }] },
+            accountGrants: [{ v: 1, connectionId: peerRow.id, connectionSecurityFingerprint: 'peer-security', confirmedAt: 1 }],
+        });
+        let revision = 7;
+        account.home.answer(peerServerId, 'GET /v2/account/settings', { body: { version: 1,
+            content: { t: 'plain', v: { actionsSettingsV1: ActionsSettingsV1Schema.parse({
+                v: 1, actions: {}, approvalWaivedSurfaces: { 'providers.connections.update': ['ui'] },
+            }) } },
+        } });
+        account.home.answer(peerServerId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
+            select: () => ({ body: { status: 'present', revision, content: { t: 'plain', v: peer } } }),
+        });
+        account.home.answer(peerServerId, `POST ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
+            select: input => {
+                const mutation = ProviderConnectionsRowMutationV1Schema.parse(input);
+                expect(mutation.expectedRevision).toBe(revision);
+                if (mutation.content?.t !== 'plain') throw new Error('Expected a Plain Account catalog');
+                peer = mutation.content.v;
+                revision += 1;
+                return { body: { status: 'updated', revision, cursor: revision } };
+            },
+        });
+        await account.selectMachine(peerServerId, 'missing-editor-machine');
+        const { ProviderConnectionDetailScreen } = await import('./ProviderConnectionDetailScreen');
+        const detail = await renderScreen(<NavigationBoundary><ProviderConnectionDetailScreen connectionId={peerRow.id} /></NavigationBoundary>);
+        const editAction = () => detail.findAllByTestId('provider-connection-menu')
+            .flatMap(node => (node.props.actions ?? []) as Array<{ id: string; onSelect: () => void }>)
+            .find(action => action.id === 'edit');
+        await waitForHomeGovernance(() => expect(editAction()).toBeDefined());
+        await React.act(async () => { editAction()!.onSelect(); });
+        const url = followRoute(route.push.mock.lastCall?.[0]);
+        route.params.connectionId = url.pathname.split('/').at(-1)!;
+        const { ProviderConnectionRoute } = await import('@/app/(app)/settings/providers/[connectionId]');
+        const screen = await renderScreen(<NavigationBoundary><ProviderConnectionRoute /></NavigationBoundary>);
+        const field = (id: string) => screen.findAllByTestId(id).find(node => typeof node.props.onChangeText === 'function');
+        await waitForHomeGovernance(() => expect(field('settings-provider-authoring-base-url')?.props.value).toBe('https://peer-provider.test/v1'));
+        await React.act(async () => { field('settings-provider-authoring-name')!.props.onChangeText('Updated peer provider'); });
+        await screen.pressByTestIdAsync('settings-provider-authoring-save');
+        await waitForHomeGovernance(() => expect(peer.connections[0]).toMatchObject({
+            id: peerRow.id, revision: 4, source: { kind: 'custom', template: { name: 'Updated peer provider' } },
+        }));
+        expect(account.catalogMutations).toEqual([]);
+        expect(account.readCatalogRow()).toMatchObject({ revision: 1, content: { t: 'plain', v: active } });
+        expect(rpc.state.requests).toEqual([]);
+
+        const { t } = await import('@/text');
+        const count = t('settingsProvidersCollection.modelsShown', { shown: 2, total: 2 });
+        expect(detail.findAllByTestId('provider-connection-header').flatMap(node => node.props.meta ?? []))
+            .toContainEqual({ key: 'models', text: count });
+    });
+
+    it('edits the addressed Home’s picker visibility and retires the captured control with that Home', async () => {
+        const template = buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-responses'),
+            name: 'Custom source', baseUrl: 'https://custom-source.test/v1', requiresApiKey: false });
+        const catalog = (displayName: string, shown: boolean) => ProviderConnectionsCatalogV1Schema.parse({
+            ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+            connections: [{ v: 1, id: 'pc_colliding', source: { kind: 'custom', template }, role: 'named',
+                displayName, displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
+            modelPickerVisibilityByConnectionId: { pc_colliding: shown },
+        });
+        const focused = catalog('Focused connection', false);
+        await account.restore({ catalog: focused, serverIdentityId: 'srv_visibility_active', machines: [] });
+        const peerServerId = await account.addHome({ name: 'Peer Home', serverUrl: 'https://visibility-peer.test',
+            serverIdentityId: 'srv_visibility_peer', accountId: 'peer-account', active: false });
+        let peer = catalog('Peer connection', true);
+        let revision = 1;
+        account.home.answer(peerServerId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
+            select: () => ({ body: { status: 'present', revision, content: { t: 'plain', v: peer } } }),
+        });
+        account.home.answer(peerServerId, `POST ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
+            select: input => {
+                const mutation = ProviderConnectionsRowMutationV1Schema.parse(input);
+                expect(mutation.expectedRevision).toBe(revision);
+                if (mutation.content?.t !== 'plain') throw new Error('Expected a Plain Account catalog');
+                peer = mutation.content.v;
+                revision += 1;
+                return { body: { status: 'updated', revision, cursor: revision } };
+            },
+        });
+        await account.selectMachine(peerServerId, 'missing-peer-machine');
+        const { ProviderConnectionDetailScreen } = await import('./ProviderConnectionDetailScreen');
+        const screen = await renderScreen(<NavigationBoundary>
+            <ProviderConnectionDetailScreen connectionId="pc_colliding" />
+        </NavigationBoundary>);
+        const control = () => screen.findAllByTestId('provider-connection-picker-visibility')
+            .find(node => typeof node.props.rightElement?.props?.onValueChange === 'function')
+            ?.props.rightElement.props as { value: boolean; onValueChange: (value: boolean) => void } | undefined;
+
+        await waitForHomeGovernance(() => expect(control()?.value).toBe(true));
+        await React.act(async () => { control()?.onValueChange(false); });
+        await waitForHomeGovernance(() => expect(control()?.value).toBe(false));
+        expect(peer).toMatchObject({ modelPickerVisibilityByConnectionId: { pc_colliding: false } });
+        expect(account.readCatalogRow()).toMatchObject({ revision: 1, content: { t: 'plain', v: focused } });
+
+        const setShown = control()!.onValueChange;
+        const profiles = await import('@/sync/domains/server/serverProfiles');
+        await React.act(async () => { await profiles.removeServerProfile(profiles.getServerProfileById(peerServerId)!.id); });
+        await React.act(async () => { setShown(true); });
+        expect(revision).toBe(2);
+        expect(account.catalogMutations).toEqual([]);
+    });
+
     it.each(['Home selection', 'peer Account replacement', 'Home removal'] as const)(
         'retires native name and manual-model drafts on %s without sending them to another Account', async change => {
         const template = buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-responses'),

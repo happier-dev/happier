@@ -34,16 +34,18 @@ function suggestionMatchesRemoteHost(
     suggestion: SshConfiguredHostSuggestion,
     remoteHost: RemoteHost,
 ): boolean {
-    if (normalizePort(suggestion.port) !== normalizePort(remoteHost.ssh.port)) {
+    const parsed = parseSshTarget(remoteHost.ssh.target);
+    // A saved config alias without a port of its own uses the one in the SSH config.
+    const portFromConfig = suggestion.source === 'ssh-config' && remoteHost.ssh.port == null
+        && normalizeToken(parsed.host) === normalizeToken(suggestion.alias);
+    if (!portFromConfig && normalizePort(suggestion.port) !== normalizePort(remoteHost.ssh.port)) {
         return false;
     }
     if (!usernamesCompatible(suggestion, remoteHost)) {
         return false;
     }
 
-    const parsed = parseSshTarget(remoteHost.ssh.target);
     const savedHostCandidates = [
-        remoteHost.name,
         parsed.host,
         remoteHost.ssh.target,
     ].map(normalizeToken).filter(Boolean);

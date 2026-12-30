@@ -1,4 +1,7 @@
-import { resolveAgentIdFromSessionMetadata } from '../../resolveAgentIdFromSessionMetadata.js';
+import { isCustomAcpAgentContributionIdentityV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+
+import { resolveAgentExecutionTargetFromSessionMetadata, resolveAgentIdFromSessionMetadata } from '../../resolveAgentIdFromSessionMetadata.js';
 import { isConcreteBackendDefinitionAgentId } from '../../definitions/resolveBackendOwnership.js';
 import type { AgentId } from '../../types.js';
 import { readLegacyConfiguredBackendIdFromMetadata } from '../../compat/legacyConfiguredBackend.js';
@@ -30,11 +33,6 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return value as Record<string, unknown>;
 }
 
-function resolveAgentIdFromMetadata(metadata: Record<string, unknown>): AgentId | null {
-  const agentId = resolveAgentIdFromSessionMetadata(metadata);
-  return agentId && isConcreteBackendDefinitionAgentId(agentId) ? agentId : null;
-}
-
 export function evaluateExistingSessionAutomationEligibility(input: Readonly<{
   metadata: unknown;
   accountSettings?: Record<string, unknown> | null;
@@ -42,6 +40,14 @@ export function evaluateExistingSessionAutomationEligibility(input: Readonly<{
   const metadata = asRecord(input.metadata);
   if (!metadata) {
     return { eligible: false, reasonCode: 'agent_unknown' };
+  }
+
+  const agentId = resolveAgentIdFromSessionMetadata(metadata);
+  if (isCustomAcpAgentContributionIdentityV1(parseQualifiedPluginContributionKey(agentId))) {
+    const definitionId = resolveAgentExecutionTargetFromSessionMetadata(metadata, agentId)?.definitionId;
+    return definitionId
+      ? { eligible: true, compatBackendId: definitionId, strategy: 'happy_attach' }
+      : { eligible: false, reasonCode: 'agent_unknown' };
   }
 
   const compatBackendId = readLegacyConfiguredBackendIdFromMetadata(metadata);
@@ -53,8 +59,7 @@ export function evaluateExistingSessionAutomationEligibility(input: Readonly<{
     };
   }
 
-  const agentId = resolveAgentIdFromMetadata(metadata);
-  if (!agentId) {
+  if (!agentId || !isConcreteBackendDefinitionAgentId(agentId)) {
     return { eligible: false, reasonCode: 'agent_unknown' };
   }
 

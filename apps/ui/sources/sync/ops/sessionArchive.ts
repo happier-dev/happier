@@ -1,5 +1,7 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { maybeParseJson } from '@happier-dev/protocol/activity/parseJson';
-import { SessionStopOutcomeSchema, type SessionStopOutcome } from '@happier-dev/protocol/sessions/control/contract';
+import { readSessionArchiveAccessRefusalCode, SessionStopOutcomeSchema, type SessionStopOutcome } from '@happier-dev/protocol/sessions/control/contract';
+import { SESSION_MANAGED_TARGET_BUSY_CODE } from '@happier-dev/protocol/spawnSession';
 import { apiSocket } from '../api/session/apiSocket';
 import { storage } from '../domains/state/storage';
 import { nowServerMs } from '../runtime/time';
@@ -13,6 +15,8 @@ import { createServerRequestForResolvedServerScope, type ServerAccountRequestAut
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { SessionArchiveTimeoutError, withSessionArchiveDeadline } from './sessionArchiveLifecycle';
+import { describeManagedAcquisitionRefusal } from './actions/managedAcquisitionFailureCopy';
+import { t } from '@/text';
 
 export interface SessionArchiveResponse {
     success: boolean;
@@ -63,7 +67,7 @@ async function archiveRequestWithContext<T>(params: ArchiveRequestParams, consum
             release: context.scope === 'scoped' ? (context.release ?? (async () => undefined)) : async () => undefined,
         };
     } catch (error) {
-        if (context.scope === 'scoped') await context.release?.();
+        if (context.scope === 'scoped') await releaseCompletedServerRequest(context);
         throw error;
     }
 }
@@ -86,9 +90,16 @@ async function readArchiveFailure(response: Response, fallbackMessage: string): 
     const message = await response.text().catch(() => '');
     const payload = maybeParseJson(message);
     const code = payload && typeof payload === 'object' && 'error' in payload ? payload.error : undefined;
+    if (response.status === 409 && code === SESSION_MANAGED_TARGET_BUSY_CODE) {
+        return { success: false, code, message: describeManagedAcquisitionRefusal(code) ?? fallbackMessage };
+    }
     const transient = readTransientAvailabilityFailure(code, { safeToRetry: true });
-    return transient ? { success: false, code: transient.code, message: transient.message }
-        : { success: false, message: message || fallbackMessage };
+    if (transient) return { success: false, code: transient.code, message: transient.message };
+    const accessRefusal = readSessionArchiveAccessRefusalCode(response.status, code);
+    if (accessRefusal) return { success: false, code: accessRefusal, message: t('errors.permissionDenied') };
+    if (code === 'Session not found') return { success: false, code: 'session_not_found', message: code };
+    if (typeof code === 'string') return { success: false, code, message: code };
+    return { success: false, message: message || fallbackMessage };
 }
 
 export async function sessionArchiveWithServerScope(
@@ -116,7 +127,7 @@ export async function sessionArchiveWithServerScope(
                 throwIfAborted(signal);
                 if (request.response.success) await applyArchivedAtToLocalSession(request.address, request.response.archivedAt ?? null);
                 return request.response;
-            } finally { await request.release(); }
+            } finally { await releaseCompletedServerRequest(request); }
         });
     } catch (error) {
         if (error instanceof SessionArchiveTimeoutError) return { success: false, code: 'session_archive_timeout' };
@@ -126,10 +137,11 @@ export async function sessionArchiveWithServerScope(
 
 export async function sessionUnarchiveWithServerScope(
     sessionId: string,
-    opts?: Readonly<{ serverId?: string | null; authority?: Pick<ServerAccountRequestAuthority, 'scope' | 'request'> }>,
+    opts?: Readonly<{ serverId?: string | null; authority?: Pick<ServerAccountRequestAuthority, 'scope' | 'request'>; signal?: AbortSignal }>,
 ): Promise<SessionArchiveResponse> {
     try {
-        const request = await archiveRequestWithContext({ sessionId, serverId: opts?.serverId ?? null, authority: opts?.authority, action: 'unarchive' });
+        const request = await archiveRequestWithContext({ sessionId, serverId: opts?.serverId ?? null, authority: opts?.authority,
+            action: 'unarchive', signal: opts?.signal });
         try {
             const { response } = request;
             if (!response.ok) return await readArchiveFailure(response, 'Failed to unarchive session');
@@ -137,7 +149,7 @@ export async function sessionUnarchiveWithServerScope(
             await applyArchivedAtToLocalSession(request.address, null);
             return { success: true, archivedAt: null };
         } finally {
-            await request.release();
+            await releaseCompletedServerRequest(request);
         }
     } catch (error) {
         return { success: false, message: error instanceof Error ? error.message : 'Unknown error' };

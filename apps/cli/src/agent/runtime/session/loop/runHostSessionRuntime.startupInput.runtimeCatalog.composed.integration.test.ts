@@ -1,5 +1,13 @@
-import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol';
+import { createModelIntentMetadataCasCandidate } from '@happier-dev/agents/session/state/metadataWriters';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
+import { withSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import { SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 
@@ -9,14 +17,23 @@ import { createDeferred } from '@/testkit/async/deferred';
 import { createNativeAgentRuntimeSessionPlan } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
 import { createExternalContributionFixtures, createLease, createSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit';
 import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { prepareSessionRunnerRestartAdmission } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
+import type { SessionModelTransitionProviderTargetAuthorizer } from '@/providers/sessions/authorizeSessionModelTransitionTarget';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { providerBrokerApplicationFailureBody } from '@/providers/broker/providerBrokerApplicationFailure';
+import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { runHostSessionRuntime } from './runHostSessionRuntime';
 
 let home: Awaited<ReturnType<typeof createProtectedFirstInputHomeHarness>>;
 beforeAll(async () => { home = await createProtectedFirstInputHomeHarness(); }, 120_000);
 afterAll(async () => { await home?.close(); });
 afterEach(() => { resetActiveAccountSettingsSnapshotForTests(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+const sharedReconnect = CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired;
 
 it.each([
     { attached: false, blank: false },
@@ -25,7 +42,11 @@ it.each([
     { attached: true, blank: true },
     // The person has to change something first, so the message is refused for that reason.
     { attached: true, blank: false, code: 'agent_tool_list_unsupported' },
-])('preserves custody after native-open failure (attached=$attached, blank=$blank, code=$code)', async ({ attached, blank, code = 'agent_startup_rpc_rejected' }) => {
+    { attached: true, blank: false, code: sharedReconnect },
+    { attached: true, blank: false, code: 'provider_endpoint_unreachable', observeFreshOpen: true },
+    { attached: true, blank: false, code: 'codex_continuation_unreachable', openCode: 'first-send' },
+    { attached: true, blank: false, code: 'codex_continuation_unreachable', openCode: 'already-pending' },
+])('preserves custody after native-open failure (attached=$attached, blank=$blank, code=$code, openCode=$openCode, observeFreshOpen=$observeFreshOpen)', async ({ attached, blank, code = 'agent_startup_rpc_rejected', openCode, observeFreshOpen }) => {
     const text = 'Retain the original first request\nincluding SECOND LINE';
     const fixture = await home.createSession(text, { enqueueImmediately: false, metadata: {
         mcpSelectionV1: { v: 1, managedServersEnabled: false, forceIncludeServerIds: [], forceExcludeServerIds: [] },
@@ -44,15 +65,69 @@ it.each([
         code, severity: 'error', message: 'The native Agent could not start',
     } });
     const agentId = 'acme-startup-original';
+    const backendTarget = { kind: 'backend', backendId: agentId } as const;
+    const model = { agentTargetKey: `backend:${agentId}`, modelId: 'shared-model' } as const;
+    const modelSelection = { v: 1, updatedAt: 1, ref: { ...model, providerConnectionId: null } } as const;
+    const binding = { v: 1, slot: { kind: 'provider_model' }, teamId: 'lender-team', resourceId: 'borrowed-model-resource',
+        expectedResourceRevision: 7, deliveryMode: 'brokered', providerModelSelection: model } as const;
+    const shared = code === sharedReconnect;
+    const providerSessionId = 'missing-opencode-session';
+    const providerRequests: string[] = [];
+    const pendingAtRefusal: Awaited<ReturnType<typeof fixture.readPending>> = [];
+    if (openCode === 'already-pending') await fixture.enqueueFirstInput();
     const plan = await createNativeAgentRuntimeSessionPlan({
         ...createExternalContributionFixtures(agentId), lease: createLease(agentId), createSessionHostServiceOwners,
-        sessionInput: buildPluginSessionBindingInput({ credentials, directory: fixture.metadata.path }),
-        runtime: { sessions: { open: async () => { openEntered.resolve(); await rejectOpen.promise; throw failure; } } },
+        sessionInput: buildPluginSessionBindingInput({ credentials, directory: fixture.metadata.path,
+            ...(openCode ? { resume: providerSessionId } : {}),
+            ...(shared ? { backendTarget, modelSelection, teamCredentialBindings: [binding] } : {}) }),
+        ...(shared ? { prepareTeamCredentialProviderBinding: async ({ resourceId }) => {
+            // Supply the runner's trusted daemon API refusal. The runtime and Home own the startup and Pending writes.
+            expect(resourceId).toBe(binding.resourceId);
+            openEntered.resolve();
+            await rejectOpen.promise;
+            const refusal = new SessionTeamCredentialLaunchUnavailableError(sharedReconnect, 'binding');
+            throw Object.assign(refusal, createProviderErrorV1(sharedReconnect, { connectionId: resourceId }), {
+                details: { ...refusal.details, ...providerBrokerApplicationFailureBody({ ok: false, reasonCode: sharedReconnect }, resourceId) },
+            });
+        } } : {}),
+        ...(openCode || observeFreshOpen ? { attestSessionOpen: async ({ phase }) => {
+            if (phase === 'refused') pendingAtRefusal.push(...await fixture.readPending());
+        } } : {}),
+        runtime: { sessions: { open: async (request, context) => {
+            if (shared) throw new Error('The model refused before native open');
+            if (!openCode) {
+                openEntered.resolve();
+                await rejectOpen.promise;
+                throw failure;
+            }
+            const [{ createOpenCodeServerRuntimeAssembly }, { createContextFixture }] = await Promise.all([
+                import('../../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly'),
+                import('../../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.managedServices.testkit'),
+            ]);
+            const ctx = createContextFixture({ managedServerBaseUrl: 'http://127.0.0.1:49213',
+                managedServerRequest: async input => {
+                    const path = input.pathAndQuery.split('?')[0];
+                    providerRequests.push(path);
+                    if (path === `/session/${providerSessionId}`) {
+                        openEntered.resolve();
+                        await rejectOpen.promise;
+                        return { ok: false, status: 404, statusText: 'Not Found', headers: { 'content-type': 'application/json' },
+                            body: new Response(JSON.stringify({ name: 'NotFoundError',
+                                data: { message: `Session not found: ${providerSessionId}` } })).body };
+                    }
+                    return { ok: true, status: 200, headers: { 'content-type': 'application/json' },
+                        body: new Response(JSON.stringify(path === '/agent' ? [{ name: 'build', mode: 'primary' }] : {})).body };
+                } });
+            return (await createOpenCodeServerRuntimeAssembly({ ctx, directory: request.cwd, happierSessionId: request.sessionId,
+                request, endpoint: { mode: 'managed-spawn' }, modes: context.session.services.modes,
+                models: context.session.services.models })).runtime;
+        } } },
     });
     const api = await ApiClient.create(credentials);
     let stop: (() => Promise<void>) | undefined;
     const running = runHostSessionRuntime({ credentials, directory: fixture.metadata.path,
         startedBy: 'daemon', existingSessionId: fixture.sessionId,
+        ...(shared ? { backendTarget, modelSelection } : {}),
         accountSettingsContext: { ...snapshot, whenRefreshed: null } }, {
         ...plan.config, flavor: 'qwen', policyAgentId: 'qwen', backendDisplayName: 'Test Agent',
         providerName: 'Test Agent', uiLogPrefix: '[startup first input]', waitingForCommandLabel: 'Test Agent', agentMessageType: 'qwen',
@@ -73,9 +148,38 @@ it.each([
         await Promise.race([openEntered.promise, outcome.then(error => { throw error ?? new Error('Host ended before native open'); })]);
         // A failed runner serves input already in Home custody. An empty queue
         // lets it retire, so enqueue before releasing the native open boundary.
-        if (!blank) await fixture.enqueueFirstInput();
+        if (!blank && openCode !== 'already-pending') await fixture.enqueueFirstInput();
         rejectOpen.resolve();
+        if (openCode) {
+            expect(await outcome).toMatchObject({ code });
+            expect(pendingAtRefusal).toMatchObject([{ localId: fixture.localId, deliveryState: 'blocked',
+                deliveryBlockedReason: 'provider_rejected_before_acceptance' }]);
+            expect(providerRequests.filter(path => path.startsWith(`/session/${providerSessionId}`))).toEqual([`/session/${providerSessionId}`]);
+            expect(await fixture.withdrawFirstInput(SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1)).toMatchObject({ ok: true, outcome: 'removed' });
+            expect(await fixture.readPending()).toEqual([]);
+            expect(await fixture.readTranscript()).toEqual(expect.arrayContaining([
+                expect.objectContaining({ localId: fixture.localId,
+                    deliveryResolution: { notDelivered: { reason: SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1 } } }),
+            ]));
+            return;
+        }
+        if (shared) {
+            expect(await outcome).toMatchObject({ code: sharedReconnect });
+            const pending = await fixture.readPending();
+            expect(pending).toMatchObject([{ localId: fixture.localId, deliveryState: 'blocked',
+                deliveryBlockedReason: 'provider_rejected_before_acceptance',
+                deliveryFailure: { code: teamCredentialRefusalCodeV1(sharedReconnect) },
+            }]);
+            expect(pending[0]?.deliveryFailure).not.toHaveProperty('teamCredential');
+            expect(JSON.stringify(pending[0]?.deliveryFailure)).not.toContain(binding.resourceId);
+            return;
+        }
         expect(await outcome).toMatchObject({ diagnostic: { code, severity: 'error' } });
+        if (observeFreshOpen) {
+            expect(pendingAtRefusal).toMatchObject([{ localId: fixture.localId, deliveryState: 'blocked',
+                deliveryBlockedReason: 'provider_unavailable_before_acceptance',
+                content: { t: 'plain', v: { content: { type: 'text', text } } } }]);
+        }
         if (blank) {
             const transcript = await fixture.readTranscript();
             expect(transcript).toEqual(expect.arrayContaining([failureTranscriptMessage]));
@@ -109,3 +213,158 @@ it.each([
         await fixture.close();
     }
 });
+
+it('delivers the first Pending input on the newer native choice in order after the managed gateway startup is replaced', async () => {
+    const agentId = 'acme-gateway-while-starting';
+    const agentTargetKey = `backend:${agentId}`;
+    const purpose = { consumer: { pluginId: 'example.accounts', localId: 'gateway' }, purpose: 'inference' };
+    const gateway = { v: 2, updatedAt: 1, ref: {
+        source: 'connected_account', agentTargetKey, modelId: 'gateway-model', endpointTemplateId: 'responses', purpose,
+    } } as const;
+    const native = { v: 1, updatedAt: 2, ref: { agentTargetKey, providerConnectionId: null, modelId: 'chat-model' } } as const;
+    const fixture = await home.createSession('unused', { enqueueImmediately: false, metadata: {
+        modelSelectionIntentV2: gateway,
+        mcpSelectionV1: { v: 1, managedServersEnabled: false, forceIncludeServerIds: [], forceExcludeServerIds: [] },
+    } });
+    const first = await fixture.enqueueOwnerInput('first', undefined, withSessionMessageModelSelectionV1({}, gateway));
+    const credentials = { token: fixture.token, encryption: null };
+    const snapshot = { source: 'network' as const, settings: accountSettingsParse({}), rawSettings: {},
+        scopeKey: resolveAccountSettingsScopeKey(credentials), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
+        promptLibraryCatalog: { status: 'ready' as const, rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ revision: 1,
+            record: emptyPromptLibraryRecordV1(key) })), tombstones: [], diagnostics: [] } };
+    setActiveAccountSettingsSnapshot(snapshot);
+    const pluginRuntime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: {
+        contributes: createResolvedContributionRegistry({}),
+        pluginIds: [],
+        scopedActionRuntime: { credentials: null, actionsSettingsProvider: createActionSettingsProvider() },
+    } });
+    onTestFinished(() => pluginRuntime.dispose());
+    const materialization = { v: 1, kind: 'spawnEnv' } as const;
+    const binding = {
+        source: { kind: 'connected_account', purpose,
+            account: { service: { pluginId: 'example.accounts', localId: 'gateway-key' }, accountId: 'gateway-profile' } },
+        model: { id: gateway.ref.modelId, name: 'Gateway model' }, materialization,
+        upstream: { protocol: 'openai-responses', normalizedUrl: 'http://127.0.0.1:8000/v1', credential: 'apiKey' },
+    } as const;
+    const dispatched: Array<{ inputId: string; modelId: string }> = [];
+    const openModels: string[] = [];
+    let stop: (() => Promise<void>) | undefined;
+    let running: Promise<unknown> | undefined;
+    const plannedRestart: { release: Awaited<ReturnType<typeof prepareSessionRunnerRestartAdmission>> } = { release: null };
+    const refresh = vi.fn<NonNullable<SessionModelTransitionProviderTargetAuthorizer['refresh']>>(async (_selection, signal) => {
+        if (!signal) throw new Error('Expected the Provider refresh lifetime');
+        plannedRestart.release = await prepareSessionRunnerRestartAdmission({
+            expectedPid: process.pid,
+            signal,
+            callRpc: (request, requestSignal) => fixture.client.rpcHandlerManager.invokeLocal(
+                SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION, request, { signal: requestSignal },
+            ),
+        });
+        expect(plannedRestart.release).not.toBeNull();
+        // Substitute delivery of the process signal. The daemon acknowledges
+        // after sending it, before the retiring process necessarily observes it.
+        return 'accepted';
+    });
+    const daemonModelTransitionAuthorizer: SessionModelTransitionProviderTargetAuthorizer = Object.assign(
+        async () => { throw new Error('Expected the existing managed Provider restart path'); }, { refresh },
+    );
+    const run = async (choice: typeof gateway | typeof native) => {
+        const plan = await createNativeAgentRuntimeSessionPlan({
+            ...createExternalContributionFixtures(agentId), lease: createLease(agentId), createSessionHostServiceOwners,
+            sessionInput: buildPluginSessionBindingInput({ credentials, directory: fixture.metadata.path, startedBy: 'daemon',
+                backendTarget: { kind: 'backend', backendId: agentId }, existingSessionId: fixture.sessionId, modelSelection: choice }),
+            prepareManagedProviderBinding: async () => ({
+                handoff: { v: 1, materialization, providerBinding: binding, selection: gateway.ref },
+                environmentOverlay: [], additionalRedactionValues: [],
+                transformAgentChildLaunchEnvironment: environment => environment, cleanup: () => undefined,
+            }),
+            runtime: { sessions: { async open(request) {
+                const model = request.configuration.model.value;
+                if (!model) throw new Error('Expected an admitted model');
+                openModels.push(model);
+                let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+                let sequence = 0;
+                const emit = (event: Record<string, unknown>) => listener?.({
+                    sessionId: request.sessionId, sequence: ++sequence, emittedAtMs: sequence, ...event,
+                } as AgentSessionRuntimeEvent);
+                return {
+                    async send(input) {
+                        if (input.delivery.kind !== 'newTurn') throw new Error('Expected a new native turn');
+                        dispatched.push(...input.inputIds.map(inputId => ({ inputId, modelId: model })));
+                        const { turnId } = input.delivery;
+                        emit({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+                        emit({ kind: 'turn-start', turnId, startedBy: 'host' });
+                        queueMicrotask(() => emit({ kind: 'turn-complete', turnId }));
+                        return { status: 'admitted' };
+                    },
+                    watch(value) { listener = value; return { dispose() { listener = undefined; } }; },
+                    dispose() {},
+                };
+            } } },
+        });
+        return await runHostSessionRuntime({ credentials, directory: fixture.metadata.path,
+            startedBy: 'daemon', backendTarget: { kind: 'backend', backendId: agentId },
+            existingSessionId: fixture.sessionId, modelSelection: choice,
+            accountSettingsContext: { ...snapshot, whenRefreshed: null } }, {
+            ...plan.config, pluginRuntimeRegistryLease: pluginRuntime.lease,
+            runtimeActivityApplicability: 'not_applicable', processLifecycleOwnership: 'caller',
+            machineMetadata: { host: 'test', platform: process.platform, happyCliVersion: 'test', homeDir: fixture.metadata.path,
+                happyHomeDir: fixture.metadata.path, happyLibDir: fixture.metadata.path },
+            loadTerminalDisplay: async () => () => null, shouldRenderTerminalDisplay: () => false,
+            onRuntimeStopReady: value => { stop = value; },
+        }, {
+            initializeBackendApiContextFn: async () => ({ api: await ApiClient.create(credentials), machineId: fixture.machineId }),
+            initializeBackendRunSessionFn: async () => {
+                if (choice === gateway) {
+                    // The initial launch input already holds the Gateway admission. The owner picks native while it starts.
+                    const chooseNative = createModelIntentMetadataCasCandidate({ selection: native.ref, nowMs: () => native.updatedAt });
+                    await fixture.client.updateMetadataAsCurrentPublisher(chooseNative.update);
+                    expect(chooseNative.readState()).toMatchObject({ accepted: true, updatedAt: native.updatedAt });
+                }
+                return { session: fixture.client, reconnectionHandle: null,
+                    reportedSessionId: fixture.sessionId, attachedToExistingSession: true };
+            },
+            daemonModelTransitionAuthorizer,
+        });
+    };
+    try {
+        running = run(gateway).catch(error => error);
+        await Promise.race([
+            running.then(error => { if (error) throw error; }),
+            vi.waitFor(() => {
+                expect(refresh).toHaveBeenCalledExactlyOnceWith({
+                    selection: native.ref,
+                }, expect.any(AbortSignal));
+            }, { timeout: 5000 }),
+        ]);
+        expect(await running).toBeUndefined();
+        expect(refresh).toHaveBeenCalledExactlyOnceWith({
+            selection: native.ref,
+        }, expect.any(AbortSignal));
+        expect(await fixture.readPending()).toMatchObject([{ localId: first, status: 'queued', deliveryState: null }]);
+        expect(dispatched).toEqual([]);
+
+        await plannedRestart.release?.();
+        await fixture.restartPublisher({ retireBeforeDispatch: true });
+        const second = await fixture.enqueueOwnerInput('second', undefined, withSessionMessageModelSelectionV1({}, native));
+        const third = await fixture.enqueueOwnerInput('third', undefined, withSessionMessageModelSelectionV1({}, native));
+        stop = undefined;
+        const delivered = run(native);
+        running = delivered.catch(error => error);
+        await Promise.race([
+            delivered.then(() => { throw new Error('Replacement runner exited before delivering Pending'); }),
+            vi.waitFor(async () => {
+                expect(dispatched).toEqual([first, second, third].map(inputId => ({ inputId, modelId: native.ref.modelId })));
+                expect(await fixture.readPending()).toEqual([]);
+                const transcript = await fixture.readTranscript();
+                expect(transcript.filter(row => row.messageRole === 'user').map(row => row.localId)).toEqual([first, second, third]);
+            }, { timeout: 5000 }),
+        ]);
+        expect(openModels).toEqual([gateway.ref.modelId, native.ref.modelId]);
+    } finally {
+        await stop?.();
+        await running;
+        await plannedRestart.release?.();
+        await fixture.close();
+    }
+}, 30_000);

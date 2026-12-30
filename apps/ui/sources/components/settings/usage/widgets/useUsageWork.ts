@@ -10,7 +10,7 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 import { useMachineDisplayById } from '@/sync/store/hooks';
 import { getSessionMachineLabel, isMachineDisplayNamePending, resolveMachineDisplayNames, type MachineNameSource } from '@/utils/sessions/machineDisplayNames';
 import { formatUsageCalendarDate } from '@/sync/domains/usage/usageCalendarPresentation';
-import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
+import { projectSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
@@ -171,7 +171,7 @@ export function useUsageWorkSessionNavigation(
     usageMachinePlace(ids, selectedMachineNames), [selectedMachineNames]);
   const isSessionVisible = useSessionRecordingVisibility();
   // Every Session of the reading is named from what is open; only the drawn rows ask for their content (below).
-  const titles = useSessionDisplayNameProjections(React.useMemo(() => sessionIds.map(sessionId => ({ sessionId, serverId })), [sessionIds, serverId]), sessionDisplayTitle);
+  const titles = useSessionDisplayNameProjections(React.useMemo(() => sessionIds.map(sessionId => ({ sessionId, serverId })), [sessionIds, serverId]), projectSessionDisplayTitle);
   const displaySessionLabels = React.useMemo(() => {
     const bases = sessions.map((row, index) => !isSessionVisible({ sessionId: row.sessionId, serverId }) ? t('session.untitled')
       : titles[index] ?? t('notifications.activity.defaultSessionTitle'));

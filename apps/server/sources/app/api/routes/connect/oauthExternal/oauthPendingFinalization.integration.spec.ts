@@ -9,6 +9,12 @@ vi.mock("@/app/net/outboundIdentityFetch", () => import("@/testkit/outboundFetch
 import { type ZodTypeProvider } from "fastify-type-provider-zod";
 import * as privacyKit from "privacy-kit";
 import { createHash } from "node:crypto";
+import { readdir, rm } from "node:fs/promises";
+import { join } from "node:path";
+import sharp from "sharp";
+import { resolveLightPublicFilesDir } from "@/flavors/light/files";
+import * as publicFiles from "@/storage/blob/files";
+import { logger } from "@/utils/logging/log";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { getActivePrismaRuntime } from "@/storage/prisma";
@@ -20,10 +26,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { registerExternalConnectFinalizeRoute } from "./registerExternalConnectFinalizeRoute";
 import { registerExternalAuthFinalizeRoute } from "./registerExternalAuthFinalizeRoute";
 import { registerExternalAuthFinalizeKeylessRoute } from "./registerExternalAuthFinalizeKeylessRoute";
-import { authRoutes } from "@/app/api/routes/auth/authRoutes";
-import { sessionRoutes } from "@/app/api/routes/session/sessionRoutes";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
-import { registerTeamRoutes } from "@/app/teams/registerTeamRoutes";
 import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
 import { createKeyChallengeProofSigningInputV3, KeyChallengeV2IssueResponseSchema } from "@happier-dev/protocol/auth/keyChallenge";
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, signAccountContentKeyBindingV1 } from "@happier-dev/protocol";
@@ -41,6 +44,7 @@ describe("OAuth pending finalization mutation boundary", () => {
             tempDirPrefix: "happier-oauth-finalization-",
             initAuth: true,
             initEncrypt: true,
+            initFiles: true,
         });
     }, 120_000);
     afterEach(async () => {
@@ -57,7 +61,9 @@ describe("OAuth pending finalization mutation boundary", () => {
         await db.team.deleteMany();
         await db.repeatKey.deleteMany();
         await db.session.deleteMany();
+        await db.uploadedFile.deleteMany();
         await deleteAccountFixtures();
+        await rm(join(resolveLightPublicFilesDir(process.env), "public", "users"), { recursive: true, force: true });
     });
     afterAll(async () => { await harness?.close(); });
 
@@ -75,6 +81,7 @@ describe("OAuth pending finalization mutation boundary", () => {
             omitUsername?: boolean;
             manualUsername?: boolean;
             freshKeyed?: boolean;
+            tokenEpoch?: number;
         }> = {},
     ) {
         const providerId = options.providerId ?? "github";
@@ -174,7 +181,7 @@ describe("OAuth pending finalization mutation boundary", () => {
             request.userId = account.id;
             request.authAuthority = "present_user";
             request.authTokenKind = "account";
-            request.authTokenEpoch = 0;
+            request.authTokenEpoch = options.tokenEpoch ?? 0;
             request.authTokenAuthenticationEvidence = options.initiatingEvidence;
         });
         if (mode === "connect") registerExternalConnectFinalizeRoute(app);
@@ -183,7 +190,7 @@ describe("OAuth pending finalization mutation boundary", () => {
         apps.push(app);
         await app.ready();
         if (options.freshKeyed) await db.account.delete({ where: { id: account.id } });
-        const submit = async () => app.inject({ method: "POST",
+        const submit = async (resetConfirmation?: "preview" | number) => app.inject({ method: "POST",
             url: mode === "connect"
                 ? `/v1/connect/external/${providerId}/finalize`
                 : mode === "keyed"
@@ -194,9 +201,10 @@ describe("OAuth pending finalization mutation boundary", () => {
                 ...(options.omitUsername ? {} : { username: options.username ?? "octocat" }),
                 ...(mode === "connect" ? {} : { proof }),
                 ...(options.providerReset ? { reset: true } : {}),
+                ...(resetConfirmation === undefined ? {} : { resetConfirmation }),
                 ...(mode === "keyed" ? await signExternalOAuthFinalize({ providerId, pending, signingKeyPair: keyPair,
                     ...(options.omitUsername ? {} : { username: options.username ?? "octocat" }),
-                    ...(options.providerReset ? { reset: true as const } : {}) }) : {}),
+                    ...(options.providerReset ? { reset: true as const } : {}), resetConfirmation }) : {}),
             },
         });
         return { account, pending, submit };
@@ -292,8 +300,19 @@ describe("OAuth pending finalization mutation boundary", () => {
         await expect(db.repeatKey.findUnique({ where: { key: pending } })).resolves.toBeNull();
     });
 
-    it.each(["connect", "keyed"] as const)("allows only one concurrent use of a %s pending proof", async (mode) => {
-        const { pending, submit } = await fixture(mode);
+    async function listAvatarFiles(): Promise<string[]> {
+        const files = await readdir(resolveLightPublicFilesDir(process.env), { recursive: true, withFileTypes: true });
+        return files.filter((entry) => entry.isFile() && entry.name.startsWith("avatar"))
+            .map((entry) => join(entry.parentPath, entry.name));
+    }
+
+    function createAvatarPng() {
+        return sharp({ create: { width: 2, height: 2, channels: 3, background: "#336699" } }).png().toBuffer();
+    }
+
+    it.each(["connect", "keyed", "keyless"] as const)("keeps only the committed avatar after duplicate %s finalization", async (mode) => {
+        const { pending, submit } = await fixture(mode, { freshKeyless: mode === "keyless" });
+        const png = await createAvatarPng();
         let arrivals = 0;
         let release!: () => void;
         const bothArrived = new Promise<void>((resolve) => { release = resolve; });
@@ -303,12 +322,53 @@ describe("OAuth pending finalization mutation boundary", () => {
             arrivals += 1;
             if (arrivals === 2) release();
             await bothArrived;
-            return new Response(null, { status: 404 });
+            return new Response(png, { headers: { "content-type": "image/png" } });
         });
         const responses = await Promise.all([submit(), submit()]);
-        expect(responses.map((response) => response.statusCode).sort()).toEqual([200, 400]);
+        expect(responses.map((response) => response.statusCode).sort(), responses.map((response) => response.statusCode === 200 ? "success" : response.body).join("\n")).toEqual([200, 400]);
+        expect(responses.find((response) => response.statusCode === 400)?.json()).toEqual({ error: "invalid-pending" });
+        const identity = await db.accountIdentity.findFirstOrThrow();
         expect(await db.accountIdentity.count()).toBe(1);
         expect(await db.repeatKey.findUnique({ where: { key: pending } })).toBeNull();
+        const avatar = await db.uploadedFile.findFirstOrThrow({ where: { accountId: identity.accountId } });
+        expect(await db.uploadedFile.count()).toBe(1);
+        expect(await listAvatarFiles()).toEqual([join(resolveLightPublicFilesDir(process.env), avatar.path)]);
+    });
+
+    it("discards the prepared avatar when credential replacement rolls back the identity link", async () => {
+        const { account, pending, submit } = await fixture("connect", { tokenEpoch: 1 });
+        const png = await createAvatarPng();
+        vi.stubGlobal("fetch", async () => new Response(png, { headers: { "content-type": "image/png" } }));
+
+        const response = await submit();
+
+        expect(response.statusCode, response.body).toBe(401);
+        expect(response.json()).toEqual({ error: "Invalid token" });
+        expect(await db.accountIdentity.count()).toBe(0);
+        expect(await db.uploadedFile.count()).toBe(0);
+        expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { avatar: true } })).toEqual({ avatar: null });
+        expect(await db.repeatKey.findUnique({ where: { key: pending } })).not.toBeNull();
+        expect(await listAvatarFiles()).toEqual([]);
+    });
+
+    it("preserves the original credential refusal when file cleanup is unavailable", async () => {
+        const { submit } = await fixture("connect", { tokenEpoch: 1 });
+        const png = await createAvatarPng();
+        vi.stubGlobal("fetch", async () => new Response(png, { headers: { "content-type": "image/png" } }));
+        const removeBlob = vi.spyOn(publicFiles, "deletePublicFile").mockRejectedValue(new Error("storage unavailable"));
+        const warn = vi.spyOn(logger, "warn");
+        try {
+            const response = await submit();
+
+            expect(response.statusCode, response.body).toBe(401);
+            expect(response.json()).toEqual({ error: "Invalid token" });
+            expect(await db.uploadedFile.count()).toBe(0);
+            expect(await listAvatarFiles()).toHaveLength(1);
+            expect(warn.mock.calls.some(([entry]) => (entry as { module?: string })?.module === "account-avatar")).toBe(true);
+        } finally {
+            removeBlob.mockRestore();
+            warn.mockRestore();
+        }
     });
 
     it("publishes provider replacement to each remaining Home administrator exactly once", async () => {
@@ -344,6 +404,21 @@ describe("OAuth pending finalization mutation boundary", () => {
             cursor: expect.any(Number),
             hint: { homeGovernance: { v: 1, facet: "roster", sessionVisibilityChangedAtCursor: null } },
         });
+    });
+
+    it("keeps the verified provider return usable while reset confirmation is open", async () => {
+        const { account, pending, submit } = await fixture("keyed", { providerReset: true });
+        vi.stubGlobal("fetch", async () => new Response(null, { status: 404 }));
+
+        const preview = await submit("preview");
+        expect(preview.statusCode, preview.body).toBe(409);
+        expect(preview.json()).toEqual({ error: "provider_reset_confirmation_required", teamArtifactCustodyLossCount: 0 });
+        expect(await db.repeatKey.findUnique({ where: { key: pending } })).not.toBeNull();
+        expect(await db.accountIdentity.findFirst({ where: { accountId: account.id } })).not.toBeNull();
+
+        const confirmed = await submit(0);
+        expect(confirmed.statusCode, confirmed.body).toBe(200);
+        expect(await db.repeatKey.findUnique({ where: { key: pending } })).toBeNull();
     });
 
     it("refuses a provider reset of a suspended Account after complete proof", async () => {
@@ -691,9 +766,9 @@ describe("OAuth pending finalization mutation boundary", () => {
         const home = Fastify().withTypeProvider<ZodTypeProvider>();
         enableSchemaValidation(home);
         enableAuthentication(home);
-        authRoutes(home);
-        registerTeamRoutes(home);
-        sessionRoutes(home);
+        (await import("@/app/api/routes/auth/authRoutes")).authRoutes(home);
+        (await import("@/app/teams/registerTeamRoutes")).registerTeamRoutes(home);
+        (await import("@/app/api/routes/session/sessionRoutes")).sessionRoutes(home);
         apps.push(home);
         const signInWithKey = async (replaces?: string) => {
             const issued = await home.inject({ method: "POST", url: "/v1/auth/challenge", payload: { expectedAccountId: account.id } });

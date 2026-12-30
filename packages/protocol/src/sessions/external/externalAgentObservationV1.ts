@@ -375,7 +375,7 @@ export function attachExternalAgentObservationTargetV1(
 ): ExternalAgentObservationEvidenceV1[] {
   const parsedTarget = ExternalAgentObservationTargetV1Schema.parse(target);
   return facts.map((fact) => ExternalAgentObservationEvidenceV1Schema.parse({
-    ...ExternalAgentObservationLeafFactV1Schema.parse(fact),
+    ...fact,
     target: parsedTarget,
   }));
 }

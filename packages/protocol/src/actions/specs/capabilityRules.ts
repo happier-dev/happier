@@ -33,10 +33,13 @@ export const SkillsRulesSetOutputV1Schema = lazyZodSchema(() => z.union([
     revision: z.number().check(z.int(), z.nonnegative()) }),
   z.strictObject({ ok: z.literal(false), code: z.enum(['not_found', 'conflict', 'catalog_unavailable', 'replace_needs_one_item']) }),
 ]));
+const rulesCliScope = lazyZodSchema(() => z.strictObject({
+  everywhere: z.optional(z.boolean()), machine: z.optional(identity), project: z.optional(identity), folder: z.optional(identity),
+  agent: z.optional(identity),
+}));
 const rulesCliInput = lazyZodSchema(() => z.strictObject({
   names: z.optional(z.array(identity)), itemIds: z.optional(z.array(identity)),
-  everywhere: z.optional(z.boolean()), machine: z.optional(identity), project: z.optional(identity), folder: z.optional(identity),
-  agent: z.optional(identity), rules: z.optional(z.array(ReachRuleDraftV1Schema)),
+  ...rulesCliScope.shape, rules: z.optional(z.array(ReachRuleDraftV1Schema)),
 }));
 
 /** Friendly argv reshaping only; name lookup and mutation belong to the catalog Action. */
@@ -45,6 +48,9 @@ function bindRulesCliInput(value: unknown, context: ActionCliBindContext, idFiel
   const items = [...(input.names ?? []).map(name => ({ name })), ...(input.itemIds ?? []).map(id => ({ [idField]: id }))];
   const leaf = context.commandPath?.at(-1);
   if (leaf === 'rules' || leaf === 'set') {
+    if (Object.entries(input).some(([key, value]) => Object.hasOwn(rulesCliScope.shape, key) && value !== undefined)) {
+      throw new Error('Replacement rules do not accept scope flags. Use on, off or inherit to change one scope.');
+    }
     if (input.rules === undefined) throw new Error('Supply the replacement rules with --rules-json.');
     return { items, change: { kind: 'replace', rules: input.rules } };
   }
@@ -65,9 +71,11 @@ export function createCapabilityRulesActionSpecV1<TId extends ActionId, TInput e
   id: TId; title: string; description: string; itemKind: 'mcp' | 'skills'; idField: 'serverId' | 'skillId';
   inputSchema: TInput; outputSchema: TOutput;
 }>): PreNormalizedActionSpec & Readonly<{ id: TId; inputSchema: TInput; outputSchema: TOutput }> {
+  const excludedInputPaths = Object.keys(rulesCliScope.shape);
   const commands = [
-    { path: [input.itemKind, 'rules', 'set'], visibility: 'canonical' as const },
-    ...(['on', 'off', 'inherit', 'rules'] as const).map(leaf => ({
+    { path: [input.itemKind, 'rules', 'set'], visibility: 'canonical' as const, excludedInputPaths },
+    { path: [input.itemKind, 'rules'], variadicPositional: 'names', visibility: 'canonical' as const, excludedInputPaths },
+    ...(['on', 'off', 'inherit'] as const).map(leaf => ({
       path: [input.itemKind, leaf], variadicPositional: 'names', visibility: 'canonical' as const,
     })),
     ...(input.itemKind === 'mcp' ? (['bind', 'unbind'] as const).map(leaf => ({

@@ -16,6 +16,7 @@ import { writeSessionTeamCredentialBindingsInTx, stampSessionTeamCredentialNativ
     submitSessionTeamCredentialNativeDeliveryInTx, completeSessionTeamCredentialNativeDeliveryInTx,
     readQualifiedSessionTeamCredentialNativeDeliveriesForManagedMachineInTx } from '@/app/teams/credentials/sessionBinding';
 import { sourceKeyForSessionFollowSourceV1 } from '@/app/session/follow/sessionFollowSourceIdentity';
+import { createAuthenticatedFakeSocket } from '@/app/api/testkit/socketHarness';
 import { eventRouter as accountChangeEventRouter } from '@/app/events/connectionEventRouter';
 import { ACCOUNT_WORKFLOW_FOLLOW_RECEIVERS_CHANGE_ENTITY_ID } from '@happier-dev/protocol/sessions/follow/accountActivityDeliveryPresenceV1';
 import {
@@ -32,6 +33,7 @@ vi.mock("@/app/events/eventRouter", async () => {
         ...actual,
         eventRouter: {
             ...actual.eventRouter,
+            emitSessionBroadcast: actual.eventRouter.emitSessionBroadcast.bind(actual.eventRouter),
             emitUpdate,
             announceSessionInputReplyChange: vi.fn(),
         },
@@ -178,7 +180,7 @@ describe("deleteOwnedSession stored-content compatibility (SQLite)", () => {
         })).toEqual([{
             kind: "session",
             entityId: "layout-1",
-            hint: { v: 1, lifecycle: "deleted" },
+            hint: { v: 2, lifecycle: "deleted" },
         }]);
         expect(emitUpdate).toHaveBeenCalled();
     });
@@ -353,6 +355,60 @@ describe("deleteOwnedSession stored-content compatibility (SQLite)", () => {
             entityId: "follow-destination-survives",
         } } })).not.toBeNull();
     });
+
+    it.each(['delete', 'erase', 'remove cloud copy'] as const)(
+        "invalidates an open Session following an attached Run on %s",
+        async operation => {
+            const sourceSessionId = 'run-parent';
+            const destinationSessionId = 'run-follower';
+            await db.account.create({ data: { id: 'collaborator' } });
+            await db.session.createMany({ data: [
+                { id: sourceSessionId, tag: sourceSessionId, accountId: 'owner', metadata: '{}', metadataLayoutVersion: 1 },
+                { id: destinationSessionId, tag: destinationSessionId, accountId: 'collaborator', metadata: '{}', metadataLayoutVersion: 1, active: true },
+            ] });
+            const source = { kind: 'execution_run', sessionId: sourceSessionId, runId: 'attached-run' } as const;
+            await db.sessionFollowEdge.create({ data: {
+                sourceKey: sourceKeyForSessionFollowSourceV1(source),
+                sourceExecutionRunSessionId: sourceSessionId,
+                sourceExecutionRunId: source.runId,
+                destinationSessionId,
+                policyJson: '{"preset":"quiet"}',
+            } });
+
+            const socket = createAuthenticatedFakeSocket();
+            const connection = { connectionType: 'user-scoped', userId: 'collaborator',
+                socket: socket as unknown as import('socket.io').Socket } as const;
+            accountChangeEventRouter.addConnection(connection.userId, connection);
+            try {
+                const { deleteOwnedSession, deleteRetiredAccountSessionsInTx } = await import('./deleteOwnedSession');
+                if (operation === 'delete') {
+                    await expect(deleteOwnedSession({ sessionId: sourceSessionId, ownerAccountId: 'owner', reason: 'user_request' }))
+                        .resolves.toEqual({ ok: true });
+                } else if (operation === 'erase') {
+                    await inTx(tx => deleteRetiredAccountSessionsInTx(tx, {
+                        accountId: 'owner', sessionIds: [sourceSessionId], scopedLifecycleSessionIds: [],
+                    }));
+                } else {
+                    const { removeSessionCloudCopyInTx } = await import('./removeSessionCloudCopyInTx');
+                    await expect(inTx(tx => removeSessionCloudCopyInTx(tx, {
+                        sessionId: sourceSessionId, eligible: { id: sourceSessionId }, now: new Date(),
+                    }))).resolves.toBe(true);
+                }
+
+                await expect(db.sessionFollowEdge.count({ where: { destinationSessionId } }))
+                    .resolves.toBe(operation === 'remove cloud copy' ? 1 : 0);
+                await expect(db.accountChange.findUnique({ where: { accountId_kind_entityId: {
+                    accountId: 'collaborator', kind: 'session', entityId: destinationSessionId,
+                } } })).resolves.not.toBeNull();
+                await vi.waitFor(() => expect(socket.emit).toHaveBeenCalledWith(
+                    'session',
+                    expect.objectContaining({ body: { t: 'session-changed', sessionId: destinationSessionId } }),
+                ));
+            } finally {
+                accountChangeEventRouter.removeConnection(connection.userId, connection);
+            }
+        },
+    );
 
     it("rolls the durable deletion hint back when the physical delete loses its condition", async () => {
         await db.session.create({

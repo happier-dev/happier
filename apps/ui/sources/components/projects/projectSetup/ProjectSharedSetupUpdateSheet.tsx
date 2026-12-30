@@ -10,6 +10,10 @@ import {
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { ProjectManifestV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 
+import type { ProjectSharedSetupChangeV1 } from '@happier-dev/protocol/projects/projectSetupChangeV1';
+
+import { presentLockedArtifact, type LockedArtifactPresentation } from '@/components/artifacts/presentLockedArtifact';
+import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { Modal } from '@/modal';
 import type { CustomModalChromeCardConfig, CustomModalInjectedProps } from '@/modal/types';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
@@ -27,6 +31,7 @@ import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/u
 import { useNavigateToProjectOpen } from '@/components/projects/activation/projectOpenPresentation';
 import { seedAndOpenProjectDraft } from '@/components/projects/activation/projectOpenDraftSeed';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 
 import {
@@ -41,6 +46,7 @@ import type {
   ProjectSharedSetupUpdateDecisionResult,
   ProjectSharedSetupUpdateRequest,
 } from './projectSetupConsentDecision';
+import { describeProjectRunRefusal } from './projectScriptPresentation';
 import { useProjectSharedSetupReview } from './useProjectSharedSetupReview';
 import { useProjectSetupRow } from './useProjectSetupRow';
 import type { ProjectSharedSetupReviewSnapshot } from './projectSharedSetupReview';
@@ -155,7 +161,7 @@ function ProjectSharedSetupUpdateBody(
   const changed = snapshot?.kind === 'ready' && snapshot.change.kind === 'changed';
   useModalCardChrome(props.setChrome, React.useMemo(() => sharedSetupUpdateChrome(props.sourceName, changed, props.pending),
     [props.sourceName, changed, props.pending]));
-  const { decide, onClose, binding, sourceId, workspace } = props;
+  const { decide, onClose, binding, sourceId, workspace, machineName } = props;
   const navigateToOpen = useNavigateToProjectOpen();
   const changeTarget = () => {
     fireAndForget(seedAndOpenProjectDraft({
@@ -180,8 +186,19 @@ function ProjectSharedSetupUpdateBody(
         return;
       }
       onClose();
+      if (result.kind === 'acceptedConsentUnavailable') {
+        const { serverId, projectKey } = request.projectRef;
+        publishPresentationNotice({
+          key: `project-setup-prepare:${serverId}:${projectKey}`,
+          severity: 'warning',
+          message: describeProjectRunRefusal({ errorCode: result.code }, machineName, t('errors.errorWithCode', {
+            message: t('projects.scripts.run.refused'), code: result.code,
+          })),
+          code: result.code,
+        });
+      }
     },
-    [decide, onClose, request],
+    [decide, machineName, onClose, request],
   );
   return (
     <ProjectSharedSetupUpdateView
@@ -216,6 +233,14 @@ function FirstUseEnvironmentBindings(props: Readonly<{
 }>) {
   const controller = useProjectEnvironmentBindings(props.workspace, props.binding, props.client, props.signal);
   return <ProjectEnvironmentBindings testID="project-shared-setup-update.environment" manifest={props.manifest} controller={controller} />;
+}
+
+/** A setup that waits for its key reads like every other shared item; a damaged one has no such words. */
+function presentLockedSharedSetup(change: Extract<ProjectSharedSetupChangeV1, { kind: 'upstreamUnavailable' }>): LockedArtifactPresentation | null {
+  const cause = change.failureCause;
+  const reason = cause && 'nativeErrorReason' in cause && cause.nativeErrorReason === 'key_not_held' ? 'key_not_held'
+    : change.code === 'recipient_key_unavailable' ? 'plain_account' : null;
+  return reason ? presentLockedArtifact({ availability: { kind: 'locked', reason }, access: 'view' }) : null;
 }
 
 /** What the update sheet shows for one review state; the specimen mounts it with fixture reviews. */
@@ -270,12 +295,13 @@ export function ProjectSharedSetupUpdateView(props: Readonly<{
     snapshot.kind === 'unavailable' ||
     change?.kind === 'upstreamUnavailable'
   ) {
+    const locked = change?.kind === 'upstreamUnavailable' ? presentLockedSharedSetup(change) : null;
     content = (
       <AttentionBanner
         testID="project-shared-setup-update.unreadable"
         tone="warning"
-        title={t('projects.scripts.sharedUpdate.unreadable')}
-        description={props.pending ? undefined : t('projects.scripts.sharedUpdate.keepsReviewed')}
+        title={locked?.title ?? t('projects.scripts.sharedUpdate.unreadable')}
+        description={[locked?.body, props.pending ? undefined : t('projects.scripts.sharedUpdate.keepsReviewed')].filter(Boolean).join(' ') || undefined}
         action={{
           label: t('common.retry'),
           onPress: props.onRetry,
@@ -456,6 +482,8 @@ function changeTitle(entry: ProjectSharedSetupChangeRowV1): string {
       return t('projects.scripts.setup.tools');
     case 'input':
       return t('projects.scripts.sharedUpdate.inputs');
+    case 'memory':
+      return t('projects.scripts.sharedUpdate.workspaceMemory');
     case 'tool':
       return t('projects.scripts.sharedUpdate.devcontainer');
     case 'env':
@@ -471,6 +499,14 @@ function changeTitle(entry: ProjectSharedSetupChangeRowV1): string {
 
 /** The row's second line: the command (mono) when the entry runs one, else the change in words. */
 function changeDetail(entry: ProjectSharedSetupChangeRowV1): Readonly<{ text: string; command: boolean }> {
+  if (entry.entry === 'memory') {
+    const format = (bytes: number) => t('projects.scripts.editor.needsAbout', {
+      size: formatAppDataBytes(bytes, { kind: 'memory' }),
+    });
+    const text = entry.op === 'changed' ? `${format(entry.before)} → ${format(entry.after)}`
+      : format(entry.op === 'added' ? entry.after : entry.before);
+    return { text, command: false };
+  }
   const before = entry.op === 'added' ? null : commandText(entry.before);
   const after = entry.op === 'removed' ? null : commandText(entry.after);
   if (entry.op === 'changed')

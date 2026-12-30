@@ -4,7 +4,6 @@ import {
 } from '@/sync/domains/scope/serverAccountScope';
 import {
   createPersistentUiState,
-  UiStatePersistenceError,
   usePersistentUiStateValue,
 } from './persistentUiState';
 
@@ -43,13 +42,8 @@ export function rememberDeployTargetLastUsed(
   scope: ServerAccountScope,
   targetKey: string,
 ): void {
-  try {
-    deployTargetLastUsedState.set(
-      serverAccountScopeKeySuffix(scope),
-      targetKey,
-    );
-  } catch (error) {
-    if (!(error instanceof UiStatePersistenceError)) throw error;
-    console.warn('[deployments] Last-used place could not be persisted.');
-  }
+  deployTargetLastUsedState.set(
+    serverAccountScopeKeySuffix(scope),
+    targetKey,
+  );
 }

@@ -47,8 +47,11 @@ export function useDeploymentProjectChoice(input: Readonly<{ lifetime: ServerAcc
   const demandTeams = React.useCallback(() => { setTeamsDemanded(true); }, []);
   const teamsDirectory = useTeamsDirectory({
     serverIds: [serverId],
-    enabled: !fixed && newProject && selectorsVisible && (teamsDemanded || ownerId.startsWith('team:')),
+    enabled: !fixed && selectorsVisible && (teamsDemanded || newProject && ownerId.startsWith('team:')),
   });
+  // Only a Team whose settings the person manages can hold a Project they create (the Home's own rule).
+  const creatableTeams = React.useMemo(() => teamsDirectory.rows.flatMap((row) =>
+    row.address.serverId === serverId && row.team.capabilities.manageSettings ? [row.team] : []), [serverId, teamsDirectory.rows]);
   const owner = React.useMemo(() => ownerId.startsWith('team:')
     ? { kind: 'team' as const, teamId: ownerId.slice('team:'.length) }
     : { kind: 'account' as const, accountId }, [accountId, ownerId]);
@@ -76,14 +79,16 @@ export function useDeploymentProjectChoice(input: Readonly<{ lifetime: ServerAcc
     ? !newProjectName.trim() ? t('capabilities.store.appPage.nameProject') : null
     : !source ? t('capabilities.store.appPage.chooseProject') : null;
   return { selection, missing, newProject, newProjectName, setNewProject, setNewProjectName, sourceId, setSourceId,
-    ownerId, setOwnerId, demandTeams, sources, teams: teamsDirectory.rows, serverId, fixed, fixedProject,
+    ownerId, setOwnerId, demandTeams, sources, teams: teamsDirectory.rows, creatableTeams, serverId, fixed, fixedProject,
+    /** Whose Project the Environment goes in, also before a new Project has its name; null while none is chosen. */
+    owner: newProject && !fixed ? owner : source?.owner ?? null,
     resetNewProjectRequestKey };
 }
 
 export type DeploymentProjectChoiceModel = ReturnType<typeof useDeploymentProjectChoice>;
 
 /** Above this many choices a select offers search, as the Machine field does. */
-const SEARCH_FROM = 8;
+export const DEPLOYMENT_PROJECT_SEARCH_FROM = 8;
 /** The Project field's choice id for a new Project; a Source id is never this word. */
 export const DEPLOYMENT_NEW_PROJECT_CHOICE_ID = 'new';
 
@@ -136,7 +141,7 @@ export function DeploymentProjectChoiceGroups(props: Readonly<{
         testID={testIDPrefix}
         open={projectMenuOpen}
         onOpenChange={setProjectMenuOpen}
-        search={projectItems.length > SEARCH_FROM}
+        search={projectItems.length > DEPLOYMENT_PROJECT_SEARCH_FROM}
         items={projectItems}
         selectedId={selectedId}
         onSelect={(id) => {
@@ -209,7 +214,7 @@ function DeploymentProjectChoiceFields(props: Readonly<{
   const chosen = props.projectItems.find(item => item.id === props.selectedId) ?? null;
   const project = (
     <FlowSelectField key="project" testID={testIDPrefix} label={label} items={props.projectItems} selectedId={props.selectedId}
-      search={props.projectItems.length > SEARCH_FROM} readOnly={props.readOnly}
+      search={props.projectItems.length > DEPLOYMENT_PROJECT_SEARCH_FROM} readOnly={props.readOnly}
       value={chosen?.title ?? (model.sources.status === 'loading' && model.sources.rows.length === 0
         ? t('capabilities.store.appPage.projectsLoading') : t('capabilities.store.appPage.projectPlaceholder'))}
       prompt={chosen === null}

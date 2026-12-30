@@ -1,8 +1,9 @@
 import type { SurfaceAddress } from '../themeSurface.js';
 import { resolveThemeSurfaceAddress, useThemeSurfaceBinding } from '../themeSurfaceBinding.js';
-import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import {
   Platform,
+  Text,
   Pressable as ReactNativePressable,
   View,
   type StyleProp,
@@ -95,6 +96,8 @@ export type HappierPressableProps = Readonly<{
   onPressIn?: (event?: HappierGestureResponderEvent) => void;
   /** A pointer press leaves focus with its current editor/input; keyboard traversal is unchanged. */
   preserveFocusOnPress?: boolean;
+  /** The host preference for core controls outside a surface accessibility provider. */
+  reducedMotion?: boolean;
   /** Pairs with `onPressIn`: fires when the press releases or is cancelled. */
   onPressOut?: (event?: HappierGestureResponderEvent) => void;
   /** Native touch context invocation; callers retain the semantic outcome. */
@@ -116,6 +119,11 @@ export type HappierPressableProps = Readonly<{
   onFocusChange?: (focused: boolean) => void;
   /** The pointer's hover entering and leaving, from the same hover fact the chrome uses (never touch). */
   onHoverChange?: (hovered: boolean) => void;
+  /**
+   * The control stays hovered while the pointer is on a control inside it. A row that shows its actions on hover
+   * needs this: otherwise the row's hover ends on the action itself and takes it away.
+   */
+  hoverWithin?: boolean;
   disabled?: boolean;
   /**
    * The control shows a value that cannot be changed right now (a field read under its ask, `HappierField readOnly`):
@@ -176,6 +184,7 @@ export type HappierPressableProps = Readonly<{
   /** Pointer-only chart marks retain inspection without a duplicate accessible control. */
   accessible?: boolean;
   accessibilityHint?: string;
+  disabledReason?: string | undefined;
   /** The control's current value, announced by native assistive technology and RNW ARIA. */
   accessibilityValue?: Readonly<{ min?: number; max?: number; now?: number; text?: string }>;
   /** Native assistive actions, supplied by the owning domain operation. */
@@ -278,12 +287,14 @@ export function HappierPressable({
   onPress,
   onPressIn,
   preserveFocusOnPress,
+  reducedMotion: hostReducedMotion,
   onPressOut,
   onLongPress,
   onContextMenu,
   onKeyDown,
   onFocusChange,
   onHoverChange,
+  hoverWithin,
   disabled,
   readOnly,
   onDisabledPress,
@@ -305,6 +316,7 @@ export function HappierPressable({
   accessibilityLabel,
   accessible,
   accessibilityHint,
+  disabledReason,
   accessibilityValue,
   accessibilityActions,
   onAccessibilityAction,
@@ -323,11 +335,14 @@ export function HappierPressable({
   overlay,
   children,
 }: HappierPressableProps) {
-  const runPress = useOptionalPluginUiPresentationHost()?.runPress;
+  const host = useOptionalPluginUiPresentationHost();
+  const runPress = host?.runPress;
   const [pendingPress, setPendingPress] = useState(false);
   const [pressed, setPressed] = useState(false);
   const [hovered, setHovered] = useState(false);
-  const reducedMotion = useOptionalHappierUiAccessibility()?.reducedMotion ?? false;
+  const pointerWithin = useRef(false);
+  const surfaceReducedMotion = useOptionalHappierUiAccessibility()?.reducedMotion;
+  const reducedMotion = surfaceReducedMotion === true || hostReducedMotion === true;
   const [focused, setFocused] = useState(false);
   const inTabOrder = useContext(HappierControlsInTabOrderContext);
   // Web: losing focus commits after the focus move has settled. A focus-dependent overlay (a
@@ -355,10 +370,12 @@ export function HappierPressable({
   const isBusy = busy === true || pendingPress;
   const isDisabled = disabled === true || isBusy;
   // Read-only refuses everything a disabled control refuses, and also the tab stop and hover it keeps no reason for.
+  const reasonId = useId();
+  const reason = disabled === true ? disabledReason : undefined;
   const inert = isDisabled || readOnly === true;
   const readOnlyCursor = Platform.OS === 'web' && readOnly === true && !isDisabled ? HAPPIER_READ_ONLY_WEB_CURSOR_STYLE : null;
   // Disabled but explaining itself: reachable (focus, hover, press) while every action stays refused.
-  const explainsDisabled = disabled === true && !isBusy && onDisabledPress !== undefined;
+  const explainsDisabled = disabled === true && (reason !== undefined || (!isBusy && onDisabledPress !== undefined));
   // Admission may open a dialog asynchronously. Keep its opener focused so the modal owner
   // can capture it; the existing pending guard still refuses every repeated activation.
   const keepsDisabledReachable = explainsDisabled || (Platform.OS === 'web' && isBusy);
@@ -435,15 +452,21 @@ export function HappierPressable({
     contextPressRef.current = false;
 
     if (!onKeyDown?.(key, event)) {
-      // RNW does not activate tabs, switches or checkboxes with Space. Keep that press semantic
+      // RNW does not activate tabs, switches, checkboxes or radios with Space. Keep that press semantic
       // here; compound widgets that already handle it retain first refusal.
-      if (Platform.OS === 'web' && (accessibilityRole === 'tab' || accessibilityRole === 'switch' || accessibilityRole === 'checkbox') && (key === ' ' || key === 'Spacebar')) {
+      if (Platform.OS === 'web' && (accessibilityRole === 'tab' || accessibilityRole === 'switch' || accessibilityRole === 'checkbox' || accessibilityRole === 'radio') && (key === ' ' || key === 'Spacebar')) {
         candidate.preventDefault?.();
         candidate.stopPropagation?.();
         handlePress({ nativeEvent: { key } });
         return;
       }
       if (Platform.OS === 'web' && key === 'Enter') consumedKeyboardPressRef.current = null;
+      // RNW leaves Enter on a link to the browser, which only follows an element with an address.
+      if (Platform.OS === 'web' && accessibilityRole === 'link' && key === 'Enter') {
+        candidate.preventDefault?.();
+        candidate.stopPropagation?.();
+        handlePress(event as HappierGestureResponderEvent);
+      }
       return;
     }
 
@@ -541,7 +564,7 @@ export function HappierPressable({
       accessibilityLabel={accessibilityLabel}
       accessible={accessible}
       aria-hidden={accessible === false ? true : undefined}
-      accessibilityHint={accessibilityHint}
+      accessibilityHint={reason ?? accessibilityHint}
       accessibilityValue={accessibilityValue}
       // RNW ignores the native value object; project its fields from the same caller-owned value.
       aria-valuemin={accessibilityValue?.min}
@@ -574,7 +597,7 @@ export function HappierPressable({
       aria-checked={semanticChecked}
       aria-invalid={invalid || undefined}
       aria-errormessage={invalid ? errorMessageId : undefined}
-      aria-describedby={describedById}
+      aria-describedby={reason === undefined ? describedById : [describedById, reasonId].filter(Boolean).join(' ')}
       aria-expanded={expanded}
       aria-haspopup={hasPopup}
       aria-controls={controls}
@@ -607,8 +630,15 @@ export function HappierPressable({
       onKeyDown={Platform.OS === 'web' ? handleKeyDown : undefined}
       // A finger has no hover: a touch that RNW reports as a pointer entering never paints hover
       // chrome or opens a hover tooltip.
-      onHoverIn={(event: unknown) => { if (isTouchPointer(event)) return; setHovered(true); onHoverChange?.(true); }}
-      onHoverOut={() => { setHovered(false); onHoverChange?.(false); }}
+      onHoverIn={(event: unknown) => { if (isTouchPointer(event) || pointerWithin.current) return; setHovered(true); onHoverChange?.(true); }}
+      onHoverOut={() => { if (pointerWithin.current) return; setHovered(false); onHoverChange?.(false); }}
+      // React Native Web ends a control's hover when the pointer enters a control inside it; entering and leaving
+      // the element itself does not.
+      onPointerEnter={hoverWithin ? (event: unknown) => {
+        if (isTouchPointer(event) || (isDisabled && !keepsDisabledReachable)) return;
+        pointerWithin.current = true; setHovered(true); onHoverChange?.(true);
+      } : undefined}
+      onPointerLeave={hoverWithin ? () => { pointerWithin.current = false; setHovered(false); onHoverChange?.(false); } : undefined}
       onFocus={(event: unknown) => {
         if (blurCommitRef.current !== null) clearTimeout(blurCommitRef.current);
         blurCommitRef.current = null;
@@ -638,12 +668,19 @@ export function HappierPressable({
     </ReactNativePressable>
   );
 
-  if (!overlay) return pressable;
+  const explanation = reason === undefined || Platform.OS !== 'web' ? null : <>
+    <Text nativeID={reasonId} style={{ display: 'none' }}>{reason}</Text>
+    {hovered || focused ? host?.renderPassiveControlTooltip?.({
+      anchorRef: controlNodeRef, label: reason, activationKey: reason, hovered, focused,
+    }) : null}
+  </>;
+  if (!overlay) return <>{pressable}{explanation}</>;
 
   return (
     <View style={anchorStyle}>
       {pressable}
       {overlay(state)}
+      {explanation}
     </View>
   );
 }

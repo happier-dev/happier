@@ -1,10 +1,11 @@
+import { EXTERNAL_NATIVE_IMPORT_FORK_STRATEGY } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { readMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { createSessionFixture } from '@/dev/testkit';
-import { createPlainV2SessionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionCurrentProjectionRecordFixture, createPlainV2SessionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { Encryption } from '@/sync/encryption/encryption';
 import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { captureActiveServerAccountScopeLifetime, getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
@@ -939,14 +940,12 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             markSessionMaterializedMaxSeq: (targetSessionId, seq) => syncWithSocketState.markSessionMaterializedMaxSeq(targetSessionId, seq),
             onMessageGapDetected: vi.fn(),
             assumeUsers: vi.fn(async () => {}),
-            applyTodoSocketUpdates: vi.fn(async () => {}),
             invalidateMachines: vi.fn(),
             invalidateSessions: vi.fn(),
             invalidateArtifacts: vi.fn(),
             invalidateFriends: vi.fn(),
             invalidateFeed: vi.fn(),
             invalidateAutomations: vi.fn(),
-            invalidateTodos: vi.fn(),
             log: { log: vi.fn() },
             updateData: createPlainNewMessageUpdate({ sessionId, messageId: 'queued-after-delete', seq: 2 }),
         });
@@ -1194,7 +1193,8 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
 
         expect(storage.getState().settingsScope).toEqual(scope);
         expect(storage.getState().settingsVersion).toBe(7);
-        expect(storage.getState().settings.showLineNumbers).toBe(true);
+        // The change still waiting on this device is shown over the accepted document.
+        expect(storage.getState().settings.showLineNumbers).toBe(false);
         expect((sync as any).pendingSettingsScope).toEqual(scope);
         expect((sync as any).pendingSettings).toEqual({ showLineNumbers: false });
     });
@@ -1745,6 +1745,79 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         expect((sync as any).transcriptAuthorityKeyBySessionId.get(sessionId)).toBe(
             'unavailable:initial_partial_not_permitted',
         );
+    });
+
+    it('loads the original teammate sidechain from its transcript route', async () => {
+        const sessionId = 'teammate_sidechain';
+        const { sync } = await import('./sync');
+        const { deriveSessionSubagents } = await import('@/sync/domains/session/subagents/deriveSessionSubagents');
+        const { resolveSessionSubagentFullRoute } = await import('@/components/sessions/agents/navigation/resolveSessionSubagentFullRoute');
+        const { resolveToolTranscriptSidechainId } = await import('@/components/tools/shell/views/resolveToolTranscriptSidechainId');
+        const { useMessage, useResolvedSessionMessageRouteId } = await import('@/sync/store/hooks');
+        const { createElement } = await import('react');
+        const { act } = await import('react-test-renderer');
+        const { renderHook } = await import('@/dev/testkit');
+        const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
+        const { useSessionTranscriptSource } = await import('@/components/sessions/transcript/source/SessionTranscriptSourceContext');
+
+        installPlainRetirementEncryption(sync);
+        const internals = sync as unknown as Pick<UnlistedSessionSyncState, 'activeServerSessionIds'>;
+        const previousSessionIds = internals.activeServerSessionIds;
+        internals.activeServerSessionIds = new Set([sessionId]);
+        onTestFinished(() => { internals.activeServerSessionIds = previousSessionIds; });
+        const session = createSessionFixture({ id: sessionId, serverId: getActiveServerSnapshot().serverId,
+            encryptionMode: 'plain', metadata: { path: '/project', host: 'test', flavor: 'claude' } });
+        storage.getState().applySessions([session]);
+        storage.getState().applyMessages(sessionId, [{
+            id: 'spawn', seq: 1, localId: null, createdAt: 1, role: 'agent', isSidechain: false,
+            content: [{ type: 'tool-call', id: 'toolu_spawn', name: 'Agent', input: { description: 'Investigate' },
+                description: null, uuid: 'spawn', parentUUID: null }],
+        }, {
+            id: 'spawn-result', seq: 2, localId: null, createdAt: 2, role: 'agent', isSidechain: false,
+            content: [{ type: 'tool-result', tool_use_id: 'toolu_spawn', is_error: false, uuid: 'spawn-result', parentUUID: null,
+                content: 'Spawned successfully. agent_id: beta@probe name: beta team_name: probe The agent is now running.' }],
+        }, {
+            id: 'later', seq: 3, localId: null, createdAt: 3, role: 'agent', isSidechain: false,
+            content: [{ type: 'tool-call', id: 'toolu_later', name: 'Agent', input: { name: 'beta', team_name: 'probe' },
+                description: null, uuid: 'later', parentUUID: null }],
+        }]);
+        storage.getState().applyMessagesLoaded(sessionId);
+        const messages = Object.values(storage.getState().sessionMessages[sessionId]?.messagesById ?? {});
+        const teammate = deriveSessionSubagents({ session, messages }).find(item => item.kind === 'agent_team_member');
+        if (!teammate) throw new Error('Expected the spawned teammate');
+        const route = resolveSessionSubagentFullRoute({ sessionId, subagent: teammate });
+        if (!route) throw new Error('Expected a teammate transcript route');
+        const routeMessageId = decodeURIComponent(new URL(route, 'https://test.invalid').pathname.split('/').at(-1) ?? '');
+
+        requestMock.mockResolvedValueOnce(Response.json({ messages: [{
+            id: 'teammate-answer', seq: 4, localId: null, createdAt: 4, updatedAt: 4, sidechainId: 'toolu_spawn',
+            content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId: 'claude',
+                data: { type: 'message', message: 'Teammate answer', sidechainId: 'toolu_spawn' },
+            } } },
+        }], hasMore: false, nextBeforeSeq: null }));
+        const hook = await renderHook(() => {
+            const messageId = useResolvedSessionMessageRouteId(sessionId, routeMessageId);
+            const message = useMessage(sessionId, messageId ?? routeMessageId);
+            return { message, loadSidechain: useSessionTranscriptSource().loadSidechain };
+        }, { wrapper: ({ children }) => createElement(AppSessionTranscriptSourceProvider, { sessionId, children }) });
+        try {
+            const { message, loadSidechain } = hook.getCurrent();
+            if (message?.kind !== 'tool-call' || !loadSidechain) throw new Error('Expected the tool detail loader');
+            const sidechainId = resolveToolTranscriptSidechainId({ tool: message.tool, normalizedToolName: 'SubAgent' });
+            if (!sidechainId) throw new Error('Expected a transcript sidechain');
+            expect(sidechainId).toBe('toolu_spawn');
+            await act(async () => { await expect(loadSidechain(sidechainId)).resolves.toBe('loaded'); });
+            expect(requestMock).toHaveBeenCalledWith(
+                `/v1/sessions/${sessionId}/messages?scope=sidechain&sidechainId=toolu_spawn`,
+                expect.objectContaining({ method: 'GET' }),
+                { recoveryRead: 'paged' },
+            );
+            expect(hook.getCurrent().message).toMatchObject({
+                children: expect.arrayContaining([expect.objectContaining({ text: 'Teammate answer' })]),
+            });
+        } finally {
+            await hook.unmount();
+        }
     });
 
     it('defers a hosted replacement when the live external reader detaches before commit', async () => {
@@ -3567,12 +3640,12 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
 
         expect(requestMock).not.toHaveBeenCalled();
         expect(runtimeFetchMock).toHaveBeenCalledWith(
-            `https://owner.example/v2/sessions/${sessionId}/pending?includeDiscarded=1`,
+            `https://owner.example/v2/sessions/${sessionId}/pending?includeDiscarded=1&includeNativeAnswers=1`,
             expect.objectContaining({
                 method: 'GET',
             }),
         );
-        const ownerPendingCall = findRuntimeFetchCall(`https://owner.example/v2/sessions/${sessionId}/pending?includeDiscarded=1`);
+        const ownerPendingCall = findRuntimeFetchCall(`https://owner.example/v2/sessions/${sessionId}/pending?includeDiscarded=1&includeNativeAnswers=1`);
         expectHeaderValue(ownerPendingCall?.[1]?.headers, 'Authorization', `Bearer ${ownerToken}`);
         expect(storage.getState().sessionPending[sessionId]?.messages.map((message) => message.text)).toEqual(['queued remotely']);
     });
@@ -3852,7 +3925,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             if (url.endsWith('/pending/reorder') && init?.method === 'POST') {
                 return new Response(null, { status: 204 });
             }
-            if (url.endsWith('/pending?includeDiscarded=1')) {
+            if (url.endsWith('/pending?includeDiscarded=1&includeNativeAnswers=1')) {
                 return Response.json({ pending: [
                     {
                         localId: 'home-b-second',
@@ -3886,7 +3959,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             'https://home-b.example/v1/features/authenticated',
             `https://home-b.example/v2/sessions/${sessionId}/pending/home-b-delete`,
             `https://home-b.example/v2/sessions/${sessionId}/pending/reorder`,
-            `https://home-b.example/v2/sessions/${sessionId}/pending?includeDiscarded=1`,
+            `https://home-b.example/v2/sessions/${sessionId}/pending?includeDiscarded=1&includeNativeAnswers=1`,
         ]);
         for (const [, init] of scopedCalls) {
             expectHeaderValue(init?.headers, 'Authorization', `Bearer ${mountedToken}`);
@@ -5273,7 +5346,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         const runner = testEncryption.getSessionEncryption(sessionId)!;
         const metadata = { path: mode === 'plain' ? workingDirectory : '', host: '', machineId: 'shared-computer',
             sessionDirectoryV1: { v: 1, kind: 'managed' } } as const;
-        const baseline = createPlainV2SessionRecordFixture({ id: sessionId, metadata });
+        const baseline = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, metadata });
         if (baseline.ownerMetadata?.t !== 'plain') throw new Error('Expected plaintext owner fixture metadata');
         const { id: serverId, serverUrl } = home;
         const session = { ...createSession(sessionId), serverId, encryptionMode: mode,
@@ -5281,8 +5354,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             ownerMetadataView: metadata } as const;
         storage.getState().applySessions([session]);
         const boundary = createSessionMetadataHttpBoundary(() => storage.getState().sessions);
-        const ownerRow = { ...baseline, responsibleAccountId: null, responsibleAccount: null };
-        const row = mode === 'plain' ? ownerRow : { ...ownerRow, encryptionMode: 'e2ee' as const,
+        const row = mode === 'plain' ? baseline : { ...baseline, encryptionMode: 'e2ee' as const,
             metadata: await runner.encryptRaw(projectSessionSharedMetadataV1({ metadata })),
             ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material, ownerMetadata: baseline.ownerMetadata.v,
                 writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
@@ -5926,10 +5998,20 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         expect(machineExternalSessionTranscriptReadAfterMock).not.toHaveBeenCalled();
     });
 
-    it('pages older direct transcript messages using provider cursors', async () => {
+    it.each([false, true])('pages older direct transcript messages using provider cursors (import provenance: %s)', async (nativeImport) => {
         const sessionId = 'direct_session_paging';
         storage.getState().applyMachines([createMachine('machine-1')], false);
-        storage.getState().applySessions([createExternalSession(sessionId)]);
+        const session = createExternalSession(sessionId);
+        if (nativeImport) {
+            session.metadata = {
+                ...session.metadata!,
+                forkV1: {
+                    v: 1, parentSessionId: 'original_session', parentCutoffSeqInclusive: 0,
+                    createdAtMs: 1, strategy: EXTERNAL_NATIVE_IMPORT_FORK_STRATEGY,
+                },
+            };
+        }
+        storage.getState().applySessions([session]);
         machineExternalSessionTranscriptPageMock
             .mockResolvedValueOnce({
                 ok: true,
@@ -5968,7 +6050,28 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         (sync as any).hasFetchedSessionsSnapshotForActiveServer = true;
 
         await (sync as any).fetchMessages(sessionId);
-        const result = await (sync as any).loadOlderMessages(sessionId, { limit: 37 });
+        const loadOlderFromAppTranscript = async () => {
+            const { createElement } = await import('react');
+            const { renderHook } = await import('@/dev/testkit');
+            const { act } = await import('react-test-renderer');
+            const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
+            const { useSessionTranscriptSource } = await import('@/components/sessions/transcript/source/SessionTranscriptSourceContext');
+            const hook = await renderHook(() => useSessionTranscriptSource().history.loadOlder, {
+                wrapper: ({ children }) => createElement(AppSessionTranscriptSourceProvider, { sessionId, children }),
+            });
+            try {
+                const loadOlder = hook.getCurrent();
+                if (!loadOlder) throw new Error('Expected App transcript paging');
+                let page: Awaited<ReturnType<typeof loadOlder>> | undefined;
+                await act(async () => { page = await loadOlder({ limit: 37 }); });
+                return page;
+            } finally {
+                await hook.unmount();
+            }
+        };
+        const result = nativeImport
+            ? await loadOlderFromAppTranscript()
+            : await sync.loadOlderMessages(sessionId, { limit: 37 });
 
         expect(result).toEqual({ loaded: 1, hasMore: false, status: 'no_more' });
         expect(machineExternalSessionTranscriptPageMock).toHaveBeenNthCalledWith(2, expect.objectContaining({
@@ -6618,6 +6721,65 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             .filter((message) => message.kind === 'user-text')
             .map((message) => message.text);
         expect(orderedTexts).toEqual(['hello direct', 'followed direct']);
+    });
+
+    it.each([
+        { cause: { errorCode: 'agent_format_unsupported', retryable: false }, expectedBody: 'format' },
+        { cause: { errorCode: 'JSONL_RECORD_TOO_LARGE', retryable: false }, expectedBody: null },
+        { cause: { errorCode: 'agent_timeout', retryable: true }, expectedBody: 'answer in time' },
+        { cause: undefined, expectedBody: null },
+    ] as const)('presents a secure transcript refresh failure with cause $cause', async ({ cause, expectedBody }) => {
+        const { ExternalSessionTranscriptRefreshReadAfterResponseV1Schema } = await import(
+            '@happier-dev/protocol/sessions/external/secureRefreshV1'
+        );
+        const { presentTranscriptLoadIssue } = await import('@/components/sessions/shell/transcriptLoadIssuePresentation');
+        const sessionId = `direct_session_refresh_failure_${cause?.errorCode ?? 'unknown'}`;
+        const cursor = 'happier_external_cursor_v1:Y3Vyc29yLTE';
+        storage.getState().applyMachines([createMachine('machine-1')], false);
+        storage.getState().applySessions([createExternalSession(sessionId)]);
+        machineExternalSessionTranscriptPageMock.mockResolvedValueOnce({
+            ok: true,
+            items: [{ id: 'existing', createdAtMs: 1, raw: { role: 'user', content: { type: 'text', text: 'already loaded' } } }],
+            nextCursor: null,
+            tailCursor: cursor,
+            hasMore: false,
+        });
+        const invalidation = createTranscriptInvalidation(sessionId, cursor);
+        machineExternalSessionTranscriptRefreshReadAfterMock.mockImplementationOnce(async () =>
+            ExternalSessionTranscriptRefreshReadAfterResponseV1Schema.parse({
+                v: 1,
+                binding: invalidation.binding,
+                result: { outcome: 'read_failed', ...(cause ? { cause } : {}) },
+            }),
+        );
+
+        const { sync } = await import('./sync');
+        const engine = sync as unknown as {
+            activeServerSessionIds: Set<string>;
+            hasFetchedSessionsSnapshotForActiveServer: boolean;
+            fetchMessages(id: string): Promise<void>;
+            handleExternalSessionTranscriptEphemeralUpdate(update: ReturnType<typeof createTranscriptInvalidation>): Promise<void>;
+        };
+        engine.activeServerSessionIds = new Set([sessionId]);
+        engine.hasFetchedSessionsSnapshotForActiveServer = true;
+        await engine.fetchMessages(sessionId);
+        await engine.handleExternalSessionTranscriptEphemeralUpdate(invalidation);
+
+        const issue = storage.getState().getSessionTranscriptLoadIssue(sessionId);
+        expect(issue).toMatchObject({ kind: 'read_failed', errorCode: cause?.errorCode ?? 'internal_error' });
+        if (!issue) throw new Error('Expected a transcript load issue');
+        const presented = presentTranscriptLoadIssue(issue, {
+            retainedTranscriptVisible: true,
+            machineName: 'Linked computer',
+            homeName: 'Home',
+        });
+        expect(presented.retryable).toBe(cause?.retryable ?? true);
+        if (expectedBody) expect(presented.body?.toLowerCase()).toContain(expectedBody);
+        const messages = storage.getState().sessionMessages[sessionId];
+        const visibleText = (messages?.messageIdsOldestFirst ?? [])
+            .map(id => messages?.messagesById[id])
+            .flatMap(message => message?.kind === 'user-text' ? [message.text] : []);
+        expect(visibleText).toEqual(['already loaded']);
     });
 
     it('hydrates the source-scoped linked session before applying a pre-hydration transcript invalidation', async () => {
@@ -7368,13 +7530,14 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
     });
 
     it.each([
-        { scenario: 'same-link rotation', relinked: false, superseded: false, staleWake: false, burst: undefined },
-        { scenario: 'replacement link', relinked: true, superseded: false, staleWake: false, burst: undefined },
-        { scenario: 'same-link rotation with superseded hydration', relinked: false, superseded: true, staleWake: false, burst: undefined },
-        { scenario: 'ordinary appends with a stale cursor wake', relinked: false, superseded: true, staleWake: true, burst: undefined },
-        { scenario: 'three discontinuities on a stale in-flight Session read', relinked: false, superseded: false, staleWake: false, burst: 3 },
-        { scenario: 'six discontinuities on a stale in-flight Session read', relinked: false, superseded: false, staleWake: false, burst: 6 },
-    ])('fences a replaced source until hydration admits the new source for $scenario', async ({ scenario, relinked, superseded, staleWake, burst }) => {
+        { scenario: 'same-link rotation', relinked: false, superseded: false, staleWake: false, burst: undefined, retry: false },
+        { scenario: 'retry after a failed Session read', relinked: false, superseded: false, staleWake: false, burst: undefined, retry: true },
+        { scenario: 'replacement link', relinked: true, superseded: false, staleWake: false, burst: undefined, retry: false },
+        { scenario: 'same-link rotation with superseded hydration', relinked: false, superseded: true, staleWake: false, burst: undefined, retry: false },
+        { scenario: 'ordinary appends with a stale cursor wake', relinked: false, superseded: true, staleWake: true, burst: undefined, retry: false },
+        { scenario: 'three discontinuities on a stale in-flight Session read', relinked: false, superseded: false, staleWake: false, burst: 3, retry: false },
+        { scenario: 'six discontinuities on a stale in-flight Session read', relinked: false, superseded: false, staleWake: false, burst: 6, retry: false },
+    ])('fences a replaced source until hydration admits the new source for $scenario', async ({ scenario, relinked, superseded, staleWake, burst, retry }) => {
         const sessionId = `direct_session_refresh_replaced_source_${scenario.replaceAll(' ', '_')}`;
         storage.getState().applyMachines([createMachine('machine-1')], false);
         storage.getState().applySessions([{
@@ -7546,6 +7709,26 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             resolveNewerHydration(createHydrationResponse());
             await expect(newerHydration).resolves.toMatchObject({ kind: 'available' });
             await (sync as any).getOrCreateMessagesSync(sessionId).awaitQueue();
+        } else if (retry) {
+            resolveHydration(Response.json({}, { status: 503 }));
+            await sourceReplacement;
+            expect(sync.getAcceptedExternalSessionTailCursor(sessionId)).toBeNull();
+            const readTexts = () => {
+                const messages = storage.getState().sessionMessages[sessionId];
+                return messages?.messageIdsOldestFirst.map(id => messages.messagesById[id])
+                    .filter(message => message?.kind === 'user-text').map(message => message.text);
+            };
+            expect(readTexts()).toEqual(['accepted old source']);
+
+            requestMock.mockResolvedValueOnce(createHydrationResponse());
+            await sync.refreshSessionMessages(sessionId, {
+                serverId: publishedSession.serverId,
+                awaitQueue: false,
+                cloudObservationDemand: new AbortController().signal,
+            });
+            await vi.waitFor(() => {
+                expect(readTexts()).toEqual(['accepted replacement source']);
+            });
         } else {
             resolveHydration(createHydrationResponse(burst ? publishedSession.updatedAt : undefined));
             if (burst) freshResponse.resolve(createHydrationResponse(publishedSession.updatedAt + 1));

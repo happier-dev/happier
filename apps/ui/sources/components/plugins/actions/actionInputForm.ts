@@ -214,10 +214,8 @@ export function createActionInputForm<
         inputHints: { ...params.presentation.inputHints,
             fields: localizeBuiltinInputFieldTitles(params.presentation.inputHints.fields) },
     } : params.presentation;
-    let input: Readonly<Record<string, unknown>> = seedInputByFieldHints(
-        { inputHints: params.presentation.inputHints },
-        params.initialInput ?? {},
-    );
+    const inputDescriptor = { inputHints: presentation.inputHints };
+    let input: Readonly<Record<string, unknown>> = seedInputByFieldHints(inputDescriptor, params.initialInput ?? {});
     let retired = false;
     let submitting = false;
     let abortCleanup: (() => void) | null = null;
@@ -308,10 +306,7 @@ export function createActionInputForm<
         },
         getFields: () => {
             if (retireIfNoLongerCurrent()) return [];
-            return resolveEffectiveActionInputFields(
-                { inputHints: presentation.inputHints },
-                input,
-            );
+            return resolveEffectiveActionInputFields(inputDescriptor, input);
         },
         subscribe: (listener) => {
             listeners.add(listener);
@@ -323,10 +318,15 @@ export function createActionInputForm<
             }
             if (submitting) return { kind: 'unavailable', reason: submissionInFlightReason };
 
-            const candidate = normalizeActionInputByFieldHints(
-                { inputHints: params.presentation.inputHints },
-                { ...input },
-            );
+            // A hidden worker secret choice stays in the draft in case its mode is selected again.
+            const fields = resolveEffectiveActionInputFields(inputDescriptor, input, { includeHidden: true });
+            const activeInput = fields.reduce((current, field) => (
+                !field.visible && field.inputType && 'hostType' in field.inputType
+                    && field.inputType.hostType === 'hostedWorkerSecret'
+                    ? removeActionInputPath(current, field.path)
+                    : current
+            ), input);
+            const candidate = normalizeActionInputByFieldHints(inputDescriptor, { ...activeInput });
             // A failed submission leaves safe fields available for correction,
             // but transient secrets never remain in presentation state while
             // the canonical Action owner is running.

@@ -10,7 +10,6 @@ import { StepQuietAction } from '@/components/onboarding/unauthShell/StepFormPar
 import { StepPrimaryButton } from '@/components/onboarding/unauthShell/stepBack';
 import { StepActions, UnauthenticatedStepHeading } from '@/components/onboarding/unauthShell/UnauthenticatedStep';
 import { t } from '@/text';
-import { Modal } from '@/modal';
 import { describeSignInError, type AccountServiceFailurePresentation } from '@/components/account/auth/accountServiceFailurePresentation';
 import { getRandomBytesAsync } from '@/platform/cryptoRandom';
 import { encodeBase64 } from '@/encryption/base64';
@@ -19,10 +18,11 @@ import sodium from '@/encryption/libsodium.lib';
 import { retryServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { useServerFeaturesRuntimeSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import { getAuthProvider } from '@/auth/providers/registry';
-import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { TokenStorage, type PendingExternalAuth } from '@/auth/storage/tokenStorage';
 import { isSafeExternalAuthUrl } from '@/auth/providers/externalAuthUrl';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { acquireHomeAuthenticationTransport } from '@/auth/enrollment/homeEnrollmentTransport';
+import { closeHomeAuthenticationTransport } from '@/auth/flows/withHomeAuthenticationTransport';
 import { resolveSavedHomeRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import {
@@ -81,19 +81,13 @@ export const LostAccessView = React.memo(function LostAccessView(props: LostAcce
 
     const startReset = React.useCallback(async (providerIdRaw: string) => {
         // Bind reset OAuth to the Home selected when the user initiates it,
-        // before confirmation or lifecycle guards can yield to a focus change.
+        // before lifecycle guards can yield to a focus change.
         const target = captureHomeExternalAuthTarget(getActiveServerSnapshot());
         const requestContext = createHomeOAuthRequestContext(target);
         const providerId = providerIdRaw.trim().toLowerCase();
         const provider = getAuthProvider(providerId);
         setStartFailure(null);
-
-        const ok = await Modal.confirm(
-            t('connect.lostAccessConfirmTitle'),
-            t('connect.lostAccessConfirmBody'),
-            { confirmText: t('connect.lostAccessConfirmButton'), destructive: true },
-        );
-        if (!ok) return;
+        let persistedPending: PendingExternalAuth | undefined;
 
         try {
             if (!provider || !requestContext) {
@@ -113,14 +107,14 @@ export const LostAccessView = React.memo(function LostAccessView(props: LostAcce
             const signingKeyPair = sodium.crypto_sign_seed_keypair(secretBytes);
             const publicKey = encodeBase64(signingKeyPair.publicKey);
 
-            const stored =
-                await TokenStorage.setPendingExternalAuth({
-                    provider: providerId,
-                    secret,
-                    intent: 'reset',
-                    returnTo: props.returnTo,
-                    ...target,
-                }, requestContext.target);
+            const pending: PendingExternalAuth = {
+                provider: providerId,
+                secret,
+                intent: 'reset',
+                returnTo: props.returnTo,
+                ...target,
+            };
+            const stored = await TokenStorage.setPendingExternalAuth(pending, requestContext.target);
             if (!stored) {
                 const guard =
                     await guardAccountEncryptionFirstKeyCredentialMutation();
@@ -135,6 +129,8 @@ export const LostAccessView = React.memo(function LostAccessView(props: LostAcce
                 );
             }
 
+            persistedPending = pending;
+
             const { serverId: serverIdentityId, serverUrl: canonicalServerUrl } = requestContext.target;
             const acquired = await acquireHomeAuthenticationTransport({
                 serverIdentityId, canonicalServerUrl, certificateScope: 'home',
@@ -143,7 +139,7 @@ export const LostAccessView = React.memo(function LostAccessView(props: LostAcce
             const url = await provider.getExternalAuthUrl(
                 { mode: 'keyed', publicKey },
                 createHomeOAuthRequestContext(target, acquired.transport)!,
-            ).finally(acquired.close);
+            ).finally(() => closeHomeAuthenticationTransport(acquired.close));
             if (!isSafeExternalAuthUrl(url)) {
                 throw new Error('unsafe_url');
             }
@@ -164,7 +160,9 @@ export const LostAccessView = React.memo(function LostAccessView(props: LostAcce
             if (!supported) throw new Error('unsupported_url');
             await Linking.openURL(url);
         } catch (error) {
-            await TokenStorage.clearPendingExternalAuth();
+            if (persistedPending) {
+                await TokenStorage.clearPendingExternalAuth({ ...target, removeExact: persistedPending }).catch(() => false);
+            }
             setStartFailure(describeSignInError(error));
         }
     }, [props.returnTo]);

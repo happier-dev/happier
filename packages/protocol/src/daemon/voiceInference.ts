@@ -10,12 +10,12 @@ import {
   modelPackTaskMatchesKind,
   ModelPackVoiceCatalogEntrySchema,
 } from '../modelPacks/manifest.js';
+import { VoiceModelPackArtifactBindingV1Schema } from '../modelPacks/artifactBindingV1.js';
 import { VoiceModelPackIdentityV1Schema } from '../modelPacks/identityV1.js';
 import { VOICE_RUNTIME_DAEMON_STT_PCM_FORMAT } from '../voice/runtimeConfig.js';
 import { VoiceSpeechDiagnosticsCaptureContextV1Schema } from '../voice/diagnostics.js';
 import { buildQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
 import { MachineStreamKeyBase64UrlV1Schema } from '../machines/peer/mediation/stream/payloadV1.js';
-import { DevelopmentPluginSourceCustodyV1Schema } from '../plugins/runtime/sourceCustody.js';
 
 export const LocalNeuralExecutionSchema = lazyZodSchema(() => z.enum(['auto', 'device', 'daemon']));
 export type LocalNeuralExecution = z.infer<typeof LocalNeuralExecutionSchema>;
@@ -90,23 +90,6 @@ export const DaemonVoiceInferenceModelRuntimeStateSchema = lazyZodSchema(() => z
 ]));
 export type DaemonVoiceInferenceModelRuntimeState = z.infer<typeof DaemonVoiceInferenceModelRuntimeStateSchema>;
 
-/**
- * Voice-owned binding to the admitted plugin artifact. External acquisition
- * integrity and local immutable materialization are intentionally distinct:
- * neither is a substitute for the other.
- */
-export const DaemonVoiceModelPackArtifactBindingV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({
-    kind: z.literal('sourceIntegrity'),
-    integrity: z.string().check(z.minLength(1), z.maxLength(1024), z.refine((value) => value.trim() === value)),
-  }),
-  z.strictObject({
-    kind: z.literal('materialization'),
-    sourceCustody: DevelopmentPluginSourceCustodyV1Schema,
-  }),
-]));
-export type DaemonVoiceModelPackArtifactBindingV1 = z.infer<typeof DaemonVoiceModelPackArtifactBindingV1Schema>;
-
 export const DaemonVoiceModelPackLicenseReviewV1Schema = lazyZodSchema(() => z.strictObject({
   pluginId: VoiceModelPackIdentityV1Schema.shape.pluginId,
   packId: VoiceModelPackIdentityV1Schema.shape.packId,
@@ -117,7 +100,7 @@ export const DaemonVoiceModelPackLicenseReviewV1Schema = lazyZodSchema(() => z.s
   licenseText: z.string().check(z.minLength(1), z.maxLength(128 * 1024)),
   licenseSourceUrl: z.string().check(z.url(), z.maxLength(2048)),
   licenseTextDigest: z.string().check(z.regex(/^(?:sha256:)?[0-9a-f]{64}$/i)),
-  artifactBinding: DaemonVoiceModelPackArtifactBindingV1Schema,
+  artifactBinding: VoiceModelPackArtifactBindingV1Schema,
   accepted: z.boolean(),
 }));
 export type DaemonVoiceModelPackLicenseReviewV1 = z.infer<typeof DaemonVoiceModelPackLicenseReviewV1Schema>;
@@ -192,6 +175,7 @@ export type DaemonVoiceInferenceModelStatus = z.infer<typeof DaemonVoiceInferenc
 export const DaemonVoiceInferenceErrorCodeSchema = lazyZodSchema(() => z.enum([
   'runtime_unavailable',
   'model_not_installed',
+  'stt_language_unavailable',
   'machine_unreachable',
   'request_timeout',
   'invalid_audio_input',

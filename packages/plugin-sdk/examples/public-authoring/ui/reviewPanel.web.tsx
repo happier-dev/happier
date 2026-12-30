@@ -12,6 +12,7 @@ import {
     type ReviewOpenableContentResult,
 } from './reviewOpenableContent.js';
 import { PROJECT_COMPANION_ACTIVITY_CURRENT_UI_CONTEXT } from './reviewClientActions.js';
+import { readReviewWidgetView, REVIEW_WIDGET_SUMMARY_LINES } from './reviewWidgetView.js';
 
 const REVIEW_SESSION_STATUS_VIEW_ID = 'review-session-status-details';
 const PROJECT_COMPANION_ACTIVITY_VIEW_ID = 'project-companion-activity-log';
@@ -208,18 +209,16 @@ export function mountSessionStatus(
             return;
         }
         const summary = new TextDecoder().decode(value.bytes).trim();
-        if (summary.length === 0) {
-            setGuide(root, 'No review status has been declared for this Session.');
-            setStatus(root, 'No review status', 'ready');
-            return;
-        }
         setGuide(root, summary);
         if (snapshot.pending !== 'idle') {
             setStatus(root, 'Refreshing review status…', 'loading');
         } else if (snapshot.error || snapshot.freshness === 'stale') {
-            setStatus(root, 'Showing last known review status', 'error');
-        } else {
+            setStatus(root, summary ? 'Showing last known review status' : 'Review status is unavailable', 'error');
+        } else if (summary) {
             setStatus(root, 'Current review status', 'ready');
+        } else {
+            setGuide(root, 'No review status has been declared for this Session.');
+            setStatus(root, 'No review status', 'ready');
         }
     };
 
@@ -319,6 +318,13 @@ async function mountReviewPanel(): Promise<void> {
     // surface the React Native renderer serves.
     const mount = context.surface.mount;
     if (mount.kind === 'embedded' && mount.role === 'widget') {
+        const guide = root.querySelector<HTMLElement>('[data-role="guide"]');
+        if (guide && readReviewWidgetView(context.launchInput) === 'summary') {
+            guide.style.display = '-webkit-box';
+            guide.style.setProperty('-webkit-box-orient', 'vertical');
+            guide.style.setProperty('-webkit-line-clamp', String(REVIEW_WIDGET_SUMMARY_LINES));
+            guide.style.overflow = 'hidden';
+        }
         mountSessionStatus(root, context);
         return;
     }

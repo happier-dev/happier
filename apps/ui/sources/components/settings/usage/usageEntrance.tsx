@@ -66,6 +66,8 @@ export type EntranceViewProps = Readonly<{
     entranceId: string;
     /** Position among staggered siblings (0-based); adds a capped delay. */
     index?: number;
+    /** The delay between siblings; the kit's own step when omitted. */
+    staggerStepMs?: number;
     /** Vertical travel distance for the `full`/`subtle` entrance (px). */
     travel?: number;
     style?: StyleProp<ViewStyle>;
@@ -88,7 +90,8 @@ export const EntranceView = React.memo(function EntranceView(props: EntranceView
 
     React.useEffect(() => {
         if (!shouldPlay) return;
-        const delay = staggerDelayForIndex(props.index ?? 0);
+        // Reduced motion shows every sibling at once: a cascade is motion too.
+        const delay = motion.entrance.kind === 'travel' ? staggerDelayForIndex(props.index ?? 0, props.staggerStepMs) : 0;
         opacity.value = withDelay(delay, withTiming(1, { duration: motion.entrance.durationMs }));
         if (motion.entrance.kind === 'travel') {
             translateY.value = withDelay(delay, withSpring(0, INSTRUMENT_SPRINGS.standard));

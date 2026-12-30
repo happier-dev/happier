@@ -7,6 +7,7 @@ import { RecoveryKeyUnlockModal } from '@/components/account/RecoveryKeyUnlockMo
 import { SecretKeyBackupModal } from '@/components/account/SecretKeyBackupModal';
 import { completeApiTokenSettingsSignOutEverywhere } from '@/components/settings/apiTokens/apiTokenSettingsSignOutLifecycle';
 import { Modal } from '@/modal';
+import { t } from '@/text';
 import { fetchAccountSecurity } from '@/sync/api/auth/accountSecurity';
 import { areServerProfileIdentifiersEquivalent, getActiveServerSnapshot } from '@/sync/domains/server/serverProfiles';
 import type { ServerFetch } from '@/sync/http/client';
@@ -20,8 +21,8 @@ const cancelled = { ok: true, result: { status: 'cancelled' } } as const;
 const rotated = { ok: true, result: { status: 'rotated' } } as const;
 let rotationPending = false;
 
-function refuse(code: string, details?: AccountRecoveryRotationError['details']): ActionExecuteResult {
-    return { ok: false, errorCode: code, error: code, ...(details ? { details } : {}) };
+function refuse(code: string): ActionExecuteResult {
+    return { ok: false, errorCode: code, error: code };
 }
 
 /** Completes an admitted rotation entirely on the client holding the person's recovery proof. */
@@ -44,13 +45,14 @@ export async function rotateAccountRecoveryKeyOnClient(
     const isCurrent = () => !operation.signal.aborted && account.accountLifetime.isCurrent();
     const request: ServerFetch = (path, init, options) => account.request(path, { ...init, signal: operation.signal }, options);
     const rotationFailure = (error: unknown) => error instanceof AccountRecoveryRotationError
-        ? refuse(error.code, error.details)
+        ? refuse(error.code)
         : refuse('account_recovery_rotation_failed');
     try {
         if (!isCurrent()) return cancelled;
         const scopeKey = accountSecurityProjectionScopeKey(active.serverId, account.accountId);
         const projection = getLastKnownAccountSecurityProjection(scopeKey)
-            ?? await readAccountSecurityProjection(scopeKey, readSignal => fetchAccountSecurity(request, readSignal));
+            ?? await readAccountSecurityProjection(scopeKey, readSignal =>
+                fetchAccountSecurity(request, readSignal, { includeEncryptionOffPreview: true }));
         if (!isCurrent()) return cancelled;
         const email = projection.password.status === 'enrolled' ? projection.nativeEmail : null;
         const localKey = isLegacyAuthCredentials(account.credentials) ? account.credentials : null;
@@ -84,10 +86,13 @@ export async function rotateAccountRecoveryKeyOnClient(
                         homeId: audience.serverIdentityId, homeOrigin: audience.origin, accountId: account.accountId });
                     if (!isCurrent()) return finish(cancelled);
                     backupPresented = true;
+                    const dismissBackup = () => { if (!saving) dismiss(); };
                     modalId = Modal.show({
                         component: SecretKeyBackupModal,
                         props: {
                             secret: candidate.backup,
+                            description: t('settingsAccount.rotateRecoveryKeyBackupDescription'),
+                            secondaryLabel: t('common.cancel'),
                             onSaved: async () => {
                                 if (saving || !isCurrent()) return;
                                 saving = true;
@@ -103,7 +108,8 @@ export async function rotateAccountRecoveryKeyOnClient(
                                 }
                             },
                         },
-                        onHostUnmount: () => { if (!saving) dismiss(); },
+                        onRequestClose: dismissBackup,
+                        onHostUnmount: dismissBackup,
                     });
                     if (!modalId) finish(refuse('target_unavailable'));
                 } catch (error) {
@@ -111,6 +117,7 @@ export async function rotateAccountRecoveryKeyOnClient(
                 }
             };
             if (email) {
+                const dismissUnlock = () => { if (!backupPresented) dismiss(); };
                 modalId = Modal.show({
                     component: RecoveryKeyUnlockModal,
                     props: {
@@ -122,7 +129,8 @@ export async function rotateAccountRecoveryKeyOnClient(
                             await prepare(backup, password);
                         },
                     },
-                    onHostUnmount: () => { if (!backupPresented) dismiss(); },
+                    onRequestClose: dismissUnlock,
+                    onHostUnmount: dismissUnlock,
                 });
                 if (!modalId) finish(refuse('target_unavailable'));
             } else if (localKey) {

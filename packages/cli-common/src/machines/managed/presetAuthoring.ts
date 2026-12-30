@@ -14,6 +14,7 @@ import { MachineProvisionerOptionsResultV1Schema, projectMachineProvisionerSelec
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ManagedMachinePresetSavedSecretPromotionReaderV1 } from './presetSavedSecretPromotion.js';
 import { qualifyManagedOpaquePresetProvisionerV1, type ManagedProvisionerSelectionRead } from './provisioners.js';
+import { PluginError } from '../../plugins/errors.js';
 
 function readAuthoredConfiguration(content: ManagedMachinePresetContentV1) {
   if (content.launch === undefined) return { setup: content.setup };
@@ -236,6 +237,13 @@ export async function prepareManagedMachinePresetAuthoringV1(
   if (!options.success) return failure('managed_response_invalid');
   const optionProjection = projectMachineProvisionerSelectionV1({ options: options.data,
     selection: readMachineProvisionerSelectionForLaunchV1(options.data, content.launch.choices), launchSchema: descriptor.launchSchema });
+  if (optionProjection.kind !== 'ready') {
+    const { code, unavailableReason } = optionProjection;
+    if (optionProjection.kind !== 'unavailable') return failure(code);
+    return { ...failure(code), details: new PluginError({ code, details: projectNativeJsonValueForTransport({
+      code, available: false, status: unavailableReason?.status, prerequisites: options.data.base?.prerequisites,
+    }) }).data };
+  }
   const capture = { presetId: input.id, content: authored, optionProjection };
   let captured;
   if (mode === 'plain') {

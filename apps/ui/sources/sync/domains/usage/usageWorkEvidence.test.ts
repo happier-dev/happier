@@ -242,9 +242,9 @@ describe('opened Session usage work evidence', () => {
             expect.objectContaining({ evidenceId: 'unanswered', kind: 'permission_wait', startMs: 1100, endMs: null }),
         ]));
         expect(result.permissions).toEqual(expect.arrayContaining([
-            { requestId: 'answered', workId: '["session","closed"]', requestedAtMs: 300, decidedAtMs: 500, toolId: 'Bash', answeringClientCategory: 'ios' },
-            { requestId: 'unanswered', workId: '["session","open"]', requestedAtMs: 1100, decidedAtMs: null, toolId: 'Read', answeringClientCategory: null },
-            { requestId: 'historical', workId: '["session",null]', requestedAtMs: 200, decidedAtMs: 250, toolId: 'Read', answeringClientCategory: null },
+            { requestId: 'answered', workId: '["session","closed"]', requestedAtMs: 300, decidedAtMs: 500, toolId: 'Bash', requestKind: 'permission', answeringClientCategory: 'ios' },
+            { requestId: 'unanswered', workId: '["session","open"]', requestedAtMs: 1100, decidedAtMs: null, toolId: 'Read', requestKind: 'permission', answeringClientCategory: null },
+            { requestId: 'historical', workId: '["session",null]', requestedAtMs: 200, decidedAtMs: 250, toolId: 'Read', requestKind: 'permission', answeringClientCategory: null },
         ]));
         expect(result.facts?.some(fact => fact.evidenceId === 'historical')).toBe(false);
         expect(result.status).toBe('partial');

@@ -27,7 +27,7 @@ import {
 
 import { createCodexRolloutSemanticTracker, type CodexRolloutSemanticState } from '../../../rollout/semanticTracker.js';
 import { createCodexRolloutCompactionFilter, projectCodexRolloutRecord } from '../../../rollout/projection/actions.js';
-import { mapCodexRolloutLineToExternalMessages, readCodexRolloutLineTimestampMs } from '../../../rollout/projection/transcript.js';
+import { isCodexRolloutTranscriptItemFromFile, mapCodexRolloutLineToExternalMessages, readCodexRolloutLineTimestampMs } from '../../../rollout/projection/transcript.js';
 import {
   describeCodexRolloutFileSetResourceIdentity,
   inventoryCodexRootSessionRolloutFiles,
@@ -90,6 +90,7 @@ type CodexBackwardCursor = Readonly<{
     fileRelPath: string;
     physicalGeneration: string;
     endOffsetBytes: number;
+    endSubIndex?: number;
     fingerprintOffsetBytes: number;
     contentFingerprint: string;
     rollbackTurns: number;
@@ -849,6 +850,8 @@ export function decodeCodexExternalBackwardCursor(raw: string | undefined): Code
           typeof streamRecord.contentFingerprint === 'string'
             ? streamRecord.contentFingerprint.trim()
             : '';
+        const endSubIndex = streamRecord.endSubIndex;
+        if (endSubIndex !== undefined && (typeof endSubIndex !== 'number' || !Number.isSafeInteger(endSubIndex) || endSubIndex <= 0)) return [];
         const rollbackTurns = streamRecord.rollbackTurns;
         if (typeof rollbackTurns !== 'number' || !Number.isSafeInteger(rollbackTurns) || rollbackTurns < 0) return [];
         return (
@@ -864,6 +867,7 @@ export function decodeCodexExternalBackwardCursor(raw: string | undefined): Code
               fileRelPath,
               physicalGeneration,
               endOffsetBytes,
+              endSubIndex,
               fingerprintOffsetBytes,
               contentFingerprint,
               rollbackTurns,
@@ -1079,6 +1083,7 @@ async function buildBackwardCursorFromEntries(
   entries: readonly Readonly<{
     fileRelPath: string;
     endOffsetBytes: number;
+    endSubIndex?: number;
     rollbackTurns?: number;
   }>[],
   identity: CodexSessionRolloutResourceIdentity,
@@ -1106,6 +1111,7 @@ async function buildBackwardCursorFromEntries(
           fileRelPath: entry.fileRelPath,
           physicalGeneration: physicalGenerationByPath.get(entry.fileRelPath) ?? 'missing',
           endOffsetBytes,
+          endSubIndex: entry.endSubIndex,
           fingerprintOffsetBytes: endOffsetBytes,
           contentFingerprint,
           rollbackTurns: entry.rollbackTurns ?? 0,
@@ -1523,7 +1529,7 @@ async function resolveTranscriptStreams(params: Readonly<{
   };
 }
 
-async function readCodexNativeTranscriptIfNeeded(
+async function readCodexNativeOrPreviewTranscript(
   params: Parameters<typeof pageCodexExternalSessionTranscript>[0],
   selection: Awaited<ReturnType<typeof resolveTranscriptStreams>>,
   follow: boolean,
@@ -1536,14 +1542,19 @@ async function readCodexNativeTranscriptIfNeeded(
   }
   // A rollout cursor identifies an existing file-backed conversation. Absence
   // after a complete inventory is removal, not a switch to native API history.
-  if (decodeCodexExternalBackwardCursor(params.cursor) || releasedForward?.v === 7) {
-    if (selection.streams.length) return null;
+  const rolloutCursor = decodeCodexExternalBackwardCursor(params.cursor) !== null || releasedForward?.v === 7;
+  if (rolloutCursor && !selection.streams.length) {
     if (!follow) throw new CodexExternalTranscriptSourceUnavailableError();
     return { items: [], nextCursor: null, tailCursor: null, truncated: false, readAfterOutcome: 'source_unavailable' };
   }
+  const rolloutHit = !follow && !nativeCursor && params.sourceItemId !== undefined && selection.streams
+    .some(stream => isCodexRolloutTranscriptItemFromFile(params.sourceItemId, stream.fileRelPath));
+  if (rolloutCursor && !rolloutHit) return null;
   const metadata = nativeCursor ? [] : await Promise.all(selection.streams
     .map(stream => readCodexSessionMetaFromRollout(stream.filePath, params)));
   const hasPaginatedRollout = metadata.some(value => value?.history_mode === 'paginated');
+  if (rolloutHit && hasPaginatedRollout) return pageSelectedCodexRolloutTranscript(params, selection, true);
+  if (rolloutCursor) return null;
   const hasSelfContainedRolloutHistory = metadata.length > 0 && metadata.every(value => {
     if (!value) return false;
     const id = readExactCodexProviderSessionId(value.id);
@@ -1582,7 +1593,7 @@ async function readCodexNativeTranscriptIfNeeded(
           throwIfCodexExternalSessionInvocationStopped(params);
           return activeClient.request(method, value, requestOptions());
         } }, cursor: nativeCursor ? params.cursor : undefined,
-        direction: follow ? 'newer' : params.direction, tailOnly: follow && !nativeCursor });
+        direction: follow ? 'newer' : 'older', tailOnly: follow && !nativeCursor });
       throwIfCodexExternalSessionInvocationStopped(params);
       if (params.cursor && params.cursor !== 'tail' && !nativeCursor) return { ...page, items: [], truncated: true,
         ...(follow ? { readAfterOutcome: 'gap_or_cursor_expired' as const } : {}) };
@@ -1611,19 +1622,27 @@ export async function pageCodexExternalSessionTranscript(params: Readonly<{
 }> & CodexExternalSessionInvocationBounds): Promise<CodexExternalSessionTranscriptSourcePage> {
   throwIfCodexExternalSessionInvocationStopped(params);
   const selection = await resolveTranscriptStreams(params);
-  const nativePage = await readCodexNativeTranscriptIfNeeded({ ...params, direction: 'older' }, selection, false);
-  if (nativePage) return nativePage;
+  const page = await readCodexNativeOrPreviewTranscript(params, selection, false);
+  return page ?? await pageSelectedCodexRolloutTranscript(params, selection);
+}
+
+async function pageSelectedCodexRolloutTranscript(
+  params: Parameters<typeof pageCodexExternalSessionTranscript>[0],
+  selection: Awaited<ReturnType<typeof resolveTranscriptStreams>>,
+  paginatedPreview = false,
+): Promise<CodexExternalSessionTranscriptSourcePage> {
   return await withCodexCompressedRolloutReadView(selection.streams, params, streams =>
-    pageCodexRolloutTranscript(params, streams, selection.resourceIdentity));
+    pageCodexRolloutTranscript(params, streams, selection.resourceIdentity, paginatedPreview));
 }
 
 async function pageCodexRolloutTranscript(
   params: Parameters<typeof pageCodexExternalSessionTranscript>[0],
   streams: readonly CodexExternalTranscriptRolloutStream[],
   resourceIdentity: CodexSessionRolloutResourceIdentity | null,
+  paginatedPreview: boolean,
 ): Promise<CodexExternalSessionTranscriptSourcePage> {
   throwIfCodexExternalSessionInvocationStopped(params);
-  const tailCursor = resourceIdentity
+  const tailCursor = resourceIdentity && !paginatedPreview
     ? await buildTailCursorFromStreams(streams, resourceIdentity, params)
     : null;
   if (params.direction !== 'older') {
@@ -1645,11 +1664,6 @@ async function pageCodexRolloutTranscript(
       truncated: true,
     };
   }
-  const endByStreamId = new Map(
-    decoded
-      ? decoded.streams.map((entry) => [entry.fileRelPath, entry.endOffsetBytes] as const)
-      : [],
-  );
   const maxBytes = Math.max(1, Math.trunc(params.maxBytes));
   const maxItems = Math.max(1, Math.trunc(params.maxItems));
   const candidateRecords: CodexProjectedTranscriptRecord[] = [];
@@ -1690,8 +1704,9 @@ async function pageCodexRolloutTranscript(
         if (sawTruncated) return { kind: 'truncated' };
         throwIfCodexExternalSessionInvocationStopped(params);
         const fileSize = await statFileSize(stream.filePath, params) ?? 0;
-        const endOffsetBytes = Math.min(fileSize, Math.max(0, Math.trunc(endByStreamId.get(stream.fileRelPath) ?? fileSize)));
         const cursorStream = cursorStreamByPath.get(stream.fileRelPath);
+        const endOffsetBytes = Math.min(fileSize, cursorStream?.endOffsetBytes ?? fileSize);
+        const endSubIndex = cursorStream?.endSubIndex;
         const initial = cursorStream?.rollbackTurns ?? 0;
         if (endOffsetBytes <= 0) {
           return { kind: 'empty', fileRelPath: stream.fileRelPath, endOffsetBytes };
@@ -1750,7 +1765,8 @@ async function pageCodexRolloutTranscript(
           reachedStart: page.reachedStart,
           diagnostics: page.diagnostics ?? [],
           rollbackState: { initial, final: selected.pendingTurns, byOffset: selected.rollbackTurnsByOffset },
-          records: selected.records,
+          records: endSubIndex === undefined ? selected.records : selected.records.filter(record =>
+            record.lineEndOffsetBytes !== endOffsetBytes || record.subIndex < endSubIndex),
           unsupportedIds: streamUnsupportedIds,
         };
       },
@@ -1783,15 +1799,13 @@ async function pageCodexRolloutTranscript(
     maxItems,
     direction: 'newest',
   });
-  const selectedCutoffByStream = new Map<string, number>();
+  const oldestSelectedByStream = new Map<string, CodexProjectedTranscriptRecord>();
   for (const record of selected) {
-    const prior = selectedCutoffByStream.get(record.streamId);
-    selectedCutoffByStream.set(
-      record.streamId,
-      prior === undefined
-        ? record.lineStartOffsetBytes
-        : Math.min(prior, record.lineStartOffsetBytes),
-    );
+    const oldest = oldestSelectedByStream.get(record.streamId);
+    if (!oldest || record.lineStartOffsetBytes < oldest.lineStartOffsetBytes
+      || (record.lineStartOffsetBytes === oldest.lineStartOffsetBytes && record.subIndex < oldest.subIndex)) {
+      oldestSelectedByStream.set(record.streamId, record);
+    }
   }
   const scannedEndByStream = new Map(
     nextEnds.map((entry) => [entry.fileRelPath, entry.endOffsetBytes] as const),
@@ -1804,15 +1818,31 @@ async function pageCodexRolloutTranscript(
     }
   }
   const continuationEnds = streams.map((stream) => {
-    const endOffsetBytes =
-      selectedCutoffByStream.get(stream.fileRelPath)
-      ?? (
-        oldestCandidateStartByStream.has(stream.fileRelPath)
-          ? originalEnds.get(stream.fileRelPath) ?? 0
-          : scannedEndByStream.get(stream.fileRelPath) ?? 0
-      );
+    const oldest = oldestSelectedByStream.get(stream.fileRelPath);
     const state = rollbackStates.get(stream.fileRelPath);
-    return { fileRelPath: stream.fileRelPath, endOffsetBytes, rollbackTurns: endOffsetBytes === originalEnds.get(stream.fileRelPath) ? state?.initial ?? 0 : state?.byOffset.get(endOffsetBytes) ?? state?.final ?? 0 };
+    if (oldest) {
+      // Keep the boundary row readable until all of its projections have been returned.
+      const endSubIndex = oldest.subIndex > 0 ? oldest.subIndex : undefined;
+      return {
+        fileRelPath: stream.fileRelPath,
+        endOffsetBytes: endSubIndex === undefined ? oldest.lineStartOffsetBytes : oldest.lineEndOffsetBytes,
+        endSubIndex,
+        rollbackTurns: state?.byOffset.get(oldest.lineStartOffsetBytes) ?? 0,
+      };
+    }
+    if (oldestCandidateStartByStream.has(stream.fileRelPath)) {
+      return {
+        fileRelPath: stream.fileRelPath,
+        endOffsetBytes: originalEnds.get(stream.fileRelPath) ?? 0,
+        endSubIndex: cursorStreamByPath.get(stream.fileRelPath)?.endSubIndex,
+        rollbackTurns: state?.initial ?? 0,
+      };
+    }
+    return {
+      fileRelPath: stream.fileRelPath,
+      endOffsetBytes: scannedEndByStream.get(stream.fileRelPath) ?? 0,
+      rollbackTurns: state?.final ?? 0,
+    };
   });
   // A continuation offset is a byte position, not a content signal: every rollout opens with
   // session/harness records that project no transcript rows, so unread leading bytes routinely
@@ -1821,7 +1851,7 @@ async function pageCodexRolloutTranscript(
   // record older than the continuation offset. Streams the scan did not exhaust stay conservative.
   const hasMore = continuationEnds.some((entry) => {
     if (entry.endOffsetBytes <= 0) return false;
-    if (!scannedToStreamStart.has(entry.fileRelPath)) return true;
+    if (entry.endSubIndex !== undefined || !scannedToStreamStart.has(entry.fileRelPath)) return true;
     const oldestCandidateStartOffsetBytes = oldestCandidateStartByStream.get(entry.fileRelPath);
     return oldestCandidateStartOffsetBytes !== undefined
       && oldestCandidateStartOffsetBytes < entry.endOffsetBytes;
@@ -1857,10 +1887,8 @@ async function pageCodexRolloutTranscript(
     nextCursor,
     tailCursor,
     hasMore,
-    // A bounded selected window with an anchored continuation is ordinary
-    // pagination, not a source truncation. The earlier missing-continuation
-    // branch remains the fail-closed `truncated: true` outcome.
-    truncated: false,
+    // A preview of paginated history covers only the local rollout segment.
+    truncated: paginatedPreview,
     ...(diagnostics.length ? { diagnostics } : {}),
   };
 }
@@ -1877,7 +1905,7 @@ export async function readAfterCodexExternalSessionTranscript(params: Readonly<{
 }> & CodexExternalSessionInvocationBounds): Promise<CodexExternalSessionTranscriptSourcePage> {
   throwIfCodexExternalSessionInvocationStopped(params);
   const selection = await resolveTranscriptStreams(params);
-  const nativePage = await readCodexNativeTranscriptIfNeeded({ ...params, direction: 'older' }, selection, true);
+  const nativePage = await readCodexNativeOrPreviewTranscript({ ...params, direction: 'older' }, selection, true);
   if (nativePage) return nativePage;
   return await withCodexCompressedRolloutReadView(selection.streams, params, streams =>
     readAfterCodexRolloutTranscript(params, streams, selection.resourceIdentity));

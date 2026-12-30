@@ -1,10 +1,8 @@
 import type { PromptBundleEntryV1 } from '../promptBundleSchemas.js';
 import { encodeBase64 } from '../../../crypto/base64.js';
-import type { SkillRuleV1 } from '../../../reach/reachRuleV1.js';
 import type { ReadOnlySkillProvenanceV1 } from './skillLibraryItemV1.js';
-import type { FeatureId } from '../../../features/catalog.js';
-import { resolveReachV1, type ReachContextV1, type ReachDecisionV1 } from '../../../reach/resolveReachV1.js';
-import type { ReachRulesV1 } from '../../../reach/reachRuleV1.js';
+import { FIRST_PARTY_SKILL_DESCRIPTORS_V1, type FirstPartySkillDescriptorV1 } from './firstPartySkillReachV1.js';
+export { buildFirstPartySkillSeedRuleV1, resolveSkillReachV1 } from './firstPartySkillReachV1.js';
 import { HATCH_PET_SKILL_FILES_V1 } from './hatchPetSkillV1.js';
 import { DEPLOYMENT_VALIDATION_RULES_V1, DEPLOY_BUILD_PREVIEW_RULES_V1, DEPLOY_BUILD_PREVIEW_OWN_SERVER_RULES_V1 } from '../../../deployments/deploymentValidationV1.js';
 const DEPLOY_GUIDE_V1 = `---
@@ -222,11 +220,7 @@ export type ReadOnlySkillV1 = Readonly<{
   skillId: string; files: readonly PromptBundleEntryV1[]; provenance: ReadOnlySkillProvenanceV1;
 }>;
 
-export type FirstPartySkillV1 = ReadOnlySkillV1 & Readonly<{
-  skillId: `happier:${string}`; name: string; description: string; files: readonly PromptBundleEntryV1[];
-  provenance: Readonly<{ kind: 'first_party' }>;
-  requiresFeature?: FeatureId;
-}>;
+export type FirstPartySkillV1 = ReadOnlySkillV1 & FirstPartySkillDescriptorV1;
 
 /** Shared tool-use instructions; installing a Skill is not required for discovery. */
 export const HAPPIER_ACTION_DISCOVERY_GUIDANCE_V1 = `Use the Happier tools delivered in this session, through MCP or a native extension.
@@ -254,40 +248,18 @@ their signed-in Happier app. If no usable channel is available, say so.
 
 /** Bundled content uses the same digest and materializer as Account skill bundles. */
 export const FIRST_PARTY_SKILLS_V1: readonly FirstPartySkillV1[] = [{
-  skillId: 'happier:happier', name: 'happier', description: 'Use Happier from this session',
-  provenance: { kind: 'first_party' },
+  ...FIRST_PARTY_SKILL_DESCRIPTORS_V1['happier'],
   files: [{ path: 'SKILL.md', contentKind: 'utf8', contentBase64: encodeBase64(new TextEncoder().encode(happierGuide), 'base64') }],
 }, {
-  skillId: 'happier:deploy', name: 'deploy', requiresFeature: 'deployments',
-  description: 'Prepare and publish deployments, verify receipts and health, or diagnose a failed deployment in Happier',
-  provenance: { kind: 'first_party' },
+  ...FIRST_PARTY_SKILL_DESCRIPTORS_V1['deploy'],
   files: [
     { path: 'SKILL.md', contentKind: 'utf8', contentBase64: encodeBase64(new TextEncoder().encode(DEPLOY_GUIDE_V1), 'base64') },
     { path: 'references/create-app.md', contentKind: 'utf8', contentBase64: encodeBase64(new TextEncoder().encode(CREATE_APP_GUIDE_V1), 'base64') },
   ],
 }, {
-  skillId: 'happier:workflows', name: 'workflows', requiresFeature: 'workflows',
-  description: 'Create or edit user Workflows, run a one-off Workflow, configure triggers and placement, or diagnose and repair a failed Run in Happier',
-  provenance: { kind: 'first_party' },
+  ...FIRST_PARTY_SKILL_DESCRIPTORS_V1['workflows'],
   files: [{ path: 'SKILL.md', contentKind: 'utf8', contentBase64: encodeBase64(new TextEncoder().encode(WORKFLOWS_GUIDE_V1), 'base64') }],
 }, {
-  skillId: 'happier:hatch-pet', name: 'hatch-pet',
-  description: 'Create, repair, validate and add an animated pet from a concept or reference image',
-  provenance: { kind: 'first_party' },
+  ...FIRST_PARTY_SKILL_DESCRIPTORS_V1['hatch-pet'],
   files: HATCH_PET_SKILL_FILES_V1,
 }];
-
-/** Existing seed rules remain valid; new built-ins use read-only reach defaults. */
-export function buildFirstPartySkillSeedRuleV1(skillId: string, nowMs: number): SkillRuleV1 {
-  return { id: `first-party:${skillId}`, skillId, target: { t: 'allMachines' }, enabled: true,
-    createdAt: nowMs, updatedAt: nowMs };
-}
-
-/** Feature availability is admission; explicit reach rules choose defaults within it. */
-export function resolveSkillReachV1(skillId: string, rules: ReachRulesV1, context: ReachContextV1,
-  isFeatureEnabled?: (featureId: FeatureId) => boolean): ReachDecisionV1 & Readonly<{ available: boolean }> {
-  const skill = FIRST_PARTY_SKILLS_V1.find(skill => skill.skillId === skillId);
-  const reach = resolveReachV1(rules, context);
-  const available = !skill?.requiresFeature || isFeatureEnabled?.(skill.requiresFeature) === true;
-  return { enabled: available && (reach.decidedBy ? reach.enabled : skill !== undefined), decidedBy: reach.decidedBy, available };
-}

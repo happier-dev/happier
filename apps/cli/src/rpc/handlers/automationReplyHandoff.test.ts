@@ -20,6 +20,7 @@ import {
 } from '@happier-dev/protocol';
 import { randomBytes } from 'node:crypto';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { deriveArmedWorkflowRunKeySeedV1, deriveArmedWorkflowRunKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 
 import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
@@ -166,6 +167,7 @@ function e2eeCurrentness(
 function createEncryptedRequest(
   snapshot: ReturnType<typeof e2eeSnapshot>,
   accountCurrentness = e2eeCurrentness(snapshot, 8),
+  contextCorrespondence = replyContextCorrespondence,
 ) {
   return {
     ...request,
@@ -185,7 +187,7 @@ function createEncryptedRequest(
       }),
       replyContextEnvelope: sealAutomationConversationReplyContextStoredEnvelopeV1({
         mode: 'e2ee',
-        correspondence: replyContextCorrespondence,
+        correspondence: contextCorrespondence,
         opaqueContext: { conversationId: 'conversation-1', messageId: 'message-1' },
         writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: snapshot.material,
         randomBytes: deterministicRandomBytes,
@@ -302,6 +304,7 @@ function createRegistration(overrides?: Readonly<{
     materialSequence[Math.min(materialIndex++, materialSequence.length - 1)]!,
   );
   registerAutomationReplyHandoffRpcHandler(registrar, {
+    resolveHomeServerIdentityId: async () => 'home-1',
     machineId: overrides?.machineId ?? 'machine-1',
     workflowRunStorage: { execute: async () => { if (overrides?.workflowRunCensus) return overrides.workflowRunCensus; throw new Error('Ordinary Automation handoffs must not read Workflow storage'); } },
     resolveAccountId: async () => overrides?.accountId === undefined ? 'account-1' : overrides.accountId,
@@ -859,6 +862,55 @@ describe('registerAutomationReplyHandoffRpcHandler', () => {
       expect(executeContributedAction).toHaveBeenCalledOnce();
     } else {
       expect(response).toMatchObject({ kind: 'settled', settlement: { kind: 'blocked' } });
+      expect(executeContributedAction).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(['expected', 'wrong_key', 'wrong_machine', 'missing_root', 'wrong_key_self'] as const)('requires the current Account root to prove a kept Workflow reply key (%s)', async (scenario) => {
+    const scope = {
+      accountId: correspondence.accountId,
+      automationId: correspondence.automationId,
+      runId: correspondence.runId,
+      homeId: 'home-1',
+      machineId: 'lent-machine',
+    };
+    const contentRoot = randomBytes(32);
+    const secret = randomBytes(32);
+    const snapshot = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+      material: { type: 'legacy', secret, ...(scenario === 'missing_root' ? {} : { contentRoot }) } });
+    const currentness = e2eeCurrentness(snapshot, 8);
+    const seed = deriveArmedWorkflowRunKeySeedV1(contentRoot, {
+      ...scope, machineId: scenario === 'wrong_machine' ? 'another-machine' : scope.machineId,
+    });
+    const runDataKey = scenario === 'wrong_key' || scenario === 'wrong_key_self' ? randomBytes(32) : deriveArmedWorkflowRunKeyV1(seed, scope);
+    const publicKey = await deriveAccountXWingDraft11PublicKey(contentRoot);
+    const key = await prepareWorkflowRunDataKeyV1({ accountId: scope.accountId, randomBytes,
+      ...(scenario === 'wrong_key_self' ? { targetContentRoot: contentRoot } : {}),
+      targetAccountRecipient: { recipientAccountId: scope.accountId, publicKey, bindingFingerprint: computeContentPublicKeyFingerprint(publicKey) },
+      existingRunCrypto: { mode: 'e2ee', runDataKey } });
+    const encryptedDataKey = key.recipientKeyEnvelopes[0]!.encryptedDataKey;
+    const { handler, executeContributedAction } = createRegistration({
+      currentnessSequence: [currentness], materialSequence: [snapshot],
+      workflowRunCensus: { runId: scope.runId, ownerAccountId: scope.accountId, access: 'owner', visibleTeamId: null, encryptionMode: 'e2ee',
+        ownerAccountCurrentness: { mode: 'e2ee', version: 8, contentKeyFingerprint: currentness.contentKeyFingerprint! },
+        dataEncryptionKey: encryptedDataKey, callerDataEncryptionKey: encryptedDataKey, recipients: [] },
+    });
+    const keptCorrespondence = { ...replyContextCorrespondence,
+      keptStartPlacement: { machineId: scope.machineId } };
+    const encrypted = createEncryptedRequest(snapshot, currentness, keptCorrespondence);
+    const response = await handler({ ...encrypted, handoff: { ...encrypted.handoff, recipeKind: 'workflow-v2',
+      resultEnvelope: sealWorkflowFinalResultStoredEnvelopeV1({ mode: 'e2ee', runDataKey, randomBytes,
+        binding: { v: 1, purpose: 'final_result', accountId: scope.accountId, runId: scope.runId },
+        finalResult: { kind: 'happier.workflow-final-result.v1', result: { kind: 'text', value: 'Completed.' },
+          producerInvocation: { recordId: 'producer' } } }) } });
+    if (scenario === 'expected') {
+      expect(response).toMatchObject({ kind: 'settled', settlement: { kind: 'accepted' } });
+      expect(executeContributedAction).toHaveBeenCalledWith(expect.objectContaining({ input: expect.objectContaining({
+        result: { v: 1, kind: 'text', text: 'Completed.' },
+        opaqueContext: { conversationId: 'conversation-1', messageId: 'message-1' },
+      }) }));
+    } else {
+      expect(response).toMatchObject({ kind: 'settled', settlement: { kind: 'blocked', code: 'waiting_for_keys' } });
       expect(executeContributedAction).not.toHaveBeenCalled();
     }
   });

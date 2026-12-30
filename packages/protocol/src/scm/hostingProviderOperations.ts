@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
-import { ScmHostingProviderRefSchema, ScmPullRequestReferenceSchema, ScmPullRequestStateSchema,
+import { ScmHostingProviderRefSchema, ScmPullRequestOpenOrReuseRequestSchema, ScmPullRequestReferenceSchema, ScmPullRequestStateSchema,
   ScmPullRequestSummarySchema } from './pullRequests.js';
 import { ScmHostingRepositoryAuthSummarySchema, ScmHostingRepositoryPublishTargetSchema,
   ScmHostingRepositorySummarySchema, ScmHostingRepositoryOwnerKindSchema,
@@ -10,7 +10,8 @@ import { ScmRepositoryCloneRepositorySelectorSchema, ScmRepositoryCloneTargetDes
 
 const provider = ScmHostingProviderRefSchema;
 const listInput = lazyZodSchema(() => z.strictObject({ provider, base: z.optional(z.string()),
-  head: z.string(), state: z.optional(ScmPullRequestStateSchema) }));
+  head: z.string(), headRepositoryNameWithOwner: ScmPullRequestOpenOrReuseRequestSchema.shape.headRepositoryNameWithOwner,
+  state: z.optional(ScmPullRequestStateSchema) }));
 const referenceInput = lazyZodSchema(() => z.strictObject({ provider, reference: ScmPullRequestReferenceSchema }));
 const createPullRequestInput = lazyZodSchema(() => z.strictObject({ provider, base: z.string(), head: z.string(),
   title: z.string(), body: z.optional(z.string()), draft: z.optional(z.boolean()) }));

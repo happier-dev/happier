@@ -1,10 +1,11 @@
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
-import { useWorkspaceSyncRelationships, useMachineDisplayNamesById } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useMachineDisplayNamesById } from '@/sync/domains/state/storage';
 import { useServerScopedMachineName } from '@/sync/store/hooks';
 import {
     describeWorkspaceSyncEndpoint,
+    nameWorkspaceSyncRelationshipEndpoints,
     projectWorkspaceSyncRelationships,
     projectWorkspaceSyncRelationshipSummaries,
     resolveWorkspaceSyncEndpointRefs,
@@ -16,7 +17,10 @@ import {
     subscribeWorkspaceSyncStatuses,
     type WorkspaceSyncStatusScope,
 } from './workspaceSyncStatusStore';
-import { useProjectAccountRows, useProjectAccountWorkspaceRef } from '@/sync/domains/workspaces/projectAccountRows';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useProjectAccountRows, useProjectAccountWorkspaceRef, type ProjectAccountRowsSnapshot } from '@/sync/domains/workspaces/projectAccountRows';
+import { useAddressedProjectCheckoutCensus } from '@/sync/domains/workspaces/useAddressedProjectCheckoutCensus';
 import { useHostActivelyViewedEffect } from '@/utils/runtime/useHostActivelyViewed';
 import { resolveWorkspaceSyncRelationshipStateLabel, type WorkspaceSyncRelationshipStateLabelKey } from './workspaceSyncPresentation';
 
@@ -33,26 +37,51 @@ function scopeFor(summary: WorkspaceSyncRelationshipSummary): WorkspaceSyncStatu
     };
 }
 
-/** Relationship definitions with their endpoints named, before any daemon status: the one projection every reader shares. */
-export function useWorkspaceSyncRelationshipTopology(serverId?: string): readonly WorkspaceSyncRelationshipSummary[] {
-    const accountHome = useProjectAccountRows(rows => rows?.scope.serverId, serverId === undefined);
-    const home = serverId ?? accountHome;
-    const rawRelationships = useWorkspaceSyncRelationships();
-    const relationshipModel = React.useMemo(
-        () => projectWorkspaceSyncRelationships(rawRelationships),
-        [rawRelationships],
+type RelationshipCensus = Pick<ProjectAccountRowsSnapshot, 'scope' | 'status' | 'coverage' | 'relationships'>;
+
+function selectRelationshipCensus(rows: ProjectAccountRowsSnapshot | null): RelationshipCensus | null {
+    if (!rows) return null;
+    const { scope, status, coverage, relationships } = rows;
+    return { scope, status, coverage, relationships };
+}
+
+function useRelationshipTopology(serverId?: string, enabled = true) {
+    const activeScope = useActiveServerAccountScope(undefined, enabled && serverId !== undefined);
+    const foreignHome = enabled && serverId !== undefined && !areServerProfileIdentifiersEquivalent(serverId, activeScope?.serverId ?? '')
+        ? serverId : null;
+    const { binding, resolution } = useServerCredentialAccountScopeBinding(foreignHome);
+    const { result, retry } = useAddressedProjectCheckoutCensus(binding);
+    const active = useProjectAccountRows(useShallow(selectRelationshipCensus), enabled && foreignHome === null);
+    const census = foreignHome ? result?.snapshot ?? null : active;
+    const home = serverId ?? census?.scope.serverId;
+    const relationships = census?.relationships;
+    const relationshipModel = React.useMemo(() => projectWorkspaceSyncRelationships(relationships), [relationships]);
+    const addressedRefs = result?.snapshot?.workspaceRefs;
+    const foreignEndpoints = React.useMemo(
+        () => foreignHome
+            ? resolveWorkspaceSyncEndpointRefs(relationshipModel, addressedRefs ?? [], home)
+            : null,
+        [addressedRefs, foreignHome, home, relationshipModel],
     );
-    const endpointRefs = useProjectAccountRows(useShallow(rows =>
+    const activeEndpoints = useProjectAccountRows(useShallow(rows =>
         resolveWorkspaceSyncEndpointRefs(relationshipModel, rows?.workspaceRefs ?? [], home),
-    ), relationshipModel.all.length > 0);
+    ), enabled && !foreignHome && relationshipModel.all.length > 0);
+    const endpointRefs = foreignEndpoints ?? activeEndpoints;
     const machineIds = React.useMemo(() => home
         ? [...endpointRefs.values()].flatMap(ref => ref ? [ref.machineId] : [])
         : [], [home, endpointRefs]);
     const machineNamesById = useMachineDisplayNamesById(machineIds, { serverId: home });
-    return React.useMemo(
+    const summaries = React.useMemo(
         () => projectWorkspaceSyncRelationshipSummaries({ relationships: relationshipModel, endpointRefs, statuses: [], machineNamesById, serverId: home }),
         [home, machineNamesById, relationshipModel, endpointRefs],
     );
+    const pending = foreignHome !== null && !result && (resolution.kind === 'bound' || resolution.kind === 'resolving');
+    return { summaries, census, foreignHome, pending, retry: binding ? retry : undefined };
+}
+
+/** Relationship definitions with their endpoints named, before any daemon status. */
+export function useWorkspaceSyncRelationshipTopology(serverId?: string): readonly WorkspaceSyncRelationshipSummary[] {
+    return useRelationshipTopology(serverId).summaries;
 }
 
 /**
@@ -63,8 +92,8 @@ export function useWorkspaceSyncRelationshipSummary(
     relationshipId: string | null,
     serverId?: string,
 ): WorkspaceSyncRelationshipSummary | null {
-    const relationship = useProjectAccountRows(rows => rows?.relationships.find(row => row.relationshipId === relationshipId) ?? null,
-        relationshipId !== null);
+    const relationship = useProjectAccountRows(rows => rows && (serverId === undefined || areServerProfileIdentifiersEquivalent(rows.scope.serverId, serverId))
+        ? rows.relationships.find(row => row.relationshipId === relationshipId) ?? null : null, relationshipId !== null);
     const alpha = useProjectAccountWorkspaceRef(relationship?.alphaWorkspaceRefId ?? null, serverId);
     const beta = useProjectAccountWorkspaceRef(relationship?.betaWorkspaceRefId ?? null, serverId);
     const alphaName = useServerScopedMachineName(alpha?.serverId, alpha?.machineId);
@@ -75,8 +104,10 @@ export function useWorkspaceSyncRelationshipSummary(
         ...(serverId ? { serverId } : {}),
         relationshipId: definition.relationshipId,
         relationship: definition,
-        alpha: describeWorkspaceSyncEndpoint(definition.alphaWorkspaceRefId, alpha, alphaName),
-        beta: describeWorkspaceSyncEndpoint(definition.betaWorkspaceRefId, beta, betaName),
+        ...nameWorkspaceSyncRelationshipEndpoints(
+            describeWorkspaceSyncEndpoint(definition.alphaWorkspaceRefId, alpha, alphaName),
+            describeWorkspaceSyncEndpoint(definition.betaWorkspaceRefId, beta, betaName),
+        ),
         status: null,
     };
 }
@@ -85,7 +116,11 @@ export function useWorkspaceSyncRelationshipSummaries(
     workspaceRefId?: string | null,
     serverId?: string,
 ): readonly WorkspaceSyncRelationshipSummary[] {
-    const baseSummaries = useWorkspaceSyncRelationshipTopology(serverId);
+    return useWorkspaceSyncRelationshipSummariesWithCensus(workspaceRefId, serverId).summaries;
+}
+
+export function useWorkspaceSyncRelationshipSummariesWithCensus(workspaceRefId?: string | null, serverId?: string) {
+    const { summaries: baseSummaries, ...source } = useRelationshipTopology(serverId, workspaceRefId !== null);
     const scopedBaseSummaries = React.useMemo(
         () => workspaceRefId === undefined
             ? baseSummaries
@@ -104,13 +139,14 @@ export function useWorkspaceSyncRelationshipSummaries(
         return subscribeWorkspaceSyncStatuses(scopes, incrementRevision);
     }, [scopedBaseSummaries]);
 
-    return React.useMemo(() => {
+    const summaries = React.useMemo(() => {
         return scopedBaseSummaries.map((summary) => ({
             ...summary,
             status: summary.relationship.enabled && summary.alpha.workspaceRef && summary.beta.workspaceRef
                 ? getWorkspaceSyncStatusSnapshot(scopeFor(summary)).status : null,
         }));
     }, [revision, scopedBaseSummaries]);
+    return { summaries, ...source };
 }
 
 export function resolveWorkspaceSyncStatusScope(summary: WorkspaceSyncRelationshipSummary): WorkspaceSyncStatusScope {

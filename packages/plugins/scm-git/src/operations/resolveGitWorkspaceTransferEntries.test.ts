@@ -1,9 +1,10 @@
 import { execFile as execFileCallback } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 
+import type { ScmWorkspaceIntegrationWorkspaceTransferInput } from '../types.js';
 import { describe, expect, it } from 'vitest';
 
 import { runWithRealGitScmRuntime } from '../testkit/scmRuntime.test-support.js';
@@ -31,6 +32,64 @@ async function withHostScmRuntime<T>(callback: () => Promise<T>): Promise<T> {
 }
 
 describe('resolveGitWorkspaceTransferEntries', () => {
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+        'distinguishes an unreadable empty Git selection from an intentionally empty one',
+        async () => {
+            const repoRoot = await makeTempDir('git-transfer-unreadable-directory-');
+            const denied = join(repoRoot, 'denied');
+            try {
+                await runGit(repoRoot, ['init']);
+                await mkdir(denied);
+                await writeFile(join(denied, 'untracked.txt'), 'project content');
+                await chmod(denied, 0o000);
+                const input = {
+                    context: {
+                        cwd: repoRoot,
+                        projectKey: `test:${repoRoot}`,
+                        detection: { isRepo: true, rootPath: repoRoot, mode: '.git' as const },
+                    },
+                    workspaceTransfer: {
+                        strategy: 'transfer_snapshot' as const,
+                        includeIgnoredMode: 'exclude' as const,
+                        ignoredIncludeGlobs: [],
+                    },
+                };
+                const select = (policy?: Partial<ScmWorkspaceIntegrationWorkspaceTransferInput['workspaceTransfer']>) =>
+                    withHostScmRuntime(() => resolveGitWorkspaceTransferSource({
+                        ...input,
+                        workspaceTransfer: { ...input.workspaceTransfer, ...policy },
+                    }));
+                await expect(select()).resolves.toMatchObject({ entries: [], emptyAfterUnreadableSkips: true });
+                await expect(select({ extraIgnorePatterns: ['different/'] })).resolves.toMatchObject({
+                    entries: [], emptyAfterUnreadableSkips: true,
+                });
+                const excluded = await select({ extraIgnorePatterns: ['denied/'] });
+                expect(excluded?.entries).toEqual([]);
+                expect(excluded).not.toHaveProperty('emptyAfterUnreadableSkips');
+
+                const visible = join(repoRoot, 'visible.txt');
+                await writeFile(visible, 'readable project content');
+                const partial = await select();
+                expect(partial?.entries.map(entry => entry.relativePath)).toEqual(['visible.txt']);
+                expect(partial).not.toHaveProperty('emptyAfterUnreadableSkips');
+                await rm(visible);
+
+                await writeFile(join(repoRoot, '.git', 'info', 'exclude'), 'denied/\n');
+                const selectedEmpty = await select();
+                expect(selectedEmpty?.entries).toEqual([]);
+                expect(selectedEmpty).not.toHaveProperty('emptyAfterUnreadableSkips');
+                await expect(select({ includeAllIgnored: true })).resolves.toMatchObject({
+                    entries: [], emptyAfterUnreadableSkips: true,
+                });
+                await expect(select({ includeIgnoredMode: 'include_selected', ignoredIncludeGlobs: ['denied'] }))
+                    .resolves.toMatchObject({ entries: [], emptyAfterUnreadableSkips: true });
+            } finally {
+                await chmod(denied, 0o700).catch(() => undefined);
+                await rm(repoRoot, { recursive: true, force: true });
+            }
+        },
+    );
+
     it('classifies missing baseline candidates with Git while committed and ordinary deleted files stay eligible', async () => {
         const repoRoot = await makeTempDir('git-transfer-missing-omissions-');
         try {

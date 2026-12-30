@@ -52,9 +52,6 @@ import {
   type ProcessesItem,
 } from './processesPresentation';
 
-/** Why a row came back after a stop that did not happen ("It didn't stop"), by row key; the tab provides it. */
-export const ProcessesRowNotesContext = React.createContext<ReadonlyMap<string, string>>(new Map());
-
 /** A trend is drawn only where something moves (lab `rp` H): a flat line is noise. */
 const SPARK_MIN_SPREAD_PERCENT = 0.2;
 /** The inline trend's width, and the points it draws: about one every 3 px, so a long sample run reads as a line. */
@@ -389,11 +386,9 @@ function OwnerWhere(
   }>,
 ) {
   const { item, input } = props;
-  const note = React.useContext(ProcessesRowNotesContext).get(item.key);
-  const { theme } = useUnistyles();
   const status = useProcessOwnerStatus(item.owner.owner, input.serverId);
   const stopping = item.owner.state === 'stopping';
-  const text = note ?? (
+  const text =
     item.matchCount !== null
       ? t('machineProcesses.owners.matches', {
           count: item.matchCount,
@@ -418,7 +413,7 @@ function OwnerWhere(
                 ? t('machineProcesses.owners.processCount', {
                     count: item.processCount,
                   })
-                : null)));
+                : null));
   return (
     <View style={styles.where}>
       {text ? (
@@ -426,11 +421,9 @@ function OwnerWhere(
           numberOfLines={1}
           style={[
             styles.quiet,
-            note
-              ? { color: theme.colors.state.attention.textForeground }
-              : status?.color && !stopping && item.matchCount === null
-                ? { color: status.color }
-                : null,
+            status?.color && !stopping && item.matchCount === null
+              ? { color: status.color }
+              : null,
           ]}
         >
           {text}
@@ -645,7 +638,7 @@ export function useProcessesCollectionAnatomy(
       <ProcessFigure
         testID={`machine-processes-memory-${item.key}`}
         text={formatProcessMemory(item.memoryBytes, item.kind === 'owner' ? item.owner.ceiling : undefined)}
-        strong={figureStrong(item, input.cpuCapacityCores)}
+        strong={input.rowCpu?.held !== true && figureStrong(item, input.cpuCapacityCores)}
       />
     );
     const historyOf = (item: ProcessesItem) =>
@@ -700,6 +693,8 @@ export function useProcessesCollectionAnatomy(
     return {
       glyph: (item) => <ProcessGlyph item={item} input={input} />,
       title,
+      // A held answer is quiet as a whole, like the meters above it (lab r3b `tab-reconnecting`).
+      titleQuiet: input.rowCpu?.held === true,
       ...(input.compact && input.singleLine
         ? {
             titleSuffix: (item: ProcessesItem) => (

@@ -19,8 +19,10 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
+import { alertSessionSubagentCommandFailure } from '../actions/useSessionSubagentActions';
 import { SessionAgentNeedsYouItem } from './SessionAgentNeedsYouItem';
 import { SessionSubagentRow, type ReadParentRunPress } from './SessionSubagentRow';
+import type { WorkItem } from '@/components/sessions/work/workProjection';
 
 const stylesheet = StyleSheet.create((theme) => ({
     container: {
@@ -61,9 +63,10 @@ type SessionSubagentGroupProps = Readonly<{
     originLabelById?: ReadonlyMap<string, string>;
     onOpenPreview: (subagent: SessionSubagent) => void;
     readParentRunPress?: ReadParentRunPress;
-    onOpenFull: (subagent: SessionSubagent) => void;
-    onOpenAdvanced: (subagent: SessionSubagent) => void;
+    readFullPress: (subagent: SessionSubagent) => (() => void) | null;
     onLaunchTeammate?: ((teamId: string) => void) | null;
+    /** Each row's place in Work, keyed by its activity entry. */
+    workItemByEntryId?: ReadonlyMap<string, WorkItem>;
     /** Rows here wait on a person and open in place instead of opening the work (Needs you). */
     expandable?: boolean;
     expandedId?: string | null;
@@ -72,20 +75,19 @@ type SessionSubagentGroupProps = Readonly<{
 
 /** Bind actions at the row, so updating a sibling never replaces this row's callbacks. */
 const BoundSubagentRow = React.memo(function BoundSubagentRow(props: Pick<SessionSubagentGroupProps,
-    'sessionId' | 'serverId' | 'session' | 'sessionAgentId' | 'onOpenPreview' | 'onOpenFull' | 'onOpenAdvanced' | 'onToggleExpanded' | 'readParentRunPress'> & Readonly<{
-        row: SessionAgentActivityRow; activityPreview: string | null; originLabel: string | null; expandable: boolean; expanded: boolean;
+    'sessionId' | 'serverId' | 'session' | 'sessionAgentId' | 'onOpenPreview' | 'readFullPress' | 'onToggleExpanded' | 'readParentRunPress'> & Readonly<{
+        row: SessionAgentActivityRow; activityPreview: string | null; originLabel: string | null; workItem?: WorkItem; expandable: boolean; expanded: boolean;
     }>) {
     const { subagent } = props.row;
-    const { onOpenPreview, onOpenFull, onOpenAdvanced } = props;
+    const { onOpenPreview, readFullPress } = props;
     const openPreview = React.useCallback(() => onOpenPreview(subagent), [onOpenPreview, subagent]);
-    const openFull = React.useCallback(() => onOpenFull(subagent), [onOpenFull, subagent]);
-    const openAdvanced = React.useCallback(() => onOpenAdvanced(subagent), [onOpenAdvanced, subagent]);
+    const openFull = React.useMemo(() => readFullPress(subagent), [readFullPress, subagent]);
     const shared = { sessionId: props.sessionId, serverId: props.serverId, row: props.row, activityPreview: props.activityPreview,
         originLabel: props.originLabel, sessionAgentId: props.sessionAgentId,
-        onOpenFull: openFull, onOpenAdvanced: subagent.capabilities.canOpenAdvancedRun ? openAdvanced : null };
+        onOpenFull: openFull };
     return props.expandable && props.onToggleExpanded && props.row.entry.detailState !== 'unloaded'
         ? <SessionAgentNeedsYouItem {...shared} session={props.session ?? null} expanded={props.expanded} onToggle={props.onToggleExpanded} onOpen={onOpenPreview} />
-        : <SessionSubagentRow {...shared} onPress={openPreview} readParentRunPress={props.readParentRunPress} />;
+        : <SessionSubagentRow {...shared} workItem={props.workItem} onPress={openPreview} readParentRunPress={props.readParentRunPress} />;
 }, (a, b) => {
     const { row: rowA, ...restA } = a;
     const { row: rowB, ...restB } = b;
@@ -136,9 +138,7 @@ export const SessionSubagentGroup = React.memo((props: SessionSubagentGroupProps
                 const result = await actionExecution.execute('session.message.send', {
                     sessionId, kind: 'sessionSubagentCommand', command: { kind: 'agent_team_delete', teamId: liveTeamId },
                 });
-                if (!result.ok && actionExecution.isCurrent()) {
-                    Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(result, t('common.requestFailed')));
-                }
+                if (actionExecution.isCurrent()) alertSessionSubagentCommandFailure(result);
             } catch (error) {
                 if (actionExecution.isCurrent()) {
                     Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(error, t('common.requestFailed')));
@@ -156,7 +156,8 @@ export const SessionSubagentGroup = React.memo((props: SessionSubagentGroupProps
             row={row} activityPreview={props.activityPreviewById.get(subagent.id) ?? null}
             originLabel={props.originLabelById?.get(subagent.id) ?? null} sessionAgentId={props.sessionAgentId ?? null}
             readParentRunPress={row.entry.detailState === 'unloaded' ? props.readParentRunPress : undefined}
-            onOpenPreview={props.onOpenPreview} onOpenFull={props.onOpenFull} onOpenAdvanced={props.onOpenAdvanced}
+            workItem={props.workItemByEntryId?.get(row.entry.id)}
+            onOpenPreview={props.onOpenPreview} readFullPress={props.readFullPress}
             expandable={props.expandable === true} expanded={props.expandedId === subagent.id} onToggleExpanded={props.onToggleExpanded}
         />;
     };

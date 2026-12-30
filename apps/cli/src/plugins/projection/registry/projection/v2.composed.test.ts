@@ -13,6 +13,7 @@ import {
 import { buildPluginProjectionV2, buildPluginSettingsProjectionV2 } from './v2';
 import type {
     ResolvedActionContribution,
+    ResolvedAgentContribution,
     ResolvedContributionRegistry,
     ResolvedTargetedPluginContributionDeclaration,
 } from '../types';
@@ -309,25 +310,69 @@ describe('buildPluginProjectionV2', () => {
         expect(admitted.installedPackagesById[pluginId]?.executionTarget).toEqual({ default: 'installation', autoPick: false });
     });
 
+    it.each([
+        ['Plain Agent', 'Plain Agent'],
+        [{ key: 'agent.title', fallback: '{provider} Agent', params: { provider: 'Review' } }, 'Review Agent'],
+    ] as const)('projects the declared Agent title %j in Machine inventory', (title, expected) => {
+        const contributes = PluginContributesV2Schema.parse({ agents: [{
+            id: 'reviewer', title, runtime: { kind: 'custom' }, primary: 'sessions',
+            capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+        }] });
+        const agent = projectManifestAgentContribution({
+            definition: contributes.agents[0]!, pluginId: 'acme.review',
+            provenance: 'external', source: { kind: 'path' },
+        });
+        const registry = { ...createEmptyResolvedContributionRegistry(), agents: [agent] };
+        const projection = PluginProjectionV2Schema.parse(buildPluginProjectionV2({ registry, generation: 1 }));
+        expect(projection.agentsById[agent.id]?.title).toBe(expected);
+    });
+
     it('projects installed Agent output capabilities without inferring them for undeclared Agents', () => {
+        const readProjectedAgent = (entry: ResolvedAgentContribution) => {
+            const registry = { ...createEmptyResolvedContributionRegistry(), agents: [entry] };
+            const projection = PluginProjectionV2Schema.parse(buildPluginProjectionV2({ registry, generation: 1 }));
+            return projection.agentsById[entry.id]!;
+        };
         const project = (usageReporting: true | undefined) => {
             const contributes = PluginContributesV2Schema.parse({ agents: [{
                 id: 'reporter', title: 'Reporter', runtime: { kind: 'custom' }, primary: 'sessions',
-                capabilities: { ...(usageReporting ? { structuredOutput: { formats: ['json'] } } : {}), sessions: {
-                    open: ['create'], delivery: ['newTurn'], cancel: true,
-                    ...(usageReporting ? { usageReporting } : {}),
-                } },
+                capabilities: {
+                    surfaces: ['terminal'],
+                    ...(usageReporting ? { structuredOutput: { formats: ['json'] } } : {}),
+                    sessions: {
+                        open: ['create'], delivery: ['newTurn'], cancel: true,
+                        ...(usageReporting ? { usageReporting } : {}),
+                    },
+                },
             }] });
             const agent = projectManifestAgentContribution({
                 definition: contributes.agents[0]!, pluginId: 'acme.reporting',
                 provenance: 'external', source: { kind: 'path' },
             });
-            const registry = { ...createEmptyResolvedContributionRegistry(), agents: [agent] };
-            return buildPluginProjectionV2({ registry, generation: 1 }).agentsById[agent.id]?.capabilities;
+            const { richDefinition: _richDefinition, ...thinAgent } = agent;
+            expect(readProjectedAgent(thinAgent)).not.toHaveProperty('capabilities');
+            return readProjectedAgent(agent).capabilities;
         };
-        expect(project(true)).toMatchObject({ sessions: { usageReporting: true }, structuredOutput: { formats: ['json'] } });
-        expect(project(undefined)?.sessions).not.toHaveProperty('usageReporting');
-        expect(project(undefined)).not.toHaveProperty('structuredOutput');
+        expect(project(true)).toMatchObject({
+            surfaces: ['terminal'],
+            sessions: { usageReporting: true },
+            structuredOutput: { formats: ['json'] },
+        });
+        const capabilitiesWithoutOutput = project(undefined);
+        expect(capabilitiesWithoutOutput?.sessions).not.toHaveProperty('usageReporting');
+        expect(capabilitiesWithoutOutput).not.toHaveProperty('structuredOutput');
+
+        const contributes = PluginContributesV2Schema.parse({ agents: [{
+            id: 'runner', title: 'Runner', runtime: { kind: 'custom' }, primary: 'executionRuns',
+            capabilities: { executionRuns: { open: ['create'], checkpoint: false, stop: true } },
+        }] });
+        const runner = projectManifestAgentContribution({
+            definition: contributes.agents[0]!, pluginId: 'acme.reporting',
+            provenance: 'external', source: { kind: 'path' },
+        });
+        expect(readProjectedAgent(runner).capabilities?.executionRuns).toEqual({
+            open: ['create'], checkpoint: false, stop: true,
+        });
     });
 
     it('projects an attributed targeted-admission rejection through the canonical diagnostics record', () => {

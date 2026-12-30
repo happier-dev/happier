@@ -49,6 +49,43 @@ const baseSnapshot = {
 } as const;
 
 describe('Action operation v1 contract', () => {
+  it('retains the committed workspace only on unconfirmed handoffs and projects the released read', () => {
+    const handoffWorkspace = { kind: 'copied', operationId: 'copy-1' };
+    const error = { errorCode: 'outcome_unknown', error: 'Outcome unconfirmed', details: { handoffWorkspace } };
+    const raw = { ...baseSnapshot, actionId: 'session.handoff', state: 'failed', startedAt: 110, settledAt: 120, error };
+    const operation = ActionOperationSnapshotV1Schema.parse(raw);
+    expect(readActionOperationTerminalResultV1(operation)).toMatchObject({ ok: false, ...error });
+    expect(projectActionOperationSnapshotForV1Reader(operation).error).toEqual({ errorCode: error.errorCode, error: error.error });
+    expect(ActionOperationSnapshotV1Schema.safeParse({ ...raw, actionId: 'session.spawn_new' }).success).toBe(false);
+    expect(ActionOperationSnapshotV1Schema.safeParse({
+      ...raw, error: { ...error, errorCode: 'target_unavailable' },
+    }).success).toBe(false);
+  });
+
+  it('keeps handoff cancellation details for current observers and preserves the older reader shape', () => {
+    const details = {
+      warning: 'session_handoff_cancellation_unconfirmed',
+      interruptedCommand: 'indeterminate',
+    };
+    const snapshot = ActionOperationSnapshotV1Schema.parse({
+      ...baseSnapshot, actionId: 'session.handoff', state: 'cancelled', startedAt: 110, settledAt: 120, result: details,
+    });
+    expect(readActionOperationTerminalResultV1(snapshot)).toMatchObject({ errorCode: 'cancelled', details });
+    const legacy = projectActionOperationSnapshotForV1Reader(snapshot);
+    expect(legacy.result).toBeUndefined();
+    expect(readActionOperationTerminalResultV1(legacy)).toMatchObject({ errorCode: 'cancelled' });
+  });
+
+  it('replays the retained result of cancelled isolation setup', () => {
+    const cancelled = { ...baseSnapshot, actionId: 'machines.agentIsolation.set', state: 'cancelled', startedAt: 110, settledAt: 120 };
+    const result = { kind: 'failed', operationId: cancelled.operationId, code: 'cancelled',
+      setup: { outcome: 'not_applied', reasonCode: 'cancelled' } };
+    expect(readActionOperationTerminalResultV1(ActionOperationSnapshotV1Schema.parse(cancelled)))
+      .toEqual({ ok: false, errorCode: 'cancelled', error: 'cancelled' });
+    expect(readActionOperationTerminalResultV1(ActionOperationSnapshotV1Schema.parse({ ...cancelled, result })))
+      .toEqual({ ok: true, result });
+  });
+
   it('retains the spawn destination and first input identity only in the current operation projection', () => {
     const domainRef = { kind: 'spawnAttempt' as const, id: 'creation-request', destinationSessionId: 'created-session',
       firstTurnLocalId: 'initial-input' };
@@ -723,7 +760,9 @@ describe('Action operation v1 contract', () => {
     expect(ActionOperationGetV1RequestSchema.safeParse({ operationId: 'operation', waitForTerminal: true }).success).toBe(true);
     expect(ActionOperationGetV1RequestSchema.safeParse({ operationId: 'operation', waitForTerminal: true, includeSetupReview: true }).success).toBe(true);
     expect(ActionOperationGetV1RequestSchema.safeParse({ operationId: 'operation', includeSetupReview: true }).success).toBe(false);
-    expect(ActionOperationGetV1RequestSchema.safeParse({ operationId: 'operation', waitForTerminal: false }).success).toBe(false);
+    const withoutWaiting = { operationId: 'operation', waitForTerminal: false };
+    expect(ActionOperationGetV1RequestSchema.parse(withoutWaiting)).toEqual(withoutWaiting);
+    expect(ActionOperationGetV1RequestSchema.safeParse({ ...withoutWaiting, includeSetupReview: true }).success).toBe(false);
     expect(ActionOperationCancelV1RequestSchema.safeParse({ operationId: 'operation', waitForTerminal: true }).success).toBe(false);
   });
   it('retains a strict qualified project command before launch and after failure or cancellation', () => {

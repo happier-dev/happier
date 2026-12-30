@@ -1,3 +1,4 @@
+import type { NotificationsNotifyMeOpenV1 } from '@happier-dev/protocol/account/notifications/notifyMeV1';
 import type { WorkflowRunUpdateNotificationV1 } from '@happier-dev/protocol';
 import type { ConnectedServiceUsageNotificationV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import type { GuardStopWarningNotificationV1, GuardAttentionNotificationV1 } from '@happier-dev/protocol/activity/webhookPayload';
@@ -44,7 +45,7 @@ export type ActivityNotificationEvent =
     title?: string;
     html?: string;
     attachments?: readonly NotificationAttachment[];
-    open?: Readonly<{ kind: 'session'; sessionId: string }> | Readonly<{ kind: 'workflow_run'; runId: string }>;
+    open?: NotificationsNotifyMeOpenV1;
     actionRequestId?: string;
   }>
   | Readonly<{

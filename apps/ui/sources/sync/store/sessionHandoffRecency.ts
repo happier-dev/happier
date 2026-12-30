@@ -6,7 +6,7 @@ import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGen
 import { captureServerProfileScopeResolver, getServerProfileLegacyServerIds } from '@/sync/domains/server/serverProfiles';
 import { normalizeTrimmedString } from '@/sync/domains/session/listing/normalizeTrimmedString';
 import { readSessionListRowsForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
-import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSessionListRenderableOwnerMetadataView } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import {
     resolveDisplayIdentityForSessionFromState,
     resolveDisplayMachineIdForSessionFromState,
@@ -109,10 +109,8 @@ export function useScopedSessionHandoffRecency(
                     }
 
                     if (normalizedMachineId) {
-                        const metadata = readSessionOwnerMetadataView({
-                            metadataLayoutVersion: row.metadataLayoutVersion,
-                            metadata: row.metadata ?? null,
-                        });
+                        if (row.metadataUnavailable) continue;
+                        const metadata = readSessionListRenderableOwnerMetadataView(row);
                         if (!metadata || readSessionDirectoryKind(metadata) === 'managed') continue;
                         const reachableTarget = resolveMachineTargetForSessionFromState(state, {
                             serverId: targetServerId,

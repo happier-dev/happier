@@ -5,6 +5,7 @@ import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
 import { REVIEW_TRIAGE_SOURCE_V1, reviewTriageLocalRefV1 } from '@happier-dev/triage-protocol/v1';
+import { REVIEW_DESCRIPTOR_V1 } from './contribution.js';
 import { renderSurface } from './detail.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -13,16 +14,16 @@ const digest = `sha256:${'1'.repeat(64)}`;
 
 const RAW_USER_ID = 'e47cce90-1361-41c5-8176-11345c8ae910';
 
-type ReviewFixture = Readonly<{ requestedVerdict?: boolean; findingsFail?: boolean }>;
+type ReviewFixture = Readonly<{ requestedVerdict?: boolean; findingsFail?: boolean; walkthrough?: Promise<void>; panel?: string }>;
 
 async function mountReview(needsDecision: number, sink: Readonly<{ opened: unknown[]; reads: unknown[] }>, options: ReviewFixture = {}) {
   const input = createTriageSourceV1Fixture().detailInput;
-  const launchInput = { ...input, observation: { ...input.observation,
+  const launchInput = { ...input, ...(options.panel === undefined ? {} : { panel: options.panel }), observation: { ...input.observation,
     entryRef: { source: REVIEW_TRIAGE_SOURCE_V1, ...reviewTriageLocalRefV1('review/one') } } };
   let fixture!: Awaited<ReturnType<typeof createPluginUiTestkit>>;
   await act(async () => {
     fixture = await createPluginUiTestkit({
-      identity: { instanceId: 'review', mountNonce: `review-detail-${needsDecision}-${options.requestedVerdict === true}-${options.findingsFail === true}` },
+      identity: { instanceId: 'review', mountNonce: `review-detail-${needsDecision}-${options.requestedVerdict === true}-${options.findingsFail === true}-${options.panel ?? 'whole'}` },
       authorPlugin: { id: 'happier.triage', version: '0.0.0' }, surface: renderSurface,
       surfaceContext: createSurfaceContextFixture(), launchInput,
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
@@ -32,6 +33,7 @@ async function mountReview(needsDecision: number, sink: Readonly<{ opened: unkno
         readResource: async ({ resource }) => {
           if (typeof resource === 'string' || !('hostRead' in resource)) throw new Error('Expected the admitted Review Resource');
           sink.reads.push(resource);
+          if (resource.hostRead === 'review.get' && resource.input.includeWalkthrough !== false) await options.walkthrough;
           const value = resource.hostRead === 'review.get' ? {
             review: { reviewId: 'review/one', state: 'completed', counts: { total: 1, needsDecision } },
             human: { needsYou: { needsYou: needsDecision > 0 || options.requestedVerdict === true,
@@ -61,11 +63,11 @@ function fillOf(name: string): string {
 
 it('embeds the shared Review summary, whose own link opens the selected Review', async () => {
   const sink = { opened: [] as unknown[], reads: [] as unknown[] };
-  const fixture = await mountReview(1, sink);
+  const fixture = await mountReview(1, sink, { walkthrough: new Promise(() => {}) });
   try {
     const open = await fixture.findByRole('button', { name: 'Open review' });
     await expect(fixture.getByText('Settings modal remounts on every tab switch')).resolves.toBeDefined();
-    expect(sink.reads).toContainEqual({ hostRead: 'review.get', input: { reviewId: 'review/one' } });
+    expect(sink.reads).toContainEqual({ hostRead: 'review.get', input: { reviewId: 'review/one', includeWalkthrough: false } });
     // One way into the Review: the summary's own link, never a second full-width button.
     await expect(fixture.queryByRole('button', { name: 'Open Review' })).resolves.toBeUndefined();
     await act(async () => { await fixture.press(open); });
@@ -125,4 +127,20 @@ it('says once that the Review didn\'t open when its findings fail to load, with 
     await act(async () => { await fixture.press(retry); });
     expect(sink.reads.length).toBeGreaterThan(before);
   } finally { await act(async () => { await fixture.dispose(); }); }
+});
+
+it('offers the current round’s changes beside the summary, each read only by its own tab', async () => {
+  expect(REVIEW_DESCRIPTOR_V1.kinds[0]?.detailTabs?.map(tab => tab.id)).toEqual(['overview', 'changes']);
+  const sink = { opened: [] as unknown[], reads: [] as unknown[] };
+  const overview = await mountReview(0, sink, { panel: 'overview' });
+  try {
+    await expect(overview.findByRole('button', { name: 'Open review' })).resolves.toBeDefined();
+  } finally { await act(async () => { await overview.dispose(); }); }
+  sink.reads.length = 0;
+  const changes = await mountReview(0, sink, { panel: 'changes' });
+  try {
+    // The testkit host has no Review changes owner, so the shared part says its one line in the panel.
+    await expect(changes.getByText('Review unavailable')).resolves.toBeDefined();
+    expect(sink.reads).toEqual([]);
+  } finally { await act(async () => { await changes.dispose(); }); }
 });

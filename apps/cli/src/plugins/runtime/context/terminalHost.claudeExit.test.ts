@@ -1,9 +1,10 @@
+import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { TerminalHostAdapter } from '@happier-dev/agents';
 
@@ -11,6 +12,8 @@ import { createPluginTerminalHostService } from './terminalHost';
 import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
 import { isPidAlive, waitForProcessExit } from '@/testkit/process/spawn';
 import { waitForCondition } from '@/testkit/async/waitFor';
+import { launchBorrowedTerminalProcess } from '@/terminal/host/borrowedTerminalProcess';
+import { createBundledTerminalLauncher } from '@/testkit/process/terminalLauncher';
 import {
     createEventsFixture,
     createPluginContextFixture,
@@ -21,6 +24,9 @@ import {
 import { createClaudeUnifiedTerminalTurnOperations } from '../../../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/turnOperations.testkit';
 
 describe('Claude unified borrowed-terminal exit composition', () => {
+    let launcher: Awaited<ReturnType<typeof createBundledTerminalLauncher>> | undefined;
+    beforeAll(async () => { launcher = await createBundledTerminalLauncher(); });
+    afterAll(async () => { await launcher?.dispose(); });
     it.each(['native-close', 'wrapper-killed', 'shell-wrapper-close'] as const)('reconciles %s without another prompt', async (outcome) => {
         if (process.platform === 'win32') return; // Real wrapper-only SIGKILL is a POSIX process boundary.
         const directory = await mkdtemp(join(tmpdir(), 'happier-unified-native-exit-'));
@@ -53,6 +59,9 @@ describe('Claude unified borrowed-terminal exit composition', () => {
                 args: ['-e', outcome === 'shell-wrapper-close' ? wrapperSource : nativeSource, '--', readyPath],
                 ...(outcome === 'shell-wrapper-close' ? {} : { providerExitOwnership: 'direct' as const }) }),
             resolveCurrentHost: () => ({ handle: boundary.handle, lifecycle: 'borrowed' }),
+            // The real launcher, bundled from this source: a checkout may have no built packages for it.
+            launchCurrentHostProcess: params => launchBorrowedTerminalProcess({ ...params,
+                spawnProcess: (command, args, options) => spawn(command, [launcher!.path, ...args.slice(1)], options) }),
             disposeHost: async () => undefined,
         });
         const requestingHost: typeof host = outcome === 'shell-wrapper-close' ? {
@@ -92,7 +101,7 @@ describe('Claude unified borrowed-terminal exit composition', () => {
                 await expect(waitForProcessExit(processes!.launcherPid, { timeoutMs: 10_000 })).resolves.toBe(true);
                 expect(isPidAlive(processes!.nativePid)).toBe(true);
             }
-            await vi.waitFor(() => expect(activity.at(-1)).toMatchObject({
+            await vi.waitFor(() => expect(activity.findLast(event => event.kind === 'runtime-activity-snapshot')).toMatchObject({
                 kind: 'runtime-activity-snapshot', state: outcome === 'native-close' ? 'idle' : 'unknown', activeCount: 0,
             }));
             if (outcome === 'native-close') {
@@ -100,7 +109,12 @@ describe('Claude unified borrowed-terminal exit composition', () => {
                 await request.onSessionHook('native-exit-provider-session', {
                     hook_event_name: 'SessionEnd', session_id: 'native-exit-provider-session',
                 });
-                expect(activity.at(-1)).toMatchObject({ state: 'idle', activeCount: 0 });
+                expect(activity.findLast(event => event.kind === 'runtime-activity-snapshot')).toMatchObject({ state: 'idle', activeCount: 0 });
+                await vi.waitFor(() => expect(activity.filter(event => event.kind === 'runtime-ended')).toMatchObject([
+                    { kind: 'runtime-ended', cause: 'processExited' },
+                ]));
+            } else {
+                expect(activity.some(event => event.kind === 'runtime-ended')).toBe(false);
             }
         } finally {
             // Never strand a fixture provider after intentionally killing only its wrapper.

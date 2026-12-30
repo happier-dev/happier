@@ -45,7 +45,7 @@ export function parseKnownHostsText(text: string): ParsedSshKnownHostLine[] {
     .filter((line): line is ParsedSshKnownHostLine => line != null);
 }
 
-function splitKnownHostsHostToken(hostToken: string): readonly string[] {
+export function splitKnownHostsHostToken(hostToken: string): readonly string[] {
   return String(hostToken ?? '')
     .split(',')
     .map((token) => token.trim())

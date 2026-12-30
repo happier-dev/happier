@@ -38,10 +38,10 @@ export const RunnerActivationProjectionV1Schema = lazyZodSchema(() => (<T extend
 })).check(z.refine((activation) => (activation.state === 'closed') === (activation.closeReason !== null), 'Only closed activations have a close reason'), z.refine((activation) => !['claimed', 'consented', 'materialized'].includes(activation.state) || activation.claim !== null, 'Claimed activations retain the signed endpoint claim'), z.refine((activation) => !['consented', 'materialized'].includes(activation.state) || (activation.review !== null && activation.consent !== null), 'Consented activations retain their immutable review and consent'), z.refine((activation) => activation.state !== 'materialized' || (activation.readiness !== null && activation.materialization !== null), 'Materialized activations retain readiness and final identity projection')));
 export type RunnerActivationProjectionV1 = z.infer<typeof RunnerActivationProjectionV1Schema>;
 
-/** Extract only the immutable binding; callers still verify it against local creating-device custody. */
+/** Extract the immutable binding from an admitted projection for verification against creating-device custody. */
 export function runnerActivationProjectionBindingV1(value: RunnerActivationProjectionV1): RunnerActivationBindingV1 {
   const { draftId: _draftId, state: _state, closeReason: _closeReason, progressPhase: _progressPhase, claim: _claim,
     endpointFacts: _endpointFacts, review: _review, consent: _consent, readiness: _readiness,
-    materialization: _materialization, accountRecipient: _accountRecipient, ...binding } = RunnerActivationProjectionV1Schema.parse(value);
+    materialization: _materialization, accountRecipient: _accountRecipient, ...binding } = value;
   return binding;
 }

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { Image } from 'react-native';
 
 import { MjpegImageRenderer as SharedMjpegImageRenderer } from './MjpegImageRenderer.shared';
 
@@ -20,5 +21,19 @@ export function MjpegImageRenderer(props: MjpegImageRendererProps): React.ReactE
         };
     }, [props.frameUrl]);
 
-    return <SharedMjpegImageRenderer {...props} />;
+    // React Native Web's onLoad arrives after decoding, when the browser has already cleared the event's target.
+    // The picture it keeps in the page reports its own load; that event does not bubble, so listen while it descends.
+    const { onImageSize, ...image } = props;
+    const imageRef = React.useRef<Image>(null);
+    React.useLayoutEffect(() => {
+        const host: unknown = imageRef.current;
+        if (!onImageSize || typeof HTMLElement === 'undefined' || !(host instanceof HTMLElement)) return;
+        const reportSize = ({ target }: Event) => {
+            if (target instanceof HTMLImageElement) onImageSize(target.naturalWidth, target.naturalHeight);
+        };
+        host.addEventListener('load', reportSize, true);
+        return () => host.removeEventListener('load', reportSize, true);
+    }, [onImageSize]);
+
+    return <SharedMjpegImageRenderer {...image} imageRef={imageRef} />;
 }

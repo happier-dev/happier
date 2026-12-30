@@ -33,6 +33,8 @@ import { createSessionFilesViewFixture, fileViewSnapshot, installSessionFilesVie
 
 installSessionFilesViewBoundaries();
 await prepareSessionFilesViewTestkit();
+const { buildReviewStartWorkflowDraftSeed } = await import('./reviewStartWorkflowDraft');
+const { compileReviewLauncherInput } = await import('./reviewLauncherSelection');
 const { useComparisonReviewDraft } = await import('./useComparisonReviewDraft');
 const { useReviewEngineInventory } = await import('./useReviewEngineInventory');
 const { useExecutionRunLaunchContext } = await import('./useExecutionRunLaunchContext');
@@ -130,14 +132,16 @@ function reviewInventoryResponse(url: Parameters<RuntimeFetch>[0], init: Paramet
 }
 
 async function mountController(machineId: string, engineId = 'claude', comparisonId: string | null = COMPARISON_ID,
-    reviewerOptions?: Readonly<Record<string, unknown>>) {
+    reviewerOptions?: Readonly<Record<string, unknown>>, branch = false) {
+    // The Home answered these settings as version 0; a review starts only on settings its Home has confirmed.
+    fixture.storage.setState({ settingsVersion: 0 });
     return renderHook(() => {
         const [actionInput, setActionInput] = React.useState<Record<string, unknown>>({ reviewers: [{ kind: 'engine', engineId, ...reviewerOptions }] });
         const launcher = useExecutionRunLaunchContext('s1', fixture.home.id);
         const inventory = useReviewEngineInventory({ enabled: true, sessionId: 's1', machineId, actionInput,
             serverId: fixture.home.id, accountBinding: launcher.accountBinding });
         const comparison = useComparisonReviewDraft({ sessionId: 's1', machineId, serverId: fixture.home.id,
-            comparisonReview: { cwd: '/repo', comparison: { kind: 'workingTree' }, comparisonId,
+            comparisonReview: { cwd: '/repo', comparison: branch ? { kind: 'branch', base: 'main', head: 'topic' } : { kind: 'workingTree' }, comparisonId,
                 scopeLabel: 'Pending changes', defaultWalkthrough: false },
             actionInput, setActionInput, reviewInventory: inventory });
         return { comparison, launcher, inventory, actionInput };
@@ -168,7 +172,7 @@ async function submit(controller: Controller, input?: Record<string, unknown>) {
 }
 async function setup(options: Readonly<{ signedIn?: boolean; reviewer?: 'configured' | 'external'; missingReadiness?: boolean;
     inventoryRows?: ReviewEngineInventory; reviewerOptions?: Readonly<Record<string, unknown>>;
-    inventoryRead?: () => unknown | Promise<unknown>; comparisonId?: string | null;
+    branch?: boolean; inventoryRead?: () => unknown | Promise<unknown>; comparisonId?: string | null;
     inventoryReadiness?: () => 'ready' | 'needsSignIn' | 'unknown' | 'notInstalled';
     capture?: () => unknown; start?: () => SessionExecutionRunStartResult; holdMint?: boolean }> = {}) {
     const reviewer = options.reviewer ? reviewerFixture(options.reviewer) : undefined;
@@ -253,7 +257,7 @@ async function setup(options: Readonly<{ signedIn?: boolean; reviewer?: 'configu
             : sessionReads(url, init));
         },
     });
-    const controller = await mountController(machineId, reviewer?.engineId, options.comparisonId, options.reviewerOptions);
+    const controller = await mountController(machineId, reviewer?.engineId, options.comparisonId, options.reviewerOptions, options.branch);
     return { controller, admission, releaseMint, readMintSignal: () => mintSignal, engineId: reviewer?.engineId ?? 'claude', machineId };
 }
 async function ready(controller: Controller) {
@@ -503,6 +507,38 @@ describe('comparison review controller — real readiness and admission lifetime
         expect((await pending).comparison.ok).toBe(false);
         expect(reviewStarts).toHaveLength(1);
     });
+    it.each([false, true])('saves the pinned comparison in the workflow recipe (branch %s)', async (branch) => {
+        const { controller } = await setup({ branch, comparisonId: SELECTED_COMPARISON_ID });
+        await ready(controller);
+        const { comparison, launcher } = controller.getCurrent();
+        const seed = buildReviewStartWorkflowDraftSeed({
+            input: launcher.prepareStartInput('review.start', comparison.launchInput),
+            instructions: 'Inspect these changes', name: 'Review changes',
+            sourceSession: { serverId: fixture.home.id, sessionId: 's1' },
+            project: { machineId: 'm1', directory: '/repo' }, executionTarget: 'session',
+        });
+        expect(seed.draft?.blocks).toContainEqual(expect.objectContaining({
+            kind: 'action', input: expect.objectContaining({ comparisonId: { kind: 'literal', value: SELECTED_COMPARISON_ID } }),
+        }));
+    });
+
+    it('sends a single review step’s focus when starting from a comparison', async () => {
+        const { controller, admission } = await setup();
+        await ready(controller);
+        const input = compileReviewLauncherInput({
+            ...controller.getCurrent().actionInput,
+            steps: [{ kind: 'review', reviewers: [{ kind: 'engine', engineId: 'claude' }], instructions: 'Check the migration' }],
+        }, 'Inspect these changes', null);
+        const { pending, waitForStart } = await submit(controller, input);
+        try {
+            await waitForStart();
+            expect(reviewStarts[0]?.input).toMatchObject({ instructions: 'Check the migration' });
+        } finally {
+            await act(async () => admission.resolve({ runId: 'review-run', callId: 'review-call', sidechainId: 'review-call' }));
+            await pending;
+        }
+    });
+
     it('accepts a delayed valid admission once while its controller is mounted', async () => {
         const { controller, admission } = await setup();
         await ready(controller);

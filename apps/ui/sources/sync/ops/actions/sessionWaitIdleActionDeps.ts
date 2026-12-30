@@ -5,6 +5,7 @@ import {
 } from '@happier-dev/session-core/transcript';
 import { fetchSessionMessagesPage, openSessionStoredContent, type SessionStoredContentContext } from '@happier-dev/sync-client';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { runWithServerRequestAuthorityForServerAccountScope, type ServerAccountRequestAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { createScopedSocketConnectParams } from '@/sync/runtime/orchestration/serverScopedRpc/createScopedSocketConnectParams';
 import { createEphemeralServerSocketClient } from '@/sync/runtime/orchestration/serverScopedRpc/createEphemeralServerSocketClient';
@@ -27,14 +28,18 @@ export function createUiSessionWaitIdleActionDep(account: LazyActionAccountConte
                 signal,
                 readTarget: async ({ signal, remainingTimeoutMs }) => {
                     let readAuthority = authority;
-                    const readSnapshot = async () => (await readSessionSnapshotForAuthority({
-                        authority: readAuthority, sessionId, signal, isCurrent: account.accountLifetime.isCurrent,
-                        includeTurns: false, includeMetadataTupleMutationSnapshot: false,
-                    })).session;
-                    const session = await readSnapshot().catch((error: unknown) => {
-                        if (error instanceof SessionSnapshotReadError && error.httpStatus === 404) return null;
-                        throw error;
-                    });
+                    const readSnapshot = async (target: ServerAccountRequestAuthority) => {
+                        try {
+                            return (await readSessionSnapshotForAuthority({
+                                authority: target, sessionId, signal, isCurrent: account.accountLifetime.isCurrent,
+                                includeTurns: false, includeMetadataTupleMutationSnapshot: false,
+                            })).session;
+                        } catch (error) {
+                            if (error instanceof SessionSnapshotReadError && error.httpStatus === 404) return null;
+                            throw error;
+                        }
+                    };
+                    const session = await readSnapshot(authority);
                     if (!session) return { ok: false, code: 'session_not_found' };
                     if (session.encryptionMode !== 'plain' && session.encryptionMode !== 'e2ee') {
                         return { ok: false, code: 'unsupported' };
@@ -49,6 +54,16 @@ export function createUiSessionWaitIdleActionDep(account: LazyActionAccountConte
                         let dispose = () => {};
                         let disposed = false;
                         let ready: Promise<void>;
+                        // Deletions are delivered to the Account feed, outside the Session socket.
+                        const unsubscribeHome = subscribeHomeAccountChange(event => {
+                            const history = event.sessionRecordHistory;
+                            if (history?.accountId === account.accountId && history.change.kind === 'deleted'
+                                && history.change.sessionId === sessionId) {
+                                handlers.onRemoved();
+                            } else if (event.source === 'connected') {
+                                handlers.onConnected();
+                            }
+                        }, { serverIds: [account.serverId], sessionRecordHistory: true, reconnect: 'refresh' });
                         const attach = async (active: ServerAccountRequestAuthority) => {
                             if (disposed) return;
                             let retired = false;
@@ -90,7 +105,7 @@ export function createUiSessionWaitIdleActionDep(account: LazyActionAccountConte
                             onConnected();
                         };
                         ready = attach(authority).catch(error => { if (!disposed) handlers.onError(error); });
-                        return { dispose: async () => { disposed = true; dispose(); await ready; } };
+                        return { dispose: async () => { disposed = true; unsubscribeHome(); dispose(); await ready; } };
                     };
 
                     return {
@@ -120,8 +135,10 @@ export function createUiSessionWaitIdleActionDep(account: LazyActionAccountConte
                             ...options, initialAgentState: session.agentState,
                             observe,
                             readSnapshot: async () => {
-                                const projection = await readSnapshot();
-                                return { projection, agentState: projection.agentState };
+                                const projection = await runWithServerRequestAuthorityForServerAccountScope({
+                                    scope: account.accountLifetime.scope, activeRequest: account.request, signal,
+                                }, readSnapshot);
+                                return projection ? { projection, agentState: projection.agentState } : 'session_not_found';
                             },
                             openAgentState: async (value, version) => {
                                 if (content.mode === 'plain') {

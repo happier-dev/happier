@@ -16,8 +16,7 @@ import {
 
 const applyChanges = (entries: readonly NativeRecentCaptureEntry[], upserted: readonly NativeRecentCaptureEntry[], removed: readonly string[]) => {
     const replaced = new Set([...removed, ...upserted.map(({ path }) => path)]);
-    return [...upserted, ...entries.filter(({ path }) => !replaced.has(path))]
-        .sort((left, right) => (right.modifiedAt ?? 0) - (left.modifiedAt ?? 0));
+    return [...upserted, ...entries.filter(({ path }) => !replaced.has(path))];
 };
 
 // IPC snapshots contain fresh objects even when the file metadata did not change.
@@ -27,7 +26,7 @@ const reconcileEntries = (previous: readonly NativeRecentCaptureEntry[], next: r
         const old = byPath.get(entry.path);
         return old && old.name === entry.name && old.kind === entry.kind && old.byteSize === entry.byteSize
             && old.modifiedAt === entry.modifiedAt && old.modifiedAtNanos === entry.modifiedAtNanos ? old : entry;
-    });
+    }).sort((left, right) => (right.modifiedAt ?? 0) - (left.modifiedAt ?? 0));
     return rows.length === previous.length && rows.every((entry, index) => entry === previous[index]) ? previous : rows;
 };
 

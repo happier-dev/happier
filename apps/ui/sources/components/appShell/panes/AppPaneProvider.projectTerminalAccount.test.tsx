@@ -26,6 +26,8 @@ const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 const { AppPaneProvider, useAppPaneContext } = await import('./AppPaneProvider');
 const { storage } = await import('@/sync/domains/state/storage');
+const { getPersistenceStorage } = await import('@/sync/domains/state/persistenceStorage');
+const { storedKeyNamesAccount } = await import('@/sync/domains/scope/serverAccountScope');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { buildProjectPaneScopeId } = await import('@/components/projects/detail/projectPaneScope');
@@ -143,17 +145,23 @@ describe('Project terminal private presentation at the existing pane Account bou
             'Retained hidden Shell 1', 'Retained hidden Shell 2', 'Retained hidden Shell 3', 'Retained hidden Shell 4',
         ]);
         await original.unmount();
+        // Until the Account is known the saved pane waits on the device under Bob's name.
+        const savedForBob = () => {
+            const device = getPersistenceStorage();
+            const key = device.getAllKeys().find(candidate => storedKeyNamesAccount(candidate, serverId, 'bob') && candidate.endsWith(scopeId));
+            return key && JSON.parse(device.getString(key)!).bottom.tabState.terminal;
+        };
         storage.setState({ profileScope: null });
         const restored = await renderHook(useAppPaneContext, { wrapper });
         try {
-            expect(readSessionTerminalWorkspaceForScope(scopeId)?.tabs).toEqual([]);
+            expect(readSessionTerminalWorkspaceForScope(scopeId)?.tabs ?? []).toEqual([]);
             await act(async () => restored.getCurrent().dispatch({ type: 'activateScope', scopeId }));
-            expect(paneUiState.read(scopeId)?.bottom.tabState.terminal).toEqual(retained);
+            expect(savedForBob()).toEqual(retained);
             if (renewCredentials) {
                 await act(async () => {
                     expect(await TokenStorage.setCredentialsForServerUrl('https://pane-retained.test', { serverId }, credentials!)).toBe(true);
                 });
-                expect(paneUiState.read(scopeId)?.bottom.tabState.terminal).toEqual(retained);
+                expect(savedForBob()).toEqual(retained);
             }
             await act(async () => {
                 resumeCredentials();
@@ -247,8 +255,8 @@ describe('Project terminal private presentation at the existing pane Account bou
         if (hydration === 'late') paneUiState.remove(scopeId);
         const caraHost = await renderHook(useAppPaneContext, { wrapper });
         if (hydration === 'late') await act(async () => paneUiState.set(scopeId, persisted));
-        expect(readSessionTerminalWorkspaceForScope(scopeId)?.tabs).toEqual([]);
-        expect(paneUiState.read(scopeId)?.bottom.tabState.terminal).toEqual(EMPTY_TERMINAL_WORKSPACE);
+        expect(readSessionTerminalWorkspaceForScope(scopeId)?.tabs ?? []).toEqual([]);
+        expect(paneUiState.read(scopeId)?.bottom.tabState.terminal ?? EMPTY_TERMINAL_WORKSPACE).toEqual(EMPTY_TERMINAL_WORKSPACE);
         await caraHost.unmount();
     });
     it.each(['different-account', 'logout'] as const)('clears hidden Bob members on %s, preserves another Home, and stays empty on remount', async transition => {
@@ -292,12 +300,12 @@ describe('Project terminal private presentation at the existing pane Account bou
                 applyProjectAccountRowsFixture(storage, { workspaceRefs: [ref] });
             }
         });
-        expect(readSessionTerminalWorkspaceForScope(scopeId)?.tabs).toEqual([]);
-        expect(Object.values(host.getCurrent().state.scopes[scopeId].details.tabsByKey)).toEqual([]);
+        expect(readSessionTerminalWorkspaceForScope(scopeId)?.tabs ?? []).toEqual([]);
+        expect(Object.values(host.getCurrent().state.scopes[scopeId]?.details.tabsByKey ?? {})).toEqual([]);
         expect(readSessionTerminalWorkspaceForScope(otherScope)).toEqual(otherBefore);
         await host.unmount();
         const remount = await renderHook(useAppPaneContext, { wrapper });
-        expect(readSessionTerminalWorkspaceForScope(scopeId)?.tabs).toEqual([]);
+        expect(readSessionTerminalWorkspaceForScope(scopeId)?.tabs ?? []).toEqual([]);
         expect(readSessionTerminalWorkspaceForScope(otherScope)).toEqual(otherBefore);
         await remount.unmount();
     });

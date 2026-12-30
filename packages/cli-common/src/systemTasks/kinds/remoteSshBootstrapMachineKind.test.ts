@@ -5,7 +5,9 @@ import type { HostReviewedChildPortV1 } from '@happier-dev/protocol/actions/exec
 import { readFile, stat } from 'node:fs/promises';
 
 import { createHappierJsonExecutorFromTextRunner } from '../executors/happierJsonExecutorFromTextRunner.js';
+import { createEnrollMachineFlowExecutorFromHappierJsonExecutor } from '../executors/enrollMachineFlowExecutor.js';
 import { createSystemTasksRunner } from '../interactiveTaskKinds.js';
+import { buildRemoteBootstrapCommand } from '../ssh/remoteBootstrapCommandBuilder.js';
 import { SystemTaskExecutionError } from '../runSystemTask.js';
 import { resolveHomeTarget, resolveHomeTargetFromDescriptor } from '../../homeTarget/homeTarget.js';
 import {
@@ -42,7 +44,11 @@ it('refuses a controller-only descriptor before contacting an SSH machine', asyn
   expect(installRemoteCli).not.toHaveBeenCalled();
 });
 
-it.each(['native', 'ssh'] as const)('uses the pinned %s CLI to prepare and deliver Restricted registration before daemon readiness', async transport => {
+it.each([
+  { transport: 'native', serviceFallback: false },
+  { transport: 'native', serviceFallback: true },
+  { transport: 'ssh', serviceFallback: false },
+] as const)('uses the pinned $transport CLI for Restricted registration and daemon readiness (service fallback=$serviceFallback)', async ({ transport, serviceFallback }) => {
   const installation = {
     installationId: 'pinned-installation',
     installationEd25519Pk: '11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo',
@@ -52,7 +58,8 @@ it.each(['native', 'ssh'] as const)('uses the pinned %s CLI to prepare and deliv
     expectedIntentRevision: 1, controller: { machineId: 'controller', installationId: 'installation' },
     resource: { contributionRef: { pluginId: 'test.provider', localId: 'sandbox' }, schemaVersion: 1, value: { id: 'guest' } } };
   const configuration = { relay: { relayUrl: HOME_TARGET.canonicalAuthUrl }, homeTarget: HOME_TARGET, managedEnrollment,
-    enrollmentIdentity: { kind: 'guestProcess' as const, role: 'sandbox' as const } };
+    enrollmentIdentity: serviceFallback ? { kind: 'existingUser' as const, role: 'adopted' as const }
+      : { kind: 'guestProcess' as const, role: 'sandbox' as const } };
 
   for (const mismatch of [false, true]) {
     const phases: string[] = [];
@@ -84,11 +91,19 @@ it.each(['native', 'ssh'] as const)('uses the pinned %s CLI to prepare and deliv
           success: true, homeServerIdentityId: HOME_TARGET.homeServerIdentityId, machineId: 'joined', encryptionType: 'tokenOnly',
           pairingAuthentication: 'restrictedBootstrap', remoteProfileId: 'guest-home' }) + '\n' };
       }
+      if (args[0] === 'service' && args[1] === 'install') {
+        phases.push('service-install');
+        return { status: 1, stderr: 'Guest process diagnostic\n', stdout: JSON.stringify({
+          ok: false, error: 'service_manager_unavailable', serviceStep: 'preflight', serviceStepStatus: 'unavailable',
+          command: { program: 'systemctl', action: 'daemon-reload' }, platform: 'linux',
+          message: 'Background service command is not available: systemctl --user daemon-reload',
+        }) + '\n' };
+      }
       if (args[0] === 'daemon' && args[1] === 'start') phases.push('daemon');
       if (args[0] === 'daemon' && args[1] === 'status') phases.push('ready');
       const status = { authenticated: true, credentialState: 'valid', machineRegistrationState: 'server-confirmed', machineId: 'joined',
         daemon: { running: true, healthy: true, machineControlReady: true }, auth: { needsAuth: false, machineId: 'joined' },
-        server: { activeServerId: 'guest-home' } };
+        services: [], server: { activeServerId: 'guest-home' } };
       return { status: 0, stderr: '', stdout: JSON.stringify({ v: 1, ok: true, kind: 'auth_status', data: status, ...status }) };
     });
     const installRemoteCli = async () => { phases.push('installed'); };
@@ -109,7 +124,8 @@ it.each(['native', 'ssh'] as const)('uses the pinned %s CLI to prepare and deliv
       expect(phases).toEqual(['installed', 'keys', 'prepared']);
     } else {
       await expect(result).resolves.toMatchObject({ machineId: 'joined' });
-      expect(phases).toEqual(['installed', 'keys', 'prepared', 'registered', 'daemon', 'ready']);
+      expect(phases).toEqual(['installed', 'keys', 'prepared', 'registered',
+        ...(serviceFallback ? ['service-install'] : []), 'daemon', 'ready']);
     }
   }
 });
@@ -125,10 +141,10 @@ describe('native transport through the remote bootstrap task', () => {
         commands.push([...args]);
         if (args[0] === 'service' && (args[1] === 'install' && scenario !== 'service' && scenario !== 'start-failed'
           || args[1] === 'start' && scenario === 'start-failed')) {
-          return { status: 1, stdout: '', stderr: JSON.stringify({ ok: false,
+          return { status: 1, stderr: 'Guest process diagnostic\n', stdout: JSON.stringify({ ok: false,
             error: preflightUnavailable || scenario === 'unavailable-after-write' ? 'service_manager_unavailable' : 'service_command_failed',
             serviceStep: preflightUnavailable ? 'preflight' : 'command',
-            serviceStepStatus: preflightUnavailable ? 'unavailable' : 'failed' }) };
+            serviceStepStatus: preflightUnavailable || scenario === 'unavailable-after-write' ? 'unavailable' : 'failed' }) };
         }
         if (scenario === 'process-start-failed' && args[0] === 'daemon' && args[1] === 'start') {
           return { status: 1, stderr: '', stdout: JSON.stringify({ ok: false, error: 'start_failed' }) };
@@ -156,7 +172,11 @@ describe('native transport through the remote bootstrap task', () => {
           details: { kind: 'managedNative', nativeCause: { exitCode: 1 } } });
         expect(phases.at(-1)).toBe('daemon.start');
       } else {
-        await expect(result).rejects.toMatchObject({ code: 'cli_command_failed' });
+        await expect(result).rejects.toMatchObject({ code: 'cli_command_failed', details: {
+          kind: 'managedNative', nativeCause: { failureCause: {
+            nativeErrorCode: scenario === 'unavailable-after-write' ? 'service_manager_unavailable' : 'service_command_failed',
+          } },
+        } });
         expect(phases.at(-1)).toBe(scenario === 'install-failed' || scenario === 'unavailable-after-write' ? 'daemon.service.install' : 'daemon.service.start');
         expect(commands.some(args => args[0] === 'daemon' && args[1] === 'start')).toBe(false);
       }
@@ -504,6 +524,31 @@ describe('native transport through the remote bootstrap task', () => {
     expect(prompts).toEqual(['daemon.replaceRemoteBackgroundServices']);
   });
 
+  it('returns the machine ID confirmed by the Home when the initial guest status omitted it', async () => {
+    let reads = 0;
+    const executor = {
+      runHappierJson: async (args: readonly string[]) => {
+        expect(args.slice(0, 2)).toEqual(['auth', 'status']);
+        return { ok: true, data: {
+          authenticated: true, credentialState: 'valid', machineRegistrationState: 'server-confirmed',
+          ...(reads++ === 0 ? {} : { machineId: 'joined-machine' }),
+        } };
+      },
+      runHappierText: async () => { throw new Error('Already enrolled'); },
+    };
+    const task = createRemoteNativeBootstrapMachineTaskKind({
+      configuration: { relay: { relayUrl: HOME_TARGET.canonicalAuthUrl }, homeTarget: HOME_TARGET, serviceMode: 'none' },
+      executor,
+      readInitialAuthStatus: () => createEnrollMachineFlowExecutorFromHappierJsonExecutor({ executor }).readAuthStatus(),
+      assertCurrent: async () => {},
+      installRemoteCli: async () => {},
+      approveLocalAuthRequest: async () => { throw new Error('Already enrolled'); },
+    });
+
+    await expect(task.run({ params: {}, emit: () => undefined, prompt: async () => ({ approved: false }) }))
+      .resolves.toMatchObject({ machineId: 'joined-machine' });
+  });
+
   it('enrolls with buffered native exec and carries exact managed correlation in private stdin', async () => {
     vi.useFakeTimers();
     try {
@@ -784,12 +829,12 @@ async function waitForResult(
 }
 
 describe('createRemoteSshBootstrapMachineTaskKind', () => {
-  it('rejects an alpha SSH bootstrap request before contacting the host', () => {
-    expect(() => parseRemoteBootstrapMachineParams({
+  it.each(['stable', 'dev', 'alpha'] as const)('preserves %s for the SSH bootstrap installer', channel => {
+    expect(parseRemoteBootstrapMachineParams({
       ssh: { target: 'dev@example.test', auth: 'agent' },
       relay: { relayUrl: 'https://home.example.test' },
-      channel: 'alpha',
-    })).toThrow(expect.objectContaining({ code: 'unsupported' }));
+      channel,
+    }).channel).toBe(channel);
   });
 
   it.each([
@@ -1260,6 +1305,46 @@ describe('createRemoteSshBootstrapMachineTaskKind', () => {
         mode: 'user',
       },
     });
+  });
+
+  it('restarts the SSH service within the remaining sign-in wait', async () => {
+    const calls: { label: string; command: string; waitTimeoutMs: unknown }[] = [];
+    const now = Date.now();
+    const expiresAtMs = now + 60_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const kind = createRemoteSshBootstrapMachineTaskKind({
+        signInAgain: true,
+        resolveHostTrust: async () => ({ status: 'trusted' }),
+        installRemoteCli: async () => undefined,
+        approveLocalAuthRequest: async () => undefined,
+        remoteEnrollment: { requestData: { pairing: { ...V3_PAIRING, createdAtMs: now, expiresAtMs } } },
+        runRemoteCommand: async ({ label, parsed, data }) => {
+          calls.push({ label, command: buildRemoteBootstrapCommand({ label, serverUrl: parsed.relay.relayUrl,
+            daemonServiceMode: parsed.serviceMode, data }), waitTimeoutMs: data?.waitTimeoutMs });
+          if (label === 'auth.status') return { ok: true, data: { authenticated: false } };
+          if (label === 'daemon.service.install') clock.mockReturnValue(now + 4_000);
+          return { ok: true, data: {} };
+        },
+      });
+      const steps: string[] = [];
+      await expect(kind.run({
+        params: { ssh: { target: 'dev@example.test', auth: 'agent' }, relay: { relayUrl: 'https://home.example.test' },
+          serviceMode: 'user', promptResolution: { authApproval: { publicKey: 'pub-key' } } },
+        emit: event => { if (event.stepId) steps.push(event.stepId); },
+        prompt: async () => ({ approved: true }),
+      })).resolves.toMatchObject({ machineId: 'remote-machine' });
+
+      expect(calls.filter(call => call.label.startsWith('daemon.service.')).map(call => call.label))
+        .toEqual(['daemon.service.list', 'daemon.service.install', 'daemon.service.restart']);
+      expect(calls.find(call => call.label === 'daemon.service.restart')).toMatchObject({
+        waitTimeoutMs: 56_000,
+        command: expect.stringContaining('service restart --mode=user --wait-timeout-ms 56000 --json'),
+      });
+      expect(steps).toContain('daemon.service.verify');
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('keeps the original relay target when no public relay URL is available', async () => {
@@ -1745,70 +1830,19 @@ describe('createRemoteSshBootstrapMachineTaskKind', () => {
     expect(approvalInput).toEqual(expect.objectContaining({ signal: remoteEnrollmentSignal }));
   });
 
-  it('prompts for SSH passwords without leaking the password into emitted prompt events', async () => {
+  it.each([
+    { label: 'supplied padded', supplied: '  fixture-ssh  ', answer: '' },
+    { label: 'supplied spaces only', supplied: '   ', answer: '' },
+    { label: 'prompted padded', supplied: '', answer: '  fixture-ssh  ' },
+    { label: 'prompted spaces only', supplied: '', answer: '   ' },
+    { label: 'prompted empty', supplied: '', answer: '' },
+  ])('handles a $label password at the install boundary', async ({ supplied, answer }) => {
+    const installRemoteCli = vi.fn(async (_input: unknown) => {});
     let remoteCliInstalled = false;
     const kind = createRemoteSshBootstrapMachineTaskKind({
       resolveHostTrust: async () => ({ status: 'trusted' }),
-      installRemoteCli: async () => {
-        remoteCliInstalled = true;
-      },
-      approveLocalAuthRequest: async () => undefined,
-      runRemoteCommand: async ({ label }) => {
-        if (label === 'server.configure') {
-          if (!remoteCliInstalled) {
-            throw new Error('remote cli should not be required for password prompt handling');
-          }
-          return { ok: true, data: { configured: true } };
-        }
-        if (label === 'auth.status') {
-          return { ok: true, data: { authenticated: true, credentialState: 'valid', machineRegistrationState: 'server-confirmed', machineId: 'machine-password' } };
-        }
-        throw new Error(`Unexpected remote command: ${label}`);
-      },
-    });
-
-    const runner = createSystemTasksRunner({
-      kinds: { 'remote.ssh.bootstrapMachine.v1': kind },
-    });
-
-    await runner.start({
-      taskId: 'ssh-password-task',
-      kind: 'remote.ssh.bootstrapMachine.v1',
-      params: {
-        ssh: {
-          target: 'dev@example.test',
-          auth: 'password',
-        },
-        relay: {
-          relayUrl: 'https://relay.example.test',
-        },
-        serviceMode: 'none',
-      },
-    });
-
-    const firstPoll = await waitForPendingPrompt(runner, { taskId: 'ssh-password-task', cursor: 0 });
-    expect(firstPoll.pendingPrompt).toEqual({
-      kind: 'ssh.password',
-      data: {
-        target: 'dev@example.test',
-      },
-    });
-    expect(JSON.stringify(firstPoll.events)).not.toContain('super-secret');
-
-    await runner.respond({
-      taskId: 'ssh-password-task',
-      answer: { password: 'super-secret' },
-    });
-
-    const result = await waitForResult(runner, { taskId: 'ssh-password-task', cursor: firstPoll.nextCursor });
-    expect(result.result?.ok).toBe(true);
-  });
-
-  it('does not prompt for SSH passwords when ssh.password is provided in params', async () => {
-    let remoteCliInstalled = false;
-    const kind = createRemoteSshBootstrapMachineTaskKind({
-      resolveHostTrust: async () => ({ status: 'trusted' }),
-      installRemoteCli: async () => {
+      installRemoteCli: async (input) => {
+        await installRemoteCli(input);
         remoteCliInstalled = true;
       },
       approveLocalAuthRequest: async () => undefined,
@@ -1837,7 +1871,7 @@ describe('createRemoteSshBootstrapMachineTaskKind', () => {
         ssh: {
           target: 'dev@example.test',
           auth: 'password',
-          password: 'super-secret',
+          password: supplied,
         },
         relay: {
           relayUrl: 'https://relay.example.test',
@@ -1846,9 +1880,27 @@ describe('createRemoteSshBootstrapMachineTaskKind', () => {
       },
     });
 
-    const result = await waitForResult(runner, { taskId: 'ssh-password-provided', cursor: 0 });
-    expect(result.result?.ok).toBe(true);
-    expect(result.events.some((event) => event.type === 'prompt')).toBe(false);
+    let cursor = 0;
+    if (!supplied) {
+      const prompt = await waitForPendingPrompt(runner, { taskId: 'ssh-password-provided', cursor });
+      expect(prompt.pendingPrompt).toEqual({ kind: 'ssh.password', data: { target: 'dev@example.test' } });
+      cursor = prompt.nextCursor;
+      await runner.respond({ taskId: 'ssh-password-provided', answer: { password: answer } });
+    }
+
+    const poll = await waitForResult(runner, { taskId: 'ssh-password-provided', cursor });
+    const expected = supplied || answer;
+    if (expected === '') {
+      expect(poll.result).toMatchObject({ ok: false, error: { code: 'password_required' } });
+      expect(installRemoteCli).not.toHaveBeenCalled();
+    } else {
+      expect(poll.result?.ok).toBe(true);
+      expect(installRemoteCli).toHaveBeenCalledWith(expect.objectContaining({
+        auth: { mode: 'password', password: expected },
+      }));
+      if (supplied) expect(poll.events.some(event => event.type === 'prompt')).toBe(false);
+      if (expected.includes('fixture')) expect(JSON.stringify(poll.events)).not.toContain('fixture-ssh');
+    }
   });
 
   it('accepts ssh.identityPrivateKey for keyfile auth by materializing a temp identity file for the run', async () => {
@@ -2342,7 +2394,7 @@ describe('createRemoteSshBootstrapMachineTaskKind', () => {
       ok: false,
       error: {
         code: 'relay_url_unreachable',
-        message: 'Remote setup cannot use a loopback Relay URL. Provide relay.publicRelayUrl.',
+        message: 'This Home is not reachable from other machines. Add a public HTTPS, tailnet, or Iroh endpoint.',
       },
     });
   });
@@ -3150,6 +3202,33 @@ describe('preflightRemoteBackgroundServiceReplacement', () => {
         services: [{ label: 'happier-daemon.stable.pinned', releaseChannel: 'stable', targetMode: 'pinned', running: false }],
       },
     }]);
+  });
+
+  it('offers only the conflicting alpha service when a stable service is also installed', async () => {
+    const { ctx, prompts } = createPromptContext({ replaceExistingServices: true });
+    const stableService = {
+      serviceType: 'daemon', platform: 'linux', mode: 'user', label: 'happier-daemon.default',
+      ring: 'stable', targetMode: 'default-following', running: true,
+    };
+    const alphaService = {
+      serviceType: 'daemon', platform: 'linux', mode: 'user', label: 'happier-daemon-alpha.home',
+      ring: 'alpha', targetMode: 'pinned', serverId: 'srv_alpha', running: true,
+    };
+
+    await expect(preflightRemoteBackgroundServiceReplacement({
+      ctx,
+      listServices: listing(stableService, alphaService),
+      targetReleaseChannel: 'alpha',
+      targetServerUrl: null,
+      mode: 'user',
+      stepId: 'daemon.service.preflight',
+    })).resolves.toBe(true);
+    expect(prompts).toEqual([expect.objectContaining({
+      kind: 'daemon.replaceRemoteBackgroundServices',
+      data: expect.objectContaining({
+        services: [{ label: alphaService.label, releaseChannel: 'alpha', targetMode: 'pinned', running: true }],
+      }),
+    })]);
   });
 
   it('refuses with the typed reconciliation error when replacement is declined', async () => {

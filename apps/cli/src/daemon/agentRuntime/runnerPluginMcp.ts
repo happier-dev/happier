@@ -9,6 +9,9 @@ import { detectProviderMcpServers } from '@/mcp/providerDetection/detectProvider
 import { RunnerPluginMcpResultSchema, type RunnerPluginMcpOperation, type RunnerPluginMcpResult } from '@/agent/runtime/session/process/runnerPluginMcpProtocol';
 import { listUncheckedPluginNames } from '@/plugins/projection/registry/builtIn/locators';
 import { isCurrentTrackedSession, type TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
+import { logger } from '@/ui/logger';
+import { runCleanupSteps } from '@/agent/runtime/cleanupBackendRunResources';
+import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 type Disposable = Readonly<{ dispose(): void | Promise<void> }>;
 type Context = Readonly<{
@@ -43,6 +46,9 @@ export function createDaemonRunnerPluginMcp(input: Readonly<{
     dispose(): Promise<void>;
   }>>();
   const unavailable = () => new PluginError({ code: 'plugin_mcp_preparation_unavailable', message: 'Plugin MCP preparation is unavailable' });
+  const reportCleanupFailure = (error: unknown) => {
+    logger.warn('[MCP] Plugin MCP cleanup failed', readUnexpectedActionErrorDiagnosticV1(error));
+  };
   const active = async (context: Context) => {
     context.signal?.throwIfAborted();
     input.signal.throwIfAborted();
@@ -69,6 +75,21 @@ export function createDaemonRunnerPluginMcp(input: Readonly<{
         return { kind: 'mcp.plugin.closed' };
       }
       const tracked = await active(context);
+      if (operation.kind === 'mcp.secret.acquire') {
+        // Another person's Session never signs in to the vault as this computer's owner.
+        if (!await input.readAllowNativeAccountState(context)) return { kind: 'mcp.secret.acquired',
+          acquisition: { ok: false, code: 'source_unavailable', repair: 'configure' } };
+        const lease = context.runtimeRegistryLease ?? await input.acquireRegistry();
+        try {
+          const acquisition = await lease.registry.secretSources?.acquire(operation.source, {
+            signal: context.signal ? AbortSignal.any([context.signal, input.signal]) : input.signal })
+            ?? { ok: false as const, code: 'source_unavailable' as const, repair: 'configure' as const };
+          return { kind: 'mcp.secret.acquired', acquisition };
+        } finally {
+          // A runtime that fails to retire never replaces what the vault answered.
+          if (!context.runtimeRegistryLease) await lease.release().catch(() => logger.warn('[MCP] Failed to release the secret source registry lease'));
+        }
+      }
       if (operation.kind === 'mcp.plugin.prepare') {
         if (preparations.has(operation.preparationId)) throw unavailable();
         const ownsLease = !context.runtimeRegistryLease;
@@ -78,7 +99,7 @@ export function createDaemonRunnerPluginMcp(input: Readonly<{
         ]);
         if (allowResult.status === 'rejected') {
           if (ownsLease && leaseResult.status === 'fulfilled') {
-            try { await leaseResult.value.release(); } catch { /* Cleanup never replaces the primary refusal. */ }
+            await runCleanupSteps([() => leaseResult.value.release()]).catch(reportCleanupFailure);
           }
           throw allowResult.reason;
         }
@@ -91,18 +112,15 @@ export function createDaemonRunnerPluginMcp(input: Readonly<{
         let unregister: (() => void) | null = null;
         let disposePromise: Promise<void> | null = null;
         const dispose = () => {
-          lifetime.abort();
-          disposePromise ??= (async () => {
-            // Stop can arrive while activation/connect is in flight. Join it
-            // before collecting attachments so no late handle escapes cleanup.
-            await pending.value?.catch(() => undefined);
-            const results = await Promise.allSettled(attachments.map(attachment => attachment.dispose()));
-            const failures = results.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
-            if (failures.length) throw new AggregateError(failures, 'Plugin MCP attachment cleanup failed');
-            await lease.release();
-            unregister?.();
-            preparations.delete(operation.preparationId);
-          })().catch(error => { disposePromise = null; throw error; });
+          disposePromise ??= runCleanupSteps([
+            () => lifetime.abort(),
+            // Join activation/connect before collecting any late attachments.
+            async () => { await pending.value?.catch(() => undefined); },
+            () => runCleanupSteps(attachments.map(attachment => () => attachment.dispose())),
+            () => lease.release(),
+            () => unregister?.(),
+            () => { preparations.delete(operation.preparationId); },
+          ]);
           return disposePromise;
         };
         const items: { value: readonly McpPluginItemV1[] } = { value: [] };
@@ -113,7 +131,7 @@ export function createDaemonRunnerPluginMcp(input: Readonly<{
           unregister = registerSessionSpawnResourceCleanup({ trackingKey: tracked.trackingKey, spawnResourceCleanupByKey: input.spawnResourceCleanupByKey,
             label: operation.kind,
             isCurrentOwner: () => isCurrentTrackedSession(input.trackedSessions, tracked) && !tracked.reportMarkerCustody?.retiring,
-            cleanup: dispose });
+            cleanup: () => dispose().catch(reportCleanupFailure) });
           if (!unregister || !lease.registry.projectMcpServerItems) throw unavailable();
           const projectItems = lease.registry.projectMcpServerItems;
           const projecting = (async () => {
@@ -128,7 +146,10 @@ export function createDaemonRunnerPluginMcp(input: Readonly<{
           const result = RunnerPluginMcpResultSchema.parse({ kind: 'mcp.plugin.prepared', ...projected });
           items.value = projected.items;
           return result;
-        } catch (error) { await dispose(); throw error; }
+        } catch (error) {
+          await dispose().catch(reportCleanupFailure);
+          throw error;
+        }
       }
       const preparation = preparations.get(operation.preparationId);
       if (!preparation || preparation.tracked !== tracked || preparation.sessionId !== context.sessionId) throw unavailable();
@@ -172,7 +193,10 @@ export function createDaemonRunnerPluginMcp(input: Readonly<{
         signal.throwIfAborted();
         return RunnerPluginMcpResultSchema.parse({ kind: 'mcp.plugin.materialized',
           servers: servers.map(({ id, name, title, transport }: ResolvedSessionMcpServer) => ({ id, name, title, transport })) });
-      } catch (error) { await preparation.dispose(); throw error; }
+      } catch (error) {
+        await preparation.dispose().catch(reportCleanupFailure);
+        throw error;
+      }
       finally { context.signal?.removeEventListener('abort', onRequestAbort); }
     },
     async dispose() {

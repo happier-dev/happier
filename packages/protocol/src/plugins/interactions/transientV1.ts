@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
+import { ArtifactRevisionV1Schema } from '../../artifacts/artifactRevisionV1.js';
 import { StrictJsonValueSchema, type JsonValue } from '../../json/strictJsonValue.js';
 import { isStructuredQuestionSelectionCountValid, StructuredQuestionSelectionConstraintsV1Schema } from '../../tools/structuredQuestionAnswersV1.js';
 import { PluginContributionLocalIdSchema } from '../contributionIdentity.js';
@@ -216,10 +217,26 @@ export const InteractionTransientRequestStampV1Schema = lazyZodSchema(() => z.st
 })));
 export type InteractionTransientRequestStampV1 = z.infer<typeof InteractionTransientRequestStampV1Schema>;
 
+export const InteractionTransientQuestionArtifactReferenceV1Schema = lazyZodSchema(() => z.strictObject({
+  artifactId: boundedIdentifier('Interaction Artifact ids').check(z.refine(value => value.trim().length > 0)),
+  bodyVersion: ArtifactRevisionV1Schema.shape.bodyVersion,
+  description: boundedPrompt('Interaction Artifact descriptions').check(z.refine(
+    value => value.trim().length > 0 && !/[\r\n\u0085\u2028\u2029]/u.test(value),
+    { message: 'Describe the Artifact on one nonblank line.' },
+  )),
+}));
+export type InteractionTransientQuestionArtifactReferenceV1 = z.infer<typeof InteractionTransientQuestionArtifactReferenceV1Schema>;
+
+const questionArtifactFields = () => ({
+  picture: z.optional(InteractionTransientQuestionArtifactReferenceV1Schema),
+  page: z.optional(InteractionTransientQuestionArtifactReferenceV1Schema),
+});
+
 export const InteractionTransientChoiceV1Schema = lazyZodSchema(() => z.strictObject({
   id: boundedIdentifier('Interaction choice ids'),
   label: boundedTitleOrLabel('Interaction choice labels'),
   description: z.optional(boundedPrompt('Interaction choice descriptions')),
+  picture: z.optional(InteractionTransientQuestionArtifactReferenceV1Schema),
 }));
 export type InteractionTransientChoiceV1 = z.infer<typeof InteractionTransientChoiceV1Schema>;
 
@@ -227,6 +244,7 @@ const InteractionTransientAuthorChoiceV1Schema = lazyZodSchema(() => z.strictObj
   id: boundedIdentifier('Interaction choice ids'),
   label: z.optional(boundedTitleOrLabel('Interaction choice labels')),
   description: z.optional(boundedPrompt('Interaction choice descriptions')),
+  picture: z.optional(InteractionTransientQuestionArtifactReferenceV1Schema),
 }));
 
 function validateQuestionSelectionConstraints(
@@ -250,8 +268,10 @@ const TextQuestionV1Schema = lazyZodSchema(() => z.strictObject({
   id: boundedIdentifier('Interaction question ids'),
   prompt: boundedPrompt('Interaction question prompts'),
   description: z.optional(boundedPrompt('Interaction question descriptions')),
+  ...questionArtifactFields(),
   initialValue: z.optional(boundedPrompt('Interaction question initial values')),
   type: z.literal('text'),
+  isSecret: z.optional(z.boolean()),
   required: z.boolean(),
   allowNote: z.optional(z.boolean()),
 }));
@@ -259,7 +279,9 @@ const ChoiceQuestionV1Schema = lazyZodSchema(() => z.strictObject({
   id: boundedIdentifier('Interaction question ids'),
   prompt: boundedPrompt('Interaction question prompts'),
   description: z.optional(boundedPrompt('Interaction question descriptions')),
+  ...questionArtifactFields(),
   type: z.union([z.literal('singleChoice'), z.literal('multipleChoice')]),
+  isSecret: z.optional(z.boolean()),
   required: z.boolean(),
   allowCustom: z.boolean(),
   allowNote: z.optional(z.boolean()),
@@ -286,7 +308,11 @@ export function toStructuredQuestionPermissionInput(request: Readonly<{
     questions: request.questions.map((question) => Object.freeze({
       id: question.id,
       question: question.prompt,
+      ...(question.description === undefined ? {} : { description: question.description }),
+      ...(question.picture === undefined ? {} : { picture: question.picture }),
+      ...(question.page === undefined ? {} : { page: question.page }),
       required: question.required,
+      ...(question.isSecret === true ? { isSecret: true } : {}),
       ...(question.allowNote === undefined ? {} : { allowNote: question.allowNote }),
       ...(question.type === 'text'
         ? { selection: 'text' as const,
@@ -295,6 +321,7 @@ export function toStructuredQuestionPermissionInput(request: Readonly<{
           options: question.choices.map((choice) => Object.freeze({
             id: choice.id, label: choice.label,
             ...(choice.description ? { description: choice.description } : {}),
+            ...(choice.picture === undefined ? {} : { picture: choice.picture }),
           })),
           ...(question.allowCustom ? { allowCustom: true } : {}),
           ...(question.minSelections === undefined ? {} : { minSelections: question.minSelections }),
@@ -308,8 +335,10 @@ const AuthorTextQuestionV1Schema = lazyZodSchema(() => z.strictObject({
   id: boundedIdentifier('Interaction question ids'),
   prompt: boundedPrompt('Interaction question prompts'),
   description: z.optional(boundedPrompt('Interaction question descriptions')),
+  ...questionArtifactFields(),
   initialValue: z.optional(boundedPrompt('Interaction question initial values')),
   type: z.literal('text'),
+  isSecret: z.optional(z.boolean()),
   required: z.optional(z.boolean()),
   allowNote: z.optional(z.boolean()),
 }));
@@ -317,9 +346,11 @@ const authorChoiceQuestionFields = () => ({
   id: boundedIdentifier('Interaction question ids'),
   prompt: boundedPrompt('Interaction question prompts'),
   description: z.optional(boundedPrompt('Interaction question descriptions')),
+  ...questionArtifactFields(),
   required: z.optional(z.boolean()),
   allowCustom: z.optional(z.boolean()),
   allowNote: z.optional(z.boolean()),
+  isSecret: z.optional(z.boolean()),
   choices: z.array(InteractionTransientAuthorChoiceV1Schema).check(z.minLength(1), z.maxLength(MAX_INTERACTION_TRANSIENT_CHOICES_V1)),
 });
 const AuthorChoiceQuestionV1Schema = lazyZodSchema(() => z.strictObject({
@@ -358,7 +389,6 @@ const QuestionsRequestV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject
   questions: z.array(InteractionTransientQuestionV1Schema).check(z.minLength(1), z.maxLength(MAX_INTERACTION_TRANSIENT_QUESTIONS_V1)),
 })).check(z.superRefine((request, context) => {
   issueForDuplicateIds(request.questions, context, ['questions'], 'Interaction question');
-  issueForInvalidPayload(request, context, 'Interaction requests');
 })));
 const ApprovalRequestV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(InteractionTransientRequestStampV1Schema, {
   kind: z.literal('approval'),
@@ -368,7 +398,6 @@ const ApprovalRequestV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>
   allowedPersistenceScopes: z.optional(z.tuple([z.literal('session')])),
   nativeChoices: z.optional(NativePermissionChoicesV1Schema),
 })).check(z.superRefine((request, context) => {
-  issueForInvalidPayload(request, context, 'Interaction requests');
   if (request.scope.kind === 'app' && request.allowedPersistenceScopes !== undefined) {
     context.addIssue({
       code: 'custom',
@@ -381,7 +410,7 @@ const ConfirmationRequestV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObj
   kind: z.literal('confirmation'),
   title: boundedTitleOrLabel('Interaction confirmation titles'),
   message: boundedPrompt('Interaction confirmation messages'),
-})).check(z.superRefine((request, context) => issueForInvalidPayload(request, context, 'Interaction requests'))));
+})));
 
 export const InteractionTransientRequestV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   QuestionsRequestV1Schema,
@@ -462,7 +491,10 @@ export type InteractionTransientRequestNormalizationV1 =
   | Readonly<{ ok: true; value: InteractionTransientRequestV1 }>
   | Readonly<{ ok: false; code: 'invalid_interaction_request' }>;
 
-/** Normalize a validated author form without manufacturing plugin custody. */
+/**
+ * Normalize a validated author form without manufacturing plugin custody.
+ * A question needs an answer unless its author says it is optional (`required: false`).
+ */
 export function normalizeInteractionTransientQuestionsV1(request: InteractionTransientQuestionsAuthorRequestV1): Readonly<{
   kind: 'questions'; title?: string; questions: InteractionTransientQuestionV1[];
 }> {
@@ -471,8 +503,8 @@ export function normalizeInteractionTransientQuestionsV1(request: InteractionTra
     ...(request.title === undefined ? {} : { title: request.title }),
     questions: request.questions.map((question): InteractionTransientQuestionV1 => (
       question.type === 'text'
-        ? { ...question, required: question.required ?? false }
-        : { ...question, required: question.required ?? false, allowCustom: question.allowCustom ?? false,
+        ? { ...question, required: question.required ?? true }
+        : { ...question, required: question.required ?? true, allowCustom: question.allowCustom ?? false,
             choices: question.choices.map((choice) => ({ ...choice, label: choice.label ?? choice.id })) }
     )),
   };
@@ -582,11 +614,15 @@ export const InteractionTransientQuestionAnswerV1Schema = lazyZodSchema(() => z.
 })));
 export type InteractionTransientQuestionAnswerV1 = z.infer<typeof InteractionTransientQuestionAnswerV1Schema>;
 
+const QuestionAnswersV1Schema = lazyZodSchema(() =>
+  z.record(boundedIdentifier('Interaction answer question ids'), InteractionTransientQuestionAnswerV1Schema)
+);
+
 const QuestionsAnsweredResultV1Schema = lazyZodSchema(() => z.strictObject({
   requestId: boundedIdentifier('Interaction result request ids'),
   kind: z.literal('questions'),
   status: z.literal('answered'),
-  answers: z.record(boundedIdentifier('Interaction answer question ids'), InteractionTransientQuestionAnswerV1Schema),
+  answers: QuestionAnswersV1Schema,
 }));
 const QuestionsTerminalResultV1Schema = lazyZodSchema(() => z.strictObject({
   requestId: boundedIdentifier('Interaction result request ids'),
@@ -606,6 +642,7 @@ const ApprovalDeclinedResultV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('approval'),
   status: z.literal('declined'),
   reasonCode: z.optional(z.string().check(z.regex(/^[a-z][a-z0-9_]*$/u))),
+  rationale: z.optional(z.string()),
 }));
 const ApprovalTerminalResultV1Schema = lazyZodSchema(() => z.strictObject({
   nativeChoice: z.optional(NativePermissionChoiceAnswerV1Schema),
@@ -734,19 +771,30 @@ export function validateInteractionTransientSettlementV1(
     return { ok: true };
   }
 
-  const answers = parsed.data.answers;
+  return questionAnswersMatch(request.questions, parsed.data.answers)
+    ? { ok: true }
+    : { ok: false, code: 'invalid_interaction_answer' };
+}
 
-  const questions = new Map(request.questions.map((question) => [question.id, question]));
+/** Validates the answer record presented by a form before submission. */
+export function areInteractionTransientQuestionAnswersValidV1(
+  questions: readonly InteractionTransientQuestionV1[],
+  answers: unknown,
+): boolean {
+  const parsed = QuestionAnswersV1Schema.safeParse(answers);
+  return parsed.success && questionAnswersMatch(questions, parsed.data);
+}
+
+function questionAnswersMatch(
+  questions: readonly InteractionTransientQuestionV1[],
+  answers: Readonly<Record<string, InteractionTransientQuestionAnswerV1>>,
+): boolean {
+  const questionsById = new Map(questions.map((question) => [question.id, question]));
   for (const [questionId, answer] of Object.entries(answers)) {
-    const question = questions.get(questionId);
-    if (!question || !isQuestionAnswerValid(question, answer)) {
-      return { ok: false, code: 'invalid_interaction_answer' };
-    }
+    const question = questionsById.get(questionId);
+    if (!question || !isQuestionAnswerValid(question, answer)) return false;
   }
-  if (request.questions.some((question) => question.required && !Object.hasOwn(answers, question.id))) {
-    return { ok: false, code: 'invalid_interaction_answer' };
-  }
-  return { ok: true };
+  return questions.every((question) => !question.required || Object.hasOwn(answers, question.id));
 }
 
 export type { JsonValue };

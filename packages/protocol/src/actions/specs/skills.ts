@@ -115,9 +115,9 @@ function skillSpec<TId extends SkillLibraryActionIdV1>(id: TId, title: string, d
 }
 const itemCli = z.strictObject({ itemId: z.string().check(z.minLength(1)), from: z.optional(z.string()), expectedRevision: z.optional(z.string()),
   keepMine: z.optional(z.array(z.string())), takeTheirs: z.optional(z.array(z.string())) });
-function itemCliBinding(raw: unknown) { const input = itemCli.parse(raw); return { skillId: input.itemId,
+function itemCliBinding(raw: unknown) { const input = readRecord(raw); return { skillId: input.itemId,
   ...(input.expectedRevision ? { expectedRevision: input.expectedRevision } : {}) }; }
-function identityCliBinding(raw: unknown) { return { skillId: itemCli.parse(raw).itemId }; }
+function identityCliBinding(raw: unknown) { return { skillId: readRecord(raw).itemId }; }
 
 function machineSkillSpec<TId extends Exclude<SkillMachineActionIdV1, 'skills.found.list'>>(id: TId, title: string): PreNormalizedActionSpec & Readonly<{
   id: TId; inputSchema: (typeof machineInputs)[TId]; outputSchema: (typeof machineOutputs)[TId];
@@ -174,7 +174,7 @@ function createSkillActionSpecsV1() {
     description: 'Copy a library skill into the agents’ native user folders for use outside Happier.',
     cli: { acceptsServerId: true, inputSchema: machineInstallCliInput,
       flagAliases: [{ path: 'machineId', aliases: ['--machine'] }, { path: 'agents', aliases: ['--agent'] }],
-      bindInput: (raw: unknown) => { const input = machineInstallCliInput.parse(raw); return {
+      bindInput: (raw: unknown) => { const input = readRecord(raw); return {
         skillId: input.itemId, machineId: input.machineId, ...(input.agents === undefined ? {} : { agents: input.agents }),
       }; },
       commands: [{ path: ['skills', 'machine-install'], positionals: ['itemId'], visibility: 'canonical' }] } },
@@ -182,7 +182,7 @@ function createSkillActionSpecsV1() {
     description: 'Remove only this library skill’s receipted installs from the machine.',
     cli: { acceptsServerId: true, inputSchema: machineUninstallCliInput,
       flagAliases: [{ path: 'machineId', aliases: ['--machine'] }],
-      bindInput: (raw: unknown) => { const input = machineUninstallCliInput.parse(raw); return {
+      bindInput: (raw: unknown) => { const input = readRecord(raw); return {
         skillId: input.itemId, machineId: input.machineId, ...(input.force === undefined ? {} : { force: input.force }),
       }; },
       commands: [{ path: ['skills', 'machine-uninstall'], positionals: ['itemId'], visibility: 'canonical' }] } },
@@ -198,7 +198,8 @@ function createSkillActionSpecsV1() {
     approval: { result: 'none' }, approvalPolicy: {}, safety: 'safe', sideEffectClass: 'read', requiredAuthority: 'account_automation', executionPlacement: 'account', executionPlacements: ['account', 'session'],
     executionPlacementForInput: (raw: unknown) => SkillReadInputV1Schema.parse(raw).sessionId ? 'session' : 'account', placements: [],
     surfaces: { ui: true, cli: true, agent: true, mcp: true, rpc: true, voice: false }, bindings: { rpcMethod: 'skills.read', mcpToolName: 'skills_read' },
-    toolExposure: { cli: 'direct' }, inputSchema: SkillReadInputV1Schema, outputSchema: SkillReadResultV1Schema, inputHints: { description: 'Read the selected Skill and its instructions.', fields: [] },
+    toolExposure: { cli: 'direct' }, inputSchema: SkillReadInputV1Schema, outputSchema: SkillReadResultV1Schema, inputHints: { description: 'Read the selected Skill and its instructions.', fields: [
+      { path: 'includeFileContents', title: 'Include file contents', widget: 'boolean' }] },
     cli: { acceptsServerId: true, inputSchema: z.strictObject({ itemId: z.string(), file: z.optional(z.string()) }),
       bindInput: (raw: unknown) => { const input = readRecord(raw); return { skillId: input.itemId, ...(input.file ? { file: input.file } : {}) }; },
       commands: [{ path: ['skills', 'show'], positionals: ['itemId'], visibility: 'canonical' }, { path: ['skills', 'read'], visibility: 'alias' }] } },
@@ -235,7 +236,8 @@ function createSkillActionSpecsV1() {
     commands: [{ path: ['skills', 'updates', 'diff'], positionals: ['itemId'], visibility: 'canonical' }] } },
   { ...skillSpec('skills.updates.apply', 'Apply a skill update',
     'Update a library skill using the source changes you reviewed.'), cli: { acceptsServerId: true, inputSchema: itemCli, bindInput: (raw: unknown) => {
-    const input = itemCli.parse(raw); return { ...itemCliBinding(raw), choices: Object.fromEntries([...(input.keepMine ?? []).map(path => [path, 'mine']), ...(input.takeTheirs ?? []).map(path => [path, 'theirs'])]) }; },
+    const input = raw as Partial<z.infer<typeof itemCli>>;
+    return { ...itemCliBinding(input), choices: Object.fromEntries([...(input.keepMine ?? []).map(path => [path, 'mine']), ...(input.takeTheirs ?? []).map(path => [path, 'theirs'])]) }; },
     commands: [{ path: ['skills', 'updates', 'apply'], positionals: ['itemId'], visibility: 'canonical' }] } },
 ] as const satisfies readonly PreNormalizedActionSpec[];
 }

@@ -1,8 +1,11 @@
 import * as React from 'react';
+import { VoiceProviderContributionSchema } from '@happier-dev/protocol/plugins/contributions/voice';
+import { createVoiceProviderRegistry } from '@/voice/registry/providerRegistry';
+import { commitExternalVoiceProviderRegistration, removeExternalVoiceProviderRegistration } from '@/voice/registry/externalVoiceProviderRegistrations';
 import { createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -13,6 +16,7 @@ import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceS
 import {
   readLocalConversationVoiceSettings,
   voiceSettingsDefaults,
+  voiceSettingsParse,
   writeLocalConversationVoiceSettings,
   type VoiceLocalConversationSettings,
   type VoiceSettings,
@@ -21,6 +25,7 @@ import { createDeferred, flushHookEffects, renderSettingsView as renderSettingsV
   standardCleanup, waitForTestEvent, type SettingsViewHarness } from '@/dev/testkit';
 import { sync } from '@/sync/sync';
 import { useVoiceTargetStore } from '@/voice/runtime/voiceTargetStore';
+import { resolveLocalVoiceRecognitionLanguage } from '@/voice/local/localVoiceSettings';
 import { t } from '@/text';
 import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
@@ -36,6 +41,8 @@ import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePre
 import { fetchAndApplyMachines } from '@/sync/engine/machines/syncMachines';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { VOICE_CONVERSATIONS_SETTINGS } from '@/voice/settings/voiceSettingsDeclarations';
+import { getVoiceContributedSettingsDeclarations, voiceSettingsDeclarationRegistry } from '@/voice/settings/voiceContributedSettingsDeclarations';
+import { getVoiceContributedSettingRefs } from '@/voice/settings/useVoiceContributedSettingRefs';
 import { resetDynamicModelProbeCacheForTests } from '@/sync/domains/models/dynamicModelProbeCache';
 import { buildServerFeaturesResponse } from '@/hooks/server/serverFeaturesTestUtils';
 import { refreshAuthenticatedServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -167,7 +174,7 @@ installSessionActionRpcBoundary(async request => {
     return response.supported ? response.response : { error: 'Method not found', errorCode: 'RPC_METHOD_NOT_FOUND' };
   }
   return providerTransport.machineRpc({ machineId, serverId: account?.serverId ?? null,
-    accountId: 'voice-account', method, payload: request.params });
+    accountId: 'voice-account', method, payload: request.params, notifyContinuation: async () => {} });
 });
 
 type LocalConversationAgentOverrides = Partial<VoiceLocalConversationSettings['agent']> & {
@@ -415,7 +422,110 @@ async function renderThink(voice: VoiceSettings, setVoice: (next: VoiceSettings)
   return screen;
 }
 
+const EXTERNAL_CONVERSATION_STT_PROVIDER_ID = 'acme.conversation/stt';
+
+function registerExternalConversationSttProvider(): void {
+  const declaration = VoiceProviderContributionSchema.parse({
+    id: 'stt',
+    title: 'Acme Conversation',
+    kind: 'speech',
+    roles: ['conversation_stt'],
+    platforms: ['ios'],
+    settings: {
+      schemaVersion: 2,
+      fields: [{
+        id: 'model',
+        title: 'Model',
+        schema: { type: 'string', minLength: 1, maxLength: 128 },
+        default: 'acme-default',
+        presentation: { control: 'text' },
+      }],
+    },
+  });
+  if (declaration.kind !== 'speech') throw new Error('expected speech declaration');
+  const descriptor = createVoiceProviderRegistry({
+    bundledContributions: [{
+      pluginId: 'acme.conversation',
+      providerId: EXTERNAL_CONVERSATION_STT_PROVIDER_ID,
+      declaration,
+    }],
+    bundledPresentations: [{
+      providerId: EXTERNAL_CONVERSATION_STT_PROVIDER_ID,
+      settingsSectionId: 'voice.acme.conversation',
+      createSettingsSpec: () => ({
+        titleKey: 'Acme Conversation',
+        subtitleKey: 'Configurable external speech',
+        detailKey: 'Configurable external speech',
+        iconName: 'cloud',
+        fields: [{
+          fieldId: 'model',
+          titleKey: 'Model',
+          subtitleKey: 'Model',
+        }],
+        test: null,
+      }),
+    }],
+  }).get(EXTERNAL_CONVERSATION_STT_PROVIDER_ID);
+  if (!descriptor) throw new Error('expected external Voice descriptor');
+  const token = {};
+  commitExternalVoiceProviderRegistration({
+    token,
+    pluginId: 'acme.conversation',
+    localId: 'stt',
+    providerId: EXTERNAL_CONVERSATION_STT_PROVIDER_ID,
+    descriptor,
+    adapter: null,
+  });
+  onTestFinished(() => removeExternalVoiceProviderRegistration(token));
+}
+
 describe('LocalConversationSection', () => {
+  it('initializes the selected contributed speech provider before editing its settings', async () => {
+    registerExternalConversationSttProvider();
+    const LocalConversationSection = await loadLocalConversationSection();
+    const setVoice = vi.fn<(next: VoiceSettings) => void>();
+    const voice = createLocalConversationVoice();
+    expect(voice.providers[EXTERNAL_CONVERSATION_STT_PROVIDER_ID]).toBeUndefined();
+    const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={setVoice} />);
+    const chooser = findDropdownByItemTriggerTitle(screen, t('settingsVoice.pages.conversations.speechRecognitionTitle'))!;
+    expect(chooser.props.items.some((item: DropdownMenuItem) => item.id === EXTERNAL_CONVERSATION_STT_PROVIDER_ID)).toBe(true);
+    await act(async () => chooser.props.onSelect(EXTERNAL_CONVERSATION_STT_PROVIDER_ID));
+    const selected = setVoice.mock.lastCall![0];
+    expect(selected.providers[EXTERNAL_CONVERSATION_STT_PROVIDER_ID]).toEqual({
+      schemaVersion: 2, config: { model: 'acme-default' },
+    });
+  });
+
+  it.each([
+    { stage: 'hear', providerId: 'happier.voice.google/gemini-stt', title: 'speechRecognitionTitle', field: 'language' },
+    { stage: 'speak', providerId: 'happier.voice.google/google-cloud-tts', title: 'voiceEngineTitle', field: 'languageCode' },
+  ] as const)('opens and edits the selected $stage provider on its first selection', async ({ stage, providerId, title, field }) => {
+    const LocalConversationSection = await loadLocalConversationSection();
+    const setVoice = vi.fn<(next: VoiceSettings) => void>();
+    const render = (voice: VoiceSettings) => <LocalConversationSection voice={voice} setVoice={setVoice} />;
+    const voice = createLocalConversationVoice();
+    const settings = voiceSettingsParse({ ...voice, providers: { ...voice.providers, [providerId]: null } });
+    expect(settings.providers[providerId]).toBeUndefined();
+    const screen = await renderSettingsView(render(settings));
+    await chooseStage(screen, stage);
+    const chooser = () => findDropdownByItemTriggerTitle(screen, t(`settingsVoice.pages.conversations.${title}`))!;
+    const select = async (id: string) => {
+      await act(async () => chooser().props.onSelect(id));
+      return setVoice.mock.lastCall![0];
+    };
+    const first = await select(providerId);
+    expect(first.providers[providerId]?.config).toMatchObject({ [field]: '' });
+    await screen.update(render(first));
+
+    const language = screen.findAll((node) => node.type === DropdownMenu
+      && node.props.items?.some((item: { id: string }) => item.id === 'fr-FR'))[0]!;
+    await act(async () => language.props.onSelect('fr-FR'));
+    await screen.update(render(setVoice.mock.lastCall![0]));
+    await screen.update(render(await select('device')));
+    const reselected = await select(providerId);
+    expect(reselected.providers[providerId]?.config).toMatchObject({ [field]: 'fr-FR' });
+  });
+
   it('shows Hear first, keeps Think and Speak one press away, and says where your words go once', async () => {
     const LocalConversationSection = await loadLocalConversationSection();
     const setVoice = vi.fn();
@@ -439,6 +549,8 @@ describe('LocalConversationSection', () => {
   it.each([
     ['ttsProvider', 'speak'],
     ['permissionIntent', 'think'],
+    ['effort', 'think'],
+    ['executionMachine', 'think'],
     ['silenceMs', 'hear'],
   ] as const)('opens the stage that holds a searched %s', async (id, stage) => {
     const LocalConversationSection = await loadLocalConversationSection();
@@ -451,6 +563,32 @@ describe('LocalConversationSection', () => {
     expect(bar?.props.activeTabId).toBe(stage);
     expect(screen.findAll((node) => typeof node.type === 'string' && node.props.nativeID === `setting-${VOICE_CONVERSATIONS_SETTINGS.settings[id].anchor}`).length
       + screen.findAllHostsByTestId('settings.voice.searchPrerequisite').length).toBeGreaterThan(0);
+    expect(setVoice).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['happier.voice.google/google-cloud-tts', 'speakingRate', 'hear', 'speak'],
+    ['happier.voice.google/gemini-stt', 'language', 'think', 'hear'],
+  ] as const)('opens the prerequisite for an unselected speech setting %s %s', async (providerId, field, from, to) => {
+    const LocalConversationSection = await loadLocalConversationSection();
+    const declarations = getVoiceContributedSettingsDeclarations(voiceSettingsDeclarationRegistry)
+      .filter(page => page.pageId === 'voiceConversations');
+    const setting = getVoiceContributedSettingRefs(declarations, providerId)
+      .find(ref => ref.anchor.endsWith(`.${field}`))!;
+    const voice = createLocalConversationVoice();
+    const setVoice = vi.fn();
+    const render = () => <LocalConversationSection voice={voice} setVoice={setVoice} />;
+    const screen = await renderSettingsView(render());
+    await chooseStage(screen, from);
+    routeParams.value = { setting: setting.anchor };
+    await act(async () => screen.update(render()));
+    const activeTab = () => screen.findAll((node) => node.props?.testIDPrefix === 'settings.voice.local.stage'
+      && Array.isArray(node.props?.tabs))[0]?.props.activeTabId;
+    expect(activeTab()).toBe(to);
+    expect(screen.findAllHostsByTestId('settings.voice.searchPrerequisite')).toHaveLength(1);
+    expect(screen.findAllByProps({ nativeID: `setting-${setting.anchor}` }).length).toBeGreaterThan(0);
+    await chooseStage(screen, from);
+    expect(activeTab()).toBe(from);
     expect(setVoice).not.toHaveBeenCalled();
   });
 
@@ -779,8 +917,13 @@ describe('LocalConversationSection', () => {
     const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={setVoice} />);
     const silence = screen.findAll((node) => node.props.fieldTestID === 'settings.voice.local.handsFree.silenceMs.field')[0]!;
     expect(silence.props.value).toBe('0.8');
-    act(() => silence.props.onCommit('1.2'));
-    expect(readLocalConversationVoiceSettings(setVoice.mock.calls[0]![0]).handsFree.endpointing).toEqual({ silenceMs: 1200, minSpeechMs: 300 });
+    act(() => silence.props.onCommit('0.45'));
+    const withSilence = voiceSettingsParse(JSON.parse(JSON.stringify(setVoice.mock.calls[0]![0])));
+    await screen.update(<LocalConversationSection voice={withSilence} setVoice={setVoice} />);
+    const minimum = screen.findAll((node) => node.props.fieldTestID === 'settings.voice.local.handsFree.minSpeechMs.field')[0]!;
+    act(() => minimum.props.onCommit('0.12'));
+    const reopened = voiceSettingsParse(JSON.parse(JSON.stringify(setVoice.mock.calls[1]![0])));
+    expect(readLocalConversationVoiceSettings(reopened).handsFree.endpointing).toEqual({ silenceMs: 450, minSpeechMs: 120 });
   });
 
   it('offers hands-free for every endpoint-driven recognizer and keeps it visible, locked, for a batch recognizer', async () => {
@@ -828,7 +971,6 @@ describe('LocalConversationSection', () => {
     { id: 'commitModelId', overrides: { conversationMode: 'agent', agent: { agentSource: 'agent', commitModelSource: 'chat' } } },
     { id: 'transcriptDelivery', overrides: { conversationMode: 'agent', agent: { agentSource: 'agent' } } },
     { id: 'silenceMs', overrides: { handsFree: { ...readLocalConversationVoiceSettings(voiceSettingsDefaults).handsFree, enabled: false } } },
-    { id: 'sttLanguage', overrides: { stt: { ...readLocalConversationVoiceSettings(voiceSettingsDefaults).stt, provider: 'device' } } },
     { id: 'ttsVoiceId', overrides: { tts: { ...readLocalConversationVoiceSettings(voiceSettingsDefaults).tts, provider: 'device' } } },
   ] satisfies readonly { id: keyof typeof VOICE_CONVERSATIONS_SETTINGS.settings; overrides: LocalConversationAdapterOverrides }[])(
     'explains a hidden $id at its rendered owner when search requests it', async ({ id, overrides }) => {
@@ -842,6 +984,25 @@ describe('LocalConversationSection', () => {
       expect(screen.findAll((node) => typeof node.type === 'string' && node.props.nativeID === `setting-${setting.anchor}`)).toHaveLength(1);
     },
   );
+
+  it('reveals the device recognition language and hears in that language after reopening', async () => {
+    const LocalConversationSection = await loadLocalConversationSection();
+    const setVoice = vi.fn();
+    const settings = VOICE_CONVERSATIONS_SETTINGS.settings;
+    routeParams.value = { setting: settings.sttLanguage.anchor };
+    const voice = createLocalConversationVoice({ stt: {
+      ...readLocalConversationVoiceSettings(voiceSettingsDefaults).stt, provider: 'device',
+    } });
+    const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={setVoice} />);
+    const languagePicker = screen.findAll((node) => node.type === DropdownMenu
+      && node.props.itemTrigger?.title === t(settings.sttLanguage.titleKey))[0];
+    expect(languagePicker?.props.items).toContainEqual(expect.objectContaining({ id: 'fr' }));
+    act(() => languagePicker?.props.onSelect('fr'));
+    const reopened = voiceSettingsParse(JSON.parse(JSON.stringify(setVoice.mock.calls[0]![0])));
+    expect(resolveLocalVoiceRecognitionLanguage({ voice: reopened }, 'conversation')).toBe('fr');
+    expect(resolveLocalVoiceRecognitionLanguage({ voice: reopened }, 'dictation')).toBeNull();
+    expect(reopened.assistantLanguage).toBe(voice.assistantLanguage);
+  });
 
   it('reveals the requested custom Agent editor without changing the selected Agent, and commits exact facts', async () => {
     const LocalConversationSection = await loadLocalConversationSection();

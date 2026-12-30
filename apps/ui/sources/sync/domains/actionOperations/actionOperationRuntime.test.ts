@@ -12,6 +12,7 @@ import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { listActionOperations, type ActionOperationRpc } from '@/sync/ops/actionOperations';
 import { createDeferred, flushHookEffects } from '@/dev/testkit';
 import { clearMachineRequestReachabilityForMachine } from '@/sync/domains/machines/reachability/machineReachability';
+import { projectWork, readWorkWorkingCount } from '@/components/sessions/work/workProjection';
 
 const transport = vi.hoisted(() => ({ call: vi.fn() }));
 // The daemon RPC is the system boundary; reconciliation, schemas and recovery stay real.
@@ -56,6 +57,31 @@ function operation(overrides: Partial<ActionOperationSnapshotV1> = {}): ActionOp
 }
 
 describe('action operation observation runtime', () => {
+    it('keeps a dismissed allocation failure after restarting and opening a different allocation first', async () => {
+        const failed = ActionOperationSnapshotV1Schema.parse(operation({
+            operationId: 'dismissed-alpha', state: 'failed', startedAt: 1_000, settledAt: 2_000,
+            error: { errorCode: 'internal_error', error: 'Machine could not start' },
+            domainRef: { kind: 'managedMachine', id: 'alpha' },
+        }));
+        const selectors = createActionOperationSelectors();
+        const first = createActionOperationStore();
+        first.mergeSnapshots({ serverId: scope.serverId, snapshots: [failed] });
+        first.markAllTerminalSeen();
+        expect(first.dismissOperation({ serverId: scope.serverId, operationId: failed.operationId })).toBe(true);
+
+        const store = createActionOperationStore();
+        await reconcileActionOperationsOnce({ scope, store, managedId: 'beta',
+            list: async () => ({ items: [], nextCursor: null }) });
+        await reconcileActionOperationsOnce({ scope, store, managedId: 'alpha',
+            list: async () => ({ items: [failed], nextCursor: null }) });
+        expect(selectors.selectAll(store.getSnapshot())).toEqual([]);
+
+        await reconcileActionOperationsOnce({ scope, store, list: async () => ({ items: [], nextCursor: null }) });
+        const restarted = createActionOperationStore();
+        restarted.mergeSnapshots({ serverId: scope.serverId, snapshots: [failed] });
+        expect(selectors.selectAll(restarted.getSnapshot())).toHaveLength(1);
+    });
+
     it('retains saved decisions while the mounted machine inventory is pending and prunes after settlement', async () => {
         const { actionOperationStore } = await import('./actionOperationStore');
         const previous = storage.getState();
@@ -189,7 +215,7 @@ describe('action operation observation runtime', () => {
         const address = actionOperationAddressKey({ serverId: scope.serverId, operationId: retained.operationId });
         const observation = () => actionOperationStore.getSnapshot().machineObservationByKey.get(actionOperationMachineAddressKey(scope));
         try {
-            coordinator.reconcile([scope]);
+            coordinator.reconcile([scope], true);
             await flushHookEffects();
             expect(observation()).toBe('reconnecting');
             expect(transport.call).toHaveBeenCalledTimes(1);
@@ -233,6 +259,47 @@ describe('action operation observation runtime', () => {
             actionOperationStore.reset();
         }
     });
+    it('stops counting interrupted Session setup as working across a Machine outage and recovery', async () => {
+        const { actionOperationStore } = await import('./actionOperationStore');
+        const { serverId, accountId, machineId } = scope;
+        const sessionId = 'starting-session';
+        const setup = ActionOperationSnapshotV1Schema.parse(operation({ state: 'running', startedAt: 1_000,
+            scope: { accountId, machineId, sessionId },
+            domainRef: { kind: 'projectCommand', purpose: 'setup', serverId, machineId,
+                workspaceRefId: 'workspace', cwd: '/project' },
+        }));
+        transport.call.mockReset().mockResolvedValueOnce({ items: [setup], nextCursor: null })
+            .mockResolvedValue({ items: [], nextCursor: null });
+        actionOperationStore.reset();
+        const coordinator = createActionOperationRuntimeCoordinator();
+        const selectors = createActionOperationSelectors();
+        const read = () => {
+            const actionOperations = selectors.selectForSession(actionOperationStore.getSnapshot(), { serverId, accountId, sessionId });
+            const projection = projectWork({ serverId, accountId, sessionId, actionOperations,
+                reportSessions: [], agentEntries: [], workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(),
+                describeAgentStatus: entry => entry.status, describeProgress: ({ completed, total }) => `${completed} of ${total}`,
+            });
+            return { operation: actionOperations[0], working: readWorkWorkingCount(projection.summary) };
+        };
+        try {
+            coordinator.reconcile([scope], true);
+            await flushHookEffects();
+            expect(read().working).toBe(1);
+
+            coordinator.reconcile([], true);
+            const offline = read();
+            coordinator.reconcile([scope], true);
+            await flushHookEffects();
+
+            const returned = read();
+            expect(returned.operation).toMatchObject({ observation: 'unavailable', isUnavailableProjection: true });
+            expect(returned.working).toBe(0);
+            expect(offline).toMatchObject({ operation: { observation: 'unavailable' }, working: 0 });
+        } finally {
+            coordinator.stopAll(); actionOperationStore.reset(); transport.call.mockReset();
+        }
+    });
+
     it("follows a request on another person's Machine again after the connection was lost and came back", async () => {
         const { actionOperationStore } = await import('./actionOperationStore');
         const previous = storage.getState();

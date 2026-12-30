@@ -21,6 +21,6 @@ export function formatVoiceRequestReport({ actionId, input, result }: VoiceReque
         : result.ok ? 'Tell them how it went.'
         : result.errorCode === 'approval_rejected' ? 'The person said no. Tell them once that nothing was done. Do not ask for it again unless they ask.'
         : isActionOutcomeUnknownErrorCodeV1(result.errorCode) ? 'It may have been done. Tell them to check. Do not do it again unless they ask.'
-        : 'Tell them what went wrong. Do not do it again unless they ask.';
+        : 'Tell them what happened, including any completed steps. Do not do it again unless they ask.';
     return `The request that waited for the person's tap has ended: ${JSON.stringify({ actionId, ...(summary ? { summary } : {}), result: projected })}\n${next}`;
 }

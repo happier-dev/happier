@@ -1,4 +1,4 @@
-import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../crypto/accountMlDsa65.js';
+import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../crypto/accountMlDsa65WireSizes.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { DeploymentTargetRoleResultV1Schema, type DeploymentTargetRoleResultV1 } from '../plugins/contributions/deploymentTargetRolesV1.js';

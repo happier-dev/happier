@@ -26,6 +26,8 @@ import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useSessionRightPanelGitCommitSelection } from './useSessionRightPanelGitCommitSelection';
 import type { ScmCommitStrategy } from '@/scm/settings/commitStrategy';
 import { useSessionCommitPlan } from '@/components/sessions/files/commits/useSessionCommitPlan';
+import { describeChangedFilesModeAsComparison, describeSelectedCommitReview, type SelectedCommitReview } from '@/components/sessions/files/comparison/filesComparison';
+import type { SessionScmReviewComparison } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
 import { reconcileScmCommitPlanGroupSelection, selectScmCommitPlanGroupIntent, type ScmCommitPlanGroupSelection } from '@/sync/domains/scm/diffSummary/commitPlanSelection';
 import { View } from 'react-native';
 import { t } from '@/text';
@@ -33,6 +35,8 @@ import { GitProposedCommitsCard } from './GitProposedCommitsCard';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { GitProposalHighlight } from './SessionRightPanelGitCommitTab';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+
+export type GitReviewComparison = SessionScmReviewComparison | SelectedCommitReview;
 
 export type SessionRightPanelGitCommitTabContentProps = Readonly<{
     theme: any;
@@ -58,7 +62,7 @@ export type SessionRightPanelGitCommitTabContentProps = Readonly<{
     commitBlockedMessageForComposer: string | null;
     commitWriteEnabled: boolean;
     commitSelectionUiEnabled: boolean;
-    commitDraftMessage: string;
+    commitDraftMessage: string | null;
     onCommitDraftMessageChange: (value: string) => void;
     /** Resolves with the commit's outcome, so a landed commit can fold into its line (lab GC). */
     onCommitFromMessage: (message: string) => Promise<Readonly<{ ok: boolean; errorCode?: string; commitSha?: string | null }>> | undefined;
@@ -72,7 +76,8 @@ export type SessionRightPanelGitCommitTabContentProps = Readonly<{
     /** The Changes view is the one showing (its sub-tab is active); leaving it retires a fold line. */
     active?: boolean;
     onOpenFilesSidebar: (revealPath?: string) => void;
-    onOpenReviewAllChanges: () => void;
+    /** Opens Review on the scope this list shows. */
+    onOpenReviewAllChanges: (comparison: GitReviewComparison | null) => void;
     /** Opens the Commits view of pending changes, at a proposed commit when one is named. */
     onOpenCommitPlan?: (groupId?: string) => void;
     /** Opens the Walkthrough of pending changes (the proposal's Review in walkthrough). */
@@ -99,13 +104,15 @@ export const SessionRightPanelGitCommitTabContent = React.memo((props: SessionRi
     const commitSelectionUiEnabled = props.commitSelectionUiEnabled === true;
     const branch = props.scmSnapshot?.branch?.detached ? null : props.scmSnapshot?.branch?.head ?? null;
     const commitPlan = useSessionCommitPlan({ sessionId: props.sessionId, serverId: props.serverId, enabled: props.active !== false, branch });
+    const onOpenCommitPlan = props.onOpenCommitPlan;
+    // A finished run gives the commit card back; until then the proposal stands in its place (lab WT4-C2).
+    const proposalShown = onOpenCommitPlan && commitPlan.proposal && commitPlan.proposal.outcome?.kind !== 'complete'
+        ? commitPlan.proposal : null;
     const analysis = commitPlan.binding.viewModel;
     const plan = analysis?.outputs?.commitPlan?.value;
-    const proposal = React.useMemo(() => analysis?.resultId && analysis.comparison && plan
+    const proposal = React.useMemo(() => proposalShown && analysis?.resultId && analysis.comparison && plan
         ? { resultId: analysis.resultId, comparison: analysis.comparison, plan } : null,
-    [analysis?.resultId, analysis?.comparison, plan]);
-    // A finished run gives the commit card back; until then the proposal stands in its place (lab WT4-C2).
-    const proposalShown = commitPlan.proposal && commitPlan.proposal.outcome?.kind !== 'complete' ? commitPlan.proposal : null;
+    [proposalShown, analysis?.resultId, analysis?.comparison, plan]);
     const [storedProposedSelection, setProposedSelection] = React.useState<ScmCommitPlanGroupSelection | null>(null);
     const selectedProposedGroup = proposal ? reconcileScmCommitPlanGroupSelection(storedProposedSelection, proposal) : null;
     React.useEffect(() => {
@@ -119,14 +126,14 @@ export const SessionRightPanelGitCommitTabContent = React.memo((props: SessionRi
     }, [proposal, selectedProposedGroup, props.onOpenCommitPlan]);
     // The selected commit's exact changes light up in the list; a split file says which part belongs.
     const proposalHighlight = React.useMemo<GitProposalHighlight | null>(() => {
-        const group = selectedProposedGroup ? commitPlan.proposal?.groups.find((candidate) => candidate.id === selectedProposedGroup.groupId) : null;
+        const group = selectedProposedGroup ? proposalShown?.groups.find((candidate) => candidate.id === selectedProposedGroup.groupId) : null;
         if (!group) return null;
         return {
             paths: new Set(group.changes.map((change) => change.path)),
             notes: new Map(group.changes.flatMap((change) => change.part ? [[change.path, t('commitProposal.part', change.part)] as const] : [])),
             groupNumber: group.number,
         };
-    }, [commitPlan.proposal, selectedProposedGroup]);
+    }, [proposalShown, selectedProposedGroup]);
     const sessionAddress = React.useMemo(
         () => normalizeSessionAddress(props.serverId, props.sessionId),
         [props.serverId, props.sessionId],
@@ -236,6 +243,18 @@ export const SessionRightPanelGitCommitTabContent = React.memo((props: SessionRi
         changedFilesAvailability,
         requestedChangedFilesViewMode,
     ]);
+
+    const openReviewAllChanges = props.onOpenReviewAllChanges;
+    const openReview = React.useCallback(() => {
+        if (scopedChangedFilesViewMode === 'selected') {
+            openReviewAllChanges(describeSelectedCommitReview(
+                props.scmCommitStrategy, props.commitSelectionPaths, props.commitSelectionPatches, props.scmSnapshot,
+            ));
+            return;
+        }
+        openReviewAllChanges(describeChangedFilesModeAsComparison(scopedChangedFilesViewMode, latestTurnChangeSet?.turnId ?? latestTurnId ?? null));
+    }, [latestTurnChangeSet?.turnId, latestTurnId, openReviewAllChanges, props.commitSelectionPaths,
+        props.commitSelectionPatches, props.scmCommitStrategy, props.scmSnapshot, scopedChangedFilesViewMode]);
 
     const currentScopeChangedFiles = React.useMemo<readonly ScmFileStatus[]>(() => {
         if (scopedChangedFilesViewMode === 'selected') return selectedRepositoryChangedFiles;
@@ -368,7 +387,6 @@ export const SessionRightPanelGitCommitTabContent = React.memo((props: SessionRi
         props.openFileInDetailsPinned(file.fullPath, opensWorkingTree ? { kind: 'workingTree' } : undefined);
     }, [opensWorkingTree, props.openFileInDetailsPinned]);
 
-    const onOpenCommitPlan = props.onOpenCommitPlan;
     const clearProposedSelection = React.useCallback(() => setProposedSelection(null), []);
     const compactProposal = proposalShown && onOpenCommitPlan ? (
         <GitProposedCommitsCard
@@ -450,7 +468,7 @@ export const SessionRightPanelGitCommitTabContent = React.memo((props: SessionRi
             scmStatusFiles={changed.scmStatusFiles}
             onToggleGroupSelection={selectionModeActive ? toggleGroupSelection : undefined}
             showCommitComposer={props.commitWriteEnabled && !compactProposal}
-            onOpenReviewAllChanges={props.onOpenReviewAllChanges}
+            onOpenReviewAllChanges={openReview}
             onOpenStashDetails={props.onOpenStashDetails}
             listFooter={props.listFooter}
             phone={props.phone}

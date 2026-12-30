@@ -1,4 +1,4 @@
-/** Standard compute time is normalized to a 4 vCPU / 8 GB machine. */
+/** Standard compute time is normalized to a 4 vCPU / 8 GiB machine. */
 export const HOSTED_COMPUTE_SIZES = {
     small: { cpuCores: 2, memoryGb: 4, multiplier: 0.5 },
     standard: { cpuCores: 4, memoryGb: 8, multiplier: 1 },

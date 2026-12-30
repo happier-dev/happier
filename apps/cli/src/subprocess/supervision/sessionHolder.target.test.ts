@@ -1,23 +1,28 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rmdir, rm, stat, writeFile } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { Duplex, PassThrough } from 'node:stream';
 
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
 import { ensureManagedGuestSessionHolder } from '@happier-dev/cli-common/machines/managed';
+import { execFileWithDeadline } from '@happier-dev/cli-common/process';
+import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 
 import { bindHostedSessionId, readHostedSessionScope, runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { reportSessionToDaemonIfRunning } from '@/agent/runtime/startupSideEffects';
+import { prepareForkSessionBirth } from '@/session/actions/lifecycle/fork/prepareForkSessionBirth';
 import type { Metadata } from '@/api/types';
 import { logger } from '@/ui/logger';
 import { spawnSupervisedPluginProcess } from '@/plugins/runtime/exec/processSupervisor';
+import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
 import { assertSessionTargetArtifactsCurrent } from '@/test-setup';
+import { createDeferred } from '@/testkit/async/deferred';
 
-import { currentSessionHolderScope, registerSessionMcpRelayAcceptor, SessionHolderChild, type SessionHolderTarget } from './sessionHolder';
+import { currentSessionHolderScope, registerSessionMcpRelayAcceptor, SessionHolderChild, spawnSessionHolderChild, type SessionHolderTarget } from './sessionHolder';
 import { readSessionTargetHolderArtifacts } from './sessionHolderTargetArtifacts';
 import { prepareTargetAgentLaunch } from './sessionTargetRelay';
 
@@ -94,6 +99,71 @@ describe.skipIf(process.platform === 'win32' || !holderExecutable)('Session hold
         await writeFile(agent, AGENT_SOURCE);
     });
     afterAll(async () => { await rm(directory, { recursive: true, force: true }); });
+
+    it.each(['plain', 'private environment'])('requires the retained Fork directory before starting the Agent (%s)', async mode => {
+        const root = await mkdtemp(join(directory, 'fork-'));
+        const checkoutPath = join(root, "agent's checkout");
+        const hostRoot = join(root, 'controller');
+        const fifoMarker = join(root, 'fifo-created');
+        const agentMarker = join(root, 'agent-started');
+        const socketPath = join(root, 'fork.sock');
+        await mkdir(checkoutPath);
+        const machineId = 'fork-controller';
+        const managedId = 'fork-guest';
+        const fork = prepareForkSessionBirth({
+            parentSessionId: 'parent',
+            parentMetadata: { sessionCreationCorrespondenceV1: buildSessionCreationCorrespondence({
+                identity: { callerCreationNamespace: 'fixture', creationKey: 'parent' },
+                recipe: {
+                    execution: { machineId, directory: { kind: 'path', path: hostRoot } },
+                    organization: { folderId: null, tagIds: [] },
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                    managedTargetPlacement: { managedId, workspaceRoot: hostRoot },
+                    managedGitCheckout: { checkoutPath,
+                        repository: { kind: 'github', deployment: 'https://github.com', repository: 'owner/repo' },
+                        targetWorkspace: { v: 2, kind: 'managed', serverId: 'fixture-home', workspaceId: 'checkout', managedId,
+                            controller: { machineId, installationId: 'controller-installation' }, rootPath: checkoutPath } },
+                },
+            }) },
+            directory: hostRoot, spawnNonce: 'fork', forkBackendResolution: {},
+        });
+        const placement = fork?.managedTargetPlacement;
+        if (!placement || !fork) throw new Error('Expected the Fork to retain its parent checkout');
+        expect(placement).toMatchObject({ workspaceRoot: checkoutPath, projectFiles: { kind: 'none' } });
+
+        // Record successful FIFO creation even when the real launch shell removes it immediately.
+        await writeFile(join(root, 'mkfifo'), '#!/bin/sh\nPATH="$FIXTURE_PATH" mkfifo "$@" && : > "$FIXTURE_FIFO_MARKER"\n', { mode: 0o755 });
+        const { target } = localTarget(root, holderExecutable!, { PATH: [root, process.env.PATH].join(delimiter),
+            FIXTURE_PATH: process.env.PATH, FIXTURE_FIFO_MARKER: fifoMarker });
+        const launch = () => spawnSupervisedPluginProcess({
+            command: process.execPath, cwd: fork.directory,
+            args: ['-e', 'require("node:fs").writeFileSync(process.argv[1], process.cwd())', agentMarker],
+            sessionHolder: { kind: 'spawn', executablePath: holderExecutable!, socketPath, role: 'primary',
+                target: { ...target, prepareLaunch: request => prepareTargetAgentLaunch({
+                    workspace: { hostRoot: fork.directory, targetRoot: placement.workspaceRoot },
+                    executables: { [process.execPath]: process.execPath },
+                    env: mode === 'plain' ? {} : { FIXTURE_AGENT_ENV: 'admitted' },
+                }, request) } },
+        });
+
+        await rmdir(checkoutPath);
+        const removed = launch();
+        const error = new Promise<Error | null>(resolve => {
+            removed.child.once('error', resolve);
+            removed.child.once('close', () => resolve(null));
+        });
+        await removed.handle.wait();
+        expect(await error).toMatchObject({ code: 'session_holder_failed', message: expect.stringContaining(checkoutPath) });
+        await expect(stat(fifoMarker)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(stat(`${socketPath}.ready`)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(stat(agentMarker)).rejects.toMatchObject({ code: 'ENOENT' });
+
+        await mkdir(checkoutPath);
+        const restored = await launch().handle.wait();
+        expect(restored.termination.observed).toEqual({ kind: 'exit', exitCode: 0 });
+        expect(await readFile(agentMarker, 'utf8')).toBe(checkoutPath);
+        expect((await stat(fifoMarker)).isFile()).toBe(true);
+    });
 
     it('delivers the admitted credential environment to the Agent without putting values in provider command arguments', async () => {
         const provider = localTarget(directory, holderExecutable!, { CLEARED_PROVIDER: 'synthetic-target-default' });
@@ -201,6 +271,110 @@ describe.skipIf(process.platform === 'win32' || !holderExecutable)('Session hold
         expect(JSON.stringify([provider.commands, provider.channelArguments])).not.toContain('selected-secret');
     }, 60_000);
 
+    it('returns the placed command startup refusal when its deadline fires before launch settles', async () => {
+        const provider = localTarget(directory, holderExecutable!);
+        const launch = createDeferred<Awaited<ReturnType<SessionHolderTarget['exec']>>>();
+        const refusal = new Error('Guest launch refused');
+        let failure: unknown;
+        void execFileWithDeadline(process.execPath, ['-e', ''], {
+            cwd: directory,
+            timeout: 0,
+            spawnChild: (command, args) => spawnSessionHolderChild({ executablePath: holderExecutable!, command,
+                args, cwd: directory, socketPath: join(directory, 'deadline-refused.sock'),
+                target: { ...provider.target, exec: () => launch.promise } }),
+            terminateOnAbort: child => {
+                const termination = terminateProcessTree(child, { graceMs: 0 });
+                launch.reject(refusal);
+                return termination;
+            },
+        }).catch(error => { failure = error; });
+
+        await expect.poll(() => failure).toBe(refusal);
+    });
+
+    it('reports an unconfirmed stop when the live placed command cannot be reached', async () => {
+        const provider = localTarget(directory, holderExecutable!);
+        let online = true;
+        const target = { ...provider.target, openChannel: (argv: readonly string[]) => {
+            if (online) return provider.target.openChannel(argv);
+            const channel = new PassThrough();
+            queueMicrotask(() => channel.destroy());
+            return channel;
+        } };
+        const child = spawnSessionHolderChild({ executablePath: holderExecutable!, command: process.execPath,
+            args: ['-e', 'setInterval(() => {}, 1_000)'], cwd: directory, socketPath: join(directory, 'stop-disconnected.sock'), target });
+        await new Promise<void>((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
+        try {
+            const disconnected = new Promise<void>(resolve => child.once('holderDisconnected', resolve));
+            online = false;
+            provider.channels[0]!.kill('SIGKILL');
+            await disconnected;
+            let failure: unknown;
+            void terminateProcessTree(child, { graceMs: 0 }).catch(error => { failure = error; });
+            await expect.poll(() => failure).toMatchObject({ code: 'plugin_exec_termination_incomplete', cause: 'holder_disconnected' });
+            expect(isAlive(child.remoteAgentPid!)).toBe(true);
+        } finally {
+            online = true;
+            // These are PIDs created by the local guest fixture. Cleanup cannot depend on the Stop path under test.
+            for (const pid of [child.remoteAgentPid, child.holderPid]) {
+                if (pid !== undefined && isAlive(pid)) process.kill(pid, 'SIGKILL');
+            }
+            for (const channel of provider.channels) channel.kill('SIGKILL');
+        }
+    });
+
+    it('reports an unconfirmed stop when the holder accepts KILL but the reconnect fails before exit', async () => {
+        const replyFrame = (kind: 'H' | 'r', body: object) => {
+            const payload = Buffer.from(JSON.stringify(body));
+            const header = Buffer.alloc(5);
+            header.write(kind);
+            header.writeUInt32BE(payload.length, 1);
+            return Buffer.concat([header, payload]);
+        };
+        const signals: string[] = [];
+        const refused = createDeferred<void>();
+        const channel = new Duplex({
+            read() {},
+            // The guest accepts both signals. The transport drops after the KILL reply
+            // and before the exit frame can be delivered.
+            write(frame: Buffer, _encoding, callback) {
+                const { id, signal } = JSON.parse(frame.subarray(5).toString()) as { id: string; signal: string };
+                signals.push(signal);
+                this.push(replyFrame('r', { id, ok: true }));
+                callback();
+                if (signal === 'KILL') queueMicrotask(() => this.destroy());
+            },
+        });
+        const target: SessionHolderTarget = {
+            id: 'guest-stop-fixture', holderPath: holderExecutable!, socketDirectory: directory,
+            exec: async () => ({ status: 0, stdout: JSON.stringify({ ready: true, holderPid: 10, agentPid: 11 }), stderr: '' }),
+            openChannel: () => {
+                if (!channel.destroyed) {
+                    queueMicrotask(() => channel.push(replyFrame('H', { protocol: 1, holderPid: 10, agentPid: 11, replayFrom: 1 })));
+                    return channel;
+                }
+                const unreachable = new PassThrough();
+                unreachable.once('close', () => refused.resolve());
+                queueMicrotask(() => unreachable.destroy());
+                return unreachable;
+            },
+        };
+        const child = spawnSessionHolderChild({ executablePath: holderExecutable!, command: process.execPath,
+            args: ['-e', ''], cwd: directory, socketPath: join(directory, 'stop-after-kill.sock'), target });
+        try {
+            await new Promise<void>((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
+            let failure: unknown;
+            void terminateProcessTree(child, { graceMs: 0 }).catch(error => { failure = error; });
+            await refused.promise;
+            expect(signals).toEqual(['TERM', 'KILL']);
+            await expect.poll(() => failure).toMatchObject({ code: 'plugin_exec_termination_incomplete', cause: 'holder_disconnected' });
+            expect(child.hasExitedAgent).toBe(false);
+        } finally {
+            child.detach();
+            channel.destroy();
+        }
+    });
+
     it('a dropped channel mid-turn reattaches with no gap or duplicate; Stop ends the Agent group through the holder', async () => {
         const { target, channels } = localTarget(directory, holderExecutable!);
         const supervised = spawnSupervisedPluginProcess({
@@ -249,6 +423,76 @@ describe.skipIf(process.platform === 'win32' || !holderExecutable)('Session hold
         await expect.poll(() => [isAlive(child.remoteAgentPid!), isAlive(helperPid), isAlive(child.holderPid!)], { timeout: 10_000 })
             .toEqual([false, false, false]);
     }, 60_000);
+
+    it.each([
+        { name: 'replays the placed command tail and closes once after a channel drops following exit', reconnect: true },
+        { name: 'settles with incomplete output when the holder attach fails after exit', reconnect: false },
+    ])('$name', async ({ reconnect }) => {
+        const provider = localTarget(directory, holderExecutable!);
+        const refused = createDeferred<void>();
+        const target = { ...provider.target, openChannel: (argv: readonly string[]) => {
+            if (reconnect || provider.channels.length === 0) return provider.target.openChannel(argv);
+            const channel = new PassThrough();
+            channel.once('close', () => refused.resolve());
+            queueMicrotask(() => channel.destroy());
+            return channel;
+        } };
+        const release = join(directory, `release-output-tail-${reconnect}`);
+        const tailWriter = `
+            const { existsSync, watch } = require('node:fs');
+            const marker = process.argv[1];
+            const watcher = watch(require('node:path').dirname(marker), finish);
+            function finish() {
+                if (!existsSync(marker)) return;
+                watcher.close();
+                process.stdout.write('tail\\n');
+            }
+            finish();
+        `;
+        const command = `
+            process.stdout.write('before exit\\n', () => {
+                const child = require('node:child_process').spawn(process.execPath,
+                    ['-e', ${JSON.stringify(tailWriter)}, process.argv[1]], { stdio: ['ignore', 'inherit', 'inherit'] });
+                child.unref();
+                process.exitCode = 17;
+            });
+        `;
+        const { child: supervisedChild, handle } = spawnSupervisedPluginProcess({ command: process.execPath,
+            args: ['-e', command, release], cwd: directory,
+            sessionHolder: { kind: 'spawn', executablePath: holderExecutable!, socketPath: join(directory, `exit-tail-${reconnect}.sock`), role: 'auxiliary', target } });
+        const child = supervisedChild as unknown as SessionHolderChild;
+        const exits: Array<number | null> = [];
+        let closes = 0;
+        child.on('exit', code => { exits.push(code); });
+        child.on('close', () => { closes += 1; });
+        const disconnected = new Promise<void>(resolve => child.once('holderDisconnected', resolve));
+        const wait = handle.wait();
+        let result: Awaited<typeof wait> | undefined;
+        void wait.then(value => { result = value; });
+
+        try {
+            expect(await handle.waitForExit()).toMatchObject({ observed: { kind: 'exit', exitCode: 17 } });
+            provider.channels[0]!.kill('SIGKILL');
+            await disconnected;
+            if (!reconnect) await refused.promise;
+            await writeFile(release, '');
+
+            await expect.poll(() => result).toMatchObject({
+                termination: { observed: { kind: 'exit', exitCode: 17 } },
+                stdoutTruncated: !reconnect,
+                stderrTruncated: !reconnect,
+            });
+            expect(Buffer.from((await wait).stdout).toString()).toBe(reconnect ? 'before exit\ntail\n' : 'before exit\n');
+            expect(exits).toEqual([17]);
+            expect(closes).toBe(1);
+        } finally {
+            if (!reconnect || !result) {
+                await writeFile(release, '');
+                if (child.holderPid !== undefined && isAlive(child.holderPid)) process.kill(child.holderPid, 'SIGKILL');
+                for (const channel of provider.channels) channel.kill('SIGKILL');
+            }
+        }
+    });
 
     it.skipIf(process.platform !== 'linux')('admits a real Agent-tree MCP relay and refuses a same-user peer outside that tree', async () => {
         await assertSessionTargetArtifactsCurrent();

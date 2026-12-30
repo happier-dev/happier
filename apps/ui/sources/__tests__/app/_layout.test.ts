@@ -36,7 +36,7 @@ const invokeDesktopHostSpy = vi.hoisted(() => vi.fn());
 let isAuthenticated = true;
 let segments: string[] = ['(app)'];
 let pathname = '/';
-let endpointConnectivityStatus: 'idle' | 'offline' | 'connecting' | 'online' | 'auth_failed' | 'shutting_down' = 'online';
+let endpointConnectivityStatus: import('@/sync/store/domains/realtime').EndpointConnectivityStatus = 'online';
 let syncErrorState: null | {
     message: string;
     retryable: boolean;
@@ -45,6 +45,7 @@ let syncErrorState: null | {
     serverId?: string;
 } = null;
 let activeServerId = 'server-active';
+let isSelectionExplicit = false;
 let globalSearchParamsState: Record<string, string | string[] | undefined> = {};
 let stackNavigatorScreenOptionsHistory: unknown[] = [];
 
@@ -329,6 +330,8 @@ vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
 vi.mock('@/hooks/server/useActiveServerSnapshot', () => ({
     useActiveServerSnapshot: () => ({
         serverId: activeServerId,
+        isSelectionExplicit,
+        isSelectionPolicyProvided: false,
         serverUrl: 'https://example.com',
         generation: 1,
     }),
@@ -392,6 +395,7 @@ afterEach(() => {
     endpointConnectivityStatus = 'online';
     syncErrorState = null;
     activeServerId = 'server-active';
+    isSelectionExplicit = false;
     globalSearchParamsState = {};
     stackNavigatorScreenOptionsHistory = [];
 });
@@ -446,6 +450,7 @@ describe('RootLayout hooks order', () => {
         isAuthenticated = false;
         segments = ['(app)', 'settings', 'account'];
         pathname = '/settings/account';
+        isSelectionExplicit = true;
 
         let tree: renderer.ReactTestRenderer | undefined;
         try {
@@ -821,7 +826,7 @@ describe('RootLayout auth recovery route hold', () => {
         expect(router.replace).not.toHaveBeenCalledWith('/');
     }, 60_000);
 
-    it('retains the base Session as the sign-in destination when auth recovery is inactive', async () => {
+    it('retains the base Session without binding an ambient Home when auth recovery is inactive', async () => {
         stubFeatureFetch();
         isAuthenticated = false;
         segments = ['(app)', 'session', '[id]'];
@@ -836,7 +841,7 @@ describe('RootLayout auth recovery route hold', () => {
         const home = new URL(redirect.props.href, 'https://app.example.test');
         expect(home.pathname).toBe('/');
         expect(JSON.parse(home.searchParams.get('onboardingDestination')!)).toEqual([
-            '/session/s1', 'server-active', false, null,
+            '/session/s1', null, false, null,
         ]);
     }, 60_000);
 

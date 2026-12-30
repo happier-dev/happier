@@ -35,6 +35,7 @@ import { previewUnavailableCard, resolvePreviewUnavailable } from '../previewUna
 import { Text } from '@/components/ui/text/Text';
 import { hapticsLight } from '@/components/ui/theme/haptics';
 import { Typography } from '@/constants/Typography';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { ESCAPE_LAYER_PRIORITIES, EscapeLayerProvider, useEscapeLayer } from '@/keyboard/escape';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
@@ -65,7 +66,7 @@ import { dismissPresentation, resolveZoomBounds } from '../zoom/zoomGeometry';
 import type { MediaStageItem, MediaStageProps } from './mediaStageItems';
 import { hideStageOrigin } from './hideStageOrigin';
 import { useMediaStageGallery } from './useMediaStageGallery';
-import { useMediaStageKeyboard } from './useMediaStageKeyboard';
+import { useMediaStageKeyboard, useMediaStageZoomKeyboard } from './useMediaStageKeyboard';
 import { useMediaStageAnnotation } from './useMediaStageAnnotation';
 import { useKeyboardHeight } from '@/hooks/ui/useKeyboardHeight';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -211,7 +212,7 @@ const StageViewer = React.forwardRef<ViewerHandle, StageViewerProps>(
     });
     const [size, setSize] = React.useState<MediaPictureSize | null>(null);
     const [failed, setFailed] = React.useState<string | null>(null);
-    const [fullResolution, setFullResolution] = React.useState(false);
+    const [settledZoomScale, setSettledZoomScale] = React.useState<number | null>(null);
     const retry = React.useCallback(() => { setFailed(null); nextAttempt(); }, []);
     // The image body's reason and copy (one owner): a load that did not finish offers Retry; a fact about the file
     // (too large, unsupported, missing) stays a quiet line, with Open file where the caller can hand it off.
@@ -269,20 +270,17 @@ const StageViewer = React.forwardRef<ViewerHandle, StageViewerProps>(
       hasPrevious,
       hasNext,
       pageGap: theme.space.s24,
-      onDismiss: annotating ? () => {} : onDismiss,
+      ...(!annotating ? { onDismiss } : {}),
       ...(props.items.length > 1 && !annotating
         ? { onPage: (direction: -1 | 1) => onPage(direction) }
         : {}),
       onTap: annotating ? () => {} : onTap,
       onePointerPan: !fingerTaken,
       onZoomSettled: (aboveFit: boolean) => {
-        setFullResolution(aboveFit);
+        const scale = aboveFit ? zoom.scale.value : null;
+        setSettledZoomScale(scale);
         // 100% is one image pixel per device pixel: what the "1" key and a desktop click choose.
-        onZoomChange(
-          size && aboveFit
-            ? Math.round(zoom.scale.value * PixelRatio.get() * 100)
-            : null,
-        );
+        onZoomChange(size && scale !== null ? Math.round(scale * PixelRatio.get() * 100) : null);
       },
       onZoomBoundary: () => {
         void hapticsLight();
@@ -290,7 +288,7 @@ const StageViewer = React.forwardRef<ViewerHandle, StageViewerProps>(
     });
 
     const viewportRef = React.useRef<View>(null);
-    useWheelZoom(viewportRef, zoom.wheelHandlers);
+    useWheelZoom(picture ? viewportRef : null, zoom.wheelHandlers);
 
     const { dragProgress, immersive: immersiveProgress, progress: stageProgress } = props;
     useAnimatedReaction(
@@ -470,10 +468,11 @@ const StageViewer = React.forwardRef<ViewerHandle, StageViewerProps>(
                           size={pictureSize}
                           onIntrinsicSize={handleIntrinsicSize}
                           onError={setFailed}
-                          fullResolution={fullResolution}
+                          fullResolution={settledZoomScale !== null}
                           // Pictures already fitting at 1× enlarge their pixels, not a downsampled photograph.
-                          pixelated={item.kind === 'image' && fullResolution && size !== null
+                          pixelated={item.kind === 'image' && settledZoomScale !== null && size !== null
                             && resolveZoomBounds(size, viewportSize, PixelRatio.get()).min === 1}
+                          pixelatedScale={settledZoomScale ?? undefined}
                           testID="media-stage-image"
                         />
                         {props.annotator ? <AnnotatorCanvas annotator={props.annotator} /> : null}
@@ -532,6 +531,7 @@ function StagePhoneAnnotateDock(props: Readonly<{
   annotator: ImageAnnotator;
   steps: boolean;
   stepsMaxHeight: number;
+  failure: boolean;
   onRoom: (room: number) => void;
 }>) {
   const { theme } = useUnistyles();
@@ -563,6 +563,11 @@ function StagePhoneAnnotateDock(props: Readonly<{
           </GlassPanel>
         </View>
       ) : null}
+      {props.failure ? (
+        <Text variant="meta" accessibilityLiveRegion="polite" style={stageStyles.phoneAnnotationFailure}>
+          {t('files.annotate.doneFailed')}
+        </Text>
+      ) : null}
       <AnnotatorPalette annotator={props.annotator} layout="phone" surface="glass" />
     </Animated.View>
   );
@@ -585,7 +590,7 @@ function StageDocumentItem(props: Readonly<{
         testID="media-stage-video"
         load={loadStageMediaPlayer}
         props={{ kind: 'video', title: props.item.title, source: props.item.source, isActive: props.isActive,
-          onPreviewChange: props.onPreviewChange, onVideoControls: props.onVideoControls,
+          onPreviewChange: props.onPreviewChange, onVideoControls: props.onVideoControls, initialTimeSeconds: props.item.startSeconds,
           onDownload: props.onDownload, onOpenInDefaultApp: props.onOpenInDefaultApp }}
       />
     );
@@ -759,6 +764,7 @@ const StageGalleryStrip = React.memo(function StageGalleryStrip(props: Readonly<
     ref={list}
     testID="media-stage-gallery"
     horizontal
+    showsHorizontalScrollIndicator={false}
     data={props.items}
     extraData={extraData}
     initialScrollIndex={props.index}
@@ -1056,6 +1062,17 @@ export function MediaStage(props: MediaStageProps & CustomModalInjectedProps) {
     });
   }, [annotator, close, stageAnnotation]);
 
+  // Leaving while marks are drawn is Cancel, whichever way it was asked for (×, Esc, Back, accessibility escape).
+  const annotating = annotation !== null;
+  const cancelOrClose = () => (annotating ? cancelAnnotate() : close());
+  const cancelBeforeDismiss = useEventCallback(() => {
+    if (!annotating) return true;
+    cancelAnnotate();
+    return false;
+  });
+  const { registerDismissGuard } = props;
+  React.useEffect(() => { registerDismissGuard?.(cancelBeforeDismiss); }, [cancelBeforeDismiss, registerDismissGuard]);
+
   // The stage's popovers and the annotator's selection and crop sit in this scope, so they answer Esc first.
   const escapeScope = useEscapeLayer({
     priority: ESCAPE_LAYER_PRIORITIES.modal,
@@ -1063,9 +1080,8 @@ export function MediaStage(props: MediaStageProps & CustomModalInjectedProps) {
     onEscape: () => {
       // Esc first brings the controls back, then closes (the keyboard path out of immersive). While
       // annotating it is Cancel (MIS §8.3/8.4).
-      if (annotation) cancelAnnotate();
-      else if (immersive) setImmersive(false);
-      else close();
+      if (immersive && !annotating) setImmersive(false);
+      else cancelOrClose();
       return true;
     },
   });
@@ -1091,14 +1107,17 @@ export function MediaStage(props: MediaStageProps & CustomModalInjectedProps) {
       ? {
           previous: () => { if (!annotation) goTo(gallery.index - 1); },
           next: () => { if (!annotation) goTo(gallery.index + 1); },
-          zoomIn: () => viewerRef.current?.zoomIn(),
-          zoomOut: () => viewerRef.current?.zoomOut(),
-          fit: () => viewerRef.current?.fit(),
-          actualSize: () => viewerRef.current?.actual(),
           ...(annotatable && !annotation ? { annotate: enterAnnotate } : {}),
         }
       : null,
   );
+
+  useMediaStageZoomKeyboard(phase !== 'closing' && isPicture(item) ? {
+    zoomIn: () => viewerRef.current?.zoomIn(),
+    zoomOut: () => viewerRef.current?.zoomOut(),
+    fit: () => viewerRef.current?.fit(),
+    actualSize: () => viewerRef.current?.actual(),
+  } : null);
 
   const chromeStyle = useAnimatedStyle(() => ({
     opacity: chromeValue.value * Math.max(0, 1 - dragProgress.value * 4),
@@ -1140,9 +1159,10 @@ export function MediaStage(props: MediaStageProps & CustomModalInjectedProps) {
     <EscapeLayerProvider layer={escapeScope}>
     <GlassLivePictureBackdropContext.Provider value>
     <View
-      style={StyleSheet.absoluteFill}
+      // The neighbouring pictures wait beside the window: clipped, so the stage itself never scrolls sideways.
+      style={[StyleSheet.absoluteFill, stageStyles.clip]}
       accessibilityViewIsModal
-      onAccessibilityEscape={() => close()}
+      onAccessibilityEscape={cancelOrClose}
       testID="media-stage"
     >
       <StageViewer
@@ -1216,7 +1236,7 @@ export function MediaStage(props: MediaStageProps & CustomModalInjectedProps) {
               iconName="x"
               accessibilityLabel={annotation ? t('common.cancel') : t('common.close')}
               tooltip={annotation ? t('common.cancel') : t('common.close')}
-              onPress={() => (annotation ? cancelAnnotate() : close())}
+              onPress={cancelOrClose}
               testID="media-stage-close"
             />
           </StageCapsule>
@@ -1355,7 +1375,7 @@ export function MediaStage(props: MediaStageProps & CustomModalInjectedProps) {
         </View>
         {annotation && phone ? (
           <StagePhoneAnnotateDock annotator={annotation.annotator} steps={stepsShown}
-            stepsMaxHeight={window.height / 3} onRoom={setPhoneDockRoom} />
+            stepsMaxHeight={window.height / 3} failure={stageAnnotation.failure !== null} onRoom={setPhoneDockRoom} />
         ) : null}
         {annotation && !phone ? (
           <Animated.View
@@ -1603,6 +1623,10 @@ const stageStyles = StyleSheet.create((theme) => ({
     left: theme.space.s12,
     right: theme.space.s12,
     gap: theme.space.s8,
+  },
+  phoneAnnotationFailure: {
+    color: theme.colors.text.destructive,
+    textAlign: 'center',
   },
   phoneSteps: {
     padding: theme.space.s12,

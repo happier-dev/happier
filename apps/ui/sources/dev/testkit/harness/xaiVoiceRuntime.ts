@@ -1,5 +1,7 @@
 import { expect, vi, type Mock } from 'vitest';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { acceptHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import type { ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -100,6 +102,7 @@ export async function createXaiVoiceRuntimeEnvironment(options: Readonly<{
     actionsSettings?: ActionsSettingsV1;
     /** The Home's own identity; Actions a Machine carries out need it. */
     serverIdentityId?: string;
+    connectedHome?: boolean;
     accountRequest?: (input: URL | RequestInfo, init?: RequestInit) => Promise<Response | null> | Response | null;
 }> = {}) {
     const networkEvents = new EventTarget();
@@ -418,6 +421,8 @@ export async function createXaiVoiceRuntimeEnvironment(options: Readonly<{
             },
         });
     }
+    const { createAccountKvHttpFixture } = await import('../fixtures/accountKvHttpFixture');
+    const transcriptMemory = createAccountKvHttpFixture();
     xaiPurposes = createConnectedPurposeCatalogHttpBoundary();
     xaiSessionHttp = createSessionMetadataHttpBoundary(() => storage.getState().sessions);
     const { voice: _runtimeVoiceProjection, ...accountSettingsDefaults } = settingsDefaults;
@@ -444,7 +449,7 @@ export async function createXaiVoiceRuntimeEnvironment(options: Readonly<{
     const AudioContextBoundary = class extends TestVoiceAudioContext {
         constructor() { super(); audioContexts.push(this); }
     };
-    vi.stubGlobal('window', { AudioContext: AudioContextBoundary });
+    vi.stubGlobal('window', Object.assign(new EventTarget(), { AudioContext: AudioContextBoundary }));
     vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }));
     browser = installVoiceWebRtcBrowserBoundary();
     // Consumers may select RN web explicitly. Supply only its missing browser
@@ -455,7 +460,10 @@ export async function createXaiVoiceRuntimeEnvironment(options: Readonly<{
     vi.stubGlobal('WebSocket', XaiVoiceWebSocket);
     const providerFetch = installXaiFetchBoundary();
     const features = createRootLayoutFeaturesResponse({ features: { voice: { enabled: true, happierVoice: { enabled: true } } } });
-    let nextTranscriptSeq = 0;
+    const committedTranscript = new Map<string, ReadonlyArray<Readonly<{
+        id: string; seq: number; localId: string; createdAt: number; content: unknown;
+    }>>>();
+    let nextTranscriptId = 0;
     const accountRequest = createCompactSessionListFetchBoundary(async (input: URL | RequestInfo, init?: RequestInit) => {
         const overridden = await options.accountRequest?.(input, init);
         if (overridden) return overridden;
@@ -470,14 +478,18 @@ export async function createXaiVoiceRuntimeEnvironment(options: Readonly<{
         }
         const settingsResponse = settingsHttp.handle(input, init);
         if (settingsResponse) return settingsResponse;
+        const transcriptMemoryResponse = await transcriptMemory.handleFetch(input, init);
+        if (transcriptMemoryResponse) return transcriptMemoryResponse;
         if (new URL(url).pathname === '/v1/sessions' && init?.method === 'POST') {
             return xaiSessionHttp.createSessionFromPost(XAI_HISTORY_SESSION_ID, init);
         }
         if (new URL(url).pathname === '/v1/machines') {
             return machineInventoryRequest ? await machineInventoryRequest() : Response.json([]);
         }
-        if (/^\/v[123]\/sessions\/[^/]+\/messages$/.test(new URL(url).pathname) && (init?.method ?? 'GET') === 'GET')
-            return Response.json({ messages: [], hasMore: false });
+        const transcriptPath = /^\/v[123]\/sessions\/([^/]+)\/messages$/.exec(new URL(url).pathname);
+        if (transcriptPath && (init?.method ?? 'GET') === 'GET') {
+            return Response.json({ messages: committedTranscript.get(decodeURIComponent(transcriptPath[1]!)) ?? [], hasMore: false });
+        }
         const purposeResponse = await xaiPurposes.handle(input, init);
         if (purposeResponse)
             return purposeResponse;
@@ -511,25 +523,30 @@ export async function createXaiVoiceRuntimeEnvironment(options: Readonly<{
         expect(init?.method).toBe('POST');
         const body = JSON.parse(String(init?.body)) as Readonly<{
             localId: string;
+            content: unknown;
         }>;
-        nextTranscriptSeq += 1;
+        const detail = xaiSessionHttp.handle(url.slice(0, -'/messages'.length));
+        if (!detail) throw new Error('Voice transcript fixture has no persisted Session');
+        const session = V2SessionByIdResponseSchema.parse(await detail.json()).session;
+        const seq = session.seq + 1;
+        const createdAt = Date.now();
+        xaiSessionHttp.replaceSession(session.id, SessionCurrentProjectionRecordV1Schema.parse({ ...session, seq, updatedAt: createdAt }));
+        const message = { id: `xai-history-message-${++nextTranscriptId}`, seq, localId: body.localId, createdAt };
+        committedTranscript.set(session.id, [...committedTranscript.get(session.id) ?? [], { ...message, content: body.content }]);
         return new Response(JSON.stringify({
             didWrite: true,
-            message: {
-                id: `xai-history-message-${nextTranscriptSeq}`,
-                seq: nextTranscriptSeq,
-                localId: body.localId,
-                createdAt: Date.now(),
-            },
+            message,
         }), {
             status: 200,
             headers: { 'content-type': 'application/json' },
         });
     }, { preferExactSnapshot: true });
     const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
+    const { configureConnectedServerSocketBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
     const identified = options.serverIdentityId ? { serverIdentityId: options.serverIdentityId,
         credentials: { token: createAccountTokenForTests('xai-composed-account', { currentAccount: true }) } } : {};
-    xaiAccountConnection = await restoreServerAccountForTest({ serverUrl: 'https://xai-composed.example.test', additionalRequestOrigins: ['https://api.x.ai'], accountId: 'xai-composed-account', credentialScope: 'restored-home', ...identified, request: async (input, init) => {
+    xaiAccountConnection = await restoreServerAccountForTest({ serverUrl: 'https://xai-composed.example.test', additionalRequestOrigins: ['https://api.x.ai'], accountId: 'xai-composed-account', credentialScope: 'restored-home', ...identified,
+        configureSocket: options.connectedHome ? configureConnectedServerSocketBoundary : undefined, request: async (input, init) => {
         const responding = accountRequest(input, init);
         notifyNetwork();
         try { return await responding; } finally { notifyNetwork(); }

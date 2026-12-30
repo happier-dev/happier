@@ -9,7 +9,7 @@ import {
 import { ActionSpecSchema, getActionSpec } from './actionSpecs.js';
 import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import { ApprovalProfileV1Schema } from './approvalProfiles.js';
-import { BrowserBridgeStatusInputV1Schema, evaluateBrowserBridgeAttachTabCustody } from './browserBridgeActions.js';
+import { BrowserBridgeStatusInputV1Schema } from './browserBridgeActions.js';
 import { projectExternalActionBrowserSessionIdV1 } from './executor/browser.js';
 import { getActionRequiredServerFeatureId } from './actionRequiredServerFeature.js';
 import { BrowserSemanticAdapterKindV1Schema } from '../browser/adapters/kinds.js';
@@ -129,48 +129,6 @@ describe('browser.bridge.* Action specs and 6-surface parity', () => {
         context: { surface: 'agent' },
       });
       expect(decision.required).toBe(false);
-    }
-  });
-
-  it('enforces strict actorAccountId === custodianAccountId floor for browser.bridge.attachTab', () => {
-    expect(
-      evaluateBrowserBridgeAttachTabCustody({
-        actorAccountId: 'acct-alice',
-        custodianAccountId: 'acct-alice',
-      }),
-    ).toEqual({ allowed: true });
-
-    expect(
-      evaluateBrowserBridgeAttachTabCustody({
-        actorAccountId: 'acct-bob-guest',
-        custodianAccountId: 'acct-alice',
-      }),
-    ).toMatchObject({
-      allowed: false,
-      errorCode: 'permission_denied',
-    });
-
-    expect(
-      evaluateBrowserBridgeAttachTabCustody({
-        actorAccountId: undefined,
-        custodianAccountId: 'acct-alice',
-      }),
-    ).toMatchObject({
-      allowed: false,
-      errorCode: 'permission_denied',
-    });
-
-    // Missing, null, empty, or whitespace custodianAccountId must fail closed (never allow-all)
-    for (const badCustodian of [undefined, null, '', '   ']) {
-      expect(
-        evaluateBrowserBridgeAttachTabCustody({
-          actorAccountId: 'acct-alice',
-          custodianAccountId: badCustodian,
-        }),
-      ).toMatchObject({
-        allowed: false,
-        errorCode: 'permission_denied',
-      });
     }
   });
 

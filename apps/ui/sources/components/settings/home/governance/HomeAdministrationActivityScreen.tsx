@@ -84,7 +84,6 @@ const ActivityList = React.memo(function ActivityList(props: Readonly<{
 }>) {
     const { context, targetId } = props;
     const canView = isActiveHomeAccountStatus(context.projection.viewer.status);
-    // Opened from a person's page, the list is about that person only (`home.audit.list{targetId}`).
     const audit = useHomeAuditList({
         scope: context.scope,
         enabled: canView,
@@ -92,6 +91,10 @@ const ActivityList = React.memo(function ActivityList(props: Readonly<{
         lifetime: context.credentialLifetime,
         ...(targetId ? { targetId } : {}),
     });
+    const [communityIndex, setCommunityIndex] = React.useState(false);
+    const events = React.useMemo(() => communityIndex
+        ? audit.rows.filter(event => event.target?.kind === 'community_index_listing')
+        : audit.rows, [audit.rows, communityIndex]);
     const now = Date.now();
     const methods = context.projection.authenticationOptions.methods;
     const methodName = React.useMemo<HomeAuditNames['methodName']>(() => {
@@ -126,6 +129,21 @@ const ActivityList = React.memo(function ActivityList(props: Readonly<{
         </ItemGroup>
     ) : null;
 
+    const filter = !targetId && (
+        <ItemGroup surface="none">
+            <SectionButtonRow>
+                <RoundButton
+                    testID="home-activity-filter-community-index"
+                    size="small"
+                    display="inverted"
+                    selected={communityIndex}
+                    title={t('homeGovernance.activity.areaCommunityIndex')}
+                    onPress={() => setCommunityIndex(selected => !selected)}
+                />
+            </SectionButtonRow>
+        </ItemGroup>
+    );
+
     if (audit.rows.length === 0) {
         // The first page's rows hold their place while it is read.
         if (audit.status === 'loading') {
@@ -143,26 +161,28 @@ const ActivityList = React.memo(function ActivityList(props: Readonly<{
         if (audit.failure) {
             return readFailure;
         }
-        return (
-            <ItemGroup>
-                <EmptyState
-                    testID="home-activity-empty"
-                    layout="inline"
-                    iconName="clock-counter-clockwise"
-                    title={t('homeGovernance.activity.emptyTitle')}
-                    subtitle={t('homeGovernance.activity.emptyBody')}
-                />
-            </ItemGroup>
-        );
     }
 
     return (
         <>
-            <ItemGroup surface="none" description={t('homeGovernance.activity.footnote')}>
-                <CollectionRows>
-                    {audit.rows.map((event) => <HomeActivityRow key={event.id} event={event} now={now} scope={context.scope} methodName={methodName} />)}
-                </CollectionRows>
-            </ItemGroup>
+            {filter}
+            {events.length ? (
+                <ItemGroup surface="none" description={t('homeGovernance.activity.footnote')}>
+                    <CollectionRows>
+                        {events.map((event) => <HomeActivityRow key={event.id} event={event} now={now} scope={context.scope} methodName={methodName} />)}
+                    </CollectionRows>
+                </ItemGroup>
+            ) : !audit.hasMore && !audit.failure ? (
+                <ItemGroup>
+                    <EmptyState
+                        testID="home-activity-empty"
+                        layout="inline"
+                        iconName="clock-counter-clockwise"
+                        title={t('homeGovernance.activity.emptyTitle')}
+                        subtitle={communityIndex ? undefined : t('homeGovernance.activity.emptyBody')}
+                    />
+                </ItemGroup>
+            ) : null}
             {readFailure ?? (audit.hasMore ? (
                 // A quiet button under the list (lab `hcActivity-A`), the control Groups and Teams use.
                 <ItemGroup surface="none">

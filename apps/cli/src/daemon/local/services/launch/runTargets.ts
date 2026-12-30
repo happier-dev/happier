@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { join, relative, resolve } from 'node:path';
 import type { MachineWorkspaceRefV1, WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { createProjectServiceDeclarationTargetIdV1, type ProjectServiceDeclarationRefV1 } from '@happier-dev/protocol/local/services/actions/v1';
+import { databaseDiscoveryEnvironmentNames } from '@/workspaces/projectSetup/projectDotenv';
 import { readProjectManifest } from '@/workspaces/projectSetup/projectManifestFile';
 import { readProjectEffectiveDefinition } from '@/workspaces/projectSetup/projectEffectiveDefinition';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -10,7 +11,7 @@ import type { ProjectEffectiveDefinitionV1 } from '@happier-dev/protocol/workspa
 import { readProjectWorktreePortSlotsV1 } from '@happier-dev/protocol/workspaces/projectSetup/worktreePortsV1';
 import { inspectProjectDefinitions, inspectProjectDefinitionFiles, NATIVE_PROJECT_DEFINITION_FILES } from '@/workspaces/projectSetup/nativeDefinitionInspection';
 import { collectNativePackageDirectories, readNativePackage, resolveNativePackageManager, type NativePackageManager } from '@/workspaces/projectSetup/nativePackageScripts';
-import { projectNativeSourceKey } from '@/workspaces/projectSetup/projectNativeResolution';
+import { projectNativeSourceKey } from '@/workspaces/projectSetup/projectNativeSourceKey';
 import { isWorkspacePathWithin, matchWorkspaceAssociation } from '../inventory/provenance';
 
 export type LocalServicePackageManager = NativePackageManager;
@@ -46,6 +47,7 @@ export type LocalServiceDeclarationRunTarget = Readonly<{
     workspace: WorkspaceAddressV1;
     declaration: ProjectServiceDeclarationRefV1;
     title: string;
+    databaseFindingMembers?: readonly string[];
     /** Naming evidence only; it never gives a detected process managed custody. */
     displayMatch?: Readonly<{ port?: number; command?: string }>;
     packageScript?: Readonly<{ packageName: string; packageManager: LocalServicePackageManager; scriptName: string }>;
@@ -73,7 +75,8 @@ function packageScriptSource(rootPath: string, cwd: string, scriptName: string) 
 }
 
 const SERVER_SCRIPT_PRIORITY = ['dev', 'serve', 'preview', 'start'] as const;
-const RUN_TARGET_ID_MAX_LENGTH = 256;
+export const PACKAGE_RUN_TARGET_LAUNCHER_ID_PREFIX = 'package:';
+const RUN_TARGET_ID_MAX_LENGTH = 256 - PACKAGE_RUN_TARGET_LAUNCHER_ID_PREFIX.length;
 const RUN_TARGET_ID_HASH_LENGTH = 12;
 
 function disambiguatedRunTargetId(baseId: string, cwd: string): string {
@@ -186,7 +189,9 @@ export async function discoverLocalServiceRunTargets(input: Readonly<{
         return [root, { manifest, detected, packageManagers: new Map<string, LocalServicePackageManager>(packageManagerEntries) }] as const;
     }));
     const definitionsByRoot = new Map(rootDefinitionEntries);
-    const acceptedWorkspaceRefs = input.acceptedWorkspaceRefs ?? [];
+    // A malformed checkout cannot supply declarations that Start could admit.
+    const acceptedWorkspaceRefs = (input.acceptedWorkspaceRefs ?? [])
+        .filter(workspace => definitionsByRoot.get(workspace.rootPath)!.manifest.document?.status !== 'invalid');
     const organizations = await readProjectOrganizations(input.projectDefinitionAccount,
         acceptedWorkspaceRefs.filter(workspace => workspace.projectKey && !input.effectiveDefinitions?.has(workspace)));
     const effectiveByWorkspace = await Promise.all(acceptedWorkspaceRefs.map(async (workspace) => {
@@ -219,8 +224,9 @@ export async function discoverLocalServiceRunTargets(input: Readonly<{
                 packageScript: { packageName: target.packageName, packageManager, scriptName: target.scriptName } });
         }
         if (effectiveManifest) {
+            const databaseFindingMembers = databaseDiscoveryEnvironmentNames(effectiveManifest.environmentVariables ?? []);
             for (const [name, service] of Object.entries(manifestServices)) {
-                declarations.push({ ...declarationTarget(workspace, { kind: 'manifest', name }),
+                declarations.push({ ...declarationTarget(workspace, { kind: 'manifest', name }), databaseFindingMembers,
                     displayMatch: { ...(service.port !== undefined ? { port: service.port } : {}),
                         ...(service.source.kind === 'command' ? { command: service.source.command } : {}) } });
             }

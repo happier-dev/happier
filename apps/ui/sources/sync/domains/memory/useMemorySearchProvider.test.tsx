@@ -119,6 +119,18 @@ describe('useMemorySearchProvider', () => {
         expect(hook.getCurrent().conversation).toEqual({ homeSessions: true, daemonEnabled: true });
         expect(hook.getCurrent().homeServerId).toBe('srv_home');
     });
+    it('reports Home indexing for conversation search until one provider can query', async () => {
+        featureEnabledState.enabled['memory.search'] = false;
+        setReadyHomeCapability({ enabled: false, reason: 'indexing' });
+        const { useMemorySearchProvider } = await import('./useMemorySearchProvider');
+        const hook = await renderHook(() => useMemorySearchProvider({ kind: 'exact', serverId: 'srv_home' }, {
+            conversationSearch: true, corpora: ['sessions', 'external_transcripts'],
+        }));
+        expect(hook.getCurrent()).toMatchObject({ queryAvailable: false, unavailableReason: 'home_indexing' });
+        setReadyHomeCapability({ enabled: true });
+        await hook.rerender();
+        expect(hook.getCurrent()).toMatchObject({ provider: 'home', queryAvailable: true, unavailableReason: null });
+    });
     it('keeps Home Session search available for mixed corpora when no eligible daemon can answer', async () => {
         setReadyHomeCapability({ enabled: true });
         daemonTargetState.target = null;

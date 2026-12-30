@@ -224,6 +224,12 @@ describe("projectTeamCredentialProviderModels", () => {
             status: "unavailable", reason: "incompatible", models: [],
         });
         expect(projectTeamCredentialProviderModels({ ...input, allowedModelIds: ["other"] }).models).toEqual([]);
+
+        const projectWithProtocols = (allowedProtocolKinds: readonly ["openai_chat_completions"] | null) => (
+            projectTeamCredentialProviderModels({ ...input, allowedProtocolKinds }).models
+        );
+        expect(projectWithProtocols(null)).toHaveLength(1);
+        expect(projectWithProtocols(["openai_chat_completions"])).toEqual([]);
     });
 
     it("requires one exact current recipient-material witness without projecting runtime material", () => {

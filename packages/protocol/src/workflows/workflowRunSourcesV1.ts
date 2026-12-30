@@ -5,7 +5,7 @@ import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import type { WorkflowRunStartRequestV1 } from './actionsV1.js';
+import { readWorkflowRunMaterializationSourceV1, type WorkflowRunStartRequestV1 } from './actionsV1.js';
 import { parseWorkflowDefinitionRefV1 } from './workflowDefinitionRefV1.js';
 import { WorkflowDefinitionArtifactBodyV1ReadSchema } from './workflowDefinitionV1.js';
 import { collectWorkflowLeavesV1 } from './workflowDestinationsV1.js';
@@ -23,9 +23,16 @@ export const WorkflowRunSavedSourceV1Schema = lazyZodSchema(() => z.strictObject
 }));
 export type WorkflowRunSavedSourceV1 = Readonly<z.infer<typeof WorkflowRunSavedSourceV1Schema>>;
 
+function readSavedWorkflowChildIds(definition: Parameters<typeof collectWorkflowLeavesV1>[0]): string[] {
+  return collectWorkflowLeavesV1(definition).flatMap(leaf => {
+    const ref = leaf.kind === 'workflow' ? parseWorkflowDefinitionRefV1(leaf.workflowRef) : null;
+    return ref?.kind === 'artifact' ? [ref.artifactId] : [];
+  });
+}
+
 /**
- * The saved Workflow a start names and the saved Workflows inside it. One that can't be read is left out:
- * the start then ends with the ordinary missing-source refusal of its materializer.
+ * Reads the current Workflow graph and the original of an edited draft for authorship.
+ * A missing current source is left to the materializer's usual refusal.
  */
 export async function readWorkflowRunSavedSourcesV1(
   source: WorkflowRunStartRequestV1['source'],
@@ -36,33 +43,33 @@ export async function readWorkflowRunSavedSourcesV1(
   const sources = new Map<string, WorkflowRunSavedSourceV1>();
   const seen = new Set<string>();
   const pending: string[] = [];
-  const addChildren = (definition: Parameters<typeof collectWorkflowLeavesV1>[0]) => {
-    for (const leaf of collectWorkflowLeavesV1(definition)) {
-      const ref = leaf.kind === 'workflow' ? parseWorkflowDefinitionRefV1(leaf.workflowRef) : null;
-      if (ref?.kind === 'artifact') pending.push(ref.artifactId);
-    }
-  };
-  if (source.kind === 'saved') pending.push(source.definitionId);
-  if (source.kind === 'inline') {
-    if (source.sourceArtifactId !== undefined) pending.push(source.sourceArtifactId);
-    // The materializer says what is wrong with a Workflow that doesn't parse.
-    const definition = WorkflowDefinitionV1Schema.safeParse(source.definition);
-    if (definition.success) addChildren(definition.data);
-  }
-  for (let artifactId = pending.shift(); artifactId !== undefined; artifactId = pending.shift()) {
-    if (seen.has(artifactId)) continue;
+  const readSaved = async (artifactId: string): Promise<string | undefined> => {
+    if (seen.has(artifactId)) return;
     seen.add(artifactId);
     const artifact = await read(artifactId);
-    if (!artifact || typeof artifact.body !== 'string') continue;
+    if (!artifact || typeof artifact.body !== 'string') return;
     const { revision, header, body, access, provenance } = artifact;
     sources.set(artifactId, WorkflowRunSavedSourceV1Schema.parse({ artifactId, revision, header, body, access,
       // The other computer can't check this any more, so the note leaves here only as far as this device can vouch for it.
       ...(provenance && readArtifactSavedByV1(artifact, { accountId: readerAccountId, accountMode: artifact.readerAccountMode }) ? { provenance } : {}) }));
+    return body;
+  };
+  const materializationSource = readWorkflowRunMaterializationSourceV1(source);
+  if (materializationSource.kind === 'saved') pending.push(materializationSource.definitionId);
+  if (materializationSource.kind === 'inline') {
+    // The materializer says what is wrong with a Workflow that doesn't parse.
+    const definition = WorkflowDefinitionV1Schema.safeParse(materializationSource.definition);
+    if (definition.success) pending.push(...readSavedWorkflowChildIds(definition.data));
+  }
+  for (let artifactId = pending.shift(); artifactId !== undefined; artifactId = pending.shift()) {
+    const body = await readSaved(artifactId);
+    if (body === undefined) continue;
     let content: unknown;
     try { content = JSON.parse(body); } catch { continue; }
     const opened = WorkflowDefinitionArtifactBodyV1ReadSchema.safeParse(content);
-    if (opened.success) addChildren(opened.data.definition);
+    if (opened.success) pending.push(...readSavedWorkflowChildIds(opened.data.definition));
   }
+  if (source.kind === 'inline' && source.sourceArtifactId !== undefined) await readSaved(source.sourceArtifactId);
   return [...sources.values()];
 }
 
@@ -71,10 +78,28 @@ export function readWorkflowRunNamedSessionIdsV1(input: Readonly<{
   request: Pick<WorkflowRunStartRequestV1, 'source' | 'inputs'>;
   savedSources: readonly WorkflowRunSavedSourceV1[];
 }>): string[] {
-  const saved = input.savedSources.flatMap(({ body }): unknown[] => {
-    try { return [JSON.parse(body)]; } catch { return []; /* The materializer refuses a saved Workflow it cannot read. */ }
-  });
-  return readNamedSessionIdsV1(input.request.inputs, [input.request.source, ...saved, input.request.inputs]);
+  const { inputs } = input.request;
+  const source = readWorkflowRunMaterializationSourceV1(input.request.source);
+  const originalId = source.kind === 'inline' ? source.sourceArtifactId : undefined;
+  const saved: unknown[] = [];
+  let original: unknown;
+  const draft = source.kind === 'inline' && originalId !== undefined
+    ? WorkflowDefinitionV1Schema.safeParse(source.definition) : undefined;
+  let usesOriginal = draft?.success === true && originalId !== undefined
+    && readSavedWorkflowChildIds(draft.data).includes(originalId);
+  for (const { artifactId, body } of input.savedSources) {
+    let content: unknown;
+    try { content = JSON.parse(body); } catch { continue; }
+    if (artifactId === originalId) {
+      original = content;
+      continue;
+    }
+    saved.push(content);
+    if (originalId === undefined || usesOriginal) continue;
+    const opened = WorkflowDefinitionArtifactBodyV1ReadSchema.safeParse(content);
+    usesOriginal = opened.success && readSavedWorkflowChildIds(opened.data.definition).includes(originalId);
+  }
+  return readNamedSessionIdsV1(inputs, [source, ...saved, ...(usesOriginal ? [original] : []), inputs]);
 }
 
 /** Every Session named in these Workflows, steps or values, with this start's input values. One an earlier step finds isn't known yet. */

@@ -7,7 +7,6 @@ import {
 } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import {
   readStoredCredentials,
-  readStoredCredentialsForServerId,
   type StoredCredentials,
 } from '@/persistence';
 import { getServerProfile } from '@/server/serverProfiles';
@@ -25,7 +24,7 @@ type CompletionExecutorParams = Parameters<typeof createCliActionExecutorFromCre
 
 export type CompletionDynamicOptionsDeps = Readonly<{
   readCredentialsFn: () => Promise<StoredCredentials | null>;
-  readCredentialsForServerIdFn: typeof readStoredCredentialsForServerId;
+  readCredentialsForServerIdFn: (serverId: string) => Promise<StoredCredentials | null>;
   getServerProfileFn: typeof getServerProfile;
   createExecutorFn: (
     params: CompletionExecutorParams,
@@ -34,7 +33,7 @@ export type CompletionDynamicOptionsDeps = Readonly<{
 
 const DEFAULT_DEPS: CompletionDynamicOptionsDeps = {
   readCredentialsFn: readStoredCredentials,
-  readCredentialsForServerIdFn: readStoredCredentialsForServerId,
+  readCredentialsForServerIdFn: serverId => readStoredCredentials({ serverId }),
   getServerProfileFn: getServerProfile,
   createExecutorFn: async (params) => (
     await import('@/session/actions/createCliActionExecutorFromCredentials')

@@ -1,4 +1,5 @@
 import type { VoiceMachineRecoveryAction } from '@/voice/runtime/machine/voiceConversationRuntimeTypes';
+import { isVoiceSpeechModelMissing } from '@/voice/runtime/machine/voiceMachineError';
 import type { VoiceSessionSnapshot } from '@/voice/session/types';
 
 export type VoiceRecoveryIcon = 'microphone' | 'gear' | 'arrow-clockwise';
@@ -8,6 +9,7 @@ export type VoiceSurfaceRecovery = Readonly<{
     | 'review_credentials'
     | 'select_execution_machine'
     | 'select_speech_engine'
+    | 'install_model'
     | 'open_settings'
     | 'retry'
     | 'move_here'
@@ -24,6 +26,7 @@ export type VoiceSurfaceRecovery = Readonly<{
     | 'voiceSurface.connectAgent'
     | 'voiceSurface.installAgentRuntime'
     | 'voiceSurface.updateAgentRuntime'
+    | 'voice.readiness.actions.install_model'
     | 'common.retry';
   /** Its glyph: microphone to allow, gear to set something up, arrow to try again. */
   icon: VoiceRecoveryIcon;
@@ -45,6 +48,10 @@ export function resolveVoiceSnapshotRecoveryAction(
     ?? (snapshot.presentationState === 'reconnecting' && snapshot.reconnectRetryAvailable === true ? 'retry' : null);
 }
 
+export const moveVoiceCallHereRecovery = {
+  kind: 'move_here', labelKey: 'voicePresence.recovery.moveHere', icon: 'arrow-clockwise',
+} as const satisfies VoiceSurfaceRecovery;
+
 export function resolveVoiceSurfaceRecovery(
   action: VoiceMachineRecoveryAction | null | undefined,
   /** The failure's own reason, where trying again means something more particular. */
@@ -61,7 +68,9 @@ export function resolveVoiceSurfaceRecovery(
         alternate: { labelKey: 'voice.readiness.actions.select_execution_machine', icon: 'gear' },
       };
     case 'select_speech_engine':
-      return { kind: 'select_speech_engine', labelKey: 'voicePresence.recovery.setUp', icon: 'gear' };
+      return isVoiceSpeechModelMissing(reason) || reason === 'model_not_installed'
+        ? { kind: 'install_model', labelKey: 'voice.readiness.actions.install_model', icon: 'gear' }
+        : { kind: 'select_speech_engine', labelKey: 'voicePresence.recovery.setUp', icon: 'gear' };
     case 'open_settings':
       return { kind: 'open_settings', labelKey: 'voicePresence.recovery.setUp', icon: 'gear' };
     case 'open_settings_then_reconnect':
@@ -69,7 +78,7 @@ export function resolveVoiceSurfaceRecovery(
     case 'retry':
       // Another device holds the person's Happier Voice call: trying again takes it over.
       if (reason === 'too_many_sessions') {
-        return { kind: 'move_here', labelKey: 'voicePresence.recovery.moveHere', icon: 'arrow-clockwise' };
+        return moveVoiceCallHereRecovery;
       }
       return { kind: 'retry', labelKey: 'common.retry', icon: 'arrow-clockwise' };
     case 'reconnect':

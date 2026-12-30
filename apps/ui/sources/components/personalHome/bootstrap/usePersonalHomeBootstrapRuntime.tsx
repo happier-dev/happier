@@ -1,10 +1,11 @@
 import { useSegments } from 'expo-router';
 import * as React from 'react';
-import { useCurrentRoutePathnameSelector } from '@/components/appShell/workspace/currentRouteLocation';
+import { useCurrentRouteParamsSelector, useCurrentRoutePathnameSelector } from '@/components/appShell/workspace/currentRouteLocation';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { t } from '@/text';
 import { openAddHome } from '@/components/homes/add/openAddHome';
 
+import { useOptionalAuth } from '@/auth/context/AuthContext';
 import { getCurrentAuth } from '@/auth/context/currentAuth';
 import { isPublicRouteForUnauthenticated } from '@/auth/routing/authRouting';
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
@@ -23,10 +24,12 @@ import {
     confirmThisComputerAccountMove,
     isThisComputerAccountMove,
 } from '@/components/settings/machines/localControl/thisComputerConnectionPresentation';
-import { isDaemonOnActiveRelay } from '@/sync/domains/server/relayDrift/relayDriftModel';
+import { isDaemonOnActiveRelay, readDaemonStatusAlternateRelayUrl } from '@/sync/domains/server/relayDrift/relayDriftModel';
 import { resolveThisComputerConnection } from '@/sync/domains/server/relayDrift/thisComputerConnection';
 import { useLocalRelayRuntimeControl } from '@/components/settings/server/localControl/useLocalRelayRuntimeControl';
+import { readRelayRuntimeStatusData } from '@/components/settings/server/localControl/relayRuntimeStatus';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
+import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
 import {
     observeAuthenticatedServerFeaturesFresh,
     probeServerFeaturesAtUrl,
@@ -63,7 +66,7 @@ import type {
     RelayRuntimeStatusSnapshot,
 } from './personalHomeBootstrapTypes';
 import { createThisComputerConnectionError } from './personalHomeComputerErrors';
-import { PersonalHomeBootstrapGate } from './PersonalHomeBootstrapGate';
+import { PersonalHomeBootstrapBypass, PersonalHomeBootstrapGateRuntime } from './PersonalHomeBootstrapGate';
 import { isPersonalHomeBootstrapRuntimeHost } from '@/utils/platform/personalHomeBootstrapHost';
 import { resolvePersonalHomeAdmission } from '@/sync/domains/server/setup/setupSurfacePolicy';
 import { PersonalHomeBootstrapAdmission } from './PersonalHomeBootstrapAdmission';
@@ -74,11 +77,15 @@ import {
     type PersonalHomeEndpointSnapshot,
     type PersonalHomeExistingRuntimeDisposition,
 } from './runPersonalHomeBootstrapFromSystemTasks';
-import type { PersonalHomeBootstrapOperationContext, PersonalHomeBootstrapOperationRunner } from './usePersonalHomeBootstrapController';
+import type {
+    PersonalHomeBootstrapOperationContext,
+    PersonalHomeBootstrapOperationRunner,
+    PersonalHomeProvenFactsReporter,
+} from './usePersonalHomeBootstrapController';
 
-export function shouldBypassPersonalHomeBootstrapForSegments(segments: readonly string[]): boolean {
+export function shouldBypassPersonalHomeBootstrapForSegments(segments: readonly string[], signedOutHomeIntent = false): boolean {
     const normalized = segments.filter((segment) => !(segment.startsWith('(') && segment.endsWith(')')));
-    if (normalized.length === 0 || normalized[0] === 'index') return false;
+    if (normalized.length === 0 || normalized[0] === 'index') return signedOutHomeIntent;
     return isPublicRouteForUnauthenticated([...segments]);
 }
 
@@ -369,7 +376,7 @@ export function usePersonalHomeBootstrapRuntime(): PersonalHomeBootstrapRuntime 
             const urlMatches = isDaemonOnActiveRelay({
                 activeRelayUrl: localUrl,
                 daemonRelayUrl: daemonStatus.daemonServerUrl,
-                daemonAlternateRelayUrls: [daemonStatus.daemonComparableKey],
+                daemonAlternateRelayUrls: [readDaemonStatusAlternateRelayUrl(daemonStatus)],
             }) === true;
             let accountMatches: boolean | null = null;
             if (urlMatches && daemonStatus.daemonAccountId) {
@@ -446,6 +453,7 @@ export function usePersonalHomeBootstrapRuntime(): PersonalHomeBootstrapRuntime 
     const runBootstrapWithDisposition = React.useCallback(async (
         existingRuntimeDisposition?: PersonalHomeExistingRuntimeDisposition,
         trigger: 'automatic' | 'retry' | 'manual' = 'manual',
+        reportProven?: PersonalHomeProvenFactsReporter,
     ): Promise<void> => {
         inFlightFactsRef.current = null;
         try {
@@ -458,9 +466,22 @@ export function usePersonalHomeBootstrapRuntime(): PersonalHomeBootstrapRuntime 
                     // mutation. It only delays the request, so the canonical admission/precondition
                     // owners still decide whether a competing uninstall/erase wins.
                     await awaitPersonalHomeBootstrapQaMutationPause(kind);
-                    return await runRelayTaskAndWait(kind, options);
+                    const task = await runRelayTaskAndWait(kind, options);
+                    const relayRuntime = kind === 'relay.runtime.status.v1' ? mapRelayStatus(readRelayRuntimeStatusData(task)) : null;
+                    if (relayRuntime?.status === 'healthy') reportProven?.({ relayRuntime });
+                    return task;
                 },
-                probeEndpoint: probePersonalHomeEndpoint,
+                probeEndpoint: async (endpoint, token) => {
+                    const home = await probePersonalHomeEndpoint(endpoint, token);
+                    if (home.status === 'ready') {
+                        reportProven?.({
+                            localHomeReachability: 'reachable',
+                            localHomeIdentity: home.serverIdentityId,
+                            anonymousSignup: home.anonymousSignup,
+                        });
+                    }
+                    return home;
+                },
                 readCredentials: async ({ serverUrl, serverIdentityId }) => (
                     await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId: serverIdentityId })
                 ),
@@ -554,11 +575,15 @@ export function usePersonalHomeBootstrapRuntime(): PersonalHomeBootstrapRuntime 
                         target.canonicalServerUrl,
                         credentialTarget,
                     );
-                    return isExactTokenOnlyCredential(readback, credentials.token);
+                    const persisted = isExactTokenOnlyCredential(readback, credentials.token);
+                    if (persisted) reportProven?.({ localHomeAuth: 'present' });
+                    return persisted;
                 },
-                verifyAuthenticatedAccess: async ({ endpoint, token }) => (
-                    await probeAuthenticatedServerAuthPingEndpoint({ endpoint, token })
-                ).status === 'ready',
+                verifyAuthenticatedAccess: async ({ endpoint, token }) => {
+                    const verified = (await probeAuthenticatedServerAuthPingEndpoint({ endpoint, token })).status === 'ready';
+                    if (verified) reportProven?.({ localHomeAuth: 'present' });
+                    return verified;
+                },
                 clearPendingBootstrapSeed: async ({ serverUrl, serverIdentityId }) => {
                     const identityCleared = await TokenStorage.clearPendingPersonalHomeBootstrapSeed(
                         serverUrl,
@@ -586,8 +611,16 @@ export function usePersonalHomeBootstrapRuntime(): PersonalHomeBootstrapRuntime 
                         canonicalServerUrl,
                         { serverId: serverIdentityId },
                     );
-                    const token = typeof credentials?.token === 'string' ? credentials.token.trim() : '';
-                    if (!token || !isExactTokenOnlyCredential(credentials, token)) {
+                    if (!credentials) {
+                        throw new Error('Verified Personal Home credentials are unavailable for profile adoption.');
+                    }
+                    const { mode } = await fetchAccountEncryptionMode(credentials, {
+                        request: createServerFetchAtEndpoint({
+                            endpointUrl: canonicalServerUrl, runtimeOrigin: localServerUrl, serverId: serverIdentityId, credentials,
+                        }),
+                        retry: 'none',
+                    });
+                    if (mode !== 'plain') {
                         throw new Error('Verified Personal Home credentials are unavailable for profile adoption.');
                     }
                     return await adoptPersonalHomeProfileAndComplete({
@@ -625,16 +658,18 @@ export function usePersonalHomeBootstrapRuntime(): PersonalHomeBootstrapRuntime 
     const runBootstrap = React.useCallback<PersonalHomeBootstrapOperationRunner>(async (
         _facts,
         context: Readonly<{ trigger: 'automatic' | 'retry' | 'manual' }> = { trigger: 'manual' },
+        reportProven,
     ) => {
-        await runBootstrapWithDisposition(undefined, context.trigger);
+        await runBootstrapWithDisposition(undefined, context.trigger, reportProven);
     }, [runBootstrapWithDisposition]);
     const useExistingRuntime = React.useCallback<PersonalHomeBootstrapOperationRunner>(async (
         _facts,
         context: PersonalHomeBootstrapOperationContext = { trigger: 'manual' },
+        reportProven,
     ) => {
         const updateRequested = context.previousErrorCode === 'personal_home_endpoint_update_required'
             || context.previousErrorCode === 'cli_acquisition_resolvingRelease_failed';
-        await runBootstrapWithDisposition(updateRequested ? 'update-this-local-home' : 'use-this-local-home', context.trigger);
+        await runBootstrapWithDisposition(updateRequested ? 'update-this-local-home' : 'use-this-local-home', context.trigger, reportProven);
     }, [runBootstrapWithDisposition]);
 
     const prepareComputer = React.useCallback<PersonalHomeBootstrapOperationRunner>(async (
@@ -675,9 +710,7 @@ export function usePersonalHomeBootstrapRuntime(): PersonalHomeBootstrapRuntime 
         // same owner every other surface describing this computer uses.
         const appAccount = appAccountRef.current;
         const connectionFor = (status: LocalDaemonStatus | null) => resolveThisComputerConnection({
-            daemon: status
-                ? { ...status, daemonAlternateRelayUrls: [status.daemonComparableKey] }
-                : null,
+            daemon: status,
             activeRelayUrl: localUrl,
             activeLocalRelayUrl: localUrl,
             appAccountId: expectedAccountId,
@@ -793,7 +826,6 @@ function completedProfileInitialFacts(profile: ServerProfile): PersonalHomeFacts
 }
 
 function PersonalHomeBootstrapRuntimeInner(props: Readonly<{
-    children: React.ReactNode;
     initialFacts?: PersonalHomeFacts;
     requested?: boolean;
     onSettled: (profile?: ServerProfile) => void;
@@ -806,9 +838,9 @@ function PersonalHomeBootstrapRuntimeInner(props: Readonly<{
             : facts;
     }, [runtime.readFacts, props.requested]);
     const router = useRouter();
-    const useExistingRuntime = React.useCallback<PersonalHomeBootstrapOperationRunner>(async (facts, context) => {
+    const useExistingRuntime = React.useCallback<PersonalHomeBootstrapOperationRunner>(async (facts, context, reportProven) => {
         try {
-            await runtime.useExistingRuntime(facts, context);
+            await runtime.useExistingRuntime(facts, context, reportProven);
         } catch (error) {
             if (shouldRouteExistingRuntimeToGenericHome(error, facts)) {
                 props.onSettled();
@@ -832,8 +864,7 @@ function PersonalHomeBootstrapRuntimeInner(props: Readonly<{
         props.onSettled();
     }, [props.onSettled]);
     return (
-        <PersonalHomeBootstrapGate
-            bypass={false}
+        <PersonalHomeBootstrapGateRuntime
             readFacts={readFacts}
             activeTask={runtime.activeTask}
             operations={runtime.operations}
@@ -843,25 +874,25 @@ function PersonalHomeBootstrapRuntimeInner(props: Readonly<{
             onUseAnotherHome={useAnotherHome}
             onKeepSignedInHome={keepSignedInHome}
             onSignInToExistingRuntime={signInToExistingRuntime}
-        >
-            {props.children}
-        </PersonalHomeBootstrapGate>
+        />
     );
 }
 
-function selectPersonalHomeBootstrapBypass(pathname: string): boolean {
-    return shouldBypassPersonalHomeBootstrapForSegments(pathname.split('/').filter(Boolean));
-}
-
 function EligibleDesktopPersonalHomeBootstrapRouteGate(props: Readonly<{
-    children: React.ReactNode;
     requested: boolean;
     onSettled: (profile?: ServerProfile) => void;
 }>): React.ReactElement {
-    const pathnameBypass = useCurrentRoutePathnameSelector(selectPersonalHomeBootstrapBypass);
+    const homeStepRequested = useCurrentRouteParamsSelector(
+        React.useCallback(({ step }) => (Array.isArray(step) ? step[0] : step) === 'home', []),
+    );
+    const signedOutHomeIntent = useOptionalAuth()?.isAuthenticated !== true && homeStepRequested;
+    const pathnameBypass = useCurrentRoutePathnameSelector(React.useCallback(
+        (pathname) => shouldBypassPersonalHomeBootstrapForSegments(pathname.split('/').filter(Boolean), signedOutHomeIntent),
+        [signedOutHomeIntent],
+    ));
     const expoSegments = useSegments();
     if (pathnameBypass || shouldBypassPersonalHomeBootstrapForSegments(expoSegments)) {
-        return <>{props.children}</>;
+        return <PersonalHomeBootstrapBypass />;
     }
 
     const completedProfile = findPersonalHomeBootstrapCompletedProfile(listServerProfiles());
@@ -870,14 +901,11 @@ function EligibleDesktopPersonalHomeBootstrapRouteGate(props: Readonly<{
             initialFacts={completedProfile ? completedProfileInitialFacts(completedProfile) : undefined}
             requested={props.requested}
             onSettled={props.onSettled}
-        >
-            {props.children}
-        </PersonalHomeBootstrapRuntimeInner>
+        />
     );
 }
 
 function EligibleDesktopPersonalHomeBootstrapRuntime(props: Readonly<{
-    children: React.ReactNode;
     requested: boolean;
     onSettled: (profile?: ServerProfile) => void;
 }>): React.ReactElement {
@@ -886,13 +914,11 @@ function EligibleDesktopPersonalHomeBootstrapRuntime(props: Readonly<{
     useServerProfilesGeneration();
     const activeProfile = getServerProfileById(activeSelection.serverId);
     if (!firstRun && !props.requested && isExplicitExistingHomeSelection(activeProfile, activeSelection.isSelectionExplicit)) {
-        return <>{props.children}</>;
+        return <PersonalHomeBootstrapBypass />;
     }
 
     return (
-        <EligibleDesktopPersonalHomeBootstrapRouteGate requested={props.requested} onSettled={props.onSettled}>
-            {props.children}
-        </EligibleDesktopPersonalHomeBootstrapRouteGate>
+        <EligibleDesktopPersonalHomeBootstrapRouteGate requested={props.requested} onSettled={props.onSettled} />
     );
 }
 

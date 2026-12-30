@@ -10,12 +10,14 @@ import {
   ExternalActionExecutionAuthorizationRequestV1Schema,
   ExternalActionResponseEnvelopeV1Schema,
 } from '@happier-dev/protocol/actions/externalActionApi';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationListV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentRollbackInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 
 import { act, standardCleanup } from '@/dev/testkit';
@@ -118,7 +120,7 @@ it('rejoins the signed rollback from a succeeded Receipt after the controller re
         const publication = context.externalActionExecutionAuthorization?.binding.deploymentCandidatePublication;
         return { input: DeploymentRollbackInputV1Schema.parse({ ...input, expectedRevision: environment.revision,
           targetLinkId: runtime.id, expectedTargetLinkRevision: runtime.revision,
-          contentArtifactId: publication?.contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1 }), preview: review };
+          contentArtifactId: publication?.contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1 }), preview: projectNativeJsonValueForTransport(review) };
       },
       deploymentAction: effect,
       runActionOperation: runOperation,
@@ -135,7 +137,7 @@ it('rejoins the signed rollback from a succeeded Receipt after the controller re
           presentUserConfirmation: transport.invocation.presentUserConfirmation,
           serverId, serverIdentityId: homeId, runtimeAccountId: accountId, actionRequestId: transport.requestId,
           externalActionTarget: transport.target, externalActionExecutionAuthorization: transport.authorization,
-          actionsSettings: { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } },
+          actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } }),
           originalActionEnvelope: transport.envelope,
         });
         return result.ok ? result.result : result;

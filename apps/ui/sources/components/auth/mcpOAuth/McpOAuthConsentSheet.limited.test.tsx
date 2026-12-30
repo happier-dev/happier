@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
+import type { ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
 
 import type { McpOAuthConsentState } from '@/auth/routing/useMcpOAuthConsent';
@@ -27,8 +28,10 @@ vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/ico
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 
 await loadSyncSingletonForTests();
-const { McpOAuthConsentReviewSheet, MCP_OAUTH_CONSENT_INITIAL_DRAFT } = await import('./McpOAuthConsentSheet');
+const { McpOAuthConsentSheet, McpOAuthConsentReviewSheet, MCP_OAUTH_CONSENT_INITIAL_DRAFT } = await import('./McpOAuthConsentSheet');
 const { storage } = await import('@/sync/domains/state/storageStore');
+const { executeUiApprovalProfileChange } = await import('@/sync/engine/settings/approvalProfileCatalog');
+const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 
 let account: SecretSettingsTestHarness;
 beforeEach(async () => {
@@ -59,6 +62,58 @@ describe('Limited, chosen in the sheet’s own steps', () => {
         expect(revealed).not.toContain('mcp-oauth-consent-limited-rows');
         await screen.pressByTestIdAsync('mcp-oauth-consent-limited');
         expect(revealed).toContain('mcp-oauth-consent-limited-rows');
+    });
+
+    it.each(['eligible', 'refused'] as const)('uses the %s Home answer for the first saved profile', async outcome => {
+        type Review = Extract<McpOAuthConsentState, { kind: 'review' }>;
+        let saved: ReadableApprovalProfileV1 | undefined;
+        const submit = vi.fn<Review['submit']>(async () => undefined);
+        const readProfileEligibility = vi.fn<Review['readProfileEligibility']>(async () => ({
+            unlistedReason: 'profile_unavailable',
+            profiles: !saved ? [] : outcome === 'eligible' ? [{ profileId: saved.id, ownerExclusive: true }]
+                : [{ profileId: saved.id, ownerExclusive: false, reason: 'not_owner_exclusive' }],
+        }));
+        const screen = await renderScreen(<McpOAuthConsentSheet state={{ kind: 'review', info: INFO,
+            submitting: false, submit, readProfileEligibility }} />);
+        await screen.pressByTestIdAsync('mcp-oauth-consent-limited');
+        expect(screen.findByTestId('mcp-oauth-consent-connect')?.props.disabled).toBe(true);
+        await screen.pressByTestIdAsync('api-token-grant-actions');
+        await vi.waitFor(() => {
+            expect(readProfileEligibility).toHaveBeenCalledOnce();
+            expect(screen.findByTestId('api-token-grant-actions-choice:profiles')).toBeNull();
+        });
+
+        const context = await captureLazyActionAccountContext(account.scope.serverId);
+        try {
+            await React.act(async () => {
+                const result = await executeUiApprovalProfileChange(context, { kind: 'create',
+                    profile: { name: 'First profile', unlistedDefault: 'off' } });
+                if (!result.ok || !result.profile) throw new Error('Could not save the first profile');
+                saved = result.profile;
+            });
+        } finally { context.dispose(); }
+        if (!saved) throw new Error('The saved profile is missing');
+
+        const profileChoice = `api-token-grant-actions-choice:profile:${saved.id}`;
+        await vi.waitFor(() => expect(screen.findByTestId(profileChoice)).not.toBeNull());
+        if (outcome === 'eligible') {
+            expect(screen.findByTestId(profileChoice)?.props.accessibilityState?.disabled).not.toBe(true);
+            await screen.pressByTestIdAsync(profileChoice);
+        } else {
+            expect(screen.getTextContent()).toContain('mcpOAuthConsent.profiles.notOwnerExclusive');
+            expect(screen.findByTestId(profileChoice)?.props.accessibilityState?.disabled).toBe(true);
+        }
+        await screen.pressByTestIdAsync('mcp-oauth-consent-step-done');
+        const connect = screen.findByTestId('mcp-oauth-consent-connect');
+        expect(connect?.props.disabled).toBe(outcome === 'refused');
+        if (outcome === 'eligible') {
+            await screen.pressByTestIdAsync('mcp-oauth-consent-connect');
+            expect(submit).toHaveBeenCalledWith(expect.objectContaining({ decision: 'approve', grant: expect.objectContaining({
+                approvalProfile: { profileId: saved.id, profileRevision: saved.revision },
+            }) }));
+        } else {
+            expect(submit).not.toHaveBeenCalled();
+        }
     });
 
     it('posts the Actions ticked in the real picker, the one set to Ask first, and the machine it keeps to', async () => {

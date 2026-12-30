@@ -35,13 +35,9 @@ export function createTimedDeferredStartupBootstrap<TBootstrap extends DeferredS
     }
 
     startPromise = (async () => {
-      const stopApiSpan = params.timing.startSpan('initialize_backend_api_context');
-      const stopSessionSpan = params.timing.startSpan('initialize_backend_run_session');
       try {
         await params.bootstrap.start?.(options);
       } finally {
-        stopSessionSpan();
-        stopApiSpan();
         if (params.timing.enabled) {
           logger.debug(
             params.timing.formatSummaryLine({

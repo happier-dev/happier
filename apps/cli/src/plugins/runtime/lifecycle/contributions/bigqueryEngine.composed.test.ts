@@ -8,6 +8,7 @@ it('takes a priced pinned range through the registered Workbench Action and boun
     const range = { from: 1000, to: 2000 };
     const queries: { dryRun: boolean; query: Record<string, unknown> }[] = [];
     let jobId: string | undefined;
+    let refuseQuery = false;
     vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
         if (url.origin === 'https://bigqueryreservation.googleapis.com') {
             expect(url.pathname).toBe('/v1/projects/-/locations/EU:searchAllAssignments');
@@ -19,6 +20,9 @@ it('takes a priced pinned range through the registered Workbench Action and boun
                 jobReference: { jobId: string; location: string } } = JSON.parse(String(init.body));
             expect(job.jobReference.location).toBe('EU');
             const { dryRun, query } = job.configuration;
+            if (refuseQuery) return Response.json({ error: { errors: [{
+                reason: 'invalidQuery', message: 'Unrecognized name: nam at [1:8]',
+            }] } }, { status: 400 });
             queries.push({ dryRun: dryRun === true, query });
             if (dryRun) return Response.json({ statistics: { query: {
                 statementType: 'SELECT', totalBytesProcessed: estimated, totalBytesProcessedAccuracy: 'PRECISE',
@@ -41,6 +45,7 @@ it('takes a priced pinned range through the registered Workbench Action and boun
                     { name: 'to', defaultValue: { type: 'integer', value: '2' } }],
             },
         }, async query => {
+            expect.soft(query.descriptor.access).toMatchObject({ canWrite: false });
             const quote = await query.invokeStatement({ range, pricing: { kind: 'estimate', maximumUsd: 0.18310546875 } });
             expect(quote).toMatchObject({ ok: true, cost: { estimatedBytes: estimated, estimatedUsd: 0.09765625,
                 maximumBytesBilled: '32212254720' }, results: [], provenance: { savedQuery: { ownerAccountId: 'owner' } } });
@@ -57,6 +62,9 @@ it('takes a priced pinned range through the registered Workbench Action and boun
                 results: [{ rows: [{ cells: [{ type: 'integer', value: '3000' }] }] }],
             });
             await expect(query.invokeStatement({ range })).resolves.toMatchObject({ ok: true });
+            refuseQuery = true;
+            await expect.soft(query.invokeStatement({ range, pricing: { kind: 'estimate' } })).resolves
+                .toMatchObject({ ok: false, cause: { code: 'invalidQuery', message: 'Unrecognized name: nam at [1:8]' } });
         });
         expect(queries[0]?.query).toMatchObject({ query: 'SELECT 1' });
         const boundQuery = { query: sql, useLegacySql: false, parameterMode: 'POSITIONAL',

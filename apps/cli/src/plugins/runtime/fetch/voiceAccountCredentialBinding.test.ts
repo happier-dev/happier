@@ -18,6 +18,7 @@ import type {
 } from '../lifecycle/contributions/targetRequestInterceptors';
 
 import {
+    clearActiveAccountSettingsSnapshot,
     resetActiveAccountSettingsSnapshotForTests,
     setActiveAccountSettingsSnapshot,
     getActiveAccountSettingsSnapshot,
@@ -33,6 +34,8 @@ import {
 } from './voiceAccountCredentialBinding';
 import * as persistence from '@/persistence';
 import { homeSavedSecretFixture } from '@/settings/secrets/savedSecretCatalog.testkit';
+import { refreshSavedSecretCatalogForOperation } from '@/settings/secrets/hydrateSavedSecretCatalog';
+import { createSecretSourceHostFixture } from '@/plugins/testkit/secretSources';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
@@ -380,12 +383,13 @@ function createCatalogService(
         definition,
     }],
     invocationPluginId = 'acme.voice',
+    credentialResolver = createVoiceCredentialResolver({ machineId: null }),
 ) {
     return createStablePluginHttpHost({
         adapter,
         credentialBindingHost: createVoiceAccountPluginHttpCredentialBindingHost({
             voiceProviders,
-            credentialResolver: createVoiceCredentialResolver({ machineId: null }),
+            credentialResolver,
         }),
     }).bind({
         plugin: { id: invocationPluginId, version: '1.0.0' },
@@ -1304,6 +1308,89 @@ describe('Voice account Plugin fetch credential binding', () => {
             await expect(createCatalogService(adapter).request(catalogRequest())).rejects.toMatchObject({
                 code: 'plugin_fetch_voice_catalog_artifact_invalid',
             });
+        }
+    });
+
+    it.each(['Home', 'linked source'] as const)('cancels mediated Voice while %s holds the key read', async boundary => {
+        publishCredential();
+        const caller = new AbortController();
+        const adapter = vi.fn(async (request: TestFetchRequest) => response(request, { voices: [] }));
+        let entered!: () => void;
+        let release!: () => void;
+        const started = new Promise<void>(resolve => { entered = resolve; });
+        const held = new Promise<void>(resolve => { release = resolve; });
+        let observedSignal: AbortSignal | undefined;
+        const hold = async (signal?: AbortSignal) => {
+            observedSignal = signal;
+            entered();
+            // RED still settles so a dropped signal cannot strand the suite.
+            await Promise.race([held, new Promise<void>(resolve => signal?.addEventListener('abort', () => resolve(), { once: true }))]);
+            signal?.throwIfAborted();
+        };
+        const linked = await createSecretSourceHostFixture({ runtime: { async acquire(_input, context) {
+            await hold(context.signal);
+            return { ok: true, value: 'synthetic-provider-key' };
+        } } });
+        const materials = {
+            resources: [{ ...accountVoiceKey.materials.resources[0], storedContent: {
+                t: 'plain', v: { v: 2, name: accountVoiceKey.materials.resources[0]!.entry.name, kind: 'apiKey', source: {
+                    kind: 'external', contribution: linked.contribution, account: 'linked-account', reference: 'field',
+                } },
+            } }],
+        };
+        vi.mocked(axios.get).mockImplementation(async (_url, config) => {
+            if (boundary === 'Home') await hold(config?.signal as AbortSignal | undefined);
+            return { status: 200, data: boundary === 'Home' ? accountVoiceKey.materials : materials };
+        });
+        const service = createCatalogService(adapter, { signal: caller.signal, isOccurrenceCurrent: () => true },
+            undefined, undefined, createVoiceCredentialResolver({ machineId: null, secretSources: linked.host }));
+        try {
+            const pending = service.request(catalogRequest());
+            const outcome = pending.catch(error => error);
+            await started;
+            caller.abort();
+            release();
+            expect(observedSignal?.aborted).toBe(true);
+            await expect(outcome).resolves.toMatchObject({ code: 'plugin_fetch_voice_account_operation_cancelled' });
+            expect(adapter).not.toHaveBeenCalled();
+        } finally {
+            release();
+            await linked.dispose();
+        }
+    });
+
+    it.each([false, true])('uses a linked Voice key after token hydration unless the Account retired (retired=%s)', async retired => {
+        publishCredential();
+        const scopeKey = resolveAccountSettingsScopeKey(HOME_CREDENTIALS);
+        const token = homeSavedSecretFixture({ resourceId: 'linked-source-token', value: 'synthetic-source-token' });
+        const fixture = await createSecretSourceHostFixture({ runtime: { async acquire() {
+            const before = getActiveAccountSettingsSnapshot();
+            await refreshSavedSecretCatalogForOperation({ expectedScopeKey: scopeKey, references: [{ ref: token.ref }] });
+            expect(getActiveAccountSettingsSnapshot()).not.toBe(before);
+            if (retired) clearActiveAccountSettingsSnapshot();
+            return { ok: true, value: 'synthetic-provider-key' };
+        } } });
+        const linked = { ...accountVoiceKey.materials.resources[0], storedContent: {
+            t: 'plain', v: { v: 2, name: accountVoiceKey.materials.resources[0]!.entry.name, kind: 'apiKey', source: {
+                kind: 'external', contribution: fixture.contribution, account: 'linked-account', reference: 'field',
+            } },
+        } };
+        vi.mocked(axios.get).mockImplementation(async (_url, config) => ({ status: 200, data: {
+            resources: (config?.params as { resourceIds?: string } | undefined)?.resourceIds?.includes('linked-source-token') ? token.materials.resources : [linked],
+        } }));
+        const adapter = vi.fn(async (request: TestFetchRequest) => response(request, { voices: [] }));
+        const service = createCatalogService(adapter, undefined, undefined, undefined,
+            createVoiceCredentialResolver({ machineId: null, secretSources: fixture.host }));
+        try {
+            if (retired) {
+                await expect(service.request(catalogRequest())).rejects.toMatchObject({ code: 'plugin_voice_credential_unavailable' });
+                expect(adapter).not.toHaveBeenCalled();
+            } else {
+                await expect(service.request(catalogRequest())).resolves.toMatchObject({ status: 200 });
+                expect(adapter).toHaveBeenCalledWith(expect.objectContaining({ headers: { authorization: 'Bearer synthetic-provider-key' } }));
+            }
+        } finally {
+            await fixture.dispose();
         }
     });
 

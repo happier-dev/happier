@@ -1,7 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
-import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable, Writable } from 'node:stream';
@@ -16,13 +15,7 @@ import { createBrowserAutomationDaemonService } from '../service';
 const executable = process.env.HAPPIER_TEST_CHROMIUM_EXECUTABLE;
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 it.skipIf(!executable)('activates buttons and submits forms with native keys while preserving pointer clicks', async () => {
-    const server = createServer((_request, response) => {
-        response.setHeader('Content-Type', 'text/html');
-        response.end('<body><button id="button" onclick="window.clicks++">Increment</button><form onsubmit="event.preventDefault(); window.submits++"><input id="field"><button>Submit</button></form><script>window.clicks=0; window.submits=0</script></body>');
-    });
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-    const address = server.address();
-    if (!address || typeof address === 'string') throw new Error('Missing fixture address');
+    const fixture = '<body><button id="button" onclick="window.clicks++">Increment</button><form onsubmit="event.preventDefault(); window.submits++"><input id="field"><button>Submit</button></form><button hidden onclick="window.hiddenTaps++">Continue</button><button onclick="window.visibleTaps++">Continue</button><script>window.clicks=0; window.submits=0; window.hiddenTaps=0; window.visibleTaps=0</script></body>';
     const profile = await mkdtemp(join(tmpdir(), 'happier-input-keys-'));
     const child = spawn(executable!, ['--headless', '--no-sandbox', '--remote-debugging-pipe', `--user-data-dir=${profile}`],
         { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
@@ -50,15 +43,16 @@ it.skipIf(!executable)('activates buttons and submits forms with native keys whi
     const root = createRoot(container);
     try {
         await adapter.dispatchCommand({ ...view, kind: 'openView', commandId: 'open', focus: true, platform: 'web',
-            target: { kind: 'externalUrl', targetId: 'fixture', url: `http://127.0.0.1:${address.port}/` } });
+            target: { kind: 'externalUrl', targetId: 'fixture', url: 'about:blank' } });
         const handle = adapter.resolvePageHandle(view)!;
         const evaluate = async (expression: string): Promise<unknown> => {
             const response = await transport.dispatchPageCommand({ ...handle, method: 'Runtime.evaluate', params: { expression, returnByValue: true } });
             return (response as { result: { value?: unknown } }).result.value;
         };
-        await vi.waitFor(async () => expect(await evaluate('Boolean(document.querySelector("#button"))')).toBe(true));
+        await evaluate(`document.open(); document.write(${JSON.stringify(fixture)}); document.close()`);
+        expect(await evaluate('Boolean(document.querySelector("#button"))')).toBe(true);
         let sequence = 0;
-        const execute = (actionKind: 'press' | 'click', payload: Record<string, unknown>) => service.execute({
+        const execute = (actionKind: 'press' | 'click' | 'tap', payload: Record<string, unknown>) => service.execute({
             v: 1, ...view, automationRequestId: `key:${++sequence}`, requestedBy: 'user', requesterRef: { kind: 'streamViewer', id: 'viewer' },
             navigationGeneration: contextCapture.getNavigationState(view)?.navigationGeneration ?? 0,
             actionKind, payload, timeoutMs: 10_000,
@@ -66,6 +60,13 @@ it.skipIf(!executable)('activates buttons and submits forms with native keys whi
         // Control: native pointer activation works on this exact page before testing keys.
         expect(await execute('click', { selector: '#button' })).toMatchObject({ status: 'succeeded' });
         expect(await evaluate('window.clicks')).toBe(1);
+        expect(await execute('tap', { selector: 'text=Continue' })).toMatchObject({ status: 'succeeded' });
+        expect(await evaluate('[window.hiddenTaps, window.visibleTaps]')).toEqual([0, 1]);
+        await evaluate('document.querySelector("button[hidden]").hidden = false');
+        expect(await execute('tap', { selector: 'text=Continue' })).toMatchObject({ status: 'failed', errorCode: 'selector_ambiguous' });
+        await evaluate('Array.from(document.querySelectorAll("button")).filter(node => node.textContent === "Continue").forEach(node => { node.hidden = true; })');
+        expect(await execute('tap', { selector: 'text=Continue' })).toMatchObject({ status: 'failed', errorCode: 'selector_not_found' });
+        expect(await evaluate('[window.hiddenTaps, window.visibleTaps]')).toEqual([0, 1]);
         const sourceId = browserViewKey(view);
         const now = Date.now();
         expect(await relay.start({ v: 1, streamId: 'human', streamFamily: 'browser.streamed', sourceId,
@@ -112,7 +113,6 @@ it.skipIf(!executable)('activates buttons and submits forms with native keys whi
         service.dispose(); adapter.dispose(); transport.dispose();
         child.kill('SIGTERM'); await exited;
         await rm(profile, { recursive: true, force: true });
-        await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     }
 });
 // @vitest-environment jsdom

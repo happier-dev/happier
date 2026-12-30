@@ -5,15 +5,18 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import type { Message } from '@happier-dev/session-core/messages';
 import type { AgentEvent } from '@happier-dev/session-core/raw';
+import { readSessionViewerRemainingNativeRequestCount } from '@/sync/domains/session/readState/sessionViewer';
 import { shouldReadTranscriptForPendingRequestList, type SessionPendingRequestLists } from '@happier-dev/session-core/pending';
-import { listPendingRequestListsFromSession, readPendingRequestFactsFromSession } from '@/sync/domains/session/pending/listPendingSessionRequests';
+import { listPendingRequestListsFromSession, readPendingRequestFactsFromSession, withRequestsHeldByAwayMachine } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { useSessionAwareness } from '@/sync/domains/session/awareness/useSessionAwareness';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
+import { readWaitingSessionAnswer } from '@/sync/engine/pending/readWaitingSessionAnswer';
+import { useSessionViewerSourceAccountAuthority, useSessionViewerSourceAccountScope } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
 import { EMPTY_TRANSCRIPT_EVENT_EMPHASIS } from '@/sync/domains/session/input/transcriptEventEmphasis';
 import { areSessionValuesDeepEqual } from '@/sync/store/domains/areStoredSessionsEqual';
-import { getForkedTranscriptSnapshotCached, readForkedTranscriptLineage } from '@/sync/domains/sessionFork/forkedTranscriptSnapshot';
+import { readForkedTranscriptLineage } from '@/sync/domains/sessionFork/forkedTranscriptSnapshot';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { resolveTranscriptMessageServerId } from './resolveTranscriptMessageServerId';
@@ -21,7 +24,7 @@ import { getAppliedActiveServerId, subscribeAppliedActiveServer } from '@/sync/r
 import { sync } from '@/sync/sync';
 import { readSessionToolOutput } from '@/sync/api/session/sessionToolOutput';
 import {
-    useStorage, storage, useForkedTranscriptSnapshot, useMessagesByRefs, useSessionReviewFollowUps,
+    useStorage, storage, useMessagesByRefs, useSessionReviewFollowUps,
     readSessionMessagesSnapshot,
     useSessionForkSupportSource, useSessionInteractionSource,
     useSessionMessages, useSessionMessagesById, useSessionMessagesReducerState,
@@ -29,8 +32,10 @@ import {
     type MessageStoreRef,
 } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { useSessionMachineAway } from '@/components/sessions/model/useSessionMachineAway';
+import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
 import { readSessionRestart } from '@/components/sessions/work/readSessionWorkflowStepRunId';
-import { useSessionSelector } from '@/sync/store/hooks';
+import { useAccountInventoryDemand, useSessionSelector } from '@/sync/store/hooks';
 import type { StorageState } from '@/sync/store/types';
 import type { MessagesByRefsSelectorOptions } from '@/sync/store/messageSelection';
 import { deriveTranscriptInteractionFromSession, type TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
@@ -38,6 +43,9 @@ import { useSessionMessageAuthorshipScope } from '../useSessionMessageAuthorship
 import { useSessionMessageViewerScope } from '../useSessionMessageViewerScope';
 import { deriveReadOnlyTranscriptInteraction } from '../forkContext/deriveReadOnlyTranscriptInteraction';
 import { SessionTranscriptSourceProvider, TranscriptVisualContextProvider, useSessionTranscriptSource } from './SessionTranscriptSourceContext';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useSessionWaitingAnswerIds } from './waitingAnswers';
+import { useSessionPendingFirstRead, useSessionPendingMessagesRead } from './useSessionPendingMessagesRead';
 export { useTranscriptVisualContext } from './SessionTranscriptSourceContext';
 import type { SessionTranscriptSource, TranscriptHistoryState } from './types';
 import type { PendingAnswerSurface } from '@/activity/source/pendingNavigationRuntime';
@@ -45,6 +53,7 @@ import type { SessionMessagesWindowState } from '@/sync/runtime/sessionMessagesW
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { createAppSessionTranscriptActions } from './appSessionTranscriptActions';
 import { TranscriptNicknameReferences } from '../references/TranscriptNicknameReferences';
+import { useSessionRetainedAnswer } from './waitingAnswers';
 
 const EMPTY_IDS: readonly string[] = [];
 const EMPTY_MESSAGES: readonly Message[] = [];
@@ -57,14 +66,18 @@ function useSourceTargetWindow(sessionId: string, enabled = true): SessionMessag
     return React.useSyncExternalStore(subscribe, read, read);
 }
 
+function useSourceForkPresence(sessionId: string, enabled: boolean): boolean {
+    return useStorage(
+        (state) => enabled && readForkedTranscriptLineage(state, sessionId) !== null,
+        { sessions: enabled ? [sessionId] : EMPTY_IDS },
+    );
+}
+
 function useSourceOlderHistoryAvailability(id: string, enabled = true): boolean | null {
     const sessionId = normalizeSessionId(id);
     // Only forks need to react to possible changes anywhere along the Session lineage.
     // Transcript and history events themselves are scoped to the currently known members.
-    const forked = useStorage(
-        (state) => enabled && readForkedTranscriptLineage(state, sessionId) !== null,
-        { sessions: enabled ? [sessionId] : EMPTY_IDS },
-    );
+    const forked = useSourceForkPresence(sessionId, enabled);
     const forkIds = useStorage(useShallow((state) => forked
         ? readForkedTranscriptLineage(state, sessionId)?.map(segment => segment.sessionId) ?? EMPTY_IDS
         : EMPTY_IDS), { sessions: forked ? true : EMPTY_IDS });
@@ -82,9 +95,15 @@ function projectHistoryFrontiers(state: TranscriptHistoryState, window: SessionM
     if (!window?.isWindowMode || window.windowId === null || window.targetSeq === null) return { ...state, hasNewer: false, targetWindow: null };
     return {
         ...state,
-        hasOlder: window.hasMoreOlder !== false,
+        isLoaded: true,
         hasNewer: window.hasMoreNewer !== false,
-        targetWindow: { windowId: window.windowId, targetSeq: window.targetSeq, olderCursor: window.olderCursor, newerCursor: window.newerCursor },
+        targetWindow: {
+            windowId: window.windowId,
+            targetSeq: window.targetSeq,
+            olderCursor: window.olderCursor,
+            newerCursor: window.newerCursor,
+            hasMoreOlder: window.hasMoreOlder,
+        },
     };
 }
 
@@ -215,9 +234,47 @@ export function useTranscriptMessagesByRefs(refs: readonly MessageStoreRef[]): r
 }
 
 /** Live roots and ancestry share the same narrow app data readers. */
-function createAppSessionTranscriptReads(sessionId: string, serverId: string | null) {
+type SessionMachineAwayFacts = ReturnType<typeof useSessionMachineAway>;
+const MACHINE_NOT_AWAY: SessionMachineAwayFacts = Object.freeze({ machineAway: false, machineAwayUnread: false, machinePowerWord: null });
+const MACHINES = ['machines'] as const;
+
+/** What an inactive Session asked, kept open for who may answer it until its computer's state is read; its cards hold their answers then. */
+function withRequestsOpen(interaction: TranscriptInteraction): TranscriptInteraction {
+    return interaction.permissionDisabledReason === 'inactive' && interaction.canApproveActions === true && !interaction.processLost
+        ? { ...interaction, canApprovePermissions: true, permissionDisabledReason: undefined } : interaction;
+}
+
+function usePendingAnswerReadAccount(serverId: string | null, enabled: boolean) {
+    const viewer = useSessionViewerSourceAccountAuthority();
+    const capturedViewer = enabled ? viewer : null;
+    const subscribe = React.useCallback((listener: () => void) => {
+        const retirement = capturedViewer?.onRetire(listener);
+        return () => retirement?.dispose();
+    }, [capturedViewer]);
+    const readCurrent = React.useCallback(() => capturedViewer?.isCurrent() === true, [capturedViewer]);
+    const viewerIsCurrent = React.useSyncExternalStore(subscribe, readCurrent, readCurrent);
+    const resolveHome = enabled && (viewer === undefined || (viewer === null && !isEmbedWindowContext()));
+    const { serverId: activeServerId } = useActiveServerSnapshot(resolveHome && !serverId);
+    const { binding, resolution } = useServerCredentialAccountScopeBinding(resolveHome ? serverId || activeServerId : null);
+    if (viewer === undefined) {
+        return { lifetime: binding, mayRead: resolveHome && (resolution.kind === 'bound' || resolution.kind === 'resolving') };
+    }
+    // During a destination credential recheck the page can stay open. Its pending reader
+    // waits for the destination to bind, and only that destination supplies its authority.
+    return { lifetime: viewerIsCurrent ? viewer : null, mayRead: viewerIsCurrent || (viewer === null && resolution.kind === 'resolving') };
+}
+
+function createAppSessionTranscriptReads(sessionId: string, serverId: string | null, useMachineAwayFacts: () => SessionMachineAwayFacts = () => MACHINE_NOT_AWAY) {
+    // Until its Home's computers are read, nobody knows whether an inactive Session only waits for its computer: what it asked isn't taken as over.
+    const useRequestsStayOpen = () => {
+        const { machineAway, machineAwayUnread } = useMachineAwayFacts();
+        return machineAway || machineAwayUnread;
+    };
     function useSessionField<T>(select: (session: Session | null) => T): T {
         return useSessionSelector(sessionId, serverId ?? undefined, select);
+    }
+    function useWaitingAnswersRead(enabled: boolean) {
+        useSessionPendingMessagesRead(sessionId, usePendingAnswerReadAccount(serverId, enabled).lifetime, enabled);
     }
     function useMessageScope(): boolean {
         return useSessionField((session) => !serverId || session !== null);
@@ -235,22 +292,23 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
             : selected, [ids, messages, needsRetained, selected]);
     }
     return {
+        useRetainedAnswer: (request) => useSessionRetainedAnswer(sessionId, request),
         useMessageIdsOldestFirst: () => {
             const scoped = useMessageScope();
             const { ids } = useSessionTranscriptIds(sessionId, scoped);
-            const fork = useForkedTranscriptSnapshot(sessionId, { textUpdates: false });
-            const { messages } = useSessionMessages(sessionId, { enabled: scoped && !fork && ids.length === 0 });
-            return React.useMemo(() => !scoped ? EMPTY_IDS : !fork && ids.length === 0 && messages.length > 0
-                ? messages.map((message) => message.id) : ids, [fork, ids, messages, scoped]);
+            const forked = useSourceForkPresence(normalizeSessionId(sessionId), scoped);
+            const { messages } = useSessionMessages(sessionId, { enabled: scoped && !forked && ids.length === 0 });
+            return React.useMemo(() => !scoped ? EMPTY_IDS : !forked && ids.length === 0 && messages.length > 0
+                ? messages.map((message) => message.id) : ids, [forked, ids, messages, scoped]);
         },
         useMessagesById: (options?: Readonly<{ textUpdates?: boolean }>) => {
             const scoped = useMessageScope();
             const { ids } = useSessionTranscriptIds(sessionId, scoped);
             const byId = useSessionMessagesById(sessionId, scoped, options);
-            const fork = useForkedTranscriptSnapshot(sessionId, { textUpdates: false });
-            const { messages } = useSessionMessages(sessionId, { enabled: scoped && !fork && ids.length === 0 });
-            return React.useMemo(() => scoped && !fork && ids.length === 0 && messages.length > 0
-                ? Object.fromEntries(messages.map((message) => [message.id, message])) : byId, [byId, fork, ids, messages, scoped]);
+            const forked = useSourceForkPresence(normalizeSessionId(sessionId), scoped);
+            const { messages } = useSessionMessages(sessionId, { enabled: scoped && !forked && ids.length === 0 });
+            return React.useMemo(() => scoped && !forked && ids.length === 0 && messages.length > 0
+                ? Object.fromEntries(messages.map((message) => [message.id, message])) : byId, [byId, forked, ids, messages, scoped]);
         },
         useEventEmphasis: (ids, active) => {
             const scoped = useMessageScope();
@@ -336,9 +394,10 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
         loadToolOutput: (target) => readSessionToolOutput({ ...target, sessionId }),
         usePendingRequests: () => {
             const normalizedSessionId = normalizeSessionId(sessionId);
+            const staysOpen = useRequestsStayOpen();
             const activeServerId = useActiveServerSnapshot(Boolean(serverId)).serverId;
             const readsTranscript = useStorage(
-                (state) => shouldReadSourcePendingRequests(readScopedSession(state, sessionId, serverId, activeServerId)),
+                (state) => shouldReadSourcePendingRequests(withRequestsHeldByAwayMachine(readScopedSession(state, sessionId, serverId, activeServerId), staysOpen)),
                 { sessions: [normalizedSessionId] },
             );
             const selector = React.useMemo(() => {
@@ -347,12 +406,13 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
                 let previousTranscript: StorageState['sessionMessages'][string] | undefined;
                 let previousReadsTranscript = false;
                 return (state: StorageState) => {
-                    const session = selectHomeQualifiedSession(state, sessionId, serverId ?? undefined, activeServerId);
-                    if (session === previousSession
+                    const stored = selectHomeQualifiedSession(state, sessionId, serverId ?? undefined, activeServerId);
+                    if (stored === previousSession
                         && (!previousReadsTranscript || state.sessionMessages[normalizedSessionId] === previousTranscript)) return current;
+                    const session = withRequestsHeldByAwayMachine(stored, staysOpen);
                     const readTranscript = shouldReadSourcePendingRequests(session);
                     const transcript = readTranscript ? state.sessionMessages[normalizedSessionId] : undefined;
-                    previousSession = session;
+                    previousSession = stored;
                     previousTranscript = transcript;
                     previousReadsTranscript = readTranscript;
                     const messages = readTranscript ? readSessionMessagesSnapshot(
@@ -364,16 +424,17 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
                     if (!areSessionValuesDeepEqual(current, next)) current = next;
                     return current;
                 };
-            }, [activeServerId]);
+            }, [activeServerId, staysOpen]);
             return useStorage(selector, {
                 sessions: [normalizedSessionId], sessionMessages: readsTranscript ? [normalizedSessionId] : EMPTY_IDS,
             });
         },
         usePendingPermissionRequest: (requestId: string | null) => {
             const normalizedSessionId = normalizeSessionId(sessionId);
+            const staysOpen = useRequestsStayOpen();
             const activeServerId = useActiveServerSnapshot(Boolean(serverId) && requestId !== null).serverId;
             const readsTranscript = useStorage(
-                (state) => requestId !== null && shouldReadSourcePendingRequests(readScopedSession(state, sessionId, serverId, activeServerId)),
+                (state) => requestId !== null && shouldReadSourcePendingRequests(withRequestsHeldByAwayMachine(readScopedSession(state, sessionId, serverId, activeServerId), staysOpen)),
                 { sessions: requestId !== null ? [normalizedSessionId] : EMPTY_IDS },
             );
             const selector = React.useMemo(() => {
@@ -384,12 +445,13 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
                 let previousReadsTranscript = false;
                 return (state: StorageState): PendingPermissionItem | null => {
                     if (requestId === null) return null;
-                    const session = selectHomeQualifiedSession(state, sessionId, serverId ?? undefined, activeServerId);
-                    if (session === previousSession
+                    const stored = selectHomeQualifiedSession(state, sessionId, serverId ?? undefined, activeServerId);
+                    if (stored === previousSession
                         && (!previousReadsTranscript || state.sessionMessages[normalizedSessionId] === previousTranscript)) return current;
+                    const session = withRequestsHeldByAwayMachine(stored, staysOpen);
                     const readTranscript = shouldReadSourcePendingRequests(session);
                     const transcript = readTranscript ? state.sessionMessages[normalizedSessionId] : undefined;
-                    previousSession = session;
+                    previousSession = stored;
                     previousTranscript = transcript;
                     previousReadsTranscript = readTranscript;
                     const messages = readTranscript ? readSessionMessagesSnapshot(
@@ -403,7 +465,7 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
                     if (!areSessionValuesDeepEqual(current, next)) current = next;
                     return current;
                 };
-            }, [activeServerId, requestId]);
+            }, [activeServerId, requestId, staysOpen]);
             return useStorage(selector, {
                 sessions: requestId !== null ? [normalizedSessionId] : EMPTY_IDS,
                 sessionMessages: requestId !== null && readsTranscript ? [normalizedSessionId] : EMPTY_IDS,
@@ -411,9 +473,10 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
         },
         usePendingUserActionRequest: (requestId: string | null) => {
             const normalizedSessionId = normalizeSessionId(sessionId);
+            const staysOpen = useRequestsStayOpen();
             const activeServerId = useActiveServerSnapshot(Boolean(serverId) && requestId !== null).serverId;
             const readsTranscript = useStorage(
-                (state) => requestId !== null && shouldReadSourcePendingRequests(readScopedSession(state, sessionId, serverId, activeServerId)),
+                (state) => requestId !== null && shouldReadSourcePendingRequests(withRequestsHeldByAwayMachine(readScopedSession(state, sessionId, serverId, activeServerId), staysOpen)),
                 { sessions: requestId !== null ? [normalizedSessionId] : EMPTY_IDS },
             );
             const selector = React.useMemo(() => {
@@ -424,12 +487,13 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
                 let previousReadsTranscript = false;
                 return (state: StorageState): PendingUserActionItem | null => {
                     if (requestId === null) return null;
-                    const session = selectHomeQualifiedSession(state, sessionId, serverId ?? undefined, activeServerId);
-                    if (session === previousSession
+                    const stored = selectHomeQualifiedSession(state, sessionId, serverId ?? undefined, activeServerId);
+                    if (stored === previousSession
                         && (!previousReadsTranscript || state.sessionMessages[normalizedSessionId] === previousTranscript)) return current;
+                    const session = withRequestsHeldByAwayMachine(stored, staysOpen);
                     const readTranscript = shouldReadSourcePendingRequests(session);
                     const transcript = readTranscript ? state.sessionMessages[normalizedSessionId] : undefined;
-                    previousSession = session;
+                    previousSession = stored;
                     previousTranscript = transcript;
                     previousReadsTranscript = readTranscript;
                     const messages = readTranscript ? readSessionMessagesSnapshot(
@@ -443,12 +507,30 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
                     if (!areSessionValuesDeepEqual(current, next)) current = next;
                     return current;
                 };
-            }, [activeServerId, requestId]);
+            }, [activeServerId, requestId, staysOpen]);
             return useStorage(selector, {
                 sessions: requestId !== null ? [normalizedSessionId] : EMPTY_IDS,
                 sessionMessages: requestId !== null && readsTranscript ? [normalizedSessionId] : EMPTY_IDS,
             });
         },
+        useWaitingAnswer: (request) => {
+            const normalizedSessionId = normalizeSessionId(sessionId);
+            const scope = useSessionViewerSourceAccountScope();
+            return useStorage((state) => readWaitingSessionAnswer(state.sessionPending[normalizedSessionId]?.messages, request, scope),
+                { sessionPending: request ? [normalizedSessionId] : EMPTY_IDS });
+        },
+        useWaitingAnswerIds: (requests) => useSessionWaitingAnswerIds(sessionId, requests),
+        useRemainingNativeRequestCount: (kind) => useSessionField(session =>
+            readSessionViewerRemainingNativeRequestCount(session, kind)),
+        useWaitingAnswersRead,
+        useAnswersHeld: (enabled) => {
+            const { lifetime, mayRead } = usePendingAnswerReadAccount(serverId, enabled);
+            const machineUnread = useMachineAwayFacts().machineAwayUnread && enabled && mayRead;
+            useAccountInventoryDemand(MACHINES, machineUnread, lifetime);
+            const queueUnread = useSessionPendingFirstRead(sessionId, lifetime, enabled && mayRead);
+            return machineUnread || queueUnread;
+        },
+        useSleepingComputer: (enabled) => useSessionMachineReachability(enabled ? sessionId : '', serverId).sleepingComputer,
         useSessionRestart: () => useSessionField(readSessionRestart),
         useAwareness: () => useSessionAwareness(sessionId, serverId).awareness,
         useRuntimeLastObservedAt: (enabled = true) => useSessionField((session) => (
@@ -457,8 +539,8 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
     } satisfies Pick<SessionTranscriptSource,
         | 'useMessageIdsOldestFirst' | 'useMessagesById' | 'useReviewFollowUps' | 'useHasWorkflowPrompt' | 'useEventEmphasis' | 'useInitialUserMessage' | 'useMessage' | 'useMessagesByIds'
         | 'useReducerState' | 'useMetadata' | 'useAgentState' | 'useAgentStateSelection' | 'useWorkspacePath'
-        | 'useArchivedAt' | 'useSessionTurns'
-        | 'useForkSupportSource' | 'useAuthorship' | 'loadToolOutput' | 'usePendingRequests' | 'usePendingPermissionRequest' | 'usePendingUserActionRequest' | 'useAwareness' | 'useRuntimeLastObservedAt' | 'useSessionRestart'>;
+        | 'useArchivedAt' | 'useSessionTurns' | 'useRetainedAnswer'
+        | 'useForkSupportSource' | 'useAuthorship' | 'loadToolOutput' | 'usePendingRequests' | 'usePendingPermissionRequest' | 'usePendingUserActionRequest' | 'useWaitingAnswer' | 'useWaitingAnswerIds' | 'useWaitingAnswersRead' | 'useAnswersHeld' | 'useRemainingNativeRequestCount' | 'useSleepingComputer' | 'useAwareness' | 'useRuntimeLastObservedAt' | 'useSessionRestart'>;
 }
 
 type AppSourceProviderProps = Readonly<{
@@ -481,7 +563,8 @@ type AppSourceProviderProps = Readonly<{
 
 export function AppSessionTranscriptSourceProvider(props: AppSourceProviderProps) {
     const promptSource = props.pendingPrompt === undefined ? 'storage' : 'snapshot';
-    return <AppSessionTranscriptSourceRoot key={`app:${props.serverId ?? ''}:${props.sessionId}:${props.readOnly === true ? 'readOnly' : 'live'}:${props.navigation ?? 'app'}:${props.sessionRestart ?? ''}:${props.answerSurface ?? ''}:${promptSource}`} {...props} />;
+    const historySource = props.loadOlder === undefined ? 'session' : 'supplied';
+    return <AppSessionTranscriptSourceRoot key={`app:${props.serverId ?? ''}:${props.sessionId}:${props.readOnly === true ? 'readOnly' : 'live'}:${props.navigation ?? 'app'}:${props.sessionRestart ?? ''}:${props.answerSurface ?? ''}:${promptSource}:${historySource}`} {...props} />;
 }
 
 /** Fork ancestry changes the dataset authority, while read-only snapshots retain their own source. */
@@ -543,11 +626,19 @@ function TranscriptOriginAppSourceRoot(props: Readonly<{ source: SessionTranscri
 }
 
 function AppSessionTranscriptSourceRoot(props: AppSourceProviderProps) {
+    const { machineAway, machineAwayUnread: rosterUnread, machinePowerWord } = useSessionMachineAway(
+        props.sessionId, props.serverId, props.pendingPrompt?.session,
+    );
+    const canReadAccountInventory = rosterUnread && !isEmbedWindowContext();
+    const { mayRead } = usePendingAnswerReadAccount(props.serverId ?? null, canReadAccountInventory);
+    const machineAwayUnread = canReadAccountInventory && mayRead;
+    const currentAway = React.useMemo(() => ({ machineAway, machineAwayUnread, machinePowerWord }), [machineAway, machineAwayUnread, machinePowerWord]);
     const router = useRouter();
     const routerRef = React.useRef(router);
     React.useLayoutEffect(() => { routerRef.current = router; }, [router]);
     const [cell] = React.useState(() => {
         let interaction = props.interaction;
+        let away = currentAway;
         let pendingPrompt = props.pendingPrompt;
         let loadOlderOverride = props.loadOlder;
         let olderLoadCount = 0;
@@ -558,11 +649,12 @@ function AppSessionTranscriptSourceRoot(props: AppSourceProviderProps) {
         const notify = () => { for (const listener of listeners) listener(); };
         const readPendingPrompt = () => pendingPrompt;
         const usePendingPrompt = () => React.useSyncExternalStore(subscribe, readPendingPrompt, readPendingPrompt);
+        const useMachineAwayFacts = () => React.useSyncExternalStore(subscribe, () => away, () => away);
         const sessionId = props.sessionId;
         const serverId = props.serverId ?? null;
         const source: SessionTranscriptSource = {
             kind: 'app', sessionId, serverId,
-            ...createAppSessionTranscriptReads(sessionId, serverId),
+            ...createAppSessionTranscriptReads(sessionId, serverId, useMachineAwayFacts),
             ...(pendingPrompt ? {
                 useMetadata: () => {
                     const session = usePendingPrompt()?.session;
@@ -581,8 +673,13 @@ function AppSessionTranscriptSourceRoot(props: AppSourceProviderProps) {
             ...(props.answerSurface ? { answerSurface: props.answerSurface } : {}),
             useInteraction: () => {
                 const supplied = React.useSyncExternalStore(subscribe, () => interaction, () => interaction);
+                const { machineAway, machineAwayUnread, machinePowerWord } = useMachineAwayFacts();
                 const current = useSessionInteractionSource(sessionId, serverId);
-                return React.useMemo(() => deriveReadOnlyTranscriptInteraction(supplied ?? deriveTranscriptInteractionFromSession(current ?? {}), props.readOnly === true), [current, supplied]);
+                return React.useMemo(() => {
+                    const interaction = supplied ?? deriveTranscriptInteractionFromSession(
+                        current ?? {}, machineAway ? 'unreachable' : undefined, machinePowerWord);
+                    return deriveReadOnlyTranscriptInteraction(machineAwayUnread ? withRequestsOpen(interaction) : interaction, props.readOnly === true);
+                }, [current, machineAway, machineAwayUnread, machinePowerWord, supplied]);
             },
             useConnectionState: () => {
                 const { status } = useSocketStatus();
@@ -598,18 +695,19 @@ function AppSessionTranscriptSourceRoot(props: AppSourceProviderProps) {
                     const available = useSourceOlderHistoryAvailability(sessionId, loadOlderOverride == null);
                     return React.useMemo(() => projectHistoryFrontiers({ isLoaded, hasOlder: available ?? more, isLoadingOlder: loading, isLoadingNewer: loadingNewer }, window), [available, isLoaded, loading, loadingNewer, more, window]);
                 },
-                loadOlder: props.readOnly === true ? null : async (options) => {
+                loadOlder: props.readOnly === true && props.loadOlder === undefined ? null : async (options) => {
                     olderLoadCount += 1;
                     notify();
                     try {
                         const state = storage.getState();
-                        const forked = getForkedTranscriptSnapshotCached(state, sessionId) !== null;
+                        const forked = readForkedTranscriptLineage(state, sessionId) !== null;
                         // Older-page cursors only exist after initial hydration.
                         // Every app transcript consumer uses this one history owner,
                         // including a Run route opened before its Session transcript.
                         // Fork ancestry and supplied sidechain histories retain their
                         // own initial-load owner rather than hydrating the parent tail.
-                        if (!loadOlderOverride && !forked && state.sessionMessages[sessionId]?.isLoaded !== true) {
+                        const hasTargetWindow = sync.getSessionTargetWindowState(sessionId).isWindowMode;
+                        if (!loadOlderOverride && !forked && !hasTargetWindow && state.sessionMessages[sessionId]?.isLoaded !== true) {
                             const hydration = await sync.ensureSessionVisibleForMessageRoute(sessionId, {
                                 serverId: serverId ?? undefined,
                                 forceRefresh: true,
@@ -617,26 +715,29 @@ function AppSessionTranscriptSourceRoot(props: AppSourceProviderProps) {
                             });
                             if (hydration.kind !== 'available') return { loaded: 0, hasMore: true, status: 'not_ready' };
                         }
-                        const result = loadOlderOverride ? await loadOlderOverride(options) : forked ? await sync.loadOlderMessagesForkAware(sessionId, options) : await sync.loadOlderMessages(sessionId, options);
+                        const result = loadOlderOverride
+                            ? await loadOlderOverride(options)
+                            : forked || hasTargetWindow
+                                ? await sync.loadOlderMessagesForkAware(sessionId, options)
+                                : await sync.loadOlderMessages(sessionId, options);
                         if (loadOlderOverride && (result.status === 'loaded' || result.status === 'no_more')) overrideHasOlder = result.hasMore;
                         return result;
                     } finally { olderLoadCount -= 1; notify(); }
                 },
                 loadTargetWindow: props.readOnly === true ? null : (target, options) => sync.loadTargetWindowMessages(sessionId, target, options),
                 loadFindPage: props.readOnly === true ? null : async (direction, options) => {
+                    if (direction === 'older') return source.history.loadOlder!(options);
                     const window = loadOlderOverride == null ? sync.getSessionTargetWindowState(sessionId) : null;
                     if (!window?.isWindowMode || window.windowId === null || window.targetSeq === null) {
-                        return direction === 'older' && source.history.loadOlder
-                            ? source.history.loadOlder(options)
-                            : { loaded: 0, hasMore: false, status: 'no_more' };
+                        return { loaded: 0, hasMore: false, status: 'no_more' };
                     }
-                    if (direction === 'older') olderLoadCount += 1; else newerLoadCount += 1;
+                    newerLoadCount += 1;
                     notify();
                     try {
                         const result = await sync.loadTargetWindowMessages(sessionId, { kind: 'seq', seq: window.targetSeq }, {
                             direction, limit: options?.limit, continuationWindowId: window.windowId,
                         });
-                        const hasMore = (direction === 'older' ? result.hasMoreOlder : result.hasMoreNewer) !== false;
+                        const hasMore = result.hasMoreNewer !== false;
                         return {
                             loaded: result.appliedSeqs.length,
                             hasMore,
@@ -644,7 +745,7 @@ function AppSessionTranscriptSourceRoot(props: AppSourceProviderProps) {
                                 : result.status === 'retryable_error' ? 'retryable_error' : 'not_ready',
                         };
                     } finally {
-                        if (direction === 'older') olderLoadCount -= 1; else newerLoadCount -= 1;
+                        newerLoadCount -= 1;
                         notify();
                     }
                 },
@@ -661,15 +762,18 @@ function AppSessionTranscriptSourceRoot(props: AppSourceProviderProps) {
             },
             actions: props.readOnly === true ? null : createAppSessionTranscriptActions(sessionId, serverId),
         };
-        return { source, update(next: AppSourceProviderProps) {
+        return { source, update(next: AppSourceProviderProps, nextAway: SessionMachineAwayFacts) {
             loadOlderOverride = next.loadOlder;
-            if (interaction === next.interaction && pendingPrompt === next.pendingPrompt) return;
+            if (interaction === next.interaction && pendingPrompt === next.pendingPrompt
+                && away === nextAway) return;
+            away = nextAway;
             interaction = next.interaction;
             pendingPrompt = next.pendingPrompt;
             notify();
         } };
     });
-    React.useLayoutEffect(() => { cell.update(props); }, [cell, props.interaction, props.loadOlder, props.pendingPrompt]);
+    React.useLayoutEffect(() => { cell.update(props, currentAway); },
+        [cell, currentAway, props.interaction, props.loadOlder, props.pendingPrompt]);
     const readReactionHome = React.useCallback(() =>
         resolveTranscriptMessageServerId(props.sessionId, props.serverId, getAppliedActiveServerId()),
     [props.serverId, props.sessionId]);

@@ -9,7 +9,6 @@ import { createAcpMcpPolicyFixture } from '@/agent/acp/testkit/mcpToolPolicyHarn
 import { createFxAgentRuntime } from '../../../../../../packages/plugins/fx/src/agent/runtime/factory.js';
 import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import { FX_PLUGIN } from '../../../../../../packages/plugins/fx/src/manifest.js';
-import { FX_TERMINAL_CONTRIBUTION } from '../../../../../../packages/plugins/fx/src/agent/terminal/contribution.js';
 import { openAiConnectedAccountRuntime } from '../../../../../../packages/plugins/openai/src/auth/connectedAccountRuntime.js';
 import { createForegroundPurposeOwnerFixture } from '@/daemon/agentRuntime/prepareForegroundAdmission.connectedServices.testkit';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -24,9 +23,12 @@ beforeAll(async () => {
   runtime = await createAuthoredAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
     plugins: [{ manifest: FX_PLUGIN.manifest, replaceExisting: true,
       files: { '.happier-plugin-build/daemon.js': 'export function activate() {}',
-        // Admission resolves the registered runner locator even though this test
-        // supplies the real imported callback module at the loading boundary.
-        '.happier-plugin-build/agent/runtime/factory.js': 'export function createFxAgentRuntime() {}', ...assets },
+        // Admission checks the Runner exports. The test opens the real FX runtime below.
+        '.happier-plugin-build/agent/runtime/factory.js': [
+          'export function createFxAgentRuntime() {}',
+          'export const fxExternalSessionsContribution = {}',
+        ].join('\n'),
+        ...assets },
       // The public registration is real; physical plugin loading is the fixture boundary.
       instantiateCommittedModule: () => ({ activate: FX_PLUGIN.activate }),
     }],
@@ -50,6 +52,7 @@ it('prepares a private FX HOME for a selected environment-only key before native
     if (!admittedAgent) throw new Error('The authored FX Agent was not admitted');
     const agentId = admittedAgent.id;
     const catalogEntry = await runtime.registry.acquireAgentCatalogEntry!(agentId);
+    if (!catalogEntry) throw new Error('The authored FX Agent has no activated runtime catalog entry');
     const declaration = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({
       agentId, contributions: runtime.registry.contributes, catalogEntry,
     });
@@ -73,12 +76,6 @@ it('prepares a private FX HOME for a selected environment-only key before native
     expect(result?.env.HOME).toEqual(expect.any(String));
     expect(result?.env.HOME).not.toBe(nativeHome);
     if (!result?.env.HOME) throw new Error('FX launch has no host-prepared HOME');
-    await FX_TERMINAL_CONTRIBUTION.resolveLaunch({ sessionId: 'fx-selected-key', cwd: root, metadata: {}, modelSelection: null,
-      configuration: { model: { value: 'selected-model', updatedAtMs: 1 }, mode: { value: null, updatedAtMs: 1 }, permissionIntent: { value: 'default', updatedAtMs: 1 }, options: {} },
-      launchEnvironment: { values: result.env, unset: result.unsetEnvKeys ?? [] },
-    });
-    expect(await readFile(join(nativeHome, '.fx/settings.json'), 'utf8')).toBe(original);
-    expect(JSON.parse(await readFile(join(result.env.HOME, '.fx/settings.json'), 'utf8'))).toMatchObject({ provider: 'happier', models: { happier: 'selected-model' }, theme: 'retained' });
     const selectedEnvironment = result.env;
     const parsed = parsePluginManifest(FX_PLUGIN.manifest);
     if (!parsed.ok) throw new Error('Invalid FX source declaration');
@@ -102,6 +99,8 @@ it('prepares a private FX HOME for a selected environment-only key before native
       configuration: { model: { value: 'selected-model', updatedAtMs: 1 }, mode: { value: null, updatedAtMs: 1 },
         permissionIntent: { value: 'default', updatedAtMs: 1 }, options: {} },
     });
+    expect(await readFile(join(nativeHome, '.fx/settings.json'), 'utf8')).toBe(original);
+    expect(JSON.parse(await readFile(join(result.env.HOME, '.fx/settings.json'), 'utf8'))).toMatchObject({ provider: 'happier', models: { happier: 'selected-model' }, theme: 'retained' });
     const child = childFixture.observeLaunch();
     expect(child.env).toMatchObject({ HOME: selectedEnvironment.HOME, FX_PROVIDER: 'happier', FX_MODEL: 'selected-model',
       HAPPIER_FX_PROVIDER_API_KEY: 'fake-selected-key' });

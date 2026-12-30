@@ -4,7 +4,7 @@ import { projectUsagePageCost } from '@happier-dev/protocol/usage/usageCostFacts
 
 import { activityItemInstanceKey } from '@/activity/source/activityItemInstanceKey';
 import { resolveActivityAttentionDeliveryPlan } from '@/activity/delivery/resolveActivityAttentionDeliveryPlan';
-import { useExactHomeAccountSettings } from '@/activity/delivery/useExactHomeAccountSettings';
+import { HOME_WIDGET_ACTIVITY_DELIVERY_SETTING_KEYS, useExactHomeAccountSettings } from '@/activity/delivery/useExactHomeAccountSettings';
 import { useOptionalAuth } from '@/auth/context/AuthContext';
 import { resolveActivitySurfaceHiddenKinds } from '@/activity/attention/resolveActivitySurfacePolicy';
 import { reviewStateLabel } from '@/components/reviews/list/reviewStateLabel';
@@ -104,7 +104,7 @@ export function useHomeWidgetAccountSubjects(pinned: ReadonlySet<string>, localS
     const { binding } = useServerCredentialAccountScopeBinding(serverId);
     const exactScope = binding?.isCurrent() ? binding.scope : null;
     const scopes = React.useMemo(() => new Map(exactScope ? [[exactScope.serverId, exactScope]] : []), [exactScope]);
-    const readSettings = useExactHomeAccountSettings(scopes);
+    const readSettings = useExactHomeAccountSettings(scopes, HOME_WIDGET_ACTIVITY_DELIVERY_SETTING_KEYS);
     const accountSettings = readSettings(exactScope?.serverId);
     const delivery = accountSettings ? resolveActivityAttentionDeliveryPlan({
         accountSettings, localSettings, event: 'ready', channel: 'home_widget', surface: 'home_widget', now: new Date(),

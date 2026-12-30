@@ -1,5 +1,6 @@
 import type { SystemTaskJsonObject, SystemTaskJsonValue } from '@happier-dev/protocol';
 import { normalizeRelayAccessCanonicalPublicServerUrl } from '../../relayAccess/normalizePublicServerUrl.js';
+import { isRecord } from '@happier-dev/protocol/common/records';
 import type { AccessProviderRefV1 } from '@happier-dev/protocol/plugins/contributions/catalog';
 import { projectRelayAccessConfigV1, type RelayAccessTaskSnapshotV1 } from '@happier-dev/protocol/system/tasks/relayAccessConfigV1';
 import { parseBuiltinRelayAccessConfig as parseRelayAccessConfig, readBuiltinRelayAccessProviderId, relayAccessProviderDescriptors } from '../../relayAccess/descriptors.js';
@@ -8,6 +9,7 @@ import { SystemTaskExecutionError } from '../runSystemTask.js';
 import { redactSensitiveSystemTaskJsonValue, type InteractiveSystemTaskKind } from '../interactiveTaskKinds.js';
 import { parseSystemTaskSshConfig, type SystemTaskSshConnectionConfig } from './relayRuntimeKinds.js';
 
+import type { LocalRelayAccessConfig } from '../../relayAccess/localConfig.js';
 import type {
   RelayAccessConfig,
   RelayAccessExecutionContext,
@@ -42,19 +44,20 @@ export type RelayAccessDisableTaskParams = Readonly<{
 }>;
 
 export type RelayAccessStatusKindDeps = Readonly<{
-  readConfig: (params: Readonly<{ target: RelayAccessTaskTarget }>) => Promise<RelayAccessConfig | null>;
+  readConfig: (params: Readonly<{ target: RelayAccessTaskTarget }>) => Promise<LocalRelayAccessConfig | null>;
   getProvider: (provider: AccessProviderRefV1) => RelayAccessProvider;
   createExecutionContext: (params: Readonly<{ target: RelayAccessTaskTarget; upstreamUrl: string | null }>) => RelayAccessExecutionContext;
 }>;
 
 export type RelayAccessConfigureKindDeps = Readonly<{
-  writeConfig: (params: Readonly<{ target: RelayAccessTaskTarget; config: RelayAccessConfig }>) => Promise<void>;
+  readConfig: (params: Readonly<{ target: RelayAccessTaskTarget }>) => Promise<LocalRelayAccessConfig | null>;
+  writeConfig: (params: Readonly<{ target: RelayAccessTaskTarget; config: RelayAccessConfig | null; route?: LocalRelayAccessConfig['route'] }>) => Promise<void>;
   getProvider: (provider: AccessProviderRefV1) => RelayAccessProvider;
   createExecutionContext: (params: Readonly<{ target: RelayAccessTaskTarget; upstreamUrl: string | null }>) => RelayAccessExecutionContext;
 }>;
 
 export type RelayAccessDisableKindDeps = Readonly<{
-  readConfig: (params: Readonly<{ target: RelayAccessTaskTarget }>) => Promise<RelayAccessConfig | null>;
+  readConfig: (params: Readonly<{ target: RelayAccessTaskTarget }>) => Promise<LocalRelayAccessConfig | null>;
   writeConfig: (params: Readonly<{ target: RelayAccessTaskTarget; config: RelayAccessConfig | null }>) => Promise<void>;
   getProvider: (provider: AccessProviderRefV1) => RelayAccessProvider;
   createExecutionContext: (params: Readonly<{ target: RelayAccessTaskTarget; upstreamUrl: string | null }>) => RelayAccessExecutionContext;
@@ -71,8 +74,8 @@ export function createRelayAccessStatusTaskKind(deps: RelayAccessStatusKindDeps)
         message: 'Inspecting relay access configuration',
       });
 
-      const config = await deps.readConfig({ target: parsed.target });
-      if (!config) {
+      const saved = await deps.readConfig({ target: parsed.target });
+      if (!saved) {
         return buildDisabledRelayAccessSnapshot();
       }
 
@@ -82,10 +85,11 @@ export function createRelayAccessStatusTaskKind(deps: RelayAccessStatusKindDeps)
         message: 'Checking relay access provider status',
       });
 
+      const config = saved.selection;
       const provider = deps.getProvider(config.provider);
       const status = await provider.status({
         config,
-        ctx: deps.createExecutionContext({ target: parsed.target, upstreamUrl: null }),
+        ctx: createSavedExecutionContext(deps, parsed.target, saved),
         ...(ctx.signal ? { signal: ctx.signal } : {}),
       });
       return {
@@ -102,6 +106,7 @@ export function createRelayAccessConfigureTaskKind(deps: RelayAccessConfigureKin
   return {
     async run(ctx) {
       const parsed = parseRelayAccessConfigureParams(ctx.params);
+      const saved = await assertRelayAccessCanBeReplaced(deps, parsed.target, parsed.config);
 
       ctx.emit({
         type: 'progress',
@@ -109,13 +114,17 @@ export function createRelayAccessConfigureTaskKind(deps: RelayAccessConfigureKin
         message: 'Saving relay access configuration',
       });
 
+      const provider = deps.getProvider(parsed.config.provider);
+      const { upstreamUrl } = parsed;
       await deps.writeConfig({
         target: parsed.target,
         config: parsed.config,
+        // Disable compares with this address, so it never turns off a service that took the place since.
+        ...(provider.disable && upstreamUrl
+          ? { route: { hostname: new URL(upstreamUrl).hostname, httpsPort: 443, path: '/', upstream: upstreamUrl } } : {}),
       });
 
-      const executionContext = deps.createExecutionContext({ target: parsed.target, upstreamUrl: parsed.upstreamUrl });
-      const provider = deps.getProvider(parsed.config.provider);
+      const executionContext = deps.createExecutionContext({ target: parsed.target, upstreamUrl });
       if (provider.configure) {
         ctx.emit({
           type: 'progress',
@@ -127,6 +136,17 @@ export function createRelayAccessConfigureTaskKind(deps: RelayAccessConfigureKin
           ctx: executionContext,
           ...(ctx.signal ? { signal: ctx.signal } : {}),
         });
+        const refusal = readUnattemptedRefusal(configureResult);
+        if (refusal) {
+          // Nothing was opened, so what was saved before is still the truth.
+          const restored = await deps.writeConfig({
+            target: parsed.target,
+            config: saved?.selection ?? null,
+            ...(saved?.route ? { route: saved.route } : {}),
+          }).then(() => true, () => false);
+          throw new SystemTaskExecutionError(refusal.code, restored ? refusal.message
+            : `${refusal.message} The earlier relay access setting could not be saved again. Run "happier relay access status" to check it.`);
+        }
         if (configureResult.state === 'needs_auth' || configureResult.state === 'error') {
           return {
             configured: true,
@@ -169,13 +189,13 @@ export function createRelayAccessDisableTaskKind(deps: RelayAccessDisableKindDep
         message: 'Disabling relay access provider',
       });
 
-      const config = await deps.readConfig({ target: parsed.target });
-      if (config) {
-        const provider = deps.getProvider(config.provider);
+      const saved = await deps.readConfig({ target: parsed.target });
+      if (saved) {
+        const provider = deps.getProvider(saved.selection.provider);
         if (provider.disable) {
           await provider.disable({
-            config,
-            ctx: deps.createExecutionContext({ target: parsed.target, upstreamUrl: null }),
+            config: saved.selection,
+            ctx: createSavedExecutionContext(deps, parsed.target, saved),
             ...(ctx.signal ? { signal: ctx.signal } : {}),
           });
         }
@@ -189,6 +209,42 @@ export function createRelayAccessDisableTaskKind(deps: RelayAccessDisableKindDep
       return buildDisabledRelayAccessSnapshot();
     },
   };
+}
+
+/**
+ * Saving another method, or the same one at another address, would forget an address that is still open:
+ * neither status nor disable could name it any more. Without another address, these tasks open the root of port 443.
+ */
+export async function assertRelayAccessCanBeReplaced(
+  deps: Pick<RelayAccessConfigureKindDeps, 'readConfig' | 'getProvider'>,
+  target: RelayAccessTaskTarget,
+  next: RelayAccessConfig,
+  address: Readonly<{ httpsPort: number; path: string }> = { httpsPort: 443, path: '/' },
+): Promise<LocalRelayAccessConfig | null> {
+  const saved = await deps.readConfig({ target });
+  if (!saved || !deps.getProvider(saved.selection.provider).disable) return saved;
+  const { route, selection } = saved;
+  if (readBuiltinRelayAccessProviderId(selection.provider) === readBuiltinRelayAccessProviderId(next.provider)
+    && (!route || (route.httpsPort === address.httpsPort && route.path === address.path))) return saved;
+  throw new SystemTaskExecutionError('provider_conflict',
+    'This computer already has another relay access address. Turn it off first with "happier relay access disable".');
+}
+
+/** The provider stopped before it changed anything on this computer. */
+function readUnattemptedRefusal({ details }: RelayAccessStatus): Readonly<{ code: string; message: string }> | null {
+  if (!isRecord(details) || details.effectAttempted !== false) return null;
+  const code = [details.code, details.reason].find(value => typeof value === 'string') ?? 'provider_command_failed';
+  return { code, message: typeof details.message === 'string' ? details.message : code };
+}
+
+/** What was saved with its route is inspected and turned off at exactly that port and path. */
+function createSavedExecutionContext(
+  deps: Pick<RelayAccessStatusKindDeps, 'createExecutionContext'>,
+  target: RelayAccessTaskTarget,
+  { route }: LocalRelayAccessConfig,
+): RelayAccessExecutionContext {
+  const context = deps.createExecutionContext({ target, upstreamUrl: route?.upstream ?? null });
+  return route ? { ...context, route } : context;
 }
 
 export function parseRelayAccessStatusParams(params: unknown): RelayAccessStatusTaskParams {

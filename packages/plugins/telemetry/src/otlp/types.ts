@@ -112,6 +112,11 @@ export function projectNormalizedLogJson({ exception, ...fields }: NormalizedLog
 
 export type MetricTemporality = 'unspecified' | 'delta' | 'cumulative';
 export type MetricDimensions = Readonly<Record<string, string | number | boolean>>;
+export const httpMetricRouteDimensions = {
+    method: 'http.request.method',
+    legacyMethod: 'http.method',
+    route: 'http.route',
+} as const;
 interface MetricPointIdentity extends NormalizedResourceIdentity {
     name: string;
     unit: string;
@@ -144,7 +149,8 @@ export interface NormalizedTelemetryBatch {
     spans: readonly NormalizedSpan[];
     logs: readonly NormalizedLog[];
     metrics?: readonly NormalizedMetricPoint[];
-    rejectedRecords: number;
+    invalidRecords: number;
+    unsupportedMetricPoints?: number;
     rejectionMessage?: string;
 }
 
@@ -157,6 +163,7 @@ export type OtlpIngestResult =
     | { accepted: false; retryable: boolean; message: string; status?: 503 | 507 };
 
 export interface AnalyticsReceiverOptions {
+    readPublicPageFile?: NonNullable<import('@happier-dev/plugin-sdk').DeploymentTelemetryServiceV1['readPublicPageFile']>;
     admit(request: IncomingMessage, publicKey: string | null): OtlpAdmission<{
         partition: string;
         browser: boolean;

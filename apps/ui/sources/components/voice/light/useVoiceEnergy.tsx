@@ -377,8 +377,9 @@ export function VoiceEnergyProvider(props: Readonly<{
         const inputOpen = inputSourceActive.get() > 0;
         const inputAmplitude = inputLevel.get();
         const outputOpen = outputSourceActive.get() > 0;
+        const outputAmplitude = outputLevel.get();
         const takeover = channel.get() < 0 ? INPUT_TAKEOVER_EXIT : INPUT_TAKEOVER_ENTER;
-        const selected = inputOpen && (inputAmplitude >= takeover || !outputOpen) ? -1 : (outputOpen ? 1 : 0);
+        const selected = inputOpen && (inputAmplitude >= takeover || !outputOpen || outputAmplitude < EPSILON) ? -1 : (outputOpen ? 1 : 0);
         channel.set(selected);
 
         // With no audio evidence the direction is whatever the conversation state
@@ -387,7 +388,7 @@ export function VoiceEnergyProvider(props: Readonly<{
         const fl = flow.get();
         flow.set(fl + (flowTarget - fl) * kState);
 
-        const target = selected > 0 ? outputLevel.get() : selected < 0 ? inputAmplitude : 0;
+        const target = selected > 0 ? outputAmplitude : selected < 0 ? inputAmplitude : 0;
         const current = level.get();
         const k = 1 - Math.exp(-dt / (target > current ? TAU_ATTACK : TAU_RELEASE));
         const next = current + (target - current) * k;

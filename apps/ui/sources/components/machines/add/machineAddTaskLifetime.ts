@@ -3,6 +3,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { createAwaitedMachineArrivalBaseline } from '@/components/onboarding/detection/useAwaitedMachineArrival';
+import { readSystemTaskStartErrorMessage } from '@/components/systemTasks/systemTaskStartError';
 import type { SystemTaskRunner } from '@/components/systemTasks/types';
 import type { MachineAddPathId } from './machineAddPaths';
 import { readMachineAddFlowDraft, updateMachineAddFlowDraft, type MachineAddTaskHandle } from './machineAddFlowStore';
@@ -16,8 +17,9 @@ export function hasRunningMachineAddTask(): boolean {
 export function beginMachineAddWatch(serverId: string, path: MachineAddPathId): void {
     const profile = getServerProfileById(serverId);
     const state = storage.getState();
-    const machines = state.machineListByServerId[serverId];
-    const presence = state.machinePresenceByServerId[resolveServerProfileScopeIdForIdentifier(serverId)];
+    const scopeId = resolveServerProfileScopeIdForIdentifier(serverId);
+    const machines = state.machineListByServerId[scopeId];
+    const presence = state.machinePresenceByServerId[scopeId];
     const baseline = profile && Array.isArray(machines) ? createAwaitedMachineArrivalBaseline(profile.serverUrl, machines, serverId, presence) : null;
     updateMachineAddFlowDraft((draft) => draft.startedAtMs !== null ? draft : { ...draft, serverId, path, baseline, startedAtMs: Date.now() });
 }
@@ -54,7 +56,10 @@ export function startMachineAddTask(kind: 'thisComputer' | 'ssh', runner: System
     }).catch((error: unknown) => {
         const handle = readMachineAddFlowDraft()[key];
         if (handle?.startPromise === promise) updateMachineAddFlowDraft((draft) => ({ ...draft, [key]: {
-            ...handle, starting: false, startPromise: undefined, startError: error instanceof Error ? error.message : t('settings.systemTaskStartFailed'),
+            ...handle, starting: false, startPromise: undefined,
+            startError: (kind === 'thisComputer'
+                ? readSystemTaskStartErrorMessage(error)
+                : (error instanceof Error ? error.message : null)) ?? t('settings.systemTaskStartFailed'),
         } }));
         return null;
     });

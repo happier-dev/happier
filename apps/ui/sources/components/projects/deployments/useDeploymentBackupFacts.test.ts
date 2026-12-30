@@ -22,7 +22,7 @@ it('never calls a backup that left a service out that service’s last backup', 
     ...(missingServices ? { missingServices } : {}) });
   const entries = [run('partial', 20, ['database-2']), run('full', 10)];
   const { action: _action, state: _state, startedAt: _startedAt, ...lastSuccessfulBackup } = entries[0]!;
-  const facts = { status: 'ready' as const, missed: [], entries,
+  const facts = { status: 'ready' as const, missed: [], entries, verifiedOperationIds: new Set<string>(),
     history: { kind: 'history' as const, environmentId: 'environment', configRevision: 1, lastSuccessfulBackup, history: { entries } } };
   expect(deploymentBackupAttention(facts)).toMatchObject({ failed: null, incomplete: { operationId: 'partial' }, lastGood: { operationId: 'partial' } });
   expect(deploymentBackupAttention(facts, 'database-2')).toMatchObject({ incomplete: { operationId: 'partial' }, lastGood: { operationId: 'full' } });
@@ -126,9 +126,34 @@ it('lists for one database only the backups that hold it, not those made before 
   try {
     await vi.waitFor(() => expect(listed()).toEqual(['now', 'kept']));
     expect(deploymentBackupAttention(hook.getCurrent().facts).failed).toBeNull();
+    // Every earlier copy is still in this destination, so none waits at an earlier one.
+    expect(hook.getCurrent().facts).toMatchObject({ backupsElsewhere: false });
     // Settings lists the whole Environment's.
     await hook.rerender(null);
     await vi.waitFor(() => expect(listed()).toEqual(['before-failed', 'now', 'kept', 'before']));
+  } finally { await hook.unmount(); account.dispose(); }
+});
+
+it('knows that earlier backups stayed behind when this destination holds none of them', async () => {
+  const serverId = await homes.addHome({ name: 'Moved backups', serverUrl: 'https://moved-backups.test',
+    serverIdentityId: 'srv_moved_backups', accountId: 'owner', currentAccount: true });
+  const account = await captureLazyActionAccountContext(serverId);
+  const environment = createDeploymentEnvironmentHeaderV1({ serverId: 'srv_moved_backups' });
+  homes.answer(serverId, `/v1/deployments/environments/${environment.id}`, { body: { ok: true, environment, targetLinks: [] } });
+  const input = { environmentId: environment.id, expectedRevision: 1, machineId: environment.controllerMachineId,
+    installationId: 'installation-a', targetLinkId: 'target-link', deploymentId: 'deployment-a', configRevision: 2 };
+  const answer = (actionId: 'deployments.backups.inventory' | 'deployments.backups.history', result: unknown) =>
+    answerExternalActionAccountForHome(homes, serverId, { machineId: input.machineId, installationId: input.installationId,
+      actionId, tokenEpoch: 0, execute: () => result as never });
+  await answer('deployments.backups.inventory', { kind: 'inventory', environmentId: input.environmentId, configRevision: 2,
+    repositoryId: 'e'.repeat(64), snapshots: [] });
+  await answer('deployments.backups.history', { kind: 'history', environmentId: input.environmentId, configRevision: 2,
+    history: { entries: [{ operationId: 'earlier', action: 'backup', state: 'succeeded', configRevision: 1, startedAt: 1, completedAt: 2,
+      snapshotIds: ['a'.repeat(64)] }] } });
+  const actions = createDeploymentActions(account.accountLifetime, environment.projectSourceId);
+  const hook = await renderHook(() => useDeploymentBackupFacts(actions, input, true, ['database'], { includeMissedSchedules: false }));
+  try {
+    await vi.waitFor(() => expect(hook.getCurrent().facts).toMatchObject({ status: 'ready', entries: [], backupsElsewhere: true }));
   } finally { await hook.unmount(); account.dispose(); }
 });
 
@@ -197,60 +222,59 @@ it('hides the prior Account count when a new lifetime reads the same target oper
 });
 
 it('aborts in-flight backup history, schedule, and inventory reads on unmount and target change', async () => {
-  const signals: { history: AbortSignal | undefined; missed: AbortSignal | undefined; inventory: AbortSignal | undefined }[] = [];
-  const createPendingActions = () => {
-    const record = { history: undefined as AbortSignal | undefined, missed: undefined as AbortSignal | undefined, inventory: undefined as AbortSignal | undefined };
-    signals.push(record);
-    return {
-      backupHistory: vi.fn((_input: unknown, operation?: { signal?: AbortSignal }) => {
-        record.history = operation?.signal;
-        return new Promise<never>(() => {});
-      }),
-      missedBackupSchedules: vi.fn((_input: unknown, operation?: { signal?: AbortSignal }) => {
-        record.missed = operation?.signal;
-        return new Promise<never>(() => {});
-      }),
-      backupInventory: vi.fn((_input: unknown, operation?: { signal?: AbortSignal }) => {
-        record.inventory = operation?.signal;
-        return new Promise<never>(() => {});
-      }),
-    } as unknown as ReturnType<typeof createDeploymentActions>;
+  const serverIdentityId = 'srv_abort_backup_facts';
+  const serverId = await homes.addHome({ name: 'Abort backup facts', serverUrl: 'https://abort-backup-facts.test',
+    serverIdentityId, accountId: 'owner', currentAccount: true });
+  const account = await captureLazyActionAccountContext(serverId);
+  const held = createDeferred<void>();
+  const signals = {
+    history: [] as (AbortSignal | null | undefined)[],
+    missed: [] as (AbortSignal | null | undefined)[],
+    inventory: [] as (AbortSignal | null | undefined)[],
   };
   const inputA = { environmentId: 'env-a', expectedRevision: 1, machineId: 'machine-a',
     installationId: 'inst-a', targetLinkId: 'link-a', deploymentId: 'dep-a', configRevision: 1 };
   const inputB = { ...inputA, environmentId: 'env-b' };
-  const actionsA = createPendingActions();
-  const hook = await renderHook(
-    (props: { actions: ReturnType<typeof createDeploymentActions>; input: typeof inputA }) =>
-      useDeploymentBackupFacts(props.actions, props.input, true, ['database']),
-    { initialProps: { actions: actionsA, input: inputA } },
-  );
+  for (const { environmentId, machineId } of [inputA, inputB]) {
+    const environment = createDeploymentEnvironmentHeaderV1({ id: environmentId, serverId: serverIdentityId, controllerMachineId: machineId });
+    homes.answer(serverId, `/v1/deployments/environments/${environmentId}`, { body: { ok: true, environment, targetLinks: [] } });
+  }
+  homes.answer(serverId, 'POST /v3/automations/query', { select: (_input, { signal }) => {
+    signals.missed.push(signal);
+    return { respondAfter: held.promise, body: { automations: [], nextCursor: null } };
+  } });
+  const boundary = { machineId: inputA.machineId, installationId: inputA.installationId, tokenEpoch: 0 };
+  await answerExternalActionAccountForHome(homes, serverId, { ...boundary, actionId: 'deployments.backups.history',
+    execute: async (_input, { signal }) => {
+      signals.history.push(signal);
+      await held.promise;
+      return { kind: 'history', environmentId: inputA.environmentId, configRevision: 1, history: { entries: [] } };
+    } });
+  await answerExternalActionAccountForHome(homes, serverId, { ...boundary, actionId: 'deployments.backups.inventory',
+    execute: async (_input, { signal }) => {
+      signals.inventory.push(signal);
+      await held.promise;
+      return { kind: 'inventory', environmentId: inputA.environmentId, configRevision: 1, repositoryId: 'f'.repeat(64), snapshots: [] };
+    } });
+  const actions = createDeploymentActions(account.accountLifetime);
+  const hook = await renderHook(input => useDeploymentBackupFacts(actions, input, true, ['database']), { initialProps: inputA });
+  const expectPending = (index: number) => vi.waitFor(() => {
+    for (const requests of Object.values(signals)) {
+      expect(requests).toHaveLength(index + 1);
+      expect(requests[index]?.aborted).toBe(false);
+    }
+  });
   try {
-    expect(signals).toHaveLength(1);
-    expect(signals[0]!.history).toBeInstanceOf(AbortSignal);
-    expect(signals[0]!.missed).toBeInstanceOf(AbortSignal);
-    expect(signals[0]!.inventory).toBeInstanceOf(AbortSignal);
-    expect(signals[0]!.history?.aborted).toBe(false);
-    expect(signals[0]!.missed?.aborted).toBe(false);
-    expect(signals[0]!.inventory?.aborted).toBe(false);
-
-    // Changing target aborts the prior in-flight backup reads and starts fresh ones.
-    const actionsB = createPendingActions();
-    await hook.rerender({ actions: actionsB, input: inputB });
-    expect(signals[0]!.history?.aborted).toBe(true);
-    expect(signals[0]!.missed?.aborted).toBe(true);
-    expect(signals[0]!.inventory?.aborted).toBe(true);
-    expect(signals).toHaveLength(2);
-    expect(signals[1]!.history?.aborted).toBe(false);
-    expect(signals[1]!.missed?.aborted).toBe(false);
-    expect(signals[1]!.inventory?.aborted).toBe(false);
+    await expectPending(0);
+    await hook.rerender(inputB);
+    await expectPending(1);
+    for (const requests of Object.values(signals)) expect(requests[0]?.aborted).toBe(true);
   } finally {
     await hook.unmount();
+    held.resolve();
+    account.dispose();
   }
-  // Unmounting aborts the active in-flight backup reads.
-  expect(signals[1]!.history?.aborted).toBe(true);
-  expect(signals[1]!.missed?.aborted).toBe(true);
-  expect(signals[1]!.inventory?.aborted).toBe(true);
+  for (const requests of Object.values(signals)) expect(requests[1]?.aborted).toBe(true);
 });
 
 it('forwards AbortSignal through deploymentActions backup reads without issuing aborted requests', async () => {

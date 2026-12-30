@@ -22,11 +22,11 @@ import { AccountStatus } from '@/storage/enums.generated';
 import { resolveEffectiveTeamGroupIdsForAccountInTx } from '../groups/effectiveGroupMembership';
 import { resolveTeamActorContextInTx, type TeamOperationAuthenticationContext } from '../actorContext';
 import { resolveTeamCredentialCapabilities } from '../capabilities';
-import { publishTeamChangedInTx } from '../teamChanges';
-import { recordTeamCredentialResourceActivityInTx } from './resourceActivity';
+import { recordTeamCredentialResourceActivityInTx, teamCredentialResourceActivityScope } from './resourceActivity';
+import { admitAccountCredentialResourceCustodianInTx } from './resourceAccess';
+import { admitTeamCredentialAccountResourceMutationInTx, publishTeamCredentialResourceChangedInTx } from './resourcePublication';
 import { canonicalUsageLimitMaximum, projectTeamCredentialUsageLimitV1, projectTeamCredentialUsageLimitsInTx, type TeamCredentialUsageLimitRow } from './teamCredentialUsageLimits';
-import { resolveTeamCredentialEntitlementInTx } from './resourceAccess';
-import { qualifyTeamCredentialOperationInTx } from './resourceRead';
+import { admitTeamCredentialResourceReaderInTx, qualifyTeamCredentialOperationInTx } from './resourceRead';
 import { resolveCurrentTeamCredentialUsageCapabilitiesForResource } from './usageCapabilities';
 import { admitTeamCredentialWithdrawalInTx } from './resourceWithdrawalAdmission';
 import { readTeamCredentialResourceDisplayNameStored } from './privateLabels';
@@ -70,20 +70,27 @@ async function resolveManagerResourceInTx(
     actorAccountId: string,
     resourceId: string,
     authentication: TeamOperationAuthenticationContext,
+    preloadedResource?: Prisma.TeamCredentialResourceGetPayload<{ select: typeof MANAGER_RESOURCE_SELECT }>,
 ) {
-    const resource = await tx.teamCredentialResource.findUnique({
+    const resource = preloadedResource ?? await tx.teamCredentialResource.findUnique({
         where: { id: resourceId },
         select: MANAGER_RESOURCE_SELECT,
     });
     if (!resource) return { ok: false as const, error: 'not_found_or_not_visible' as const };
-    const actor = await resolveTeamActorContextInTx(tx, { teamId: resource.teamId, actorAccountId });
-    // A non-member cannot tell this resource from a missing one.
-    if (!actor?.membership) return { ok: false as const, error: 'not_found_or_not_visible' as const };
-    if (actor.accountStatus !== AccountStatus.active) return { ok: false as const, error: 'forbidden' as const };
-    const caps = resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt });
-    if (!caps.manageCredentials) return { ok: false as const, error: 'forbidden' as const };
-    const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, authentication);
-    if (!qualification.ok) return qualification;
+    if (resource.teamId === null) {
+        if (!await admitAccountCredentialResourceCustodianInTx(tx, { custodianAccountId: resource.custodianAccountId, actorAccountId })) {
+            return { ok: false as const, error: 'not_found_or_not_visible' as const };
+        }
+    } else {
+        const actor = await resolveTeamActorContextInTx(tx, { teamId: resource.teamId, actorAccountId });
+        // A non-member cannot tell this resource from a missing one.
+        if (!actor?.membership) return { ok: false as const, error: 'not_found_or_not_visible' as const };
+        if (actor.accountStatus !== AccountStatus.active) return { ok: false as const, error: 'forbidden' as const };
+        const caps = resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt });
+        if (!caps.manageCredentials) return { ok: false as const, error: 'forbidden' as const };
+        const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, authentication);
+        if (!qualification.ok) return qualification;
+    }
     // Stored-row state is disclosed only to the authorized, qualified manager.
     const displayName = readTeamCredentialResourceDisplayNameStored(resource.displayName);
     if (displayName === null) return { ok: false as const, error: 'resource_corrupt' as const };
@@ -101,43 +108,27 @@ async function resolveReadableResourceInTx(
         select: READABLE_RESOURCE_SELECT,
     });
     if (!resource) return { ok: false as const, error: 'not_found_or_not_visible' as const };
-    const actor = await resolveTeamActorContextInTx(tx, { teamId: resource.teamId, actorAccountId });
-    if (!actor || actor.accountStatus !== AccountStatus.active) {
-        return { ok: false as const, error: 'not_found_or_not_visible' as const };
-    }
-    const caps = resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt });
-    if (resource.custodianAccountId === actorAccountId) {
-        const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, authentication);
-        if (!qualification.ok) return qualification;
-        return { ok: true as const, resource, manager: true as const, membershipId: actor.membership?.id ?? null };
-    }
-    if (caps.manageCredentials) {
-        const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, authentication);
-        if (!qualification.ok) return qualification;
-        return { ok: true as const, resource, manager: true as const, membershipId: actor.membership?.id ?? null };
-    }
-    const entitlement = await resolveTeamCredentialEntitlementInTx(tx, { resourceId, accountId: actorAccountId });
-    if (!entitlement.ok || !actor.membership) {
-        return { ok: false as const, error: !entitlement.ok && entitlement.reason === 'team_seat_required'
-            ? entitlement.reason : 'not_found_or_not_visible' as const };
-    }
-    const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, authentication);
-    if (!qualification.ok) return qualification;
-    return { ok: true as const, resource, manager: false as const, membershipId: actor.membership.id };
+    const admitted = await admitTeamCredentialResourceReaderInTx(tx, { resource, actorAccountId, authentication });
+    return admitted.ok ? { ok: true as const, resource, manager: admitted.manager } : admitted;
 }
 
 type UsageLimitSubject = Pick<TeamCredentialUsageLimitUpsertInputV1['limit'], 'subjectKind' | 'subjectId'>;
+type AccountGrantSubject = Readonly<{ accountId: string }>;
 type UsageLimitSubjects = Readonly<{
     team_group: ReadonlySet<string>;
     team_member: ReadonlySet<string>;
 }>;
 
-/** Resolve existence only. Limit subjects may be inactive, unlike credential audience grants. */
+/** Resolve Team existence or use the caller's current or prospective Account grant audience. */
 export async function readTeamCredentialUsageLimitSubjectsInTx(
     tx: Tx,
-    teamId: string,
+    scope: string | Readonly<{ teamId: null; accountGrants: readonly AccountGrantSubject[] }>,
     limits: readonly UsageLimitSubject[],
 ): Promise<UsageLimitSubjects> {
+    if (typeof scope !== 'string') {
+        return { team_group: new Set(), team_member: new Set(scope.accountGrants.map(grant => grant.accountId)) };
+    }
+    const teamId = scope;
     const groupIds = new Set<string>();
     const accountIds = new Set<string>();
     for (const { subjectKind, subjectId } of limits) {
@@ -166,7 +157,8 @@ export async function readTeamCredentialUsageLimitSubjectsInTx(
 export async function validateTeamCredentialUsageLimitDraftInTx(
     tx: Tx,
     input: Readonly<{
-        teamId: string;
+        teamId: string | null;
+        accountGrants?: readonly AccountGrantSubject[];
         limit: TeamCredentialUsageLimitUpsertInputV1['limit'];
         usageCapabilities?: TeamCredentialUsageCapabilitiesV1;
         subjects?: UsageLimitSubjects;
@@ -185,7 +177,8 @@ export async function validateTeamCredentialUsageLimitDraftInTx(
     }
     const { subjectKind, subjectId } = input.limit;
     if (subjectKind === 'team_group' || subjectKind === 'team_member') {
-        const subjects = input.subjects ?? await readTeamCredentialUsageLimitSubjectsInTx(tx, input.teamId, [input.limit]);
+        const scope = input.teamId ?? { teamId: null, accountGrants: input.accountGrants ?? [] };
+        const subjects = input.subjects ?? await readTeamCredentialUsageLimitSubjectsInTx(tx, scope, [input.limit]);
         if (!subjects[subjectKind].has(subjectId)) return { ok: false, error: 'subject_not_in_team' };
     }
     const maximum = canonicalUsageLimitMaximum(input.limit.maximum, input.limit.metric);
@@ -230,7 +223,7 @@ export async function listTeamCredentialUsageLimitsInTx(
     if (parsed.data.cursor && (decoded?.status !== 'ok' || afterCreatedAt === null || afterId === null)) {
         return { ok: false as const, error: 'invalid_limit' as const };
     }
-    const groupIds = auth.manager ? [] : await resolveEffectiveTeamGroupIdsForAccountInTx(tx, {
+    const groupIds = auth.manager || auth.resource.teamId === null ? [] : await resolveEffectiveTeamGroupIdsForAccountInTx(tx, {
         teamId: auth.resource.teamId,
         accountId: input.actorAccountId,
     });
@@ -313,21 +306,6 @@ export async function listTeamCredentialUsageLimitsInTx(
         return { ok: true as const, limits: [], nextCursor: null };
     }
     const parsedRows = page.map(parseLimitRow);
-    if (parsedRows.some((row) => row.metric === 'total_tokens')) {
-        const usageCapabilities = resolveCurrentTeamCredentialUsageCapabilitiesForResource({
-            allMembersDeliveryMode: auth.resource.allMembersDeliveryMode,
-            groupGrants: await tx.teamCredentialGroupGrant.findMany({
-                where: { resourceId: auth.resource.id }, select: { deliveryMode: true },
-            }),
-            memberGrants: await tx.teamCredentialMemberGrant.findMany({
-                where: { resourceId: auth.resource.id }, select: { deliveryMode: true },
-            }),
-            sessionUsePolicy: auth.resource.sessionUsePolicy,
-        });
-        if (usageCapabilities.totalTokens !== 'available') {
-            return { ok: false as const, error: 'token_limit_unavailable' as const };
-        }
-    }
     const evaluation = await projectTeamCredentialUsageLimitsInTx(tx, {
         resourceId: input.resourceId,
         custodianAccountId: auth.resource.custodianAccountId,
@@ -350,6 +328,26 @@ export async function listTeamCredentialUsageLimitsInTx(
     return { ok: true as const, limits, nextCursor };
 }
 
+async function recordUsageLimitChangeInTx(tx: Tx, input: Readonly<{
+    resource: Readonly<{ id: string; teamId: string | null; custodianAccountId: string }>;
+    actorAccountId: string;
+    accountGrants: readonly AccountGrantSubject[];
+    displayName: NonNullable<ReturnType<typeof readTeamCredentialResourceDisplayNameStored>>;
+}>): Promise<void> {
+    await recordTeamCredentialResourceActivityInTx(tx, {
+        ...teamCredentialResourceActivityScope(input.resource),
+        resourceId: input.resource.id,
+        kind: 'limits_changed',
+        actor: { kind: 'account', accountId: input.actorAccountId },
+        subjectDisplayName: input.displayName,
+    });
+    await publishTeamCredentialResourceChangedInTx(tx, {
+        teamId: input.resource.teamId,
+        custodianAccountId: input.resource.custodianAccountId,
+        accountIds: [input.actorAccountId, ...input.accountGrants.map(grant => grant.accountId)],
+    });
+}
+
 export async function upsertTeamCredentialUsageLimitInTx(
     tx: Tx,
     input: Readonly<{ actorAccountId: string; body: unknown; authentication: TeamOperationAuthenticationContext }>,
@@ -358,30 +356,47 @@ export async function upsertTeamCredentialUsageLimitInTx(
     if (!parsed.success) return { ok: false, error: 'invalid_limit' };
     const body = parsed.data;
     const resourceIdentity = await tx.teamCredentialResource.findUnique({
-        where: { id: body.resourceId }, select: { teamId: true, custodianAccountId: true },
+        where: { id: body.resourceId }, select: { teamId: true, custodianAccountId: true, revision: true },
     });
-    if (resourceIdentity) await acquireTeamMutationAccountAdmissionInTx(tx, {
-        teamId: resourceIdentity.teamId,
-        accountIds: [input.actorAccountId, resourceIdentity.custodianAccountId,
-            ...(body.limit.subjectKind === 'team_member' ? [body.limit.subjectId] : [])],
-        discussions: 'unchanged',
-    });
+    if (!resourceIdentity) return { ok: false, error: 'not_found_or_not_visible' };
+    const accountGrants = resourceIdentity.teamId === null ? await tx.teamCredentialAccountGrant.findMany({
+        where: { resourceId: body.resourceId }, select: { accountId: true, deliveryMode: true },
+    }) : [];
+    if (resourceIdentity.teamId === null) {
+        await admitTeamCredentialAccountResourceMutationInTx(tx, {
+            custodianAccountId: resourceIdentity.custodianAccountId,
+            accountIds: [input.actorAccountId, ...accountGrants.map(grant => grant.accountId)],
+        });
+    } else {
+        await acquireTeamMutationAccountAdmissionInTx(tx, {
+            teamId: resourceIdentity.teamId,
+            accountIds: [input.actorAccountId, resourceIdentity.custodianAccountId,
+                ...(body.limit.subjectKind === 'team_member' ? [body.limit.subjectId] : [])],
+            discussions: 'unchanged',
+        });
+    }
     const auth = await resolveManagerResourceInTx(tx, input.actorAccountId, body.resourceId, input.authentication);
     if (!auth.ok) return auth;
-    if (auth.resource.revision !== body.expectedRevision) return { ok: false, error: 'resource_changed' };
-    const groupGrants = await tx.teamCredentialGroupGrant.findMany({
+    if (auth.resource.revision !== body.expectedRevision
+        || (auth.resource.teamId === null && auth.resource.revision !== resourceIdentity.revision)) {
+        return { ok: false, error: 'resource_changed' };
+    }
+    const groupGrants = auth.resource.teamId === null ? [] : await tx.teamCredentialGroupGrant.findMany({
         where: { resourceId: auth.resource.id }, select: { deliveryMode: true },
     });
-    const memberGrants = await tx.teamCredentialMemberGrant.findMany({
+    const memberGrants = auth.resource.teamId === null ? [] : await tx.teamCredentialMemberGrant.findMany({
         where: { resourceId: auth.resource.id }, select: { deliveryMode: true },
     });
     const validated = await validateTeamCredentialUsageLimitDraftInTx(tx, {
         teamId: auth.resource.teamId,
         limit: body.limit,
+        accountGrants,
         usageCapabilities: resolveCurrentTeamCredentialUsageCapabilitiesForResource({
+            teamId: auth.resource.teamId,
             allMembersDeliveryMode: auth.resource.allMembersDeliveryMode,
             groupGrants,
             memberGrants,
+            accountGrants,
             sessionUsePolicy: auth.resource.sessionUsePolicy,
         }),
     });
@@ -422,8 +437,7 @@ export async function upsertTeamCredentialUsageLimitInTx(
             resourceId: auth.resource.id, subjectKind: body.limit.subjectKind, subjectId: body.limit.subjectId,
             period: body.limit.period, metric: body.limit.metric, maximum, enabled: body.limit.enabled,
         } });
-    await recordTeamCredentialResourceActivityInTx(tx, { teamId: auth.resource.teamId, resourceId: auth.resource.id, kind: 'limits_changed', actor: { kind: 'account', accountId: input.actorAccountId }, subjectDisplayName: auth.displayName });
-    await publishTeamChangedInTx(tx, { teamId: auth.resource.teamId, additionalAccountIds: [auth.resource.custodianAccountId, input.actorAccountId], discussions: 'unchanged' });
+    await recordUsageLimitChangeInTx(tx, { resource: auth.resource, actorAccountId: input.actorAccountId, accountGrants, displayName: auth.displayName });
     const parsedRow = parseLimitRow(row);
     const projection = await projectTeamCredentialUsageLimitsInTx(tx, {
         resourceId: auth.resource.id,
@@ -450,10 +464,9 @@ export async function deleteTeamCredentialUsageLimitInTx(
 ): Promise<Readonly<{ ok: true; resourceId: string; revision: number } | { ok: false; error: LimitError }>> {
     const parsed = TeamCredentialUsageLimitDeleteInputV1Schema.safeParse(input.body);
     if (!parsed.success) return { ok: false, error: 'invalid_limit' };
-    if (!await admitTeamCredentialWithdrawalInTx(tx, { actorAccountId: input.actorAccountId, resourceId: parsed.data.resourceId })) {
-        return { ok: false, error: 'not_found_or_not_visible' };
-    }
-    const auth = await resolveManagerResourceInTx(tx, input.actorAccountId, parsed.data.resourceId, input.authentication);
+    const resource = await admitTeamCredentialWithdrawalInTx(tx, { actorAccountId: input.actorAccountId, resourceId: parsed.data.resourceId });
+    if (!resource) return { ok: false, error: 'not_found_or_not_visible' };
+    const auth = await resolveManagerResourceInTx(tx, input.actorAccountId, parsed.data.resourceId, input.authentication, resource);
     if (!auth.ok) return auth;
     if (auth.resource.revision !== parsed.data.expectedRevision) return { ok: false, error: 'resource_changed' };
     const row = await tx.teamCredentialUsageLimit.findUnique({
@@ -468,7 +481,9 @@ export async function deleteTeamCredentialUsageLimitInTx(
     if (updated.count !== 1) return { ok: false, error: 'resource_changed' };
     await tx.teamCredentialUsageLimit.delete({ where: { id: row.id } });
     await deleteTeamCredentialUsageCountersInTx(tx, auth.resource.custodianAccountId, row.id);
-    await recordTeamCredentialResourceActivityInTx(tx, { teamId: auth.resource.teamId, resourceId: auth.resource.id, kind: 'limits_changed', actor: { kind: 'account', accountId: input.actorAccountId }, subjectDisplayName: auth.displayName });
-    await publishTeamChangedInTx(tx, { teamId: auth.resource.teamId, additionalAccountIds: [auth.resource.custodianAccountId, input.actorAccountId], discussions: 'unchanged' });
+    const accountGrants = resource.teamId === null ? await tx.teamCredentialAccountGrant.findMany({
+        where: { resourceId: resource.id }, select: { accountId: true },
+    }) : [];
+    await recordUsageLimitChangeInTx(tx, { resource: auth.resource, actorAccountId: input.actorAccountId, accountGrants, displayName: auth.displayName });
     return { ok: true, resourceId: auth.resource.id, revision: parsed.data.expectedRevision };
 }

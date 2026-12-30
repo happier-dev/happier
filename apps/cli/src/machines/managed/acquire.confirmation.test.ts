@@ -57,10 +57,12 @@ import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
+import { sshConfigArguments } from './sshConfigArguments.testkit';
 import { createLiveRemoteSshBootstrapTaskKind } from '@/capabilities/systemTasks/ssh/liveRemoteSshBootstrap';
 import { encodeStoredCredentials } from '@/persistence';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -197,6 +199,7 @@ async function confirmCreate(alreadyEnrolled: boolean, entry: 'create' | 'admin'
     const actualProcesses = await vi.importActual<typeof childProcesses>('node:child_process');
     vi.spyOn(childProcesses, 'spawn').mockImplementation((command, argv = [], options) => basename(command) === 'ssh-keyscan'
         ? actualProcesses.spawn(process.execPath, ['-e', `process.stdout.write(${JSON.stringify(hostKeyLine + '\n')})`], options)
+        : command === 'ssh' && argv.includes('-G') ? actualProcesses.spawn(process.execPath, sshConfigArguments(argv), options)
         : actualProcesses.spawn(command, argv, options));
     vi.spyOn(childProcesses, 'spawnSync').mockImplementation((...args: Parameters<typeof childProcesses.spawnSync>) => basename(args[0]) === 'ssh-keyscan'
         ? { pid: 1, status: 0, signal: null, stdout: `${hostKeyLine}\n`, stderr: '', output: [] } : actualProcesses.spawnSync(...args));
@@ -227,9 +230,10 @@ async function confirmCreate(alreadyEnrolled: boolean, entry: 'create' | 'admin'
             const frame = MachineEffectInternalRequestSchema.parse(JSON.parse(String(request.input).trim()));
             if (frame.mode === 'check' && !('steps' in frame)) throw new Error('Unexpected firewall check frame');
             if ('preparation' in frame) throw new Error('Unexpected preparation frame');
+            if ('repairAccess' in frame) throw new Error('Unexpected SSH repair access frame');
             const result = frame.mode === 'check'
                 ? { status: 'checked', plan: await machineSetup.checkMachineSetupEffectPlan({ basis: frame.basis, steps: frame.steps, backend }) }
-                : await machineSetup.applyMachineSetupEffectPlans({ ...frame,
+                : await machineSetup.applyMachineSetupEffectPlans({ ...('intent' in frame ? { intent: frame.intent } : { plans: frame.plans }),
                     daemonUsername: 'daemonUsername' in frame ? frame.daemonUsername ?? undefined : undefined, backend });
             stdout = JSON.stringify({ type: 'result', result }) + '\n';
         } else if (command.includes('enroll-remote')) {
@@ -303,7 +307,7 @@ async function confirmCreate(alreadyEnrolled: boolean, entry: 'create' | 'admin'
                         acquireRequestEnvelopeDigest: 'a'.repeat(43) } } : {}),
                 } });
             if (path.endsWith('/execution-authorization')) return { status: 200, data: admitted };
-            const result = await executeExternalAction({ actionId, envelope,
+            const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope,
                 executionAuthorization: carrier.success && carrier.data.executionAuthorization ? carrier.data.executionAuthorization : admitted,
                 principal: { accountId, authority: 'account_automation', authentication: { kind: 'terminal', tokenEpoch: 2 } },
                 currentMachineId: guestRow.id, currentAccountId: accountId, currentServerId: homeId, currentServerHttpBaseUrl: 'https://home.example',

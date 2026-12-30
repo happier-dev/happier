@@ -109,9 +109,9 @@ export const SettingsShell = React.memo(function SettingsShell(props: Readonly<{
     const materialColor = useHappierMaterialColorResolver();
     const containingMaterial = useContainingHappierMaterialRole();
     const viewportClass = useViewportClass();
-    const settingsNavSidebarEnabled = useLocalSetting('settingsNavSidebarEnabled');
+    const settingsNavSidebarEnabled = useLocalSetting('settingsNavSidebarEnabled') !== false;
     const isTabletViewport = viewportClass !== 'compact';
-    const enabled = props.showAccountNavigation !== false && isTabletViewport && settingsNavSidebarEnabled !== false;
+    const enabled = props.showAccountNavigation !== false && isTabletViewport && settingsNavSidebarEnabled;
     const [sidebarFallbackActive, setSidebarFallbackActive] = React.useState(false);
     const sidebarWidthPx = usePaneGeometry('settingsNavSidebarWidthPx');
     const preferredSidebarWidthPx = typeof sidebarWidthPx === 'number' ? sidebarWidthPx : SETTINGS_NAV_SIDEBAR_DEFAULT_WIDTH_PX;
@@ -160,7 +160,7 @@ export const SettingsShell = React.memo(function SettingsShell(props: Readonly<{
                 </SettingsShellSidebarCrashBoundary> : null}
 
                 <AppShellMaterialPlane group="content" color={theme.colors.surface.base} translucentColor={theme.colors.surface.selected} nested={containingMaterial !== undefined} style={styles.content}>
-                    <SettingsRailVisibilityContext.Provider value={showRail || appShell.columnVisible}>
+                    <SettingsRailVisibilityContext.Provider value={showRail || (settingsNavSidebarEnabled && appShell.columnVisible)}>
                         <SettingsFloatingControlsHost enabled={isTabletViewport || hosted}>
                             <HorizontalSafeAreaProvider value={insetSplit.content}>{props.children}</HorizontalSafeAreaProvider>
                         </SettingsFloatingControlsHost>

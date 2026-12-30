@@ -105,7 +105,7 @@ describe('Icon accessibility props', () => {
         const { Icon } = await import('./Icon');
         const { useIconSvgCssUrlReader } = await import('./iconSvgMarkup');
         const MaskProbe = () => {
-            const read = useIconSvgCssUrlReader();
+            const read = useIconSvgCssUrlReader(['file']);
             return <span data-mask={read('file') ?? ''} />;
         };
         const container = document.createElement('div');

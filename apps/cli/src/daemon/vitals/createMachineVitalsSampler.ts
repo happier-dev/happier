@@ -13,7 +13,9 @@ import { createCounterRateReader } from './readers/counterRates';
 import type { MachineVitalsMinuteCountersV1, MachineVitalsReader, MachineVitalsReaderResult } from './readers/types';
 import { omitMachineVitalsInotify } from './projectMachineVitalsRead';
 
-const MINUTE_MS = 60_000;
+import { MACHINE_SERVICE_USAGE_INTERVAL_MS } from '@happier-dev/protocol/actions/specs/machine/services';
+
+const MINUTE_MS = MACHINE_SERVICE_USAGE_INTERVAL_MS;
 export const MACHINE_VITALS_LIVE_INTERVAL_MS = 2_000;
 const HOUR_MS = 60 * MINUTE_MS;
 
@@ -27,7 +29,7 @@ type SamplerSubscription = Readonly<
 export type MachineVitalsSamplerState = { state: 'reporting' } | Extract<MachineVitalsReaderResult, { state: 'unavailable' }>;
 export interface MachineVitalsSamplerOptions {
     readers: MachineVitalsReader;
-    readServiceUsage?: () => Promise<readonly MachineServiceUsageV1[]>;
+    readServiceUsage?: (automaticOnly?: boolean) => Promise<readonly MachineServiceUsageV1[]>;
     historyStore: MinuteHistoryStore;
     nowMs?: () => number;
     monotonicMs?: () => number;
@@ -50,6 +52,7 @@ export interface MachineVitalsSampler {
     state(): MachineVitalsSamplerState;
     isSampling(): boolean;
     isMonitoringOff(): boolean;
+    setServiceAccountingDemand(needed: boolean): void;
     subscribeSampling(listener: () => void): () => void;
     /** Observe the published live point as soon as it enters the ring. */
     subscribeLive(listener: (sample: MachineVitalsSampleV1) => void): () => void;
@@ -57,7 +60,7 @@ export interface MachineVitalsSampler {
     subscribe(listener: (event: SampleEvent) => void): () => void;
     /** Observe each settled tick, including repeated reader failures. */
     subscribe(listener: () => void, phase: 'settled'): () => void;
-    demand(view: 'summary' | 'live'): () => void;
+    demand(view: 'summary' | 'live' | 'service_list'): () => void;
     demandOverview(includeInotify?: boolean): () => void;
     /** A successful parked reply can resume its accounting from the delivered cursor. */
     demandWatch(view: MachineVitalsWatchView, cursor: number): (rearming: boolean) => void;
@@ -68,7 +71,7 @@ export interface MachineVitalsSampler {
     /** How often a viewer is sent a point; minute reads for history go on in between. */
     deliveryIntervalMs(): number;
     samplesSince(cursor: number, view?: MachineVitalsWatchView): readonly MachineVitalsSampleV1[];
-    history(range: MachineVitalsHistoryV1['range'], serviceId?: string): MachineVitalsHistoryV1;
+    history(range: MachineVitalsHistoryV1['range'], serviceId?: string, replica?: number): MachineVitalsHistoryV1;
 }
 
 export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): MachineVitalsSampler {
@@ -102,6 +105,9 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
     let lives = 0;
     let overviews = 0;
     let inotifyViewers = 0;
+    let serviceLists = 0;
+    let serviceAccountingDemand = false;
+    let serviceAccountingMinute: number | undefined;
     let releaseMonitoring: (() => void) | null = null;
     let cpuCounterDelta = createCounterRateReader();
     let networkCounterDelta = createCounterRateReader();
@@ -112,7 +118,7 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
     const samplingAllowed = () => {
         const monitoring = readPolicy()?.monitoring;
         return monitoring !== undefined && monitoring.mode !== 'off'
-            && (monitoring.mode === 'always' || lives + summaries + overviews > 0);
+            && (monitoring.mode === 'always' || lives + summaries + overviews + serviceLists > 0);
     };
     const isSampling = () => running && samplingAllowed();
     const isMonitoringOff = () => readPolicy()?.monitoring.mode === 'off';
@@ -144,7 +150,15 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
     function schedule(): void {
         if (timer) clearTimeoutFn(timer);
         timer = null;
-        if (!running || reading || !samplingAllowed()) return;
+        if (!running || reading || !samplingAllowed() && !serviceAccountingDemand) return;
+        if (!samplingAllowed()) {
+            const now = nowMs();
+            const minute = Math.floor(now / MINUTE_MS);
+            const delay = serviceAccountingMinute === minute ? (minute + 1) * MINUTE_MS - now : 0;
+            timer = setTimeoutFn(() => { timer = null; void sample(); }, delay);
+            timer.unref?.();
+            return;
+        }
         const monotonicNow = monotonicMs();
         const interval = cadence();
         let due = lastReadStartedAt === null ? monotonicNow : lastReadStartedAt + interval;
@@ -168,14 +182,17 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
         const cpuReading: Record<string, number> = counters.containerCpu
             ? { [`usage:${counters.containerCpu.effectiveCores}`]: counters.containerCpu.usageUsec }
             : counters.cpu ? { busy: counters.cpu.busy, total: counters.cpu.total } : {};
-        const networkIdentity = counters.network?.interfaceIds.slice().sort().join('\0');
-        const networkReading: Record<string, number> = counters.network
-            ? { [`rx:${networkIdentity}`]: counters.network.rxBytes, [`tx:${networkIdentity}`]: counters.network.txBytes } : {};
         const cpuDelta = cpuCounterDelta({ monotonicMs: counters.monotonicMs, counters: cpuReading }, MINUTE_MS);
-        const networkDelta = networkCounterDelta({ monotonicMs: counters.monotonicMs, counters: networkReading }, MINUTE_MS);
+        let networkDelta = null;
+        if (counters.network === null) {
+            networkCounterDelta = createCounterRateReader();
+        } else {
+            networkDelta = networkCounterDelta({ monotonicMs: counters.monotonicMs, counters: counters.network }, MINUTE_MS);
+        }
         let cpu: number | null = null;
         let rx: number | null = null;
         let tx: number | null = null;
+        let observedNetworkBytes: MachineVitalsMinuteRecordV1['observedNetworkBytes'];
         if (validMinute) {
             if (cpuDelta && counters.containerCpu && counters.containerCpu.effectiveCores > 0) {
                 cpu = Math.min(100, cpuDelta.deltas[`usage:${counters.containerCpu.effectiveCores}`]
@@ -183,11 +200,16 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
             } else if (cpuDelta && counters.cpu && cpuDelta.deltas.total > 0) {
                 cpu = Math.min(100, cpuDelta.deltas.busy / cpuDelta.deltas.total * 100);
             }
-            if (networkDelta && counters.network) {
+            if (networkDelta) {
                 // History stores a minute's rate in byte units. A late boundary's
                 // actual counter span must not become an inflated per-minute rate.
-                rx = networkDelta.deltas[`rx:${networkIdentity}`] * MINUTE_MS / networkDelta.elapsedMs;
-                tx = networkDelta.deltas[`tx:${networkIdentity}`] * MINUTE_MS / networkDelta.elapsedMs;
+                observedNetworkBytes = { rx: 0, tx: 0 };
+                for (const [key, bytes] of Object.entries(networkDelta.deltas)) {
+                    if (key.endsWith(':rx')) observedNetworkBytes.rx += bytes;
+                    else observedNetworkBytes.tx += bytes;
+                }
+                rx = observedNetworkBytes.rx * MINUTE_MS / networkDelta.elapsedMs;
+                tx = observedNetworkBytes.tx * MINUTE_MS / networkDelta.elapsedMs;
             }
         }
         boundaryAt = t;
@@ -203,14 +225,28 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
             mem: memories.length ? memories.reduce((sum, memory) => sum + memory.usedBytes, 0) / memories.length : null,
             memMax: memories.length ? Math.max(...memories.map((memory) => memory.usedBytes)) : null,
             lvl, swp: swaps.length ? Math.max(...swaps) : null, rx, tx,
+            ...(observedNetworkBytes ? { observedNetworkBytes } : {}),
         };
+    }
+
+    async function readServiceAccounting(sampledAt: number, automaticOnly: boolean) {
+        if (!input.readServiceUsage) return undefined;
+        const minute = Math.floor(sampledAt / MINUTE_MS);
+        if (automaticOnly && (!serviceAccountingDemand || minute === serviceAccountingMinute)) return undefined;
+        serviceAccountingMinute = minute;
+        try { return automaticOnly ? await input.readServiceUsage(true) : await input.readServiceUsage(); }
+        catch (error) { onError(error); return undefined; }
     }
 
     function sample(): Promise<void> {
         if (reading) return reading;
-        if (!samplingAllowed()) return Promise.resolve();
+        if (!samplingAllowed() && !serviceAccountingDemand) return Promise.resolve();
         const run = async () => {
             const sampledAt = nowMs();
+            if (!samplingAllowed()) {
+                await readServiceAccounting(sampledAt, true);
+                return;
+            }
             const monotonicAt = monotonicMs();
             // A read within one viewer interval of the viewer leaving (a watch re-arm) is still that
             // viewer's read; a later read settles at the slow cadence once they are really gone.
@@ -236,8 +272,12 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
                 result = { state: 'unavailable', reason: 'reader_failed' };
             }
             // An already-started OS call cannot be recalled, but Off publishes/writes nothing from it.
-            if (!samplingAllowed()) return;
+            if (!samplingAllowed()) {
+                await readServiceAccounting(sampledAt, true);
+                return;
+            }
             if (result.state === 'unavailable') {
+                await readServiceAccounting(sampledAt, true);
                 changeState(result);
                 if (observedBoundary !== undefined) {
                     bucket = [];
@@ -272,10 +312,8 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
                 bucket.push(point);
                 if (isBoundary) {
                     const record = minuteRecord(observedBoundary, result.minuteCounters);
-                    if (input.readServiceUsage) {
-                        try { record.services = [...await input.readServiceUsage()]; }
-                        catch (error) { onError(error); }
-                    }
+                    const services = await readServiceAccounting(observedBoundary, false);
+                    if (services) record.services = [...services];
                     if (!samplingAllowed()) return;
                     try {
                         if (await input.historyStore.append(record)) minute = record;
@@ -287,6 +325,7 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
                 }
             }
             lastBucketMinute = currentMinute;
+            await readServiceAccounting(sampledAt, true);
             const event = { sample: point, ...(minute ? { minute } : {}) };
             for (const listener of listeners) {
                 if (listener.phase === 'sample') listener.notify(event);
@@ -308,7 +347,7 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
         return reading;
     }
 
-    function demand(view: 'summary' | 'live' | 'overview' | 'overview_details', cursor?: number): (rearming?: boolean) => void {
+    function demand(view: 'summary' | 'live' | 'overview' | 'overview_details' | 'service_list', cursor?: number): (rearming?: boolean) => void {
         const wasSampling = samplingAllowed();
         // Preserve the parked watch's observations through transport settlement,
         // but restart accounting if the cursor is unrelated or a minute was missed.
@@ -317,6 +356,7 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
         function adjustDemand(by: 1 | -1) {
             if (view === 'live') lives += by;
             else if (view === 'summary') summaries += by;
+            else if (view === 'service_list') serviceLists += by;
             else {
                 overviews += by;
                 if (view === 'overview_details') inotifyViewers += by;
@@ -378,6 +418,11 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
         state: (): MachineVitalsSamplerState => currentState,
         isSampling,
         isMonitoringOff,
+        setServiceAccountingDemand(needed) {
+            if (serviceAccountingDemand === needed) return;
+            serviceAccountingDemand = needed;
+            schedule();
+        },
         subscribeSampling(listener) {
             samplingListeners.add(listener);
             return () => { samplingListeners.delete(listener); };
@@ -405,14 +450,18 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
             const points = after > 0 ? ring.slice(after) : ring.filter(point => point.sample.sampledAt > cursor);
             if (view === undefined) return points.map(point => point.sample);
             const interval = selectedInterval();
+            // A missing recent cursor can be the first watch's request baseline.
+            const agedOut = after === 0 && cursor > 0 && latest !== null && latest.sampledAt - cursor >= HOUR_MS;
             let previous = after > 0 ? ring[after - 1].monotonicAt : null;
             return points.filter((point) => {
-                if (previous !== null && point.monotonicAt - previous < interval) return false;
+                if (previous === null) {
+                    if (agedOut && point.sample.sampledAt - cursor < interval) return false;
+                } else if (point.monotonicAt - previous < interval) return false;
                 previous = point.monotonicAt;
                 return true;
             }).map(point => point.sample);
         },
-        history: (range: MachineVitalsHistoryV1['range'], serviceId?: string) => {
+        history: (range: MachineVitalsHistoryV1['range'], serviceId?: string, replica?: number) => {
             const now = nowMs();
             const livePoints: MachineVitalsHistoryPointV1[] = range === '1h' ? ring.map(({ sample: point }) => ({
                 t: point.sampledAt, cpu: point.cpu.reported ? point.cpu.busyPct : null,
@@ -429,7 +478,7 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
             const { start } = machineVitalsHistoryWindow(range, now);
             // Today totals can need records preceding the selected range.
             const todayStart = Math.floor(now / (24 * HOUR_MS)) * 24 * HOUR_MS;
-            return downsampleMachineVitalsHistory({ records: input.historyStore.minutes(Math.min(start, todayStart)), range, now, livePoints, serviceId });
+            return downsampleMachineVitalsHistory({ records: input.historyStore.minutes(Math.min(start, todayStart)), range, now, livePoints, serviceId, replica });
         },
     };
 }

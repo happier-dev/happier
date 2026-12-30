@@ -31,13 +31,18 @@ const CHIP_KEY = 'new-session-approval-profile';
 
 /** The field's own choices (ApprovalProfileSelect's list) as the chip row's one selection step. */
 function buildRootStep(params: ChipParams): SelectionListStep {
-    const choices = buildApprovalProfileChoices('draft', params.profiles, CHIP_KEY, params.machineDefault);
+    const choices = buildApprovalProfileChoices('draft', params.profiles, CHIP_KEY, params.machineDefault, undefined,
+        approvalProfileChoiceId('draft', params.value));
     return {
         id: `${CHIP_KEY}-root`,
         title: t('workflows.triggers.guided.profile.title'),
         sections: [{ kind: 'static', id: CHIP_KEY, options: choices.map(choice => ({
             id: choice.id, label: choice.title, ...(choice.subtitle ? { subtitle: choice.subtitle } : {}),
-            onSelect: () => params.ready ? params.onChange(approvalProfileChoiceValue(choice.id)) : false,
+            onSelect: () => {
+                const value = approvalProfileChoiceValue(choice.id);
+                if (!params.ready && typeof value === 'string') return false;
+                params.onChange(value);
+            },
         })) }],
     };
 }

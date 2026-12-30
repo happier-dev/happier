@@ -2,32 +2,18 @@ import { roleInstructionsFromTextV1 } from './roleInstructionsV1.js';
 import { describe, expect, it } from 'vitest';
 import { ActionsSettingsV1Schema } from '../../actions/actionSettings.js';
 import { createActionExecutor, type ActionExecutorDeps } from '../../actions/actionExecutor.js';
-import { prepareAccountRoleArtifactDeletionV1, createAccountRoleActionExecutorV1, createRoleArtifactStoreV1, createRoleSourceReaderV1, projectAccountRoleActionRefusalV1, RoleActionRefusalV1, type RoleArtifactStoreV1 } from './accountRoleActions.js';
+import { openStartRoleV1 } from '../../actions/executor/agentStartAdmission.js';
+import { prepareAccountRoleArtifactDeletionV1, createAccountRoleActionExecutorV1, createRoleSourceReaderV1, projectAccountRoleActionRefusalV1, RoleActionRefusalV1, type RoleArtifactStoreV1 } from './accountRoleActions.js';
 import { BUILT_IN_ROLES_V1 } from './builtInRolesV1.js';
 import { RoleActionOutputSchemasV1 } from './roleActionsV1.js';
 import type { ActionExecutorContext } from '../../actions/executor/types.js';
-import { applyRoleOverrideMutationV1, StoredRoleOverrideCatalogV1Schema, type RoleOverrideCatalogV1, type RoleOverrideMutationV1 } from './roleOverrideRecordV1.js';
+import { applyRoleOverrideMutationV1, StoredRoleOverrideCatalogV1Schema, type AccountRoleOverridesReadV1, type RoleOverrideCatalogV1, type RoleOverrideMutationV1 } from './roleOverrideRecordV1.js';
 import { readLegacyRoleInventoryV1 } from '../../account/settings/rolesV1Migration.js';
 
 it('preserves the context reason carried by a Role mutation refusal', () => {
   const details = { code: 'target_unavailable', reason: 'caller_depth_unavailable' };
   expect(projectAccountRoleActionRefusalV1(new RoleActionRefusalV1('target_unavailable', details)))
     .toEqual({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', details });
-});
-
-it('uses the committed Role create receipt without rereading the new Artifact', async () => {
-  let reads = 0;
-  const store = createRoleArtifactStoreV1({
-    create: async input => ({ artifactId: input.artifactId, revision: { headerVersion: 4, bodyVersion: 5 } }),
-    read: async () => { reads++; throw new Error('unexpected_create_readback'); },
-    list: async () => ({ items: [] }),
-    update: async () => ({ ok: true, revision: { headerVersion: 1, bodyVersion: 1 } }),
-    delete: async () => ({ ok: true }),
-  });
-
-  await expect(store.create({ artifactId: 'created-role', header: { kind: 'role.v1' }, body: '{}' }))
-    .resolves.toEqual({ artifactId: 'created-role', revision: { headerVersion: 4, bodyVersion: 5 } });
-  expect(reads).toBe(0);
 });
 
 function createHarness(readError?: Error, guidanceSource?: Readonly<Record<string, unknown>> | Error | (() => Readonly<Record<string, unknown>>), storedArtifactId = 'user-role', retainedArtifactId?: string, settingsMutationError?: Error) {
@@ -106,7 +92,6 @@ function createHarness(readError?: Error, guidanceSource?: Readonly<Record<strin
     sessionModesList: unusedHostBoundary,
     sessionList: unusedHostBoundary,
     sessionActivityGet: unusedHostBoundary,
-    sessionRecentMessagesGet: unusedHostBoundary,
     resetGlobalVoiceAgent: unusedHostBoundary,
     daemonMemorySearch: unusedHostBoundary,
     daemonMemoryGetWindow: unusedHostBoundary,
@@ -330,6 +315,12 @@ describe('Account Role Action refusal projection', () => {
     ]) });
     expect(exactReads).toBe(0);
     const execute = createAccountRoleActionExecutorV1({ readRoleSources: read, generateId: () => 'unused' });
+    const listSchema = RoleActionOutputSchemasV1['roles.list'];
+    const listed = listSchema.parse(await execute({ actionId: 'roles.list', input: {}, context }));
+    expect(listed).toMatchObject({ sourceStatus: 'partial', diagnostics: [], items: expect.arrayContaining([
+      expect.objectContaining({ roleId: 'known-role' }),
+    ]) });
+    expect(listSchema.safeParse({ items: listed.items, diagnostics: [] }).success).toBe(true);
     expect(await execute({ actionId: 'roles.get', input: { roleId: 'known-role' }, context }))
       .toMatchObject({ roleId: 'known-role', role: BUILT_IN_ROLES_V1.reviewer });
     await expect(execute({ actionId: 'roles.get', input: { roleId: 'unknown-role' }, context }))
@@ -406,9 +397,14 @@ describe('Account Role Action refusal projection', () => {
     expect(h.readSettings()).toEqual({ ...guidance, executionRunsGuidanceEntries: [neighbor] });
     const listed = await h.execute('roles.list', {}, context);
     expect(listed).toMatchObject({ ok: true, result: { items: expect.not.arrayContaining([expect.objectContaining({ roleId: entry.artifactId })]) } });
-    const ordinary = createHarness(undefined, guidance, 'ordinary-role', entry.artifactId);
+    let ordinarySettingsReads = 0;
+    const ordinary = createHarness(undefined, () => {
+      ordinarySettingsReads++;
+      throw new Error('Settings unavailable');
+    }, 'ordinary-role', entry.artifactId);
     expect(await ordinary.execute('roles.delete', { ...input, roleId: 'ordinary-role' }, context)).toMatchObject({ ok: true });
     expect(ordinary.state().settingsWrites).toBe(0);
+    expect(ordinarySettingsReads).toBe(0);
   });
   it('serves a known canonical Role while reporting an unavailable pre-import guidance source', async () => {
     const h = createHarness(undefined, new Error('Settings transport unavailable'));
@@ -459,6 +455,29 @@ describe('Account Role Action refusal projection', () => {
     await execute({ actionId: 'roles.override.reset', input: { roleId: 'orchestrator' }, context });
     expect((await get()).override).toBeUndefined();
   });
+  it('refuses to start a Role when its saved overrides cannot be read', async () => {
+    const roleActionExecute = createAccountRoleActionExecutorV1({ generateId: () => 'role',
+      readSettingsOverrides: async () => ({ status: 'unavailable', reason: 'source-unavailable' }),
+    });
+    const input = { roleId: 'builder' };
+    const listed = RoleActionOutputSchemasV1['roles.list'].parse(await roleActionExecute({ actionId: 'roles.list', input: {}, context }));
+    expect(listed.items).toContainEqual(expect.objectContaining({ ...input, role: BUILT_IN_ROLES_V1.builder }));
+    expect(await roleActionExecute({ actionId: 'roles.get', input, context }))
+      .toMatchObject({ ...input, role: BUILT_IN_ROLES_V1.builder });
+    expect(await openStartRoleV1(input.roleId, { roleActionExecute }, context)).toMatchObject({
+      ok: false, errorCode: 'account_role_overrides_unavailable', details: { reason: 'source-unavailable' },
+    });
+  });
+  it('awaits the Account override read and starts with the saved Hands-off choice', async () => {
+    const read = Promise.withResolvers<AccountRoleOverridesReadV1>();
+    const roleActionExecute = createAccountRoleActionExecutorV1({ generateId: () => 'role',
+      readSettingsOverrides: () => read.promise,
+    });
+    const opening = openStartRoleV1('builder', { roleActionExecute }, context);
+    read.resolve({ status: 'ready', overrides: { builder: { roleId: 'builder', workspaceWrites: 'deny' } } });
+    expect(await opening).toMatchObject({ ok: true, role: { roleId: 'builder', workspaceWrites: 'deny' } });
+  });
+
   it('preserves an unavailable Role read while keeping built-in reads available', async () => {
     const h = createHarness();
     expect(await h.execute('roles.get', { roleId: 'missing' }, context))
@@ -553,7 +572,7 @@ describe('Account Role artifact attribution', () => {
     } });
     const execute = createAccountRoleActionExecutorV1({ accountId: 'account', generateId: () => 'new-role',
       artifactStore: { read: async () => null, list: async () => ({ items: [] }),
-        create: async input => ({ artifactId: input.artifactId, revision }),
+        create: async () => { throw new Error('Unexpected Role Artifact create'); },
         update: async () => ({ ok: true, revision }), delete: async () => ({ ok: true }) },
       mutateAccountRoleOverrides: async mutation => { catalog = applyRoleOverrideMutationV1(catalog, mutation); },
     });
@@ -576,8 +595,9 @@ describe('Account Role artifact attribution', () => {
       read: async id => rows.get(id) ?? null,
       list: async () => ({ items: [] }),
       create: async input => {
-        const row = { ...input, revision: { headerVersion: 1, bodyVersion: 1 }, ownerAccountId: 'account', access: 'owner' as const };
-        rows.set(input.artifactId, row);
+        const row = { ...input, artifactId: input.artifactId ?? 'role',
+          revision: { headerVersion: 1, bodyVersion: 1 }, ownerAccountId: 'account', access: 'owner' as const };
+        rows.set(row.artifactId, row);
         writes.push(input);
         return { artifactId: row.artifactId, revision: row.revision,
           ...(input.includeAcknowledgedContent ? { acknowledged: row } : {}) };
@@ -593,7 +613,8 @@ describe('Account Role artifact attribution', () => {
     await execute({ actionId: 'roles.create', input: { role }, context });
     expect(writes).toHaveLength(2);
     expect(writes).toEqual([expect.objectContaining({ savedBy, header: expect.objectContaining({ migratedFromV0_2: true }) }),
-      expect.objectContaining({ artifactId: 'role', savedBy })]);
+      expect.objectContaining({ savedBy })]);
+    expect(writes[1]).not.toHaveProperty('artifactId');
     await execute({ actionId: 'roles.update', input: { roleId: 'role', expectedRevision: { headerVersion: 1, bodyVersion: 1 }, role: { ...role, name: 'Edited' } }, context });
     expect(writes[2]).toMatchObject({ savedBy });
     for (const row of rows.values()) {
@@ -610,7 +631,7 @@ describe('Account Role artifact attribution', () => {
       read: async () => null, list: async () => ({ items: [] }),
       create: async input => {
         if (refusal) throw refusal;
-        created.push(input.owner); return { artifactId: input.artifactId, revision: { headerVersion: 1, bodyVersion: 1 } };
+        created.push(input.owner); return { artifactId: input.artifactId ?? 'role', revision: { headerVersion: 1, bodyVersion: 1 } };
       },
       update: async () => ({ ok: false, errorCode: 'not_found', error: 'not_found' }), delete: async () => ({ ok: true }),
     };
@@ -644,7 +665,7 @@ describe('an Agent changing a Role after the person turned off the Ask for that 
         artifactStore: {
           read: async artifactId => ({ artifactId, header: { kind: 'role.v1' }, body: JSON.stringify(role), revision, ownerAccountId: 'account', access: 'owner' }),
           list: async () => ({ items: [] }),
-          create: async input => { saved.push(JSON.parse(String(input.body))); return { artifactId: input.artifactId, revision }; },
+          create: async input => { saved.push(JSON.parse(String(input.body))); return { artifactId: input.artifactId ?? 'role', revision }; },
           update: async input => { saved.push(JSON.parse(String(input.body))); return { ok: true, revision: { headerVersion: 2, bodyVersion: 2 } }; },
           delete: async () => ({ ok: true }),
         } }) });

@@ -1,9 +1,8 @@
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
 import type { WebSocket } from 'ws';
 import { connectUiPersonActionClient, readUiTargetedPluginProjection } from '@happier-tests/ui-action-client';
 import {
@@ -18,24 +17,30 @@ import { QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnected
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/protocol/connect/pluginConnectedAccountAuthenticationV2';
 
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { prepareActionCompletionV1 } from '@happier-dev/protocol/actions/actionCompletion';
 import { ActionExecuteResultSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { InternalTaskMutationOutputSchema, InternalTaskReadOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { WorkflowEventsListOutputV1Schema } from '@happier-dev/protocol/actions/specs/workflowEvents';
+import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { AutomationV3RunListResponseSchema, AutomationV3RunMutationResponseSchema, AutomationV3SettingsSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { PluginEventAutomationSetupResultV1Schema } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
+import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { DelegateOutputV1Schema } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
 import { WorkflowDefinitionCreateResultV1Schema, WorkflowRunListResultV1Schema, WorkflowRunWaitResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { WorkflowTriggerListResultV1Schema, WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
+import { readEncryptedAccountWritePolicy } from '../../src/testkit/accountSettings';
 import { writeOpenCodeResponsesBoundary } from '../../src/testkit/openCodeNativeBoundary';
 import { createIsolatedFakeClaudeControlShim, FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, fakeClaudeFixturePath, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { fetchJson } from '../../src/testkit/http';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { startChannelTransportBoundary } from '../../src/testkit/providers/channelTransportBoundary';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { createSession } from '../../src/testkit/sessions';
+import { prepareRetainedEncryptedSession } from '../../src/testkit/retainedEncryptedSession';
 import { waitFor } from '../../src/testkit/timing';
 
 const dirs = createRunDirs({ runLabel: 'work-loop-dispatch-and-fleet' });
@@ -54,8 +59,98 @@ beforeAll(async () => {
   });
 }, 0);
 
+afterEach(async () => {
+  await fixture?.stopDaemons();
+});
+
 afterAll(async () => {
   try { await fixture?.stop(); } finally { await database?.stop(); }
+});
+
+it('reopens the files returned by Delegate Runs on two Machines', async () => {
+  const home = fixture;
+  if (!home) throw new Error('Dispatch fixture did not start');
+  const account = await home.createAccount('work-loop-standin-files');
+  const approval = await account.executeAsPerson('actions.policy.set', {
+    actionId: 'artifact.publish_from_file', audience: 'agent', mode: 'allowed',
+  });
+  if (!approval.ok) throw createActionExecuteFailureError(approval);
+  const start = async (label: string, original: string) => {
+    const native = await createIsolatedFakeClaudeControlShim({
+      testDir: dirs.testDir(label), scenario: 'delegate-evidence-json',
+      captureEnvironmentKeys: [], logFullStdin: false,
+    });
+    const machine = await home.enrollDaemon(account, { env: { ...features, HAPPIER_CLAUDE_PATH: native.executablePath } });
+    const { sessionId } = await home.assertKnownGoodSessionControl(account, machine, {
+      surface: 'person', permissionMode: 'default',
+    });
+    const workspacePath = join(machine.workspaceDir, 'return.md');
+    await writeFile(workspacePath, original);
+    const context = { defaultSessionId: sessionId };
+    const runId = await account.withPersonActionClient(async execute => {
+      const actionId = 'subagents.delegate.start';
+      const result = await execute(actionId, {
+        sessionId, backendTargetKeys: ['agent:claude'], permissionMode: 'default', notifyParentOnCompletion: true,
+        instructions: `Work Loop delegate: describe the file change and its check outcome. AAW_RUN_FILE_SESSION=${sessionId}`,
+      }, context);
+      if (!result.ok) throw createActionExecuteFailureError(result);
+      const completion = prepareActionCompletionV1(getActionSpec(actionId).completion, result);
+      const admitted = completion.kind === 'awaiting' ? completion.state.awaitedRuns?.[0]?.runId : undefined;
+      if (!admitted) throw new Error('Delegate did not retain the admitted Run');
+      return admitted;
+    });
+    const act = async (actionId: ActionId, input: unknown) => account.withPersonActionClient(async execute => {
+      const result = await execute(actionId, input, context);
+      if (!result.ok) throw createActionExecuteFailureError(result);
+      return result.result;
+    });
+    const readRun = async () => ExecutionRunGetResponseSchema.parse(
+      await act('execution.run.get', { sessionId, runId, includeStructured: true }),
+    );
+    let requestId: string | undefined;
+    await waitFor(async () => {
+      const { run } = await readRun();
+      if (run.status !== 'running') throw new Error(`${label} Delegate ended before asking: ${JSON.stringify(run)}`);
+      requestId = run.attention?.kind === 'user_action_required' ? run.attention.requestIds[0] : undefined;
+      return requestId !== undefined;
+    }, { context: `${label} Delegate asks a question`, timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS * 3, failFast: true });
+    expect(await act('session.user_action.answer', {
+      sessionId, requestId, answers: [{ question: 'path', answer: 'choice-1' }],
+    })).toMatchObject({ ok: true });
+    await waitFor(async () => {
+      const { run } = await readRun();
+      if (run.status === 'running') return false;
+      expect(run).toMatchObject({ status: 'succeeded' });
+      return true;
+    }, { context: `${label} Delegate returns its file`, timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS * 3, failFast: true });
+    return { machine, sessionId, runId, readRun, act, original, workspacePath };
+  };
+  const first = await start('standin-first-machine', '# First Machine original\n');
+  const second = await start('standin-second-machine', '# Second Machine original\n');
+  expect(first.machine.target.machineId).not.toBe(second.machine.target.machineId);
+  expect(first.runId).not.toBe(second.runId);
+  const readReturnedAddress = async (run: typeof first) => {
+    const reopened = await run.readRun();
+    expect(reopened).toMatchObject({ run: { status: 'succeeded' }, structuredMeta: { kind: 'delegate_output.v1' } });
+    const report = DelegateOutputV1Schema.parse(reopened.structuredMeta?.payload);
+    const address = report.workerReport?.deliverables?.find(deliverable => deliverable.kind === 'artifact');
+    expect(address).toMatchObject({ kind: 'artifact', sourcePath: 'return.md', bodyVersion: expect.any(Number) });
+    if (!address || address.bodyVersion === undefined) throw new Error('Reopened Delegate Run has no file revision');
+    return { artifactId: address.artifactId, revision: { bodyVersion: address.bodyVersion } };
+  };
+  const firstAddress = await readReturnedAddress(first);
+  const secondAddress = await readReturnedAddress(second);
+  expect(firstAddress.artifactId).not.toBe(secondAddress.artifactId);
+  for (const [run, address] of [[first, firstAddress], [second, secondAddress]] as const) {
+    await writeFile(run.workspacePath, '# Later working copy\n');
+    await run.machine.daemon.stop();
+    const reopened = ArtifactActionOutputSchemasV1['artifact.get'].parse(await run.act('artifact.get', address));
+    expect(reopened.artifact).toMatchObject({
+      body: run.original, revision: address.revision,
+      provenance: { source: { runId: run.runId, sessionId: run.sessionId,
+        machineId: run.machine.target.machineId, path: 'return.md' } },
+    });
+  }
 });
 
 it('admits a second scheduled Workflow on a one-slot Machine while the first is parked and keeps its Task claim', async () => {
@@ -103,7 +198,8 @@ it('admits a second scheduled Workflow on a one-slot Machine while the first is 
       observation: 'needs_attention', run: { id: runId, heldCount: 1, invocationAttentionRequired: true },
     });
   };
-  const { sessionId } = await createSession(fixture.server.baseUrl, account.auth.token);
+  const seedSession = await prepareRetainedEncryptedSession(fixture.server.baseUrl, account.credentials);
+  const { sessionId } = await seedSession({ path: machine.workspaceDir });
   const item = InternalTaskMutationOutputSchema.parse(await act('tasks.internal.create', {
     fields: { title: 'The item owned by the first Run' },
   }));
@@ -372,9 +468,10 @@ async function exerciseBotIntake(
     connectedServices: { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'plain' },
   }));
   if (bot.type !== 'success') throw new Error(`Bot Session did not settle (${JSON.stringify(bot)})`);
+  const seedSession = await prepareRetainedEncryptedSession(home.server.baseUrl, account.credentials);
   const [pausedEvent, freshEvent] = await Promise.all([
-    createSession(home.server.baseUrl, account.auth.token),
-    createSession(home.server.baseUrl, account.auth.token),
+    seedSession({ path: machine.workspaceDir }),
+    seedSession({ path: machine.workspaceDir }),
   ]);
   const setPause = (pausedAt: number | null) =>
     person('session.bot.set', { sessionId: bot.sessionId, bot: { kind: 'bot' }, pausedAt });
@@ -503,8 +600,10 @@ async function bindSlackToBot(
     payload: { v: 1, values: { botToken: 'xoxb-fin-test-only', appToken: 'xapp-fin-test-only' } }, metadata, now: Date.now() });
   const encryption = account.credentials.encryption;
   if (encryption?.type !== 'dataKey') throw new Error('Dispatch fixture needs Account data-key credentials');
-  const content = sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'credential', accountMode: 'e2ee',
-    material: { type: 'dataKey', machineKey: encryption.machineKey }, payload, randomBytes });
+  const content = sealQualifiedConnectedAccountContentEnvelope({
+    writePolicy: await readEncryptedAccountWritePolicy({ baseUrl: home.server.baseUrl, token: account.credentials.token }),
+    kind: 'credential', accountMode: 'e2ee', material: encryption, payload, randomBytes,
+  });
   const mutation = QualifiedConnectedAccountCredentialMutationV4Schema.parse({ ref, authenticationModeId, content,
     metadata, expectedCredentialRevision: null, directExportContract: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 });
   const imported = await fetchJson<unknown>(`${home.server.baseUrl}/v4/connect/qualified/credential`, {

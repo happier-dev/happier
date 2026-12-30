@@ -3,9 +3,7 @@ import { existsSync as defaultExistsSync, realpathSync as defaultRealpathSync } 
 import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import {
-  sanitizePackedAuthorArtifactEnv,
-} from './run-packed-author-ui-compat.mjs';
+import { sanitizePackageArtifactEnv } from '../../../../scripts/pipeline/npm/sanitize-package-artifact-env.mjs';
 
 export const PACKED_MANAGED_PROVIDER_REQUIRED_STAGE_IDS = Object.freeze([
   'candidate-artifact-integrity',
@@ -840,12 +838,17 @@ function runCli() {
     packageRoot,
     parsed,
   });
+  const env = sanitizePackageArtifactEnv(process.env);
+  if (parsed.mode === 'current-source' || parsed.mode === 'current-source-channel') {
+    const sourceRuntime = new URL('../../../cli-common/registerSourceRuntime.mjs', import.meta.url);
+    env.NODE_OPTIONS = `--import ${sourceRuntime.href}`;
+  }
   const result = spawnSync(
     invocation.command,
     invocation.args,
     {
       cwd: invocation.cwd,
-      env: sanitizePackedAuthorArtifactEnv(process.env),
+      env,
       stdio: 'inherit',
     },
   );

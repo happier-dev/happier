@@ -191,6 +191,7 @@ export async function answerClaudeNativeQuestion(params: Readonly<{
   if (!await capture()) return failed(captureReason!);
   if (!presentation && !await refresh()) return failed(captureReason!);
   const read = (): ClaudeNativeQuestionPresentation => presentation!;
+  const optionAt = (index: number) => read().options[index - read().firstOptionIndex];
   const reviewMatches = (screen: ClaudeNativeQuestionPresentation): boolean => (
     screen.kind === 'review'
     && !screen.tabs?.some((tab) => !tab.answered)
@@ -210,13 +211,17 @@ export async function answerClaudeNativeQuestion(params: Readonly<{
     const question = questions[index]!;
     const draft = screen.freeformIndex === null ? null : screen.options[screen.freeformIndex]!;
     const draftText = !draft || isFreeformPlaceholder(draft.label) ? '' : draft.label;
-    if (screen.options.slice(0, question.choices.length).some((option, optionIndex) => option.checked === true && !target.selected.includes(optionIndex))) return 'local_selection_conflict';
+    if (screen.options.some((option, visibleIndex) => {
+      const optionIndex = screen.firstOptionIndex + visibleIndex;
+      return optionIndex < question.choices.length && option.checked === true && !target.selected.includes(optionIndex);
+    })) return 'local_selection_conflict';
     return draftText && !draftMatches(index, draftText, target.freeform[0] ?? '') ? 'local_freeform_conflict' : null;
   };
-  const focusedRow = (): number => read().advance?.focused ? read().options.length : read().options.findIndex((option) => option.focused);
+  const focusedRow = (): number => read().advance?.focused ? read().optionCount
+    : read().firstOptionIndex + read().options.findIndex((option) => option.focused);
   const moveTo = async (target: number, index: number): Promise<boolean> => {
-    // The bound is the exact visible row count, including the advance control.
-    const steps = read().options.length + Number(read().advance !== null);
+    // The native list has this many rows, including any rows behind the viewport.
+    const steps = read().optionCount + Number(read().advance !== null);
     for (let step = 0; step <= steps; step += 1) {
       if (read().kind !== 'question' || questionIndex !== index) { captureReason = 'native_question_navigation_changed'; return false; }
       const reason = conflict(index);
@@ -236,6 +241,9 @@ export async function answerClaudeNativeQuestion(params: Readonly<{
     if (read().kind !== 'question' || questionIndex !== questions.length - 1) return failed('native_question_navigation_stalled');
   }
   for (let index = questionIndex; index > 0; index -= 1) {
+    // On the free-text and advance rows Shift+Tab moves the cursor up instead of changing the page.
+    const lastChoice = questions[index]!.choices.length - 1;
+    if (focusedRow() > lastChoice && !await moveTo(lastChoice, index)) return failed(captureReason!);
     if (!await send('ShiftTab') || !await refresh(() => questionIndex === index - 1, 'native_question_navigation_stalled')) return failed(captureReason!);
     if (read().kind !== 'question' || questionIndex !== index - 1) return failed('native_question_navigation_stalled');
   }
@@ -260,36 +268,40 @@ export async function answerClaudeNativeQuestion(params: Readonly<{
     if (reason) return failed(reason);
     const question = questions[index]!;
     const target = desired[index]!;
+    // Keep the existing check for local choices and free text before editing a folded page.
+    if (screen.optionCount !== screen.options.length
+        && (!await moveTo(0, index) || !await moveTo(screen.optionCount - 1, index))) return failed(captureReason!);
     for (const optionIndex of target.selected) {
-      if (read().options[optionIndex]!.checked === true) continue;
+      if (optionAt(optionIndex)?.checked === true) continue;
       if (!await moveTo(optionIndex, index)) return failed(captureReason!);
+      if (optionAt(optionIndex)?.checked === true) continue;
       const before = read();
       if (!await send('Enter')) return failed(captureReason!);
       if (question.selection !== 'multiple' && questions.length === 1) { submitted = true; break; }
-      if (!await refresh(() => question.selection === 'multiple' ? read().options[optionIndex]?.checked === true
+      if (!await refresh(() => question.selection === 'multiple' ? optionAt(optionIndex)?.checked === true
         : !deepEqual(read(), before), 'native_selection_not_applied')) return failed(captureReason!);
       if (question.selection !== 'multiple') break;
-      if (read().options[optionIndex]?.checked !== true) return failed('native_selection_not_applied');
+      if (optionAt(optionIndex)?.checked !== true) return failed('native_selection_not_applied');
     }
     if (submitted) continue;
     if (target.freeform.length > 0) {
       const freeformIndex = question.choices.length;
       if (!await moveTo(freeformIndex, index)) return failed(captureReason!);
       const freeformText = target.freeform[0]!;
-      if (!draftMatches(index, read().options[freeformIndex]!.label, freeformText)) {
+      if (!draftMatches(index, optionAt(freeformIndex)!.label, freeformText)) {
         if (!await send({ text: freeformText })) return failed(captureReason!);
         ownDrafts.set(index, freeformText);
         if (!await refresh(() => questionIndex === index
-          && draftMatches(index, read().options[freeformIndex]?.label ?? '', freeformText), 'native_freeform_not_applied')) return failed(captureReason!);
-        if (questionIndex !== index || conflict(index) || !draftMatches(index, read().options[freeformIndex]?.label ?? '', freeformText)) return failed('native_freeform_not_applied');
+          && draftMatches(index, optionAt(freeformIndex)?.label ?? '', freeformText), 'native_freeform_not_applied')) return failed(captureReason!);
+        if (questionIndex !== index || conflict(index) || !draftMatches(index, optionAt(freeformIndex)?.label ?? '', freeformText)) return failed('native_freeform_not_applied');
       }
-      if (question.selection !== 'multiple' || read().options[freeformIndex]!.checked !== true) {
+      if (question.selection !== 'multiple' || optionAt(freeformIndex)?.checked !== true) {
         const before = read();
         if (!await send('Enter')) return failed(captureReason!);
         if (question.selection !== 'multiple' && questions.length === 1) { submitted = true; continue; }
-        if (!await refresh(() => question.selection === 'multiple' ? read().options[freeformIndex]?.checked === true
+        if (!await refresh(() => question.selection === 'multiple' ? optionAt(freeformIndex)?.checked === true
           : !deepEqual(read(), before), 'native_selection_not_applied')) return failed(captureReason!);
-        if (question.selection === 'multiple' && read().options[freeformIndex]?.checked !== true) return failed('native_selection_not_applied');
+        if (question.selection === 'multiple' && optionAt(freeformIndex)?.checked !== true) return failed('native_selection_not_applied');
       }
     }
     if (question.selection === 'multiple' || read().kind === 'question' && questionIndex === index) {

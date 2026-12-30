@@ -92,10 +92,13 @@ export function useAgentInputCommandMenu(
     input.kindTabs !== undefined && input.kindTabs.length > 1
       ? input.kindTabs
       : null;
-  const triggerStart = activeWordRange?.start ?? null;
+  const triggerStart = activeTriggerKey === null ? null : activeWordRange?.start ?? null;
   const [kindTabState, setKindTabState] = React.useState<
     Readonly<{ trigger: number | null; kind: ComposerSuggestionKindId | null }>
   >({ trigger: null, kind: null });
+  if (kindTabState.kind !== null && kindTabState.trigger !== triggerStart) {
+    setKindTabState({ trigger: null, kind: null });
+  }
   const kindTab =
     kindTabs !== null &&
     kindTabState.trigger === triggerStart &&
@@ -170,33 +173,33 @@ export function useAgentInputCommandMenu(
   const onSelectIndexFromMenu = React.useCallback(
     (index: number) => {
       if (shown !== null) {
-        const row = shown[index >= 0 ? index : 0];
-        if (row && !shownSelectionPending && row.suggestion.disabled !== true)
+        const row = shown[index];
+        if (row && row.suggestion.disabled !== true)
           handleSuggestionSelect(row.index);
         return;
       }
       if (includePromptPicker && index === suggestions.length) {
         setDismissedTriggerKey(activeTriggerKey);
         input.onOpenPromptPicker?.();
-      } else if (
-        !shownSelectionPending &&
-        suggestions[index >= 0 ? index : 0]?.disabled !== true
-      )
-        handleSuggestionSelect(index >= 0 ? index : 0);
+      } else if (suggestions[index] && suggestions[index]?.disabled !== true) {
+        handleSuggestionSelect(index);
+      }
     },
     [
       activeTriggerKey,
       handleSuggestionSelect,
       includePromptPicker,
       input.onOpenPromptPicker,
-      shownSelectionPending,
       shown,
       suggestions,
     ],
   );
   const onSelectFromMenu = React.useCallback(
-    () => onSelectIndexFromMenu(selectedIndex),
-    [onSelectIndexFromMenu, selectedIndex],
+    () => {
+      if (shownSelectionPending && !(includePromptPicker && selectedIndex === suggestions.length)) return;
+      onSelectIndexFromMenu(selectedIndex < 0 && suggestions.length > 0 ? 0 : selectedIndex);
+    },
+    [includePromptPicker, onSelectIndexFromMenu, selectedIndex, shownSelectionPending, suggestions.length],
   );
 
   const onCloseMenu = React.useCallback(() => {

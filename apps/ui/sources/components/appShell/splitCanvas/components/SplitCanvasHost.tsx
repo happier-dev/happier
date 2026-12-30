@@ -81,8 +81,10 @@ type RenderLeaf<TLeafPayload> = (input: Readonly<{
 type SplitCanvasContentProps<TLeafPayload> =
     | Readonly<{ renderLeaf: RenderLeaf<TLeafPayload>; renderLeafHeader?: undefined; retainedLeafContents?: undefined }>
     | Readonly<{ renderLeaf?: undefined; renderLeafHeader: RenderLeaf<TLeafPayload>; retainedLeafContents: readonly SplitCanvasRetainedLeafContent[] }>;
+type SplitMeasurement = Readonly<{ availableSizePx: number; minimumExistingSizePx: number }>;
+
 export type SplitCanvasHostControls = Readonly<{
-    readSplitMeasurement: (leafId: string, direction: SplitCanvasDirection) => Readonly<{ availableSizePx: number; minimumExistingSizePx: number }> | null;
+    readSplitMeasurement: (leafId: string, direction: SplitCanvasDirection) => SplitMeasurement | null;
     resizeSplit: (splitId: string, ratio: number) => boolean;
 }>;
 
@@ -142,7 +144,7 @@ function splitNodeSizing<TLeafPayload>(
     const hasMeasuredMinimums = firstMinimum !== null && secondMinimum !== null && availableSizePx > 0;
     const minimumsFit = hasMeasuredMinimums && minimumFirstSizePx + minimumSecondSizePx <= availableSizePx;
     return {
-        containerAxisSizePx, availableSizePx, minimumFirstSizePx, minimumSecondSizePx, hasMeasuredMinimums,
+        containerAxisSizePx, availableSizePx, minimumFirstSizePx, minimumSecondSizePx, hasMeasuredMinimums, minimumsFit,
         minRatio: minimumsFit ? minimumFirstSizePx / availableSizePx : 0.2,
         maxRatio: minimumsFit ? 1 - minimumSecondSizePx / availableSizePx : 0.8,
     };
@@ -180,6 +182,7 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
         availableSizePx?: number;
         minimumExistingSizePx?: number;
     }>) => void;
+    onFocusedSplitRightMeasurement?: (leafId: string | null, measurement: SplitMeasurement | null) => void;
     entityDrop?: SplitCanvasEntityDrop;
     keyboardEnabled?: boolean;
     controlsRef?: React.MutableRefObject<SplitCanvasHostControls | null>;
@@ -308,17 +311,16 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
         props.controlsRef.current = controls;
         return () => { if (props.controlsRef?.current === controls) props.controlsRef.current = null; };
     }, [props.controlsRef, readSplitMeasurement]);
+    const { focusedLeafId } = props.state;
+    const { onFocusedSplitRightMeasurement } = props;
+    React.useLayoutEffect(() => {
+        onFocusedSplitRightMeasurement?.(focusedLeafId, focusedLeafId ? readSplitMeasurement(focusedLeafId, 'right') : null);
+    }, [focusedLeafId, onFocusedSplitRightMeasurement, readSplitMeasurement]);
+
     const handleSplitRequest = React.useCallback((leafId: string, direction: SplitCanvasDirection) => {
         const measurement = readSplitMeasurement(leafId, direction);
         props.onRequestSplitLeaf?.({ leafId, direction, ...(measurement ?? {}) });
     }, [props.onRequestSplitLeaf, readSplitMeasurement]);
-
-    useSplitCanvasKeyboard({
-        enabled: keyboardEnabled,
-        state: props.state,
-        dispatch: props.dispatch,
-        onSplit: props.onRequestSplitLeaf ? handleSplitRequest : undefined,
-    });
 
     // An edge is offered only where the pane can really split: the pane keeps its minimum and the
     // new pane gets one too (every pane here sizes by the same leaf minimum). Below that the whole
@@ -449,6 +451,14 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
             resolveRatio: (node, size) => resolveSplitRatio(liveRatios[node.id] ?? node.ratio, splitNodeSizing(node, size, props.getLeafMinimumSizePx, dividerSizePx, subtreeMinimums)),
         });
     }, [dividerSizePx, hasLiveRatios, hostSize?.height, hostSize?.width, liveRatios, normalLeafRects, props.getLeafMinimumSizePx, props.state.root, subtreeMinimums]);
+    useSplitCanvasKeyboard({
+        enabled: keyboardEnabled,
+        state: props.state,
+        geometry: hostSize ? { rects: leafRects, dividerSizePx } : undefined,
+        dispatch: props.dispatch,
+        onSplit: props.onRequestSplitLeaf ? handleSplitRequest : undefined,
+    });
+
     const leafRectsById = React.useMemo(() => new Map(leafRects.map((rect) => [rect.leafId, rect])), [leafRects]);
 
     if (!props.state.root) return null;
@@ -738,11 +748,11 @@ const SplitCanvasRetainedBranch = React.memo(<TLeafPayload,>(props: Readonly<{
     }
 
     return (
-        <RetainedPanelSurface isActive={props.isActive} mode={props.mode} suspendWhenHidden>
-            <View testID={props.testID} style={props.containerStyle}>
+        <View testID={props.testID} style={props.isActive ? props.containerStyle : [props.containerStyle, { display: 'none' }]}>
+            <RetainedPanelSurface isActive={props.isActive} mode={props.mode} suspendWhenHidden>
                 {renderedSubtreeRef.current}
-            </View>
-        </RetainedPanelSurface>
+            </RetainedPanelSurface>
+        </View>
     );
 }) as <TLeafPayload>(props: Readonly<{
     node: SplitCanvasNode<TLeafPayload>;
@@ -773,14 +783,16 @@ const SplitNodeRenderer = React.memo(function SplitNodeRendererInner<TLeafPayloa
     const firstVisible = !props.maximizedLeafId || splitCanvasSubtreeContainsLeaf(props.node.first, props.maximizedLeafId);
     const secondVisible = !props.maximizedLeafId || splitCanvasSubtreeContainsLeaf(props.node.second, props.maximizedLeafId);
     const {
-        containerAxisSizePx, availableSizePx, minimumFirstSizePx, minimumSecondSizePx, hasMeasuredMinimums, minRatio, maxRatio,
+        containerAxisSizePx, availableSizePx, minimumFirstSizePx, minimumSecondSizePx, hasMeasuredMinimums, minimumsFit, minRatio, maxRatio,
     } = splitNodeSizing(props.node, containerSize, props.getLeafMinimumSizePx, props.dividerSizePx, props.subtreeMinimums);
-    const effectiveRatio = resolveSplitRatio(dragRatio ?? props.node.ratio, { minRatio, maxRatio });
+    const canResize = !hasMeasuredMinimums || minimumsFit;
+    const previewRatio = canResize ? dragRatio : null;
+    const effectiveRatio = resolveSplitRatio(previewRatio ?? props.node.ratio, { minRatio, maxRatio });
     const inverseRatio = roundRatio(1 - effectiveRatio);
     React.useLayoutEffect(() => {
-        props.publishLiveRatio(props.node.id, dragRatio === null ? null : effectiveRatio);
+        props.publishLiveRatio(props.node.id, previewRatio === null ? null : effectiveRatio);
         return () => props.publishLiveRatio(props.node.id, null);
-    }, [dragRatio, effectiveRatio, props.node.id, props.publishLiveRatio]);
+    }, [previewRatio, effectiveRatio, props.node.id, props.publishLiveRatio]);
 
     const handleLayout = React.useCallback((event: any) => {
         const width = event?.nativeEvent?.layout?.width;
@@ -805,18 +817,19 @@ const SplitNodeRenderer = React.memo(function SplitNodeRendererInner<TLeafPayloa
 
     const handleCommitRatio = React.useCallback((ratio: number) => {
         setDragRatio(null);
+        if (!canResize) return;
         props.dispatch({
             type: 'setSplitRatio',
             splitId: props.node.id,
             ratio,
             ...(hasMeasuredMinimums ? { availableSizePx, minimumFirstSizePx, minimumSecondSizePx } : {}),
         });
-    }, [availableSizePx, hasMeasuredMinimums, minimumFirstSizePx, minimumSecondSizePx, props.dispatch, props.node.id]);
+    }, [availableSizePx, canResize, hasMeasuredMinimums, minimumFirstSizePx, minimumSecondSizePx, props.dispatch, props.node.id]);
     React.useLayoutEffect(() => props.registerResize(props.node.id, (ratio) => {
-        if (props.maximizedLeafId || !hasMeasuredMinimums || minimumFirstSizePx + minimumSecondSizePx > availableSizePx) return false;
+        if (props.maximizedLeafId || !minimumsFit) return false;
         handleCommitRatio(ratio);
         return true;
-    }), [availableSizePx, handleCommitRatio, hasMeasuredMinimums, minimumFirstSizePx, minimumSecondSizePx, props.maximizedLeafId, props.node.id, props.registerResize]);
+    }), [handleCommitRatio, minimumsFit, props.maximizedLeafId, props.node.id, props.registerResize]);
 
 
     const firstContainerStyle = React.useMemo(() => ({ flex: effectiveRatio, minWidth: 0 as const, minHeight: 0 as const }), [effectiveRatio]);
@@ -851,7 +864,7 @@ const SplitNodeRenderer = React.memo(function SplitNodeRendererInner<TLeafPayloa
                     ratio={effectiveRatio}
                     minRatio={minRatio}
                     maxRatio={maxRatio}
-                    onDragRatio={handleDragRatio}
+                    onDragRatio={canResize ? handleDragRatio : undefined}
                     onCommitRatio={handleCommitRatio}
                 />
             ) : null}

@@ -63,30 +63,21 @@ export function resolvePersonalHomeSqliteDatabasePath(params: Readonly<{
   const platform = params.platform ?? process.platform;
   const api = platform === 'win32' ? win32 : posix;
   const databaseUrl = String(env.DATABASE_URL ?? '').trim();
-  const rawPath = databaseUrl.startsWith('file:') ? readFileUrlPath(databaseUrl, platform) : '';
   if (databaseUrl && !databaseUrl.startsWith('file:')) {
     throw new Error('Personal Home requires a local SQLite DATABASE_URL');
   }
+  const rawPath = resolveSqliteDatabaseFilePath(databaseUrl, platform);
   return api.resolve(rawPath || api.join(params.dataDir, 'happier-server-light.sqlite'));
 }
 
-function readFileUrlPath(databaseUrl: string, platform: NodeJS.Platform): string {
-  const withoutQuery = databaseUrl.replace(/[?#].*$/u, '');
-  try {
-    const value = withoutQuery.slice('file:'.length);
-    if (platform === 'win32' && /^[A-Za-z]:[\\/]/u.test(value)) { try { return decodeURIComponent(value); } catch { return value; } }
-    const relative = value && !value.startsWith('/') && !value.startsWith('//') && !/^[A-Za-z]:[\\/]/u.test(value);
-    if (relative) return value;
-    const parsed = new URL(databaseUrl);
-    if (parsed.protocol !== 'file:') return '';
-    return fileURLToPath(parsed);
-  } catch {
-    const value = withoutQuery.slice('file:'.length);
-    if (!value) return '';
-    if (platform === 'win32' && /^\/+[A-Za-z]:[\\/]/u.test(value)) return value.replace(/^\/+/u, '');
-    if (value.startsWith('//')) return value.replace(/^\/+/u, '/');
-    return value;
-  }
+/** The serving adapter treats `file:` paths as literal and decodes `file://` URLs. */
+export function resolveSqliteDatabaseFilePath(databaseUrl: string, platform = process.platform): string {
+  const queryAt = databaseUrl.indexOf('?');
+  const location = queryAt < 0 ? databaseUrl : databaseUrl.slice(0, queryAt);
+  if (!location.startsWith('file:')) return '';
+  return location.startsWith('file://')
+    ? fileURLToPath(location, { windows: platform === 'win32' })
+    : location.slice('file:'.length);
 }
 
 /**

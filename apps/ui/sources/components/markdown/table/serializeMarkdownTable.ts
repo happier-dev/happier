@@ -277,7 +277,7 @@ export function serializeMarkdownTableHtml(table: Table): Readonly<{ text: strin
             headerPlain[c] = raw;
             headerHtml += `<th scope="col"${alignAttrs[c]!}>${escapeHtml(raw)}</th>`;
         } else {
-            const spans = parseMarkdownSpans(raw, true);
+            const spans = parseMarkdownSpans(raw, false);
             headerPlain[c] = plainCellText(spans);
             headerHtml += `<th scope="col"${alignAttrs[c]!}>${renderHtmlCell(spans)}</th>`;
         }

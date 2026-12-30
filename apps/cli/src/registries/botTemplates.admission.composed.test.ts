@@ -108,7 +108,8 @@ it.each(['happier-npm', 'happier-catalog'] as const)('admits private %s template
     manifestDigest: `sha256:${createHash('sha256').update(JSON.stringify(manifest)).digest('hex')}` });
   // The catalog boundary supplies real generated metadata; archive staging independently admits its bytes.
   const listing = { pluginId: manifest.id, publisher: { id: 'acme', displayName: 'Acme' }, display: discovery.display,
-    distribution: { kind: 'npm', registryOrigin: 'https://registry.example.test', packageName: '@acme/garden', version: '1.0.0', integrity: sriSha512(bytes) },
+    distribution: { kind: 'npm', registryOrigin: 'https://registry.example.test', packageName: '@acme/garden', version: '1.0.0', integrity: sriSha512(bytes),
+      registryProfileId: 'publisher-profile' },
     manifestDigest: discovery.manifestDigest, compatibility: { platforms: [] }, summary: discovery.summary,
     review: { status: 'unreviewed', reviewedAt: null }, categories: [], media: [], updatePolicy: 'allowed', links: {} };
   const source: RegistrySourceDescriptorV1 = { id: format === 'happier-catalog'

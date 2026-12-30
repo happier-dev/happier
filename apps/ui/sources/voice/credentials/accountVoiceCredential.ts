@@ -56,6 +56,12 @@ export type AccountVoiceCredentialStatus = Readonly<{
   savedSecret?: SavedSecretReferenceResolution;
 }>;
 
+/** Selecting one's own Saved Secret is its approval; another person's keeps one. */
+export function projectVoiceCredentialAccessReviewRequirement(
+  savedSecret: SavedSecretReferenceResolution | null | undefined,
+): 'linked' | 'approval_required' {
+  return savedSecret?.kind === 'personal' || savedSecret?.entry?.relationship === 'owner' ? 'linked' : 'approval_required';
+}
 
 export type AccountVoiceCredentialSourceSelectionResolution = ReturnType<
   typeof resolveAccountSettingsVoiceCredentialSource
@@ -117,6 +123,21 @@ export function resolveAccountVoiceCredentialSourceSelection(params: Readonly<{
       params.credentialSlotId,
     ),
   });
+}
+
+export function resolveConversationCredentialSourceKind(
+  entry: VoiceProviderRegistryEntry | null,
+  settings: Pick<Settings, 'voiceSettingsV1' | 'secrets'>,
+  connectedPurposes: ConnectedPurposeCatalogV1 | null,
+) {
+  if (entry?.kind !== 'voice.conversation-provider.v1' || entry.declaration?.kind !== 'conversation') return null;
+  const credentials = entry.declaration.credentials;
+  if (!credentials || !connectedPurposes) return null;
+  const contribution = { pluginId: entry.pluginId, localId: entry.declaration.id };
+  return resolveAccountVoiceCredentialSourceSelection({
+    settings, connectedPurposes, contribution, credentialSlotId: credentials.slot.id,
+    purpose: { consumer: contribution, purpose: credentials.slot.purpose },
+  }).selection.kind;
 }
 
 /** Current references for the provider entries a surface actually consumes. */
@@ -368,7 +389,7 @@ export async function replaceScopedAccountVoiceCredential(params: Readonly<{
     replacement: params.replacement,
     expectedSettingsVersion: params.expectedSettingsVersion,
     mutate: ({ rawSettings, catalogs }, replacement) => ({
-      settings: applyAccountSettingsSavedSecretMutation(rawSettings, replacement, catalogs).settings,
+      settings: applyAccountSettingsSavedSecretMutation(rawSettings, replacement).settings,
       catalogs,
     }),
     ...(params.onApprovalSucceeded ? { onApprovalSucceeded: receipt => params.onApprovalSucceeded!(applied(receipt.settingsVersion)) } : {}),
@@ -716,7 +737,6 @@ export function removeAccountVoiceCredential(params: Readonly<{
 }>): Readonly<{
   settings: Settings;
   accountSettings: Record<string, unknown>;
-  deletedSecret: boolean;
 }> {
   const { voice: _runtimeVoiceProjection, ...accountSettings } = params.settings;
   const result = applyAccountSettingsSavedSecretMutation(accountSettings, {
@@ -729,12 +749,8 @@ export function removeAccountVoiceCredential(params: Readonly<{
     expectedSecretId: params.expectedSecretId,
     expectedSecretUpdatedAt: params.expectedSecretUpdatedAt,
   });
-  const settings = settingsParse(result.settings);
   return {
     accountSettings: { ...result.settings },
-    deletedSecret: !settings.secrets.some(
-      (candidate) => candidate.id === params.expectedSecretId,
-    ),
-    settings,
+    settings: settingsParse(result.settings),
   };
 }

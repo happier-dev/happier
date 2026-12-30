@@ -148,11 +148,11 @@ const PictureCaption = React.memo(function PictureCaption(
   const { theme } = useUnistyles();
   const { hasUnread } = useReleaseNotesUnread();
   // The chip announces only an unread release; once read it is the credit alone.
-  const version = hasUnread ? props.version : null;
+  const { openWhatsNew, canOpenWhatsNew } = useReleaseNotesLauncher();
+  const version = hasUnread && canOpenWhatsNew ? props.version : null;
   const phone = useDeviceType() === 'phone';
   const [open, setOpen] = React.useState(false);
   const close = React.useCallback(() => setOpen(false), []);
-  const { openWhatsNew } = useReleaseNotesLauncher();
   const whatsNew = React.useCallback(() => {
     setOpen(false);
     openWhatsNew();
@@ -162,7 +162,7 @@ const PictureCaption = React.memo(function PictureCaption(
     onBackdrop();
   }, [onBackdrop]);
   const card = (
-    <PictureCaptionCard picture={picture} version={props.version} onWhatsNew={whatsNew} onBackdrop={backdrop} />
+    <PictureCaptionCard picture={picture} version={canOpenWhatsNew ? props.version : null} onWhatsNew={whatsNew} onBackdrop={backdrop} />
   );
   const title = pictureTitle(picture);
   const name = `${title}, ${picture.credit.author}`;

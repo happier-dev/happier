@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import type { AutomationScheduleKind } from "./automationTypes";
 import { CronExpressionParser } from "cron-parser";
+import { resolveAutomationCronTimezone } from "@happier-dev/protocol/automations/automationSchedule";
 
 const recurringScheduleKinds = ["cron", "interval"] as const satisfies readonly AutomationScheduleKind[];
 const pendingOneTimeSchedule = { scheduleKind: "once", remainingOccurrences: 1 } as const;
@@ -84,6 +85,15 @@ export function computeNextDueAtForAutomation(params: {
     return createAutomationCronOccurrences(params.scheduleExpr, params.timezone, params.now)?.() ?? null;
 }
 
+export function parseAutomationCronExpression(scheduleExpr: string, timezone?: string | null, now?: Date) {
+    const expr = scheduleExpr.trim();
+    return CronExpressionParser.parse(expr, {
+        currentDate: now,
+        tz: resolveAutomationCronTimezone(timezone),
+        hashSeed: expr,
+    });
+}
+
 /** One parsed schedule advances across calendar and daylight-saving transitions. */
 export function createAutomationCronOccurrences(
     scheduleExpr: string | null, timezone: string | null | undefined, now: Date,
@@ -91,10 +101,7 @@ export function createAutomationCronOccurrences(
     const expr = typeof scheduleExpr === "string" ? scheduleExpr.trim() : "";
     if (!expr) return null;
     try {
-        const cron = CronExpressionParser.parse(expr, {
-            currentDate: now,
-            tz: typeof timezone === "string" && timezone.trim().length > 0 ? timezone.trim() : "UTC",
-        });
+        const cron = parseAutomationCronExpression(expr, timezone, now);
         return () => {
             try {
                 return cron.next().toDate();

@@ -97,18 +97,20 @@ export function SessionsLibraryFolderGlyph() {
 }
 
 /** Status: the row's mark while it works, needs you or failed, then its bucket's one label (Needs you, Working, Finished, Idle, Offline); Updated already says when. */
-export function SessionsLibraryStatus({
-  session,
-  testID,
-}: Readonly<{ session: SessionListRenderableSession; testID: string }>) {
-  const { status } = useSessionsLibraryWorkStatus(session);
+export function SessionsLibraryStatus(props: Readonly<{ session: SessionListRenderableSession } & (
+  | { labelOnly: true }
+  | { labelOnly?: false; testID: string }
+)>) {
+  const { status } = useSessionsLibraryWorkStatus(props.session);
+  const label = <CollectionCellText>{describeWorkStatusBucket(status.bucket)}</CollectionCellText>;
+  if (props.labelOnly === true) return label;
   return (
     <View style={styles.status}>
       <WorkStatusRowMark
         status={status}
-        testIDSuffix={testID}
+        testIDSuffix={props.testID}
       />
-      <CollectionCellText>{describeWorkStatusBucket(status.bucket)}</CollectionCellText>
+      {label}
     </View>
   );
 }

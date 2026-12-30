@@ -26,6 +26,7 @@ export async function showKeyboardShortcutCapturePrompt(
                 onResolve: settle,
             },
             onRequestClose: () => settle(null),
+            onHostUnmount: () => settle(null),
             closeOnBackdrop: true,
         });
     });

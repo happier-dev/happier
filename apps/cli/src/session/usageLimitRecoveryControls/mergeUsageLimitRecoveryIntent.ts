@@ -1,5 +1,7 @@
+import { deterministicStringify } from '@/utils/deterministicJson';
 import { SessionUsageLimitRecoveryV1Schema, isPendingUsageLimitRecoveryStatus } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import type { SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
+import { readUsageLimitIssueFailureAtMs } from './readUsageLimitIssueFailureAtMs';
 
 type UsageLimitRecoveryIdentity = Pick<
     SessionUsageLimitRecoveryV1,
@@ -38,7 +40,18 @@ export function mergeUsageLimitRecoveryIntent(
     const left = parsedCurrent.data;
     const right = parsedCandidate.data;
     if (!hasSameUsageLimitRecoveryIdentity(left, right)) {
-        return right.armedAtMs > left.armedAtMs ? right : left;
+        if (right.armedAtMs !== left.armedAtMs) return right.armedAtMs > left.armedAtMs ? right : left;
+        // A continued turn can refuse on the next pool member within the same retry window.
+        if (left.runtimeAuthRecoveryAttemptId && right.runtimeAuthRecoveryAttemptId
+            && left.selectedAuth.kind === 'group' && right.selectedAuth.kind === 'group'
+            && left.selectedAuth.serviceId === right.selectedAuth.serviceId
+            && left.selectedAuth.groupId === right.selectedAuth.groupId) {
+            const previousFailureAt = readUsageLimitIssueFailureAtMs(left.issueFingerprint);
+            const candidateFailureAt = readUsageLimitIssueFailureAtMs(right.issueFingerprint);
+            if (previousFailureAt !== undefined && candidateFailureAt !== undefined
+                && candidateFailureAt > previousFailureAt) return right;
+        }
+        return left;
     }
     const selected = compareUsageLimitRecoveryIntents(left, right) >= 0 ? left : right;
     return {
@@ -53,16 +66,26 @@ export function mergeUsageLimitRecoveryIntent(
     };
 }
 
+/** Whether nothing changed since the answer was authored. */
+export function matchesUsageLimitRecoveryPredecessor(
+    current: SessionUsageLimitRecoveryV1,
+    previousFingerprint: string,
+): boolean {
+    return deterministicStringify(current) === previousFingerprint;
+}
+
 /**
  * Arrival-time merge for an already allocated recovery lifecycle. A distinct
  * lifecycle may replace durable current state only when its creation epoch is
- * strictly newer; equal epochs are ambiguous and retain current fail-closed.
+ * strictly newer, or when the same pool's retry window has a newer refusal.
  */
 export function mergeUsageLimitRecoverySchedule(
     current: SessionUsageLimitRecoveryV1 | null,
     incoming: SessionUsageLimitRecoveryV1,
+    previousFingerprint?: string,
 ): SessionUsageLimitRecoveryV1 {
     if (!current) return incoming;
+    if (previousFingerprint !== undefined && matchesUsageLimitRecoveryPredecessor(current, previousFingerprint)) return incoming;
     return mergeUsageLimitRecoveryIntent(current, incoming) ?? current;
 }
 

@@ -29,7 +29,7 @@ export const DeploymentTargetLinkMetadataV1Schema = lazyZodSchema(() => z.strict
   members: z.array(DeploymentTargetLinkMemberV1Schema),
   machineId: z.optional(DeploymentIdentifierV1Schema), installationId: z.optional(DeploymentIdentifierV1Schema),
   activeDeploymentId: z.optional(DeploymentIdentifierV1Schema), predecessorTargetLinkId: z.optional(DeploymentIdentifierV1Schema),
-  createdByAccountId: DeploymentIdentifierV1Schema,
+  createdByAccountId: z.nullable(DeploymentIdentifierV1Schema),
   createdAtMs: DeploymentTimestampV1Schema, updatedAtMs: DeploymentTimestampV1Schema,
   deletedAtMs: z.optional(DeploymentTimestampV1Schema), detachedAtMs: z.optional(DeploymentTimestampV1Schema),
 }).check(z.refine(link => new Set(link.machines).size === link.machines.length
@@ -37,7 +37,7 @@ export const DeploymentTargetLinkMetadataV1Schema = lazyZodSchema(() => z.strict
   && link.members.every((member, index) => member.machineId === link.machines[index]),
   { message: 'Runtime membership must project one ordered unique relation.' }),
   z.refine(link => link.source.kind === 'host'
-    ? link.role === 'runtime' && link.targetKind === 'ownServer' && (link.deletedAtMs !== undefined || link.machines.length > 0)
+    ? link.role === 'runtime' && link.targetKind === 'ownServer'
       && link.machineId === undefined && link.installationId === undefined
     : link.machines.length === 0 && link.members.length === 0
       && (link.machineId === undefined) === (link.installationId === undefined),

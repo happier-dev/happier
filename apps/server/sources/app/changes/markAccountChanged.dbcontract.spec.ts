@@ -1,14 +1,16 @@
 import { randomUUID } from "node:crypto";
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { buildConnectedServicesAccountChangeV1, readConnectedServicesAccountChangeV1, readSessionFollowSourceChangedV1, readSessionFollowReceiverAvailabilityChangedV1, readSessionTranscriptRevisedV1, SessionDeletedChangeHintV1Schema } from '@happier-dev/protocol/changes';
+import { buildConnectedServicesAccountChangeV1, readConnectedServicesAccountChangeV1, readSessionFollowSourceChangedV1, readSessionFollowReceiverAvailabilityChangedV1, readSessionRetainedTranscriptRevisionTargetV1, readSessionTranscriptRevisedV1, readSessionUpdatedMessageChangeHintV1, SessionDeletedChangeHintV1Schema } from '@happier-dev/protocol/changes';
 
+import { initEncrypt } from '@/modules/encrypt';
 import { db, initDbMysql, initDbPostgres } from "@/storage/db";
 import { sourceKeyForSessionFollowSourceV1 } from '@/app/session/follow/sessionFollowSourceIdentity';
 import { inTx, transactionResult, type Tx } from "@/storage/inTx";
 import { eventRouter } from "@/app/events/connectionEventRouter";
 import { markAccountChanged, markAccountsChanged, markSessionAccountsChanged, markAccountProjectionChanges } from "./markAccountChanged";
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
+import { assertAccountSelfChangeCatchUp } from './accountSelfChangeCatchUp.testkit';
 import { recordConnectedServiceAccountProfileChange } from '@/app/api/routes/connect/connectedServicesAccountProfileChange';
 import { markDiscussionPrivateReaderChangedInTx } from '@/app/discussions/changes';
 import { markSessionOrganizationChanged } from '@/app/session/organization/changes';
@@ -51,6 +53,7 @@ describe("AccountChange coalescing database contract", () => {
 
     afterEach(async () => {
         eventRouter.clearIo();
+        vi.unstubAllEnvs();
         await db.session.deleteMany({ where: { account: { publicKey: { startsWith: publicKeyPrefix } } } });
         await db.artifact.deleteMany({ where: { account: { publicKey: { startsWith: publicKeyPrefix } } } });
         await db.account.deleteMany({
@@ -60,6 +63,18 @@ describe("AccountChange coalescing database contract", () => {
 
     afterAll(async () => {
         if (dbConnected) await db.$disconnect();
+    });
+
+    it('catches up a name edit across repeated settings saves', async () => {
+        vi.stubEnv('HANDY_MASTER_SECRET', 'account-change-catch-up-db-contract');
+        await initEncrypt();
+        const account = await db.account.create({ data: {
+            publicKey: `${publicKeyPrefix}${randomUUID()}`,
+            encryptionMode: 'plain', settingsVersion: 1, settings: JSON.stringify({ t: 'plain', v: {} }),
+        } });
+        await assertAccountSelfChangeCatchUp(account.id, provider === 'postgres'
+            ? () => statements.filter(({ query }) => /\b(?:FROM|INTO)\s+(?:"public"\.)?"AccountChange"/i.test(query)).length
+            : undefined);
     });
 
     it.skipIf(provider !== 'postgres')('publishes Session projection proofs and generic invalidations in one statement each', async () => {
@@ -337,18 +352,36 @@ describe("AccountChange coalescing database contract", () => {
         const point = (hint: unknown) => inTx(tx => markAccountChanged(tx, {
             accountId: account.id, kind: 'session', entityId: session.id, hint,
         }));
-        await point({ lastMessageSeq: 1, transcriptRevisedAtCursor: 1 });
+        await point({ lastMessageSeq: 1, transcriptRevisedAtCursor: 1, retainedTranscriptRevision: { messageId: 'forged', seq: 1 } });
+        expect(await read()).toMatchObject({ hint: { lastMessageSeq: 1 } });
+        expect((await read()).hint).not.toHaveProperty('retainedTranscriptRevision');
         expect(readSessionTranscriptRevisedV1(await read(), 0)).toBe(false);
-        await point({ updatedMessageSeq: 1, updatedMessageId: 'revised' });
+        await point({ updatedMessageSeq: 1, updatedMessageId: 'earlier' });
+        await point({ updatedMessageSeq: 2, updatedMessageId: 'revised', updatedMessageUpdatedAt: 123 });
         const revision = await read();
-        expect(readSessionTranscriptRevisedV1(revision, revision.cursor - 1)).toBe(true);
-        await point({ lastMessageSeq: 2 });
-        expect(readSessionTranscriptRevisedV1(await read(), revision.cursor - 1)).toBe(true);
-        expect(readSessionTranscriptRevisedV1(await read(), revision.cursor)).toBe(false);
-        await inTx(tx => markSessionAccountsChanged(tx, new Map([[session.id, [account.id]]])));
+        const assertRetained = async () => {
+            const row = await read();
+            expect(row.hint).toMatchObject({ transcriptRevisedAtCursor: revision.cursor,
+                retainedTranscriptRevision: { messageId: 'revised', seq: 2, updatedAt: 123 } });
+            expect(readSessionUpdatedMessageChangeHintV1(row)).toBeNull();
+            expect(row.hint).not.toHaveProperty('updatedMessageUpdatedAt');
+            expect(readSessionRetainedTranscriptRevisionTargetV1(row, revision.cursor - 1))
+                .toEqual({ messageId: 'revised', seq: 2, updatedAt: 123 });
+            expect(readSessionRetainedTranscriptRevisionTargetV1(row, revision.cursor)).toBeNull();
+            expect(readSessionTranscriptRevisedV1(row, revision.cursor - 1)).toBe(true);
+            expect(readSessionTranscriptRevisedV1(row, revision.cursor)).toBe(false);
+        };
+        await point(undefined);
+        await assertRetained();
         await point({ lastMessageSeq: 3 });
-        expect(readSessionTranscriptRevisedV1(await read(), revision.cursor - 1)).toBe(true);
-        expect(readSessionTranscriptRevisedV1(await read(), revision.cursor)).toBe(false);
+        await assertRetained();
+        await inTx(tx => markSessionAccountsChanged(tx, new Map([[session.id, [account.id]]])));
+        await assertRetained();
+        await point({ updatedMessageSeq: 3 });
+        const unnamed = await read();
+        await point({ lastMessageSeq: 4 });
+        expect(readSessionRetainedTranscriptRevisionTargetV1(await read(), revision.cursor - 1)).toBeNull();
+        expect(readSessionTranscriptRevisedV1(await read(), unnamed.cursor - 1)).toBe(true);
     });
 
     it(`retains a cursor-relative Follow receiver wake across unrelated Session writes on ${provider}`, async () => {
@@ -503,7 +536,7 @@ describe("AccountChange coalescing database contract", () => {
             select: { kind: true, entityId: true, hint: true },
         });
         await inTx(async tx => {
-            // Retained predecessor self flags are replaced by ordinary self facts.
+            // The broad self cursor survives without taking over scoped service invalidation.
             await markAccountChanged(tx, { accountId: account.id, kind: 'account', entityId: 'self',
                 hint: { connectedServices: true } });
             await recordConnectedServiceAccountProfileChange({ tx, accountId: account.id, service: first });
@@ -512,13 +545,22 @@ describe("AccountChange coalescing database contract", () => {
                 hint: { settingsVersion: 7 } });
         });
         expect(await readChanges()).toEqual([
-            firstChange, secondChange, { kind: 'account', entityId: 'self', hint: { settingsVersion: 7 } },
+            firstChange, secondChange, { kind: 'account', entityId: 'self',
+                hint: { settingsVersion: 7, accountChangedAtCursor: 1 } },
         ]);
         await inTx(tx => markAccountChanged(tx, { accountId: account.id, kind: 'account', entityId: 'self',
             hint: { username: true } }));
         expect((await readChanges()).at(-1)).toEqual({ kind: 'account', entityId: 'self', hint: { username: true } });
         await inTx(tx => markAccountsChanged(tx, { accountIds: [account.id], kind: 'account', entityId: 'self' }));
         expect((await readChanges()).at(-1)?.hint).toBeNull();
+        await inTx(tx => markAccountChanged(tx, { accountId: account.id, kind: 'account', entityId: 'self',
+            hint: { settingsVersion: 8 } }));
+        await inTx(tx => markAccountChanged(tx, { accountId: account.id, kind: 'account', entityId: 'self' }));
+        expect((await readChanges()).at(-1)?.hint).toBeNull();
+        const broadCursor = (await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } })).seq;
+        await inTx(tx => markAccountChanged(tx, { accountId: account.id, kind: 'account', entityId: 'self',
+            hint: { settingsVersion: 9 } }));
+        expect((await readChanges()).at(-1)?.hint).toEqual({ settingsVersion: 9, accountChangedAtCursor: broadCursor });
         await inTx(tx => recordConnectedServiceAccountProfileChange({ tx, accountId: account.id }));
         expect(await readChanges()).toHaveLength(4);
         expect((await readChanges()).at(-1)).toEqual(broadChange);

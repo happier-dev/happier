@@ -4,11 +4,7 @@ export type PluginWebhookAccountEncryptionTransitionInventoryV1 =
     | Readonly<{ status: "empty" }>
     | Readonly<{ status: "payloads_present" }>;
 
-/**
- * PEP-WEBHOOKS keeps payload-bearing deliveries in their existing envelope
- * until PEP1 authorizes a migration. Account mode transitions therefore need
- * this narrow, read-only inventory fence rather than a second migration path.
- */
+/** Payload-bearing webhook deliveries stay in their queue until delivery or expiry clears the payload. */
 export async function assertPluginWebhookPayloadsEmptyForAccountEncryptionTransitionInTx(
     tx: Tx,
     accountId: string,

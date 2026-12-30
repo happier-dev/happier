@@ -311,6 +311,8 @@ export type AgentConnectedAccountResumeReachabilityInputV1 = Readonly<{
   nativeInspection?: Readonly<{
     /** The session's admitted working directory, supplied by the host resume request. */
     cwd: string;
+    /** Run a declared command in the same native environment as the JSON-RPC client. */
+    runDeclaredSystemToolCommand?: AgentPreflightSessionControlsProbeContextV1['runDeclaredSystemToolCommand'];
     withDeclaredJsonRpcClient: AgentPreflightSessionControlsProbeContextV1['withDeclaredJsonRpcClient'];
   }>;
 }>;

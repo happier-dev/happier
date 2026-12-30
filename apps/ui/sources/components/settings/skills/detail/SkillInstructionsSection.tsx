@@ -2,11 +2,12 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { readSkillFrontmatterV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
+import type { SkillReadResultV1 } from '@happier-dev/protocol/prompts/library/skills/skillReadV1';
 
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { DiffViewer } from '@/components/ui/code/diff/DiffViewer';
-import type { CodeEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
+import type { TextEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
 import { Icon } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
@@ -65,123 +66,265 @@ export function lintSkillMarkdown(
   };
 }
 
-/**
- * The text an edit keeps and when it saves: every pause and every blur sends the newest text once
- * (`onSave`), never two saves at the same time; a refusal keeps the text. A `revision_conflict` stops
- * saving until the person chooses Keep mine or Take theirs.
- */
+export type SkillTextEditorHandle = Readonly<{
+  settle: () => Promise<boolean>;
+  readDirty: () => boolean;
+}>;
+
+export type SkillTextConflict = Readonly<{
+  text: string;
+  read: SkillReadResultV1;
+  adopt: () => void;
+}>;
+
+type SaveSkillText = (text: string, reviewed?: SkillReadResultV1) => Promise<SkillChangeResult>;
+
+/** Pause saves changed text once. Explicit settlement also takes text still held by the editor. */
 export function useSkillTextAutosave(
   input: Readonly<{
     saved: string;
-    onSave: (text: string) => Promise<SkillChangeResult>;
+    onSave: SaveSkillText;
     onDirtyChange?: (dirty: boolean) => void;
+    editorRef?: React.RefObject<TextEditorHandle | null>;
   }>,
 ) {
-  const { saved, onSave, onDirtyChange } = input;
+  const { saved, editorRef } = input;
   const [text, setTextState] = React.useState(saved);
-  const [saveState, setSaveState] = React.useState<SkillInstructionsSaveState>({
-    kind: 'idle',
-  });
+  const [saveState, setSaveState] = React.useState<SkillInstructionsSaveState>({ kind: 'idle' });
   const textRef = React.useRef(saved);
   const savedRef = React.useRef(saved);
-  const inFlight = React.useRef<Promise<void> | null>(null);
-  const conflictRef = React.useRef(false);
+  const inFlight = React.useRef<Promise<Readonly<{ text: string; ok: boolean }>> | null>(null);
+  const settling = React.useRef<Promise<boolean> | null>(null);
+  const conflict = React.useRef(false);
+  const snapshotFailed = React.useRef(false);
+  const lastRefused = React.useRef<string | null>(null);
   const timer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-  const onSaveRef = React.useRef(onSave);
-  onSaveRef.current = onSave;
-  const onDirtyRef = React.useRef(onDirtyChange);
-  onDirtyRef.current = onDirtyChange;
+  const callbacks = React.useRef(input);
+  callbacks.current = input;
 
-  // A newer read that the page did not cause (no edit pending) replaces the text.
+  const hasPendingSave = React.useCallback(() =>
+    inFlight.current !== null || conflict.current || snapshotFailed.current || textRef.current !== savedRef.current, []);
+  const readDirty = React.useCallback(() =>
+    hasPendingSave() || (editorRef?.current?.getValue() ?? textRef.current) !== savedRef.current,
+  [editorRef, hasPendingSave]);
+  const publishDirty = React.useCallback(() => callbacks.current.onDirtyChange?.(hasPendingSave()), [hasPendingSave]);
+
   React.useEffect(() => {
-    if (textRef.current === savedRef.current) {
-      textRef.current = saved;
-      setTextState(saved);
-    }
+    if (hasPendingSave() || saved === savedRef.current) return;
     savedRef.current = saved;
-  }, [saved]);
+    textRef.current = saved;
+    setTextState(saved);
+  }, [hasPendingSave, saved]);
 
-  const flush = React.useCallback(async (): Promise<void> => {
-    if (timer.current) {
-      clearTimeout(timer.current);
-      timer.current = null;
-    }
-    if (inFlight.current) {
-      await inFlight.current;
-    }
-    if (conflictRef.current) return;
-    const next = textRef.current;
-    if (next === savedRef.current) return;
+  const cancelPause = React.useCallback(() => {
+    if (timer.current !== null) clearTimeout(timer.current);
+    timer.current = null;
+  }, []);
+
+  const save = React.useCallback((next: string, reviewed?: SkillReadResultV1) => {
     setSaveState({ kind: 'saving' });
-    const run = (async () => {
-      const result = await onSaveRef.current(next);
+    const run = Promise.resolve().then(async () => {
+      let result: SkillChangeResult;
+      try {
+        result = reviewed
+          ? await callbacks.current.onSave(next, reviewed)
+          : await callbacks.current.onSave(next);
+      } catch {
+        result = { ok: false, code: 'save_failed' };
+      }
+      lastRefused.current = result.ok ? null : next;
       if (result.ok) {
         savedRef.current = next;
         setSaveState({ kind: 'saved' });
-        if (textRef.current === next) onDirtyRef.current?.(false);
-      } else if (result.code === 'revision_conflict') {
-        conflictRef.current = true;
-        setSaveState({ kind: 'conflict' });
       } else {
-        setSaveState({ kind: 'failed' });
+        conflict.current = result.code === 'revision_conflict';
+        setSaveState({ kind: conflict.current ? 'conflict' : 'failed' });
       }
-    })();
+      inFlight.current = null;
+      publishDirty();
+      return { text: next, ok: result.ok };
+    });
     inFlight.current = run;
+    return run;
+  }, [publishDirty]);
+
+  const saveAfterPause = React.useCallback(async () => {
+    while (inFlight.current) await inFlight.current;
+    const next = textRef.current;
+    if (timer.current !== null || settling.current || conflict.current || snapshotFailed.current
+      || next === savedRef.current || next === lastRefused.current) return;
+    await save(next);
+  }, [save]);
+
+  const setText = React.useCallback((next: string) => {
+    if (next === textRef.current) return;
+    textRef.current = next;
+    setTextState(next);
+    publishDirty();
+    cancelPause();
+    if (settling.current || conflict.current) return;
+    timer.current = setTimeout(() => {
+      timer.current = null;
+      void saveAfterPause();
+    }, AUTOSAVE_PAUSE_MS);
+  }, [cancelPause, publishDirty, saveAfterPause]);
+
+  const settle = React.useCallback((reviewed?: SkillReadResultV1): Promise<boolean> => {
+    if (settling.current) return settling.current;
+    cancelPause();
+    const run = Promise.resolve().then(async () => {
+      let previous: Readonly<{ text: string; ok: boolean }> | undefined;
+      let base = reviewed;
+      for (;;) {
+        const pending = inFlight.current;
+        try {
+          await editorRef?.current?.flushPendingChange();
+          if (snapshotFailed.current && !conflict.current) setSaveState({ kind: 'idle' });
+          snapshotFailed.current = false;
+        } catch {
+          await inFlight.current;
+          snapshotFailed.current = true;
+          if (!conflict.current) setSaveState({ kind: 'failed' });
+          publishDirty();
+          return false;
+        }
+        if (pending) {
+          previous = await pending;
+          continue;
+        }
+        if (conflict.current && !base) return false;
+        const next = textRef.current;
+        if (!base && next === savedRef.current) {
+          publishDirty();
+          return true;
+        }
+        if (previous?.text === next && !previous.ok) return false;
+        conflict.current = false;
+        previous = await save(next, base);
+        base = undefined;
+      }
+    }).finally(() => { settling.current = null; });
+    settling.current = run;
+    return run;
+  }, [cancelPause, editorRef, publishDirty, save]);
+
+  const takeTheirs = React.useCallback((theirs: SkillTextConflict) => {
+    theirs.adopt();
+    conflict.current = false;
+    snapshotFailed.current = false;
+    savedRef.current = theirs.text;
+    textRef.current = theirs.text;
+    setTextState(theirs.text);
+    setSaveState({ kind: 'idle' });
+    publishDirty();
+  }, [publishDirty]);
+
+  React.useEffect(() => () => {
+    cancelPause();
+    // An editor that is gone holds nothing back.
+    callbacks.current.onDirtyChange?.(false);
+  }, [cancelPause]);
+
+  return { text, setText, settle, readDirty, pending: hasPendingSave(), saveState, takeTheirs } as const;
+}
+
+export function SkillTextSaveStatus(
+  props: Readonly<{
+    autosave: ReturnType<typeof useSkillTextAutosave>;
+    readTheirs?: () => Promise<SkillTextConflict | null>;
+    filePath: string;
+    testID: string;
+    children?: React.ReactNode;
+  }>,
+) {
+  const { autosave, readTheirs, testID } = props;
+  const { theme } = useUnistyles();
+  const [review, setReview] = React.useState<SkillTextConflict | null>(null);
+  const readConflict = async () => {
     try {
-      await run;
-    } finally {
-      if (inFlight.current === run) inFlight.current = null;
+      const theirs = await readTheirs?.();
+      if (theirs) {
+        setReview(theirs);
+        return;
+      }
+    } catch {
+      // The visible conflict and its review action remain available.
     }
-    // Typing that arrived during the save goes out next.
-    if (
-      !conflictRef.current &&
-      textRef.current !== savedRef.current &&
-      !timer.current
-    ) {
-      timer.current = setTimeout(() => {
-        timer.current = null;
-        void flush();
-      }, AUTOSAVE_PAUSE_MS);
+    await Modal.alert(t('common.error'), t('errors.operationFailed'));
+  };
+  const keepMine = (reviewed: SkillTextConflict) => {
+    setReview(null);
+    void autosave.settle(reviewed.read);
+  };
+  const takeTheirs = async (reviewed: SkillTextConflict) => {
+    setReview(null);
+    try {
+      const current = await readTheirs?.();
+      if (current) {
+        if (current.read.revision === reviewed.read.revision) autosave.takeTheirs(reviewed);
+        else setReview(current);
+        return;
+      }
+    } catch {
+      // The draft stays available for another review.
     }
-  }, []);
+    await Modal.alert(t('common.error'), t('errors.operationFailed'));
+  };
+  const settled = autosave.saveState.kind === 'saved' || (autosave.saveState.kind === 'idle' && !props.children);
+  const status = !settled ? autosave.saveState.kind : autosave.pending ? 'saving' : 'saved';
+  const statusText = status === 'saving' ? t('capabilities.skillDetail.instructions.saving')
+    : status === 'saved' ? t('capabilities.skillDetail.instructions.saved')
+    : status === 'failed' ? t('capabilities.skillDetail.instructions.saveFailed')
+    : null;
 
-  const setText = React.useCallback(
-    (next: string) => {
-      textRef.current = next;
-      setTextState(next);
-      onDirtyRef.current?.(next !== savedRef.current);
-      if (conflictRef.current) return;
-      if (timer.current) clearTimeout(timer.current);
-      timer.current = setTimeout(() => {
-        timer.current = null;
-        void flush();
-      }, AUTOSAVE_PAUSE_MS);
-    },
-    [flush],
+  return (
+    <>
+      <SectionContentRow showDivider testID={`${testID}:bar`}>
+        <View style={styles.bar}>
+          {props.children}
+          <View style={styles.barEnd}>
+            {status === 'conflict' ? (
+              <View style={styles.conflict} testID={`${testID}:conflict`}>
+                <Icon name="warning" size={14} color={theme.colors.state.warning.foreground} />
+                <Text variant="meta" style={styles.conflictText}>
+                  {t('capabilities.skillDetail.instructions.conflict')}
+                </Text>
+                <RoundButton testID={`${testID}:reviewBoth`} size="small" display="secondary"
+                  title={t('capabilities.skillDetail.instructions.reviewBoth')} onPress={() => void readConflict()} />
+              </View>
+            ) : statusText ? (
+              <View style={styles.saved} testID={`${testID}:saveState`}>
+                {status === 'saved' ? <Icon name="check" size={13} color={theme.colors.text.tertiary} /> : null}
+                <Text variant="meta" style={status === 'failed' ? styles.failed : styles.quiet}>{statusText}</Text>
+                {status === 'failed' ? (
+                  <RoundButton testID={`${testID}:retry`} size="small" display="secondary"
+                    title={t('common.retry')} onPress={() => void autosave.settle()} />
+                ) : null}
+              </View>
+            ) : null}
+          </View>
+        </View>
+      </SectionContentRow>
+      {status === 'conflict' && review !== null ? (
+        <SectionContentRow showDivider testID={`${testID}:review`}>
+          <View style={styles.review}>
+            <View style={styles.reviewLabels}>
+              <Text variant="label" style={styles.quiet}>{t('capabilities.skillDetail.instructions.theirs')}</Text>
+              <Text variant="label" style={styles.quiet}>{t('capabilities.skillDetail.instructions.yours')}</Text>
+            </View>
+            <DiffViewer mode="text" oldText={review.text} newText={autosave.text} filePath={props.filePath}
+              wrapLines presentationStyleOverride="split" />
+            <View style={styles.reviewActions}>
+              <RoundButton testID={`${testID}:takeTheirs`} size="small" display="secondary"
+                title={t('capabilities.skillDetail.instructions.takeTheirs')} onPress={() => void takeTheirs(review)} />
+              <RoundButton testID={`${testID}:keepMine`} size="small" display="default"
+                title={t('capabilities.skillDetail.instructions.keepMine')} onPress={() => keepMine(review)} />
+            </View>
+          </View>
+        </SectionContentRow>
+      ) : null}
+    </>
   );
-
-  /** The conflict is settled: `base` is the library's current text; `keep` is what stays on the page. */
-  const resolve = React.useCallback(
-    (base: string, keep: string) => {
-      conflictRef.current = false;
-      savedRef.current = base;
-      textRef.current = keep;
-      setTextState(keep);
-      setSaveState({ kind: 'idle' });
-      onDirtyRef.current?.(keep !== base);
-      if (keep !== base) void flush();
-    },
-    [flush],
-  );
-
-  React.useEffect(
-    () => () => {
-      if (timer.current) clearTimeout(timer.current);
-    },
-    [],
-  );
-
-  return { text, setText, flush, saveState, resolve } as const;
 }
 
 export function SkillInstructionsSection(
@@ -191,16 +334,16 @@ export function SkillInstructionsSection(
     /** Host-owned (built in or from a plugin): never edited here; its note says whose it is. */
     readOnly: false | Readonly<{ note?: string }>;
     /** The draft page starts in the editor and never autosaves (the person adds it once). */
-    draft?: Readonly<{ text: string; onChange: (text: string) => void }>;
-    onSave: (text: string) => Promise<SkillChangeResult>;
-    onDirtyChange: (dirty: boolean) => void;
-    /** The library's current SKILL.md, for Review both. */
-    readTheirs: () => Promise<Readonly<{
+    draft?: Readonly<{
       text: string;
-      revision: string;
-    }> | null>;
-    /** Adopt the library's current revision as the page's base (Keep mine / Take theirs). */
-    adoptTheirs: () => Promise<void>;
+      onChange: (text: string) => void;
+      editorRef: React.RefObject<TextEditorHandle | null>;
+    }>;
+    onSave: SaveSkillText;
+    onDirtyChange: (dirty: boolean) => void;
+    readTheirs?: () => Promise<SkillTextConflict | null>;
+    settlementRef?: React.Ref<SkillTextEditorHandle>;
+    openEditorRef?: React.Ref<() => void>;
     testID: string;
   }>,
 ) {
@@ -208,17 +351,24 @@ export function SkillInstructionsSection(
   const draftMode = props.draft !== undefined;
   const [editing, setEditing] = React.useState(draftMode);
   const [tab, setTab] = React.useState<'preview' | 'edit'>('edit');
+  const openEditor = React.useCallback(() => {
+    setEditing(true);
+    setTab('edit');
+  }, []);
+  React.useImperativeHandle(props.openEditorRef, () => openEditor, [openEditor]);
   const [expanded, setExpanded] = React.useState(false);
   const [clipped, setClipped] = React.useState(false);
-  const [review, setReview] = React.useState<Readonly<{
-    theirs: string;
-  }> | null>(null);
-  const editorRef = React.useRef<CodeEditorHandle | null>(null);
+  const localEditorRef = React.useRef<TextEditorHandle | null>(null);
+  const editorRef = props.draft?.editorRef ?? localEditorRef;
   const autosave = useSkillTextAutosave({
     saved: props.skillMd,
     onSave: props.onSave,
     onDirtyChange: props.onDirtyChange,
+    editorRef,
   });
+  const { settle, readDirty } = autosave;
+  React.useImperativeHandle(editing && !draftMode && !props.readOnly ? props.settlementRef : undefined,
+    () => ({ settle, readDirty }), [settle, readDirty]);
   const text = props.draft ? props.draft.text : autosave.text;
   const setText = props.draft ? props.draft.onChange : autosave.setText;
   const lint = React.useMemo(() => lintSkillMarkdown(text), [text]);
@@ -228,47 +378,12 @@ export function SkillInstructionsSection(
   );
   const clipHeight = PAGE_LIST_METRICS.readingClipHeightPx;
 
-  const done = React.useCallback(async () => {
-    try {
-      await editorRef.current?.flushPendingChange();
-      await autosave.flush();
+  const done = async () => {
+    if (await settle()) {
       setEditing(false);
       setTab('edit');
-    } catch {
-      await Modal.alert(t('common.error'), t('errors.operationFailed'));
     }
-  }, [autosave]);
-
-  const openReview = React.useCallback(async () => {
-    const theirs = await props.readTheirs();
-    if (theirs) setReview({ theirs: theirs.text });
-  }, [props]);
-
-  const keepMine = React.useCallback(async () => {
-    const theirs = await props.readTheirs();
-    if (!theirs) return;
-    await props.adoptTheirs();
-    setReview(null);
-    autosave.resolve(theirs.text, autosave.text);
-  }, [autosave, props]);
-
-  const takeTheirs = React.useCallback(async () => {
-    const theirs = await props.readTheirs();
-    if (!theirs) return;
-    await props.adoptTheirs();
-    setReview(null);
-    autosave.resolve(theirs.text, theirs.text);
-  }, [autosave, props]);
-
-  const status = autosave.saveState;
-  const statusText =
-    status.kind === 'saving'
-      ? t('capabilities.skillDetail.instructions.saving')
-      : status.kind === 'saved'
-        ? t('capabilities.skillDetail.instructions.saved')
-        : status.kind === 'failed'
-          ? t('capabilities.skillDetail.instructions.saveFailed')
-          : null;
+  };
 
   return (
     <ItemGroup
@@ -289,7 +404,7 @@ export function SkillInstructionsSection(
             icon={editing ? 'check' : 'pencil'}
             onPress={() => {
               if (editing) void done();
-              else setEditing(true);
+              else openEditor();
             }}
           />
         )
@@ -297,128 +412,33 @@ export function SkillInstructionsSection(
     >
       {editing ? (
         <>
-          <SectionContentRow showDivider testID={`${props.testID}:bar`}>
-            <View style={styles.bar}>
-              <SegmentedTabBar
-                tabs={[
-                  {
-                    id: 'preview',
-                    label: t('capabilities.skillDetail.instructions.preview'),
-                  },
-                  {
-                    id: 'edit',
-                    label: t('capabilities.skillDetail.instructions.edit'),
-                  },
-                ]}
-                activeTabId={tab}
-                onSelectTab={async (next) => {
-                  try {
-                    if (next === 'preview')
-                      await editorRef.current?.flushPendingChange();
-                    setTab(next);
-                  } catch {
-                    await Modal.alert(t('common.error'), t('errors.operationFailed'));
-                  }
-                }}
-                compact
-                segmentSizing="content"
-                testIDPrefix={`${props.testID}:tab`}
-              />
-              <View style={styles.barEnd}>
-                {status.kind === 'conflict' ? (
-                  <View
-                    style={styles.conflict}
-                    testID={`${props.testID}:conflict`}
-                  >
-                    <Icon
-                      name="warning"
-                      size={14}
-                      color={theme.colors.state.warning.foreground}
-                    />
-                    <Text variant="meta" style={styles.conflictText}>
-                      {t('capabilities.skillDetail.instructions.conflict')}
-                    </Text>
-                    <RoundButton
-                      testID={`${props.testID}:reviewBoth`}
-                      size="small"
-                      display="secondary"
-                      title={t(
-                        'capabilities.skillDetail.instructions.reviewBoth',
-                      )}
-                      onPress={() => {
-                        void openReview();
-                      }}
-                    />
-                  </View>
-                ) : statusText ? (
-                  <View
-                    style={styles.saved}
-                    testID={`${props.testID}:saveState`}
-                  >
-                    {status.kind === 'saved' ? (
-                      <Icon
-                        name="check"
-                        size={13}
-                        color={theme.colors.text.tertiary}
-                      />
-                    ) : null}
-                    <Text
-                      variant="meta"
-                      style={
-                        status.kind === 'failed' ? styles.failed : styles.quiet
-                      }
-                    >
-                      {statusText}
-                    </Text>
-                  </View>
-                ) : null}
-              </View>
-            </View>
-          </SectionContentRow>
-          {review ? (
-            <SectionContentRow showDivider testID={`${props.testID}:review`}>
-              <View style={styles.review}>
-                <View style={styles.reviewLabels}>
-                  <Text variant="label" style={styles.quiet}>
-                    {t('capabilities.skillDetail.instructions.theirs')}
-                  </Text>
-                  <Text variant="label" style={styles.quiet}>
-                    {t('capabilities.skillDetail.instructions.yours')}
-                  </Text>
-                </View>
-                <DiffViewer
-                  mode="text"
-                  oldText={review.theirs}
-                  newText={text}
-                  filePath="SKILL.md"
-                  wrapLines
-                  presentationStyleOverride="split"
-                />
-                <View style={styles.reviewActions}>
-                  <RoundButton
-                    testID={`${props.testID}:takeTheirs`}
-                    size="small"
-                    display="secondary"
-                    title={t(
-                      'capabilities.skillDetail.instructions.takeTheirs',
-                    )}
-                    onPress={() => {
-                      void takeTheirs();
-                    }}
-                  />
-                  <RoundButton
-                    testID={`${props.testID}:keepMine`}
-                    size="small"
-                    display="default"
-                    title={t('capabilities.skillDetail.instructions.keepMine')}
-                    onPress={() => {
-                      void keepMine();
-                    }}
-                  />
-                </View>
-              </View>
-            </SectionContentRow>
-          ) : null}
+          <SkillTextSaveStatus autosave={autosave} readTheirs={props.readTheirs} filePath="SKILL.md" testID={props.testID}>
+            <SegmentedTabBar
+              tabs={[
+                {
+                  id: 'preview',
+                  label: t('capabilities.skillDetail.instructions.preview'),
+                },
+                {
+                  id: 'edit',
+                  label: t('capabilities.skillDetail.instructions.edit'),
+                },
+              ]}
+              activeTabId={tab}
+              onSelectTab={async (next) => {
+                try {
+                  if (next === 'preview')
+                    await editorRef.current?.flushPendingChange();
+                  setTab(next);
+                } catch {
+                  await Modal.alert(t('common.error'), t('errors.operationFailed'));
+                }
+              }}
+              compact
+              segmentSizing="content"
+              testIDPrefix={`${props.testID}:tab`}
+            />
+          </SkillTextSaveStatus>
           {tab === 'edit' ? (
             <View style={styles.editor} testID={`${props.testID}:editor`}>
               <MarkdownCodeEditorField
@@ -507,8 +527,8 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.space.s12,
     flexWrap: 'wrap',
   },
-  barEnd: { flexShrink: 1, alignItems: 'flex-end' },
-  saved: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
+  barEnd: { marginStart: 'auto', flexShrink: 1, alignItems: 'flex-end' },
+  saved: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4, flexWrap: 'wrap' },
   conflict: {
     flexDirection: 'row',
     alignItems: 'center',

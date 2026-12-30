@@ -12,9 +12,11 @@ import {
   PluginWebhookActionResultSchema,
 } from '@happier-dev/plugin-sdk/webhooks';
 
-import { activate, activateAccount } from './activate.js';
+import { activate, activateAccount, collectionMigrations, readManifest } from './daemon.js';
+import { GITHUB_AUTOMATION_EVENT_LOCAL_IDS } from './githubAutomationEvents.js';
 import {
   GITHUB_TRIAGE_ACTION_IDS_V1,
+  collectionMigrations as authoredCollectionMigrations,
   GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1,
   GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1,
   PLUGIN_MANIFEST,
@@ -58,6 +60,8 @@ const GITHUB_CHANNEL_PROVIDER_ACTIONS = [
 describe('activate', () => {
   it('serializes one checkpointed-pull provider contribution while retaining webhook reception as generic Webhooks', async () => {
     assertConversationProviderContributionV1(PLUGIN_MANIFEST);
+    expect(readManifest()).toEqual(PLUGIN_MANIFEST);
+    expect(collectionMigrations).toEqual(authoredCollectionMigrations);
     const testkit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount } });
 
     try {
@@ -249,18 +253,7 @@ describe('activate', () => {
     const semanticEvents = (PLUGIN_MANIFEST.contributes.events ?? []).filter(
       ({ id }) => id.startsWith('automation/'),
     );
-    expect(semanticEvents.map(({ id }) => id).sort()).toEqual([
-      'automation/deployment-review-v1',
-      'automation/issue-labeled-v1',
-      'automation/issue-opened-v1',
-      'automation/pull-request-lifecycle-v1',
-      'automation/pull-request-merged-v1',
-      'automation/pull-request-opened-v1',
-      'automation/repository-pushed-v1',
-      'automation/pull-request-checks-completed-v1',
-      'automation/pull-request-checks-failed-v1',
-      'automation/pull-request-checks-passed-v1',
-    ].sort());
+    expect(semanticEvents.map(({ id }) => id).sort()).toEqual(Object.values(GITHUB_AUTOMATION_EVENT_LOCAL_IDS).sort());
     const deploymentEvent = semanticEvents.find(({ id }) => id === 'automation/deployment-review-v1');
     expect(deploymentEvent).toMatchObject({ automation: { source: { supportedObservationTransports: ['checkpointedPull', 'durablePush'],
       sourceConfigSchema: { required: ['v', 'credentialRef', 'repository', 'deploymentReview'] } } } });

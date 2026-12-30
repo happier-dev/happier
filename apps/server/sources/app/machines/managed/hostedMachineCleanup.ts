@@ -17,13 +17,19 @@ import { projectManagedOpaquePresetObservationV1, ProviderObservationV1Schema, A
 import { isJsonObject, StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 
+import { publishHomeGovernanceChangedInTx } from '@/app/home/governance/governanceChanges';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
+import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from '@/app/teams/memberships/effectiveMembership';
+import { teamOwnsComputeProviderInTx } from '@/app/sandboxes/homeComputeProviderStorage';
 import { extractHostedSandboxProviderResourceId, recordHostedSandboxResourceInTx, settleLoadedHostedSandboxLeaseInTx } from '@/app/sandboxes/sandboxLedger';
+import { readHomeComputerLeaseLaunch, readHomeComputerLeaseTargetInTx } from '@/app/sandboxes/homeComputeProviders';
 import { openHostedProvider, openManagedMachineProviderEffectHost } from '@/app/workers/hostedMachineProviderEffectHost';
 import { createHostedMachineMaterializer, hostedMachineProvisionerTargets, readHostedMachineProvisionerTargetKey } from '@/app/workers/hostedMachineProvisionerTargets';
 import { decryptBytes, encryptBytes } from '@/modules/encrypt';
 import { db } from '@/storage/db';
-import { inTx, type Tx } from '@/storage/inTx';
+import { TeamRole } from '@/storage/enums.generated';
+import { afterTx, inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { resealMadeComputerCredential } from './madeComputerCredential';
 import { isHomeProvidedMachine, isManagedMachineObservedAsleep, isNeverReportedMachine, readHostedCredentialRef } from './managedMachineProjection';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
@@ -62,6 +68,7 @@ function hostedTeardownCopyDataKeyStoragePath(row: HostedTeardownCopyKeyScope): 
  * computer, and nothing else: never make one, start a Run or rewrite the report. Its name is the stored one, from when it only deleted.
  */
 export function sealHostedTeardownCopyDataKey(row: HostedTeardownCopyKeyScope, copyDataKey: Uint8Array): string {
+    if (isHappierCloudCredentialDeployment()) throw new ManagedMachineError('broker_operation_unavailable');
     if (!(copyDataKey instanceof Uint8Array) || copyDataKey.length !== HOSTED_TEARDOWN_COPY_DATA_KEY_BYTES) {
         throw new ManagedMachineError('invalid_request');
     }
@@ -74,6 +81,8 @@ export function sealHostedTeardownCopyDataKey(row: HostedTeardownCopyKeyScope, c
 }
 
 function openHostedTeardownCopyDataKey(row: HostedTeardownCopyKeyScope, sealed: string): Uint8Array | null {
+    // Clean-up goes over many rows: one that can't be opened must not stop the others.
+    if (isHappierCloudCredentialDeployment()) return null;
     try {
         const encrypted = new Uint8Array(decodeBase64(sealed));
         const opened = decryptBytes(hostedTeardownCopyDataKeyStoragePath(row), encrypted);
@@ -150,10 +159,42 @@ export async function openHostedPresetSnapshot(
 }
 
 /** The provider, and which of its computers this is once one was made: all that stopping, starting and keeping it takes, and all that leaves the snapshot for it. */
-export async function readHostedNativeTarget(row: HostedPresetSnapshotRow) {
+export async function readHostedNativeTarget(row: HostedPresetSnapshotRow, tx?: Tx) {
+    if (isHomeProvidedMachine(row)) {
+        const read = (scope: Tx) => readHomeComputerLeaseTargetInTx(scope, row.id);
+        return tx ? await read(tx) : await inReadSnapshot(read);
+    }
     const opened = (await openHostedPresetSnapshot(row))?.opened;
     return opened?.launch && { provider: opened.launch.provider,
         resource: opened.nativeResult?.kind === 'bound' ? opened.nativeResult.resource.value : undefined };
+}
+
+/** Wakes Home Compute after the Machine and its provider lease have committed their settlement. */
+export async function scheduleHostedHomeComputeChangeInTx(tx: Tx, row: Pick<HostedPresetSnapshotRow, 'id' | 'custodianAccountId'>): Promise<void> {
+    const lease = await tx.hostedSandboxLease.findUnique({
+        where: { managedMachineId: row.id },
+        select: { provider: true, teamId: true },
+    });
+    if (!lease || await teamOwnsComputeProviderInTx(tx, lease)) return;
+    // The operator audience has its own Account writer locks. Begin this projection after the Machine commit.
+    afterTx(tx, () => inTx(governanceTx => publishHomeGovernanceChangedInTx(governanceTx, {
+        facet: 'compute', excludeAccountIds: [row.custodianAccountId],
+    })));
+}
+
+/** Lifecycle effects use the Home's target. Keep the saved snapshot for the report. A provider the operator took away has no key to work with. */
+async function readHomeLifecycleSnapshot(row: StoredManagedMachine): Promise<OpenedHostedPresetSnapshot> {
+    const target = await inReadSnapshot(tx => readHomeComputerLeaseTargetInTx(tx, row.id));
+    const launch = target && await readHomeComputerLeaseLaunch(target);
+    if (!launch) throw new ManagedMachineNativeRefusal('credential_unavailable');
+    const { content, recipients } = readStoredOpaquePresetLaunch(row.launch);
+    const parsed = ManagedMachinePresetStoredContentV1Schema.parse(content);
+    const fields = parsed.t === 'plain' ? parsed.v : { v: 1 as const, name: 'Cloud computer' };
+    return { parsed, recipients, opened: { ...fields, launch: { ...launch, name: fields.name },
+        nativeResult: target.resource === undefined ? undefined : AcquireResultV1Schema.parse({
+            kind: 'bound', resource: { origin: 'created', contributionRef: launch.provider, schemaVersion: launch.schemaVersion, value: target.resource },
+        }),
+    } };
 }
 
 /** Settles any active HostedSandboxLease for a hosted Machine at stop/delete/orphan-reap boundaries. */
@@ -163,6 +204,7 @@ export async function settleActiveHostedSandboxLeaseForMachineInTx(
         managedMachineId: string;
         endedAt: Date;
         activeStatus: 'settled' | 'hibernated';
+        confirmedAbsent?: true;
         confirmedProviderResource?: JsonValue;
     }>,
 ): Promise<void> {
@@ -188,6 +230,7 @@ export async function settleActiveHostedSandboxLeaseForMachineInTx(
         fenceToken: lease.fenceToken,
         endedAt: input.endedAt,
         status: lease.status === 'running' ? input.activeStatus : 'failed',
+        confirmedAbsent: input.confirmedAbsent,
     }, { skipReadback: true });
 }
 
@@ -202,6 +245,20 @@ async function destroyPrivateHostedPresetMachine(row: StoredManagedMachine, io: 
         managedMachineId: row.id, endedAt, activeStatus: 'settled', confirmedProviderResource: result.providerResource,
     }));
 
+    return await reportHostedPresetProviderAbsence(row, endedAt);
+}
+
+/** Apply a definitive absence through the managed deletion owner without issuing a second provider effect. */
+export async function reportHostedPresetProviderAbsence(row: StoredManagedMachine, endedAt: Date): Promise<boolean> {
+    if (row.allocation === 'confirmed-absent') return true;
+    if (row.allocation === 'unsubmitted') {
+        const { machine } = await cancelManagedCreation({ actorAccountId: row.custodianAccountId,
+            input: { homeId: row.homeId, managedId: row.id, expectedIntentRevision: row.intentRevision },
+        }, { admittedCreationRecovery: true, onlyIfUnsubmitted: true });
+        return machine.allocation === 'confirmed-absent';
+    }
+    const snapshot = ManagedMachinePresetStoredContentV1Schema.safeParse(readStoredOpaquePresetLaunch(row.launch).content);
+    if (!snapshot.success || snapshot.data.t !== 'encrypted') return false;
     const target = { homeId: row.homeId, managedId: row.id };
     const alreadyDeleting = row.desired === 'delete' && row.desiredWhen === 'now';
     const requestId = alreadyDeleting ? readManagedCurrentRequestId(row) : 'hosted-account-erasure-' + row.id;
@@ -219,7 +276,7 @@ async function destroyPrivateHostedPresetMachine(row: StoredManagedMachine, io: 
         presetContent: snapshot.data,
         result: { kind: 'confirmed' },
         observation: { availability: 'absent', storage: 'lost', observedAt: endedAt.getTime() },
-    });
+    }, undefined, endedAt);
     return reported.machine.allocation === 'confirmed-absent';
 }
 
@@ -299,13 +356,14 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
         return true;
     };
 
-    const snapshot = await openHostedPresetSnapshot(row, io.copyDataKey);
+    const homeProvided = isHomeProvidedMachine(row);
+    const snapshot = homeProvided ? await readHomeLifecycleSnapshot(row) : await openHostedPresetSnapshot(row, io.copyDataKey);
     if (!snapshot) {
         return (failingSince !== undefined || row.desired === 'delete' && admitted.hostedTeardownCopyDataKeySealed !== undefined)
             && await endFailedTry(row.intentRevision);
     }
     const { parsed, recipients } = snapshot;
-    const opened = io.reconciledNativeResult && snapshot.opened.launch
+    const opened = !homeProvided && io.reconciledNativeResult && snapshot.opened.launch
         ? {
             ...snapshot.opened,
             launch: { ...snapshot.opened.launch, provider: io.reconciledNativeResult.resource.contributionRef },
@@ -328,7 +386,7 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
             })).machine;
     if (!isManagedOpaquePresetMachineV1(cleanup) || cleanup.desired !== 'delete') return false;
     const machine = hydrateManagedOpaquePresetMachineV1({
-        machine: io.reconciledNativeResult && cleanup.allocation === 'may-exist'
+        machine: (homeProvided || io.reconciledNativeResult) && cleanup.allocation === 'may-exist'
             ? { ...cleanup, allocation: 'bound' }
             : cleanup,
         opened,
@@ -406,14 +464,15 @@ export class HostedMachineGoneError extends ManagedMachineNativeRefusal {
 
 /**
  * Records a computer its provider no longer has the way a confirmed Delete does, so nothing asks for it again.
- * A Run that still waited for it is let go first, to get another computer.
+ * An ordinary Run that still waited for it is let go first, to get another computer.
  */
 export async function settleGoneHostedMachine(managedId: string, io: CleanupIO & Readonly<{
     destroyHostedMachine?: (row: StoredManagedMachine, io: CleanupIO) => Promise<boolean>;
-}>): Promise<Readonly<{ settled: boolean; waitingRunId?: string }>> {
+}>): Promise<Readonly<{ settled: boolean; waitingRunId?: string; releasedPoolMachine?: StoredManagedMachine }>> {
     const released = await inTx(async tx => {
         const row = await tx.managedMachine.findUnique({ where: { id: managedId } });
         if (!row || row.archivedAt !== null) return null;
+        if (readManagedAdmissionState(row.admittedInput).workflowRunId) return { row, waitingRunId: row.admittedActionRequestId };
         const waiting = await tx.automationRun.count({ where: { id: row.admittedActionRequestId, state: 'queued',
             claimedByMachineId: null, assignments: { none: {} } } }) === 1;
         const nextRequestId = randomUUID();
@@ -427,7 +486,8 @@ export async function settleGoneHostedMachine(managedId: string, io: CleanupIO &
     const run = waitingRunId === undefined ? {} : { waitingRunId };
     if (row.allocation === 'confirmed-absent') return { settled: true, ...run };
     try {
-        return { settled: await (io.destroyHostedMachine ?? destroyHostedPresetMachine)(row, io), ...run };
+        const settled = await (io.destroyHostedMachine ?? destroyHostedPresetMachine)(row, io);
+        return { settled, ...run, ...(settled && row.machinePoolId ? { releasedPoolMachine: row } : {}) };
     } catch (error) {
         // Another Run took it in between: that one finds it gone as well and settles it.
         const current = await db.managedMachine.findUnique({ where: { id: managedId }, select: { admittedActionRequestId: true } });
@@ -444,11 +504,13 @@ export async function reconcileMayExistHostedPresetOrphan(
     const credentialRef = readHostedCredentialRef(row);
     const machine = projectManagedMachine(row);
     if (!credentialRef || !isManagedOpaquePresetMachineV1(machine)) return false;
-    const snapshot = await openHostedPresetSnapshot(row);
+    const homeProvided = isHomeProvidedMachine(row);
+    const snapshot = homeProvided ? await readHomeLifecycleSnapshot(row) : await openHostedPresetSnapshot(row);
     if (!snapshot) return false;
     const { parsed, recipients, opened } = snapshot;
     const launch = opened.launch;
     if (!launch || !isJsonObject(launch.choices)) return false;
+    if (homeProvided && opened.nativeResult?.kind === 'bound') return await destroyHostedPresetMachine(row, io);
     const openedProvider = await openHostedProvider({
         managedId: row.id, requesterAccountId: row.custodianAccountId, requestId: row.admittedActionRequestId,
         pluginId: launch.provider.pluginId, localId: launch.provider.localId,
@@ -477,7 +539,7 @@ export async function reconcileMayExistHostedPresetOrphan(
     if (result.kind === 'rejected' && !await isKeyUnchangedSince(row.createdAt)) return false;
     // For encrypted `may-exist` orphans, keep `allocation: 'may-exist'` until destroy is terminal so
     // a transient destroy failure can re-reconcile from `launch.choices` without rewriting ciphertext.
-    if (parsed.t === 'encrypted' && result.kind === 'bound') {
+    if (parsed.t === 'encrypted' && result.kind === 'bound' && !homeProvided) {
         return await destroyHostedPresetMachine(row, { ...io, reconciledNativeResult: result });
     }
     // For encrypted rows, preserve the existing stored ciphertext unchanged (copyDataKey is strictly read-only).
@@ -494,11 +556,16 @@ export async function reconcileMayExistHostedPresetOrphan(
             })?.content;
         })();
     if (!presetContent) throw new ManagedMachineError('invalid_request');
+    const canceledAbsence = row.creationState === 'canceled' && result.kind === 'rejected';
     const reported = await reportManagedAcquire({
-        homeId: row.homeId, requestId: row.admittedActionRequestId, managedId: row.id,
-        expectedIntentRevision: row.intentRevision, presetContent,
+        homeId: row.homeId, requestId: canceledAbsence ? readManagedCurrentRequestId(row) : row.admittedActionRequestId,
+        managedId: row.id, expectedIntentRevision: row.intentRevision, presetContent,
         result: projectManagedOpaquePresetAcquireResultV1(result),
-    }, { expectedPresetContentDigest: digestManagedControllerPresetContentV1(parsed) });
+    }, {
+        expectedPresetContentDigest: digestManagedControllerPresetContentV1(parsed),
+        ...(homeProvided && result.kind === 'bound' ? { homeProviderResource: result.resource } : {}),
+        ...(canceledAbsence ? { requestAuthority: 'intent', cleanupReconciliation: true } : {}),
+    });
     if (result.kind === 'pending') return false;
     if (result.kind === 'rejected') {
         await cancelManagedCreation({
@@ -527,6 +594,7 @@ function hostedManagedMachineWhere(accountId: string, homeId: string) {
         OR: [
             { bootstrapCredentialRef: jsonPathEquals(['kind'], 'shared_resource') },
             { launch: jsonPathEquals(['content', 'v', 'funding', 'kind'], 'home') },
+            { admittedInput: jsonPathEquals(['homeFunding', 'kind'], 'home') },
             { admittedInput: jsonPathEquals(['privateProvisionBroker', 'arm', 'funding', 'kind'], 'home') },
         ],
     };
@@ -559,11 +627,36 @@ export async function readAccountErasureBrokerOperationsInTx(tx: Tx, accountId: 
         },
         select: { id: true, homeId: true, custodianAccountId: true, admittedActionRequestId: true, admittedInput: true },
     });
-    return rows.map(row => readPrivateProvisionLifecycleRequest(row, 'cleanup'));
+    return rows.map(row => ({ managedId: row.id, request: readPrivateProvisionLifecycleRequest(row, 'cleanup') }));
 }
 
-/** Only the Account's own sign-in can be consumed before its final purge. */
-export async function attemptOrdinaryHostedMachineErasure(accountId: string, attempt: boolean) {
+async function providerErasureBlocksResume(managedMachineId: string, erasingAccountId: string): Promise<boolean> {
+    return await inReadSnapshot(async tx => {
+        const lease = await tx.hostedSandboxLease.findUnique({
+            where: { managedMachineId },
+            select: { teamId: true, provider: true },
+        });
+        if (!lease?.teamId || !await teamOwnsComputeProviderInTx(tx, lease)) return true;
+
+        // A Team-funded computer can hold erasure only while someone else can replace its key.
+        const administrator = await tx.teamMembership.findFirst({
+            where: {
+                ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE,
+                teamId: lease.teamId,
+                accountId: { not: erasingAccountId },
+                role: { in: [TeamRole.owner, TeamRole.admin] },
+            },
+            select: { id: true },
+        });
+        return administrator !== null;
+    });
+}
+
+/** Attempts hosted cleanup and returns the unconfirmed computers and their purge holds. */
+export async function attemptOrdinaryHostedMachineErasure(
+    accountId: string,
+    options: Readonly<{ attempt: boolean; invocation: 'request' | 'resume' }>,
+) {
     const homeId = await readCurrentServerIdentityId(process.env);
     if (!homeId) return [];
     const rows: StoredManagedMachine[] = await db.managedMachine.findMany({
@@ -583,9 +676,10 @@ export async function attemptOrdinaryHostedMachineErasure(accountId: string, att
     }
     const io = { signal: new AbortController().signal, fetch: globalThis.fetch, accountErasure: true } as const;
     const unconfirmed = await Promise.all(ordinary.map(async ({ row, ref }) => {
-        const ownSignIn = ref !== undefined && (ref.kind === 'home' || owned.has(ref.resourceId)
+        const providerFunded = ref?.kind === 'home';
+        const ownSignIn = ref?.kind === 'saved_secret' && (owned.has(ref.resourceId)
             || readManagedAdmissionState(row.admittedInput).hostedWakeCredentialSealed !== undefined);
-        if (attempt && (ownSignIn || row.allocation === 'unsubmitted')) {
+        if (options.attempt && (providerFunded || ownSignIn || row.allocation === 'unsubmitted')) {
             try {
                 const cleaned = row.allocation === 'may-exist'
                     ? await reconcileMayExistHostedPresetOrphan(row, io)
@@ -613,7 +707,10 @@ export async function attemptOrdinaryHostedMachineErasure(accountId: string, att
         } catch {
             // An unreadable launch or unavailable catalog leaves the facts already read usable.
         }
-        return { machine, ownSignIn };
+        const blocksPurge = options.invocation === 'request'
+            ? providerFunded || ownSignIn
+            : providerFunded && await providerErasureBlocksResume(row.id, accountId);
+        return { machine, blocksPurge };
     }));
     return unconfirmed.flatMap(item => item ? [item] : []);
 }

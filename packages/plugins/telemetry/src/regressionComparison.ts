@@ -5,7 +5,7 @@ import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { pageview } from './analytics/attribution.js';
 import { funnelConversionRate } from './analytics/funnels.js';
 import type { AnalyticsStore, AnalyticsWindow } from './analytics/types.js';
-import { webVitalEvent } from './analytics/webVitals.js';
+import { webVitalEvent, webVitalPageSize } from './analytics/webVitals.js';
 import { telemetryComparisonReasons } from './ui/comparisonReasons.js';
 
 type Receipt = Extract<PluginActionResultById['deployments.receipts.list'], { ok: true }>['items'][number];
@@ -152,6 +152,29 @@ type ProductWindow = {
 };
 export const productAnalyticsBreakdownLimit = 9;
 
+async function readCompleteEventBreakdown(
+    first: Breakdown,
+    readNext: (offset: number) => Promise<Breakdown | null>,
+): Promise<Breakdown | null> {
+    if (!first.hasMore) return first;
+    if (!first.rows.length) return null;
+
+    const rows = [...first.rows];
+    const seen = new Set(rows.map(row => row.key));
+    let page = first;
+    while (page.hasMore) {
+        const next = await readNext(rows.length);
+        if (!next?.rows.length) return null;
+        for (const row of next.rows) {
+            if (seen.has(row.key)) return null;
+            seen.add(row.key);
+            rows.push(row);
+        }
+        page = next;
+    }
+    return { rows, hasMore: false };
+}
+
 function compareCounts(
     before: Breakdown | null,
     after: Breakdown | null,
@@ -184,15 +207,19 @@ const compareNamedEvents = (before: Breakdown | null, after: Breakdown | null) =
 const eventsFell = (before: number, after: number) => before - after > 2 * Math.sqrt(before);
 
 /** Judges the total and its named events: a rising total can hide a named event that fell, such as sign-ups. */
-function judgeEvents(result: ReturnType<typeof compareWindows> | ReturnType<typeof inconclusiveRegression>, [before, after]: readonly [number, number], events: ReturnType<typeof compareNamedEvents>) {
+function judgeEvents(
+    result: ReturnType<typeof compareWindows> | ReturnType<typeof inconclusiveRegression>,
+    [before, after]: readonly [number, number],
+    { events, displayed }: { events: NonNullable<ReturnType<typeof compareNamedEvents>>; displayed: NonNullable<ReturnType<typeof compareNamedEvents>> },
+) {
     if (result.status !== 'comparable') return result;
     const total = after < before && !eventsFell(before, after) ? { ...result, worsePercent: 0 } : result;
-    const falls = (events ?? []).flatMap(({ key, before, after, change }) =>
+    const falls = events.flatMap(({ key, before, after, change }) =>
         before !== null && after !== null && change !== null && eventsFell(before, after)
             ? [{ name: key, changePercent: change * 100 }] : []);
     const worst = falls.sort((a, b) => a.changePercent - b.changePercent)[0];
     // Fell, but so rare before that even none at all would tell nothing.
-    const tooFew = (events ?? []).flatMap(({ key, before, after }) => before !== null && after !== null && after < before && !eventsFell(before, 0)
+    const tooFew = displayed.flatMap(({ key, before, after }) => before !== null && after !== null && after < before && !eventsFell(before, 0)
         ? [`${key} (${before} before, ${after} after)`] : []);
     return { ...total, ...(worst && (total.worsePercent === null || -worst.changePercent > total.worsePercent)
         ? { worsePercent: -worst.changePercent, worseEvent: worst } : {}),
@@ -237,7 +264,6 @@ function projectProductDetails(
     return {
         pages: dimension('path'),
         sources: dimension('referrer'),
-        events: compareNamedEvents(before.breakdowns.event, after.breakdowns.event),
         devices: dimension('browser'),
         deviceShares: beforeDevice && afterDevice && !beforeDevice.hasMore && !afterDevice.hasMore
             ? (['desktop', 'mobile', 'tablet'] as const).map(id => ({
@@ -258,7 +284,8 @@ export async function compareProductRegression(input: {
     serviceName?: string;
     funnelRequested?: boolean;
     readTrend: (window: Window & { bucketMs: number }) => Promise<Trend>;
-    readEventBreakdown: (window: Window) => Promise<Breakdown>;
+    readEventBreakdown: (window: Window & { offset?: number; limit?: number }) => Promise<Breakdown>;
+    signal: AbortSignal;
     readProductWindow: (window: Window & { bucketMs: number }) => Promise<ProductWindow>;
     readFunnel?: (window: Window) => Promise<Funnel>;
 }) {
@@ -286,6 +313,34 @@ export async function compareProductRegression(input: {
         }));
     }
 
+    // The first reads refuse with their own cause; only a missing later page makes the evidence incomplete.
+    async function readEvidence<T>(read: () => Promise<T>): Promise<T | null> {
+        input.signal.throwIfAborted();
+        try {
+            const result = await read();
+            input.signal.throwIfAborted();
+            return result;
+        } catch {
+            input.signal.throwIfAborted();
+            return null;
+        }
+    }
+
+    async function compareEvents(firstBefore: Breakdown | null, firstAfter: Breakdown | null) {
+        if (!firstBefore || !firstAfter) return null;
+        const [completeBefore, completeAfter] = await Promise.all([
+            readCompleteEventBreakdown(firstBefore, offset => readEvidence(() => input.readEventBreakdown({ ...before, offset, limit: webVitalPageSize }))),
+            readCompleteEventBreakdown(firstAfter, offset => readEvidence(() => input.readEventBreakdown({ ...after, offset, limit: webVitalPageSize }))),
+        ]);
+        if (!completeBefore || !completeAfter) return null;
+
+        const events = compareNamedEvents(completeBefore, completeAfter) ?? [];
+        // The verdict uses all names. The display keeps the keys from the original bounded pages.
+        const displayedKeys = new Set([...firstBefore.rows, ...firstAfter.rows].map(row => row.key));
+        return { events, displayed: events.filter(row => displayedKeys.has(row.key)) };
+    }
+
+    const incomplete = () => ({ ...basis, ...inconclusiveRegression('incomplete_measurements') });
     const total = (trend: ProductWindow['trend']) => trend.totalEvents;
     const conversion = (funnel: Funnel | undefined) => funnelConversionRate(funnel?.steps) ?? undefined;
     if (input.kind === 'events') {
@@ -293,15 +348,15 @@ export async function compareProductRegression(input: {
             input.readTrend(trendWindow(before)), input.readTrend(trendWindow(after)),
             input.readEventBreakdown(before), input.readEventBreakdown(after),
         ]);
-        // The named events always come with the total, goal or no goal.
-        const events = compareNamedEvents(beforeEvents, afterEvents);
+        const events = await compareEvents(beforeEvents, afterEvents);
+        if (!events) return incomplete();
         const totals = [total(beforeTrend), total(afterTrend)] as const;
         const judged = judgeEvents(readProduct('events', totals), totals, events);
         // So few events that even none at all would tell nothing. The product page still shows its numbers side by side.
         const tooFew = judged.status === 'comparable' && totals[1] < totals[0] && !eventsFell(totals[0], 0);
         return { ...(tooFew ? { liveDeploymentId: judged.liveDeploymentId, previousDeploymentId: judged.previousDeploymentId,
             before: judged.before, after: judged.after, ...inconclusiveRegression('no_traffic') } : judged),
-            productDetails: { events, deviceShares: [] } };
+            productDetails: { events: events.displayed, deviceShares: [] } };
     }
     const beforeFunnel = readFunnel?.(before);
     const afterFunnel = readFunnel?.(after);
@@ -314,11 +369,11 @@ export async function compareProductRegression(input: {
         beforeFunnel, afterFunnel,
     ]);
     const totals = [total(beforeProduct.trend), total(afterProduct.trend)] as const;
-    const events = readProduct('events', totals);
+    const events = await compareEvents(beforeProduct.breakdowns.event, afterProduct.breakdowns.event);
     const funnelConversion = readProduct('funnelConversion', [conversion(beforeSteps), conversion(afterSteps)]);
     const details = projectProductDetails([beforeProduct, afterProduct], [beforeSteps, afterSteps]);
-    return { ...judgeEvents(events, totals, details.events), funnelConversion, productDetails: {
-        ...details,
+    return { ...(events ? judgeEvents(readProduct('events', totals), totals, events) : incomplete()), funnelConversion, productDetails: {
+        ...details, events: events?.displayed,
         ...(repositoryComparison ? { repositoryComparison } : {}),
     } };
 }

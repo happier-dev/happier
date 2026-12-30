@@ -1,13 +1,19 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { readdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1 } from '@happier-dev/transfers';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { TransactionDeadlineExceededError } from '@/storage/inTx';
+import { resolveLocalPrivateFilesDir } from '@/storage/privateFiles/privateFilesLocal';
 
-const fault = vi.hoisted(() => ({ once: null as unknown, persistent: null as unknown, reads: 0, failBlobCensus: false }));
+const fault = vi.hoisted(() => ({ once: null as unknown, persistent: null as unknown, reads: 0, failBlobCensus: false,
+    /** The transaction that creates this Artifact fails right before its commit, or its answer is lost right after it. */
+    lost: null as null | Readonly<{ artifactId: string; when: 'before commit' | 'after commit' }> }));
 vi.mock('@/storage/db', async importOriginal => {
     const actual = await importOriginal<typeof import('@/storage/db')>();
     return { ...actual, db: new Proxy(actual.db, {
@@ -19,6 +25,22 @@ vi.mock('@/storage/db', async importOriginal => {
                 fault.once = null;
                 if (error) return Promise.reject(error);
                 const [work, options] = args;
+                const lost = fault.lost;
+                if (lost && typeof work === 'function') {
+                    const where = { id: lost.artifactId };
+                    return (async () => {
+                        const result: unknown = await Reflect.apply(value, target, [async (tx: typeof target) => {
+                            const answer: unknown = await work(tx);
+                            if (lost.when === 'before commit' && await tx.artifact.findUnique({ where })) throw new Error('Connection lost');
+                            return answer;
+                        }, options]);
+                        if (lost.when === 'after commit' && await target.artifact.findUnique({ where })) {
+                            fault.lost = null;
+                            throw new Error('Connection lost');
+                        }
+                        return result;
+                    })();
+                }
                 if (!fault.failBlobCensus || typeof work !== 'function') return Reflect.apply(value, target, args);
                 return Reflect.apply(value, target, [(tx: object) => work(new Proxy(tx, {
                     get(inner, property) {
@@ -47,11 +69,11 @@ vi.mock('@/storage/prisma', async importOriginal => {
 describe('Artifact creation storage recovery through real HTTP wiring', () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-artifact-create-recovery-', initEncrypt: true,
+        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-artifact-create-recovery-', initEncrypt: true, initFiles: true,
             env: { HAPPIER_DB_TX_MAX_RETRIES: '1', HAPPIER_DB_TX_RETRY_BASE_DELAY_MS: '0', HAPPIER_DB_TX_RETRY_MAX_DELAY_MS: '0' } });
     }, 180_000);
     afterAll(async () => { await harness?.close(); });
-    afterEach(() => { fault.once = null; fault.persistent = null; fault.reads = 0; fault.failBlobCensus = false; });
+    afterEach(() => { fault.once = null; fault.persistent = null; fault.reads = 0; fault.failBlobCensus = false; fault.lost = null; });
 
     function payload(id: string) {
         return { id, header: encodePlainArtifactStoredContent({ title: 'Approval' }),
@@ -109,6 +131,35 @@ describe('Artifact creation storage recovery through real HTTP wiring', () => {
             expect(response.json()).toEqual({ error: expectedCode, statusCode: 503 });
             expect(response.body).not.toContain('private');
             expect(await db.artifact.findUnique({ where: { id } })).toBeNull();
+        });
+    });
+
+    it.each([
+        { when: 'after commit' as const, saved: true },
+        { when: 'before commit' as const, saved: false },
+    ])('keeps exactly the file of a saved Artifact when the connection is lost $when', async ({ when, saved }) => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const id = randomUUID();
+        const blobId = randomUUID();
+        const bytes = Buffer.from('the only copy');
+        const v = bytes.toString('base64');
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const headers = { 'x-test-user-id': owner.id };
+            fault.lost = { artifactId: id, when };
+            const { header, dataEncryptionKey } = payload(id);
+            const metadata = { kind: 'create', t: 'plain', artifactId: id, blobId, sizeBytes: bytes.length, header, dataEncryptionKey,
+                body: encodePlainArtifactStoredContent({ body: { blobId, mime: 'application/octet-stream', sizeBytes: bytes.length,
+                    sha256: createHash('sha256').update(bytes).digest('hex') } }) };
+            const response = await app.inject({ method: 'POST', url: ARTIFACT_UPLOAD_PATH_V1,
+                headers: { ...headers, 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 },
+                payload: Buffer.concat([Buffer.from(JSON.stringify(metadata) + '\n'), bytes]) });
+            expect(response.statusCode, response.body).toBe(500);
+            fault.lost = null;
+            const read = await app.inject({ url: `/v1/artifacts/${id}/blobs/${blobId}`, headers });
+            expect(read.statusCode, read.body).toBe(saved ? 200 : 404);
+            if (saved) expect(read.json()).toMatchObject({ blobId, content: { t: 'plain', v } });
+            expect(await readdir(join(resolveLocalPrivateFilesDir(), 'artifacts', id, blobId))).toHaveLength(saved ? 1 : 0);
+            expect(await db.uploadedFile.count({ where: { accountId: owner.id } })).toBe(0);
         });
     });
 

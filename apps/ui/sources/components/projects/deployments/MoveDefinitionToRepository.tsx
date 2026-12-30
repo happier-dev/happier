@@ -26,7 +26,8 @@ import { createActionInputForm } from '@/components/plugins/actions/actionInputF
 import { presentActionInputForm } from '@/components/plugins/actions/presentActionInputForm';
 import { localizeBuiltinInputHints } from '@/text/builtinInputPrompts';
 import { useProjectSourceAddress } from '@/components/projects/sources/useProjectSourceAddress';
-import { presentProjectSourceAddressRefusal, presentProjectSourceAddressRefusalCause } from '@/components/projects/sources/resolveProjectSourceAddress';
+import { ProjectSourceAddressRefusalRow } from '@/components/projects/sources/ProjectSourceAddressRefusalRow';
+import { presentProjectSourceAddressReading } from '@/components/projects/sources/resolveProjectSourceAddress';
 import type { createDeploymentActions } from './deploymentActions';
 import { readDeploymentActionError, type DeploymentActionOutcome } from './deploymentActionOutcome';
 import type { DeploymentReviewHandle } from './DeploymentEnvironmentDetail';
@@ -71,6 +72,7 @@ function MoveRepositoryFields(props: Props & Readonly<{ lifetime: ServerAccountS
     const selection = useProjectSourceWorkspaceChoice({ lifetime: props.lifetime,
         sourceId: props.detail.environment.projectSourceId, value: workspaceKey, destination: Boolean(createRepository),
         repository: repositoryChoice ?? undefined, admitCheckout: admitDeploymentRepositoryCaptureWorkspaceV1 });
+    const checkRepositoryAddress = () => { void address.resolve(repositoryAddress, selection.workspace?.machineId); };
     const [path, setPath] = React.useState(() => `deploy/${(props.detail.content?.name ?? '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'app'}/compose.yaml`);
     const { result, captured } = props.progress;
     const running = props.running;
@@ -150,6 +152,9 @@ function MoveRepositoryFields(props: Props & Readonly<{ lifetime: ServerAccountS
     const continuation = result && 'continuation' in result ? result.continuation : null;
     const pullRequest = result?.kind === 'pullRequestStatus' || result?.kind === 'reviewMerged'
         ? result.pullRequest ?? continuation?.pullRequest : continuation?.pullRequest;
+    const closedPullRequest = pullRequest?.state === 'closed';
+    const back = <Item testID={`${ID}.back`} title={t('common.back')} showChevron={false} disabled={running}
+        onPress={() => props.onProgress({ result: null, captured: null })} />;
     const issue = result?.kind === 'refused' || result?.kind === 'conflict' ? result.reason
         : result?.kind === 'partial' ? result.errorCode : null;
     const retryInput = captured && result?.kind === 'partial' ? { ...captured,
@@ -178,11 +183,13 @@ function MoveRepositoryFields(props: Props & Readonly<{ lifetime: ServerAccountS
                                     onChangeText={value => { setRepositoryAddress(value); address.withdrawRefusal(); }}
                                     editable={!running} accessibilityLabel={t(`${COPY}.repositoryAddress`)} /></View>
                                 <SectionActionButton testID={`${ID}.chooseRepository`} title={t(`${COPY}.chooseRepository`)}
-                                    disabled={running || !repositoryAddress.trim()} onPress={() => { void address.resolve(repositoryAddress, selection.workspace?.machineId); }} />
+                                    disabled={running || !repositoryAddress.trim()} onPress={checkRepositoryAddress} />
                             </View>} />
-                        {address.refusal ? <SurfaceStateCard size="line" kind="warning"
-                            title={presentProjectSourceAddressRefusal(address.resolution, address.refusal, props.machineName)}
-                            reason={presentProjectSourceAddressRefusalCause(address.resolution)} /> : null}
+                        {address.refusal === 'projects.sources.loading' ? <SurfaceStateCard size="line" kind="loading"
+                            title={presentProjectSourceAddressReading(address.resolution, props.machineName) ?? t('projects.sources.loading')} />
+                            : address.refusal ? <ProjectSourceAddressRefusalRow testID={`${ID}.repositoryAddress.refusal`} inGroup
+                                scope={props.lifetime.scope} resolution={address.resolution} reason={address.refusal}
+                                machineName={props.machineName} onRetry={checkRepositoryAddress} /> : null}
                     </> : null}
                     {!selection.source.repository ? <Item title={createRepository?.repositoryName ?? t(`${COPY}.newRepository`)}
                         subtitle={createRepository ? undefined : t(`${COPY}.newRepositoryBody`)} showChevron={false}
@@ -232,16 +239,18 @@ function MoveRepositoryFields(props: Props & Readonly<{ lifetime: ServerAccountS
                             baseCommit: review.baseCommit, baseBranch: review.baseBranch, selectors: review.selectors });
                     }
                 }} />} />
-            <Item title={t('common.back')} showChevron={false} onPress={() => { if (!running) props.onProgress({ result: null, captured: null }); }} />
+            {back}
         </> : null}
         {pullRequest ? <Item testID={`${ID}.pullRequest`} title={pullRequest.title}
             subtitle={`${pullRequest.url}\n${t(`${COPY}.pullRequestBody`)}`}
+            detail={closedPullRequest ? t('files.sourceControlOperations.update.pullRequests.states.closed') : undefined}
             onPress={() => { void requestOpenExternalUrl(pullRequest.url); }} /> : null}
         {pullRequest && result?.kind !== 'reviewMerged' ? <>
             <Item title={t(`${COPY}.finishMove`)} showChevron={false} rightElement={<SectionActionButton
                 testID={`${ID}.continue`} title={t(`${COPY}.continue`)} icon="arrow-right" disabled={running}
                 onPress={() => { if (captured) void run({ ...captured,
                     mode: captured.pullRequestReference ? 'preview' : 'apply', ...(continuation ? { continuation } : {}) }); }} />} />
+            {closedPullRequest ? back : null}
         </> : null}
         {result?.kind === 'reviewMerged' && captured ? <>
             <SurfaceStateCard size="line" kind="warning" title={t(`${COPY}.mergedTitle`)} reason={t(`${COPY}.mergedBody`)} />

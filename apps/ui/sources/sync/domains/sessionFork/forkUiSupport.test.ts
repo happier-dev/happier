@@ -6,6 +6,7 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 import {
   canForkConversation,
   canForkFromMessage,
+  forksSessionByRecap,
   resolveSessionForkStrategyAvailability,
 } from './forkUiSupport';
 
@@ -145,6 +146,36 @@ describe('forkUiSupport', () => {
       agentSwitchingEnabled: false,
       currentAgentCapabilities: opencodeCapabilities,
     })).toBe(true);
+  });
+
+  it('offers a fork on a recap computer only when the cutoff has a usable route', () => {
+    const session = makeSession({
+      machineId: 'm1', flavor: 'opencode', opencodeBackendMode: 'server',
+      agentRuntimeCapabilitiesV1: {
+        sessionCapabilities: {
+          sessionListing: 'supported',
+          sessionFork: { conversation: 'supported', fromMessage: 'supported' },
+          sessionRollback: { conversation: 'unsupported' },
+        },
+      },
+    });
+    const native = {
+      session, replayEnabled: false, agentSwitchingEnabled: false,
+      currentAgentCapabilities: opencodeCapabilities,
+    };
+    expect(canForkConversation(native)).toBe(true);
+    expect(canForkFromMessage({ ...native, messageSeq: 5 })).toBe(true);
+    const recap = { ...native, byRecap: forksSessionByRecap({
+      session,
+      machine: { access: {
+        custodian: { accountId: 'computer-owner', displayName: 'Computer owner' },
+        role: 'use', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped',
+      } },
+    }) };
+    expect.soft(canForkConversation(recap)).toBe(false);
+    expect.soft(canForkFromMessage({ ...recap, messageSeq: 5 })).toBe(false);
+    expect(canForkFromMessage({ ...recap, messageSeq: 5, replayEnabled: true })).toBe(true);
+    expect(canForkFromMessage({ ...recap, messageSeq: 1, sourceMessageRole: 'user', firstUserSequence: 1 })).toBe(true);
   });
 
   it('returns false only when no route at all is offerable', () => {

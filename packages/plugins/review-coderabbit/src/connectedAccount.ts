@@ -1,9 +1,10 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import { createSecureTempDirectorySync } from '@happier-dev/plugin-sdk/fs';
 import type { ConnectedAccountAuthenticationContext, ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/plugin-sdk/sessions';
 import { readCodeRabbitAuthStatus } from './agent/authStatus.js';
 import { CODERABBIT_SYSTEM_TOOL_ID } from './agent/reviews/systemTool.js';
 import { CODERABBIT_AUTH_FILE } from './connectedAccountDeclarations.js';
@@ -180,6 +181,13 @@ async function completeNativeLogin(
   } catch (error) {
     signal.throwIfAborted();
     if (credential.kind === 'oauth') throw error;
+    // This refusal is produced by tool resolution before the host launches any command.
+    if (isPluginError(error) && (error.code === 'plugin_exec_system_tool_unavailable'
+      || error.code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING)) {
+      return { status: 'unavailable' as const, diagnostic: {
+        code: error.code, severity: 'error' as const, message: error.message,
+      } };
+    }
     // A native launch exception can echo command arguments. Keep it inside this boundary.
     return apiKeyUnavailable();
   } finally {

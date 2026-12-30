@@ -11,7 +11,7 @@ export type FilesAskWithoutSessionTarget = Settings['filesAskWithoutSessionTarge
 
 /** One quote format for transcript, terminal and file selections sent outside a Session. */
 export function buildAskSelectionQuote(input: Readonly<{
-    text: string; filePath?: string | null; startLine?: number; endLine?: number;
+    text: string; language?: string | null; filePath?: string | null; startLine?: number; endLine?: number;
 }>): string {
     let longestFence = 0;
     for (const match of input.text.matchAll(/`+/g)) longestFence = Math.max(longestFence, match[0].length);
@@ -19,7 +19,8 @@ export function buildAskSelectionQuote(input: Readonly<{
     const reference = input.filePath
         ? `${input.filePath}${input.startLine ? `:${input.startLine}${input.endLine && input.endLine !== input.startLine ? `-${input.endLine}` : ''}` : ''}\n\n`
         : '';
-    return `${reference}${fence}\n${input.text}\n${fence}`;
+    const language = input.language && !/[`\r\n]/u.test(input.language) ? input.language : '';
+    return `${reference}${fence}${language}\n${input.text}\n${fence}`;
 }
 
 export function resolveAskSelectionDestination(input: Readonly<{
@@ -72,9 +73,11 @@ export function buildAskSelectionDrafts(input: Readonly<{
             const first = liveRange[0]!;
             const resolved = resolveCodeLineAnchor({ filePath: input.filePath, source: 'file', lines: savedLines,
                 anchor: { kind: 'fileLine', startLine: start, lineHash: computeLineContentHash(first.renderCodeText) } });
-            const savedStart = resolved.lines[0]?.newLine ?? start;
-            const candidate = savedLines.filter((line) => line.newLine !== null && line.newLine >= savedStart && line.newLine <= savedStart + end - start);
-            if (candidate.length === liveRange.length) { lines = savedLines; rangeLines = candidate; }
+            const savedStart = resolved.lines[0]?.newLine;
+            if (savedStart != null) {
+                const candidate = savedLines.filter((line) => line.newLine !== null && line.newLine >= savedStart && line.newLine <= savedStart + end - start);
+                if (candidate.length === liveRange.length) { lines = savedLines; rangeLines = candidate; }
+            }
         }
         const existing = input.existingDrafts?.find((draft) => draft.filePath === input.filePath && draft.anchor.kind === 'range'
             && draft.anchor.startLine === lineNumber(rangeLines[0]!) && draft.anchor.endLine === lineNumber(rangeLines[rangeLines.length - 1]!)

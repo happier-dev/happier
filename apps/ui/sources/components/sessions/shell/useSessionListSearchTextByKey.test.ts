@@ -10,7 +10,8 @@ import type { StorageState } from '@/sync/store/types';
 import { createReducer } from "@happier-dev/session-core/reducer";
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { buildSessionListIndexNodeId } from '@/sync/domains/sessionList/sessionListIndex';
-import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { workflowRunRowFromSummary, workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { storage } from '@/sync/domains/state/storageStore';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -376,6 +377,15 @@ describe('createSessionListSearchTextSelector', () => {
     });
 });
 
+const activeRunScope = { serverId: 'home-a', accountId: 'account-a' };
+const runLifetime = (scope: typeof activeRunScope): ServerAccountScopeLifetime => ({
+    scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }),
+});
+const activeRunWindow = {
+    workflowRunWindow: { serverId: activeRunScope.serverId, accountLifetime: runLifetime(activeRunScope) },
+};
+const run1StoreKey = workflowRunStoreKey('run-1', activeRunScope);
+
 describe('mixed Session and Run search projection', () => {
     const previousState = storage.getState();
     afterEach(() => {
@@ -421,7 +431,7 @@ describe('mixed Session and Run search projection', () => {
         Object.defineProperty(row, 'detail', { get: () => { throw new Error('search must not read Run detail'); } });
         storage.setState({
             profileScope: { serverId: 'home-a', accountId: 'account-a' },
-            workflowRunsById: { 'same-id': row },
+            workflowRunsById: { [workflowRunStoreKey('same-id', activeRunScope)]: row },
             sessionListRowsByServerId: { 'home-a': { 'same-id': createRenderable({
                 id: 'same-id', metadata: { name: 'Session title', path: '/session/repo' },
             }) } },
@@ -430,7 +440,7 @@ describe('mixed Session and Run search projection', () => {
         const hook = await renderHook(() => useSessionListSearchTextByKey([
             { type: 'session', serverId: 'home-a', sessionId: 'same-id' }, run,
             { type: 'workflow_run', serverId: 'home-b', runId: 'same-id' },
-        ], true));
+        ], true, undefined, activeRunWindow));
         expect(hook.getCurrent()).toMatchObject({
             searchableTextBySessionKey: { [sessionTagKey('home-a', 'same-id')]: expect.stringContaining('Session title') },
             searchableTextByWorkflowRunKey: { [buildSessionListIndexNodeId(run)]: expect.stringContaining('Prepare release') },
@@ -440,16 +450,48 @@ describe('mixed Session and Run search projection', () => {
         expect(Object.keys(hook.getCurrent().searchableTextByWorkflowRunKey)).toEqual([buildSessionListIndexNodeId(run)]);
     });
 
+    it('matches and refreshes the addressed Home with the same Run id without changing active Home', async () => {
+        const scopeA = { serverId: 'home-a', accountId: 'account-a' };
+        const scopeB = { serverId: 'home-b', accountId: 'account-b' };
+        const row = (title: string) => ({
+            ...workflowRunRowFromSummary(createWorkflowRunSummaryFixture({ id: 'same-id' })),
+            metadata: { kind: 'available', value: { title } } as const,
+        });
+        const a = row('Active title');
+        const b = row('Addressed title');
+        const keyA = workflowRunStoreKey(a.id, scopeA);
+        const keyB = workflowRunStoreKey(b.id, scopeB);
+        storage.setState({ profileScope: scopeA, workflowRunsById: { [keyA]: a, [keyB]: b } });
+        const items = [scopeA, scopeB].map(({ serverId }) => ({
+            type: 'workflow_run', serverId, runId: 'same-id',
+        } as const));
+        const addressedWorkflowRunWindows = new Map([
+            [scopeA.serverId, { lifetime: runLifetime(scopeA) }],
+            [scopeB.serverId, { lifetime: runLifetime(scopeB) }],
+        ]);
+        const runWindows = { addressedWorkflowRunWindows };
+        const hook = await renderHook(() => useSessionListSearchTextByKey(items, true, undefined, runWindows));
+        const matches = (searchQuery: string) => filterSessionListItemsForHeaderControls(items, {
+            searchQuery, selectedTagIds: { include: [], exclude: [] }, ...hook.getCurrent(),
+        });
+        expect(matches('Active title')).toEqual([items[0]]);
+        expect(matches('Addressed title')).toEqual([items[1]]);
+        act(() => storage.setState({ workflowRunsById: { [keyA]: a, [keyB]: row('Renamed title') } }));
+        expect(matches('Addressed title')).toEqual([]);
+        expect(matches('Renamed title')).toEqual([items[1]]);
+        expect(storage.getState().profileScope).toEqual(scopeA);
+    });
+
     it('refreshes a Run-only title change on an empty Session delta and preserves unchanged haystacks', async () => {
         const run = { type: 'workflow_run', serverId: 'home-a', runId: 'run-1' } as const;
         const row = { ...workflowRunRowFromSummary(createWorkflowRunSummaryFixture()),
             metadata: { kind: 'available', value: { title: 'Before' } } as const };
-        storage.setState({ profileScope: { serverId: 'home-a', accountId: 'account-a' }, workflowRunsById: { 'run-1': row },
+        storage.setState({ profileScope: { serverId: 'home-a', accountId: 'account-a' }, workflowRunsById: { [run1StoreKey]: row },
             sessionListRenderableDelta: { revision: 1, changedSessionIds: [], removedSessionIds: [], rebuiltSessionListIndex: false } });
         const items = [run];
-        const hook = await renderHook(() => useSessionListSearchTextByKey(items, true));
+        const hook = await renderHook(() => useSessionListSearchTextByKey(items, true, undefined, activeRunWindow));
         const first = hook.getCurrent().searchableTextByWorkflowRunKey;
-        act(() => { storage.setState({ workflowRunsById: { 'run-1': { ...row,
+        act(() => { storage.setState({ workflowRunsById: { [run1StoreKey]: { ...row,
             metadata: { kind: 'available', value: { title: 'After' } } } },
             sessionListRenderableDelta: { revision: 2, changedSessionIds: [], removedSessionIds: [], rebuiltSessionListIndex: false } }); });
         expect(hook.getCurrent().searchableTextByWorkflowRunKey[buildSessionListIndexNodeId(run)]).toContain('After');
@@ -463,14 +505,16 @@ describe('mixed Session and Run search projection', () => {
     it('keeps unavailable private metadata out and clears Run search when the Account scope retires', async () => {
         const run = { type: 'workflow_run', serverId: 'home-a', runId: 'run-1' } as const;
         storage.setState({ profileScope: { serverId: 'home-a', accountId: 'account-a' }, workflowRunsById: {
-            'run-1': { ...workflowRunRowFromSummary(createWorkflowRunSummaryFixture()), metadata: { kind: 'unavailable', reason: 'content_unavailable' } },
+            [run1StoreKey]: { ...workflowRunRowFromSummary(createWorkflowRunSummaryFixture()), metadata: { kind: 'unavailable', reason: 'content_unavailable' } },
         } });
         const items = [run];
-        const hook = await renderHook(() => useSessionListSearchTextByKey(items, true));
+        const hook = await renderHook(({ bound }: { bound: boolean }) => useSessionListSearchTextByKey(
+            items, true, undefined, bound ? activeRunWindow : undefined,
+        ), { initialProps: { bound: true } });
         expect(hook.getCurrent()).toMatchObject({ searchableTextByWorkflowRunKey: {
             [buildSessionListIndexNodeId(run)]: 'run-1',
         } });
-        act(() => { storage.setState({ profileScope: null }); });
+        await hook.rerender({ bound: false });
         expect(hook.getCurrent()).toMatchObject({ searchableTextByWorkflowRunKey: {} });
     });
 });

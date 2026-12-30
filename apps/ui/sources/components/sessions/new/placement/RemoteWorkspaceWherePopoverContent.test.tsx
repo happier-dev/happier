@@ -122,6 +122,9 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
                     cloudWhere={{
                         selected,
                         label: 'In the vendor workspace',
+                        title: 'In the vendor workspace',
+                        listSubtitle: baseProps.controllerName,
+                        readiness: null, environment: null, payerLabel: null,
                         controllerName: baseProps.controllerName,
                         onSelect: () => setSelected(true),
                         content: <CloudController inspect={inspect} />,
@@ -160,13 +163,14 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
             controller: 'ready' as const, awaitingWake: false, awaitingPreparation: false, openAgentSetup() {} };
         function Picker() {
             const [selected, setSelected] = React.useState(false);
+            const label = translate(cloud!.destination.labelKey);
+            const environment = <AgentCloudEnvironmentFields environment={cloud!.environment} savedId="" onSelection={() => {}} translate={translate} />;
+            const readiness = <AgentCloudReadiness controllerProps={controllerProps} declaration={cloud} translate={translate} />;
             return <RemoteWorkspaceWherePopoverContent {...baseProps} cloudWhere={{
-                selected, label: translate(cloud!.destination.labelKey), controllerName: baseProps.controllerName,
+                selected, label, title: label, listSubtitle: baseProps.controllerName, controllerName: baseProps.controllerName,
+                readiness, environment, payerLabel: null,
                 onSelect: () => setSelected(true),
-                content: <>
-                    <AgentCloudEnvironmentFields environment={cloud!.environment} savedId="" onSelection={() => {}} translate={translate} />
-                    <AgentCloudReadiness controllerProps={controllerProps} declaration={cloud} translate={translate} />
-                </>,
+                content: <>{environment}{readiness}</>,
             }} />;
         }
         const screen = await renderScreen(<Picker />);

@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
+import { loadActionSpecsModuleFromNodeSync } from '../actions/lazyActionSpecValue.js';
 import { projectPortableWorkflowDefinitionV1 } from '../registries/registryWorkflowPublicationV1.js';
 import { MENTION_KIND_V1, buildMentionRefForKindV1 } from '../runtime/input/mentionRefV1.js';
 import { formatInlineReferenceTokenV1 } from '../runtime/input/inlineReferenceTokenV1.js';
 import { readWorkflowPublicationDisclosureV1 } from './workflowEnvironmentNamesV1.js';
 import { WorkflowDefinitionV1Schema } from './workflowV1.js';
+
+// From source, the first Action lookup compiles the whole catalog. A built package only loads it, so do it before the cases.
+loadActionSpecsModuleFromNodeSync();
 
 const step = (id: string, name: string) => ({
   kind: 'step', id, document: { text: id, references: [], attachments: [] }, input: [], result: { kind: 'text' },

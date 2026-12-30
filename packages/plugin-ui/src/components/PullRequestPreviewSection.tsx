@@ -3,6 +3,7 @@ import type { OpenDeploymentRequest } from '@happier-dev/plugin-sdk/ui';
 import type {
   DeploymentReceiptHeaderV1,
   ProtocolDeploymentControllerAvailabilityV1Schema,
+  projectDeploymentPreviewStateV1,
 } from '@happier-dev/plugin-sdk/protocol';
 
 import { usePluginHostApi } from '../hostApi/context.js';
@@ -17,7 +18,7 @@ import { Status } from './Status.js';
 import { Step } from './Step.js';
 import { Text } from './Text.js';
 
-type PreviewState = 'needsApproval' | 'deploying' | 'ready' | 'failed' | 'removed' | 'outdated';
+type PreviewState = ReturnType<typeof projectDeploymentPreviewStateV1> | 'needsApproval' | 'outdated';
 type PreviewHealth = 'healthy' | 'unhealthy';
 type Controller = ReturnType<typeof ProtocolDeploymentControllerAvailabilityV1Schema.parse>;
 type Environment = Readonly<{ environmentId: string; controller?: Controller }>;
@@ -86,6 +87,7 @@ function childPhase(child: PullRequestPreviewChild): PreviewPhase {
 const MARKER_STATE = {
   needsApproval: 'open',
   deploying: 'running',
+  outcome_unknown: 'open',
   removing: 'running',
   ready: 'passed',
   failed: 'failed',
@@ -98,6 +100,7 @@ const MARKER_STATE = {
 const SENTENCE_TONE = {
   needsApproval: 'attention',
   deploying: 'secondary',
+  outcome_unknown: 'secondary',
   removing: 'secondary',
   ready: 'secondary',
   failed: 'danger',
@@ -113,6 +116,7 @@ const LEAD_ORDER: readonly PreviewPhase[] = [
   'failed',
   'needsApproval',
   'unavailable',
+  'outcome_unknown',
   'removing',
   'deploying',
   'outdated',
@@ -132,6 +136,8 @@ function previewSentence(text: PluginTranslate, child: PullRequestPreviewChild):
       return text('preview.deploying', 'Deploying {sha}', {
         sha,
       });
+    case 'outcome_unknown':
+      return text('preview.outcomeUnknown', 'Preview outcome not confirmed');
     case 'removing':
       return text('preview.removing', 'Removing the preview');
     case 'needsApproval':
@@ -231,6 +237,7 @@ const BADGE = {
   ready: ['preview.badge.ready', 'Preview ready', 'neutral'],
   needsApproval: ['preview.badge.needsApproval', 'Preview needs you', 'warning'],
   deploying: ['preview.badge.deploying', 'Preview deploying', 'neutral'],
+  outcome_unknown: ['preview.outcomeUnknown', 'Preview outcome not confirmed', 'neutral'],
   removing: ['preview.badge.removing', 'Removing preview', 'neutral'],
   failed: ['preview.badge.failed', 'Preview failed', 'danger'],
   cleanupStopped: ['preview.badge.cleanupStopped', 'Preview cleanup stopped', 'danger'],
@@ -353,7 +360,7 @@ function previewRows<Failure, Child extends PullRequestPreviewChild<Failure>>({
   const controllerUnavailable = child.controller !== undefined && child.controller.state !== 'available';
   // A single preview with nothing past the step's own sentence draws no card row.
   const sentence = grouped || reason !== null || next !== null;
-  if (url === null && !sentence && !controllerUnavailable && publication === null) return null;
+  if (url === null && !serving && !sentence && !controllerUnavailable && publication === null) return null;
   return (
     <React.Fragment key={child.environmentId}>
       {url !== null && readyChild !== null

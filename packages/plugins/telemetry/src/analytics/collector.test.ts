@@ -6,7 +6,6 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { DatabaseCaptureStatusResultV1Schema } from '@happier-dev/database-protocol';
 import { ANALYTICS_INGEST_LIMITS_V1, TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
 import type { AnalyticsClient } from '@happier-dev/analytics';
-import { pageviewPath } from '@happier-dev/analytics/attribution';
 import { createCaptureSelectedSourceReaders } from '../actions.js';
 import { createCaptureBackgroundOwner } from '../background.js';
 import { createCaptureRuntime } from '../runtime.js';
@@ -175,7 +174,7 @@ it('retains the independent publication key on entry and attributes the selected
     await withCollector(async ({ endpoint, analytics, store }) => {
         const since = Date.now() - 10;
         const landing = (id: string, key: string, actorId: string) => ({ id, actorId, at: since, name: '$pageview',
-            path: pageviewPath(`/landing?utm_campaign=launch&utm_medium=social&happier_post=${key}&token=discard`, undefined) });
+            path: `/landing?utm_medium=social&utm_campaign=launch&happier_post=${key}` });
         const response = await fetch(`${endpoint}/v1/analytics/events`, {
             method: 'POST', headers: jsonHeaders, body: JSON.stringify({ events: [
                 landing('landing-x', 'target-x', 'first'), landing('landing-linkedin', 'target-linkedin', 'second'),
@@ -189,7 +188,7 @@ it('retains the independent publication key on entry and attributes the selected
         expect(await store.queryReferralChannels({ partition: 'environment:shop', since, until,
             attribution: { postKeys: ['target-linkedin', 'target-x', 'wrong-target'], goalEvents: ['subscription'] },
         })).toEqual({ rows: [{ channel: 'social_referrals', entries: 2 }], attribution: {
-            since, until, observedEntries: 3, posts: [
+            since, until, observedEntries: 3, lastEntryAt: since + 1, posts: [
                 { postKey: 'target-linkedin', siteClicks: 1, cohortLandings: 1, goals: [{ event: 'subscription', count: 0 }] },
                 { postKey: 'target-x', siteClicks: 1, cohortLandings: 1, goals: [{ event: 'subscription', count: 1 }] },
                 { postKey: 'wrong-target', siteClicks: 0, cohortLandings: 0, goals: [{ event: 'subscription', count: 0 }] },
@@ -202,7 +201,7 @@ it('retains the independent publication key on entry and attributes the selected
             });
             expect(await store.queryReferralChannels({ partition: 'environment:shop', since, until, attribution })).toEqual({
                 rows: [{ channel: 'social_referrals', entries: 2 }], attribution: {
-                    since, until, observedEntries: 3, posts: [
+                    since, until, observedEntries: 3, lastEntryAt: since + 1, posts: [
                         { postKey: 'target-linkedin', siteClicks: 1, cohortLandings: 1, goals: [{ event: 'subscription', count: 0 }] },
                         { postKey: 'target-x', siteClicks: 1, cohortLandings: 1, goals: [{ event: 'subscription', count: 1 }] },
                     ],
@@ -661,19 +660,22 @@ it('allows a full protocol batch in the default Origin-less IP burst and refuses
     } finally { vi.useRealTimers(); }
 });
 
-it('returns a clear typed error when an Environment has no verified origins', async () => {
+it('gives visitors the same refusal for an unaddressed Environment and an unknown key', async () => {
     await withCollector(async ({ endpoint, clearOrigins }) => {
         await clearOrigins();
-        const response = await fetch(`${endpoint}/v1/analytics/events`, {
-            method: 'POST',
-            headers: { authorization: `Bearer ${key}`, origin, 'content-type': 'application/json' },
-            body: JSON.stringify({ events: [{ name: '$pageview', path: '/' }] }),
-        });
-        expect(response.status).toBe(403);
-        expect(await response.json()).toMatchObject({
-            ok: false,
-            code: 'analytics_origins_unverified',
-        });
+        const submit = async (publicKey: string, visitorOrigin: string) => {
+            const response = await fetch(`${endpoint}/v1/analytics/events`, {
+                method: 'POST',
+                headers: { authorization: `Bearer ${publicKey}`, origin: visitorOrigin, 'content-type': 'application/json' },
+                body: JSON.stringify({ events: [{ name: '$pageview', path: '/' }] }),
+            });
+            return { status: response.status, body: await response.json() };
+        };
+        for (const visitorOrigin of [origin, otherOrigin]) {
+            const unknownKey = await submit('pub_unknown', visitorOrigin);
+            expect(unknownKey.status).toBe(visitorOrigin === origin ? 403 : 401);
+            expect.soft(await submit(key, visitorOrigin)).toEqual(unknownKey);
+        }
     });
 });
 
@@ -688,12 +690,16 @@ it('serves the canonical bundled analytics browser script at GET /v1/analytics/s
     });
 });
 
-it('attributes a tagged landing and later goal from the served browser script', async () => {
-    await withCollector(async ({ endpoint, store }) => {
+it('stores long campaign labels and a purchase flushed together by the served browser script', async () => {
+    await withCollector(async ({ endpoint, analytics, store }) => {
         const script = `${endpoint}/v1/analytics/script.js`;
         const served = await fetch(script);
         expect(served.status).toBe(200);
-        const location = new URL(`${origin}/landing?utm_campaign=launch&utm_medium=social&happier_post=served-post&private_token=discard`);
+        const source = '\u65b0'.repeat(60);
+        const campaign = '\u767a'.repeat(60);
+        const query = new URLSearchParams({ utm_source: source, utm_medium: 'social', utm_campaign: campaign,
+            utm_content: 'hero', utm_term: 'two words', happier_post: 'served-post', private_query: 'discard' });
+        const location = new URL(`${origin}/landing?${query}#discard`);
         const since = Date.now() - 10;
         let observedAt = since + 1;
         class BrowserDate extends Date {
@@ -720,15 +726,23 @@ it('attributes a tagged landing and later goal from the served browser script', 
         const client = window.happierAnalytics;
         if (!client) throw new Error('The served browser script did not initialize Analytics');
         try {
-            await client.flush();
             observedAt++;
             client.capture('subscription', { happier_post: 'unrelated-post' });
             await client.flush();
         } finally {
             client.dispose();
         }
-        expect(acknowledgements).toEqual([{ status: 200, accepted: 1 }, { status: 200, accepted: 1 }]);
-        expect(sentPaths).toEqual(['/landing?utm_medium=social&utm_campaign=launch&happier_post=served-post', undefined]);
+        expect(acknowledgements).toEqual([{ status: 200, accepted: 2 }]);
+        expect(sentPaths).toEqual(['/landing', undefined]);
+        const rows = await analytics.db.query(
+            'SELECT name, path, utm_source, utm_medium, utm_campaign, properties FROM analyticsEvents WHERE partition = ? ORDER BY at',
+            ['environment:shop'],
+        );
+        expect(rows).toMatchObject([
+            { name: '$pageview', path: '/landing', utm_source: source, utm_medium: 'social', utm_campaign: campaign },
+            { name: 'subscription', path: null, utm_source: null, utm_medium: null, utm_campaign: null },
+        ]);
+        expect(JSON.parse(String(rows[0]?.properties))).toMatchObject({ utm_content: 'hero', utm_term: 'two words', happier_post: 'served-post' });
         expect(await store.queryReferralChannels({ partition: 'environment:shop', since, until: observedAt + 1,
             attribution: { postKeys: ['served-post', 'unrelated-post'], goalEvents: ['subscription'] },
         })).toMatchObject({ rows: [{ channel: 'social_referrals', entries: 1 }], attribution: { observedEntries: 1, posts: [

@@ -8,6 +8,7 @@ import { SessionModelSelectionSchema } from '../../providers/selection/schemas.j
 import { AgentSessionConfigurationSnapshotV1Schema } from '../../runtime/agentSessionConfigurationV1.js';
 import { LaunchProfilePlacementPreferenceV1Schema } from '../../profiles/launchPreferencesV1.js';
 import { SessionAuthoringSelectionFieldsV1 } from '../authoring/selectionFieldsV1.js';
+import { LeveledSettingChoicesV1Schema } from '../../teams/leveledSettingChoicesV1.js';
 import { SESSION_PERMISSION_MODES } from '../metadata/sessionPermissionModes.js';
 
 const SetupModelSelectionV1Schema = lazyZodSchema(() => z.pipe(z.transform<z.input<typeof SessionModelSelectionSchema>, unknown>((raw: unknown) => {
@@ -22,7 +23,11 @@ const SessionSetupConnectedAccountChoiceV1Schema = lazyZodSchema(() => z.strictO
   purpose: QualifiedConnectedAccountPurposeV1Schema,
   choice: z.discriminatedUnion('account', [
     z.strictObject({ account: z.literal('own') }),
-    z.strictObject({ account: z.literal('team'), resourceId: TeamResourceBrokeredConnectedServiceSelectionV2Schema.shape.resourceId }),
+    z.strictObject({
+      account: z.literal('team'),
+      resourceId: TeamResourceBrokeredConnectedServiceSelectionV2Schema.shape.resourceId,
+      deliveryMode: z.optional(z.enum(['brokered', 'direct'])),
+    }),
     z.strictObject({ account: z.literal('personal'), target: QualifiedConnectedAccountPurposeBindingTargetV1Schema }),
   ]),
 }));
@@ -36,6 +41,7 @@ export const SessionSetupBodyV1Schema = lazyZodSchema(() => z.strictObject({
   defaultPersistenceModeByTargetKey: z._default(z.record(BackendTargetKeyV2InputSchema, z.enum(['persisted', 'direct'])), {}),
   approvalProfileId: z.optional(SessionAuthoringSelectionFieldsV1.approvalProfileId),
   capabilitySelection: z.optional(SessionAuthoringSelectionFieldsV1.capabilitySelection),
+  settings: z.optional(LeveledSettingChoicesV1Schema),
   connectedAccounts: z.optional(z.nullable(z.array(SessionSetupConnectedAccountChoiceV1Schema))),
   placement: z.optional(z.nullable(LaunchProfilePlacementPreferenceV1Schema)),
 }).check(z.superRefine((setup, context) => {

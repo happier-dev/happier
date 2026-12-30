@@ -80,7 +80,7 @@ export function emitAccountSettingChangedEvents(params: {
     nextSettings: Settings;
     source?: SettingsAnalyticsSource;
 }) {
-    if (!tracking || params.nextSettings.analyticsOptOut) return;
+    if (!tracking || params.previousSettings.analyticsOptOut || params.nextSettings.analyticsOptOut) return;
 
     const source = params.source ?? 'unknown';
     const previousProperties = buildTrackedAccountChangeProperties(params.previousSettings as Record<string, unknown>);

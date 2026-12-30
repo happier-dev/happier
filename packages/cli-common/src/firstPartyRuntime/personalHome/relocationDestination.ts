@@ -58,6 +58,8 @@ export type PersonalHomeRelocationDestinationStageInput = Readonly<{
   expectedHomeServerIdentityId: string;
   expectedCanonicalServerUrl: string;
   sourceDescriptorRevision: number;
+  /** Existing operation facts let the transport resume without installing again. */
+  destinationStatus?: Extract<PersonalHomeRelocationDestinationStatus, 'receiving' | 'staged' | 'quarantined'>;
   /** Attempt-scoped cancellation for reversible transfer/staging only. Cleanup,
    * status reconciliation, and commit deliberately use their own lifetimes. */
   signal?: AbortSignal;
@@ -260,6 +262,17 @@ async function readMarker(dataDir: string): Promise<Marker | null> {
   }
 }
 
+/** A pending candidate owns its completed restore rollback until abort or commit. */
+export async function personalHomeRelocationDestinationRetainsRestoreRollback(dataDir: string): Promise<boolean> {
+  try {
+    const marker = await readMarker(dataDir);
+    return marker !== null && marker.status !== 'aborted' && marker.status !== 'active';
+  } catch {
+    // An unreadable marker cannot prove that the rollback is safe to remove.
+    return true;
+  }
+}
+
 /** The remote management carrier consumes the same strict facts as local recovery. */
 export function parsePersonalHomeRelocationDestinationFacts(
   value: unknown,
@@ -439,12 +452,27 @@ export function createPersonalHomeRelocationDestinationOwner(deps: PersonalHomeR
       return { transferCleanupNeedsAttention: true };
     }
   };
+  const readEffectiveMarker = async (operationId: string): Promise<Marker | null> => {
+    const marker = await readMarker(deps.dataDir);
+    if (marker?.status !== 'aborted' || marker.operationId === operationId) return marker;
+    if (marker.transferCleanupNeedsAttention === true || await hasUploadReservation(marker.operationId)) {
+      throw new PersonalHomeRelocationDestinationError(
+        'relocation_operation_conflict',
+        'The previous relocation destination still owns transfer cleanup that must be retried before another relocation.',
+      );
+    }
+    return null;
+  };
   const statusWithLease = async (operationId: string): Promise<PersonalHomeRelocationDestinationFacts | PersonalHomeRelocationDestinationAbsence> => {
     assertOperationId(operationId);
-    const marker = await readMarker(deps.dataDir);
+    const marker = await readEffectiveMarker(operationId);
     if (!marker) {
       await deps.preflightDestination?.();
-      return { operationId, status: 'absent' };
+      return {
+        operationId,
+        status: 'absent',
+        ...(await hasUploadReservation(operationId) ? { transferCleanupNeedsAttention: true } : {}),
+      };
     }
     assertSameOperation(marker, operationId);
     return publicFacts(marker);
@@ -455,20 +483,7 @@ export function createPersonalHomeRelocationDestinationOwner(deps: PersonalHomeR
     stage: async (input) => {
       assertStageInput(input);
       return await withAdmission(input.operationId, async () => {
-        let existing = await readMarker(deps.dataDir);
-        // An aborted candidate has relinquished destination authority. Keep it
-        // visible and idempotent to its own operation, while treating it as
-        // absence when a later distinct relocation is explicitly prepared.
-        if (existing?.status === 'aborted' && existing.operationId !== input.operationId) {
-          if (existing.transferCleanupNeedsAttention === true
-            || await hasUploadReservation(existing.operationId)) {
-            throw new PersonalHomeRelocationDestinationError(
-              'relocation_operation_conflict',
-              'The previous relocation destination still owns transfer cleanup that must be retried before another relocation.',
-            );
-          }
-          existing = null;
-        }
+        const existing = await readEffectiveMarker(input.operationId);
         if (existing) {
           assertSameOperation(existing, input.operationId);
           if (existing.bundleSha256 !== input.bundleSha256
@@ -624,7 +639,7 @@ export function createPersonalHomeRelocationDestinationOwner(deps: PersonalHomeR
     abort: async (operationId) => {
       assertOperationId(operationId);
       return await withAdmission(operationId, async () => {
-        const marker = await readMarker(deps.dataDir);
+        const marker = await readEffectiveMarker(operationId);
         if (marker) assertSameOperation(marker, operationId);
         if (!marker) {
           // A transfer that failed before stage leaves an exact upload

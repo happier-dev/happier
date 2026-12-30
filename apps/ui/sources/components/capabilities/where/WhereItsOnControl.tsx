@@ -57,7 +57,8 @@ export type WhereItsOnControlProps = Omit<
     valueAvailable?: boolean;
     /** Read-only default decided by the capability owner; never becomes a stored rule. */
     defaultEnabled?: boolean;
-    projection: NonNullable<HappierWhereItsOnControlProps['projection']> | null;
+    projection: HappierWhereItsOnControlProps['projection'];
+    agentCatalogScope?: Readonly<{ machineId: string | null; serverId: string | null }>;
     /** One change = one call carrying the whole next value. */
     onChange: (change: WhereItsOnReplaceChange) => Promise<WhereItsOnChangeResult>;
     /** Accepted from the detail pages but not drawn: the control has never offered Undo (pre-existing, unchanged). */
@@ -67,18 +68,23 @@ export type WhereItsOnControlProps = Omit<
 const ICON_SIZES = { xs: ICON_SIZE.xs, sm: ICON_SIZE.sm, md: ICON_SIZE.md } as const;
 
 /** The Agent catalog identities the marks draw, from `useWhereItsOnNames`; the slot components stay stable. */
-const WhereIdentityContext = React.createContext<ReadonlyMap<string, SessionAgentCatalogIdentity>>(new Map());
+const WhereIdentityContext = React.createContext<Readonly<{
+  identityById: ReadonlyMap<string, SessionAgentCatalogIdentity>;
+  machineId: string | null;
+  serverId: string | null;
+}>>({ identityById: new Map(), machineId: null, serverId: null });
 
 type Host = HappierWhereItsOnHost;
 
 const AgentMark: Host['AgentMark'] = ({ agentId, size }) => {
-  const identity = React.useContext(WhereIdentityContext).get(agentId);
+  const { identityById, machineId, serverId } = React.useContext(WhereIdentityContext);
+  const identity = identityById.get(agentId);
   if (!identity) return null;
   return (
     <AgentCatalogIdentityIcon
       entry={identity.entry}
-      machineId={null}
-      serverId={null}
+      machineId={machineId}
+      serverId={serverId}
       current={identity.current}
       size={ICON_SIZES[size]}
     />
@@ -235,6 +241,11 @@ const WhereText: Host['Text'] = ({ variant, tone, emphasis, tabular, hidden, sty
 };
 
 /** Happier's settings primitives for each slot; stable components, so menus and disclosures keep their state. */
+const AgentNames: Host['AgentNames'] = ({ agentIds, machines, testID }) => {
+  const { machineId, serverId } = React.useContext(WhereIdentityContext);
+  return <AgentNameRun agentIds={agentIds} machines={machines} machineId={machineId} serverId={serverId} testID={testID} />;
+};
+
 const HOST_SLOTS: Omit<Host, 'hasAgentMark'> = {
   Section: ({ testID, title, description, children }) => (
     <ItemGroup testID={testID} title={title} {...(description !== undefined ? { description } : {})}>
@@ -294,7 +305,7 @@ const HOST_SLOTS: Omit<Host, 'hasAgentMark'> = {
   Text: WhereText,
   PlaceGlyph,
   AgentMark,
-  AgentNames: ({ agentIds, machines, testID }) => <AgentNameRun agentIds={agentIds} machines={machines} testID={testID} />,
+  AgentNames,
 };
 
 export const WhereItsOnControl = React.memo(function WhereItsOnControl({
@@ -303,6 +314,7 @@ export const WhereItsOnControl = React.memo(function WhereItsOnControl({
   onChange,
   valueAvailable = true,
   defaultEnabled = false,
+  agentCatalogScope,
   ...props
 }: WhereItsOnControlProps) {
   const { theme } = useUnistyles();
@@ -310,11 +322,15 @@ export const WhereItsOnControl = React.memo(function WhereItsOnControl({
     () => collectHappierWhereItsOnAgentIds(props.places.agentIds, storedRules, props.projection),
     [props.places.agentIds, storedRules, props.projection],
   );
+  const { machineId = null, serverId = null } = agentCatalogScope ?? {};
   const { names, identityById } = useWhereItsOnNames({
     agentIds,
     machines: props.places.machines,
     projects: props.places.projects,
+    machineId,
+    serverId,
   });
+  const identities = React.useMemo(() => ({ identityById, machineId, serverId }), [identityById, machineId, serverId]);
   const host = React.useMemo<Host>(
     () => ({ ...HOST_SLOTS, hasAgentMark: (agentId) => identityById.has(agentId) }),
     [identityById],
@@ -341,7 +357,7 @@ export const WhereItsOnControl = React.memo(function WhereItsOnControl({
     [rules, onChange],
   );
   return (
-    <WhereIdentityContext.Provider value={identityById}>
+    <WhereIdentityContext.Provider value={identities}>
       {!valueAvailable ? (
         <ItemGroup testID={props.testID} title={whereItsOnControlLabels.control.title()}
           {...(props.presentation === 'section' ? { description: whereItsOnControlLabels.control.description() } : {})}>

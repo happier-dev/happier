@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { createRealGitScmBackendRuntimeServices, runWithGitScmCommandRunner, runWithRealGitScmRuntime } from '../testkit/scmRuntime.test-support.js';
 import type { ScmBackendContext } from '../types.js';
 import { readGitBranchOperationState } from './branchOperationState.js';
-import { gitBranchCheckout, gitBranchCreate } from './branchOperations.js';
+import { gitBranchCheckout, gitBranchCreate, gitBranchList } from './branchOperations.js';
 import { gitCommitBackout, gitCommitCreate } from './commitOperations.js';
 import * as commitOperations from './commitOperations.js';
 import { gitStashApply, gitStashCreate, gitStashDrop, gitStashPop } from './stashOperations.js';
@@ -15,6 +15,9 @@ import * as integration from './branchIntegrationOperations.js';
 import { getGitSnapshot } from '../repository.js';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/plugin-sdk/scm';
 import { resolveGitCommitRef } from './exportCommit.js';
+import { gitChangeExclude, gitChangeInclude } from './changeApply.js';
+import { gitChangeDiscard } from './changeDiscard.js';
+import { gitDiffFile } from './readOperations.js';
 
 function git(cwd: string, ...args: string[]) {
     return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
@@ -39,6 +42,45 @@ function conflict(cwd: string, kind: 'merge' | 'rebase' | 'revert' | 'cherry-pic
 }
 
 describe('Git correctness and recovery', () => {
+    it.each([
+        ' report.txt',
+        ...(process.platform === 'win32' ? [] : ['report.txt ', ' ', ':', ':(top)x', '*.txt']),
+    ])('previews, stages, commits and discards only the literal selected file %j', async (path) => {
+        const { cwd, context, cleanup } = workspace();
+        try {
+            const neighbors = ['report.txt', 'x', 'a.txt'];
+            for (const filename of [path, ...neighbors]) writeFileSync(join(cwd, filename), 'original\n');
+            git(cwd, '--literal-pathspecs', 'add', '--', path, ...neighbors);
+            git(cwd, 'commit', '-qm', 'track literal paths');
+            writeFileSync(join(cwd, path), 'selected edit\n');
+            for (const filename of neighbors) writeFileSync(join(cwd, filename), 'unrelated edit\n');
+
+            const preview = await runWithRealGitScmRuntime(() => gitDiffFile({ context, request: { path, area: 'pending' } }));
+            expect(preview).toMatchObject({ success: true, diff: expect.stringContaining('+selected edit') });
+            expect(preview.diff).not.toContain('unrelated edit');
+
+            expect(await runWithRealGitScmRuntime(() => gitChangeInclude({ context, request: { paths: [path] } })))
+                .toMatchObject({ success: true });
+            expect(execFileSync('git', ['diff', '--cached', '--name-only', '-z'], { cwd, encoding: 'utf8' }))
+                .toBe(`${path}\0`);
+            expect(await runWithRealGitScmRuntime(() => gitChangeExclude({ context, request: { paths: [path] } })))
+                .toMatchObject({ success: true });
+            expect(git(cwd, 'diff', '--cached', '--name-only', '-z')).toBe('');
+
+            expect(await runWithRealGitScmRuntime(() => gitCommitCreate({
+                context, request: { message: 'selected', scope: { kind: 'paths', include: [path] } },
+            }))).toMatchObject({ success: true });
+            expect(execFileSync('git', ['diff-tree', '--no-commit-id', '--name-only', '-z', '-r', 'HEAD'], { cwd, encoding: 'utf8' }))
+                .toBe(`${path}\0`);
+
+            writeFileSync(join(cwd, path), 'discard this edit\n');
+            expect(await runWithRealGitScmRuntime(() => gitChangeDiscard({ context, request: { entries: [{ path, kind: 'modified' }] } })))
+                .toMatchObject({ success: true });
+            expect(readFileSync(join(cwd, path), 'utf8')).toBe('selected edit\n');
+            for (const filename of neighbors) expect(readFileSync(join(cwd, filename), 'utf8')).toBe('unrelated edit\n');
+        } finally { cleanup(); }
+    });
+
     it('distinguishes an absent commit ref from local-only committed refs', async () => {
         const { cwd, context, cleanup } = workspace();
         try {
@@ -275,6 +317,40 @@ describe('Git correctness and recovery', () => {
             expect(readFileSync(join(cwd, 'first.txt'), 'utf8')).toBe('first\n');
             expect(git(cwd, 'rev-parse', 'refs/stash')).toBe(newer);
             expect(git(cwd, 'stash', 'list', '--format=%H')).not.toContain(created.stashOid);
+        } finally { cleanup(); }
+    });
+
+    it.each(['switch', 'checkout'] as const)('checks out a listed remote branch with its upstream using %s', async (command) => {
+        const { cwd, context, cleanup } = workspace();
+        try {
+            git(cwd, 'remote', 'add', 'origin', cwd);
+            git(cwd, 'update-ref', 'refs/remotes/origin/topic', 'HEAD');
+            const runtime = createRealGitScmBackendRuntimeServices();
+            const run = <T>(callback: () => T) => runWithRealGitScmRuntime(() => command === 'switch' ? callback()
+                : runWithGitScmCommandRunner(input => input.args[0] === 'switch'
+                    ? Promise.resolve({ success: false, exitCode: 1, stdout: '', stderr: 'git: switch is not a git command' })
+                    : runtime.runCommand(input), callback));
+            const branches = await run(() => gitBranchList({ context, request: { includeRemotes: true } }));
+            const remote = branches.branches?.find(branch => branch.type === 'remote');
+            expect(remote?.name).toBe('origin/topic');
+            const result = await run(() => gitBranchCheckout({ context, request: { name: remote!.name, strategy: 'bring_changes' } }));
+            expect(result).toMatchObject({ success: true });
+            expect(git(cwd, 'symbolic-ref', '--short', 'HEAD')).toBe('topic');
+            expect(git(cwd, 'rev-parse', '--abbrev-ref', '@{upstream}')).toBe('origin/topic');
+        } finally { cleanup(); }
+    });
+
+    it('selects the exact local branch when its name also matches a remote branch', async () => {
+        const { cwd, context, cleanup } = workspace();
+        try {
+            git(cwd, 'remote', 'add', 'origin', cwd);
+            git(cwd, 'update-ref', 'refs/remotes/origin/topic', 'HEAD');
+            git(cwd, 'branch', 'origin/topic');
+            const result = await runWithRealGitScmRuntime(() => gitBranchCheckout({
+                context, request: { name: 'origin/topic', strategy: 'bring_changes' },
+            }));
+            expect(result).toMatchObject({ success: true });
+            expect(git(cwd, 'symbolic-ref', 'HEAD')).toBe('refs/heads/origin/topic');
         } finally { cleanup(); }
     });
 

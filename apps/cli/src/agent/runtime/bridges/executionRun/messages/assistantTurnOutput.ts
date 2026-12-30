@@ -32,16 +32,28 @@ export function createAssistantTurnOutput() {
     readFinal,
     retract(messageIds: readonly string[]) {
       for (const id of messageIds) withdrawnMessageIds.add(id);
-      retainedPrefix = earlierMessages
-        .filter(({ id }) => !id || !withdrawnMessageIds.has(id))
-        .map(({ text }) => text).filter(Boolean).join(ASSISTANT_MESSAGE_GAP);
+      retainedPrefix = joinEarlierMessages(true);
     },
     push(message: ModelOutputMessage) {
       // A native commit is authoritative even when a pending draft event arrives later.
       if (message.messageId) {
         if (withdrawnMessageIds.has(message.messageId)) return;
-        if (typeof message.fullText === 'string') committedMessageIds.add(message.messageId);
-        else if (committedMessageIds.has(message.messageId)) return;
+        if (typeof message.fullText === 'string') {
+          committedMessageIds.add(message.messageId);
+          if (message.messageId !== currentMessageId) {
+            // A history snapshot may arrive after a later message has started.
+            const earlier = earlierMessages.find(({ id }) => id === message.messageId);
+            if (earlier) {
+              earlier.text = message.fullText;
+              if (message.phase !== undefined) earlier.commentary = message.phase === 'commentary';
+              earlierHasCommentary = earlierMessages.some(({ commentary, text }) => commentary && text.length > 0);
+              completedAssistantPrefix = joinEarlierMessages(false);
+              if (withdrawnMessageIds.size > 0) retainedPrefix = joinEarlierMessages(true);
+              transcriptText = joinAssistantMessages(completedAssistantPrefix, currentAssistantText);
+              return { revisedEarlierMessage: true, transcriptText } as const;
+            }
+          }
+        } else if (committedMessageIds.has(message.messageId)) return;
       }
       // A stable id learned at commit replaces its anonymous draft.
       const startsMessage = Boolean(message.messageId && message.messageId !== currentMessageId && !hasAnonymousDraft)
@@ -72,6 +84,12 @@ export function createAssistantTurnOutput() {
       return { startsMessage, transcriptText, currentAssistantText, currentIsCommentary };
     },
   };
+
+  function joinEarlierMessages(retainedOnly: boolean): string {
+    return earlierMessages
+      .filter(({ id, text }) => text && (!retainedOnly || isRetained(id)))
+      .map(({ text }) => text).join(ASSISTANT_MESSAGE_GAP);
+  }
 
   function isRetained(id: string | null): boolean {
     return !id || !withdrawnMessageIds.has(id);

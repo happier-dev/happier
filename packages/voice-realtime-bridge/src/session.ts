@@ -1,17 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import { batchSpeechTextForSynthesis, createStreamingSpeechTextChunker, normalizeVoiceSpeechTextChunk, type VoiceSpeechTextState } from '@happier-dev/protocol/voice/speechText';
 import type { HostedVoiceConversationStopCause, HostedVoicePurpose } from '@happier-dev/protocol/voice/hostedVoice';
+import { VOICE_REALTIME_AWAITING_SESSION_REPLY } from '@happier-dev/protocol/voice/realtime/events';
 import { VOICE_ACTION_EXECUTE_TOOL_NAME } from '@happier-dev/protocol/voice/actions';
 import { COMPUTER_NORMALIZED_COORDINATE_SPACE_V1 } from '@happier-dev/protocol/computer/v1';
 import WebSocket from 'ws';
-import { conversationPcmBytesPerSecond, createIngressBudget, geminiAudioTokensPerSecond, geminiHighImageResolution, type VoiceBridgeLimits } from './limits.js';
-import { LlmProviderRejection, record, string, TtsProviderRejection, type Llm, type LlmIncompleteReason, type Message, type Stt, type SttEvent, type Tool, type ToolCall, type TtsSession, type VoiceInputAudio, type VoiceInputImage, type VoiceInputPart } from './adapters.js';
-import { accumulateLlmUsage, createProviderUsage, providerBudgetRefusal, usedProviderTokens, type LlmUsage, type VoiceProviderBudget, type VoiceProviderUsage } from './usage.js';
+import { createIngressBudget, geminiHighImageResolution, type VoiceBridgeLimits } from './limits.js';
+import { LlmProviderRejection, record, string, TtsProviderRejection, type Llm, type LlmIncompleteReason, type Message, type Stt, type SttEvent, type Tool, type ToolCall, type TtsSession, type VoiceInputImage, type VoiceInputPart } from './adapters.js';
+import { accumulateLlmUsage, createProviderUsage, providerBudgetRefusal, usedProviderTokens, type AccumulatedLlmUsage, type VoiceProviderBudget, type VoiceProviderUsage } from './usage.js';
 
 export type Providers = { stt: Stt; llm: Llm; tts: TtsSession | null };
 type ToolMessage = Extract<Message, { role: 'tool' }>;
 type MediaMessage = Extract<Message, { role: 'user' | 'tool' }>;
-type Output = { id: string; message: Extract<Message, { role: 'assistant' }>; segments: { endMs: number; text: string }[] };
+type Output = { id: string; message: Extract<Message, { role: 'assistant' }>; segments: { endMs?: number; text: string }[] };
 type Send = (type: string, fields?: object) => void;
 
 // Stay below the OpenAI speech fallback's 4,096-character request limit.
@@ -66,16 +67,6 @@ function encodeToolArguments(call: ToolCall, nativeGemini: boolean): string {
   return args;
 }
 
-function pcmByteLength(pcm: string): number {
-  return pcm.length / 4 * 3 - (pcm.endsWith('==') ? 2 : pcm.endsWith('=') ? 1 : 0);
-}
-
-function readInputAudio(part: Record<string, unknown>): VoiceInputAudio {
-  const pcm = string(part.audio);
-  if (!isCanonicalPaddedBase64(pcm) || pcmByteLength(pcm) % 2 !== 0) throw new Error();
-  return { type: 'audio', pcm };
-}
-
 // {"messages":,"tools":} is 22 ASCII bytes; used for exact byte-length context budgeting.
 const CONTEXT_ENVELOPE_OVERHEAD_BYTES = 22;
 
@@ -92,7 +83,7 @@ function readTextOutput(value: unknown): boolean | undefined {
 export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: HostedVoicePurpose, providers: Providers, limits: VoiceBridgeLimits, send: Send,
   stop: (code: HostedVoiceConversationStopCause, diagnostic?: { status: number }) => void,
   usage: VoiceProviderUsage = createProviderUsage(), budget: VoiceProviderBudget = {},
-  gemini?: { imageInput: boolean; audioInput: boolean }) {
+  gemini?: { imageInput: boolean }) {
   const dictation = purpose === 'dictation';
   const history: Message[] = [];
   const outputs = new Map<string, Output>();
@@ -126,9 +117,9 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   let playingResponseId: string | undefined;
   let stt: ReturnType<Stt> | undefined;
   let input: { id: string; speaking: boolean; committed: boolean; requested: boolean; partial: string } | undefined;
-  let pendingTools: {
-    responseId: string; calls: ToolCall[]; results: Map<string, ToolMessage>; requested: boolean; historyIndex: number; mediaRetired: boolean;
-  } | undefined;
+  const pendingTools = new Map<Message, {
+    responseId: string; calls: ToolCall[]; results: Map<string, ToolMessage>; requested: boolean; mediaRetired: boolean;
+  }>();
   let closed = false;
   let responseReady = false;
   let responseRequested = false;
@@ -139,30 +130,57 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   const requireUsage = budget.maxTokens !== undefined || budget.maxDollars !== undefined;
   let uncommittedAudioBytes = 0;
   let pendingContextBytes = 0;
-  const turnMedia = new Map<MediaMessage, { bytes: number; imageTokens: number; audioTokens: number; queued: boolean }>();
+  let pendingHistoryStart = 0; // First queued history item charged to pendingContextBytes.
+  const turnMedia = new Map<MediaMessage, { bytes: number; attachedTextBytes: number; imageTokens: number; queued: boolean }>();
   const admitMessage = createIngressBudget(limits.maxMessagesPerSecond);
   const admitAudio = createIngressBudget(limits.maxAudioBytesPerSecond);
 
-  function admitContextMessage(message: Message): boolean {
+  function trimHistory(fits: () => boolean, discard: (index: number) => void, firstProtectedIndex = Infinity): boolean {
+    let start = 0;
+    while (!fits()) {
+      let next = start + 1;
+      while (next < history.length && history[next]!.role !== 'user') next++;
+      if (next >= history.length || next > firstProtectedIndex) return false;
+      for (let i = start; i < next; i++) discard(i);
+      start = next;
+    }
+    if (start > 0) {
+      const dropped = history.splice(0, start);
+      pendingHistoryStart = Math.max(0, pendingHistoryStart - start);
+      if (outputs.size > 0) {
+        const droppedMessages = new Set(dropped);
+        for (const [itemId, output] of outputs) if (droppedMessages.has(output.message)) outputs.delete(itemId);
+      }
+    }
+    return true;
+  }
+
+  function queueContextMessage(message: Message, attachedTextBytes = 0): boolean {
     const attached = message.role === 'user' ? message.parts : message.role === 'tool' ? message.image : undefined;
     const mediaBytes = attached === undefined ? 0 : Buffer.byteLength(JSON.stringify(attached)) + (
       message.role === 'user' ? ',"parts":'.length : ',"image":'.length
     );
+    if (message.role !== 'tool') history.push(message);
     pendingContextBytes += messageJsonBytes(message) + 1 + mediaBytes;
     if (pendingContextBytes > limits.maxContextBytes) {
-      stop('voice_context_limit');
-      return false;
+      // Text replay can fill the window between replies. Live responses, tools
+      // and media still own their context until the normal reply path trims it.
+      let retainedBytes = pendingContextBytes;
+      const canTrim = message.role !== 'tool' && !active && pendingTools.size === 0 && !attached && turnMedia.size === 0;
+      if (!canTrim || !trimHistory(() => retainedBytes <= limits.maxContextBytes, index => {
+        if (index >= pendingHistoryStart) retainedBytes -= messageJsonBytes(history[index]!) + 1;
+      })) {
+        stop('voice_context_limit');
+        return false;
+      }
+      pendingContextBytes = retainedBytes;
     }
     if (attached && (message.role === 'user' || message.role === 'tool')) {
       let imageTokens = 0;
-      let audioTokens = 0;
       for (const part of Array.isArray(attached) ? attached : [attached]) {
         if (part.type === 'image') imageTokens += geminiHighImageResolution.tokens;
-        if (part.type === 'audio') {
-          audioTokens += Math.ceil(pcmByteLength(part.pcm) * geminiAudioTokensPerSecond / conversationPcmBytesPerSecond);
-        }
       }
-      turnMedia.set(message, { bytes: mediaBytes, imageTokens, audioTokens, queued: true });
+      turnMedia.set(message, { bytes: mediaBytes, attachedTextBytes, imageTokens, queued: true });
     }
     return true;
   }
@@ -179,9 +197,9 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   function cancel(responseId?: string, includeQueued = false) {
     if (!responseId || responseId === active?.id) exactSpeech = undefined;
     const id = active?.id ?? playingResponseId;
-    const turnId = active?.id ?? pendingTools?.responseId;
+    const turnId = active?.id ?? [...pendingTools.values()].at(-1)?.responseId;
     if (responseId ? responseId === turnId : turnId !== undefined || includeQueued) {
-      if (pendingTools) pendingTools.mediaRetired = true;
+      for (const group of pendingTools.values()) group.mediaRetired = true;
       releaseTurnMedia();
     }
     if (!id || (responseId && responseId !== id)) return;
@@ -194,20 +212,65 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     if (abort) send('response.done', { response: { id, status: 'cancelled', output: [] } });
   }
 
+  function toolResult(call: ToolCall, content: string): ToolMessage {
+    return {
+      role: 'tool', tool_call_id: call.id, content,
+      ...(gemini ? { name: call.function.name } : {}),
+      ...(call.providerId === undefined ? {} : { providerId: call.providerId }),
+    };
+  }
+
   async function respond() {
     const { tts } = providers;
     if (!tts || closed) return;
     const refusal = providerBudgetRefusal(usage, budget);
     if (refusal) return stop(refusal);
-    // Exact words need no result, so a running tool doesn't hold them back.
-    if (pendingTools && !(exactSpeech && pendingTools.results.size !== pendingTools.calls.length)) {
-      pendingTools.requested = true;
-      if (pendingTools.results.size !== pendingTools.calls.length) return;
-      if (active) return;
-      const { calls, results, historyIndex } = pendingTools;
-      history.splice(historyIndex, 0, ...calls.map(call => results.get(call.id)!));
-      pendingTools = undefined;
-      responseReady = true;
+    let allowsSilentContinuation = false;
+    let exactBeforeTool: Message | undefined;
+    // Keep an outstanding send paired with a tool result in this model request.
+    // The real receipt is inserted into history when the tool group settles.
+    const runningResults = new Map<Message, ToolMessage>();
+    for (const [anchor, group] of pendingTools) {
+      const historyIndex = history.indexOf(anchor) + 1;
+      const freshQuestion = history.slice(historyIndex).some(message => message.role === 'user');
+      const complete = group.results.size === group.calls.length;
+      if (!complete) {
+        const [call] = group.calls;
+        let ordinarySend: ToolCall | undefined;
+        if (group.calls.length === 1 && call?.function.name === 'sendSessionMessage') {
+          try {
+            const reply = record(JSON.parse(call.function.arguments)).reply;
+            if (reply == null || reply === 'none') ordinarySend = call;
+          } catch { /* Invalid arguments still use the ordinary tool continuation. */ }
+        }
+        if (freshQuestion && ordinarySend) {
+          runningResults.set(anchor, toolResult(ordinarySend, 'Still running.'));
+          group.requested = false;
+          continue;
+        }
+        if (exactSpeech) {
+          exactBeforeTool = anchor;
+          continue;
+        }
+        group.requested = true;
+        return;
+      }
+      if (active) {
+        responseRequested = true;
+        return;
+      }
+      const toolMessages = group.calls.map(call => group.results.get(call.id)!);
+      const answeredLater = freshQuestion && history.slice(historyIndex).some(message => message.role === 'assistant');
+      if (!answeredLater) {
+        if (toolMessages.length === 1 && !freshQuestion) {
+          try {
+            allowsSilentContinuation = record(JSON.parse(toolMessages[0]!.content)).status === VOICE_REALTIME_AWAITING_SESSION_REPLY;
+          } catch { /* Ordinary tool outputs do not have to be JSON. */ }
+        }
+        responseReady = true;
+      }
+      history.splice(historyIndex, 0, ...toolMessages);
+      pendingTools.delete(anchor);
     }
     if (!responseReady && !exactSpeech) return;
     responseRequested = true;
@@ -222,8 +285,8 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     let contextCount = 0;
     let contextBytesSum = 0;
     let mediaBytes = 0;
+    let attachedTextBytes = 0;
     let imageTokens = 0;
-    let audioTokens = 0;
     let firstMediaIndex = Infinity;
     for (let i = 0; i < history.length; i++) {
       const item = history[i]!;
@@ -231,61 +294,55 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         const media = turnMedia.get(item);
         if (media) {
           mediaBytes += media.bytes;
+          attachedTextBytes += media.attachedTextBytes;
           imageTokens += media.imageTokens;
-          audioTokens += media.audioTokens;
           firstMediaIndex = Math.min(firstMediaIndex, i);
         }
       }
-      const included = hasContext(item);
+      if (pendingTools.has(item)) firstMediaIndex = Math.min(firstMediaIndex, i);
+      const runningResult = runningResults.get(item);
+      const included = (runningResult !== undefined || !pendingTools.has(item)) && hasContext(item);
       itemHasContext[i] = included;
       if (included) {
-        const size = messageJsonBytes(item);
+        const size = messageJsonBytes(item) + (runningResult ? messageJsonBytes(runningResult) : 0);
         itemBytes[i] = size;
-        contextCount += 1;
+        contextCount += runningResult ? 2 : 1;
         contextBytesSum += size;
       } else {
         itemBytes[i] = 0;
       }
     }
-    let startIndex = 0;
     let inputTokens = 0;
-    for (;;) {
+    let fitsContext = true;
+    const trimmed = trimHistory(() => {
       const totalCount = contextCount + (hasSystem ? 1 : 0);
       const totalSum = contextBytesSum + systemBytes;
       const messagesBytes = totalCount === 0 ? 2 : 2 + totalSum + (totalCount - 1);
-      inputTokens = (totalCount === 0 ? 0 : Math.ceil(messagesBytes / 4)) + toolTokens + imageTokens + audioTokens;
-      const fitsContext = CONTEXT_ENVELOPE_OVERHEAD_BYTES + messagesBytes + mediaBytes + serializedToolsBytes <= limits.maxContextBytes;
-      if (exactSpeech || fitsContext && inputTokens < remainingTokens) break;
-      let nextTurn = -1;
-      for (let i = startIndex + 1; i < history.length; i++) {
-        if (history[i]!.role === 'user') {
-          nextTurn = i;
-          break;
-        }
+      inputTokens = (totalCount === 0 ? 0 : Math.ceil((messagesBytes + attachedTextBytes) / 4)) + toolTokens + imageTokens;
+      fitsContext = CONTEXT_ENVELOPE_OVERHEAD_BYTES + messagesBytes + mediaBytes + serializedToolsBytes <= limits.maxContextBytes;
+      return Boolean(exactSpeech) || (fitsContext && inputTokens < remainingTokens);
+    }, index => {
+      if (itemHasContext[index]) {
+        contextCount -= 1;
+        contextBytesSum -= itemBytes[index]!;
       }
-      if (nextTurn < 0 || nextTurn > firstMediaIndex) return stop(fitsContext ? 'voice_provider_token_limit' : 'voice_context_limit');
-      for (let i = startIndex; i < nextTurn; i++) {
-        if (itemHasContext[i]) {
-          contextCount -= 1;
-          contextBytesSum -= itemBytes[i]!;
-        }
-      }
-      startIndex = nextTurn;
+    }, firstMediaIndex);
+    if (!trimmed) return stop(fitsContext ? 'voice_provider_token_limit' : 'voice_context_limit');
+    const hasMedia = !exactSpeech && imageTokens > 0;
+    const projectedMediaRefusal = () => hasMedia
+      ? providerBudgetRefusal({ ...usage, inputTokens: usage.inputTokens + inputTokens }, budget)
+      : undefined;
+    const mediaRefusal = projectedMediaRefusal();
+    if (mediaRefusal) return stop(mediaRefusal);
+    const messages: Message[] = [];
+    for (const item of history) {
+      const runningResult = runningResults.get(item);
+      if (runningResult) messages.push(item, runningResult);
+      else if (!pendingTools.has(item) && hasContext(item)) messages.push(item);
     }
-    if (startIndex > 0) {
-      const dropped = new Set(history.splice(0, startIndex));
-      for (const [itemId, output] of outputs) if (dropped.has(output.message)) outputs.delete(itemId);
-    }
-    const hasMedia = imageTokens > 0 || audioTokens > 0;
-    if (hasMedia) {
-      const refusal = providerBudgetRefusal({ ...usage, inputTokens: usage.inputTokens + inputTokens }, budget);
-      if (refusal) return stop(refusal);
-    }
-    const messages: Message[] = history.filter(hasContext);
     if (hasSystem) messages.unshift({ role: 'system', content: session.instructions });
     responseReady = false;
     responseRequested = false;
-    pendingContextBytes = 0;
     for (const media of turnMedia.values()) media.queued = false;
     const exact = exactSpeech;
     exactSpeech = undefined;
@@ -297,7 +354,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     const abort = new AbortController();
     const { signal } = abort;
     const outputTokens = Math.min(limits.maxLlmOutputTokens, remainingTokens - inputTokens);
-    let turnUsage: LlmUsage = { input: 0, output: 0, cached: 0 };
+    let turnUsage: AccumulatedLlmUsage = { input: 0, output: 0, cached: 0 };
     let streaming = !exact;
     const turn = {
       id, abort, awaitingUsage: !exact,
@@ -331,17 +388,18 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         usage.ttsCharacters += text.length;
         const transcript = (segments.length && !continuedWord ? ' ' : '') + text;
         const startBytes = bytes;
-        const segment = { endMs: startBytes / 48, text: transcript };
+        const segment: Output['segments'][number] = { text: transcript };
         send('response.output_audio_transcript.delta', { ...fields, delta: transcript });
         for await (const pcm of tts.synthesize(text, signal)) {
           if (signal.aborted) break;
           if (pcm.byteLength === 0) continue;
           if (bytes === startBytes) segments.push(segment);
           bytes += pcm.byteLength;
-          segment.endMs = bytes / 48;
           playingResponseId = id;
           send('response.output_audio.delta', { ...fields, delta: toBufferView(pcm).toString('base64') });
         }
+        // Only a completed synthesis tells us where the whole text segment ends.
+        if (!signal.aborted && bytes > startBytes) segment.endMs = bytes / 48;
       }).catch(error => {
         if (signal.aborted) return;
         if (error instanceof TtsProviderRejection) return stop(error.code);
@@ -365,9 +423,11 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     if (!textOnly) outputs.set(item_id, { id, message, segments });
     const output = { type: 'message', id: item_id, role: 'assistant', content: [{ type: textOnly ? 'output_text' : 'output_audio' }] };
     // Words said while a tool runs stand before its call: the results follow the call, and the request must end with them.
-    if (pendingTools) history.splice(pendingTools.historyIndex++ - 1, 0, message);
+    if (exactBeforeTool) history.splice(history.indexOf(exactBeforeTool), 0, message);
     else history.push(message);
     const toolResultsIndex = history.length;
+    pendingContextBytes = 0;
+    pendingHistoryStart = toolResultsIndex;
     send('response.created', { response: { id, status: 'in_progress' } });
     send('response.output_item.added', { response_id: id, output_index: 0, item: output });
     try {
@@ -375,7 +435,9 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       // The model sometimes ends a reply without a word or a tool call. The person would wait in silence, so ask it once more.
       let answered = false;
       let finish = 'unknown';
-      for (let attempt = 1; !exact; attempt += 1) {
+      const finishedSilently = () => allowsSilentContinuation && !answered && finish.split(' ', 1)[0]?.toLowerCase() === 'stop';
+      for (let attempt = 1; !exact && !signal.aborted; attempt += 1) {
+        if (usage.modelRequestCount !== undefined) usage.modelRequestCount += 1;
         for await (const event of providers.llm(messages, session.tools, signal, outputTokens)) {
           if (signal.aborted) break;
           if ('text' in event && event.text.trim() || 'calls' in event && event.calls.length) answered = true;
@@ -390,7 +452,8 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
               continue;
             }
             turnUsage = value;
-            turn.awaitingUsage = (imageTokens > 0 && !value.imageInputTokens) || (audioTokens > 0 && !value.audioInputTokens);
+            turn.awaitingUsage = event.usage.output === undefined
+              || (imageTokens > 0 && !value.imageInputTokens);
             const refusal = providerBudgetRefusal(usage, budget);
             if (refusal) return stop(refusal);
           }
@@ -411,8 +474,13 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
           if ('incomplete' in event) incomplete = event.incomplete;
           if ('finish' in event) finish = event.finish;
         }
-        if (answered || attempt === 2 || incomplete || signal.aborted || turn.awaitingUsage || providerBudgetRefusal(usage, budget)
+        if (answered || finishedSilently() || attempt === 2 || incomplete || signal.aborted || turn.awaitingUsage || providerBudgetRefusal(usage, budget)
           || (budget.maxTokens !== undefined && usedProviderTokens(usage) + inputTokens + outputTokens > budget.maxTokens)) break;
+        const mediaRefusal = projectedMediaRefusal();
+        if (mediaRefusal) {
+          streaming = false;
+          return stop(mediaRefusal);
+        }
         turnUsage = { input: 0, output: 0, cached: 0 };
         turn.awaitingUsage = true;
       }
@@ -422,7 +490,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         if (requireUsage) return stop('voice_provider_usage_unavailable');
       }
       if (signal.aborted || active !== turn) return;
-      if (!exact && !answered && !incomplete) throw new Error('voice_upstream_failed', { cause: `empty reply, finish ${finish}` });
+      if (!exact && !answered && !incomplete && !finishedSilently()) throw new Error('voice_upstream_failed', { cause: `empty reply, finish ${finish}` });
       if (incomplete) calls = [];
       if (calls.length) {
         const allowed = new Set(session.tools.map(tool => tool.function.name));
@@ -442,13 +510,14 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
             return { ...part, text: spoken.text };
           });
         }
-        pendingTools = { responseId: id, calls, results: new Map(), requested: false, historyIndex: toolResultsIndex, mediaRetired: false };
+        pendingTools.set(message, { responseId: id, calls, results: new Map(), requested: false, mediaRetired: false });
         active = undefined;
       } else if (!textOnly) {
         chunker.flush().forEach(queueSpeech);
         await audio;
         if (audioFailure) throw audioFailure;
         if (signal.aborted || active !== turn) return;
+        if (bytes === 0 && !incomplete && !finishedSilently()) throw new Error('voice_upstream_failed');
       }
       if (!textOnly) message.content = exact?.text ?? segments.map(segment => segment.text).join('');
       messageBytesCache.delete(message);
@@ -490,7 +559,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       if (active === turn) {
         active = undefined;
         // A picture of this turn still belongs to the reply after its tools.
-        if (!pendingTools) releaseTurnMedia();
+        if (!exactBeforeTool) releaseTurnMedia();
       }
       if (responseRequested) void respond();
     }
@@ -538,8 +607,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       }
       if (event.text) {
         const message = { role: 'user', content: event.text } as const;
-        if (!admitContextMessage(message)) return;
-        history.push(message);
+        if (!queueContextMessage(message)) return;
         responseReady = true;
       }
       if ((autoResponse && event.text) || (requested && (event.text || history.some(item => item.role === 'user')))) {
@@ -550,9 +618,22 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
 
   socket.on('message', data => {
     if (closed) return;
-    if (!admitMessage(1)) return stop('voice_message_rate_limit');
+    let event: Record<string, unknown> | undefined;
     try {
-      const event = record(JSON.parse(data.toString()));
+      event = record(JSON.parse(data.toString()));
+    } catch {
+      // Malformed frames still use the ordinary message budget.
+    }
+    const item = record(event?.item);
+    const messageParts = !dictation && event?.type === 'conversation.item.create'
+      && item.type === 'message' && (item.role === 'user' || item.role === 'system' || item.role === 'assistant')
+      && Array.isArray(item.content) ? item.content.map(record) : undefined;
+    const textOnlyItem = messageParts?.every(part =>
+      (part.type === 'input_text' || part.type === 'output_text') && typeof part.text === 'string'
+    ) && messageParts.some(part => part.text !== '');
+    if (!textOnlyItem && !admitMessage(1)) return stop('voice_message_rate_limit');
+    try {
+      if (!event) throw new Error();
       if (dictation) {
         switch (event.type) {
           case 'session.update':
@@ -569,7 +650,6 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
             throw new Error();
         }
       }
-      const item = record(event.item);
       switch (event.type) {
         case 'session.update': {
           const update = record(event.session);
@@ -631,6 +711,8 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
           break;
         }
         case 'input_audio_buffer.commit':
+          // A new audio turn needs its own input. Keep replayed text as history.
+          if (!input?.committed && !responseRequested) responseReady = false;
           if (dictation && !input) {
             const item_id = randomUUID();
             send('input_audio_buffer.committed', { item_id });
@@ -651,15 +733,12 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         case 'conversation.item.create': {
           if (item.type === 'function_call_output') {
             const callId = string(item.call_id);
-            const call = pendingTools?.calls.find(candidate => candidate.id === callId);
-            if (!pendingTools || !call || typeof item.output !== 'string') throw new Error();
-            if (pendingTools.results.has(callId)) break;
-            const message: ToolMessage = {
-              role: 'tool', tool_call_id: callId, content: item.output,
-              ...(gemini ? { name: call.function.name } : {}),
-              ...(call.providerId === undefined ? {} : { providerId: call.providerId }),
-            };
-            if (item.image !== undefined && !pendingTools.mediaRetired) {
+            const group = [...pendingTools.values()].find(group => group.calls.some(call => call.id === callId));
+            const call = group?.calls.find(candidate => candidate.id === callId);
+            if (!group || !call || typeof item.output !== 'string') throw new Error();
+            if (group.results.has(callId)) break;
+            const message = toolResult(call, item.output);
+            if (item.image !== undefined && !group.mediaRetired) {
               if (!gemini?.imageInput) {
                 send('error', { error: { code: 'voice_image_input_unavailable' } });
                 return;
@@ -672,44 +751,43 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
                 turnMedia.delete(earlier);
               }
             }
-            if (!admitContextMessage(message)) return;
-            pendingTools.results.set(callId, message);
-            if (pendingTools.requested) void respond();
-          } else if (item.type === 'message' && (item.role === 'user' || item.role === 'system' || item.role === 'assistant')
-            && Array.isArray(item.content)) {
-            const parts = item.content.map(record);
+            if (!queueContextMessage(message)) return;
+            group.results.set(callId, message);
+            if (group.requested) void respond();
+          } else if (messageParts) {
+            const parts = messageParts;
             const hasImage = parts.some(part => part.type === 'input_image');
-            const hasAudio = parts.some(part => part.type === 'input_audio');
             if (hasImage && (item.role !== 'user' || !gemini?.imageInput)) {
               send('error', { error: { code: 'voice_image_input_unavailable' } });
               return;
             }
-            if (hasAudio && (item.role !== 'user' || !gemini?.audioInput)) {
+            if (parts.some(part => part.type === 'input_audio')) {
               send('error', { error: { code: 'voice_audio_input_unavailable' } });
               return;
             }
             // Settled tools wait only for the next reply, which this turn asks for.
-            const toolsRunning = pendingTools !== undefined && pendingTools.results.size !== pendingTools.calls.length;
-            if ((hasImage || hasAudio) && (active || toolsRunning)) {
-              send('error', { error: { code: hasImage ? 'voice_image_turn_started' : 'voice_audio_turn_started' } });
+            const toolsRunning = [...pendingTools.values()].some(group => group.results.size !== group.calls.length);
+            if (hasImage && (active || toolsRunning)) {
+              send('error', { error: { code: 'voice_image_turn_started' } });
               return;
             }
             const firstImage = parts.findIndex(part => part.type === 'input_image');
             const spokenParts = firstImage < 0 ? parts : parts.slice(0, firstImage);
             const content = spokenParts.map(part => string(part.text)).filter(Boolean).join(' ');
-            if (!content && !hasImage && !hasAudio) throw new Error();
+            if (!content && !hasImage) throw new Error();
             const message: Message = item.role === 'system' ? { role: gemini ? 'context' : 'system', content }
               : item.role === 'assistant' ? { role: 'assistant', content } : { role: 'user', content };
-            if (message.role === 'user' && (hasImage || hasAudio)) {
-              message.parts = parts.flatMap<VoiceInputPart>(part => {
+            let attachedTextBytes = 0;
+            if (message.role === 'user' && hasImage) {
+              message.parts = parts.flatMap<VoiceInputPart>((part, index) => {
                 if (part.type === 'input_image') return [readInputImage(part)];
-                if (part.type === 'input_audio') return [readInputAudio(part)];
                 const text = string(part.text);
+                // Earlier text is already represented by the retained message content.
+                if (text && firstImage >= 0 && index > firstImage) attachedTextBytes += Buffer.byteLength(JSON.stringify(text)) - 2;
                 return text ? [{ type: 'text', text }] : [];
               });
             }
-            if (!admitContextMessage(message)) return;
-            history.push(message);
+            if (!queueContextMessage(message, attachedTextBytes)) return;
             if (item.role === 'user') responseReady = true;
           } else if (item.type === 'force_message' && providers.tts && !dictation) {
             const text = Array.isArray(item.content) ? item.content.map(part => string(record(part).text)).join('') : '';
@@ -737,10 +815,12 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
           const endMs = event.audio_end_ms;
           if (!output || typeof endMs !== 'number' || !Number.isInteger(endMs) || endMs < 0 || event.content_index !== 0) throw new Error();
           if (active?.id === output.id) cancel(output.id);
-          output.segments = output.segments.filter(segment => segment.endMs <= endMs);
+          output.segments = output.segments.filter(segment => segment.endMs !== undefined && segment.endMs <= endMs);
           output.message.content = output.segments.map(segment => segment.text).join('');
           messageBytesCache.delete(output.message);
-          send('conversation.item.truncated', { item_id: event.item_id, content_index: 0, audio_end_ms: endMs });
+          send('conversation.item.truncated', {
+            item_id: event.item_id, content_index: 0, audio_end_ms: endMs, transcript: output.message.content,
+          });
           break;
         }
         default:

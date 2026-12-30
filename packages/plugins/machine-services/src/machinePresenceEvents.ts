@@ -3,14 +3,16 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
 import { createPluginEventAutomationSetupResultV1JsonSchema } from '@happier-dev/plugin-sdk/events';
 
+import { MACHINE_PRESENCE_EVENT_IDS } from './actionIds.js';
+
 const id = defineProtocolString({ minLength: 1 });
 const number = defineProtocolNumber({ integer: true, minimum: 0 });
 const target = { v: defineProtocolLiteral(1), serverId: id, machineId: id.optional() };
 const setup = defineProtocolObject(target, { policy: 'closed' });
 const source = defineProtocolObject({ ...target, afterRevision: number }, { policy: 'closed' });
 const descriptors = [
-    { id: 'machine-offline', transition: 'offline', key: 'machineOffline', title: 'Machine went offline', description: 'The Machine is no longer connected.' },
-    { id: 'machine-online', transition: 'online', key: 'machineOnline', title: 'Machine came back online', description: 'An offline Machine became active again.' },
+    { id: MACHINE_PRESENCE_EVENT_IDS.offline, transition: 'offline', key: 'machineOffline', title: 'Machine went offline', description: 'The Machine is no longer connected.' },
+    { id: MACHINE_PRESENCE_EVENT_IDS.online, transition: 'online', key: 'machineOnline', title: 'Machine came back online', description: 'An offline Machine became active again.' },
 ] as const;
 function payload(transition: 'offline' | 'online') {
     return defineProtocolObject({ serverId: id, machineId: id, transition: defineProtocolLiteral(transition),
@@ -28,6 +30,15 @@ async function read(context: PluginInvocationContext, config: { serverId: string
 export const machinePresenceEventActions = Object.fromEntries(descriptors.map(event => [`${event.id}/setup`, {
     title: { key: 'plugins.machineServices.text.chooseMachine', fallback: 'Choose Machine' }, execution: { target: 'daemon' as const }, scopes: ['global', 'machine'] as const,
     surfaces: ['plugin', 'ui', 'cli', 'agent', 'mcp'] as const, dangerLevel: 'safe' as const, readOnly: true, returnsContent: 'none' as const,
+    inputHints: { submitLabel: { key: 'bundledPlugins.shared.useThisSource', fallback: 'Use this source' }, fields: [
+        { path: 'v', title: { key: 'plugins.machineServices.text.version', fallback: 'Version' }, widget: 'number' as const, defaultValue: 1,
+            visibleWhen: { op: 'not' as const, predicate: { op: 'truthy' as const, path: 'v' } } },
+        { path: 'serverId', title: { key: 'bundledPlugins.shared.home', fallback: 'Home' }, widget: 'select' as const,
+            inputType: { hostType: 'homeId' as const }, required: true },
+        { path: 'machineId', title: { key: 'newSession.wizardSection.machine', fallback: 'Machine' }, widget: 'select' as const,
+            inputType: { hostType: 'machine' as const, field: 'machineId' as const },
+            placeholder: { key: 'plugins.machineServices.text.anyMachine', fallback: 'Any Machine' } },
+    ] },
     inputSchema: setup, resultSchema: createPluginEventAutomationSetupResultV1JsonSchema(1, source.jsonSchema),
     async run(input: unknown, context: PluginInvocationContext) {
         const selected = setup.parse(input);

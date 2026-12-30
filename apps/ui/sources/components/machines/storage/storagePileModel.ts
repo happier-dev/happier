@@ -3,6 +3,7 @@ import type {
   PileSummaryV1,
   StorageItemRefV1,
   StorageItemV1,
+  TrashEmptyResultV1,
 } from '@happier-dev/protocol/storage/storageV1';
 import { toStorageItemRef } from '@/sync/domains/machines/storage/pileRef';
 import { storageVerdictStartsTicked } from '@/sync/domains/machines/storage/storageVerdictSelection';
@@ -52,8 +53,9 @@ export type StoragePileReceipt =
 
 export type StoragePileBar =
   | Readonly<{ kind: 'hidden' }>
-  /** `freesBytes` is null while the machine has not yet measured the pile as it now stands. */
-  | Readonly<{ kind: 'ready'; count: number; freesBytes: number | null }>
+  | Readonly<{ kind: 'applying'; mode: PileApplyResultV1['mode'] }>
+  /** A pending estimate is null. A pile without a byte estimate omits it. */
+  | Readonly<{ kind: 'ready'; count: number; freesBytes?: number | null }>
   | Readonly<{ kind: 'checking'; count: number; freesBytes: number }>
   /** Moved to Happier's Trash: the space is not back yet (R25). */
   | Readonly<{
@@ -166,60 +168,66 @@ export function resolveStorageCollectToggle(
 }
 
 /** Group and range sweeps take the verdict default; Caution and Keep require an explicit row choice. */
-function sweepable(
+function describeStorageSweepItem(
   item: StorageCollectable,
   pile: StoragePileMembership,
-): boolean {
-  if (!storageVerdictStartsTicked(item.verdict)) return false;
+): 'available' | 'collected' | null {
+  if (!storageVerdictStartsTicked(item.verdict)) return null;
   const state = describeStorageCollect(item, pile);
-  return state === 'collected' || state === 'available';
+  return state === 'available' || state === 'collected' ? state : null;
 }
 
 export function describeStorageGroupCollect(
   items: readonly StorageCollectable[],
   pile: StoragePileMembership,
-): 'checked' | 'mixed' | 'unchecked' | null {
-  const candidates = items.filter((item) => sweepable(item, pile));
-  if (candidates.length === 0) return null;
-  const collected = candidates.filter((item) =>
-    pileEntryFor(item, pile),
-  ).length;
-  return collected === 0
-    ? 'unchecked'
-    : collected === candidates.length
-      ? 'checked'
-      : 'mixed';
+): Readonly<{ state: 'checked' | 'mixed' | 'unchecked'; availableCount: number }> | null {
+  let availableCount = 0;
+  let collectedCount = 0;
+  for (const item of items) {
+    const state = describeStorageSweepItem(item, pile);
+    if (state === 'available') availableCount += 1;
+    if (state === 'collected') collectedCount += 1;
+  }
+  if (availableCount === 0 && collectedCount === 0) return null;
+  const state = collectedCount === 0 ? 'unchecked' : availableCount === 0 ? 'checked' : 'mixed';
+  return { state, availableCount };
 }
 
-/** "Collect all N that can go": adds the rest; when all of them are in, the same press takes them out. */
+/** "Collect all" adds eligible items; when they are all in the pile, the group checkbox removes them. */
 export function resolveStorageCollectAll(
   items: readonly StorageCollectable[],
   pile: StoragePileMembership,
 ): StoragePileDelta | null {
-  const state = describeStorageGroupCollect(items, pile);
-  if (state === null) return null;
-  const candidates = items.filter((item) => sweepable(item, pile));
-  if (state === 'checked')
-    return {
-      remove: candidates.map((item) => pileEntryFor(item, pile)!.itemId),
-    };
-  const add = candidates
-    .filter((item) => !pileEntryFor(item, pile))
-    .map(toStorageItemRef);
-  return add.length ? { add } : null;
+  const add: StorageItemRefV1[] = [];
+  const remove: string[] = [];
+  for (const item of items) {
+    const state = describeStorageSweepItem(item, pile);
+    if (state === 'available') add.push(toStorageItemRef(item));
+    if (state === 'collected') remove.push(pileEntryFor(item, pile)!.itemId);
+  }
+  if (add.length > 0) return { add };
+  return remove.length > 0 ? { remove } : null;
 }
 
 export function describeStoragePileBar(
   input: Readonly<{
     pile: PileSummaryV1 | null;
     receipt: StoragePileReceipt | null;
+    applying?: PileApplyResultV1['mode'] | null;
     checking: Readonly<{ count: number; freesBytes: number }> | null;
     /** A collect or put-back is still on its way: the count is optimistic, the bytes are not yet the daemon's. */
     measuring?: boolean;
+    estimateChecked?: boolean;
   }>,
 ): StoragePileBar {
+  if (input.applying) return { kind: 'applying', mode: input.applying };
   if (input.checking) return { kind: 'checking', ...input.checking };
-  const { receipt } = input;
+  const { pile, receipt } = input;
+  if (pile && pile.count > 0) {
+    // The daemon's pre-review summary uses zero when it has no reclaimable-byte estimate.
+    const freesBytes = input.measuring ? null : pile.freesBytes || (input.estimateChecked ? 0 : undefined);
+    return { kind: 'ready', count: pile.count, freesBytes };
+  }
   if (receipt?.kind === 'emptied')
     return {
       kind: 'freed',
@@ -244,16 +252,8 @@ export function describeStoragePileBar(
       ...(receipt.trash ? { trash: receipt.trash } : {}),
     };
   }
-  if (!input.pile) return { kind: 'hidden' };
-  if (input.pile.count === 0) {
-    const dropped = input.pile.droppedSinceLastView.length;
-    return dropped > 0 ? { kind: 'dropped', count: dropped } : { kind: 'hidden' };
-  }
-  return {
-    kind: 'ready',
-    count: input.pile.count,
-    freesBytes: input.measuring ? null : input.pile.freesBytes,
-  };
+  const dropped = pile?.droppedSinceLastView.length ?? 0;
+  return dropped > 0 ? { kind: 'dropped', count: dropped } : { kind: 'hidden' };
 }
 
 /**
@@ -269,14 +269,23 @@ export function describeStoragePileReceiptNote(bar: StoragePileBar): string | nu
     const outcome = outcomes[entry.entryId];
     return outcome && outcome.status !== 'deleted' ? [outcome] : [];
   });
+  const emptied = Object.values(outcomes).filter((outcome) => outcome.status === 'deleted').length;
+  return describeTrashEmptyOutcomes(stayed, emptied, trash.freedBytesKnown === false ? 0 : trash.freedBytes);
+}
+
+export function describeStorageTrashEmptyResult(result: TrashEmptyResultV1): string | null {
+  const stayed = result.outcomes.filter(outcome => outcome.status !== 'deleted');
+  return describeTrashEmptyOutcomes(stayed, result.outcomes.length - stayed.length, result.freedBytes);
+}
+
+function describeTrashEmptyOutcomes(stayed: readonly TrashEmptyResultV1['outcomes'][number][], emptied: number, freedBytes: number): string | null {
   if (stayed.length === 0) return null;
   const reasons = [...new Set(stayed.map((outcome) => storageReasonLabel(outcome.reason ?? { code: 'operation_failed' })))];
   const refused = t('machineStorage.pile.emptyRefused', { count: stayed.length, reason: reasons.join(', ') });
-  const emptied = Object.values(outcomes).filter((outcome) => outcome.status === 'deleted').length;
   if (emptied === 0) return refused;
-  const went = trash.freedBytesKnown === false || trash.freedBytes <= 0
+  const went = freedBytes <= 0
     ? t('machineStorage.pile.emptiedOnly', { count: emptied })
-    : t('machineStorage.pile.emptiedFreed', { count: emptied, amount: formatMachineBytes(trash.freedBytes, 'storage') });
+    : t('machineStorage.pile.emptiedFreed', { count: emptied, amount: formatMachineBytes(freedBytes, 'storage') });
   return `${refused} ${went}`;
 }
 
@@ -287,7 +296,7 @@ export function describeStoragePileReceiptNote(bar: StoragePileBar): string | nu
  */
 export function resolveStorageCollectRange(input: Readonly<{ rows: readonly StorageCollectable[]; pile: StoragePileMembership;
   anchorKey: string | null; targetKey: string }>): StoragePileDelta | null {
-  const eligible = new Set(input.rows.filter((row) => sweepable(row, input.pile)).map((row) => row.itemId));
+  const eligible = new Set(input.rows.filter((row) => describeStorageSweepItem(row, input.pile) !== null).map((row) => row.itemId));
   const keys = new Set(resolveHappierListMultiSelectionRange({ visibleOrderedKeys: input.rows.map((row) => row.itemId),
     anchorKey: input.anchorKey, targetKey: input.targetKey, eligibleKeys: eligible }));
   if (keys.size === 0) return null;

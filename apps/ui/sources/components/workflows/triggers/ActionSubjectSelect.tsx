@@ -72,20 +72,6 @@ export function formatActionOperand(
   };
 }
 
-/** A subject belongs to an operand when it is that kind (and, for a plugin kind, that plugin's kind). */
-export function isActionOperandSubject(
-  operand: WorkflowActionOperand | undefined,
-  subject: AutomationSubjectV1,
-): boolean {
-  if (operand === undefined || operand.kind.kind !== subject.kind) return false;
-  return (
-    operand.kind.kind !== 'plugin' ||
-    subject.kind !== 'plugin' ||
-    (operand.kind.pluginId === subject.pluginId &&
-      operand.kind.subjectKindId === subject.subjectKindId)
-  );
-}
-
 /** The kind a saved subject already names (identity only; a plugin kind's name and list come with its declaration). */
 export function readSubjectOperand(subject: AutomationSubjectV1): WorkflowActionOperand {
   return {

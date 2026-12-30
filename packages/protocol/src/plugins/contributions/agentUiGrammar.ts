@@ -281,6 +281,7 @@ const AgentUiCloudFieldV1Schema = lazyZodSchema(() => z.strictObject({
   testId: z.optional(AgentUiIdSchema),
   placeholder: z.optional(z.string()),
   pattern: z.optional(z.string()),
+  defaultFromProviderIdentity: z.optional(z.literal('organizationId')),
 }));
 
 const AgentUiCloudHttpsV1Schema = lazyZodSchema(() => z.url({ protocol: /^https$/ }));
@@ -361,6 +362,10 @@ export const AgentUiCloudDeclarationV1Schema = lazyZodSchema(() => z.strictObjec
     })),
   }),
   textOnlyKey: z.optional(AgentUiTranslationKeySchema),
+  inputPictures: z.optional(z.strictObject({
+    maxCount: z.number().check(z.int(), z.minimum(1)),
+    maxFileBytes: z.number().check(z.int(), z.minimum(1)),
+  })),
   vendorLink: z.optional(z.strictObject({
     labelKey: AgentUiTranslationKeySchema,
     url: AgentUiCloudHttpsV1Schema,

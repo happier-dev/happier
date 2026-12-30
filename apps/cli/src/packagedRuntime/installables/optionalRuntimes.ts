@@ -167,6 +167,7 @@ function installOptionalRuntimeInternal(
       await mkdir(dirname(logPath), { recursive: true });
       await writeFile(logPath, `Installing ${key} for CLI ${configuration.currentCliVersion}\n`);
       let installed = options?.skipPrecheck ? null : await resolveInstalledOptionalRuntime(key);
+      const alreadyInstalled = installed !== null;
       if (!installed) {
         if (options?.announceFetch) process.stderr.write(`fetching ${key}\n`);
         await ensureInstalledFirstPartyComponent({
@@ -188,7 +189,7 @@ function installOptionalRuntimeInternal(
         installed = await resolveInstalledOptionalRuntime(key);
       }
       if (!installed) throw new Error(`Installed ${key} has no usable runtime entry point`);
-      await writeFile(logPath, `Installed ${key} for CLI ${configuration.currentCliVersion}\n`);
+      await writeFile(logPath, `${alreadyInstalled ? 'Already installed' : 'Installed'} ${key} for CLI ${configuration.currentCliVersion}\n`);
       publishOptionalRuntimeInstallSuccess(key);
       return { ok: true, logPath, binPath: installed };
     } catch (error) {

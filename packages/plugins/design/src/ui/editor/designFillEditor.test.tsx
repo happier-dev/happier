@@ -3,6 +3,9 @@ import { act, Profiler, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { inlineDesignCascade } from '../../artifacts/designCode.js';
+import { importDesignHtml } from '../../artifacts/designMarkup.js';
+import { DesignFrameV1Schema, editLayers } from '../../artifacts/designWorkV1.js';
 import { DesignFillRow } from './designFillEditor.js';
 
 beforeAll(() => {
@@ -127,6 +130,21 @@ function boxed(element: Element, left: number, width: number) {
 }
 
 describe('Fill editor', () => {
+  it('ends the row with the colour’s opacity, which a new colour keeps', async () => {
+    const f = await mount({ background: 'var(--sc-card)' });
+    const opacity = () => f.container.querySelector<HTMLInputElement>('input[aria-label="Fill opacity"]')!;
+    expect(opacity().value).toBe('100');
+    await typeInto(opacity(), '40');
+    expect(f.patches.at(-1)).toEqual({ background: 'color-mix(in srgb, var(--sc-card) 40%, transparent)' });
+    expect(f.row().textContent).toContain('--card');
+    expect(opacity().value).toBe('40');
+    await f.open();
+    await f.press([...f.dialog()!.querySelectorAll('[role="menuitemradio"]')].find((row) => row.textContent?.includes('--primary'))!);
+    expect(f.patches.at(-1)).toEqual({ background: 'color-mix(in srgb, var(--sc-primary) 40%, transparent)' });
+    await typeInto(opacity(), '100');
+    expect(f.patches.at(-1)).toEqual({ background: 'var(--sc-primary)' });
+  });
+
   it('names the fill on its row and switches Token | Solid | Linear | Radial | Conic, one set_styles each', async () => {
     const f = await mount({ background: 'var(--sc-card)' });
     expect(f.row().textContent).toContain('--card');
@@ -192,8 +210,39 @@ describe('Fill editor', () => {
     await f.open();
     await f.press(f.kind('Solid'));
     expect(f.patches).toEqual([
-      { 'background-image': null, 'background-color': 'red' },
+      { 'background-image': 'none', 'background-color': 'red' },
     ]);
+  });
+
+  it.each(['Solid', 'Token'])('replaces a class gradient with %s over the inline colour layer', async (kind) => {
+    const tree = importDesignHtml('<div class="card" style="background-color: black">Card</div>');
+    const layerId = tree.roots[0]!;
+    const gradient = 'linear-gradient(90deg, red 0%, blue 100%)';
+    const frame = DesignFrameV1Schema.parse({
+      frameId: 'card', frameRevision: 1, styles: {}, layerTree: tree,
+      stylesheet: `.card { background-image: ${gradient} }`,
+    });
+    const effective = (next: typeof frame) => inlineDesignCascade(next).get(layerId)!;
+    const f = await mount(effective(frame));
+    await f.open();
+    await f.press(f.kind(kind));
+    if (kind === 'Token') {
+      const row = [...f.dialog()!.querySelectorAll('button')]
+        .find((button) => button.textContent?.includes('--primary'))!;
+      await f.press(row);
+    }
+    const edited = editLayers(frame, [{ op: 'set_styles', nodeId: layerId, styles: f.patches[0]! }], 2);
+    const reopened = DesignFrameV1Schema.parse(JSON.parse(JSON.stringify(edited.frame)));
+    const expected = {
+      'background-image': 'none',
+      'background-color': kind === 'Solid' ? 'red' : 'var(--sc-primary)',
+    };
+    expect(effective(reopened)).toMatchObject(expected);
+    const undo = editLayers(reopened, edited.inverse, 3);
+    expect(effective(undo.frame)).toMatchObject({
+      'background-image': gradient, 'background-color': 'black',
+    });
+    expect(effective(editLayers(undo.frame, undo.inverse, 4).frame)).toMatchObject(expected);
   });
 
   it('edits stops in place: a press on the bar adds one, each row edits its position, colour or token, and removes it', async () => {
@@ -243,6 +292,50 @@ describe('Fill editor', () => {
     expect(
       f.dialog()!.querySelector('button[aria-label^="Remove stop"]'),
     ).toBeNull();
+  });
+
+  it('steps a numeric stop by ten with Shift and clamps it to the existing stop range', async () => {
+    const f = await mount({ background: 'linear-gradient(90deg, #000000 0%, #ffffff 95%)' });
+    await f.open();
+    const position = f.dialog()!.querySelector<HTMLInputElement>('input[aria-label="Stop 2 position"]')!;
+    await act(async () => {
+      position.focus();
+      position.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowUp', shiftKey: true }));
+      position.blur();
+    });
+    expect(f.patches).toEqual([{ background: 'linear-gradient(90deg, #000000 0%, #ffffff 100%)' }]);
+  });
+
+  it('previews an angle-field pull on the canvas and clears that preview on cancel or commit', async () => {
+    const f = await mount({ background: 'linear-gradient(90deg, #000000 0%, #ffffff 100%)' });
+    await f.open();
+    const angle = f.dialog()!.querySelector<HTMLInputElement>('input[aria-label="Angle"]')!;
+    const lead = angle.closest('.dce-f')!.querySelector('i')!;
+    const mouse = (name: string, clientX: number) => lead.dispatchEvent(new MouseEvent(name, {
+      bubbles: true, clientX, button: 0, buttons: name === 'mouseup' ? 0 : 1,
+    }));
+    await act(async () => {
+      mouse('mousedown', 20);
+      mouse('mousemove', 28);
+    });
+    expect(f.previews.at(-1)).toEqual({ background: 'linear-gradient(92deg, #000000 0%, #ffffff 100%)' });
+    expect(f.patches).toEqual([]);
+    await act(async () => {
+      mouse('contextmenu', 28);
+      mouse('mouseup', 28);
+    });
+    expect(f.previews.at(-1)).toBeNull();
+    expect(f.patches).toEqual([]);
+    expect(angle.value).toBe('90');
+
+    await act(async () => {
+      mouse('mousedown', 20);
+      mouse('mousemove', 28);
+      mouse('mouseup', 28);
+    });
+    expect(f.previews.at(-1)).toBeNull();
+    expect(f.patches).toEqual([{ background: 'linear-gradient(92deg, #000000 0%, #ffffff 100%)' }]);
+    expect(angle.value).toBe('92');
   });
 
   it('a stop drag and a dial drag preview with no React commit and write once on release; the angle field follows', async () => {

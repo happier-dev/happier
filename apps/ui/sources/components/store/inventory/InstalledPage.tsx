@@ -9,7 +9,6 @@ import {
 import { capabilityStatusLabels } from '@/components/capabilities/status/capabilityStatusPresentation';
 import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { useStoreDirectoryState } from '@/components/settings/plugins/model/usePluginsOpenItem';
-import type { SettingsColumnFilterField } from '@/components/settings/shell/useSettingsColumnFilter';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
@@ -30,8 +29,6 @@ import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
 import { useOptionalScreenIsFocused } from '@/utils/navigation/useOptionalScreenIsFocused';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import type { StoreInstalledInput } from '../catalog/storeKinds';
@@ -47,13 +44,13 @@ import {
   inventoryMachineKey,
   inventoryKindWord,
   readInventoryMachineTarget,
-  type ManagedInventoryField,
 } from './inventoryRows';
 import {
   ManagedInventoryDirectory,
   MANAGED_INVENTORY_PREVIEW_ROWS,
 } from './ManagedInventoryDirectory';
 import type {
+  FilteredManagedInventorySections,
   ManagedInventoryGroupBy,
   ManagedInventorySectionsState,
 } from './ManagedInventorySections';
@@ -65,9 +62,9 @@ const GROUPS: readonly ManagedInventoryGroupBy[] = [
   'machine',
   'project',
 ];
-/** Checks are listed in Monitoring, Backups in their Environment's Settings. */
+/** Checks are listed in Monitoring, Backups in their Environment's Settings, attached presets on their Machine's Setup page. */
 const INSTALLED_KINDS = [
-  'app', 'theme', 'asset', 'browserExtension', 'software', 'setup', 'watchedService',
+  'app', 'theme', 'asset', 'browserExtension', 'software', 'watchedService',
   'mcpServer', 'agent', 'skill', 'provider', 'plugin',
 ] as const satisfies readonly ManagedInventoryKind[];
 const KINDS = new Set<string>(INSTALLED_KINDS);
@@ -117,7 +114,7 @@ export function InstalledPage(props: Readonly<{ projectKey?: string | null }>): 
   const contributedKinds = useContributedStoreKinds(draft.filters);
   const localize = useProjectedPluginLocalizedTextResolver();
   const fields = React.useMemo<
-    Readonly<Record<ManagedInventoryField, SettingsColumnFilterField>>
+    React.ComponentProps<typeof FilteredManagedInventorySections>['fields']
   >(() => {
     const names = new Map<string, string>();
     const serverIdentityId = reach.scope
@@ -288,10 +285,7 @@ export function InstalledBody(
   }
   const added = unfiltered - included;
   const browse = React.useCallback(() => {
-    const result = runGuardedNavigation(() =>
-      router.push(buildPluginsHomeRoute('app', { view: 'discover', project, machine }) as never),
-    );
-    if (result !== true) fireAndForget(result, { tag: 'InstalledPage.browse' });
+    router.push(buildPluginsHomeRoute('app', { view: 'discover', project, machine }) as never);
   }, [router, project, machine]);
   const clear = React.useCallback(() => {
     draft.setQuery('');
@@ -319,7 +313,7 @@ export function InstalledBody(
           .filter(Boolean)
           .join(' ');
   const empty =
-    !props.pendingMachine && !filtering && allLoaded && !partial && added === 0 && state.attention.length === 0;
+    !props.pendingMachine && !filtering && allLoaded && !partial && unfiltered === 0 && state.attention.length === 0;
   const cold = props.pendingMachine || (loading && !filtering && state.rows.length === 0 && state.attention.length === 0);
   const inventoryDirectory = <ManagedInventoryDirectory
     state={state}
@@ -328,7 +322,7 @@ export function InstalledBody(
     columns={phone ? 1 : 2}
     preview={MANAGED_INVENTORY_PREVIEW_ROWS}
     testIDPrefix="store.installed"
-    hidden={cold || (empty && included === 0)}
+    hidden={cold || empty}
   />;
 
   const group = (

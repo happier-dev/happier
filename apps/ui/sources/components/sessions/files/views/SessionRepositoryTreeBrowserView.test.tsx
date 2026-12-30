@@ -21,8 +21,12 @@ describe('Session shared browser consumer', () => {
             if (request.method === RPC_METHODS.DAEMON_WORKSPACE_FILES_LIST) return { ok: true, paths: ['src/nested/file.ts'], truncated: false };
             if (request.method === RPC_METHODS.LIST_DIRECTORY) {
                 const path = (request.payload as { path: string }).path;
-                return { success: true, truncated: false, gitIgnoreAvailable: true, entries: path === rootPath
-                    ? [{ name: 'src', type: 'directory' }] : [] };
+                const entries = path === rootPath
+                    ? [{ name: 'src', type: 'directory' }]
+                    : path === `${rootPath}/src`
+                        ? [{ name: 'nested', type: 'directory' }]
+                        : [];
+                return { success: true, truncated: false, gitIgnoreAvailable: true, entries };
             }
             if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) return { success: true, snapshot: fileViewSnapshot({ rootPath }) };
             return { success: false, errorCode: 'FEATURE_UNSUPPORTED', error: 'Unavailable boundary operation' };
@@ -122,6 +126,30 @@ describe('Session shared browser consumer', () => {
             payload: expect.objectContaining({ rootPath: fixture.scope.rootPath, path: fixture.scope.rootPath }),
         });
     });
+    it.each(['list', 'media'] as const)('keeps the open %s when the Session machine goes away', async (view) => {
+        const { installTransferProjection } = await import('../sessionFileTransferTestkit');
+        const machine = fixture.storage.getState().machines[fixture.scope.machineId]!;
+        const publish = async (active: boolean) => {
+            installTransferProjection({ serverId: fixture.scope.serverId, session: fixture.session, machine: { ...machine, active } });
+            await publishMachineInventoryForTest({ serverId: fixture.scope.serverId, accountId: 'alice' }, [{ ...machine, active }]);
+        };
+        await publish(true);
+        const { screen } = await render();
+        await vi.waitFor(() => expect(screen.findByTestId('repository-tree-row-src')).toBeTruthy());
+        const { RepositoryTreeToolbar } = await import('@/components/workspaces/files/repositoryTree/RepositoryTreeToolbar');
+        if (view === 'media') {
+            await act(async () => { screen.findAllByType(RepositoryTreeToolbar)[0]!.props.media.onSelect(); });
+        } else {
+            await screen.pressByTestIdAsync('repository-tree-row-src');
+        }
+        const shown = view === 'media' ? 'session-media-pane' : 'repository-tree-row-src_nested';
+        await vi.waitFor(() => expect(screen.findByTestId(shown)).toBeTruthy());
+
+        await act(async () => { await publish(false); });
+        expect(screen.findByTestId(shown)).toBeTruthy();
+        expect(screen.findByTestId('repository-tree-offline')).toBeTruthy();
+    });
+
     it('labels managed Session files only from the addressed Home', async () => {
         const session = { ...fixture.session, metadata: { ...fixture.session.metadata!, sessionDirectoryV1: { v: 1 as const, kind: 'managed' as const } } };
         fixture.storage.getState().applySessions([session]);
@@ -162,5 +190,36 @@ describe('Session shared browser consumer', () => {
         const next = screen.findByType(WorkspaceRepositoryTreeList).props;
         expect(next.onExpandedPathsChange).toBe(first.onExpandedPathsChange);
         expect(next.renderRowActions).toBe(first.renderRowActions);
+    });
+});
+
+describe('Session Files on Windows', () => {
+    beforeAll(prepareSessionFilesViewTestkit);
+
+    it.each([
+        ['C:\\', 'c:/'],
+        ['C:\\Repo', 'c:/repo'],
+        ['C:\\Repo\\', 'c:/repo'],
+    ])('lists %s through its canonical root %s', async (sessionRoot, rootPath) => {
+        const fixture = await createSessionFilesViewFixture({ rootPath: sessionRoot, rpc: request => {
+            if (request.method === RPC_METHODS.LIST_DIRECTORY && (request.payload as { path: string }).path === rootPath) {
+                return { success: true, truncated: false, gitIgnoreAvailable: true, entries: [{ name: 'src', type: 'directory' }] };
+            }
+            if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) return { success: true, snapshot: fileViewSnapshot({ rootPath }) };
+            return { success: false, errorCode: 'root_not_found', error: 'Folder unavailable' };
+        } });
+        try {
+            const { SessionRepositoryTreeBrowserView } = await import('./SessionRepositoryTreeBrowserView');
+            const screen = await fixture.render(<SessionRepositoryTreeBrowserView sessionId={fixture.session.id} serverId={fixture.scope.serverId} onOpenFile={vi.fn()} />);
+            await vi.waitFor(() => expect(screen.findByTestId('repository-tree-row-src')).toBeTruthy());
+            expect(fixture.requests).toContainEqual({
+                targetId: fixture.scope.machineId,
+                method: RPC_METHODS.LIST_DIRECTORY,
+                payload: expect.objectContaining({ rootPath, path: rootPath }),
+            });
+        } finally {
+            standardCleanup();
+            await fixture.dispose();
+        }
     });
 });

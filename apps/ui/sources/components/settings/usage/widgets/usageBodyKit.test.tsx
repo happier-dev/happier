@@ -102,6 +102,14 @@ describe('the page failure fact', () => {
     const failure = readUsagePageFailure([{ sources: [...quota] }, { sources: [...quota] }]);
     expect(failure).toMatchObject({ unreadQuotaAccountCount: 1, pageUnread: false, retryable: true });
   });
+  it('explains how to restore personal allowance while Team quota is available', () => {
+    const shared = { source: 'quota:shared', status: 'available' } as const;
+    const personal = { source: 'quota:personal', status: 'error', errorCode: 'connected_account_needs_reauth' } as const;
+    expect(readUsagePageFailure([{ sources: [shared, personal] }])).toMatchObject({
+      reason: t('connectedServices.errors.quotaRefreshNoLogin'), pageUnread: false, unreadQuotaAccountCount: 0, retryable: false,
+    });
+    expect(readUsagePageFailure([{ sources: [shared] }])).toBeNull();
+  });
   it('keeps the allowance count short and preserves the other failure in Details', () => {
     const failure = readUsagePageFailure([{ sources: [
       { source: 'quota:one', status: 'available', asOfMs: 100 },

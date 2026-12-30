@@ -14,7 +14,7 @@ import { AccountServiceMark } from '@/components/settings/account/AccountService
 import { AccountAddDeviceAction } from '@/components/settings/account/AccountAddDeviceAction';
 import { ThisComputerServersMenuSection } from '@/components/settings/machines/localControl/ThisComputerServersMenuSection';
 import { useServerAuthStatusByServerId } from '@/components/settings/server/hooks/useServerAuthStatusByServerId';
-import { resolveDirectoryHomeDisplayAddress, resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveDirectoryHomeDisplayAddress, resolveDirectoryHomeDisplayLabel, resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { AccountAvatar } from '@/components/account/AccountAvatar';
 import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -381,7 +381,7 @@ function AccountStep(props: Readonly<{
                 actions={service.linkedHomes.map((home) => ({
                     id: `account-directory-home-${home.homeServerIdentityId}`,
                     testID: `connection-popover-account-directory-home-${home.homeServerIdentityId}`,
-                    label: home.label,
+                    label: resolveDirectoryHomeDisplayLabel(home),
                     subtitle: resolveDirectoryHomeDisplayAddress(home.homeServerIdentityId, home.canonicalServerUrl),
                     icon: <HomeMark serverUrl={home.canonicalServerUrl} />,
                 }))}
@@ -484,8 +484,9 @@ function useAccountPopoverHomeRows(props: React.ComponentProps<typeof AccountPop
         };
 
         return props.targets.map((target): ActionListItem => {
+            // One view is chosen: a group, or the connected Home alone.
             const selected = target.kind === 'server'
-                ? areServerProfileIdentifiersEquivalent(target.serverId, props.activeServerId)
+                ? props.activeGroupId === null && areServerProfileIdentifiersEquivalent(target.serverId, props.activeServerId)
                 : target.groupId === props.activeGroupId;
             const label = labelFor(target);
             const profile = target.kind === 'server' ? serverById.get(target.serverId) ?? null : null;
@@ -527,7 +528,8 @@ function useAccountPopoverHomeRows(props: React.ComponentProps<typeof AccountPop
                 ? resolveCurrentHomeHealth(summary, props.machineSummary)
                 : resolveOtherHomeHealth(summary);
             const color = toneColor(health, summary);
-            const fix = isCurrent && props.retryBusy ? 'retry' : health.fix;
+            const recovery = isCurrent && props.retryBusy ? 'retry' : health.fix;
+            const fix = isCurrent && props.pendingServerId !== null && recovery === 'retry' ? null : recovery;
             const fixPress = fix === 'retry' ? props.onRetry : fix === 'restore' ? props.onRestore : onPress;
             const disambiguator = (nameCounts.get(label.trim().toLocaleLowerCase()) ?? 0) > 1
                 ? getServerSelectionTargetSubtitle(target)

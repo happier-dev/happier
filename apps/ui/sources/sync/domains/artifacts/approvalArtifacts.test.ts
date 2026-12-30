@@ -267,7 +267,7 @@ describe('listOpenApprovalArtifactsForSession', () => {
             { title: 'Note', kind: 'prompt_doc.v2' }, { markdown: 'Unrelated' }));
         const project = (rows: readonly DecryptedArtifact[]) => listTranscriptApprovalArtifactsForSession(rows, target);
         // Observe the real strict reader without replacing its schema/header admission.
-        const admit = vi.spyOn(approvalAdmission, 'approvalArtifactBodyMatchesHeaderV1');
+        const admit = vi.spyOn(approvalAdmission, 'readApprovalArtifactAdmissionV1');
         try {
             const initial = project([...retained, ...unrelated]);
             expect(initial).toHaveLength(139);
@@ -356,7 +356,7 @@ describe('listOpenApprovalArtifactsForSession', () => {
             decision: { kind: 'reject', decidedAtMs: 2 } });
         const closed = artifact('closed', buildApprovalRequestArtifactHeaderV1(settled, { legacyServerId: 'server-a' }), settled);
         const document = artifact('document', { title: 'Note', kind: 'prompt_doc.v2' }, { markdown: 'Note' });
-        const admit = vi.spyOn(approvalAdmission, 'approvalArtifactBodyMatchesHeaderV1');
+        const admit = vi.spyOn(approvalAdmission, 'readApprovalArtifactAdmissionV1');
         try {
             for (let tick = 0; tick < 20; tick += 1) {
                 expect(listTranscriptApprovalArtifactsForSession([open, closed, document],

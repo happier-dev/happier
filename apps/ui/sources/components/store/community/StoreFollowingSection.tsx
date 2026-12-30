@@ -2,13 +2,15 @@ import * as React from 'react';
 import { View } from 'react-native';
 import type { RegistryItemSummaryV1, RegistryKindV1 } from '@happier-dev/protocol/registries';
 
+import { RegistrySourcesUnavailable, type RegistrySourceFailure } from '@/components/capabilities/add/RegistrySourcesUnavailable';
 import { CapabilityRow } from '@/components/capabilities/row/CapabilityRow';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { readCommunityFollowingListings } from '@/sync/api/communityIndex/apiCommunityIndexFollowing';
+import { describeRegistrySourceStatus, registrySourceFailureLine } from '@/registries/describeRegistrySourceStatus';
+import { readCommunityFollowingListings, subscribeCommunityFollowingChanges } from '@/sync/api/communityIndex/apiCommunityIndexFollowing';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
 
@@ -20,7 +22,7 @@ import { ROW_MARK_PX } from '../StoreKindPage';
 
 type FollowingState =
   | Readonly<{ kind: 'loading' }>
-  | Readonly<{ kind: 'ready'; listings: readonly RegistryItemSummaryV1[] }>
+  | Readonly<{ kind: 'ready'; listings: readonly RegistryItemSummaryV1[]; incomplete?: true }>
   | Readonly<{ kind: 'error' }>;
 
 function asStoreKind(kind: RegistryKindV1): StoreKind | null {
@@ -60,23 +62,25 @@ export const StoreFollowingSection = React.memo(function StoreFollowingSection(
   props: StoreFollowingSectionProps,
 ) {
   const scope = useAccountSettingsScope();
-  const { destinations } = useStorePublishDestinations(scope);
+  const { destinations, loading, communityRefusal, refreshCommunity } = useStorePublishDestinations(scope);
   const [reloadToken, setReloadToken] = React.useState(0);
+  const reload = React.useCallback(() => setReloadToken(token => token + 1), []);
   const [read, setRead] = React.useState<Readonly<{
     destinations: typeof destinations;
     state: FollowingState | null;
   }> | null>(null);
   const state = read && read.destinations === destinations ? read.state : { kind: 'loading' } as const;
 
+  React.useEffect(() => scope ? subscribeCommunityFollowingChanges(scope, reload) : undefined, [scope, reload]);
+
   React.useEffect(() => {
     if (!destinations.length) return;
     const lifetime = new AbortController();
     const setState = (state: FollowingState | null) => setRead({ destinations, state });
-    setState({ kind: 'loading' });
     void readCommunityFollowingListings(destinations, lifetime.signal).then((result) => {
       if (lifetime.signal.aborted) return;
       if (result.ok) {
-        setState({ kind: 'ready', listings: result.listings });
+        setState({ kind: 'ready', listings: result.listings, incomplete: result.incomplete });
       } else {
         setState(result.code === 'sign_in_required' ? null : { kind: 'error' });
       }
@@ -86,7 +90,26 @@ export const StoreFollowingSection = React.memo(function StoreFollowingSection(
     return () => lifetime.abort();
   }, [destinations, reloadToken]);
 
-  if (!destinations.length || !state) return null;
+  const communityUnavailable = communityRefusal === 'unreachable';
+  if (!communityUnavailable && (!destinations.length || !state)) return null;
+
+  const failures: RegistrySourceFailure[] = [];
+  if (communityUnavailable) {
+    failures.push({
+      key: 'account-service',
+      ...registrySourceFailureLine({}, t('capabilities.store.community.publish.destinationAccountService')),
+      onRetry: refreshCommunity,
+    });
+  }
+  if (destinations.length && (state?.kind === 'error' || state?.kind === 'ready' && state.incomplete)) {
+    failures.push({
+      key: 'following',
+      ...(state.kind === 'ready'
+        ? { message: describeRegistrySourceStatus({ state: 'unreachable' }) }
+        : { ...registrySourceFailureLine({}, null), allSources: !communityUnavailable }),
+      onRetry: reload,
+    });
+  }
 
   const title = props.title ?? t('settingsFeatures.following');
 
@@ -94,42 +117,33 @@ export const StoreFollowingSection = React.memo(function StoreFollowingSection(
     <CorePluginUiPresentationScope>
       <View testID="store.following.section">
         <ItemGroup title={title}>
-          {state.kind === 'loading' ? (
+          {destinations.length > 0 && state?.kind === 'loading' ? (
             <SkeletonRows rows={3} accessibilityLabel={t('common.loading')} />
-          ) : state.kind === 'error' ? (
-            <SurfaceStateCard
-              testID="store.following.error"
-              kind="error"
-              title={t('capabilities.store.community.mine.loadFailed')}
-              action={{
-                label: t('common.retry'),
-                onPress: () => setReloadToken((token) => token + 1),
-              }}
-            />
-          ) : state.listings.length === 0 ? (
+          ) : null}
+          {failures.length > 0 ? <RegistrySourcesUnavailable testID="store.following.error" failures={failures} /> : null}
+          {state?.kind === 'ready' && !loading && failures.length === 0 && state.listings.length === 0 ? (
             <SurfaceStateCard
               testID="store.following.empty"
               kind="empty"
               title={props.emptyTitle ?? t('capabilities.store.community.mine.empty')}
             />
-          ) : (
-            state.listings.map((listing, index) => {
-              const byline = listing.publisher?.name
-                ? `${listingKindWord(listing.kind)} · ${listing.publisher.name}`
-                : listingKindWord(listing.kind);
-              return (
-                <CapabilityRow
-                  key={`${listing.sourceId}:${listing.itemId}`}
-                  testID={`store.following.row.${listing.itemId}`}
-                  title={listing.title}
-                  description={listing.description ? `${byline} · ${listing.description}` : byline}
-                  mark={<FollowingListingMark listing={listing} />}
-                  divider={index < state.listings.length - 1 ? undefined : false}
-                  onPress={props.onOpenListing ? () => props.onOpenListing?.(listing) : undefined}
-                />
-              );
-            })
-          )}
+          ) : null}
+          {state?.kind === 'ready' && state.listings.map((listing, index) => {
+            const byline = listing.publisher?.name
+              ? `${listingKindWord(listing.kind)} · ${listing.publisher.name}`
+              : listingKindWord(listing.kind);
+            return (
+              <CapabilityRow
+                key={`${listing.sourceId}:${listing.itemId}`}
+                testID={`store.following.row.${listing.itemId}`}
+                title={listing.title}
+                description={listing.description ? `${byline} · ${listing.description}` : byline}
+                mark={<FollowingListingMark listing={listing} />}
+                divider={index < state.listings.length - 1 ? undefined : false}
+                onPress={props.onOpenListing ? () => props.onOpenListing?.(listing) : undefined}
+              />
+            );
+          })}
         </ItemGroup>
       </View>
     </CorePluginUiPresentationScope>

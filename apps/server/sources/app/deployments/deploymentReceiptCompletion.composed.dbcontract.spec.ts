@@ -76,10 +76,12 @@ describe('After Deploy Receipt recovery (real database)', () => {
             ...await artifact('deployment-receipt.v1') } }));
         const running = await createRunningReceipt();
         let transitionTime = 0;
-        const settle = (receipt: typeof running, expectedRevision: number, state: 'outcome_unknown' | 'failed' | 'cancelled' | 'running_unverified',
-            expectedTargetLinkRevision?: number) => {
+        const settle = (receipt: typeof running, expectedRevision: number, state: 'outcome_unknown' | 'failed' | 'cancelled' | 'running_unverified' | 'succeeded',
+            expectedTargetLinkRevision?: number, contentUpdate?: DeploymentTransitionInputV1['contentUpdate']) => {
             const body = { serverId, environmentId, deploymentId: receipt.id, actionOperationId: receipt.actionOperationId,
-                ...controller, expectedRevision, kind: 'settle', state, ...(expectedTargetLinkRevision === undefined ? {} : { expectedTargetLinkRevision }) } satisfies Omit<DeploymentTransitionInputV1, 'proof'>;
+                ...controller, expectedRevision, kind: 'settle', state,
+                ...(expectedTargetLinkRevision === undefined ? {} : { expectedTargetLinkRevision }),
+                ...(contentUpdate ? { contentUpdate } : {}) } satisfies Omit<DeploymentTransitionInputV1, 'proof'>;
             return inTx(async tx => {
                 const result = await transitionDeploymentInTx(tx, accountId, { ...body,
                     proof: signMachineInstallationProof({ payload: { version: 1, ...controller, accountId,
@@ -184,7 +186,7 @@ describe('After Deploy Receipt recovery (real database)', () => {
             expect(await db.automationRun.count({ where: { automationId: workflow.id } })).toBe(runsBeforeControls + 1);
 
             expect(await settleInterruptedDeploymentReceiptForHost({ ...controller, accountId, environmentId,
-                context: {}, requestKey: randomUUID(), operation: 'deploy' }, {
+                context: {}, nextAction: { requestKey: randomUUID(), operation: 'deploy' } }, {
                 readInProgress: async () => [running], readOperation: async () => null, readReceipt: async () => ({ content }),
                 writeTransition: async request => {
                     expect(request).toMatchObject({ expectedRevision: 2, state: 'outcome_unknown' });
@@ -238,6 +240,36 @@ describe('After Deploy Receipt recovery (real database)', () => {
             await deliver(unverifiedWake);
             await deliver(unverifiedWake);
             expect(admitted.splice(2)).toMatchObject([{ kind: 'admitted', outcome: 'succeeded' }, { kind: 'rejoined', outcome: 'succeeded' }]);
+
+            const interrupted = await createRunningReceipt(Date.now() + 1_000);
+            expect(await settle(interrupted, 2, 'outcome_unknown')).toMatchObject({ ok: true, state: 'outcome_unknown' });
+            takeReceiptWake();
+            const healthProof = { expectedBodyVersion: 1, body: encodePlainArtifactStoredContent({ body: JSON.stringify({
+                ...content, machineResults: [{ ...controller, actionOperationId: interrupted.actionOperationId, steps: [],
+                    activation: 'succeeded', health: 'healthy', currentDeploymentId: interrupted.id }],
+                steps: [{ id: 'health', label: 'Check health', state: 'succeeded' }],
+            }) }) };
+            const activeLink = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: link.id } });
+            const runCount = await db.automationRun.count({ where: { automationId: workflow.id } });
+            expect(await settle(interrupted, 3, 'succeeded', activeLink.revision, healthProof))
+                .toMatchObject({ ok: true, state: 'succeeded', deploymentRevision: 4 });
+            const succeededWake = takeReceiptWake();
+            await deliver(succeededWake);
+            await deliver(succeededWake);
+            expect(admitted.splice(2)).toMatchObject([{ kind: 'admitted', outcome: 'succeeded' }, { kind: 'rejoined', outcome: 'succeeded' }]);
+            expect(await db.automationRun.count({ where: { automationId: workflow.id } })).toBe(runCount + 1);
+            // The earlier admission control has no native executor in this fixture.
+            await db.deployment.update({ where: { environmentId_requestKey: {
+                environmentId, requestKey: rollbackInput.requestKey,
+            } }, data: { state: 'cancelled', settledAt: new Date() } });
+            const serving = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: link.id } });
+            expect(serving.activeDeploymentId).toBe(interrupted.id);
+            const currentEnvironment = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environmentId } });
+            const nextInput = { serverId, environmentId, targetLinkId: link.id, expectedRevision: currentEnvironment.revision,
+                expectedTargetLinkRevision: serving.revision, requestKey: randomUUID(), actionOperationId: randomUUID(),
+                ...await artifact('deployment-receipt.v1') };
+            expect(await inTx(tx => createDeploymentInTx(tx, accountId, nextInput, 'deploy')))
+                .toMatchObject({ ok: true, state: 'queued' });
         } finally {
             subscription?.dispose();
             wake.mockRestore();

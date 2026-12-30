@@ -28,8 +28,9 @@ list:
 - a person's Stop of a Session they started;
 - a controller's activity read and drain confirmation for a computer it created;
 - an Environment member's telemetry reads from the collector and saved health
-  reads, which are sealed to the installation. Home's Environment admission
-  decides them.
+  reads, and Resolve, Reopen, Ignore and Stop ignoring of an issue by an
+  Environment member or deployer. Home seals these requests to the installation.
+  Guests of the shared running app can only read its issues.
 
 The download of a built image to another person's computer, sealed to the
 installation, isn't asked either. The requester's build on this computer already
@@ -39,7 +40,7 @@ deployment step.
 Every other call of an Environment member needs the owner to share the computer
 with them or their Team: live health, drift, build and runtime logs, the
 database list, database pages, queries and edits, data size, changes to
-telemetry (clearing it, for example), and a deployment comparison that starts on
+telemetry (clearing it, for example, but not an issue's status), and a deployment comparison that starts on
 that computer. Until then it is refused with `machine_owner_share_required`.
 Reading or stopping one's own operation needs Use in the record; the operation's
 owner then answers only the person who started it. Somebody the record doesn't
@@ -99,16 +100,21 @@ imported logins; this feature does not isolate them from same-UID processes.
 See [Browser login import](actions.md) for the current development adapter scope.
 
 On macOS, managed Chromium launches use `--use-mock-keychain` in headless and
-window presentations, including persistent profiles. Chromium's cookie encryption
-then uses its fixed mock secret instead of the person's login Keychain. Imported
+window presentations, including persistent profiles. Linux launches use
+`--password-store=basic` in the same cases: a locked keyring doesn't answer on a
+computer nobody sits at, and Chromium would hold the first page back for 25 seconds.
+Chromium's cookie encryption then uses its fixed secret instead of the person's
+login Keychain, GNOME keyring or KWallet. Imported
 cookies and other data protected by that secret therefore rely on the profile's
 filesystem permissions, OS account isolation and disk protection for confidentiality
 at rest; possession of the profile bytes is sufficient to decrypt them. This does
 not change the explicitly selected native-source importer's OS authorization.
 Existing managed cookies encrypted with a real Keychain secret may require a fresh
 sign-in or import; launch does not read that secret or migrate those records.
+On Linux, the first launch permanently removes cookies that an earlier development
+build saved with an unlocked keyring's secret: sign in or import once per profile.
 The flag does not disable native certificate-trust queries to Keychain.
-Linux and Windows keep their existing launch arguments and platform storage behavior.
+Windows keeps its existing launch arguments and platform storage behavior.
 
 Account encryption mode governs storage envelopes, not confidentiality from the
 computer selected to execute work. The enrolled Machine owner administers its
@@ -211,6 +217,14 @@ key. `serializeRequesterAccountCredentials` (App) and `encodeRequesterCredential
   key proves an encrypted Account, so that Machine refuses a Home that reports
   the Account, the Run or a Session as plain. It seals the Run key to nobody
   else Home lists; the guest's own device shares the Run later.
+- **A pressed Workflow on an enrolled Restricted Machine.** Home verifies the
+  enrolled installation's X-Wing key against the Machine owner's signed binding
+  and current encrypted recipient. The requester device seals the Run for that
+  exact installation. The enrolled Machine owner supplies the binding even
+  when a different Account owns the Preset or runs its controller. The pressed
+  admission checks the enrolled installation. When a pressed Workflow makes a
+  Restricted computer from a Preset, the starter owns the new computer. Their
+  app approves the installation's pairing before submitting the Run to it.
 - **Sign-ins that Run borrows.** Starting a Workflow on another person's
   computer lends that computer the connected accounts its steps use until the
   Run ends: those the steps name, plus the guest's default account for each
@@ -486,8 +500,8 @@ envelope can then read the substituted installation key.
   request's digest.
 
 The delivered key stays Home-vouched in two cases. Plain-mode readers and plain
-Machine or Environment content are server-readable by contract. A Machine whose
-content the reader cannot open, such as a foreign custodian's managed
+Machine, Environment, or Runtime Link content are server-readable by contract.
+A Machine whose content the reader cannot open, such as a foreign custodian's managed
 controller without a content grant, has no unforgeable source. The owner
 accepted that residual (2026-11-20). Not yet pinned (open, 2026-11-22): CLI
 finite wakes through another person's controller, scoped managed controllers, the managed creation codec, the
@@ -770,18 +784,23 @@ the original activation's exact service/container proof. Borrowing neither
 copies secret values nor retains or extends the launch's masking lifetime.
 The next normal deploy restores masking. Cold log discovery supplies only a
 read-only target, not a mounted service, source capability or control authority.
-Service shells, finite commands and command streams require the original active
-generation lease. When that custody is missing or closed, their shared output
-owner refuses before PTY/process creation with the non-retryable
-`secret_redaction_redeploy_required` reason. Redeploying the Environment through
-normal binding acquisition refreshes masking; reopening current grants alone
-does not prove the secret bytes delivered to the retained generation. Cold
-first-use service recovery only fills absent or ended observations: it joins a
+When the original masking lease is missing or closed, the Machine owner or an
+admitted Manage requester can run a finite service command, including a database
+command, with a verified direct present-user App invocation. The native command
+and stream mask the values already available to the admitted command. The live
+reply carries `secretMasking: 'incomplete'` and shows the same warning as logs.
+Activity and joined or replayed replies keep only the exit outcome and masking
+status. Other callers that pass command admission still need the original lease
+and receive `secret_redaction_redeploy_required` before process creation when it
+is missing or closed.
+Interactive service shells still require the original lease because terminal
+reads cannot verify the same direct-person authority. Normal redeploy refreshes
+masking. Current grants do not recover values delivered to a retained generation.
+Cold first-use service recovery only fills absent or ended observations: it joins a
 live observation instead of superseding it, so a later recovery read (including
 one whose Home view still names the previous receipt) cannot replace the
 redeploy's leased observation with a lease-less one. Terminal
-RPC preserves this domain reason in its existing error envelope. This remedy is
-development behavior, not automatic sanitizer recovery after daemon restart.
+RPC preserves this domain reason in its existing error envelope.
 Launch, prepare/build source checks and cold reads share the own-server native
 identity resolver: the Home's
 stable server id qualifies the Environment instance and Compose project, and
@@ -1061,7 +1080,8 @@ still requires a verified Account-signed installation binding.
 A guest reached over SSH (a rented Hetzner or DigitalOcean server) gets its sign-in key
 and its host key from `deriveHostedServerSshKeys`: the Home derives each from its own
 secret, a separate purpose and the managed Machine ID, and stores neither. The sign-in
-key stays valid on the server for the server's life, as the key a device makes does.
+key stays valid for ordinary setup. A Home-held personal encrypted preset removes it
+after Restricted enrollment and the first guest report.
 Before its first Agent starts, such a server turns on Agent isolation from its own
 sign-in, naming its creation: the Home admits that only to the server itself and only
 while it has no controller. If the server can't be prepared for isolation, its Machine
@@ -1301,11 +1321,37 @@ its installation keys. The signed Workflow arm stays current until disarm or
 a change to the Automation revision, requester binding, or a scoped
 credential revision. The Home checks those bindings when admitting a Run.
 The captured Account client arms only an installation of the same Account,
-which yields personal device custody, including for a Team-owned Workflow. A
-Team Preset that another member's computer manages can't start a trigger: the
-Home decides that once with `canManagedControllerAcquirePresetForRequesterV1`,
-refuses the save, and ends a due Run with
-`placement_preset_managed_by_other_member`. Pressed starts are not affected.
+which yields personal device custody, including for a Team-owned Workflow.
+An encrypted starter's device holds the keys that sign the arming delegation
+and seal the Workflow material. The device arming path requires a controller
+installation enrolled to that starter's Account. Use access to a Preset
+managed by another Account's controller does not give that controller the
+starter's signing authority or the encrypted Workflow material. Home refuses
+that schedule at save time. Hosted or brokered enrollment for one Run uses
+its own explicitly scoped grant for the allocated installation.
+
+A plain starter with current use access can save an eligible Team Preset
+that another member's controller manages. The enabled Workflow must be able
+to read an unarchived Preset on its Home. The Home uses the pressed acquisition
+admission at fire time and attaches the allocation to the queued Run. The
+selected controller's ordinary census lists the creation and its installation.
+Workflow input stays with the starter's Run.
+
+The guest opens the ordinary terminal pairing request. The Home can approve
+that request only for the exact queued, unassigned Run of the enabled saved
+trigger, on the selected installation, while the starter is plain and still
+has access. The answer is sealed to the guest. The controller receives the
+approval receipt, and the guest claims the Run as the starter through ordinary
+Machine registration and Workflow claim. If access or eligibility changes
+before pairing, the Run receives the existing refusal and the allocation is
+canceled through the managed creation lifecycle.
+
+If the signed controller reports a definite provisioning or pre-enrollment
+setup failure, the Home ends the exact waiting Run with the reported reason
+and sends the ordinary failure notice. Loss of contact leaves the Run waiting.
+Stopping the Run or settling that failure releases an unused allocation. If
+the controller already bound a computer, the existing deletion policy keeps
+its native target until cleanup settles.
 
 A supported Action step in an own-controller encrypted Run can ask its owner
 to approve the exact invocation. The approved step uses a derived child
@@ -1384,9 +1430,11 @@ needs it. So does an access part that ran out before the step began
 (`access_only_expired`).
 
 For an encrypted Account's schedule on another person's persistent computer
-with Full access, App Save resolves the same Session Preset as Run now. The
-retained arm seals the scoped launch values and selected environment to the
-computer's installation. The encrypted trigger context records the Preset version
+with Full access, App Save resolves the same Session Preset as Run now. A shared
+Preset can select a custom Agent. When that choice is known at Save, the requester
+needs the definition in their own catalog. The retained arm seals the scoped
+launch values and selected environment to the computer's installation. The
+encrypted trigger context records the Preset version
 and selected secret references and revisions for App renewal. At each due start,
 the installation seals the selected environment for that Run through the
 existing GUESTKEYS envelope. The due Run reads only its copy. Hosted arms
@@ -1434,6 +1482,20 @@ app can say who keeps a saved set's access. It holds only the arm's kind
 (`hosted` or `device`) and scope (own or Team). A private broker's arm reads
 back as `hosted`. The arming owner derives it from ids; the read returns no
 grant or sealed bytes.
+
+#### An encrypted Workflow on a personal rented server
+
+On a Home without a private Broker, a scheduled Workflow can use the Home-held
+copy of an approved personal SSH preset. The provider receives the pre-generated
+SSH host identity and the bootstrap public key. The Home pins the host key before
+sending the enrollment code over SSH. Enrollment uses the Restricted guest path
+and the signed, per-Run permission. The Account key stays with the Account.
+
+After the guest registers, the Home removes its bootstrap public key before
+publishing the placement. If removal fails, the Run can proceed. Managed Machine
+setup records the failure and the next guest contact retries it. The Home owns
+provider stop and deletion according to the preset's lifecycle. SSH presets that
+require an interactive administrator password are refused before provisioning.
 
 #### An encrypted Workflow with every device off
 
@@ -1529,6 +1591,13 @@ A Broker that runs from source needs `HAPPIER_DEV_GUEST_CLI_EXPORT=1` and
 `HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA` in its own environment, for the
 same Happier files its Home serves, or it makes no computers.
 
+For newly funded computers, the Home or Team provider policy filters the provider's
+declared sizes through `allowedSizes`. An omitted or empty list permits every
+mapped size. Pool placement and the computer offer use that decision too. The
+Broker applies it against its own entry when it admits a creation. After a
+definite refusal, the Home checks the next provider's own entry. Once a resource
+exists, its lease keeps its provider and size, including while it is stopped.
+
 The Broker caps the allocation at
 the earlier of Home's lease expiry and the signed longest time. While the Run goes on and
 the computer reports in, Home holds the next hour when half an hour is left and asks the Broker with
@@ -1537,9 +1606,10 @@ time first, then signs the same receipt again with the new deadline. That deadli
 signed longest time, 24 hours at most. Home takes no other change in that receipt, and no
 key or content is part of the request. A repeated request gets the present receipt. At the provider
 spending limit, a Home computer with retained storage stops at the end of its current hour and keeps its
-files, and a Run-scoped Broker computer is deleted at its existing deadline. If the hours are used up or the
-longest time is reached, Home ends the Run with
-`workflow_machine_hours_used` or `workflow_machine_time_limit` and deletes the computer. Customer
+files. Home records a Broker computer's spending or hours refusal for the held deadline and clears it
+when the hold is extended. If the computer's allocation ends at that deadline, Home ends the Run with
+`spend_limit_reached` or `workflow_machine_hours_used` and deletes the computer. The signed time limit
+takes precedence and ends the Run with `workflow_machine_time_limit`. Customer
 metering begins after the Broker confirms guest setup. Managed Machines Stop
 and plan lapse suspend the sandbox through the Broker. Home deletes the computer once
 the Run it was made for has ended (a Run that waits for an answer hasn't) and no Session on
@@ -1901,6 +1971,8 @@ resume and cancellation.
 
 ## Machine metadata + daemon state
 
+In 0.3 development, Workspace Sync carriers and private service forwards check the peer EndpointId against opened Machine daemon state, which must name an endpoint for the acting encrypted Account’s own computers.
+
 The 0.3 Machine data-key reader dispatches by the exact stored envelope tag
 and byte length. It opens released NaCl-box envelopes (tag `00`, 105 bytes),
 Machine-purpose SELF envelopes under the Account content root (tag `01`, 73
@@ -2045,11 +2117,13 @@ without an installation key requires re-pairing.
   An Action that needs Account material on a Restricted installation returns
   `requester_account_material_unavailable` before sending it. A daemon with
   retained Automation custody rechecks the class at Home before using it again.
-- A computer made Restricted becomes Full when its person signs in on it: its
-  registration with that sign-in and the installation signature changes the class
-  and drops the signature made for the Restricted computer
-  (`resolveInstallationIdentityUpdate`). Grants keep their own class, so a grant
-  with the Full class then gives Full access there.
+- On the person's own Restricted computer, registration with a Full sign-in and
+  the installation signature changes it to Full and drops the Restricted
+  signature (`resolveInstallationIdentityUpdate`). Grants keep their own class.
+  A Home-provided computer for an encrypted Account stays Restricted under its
+  allocation's installation identity. A hand-entered sign-in without a pairing
+  candidate and under a fresh installation identity follows ordinary sign-in,
+  since the Home cannot associate it with the allocation.
 - In unreleased 0.3 source, approving an Account, Terminal, or Home device pairing
   requires an interactive sign-in with present-user authority. A sign-in bound to
   a current Full Machine can approve. A Restricted Machine receives the typed
@@ -2561,7 +2635,10 @@ without an installation key requires re-pairing.
   the SDK never downgrades a Runner target to plaintext or to Account-only sealing. The
   Runner opens the request with the same key it received in its verified bootstrap and
   executes only inside its own Session, so the Home relays bytes it cannot read in either
-  direction.
+  direction. In Happier 0.3 development, this bootstrap key is required for
+  external Action admission on an encrypted Runner. The Runner uses its own
+  verified bootstrap to select the receiving custody. A request without proof
+  from that key stops before the Action runs with `account_key_proof_required`.
   An endpoint that serves no bootstrap projection at all — a daemon-hosted Action API —
   keeps the released Account sealing, which discloses nothing and simply cannot be
   opened by a Runner.
@@ -2710,11 +2787,8 @@ Happier app or sign the CLI in with the recovery key before requesting a fresh p
 `auth request --json` persists the terminal's complete private pairing context for `auth wait`.
 An in-flight request using the retired format needs a fresh pairing link.
 
-The 0.3 Home QR and Account Directory X-Wing token writers are prepared
-behind the shared Account Activation selector. The existing X25519 token box
-remains the fresh writer while that selector is off. Activation selects the
-variable-length X-Wing draft-11 OTHER envelope (tag `0x02`) for ordinary Home
-bearer tokens. Both Plain and E2EE Accounts use a fresh requester key per
+New 0.3 Home QR and Account Directory exchanges seal ordinary Home bearer tokens
+in a variable-length X-Wing draft-11 OTHER envelope (tag `0x02`). Both Plain and E2EE Accounts use a fresh requester key per
 exchange. The existing out-of-band provisioning envelope keeps its 32-byte
 X25519 recipient and its existing content material.
 

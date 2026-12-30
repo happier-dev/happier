@@ -64,7 +64,14 @@ describe('installSkills (Add to library)', () => {
         const source = { kind: 'upload' as const, files: ['first', 'second', 'not-selected'].map(name => skillFileFromBytesV1(
             `${name}/SKILL.md`, new TextEncoder().encode(`---\nname: ${name}\n---\nInstructions`), 0o644,
         )) };
-        const outcome = await installSkills(harness.execute, { source, selectPaths: ['first', 'second'] });
+        const execute: MountedAuthoringActionExecute = async (action, input) => {
+            const result = await harness.execute(action, input);
+            if (missingRules && !result.ok) {
+                throw Object.assign(new Error(result.error), { code: result.errorCode, details: result.details });
+            }
+            return result;
+        };
+        const outcome = await installSkills(execute, { source, selectPaths: ['first', 'second'] });
         expect(outcome).toMatchObject({ ok: false, error: 'quota_exceeded', skillIds: ['skill-1'] });
         expect(harness.artifacts.size).toBe(1);
         if (outcome.ok) throw new Error('Expected partial content failure');

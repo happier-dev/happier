@@ -1,4 +1,5 @@
 import type { CodingPromptBehaviorV1, SessionMetadata } from '@happier-dev/protocol';
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 import { usesBackgroundSessionTitleV1 } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
 import { readLlmTaskPermissionModeV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
 import { readSessionTitleInMetadata } from '@happier-dev/protocol/sessions/metadata/sessionTitle';
@@ -11,6 +12,7 @@ import type { PermissionModeQueuedPrompt } from '@/agent/runtime/permissions/que
 import { runEphemeralExecutionRunTextPrompt, type EphemeralExecutionRunTextPromptRequester } from '@/agent/runtime/bridges/executionRun/runtime/textPrompt';
 import type { StoredCredentials } from '@/persistence';
 import { setSessionTitle } from '@/session/services/setSessionTitle';
+import { logger } from '@/ui/logger';
 
 export function isSessionTitleInputForAccount(input: PermissionModeQueuedPrompt, accountId: string, serverId: string | null | undefined): boolean {
   if (input.actionRequestAttributionV1) {
@@ -25,7 +27,10 @@ export function isSessionTitleInputForAccount(input: PermissionModeQueuedPrompt,
   return provenance?.kind === 'cli' || provenance?.kind === 'voice';
 }
 
-/** What a Session is called when no model could name it: the first line of its first message. */
+/**
+ * What a Session is called when no model could name it: the first line of its first message.
+ * Never for a Session whose messages stay with the Agent: its Home stores the title, so it would store the message.
+ */
 function readFirstMessageTitle(userText: string): string {
   const line = userText.split(/[\r\n]+/u).map(part => part.trim().replace(/\s+/gu, ' ')).find(Boolean) ?? '';
   // The title travels in Session metadata; a pasted one-line file must not.
@@ -42,10 +47,14 @@ function readFirstMessageTitle(userText: string): string {
  * Session's own client, which holds the Session key. A title already there stays.
  */
 export async function nameSessionAfterFirstMessage(params: Readonly<{
-  session: Readonly<{ updateMetadata(update: (metadata: Metadata) => Metadata): Promise<void> }>;
+  session: Readonly<{
+    updateMetadata(update: (metadata: Metadata) => Metadata): Promise<void>;
+    isTranscriptKeptOutsideHome?(): boolean;
+  }>;
   userText: string;
   startedAt: number;
 }>): Promise<void> {
+  if (params.session.isTranscriptKeptOutsideHome?.()) return;
   const title = readFirstMessageTitle(params.userText);
   if (!title) return;
   await params.session.updateMetadata(metadata => readSessionTitleInMetadata(metadata) !== null ? metadata
@@ -62,6 +71,7 @@ export async function generateBackgroundSessionTitle(params: Readonly<{
   userText: string;
   signal: AbortSignal;
   isCurrent(): boolean;
+  isTranscriptKeptOutsideHome(): boolean;
 }>): Promise<void> {
   const { behavior, metadata } = params;
   const createdAsBot = SessionOwnerCompatibilityViewV1Schema.shape.createdAsBot.safeParse(metadata?.createdAsBot).data;
@@ -72,20 +82,26 @@ export async function generateBackgroundSessionTitle(params: Readonly<{
   const startedAt = Date.now();
   if (!params.isCurrent()) return;
   const task = 'session_title';
-  const text = await runEphemeralExecutionRunTextPrompt({
+  const outcome = await runEphemeralExecutionRunTextPrompt({
     sessionId: null, intent: 'task', intentInput: { taskId: task, input: {
       userText: params.userText, currentTitle, sessionAgentTargetKey: params.sessionAgentTargetKey,
     } }, credentials: params.credentials,
     requester: params.requester, signal: params.signal,
     permissionMode: readLlmTaskPermissionModeV1(task),
     prompt: '',
-  }).catch((error: unknown) => {
+  }).then(text => ({ text: text.trim(), diagnostic: { reason: 'empty_output' } }), (error: unknown) => {
     if (currentTitle !== null) throw error;
-    return '';
+    const code = readActionErrorCodeV1(error);
+    return { text: '', diagnostic: { reason: 'execution_failed', ...(code ? { code } : {}) } };
   });
   params.signal.throwIfAborted();
-  const title = text.trim() || (currentTitle === null ? readFirstMessageTitle(params.userText) : '');
-  if (!title || /[\r\n]/u.test(title) || (currentTitle !== null && (title === 'KEEP' || title === currentTitle)) || !params.isCurrent()) return;
+  if (!params.isCurrent()) return;
+  if (!outcome.text && currentTitle === null) {
+    logger.infoFile('Background Session title model produced no title', outcome.diagnostic);
+  }
+  const title = outcome.text || (currentTitle === null && !params.isTranscriptKeptOutsideHome()
+    ? readFirstMessageTitle(params.userText) : '');
+  if (!title || /[\r\n]/u.test(title) || (currentTitle !== null && (title === 'KEEP' || title === currentTitle))) return;
   const result = await setSessionTitle({ credentials: params.credentials, idOrPrefix: params.sessionId, title,
     backgroundTask: { startedAt, expectedTitle: currentTitle },
     currentness: { signal: params.signal, verifyCurrent: async () => params.isCurrent() } });

@@ -14,7 +14,8 @@ import { createUpstashBoxPreparationClient, UPSTASH_BOX_PREPARATION_GUEST, Upsta
 import { BILLING, CONTRIBUTION, UpstashBoxLaunchSchema, UpstashBoxOptionsSchema, UpstashBoxResourceSchema, UpstashBoxOperationSchema, ROLE_SCHEMAS, RECONCILIATION } from './machine/schemas.js';
 
 export { ROLE_SCHEMAS, prepareStoredSchemas } from './machine/schemas.js';
-const defaults = { scopes: ['global'], surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'], hostAccess: ['native-api', ACCOUNT_PURPOSE],
+// People reach these through the machine form and page, not Search.
+const defaults = { scopes: ['global'], placementBindings: [], surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'], hostAccess: ['native-api', ACCOUNT_PURPOSE],
   execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
 } as const;
 const confirmation = { title: { key: 'plugins.machineUpstashBox.text.manageThisUpstashBoxSandboxQuestion', fallback: 'Manage this Upstash Box sandbox?' }, body: { key: 'plugins.machineUpstashBox.text.upstashBoxBillsActiveCpuAndRetained', fallback: 'Upstash Box bills active CPU and retained storage. Native idle auto-pause is based on the Upstash plan, not Happier activity. Stopping retains files; deleting permanently removes the live box.' } };

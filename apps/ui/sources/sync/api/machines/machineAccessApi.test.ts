@@ -5,6 +5,7 @@ import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDeri
 import { openMachineOwnerShareStatementV1 } from '@happier-dev/protocol/machines/machineOwnerShareStatementV1';
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { Encryption } from '@/sync/encryption/encryption';
 import { AES256Encryption } from '@/sync/encryption/encryptor';
@@ -32,9 +33,14 @@ describe('Machine access through the real Action front door', () => {
     it('accepts a bound local profile target at the captured Home while rejecting another Home', async () => {
         const home = await serveAccountHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-alias.test', accountId: 'alice',
             serverIdentityId: 'srv_machine_alias' }],
-            route: request => request.path.endsWith('/access') ? Response.json({ kind: 'saved',
-                grant: { machineId: 'machine', principal: { kind: 'account', accountId: 'bob' }, level: 'view' },
-                readiness: 'ready', canPrepareKeys: false }) : undefined });
+            route: request => {
+                if (request.path === '/v1/machines/machine') {
+                    return Response.json({ machine: createPlainMachineRowFixture({ id: 'machine', accountId: 'alice' }) });
+                }
+                return request.path.endsWith('/access') ? Response.json({ kind: 'saved',
+                    grant: { machineId: 'machine', principal: { kind: 'account', accountId: 'bob' }, level: 'view' },
+                    readiness: 'ready', canPrepareKeys: false }) : undefined;
+            } });
         try {
             const scope = { serverId: home.homes.machine!.id, accountId: 'alice' };
             const input = { serverId: home.homes.machine!.profileId, machineId: 'machine', principal: { kind: 'account', accountId: 'bob' }, level: 'view' };
@@ -43,6 +49,54 @@ describe('Machine access through the real Action front door', () => {
             await expect(executeMachineAccessHttpAction({ scope, actionId: 'machines.access.grant.set', input: { ...input, serverId: 'srv_foreign_home' } }))
                 .rejects.toMatchObject({ code: 'machine_access_stale_scope' });
             expect(home.requests.filter(request => request.path.endsWith('/access'))).toHaveLength(1);
+        } finally { await home.dispose(); }
+    });
+    it('surfaces incomplete publication after a committed grant when Machine detail is unavailable', async () => {
+        const accountId = 'alice';
+        const machineId = 'machine';
+        let detailAvailable = false;
+        let granted: string | null = null;
+        const home = await serveAccountHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-share-publication.test', accountId }],
+            route: request => {
+                if (request.path === '/v1/machines/machine') {
+                    if (!detailAvailable) return Response.json({ error: 'unavailable' }, { status: 503 });
+                    return Response.json({ machine: createPlainMachineRowFixture({ id: machineId, accountId }) });
+                }
+                if (request.path === '/v1/machines/machine/access' && request.method === 'PUT') {
+                    granted = 'view';
+                    return Response.json({ kind: 'saved', grant: { machineId,
+                        principal: { kind: 'account', accountId: 'bob' }, level: granted }, readiness: 'ready', canPrepareKeys: false });
+                }
+                return undefined;
+            },
+        });
+        try {
+            const scope = { serverId: home.homes.machine!.id, accountId };
+            const input = { serverId: scope.serverId, machineId, principal: { kind: 'account', accountId: 'bob' }, level: 'view' };
+            const setGrant = () => executeMachineAccessHttpAction({ scope, actionId: 'machines.access.grant.set', input });
+            await expect(setGrant()).rejects.toMatchObject({ code: 'machine_owner_share_write_incomplete' });
+            expect(granted).toBe('view');
+            detailAvailable = true;
+            await expect(setGrant()).resolves.toMatchObject({ kind: 'saved', grant: { level: 'view' } });
+        } finally { await home.dispose(); }
+    });
+    it('finishes a removal that also ended the remover\'s own access', async () => {
+        const accountId = 'alice';
+        const machineId = 'machine';
+        const home = await serveAccountHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-own-team-removal.test', accountId }],
+            route: request => {
+                if (request.path === `/v1/machines/${machineId}`) return Response.json({ error: 'Machine not found' }, { status: 404 });
+                if (request.path === `/v1/machines/${machineId}/access` && request.method === 'DELETE') {
+                    return Response.json({ kind: 'removed', effectiveAccess: 'none' });
+                }
+                return undefined;
+            },
+        });
+        try {
+            const scope = { serverId: home.homes.machine!.id, accountId };
+            await expect(executeMachineAccessHttpAction({ scope, actionId: 'machines.access.grant.remove',
+                input: { serverId: scope.serverId, machineId, principal: { kind: 'team', teamId: 'team-1' } } }))
+                .resolves.toEqual({ kind: 'removed', effectiveAccess: 'none' });
         } finally { await home.dispose(); }
     });
     it('preserves the Home present-user refusal in the grant Action result', async () => {
@@ -227,17 +281,20 @@ describe('Machine access through the real Action front door', () => {
         } finally { socket.mockRestore(); await home.dispose(); }
     });
 
-    it("says a manager's change isn't finished when this sign-in has no keys to ask the computer with", async () => {
+    it.each([
+        ['a manager', 'alice'],
+        ['the owner', 'mona'],
+    ])("says a change by %s isn't finished when this sign-in has no keys", async (_who, custodianId) => {
         const accountId = 'mona';
         const machineId = 'machine';
         const principal = { kind: 'account', accountId: 'bob' } as const;
         const home = await serveAccountHomes({ homes: [{ key: 'machine', serverUrl: 'https://keyless-manager.test', accountId,
-            serverIdentityId: 'srv_keyless_manager' }],
+            serverIdentityId: 'srv_keyless_manager', credentials: { token: createAccountTokenForTests(accountId) } }],
             route: request => {
                 if (request.path === '/v1/machines/machine') return Response.json({ machine: { id: machineId, installationId: 'installation',
                     metadata: 'sealed', metadataVersion: 1, daemonState: null, daemonStateVersion: 0, dataEncryptionKey: null, storageMode: 'e2ee',
-                    access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'manage', resourceMode: 'e2ee',
-                        accessState: 'key_pending', reason: 'encryption_setup_required' },
+                    access: { custodian: { accountId: custodianId, displayName: 'Alice' }, role: 'manage', resourceMode: 'e2ee',
+                        accessState: 'key_pending', reason: 'recipient_key_pending' },
                 } });
                 if (request.path !== '/v1/machines/machine/access') return undefined;
                 return Response.json({ kind: 'saved', grant: { machineId, principal, level: 'view' }, readiness: 'key_pending', canPrepareKeys: false });
@@ -261,7 +318,11 @@ describe('Machine access through the real Action front door', () => {
             } },
             { key: 'focused', serverUrl: 'https://machine-focused.test', accountId: 'cara' },
         ], route: (request) => {
-            if (request.home !== 'machine' || request.path !== '/v1/machines/machine/access') return undefined;
+            if (request.home !== 'machine') return undefined;
+            if (request.path === '/v1/machines/machine') {
+                return Response.json({ machine: createPlainMachineRowFixture({ id: 'machine', accountId: 'alice' }) });
+            }
+            if (request.path !== '/v1/machines/machine/access') return undefined;
             // The Action owner reads committed access before classifying an Admin → View reduction.
             if (request.method === 'GET') return Response.json(MachineAccessGrantsListResponseV1Schema.parse({
                 machineId: 'machine', custodian: { accountId: 'alice', displayName: 'Alice' },

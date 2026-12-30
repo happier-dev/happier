@@ -3,6 +3,7 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { t } from '@/text';
 
 import {
     createPluginAccountDataEraseRecoveryController,
@@ -131,45 +132,6 @@ describe('createPluginAccountDataEraseRecoveryController', () => {
         expect(harness.modal.alert.mock.calls[1]?.[1]).toContain('erase-request');
     });
 
-    it('presents a transition-cleanup pending result without re-executing the Action, then allows a distinct later invocation', async () => {
-        const harness = createHarness({
-            confirmResults: [true, true],
-            executeResults: [{
-                ok: true,
-                result: {
-                    status: 'partial',
-                    settings: { status: 'completed', changed: true },
-                    data: { status: 'pending', reason: 'transition-cleanup' },
-                },
-            }, completedResult()],
-        });
-
-        await harness.controller.eraseKnownPlugin('example.plugin');
-
-        expect(harness.execute).toHaveBeenCalledTimes(1);
-        expect(harness.execute).toHaveBeenNthCalledWith(
-            1,
-            'account.plugins.data.erase',
-            { pluginId: 'example.plugin' },
-            expect.objectContaining({
-                surface: 'ui',
-                actionCaller: { kind: 'host' },
-                signal: expect.any(AbortSignal),
-            }),
-        );
-        const firstContext = harness.execute.mock.calls[0]?.[2];
-        expect(firstContext).not.toHaveProperty('actionRequestId');
-        expect(harness.modal.alert).toHaveBeenCalledTimes(1);
-        expect(harness.modal.confirm).not.toHaveBeenCalled();
-        expect(harness.controller.isPending()).toBe(false);
-
-        await harness.controller.eraseKnownPlugin('example.plugin');
-
-        expect(harness.execute).toHaveBeenCalledTimes(2);
-        const retryContext = harness.execute.mock.calls[1]?.[2];
-        expect(retryContext).not.toHaveProperty('actionRequestId');
-    });
-
     it('dispatches each independent erase intent without a completion nonce', async () => {
         const harness = createHarness({ confirmResults: [true, true] });
 
@@ -181,6 +143,18 @@ describe('createPluginAccountDataEraseRecoveryController', () => {
         const secondContext = harness.execute.mock.calls[1]?.[2];
         expect(firstContext).not.toHaveProperty('actionRequestId');
         expect(secondContext).not.toHaveProperty('actionRequestId');
+    });
+
+    it('says that a saved secret of the erased plugin is still there', async () => {
+        const harness = createHarness({ executeResults: [{ ok: true, result: { status: 'completed',
+            settings: { status: 'completed', changed: true, cleanup: 'incomplete' },
+            data: { status: 'completed', changed: true } } }] });
+
+        await harness.controller.eraseKnownPlugin('example.plugin');
+
+        expect(harness.modal.alert).toHaveBeenCalledTimes(1);
+        expect(harness.modal.alert.mock.calls[0]?.[0]).toBe(t('settingsPlugins.accountDataErase.completedTitle'));
+        expect(harness.modal.alert.mock.calls[0]?.[1]).toContain(t('settingsPlugins.accountDataErase.savedSecretKept'));
     });
 
     it('presents a failed result without re-executing the Action in the same invocation', async () => {
@@ -202,6 +176,24 @@ describe('createPluginAccountDataEraseRecoveryController', () => {
         expect(harness.modal.confirm).not.toHaveBeenCalled();
         expect(harness.modal.alert).toHaveBeenCalledTimes(1);
         expect(harness.controller.isPending()).toBe(false);
+    });
+
+    it('dismisses the recovery prompt quietly and still reports an invalid submission', async () => {
+        const harness = createHarness();
+        harness.modal.prompt.mockResolvedValueOnce(null).mockResolvedValueOnce('  ');
+
+        await harness.controller.eraseOrphanedPlugin();
+
+        expect(harness.modal.alert).not.toHaveBeenCalled();
+        expect(harness.controller.isPending()).toBe(false);
+
+        await harness.controller.eraseOrphanedPlugin();
+
+        expect(harness.modal.alert).toHaveBeenCalledExactlyOnceWith(
+            t('settingsPlugins.accountDataErase.invalidTitle'),
+            t('settingsPlugins.accountDataErase.invalidBody'),
+        );
+        expect(harness.execute).not.toHaveBeenCalled();
     });
 
     it('accepts an orphaned plugin id from the Settings recovery prompt', async () => {

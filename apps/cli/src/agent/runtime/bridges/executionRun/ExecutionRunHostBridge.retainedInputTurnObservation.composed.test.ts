@@ -1,6 +1,9 @@
+import { readExecutionRunInputTranscriptOutcome } from '@happier-dev/session-core/transcript';
+import { publishRuntimeSessionEvent } from '@/agent/runtime/session/transcripts/publishRuntimeSessionEvent';
 import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import {
     createActionExecutor, createWorkflowAccountRunActionOwner, deriveWorkflowSessionInputLocalIdV2,
+    sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1,
     sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1,
 } from '@happier-dev/protocol';
 import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
@@ -53,7 +56,9 @@ import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import axios from 'axios';
 import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
 import type { CommittedTranscriptMessageOptions } from '@/api/session/transcriptPort';
-import { normalizeRawMessage } from '@happier-dev/session-core/raw';
+import { normalizeRawMessage, normalizeRawMessages } from '@happier-dev/session-core/raw';
+import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
+import { resolveToolTranscriptSidechainId } from '../../../../../../ui/sources/components/tools/shell/views/resolveToolTranscriptSidechainId';
 import { ScmDiffSummaryPublicationReceiptSchema } from '@happier-dev/protocol/scm/diffSummaryResult';
 import { ScmDiffSummaryGenerateOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import { HappierMetaEnvelopeSchema } from '@happier-dev/protocol/messages/structured/HappierMetaEnvelope';
@@ -77,12 +82,15 @@ import { projectExecutionRunSessionUpdateState } from './publicState';
 import { createOpenCodeManagedCustodyFixture } from './testkit/openCodeManagedCustody';
 import { observeWorkflowDetachedExecutionRunInput } from '@/daemon/workflows/stepExecution';
 import { observeWorkflowDetachedRunRecovery } from '@/daemon/workflows/detachedRunRecovery';
-import { createWorkflowInvocationRecoveryFactWriter } from '@/daemon/workflows/recovery';
+import { createWorkflowInvocationRecoveryFactWriter, createWorkflowRunRecoveryReader } from '@/daemon/workflows/recovery';
+import { createWorkflowInvocationRecoveryObserver, observeWorkflowInvocationRecoveryEvidence } from '@/daemon/workflows/invocationRecoveryObserver';
+import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import type { AgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createOpenCodeAgentRuntime } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/nativeRuntime';
 import { createOpenCodeServerRuntimeAssembly } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly';
 import { createContextFixture as createOpenCodeContextFixture } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.managedServices.testkit';
 import { resumeBackendControllerForResumableRun } from './resumeBackendController';
+import { projectSessionProviderInputRuntimeIssue, resolveSessionProviderInputBlockReason, type SessionProviderInputOutcome } from '@happier-dev/agent-session-host/providerInputOutcome';
 
 const TEST_BACKEND_ID = `${'test'}.${'agent'}` as never;
 
@@ -111,7 +119,7 @@ type RuntimeEvent = Parameters<NonNullable<ExecutionRunBackendController['backen
 function composeRetainedRun(admissionFailure?: 'rejected' | 'outcomeUnknown', onPublicStateUpdated?: (run: ExecutionRunPublicState) => void,
     replyTransportUnavailable = false, committedResultSidechainId = 'sidechain-1', nativeRuntime?: ExecutionRunHostRuntime, detached = false,
     pendingTransport?: Readonly<{
-        bindExecutionRunPendingInput: (binding: ExecutionRunPendingInputBinding) => import('./pending/executionRunPendingInputConsumer').ExecutionRunPendingInputPortLike;
+        bindExecutionRunPendingInput?: (binding: ExecutionRunPendingInputBinding) => import('./pending/executionRunPendingInputConsumer').ExecutionRunPendingInputPortLike;
         listExecutionRunPendingDeliveryStatuses?: NonNullable<ConstructorParameters<typeof ExecutionRunHostBridge>[0]['sessionInteractionHost']>['session']['listExecutionRunPendingDeliveryStatuses'];
         blockExecutionRunPendingDelivery?: NonNullable<ConstructorParameters<typeof ExecutionRunHostBridge>[0]['sessionInteractionHost']>['session']['blockExecutionRunPendingDelivery'];
     }>, sessionMetadata?: Pick<NonNullable<ConstructorParameters<typeof ExecutionRunHostBridge>[0]['sessionInteractionHost']>['session'],
@@ -324,7 +332,11 @@ function composeDetachedCustodyRun(params: Readonly<{
     };
 }
 
-function createRetainedOpenCodeBackend(provider: Awaited<ReturnType<typeof createOpenCodeManagedCustodyFixture>>, runId: string) {
+function createRetainedOpenCodeBackend(
+    provider: Awaited<ReturnType<typeof createOpenCodeManagedCustodyFixture>>,
+    runId: string,
+    prepareRuntimeFailureRecovery?: Parameters<typeof createNativeAgentExecutionRunHostRuntime>[0]['options']['prepareRuntimeFailureRecovery'],
+) {
     return createLazyExecutionRunHostRuntime({ resolveRuntime: async () => {
         const runtime = await createOpenCodeAgentRuntime({ plugin: { id: 'happier.agent.opencode', version: '0.0.0' },
             agent: { id: 'opencode' }, signal: provider.signal });
@@ -334,6 +346,7 @@ function createRetainedOpenCodeBackend(provider: Awaited<ReturnType<typeof creat
                 localAgentId: 'opencode', occurrenceId: 'opencode-custody-exit', isCurrent: () => !provider.signal.aborted },
             generationSignal: provider.signal, supportsResume: true, services: Promise.resolve(provider.services),
             options: { cwd: provider.cwd, runId, scope: 'detached', backendId: 'opencode', permissionMode: 'read_only',
+                ...(prepareRuntimeFailureRecovery ? { prepareRuntimeFailureRecovery } : {}),
                 isolation: { env: { HAPPIER_OPENCODE_BACKEND_MODE: 'server' } },
                 start: { intent: 'delegate', runClass: 'long_lived', retentionPolicy: 'resumable' } },
         });
@@ -341,6 +354,27 @@ function createRetainedOpenCodeBackend(provider: Awaited<ReturnType<typeof creat
 }
 
 describe('ExecutionRunHostBridge retained exact input observation', () => {
+    it.each(['delegate', 'scm_commit_message'] as const)('keeps a %s Run configuration notice in the steps of the Run', async intent => {
+        const { internals, attachment, transcriptPublications } = composeRetainedRun();
+        internals.runs.set('run-1', { ...internals.runs.get('run-1')!, intent,
+            ...(intent === 'scm_commit_message' ? { runClass: 'bounded', retentionPolicy: 'ephemeral' } : {}),
+        });
+        try {
+            const publish = async () => await publishRuntimeSessionEvent({
+                session: internals.createSessionOwnedRunScope('run-1')!.projectRunTranscriptSession(), agentId: 'opencode',
+                event: { type: 'runtime-config-outcome', runtime: 'opencode-server', status: 'unsupported',
+                    message: 'A native configuration notice.' },
+            });
+            await expect(publish()).resolves.toEqual({ status: 'custodied' });
+            // A resumed Run writes through the controller of its new opening.
+            internals.controllers.set('run-1', { ...internals.controllers.get('run-1')!, controllerOccurrenceId: 'resumed-occurrence' });
+            await expect(publish()).resolves.toEqual({ status: 'custodied' });
+            const ownStep = expect.objectContaining({ sidechainId: 'sidechain-1' });
+            expect(transcriptPublications.map(({ body }) => body).filter(body =>
+                body.type === 'event' && body.data.type === 'runtime-config-outcome')).toEqual([ownStep, ownStep]);
+        } finally { await attachment.release(); }
+    });
+
     it.each([
         { status: 'succeeded', outcome: { finish: 'stop' } },
         { status: 'failed', outcome: { error: { name: 'UnknownError', data: { message: 'Fixture helper failed' } } } },
@@ -458,6 +492,26 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
             controller.buffer = 'The answer.';
             for (const finish of first === 'Session' ? [finishInSession, finishForSender] : [finishForSender, finishInSession]) await finish();
             expect(answers()).toHaveLength(1);
+        } finally { await attachment.release(); }
+    });
+
+    it('reads back the retained Run answer produced without streaming', async () => {
+        const { internals, attachment, emitRuntimeEvent, acceptInput, transcriptPublications } = composeRetainedRun();
+        const controller = internals.controllers.get('run-1')!;
+        try {
+            await acceptInput('no-stream-input', 'no-stream-turn');
+            controller.buffer = 'The answer.';
+            emitRuntimeEvent({ kind: 'turn-complete', sessionId: 'session-1', sequence: 2, emittedAtMs: 2, turnId: 'no-stream-turn' });
+            await controller.pendingHostBarrier;
+            await expect(readExecutionRunInputTranscriptOutcome({
+                sidechainId: 'sidechain-1', localId: 'no-stream-input', acceptedTurnId: 'no-stream-turn', materializedSeq: 1,
+                transcript: {
+                    openContent: content => content.t === 'plain' ? content.v : null,
+                    readPage: async () => transcriptPublications.map(({ body, meta, localId }, index) => ({
+                        seq: index + 2, id: localId, content: { t: 'plain', v: buildAcpAgentMessageEnvelope({ provider: 'test.agent', body, meta }) },
+                    })),
+                },
+            })).resolves.toMatchObject({ kind: 'completed', finalAssistantText: 'The answer.' });
         } finally { await attachment.release(); }
     });
 
@@ -710,7 +764,8 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         }
     });
 
-    it('keeps a Run input uncertain when the managed process exits before OpenCode answers its prompt', async () => {
+    it.each(['confirmed exit', 'failed observation'] as const)(
+      'keeps a Run input uncertain after %s before OpenCode answers its prompt', async (processOutcome) => {
         const requester = { accountId: 'original-requester', serverId: 'test-home', machineId: 'machine-1', installationId: 'installation-1' };
         const provider = await createOpenCodeManagedCustodyFixture(requester, { holdPromptResponse: true });
         const runId = 'open-code-exit-awaiting-response';
@@ -728,19 +783,34 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
             await Promise.race([provider.promptReceived, sent.then(result => {
                 throw new Error(`OpenCode Send settled before the prompt arrived (${result.ok ? 'accepted' : result.errorCode})`);
             })]);
-            await provider.exitProcess();
+            if (processOutcome === 'confirmed exit') await provider.exitProcess();
+            else await provider.failProcessObservation();
             await expect(sent).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_send_outcome_unknown' });
             expect(events.filter(event => event.kind === 'input-custody-unknown'))
                 .toEqual([expect.objectContaining({ inputIds: ['held-input'] })]);
             await manager.waitForTerminal(runId);
             expect(ExecutionRunGetResponseSchema.parse(await read()).run.inputTurns?.last).toMatchObject({
-                state: 'failed', inputIds: ['held-input'], error: { code: 'execution_run_send_outcome_unknown' },
+                state: 'failed', inputIds: ['held-input'], error: { code: 'execution_run_send_outcome_unknown',
+                    runtimeIssueV1: { source: processOutcome === 'confirmed exit' ? 'agent_process_exit' : 'agent_session_error' } },
             });
+            const observation = await observeWorkflowDetachedExecutionRunInput({ runId, localInputId: 'held-input', get: read });
+            if (processOutcome === 'confirmed exit') expect(observation?.kind === 'outcome_uncertain'
+                && observation.uncertainPriorEffects).toEqual({ activity: 'stopped' });
+            else expect(observation).not.toHaveProperty('uncertainPriorEffects');
             expect(provider.submissions).toHaveLength(1);
             expect(provider.requestsAfterExit).toEqual([]);
         } finally {
             unsubscribe?.();
-            try { await backend.dispose(); } finally { await provider.dispose(); }
+            try { await backend.dispose(); } finally {
+                const disposal = provider.dispose();
+                // The failed OS observation also prevents the managed owner from proving teardown.
+                if (processOutcome === 'failed observation') await expect(disposal).rejects.toMatchObject({
+                    errors: [expect.objectContaining({ code: 'plugin_managed_service_establishment_failed',
+                        data: expect.objectContaining({ failureCause: expect.objectContaining({ phase: 'managed_service.stop' }) }),
+                    })],
+                });
+                else await disposal;
+            }
         }
     });
 
@@ -770,6 +840,9 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
             expect(ExecutionRunGetResponseSchema.parse(await read()).run.inputTurns?.last).toMatchObject({
                 state: 'failed', inputIds: ['reset-input'], error: { code: 'execution_run_send_outcome_unknown' },
             });
+            const observed = await observeWorkflowDetachedExecutionRunInput({ runId, localInputId: 'reset-input', get: read });
+            expect(observed).toMatchObject({ kind: 'outcome_uncertain', code: 'execution_run_send_outcome_unknown' });
+            expect(observed).not.toHaveProperty('uncertainPriorEffects');
             expect(provider.submissions).toHaveLength(1);
         } finally {
             unsubscribe?.();
@@ -777,10 +850,11 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         }
     });
 
-    it('records an uncertain OpenCode Send in Workflow History exactly once on managed exit', async () => {
+    it.each(['before', 'after'] as const)(
+      'settles the exact Workflow input when its process exits %s Send acknowledgement', async (when) => {
         const requester = { accountId: 'original-requester', serverId: 'test-home', machineId: 'machine-1', installationId: 'installation-1' };
         const { accountId, machineId } = requester;
-        const provider = await createOpenCodeManagedCustodyFixture(requester);
+        const provider = await createOpenCodeManagedCustodyFixture(requester, { giveNativeInputId: when === 'after' });
         const runId = 'retained-open-code-conversation';
         const workflowRunId = 'workflow-open-code-exit';
         const rootRecordId = 'workflow-open-code-root';
@@ -791,8 +865,29 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         const blockId = 'send';
         const witness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
         const workspace = { machineId, directory: provider.cwd, checkoutRootPath: provider.cwd };
-        const storage = createWorkflowRunStorageTestkit({ runId: workflowRunId, accountId, machineId,
-            origin: { kind: 'direct' }, acceptedEnvelope: 'fixture-admitted-workflow' });
+        const origin = { kind: 'direct' } as const;
+        const accepted = await materializeWorkflowAcceptedSnapshotV1({
+            definition: { version: 1, inputs: [], defaults: { agentTarget, permissionMode: 'read-only',
+                conversation: { kind: 'shared_run' } }, blocks: [{ kind: 'step', id: blockId,
+                document: { text: 'Send from Workflow', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] },
+            context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'detached_run' },
+                workspaceTarget: { project: workspace }, origin,
+                authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } },
+            admission: { kind: 'user' },
+            effects: { resolveTargetAvailability: async () => true,
+                readActionContract: async () => { throw new Error('there is no Action block'); } },
+        });
+        if (!accepted.ok) throw new Error(accepted.error.code);
+        const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+            mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: workflowRunId },
+            acceptedSnapshot: accepted.snapshot,
+        }));
+        const storage = createWorkflowRunStorageTestkit({ runId: workflowRunId, accountId, machineId, origin, acceptedEnvelope });
+        const sealCheckpoint = (checkpoint: Parameters<typeof sealWorkflowCheckpointStoredEnvelopeV1>[0]['checkpoint']) =>
+            serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+                mode: 'plain', binding: { v: 1, purpose: 'checkpoint', accountId, runId: workflowRunId }, checkpoint,
+            }));
+        const inputAcknowledged = createDeferred();
         const start = async () => {
             const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
                 mode: 'plain',
@@ -801,20 +896,23 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
                 progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: '$root', scope: [] },
                     blockKind: 'root', attempt: '0', logicalInvocationRecordId: rootRecordId },
             }));
+            const checkpoint = { kind: 'happier.workflow-checkpoint.v1', rootRecordId, nextSequence: '1',
+                frontier: { nextBlockOrdinal: 0, paused: false } } as const;
             await storage.execute({ operation: 'initialize', runId: workflowRunId, expectedRevision: 0,
-                checkpointEnvelope: 'fixture-checkpoint', rootInvocation: { id: rootRecordId, contentEnvelope } });
+                checkpointEnvelope: sealCheckpoint(checkpoint), rootInvocation: { id: rootRecordId, contentEnvelope } });
             const store = await DurableWorkflowCoordinatorStore.load({
                 accountId, runId: workflowRunId, parentAttempt: 0, rootRecordId, revision: storage.run().revision,
-                encryption: { witness, runCrypto: { mode: 'plain' } },
-                checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId, nextSequence: '1',
-                    frontier: { nextBlockOrdinal: 0, paused: false } },
-                storage,
+                encryption: { witness, runCrypto: { mode: 'plain' } }, checkpoint, storage,
             });
             const coordinator = createTestWorkflowCoordinator({ store, rootInvocationRecordId: rootRecordId,
                 requesterWorkAttributionV1: requester,
                 resolveWorkspace: async () => ({ ok: true, workspace }),
                 executeStep: createWorkflowDetachedExecutionRunStepExecutor({
-                    actionExecutor: createActionExecutor(rpc), workDepth: 0,
+                    actionExecutor: createActionExecutor({ ...rpc, detachedExecutionRunSend: async (...args) => {
+                        const reply = await rpc.detachedExecutionRunSend!(...args);
+                        if (reply.ok) inputAcknowledged.resolve();
+                        return reply;
+                    } }), workDepth: 0,
                     buildActionContext: () => ({ surface: 'cli', authority: 'account_automation', bypassApprovals: true,
                         requesterWorkAttributionV1: requester }),
                     // The preceding occurrence is loaded from its retained facts above.
@@ -823,18 +921,29 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
                     resolveProducerConversation: async () => null,
                 }),
             });
-            return await coordinator.run({ runId: workflowRunId, inputs: {}, executionTarget: { kind: 'detached_run' },
-                authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
-                definition: { version: 1, inputs: [], defaults: { agentTarget, permissionMode: 'read-only',
-                    conversation: { kind: 'shared_run' } }, blocks: [{ kind: 'step', id: blockId,
-                    document: { text: 'Send from Workflow', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] },
-            });
+            const result = await coordinator.run({ ...accepted.snapshot, runId: workflowRunId });
+            return { result, interruptParent: () => storage.execute({ operation: 'transition', runId: workflowRunId,
+                state: result.state, expectedRevision: store.revision, checkpointEnvelope: sealCheckpoint(store.checkpoint) }) };
         };
+        const credentials = { token: 'fixture', encryption: null };
+        const createRecoveryReader = () => createWorkflowRunRecoveryReader({ accountId, machineId,
+            storage: { execute: async (operation, options) => operation.operation === 'recovery.list'
+                ? { candidates: [{ run: storage.run(), parentAttempt: 0 }] } : storage.execute(operation, options) },
+            resolveAccountEncryption: async () => ({ kind: 'available', witness }),
+            reconcileInvocation: createWorkflowInvocationRecoveryObserver({ credentials, machineId,
+                actionExecutor: createActionExecutor(rpc),
+                nativeActionRuns: { get: read, wait: read,
+                    stop: async () => { throw new Error('an exited input must not be stopped again'); } },
+            }),
+        });
         const history = createWorkflowAccountRunActionOwner({ storage, resolveAccountId: async () => accountId,
             definitions: { get: async () => { throw new Error('unexpected_definition_read'); } },
             resolveEncryption: async () => ({ kind: 'available', witness }),
             normalizeAbsolutePath: path => path,
             randomBytes: () => { throw new Error('plain_history_uses_no_keys'); },
+            observeRecovery: ({ run, progress }) => observeWorkflowInvocationRecoveryEvidence({
+                runId: run.id, credentials, machineId: run.machineId, progress, getRun: read,
+            }),
         });
         const readStep = async () => WorkflowActionOutputSchemasV1['workflow.run.invocations.list'].parse(
             await history.execute({ actionId: 'workflow.run.invocations.list', input: { runId: workflowRunId, includeContent: true },
@@ -844,22 +953,51 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         try {
             await expect(resume(() => backend)).resolves.toMatchObject({ ok: true });
             work = start();
-            await Promise.race([provider.inventoryRequested, work.then(result => {
-                throw new Error(`Workflow settled before the native Send acknowledgement: ${JSON.stringify(result)}`);
-            })]);
+            await Promise.race([when === 'before' ? provider.inventoryRequested : inputAcknowledged.promise,
+                work.then(({ result }) => {
+                    throw new Error(`Workflow settled before the observed boundary: ${JSON.stringify(result)}`);
+                })]);
             expect(provider.submissions).toEqual([[{ type: 'text', text: 'Send from Workflow' }]]);
             await provider.exitProcess();
-            await expect(work).resolves.toMatchObject({ reason: 'execution_run_send_outcome_unknown' });
+            const { result, interruptParent } = await work;
+            const code = when === 'before' ? 'execution_run_send_outcome_unknown' : 'opencode_managed_server_unhealthy';
+            expect(result).toMatchObject({ state: 'interrupted', reason: code });
             await manager.waitForTerminal(runId);
             const first = await readStep();
-            expect(first).toMatchObject([{ index: { lifecycle: 'outcome_uncertain' },
-                progress: { reason: { code: 'execution_run_send_outcome_unknown' } } }]);
+            expect(first).toMatchObject([{ index: { lifecycle: when === 'before' ? 'outcome_uncertain' : 'failed' },
+                progress: { reason: { code } } }]);
             const recordId = first![0]!.index.id;
             const localInputId = deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', runId: workflowRunId,
                 invocationRecordId: recordId });
             expect(ExecutionRunGetResponseSchema.parse(await read()).run.inputTurns?.last)
-                .toMatchObject({ state: 'failed', inputIds: [localInputId] });
+                .toMatchObject({ state: 'failed', inputIds: [localInputId],
+                    error: { runtimeIssueV1: { source: 'agent_process_exit' } } });
+            if (when === 'after') {
+                expect(first![0]!.progress).not.toHaveProperty('uncertainPriorEffects');
+                return;
+            }
+            await expect(observeWorkflowDetachedExecutionRunInput({ runId, localInputId: 'unrelated-workflow-input', get: read }))
+                .resolves.toEqual({ kind: 'outcome_uncertain', code: 'execution_run_input_not_observed' });
+            expect(storage.run().state).toBe('running');
+            await createRecoveryReader()('control', undefined, workflowRunId);
             expect(await readStep()).toEqual(first);
+            await interruptParent();
+            // The new recovery reader uses the durable progress and the surviving Run record after restart.
+            const recover = createRecoveryReader();
+            await recover('startup', undefined, workflowRunId);
+            expect(await readStep()).toMatchObject([{ index: { id: recordId, lifecycle: 'needs_attention' },
+                progress: { uncertainPriorEffects: { activity: 'stopped' } } }]);
+            const context = { surface: 'ui', authority: 'present_user' } as const;
+            await expect(history.execute({ actionId: 'workflow.run.invocations.get',
+                input: { runId: workflowRunId, invocationId: recordId }, context }))
+                .resolves.toMatchObject({ invocation: { recoveryAvailability: { retry: { kind: 'available' } } } });
+            await expect(history.execute({ actionId: 'workflow.run.cancel',
+                input: { runId: workflowRunId, expectedRevision: storage.run().revision }, context }))
+                .resolves.toMatchObject({ intent: 'cancel_requested' });
+            await recover('control', undefined, workflowRunId);
+            expect(await readStep()).toMatchObject([{ index: { id: recordId, lifecycle: 'cancelled' },
+                progress: { uncertainPriorEffects: { activity: 'stopped' } } }]);
+            expect(storage.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'settled' });
             expect(provider.submissions).toHaveLength(1);
             expect(provider.requestsAfterExit).toEqual([]);
         } finally {
@@ -951,7 +1089,8 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
             expect(last).toMatchObject({ state: 'failed', inputIds: [localInputId], error: {
                 code: 'execution_run_send_outcome_unknown', failureCause: { requestId: actionRequestId },
             } });
-            expect(observed).toEqual({ kind: 'outcome_uncertain', code: 'execution_run_send_outcome_unknown', failureCause });
+            expect(observed).toEqual({ kind: 'outcome_uncertain', code: 'execution_run_send_outcome_unknown', failureCause,
+                uncertainPriorEffects: { activity: 'stopped' } });
             await writer.commitObservation(invocation, observed, { deferRootRefresh: true });
             const history = createWorkflowAccountRunActionOwner({ storage, resolveAccountId: async () => accountId,
                 definitions: { get: async () => { throw new Error('unexpected_definition_read'); } },
@@ -961,8 +1100,9 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
                 input: { runId: workflowRunId, includeContent: true }, context: { surface: 'ui', authority: 'present_user' } });
             const step = WorkflowActionOutputSchemasV1['workflow.run.invocations.list'].parse(result).invocationDetails
                 ?.filter(row => row.index.id === invocationId);
-            expect(step).toMatchObject([{ index: { lifecycle: 'outcome_uncertain' },
-                progress: { reason: { code: 'execution_run_send_outcome_unknown', failureCause } } }]);
+            expect(step).toMatchObject([{ index: { lifecycle: 'cancelled' },
+                progress: { reason: { code: 'execution_run_send_outcome_unknown', failureCause },
+                    uncertainPriorEffects: { activity: 'stopped' } } }]);
             expect(provider.submissions).toEqual([[{ type: 'text', text: 'Send from Workflow' }]]);
             expect(provider.requestsAfterExit).toEqual([]);
         } finally {
@@ -971,7 +1111,7 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         }
     });
 
-    it.each(['session', 'execution_run'] as const)('settles an admitted OpenCode %s turn exactly once on managed process exit', async (scope) => {
+    it.each(['session', 'execution_run'] as const)('settles the admitted OpenCode %s turn and its occurrence on managed process exit', async (scope) => {
         const provider = await createOpenCodeManagedCustodyFixture({ accountId: 'original-requester', serverId: 'test-home',
             machineId: 'machine-1', installationId: 'installation-1' }, { giveNativeInputId: true });
         const common = { ctx: { ...createOpenCodeContextFixture({ managedServerBaseUrl: 'http://127.0.0.1' }),
@@ -996,11 +1136,198 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
                         code: 'opencode_managed_server_unhealthy', details: expect.objectContaining({ source: 'agent_process_exit' }),
                     }) }),
                 ]));
+                await vi.waitFor(() => expect(events.filter(event => event.kind === 'runtime-ended')).toEqual([
+                    expect.objectContaining({ cause: 'processExited', diagnostic: expect.objectContaining({
+                        code: 'opencode_managed_server_unhealthy', details: expect.objectContaining({ source: 'agent_process_exit' }),
+                    }) }),
+                ]));
                 expect(events.some(event => event.kind === 'input-custody-unknown')).toBe(false);
                 expect(provider.submissions).toEqual([[{ type: 'text', text: 'Keep working' }]]);
                 expect(provider.requestsAfterExit).toEqual([]);
             } finally { await watch.dispose(); await assembly.dispose(); }
         } finally { await provider.dispose(); }
+    });
+
+    it.each(['without recovery', 'after recovery declines'] as const)('ends a detached OpenCode Run that loses its process during launch (%s)', async (mode) => {
+        const runId = 'run-1';
+        const provider = await createOpenCodeManagedCustodyFixture({
+            accountId: 'original-requester', serverId: 'test-home', machineId: 'machine-1', installationId: 'installation-1',
+        }, { giveNativeInputId: true });
+        const recoveryStarted = createDeferred();
+        const recoveryDecision = createDeferred<{ status: 'failed' }>();
+        const backend = createRetainedOpenCodeBackend(provider, runId, mode === 'after recovery declines' ? async () => {
+            recoveryStarted.resolve();
+            return recoveryDecision.promise;
+        } : undefined);
+        const { manager, attachment } = composeRetainedRun(undefined, undefined, false, 'sidechain-1', backend, true);
+        try {
+            await backend.provisionRuntime({ initialPrompt: 'Keep working from launch' });
+            await provider.promptReceived;
+            expect(manager.getPublic(runId)?.status).toBe('running');
+            await provider.exitProcess();
+            if (mode === 'after recovery declines') {
+                await recoveryStarted.promise;
+                await new Promise<void>(resolve => setImmediate(resolve));
+                recoveryDecision.resolve({ status: 'failed' });
+            }
+            await vi.waitFor(() => expect(manager.getPublic(runId)).toMatchObject({
+                status: 'failed', error: { code: 'opencode_managed_server_unhealthy' },
+            }));
+            expect(provider.submissions).toEqual([[{ type: 'text', text: 'Keep working from launch' }]]);
+        } finally {
+            recoveryDecision.resolve({ status: 'failed' });
+            try { await attachment.release(); await backend.dispose(); } finally { await provider.dispose(); }
+        }
+    });
+
+    it('ends a Session-owned OpenCode Run when its process exits and recovery declines', async () => {
+        const runId = 'run-1';
+        const provider = await createOpenCodeManagedCustodyFixture({
+            accountId: 'original-requester', serverId: 'test-home', machineId: 'machine-1', installationId: 'installation-1',
+        }, { giveNativeInputId: true });
+        const recoveryDecision = createDeferred<{ status: 'failed' }>();
+        const recoveryStarted = createDeferred();
+        const runtime = await createOpenCodeAgentRuntime({ plugin: { id: 'happier.agent.opencode', version: '0.0.0' },
+            agent: { id: 'opencode' }, signal: provider.signal });
+        const native = createNativeAgentSessionInteractionHostRuntime({
+            runtime, services: Promise.resolve(provider.services),
+            lease: { pluginId: 'happier.agent.opencode', pluginVersion: '0.0.0', agentId: 'opencode',
+                localAgentId: 'opencode', occurrenceId: 'opencode-session-run-exit', isCurrent: () => !provider.signal.aborted },
+            options: { cwd: provider.cwd, runId, scope: 'session_owned', backendId: 'opencode', permissionMode: 'read_only',
+                isolation: { env: { HAPPIER_OPENCODE_BACKEND_MODE: 'server' } },
+                prepareRuntimeFailureRecovery: async () => {
+                    recoveryStarted.resolve();
+                    return recoveryDecision.promise;
+                },
+                start: { intent: 'delegate', runClass: 'long_lived', retentionPolicy: 'resumable' } },
+            sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true },
+            createSessionContext: ({ services, signal }) => createVoiceSessionContextLease({ services, signal, async dispose() {} }),
+        });
+        const backend = createLazyExecutionRunHostRuntime({ resolveRuntime: async () => native });
+        const { manager, attachment } = composeRetainedRun(undefined, undefined, false, 'sidechain-1', backend);
+        try {
+            await backend.provisionRuntime();
+            await expect(backend.deliverInput(runId, { text: 'Keep working' }, { localId: 'accepted-input', turnId: 'turn-1' }))
+                .resolves.toMatchObject({ status: 'admitted' });
+            await provider.promptReceived;
+            expect(manager.getPublic(runId)?.status).toBe('running');
+            await provider.exitProcess();
+            await recoveryStarted.promise;
+            await new Promise<void>(resolve => setImmediate(resolve));
+            recoveryDecision.resolve({ status: 'failed' });
+            await vi.waitFor(() => expect(manager.getPublic(runId)).toMatchObject({
+                status: 'failed', error: { code: 'opencode_managed_server_unhealthy' },
+                inputTurns: { last: { state: 'failed', error: { code: 'opencode_managed_server_unhealthy' } } },
+            }));
+        } finally {
+            recoveryDecision.resolve({ status: 'failed' });
+            try { await attachment.release(); await backend.dispose(); } finally { await provider.dispose(); }
+        }
+    });
+
+    it('ends a retained OpenCode Run when its managed process exits after input admission', async () => {
+        const requester = { accountId: 'original-requester', serverId: 'test-home', machineId: 'machine-1', installationId: 'installation-1' };
+        const provider = await createOpenCodeManagedCustodyFixture(requester, { giveNativeInputId: true });
+        const runId = 'open-code-admitted-process-exit';
+        const backend = createRetainedOpenCodeBackend(provider, runId);
+        const { rpc, read, resume } = composeDetachedCustodyRun({ runId, cwd: provider.cwd, backendId: 'opencode',
+            providerSessionId: provider.nativeSessionId, requester });
+        try {
+            await expect(resume(() => backend)).resolves.toMatchObject({ ok: true });
+            await expect(rpc.detachedExecutionRunSend!(null, { runId, message: 'Keep working', localInputId: 'accepted-input' }, {
+                requesterWorkAttributionV1: requester,
+            })).resolves.toEqual({ ok: true });
+            expect(ExecutionRunGetResponseSchema.parse(await read()).run).toMatchObject({ status: 'running' });
+            await provider.exitProcess();
+            await vi.waitFor(async () => expect(ExecutionRunGetResponseSchema.parse(await read()).run).toMatchObject({
+                status: 'failed', error: { code: 'opencode_managed_server_unhealthy' },
+                inputTurns: { last: { state: 'failed', inputIds: ['accepted-input'],
+                    error: { code: 'opencode_managed_server_unhealthy' } } },
+            }));
+            expect(provider.submissions).toEqual([[{ type: 'text', text: 'Keep working' }]]);
+            expect(provider.requestsAfterExit).toEqual([]);
+        } finally { try { await backend.dispose(); } finally { await provider.dispose(); } }
+    });
+
+    it.each(['after admission', 'during an Agent report'] as const)('settles a detached Run refusal %s', async scenario => {
+        const runId = 'detached-input-refusal';
+        const requester = { accountId: 'original-requester', serverId: 'test-home', machineId: 'machine-1', installationId: 'installation-1' };
+        const { manager, rpc, read, resume } = composeDetachedCustodyRun({
+            runId, cwd: '/repo', backendId: 'opencode', providerSessionId: 'provider-session', requester,
+        });
+        const firstTurn = createDeferred<string>();
+        const secondInput = createDeferred<string>();
+        const releaseRefusal = createDeferred();
+        const diagnostic = { code: 'provider_input_refused', severity: 'error' as const, message: 'This image format is not supported.' };
+        let emit!: (event: AgentExecutionRunConversationEventV1) => void;
+        const openRun = createFixtureConversationOpener(() => ({
+            watch(listener) { emit = listener; return { dispose() {} }; },
+            async send(input) {
+                if (input.input.text === 'Refused input') {
+                    secondInput.resolve(input.inputIds[0]!);
+                    if (scenario === 'during an Agent report') {
+                        await releaseRefusal.promise;
+                        emit({ kind: 'input-rejected', inputIds: input.inputIds, diagnostic, retryable: false });
+                        return { status: 'rejected', diagnostic };
+                    }
+                    return { status: 'admitted' };
+                } else {
+                    firstTurn.resolve(input.delivery.turnId);
+                }
+                emit({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+                emit({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
+                return { status: 'admitted' };
+            },
+            dispose() {},
+        }));
+        const backend = createNativeAgentExecutionRunHostRuntime({
+            runtime: { sessions: { open: openRun } }, openRun,
+            lease: { pluginId: 'fixture.native', pluginVersion: '1.0.0', agentId: 'fixture.native/default',
+                localAgentId: 'default', occurrenceId: 'refusal-fixture', isCurrent: () => true },
+            options: { cwd: '/repo', runId, scope: 'detached', backendId: 'opencode', permissionMode: 'read_only',
+                start: { intent: 'delegate', runClass: 'long_lived', retentionPolicy: 'resumable' } },
+            retainedSessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true },
+            supportsResume: true,
+        });
+        const send = (localInputId: string, message: string) => rpc.detachedExecutionRunSend!(
+            null, { runId, localInputId, message }, { requesterWorkAttributionV1: requester },
+        );
+        const getRun = async () => ExecutionRunGetResponseSchema.parse(await read()).run;
+        try {
+            await expect(resume(() => backend)).resolves.toMatchObject({ ok: true });
+            await expect(send('first-input', 'First input')).resolves.toMatchObject({ ok: true });
+            emit({ kind: 'turn-complete', turnId: await firstTurn.promise });
+            await vi.waitFor(async () => expect(await getRun()).toMatchObject({
+                turnInFlight: false, inputTurns: { last: { state: 'completed', inputIds: ['first-input'] } },
+            }));
+
+            const sent = send('refused-input', 'Refused input');
+            const inputId = await secondInput.promise;
+            if (scenario === 'after admission') {
+                await expect(sent).resolves.toMatchObject({ ok: true });
+                emit({ kind: 'input-rejected', inputIds: [inputId], diagnostic, retryable: false });
+                await vi.waitFor(async () => expect(await getRun()).toMatchObject({
+                    status: 'failed', error: { code: diagnostic.code },
+                    inputTurns: { last: { state: 'failed', inputIds: [inputId] } },
+                }));
+            } else {
+                emit({ kind: 'turn-start', turnId: 'own-report', startedBy: 'provider' });
+                emit({ kind: 'turn-complete', turnId: 'own-report' });
+                await vi.waitFor(async () => expect(await getRun()).toMatchObject({
+                    inputTurns: { last: { turnId: 'own-report', state: 'completed' } },
+                }));
+                releaseRefusal.resolve();
+                await expect(sent).resolves.toMatchObject({ ok: false, errorCode: diagnostic.code });
+                const settled = await getRun();
+                expect(settled).toMatchObject({ status: 'running', turnInFlight: false,
+                    inputTurns: { last: { turnId: 'own-report', state: 'completed', inputIds: [] } } });
+                expect(settled.inputTurns?.current).toBeUndefined();
+                expect(manager.get(runId)?.inputTurns?.last).toMatchObject({ turnId: 'own-report', state: 'completed' });
+            }
+        } finally {
+            releaseRefusal.resolve();
+            await backend.dispose();
+        }
     });
 
     it('settles OpenCode Session Send without inventory when its managed process exits after HTTP 204', async () => {
@@ -1803,6 +2130,62 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         } finally { writer.discard(); await attachment.release(); }
     });
 
+    it.each(['completed', 'cancelled'] as const)('reopens the %s native helper from its attached Run without duplicating or losing its rows', async status => {
+        const { manager, internals, attachment, acceptInput, transcriptPublications } = composeRetainedRun();
+        const transcript = internals.createSessionOwnedRunScope('run-1')!.projectRunTranscriptSession();
+        const stream = createKeyedStreamedTranscriptBridge({ provider: 'test.agent', createSessionForStream: () => transcript });
+        const project = async (event: Record<string, unknown>) => projectRuntimeTranscriptEvent({
+            session: transcript, provider: 'test.agent', runtimeMessageDeltaBridge: stream,
+            event: { sessionId: 'session-1', sequence: 2, emittedAtMs: 2, turnId: 'helper-turn', ...event },
+        });
+        const normalize = (start: number) => normalizeRawMessages(transcriptPublications.slice(start).map(({ body, meta, localId }, offset) => {
+            const index = start + offset;
+            return {
+                id: `committed:${index}`, localId, sidechainId: body.sidechainId,
+                createdAt: index + 1, seq: index + 1,
+                raw: buildAcpAgentMessageEnvelope({ provider: 'test.agent', body, meta }),
+            };
+        }));
+        const live = createReducer();
+        try {
+            await acceptInput('ask-for-helper', 'helper-turn');
+            await project({ kind: 'tool-call', toolName: 'SubAgent', toolCallId: 'launch', input: { sidechainId: 'helper-chain' } });
+            await project({ kind: 'tool-call', toolName: 'Read', toolCallId: 'child-read', input: { path: 'README.md' }, sidechainId: 'helper-chain' });
+            await project({ kind: 'tool-result', toolCallId: 'child-read', output: { content: 'Sentinel' }, isError: false, sidechainId: 'helper-chain' });
+            await project({ kind: 'message-delta', channel: 'assistant', text: 'Child answer', sidechainId: 'helper-chain' });
+            reducer(live, normalize(0), null);
+            const firstBatchLength = transcriptPublications.length;
+            await project({ kind: 'tool-result', toolCallId: 'launch', output: { sidechainId: 'helper-chain', status }, isError: status === 'cancelled' });
+            if (status === 'completed') {
+                await project({ kind: 'transcript-message-committed', role: 'assistant', messageId: 'parent-final', text: 'Parent reply' });
+                await project({ kind: 'turn-complete' });
+            } else {
+                await project({ kind: 'turn-cancelled', cause: 'user' });
+                expect(await manager.stop('run-1')).toMatchObject({ ok: true, status: 'cancelled' });
+            }
+            reducer(live, normalize(firstBatchLength), null);
+            const reloaded = createReducer();
+            reducer(reloaded, normalize(0), null);
+
+            for (const state of [live, reloaded]) {
+                const runRows = projectSidechainMessages(state, 'sidechain-1');
+                const launch = runRows.find(row => row.kind === 'tool-call' && row.tool.name === 'SubAgent');
+                if (launch?.kind !== 'tool-call') throw new Error('The Run lost its helper launch');
+                expect(launch.tool).toMatchObject({ state: status === 'completed' ? 'completed' : 'error', result: { status } });
+                const helperSidechainId = resolveToolTranscriptSidechainId({ tool: launch.tool, normalizedToolName: launch.tool.name });
+                expect(helperSidechainId).toBe('helper-chain');
+                const helperRows = projectSidechainMessages(state, helperSidechainId!);
+                expect(helperRows).toEqual(launch.children);
+                expect(helperRows.filter(row => row.kind === 'agent-text').map(row => row.text)).toEqual(['Child answer']);
+                expect(helperRows.filter(row => row.kind === 'tool-call')).toMatchObject([
+                    { tool: { name: 'Read', state: 'completed', result: { content: 'Sentinel' } } },
+                ]);
+                expect(runRows.filter(row => row.kind === 'agent-text').map(row => row.text)).toEqual(status === 'completed' ? ['Parent reply'] : []);
+                expect(runRows.filter(row => row.kind === 'tool-call')).toEqual([launch]);
+            }
+        } finally { stream.clear(); await attachment.release(); }
+    });
+
     it('selects the actual unnamed streamed row after native finalization, preserving its checkpoint identity', async () => {
         const { internals, attachment, acceptInput, replyMutations, committedResultLookups } = composeRetainedRun();
         const transcript = internals.createSessionOwnedRunScope('run-1')!.projectRunTranscriptSession();
@@ -1880,6 +2263,16 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         let wake: (() => void) | undefined;
         // What the Home recorded for each message.
         const settled = new Map<string, 'accepted' | 'not_accepted'>();
+        let refusal: Extract<SessionProviderInputOutcome, { kind: 'rejected_before_effect' }> | undefined;
+        const readPendingStatuses = vi.fn(async () => {
+            if (!refusal) return [];
+            const runtimeIssueV1 = projectSessionProviderInputRuntimeIssue(refusal, 1);
+            return [{
+                localId: refusal.localId, status: 'blocked',
+                deliveryStatus: { status: 'blocked', reason: resolveSessionProviderInputBlockReason(refusal),
+                    ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}) },
+            }] as const;
+        }).mockRejectedValueOnce(new Error('Home unavailable'));
         const queue = (localId: string, pendingProviderAction: 'send' | 'steer') => {
             row = { role: 'user', content: { type: 'text', text: 'Look at this' }, localId,
                 authorAccountId: 'account-1', inputAdmissionReceipt: null, pendingProviderAction };
@@ -1888,6 +2281,7 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         };
         const { manager, internals, attachment, acceptInput, emitRuntimeEvent, transcriptPublications } = composeRetainedRun(
             undefined, undefined, false, 'sidechain-1', undefined, false, {
+                listExecutionRunPendingDeliveryStatuses: async () => [...await readPendingStatuses()],
                 bindExecutionRunPendingInput: bound => {
                     binding = bound;
                     return {
@@ -1903,6 +2297,7 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
                             return { type: 'materialized', localId: input.localId!, seq: null, content: null };
                         },
                         observeProviderInputSettlement: async outcome => {
+                            if (outcome.kind === 'rejected_before_effect') refusal = outcome;
                             settled.set(outcome.localId, outcome.kind === 'rejected_before_effect' ? 'not_accepted' : 'accepted');
                             return true;
                         },
@@ -1933,6 +2328,28 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
                     message: expect.stringContaining('This image format is not supported.') } },
             ]));
             expect(manager.get('run-1')?.status).toBe('running');
+            expect(settled.get('added-input')).toBe('not_accepted');
+            const rpc = createExecutionRunRpcActionDeps({ manager, context: { sessionId: 'session-1', cwd: '/repo' },
+                isExecutionRunsEnabled: () => true, policy: { boundedTimeoutMs: null,
+                    reviewBoundedTimeoutMs: null, maxTurns: null, allowIoModes: new Set(['streaming', 'request_response']) } });
+            const request = { runId: 'run-1', waitForInputId: 'added-input' };
+            const abort = new AbortController();
+            const results: unknown[] = [];
+            const waiting = rpc.executionRunGet!('session-1', request, { signal: abort.signal })
+                .then(result => { results.push(result); }, error => { results.push(error); });
+            try {
+                await vi.waitFor(() => expect(results).toMatchObject([
+                    { ok: false, errorCode: 'execution_run_input_result_unavailable' },
+                ]));
+                expect(readPendingStatuses).toHaveBeenCalledOnce();
+            } finally {
+                abort.abort();
+                await waiting;
+            }
+            await expect(rpc.executionRunGet!('session-1', request)).resolves.toMatchObject({
+                ok: false, errorCode: 'provider_error',
+            });
+            expect(refused).toHaveBeenCalledOnce();
             emitRuntimeEvent({ kind: 'turn-complete', sessionId: 'native-session', sequence: 2, emittedAtMs: 2, turnId: 'working-turn' });
             await internals.controllers.get('run-1')!.pendingHostBarrier;
             expect(JSON.stringify(transcriptPublications).split('This image format is not supported.')).toHaveLength(2);
@@ -2357,6 +2774,29 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
             expect(internals.runs.get(started.runId)).toMatchObject({ runClass: 'long_lived', status: 'running' });
         } finally { await manager.dispose(); await attachment?.release(); }
     }));
+    it('publishes the terminal marker for the answer that was actually decoded', async () => {
+        const { internals, attachment, emitRuntimeEvent, acceptInput, transcriptPublications } = composeRetainedRun();
+        const controller = internals.controllers.get('run-1')!;
+        try {
+            for (const [turnId, output, status] of [
+                ['invalid-turn', 'Ordinary prose', 'failed'],
+                ['valid-turn', '{"answer":"ready"}', 'completed'],
+            ] as const) {
+                await acceptInput(turnId + '-input', turnId);
+                controller.turnResultContract = { kind: 'json', schema: { type: 'object',
+                    properties: { answer: { type: 'string' } }, required: ['answer'] } };
+                controller.buffer = output;
+                emitRuntimeEvent({ kind: 'turn-complete', sessionId: 'session-1', sequence: 2, emittedAtMs: 2, turnId });
+                await controller.pendingHostBarrier;
+                expect(controller.lastInputTurn).toMatchObject({ turnId, state: status, ...(status === 'failed'
+                    ? { error: { code: 'invalid_output' } } : { result: { kind: 'json', value: { answer: 'ready' } } }) });
+                expect(transcriptPublications.filter(({ meta, body }) => meta?.runtimeTurnId === turnId
+                    && (body.type === 'turn_failed' || body.type === 'task_complete')).map(({ body }) => body.type))
+                    .toEqual([status === 'failed' ? 'turn_failed' : 'task_complete']);
+            }
+        } finally { await attachment?.release(); }
+    });
+
     it('publishes failed requested output when initial generation completes with malformed prose and preserves it through later discussion', async () => runWithScmAccountScope('retained-input-fixture-account', async () => {
         const { internals, attachment, emitRuntimeEvent, acceptInput } = composeRetainedRun();
         const controller = internals.controllers.get('run-1')!;
@@ -2594,13 +3034,19 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         }
     });
 
-    it('observes a completed retained input under the same occurrence the public state exposes', async () => {
-        const { manager, attachment, emitRuntimeEvent, acceptInput } = composeRetainedRun();
+    it('observes an active retained input through a failed Home read', async () => {
+        const homeRead = createDeferred<never>();
+        const readPendingStatuses = vi.fn(() => homeRead.promise);
+        const { manager, attachment, emitRuntimeEvent, acceptInput } = composeRetainedRun(
+            undefined, undefined, false, 'sidechain-1', undefined, false,
+            { listExecutionRunPendingDeliveryStatuses: readPendingStatuses });
         try {
             await acceptInput('input-1', 'turn-1');
             let observed: unknown = 'pending';
             const waiting = manager.waitForInputTurn('run-1', 'input-1').then((value) => { observed = value; });
-            await Promise.resolve();
+            expect(readPendingStatuses).toHaveBeenCalledOnce();
+            homeRead.reject(new Error('Home unavailable'));
+            await homeRead.promise.catch(() => undefined);
             expect(observed).toBe('pending');
             emitRuntimeEvent({ kind: 'turn-complete', sessionId: 'session-1', sequence: 2, emittedAtMs: 2, turnId: 'turn-1' });
             await vi.waitFor(() => expect(observed).not.toBe('pending'), { timeout: 1_000 });
@@ -2615,6 +3061,23 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         } finally {
             await attachment?.release();
         }
+    });
+
+    it('returns a settled retained input without reading Home', async () => {
+        const readPendingStatuses = vi.fn(async () => []);
+        const { manager, attachment, emitRuntimeEvent, acceptInput, internals } = composeRetainedRun(
+            undefined, undefined, false, 'sidechain-1', undefined, false,
+            { listExecutionRunPendingDeliveryStatuses: readPendingStatuses });
+        try {
+            await acceptInput('input-1', 'turn-1');
+            emitRuntimeEvent({ kind: 'turn-complete', sessionId: 'session-1', sequence: 2, emittedAtMs: 2, turnId: 'turn-1' });
+            await internals.controllers.get('run-1')!.pendingHostBarrier;
+            await expect(manager.waitForInputTurn('run-1', 'input-1')).resolves.toMatchObject({
+                occurrenceId: 'retained-occurrence-1',
+                turn: { inputIds: ['input-1'], state: 'completed' },
+            });
+            expect(readPendingStatuses).not.toHaveBeenCalled();
+        } finally { await attachment.release(); }
     });
 
     it('retains the cancelled retained input under the canonical occurrence when the Run is stopped', async () => runWithScmAccountScope('retained-input-fixture-account', async () => {

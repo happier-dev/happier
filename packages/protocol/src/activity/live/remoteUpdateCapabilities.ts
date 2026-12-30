@@ -204,6 +204,7 @@ export type ResolveLiveActivityRemoteUpdateModeParams = Readonly<{
   preferredMode: LiveActivityRemoteUpdateMode;
   diagnostics: LiveActivityRemoteUpdateCapabilityDiagnostics;
   allowFallback: boolean;
+  encryptedContentOnly?: boolean;
 }>;
 
 export type LiveActivityRemoteUpdateModeResolution = Readonly<{
@@ -280,14 +281,6 @@ function resolveAvailableModes(
   ] satisfies LiveActivityRemoteTransportMode[]).filter((mode) => modes[mode].available);
 }
 
-function isLiveActivityRemoteTransportMode(
-  mode: LiveActivityRemoteUpdateMode,
-): mode is LiveActivityRemoteTransportMode {
-  return LIVE_ACTIVITY_REMOTE_TRANSPORT_MODE_FALLBACK_ORDER.includes(
-    mode as LiveActivityRemoteTransportMode,
-  );
-}
-
 export function buildLiveActivityRemoteUpdateCapabilityDiagnostics(
   input: BuildLiveActivityRemoteUpdateCapabilityDiagnosticsInput,
 ): LiveActivityRemoteUpdateCapabilityDiagnostics {
@@ -342,16 +335,24 @@ export function resolveLiveActivityRemoteUpdateMode(
     return { mode: 'local_only', reason: 'local_only' };
   }
 
-  if (
-    isLiveActivityRemoteTransportMode(params.preferredMode)
-    && params.diagnostics.modes[params.preferredMode].available
-  ) {
+  const availableModes = params.diagnostics.capabilities.perActivityUpdate.availableModes;
+  if (params.encryptedContentOnly) {
+    if (!availableModes.includes('background_wake_best_effort')) {
+      return { mode: 'local_only', reason: 'preferred_unavailable' };
+    }
+    return {
+      mode: 'background_wake_best_effort',
+      reason: params.preferredMode === 'background_wake_best_effort' ? 'selected' : 'fallback',
+    };
+  }
+
+  if (availableModes.includes(params.preferredMode)) {
     return { mode: params.preferredMode, reason: 'selected' };
   }
 
   if (params.allowFallback) {
     const fallbackMode = LIVE_ACTIVITY_REMOTE_TRANSPORT_MODE_FALLBACK_ORDER.find(
-      (mode) => params.diagnostics.modes[mode].available,
+      (mode) => availableModes.includes(mode),
     );
     if (fallbackMode) {
       return { mode: fallbackMode, reason: 'fallback' };

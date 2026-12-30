@@ -1,7 +1,9 @@
-import type { ActionExecutorDeps, ProviderBrokerApplicationBindingV1, TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol';
+import type { ActionExecutorDeps, TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol';
+import type { TeamCredentialProviderApplicationQueryV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import { TeamsPageV1Schema } from '@happier-dev/protocol/teams/projections';
 import { TeamCredentialResourceDiscoveryPageV1Schema, TeamCredentialResourceEntitledPageV1Schema, TeamCredentialResourcePageV1Schema,
-  type TeamCredentialResourceDiscoverInputV1, type TeamCredentialResourcePageV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+  type TeamCredentialResourceDiscoverInputV1, type TeamCredentialResourceDiscoveryPageV1,
+  type TeamCredentialResourcePageV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { mergeTeamCredentialCatalogResourcesV1 } from '@happier-dev/protocol/teams/credentials/teamCredentialModelCatalogV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -31,14 +33,19 @@ async function readCatalogPage(input: Readonly<{
     const homeCode = parseActionExecuteFailure(raw)?.errorCode
       ?? (await import('@happier-dev/protocol/actions/homeDomainActionFamily')).readHomeDomainActionErrorV1(raw)?.code;
     if ((homeCode === 'invalid_resource_input' || homeCode === 'unsupported_action') && input.onUnsupported) return input.onUnsupported();
+    if (homeCode === 'model_not_allowed') {
+      throw new SessionTeamCredentialBindingRejectedError(homeCode);
+    }
     // A caller-supplied selection cannot distinguish a missing Team from a
     // lost grant. Both refuse acquisition with the same closed reason.
     if (input.resourceId && homeCode === 'not_found_or_not_visible') {
       throw new SessionTeamCredentialBindingRejectedError('access_removed');
     }
-    throw new SessionTeamCredentialLaunchUnavailableError(
-      readTeamCredentialLaunchFailureCode(raw) ?? 'provider_catalog_unavailable', input.phase,
-    );
+    const code = readTeamCredentialLaunchFailureCode(raw) ?? 'provider_catalog_unavailable';
+    const cause = createTeamCredentialLaunchFailureCause(code, input.phase);
+    throw new SessionTeamCredentialLaunchUnavailableError(code, input.phase, homeCode ? {
+      failureCause: { ...cause, actionCause: { ...cause.actionCause, errorCode: homeCode } },
+    } : undefined);
   }
   return raw;
 }
@@ -51,16 +58,22 @@ export async function readCustodianTeamCredentialDirectResources(input: Readonly
 }>): Promise<NonNullable<TeamCredentialResourcePageV1['directSources']>> {
   const resources: NonNullable<TeamCredentialResourcePageV1['directSources']> = [];
   let useSourcesProjection = true;
+  let includeAccountShares = true;
   let cursor: string | null = null;
   do {
     input.signal?.throwIfAborted();
     const read = (lean: boolean): Promise<unknown> => readCatalogPage({
       ...input, phase: 'resource_catalog', request: {
         actionId: 'teams.credentials.list', input: { scope: 'custodian', filter: 'direct',
-          ...(lean ? { projection: 'sources' } : {}), ...(cursor ? { cursor } : {}) },
+          ...(lean ? { projection: 'sources' } : {}), ...(includeAccountShares ? { includeAccountShares: true } : {}),
+          ...(cursor ? { cursor } : {}) },
         context: { surface: 'cli' }, ...(input.signal ? { signal: input.signal } : {}),
       },
-      ...(lean && !cursor ? { onUnsupported: () => {
+      ...(!cursor && (includeAccountShares || lean) ? { onUnsupported: () => {
+        if (includeAccountShares) {
+          includeAccountShares = false;
+          return read(lean);
+        }
         useSourcesProjection = false;
         return read(false);
       } } : {}),
@@ -82,7 +95,8 @@ export async function readSpawnConnectedServicesTeamResources(params: Readonly<{
   teamIds: readonly string[];
   resourceId?: string;
   executionMachineId?: string;
-  application?: ProviderBrokerApplicationBindingV1;
+  sessionId?: string;
+  application?: TeamCredentialProviderApplicationQueryV1;
   brokerModelId?: string;
   signal?: AbortSignal;
 }>): Promise<readonly TeamCredentialResourceCatalogEntryV1[]> {
@@ -96,6 +110,7 @@ export async function readSpawnConnectedServicesTeamResources(params: Readonly<{
         actionId: 'teams.credentials.entitled.list', input: { teamId, ...(cursor ? { cursor } : {}),
           ...(params.resourceId ? { resourceId: params.resourceId } : {}),
           ...(params.executionMachineId ? { executionMachineId: params.executionMachineId } : {}),
+          ...(params.sessionId ? { sessionId: params.sessionId } : {}),
           ...(params.application ? { application: params.application } : {}),
           ...(brokerModelId ? { brokerModelId } : {}) },
         context: { surface: 'cli', ...(params.serverId ? { serverId: params.serverId } : {}) },
@@ -146,42 +161,74 @@ export async function readSessionMemberTeamIds(input: Readonly<{
   return teamIds;
 }
 
+export function isDirectCredentialResourceWithdrawn(resource: TeamCredentialResourceCatalogEntryV1 | undefined): boolean {
+  // A successful absence or a visible offer with Direct delivery removed is
+  // conclusive. An unavailable source alone says nothing about the grant.
+  if (!resource) return true;
+  if (resource.allowedRoutes) return !resource.allowedRoutes.includes('direct');
+  // A legacy row confirms withdrawal only if it still grants the other route.
+  // Rows with both flags unset can also describe an unreadable source.
+  return !resource.mayReceiveDirect && resource.mayBroker;
+}
+
 type CatalogInput = Readonly<{
   homeDomainAction: NonNullable<ActionExecutorDeps['homeDomainAction']>;
   teamIds?: readonly string[];
   resourceId?: string;
   resourceIds?: readonly string[];
-  applications: readonly ProviderBrokerApplicationBindingV1[];
+  requireAccountShares?: boolean;
+  onDiscoveryFailures?: (failures: readonly TeamCredentialResourceDiscoveryPageV1['failures'][number][]) => void;
+  applications: readonly TeamCredentialProviderApplicationQueryV1[];
   executionMachineId?: string;
   signal?: AbortSignal;
-}> & Pick<TeamCredentialResourceDiscoverInputV1, 'brokerModel'>;
+}> & Pick<TeamCredentialResourceDiscoverInputV1, 'brokerModel' | 'sessionId' | 'includeOwnBrokeredTeamShares'>;
 
-async function readSelectedSessionTeamCredentialResources(input: CatalogInput, resourceIds: readonly string[]) {
+async function readDiscoveredSessionTeamCredentialResources(
+  input: CatalogInput, teamIds: readonly string[], resourceIds?: readonly string[],
+): Promise<readonly TeamCredentialResourceCatalogEntryV1[]> {
   const pages: TeamCredentialResourceCatalogEntryV1[][] = [];
-  const selectedIds = new Set(resourceIds);
+  const selectedIds = resourceIds ? new Set(resourceIds) : null;
+  const legacyDiscovery = Symbol('legacy_team_discovery');
+  let includeAccountShares = !resourceIds || teamIds.length === 0;
+  let includeOwnBrokeredTeamShares = input.includeOwnBrokeredTeamShares;
   let cursor: string | null = null;
   do {
     input.signal?.throwIfAborted();
-    const raw = await readCatalogPage({ ...input, phase: 'resource_catalog', request: {
+    const read = (): Promise<unknown> => readCatalogPage({ ...input, phase: 'resource_catalog', request: {
       actionId: 'teams.credentials.entitled.list', input: {
-        teamIds: input.teamIds ?? [], resourceIds,
+        teamIds, ...(resourceIds ? { resourceIds } : {}), ...(includeAccountShares ? { includeAccountShares: true } : {}),
+        ...(includeOwnBrokeredTeamShares ? { includeOwnBrokeredTeamShares } : {}),
         ...(input.applications.length === 1 ? { application: input.applications[0] }
           : input.applications.length > 1 ? { applications: input.applications } : {}),
         ...(input.brokerModel && input.applications.length ? { brokerModel: input.brokerModel } : {}),
         ...(input.executionMachineId ? { executionMachineId: input.executionMachineId } : {}),
+        ...(input.sessionId ? { sessionId: input.sessionId } : {}),
         ...(cursor ? { cursor } : {}),
       },
       context: { surface: 'cli' }, ...(input.signal ? { signal: input.signal } : {}),
-    }, ...(!cursor ? { onUnsupported: async () => null } : {}) });
-    if (raw === null) return null;
+    }, ...(!cursor && (includeOwnBrokeredTeamShares || includeAccountShares && !input.requireAccountShares) ? { onUnsupported: async () => {
+      if (includeOwnBrokeredTeamShares) {
+        includeOwnBrokeredTeamShares = undefined;
+        return await read();
+      }
+      if (!resourceIds) return legacyDiscovery;
+      // Preserve the exact batch and its typed refusals on a Home predating this opt-in.
+      includeAccountShares = false;
+      return await read();
+    } } : {}) });
+    const raw = await read();
+    if (raw === legacyDiscovery) return await readSessionTeamCredentialApplicationPages({ ...input, teamIds });
     const parsed = TeamCredentialResourceDiscoveryPageV1Schema.safeParse(raw);
     if (!parsed.success || (input.applications.length > 1
       && (parsed.data.applicationPages?.length !== input.applications.length
         || parsed.data.applicationPages.some(page => page.nextCursor !== parsed.data.nextCursor)))) {
       throw new SessionTeamCredentialLaunchUnavailableError('provider_rpc_response_invalid', 'resource_catalog');
     }
-    const refusal = parsed.data.failures[0];
-    if (refusal) {
+    const refusal = parsed.data.failures.find(failure => failure.error === 'model_not_allowed') ?? parsed.data.failures[0];
+    if (input.onDiscoveryFailures) {
+      input.onDiscoveryFailures(parsed.data.failures);
+    } else if (refusal) {
+      if (refusal.error === 'model_not_allowed') throw new SessionTeamCredentialBindingRejectedError(refusal.error);
       if (refusal.error === 'not_found_or_not_visible') throw new SessionTeamCredentialBindingRejectedError('access_removed');
       const phase = 'resource_catalog';
       const code = readTeamCredentialLaunchFailureCode(refusal.error) ?? 'provider_catalog_unavailable';
@@ -191,41 +238,68 @@ async function readSelectedSessionTeamCredentialResources(input: CatalogInput, r
       });
     }
     for (const [index, page] of (parsed.data.applicationPages ?? [parsed.data]).entries()) {
-      (pages[index] ??= []).push(...page.resources.filter(row => selectedIds.has(row.id)));
+      (pages[index] ??= []).push(...(selectedIds ? page.resources.filter(row => selectedIds.has(row.id)) : page.resources));
     }
     cursor = parsed.data.nextCursor;
   } while (cursor);
   return [...mergeTeamCredentialCatalogResourcesV1(pages, null, { requireProviderModels: input.applications.length > 0 }).values()];
 }
 
-/** One canonical recipient lookup, with legacy application reads for older Homes and explicit model filters. */
+/** Observe only the exact Direct share from the recipient’s retained Session binding. */
+export async function readDirectCredentialWithdrawal(input: Readonly<{
+  homeDomainAction: NonNullable<ActionExecutorDeps['homeDomainAction']>;
+  resourceId: string;
+  teamId?: string | null;
+  executionMachineId: string;
+  signal?: AbortSignal;
+}>): Promise<boolean> {
+  try {
+    const rows = await readSessionTeamCredentialResourceCatalog({
+      homeDomainAction: input.homeDomainAction,
+      resourceIds: [input.resourceId],
+      teamIds: input.teamId ? [input.teamId] : [],
+      requireAccountShares: !input.teamId,
+      applications: [],
+      executionMachineId: input.executionMachineId,
+      signal: input.signal,
+    });
+    return isDirectCredentialResourceWithdrawn(rows.find(row => row.id === input.resourceId));
+  } catch (error) {
+    input.signal?.throwIfAborted();
+    return error instanceof SessionTeamCredentialBindingRejectedError && error.reason === 'access_removed';
+  }
+}
+
+/** One recipient lookup for the requested applications, scoped to a selection when supplied. */
 export async function readSessionTeamCredentialResourceCatalog(input: CatalogInput): Promise<readonly TeamCredentialResourceCatalogEntryV1[]> {
   const exactOffer = input.teamIds?.length === 1 && input.applications.length > 0 ? input.resourceId : undefined;
-  const exactBatchId = input.applications.length > 1 && !input.brokerModel ? exactOffer : undefined;
+  const exactBatchId = input.applications.length > 1 ? exactOffer : undefined;
   const resourceIds = input.resourceIds?.length ? [...new Set(input.resourceIds)] : exactBatchId ? [exactBatchId] : undefined;
-  const selected = resourceIds ? await readSelectedSessionTeamCredentialResources(input, resourceIds) : null;
-  const resources = selected ?? await readSessionTeamCredentialApplicationPages(input);
+  const resources = resourceIds
+    ? await readDiscoveredSessionTeamCredentialResources(input, input.teamIds ?? [], resourceIds)
+    : input.teamIds === undefined && !input.resourceId
+      ? await readDiscoveredSessionTeamCredentialResources(input, await readSessionMemberTeamIds(input))
+      : await readSessionTeamCredentialApplicationPages(input);
 
   // The merged catalog retains visible offers even when no application exposes a usable model.
-  if (exactOffer && (selected === null || !input.resourceIds?.length) && !resources.some(row => row.id === exactOffer)) {
+  if (exactOffer && !input.resourceIds?.length && !resources.some(row => row.id === exactOffer)) {
     throw new SessionTeamCredentialBindingRejectedError('access_removed');
   }
-  if (selected !== null || !input.resourceIds) return resources;
-  const fallbackSelection = new Set(input.resourceIds);
-  return resources.filter(row => fallbackSelection.has(row.id));
+  return resources;
 }
 
 async function readSessionTeamCredentialApplicationPages(input: CatalogInput): Promise<readonly TeamCredentialResourceCatalogEntryV1[]> {
   const teamIds = input.teamIds ?? await readSessionMemberTeamIds(input);
-  const exactId = input.resourceId ?? (input.resourceIds?.length === 1 ? input.resourceIds[0] : undefined);
+  const exactId = input.resourceId;
   const brokerModel = input.brokerModel?.resourceId === exactId ? input.brokerModel : undefined;
   const applications = input.applications.length > 0 ? input.applications : [undefined];
-  const readApplication = (application: ProviderBrokerApplicationBindingV1 | undefined) =>
+  const readApplication = (application: TeamCredentialProviderApplicationQueryV1 | undefined) =>
     readSpawnConnectedServicesTeamResources({
       homeDomainAction: input.homeDomainAction, teamIds, ...(application ? { application } : {}),
       ...(exactId ? { resourceId: exactId } : {}),
       ...(brokerModel && application ? { brokerModelId: brokerModel.modelId } : {}),
       ...(input.executionMachineId ? { executionMachineId: input.executionMachineId } : {}),
+      ...(input.sessionId ? { sessionId: input.sessionId } : {}),
       ...(input.signal ? { signal: input.signal } : {}),
     });
   // Reads across independent applications can execute concurrently while

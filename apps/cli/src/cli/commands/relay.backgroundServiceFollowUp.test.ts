@@ -170,8 +170,8 @@ describe('happier relay background service reconciliation', () => {
     it('restarts the running background service so it follows the relay it just switched to', { timeout: 120_000 }, async () => {
         mockedInteractive = true;
         installedServices = [installedDefaultFollowingService(join(home, '.happier'))];
-        // No credentials exist yet, so the follow-up authenticates first and then restarts.
-        promptAnswers = ['y', 'y'];
+        // Enter keeps this computer's address. No credentials exist yet, so the follow-up authenticates first and then restarts.
+        promptAnswers = ['', 'y', 'y'];
 
         await runInstall();
 

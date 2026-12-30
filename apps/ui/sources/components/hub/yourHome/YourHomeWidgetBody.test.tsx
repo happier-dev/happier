@@ -203,6 +203,27 @@ it('names its machines whole on the orbit under the summary in a regular-height 
     const { scene, labels } = screen.findByType(HomeOrbitMap).props;
     expect(scene.moons.map((moon: { key: string; x: number; y: number; r: number }) => placeOrbitMoonLabel(moon, labels[moon.key], scene, 12).text))
       .toEqual(['Studio Mac', 'Cabin server', 'MacBook Air']);
+    const spoken = () => screen.root.findAll(node => typeof node.type === 'string'
+      && node.props.accessible === true && node.props.accessibilityLabel?.includes('Studio Mac'));
+    expect(spoken().map(node => node.props.accessibilityLabel))
+      .toEqual(['Studio Mac, Cabin server, and MacBook Air']);
+    const unsettledModel = buildYourHomeModel([
+      machine('studio', 'Studio Mac'), { ...machine('unknown', 'Unknown host'), online: null },
+    ]);
+    await screen.update(
+      <WidgetPresentationProvider value={{ size: 'small', footprint: getWidgetSizeFootprintV1('home', 'medium')!,
+        geometry: { width: 321, height: 232 }, bodyAllowance: 232 }}>
+        <YourHomeWidgetView model={unsettledModel} homeName={null} testID="your-home" />
+      </WidgetPresentationProvider>,
+    );
+    expect(spoken().map(node => node.props.accessibilityLabel)).toEqual(['Studio Mac']);
+    await screen.update(
+      <WidgetPresentationProvider value={{ size: 'small', footprint: getWidgetSizeFootprintV1('home', 'small')!,
+        geometry: { width: 321, height: 100 }, bodyAllowance: 100 }}>
+        <YourHomeWidgetView model={model} homeName={null} testID="your-home" />
+      </WidgetPresentationProvider>,
+    );
+    expect(spoken()).toHaveLength(0);
   } finally { await screen.unmount(); }
 });
 

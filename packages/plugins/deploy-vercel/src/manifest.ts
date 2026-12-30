@@ -133,7 +133,7 @@ export const plugin = definePlugin({
         }
       }
     ],
-    accepts: ['static', 'server'], needs: ['repository', 'stateless'],
+    accepts: ['static', 'server'], needs: ['stateless'],
     sources: { gitIntegration: vercelGitIntegrations.map(provider => provider.kind), upload: true },
     nativeSelectorSchema: vercelSelectorSchema, gitSource: { guarantee: 'exactCommit', create: 'branchHead' },
     targetSchema: { type: 'object', properties: {}, additionalProperties: false }, linkSchema: projectPrepareResultSchema,

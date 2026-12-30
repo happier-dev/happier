@@ -1,6 +1,9 @@
 import { chmod, mkdir } from 'node:fs/promises';
-import { createWriteStream, type WriteStream } from 'node:fs';
+import { createWriteStream } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { finished } from 'node:stream/promises';
+
+import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
@@ -66,28 +69,35 @@ export function resolveSubprocessArtifactsDir(params: Readonly<{
 export async function createBoundedTextFileAppender(params: Readonly<{
   filePath: string;
   maxBytes: number;
+  redactLine?: (line: string) => string;
 }>): Promise<BoundedTextFileAppender> {
   await mkdir(dirname(params.filePath), { recursive: true, mode: 0o700 });
 
-  let stream: WriteStream | null = createWriteStream(params.filePath, { flags: 'a', mode: 0o600 });
+  const stream = createWriteStream(params.filePath, { flags: 'a', mode: 0o600 });
+  const settled = finished(stream, { cleanup: true }).catch(() => {
+    // Diagnostic capture is optional.
+  });
   let bytesWritten = 0;
   let truncationWritten = false;
   const maxBytes = Math.max(0, Math.floor(params.maxBytes));
 
-  const append = (text: string) => {
-    if (!stream) return;
+  const writeTruncation = () => {
+    if (truncationWritten) return;
+    truncationWritten = true;
+    try {
+      stream.write('\n...[truncated]\n');
+    } catch {
+      // Diagnostic capture is optional.
+    }
+  };
+
+  const write = (text: string) => {
+    if (stream.destroyed || stream.writableEnded) return;
     if (!text) return;
 
     const buf = Buffer.from(String(text));
     if (maxBytes > 0 && bytesWritten >= maxBytes) {
-      if (!truncationWritten) {
-        truncationWritten = true;
-        try {
-          stream.write('\n...[truncated]\n');
-        } catch {
-          // ignore
-        }
-      }
+      writeTruncation();
       return;
     }
 
@@ -101,11 +111,51 @@ export async function createBoundedTextFileAppender(params: Readonly<{
     }
   };
 
+  const closeFile = async () => {
+    if (!stream.destroyed && !stream.writableEnded) stream.end();
+    await settled;
+  };
+
+  const { redactLine } = params;
+  if (!redactLine) return { path: params.filePath, append: write, close: closeFile };
+
+  let pendingLine: string | null = '';
+  const flushLine = (ending: string) => {
+    if (pendingLine === null) {
+      // A line longer than the artifact budget cannot be safely written in pieces.
+      writeTruncation();
+    } else {
+      const cr = ending && pendingLine.endsWith('\r') ? '\r' : '';
+      const line = cr ? pendingLine.slice(0, -1) : pendingLine;
+      write(redactLine(line) + cr + ending);
+    }
+    pendingLine = '';
+  };
+
+  const append = (text: string) => {
+    if (stream.destroyed || stream.writableEnded) return;
+    let start = 0;
+    while (start < text.length) {
+      if (maxBytes > 0 && bytesWritten >= maxBytes) {
+        writeTruncation();
+        return;
+      }
+      const newline = text.indexOf('\n', start);
+      const end = newline === -1 ? text.length : newline;
+      if (pendingLine !== null) {
+        pendingLine = maxBytes > 0 && pendingLine.length + end - start > maxBytes
+          ? null
+          : pendingLine + text.slice(start, end);
+      }
+      if (newline === -1) break;
+      flushLine('\n');
+      start = end + 1;
+    }
+  };
+
   const close = async () => {
-    const s = stream;
-    stream = null;
-    if (!s) return;
-    await new Promise<void>((resolve) => s.end(resolve));
+    if (!stream.destroyed && !stream.writableEnded && pendingLine !== '') flushLine('');
+    await closeFile();
   };
 
   return { path: params.filePath, append, close };
@@ -136,7 +186,7 @@ export async function createSubprocessStderrAppender(params: Readonly<{
     const stamp = Date.now();
     const pidSuffix = typeof params.pid === 'number' && Number.isFinite(params.pid) ? `-pid-${params.pid}` : '';
     const filePath = join(dir, `${sanitizePathSegment(params.label)}-stderr-${stamp}${pidSuffix}.log`);
-    return await createBoundedTextFileAppender({ filePath, maxBytes });
+    return await createBoundedTextFileAppender({ filePath, maxBytes, redactLine: redactBugReportSensitiveText });
   } catch (error) {
     logger.debug('[subprocessArtifacts] Failed to create stderr appender (non-fatal)', error);
     return null;

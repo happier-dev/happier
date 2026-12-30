@@ -21,6 +21,84 @@ describe('evaluateMarkdownRichEligibility', () => {
         expect(evaluateMarkdownRichEligibility(raw, BASE_OPTS)).toEqual({ eligible: true });
     });
 
+
+    it.each([
+        ['| Fruit | Count |\n| --- | --- |\n| Pear | 2 |', 'pipe-tables'],
+        ['> | Fruit | Count |\n> | --- | --- |\n> | Pear | 2 |', 'pipe-tables'],
+        ['![Pear](fruit.png)', 'images'],
+        ['- [![Pear](fruit.png)](menu.md)', 'images'],
+        ['> ![Pear][picture]\n\n[picture]: fruit.png', 'images'],
+        ['![Pear][]\n\n[Pear]: fruit.png', 'images'],
+        ['![Pear]\n\n[Pear]: fruit.png', 'images'],
+    ])('opens %s as raw Markdown', (source, reason) => {
+        expect(evaluateMarkdownRichEligibility(source, BASE_OPTS)).toEqual({ eligible: false, reason });
+    });
+
+    it.each([
+        'Pear | Plum in a sentence.',
+        '\\![Pear](fruit.png)',
+        'Inline `![Pear](fruit.png)` and `| Fruit |`.',
+        '    | Fruit |\n    | --- |\n    ![Pear](fruit.png)',
+        '~~~~\n| Fruit |\n| --- |\n![Pear](fruit.png)\n~~~~',
+        '````md\n```\n| Fruit |\n| --- |\n![Pear](fruit.png)\n```\n````',
+    ])('ignores pipes and image markers that are prose or code in %s', (source) => {
+        expect(evaluateMarkdownRichEligibility(source, BASE_OPTS)).toEqual({ eligible: true });
+    });
+
+    it.each([
+        ['task siblings inside an ordered list', '1. Prepare\n2. Verify:\n   - [x] Environment\n   - [ ] Permissions'],
+        ['loose list', '- Setup\n\n- Run'],
+        ['code inside a list', '- Run this:\n\n  ```sh\n  pnpm test\n  ```\n\n- Read the output.'],
+        ['soft break', 'A long sentence\nwrapped in source.'],
+        ['reference definition in list', 'Read [the guide][setup].\n\n- Setup\n\n  [setup]: https://example.test/guide'],
+        ['reference definition in quote', 'Read [the guide][setup].\n\n> [setup]: https://example.test/guide'],
+        ['named entity', 'Keep&nbsp;these together.'],
+        ['dollar math', 'Use $x_i + y_i$ and $a*b*c$.'],
+        ['GitHub alert', '> [!NOTE]\n> Keep the configuration file.'],
+        ['README', '# Setup Kit\n\n{{edit}}\n\n## Install\n\n1. Run [the installer](https://example.test/install "Installer").\n2. Verify:\n   - [x] Environment\n   - [ ] Permissions\n\n> [!NOTE]\n> Run *locally* first.\n\n~~~sh\npnpm test\n~~~\n'],
+        ['wrapped quote', '> A wrapped\n> quotation.'],
+        ['wrapped list item', '- A wrapped\n  list item.'],
+        ['wrapped alert', '> [!NOTE]\n> A wrapped\n> alert body.'],
+        ['loose quoted list', '> - First item\n>\n> - Second item'],
+        ['loose CRLF list', '- First item\r\n\r\n- Second item'],
+        ['loose multi-paragraph item', '- First paragraph.\n\n  Second paragraph in the same item.'],
+        ['display math', '$$\nx_i + y_i\n$$'],
+        ['numeric math with an escape', 'Use $5 + \\$x_i$ here.'],
+    ] as const)('opens %s in Raw', (name, source) => {
+        expect(evaluateMarkdownRichEligibility(source, BASE_OPTS)).toEqual({
+            eligible: false,
+            reason: name.startsWith('reference definition') ? 'reference-links' : 'unsupported-formatting',
+        });
+    });
+
+    it.each([
+        'Use $HOME/$USER for the folder.',
+        'Use $PATH:$HOME to extend the path.',
+        'It costs $5 and $6 for the two files.',
+        'Read [the guide](/guide "A title with $x_i$").',
+    ])('leaves literal dollars in Rich (%s)', (source) => {
+        expect(evaluateMarkdownRichEligibility(source, BASE_OPTS)).toEqual({ eligible: true });
+    });
+
+    it('admits supported Markdown beside ordinary punctuation and literal syntax', () => {
+        const source = [
+            '#### Fourth\n\n##### Fifth\n\n###### Sixth',
+            'First paragraph.\n\nAnother paragraph has &amp; and ordinary &.',
+            'Price: $5 per file or $7 for two. An escaped dollar: \\$x_i$.',
+            'Use [a link](https://example.test/$a_b$) and **bold** or _italic_.',
+            'Use `$x_i$`, `&nbsp;` and `multiline\ncode`.',
+            'A hard break  \nand another\\\nfollowed by text.',
+            'A Windows hard break  \r\nwith a next line.',
+            '- First item\n- Second item',
+            '1. Parent\n   - Ordinary child',
+            '- [x] A top-level task\n- [ ] Another top-level task',
+            '> An ordinary quote has [!NOTE] in the middle.',
+            '> `[!NOTE]` appears in this quote.',
+            '````md\n```\n> [!NOTE]\nKeep&nbsp;these and $x_i$.\n> [setup]: /guide\n```\n````',
+        ].join('\n\n');
+        expect(evaluateMarkdownRichEligibility(source, BASE_OPTS)).toEqual({ eligible: true });
+    });
+
     it('blocks non-markdown languages as mdx', () => {
         const raw = `# Doc ${docCounter++}`;
         expect(evaluateMarkdownRichEligibility(raw, { ...BASE_OPTS, language: 'mdx' })).toEqual({

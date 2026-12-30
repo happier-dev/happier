@@ -692,7 +692,7 @@ describe('createReplayForkSession', () => {
     expect(createdMetadata[0]?.connectedServiceMaterializationIdentityV1).toEqual(spawnIdentity);
   });
 
-  it('keeps a replay child identity stable on retry while minting a distinct identity for the next attempt', async () => {
+  it('reopens the original latest Replay fork after the parent advances', async () => {
     const rowsByTag = new Map<string, Readonly<{
       sessionId: string;
       metadata: Record<string, unknown>;
@@ -720,16 +720,16 @@ describe('createReplayForkSession', () => {
     const spawnSession = vi.fn<ForkSpawnSession>()
       .mockImplementation(async (options) => ({ type: 'success', sessionId: options.existingSessionId! }));
 
-    const create = async (spawnNonce: string) => await createReplayForkSession({
+    const create = async (spawnNonce: string, cutoffSeqInclusive: number) => await createReplayForkSession({
       credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array([1]) } },
       parentSessionId: 'parent-session',
       parentMetadata: {
         connectedServiceMaterializationIdentityV1: PARENT_MATERIALIZATION_IDENTITY,
       },
       directory: '/tmp/parent-worktree',
-      effectiveCutoffSeqInclusive: 3,
+      effectiveCutoffSeqInclusive: cutoffSeqInclusive,
       spawnNonce,
-      forkPointType: 'seq',
+      forkPointType: 'latest',
       replaySummaryRunner: null,
       replayMaxSeedChars: undefined,
       maxTextChars: undefined,
@@ -742,9 +742,13 @@ describe('createReplayForkSession', () => {
       spawnSession,
     });
 
-    await expect(create('fork:retry')).resolves.toEqual({ ok: true, childSessionId: 'child-session-1' });
-    await expect(create('fork:retry')).resolves.toEqual({ ok: true, childSessionId: 'child-session-1' });
-    await expect(create('fork:next-attempt')).resolves.toEqual({ ok: true, childSessionId: 'child-session-2' });
+    await expect(create('fork:retry', 3)).resolves.toEqual({ ok: true, childSessionId: 'child-session-1' });
+    await expect(create('fork:retry', 4)).resolves.toEqual({ ok: true, childSessionId: 'child-session-1' });
+    await expect(create('fork:next-attempt', 4)).resolves.toEqual({ ok: true, childSessionId: 'child-session-2' });
+
+    expect(rowsByTag.size).toBe(2);
+    expect(rowsByTag.get('fork:retry')?.metadata.forkV1).toMatchObject({ parentCutoffSeqInclusive: 3 });
+    expect(rowsByTag.get('fork:next-attempt')?.metadata.forkV1).toMatchObject({ parentCutoffSeqInclusive: 4 });
 
     const firstAttemptIdentity = spawnSession.mock.calls[0]?.[0].connectedServiceMaterializationIdentityV1;
     const retryIdentity = spawnSession.mock.calls[1]?.[0].connectedServiceMaterializationIdentityV1;

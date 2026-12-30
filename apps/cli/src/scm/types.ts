@@ -1,4 +1,4 @@
-import type { BackendRuntimeContext, BackendRuntimeHandlers, WorkspaceIntegrationHandlers, WorkspaceLocationInspection } from '@happier-dev/plugin-sdk/scm/backend';
+import type { BackendRuntimeContext, BackendRuntimeHandlers, BackendRuntimeWorktreesEnrichmentResponse, WorkspaceIntegrationHandlers, WorkspaceLocationInspection } from '@happier-dev/plugin-sdk/scm/backend';
 import type { ScmCommandRunner } from './runtime';
 import type {
     ScmBackendDescribeRequest,
@@ -83,7 +83,6 @@ import type {
     ScmWorktreeCreateRequest,
     ScmWorktreeCreateResponse,
     ScmWorktreesEnrichmentRequest,
-    ScmWorktreesEnrichmentResponse,
     ScmWorktreePruneRequest,
     ScmWorktreePruneResponse,
     ScmWorktreeRemoveRequest,
@@ -271,7 +270,7 @@ export interface ScmBackend {
         request: ScmWorktreesEnrichmentRequest;
         /** Host only: statuses already read with `GIT_WORKTREE_CHANGES_STATUS_ARGS`, by requested path. */
         gitWorktreeChangeStatuses?: ReadonlyMap<string, string>;
-    }): Promise<ScmWorktreesEnrichmentResponse>;
+    }): Promise<BackendRuntimeWorktreesEnrichmentResponse>;
     ignoredPaths?(input: { context: ScmBackendContext; request: { cwd?: string }; signal?: AbortSignal }):
         Promise<Awaited<ReturnType<NonNullable<NonNullable<BackendRuntimeHandlers['read']>['ignoredPaths']>>>>;
     diffFile(input: {
@@ -286,6 +285,8 @@ export interface ScmBackend {
     fileAtRevision?(input: {
         context: ScmBackendContext;
         request: ScmFileAtRevisionRequest;
+        fetchMissingCommit?: true;
+        signal?: AbortSignal;
     }): Promise<ScmFileAtRevisionResponse>;
     diffCommit(input: {
         context: ScmBackendContext;

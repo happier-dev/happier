@@ -1,3 +1,4 @@
+import { once } from 'node:events';
 import { PassThrough } from 'node:stream';
 
 import { describe, expect, it } from 'vitest';
@@ -152,6 +153,54 @@ describe('A.13p.1 stream protocol clients', () => {
             },
         });
         expect(writes).toEqual([]);
+    });
+
+    it('reports complete JSON-stream EOF only after delivering the last record', async () => {
+        const stdout = new PassThrough();
+        const protocol = createJsonStreamProcessClient({
+            process: createInMemoryProcess([]),
+            stdout,
+            drainOnExit: true,
+            write: async () => undefined,
+        });
+        const { promise, resolve } = Promise.withResolvers<void>();
+        const received: unknown[] = [];
+        protocol.client.subscribe(async record => {
+            await promise;
+            received.push(record);
+        });
+
+        const eof = once(stdout, 'end');
+        stdout.end('{"last":true}\n');
+        await eof;
+        const beforeDelivery = await Promise.race([protocol.client.closed, 'still delivering']);
+        expect(beforeDelivery).toEqual('still delivering');
+        resolve();
+        await protocol.client.closed;
+        expect(received).toEqual([{ last: true }]);
+    });
+
+    it('reports an interrupted JSON stream as incomplete', async () => {
+        const stdout = new PassThrough();
+        const protocol = createJsonStreamProcessClient({
+            process: createInMemoryProcess([]),
+            stdout,
+            drainOnExit: true,
+            write: async () => undefined,
+        });
+        stdout.destroy();
+        await expect(protocol.client.closed).rejects.toMatchObject({ code: 'PLUGIN_EXEC_CLIENT_PROTOCOL_ERROR' });
+    });
+
+    it('keeps close as EOF for clients that do not require a drained stream', async () => {
+        const stdout = new PassThrough();
+        const protocol = createJsonStreamProcessClient({
+            process: createInMemoryProcess([]),
+            stdout,
+            write: async () => undefined,
+        });
+        stdout.destroy();
+        await expect(protocol.client.closed).resolves.toBeUndefined();
     });
 
     it('keeps clean JSON-stream EOF authoritative after process exit zero', async () => {
@@ -327,25 +376,34 @@ describe('A.13p.1 stream protocol clients', () => {
         protocol.dispose(new PluginExecClientError('PLUGIN_EXEC_CLIENT_DISPOSED', 'disposed'));
     });
 
-    it('rejects framed-bytes writes after a clean close without writing stdin', async () => {
-        const stdout = new PassThrough();
-        const writes: Array<string | Uint8Array> = [];
-        const protocol = createFramedBytesProcessClient({
-            process: createInMemoryProcess(writes),
-            stdout,
-            write: async (input) => {
-                writes.push(input);
-            },
-        });
+    it.each(['lengthPrefix', 'contentLength'] as const)(
+        'rejects framed-bytes %s writes after clean stdout EOF',
+        async (framing) => {
+            const stdout = new PassThrough();
+            const writes: Array<string | Uint8Array> = [];
+            const process = createInMemoryProcess(writes);
+            const protocol = createFramedBytesProcessClient({
+                process,
+                stdout,
+                framing,
+                write: process.writeStdin,
+            });
 
-        stdout.end();
+            try {
+                const eof = once(stdout, 'end');
+                stdout.end();
+                await eof;
 
-        await expect(protocol.client.closed).resolves.toBeUndefined();
-        await expect(protocol.client.writeFrame(Uint8Array.from([1]))).rejects.toMatchObject({
-            code: 'PLUGIN_EXEC_CLIENT_DISPOSED',
-        });
-        expect(writes).toEqual([]);
-    });
+                await expect(protocol.client.writeFrame(Uint8Array.from([1]))).rejects.toMatchObject({
+                    code: 'PLUGIN_EXEC_CLIENT_DISPOSED',
+                });
+                await expect(protocol.client.closed).resolves.toBeUndefined();
+                expect(writes).toEqual([]);
+            } finally {
+                protocol.dispose();
+            }
+        },
+    );
 
     it('rejects framed-bytes writes with an already-aborted signal without writing stdin', async () => {
         const stdout = new PassThrough();

@@ -46,7 +46,7 @@ export function createMachineAttentionGroupReader(group: MachineAttentionGroup, 
         function recordProjection(id: string, previous: MachineAttentionRow | undefined, row: MachineAttentionRow | undefined) {
             if (!projectedRows) return;
             onlineCount += Number(row?.inputs[0] ?? false) - Number(previous?.inputs[0] ?? false);
-            reportingCount += Number(Boolean(row?.report)) - Number(Boolean(previous?.report));
+            reportingCount += Number(Boolean(row?.report?.reporting)) - Number(Boolean(previous?.report?.reporting));
             const entry = row?.report?.entry;
             const key = entry?.key ?? previous?.report?.entry.key;
             if (key === undefined) return;

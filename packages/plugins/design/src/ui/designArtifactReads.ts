@@ -4,13 +4,14 @@
  * `work/read`, `system/list`) are placed on a Machine receiver. A page waiting on them waits on a Machine it never
  * needed (R2 M-N2, M-N7).
  */
-import { computeSha256HexDigest, isPluginError, isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, isPluginError, isRecord, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 import {
   ArtifactDocumentV1Schema,
   DESIGN_SYSTEM_ARTIFACT_KIND_V1,
   DESIGN_WORK_ARTIFACT_KIND_V1,
   RegistryCopyLineageV1Schema,
+  readArtifactRevisionDisplayAuthorV1,
   type ArtifactRevisionV1,
 } from '@happier-dev/plugin-sdk/resources';
 
@@ -92,7 +93,10 @@ async function openArtifact(
   );
   options.signal.throwIfAborted();
   if (isRecord(result) && result.artifact === null)
-    throw new Error(say('plugins.design.ui.thisDesignCouldNotBe', 'This design could not be found. It may have been deleted, or it is no longer shared with you.'));
+    throw new PluginError({
+      code: 'artifact_not_found',
+      message: say('plugins.design.ui.thisDesignCouldNotBe', 'This design could not be found. It may have been deleted, or it is no longer shared with you.'),
+    });
   const artifact = ArtifactDocumentV1Schema.safeParse(
     isRecord(result) ? result.artifact : undefined,
   );
@@ -168,7 +172,9 @@ export async function readDesignWorkDocument(
     : undefined;
   // The page can render the opened Work before its optional breakpoint context settles.
   void breakpointProjection?.catch(() => undefined);
-  return { ...decoded, breakpointProjection, initialDiscussions, storeCopy: readStoreCopy(artifact) };
+  return { ...decoded, breakpointProjection, initialDiscussions, storeCopy: readStoreCopy(artifact),
+    savedBy: readArtifactRevisionDisplayAuthorV1({ provenance: artifact.provenance, bodySavedBy: artifact.displaySavedBy }),
+  };
 }
 
 /** A saved design system, from a JSON body or a Design package. */
@@ -195,6 +201,7 @@ export async function readDesignSystemDocument(
   return {
     title: typeof title === 'string' ? title : say('plugins.design.ui.designSystem', 'Design system'),
     access: artifact.access,
+    storageMode: artifact.storageMode,
     revision: artifact.revision,
     seq: artifact.seq,
     storeCopy: readStoreCopy(artifact),

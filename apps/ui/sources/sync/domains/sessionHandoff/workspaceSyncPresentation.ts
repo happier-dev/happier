@@ -1,7 +1,9 @@
 import { t } from '@/text';
+import { WORKSPACE_FILE_UNSUPPORTED } from '@happier-dev/protocol/workspaces/manifestSchema';
+import { MACHINE_ENDPOINT_PROOF_REQUIRED, MACHINE_ENDPOINT_PROOF_REQUIRED_MESSAGE } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
-import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { isMachineUnreachableFailureCode, presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { isInstallationKeyRefusalV1 } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import type { PluginUiActionFailurePresentationV1 } from '@happier-dev/protocol/plugins/ui/client';
@@ -50,6 +52,8 @@ export type WorkspaceSyncErrorTranslationKey =
     | 'workspaceSync.error.gitPreparationFailed'
     | 'workspaceSync.error.authorizationExpired'
     | 'workspaceSync.error.rootNoLongerAuthorized'
+    | 'workspaceSync.error.rootUnusable'
+    | 'workspaceSync.error.rootInUse'
     | 'workspaceSync.error.conflictRecoveryNeeded'
     | 'workspaceSync.error.conflictNeedsAttention'
     | 'workspaceSync.error.updateRequired'
@@ -65,6 +69,7 @@ export type WorkspaceSyncErrorTranslationKey =
     | 'workspaceSync.error.previousFilesSetAside'
     | 'workspaceSync.error.requesterLinkUnavailable'
     | 'workspaceSync.error.seedFromSharedMachineRefused'
+    | 'workspaceSync.error.topologyInvalid'
     | 'workspaceSync.error.dependenciesUnavailable'
     | 'sessionHandoff.failure.partialLinked'
     | 'files.pane.workspaceUnavailableReason'
@@ -90,6 +95,8 @@ export type WorkspaceSyncFailurePresentation = Readonly<{
     message: string;
     /** The exact code for diagnosis, which the surface's Technical details disclosure shows. */
     code: string;
+    /** The computer that was asked did not answer; a surface that knows its name says so instead of `message`. */
+    machineUnreachable?: true;
     technicalDetails: PluginUiActionFailurePresentationV1['technicalDetails'];
 }>;
 
@@ -109,8 +116,10 @@ export function presentWorkspaceSyncFailure(error: unknown, placement?: Workspac
     const failure = received ?? readActionFailureEnvelope({ ...record, ok: false, errorCode: code })!;
     const failureCause = failure.failureCause;
     const presentation = presentActionExecutionFailure(failure, fallbackMessage, { closedCodesOnly: true });
+    // Transport closure details belong in the disclosure. The transport refusal owns the message.
     // Home's Manage refusal arrives as credential_scope_denied with the typed machine_manage_required cause.
-    const causeKey = failureCause?.errorCode ? resolveWorkspaceSyncErrorTranslationKey(failureCause.errorCode) : null;
+    const causeKey = code !== 'transport_unavailable' && failureCause?.errorCode
+        ? resolveWorkspaceSyncErrorTranslationKey(failureCause.errorCode) : null;
     const shownCode = causeKey && failureCause?.errorCode ? failureCause.errorCode : code;
     let key = causeKey ?? resolveWorkspaceSyncErrorTranslationKey(code);
     if (failureCause?.phase === 'rpc.handler' && failureCause.errorCode === 'peer_unavailable'
@@ -133,13 +142,21 @@ export function presentWorkspaceSyncFailure(error: unknown, placement?: Workspac
         key = 'workspaceSync.error.reviewedFolderChanged';
     }
     if (key === 'workspaceSync.error.ownFolderOnly' && placement !== 'destination_open') key = 'workspaceSync.error.needsAttention';
-    const message = key ? t(key) : presentation.reason;
+    const folderRefusal = code === WORKSPACE_FILE_UNSUPPORTED
+        ? received?.error ?? (error instanceof Error ? error.message : failure.error)
+        : undefined;
+    const message = folderRefusal && folderRefusal !== code
+        ? redactBugReportSensitiveText(folderRefusal)
+        : shownCode === MACHINE_ENDPOINT_PROOF_REQUIRED ? MACHINE_ENDPOINT_PROOF_REQUIRED_MESSAGE
+            : key ? t(key) : presentation.reason;
     // Only the computer's own sentence names the folder where earlier files wait.
     const ownSentence = code === 'workspace_previous_files_set_aside'
         ? received?.error ?? (error instanceof Error ? error.message : failure.error)
         : failureCause?.phase === 'dispatch' || failureCause?.phase === 'session_handoff.source_export' ? record.error : undefined;
     const reason = typeof ownSentence === 'string' ? redactBugReportSensitiveText(ownSentence).trim() : '';
-    return { message, code: shownCode,
+    // Home refuses an offline computer as target_unavailable; the machine fact is in the carried cause.
+    const machineUnreachable = isMachineUnreachableFailureCode(code) || isMachineUnreachableFailureCode(failureCause?.errorCode);
+    return { message, code: shownCode, ...(machineUnreachable ? { machineUnreachable } : {}),
         technicalDetails: [...presentation.technicalDetails,
             ...(reason && reason !== shownCode ? [{ key: 'reason', label: t('approvals.failureTechnicalLabels.reason'), value: reason }] : [])] };
 }
@@ -186,7 +203,13 @@ export function resolveWorkspaceSyncErrorTranslationKey(value: unknown): Workspa
         case 'engine_unavailable':
         case 'mutagen_fork_release_commit_required':
             return 'workspaceSync.error.componentUnavailable';
-        case 'machine_carrier_unavailable': return 'workspaceSync.error.machineCarrierUnavailable';
+        case 'endpoint_unavailable':
+        case 'grant_endpoint_mismatch':
+        case 'grant_unknown_key':
+        case 'home_binding_missing':
+        case 'machine_carrier_unavailable':
+        case 'transport_identity_mismatch':
+            return 'workspaceSync.error.machineCarrierUnavailable';
         case 'controller_unavailable':
         case 'peer_unavailable':
             return 'workspaceSync.error.machineOffline';
@@ -204,7 +227,13 @@ export function resolveWorkspaceSyncErrorTranslationKey(value: unknown): Workspa
             return 'workspaceSync.error.authorizationExpired';
         case 'root_changed':
         case 'root_not_authorized':
+        case 'workspace_root_ownership_lost':
             return 'workspaceSync.error.rootNoLongerAuthorized';
+        case 'workspace_root_unsafe':
+            return 'workspaceSync.error.rootUnusable';
+        case 'workspace_root_in_use':
+            return 'workspaceSync.error.rootInUse';
+        case 'workspace_sync_topology_invalid': return 'workspaceSync.error.topologyInvalid';
         case 'workspace_sync_recovery_needed': return 'workspaceSync.error.conflictRecoveryNeeded';
         case 'conflict_changed':
             return 'workspaceSync.error.conflictNeedsAttention';
@@ -240,7 +269,6 @@ export function resolveWorkspaceSyncErrorTranslationKey(value: unknown): Workspa
             return 'workspaceSync.error.dependenciesUnavailable';
         case 'engine_problems':
         case 'relationship_not_ready':
-        case 'workspace_root_in_use':
             return 'workspaceSync.error.needsAttention';
         default:
             return null;

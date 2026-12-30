@@ -8,6 +8,7 @@ import { DeploymentEnvironmentCreateInputV1Schema, DeploymentEnvironmentCreateRe
     DeploymentDomainMutationResultV1Schema, DeploymentDomainListResultV1Schema,
     resolveDeploymentPreviewExecutionMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { deploymentPreviewDeployRequestKeyV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
 import { DeploymentReceiptAcceptedResultV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptResultV1';
 import type { DeploymentDomainContentV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { readHostAdmittedReviewedParentV1, readHostAdmittedReviewedRootV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
@@ -159,7 +160,7 @@ export async function prepareForkPreviewCreateForHost(input: Readonly<{
                     domainId: input.domain.domainId, url: input.domain.url } } } : {}),
                 input: normalizeStrictJsonValue({ serverId: prepared.serverId,
                     environmentId: created.environmentId, targetLinkId: created.runtimeTargetLinkId,
-                    requestKey: `${prepared.requestKey}-deploy`, sha, whenBusy: 'supersede' }) });
+                    requestKey: deploymentPreviewDeployRequestKeyV1(prepared.requestKey), sha, whenBusy: 'supersede' }) });
             if (!deployed.ok) return deployed;
             if (input.domain) {
                 const settled = DeploymentReceiptAcceptedResultV1Schema.parse(deployed.result);

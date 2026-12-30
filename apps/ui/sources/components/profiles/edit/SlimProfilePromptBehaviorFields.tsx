@@ -7,17 +7,19 @@ import {
 import { getSessionTitleGeneratorChoices, readSessionTitleGeneratorChoice } from '@/components/settings/llmTasks/sessionTitleGeneratorChoices';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { useSetting } from '@/sync/domains/state/storage';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { useScopedAccountSetting } from '@/sync/store/settingsReadHooks';
 import { t } from '@/text';
 
 const INHERIT = '__account__';
 
 export function SlimProfilePromptBehaviorFields(props: Readonly<{
+    scope?: ServerAccountScope | null;
     value: CodingPromptBehaviorOverridesV1 | undefined;
     onChange: (value: CodingPromptBehaviorOverridesV1 | undefined) => void;
 }>) {
     const accountBehavior = resolveCodingPromptBehaviorV1({
-        codingPromptBehaviorV1: useSetting('codingPromptBehaviorV1'),
+        codingPromptBehaviorV1: useScopedAccountSetting(props.scope, 'codingPromptBehaviorV1'),
     });
     const [openMenu, setOpenMenu] = React.useState<'title' | 'responses' | null>(null);
 

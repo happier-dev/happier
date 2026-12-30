@@ -1,5 +1,5 @@
-import { deriveRegistrySourceIdV1, readGitHubRepositoryV1, type RegistrySourceDescriptorV1 } from '../index.js';
-import { SKILL_ACTION_OUTPUT_SCHEMAS_V1 } from '../../prompts/library/skills/skillActionSchemasV1.js';
+import { deriveRegistrySourceIdV1, readGitHubRepositoryV1, RegistryFetchErrorV1, settleRegistryEntryV1, type RegistrySourceDescriptorV1 } from '../index.js';
+import { SKILL_ACTION_OUTPUT_SCHEMAS_V1, SkillActionFailureResultV1Schema } from '../../prompts/library/skills/skillActionSchemasV1.js';
 import type { createSkillActionExecuteV1 } from '../../prompts/library/skills/skillActionOperations.js';
 import type { RegistryProvenanceV1 } from '../index.js';
 import type { RegistryUpdateTrackerV1 } from './registryUpdateCheckV1.js';
@@ -15,8 +15,11 @@ export function createSkillsUpdateTracker(input: Readonly<{
       input.signal?.throwIfAborted();
       const current = await input.execute.recordRegistryUpstream(change.key, change.upstream, input.signal, change.provenance);
       if (!current || current.updatePolicy !== 'auto' || current.modified || current.upstream?.state !== 'update_available') continue;
-      const result = await input.execute('skills.updates.apply', { skillId: current.skillId, expectedRevision: current.revision },
-        { surface: input.surface }, input.signal);
+      const result = await settleRegistryEntryV1(() => input.execute('skills.updates.apply',
+        { skillId: current.skillId, expectedRevision: current.revision }, { surface: input.surface }, input.signal));
+      input.signal?.throwIfAborted();
+      // The recorded observation keeps a refused Skill pending; the next one still updates.
+      if (result instanceof RegistryFetchErrorV1 || SkillActionFailureResultV1Schema.safeParse(result).success) continue;
       SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.updates.apply'].parse(result);
     }
   };

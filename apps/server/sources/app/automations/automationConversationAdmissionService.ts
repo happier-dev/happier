@@ -28,7 +28,7 @@ import {
     encodePlainAutomationOccurrenceEvidence,
     rejoinAutomationOccurrenceInsertRace,
 } from "./automationOccurrencePersistence";
-import { admitAutomationRunTx, matchesAutomationRunOccurrenceEvidenceEquality } from "./automationRunAdmissionService";
+import { AutomationRunAdmissionFeatureDisabledError, admitAutomationRunTx, matchesAutomationRunOccurrenceEvidenceEquality } from "./automationRunAdmissionService";
 import { resolveAutomationPresetPoolSelections, type AutomationPresetPoolSelection } from './automationPresetPoolSelection';
 import {
     validateAutomationStoredContentEnvelopeOuterForMode,
@@ -508,10 +508,10 @@ async function createConversationRunTx(params: Readonly<{
             accountId: params.accountId,
             deletedAt: null,
         },
-        select: { targetType: true, scopeSessionId: true },
+        select: { targetType: true, scopeSessionId: true, cloudJobKind: true },
     });
     if (!automation) {
-        return blocked("temporarilyUnavailable");
+        return refused("targetUnavailable");
     }
     const scopeRefusal = await scopedAdmissionRefusalTx({
         tx,
@@ -526,8 +526,10 @@ async function createConversationRunTx(params: Readonly<{
 
     const eligibility = classifyAutomationConversationTargetEligibilityV1({
         targetType: automation.targetType,
+        cloudJobKind: automation.cloudJobKind,
         resultDelivery: plan.replyHandoff === null ? "none" : "finalResult",
     });
+    if (eligibility === "targetUnavailable") return refused(eligibility);
     if (eligibility !== "eligible") return blocked(eligibility);
 
     if (plan.scopedTrigger !== undefined) {
@@ -581,6 +583,7 @@ async function createConversationRunTx(params: Readonly<{
             : {}),
     });
     if (result.kind === "ineligible") {
+        if (result.reason === "featureDisabled") throw new AutomationRunAdmissionFeatureDisabledError();
         if (result.reason === "noEnabledAssignment") return blocked("noEnabledAssignment");
         if (result.reason === "watchCompleted") return refused("watchCompleted");
         return blocked("temporarilyUnavailable");

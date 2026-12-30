@@ -1,5 +1,5 @@
 import { normalizePlanBillingSource, readPlanStoreProductId, type BillingCheckoutReceiptV1, type NativeReferralOfferV1,
-    resolveAccountPlanStandingV1, type AccountPlanResponseV1, type PlanDefinitionV1, type PlanPriceV1, type SupporterOfferV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+    resolveAccountPlanStandingV1, SupporterGitHubCompletionV1Schema, type AccountPlanResponseV1, type PlanDefinitionV1, type PlanPriceV1, type SupporterOfferV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { isSupporterPurchaseKind, SupporterCodeV1Schema, type SupporterCodeStatusV1 } from '@happier-dev/protocol/plans/supporterV1';
 import { HAPPIER_CLOUD_ORIGIN, isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { Platform } from 'react-native';
@@ -14,7 +14,7 @@ import {
     postSupporterLookup,
     putAccountSupporter,
 } from '@/sync/api/account/apiAccountPlan';
-import { getAccountPlanEntry, readCurrentAccountPlan, refreshAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
+import { getAccountPlanEntry, loadAccountPlan, readCurrentAccountPlan, refreshAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -42,7 +42,7 @@ import type { StorePriceChanged } from './types';
  * The native store uses the same reference as its Home's hosted checkout.
  */
 
-export type CheckoutOpenResult = 'opened' | 'unavailable' | 'failed' | 'store_subscription_active' | 'polar_subscription_active' | 'plan_capacity_reached' | 'store_price_changed' | 'payment_failed' | 'plan_change_unconfirmed';
+export type CheckoutOpenResult = 'opened' | 'unavailable' | 'failed' | 'store_subscription_active' | 'polar_subscription_active' | 'plan_capacity_reached' | 'store_price_changed' | 'payment_failed' | 'plan_change_unconfirmed' | 'plan_ending' | 'plan_changed';
 type PurchaseOpenResult =
     | CheckoutOpenResult
     | StorePriceChanged
@@ -227,10 +227,14 @@ export function canPurchasePlanHere(plan: PlanDefinitionV1, interval: PlanPriceV
     return store !== null && getNativeStoreBillingReference() === 'account' && Boolean(price && (readPlanStoreProductId(price, store) || price.storeOfferingId));
 }
 
-type PersonalStorePlan = NonNullable<AccountPlanResponseV1['personalStorePlans']>[number];
+type PersonalSubscription = NonNullable<AccountPlanResponseV1['personalSubscriptions']>[number];
+type PersonalStorePlan = Pick<PersonalSubscription, 'id' | 'endsAt'> & { source: 'app_store' | 'play' };
 
 function readPersonalStorePlans(data: AccountPlanResponseV1): readonly PersonalStorePlan[] {
-    if (data.personalStorePlans) return data.personalStorePlans;
+    if (data.personalSubscriptions) {
+        return data.personalSubscriptions.filter((plan): plan is PersonalSubscription & PersonalStorePlan =>
+            plan.source === 'app_store' || plan.source === 'play');
+    }
     // Older Homes publish the Store contract only when it supplies the effective Plan.
     const { plan } = data;
     const source = normalizePlanBillingSource(plan?.source ?? null);
@@ -253,11 +257,19 @@ export function readNativeStorePlans(data: AccountPlanResponseV1 | null): readon
 /** Quote the requested period from the current signed Plan projection. */
 export async function readNativePlanPrice(planId: string, interval: PlanPriceV1['interval'], scope: ServerAccountScopeLifetime, signal: AbortSignal): Promise<string | null> {
     const store = readNativePurchaseStore();
-    const entry = getAccountPlanEntry();
+    const shouldContinue = () => !signal.aborted && scope.isCurrent();
+    if (!store || !shouldContinue()) return null;
+
+    let entry = getAccountPlanEntry();
+    if (entry.status !== 'ready') {
+        await loadAccountPlan();
+        if (!shouldContinue()) return null;
+        entry = getAccountPlanEntry();
+    }
     const plan = entry.status === 'ready' ? entry.data?.offers?.plans.find(candidate => candidate.id === planId) : undefined;
     const price = plan?.prices.find(candidate => candidate.interval === interval);
-    if (!store || !price || plan?.full) return null;
-    return readPlanStorePrice({ appUserId: scope.scope.accountId, shouldContinue: () => !signal.aborted && scope.isCurrent() }, {
+    if (!price || plan?.full) return null;
+    return readPlanStorePrice({ appUserId: scope.scope.accountId, shouldContinue }, {
         offeringId: price.storeOfferingId, productId: readPlanStoreProductId(price, store),
     });
 }
@@ -438,9 +450,15 @@ export async function openSupporterGitHubClaim(accountId: string, publishGitHubL
 }
 
 /** GitHub sent the person back with `?github=<completion>`; only the proof that started the claim can apply it. */
-export async function completeSupporterGitHubClaim(accountId: string, completion: string): Promise<boolean> {
+export async function completeSupporterGitHubClaim(accountId: string, completion: string) {
     const completed = await postSupporterGitHub(accountId, '/v1/supporter/github/complete', { pending: completion });
-    return completed?.response.ok ?? false;
+    if (!completed?.response.ok) return 'failed';
+    try {
+        const { linked } = SupporterGitHubCompletionV1Schema.parse(await completed.response.json());
+        return completed.current() ? linked : 'failed';
+    } catch {
+        return 'failed';
+    }
 }
 
 export type BillingManageOpenResult = 'opened' | 'failed'
@@ -457,7 +475,12 @@ function resolveBillingManageTarget(source: string | null): 'app_store' | 'play'
     return supportsHostedCheckout() ? 'polar' : null;
 }
 
-export function readAccountPlanManageSource(data: AccountPlanResponseV1): 'app_store' | 'play' | 'polar' | null {
+export function readWebManageSubscriptions(data: AccountPlanResponseV1 | null): readonly PersonalSubscription[] {
+    return supportsHostedCheckout() ? data?.personalSubscriptions ?? [] : [];
+}
+
+export function readAccountPlanManageSource(data: AccountPlanResponseV1, target?: string): PersonalSubscription['source'] | null {
+    if (target === 'app_store' || target === 'play' || target === 'polar') return target;
     const { plan } = data;
     const source = normalizePlanBillingSource(plan?.source ?? null);
     if (plan?.via === 'account' && source === 'polar' && supportsHostedCheckout()) return source;
@@ -466,8 +489,9 @@ export function readAccountPlanManageSource(data: AccountPlanResponseV1): 'app_s
     const preferred = personalPlans.find(plan => plan.source === (store ?? source)) ?? personalPlans[0];
     if (preferred && resolveBillingManageTarget(preferred.source)) return preferred.source;
     // Preserve the portal for an ended or overdue plan that still appears in the personal Plan record.
-    return plan?.via === 'account' && (source === 'app_store' || source === 'play') && resolveBillingManageTarget(source)
-        ? source : null;
+    if (plan?.via === 'account' && (source === 'app_store' || source === 'play') && resolveBillingManageTarget(source)) return source;
+    return supportsHostedCheckout() && (data.backupVaultSubscription || readWebManageSubscriptions(data).some(plan => plan.source === 'polar'))
+        ? 'polar' : null;
 }
 
 /** Opens the billing provider's portal: a signed-in session where the server issues one, else the public email-code portal. */
@@ -562,8 +586,8 @@ async function settlePurchaseReference({ billingReference, appUserId, shouldCont
     if (!shouldContinue()) return {};
     try {
         if (billingReference === 'account') {
-            const checkoutReceipt = await postBillingRefresh(transport?.request, transport?.signal, checkoutId === undefined ? undefined : { checkoutId });
-            return checkoutReceipt ? { checkoutReceipt } : {};
+            const result = await postBillingRefresh(transport?.request, transport?.signal, checkoutId === undefined ? undefined : { checkoutId });
+            return result?.checkoutReceipt ? { checkoutReceipt: result.checkoutReceipt } : {};
         }
         if (checkoutId !== undefined) return {};
         const code = appUserId ?? (await fetchAccountSupporter(transport?.signal, transport?.request)).record?.code;

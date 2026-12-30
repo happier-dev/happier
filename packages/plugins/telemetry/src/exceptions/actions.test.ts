@@ -147,10 +147,14 @@ describe('native exception Actions on the collector', () => {
       signal: new AbortController().signal,
       services: { storage },
     });
+    const warn = vi.fn<PluginServices['logger']['warn']>();
     const host = await createPluginTestkit({
       manifest: DATABASE_CAPTURE_PLUGIN.manifest,
       module: { ...DATABASE_CAPTURE_PLUGIN, activateAccount },
-      services: { storage, deploymentDatabases },
+      services: {
+        storage, deploymentDatabases,
+        logger: { debug: () => {}, info: () => {}, warn, error: () => {}, diagnostic: () => {} },
+      },
     });
     let projection:
       | ReturnType<typeof startCollectorIssueProjection>
@@ -252,10 +256,19 @@ describe('native exception Actions on the collector', () => {
         pluginId: 'happier.telemetry',
       });
       const published: ExceptionIssueTransition[] = [];
+      let refuseIssueWrite = false;
+      let refuseNotice = false;
       projection = startCollectorIssueProjection({
-        account: { collection: () => account.collection } as never,
+        account: { collection: () => ({
+          ...account.collection,
+          async put(...args: Parameters<typeof account.collection.put>) {
+            if (refuseIssueWrite) throw new PluginError({ code: 'plugin_collection_unavailable' });
+            return account.collection.put(...args);
+          },
+        }) } as never,
         runtime: lease.runtime,
         publicationBatch: () => async (transition) => {
+          if (refuseNotice) throw new PluginError({ code: 'triage_issue_notice_unavailable' });
           published.push(transition);
         },
       });
@@ -325,6 +338,7 @@ describe('native exception Actions on the collector', () => {
       const environmentRef = { ...legacyRef, collisionScope: `environment:${environmentId}` };
       const sharedServices = {
         storage: { account: { collection: () => ({
+          get: async () => null,
           sharing: { get: async () => ({
             ...row!, value: { ...row!.value, count: 99 }, ownerAccountId: 'collector-owner', access: 'view',
           }) },
@@ -407,6 +421,30 @@ describe('native exception Actions on the collector', () => {
       expect(cleared).not.toHaveProperty('detailData.assigneeIds');
       expect(cleared).not.toHaveProperty('detailData.trackerLink');
       expect(published.map((item) => item.phase)).toEqual(['open', 'resolved']);
+
+      const changeMemberStatus = (action: 'reopen' | 'resolve', context = sharedContext) => host.invokeAction(
+        local(database.TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1),
+        { serverId, environmentId, issueId: shared.localRef.entryId, action }, context,
+      );
+      refuseIssueWrite = true;
+      await expect(changeMemberStatus('reopen')).rejects.toMatchObject({ code: 'plugin_collection_unavailable' });
+      await expect(readMemberIssue(environmentRef)).resolves.toMatchObject({ kind: 'present', detailData: { status: 'resolved' } });
+      refuseIssueWrite = false;
+
+      refuseNotice = true;
+      const reopened = changeMemberStatus('reopen');
+      await expect.soft(reopened).resolves.toMatchObject({ status: 'applied', issue: { status: 'open' } });
+      await expect(readMemberIssue(environmentRef)).resolves.toMatchObject({ kind: 'present', detailData: { status: 'open' } });
+      await expect(changeMemberStatus('reopen')).resolves.toMatchObject({ status: 'unchanged', issue: { status: 'open' } });
+      expect(warn).toHaveBeenCalledWith(expect.any(String), { code: 'triage_issue_notice_unavailable' });
+      refuseNotice = false;
+      await expect(changeMemberStatus('resolve')).resolves.toMatchObject({ status: 'applied', issue: { status: 'resolved' } });
+      refuse = true;
+      try {
+        await expect(changeMemberStatus('reopen', { ...sharedContext, accountScope: { serverId, accountId: 'outsider' } }))
+          .rejects.toMatchObject({ code: 'deployment_access_denied' });
+      } finally { refuse = false; }
+      await expect(readMemberIssue(environmentRef)).resolves.toMatchObject({ kind: 'present', detailData: { status: 'resolved' } });
 
       // Retention removes group rows and detail bodies in separate chunks.
       await fixture.db.execute('DELETE FROM captureExceptions WHERE worktree = ? AND id = ?', ['environment:env', 'exception:b']);

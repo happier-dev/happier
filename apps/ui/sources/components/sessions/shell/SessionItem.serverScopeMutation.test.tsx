@@ -1,12 +1,15 @@
 import React from 'react';
 import { createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { act } from 'react-test-renderer';
+import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { ManagedMachineV1Schema, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -79,7 +82,7 @@ vi.doUnmock('@/agents/registry/registryUiBehavior');
 const network = await installSessionOpsNetworkBoundary();
 const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
 const { formatHappierDataBytes } = await import('@happier-dev/plugin-ui/presentation');
-const { createMachineFixture, createPlainAccountEncryptionCurrentnessFixture, createRootLayoutFeaturesResponse, createSessionFixture, pressTestInstanceAsync, renderScreen: renderCanonicalScreen, standardCleanup } = await import('@/dev/testkit');
+const { createMachineFixture, createPlainAccountEncryptionCurrentnessFixture, createRootLayoutFeaturesResponse, createSessionFixture, pressTestInstanceAsync, renderHook, renderScreen: renderCanonicalScreen, standardCleanup } = await import('@/dev/testkit');
 const { getSessionStatus } = await import('@/utils/sessions/sessionUtils');
 const { t } = await import('@/text');
 await loadSyncSingletonForTests();
@@ -96,22 +99,42 @@ const metadataPatchRequests: Array<{ url: string; token: string | null }> = [];
 const mutationOrder: string[] = [];
 afterAll(() => network.dispose());
 
+const managedHomeId = 'srv_row_managed_home';
+function makeManagedMachine(sessionId: string, name: string, effect: 'delete' | 'stop' | 'keep') {
+    return ManagedMachineV1Schema.parse({
+        id: `computer-${sessionId}`, homeId: managedHomeId, custodianAccountId: 'row-account',
+        enrolledMachineId: `enrolled-${sessionId}`, controller: { machineId: 'controller', installationId: 'install' },
+        launch: { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name, choices: {} },
+        allocation: 'bound',
+        resource: { contributionRef: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, value: {} },
+        creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' },
+        wakeOnAcceptedMessage: false,
+        ...(effect === 'keep' ? {} : { creationScopeRetention: { effect, source: { kind: 'session', sessionId } } }),
+    });
+}
+
 async function renderScreen(
     element: React.ReactElement<ModelBackedSessionItemTestProps>,
     options: {
         machineBound?: boolean;
         machineOnline?: boolean;
+        managedMachines?: readonly ManagedMachineV1[];
+        managedInventoryRead?: () => Response | Promise<Response>;
+        currentManagedMachine?: ManagedMachineV1;
+        renderSibling?: (serverId: string) => React.ReactNode;
         metadataPatchRefusal?: () => Response;
         nativeDelete?: { serverIdentityId: string; boundary: ExternalActionAccountHttpBoundary };
     } = {},
 ) {
-    const { machineBound = true, machineOnline = true, metadataPatchRefusal, nativeDelete } = options;
+    const { machineBound = true, machineOnline = true, managedMachines, managedInventoryRead, currentManagedMachine, metadataPatchRefusal, nativeDelete } = options;
     const props = element.props;
     if (props.session && props.serverId) {
         const homeUrl = `https://${props.serverId.replaceAll('_', '-')}.test`;
-        const home = await network.addHome(homeUrl, 'row-account', { serverIdentityId: nativeDelete?.serverIdentityId });
+        const serverIdentityId = nativeDelete?.serverIdentityId ?? managedMachines?.[0]?.homeId;
+        const home = await network.addHome(homeUrl, 'row-account', { serverIdentityId });
         rowMachine = createMachineFixture({
             id: 'machine-row',
+            ...(currentManagedMachine ? { managedMachineRef: { homeId: currentManagedMachine.homeId, managedId: currentManagedMachine.id } } : {}),
             active: machineOnline,
             activeAt: machineOnline ? Date.now() : 1,
             access: createPlainMachineRowFixture({ id: 'machine-row', accountId: 'row-account' }).access,
@@ -125,7 +148,7 @@ async function renderScreen(
         });
         const sessionHttp = createSessionMetadataHttpBoundary(() => ({ [session.id]: session }));
         account = await restoreServerAccountForTest({ serverUrl: homeUrl, accountId: 'row-account',
-            ...(nativeDelete ? { serverIdentityId: nativeDelete.serverIdentityId, credentials: { token: home.token } } : {}),
+            ...(serverIdentityId ? { serverIdentityId, credentials: { token: home.token } } : {}),
             request: createSessionReadBatchFetchBoundary(async (input, init) => {
             const url = new URL(String(input));
             const method = init?.method ?? 'GET';
@@ -136,6 +159,12 @@ async function renderScreen(
             if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
             const nativeResponse = await nativeDelete?.boundary.handle(url, init);
             if (nativeResponse) return nativeResponse;
+            if (managedMachines && url.pathname === '/v1/machines/managed/actions/list') {
+                return managedInventoryRead?.() ?? Response.json({ machines: managedMachines });
+            }
+            if (currentManagedMachine && url.pathname === '/v1/machines/managed/actions/get') {
+                return Response.json(currentManagedMachine);
+            }
             const machineResponse = createPlainMachineReadHttpResponseFixture(url.pathname, init, 'row-account', rowMachine);
             if (machineResponse) return machineResponse;
             if (url.pathname === '/v1/machines') return Response.json([createPlainMachineRowFixture({ id: 'machine-row', accountId: 'row-account', machine: rowMachine })]);
@@ -176,6 +205,7 @@ async function renderScreen(
         storage.getState().applySessions([session]);
         return renderCanonicalScreen(<AuthProvider initialCredentials={account.credentials}>
             {React.cloneElement(element, { ...props, session, serverId: home.id })}
+            {options.renderSibling?.(home.id)}
         </AuthProvider>, {
             createNodeMock: (element) => element.type === 'Swipeable' ? { close() {} } : {
                 measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) =>
@@ -201,12 +231,12 @@ async function pressRowMenuAction(screen: Awaited<ReturnType<typeof renderScreen
     await screen.pressByTestIdAsync(testId);
 }
 
-async function expectStopRequest(sessionId: string) {
+async function expectStopRequest(sessionId: string, stopIntent?: 'explicit_stop') {
     await vi.waitFor(() => expect({
         requests: network.requests.filter((request) => request.method === RPC_METHODS.STOP_SESSION),
         alerts: modalAlertSpy.mock.calls,
     }, JSON.stringify(modalAlertSpy.mock.calls)).toEqual({
-        requests: [expect.objectContaining({ serverUrl: account!.home.serverUrl, targetId: 'machine-row', payload: { sessionId, stopIntent: 'explicit_stop' }, token: account!.credentials.token })],
+        requests: [expect.objectContaining({ serverUrl: account!.home.serverUrl, targetId: 'machine-row', payload: { sessionId, ...(stopIntent ? { stopIntent } : {}) }, token: account!.credentials.token })],
         alerts: [],
     }));
 }
@@ -313,6 +343,317 @@ describe('SessionItem server-scoped mutations', () => {
         expect(modalAlertSpy).not.toHaveBeenCalled();
     });
 
+    it.each([
+        ['delete', t('sessionInfo.endsComputerDelete', { name: 'Build box' })],
+        ['stop', t('sessionInfo.endsComputerStop', { name: 'Build box' })],
+        ['keep', null],
+    ] as const)('shows the computer effect for %s in the stopped Session row Delete question', async (effect, consequence) => {
+        const sessionId = 'sess_stopped_managed';
+        const managedMachine = makeManagedMachine(sessionId, 'Build box', effect);
+        const SessionItem = await importSessionItem();
+        const screen = await renderScreen(<SessionItem
+            session={createSessionFixture({ id: sessionId, active: false, activeAt: 0, presence: 0, metadata: {
+                path: '/managed', host: 'tester.local', ...(effect === 'delete' ? { sessionDirectoryV1: { v: 1, kind: 'managed' } } : {}),
+            } })}
+            serverId="server_a" selected={false} compact={false}
+        />, { managedMachines: [managedMachine], machineOnline: effect !== 'delete' });
+        const { useManagedMachineInventory } = await import('@/components/settings/machines/managed/useManagedMachineInventory');
+        const serverId = account!.serverId;
+        const inventory = await renderHook(() => useManagedMachineInventory([serverId], undefined, undefined, true));
+        try {
+            await waitForHomeGovernance(() => expect(inventory.getCurrent().entries[serverId]?.machines).toEqual([managedMachine]));
+            modalConfirmSpy.mockResolvedValueOnce(false);
+            await openRowMenu(screen, sessionId);
+            await pressRowMenuAction(screen, SESSION_ACTION_DELETE_ID);
+            await waitForHomeGovernance(() => expect(modalConfirmSpy).toHaveBeenCalledOnce());
+            const message = modalConfirmSpy.mock.lastCall?.[1];
+            expect(message).toBe([t('sessionInfo.deleteSessionWarning'), consequence].filter(Boolean).join('\n\n'));
+        } finally {
+            await inventory.unmount();
+        }
+    });
+
+    it.each([
+        ['ready', t('sessionInfo.endsComputerDelete', { name: 'Build box' })],
+        ['failed', t('sessionInfo.computerEndSetting')],
+    ] as const)('reads a cold inventory once before the Session Delete question (%s)', async (result, consequence) => {
+        const sessionId = 'sess_cold_inventory';
+        const machine = makeManagedMachine(sessionId, 'Build box', 'delete');
+        const read = vi.fn(() => result === 'ready'
+            ? Response.json({ machines: [machine] })
+            : Response.json({ error: 'permission_denied' }, { status: 403 }));
+        const SessionItem = await importSessionItem();
+        const screen = await renderScreen(<SessionItem
+            session={createSessionFixture({ id: sessionId, active: false, activeAt: 0, presence: 0 })}
+            serverId="server_a" selected={false} compact={false}
+        />, { machineBound: false, managedMachines: [machine], managedInventoryRead: read });
+        modalConfirmSpy.mockResolvedValueOnce(false);
+        await openRowMenu(screen, sessionId);
+        expect(read).not.toHaveBeenCalled();
+        await pressRowMenuAction(screen, SESSION_ACTION_DELETE_ID);
+        await waitForHomeGovernance(() => expect(modalConfirmSpy).toHaveBeenCalledOnce());
+        expect(modalConfirmSpy.mock.lastCall?.[1]).toContain(consequence);
+        expect(read).toHaveBeenCalledOnce();
+        expect(mutationRequests.some(request => request.method === 'DELETE')).toBe(false);
+    });
+
+    it('names the birth computer at Delete after handoff to another managed computer in a fresh App', async () => {
+        const sessionId = 'sess_handoff';
+        const birth = makeManagedMachine(sessionId, 'Birth box', 'delete');
+        const destination = makeManagedMachine('other-session', 'Destination box', 'keep');
+        const read = vi.fn(() => Response.json({ machines: [birth, destination] }));
+        const SessionItem = await importSessionItem();
+        const screen = await renderScreen(<SessionItem
+            session={createSessionFixture({ id: sessionId, active: false, activeAt: 0, metadata: {
+                path: '/repo', host: 'destination', sessionCreationCorrespondenceV1: buildSessionCreationCorrespondence({
+                    identity: { callerCreationNamespace: 'user', creationKey: sessionId },
+                    recipe: { execution: { machineId: birth.enrolledMachineId!, directory: { kind: 'path', path: '/repo' } },
+                        organization: { folderId: null, tagIds: [] },
+                        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                        managedCreation: { homeId: birth.homeId, managedId: birth.id, controller: birth.controller! } },
+                }),
+            } })}
+            serverId="server_a" selected={false} compact={false}
+        />, { managedMachines: [birth, destination], currentManagedMachine: destination, managedInventoryRead: read });
+        modalConfirmSpy.mockResolvedValueOnce(false);
+        await openRowMenu(screen, sessionId);
+        expect(read).not.toHaveBeenCalled();
+        await pressRowMenuAction(screen, SESSION_ACTION_DELETE_ID);
+        await waitForHomeGovernance(() => expect(modalConfirmSpy).toHaveBeenCalledOnce());
+        expect(modalConfirmSpy.mock.lastCall?.[1]).toContain(t('sessionInfo.endsComputerDelete', { name: 'Birth box' }));
+        expect(modalConfirmSpy.mock.lastCall?.[1]).not.toContain('Destination box');
+        expect(read).toHaveBeenCalledOnce();
+    });
+
+    it('archives a Session with an ordinary readable birth without an inventory read', async () => {
+        const sessionId = 'sess_ordinary_birth';
+        const read = vi.fn(() => Response.json({ error: 'permission_denied' }, { status: 403 }));
+        const SessionItem = await importSessionItem();
+        const screen = await renderScreen(<SessionItem
+            session={createSessionFixture({ id: sessionId, active: false, activeAt: 0, metadata: {
+                path: '/repo', host: 'local', sessionCreationCorrespondenceV1: buildSessionCreationCorrespondence({
+                    identity: { callerCreationNamespace: 'user', creationKey: sessionId },
+                    recipe: { execution: { machineId: 'machine-row', directory: { kind: 'path', path: '/repo' } },
+                        organization: { folderId: null, tagIds: [] },
+                        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+                }),
+            } })}
+            serverId="server_a" selected={false} compact={false}
+        />, { managedMachines: [makeManagedMachine('another-session', 'Build box', 'delete')], managedInventoryRead: read });
+        await openRowMenu(screen, sessionId);
+        await pressRowMenuAction(screen, SESSION_ACTION_ARCHIVE_ID);
+        await waitForHomeGovernance(() => expect(mutationOrder).toContain('archive'));
+        expect(read).not.toHaveBeenCalled();
+    });
+
+    it('keeps in-place Archive busy and asks once when the inventory cannot be read', async () => {
+        const sessionId = 'sess_archive_unknown';
+        const machine = makeManagedMachine(sessionId, 'Build box', 'delete');
+        const pending = createDeferred<Response>();
+        const read = vi.fn(() => pending.promise);
+        const SessionItem = await importSessionItem();
+        const screen = await renderScreen(<SessionItem
+            session={createSessionFixture({ id: sessionId, active: false, activeAt: 0, metadata: {
+                path: '/repo', host: 'local', sessionCreationCorrespondenceV1: buildSessionCreationCorrespondence({
+                    identity: { callerCreationNamespace: 'user', creationKey: sessionId },
+                    recipe: { execution: { machineId: 'machine-row', directory: { kind: 'path', path: '/repo' } },
+                        organization: { folderId: null, tagIds: [] },
+                        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                        inPlaceWorkspace: { v: 2, kind: 'managed', serverId: 'server_a', workspaceId: 'workspace',
+                            managedId: machine.id, controller: machine.controller!, rootPath: '/repo' } },
+                }),
+            } })}
+            serverId="server_a" selected={false} compact={false}
+        />, { managedMachines: [machine], managedInventoryRead: read });
+        const show = vi.spyOn(Modal, 'show').mockImplementation(() => 'archive-confirmation');
+        const archived = () => mutationRequests.some(request => new URL(request.url).pathname.endsWith('/archive'));
+        try {
+            await openRowMenu(screen, sessionId);
+            const testId = menuOptionTestId(SESSION_ACTION_ARCHIVE_ID);
+            await vi.waitFor(() => expect(screen.findHostByTestId(testId)).toBeTruthy());
+            const onPress = screen.findHostByTestId(testId)!.props.onPress;
+            await act(async () => { onPress(); onPress(); });
+            await waitForHomeGovernance(() => expect(read).toHaveBeenCalledOnce());
+            expect(show).not.toHaveBeenCalled();
+            expect(archived()).toBe(false);
+            expect(screen.findByType('Swipeable').props.enabled).toBe(false);
+            await act(async () => { pending.resolve(Response.json({ error: 'permission_denied' }, { status: 403 })); });
+            await waitForHomeGovernance(() => expect(show).toHaveBeenCalledOnce());
+            expect(show.mock.lastCall?.[0].props).toMatchObject({ leadConsequences: [t('sessionInfo.computerEndSetting')] });
+            const { onResolve } = show.mock.lastCall?.[0].props as { onResolve: (result: { confirmed: boolean; alsoArchiveReports: boolean }) => void };
+            await act(async () => { onResolve({ confirmed: false, alsoArchiveReports: false }); });
+            expect(archived()).toBe(false);
+            expect(screen.findByType('Swipeable').props.enabled).toBe(true);
+        } finally {
+            pending.resolve(Response.json({ machines: [] }));
+            show.mockRestore();
+            await screen.unmount();
+        }
+    });
+
+    it.each(['delete', 'stop', 'keep'] as const)('asks before solo Archive only for a computer set to %s', async effect => {
+        const sessionId = 'archive_solo';
+        const machine = makeManagedMachine(sessionId, 'Build box', effect);
+        const SessionItem = await importSessionItem();
+        const screen = await renderScreen(<SessionItem
+            session={createSessionFixture({ id: sessionId, active: false, activeAt: 0, presence: 0 })}
+            serverId="server_a" selected={false} compact={false}
+        />, { machineBound: false, managedMachines: [machine] });
+        const { SessionArchiveConfirmModal } = await import('@/components/sessions/actions/confirmSessionArchive');
+        const modalShow = vi.spyOn(Modal, 'show').mockImplementation(() => 'archive-confirmation');
+        const archived = () => mutationRequests.some(request => new URL(request.url).pathname.endsWith('/archive'));
+        try {
+            await openRowMenu(screen, sessionId);
+            await pressRowMenuAction(screen, SESSION_ACTION_ARCHIVE_ID);
+            await waitForHomeGovernance(() => expect(modalShow.mock.calls.length > 0 || archived()).toBe(true));
+            if (effect === 'delete') {
+                const shown = modalShow.mock.lastCall?.[0];
+                expect(shown?.component).toBe(SessionArchiveConfirmModal);
+                expect(archived()).toBe(false);
+                const dialog = await renderCanonicalScreen(<SessionArchiveConfirmModal
+                    {...(shown?.props as Omit<React.ComponentProps<typeof SessionArchiveConfirmModal>, 'onClose'>)}
+                    onClose={() => {}}
+                />);
+                expect(dialog.getTextContent()).toContain(t('sessionInfo.endsComputerDelete', { name: 'Build box' }));
+                expect(dialog.findByTestId('session-archive-also-reports')).toBeNull();
+                await dialog.unmount();
+                expect(archived()).toBe(false);
+            } else {
+                expect(archived()).toBe(true);
+                expect(modalShow).not.toHaveBeenCalled();
+            }
+        } finally {
+            modalShow.mockRestore();
+        }
+    });
+
+    it('updates the existing Archive question when the person includes sub-sessions', async () => {
+        const sessionId = 'archive_lead';
+        const SessionItem = await importSessionItem();
+        const managedMachines = [
+            makeManagedMachine(sessionId, 'Lead box', 'stop'),
+            makeManagedMachine('report_one', 'Build box', 'delete'),
+            makeManagedMachine('report_two', 'Test box', 'delete'),
+        ];
+        const screen = await renderScreen(<SessionItem
+            session={createSessionFixture({ id: sessionId, active: false, activeAt: 0, presence: 0 })}
+            serverId="server_a" selected={false} compact={false}
+        />, { managedMachines });
+        const serverId = account!.serverId;
+        storage.setState(state => ({
+            sessions: {
+                ...state.sessions,
+                ...Object.fromEntries(['report_one', 'report_two'].map(id => [
+                    id, createSessionFixture({ id, serverId, manager: { sessionId } }),
+                ])),
+            },
+        }));
+        const { useManagedMachineInventory } = await import('@/components/settings/machines/managed/useManagedMachineInventory');
+        const { SessionArchiveConfirmModal } = await import('@/components/sessions/actions/confirmSessionArchive');
+        const inventory = await renderHook(() => useManagedMachineInventory([serverId], undefined, undefined, true));
+        const modalShow = vi.spyOn(Modal, 'show').mockImplementation(() => 'archive-confirmation');
+        try {
+            await waitForHomeGovernance(() => expect(inventory.getCurrent().entries[serverId]?.machines).toEqual(managedMachines));
+            await openRowMenu(screen, sessionId);
+            await pressRowMenuAction(screen, SESSION_ACTION_ARCHIVE_ID);
+            await waitForHomeGovernance(() => expect(modalShow).toHaveBeenCalledOnce());
+            const shown = modalShow.mock.lastCall?.[0];
+            expect(shown?.component).toBe(SessionArchiveConfirmModal);
+            const dialog = await renderCanonicalScreen(<SessionArchiveConfirmModal
+                {...(shown?.props as Omit<React.ComponentProps<typeof SessionArchiveConfirmModal>, 'onClose'>)}
+                onClose={() => {}}
+            />);
+            expect(dialog.getTextContent()).toContain(t('sessionInfo.endsComputerStop', { name: 'Lead box' }));
+            expect(dialog.getTextContent()).not.toContain('Build box');
+            await act(async () => { dialog.findByTestId('session-archive-also-reports')!.props.onValueChange(true); });
+            expect(dialog.getTextContent()).toContain(t('sessionInfo.endsComputersDelete', { name: 'Build box and Test box' }));
+            await dialog.unmount();
+        } finally {
+            modalShow.mockRestore();
+            await inventory.unmount();
+        }
+    });
+
+    it('asks once before archiving selected Sessions with two Delete computers', async () => {
+        const first = makeManagedMachine('bulk-first', 'Build box', 'delete');
+        const second = makeManagedMachine('bulk-second', 'Test box', 'delete');
+        const read = vi.fn(() => Response.json({ machines: [first, second] }));
+        const SessionItem = await importSessionItem();
+        const { SessionListSelectionActionBarHost } = await import('./selection/SessionListSelectionActionBar');
+        const { SessionListSelectionProvider, useSessionListSelectionActions } = await import('./selection/SessionListSelectionContext');
+        const { SESSION_BULK_ACTION_IDS } = await import('@/components/sessions/actions/sessionBulkActionTypes');
+        const { CoreSelectionBarOverflowMenu } = await import('@/components/ui/selection/selectionBarPresentation');
+        const sessionIds = ['bulk-first', 'bulk-second'];
+        const archive = vi.fn(async () => ({ success: true }));
+        function SelectAll() {
+            const actions = useSessionListSelectionActions();
+            return React.createElement('SelectAll', { testID: 'select-all', onPress: actions.selectAllVisible });
+        }
+        const screen = await renderScreen(<SessionItem
+            session={createSessionFixture({ id: 'bulk-first', active: false, activeAt: 0 })}
+            serverId="server_a" selected={false} compact={false}
+        />, { managedMachines: [first, second], managedInventoryRead: read, renderSibling: serverId => (
+            <SessionListSelectionProvider scopeKey={serverId} visibleOrderedKeys={sessionIds}>
+                <SelectAll />
+                <SessionListSelectionActionBarHost targetsByKey={new Map(sessionIds.map(sessionId => [
+                    sessionId, { key: sessionId, serverId, sessionId, active: false, archived: false, canArchive: true },
+                ]))} bulkActionContext={{ archiveSession: archive }} />
+            </SessionListSelectionProvider>
+        ) });
+        modalConfirmSpy.mockResolvedValueOnce(false);
+        try {
+            await screen.pressByTestIdAsync('select-all');
+            const inline = screen.findByTestId('session-list-selection-action-session-archive');
+            await act(async () => {
+                if (inline) await inline.props.onPress();
+                else await screen.findAllByType(CoreSelectionBarOverflowMenu)[0]!.props.onSelect(SESSION_BULK_ACTION_IDS.archive);
+            });
+            await waitForHomeGovernance(() => expect(modalConfirmSpy.mock.calls.length > 0 || archive.mock.calls.length > 0).toBe(true));
+            expect(modalConfirmSpy).toHaveBeenCalledOnce();
+            expect(modalConfirmSpy.mock.lastCall?.[1]).toContain(t('sessionInfo.endsComputersDelete', { name: 'Build box and Test box' }));
+            expect(read).toHaveBeenCalledOnce();
+            expect(archive).not.toHaveBeenCalled();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('includes computers from a section and its child folder in one Archive all question', async () => {
+        const first = makeManagedMachine('section-lead', 'Build box', 'delete');
+        const second = makeManagedMachine('section-child', 'Test box', 'delete');
+        const read = vi.fn(() => Response.json({ machines: [first, second] }));
+        const SessionItem = await importSessionItem();
+        const screen = await renderScreen(<SessionItem
+            session={createSessionFixture({ id: 'section-lead', active: false, activeAt: 0 })}
+            serverId="server_a" selected={false} compact={false}
+        />, { managedMachines: [first, second], managedInventoryRead: read });
+        const { confirmSessionFolderArchive } = await import('@/components/sessions/organization/sessionSectionEditing');
+        const { buildSessionOrganizationServerKey, buildSessionOrganizationSessionKey } = await import('@/sync/domains/session/organization/keys');
+        const serverId = account!.serverId;
+        const address = { serverId, sectionId: 'root' };
+        const root = { address, display: { status: 'available', value: { name: 'Root', icon: null } } as const, sortKey: null };
+        const child = { ...root, address: { serverId, sectionId: 'nested' }, parentId: 'root' };
+        modalConfirmSpy.mockResolvedValueOnce(false);
+        try {
+            expect(await confirmSessionFolderArchive(2, { address, viewState: {
+                sections: [root, child],
+                sectionMemberSessionKeysBySectionKey: {
+                    [buildSessionOrganizationServerKey(serverId, 'root')]: [buildSessionOrganizationSessionKey(serverId, 'section-lead')],
+                    [buildSessionOrganizationServerKey(serverId, 'nested')]: [buildSessionOrganizationSessionKey(serverId, 'section-child')],
+                },
+                orderItemAddressByItemKey: Object.fromEntries(['section-lead', 'section-child'].map(sessionId => [
+                    buildSessionOrganizationSessionKey(serverId, sessionId), { itemKind: 'session' as const, serverId, sessionId },
+                ])),
+            } })).toBe(false);
+            expect(modalConfirmSpy).toHaveBeenCalledOnce();
+            expect(modalConfirmSpy.mock.lastCall?.[1]).toContain(t('sessionsList.folderArchiveConfirm', { count: 2 }));
+            expect(modalConfirmSpy.mock.lastCall?.[1]).toContain(t('sessionInfo.endsComputersDelete', { name: 'Build box and Test box' }));
+            expect(read).toHaveBeenCalledOnce();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('sends a confirmed archived Session Delete to its owning Machine', async () => {
         const SessionItem = await importSessionItem();
         const sessionId = 'sess_archived_native_delete';
@@ -370,13 +711,13 @@ describe('SessionItem server-scoped mutations', () => {
             context: { confirmed: true } }).then(() => null, error => error);
         expect(failure).toBeInstanceOf(HappyError);
         expect(failure.code).toBe('quota_exceeded');
-        expect(failure.message).toContain(budget === 'document' ? 'Too large to save' : 'Artifact storage is full');
+        expect(failure.message).toContain(budget === 'document' ? 'Too large to save' : 'Not enough Artifact storage');
         expect(failure.message).toContain(budget === 'document' ? 'each artifact can hold up to' : 'versions included');
         const used = formatHappierDataBytes(2048, { kind: 'storage' });
         const limit = formatHappierDataBytes(1024, { kind: 'storage' });
         expect(failure.message).toContain(budget === 'document'
             ? `This would be ${used}; each artifact can hold up to ${limit}.`
-            : `${used} of ${limit} used`);
+            : `would bring you to ${used}; your limit is ${limit}`);
         expect(failure.message).not.toContain('Your edits are still here');
         if (budget === 'document') {
             const { describeArtifactQuota } = await import('@/components/artifacts/ArtifactQuotaNotice');
@@ -460,7 +801,7 @@ describe('SessionItem server-scoped mutations', () => {
         />);
         await openRowMenu(screen, 'sess_direct_stop');
         await pressRowMenuAction(screen, SESSION_ACTION_STOP_ID);
-        await expectStopRequest('sess_direct_stop');
+        await expectStopRequest('sess_direct_stop', 'explicit_stop');
         expect(modalConfirmSpy).not.toHaveBeenCalled();
         expect(modalAlertSpy).not.toHaveBeenCalled();
     });

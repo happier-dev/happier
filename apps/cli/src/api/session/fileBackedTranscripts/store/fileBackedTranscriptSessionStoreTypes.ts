@@ -30,12 +30,15 @@ export type FileBackedTranscriptSubscriptionListener<TItem = unknown> = (event: 
     truncated: boolean;
 }>) => void | Promise<void>;
 
+/** The receiving request's existing deadline, kept outside transcript input. */
+export type TranscriptReadLifetime = Readonly<{ deadlineAtMs?: number }>;
+
 export interface FileBackedTranscriptSessionStore<TItem = unknown, TActivity = unknown, TPreview = string | null> {
     warm(): Promise<void>;
     dispose(): Promise<void>;
     setLifecycleState(state: FileBackedTranscriptSessionStoreLifecycleState): Promise<void>;
-    pageOlder(params?: unknown): Promise<FileBackedTranscriptPageResult<TItem>>;
-    readAfter(params?: unknown): Promise<FileBackedTranscriptReadAfterResult<TItem>>;
+    pageOlder(params?: unknown, lifetime?: TranscriptReadLifetime): Promise<FileBackedTranscriptPageResult<TItem>>;
+    readAfter(params?: unknown, lifetime?: TranscriptReadLifetime): Promise<FileBackedTranscriptReadAfterResult<TItem>>;
     getTailCursor(): string | null;
     subscribe(listener?: FileBackedTranscriptSubscriptionListener<TItem>): () => void;
     observeChanges?(listener: (change: TranscriptFollowChangeV1) => void, onError: (error: unknown) => void): Readonly<{

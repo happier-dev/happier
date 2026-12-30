@@ -171,6 +171,48 @@ function installPluginSource(displayLabel: string | null) {
   return sourceReads;
 }
 
+it('names each saved folder before opening settings, including after reopening the workflow', async () => {
+  const { WorkflowTriggerSection } = await import('../triggers/WorkflowTriggerSection');
+  const { FOLDER_FILE_ARRIVED_EVENT_REF_V1: eventRef } = await import('@happier-dev/protocol/plugins/events/machineServiceObservationV1');
+  const { WorkflowTriggerSetV1Schema } = await import('@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1');
+  const { AutomationTriggerIdSchema } = await import('@happier-dev/protocol/automations/automationTriggerIdentity');
+  const { AutomationSourceSelectorIdV1Schema } = await import('@happier-dev/protocol/automations/automationEventDeclarationV1');
+  const automationId = 'folder-automation';
+  const labels = ['Incoming invoices', 'Signed agreements'];
+  const triggers = labels.map((displayLabel, index) => {
+    const triggerId = AutomationTriggerIdSchema.parse(`folder-${index}`);
+    const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse(`00000000-0000-4000-8000-00000000000${index + 1}`);
+    return {
+      id: triggerId, revision: 1, enabled: true, createdAt: 1, updatedAt: 1, kind: 'pluginEvent' as const,
+      eventRef, sourceSelectorId, sourceContractVersion: 1, sourceStatus: null, sourceCatalogStatus: null,
+      observation: { kind: 'checkpointedPull', watcher: { machineId: source.machineId, machineInstallationId: 'event-installation',
+        pluginId: eventRef.pluginId, materializationId: 'folder-watcher' } },
+      triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
+        binding: { v: 1, automationId, triggerId, triggerRevision: 1, triggerKind: 'pluginEvent', eventRef, sourceSelectorId },
+        definition: { v: 1, sourceInstanceId: triggerId, sourceConfig: { directoryPath: `/files/${displayLabel}` },
+          displayLabel, filter: null, maximumObservationAgeMs: null } })),
+    };
+  });
+  const definition = AutomationDefinitionDetailSchema.parse({ id: automationId, name: 'Folder watchers', description: null,
+    enabled: true, targetType: 'existingSession', existingSessionId: 'review-session', templateVersion: 1,
+    templateCiphertext: '{}', lastRunAt: null, createdAt: 1, updatedAt: 1, assignments: [], triggers });
+  sessionRequest = async url => new URL(String(url)).pathname === `/v3/automations/${automationId}`
+    ? Response.json(definition) : undefined;
+  const set = WorkflowTriggerSetV1Schema.parse({ automationId, revision: 1, enabled: true, health: 'available',
+    target: { kind: 'workflow', ref: '00000000-0000-4000-8000-000000000003' }, triggers });
+  const lifetime = captureActiveServerAccountScopeLifetime()!;
+  for (const presentation of ['sentence', undefined] as const) {
+    const screen = await renderScreen(<WorkflowTriggerSection testIDPrefix="saved-folders" set={set} presentation={presentation}
+      draft={{ adds: [], updates: {}, removes: [] }} onChangeDraft={vi.fn()} status="ready" onRetry={vi.fn()}
+      accountLifetime={lifetime} whereTarget={null} whereSummary={null} inputs={[]} />);
+    try {
+      await vi.waitFor(() => {
+        for (const label of labels) expect(screen.getTextContent()).toContain(label);
+      });
+    } finally { await screen.unmount(); }
+  }
+});
+
 it('names the selected Event from its authorized MCP source while list rows do no private reads', async () => {
   const sourceReads = installPluginSource('Acme · Customer portal');
   const lifetime = captureActiveServerAccountScopeLifetime()!;
@@ -488,6 +530,53 @@ it("names a Session's turn by its Agent and carries the Agent's mark (lab events
     title: t('workflows.events.agentTurnStarted', { agent: resolveAgentCatalogTitle('claude') }) });
 });
 
+it('shows why a Run skipped when live Activity arrives before History', async () => {
+  const { useWorkflowActivityFeed } = await import('@/sync/domains/workflows/useWorkflowActivityFeed');
+  const { workflowRunRowFromSummary } = await import('@/sync/store/domains/workflowRuns');
+  const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+  const { socketApplyFrame } = await import('@/sync/engine/sessions/socketApplyFrame');
+  const lifetime = captureActiveServerAccountScopeLifetime()!;
+  const historyRequested = createDeferred<void>();
+  const releaseHistory = createDeferred<void>();
+  const finishedAt = new Date(Date.now() + 1000).toISOString();
+  const skipped = createWorkflowRunSummaryFixture({ id: 'events-skipped-before-history', ownerAccountId: 'event-account',
+    state: 'skipped', skippedReason: 'unchanged', revision: 2, finishedAt, updatedAt: finishedAt });
+  workflowResponse = async actionId => {
+    expect(actionId).toBe('workflow.run.list');
+    historyRequested.resolve();
+    await releaseHistory.promise;
+    return { ok: true, result: { runs: [skipped], metadataByRunId: {}, projection: 'activity' } };
+  };
+  const feed = await renderHook(() => useWorkflowActivityFeed({ lifetime, active: true }));
+  try {
+    await historyRequested.promise;
+    await act(async () => {
+      getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(skipped)], lifetime.scope);
+      publishHomeAccountChange(lifetime.scope.serverId, [`workflow-run:${skipped.id}`], { workflowRunsMaterialized: true });
+      socketApplyFrame.flushNow();
+    });
+    expect(feed.getCurrent().retained).toBeNull();
+    const projection = feed.getCurrent().projection;
+    const [key] = projection.getKeys();
+    expect(key).toBeDefined();
+    const event = await renderHook(() => {
+      const fact = useWorkflowEventFact(projection, key!);
+      return useWorkflowEventPresentation(fact, lifetime.scope, undefined, true, true);
+    });
+    expect(event.getCurrent()?.fact).toMatchObject({ runId: skipped.id, coverage: 'live' });
+    const liveReason = event.getCurrent()?.subtitle;
+    await act(async () => releaseHistory.resolve());
+    await expect.poll(() => feed.getCurrent().retained?.runs[0]?.id).toBe(skipped.id);
+    await act(async () => socketApplyFrame.flushNow());
+    expect(projection.getKeys()).toEqual([key]);
+    const reason = t('workflows.triggers.row.skippedUnchanged');
+    expect([liveReason, event.getCurrent()?.subtitle]).toEqual([reason, reason]);
+    expect(event.getCurrent()?.lines).toContainEqual(expect.objectContaining({ key: 'result', value: reason }));
+  } finally {
+    releaseHistory.resolve();
+  }
+});
+
 it('settles the first Events history failure and recovers to an empty feed on Retry', async () => {
   const { WorkflowEventsListening, WorkflowEventsRows, useWorkflowEventsFeed } = await import('./WorkflowEventsList');
   const { CollectionSkeletonRows } = await import('@/components/ui/lists/collection/CollectionList');
@@ -536,11 +625,16 @@ it('opens the existing Folder Watch setup from the empty Events feed', async () 
     expect(actionId).toBe('workflow.run.list');
     return { ok: true, result: { runs: [], metadataByRunId: {}, projection: 'activity' } };
   };
-  function Events() {
+  function Events({ surface }: Readonly<{ surface: 'plane' | 'page' }>) {
     const { feed, scope } = useWorkflowEventsFeed(true);
-    return <WorkflowsColumnEventsRows feed={feed} scope={scope} filter="all" surface="plane" active />;
+    return <WorkflowsColumnEventsRows feed={feed} scope={scope} filter="all" surface={surface} active />;
   }
-  const screen = await renderScreen(<Events />);
+  // Beside the empty Events page the column leaves the offer to that page.
+  const column = await renderScreen(<Events surface="plane" />);
+  await vi.waitFor(() => expect(column.findByTestId('workflows-column:events:empty')).not.toBeNull());
+  expect(column.findByTestId('workflows-column:events:watch-folder')).toBeNull();
+  await column.unmount();
+  const screen = await renderScreen(<Events surface="page" />);
   await vi.waitFor(() => expect(screen.findByTestId('workflows-column:events:empty')).not.toBeNull());
   expect(screen.findByTestId('workflows-column:events:watch-folder')).not.toBeNull();
   await screen.pressByTestIdAsync('workflows-column:events:watch-folder');
@@ -553,7 +647,7 @@ it('opens the existing Folder Watch setup from the empty Events feed', async () 
   await screen.unmount();
 });
 
-it.each([{ events: 'none' }, { events: 'some' }] as const)('offers what the list offers beside it, and picking only once there is an event: $events', async ({ events }) => {
+it.each([{ events: 'none' }, { events: 'some' }] as const)('offers to watch a folder beside the list, and picking only once there is an event: $events', async ({ events }) => {
   const { WorkflowEventDetailPage } = await import('./WorkflowEventDetail');
   const { EmptyState } = await import('@/components/ui/empty/EmptyState');
   routerPush.mockClear();

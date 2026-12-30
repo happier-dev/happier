@@ -13,6 +13,9 @@ vi.mock('node:child_process', () => ({
   spawnSync,
 }));
 
+import { createRemoteSshPersonalHomeRelocationDestination } from '../systemTasks/kinds/remoteSshManageHostKind.js';
+import { executeRemoteSelfDownloadFirstPartyInstallPlan } from '../systemTasks/ssh/remoteSelfDownloadFirstPartyInstallCommand.js';
+
 import {
   OpenSshExecutionError,
   runOpenSshRemoteCommand,
@@ -303,16 +306,21 @@ describe('runOpenSshRemoteCommand', () => {
 
 describe('transferOpenSshFile', () => {
   it.each([
-    ['upload', ['/work/home.tar', 'dev@example.test:/tmp/home.tar']],
-    ['download', ['dev@example.test:/tmp/home.tar', '/work/home.tar']],
-  ] as const)('runs an asynchronous bounded %s transfer in the canonical direction', async (direction, endpoints) => {
+    ['upload', 'dev@2001:db8::7', '/work/home.tar', 'dev@[2001:db8::7]:/tmp/home.tar'],
+    ['download', 'dev@2001:db8::7', '/work/home.tar', 'dev@[2001:db8::7]:/tmp/home.tar'],
+    ['download', '::1', '/work/home.tar', '[::1]:/tmp/home.tar'],
+    ['upload', 'dev@[2001:db8::7]', '/work/home.tar', 'dev@[2001:db8::7]:/tmp/home.tar'],
+    ['upload', 'dev@example.test', '/work/home.tar', 'dev@example.test:/tmp/home.tar'],
+    ['download', 'dev@192.0.2.7', 'C:\\work\\home.tar', 'dev@192.0.2.7:/tmp/home.tar'],
+  ] as const)('runs an asynchronous %s to or from %s', async (direction, target, localPath, remoteOperand) => {
     const child = createFakeChild();
     spawn.mockReturnValue(child);
     const pending = transferOpenSshFile({
       direction,
-      target: 'dev@example.test',
-      localPath: '/work/home.tar',
+      target,
+      localPath,
       remotePath: '/tmp/home.tar',
+      port: 2222,
       knownHostsMode: 'system',
       auth: { mode: 'agent' },
     });
@@ -322,7 +330,8 @@ describe('transferOpenSshFile', () => {
 
     await expect(pending).resolves.toBeUndefined();
     const argv = spawn.mock.calls[0]?.[1] as string[];
-    expect(argv.slice(-2)).toEqual(endpoints);
+    expect(argv.slice(-2)).toEqual(direction === 'upload' ? [localPath, remoteOperand] : [remoteOperand, localPath]);
+    expect(argv.slice(argv.indexOf('-P'), argv.indexOf('-P') + 2)).toEqual(['-P', '2222']);
     expect(argv).not.toContain('-r');
   });
 
@@ -370,5 +379,91 @@ describe('sshKeyscanSync', () => {
   it('rejects hosts that could be interpreted as flags', () => {
     expect(() => sshKeyscanSync({ host: '-f' })).toThrow(/must not start/i);
     expect(spawnSync).toHaveBeenCalledTimes(0);
+  });
+});
+
+describe('long-running first-party work over SSH', () => {
+  const connection = { target: 'dev@example.test', knownHostsMode: 'system', auth: { mode: 'agent' } } as const;
+
+  it('lets the self-download installer finish beyond the default SSH deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      spawn.mockImplementation((_file, args: string[]) => {
+        const child = createFakeChild();
+        const install = args.at(-1) === 'download-verify-unpack';
+        setTimeout(() => {
+          child.stdout.end(install ? 'installed' : '');
+          child.stderr.end('');
+          child.emit('close', 0, null);
+        }, install ? 61_000 : 0);
+        return child;
+      });
+      const signal = new AbortController().signal;
+      const installed = executeRemoteSelfDownloadFirstPartyInstallPlan({
+        componentId: 'happier-cli',
+        plan: {
+          binaryPath: '/home/dev/.happier/bin/happier', versionId: '1.0.0',
+          source: 'fixture', command: 'download-verify-unpack',
+        },
+        runRemoteText: (remoteCommand, timeoutMs?: number | null) =>
+          runOpenSshRemoteCommand({ ...connection, remoteCommand: [remoteCommand], timeoutMs, signal }),
+      });
+      const assertion = expect(installed).resolves.toMatchObject({ status: 0, stdout: 'installed' });
+      void assertion.catch(() => {});
+      await vi.advanceTimersByTimeAsync(62_000);
+      await assertion;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('lets a destination restore finish beyond the default SSH deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const expected = {
+        operationId: 'move-operation', bundleSha256: 'a'.repeat(64),
+        expectedHomeServerIdentityId: 'srv_move_home', expectedCanonicalServerUrl: 'http://127.0.0.1:41234',
+        sourceDescriptorRevision: 7,
+      };
+      spawn.mockImplementation((file: string, args: string[]) => {
+        const child = createFakeChild();
+        const command = args.join(' ');
+        const restore = command.includes('--bundle-sha256');
+        const facts = restore ? {
+          ...expected, status: 'quarantined', authenticated: true, accountCount: 1, sessionCount: 0,
+          connectionDescriptor: {
+            v: 1, homeServerIdentityId: expected.expectedHomeServerIdentityId,
+            canonicalServerUrl: expected.expectedCanonicalServerUrl, revision: 8,
+            endpoints: [{ kind: 'iroh', endpointId: 'b'.repeat(64) }],
+          },
+        } : command.includes('--prepare-upload') ? {
+          operationId: expected.operationId, uploadLocator: '/tmp/upload/backup.tar',
+        } : { operationId: expected.operationId, status: 'absent' };
+        setTimeout(() => {
+          child.stdout.end(file.endsWith('scp') ? '' : JSON.stringify(facts));
+          child.stderr.end('');
+          child.emit('close', 0, null);
+        }, restore ? 61_000 : 0);
+        return child;
+      });
+      const destination = createRemoteSshPersonalHomeRelocationDestination({
+        ssh: { target: connection.target, auth: 'agent' },
+        auth: connection.auth, knownHostsMode: connection.knownHostsMode, channel: 'stable', mode: 'user',
+        ensureRuntime: async () => { throw new Error('Already provisioned'); },
+        transferPersonalHomeArchive: args => transferOpenSshFile({ ...connection, ...args }),
+        runPersonalHomeCommand: async ({ args, signal, timeoutMs }) => {
+          const result = await runOpenSshRemoteCommand({ ...connection, remoteCommand: args, signal, timeoutMs });
+          return JSON.parse(result.stdout);
+        },
+      });
+      const assertion = expect(destination.stage({
+        ...expected, archivePath: '/tmp/backup.tar', destinationStatus: 'receiving', signal: new AbortController().signal,
+      })).resolves.toMatchObject({ ...expected, status: 'quarantined' });
+      void assertion.catch(() => {});
+      await vi.advanceTimersByTimeAsync(62_000);
+      await assertion;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

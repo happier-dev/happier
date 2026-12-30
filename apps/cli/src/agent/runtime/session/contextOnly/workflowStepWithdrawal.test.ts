@@ -5,6 +5,26 @@ import { createSessionProviderInputConsumer } from '@/agent/runtime/session/inpu
 import { createWorkflowStepWithdrawal } from './workflowStepWithdrawal';
 
 describe('workflow step dispatch ownership', () => {
+  it('lets the same step be offered again after publication fails', async () => {
+    const owner = createWorkflowStepWithdrawal({ reportWithdrawn: async () => undefined });
+    const input = { localInputId: 'reoffered-step' };
+    const publication = createDeferred<void>();
+    const failed = Promise.resolve(owner.claimDispatch(input, () => publication.promise));
+    const result = failed.catch(error => error);
+    const withdrawal = owner.withdrawWorkflowStepInput(input);
+    const error = new Error('journal unavailable');
+    void publication.promise.catch(() => undefined);
+    publication.reject(error);
+    expect(await result).toBe(error);
+    expect(await withdrawal).toBe('withdrawn');
+
+    await owner.offerWorkflowStepInput(input);
+    let writes = 0;
+    expect(await owner.claimDispatch(input, async () => { writes++; })).toBe(true);
+    expect(await owner.withdrawWorkflowStepInput(input)).toBe('dispatched');
+    expect(writes).toBe(1);
+  });
+
   it('waits for an in-flight withdrawal report before rearming the same identity', async () => {
     const barrier = createDeferred<void>();
     let reports = 0;
@@ -21,23 +41,23 @@ describe('workflow step dispatch ownership', () => {
     await owner.reportWorkflowStepWithdrawn(input);
     expect(reports).toBe(2);
   });
-  it('restores a positive persisted dispatch fact without publishing another host event', () => {
+  it('restores a positive persisted dispatch fact without publishing another host event', async () => {
     const owner = createWorkflowStepWithdrawal({ reportWithdrawn: async () => undefined });
     const input = { localInputId: 'restart-dispatched' };
     owner.observeWorkflowStepDispatched(input);
     expect(owner.withdrawWorkflowStepInput(input)).toBe('dispatched');
-    expect(owner.claimDispatch(input, () => { throw new Error('duplicate host event'); })).toBe(false);
+    expect(await owner.claimDispatch(input, async () => { throw new Error('duplicate host event'); })).toBe(false);
   });
   it('rearms the same invocation identity only when its canonical producer offers it again after Pause', async () => {
     const owner = createWorkflowStepWithdrawal({ reportWithdrawn: async () => undefined });
     const input = { localInputId: 'resumed-origin-step' };
     expect(owner.withdrawWorkflowStepInput(input)).toBe('withdrawn');
-    expect(owner.claimDispatch(input, () => undefined)).toBe(false);
+    expect(await owner.claimDispatch(input, async () => undefined)).toBe(false);
     await owner.offerWorkflowStepInput(input);
-    expect(owner.claimDispatch(input, () => undefined)).toBe(true);
+    expect(await owner.claimDispatch(input, async () => undefined)).toBe(true);
     await owner.offerWorkflowStepInput(input);
     expect(owner.withdrawWorkflowStepInput(input)).toBe('dispatched');
-    expect(owner.claimDispatch(input, () => undefined)).toBe(false);
+    expect(await owner.claimDispatch(input, async () => undefined)).toBe(false);
   });
   it.each([true, false])('linearizes real input-consumer dispatch against withdrawal during the FIN recheck (withdraw first: %s)', async (withdrawFirst) => {
     const localInputId = 'consumer-barrier-step';
@@ -68,25 +88,24 @@ describe('workflow step dispatch ownership', () => {
         recheckStarted.resolve();
         return await deliverability.promise && !owner.isWithdrawn({ localInputId });
       },
-      commit: async () => {
-        const claimed = owner.claimDispatch({ localInputId }, () => {
-          events.push(localInputId);
-          publicationStarted.resolve();
-        });
-        if (claimed) await publication.promise;
-        return claimed;
-      },
+      commit: () => owner.claimDispatch({ localInputId }, async () => {
+        events.push(localInputId);
+        publicationStarted.resolve();
+        await publication.promise;
+      }),
     });
     await recheckStarted.promise;
     if (withdrawFirst) expect(owner.withdrawWorkflowStepInput({ localInputId })).toBe('withdrawn');
     deliverability.resolve(true);
+    let withdrawal: ReturnType<typeof owner.withdrawWorkflowStepInput> | undefined;
     if (!withdrawFirst) {
       await publicationStarted.promise;
-      expect(owner.withdrawWorkflowStepInput({ localInputId })).toBe('dispatched');
+      withdrawal = owner.withdrawWorkflowStepInput({ localInputId });
       messageQueue.push({ text: 'queued after dispatch', localId: 'user-after-dispatch' }, 'default');
     }
     publication.resolve();
     const result = await finalize;
+    if (withdrawal) expect(await withdrawal).toBe('dispatched');
     if (result === 'committed') providerInputs.push(batch!.message.text);
 
     expect(result).toBe(withdrawFirst ? 'withdrawn' : 'committed');
@@ -98,7 +117,7 @@ describe('workflow step dispatch ownership', () => {
       const restartedOwner = createWorkflowStepWithdrawal({ reportWithdrawn: async () => undefined });
       restartedOwner.observeWorkflowStepDispatched({ localInputId });
       expect(restartedOwner.withdrawWorkflowStepInput({ localInputId })).toBe('dispatched');
-      expect(restartedOwner.claimDispatch({ localInputId }, () => { events.push(localInputId); })).toBe(false);
+      expect(await restartedOwner.claimDispatch({ localInputId }, async () => { events.push(localInputId); })).toBe(false);
       expect((await consumer.waitForNextInput({ abortSignal }))?.message.localId).toBe('user-after-dispatch');
       expect(events).toEqual([localInputId]);
     }
@@ -129,7 +148,7 @@ describe('workflow step dispatch ownership', () => {
         recheckStarted.resolve();
         return await deliverability.promise;
       },
-      commit: async () => owner.claimDispatch({ localInputId }, () => { events.push(localInputId); }),
+      commit: async () => owner.claimDispatch({ localInputId }, async () => { events.push(localInputId); }),
     });
     await recheckStarted.promise;
     messageQueue.push({ text: 'user input wins', localId: 'user-1' }, 'default');
@@ -148,7 +167,7 @@ describe('workflow step dispatch ownership', () => {
     const events: string[] = [];
     const dispatch = (async () => {
       if (!await barrier.promise) return false;
-      return owner.claimDispatch({ localInputId: 'step-1' }, () => { events.push('step-1'); });
+      return owner.claimDispatch({ localInputId: 'step-1' }, async () => { events.push('step-1'); });
     })();
     expect(owner.withdrawWorkflowStepInput({ localInputId: 'step-1' })).toBe('withdrawn');
     barrier.resolve(true);
@@ -157,21 +176,10 @@ describe('workflow step dispatch ownership', () => {
     expect(owner.withdrawWorkflowStepInput({ localInputId: 'step-1' })).toBe('withdrawn');
   });
 
-  it('reports dispatched on withdrawal after the positive check, including during host publication', async () => {
-    const owner = createWorkflowStepWithdrawal({ reportWithdrawn: async () => undefined });
-    const events: string[] = [];
-    expect(owner.claimDispatch({ localInputId: 'step-2' }, () => {
-      expect(owner.withdrawWorkflowStepInput({ localInputId: 'step-2' })).toBe('dispatched');
-      events.push('step-2');
-    })).toBe(true);
-    expect(events).toEqual(['step-2']);
-    expect(owner.withdrawWorkflowStepInput({ localInputId: 'step-2' })).toBe('dispatched');
-  });
-
-  it('keeps a taken item waiting behind user input withdrawable', () => {
+  it('keeps a taken item waiting behind user input withdrawable', async () => {
     const owner = createWorkflowStepWithdrawal({ reportWithdrawn: async () => undefined });
     expect(owner.withdrawWorkflowStepInput({ localInputId: 'waiting-step' })).toBe('withdrawn');
-    expect(owner.claimDispatch({ localInputId: 'waiting-step' }, () => { throw new Error('must not publish'); })).toBe(false);
+    expect(await owner.claimDispatch({ localInputId: 'waiting-step' }, async () => { throw new Error('must not publish'); })).toBe(false);
   });
 
   it('reports a closed-run decline unasked once and replays the same answer', async () => {

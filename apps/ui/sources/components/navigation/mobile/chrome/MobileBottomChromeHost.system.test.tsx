@@ -6,12 +6,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { createRootLayoutFeaturesResponse, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
+import { createWorkflowActionHttpTransport } from '@/dev/testkit/fixtures/workflowActionHttpTransport';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { InboxSummaryProvider } from '@/hooks/inbox/useInboxSummary';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storage';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
+import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import { buildSessionNavigationCursor } from '@/sync/domains/session/navigation/sessionNavigationCursor';
 import { clearSessionNavigationCursor, publishSessionNavigationCursor } from '@/sync/domains/session/navigation/sessionNavigationCursorStore';
 import '@/sync/syncEngine';
@@ -24,6 +27,11 @@ import { DiscussionPaneHost } from '@/components/discussions/DiscussionRightSide
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { useSessionCockpitChromeRegister } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { resolveSessionCockpitMobileCatalog } from '@/components/workspaceCockpit/session/sessionCockpitMobileCatalog';
+import { WorkflowsDestinationIndex } from '@/components/workflows/library/WorkflowsDestinationIndex';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { t } from '@/text';
+import * as retainedMessages from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
+import type { SystemTabItem } from './SystemTabBar';
 import type { DiscussionMobileSurface } from '@/components/workspaceCockpit/discussion/discussionCockpitState';
 let sessionChrome: string | null = null;
 function SessionPublisher() {
@@ -51,7 +59,8 @@ const route = vi.hoisted(() => ({ pathname: '/', params: {} as Record<string, st
 const device = vi.hoisted(() => ({ width: 390, height: 844, isPad: false }));
 const keyboard = vi.hoisted(() => ({ listeners: new Map<string, Set<(event: unknown) => void>>() }));
 const native = vi.hoisted(() => ({ mounts: 0, unmounts: 0 }));
-const navigation = vi.hoisted(() => ({ replace: vi.fn(), navigate: vi.fn(), setParams: vi.fn(), push: vi.fn() }));
+const announce = vi.hoisted(() => vi.fn());
+const navigation = vi.hoisted(() => ({ replace: vi.fn(), navigate: vi.fn(), dismissTo: vi.fn(), setParams: vi.fn(), push: vi.fn() }));
 
 vi.mock('expo-router', async () => {
     const base = (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
@@ -65,6 +74,7 @@ vi.mock('expo-router', async () => {
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeNativeMock(
     { platformOS: 'ios' }, {
         Platform: { get isPad() { return device.isPad; } },
+        AccessibilityInfo: { announceForAccessibility: announce },
         useWindowDimensions: () => ({ width: device.width, height: device.height, scale: 3, fontScale: 1 }),
         Keyboard: {
             addListener: (name: string, callback: (event: unknown) => void) => {
@@ -99,20 +109,45 @@ vi.mock('expo-modules-core', async importOriginal => {
 installDisconnectedServerSocketBoundary();
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
+const workflowId = '10000000-0000-4000-8000-000000000189';
 const settings = { ...settingsDefaults, mobileWorkspaceExperienceV1: 'cockpit' as const };
 
-beforeEach(async () => {
+beforeEach(() => {
     route.pathname = '/'; route.params = {};
     route.resetParams();
     device.width = 390; device.height = 844; device.isPad = false;
     native.mounts = 0; native.unmounts = 0; keyboard.listeners.clear();
     vi.clearAllMocks();
+});
+
+async function connect(workflowLibrary?: 'filled' | 'empty' | 'unavailable') {
+    const workflow = workflowLibrary === undefined ? null : createWorkflowActionHttpTransport({
+        accountId: () => 'rail-account',
+        fixtureResponse: async (actionId) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: workflowLibrary === 'filled' ? [{
+                kind: 'workflow-definition.v1', definitionId: workflowId, metadata: { title: 'Release notes' }, updatedAt: 1,
+                revision: { headerVersion: 1, bodyVersion: 1 }, contentStatus: 'available', stepCount: 1,
+                ownerAccountId: 'rail-account', access: 'owner', triggers: [], nextRunAt: null,
+            }] : [] } };
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
+            if (actionId === 'workflow.run.summaries') return { ok: true, result: { summaries: [], remainingSourceArtifactIds: [] } };
+            throw new Error(`Unexpected Workflow request: ${actionId}`);
+        },
+    });
     const artifact = createHomeHubArtifactHttpBoundary('rail-account');
     connection = await restoreServerAccountForTest({
-        serverUrl: 'https://rail.test', accountId: 'rail-account',
+        serverUrl: workflowLibrary ? `https://rail-${workflowLibrary}.test` : 'https://rail.test', accountId: 'rail-account',
         request: (url, init) => {
             const path = new URL(String(url)).pathname;
             if (path === '/v2/account/settings') return Promise.resolve(Response.json({ content: { t: 'plain', v: settings }, version: 1 }));
+            if (workflow) {
+                if (path === '/v1/features' || path === '/v1/features/authenticated') {
+                    return Promise.resolve(Response.json({ ...workflow.features, features: { ...workflow.features.features,
+                        workflows: { enabled: workflowLibrary !== 'unavailable' },
+                    } }));
+                }
+                return workflow.fetch(url, init);
+            }
             if (path === '/v1/features') return Promise.resolve(Response.json(createRootLayoutFeaturesResponse()));
             if (path === '/v1/kv/bulk') return Promise.resolve(Response.json({ values: [] }));
             const bootstrap = createEmptyAccountBootstrapHttpResponse(path, init);
@@ -124,28 +159,35 @@ beforeEach(async () => {
     await flushHookEffects({ cycles: 3 });
     storage.setState({ isDataReady: true, settings, localSettings: { ...storage.getState().localSettings,
         systemTabBarEnabled: true, navigationSurfacePlacementsV1: {} } });
-});
+}
+
 afterEach(async () => {
     clearSessionNavigationCursor();
+    setScreenSharingPrivacyActive(false);
+    vi.restoreAllMocks();
     standardCleanup(); projectChrome = null; discussionChrome = null; sessionChrome = null; await connection?.dispose(); connection = undefined;
 });
 
-async function createHarness() {
+async function createHarness(workflowsPage = false, gestureSettings = false) {
+    const { SessionGestureSettingsRows } = await import('@/components/settings/session/SessionGestureSettingsRows');
     const { WindowFoldMetricsProvider } = await import('@/utils/platform/useWindowFoldMetrics');
     const { MainAppTabStateProvider } = await import('./MainAppTabStateProvider');
     const { SessionCockpitChromeRegistryProvider } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
     const { MobileBottomChromeHost } = await import('./MobileBottomChromeHost');
-    function Harness() {
+    function Harness({ showPage = true }: Readonly<{ showPage?: boolean }>) {
         return <InjectedAuthProvider credentials={connection!.credentials}>
             <InboxSummaryProvider><WindowFoldMetricsProvider><MainAppTabStateProvider>
-                <SessionCockpitChromeRegistryProvider><ProjectPublisher /><DiscussionPublisher /><SessionPublisher /><PresentedSessionChromeFixture /><MobileBottomChromeHost /></SessionCockpitChromeRegistryProvider>
+                <SessionCockpitChromeRegistryProvider><ProjectPublisher /><DiscussionPublisher /><SessionPublisher /><PresentedSessionChromeFixture />
+                    {showPage && workflowsPage && route.pathname === '/workflows' ? <WorkflowsDestinationIndex /> : null}
+                    {gestureSettings && <SessionGestureSettingsRows />}
+                    <MobileBottomChromeHost /></SessionCockpitChromeRegistryProvider>
             </MainAppTabStateProvider></WindowFoldMetricsProvider></InboxSummaryProvider>
         </InjectedAuthProvider>;
     }
     const screen = await renderScreen(<Harness />);
-    const update = async () => {
+    const update = async (showPage = true) => {
         await act(async () => { route.resetParams(); for (const listener of route.listeners) listener(); });
-        await screen.update(<Harness />);
+        await screen.update(<Harness showPage={showPage} />);
     };
     const setEdge = async (edge: string | null) => {
         await act(async () => screen.tree.root.findByType('NativeFoldObserver' as never).props.onMetricsChange({
@@ -156,7 +198,96 @@ async function createHarness() {
     return { screen, update, setEdge, bars };
 }
 
+describe('Workflows Add through the native bar', () => {
+    it('opens the six existing Workflows Add entries and restores the native action when returning from Sessions', async () => {
+        await connect('filled');
+        route.pathname = '/workflows';
+        const h = await createHarness(true);
+        await h.setEdge('trailing');
+        await vi.waitFor(() => expect(h.screen.findByTestId(`workflows-home:row:${workflowId}`)).not.toBeNull());
+        const bar = h.bars()[0]!;
+        const actions = () => (bar.props.items as SystemTabItem[]).filter(item => item.action);
+        const add = () => actions().find(item => item.title === t('workflows.destination.addAccessibility'));
+        const press = async (id: string) => act(async () => bar.props.onTabPress({ nativeEvent: { id } }));
+        const openAdd = async () => {
+            expect(add()).toMatchObject({ title: t('workflows.destination.addAccessibility'), sfSymbol: 'plus', action: true });
+            await press(add()!.id);
+            const menu = h.screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'workflows-column:add:menu');
+            expect(menu?.props.open).toBe(true);
+            for (const id of ['blank', 'trigger', 'schedule', 'agent', 'example', 'import']) {
+                expect(h.screen.findByTestId(`workflows-column:add:${id}`), id).not.toBeNull();
+            }
+            expect(h.screen.findHostByTestId('workflows-column:add')?.props.onPress).toBeUndefined();
+        };
+        expect(bar.props.selectedId).toBe('workflows');
+        await openAdd();
+
+        await press('sessions');
+        expect(navigation.dismissTo).toHaveBeenLastCalledWith('/');
+        route.pathname = '/';
+        await h.update();
+        expect(h.bars()[0]).toBe(bar);
+        expect(bar.props.selectedId).toBe('sessions');
+        expect(actions().map(item => item.id)).toEqual(['more', 'newSession']);
+        expect(actions().find(item => item.id === 'newSession')).toMatchObject({
+            title: t('newSession.title'), sfSymbol: 'square.and.pencil', action: true,
+        });
+
+        await press('workflows');
+        expect(navigation.navigate).toHaveBeenLastCalledWith('/workflows');
+        route.pathname = '/workflows';
+        await h.update();
+        expect(h.bars()[0]).toBe(bar);
+        expect(bar.props.selectedId).toBe('workflows');
+        await openAdd();
+        await h.update(false);
+        expect(bar.props.selectedId).toBe('workflows');
+        expect(actions().map(item => item.id)).toEqual(['more']);
+    });
+
+    it.each(['empty', 'unavailable'] as const)('shows Add only for an available Workflows page (%s)', async (state) => {
+        await connect(state);
+        route.pathname = '/workflows';
+        const h = await createHarness(true);
+        await h.setEdge('trailing');
+        if (state === 'unavailable') {
+            await vi.waitFor(() => expect(h.screen.findByTestId('workflows-gate-disabled')).not.toBeNull());
+            expect(h.bars().flatMap(bar => (bar.props.items as SystemTabItem[]).filter(
+                item => item.action && item.id !== 'more',
+            ))).toEqual([]);
+            return;
+        }
+        await vi.waitFor(() => expect(h.screen.findByTestId('workflows-home:firstVisit')
+            ?? h.screen.findByTestId('workflows-home:empty')).not.toBeNull());
+        const bar = h.bars()[0]!;
+        const add = (bar.props.items as SystemTabItem[]).find(item => item.title === t('workflows.destination.addAccessibility'));
+        expect(add).toMatchObject({ sfSymbol: 'plus', action: true });
+        await act(async () => bar.props.onTabPress({ nativeEvent: { id: add!.id } }));
+        expect(h.screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'workflows-column:add:menu')?.props.open).toBe(true);
+    });
+});
+
 describe('system bottom chrome through the real host', () => {
+    beforeEach(() => connect());
+
+    it('offers gestures for the current presenter and keeps the custom preference while it is hidden', async () => {
+        await act(async () => storage.setState({ settings: { ...storage.getState().settings, sessionSwitcherDragUpEnabled: false } }));
+        const h = await createHarness(false, true);
+        const row = (id: string) => h.screen.findByTestId(`settings-session-${id}-trigger`);
+        await h.setEdge('trailing');
+        expect(h.bars()).toHaveLength(1);
+        expect(row('swipeSideways')).toBeTruthy();
+        expect(row('pullAllTabs')).toBeTruthy();
+        expect(h.screen.findByTestId('settings-session-swipeSource:list')).toBeTruthy();
+        expect(h.screen.findByTestId('settings-session-dragUpSource:recent')).toBeNull();
+        for (const id of ['alwaysSwipe', 'dragUp', 'flick', 'holdToDock']) expect(row(id)).toBeNull();
+        await act(async () => storage.setState({ localSettings: { ...storage.getState().localSettings, systemTabBarEnabled: false } }));
+        expect(h.bars()).toHaveLength(0);
+        for (const id of ['alwaysSwipe', 'dragUp', 'flick', 'holdToDock']) expect(row(id)).toBeTruthy();
+        expect(h.screen.findByTestId('settings-session-dragUpSource:recent')).toBeTruthy();
+        expect(h.screen.findByTestId('settings-session-dragUp-switch')?.props.value).toBe(false);
+    });
+
     it('updates label visibility without replacing the native bar or losing accessible names', async () => {
         const h = await createHarness();
         await h.setEdge('trailing');
@@ -239,11 +370,24 @@ describe('system bottom chrome through the real host', () => {
 
     it('routes native swipes and accessibility steps through the Session order, respecting disabled and hidden input', async () => {
         const serverId = connection!.home.id;
-        const sessions = ['newer', 'current', 'older'].map(id => createSessionFixture({ id, serverId }));
-        storage.setState({ sessions: Object.fromEntries(sessions.map(session => [session.id, session])), settings: {
+        const sessions = ['newer', 'current', 'hidden', 'older'].map(id => createSessionFixture({
+            id, serverId, metadata: { name: id, path: '/work', host: 'dev' },
+        }));
+        const messages = Array.from({ length: 250 }, (_, i) => ({
+            id: `message-${i}`, kind: 'agent-text' as const, localId: null, createdAt: i, text: `Reply ${i}`,
+        }));
+        const history = createSessionMessagesFixture({ isLoaded: true,
+            messageIdsOldestFirst: messages.map(message => message.id),
+            messagesById: Object.fromEntries(messages.map(message => [message.id, message])),
+        });
+        storage.setState({ sessions: Object.fromEntries(sessions.map(session => [session.id, session])),
+            sessionMessages: Object.fromEntries(sessions.map(session => [session.id, history])), settings: {
             ...storage.getState().settings, sessionCockpitSwipeNavigationEnabled: true,
             sessionCockpitSwipeAlwaysSessionsEnabled: true, sessionCockpitSwipeSource: 'list',
+            sessionListHiddenTagIdsWhileRecording: { [serverId]: ['private'] },
         } });
+        storage.getState().setSessionTagAssignmentsOptimistic(serverId, 'hidden', ['private']);
+        setScreenSharingPrivacyActive(true);
         publishSessionNavigationCursor(buildSessionNavigationCursor({
             identity: { origin: 'session-list', sourceScopeKey: 'native-bar', storageKind: 'all' },
             items: sessions.map(session => ({ type: 'session', sessionId: session.id, serverId })), nowMs: 0,
@@ -257,6 +401,7 @@ describe('system bottom chrome through the real host', () => {
                 direction, source, translationX, translationY: 0, velocityX: 0, maxAbsTranslationX: distance,
             } }));
         };
+        const transcriptReads = vi.spyOn(retainedMessages, 'readStoredSessionMessagesForAddress');
         expect(bar().props.sessionSwipeEnabled).toBe(true);
         await send('next', 'swipe', 20);
         expect(navigation.navigate).not.toHaveBeenCalled();
@@ -284,6 +429,10 @@ describe('system bottom chrome through the real host', () => {
         expect(bar().props.sessionSwipeEnabled).toBe(false);
         expect(bar().props.sessionNavigationLabels).toBeNull();
         await send('next', 'accessibility'); expect(navigation.navigate).not.toHaveBeenCalled();
+        expect(announce.mock.calls).toEqual(['older', 'newer', 'older'].map(name => [
+            t('phoneNav.switcher.switchedTo', { name }),
+        ]));
+        expect(transcriptReads).toHaveBeenCalledTimes(0);
     });
 
     it('renders main definitions including Projects and preserves one anchor across keyboard, hidden routes and family changes', async () => {
@@ -352,7 +501,8 @@ describe('system bottom chrome through the real host', () => {
 });
 
 
-it('presents the mounted Project through native chrome, shares Action identities and keeps top mode to one bottom More', async () => {
+it.each([false, true])('presents the mounted Project through native chrome with top mode on first mount=%s', async (startAtTop) => {
+    await connect();
     const serverId = connection!.home.id;
     const target = { kind: 'project' as const, workspaceRefId: 'mounted-project', serverId };
     const catalog = resolveProjectPageCatalogState({ target, sidebar: { presentation: 'mobile', terminalTabAvailable: true } });
@@ -362,29 +512,36 @@ it('presents the mounted Project through native chrome, shares Action identities
         authority: captureActiveServerAccountScopeLifetime(),
         onSelect: (column, id) => effects.push(`${column}:${id}`),
     };
+    const placePagesAtTop = () => storage.setState({ localSettings: { ...storage.getState().localSettings,
+        navigationSurfacePlacementsV1: { pageTabs: { project: 'top' }, detailPages: { project: { phone: { items: {
+            orderedIds: ['overview', 'changes', 'terminal'], placements: { terminal: 'pinned', tabs: 'overflow' },
+        } } } } },
+    } });
+    if (startAtTop) placePagesAtTop();
     // Expo still names another route. The visible Project supplies identity and restored selection.
     route.pathname = '/projects/stale/overview';
     const h = await createHarness();
     await h.setEdge('trailing');
     const bar = () => h.bars()[0]!;
     expect(h.bars()).toHaveLength(1);
-    expect(bar().props.selectedId).toBe('changes');
-    await act(async () => { bar().props.onTabPress({ nativeEvent: { id: 'overview' } }); });
-    await vi.waitFor(() => expect(effects).toEqual(['main:overview']));
     const before = native.mounts;
-    await act(async () => { storage.setState({ localSettings: { ...storage.getState().localSettings,
-        navigationSurfacePlacementsV1: { pageTabs: { project: 'top' }, detailPages: { project: { phone: { items: {
-            orderedIds: ['overview', 'changes', 'terminal'], placements: { terminal: 'pinned', tabs: 'overflow' },
-        } } } } },
-    } }); });
+    if (!startAtTop) {
+        expect(bar().props.selectedId).toBe('changes');
+        await act(async () => bar().props.onTabPress({ nativeEvent: { id: 'overview' } }));
+        await vi.waitFor(() => expect(effects).toEqual(['main:overview']));
+        await act(async () => { placePagesAtTop(); });
+    }
     expect(h.bars()).toHaveLength(1);
     expect(native.mounts).toBe(before);
     const ids = bar().props.items.map((item: { id: string }) => item.id);
     expect(ids.filter((id: string) => id === 'more')).toHaveLength(1);
     expect(ids).toContain('terminal');
     expect(ids).not.toContain('changes');
-    await act(async () => { bar().props.onTabPress({ nativeEvent: { id: 'terminal' } }); });
-    await vi.waitFor(() => expect(effects).toEqual(['main:overview', 'side:terminal']));
+    expect(bar().props.selectedId).toBe('more');
+    await act(async () => bar().props.onTabPress({ nativeEvent: { id: 'more' } }));
+    expect(h.screen.findAllByType(DropdownMenu).some(menu => menu.props.open)).toBe(true);
+    await act(async () => bar().props.onTabPress({ nativeEvent: { id: 'terminal' } }));
+    await vi.waitFor(() => expect(effects).toEqual(startAtTop ? ['side:terminal'] : ['main:overview', 'side:terminal']));
     await act(async () => { storage.setState({ settings: { ...storage.getState().settings, mobileWorkspaceExperienceV1: 'classic' } }); });
     await h.update();
     expect(bar().props.hidden).toBe(true);
@@ -392,6 +549,7 @@ it('presents the mounted Project through native chrome, shares Action identities
 
 
 it('projects mounted Discussion phone placement to native chrome and selects through one column effect', async () => {
+    await connect();
     const effects: DiscussionMobileSurface[] = [];
     discussionChrome = { id: 'mounted-thread', surface: 'chat', select: surface => effects.push(surface) };
     route.pathname = '/discussions/stale-thread';

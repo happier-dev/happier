@@ -23,6 +23,7 @@ import { recordComputerPicturePoint } from './computerSharing.js';
 type OpenGuidance = (source: VoiceVisualGuidanceSource, options: VoiceVisualOverlayPresentation) => Promise<VoiceVisualGuidanceResult>;
 type Snapshot = Pick<VoiceVisualGuidanceRenderer, 'pictureKey' | 'mode' | 'assistantDocument' | 'personDocument'>;
 type Shown = Extract<VoiceVisualGuidanceResult, { ok: true }>;
+type PaintResult = { ok: true } | { ok: false; error: unknown };
 
 type ComputerPicturePort = Readonly<{
     primaryDisplayHeight: number;
@@ -93,6 +94,8 @@ export async function presentDesktopGuidance(
     let shown: Shown | undefined;
     let unlisten: (() => void) | undefined;
     let unlistenFocus: (() => void) | undefined;
+    let acceptPaint!: (result: PaintResult) => void;
+    const paint = new Promise<PaintResult>(resolve => { acceptPaint = resolve; });
 
     function publish(): Promise<void> {
         if (!connected) return Promise.resolve();
@@ -123,7 +126,16 @@ export async function presentDesktopGuidance(
             await publish();
             return;
         }
-        if (!shown || !picture || source.signal.aborted || !('pictureKey' in payload) || payload.pictureKey !== picture.pictureKey) return;
+        if (!picture || source.signal.aborted || !('pictureKey' in payload) || payload.pictureKey !== picture.pictureKey) return;
+        if (payload.kind === 'painted') {
+            acceptPaint({ ok: true });
+            return;
+        }
+        if (payload.kind === 'paint_failed' && 'error' in payload) {
+            acceptPaint({ ok: false, error: payload.error });
+            return;
+        }
+        if (!shown) return;
 
         if (payload.kind === 'finish' && mode) {
             await annotate(null);
@@ -172,10 +184,17 @@ export async function presentDesktopGuidance(
             return result;
         }
         shown = result;
-        void result.done.then(() => {
+        const retired = result.done.then(({ cleanupError, ...error }) => {
             picture = null;
             dispose();
+            return { ok: false as const, error, ...(cleanupError === undefined ? {} : { cleanupError }) };
         });
+        const ready = await Promise.race([paint, retired.then(() => null)]);
+        if (!ready || !picture || source.signal.aborted) return await retired;
+        if (!ready.ok) {
+            const { cleanupError } = await result.close();
+            return { ...ready, ...(cleanupError === undefined ? {} : { cleanupError }) };
+        }
         return { ok: true, done: result.done, close: result.close, annotate };
     } catch (error) {
         dispose();
@@ -210,7 +229,13 @@ export async function connectDesktopGuidancePresenter(
             painted() {
                 if (painted) return;
                 painted = true;
-                void acknowledgeDesktopGuidancePaint(invoke).catch(() => receive(null));
+                void acknowledgeDesktopGuidancePaint(invoke).then(
+                    () => send({ kind: 'painted' }),
+                    error => {
+                        send({ kind: 'paint_failed', error: error ?? { code: 'surface_unavailable' } });
+                        receive(null);
+                    },
+                );
             },
             finish: () => send({ kind: 'finish' }),
             edit: document => send({ kind: 'document', document }),

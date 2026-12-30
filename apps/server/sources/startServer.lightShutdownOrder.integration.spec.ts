@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { createWakeSubscriberConnection } from "@/testkit/wakeSubscriberConnection";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -42,13 +43,20 @@ vi.doMock("@/storage/prisma", async () => {
 });
 
 
-vi.mock("@/storage/redis/redis", () => ({
-    getRedisClient: () => ({
-        ping: async () => "PONG",
-        publish: async () => 1,
-        duplicate: () => createWakeSubscriberConnection(),
-    }),
-}));
+const redisPublish = vi.hoisted(() => vi.fn());
+const redisPing = vi.hoisted(() => vi.fn());
+const duplicateWakeConnection = vi.hoisted(() => vi.fn());
+
+vi.mock("@/storage/redis/redis", () => {
+    const client = Object.assign(new EventEmitter(), {
+        status: "ready",
+        ping: redisPing,
+        publish: redisPublish,
+        options: { retryStrategy: () => 50 },
+        duplicate: () => duplicateWakeConnection(),
+    });
+    return { getRedisClient: () => client };
+});
 
 async function withStartedServer(check: () => void | Promise<void>) {
     const { startServer } = await import("./startServer");
@@ -72,10 +80,138 @@ describe("startServer light shutdown ordering", () => {
         startServerDbMocks.dbDisconnect.mockImplementation(dbDisconnect);
         startServerDbMocks.shutdownDbPglite.mockImplementation(shutdownDbPglite);
         startServerHarness.reset();
+        redisPublish.mockReset().mockResolvedValue(1);
+        redisPing.mockReset().mockResolvedValue("PONG");
+        readDeployments.mockClear();
+        Object.assign(startServerDbMocks.module.db, { $queryRaw: async () => [] });
+        duplicateWakeConnection.mockReset().mockImplementation(createWakeSubscriberConnection);
     });
 
     afterEach(() => {
         startServerHarness.restore();
+    });
+
+    it("starts durable Voice work before Redis acknowledges the due-work subscription", async () => {
+        startServerHarness.prepareImport({
+            SERVER_ROLE: "worker",
+            HAPPIER_WORKER_ROLES: "runtime",
+            REDIS_URL: "redis://localhost:6379",
+            HAPPIER_SOCKET_ADAPTER: "redis-streams",
+            VOICE_BRIDGE_INTERNAL_PORT: undefined,
+        });
+        const acknowledgement = Promise.withResolvers<number>();
+        const subscribe = vi.fn((_channel: string) => acknowledgement.promise);
+        duplicateWakeConnection.mockReturnValueOnce(Object.assign(new EventEmitter(), {
+            status: "ready",
+            subscribe,
+            disconnect() {},
+        }));
+        const readVoiceLeases = vi.fn(async () => []);
+        Object.assign(startServerDbMocks.module.db, {
+            voiceSessionLease: { findMany: readVoiceLeases },
+            $queryRaw: async () => [{ remainingCount: 0 }],
+        });
+
+        await withStartedServer(async () => {
+            expect(subscribe).toHaveBeenCalledWith(expect.stringMatching(/#due-work$/));
+            await vi.waitFor(() => expect(readVoiceLeases).toHaveBeenCalledTimes(2));
+            acknowledgement.resolve(1);
+            await vi.waitFor(() => expect(readVoiceLeases).toHaveBeenCalledTimes(4));
+        });
+    });
+
+    it("recovers a deployment when only the admitting API restarts after losing its wake", async () => {
+        const cluster = { REDIS_URL: "redis://localhost:6379", HAPPIER_SOCKET_ADAPTER: "redis-streams" };
+        startServerHarness.prepareImport({ ...cluster, SERVER_ROLE: "worker", HAPPIER_WORKER_ROLES: "deployment" });
+        const subscriber = createWakeSubscriberConnection();
+        duplicateWakeConnection.mockReturnValueOnce(subscriber);
+
+        await withStartedServer(async () => {
+            await vi.waitFor(() => expect(readDeployments).toHaveBeenCalled());
+            await new Promise<void>(resolve => setImmediate(resolve));
+            startServerHarness.prepareImport({ ...cluster, SERVER_ROLE: "api", HAPPIER_WORKER_ROLES: undefined });
+            await withStartedServer(async () => {
+                redisPublish.mockClear().mockImplementation(async (channel: string, payload: string) => {
+                    if (channel === "happier:home-deployments:changed" && payload.includes("committed-deployment")) {
+                        throw new Error("Redis rejected PUBLISH");
+                    }
+                    return 1;
+                });
+                const { publishHomeWorkerWake } = await import("@/app/workers/homeWorkerWake");
+                publishHomeWorkerWake("deployment", "committed-deployment");
+                await vi.waitFor(() => expect(redisPublish).toHaveBeenCalledWith(
+                    "happier:home-deployments:changed", expect.stringContaining("committed-deployment")));
+            });
+            expect(redisPublish.mock.calls.filter(([channel, payload]) =>
+                String(channel).includes("home-deployments") && String(payload).includes("committed-deployment")).length)
+                .toBeGreaterThanOrEqual(2);
+            expect(readDeployments).not.toHaveBeenCalled();
+
+            startServerHarness.prepareImport({ ...cluster, SERVER_ROLE: "api", HAPPIER_WORKER_ROLES: undefined });
+            redisPublish.mockClear().mockImplementation(async (channel: string, payload: string) => {
+                if (channel === "happier:home-deployments:changed") subscriber.emit("message", channel, payload);
+                return 1;
+            });
+            await withStartedServer(async () => {
+                await vi.waitFor(() => expect(readDeployments).toHaveBeenCalledTimes(1));
+                await vi.waitFor(() => expect(redisPublish.mock.calls.map(([channel]) => channel)).toEqual(expect.arrayContaining([
+                    expect.stringMatching(/#due-work$/),
+                    "happier:hosted-preset:wake",
+                    "happier:home-deployments:changed",
+                    "happier:home-directory:changed",
+                    "happier:home-growth:changed",
+                    "happier:home-monitor:changed",
+                    "happier:home-billing-grants:changed",
+                    "happier:home-discord:bindings-changed",
+                ])));
+            });
+        });
+    });
+
+    it("reads durable deployment work even when Redis is unavailable at worker startup", async () => {
+        startServerHarness.prepareImport({
+            SERVER_ROLE: "worker",
+            HAPPIER_WORKER_ROLES: "deployment",
+            REDIS_URL: "redis://localhost:6379",
+            HAPPIER_SOCKET_ADAPTER: "redis-streams",
+        });
+        redisPing.mockRejectedValue(new Error("Redis is unavailable"));
+        const subscriber = Object.assign(new EventEmitter(), {
+            status: "connecting",
+            subscribe: vi.fn(async (_channel: string) => 1),
+            disconnect() {},
+        });
+        duplicateWakeConnection.mockReturnValueOnce(subscriber);
+
+        await withStartedServer(async () => {
+            await vi.waitFor(() => expect(readDeployments).toHaveBeenCalledTimes(1));
+            expect(subscriber.subscribe).not.toHaveBeenCalled();
+            subscriber.status = "ready";
+            subscriber.emit("ready");
+            await vi.waitFor(() => expect(readDeployments).toHaveBeenCalledTimes(2));
+        });
+    });
+
+    it("reads persisted presence once the Redis presence reader has its cursor", async () => {
+        startServerHarness.prepareImport({
+            SERVER_ROLE: "worker",
+            HAPPIER_WORKER_ROLES: "connection",
+            REDIS_URL: "redis://localhost:6379",
+            HAPPIER_SOCKET_ADAPTER: "redis-streams",
+        });
+        const { shouldConsumePresenceFromRedis } = await import("@/app/presence/presenceMode");
+        const { startPresenceRedisWorker } = await import("@/app/presence/presenceRedisQueue");
+        const cursor = Promise.withResolvers<void>();
+        vi.mocked(shouldConsumePresenceFromRedis).mockReturnValueOnce(true);
+        vi.mocked(startPresenceRedisWorker).mockReturnValueOnce({ ready: cursor.promise, stop: async () => {} });
+        const readActiveSessions = vi.fn(async () => null);
+        Object.assign(startServerDbMocks.module.db, { session: { findFirst: readActiveSessions } });
+
+        await withStartedServer(async () => {
+            expect(readActiveSessions).not.toHaveBeenCalled();
+            cursor.resolve();
+            await vi.waitFor(() => expect(readActiveSessions).toHaveBeenCalled(), { timeout: 15_000 });
+        });
     });
 
     it("disconnects Prisma before stopping pglite", async () => {

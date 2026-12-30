@@ -263,11 +263,16 @@ export function resolveHappierSpinnerPresentation(
   const motion: HappierDotSpinnerMotion = paused || reducedMotion ? 'still' : 'animate';
   // Aurora uses the theme accents only when the caller left the colour to the host: an explicit
   // colour usually means a tinted surface (a filled button) where accents would not read.
-  const ink: DotSpinnerInk = DOT_SPINNER_STYLES[styleId].ink === 'aurora' && color == null && auroraAccents
+  const usesAurora = DOT_SPINNER_STYLES[styleId].ink === 'aurora';
+  const ink: DotSpinnerInk = usesAurora && color == null && auroraAccents
     ? { aurora: auroraAccents }
     : { color: resolvedColor ?? FALLBACK_DOT_INK };
   const { speed, pause } = normalizeHappierSpinnerTiming(input.indicatorSpeed, input.indicatorPause);
-  return { kind: 'dots', accessibilityRole: 'progressbar', style, dots: { styleId, speed, pause, size, motion, ink } };
+  // With solid ink, Aurora's hue changes are invisible. Use the same mark's opacity wave.
+  const drawnStyleId = motion === 'animate' && usesAurora && 'color' in ink
+    ? (styleId === 'hAurora' ? 'hWave' : 'wave')
+    : styleId;
+  return { kind: 'dots', accessibilityRole: 'progressbar', style, dots: { styleId: drawnStyleId, speed, pause, size, motion, ink } };
 }
 
 /**

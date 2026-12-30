@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { act, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, createDeferred, createMachineFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createProviderSettingsAccountHarness, createProviderSettingsHarness,
     installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
 import { BrowserExtensionsListResultV1Schema, BrowserExtensionMutationResultV1Schema,
@@ -15,7 +15,7 @@ import { ThemeProfileArtifactHeaderSchema } from '@happier-dev/protocol/account/
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { createArtifactListHttpResponse, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
-import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { pushRuntimeFetchOverlay, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { readActionFailureDetails } from '@/dev/testkit/fixtures/actionFailureDetails';
 import { t } from '@/text';
 
@@ -36,13 +36,15 @@ const { StoreMachineScopeContext } = await import('@/components/settings/plugins
 
 afterEach(async () => { standardCleanup(); await account.reset(); rpc.reset(); });
 
-it('windows theme updates in the existing page while retaining version and review navigation', async () => {
-    const home = await account.restore({ currentAccount: true, serverIdentityId: 'srv_store_theme_updates',
-        machines: [createMachineFixture({ id: 'updates-machine', activeAt: Date.now(), metadata: {
+it.each(['none', 'only', 'sibling'] as const)('keeps theme updates visible with this computer refusal: %s', async refusal => {
+    const refused = refusal !== 'none';
+    const themeCount = refused ? 1 : 200;
+    const home = await account.restore({ currentAccount: true, serverIdentityId: `srv_store_theme_updates_${refusal}`,
+        machines: [createMachineFixture({ id: 'updates-machine', createdAt: 2, activeAt: Date.now(), metadata: {
             ...createMachineFixture().metadata!, agentInventory: { checkedAt: 1, installedAgentIds: [] },
-        } })] });
+        } }), ...(refusal === 'sibling' ? [createMachineFixture({ id: 'second-machine', createdAt: 1, activeAt: Date.now() })] : [])] });
     const scope = storage.getState().settingsScope!;
-    const rows: Extract<DecryptedArtifact, { isDecrypted: true }>[] = Array.from({ length: 200 }, (_, index) => ({
+    const rows: Extract<DecryptedArtifact, { isDecrypted: true }>[] = Array.from({ length: themeCount }, (_, index) => ({
         id: `update-theme-${index}`, sourceServerId: scope.serverId, ownerAccountId: scope.accountId, access: 'owner',
         isDecrypted: true, title: `Theme ${index}`, headerVersion: 1, bodyVersion: 1, seq: index, createdAt: 0, updatedAt: 0,
         rawHeader: ThemeProfileArtifactHeaderSchema.parse({ v: 1, kind: 'theme_profile.v1', title: `Theme ${index}`,
@@ -76,21 +78,32 @@ it('windows theme updates in the existing page while retaining version and revie
         return { body: { v: 1, actionId: 'browser.extensions.list', requestId: envelope.requestId,
             execution: { ok: true, result: { status: 'ready', entries: [] } } } };
     } });
-    let checks = 0;
+    const checks: Array<{ machineId: string; kind: unknown }> = [];
     account.home.answer(home.serverId, '/v1/actions/registries.updates.check', { select: body => {
-        checks++;
         const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
+        if (envelope.target?.kind !== 'machine') throw new Error('Expected a Machine update carrier');
+        const { machineId } = envelope.target;
+        const { kind } = envelope.input as { kind?: string };
+        checks.push({ machineId, kind });
+        const machineRefused = refusal === 'only' || (refusal === 'sibling' && machineId === 'second-machine' && kind === 'browserExtension');
         return { body: { v: 1, actionId: 'registries.updates.check', requestId: envelope.requestId,
-            execution: { ok: true, result: { checkedAt: 10, results: [] } } } };
+            execution: machineRefused
+                ? { ok: false, errorCode: 'machine_unavailable', error: 'Computer refused the check' }
+                : { ok: true, result: { checkedAt: 10, results: [] } } } };
     } });
     const screen = await renderScreen(<ModalProvider><PluginSurfaceFocusEligibilityProvider active>
         <StoreMachineScopeContext.Provider value={null}><StoreUpdatesScreen /></StoreMachineScopeContext.Provider>
     </PluginSurfaceFocusEligibilityProvider></ModalProvider>);
     await vi.waitFor(() => expect(screen.findAll(node => Array.isArray(node.props.families))[0]?.props.families
-        .find((family: { kind: string }) => family.kind === 'theme')?.result.rows).toHaveLength(200));
+        .find((family: { kind: string }) => family.kind === 'theme')?.result.rows).toHaveLength(themeCount));
     await vi.waitFor(() => expect(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(false));
     await screen.pressByTestIdAsync('store.updates.checkNow');
-    await vi.waitFor(() => expect(checks).toBe(1));
+    if (refusal === 'sibling') {
+        await vi.waitFor(() => expect(checks).toContainEqual({ machineId: 'second-machine', kind: 'browserExtension' }));
+        expect(checks[0]).toEqual({ machineId: 'updates-machine', kind: undefined });
+    } else {
+        await vi.waitFor(() => expect(checks).toHaveLength(1));
+    }
     await vi.waitFor(() => expect(screen.tree.findAllByType(StoreUpdateRow).length, JSON.stringify({
         themeRows: screen.findAll(node => Array.isArray(node.props.families))[0]?.props.families
             .find((family: { kind: string }) => family.kind === 'theme')?.result.rows.length,
@@ -101,7 +114,19 @@ it('windows theme updates in the existing page while retaining version and revie
     }));
     const mounted = screen.tree.findAllByType(StoreUpdateRow);
     console.info('[theme-window-cost] Store updates', { source: rows.length, mounted: mounted.length });
-    expect(mounted.length).toBeLessThan(200);
+    if (refused) {
+        expect(mounted).toHaveLength(1);
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        await vi.waitFor(() => {
+            const notices = screen.tree.findAllByType(SurfaceStateCard).filter(card => card.props.testID === 'store.updates.checkFailed');
+            expect(notices[0]?.props.diagnosticCode).toBe(
+                refusal === 'sibling' ? 'second-machine · browserExtension · machine_unavailable' : 'machine_unavailable',
+            );
+            expect(notices).toHaveLength(1);
+        });
+    } else {
+        expect(mounted.length).toBeLessThan(themeCount);
+    }
     expect(mounted[0]!.findAll(node => typeof node.props.description === 'string'
         && node.props.description.includes('1.0.0 → 2.0.0')).length).toBeGreaterThan(0);
     const { router } = await import('expo-router');
@@ -114,7 +139,7 @@ it('windows theme updates in the existing page while retaining version and revie
     await screen.unmount();
 });
 
-it('shows a copied item’s typed source refusal on the Updates warning', async () => {
+it('waits for the Home copy inventory and recovers it before checking a copied item', async () => {
     const home = await account.restore({ currentAccount: true, serverIdentityId: 'srv_store_copy_failure',
         machines: [createMachineFixture({ id: 'updates-machine', activeAt: Date.now() })] });
     const scope = storage.getState().settingsScope!;
@@ -128,23 +153,45 @@ it('shows a copied item’s typed source refusal on the Updates warning', async 
         body: JSON.stringify({ v: 1, markdown: 'Review the release.', createdAtMs: 1, updatedAtMs: 1 }),
     }, scope.accountId);
     account.home.artifacts(home.serverId).replaceStoredRow(row);
-    account.home.answer(home.serverId, 'GET /v1/artifacts', { select: async (_input, request) => ({ body:
-        await createArtifactListHttpResponse(new URL(request.url), [row]).json(),
-    }) });
+    const stalled = createDeferred<void>();
+    let copyReads = 0;
+    let recovered = false;
+    account.home.answer(home.serverId, 'GET /v1/artifacts', { select: async (_input, request) => {
+        const url = new URL(request.url);
+        if (url.searchParams.get('kind') === 'prompt_doc.v2' || url.searchParams.get('kinds')?.includes('prompt_doc.v2')) {
+            copyReads += 1;
+            await stalled.promise;
+            if (!recovered) return { status: 503, body: { error: 'unavailable' } };
+        }
+        return { body: await createArtifactListHttpResponse(url, [row]).json() };
+    } });
     // A Home that cannot read its source catalog yields an Action-level typed refusal.
     account.home.answer(home.serverId, 'GET /v1/account/entity-rows/prompt-library/registry-sources',
         { body: { status: 'unavailable' } });
     const screen = await renderScreen(<ModalProvider><PluginSurfaceFocusEligibilityProvider active>
         <StoreMachineScopeContext.Provider value={null}><StoreUpdatesScreen /></StoreMachineScopeContext.Provider>
     </PluginSurfaceFocusEligibilityProvider></ModalProvider>);
-    await vi.waitFor(() => {
-        expect(storage.getState().artifacts[row.id]).toBeDefined();
-        expect(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(false);
-    });
-    await screen.pressByTestIdAsync('store.updates.checkNow');
-    await vi.waitFor(() => expect(screen.findByTestId('store.updates.checkFailed')).not.toBeNull());
-    expect(screen.getTextContent()).toContain(`${source.sourceId} · ${t('promptLibrary.registriesStatus.invalidSource')}`);
-    await screen.unmount();
+    try {
+        await vi.waitFor(() => expect(copyReads).toBeGreaterThan(0));
+        expect.soft(screen.findByTestId('store.updates.loading')).not.toBeNull();
+        expect.soft(screen.findByTestId('store.updates.noSources')).toBeNull();
+        expect.soft(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(true);
+        await act(async () => { stalled.resolve(); });
+        await vi.waitFor(() => expect(screen.findByTestId('store.updates.checkFailed.retry')).not.toBeNull());
+        expect(screen.findByTestId('store.updates.noSources')).toBeNull();
+        recovered = true;
+        await screen.pressByTestIdAsync('store.updates.checkFailed.retry');
+        await vi.waitFor(() => {
+            expect(storage.getState().artifacts[row.id]).toBeDefined();
+            expect(screen.findByTestId('store.updates.checkFailed')).toBeNull();
+            expect(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(false);
+        });
+        await screen.pressByTestIdAsync('store.updates.checkNow');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(`${source.sourceId} · ${t('promptLibrary.registriesStatus.invalidSource')}`));
+    } finally {
+        stalled.resolve();
+        await screen.unmount();
+    }
 });
 
 async function renderExtensionUpdate(partial = false, selectedMachine = false) {
@@ -175,17 +222,29 @@ async function renderExtensionUpdate(partial = false, selectedMachine = false) {
         return { body: { v: 1, actionId: 'browser.extensions.list', requestId: envelope.requestId,
             execution: { ok: true, result: inventory } } };
     } });
+    if (selectedMachine) {
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { publishStoreUpdatesCount } = await import('./storeUpdatesSummary');
+        publishStoreUpdatesCount(captureActiveServerAccountScopeLifetime()!, 3);
+    }
+    const { storeMachineRouteParams } = await import('@/components/settings/plugins/model/pluginsSurfaceRoutes');
+    const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+    const { machine: machineParam } = storeMachineRouteParams({ serverId: 'srv_store_updates', machineId });
+    if (machineParam === undefined) throw new Error('Expected the selected machine route parameter');
+    const navigation = { push: vi.fn(), pushRetainingCurrent: vi.fn(), replace: vi.fn(), back: vi.fn(), setParams: vi.fn() };
     const screen = await renderScreen(<ModalProvider><PluginSurfaceFocusEligibilityProvider active>
-        <StoreMachineScopeContext.Provider value={selectedMachine ? { serverId: 'srv_store_updates', machineId } : undefined}>
+        {selectedMachine ? <DestinationInstanceHost tabId="updates" pathname="/plugins"
+            ref={{ kind: 'plugins', params: { view: 'updates', machine: machineParam } }}
+            focused visible navigation={navigation}>
             <StoreUpdatesScreen />
-        </StoreMachineScopeContext.Provider>
+        </DestinationInstanceHost> : <StoreUpdatesScreen />}
     </PluginSurfaceFocusEligibilityProvider></ModalProvider>);
     const rowId = `store.updates.row.${serverAccountScopedResourceKey(storage.getState().settingsScope!, 'browserExtension', machineId, 'work', extensionId)}`;
     await vi.waitFor(() => expect(screen.findHostByTestId(partial ? 'store.updates.coverage.partial' : rowId)).not.toBeNull());
     return { screen, rowId, scope, machineId, extensionId, inventory, extension, inventoryTargets };
 }
 
-it('checks only the selected Store Machine and shows its current installed extension', async () => {
+it('checks only the linked Store Machine and preserves the Home badge', async () => {
     const { screen, rowId, scope, machineId, extensionId, inventory, inventoryTargets } = await renderExtensionUpdate(false, true);
     const targets: string[] = [];
     account.home.answer(scope.serverId, '/v1/actions/registries.updates.check', { select: body => {
@@ -203,6 +262,9 @@ it('checks only the selected Store Machine and shows its current installed exten
     expect([...new Set(inventoryTargets)]).toEqual([machineId]);
     await vi.waitFor(() => expect(screen.findHostByTestId(`${rowId}.review`)).toBeNull());
     expect(screen.findHostByTestId(rowId)).not.toBeNull();
+    const { useStoreUpdatesCount } = await import('./storeUpdatesSummary');
+    const badge = await renderHook(() => useStoreUpdatesCount(storage.getState().settingsScope));
+    expect(badge.getCurrent()).toBe(3);
 });
 
 it.each([false, true])('checks Account updates past a remembered computer (online: %s)', async online => {
@@ -216,7 +278,6 @@ it.each([false, true])('checks Account updates past a remembered computer (onlin
     const settingsScope = storage.getState().settingsScope;
     if (!settingsScope) throw new Error('Expected the mounted Account settings scope');
     const { useStoreActionTarget } = await import('@/components/settings/plugins/model/useStoreMachineScope');
-    const { renderHook } = await import('@/dev/testkit');
     writeMachineAdministrationTargetPreferenceToDevice(settingsScope, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.plugins,
         { serverIdentityId: settingsScope.serverId, machineId: 'remembered' });
     const target = await renderHook(() => useStoreActionTarget(undefined, true, settingsScope));
@@ -271,6 +332,250 @@ it("opens a plugin's update on the Machine it was found on, not the one the surf
     expect(screen.getTextContent()).toContain(`Desk computer · 3.0.0 · ${t('capabilities.store.updates.ready')}`);
     await screen.pressByTestIdAsync('update.review');
     expect(readStoreMachineRoute(go.mock.calls[0]![0].params)).toEqual({ serverId: 'srv_updates', machineId: 'studio' });
+});
+
+it('checks only the selected Project and keeps the last Home count in the badge', async () => {
+    const machineId = 'project-app-machine';
+    const serverId = 'srv_project_updates';
+    const projects = ['alpha', 'beta'].map(projectKey => ({ serverId, projectKey }));
+    const { createPlainProjectAccountRowListFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+    const { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
+    const completeCensus = createDeferred<void>();
+    const home = await account.restore({ currentAccount: true, serverIdentityId: serverId,
+        httpAnswers: { ['POST ' + PROJECT_ACCOUNT_ROWS_ROUTE_V1 + '/list']: { select: async () => {
+            await completeCensus.promise;
+            return { body: createPlainProjectAccountRowListFixture({
+                workspaceRefs: projects.map(({ projectKey, serverId }) => ({
+                    id: 'workspace-' + projectKey, serverId, projectKey, machineId, label: projectKey,
+                    rootPath: '/' + projectKey, createdAtMs: 1, source: { sourceId: projectKey + '-source', revision: 1 },
+                })),
+            }) };
+        } } },
+        machines: [machineId, 'second-project-machine'].map(id => createMachineFixture({
+            id, activeAt: Date.now(), metadata: {
+                ...createMachineFixture().metadata!, agentInventory: { checkedAt: 1, installedAgentIds: [] },
+            },
+        })) });
+    const scope = storage.getState().settingsScope!;
+    const { sync } = await import('@/sync/sync');
+    const { SelectionListFilterChip } = await import('@/components/ui/selectionList');
+    const { router } = await import('expo-router');
+    const { storeProjectRouteParams } = await import('@/components/settings/plugins/model/pluginsSurfaceRoutes');
+    const { ACP_CATALOG_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/acp/catalog/catalogRowsV1');
+    const { MCP_SERVER_CATALOG_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/mcp/servers/serverRowsV1');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { replacePluginAccountAvailabilityProjection, clearPluginAccountAvailabilityProjection } =
+        await import('@/sync/domains/plugins/availability/projection');
+    const { useStoreUpdatesCount } = await import('./storeUpdatesSummary');
+    function Badge() {
+        const count = useStoreUpdatesCount(scope);
+        return <React.Fragment>{count === null ? null : <BadgeValue count={count} />}</React.Fragment>;
+    }
+    function BadgeValue(_props: { count: number }) { return null; }
+
+    const context = await captureLazyActionAccountContext(scope.serverId);
+    const environments = projects.map(({ projectKey }) => createDeploymentEnvironmentHeaderV1({
+        id: projectKey, contentArtifactId: projectKey + '-label', projectSourceId: projectKey + '-source',
+        serverId: scope.serverId, controllerMachineId: machineId, buildMachineId: machineId,
+        owner: { kind: 'account', accountId: scope.accountId },
+    }));
+    const appListDemands: (string | null)[] = [];
+    let unrelatedFailures = true;
+    account.home.answer(home.serverId, '/v1/deployments/environments', { select: (_input, request) => {
+        const source = new URL(request.url).searchParams.get('projectSourceId');
+        appListDemands.push(source);
+        if (unrelatedFailures && source === 'beta-source') return { status: 503, body: { error: 'unavailable' } };
+        return { body: { ok: true, items: environments.filter(environment => !source || environment.projectSourceId === source),
+            runtimeTargetLinks: [], nextCursor: null, coverage: 'complete' } };
+    } });
+    const inventoryTargets: string[] = [];
+    account.home.answer(home.serverId, '/v1/actions/browser.extensions.list', { select: body => {
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
+        if (envelope.target?.kind === 'machine') inventoryTargets.push(envelope.target.machineId);
+        return { body: { v: 1, actionId: 'browser.extensions.list', requestId: envelope.requestId,
+            execution: { ok: true, result: { status: 'ready', entries: [] } } } };
+    } });
+    account.home.answer(home.serverId, `GET ${ACP_CATALOG_ROWS_ROUTE_V1}`, {
+        body: { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, definitions: [] } } },
+    });
+    account.home.answer(home.serverId, `GET ${MCP_SERVER_CATALOG_ROWS_ROUTE_V1}`, {
+        body: { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, servers: [], bindings: [] } } },
+    });
+    const upstream = { state: 'update_available', latest: { kind: 'version', version: '2.0.0' } };
+    const unreachable = { state: 'unchecked', reason: { state: 'unreachable' } };
+    const appCheckDemands: string[][] = [];
+    account.home.answer(home.serverId, '/v1/actions/registries.updates.check', { select: body => {
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
+        const { REGISTRY_ACTION_INPUT_SCHEMAS_V1 } = registryActions;
+        const input = REGISTRY_ACTION_INPUT_SCHEMAS_V1['registries.updates.check'].parse(envelope.input);
+        if ('environments' in input) appCheckDemands.push(input.environments.map(({ environmentId }) => environmentId));
+        const results = 'environments' in input ? input.environments.map(({ environmentId }) => ({
+            kind: 'app', key: environmentId, upstream: environmentId === 'alpha' ? { state: 'current' }
+                : unrelatedFailures ? unreachable : upstream,
+            ...(environmentId === 'beta' && unrelatedFailures ? { sourceTitle: 'Beta App source' } : {}),
+        })) : unrelatedFailures && !('keys' in input && input.keys)
+            ? [{ kind: 'mcpServer', key: 'unrelated-mcp', upstream: unreachable, sourceTitle: 'Other MCP source' }] : [];
+        return { body: { v: 1, actionId: 'registries.updates.check', requestId: envelope.requestId,
+            execution: { ok: true, result: { checkedAt: 10, results } } } };
+    } });
+    const registryActions = await import('@happier-dev/protocol/registries');
+    const { deriveMarketplaceSourceId } = await import('@happier-dev/protocol/marketplace');
+    const copySourceUrl = 'https://copy-catalog.test/catalog.json';
+    const copySourceId = deriveMarketplaceSourceId(copySourceUrl);
+    let copySourceReads = 0;
+    let copySource: 'offered' | 'removed' | 'unreachable' = 'offered';
+    const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources',
+        value: { v: 2, sources: [{ id: copySourceId, title: 'Copy catalog', url: copySourceUrl, format: 'happier-catalog',
+            kinds: ['prompt'], enabled: true, addedAt: 1 }], disabledSourceIds: [] } }] });
+    for (const path of ['/v1/account/entity-rows/prompt-library', '/v1/account/entity-rows/prompt-library/registry-sources']) {
+        account.home.answer(home.serverId, 'GET ' + path, { select: async () => ({ body: await (await catalog.handle(path))!.json() }) });
+    }
+    const disposeFetch = pushRuntimeFetchOverlay(next => async (input, init) => {
+        const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+        if (url.href === copySourceUrl) {
+            copySourceReads++;
+            if (copySource === 'unreachable') return new Response('unavailable', { status: 503 });
+            return Response.json({ v: 1, kind: 'happier-catalog', items: copySource === 'removed' ? [] : [{ summary: {
+                sourceId: copySourceId, kind: 'prompt', itemId: 'sample', version: '2', title: 'Copied prompt',
+            } }] });
+        }
+        if (url.origin === 'https://open-vsx.org') return Response.json({ namespace: 'sample',
+            name: 'project-palette', version: '2.0.0', displayName: 'Palette',
+            files: { manifest: 'https://open-vsx.org/manifest.json', download: 'https://open-vsx.org/package.vsix',
+                sha256: 'https://open-vsx.org/package.sha256' } });
+        return next(input, init);
+    });
+    const theme = createPlainArtifactHttpFixture({
+        id: 'project-update-account-theme', isDecrypted: true, title: 'Account Theme', sourceServerId: scope.serverId,
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        rawHeader: ThemeProfileArtifactHeaderSchema.parse({ v: 1, kind: 'theme_profile.v1', title: 'Account Theme',
+            mode: 'dark', themeSource: { kind: 'store', contributionId: 'dark', provenance: { sourceId: 'builtin:open-vsx',
+                itemId: 'sample/project-palette', sourceUrl: 'https://open-vsx.org/api', format: 'open-vsx',
+                importedAt: 1, ref: { kind: 'version', version: '1.0.0' } } },
+            compatibility: { status: 'supported', unsupportedPaths: [] }, palette: { overrides: {}, radius: 'soft' } }),
+    }, scope.accountId);
+    const copy = createPlainArtifactHttpFixture({
+        id: 'project-updates-copied-prompt', isDecrypted: true, title: 'Copied prompt', sourceServerId: scope.serverId,
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        rawHeader: { v: 1, kind: 'prompt_doc.v2', title: 'Copied prompt', storeCopy: { lineage: {
+            source: { sourceId: copySourceId, itemId: 'sample', version: '1' }, baseContentHash: 'a'.repeat(64),
+        } } },
+        body: JSON.stringify({ v: 1, markdown: 'Review the release.', createdAtMs: 1, updatedAtMs: 1 }),
+    }, scope.accountId);
+    for (const artifact of [theme, copy]) account.home.artifacts(home.serverId).replaceStoredRow(artifact);
+    account.home.answer(home.serverId, 'GET /v1/artifacts', { select: async (_input, request) => ({ body:
+        await createArtifactListHttpResponse(new URL(request.url), [theme, copy]).json(),
+    }) });
+    const pick = (index: number | null) => act(async () => router.setParams(storeProjectRouteParams(index === null ? null : projects[index]!)));
+    try {
+        replacePluginAccountAvailabilityProjection({ scope: context.accountLifetime.scope, snapshot: { availabilityCursor: 1,
+            intentReads: [], materializations: [], snapshots: [], inventoryComplete: true } });
+        for (const environment of environments) {
+            await context.createArtifactDocument({ artifactId: environment.contentArtifactId,
+                header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: environment.id },
+                body: JSON.stringify(createDeploymentEnvironmentDetailV1({ environment }).content) });
+        }
+        await pick(0);
+        const screen = await renderScreen(<ModalProvider><PluginSurfaceFocusEligibilityProvider active>
+            <StoreMachineScopeContext.Provider value={null}><StoreUpdatesScreen /><Badge /></StoreMachineScopeContext.Provider>
+        </PluginSurfaceFocusEligibilityProvider></ModalProvider>);
+        const updateNames = () => screen.tree.findAllByType(StoreUpdateRow).map(node => {
+            const row = node.props.entry.row;
+            return row.kind === 'app' ? row.native.environment.id : row.kind;
+        }).sort();
+        const families = () => screen.findAll(node => Array.isArray(node.props.families))[0]?.props.families;
+        const familyRows = (kind: string) => families()?.find((family: { kind: string }) => family.kind === kind)?.result.rows;
+        const badgeCount = () => screen.tree.findAllByType(BadgeValue)[0]?.props.count;
+        expect(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(true);
+        expect.soft(inventoryTargets).toEqual([]);
+        await act(async () => {
+            completeCensus.resolve();
+            expect(await sync.refreshProjectAccountRows(undefined, { fresh: true })).toEqual({ status: 'ready' });
+        });
+        expect(screen.tree.findByType(SelectionListFilterChip).props.filter.valueLabel).toBe('alpha');
+        await vi.waitFor(() => {
+            expect(familyRows('app')).toHaveLength(1);
+            expect(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(false);
+        });
+        await screen.pressByTestIdAsync('store.updates.checkNow');
+        await vi.waitFor(() => expect(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(false));
+        expect.soft(inventoryTargets).toEqual([]);
+        expect.soft(screen.findByTestId('store.updates.upToDate') !== null).toBe(true);
+        expect.soft(screen.findByTestId('store.updates.checkFailed') === null).toBe(true);
+        expect.soft([...new Set(appListDemands)]).toEqual(['alpha-source']);
+        expect.soft(appCheckDemands).toEqual([['alpha']]);
+        expect.soft(copySourceReads).toBe(0);
+        expect.soft(badgeCount()).toBeUndefined();
+
+        inventoryTargets.length = 0;
+        await pick(null);
+        await vi.waitFor(() => {
+            expect(familyRows('app')).toHaveLength(2);
+            expect(familyRows('theme')).toHaveLength(1);
+            expect(storage.getState().artifacts[copy.id]).toBeDefined();
+            expect(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(false);
+        });
+        await vi.waitFor(() => expect([...inventoryTargets].sort()).toEqual([machineId, 'second-project-machine']));
+        await screen.pressByTestIdAsync('store.updates.checkNow');
+        await vi.waitFor(() => {
+            const text = screen.getTextContent();
+            expect(text).toContain('Beta App source');
+            expect(text).toContain('Other MCP source');
+        });
+        expect(appCheckDemands.at(-1)).toEqual(['alpha', 'beta']);
+        unrelatedFailures = false;
+        await screen.pressByTestIdAsync('store.updates.checkNow');
+        await vi.waitFor(() => expect(updateNames()).toEqual(['beta', 'theme']));
+        await vi.waitFor(() => expect(screen.findByTestId('store.updates.section.copies')).not.toBeNull());
+        const expectBadge = () => expect(badgeCount()).toBe(3);
+        await vi.waitFor(expectBadge);
+        await pick(0);
+        expect(screen.tree.findByType(SelectionListFilterChip).props.filter.valueLabel).toBe('alpha');
+        await vi.waitFor(() => expect(updateNames()).toEqual([]));
+        expect.soft(screen.findByTestId('store.updates.section.copies') === null).toBe(true);
+        await screen.pressByTestIdAsync('store.updates.checkNow');
+        await vi.waitFor(expectBadge);
+        await pick(1);
+        await vi.waitFor(() => expect(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('store.updates.checkNow');
+        await vi.waitFor(() => expect(updateNames()).toEqual(['beta']));
+        expectBadge();
+        await pick(null);
+        await vi.waitFor(() => expect(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('store.updates.checkNow');
+        await vi.waitFor(() => expect(updateNames()).toEqual(['beta', 'theme']));
+
+        const copyRow = `store.updates.copy.${copy.id}`;
+        const checkAgain = async () => {
+            await vi.waitFor(() => expect(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(false));
+            await screen.pressByTestIdAsync('store.updates.checkNow');
+            await vi.waitFor(() => expect(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(false));
+        };
+        // Its source no longer has it: the copy stays on the page and in the count, without a newer version, and opens.
+        copySource = 'removed';
+        await checkAgain();
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('capabilities.status.removed')));
+        expect(screen.findByTestId(copyRow)).not.toBeNull();
+        expect(screen.getTextContent()).not.toContain('1 → 2');
+        await vi.waitFor(expectBadge);
+        expect(screen.findByTestId('store.updates.checkFailed')).toBeNull();
+        await screen.pressByTestIdAsync(`${copyRow}.review`);
+        expect(router.push).toHaveBeenLastCalledWith(`/settings/prompts/docs/${copy.id}?serverId=${encodeURIComponent(scope.serverId)}`);
+        // An outage is not a removal.
+        copySource = 'unreachable';
+        await checkAgain();
+        await vi.waitFor(() => expect(screen.findByTestId('store.updates.checkFailed')).not.toBeNull());
+        expect(screen.findByTestId(copyRow)).toBeNull();
+        copySource = 'offered';
+        await checkAgain();
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('1 → 2'));
+        await screen.unmount();
+    } finally {
+        completeCensus.resolve();
+        await pick(null);
+        disposeFetch();
+        clearPluginAccountAvailabilityProjection();
+    }
 });
 
 it('keeps Check now available and pages through Apps with no update rows', async () => {
@@ -410,11 +715,9 @@ it.each([true, false])('dispatches the selected version through real Action admi
     await act(async () => screen.pressByTestId(accepted ? 'store.browserExtension.review.confirm' : 'store.browserExtension.review.cancel'));
     if (accepted) {
         await vi.waitFor(() => expect(requests).toHaveLength(2));
-        expect(requests[1]).toMatchObject({ expectedVersion: '2.0', reviewedPermissions: review });
-        await vi.waitFor(() => expect(screen.findHostByTestId('web-modal-confirm')).not.toBeNull());
-        await act(async () => screen.pressByTestId('web-modal-confirm'));
+        expect(requests[1]).toMatchObject({ expectedVersion: '2.0', reviewedPermissions: review, restartConfirmed: true });
         await vi.waitFor(() => expect(screen.findHostByTestId(rowId)).toBeNull());
-        expect(requests[2]).toMatchObject({ expectedVersion: '2.0', reviewedPermissions: review, restartConfirmed: true });
+        expect(screen.findHostByTestId('web-modal-confirm')).toBeNull();
     } else {
         expect(requests).toHaveLength(1);
         expect(screen.findHostByTestId(rowId)).not.toBeNull();

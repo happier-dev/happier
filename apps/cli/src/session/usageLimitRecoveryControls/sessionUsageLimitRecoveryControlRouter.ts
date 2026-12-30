@@ -19,8 +19,8 @@ import type {
   ResolveSessionUsageLimitRecoveryControlAdapter,
   SessionUsageLimitRecoveryControlAdapterParams,
 } from './sessionUsageLimitRecoveryControlTypes';
-import { buildUsageLimitIssueFingerprint, isSessionUsageLimitRecoveryForIssue } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
-import { admitNativeUsageLimitResetCreditIssue, readLatestUsageLimitFailureIssue } from './readLatestUsageLimitFailureIssue';
+import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { admitNativeUsageLimitResetCreditIssue, readLatestUsageLimitFailureIssue, readUsageLimitWaitIssueMismatch } from './readLatestUsageLimitFailureIssue';
 import { buildRecoveryIntentFromLatestUsageLimitIssue, buildRecoveryIntentFromUsageLimitIssue } from './buildUsageLimitRecoveryIntent';
 export { buildRecoveryIntentFromLatestUsageLimitIssue, buildRecoveryIntentFromUsageLimitIssue } from './buildUsageLimitRecoveryIntent';
 import {
@@ -38,7 +38,7 @@ import { hasSameUsageLimitRecoveryIdentity } from './mergeUsageLimitRecoveryInte
 import { createBackoffSessionUsageLimitRecoveryControlAdapter } from './createBackoffSessionUsageLimitRecoveryControlAdapter';
 import { readTeamCredentialLimitReadiness } from './readTeamCredentialLimitReadiness';
 import type { UsageLimitContinuationResult } from '@/daemon/connectedServices/continuation/continueSessionAfterUsageLimitReset';
-import { isTemporaryThrottleRecoveryFingerprint, readRuntimeAuthUsageLimitRecoveryAttemptId, routeRuntimeAuthUsageLimitRecoveryCheckNow, type CancelTemporaryThrottleRecovery, type CheckRuntimeAuthUsageLimitRecovery } from './runtimeAuthUsageLimitRecoveryControl';
+import { isTemporaryThrottleRecoveryFingerprint, readRuntimeAuthUsageLimitRecoveryAttemptId, readUsageLimitWaitCancellationAddress, routeRuntimeAuthUsageLimitRecoveryCheckNow, type CancelTemporaryThrottleRecovery, type CheckRuntimeAuthUsageLimitRecovery } from './runtimeAuthUsageLimitRecoveryControl';
 
 type RouteSessionUsageLimitRecoveryControlParams = Readonly<{
   token: string;
@@ -151,7 +151,7 @@ function resolveSessionMachineHomeDir(
   return readString(metadata.homeDir) ?? resolveRawSessionString(rawSession, 'homeDir');
 }
 
-function shouldFallbackFromLiveSessionUsageLimitRpc(result: unknown): boolean {
+export function shouldFallbackFromLiveSessionUsageLimitRpc(result: unknown): boolean {
   if (!result || typeof result !== 'object' || Array.isArray(result)) return false;
   const raw = result as Record<string, unknown>;
   const errorCode = typeof raw.errorCode === 'string' ? raw.errorCode : '';
@@ -214,6 +214,7 @@ function readUsageLimitRecoveryMetadataValue(metadata: Record<string, unknown>):
 async function applyAdapterMetadataResult(
   params: RouteSessionUsageLimitRecoveryControlParams,
   result: unknown,
+  retainPredecessor = false,
 ): Promise<unknown> {
   const nextMetadata = readMetadataResult(result);
   const usageLimitRecovery = nextMetadata ? readUsageLimitRecoveryMetadataValue(nextMetadata) : null;
@@ -222,7 +223,7 @@ async function applyAdapterMetadataResult(
     currentMetadata as SessionMetadata,
     'runtime.usageLimitRecovery',
     usageLimitRecovery,
-  ) as Record<string, unknown>);
+  ) as Record<string, unknown>, 'converge', retainPredecessor);
   return { ...(result as Record<string, unknown>), metadata };
 }
 
@@ -312,6 +313,7 @@ async function applyUsageLimitRecoveryMetadata(
   params: RouteSessionUsageLimitRecoveryControlParams,
   updater: (metadata: Record<string, unknown>) => Record<string, unknown>,
   mode: 'converge' | 'rearm' | 'explicit_rearm' | 'cancel' = 'converge',
+  retainPredecessor = false,
 ): Promise<Record<string, unknown> | null> {
   if (!params.credentials) return null;
   const currentMetadata = params.metadata ?? {};
@@ -322,6 +324,7 @@ async function applyUsageLimitRecoveryMetadata(
     currentMetadata,
     nextMetadata,
     mode,
+    retainPredecessor,
     stageUsageLimitRecoveryMutation: params.stageUsageLimitRecoveryMutation,
   });
 }
@@ -329,7 +332,7 @@ async function applyUsageLimitRecoveryMetadata(
 async function ensureLocalInactiveControlContext(
   params: RouteSessionUsageLimitRecoveryControlParams,
 ): Promise<Readonly<
-  | { ok: true; metadata: Record<string, unknown>; sessionMachineId: string }
+  | { ok: true; metadata: Record<string, unknown>; sessionMachineId: string; currentMachineId: string }
   | { ok: false; result: ReturnType<typeof normalizeUsageLimitRecoveryOperationResult> }
 >> {
   const metadata = params.metadata;
@@ -372,7 +375,7 @@ async function ensureLocalInactiveControlContext(
     };
   }
 
-  return { ok: true, metadata, sessionMachineId };
+  return { ok: true, metadata, sessionMachineId, currentMachineId };
 }
 
 export async function routeSessionUsageLimitRecoveryWaitResumeEnable(
@@ -384,10 +387,8 @@ export async function routeSessionUsageLimitRecoveryWaitResumeEnable(
     const context = await ensureLocalInactiveControlContext(params);
     if (!context.ok) return context.result;
     // A card left open since an earlier limit must not start the wait of a later one.
-    const pressed = params.request.issueFingerprint;
-    if (pressed && !isSessionUsageLimitRecoveryForIssue(currentIssue, { issueFingerprint: pressed })) {
-      return stableError('session_usage_limit_recovery_control_issue_mismatch', params.sessionId);
-    }
+    const mismatch = readUsageLimitWaitIssueMismatch(currentIssue, params.request.issueFingerprint);
+    if (mismatch) return stableError(mismatch.errorCode, params.sessionId);
     return await routeRuntimeAuthUsageLimitRecoveryCheckNow({
       sessionId: params.sessionId, metadata: context.metadata, currentIssue, waitAgain: true,
       resumePromptMode: params.request.resumePromptMode,
@@ -410,6 +411,8 @@ export async function routeSessionUsageLimitRecoveryWaitResumeEnable(
   const context = await ensureLocalInactiveControlContext(params);
   if (!context.ok) return context.result;
 
+  const mismatch = readUsageLimitWaitIssueMismatch(currentIssue, params.request.issueFingerprint);
+  if (mismatch) return stableError(mismatch.errorCode, params.sessionId);
   const nextIntent = await buildEnabledRecoveryIntent(params, context.metadata);
   if (!nextIntent) return stableError('session_usage_limit_recovery_control_inactive', params.sessionId);
 
@@ -428,14 +431,18 @@ export async function routeSessionUsageLimitRecoveryWaitResumeEnable(
 export async function routeSessionUsageLimitRecoveryWaitResumeCancel(
   params: RouteSessionUsageLimitRecoveryWaitResumeCancelParams,
 ): Promise<unknown> {
-  const { issueFingerprint, armedAtMs } = params.request;
-  if (isTemporaryThrottleRecoveryFingerprint(issueFingerprint)) {
+  const request = readUsageLimitWaitCancellationAddress(params.request);
+  if (!request) {
+    return stableError('session_usage_limit_recovery_control_attempt_identity_required', params.sessionId);
+  }
+  const existing = parseRecoveryIntent(params.metadata ?? {});
+  const temporaryIssue = isRetryableTemporaryThrottleIssue(params.rawSession);
+  if (isTemporaryThrottleRecoveryFingerprint(request.issueFingerprint)
+    || (request.issueFingerprint === undefined
+      && (temporaryIssue || isTemporaryThrottleRecoveryFingerprint(existing?.issueFingerprint)))) {
     const context = await ensureLocalInactiveControlContext(params);
     if (!context.ok) return context.result;
-    if (typeof armedAtMs !== 'number') {
-      return stableError('session_usage_limit_recovery_control_attempt_identity_required', params.sessionId);
-    }
-    const outcome = await params.cancelTemporaryThrottleRecovery?.({ sessionId: params.sessionId, issueFingerprint, armedAtMs });
+    const outcome = await params.cancelTemporaryThrottleRecovery?.(request);
     if (outcome === 'cancelled') {
       return buildUsageLimitRecoveryOperationSuccess({ sessionId: params.sessionId, status: 'cancelled' });
     }
@@ -446,7 +453,6 @@ export async function routeSessionUsageLimitRecoveryWaitResumeCancel(
       errorCode: 'session_usage_limit_recovery_control_inactive' });
   }
 
-  const existing = parseRecoveryIntent(params.metadata ?? {});
   if (params.rawSession.active === true && !existing?.runtimeAuthRecoveryAttemptId) {
     const liveResult = normalizeUsageLimitRecoveryOperationResult(await params.callLiveSessionRpc(), {
       sessionId: params.sessionId,
@@ -458,29 +464,19 @@ export async function routeSessionUsageLimitRecoveryWaitResumeCancel(
   const context = await ensureLocalInactiveControlContext(params);
   if (!context.ok) return context.result;
 
-  if (isRetryableTemporaryThrottleIssue(params.rawSession)) {
+  if (temporaryIssue) {
     return stableError('session_usage_limit_recovery_control_issue_mismatch', params.sessionId);
   }
 
-  const requestedFingerprint = params.request.issueFingerprint;
-  const requestedArmedAtMs = params.request.armedAtMs;
-  if (
-    !existing
-    || typeof requestedFingerprint !== 'string'
-    || requestedFingerprint.trim().length === 0
-    || typeof requestedArmedAtMs !== 'number'
-  ) {
+  if (request.issueFingerprint === undefined
+    && (!existing || existing.status === 'cancelled' || existing.status === 'exhausted')) {
+    return buildUsageLimitRecoveryOperationError({ sessionId: params.sessionId, status: 'inactive',
+      errorCode: 'session_usage_limit_recovery_control_inactive' });
+  }
+  if (!existing) {
     return stableError('session_usage_limit_recovery_control_attempt_identity_required', params.sessionId);
   }
-  const requestedIdentity = {
-    issueFingerprint: requestedFingerprint.trim(),
-    armedAtMs: Math.trunc(requestedArmedAtMs),
-    ...(typeof params.request.runtimeAuthRecoveryAttemptId === 'string'
-      && params.request.runtimeAuthRecoveryAttemptId.trim().length > 0
-      ? { runtimeAuthRecoveryAttemptId: params.request.runtimeAuthRecoveryAttemptId.trim() }
-      : {}),
-  };
-  if (!hasSameUsageLimitRecoveryIdentity(existing, requestedIdentity)) {
+  if (request.issueFingerprint !== undefined && !hasSameUsageLimitRecoveryIdentity(existing, request)) {
     return stableError('session_usage_limit_recovery_control_issue_mismatch', params.sessionId);
   }
 
@@ -599,7 +595,7 @@ export async function routeSessionUsageLimitRecoveryCheckNow(
       // Only an unknown reset is asked for; a known one ends the wait by itself.
       ...(teamResourceId && credentials && (existingPromptIntent?.nextCheckAtMs ?? null) === null ? {
         readinessProbe: () => readTeamCredentialLimitReadiness({ credentials, sessionId: params.sessionId,
-          resourceId: teamResourceId, machineId: context.sessionMachineId }),
+          resourceId: teamResourceId, machineId: context.currentMachineId }),
       } : {}),
     }) : null;
   const control = operation === 'consume_reset_credit'
@@ -655,7 +651,7 @@ export async function routeSessionUsageLimitRecoveryCheckNow(
             : waitingForProvider ? retryAtMs : retryAtMs ?? probeRecovery.nextCheckAtMs,
         } } }
       : { ...normalizedProbe, ...(resultMetadataFromProbe ? { metadata: resultMetadataFromProbe } : {}) };
-    const result = await applyAdapterMetadataResult(params, preparedResult);
+    const result = await applyAdapterMetadataResult(params, preparedResult, waitingForProvider);
     const resultMetadata = readMetadataResult(result);
     const normalizedResult = normalizeUsageLimitRecoveryOperationResult(result, { sessionId: params.sessionId });
     if (normalizedResult.ok && normalizedResult.status === 'ready' && params.resumeInactiveSessionWhenReady

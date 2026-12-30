@@ -1,13 +1,15 @@
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ScreenCaptureStartInputSchema } from '@happier-dev/protocol/actions/actionSpecs';
+import { SessionNewSessionSeedOpenedV1Schema, type SessionNewSessionSeedOutcome } from '@happier-dev/protocol/plugins/ui';
 import { startNativeCapture, subscribeNativeCapture, type NativeCaptureSnapshot,
     type NativeCaptureSessionTarget, type NativeCaptureResult } from '@/desktop/capture/nativeCapture';
 import { isCaptureWindowLabel, listenDesktopWindowActionResult, type DesktopWindowActionResult } from '@/utils/platform/desktopWindowActionBridge';
 
 type StartInput = ReturnType<typeof ScreenCaptureStartInputSchema.parse>;
 type Delivered = Readonly<{ captureRef: string; messageRef: string }>
-    | Readonly<{ captureRef: string; imageNumber: number; waiting: boolean }>;
+    | Readonly<{ captureRef: string; imageNumber: number; waiting: boolean }>
+    | (Extract<SessionNewSessionSeedOutcome, { kind: 'opened' }> & Readonly<{ captureRef: string }>);
 
 function failure(errorCode: string): ActionExecuteFailure { return { ok: false, errorCode, error: errorCode }; }
 
@@ -57,6 +59,10 @@ export async function executeInteractiveScreenCapture(input: StartInput, context
             resolveResult({ captureRef, messageRef: delivered.messageRef });
         } else if ('imageNumber' in delivered && typeof delivered.imageNumber === 'number' && 'waiting' in delivered && typeof delivered.waiting === 'boolean') {
             resolveResult({ captureRef, imageNumber: delivered.imageNumber, waiting: delivered.waiting });
+        } else if ('kind' in delivered && delivered.kind === 'opened') {
+            const { captureRef: _captureRef, ...opened } = delivered;
+            const parsed = SessionNewSessionSeedOpenedV1Schema.safeParse(opened);
+            if (parsed.success) resolveResult({ captureRef, ...parsed.data });
         } else if ('status' in delivered && delivered.status === 'discarded') resolveResult(failure('cancelled'));
     };
     const onAbort = () => resolveResult(failure('cancelled'));
@@ -67,7 +73,7 @@ export async function executeInteractiveScreenCapture(input: StartInput, context
         context.signal?.addEventListener('abort', onAbort, { once: true });
         context.signal?.throwIfAborted();
         const admission = await Promise.race([
-            startNativeCapture(nativeInput).then(snapshot => ({ snapshot })),
+            startNativeCapture({ ...nativeInput, exclusive: true }).then(snapshot => ({ snapshot })),
             result.then(outcome => ({ outcome })),
         ]);
         if ('outcome' in admission) return admission.outcome;

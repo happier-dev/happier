@@ -1,8 +1,11 @@
 import type { DeploymentBackupConfigurationV1, DeploymentEnvironmentDetailV1, DeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/contracts/v1';
 import { parseDeploymentComposeSourceV1, type EnvironmentSecretBindingV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { readDeploymentBackupManagedTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import type { DeploymentBackupConfigureInputV1 } from '@happier-dev/protocol/deployments/deploymentBackupConfigureV1';
 
-import { isLiveDeploymentContentRowV1, type LiveDeploymentContentRowV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
+import { hasDeploymentArtifactContentV1, isLiveDeploymentContentRowV1, type LiveDeploymentContentRowV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
+
+import { readDeploymentEnvironmentArtifactV1 } from '../artifacts/deploymentArtifacts.js';
 
 export function isCurrentDeploymentTargetLinkV1<T extends Pick<DeploymentTargetLinkHeaderV1, 'state' | 'contentArtifactId' | 'deletedAtMs' | 'detachedAtMs'>>(
     link: T,
@@ -46,13 +49,18 @@ export async function isDeploymentDatabaseMoveCandidateV1(
         || dependencies !== null && typeof dependencies === 'object' && Object.keys(dependencies).length === 0;
 }
 
+/** A Link can retain custody after its placement is withdrawn. */
+export function hasDeploymentRuntimeTargetPlacementV1(link: Pick<DeploymentTargetLinkHeaderV1, 'source' | 'members' | 'state'>): boolean {
+    return link.state !== 'none' && (link.source.kind === 'plugin' || link.members.length > 0);
+}
+
 /** Retained custody is not serving authority; only the Environment pointer selects runtime. */
 export function selectDeploymentRuntimeTargetLinkV1(
     detail: Readonly<{ environment: Pick<DeploymentEnvironmentDetailV1['environment'], 'runtimeTargetLinkId'>;
         targetLinks: readonly Readonly<{ targetLink: DeploymentTargetLinkHeaderV1 }>[] }>,
 ) {
     const link = detail.targetLinks.find(({ targetLink }) => targetLink.id === detail.environment.runtimeTargetLinkId)?.targetLink;
-    return link && isCurrentDeploymentTargetLinkV1(link) ? link : null;
+    return link && isCurrentDeploymentTargetLinkV1(link) && hasDeploymentRuntimeTargetPlacementV1(link) ? link : null;
 }
 
 /** Backups capture the same runtime data target and its one serving deployment. */
@@ -69,6 +77,51 @@ export function selectDeploymentSingleDataMachineV1(runtimeTargetLink: Deploymen
     DeploymentTargetLinkHeaderV1['members'][number] | null {
     return runtimeTargetLink?.targetKind === 'ownServer' && runtimeTargetLink.members.length === 1
         ? runtimeTargetLink.members[0]! : null;
+}
+
+/** A local repository lives on the Machine that runs the selected backup. */
+export function selectDeploymentLocalBackupMachineV1(detail: Readonly<{
+    environment: Pick<DeploymentEnvironmentDetailV1['environment'], 'controllerMachineId'>;
+    runtimeTargetLink: DeploymentTargetLinkHeaderV1 | null;
+}>, source: DeploymentBackupConfigurationV1['sources'] | Readonly<{ managedTargetLinkId?: string }>):
+    Readonly<{ machineId: string; installationId: string | null }> | null {
+    const managedTargetLinkId = 'length' in source ? readDeploymentBackupManagedTargetLinkIdV1(source) : source.managedTargetLinkId;
+    if (!managedTargetLinkId) {
+        return selectDeploymentSingleDataMachineV1(detail.runtimeTargetLink);
+    }
+    return selectDeploymentControllerBackupMachine(detail.environment);
+}
+
+function selectDeploymentControllerBackupMachine(environment: Pick<DeploymentEnvironmentDetailV1['environment'], 'controllerMachineId'>) {
+    return environment.controllerMachineId ? { machineId: environment.controllerMachineId, installationId: null } : null;
+}
+
+/** Configure can prepare a draft before a runtime has been linked. */
+export function selectDeploymentBackupConfigureMachineV1(detail: Parameters<typeof selectDeploymentLocalBackupMachineV1>[0],
+    source: Readonly<{ managedTargetLinkId: string | undefined; intent: DeploymentBackupConfigureInputV1['intent'] }>) {
+    if (source.intent === 'markNotNeeded' || detail.runtimeTargetLink?.targetKind !== 'ownServer') {
+        return selectDeploymentControllerBackupMachine(detail.environment);
+    }
+    return selectDeploymentLocalBackupMachineV1(detail, source.managedTargetLinkId ? { managedTargetLinkId: source.managedTargetLinkId } : {});
+}
+
+export async function resolveDeploymentBackupConfigurePlacementV1(input: DeploymentBackupConfigureInputV1,
+    detail: Readonly<{ environment: DeploymentEnvironmentDetailV1['environment']; targetLinks: readonly DeploymentTargetLinkHeaderV1[] }>,
+    open: (artifactId: string) => Promise<Parameters<typeof readDeploymentEnvironmentArtifactV1>[1]>) {
+    const { environment } = detail;
+    let sources = 'configuration' in input ? input.configuration.sources : undefined;
+    if (input.intent === 'rekeyAndSave') {
+        const artifact = hasDeploymentArtifactContentV1(environment) ? await open(environment.contentArtifactId) : null;
+        const opened = readDeploymentEnvironmentArtifactV1(environment, artifact);
+        if (!opened.ok) return { ok: false as const, error: opened.error, errorCode: opened.error, failureCause: opened.failureCause };
+        const backup = opened.content.backup;
+        if (!backup || 'notNeeded' in backup) return { ok: false as const, error: 'backup_required', errorCode: 'backup_required' };
+        sources = backup.sources;
+    }
+    const selected = selectDeploymentBackupConfigureMachineV1({ environment, runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1({
+        environment, targetLinks: detail.targetLinks.map(targetLink => ({ targetLink })),
+    }) }, { intent: input.intent, managedTargetLinkId: sources && readDeploymentBackupManagedTargetLinkIdV1(sources) });
+    return { ok: true as const, machineId: selected?.machineId ?? null };
 }
 
 /** Stateful data operations require one unambiguous runtime data owner. */

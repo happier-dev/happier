@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
+import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
+import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { resolveSessionPersonalAttentionForViewer } from '@/sync/domains/session/readState/sessionViewerAttention';
+import { buildInboxSessionPresentation } from '../presentation/buildInboxSessionPresentation';
+import { buildActivityOverviewFromSource, buildActivityOverviewSummaryFromSource } from './buildActivityOverviewFromSource';
+import { createActivityRequestMachineReachabilitySelector } from './activityRequestMachineReachability';
+import { storage } from '@/sync/domains/state/storageStore';
 import type { ActivityAttentionSource } from './activityAttentionSourceTypes';
 import { buildPendingNavigationFromSource, isPendingNavigationRequestAnswerable, selectPendingNavigationTarget } from './buildPendingNavigationFromSource';
 
@@ -35,6 +42,151 @@ describe('pending navigation projection', () => {
             sessionListIndexByServerId: {}, concurrentSessionListCacheByServerId: {}, activeServerId: 'a' };
         expect(buildPendingNavigationFromSource({ source, nowMs: 20 })).toEqual([]);
     });
+    it('offers the same Home question in the Inbox and Next while the publisher Machine is away', () => {
+        const base = createSessionFixture({ id: 'held', serverId: 'home', active: false });
+        const session = createSessionFixture({
+            ...base,
+            metadata: { ...base.metadata!, machineId: 'computer' },
+            latestTurnId: 'turn-open',
+            agentState: { requests: { question: {
+                tool: 'AskUserQuestion', kind: 'user_action', arguments: {}, createdAt: 10, turnId: 'turn-open',
+            } } },
+            viewer: {
+                latestFailureSeq: null,
+                readState: { state: 'tracking', lastViewedSessionSeq: 0, unreadSince: null },
+                relevance: { relevant: true, reasons: ['owned_by_me'] },
+                follow: { follows: false, notificationLevel: null },
+                notification: { level: 'important', source: 'owner' },
+                attention: { needsAttention: true, reasons: ['user_action_required'], primary: 'user_action_required', presentation: 'full' },
+            },
+        });
+        const machine = createAnsweredMachineFixture({ id: 'computer', active: false });
+        const other = createAnsweredMachineFixture({ id: 'computer', active: true });
+        const source: ActivityAttentionSource = {
+            isDataReady: true, sessionsById: { held: session }, activeServerId: 'home',
+            sessionListRowsByServerId: { home: { held: buildSessionListRenderableFromSession(session) } },
+            ordinarySessionListMembershipByServerId: { home: ['held'] },
+            sessionListIndexByServerId: {}, concurrentSessionListCacheByServerId: {},
+            audienceScopes: new Map([['home', { serverId: 'home', accountId: 'owner' }]]),
+        };
+        const state = {
+            ...storage.getState(),
+            machines: {},
+            machineListByServerId: { home: [machine], other: [other] },
+            machineRecordsByServerId: { home: { computer: machine }, other: { computer: other } },
+        };
+        const select = createActivityRequestMachineReachabilitySelector();
+        const project = (input: ActivityAttentionSource, nowMs: number): ActivityAttentionSource => ({
+            ...input, requestMachineReachability: select(input, state, nowMs),
+        });
+        expect(buildPendingNavigationFromSource({ source: project(source, 20), nowMs: 20 })).toMatchObject([
+            { address: { serverId: 'home', sessionId: 'held' }, waitsFor: 'input' },
+        ]);
+        const inbox = buildInboxSessionPresentation({ overview: buildActivityOverviewFromSource({ source: project(source, 20), nowMs: 20 }) });
+        expect(inbox.sessionsNeedingAttention).toHaveLength(1);
+        expect(inbox.sessionsNeedingAttention[0]?.pendingUserActions.map(request => request.id)).toEqual(['question']);
+        expect(buildActivityOverviewSummaryFromSource({ source: project(source, 20), nowMs: 20 }).inboxNeedsYouCount).toBe(1);
+
+        publishMachineActivity(machine, { active: true, activeAt: 21 }, []);
+        expect(buildPendingNavigationFromSource({ source: project(source, 21), nowMs: 21 })).toEqual([]);
+        const returning = buildInboxSessionPresentation({ overview: buildActivityOverviewFromSource({ source: project(source, 21), nowMs: 21 }) });
+        expect(returning.sessionsNeedingAttention.flatMap(entry => entry.pendingUserActions)).toEqual([]);
+
+        const refreshed = createSessionFixture({ ...session, viewer: {
+            ...session.viewer!,
+            attention: { ...session.viewer!.attention, needsAttention: false, reasons: [], primary: null },
+        } });
+        const refreshedSource = { ...source, sessionsById: { held: refreshed },
+            sessionListRowsByServerId: { home: { held: buildSessionListRenderableFromSession(refreshed) } },
+        };
+        expect(buildInboxSessionPresentation({ overview: buildActivityOverviewFromSource({ source: project(refreshedSource, 21), nowMs: 21 }) })
+            .sessionsNeedingAttention).toEqual([]);
+        expect(buildActivityOverviewSummaryFromSource({ source: project(refreshedSource, 21), nowMs: 21 }).inboxNeedsYouCount).toBe(0);
+    });
+
+    it('keeps the question of a lost process in Inbox, Needs you, Next and the Session list while its computer is on', () => {
+        const base = createSessionFixture({ id: 'lost', serverId: 'home', active: false });
+        const lost = createSessionFixture({ ...base,
+            metadata: { ...base.metadata!, machineId: 'computer' },
+            latestTurnId: 'turn-lost', latestTurnStatus: 'failed',
+            lastRuntimeIssue: { v: 1, scope: 'primary_session', status: 'failed', code: 'session_host_lost', source: 'stream_error', occurredAt: 15 },
+            pendingUserActionRequestCount: 1,
+            agentState: { requests: { question: {
+                tool: 'AskUserQuestion', kind: 'user_action', arguments: {}, createdAt: 10, turnId: 'turn-lost',
+            } } },
+            viewer: {
+                latestFailureSeq: null, readState: { state: 'tracking', lastViewedSessionSeq: 0, unreadSince: null },
+                relevance: { relevant: true, reasons: ['owned_by_me'] },
+                follow: { follows: false, notificationLevel: null }, notification: { level: 'important', source: 'owner' },
+                attention: { needsAttention: true, reasons: ['user_action_required'], primary: 'user_action_required', presentation: 'full' },
+            },
+        });
+        const machine = createAnsweredMachineFixture({ id: 'computer', active: true });
+        const row = buildSessionListRenderableFromSession(lost);
+        const source: ActivityAttentionSource = { isDataReady: true, sessionsById: { lost }, activeServerId: 'home',
+            sessionListRowsByServerId: { home: { lost: row } }, ordinarySessionListMembershipByServerId: { home: ['lost'] },
+            sessionListIndexByServerId: {}, concurrentSessionListCacheByServerId: {},
+            audienceScopes: new Map([['home', { serverId: 'home', accountId: 'owner' }]]),
+        };
+        const state = { ...storage.getState(), machines: {}, machineListByServerId: { home: [machine] },
+            machineRecordsByServerId: { home: { computer: machine } } };
+        const projected = { ...source, requestMachineReachability: createActivityRequestMachineReachabilitySelector()(source, state, 20) };
+        expect.soft(buildPendingNavigationFromSource({ source: projected, nowMs: 20 })).toMatchObject([
+            { address: { serverId: 'home', sessionId: 'lost' }, waitsFor: 'input' },
+        ]);
+        expect.soft(buildActivityOverviewSummaryFromSource({ source: projected, nowMs: 20 }).inboxNeedsYouCount).toBe(1);
+        expect.soft(buildInboxSessionPresentation({ overview: buildActivityOverviewFromSource({ source: projected, nowMs: 20 }) })
+            .sessionsNeedingAttention).toHaveLength(1);
+        expect.soft(resolveSessionPersonalAttentionForViewer(row, 20).reasons).toEqual(['user_action_required']);
+
+        // A list row whose requests aren't loaded can't say what is open; the Home did.
+        const unread = createSessionFixture({ ...lost, pendingPermissionRequestCount: 0, agentState: null });
+        const unreadRow = buildSessionListRenderableFromSession(unread);
+        const loadedSessionStates: ActivityAttentionSource['sessionsById'][] = [{}, { lost: unread }];
+        for (const sessionsById of loadedSessionStates) {
+            const unreadSource = { ...projected, sessionsById, sessionListRowsByServerId: { home: { lost: unreadRow } } };
+            expect.soft(buildPendingNavigationFromSource({ source: unreadSource, nowMs: 20 })).toHaveLength(1);
+            expect.soft(buildActivityOverviewSummaryFromSource({ source: unreadSource, nowMs: 20 }).inboxNeedsYouCount).toBe(1);
+        }
+
+        // Withdrawn, passed up or answered elsewhere: the count can say so before this person's own attention does.
+        const settled = createSessionFixture({ ...lost, pendingUserActionRequestCount: 0, agentState: { requests: {} } });
+        const settledRow = buildSessionListRenderableFromSession(settled);
+        const settledSource = { ...projected, sessionsById: { lost: settled }, sessionListRowsByServerId: { home: { lost: settledRow } } };
+        expect.soft(buildPendingNavigationFromSource({ source: settledSource, nowMs: 20 })).toEqual([]);
+        expect.soft(buildActivityOverviewSummaryFromSource({ source: settledSource, nowMs: 20 }).inboxNeedsYouCount).toBe(0);
+        expect(resolveSessionPersonalAttentionForViewer(settledRow, 20).reasons).toEqual([]);
+    });
+
+    it('clears stale Home request reasons from Inbox, Needs you and Next after an inactive Session is stopped', () => {
+        const base = createSessionFixture({ id: 'stopped', serverId: 'home', active: false });
+        const stopped = createSessionFixture({ ...base,
+            metadata: { ...base.metadata!, machineId: 'computer',
+                sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'stop', requestedAtMs: 15 },
+            },
+            agentState: { requests: {
+                permission: { tool: 'Bash', kind: 'permission', arguments: {}, createdAt: 10 },
+                question: { tool: 'AskUserQuestion', kind: 'user_action', arguments: {}, createdAt: 11 },
+            } },
+            viewer: {
+                latestFailureSeq: null, readState: { state: 'tracking', lastViewedSessionSeq: 0, unreadSince: null },
+                relevance: { relevant: true, reasons: ['owned_by_me'] },
+                follow: { follows: false, notificationLevel: null }, notification: { level: 'important', source: 'owner' },
+                attention: { needsAttention: true, reasons: ['permission_required', 'user_action_required'],
+                    primary: 'permission_required', presentation: 'full' },
+            },
+        });
+        const source: ActivityAttentionSource = { isDataReady: true, sessionsById: { stopped }, activeServerId: 'home',
+            sessionListRowsByServerId: { home: { stopped: buildSessionListRenderableFromSession(stopped) } },
+            ordinarySessionListMembershipByServerId: { home: ['stopped'] },
+            sessionListIndexByServerId: {}, concurrentSessionListCacheByServerId: {},
+        };
+        const overview = buildActivityOverviewFromSource({ source, nowMs: 20 });
+        expect.soft(buildInboxSessionPresentation({ overview }).sessionsNeedingAttention).toEqual([]);
+        expect.soft(buildActivityOverviewSummaryFromSource({ source, nowMs: 20 }).inboxNeedsYouCount).toBe(0);
+        expect(buildPendingNavigationFromSource({ source, nowMs: 20 })).toEqual([]);
+    });
+
     it('uses the actual answer grant for Action confirmations rather than the question input grant', () => {
         const editor = createSessionFixture({ active: true,
             access: createSessionAccessFixture('edit', { submitAgentInput: true, approveRuntimePermissions: false }),
@@ -68,13 +220,14 @@ describe('pending navigation projection', () => {
             .map((c) => c.address)).toEqual([{ serverId: 'b', sessionId: 'same' }]);
     });
 
-    it('selects by request age across sessions, with stable exact-address ties and unknown times last', () => {
+    it('selects approvals first, then uses age with stable scoped ties and unknown times last', () => {
         const requests = [
-            { address: { serverId: 'a', sessionId: 'newer' }, requestId: 'permission', requestKind: 'permission' as const, createdAt: 200 },
-            { address: { serverId: 'b', sessionId: 'older' }, requestId: 'question', requestKind: 'user_action' as const, createdAt: 100 },
-            { address: { serverId: 'a', sessionId: 'unknown' }, requestId: 'unknown', requestKind: 'user_action' as const, createdAt: null },
+            { address: { serverId: 'a', sessionId: 'newer' }, requestId: 'permission', requestKind: 'permission' as const, requestClass: 'approval' as const, createdAt: 200 },
+            { address: { serverId: 'b', sessionId: 'older' }, requestId: 'question', requestKind: 'user_action' as const, requestClass: 'wait' as const, createdAt: 100 },
+            { address: { serverId: 'a', sessionId: 'unknown' }, requestId: 'unknown', requestKind: 'user_action' as const, requestClass: 'wait' as const, createdAt: null },
         ];
-        expect(selectPendingNavigationTarget(requests)?.address).toEqual({ serverId: 'b', sessionId: 'older' });
+        expect(selectPendingNavigationTarget(requests)?.address).toEqual({ serverId: 'a', sessionId: 'newer' });
+        expect(selectPendingNavigationTarget(requests.slice(1), 'oldest')?.address).toEqual({ serverId: 'b', sessionId: 'older' });
         const sameRequest = requests[1]!;
         const ties = [
             { ...sameRequest, address: { serverId: 'b', sessionId: 'same' } },

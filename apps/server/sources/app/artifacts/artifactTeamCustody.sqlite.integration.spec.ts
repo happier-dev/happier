@@ -7,22 +7,24 @@ import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourc
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { deleteAccountForErasure, readAccountErasureBlockingPreconditionInTx } from '@/app/plugins/data/accountDataErase';
+import { setAccountStatusInTx } from '@/app/home/governance/accountLifecycle';
 import { replaceAccountForProviderResetInTx } from '@/app/home/governance/accountReplacement';
+import { teamOperationAuthenticationFromSessionAccess } from '@/app/session/access/sessionAccessAuthentication';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { registerTeamMemberRoutes } from '@/app/teams/memberships/registerTeamMemberRoutes';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
-import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { removeArtifactAccessGrantInTx } from './artifactAccessService';
+import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
+import { listArtifactHeaderPageForCaller, removeArtifactAccessGrantInTx } from './artifactAccessService';
 import { readTeamArtifactCustodyLossInTx, withdrawAccountTeamArtifactRecipientsInTx } from './artifactTeamCustody';
 import { createArtifact } from './artifactWriteService';
 
 describe('last managing keyholder of encrypted Team items', () => {
-    let harness: LightSqliteHarness;
+    let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
     let app: ReturnType<typeof createAuthenticatedTestApp>;
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: 'team-custody-', initEncrypt: true, initAuth: true,
+        harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'team-custody-', initEncrypt: true, initAuth: true,
             env: { HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
         app = createAuthenticatedTestApp();
         registerTeamMemberRoutes(app);
@@ -129,20 +131,51 @@ describe('last managing keyholder of encrypted Team items', () => {
     });
 
     it.each([['active', null], ['archived', new Date()]] as const)(
-        'keeps the Account of the last keyholder while somebody else is in the %s Team', async (_case, archivedAt) => {
+        'erases the last keyholder and stranded items while somebody else is in the %s Team', async (_case, archivedAt) => {
         const team = await soleKeyholderTeam();
         await db.team.update({ where: { id: team.teamId }, data: { archivedAt } });
         // A guest counts: they would lose the Team's items as well.
         await db.teamMembership.updateMany({ where: { teamId: team.teamId, accountId: team.owner.id }, data: { role: 'guest' } });
         await db.teamMembership.create({ data: { teamId: team.teamId, accountId: (await createEnrolledE2eeFixtureAccount()).id, role: 'owner', status: 'suspended' } });
         expect(await deleteAccountForErasure({ accountId: team.admin.id })).toMatchObject({ status: 'failed',
-            code: 'artifact_key_handoff_required', items: [{ artifactId: team.artifactId, teamId: team.teamId }] });
-        expect(await team.readMembership()).toEqual({ role: 'admin', status: 'active' });
+            code: 'artifact_key_handoff_required', items: [{ artifactId: team.artifactId }] });
+        expect(await deleteAccountForErasure({ accountId: team.admin.id, reviewedTeamArtifactIds: [team.artifactId] }))
+            .toMatchObject({ status: 'deleted' });
+        expect(await team.readMembership()).toBeNull();
+        expect(await db.artifact.findUnique({ where: { id: team.artifactId } })).toBeNull();
+    });
+
+    it('keeps Team items visible and locked after a confirmed recovery reset', async () => {
+        const team = await keyholderAloneInTeam();
+        const replacement = { accountId: randomUUID(), publicKey: randomUUID() };
+        const reset = (resetConfirmation: "preview" | number) => inTx(tx => replaceAccountForProviderResetInTx(tx, {
+            oldAccountId: team.admin.id, desiredUsername: null, replacement, resetConfirmation,
+            retireReplacedAccountInTx: async retireTx => {
+                const retired = await setAccountStatusInTx(retireTx, {
+                    actorAccountId: replacement.accountId, targetAccountId: team.admin.id,
+                    status: "disabled", authority: "provider_account_replacement",
+                });
+                expect(retired.status).not.toBe("rejected");
+            },
+        }));
+        const confirmation = { status: "rejected", code: "provider_reset_confirmation_required", teamArtifactCustodyLossCount: 1 };
+        expect(await reset("preview")).toEqual(confirmation);
+        expect(await reset(0)).toEqual(confirmation);
+        expect(await db.account.findUnique({ where: { id: replacement.accountId } })).toBeNull();
+        expect(await reset(1)).toMatchObject({ status: "replaced", replacementAccountId: replacement.accountId });
+        const credential = createPresentUserSessionAccessAuthentication();
+        const page = await listArtifactHeaderPageForCaller({
+            actorAccountId: replacement.accountId, sharedWithTeamId: team.teamId, limit: 3, cursor: null,
+            authentication: teamOperationAuthenticationFromSessionAccess(credential), credential,
+        });
+        expect(page.items).toContainEqual(expect.objectContaining({
+            id: team.artifactId, availability: { kind: "locked", reason: "encryption_material_unavailable" },
+        }));
     });
 
     it('still refuses a step that takes the keys from a person who stays, also when they are alone', async () => {
         const team = await keyholderAloneInTeam();
-        // Changing the recovery key and turning encryption off withdraw the person's own keys.
+        // Turning encryption off withdraws the person's own keys.
         await expect(inTx(tx => withdrawAccountTeamArtifactRecipientsInTx(tx, team.admin.id))).rejects.toMatchObject({
             code: 'artifact_key_handoff_required', items: [{ artifactId: team.artifactId, teamId: team.teamId }] });
         // A sign-in reset goes on under a new Account that has no key.

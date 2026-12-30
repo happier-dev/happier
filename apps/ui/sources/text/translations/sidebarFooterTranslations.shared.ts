@@ -40,9 +40,6 @@ export type SidebarFooterTranslation = Readonly<{
     /** A pool without a name of its own. */
     usagePoolFallback: string;
     /** What the session's pool does when its account runs out (the pool's policy, not a prediction). */
-    usageNextInOrder: (params: Readonly<{ account: string }>) => string;
-    usageNextMostLeft: (params: Readonly<{ account: string }>) => string;
-    usageNextStays: (params: Readonly<{ pool: string; account: string }>) => string;
     /** The popover with no machine yet: an invitation with one way to start. */
     machinesEmptyTitle: string;
     machinesEmptyBody: string;
@@ -79,9 +76,6 @@ export const sidebarFooterTranslationsEnglish = { en: {
         usageSessionWithAccount: ({ agent }) => `${agent} signs in with this account`,
         usageSessionOwnSignIn: ({ agent }) => `${agent} uses its own sign-in`,
         usagePoolFallback: 'its pool',
-        usageNextInOrder: ({ account }) => `When ${account} runs out, the next turn moves to the next account in order`,
-        usageNextMostLeft: ({ account }) => `When ${account} runs out, the next turn moves to the account with the most left`,
-        usageNextStays: ({ pool, account }) => `${pool} stays on ${account} until you switch`,
         machinesEmptyTitle: 'Run sessions on your own machines',
         machinesEmptyBody: 'Add this Mac or a cloud machine. Happier shows what each one is doing and tells you when one needs you.',
         machinesAddThisComputer: 'Add this machine',

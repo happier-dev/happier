@@ -209,9 +209,10 @@ const hostedSandbox = {
 
 it.skipIf(process.platform !== 'linux')('grades a root sandbox from what its own image can say', async () => {
   let hardened = false;
+  let inputRules = hostedSandbox.ruleset;
   const run = async (command: MachineSetupNativeCommand) => {
     if (command.executable === '/usr/bin/ss') return ok(command.args.includes('-ltnp') && command.args.includes('-6') ? hostedSandbox.tcp6 : '');
-    if (command.executable === '/usr/sbin/nft') return ok(hostedSandbox.ruleset);
+    if (command.executable === '/usr/sbin/nft') return ok(inputRules);
     if (command.executable === '/usr/bin/systemctl') return ok(command.args[0] === 'list-sockets' ? hostedSandbox.sockets
       : 'ExecStart={ path=/usr/sbin/sshd ; argv[]=/usr/sbin/sshd -D $SSHD_OPTS ; ignore_errors=no }\n');
     if (command.executable === '/usr/sbin/sshd') return ok(hardened ? hostedSandbox.hardened : hostedSandbox.sshd);
@@ -241,6 +242,12 @@ it.skipIf(process.platform !== 'linux')('grades a root sandbox from what its own
     expect.objectContaining({ check: 'osUpdates', state: 'unread', reason: 'package_lists_missing' }),
     { check: 'rebootRequired', state: 'pass', evidence: { rebootNeeded: false } },
   ]);
+  inputRules = rules.replaceAll('10.1.0.', '169.254.0.');
+  expect((await inspect()).rows).toEqual(expect.arrayContaining([
+    expect.objectContaining({ check: 'sshRootCredential', state: 'fail' }),
+    expect.objectContaining({ check: 'sshPassword', state: 'fail' }),
+  ]));
+  inputRules = hostedSandbox.ruleset;
   hardened = true;
   const after = await inspect();
   expect(after.rows).toEqual(expect.arrayContaining([

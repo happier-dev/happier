@@ -72,27 +72,35 @@ export const AcpHistoryImportView = React.memo<ToolViewProps>(({ tool, sessionId
   const { theme } = useUnistyles();
   const [loading, setLoading] = React.useState<'import' | 'skip' | null>(null);
 
+  const isPending =
+    tool.permission?.status === 'pending'
+      || (tool.permission == null && tool.state === 'running');
+  const answersHeld = source.useAnswersHeld?.(isPending && actions !== null && sourceInteraction.canApprovePermissions) === true;
+
   if (!sessionId) return null;
   const permissionId = resolvePermissionRequestId(tool);
   if (!permissionId) return null;
 
-  const canApprovePermissions = actions !== null && sourceInteraction.canApprovePermissions && interaction?.canApprovePermissions !== false;
+  const waitsForMachine = sourceInteraction.machineOffline === true;
+  const canApprovePermissions = actions !== null && sourceInteraction.canApprovePermissions && interaction?.canApprovePermissions !== false && !waitsForMachine;
   const disabledMessage =
-    resolvePermissionDisabledMessage(interaction?.permissionDisabledReason ?? sourceInteraction.permissionDisabledReason);
+    resolvePermissionDisabledMessage(interaction?.permissionDisabledReason ?? sourceInteraction.permissionDisabledReason ?? (waitsForMachine ? 'machineAway' : undefined));
 
   const display = readHistoryImportDisplay(tool);
   const { localTail, remoteTail } = display;
 
-  const isPending =
-    tool.permission?.status === 'pending'
-      || (tool.permission == null && tool.state === 'running');
+  const request = {
+    id: permissionId,
+    turnId: tool.permission?.turnId,
+    requestCreatedAt: tool.permission?.requestCreatedAt,
+  };
 
   const onImport = async () => {
-    if (!isPending || loading || !canApprovePermissions) return;
+    if (!isPending || loading || answersHeld || !canApprovePermissions) return;
     setLoading('import');
     try {
       if (!actions) return;
-      await actions.respondToPermission({ id: permissionId, approved: true });
+      await actions.respondToPermission({ ...request, approved: true });
     } catch (e) {
       Modal.alert(t('common.error'), e instanceof Error ? e.message : t('errors.failedToSendMessage'));
     } finally {
@@ -101,11 +109,11 @@ export const AcpHistoryImportView = React.memo<ToolViewProps>(({ tool, sessionId
   };
 
   const onSkip = async () => {
-    if (!isPending || loading || !canApprovePermissions) return;
+    if (!isPending || loading || answersHeld || !canApprovePermissions) return;
     setLoading('skip');
     try {
       if (!actions) return;
-      await actions.respondToPermission({ id: permissionId, approved: false, decision: 'denied' });
+      await actions.respondToPermission({ ...request, approved: false, decision: 'denied' });
     } catch (e) {
       Modal.alert(t('common.error'), e instanceof Error ? e.message : t('errors.failedToSendMessage'));
     } finally {
@@ -157,14 +165,14 @@ export const AcpHistoryImportView = React.memo<ToolViewProps>(({ tool, sessionId
         <View style={styles.actions}>
           <TouchableOpacity
             style={[styles.button, styles.primaryButton, !isPending && styles.disabled]}
-            disabled={!isPending || loading !== null || !canApprovePermissions}
+            disabled={!isPending || loading !== null || answersHeld || !canApprovePermissions}
             onPress={onImport}
           >
             {loading === 'import' ? <ActivitySpinner color={theme.colors.button.primary.tint} /> : <Text style={styles.primaryText}>{t('tools.acpHistoryImport.actions.import')}</Text>}
           </TouchableOpacity>
           <TouchableOpacity
             style={[styles.button, styles.secondaryButton, !isPending && styles.disabled]}
-            disabled={!isPending || loading !== null || !canApprovePermissions}
+            disabled={!isPending || loading !== null || answersHeld || !canApprovePermissions}
             onPress={onSkip}
           >
             {loading === 'skip' ? <ActivitySpinner color={theme.colors.text.primary} /> : <Text style={styles.secondaryText}>{t('tools.acpHistoryImport.actions.skip')}</Text>}

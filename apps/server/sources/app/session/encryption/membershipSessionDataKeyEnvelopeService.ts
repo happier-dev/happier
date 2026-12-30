@@ -3,6 +3,7 @@ import type { Prisma } from "@prisma/client";
 import { decodeBase64, encodeBase64 } from "privacy-kit";
 import { decodeMembershipSessionDataKeyEnvelopeCursorV1, encodeMembershipSessionDataKeyEnvelopeCursorV1, MembershipSessionDataKeyEnvelopeErrorCodeV1Schema, MembershipSessionDataKeyEnvelopeErrorV1Schema, PatchMembershipSessionDataKeyEnvelopesV1Schema, type MembershipSessionDataKeyEnvelopeExceptionsV1, type MembershipSessionDataKeyEnvelopeItemV1, type MembershipSessionDataKeyEnvelopeErrorCodeV1, type MembershipSessionDataKeyEnvelopePageQueryV1, type MembershipSessionDataKeyEnvelopePageV1 } from '@happier-dev/protocol/sessions/encryption/membershipSessionDataKeyEnvelopes';
 import {
+    TEAM_PRINCIPAL_ROLES_V1,
     teamErrorHttpStatusV1,
     type TeamErrorCodeV1,
 } from "@happier-dev/protocol/teams";
@@ -10,7 +11,11 @@ import {
 import { readCurrentAccountResourceRecipientsInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { readSessionFanoutRecipientRejectionInTx } from "./sessionDataKeyEnvelopeAdmission";
 import { deriveAccountRecipientEnvelopeReadinessFromRow, readClassicalRecipientForEnvelopeWriteInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
-import { buildMembershipHistorySessionAccessWhereInTx } from "@/app/session/access/sessionAccessWhere";
+import { buildMembershipHistorySessionAccessWhereInTx, sessionGrantMembershipHorizonWhere } from "@/app/session/access/sessionAccessWhere";
+import { isSessionCollaborationEnabled } from "@/app/session/access/sessionAccess";
+import { createSessionTranscriptShareableWhere } from "@/app/session/sessionTranscriptPublicationPolicy";
+import { qualifyTeamOperationAuthenticationsInTx, resolveTeamActorContextsInTx } from "@/app/teams/actorContext";
+import { encodeSessionTeamHistoryDueCursorV1, type SessionDataKeyEnvelopeDuePageV1 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { getTeamGroupForActorInTx } from "@/app/teams/groups/groupService";
@@ -137,6 +142,75 @@ export function membershipSessionDataKeyEnvelopeHttpStatus(
         default:
             return teamErrorHttpStatusV1(error);
     }
+}
+
+/** Finds Team subjects for the ordinary membership preparation pass to open. Only that pass can deliver keys. */
+export async function readDueTeamMembershipPageInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string;
+    authentication: SessionAccessAuthentication;
+    limit: number;
+    afterMembershipId: string | null;
+}>): Promise<SessionDataKeyEnvelopeDuePageV1> {
+    const page: SessionDataKeyEnvelopeDuePageV1 = { items: [], embeds: [], teamMembers: [], nextCursor: null };
+    if (!isSessionCollaborationEnabled()) return page;
+    const ownedEncrypted: Prisma.SessionWhereInput = {
+        accountId: input.actorAccountId,
+        encryptionMode: "e2ee",
+        dataKeyEnvelopes: { some: { recipientAccountId: input.actorAccountId } },
+        AND: [createSessionTranscriptShareableWhere()],
+    };
+    const candidates = await tx.teamMembership.findMany({
+        where: {
+            ...(input.afterMembershipId ? { id: { gt: input.afterMembershipId } } : {}),
+            accountId: { not: input.actorAccountId }, status: "active", role: { in: [...TEAM_PRINCIPAL_ROLES_V1] },
+            team: {
+                archivedAt: null,
+                memberships: { some: { accountId: input.actorAccountId, status: "active" } },
+                sessionGrants: { some: { principalKind: "team", session: ownedEncrypted } },
+            },
+        },
+        orderBy: { id: "asc" }, take: input.limit + 1,
+        select: { id: true, accountId: true, teamId: true, sessionAccessStartsAt: true },
+    });
+    const window = candidates.slice(0, input.limit);
+    if (window.length === 0) return page;
+    const lastMembership = window.at(-1);
+    const nextCursor = candidates.length > window.length && lastMembership
+        ? encodeSessionTeamHistoryDueCursorV1(lastMembership.id) : null;
+    const recipients = await readCurrentAccountResourceRecipientsInTx(tx, window.map(member => member.accountId));
+    // One bounded set read, even when an existing Team is fully prepared. This is a work hint
+    // for missing or superseded copies. The membership GET and PATCH own exact preparation.
+    const due = window.flatMap(member => {
+        const recipient = recipients.get(member.accountId);
+        if (!recipient) return [];
+        return [{ id: member.id, team: { sessionGrants: { some: {
+            principalKind: "team",
+            ...sessionGrantMembershipHorizonWhere(member.sessionAccessStartsAt),
+            session: { AND: [ownedEncrypted, { dataKeyEnvelopes: { none: {
+                recipientAccountId: member.accountId,
+                recipientContentPublicKeyFingerprint: recipient.recipient.bindingFingerprint,
+            } } }] },
+        } } } }];
+    });
+    const work = [];
+    // Each OR branch binds the membership, optional cutoff and encrypted/publication filters.
+    for (const chunk of portableQueryChunks({ values: due, bindingsPerValue: 24 })) {
+        work.push(...await tx.teamMembership.findMany({
+            where: { OR: [...chunk] }, orderBy: { id: "asc" }, select: { id: true, teamId: true, accountId: true },
+        }));
+    }
+    if (work.length === 0) return { ...page, nextCursor };
+    const actors = await resolveTeamActorContextsInTx(tx, {
+        actorAccountId: input.actorAccountId, teamIds: [...new Set(work.map(member => member.teamId))],
+    });
+    const visible = [...actors.values()].filter(context => context.teamCapabilities.viewTeam);
+    const qualifications = await qualifyTeamOperationAuthenticationsInTx(tx, {
+        contexts: visible, env: input.authentication.env,
+        authenticationAuthority: input.authentication.authority,
+        ...(input.authentication.authenticationEvidence === undefined ? {} : { authenticationEvidence: input.authentication.authenticationEvidence }),
+    });
+    return { ...page, nextCursor, teamMembers: work.flatMap(({ id, teamId, accountId }) => qualifications.get(teamId)?.ok
+        ? [{ teamId, teamMembershipId: id, recipientAccountId: accountId }] : []) };
 }
 
 type SubjectResolution =

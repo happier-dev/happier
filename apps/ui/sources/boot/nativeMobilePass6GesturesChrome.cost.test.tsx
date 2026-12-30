@@ -175,7 +175,7 @@ vi.mock('@/components/ui/glass/GlassPanel', () => ({
 import { useSharedValue } from 'react-native-reanimated';
 import { FloatingFrame } from '@happier-dev/plugin-ui/presentation';
 import {
-    RetainedPresentationNativeMotionContext,
+    RetainedPresentationFramePlacementContext,
     type RetainedPresentationNativeMotion,
 } from '@/components/ui/presentation/retainedPresentationSlots';
 
@@ -221,7 +221,7 @@ describe('W34-C Native Mobile Pass 6 — Gestures, Voice Chrome, Phone Tab Bar, 
         const onModeChange = vi.fn();
 
         function MotionObserver() {
-            const motion = React.useContext(RetainedPresentationNativeMotionContext);
+            const motion = React.useContext(RetainedPresentationFramePlacementContext)?.nativeMotion ?? null;
             seenMotions.push(motion);
             return <View />;
         }

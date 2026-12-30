@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 
@@ -8,7 +8,12 @@ const { formatGuardClock } = await import('./guard/guardPresentation');
 
 const OriginalDateTimeFormat = Intl.DateTimeFormat;
 
+beforeEach(() => {
+  vi.useFakeTimers({ now: Date.UTC(2026, 9, 17, 12), toFake: ['Date'] });
+});
+
 afterEach(() => {
+  vi.useRealTimers();
   Object.defineProperty(Intl, 'DateTimeFormat', {
     value: OriginalDateTimeFormat,
     configurable: true,
@@ -17,7 +22,7 @@ afterEach(() => {
 });
 
 describe('Machines Intl.DateTimeFormat W53-B Hermes-guarded cache cost contract', () => {
-  it('constructs Intl.DateTimeFormat once per unique (locale, options) across 1500 row formats (1500 -> 3)', () => {
+  it('constructs Intl.DateTimeFormat once per unique (locale, options) across 1500 row formats (1500 -> 4)', () => {
     let constructions = 0;
     const SpyCtor = function DateTimeFormatSpy(
       locales?: Intl.LocalesArgument,
@@ -40,7 +45,8 @@ describe('Machines Intl.DateTimeFormat W53-B Hermes-guarded cache cost contract'
       expect(formatGuardClock(base + i * 60_000)).toBeTruthy();
     }
 
-    expect(constructions).toBe(3);
+    // The storage day has two forms: with and without the year.
+    expect(constructions).toBe(4);
   });
 
   it('invalidates cache when Intl.DateTimeFormat constructor identity changes and falls back safely when absent (Hermes)', () => {

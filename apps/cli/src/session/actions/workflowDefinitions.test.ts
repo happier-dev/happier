@@ -143,9 +143,16 @@ describe('workflow definition Actions', () => {
     definition.blocks[0].execution = { modelSelection: {
       v: 1, ref: { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'model-1' }, updatedAt: 1,
     } };
+    const definitionId = '11111111-1111-4111-8111-111111111111';
+    const revision = { headerVersion: 1, bodyVersion: 1 };
     const update = vi.fn();
-    const actions = createWorkflowDefinitionActions({ artifactStore: { update, read: vi.fn() } as never, resolveMaterializer });
-    await expect(actions.update({ definitionId: 'definition-1', expectedRevision: { headerVersion: 1, bodyVersion: 1 },
+    const read = async (id: string) => id === definitionId ? {
+      artifactId: definitionId,
+      header: { kind: 'workflow-definition.v1', definitionId, revision, metadata: { title: 'Review' } },
+      body: definitionBody, revision, seq: 1, createdAt: 1, updatedAt: 1,
+    } : null;
+    const actions = createWorkflowDefinitionActions({ artifactStore: { update, read } as never, resolveMaterializer });
+    await expect(actions.update({ definitionId, expectedRevision: revision,
       metadata: { title: 'Review' }, definition }, { agentTarget: definition.defaults.agentTarget },
     { surface: 'agent', agentStartContext, sessionAgentSpawnPolicyV1: { v: 1, allowModelOverride: false } }))
       .rejects.toMatchObject({ code: 'definition_exceeds_authority', details: {

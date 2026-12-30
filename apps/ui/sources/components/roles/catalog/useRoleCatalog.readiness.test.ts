@@ -54,7 +54,7 @@ describe('fresh Role catalog readiness', () => {
                 // The Settings History screen owns normalization of retained versions.
                 if (path.startsWith('/v2/account/settings/history')) {
                     historyReads += 1;
-                    return new Response(null, { status: 503 });
+                    return Response.json({ snapshots: [] });
                 }
                 return new Response(null, { status: 404 });
             },
@@ -62,6 +62,8 @@ describe('fresh Role catalog readiness', () => {
         onTestFinished(connection.dispose);
         const scope = { serverId: connection.home.id, accountId: 'alice' };
         storage.getState().activateProfileScope(scope);
+        // The first opening of an Account on a device looks once for tags that 0.2 left behind; that read isn't the catalog's.
+        await vi.waitFor(() => expect(historyReads).toBe(1));
         const hook = await renderHook(() => useRoleCatalog());
         await vi.waitFor(() => expect(hook.getCurrent().status).toBe('ready'));
         expect(hook.getCurrent().entries.find(item => item.roleId === 'builder')?.role.instructions).toEqual(roleInstructionsFromTextV1('Revision 1'));
@@ -73,7 +75,7 @@ describe('fresh Role catalog readiness', () => {
             await refresh;
         });
         expect(hook.getCurrent().entries.find(item => item.roleId === 'builder')?.role.instructions).toEqual(roleInstructionsFromTextV1('Revision 2'));
-        expect(historyReads).toBe(0);
+        expect(historyReads).toBe(1);
         expect(getPromptLibraryCatalogSnapshot(scope)?.catalog.status).toBe('ready');
     });
 });

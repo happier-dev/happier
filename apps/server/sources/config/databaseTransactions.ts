@@ -117,7 +117,7 @@ export function readDatabaseTransactionConfigFromEnv(
     );
     const retryMaxDelayMs = parseIntEnv(
         env.HAPPIER_DB_TX_RETRY_MAX_DELAY_MS ?? env.HAPPY_DB_TX_RETRY_MAX_DELAY_MS,
-        getDefaultRetryMaxDelayMs(provider),
+        Math.max(retryBaseDelayMs, getDefaultRetryMaxDelayMs(provider)),
         { min: retryBaseDelayMs, max: 600_000 },
     );
     const retryJitterFactor = parseFloatEnv(

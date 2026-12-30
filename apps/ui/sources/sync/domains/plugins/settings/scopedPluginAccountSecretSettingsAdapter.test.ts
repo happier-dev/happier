@@ -21,8 +21,7 @@ const TARGET = Object.freeze({ kind: 'account' as const, serverIdentityId: 'serv
 const FIELDS = Object.freeze([{ key: FIELD_ID, redacted: true }]);
 
 function initialSettings(): Record<string, unknown> {
-    // Retained Settings source fixture, not a new-write path.
-    return {
+    return applyAccountSettingsSavedSecretMutation({
         secrets: [{
             id: 'existing-secret',
             name: 'Existing plugin token',
@@ -31,10 +30,13 @@ function initialSettings(): Record<string, unknown> {
             createdAt: 1,
             updatedAt: 1,
         }],
-        pluginSecretBindingsV1: { [JSON.stringify([PLUGIN_ID, 'account', FIELD_ID])]: {
-            pluginId: PLUGIN_ID, custody: 'account', localId: FIELD_ID, savedSecretId: 'existing-secret', createdForBinding: true,
-        } },
-    };
+    }, {
+        kind: 'bindPluginSecret',
+        target: { pluginId: PLUGIN_ID, localId: FIELD_ID },
+        expectedSecretId: null,
+        expectedSecretUpdatedAt: null,
+        secretId: 'existing-secret',
+    }).settings;
 }
 
 // Resource persistence is outside the adapter's deterministic Settings logic.
@@ -316,7 +318,7 @@ describe('Account plugin SavedSecret Settings adapter', () => {
         })).toMatchObject({
             savedSecretId: formatSharedSavedSecretRefV1('replacement-secret'), createdForBinding: true,
         });
-        expect(snapshot.settings.secrets).toEqual([]);
+        expect(snapshot.settings.secrets).toEqual(initialSettings().secrets);
 
         const cleared = await adapter.write({
             pluginId: PLUGIN_ID,
@@ -342,6 +344,45 @@ describe('Account plugin SavedSecret Settings adapter', () => {
             localId: FIELD_ID,
         })).toBeNull();
         expect(writeOnce).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['replace', 'delete', 'conflict'] as const)('reports the %s settlement and incomplete resource cleanup separately', async kind => {
+        const originalRef = formatSharedSavedSecretRefV1('original-resource');
+        const replacementRef = formatSharedSavedSecretRefV1('replacement-resource');
+        const target = { pluginId: PLUGIN_ID, localId: FIELD_ID };
+        const before = applyAccountSettingsSavedSecretMutation({}, {
+            kind: 'replacePluginSecret', target, secretId: originalRef, expectedSecretId: null, expectedSecretUpdatedAt: null,
+        }).settings;
+        let snapshot: AccountPluginSecretSettingsSnapshot = { revision: 5, settings: before };
+        const deleteResource = vi.fn(async (_reference: string) => { throw new Error('resource deletion failed'); });
+        const adapter = createAdapter({
+            readSnapshot: () => snapshot,
+            createResource: async () => replacementRef,
+            deleteResource,
+            async writeOnce(input) {
+                if (kind === 'conflict') return { status: 'conflict', snapshot };
+                snapshot = { revision: 6, settings: input.mutate(snapshot.settings) };
+                return { status: 'applied', revision: snapshot.revision, snapshot };
+            },
+        });
+
+        const result = await adapter.write({
+            pluginId: PLUGIN_ID, scope: { kind: 'account' }, target: TARGET, fields: FIELDS, fieldId: FIELD_ID,
+            mutation: kind === 'delete' ? { kind: 'delete' } : { kind: 'set', value: '' },
+            expectedRevision: { kind: 'account-secret', value: 5 },
+        });
+        expect(result).toMatchObject({
+            status: kind === 'conflict' ? 'conflict' : 'ready',
+            cleanup: 'incomplete',
+            snapshot: {
+                revision: { value: kind === 'conflict' ? 5 : 6 },
+                values: {},
+                secretStates: { [FIELD_ID]: kind === 'delete' ? 'missing' : 'configured' },
+            },
+        });
+        expect(resolveAccountSettingsPluginSecretBinding(snapshot.settings, target)?.savedSecretId)
+            .toBe(kind === 'conflict' ? originalRef : kind === 'delete' ? undefined : replacementRef);
+        expect(deleteResource).toHaveBeenCalledExactlyOnceWith(kind === 'conflict' ? replacementRef : originalRef);
     });
 
     it('surfaces a rejected Account Settings CAS as conflict without replaying the secret mutation', async () => {

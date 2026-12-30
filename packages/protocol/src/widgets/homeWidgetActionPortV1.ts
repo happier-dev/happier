@@ -85,8 +85,11 @@ export function createHomeWidgetActionPortV1(port: HomeHubArtifactPortV1): Widge
                 ...(intent.groupId === undefined ? {} : { groupId: intent.groupId }) }; break;
             }
             const state = await port.describe(await port.read(signal), signal);
-            const widgets = state.sections.filter(section => section.kind !== 'builtin' && section.id !== instanceId);
-            const anchor = widgets[intent.toIndex];
+            const placed = state.sections.filter(section => section.kind !== 'builtin');
+            const widgets = placed.filter(section => section.id !== instanceId);
+            // Its own place among the widgets keeps it there, also beside a section that is no widget.
+            const current = placed[Math.min(intent.toIndex, widgets.length)];
+            const anchor = current?.id === instanceId ? current : widgets[intent.toIndex];
             domain = { kind: 'move_to', sectionId: instanceId, position: { anchorId: anchor?.id ?? widgets.at(-1)?.id ?? null, placement: anchor ? 'before' : 'after' } };
             break;
           }

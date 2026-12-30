@@ -1,4 +1,5 @@
-// Round 11 · Actions: the catalog, every way in, approval profiles and keyboard-first driving.
+// Actions: everything a person can do in Happier, done by an agent, a voice, a shortcut, a workflow or the command line too. A live scene opens
+// each chapter (../scenes/actions); the catalog, the app's settings, your own Actions and the shortcuts follow as things to use.
 // Every number, Action and shortcut on this page comes from ../generated/actions-catalog.js, which
 // scripts/generate-actions-catalog.mjs builds from the app's own owners: the protocol Action registry
 // (listActionSpecs and its approval-policy defaults), apps/ui/sources/keyboard/commands.ts and the app's
@@ -15,10 +16,18 @@ import {
   FAMILIES,
   FEATURED,
   FEATURED_DEFAULTS,
-  HERO_SEARCH,
   SETTINGS,
   KEYBOARD,
 } from '../generated/actions-catalog.js';
+import { facts } from '../scenes/markup.js';
+import * as bar from '../scenes/actions/bar.js';
+import * as cucumber from '../scenes/actions/cucumber.js';
+import * as dogs from '../scenes/actions/dogs.js';
+import * as festival from '../scenes/actions/festival.js';
+import * as hammock from '../scenes/actions/hammock.js';
+import * as hoop from '../scenes/actions/hoop.js';
+import { KB, keyText, label } from '../scenes/actions/keys.js';
+import * as stadium from '../scenes/actions/stadium.js';
 import { customActionsHTML, mountCustomActions } from '../engines/custom-actions.js';
 
 const esc = (s) =>
@@ -108,247 +117,14 @@ const ICON_SEARCH =
   '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>';
 const ARROW =
   '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>';
-const ICON_SHIELD =
-  '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 6v5c0 4.5 3 8.3 7 10 4-1.7 7-5.5 7-10V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></svg>';
 
-/* ═══ Keys: labels and matching from the generated shortcut data ═══ */
-
-const KB = new Map(
-  KEYBOARD.groups.flatMap((g) => g.rows).map((r) => [r.id, r]),
-);
-const MAC_GLYPH = {
-  Cmd: '⌘',
-  Option: '⌥',
-  Shift: '⇧',
-  Ctrl: '⌃',
-  Enter: '↩',
-  Escape: 'Esc',
-  Backspace: '⌫',
-  Delete: '⌦',
-  Tab: '⇥',
-  ArrowUp: '↑',
-  ArrowDown: '↓',
-  ArrowLeft: '←',
-  ArrowRight: '→',
-  PageUp: 'PgUp',
-  PageDown: 'PgDn',
-};
-const PC_WORD = {
-  Escape: 'Esc',
-  ArrowUp: '↑',
-  ArrowDown: '↓',
-  ArrowLeft: '←',
-  ArrowRight: '→',
-  PageUp: 'PgUp',
-  PageDown: 'PgDn',
-};
-
-function keyText(k, mac) {
-  if (!k) return '';
-  const parts = k.label
-    .split('+')
-    .map((p) => (mac ? MAC_GLYPH[p] : PC_WORD[p]) ?? p);
-  const s = parts.join(mac ? '' : '+');
-  return k.range ? `${s}–${k.range}` : s;
-}
-/** The desktop-app key for a command (falls back to the browser key where the desktop app has none). */
-const keyFor = (id, os) => {
-  const r = KB.get(id);
-  return r ? r.keys[os].desktop || r.keys[os].browser || null : null;
-};
-const label = (id, mac) => keyText(keyFor(id, mac ? 'mac' : 'pc'), mac);
-
-/* ═══ Hero: one search, one approval, every surface ═══ */
-
-const HERO_SURF = [
-  ['ui', 'App', SURFACE_COUNTS.ui],
-  ['agent', 'Agents', SURFACE_COUNTS.agent],
-  ['mcp', 'MCP', SURFACE_COUNTS.mcp],
-  ['cli', 'CLI', SURFACE_COUNTS.cli],
-  ['voice', 'Voice', SURFACE_COUNTS.voice],
-];
-const HERO_ROWS = HERO_SEARCH.matches;
-const HERO_START = Math.max(
-  0,
-  HERO_ROWS.findIndex((e) => e[E.tier] !== 'allowed' && e[E.tier] !== 'some'),
-);
-
-// Phosphor (regular) glyphs the app draws in these places: `lightning` on catalog Action rows in Search,
-// `shield-check` on the Action approval card, `magnifying-glass` in the search band, `dots-three` row menu.
+// Phosphor (regular) glyphs, as the app draws them in Settings.
 const PH = (d, size = 16) =>
   `<svg width="${size}" height="${size}" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="${d}"/></svg>`;
-const PH_LIGHTNING =
-  'M215.79,118.17a8,8,0,0,0-5-5.66L153.18,90.9l14.66-73.33a8,8,0,0,0-13.69-7l-112,120a8,8,0,0,0,3,13l57.63,21.61L88.16,238.43a8,8,0,0,0,13.69,7l112-120A8,8,0,0,0,215.79,118.17ZM109.37,214l10.47-52.38a8,8,0,0,0-5-9.06L62,132.71l84.62-90.66L136.16,94.43a8,8,0,0,0,5,9.06l52.8,19.8Z';
 const PH_SHIELD_CHECK =
   'M208,40H48A16,16,0,0,0,32,56v58.78c0,89.61,75.82,119.34,91,124.39a15.53,15.53,0,0,0,10,0c15.2-5.05,91-34.78,91-124.39V56A16,16,0,0,0,208,40Zm0,74.79c0,78.42-66.35,104.62-80,109.18-13.53-4.51-80-30.69-80-109.18V56H208ZM82.34,141.66a8,8,0,0,1,11.32-11.32L112,148.69l50.34-50.35a8,8,0,0,1,11.32,11.32l-56,56a8,8,0,0,1-11.32,0Z';
 const PH_SEARCH =
   'M229.66,218.34l-50.07-50.06a88.11,88.11,0,1,0-11.31,11.31l50.06,50.07a8,8,0,0,0,11.32-11.32ZM40,112a72,72,0,1,1,72,72A72.08,72.08,0,0,1,40,112Z';
-const PH_DOTS =
-  'M140,128a12,12,0,1,1-12-12A12,12,0,0,1,140,128Zm56-12a12,12,0,1,0,12,12A12,12,0,0,0,196,116ZM60,116a12,12,0,1,0,12,12A12,12,0,0,0,60,116Z';
-
-/** Tints the query inside a title the way Search highlights matched characters. */
-const markQuery = (text, q) => {
-  const i = text.toLowerCase().indexOf(q.toLowerCase());
-  return i < 0
-    ? esc(text)
-    : `${esc(text.slice(0, i))}<mark>${esc(text.slice(i, i + q.length))}</mark>${esc(text.slice(i + q.length))}`;
-};
-
-const HERO_ASK = {
-  agent: 'Codex',
-  say: 'The preview deploy for the billing branch has been stuck for 20 minutes. I’ll cancel it and start a fresh one.',
-};
-
-function heroCard(e) {
-  const inputs = e[E.inputs].slice(0, 3);
-  const asks = e[E.tier] !== 'allowed' && e[E.tier] !== 'some';
-  const details = inputs.length
-    ? `<dl class="ac-apc__fields"><p class="ac-apc__ft">Details</p>${inputs
-        .map(([t]) => `<div><dt>${esc(t)}</dt><dd>${esc(HERO_VALUES[t.toLowerCase()] ?? 'billing-v2')}</dd></div>`)
-        .join('')}</dl>`
-    : '';
-  return `<div class="ac-apc${asks ? '' : ' is-runs'}">
-      <div class="ac-apc__head"><span class="ac-apc__ic">${PH(PH_SHIELD_CHECK)}</span><span class="ac-apc__tt"><b>${esc(e[E.title])}</b><span>${esc(e[E.id])}</span></span></div>
-      ${details}
-      ${
-        asks
-          ? `<div class="ac-apc__bar" data-hero-btns><button type="button" class="is-primary" data-hero-ans="approve">Approve</button><button type="button" data-hero-ans="deny">Deny</button></div>`
-          : `<p class="ac-apc__done is-allowed">Allowed for agents, so it runs without a prompt.</p>`
-      }
-    </div>`;
-}
-// Example values for the inputs of the selected Action (the input names themselves come from the registry).
-const HERO_VALUES = {
-  home: 'Acme Cloud',
-  environment: 'Preview · billing-v2',
-  'deployment receipt': 'Build 4182 · stuck 20 min',
-  'receipt revision': '3',
-  target: 'Vercel · web-app',
-  service: 'web-app',
-  project: 'acme/web-app',
-};
-
-function heroStageHTML() {
-  const rows = HERO_ROWS.map(
-    (e, i) =>
-      `<li><button type="button" class="ac-sp__row" data-hero-i="${i}" aria-pressed="${i === HERO_START}"><span class="ac-sp__ic">${PH(PH_LIGHTNING, 18)}</span><span class="ac-sp__tx"><b>${markQuery(e[E.title], HERO_SEARCH.query)}</b><span>${esc(e[E.desc])}</span></span><span class="ac-sp__more" aria-hidden="true">${PH(PH_DOTS, 16)}</span></button></li>`,
-  ).join('');
-  const surf = HERO_SURF.map(
-    ([k, l, n]) =>
-      `<li data-hero-s="${k}"><b>${l}</b><span class="tnum">${fmt(n)}</span></li>`,
-  ).join('');
-  return `<div class="ac-hero" data-ac-hero>
-  <div class="ac-hero__scene">
-    <div class="ac-sp" role="group" aria-label="Search, filtered to Actions">
-      <p class="ac-sp__q">${PH(PH_SEARCH, 17)}<span>${esc(HERO_SEARCH.query)}</span><i class="ac-hero__caret" aria-hidden="true"></i></p>
-      <p class="ac-sp__sec">Actions</p>
-      <ul class="ac-sp__rows">${rows}</ul>
-      <p class="ac-sp__foot" aria-hidden="true"><span><kbd>↑</kbd><kbd>↓</kbd>Move</span><span><kbd>↵</kbd>Open</span><span><kbd>esc</kbd>Close</span><span class="ac-sp__open"><kbd data-hero-k>⌘K</kbd>opens Search</span></p>
-    </div>
-    <div class="ac-hero__sess">
-      <p class="ac-hero__msg"><span class="ac-hero__who">${esc(HERO_ASK.agent)}</span>${esc(HERO_ASK.say)}</p>
-      <div data-hero-card aria-live="polite">${heroCard(HERO_ROWS[HERO_START])}</div>
-    </div>
-  </div>
-  <div class="ac-hero__from">
-    <p>${ICON_SHIELD}<span>The same approval rule answers every way in</span></p>
-    <ul>${surf}</ul>
-  </div>
-</div>`;
-}
-
-function mountHero(stage) {
-  const root = stage.querySelector('[data-ac-hero]');
-  if (!root) return;
-  const card = root.querySelector('[data-hero-card]');
-  const rows = [...root.querySelectorAll('[data-hero-i]')];
-  const surf = [...root.querySelectorAll('[data-hero-s]')];
-  root.querySelector('[data-hero-k]').textContent = label(
-    'commandPalette.open',
-    isMacPlatform(),
-  );
-  const S = { i: HERO_START, s: 1, paused: false };
-  const paint = (animate) => {
-    rows.forEach((b, j) => b.setAttribute('aria-pressed', String(j === S.i)));
-    card.innerHTML = heroCard(HERO_ROWS[S.i]);
-    if (animate && !reduceMotion())
-      card.firstElementChild?.animate?.(
-        [
-          { opacity: 0, transform: 'translateY(6px)' },
-          { opacity: 1, transform: 'none' },
-        ],
-        { duration: 260, easing: 'cubic-bezier(.2,.7,.2,1)' },
-      );
-  };
-  const paintSurf = () =>
-    surf.forEach((li, j) => li.toggleAttribute('data-on', j === S.s));
-  let inView = false;
-  let tick = 0;
-  const stopTick = () => {
-    if (tick) {
-      clearInterval(tick);
-      tick = 0;
-    }
-  };
-  let io = null;
-  const cleanup = () => {
-    stopTick();
-    io?.disconnect();
-    document.removeEventListener('visibilitychange', syncTick);
-  };
-  const syncTick = () => {
-    if (!root.isConnected) {
-      cleanup();
-      return;
-    }
-    if (!inView || S.paused || document.hidden || reduceMotion()) {
-      stopTick();
-      return;
-    }
-    if (tick) return;
-    tick = setInterval(() => {
-      if (!root.isConnected) {
-        cleanup();
-        return;
-      }
-      if (!inView || S.paused || document.hidden) {
-        stopTick();
-        return;
-      }
-      S.s = (S.s + 1) % surf.length;
-      paintSurf();
-    }, 1800);
-  };
-  root.addEventListener('click', (e) => {
-    const row = e.target.closest('[data-hero-i]');
-    if (row) {
-      S.i = Number(row.dataset.heroI);
-      S.paused = true;
-      stopTick();
-      return paint(true);
-    }
-    const ans = e.target.closest('[data-hero-ans]');
-    if (!ans) return;
-    S.paused = true;
-    stopTick();
-    const ok = ans.dataset.heroAns === 'approve';
-    root.querySelector('[data-hero-btns]').outerHTML =
-      `<p class="ac-apc__done is-${ok ? 'allowed' : 'off'}">${ok ? 'Approved. Codex runs it now.' : 'Denied. Nothing changed, and Codex is told why.'}</p>`;
-  });
-  root.addEventListener('pointerenter', () => {
-    S.paused = true;
-    stopTick();
-  });
-  paintSurf();
-  if (reduceMotion()) return;
-  // A slow walk through the surfaces: the same card answers each of them.
-  io = new IntersectionObserver(([en]) => {
-    inView = en.isIntersecting;
-    syncTick();
-  });
-  io.observe(root);
-  document.addEventListener('visibilitychange', syncTick);
-}
 
 /* ═══ 1 · The catalog ═══ */
 
@@ -432,17 +208,7 @@ function catalogHTML() {
     (a, j) =>
       `<button type="button" role="radio" class="ac-chip" data-area="${a.id}" aria-checked="${j === 0}" tabindex="${j === 0 ? 0 : -1}">${esc(a.label)}<b class="tnum">${fmt(a.n)}</b></button>`,
   ).join('');
-  const pct = (n) => ((100 * n) / TOTAL).toFixed(2);
-  const stat = (n, l) =>
-    `<div class="ac-stat"><b class="tnum">${fmt(n)}</b><span>${l}</span></div>`;
   return `<div class="ac-cat" data-ac-cat>
-  <div class="ac-stats" data-quiet>
-    ${stat(TOTAL, 'Actions in Happier')}${stat(SURFACE_COUNTS.agent, 'your agents can use')}${stat(SURFACE_COUNTS.mcp, 'reachable over MCP')}${stat(SURFACE_COUNTS.cli, 'runnable from the CLI')}
-  </div>
-  <figure class="ac-split" aria-label="When an agent calls one of the ${fmt(TOTAL)} Actions: ${fmt(TIER_COUNTS.allowed)} run without asking, ${fmt(TIER_COUNTS.ask)} ask you first, ${TIER_COUNTS.some} ask only for some inputs.">
-    <div class="ac-split__bar" aria-hidden="true"><i class="is-allowed" style="--w:${pct(TIER_COUNTS.allowed)}%"></i><i class="is-some" style="--w:${pct(TIER_COUNTS.some)}%"></i><i class="is-ask" style="--w:${pct(TIER_COUNTS.ask)}%"></i></div>
-    <figcaption><span><i class="is-allowed"></i><b class="tnum">${fmt(TIER_COUNTS.allowed)}</b> run for agents without asking</span><span><i class="is-ask"></i><b class="tnum">${fmt(TIER_COUNTS.ask)}</b> ask you first</span><span><i class="is-some"></i><b class="tnum">${TIER_COUNTS.some}</b> ask for some inputs</span></figcaption>
-  </figure>
   <div class="ac-cat__panel">
     <div class="ac-cat__bar">
       <label class="ac-search">${ICON_SEARCH}<input type="search" data-ac-q placeholder="Search ${fmt(TOTAL)} Actions: try deploy, commit or share" aria-label="Search Actions" autocomplete="off" spellcheck="false"><kbd aria-hidden="true">/</kbd></label>
@@ -1420,7 +1186,7 @@ function shortcutsHTML() {
       <button type="button" role="radio" data-os="pc" aria-checked="false" tabindex="-1">Windows & Linux</button>
     </div>
   </div>
-  ${cheatSheetHTML()}
+  ${tryIt(`All ${fmt(KEYBOARD.bound)} shortcuts`, cheatSheetHTML())}
 </div>`;
 }
 
@@ -1591,22 +1357,8 @@ function mountShortcuts(sec) {
 
 /* ═══ Page ═══ */
 
-/* ═══ Answer from anywhere: where a request reaches you, then the real approval card and Session › Allowed
-   (captures action-approval-next-time and session-allowed-approvals, shown as the spotlights after this section). ═══ */
-
-const AA_WHERE = [
-  ['Inbox', 'on your phone, laptop and the web', EV_ICON.button],
-  ['A notification', 'with the Action and its details', SURF_ICON.ui],
-  ['The session', 'right under the agent’s message', SURF_ICON.agent],
-  ['A Voice call', 'answer out loud when you allow it', SURF_ICON.voice],
-];
-
-function answerHTML() {
-  const where = AA_WHERE.map(([t, s, ic]) => `<li><span class="ac-aa__wi" aria-hidden="true">${ic}</span><span><b>${esc(t)}</b><small>${esc(s)}</small></span></li>`).join('');
-  return `<div class="ac-aa">
-  <ul class="ac-aa__where" aria-label="Where a request reaches you">${where}</ul>
-</div>`;
-}
+/** A demo that is there for whoever wants it, and folded away for everybody else. */
+const tryIt = (title, html) => `<details class="a-try"><summary>${title}</summary><div>${html}</div></details>`;
 
 /* ═══ Your own Actions: the shared five-beat demo (engines/custom-actions.js), then where else Actions come from ═══ */
 
@@ -1645,51 +1397,85 @@ function yoursHTML() {
 }
 
 export default {
-  styles: ['custom-actions'],
+  // The look around live scenes, and its styles.
+  look: 'scenes',
+  styles: ['custom-actions', 'scenes'],
+
   hero: {
     layout: 'center',
-    title: 'One catalog of Actions, wherever you work. Nothing risky without you.',
-    lede: `Start a session, restore a backup, or run any of ${fmt(TOTAL)} Actions. Find them in the app, chat, Voice, Workflows, the CLI or MCP. Each Action follows the approval rules you set.`,
-    stage: heroStageHTML(),
-    mount: mountHero,
-    cap: `A real search of the registry: ${fmt(HERO_SEARCH.total)} Actions match “${HERO_SEARCH.query}”. Pick one to see what an agent has to ask you first.`,
+    title: 'Everything you can do,<br>your agents can&nbsp;too.',
+    lede: 'Everything in Happier is an Action. You press it, an agent calls it, you say it out loud, or a workflow runs it: the same thing happens, by the rules you&nbsp;set.',
+    scene: hoop.html,
+    mount: hoop.mount,
   },
 
   sections: [
     {
       type: 'custom',
+      id: 'every-action',
+      title: `${fmt(TOTAL)} things to do.<br>Each one is an&nbsp;Action.`,
+      lede: 'One seat for every Action there is. Start a session, restore a backup, share a link: each has a name, typed inputs and a default&nbsp;approval.',
+      html: stadium.html + facts([
+        ['In the app', `${fmt(SURFACE_COUNTS.ui)} are there for you, as a button, in Search or with a shortcut.`],
+        ['For your agents', `${fmt(SURFACE_COUNTS.agent)} can be used by the agents in your sessions, and ${fmt(SURFACE_COUNTS.mcp)} are reachable over MCP.`],
+        ['From the CLI', `${fmt(SURFACE_COUNTS.cli)} run in your terminal or in a script.`],
+        ['By voice', `${fmt(SURFACE_COUNTS.voice)} listen when you say it.`],
+      ]),
+      mount: stadium.mount,
+      bleed: true,
+    },
+    {
+      type: 'custom',
       id: 'catalog',
-      eyebrow: 'THE CATALOG',
-      title: 'Everything Happier can do is an Action.',
-      lede: `Each Action has a name, typed inputs and a default approval. Search all ${fmt(TOTAL)}, filter by area and family, and open any row to see what it takes and who it asks.`,
+      title: 'Look any of them&nbsp;up.',
+      lede: `This is the catalog itself. Search all ${fmt(TOTAL)}, filter by area and family, and open any row to see what it takes and who it&nbsp;asks.`,
       html: catalogHTML(),
       mount: mountCatalog,
     },
-    {
-      type: 'custom',
-      id: 'everywhere',
-      eyebrow: 'EVERY WAY IN',
-      title: 'Start it from anywhere. You decide what runs.',
-      lede: 'You, an agent in your session, your voice, a Workflow, the CLI, Claude Code or Codex over MCP, or a plugin: each one runs the same Action with the same typed inputs, and the rule you set for it decides what runs straight away and what waits for you.',
-      html: everywhereHTML(),
-      mount: mountEverywhere,
-    },
+
     {
       type: 'custom',
       id: 'approvals',
-      eyebrow: 'APPROVALS',
-      title: 'You decide what runs, what asks and what’s off.',
-      lede: 'Set each Action to Allowed, Ask first or Off, separately for your session agents, MCP clients and the CLI. Save a set of choices as an approval profile, share it with your Team, and pick it per session or per machine.',
-      html: approvalsHTML(),
-      mount: mountApprovals,
+      title: 'It waits for<br>your&nbsp;OK.',
+      lede: 'You decide what runs, what asks and what’s off. Give an Action a rule once, and every agent sticks to&nbsp;it.',
+      html: dogs.html + facts([
+        ['Allowed, Ask first or Off', 'Set it for each Action, separately for your session agents, MCP clients and the CLI.'],
+        ['Save it as a profile', 'A set of choices is an approval profile. Share it with your Team, and pick it per session or per machine.'],
+        ['Careful from the start', `${fmt(TIER_COUNTS.ask)} of the ${fmt(TOTAL)} ask you first when an agent calls them.`],
+        ['Your press is your yes', 'Press a button yourself and it happens, without a second “Are you sure?”. Happier still asks when something can’t be undone, costs money or lets somebody in.'],
+      ]) + tryIt('Try it in the app’s own settings', approvalsHTML()),
+      mount: (section) => { dogs.mount(section); mountApprovals(section); },
+      bleed: true,
     },
+
+    {
+      type: 'custom',
+      id: 'approval-reviewer',
+      title: 'A second agent clears<br>the harmless requests.',
+      lede: 'Your agents ask before they edit a file or run a command. Let the Approval reviewer answer the routine ones while you’re&nbsp;away.',
+      html: cucumber.html + facts([
+        ['One yes, one request', 'It allows this one, once. It never changes a rule, a permission or a mode for the next time.'],
+        ['Some it never sees', 'Passwords, the network, pushes, destructive commands and files outside the workspace are always yours. So are Happier’s own Actions, and anything it isn’t sure about.'],
+        ['You can be faster', 'Every request still reaches you right away, and the first answer counts. Afterwards you can read who gave it.'],
+        ['Off until you want it', 'Switch it on for all your sessions or for one. An agent can ask you for it, but only you can say yes. <a href="https://docs.happier.dev/sessions/approval-reviewer" rel="noopener">How it decides</a>'],
+      ]),
+      mount: cucumber.mount,
+      bleed: true,
+    },
+
     {
       type: 'custom',
       id: 'answer',
-      eyebrow: 'WHEN AN AGENT ASKS',
-      title: 'Approve from your phone, and let a session remember your yes.',
-      lede: 'A request from any agent reaches you in Inbox, as a notification and in the session itself. Approve or deny with the details in front of you, or choose what happens next time in this session: ask again, allow it on this one machine, or always. Session › Allowed lists everything you said yes to, and takes it back in one tap.',
-      html: answerHTML(),
+      title: 'Say yes once.<br>Or every&nbsp;time.',
+      lede: 'Approve or deny with the details in front of you, and choose what happens next time in this session: ask again, allow it on this one machine, or&nbsp;always.',
+      html: festival.html + facts([
+        ['In your Inbox', 'On your phone, your laptop and the web.'],
+        ['As a notification', 'With the Action and its details, so you can approve from your phone.'],
+        ['In the session', 'Right under the agent’s message. Choose Always in this Session, and it won’t ask there again.'],
+        ['In a Voice call', 'Answer out loud, when you allow it.'],
+      ]),
+      mount: festival.mount,
+      bleed: true,
     },
     {
       type: 'spotlights',
@@ -1698,8 +1484,7 @@ export default {
       items: [
         {
           id: 'answer-card',
-          eyebrow: 'IN THE SESSION',
-          title: 'Answer right under the agent’s message',
+          title: 'Answer right under the&nbsp;message.',
           text: 'The card shows what the agent wants to do and where. Approve it, decline it, or use Decline &amp; redirect to tell the agent what to try instead.',
           fact: 'People you share the session with can answer its requests too. A change to approval rules themselves never offers Always.',
           pic: {
@@ -1710,8 +1495,7 @@ export default {
         },
         {
           id: 'answer-allowed',
-          eyebrow: 'SESSION › ALLOWED',
-          title: 'See every yes in one place, and take it back',
+          title: 'See every yes.<br>Take one&nbsp;back.',
           text: 'Allowed lists what can run in this session without asking you. Switch any Action back to Ask first, or to Default to follow your settings again.',
           fact: 'A Team or Group that asks first, or the owner of the machine or service, still wins over a yes saved here.',
           pic: {
@@ -1722,27 +1506,58 @@ export default {
         },
       ],
     },
+
     {
       type: 'custom',
       id: 'your-actions',
-      eyebrow: 'MAKE YOUR OWN',
-      title: 'Add your own Actions to issues, pull requests and failed deploys.',
-      lede: 'Name it, choose where it is offered, pick the preset with its agent, model and machine, and a prompt from your library. Your Action then sits next to Ask, Fix and Review on every matching entry. Press it to start a session with the work attached, or run it on a whole selection at once.',
-      html: yoursHTML(),
-      mount: mountCustomActions,
+      title: 'Put your own<br>on the&nbsp;menu.',
+      lede: 'Add your own Actions to issues, pull requests and failed deploys. Yours sits next to Ask, Fix and Review on every matching&nbsp;entry.',
+      html: bar.html + facts([
+        ['Mix it once', 'Name it, choose where it is offered, pick the preset with its agent, model and machine, and a prompt from your library.'],
+        ['Press it anywhere', 'It starts a session with the work attached, or runs on a whole selection at once.'],
+      ]),
+      mount: bar.mount,
+      bleed: true,
     },
     {
       type: 'custom',
+      id: 'make-one',
+      title: 'From the recipe to the&nbsp;result.',
+      html: yoursHTML(),
+      mount: mountCustomActions,
+    },
+
+    {
+      type: 'custom',
       id: 'shortcuts',
-      eyebrow: 'KEYBOARD FIRST',
-      title: 'Drive all of it without reaching for the mouse.',
-      lede: `Hold ⌘ (Ctrl on Windows and Linux) for half a second and every visible control shows its key. Switch tabs with ⌘1–9, jump to whatever needs you with ⌘⇧J, hide the sidebar with ⌘B, and find any Action with ⌘K. ${fmt(KEYBOARD.bound)} shortcuts in all.`,
+      title: 'Your mouse can have<br>the day&nbsp;off.',
+      lede: `Drive all of it from the keyboard. ${fmt(KEYBOARD.bound)} shortcuts are ready, and any Action can have one of your&nbsp;own.`,
+      html: hammock.html + facts([
+        ['Hold ⌘ and look', 'Ctrl on Windows and Linux. After half a second every visible control shows its key.'],
+        ['The four to begin with', 'Find any Action with ⌘K, jump to whatever needs you with ⌘⇧J, switch tabs with ⌘1–9, hide the sidebar with ⌘B.'],
+      ]),
+      mount: hammock.mount,
+      bleed: true,
+    },
+    {
+      type: 'custom',
+      id: 'hold',
+      title: 'Hold one key.<br>See them&nbsp;all.',
       html: shortcutsHTML(),
       mount: mountShortcuts,
     },
+
+    {
+      type: 'custom',
+      id: 'everywhere',
+      title: 'One Action,<br>from every&nbsp;side.',
+      lede: 'Start it from anywhere: you, an agent in your session, your voice, a Workflow, the CLI, Claude Code or Codex over MCP, or a plugin. Each one runs the same Action with the same typed inputs, and your rule decides what runs straight away and what waits for&nbsp;you.',
+      html: everywhereHTML(),
+      mount: mountEverywhere,
+    },
+
     {
       type: 'faq',
-      eyebrow: 'QUESTIONS',
       title: 'Questions about Actions and approvals',
       items: [
         [
@@ -1767,7 +1582,7 @@ export default {
         ],
         [
           'Can something answer routine requests for me?',
-          'For an agent’s own tool permissions, you can turn on the Approval reviewer in Settings › Subagents. It can allow one routine request at a time and leaves anything touching credentials, the network, pushes, destructive commands or files outside the workspace to you. It never answers Action requests: those always come to you.',
+          'For an agent’s own tool permissions, you can turn on the Approval reviewer in Settings › Subagents. It can allow one routine request at a time and leaves anything touching credentials, the network, pushes, destructive commands or files outside the workspace to you. It never answers Action requests: those always come to you. <a href="#approval-reviewer">See it at work</a>.',
         ],
         [
           'Do plugins get Actions too?',

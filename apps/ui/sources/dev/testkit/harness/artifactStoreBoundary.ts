@@ -6,7 +6,7 @@ import { ArtifactCoarseKindV1Schema, ArtifactStoredKindV1Schema, ArtifactKindWri
     deriveArtifactStoredKindV1, doesArtifactIndexedKindMatchV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { deploymentNoticeEnvironmentIndexedKindV1 } from '@happier-dev/protocol/activity/accountNoticeArtifactKindsV1';
 import { ArtifactAccessGrantsListResponseV1Schema, ArtifactAccessRecipientCensusResponseV1Schema,
-    ArtifactAccessGrantSetInputV1Schema, ArtifactAccessGrantMutationResponseV1Schema,
+    ArtifactAccessGrantRemoveInputV1Schema, ArtifactAccessGrantSetInputV1Schema, ArtifactAccessGrantMutationResponseV1Schema,
     ArtifactReadBatchHttpInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactReadHeadersBatchResponseV1Schema,
     type ArtifactAccessGrantRowV1, type ArtifactAccessLevelV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { encodeBase64, decodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -14,12 +14,13 @@ import { Buffer } from 'buffer';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 
 import type { AuthCredentials } from '@/auth/storage/authCredentials';
+import { isDataKeyAuthCredentials } from '@/auth/storage/tokenStorage';
 import type { Artifact, DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { ApiUpdateContainer } from '@/sync/api/types/apiTypes';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import type { ArtifactsDomain } from '@/sync/store/domains/artifacts';
 
-import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
 import { createEmptyActionAutomationIndexHttpResponse } from '../fixtures/actionAutomationIndex';
 import { CoordinationMessageRefV1Schema, type CoordinationMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
@@ -560,6 +561,17 @@ export function createArtifactStoreBoundary(params: Readonly<{
                 return Promise.resolve(json(ArtifactAccessGrantMutationResponseV1Schema.parse({ artifactId: row.id,
                     ownerAccountId: row.ownerAccountId, access: 'owner', grants: [...selected.values()], changed })));
             }
+            if (grantsTarget && method === 'DELETE') {
+                const row = rows.get(decodeURIComponent(grantsTarget[1]!));
+                if (!row || row.ownerAccountId !== callerAccountId) return Promise.resolve(json({ error: 'artifact_access_forbidden' }, 403));
+                const input = ArtifactAccessGrantRemoveInputV1Schema.safeParse(parseBody(init));
+                if (!input.success || input.data.artifactId !== row.id) return Promise.resolve(json({ error: 'Invalid parameters' }, 400));
+                const selected = grants.get(row.id);
+                const changed = selected?.delete(principalKey(input.data.principal)) ?? false;
+                if (changed) publish(row);
+                return Promise.resolve(json(ArtifactAccessGrantMutationResponseV1Schema.parse({ artifactId: row.id,
+                    ownerAccountId: row.ownerAccountId, access: 'owner', grants: [...selected?.values() ?? []], changed })));
+            }
             if (method === 'DELETE') {
                 const target = /^\/v1\/artifacts\/([^/]+)(?:\/revision\/(\d+)\/(\d+))?$/.exec(url.pathname);
                 const encodedArtifactId = target?.[1];
@@ -673,6 +685,9 @@ export async function createPlainArtifactHomeFixture(serverUrl: string, options?
     const token = `header.${encodeBase64(Buffer.from(JSON.stringify({ sub: accountId, ...(options?.currentAccount ? {
         provenance: AuthTokenProvenanceSchema.parse({ v: 1, kind: 'account', authority: 'present_user' }), tokenEpoch: 0,
     } : {}) })), 'base64url')}.signature`;
+    // Somebody signed in with key material has an encrypted Account; the rows the store starts with stay plain.
+    const encrypted = options?.credentials && isDataKeyAuthCredentials(options.credentials)
+        ? createAccountEncryptionCurrentnessFixtureForCredentials(options.credentials) : null;
     const boundary = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain',
         admitMemoryDecisionSource: options?.admitMemoryDecisionSource });
     const requests: Readonly<{ path: string; method: string; projection?: 'headers' }>[] = [];
@@ -682,7 +697,8 @@ export async function createPlainArtifactHomeFixture(serverUrl: string, options?
         if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return json({});
         // A signed-in client reads the authenticated feature answer (c24ca30e951); both carry the one declared wire payload.
         if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') return json(options?.serverFeatures ?? {});
-        if (url.pathname === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
+        if (url.pathname === '/v1/account/encryption') return json({ mode: encrypted?.mode ?? 'plain', updatedAt: 0 });
+        if (url.pathname === '/v1/account/encryption/currentness' && encrypted) return json(encrypted);
         if (url.pathname === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture({
             version: 0, updatedAt: 0, settingsVersion: options?.accountSettingsVersion,
         }));

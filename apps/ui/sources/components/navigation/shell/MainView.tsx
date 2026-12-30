@@ -3,6 +3,7 @@ import { useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presenta
 import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useIsTablet } from '@/utils/platform/responsive';
+import { useSetting } from '@/sync/domains/state/storage';
 import { usePathname } from '@/components/appShell/workspace/destinationRoute';
 import { useWorkspaceFocusedPathnameSelector } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { useLaunchCurtainState, useMarkLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
@@ -118,9 +119,13 @@ type SidebarRouteFlags = Readonly<{
 }>;
 const NO_WORKSPACE_SIDEBAR_ROUTE: unique symbol = Symbol('no workspace sidebar route');
 
-function selectSidebarRouteFlags(pathname: string, trackSessionLaunch: boolean): SidebarRouteFlags {
+function selectSidebarRouteFlags(
+    pathname: string,
+    trackSessionLaunch: boolean,
+    mode: Parameters<typeof resolveSidebarSessionListSurfaceInteractive>[1],
+): SidebarRouteFlags {
     return {
-        interactive: resolveSidebarSessionListSurfaceInteractive(pathname),
+        interactive: resolveSidebarSessionListSurfaceInteractive(pathname, mode),
         onRoot: Platform.OS === 'web' && pathname === '/',
         onSession: trackSessionLaunch && pathname.startsWith('/session/'),
     };
@@ -129,17 +134,18 @@ function selectSidebarRouteFlags(pathname: string, trackSessionLaunch: boolean):
 const SidebarMainView = React.memo(function SidebarMainView() {
     const launchCurtain = useLaunchCurtainState();
     const trackSessionLaunch = Platform.OS === 'web' && launchCurtain !== 'gone';
+    const mode = useSetting('newSessionPresentationModeV1');
     const selectWorkspaceFlags = React.useCallback(
         (focusedPathname: string | null): SidebarRouteFlags | typeof NO_WORKSPACE_SIDEBAR_ROUTE => (
-            focusedPathname === null ? NO_WORKSPACE_SIDEBAR_ROUTE : selectSidebarRouteFlags(focusedPathname, trackSessionLaunch)
+            focusedPathname === null ? NO_WORKSPACE_SIDEBAR_ROUTE : selectSidebarRouteFlags(focusedPathname, trackSessionLaunch, mode)
         ),
-        [trackSessionLaunch],
+        [mode, trackSessionLaunch],
     );
     const workspaceFlags = useWorkspaceFocusedPathnameSelector(selectWorkspaceFlags);
     // eslint-disable-next-line react-hooks/rules-of-hooks -- workspace route ownership is stable for the mounted sidebar.
     const fallbackPathname = workspaceFlags === NO_WORKSPACE_SIDEBAR_ROUTE ? usePathname() : null;
     const routeFlags = workspaceFlags === NO_WORKSPACE_SIDEBAR_ROUTE
-        ? selectSidebarRouteFlags(fallbackPathname!, trackSessionLaunch)
+        ? selectSidebarRouteFlags(fallbackPathname!, trackSessionLaunch, mode)
         : workspaceFlags;
     const surfaceOwnership = React.useMemo(() => resolveSessionListSurfaceOwnership({
         ownerKey: SESSION_LIST_SURFACE_OWNER_SIDEBAR,

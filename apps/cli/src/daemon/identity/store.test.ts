@@ -82,6 +82,41 @@ describe('installation identity store', () => {
         }
     });
 
+    it('opens a finite transfer during an asynchronous installation identity callback', async () => {
+        const homeDir = mkdtempSync(join(tmpdir(), 'happier-cli-installation-kem-'));
+        process.env.HAPPIER_HOME_DIR = homeDir;
+        try {
+            vi.resetModules();
+            const { readOrCreateInstallationIdentity } = await import('./store');
+            const { readOwnInstallationRecipient, withInstallationXWingIdentity } = await import(
+                '@/daemon/externalActions/openInstalledControllerCodec'
+            );
+            const { createTransferManifestHash, openFiniteTransfer, startFiniteTransfer } = await import('@happier-dev/transfers/node');
+            const installation = await readOrCreateInstallationIdentity();
+            const { installationXWing } = await readOwnInstallationRecipient(installation);
+            const recipientPublicKeyBase64 = Buffer.from(installationXWing.publicKey).toString('base64');
+            const payload = Buffer.from([0, 0xff, 0x80]);
+            const context = { accountId: 'account', homeId: 'home', grantId: 'grant',
+                transferId: 'installed-recipient', direction: 'download' } as const;
+            const source = await startFiniteTransfer({ context, recipientPublicKeyBase64, manifest: {
+                transferId: context.transferId, totalChunks: 1, sizeBytes: payload.length, manifestHash: createTransferManifestHash(payload),
+            } });
+            const encrypted = await source.sealChunk(0, payload);
+
+            const opened = await withInstallationXWingIdentity(installation, async ({ recipient: keyPair }) => {
+                await Promise.resolve();
+                const receiver = await openFiniteTransfer({
+                    context, manifest: source.manifest, recipient: { keyPair, recipientPublicKeyBase64 },
+                });
+                return Buffer.from(await receiver.openChunk(0, encrypted));
+            });
+
+            expect(opened).toEqual(payload);
+        } finally {
+            rmSync(homeDir, { recursive: true, force: true });
+        }
+    });
+
     it('fails clearly instead of silently replacing a corrupt identity file', async () => {
         const homeDir = mkdtempSync(join(tmpdir(), 'happier-cli-installation-identity-corrupt-'));
         process.env.HAPPIER_HOME_DIR = homeDir;

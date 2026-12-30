@@ -1,3 +1,4 @@
+import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { Session as InspectorSession } from 'node:inspector/promises';
 import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
@@ -10,8 +11,11 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import type { NormalizedMessage } from '@happier-dev/session-core/raw';
 import { SessionReadStateSetResultV1Schema } from '@happier-dev/protocol/sessions/readState/actions';
-import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { DaemonContributionRegistryProjectionDescribeResponseSchema, DaemonPluginUiResourceReadResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { PluginAccountAvailabilityIntentReadResponseV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { normalizePluginUiInlineSurfaceBindingV1 } from '@happier-dev/protocol/plugins/ui';
+import { createPluginDeclarativeModelFixture } from '@/dev/testkit/fixtures/pluginDeclarativeModelFixture';
+import { createPlainSessionByIdResponseFixture, createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { Modal } from '@/modal';
 import { t } from '@/text';
@@ -22,9 +26,10 @@ import { createPluginSurfaceLaunchAuthority } from '@/components/plugins/surface
 
 import { createMachineFixture, createSessionFixture, createSessionAccessFixture, createRootLayoutFeaturesResponse, flushHookEffects, renderHook, renderScreen, standardCleanup, withPopoverWebGlobals } from '@/dev/testkit';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { loadPreparedSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSocketIoBoundaryStub } from '@/dev/testkit/mocks/socketIo';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { storage } from '@/sync/domains/state/storage';
@@ -37,7 +42,7 @@ import { readDaemonMergedProjectionSummary } from '@/agents/backendCatalog/loadD
 import { DropdownMenu, type DropdownMenuProps } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { buildSessionOrganizationLabelKey, buildSessionOrganizationSessionKey, buildSessionOrganizationServerKey } from '@/sync/domains/session/organization/keys';
 import { selectEffectiveSessionAppearanceColor } from '@/sync/store/selectors/sessionAppearance';
-import { SESSION_ACTION_DELETE_ID, SESSION_ACTION_MARK_READ_ID, SESSION_ACTION_MARK_UNREAD_ID, SESSION_ACTION_MOVE_TO_FOLDER_ID, SESSION_ACTION_RENAME_ID, SESSION_ACTION_SET_APPEARANCE_COLOR_ID, SESSION_ACTION_STOP_ID, SESSION_ACTION_TOOL_CALLS_MENU_ID } from './sessionActionIds';
+import { SESSION_ACTION_DELETE_ID, SESSION_ACTION_MAKE_REGULAR_ID, SESSION_ACTION_MARK_READ_ID, SESSION_ACTION_MARK_UNREAD_ID, SESSION_ACTION_MOVE_TO_FOLDER_ID, SESSION_ACTION_RENAME_ID, SESSION_ACTION_SET_APPEARANCE_COLOR_ID, SESSION_ACTION_STOP_ID, SESSION_ACTION_TOOL_CALLS_MENU_ID } from './sessionActionIds';
 import { SESSION_HEADER_DISPLAY_CATEGORY } from './sessionHeaderMenuGroups';
 import { TRANSCRIPT_DENSITY_MENU_ID } from '@/components/sessions/transcript/density/transcriptDensityChoice';
 import { SessionHeaderActionMenu } from './SessionHeaderActionMenu';
@@ -54,7 +59,7 @@ import { WorkspaceNavigationProvider, type WorkspaceNavigationContextValue } fro
 import { createWorkspaceState } from '@/components/appShell/workspace/workspaceState';
 import { UNSUPPORTED_AGENT_SESSION_CAPABILITIES } from '@happier-dev/agents';
 import { buildScopedSessionBirthMetadata } from '@happier-dev/agents/session/state/metadataWriters';
-import { StoredSessionSharedMetadataV1Schema, createSessionOwnerMetadataV1, projectAdmittedSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { SessionMetadataOwnerPatchV1Schema, SessionMetadataVersionConflictV1Schema, StoredSessionSharedMetadataV1Schema, createSessionOwnerMetadataV1, projectAdmittedSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { MetadataSchema } from '@happier-dev/session-core/state';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
@@ -68,7 +73,10 @@ import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentat
 import { CurrentUiContextActionHost } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
 import { CommandPaletteProvider } from '@/components/appShell/commandPalette/CommandPaletteProvider';
 import { useUniversalSearchRuntime, type UniversalSearchRuntime } from '@/components/appShell/search/UniversalSearchRuntimeContext';
-import { executeSessionTriage, requestSessionSnooze } from './sessionTriage';
+import { readPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { sessionDisplayActions } from '@/sync/ops/sessions/sessionDisplayActions';
+import { readSessionSnapshotForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
+import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 
 vi.hoisted(async () => {
     const { mkdirSync, realpathSync } = await import('node:fs');
@@ -83,6 +91,8 @@ const modalShow = vi.hoisted(() => vi.fn((_config: unknown) => 'modal-id'));
 const modalAlert = vi.hoisted(() => vi.fn());
 const modalPrompt = vi.hoisted(() => vi.fn<(...args: Parameters<typeof Modal.prompt>) => Promise<string | null>>(async () => null));
 let organizationEditorsEnabled = false;
+let sessionSharingEnabled = false;
+let sessionPluginUiEnabled = false;
 
 // Native UI adapters and HTTP/Socket.IO are external boundaries. The menu,
 // projection, Home/store readers, ask-first policy and scoped RPC remain real.
@@ -160,8 +170,13 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
     let boundary: ReturnType<typeof createSocketIoBoundaryStub>;
     let previousState: ReturnType<typeof storage.getState>;
     let readStateReply: (() => Response) | null;
-    let deleteReply: (() => Response) | null;
+    let resumeCatalog: ReturnType<typeof AcpCatalogRecordV1Schema.parse> | null;
+    let sessionDeletion: {
+        snapshot: ReturnType<typeof createPlainSessionByIdResponseFixture>;
+        reply: () => Response;
+    } | null;
     let setAppearanceReply: ((body: unknown) => Response) | null;
+    let sessionMetadataReply: ((method: string, body: unknown) => Response | undefined) | null;
     let externalAction: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | null;
 
     let restorePopoverGlobals: () => void = () => {};
@@ -178,8 +193,10 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         } });
         previousState = storage.getState();
         readStateReply = null;
-        deleteReply = null;
+        sessionDeletion = null;
+        resumeCatalog = null;
         setAppearanceReply = null;
+        sessionMetadataReply = null;
         externalAction = null;
         voiceSessionBindingStore.setState({
             bindingsByConversationSessionId: {}, runtimeBindingsByConversationSessionId: {}, persistedBindingsByConversationSessionId: {},
@@ -194,23 +211,28 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
                     currentAccount: true, serverIdentityId: SERVER_IDENTITY_ID },
                 { key: 'focused', serverUrl: 'https://focused.home.test', accountId: 'header-account' },
             ],
-            route: async ({ path, body, url, method, headers }) => {
+            route: async ({ home, path, body, url, method, headers }) => {
+                if (home === 'projection' && path === ACP_CATALOG_ROWS_ROUTE_V1 && resumeCatalog) {
+                    return Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: resumeCatalog } });
+                }
                 const actionResponse = await externalAction?.handle(url, { method, headers,
                     ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
                 if (actionResponse) return actionResponse;
-                if (path === '/v1/features') {
+                if (path === '/v1/features' || path === '/v1/features/authenticated') {
                     const features = createRootLayoutFeaturesResponse({
+                        features: { bots: { enabled: true }, ...(sessionPluginUiEnabled
+                            ? { plugins: { enabled: true, ui: { enabled: true, hostedWeb: { enabled: false }, reactNativeBundles: { enabled: true } } } }
+                            : {}) },
                         capabilities: { serverIdentity: { serverIdentityId: url.hostname === 'projection.home.test' ? SERVER_IDENTITY_ID : null } },
                     });
+                    tryWriteServerEnabledBitInPlace(features, 'sharing.session', sessionSharingEnabled);
                     tryWriteServerEnabledBitInPlace(features, 'sessions.folders', organizationEditorsEnabled);
                     return Response.json(features);
                 }
+                if (path === '/v2/sessions/sess_1' && sessionMetadataReply) return sessionMetadataReply(method, body);
                 if (path === '/v2/sessions/sess_1/read-state' && readStateReply) return readStateReply();
-                if (path === '/v1/sessions/sess_1' && method === 'DELETE' && deleteReply) return deleteReply();
-                if (path === '/v2/sessions/sess_1' && method === 'GET' && deleteReply) return Response.json({
-                    session: createPlainSessionCurrentProjectionRecordFixture({ id: 'sess_1', active: true,
-                        metadata: storage.getState().sessions.sess_1!.metadata! }),
-                });
+                if (path === '/v1/sessions/sess_1' && method === 'DELETE' && sessionDeletion) return sessionDeletion.reply();
+                if (path === '/v2/sessions/sess_1' && method === 'GET' && sessionDeletion) return Response.json(sessionDeletion.snapshot);
                 if (path === '/v2/session-organization/appearances/sess_1' && method === 'PUT' && setAppearanceReply) {
                     return setAppearanceReply(body);
                 }
@@ -257,38 +279,8 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         modalAlert.mockClear();
         modalPrompt.mockClear();
         organizationEditorsEnabled = false;
-    });
-
-    it('uses the existing Action reminder form once and dispatches only its submitted choice to every row', async () => {
-        const targets = [{ sessionId: 'one', serverId: homes.homes.projection!.id, agentStateVersion: 7 },
-            { sessionId: 'two', serverId: homes.homes.focused!.id, agentStateVersion: 9 }];
-        const execute = vi.fn(async () => ({ ok: true as const, result: {} }));
-        const chooseAndSchedule = async () => {
-            const remindAt = await requestSessionSnooze(targets[0]);
-            return remindAt === undefined ? [] : executeSessionTriage({ verb: 'snooze', remindAt, targets, execute });
-        };
-        const pending = chooseAndSchedule();
-        await vi.waitFor(() => expect(modalShow).toHaveBeenCalledTimes(1));
-        const shown = modalShow.mock.calls[0]![0] as { props: {
-            form: import('@/components/plugins/actions/actionInputForm').ActionInputForm;
-        }; onRequestClose(): void };
-        const form = shown.props.form;
-        expect(form.getFields().map(field => field.path)).toEqual(['remindAt']);
-        expect(execute).not.toHaveBeenCalled();
-        form.replaceInput({ ...form.getInput(), remindAt: 2_000_000_000_000 });
-        await form.submit();
-        expect((await pending).map(row => row.result.ok)).toEqual([true, true]);
-        expect(execute.mock.calls).toEqual([
-            ['session.attention.set', { sessionIds: ['one'], remindAt: 2_000_000_000_000, expectedAgentStateVersion: 7 }, targets[0]],
-            ['session.attention.set', { sessionIds: ['two'], remindAt: 2_000_000_000_000, expectedAgentStateVersion: 9 }, targets[1]],
-        ]);
-        execute.mockClear();
-        modalShow.mockClear();
-        const canceled = chooseAndSchedule();
-        await vi.waitFor(() => expect(modalShow).toHaveBeenCalledTimes(1));
-        (modalShow.mock.calls[0]![0] as { onRequestClose(): void }).onRequestClose();
-        expect(await canceled).toEqual([]);
-        expect(execute).not.toHaveBeenCalled();
+        sessionSharingEnabled = false;
+        sessionPluginUiEnabled = false;
     });
 
     it('waits for the current selected Session rename dialog before opening the next row dialog', async () => {
@@ -319,6 +311,312 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         await act(async () => { answers[1]!(null); await pending; });
         await screen.unmount();
         modalPrompt.mockImplementation(async () => null);
+    });
+
+    it.each([true, false])('dispatches Resume in Session Info according to Custom ACP load support (%s)', async (supportsLoadSession) => {
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { SessionInfoBody } = await import('@/components/sessions/info/SessionInfoBody');
+        const { useSessionResumeRequestListener } = await import('@/components/sessions/model/sessionResumeRequests');
+        const { getAcpCatalogSnapshot } = await import('@/sync/store/settings/acpCatalogSnapshot');
+        const { refreshAcpCatalog } = await import('@/sync/engine/settings/acpCatalogEngine');
+        const owner = homes.homes.projection!;
+        const backendId = 'info-acp';
+        const scope = { serverId: owner.id, accountId: 'header-account' };
+        resumeCatalog = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{
+            id: backendId, name: backendId, title: 'Info ACP', createdAt: 1, updatedAt: 1,
+            launch: { kind: 'command', command: 'acp-stub', args: [] }, capabilities: { supportsLoadSession },
+        }] });
+        await refreshAcpCatalog(scope);
+        expect(getAcpCatalogSnapshot(scope)?.catalog.status).toBe('ready');
+        const base = storage.getState().sessions.sess_1!;
+        const session = createSessionFixture({ ...base, active: false, presence: 0, metadata: { ...base.metadata!,
+            acpConfiguredBackendV1: { v: 1, updatedAt: 1, backendId, title: 'Info ACP' } } });
+        storage.setState({ sessions: { [session.id]: session } });
+        const credentials = (await TokenStorage.getCredentialsForServerUrl(owner.serverUrl))!;
+        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
+            <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
+                <SessionInfoBody address={{ serverId: owner.id, sessionId: session.id }} presentation="route" onRequestClose={() => {}} />
+            </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
+        </InjectedAuthProvider>);
+        try {
+            expect(Boolean(screen.findByTestId('session-info-context-action:open-to-resume'))).toBe(supportsLoadSession);
+            const resume = vi.fn(async () => true);
+            const composer = await renderHook(() => useSessionResumeRequestListener(session.id, resume, owner.id));
+            try {
+                const action = 'session-info-context-action:resume';
+                await vi.waitFor(() => expect(Boolean(screen.findByTestId(action))).toBe(supportsLoadSession));
+                if (supportsLoadSession) await screen.pressByTestIdAsync(action);
+                expect(resume).toHaveBeenCalledTimes(supportsLoadSession ? 1 : 0);
+            } finally {
+                await composer.unmount();
+            }
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('renders a daemon Session Info Resource alongside the installed Account projection in the pane and route', async () => {
+        sessionPluginUiEnabled = true;
+        const { SessionInfoBody } = await import('@/components/sessions/info/SessionInfoBody');
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { loadDaemonMergedProjectionCacheEntry } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { SESSION_PLUGIN_UI_SECTIONS } = await import('@/sync/domains/plugins/ui/projectionSections');
+        const { clearPluginAccountAvailabilityProjection, readPluginAccountAvailability,
+            replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
+        const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { readServerEnabledBit } = await import('@happier-dev/protocol/features/serverEnabledBit');
+        const { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } =
+            await import('@/sync/domains/scope/serverCredentialAccountScope');
+        const owner = homes.homes.projection!;
+        const binding = await resolveServerCredentialAccountScope(owner.id);
+        if (binding.kind !== 'bound') throw new Error(`Session Home credentials: ${binding.kind}`);
+        const lifetime = captureServerCredentialAccountScopeLifetime(binding);
+        const { scope } = lifetime;
+        const features = await getServerFeaturesSnapshot({ serverId: scope.serverId, force: true });
+        expect(features.status === 'ready' && readServerEnabledBit(features.features, 'plugins.ui.reactNativeBundles')).toBe(true);
+        const accountPluginId = 'acme.account-card';
+        const digest = `sha256:${'a'.repeat(64)}`;
+        const availability = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({
+            availabilityCursor: 1, hostingCapability: { enabled: false },
+            intent: { pluginId: accountPluginId, enabled: true, desiredVersion: '1.0.0', offlineUiHosting: 'disabled',
+                writableCollections: [], revision: '1' },
+            release: {
+                ref: { pluginId: accountPluginId, version: '1.0.0' }, archiveDigestSha256: digest,
+                normalizedManifest: { schemaVersion: 2, id: accountPluginId, version: '1.0.0', displayName: 'Account card',
+                    runtime: { apiVersion: 1 }, contributes: { actions: [{ id: 'open', title: 'Open account card',
+                        scopes: ['global'], surfaces: ['ui'], placementBindings: [], dangerLevel: 'safe',
+                        execution: { target: 'account', account: { artifactId: 'executable', exportName: 'activateAccount' } } }] } },
+                collectionContracts: [], packageAssetArchive: { archiveDigestSha256: digest, resources: [] },
+                uiSlots: [{ contributionId: 'open', artifactId: 'executable', tier: 'reactNative', platform: 'web',
+                    artifactDigest: digest, hostUiApiRange: '^1.0.0', artifactGraph: { artifactId: 'executable', tier: 'reactNative',
+                        entry: 'react-native/executable/entry.cjs.bundle', digest, files: [{ relativePath: 'react-native/executable/entry.cjs.bundle', digest, byteSize: 1 }],
+                        builtWith: { bundler: 'esbuild', version: '1.0.0' }, executable: { exports: ['activateAccount'] },
+                        hostUiApiRange: '^1.0.0' } }],
+            },
+            packageAssets: [], uiArtifacts: [],
+        });
+        replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 1, inventoryComplete: true,
+            intentReads: [{ pluginId: accountPluginId, response: availability }], materializations: [], snapshots: [] } });
+        try {
+            expect(readPluginAccountAvailability(scope).readAccountUiProjection()?.actionsById)
+                .toHaveProperty([`${accountPluginId}/open`]);
+            const pluginId = 'acme.preview';
+            const localId = 'outside-conversations';
+            const resource = { pluginId, localId: 'session-summary' };
+            const contentType = 'application/vnd.happier.declarative-document+json;version=1';
+            const binding = normalizePluginUiInlineSurfaceBindingV1({ pluginId, surfaceId: localId, rendererId: localId,
+                fallbackRendererIds: [], availableRendererIds: [localId], role: 'sessionInfoSection', target: { kind: 'session' } });
+            if (!binding) throw new Error('Expected the Session Info binding');
+            const executionOrigin = { serverIdentityId: SERVER_IDENTITY_ID, materializationRef: {
+                pluginId, machineId: MACHINE_ID, materializationId: 'preview-installation',
+            } };
+            const renderer = { kind: 'declarative', contributionId: localId, documentSource: { kind: 'resource', resourceId: resource.localId },
+                model: createPluginDeclarativeModelFixture({ pluginId, localId, occurrenceId: OCCURRENCE_ID,
+                    document: { version: 1, root: { kind: 'text', text: 'Static preview fallback' } } }) };
+            const runtime = { resourceCapability: { readable: true, dynamic: true } };
+            const sectionId = `sessionInfoSection:${pluginId}:${localId}`;
+            const snapshot = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+                protocolVersion: 1,
+                projection: {
+                    v: 2, generation: 7,
+                    installedPackagesById: { [pluginId]: { id: pluginId, displayName: 'Preview', version: '1.0.0',
+                        enabled: true, source: { kind: 'localPath', locator: '/plugins/acme.preview' },
+                        sourceCustody: { kind: 'development', registeredRootId: 'acme-preview-test-root' },
+                        declaresContributionPoints: false,
+                        occurrenceId: OCCURRENCE_ID, executionOrigin } },
+                    resourcesById: { [`${pluginId}/${resource.localId}`]: { id: resource.localId, pluginId,
+                        resourceKind: 'config', scope: 'session', contentType,
+                        occurrenceId: OCCURRENCE_ID, executionOrigin } },
+                    familiesById: { pluginUi: { family: 'pluginUi', entriesById: { [sectionId]: {
+                        id: sectionId, pluginId, pluginVersion: '1.0.0', occurrenceId: OCCURRENCE_ID, executionOrigin,
+                        contributionKind: 'sessionInfoSection',
+                        descriptorId: localId, resource, actions: [], renderer, runtime, placement: {
+                            id: `sessionInfoSectionPlacement:${pluginId}:${localId}`, pluginId, occurrenceId: OCCURRENCE_ID,
+                            pluginVersion: '1.0.0', executionOrigin, contributionKind: 'surfacePlacement', descriptorId: localId,
+                            binding, target: binding.target, renderer, display: {}, headerActions: [], runtime,
+                            availability: { state: 'available', reason: 'available', diagnostics: [] },
+                        },
+                    } } } },
+                },
+            });
+            const document = { version: 1, root: { kind: 'group', children: [
+                { kind: 'status', label: 'Linked outside conversations', value: '1 linked' },
+            ] } };
+            boundary.socket.emitWithAck.mockImplementation(async (event, payload) => {
+                if (event === SOCKET_RPC_EVENTS.CALL) {
+                    const request = payload as { method: string };
+                    if (request.method === `${MACHINE_ID}:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`) {
+                        return { ok: true, result: snapshot };
+                    }
+                    if (request.method === `${MACHINE_ID}:${RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ}`) {
+                        return { ok: true, result: DaemonPluginUiResourceReadResponseSchema.parse({
+                            ok: true, resource, kind: 'config', contentType, digest,
+                            bytesBase64: Buffer.from(JSON.stringify(document)).toString('base64'),
+                        }) };
+                    }
+                }
+                return { ok: false, error: 'method unavailable' };
+            });
+            const session = { ...storage.getState().sessions.sess_1!, active: true };
+            storage.setState({ sessions: { [session.id]: session } });
+            await publishMachineInventoryForTest(scope, [createHydratedPlainMachineFixture({
+                id: MACHINE_ID, accountId: scope.accountId, machine: storage.getState().machines[MACHINE_ID],
+            })]);
+            const address = { serverId: scope.serverId, sessionId: session.id };
+            const machine = await loadDaemonMergedProjectionCacheEntry({
+                machineId: MACHINE_ID, serverId: address.serverId, sections: SESSION_PLUGIN_UI_SECTIONS, accountLifetime: lifetime,
+            });
+            expect(machine?.kind === 'error' ? machine.reason : machine?.kind).toBe('ready');
+            expect(machine?.kind === 'ready' && machine.inputs?.pluginUiProjection.sessionInfoSectionsById)
+                .toHaveProperty([sectionId]);
+            const credentials = (await TokenStorage.getCredentialsForServerUrl(owner.serverUrl))!;
+            const renderInfo = (presentation: 'pane' | 'route') => <InjectedAuthProvider credentials={credentials}>
+                <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
+                    <SessionInfoBody address={address} presentation={presentation} onRequestClose={() => {}} />
+                </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
+            </InjectedAuthProvider>;
+            const screen = await renderScreen(renderInfo('pane'));
+            try {
+                expect(screen.findByTestId('session-info-missing')).toBeFalsy();
+                await vi.waitFor(() => {
+                    expect(screen.getTextContent()).toContain('Linked outside conversations');
+                    expect(screen.getTextContent()).toContain('1 linked');
+                });
+                await screen.update(renderInfo('route'));
+                await vi.waitFor(() => expect(screen.getTextContent()).toContain('1 linked'));
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            clearPluginAccountAvailabilityProjection();
+        }
+    });
+
+    it('reopens Sharing from the palette and shortcut while Session Info presents it', async () => {
+        sessionSharingEnabled = true;
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { SessionInfoBody } = await import('@/components/sessions/info/SessionInfoBody');
+        const { SESSION_INFO_SAME_SETUP_ACTION_ID } = await import('./sessionActionIds');
+        const { useKeyboardShortcutContextSnapshot } = await import('@/keyboard/KeyboardShortcutProvider');
+        const paletteRuntime = await import('@/components/appShell/commandPalette/commandPaletteActionRuntime');
+        const credentials = (await TokenStorage.getCredentialsForServerUrl(homes.homes.projection!.serverUrl))!;
+        const lifetime = captureActiveServerAccountScopeLifetime()!;
+        const session = { ...storage.getState().sessions.sess_1!, active: true };
+        storage.setState({ sessions: { [session.id]: session } });
+        const address = { serverId: homes.homes.projection!.id, sessionId: session.id };
+        const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { readServerEnabledBit } = await import('@happier-dev/protocol/features/serverEnabledBit');
+        const features = await getServerFeaturesSnapshot({ serverId: address.serverId, force: true });
+        expect(features.status === 'ready' && readServerEnabledBit(features.features, 'sharing.session')).toBe(true);
+        const sharingId = 'session.action:session.info.sharing';
+        const setupId = `session.action:${SESSION_INFO_SAME_SETUP_ACTION_ID}` as const;
+        const renameId = `session.action:${SESSION_ACTION_RENAME_ID}` as const;
+        const published: {
+            reader?: CurrentUiContextReader | null;
+            palette?: UniversalSearchRuntime;
+            keyboard?: ReturnType<typeof useKeyboardShortcutContextSnapshot>['registration'];
+        } = {};
+        function Publication() {
+            published.reader = useOptionalCurrentUiContextReader();
+            published.palette = useUniversalSearchRuntime();
+            published.keyboard = useKeyboardShortcutContextSnapshot().registration;
+            return null;
+        }
+        const tree = (infoOpen: boolean) => <InjectedAuthProvider credentials={credentials}>
+            <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
+                <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
+                    <CommandPaletteProvider><CurrentUiContextActionHost /><Publication />
+                        <SessionHeaderActionMenu sessionId={session.id} session={session} actionAccountLifetime={lifetime} />
+                        {infoOpen ? <SessionInfoBody address={address} presentation="pane" onRequestClose={() => {}} /> : null}
+                    </CommandPaletteProvider>
+                </PluginSurfaceFocusEligibilityProvider>
+            </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
+        </InjectedAuthProvider>;
+        const screen = await renderScreen(tree(false));
+        const presenterKeys = () => {
+            const reader = published.reader!;
+            return reader.readCurrentUiContext()!.commands.map(descriptor => {
+                const command = reader.resolveCurrentUiCommand(descriptor.id)?.command;
+                return command?.kind === 'hostLocal' ? command.key : undefined;
+            });
+        };
+        const findRow = (id: string) => published.palette!.buildCommands().find(command => command.id === id);
+        const keyboard = published.keyboard!;
+        const execute = paletteRuntime.executeCommandPaletteKeyboardCommand;
+        const dispatch = vi.spyOn(paletteRuntime, 'executeCommandPaletteKeyboardCommand').mockImplementation((id, invocation) => {
+            // Bound the old forwarding loop so the failure reports its repeated dispatches.
+            if (id === sharingId && dispatch.mock.calls.length >= 3) return 'pass';
+            return execute(id, invocation);
+        });
+        try {
+            expect(presenterKeys()).not.toContain('session.info.sharing');
+            expect(presenterKeys()).toContain(setupId);
+            expect(findRow(setupId)).toBeDefined();
+            expect(keyboard.isCommandAvailable(setupId)).toBe(true);
+            expect(findRow(renameId)).toBeDefined();
+            await act(async () => { expect(keyboard.executeCommand(renameId)).toBe(true); });
+            expect(modalPrompt).toHaveBeenCalledTimes(1);
+
+            dispatch.mockClear();
+            const closedRow = findRow(sharingId);
+            if (closedRow) await act(async () => { await closedRow.action(); });
+            const paletteDispatches = dispatch.mock.calls.length;
+            dispatch.mockClear();
+            let consumed: boolean | undefined;
+            await act(async () => { consumed = keyboard.executeCommand(sharingId); });
+            expect.soft({
+                offered: closedRow !== undefined,
+                available: keyboard.isCommandAvailable(sharingId),
+                consumed,
+                result: dispatch.mock.results[0]?.value,
+                paletteDispatches,
+                shortcutDispatches: dispatch.mock.calls.length,
+            }).toEqual({
+                offered: false, available: false, consumed: false, result: 'pass',
+                paletteDispatches: 0, shortcutDispatches: 1,
+            });
+
+            await screen.update(tree(true));
+            expect(screen.findByTestId('session-info-sharing')).toBeTruthy();
+            await vi.waitFor(() => expect(presenterKeys()).toContain('session.info.sharing'));
+            expect(published.keyboard!.isCommandAvailable(sharingId)).toBe(true);
+            vi.mocked(router.push).mockClear();
+            const openFromPalette = async () => { await findRow(sharingId)!.action(); };
+            const openFromShortcut = () => { expect(keyboard.executeCommand(sharingId)).toBe(true); };
+            for (const [open, dispatches] of [[openFromPalette, 0], [openFromShortcut, 1]] as const) {
+                for (let attempt = 0; attempt < 2; attempt++) {
+                    modalShow.mockClear();
+                    dispatch.mockClear();
+                    await act(async () => { await open(); });
+                    expect(dispatch).toHaveBeenCalledTimes(dispatches);
+                    await vi.waitFor(() => expect(modalShow).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                        chrome: expect.objectContaining({ testID: 'session-share-modal' }),
+                        props: { target: address, focusTarget: 'access' },
+                    })));
+                    const { component: Share, props } = modalShow.mock.calls[0]![0] as {
+                        component: React.ComponentType<import('@/modal/types').CustomModalInjectedProps>;
+                        props: Record<string, unknown>;
+                    };
+                    const onClose = vi.fn();
+                    const sheet = await renderScreen(<InjectedAuthProvider credentials={credentials}>
+                        <AppPaneProvider><Share {...props} onClose={onClose} /></AppPaneProvider>
+                    </InjectedAuthProvider>);
+                    try {
+                        await vi.waitFor(() => expect(sheet.findByTestId('session-access-editor:collaboration:session-access-done')).toBeTruthy());
+                        await sheet.pressByTestIdAsync('session-access-editor:collaboration:session-access-done');
+                        expect(onClose).toHaveBeenCalledTimes(1);
+                    } finally {
+                        await sheet.unmount();
+                    }
+                    expect(screen.findByTestId('session-info-sharing')).toBeTruthy();
+                }
+            }
+            expect(router.push).not.toHaveBeenCalled();
+        } finally {
+            dispatch.mockRestore();
+            await screen.unmount();
+        }
     });
 
     it.each([false, true])('publishes the Session menu through the real palette provider and runs its bound rename (commandsOnly=%s)', async (commandsOnly) => {
@@ -420,7 +718,10 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
 
     it('shows the signed-in Home’s Project title when moving a Session from its header', async () => {
         organizationEditorsEnabled = true;
-        const serverId = homes.homes.focused!.id;
+        const home = homes.homes.projection!;
+        const serverId = home.id;
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const credentials = (await TokenStorage.getCredentialsForServerUrl(home.serverUrl))!;
         const accountScope = { serverId, accountId: 'header-account' };
         const session = createSessionFixture({ ...storage.getState().sessions.sess_1!, serverId, projectKey: 'release-project' });
         const sessionKey = buildSessionOrganizationSessionKey(serverId, session.id);
@@ -433,7 +734,9 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
             sessions: { [session.id]: session },
             sessionOrganizationFolderAssignmentsBySessionKey: { [sessionKey]: { sessionId: session.id, folderId: 'work' } },
         });
-        const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session} />);
+        const screen = await renderOpenMenu(<InjectedAuthProvider credentials={credentials}>
+            <SessionHeaderActionMenu sessionId={session.id} session={session} />
+        </InjectedAuthProvider>);
         const menu = screen.findByType(DropdownMenu);
         await vi.waitFor(() => expect(screen.findByType(DropdownMenu).props.items)
             .toContainEqual(expect.objectContaining({ id: SESSION_ACTION_MOVE_TO_FOLDER_ID })));
@@ -452,6 +755,54 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         await screen.unmount();
     });
 
+    it.each(['list', 'detail'] as const)('deletes from the %s and exits only the Session detail', async (surface) => {
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { SessionListActionCommands } = await import('@/components/sessions/shell/selection/SessionListActionCommands');
+        const { createSessionActionTarget } = await import('./sessionActionContext');
+        await loadPreparedSyncSingletonForTests({ prepareSessionDrafts: true });
+        const home = homes.homes.projection!;
+        const credentials = (await TokenStorage.getCredentialsForServerUrl(home.serverUrl))!;
+        const session = { ...storage.getState().sessions.sess_1!, active: false, metadata: { path: '/workspace', host: 'projection.local' } };
+        storage.setState({ sessions: { [session.id]: session } });
+        const deleteRequest = vi.fn(() => Response.json({ success: true }));
+        sessionDeletion = { snapshot: createPlainSessionByIdResponseFixture(session), reply: deleteRequest };
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(true);
+        vi.mocked(router.back).mockClear();
+        vi.mocked(router.replace).mockClear();
+        let runtime: UniversalSearchRuntime | null = null;
+        function Publication() { runtime = useUniversalSearchRuntime(); return null; }
+        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
+            <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
+                <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
+                    <CommandPaletteProvider><CurrentUiContextActionHost /><Publication />
+                        {surface === 'list' ? <SessionListActionCommands
+                            targets={[createSessionActionTarget({ session, serverId: home.id })]}
+                            commandPalettePresentation={{ presented: false }} setCommandPalettePresented={() => {}} />
+                            : <SessionHeaderActionMenu sessionId={session.id} session={session} />}
+                    </CommandPaletteProvider>
+                </PluginSurfaceFocusEligibilityProvider>
+            </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
+        </InjectedAuthProvider>);
+        try {
+            const command = await vi.waitFor(() => {
+                const found = runtime!.buildCommands().find(candidate => candidate.id === `session.action:${SESSION_ACTION_DELETE_ID}`);
+                expect(found).toBeDefined();
+                return found!;
+            });
+            await act(async () => { await command.action(); });
+            expect(confirm).toHaveBeenCalledOnce();
+            await vi.waitFor(() => expect(deleteRequest).toHaveBeenCalledOnce());
+            await flushHookEffects();
+            expect(modalAlert).not.toHaveBeenCalled();
+            expect(storage.getState().sessions[session.id]).toBeUndefined();
+            expect(vi.mocked(router.back).mock.calls.length + vi.mocked(router.replace).mock.calls.length)
+                .toBe(surface === 'detail' ? 1 : 0);
+        } finally {
+            confirm.mockRestore();
+            await screen.unmount();
+        }
+    });
+
     it('keeps a typed Home refusal behind Technical details in the real header action catch', async () => {
         const session = { ...storage.getState().sessions.sess_1!, active: true,
             metadata: { ...storage.getState().sessions.sess_1!.metadata!, sessionDirectoryV1: { v: 1 as const, kind: 'managed' as const } } };
@@ -459,7 +810,10 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         const machine = { ...storage.getState().machines[MACHINE_ID]!, active: false };
         storage.getState().applyMachines([machine], true, { sourceServerId: homes.homes.projection!.id });
         vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(true);
-        deleteReply = () => Response.json({ error: 'Forbidden' }, { status: 403 });
+        sessionDeletion = {
+            snapshot: createPlainSessionByIdResponseFixture(session),
+            reply: () => Response.json({ error: 'Forbidden' }, { status: 403 }),
+        };
         const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session} />);
         try {
             expect(screen.findByType(DropdownMenu).props.items).toEqual(expect.arrayContaining([
@@ -608,6 +962,81 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         await act(async () => { menu.props.onSelect('header.share', { anchor }); });
         expect(selectedByHost).toEqual([{ actionId: 'header.share', anchor }]);
         expect(vi.mocked(router.push)).not.toHaveBeenCalled();
+    });
+
+    it('restores the original pause through the Bot demotion menu and its Undo notice', async () => {
+        const serverId = homes.homes.projection!.id;
+        const original = storage.getState().sessions.sess_1!;
+        const metadata = { ...original.metadata!, bot: { kind: 'bot' as const } };
+        const session = createSessionFixture({ ...original, metadata, metadataVersion: 4 });
+        let row: ReturnType<typeof createPlainSessionCurrentProjectionRecordFixture> = {
+            ...createPlainSessionCurrentProjectionRecordFixture({ id: session.id, metadata, metadataVersion: 4 }),
+            botPausedAt: null,
+        };
+        sessionMetadataReply = (method, body) => {
+            if (method === 'GET') return Response.json({ session: row });
+            if (method !== 'PATCH') return undefined;
+            const patch = SessionMetadataOwnerPatchV1Schema.parse(body);
+            if (patch.sharedMetadata.expectedVersion !== row.metadataVersion
+                || patch.agentState.expectedVersion !== row.agentStateVersion) {
+                return Response.json(SessionMetadataVersionConflictV1Schema.parse({
+                    code: 'session_metadata_version_conflict', metadataLayoutVersion: 1,
+                    sharedMetadata: { version: row.metadataVersion }, agentState: { version: row.agentStateVersion },
+                }), { status: 409 });
+            }
+            row = {
+                ...row,
+                metadata: patch.sharedMetadata.ciphertext,
+                metadataVersion: row.metadataVersion + 1,
+                ownerMetadata: patch.ownerMetadata,
+                agentState: patch.agentState.ciphertext,
+                agentStateVersion: row.agentStateVersion + Number(row.agentState !== patch.agentState.ciphertext),
+                botPausedAt: patch.botPausedAt === undefined ? row.botPausedAt : patch.botPausedAt,
+            };
+            return Response.json({ success: true, metadataLayoutVersion: 1,
+                sharedMetadata: { version: row.metadataVersion }, agentState: { version: row.agentStateVersion } });
+        };
+        storage.getState().applySessions([session]);
+        const pausedAt = 1234;
+        expect(await sessionDisplayActions.setBotPausedAt(session.id, pausedAt, { serverId: session.serverId })).toMatchObject({ ok: true });
+        expect(row.botPausedAt).toBe(pausedAt);
+        const readSession = async () => {
+            const account = await captureLazyActionAccountContext(serverId);
+            try {
+                return await runWithServerRequestAuthorityForServerAccountScope({
+                    scope: account.accountLifetime.scope, activeRequest: account.request,
+                    prepareRequest: account.prepareRequest,
+                }, async authority => (await readSessionSnapshotForAuthority({
+                    authority, sessionId: session.id, includeTurns: false,
+                })).session);
+            } finally { account.dispose(); }
+        };
+        storage.getState().applySessions([await readSession()]);
+        const pausedSession = storage.getState().sessions[session.id]!;
+        expect(pausedSession.botPausedAt).toBe(pausedAt);
+        const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={pausedSession} />);
+        const menu = screen.findByType(DropdownMenu);
+        const noticeKey = `session-bot:${session.serverId}:${session.id}`;
+        try {
+            expect(menu.props.items).toContainEqual(expect.objectContaining({ id: SESSION_ACTION_MAKE_REGULAR_ID }));
+            await act(async () => { menu.props.onSelect(SESSION_ACTION_MAKE_REGULAR_ID); });
+            await vi.waitFor(() => expect(readPresentationNotice()).toMatchObject({ key: noticeKey, undo: { run: expect.any(Function) } }));
+            expect(row.botPausedAt).toBeNull();
+            const demoted = await readSession();
+            expect(demoted.metadata?.bot ?? null).toBeNull();
+
+            const requestOffset = homes.requests.length;
+            await act(async () => { readPresentationNotice()!.undo!.run(); });
+            await vi.waitFor(() => {
+                const recentRequests = homes.requests.slice(requestOffset).map(request => `${request.home} ${request.method} ${request.path}`).join(', ');
+                const restoredMetadata = StoredSessionSharedMetadataV1Schema.parse(JSON.parse(row.metadata));
+                expect(restoredMetadata.bot, `Undo notice: ${readPresentationNotice()?.message ?? 'none'}; Home requests: ${recentRequests}`).toEqual(metadata.bot);
+            });
+            expect(row.botPausedAt).toBe(pausedAt);
+        } finally {
+            retirePresentationNotice(noticeKey);
+            await screen.unmount();
+        }
     });
 
     it('opens the export sheet on this Session and its own Home from the Session menu', async () => {
@@ -998,6 +1427,36 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         await screen.unmount();
     });
 
+    it.each([
+        { kind: 'ephemeral_session_runner', revokedAt: null, offersStop: true },
+        { kind: 'ephemeral_session_runner', revokedAt: 123, offersStop: false },
+        { kind: 'persistent', revokedAt: null, offersStop: false },
+    ] as const)('presents Stop after presence expiry only for a temporary computer with access ($kind, $revokedAt)', async ({ kind, revokedAt, offersStop }) => {
+        const session = createSessionFixture({
+            ...storage.getState().sessions.sess_1!, active: false, activeAt: Date.now() - 300_000,
+        });
+        const machine = createMachineFixture({ id: MACHINE_ID, kind, revokedAt, active: false, activeAt: session.activeAt });
+        storage.setState({
+            sessions: { [session.id]: session },
+            machines: { [machine.id]: machine },
+            machineListByServerId: { [session.serverId!]: [machine] },
+        });
+        const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session} />);
+        try {
+            const stop = () => screen.findByType(DropdownMenu).props.items.find((item: { id: string }) => item.id === SESSION_ACTION_STOP_ID);
+            if (offersStop) {
+                expect(stop()).toMatchObject({ id: SESSION_ACTION_STOP_ID });
+                expect(stop().disabled).not.toBe(true);
+                await act(async () => {
+                    storage.getState().applyMachines([{ ...machine, revokedAt: Date.now() }], false, { sourceServerId: session.serverId });
+                });
+            }
+            expect(stop()).toBeUndefined();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('keeps the open Stop control available as streaming Session facts advance', async () => {
         await withPopoverWebGlobals(async () => {
             let session = createSessionFixture({
@@ -1030,6 +1489,34 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
                 await screen.unmount();
             }
         });
+    });
+
+    it('offers both read actions in the header as compact linked progress changes', async () => {
+        const session = createSessionFixture({ ...storage.getState().sessions.sess_1!, seq: 0,
+            lastViewedSessionSeq: 0, access: createSessionAccessFixture('owner'), metadataLayoutVersion: 1,
+            metadata: null, ownerMetadataView: null,
+        });
+        const serverId = homes.homes.projection!.id;
+        const row = buildSessionListRenderableFromSession(session);
+        const publishProgress = (viewedProgressToken: string) => {
+            storage.setState({
+                sessionListRowsByServerId: { [serverId]: { [session.id]: { ...row, metadata: { ...row.metadata,
+                    path: '/workspace',
+                    externalSessionV1: { v: 1, agentId: 'test-agent', machineId: MACHINE_ID,
+                        remoteSessionId: 'linked-session', source: { kind: 'test-source' } },
+                    externalSessionAttentionV1: { v: 1, observedProgressToken: '2:message', viewedProgressToken },
+                } } } },
+            });
+        };
+        storage.setState({ sessions: { [session.id]: session } });
+        publishProgress('1:message');
+        const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session} />);
+        const readActions = () => (screen.findByType(DropdownMenu).props.items as readonly { id: string }[])
+            .map(({ id }) => id).filter(id => id === SESSION_ACTION_MARK_READ_ID || id === SESSION_ACTION_MARK_UNREAD_ID);
+        expect(readActions()).toEqual([SESSION_ACTION_MARK_READ_ID]);
+        await act(async () => { publishProgress('2:message'); });
+        expect(readActions()).toEqual([SESSION_ACTION_MARK_UNREAD_ID]);
+        await screen.unmount();
     });
 
     it('keeps the header uncommitted for text-only revisions and refreshes real read and action facts', async () => {

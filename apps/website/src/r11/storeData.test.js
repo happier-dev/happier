@@ -6,10 +6,26 @@ import { createStoreData } from './storeData.js';
 const CATALOG_URL = 'https://api.happier.dev/v1/community-index/catalog.json';
 
 describe('Store listing navigation', () => {
+  it('keeps what Happier Community last listed when it stops answering', async () => {
+    let answer = () => new Response('', { status: 503 });
+    const store = createStoreData(async url => url === CATALOG_URL ? answer()
+      : Response.json({ kinds: {}, sources: {}, items: [], total: 0, pageSize: 24 }));
+    await expect(store.index()).resolves.toMatchObject({ communityUnavailable: true, total: 0 });
+
+    answer = () => Response.json({ v: 1, kind: 'happier-catalog', items: [{ summary: {
+      sourceId: 'builtin:happier-community', kind: 'theme', itemId: 'starlight', title: 'Starlight', version: '2' } }] });
+    expect((await store.index()).communityUnavailable).toBeUndefined();
+
+    answer = () => { throw new TypeError('Failed to fetch'); };
+    await expect(store.index()).resolves.toMatchObject({ communityUnavailable: true, total: 1, items: [{ title: 'Starlight' }] });
+    await expect(store.search('theme')).resolves.toMatchObject({ items: [{ title: 'Starlight' }] });
+  });
+
   it('revalidates each Community visit and retains static catalog reads', async () => {
     const calls = [];
     const listing = new URL(communityIndexListingUrlV1(CATALOG_URL, 'starlight'));
     listing.searchParams.set('creatorProfile', '1');
+    listing.searchParams.set('workflowPreview', '1');
     let status = 'live';
     const store = createStoreData(async (url, init) => {
       calls.push({ url, cache: init?.cache });
@@ -41,10 +57,22 @@ describe('Store listing navigation', () => {
     ]);
   });
 
+  it('surfaces a rejected listing request without retrying without Workflow steps', async () => {
+    const itemId = 'rejected-listing';
+    const store = createStoreData(async url => {
+      if (new URL(url).searchParams.get('workflowPreview') === '1') {
+        return Response.json({ error: 'invalid_query' }, { status: 400 });
+      }
+      return Response.json({ status: 'not_found' }, { status: 404 });
+    });
+    await expect(store.detail(`item-community-${itemId}`)).rejects.toThrow('Community listing 400');
+  });
+
   it('opts into a disclosed creator profile while accepting older detail responses and refusing another listing', async () => {
     const itemId = 'profiled-listing';
     const listingUrl = new URL(communityIndexListingUrlV1(CATALOG_URL, itemId));
     listingUrl.searchParams.set('creatorProfile', '1');
+    listingUrl.searchParams.set('workflowPreview', '1');
     let responseKind = 'disclosed';
     const detail = (summaryItemId, creatorProfile) => ({
       status: 'live',
@@ -143,7 +171,8 @@ describe('Store listing navigation', () => {
     const store = createStoreData(async (url, init) => {
       calls.push({ url, cache: init?.cache });
       if (url === CATALOG_URL) return Response.json({ v: 1, kind: 'happier-catalog', items: [{ summary: liveSummary }] });
-      return Response.json({ items: [] });
+      if (url === '/r11/data/store/index.json') return Response.json({ kinds: {} });
+      throw new Error(`Unexpected Store request ${url}`);
     });
 
     const [workflows, themes] = await Promise.all([store.search('workflow'), store.search('theme')]);

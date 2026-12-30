@@ -8,6 +8,8 @@ export function ScheduleTimeZoneField(props: Readonly<{
     testID: string;
     value: string;
     onChange: (value: string) => string | void;
+    /** Takes the width of the place it stands in. */
+    fill?: boolean;
 }>): React.ReactElement {
     const [opened, setOpened] = React.useState(false);
     const onOpenChange = React.useCallback((open: boolean) => { if (open) setOpened(true); }, []);
@@ -22,6 +24,6 @@ export function ScheduleTimeZoneField(props: Readonly<{
     if (typeof Intl.supportedValuesOf !== 'function') {
         return <FieldValueInput fieldTestID={props.testID} accessibilityLabel={label} value={props.value} onCommit={props.onChange} />;
     }
-    return <ValueFieldSelect testID={props.testID} label={label} items={items} selectedId={props.value}
+    return <ValueFieldSelect testID={props.testID} fill={props.fill} label={label} items={items} selectedId={props.value}
         searchPlaceholder={label} onOpenChange={onOpenChange} onSelect={props.onChange} />;
 }

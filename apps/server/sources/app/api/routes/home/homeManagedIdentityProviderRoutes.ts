@@ -28,6 +28,7 @@ import { oidcConfigurationFailureCode } from "@/app/auth/providers/oidc/oidcConf
 import { identityProviderCallbackUrl, readIdentityProviderRuntimeCurrentnessByIdsInTx } from "@/app/auth/providers/identityProviderCatalog";
 import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 import { readHomeConfigEnvInTx } from "@/app/home/settings/homeSettings";
+import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { readTeamOperationAuthenticationFromRequest } from "@/app/teams/actorContext";
@@ -41,7 +42,7 @@ const ERROR_RESPONSES = {
     404: ManagedProviderRouteErrorV1Schema,
     409: ManagedProviderRouteErrorV1Schema,
     502: ManagedProviderRouteErrorV1Schema,
-    503: ManagedProviderRouteErrorV1Schema,
+    503: z.union([ManagedProviderRouteErrorV1Schema, z.strictObject({ error: z.literal("broker_operation_unavailable") })]),
 } as const;
 
 function rejectInvalidProviderInput(reply: FastifyReply): FastifyReply {
@@ -118,8 +119,10 @@ async function projectProviders(instances: readonly IdentityProviderInstanceView
 async function projectProvidersInTx(tx: Tx, instances: readonly IdentityProviderInstanceView[]) {
     const owner = instances[0]?.owner;
     if (!owner) return [];
+    // One effective configuration, saved or inferred address included, decides both the callback and what is current.
+    const env = await readHomeConfigEnvInTx(tx);
     const runtimeCurrentness = await readIdentityProviderRuntimeCurrentnessByIdsInTx(tx, {
-        env: process.env, context: owner, providerIds: instances.map(instance => instance.id),
+        env, context: owner, providerIds: instances.map(instance => instance.id),
     });
     const teamConsumersByProviderId = new Map<string, ManagedIdentityProviderTeamConsumerV1[]>();
     if (owner.kind === "home") {
@@ -149,8 +152,7 @@ async function projectProvidersInTx(tx: Tx, instances: readonly IdentityProvider
             }
         }
     }
-    // The callback lives at the Home's effective public address, stored or inferred (plan §3.2).
-    const publicServerUrl = resolveConfiguredPublicServerUrl(await readHomeConfigEnvInTx(tx));
+    const publicServerUrl = resolveConfiguredPublicServerUrl(env);
     return instances.map((instance) => projectProvider(
         instance,
         runtimeCurrentness.get(instance.id)?.secretHealth ?? "unreadable",
@@ -186,6 +188,9 @@ function errorStatus(code: ManagedProviderRouteErrorCode): 400 | 403 | 404 | 409
 }
 
 async function mutationError(result: Readonly<{ status: string; instance?: IdentityProviderInstanceView | null }>) {
+    if (result.status === "broker_operation_unavailable") {
+        return { status: 503, body: { error: result.status } } as const;
+    }
     if (result.status === "team_authentication_required") {
         return {
             code: result.status,
@@ -374,7 +379,7 @@ export function registerHomeManagedIdentityProviderRoutes(app: Fastify): void {
                 id: request.body.id,
                 expectedRevision: request.body.expectedRevision,
                 expectedSecurityRevision: request.body.expectedSecurityRevision,
-                ...readTeamOperationAuthenticationFromRequest(request),
+                ...readTeamOperationAuthenticationFromRequest(request, await readRequestHomeEnv(request)),
             });
             if (result.status !== "validated") {
                 const error = await mutationError(result);
@@ -405,7 +410,7 @@ export function registerHomeManagedIdentityProviderRoutes(app: Fastify): void {
                 id: request.body.id,
                 expectedRevision: request.body.expectedRevision,
                 expectedSecurityRevision: request.body.expectedSecurityRevision,
-                ...readTeamOperationAuthenticationFromRequest(request),
+                ...readTeamOperationAuthenticationFromRequest(request, await readRequestHomeEnv(request)),
             });
             if (result.status !== "started") {
                 const error = await mutationError(result);
@@ -439,7 +444,7 @@ export function registerHomeManagedIdentityProviderRoutes(app: Fastify): void {
                 owner: request.body.owner,
                 id: request.body.id,
                 resultHandle: request.body.resultHandle,
-                ...readTeamOperationAuthenticationFromRequest(request),
+                ...readTeamOperationAuthenticationFromRequest(request, await readRequestHomeEnv(request)),
             });
             if (result.status !== "consumed") {
                 const error = await mutationError(result);
@@ -476,7 +481,8 @@ export function registerHomeManagedIdentityProviderRoutes(app: Fastify): void {
                     expectedRevision: request.body.expectedRevision,
                     expectedSecurityRevision: request.body.expectedSecurityRevision,
                     enabled,
-                    ...readTeamOperationAuthenticationFromRequest(request),
+                    // Turning off reads the Home's configuration inside its own transaction.
+                    ...readTeamOperationAuthenticationFromRequest(request, enabled ? await readRequestHomeEnv(request) : process.env),
                 });
                 if (result.status !== "applied") {
                     const error = await mutationError(result);
@@ -515,7 +521,7 @@ export function registerHomeManagedIdentityProviderRoutes(app: Fastify): void {
             }
             return await reply.send({
                 provider: await projectOneProvider(result.instance),
-                canRemove: result.identityCount === 0 && result.connectionCount === 0,
+                canRemove: result.canRemove,
                 blockers: {
                     identityCount: result.identityCount,
                     connectionCount: result.connectionCount,

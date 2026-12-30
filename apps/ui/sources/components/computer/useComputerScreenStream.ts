@@ -4,7 +4,7 @@ import type { MachineLiveStreamControlSidebandV1 } from '@happier-dev/protocol/m
 
 import type { BrowserStreamedSurfaceRuntime } from '@/components/browser/adapters/BrowserStreamedTarget';
 import { useSimulatorRelayIngestion, type SimulatorRelayTransport, type UseSimulatorRelayIngestionInput } from '@/components/devices/simulator/relay/useSimulatorRelayIngestion';
-import { useMachineLiveStreamRelaySocket } from '@/components/stream/useMachineLiveStreamRelaySocket';
+import { VIEWER_UNREACHABLE_STATE, useMachineLiveStreamRelaySocket } from '@/components/stream/useMachineLiveStreamRelaySocket';
 import { useMachineLiveStreamId } from '@/components/stream/useMachineLiveStreamId';
 import type { RemoteViewerClipboardShortcut } from '@happier-dev/plugin-ui/presentation';
 import { computerScopeKey, publishComputerStatusFrame, publishComputerStreamReceipt } from '@/sync/domains/computer/computerControlClient';
@@ -52,7 +52,7 @@ export function useComputerScreenStream(input: ComputerScreenStreamInput): Brows
     const sourceId = input.sourceId;
     const viewerKey = JSON.stringify([input.accountLifetime?.scope.accountId ?? null, computerScopeKey(input.scope)]);
     const inputEnabled = input.enabled !== false && (input.inputEnabled ?? true);
-    const { socket } = useMachineLiveStreamRelaySocket({
+    const { socket, failure, retry: retrySocket } = useMachineLiveStreamRelaySocket({
         machineId,
         serverId,
         accountLifetime: input.accountLifetime,
@@ -98,7 +98,7 @@ export function useComputerScreenStream(input: ComputerScreenStreamInput): Brows
             message: { kind: 'sideband_control', control },
         });
     }, [socket, sourceId, streamId, viewerSocketId]);
-    const playerState = sourceId ? ingestion.playerStatesBySimulatorId[sourceId] ?? null : null;
+    const playerState = failure ? VIEWER_UNREACHABLE_STATE : sourceId ? ingestion.playerStatesBySimulatorId[sourceId] ?? null : null;
     const machineName = input.machineName ?? null;
     const viewerInput = React.useMemo(() => inputEnabled && sendControl && streamId && sourceId
         ? { sourceId, streamId, viewerKey, send: sendControl, clipboardShortcut: input.clipboardShortcut }
@@ -107,10 +107,10 @@ export function useComputerScreenStream(input: ComputerScreenStreamInput): Brows
         if (!sourceId) return null;
         return {
             machineName,
-            connecting: !socket || !playerState,
+            connecting: !playerState || !socket && !failure,
             playerState,
-            onRetry: ingestion.retry,
+            onRetry: failure ? retrySocket : ingestion.retry,
             input: viewerInput,
         };
-    }, [ingestion.retry, machineName, playerState, socket, sourceId, viewerInput]);
+    }, [failure, ingestion.retry, machineName, playerState, retrySocket, socket, sourceId, viewerInput]);
 }

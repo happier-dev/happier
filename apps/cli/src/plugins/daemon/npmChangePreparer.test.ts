@@ -6,6 +6,12 @@ import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import fastify from 'fastify';
+import fs from 'node:fs/promises';
+import { createServer, request as httpRequest, type IncomingMessage } from 'node:http';
+import https from 'node:https';
+import { once } from 'node:events';
+import { Writable } from 'node:stream';
+import type { AddressInfo } from 'node:net';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -16,7 +22,8 @@ import {
 
 import { createNpmRegistryHttpsClient, NpmRegistryHttpError, type NpmRegistryArtifactClient } from '@/plugins/distribution/npm/httpsClient';
 import { npmHttpRequestBoundary, npmHttpResponse } from '@/plugins/distribution/testkit/npmHttp';
-import { createTestNpmTarball, sriSha512 } from '@/plugins/distribution/testkit/npmTarball';
+import { createTestNpmTarball, sriSha512, type TestTarEntry } from '@/plugins/distribution/testkit/npmTarball';
+import type { PluginUiArtifactsManifestV2 } from '@happier-dev/protocol/plugins/ui';
 import {
   createPluginRegistryStateStore,
   type PluginRegistryRuntimeCandidate,
@@ -24,6 +31,7 @@ import {
 import type { PluginGenerationCustodyRetirementRemoteDependencies } from '@/plugins/store/registry/generationCustodyRetirement';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import { createNpmRegistryProfileService } from '@/plugins/distribution/npm/profiles/service';
+import { createPluginRegistryUpdateTracker } from '@/registries/updates/trackers/pluginUpdateTracker';
 import {curatedMarketplaceSourceFixture,communityMarketplaceSourceFixture,publishAccountRegistrySourcesFixture,publishMarketplaceUserBindingFixture} from '@/plugins/testkit/accountRegistrySources';
 import {resetActiveAccountSettingsSnapshotForTests} from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import {createMarketplaceIndexService} from '@/plugins/store/marketplace/service';
@@ -34,9 +42,11 @@ import {PluginCompatibilityProjectionV1Schema} from '@happier-dev/protocol/plugi
 
 import { createDaemonPluginChangeService } from './changeService';
 import { prepareInstallationOnly } from './installationPreparation.testkit';
+import { createPortableCollectionMigrationPackage } from './portableCollectionMigration.testkit';
 import { readPluginManifest } from '@/plugins/manifest/read';
 import type { DaemonPluginChangeService } from './changeService';
 import { resolveInstalledPluginUpdate } from './resolveInstalledUpdate';
+import { readInstalledPluginUpdateCandidate } from './updateCandidate';
 import {
   COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1,
   PluginInstallationReviewSchema,
@@ -44,6 +54,9 @@ import {
 } from '@happier-dev/protocol/marketplace/internal';
 
 import { createDaemonNpmPluginChangePreparer } from './npmChangePreparer';
+import { createDaemonPluginRuntimeOwner } from './runtimeOwner';
+import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
+import { createPackedTestConnectedAccountsRuntime } from './packedTestConnectedAccounts';
 import { createRegistryHostV1 } from '@happier-dev/protocol/registries';
 import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import { createRegistryHttpV1 } from '@/registries/registryHttp';
@@ -54,7 +67,7 @@ import { projectPluginListDisplay } from '@/plugins/projection/introspection/cat
 import { configuration } from '@/configuration';
 import { deriveMarketplaceSourceId } from '@happier-dev/protocol/marketplace/marketplaceSourceRegistryV1';
 import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
-import { registerDaemonPluginChangeRoutes, PLUGIN_CHANGE_REQUEST_PATH, PLUGIN_CHANGE_DECISION_PATH } from './controlRoutes';
+import { registerDaemonPluginChangeRoutes, PLUGIN_CHANGE_REQUEST_PATH, PLUGIN_CHANGE_DECISION_PATH, PLUGIN_CHANGE_LIST_PATH } from './controlRoutes';
 
 // Only third-party DNS/HTTP transport is mocked below.
 vi.mock('node:dns/promises',async original=>({...await original<typeof import('node:dns/promises')>(),lookup:async()=>[{address:'93.184.216.34',family:4}]}));
@@ -62,6 +75,165 @@ vi.mock('undici',async original=>{const actual=await original<typeof import('und
 const roots: string[] = [];
 const COMMUNITY_NPM_MARKETPLACE_SOURCE=communityMarketplaceSourceFixture();
 beforeEach(()=>{publishAccountRegistrySourcesFixture();vi.stubGlobal('fetch',undici.fetch);});
+
+vi.mock('node:fs/promises', async (original) => {
+  const fs = await original<typeof import('node:fs/promises') & { default: typeof import('node:fs/promises') }>();
+  const open = vi.fn(fs.open);
+  return { ...fs, open, default: { ...fs.default, open } };
+});
+
+describe('plugin download request lifetime', () => {
+  it.each(['archive', 'npm', 'marketplace', 'listing', 'pointer', 'update', 'disk'] as const)(
+    'closes the paused %s body when the operation ends',
+    async (kind) => {
+      const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-plugin-transfer-'));
+      roots.push(happyHomeDir);
+      const pluginId = 'acme.npm-candidate';
+      const initial = await createNpmPackageFixture({ version: '1.2.3', markerPath: join(happyHomeDir, 'initial') });
+      const updated = await createNpmPackageFixture({ version: '1.2.4', markerPath: join(happyHomeDir, 'updated') });
+      const initialBody = await initial.client.getBody({ url: '', headers: {} });
+      const initialBytes = await initialBody.body.toArray();
+      const source = curatedMarketplaceSourceFixture();
+      if (kind === 'marketplace') exactMarketplaceIndexService(happyHomeDir, { fixture: updated, source });
+      let fixture = initial;
+      let paused = false;
+      let bodyClosed = false;
+      const bodyStarted = Promise.withResolvers<void>();
+      const upstream = createServer((request, response) => {
+        if (!request.url?.endsWith('.tgz') && request.url !== '/listing') {
+          response.setHeader('content-type', 'application/json');
+          response.end(JSON.stringify(fixture.metadata));
+          return;
+        }
+        if (!paused) {
+          response.end(Buffer.concat(initialBytes));
+          return;
+        }
+        response.on('close', () => { bodyClosed = true; });
+        response.write('partial body');
+        bodyStarted.resolve();
+      });
+      upstream.listen(0, '127.0.0.1');
+      await once(upstream, 'listening');
+      const port = (upstream.address() as AddressInfo).port;
+      // Use a real local socket at the registry client's native HTTP boundary.
+      vi.spyOn(https, 'request').mockImplementation(((options: https.RequestOptions, callback?: (response: IncomingMessage) => void) =>
+        httpRequest({ hostname: '127.0.0.1', port, path: options.path, method: options.method }, callback)) as typeof https.request);
+      if (kind === 'listing' || kind === 'pointer') {
+        const { fetch } = await vi.importActual<typeof import('undici')>('undici');
+        vi.mocked(undici.fetch).mockImplementation((_url, init) => fetch(`http://127.0.0.1:${port}/listing`, init));
+      }
+      let unhandledDiskError = false;
+      const diskWriteStarted = Promise.withResolvers<void>();
+      if (kind === 'disk') {
+        const { open } = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+        vi.mocked(fs.open).mockImplementation(async (...[path, flags, mode]) => {
+          const file = await open(path, flags, mode);
+          if (typeof path === 'string' && path.endsWith('candidate.tgz') && flags === 'wx') {
+            const fault = new Writable({
+              write(chunk, _encoding, callback) {
+                diskWriteStarted.resolve();
+                void file.write(chunk).then(() => setImmediate(() => callback(
+                  Object.assign(new Error('disk full'), { code: 'ENOSPC' }),
+                )), callback);
+              },
+              destroy(failure, callback) {
+                void file.close().then(() => callback(failure), callback);
+              },
+            });
+            fault.on('error', () => {
+              // Observe whether the downloader owned the error without stopping the test daemon.
+              unhandledDiskError = fault.listenerCount('error') === 1;
+            });
+            file.createWriteStream = () => fault as ReturnType<typeof file.createWriteStream>;
+          }
+          return file;
+        });
+      }
+      syncBuiltinESMExports();
+      const reloadController = createPluginReloadController({ happyHomeDir });
+      const owner = createDaemonPluginRuntimeOwner({
+        happyHomeDir,
+        staleCandidateCleanup: 'disabled',
+        reloadController,
+        connectedAccounts: createPackedTestConnectedAccountsRuntime({ happyHomeDir, pluginId }).owner,
+      });
+      const service = owner.changeService;
+      const app = fastify();
+      registerDaemonPluginChangeRoutes(app, { service, requireAuth: async () => undefined });
+      const store = createPluginRegistryStateStore({ happyHomeDir });
+      const install = { kind: 'installNpm' as const, packageName: initial.packageName, selector: initial.version,
+        registryOrigin: 'https://registry.npmjs.org' };
+      try {
+        if (kind === 'update') {
+          const review = await service.requestPluginChange(install);
+          expect(review).toMatchObject({ kind: 'reviewRequired' });
+          if (review.kind !== 'reviewRequired') throw new Error('Expected review');
+          await expect(service.decidePluginChange({
+            pendingChangeId: review.pendingChangeId, decision: 'installAndTrust',
+          })).resolves.toMatchObject({ kind: 'committed', pluginId });
+        }
+        const before = await store.readSnapshot();
+        fixture = updated;
+        paused = true;
+        const request = kind === 'archive'
+          ? { kind: 'installArchive', locator: `http://127.0.0.1:${port}/archive.tgz` }
+          : kind === 'marketplace' || kind === 'listing'
+            ? { kind: 'installMarketplace', sourceId: source.id, pluginId }
+            : kind === 'pointer' ? { kind: 'installGit', source: { kind: 'gitCatalog', sourceId: source.id, itemId: pluginId } }
+            : kind === 'update' ? { kind: 'update', pluginId } : { ...install, selector: updated.version };
+        if (kind === 'disk') {
+          const completed = Promise.withResolvers<{ statusCode: number; body: string }>();
+          void app.inject({ method: 'POST', url: PLUGIN_CHANGE_REQUEST_PATH, payload: request })
+            .then(completed.resolve, completed.reject);
+          let result: Awaited<typeof completed.promise> | undefined;
+          void completed.promise.then(value => { result = value; }, () => undefined);
+          let reachedDisk = false;
+          void diskWriteStarted.promise.then(() => { reachedDisk = true; });
+          await vi.waitFor(() => expect(reachedDisk).toBe(true), { timeout: 5_000 });
+          await vi.waitFor(() => expect(result).toBeDefined(), { timeout: 5_000 });
+          expect(result?.statusCode).toBe(200);
+          expect(JSON.parse(result!.body)).toMatchObject({ kind: 'failed' });
+          expect(unhandledDiskError).toBe(false);
+          const status = await app.inject({ method: 'POST', url: PLUGIN_CHANGE_LIST_PATH });
+          expect(status.statusCode).toBe(200);
+        } else {
+          const address = await app.listen({ host: '127.0.0.1', port: 0 });
+          const caller = httpRequest(address + PLUGIN_CHANGE_REQUEST_PATH, {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+          });
+          caller.end(JSON.stringify(request));
+          try {
+            await Promise.race([
+              bodyStarted.promise,
+              once(caller, 'response').then(async ([response]) => {
+                const chunks = await response.toArray();
+                throw new Error(`Control response before transfer: ${response.statusCode} ${Buffer.concat(chunks).toString()}`);
+              }),
+            ]);
+          } finally {
+            caller.destroy();
+          }
+        }
+        await vi.waitFor(() => expect(bodyClosed).toBe(true));
+        await service.shutdown();
+        expect(await store.readSnapshot()).toEqual(before);
+        const cache = resolvePluginStorePaths({ happyHomeDir }).cacheDir;
+        const remaining = await readdir(cache).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === 'ENOENT') return [];
+          throw error;
+        });
+        expect(remaining.filter(entry => /^plugin-(archive|npm)-candidate-/.test(entry))).toEqual([]);
+      } finally {
+        if (kind === 'disk') vi.mocked(fs.open).mockReset();
+        upstream.closeAllConnections();
+        await Promise.all([app.close(), service.shutdown(), reloadController.shutdown(),
+          new Promise<void>((resolve) => upstream.close(() => resolve()))]);
+      }
+    },
+    60_000,
+  );
+});
 
 /**
  * Reports what the runtime adopted exactly as `registryRuntimeLifecycle` does:
@@ -96,6 +268,8 @@ async function createNpmPackageFixture(params: Readonly<{
     optional: readonly unknown[];
   }>;
   contributes?: Readonly<Record<string, unknown>>;
+  generatedUiArtifacts?: PluginUiArtifactsManifestV2;
+  extraEntries?: readonly TestTarEntry[];
   happierEngine?: string;
   includeCompatibilityProjection?: boolean;
   compatibilityProjection?: unknown;
@@ -131,7 +305,7 @@ async function createNpmPackageFixture(params: Readonly<{
     ? undefined
     : params.compatibilityProjection ?? createPluginCompatibilityProjectionV1({
         manifest: PluginManifestV2Schema.parse(manifest),
-        uiArtifacts: { version: 2, entries: [] },
+        uiArtifacts: params.generatedUiArtifacts ?? { version: 2, entries: [] },
       });
   const manifestRaw = JSON.stringify(manifest);
   const archive = await createTestNpmTarball([
@@ -166,6 +340,7 @@ async function createNpmPackageFixture(params: Readonly<{
     },
     { name: 'package/dist/runtimeDependency.mjs', body: 'export const bundledDependency = true;\n' },
     { name: 'package/payload.txt', body: `reviewed bytes ${version}` },
+    ...(params.extraEntries ?? []),
   ]);
   const integrity = params.integrity ?? sriSha512(archive);
   const metadata = {
@@ -443,6 +618,60 @@ async function requestCuratedUpdate(params: Readonly<{
   });
 }
 
+describe('npm generation and update checks', () => {
+  it.each(['reinstall', 'check'] as const)('uses admitted npm integrity for %s', async (kind) => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-npm-identical-home-'));
+    roots.push(happyHomeDir);
+    const pluginId = 'acme.npm-candidate';
+    const first = await createNpmPackageFixture({ version: '1.2.3', markerPath: join(happyHomeDir, 'first') });
+    const second = await createNpmPackageFixture({ version: '1.2.4', markerPath: join(happyHomeDir, 'second') });
+    const changed = await createNpmPackageFixture({ version: '1.2.4', markerPath: join(happyHomeDir, 'changed') });
+    let upstream = first;
+    const runtimeLifecycle = { prepare: async () => ({ abort: async () => {}, adopt: async () => {} }) };
+    const store = createPluginRegistryStateStore({ happyHomeDir, runtimeLifecycle });
+    const prepare = createDaemonNpmPluginChangePreparer({
+      happyHomeDir, runtimeLifecycle, createClient: () => upstream.client,
+    });
+    const service = createDaemonPluginChangeService({ prepare: prepareInstallationOnly(prepare) });
+    async function install() {
+      const result = await service.requestPluginChange({
+        kind: 'installNpm', packageName: upstream.packageName, registryOrigin: 'https://registry.npmjs.org',
+      });
+      if (result.kind === 'reviewRequired') {
+        await expect(service.decidePluginChange({
+          pendingChangeId: result.pendingChangeId, decision: 'installAndTrust',
+        })).resolves.toMatchObject({ kind: 'committed', pluginId });
+      } else {
+        expect(result).toMatchObject({ kind: 'committed', pluginId });
+      }
+    }
+    try {
+      await install();
+      upstream = second;
+      await install();
+      if (kind === 'reinstall') {
+        const before = await store.readSnapshot();
+        await install();
+        const after = await store.readSnapshot();
+        expect(after.pluginOccurrenceIds[pluginId]).toBeDefined();
+        expect(after.pluginOccurrenceIds[pluginId]?.immutableGenerationId)
+          .not.toBe(before.pluginOccurrenceIds[pluginId]?.immutableGenerationId);
+        expect((await store.rollbackWithResult(pluginId)).catalog.plugins[pluginId].install.manifestVersion).toBe('1.2.3');
+      } else {
+        expect(changed.integrity).not.toBe(second.integrity);
+        const tracker = createPluginRegistryUpdateTracker({ happyHomeDir, createNpmClient: () => upstream.client });
+        expect((await tracker.check!(await tracker.list([pluginId]))).get(pluginId)).toMatchObject({ state: 'current' });
+        upstream = changed;
+        expect((await tracker.check!(await tracker.list([pluginId]))).get(pluginId)).toMatchObject({
+          state: 'update_available', latest: { kind: 'version', version: '1.2.4' },
+        });
+      }
+    } finally {
+      await service.shutdown();
+    }
+  });
+});
+
 describe('createDaemonNpmPluginChangePreparer', () => {
   it('admits an exact marketplace pointer once before review and sees removal on the next install', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-marketplace-admission-'));
@@ -503,13 +732,13 @@ describe('createDaemonNpmPluginChangePreparer', () => {
     });
     const allowed = createDaemonPluginChangeService({
       organizationPolicy: parseOrganizationPolicyV1(JSON.stringify({ schemaVersion: 4, organization: 'Example' })),
-      prepare,
+      prepare: (change, signal) => prepare(change, { signal }),
     });
     const blocked = createDaemonPluginChangeService({
       organizationPolicy: parseOrganizationPolicyV1(JSON.stringify({
         schemaVersion: 4, organization: 'Example', plugins: { blocked: [pluginId] },
       })),
-      prepare,
+      prepare: (change, signal) => prepare(change, { signal }),
     });
     const request = { kind: 'installMarketplace' as const, sourceId: source.id, pluginId };
     const catalogFetch = vi.mocked(undici.fetch);
@@ -614,9 +843,9 @@ describe('createDaemonNpmPluginChangePreparer', () => {
       expect(await row()).toBeUndefined();
 
       writePolicy({ required: [pluginId] });
-      expect(await readMissingRequiredPluginIds(configuration.organizationPolicy, happyHomeDir)).toEqual([pluginId]);
+      expect(await readMissingRequiredPluginIds([pluginId], happyHomeDir)).toEqual([pluginId]);
       await Promise.all([ensureRequired(), ensureRequired()]);
-      expect(await readMissingRequiredPluginIds(configuration.organizationPolicy, happyHomeDir)).toEqual([]);
+      expect(await readMissingRequiredPluginIds([pluginId], happyHomeDir)).toEqual([]);
       expect(await row()).toMatchObject({ enabled: true, organizationPolicy: { rule: 'required', organization: 'Example' } });
       // The same fact reaches `happier plugins list` and an Agent's list.
       expect(projectPluginListDisplay([(await row())!], 'summary')).toMatchObject([{ organizationPolicy: { rule: 'required' } }]);
@@ -817,6 +1046,11 @@ describe('createDaemonNpmPluginChangePreparer', () => {
       const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-community-npm-change-home-'));
       roots.push(happyHomeDir);
       const fixture = await createNpmPackageFixture({ markerPath: join(happyHomeDir, 'never') });
+      const profiles = createNpmRegistryProfileService({ happyHomeDir, probe: async () => ({ status: 'available' }) });
+      await expect(profiles.mutate({
+        action: 'add', machineId: 'machine-1', expectedRevision: 0, mutationId: 'add-same-origin', profileId: 'registry_public',
+        profile: { displayName: 'Public', origin: 'https://registry.npmjs.org', scopes: ['@acme'], useAsDefault: true, allowPrivateNetwork: false },
+      })).resolves.toMatchObject({ status: 'success' });
       const service = createDaemonPluginChangeService({
         prepare: prepareInstallationOnly(createDaemonNpmPluginChangePreparer({
           happyHomeDir,
@@ -881,6 +1115,8 @@ describe('createDaemonNpmPluginChangePreparer', () => {
             resolvedVersion: fixture.version,
           },
         });
+      const installed = (await createPluginRegistryStateStore({ happyHomeDir }).read()).plugins['acme.npm-candidate'];
+      expect(installed?.install.trust?.distribution).not.toHaveProperty('registryProfileId');
       expect(await candidateRoots(happyHomeDir)).toEqual([]);
     },
   );
@@ -2437,6 +2673,68 @@ describe('createDaemonNpmPluginChangePreparer', () => {
     expect(await candidateRoots(happyHomeDir)).toEqual([]);
   });
 
+  it.each([true, false])('checks and updates a scoped install with profile present at installation: %s', async (profilePresentAtInstall) => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-default-npm-update-'));
+    roots.push(happyHomeDir);
+    const pluginId = 'acme.npm-candidate';
+    const registryOrigin = 'https://registry.npmjs.org';
+    const initial = await createNpmPackageFixture({ markerPath: join(happyHomeDir, 'initial'), version: '1.2.3' });
+    const updated = await createNpmPackageFixture({ markerPath: join(happyHomeDir, 'updated'), version: '1.2.4' });
+    let candidate = initial;
+    const profiles = createNpmRegistryProfileService({ happyHomeDir, probe: async () => ({ status: 'available' }) });
+    const profileId = 'registry_default';
+    const addProfile = async () => await expect(profiles.mutate({
+      action: 'add', machineId: 'machine-1', expectedRevision: 0, mutationId: 'add-default', profileId,
+      profile: { displayName: 'Default', origin: registryOrigin, scopes: [], useAsDefault: true, allowPrivateNetwork: false },
+    })).resolves.toMatchObject({ status: 'success' });
+    if (profilePresentAtInstall) await addProfile();
+    const createClient = vi.fn(() => candidate.client);
+    const service = createNpmPluginChangeService({
+      happyHomeDir,
+      prepare: createDaemonNpmPluginChangePreparer({
+        happyHomeDir,
+        runtimeLifecycle: { prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }) },
+        createClient,
+      }),
+    });
+    try {
+      const request = { kind: 'installNpm' as const, packageName: initial.packageName, selector: initial.version };
+      const review = await service.requestPluginChange(request);
+      if (review.kind !== 'reviewRequired') throw new Error(JSON.stringify(review));
+      await expect(service.decidePluginChange({ pendingChangeId: review.pendingChangeId, decision: 'installAndTrust' }))
+        .resolves.toMatchObject({ kind: 'committed', pluginId });
+      const store = createPluginRegistryStateStore({ happyHomeDir });
+      const installed = (await store.read()).plugins[pluginId]!;
+      expect(installed.install.trust?.distribution).toMatchObject({ registryOrigin });
+      const installedDistribution = installed.install.trust?.distribution;
+      expect(installedDistribution?.kind === 'npm' && installedDistribution.registryProfileId)
+        .toBe(profilePresentAtInstall ? profileId : undefined);
+      if (!profilePresentAtInstall) {
+        await addProfile();
+        await expect(profiles.mutate({
+          action: 'login', machineId: 'machine-1', expectedRevision: 1, mutationId: 'sign-in-same-origin', profileId,
+          credential: { kind: 'bearer_token', secret: 'example-registry-credential' },
+        })).resolves.toMatchObject({ status: 'success' });
+      }
+      candidate = updated;
+
+      createClient.mockClear();
+      await expect(service.requestPluginChange({ ...request, registryProfileId: profileId }))
+        .resolves.toMatchObject({ kind: 'failed' });
+      expect(createClient).not.toHaveBeenCalled();
+      const checked = await readInstalledPluginUpdateCandidate({ happyHomeDir, pluginId, installed, createNpmClient: createClient });
+      expect(checked, JSON.stringify(checked)).toMatchObject({ state: 'resolved', candidateVersion: updated.version });
+      expect(createClient).toHaveBeenLastCalledWith({ registryOrigin });
+      await expect(service.requestPluginChange({ kind: 'update', pluginId }))
+        .resolves.toMatchObject({ kind: 'committed', pluginId });
+      expect(createClient).toHaveBeenLastCalledWith({ registryOrigin });
+      expect((await store.read()).plugins[pluginId]?.install).toMatchObject({
+        manifestVersion: updated.version,
+        trust: { distribution: installedDistribution },
+      });
+    } finally { await service.shutdown(); }
+  });
+
   it('admits the exact private profile once and observes logout on the next install', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-private-npm-change-home-'));
     roots.push(happyHomeDir);
@@ -2894,6 +3192,48 @@ describe('createDaemonNpmPluginChangePreparer', () => {
     expect(installedPackage.dependencies).toEqual({ 'ordinary-runtime-dependency': '^1.0.0' });
     await expect(readFile(join(installed!.install.installedPath!, 'dist', 'runtimeDependency.mjs'), 'utf8'))
       .resolves.toContain('bundledDependency = true');
+  });
+
+  it('retains the verified Collection migration bundle in a portable npm release', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-npm-collection-home-'));
+    roots.push(happyHomeDir);
+    const migration = createPortableCollectionMigrationPackage('acme.npm-candidate', '1.2.3');
+    const fixture = await createNpmPackageFixture({
+      markerPath: join(happyHomeDir, 'lifecycle-script-ran'),
+      contributes: migration.manifest.contributes,
+      generatedUiArtifacts: migration.generated,
+      extraEntries: migration.entries,
+    });
+    const service = createDaemonPluginChangeService({
+      prepare: prepareInstallationOnly(createDaemonNpmPluginChangePreparer({
+        happyHomeDir,
+        createClient: () => fixture.client,
+        runtimeLifecycle: { prepare: async () => ({ abort: async () => {}, adopt: async () => {} }) },
+      })),
+    });
+    const begun = await service.requestPluginChange({
+      kind: 'installNpm',
+      packageName: fixture.packageName,
+      registryOrigin: 'https://registry.npmjs.org',
+    });
+    expect(begun.kind).toBe('reviewRequired');
+    if (begun.kind !== 'reviewRequired') throw new Error(`Expected npm review, got ${JSON.stringify(begun)}`);
+    await expect(service.decidePluginChange({
+      pendingChangeId: begun.pendingChangeId,
+      decision: 'installAndTrust',
+    })).resolves.toMatchObject({ kind: 'committed' });
+
+    const inventory = await createPluginRegistryStateStore({ happyHomeDir }).readAvailabilityInventory();
+    expect(inventory.releasePublications).toMatchObject([{ facts: {
+      ref: { pluginId: migration.manifest.id, version: fixture.version },
+      uiSlots: ['android', 'ios', 'web'].map(platform => ({
+        contributionId: migration.collectionId,
+        artifactId: migration.graph.artifactId,
+        artifactDigest: migration.graph.digest,
+        artifactGraph: migration.graph,
+        platform,
+      })),
+    } }]);
   });
 
   it('reports outcomeUnknown when an npm generation may be durable but adoption cannot be confirmed', async () => {

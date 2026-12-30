@@ -20,7 +20,14 @@ import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
-import { decodeBase64 } from '@/api/encryption';
+import { decodeBase64, openDataKeyRawBytesV0 } from '@/api/encryption';
+import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { openResourceDataKey, type ResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { openSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
+import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
+import { DiscussionCreateResponseV1Schema, type DiscussionCreateResponseV1 } from '@happier-dev/protocol/discussions/api';
+import { createDiscussionActionDeps } from './discussionActionDeps';
 import { verifyDiscussionAttachmentAgentUploadV1 } from '@happier-dev/protocol/discussions/attachmentsUpload';
 import { readBinaryUploadFrameV1, decodeDiscussionUploadMetadataV1 } from '@happier-dev/transfers';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
@@ -63,7 +70,7 @@ describe('trusted Discussion reply publisher', () => {
       .toEqual({ sourceSessionId: 'receiver', sourceTurnId: 'turn', via: 'action', ...source });
   });
 
-  it('reads an exact workspace leaf only after the real host witness admits a signed streamed creation', async () => {
+  it.each(['plain', 'e2ee'] as const)('streams an admitted workspace leaf and recovers a lost encrypted acknowledgement (%s)', async mode => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-discussion-agent-source-'));
     const sourcePath = join(directory, 'evidence.bin');
     const bytes = Buffer.from([0, 255, 1, 128]);
@@ -71,7 +78,9 @@ describe('trusted Discussion reply publisher', () => {
     const installation = await readOrCreateInstallationIdentity();
     const blobId = randomUUID();
     const accountId = 'account';
-    const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`, encryption: null };
+    const homeId = 'srv_discussion_home';
+    const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`,
+      encryption: mode === 'plain' ? null : { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } };
     const content = { v: 1 as const, parts: [{ t: 'attachment' as const, attachment: { kind: 'file' as const,
       id: blobId, name: 'evidence.bin', file: { blobId, mime: 'application/octet-stream', sizeBytes: bytes.length,
         sha256: createHash('sha256').update(bytes).digest('hex') } } }] };
@@ -82,13 +91,25 @@ describe('trusted Discussion reply publisher', () => {
     const rpc = new RpcHandlerManager({ scopePrefix: 'receiver', encryptionMode: 'plain' });
     const posts: unknown[] = [];
     registerDiscussionAgentPublisher({ rpcHandlerManager: rpc, serverId: 'home', serverUrl: 'https://home.test',
-      machineId: 'machine', getServerIdentityId: () => 'home', readOwnerAccountCredentials: async () => credentials,
+      machineId: 'machine', getServerIdentityId: () => homeId, readOwnerAccountCredentials: async () => credentials,
       isApprovalExecutionOriginCurrent: async () => false,
       session: { sessionId: 'receiver', getActiveTurnAdmissionWitness: () => witness,
         postAgentDiscussionMessage: async request => { posts.push(request); return { v: 1, ok: false, error: 'discussion_post_denied' }; } },
     });
     // The HTTP boundary consumes the real CLI source reader, encryption/frame producer and strict consumer.
+    const currentness = mode === 'e2ee' ? await createAccountSealCurrentnessFixture(credentials, homeId) : null;
+    let committed: DiscussionCreateResponseV1 | undefined;
+    let originalKey: ResourceDataKey | undefined;
+    const committedAttachments = new Map<string, Uint8Array>();
+    const homeRead = (rawUrl: string) => {
+      const url = new URL(rawUrl, 'https://home.test');
+      if (url.pathname === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
+      if (url.pathname !== '/v1/discussions' || url.searchParams.get('creationLocalId') !== 'creation') return { status: 404, data: {} };
+      return { status: 200, data: { discussions: committed ? [committed.discussion] : [], nextCursor: null } };
+    };
+    vi.mocked(axios.get).mockImplementation(async url => homeRead(url));
     const http = vi.spyOn(axios, 'request').mockImplementation(async config => {
+      if (config.method === 'GET') return { ...homeRead(config.url ?? ''), statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() } };
       if (!config.data || typeof config.data !== 'object' || !(Symbol.asyncIterator in config.data)) throw new Error('Missing stream');
       const leaves: Uint8Array[] = [];
       const metadata = await readBinaryUploadFrameV1(config.data as AsyncIterable<Uint8Array>, {
@@ -96,23 +117,39 @@ describe('trusted Discussion reply publisher', () => {
         onMetadata: async metadata => {
           if (metadata.operation !== 'create' || !metadata.agent) throw new Error('Missing admitted agent');
           expect(metadata.agent.publication).toMatchObject({ sourceSession: { sourceSessionId: 'receiver', sourceInputId: 'input', sourceTurnId: 'turn' } });
-          expect(verifyDiscussionAttachmentAgentUploadV1({ homeId: 'home', accountId, metadata,
+          expect(verifyDiscussionAttachmentAgentUploadV1({ homeId, accountId, metadata,
             signature: metadata.agent.signature, publicKey: decodeBase64(installation.publicKey, 'base64url') })).toBe(true);
           expect(JSON.stringify(metadata)).not.toContain(sourcePath);
           return metadata.attachments;
         },
         onSegment: async (_index, chunks) => { for await (const chunk of chunks) leaves.push(chunk); },
       });
-      expect(Buffer.concat(leaves)).toEqual(bytes);
       if (metadata.operation !== 'create') throw new Error('Missing creation');
-      return { status: 200, statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() },
-        data: { discussion: { id: 'discussion', ownerAccountId: accountId, encryptionMode: 'plain',
-        keyReadiness: true, dataEncryptionKey: null, anchor: null, access: 'owner', titleContent: metadata.input.titleContent,
-        creationLocalId: 'creation', latestMessage: { id: wire.id, localId: wire.localId, seq: wire.seq,
-          authorAccountId: accountId, accountActor: wire.accountActor, producerV1: null, createdAt: 1 },
-        messageSeq: 1, lastReadSeq: 0, unreadCount: 1, unreadMentionCount: 0, recentAuthorAccountIds: [accountId], archivedAt: null,
-        capabilities: { postMessages: true, rename: true, archive: true, restore: false, askAgent: true, sendToSession: true, manageAccess: true, leave: false } },
-        firstMessage: wire } };
+      const body = metadata.input;
+      const isRetry = committed !== undefined;
+      if (mode === 'e2ee') {
+        // A private Discussion's repeat carries the same key again.
+        expect(body.dataEncryptionKey).toBeDefined();
+        if (!isRetry) originalKey = await openResourceDataKey({ credentials, mode, purpose: 'discussion', dataEncryptionKey: body.dataEncryptionKey ?? null });
+        if (originalKey?.mode !== 'e2ee') throw new Error('Missing fixture resource key');
+        const sealed = Buffer.concat(leaves);
+        expect(openDataKeyRawBytesV0(sealed, originalKey.dataKey)).toEqual(new Uint8Array(bytes));
+        expect(openSessionStoredContent({ mode, ctx: { encryptionKey: originalKey.dataKey, encryptionVariant: 'dataKey' },
+          content: body.firstMessage.content })).toEqual(content);
+      } else expect(Buffer.concat(leaves)).toEqual(bytes);
+      const id = mode === 'plain' ? 'discussion' : deriveDiscussionIdV1({ createdByAccountId: accountId, creationLocalId: body.creationLocalId });
+      if (!committed) {
+        committed = DiscussionCreateResponseV1Schema.parse({ discussion: { id, ownerAccountId: accountId, encryptionMode: mode,
+          keyReadiness: true, dataEncryptionKey: body.dataEncryptionKey ?? null, anchor: null, access: 'owner', titleContent: body.titleContent,
+          creationLocalId: body.creationLocalId, latestMessage: { id: wire.id, localId: wire.localId, seq: wire.seq,
+            authorAccountId: accountId, accountActor: wire.accountActor, producerV1: null, createdAt: 1 },
+          messageSeq: 1, lastReadSeq: 0, unreadCount: 1, unreadMentionCount: 0, recentAuthorAccountIds: [accountId], archivedAt: null,
+          capabilities: { postMessages: true, rename: true, archive: true, restore: false, askAgent: true, sendToSession: true, manageAccess: true, leave: false } },
+          firstMessage: { ...wire, discussionId: id, content: body.firstMessage.content } });
+        committedAttachments.set(blobId, Buffer.concat(leaves));
+        if (mode === 'e2ee') throw new Error('Creation response lost after commit');
+      }
+      return { status: 200, statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() }, data: committed };
     });
     const request = { v: 1, operation: 'create', sessionId: 'receiver', attachmentSources: [{ blobId, path: sourcePath }], request: {
       creationLocalId: 'creation', titleContent: { t: 'plain', v: { v: 1, title: 'Files' } }, firstMessage: {
@@ -122,8 +159,32 @@ describe('trusted Discussion reply publisher', () => {
       expect(await rpc.invokeLocal(SESSION_RPC_METHODS.DISCUSSION_AGENT_POST_V1, { witness: { ...witness, turnId: 'forged' }, request }))
         .toMatchObject({ ok: false, error: 'discussion_post_denied' });
       expect(http).not.toHaveBeenCalled();
-      expect(await rpc.invokeLocal(SESSION_RPC_METHODS.DISCUSSION_AGENT_POST_V1, { witness, request })).toMatchObject({ ok: true });
-      expect(http).toHaveBeenCalledTimes(1);
+      if (mode === 'e2ee') {
+        const publications: ReturnType<typeof DiscussionAgentPublisherRequestV1Schema.parse>[] = [];
+        const action = createDiscussionActionDeps({ credentials, serverId: 'home', serverIdentityId: homeId, serverHttpBaseUrl: 'https://home.test',
+          resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+            features: { sessions: { enabled: true, conversations: { enabled: true } }, sharing: { enabled: true, session: { enabled: true } } }, capabilities: {},
+          }) }),
+          postAgentMessage: async request => {
+            publications.push(request);
+            return await rpc.invokeLocal(SESSION_RPC_METHODS.DISCUSSION_AGENT_POST_V1, { witness, request }) as
+              Awaited<ReturnType<NonNullable<Parameters<typeof createDiscussionActionDeps>[0]['postAgentMessage']>>>;
+          },
+        }).discussionAction!;
+        const input = { title: 'Files', creationLocalId: 'creation', attachmentSources: request.attachmentSources,
+          firstMessage: { localId: 'first', content } };
+        const invoke = () => action({ actionId: 'discussion.create', input, context: { surface: 'agent', authority: 'account_automation',
+          serverId: 'home', defaultSessionId: 'receiver', actionCaller: { kind: 'session', sessionId: 'receiver', starterDepth: 0, turnDepth: 0 } } });
+        expect(await invoke()).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+        const firstId = committed?.discussion.id;
+        expect(firstId).toBeTruthy();
+        expect(await invoke()).toMatchObject({ discussion: { id: firstId }, firstMessage: { content } });
+        expect(publications).toHaveLength(2);
+        expect(committedAttachments.size).toBe(1);
+      } else {
+        expect(await rpc.invokeLocal(SESSION_RPC_METHODS.DISCUSSION_AGENT_POST_V1, { witness, request })).toMatchObject({ ok: true });
+        expect(http).toHaveBeenCalledTimes(1);
+      }
       expect(posts).toEqual([]);
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
@@ -167,10 +228,14 @@ describe('trusted Discussion reply publisher', () => {
     expect(JSON.stringify(logger.mock.calls)).not.toContain('Final answer');
   });
 
-  it.each([false, true])('keeps active explicit replies behind accepted Workflow output (workflow=%s)', async workflow => {
+  it.each(['observing', 'return_pending', 'workflow'] as const)('publishes the admitted active reply (%s)', async disposition => {
+    const workflow = disposition === 'workflow';
+    const pending = disposition === 'return_pending';
+    const localId = pending ? deriveSessionMessageReplyReturnLocalIdV1({ sessionId: 'receiver', localId: 'input', acceptedTurnId: 'turn' }) : 'authored-id';
+    const replyReturn = pending ? { serverId: 'home', requestLocalId: 'input', acceptedTurnId: 'turn' } : undefined;
     const addressing = { discussionId: 'discussion', messageId: 'question', throughSeq: 2, participantSessionId: 'receiver' };
     vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { v: 1, status: 'available', progress: {
-      v: 1, mode: workflow ? 'wait' : 'return', discussion: addressing, acceptedTurnId: 'turn', disposition: 'observing',
+      v: 1, mode: workflow ? 'wait' : 'return', discussion: addressing, acceptedTurnId: 'turn', disposition: workflow ? 'observing' : disposition,
       ...(workflow ? { workflow: { purpose: 'invocation', runId: 'run', invocationRecordId: 'invocation' } } : {}),
     } } });
     const witness = { turnId: 'turn', inputId: 'input', discussionAddressing: addressing,
@@ -190,10 +255,16 @@ describe('trusted Discussion reply publisher', () => {
         } },
     });
     expect(await rpc.invokeLocal(SESSION_RPC_METHODS.DISCUSSION_AGENT_POST_V1, { witness, request: { v: 1, sessionId: 'receiver', discussionId: 'discussion',
-      request: { localId: 'authored-id', content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'answer' }] } },
+      ...(replyReturn ? { replyReturn } : {}),
+      request: { localId, content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'answer' }] } },
         mentionedAccountIds: [], mentionedSessionIds: [], replyTarget: { kind: 'message', messageId: 'question' } },
     } })).toMatchObject({ ok: false, error: 'discussion_post_denied' });
     expect(posts).toHaveLength(workflow ? 0 : 1);
+    if (!workflow) {
+      expect(posts[0]).toMatchObject({ request: { localId, replyTarget: { kind: 'message', messageId: 'question' } } });
+      if (pending) expect(posts[0]).toMatchObject({ replyReturn });
+      else expect(posts[0]).not.toHaveProperty('replyReturn');
+    }
     expect(logger).toHaveBeenCalledWith('[RPC] Request completed', expect.objectContaining({
       outcomeCode: 'discussion_post_denied',
       admissionPredicate: workflow ? 'discussion_reply_custody' : 'discussion_publication',

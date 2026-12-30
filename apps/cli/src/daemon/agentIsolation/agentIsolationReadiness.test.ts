@@ -2,7 +2,7 @@ import { tailscaleOs as tailscale } from './agentIsolationTailscaleOs.testkit';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Readable } from 'node:stream';
 import { request as httpRequest } from 'node:http';
-import { appendFile, mkdir, readFile, rename, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, open, readdir, readFile, rename, symlink, writeFile, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import { MachineAgentIsolationPreviewResultV1Schema, MachineAgentIsolationSetResultV1Schema, readMachineAgentIsolationPolicyV1,
   type MachineAgentIsolationStatusV1 } from '@happier-dev/protocol';
@@ -13,6 +13,7 @@ import { createHostActionOperationRuntime } from '@/daemon/actionOperations';
 import { createAgentIsolationEffectsBoundary } from './agentIsolationEffects.testkit';
 import { readAgentLaunchFrame } from './agentLaunchFrame';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { createDeferred } from '@/testkit/async/deferred';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { createDaemonAgentIsolationEffects } from './createDaemonAgentIsolationEffects';
 import { createMachineAdminAccessObserver } from '@/machines/adminAccess/observeMachineAdminAccess';
@@ -53,6 +54,61 @@ vi.mock('node:child_process', async importOriginal => {
 });
 
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); tailscale.mode = null; });
+
+it.skipIf(process.platform !== 'linux')('cleans up a healthy root whose open overlaps a read-only sibling refusal', async () => {
+  await withTempDir('isolation-readiness-parallel-roots-', async directory => {
+    const healthy = join(directory, 'healthy');
+    const readOnly = join(directory, 'read-only');
+    await Promise.all([mkdir(healthy), mkdir(readOnly)]);
+    const held = createDeferred<FileHandle>();
+    const refused = createDeferred();
+    const release = createDeferred();
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    const makeScratch = vi.mocked(mkdtemp).mockImplementation(async (...args) => {
+      if (!String(args[0]).startsWith(readOnly + '/')) return actual.mkdtemp(...args);
+      await held.promise;
+      refused.resolve();
+      throw Object.assign(new Error('Read-only file system'), { code: 'EROFS' });
+    });
+    const openScratch = vi.mocked(open).mockImplementation(async (...args) => {
+      const file = await actual.open(...args);
+      if (String(args[0]).startsWith(healthy + '/.happier-isolation-probe-')) {
+        held.resolve(file);
+        await release.promise;
+      }
+      return file;
+    });
+    const system: AgentIsolationReadinessSystem = { run: async (_command, args) => ({
+      stdout: args.includes('group')
+        ? args.at(-1) === 'happier-agent' ? 'happier-agent:x:988:\n' : 'happier-workspace:x:1001:happier,happier-agent\n'
+        : `happier-agent:x:999:988::${nativeAccount.home}:/usr/sbin/nologin\n`,
+      stderr: '',
+    }) };
+    const result = observeAgentIsolationNativeReadiness({ installedCli: '/opt/happier/cli/current/happier',
+      roots: [healthy, readOnly], privateRoots: [], system });
+    let descriptor: FileHandle | undefined;
+    try {
+      descriptor = await Promise.race([held.promise, result.then(status => {
+        throw new Error(`Native readiness ended before opening healthy scratch: ${JSON.stringify(status)}`);
+      })]);
+      await refused.promise;
+      const settledBeforeRelease = await Promise.race([
+        result.then(() => true),
+        new Promise<false>(resolve => setTimeout(() => resolve(false), 100)),
+      ]);
+      release.resolve();
+      await expect(result).resolves.toMatchObject({ kind: 'unavailable', code: 'workspace_not_ready' });
+      expect.soft(settledBeforeRelease).toBe(false);
+      expect.soft(descriptor.fd).toBe(-1);
+      expect(await readdir(healthy)).toEqual([]);
+    } finally {
+      release.resolve();
+      makeScratch.mockRestore();
+      openScratch.mockRestore();
+      if (descriptor && descriptor.fd !== -1) await descriptor.close();
+    }
+  });
+});
 
 it.skipIf(process.platform !== 'linux')('reports unresolved probe cleanup without deleting a substituted path or losing cancellation', async () => {
   const warning = vi.spyOn(logger, 'warn');

@@ -20,7 +20,7 @@ export function ensureSshAskpassScriptPath(platformOverride?: NodeJS.Platform): 
     if (platform === 'win32') {
       writeFileSync(
         fd,
-        `@echo off\r\necho %${SSH_PASSWORD_ENV}%\r\n`,
+        `@echo off\r\nsetlocal EnableDelayedExpansion\r\necho(!${SSH_PASSWORD_ENV}!\r\n`,
         { encoding: 'utf8' },
       );
     } else {

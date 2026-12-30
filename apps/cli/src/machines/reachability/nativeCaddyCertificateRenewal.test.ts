@@ -1,3 +1,4 @@
+import { fakeDockerLogResponse, unexpectedDockerLogInspect } from '@/daemon/local/services/launch/dockerLogBoundary.testkit';
 import { describe, expect, it } from 'vitest';
 import { readNativeComposeLogsForHost } from '@/daemon/local/services/launch/nativeComposeLogs';
 import { MANAGED_SERVICE_NATIVE_LOG_PAGE_BYTES } from '@/plugins/runtime/invocation/services/managedServiceNativeLogBudget';
@@ -30,13 +31,10 @@ describe("Caddy's pinned stock renewal logs", () => {
         const signal = new AbortController().signal;
         const maxBytes = MANAGED_SERVICE_NATIVE_LOG_PAGE_BYTES;
         const older = `${JSON.stringify(issuerError)}\n`.repeat(Math.ceil(maxBytes / JSON.stringify(issuerError).length));
-        const options = { kind: 'read' as const, signal, maxBytes, window: 'latest' as const };
+        const options = { kind: 'read' as const, signal, maxBytes };
         const logs = await readNativeComposeLogsForHost({ containerIds: ['installed-caddy'],
-            async run(_args, _signal, capture) {
-                capture?.output?.onChunk('stderr', Buffer.from(older));
-                capture?.output?.onChunk('stderr', Buffer.from(`${log([renewalSuccess])}\n`));
-                return { exitCode: 0 };
-            },
+            run: unexpectedDockerLogInspect,
+            open: fakeDockerLogResponse(() => [['stderr', older], ['stderr', `${log([renewalSuccess])}\n`]]),
         }, options);
         expect(logs.kind).toBe('page');
         if (logs.kind !== 'page') return;

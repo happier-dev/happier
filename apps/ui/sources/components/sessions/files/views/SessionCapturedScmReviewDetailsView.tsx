@@ -74,7 +74,7 @@ export function SessionCapturedScmReviewDetailsView(props: SessionScmReviewDetai
         indexPageSize,
         // Restoration already reads the exact comparison with the saved result.
         active: props.active !== false && (!useSavedComparison || restoration.restoreState !== 'restoring'),
-        knownComparison: useSavedComparison ? walkthrough?.comparison : null });
+        knownComparison: useSavedComparison ? walkthrough?.comparison : null, knownComparisonCwd: walkthrough?.cwd });
     const comparison = React.useMemo(() => captured.comparison
         ? { ...props.comparison, comparisonId: captured.comparison.id } : props.comparison, [props.comparison, captured.comparison?.id]);
     const accountBinding = useServerCredentialAccountScopeBinding(props.serverId).binding;

@@ -60,6 +60,9 @@ function readNativeErrorCode(event: NativeWebViewCallbackEvent | undefined, fall
     return fallback;
 }
 
+/** WebKit holds a load's progress at one half until the first layout; Chromium passes it once the document is parsed. */
+const FIRST_LAYOUT_PROGRESS = 0.5;
+
 const INLINE_ORIGIN_WHITELIST = ['*'];
 const MemoizedWebView = React.memo(WebView);
 
@@ -75,12 +78,14 @@ export const NativeWebViewEngine = React.memo(function NativeWebViewEngine(props
     originWhitelist: readonly string[];
     javaScriptEnabled?: boolean;
     mixedContentMode?: 'never' | 'compatibility' | 'always';
+    onFirstPicture?: () => void;
     onLoadStart?: () => void;
+    onLoad?: () => void;
     onLoadEnd?: () => void;
     onError?: () => void;
     /**
      * G4: the ONLY producer of back/forward history truth for this engine. `WebView` reports a full
-     * navigation snapshot on every load start and load end; the adapter turns it into the
+     * navigation snapshot at load start and after a successful load; the adapter turns it into the
      * `navigationStateChanged` lifecycle signal so the toolbar's Back/Forward can enable.
      */
     onNavigationStateChange?: (navigationState: BrowserFrameNavigationState) => void;
@@ -113,6 +118,8 @@ export const NativeWebViewEngine = React.memo(function NativeWebViewEngine(props
         inlineDocument,
         onBlockedNavigation: props.onBlockedNavigation,
     }), [inlineDocument, props.onBlockedNavigation, props.originWhitelist]);
+    const diagnosticsRef = React.useRef(props.diagnostics);
+    diagnosticsRef.current = props.diagnostics;
     const diagnosticsEventSequenceRef = React.useRef(0);
 
     const nextNativeDiagnosticsEventId = React.useCallback((kind: string): string => {
@@ -185,6 +192,11 @@ export const NativeWebViewEngine = React.memo(function NativeWebViewEngine(props
         props.onLoadStart?.();
         emitNativePageInfo(event, true);
     }, [bridgeDocument, emitNativePageInfo, inlineDocument, props.onLoadStart, props.onUnexpectedNavigation]);
+
+    const onFirstPicture = props.onFirstPicture;
+    const handleLoadProgress = React.useCallback((event: Readonly<{ nativeEvent: Readonly<{ progress: number }> }>) => {
+        if (event.nativeEvent.progress > FIRST_LAYOUT_PROGRESS) onFirstPicture?.();
+    }, [onFirstPicture]);
 
     const handleLoadEnd = React.useCallback((event: NativeWebViewCallbackEvent) => {
         if (inlineDocument) hasLoadedInlineDocumentRef.current = true;
@@ -380,9 +392,9 @@ export const NativeWebViewEngine = React.memo(function NativeWebViewEngine(props
         diagnostics.onRejectedMessage?.(parsed.reasonCode);
     }, [bridgeDocument, props.automation, props.diagnostics, props.javaScriptEnabled, props.nativeMessageBridge]);
 
+    const evalRequest = props.diagnostics?.evalRequest;
     React.useEffect(() => {
-        const diagnostics = props.diagnostics;
-        const evalRequest = diagnostics?.evalRequest;
+        const diagnostics = diagnosticsRef.current;
         if (!diagnostics || !evalRequest || props.javaScriptEnabled === false) return;
 
         webViewRef.current?.injectJavaScript?.(buildInjectedBrowserDiagnosticsEvalCommandScript({
@@ -392,7 +404,14 @@ export const NativeWebViewEngine = React.memo(function NativeWebViewEngine(props
             version: diagnostics.collectorVersion,
             request: evalRequest,
         }));
-    }, [props.diagnostics, props.javaScriptEnabled]);
+    }, [
+        evalRequest,
+        props.diagnostics?.browserSessionId,
+        props.diagnostics?.collectorId,
+        props.diagnostics?.nonce,
+        props.diagnostics?.collectorVersion,
+        props.javaScriptEnabled,
+    ]);
 
     React.useEffect(() => {
         const diagnostics = props.diagnostics;
@@ -499,7 +518,9 @@ export const NativeWebViewEngine = React.memo(function NativeWebViewEngine(props
             onContentProcessDidTerminate={handleProcessCrash}
             onError={handleLoadError}
             onHttpError={handleLoadError}
+            onLoad={props.onLoad}
             onLoadEnd={handleLoadEnd}
+            onLoadProgress={onFirstPicture ? handleLoadProgress : undefined}
             onLoadStart={handleLoadStart}
             onMessage={injectedJavaScript || props.nativeMessageBridge ? handleWebViewMessage : undefined}
             onFocus={handleFocus}

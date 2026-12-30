@@ -15,7 +15,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 // Observe directory reads at the OS boundary; all home/materializer logic stays real.
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...actual, readdir: vi.fn(actual.readdir), lstat: vi.fn(actual.lstat) };
+  return { ...actual, readdir: vi.fn(actual.readdir), lstat: vi.fn(actual.lstat), link: vi.fn(actual.link) };
 });
 
 // Isolate platform home lookup while preserving the real materializer and filesystem.
@@ -956,6 +956,7 @@ describe('materializeConnectedServicesForSpawn', () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-antigravity-retained-companions-'));
     const results: Awaited<ReturnType<typeof materializeConnectedServicesForSpawnProduction>>[] = [];
     let bindingLease: { dispose(): void } | undefined;
+    let writer: ReturnType<typeof nativeFilesystem.openSqliteDatabaseSync> | undefined;
     try {
       const id = 'retained-conversation';
       const nativeHome = join(root, 'native');
@@ -964,11 +965,14 @@ describe('materializeConnectedServicesForSpawn', () => {
       await mkdir(conversations, { recursive: true });
       await mkdir(brain, { recursive: true });
       for (const session of [id, 'unrelated-conversation']) {
-        await writeFile(join(conversations, `${session}.db`), `${session} trajectory`);
         await writeFile(join(conversations, `${session}.meta`), JSON.stringify({ id: session }));
         await mkdir(join(brain, session));
         await writeFile(join(brain, session, 'task.md'), `${session} task`);
       }
+      await writeFile(join(conversations, 'unrelated-conversation.db'), 'unrelated');
+      writer = nativeFilesystem.openSqliteDatabaseSync(join(conversations, `${id}.db`));
+      writer.exec('PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; CREATE TABLE messages (text TEXT)');
+      writer.exec('PRAGMA wal_checkpoint(TRUNCATE)');
       const declaration = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({
         agentId: 'antigravity', contributions: runtimeFixture!.registry.contributes,
       })!;
@@ -1008,9 +1012,17 @@ describe('materializeConnectedServicesForSpawn', () => {
       const home = await prepare('shared');
       expect((await lstat(join(home, 'antigravity-acp', 'conversations'))).isSymbolicLink()).toBe(true);
       await results[0]?.cleanupOnExit?.();
+      writer.prepare('INSERT INTO messages (text) VALUES (?)').run('retained trajectory');
       expect(await prepare('isolated')).toBe(home);
       expect((await lstat(join(home, 'antigravity-acp', 'conversations'))).isSymbolicLink()).toBe(false);
-      expect(await readFile(join(home, 'antigravity-acp', 'conversations', `${id}.db`), 'utf8')).toBe(`${id} trajectory`);
+      const detached = nativeFilesystem.openSqliteDatabaseSync(
+        join(home, 'antigravity-acp', 'conversations', `${id}.db`), { readOnly: true },
+      );
+      try {
+        expect(detached.prepare('SELECT text FROM messages').get()).toEqual({ text: 'retained trajectory' });
+      } finally {
+        detached.close();
+      }
       expect(JSON.parse(await readFile(join(home, 'antigravity-acp', 'conversations', `${id}.meta`), 'utf8'))).toEqual({ id });
       expect(await readFile(join(home, 'antigravity-acp', 'brain', id, 'task.md'), 'utf8')).toBe(`${id} task`);
       expect(existsSync(join(home, 'antigravity-acp', 'conversations', 'unrelated-conversation.db'))).toBe(false);
@@ -1018,6 +1030,7 @@ describe('materializeConnectedServicesForSpawn', () => {
       expect(await verifyResumeReachableThroughCatalog('antigravity', { targetMaterializedRoot: home, vendorResumeId: id }))
         .toMatchObject({ ok: true, resolvedPath: join(home, 'antigravity-acp', 'conversations', `${id}.db`) });
     } finally {
+      writer?.close();
       bindingLease?.dispose();
       for (const result of results.reverse()) await result?.cleanupOnExit?.();
       await rm(root, { recursive: true, force: true });
@@ -1355,7 +1368,7 @@ describe('materializeConnectedServicesForSpawn', () => {
     }
   });
 
-  it.each([false, true])('shares native Codex SQLite across pool homes while isolating credentials (explicit SQLite root: %s)', async explicitSqliteRoot => {
+  it.each(['default', 'environment', 'config', 'config over environment', 'config with home expansion'] as const)('shares native Codex SQLite across pool homes while isolating credentials (%s)', async source => {
     const root = await mkdtemp(join(tmpdir(), 'happier-codex-shared-sqlite-'));
     const materialized: Array<NonNullable<Awaited<ReturnType<typeof materializeConnectedServicesForSpawn>>>> = [];
     const leases: Array<{ dispose(): void }> = [];
@@ -1365,8 +1378,12 @@ describe('materializeConnectedServicesForSpawn', () => {
       });
       if (!descriptor) throw new Error('Admitted Codex runner descriptor unavailable');
       const nativeHome = join(root, 'native');
-      const sqliteHome = explicitSqliteRoot ? join(root, 'native-sqlite') : nativeHome;
-      const sourceEnvironment = { CODEX_HOME: nativeHome, ...(explicitSqliteRoot ? { CODEX_SQLITE_HOME: 'native-sqlite' } : {}) };
+      const configured = source !== 'default' && source !== 'environment';
+      const sqliteHome = source === 'default' ? nativeHome : join(root, 'native-sqlite');
+      const sourceEnvironment = { CODEX_HOME: nativeHome, HOME: root, USERPROFILE: root,
+        ...(source === 'environment' ? { CODEX_SQLITE_HOME: 'native-sqlite' } : {}),
+        ...(source === 'config over environment' ? { CODEX_SQLITE_HOME: 'unused-env-store' } : {}),
+      };
       const reopen = async (codexHome: string) => await resolveCodexRuntimeHomeEnvironment({
         env: sourceEnvironment, codexHome, cwd: root, expandHomePath: path => path,
       });
@@ -1376,6 +1393,11 @@ describe('materializeConnectedServicesForSpawn', () => {
         await writeFile(join(nativeHome, entry, 'rollout.jsonl'), `${entry}-history`);
       }
       await writeFile(join(nativeHome, 'auth.json'), 'native-account-credential');
+      if (configured) {
+        const path = source === 'config' ? sqliteHome
+          : source === 'config with home expansion' ? '~/native-sqlite' : '../native-sqlite';
+        await writeFile(join(nativeHome, 'config.toml'), `sqlite_home = ${JSON.stringify(path)}\n`);
+      }
       const databases = ['state_5.sqlite', 'logs_2.sqlite', 'queue_1.sqlite'];
       for (const database of databases) {
         for (const suffix of ['', '-wal', '-shm']) await writeFile(join(sqliteHome, `${database}${suffix}`), 'native-db');
@@ -1479,6 +1501,30 @@ describe('materializeConnectedServicesForSpawn', () => {
         expect((await reopen(degraded.env.CODEX_HOME!)).CODEX_SQLITE_HOME).toBe(degraded.env.CODEX_HOME);
         expect(existsSync(join(degraded.env.CODEX_HOME!, 'sessions', 'rollout.jsonl'))).toBe(false);
       } finally { symlinkFailure.mockRestore(); }
+      const history = join(nativeHome, 'history.jsonl');
+      await writeFile(history, '{"id":"history"}');
+      const createSymlink = nativeFilesystem.createAbsolutePathSymlink;
+      const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+      const historySymlink = vi.spyOn(nativeFilesystem, 'createAbsolutePathSymlink').mockImplementation(async input => {
+        if (input.sourcePath === history) throw Object.assign(new Error('File symlinks unavailable'), { code: 'EPERM' });
+        return await createSymlink(input);
+      });
+      const historyLink = vi.mocked(filesystem.link).mockImplementation(async (source, destination) => {
+        if (source === history) throw Object.assign(new Error('File is on a different volume'), { code: 'EXDEV' });
+        await fs.link(source, destination);
+      });
+      try {
+        const degraded = await launch('pool-isolated-history', 'shared');
+        expect(degraded.diagnostics).toContainEqual(expect.objectContaining({
+          code: 'state_symlink_unavailable', entryName: 'history.jsonl', effectiveStateMode: 'isolated',
+          stateLinkFailure: { symlinkCode: 'EPERM', hardLinkCode: 'EXDEV' },
+        }));
+        expect(degraded.env.CODEX_SQLITE_HOME).toBe(degraded.env.CODEX_HOME);
+        expect(existsSync(join(degraded.env.CODEX_HOME!, 'history.jsonl'))).toBe(false);
+      } finally {
+        historySymlink.mockRestore();
+        historyLink.mockReset();
+      }
       expect(await readFile(join(nativeHome, 'auth.json'), 'utf8')).toBe('native-account-credential');
     } finally {
       for (const result of materialized) await result.cleanupOnExit?.();
@@ -2247,6 +2293,7 @@ describe('materializeConnectedServicesForSpawn', () => {
         // spawn auth gate, home, catalog, purpose owner and Run registry.
         resolveAuthForSpawn: input => resolveConnectedServiceAuthForSpawn({
           ...input, activeServerDir: params.activeServerDir, baseDir: params.baseDir,
+          activateQualifiedPurposeBindings: snapshot => input.activateQualifiedPurposeBindings(snapshot),
           accountSettings: params.accountSettings, processEnv: params.processEnv,
           allowNativeAccountState: false, connectedAccountsOwner: purposeOwner, credentials, api,
           qualifiedConnectedAccountApi: {

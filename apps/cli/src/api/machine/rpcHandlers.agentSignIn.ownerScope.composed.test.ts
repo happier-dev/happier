@@ -105,7 +105,7 @@ it.each([
   expect(audienceReads).toBe(1);
 });
 
-it('starts the exact admitted Custom ACP definition and reports that definitionâ€™s native sign-in capability', async () => {
+function stubSignInPty() {
   const spawn = vi.fn((_options: PtySpawnParams) => {
     let exit: ((event: PtyExitEvent) => void) | undefined;
     return { pid: 0, write() {}, resize() {}, kill: () => exit?.({ exitCode: 0 }), terminateTree: async () => { exit?.({ exitCode: 0 }); },
@@ -115,6 +115,11 @@ it('starts the exact admitted Custom ACP definition and reports that definitionâ
       } };
   });
   vi.spyOn(ptyBoundary, 'createNodePtyProvider').mockReturnValue({ spawn });
+  return spawn;
+}
+
+it('starts the exact admitted Custom ACP definition and reports that definitionâ€™s native sign-in capability', async () => {
+  const spawn = stubSignInPty();
   const runtime = await createAdmittedPluginRuntimeFixture({
     controller: pluginReloadController,
     runtimeOptions: { pluginIds: ['happier.agent.custom-acp'] },
@@ -186,4 +191,56 @@ it('starts the exact admitted Custom ACP definition and reports that definitionâ
     .resolves.toMatchObject({ ok: false, errorCode: 'agent_login_unsupported' });
   await expect(fixture.invoke(AGENT_SIGN_IN_PREPARE_RPC_METHOD, { method: 'native', ...target('terminal-login') },
     { actorAccountId: 'guest', role: 'manage' })).resolves.toMatchObject({ ok: false, errorCode: 'agent_login_unsupported' });
+});
+
+it('shares a running native sign-in across devices and switches to a different launch', async () => {
+  vi.stubEnv('HAPPIER_CODEX_PATH', process.execPath);
+  onTestFinished(() => vi.unstubAllEnvs());
+  const spawn = stubSignInPty();
+  const runtime = await createAdmittedPluginRuntimeFixture({
+    controller: pluginReloadController,
+    runtimeOptions: { pluginIds: ['happier.agent.codex'] },
+  });
+  onTestFinished(() => runtime.dispose());
+  const accountId = 'native-sign-in-owner';
+  const claims = Buffer.from(JSON.stringify({ sub: accountId,
+    provenance: { v: 1, kind: 'terminal', authority: 'account_automation' },
+  })).toString('base64url');
+  const fixture = await createInstalledFilesystemMachineFixture({
+    accountId,
+    credentials: { token: `e30.${claims}.signature`, encryption: null },
+  });
+  await writeStoredCredentialsForServerId(fixture.serverId, fixture.bootstrap.credentials);
+
+  const client = (): Parameters<typeof startMachineAgentSignIn>[1] => ({
+    prepare: input => fixture.invoke(AGENT_SIGN_IN_PREPARE_RPC_METHOD, input),
+    reviewNativeSignInLaunch: async () => true,
+    ensureTerminal: async input =>
+      DaemonTerminalEnsureResponseSchema.parse(
+        await fixture.invoke(RPC_METHODS.DAEMON_TERMINAL_ENSURE, { ...input, cwd: fixture.directory }),
+      ),
+    beginConnect: async () => { throw new Error('Expected native sign-in'); },
+    closeTerminal: async terminalId =>
+      DaemonTerminalCloseResponseSchema.parse(await fixture.invoke(RPC_METHODS.DAEMON_TERMINAL_CLOSE, { terminalId })),
+  });
+  const request = { machineId: fixture.machineId, agentId: 'codex', method: 'native', launchId: 'device_code' } as const;
+  const firstClient = client();
+  const secondClient = client();
+  const first = await startMachineAgentSignIn(request, firstClient);
+  if (!('terminalId' in first)) throw new Error(`Expected a native terminal: ${JSON.stringify(first)}`);
+  expect(spawn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ args: ['login', '--device-auth'] }));
+
+  expect(await startMachineAgentSignIn(request, secondClient)).toEqual(first);
+  expect(spawn).toHaveBeenCalledTimes(1);
+  await expect(fixture.invoke(RPC_METHODS.DAEMON_TERMINAL_INPUT, { terminalId: first.terminalId, data: 'input' }))
+    .resolves.toMatchObject({ ok: true });
+
+  const switched = await startMachineAgentSignIn({ ...request, launchId: 'primary' }, secondClient);
+  if (!('terminalId' in switched)) throw new Error(`Expected a native terminal: ${JSON.stringify(switched)}`);
+  expect(switched.terminalKey).toBe(first.terminalKey);
+  expect(switched.terminalId).not.toBe(first.terminalId);
+  expect(spawn).toHaveBeenCalledTimes(2);
+  expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({ args: ['login'] }));
+  const listed = DaemonTerminalListResponseV1Schema.parse(await fixture.invoke(RPC_METHODS.DAEMON_TERMINAL_LIST, {}));
+  expect(listed).toMatchObject({ ok: true, terminals: [expect.objectContaining({ terminalId: switched.terminalId })] });
 });

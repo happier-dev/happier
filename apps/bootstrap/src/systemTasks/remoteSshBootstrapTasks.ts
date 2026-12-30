@@ -1,6 +1,8 @@
 import {
   extractFirstScannedSshKnownHostLine,
+  persistSshKnownHostTrust,
   resolveSshKnownHostTrust,
+  resolveSshEndpoint,
   RemoteBootstrapMachineParams,
   type RemoteSshBootstrapMachineDeps,
   RemoteHostTrustResolution,
@@ -18,17 +20,15 @@ import {
 } from '@happier-dev/cli-common/homeTarget';
 import {
   buildSshKeyscanInvocation,
-  normalizeKnownHostsText,
   readKnownHostsText,
   runOpenSshRemoteCommand,
   safeBashSingleQuote,
   type OpenSshAuth,
-  writeKnownHostsText,
 } from '@happier-dev/cli-common/ssh';
 
 import { runLocalHappierJsonCommand } from './happierCli.js';
 import { redactSshText } from '../ssh/index.js';
-import { extractSshHost, normalizeBootstrapChannel, parseFirstJsonObject, resolveDefaultKnownHostsPath, runCommandCapture } from './taskRuntime.js';
+import { normalizeBootstrapChannel, parseFirstJsonObject, resolveBootstrapSshKnownHosts, runCommandCapture } from './taskRuntime.js';
 import { installOrUpdateRelayRuntimeDefault } from './relayRuntimeTasks.js';
 
 type SshConnectionConfig = SystemTaskSshConnectionConfig;
@@ -39,23 +39,24 @@ export async function resolveRemoteSshHostTrustDefault(params: Readonly<{
   knownHostsMode: 'app' | 'system';
   signal?: AbortSignal;
 }>): Promise<RemoteHostTrustResolution> {
-  if (params.knownHostsMode === 'system') {
+  const knownHosts = resolveBootstrapSshKnownHosts(params.ssh, params.knownHostsMode);
+  if (knownHosts.mode === 'system') {
     return { status: 'trusted' };
   }
 
-  const knownHostsPath = params.ssh.knownHostsPath || resolveDefaultKnownHostsPath();
-  const host = extractSshHost(params.ssh.target);
+  const knownHostsPath = knownHosts.path;
+  const { host, port } = await resolveSshEndpoint(params);
   const existingText = await readKnownHostsText(knownHostsPath);
 
   const keyscanInvocation = buildSshKeyscanInvocation({
     host,
-    port: params.ssh.port,
+    port,
     timeoutSec: 5,
     keyType: 'ed25519',
   });
   const keyscan = await runCommandCapture({ ...keyscanInvocation, ...(params.signal ? { signal: params.signal } : {}) });
   if (keyscan.status !== 0 || !keyscan.stdout.trim()) {
-    throw new Error(redactSshText(keyscan.stderr || 'Failed to resolve SSH host key.'));
+    throw new SystemTaskExecutionError('native_ssh_host_key_unavailable', redactSshText(keyscan.stderr || 'Failed to resolve SSH host key.'));
   }
 
   const scanned = extractFirstScannedSshKnownHostLine(keyscan.stdout);
@@ -70,9 +71,7 @@ export async function resolveRemoteSshHostTrustDefault(params: Readonly<{
   }
 
   if (trust.status === 'trusted') {
-    if (normalizeKnownHostsText(trust.nextKnownHostsText) !== normalizeKnownHostsText(existingText)) {
-      await writeKnownHostsText(knownHostsPath, trust.nextKnownHostsText);
-    }
+    persistSshKnownHostTrust({ knownHostsPath, trust, trustedHostKey: params.ssh.trustedHostKey });
     return { status: 'trusted' };
   }
 
@@ -90,9 +89,7 @@ export async function resolveRemoteSshHostTrustDefault(params: Readonly<{
         ? { existingFingerprint: trust.existingFingerprint ?? null }
         : {}),
     },
-    accept: async () => {
-      await writeKnownHostsText(knownHostsPath, trust.nextKnownHostsText);
-    },
+    accept: async () => persistSshKnownHostTrust({ knownHostsPath, trust, trustedHostKey: params.ssh.trustedHostKey }),
   };
 }
 
@@ -116,9 +113,7 @@ export function createRemoteEnrollmentExecutorDefault(params: Readonly<{
         port: ssh.port,
         sshConfigFile: ssh.sshConfigFile,
         knownHostsMode: params.knownHostsMode,
-        knownHostsPath: params.knownHostsMode === 'app'
-          ? (ssh.knownHostsPath || resolveDefaultKnownHostsPath())
-          : undefined,
+        knownHostsPath: resolveBootstrapSshKnownHosts(ssh, params.knownHostsMode).path,
         auth: openSshAuth,
         remoteCommand: ['bash', '-lc', safeBashSingleQuote(remoteCommand)],
         signal: signal ?? params.signal,
@@ -132,14 +127,38 @@ export function createRemoteEnrollmentExecutorDefault(params: Readonly<{
   });
 }
 
-export async function approveLocalRemoteAuthRequestDefault(params: Readonly<{
-  publicKey: string;
+export async function approveLocalRemoteAuthRequestDefault(params: Pick<
+  Parameters<RemoteSshBootstrapMachineDeps['approveLocalAuthRequest']>[0],
+  'publicKey' | 'pairing' | 'supportsTokenOnly' | 'parsed' | 'signal'
+>,
+  deps: LocalApprovalDependencies = {},
+): Promise<void> {
+  await runLocalRemoteApproval(params, deps);
+}
+
+type LocalApprovalDependencies = Readonly<{
+  runLocalHappierJsonCommand?: typeof runLocalHappierJsonCommand;
+}>;
+
+export async function checkLocalRemoteApprovalAccountDefault(parsed: RemoteBootstrapMachineParams, signal?: AbortSignal): Promise<void> {
+  const result = await runLocalRemoteApproval({ parsed, signal }, {}).catch((error: unknown) => {
+    // Older approval commands ignore the check switch and ask for a pairing key.
+    if (error instanceof SystemTaskExecutionError && error.code === 'cli_command_failed'
+      && error.message === 'Missing required flag: --public-key <base64>') return null;
+    throw error;
+  });
+  if (!result || typeof result !== 'object' || !('success' in result) || result.success !== true) {
+    throw new SystemTaskExecutionError('ssh_approval_check_unavailable', 'Update the Happier CLI on this computer and retry SSH setup.');
+  }
+}
+
+async function runLocalRemoteApproval(params: Readonly<{
+  publicKey?: string;
   pairing?: unknown;
   supportsTokenOnly?: boolean;
   parsed: RemoteBootstrapMachineParams;
-}>, deps: Readonly<{
-  runLocalHappierJsonCommand?: typeof runLocalHappierJsonCommand;
-}> = {}): Promise<void> {
+  signal?: AbortSignal;
+}>, deps: LocalApprovalDependencies): Promise<unknown> {
   const releaseRing = normalizeBootstrapChannel(params.parsed.channel).releaseChannel;
   const serverUrl = (params.parsed.relay.publicRelayUrl ?? params.parsed.relay.relayUrl).trim();
   const webappUrl = (params.parsed.relay.webappUrl ?? params.parsed.relay.relayUrl).trim();
@@ -156,12 +175,11 @@ export async function approveLocalRemoteAuthRequestDefault(params: Readonly<{
         ...(localServerUrl ? { localUrl: localServerUrl } : {}),
         ...(webappUrl !== new URL(serverUrl).origin ? { webappUrl } : {}),
       };
-  await (deps.runLocalHappierJsonCommand ?? runLocalHappierJsonCommand)({
+  return await (deps.runLocalHappierJsonCommand ?? runLocalHappierJsonCommand)({
     args: [
       'auth',
       'approve',
-      '--public-key',
-      params.publicKey,
+      ...(params.publicKey === undefined ? ['--check-approval-account'] : ['--public-key', params.publicKey]),
       '--json',
       '--request-json-stdin',
       '--home-target-from-request-json',
@@ -171,8 +189,10 @@ export async function approveLocalRemoteAuthRequestDefault(params: Readonly<{
       ...(params.pairing !== undefined && params.pairing !== null ? { pairing: params.pairing } : {}),
       ...(params.supportsTokenOnly === true ? { supportsTokenOnly: true } : {}),
       homeTarget,
+      expectedAccountId: params.parsed.expectedAccountId,
     })}\n`,
     releaseRing,
+    ...(params.signal ? { signal: params.signal } : {}),
   });
 }
 
@@ -195,7 +215,7 @@ export async function runRemoteBootstrapCommandDefault(
     const installed = await installOrUpdateRelayRuntimeDefault({
       target: {
         kind: 'ssh',
-        ssh,
+        ssh: { ...ssh, knownHostsPath: resolveBootstrapSshKnownHosts(ssh, params.knownHostsMode).path },
       },
       channel: params.parsed.channel,
       mode: params.parsed.relayRuntime?.mode ?? 'user',
@@ -277,9 +297,7 @@ async function runRemoteText(
     port: ssh.port,
     sshConfigFile: ssh.sshConfigFile,
     knownHostsMode,
-    knownHostsPath: knownHostsMode === 'app'
-      ? (ssh.knownHostsPath || resolveDefaultKnownHostsPath())
-      : undefined,
+    knownHostsPath: resolveBootstrapSshKnownHosts(ssh, knownHostsMode).path,
     auth,
     remoteCommand: ['bash', '-lc', safeBashSingleQuote(remoteCommand)],
     signal,

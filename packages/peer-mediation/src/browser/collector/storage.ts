@@ -85,7 +85,11 @@ export const INJECTED_STORAGE_RUNTIME = `
 	      event.redaction.level = 'none';
 	      event.redaction.truncated = truncated || entries.some(function (entry) { return entry.valueTruncated === true; });
 	    }
-	    postEvents([event]);
+	    postEvents([event], entries.length > 0 ? function () {
+	      delete event.data.entries;
+	      event.redaction = { level: 'metadataOnly', truncated: true };
+	      return [event];
+	    } : undefined);
 	  }
 
   function emitStorageKeyInventory() {

@@ -1,3 +1,5 @@
+import { machineRepairTranslations } from './machineRepairTranslations';
+
 /**
  * "Looked after by" (Deploy's Setup and the Machine page): the press that starts Always-On, buys one more managed
  * server or enrolls the Machine, and the typed outcomes it can come back with. `monitor*`: a check's "Check from"
@@ -11,6 +13,8 @@ type MachineName = { machine: string };
 type Usage = { count: number; capacity: number };
 type Pack = { count: number; price: string };
 type Count = { count: number };
+type Duration = { duration: string };
+type When = { when: string };
 
 const en = {
   startAndDeploy: ({ price }: Price) => `Start Always-On (${price}/mo) & deploy`,
@@ -38,6 +42,10 @@ const en = {
   lookedAfterBy: ({ who }: Who) => `Looked after by ${who}`,
   lookedAfterByMachineLine: ({ machine }: MachineName) => `Checks run from ${machine} while it’s online`,
   lookedAfterByHomeLine: ({ machine }: MachineName) => `Watches ${machine} from outside, around the clock`,
+  watching: 'Watching',
+  down: ({ duration }: Duration) => `Down ${duration}`,
+  lastCheck: ({ when }: When) => `last check ${when}`,
+  toldYou: 'told you',
   whoLooksAfterIt: 'Who looks after it',
   whenItGoesDown: 'When it goes down',
   whenItGoesDownLine: 'What happens when a check fails, recovers, or the daemon goes offline',
@@ -53,6 +61,7 @@ const en = {
   addChecksNoPrice: ({ count }: Count) => `Add ${count} cloud checks`,
   statusNoticeReason: ({ home }: Home) => `With this token, ${home} can tell your chat that it’s starting your machine. Without it, messages still arrive.`,
   statusNoticeE2eeUnavailable: `This Account is end-to-end encrypted, so the Home can’t read a bot token and won’t tell your chat when it starts your machine. Messages still arrive.`,
+  repair: machineRepairTranslations.en,
 };
 
 type Copy = { [K in keyof typeof en]: (typeof en)[K] };
@@ -85,6 +94,10 @@ export const alwaysOnLookAfterTranslations = {
     lookedAfterBy: ({ who }: Who) => `Se n’ocupa ${who}`,
     lookedAfterByMachineLine: ({ machine }: MachineName) => `Les comprovacions s’executen des de ${machine} mentre està en línia`,
     lookedAfterByHomeLine: ({ machine }: MachineName) => `Vigila ${machine} des de fora, a tota hora`,
+    watching: 'Vigilant',
+    down: ({ duration }: Duration) => `Fora de servei des de fa ${duration}`,
+    lastCheck: ({ when }: When) => `última comprovació ${when}`,
+    toldYou: 'avís enviat',
     whoLooksAfterIt: 'Qui se n’ocupa',
     whenItGoesDown: 'Quan cau',
     whenItGoesDownLine: 'Què passa quan una comprovació falla, es recupera o el daemon es desconnecta',
@@ -100,6 +113,7 @@ export const alwaysOnLookAfterTranslations = {
     addChecksNoPrice: ({ count }: Count) => `Afegeix ${count} comprovacions al núvol`,
     statusNoticeReason: ({ home }: Home) => `Amb aquest token, ${home} pot dir al teu xat que està engegant la teva màquina. Sense ell, els missatges arriben igualment.`,
     statusNoticeE2eeUnavailable: `Aquest compte està xifrat d’extrem a extrem: el Home no pot llegir el token del bot ni avisar el teu xat quan engega la teva màquina. Els missatges arriben igualment.`,
+    repair: machineRepairTranslations.ca,
   },
   de: {
     startAndDeploy: ({ price }: Price) => `Always-On starten (${price}/Monat) und bereitstellen`,
@@ -127,6 +141,10 @@ export const alwaysOnLookAfterTranslations = {
     lookedAfterBy: ({ who }: Who) => `Betreut von ${who}`,
     lookedAfterByMachineLine: ({ machine }: MachineName) => `Prüfungen laufen auf ${machine}, solange der Rechner online ist`,
     lookedAfterByHomeLine: ({ machine }: MachineName) => `Überwacht ${machine} von außen, rund um die Uhr`,
+    watching: 'Wird überwacht',
+    down: ({ duration }: Duration) => `Seit ${duration} ausgefallen`,
+    lastCheck: ({ when }: When) => `letzte Prüfung ${when}`,
+    toldYou: 'du wurdest benachrichtigt',
     whoLooksAfterIt: 'Wer ihn betreut',
     whenItGoesDown: 'Wenn er ausfällt',
     whenItGoesDownLine: 'Was passiert, wenn eine Prüfung fehlschlägt, sich erholt oder der Daemon offline geht',
@@ -142,6 +160,7 @@ export const alwaysOnLookAfterTranslations = {
     addChecksNoPrice: ({ count }: Count) => `${count} Cloud-Prüfungen hinzufügen`,
     statusNoticeReason: ({ home }: Home) => `Damit kann ${home} deinem Chat sagen, dass dein Computer gerade gestartet wird. Ohne das Token kommen Nachrichten trotzdem an.`,
     statusNoticeE2eeUnavailable: `Dieses Konto ist Ende-zu-Ende-verschlüsselt. Das Home kann deshalb kein Bot-Token lesen und sagt deinem Chat nicht, wenn es deinen Computer startet. Nachrichten kommen trotzdem an.`,
+    repair: machineRepairTranslations.de,
   },
   es: {
     startAndDeploy: ({ price }: Price) => `Activar Always-On (${price}/mes) y desplegar`,
@@ -169,6 +188,10 @@ export const alwaysOnLookAfterTranslations = {
     lookedAfterBy: ({ who }: Who) => `Lo cuida ${who}`,
     lookedAfterByMachineLine: ({ machine }: MachineName) => `Las comprobaciones se ejecutan desde ${machine} mientras está en línea`,
     lookedAfterByHomeLine: ({ machine }: MachineName) => `Vigila ${machine} desde fuera, a todas horas`,
+    watching: 'Vigilando',
+    down: ({ duration }: Duration) => `Sin servicio desde hace ${duration}`,
+    lastCheck: ({ when }: When) => `última comprobación ${when}`,
+    toldYou: 'aviso enviado',
     whoLooksAfterIt: 'Quién lo cuida',
     whenItGoesDown: 'Cuando se cae',
     whenItGoesDownLine: 'Qué pasa cuando una comprobación falla, se recupera o el daemon se desconecta',
@@ -184,6 +207,7 @@ export const alwaysOnLookAfterTranslations = {
     addChecksNoPrice: ({ count }: Count) => `Añadir ${count} comprobaciones en la nube`,
     statusNoticeReason: ({ home }: Home) => `Con este token, ${home} puede avisar a tu chat de que está encendiendo tu máquina. Sin él, los mensajes llegan igualmente.`,
     statusNoticeE2eeUnavailable: `Esta cuenta está cifrada de extremo a extremo: el Home no puede leer el token del bot ni avisar a tu chat cuando enciende tu máquina. Los mensajes llegan igualmente.`,
+    repair: machineRepairTranslations.es,
   },
   fr: {
     startAndDeploy: ({ price }: Price) => `Activer Always-On (${price}/mois) et déployer`,
@@ -211,6 +235,10 @@ export const alwaysOnLookAfterTranslations = {
     lookedAfterBy: ({ who }: Who) => `Pris en charge par ${who}`,
     lookedAfterByMachineLine: ({ machine }: MachineName) => `Les vérifications tournent depuis ${machine} tant qu’elle est en ligne`,
     lookedAfterByHomeLine: ({ machine }: MachineName) => `Surveille ${machine} de l’extérieur, à toute heure`,
+    watching: 'Sous surveillance',
+    down: ({ duration }: Duration) => `En panne depuis ${duration}`,
+    lastCheck: ({ when }: When) => `dernière vérification ${when}`,
+    toldYou: 'alerte envoyée',
     whoLooksAfterIt: 'Qui s’en occupe',
     whenItGoesDown: 'Quand elle tombe en panne',
     whenItGoesDownLine: 'Ce qui se passe quand une vérification échoue, se rétablit ou que le daemon passe hors ligne',
@@ -226,6 +254,7 @@ export const alwaysOnLookAfterTranslations = {
     addChecksNoPrice: ({ count }: Count) => `Ajouter ${count} vérifications cloud`,
     statusNoticeReason: ({ home }: Home) => `Avec ce jeton, ${home} peut dire à votre chat qu’il démarre votre machine. Sans lui, les messages arrivent quand même.`,
     statusNoticeE2eeUnavailable: `Ce compte est chiffré de bout en bout : le Home ne peut pas lire de jeton de bot ni prévenir votre chat quand il démarre votre machine. Les messages arrivent quand même.`,
+    repair: machineRepairTranslations.fr,
   },
   it: {
     startAndDeploy: ({ price }: Price) => `Attiva Always-On (${price}/mese) e distribuisci`,
@@ -253,6 +282,10 @@ export const alwaysOnLookAfterTranslations = {
     lookedAfterBy: ({ who }: Who) => `Se ne occupa ${who}`,
     lookedAfterByMachineLine: ({ machine }: MachineName) => `I controlli partono da ${machine} finché è online`,
     lookedAfterByHomeLine: ({ machine }: MachineName) => `Sorveglia ${machine} dall’esterno, a ogni ora`,
+    watching: 'Sotto controllo',
+    down: ({ duration }: Duration) => `Fuori servizio da ${duration}`,
+    lastCheck: ({ when }: When) => `ultimo controllo ${when}`,
+    toldYou: 'avviso inviato',
     whoLooksAfterIt: 'Chi se ne occupa',
     whenItGoesDown: 'Quando smette di funzionare',
     whenItGoesDownLine: 'Cosa succede quando un controllo fallisce, si riprende o il daemon va offline',
@@ -268,6 +301,7 @@ export const alwaysOnLookAfterTranslations = {
     addChecksNoPrice: ({ count }: Count) => `Aggiungi ${count} controlli cloud`,
     statusNoticeReason: ({ home }: Home) => `Con questo token, ${home} può dire alla tua chat che sta avviando la tua macchina. Senza, i messaggi arrivano comunque.`,
     statusNoticeE2eeUnavailable: `Questo account è crittografato end-to-end: la Home non può leggere il token del bot né avvisare la tua chat quando avvia la tua macchina. I messaggi arrivano comunque.`,
+    repair: machineRepairTranslations.it,
   },
   ja: {
     startAndDeploy: ({ price }: Price) => `Always-On を開始（${price}/月）してデプロイ`,
@@ -295,6 +329,10 @@ export const alwaysOnLookAfterTranslations = {
     lookedAfterBy: ({ who }: Who) => `${who} が管理`,
     lookedAfterByMachineLine: ({ machine }: MachineName) => `${machine} がオンラインの間、そこから確認します`,
     lookedAfterByHomeLine: ({ machine }: MachineName) => `${machine} を外部から常時監視します`,
+    watching: '監視中',
+    down: ({ duration }: Duration) => `${duration}ダウン中`,
+    lastCheck: ({ when }: When) => `最終チェック: ${when}`,
+    toldYou: '通知済み',
     whoLooksAfterIt: '管理するもの',
     whenItGoesDown: '停止したとき',
     whenItGoesDownLine: 'チェックが失敗または復旧したとき、あるいはデーモンがオフラインになったときの動作',
@@ -310,6 +348,7 @@ export const alwaysOnLookAfterTranslations = {
     addChecksNoPrice: ({ count }: Count) => `クラウドチェックを ${count} 件追加`,
     statusNoticeReason: ({ home }: Home) => `設定すると、${home} がマシンを起動していることをチャットに知らせます。設定しなくてもメッセージは届きます。`,
     statusNoticeE2eeUnavailable: `このアカウントはエンドツーエンド暗号化されているため、Home はボットトークンを読み取れず、マシンの起動をチャットに知らせません。メッセージは届きます。`,
+    repair: machineRepairTranslations.ja,
   },
   pl: {
     startAndDeploy: ({ price }: Price) => `Włącz Always-On (${price}/mies.) i wdróż`,
@@ -337,6 +376,10 @@ export const alwaysOnLookAfterTranslations = {
     lookedAfterBy: ({ who }: Who) => `Zajmuje się nim ${who}`,
     lookedAfterByMachineLine: ({ machine }: MachineName) => `Sprawdzenia działają z ${machine}, gdy jest online`,
     lookedAfterByHomeLine: ({ machine }: MachineName) => `Pilnuje ${machine} z zewnątrz, przez całą dobę`,
+    watching: 'Pod nadzorem',
+    down: ({ duration }: Duration) => `Nie działa od ${duration}`,
+    lastCheck: ({ when }: When) => `ostatnie sprawdzenie: ${when}`,
+    toldYou: 'powiadomiono Cię',
     whoLooksAfterIt: 'Kto się nim zajmuje',
     whenItGoesDown: 'Gdy przestanie działać',
     whenItGoesDownLine: 'Co się dzieje, gdy sprawdzenie się nie powiedzie, wróci do normy lub daemon przejdzie offline',
@@ -352,6 +395,7 @@ export const alwaysOnLookAfterTranslations = {
     addChecksNoPrice: ({ count }: Count) => `Dodaj ${count} sprawdzeń w chmurze`,
     statusNoticeReason: ({ home }: Home) => `Dzięki temu tokenowi ${home} może napisać na czacie, że uruchamia Twoją maszynę. Bez niego wiadomości i tak docierają.`,
     statusNoticeE2eeUnavailable: `To konto jest szyfrowane end-to-end, więc Home nie może odczytać tokenu bota ani napisać na czacie, że uruchamia Twoją maszynę. Wiadomości i tak docierają.`,
+    repair: machineRepairTranslations.pl,
   },
   pt: {
     startAndDeploy: ({ price }: Price) => `Ativar Always-On (${price}/mês) e implantar`,
@@ -379,6 +423,10 @@ export const alwaysOnLookAfterTranslations = {
     lookedAfterBy: ({ who }: Who) => `Cuidado por ${who}`,
     lookedAfterByMachineLine: ({ machine }: MachineName) => `As verificações rodam a partir de ${machine} enquanto está online`,
     lookedAfterByHomeLine: ({ machine }: MachineName) => `Vigia ${machine} de fora, a qualquer hora`,
+    watching: 'Vigiando',
+    down: ({ duration }: Duration) => `Fora do ar há ${duration}`,
+    lastCheck: ({ when }: When) => `última verificação ${when}`,
+    toldYou: 'aviso enviado',
     whoLooksAfterIt: 'Quem cuida dele',
     whenItGoesDown: 'Quando ele cai',
     whenItGoesDownLine: 'O que acontece quando uma verificação falha, se recupera ou o daemon fica offline',
@@ -394,6 +442,7 @@ export const alwaysOnLookAfterTranslations = {
     addChecksNoPrice: ({ count }: Count) => `Adicionar ${count} verificações na nuvem`,
     statusNoticeReason: ({ home }: Home) => `Com este token, ${home} pode avisar o seu chat de que está a iniciar a sua máquina. Sem ele, as mensagens chegam na mesma.`,
     statusNoticeE2eeUnavailable: `Esta conta tem criptografia de ponta a ponta: o Home não consegue ler o token do bot nem avisar o seu chat quando inicia a sua máquina. As mensagens chegam na mesma.`,
+    repair: machineRepairTranslations.pt,
   },
   ru: {
     startAndDeploy: ({ price }: Price) => `Включить Always-On (${price}/мес.) и развернуть`,
@@ -421,6 +470,10 @@ export const alwaysOnLookAfterTranslations = {
     lookedAfterBy: ({ who }: Who) => `Присматривает ${who}`,
     lookedAfterByMachineLine: ({ machine }: MachineName) => `Проверки идут с ${machine}, пока она в сети`,
     lookedAfterByHomeLine: ({ machine }: MachineName) => `Следит за ${machine} снаружи, круглосуточно`,
+    watching: 'Под наблюдением',
+    down: ({ duration }: Duration) => `Не работает ${duration}`,
+    lastCheck: ({ when }: When) => `последняя проверка: ${when}`,
+    toldYou: 'вам сообщили',
     whoLooksAfterIt: 'Кто присматривает',
     whenItGoesDown: 'Когда она перестаёт работать',
     whenItGoesDownLine: 'Что происходит, когда проверка не проходит, восстанавливается или демон уходит в офлайн',
@@ -436,6 +489,7 @@ export const alwaysOnLookAfterTranslations = {
     addChecksNoPrice: ({ count }: Count) => `Добавить облачные проверки: ${count}`,
     statusNoticeReason: ({ home }: Home) => `С этим токеном ${home} сможет сообщить в чат, что запускает вашу машину. Без него сообщения всё равно приходят.`,
     statusNoticeE2eeUnavailable: `Эта учётная запись защищена сквозным шифрованием, поэтому Home не может прочитать токен бота и не сообщит в чат о запуске машины. Сообщения всё равно приходят.`,
+    repair: machineRepairTranslations.ru,
   },
   'zh-Hans': {
     startAndDeploy: ({ price }: Price) => `开启 Always-On（${price}/月）并部署`,
@@ -463,6 +517,10 @@ export const alwaysOnLookAfterTranslations = {
     lookedAfterBy: ({ who }: Who) => `由 ${who} 照看`,
     lookedAfterByMachineLine: ({ machine }: MachineName) => `在 ${machine} 在线时从它检查`,
     lookedAfterByHomeLine: ({ machine }: MachineName) => `全天候从外部监视 ${machine}`,
+    watching: '监视中',
+    down: ({ duration }: Duration) => `已宕机 ${duration}`,
+    lastCheck: ({ when }: When) => `上次检查：${when}`,
+    toldYou: '已通知你',
     whoLooksAfterIt: '由谁照看',
     whenItGoesDown: '出现故障时',
     whenItGoesDownLine: '检查失败、恢复或守护进程离线时会发生什么',
@@ -478,5 +536,6 @@ export const alwaysOnLookAfterTranslations = {
     addChecksNoPrice: ({ count }: Count) => `添加 ${count} 个云端检查`,
     statusNoticeReason: ({ home }: Home) => `填写后，${home} 可以在聊天中告知正在启动你的机器。不填写，消息也会照常送达。`,
     statusNoticeE2eeUnavailable: `此账户已启用端到端加密，Home 无法读取机器人令牌，因此启动你的机器时不会在聊天中告知。消息会照常送达。`,
+    repair: machineRepairTranslations['zh-Hans'],
   },
 } satisfies Record<string, Copy>;

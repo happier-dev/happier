@@ -17,7 +17,9 @@ export class AccountSettingsUpgradeUnreachable extends Error {
 /** `pending` tries again with the next sync; `deferred` is over until the App opens again, and holds nothing back. */
 export type AccountSettingsUpgradeOpening = { state: 'pending' | 'awaiting-sign-in' | 'ready' | 'deferred';
     /** This device's Account key setup is over. Until then an encrypted 0.2 Account can't take a new secret, and the opening waits. */
-    keySetupSettled?: true };
+    keySetupSettled?: true;
+    /** Earlier Settings were asked for tags 0.2 dropped; a missing answer waits for the next App start. */
+    earlierTagsAsked?: true };
 
 export type RetainedAccountSettingsUpgradeItem = Readonly<{
     kind: 'profile' | 'mcp' | 'notification' | 'acp' | 'voice' | 'inference';

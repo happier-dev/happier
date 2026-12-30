@@ -352,28 +352,35 @@ function rangesOverlap(startA: number, endA: number, startB: number, endB: numbe
     return Math.min(endA, endB) - Math.max(startA, startB) > 0.0001;
 }
 
+export type SplitCanvasAdjacencyGeometry = Readonly<{
+    rects: readonly SplitCanvasLeafRect[];
+    dividerSizePx: Readonly<Record<SplitCanvasAxis, number>>;
+}>;
+
 function resolveDirectionCandidateDistance(
     current: SplitCanvasLeafRect,
     candidate: SplitCanvasLeafRect,
     direction: SplitCanvasDirection,
+    dividerSizePx: SplitCanvasAdjacencyGeometry['dividerSizePx'] | undefined,
 ): number | null {
+    const gap = dividerSizePx?.[direction === 'left' || direction === 'right' ? 'row' : 'column'] ?? 0;
     const epsilon = 0.0001;
     if (direction === 'left') {
-        if (Math.abs((candidate.x + candidate.width) - current.x) > epsilon) return null;
+        if (Math.abs((candidate.x + candidate.width + gap) - current.x) > epsilon) return null;
         if (!rangesOverlap(current.y, current.y + current.height, candidate.y, candidate.y + candidate.height)) return null;
         return Math.abs((candidate.y + (candidate.height / 2)) - (current.y + (current.height / 2)));
     }
     if (direction === 'right') {
-        if (Math.abs((current.x + current.width) - candidate.x) > epsilon) return null;
+        if (Math.abs((current.x + current.width + gap) - candidate.x) > epsilon) return null;
         if (!rangesOverlap(current.y, current.y + current.height, candidate.y, candidate.y + candidate.height)) return null;
         return Math.abs((candidate.y + (candidate.height / 2)) - (current.y + (current.height / 2)));
     }
     if (direction === 'up') {
-        if (Math.abs((candidate.y + candidate.height) - current.y) > epsilon) return null;
+        if (Math.abs((candidate.y + candidate.height + gap) - current.y) > epsilon) return null;
         if (!rangesOverlap(current.x, current.x + current.width, candidate.x, candidate.x + candidate.width)) return null;
         return Math.abs((candidate.x + (candidate.width / 2)) - (current.x + (current.width / 2)));
     }
-    if (Math.abs((current.y + current.height) - candidate.y) > epsilon) return null;
+    if (Math.abs((current.y + current.height + gap) - candidate.y) > epsilon) return null;
     if (!rangesOverlap(current.x, current.x + current.width, candidate.x, candidate.x + candidate.width)) return null;
     return Math.abs((candidate.x + (candidate.width / 2)) - (current.x + (current.width / 2)));
 }
@@ -382,8 +389,9 @@ export function findAdjacentSplitCanvasLeafIdInTree<TLeafPayload>(
     node: SplitCanvasNode<TLeafPayload> | null,
     leafId: string,
     direction: SplitCanvasDirection,
+    geometry?: SplitCanvasAdjacencyGeometry,
 ): string | null {
-    const rects = collectSplitCanvasLeafRects(node);
+    const rects = geometry?.rects ?? collectSplitCanvasLeafRects(node);
     const current = rects.find((entry) => entry.leafId === leafId);
     if (!current) return null;
 
@@ -392,7 +400,7 @@ export function findAdjacentSplitCanvasLeafIdInTree<TLeafPayload>(
 
     for (const candidate of rects) {
         if (candidate.leafId === leafId) continue;
-        const distance = resolveDirectionCandidateDistance(current, candidate, direction);
+        const distance = resolveDirectionCandidateDistance(current, candidate, direction, geometry?.dividerSizePx);
         if (distance == null) continue;
         if (distance < bestDistance) {
             bestDistance = distance;

@@ -66,7 +66,7 @@ export const FlowSelectField = React.memo(function FlowSelectField(
           <HappierPressable
             testID={`${props.testID}.trigger`}
             accessibilityRole="button"
-            accessibilityLabel={props.label}
+            accessibilityLabel={props.label === props.value ? props.label : `${props.label}. ${props.value}`}
             expanded={open}
             disabled={props.disabled}
             readOnly={props.readOnly}

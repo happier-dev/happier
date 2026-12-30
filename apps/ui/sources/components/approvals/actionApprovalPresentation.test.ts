@@ -5,6 +5,7 @@ import { MACHINE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs
 import { ACCOUNT_ENCRYPTION_OPT_OUT_UNAVAILABLE } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/actionExecutor';
 import { preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
+import { resolveActionTitle } from '@/text/actionTitles';
 import { presentActionApproval, readActionApprovalSubject, readApprovalPreviewSummary } from './actionApprovalPresentation';
 import { buildRoleCatalog } from '@/sync/domains/roles/roleCatalog';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
@@ -74,7 +75,7 @@ describe('the shared Action approval presentation owner', () => {
     });
 
     it.each([
-        ['de', '„S15“ (Klein) hinzufügen: Session-Board.', 'Kein Netzwerkzugriff'],
+        ['de', 'Session-Board: „S15“ (Klein) hinzufügen.', 'Kein Netzwerkzugriff'],
         ['fr', 'Ajouter « S15 » (Petit) : Tableau de session.', 'Aucun accès au réseau'],
     ] as const)('presents the widget surface as a separate place in %s and keeps network access visible', async (language, summary, network) => {
         await preloadTranslations(language);
@@ -93,6 +94,18 @@ describe('the shared Action approval presentation owner', () => {
         expect(rows).toContainEqual(expect.objectContaining({ path: 'surface', technical: true }));
         expect(rows).toContainEqual(expect.objectContaining({ path: 'instance.networkOverride', value: network }));
         expect(rows.find(row => row.path === 'instance.networkOverride')).not.toHaveProperty('technical', true);
+    });
+
+    it('names what a page may do in the App locale', async () => {
+        await preloadTranslations('de');
+        setPreferredLanguageFromSettings('de');
+        const { rows } = describeUiApprovalActionFields({ actionId: 'session.board.item.upsert', actionArgs: {
+            sessionId: 's', itemId: 'page', expectedItemRevision: null, destination: 'board',
+            item: { v: 1, source: { kind: 'hostedHtml', source: { v: 1, entrypoint: 'index.html', files: {} },
+                requestedCapabilities: { hostMethods: ['executeAction'], actions: ['session.archive', { pluginId: 'acme.compose', localId: 'refresh' }] } } },
+        } });
+        expect(rows).toContainEqual(expect.objectContaining({ title: t('common.actions'),
+            value: `Aktionen des Plugins acme.compose \u00b7 ${resolveActionTitle('session.archive', getActionSpec('session.archive'))}` }));
     });
 
     it('labels the named terminal machine using the App locale', async () => {
@@ -132,7 +145,7 @@ describe('the shared Action approval presentation owner', () => {
             actionId: 'workflow.run.start', actionArgs: {}, executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', actionId: 'workflow.run.start', requestId: 'workflow-start', serverId: 'home', caller: { kind: 'session', sessionId: 'asking', starterDepth: 0, turnDepth: 0 },
                 target: { kind: 'machine', machineId: 'devbox' } } });
         expect(shown?.includes(t('machineRequester.fullSignIn', { machine: 'devbox', retention: 'run' }))).toBe(access === 'full');
-        expect(shown?.includes(t('errors.restrictedMachineOperationUnsupported'))).toBe(access === 'restricted');
+        expect(shown?.includes(t('machineRequester.scopedRunSignIn', { machine: 'devbox' }))).toBe(access === 'restricted');
     });
     it('names the package script a terminal will run, as the asking computer read it', () => {
         const actionArgs = { serverId: 'home', machineId: 'machine', terminalKey: 'key', cwd: '/work/hello-world',
@@ -419,6 +432,8 @@ describe('the shared Action approval presentation owner', () => {
             expect(confirmation.summary).toContain('even if those people no longer have access');
             expect(confirmation.summary).toContain('will lose access to those comments');
             expect(confirmation.summary).toContain('stay encrypted and become read-only');
+            expect(confirmation.summary).toContain('Work already running in those sessions can’t continue in the App');
+            expect(confirmation.summary).toContain('requests waiting there can’t be answered');
             expect(confirmation.summary).toContain('Workflow triggers for these sessions stop');
         } else {
             expect(confirmation.summary).toContain('ce Home peut lire le contenu de ton compte');
@@ -859,6 +874,12 @@ describe('the shared Action approval presentation owner', () => {
         expect(presentActionApproval({ actionId: 'teams.archive', kind: 'confirmation' }).destructive).toBe(true);
         // Restoring gives access back: not destructive.
         expect(presentActionApproval({ actionId: 'teams.restore', kind: 'confirmation' }).destructive).toBeFalsy();
+    });
+
+    it('deletes a preset with a destructive verb, like a Role', () => {
+        for (const actionId of ['launch_profiles.delete', 'roles.delete'] as const) {
+            expect(presentActionApproval({ actionId, kind: 'confirmation' }).destructive, actionId).toBe(true);
+        }
     });
 
     it('says what Resume brings back and Refresh changes, in the reader language, without a destructive confirm', async () => {

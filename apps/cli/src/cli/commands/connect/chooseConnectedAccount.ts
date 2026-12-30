@@ -2,13 +2,14 @@ import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol';
 
 import type { ConnectedAccountDaemonClient } from './connectedAccountDaemonClient';
 import { localizedText, sameService, type ConnectTarget } from './help';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 /** Every account of the listed services by its name in the App, plus its email when that is not the name. */
 export async function nameConnectedAccountsForCli(
   client: Pick<ConnectedAccountDaemonClient, 'readAccountLabels'>,
   accounts: readonly QualifiedConnectedAccountProfileV4[],
   targets: readonly ConnectTarget[],
-): Promise<(account: QualifiedConnectedAccountProfileV4['ref']) => readonly string[]> {
+): Promise<(account: QualifiedConnectedAccountProfileV4['ref'], includeSharedName?: boolean) => readonly string[]> {
   if (accounts.length === 0) return () => [];
   const [labelsByKey, { nameConnectedAccounts }, { connectedEntitySubjectKeyV1 }] = await Promise.all([
     client.readAccountLabels?.() ?? null,
@@ -17,9 +18,11 @@ export async function nameConnectedAccountsForCli(
   ]);
   const names = nameConnectedAccounts({ accounts, labelsByKey, resolveServiceTitle: service =>
     localizedText(targets.find(target => sameService(target.service, service))?.descriptor.title) });
-  return account => {
+  return (account, includeSharedName) => {
     const name = names.get(connectedEntitySubjectKeyV1({ kind: 'account', account }));
-    return [...new Set([name?.primaryLabel, name?.email])].filter(part => part != null);
+    const parts = [...new Set([name?.primaryLabel, name?.email])].filter(part => part != null);
+    if (!includeSharedName) return parts;
+    return [...parts, parts.join(' · '), ...(name?.numbered ? [name.numbered.label] : [])];
   };
 }
 
@@ -44,10 +47,8 @@ export async function resolveChosenAccount(
   }
   const nameOf = await nameConnectedAccountsForCli(client, accounts, targets);
   const wanted = text.toLowerCase();
-  const matches = byId.length > 0 ? byId : accounts.filter(({ ref }) => {
-    const parts = nameOf(ref);
-    return [...parts, parts.join(' · ')].some(shown => shown.toLowerCase() === wanted);
-  });
+  const matches = byId.length > 0 ? byId : accounts.filter(({ ref }) =>
+    nameOf(ref, true).some(shown => shown.toLowerCase() === wanted));
   if (matches.length === 1) return matches[0]!;
   if (matches.length === 0 && purpose === 'connect') {
     if (await client.readAccountLabels?.()) return null;
@@ -75,6 +76,6 @@ export function describeDisconnectCommands(
 ): readonly string[] {
   return accounts.map(({ ref }) => {
     const service = targets.find(target => sameService(target.service, ref.service))?.commandId;
-    return `  happier connect disconnect ${service} --account ${ref.accountId}  ${nameOf(ref).join(' · ')}`;
+    return `  ${readCliToolName()} connect disconnect ${service} --account ${ref.accountId}  ${nameOf(ref).join(' · ')}`;
   });
 }

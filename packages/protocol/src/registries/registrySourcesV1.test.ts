@@ -111,6 +111,7 @@ describe('Account registry sources', () => {
   it('normalizes repository identity and applies disabled state to non-user sources', () => {
     expect(normalizeRegistrySourceUrlV1('https://GitHub.com/acme/skills.git/')).toBe('https://github.com/acme/skills');
     expect(deriveRegistrySourceIdV1('https://GitHub.com/acme/skills.git')).toBe(deriveRegistrySourceIdV1('https://github.com/acme/skills'));
+    expect(normalizeRegistrySourceUrlV1('https://git.example/acme/skills.git/')).toBe('https://git.example/acme/skills.git');
     expect(() => normalizeRegistrySourceUrlV1('https://secret@github.com/acme/skills')).toThrow();
     const sources = listRegistrySourcesV1({ record: { v: 2, sources: [], disabledSourceIds: ['builtin:skills-sh'] }, pluginSources: [] });
     expect(sources.find(source=>source.id==='builtin:skills-sh')).toMatchObject({ id: 'builtin:skills-sh', enabled: false, removable: false, origin: { kind: 'built_in' } });

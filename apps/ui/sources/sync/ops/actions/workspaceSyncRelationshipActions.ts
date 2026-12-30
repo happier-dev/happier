@@ -13,6 +13,8 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { Modal } from '@/modal';
+import { t } from '@/text';
 import { createFrontDoorActionExecute } from './frontDoorRuntimeActionExecutor';
 
 type RelationshipActionExecute = (actionId: ActionId, input: unknown) => Promise<ActionExecuteResult>;
@@ -52,8 +54,12 @@ export async function terminateWorkspaceSyncRelationship(
     lifetime: ActiveServerAccountScopeLifetime | null = captureActiveServerAccountScopeLifetime(),
     execute?: RelationshipActionExecute,
 ) {
-    return await executeRelationshipAction('workspace.sync.relationship.terminate', input,
+    const result = await executeRelationshipAction('workspace.sync.relationship.terminate', input,
         WorkspaceSyncRelationshipTerminateActionOutputV1Schema, lifetime, execute);
+    if (result.ok && !('kind' in result) && result.uncheckedMachineIds?.length) {
+        Modal.alert(t('workspaceSync.terminate.stoppedWithUncheckedMachine'));
+    }
+    return result;
 }
 
 export async function disableWorkspaceSyncRelationshipAction(

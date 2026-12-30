@@ -414,6 +414,61 @@ describe('memoryWorker', () => {
       } finally { db.close(); }
     } finally { await worker.stop(); }
   });
+  it.each(['explicit refresh', 'scheduled work'] as const)('backfills retained Deep vectors through %s without reading transcript bodies', async (entry) => {
+    const session = { id: 'snapshot-vectors', machineId: 'machine_1', seq: 1, createdAt: 2000, updatedAt: 3000,
+      active: false, activeAt: 0, archivedAt: null, encryptionMode: 'plain' };
+    vi.doMock('@/session/transport/http/sessionsHttp', () => ({ fetchSessionListPage: fetchMemorySessionListVisibilityFixture,
+      fetchSessionsPage: async ({ archivedOnly }: { archivedOnly?: boolean }) => ({ sessions: archivedOnly ? [] : [session], nextCursor: null, hasNext: false }),
+      fetchSessionById: async () => session,
+    }));
+    const fetchTranscript = vi.fn(async () => ({
+      messages: [{ id: 'message', seq: 1, createdAt: 2000, messageRole: 'user',
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'quartz snapshot' } } } }],
+      hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+    }));
+    vi.doMock('@/session/replay/fetchEncryptedTranscriptMessages', () => ({ fetchEncryptedTranscriptMessagesPage: fetchTranscript }));
+    const fetchEmbeddings = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      const request = JSON.parse(String(init?.body)) as { model: string; input: string[] };
+      return Response.json({ data: request.input.map(() => ({ embedding: [request.model === 'first-model' ? 1 : 2] })) });
+    });
+    const { writeMemorySettingsToDisk } = await import('@/settings/memorySettings');
+    const { configuration } = await import('@/configuration');
+    const { startMemoryWorker } = await import('./testkit/startMemoryWorker');
+    const { openDeepIndexReader } = await import('./deepIndex/deepIndexDb');
+    await writeMemorySettingsToDisk({ v: 1, enabled: true, indexMode: 'deep', backfillPolicy: 'all_history',
+      coveragePolicy: { type: 'full' }, deep: { minChunkMessages: 1 }, embeddings: { mode: 'disabled' } });
+    const previousDaemon = configuration.isDaemonProcess;
+    setDaemonProcess(configuration, entry === 'scheduled work');
+    const worker = await startMemoryWorker({ credentials: { token: 'fixture', encryption: null }, machineId: 'machine_1' });
+    try {
+      await worker.ensureUpToDate(session.id);
+      const dbPath = worker.getDeepDbPath()!;
+      const providers = ['first-model', 'second-model'];
+      const vectorsFor = (modelId: string) => {
+        const db = openDeepIndexReader({ dbPath });
+        try {
+          return [...db.loadEmbeddings({ provider: 'openai_compatible', modelId,
+            keys: [{ sessionId: session.id, seqFrom: 1, seqTo: 1 }] }).values()].map(vector => Array.from(vector));
+        } finally { db.close(); }
+      };
+      expect(fetchTranscript).toHaveBeenCalled();
+      expect(fetchEmbeddings).not.toHaveBeenCalled();
+      expect(vectorsFor(providers[0]!)).toEqual([]);
+      fetchTranscript.mockClear();
+      for (const [index, model] of providers.entries()) {
+        await writeMemorySettingsToDisk({ ...worker.getSettings(), embeddings: { mode: 'custom',
+          custom: { kind: 'openai_compatible', baseUrl: 'https://embeddings.example.test/v1', model,
+            apiKey: { _isSecretValue: true, value: 'sk-test' } } } });
+        await worker.reloadSettings();
+        if (entry === 'explicit refresh') await worker.ensureUpToDate(session.id);
+        else await vi.waitFor(() => expect(vectorsFor(model)).toEqual([[index + 1]]), { timeout: 2_000 });
+        expect(vectorsFor(model)).toEqual([[index + 1]]);
+      }
+      expect(vectorsFor(providers[0]!)).toEqual([[1]]);
+      expect(fetchTranscript).not.toHaveBeenCalled();
+    } finally { await worker.stop(); setDaemonProcess(configuration, previousDaemon); }
+  });
+
   it('finishes retained snapshot revisions without restarting the scheduling cursor on a later Session observation', async () => {
     let inventoryReads = 0;
     const transcriptReads = new Map<string, { selected: number; legacy: number }>();
@@ -1885,6 +1940,57 @@ describe('memoryWorker', () => {
     } finally { await worker.stop(); setDaemonProcess(configuration, daemonBefore); vi.useRealTimers(); }
   });
 
+  it('retains the native hit, vector and frontier across a Happier backfill change, then clears them for native policy', async () => {
+    vi.doMock('@/session/transport/http/sessionsHttp', () => ({ fetchSessionListPage: fetchMemorySessionListVisibilityFixture,
+      fetchSessionById: async () => null,
+      fetchSessionsPage: async () => ({ sessions: [], hasNext: false, nextCursor: null }),
+    }));
+    const { writeMemorySettingsToDisk } = await import('@/settings/memorySettings');
+    const { startMemoryWorker } = await import('./testkit/startMemoryWorker');
+    const { openDeepIndexDb, openDeepIndexReader } = await import('./deepIndex/deepIndexDb');
+    const { externalMemoryStorageId, resolveExternalMemoryIndexPolicy } = await import('./externalTranscriptIndex');
+    await writeMemorySettingsToDisk({ v: 1, enabled: true, indexMode: 'deep', backfillPolicy: 'all_history',
+      conversationSearch: { indexExternal: { enabled: true, agents: ['claude'] } } });
+    const worker = await startMemoryWorker({ credentials: { token: 'fixture', encryption: null }, machineId: 'machine_1' });
+    try {
+      const source = { type: 'external_transcript' as const, agentId: 'claude', sourceKey: 'user', nativeSessionId: 'native' };
+      const sessionId = externalMemoryStorageId(source);
+      const chunk = { sessionId, seqFrom: 1, seqTo: 1 };
+      const identity = { provider: 'openai_compatible', modelId: 'native-model' };
+      const frontier = { source, cursor: JSON.stringify({ type: 'tail', cursor: 'source-frontier' }), nextOrdinal: 2 };
+      const dbPath = worker.getDeepDbPath()!;
+      const writer = openDeepIndexDb({ dbPath });
+      try {
+        writer.insertChunk({ ...chunk, source, createdAtFromMs: 2000, createdAtToMs: 2000, text: 'quartz native',
+          policyKey: resolveExternalMemoryIndexPolicy(worker.getSettings()).key });
+        writer.upsertEmbedding({ ...chunk, ...identity, embedding: Float32Array.of(1), updatedAtMs: 3000 });
+        writer.setExternalSourceState({ sessionId, ...frontier });
+      } finally { writer.close(); }
+      const readNative = () => {
+        const db = openDeepIndexReader({ dbPath });
+        try {
+          return {
+            hits: db.search({ query: 'quartz', scope: { type: 'global' }, maxResults: 1, includeExternal: true }).map(hit => hit.text),
+            vectors: [...db.loadEmbeddings({ ...identity, keys: [chunk] }).values()].map(vector => Array.from(vector)),
+            frontier: db.getExternalSourceState({ sessionId }),
+          };
+        } finally { db.close(); }
+      };
+      const retained = { hits: ['quartz native'], vectors: [[1]], frontier: { ...frontier, coverageComplete: true } };
+      expect(readNative()).toEqual(retained);
+      // The scheduler is off in this harness, so a native read cannot rebuild lost rows.
+      await writeMemorySettingsToDisk({ ...worker.getSettings(), backfillPolicy: 'last_30_days' });
+      await worker.reloadSettings();
+      expect.soft(readNative()).toEqual(retained);
+
+      const current = worker.getSettings();
+      await writeMemorySettingsToDisk({ ...current, conversationSearch: { ...current.conversationSearch,
+        indexExternal: { ...current.conversationSearch.indexExternal, historyDays: 15 } } });
+      await worker.reloadSettings();
+      expect(readNative()).toEqual({ hits: [], vectors: [], frontier: null });
+    } finally { await worker.stop(); }
+  });
+
   it('invalidates a real policy change before returning without waiting for source backfill', async () => {
     const fetchSessionById = vi.fn(async () => { throw new Error('HTTP 500'); });
     vi.doMock('@/session/transport/http/sessionsHttp', () => ({ fetchSessionListPage: fetchMemorySessionListVisibilityFixture,
@@ -1998,6 +2104,57 @@ describe('memoryWorker', () => {
     expect(tier1Read.getSessionCursors({ sessionId: 'sess-deep-cursor-only', nowMs: 20 }).lastDeepIndexedSeq).toBe(0);
     tier1Read.close();
     await worker.stop();
+  });
+
+  it('excludes ACP and Codex assistant text from Deep snapshots without dropping normal transcript text', async () => {
+    const sessionId = 'deep-snapshot-policy';
+    const session = { id: sessionId, machineId: 'machine_1', seq: 4, createdAt: 1_000,
+      updatedAt: 2_000, active: false, activeAt: 0, archivedAt: null, encryptionMode: 'plain' };
+    vi.doMock('@/session/transport/http/sessionsHttp', () => ({
+      fetchSessionListPage: fetchMemorySessionListVisibilityFixture,
+      fetchSessionsPage: async ({ archivedOnly }: { archivedOnly?: boolean }) => ({
+        sessions: archivedOnly ? [] : [session], nextCursor: null, hasNext: false,
+      }),
+      fetchSessionById: async () => session,
+    }));
+    const rows = [
+      { role: 'user', content: { type: 'text', text: 'alder user control' } },
+      { role: 'agent', content: { type: 'acp', agentId: 'acp', data: { type: 'message', message: 'quartz assistant text' } } },
+      { role: 'agent', content: { type: 'codex', provider: 'codex', data: { type: 'message', message: 'garnet assistant text' } } },
+      { role: 'agent', content: { type: 'acp', agentId: 'acp', data: { type: 'reasoning', message: 'zirconium reasoning trace' } } },
+    ];
+    vi.doMock('@/session/replay/fetchEncryptedTranscriptMessages', () => ({
+      fetchEncryptedTranscriptMessagesPage: async () => ({
+        messages: rows.map((row, i) => ({
+          id: `snapshot-row-${i + 1}`, seq: i + 1, createdAt: 1_000 + i,
+          messageRole: row.role, content: { t: 'plain', v: row },
+        })).reverse(),
+        hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+      }),
+    }));
+    const { writeMemorySettingsToDisk } = await import('@/settings/memorySettings');
+    await writeMemorySettingsToDisk({
+      v: 1, enabled: true, indexMode: 'deep', backfillPolicy: 'all_history',
+      coveragePolicy: { type: 'latest_messages', maxSemanticMessagesPerSession: 2 },
+      contentPolicy: { includeReasoning: true }, deep: { includeAssistantAcpMessage: false },
+      embeddings: { mode: 'disabled' },
+    });
+    const { startMemoryWorker } = await import('./testkit/startMemoryWorker');
+    const { openDeepIndexReader } = await import('./deepIndex/deepIndexDb');
+    const worker = await startMemoryWorker({ credentials: { token: 't', encryption: null }, machineId: 'machine_1' });
+    try {
+      await worker.ensureUpToDate(sessionId);
+      const db = openDeepIndexReader({ dbPath: worker.getDeepDbPath()! });
+      try {
+        const search = (query: string) => db.search({ query, scope: { type: 'session', sessionId }, maxResults: 5 });
+        expect({
+          acpText: search('quartz'), codexText: search('garnet'),
+          acpReasoning: search('zirconium'), userText: search('alder'),
+        }).toMatchObject({
+          acpText: [], codexText: [], acpReasoning: [], userText: [{ seqFrom: 1, seqTo: 1 }],
+        });
+      } finally { db.close(); }
+    } finally { await worker.stop(); }
   });
 
   it('uses the role-filtered transcript message API for default deep indexing', async () => {

@@ -142,7 +142,15 @@ describe('personal Follow Voice through the mounted editor, HTTP and SQLite', ()
             sessionId: source.id, responsibleAccountId: accountId,
         });
         const makeController = (accountId: string) => createAccountSessionFollowController({ serverId: 'home', sessionId: source.id }, {
-            get: async () => ({ kind: 'ok', value: GetSessionFollowResponseSchema.parse(await request(accountId, 'GET', followUrl)) }),
+            get: async () => {
+                const response = await app.inject({ method: 'GET', url: followUrl, headers: { 'x-test-user-id': accountId } });
+                if (response.statusCode === 404) {
+                    expect(response.json()).toMatchObject({ error: 'session_not_found' });
+                    return { kind: 'failed', error: 'session_not_found' };
+                }
+                expect(response.statusCode, response.body).toBe(200);
+                return { kind: 'ok', value: GetSessionFollowResponseSchema.parse(response.json()) };
+            },
             set: async (_target, preferences) => ({ kind: 'ok', value: SetSessionFollowResponseSchema.parse(await request(accountId, 'PUT', followUrl, preferences)) }),
             remove: async () => ({ kind: 'ok', value: RemoveSessionFollowResponseSchema.parse(await request(accountId, 'DELETE', followUrl)) }),
         });
@@ -181,7 +189,9 @@ describe('personal Follow Voice through the mounted editor, HTTP and SQLite', ()
             expect(screen.findByTestId('session-follow-follow')?.props.disabled).toBe(false);
 
             await request(owner.id, 'POST', '/v2/sessions/access-grants/remove', { sessionId: source.id, subject: subject(defaultOn.id) });
-            await request(defaultOn.id, 'GET', followUrl, undefined, 404);
+            await act(async () => { await active.refresh(); });
+            expect(screen.findByTestId('session-follow-error')).not.toBeNull();
+            expect(screen.findByTestId('session-follow-retry')).toBeNull();
             await grant(defaultOn.id);
             await assign(defaultOn.id);
             await secondDevice.refresh();

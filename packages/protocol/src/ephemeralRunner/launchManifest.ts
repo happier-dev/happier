@@ -23,7 +23,7 @@ import { RunnerActivationBindingV1Schema, RunnerResourceIdSchema, RunnerSha256Co
 import { RunnerEndpointFactsContentV1Schema } from './endpoint.js';
 import { RunnerMachineContentKeyBindingV1Schema } from './machineContentKeyBindingSchema.js';
 import { RunnerConsentDisplayFactsV1Schema, RunnerCredentialSelectionBindingV1Schema } from './review.js';
-import { TeamCredentialProviderModelCatalogEntryV1Schema } from '../teams/credentials/resourceV1.js';
+import { matchesTeamCredentialProviderApplicationV1, TeamCredentialProviderModelCatalogEntryV1Schema } from '../teams/credentials/providerModelCatalogV1.js';
 import { RunnerMcpMaterialV1Schema } from './runnerMcpMaterial.js';
 import {
   RunnerConnectedServiceReviewBindingsV1Schema,
@@ -328,10 +328,11 @@ export const RunnerLaunchManifestV1Schema = z.strictObject({
   if (/\p{Cc}|[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/u.test(selected.descriptor.name)) {
     context.addIssue({ code: 'custom', path: ['reviewedProviderModel', 'descriptor', 'name'], message: 'Reviewed model name must be safe to display' });
   }
+  const credentialScope = value.displayFacts.credentialScope;
   if (
     value.displayFacts.homeId !== value.binding.homeServerIdentityId
     || value.displayFacts.requesterId !== value.binding.creatorAccountId
-    || value.displayFacts.teamId !== selected.selection.teamId
+    || (credentialScope.kind === 'team' ? credentialScope.teamId : null) !== selected.selection.teamId
   ) context.addIssue({ code: 'custom', path: ['displayFacts'], message: 'Verified display identities must match the exact launch binding' });
   const authoredModel = value.preparedAuthoring.authoring.modelSelection?.ref;
   if (
@@ -339,11 +340,7 @@ export const RunnerLaunchManifestV1Schema = z.strictObject({
     || selected.selection.deliveryMode !== 'brokered'
     || selected.selection.resourceId !== binding.resourceId
     || selected.selection.expectedResourceRevision !== binding.revision
-    || selected.application.agentTargetKey !== binding.application.agentTargetKey
-    || selected.application.implementationIdentity.pluginId !== binding.application.implementationIdentity.pluginId
-    || selected.application.implementationIdentity.localId !== binding.application.implementationIdentity.localId
-    || selected.application.endpointTemplateId !== binding.application.endpointTemplateId
-    || selected.application.protocol !== binding.application.protocol
+    || !matchesTeamCredentialProviderApplicationV1(binding.application, selected.application)
     || selected.sourceRevision !== binding.sourceRevision
     || authoredModel?.agentTargetKey !== selected.selection.agentTargetKey
     || authoredModel?.modelId !== selected.selection.modelId

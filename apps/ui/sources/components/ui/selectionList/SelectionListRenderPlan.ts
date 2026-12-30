@@ -180,12 +180,21 @@ export function synthesizeSelectionListRenderPlan(
         if (descriptor.kind === 'static') {
             const { status } = descriptor;
             if (status) {
-                const entry = { id: descriptor.id, title: descriptor.title, description: descriptor.description,
-                    titleLeading: descriptor.titleLeading, rightAccessory: descriptor.rightAccessory, virtualization: descriptor.virtualization, options: EMPTY_OPTIONS };
+                // Status sections stay separate from the merged search results, so filter their rows here.
+                const filtered = deferPerSectionRanking
+                    ? filterSelectionListSections([descriptor], normalizedQuery)[0]
+                    : staticByOriginalId?.get(descriptor.id);
+                const options = filtered?.kind === 'static' ? filtered.options
+                    : deferPerSectionRanking || staticByOriginalId ? EMPTY_OPTIONS : descriptor.options;
+                const entry = {
+                    id: descriptor.id, title: descriptor.title, description: descriptor.description,
+                    titleLeading: descriptor.titleLeading, rightAccessory: descriptor.rightAccessory,
+                    virtualization: descriptor.virtualization, options, isStale: options.length > 0,
+                };
                 plan.push(status.kind === 'loading'
-                    ? { ...entry, dynamicState: 'loading', isStale: false,
+                    ? { ...entry, dynamicState: 'loading',
                         skeletonRowCount: status.skeletonRows ?? SELECTION_LIST_DEFAULT_LOADING_SKELETON_ROWS }
-                    : { ...entry, dynamicState: 'error', isStale: false, hint: status.hint,
+                    : { ...entry, dynamicState: 'error', hint: status.hint,
                         ...(status.retry ? { retry: status.retry } : {}) });
                 continue;
             }
@@ -332,6 +341,7 @@ export function synthesizeSelectionListRenderPlan(
             }
             case 'error': {
                 const failure = state.error instanceof SelectionListSectionFailure ? state.error : undefined;
+                const retry = failure?.onRetry ?? state.retry;
                 plan.push({
                     ...baseEntry,
                     options,
@@ -343,8 +353,8 @@ export function synthesizeSelectionListRenderPlan(
                     hint: failure?.hint ?? descriptor.errorHint,
                     isStale: options.length > 0,
                     ...(failure?.causeKey !== undefined ? { failureCauseKey: failure.causeKey } : {}),
-                    ...(descriptor.retryLabel !== undefined && failure?.retryable !== false && state.retry !== undefined
-                        ? { retry: { label: descriptor.retryLabel, onPress: state.retry } }
+                    ...(descriptor.retryLabel !== undefined && failure?.retryable !== false && retry !== undefined
+                        ? { retry: { label: descriptor.retryLabel, onPress: retry } }
                         : {}),
                 });
                 continue;

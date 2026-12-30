@@ -20,6 +20,7 @@ import {
   signInConnectionStatusLabel,
   signInConnectionStatusTone,
 } from '@/components/settings/identity/signInConnectionStatus';
+import { buildSettingHref } from '@/components/settings/catalog/settingDeclarations';
 import { useTeamManagerNames } from '@/hooks/teams/useTeamManagerNames';
 import {
   SettingAnchor,
@@ -41,6 +42,7 @@ import { t, usePreferredLanguage } from '@/text';
 import { TeamSection } from '../TeamSection';
 import type { TeamSectionContext } from '../teamSectionContext';
 import {
+  teamAuthenticationPath,
   teamDirectoryPath,
   teamDirectorySourcePath,
   teamIdentityConnectionPath,
@@ -659,11 +661,15 @@ const AddConnectionMenu = React.memo(function AddConnectionMenu(
     const recovery = resolveEligibleProviderRecovery(provider, {
       viewerHomeRole,
       administratorNames,
+      canManageTeamAuthentication: props.context.team.capabilities.manageAuthentication,
     });
     const blocked =
       provider.availability.status === 'unavailable' ||
       choice?.kind === 'contact_home_admin';
-    const fix = recovery.kind === 'fix_on_home' ? recovery : null;
+    const fix = recovery.kind === 'fix_on_home' || recovery.kind === 'fix_on_team' ? recovery : null;
+    const fixHref = fix?.kind === 'fix_on_team'
+      ? buildSettingHref(teamAuthenticationPath(props.context.address), TEAM_AUTHENTICATION_SETTINGS.settings.githubApps)
+      : fix ? eligibleProviderFixHref(serverId, provider, fix.destination) : null;
     const subtitle = !blocked
       ? provider.owner === 'home'
         ? t('identityAdministration.providerOwnerHome')
@@ -683,17 +689,15 @@ const AddConnectionMenu = React.memo(function AddConnectionMenu(
       id,
       provider,
       choice,
-      fixHref: fix
-        ? eligibleProviderFixHref(serverId, provider, fix.destination)
-        : null,
+      fixHref,
       item: {
         id,
         testID: `team-eligible-provider:${provider.providerId ?? provider.providerKind}`,
         title,
         subtitle,
         icon: identityProviderKindMark(provider.providerKind),
-        // A reason a Home owner can fix stays pressable: it leads to the fix.
-        disabled: fix
+        // An unavailable choice stays pressable for the viewer who can fix it.
+        disabled: fixHref
           ? false
           : !props.actionable || props.pendingProviderId !== null || blocked,
       },

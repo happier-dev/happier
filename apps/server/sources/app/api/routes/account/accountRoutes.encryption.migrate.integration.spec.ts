@@ -1,3 +1,4 @@
+import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from "@happier-dev/protocol/server/http/requestBodyBoundsV1";
 import { passwordSignInFixtureBytes } from "@/testkit/passwordSignInFixture";
 import { randomBytes } from "node:crypto";
 import Fastify from "fastify";
@@ -5,7 +6,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 
 import { db } from "@/storage/db";
-import { inTx } from "@/storage/inTx";
+import { inTx, type Tx } from "@/storage/inTx";
+import { logger } from "@/utils/logging/log";
 import { portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
 import { matchSessionAccountEncryptionMigrationPostStateInTx, migrateSessionAccountEncryptionInTx } from '@/app/session/sessionWriteService';
 import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, admitAccountWritePolicy, projectSessionDisplayV1, sealSessionOwnerDisplayEnvelopeV1, sealSessionSharedDisplayEnvelopeV1,
@@ -49,7 +51,6 @@ import tweetnacl from "tweetnacl";
 import * as privacyKit from "privacy-kit";
 import {
     signAccountContentKeyBindingV1,
-    ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATIONS_MAX_ITEMS,
     attachAccountEncryptionMigrateProofSignatureV1,
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
     CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
@@ -98,7 +99,7 @@ import {
     createReviewCommentAccountEncryptionMigrationPersistenceInTx,
 } from "@/app/reviews/comments/accountEncryptionMigrationPersistence";
 import { createConversionRecipientFixture, createSignedAccountContentBinding, storeAccountPqEnrollmentFixture, exerciseSettingsHistoryEncryptionMigrationContract,
-    exerciseSettingsHistoryMigrationPagingContract, exerciseNullOnlySettingsHistoryLegacyTransitionContract } from "@/testkit/accountEncryption";
+    exerciseSettingsHistoryMigrationPagingContract } from "@/testkit/accountEncryption";
 import { createNativePasswordFirstKeyStepUp } from "@/app/auth/password/nativePasswordFirstKeyStepUp";
 import { hashPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifier";
 import { readStoredOpaquePresetLaunch, storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
@@ -731,10 +732,11 @@ vi.mock("@/app/events/eventRouter", async () => {
 
 function createTestApp(options: Readonly<{
     accountStoredContentCaller?: "current" | "legacy";
+    bodyLimit?: number;
 }> = {}) {
     const app = Fastify({
         logger: false,
-        bodyLimit: 1024 * 1024 * 100,
+        bodyLimit: options.bodyLimit ?? SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1,
     });
     enableSchemaValidation(app);
     const typed = app.withTypeProvider<ZodTypeProvider>() as any;
@@ -1056,10 +1058,37 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
         await harness.close();
     });
 
-    it("refuses a legacy mode switch with null-only retained Settings history (ENCHIST null-only)", async () => {
-        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
-            HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1" });
-        await exerciseNullOnlySettingsHistoryLegacyTransitionContract();
+    it("reports an expired Automation inventory transaction as migration too large", async () => {
+        harness.resetEnv({ HAPPIER_DB_TX_MAX_RETRIES: "0" });
+        const { id } = await db.account.create({ data: { encryptionMode: "plain" }, select: { id: true } });
+        const app = createTestApp();
+        registerAccountEncryptionMigrateRoutes(app);
+        await app.ready();
+
+        // Simulate Prisma expiring the transaction at commit after running the real inventory.
+        const driver: {
+            $transaction<T>(operation: (tx: Tx) => Promise<T>, options?: { timeout?: number; maxWait?: number }): Promise<T>;
+        } = db;
+        const transaction = driver.$transaction;
+        driver.$transaction = (operation, options) => {
+            const expired = async (tx: Tx): Promise<never> => {
+                await operation(tx);
+                throw Object.assign(new Error("A commit cannot be executed on an expired transaction."), { code: "P2028" });
+            };
+            return transaction(expired, options);
+        };
+        try {
+            const response = await app.inject({
+                method: "GET",
+                url: "/v1/account/encryption/migrate/automations/inventory",
+                headers: { "x-test-user-id": id },
+            });
+            expect(response.statusCode, response.body).toBe(413);
+            expect(response.json()).toEqual({ error: "migration_too_large" });
+        } finally {
+            driver.$transaction = transaction;
+            await app.close();
+        }
     });
 
     it("reseals all retained Settings history without losing versions or timestamps (ENCHIST)", async () => {
@@ -1691,7 +1720,10 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
                 headers: { 'content-type': 'application/json', 'x-test-user-id': account.id }, payload: request,
             });
             expect(response.statusCode, response.body).toBe(400);
-            expect(response.json()).toEqual({ error: 'invalid-params' });
+            expect(response.json()).toEqual({
+                error: 'invalid-params',
+                presetWithComputerToDelete: 'Personal source cannot gain a foreign E2EE recipient',
+            });
             await expect(db.account.findUniqueOrThrow({ where: { id: account.id },
                 select: { encryptionMode: true } })).resolves.toEqual({ encryptionMode: 'plain' });
             await expect(db.managedMachinePreset.findUniqueOrThrow({ where: { id: presetId },
@@ -2136,8 +2168,8 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
                 },
                 value: "Plain personal Pool description",
             });
-            const accepted = await app.inject({
-                method: "POST",
+            const options = {
+                method: "POST" as const,
                 url: "/v1/account/encryption/migrate",
                 headers: {
                     "content-type": "application/json",
@@ -2197,7 +2229,46 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
                         ],
                     },
                 },
-            });
+            };
+
+            const token = await db.accountApiToken.findUniqueOrThrow({ where: { id: tokenId } });
+            const addedId = `${tokenId}-added`;
+            const readTokenState = () => Promise.all([
+                db.account.findUniqueOrThrow({ where: { id: account.id } }),
+                db.accountApiToken.findMany({ where: { accountId: account.id }, orderBy: { id: "asc" } }),
+                db.accountChange.findMany({ where: { accountId: account.id }, orderBy: { cursor: "asc" } }),
+            ]);
+            for (const drift of ["changed", "added", "removed"] as const) {
+                if (drift === "changed") {
+                    const replacement = sealPrivateLabelV1({ mode: "e2ee",
+                        binding: { entity: "account_api_token", field: "label", id: tokenId },
+                        value: "New token label", dataKey: tweetnacl.randomBytes(32),
+                        recipients: [recipient], randomBytes: tweetnacl.randomBytes });
+                    await db.accountApiToken.update({ where: { id: tokenId },
+                        data: { label: serializePrivateLabelStoredV1(replacement) } });
+                }
+                if (drift === "added") await db.accountApiToken.create({ data: {
+                    id: addedId, accountId: account.id, displayPrefix: "hap_others", secretDigest: "other-token-digest",
+                    label: serializePrivateLabelStoredV1(sealPrivateLabelV1({ mode: "e2ee",
+                        binding: { entity: "account_api_token", field: "label", id: addedId },
+                        value: "Another token label", dataKey: tweetnacl.randomBytes(32),
+                        recipients: [recipient], randomBytes: tweetnacl.randomBytes })),
+                } });
+                if (drift === "removed") await db.accountApiToken.delete({ where: { id: tokenId } });
+                const before = await readTokenState();
+                const refused = await app.inject(options);
+                expect(refused.statusCode, refused.body).toBe(400);
+                expect(refused.json(), drift).toEqual({ error: "invalid-params", reason: "migration_inventory_changed" });
+                expect(await readTokenState()).toEqual(before);
+                if (drift === "changed") await db.accountApiToken.update({ where: { id: tokenId }, data: { label: token.label } });
+                if (drift === "added") await db.accountApiToken.delete({ where: { id: addedId } });
+                if (drift === "removed") await db.accountApiToken.create({ data: {
+                    id: token.id, accountId: token.accountId, displayPrefix: token.displayPrefix,
+                    secretDigest: token.secretDigest, label: token.label, createdAt: token.createdAt,
+                } });
+            }
+
+            const accepted = await app.inject(options);
             expect(accepted.statusCode, accepted.body).toBe(200);
             await expect(
                 db.account.findUnique({
@@ -2421,9 +2492,6 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             },
             expiresAt: null,
             storageMode: "sealed",
-            incomingIdentity: {
-                providerAccountId: "account-after-refresh",
-            },
             allowProviderIdentityChange: false,
             expectedCredentialRevision: null,
         });
@@ -3322,7 +3390,6 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             metadata: { v: 2, format: "account_scoped_v1", kind: "token", providerAccountId: "acct-old" },
             expiresAt: null,
             storageMode: "sealed",
-            incomingIdentity: { providerAccountId: "acct-old" },
             allowProviderIdentityChange: false,
             expectedCredentialRevision: null,
         })).resolves.toMatchObject({ status: "written" });
@@ -4358,120 +4425,6 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
         }
     });
 
-    it("refuses a mode-bound plugin Account-KV row on plain -> e2ee before changing Account mode", async () => {
-        harness.resetEnv({
-            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
-            HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
-        });
-        const signingKey = tweetnacl.sign.keyPair();
-        const publicKey = new Uint8Array(signingKey.publicKey);
-        const secretKey = new Uint8Array(signingKey.secretKey);
-        const account = await db.account.create({
-            data: {
-                publicKey: privacyKit.encodeHex(publicKey),
-                encryptionMode: "plain",
-                settings: null,
-                settingsVersion: 0,
-            },
-            select: { id: true, seq: true },
-        });
-        const pluginStorageKey =
-            `${PLUGIN_ACCOUNT_STORAGE_KEY_PREFIX}acme.plain-transition-blocker`;
-        await db.userKVStore.create({
-            data: {
-                accountId: account.id,
-                key: pluginStorageKey,
-                value: Buffer.from(JSON.stringify({
-                    t: "plain",
-                    v: { v: 1, values: {} },
-                }), "utf8"),
-            },
-        });
-
-        const contentBinding = createSignedContentKeyBinding(secretKey);
-        const request = signPlainToE2eeMigrationRequest({
-            accountId: account.id,
-            signingSecretKey: secretKey,
-            request: {
-                toMode: "e2ee",
-                expectedAccountVersion: account.seq,
-                expectedSigningKeyFingerprint:
-                    computeAccountEncryptionMigrateKeyFingerprintV1(publicKey),
-                expectedContentKeyFingerprint: null,
-                expectedSettingsVersion: 0,
-                settingsContent: null,
-                connectedServices: { action: "assert_empty" },
-                automations: { action: "assert_empty" },
-                machines: { action: "assert_empty" },
-                todos: { action: "assert_empty" },
-                artifacts: { action: "assert_empty" },
-                sessions: { action: "assert_empty" },
-                reviewComments: { action: "assert_empty" },
-                sessionOrganization: { action: "assert_empty" },
-                pets: { action: "assert_empty" },
-                keyProof: {
-                    v: 1,
-                    publicKey: privacyKit.encodeBase64(publicKey),
-                    contentPublicKey: contentBinding.contentPublicKey,
-                    contentPublicKeySig: contentBinding.contentPublicKeySig,
-                },
-            },
-        });
-        const app = createTestApp();
-        registerAccountEncryptionMigrateRoutes(app as any);
-        await app.ready();
-        try {
-            const response = await app.inject({
-                method: "POST",
-                url: "/v1/account/encryption/migrate",
-                headers: {
-                    "content-type": "application/json",
-                    "x-test-user-id": account.id,
-                },
-                payload: request,
-            });
-
-            expect(response.statusCode, response.body).toBe(400);
-            expect(response.json()).toEqual({ error: "plugin_collections_not_empty" });
-            await expect(db.account.findUniqueOrThrow({
-                where: { id: account.id },
-                select: {
-                    encryptionMode: true,
-                    contentPublicKey: true,
-                    contentPublicKeySig: true,
-                    settingsVersion: true,
-                    seq: true,
-                },
-            })).resolves.toEqual({
-                encryptionMode: "plain",
-                contentPublicKey: null,
-                contentPublicKeySig: null,
-                settingsVersion: 0,
-                seq: account.seq,
-            });
-            const retainedPluginStorage = await db.userKVStore.findUniqueOrThrow({
-                where: {
-                    accountId_key: {
-                        accountId: account.id,
-                        key: pluginStorageKey,
-                    },
-                },
-                select: { value: true },
-            });
-            expect(Buffer.from(retainedPluginStorage.value ?? []).toString("utf8")).toBe(
-                JSON.stringify({
-                    t: "plain",
-                    v: { v: 1, values: {} },
-                }),
-            );
-            await expect(db.accountChange.count({
-                where: { accountId: account.id },
-            })).resolves.toBe(0);
-        } finally {
-            await app.close();
-        }
-    });
-
     it("rejects proposed-key self-signing for a genuinely keyless plain Account", async () => {
         harness.resetEnv({
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
@@ -4654,7 +4607,68 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
         await app.close();
     });
 
-    it("returns migration_too_large for an oversized retained Automation Run inventory without mutation", async () => {
+    it("returns a typed refusal when the Home rejects the migration body size", async () => {
+        const app = createTestApp({ bodyLimit: 64 });
+        registerAccountEncryptionMigrateRoutes(app as any);
+        const diagnostic = vi.spyOn(logger, "error");
+        try {
+            const response = await app.inject({
+                method: "POST",
+                url: "/v1/account/encryption/migrate",
+                headers: { "content-type": "application/json" },
+                payload: { padding: "x".repeat(64) },
+            });
+            expect(response.statusCode).toBe(413);
+            expect(response.json()).toEqual({ error: "migration_too_large" });
+            expect(diagnostic).toHaveBeenCalledWith({
+                module: "account-encryption", route: "POST /v1/account/encryption/migrate", check: "request-body-limit",
+            }, "Account encryption change refused");
+        } finally {
+            diagnostic.mockRestore();
+            await app.close();
+        }
+    });
+
+    it("lists the Account's pet, linked Doc and queued webhook blockers before migration", async () => {
+        harness.resetEnv({
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
+        });
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const other = await db.account.create({ data: { encryptionMode: "plain" } });
+        await db.accountPetPackage.create({ data: {
+            id: `pet-${account.id}`, accountId: account.id, packageFormat: "codexAtlasV1", contentMode: "plain",
+            manifest: { id: "pet" }, digest: "sha256:pet", sizeBytes: 1, origin: { kind: "manualImport" },
+        } });
+        await db.userKVStore.create({ data: {
+            accountId: account.id, key: `${PLUGIN_ACCOUNT_STORAGE_KEY_PREFIX}acme.preflight`,
+            value: new TextEncoder().encode("plugin-data"),
+        } });
+        for (const ownerId of [account.id, other.id]) {
+            const id = `doc-${ownerId}`;
+            await db.artifact.create({ data: {
+                id, accountId: ownerId, header: Buffer.from("header"), body: Buffer.from("body"),
+                dataEncryptionKey: Buffer.from("key"),
+            } });
+            await db.artifactSignedInLink.create({ data: {
+                artifactId: id, createdByUserId: ownerId, tokenHash: Buffer.from(id),
+            } });
+        }
+        const app = createTestApp();
+        registerAccountEncryptionMigrateRoutes(app as any);
+        try {
+            const response = await app.inject({
+                method: "GET", url: "/v1/account/encryption/migrate/blockers",
+                headers: { "x-test-user-id": account.id },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toEqual({ pets: true, pluginWebhooks: false, linkedArtifactIds: [`doc-${account.id}`] });
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("lists 501 retained Automation Runs and refuses an incomplete migration without mutation", async () => {
         harness.resetEnv({
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
             HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
@@ -4696,7 +4710,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
         });
         await db.automationRun.createMany({
             data: Array.from({
-                length: ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATIONS_MAX_ITEMS + 1,
+                length: 501,
             }, (_, index) => ({
                 id: `route-account-encryption-too-large-${index}`,
                 automationId: automation.id,
@@ -4734,6 +4748,14 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
         registerAccountEncryptionMigrateRoutes(app as any);
         await app.ready();
 
+        const inventory = await app.inject({
+            method: "GET",
+            url: "/v1/account/encryption/migrate/automations/inventory",
+            headers: { "x-test-user-id": account.id },
+        });
+        expect(inventory.statusCode, inventory.body).toBe(200);
+        expect(inventory.json().runs).toHaveLength(501);
+
         const res = await app.inject({
             method: "POST",
             url: "/v1/account/encryption/migrate",
@@ -4766,7 +4788,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
         });
 
         expect(res.statusCode).toBe(400);
-        expect(res.json()).toEqual({ error: "migration_too_large" });
+        expect(res.json()).toEqual({ error: "invalid-params", reason: "migration_inventory_changed" });
         await expect(db.account.findUniqueOrThrow({
             where: { id: account.id },
             select: {
@@ -4789,7 +4811,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
         await expect(db.automationRun.count({
             where: { accountId: account.id },
         })).resolves.toBe(
-            ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATIONS_MAX_ITEMS + 1,
+            501,
         );
 
         await app.close();
@@ -6117,8 +6139,8 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
 
     it.each([
         {
-            name: "Plugin Account KV",
-            expectedError: "plugin_collections_not_empty",
+            name: "malformed Plugin Account KV",
+            expectedError: "invalid-params",
             populate: async (accountId: string) => {
                 await db.userKVStore.create({
                     data: {
@@ -6130,8 +6152,8 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             },
         },
         {
-            name: "Plugin Declarative Settings",
-            expectedError: "plugin_collections_not_empty",
+            name: "malformed Plugin Declarative Settings",
+            expectedError: "invalid-params",
             populate: async (accountId: string) => {
                 await db.userKVStore.create({
                     data: {
@@ -6242,8 +6264,8 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             },
         },
         {
-            name: "Plugin Webhooks",
-            expectedError: "migration_too_large",
+            name: "queued Plugin Webhook payloads",
+            expectedError: "plugin_webhooks_pending",
             populate: async (accountId: string) => {
                 const route = await db.pluginWebhookRoute.create({
                     data: {
@@ -7166,9 +7188,6 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             },
             expiresAt: null,
             storageMode: "sealed",
-            incomingIdentity: {
-                providerAccountId: "acct-commit-last",
-            },
             allowProviderIdentityChange: false,
             expectedCredentialRevision: null,
         });

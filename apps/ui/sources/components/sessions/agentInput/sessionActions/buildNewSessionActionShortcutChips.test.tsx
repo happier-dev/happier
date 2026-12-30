@@ -47,7 +47,7 @@ function expectSingleCollapsedAction(
 
 describe('buildNewSessionActionShortcutChips', () => {
     it('builds shortcut chips that call the supplied action handler', () => {
-        actionIdsState.value = ['review.start'];
+        actionIdsState.value = ['session.fork', 'subagents.side_question.start', 'review.start'];
         const onPressAction = vi.fn();
 
         const chips = buildNewSessionActionShortcutChips({

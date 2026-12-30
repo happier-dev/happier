@@ -3,6 +3,8 @@ import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/cr
 import type { RawIngressStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { buildUploadedAttachment, type UploadedAttachment } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isRpcError } from '@happier-dev/protocol/rpcErrors';
 
 import { omitCoveredWords } from '@/components/ui/media/annotation/imageMarkDisclosure';
 import type { AttachmentsUploadConfig } from '@/sync/domains/transfers/ops/uploadSessionAttachment';
@@ -10,14 +12,14 @@ import { sessionAttachmentsUploadFile } from '@/sync/domains/transfers/ops/uploa
 import type { AttachmentUploadSource } from '@/sync/domains/attachments/attachmentsUploadFileSource';
 import { readRpcErrorCode, RpcError } from '@/sync/runtime/rpcErrors';
 import { randomUUID } from '@/platform/randomUUID';
-import { runTransferFinalizeRecovery } from '@/components/transfers/recovery/runTransferFinalizeRecovery';
+import { recoverStagedUpload } from '@/components/transfers/recovery/runTransferFinalizeRecovery';
 import { t } from '@/text';
 import { describeUploadFailure } from '@/components/transfers/describeUploadFailure';
-import { classifyTransferFailure, readTransferFailureCode } from '@/sync/domains/transfers/runtime/transferRuntime';
+import { classifyTransferFailure, observeTransferOperation, readTransferFailureCode } from '@/sync/domains/transfers/runtime/transferRuntime';
 import { isTransferFinalizeRecoveryFailure } from '@/sync/domains/transfers/runtime/transferRuntime';
 import type { SessionAttachmentsUploadFinalizeResponse, SessionAttachmentTransferContext } from '@/sync/domains/transfers/runtime/transferRuntime/families/sessionAttachmentTransfers';
 
-import { assertAttachmentDraftSourcesAvailable, sendableAttachmentDrafts, type AttachmentDraft } from './attachmentDraftModel';
+import { assertAttachmentDraftSourcesAvailable, type AttachmentDraft } from './attachmentDraftModel';
 import type { ExactSessionMachineTargetIdentity } from '@/sync/ops/sessionMachineTarget';
 import type { BrowserAnnotationPicture } from '@/sync/domains/session/input/browserContext';
 
@@ -110,13 +112,15 @@ export function describeAttachmentUploadSource(source: AttachmentUploadSource): 
 
 function createAttachmentUploadFailureError(input: Readonly<{
     errorCode?: string | null;
+    failureCause?: ActionFailureCauseV1;
     thrown?: unknown;
 }>): Error {
     const normalizedCode = typeof input.errorCode === 'string' ? input.errorCode.trim() : '';
     const message = describeUploadFailure(classifyTransferFailure({
         ...(normalizedCode ? { errorCode: normalizedCode } : {}), thrown: input.thrown,
     }), t('common.machine'));
-    return normalizedCode ? new RpcError(message, normalizedCode) : new Error(message);
+    const cause = input.failureCause ?? (isRpcError(input.thrown) ? input.thrown.failureCause : undefined);
+    return normalizedCode ? new RpcError(message, normalizedCode, cause) : new Error(message);
 }
 
 type DraftUploadArguments = Parameters<typeof uploadAttachmentDraftsToSession>[0];
@@ -163,21 +167,19 @@ export function recoverRejectedAttachmentDrafts(
     };
 }
 
-async function uploadAndRecoverDraft(args: DraftUploadArguments, draft: AttachmentDraft, messageLocalId: string): Promise<DraftUploadResult> {
+async function uploadAndRecoverDraft(args: DraftUploadArguments, draft: AttachmentDraft, messageLocalId: string, name: string): Promise<DraftUploadResult> {
     const upload = async (): Promise<DraftUploadResult> => {
         let result = await (args.uploadFile ?? sessionAttachmentsUploadFile)({ sessionId: args.sessionId,
             ...(args.sessionTarget ? { sessionTarget: args.sessionTarget } : {}),
             ...(args.transferContext ? { transferContext: args.transferContext } : {}),
             file: draft.source, attachmentId: draft.id, messageLocalId, config: args.config,
             signal: args.signal ?? undefined,
-            onProgress: progress => args.applyDraftPatch(draft.id, { uploadProgress: progress }),
+            onProgress: progress => args.applyDraftPatch(draft.id, { uploadProgress: progress }, draft.source),
         });
         if (isTransferFinalizeRecoveryFailure<SessionAttachmentsUploadFinalizeResponse>(result)) {
-            const recovery = await runTransferFinalizeRecovery({ recovery: result.recovery, signal: args.signal,
-                title: t('transferRecovery.title'), message: t('transferRecovery.message') });
-            result = recovery?.status === 'finalized' ? recovery.response : { success: false,
-                error: recovery?.status === 'unavailable' ? t('transferRecovery.unavailable')
-                    : recovery?.status === 'discarded' ? t('transferRecovery.discarded') : result.error };
+            result = await recoverStagedUpload(
+                result, t('transferRecovery.attachmentMessage', { name }), args.signal,
+            );
         }
         if (!result.success) return result;
         const issuedHandle = SessionAttachmentHandleV1Schema.safeParse(result.attachmentHandle);
@@ -193,7 +195,7 @@ async function uploadAndRecoverDraft(args: DraftUploadArguments, draft: Attachme
     let uploads = folderUploads.get(draft.source);
     if (!uploads) { uploads = new Map(); folderUploads.set(draft.source, uploads); }
     const existing = uploads.get(key);
-    if (existing) return await existing;
+    if (existing) return await observeTransferOperation(Promise.resolve(existing), args.signal);
     const pending = upload();
     uploads.set(key, pending);
     const capturedUploads = uploads;
@@ -211,7 +213,7 @@ export async function uploadAttachmentDraftsToSession(args: Readonly<{
     transferContext?: SessionAttachmentTransferContext;
     drafts: readonly AttachmentDraft[];
     config: AttachmentsUploadConfig;
-    applyDraftPatch: (id: string, patch: Partial<Omit<AttachmentDraft, 'id' | 'source'>>) => void;
+    applyDraftPatch: (id: string, patch: Partial<Omit<AttachmentDraft, 'id' | 'source'>>, source: AttachmentUploadSource) => void;
     /**
      * Optional owner-level durability checkpoint. It is awaited before the next
      * file starts so a partial batch retry can reuse the verified remote path.
@@ -230,10 +232,8 @@ export async function uploadAttachmentDraftsToSession(args: Readonly<{
 
     assertAttachmentDraftSourcesAvailable(args.drafts);
 
-    for (const draft of sendableAttachmentDrafts(args.drafts)) {
+    for (const stillPresent of args.drafts) {
         throwIfAttachmentUploadCancelled(args.signal);
-        const stillPresent = args.drafts.find((d) => d.id === draft.id);
-        if (!stillPresent) continue;
 
         const described = describeAttachmentUploadSource(stillPresent.source);
         const retainedHandle = SessionAttachmentHandleV1Schema.safeParse(stillPresent.attachmentHandle);
@@ -257,25 +257,25 @@ export async function uploadAttachmentDraftsToSession(args: Readonly<{
             typeof described.sizeBytes === 'number' && Number.isFinite(described.sizeBytes) && described.sizeBytes >= 0
                 ? { uploadedBytes: 0, totalBytes: described.sizeBytes }
                 : undefined;
-        args.applyDraftPatch(stillPresent.id, { status: 'uploading', error: undefined, errorCode: undefined, uploadProgress: initialProgress });
+        args.applyDraftPatch(stillPresent.id, { status: 'uploading', error: undefined, errorCode: undefined, uploadProgress: initialProgress }, stillPresent.source);
         // A stopped upload leaves the file attached and ready to be sent again.
         const settleIfCancelled = () => {
-            if (args.signal?.aborted) args.applyDraftPatch(stillPresent.id, { status: 'pending', uploadProgress: undefined });
+            if (args.signal?.aborted) args.applyDraftPatch(stillPresent.id, { status: 'pending', uploadProgress: undefined }, stillPresent.source);
             throwIfAttachmentUploadCancelled(args.signal);
         };
         let uploadRes: DraftUploadResult;
         try {
-            uploadRes = await uploadAndRecoverDraft(args, stillPresent, messageLocalId);
+            uploadRes = await uploadAndRecoverDraft(args, stillPresent, messageLocalId, described.name);
         } catch (error) {
             settleIfCancelled();
             const failure = createAttachmentUploadFailureError({ errorCode: readRpcErrorCode(error) ?? readTransferFailureCode(error), thrown: error });
-            args.applyDraftPatch(stillPresent.id, { status: 'error', error: failure.message, errorCode: readRpcErrorCode(failure) });
+            args.applyDraftPatch(stillPresent.id, { status: 'error', error: failure.message, errorCode: readRpcErrorCode(failure) }, stillPresent.source);
             throw failure;
         }
         settleIfCancelled();
         if (!uploadRes.success) {
             const failure = createAttachmentUploadFailureError(uploadRes);
-            args.applyDraftPatch(stillPresent.id, { status: 'error', error: failure.message, errorCode: readRpcErrorCode(failure) });
+            args.applyDraftPatch(stillPresent.id, { status: 'error', error: failure.message, errorCode: readRpcErrorCode(failure) }, stillPresent.source);
             throw failure;
         }
 
@@ -290,7 +290,7 @@ export async function uploadAttachmentDraftsToSession(args: Readonly<{
             errorCode: undefined,
             uploadProgress: { uploadedBytes: uploadRes.sizeBytes, totalBytes: uploadRes.sizeBytes },
         } satisfies Partial<Omit<AttachmentDraft, 'id' | 'source'>>;
-        args.applyDraftPatch(stillPresent.id, uploadedPatch);
+        args.applyDraftPatch(stillPresent.id, uploadedPatch, stillPresent.source);
         await args.onUploadedDraftCheckpoint?.({
             id: stillPresent.id,
             uploadedPath: uploadRes.path,

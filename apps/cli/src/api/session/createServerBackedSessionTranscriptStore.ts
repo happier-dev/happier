@@ -35,7 +35,7 @@ type ServerBackedSessionTranscriptStoreParams = Readonly<{
     settledHistoryFollow?: SettledTranscriptHistoryFollow;
     /** Given for a conversation the Home doesn't keep: no message reaches the Home, so the running Session says when one was added. */
     observeOutsideContent?: (listener: () => void) => () => void;
-    acceptsOutsideTranscriptInvalidation?: (value: unknown) => boolean;
+    readOutsideTranscriptChange?: (value: unknown) => TranscriptFollowChangeV1 | undefined;
 }> & SessionStoredContentCryptoContext;
 
 type HistoryFollowItem = SessionTranscriptActionItem & Readonly<{ deferredHistoryId?: string }>;
@@ -54,6 +54,11 @@ export function createSettledTranscriptHistoryFollow(onHomeConnectionChange?: (c
         onChange(change: TranscriptFollowChangeV1): void {
             if (change.kind === 'revision') revised.add(change.messageId);
             if (change.kind === 'reset' || change.kind === 'session') refreshPending = true;
+        },
+        seedCheckpoint(items: readonly HistoryFollowItem[]): void {
+            for (const row of items) {
+                if (row.deferredHistoryId) pending.add(row.deferredHistoryId);
+            }
         },
         async selectItems(
             items: readonly HistoryFollowItem[],
@@ -220,7 +225,7 @@ function cursorForLastEmittedItem(items: readonly SessionTranscriptActionItem[])
 
 export function createServerBackedSessionTranscriptStore(
     params: ServerBackedSessionTranscriptStoreParams,
-): FileBackedTranscriptSessionStore<SessionTranscriptActionItem> {
+): FileBackedTranscriptSessionStore<SessionTranscriptActionItem> & { observeChanges: ObserveChanges } {
     let tailCursor: string | null = null;
     const sequenceState = createTranscriptHistoryNormalizationSequenceState();
 
@@ -232,7 +237,7 @@ export function createServerBackedSessionTranscriptStore(
         return item ? [item] : [];
     });
 
-    const store: FileBackedTranscriptSessionStore<SessionTranscriptActionItem> & { observeChanges: ObserveChanges } = {
+    const store: ReturnType<typeof createServerBackedSessionTranscriptStore> = {
         warm: async () => undefined,
         dispose: async () => undefined,
         setLifecycleState: async () => undefined,
@@ -283,6 +288,9 @@ export function createServerBackedSessionTranscriptStore(
                     ...(signal ? { signal } : {}),
                 });
                 tailCursor = cursorForSequence(page.messages[0]?.seq) ?? '0';
+                if (!openedProjection && params.settledHistoryFollow) {
+                    params.settledHistoryFollow.seedCheckpoint(rowsToTranscriptItems(page.messages, true));
+                }
                 return {
                     items: [],
                     nextCursor: tailCursor,
@@ -351,7 +359,8 @@ export function createServerBackedSessionTranscriptStore(
                 ...(params.settledHistoryFollow ? { scope: 'user' as const } : {}),
             }, {
                 onEphemeral: (value) => {
-                    if (params.acceptsOutsideTranscriptInvalidation?.(value)) changed({ kind: 'append' });
+                    const change = params.readOutsideTranscriptChange?.(value);
+                    if (change) changed(change);
                 },
                 onUpdate: (value) => {
                     const parsed = UpdateContainerSchema.safeParse(value);

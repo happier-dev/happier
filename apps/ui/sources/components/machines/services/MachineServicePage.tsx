@@ -8,10 +8,15 @@ import { defaultInvestigateAction } from '@/components/inbox/detail/healthNotice
 import { InvestigationOutcomeBanner } from '@/components/inbox/detail/InvestigationOutcomeBanner';
 import { useInvestigateFailure } from '@/hooks/inbox/useInvestigateFailure';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
-import { useServerScopedMachine } from '@/sync/store/hooks';
+import { useMachineDisplayNamesById, useServerScopedMachine } from '@/sync/store/hooks';
 import { useMachinePortEntry } from '@/components/machines/localServices/MachinePortActions';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { MachineTabSubHead } from '@/components/machines/page/MachineTabSubHead';
+import { DeploymentServiceCopies, DeploymentServiceCopiesScope } from '@/components/projects/deployments/DeploymentServiceCopies';
+import { useDeploymentProjectRoute } from '@/components/projects/deployments/useDeploymentProject';
+import { useDeploymentEnvironment } from '@/components/projects/deployments/useDeploymentReads';
+import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
+import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { deploymentEnvironmentRoute } from '@/components/projects/deployments/deploymentNavigation';
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
@@ -50,8 +55,10 @@ import {
   machineServiceGroupEnvironmentId,
   machineServiceGroupOf,
   machineServiceHealthQualifier,
+  isMachineServiceListener,
   machineServiceIcon,
   machineServiceIdentityLine,
+  machineServiceStateLabel,
   machineServiceStateTone,
   machineServiceRunFacts,
   machineServiceExpectedStop,
@@ -65,6 +72,42 @@ import {
 } from './useMachineServiceDetail';
 import { useMachineServiceEnvironments, useMachineServiceSourceName } from './useMachineServiceEnvironments';
 import { useMachineServiceActions } from './useMachineServiceActions';
+
+function MachineDeploymentServiceCopies(props: Readonly<{
+  serverId: string; projectSourceId: string; environmentId: string; machineId: string;
+  offline: boolean; service: MachineServiceRowV1; active: boolean;
+}>) {
+  const { serverId, projectSourceId, environmentId, active } = props;
+  const demand = React.useMemo(() => ({ mounted: true, visible: active, focused: active }), [active]);
+  const project = useDeploymentProjectRoute(serverId, projectSourceId, demand);
+  const read = useDeploymentEnvironment(project.controller, environmentId, project.demand);
+  const detail = read.snapshot.value;
+  const runtime = detail?.runtimeTargetLink;
+  const router = useRouter();
+  const machineNames = useMachineDisplayNamesById(runtime?.machines ?? NO_IDS);
+  const approval = useActionApprovalContinuation({
+    scopeKey: JSON.stringify([serverId, project.scope?.accountId, environmentId, props.service.serviceId]),
+    serverId,
+    onExecuted: () => { void read.refresh(); },
+  });
+  const service = props.service.deployment?.service.composeService;
+  if (!project.actions || !project.scope || !detail?.content || !detail.environment.capabilities.manage || !service
+    || runtime?.targetKind !== 'ownServer' || !runtime.activeDeploymentId) return null;
+  return <BareSectionContent>
+    <DeploymentServiceCopiesScope environment={detail.environment} definition={detail.content.definition} dataServices={detail.content.template?.data}
+      serverId={serverId} accountId={project.scope.accountId} active={active} refresh={read.refresh}
+      machines={runtime.members.filter(member => member.state === 'active').map(member => ({
+        id: member.machineId, name: machineNames[member.machineId] ?? t('projects.deployments.aMachine'),
+      }))}
+      local={{ machineId: props.machineId, rows: [props.service], offline: props.offline }}
+      apply={project.actions.setServiceCopies} requestApproval={registration => {
+        approval.requestApproval(registration);
+        router.pushRetainingCurrent(buildApprovalHref(registration.artifactId, serverId));
+      }}>
+      <DeploymentServiceCopies service={service} />
+    </DeploymentServiceCopiesScope>
+  </BareSectionContent>;
+}
 
 const SERVICE_AGENT_ACTIONS = { agentActions: 'withDefault' } as const;
 
@@ -188,6 +231,12 @@ function MachineServicePresent(props: Readonly<{
   const { facts: detail, measuring, measure } = useMachineServiceDetail({ serverId: props.serverId, machineId: props.machineId,
     serviceId: service.serviceId, generation: service.generation, active: props.active });
   const usage = React.useMemo(() => usageFacts(detail), [detail]);
+  const historyReplicas = React.useMemo(() => {
+    const samples = detail?.accounting?.kind === 'sample' ? detail.accounting.samples : [];
+    if (samples.length < 2) return [];
+    const numbered = samples.flatMap(sample => sample.replica === undefined ? [] : [sample.replica]);
+    return numbered.filter(number => numbered.indexOf(number) === numbered.lastIndexOf(number)).sort((a, b) => a - b);
+  }, [detail]);
   // Configuration (pfc-redesign dCtr): what the Machine reports this service was started with; absent until it does.
   const configurationSource = detail?.runtimeFacts?.configuration ?? null;
   const configurationDetails = detail?.runtimeFacts?.configurationDetails;
@@ -211,6 +260,9 @@ function MachineServicePresent(props: Readonly<{
   const menuStop = controllable && offered.stop;
   const serviceActions = useMachineServiceActions({ serverId: props.serverId, machineId: props.machineId,
     machineName, service, offline: props.offline, active: props.active });
+  const serviceActionsDisabled = control.pending !== null || serviceActions.pending;
+  const addCheck = serviceActions.addCheck;
+  const onAddCheck = addCheck ? () => fireAndForget(addCheck(), { tag: 'MachineServices.addCheck' }) : null;
   // Run a command (P30 §463) reaches the service's own container at the generation the page shows; a watched
   // Compose project with several members asks which one.
   const generation = service.generation;
@@ -255,7 +307,7 @@ function MachineServicePresent(props: Readonly<{
         back={props.back}
         description={meta || null}
         // ⋯ is the head's own action on the name's line; the visible controls follow in one row beneath.
-        actions={menuStop || menuStart || runCommand || serviceActions.shell || serviceActions.addCheck || serviceActions.unwatch ? (
+        actions={menuStop || menuStart || runCommand || serviceActions.shell || onAddCheck || serviceActions.addCheckRefusal || serviceActions.unwatch ? (
           <ServiceMoreMenu
             serviceName={serviceName}
             stop={menuStop}
@@ -263,9 +315,10 @@ function MachineServicePresent(props: Readonly<{
             onRunCommand={runCommand}
             onOpenShell={serviceActions.shell}
             shellMembers={serviceActions.members}
-            onAddCheck={serviceActions.addCheck}
+            onAddCheck={onAddCheck}
+            addCheckRefusal={serviceActions.addCheckRefusal}
             onUnwatch={serviceActions.unwatch}
-            disabled={control.pending !== null || serviceActions.pending}
+            disabled={serviceActionsDisabled}
             onRun={control.run}
           />
         ) : null}
@@ -292,12 +345,12 @@ function MachineServicePresent(props: Readonly<{
                 testID="machine-service-open"
                 size="small"
                 display="secondary"
-                title={t('machineServices.control.open')}
-                accessibilityLabel={t('machineServices.control.openLabel', { service: serviceName })}
-                leading={<Icon name="arrow-square-out" size={14} color={theme.colors.text.primary} />}
+                title={portOpen.retry ? t('common.retry') : t('machineServices.control.open')}
+                accessibilityLabel={portOpen.retry ? t('common.retry') : t('machineServices.control.openLabel', { service: serviceName })}
+                leading={portOpen.retry ? undefined : <Icon name="arrow-square-out" size={14} color={theme.colors.text.primary} />}
                 loading={portOpen.reading}
-                disabled={portOpen.reading || portOpen.reason !== null}
-                onPress={portOpen.onOpen}
+                disabled={portOpen.reading || (portOpen.reason !== null && !portOpen.retry)}
+                onPress={portOpen.retry ?? portOpen.onOpen}
               />
             ) : null}
             {visible ? <RoundButton
@@ -363,6 +416,10 @@ function MachineServicePresent(props: Readonly<{
         </BareSectionContent>
         {control.outcome ? <MachineServiceControlOutcomeNotice outcome={control.outcome}
           service={serviceName} machine={machineName} testID="machine-service-control-outcome" style={styles.outcome} /> : null}
+        {/* What the service is doing reads first; its number of copies is set under those facts, apart from the head's actions. */}
+        {environmentId && header?.manage && service.deployment ? <MachineDeploymentServiceCopies key={environmentId}
+          serverId={props.serverId} projectSourceId={header.projectSourceId} environmentId={environmentId}
+          machineId={props.machineId} offline={props.offline} service={service} active={props.active} /> : null}
       </ItemGroup>
       {/* Usage (lab `services/usage`): each replica's usage measured now, then the service's own CPU and memory history
           over the Machine's range. The history reads while this page is presented, with or without a sample. */}
@@ -387,9 +444,9 @@ function MachineServicePresent(props: Readonly<{
           history to read; the stale line above already says so. */}
       {props.offline ? null : (
         <MachineServiceUsageHistory serverId={props.serverId} machineId={props.machineId} serviceId={service.serviceId}
-          active={props.active} />
+          active={props.active} replicas={historyReplicas} />
       )}
-      <ItemGroup
+      {isMachineServiceListener(service) ? null : <ItemGroup
         title={t('machineServices.logs.title')}
         description={t('machineServices.logs.description', { service: serviceName })}
         surface="none"
@@ -402,7 +459,7 @@ function MachineServicePresent(props: Readonly<{
           active={props.active}
           onOpenEnvironment={openEnvironment}
         />
-      </ItemGroup>
+      </ItemGroup>}
       {configuration ? (
         // Configuration (lab dCtr, after Logs): a label beside each reported value, what qualifies it beneath; several values list.
         <ItemGroup title={t('machineServices.configuration.title')}
@@ -419,7 +476,8 @@ function MachineServicePresent(props: Readonly<{
         </ItemGroup>
       ) : null}
       {/* What starts here by itself (OPS-AUTOMATIONS-1102 D2): triggers on this service's Machine, set up from here. */}
-      <SubjectTriggersSection subject={triggerSubject} subjectName={serviceName} serverId={props.serverId} />
+      <SubjectTriggersSection subject={triggerSubject} subjectName={serviceName} serverId={props.serverId}
+        onAddCheck={onAddCheck} addCheckRefusal={serviceActions.addCheckRefusal} addCheckDisabled={serviceActionsDisabled} />
     </View>
   );
 }
@@ -432,41 +490,37 @@ function MachineServicePresent(props: Readonly<{
  */
 function useServicePortOpen(port: number | null) {
   const entry = useMachinePortEntry({ port: port ?? 0 }, port !== null);
-  const [demanded, setDemanded] = React.useState(false);
-  const [pendingOpen, setPendingOpen] = React.useState(false);
+  const [pendingPort, setPendingPort] = React.useState<number | null>(null);
   const actions = port === null ? null : entry.actions;
   const rowsLoaded = Boolean(entry.services?.rows);
+  const failure = entry.services?.discoveryFailure ?? null;
 
   React.useEffect(() => {
-    setDemanded(false);
-    setPendingOpen(false);
-  }, [port]);
-
-  React.useEffect(() => {
-    if (demanded && actions) actions.demand();
-  }, [actions, demanded]);
-
-  React.useEffect(() => {
-    if (!pendingOpen || !rowsLoaded) return;
-    setPendingOpen(false);
-    if (entry.open) fireAndForget(entry.open(), { tag: 'MachineServices.portOpen' });
-  }, [entry.open, pendingOpen, rowsLoaded]);
+    if (pendingPort === null || (pendingPort === port && !failure && !rowsLoaded)) return;
+    setPendingPort(null);
+    if (pendingPort === port && !failure && entry.open) {
+      fireAndForget(entry.open(), { tag: 'MachineServices.portOpen' });
+    }
+  }, [entry.open, failure, pendingPort, port, rowsLoaded]);
 
   const onOpen = React.useCallback(() => {
-    if (!actions) return;
+    if (!actions || port === null) return;
     if (entry.open) {
       fireAndForget(entry.open(), { tag: 'MachineServices.portOpen' });
       return;
     }
-    setDemanded(true);
-    setPendingOpen(true);
+    setPendingPort(port);
     actions.demand();
-  }, [actions, entry.open]);
+  }, [actions, entry.open, port]);
+  const retryRead = failure?.retry;
+  const retry = React.useCallback(() => {
+    if (retryRead) fireAndForget(retryRead(), { tag: 'MachineServices.portDiscovery' });
+  }, [retryRead]);
 
   if (port === null || !actions) return null;
-  const reading = demanded && !rowsLoaded;
+  if (failure) return { reading: false, onOpen, reason: failure.reason, retry: retryRead ? retry : undefined };
   if (rowsLoaded && !entry.open) return null;
-  return { reading, onOpen, reason: rowsLoaded ? entry.offered?.openUnavailableReason ?? null : null };
+  return { reading: pendingPort === port && !rowsLoaded, onOpen, reason: entry.offered?.openUnavailableReason ?? null };
 }
 
 /** Stop and Start live in ⋯ beside Restart (lab `services/detail`): only the ones the service supports now. */
@@ -478,7 +532,8 @@ function ServiceMoreMenu(props: Readonly<{
   /** Opens the shell; with several Compose members, in the one the person picks from the row's submenu. */
   onOpenShell: ((member?: string) => void) | null;
   shellMembers: readonly string[];
-  onAddCheck: (() => Promise<void>) | null;
+  onAddCheck: (() => void) | null;
+  addCheckRefusal: string | null;
   onUnwatch: (() => Promise<void>) | null;
 }>) {
   const { theme } = useUnistyles();
@@ -494,8 +549,11 @@ function ServiceMoreMenu(props: Readonly<{
       } } : {}) }] : []),
     ...(props.start ? [{ id: 'start', testID: 'machine-service-start', title: t('machineServices.control.start'),
       icon: <Icon name="play" size={16} color={theme.colors.text.secondary} /> }] : []),
-    ...(props.onAddCheck ? [{ id: 'add-check', testID: 'machine-service-add-check', title: t('projects.deployments.settingsSections.addCheck'),
-      icon: <Icon name="pulse" size={16} color={theme.colors.text.secondary} /> }] : []),
+    ...(props.onAddCheck || props.addCheckRefusal ? [{
+      id: 'add-check', testID: 'machine-service-add-check', title: t('projects.deployments.settingsSections.addCheck'),
+      ...(props.addCheckRefusal ? { disabled: true, subtitle: props.addCheckRefusal } : {}),
+      icon: <Icon name="pulse" size={16} color={theme.colors.text.secondary} />,
+    }] : []),
     // Unwatching only stops Happier following the service; it keeps running, so it reads as "stop looking".
     ...(props.onUnwatch ? [{ id: 'unwatch', testID: 'machine-service-unwatch', title: t('machineServices.actions.unwatch'),
       icon: <Icon name="eye-slash" size={16} color={theme.colors.text.secondary} /> }] : []),
@@ -503,7 +561,7 @@ function ServiceMoreMenu(props: Readonly<{
     ...(props.stop ? [{ id: 'stop', testID: 'machine-service-stop', title: t('machineServices.control.stop'),
       category: 'stop', destructive: true,
       icon: <Icon name="stop" size={16} color={theme.colors.state.danger.foreground} /> }] : []),
-  ], [props.onRunCommand, props.onOpenShell, props.shellMembers, props.onAddCheck, props.onUnwatch, props.start, props.stop,
+  ], [props.onRunCommand, props.onOpenShell, props.shellMembers, props.onAddCheck, props.addCheckRefusal, props.onUnwatch, props.start, props.stop,
     theme.colors.text.secondary, theme.colors.state.danger.foreground]);
   return (
     <DropdownMenu
@@ -518,7 +576,7 @@ function ServiceMoreMenu(props: Readonly<{
         if (id === 'command') props.onRunCommand?.();
         else if (id === 'shell') props.onOpenShell?.();
         else if (id.startsWith('shell:')) props.onOpenShell?.(id.slice('shell:'.length));
-        else if (id === 'add-check' && props.onAddCheck) fireAndForget(props.onAddCheck(), { tag: 'MachineServices.addCheck' });
+        else if (id === 'add-check' && props.onAddCheck) props.onAddCheck();
         else if (id === 'unwatch' && props.onUnwatch) fireAndForget(props.onUnwatch(), { tag: 'MachineServices.unwatch' });
         else if (id === 'stop' || id === 'start') props.onRun(id);
       }}
@@ -549,7 +607,7 @@ function serviceFacts(service: MachineServiceRowV1, detail: MachineServiceDetail
   const qualifier = machineServiceHealthQualifier(service);
   // A stop the person asked for is that stop, in no warning tone (lab `services/states` "Stopped by you").
   const tone = expectedStop ? 'secondary' : qualifier === 'failing' || qualifier === 'degraded' ? 'warning' : machineServiceStateTone(service.state);
-  const state = expectedStop ? t(`machineServices.expectedDown.${expectedStop}`) : t(`machineServices.state.${service.state}`);
+  const state = machineServiceStateLabel(service);
   const facts: FactStripFact[] = [{
     key: 'health',
     label: t('machineServices.facts.health'),
@@ -601,8 +659,8 @@ function usageFacts(detail: MachineServiceDetailFacts | null): FactStripFact[] |
 }
 
 const NO_IDS: readonly string[] = [];
-const MEASURED_FORMAT: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit' };
-const SINCE_FORMAT: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' };
+const MEASURED_FORMAT: Intl.DateTimeFormatOptions = { hour: 'numeric', minute: '2-digit' };
+const SINCE_FORMAT: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' };
 
 const styles = StyleSheet.create((theme) => ({
   controls: {

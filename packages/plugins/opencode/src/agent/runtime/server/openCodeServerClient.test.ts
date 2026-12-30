@@ -34,8 +34,9 @@ const HEALTHY_MANAGED_SERVICE_SNAPSHOT = Object.freeze({
 
 describe('OpenCode public model and delivery configuration', () => {
   it.each(['v1', 'v2'] as const)('uses the changed model and honors the %s steering contract', async dialect => {
+    const directory = '/tmp/notes ';
     const requests: ManagedServiceRequest[] = [];
-    const client = createClient({ directory: '/repo', dialect, request: async request => {
+    const client = createClient({ directory, dialect, request: async request => {
       requests.push(request);
       const path = new URL(request.pathAndQuery, 'http://native.invalid').pathname;
       if (path.endsWith('/event')) return {
@@ -64,12 +65,12 @@ describe('OpenCode public model and delivery configuration', () => {
       return createJsonResponse(dialect === 'v2' ? { data: [] } : []);
     } });
     const operations = createOpenCodeServerRuntime({ ctx: createContextFixture({ managedServerBaseUrl: 'http://native.invalid' }),
-      directory: '/repo', happierSessionId: 'model-config-session', client, dialect,
+      directory, happierSessionId: 'model-config-session', client, dialect,
       mcpRegistration: Promise.resolve({ requiredHappier: { status: 'ready' }, registeredServers: [] }),
       mcpProjection: { registrations: [], requiredHappierServerName: null, requiredHappierConfigurationPresent: false } });
     await operations.openSession({ kind: 'create' });
     const runtime = createOpenCodeSessionRuntime({ operations,
-      request: { kind: 'create', sessionId: 'model-config-session', cwd: '/repo' },
+      request: { kind: 'create', sessionId: 'model-config-session', cwd: directory },
       disposeOperations: async () => { await operations.resetOrDisposeRuntime(); } });
     try {
       expect(await runtime.updateConfiguration?.({ mode: { value: null, updatedAtMs: 0 },
@@ -88,10 +89,14 @@ describe('OpenCode public model and delivery configuration', () => {
       }
       expect(runtime.inFlightSteerSupported).toBe(dialect === 'v1');
       const writes = requests.filter(request => request.method === 'POST' || request.method === 'PUT');
+      const sessionCreate = writes.find(request => new URL(request.pathAndQuery, 'http://native.invalid').pathname.endsWith('/session'));
+      expect(sessionCreate).toBeDefined();
       if (dialect === 'v1') {
+        expect(new URL(sessionCreate!.pathAndQuery, 'http://native.invalid').searchParams.get('directory')).toBe(directory);
         expect(readJsonRequestBody(writes.find(request => new URL(request.pathAndQuery, 'http://native.invalid').pathname.endsWith('/message'))))
           .toMatchObject({ model: { providerID: 'example', modelID: 'selected' } });
       } else {
+        expect(readJsonRequestBody(sessionCreate)).toMatchObject({ location: { directory } });
         const modelIndex = writes.findIndex(request => request.pathAndQuery.includes('/model'));
         const promptIndex = writes.findIndex(request => request.pathAndQuery.includes('/prompt'));
         expect(modelIndex).toBeGreaterThanOrEqual(0);
@@ -282,7 +287,7 @@ describe('OpenCode semantic event custody while catalog projection awaits', () =
 
 describe('native V2 terminal transcript through the server runtime', () => {
   it('projects settled native turns once and diagnoses failed history reads without stopping the listener', async () => {
-    const directory = '/repo';
+    const directory = '/tmp/notes ';
     const nativeSessionId = 'ses_native_transcript';
     let eventResponse: ServerResponse | null = null;
     let messages: unknown[] = [];
@@ -364,8 +369,8 @@ describe('native V2 terminal transcript through the server runtime', () => {
     const events: AgentSessionRuntimeEvent[] = [];
     runtime.watch((event) => events.push(event));
     const transcript = () => events.filter((event) => event.kind === 'transcript-message-committed');
-    const emit = (type: string, sessionID = nativeSessionId): void => {
-      eventResponse?.write(`data: ${JSON.stringify({ type, location: { directory }, data: { sessionID } })}\n\n`);
+    const emit = (type: string, sessionID = nativeSessionId, eventDirectory = directory): void => {
+      eventResponse?.write(`data: ${JSON.stringify({ type, location: { directory: eventDirectory }, data: { sessionID } })}\n\n`);
     };
     const disconnectEvents = (): void => { eventResponse?.end(); };
     try {
@@ -382,6 +387,7 @@ describe('native V2 terminal transcript through the server runtime', () => {
       ];
       const initialReads = messageReads;
       emit('session.execution.succeeded', 'ses_other');
+      emit('session.execution.succeeded', nativeSessionId, directory.trimEnd());
       emit('session.execution.started');
       emit('session.execution.succeeded');
       await expect.poll(transcript).toEqual([
@@ -659,12 +665,12 @@ describe('createOpenCodeServerClient', () => {
       status: 200,
       statusText: 'OK',
       headers: {
-        'content-type': input.pathAndQuery === '/provider'
+        'content-type': !input.pathAndQuery.startsWith('/event?')
           ? 'application/json'
           : 'text/event-stream',
       },
-      body: input.pathAndQuery === '/provider'
-        ? new Response(JSON.stringify({ all: [], connected: [] })).body
+      body: !input.pathAndQuery.startsWith('/event?')
+        ? new Response(JSON.stringify({ providers: [{ id: 'local', models: { example: { id: 'example' } } }] })).body
         : new ReadableStream<Uint8Array>({
         start(streamController) {
           streamController.enqueue(encoder.encode(
@@ -687,14 +693,14 @@ describe('createOpenCodeServerClient', () => {
       dialect: 'v1',
     });
 
-    await client.providersList();
+    expect(await client.providersList()).toEqual([expect.objectContaining({ id: 'local' })]);
     await client.subscribeGlobalEvents({
       signal: controller.signal,
       onEvent: () => controller.abort(),
     });
 
     expect(request.mock.calls.map(([input]) => input.pathAndQuery)).toEqual([
-      '/provider',
+      '/config/providers?directory=%2Ftmp%2Fopencode-project',
       '/event?directory=%2Ftmp%2Fopencode-project',
     ]);
     expect(request.mock.calls[0]?.[0].headers).not.toHaveProperty('authorization');
@@ -2025,7 +2031,7 @@ describe('createOpenCodeServerClient (OpenCode V2 beta dialect)', () => {
     await expect(client.questionList()).resolves.toEqual([{
       id: 'form_1',
       sessionID: 'ses-1',
-      questions: [{ question: 'Ship it?', header: 'Ship', options: [{ label: 'Yes' }], multiple: false, formTitle: 'Release' }],
+      questions: [{ question: 'Ship it?', header: 'Ship', options: [{ label: 'Yes' }], multiple: false, allowCustom: false, formTitle: 'Release' }],
     }]);
     await client.questionReply({ sessionId: 'ses-1', requestId: 'form_1', answers: [['Yes']] });
     await client.questionReject({ sessionId: 'ses-1', requestId: 'form_1' });

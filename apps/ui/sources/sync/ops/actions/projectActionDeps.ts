@@ -63,6 +63,9 @@ export function createUiProjectAction(account?: LazyActionAccountContext): NonNu
                 if (!retained || retained.scope.accountId !== account.accountId || !source) {
                     return { ok: false, errorCode: 'project_setup_review_unavailable', error: 'project_setup_review_unavailable' };
                 }
+                if (retained.state === 'failed' && retained.error) {
+                    return { ok: false, errorCode: retained.error.errorCode, error: retained.error.error };
+                }
                 const decision = await rememberAdmittedProjectSetupConsent({ scope: { serverId: account.serverId, accountId: account.accountId },
                     workspace: source, reviewedEffectDigest: request.data.expectedEffectDigest!,
                     operation: { serverId: account.serverId, snapshot: retained }, signal: context.signal,

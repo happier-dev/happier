@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import axios from 'axios';
 import { QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountListResponseV4Schema, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
 import { ApiClient } from '@/api/api';
-import { ConnectedServiceSpawnResumeUnreachableError, resolveConnectedServiceAuthForSpawn } from '../resolveConnectedServiceAuthForSpawn';
+import { admitConnectedServiceAuthForSpawn, ConnectedServiceSpawnResumeUnreachableError, resolveConnectedServiceAuthForSpawn, serializeAdmittedConnectedServiceSelections } from '../resolveConnectedServiceAuthForSpawn';
 import { createDaemonControlApp } from '@/daemon/controlServer';
 import { deriveConnectedServiceRunMaterializeToken, isValidConnectedServiceRunMaterializeToken } from './capabilityToken';
 
@@ -34,14 +34,21 @@ import { createAdoptedExecutionRunRootCleanup } from './createAdoptedExecutionRu
 import { createExecutionRunConnectedServicesRunnerIdentityCapture } from './runnerIdentity';
 import { configuration } from '@/configuration';
 import type { TrackedSession } from '@/daemon/types';
-import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import {
+    clearExecutionRunConnectedServicesCleanupReceipt,
+    listExecutionRunMarkersForRehydration,
+    reconcileRetainedExecutionRunRecords,
+    retainExecutionRunState,
+    writeExecutionRunMarker,
+} from '@/daemon/executionRunRegistry';
+import { rehydrateLiveExecutionRunTargets } from './rehydrateExecutionRunTargets';
 import { mintSessionTrackingKey, type TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
 import { resolveConnectedServiceMaterializedRootDir } from '../materialize/resolveConnectedServiceMaterializedRootDir';
 import { logger } from '@/ui/logger';
 import { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
 import { createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator } from '../runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator';
-import { resolveConnectedServiceAuthForLaunch } from '../resolveConnectedServiceAuthForLaunch';
-import { CONNECTED_SERVICE_RUN_BROUGHT_AGENTS_PATH, ConnectedServiceRunMaterializationFailureResponseSchema, ConnectedServiceRunRejectedStartResultSchema } from './materializeContract';
+import { createConnectedServiceLaunchAuthGroupSwitch } from '../resolveConnectedServiceAuthForLaunch';
+import { CONNECTED_SERVICE_RUN_BROUGHT_AGENTS_PATH, ConnectedServiceRunMaterializationFailureResponseSchema } from './materializeContract';
 import { RunOwnAgentV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedStartAgentV1';
 import { keepSignInsForSessionRuns } from '../sessionGrants/lentConnectedAccounts';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
@@ -281,6 +288,57 @@ describe('createExecutionRunConnectedServicesBridge', () => {
         }));
         if (second.ok) await h.bridge.release({ runId: MATERIALIZE_INPUT.runId, runnerPid: MATERIALIZE_INPUT.runnerPid, activationId: second.activationId });
     });
+    it('reclaims a disposable Run home after its host exits', async () => {
+        const home = await mkdtemp(join(tmpdir(), 'happier-run-host-exit-'));
+        const originalHome = Object.getOwnPropertyDescriptor(configuration, 'happyHomeDir')!;
+        Object.defineProperty(configuration, 'happyHomeDir', { ...originalHome, value: home });
+        try {
+            const { runId, agentId } = MATERIALIZE_INPUT;
+            const base = join(home, 'materialized');
+            const root = resolveConnectedServiceMaterializedRootDir({ baseDir: base, agentId, materializationKey: runId });
+            await mkdir(root, { recursive: true });
+            const state = {
+                runId, callId: 'call', sidechainId: 'side', sessionId: null, depth: 0, intent: 'delegate',
+                backendTarget: { kind: 'builtInAgent', agentId }, backendId: agentId, instructions: 'Delegate',
+                permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+                status: 'running', startedAtMs: 1,
+            } as const;
+            const receipt = { v: 1 as const, activationId: randomUUID(), runKey: runId, agentId };
+            const { bridge } = createBridge({
+                resolveRunMaterializedRoot: () => root,
+                createAdoptedRootCleanup: input => createAdoptedExecutionRunRootCleanup({
+                    ...input, materializationKey: input.runKey, materializationBaseDir: base,
+                    removeRoot: path => rm(path, { recursive: true }),
+                }),
+            });
+            await retainExecutionRunState(state);
+            await writeExecutionRunMarker({
+                runId, pid: process.pid, happySessionId: state.sessionId, callId: state.callId,
+                sidechainId: state.sidechainId, intent: state.intent,
+                backendTarget: { kind: 'backend', backendId: state.backendId },
+                status: state.status, startedAtMs: state.startedAtMs, updatedAtMs: 2,
+                executionRunConnectedServicesCleanupReceiptV1: receipt,
+            });
+
+            await reconcileRetainedExecutionRunRecords({ nowMs: 3, isPidAlive: () => false });
+            await rehydrateLiveExecutionRunTargets({
+                markers: listExecutionRunMarkersForRehydration,
+                proveRunnerLive: () => false,
+                adopt: bridge.adoptLiveMaterialization,
+                cleanupTerminal: bridge.cleanupTerminalMaterialization,
+                clearTerminalCleanupReceipt: clearExecutionRunConnectedServicesCleanupReceipt,
+            });
+
+            await expect(stat(root)).rejects.toMatchObject({ code: 'ENOENT' });
+            const [marker] = await listExecutionRunMarkersForRehydration();
+            expect(marker).toMatchObject({ runId, status: 'failed' });
+            expect(marker).not.toHaveProperty('executionRunConnectedServicesCleanupReceiptV1');
+        } finally {
+            Object.defineProperty(configuration, 'happyHomeDir', originalHome);
+            await rm(home, { recursive: true, force: true });
+        }
+    });
+
     it.each([true, false])('reports a real terminal root-removal failure at warn and retains cleanup (runner current: %s)', async (runnerCurrent) => {
         const base = await mkdtemp(join(tmpdir(), 'happier-run-cleanup-'));
         const root = resolveConnectedServiceMaterializedRootDir({
@@ -683,9 +741,14 @@ describe('createExecutionRunConnectedServicesBridge', () => {
         expect(registerRunTargets).not.toHaveBeenCalled();
     });
 
-    it('preserves quota refusal evidence in the materialized Run', async () => {
-        const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' } as const;
-        const serviceId = 'happier.agent.codex/openai-codex';
+    it.each([
+        { agentId: 'claude', localId: 'claude-subscription' },
+        { agentId: 'codex', localId: 'openai-codex' },
+    ])('opens and reopens a $agentId Run while the pool reports exhausted', async ({ agentId, localId }) => {
+        const service = { pluginId: `happier.agent.${agentId}`, localId };
+        const serviceId = `${service.pluginId}/${localId}`;
+        let stillLimited = false;
+        let signedOut = false;
         const credentials = { token: 'fixture-home-token', encryption: null };
         const api = await ApiClient.create(credentials);
         const group = QualifiedConnectedAccountGroupV4Schema.parse({
@@ -708,8 +771,12 @@ describe('createExecutionRunConnectedServicesBridge', () => {
         // spawn resolution and materializer failure projection stay real.
         const home = vi.spyOn(axios, 'get').mockImplementation(async url => {
             const path = new URL(String(url)).pathname;
-            if (path === '/v4/connect/qualified/group') return { status: 200, data: { group } };
-            if (path === '/v4/connect/qualified/accounts') return { status: 200, data: accounts };
+            if (path === '/v4/connect/qualified/group') return { status: 200, data: {
+                group: stillLimited ? group : { ...group, members: group.members.map(member => ({ ...member, state: {} })) },
+            } };
+            if (path === '/v4/connect/qualified/accounts') return { status: 200, data: signedOut
+                ? { ...accounts, accounts: accounts.accounts.map(account => ({ ...account, status: 'needs_reauth' })) }
+                : accounts };
             throw new Error(`Unexpected Home read: ${path}`);
         });
         const unexpected = async (): Promise<never> => { throw new Error('Quota refusal must precede credential materialization'); };
@@ -720,37 +787,85 @@ describe('createExecutionRunConnectedServicesBridge', () => {
             projectTargetAccounts: unexpected, assertTargetAccountMaterializable: unexpected,
         });
         const registry = new ConnectedServiceRuntimeRegistry();
-        const { bridge } = createBridge({
+        const connectedServices = { v: 2, bindingsByServiceId: {
+            [serviceId]: { source: 'connected', selection: 'group', groupId: 'pool' },
+        } } as const;
+        const deps: Parameters<typeof createBridge>[0] = {
             acquireAgentPurposeContributions: async () => ({
-                contributions: REQUEST_AUTH_CONTRIBUTIONS,
+                contributions: getResolvedContributionRegistry(),
                 isCurrent: () => true, release: async () => undefined,
             }),
             purposeBindingOwner: { activatePurposeBindings: async input => ({ lease: await purposes.activatePurposeBindings(input) }) },
             requestAuthRegistry: createConnectedAccountRequestAuthSubjectRegistry(),
             registerRunTargets: input => { registry.registerRunTarget({ ...input, pid: input.runnerPid }); },
             unregisterRunTargets: runKey => { registry.unregisterRunKey(runKey); },
-            resolveAuthForSpawn: input => resolveConnectedServiceAuthForLaunch({ ...input, api, credentials,
-                activateQualifiedPurposeBindings: snapshot => input.activateQualifiedPurposeBindings(snapshot),
-                activeServerDir: '/unused-home', baseDir: '/unused-materialization', nowMs: () => 1_000,
-            }, async selection => createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator({
-                token: credentials.token, nowMs: () => 1_000,
-                applyGeneration: selection.applyGeneration,
-            })),
-        });
+            resolveAuthForSpawn: async input => {
+                const admitted = await admitConnectedServiceAuthForSpawn({ ...input, api, credentials, nowMs: () => 1_000,
+                    authGroupSwitchCoordinator: createConnectedServiceLaunchAuthGroupSwitch(
+                        async selection => createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator({
+                            token: credentials.token, nowMs: () => 1_000, applyGeneration: selection.applyGeneration,
+                        }),
+                    ),
+                });
+                const selection = admitted?.groupSelections.get(serviceId);
+                if (!admitted || !selection) throw new Error('Expected pool admission before writing the login');
+                return { env: { FIXTURE_LOGIN: selection.activeProfileId,
+                    [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: serializeAdmittedConnectedServiceSelections(admitted) ?? '[]' },
+                    cleanupOnFailure: null, cleanupOnExit: vi.fn(), connectedServicesBindings: connectedServices,
+                    qualifiedPurposeBindingSnapshot: admitted.qualifiedPurposeBindingSnapshot };
+            },
+        };
+        const { bridge } = createBridge(deps);
         const runId = `quota-refusal-${randomUUID()}`;
+        const request = { ...MATERIALIZE_INPUT, agentId, runId, connectedServices };
+        const localRunHome = await mkdtemp(join(tmpdir(), 'happier-reopen-limited-run-'));
+        const originalHome = Object.getOwnPropertyDescriptor(configuration, 'happyHomeDir')!;
+        Object.defineProperty(configuration, 'happyHomeDir', { ...originalHome, value: localRunHome });
         try {
-            const result = await bridge.materialize({ ...MATERIALIZE_INPUT, runId, activationId: randomUUID(),
-                connectedServices: { v: 2, bindingsByServiceId: {
-                    [serviceId]: { source: 'connected', selection: 'group', groupId: 'pool' },
-                } },
+            const opened = await bridge.materialize({ ...request, activationId: randomUUID() });
+            if (!opened.ok) throw new Error(JSON.stringify(opened));
+            expect(opened.env).toMatchObject({ FIXTURE_LOGIN: 'first' });
+
+            stillLimited = true;
+            const freshRunId = randomUUID();
+            const retainedState = {
+                callId: 'call', sidechainId: 'side', sessionId: 'session-1', depth: 0, intent: 'delegate',
+                backendTarget: { kind: 'builtInAgent', agentId }, backendId: agentId, instructions: 'Delegate',
+                permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
+                status: 'running', startedAtMs: 1,
+            } as const;
+            await retainExecutionRunState({ ...retainedState, runId: freshRunId });
+            // Like a Session, a new Run opens on the current account, meets its limit there and waits for the reset.
+            const fresh = await bridge.materialize({ ...request, runId: freshRunId, activationId: randomUUID() });
+            expect(fresh).toMatchObject({ ok: true, env: { FIXTURE_LOGIN: 'first' } });
+            if (!fresh.ok) throw new Error(fresh.errorMessage);
+            await bridge.release({ runId: freshRunId, runnerPid: request.runnerPid, activationId: fresh.activationId });
+
+            const reopened = await bridge.materialize({ ...request, activationId: randomUUID(),
+                recovery: { activationId: opened.activationId, nativeResumeId: 'native-checkpoint' },
             });
-            expect(result).toMatchObject({ ok: false, errorCode: 'no_eligible_member',
-                failureCause: { code: 'usage_limit', phase: 'client_start', failureReason: 'usage_limit' } });
-            expect(ConnectedServiceRunMaterializationFailureResponseSchema.parse(result)).toEqual(result);
-            expect(ConnectedServiceRunRejectedStartResultSchema.parse(result)).toEqual(result);
+            expect(reopened).toMatchObject({ ok: true, env: { FIXTURE_LOGIN: 'first' } });
+            if (!reopened.ok) throw new Error(reopened.errorMessage);
+            await bridge.release({ runId, runnerPid: request.runnerPid, activationId: reopened.activationId });
+            await retainExecutionRunState({ ...retainedState, runId, resumeHandle: {
+                kind: 'provider_session.v1', backendTarget: { kind: 'backend', backendId: retainedState.backendId },
+                providerSessionId: 'native-checkpoint',
+            } });
+            const replacement = createBridge(deps).bridge;
+            const resumed = await replacement.materialize({ ...request, activationId: randomUUID() });
+            expect(resumed).toMatchObject({ ok: true, env: { FIXTURE_LOGIN: 'first' } });
+            if (!resumed.ok) throw new Error(resumed.errorMessage);
+
+            signedOut = true;
+            const refused = await replacement.materialize({ ...request, activationId: randomUUID(),
+                recovery: { activationId: resumed.activationId, nativeResumeId: 'native-checkpoint' },
+            });
+            expect(refused).toMatchObject({ ok: false });
             expect(registry.getRunTargetByRunKey(runId)).toBeNull();
         } finally {
             home.mockRestore();
+            Object.defineProperty(configuration, 'happyHomeDir', originalHome);
+            await rm(localRunHome, { recursive: true, force: true });
         }
     });
 
@@ -933,10 +1048,14 @@ describe('createExecutionRunConnectedServicesBridge', () => {
     });
 
     it.each([
-        { asks: 'their Session', sessionId: 'guest-session', definitionId: 'mine', gets: true },
-        { asks: 'their Session for another Agent', sessionId: 'guest-session', definitionId: 'other', gets: false },
-        { asks: 'the Session of somebody else in the same process', sessionId: 'owner-session', definitionId: 'mine', gets: false },
-    ])("hands the own Agent a guest's device sent, with its key, to a Run of $asks: $gets", async ({ sessionId, definitionId, gets }) => {
+        { asks: 'their Session with a later loan', sessionId: 'guest-session', definitionId: 'mine', source: 'loan', gets: true },
+        { asks: 'their Session for another Agent', sessionId: 'guest-session', definitionId: 'other', source: 'loan', gets: false },
+        { asks: 'the Session of somebody else in the same process', sessionId: 'owner-session', definitionId: 'mine', source: 'loan', gets: false },
+        { asks: 'their Session with the Agent sent at birth', sessionId: 'guest-session', definitionId: 'mine', source: 'birth', gets: true },
+        { asks: 'their Session after editing and lending the same Agent', sessionId: 'guest-session', definitionId: 'mine', source: 'both', gets: true },
+        { asks: 'their Session for an Agent absent at birth', sessionId: 'guest-session', definitionId: 'other', source: 'birth', gets: false },
+        { asks: "the same Session as the computer's owner", sessionId: 'guest-session', definitionId: 'mine', source: 'birth', requester: 'owner', gets: false },
+    ])("hands the own Agent a guest's device sent to a Run of $asks: $gets", async ({ sessionId, definitionId, source, requester, gets }) => {
         const home = await mkdtemp(join(tmpdir(), 'happier-run-own-agent-'));
         const originalHome = Object.getOwnPropertyDescriptor(configuration, 'happyHomeDir')!;
         Object.defineProperty(configuration, 'happyHomeDir', { ...originalHome, value: home });
@@ -947,9 +1066,18 @@ describe('createExecutionRunConnectedServicesBridge', () => {
                 happySessionId: `${accountId}-session`, requesterWorkAttributionV1: { serverId: 'home', accountId, machineId: 'machine', installationId: 'installation' } }));
             const mine = RunOwnAgentV1Schema.parse({ definition: { id: 'mine', name: 'mine', title: 'Mine', launch: { kind: 'command', command: '/guest/mine' },
                 env: {}, createdAt: 1, updatedAt: 1 }, secretEnvironment: { KEY: 'mine-key' } });
-            // The start names the Session it is for.
-            for (const tracked of [guest!, owner!]) keepSignInsForSessionRuns(tracked, 'guest', { accounts: [], ownAgents: [mine] });
+            const atBirth = { definition: { ...mine.definition, launch: { kind: 'command' as const, command: '/guest/original', args: [] } } };
+            if (source !== 'loan') {
+                guest!.scopedSessionRequester = {
+                    attribution: guest!.requesterWorkAttributionV1!, homeServerIdentityId: 'home',
+                    startValues: { agent: atBirth.definition },
+                };
+            }
+            if (source !== 'birth') {
+                for (const tracked of [guest!, owner!]) keepSignInsForSessionRuns(tracked, 'guest', { accounts: [], ownAgents: [mine] });
+            }
             await retainExecutionRunState({ runId: 'run_abc', callId: 'call', sidechainId: 'side', sessionId, depth: 0, intent: 'delegate',
+                ...(requester ? { requesterWorkAttributionV1: { ...guest!.requesterWorkAttributionV1!, accountId: requester } } : {}),
                 backendTarget: { kind: 'configuredAcpBackend', backendId: 'mine' }, backendId: 'mine', instructions: 'Inspect', permissionMode: 'read_only',
                 retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', status: 'running', startedAtMs: 1 });
             const { bridge } = createBridge({ captureRunnerIdentity: createExecutionRunConnectedServicesRunnerIdentityCapture({
@@ -965,7 +1093,7 @@ describe('createExecutionRunConnectedServicesBridge', () => {
                     headers: { 'x-happier-daemon-token': token }, payload: { runId: 'run_abc', runnerPid, definitionId } });
                 expect((await ask('another-token')).statusCode).toBe(401);
                 expect((await ask(deriveConnectedServiceRunMaterializeToken('master-token'))).json())
-                    .toEqual({ brought: gets ? { accountId: 'guest', agents: [mine] } : null });
+                    .toEqual({ brought: gets ? { accountId: 'guest', agents: [source === 'loan' ? mine : atBirth] } : null });
                 // Not finding this Run's process is another answer than holding no Agent for it.
                 expect((await app.inject({ method: 'POST', url: CONNECTED_SERVICE_RUN_BROUGHT_AGENTS_PATH, headers: { 'x-happier-daemon-token': deriveConnectedServiceRunMaterializeToken('master-token') },
                     payload: { runId: 'run_abc', runnerPid: runnerPid + 1, definitionId } })).json()).toMatchObject({ ok: false, errorCode: 'connected_service_run_materialization_blocked' });
@@ -1003,11 +1131,14 @@ describe('createExecutionRunConnectedServicesBridge', () => {
 
     it('opens the guest Run home while its Session host publishes retained checkpoints', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-guest-run-checkpoint-'));
+        const workspace = join(directory, process.platform === 'win32' ? 'notes' : 'notes ');
+        let requesterWorkspace: string | undefined;
         const originalKey = Object.getOwnPropertyDescriptor(configuration, 'deviceLocalSecretKeyFile')!;
         const originalHome = Object.getOwnPropertyDescriptor(configuration, 'happyHomeDir')!;
         Object.defineProperty(configuration, 'happyHomeDir', { ...originalHome, value: directory });
         Object.defineProperty(configuration, 'deviceLocalSecretKeyFile', { ...originalKey, value: join(directory, 'key.json') });
         try {
+            await mkdir(workspace);
             const runnerPid = MATERIALIZE_INPUT.runnerPid;
             const requesterWorkAttributionV1 = { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'installation' };
             const guest: TrackedSession = {
@@ -1044,8 +1175,12 @@ describe('createExecutionRunConnectedServicesBridge', () => {
                     machineId: 'machine', serverId: 'home', externalActionAccountId: 'owner',
                     trackedSessionsByKey: new Map([[guest.trackingKey, guest]]), getApiMachineForSessions: () => null, isCurrent: () => true,
                 }),
-                prepareRequesterHome: async () => ({ env: { CLAUDE_CONFIG_DIR: '/guest-home' },
-                    cleanupOnFailure: null, cleanupOnExit: null, targetMaterializedRoot: '/guest-home' }),
+                prepareRequesterHome: async ({ sessionDirectory }) => {
+                    requesterWorkspace = sessionDirectory;
+                    await stat(sessionDirectory);
+                    return { env: { CLAUDE_CONFIG_DIR: '/guest-home' },
+                        cleanupOnFailure: null, cleanupOnExit: null, targetMaterializedRoot: '/guest-home' };
+                },
             });
             const app = createDaemonControlApp({
                 getChildren: () => [], machineId: 'machine', stopSession: async () => ({ status: 'not_found' }),
@@ -1057,9 +1192,10 @@ describe('createExecutionRunConnectedServicesBridge', () => {
             try {
                 const response = await app.inject({ method: 'POST', url: '/connected-service-run/materialize',
                     headers: { 'x-happier-daemon-token': deriveConnectedServiceRunMaterializeToken('master-token') },
-                    payload: { ...MATERIALIZE_INPUT, agentId: 'claude', cwd: directory, activationId: randomUUID(),
+                    payload: { ...MATERIALIZE_INPUT, agentId: 'claude', cwd: workspace, activationId: randomUUID(),
                         requesterHome: true, connectedServices: { v: 2, bindingsByServiceId: {} } } });
                 expect(published).toEqual([nextCheckpoint, laterCheckpoint]);
+                expect(requesterWorkspace).toBe(workspace);
                 expect(response.json(), response.body).toMatchObject({ ok: true, result: { env: { CLAUDE_CONFIG_DIR: '/guest-home' } } });
             } finally { await app.close(); }
         } finally {

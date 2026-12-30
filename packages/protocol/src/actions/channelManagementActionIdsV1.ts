@@ -1,5 +1,6 @@
 /** Canonical Channels plugin identity for its own qualified contribution refs. */
 export const CONVERSATION_CORE_PLUGIN_ID_V1 = 'happier.channels';
+export const CHANNEL_DELIVERIES_COLLECTION_ID = 'channel-deliveries';
 export const CHANNEL_STATE_COLLECTION_ID = 'channel-state';
 
 /** Stable present-user/core management Action ids. */

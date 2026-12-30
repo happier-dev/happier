@@ -12,8 +12,8 @@ import {
     type ExactAllowedReadFile,
 } from '@/rpc/handlers/fileSystem/accessPolicy/exactAllowedReadFile';
 
-import type { DownloadTransferSource } from '@happier-dev/transfers/node';
-import { buildZipArchive } from '../download/buildZipArchive';
+import { writeFileHandleFully, type DownloadTransferSource } from '@happier-dev/transfers/node';
+import { buildZipArchive, ZipArchiveLimitError } from '../download/buildZipArchive';
 import { createDownloadTransferTempPath } from '../download/createDownloadTransferTempPath';
 import { currentWorkspaceSource, type WorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
@@ -27,7 +27,7 @@ export type WorkspaceFileDownloadSource = DownloadTransferSource;
 
 type WorkspaceFileDownloadSourceResult =
     | Readonly<{ success: true; source: WorkspaceFileDownloadSource }>
-    | Readonly<{ success: false; error: string; errorCode?: 'not_found' }>;
+    | Readonly<{ success: false; error: string; errorCode?: 'not_found' | 'download_too_large' }>;
 
 async function stageWorkspaceFileForDownload(workspace: WorkspaceSource, path: string): Promise<string> {
     const stagedPath = createDownloadTransferTempPath();
@@ -38,7 +38,7 @@ async function stageWorkspaceFileForDownload(workspace: WorkspaceSource, path: s
         for (let position = 0; ;) {
             const { bytesRead } = await input.read(chunk, 0, chunk.length, position);
             if (bytesRead === 0) break;
-            await output.write(chunk.subarray(0, bytesRead));
+            await writeFileHandleFully({ fileHandle: output, buffer: chunk.subarray(0, bytesRead), position });
             position += bytesRead;
         }
         return stagedPath;
@@ -108,10 +108,10 @@ export async function resolveWorkspaceFileDownloadSource(input: Readonly<{
             return { success: false, error: 'Download is only supported for files' };
         }
         if (isServerRoutedTransferOverSizeLimit(sourceStats.size, input.sessionRpcTransferMaxBytes ?? null)) {
-            return { success: false, error: SERVER_ROUTED_FILE_TRANSFER_SIZE_LIMIT_ERROR };
+            return { success: false, error: SERVER_ROUTED_FILE_TRANSFER_SIZE_LIMIT_ERROR, errorCode: 'download_too_large' };
         }
         if (sourceStats.size > configuration.filesDownloadMaxFileBytes) {
-            return { success: false, error: 'File exceeds download size limit' };
+            return { success: false, error: 'File exceeds download size limit', errorCode: 'download_too_large' };
         }
 
         if (workspace.kind !== 'local') {
@@ -160,11 +160,11 @@ export async function resolveWorkspaceFileDownloadSource(input: Readonly<{
         const zipStats = await stat(zipPath);
         if (isServerRoutedTransferOverSizeLimit(zipStats.size, input.sessionRpcTransferMaxBytes ?? null)) {
             await rm(zipPath, { force: true });
-            return { success: false, error: SERVER_ROUTED_FILE_TRANSFER_SIZE_LIMIT_ERROR };
+            return { success: false, error: SERVER_ROUTED_FILE_TRANSFER_SIZE_LIMIT_ERROR, errorCode: 'download_too_large' };
         }
         if (zipStats.size > configuration.filesDownloadMaxFileBytes) {
             await rm(zipPath, { force: true });
-            return { success: false, error: 'Zip exceeds download size limit' };
+            return { success: false, error: 'Zip exceeds download size limit', errorCode: 'download_too_large' };
         }
 
         return {
@@ -178,7 +178,10 @@ export async function resolveWorkspaceFileDownloadSource(input: Readonly<{
         };
     } catch (error) {
         await rm(zipPath, { force: true }).catch(() => undefined);
-        if (error instanceof WorkspaceTreeCopyLimitError) return { success: false, error: 'Folder exceeds download size limit' };
+        if (error instanceof WorkspaceTreeCopyLimitError) {
+            return { success: false, error: 'Folder exceeds download size limit', errorCode: 'download_too_large' };
+        }
+        if (error instanceof ZipArchiveLimitError) return { success: false, error: error.message, errorCode: 'download_too_large' };
         throw error;
     } finally {
         if (stagingRoot) await rm(stagingRoot, { recursive: true, force: true }).catch(() => undefined);

@@ -96,10 +96,12 @@ describe('personal desktop composed route and private process', () => {
       });
       return child;
     });
+    let captureRefusal: string | undefined;
     native.call.mockImplementation(async ({ name }, transport: { parameters: { env: Record<string, string> } }) => {
       if (name === 'clipboard_read') return { structuredContent: { supported: true, types: ['text/plain'], text: `Clipboard ${transport.parameters.env.DISPLAY}` } };
       if (name === 'clipboard_write') return { structuredContent: { supported: true, written_type: 'text' } };
-      if (name === 'get_window_state') return captureResult();
+      if (name === 'get_window_state') return captureRefusal
+        ? { isError: true, structuredContent: { code: captureRefusal, detail: 'native detail' } } : captureResult();
       if (name === 'list_windows') return { structuredContent: { windows: [
         { pid: 42, window_id: 123, title: `Private editor ${transport.parameters.env.DISPLAY}` },
       ] } };
@@ -172,10 +174,42 @@ describe('personal desktop composed route and private process', () => {
       const machineSource = registry.list().find(entry => entry.computer?.sourceIdentity.kind === 'machine-person');
       expect(machineSource?.computer?.sourceIdentity).toEqual({ kind: 'machine-person', personId: 'alice' });
       if (!machineSource) throw new Error('Expected Machine-person source');
+      const live = { ...requester('alice'), signal: new AbortController().signal };
+      const queried = { status: 'queried', target: { displayId: ':80' } };
+      expect(await routes.dispatch('computer.query', { machineId: 'machine', sourceId: machineSource.sourceId }, live)).toMatchObject(queried);
+      expect(await routes.dispatch('computer.targets.list', { machineId: 'machine' }, live))
+        .toMatchObject({ targets: [{ target: { displayId: ':80' } }] });
+      expect(await routes.dispatch('computer.query', { machineId: 'machine', sourceId: machineSource.sourceId }, live)).toMatchObject(queried);
       const machineRequest = { sourceId: machineSource.sourceId, streamFamily: machineSource.streamFamily };
       expect(await routes.admitSourceViewing(machineRequest, requester('alice'))).toMatchObject({ ok: true });
       expect(await routes.admitSourceViewing(machineRequest, requester('bob')))
         .toEqual({ ok: false, reasonCode: 'capture_source_denied' });
+      for (const [nativeCode, reasonCode] of [
+        ['target_not_found', 'target_not_found'],
+        ['unspecified_native_error', 'capture_source_unavailable'],
+      ]) {
+        const streamId = `private-view-${nativeCode}`;
+        let settleReceipt!: (value: string | undefined) => void;
+        const terminal = new Promise<string | undefined>(resolve => { settleReceipt = resolve; });
+        const viewer = await machineSource.adapter.start({ streamId, streamFamily: machineSource.streamFamily,
+          sourceMachineId: 'machine', targetMachineId: 'machine', caps: {},
+          startRequest: { v: 1, streamId, streamFamily: machineSource.streamFamily, sourceId: machineSource.sourceId,
+            codecId: 'image.frame.v1', routeKind: 'loopback_direct', sourceMachineId: 'machine', targetMachineId: 'machine' },
+          startedAtMs: 0, expiresAtMs: 60_000, nowMs: () => 0,
+          offerFrame: () => ({ ok: true }), applyControl: () => ({ ok: true }),
+          emitReceipt: receipt => { if (receipt.terminal) settleReceipt(receipt.reasonCode); },
+        });
+        if (!viewer.ok) throw new Error(viewer.reasonCode);
+        try {
+          captureRefusal = nativeCode;
+          viewer.session.applySidebandControl?.({ v: 1, streamId, sourceId: machineSource.sourceId,
+            eventId: 'next-frame', kind: 'request_keyframe' });
+          expect(await terminal).toBe(reasonCode);
+        } finally {
+          captureRefusal = undefined;
+          await viewer.session.stop();
+        }
+      }
       await routes.closeSession('alice-2');
       expect(machineSource.computer?.isClosed()).toBe(false);
       expect(await routes.dispatch('computer.control.status', { machineId: 'machine', sourceId: machineSource.sourceId },

@@ -15,6 +15,7 @@ import { requireJavaScriptRuntimeExecutable } from '@/packagedRuntime/js/require
 import { commitGuardedFileReplace } from '@/rpc/handlers/fileSystem/commitGuardedFileReplace';
 import { applyBackgroundChildPriority, prepareBackgroundSpawn } from '@/processes/backgroundProcessPriority';
 import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import { isBun } from '@/utils/runtime';
 
 import type { WorkspaceChildProcess, WorkspaceSource } from './workspaceSource';
@@ -193,7 +194,12 @@ export const localWorkspaceSource: WorkspaceSource = Object.freeze<WorkspaceSour
   },
   stat: (target: string) => stat(target),
   lstat: (target: string) => lstat(target),
-  readdir: (target: string) => readdir(target, { withFileTypes: true }),
+  async readdir(target, options) {
+    const entries = await readdir(target, { withFileTypes: true });
+    if (options?.fileStatConcurrency === undefined) return entries;
+    return await mapWithConcurrency(entries, options.fileStatConcurrency, async (entry) =>
+      entry.isFile() ? Object.assign(entry, { stats: await lstat(path.join(target, entry.name)) }) : entry);
+  },
   realpath: (target: string) => realpath(target),
   readlink: (target: string) => readlink(target),
   readFile: async (target: string) => {
@@ -201,7 +207,7 @@ export const localWorkspaceSource: WorkspaceSource = Object.freeze<WorkspaceSour
     try { return await readFile(handle); } finally { await handle.close(); }
   },
   open: (target: string, options?: Readonly<{ noFollow?: boolean }>) => openWorkspaceFile(target, options),
-  writeFile: (target: string, bytes: Uint8Array) => writeFile(target, bytes),
+  writeFile,
   mkdir: async (target: string, options?: Readonly<{ recursive?: boolean; mode?: number }>) => { await mkdir(target, options); },
   rmdir: target => rmdir(target),
   rename: (from: string, to: string) => rename(from, to),

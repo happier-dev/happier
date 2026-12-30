@@ -45,6 +45,11 @@ export function ManagedOneOffMachineFlowModal(
   return <ManagedOneOffMachineFlow {...props} />;
 }
 
+function configurationIdentity(selection: ManagedProvisionerSelection): string {
+  return JSON.stringify([selection.serverId, selection.provisioner,
+    selection.controller?.machineId, selection.controller?.installationId]);
+}
+
 /**
  * The one "New machine" flow body: its own modal for New Session, or presented in place by a host sheet (the handoff
  * sheet, which owns its own chrome). `onClose` leaves it (the modal closes, the host returns to its own body).
@@ -80,9 +85,11 @@ export function ManagedOneOffMachineFlow(
     props.onClose();
     props.onUse?.(draft, options);
   };
+  const workflowPreset = props.workflowPreset;
+  const fundedPreset = workflowPreset?.funding !== undefined;
   const [selected, setSelected] =
     React.useState<ManagedProvisionerSelection | null>(() =>
-      props.preset
+      fundedPreset ? { serverId: props.serverId, provisioner: '' } : props.preset
         ? {
             serverId: props.serverId,
             provisioner: buildQualifiedPluginContributionKey(
@@ -102,20 +109,19 @@ export function ManagedOneOffMachineFlow(
   const [startSelection, setStartSelection] = React.useState<ManagedProvisionerSelection | null>(selected);
   const choose = React.useCallback((next: ManagedProvisionerSelection) => {
     setSelected(next);
-    setStartSelection(current => current && current.serverId === next.serverId && current.provisioner === next.provisioner
-      && current.controller?.machineId === next.controller?.machineId ? current : next);
+    setStartSelection(current => current && configurationIdentity(current) === configurationIdentity(next) ? current : next);
   }, []);
   const footer = selected ? startFooter : whereFooter;
   // Back from step two returns to step one with the same kind chosen. The sheet draws it: the head's chevron on a
   // phone, the footer's quiet Back beside the primary on a wide sheet. A preset is one step, so it has none.
   const [chosen, setChosen] = React.useState<string | undefined>(undefined);
-  const back = React.useMemo(() => selected && !props.preset ? {
+  const back = React.useMemo(() => selected && !props.preset && !fundedPreset ? {
     onPress: () => { setChosen(selected.provisioner); setSelected(null); },
     testID: 'managed-config.continuation-cancel',
   } : !props.preset && props.onBack ? {
     onPress: props.onBack,
     testID: 'managed-selection.back-to-ways',
-  } : undefined, [selected, props.preset, props.onBack]);
+  } : undefined, [selected, props.preset, fundedPreset, props.onBack]);
   // Step two's question names the kind it starts ("Start a Vercel sandbox"); the configurator knows the kind. After a
   // refusal it names the failure and its subtitle what that left behind (lab o-fail).
   const [heading, setHeading] = React.useState<Readonly<{ title: string; subtitle?: string }> | null>(null);
@@ -126,7 +132,7 @@ export function ManagedOneOffMachineFlow(
   // Continued from Connect a machine, its "Which machine should join?" is step one of three.
   const leadingSteps = props.onBack ? 1 : 0;
   // A preset already says where: it is the flow's only step, so it has no dots and no Back.
-  const stepCount = props.preset ? 1 : leadingSteps + ONE_OFF_STEPS.length;
+  const stepCount = props.preset || fundedPreset ? 1 : leadingSteps + ONE_OFF_STEPS.length;
   const forSession = managedFlowIsForSession(props);
   React.useLayoutEffect(() => {
     if (!setChrome) return;
@@ -141,7 +147,7 @@ export function ManagedOneOffMachineFlow(
       subtitle:
         step === 'where'
           ? t(forSession ? 'managedOneOff.whereSubtitle' : 'managedOneOff.whereSubtitleMachine')
-          : heading?.subtitle ?? (props.startsSession
+          : heading?.subtitle ?? (workflowPreset ? t('cloudComputers.eachRunMakes') : props.creationScope === 'schedule' ? undefined : props.startsSession
             ? t('managedOneOff.startSubtitleSend')
             : t(forSession ? 'managedOneOff.startSubtitle' : 'managedOneOff.startSubtitleMachine')),
       dimensions: { size: 'md' },
@@ -160,7 +166,7 @@ export function ManagedOneOffMachineFlow(
       footer,
       ...(back ? { back } : {}),
     });
-  }, [setChrome, step, stepCount, leadingSteps, forSession, heading, props.startsSession, footer, back]);
+  }, [setChrome, step, stepCount, leadingSteps, forSession, heading, workflowPreset, props.creationScope, props.startsSession, footer, back]);
   const gutter = useFlowSheetGutterPx();
   // A kind only one of your machines can run, with none connected: the step offers Connect a machine. Inside Connect a
   // machine that is its first step; elsewhere the modal stack keeps this step for Back.
@@ -180,7 +186,7 @@ export function ManagedOneOffMachineFlow(
     // On the flow sheet's gutter, as step one; hidden (still mounted) while step one is back in view.
     <View style={[flow ? { paddingHorizontal: gutter } : undefined, selected ? undefined : HIDDEN]}>
       <ManagedMachineConfigurationView
-        key={`${startSelection.serverId}:${startSelection.provisioner}`}
+        key={configurationIdentity(startSelection)}
         serverId={startSelection.serverId}
         provisioner={startSelection.provisioner}
         initialController={startSelection.controller}
@@ -196,9 +202,19 @@ export function ManagedOneOffMachineFlow(
               initialArchiveEffect: props.initialConfiguration?.archiveEffect,
             }
           : {})}
-        onUse={props.onUse ? use : undefined}
+        {...(workflowPreset ? {
+          presetOnly: true,
+          initialName: workflowPreset.name,
+          workflowPreset: { ...workflowPreset, onSaved: (saved) => {
+            if (!binding?.isCurrent() || binding.accountId !== props.accountId) return;
+            props.onClose();
+            workflowPreset.onSaved(saved);
+          } },
+        } : {})}
+        onUse={!workflowPreset && props.onUse ? use : undefined}
         createOnUse={props.createOnUse}
         onCreated={props.onCreated}
+        onMachineOpened={props.onClose}
         startsSession={props.startsSession}
         {...(props.creationScope ? { creationScope: props.creationScope } : {})}
         allowPrewarm={props.allowPrewarm}

@@ -366,6 +366,32 @@ describe('scoped transport authority for non-focused Iroh Homes', () => {
         expect(releaseHomeTunnel).toHaveBeenCalledTimes(1);
     });
 
+    it('releases the Iroh lease returned after a Session Watch cancels discovery', async () => {
+        await prepareHome();
+        const controller = new AbortController();
+        const entered = createDeferred<void>();
+        const allocated = createDeferred<ReturnType<typeof nativeLease>>();
+        ensureHomeTunnel.mockImplementation(async () => { entered.resolve(); return await allocated.promise; });
+        const onIssued = vi.fn();
+        const request = sessionRpcWithServerScope({
+            sessionId: 'session-watch', serverId: HOME_B_ID, method: 'session.test', payload: {},
+            signal: controller.signal, onIssued,
+        }).catch((error: unknown) => error);
+        let outcome: unknown;
+        void request.then(value => { outcome = value; });
+        try {
+            await entered.promise;
+            controller.abort();
+            await vi.waitFor(() => expect(outcome).toMatchObject({ name: 'AbortError', code: 'SOCKET_RPC_ABORTED' }));
+        } finally {
+            allocated.resolve(nativeLease());
+            await request;
+            await vi.waitFor(() => expect(releaseHomeTunnel).toHaveBeenCalledTimes(1));
+        }
+        expect(ioSpy).not.toHaveBeenCalled();
+        expect(onIssued).not.toHaveBeenCalled();
+    });
+
     it('settles archive admission at its deadline while native Iroh acquisition is still pending', async () => {
         await prepareHome();
         let allocationEntered!: () => void;
@@ -411,6 +437,31 @@ describe('scoped transport authority for non-focused Iroh Homes', () => {
             .rejects.toBe(reason);
         expect(ensureHomeTunnel).not.toHaveBeenCalled();
         expect(httpRequests).toEqual([]);
+    });
+
+    it('releases the Iroh lease returned after the Machine RPC setup deadline', async () => {
+        await prepareHome();
+        const entered = createDeferred<void>();
+        const allocated = createDeferred<ReturnType<typeof nativeLease>>();
+        ensureHomeTunnel.mockImplementation(async () => { entered.resolve(); return await allocated.promise; });
+        const onIssued = vi.fn();
+        vi.useFakeTimers();
+        try {
+            const request = machineRpcWithServerScope({
+                serverId: HOME_B_ID, machineId: 'machine-1', method: 'machine.test', payload: {}, timeoutMs: 5_000, onIssued,
+            });
+            const rejection = expect(request).rejects.toMatchObject({ code: 'MACHINE_RPC_TIMEOUT', timeoutMs: 5_000 });
+            await entered.promise;
+            await vi.advanceTimersByTimeAsync(5_000);
+            await rejection;
+            allocated.resolve(nativeLease());
+            await vi.waitFor(() => expect(releaseHomeTunnel).toHaveBeenCalledTimes(1));
+            expect(ioSpy).not.toHaveBeenCalled();
+            expect(onIssued).not.toHaveBeenCalled();
+        } finally {
+            allocated.resolve(nativeLease());
+            vi.useRealTimers();
+        }
     });
 
     it('reports a late native carrier release failure after caller cancellation', async () => {

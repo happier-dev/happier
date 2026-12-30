@@ -184,16 +184,20 @@ describe('Action trigger catalog read presentation', () => {
         const fieldPicker = screen.findAll(node => typeof node.props.testID === 'string'
             && node.props.testID.startsWith('automation-event-filter-clause-') && node.props.testID.endsWith('-field-picker'))[0];
         await act(async () => fieldPicker!.props.onPress());
-        const field = screen.findAll(node => typeof node.props.testID === 'string'
-            && node.props.testID.endsWith('-field-option-/changedFiles'))[0];
-        await act(async () => field!.props.onPress());
-        const value = screen.findAll(node => typeof node.props.testID === 'string'
-            && node.props.testID.startsWith('automation-event-filter-clause-') && node.props.testID.endsWith('-value'))[0];
-        await act(async () => value!.props.onChangeText('true'));
+        const pressClause = async (suffix: string) => {
+            const control = screen.findAll(node => typeof node.props.testID === 'string'
+                && node.props.testID.startsWith('automation-event-filter-clause-') && node.props.testID.endsWith(suffix)
+                && typeof node.props.onPress === 'function')[0];
+            await act(async () => control!.props.onPress());
+        };
+        await pressClause('-field-option-/changedFiles');
+        await pressClause('-value:true');
         expect(changes.at(-1)).toMatchObject({ kind: 'turnEnds', filter: { v: 1, all: [
             { field: '/changedFiles', op: 'eq', value: true },
         ] } });
-        await act(async () => value!.props.onChangeText(''));
+        // A text field starts empty: the filter waits for its words.
+        await pressClause('-field-picker');
+        await pressClause('-field-option-/launchProfileId');
         expect(changes.at(-1)).toMatchObject({ filterInvalid: true });
         expect(changes.at(-1)).not.toHaveProperty('filter');
         // Restoring a Sentence snapshot replaces the draft rather than leaving stale filter controls.

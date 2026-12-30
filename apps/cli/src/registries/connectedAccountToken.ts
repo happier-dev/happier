@@ -70,15 +70,16 @@ export async function readRegistryConnectedAccountTokenV1(input: Readonly<{
   const lease = input.controller.tryAcquireRuntimeRegistry();
   if (!lease) return anonymous;
   try {
-    const features = await fetchServerFeaturesSnapshot({ serverUrl: operation.serverHttpBaseUrl,
-      token: operation.credentials.token, signal: input.signal });
     const api = createConnectedServiceCredentialApi(operation.credentials);
     const runtime = createRequesterConnectedAccountPurposeBindingRuntime({ operationContext: operation, accountId,
       serverId: deriveServerIdFromUrl(operation.serverHttpBaseUrl),
       reloadController: input.controller, signal: input.signal, isCurrent: operation.isCurrent,
       allowNativeAccountCredentials,
       getAccountEncryptionMode: options => runWithServerHttpBaseUrl(operation.serverHttpBaseUrl, () => api.getAccountEncryptionMode(options)),
-      resolveQualifiedConnectedAccountV4Support: () => resolveQualifiedConnectedAccountAtomicV4Negotiation(features) });
+      resolveQualifiedConnectedAccountV4Support: async () => resolveQualifiedConnectedAccountAtomicV4Negotiation(
+        await fetchServerFeaturesSnapshot({ serverUrl: operation.serverHttpBaseUrl,
+          token: operation.credentials.token, signal: input.signal }),
+      ) });
     await lease.registry.activateContributionsOnDemand((lease.registry.contributes.scmHostingProviders ?? []).flatMap(entry =>
       entry.pluginId ? [{ pluginId: entry.pluginId, family: 'scmHostingProviders' as const, localId: entry.definition.id }] : []));
     return await readRegistryHostingTokenV1({ ...input, allowNativeAccountCredentials, registry: { ...lease.registry,

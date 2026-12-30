@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 
-const credentialBoundary = vi.hoisted(() => ({ readStoredCredentials: vi.fn<() => Promise<StoredCredentials | null>>(async () => null) }));
+const credentialBoundary = vi.hoisted(() => ({ readStoredCredentials: vi.fn<typeof import('@/persistence').readStoredCredentials>(async () => null) }));
 const approvalTerminal = vi.hoisted(() => ({ promptInput: vi.fn(async (_message?: string, _options?: { signal?: AbortSignal }) => 'yes'), isInteractiveTerminal: vi.fn(() => false) }));
 vi.mock('@/terminal/prompts/promptInput', async importOriginal => ({
   ...await importOriginal<typeof import('@/terminal/prompts/promptInput')>(),
@@ -20,9 +20,12 @@ vi.mock('@/persistence', async (importOriginal) => ({
   readStoredCredentials: credentialBoundary.readStoredCredentials,
 }));
 import { handleActionsCommand, resolveActionDefinitionForCliCompletion } from './actions';
+import { resolveCommandCompletionCandidates } from '@/cli/commandRegistry';
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import { FeaturesResponseSchema, createBlockingApprovalCoordinator, createDeploymentApprovalScopeResolverV1, DeploymentEnvironmentGetResultV1Schema, type ApprovalRequest, type ActionExecutorDeps } from '@happier-dev/protocol';
-import type { StoredCredentials } from '@/persistence';
+import { withCliApiToken } from '@/auth/cliApiToken';
+import { writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { createHostApprovalOriginCurrentness } from '@/session/actions/approvals/hostOriginCurrentness';
@@ -726,6 +729,45 @@ describe('actions root command', () => {
     expect(process.exitCode).toBe(1);
   });
 
+  it.each(['native', 'generic'] as const)('uses the given API token for a named Home, else its saved sign-in, in %s commands', async mode => {
+    vi.spyOn(process.stdout, 'write').mockImplementation((_chunk, ...args) => {
+      const callback = args.find(argument => typeof argument === 'function');
+      if (typeof callback === 'function') callback();
+      return true;
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await seedTestServerProfile({ id: 'named-home', homeId: 'srv_named_home', serverUrl: 'https://named-home.example' });
+    await writeStoredCredentialsForServerId('named-home', { token: 'saved-sign-in', encryption: null });
+    const apiToken = `hap_v1_11111111-1111-4111-8111-111111111111_${'A'.repeat(43)}`;
+    const persistence = await vi.importActual<typeof import('@/persistence')>('@/persistence');
+    credentialBoundary.readStoredCredentials.mockImplementation(persistence.readStoredCredentials);
+    onTestFinished(() => { credentialBoundary.readStoredCredentials.mockImplementation(async () => null); });
+    const used: unknown[] = [];
+    const args = ['--server-id', 'named-home', '--input-json', JSON.stringify({
+      serverId: 'srv_named_home', machineId: 'machine', source: { kind: 'folder', path: '/repo' },
+      materialization: { kind: 'attach' },
+    })];
+    const run = async () => {
+      const deps: Parameters<typeof handleActionsCommand>[1] = {
+        createExecutorFn: params => ({
+          execute: async () => {
+            used.push([params.credentials.token, (await params.readCredentials?.())?.token]);
+            return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+          },
+          resolveSessionTarget: async () => { throw new Error('No Session'); },
+        }),
+      };
+      if (mode === 'generic') return await handleActionsCommand(['invoke', 'projects.open', ...args], deps);
+      const [command] = compileActionCliCommands([{ spec: getActionSpec('projects.open'),
+        binding: { path: ['projects', 'open'], visibility: 'canonical' } }]);
+      if (!command) throw new Error('Missing native Projects Open command');
+      await runCompiledActionCliCommand({ command, argv: ['projects', 'open', ...args], deps });
+    };
+    await withCliApiToken(apiToken, run);
+    await run();
+    expect(used).toEqual([[apiToken, apiToken], ['saved-sign-in', 'saved-sign-in']]);
+  });
+
   it('reports a Projects Open refusal without its own guidance as a failure', async () => {
     let output = '';
     vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...args) => {
@@ -829,6 +871,65 @@ describe('actions root command', () => {
     expect(rpc).toHaveBeenCalledOnce();
     expect(rpc).toHaveBeenCalledWith(expect.objectContaining({ payload: { operationId: 'operation', waitForTerminal: true } }));
     expect(operationInputs).toEqual([{ serverId: 'home', machineId: 'controller', operationId: 'operation', waitForTerminal: true }]);
+  });
+
+  it.each(['failed', 'setup'] as const)('waits on the recorded Project worker and reports %s', async outcome => {
+    let output = '';
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...args) => {
+      output += String(chunk);
+      const callback = args.find(argument => typeof argument === 'function');
+      if (typeof callback === 'function') callback();
+      return true;
+    });
+    const workspace = { serverId: 'home', workspaceId: 'workspace', machineId: 'checkout-host', rootPath: '/repo' };
+    const scope = { accountId: 'account', machineId: 'project-worker' };
+    const actionId = PROJECT_SCRIPT_RUN_ACTION_ID_V1;
+    const completionOptions = { resolveDynamicActionDefinition: resolveActionDefinitionForCliCompletion };
+    const nameFlag = (await resolveCommandCompletionCandidates(
+      ['actions', 'invoke', actionId, '--name'], completionOptions,
+    )).find(flag => flag === '--name');
+    expect(nameFlag).toBe('--name');
+    const onFlag = (await resolveCommandCompletionCandidates(
+      ['actions', 'invoke', actionId, nameFlag!, 'test', '--on'], completionOptions,
+    )).find(flag => flag === '--on');
+    expect(onFlag).toBe('--on');
+    const operationId = 'project-command';
+    const store = createActionOperationStore();
+    store.create({ operationId, actionId, scope, title: 'Run script', cancellation: 'supported',
+      domainRef: { kind: 'projectCommand', purpose: 'script', serverId: workspace.serverId,
+        machineId: scope.machineId, workspaceRefId: workspace.workspaceId, cwd: workspace.rootPath } });
+    const launched = store.get(scope, operationId);
+    const execute = vi.fn(async (id: string, _input: unknown, _options: unknown) => {
+      if (id === actionId) return { ok: true as const, result: { operation: launched } };
+      if (id !== 'action.operations.get') throw new Error(`Unexpected Action: ${id}`);
+      store.markRunning(operationId);
+      if (outcome === 'setup') {
+        store.updateProgress(operationId, { kind: 'phase', phase: 'setup', label: 'Setup' });
+        store.updateSetupReview(operationId, { kind: 'pendingApproval', code: 'project_setup_consent_required',
+          reviewedEffectDigest: 'reviewed-effect', reviewedEffect: { commands: ['setup'] } });
+      } else {
+        store.fail(operationId, { errorCode: 'command_failed', error: 'Script failed' });
+      }
+      return { ok: true as const, result: { kind: 'found', operation: store.get(scope, operationId) } };
+    });
+    await handleActionsCommand([
+      'invoke', actionId, nameFlag!, 'test', onFlag!, scope.machineId,
+      '--workspace-json', JSON.stringify(workspace), '--wait', '--json',
+    ], {
+      readCredentialsFn: async () => credentials('stored_session'),
+      createExecutorFn: () => ({ execute, resolveSessionTarget: async () => { throw new Error('No Session'); } }),
+    });
+    expect(process.exitCode ?? 0, output).toBe(outcome === 'setup' ? 3 : 1);
+    expect(JSON.parse(output)).toMatchObject({ ok: false,
+      error: { code: outcome === 'setup' ? 'approval_waiting' : 'command_failed' } });
+    expect(execute.mock.calls).toEqual([
+      [actionId, {
+        workspace, selection: { kind: 'named', name: 'test' },
+        choice: { kind: 'workers', destination: { kind: 'machine', machineId: scope.machineId } },
+      }, expect.anything()],
+      ['action.operations.get', { serverId: workspace.serverId, machineId: scope.machineId, operationId,
+        waitForTerminal: true, includeSetupReview: true }, expect.anything()],
+    ]);
   });
 
   it.each(['succeeded', 'held', 'missing', 'mismatched', 'home-alias', 'foreign-home', 'rollback'] as const)('finite pending submission observes its recorded host for %s', async outcome => {

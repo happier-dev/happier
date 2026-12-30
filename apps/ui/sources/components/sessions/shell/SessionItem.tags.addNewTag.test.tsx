@@ -82,9 +82,16 @@ describe('SessionItem tags (new tag)', () => {
         standardCleanup();
     });
 
-    it('creates a new tag via the tag dropdown create action and adds it to active tags', async () => {
+    it('removes and creates tags without overwriting an assignment made after the row loaded', async () => {
         promptSpy.mockClear();
-        const onSetTags = vi.fn();
+        const assigned = new Set(['urgent', 'from-other-device']);
+        const onSetTags = (labels: readonly string[], mode: 'add' | 'remove' | 'set' = 'set') => {
+            if (mode === 'set') assigned.clear();
+            for (const label of labels) {
+                if (mode === 'remove') assigned.delete(label);
+                else assigned.add(label);
+            }
+        };
 
         const SessionItem = await importSessionItem();
 
@@ -113,8 +120,8 @@ describe('SessionItem tags (new tag)', () => {
                 selected={false}
                 compact={false}
                 tagsEnabled={true}
-                tags={[]}
-                allKnownTags={[]}
+                tags={['urgent']}
+                allKnownTags={['urgent', 'from-other-device']}
                 onSetTags={onSetTags}
             />,
         );
@@ -154,12 +161,16 @@ describe('SessionItem tags (new tag)', () => {
         expect(createDisplay.rowContainerStyle).toMatchObject({ paddingVertical: 6 });
 
         await act(async () => {
+            invokeTestInstanceHandler(dropdown, 'onSelect', 'urgent');
+        });
+
+        await act(async () => {
             invokeTestInstanceHandler(dropdown, 'onCreateItem', 'new-tag');
         });
 
         expect(promptSpy).not.toHaveBeenCalled();
         await act(async () => {});
 
-        expect(onSetTags).toHaveBeenCalledWith(['new-tag']);
+        expect([...assigned].sort()).toEqual(['from-other-device', 'new-tag']);
     });
 });

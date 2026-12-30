@@ -19,7 +19,7 @@ import { ArtifactHtmlBundleV1Schema, ARTIFACT_HTML_BUNDLE_MIME_V1 } from './arti
 import { withArtifactExcerptV1 } from './artifactExcerptV1.js';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1 } from '../projects/projectSetupV1.js';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
-  DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_KIND_V1 } from './deploymentArtifactKindsV1.js';
+  DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_KIND_V1 } from './deploymentArtifactKindsV1.js';
 
 import {
   filterArtifactSharingResourcesByKindV1,
@@ -130,14 +130,16 @@ describe('Document sharing kind owner', () => {
     expect(freezeWave2StoreArtifactContentV1('launchProfile', frozen!)).toEqual({ header: frozen!.header, body: frozen!.body });
   });
 
-  it('omits the private Crew reference from a public Preset copy', () => {
-    const profile = { id: 'release-preset', v: 2, name: 'Portable start', createdAt: 1, updatedAt: 2,
-      startsAs: { kind: 'crew', crewId: 'private-crew' } };
+  it.each([
+    { kind: 'crew', crewId: 'private-crew' },
+    { kind: 'role', roleId: 'private-role' },
+  ])('reports the private $kind reference omitted from a standalone Store Preset', startsAs => {
+    const profile = { id: 'release-preset', v: 2, name: 'Portable start', createdAt: 1, updatedAt: 2, startsAs };
     const content = freezeWave2StoreArtifactContentV1('launchProfile', {
       header: { kind: 'launch-profile.v1', profileId: profile.id, name: profile.name },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile }),
     });
-    expect(content).toMatchObject({ removed: ['crew'] });
+    expect(content).toMatchObject({ removed: [startsAs.kind] });
     expect(JSON.parse(content!.body).profile).not.toHaveProperty('startsAs');
   });
 
@@ -208,6 +210,10 @@ describe('Document sharing kind owner', () => {
       expect(getArtifactUseTargetV1({ artifactId: 'deployment-content', header: { kind }, body: '{}' }))
         .toMatchObject({ browserListed: false, publicLinkAllowed: false, canShare: true });
     }
+  });
+  it('takes Version wording access from the saved Source reference', () => {
+    expect(getArtifactUseTargetV1({ artifactId: 'version-content', header: { kind: DEPLOYMENT_VERSION_ARTIFACT_KIND_V1 }, body: '{}' }))
+      .toMatchObject({ browserListed: false, publicLinkAllowed: false, canShare: false });
   });
   it('reports the saved HTML or definition policy and never opens egress from arbitrary header metadata', () => {
     const bundle = ArtifactHtmlBundleV1Schema.parse({ v: 1, entrypoint: 'index.html', requestedCapabilities: { networkOrigins: ['https://assets.example.test'] },

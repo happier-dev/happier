@@ -1,7 +1,7 @@
 import type { AlwaysOnOffer } from '@happier-dev/plugin-ui/components';
 import { buildHealthCheckMonitorPlacementInputV1, readHomeMonitorHealthCheckV1,
     type HealthCheckMonitorPlacementInputV1 } from '@happier-dev/protocol/automations/automationApiV3';
-import type { HealthCheckDefinitionV1, HealthCheckSourceConfigV1, HomeMonitorDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
+import type { HealthCheckDefinitionV1, HealthCheckSourceConfigV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { PluginWebhookEndpointReadResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { AUTOMATION_EVENT_WATCHER_NOT_CURRENT, AUTOMATION_EVENT_WATCHER_NOT_OWNED } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -22,16 +22,15 @@ type HomeSeed = Extract<HealthCheckMonitorPlacementEditSeed, { placement: 'home'
 export type MoveHealthCheckOutcome = AlwaysOnLookAfterOutcome
     | Readonly<{ kind: 'moved'; triggerId: string; checkId: string; startError?: unknown }>;
 
-function isHomeCheck(check: HealthCheckDefinitionV1, definition: HomeMonitorDefinitionV1): boolean {
-    const placed = buildHealthCheckMonitorPlacementInputV1({ automationId: 'saved', triggerId: '00000000-0000-4000-8000-000000000000',
-        expectedRevision: null, check })?.definition;
-    return sameStrictJsonValue(placed, definition);
-}
-
 /** The Home's own copy of this computer's check, when an earlier move stopped before the check left the computer. */
 export function findHomeCopy(seed: MachineSeed, checkId: string | null) {
     const check = seed.source.config.checks.find(candidate => candidate.checkId === checkId);
-    return check && seed.homeChecks.find(({ definition }) => isHomeCheck(check, definition));
+    if (!check) return undefined;
+    return seed.homeChecks.find(({ movedFrom, definition, triggerId }) => movedFrom.sourceSelectorId === seed.source.sourceSelectorId
+        && movedFrom.checkId === checkId
+        && sameStrictJsonValue(definition, buildHealthCheckMonitorPlacementInputV1({
+            automationId: seed.automationId, triggerId, expectedRevision: null, check,
+        })?.definition));
 }
 
 function isWatcherGone(error: unknown): boolean {
@@ -77,7 +76,8 @@ export async function moveHealthCheckToHome(params: Readonly<{
     if (!copy) {
         const placed = await setHealthCheckMonitorPlacement({ lifetime, offer, seed: { placement: 'new', automationId, triggerId, check,
             ...(previousStatus && { previousStatus }),
-            ...(config.subject.kind === 'environment' && { subject: config.subject }),
+            subject: config.subject,
+            movedFrom: { sourceSelectorId: source.sourceSelectorId, checkId },
             ...(waits && { sourceSelectorId: source.sourceSelectorId }) } });
         if (placed.kind !== 'done') return placed;
     }
@@ -126,11 +126,13 @@ export async function moveHealthCheckToMachine({ lifetime, seed }: Readonly<{
     if (!source || definition.kind === 'daemon_offline') return { kind: 'needsMachine' };
     if (definition.kind === 'heartbeat' && !await hasMachineAddress(definition.target.webhookEndpointId, lifetime)) return { kind: 'needsMachine' };
     const { config } = source;
-    const there = source.enabled ? config.checks.find(check => isHomeCheck(check, definition)) : undefined;
-    const waiting = source.cameFrom && !source.enabled && config.checks.length === 1 ? config.checks[0] : undefined;
-    const checkId = (there ?? waiting)?.checkId ?? triggerId;
-    if (!there) {
-        const checks = [...config.checks.filter(check => check !== waiting), readHomeMonitorHealthCheckV1(definition, checkId)];
+    const existing = config.checks.filter(check => !source.waitsForThisCheck || check.checkId !== source.waitingCheckId);
+    const original = existing.find(check => check.checkId === source.originalCheckId);
+    const fromHome = readHomeMonitorHealthCheckV1(definition, source.originalCheckId ?? triggerId);
+    const check = original && !sameStrictJsonValue(original, fromHome) ? { ...fromHome, checkId: triggerId } : fromHome;
+    const { checkId } = check;
+    if (!source.enabled || !existing.some(candidate => candidate.checkId === checkId && sameStrictJsonValue(candidate, check))) {
+        const checks = [...existing, check];
         try {
             await editMachineSource(seed, source, { enabled: true, trigger: { ...source.trigger, sourceConfig: withChecks(config, checks) } }, lifetime);
         } catch (error) {
@@ -143,7 +145,7 @@ export async function moveHealthCheckToMachine({ lifetime, seed }: Readonly<{
     } catch (error) {
         return { kind: 'runsInBoth', error };
     } finally {
-        void refreshAccountPlan();
+        void refreshAccountPlan({ serverId: lifetime.scope.serverId });
     }
     return await moved({ automationId, triggerId: source.triggerId, checkId }, lifetime);
 }

@@ -8,6 +8,7 @@ describe('getContextWarning', () => {
     it('returns null when the provider does not expose a real context window', () => {
         expect(
             getContextWarning({
+                contextPercentUsed: 0,
                 contextSize: 120,
                 contextWindowTokens: null,
                 alwaysShow: true,
@@ -18,6 +19,7 @@ describe('getContextWarning', () => {
 
     it('shows a neutral zero-state warning when a real context window exists and alwaysShow is enabled', () => {
         const warning = getContextWarning({
+            contextPercentUsed: 0,
             contextSize: 0,
             contextWindowTokens: 1000,
             alwaysShow: true,
@@ -34,6 +36,7 @@ describe('getContextWarning', () => {
 
     it('uses baseline-adjusted canonical percentage math and the distinct warning color at 15% remaining', () => {
         const warning = getContextWarning({
+            contextPercentUsed: 85,
             contextSize: 865,
             contextWindowTokens: 1_000,
             contextSnapshot: {
@@ -59,6 +62,7 @@ describe('getContextWarning', () => {
 
     it('suppresses percentages for a snapshot made stale by a model switch', () => {
         expect(getContextWarning({
+            contextPercentUsed: 95,
             contextSize: 950,
             contextWindowTokens: 1_000,
             contextSnapshot: {

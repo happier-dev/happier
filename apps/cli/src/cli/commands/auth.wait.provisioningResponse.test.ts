@@ -129,6 +129,37 @@ describe('auth wait provisioning response', () => {
     return statePath;
   }
 
+  it.each([
+    { declined: true, error: { code: 'AUTH_REQUEST_DECLINED', category: 'auth_error', message: expect.stringContaining('The request was declined in Happier.') } },
+    { declined: false, error: { code: 'AUTH_REQUEST_EXPIRED', category: 'auth_error' } },
+  ])('reports the terminal request outcome for declined=$declined', async ({ declined, error }) => {
+    const keypair = tweetnacl.box.keyPair();
+    await prepareState({
+      keypair,
+      pairingSecret: new Uint8Array(32).fill(11),
+      createdAtMs: Date.now() - 60_000,
+      expiresAtMs: Date.now() + 3_600_000,
+    });
+    const app = fastify({ logger: false });
+    app.get('/v1/auth/request/status', async () => ({ status: 'not_found', ...(declined ? { declined } : {}) }));
+    await app.ready();
+    const restoreAxios = installAxiosFastifyAdapter({ app, origin: 'https://happier-auth.test' });
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((code) => {
+      throw new Error(`process.exit:${code}`);
+    });
+    const output = captureStdoutJsonOutput();
+    try {
+      const args = ['auth', 'wait', '--public-key', Buffer.from(keypair.publicKey).toString('base64'), '--json'];
+      await expect(handleAuthCliCommand({ args, rawArgv: args, terminalRuntime: null })).rejects.toThrow('process.exit:1');
+      expect(output.json()).toEqual({ v: 1, ok: false, kind: 'auth_wait', error });
+    } finally {
+      output.restore();
+      exitSpy.mockRestore();
+      restoreAxios();
+      await app.close();
+    }
+  });
+
   it('rejects pending state without the mandatory v3 requirement before polling', async () => {
     const keypair = tweetnacl.box.keyPair();
     await prepareState({

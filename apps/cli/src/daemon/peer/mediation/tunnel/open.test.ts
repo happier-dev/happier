@@ -8,6 +8,7 @@ import {
     createDirectRouteGrantSigningInputV1,
     createDirectRouteGrantSigningInputV2,
     createEphemeralPeerRouteProofHandleV2,
+    createSpeechTranscriptionApplicationAuthorityDigestV1,
     PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2,
     type DirectRouteGrantPayloadV1,
     type DirectRouteGrantPayloadV2,
@@ -100,12 +101,15 @@ function createLegacyOpen(overrides: Partial<PeerTcpTunnelOpenV1> = {}): PeerTcp
     };
 }
 
-function createOpen(overrides: Partial<PeerTcpTunnelOpenV2> = {}): PeerTcpTunnelOpenV2 {
+function createOpen(
+    overrides: Partial<PeerTcpTunnelOpenV2> = {},
+    scope: DirectRouteGrantPayloadV2['scope'] = { kind: 'tcp_tunnel', tunnelId: 'tun_1', allowedPorts: [3000] },
+): PeerTcpTunnelOpenV2 {
     const handle = createEphemeralPeerRouteProofHandleV2({ randomBytes: (length) => new Uint8Array(length).fill(9) });
     const payload: DirectRouteGrantPayloadV2 = {
         v: 2, grantId: 'grant_1', accountId: 'account_1', machineId: 'machine_1',
-        flowKind: 'tcp_tunnel', routeKind: 'loopback_direct',
-        scope: { kind: 'tcp_tunnel', tunnelId: 'tun_1', allowedPorts: [3000] },
+        flowKind: scope.kind, routeKind: 'loopback_direct',
+        scope,
         iat: 1_000, exp: 601_000, aud: 'happier-daemon-route-grant', endpointFingerprint: 'endpoint_1',
         proofKind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: handle.publicKeyBase64Url,
     };
@@ -244,7 +248,7 @@ describe('openPeerTcpTunnel', () => {
         expect(result).toMatchObject({ ok: false, reasonCode: 'open_invalid' });
     });
 
-    it.each(['loopback_direct', 'iroh_peer'] as const)('admits a %s V2 tunnel with the canonical ephemeral proof and no account signing key', async (routeKind) => {
+    it.each(['loopback_direct', 'iroh_peer'] as const)('refuses an unbound %s V2 tunnel even with the canonical ephemeral proof', async (routeKind) => {
         const mod = await loadOpenModule();
         const handle = createEphemeralPeerRouteProofHandleV2({
             randomBytes: (length) => new Uint8Array(length).fill(length === 32 ? 4 : 5),
@@ -296,11 +300,10 @@ describe('openPeerTcpTunnel', () => {
                 ...input.expected, irohEndpointId: 'c'.repeat(64),
             } })).resolves.toMatchObject({ ok: false, reasonCode: 'grant_endpoint_mismatch' });
         }
-        await expect(mod?.openPeerTcpTunnel(input)).resolves.toMatchObject({ ok: true, receipt: 'peer.tunnel.opened' });
-        await expect(mod?.openPeerTcpTunnel(input)).resolves.toMatchObject({ ok: false, reasonCode: 'grant_already_consumed' });
+        await expect(mod?.openPeerTcpTunnel(input)).resolves.toMatchObject({ ok: false, reasonCode: 'destination_port_not_allowed' });
     });
 
-    it('validates grant, scope, loopback destination, and returns the shared loopback stream path', async () => {
+    it('refuses a TCP port without a local application binding', async () => {
         const mod = await loadOpenModule();
         const connectTcp = vi.fn(async () => ({ close: vi.fn() }));
         expect(mod?.openPeerTcpTunnel).toBeTypeOf('function');
@@ -317,44 +320,46 @@ describe('openPeerTcpTunnel', () => {
             grantConsumption: createAtomicRouteGrantConsumption({ activationFailurePolicy: 'release' }),
             connectTcp,
         })).resolves.toMatchObject({
-            ok: true,
-            response: {
-                streamPath: '/peer-mediation/v1/tunnel/stream',
-                encoding: PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2,
-            },
-            receipt: 'peer.tunnel.opened',
+            ok: false,
+            reasonCode: 'destination_port_not_allowed',
+            receipt: 'peer.route.fallback',
         });
 
         expect(connectTcp).not.toHaveBeenCalled();
     });
 
-    it('returns binary_frame_v2 in the open response when the loopback tunnel selected binary encoding', async () => {
+    it('admits binary Voice with a previous control port without dialing TCP', async () => {
         const mod = await loadOpenModule();
+        if (!mod) throw new Error('open owner unavailable');
+        const open = createOpen({
+            destination: { host: '127.0.0.1', port: 3001 },
+            selectedEncoding: PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2,
+            supportedEncodings: [PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2],
+        }, {
+            kind: 'voice_media',
+            tunnelId: 'tun_1',
+            applicationKind: 'speech_transcription',
+            applicationAttemptId: 'request_1',
+            applicationAuthorityDigest: createSpeechTranscriptionApplicationAuthorityDigestV1('request_1'),
+            maxIdleMs: 30_000,
+            maxDurationMs: 300_000,
+        });
         const connectTcp = vi.fn(async () => ({ close: vi.fn() }));
-        expect(mod?.openPeerTcpTunnel).toBeTypeOf('function');
-
-        await expect(mod?.openPeerTcpTunnel({
-            open: createOpen({
-                selectedEncoding: PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2,
-                supportedEncodings: [PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2],
-            }),
-            nowMs: 2_000,
-            expected: {
-                accountId: 'account_1',
-                machineId: 'machine_1',
-                endpointFingerprint: 'endpoint_1',
-            },
+        const input = {
+            open, nowMs: 2_000,
+            expected: { accountId: 'account_1', machineId: 'machine_1', endpointFingerprint: 'endpoint_1' },
             trustRoots: [{ keyId: 'key_1', publicKey: toBase64Url(signingKeyPair.publicKey) }],
             grantConsumption: createAtomicRouteGrantConsumption({ activationFailurePolicy: 'release' }),
             connectTcp,
-        })).resolves.toMatchObject({
-            ok: true,
+        };
+        await expect(mod.openPeerTcpTunnel(input)).resolves.toMatchObject({
+            ok: true, flowKind: 'voice_media', receipt: 'peer.tunnel.opened',
             response: {
                 streamPath: '/peer-mediation/v1/tunnel/stream',
                 encoding: PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2,
             },
-            receipt: 'peer.tunnel.opened',
         });
+        expect(connectTcp).not.toHaveBeenCalled();
     });
 
     it('rejects the removed JSON/base64 encoding at the open schema boundary', async () => {
@@ -421,59 +426,4 @@ describe('openPeerTcpTunnel', () => {
         },
     );
 
-    it('normalizes bracketed IPv6 loopback for the admitted child destination without dialing TCP', async () => {
-        const mod = await loadOpenModule();
-        const connectTcp = vi.fn(async () => ({ close: vi.fn() }));
-        expect(mod?.openPeerTcpTunnel).toBeTypeOf('function');
-
-        await expect(mod?.openPeerTcpTunnel({
-            open: createOpen({ destination: { host: '[::1]', port: 3000 } }),
-            nowMs: 2_000,
-            expected: {
-                accountId: 'account_1',
-                machineId: 'machine_1',
-                endpointFingerprint: 'endpoint_1',
-            },
-            trustRoots: [{ keyId: 'key_1', publicKey: toBase64Url(signingKeyPair.publicKey) }],
-            grantConsumption: createAtomicRouteGrantConsumption({ activationFailurePolicy: 'release' }),
-            connectTcp,
-        })).resolves.toMatchObject({
-            ok: true,
-            receipt: 'peer.tunnel.opened',
-            // Every child resolves the destination normalized by the signed admission owner.
-            destination: { host: '::1', port: 3000 },
-        });
-
-        expect(connectTcp).not.toHaveBeenCalled();
-    });
-
-    it('refuses a loopback direct open that names no TCP destination', async () => {
-        const mod = await loadOpenModule();
-        const connectTcp = vi.fn(async () => ({ close: vi.fn() }));
-        expect(mod?.openPeerTcpTunnel).toBeTypeOf('function');
-
-        // Protocol V1 admits a destination-free open only for the provider-broker application
-        // relay, which is a `server_relay` route this direct owner never serves.
-        const { destination, ...openWithoutDestination } = createOpen();
-        expect(destination).toBeDefined();
-
-        await expect(mod?.openPeerTcpTunnel({
-            open: openWithoutDestination,
-            nowMs: 2_000,
-            expected: {
-                accountId: 'account_1',
-                machineId: 'machine_1',
-                endpointFingerprint: 'endpoint_1',
-            },
-            trustRoots: [{ keyId: 'key_1', publicKey: toBase64Url(signingKeyPair.publicKey) }],
-            grantConsumption: createAtomicRouteGrantConsumption({ activationFailurePolicy: 'release' }),
-            connectTcp,
-        })).resolves.toMatchObject({
-            ok: false,
-            reasonCode: 'open_invalid',
-            receipt: 'peer.route.fallback',
-        });
-
-        expect(connectTcp).not.toHaveBeenCalled();
-    });
 });

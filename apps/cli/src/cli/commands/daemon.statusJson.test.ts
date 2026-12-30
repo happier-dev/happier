@@ -3,6 +3,11 @@ import './daemonControl';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+
+import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { withTempDir } from '@/testkit/fs/tempDir';
 import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 
 type MockDaemonStatusEntry = {
@@ -156,6 +161,70 @@ describe('happier daemon status --json', () => {
       exitSpy.mockRestore();
     }
   }, 60_000);
+
+  it.each([
+    { control: 'answers', running: true, healthy: true },
+    { control: 'times out', running: false, healthy: null },
+    { control: 'is gone', running: false, healthy: false },
+  ])('asks the control of a daemon whose PID is hidden before anybody signed in ($control)', async ({ control, running, healthy }) => {
+    const env = createEnvKeyScope(['HOME', 'HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL', 'HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID']);
+    const output = captureStdoutJsonOutput<{ daemon?: unknown }>();
+    const hiddenPid = 987_654_321;
+    try {
+      await withTempDir('happier-status-hidden-pid-', async homeDir => {
+        env.patch({ HOME: homeDir, HAPPIER_HOME_DIR: `${homeDir}/.happier`, HAPPIER_ACTIVE_SERVER_ID: undefined,
+          HAPPIER_SERVER_URL: undefined, HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID: undefined });
+        const { resolveLightweightActiveServerContext } = await import('@/daemon/lightweightLocalState');
+        const stateFile = resolveLightweightActiveServerContext()?.daemonStateFile;
+        if (!stateFile) throw new Error('No daemon state path');
+        mkdirSync(dirname(stateFile), { recursive: true });
+        writeFileSync(stateFile, JSON.stringify({ pid: hiddenPid, httpPort: 43213, startedAt: 1, startedWithCliVersion: '0.3.0',
+          startupSource: 'manual', controlToken: 'current-control-token', machineControlReady: true }));
+        const kill = process.kill.bind(process);
+        vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+          if (pid === hiddenPid) throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
+          return kill(pid, signal);
+        });
+        vi.stubGlobal('fetch', vi.fn(async () => {
+          if (control === 'times out') throw new DOMException('timed out', 'TimeoutError');
+          if (control === 'is gone') throw new TypeError('connection refused', { cause: { code: 'ECONNREFUSED' } });
+          return Response.json({ status: 'ok' });
+        }));
+        vi.spyOn(process, 'exit').mockImplementation((code => { throw new Error(`exit:${code ?? 0}`); }) as typeof process.exit);
+        const { handleDaemonCliCommand } = await import('./daemon');
+        await expect(handleDaemonCliCommand({ args: ['daemon', 'status', '--json'], rawArgv: [], terminalRuntime: null })).rejects.toThrow('exit:0');
+      });
+      expect(readDaemonStatusSnapshotMock).not.toHaveBeenCalled();
+      expect(output.json().daemon).toMatchObject({ running, healthy });
+    } finally {
+      output.restore();
+      env.restore();
+      vi.unstubAllGlobals();
+    }
+  }, 60_000);
+
+  it('includes the Home path in the lightweight signed-out status key', async () => {
+    const [{ createEnvKeyScope }, { withTempDir }] = await Promise.all([
+      import('@/testkit/env/envScope'),
+      import('@/testkit/fs/tempDir'),
+    ]);
+    const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL']);
+    const output = captureStdoutJsonOutput<{ server?: { comparableKey?: string } }>();
+    try {
+      await withTempDir('happier-status-home-path-', async homeDir => {
+        env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: 'gateway-home',
+          HAPPIER_SERVER_URL: 'https://gateway.example.test/a', HAPPIER_PUBLIC_SERVER_URL: 'https://gateway.example.test/a' });
+        vi.spyOn(process, 'exit').mockImplementation((code => { throw new Error(`exit:${code ?? 0}`); }) as typeof process.exit);
+        const { handleDaemonCliCommand } = await import('./daemon');
+        await expect(handleDaemonCliCommand({ args: ['daemon', 'status', '--json'], rawArgv: [], terminalRuntime: null })).rejects.toThrow('exit:0');
+      });
+      expect(readDaemonStatusSnapshotMock).not.toHaveBeenCalled();
+      expect(output.json().server?.comparableKey).toBe('https://gateway.example.test/a');
+    } finally {
+      output.restore();
+      env.restore();
+    }
+  });
 
   it('prints stable JSON for daemon status across all configured servers', async () => {
     listDaemonStatusesForAllKnownServersMock.mockResolvedValueOnce([

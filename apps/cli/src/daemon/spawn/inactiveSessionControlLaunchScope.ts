@@ -38,6 +38,9 @@ export class InactiveSessionControlLaunchInputError extends PluginError {
   }
 }
 
+/** A launch owner's user-facing diagnostic for a stopped Session control. */
+export class InactiveSessionControlLaunchRefusal extends PluginError {}
+
 export class InactiveSessionControlProviderError extends PluginError {
   constructor(providerError: ProviderErrorV1, message: string, cause?: unknown) {
     super({

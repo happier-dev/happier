@@ -7,6 +7,7 @@ export const SESSION_INPUT_REPLY_CHANGED_EVENT = 'happier:session-input-reply-ch
 /** A Session-wide change omits the localId. Count changes wake only opted-in reads. */
 const changeSchema = z.object({
     sessionId: z.string().min(1), localId: z.string().min(1).optional(), pendingRequestsChanged: z.literal(true).optional(),
+    queuedPending: z.literal(true).optional(),
 }).strict();
 export type SessionInputReplyChange = Readonly<z.infer<typeof changeSchema>>;
 

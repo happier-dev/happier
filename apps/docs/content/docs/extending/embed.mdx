@@ -50,14 +50,15 @@ read your settings, documents and other Sessions, use your hosting account, or c
 name. This also applies to work the Agent starts by itself afterwards, until you write in the
 Session yourself. If you remove the embed settings from a key, its visitors' credentials end.
 
-### When your cloud computer is stopped
+### When your computer is off
 
-By default, a visitor's message doesn't start a stopped cloud computer. The visitor reads that nobody
-can answer right now and that their message is waiting. You find the chat in your Inbox, either as a request
-to start the computer or marked as waiting for you. The message is answered once the computer is on.
-There's no push notification with the message's text.
+While your computer is off, a visitor who writes reads that nobody can answer right now and that their
+message is waiting. The message is answered once the computer is on.
 
-To let messages start it, turn on **Visitors may start this computer** under **Settings → Embeds**, beneath
+By default, a visitor's message doesn't start a stopped cloud computer. You find the chat in your Inbox, either as a request
+to start the computer or marked as waiting for you. There's no push notification with the message's text.
+
+To let messages start your cloud computer, turn on **Visitors may start this computer** under **Settings → Embeds**, beneath
 **Send messages**. You then pay what the computer's provider charges for each start. The computer's own
 settings come first: if you turned off **Start it for new messages and runs**, or told Happier to ask
 first before it starts, it doesn't start by itself. Only your own computers start this way, never a Team's or
@@ -73,8 +74,9 @@ iframe URL or persistent browser storage.
 
 `getCredential` receives the frame's `embedPublicKey`, an optional `sessionId`
 and a refresh `reason`. Your backend returns `token`, `expiresAt` and, for an
-encrypted Session, the sealed `sessionKey`. For a new chat on an account with end-to-end
-encryption it returns `proof` as well. Pass both on unchanged. Keep the SDK result's
+encrypted Session, the sealed `sessionKey`. For encrypted new chats and encrypted
+Sessions whose grant permits model or permission changes, it also returns `proof`.
+Pass both on unchanged. Keep the SDK result's
 `tokenId` on the backend; do not forward it as an extra credential field because
 the bridge validates a strict schema.
 
@@ -86,7 +88,8 @@ as `credential_rejected`.
 
 For a new chat, omit the Session ID when creation is granted
 and the saved new-chat choice is enabled. First Send creates on the bound computer and Agent
-in a managed directory with the chosen folder/tags. The host receives
+in a managed directory with the chosen folder/tags. On an encrypted Account, choose
+one of your own computers for new chats. The host receives
 `onSessionCreated`; that notification is a fact, not authorization. Your backend
 must associate the issued new-chat child with its signed-in user and pass
 `requireCreatedBy` when exchanging it for the Session credential. Happier verifies
@@ -107,8 +110,13 @@ On an account with end-to-end encryption, your backend and your visitors can sta
 Sessions in 0.3 development builds. When you create the embed, your Happier app signs what
 it may do, and your computer checks that on every start. An embed made before this shows
 the Sessions you allow, but can't start one: create a new embed.
-`embed.listSessions` is refused with `client_required` on such an account. Keep the IDs of the
-Sessions your embed starts.
+With `embed.listSessions`, your backend sees only matching Sessions the embed
+key can currently read and has received a Session key for. The SDK opens their
+titles. Use the returned cursor to read the next page. Visitor credentials can
+open their own Session only.
+
+Each page costs one read per Session it returns. If one of those reads hits your
+Home's rate limit, or its title can't be opened, that row carries only its ID.
 
 ## Allowed sites and dashboard framing
 
@@ -166,8 +174,10 @@ Conversation text and approval prompts can still mention these details.
 In an encrypted Session, a visitor's browser holds the chat's key, so an error message
 written into the chat can be read there, although the frame shows only a short sentence.
 
-Replacing your recovery key ends all your embeds and API tokens. Create a new embed
-afterwards.
+Replacing your recovery key revokes API tokens, Embed keys and visitor credentials.
+Your Embed settings are saved. Open the Embed in Happier and choose **Create a new key**.
+Update `HAPPIER_EMBED_KEY` on your site's backend and reload it. The existing snippets
+still work with the new key.
 
 Sessions encrypted directly with the Account secret or stored with layout-0
 metadata return `session_key_not_transferable`. A new chat returns the same result
@@ -183,23 +193,26 @@ Style the inside of the frame through theme tokens: colors, font families and
 font-file URLs, text scale, radius, density and part radii. Saved appearance is the
 baseline; host runtime style can override it. Use HTTPS font files (loopback is
 permitted in development); stylesheet URLs are unsupported and a failed font load
-falls back to Happier's family.
+falls back to Happier's family. A new host style replaces the previous host
+style, so omitted values use the saved appearance or Happier defaults.
 
 Raw CSS, selector injection and generated class names are not a styling contract.
 Presentation options can hide attachment or model controls but cannot widen the
 grant. Send also authorizes stop and attachments; Approve is a separate opt-in.
+With Approve on, every visitor to these pages can allow commands on your computer in
+these chats. If you set that Action to **Ask first**, the visitor's answer waits for yours: they read
+"Waiting for the owner", and only you can approve it in Happier.
 Model and permission-mode restrictions are enforced, not just hidden. With
 **Any mode** on, that includes modes in which the Agent never asks. Attachment
 upload, preview and retry use the Session-bound transfer path; arbitrary workspace
 and generated-file downloads are outside v1.
 
-On an account with end-to-end encryption, the frame offers no model or permission-mode
-control: the Session keeps what you chose in Happier. If that is a mode the embed doesn't
-allow, visitors' messages are refused and they read why. Otherwise, the
-frame can show the current permission mode only when its child grant allows
-`session.permission_mode.set`, and the current model only when it allows
-`session.model.set`. It shows its own acknowledged changes. Changes made in
-another client appear when the credential is renewed or the frame reloads.
+The frame shows the current model and permission mode when its Session grant allows
+`session.model.set` and `session.permission_mode.set`, respectively. The grant limits
+which choices the visitor can make. For an encrypted Account, the owner's computer
+supplies the choices over the Embed's signed, encrypted connection. The frame
+shows its acknowledged changes. Changes made in another client appear when the
+credential is renewed or the frame reloads.
 
 Opening the OS file picker inside a standalone third-party embed is an explicit
 Action-parity exclusion: choosing local files remains a human UI interaction.
@@ -218,13 +231,14 @@ new-chat flow. Runtime style updates must preserve the current conversation.
 | Result | Next step |
 | --- | --- |
 | `origin_not_allowed` | Check the exact host origin and any exposed ancestor origins against the embed's allowed sites. |
-| `credential_unavailable` | Restore the host credential endpoint and retry without discarding the draft. |
+| `credential_unavailable` | Once the host credential endpoint or Home responds again, select **Retry** to continue with the same draft or open chat. |
 | `credential_rejected` | Check expiry, revocation and the host user's authorization before minting again. |
 | `session_key_pending` | Open Happier on a device signed in to the embed's account. If it stays, check the embed's settings page for **Create a new key**. |
 | `embed_session_binding_required` | Change the embed's Sessions in the Happier app, or on a computer signed in with your recovery key. |
-| `client_required` | On an account with end-to-end encryption, create a new embed to start chats. Keep the IDs of its Sessions instead of listing them. |
+| `client_required` | On an account with end-to-end encryption, create a new embed to start chats. |
 | `session_key_not_transferable` | For a new chat, create a new embed. Otherwise choose a compatible existing Session with a standalone key. |
 | `create_not_granted` | Enable and bind creation in the parent's grant, or provide an existing Session. |
+| `new_chat_disabled` | Turn on new chats in the embed's settings, or provide an existing Session. |
 | `listing_filter_required` | Configure a folder or tags before listing through the embed helper. |
 
 Keep the current target when switching conversations. Late credential results

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { rmdir, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { promisify } from 'node:util';
@@ -34,6 +34,37 @@ function createUtility(overrides?: Partial<TmuxTerminalHostUtility>): TmuxTermin
 }
 
 describe('createTmuxTerminalHostAdapter', () => {
+  it('observes the native command of the exact tmux pane', async () => {
+    const argv = [process.execPath, '-e', 'setInterval(() => {}, 1000)'];
+    const native = spawn(argv[0]!, argv.slice(1), { stdio: 'ignore' });
+    const exited = new Promise<void>(resolve => native.once('exit', () => resolve()));
+    try {
+      await new Promise<void>((resolve, reject) => {
+        native.once('spawn', resolve);
+        native.once('error', reject);
+      });
+      const utility = createUtility({
+        executeTmuxCommand: vi.fn(async (args: readonly string[]) => ({
+          returncode: 0,
+          stdout: args[0] === 'display-message' ? `0|${native.pid}|node\n` : '',
+          stderr: '',
+          command: [...args],
+        })),
+      });
+      const adapter = createTmuxTerminalHostAdapter({ tmux: utility });
+      const handle = await adapter.createOrAttachHost({
+        sessionName: 'session-a', workingDirectory: process.cwd(), spawnArgv: argv, spawnEnv: {}, isolatedEnv: false,
+      });
+      await expect(adapter.captureProcessObservations?.(handle)).resolves.toEqual([{ pid: native.pid, argv }]);
+      expect(utility.executeTmuxCommand).toHaveBeenCalledWith(['has-session', '-t', '=session-a:@7']);
+    } finally {
+      if (native.pid) {
+        native.kill();
+        await exited;
+      }
+    }
+  });
+
   it.each(['queued prompt', 'turn-neutral control'] as const)('writes a ready Claude %s through the real input producer', async (kind) => {
     const adapter = createTmuxTerminalHostAdapter({ tmux: createUtility(), wait: async () => undefined });
     const input = kind === 'queued prompt'

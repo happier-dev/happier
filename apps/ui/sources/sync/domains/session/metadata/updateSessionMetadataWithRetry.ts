@@ -4,6 +4,7 @@ import {
     type SessionMetadataLegacyOwnerMutationRequestV1,
     type SessionMetadataLegacyOwnerTupleMutationSnapshotV1,
     type SessionMetadataOwnerMigrationCurrentnessV1,
+    type SessionMetadataRetainedPlainWriteV1,
     type SessionMetadataTupleMutationCryptoV1,
     type SessionMetadataTupleMutationSnapshotV1,
 } from '@happier-dev/cli-common/sessionMetadata';
@@ -14,7 +15,8 @@ import {
     type SessionMetadataInactiveModelIntentOwnerPatchV1,
     type SessionMetadataTuplePatchV1,
 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import type { SessionTeamCredentialBindingMetadataPatchV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
+import { sessionModelChangeTeamBindingIntent } from '@happier-dev/protocol/providers/selection/v2';
+import type { SessionTeamCredentialBindingIntentV1, SessionTeamCredentialBindingMetadataPatchV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
 import type { UsageSessionTimingV1 } from '@happier-dev/protocol/usage/usageTimingV1';
 
 
@@ -31,6 +33,7 @@ export type UpdateMetadataAck = {
     agentStateVersion?: number;
     metadata?: string | null;
     message?: string;
+    refusal?: Readonly<{ status: number; body: unknown }>;
 };
 
 function createForbiddenMetadataUpdateError(): Error & { code: 'forbidden' } {
@@ -119,7 +122,7 @@ export type SessionMetadataUpdateRequest<M> =
  * mutations delegate to the tuple owner. The callbacks contain only UI
  * encryption, transport, refetch, and local state work.
  */
-export async function updateSessionMetadataWithRetry<M, A = unknown>(
+export async function updateSessionMetadataWithRetry<M extends object, A = unknown>(
     params: {
         sessionId: string;
         metadataLayoutVersion?: number;
@@ -127,6 +130,7 @@ export async function updateSessionMetadataWithRetry<M, A = unknown>(
         refreshSessions: () => Promise<void>;
         emitUpdateMetadata: (
             payload: SessionMetadataUpdatePayload,
+            retainedPlain?: SessionMetadataRetainedPlainWriteV1,
         ) => Promise<UpdateMetadataAck>;
         encryptMetadata?: (metadata: M) => Promise<string>;
         decryptMetadata?: (
@@ -149,6 +153,8 @@ export async function updateSessionMetadataWithRetry<M, A = unknown>(
         sessionExpectation?:
             SessionMetadataInactiveModelIntentExpectationV1;
         teamCredentialBinding?: SessionMetadataTeamCredentialBinding;
+        /** The shared-model choice the Home holds, read with the current metadata. */
+        getAcceptedTeamCredentialBinding?: () => SessionTeamCredentialBindingIntentV1 | null | undefined;
         mutationIntent?: 'rename_session';
         expectedMetadataRevision?: number;
         botPausedAt?: number | null;
@@ -314,27 +320,36 @@ export async function updateSessionMetadataWithRetry<M, A = unknown>(
         );
     };
     let conflict: UpdateMetadataAck | undefined;
+    let teamCredentialBinding = params.teamCredentialBinding;
     const updated = await updateSessionMetadataTupleWithRetry<M, A>({
         initialSnapshot: exactInitial,
         mutation: updater === 'ownerMigration'
             ? { kind: 'ownerMigration' }
             : updater === 'ensureDisplayProjection'
             ? { kind: 'ensureDisplayProjection' }
-            : { kind: 'metadata', update: updater, ...(params.expectedMetadataRevision !== undefined
+            : { kind: 'metadata', update: (previous, metadataRevision) => {
+                const next = updater(previous, metadataRevision);
+                // Asked again for each attempt, from the change that is written.
+                if (!params.teamCredentialBinding) {
+                    const changed = sessionModelChangeTeamBindingIntent({ previous, next,
+                        accepted: params.getAcceptedTeamCredentialBinding?.() });
+                    teamCredentialBinding = changed && { operation: 'session.model.set', teamCredentialBindings: [changed] };
+                }
+                return next;
+            }, ...(params.expectedMetadataRevision !== undefined
                 ? { expectedMetadataRevision: params.expectedMetadataRevision } : {}) },
         crypto: tupleCrypto,
         botPausedAt: params.botPausedAt,
         sentSecrets: params.sentSecrets,
-        commit: async (patch) => {
+        commit: async (patch, retainedPlain) => {
             conflict = undefined;
-            if ((params.sessionExpectation || params.teamCredentialBinding) && patch.mode !== 'owner') {
+            if ((params.sessionExpectation || teamCredentialBinding) && patch.mode !== 'owner') {
                 throw createMetadataPrivacyUpgradeRequiredError(
                     'Inactive model intent requires Session owner metadata',
                 );
             }
-            const result = await emitUpdateMetadata(
-                params.teamCredentialBinding && patch.mode === 'owner'
-                    ? ({ ...patch, ...params.teamCredentialBinding, mode: 'owner_team_credential_binding',
+            const payload = teamCredentialBinding && patch.mode === 'owner'
+                    ? ({ ...patch, ...teamCredentialBinding, mode: 'owner_team_credential_binding',
                         ...(params.sessionExpectation ? { sessionExpectation: params.sessionExpectation } : {}),
                     } satisfies SessionTeamCredentialBindingMetadataPatchV1)
                     : params.sessionExpectation && patch.mode === 'owner'
@@ -345,8 +360,10 @@ export async function updateSessionMetadataWithRetry<M, A = unknown>(
                     } satisfies SessionMetadataInactiveModelIntentOwnerPatchV1)
                     : patch.mode === 'shared_editor' && params.mutationIntent
                         ? { ...patch, mutationIntent: params.mutationIntent }
-                        : patch,
-            );
+                        : patch;
+            const result = retainedPlain
+                ? await emitUpdateMetadata(payload, retainedPlain)
+                : await emitUpdateMetadata(payload);
             if (
                 result.result === 'success'
                 && result.metadataLayoutVersion
@@ -386,6 +403,7 @@ export async function updateSessionMetadataWithRetry<M, A = unknown>(
             throw new Error(
                 result.message
                 || 'Failed to update session metadata',
+                { cause: result.refusal },
             );
         },
         refreshAfterConflict: async (previous) => {

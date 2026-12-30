@@ -5,7 +5,7 @@ import {
   ClaudeSessionRuntimeTemporaryThrottleDetailsSchema,
 } from './providerFailureDetails.js';
 import { runtimeMeterToQuotaMeter } from '../../auth/services/usage/snapshot.js';
-import { readClaudeSignInFailure } from '../../auth/services/runtime/failure.js';
+import { readClaudeSignInFailure, readClaudeUsageCreditsFailure } from '../../auth/services/runtime/failure.js';
 import { resolveClaudeRuntimeQuotaWindows, type NormalizedClaudeRuntimeRateLimitMeter } from '../../auth/services/runtime/usage.js';
 import { mapClaudeProviderFailureToUsageDetails as mapProviderFailure } from '../../auth/services/runtime/usage.js';
 
@@ -199,7 +199,8 @@ export function buildClaudeRuntimeIssue(params: Readonly<{
 }>): ClaudeSessionRuntimeIssue {
   const normalizedUsage = mapProviderFailure(params.evidence);
   if (!normalizedUsage) {
-    const failure = readClaudeSignInFailure(params.evidence, params.usesConfiguredProvider);
+    const failure = readClaudeUsageCreditsFailure(params.evidence)
+      ?? readClaudeSignInFailure(params.evidence, params.usesConfiguredProvider);
     return buildClaudeIssue({
       ...(failure ?? { code: 'claude.provider.failure', source: 'agent_session_error' }),
       occurredAt: params.occurredAt,

@@ -23,14 +23,15 @@ export const SERVICES_ROUTE = '/projects/deployments';
 /** One saved Check (an Automation's health trigger) as its own Services page; the details pane's Open as page. */
 export const SERVICE_CHECK_ROUTE = '/projects/deployments/check';
 
-export type ServiceCheckAddress = Readonly<{ automationId: string; triggerId: string; checkId?: string;
+export type ServiceCheckAddress = Readonly<{ automationId: string; triggerId: string; checkId?: string; serverId?: string;
     /** The shared Environment a colleague's check is read through; absent for the person's own check. */
     environmentId?: string }>;
 
 export function buildServiceCheckHref(input: ServiceCheckAddress): `${typeof SERVICE_CHECK_ROUTE}?${string}` {
+    const home = input.serverId === undefined ? '' : `&serverId=${encodeURIComponent(input.serverId)}`;
     const check = input.checkId === undefined ? '' : `&check=${encodeURIComponent(input.checkId)}`;
     const environment = input.environmentId === undefined ? '' : `&environment=${encodeURIComponent(input.environmentId)}`;
-    return `${SERVICE_CHECK_ROUTE}?automation=${encodeURIComponent(input.automationId)}&trigger=${encodeURIComponent(input.triggerId)}${check}${environment}`;
+    return `${SERVICE_CHECK_ROUTE}?automation=${encodeURIComponent(input.automationId)}&trigger=${encodeURIComponent(input.triggerId)}${check}${environment}${home}`;
 }
 
 export function readServiceCheckRouteParams(params: Readonly<Record<string, string | string[] | undefined>>): ServiceCheckAddress | null {
@@ -39,8 +40,11 @@ export function readServiceCheckRouteParams(params: Readonly<Record<string, stri
     const checkId = params.check;
     if (typeof automationId !== 'string' || !automationId || typeof triggerId !== 'string' || !triggerId) return null;
     const environment = typeof params.environment === 'string' && params.environment ? { environmentId: params.environment } : {};
-    if (checkId === undefined) return { automationId, triggerId, ...environment };
-    return typeof checkId === 'string' && checkId ? { automationId, triggerId, checkId, ...environment } : null;
+    const serverId = params.serverId;
+    if (serverId !== undefined && (typeof serverId !== 'string' || !serverId.trim())) return null;
+    const home = serverId === undefined ? {} : { serverId };
+    if (checkId === undefined) return { automationId, triggerId, ...environment, ...home };
+    return typeof checkId === 'string' && checkId ? { automationId, triggerId, checkId, ...environment, ...home } : null;
 }
 
 type DeploymentEnvironmentAddress = Readonly<{
@@ -139,9 +143,9 @@ export type DeploymentNewDefinitionKind = 'compose' | 'image' | 'folder';
 /** A Project's new-Environment draft, opened on a stored definition (Store → Apps' Paste a Compose file, Run an image). */
 export function buildDeploymentNewDefinitionHref(input: Readonly<{ serverId: string; projectSourceId?: string; kind: DeploymentNewDefinitionKind;
     /** The Machine a "Deploy an app here" door already chose; the draft starts on it (as the repository draft does). */
-    machineId?: string | null }>): string {
-    return `/deployments/${input.projectSourceId ? encodeURIComponent(input.projectSourceId) : 'new'}?serverId=${encodeURIComponent(input.serverId)}&newDefinition=${input.kind}`
-        + (input.machineId ? `&deployMachine=${encodeURIComponent(input.machineId)}` : '');
+    machineId?: string | null }>): `/deployments/${string}?${string}` {
+    const machine = input.machineId ? `&deployMachine=${encodeURIComponent(input.machineId)}` : '';
+    return `/deployments/${input.projectSourceId ? encodeURIComponent(input.projectSourceId) : 'new'}?serverId=${encodeURIComponent(input.serverId)}&newDefinition=${input.kind}${machine}`;
 }
 
 /**

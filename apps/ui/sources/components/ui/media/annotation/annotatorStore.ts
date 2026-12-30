@@ -53,28 +53,39 @@ export function createImageAnnotator(options: ImageAnnotatorOptions): ImageAnnot
       } });
     },
     apply(operations: readonly ImageMarksOperationV1[], selection?: string | null) {
+      if (options.isEditingPaused?.()) return;
       const previous = store.getState();
       const document = applyImageMarksOperations(previous.document, operations);
       if (document !== previous.document) publish(document, 'edit', { undo: [...previous.history.undo, previous.document], redo: [] }, undefined, selection);
     },
     async pickElement(point) {
+      if (options.isEditingPaused?.()) return;
       const id = randomUUID();
       const picked = await options.tools?.element?.pick(point, id);
       if (picked) annotator.apply([{ kind: 'mark.add', mark: { id, kind: 'element', rect: picked.rect, label: picked.label, color: store.getState().style.color } }], null);
     },
     undo() {
+      if (options.isEditingPaused?.()) return;
       const { document, history } = store.getState();
       const previous = history.undo.at(-1);
-      if (previous && 'guidanceMark' in previous) stepGuidance(previous.guidanceMark, 'undo', { undo: history.undo.slice(0, -1), redo: [...history.redo, previous] });
-      else if (previous) publish(previous, 'undo', { undo: history.undo.slice(0, -1), redo: [...history.redo, document] });
+      if (previous && 'guidanceMark' in previous) {
+        const guidanceMark = guidance?.marks.find(mark => mark.id === previous.guidanceMark.id) ?? previous.guidanceMark;
+        stepGuidance(guidanceMark, 'undo', { undo: history.undo.slice(0, -1), redo: [...history.redo, { guidanceMark }] });
+      } else if (previous) {
+        publish(previous, 'undo', { undo: history.undo.slice(0, -1), redo: [...history.redo, document] });
+      }
     },
     redo() {
+      if (options.isEditingPaused?.()) return;
       const { document, history } = store.getState();
       const next = history.redo.at(-1);
       if (next && 'guidanceMark' in next) stepGuidance(next.guidanceMark, 'redo', { undo: [...history.undo, next], redo: history.redo.slice(0, -1) });
       else if (next) publish(next, 'redo', { undo: [...history.undo, document], redo: history.redo.slice(0, -1) });
     },
-    select(selection: string | null) { if (selection !== store.getState().selection) store.setState({ selection, announcement: selectionAnnouncement(store.getState().document, selection) }); },
+    select(selection: string | null) {
+      if (options.isEditingPaused?.() || selection === store.getState().selection) return;
+      store.setState({ selection, announcement: selectionAnnouncement(store.getState().document, selection) });
+    },
     setCanvasFocused(canvasFocused) { if (store.getState().canvasFocused !== canvasFocused) store.setState({ canvasFocused }); },
     cycleSelection(direction = 1) {
       const { document, selection } = store.getState();
@@ -102,7 +113,7 @@ export function createImageAnnotator(options: ImageAnnotatorOptions): ImageAnnot
       if (!mark || mark.kind === 'element' || (!x && !y)) return;
       annotator.apply([{ kind: 'mark.update', mark: translateMark(mark, x * document.image.scale, y * document.image.scale) }]);
     },
-    previewCrop(rect) { store.setState({ cropDraft: rect }); },
+    previewCrop(rect) { if (!options.isEditingPaused?.()) store.setState({ cropDraft: rect }); },
     commitCrop() {
       const { cropDraft } = store.getState();
       if (!cropDraft?.width || !cropDraft.height) return;
@@ -112,12 +123,14 @@ export function createImageAnnotator(options: ImageAnnotatorOptions): ImageAnnot
     },
     cancelCrop() { annotator.setTool('select'); },
     setTool(tool: AnnotatorTool) {
+      if (options.isEditingPaused?.()) return;
       if ((tool === 'crop' && options.tools?.crop === false) || (tool === 'element' && !options.tools?.element) || store.getState().tool === tool) return;
       store.setState({ tool, cropDraft: tool === 'crop' ? store.getState().document.crop ?? fullImage : null,
         ...(tool === 'crop' ? { selection: null } : {}) });
       getPersistenceStorage().set('image-annotator:last-tool', tool);
     },
     setStyle(style: Partial<AnnotatorState['style']>) {
+      if (options.isEditingPaused?.()) return;
       const previous = store.getState();
       const nextStyle = { ...previous.style, ...style };
       const selected = previous.document.marks.find(mark => mark.id === previous.selection);

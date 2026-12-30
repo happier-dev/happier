@@ -22,7 +22,15 @@ import {
 import { ConnectedServiceSpawnNoEligibleMemberError } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
 import { ConnectedServiceRunMaterializationFailureResponseSchema, ConnectedServiceRunMaterializeRequestSchema, ConnectedServiceRunRuntimeAuthRefreshRequestSchema,
     type ConnectedServiceRunRejectedStartRequest, type ConnectedServiceRunRejectedStartResult } from '@/daemon/connectedServices/runs/materializeContract';
-import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol';
+import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
+import { seedTestServerProfile } from '@/testkit/serverProfiles';
+import { resolveAdmittedActionCliCommand } from '@/cli/commandRegistry';
+import { runCompiledActionCliCommand } from '@/cli/actions/executeCommand';
+import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
+import { dispatchBuiltInHappierTool } from '@/agent/tools/happierTools/dispatchBuiltInHappierTool';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { projectActionWorkflowSelectionInputV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
@@ -107,6 +115,102 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
         expect(deps.readCredentials).not.toHaveBeenCalled();
     });
 
+    it.each([
+        ['action', false], ['tool', false], ['cli', false],
+        ['action', true], ['tool', true], ['cli', true],
+    ] as const)('carries a named Account default from %s to the Run host (stored=%s)', async (surface, stored) => {
+        const backendId = stored ? 'pi' : 'codex';
+        const guest = { token: 'requester-account', encryption: null };
+        const cliCredentials = { token: 'hap_v1_test', encryption: null };
+        const defaultBinding = { source: 'connected', selection: 'group', groupId: 'requester-pool' } as const;
+        const resolveSessionSpawnDefaults = vi.fn(async ({ credentials }: { credentials: typeof guest }) => {
+            if (credentials === guest && !stored) return null;
+            return { connectedServices: { v: 2, bindingsByServiceId: {
+                [ANTHROPIC_ACCOUNT_SERVICE_ID]: defaultBinding,
+                [OPENAI_CODEX_ACCOUNT_SERVICE_ID]: CONNECTED_BINDINGS.bindingsByServiceId[OPENAI_CODEX_ACCOUNT_SERVICE_ID],
+            } } };
+        });
+        const deps = createDeps({ resolveSessionSpawnDefaults });
+        const operationContext = createInvocationSavedSecretOperationContextV1({
+            credentials: guest, snapshot: null, settingsWithheld: true, serverHttpBaseUrl: 'https://requester.example.test',
+            isCurrent: async () => true,
+        });
+        // The Agent launch boundary can use the computer's native sign-in when no environment is selected.
+        const startNative = vi.fn();
+        const executionRunStart = vi.fn<NonNullable<ActionExecutorDeps['executionRunStart']>>(async (_sessionId, raw) => {
+            const input = ExecutionRunStartRequestSchema.parse(raw);
+            const host = { launchAuthority: 'requester', runId: 'run_1', backendId,
+                backendSourceKind: 'built_in', agentCatalogEntry: findCatalogEntry(backendId), deps } as const;
+            const resolvedSelection = await resolveExecutionRunConnectedServicesSelection({
+                ...host, operationContext, connectedServices: input.connectedServices,
+                connectedServicesDefaultServiceIds: input.connectedServicesDefaultServiceIds,
+            });
+            const opened = await resolveExecutionRunConnectedServicesEnv({ ...host, resolvedSelection, cwd: '/tmp/project' });
+            if (!opened) startNative();
+            await opened?.cleanup();
+            return { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' };
+        });
+        const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), executionRunStart });
+        const input = {
+            sessionId: 's1', intent: 'delegate', backendTarget: { kind: 'backend', backendId, sourceKind: 'built_in' },
+            instructions: 'Investigate.', permissionMode: 'read_only',
+            retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+            connectedServices: stored ? ['openai-codex:profile:explicit-pin', 'claude-subscription'] : 'openai-codex',
+        };
+        let result: unknown;
+        if (surface === 'action') {
+            result = await executor.execute('execution.run.start', input, { surface: 'ui' });
+        } else if (surface === 'tool') {
+            const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
+                'execution.run.start': { toolExposureModes: { mcp: 'direct' } },
+            } });
+            const { executeActionByToolName } = createActionToolExecutorBridge({ executor, surface: 'mcp', actionsSettings });
+            result = await dispatchBuiltInHappierTool({
+                toolName: 'execution_run_start', args: input, sessionId: 's1', surface: 'mcp', actionsSettings,
+                deps: { changeTitle: async () => ({ success: true }), executeActionByToolName },
+            });
+        } else {
+            await seedTestServerProfile({ id: 'cloud', homeId: 'srv_run_account_fixture', serverUrl: 'https://requester.example.test' });
+            const path = ['session', 'run', 'start'];
+            const command = await resolveAdmittedActionCliCommand(path);
+            if (!command) throw new Error('Missing Run start command');
+            const output = captureConsoleJsonOutput();
+            try {
+                await runCompiledActionCliCommand({
+                    command, argv: [...path, '--input-json', JSON.stringify(input), '--json'],
+                    deps: {
+                        readCredentialsFn: async () => cliCredentials,
+                        hasSessionMcpContextFn: () => false,
+                        createExecutorFn: () => ({ execute: executor.execute,
+                            resolveSessionTarget: async sessionId => ({ ok: true, sessionId }),
+                        }),
+                    },
+                });
+                result = output.json();
+            } finally {
+                output.restore();
+                process.exitCode = undefined;
+            }
+        }
+        expect(executionRunStart, JSON.stringify(result)).toHaveBeenCalledOnce();
+        expect(result).toMatchObject({ ok: stored });
+        expect(startNative).not.toHaveBeenCalled();
+        expect(deps.readCredentials).not.toHaveBeenCalled();
+        expect(resolveSessionSpawnDefaults).toHaveBeenCalledWith(expect.objectContaining({ credentials: guest }));
+        if (stored) {
+            expect(deps.requestMaterialization).toHaveBeenCalledWith(expect.objectContaining({
+                connectedServices: { v: 2, bindingsByServiceId: {
+                    [OPENAI_CODEX_ACCOUNT_SERVICE_ID]: { source: 'connected', selection: 'profile', profileId: 'explicit-pin' },
+                    [ANTHROPIC_ACCOUNT_SERVICE_ID]: defaultBinding,
+                } },
+            }), expect.anything());
+        } else {
+            await expect(executionRunStart.mock.results[0]?.value)
+                .rejects.toBeInstanceOf(ExecutionRunConnectedServicesError);
+            expect(deps.requestMaterialization).not.toHaveBeenCalled();
+        }
+    });
+
     it('releases a successful late response when its Run was cancelled before admission', async () => {
         const controller = new AbortController();
         const deps = createDeps();
@@ -137,7 +241,7 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
         expect(decision).toEqual({ status: 'continue', input: 'Continue where you left off', rematerialize: true });
         expect(recoverRuntimeFailure).toHaveBeenCalledWith({
             runId: 'run_1', runnerPid: 777, activationId: ACTIVATION_ID,
-            nativeResumeId: 'native-original', interruptedOriginId: 'run-turn-1', diagnostic,
+            nativeResumeId: 'native-original', interruptedOriginId: 'run-turn-1', diagnostic, registration: REGISTRATION,
         }, { signal });
         await resolved?.rematerializeForRecovery('native-original');
         expect(deps.requestMaterialization).toHaveBeenLastCalledWith(expect.objectContaining({

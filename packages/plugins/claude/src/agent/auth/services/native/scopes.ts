@@ -17,13 +17,27 @@ export const CLAUDE_CODE_RECOMMENDED_OAUTH_SCOPE = CLAUDE_CODE_RECOMMENDED_OAUTH
 
 export const CLAUDE_CODE_SETUP_TOKEN_SCOPES = ['user:inference'] as const;
 
+function readScopeList(value: string): readonly string[] {
+    // The qualified credential stores its scope list as JSON, including when
+    // carried through the legacy OAuth record's string-valued scope field.
+    if (!value.trimStart().startsWith('[')) return value.split(/\s+/u);
+    try {
+        const decoded: unknown = JSON.parse(value);
+        return Array.isArray(decoded)
+            ? decoded.filter((scope): scope is string => typeof scope === 'string')
+            : [];
+    } catch {
+        return [];
+    }
+}
+
 export function parseClaudeCodeCredentialScopes(
     value: string | readonly string[] | null | undefined,
 ): string[] {
     const rawScopes = Array.isArray(value)
         ? value
         : typeof value === 'string'
-            ? value.split(/\s+/u)
+            ? readScopeList(value)
             : [];
     const seen = new Set<string>();
     const scopes: string[] = [];

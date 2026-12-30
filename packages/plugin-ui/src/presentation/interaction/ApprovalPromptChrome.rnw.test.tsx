@@ -97,8 +97,8 @@ describe('HappierApprovalPromptChrome', () => {
     } finally { view.unmount(); }
   });
 
-  it('inline: the decision starts on the facts column under the title, not outdented to the card edge', () => {
-    // DESIGN-ACCEPT-152 fix 18 (#1): Approve sat 23 px left of the card's text column in the composer tray.
+  it('inline: the facts stand under the title, and the decision has the full width from the prompt inset', () => {
+    // Lab t3-composer-approvals-links-1201 (`ca-dec`): on a phone the answers need the width to stay one row.
     const view = mountThroughReactNativeWeb(<HappierApprovalPromptChrome {...base} testID="card" chrome="inline"
       footer={<View testID="decision" />}>
       <View testID="facts" />
@@ -110,7 +110,7 @@ describe('HappierApprovalPromptChrome', () => {
         while (getComputedStyle(node).paddingLeft === '0px' && node !== card) node = node.parentElement!;
         return getComputedStyle(node).paddingLeft;
       };
-      expect(edge('decision')).toBe(edge('facts'));
+      expect([edge('decision'), edge('facts')]).toEqual(['12px', '40px']);
     } finally { view.unmount(); }
   });
 

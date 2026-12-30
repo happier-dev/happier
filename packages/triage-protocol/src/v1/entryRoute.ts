@@ -1,5 +1,33 @@
 import { TRIAGE_APP_PAGE_DESTINATION_V1, TRIAGE_TASKS_PAGE_DESTINATION_V1 } from './actionEditorLaunch.js';
-import { isInternalTaskReferenceV1, TriageEntryRefV1Schema, type TriageEntryRefV1 } from './identity.js';
+import { INTERNAL_TASK_OWNERSHIP_SCOPE_V1, INTERNAL_TASK_SOURCE_V1, isInternalTaskReferenceV1, TriageEntryRefV1Schema, type TriageEntryRefV1 } from './identity.js';
+
+export const TRIAGE_UNSTARTED_READY_ROUTE_VALUE_V1 = 'unstarted' as const;
+
+export function buildTriageScopeUnitRouteSegmentV1(source: TriageEntryRefV1['source'], unitId: string, collisionScope?: string): string {
+    return ['fu', source.pluginId, source.localId, unitId, ...(collisionScope === undefined ? [] : [collisionScope])]
+        .map(encodeURIComponent).join(',');
+}
+
+export function buildTriageLabelRouteSegmentV1(labels: readonly string[]): string {
+    return ['fl', ...labels].map(encodeURIComponent).join(',');
+}
+
+export function buildTriageReadyRouteSegmentV1(ready: boolean | typeof TRIAGE_UNSTARTED_READY_ROUTE_VALUE_V1): string {
+    return `fr,${typeof ready === 'boolean' ? Number(ready) : ready}`;
+}
+
+/** The Tasks page with the same owned, unstarted and ready lens as the label trigger. */
+export function buildTriageLabelledTaskQueuePageV1(label: string): Readonly<{ pluginId: string; localId: string; subPath: string }> {
+    return {
+        ...TRIAGE_TASKS_PAGE_DESTINATION_V1,
+        subPath: [
+            'tasks,everyone',
+            buildTriageScopeUnitRouteSegmentV1(INTERNAL_TASK_SOURCE_V1, INTERNAL_TASK_OWNERSHIP_SCOPE_V1.mine),
+            buildTriageLabelRouteSegmentV1([label]),
+            buildTriageReadyRouteSegmentV1(TRIAGE_UNSTARTED_READY_ROUTE_VALUE_V1),
+        ].join('/'),
+    };
+}
 
 /** The selected-entry segment shared by Triage pages and retained deep links. */
 export function buildTriageEntryRouteSegmentV1(entryRef: TriageEntryRefV1): string {

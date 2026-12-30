@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { AccountProfile } from '@happier-dev/protocol/account/profile';
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import {
   holdsConnectedAccountForService,
@@ -10,8 +11,7 @@ import { presentConnectSheet } from '@/components/settings/connectedServices/set
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { storage, useStorage } from '@/sync/domains/state/storageStore';
-import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
-import { useHomeTeamCredentialModelCatalog, type HomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
+import type { HomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
 import { holdsEntitledTeamResourceForService } from '@/sync/domains/connectedServices/connectedAccountPurposeTargetChoices';
 
 const inventoryKeys = { profile: ['id', 'connectedAccountsV4'], profileScope: true } as const;
@@ -20,7 +20,8 @@ const inventoryKeys = { profile: ['id', 'connectedAccountsV4'], profileScope: tr
  * A credential choice the Account cannot make yet: it has no account at all for `service`, by the same rule as the
  * deploy suggestion catalog (unknown until that Account's profile is loaded). `connect` runs the one shared Connect flow and hands the new account to `onConnected`.
  * A form on the shown Account's page with no lifetime of its own passes null: the shown profile decides, and the
- * Connect sheet opens for the active Account (it retires itself if that Account changes).
+ * Connect sheet opens for the active Account (it retires itself if that Account changes). Pass the Team catalog
+ * only when the credential chooser also accepts it.
  */
 export function useFirstConnection(
   lifetime: ServerAccountScopeLifetime | null,
@@ -28,24 +29,15 @@ export function useFirstConnection(
   onConnected: (account: QualifiedConnectedAccountRef) => void,
   initialMachineTarget?: ConnectSheetAccountRequest['initialMachineTarget'],
   teamCredentialCatalog?: Pick<HomeTeamCredentialModelCatalog, 'resources' | 'resourceStatusByKey' | 'current' | 'condition'>,
+  addressed?: Readonly<{ accounts: Readonly<AccountProfile['connectedAccountsV4']> | undefined; retry: () => void }>,
 ) {
-  const serverId = lifetime?.scope.serverId ?? null;
-  const teamResourcesEnabled = useFeatureEnabled('teams.credentialResources', {
-    scopeKind: 'spawn',
-    serverId,
-  });
-  const ownTeamCatalog = useHomeTeamCredentialModelCatalog({
-    serverId,
-    enabled: Boolean(service) && teamResourcesEnabled && teamCredentialCatalog === undefined,
-  });
-  const effectiveTeamCatalog = teamCredentialCatalog ?? (teamResourcesEnabled ? ownTeamCatalog : undefined);
   const hasEntitledTeamResource = Boolean(
-    service && effectiveTeamCatalog
-    && holdsEntitledTeamResourceForService(effectiveTeamCatalog.resources, service, effectiveTeamCatalog.resourceStatusByKey),
+    service && teamCredentialCatalog
+    && holdsEntitledTeamResourceForService(teamCredentialCatalog.resources, service, teamCredentialCatalog.resourceStatusByKey),
   );
   const teamCatalogLoading = Boolean(
-    service && effectiveTeamCatalog && !hasEntitledTeamResource
-    && (effectiveTeamCatalog.condition?.reason === 'loading' || (!effectiveTeamCatalog.current && effectiveTeamCatalog.condition === null)),
+    service && teamCredentialCatalog && !hasEntitledTeamResource
+    && (teamCredentialCatalog.condition?.reason === 'loading' || (!teamCredentialCatalog.current && teamCredentialCatalog.condition === null)),
   );
   const [acknowledged, setAcknowledged] = React.useState<Readonly<{
     account: QualifiedConnectedAccountRef;
@@ -58,8 +50,10 @@ export function useFirstConnection(
     ? acknowledged.account : null;
   const inventory = useStorage((state) => {
     const accountId = lifetime?.scope.accountId ?? state.profileScope?.accountId ?? null;
-    if (!service || accountId === null || state.profile.id !== accountId) return awaiting ? 'settling' : 'unknown';
-    const accounts = state.profile.connectedAccountsV4 ?? [];
+    const accounts = addressed ? addressed.accounts
+      : (!lifetime || areServerAccountScopesEqual(state.profileScope, lifetime.scope)) && state.profile.id === accountId
+        ? state.profile.connectedAccountsV4 ?? [] : undefined;
+    if (!service || !accounts) return awaiting ? 'settling' : 'unknown';
     if (awaiting && !accounts.some(candidate => sameQualifiedConnectedAccountRef(candidate.ref, awaiting))) return 'settling';
     return holdsConnectedAccountForService(accounts, service) ? 'available' : 'missing';
   }, inventoryKeys);
@@ -106,7 +100,7 @@ export function useFirstConnection(
   const retry = React.useCallback(() => setAcknowledged(current =>
     current && current.status !== 'checking' ? { ...current, status: 'checking' } : current), []);
   const connect = async () => {
-    if (!service) return;
+    if (!service || (addressed && !lifetime?.isCurrent())) return;
     const scope = lifetime ?? captureActiveServerAccountScopeLifetime();
     const result = await presentConnectSheet({
       ...(lifetime ? { scope: lifetime.scope } : {}),
@@ -115,7 +109,8 @@ export function useFirstConnection(
       ...(initialMachineTarget ? { initialMachineTarget } : {}),
     });
     if (result.kind === 'dismissed' || scope && !scope.isCurrent()) return;
-    setAcknowledged({ account: result.account, lifetime, scope, status: 'awaitingPublication' });
+    if (addressed) addressed.retry();
+    else setAcknowledged({ account: result.account, lifetime, scope, status: 'awaitingPublication' });
     onConnected(result.account);
   };
   return {

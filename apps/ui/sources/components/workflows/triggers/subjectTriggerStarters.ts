@@ -24,8 +24,8 @@ const isEnvironmentDeployStarter = (starter: string): starter is EnvironmentDepl
   starter === 'deploymentFailed' || starter === 'deploymentSucceeded';
 
 /** The saved health transition setup Action binds an existing source on its Home. */
-export function buildSavedHealthTransitionSetupInput(serverId: string, nativeSourceInstanceId: string) {
-  return { v: 1, serverId, nativeSourceInstanceId } as const;
+export function buildSavedHealthTransitionSetupInput(serverId: string, nativeSourceInstanceId?: string) {
+  return { v: 1, serverId, ...(nativeSourceInstanceId === undefined ? {} : { nativeSourceInstanceId }) } as const;
 }
 
 /** The page supplies its subject; the existing contributed setup owns configuring the source. */
@@ -54,6 +54,9 @@ export function subjectStarterEventSeed(
     if (!params.deploymentEnvironment) return undefined;
     const { serverId, environmentId } = params.deploymentEnvironment;
     return { eventRef, ...observer, setupInput: { v: 1, serverId, environmentId } };
+  }
+  if (starter === 'healthFailed' && params.subject?.kind === 'machine' && params.serverId) {
+    return { eventRef, monitoringMachineId: params.subject.machineId, setupInput: buildSavedHealthTransitionSetupInput(params.serverId) };
   }
   const subject: Parameters<typeof createHealthCheckSourceInstanceIdV1>[0] | null = params.subject?.kind === 'environment'
     ? { kind: 'environment' as const, environmentId: params.subject.environmentId }
@@ -87,7 +90,7 @@ export function subjectStarterWhen(starter: SubjectSentenceStarter | null): Trig
 
 /**
  * A subject page's suggested entries: an ordinary sentence starter, or `addCheck`, which opens the trigger editor at
- * the service's own health form (a service can have several checks, so it is always offered).
+ * the service's own health form (a service can have several checks, so it stays offered wherever the service can have one).
  */
 export type SubjectTriggerStarter = SubjectSentenceStarter | 'addCheck' | 'scheduledJob' | 'deployOnPush';
 

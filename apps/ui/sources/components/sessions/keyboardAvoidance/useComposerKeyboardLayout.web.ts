@@ -2,7 +2,7 @@ import * as React from 'react';
 import { useWindowDimensions } from 'react-native';
 import { useSharedValue } from 'react-native-reanimated';
 
-import { resolveWebVisualViewportKeyboardInset } from '@/hooks/ui/resolveWebVisualViewportKeyboardInset';
+import { getWebKeyboardHeightSnapshot, subscribeWebKeyboardHeight } from '@/hooks/ui/useKeyboardHeight';
 import {
     resolveAvailablePanelHeight,
     resolveComposerBottomOffset,
@@ -15,31 +15,6 @@ import type { ComposerKeyboardLayoutOptions } from './useComposerKeyboardLayout.
 export type WebComposerKeyboardLayoutOptions = ComposerKeyboardLayoutOptions & Readonly<{
     keyboardLiftSuppressedStore?: ModalKeyboardLiftStore | null;
 }>;
-
-function isEditableElementFocused(): boolean {
-    if (typeof document === 'undefined') return false;
-    const activeElement = document.activeElement;
-    if (!activeElement) return false;
-    const tagName = activeElement.tagName.toLowerCase();
-    return tagName === 'input' || tagName === 'textarea' || activeElement.getAttribute('contenteditable') === 'true';
-}
-
-function isMobileLikeHost(width: number): boolean {
-    return width < 768;
-}
-
-function readVisualViewportKeyboardInset(): number {
-    if (typeof window === 'undefined') return 0;
-    const visualViewport = window.visualViewport;
-    if (!visualViewport) return 0;
-    return resolveWebVisualViewportKeyboardInset({
-        layoutViewportHeight: window.innerHeight,
-        visualViewportHeight: visualViewport.height,
-        visualViewportOffsetTop: visualViewport.offsetTop,
-        isEditableElementFocused: isEditableElementFocused(),
-        isMobileLikeHost: isMobileLikeHost(visualViewport.width),
-    });
-}
 
 export function useComposerKeyboardLayout(options: WebComposerKeyboardLayoutOptions = {}): ComposerKeyboardLayout {
     const dimensions = useWindowDimensions();
@@ -160,23 +135,13 @@ export function useComposerKeyboardLayout(options: WebComposerKeyboardLayoutOpti
     ]);
 
     React.useEffect(() => {
-        const update = () => {
-            recompute(readVisualViewportKeyboardInset());
-        };
-        update();
+        const update = () => recompute(getWebKeyboardHeightSnapshot());
+        const unsubscribeKeyboard = subscribeWebKeyboardHeight(update);
         const unsubscribeModal = keyboardLiftSuppressedStore?.subscribe(update);
-        if (typeof window === 'undefined') return unsubscribeModal;
-        const visualViewport = window.visualViewport;
-        visualViewport?.addEventListener('resize', update, { passive: true });
-        visualViewport?.addEventListener('scroll', update, { passive: true });
-        window.addEventListener('focusin', update);
-        window.addEventListener('focusout', update);
+        update();
         return () => {
             unsubscribeModal?.();
-            visualViewport?.removeEventListener('resize', update);
-            visualViewport?.removeEventListener('scroll', update);
-            window.removeEventListener('focusin', update);
-            window.removeEventListener('focusout', update);
+            unsubscribeKeyboard();
         };
     }, [keyboardLiftSuppressedStore, recompute]);
 

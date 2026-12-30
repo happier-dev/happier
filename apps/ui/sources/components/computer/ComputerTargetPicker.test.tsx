@@ -14,7 +14,7 @@ vi.mock('@/text', async () => {
 
 const lumen = { target: { kind: 'window', displayId: ':0', pid: 10, windowId: 1 }, title: 'Sign in to Lumen' } as const;
 const screenTarget = { target: { kind: 'display', displayId: ':0' } } as const;
-const ready: ComputerTargetPickerState = { kind: 'ready', targets: [lumen, screenTarget], grants: { capture: 'granted', input: 'granted' } };
+const ready: Extract<ComputerTargetPickerState, { kind: 'ready' }> = { kind: 'ready', targets: [lumen, screenTarget], grants: { capture: 'granted', input: 'granted' } };
 
 function pickerProps(overrides: Partial<React.ComponentProps<typeof ComputerTargetPicker>> = {}) {
     const props: React.ComponentProps<typeof ComputerTargetPicker> = {
@@ -87,6 +87,22 @@ describe('resolveSuggestedTargetKey', () => {
 });
 
 describe('ComputerTargetPicker', () => {
+    it.each([
+        { maxAccess: 'see', permitsUse: false },
+        { maxAccess: 'use', permitsUse: true },
+        { maxAccess: undefined, permitsUse: true },
+    ] as const)('offers the available sharing choices with maximum access $maxAccess', async ({ maxAccess, permitsUse }) => {
+        const { props, screen: pending } = renderPicker({ access: 'see', maxAccess });
+        const screen = await pending;
+        expect(screen.findByTestId('p-access:see')).not.toBeNull();
+        if (permitsUse) {
+            await screen.pressByTestIdAsync('p-access:use');
+            expect(props.onAccessChange).toHaveBeenCalledWith('use');
+        } else {
+            expect(screen.findByTestId('p-access:use')).toBeNull();
+        }
+    });
+
     it('shows owner app and display facts, previews the window, and lets the person choose see-only access', async () => {
         const appWindow = { ...lumen, appName: 'Lumen', thumbnail: { mimeType: 'image/png' as const, base64: 'cG5n', width: 200, height: 120 } };
         const display = { ...screenTarget, label: 'Built-in display', width: 1920, height: 1080 };

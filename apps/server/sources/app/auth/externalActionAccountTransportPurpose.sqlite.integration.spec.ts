@@ -55,6 +55,7 @@ import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { manifest as klipyManifest } from '@happier-dev/plugins-klipy';
 import * as klipyPlugin from '@happier-dev/plugins-klipy/manifest';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { createPluginHomeMediaFixture, createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { KLIPY_MEDIA_SOURCE_PATHS_V1 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import { registerKlipyMediaSourceRoutes } from '@/app/api/routes/mediaSources/registerKlipyMediaSourceRoutes';
@@ -943,10 +944,24 @@ describe('signed Account Action transport purpose', () => {
       expect(await db.artifact.findUnique({ where: { id: doc }, select: { headerVersion: true, deletedAt: true } }))
         .toEqual({ headerVersion: 1, deletedAt: null });
 
+      // A token given List artifacts by name reads the pages of titles, never the contents.
+      const inventory = await (await minter(['artifact.list']))('artifact.list');
+      const page = '/v1/artifacts?limit=500&includeStoredSize=true&browserListed=true';
+      const documents = await send(inventory, 'artifact.list', 'GET', page);
+      expect.soft(documents.statusCode, documents.body).toBe(200);
+      for (const [effect, method, path, body] of [
+        ['artifact.list', 'GET', `${page}&includeBody=true`, undefined],
+        ['artifact.list', 'GET', `/v1/artifacts/${doc}`, undefined],
+        ['artifact.get', 'GET', `/v1/artifacts/${doc}`, undefined],
+        ['artifact.list', 'POST', '/v1/artifacts', record('doc')],
+      ] as const) expect.soft((await send(inventory, effect, method, path, body)).statusCode, `${effect} ${method} ${path}`).toBe(401);
+      await expect((await minter(['artifact.list'], true))('artifact.list')).rejects.toMatchObject({ code: 'credential_scope_denied', grantReason: 'target_not_granted' });
+
       // The token's own Action list and target scope still decide first.
       await expect(listOnly('crews.update')).rejects.toMatchObject({ code: 'credential_scope_denied' });
       const scopedMint = await minter(CREW_ACTION_IDS_V1, true);
-      const scopedRead = await send(await scopedMint('crews.list'), 'artifact.list', 'GET', crewsPage);
+      await expect(scopedMint('crews.list')).rejects.toMatchObject({ code: 'credential_scope_denied', grantReason: 'target_not_granted' });
+      const scopedRead = await send(await scopedMint('crews.get'), 'artifact.get', 'GET', `/v1/artifacts/${crewId}`);
       expect(scopedRead.statusCode, scopedRead.body).toBe(403);
 
       // The Artifact routes still decide whose Crew it is.
@@ -1020,9 +1035,8 @@ describe('signed Account Action transport purpose', () => {
       .toMatchObject({ effectActionId: 'growth.social.post.delete', principal: { accountId: account.id } });
     expect(await verify(untargeted, 'growth.social.post.delete', 'DELETE', deletePath, foreign)).toBeNull();
     expect(await verify(untargeted, 'artifact.delete', 'DELETE', `/v1/artifacts/${crypto.randomUUID()}`)).toBeNull();
-    // A Machine-scoped Account-wide read keeps today's refusal.
-    const scopedRead = await mintMachineScoped('mcp.servers.list');
-    expect(await verify(scopedRead, 'mcp.servers.list', 'GET', '/v1/account/entity-rows/mcp')).toBeNull();
+    // So are its reads that answer for the whole Account.
+    await expect(mintMachineScoped('mcp.servers.list')).rejects.toMatchObject({ code: 'credential_scope_denied', grantReason: 'target_not_granted' });
   });
 
   it('reopens the saved Account MCP catalog for its admitted Agent Session read', async () => {
@@ -1137,8 +1151,7 @@ describe('signed Account Action transport purpose', () => {
     } });
     const target = { kind: 'machine', machineId: machine.id } as const;
     const actionId = HOSTED_DATA_VIEW_REMOVE_ACTION_ID_V1;
-    const grant = { ...API_TOKEN_FULL_GRANT_V1, approve: false, actions: { families: [], ids: [actionId] },
-      targets: { sessions: [], machines: [machine.id] } };
+    const grant = { ...API_TOKEN_FULL_GRANT_V1, approve: false, actions: { families: [], ids: [actionId] } };
     const pat = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(),
       label: plainPrivateLabel('Hosted Data View withdrawal'), grant });
     const principal = await auth.verifyPat(pat.token);
@@ -1206,7 +1219,8 @@ describe('signed Account Action transport purpose', () => {
     registerProjectTrustRoutes(app);
     try {
       const signedPort = async (
-        actionId: typeof WORKFLOW_DEFINITION_GET_ACTION_ID_V1 | typeof WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1 | typeof APPROVAL_REQUEST_DECIDE_ACTION_ID_V1,
+        actionId: typeof WORKFLOW_DEFINITION_GET_ACTION_ID_V1 | typeof WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1 | typeof APPROVAL_REQUEST_DECIDE_ACTION_ID_V1
+          | 'projects.trust.list' | 'projects.trust.revoke',
         approvalDecisionAdmission?: { artifactId: string; decision: 'approve' | 'reject' },
       ) => {
         const requestId = crypto.randomUUID();
@@ -1269,10 +1283,13 @@ describe('signed Account Action transport purpose', () => {
       const reject = await signedPort(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId: pendingId, decision: 'reject' });
       const foreign = await signedPort(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId: otherId, decision: 'approve' });
       const unclaimed = await signedPort(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId: unclaimedId, decision: 'approve' });
+      const withdrawal = { ...reviewed, content: null };
       const wrongSigner = await decision(mutatePath, reviewed, false, proof(pendingId, reviewed), tweetnacl.sign.keyPair().secretKey);
       expect(wrongSigner.statusCode).toBe(401);
       expect(wrongSigner.json()).toMatchObject({ error: 'invalid_token', authorizationRefusal: 'machine_signature' });
       for (const denied of [
+        await save(mutatePath, withdrawal),
+        await decision(mutatePath, withdrawal, false, proof(pendingId, withdrawal)),
         await decision(mutatePath, reviewed),
         await unclaimed(mutatePath, reviewed, false, proof(unclaimedId, reviewed)),
         await reject(mutatePath, reviewed, false, proof(pendingId, reviewed)),
@@ -1287,6 +1304,18 @@ describe('signed Account Action transport purpose', () => {
       const approved = await decision(mutatePath, reviewed, false, proof(pendingId, reviewed));
       expect(approved.statusCode, approved.body).toBe(200);
       expect((await get(readPath, scope)).json()).toEqual({ status: 'present', revision: 1, content: reviewed.content });
+
+      const list = await signedPort('projects.trust.list');
+      const listed = await list(PROJECT_TRUST_MIGRATION_LIST_PATH_V1, { project });
+      expect(listed.statusCode, listed.body).toBe(200);
+      expect(listed.json()).toEqual({ rows: [{ ...scope, revision: 1, content: reviewed.content }] });
+      const revoke = await signedPort('projects.trust.revoke');
+      const revokeProject = { project, expectedRevision: 'absent', content: null };
+      expect((await list(mutatePath, revokeProject)).statusCode).toBe(401);
+      const revoked = await revoke(mutatePath, revokeProject);
+      expect(revoked.statusCode, revoked.body).toBe(200);
+      expect(revoked.json()).toMatchObject({ status: 'updated', revision: 2 });
+      expect((await get(readPath, scope)).json()).toEqual({ status: 'deleted', revision: 2 });
     } finally { await app.close(); }
   });
 
@@ -1896,7 +1925,8 @@ describe('signed Account Action transport purpose', () => {
       const source = klipyManifest.contributes.mediaSource![0]!;
       const action = { pluginId: klipyManifest.id, localId: source.search };
       const requester = await createRequesterMachine({ actionsOnly: true, foreignCustodian: true,
-        extraActionIds: [formatQualifiedPluginActionId(action)] });
+        extraActionIds: [formatQualifiedPluginActionId(action),
+          formatQualifiedPluginActionId({ pluginId: klipyManifest.id, localId: source.acquire })] });
       const stranger = await createRequesterMachine({ fullGrant: true });
       const body = { kind: 'gif', query: 'hello' };
       const root = await requester.mint(ACTION_INVOKE_ACTION_ID_V1, { action, input: body });
@@ -1938,7 +1968,7 @@ describe('signed Account Action transport purpose', () => {
         expect(vendor).toHaveBeenCalledTimes(1);
         vendor.mockClear();
         const personalKey = vi.fn().mockResolvedValue('klipy-personal-fixture');
-        const unused = (): never => { throw new Error('Unexpected settings operation'); };
+        const unused = (): never => { throw new Error('Unexpected secret operation'); };
         const requesterSettings = AccountSettingsSchema.parse({ askBeforeLoadingExternalGifs: false });
         const homeMediaForSurface = (surface: 'ui' | 'agent') => createPluginHomeMediaFixture({
           surface, readAskBeforeLoadingExternalGifs: () => requesterSettings.askBeforeLoadingExternalGifs,
@@ -1955,8 +1985,8 @@ describe('signed Account Action transport purpose', () => {
         });
         const kit = await createPluginTestkit({ manifest: klipyPlugin.manifest, module: klipyPlugin,
           services: {
-            settings: { forScope: () => ({ get: personalKey, snapshot: unused, describe: unused,
-              set: unused, reset: unused, watch: unused }) },
+            secrets: { get: personalKey, status: unused, set: unused, delete: unused,
+              saveShared: unused, readSavedSecret: unused },
             http: createPluginHttpFixture({ async request(input, options) {
               const response = await fetch(input.url, { method: input.method, signal: options?.signal });
               return { status: response.status, headers: {}, body: new Uint8Array(await response.arrayBuffer()) };
@@ -1967,9 +1997,10 @@ describe('signed Account Action transport purpose', () => {
           expect(await kit.invokeAction(source.search, body, { surface: 'ui',
             accountScope: { serverId: requester.homeId, accountId: requester.account.id } }))
             .toEqual({ kind: 'results', items: [] });
-          expect(vendor.mock.calls.every(([url]) => String(url).includes('/klipy-personal-fixture/'))).toBe(true);
+          expect(vendor.mock.calls.map(([url]) => new URL(String(url)).pathname))
+            .toEqual(['/api/v1/klipy-personal-fixture/gifs/search']);
           vendor.mockClear();
-          personalKey.mockResolvedValue(null);
+          personalKey.mockRejectedValue(new PluginError({ code: 'plugin_secret_missing' }));
           expect(await kit.invokeAction(source.search, body, { surface: 'agent',
             services: { homeMedia: homeMediaForSurface('agent') },
             sessionId: session.id, agentCaller: true, requesterAccount: { accountId: requester.account.id },
@@ -2023,6 +2054,39 @@ describe('signed Account Action transport purpose', () => {
         expect(childResponse.json()).toEqual({ kind: 'results', items: [] });
         expect(vendor).toHaveBeenCalledTimes(1);
         vendor.mockClear();
+        const patParent = await requester.mint(ACTION_INVOKE_ACTION_ID_V1, parentInput);
+        const gifUrl = 'https://cdn.klipy.com/hello.gif';
+        for (const media of [
+          { localId: source.search, path, body, operation: 'search',
+            result: { kind: 'results', items: [{ itemRef: 'hello', label: 'Hello', previewUrl: gifUrl }] } },
+          { localId: source.acquire, path: KLIPY_MEDIA_SOURCE_PATHS_V1.acquire, body: { itemRef: 'hello' },
+            operation: 'items', result: { kind: 'link', url: gifUrl } },
+        ]) {
+          const mediaAction = { pluginId: klipyManifest.id, localId: media.localId };
+          vendor.mockImplementation(async () => Response.json({ result: true,
+            data: { data: [{ slug: 'hello', title: 'Hello', type: 'gif',
+              file: { sm: { gif: { url: gifUrl } } } }], current_page: 1, has_next: false } }));
+          const result = await invokeHostReviewedChildV1({
+            parent: { actionId: ACTION_INVOKE_ACTION_ID_V1, input: parentInput },
+            child: { action: mediaAction, role: 'actions.execute', input: media.body },
+            context: { surface: 'agent', runtimeAccountId: requester.account.id, externalActionTarget: patParent.binding.target,
+              externalActionExecutionAuthorization: patParent }, reviewAdmitted: true,
+            async execute(_input, context) {
+              const proof = readHostAdmittedReviewedChildHttpProofV1(context);
+              if (!proof) throw new Error('Expected the credential-backed child proof');
+              const response = await app.inject({ method: 'POST', url: media.path, payload: JSON.stringify(media.body),
+                headers: { 'content-type': 'application/json', ...requester.signedHeaders(patParent, 'POST', media.path,
+                  media.body, formatQualifiedPluginActionId(mediaAction), proof) } });
+              expect.soft(response.statusCode, response.body).toBe(200);
+              expect.soft(response.json()).toMatchObject(media.result);
+              return { ok: true, result: null };
+            },
+          });
+          expect(result).toEqual({ ok: true, result: null });
+          expect.soft(vendor.mock.calls.map(([url]) => new URL(String(url)).pathname))
+            .toEqual([`/api/v1/klipy-signed-purpose-fixture/gifs/${media.operation}`]);
+          vendor.mockClear();
+        }
         vi.stubEnv('HAPPIER_KLIPY_APP_KEY', undefined);
         const unconfigured = await app.inject({ method: 'POST', url: path, payload: body,
           headers: requester.signedHeaders(root, 'POST', path, body) });
@@ -2467,7 +2531,7 @@ describe('signed Account Action transport purpose', () => {
 
     it('admits a full token settings-read root only its own Account settings and approval-profile reads', async () => {
       const full = await createRequesterMachine({ fullGrant: true });
-      const scoped = await createRequesterMachine({ extraActionIds: ['actions.policy.get'] });
+      const scoped = await createRequesterMachine({ extraActionIds: ['actions.policy.get', 'settings.get'] });
       const profileList = `/v1/artifacts?limit=500&kinds=${encodeURIComponent(JSON.stringify([APPROVAL_PROFILE_ARTIFACT_KIND_V1]))}`;
       const policy = full.verifier(await full.mint('actions.policy.get', { profiles: true }));
       expect(await policy('GET', '/v2/account/settings')).toBe(true);
@@ -2477,10 +2541,9 @@ describe('signed Account Action transport purpose', () => {
       const settings = full.verifier(await full.mint('settings.get', { anchor: 'appearance.atmospherePlanetDigits' }));
       expect(await settings('GET', '/v2/account/settings')).toBe(true);
       // Account-wide settings stay outside a target-restricted grant: Home answers the typed scope refusal.
-      const scopedPolicy = scoped.verifier(await scoped.mint('actions.policy.get', { actionId: 'deployments.deploy', audience: 'agent' }));
-      expect(await scopedPolicy('GET', '/v2/account/settings')).toBe('credential_action_admission');
-      expect(await scopedPolicy('GET', profileList)).toBe('credential_action_admission');
-      expect(await scopedPolicy('POST', '/v1/artifacts/read', { artifactIds: ['profile-a'] })).toBe('credential_action_admission');
+      await expect(scoped.mint('actions.policy.get', { profiles: true })).rejects.toMatchObject({ code: 'credential_scope_denied', grantReason: 'target_not_granted' });
+      const scopedSettings = await scoped.mint('settings.get', { anchor: 'appearance.atmospherePlanetDigits' });
+      expect(await scoped.verifier(scopedSettings)('GET', '/v2/account/settings')).toBe('credential_action_admission');
 
       // The real route serves the full token its own Account settings and the scoped one the typed cause.
       const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
@@ -2494,7 +2557,7 @@ describe('signed Account Action transport purpose', () => {
           headers: { ...currentAccountStoredContentCompatibilityHeaders, ...requester.signedHeaders(root, 'GET', '/v2/account/settings', undefined) } });
         const admitted = await read(full, await full.mint('actions.policy.get', { profiles: true }));
         expect(admitted.statusCode, admitted.body).toBe(200);
-        const refused = await read(scoped, await scoped.mint('actions.policy.get', { profiles: true }));
+        const refused = await read(scoped, scopedSettings);
         expect(refused.statusCode, refused.body).toBe(403);
         expect(refused.json()).toMatchObject({ error: 'credential_scope_denied', details: { reason: 'target_not_granted' } });
       } finally { await app.close(); }

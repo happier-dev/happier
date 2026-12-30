@@ -14,6 +14,7 @@ import { startExecutionRun } from './startExecutionRun';
 import { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
 import { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
 import { resolveExecutionRunLifecycle } from './resolveExecutionRunLifecycle';
+import { buildExecutionRunProfileCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
 import { ExecutionRunConnectedServicesError } from './runtime/connectedServicesEnv';
 
 vi.mock('node:fs', async (importOriginal) => {
@@ -110,6 +111,36 @@ describe('resumeBackendControllerForResumableRun', () => {
     expect(authority.isCurrent()).toBe(true);
     controllers.get(run.runId)!.cancelled = true;
     expect(authority.isCurrent()).toBe(false);
+  });
+
+  it('refuses a stale profile before opening a resume occurrence', async () => {
+    const run: ExecutionRunState = {
+      runId: 'run_stale_profile', callId: 'call', sidechainId: 'sidechain', sessionId: 'parent',
+      depth: 0, intent: 'delegate', profileId: 'fixture.plugin/removed-profile',
+      backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex',
+      instructions: '', permissionMode: 'read_only', retentionPolicy: 'resumable',
+      runClass: 'long_lived', ioMode: 'request_response', status: 'cancelled', startedAtMs: 1,
+      resumeHandle: {
+        kind: 'provider_session.v1',
+        backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
+        providerSessionId: 'provider-conversation',
+      },
+    };
+    const runs = new Map([[run.runId, run]]);
+    const controllers = new Map();
+    const budgetRegistry = new ExecutionBudgetRegistry();
+    const createRuntime = vi.fn(() => createTestExecutionRunHostRuntime().runtime);
+
+    await expect(resumeBackendControllerForResumableRun({
+      runId: run.runId, run, runs, controllers, budgetRegistry, createRuntime,
+      profileCatalog: buildExecutionRunProfileCatalog(), sendAcp: async () => undefined,
+      parentProvider: 'codex', streamedTranscriptSession: null,
+      writeActivityMarker: async () => undefined, getNowMs: () => 2,
+    })).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_profile_stale' });
+    expect(createRuntime).not.toHaveBeenCalled();
+    expect(budgetRegistry.getInFlightSnapshot().executionRuns).toBe(0);
+    expect(controllers.has(run.runId)).toBe(false);
+    expect(runs.get(run.runId)).toBe(run);
   });
 
   it('retires a provisioned runtime when the exact resume occurrence was stopped before provisioning settled', async () => {

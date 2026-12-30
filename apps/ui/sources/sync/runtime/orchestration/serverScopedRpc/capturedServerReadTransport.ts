@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { createCanonicalJsonSigningInput } from '@happier-dev/plugin-sdk';
@@ -156,7 +157,7 @@ export function createCapturedServerReadTransport(params: Readonly<{
                     ...(scoped.certificateEndpoint ? { certificateEndpoint: scoped.certificateEndpoint } : {}),
                 })(path, requestInit, { recoveryRead: 'unbounded', ...options }, consumeResponse);
             } finally {
-                await scoped.release();
+                await releaseCompletedServerRequest(scoped);
             }
         },
     };

@@ -103,7 +103,7 @@ describe('core e2e: existing Account signs in to its Account Service and reaches
         return created.data.session!.id!;
     }
 
-    async function readVerificationMailToken(email: string): Promise<string> {
+    async function readVerificationMailToken(email: string, purpose: 'account_service' | null = 'account_service'): Promise<string> {
         const link = await vi.waitFor(() => {
             const received = mail?.findVerificationUrl(email);
             if (!received) throw new Error('Verification mail missing its link');
@@ -111,7 +111,7 @@ describe('core e2e: existing Account signs in to its Account Service and reaches
         });
         const verification = new URL(link);
         expect(verification.origin).toBe(new URL(baseUrl).origin);
-        expect(verification.searchParams.get('purpose')).toBe('account_service');
+        expect(verification.searchParams.get('purpose')).toBe(purpose);
         const token = mail?.findVerificationToken(email);
         if (!token) throw new Error('Verification mail missing its link');
         return token;
@@ -387,6 +387,8 @@ describe('core e2e: existing Account signs in to its Account Service and reaches
 
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = `same_service_home_bridge_oauth_${randomUUID()}`;
         vi.resetModules();
+        // Entering a Home switches the running App to it, so its Sync must be loaded as at App start.
+        await import('@/sync/syncEngine');
         const ui = {
             serverFeatures: await import('@/sync/api/capabilities/serverFeaturesClient'),
             directorySession: await import('@/sync/domains/accountDirectory/accountDirectorySession'),
@@ -548,12 +550,13 @@ describe('core e2e: existing Account signs in to its Account Service and reaches
             const password = 'Independent Account Service password';
             const directoryRequest = requestFor(baseUrl, homeIdentity, directoryOwner.token);
             await requestAccountPasswordEnrollmentEmail(directoryRequest, { email });
-            const verificationToken = await readVerificationMailToken(email);
+            const verificationToken = await readVerificationMailToken(email, null);
             await enrollAccountPassword(directoryRequest, await prepareE2eeAccountPasswordEnroll(directoryRequest, {
                 accountId: directoryAccountId, email, normalizedNativeEmail: email, secret: directoryOwner.accountSigningSeed,
                 newPassword: password, expectedAudience: { origin: baseUrl, serverIdentityId: homeIdentity }, verificationToken,
             }));
-            const serviceBackup = await withPasswordRecoveryEnvelope({ request: requestFor(baseUrl, homeIdentity), email, password }, async unlocked => {
+            const serviceBackup = await withPasswordRecoveryEnvelope({ request: requestFor(baseUrl, homeIdentity),
+                readAddress: () => ({ serverUrl: baseUrl, runtimeOrigin: baseUrl, serverIdentityId: homeIdentity }), email, password }, async unlocked => {
                 const replacement = await prepareAccountRecoveryKeyRotation({
                     request: directoryRequest, homeId: homeIdentity, homeOrigin: baseUrl, accountId: directoryAccountId,
                     currentBackup: formatRecoveryKey(unlocked.secret, unlocked.locator),

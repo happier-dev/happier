@@ -1,8 +1,8 @@
-import type { ScmComparison, ScmComparisonSource, ScmComparisonView, ScmDiffSummaryOutputKind, ScmDiffSummaryOutputs, ScmDiffSummaryResultReadInput } from '@happier-dev/protocol/scm';
+import type { ScmComparison, ScmComparisonSource, ScmComparisonView, ScmDiffSummaryOutputKind, ScmDiffSummaryOutputs } from '@happier-dev/protocol/scm';
 import type { ScmDiffSummaryState } from './state';
-import { ScmComparisonSourceSchema, scmComparisonSourceMatches, scmComparisonSourceSupportsCommitPlan } from '@happier-dev/protocol/scm/comparison';
-import { ScmDiffSummaryResultReadInputSchema } from '@happier-dev/protocol/scm/diffSummaryResult';
-import { z } from 'zod/mini';
+import { scmComparisonSourceMatches, scmComparisonSourceSupportsCommitPlan, ScmTurnCheckpointEvidenceModeSchema } from '@happier-dev/protocol/scm/comparison';
+import type { ScmReviewComparisonSelector } from '@happier-dev/protocol/scm/diffSummaryResult';
+export { ScmReviewComparisonSelectorSchema, type ScmReviewComparisonSelector } from '@happier-dev/protocol/scm/diffSummaryResult';
 
 type SourceSelector = (ScmComparisonSource | ScmReviewComparisonSelector) & Readonly<{ comparisonId?: string }>;
 
@@ -16,31 +16,6 @@ export function scmReviewViewUnavailableReason(view: ScmComparisonView,
 export function scmDiffSummaryOutputNeedsPublishedFallback(output: ScmDiffSummaryOutputs[ScmDiffSummaryOutputKind]): boolean {
     return Boolean(output && output.value === undefined && (output.state === 'failed' || output.state === 'cancelled'));
 }
-
-/** The selector a comparison view names, before the Session it belongs to is attached. */
-export type ScmReviewComparisonSelector = (
-    | Extract<ScmComparisonSource, { kind: 'workingTree' }>
-    | Readonly<{ kind: 'session' }>
-    | Readonly<{ kind: 'turnCheckpoint'; turnId?: string; checkpointReceiptId?: string; evidence?: 'agent_reported' | 'checkpoint' }>
-    | Readonly<{ kind: 'branch'; head: string; base: string }>
-    | Readonly<{ kind: 'commit'; commit: string; parent?: string }>
-    | Extract<ScmComparisonSource, { kind: 'revisionRange' }>
-    | Pick<Extract<ScmComparisonSource, { kind: 'pullRequest' }>, 'kind' | 'locator'>
-) & Readonly<{
-    comparisonId?: string;
-    /** Exact cold-open address; later publications still follow the comparison's normal selection. */
-    savedResult?: ScmDiffSummaryResultReadInput;
-}>;
-
-/** Persisted UI selectors reuse the capture owner's source parser after its normal UI mapping. */
-export const ScmReviewComparisonSelectorSchema = z.custom<ScmReviewComparisonSelector>(value => {
-    if (!value || typeof value !== 'object' || Array.isArray(value) || !('kind' in value) || typeof value.kind !== 'string') return false;
-    if ('comparisonId' in value && value.comparisonId !== undefined && typeof value.comparisonId !== 'string') return false;
-    if ('savedResult' in value && value.savedResult !== undefined && !ScmDiffSummaryResultReadInputSchema.safeParse(value.savedResult).success) return false;
-    // The source parser below validates the mapped fields; the cast only lets the
-    // existing selector mapper carry unknown persisted operands to that boundary.
-    return ScmComparisonSourceSchema.safeParse(scmComparisonSourceOf(value as ScmReviewComparisonSelector, 'retained-selection')).success;
-});
 
 /** The captured-comparison source a comparison view asks the machine for (one mapping for every caller). */
 export function scmComparisonSourceOf(comparison: ScmReviewComparisonSelector, sessionId: string): ScmComparisonSource {
@@ -62,7 +37,7 @@ export function scmReviewComparisonOfSource(source: ScmComparisonSource, compari
     if (source.kind === 'turnCheckpoint') return source.turnId || source.checkpointReceiptId
         ? { kind: 'turnCheckpoint', ...(source.turnId ? { turnId: source.turnId } : {}),
             ...(source.checkpointReceiptId ? { checkpointReceiptId: source.checkpointReceiptId } : {}),
-            ...(source.evidenceMode === 'checkpoint' || source.evidenceMode === 'agent_reported' ? { evidence: source.evidenceMode } : {}), ...captured }
+            ...(source.evidenceMode && source.evidenceMode !== 'reconciled' ? { evidence: source.evidenceMode } : {}), ...captured }
         : null;
     if (source.kind === 'session') return { kind: 'session', ...captured };
     return comparisonId ? { ...source, comparisonId } : { ...source };
@@ -74,8 +49,7 @@ export function scmReviewComparisonMatchesSource(comparison: SourceSelector, sou
     captured?: Pick<ScmComparison, 'endpoints' | 'pullRequest'>): boolean {
     const viewEvidence = 'evidence' in comparison ? comparison.evidence : undefined;
     const sourceEvidence = 'evidenceMode' in comparison ? comparison.evidenceMode : undefined;
-    const evidenceMode = viewEvidence === 'checkpoint' || viewEvidence === 'agent_reported' ? viewEvidence
-        : sourceEvidence === 'checkpoint' || sourceEvidence === 'agent_reported' || sourceEvidence === 'reconciled' ? sourceEvidence : undefined;
+    const evidenceMode = ScmTurnCheckpointEvidenceModeSchema.safeParse(viewEvidence ?? sourceEvidence).data;
     const selector: ScmComparisonSource = comparison.kind === 'session' ? { kind: 'session' as const,
         sessionId: 'sessionId' in comparison && typeof comparison.sessionId === 'string' ? comparison.sessionId : source.kind === 'session' ? source.sessionId : '' }
         : comparison.kind === 'turnCheckpoint' ? { kind: 'turnCheckpoint' as const,

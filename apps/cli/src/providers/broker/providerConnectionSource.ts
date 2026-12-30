@@ -1,5 +1,7 @@
+import { isDeepStrictEqual } from 'node:util';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { compareProviderCanonicalStringsV1 } from '@happier-dev/protocol/providers/canonicalOrderV1';
+import { readOwnRecordValue } from '@happier-dev/protocol/providers/ownRecordValue';
 import { createProviderErrorV1, sharedConnectionErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { resolveProviderSecretBindingIdV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -9,6 +11,7 @@ import { createProviderCatalogAdmissionError, readProviderSettingsForCli } from 
 import { prepareProviderConnectionsCatalogForCli } from '@/providers/settings/hydrate';
 import type {
   TeamCredentialBrokerPlacementV1,
+  TeamCredentialDirectMaterialPayloadV1,
   TeamCredentialSourceBindingV1,
   TeamCredentialSourceMemberV1,
 } from '@happier-dev/protocol/teams';
@@ -48,9 +51,12 @@ type ProviderDefinitionBinding = Readonly<{
   definitionRevision: number;
 }>;
 
+type ProviderDirectCustomFacts = NonNullable<Extract<
+  TeamCredentialDirectMaterialPayloadV1['material'], { kind: 'provider_api_key' }
+>['runtimeBinding']['custom']>;
+
 type ProviderConnectionSourceSnapshot = Readonly<{
   source: ProviderConnectionSource;
-  provider: ProviderDefinitionBinding | null;
   machineId: string;
   connectionRevision: number;
   endpointSetFingerprint: string;
@@ -66,14 +72,20 @@ type ProviderConnectionSourceSnapshot = Readonly<{
     resolvedAddresses: readonly string[];
   }>;
   credentialRef: ProviderProbeHostCredentialReference;
-}>;
+}> & (
+  | Readonly<{ provider: ProviderDefinitionBinding }>
+  | Readonly<{ provider: null; customTemplate: ProviderDirectCustomFacts['template'] }>
+);
 
 export type ProviderConnectionBrokerSourceSnapshot = ProviderConnectionSourceSnapshot;
 export type ProviderConnectionDirectSourceSnapshot = ProviderConnectionSourceSnapshot & Readonly<{
   /** Every address the shared key may be used for; at least one. */
   directEndpoints: readonly (ProviderConnectionSourceSnapshot['endpoint']
     & Readonly<{ credentialTransport: ProviderCredentialTransportV1 }>)[];
-}>;
+}> & (
+  | Readonly<{ provider: ProviderDefinitionBinding; custom?: never }>
+  | Readonly<{ provider: null; custom: ProviderDirectCustomFacts }>
+);
 
 export type ResolveProviderConnectionBrokerSourceInput = Readonly<{
   source: ProviderConnectionSource;
@@ -163,6 +175,11 @@ function selectCredential(input: Readonly<{
 export function resolveProviderConnectionBrokerSource(
   input: ResolveProviderConnectionBrokerSourceInput,
 ): ResolveResult {
+  const result = resolveProviderConnectionSource(input);
+  return result.ok ? result : { ...result, error: sharedConnectionErrorV1(result.error) };
+}
+
+function resolveProviderConnectionSource(input: ResolveProviderConnectionBrokerSourceInput): ResolveResult {
   const resolution = resolveProviderConnectionForMachine({
     connectionId: input.source.connectionId,
     machineId: input.machineId,
@@ -182,10 +199,10 @@ export function resolveProviderConnectionBrokerSource(
       input.machineId,
     );
   }
-  return projectProviderConnectionBrokerSource(input, resolution.record);
+  return projectProviderConnectionSource(input, resolution.record);
 }
 
-function projectProviderConnectionBrokerSource(
+function projectProviderConnectionSource(
   input: Pick<ResolveProviderConnectionBrokerSourceInput,
     'source' | 'machineId' | 'endpointTemplateId' | 'protocol' | 'expectedCredentialTransport'
     | 'accountSettings' | 'providerSettings' | 'savedSecretMaterializer' | 'registry'>,
@@ -195,8 +212,7 @@ function projectProviderConnectionBrokerSource(
   const sourceFingerprint = resolveProviderConnectionSecurityFingerprintMatch(record, input.source.connectionSecurityFingerprint);
   if (!sourceFingerprint.matches) return fail('shared_connection_changed', input.source, input.machineId);
   if (!record.authorization.authorized) {
-    const refused = fail(record.authorization.errorCode, input.source, input.machineId);
-    return { ...refused, error: sharedConnectionErrorV1(refused.error) };
+    return fail(record.authorization.errorCode, input.source, input.machineId);
   }
   if (!supportsTeamProviderConnectionDeployment(record.deployment)) {
     return fail('provider_authorization_changed', input.source, input.machineId);
@@ -246,13 +262,12 @@ function projectProviderConnectionBrokerSource(
     ok: true,
     snapshot: {
       source: input.source,
-      provider: contribution && {
-        identity: {
-          pluginId: contribution.pluginId,
-          localId: contribution.definition.id,
+      ...(record.source.kind === 'custom' ? { provider: null, customTemplate: record.source.template } : {
+        provider: {
+          identity: { pluginId: record.source.pluginId, localId: record.source.definition.id },
+          definitionRevision: record.source.definition.v,
         },
-        definitionRevision: contribution.definition.v,
-      },
+      }),
       machineId: input.machineId,
       connectionRevision: record.connection.revision,
       endpointSetFingerprint: record.endpointSetFingerprint,
@@ -301,6 +316,17 @@ export function selectProviderConnectionDirectEndpoints(record: ResolvedProvider
   ));
 }
 
+function readProviderDirectCustomFacts(
+  template: ProviderDirectCustomFacts['template'],
+  providerSettings: ProviderSettingsV1,
+  connectionId: string,
+): ProviderDirectCustomFacts {
+  return {
+    template,
+    manualModels: readOwnRecordValue(providerSettings.manualModelsByConnectionId, connectionId) ?? [],
+  };
+}
+
 /** Enters the existing exact Provider snapshot owner and adds every published endpoint. */
 export function resolveProviderConnectionDirectSourceSnapshot(input: Readonly<{
   source: ProviderConnectionSource;
@@ -333,16 +359,26 @@ export function resolveProviderConnectionDirectSourceSnapshot(input: Readonly<{
     return fail('provider_credential_transport_unavailable', input.source, input.machineId);
   }
   const { endpoint } = candidate;
-  const resolved = projectProviderConnectionBrokerSource({
+  const resolved = projectProviderConnectionSource({
     ...input,
     endpointTemplateId: endpoint.endpointTemplateId,
     protocol: endpoint.protocol,
   }, resolution.record);
-  return resolved.ok ? { ok: true, snapshot: { ...resolved.snapshot,
+  if (!resolved.ok) return resolved;
+  const snapshot = {
+    ...resolved.snapshot,
     directEndpoints: candidates.map(({ endpoint, credential }) => ({
       endpointTemplateId: endpoint.endpointTemplateId, normalizedUrl: endpoint.normalizedUrl, protocol: endpoint.protocol,
       publicHeaders: endpoint.publicHeaders, resolvedAddresses: endpoint.resolvedAddresses, credentialTransport: credential.transport,
-    })) } } : resolved;
+    })),
+  };
+  return {
+    ok: true,
+    snapshot: snapshot.provider === null ? {
+      ...snapshot,
+      custom: readProviderDirectCustomFacts(snapshot.customTemplate, input.providerSettings, input.source.connectionId),
+    } : snapshot,
+  };
 }
 
 /**
@@ -389,9 +425,20 @@ export async function resolveAdmittedProviderConnectionSourceSnapshot(
 export async function resolveAdmittedProviderConnectionSourceSnapshot(
   input: AdmittedProviderConnectionSourceInput & Readonly<{ endpoint?: SelectedProviderSourceEndpoint }>,
 ): Promise<ResolveResult> {
-  const resolveFrom = (snapshot: ActiveAccountSettingsSnapshot) => snapshot.providerConnectionsCatalog?.status !== 'ready'
-    || snapshot.scopeKey !== input.expectedScopeKey || input.signal?.aborted
-    ? fail('provider_authorization_changed', input.source, input.machineId) : (input.endpoint
+  const resolveFrom = (snapshot: ActiveAccountSettingsSnapshot) => {
+    if (snapshot.scopeKey !== input.expectedScopeKey || input.signal?.aborted) {
+      return fail('provider_authorization_changed', input.source, input.machineId);
+    }
+    const catalog = snapshot.providerConnectionsCatalog;
+    if (catalog?.status !== 'ready') {
+      return input.endpoint ? fail('provider_authorization_changed', input.source, input.machineId) : {
+        ok: false as const,
+        error: createProviderCatalogAdmissionError(catalog, {
+          connectionId: input.source.connectionId, machineId: input.machineId,
+        }),
+      };
+    }
+    return input.endpoint
       ? resolveProviderConnectionBrokerSource({
         source: input.source, machineId: input.machineId, endpointTemplateId: input.endpoint.endpointTemplateId,
         protocol: input.endpoint.protocol, expectedCredentialTransport: input.endpoint.credentialTransport,
@@ -401,16 +448,17 @@ export async function resolveAdmittedProviderConnectionSourceSnapshot(
         }), registry: input.registry,
         dnsEvidenceByEndpointUrl: input.dnsEvidenceByEndpointUrl,
       }) : resolveProviderConnectionDirectSourceSnapshot({
-    source: input.source,
-    machineId: input.machineId,
-    accountSettings: snapshot.settings,
-    providerSettings: readProviderSettingsForCli(snapshot).settings,
-    savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(snapshot, {
-      isCurrent: () => !input.signal?.aborted,
-    }),
-    registry: input.registry,
-    dnsEvidenceByEndpointUrl: input.dnsEvidenceByEndpointUrl,
-  }));
+        source: input.source,
+        machineId: input.machineId,
+        accountSettings: snapshot.settings,
+        providerSettings: readProviderSettingsForCli(snapshot).settings,
+        savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(snapshot, {
+          isCurrent: () => !input.signal?.aborted,
+        }),
+        registry: input.registry,
+        dnsEvidenceByEndpointUrl: input.dnsEvidenceByEndpointUrl,
+      });
+  };
   const catalog = await prepareProviderConnectionsCatalogForCli({ expectedScopeKey: input.expectedScopeKey,
     operationContext: input.operationContext, signal: input.signal });
   if (catalog.status !== 'ready') return { ok: false, error: createProviderCatalogAdmissionError(catalog, {
@@ -498,7 +546,7 @@ async function projectBrokerSourceWithSavedSecretAdmission(input: Readonly<{
  * latest value for every request, a rotated direct credential must invalidate
  * the captured snapshot before it can be published. */
 export async function isProviderConnectionDirectSourceCurrent(input: Readonly<{
-  expected: ProviderConnectionSourceSnapshot;
+  expected: ProviderConnectionSourceSnapshot & Readonly<{ custom?: ProviderDirectCustomFacts }>;
   registry: ProviderContributionRegistryView;
   dnsEvidenceByEndpointUrl: ProviderEndpointDnsEvidence;
   localCandidateUrlsByConnectionId?: ResolveProviderConnectionBrokerSourceInput['localCandidateUrlsByConnectionId'];
@@ -507,6 +555,7 @@ export async function isProviderConnectionDirectSourceCurrent(input: Readonly<{
   try {
     const accountSnapshot = input.getAccountSettingsSnapshot();
     if (!accountSnapshot) return false;
+    const providerSettings = readProviderSettingsForCli(accountSnapshot).settings;
     const current = resolveProviderConnectionBrokerSource({
       source: input.expected.source,
       machineId: input.expected.machineId,
@@ -514,7 +563,7 @@ export async function isProviderConnectionDirectSourceCurrent(input: Readonly<{
       protocol: input.expected.endpoint.protocol,
       expectedCredentialTransport: input.expected.credentialRef.transport,
       accountSettings: accountSnapshot.settings,
-      providerSettings: readProviderSettingsForCli(accountSnapshot).settings,
+      providerSettings,
       savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(accountSnapshot),
       registry: input.registry,
       dnsEvidenceByEndpointUrl: input.dnsEvidenceByEndpointUrl,
@@ -523,6 +572,10 @@ export async function isProviderConnectionDirectSourceCurrent(input: Readonly<{
         : {}),
     });
     if (!current.ok) return false;
+    if (input.expected.custom && (current.snapshot.provider !== null || !isDeepStrictEqual(
+      input.expected.custom,
+      readProviderDirectCustomFacts(current.snapshot.customTemplate, providerSettings, input.expected.source.connectionId),
+    ))) return false;
     const expectedReference = input.expected.credentialRef.reference;
     const currentReference = current.snapshot.credentialRef.reference;
     return expectedReference.kind === 'apiKey'
@@ -548,16 +601,15 @@ export async function materializeProviderConnectionDirectCredential(input: Reado
   getAccountSettingsSnapshot: () => ActiveAccountSettingsSnapshot | null;
 }>): Promise<ProviderCredentialPlaintextResultForSpawn> {
   const accountSnapshot = input.getAccountSettingsSnapshot();
-  if (accountSnapshot?.providerConnectionsCatalog?.status !== 'ready') {
-    return {
-      ok: false,
-      error: createProviderErrorV1('provider_authorization_changed', {
-        connectionId: input.expected.source.connectionId,
-        machineId: input.expected.machineId,
-      }),
-    };
+  if (!accountSnapshot) return fail('provider_authorization_changed', input.expected.source, input.expected.machineId);
+  const catalog = accountSnapshot.providerConnectionsCatalog;
+  if (catalog?.status !== 'ready') {
+    return { ok: false, error: createProviderCatalogAdmissionError(catalog, {
+      connectionId: input.expected.source.connectionId,
+      machineId: input.expected.machineId,
+    }) };
   }
-  const current = resolveProviderConnectionBrokerSource({
+  const current = resolveProviderConnectionSource({
     source: input.expected.source,
     machineId: input.expected.machineId,
     endpointTemplateId: input.expected.endpoint.endpointTemplateId,
@@ -672,7 +724,7 @@ export function createProviderConnectionBrokerSourceOpen(input: Readonly<{
     resourceId: string,
     signal: AbortSignal,
   ): Promise<Readonly<{
-    teamId?: string;
+    teamId?: string | null;
     source: TeamCredentialSourceBindingV1;
     brokerPlacement: TeamCredentialBrokerPlacementV1 | null;
     revision: number;
@@ -690,7 +742,7 @@ export function createProviderConnectionBrokerSourceOpen(input: Readonly<{
   openProviderConnectionTransport: ProviderConnectionHttpTransport['open'];
   resolveExactSelection?(input: Readonly<{
     machineId: string;
-    teamId: string;
+    teamId: string | null;
     resourceId: string;
     expectedResourceRevision: number;
     source: ProviderConnectionSource;
@@ -723,7 +775,7 @@ export function createProviderConnectionBrokerSourceOpen(input: Readonly<{
         ? await (async () => {
           if (
             !input.resolveExactSelection
-            || !resource?.teamId
+            || resource?.teamId === undefined
             || !request.modelId
             || !request.sourceRevision
           ) return null;
@@ -791,7 +843,7 @@ export function createProviderConnectionBrokerSourceOpen(input: Readonly<{
         transport: exactSelection?.credentialTransport ?? selectCredential({
           record: resolution.record, protocol: request.application.protocol,
         })?.transport,
-        project: (snapshot, savedSecretMaterializer) => projectProviderConnectionBrokerSource({
+        project: (snapshot, savedSecretMaterializer) => projectProviderConnectionSource({
           source: request.source, machineId: input.machineId,
           endpointTemplateId: endpoints[0]!.endpointTemplateId,
           protocol: request.application.protocol,
@@ -805,7 +857,7 @@ export function createProviderConnectionBrokerSourceOpen(input: Readonly<{
         }, resolution.record),
       });
       if (!resolved.ok) {
-        preserveBrokerSourceHealthFailure(resolved.error);
+        preserveBrokerSourceHealthFailure(sharedConnectionErrorV1(resolved.error));
         return unavailable('source_selection_unavailable');
       }
       if (resolved.source.provider && resolved.source.activationOccurrenceId === null) {

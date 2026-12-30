@@ -75,7 +75,7 @@ describe('machine sentences (MPG-28)', () => {
         // The table's Work cell reads "8 services · 8 failing" from the same published facts.
         const failing = { name: 'eadc', attention: calm, failingServices: 8 };
         const quiet = { name: '5964', attention: calm, failingServices: 0 };
-        expect(describeFleetTitle({ subjects: [failing, quiet], reportingCount: 2 })).toBe('eadc has 8 failing services');
+        expect(describeFleetTitle({ subjects: [failing, quiet], reportingCount: 0 })).toBe('eadc has 8 failing services');
         expect(describeFleetDescription({ subjects: [failing, quiet], reportingCount: 2, onlineCount: 2, nowMs: NOW }))
             .toBe('Nothing on the other machine online needs you.');
         expect(describeFleetTitle({ subjects: [failing, fleet[1]!], reportingCount: 2 })).toBe('2 machines need a look');
@@ -137,7 +137,7 @@ describe('a reason’s one action (plan 40 STO-23)', () => {
     it('opens Storage prepared for the full disk it names, and Processes sorted for memory', () => {
         expect(resolveMachineReasonAction(disk)?.tab).toEqual({ id: 'storage', prepare: 'lowDisk', volumeId: 'v' });
         expect(resolveMachineReasonAction(memory)?.tab).toEqual({ id: 'processes', sort: 'memory' });
-        expect(machineResourceAlertTab('disk_nearly_full', 'v')).toEqual({ id: 'storage', prepare: 'lowDisk', volumeId: 'v' });
-        expect(machineResourceAlertTab('disk_nearly_full')).toEqual({ id: 'storage' });
+        expect(machineResourceAlertTab('disk_nearly_full', 'started', 'v')).toEqual({ id: 'storage', prepare: 'lowDisk', volumeId: 'v' });
+        expect(machineResourceAlertTab('disk_nearly_full', 'started')).toEqual({ id: 'storage' });
     });
 });

@@ -1,13 +1,15 @@
 import type { WidgetCandidate } from '../widgetCatalog';
-import type { WidgetBindingResolutionInputV1 } from '@happier-dev/protocol/widgets';
+import { isPublicProfileWidgetSurfaceV1, type WidgetBindingResolutionInputV1 } from '@happier-dev/protocol/widgets';
+import { describeWidgetPublicProfileRefusal } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import * as React from 'react';
 import type { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import type { WidgetLayoutFragmentOriginV1, WidgetLayoutGroupV1, WidgetProjectAreaV1, WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
-import { buildProjectGroupDisplayIndex } from '@/sync/domains/workspaces/projectGroupDisplay';
+import { buildProjectGroupDisplayIndex, readProjectTitle } from '@/sync/domains/workspaces/projectGroupDisplay';
 import type { ProjectOrganizationRow } from '@/sync/domains/workspaces/projectAccountRows';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -21,12 +23,13 @@ export type WidgetGroupCopyDestination = Readonly<{ key: string; label: string; 
 
 export function resolveWidgetGroupCopyDestinations(input: Readonly<{
     current: WidgetSurfaceRefV1;
+    admittedViewer?: ServerAccountScope;
     projects: readonly Readonly<{ projectId: string; label: string }>[];
     /** A single widget can also be placed on a WorkBoard; a group's copy cannot. */
     boards?: readonly Readonly<{ boardId: string; label: string }>[];
     publicProfileEnabled?: boolean;
 }>): WidgetGroupCopyDestination[] {
-    const account = { serverId: input.current.serverId, accountId: input.current.accountId };
+    const account = input.admittedViewer ?? { serverId: input.current.serverId, accountId: input.current.accountId };
     const owner = input.current.owner;
     return [
         ...(owner.kind === 'home' ? [] : [{ key: 'home', label: t('common.home'), surface: { ...account, owner: { kind: 'home' as const } } }]),
@@ -61,11 +64,11 @@ function useCopyProjects(serverId: string): readonly Readonly<{ projectId: strin
  * Where a group is being saved from, as the person sees it now (the saved group keeps it as a fact:
  * "saved from Home on Oct 8"). Home needs no name; a Project is named as the copy chooser names it.
  */
-export function describeWidgetGroupOrigin(surface: WidgetSurfaceRefV1, refs: ReturnType<typeof useWorkspaceRefs>): WidgetLayoutFragmentOriginV1 | undefined {
+export function describeWidgetGroupOrigin(surface: WidgetSurfaceRefV1, rows: Parameters<typeof readProjectTitle>[0]): WidgetLayoutFragmentOriginV1 | undefined {
     const owner = surface.owner;
     if (owner.kind === 'home') return { kind: 'home' };
     if (owner.kind === 'project') {
-        const name = listWidgetGroupProjects(refs, surface.serverId).find(project => project.projectId === owner.projectId)?.label;
+        const name = readProjectTitle(rows, { serverId: surface.serverId, projectKey: owner.projectId });
         return { kind: 'project', ...(name ? { name } : {}) };
     }
     return owner.kind === 'pluginArea' || owner.kind === 'corePage' ? { kind: owner.kind } : undefined;
@@ -83,6 +86,7 @@ export function WidgetCopyDestinationMenu(props: Readonly<{
     onChoose: (destination: WidgetGroupCopyDestination) => void;
     onClose: () => void;
     testID: string;
+    refusal?: string | null;
 }>) {
     const { theme } = useUnistyles();
     const { destinations, onChoose, onClose } = props;
@@ -100,6 +104,7 @@ export function WidgetCopyDestinationMenu(props: Readonly<{
             items={destinations.map(destination => ({ id: destination.key, testID: `${props.testID}.${destination.key}`, title: destination.label,
                 category: t('widgetFrame.groupAddTo'),
                 icon: <Icon name={destination.surface.owner.kind === 'home' ? 'house' : 'folder'} size={ICON_SIZE.sm} color={theme.colors.text.secondary} /> }))}
+            footerNote={props.refusal ? { icon: 'warning', text: props.refusal, testID: `${props.testID}.refusal` } : undefined}
             selectedId={null}
             onSelect={key => { const destination = destinations.find(entry => entry.key === key); if (destination) onChoose(destination); }}
         />
@@ -126,14 +131,25 @@ export function WidgetGroupCopyChooser(props: Readonly<{
     const publicProfileEnabled = publicProfile?.state === 'enabled';
     const destinations = React.useMemo(() => resolveWidgetGroupCopyDestinations({ current: props.current, projects, publicProfileEnabled }), [projects, props.current, publicProfileEnabled]);
     const { group, name, onClose } = props;
+    const [refusal, setRefusal] = React.useState<string | null>(null);
+    const publicCopyPending = React.useRef(false);
     const copy = React.useCallback((destination: WidgetGroupCopyDestination) => {
-        onClose();
+        const publicProfile = isPublicProfileWidgetSurfaceV1(destination.surface);
+        if (publicCopyPending.current) return;
+        if (publicProfile) publicCopyPending.current = true;
+        else onClose();
         void runCopyWidgetGroupCommandV1(group, destination.surface, { ...(destination.area ? { area: destination.area } : {}), candidates: props.candidates, providedContext: props.providedContext }).then(outcome => {
+            if (publicProfile) {
+                publicCopyPending.current = false;
+                const reason = outcome.kind === 'refused' ? describeWidgetPublicProfileRefusal(outcome.errorCode) : null;
+                if (reason) { setRefusal(reason); return; }
+                onClose();
+            }
             publishPresentationNotice({ key: `widget-group-copy:${group.id}`, severity: outcome.kind === 'refused' ? 'error' : 'info',
                 message: outcome.kind === 'refused' ? t('widgetFrame.groupCopyFailed')
                     : outcome.kind === 'approvalPending' ? t('widgetAdd.areaApprovalPending')
                     : t('widgetFrame.groupCopied', { name, place: destination.label }) });
         });
     }, [group, name, onClose, props.candidates, props.providedContext]);
-    return <WidgetCopyDestinationMenu destinations={destinations} anchorRef={props.anchorRef} onChoose={copy} onClose={onClose} testID={props.testID} />;
+    return <WidgetCopyDestinationMenu destinations={destinations} anchorRef={props.anchorRef} onChoose={copy} refusal={refusal} onClose={onClose} testID={props.testID} />;
 }

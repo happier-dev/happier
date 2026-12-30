@@ -515,7 +515,7 @@ export function activate(api: PluginClientApi): void {
       inputCapture?.setMuted(muted);
     },
     encodeToolResults(results) {
-      return [{ kind: 'fixture_tool_results', results }];
+      return [{ kind: 'fixture_tool_results', results: results.map(({ image: _image, ...result }) => result) }];
     },
     encodeToolContinuation(responseId) {
       return { kind: 'fixture_continue', responseId };

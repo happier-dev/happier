@@ -54,16 +54,20 @@ describe('managed pending wake protected observation', () => {
         });
         const retirement = new AbortController();
         const account = await captureLazyActionAccountContext(target.id, retirement.signal);
-        const authorization: PendingActivationAuthorizationV1 = { status: 'waiting', requestId: 'request-a', requestedAt: 10, managedWakeTargetV1: {
+        const authorizationFor = (sessionId: string): PendingActivationAuthorizationV1 => ({ status: 'waiting', requestId: 'request-a', requestedAt: 10, managedWakeTargetV1: {
             homeId: 'srv_home_a', managedId: 'managed-a', enrolledMachineId: 'guest-a', expectedIntentRevision: 1,
             controller, reason: 'admitted-work',
-            origin: { kind: 'session-input', session: { homeId: 'srv_home_a', sessionId: 'session-a' }, pendingRequestId: 'request-a', requestedAt: 10 },
-        } };
-        const hook = await renderHook(() => useManagedPendingWakeObservation({
-            sessionId: 'session-a', reconnectSignal: 1, accountLifetime: account.accountLifetime,
-            authorization,
-        }));
-        return { target, state, retirement, account, hook };
+            origin: { kind: 'session-input', session: { homeId: 'srv_home_a', sessionId }, pendingRequestId: 'request-a', requestedAt: 10 },
+        } });
+        const mount = (sessionId: string = 'session-a') => {
+            const authorization = authorizationFor(sessionId);
+            return renderHook(() => useManagedPendingWakeObservation({
+                sessionId, accountLifetime: account.accountLifetime,
+                authorization,
+            }));
+        };
+        const hook = await mount();
+        return { target, state, retirement, account, hook, mount };
     }
 
     it('reads exact Home facts, refreshes its ordinary change edge and retires without requesting native Start', async () => {
@@ -79,6 +83,29 @@ describe('managed pending wake protected observation', () => {
             expect(state.paths.every((path) => path === '/v1/machines/managed/actions/get')).toBe(true);
         } finally {
             await hook.unmount(); account.dispose();
+        }
+    });
+
+    it('shares each protected Computer read between two Session views', async () => {
+        const { target, state, account, hook, mount } = await mountObservation();
+        const second = await mount('session-b');
+        try {
+            await vi.waitFor(() => {
+                expect(hook.getCurrent().machine?.observation?.power).toBe('stopped');
+                expect(second.getCurrent().machine?.observation?.power).toBe('stopped');
+            });
+            const initial = state.paths.length;
+            state.power = 'running';
+            await act(async () => publishHomeAccountChange(target.id, ['managed-a'], {
+                changeKinds: ['account'], managedMachineChangedIds: ['managed-a'], managedMachineInventoryAffect: true,
+            }));
+            await vi.waitFor(() => {
+                expect(hook.getCurrent().machine?.observation?.power).toBe('running');
+                expect(second.getCurrent().machine?.observation?.power).toBe('running');
+            });
+            expect({ initial, changed: state.paths.length - initial }).toEqual({ initial: 1, changed: 1 });
+        } finally {
+            await second.unmount(); await hook.unmount(); account.dispose();
         }
     });
 

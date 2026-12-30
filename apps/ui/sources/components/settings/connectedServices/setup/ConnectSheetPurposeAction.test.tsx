@@ -331,7 +331,7 @@ it.each([gitlab, github])('opens and saves $id repository access on the selected
         const request = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(payload);
         requests.push(request);
         if (request.selection === 'connectedAccountAdmission') return admission;
-        expect(request.selection).toBeUndefined();
+        if (request.selection !== undefined) throw new Error(`Unexpected projection selection: ${request.selection}`);
         const read = request.sectionRead;
         if (read) return deferred.read(read.digest, read.offset, read.includeDigests);
         return deferred.describe(request.sectionDemand);

@@ -6,6 +6,7 @@ import {
   ARTIFACT_SHARED_FOLDER_ACTION_INPUT_SCHEMAS_V1,
   ARTIFACT_SHARED_FOLDER_ACTION_OPERATIONS_V1,
   ARTIFACT_SHARED_FOLDER_ACTION_OUTPUT_SCHEMAS_V1,
+  ARTIFACT_SHARED_FOLDER_GRANT_CHOICES_V1,
 } from '../../artifacts/artifactSharedFolderV1.js';
 import type { ActionSpecProjectionMetadata, PreNormalizedActionSpec } from '../actionSpecs.js';
 
@@ -52,7 +53,9 @@ const SHARED_ARTIFACT_FOLDER_ACTION_SPECS_V1 = lazyActionSpecArray(() =>
     const operation = ARTIFACT_SHARED_FOLDER_ACTION_OPERATIONS_V1[id];
     const read = operation.method === 'GET' || id === SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.previewPlacement;
     return {
-      id, title: operation.title, description: operation.description,
+      id, title: operation.title, description: id === SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.setGrant
+        ? `${operation.description} Choose ${ARTIFACT_SHARED_FOLDER_GRANT_CHOICES_V1.join(', ')}.`
+        : operation.description,
       approval: { result: read ? 'none' : 'required' },
       ...(read ? {} : { approvalPolicy: { uiConfirmation: 'direct' } }),
       safety: operation.prepared ? 'danger' : 'safe', sideEffectClass: read ? 'read' : 'write', changesAccount: !read,
@@ -60,6 +63,17 @@ const SHARED_ARTIFACT_FOLDER_ACTION_SPECS_V1 = lazyActionSpecArray(() =>
       surfaces: { ui: true, cli: true, agent: true, mcp: true, rpc: true, voice: true },
       bindings: { rpcMethod: id, mcpToolName: id.replaceAll('.', '_'), voiceClientToolName: id.replaceAll('.', '_') },
       inputSchema: ARTIFACT_SHARED_FOLDER_ACTION_INPUT_SCHEMAS_V1[id], outputSchema: ARTIFACT_SHARED_FOLDER_ACTION_OUTPUT_SCHEMAS_V1[id],
+      ...(id === SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.setGrant ? {
+        inputHints: {
+          fields: [{
+            path: 'accessLevel',
+            title: 'Access level',
+            widget: 'select',
+            required: true,
+            options: ARTIFACT_SHARED_FOLDER_GRANT_CHOICES_V1.map(value => ({ value, label: value })),
+          }],
+        },
+      } : {}),
       serverTransport: { method: operation.method, path: operation.path },
       cli: { acceptsServerId: true, commands: [{ path: id.split('.'), visibility: 'canonical' }] },
     } satisfies PreNormalizedActionSpec;

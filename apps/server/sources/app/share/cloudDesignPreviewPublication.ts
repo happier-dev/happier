@@ -17,7 +17,7 @@ import type { SessionAccessAuthentication } from '@/app/session/access/sessionAc
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { isPrismaErrorCode } from '@/storage/prisma';
 import { discardAfterRefusal } from '@/storage/privateFiles/accountPrivateFileCustody';
-import { projectStoredContentPublicShare, updateAdmittedArtifactPublicShareInTx, writeNewCloudDesignPublicShareInTx } from './storedContentPublicShare';
+import { projectManagedStoredContentPublicShare, updateAdmittedArtifactPublicShareInTx, writeNewCloudDesignPublicShareInTx } from './storedContentPublicShare';
 import { resolveStoredContentPublicShareSubjectOrigin } from './storedContentPublicShareOrigin';
 
 const storedDesignPreviewKind = deriveArtifactStoredKindV1({ kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1 });
@@ -39,10 +39,9 @@ function cloudDesignShareWhere(userId: string, shareId?: string) {
     } satisfies Prisma.PublicSessionShareWhereInput;
 }
 
-/** All Directory operations address an independently admitted publication of this exact Account. */
-export async function readCloudDesignPublicationInTx(tx: Tx, input: PublicationAddress & { shareId?: string },
+function cloudDesignPublicationSelection(input: { userId: string; artifactId: Prisma.PublicSessionShareWhereInput['artifactId']; shareId?: string },
     includeHeader = false, includeBody = false, includeCurrentBlob = false) {
-    return await tx.publicSessionShare.findFirst({ where: {
+    return { where: {
         ...cloudDesignShareWhere(input.userId, input.shareId),
         artifactId: input.artifactId,
         artifact: { ...artifactVisibleWhere, accountId: input.userId, kind: storedDesignPreviewKind },
@@ -50,11 +49,17 @@ export async function readCloudDesignPublicationInTx(tx: Tx, input: PublicationA
         artifact: { select: { headerVersion: true, bodyVersion: true, dataEncryptionKey: true,
             header: includeHeader, body: includeBody, currentBlobId: includeCurrentBlob } },
         reviewDiscussion: { select: { dataEncryptionKey: true } },
-    } });
+    } } satisfies Prisma.PublicSessionShareFindManyArgs;
+}
+
+/** All Directory operations address an independently admitted publication of this exact Account. */
+export async function readCloudDesignPublicationInTx(tx: Tx, input: PublicationAddress & { shareId?: string },
+    includeHeader = false, includeBody = false, includeCurrentBlob = false) {
+    return await tx.publicSessionShare.findFirst(cloudDesignPublicationSelection(input, includeHeader, includeBody, includeCurrentBlob));
 }
 
 type PublicationArtifact = Readonly<{ headerVersion: number; bodyVersion: number; dataEncryptionKey: Uint8Array }>;
-type PublicationShare = Parameters<typeof projectStoredContentPublicShare>[0] & Readonly<{ sealedDiscussionKey: Uint8Array | null }>;
+type PublicationShare = Parameters<typeof projectManagedStoredContentPublicShare>[0] & Readonly<{ sealedDiscussionKey: Uint8Array | null }>;
 type ShareRefusal = Extract<Awaited<ReturnType<typeof writeNewCloudDesignPublicShareInTx>>, { type: 'error' }>;
 type PublicationShareFailure = Readonly<{
     ok: false;
@@ -70,7 +75,7 @@ function projectPublication(artifact: PublicationArtifact, share: PublicationSha
     const viewerOrigin = resolveStoredContentPublicShareSubjectOrigin(share, configEnv);
     if (!viewerOrigin) return fail('public_share_isolation_unavailable');
     const value: CloudDesignPreviewPublicationV1 = {
-        publicShare: { ...projectStoredContentPublicShare(share), keyDerivation: 'fragment_v1' },
+        publicShare: { ...projectManagedStoredContentPublicShare(share), keyDerivation: 'fragment_v1' },
         viewerOrigin,
         headerVersion: artifact.headerVersion,
         bodyVersion: artifact.bodyVersion,
@@ -103,19 +108,45 @@ async function preparePublicationBlob(input: PublicationAddress, blob: BlobInput
     }));
 }
 
+function projectPublicationHeader(artifact: PublicationArtifact & Readonly<{ header: Uint8Array }>, share: PublicationShare,
+    discussionDataEncryptionKey: Uint8Array | null | undefined, configEnv: NodeJS.ProcessEnv) {
+    const result = projectPublication(artifact, share, discussionDataEncryptionKey, configEnv);
+    return result.ok ? { ...result, value: { ...result.value, header: privacyKit.encodeBase64(artifact.header) } } : result;
+}
+
+export async function getCloudDesignPublications(input: PublicationAddress & Readonly<{
+    configEnv: NodeJS.ProcessEnv; additionalArtifactIds: readonly string[];
+}>) {
+    const rows = await inReadSnapshot(tx => tx.publicSessionShare.findMany({
+        ...cloudDesignPublicationSelection({
+            userId: input.userId, artifactId: { in: [input.artifactId, ...input.additionalArtifactIds] },
+        }, true),
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    }));
+    const publications: CloudDesignPreviewPublicationV1[] = [];
+    for (const row of rows) {
+        if (!row.artifact) continue;
+        const projected = projectPublicationHeader(row.artifact, row, row.reviewDiscussion?.dataEncryptionKey, input.configEnv);
+        if (!projected.ok) return projected;
+        publications.push(projected.value);
+    }
+    return publications.length ? { ok: true as const, value: { publications } } : unavailable();
+}
+
 export async function getCloudDesignPublication(input: PublicationAddress & Readonly<{
     configEnv: NodeJS.ProcessEnv; includeBody?: boolean; previewBodyVersion?: number;
 }>) {
-    const preview = input.previewBodyVersion !== undefined;
+    const { previewBodyVersion } = input;
+    const preview = previewBodyVersion !== undefined;
     const includeBody = preview || input.includeBody === true;
     const captured = await inReadSnapshot(async tx => {
         const publication = await readCloudDesignPublicationInTx(tx, input, true, includeBody, preview);
         if (!publication?.artifact) return unavailable();
-        if (preview && publication.artifact.bodyVersion !== input.previewBodyVersion) return fail('version-mismatch');
-        const result = projectPublication(publication.artifact, publication, publication.reviewDiscussion?.dataEncryptionKey, input.configEnv);
+        if (preview && publication.artifact.bodyVersion !== previewBodyVersion) return fail('version-mismatch');
+        const result = projectPublicationHeader(publication.artifact, publication, publication.reviewDiscussion?.dataEncryptionKey, input.configEnv);
         if (!result.ok) return result;
         return { ...result, blobId: preview ? publication.artifact.currentBlobId : null,
-            value: { ...result.value, header: privacyKit.encodeBase64(publication.artifact.header),
+            value: { ...result.value,
                 ...(includeBody ? { body: privacyKit.encodeBase64(publication.artifact.body) } : {}) },
         };
     });

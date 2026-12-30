@@ -16,6 +16,7 @@ import { t } from '@/text';
 import { Typography } from '@/constants/Typography';
 import type { ScmFileStatus } from '@/scm/scmStatusFiles';
 import { ChangedFilesViewModeMenu } from '@/components/sessions/files/ChangedFilesViewModeMenu';
+import { describeSelectedCommitReview, type SelectedCommitReview } from '@/components/sessions/files/comparison/filesComparison';
 import { ScmChangeRow } from '@/components/workspaces/scm/changes/ScmChangeRow';
 import { ScmChangeOverflowMenu } from '@/components/workspaces/scm/changes/ScmChangeOverflowMenu';
 import { ScmCommitComposerCard } from '@/components/workspaces/scm/commitComposer/ScmCommitComposerCard';
@@ -45,7 +46,7 @@ export type WorkspaceSourceControlViewProps = WorkspaceScopeBase & Readonly<{
     commitFolder?: string;
     onShowAllChanges?: () => void;
     onOpenFilePinned?: (path: string) => void;
-    onOpenReviewAllChanges?: () => void;
+    onOpenReviewAllChanges?: (selected?: SelectedCommitReview) => void;
     onOpenStashDetails?: () => void;
     onSelectWorkspacePath?: (path: string) => void;
     onRequestCreateWorktreeFromAnotherBranch?: () => void;
@@ -145,6 +146,12 @@ export const WorkspaceSourceControlView = React.memo((props: WorkspaceSourceCont
         showSelectedViewToggle: selectedRepositoryChangedFiles.length > 0,
     }), [requestedChangedFilesViewMode, selectedRepositoryChangedFiles.length]);
 
+    const openReviewAllChanges = props.onOpenReviewAllChanges;
+    const openVisibleReview = React.useCallback(() => {
+        openReviewAllChanges?.(changedFilesViewMode === 'selected'
+            ? describeSelectedCommitReview(scmCommitStrategy, commitSelectionPaths, commitSelectionPatches, snapshot) : undefined);
+    }, [changedFilesViewMode, scmCommitStrategy, commitSelectionPaths, commitSelectionPatches, snapshot, openReviewAllChanges]);
+
     const currentScopeChangedFiles = React.useMemo(() => {
         if (changedFilesViewMode === 'selected') return selectedRepositoryChangedFiles;
         return allRepositoryChangedFiles;
@@ -162,10 +169,9 @@ export const WorkspaceSourceControlView = React.memo((props: WorkspaceSourceCont
         void listRef.current?.scrollToIndex({ index, animated: true, viewPosition: 0.5 });
     }, [activeReviewPath, filteredChangedFiles]);
 
-    const repositorySelectedCount = React.useMemo(() => {
-        if (isAtomicCommitStrategy(scmCommitStrategy)) return commitSelectionCount;
-        return filteredChangedFiles.filter((file) => isSelectedForCommit(file)).length;
-    }, [commitSelectionCount, filteredChangedFiles, isSelectedForCommit, scmCommitStrategy]);
+    const repositorySelectedCount = isAtomicCommitStrategy(scmCommitStrategy)
+        ? commitSelectionCount
+        : selectedRepositoryChangedFiles.length;
 
     const [selectionModeUserOn, setSelectionModeUserOn] = React.useState(false);
     const commitSelectionAvailable = scmWriteEnabled === true;
@@ -284,7 +290,7 @@ export const WorkspaceSourceControlView = React.memo((props: WorkspaceSourceCont
                                     testID="workspace-scm-open-review"
                                     accessibilityRole="button"
                                     accessibilityLabel={t('files.toolbar.review')}
-                                    onPress={props.onOpenReviewAllChanges}
+                                    onPress={openVisibleReview}
                                     style={({ pressed }) => ({
                                         flexDirection: 'row',
                                         alignItems: 'center',
@@ -334,6 +340,7 @@ export const WorkspaceSourceControlView = React.memo((props: WorkspaceSourceCont
         filteredChangedFiles.length,
         props.listHeader,
         props.machineId,
+        openVisibleReview,
         props.onOpenReviewAllChanges,
         props.onOpenStashDetails,
         props.onRequestCreateWorktreeFromAnotherBranch,

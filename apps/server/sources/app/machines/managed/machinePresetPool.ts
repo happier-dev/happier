@@ -8,8 +8,8 @@ import { getMachineDaemonPresenceInventory, type MachineDaemonPresenceInventory,
 import type { TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { ManagedMachineError, projectManagedControllerAccess, requireManagedControllerFromFacts,
-    type ManagedProjectionController } from './managedRows';
+import { MANAGED_CONTROLLER_ACCESS_SELECT, ManagedMachineError, projectManagedControllerAccess, requireManagedControllerFromFacts,
+    type ManagedControllerFacts } from './managedRows';
 import { getMachinePresetInTx, resolveMachinePresetForAcquireInTx } from './machinePresetService';
 import { findReusableManagedRequesterTargetsInTx } from './managedAcquire';
 
@@ -37,12 +37,11 @@ export async function readManagedPresetPoolCandidatesInTx(tx: Tx, context: Conte
 async function readPoolControllersInTx(tx: Tx, custodianAccountId: string, machineIds: readonly string[]) {
     // No enabled member is the pool's state, which its managers can change; it is not an unavailable controller.
     if (!machineIds.length) throw new ManagedMachineError('pool_no_available_machine');
-    const machines: ManagedProjectionController[] = [];
+    const machines: Array<ManagedControllerFacts & NonNullable<Parameters<typeof projectManagedControllerAccess>[0]>> = [];
     // Reserve room for the custodian filter and Prisma's nested Account and pagination bindings.
     for (const ids of portableQueryChunks({ values: machineIds, bindingsPerValue: 1, fixedBindings: 3 })) {
         machines.push(...await tx.machine.findMany({ where: { id: { in: [...ids] }, accountId: custodianAccountId },
-            select: { id: true, accountId: true, kind: true, installationId: true, installationPublicKey: true,
-                active: true, revokedAt: true, replacedByMachineId: true, account: { select: { status: true } } } }));
+            select: { ...MANAGED_CONTROLLER_ACCESS_SELECT, id: true, active: true, account: { select: { status: true } } } }));
     }
     if (!machines.some(machine => machine.installationId)) throw new ManagedMachineError('controller_unavailable');
     const candidates: Array<{

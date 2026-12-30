@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { resolveCliHomeStoragePaths } from './configuration/homeStoragePaths'
 import { readCliProcessArgs } from './cli/processArgs'
 import { applyRuntimeContextPrefixEnv, parseRuntimeContextPrefixArgs } from './utils/env/runtimeContextArgv'
-import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel'
+import { readCliProcessReleaseRing } from './cli/runtime/publicReleaseChannel'
 import { resolveBuildDefaultProfile, type BuildDefaultProfile } from '@happier-dev/cli-common/happierCloud'
 import { applyPersistedManagedToolsRoot } from '@happier-dev/cli-common/firstPartyRuntime/managedToolsLayout'
 import { CANONICAL_DAEMON_STATE_BASENAME } from './daemon/ownership/daemonOwnershipPaths'
@@ -22,7 +22,7 @@ import { resolveCliHappyHomeDir } from './configuration/resolveCliHappyHomeDir'
 import { ensurePrivateDirectoryPreservingTraversalSync } from './utils/fs/protectedLocalState'
 import {
   readActiveServerFromSettingsFile,
-  readServerSelectionCertificate,
+  createServerSelectionCertificateReader,
   resolveServerSelection,
   type RecoveryHomeAddress,
 } from './configuration/serverSelection'
@@ -73,8 +73,10 @@ class Configuration extends SessionRuntimeConfiguration {
   public readonly serverUrl: string
   /** Configured profile route. Runtime requests use resolveServerHttpBaseUrl() instead. */
   public readonly apiServerUrl: string
-  public readonly homeClientCertificate: unknown;
+  public readonly readHomeClientCertificateForUrl: ReturnType<typeof createServerSelectionCertificateReader>;
   public readonly recoveryHomeAddressOverride: RecoveryHomeAddress | undefined;
+  public readonly unboundHomeAddress: boolean;
+  public readonly activeHomeIsSaved: boolean;
   /**
    * Deprecated alias: historically used as “public URL for QR/deep links”.
    * In schema v6+ the canonical/share URL is `serverUrl`, so this is always equal to `serverUrl`.
@@ -130,7 +132,7 @@ class Configuration extends SessionRuntimeConfiguration {
       env: process.env,
       isDaemonProcess: this.isDaemonProcess,
     })
-    this.publicReleaseRing = resolveManagedCliReleaseChannelSync({ processEnv: process.env, argv: process.argv }).ringId
+    this.publicReleaseRing = readCliProcessReleaseRing()
     this.buildDefaultProfile = resolveBuildDefaultProfile(undefined, this.publicReleaseRing)
 
     // Directory configuration - Priority: HAPPIER_HOME_DIR env > default home dir
@@ -177,10 +179,15 @@ class Configuration extends SessionRuntimeConfiguration {
     this.serverUrl = resolved.serverUrl
     this.apiServerUrl = resolved.apiServerUrl
     this.recoveryHomeAddressOverride = resolved.recoveryHomeAddressOverride;
+    this.unboundHomeAddress = resolved.unboundHomeAddress === true;
     this.publicServerUrl = resolved.serverUrl
     this.webappUrl = resolved.webappUrl
     this.activeServerId = sanitizeServerIdForFilesystem(resolved.activeServerId, 'cloud')
-    this.homeClientCertificate = readServerSelectionCertificate(persisted, this.activeServerId);
+    this.activeHomeIsSaved = !!persisted && Object.hasOwn(persisted.servers, this.activeServerId);
+    this.readHomeClientCertificateForUrl = createServerSelectionCertificateReader(
+      persisted, this.activeServerId, this.apiServerUrl,
+      { unboundHomeAddress: this.unboundHomeAddress, organizationPolicy },
+    );
 
     this.activeServerDir = join(this.serversDir, this.activeServerId)
     this.legacyPrivateKeyFile = join(this.happyHomeDir, 'access.key')

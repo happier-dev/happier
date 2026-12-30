@@ -1,3 +1,5 @@
+import { isStructuredAgentQuestion } from '@happier-dev/protocol/activity/agentRequestSummary';
+import { readWorkspaceWriteRefusalReasonV1 } from '@happier-dev/protocol/sessions/permissions/v1';
 import { readClaudeAssistantModelId } from '@happier-dev/protocol/agents/claude';
 import { readReleasedOutputNonTranscriptRecordTypes } from '@happier-dev/agents/definitions/released-output-transcript-record-reader';
 import { createEmptyCanonicalTurnDiffSuppressionState, rememberSuppressedEmptyCanonicalTurnDiffCallId, shouldSuppressEmptyCanonicalTurnDiffToolResult } from '@happier-dev/protocol/sessions/messages/emptyCanonicalTurnDiffSuppression';
@@ -8,10 +10,14 @@ import { readEmptyCanonicalTurnDiffToolCallId, shouldSuppressEmptyCanonicalTurnD
 import { SessionForkVisualOriginV1Schema } from '@happier-dev/protocol/sessions/board/forkVisualCopies';
 import { readSentSessionInputUserTextV1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
 import { ACP_REPLAY_IMPORT_LOCAL_ID_PREFIX, EXTERNAL_SESSION_HISTORICAL_IMPORT_LOCAL_ID_PREFIX } from '@happier-dev/protocol/sessions/external/historicalImportIdentity';
+import { readSessionStopTranscriptRecordV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
+import { readMultiProviderPoolSwitchV1, readSessionTransitionDivider } from '@happier-dev/protocol/sessions/agentTransitionDivider';
+import { SESSION_FOLLOW_WAKE_EVENT_MESSAGE } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
+import { readSessionMessageInvocationV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageInvocationV1';
 import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { readTranscriptPeerSenderV1, type TranscriptPeerSenderV1 } from '@happier-dev/protocol/sessions/messages/transcriptPeerSenderV1';
-import { NativePermissionChoicesV1Schema, NativePermissionChoiceAvailabilityV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import { NativePermissionChoiceAnswerV1Schema, NativePermissionChoicesV1Schema, NativePermissionChoiceAvailabilityV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import type { ToolCall } from '../messages/messageTypes.js';
 import { z } from 'zod/mini';
 
@@ -49,7 +55,7 @@ type NormalizedAgentContent =
         /** Original native correlation id, when this is an inherited source projection. */
         sourceToolId?: string;
         /** Present on a permission row: it annotates the call with this id and is no call itself. */
-        permission?: Pick<NonNullable<ToolCall['permission']>, 'status' | 'decision' | 'toolCallId' | 'turnId' | 'source' | 'nativeChoices' | 'nativeChoiceAvailability'>;
+        permission?: Pick<NonNullable<ToolCall['permission']>, 'status' | 'decision' | 'reason' | 'toolCallId' | 'turnId' | 'source' | 'nativeChoices' | 'nativeChoiceAvailability' | 'nativeChoice'>;
         name: string;
         input: any;
         description: string | null;
@@ -256,6 +262,78 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+type RawTranscriptEventEnvelope = {
+    role: 'agent';
+    content: { type: 'event'; data?: unknown } | { type: 'acp'; data: { type: 'event'; data?: unknown } };
+};
+
+export function isRawTranscriptEventRecord(input: unknown): input is RawTranscriptEventEnvelope {
+    if (!isPlainRecord(input) || input.role !== 'agent' || !isPlainRecord(input.content)) return false;
+    const { content } = input;
+    return content.type === 'event'
+        || (content.type === 'acp' && isPlainRecord(content.data) && content.data.type === 'event');
+}
+
+export function readRawTranscriptEventPayload({ content }: RawTranscriptEventEnvelope): unknown {
+    return (content.type === 'event' ? content : content.data).data;
+}
+
+type VisitorTranscriptEventVisibility = 'visible' | 'hidden' | 'waiting' | 'settled';
+
+const OWNER_EVENT_TYPES: ReadonlySet<AgentEvent['type']> = new Set<AgentEvent['type']>([
+    'connected-service-account-switch', 'connected-service-account-switch-attempt', 'connected-service-account-switch-deferral',
+    'connected-service-account-switch-deferral-completed', 'connected-service-account-switch-deferral-superseded',
+    'connected-service-runtime-auth-recovery', 'agent-quota-wait', 'agent-quota-recovered', 'limit-reached', 'agent-state-sharing-degraded',
+    'terminal-composer-draft-blocked',
+]);
+
+/** A wait before one of these is over: the limit or sign-in is back, or another account took over. */
+const SETTLES_WAIT: ReadonlySet<AgentEvent['type']> = new Set<AgentEvent['type']>([
+    'agent-quota-recovered', 'connected-service-runtime-auth-recovery', 'connected-service-account-switch',
+]);
+
+/**
+ * Whether an event row is the owner's alone, so that a visitor's frame doesn't draw it. The computer's own sentences
+ * (a missing plugin, a terminal that didn't open, a link to billing) can name anything of the owner's; only the
+ * records among them that the App words by itself stay.
+ */
+export function classifyVisitorTranscriptEvent(event: AgentEvent, localId?: string | null): VisitorTranscriptEventVisibility {
+    if (event.type === 'message' && event.message === ''
+        && (event.visitorWaitV1 === 'waiting' || event.visitorWaitV1 === 'settled')) return event.visitorWaitV1;
+    if (event.type === 'agent-quota-wait' || event.type === 'limit-reached'
+        || (event.type === 'terminal-composer-draft-blocked' && event.reason === 'idle_draft_guard')
+        || (event.type === 'connected-service-runtime-auth-recovery' && event.status !== 'recovered')) return 'waiting';
+    if (SETTLES_WAIT.has(event.type)) return 'settled';
+    if (event.type === 'mcp-binding-usage' || event.type === 'prompt-composition') return 'hidden';
+    return isOwnerOnlyEvent(event, localId) ? 'hidden' : 'visible';
+}
+
+export function isOwnerOnlyEvent(event: AgentEvent, localId: string | null | undefined): boolean {
+    // Without a value for every change the row falls back to the computer's sentence; a launch option can hold a folder.
+    if (event.type === 'runtime-config-outcome') return !event.changes?.length
+        || event.changes.some(change => change.key === 'launchOption' || (change.effective ?? change.requested ?? null) === null);
+    if (event.type !== 'message') return OWNER_EVENT_TYPES.has(event.type);
+    const row = { localId: localId ?? null, event };
+    if (readSessionTransitionDivider(row)) return readMultiProviderPoolSwitchV1(row) !== null;
+    return event.message !== SESSION_FOLLOW_WAKE_EVENT_MESSAGE
+        && readSessionStopTranscriptRecordV1(event) === null && readSessionMessageInvocationV1(event) === null;
+}
+
+/** Use the same retained-event reader as the raw transcript normalizer. */
+export function readStoredRawTranscriptEvent(raw: RawTranscriptEventEnvelope): AgentEvent | null {
+    const parsed = storedAgentEventSchema.safeParse(readRawTranscriptEventPayload(raw));
+    return parsed.success ? parsed.data : null;
+}
+
+function readExplicitAgentEvent(raw: RawRecord) {
+    if (!isRawTranscriptEventRecord(raw)) return null;
+    const payload = readRawTranscriptEventPayload(raw);
+    const parsed = raw.content.type === 'event'
+        ? { success: true as const, data: payload as AgentEvent }
+        : storedAgentEventSchema.safeParse(payload);
+    return { payload, parsed };
+}
+
 function readRecordString(value: unknown, key: string): string | null {
     if (!isPlainRecord(value)) return null;
     const raw = value[key];
@@ -375,6 +453,88 @@ function filterSuppressedEmptyCanonicalTurnDiffToolResults(
     };
 }
 
+const ADMITTED_RAW_RECORD_TOKEN = Symbol('AdmittedRawRecord');
+
+let unwrapAdmittedRawRecord!: (admitted: AdmittedRawRecord) => Readonly<{ raw: RawRecord; bodyRole: SessionMessageRole | null }>;
+
+/**
+ * Owner-minted handle proving a raw record already passed `rawRecordSchema.safeParse`
+ * inside `@happier-dev/session-core/raw`, alongside the pre-parse Codex/ACP body role
+ * before schema stripping. Cannot be constructed by callers outside this module.
+ */
+export class AdmittedRawRecord {
+    readonly #raw: RawRecord;
+    readonly #bodyRole: SessionMessageRole | null;
+
+    static {
+        unwrapAdmittedRawRecord = (admitted) => {
+            if (!(admitted instanceof AdmittedRawRecord) || !(#raw in admitted)) {
+                throw new TypeError('Expected an AdmittedRawRecord produced by parseAdmittedRawRecord');
+            }
+            return { raw: admitted.#raw, bodyRole: admitted.#bodyRole };
+        };
+    }
+
+    constructor(token: symbol, raw: RawRecord, bodyRole: SessionMessageRole | null) {
+        if (token !== ADMITTED_RAW_RECORD_TOKEN) {
+            throw new TypeError('AdmittedRawRecord must be created via parseAdmittedRawRecord');
+        }
+        this.#raw = raw;
+        this.#bodyRole = bodyRole;
+    }
+
+    get record(): RawRecord {
+        return this.#raw;
+    }
+}
+
+function readPreParseBodyRole(rawInput: unknown): SessionMessageRole | null {
+    const rawContent = isPlainRecord(rawInput) && isPlainRecord(rawInput.content) ? rawInput.content : null;
+    if (!rawContent || (rawContent.type !== 'acp' && rawContent.type !== 'codex')) return null;
+    return resolveTranscriptBodySessionMessageRole({ protocol: rawContent.type, body: rawContent.data });
+}
+
+/** Validates an unknown candidate once at the session-core owner boundary. */
+export function parseAdmittedRawRecord(rawInput: unknown): AdmittedRawRecord | null {
+    const parsed = rawRecordSchema.safeParse(rawInput);
+    if (!parsed.success) return null;
+    return new AdmittedRawRecord(ADMITTED_RAW_RECORD_TOKEN, parsed.data as RawRecord, readPreParseBodyRole(rawInput));
+}
+
+export type AdmittedRawMessageNormalizationInput = Omit<RawMessageNormalizationInput, 'raw'> & Readonly<{
+    admitted: AdmittedRawRecord;
+}>;
+
+export function normalizeAdmittedRawMessageInSequence(
+    input: AdmittedRawMessageNormalizationInput,
+    state: RawMessageNormalizationSequenceState,
+): NormalizedMessage | null {
+    const { raw } = unwrapAdmittedRawRecord(input.admitted);
+    const emptyTurnDiffCallId = readEmptyCanonicalTurnDiffToolCallId(raw);
+    const normalized = normalizeAdmittedRawMessage(
+        input.id,
+        typeof input.localId === 'string' ? input.localId : null,
+        input.createdAt,
+        input.admitted,
+        {
+            seq: typeof input.seq === 'number' ? input.seq : undefined,
+            messageRole: input.messageRole ?? undefined,
+            sidechainId: input.sidechainId ?? undefined,
+        },
+    );
+    if (!normalized) {
+        if (emptyTurnDiffCallId) {
+            rememberSuppressedEmptyCanonicalTurnDiffCallId(state, emptyTurnDiffCallId);
+        }
+        return null;
+    }
+
+    return filterSuppressedEmptyCanonicalTurnDiffToolResults(
+        normalized,
+        state,
+    );
+}
+
 export function normalizeRawMessageInSequence(
     input: RawMessageNormalizationInput,
     state: RawMessageNormalizationSequenceState,
@@ -475,7 +635,36 @@ function normalizeRawMessageFromRaw(
             // Unparsed metadata is retained only with the existing diagnostic marker at this read boundary.
             meta: raw?.meta as MessageMeta | undefined });
     }
-    const raw = parsed.data as RawRecord;
+    return normalizeParsedRawRecord(id, localId, createdAt, parsed.data as RawRecord, seq, sidechainId, opts);
+}
+
+function normalizeParsedRawRecord(
+    id: string,
+    localId: string | null,
+    createdAt: number,
+    raw: RawRecord,
+    seq: number | undefined,
+    sidechainId: string | undefined,
+    opts?: RawMessageNormalizationOptions,
+): NormalizedMessage | null {
+    const event = readExplicitAgentEvent(raw);
+    if (event) {
+        if (!event.parsed.success) {
+            if (isUnknownPresentationKind(event.payload, event.parsed.error.issues)) return null;
+            return unparsedRawMessage({ id, localId, createdAt, ...(seq !== undefined ? { seq } : {}),
+                role: 'agent', meta: raw.meta });
+        }
+        return {
+            id,
+            ...(seq !== undefined ? { seq } : {}),
+            localId,
+            createdAt,
+            role: 'event',
+            isSidechain: false,
+            content: event.parsed.data,
+            ...(raw.role === 'agent' && raw.content.type === 'acp' ? { meta: raw.meta } : {}),
+        } satisfies NormalizedMessage;
+    }
     if (raw.role === 'agent' && (raw.content.type === 'codex' || raw.content.type === 'acp')) {
         const data = raw.content.data;
         if (data.type === 'task_complete' || data.type === 'turn_cancelled'
@@ -846,17 +1035,6 @@ function normalizeRawMessageFromRaw(
             // Future provider presentation records are skippable; they are not assistant text.
             return null;
         }
-          if (raw.content.type === 'event') {
-              return {
-                  id,
-                  ...(seq !== undefined ? { seq } : {}),
-                  localId,
-                  createdAt,
-                  role: 'event',
-                  content: raw.content.data,
-                  isSidechain: false,
-            };
-        }
         if (raw.content.type === 'codex') {
             const codexDataRecord = raw.content.data as unknown as Record<string, unknown>;
             const structuredSidechain = resolveStructuredContentSidechain(raw.content.data);
@@ -953,27 +1131,6 @@ function normalizeRawMessageFromRaw(
               const structuredSidechain = resolveStructuredContentSidechain(raw.content.data);
               const acpDataRecord = raw.content.data as unknown as Record<string, unknown>;
 
-              // The host's committed event writer uses this ACP carrier for every Agent.
-              // Decode its payload through the same event owner as top-level event records.
-              if (raw.content.data.type === 'event') {
-                  const event = storedAgentEventSchema.safeParse(acpDataRecord.data);
-                  if (!event.success) {
-                      if (isUnknownPresentationKind(acpDataRecord.data, event.error.issues)) return null;
-                      return unparsedRawMessage({ id, localId, createdAt, ...(seq !== undefined ? { seq } : {}),
-                          role: 'agent', meta: raw.meta });
-                  }
-                  return {
-                      id,
-                      ...(seq !== undefined ? { seq } : {}),
-                      localId,
-                      createdAt,
-                      role: 'event',
-                      isSidechain: false,
-                      content: event.data,
-                      meta: raw.meta,
-                  } satisfies NormalizedMessage;
-              }
-
               if (isContextCompactionAgentEvent(raw.content.data)) {
                   const agentId = typeof raw.content.data.agentId === 'string' && raw.content.data.agentId.trim().length > 0
                       ? raw.content.data.agentId
@@ -1040,16 +1197,25 @@ function normalizeRawMessageFromRaw(
                 const outcome = readPermissionOutcome(ownPermission?.status);
                 const decision = readPermissionDecision(ownPermission?.decision);
                 const pending = ownPermission?.status === 'pending' ? ownPermission : null;
-                const choices = pending ? NativePermissionChoicesV1Schema.safeParse(pending.nativeChoices) : null;
+                const choices = ownPermission?.nativeChoices !== undefined
+                    ? NativePermissionChoicesV1Schema.safeParse(ownPermission.nativeChoices) : null;
+                const nativeChoice = outcome && ownPermission?.nativeChoice !== undefined
+                    ? NativePermissionChoiceAnswerV1Schema.safeParse(ownPermission.nativeChoice) : null;
                 const availability = pending ? getNativePermissionChoiceAvailabilityListSchema().safeParse(pending.nativeChoiceAvailability) : null;
+                const turnId = typeof ownPermission?.turnId === 'string' ? ownPermission.turnId : undefined;
                 const link = typeof ownPermission?.toolCallId === 'string' && ownPermission.toolCallId
-                    && typeof ownPermission.turnId === 'string' && ownPermission.turnId
-                    ? { toolCallId: ownPermission.toolCallId, turnId: ownPermission.turnId } : {};
-                const permission = outcome ? { status: outcome, ...(decision ? { decision } : {}), ...link } : pending && choices?.success ? {
+                    && (turnId || structuredSidechain.sidechainId)
+                    ? { toolCallId: ownPermission.toolCallId, ...(turnId ? { turnId } : {}) } : {};
+                const reason = outcome === 'denied' ? readWorkspaceWriteRefusalReasonV1(ownPermission?.reason) : undefined;
+                const permission = outcome ? {
+                    status: outcome, ...(decision ? { decision } : {}), ...(reason ? { reason } : {}), ...link,
+                    ...(choices?.success ? { nativeChoices: choices.data } : {}),
+                    ...(nativeChoice?.success ? { nativeChoice: nativeChoice.data } : {}),
+                } : pending && (choices?.success || isStructuredAgentQuestion({ toolName })) ? {
                     status: 'pending' as const,
                     ...(typeof pending.turnId === 'string' ? { turnId: pending.turnId } : {}),
                     ...(typeof pending.source === 'string' ? { source: pending.source } : {}),
-                    nativeChoices: choices.data,
+                    ...(choices?.success ? { nativeChoices: choices.data } : {}),
                     ...link,
                     ...(availability?.success ? { nativeChoiceAvailability: availability.data } : {}),
                 } : undefined;
@@ -1266,28 +1432,20 @@ function normalizeRawMessageFromRaw(
     return null;
 }
 
-export function normalizeRawMessage(
-    id: string,
-    localId: string | null,
-    createdAt: number,
-    rawInput: unknown,
+function finalizeNormalizedRawMessage(
+    normalized: NormalizedMessage | null,
+    bodyRole: SessionMessageRole | null,
     opts?: RawMessageNormalizationOptions,
 ): NormalizedMessage | null {
-    let normalized = normalizeRawMessageFromRaw(id, localId, createdAt, rawInput, opts);
-    // Resolve before the raw schema strips provider-only fields (including Codex's role).
-    const rawContent = isPlainRecord(rawInput) && isPlainRecord(rawInput.content) ? rawInput.content : null;
-    if (normalized?.role === 'agent' && rawContent && (rawContent.type === 'acp' || rawContent.type === 'codex')) {
-        const bodyRole = resolveTranscriptBodySessionMessageRole({ protocol: rawContent.type, body: rawContent.data });
-        if (bodyRole === 'user') {
-            normalized = {
-                ...normalized,
-                role: 'user',
-                content: {
-                    type: 'text',
-                    text: normalized.content.flatMap((item) => item.type === 'text' ? [item.text] : []).join('\n'),
-                },
-            };
-        }
+    if (normalized?.role === 'agent' && bodyRole === 'user') {
+        normalized = {
+            ...normalized,
+            role: 'user',
+            content: {
+                type: 'text',
+                text: normalized.content.flatMap((item) => item.type === 'text' ? [item.text] : []).join('\n'),
+            },
+        };
     }
     const explicitSidechainId = normalizeExplicitSidechainId(opts?.sidechainId);
 
@@ -1312,4 +1470,32 @@ export function normalizeRawMessage(
                 ? { ...content, sourceToolId: content.tool_use_id, tool_use_id: scope(content.tool_use_id) }
                 : content),
     };
+}
+
+/** Normalizes a record already validated by `parseAdmittedRawRecord` without re-running `rawRecordSchema.safeParse`. */
+export function normalizeAdmittedRawMessage(
+    id: string,
+    localId: string | null,
+    createdAt: number,
+    admitted: AdmittedRawRecord,
+    opts?: RawMessageNormalizationOptions,
+): NormalizedMessage | null {
+    const { raw, bodyRole } = unwrapAdmittedRawRecord(admitted);
+    const seq = typeof opts?.seq === 'number' && Number.isFinite(opts.seq) ? Math.trunc(opts.seq) : undefined;
+    const sidechainId = normalizeExplicitSidechainId(opts?.sidechainId);
+    const normalized = normalizeParsedRawRecord(id, localId, createdAt, raw, seq, sidechainId, opts);
+    return finalizeNormalizedRawMessage(normalized, bodyRole, opts);
+}
+
+export function normalizeRawMessage(
+    id: string,
+    localId: string | null,
+    createdAt: number,
+    rawInput: unknown,
+    opts?: RawMessageNormalizationOptions,
+): NormalizedMessage | null {
+    const normalized = normalizeRawMessageFromRaw(id, localId, createdAt, rawInput, opts);
+    // Resolve before the raw schema strips provider-only fields (including Codex's role).
+    const bodyRole = normalized?.role === 'agent' ? readPreParseBodyRole(rawInput) : null;
+    return finalizeNormalizedRawMessage(normalized, bodyRole, opts);
 }

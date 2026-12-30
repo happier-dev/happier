@@ -3,6 +3,9 @@ import type { ImageMarkV1, ImageMarkColorV1, ImageMarkSizeV1, ImagePointV1, Imag
 /** MIS §0b/§3: logical points; multiply by image.scale at the image boundary. */
 export const ANNOTATOR_GEOMETRY = Object.freeze({ arrowHeadThreshold: 18, minimumArea: 8, duplicateOffset: 12, stepGhostOpacity: 0.38, stepRadius: 3, hoverOutlineOpacity: 0.22, nudge: 1, largeNudge: 10, hitPadding: 4, minimumHitTolerance: 6, handleSize: 8, handleBorder: 1.5, selectionStroke: 2, selectionGap: 2, arrowHandleRadius: 5, handleHitArea: 24, cropCornerArm: 22, cropCornerWidth: 4, cropEdgeHit: 12, cropLabelFloor: 80, thirdsOpacity: 0.35, elementStroke: 2, elementHoverStroke: 1.5, elementHoverFill: 0.14, elementTagText: 13, elementTagPaddingX: 6, elementTagPaddingY: 3, elementTooltipGap: 8 });
 export const MARK_STROKE: Readonly<Record<ImageMarkSizeV1, number>> = { s: 3, m: 5, l: 8 };
+export function stepMarkRadius(size: ImageMarkSizeV1, scale: number): number {
+  return MARK_STROKE[size] * scale * ANNOTATOR_GEOMETRY.stepRadius;
+}
 /** These are content colours, identical in light/dark and in the exported image (MIS §3.3). */
 export const MARK_COLORS: Readonly<Record<ImageMarkColorV1, string>> = { red: '#FF3B30', orange: '#FF9500', yellow: '#FFCC00', green: '#34C759', blue: '#0A84FF', purple: '#AF52DE', ink: '#1C1C1E' };
 /** A step's numeral and a text label's words on their mark colour, also in the Steps list's badges. */
@@ -147,7 +150,7 @@ export function getMarkGeometry(mark: ImageMarkV1, scale = 1, stepNumber = 1, me
     }
     case 'step': {
       // A stamp's size follows its stroke (and so the picture's scale); its numeral fills the same share of it.
-      const radius = strokeWidth * ANNOTATOR_GEOMETRY.stepRadius;
+      const radius = stepMarkRadius(mark.size, scale);
       bounds = { x: mark.at.x - radius, y: mark.at.y - radius, width: radius * 2, height: radius * 2 };
       paths.push({ d: `M${mark.at.x - radius} ${mark.at.y}a${radius} ${radius} 0 1 0 ${radius * 2} 0a${radius} ${radius} 0 1 0 ${-radius * 2} 0`, fill: color });
       texts.push({ text: String(stepNumber), x: mark.at.x, y: mark.at.y + radius * 0.4, fontSize: radius * 1.1, color: MARK_NUMERAL_COLOR, align: 'center' });
@@ -269,7 +272,7 @@ function hitTestMarkBounds(mark: ImageMarkV1, scale: number, strokeWidth: number
     case 'element':
       return mark.rect;
     case 'step': {
-      const radius = strokeWidth * ANNOTATOR_GEOMETRY.stepRadius;
+      const radius = stepMarkRadius(mark.size, scale);
       return { x: mark.at.x - radius, y: mark.at.y - radius, width: radius * 2, height: radius * 2 };
     }
     case 'text': {
@@ -294,6 +297,7 @@ export function hitTestMarks(marks: readonly ImageMarkV1[], point: ImagePointV1,
   const px = point.x, py = point.y;
   if (crop && (px < crop.x || py < crop.y || px > crop.x + crop.width || py > crop.y + crop.height)) return null;
   const screenScale = options.screenToImage ?? scale;
+  let blurHit: ImageMarkV1 | null = null;
   for (let i = marks.length - 1; i >= 0; i--) {
     const mark = marks[i]!;
     const stroke = 'size' in mark ? MARK_STROKE[mark.size] : MARK_STROKE.m;
@@ -346,9 +350,13 @@ export function hitTestMarks(marks: readonly ImageMarkV1[], point: ImagePointV1,
       continue;
     }
     const bounds = hitTestMarkBounds(mark, scale, strokeWidth, measureText);
-    if (px >= bounds.x - tolerance && py >= bounds.y - tolerance && px <= bounds.x + bounds.width + tolerance && py <= bounds.y + bounds.height + tolerance) return mark;
+    if (px >= bounds.x - tolerance && py >= bounds.y - tolerance && px <= bounds.x + bounds.width + tolerance && py <= bounds.y + bounds.height + tolerance) {
+      if (mark.kind !== 'blur') return mark;
+      // Both canvases paint blur below the vector marks regardless of insertion order.
+      blurHit ??= mark;
+    }
   }
-  return null;
+  return blurHit;
 }
 
 function insideTriangle(p: ImagePointV1, a: ImagePointV1, b: ImagePointV1, c: ImagePointV1): boolean {

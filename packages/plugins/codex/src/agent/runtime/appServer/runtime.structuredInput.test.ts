@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentRuntimeJsonValueSchema, type AgentSessionInputFilesService } from '@happier-dev/plugin-sdk/agents/runtime';
 import { buildAttachmentMessageMeta, buildUploadedAttachment } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { MODEL_IMAGE_INPUT_UNSUPPORTED_CODE } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { createAgentInputFilesService } from '@/session/attachments/createAgentInputFilesService';
 import { resolveTrustedSessionAttachmentLocalImagePaths } from '@/session/attachments/resolveTrustedSessionAttachmentLocalImagePaths';
@@ -114,7 +115,7 @@ function createRuntime(inputFiles?: AgentSessionInputFilesService, mcpCapture?: 
   mcpServers: Record<string, unknown>;
   debug: (message: string, fields?: Readonly<Record<string, unknown>>) => void;
   nativeVersion: string;
-}, directory = '/workspace') {
+}, directory = '/workspace', initialProviderModel?: Parameters<typeof createCodexAppServerRuntime>[0]['initialProviderModel']) {
   return createCodexAppServerRuntime({
     host: {
       ...(inputFiles ? { inputFiles } : {}),
@@ -156,6 +157,8 @@ function createRuntime(inputFiles?: AgentSessionInputFilesService, mcpCapture?: 
     },
     directory,
     happierSessionId: 'session-1',
+    initialModelId: initialProviderModel?.id,
+    initialProviderModel,
     mcpServers: mcpCapture?.mcpServers,
   });
 }
@@ -261,14 +264,23 @@ describe('Codex app-server structured input dispatch', () => {
     });
   });
 
-  it('sends an image given by its address on to Codex as it is', async () => {
+  it.each(['unknown', 'unsupported'] as const)('uses the selected model image support (%s) before dispatching an image address', async (imageInput) => {
     const runtime = createCodexNativeAppServerSessionRuntime(createRuntime(createAgentInputFilesService({
       signal: new AbortController().signal, directory: '/workspace', sessionId: 'session-1',
-    })), 'session-1');
-    await expect(runtime.send({ inputIds: ['remote-image'], input: { text: 'look', structuredInput: {
+    }), undefined, '/workspace', { id: 'provider-model', name: 'Provider model', capabilities: { imageInput } }), 'session-1');
+    const sent = await runtime.send({ inputIds: ['remote-image'], input: { text: 'look', structuredInput: {
       v: 1, imageInputs: [{ id: 'remote', kind: 'image', url: 'https://example.test/image.png' }],
-    } }, delivery: { kind: 'newTurn', turnId: 'turn-remote-image' } })).resolves.toEqual({ status: 'admitted' });
-    expect(clientState.readTurnInput('turn/start')).toContainEqual({ type: 'image', url: 'https://example.test/image.png' });
+    } }, delivery: { kind: 'newTurn', turnId: 'turn-remote-image' } });
+    if (imageInput === 'unsupported') {
+      expect(sent).toMatchObject({
+        status: 'rejected', retryable: false,
+        diagnostic: { details: { failureCause: { code: MODEL_IMAGE_INPUT_UNSUPPORTED_CODE } } },
+      });
+      expect(clientState.readTurnInputs('turn/start')).toHaveLength(0);
+    } else {
+      expect(sent).toEqual({ status: 'admitted' });
+      expect(clientState.readTurnInput('turn/start')).toContainEqual({ type: 'image', url: 'https://example.test/image.png' });
+    }
   });
 
   it('forwards skill mentions, vendor plugin mentions and verified image attachments to turn/start', async () => {

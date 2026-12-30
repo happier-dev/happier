@@ -261,38 +261,27 @@ export const AutomationHostEventScopeV1Schema = lazyZodSchema(() => z.strictObje
  * Portable subscription-target validation. Payload parsing remains in
  * `hostV1`; manifest ingestion needs only the closed Event id/scope pairing
  * and must not acquire the Agent runtime payload graph.
+ * This is the one list of Host Event ids with their scope; a manifest target carries `kind` beside them.
  */
-export const RuntimeHostEventTargetV1Schema = lazyZodSchema(() => z.strictObject({
-  eventId: RuntimeHostEventIdV1Schema,
-  scope: HostEventScopeV1Schema,
-}));
-
-export const AutomationHostEventTargetV1Schema = lazyZodSchema(() => z.strictObject({
-  eventId: z.enum([
+const hostEventTargetOptions = <Extra extends z.core.$ZodShape>(extra: Extra) => [
+  z.strictObject({ ...extra, eventId: RuntimeHostEventIdV1Schema, scope: HostEventScopeV1Schema }),
+  z.strictObject({ ...extra, eventId: z.enum([
+    PROJECT_SCRIPT_FAILED_HOST_EVENT_V1,
+    MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1,
     HAPPIER_AUTOMATION_RUN_STATE_CHANGED_HOST_EVENT_ID_V1,
     HAPPIER_AUTOMATION_EVENT_SOURCES_INVALIDATED_HOST_EVENT_ID_V1,
-  ]),
-  scope: AutomationHostEventScopeV1Schema,
-}));
+    HAPPIER_ACCOUNT_ENTITIES_INVALIDATED_HOST_EVENT_ID_V1,
+    HAPPIER_DEPLOYMENT_RECEIPT_INVALIDATED_HOST_EVENT_ID_V1,
+    HAPPIER_HEALTH_CHECK_HEARTBEAT_RECEIVED_HOST_EVENT_ID_V1,
+    HAPPIER_DISCUSSION_INVALIDATED_HOST_EVENT_ID_V1,
+  ]), scope: AutomationHostEventScopeV1Schema }),
+  z.strictObject({ ...extra, eventId: z.literal(MACHINE_WORKTREE_REMOVED_HOST_EVENT_V1), scope: z.strictObject({ kind: z.literal('machine') }) }),
+] as const;
 
-export const HostEventTargetV1Schema = lazyZodSchema(() => z.union([
-  RuntimeHostEventTargetV1Schema,
-  z.strictObject({ eventId: z.literal(PROJECT_SCRIPT_FAILED_HOST_EVENT_V1), scope: AutomationHostEventScopeV1Schema }),
-  z.strictObject({ eventId: z.literal(MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1), scope: AutomationHostEventScopeV1Schema }),
-  z.strictObject({ eventId: z.literal(MACHINE_WORKTREE_REMOVED_HOST_EVENT_V1), scope: z.strictObject({ kind: z.literal('machine') }) }),
-  AutomationHostEventTargetV1Schema,
-  z.strictObject({ eventId: z.literal(HAPPIER_ACCOUNT_ENTITIES_INVALIDATED_HOST_EVENT_ID_V1), scope: AutomationHostEventScopeV1Schema }),
-  z.strictObject({ eventId: z.literal(HAPPIER_DEPLOYMENT_RECEIPT_INVALIDATED_HOST_EVENT_ID_V1),
-    scope: AutomationHostEventScopeV1Schema }),
-  z.strictObject({
-    eventId: z.literal(HAPPIER_HEALTH_CHECK_HEARTBEAT_RECEIVED_HOST_EVENT_ID_V1),
-    scope: z.strictObject({ kind: z.literal('account') }),
-  }),
-  z.strictObject({
-    eventId: z.literal(HAPPIER_DISCUSSION_INVALIDATED_HOST_EVENT_ID_V1),
-    scope: z.strictObject({ kind: z.literal('account') }),
-  }),
-]));
+export const HostEventTargetV1Schema = lazyZodSchema(() => z.union(hostEventTargetOptions({})));
+
+/** The same targets as a plugin manifest names them. */
+export const HostEventSubscriptionTargetV1Schema = lazyZodSchema(() => z.union(hostEventTargetOptions({ kind: z.literal('host') })));
 
 export type RuntimeHostEventCatalogEntryV1 = Readonly<{
   id: RuntimeHostEventIdV1;

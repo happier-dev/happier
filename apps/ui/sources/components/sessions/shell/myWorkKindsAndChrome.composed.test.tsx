@@ -12,13 +12,16 @@ import { createWorkflowDefinitionFixture, createWorkflowRunListStorageFixture, c
 import * as subscriptions from '@/sync/domains/state/storageSubscriptions';
 import { readWorkflowRunTarget } from '@/sync/domains/workflows/workflowRunRoute';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, pressTestInstanceAsync, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { useLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
+import { beginHomeArrival, cancelHomeArrival, finishHomeArrival, readHomeArrival } from '@/components/hub/homeArrival';
+import { startTestLaunchCurtain } from '@/dev/testkit/harness/launchCurtainHarness';
 import { createCommittedFiberRenderCounter, readTestRendererRoot } from '@/dev/testkit/performance/committedFiberCounts';
 import { MenuRowValue } from '@/components/ui/lists/SelectableRow';
 import { t } from '@/text';
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import type { SessionListViewFilterController } from './search/useSessionListViewFilterController';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { renderScreenWithHappierUi } from '@/dev/testkit/render/renderInCollectionLayout';
 import { PhoneMainTabShell } from '@/components/navigation/shell/PhoneMainTabLine';
 import { settingsParse } from '@/sync/domains/settings/settings';
@@ -55,6 +58,8 @@ const { AppPaneProvider } = await import('@/components/appShell/panes/AppPanePro
 const { CommandPaletteProvider } = await import('@/components/appShell/commandPalette/CommandPaletteProvider');
 const { InboxSummaryProvider } = await import('@/hooks/inbox/useInboxSummary');
 const { SessionsListViewWithFilterController } = await import('@/components/sessions/shell/SessionsList');
+const { SessionsListPaneContent } = await import('./SessionsListPaneContent');
+const { disconnectActiveServerConnection, restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
 const { useSessionListViewFilterController } = await import('@/components/sessions/shell/search/useSessionListViewFilterController');
 
 const { clearSessionListViewFilterRetentionForTests } = await import('./search/useSessionListViewFilters');
@@ -117,17 +122,24 @@ async function prepareMyWork({ fresh = false, paged = false, workflows = false, 
         settingsVersion: restore.settingsVersion, profileScope: restore.profileScope, artifacts: restore.artifacts }) };
 }
 
-function MyWork({ phone = false, listVisible = true, dataActive = true, onController }: {
+const freshPhoneCredentials = { token: createAccountTokenForTests('alice', { currentAccount: true }) };
+
+function MyWork({ phone = false, firstRun = false, listVisible = true, dataActive = true, fixedShow, onController }: {
     phone?: boolean;
+    firstRun?: boolean;
     listVisible?: boolean;
     dataActive?: boolean;
+    fixedShow?: 'runs';
     onController?: (controller: SessionListViewFilterController) => void;
 }) {
-    const controller = useSessionListViewFilterController();
+    const controller = useSessionListViewFilterController(undefined, undefined, fixedShow);
     React.useEffect(() => onController?.(controller), [controller, onController]);
-    const list = listVisible ? <SessionsListViewWithFilterController corpusStorage="active" filterController={controller}
+    const list = firstRun
+        ? <SessionsListPaneContent fallbackGuidanceVariant="phone" pathname="/"
+            surfaceOwnership={{ ownerKey: 'phone-root', dataActive }} />
+        : listVisible ? <SessionsListViewWithFilterController corpusStorage="active" filterController={controller}
         pathname="/" surfaceOwnership={{ ownerKey: phone ? 'phone-root' : 'sidebar', dataActive }} /> : null;
-    return <InjectedAuthProvider credentials={{ token: 'fixture', secret: '' }}>
+    return <InjectedAuthProvider credentials={firstRun ? freshPhoneCredentials : { token: 'fixture', secret: '' }}>
         <InboxSummaryProvider><AppPaneProvider><CommandPaletteProvider>
             {phone ? <PhoneMainTabShell>{list}</PhoneMainTabShell> : list}
         </CommandPaletteProvider></AppPaneProvider></InboxSummaryProvider>
@@ -293,7 +305,7 @@ it('keeps every My work kind reachable when only Discussions and Reviews have ro
     } finally { await screen.unmount(); restore(); }
 });
 
-it.each(['discussions', 'reviews'])('keeps New and Spaces on desktop and the main-screen header on phone for %s', async kind => {
+it.each(['discussions', 'reviews', 'runs'])('keeps New and Spaces on desktop and the main-screen header on phone for %s', async kind => {
     const { restore } = await prepareMyWork();
     const screen = await renderScreenWithHappierUi(<MyWork />);
     try {
@@ -306,6 +318,20 @@ it.each(['discussions', 'reviews'])('keeps New and Spaces on desktop and the mai
         await waitForHomeGovernance(() => expect(screen.findByTestId('session-list-header')).not.toBeNull());
         await waitForHomeGovernance(() => expect(screen.findByTestId(`session-list-kinds:${kind}`)?.props.accessibilityState?.selected).toBe(true));
         expect(screen.findByTestId('session-list-space-title')).not.toBeNull();
+        expect(screen.findByTestId('session-list-spaces:another-space')).not.toBeNull();
+        expect(screen.findByTestId('session-list-view-options-trigger')).not.toBeNull();
+    } finally { await screen.unmount(); restore(); }
+});
+
+it('keeps the fixed Runs controls on a phone', async () => {
+    const { restore } = await prepareMyWork();
+    const screen = await renderScreenWithHappierUi(<MyWork phone fixedShow="runs" />);
+    try {
+        expect(screen.findByTestId('session-list-header')).toBeNull();
+        expect(screen.findByTestId('session-list-space-title')).toBeNull();
+        expect(screen.findByTestId('session-list-spaces:another-space')).toBeNull();
+        expect(screen.findByTestId('session-list-view-options-trigger')).toBeNull();
+        expect(screen.findByTestId('session-list-search-input:toggle')).not.toBeNull();
     } finally { await screen.unmount(); restore(); }
 });
 
@@ -326,6 +352,9 @@ it('opens and reloads a fresh phone My work with all four kinds selected by defa
         await expectDefault();
         await screen.pressByTestIdAsync('session-list-kinds:runs');
         expect(controller.filters.show).toEqual(['runs']);
+        expect(screen.findByTestId('session-list-header')).not.toBeNull();
+        expect(screen.findByTestId('session-list-space-title')).not.toBeNull();
+        expect(screen.findByTestId('session-list-view-options-trigger')).not.toBeNull();
         await screen.unmount();
 
         clearSessionListViewFilterRetentionForTests();
@@ -364,6 +393,60 @@ it('answers a cold My work with the list\'s one loading scene while Discussions 
         await screen.unmount();
         restore();
         storage.setState({ isDataReady, sessionListIndexByServerId, sessionListRowsByServerId });
+    }
+});
+
+it.each([true, false])('keeps the first phone sign-in waiting until Home or assigned work takes over (review present: %s)', async (hasReview) => {
+    const { home, restore } = await prepareMyWork({ fresh: true });
+    const { isDataReady, sessionListIndexByServerId, sessionListRowsByServerId, machineListByServerId, machineListStatusByServerId } = storage.getState();
+    await restoreConnectionToActiveServer(freshPhoneCredentials);
+    storage.getState().applyServerScopedSessionListRows(home, [], { source: 'ordinary', mode: 'replace' });
+    storage.setState({ isDataReady: true, machineListByServerId: { [home]: [] }, machineListStatusByServerId: { [home]: 'idle' } });
+    homes.answer(home, WORKFLOW_RUN_STORAGE_HTTP_PATH, { body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } });
+    const answer = createDeferred<void>();
+    homes.answer(home, `GET ${DISCUSSION_HTTP_PATHS_V1.collection}`, { respondAfter: answer.promise,
+        body: DiscussionListResponseV1Schema.parse({ discussions: [], nextCursor: null }) });
+    homes.answer(home, 'POST /v1/reviews/list', { respondAfter: answer.promise,
+        body: hasReview ? reviewPage('assigned-review', null) : ReviewListResponseV1Schema.parse({ items: [], cursor: null }) });
+    const curtain = startTestLaunchCurtain();
+    const launchBody = await renderHook(() => useLaunchDestinationBodyMounted());
+    beginHomeArrival({ onButton: true });
+    const screen = await renderScreenWithHappierUi(<MyWork phone firstRun />);
+    const setup = () => ['home-hub-phone-nav-row', 'home-hub.loading', 'home-hub.layout.unavailable']
+        .some(testID => screen.findByTestId(testID) != null);
+    try {
+        await waitForHomeGovernance(() => {
+            expect(setup()).toBe(false);
+            expect(homes.requestsFor('/v1/reviews/list').length).toBeGreaterThan(0);
+            expect(homes.requests.some(({ path }) => path.split('?')[0] === DISCUSSION_HTTP_PATHS_V1.collection)).toBe(true);
+        });
+        expect(screen.findAllHostsByTestId('session-list-skeleton')).toHaveLength(1);
+        expect(readHomeArrival().phase).toBe('waiting');
+        expect(launchBody.getCurrent()).toBe(false);
+
+        await act(async () => answer.resolve());
+        if (hasReview) {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('my-work-review:assigned-review')).not.toBeNull());
+            expect(setup()).toBe(false);
+            expect(readHomeArrival()).toMatchObject({ phase: 'moving', planet: null });
+            expect(launchBody.getCurrent()).toBe(true);
+        } else {
+            await waitForHomeGovernance(() => {
+                expect(screen.findByTestId('home-hub-phone-nav-row')).not.toBeNull();
+                expect(launchBody.getCurrent()).toBe(true);
+            });
+            expect(screen.findByTestId('session-list-header')).toBeNull();
+        }
+    } finally {
+        answer.resolve();
+        await screen.unmount();
+        await launchBody.unmount();
+        cancelHomeArrival();
+        finishHomeArrival();
+        curtain.dispose();
+        await disconnectActiveServerConnection();
+        restore();
+        storage.setState({ isDataReady, sessionListIndexByServerId, sessionListRowsByServerId, machineListByServerId, machineListStatusByServerId });
     }
 });
 

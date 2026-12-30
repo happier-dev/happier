@@ -1,12 +1,12 @@
 import { createHash, createSign, randomUUID } from "node:crypto";
 
 import { classifyLiveActivityApnsDeliveryResponse, deriveLiveActivityApnsDeliveryFields, type LiveActivityApnsDeliveryClassification, type LiveActivityApnsTemplate } from '@happier-dev/protocol/activity/live/apnsDelivery';
-import { LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES, type LiveActivityRemoteUpdateRequestV1 } from '@happier-dev/protocol/activity/live/remoteUpdates';
+import { fitLiveActivityContent, LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES, type LiveActivityRemoteUpdateRequestV1 } from '@happier-dev/protocol/activity/live/remoteUpdates';
 import type { AccountLiveActivityTarget } from "@prisma/client";
 
 import { decryptString, encryptString } from "@/modules/encrypt";
-import { db, getActivePrismaRuntime } from "@/storage/db";
-import { recordLiveActivityTargetFailure } from "../recordLiveActivityTargetFailure";
+
+import { recordLiveActivityTargetFailure, recordLiveActivityTargetSuccess } from "../recordLiveActivityTargetDelivery";
 import type { LiveActivityDirectApnsConfig } from "../resolveLiveActivityRemoteTransport";
 import {
     sendApnsLiveActivityHttp2Request,
@@ -209,31 +209,17 @@ function countJsonBytes(value: unknown): number {
 }
 
 async function recordFailure(
-    targetId: string,
+    target: LiveActivityDirectApnsTarget,
     now: Date,
     code: string,
     classification: LiveActivityApnsDeliveryClassification,
 ): Promise<void> {
     await recordLiveActivityTargetFailure({
-        targetId,
+        target,
         now,
         code,
         classification,
         diagnostics: { classification },
-    });
-}
-
-async function recordSuccess(targetId: string, now: Date, hash: string): Promise<void> {
-    await db.accountLiveActivityTarget.update({
-        where: { id: targetId },
-        data: {
-            lastPushedAt: now,
-            lastPayloadHash: hash,
-            failureCount: 0,
-            lastFailureCode: null,
-            diagnostics: getActivePrismaRuntime().DbNull,
-        },
-        select: { id: true },
     });
 }
 
@@ -255,7 +241,7 @@ function isAllowed(value: string | null, allowlist: readonly string[]): value is
 
 export function buildDirectApnsLiveActivityHttp2Request(
     params: BuildDirectApnsLiveActivityHttp2RequestParams,
-): ApnsLiveActivityHttp2Request {
+): ApnsLiveActivityHttp2Request | null {
     const nowEpochSeconds = Math.floor(params.now.getTime() / 1000);
     const fields = deriveLiveActivityApnsDeliveryFields({
         bundleId: params.target.bundleId,
@@ -266,16 +252,22 @@ export function buildDirectApnsLiveActivityHttp2Request(
         quietHoursActive: false,
         alertRequested: params.request.event === "update" && Boolean(params.request.interruptiveAlert),
     });
+    const payloadOptions = { allowsAlert: fields.allowsAlert, timestampEpochSeconds: nowEpochSeconds };
+    let payload = buildApnsPayload(params.request, payloadOptions);
+    if (countJsonBytes(payload) > LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES) {
+        const { contentState } = params.request;
+        if (!contentState) return null;
+        const encode = (state: typeof contentState) => buildApnsPayload({ ...params.request, contentState: state }, payloadOptions);
+        const fitted = fitLiveActivityContent(contentState, encode);
+        if (!fitted) return null;
+        payload = encode(fitted);
+    }
     const jwt = resolveCachedApnsLiveActivityJwt({
         teamId: params.config.teamId ?? "",
         keyId: params.config.keyId ?? "",
         privateKeyPem: params.config.privateKeyPem ?? "",
         privateKeySha256: params.config.privateKeySha256,
         issuedAtEpochSeconds: nowEpochSeconds,
-    });
-    const payload = buildApnsPayload(params.request, {
-        allowsAlert: fields.allowsAlert,
-        timestampEpochSeconds: nowEpochSeconds,
     });
 
     return {
@@ -300,12 +292,12 @@ export async function sendDirectApnsLiveActivityUpdate(
     const target = params.target;
     if (target.environment !== params.config.environment) {
         const classification = buildConfigFailure("apns_environment_mismatch");
-        await recordFailure(target.id, params.now, "apns_environment_mismatch", classification);
+        await recordFailure(target, params.now, "apns_environment_mismatch", classification);
         return { targetId: target.id, status: "failed", classification };
     }
     if (!isAllowed(target.bundleId, params.config.bundleIds)) {
         const classification = buildConfigFailure("apns_bundle_id_not_allowed");
-        await recordFailure(target.id, params.now, "apns_bundle_id_not_allowed", classification);
+        await recordFailure(target, params.now, "apns_bundle_id_not_allowed", classification);
         return { targetId: target.id, status: "failed", classification };
     }
     if (
@@ -313,18 +305,18 @@ export async function sendDirectApnsLiveActivityUpdate(
         !params.config.allowedActivityNames.includes(target.activityName)
     ) {
         const classification = buildConfigFailure("apns_activity_name_not_allowed");
-        await recordFailure(target.id, params.now, "apns_activity_name_not_allowed", classification);
+        await recordFailure(target, params.now, "apns_activity_name_not_allowed", classification);
         return { targetId: target.id, status: "failed", classification };
     }
 
     const deviceToken = decryptLiveActivityTargetSecret(target, "rawToken");
     if (!deviceToken) {
         const classification = buildConfigFailure("activitykit_update_token_missing");
-        await recordFailure(target.id, params.now, "activitykit_update_token_missing", classification);
+        await recordFailure(target, params.now, "activitykit_update_token_missing", classification);
         return { targetId: target.id, status: "failed", classification };
     }
 
-    let apnsRequest: ApnsLiveActivityHttp2Request;
+    let apnsRequest: ApnsLiveActivityHttp2Request | null;
     try {
         apnsRequest = buildDirectApnsLiveActivityHttp2Request({
             target: {
@@ -338,12 +330,12 @@ export async function sendDirectApnsLiveActivityUpdate(
         });
     } catch {
         const classification = buildConfigFailure("apns_provider_token_invalid");
-        await recordFailure(target.id, params.now, "apns_provider_token_invalid", classification);
+        await recordFailure(target, params.now, "apns_provider_token_invalid", classification);
         return { targetId: target.id, status: "failed", classification };
     }
-    if (countJsonBytes(apnsRequest.payload) > LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES) {
+    if (!apnsRequest) {
         const classification = buildPayloadFailure("PayloadTooLarge");
-        await recordFailure(target.id, params.now, "PayloadTooLarge", classification);
+        await recordFailure(target, params.now, "PayloadTooLarge", classification);
         return { targetId: target.id, status: "failed", classification };
     }
 
@@ -352,12 +344,12 @@ export async function sendDirectApnsLiveActivityUpdate(
         apnsResponse = await (params.sendApnsRequest ?? sendApnsLiveActivityHttp2Request)(apnsRequest);
     } catch {
         const classification = buildTransientFailure("apns_transport_error");
-        await recordFailure(target.id, params.now, "apns_transport_error", classification);
+        await recordFailure(target, params.now, "apns_transport_error", classification);
         return { targetId: target.id, status: "failed", classification };
     }
     const classification = classifyLiveActivityApnsDeliveryResponse(apnsResponse);
     if (classification.action === "success") {
-        await recordSuccess(target.id, params.now, params.request.snapshotFingerprint);
+        await recordLiveActivityTargetSuccess(target, params.now, params.request.snapshotFingerprint);
         return {
             targetId: target.id,
             status: "sent",
@@ -367,7 +359,7 @@ export async function sendDirectApnsLiveActivityUpdate(
     }
 
     const failureCode = classification.reason ?? `apns_status_${apnsResponse.status}`;
-    await recordFailure(target.id, params.now, failureCode, classification);
+    await recordFailure(target, params.now, failureCode, classification);
     return {
         targetId: target.id,
         status: "failed",

@@ -79,6 +79,27 @@ describe('ThemeColorPicker', () => {
         expect(screen.findByTestId('theme-color-picker')).toBeNull();
     });
 
+    it('lets a person type all six digits through valid shorthand and normalizes on blur', async () => {
+        const { ThemeColorPicker } = await import('./ThemeColorPicker');
+        function Harness() {
+            const [value, setValue] = React.useState('#123456');
+            const [invalidText, setInvalidText] = React.useState<string>();
+            return <ThemeColorPicker value={value} onChange={setValue} invalidText={invalidText}
+                onInvalidTextChange={setInvalidText} allowAlpha={false} inline inputTestID="color-input" />;
+        }
+        const screen = await renderScreen(<Harness />);
+        const input = () => screen.findByTestId('color-input')!;
+        await act(async () => input().props.onFocus());
+        for (const draft of ['#A', '#A1', '#A1B', '#A1B2', '#A1B2C', '#A1B2C3']) {
+            await act(async () => input().props.onChangeText(draft));
+            expect(input().props.value).toBe(draft);
+        }
+        await act(async () => input().props.onChangeText('#a1b'));
+        expect(input().props.value).toBe('#a1b');
+        await act(async () => input().props.onBlur());
+        expect(input().props.value).toBe('#AA11BB');
+    });
+
     it('can present an always-open opaque picker that only commits opaque hex colours', async () => {
         Object.defineProperty(globalThis, 'window', {
             configurable: true,

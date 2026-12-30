@@ -42,14 +42,6 @@ export async function stopQaBrowsers({ stackName, envPath, ownerStartedAt }) {
 
 const mode = process.argv[2];
 if (process.argv[1] === fileURLToPath(import.meta.url) && (mode === '--stop-stack' || mode === '--stop-owner')) {
-  try {
-    const ownerStartedAt = mode === '--stop-owner' ? process.argv[5] ?? '' : undefined;
-    process.stdout.write(JSON.stringify(await stopQaBrowsers({ stackName: process.argv[3], envPath: process.argv[4], ownerStartedAt })) + '\n');
-  } catch (error) {
-    // An incomplete mirror cannot supply the OS helper. It is unavailable,
-    // never positive cleanup confirmation; ownership/termination failures throw.
-    if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error;
-    process.stderr.write('[dev-targets] browser cleanup helper unavailable: source module missing\n');
-    process.exitCode = 127;
-  }
+  const ownerStartedAt = mode === '--stop-owner' ? process.argv[5] ?? '' : undefined;
+  process.stdout.write(JSON.stringify(await stopQaBrowsers({ stackName: process.argv[3], envPath: process.argv[4], ownerStartedAt })) + '\n');
 }

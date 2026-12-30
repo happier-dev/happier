@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '../../crypto/accountMlDsa65.js';
 import { createAccountRecoveryRotationPossessionSigningInputV1 } from '../../auth/accountRecoveryRotation.js';
+import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
+import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '../../crypto/sessionDataKeyBundleWebCrypto.js';
 import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from '../../crypto/xWingDraft11.js';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '../../crypto/keyDerivation.js';
 import { signMachineInstallationBindingV1 } from '../../machines/identity/machineInstallationBindingV1.js';
@@ -197,5 +199,39 @@ describe('credentials a person picks for a start on another person\'s Machine', 
     // An encrypted Session's grants are never made without its key.
     await expect(sealRestrictedSpawnSelectedGrantsV1({ binding: { ...binding, accountEncryptionMode: 'e2ee' }, installation,
       sessionId: 'session', selected, randomBytes, sessionCipher: null })).resolves.toBeNull();
+  });
+
+  it('keeps the required grant when an optional account cannot be opened', async () => {
+    const seed = randomBytes(32);
+    const recipient = await createXWingDraft11Recipient(seed);
+    const key = randomBytes(32);
+    const sessionCipher = {
+      seal: async (value: unknown) => encodeBase64(await sealSessionDataKeyBundleV0(value, key)),
+      open: async (sealed: string) => openSessionDataKeyBundleV0(decodeBase64(sealed), key),
+    };
+    const binding = { actionId: 'session.spawn_new', accountEncryptionMode: 'e2ee', accountId: 'requester',
+      custodianAccountId: 'custodian', serverIdentityId: 'srv_sharedHome', machineId: 'machine', installationId: 'installation',
+    } as Parameters<typeof sealRestrictedSpawnSelectedGrantsV1>[0]['binding'];
+    const installation = { installationId: 'installation', accessClass: 'full' as const,
+      installationPublicKey: encodeCanonicalBase64Url(randomBytes(32)),
+      installationXWingPublicKey: encodeCanonicalBase64Url(recipient.publicKey) };
+    const available = { ...connected.credential, accountId: 'available' };
+    const sealed = await sealRestrictedSpawnSelectedGrantsV1({
+      binding, installation, sessionId: 'session', randomBytes, sessionCipher,
+      selected: [
+        { credential: savedSecret.credential, open: async () => ({ kind: 'savedSecret', value: 'primary-value' }) },
+        { credential: connected.credential, optional: true, open: async () => null },
+        { credential: available, optional: true, open: async () => ({ kind: 'connectedService',
+          authenticationModeId: 'token', credentialRevision: `csr_${'a'.repeat(22)}`,
+          payload: { v: 1, values: { token: 'helper-value' } } }) },
+      ],
+    });
+    expect(sealed?.optionalConnectedAccounts).toEqual([{ service: available.service, accountId: available.accountId }]);
+    expect(sealed?.grants.map(grant => grant.credential)).toEqual([savedSecret.credential, available]);
+    await expect(openMachineSessionSecretGrantV1({ sessionCipher, grant: sealed!.grants[1]!, machineId: 'machine',
+      installationId: 'installation', sessionId: 'session', installationXWingSeed: seed,
+      issuer: { homeId: 'srv_sharedHome', accountId: 'requester' } })).resolves.toMatchObject({
+        kind: 'connectedService', payload: { values: { token: 'helper-value' } },
+      });
   });
 });

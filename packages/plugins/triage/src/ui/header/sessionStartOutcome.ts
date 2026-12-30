@@ -1,9 +1,22 @@
 import { defineProtocolJsonValue, type ProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
+import { TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 } from '@happier-dev/plugin-sdk/protocol';
 import type { TriageSessionHandoffResultV1 } from '@happier-dev/triage-protocol/v1';
 
-import type { TriageStartEntrySessionResultV1 } from '../../actions/entrySessionProtocol.js';
+import { canRetryTriageOutsideTakeV1, type TriageStartEntrySessionInputV1, type TriageStartEntrySessionResultV1 } from '../../actions/entrySessionProtocol.js';
+import { TRIAGE_TASK_TAKEN_FIRST_COPY_V1 } from '../list/bulkSessionOutcome.js';
+import { TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1 } from '../../sourceResourceFailure.js';
 import type { TriageEntrySessionStartPhaseV1 } from '../../sessions/entrySessionStartController.js';
 import type { TriageNewSessionFailureV1 } from './newSessionSeedCommand.js';
+
+export function readTriageCreationResumeV1(result: TriageStartEntrySessionResultV1):
+  Extract<NonNullable<TriageStartEntrySessionInputV1['resume']>, { phase: 'creationPending' }> | undefined {
+  if (result.type !== 'creationPending' && !(result.type === 'creationFailed'
+    && (result.preparedReviewWorkspace !== undefined || result.committedSessionId !== undefined))) return undefined;
+  return {
+    phase: 'creationPending',
+    ...(result.preparedReviewWorkspace === undefined ? {} : { preparedReviewWorkspace: result.preparedReviewWorkspace }),
+  };
+}
 
 /**
  * A Session id or a resumable creation answers for the logical start.
@@ -11,8 +24,7 @@ import type { TriageNewSessionFailureV1 } from './newSessionSeedCommand.js';
  * Both single and bulk controllers use this before releasing unknown custody.
  */
 export function resolvesTriageUnknownSessionStartV1(result: TriageStartEntrySessionResultV1): boolean {
-  return result.type === 'creationPending'
-    || (result.type === 'creationFailed' && result.preparedReviewWorkspace !== undefined)
+  return readTriageCreationResumeV1(result) !== undefined
     || result.type === 'linkPending'
     || result.type === 'openPending'
     || result.type === 'linked'
@@ -44,6 +56,8 @@ export type TriageEntrySessionNoticeV1 = Readonly<{
   tone: 'muted' | 'warning' | 'danger' | 'attention';
   labelKey: string;
   label: string;
+  /** A dispatched start must be retried with its retained identity. */
+  retrySameStart?: true;
   /** Values the translated `labelKey` takes (the Session a send names); `label` already carries them in English. */
   labelParams?: Readonly<Record<string, string>>;
   failureCode?: string;
@@ -122,7 +136,23 @@ const REJECTION_NOTICE_V1: Readonly<Record<
     'plugins.triage.surface.session.rejected.orchestration',
     'Orchestrate this needs a new session, your prompt and the attached issue.',
   ),
+  orchestrationRequiresComputer: notice(
+    'warning',
+    'plugins.triage.surface.session.rejected.orchestrationRequiresComputer',
+    'Choose a computer to orchestrate or start a session without the panel.',
+  ),
 });
+
+function unknownCreationNotice(): TriageEntrySessionNoticeV1 {
+  return {
+    ...notice(
+      'warning',
+      'plugins.triage.surface.session.creationUnknown',
+      'Happier could not confirm whether this session was created. Pressing again resumes the same one rather than starting a second.',
+    ),
+    retrySameStart: true,
+  };
+}
 
 function settledNotice(
   result: TriageStartEntrySessionResultV1,
@@ -132,12 +162,14 @@ function settledNotice(
     case 'opened':
       return null;
     case 'linked':
+      if (result.finalOpen === 'suppressed') return null;
       return notice(
         'warning',
         'plugins.triage.surface.session.linkedNotOpened',
         'The session was created and linked, but it was not opened.',
       );
     case 'linkPending':
+      if (result.outsideTake !== undefined) return outsideTakeNotice(result, result.outsideTake);
       if (reviewLinkPending) return notice(
         'warning',
         'plugins.triage.surface.session.reviewLinkPending',
@@ -151,6 +183,7 @@ function settledNotice(
         result.failure,
       );
     case 'openPending':
+      if (result.retryDelivery === true) return undeliveredNotice(result);
       return notice(
         'warning',
         'plugins.triage.surface.session.openPending',
@@ -165,11 +198,7 @@ function settledNotice(
           'plugins.triage.surface.session.creationAccepted',
           'This session is still being created.',
         )
-        : notice(
-          'warning',
-          'plugins.triage.surface.session.creationUnknown',
-          'Happier could not confirm whether this session was created. Pressing again resumes the same one rather than starting a second.',
-        );
+        : unknownCreationNotice();
     case 'creationFailed': {
       const codes = [result.failureCode, result.failureCause?.errorCode, result.failureCause?.nativeErrorCode]
         .filter((code): code is string => typeof code === 'string');
@@ -264,6 +293,49 @@ function describePersonStoppedSend(context: TriageEntrySessionNoticeContextV1 | 
     '{session} is stopped by a person.', context, failure);
 }
 
+function outsideTakeNotice(
+  result: Extract<TriageStartEntrySessionResultV1, { type: 'linkPending' }>,
+  take: NonNullable<Extract<TriageStartEntrySessionResultV1, { type: 'linkPending' }>['outsideTake']>,
+): TriageEntrySessionNoticeV1 {
+  const failureCode = 'reason' in take ? take.reason : take.status;
+  const copy = take.status === 'task_claimed' || failureCode === 'task_version_conflict'
+    ? TRIAGE_TASK_TAKEN_FIRST_COPY_V1
+    : canRetryTriageOutsideTakeV1(take)
+      ? { key: 'plugins.triage.surface.session.handoffUncertain', fallback: 'Happier could not confirm this action. Press again to resume the same request.' }
+      : { key: 'plugins.triage.surface.session.handoffUnavailable', fallback: 'This action could not be completed.' };
+  return Object.freeze({ ...notice('warning', copy.key, copy.fallback, result.failure), failureCode });
+}
+
+/** Says that nothing was sent, why, and what to do. The refusal's own code stays readable beside it. */
+function refusedNotice(code: string | undefined): TriageEntrySessionNoticeV1 {
+  const words = code === 'session_input_unauthorized' || code === 'session_access_forbidden'
+    ? notice('warning', 'plugins.triage.surface.session.refusedNoAccess',
+      'Nothing was sent: you can\u2019t write to this session. Start a new session on your own computer instead.')
+    : code === 'session_input_archived'
+      ? notice('warning', 'plugins.triage.surface.session.refusedArchived',
+        'Nothing was sent: this session is archived. Choose another one or start a new session.')
+      : notice('warning', 'plugins.triage.surface.session.refusedMessage',
+        'Nothing was sent: the session didn\u2019t accept your message. Press the button to try again.');
+  return Object.freeze({ ...words, ...(code === undefined ? {} : { failureCode: code }) });
+}
+
+/** The Session exists, but its message is still owed. Only a named refusal proves that nothing was sent. */
+function undeliveredNotice(
+  result: Extract<TriageStartEntrySessionResultV1, { type: 'openPending' }>,
+): TriageEntrySessionNoticeV1 {
+  if (result.delivery !== 'rejected') return notice('warning', 'plugins.triage.surface.session.sendUnknown',
+    'Happier couldn\u2019t confirm that your message was sent. Press again: it sends the same one, not a second.');
+  const refusal = result.deliveryResult?.status === 'rejected' ? result.deliveryResult.code : undefined;
+  const code = result.deliveryFailure?.diagnostic.codes[0] ?? (typeof refusal === 'string' ? refusal : undefined);
+  // Giving the work back failed: that is what the reader has to know beside the refusal.
+  if (result.failure !== undefined) return Object.freeze({
+    ...notice('warning', 'plugins.triage.surface.session.refusedStillTaken',
+      'Nothing was sent, but this still counts as taken. Press the button to try again.', result.failure),
+    ...(code === undefined ? {} : { failureCode: code }),
+  });
+  return refusedNotice(code);
+}
+
 export function describeTriageEntrySessionPhaseV1(
   phase: TriageEntrySessionStartPhaseV1,
   context?: TriageEntrySessionNoticeContextV1,
@@ -277,6 +349,9 @@ export function describeTriageEntrySessionPhaseV1(
     case 'waitingForApproval':
       return null;
     case 'handoffSettled': {
+      const start = phase.result.result;
+      if (start?.type === 'linkPending' && start.outsideTake !== undefined) return outsideTakeNotice(start, start.outsideTake);
+      if (start?.type === 'openPending' && start.retryDelivery === true) return undeliveredNotice(start);
       const result = phase.result.handoff;
       switch (result.kind) {
         case 'cancelled': return null;
@@ -289,10 +364,7 @@ export function describeTriageEntrySessionPhaseV1(
           }
           switch (send.status) {
             case 'rejected':
-              return Object.freeze({
-                ...notice('warning', 'plugins.triage.surface.session.handoffRefused', 'The selected Session could not accept this action’s input.'),
-                ...(typeof send.code === 'string' ? { failureCode: send.code } : {}),
-              });
+              return refusedNotice(typeof send.code === 'string' ? send.code : undefined);
             case 'failed':
               return describeFailedHandoffSend(send, context);
             case 'cancelled':
@@ -309,11 +381,14 @@ export function describeTriageEntrySessionPhaseV1(
           }
         }
         case 'uncertain':
-          return result.phase === 'link'
-            ? notice('warning', 'plugins.triage.surface.session.linkUncertain',
-              'The Session link could not be confirmed. Press again to resume the same request.')
-            : notice('warning', 'plugins.triage.surface.session.handoffUncertain',
-              'Happier could not confirm this action. Press again to resume the same request.');
+          return {
+            ...(result.phase === 'link'
+              ? notice('warning', 'plugins.triage.surface.session.linkUncertain',
+                'The Session link could not be confirmed. Press again to resume the same request.')
+              : notice('warning', 'plugins.triage.surface.session.handoffUncertain',
+                'Happier could not confirm this action. Press again to resume the same request.')),
+            retrySameStart: true,
+          };
         case 'unavailable': {
           const labels: Record<typeof result.reason, string> = {
             configuredActionUnavailable: 'This configured action is no longer available.',
@@ -351,9 +426,18 @@ export function describeTriageEntrySessionPhaseV1(
       switch (phase.result.delivery) {
         case 'rejected':
         case 'failed':
-        case 'cancelled':
-          return notice('warning', 'plugins.triage.surface.session.deliveryFailed',
-            'The session opened, but this action\u2019s prompt could not be placed in it.');
+        case 'cancelled': {
+          const refusal = phase.result.deliveryFailure;
+          const described = notice('warning', 'plugins.triage.surface.session.deliveryFailed',
+            'The session opened, but this action\u2019s prompt could not be placed in it.', refusal?.diagnostic);
+          const failureCode = refusal?.diagnostic.codes[0];
+          if (failureCode === undefined) return described;
+          return Object.freeze({ ...described, failureCode,
+            ...(refusal?.failureCause === undefined ? {} : {
+              failureDetails: defineProtocolJsonValue().parse({ failureCause: refusal.failureCause }),
+            }),
+          });
+        }
         case 'outcomeUnknown':
           return notice('warning', 'plugins.triage.surface.session.deliveryUnknown',
             'The session opened, but Happier could not confirm whether this action\u2019s prompt was sent. Pressing again resends the same one rather than a second.');
@@ -369,6 +453,9 @@ export function describeTriageEntrySessionPhaseV1(
 }
 
 function unavailableNotice(reason: string, failure?: Extract<TriageEntrySessionStartPhaseV1, { kind: 'unavailable' }>['failure']): TriageEntrySessionNoticeV1 {
+  if (failure?.codes.includes(TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1)) {
+    return notice('warning', 'plugins.triage.internal.contentWithheld', TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1);
+  }
   switch (reason) {
     case 'priorHandoffOutcomeUnknown':
       return notice('warning', 'plugins.triage.surface.session.priorHandoffOutcomeUnknown',
@@ -405,8 +492,7 @@ function unavailableNotice(reason: string, failure?: Extract<TriageEntrySessionS
         'plugins.triage.surface.session.newSessionUnavailable',
         'The New Session surface did not settle on something a session can be started from.',
       );
-      const failureCode = failure?.codes[0];
-      return failureCode === undefined ? fallback : Object.freeze({ ...fallback, failureCode });
+      return failure === undefined ? fallback : Object.freeze({ ...fallback, failure });
     }
     case 'preparedWorkspaceUnsupported':
       return notice(
@@ -465,11 +551,7 @@ function unavailableNotice(reason: string, failure?: Extract<TriageEntrySessionS
     // because the reader's next move is identical: press again, and the
     // retained identity resumes the one request rather than making a second.
     case 'startOutcomeUnknown':
-      return notice(
-        'warning',
-        'plugins.triage.surface.session.creationUnknown',
-        'Happier could not confirm whether this session was created. Pressing again resumes the same one rather than starting a second.',
-      );
+      return unknownCreationNotice();
     default: return notice('warning', 'plugins.triage.surface.session.handoffUnavailable', 'This action could not be completed.');
   }
 }

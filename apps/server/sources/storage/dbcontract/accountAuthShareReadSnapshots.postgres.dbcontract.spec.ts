@@ -1,3 +1,4 @@
+import { createTerminalPairingClaim } from "@/testkit/terminalPairingHome.testkit";
 import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as privacyKit from 'privacy-kit';
@@ -369,8 +370,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
         const owner = await account();
         await db.account.update({ where: { id: owner.id }, data: { encryptionMode: 'e2ee' } });
         const publicKey = new Uint8Array(tweetnacl.box.keyPair().publicKey);
+        const { claimSecret, claimSecretHash } = createTerminalPairingClaim();
         await inTx(async tx => {
-            const approved = await tx.terminalAuthRequest.create({ data: { publicKey: privacyKit.encodeHex(publicKey), response: 'fixture-response',
+            const approved = await tx.terminalAuthRequest.create({ data: { publicKey: privacyKit.encodeHex(publicKey), response: 'fixture-response', claimSecretHash,
                 responseAccountId: owner.id, approvalTokenEpoch: 0,
                 authenticationEvidence: { v: 1, evidence: [{ kind: 'home_method', methodId: 'key_challenge' }] } } });
             await createAccountSignInInTx(tx, { id: approved.id, accountId: owner.id, kind: 'terminal' });
@@ -380,7 +382,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
             lock: tx => tx.$executeRaw`LOCK TABLE "HomeGovernancePolicy" IN ACCESS EXCLUSIVE MODE`,
             change: tx => tx.account.update({ where: { id: owner.id }, data: { tokenEpoch: 1 } }),
             read: async () => {
-                const response = await http.inject({ method: 'POST', url: '/v1/auth/request', payload: { publicKey: privacyKit.encodeBase64(publicKey) } });
+                const response = await http.inject({ method: 'POST', url: '/v1/auth/request/claim', payload: { publicKey: privacyKit.encodeBase64(publicKey), claimSecret } });
                 return { status: response.statusCode, value: response.json() };
             },
             // The Account is read after the evidence, so a sign-out in between already refuses the request.

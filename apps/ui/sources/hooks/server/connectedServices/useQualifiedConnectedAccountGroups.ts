@@ -46,16 +46,18 @@ export type UseQualifiedConnectedAccountGroupsResult = Readonly<{
     source: QualifiedConnectedAccountUiSource | null;
     groups: readonly QualifiedConnectedAccountUiGroup[];
     error: string | null;
+    observationError: string | null;
     mutating: boolean;
     execution?: ReturnType<typeof useMountedActionExecution>;
     refresh(): Promise<void>;
+    refreshObservedGroup(): Promise<void>;
     create(params: Parameters<QualifiedConnectedAccountGroupsClient['create']>[0]): Promise<QualifiedConnectedAccountUiGroup | null>;
     patch(params: Parameters<QualifiedConnectedAccountGroupsClient['patch']>[0]): Promise<QualifiedConnectedAccountUiGroup | null>;
     delete(group: QualifiedConnectedAccountUiGroup): Promise<QualifiedConnectedAccountGroupDeleteReceipt | false>;
     addMember(params: Parameters<QualifiedConnectedAccountGroupsClient['addMember']>[0]): Promise<QualifiedConnectedAccountUiGroup | null>;
     patchMember(params: Parameters<QualifiedConnectedAccountGroupsClient['patchMember']>[0]): Promise<QualifiedConnectedAccountUiGroup | null>;
     removeMember(params: Parameters<QualifiedConnectedAccountGroupsClient['removeMember']>[0], operation?: UiActionOperation): Promise<QualifiedConnectedAccountUiGroup | null>;
-    setActiveAccount(params: Parameters<QualifiedConnectedAccountGroupsClient['setActiveAccount']>[0]): Promise<QualifiedConnectedAccountUiGroup | null>;
+    setActiveAccount(params: Parameters<QualifiedConnectedAccountGroupsClient['setActiveAccount']>[0]): Promise<Awaited<ReturnType<QualifiedConnectedAccountGroupsClient['setActiveAccount']>> | null>;
 }>;
 
 type LoadBasis = Readonly<{
@@ -63,6 +65,11 @@ type LoadBasis = Readonly<{
     serverId: string;
     service: PluginContributionIdentityV1;
     source: QualifiedConnectedAccountUiSource;
+}>;
+
+type SelectedGroupObservation = Readonly<{
+    ref: QualifiedConnectedAccountUiGroup['ref'];
+    refresh(): Promise<void>;
 }>;
 
 const EMPTY_GROUPS: readonly QualifiedConnectedAccountUiGroup[] = [];
@@ -93,6 +100,8 @@ export function useQualifiedConnectedAccountGroups(params: Readonly<{
     const profileScope = useActiveServerAccountScope();
     const profileGroups = useProfile(profile => profile.connectedAccountGroupsV4, ['connectedAccountGroupsV4']);
     const [failure, setFailure] = React.useState<Readonly<{ basis: LoadBasis; error: string }> | null>(null);
+    const [observationFailure, setObservationFailure] = React.useState<Readonly<{ basis: LoadBasis; groupId: string; error: string }> | null>(null);
+    const selectedGroupObservation = React.useRef<SelectedGroupObservation | null>(null);
     const [refreshing, setRefreshing] = React.useState<LoadBasis | null>(null);
     const [mutating, setMutating] = React.useState(false);
     const servicePluginId = params.service?.pluginId ?? '';
@@ -159,38 +168,62 @@ export function useQualifiedConnectedAccountGroups(params: Readonly<{
     );
 
     React.useEffect(() => {
-        if (!client || !basis || !actionScope || !profileCurrent || !execution.ready || !params.selectedGroupId) return;
-        let interested = true;
-        void client.get({ service: basis.service, groupId: params.selectedGroupId }).then(group => {
-            if (!interested || currentBasisRef.current !== basis) return;
-            const state = storage.getState();
-            if (!areServerAccountScopesEqual(state.profileScope, actionScope)) return;
-            state.applyProfileForScope(actionScope, upsertProfileConnectedAccountGroup(state.profile, group));
-            setFailure(null);
-        }).catch(error => {
-            if (interested && currentBasisRef.current === basis) {
-                setFailure({ basis, error: resolveConnectedServiceSettingsErrorMessage(error) });
-            }
-        });
-        return () => { interested = false; };
+        const groupId = params.selectedGroupId;
+        if (!client || !basis || !actionScope || !profileCurrent || !execution.ready || !groupId) return;
+        const ref = { service: basis.service, groupId };
+        let latestRead: ReturnType<typeof client.get> | undefined;
+        const observation: SelectedGroupObservation = {
+            ref,
+            async refresh() {
+                const readProfileGroup = () => storage.getState().profile.connectedAccountGroupsV4
+                    .find(group => sameQualifiedConnectedAccountGroupRef(group.ref, ref));
+                const profileGroupAtStart = readProfileGroup();
+                const read = client.get(ref);
+                latestRead = read;
+                const isCurrent = () => selectedGroupObservation.current === observation
+                    && latestRead === read && currentBasisRef.current === basis
+                    && areServerAccountScopesEqual(storage.getState().profileScope, actionScope);
+                try {
+                    const group = await read;
+                    if (!isCurrent()) return;
+                    // A profile push that arrived during the exact read has already updated this projection.
+                    if (readProfileGroup() === profileGroupAtStart) {
+                        const state = storage.getState();
+                        state.applyProfileForScope(actionScope, upsertProfileConnectedAccountGroup(state.profile, group));
+                    }
+                    setObservationFailure(null);
+                } catch (error) {
+                    if (isCurrent()) {
+                        setObservationFailure({ basis, groupId, error: resolveConnectedServiceSettingsErrorMessage(error) });
+                    }
+                }
+            },
+        };
+        selectedGroupObservation.current = observation;
+        void observation.refresh();
+        return () => { selectedGroupObservation.current = null; };
     }, [actionScope, basis, client, execution.ready, params.selectedGroupId, profileCurrent]);
 
-    const mutate = React.useCallback(async (
+    const refreshObservedGroup = React.useCallback(async () => {
+        await selectedGroupObservation.current?.refresh();
+    }, []);
+
+    const mutate = React.useCallback(async <Receipt>(
         operation: (
             client: ReturnType<typeof createQualifiedConnectedAccountGroupsClient>,
-        ) => Promise<QualifiedConnectedAccountUiGroup>,
+        ) => Promise<Receipt>,
         throwOnError = false,
-    ): Promise<QualifiedConnectedAccountUiGroup | null> => {
+    ): Promise<Receipt | null> => {
         if (!client) return null;
         const operationBasis = basis;
         setMutating(true);
         try {
-            const group = await operation(client);
+            const receipt = await operation(client);
             if (currentBasisRef.current !== operationBasis) return null;
             // The caller threads this receipt into its next CAS; displayed groups
             // remain owned by the Account profile push, not a second local list.
             setFailure(null);
-            return group;
+            return receipt;
         } catch (error) {
             if (currentBasisRef.current !== operationBasis) return null;
             if (isActionApprovalDeclinedErrorCode(readConnectedServiceSettingsErrorCode(error))) return null;
@@ -205,15 +238,19 @@ export function useQualifiedConnectedAccountGroups(params: Readonly<{
         }
     }, [basis, client, refresh]);
 
+    const observationError = observationFailure?.basis === basis && observationFailure.groupId === params.selectedGroupId
+        ? observationFailure.error : null;
     return {
         status: !basis ? negotiation === 'indeterminate' ? 'loading' : 'unsupported'
-            : failure?.basis === basis ? 'error' : !profileCurrent || refreshing === basis ? 'loading' : 'loaded',
+            : failure?.basis === basis || observationError ? 'error' : !profileCurrent || refreshing === basis ? 'loading' : 'loaded',
         source: basis?.source ?? null,
         groups,
         error: failure?.basis === basis ? failure.error : null,
+        observationError,
         mutating,
         execution,
         refresh,
+        refreshObservedGroup,
         create: React.useCallback(
             (input) => mutate((activeClient) => activeClient.create(input)),
             [mutate],
@@ -271,7 +308,15 @@ export function useQualifiedConnectedAccountGroups(params: Readonly<{
             [mutate],
         ),
         setActiveAccount: React.useCallback(
-            input => mutate(activeClient => activeClient.setActiveAccount(input), true),
+            async input => {
+                const observation = selectedGroupObservation.current;
+                const receipt = await mutate(activeClient => activeClient.setActiveAccount(input), true);
+                if (receipt?.applied && observation && selectedGroupObservation.current === observation
+                    && sameQualifiedConnectedAccountGroupRef(observation.ref, input.group.ref)) {
+                    void observation.refresh();
+                }
+                return receipt;
+            },
             [mutate],
         ),
     };

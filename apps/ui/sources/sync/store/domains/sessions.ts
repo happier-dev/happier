@@ -63,7 +63,7 @@ import {
 import {
     SESSION_LIST_WARM_CACHE_MAX_ENTRIES,
 } from '../../domains/state/warmCacheAdapters';
-import { projectManager } from '../../runtime/orchestration/projectManager';
+import { projectManager, type ScmRefreshPublication } from '../../runtime/orchestration/projectManager';
 import { syncPerformanceTelemetry } from '../../runtime/syncPerformanceTelemetry';
 import { type PermissionMode } from '@/sync/domains/permissions/permissionTypes';
 import { isModelSelectableForSession, type SessionModelOptionsContext } from '@/sync/domains/models/modelOptions';
@@ -77,7 +77,7 @@ import { normalizeSessionAddress, sessionAddressKey, type SessionAddress } from 
 import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { isSessionContentReadable, readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
 import { readSessionDisplayTitleField } from '@/sync/state/selectors';
-import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
+import { tryBuildWorkspaceCacheKey, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { areServerAccountScopesEqual, createServerAccountScope, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
     mutateSessionModelModeField,
@@ -143,6 +143,7 @@ import {
     SESSION_RESUMING_PRESENTATION_TIMEOUT_MS,
 } from '@/sync/domains/session/attention/runtimePresentation';
 import { reconcileLatestUsageContextSnapshotModel } from "@happier-dev/session-core/reducer";
+import { reconcileSessionViewerRequestCounts } from '@/sync/domains/session/readState/sessionViewer';
 import { reconcileSessionTupleProjection } from '@/sync/domains/session/sessionTupleApplyCurrentness';
 import {
     buildMachineDisplaysByIdFromMachineList,
@@ -209,7 +210,7 @@ export function shouldRetireSessionCarrierForServer(
  * unqualified boundary the write side uses.
  */
 export function isSessionRetiredForServer(
-    deletedSessionIds: Readonly<Record<string, string | true>>,
+    deletedSessionIds: Readonly<SessionsDomain['deletedSessionIds']>,
     sessionId: string,
     serverId: string | null | undefined,
 ): boolean {
@@ -218,7 +219,9 @@ export function isSessionRetiredForServer(
     if (tombstone === true) return true;
     const normalizedServerId = normalizeTrimmedString(serverId);
     if (!normalizedServerId) return true;
-    return areServerProfileIdentifiersEquivalent(tombstone, normalizedServerId);
+    return typeof tombstone === 'string'
+        ? areServerProfileIdentifiersEquivalent(tombstone, normalizedServerId)
+        : tombstone.some(home => areServerProfileIdentifiersEquivalent(home, normalizedServerId));
 }
 
 /**
@@ -381,7 +384,7 @@ export type SessionsDomain = ActiveSessionMachineState & {
      * rather than inferring absence. Fresh data for the retired Home through `applySessions`
      * (for example a share granted again) lifts the retirement.
      */
-    deletedSessionIds: Record<string, string | true>;
+    deletedSessionIds: Record<string, string | readonly string[] | true>;
     sessionListRenderableDelta: import('./sessionListIndexFinalization').SessionListRenderableDelta;
     /** Canonical qualified rows. Presence here does not imply ordinary-list membership. */
     sessionListRowsByServerId: Readonly<Record<string, Readonly<Record<string, SessionListRenderableSession>>>>;
@@ -463,11 +466,9 @@ export type SessionsDomain = ActiveSessionMachineState & {
     upsertSessionReviewCommentDraft: (sessionId: string, draft: ReviewCommentDraft) => void;
     setSessionReviewCommentDraftIncluded: (sessionId: string, commentId: string, included: boolean) => void;
     deleteSessionReviewCommentDraft: (sessionId: string, commentId: string, expectedDraft?: ReviewCommentDraft) => void;
-    clearSessionReviewCommentDrafts: (sessionId: string) => void;
     upsertWorkspaceReviewCommentDraft: (workspaceCacheKey: string, draft: ReviewCommentDraft) => void;
     setWorkspaceReviewCommentDraftIncluded: (workspaceCacheKey: string, commentId: string, included: boolean) => void;
     deleteWorkspaceReviewCommentDraft: (workspaceCacheKey: string, commentId: string, expectedDraft?: ReviewCommentDraft) => void;
-    clearWorkspaceReviewCommentDrafts: (workspaceCacheKey: string) => void;
 
     getProject: (projectId: string) => import('../../runtime/orchestration/projectManager').Project | null;
     getProjectForSession: (sessionId: string, serverId?: string | null) => import('../../runtime/orchestration/projectManager').Project | null;
@@ -482,13 +483,8 @@ export type SessionsDomain = ActiveSessionMachineState & {
     updateSessionProjectScmSnapshot: (sessionId: string, snapshot: ScmWorkingSnapshot | null, serverId?: string | null) => void;
     updateSessionProjectScmSnapshotError: (sessionId: string, error: ProjectScmSnapshotError | null, serverId?: string | null) => void;
     publishSessionProjectScmSnapshots: (
-        publishes: ReadonlyArray<Readonly<{
-            sessionId: string;
-            serverId?: string | null;
-            snapshot: ScmWorkingSnapshot;
-            status: ScmStatus | null;
-            options?: import('../../runtime/orchestration/projectManager').ScmSnapshotPublicationOptions;
-        }>>,
+        publishes: ReadonlyArray<ScmRefreshPublication & Readonly<{ sessionId: string; serverId?: string | null }>>,
+        workspaces?: ReadonlyArray<ScmRefreshPublication & Readonly<{ scope: WorkspaceScopeBase }>>,
     ) => void;
     getSessionProjectScmCommitSelectionPaths: (sessionId: string, serverId?: string | null) => string[];
     markSessionProjectScmCommitSelectionPaths: (sessionId: string, paths: string[], serverId?: string | null) => void;
@@ -768,6 +764,37 @@ function listChangedSessionListQueryMemberships(
     return changed;
 }
 
+type ReviewCommentDraftsChange = (drafts: ReviewCommentDraft[]) => ReviewCommentDraft[];
+
+const upsertReviewCommentDraft = (draft: ReviewCommentDraft): ReviewCommentDraftsChange => (drafts) => {
+    const previous = drafts.find((candidate) => candidate.id === draft.id);
+    if (previous && areSessionValuesDeepEqual(previous, draft)) return drafts;
+    return previous ? drafts.map((candidate) => (candidate.id === draft.id ? draft : candidate)) : [...drafts, draft];
+};
+
+const includeReviewCommentDraft = (commentId: string, included: boolean): ReviewCommentDraftsChange => (drafts) => {
+    const changes = (draft: ReviewCommentDraft) => draft.id === commentId && (draft.includeInPrompt !== false) !== included;
+    return drafts.some(changes) ? drafts.map((draft) => (changes(draft) ? { ...draft, includeInPrompt: included } : draft)) : drafts;
+};
+
+const removeReviewCommentDraft = (commentId: string, expectedDraft?: ReviewCommentDraft): ReviewCommentDraftsChange => (drafts) => {
+    const next = drafts.filter((draft) => draft.id !== commentId
+        || (expectedDraft !== undefined && !areSessionValuesDeepEqual(draft, expectedDraft)));
+    return next.length === drafts.length ? drafts : next;
+};
+
+function applyReviewCommentDraftsChange(
+    stored: Record<string, ReviewCommentDraft[]>,
+    key: string,
+    change: ReviewCommentDraftsChange,
+): Record<string, ReviewCommentDraft[]> {
+    const existing = stored[key] ?? [];
+    const next = change(existing);
+    if (next === existing || (next.length === 0 && !(key in stored))) return stored;
+    const { [key]: _replaced, ...others } = stored;
+    return next.length > 0 ? { ...stored, [key]: next } : others;
+}
+
 export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDependencies>({
     set,
     get,
@@ -843,8 +870,30 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
         reviewCommentsDraftsBySessionId = loadSessionReviewCommentsDrafts(scope);
         reviewCommentsDraftsByWorkspaceCacheKey = loadWorkspaceReviewCommentsDrafts(scope);
     };
+    // Open tabs of one Account share the stored review drafts, so a change starts from what is stored
+    // now. This tab's own copy may miss what another tab saved, and writing it back would erase that.
+    const changeSessionReviewCommentDrafts = (sessionId: string, change: ReviewCommentDraftsChange) => set((state) => {
+        const stored = loadSessionReviewCommentsDrafts(sessionLocalStateScope);
+        const changed = applyReviewCommentDraftsChange(stored, sessionId, change);
+        if (changed !== stored) saveSessionReviewCommentsDrafts(changed, sessionLocalStateScope);
+        const drafts = retainDeep(state.reviewCommentsDraftsBySessionId, changed);
+        if (drafts === state.reviewCommentsDraftsBySessionId) return state;
+        reviewCommentsDraftsBySessionId = drafts;
+        return { ...state, reviewCommentsDraftsBySessionId: drafts };
+    });
+    const changeWorkspaceReviewCommentDrafts = (workspaceCacheKey: string, change: ReviewCommentDraftsChange) => set((state) => {
+        const key = String(workspaceCacheKey ?? '').trim();
+        if (!key) return state;
+        const stored = loadWorkspaceReviewCommentsDrafts(sessionLocalStateScope);
+        const changed = applyReviewCommentDraftsChange(stored, key, change);
+        if (changed !== stored) saveWorkspaceReviewCommentsDrafts(changed, sessionLocalStateScope);
+        const drafts = retainDeep(state.reviewCommentsDraftsByWorkspaceCacheKey, changed);
+        if (drafts === state.reviewCommentsDraftsByWorkspaceCacheKey) return state;
+        reviewCommentsDraftsByWorkspaceCacheKey = drafts;
+        return { ...state, reviewCommentsDraftsByWorkspaceCacheKey: drafts };
+    });
     const resolveWorkspaceTargetForSessionInStore = (sessionId: string) =>
-        resolveWorkspaceTargetForSessionFromState(get(), sessionId);
+        resolveWorkspaceTargetForSessionFromState(get(), sessionId, { includeOffline: true });
     const resolveSessionScmScope = (sessionId: string, serverId?: string | null): WorkspaceScopeBase | null =>
         resolveSessionScmScopeFromState(get(), sessionId, serverId);
     const ensureProjectManagerSession = (sessionId: string): void => {
@@ -939,7 +988,8 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
         const ordinaryMembershipChanges = Object.entries(state.ordinarySessionListMembershipByServerId)
             .flatMap(([key, ids]) => areServerProfileIdentifiersEquivalent(key, serverId)
                 ? [{ serverId: key, addedSessionIds: [], removedSessionIds: ids ?? [] }] : []);
-        const removedSessionIds = [...new Set(ordinaryMembershipChanges.flatMap(change => change.removedSessionIds))];
+        const removedSessionIds = [...new Set(Object.entries(state.sessionListRowsByServerId)
+            .flatMap(([key, rows]) => nextRowsByServerId[key] ? [] : Object.keys(rows)))];
         const nextStateBase = {
             ...state,
             sessionListRowsByServerId: nextRowsByServerId,
@@ -954,14 +1004,15 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
             state,
             nextStateBase,
             nextIndexByServerId !== state.sessionListIndexByServerId,
-            serverId === activeServerId && removedSessionIds.length > 0,
+            serverId === activeServerId && ordinaryMembershipChanges.some(change => change.removedSessionIds.length > 0),
             false,
             { warmCacheEventName: 'sync.store.sessions.renderables.clear.warmCache' },
             {
                 saveImmediately: saveWarmSessionCacheImmediately,
                 scheduleDeferredSave: scheduleWarmSessionCacheSave,
             },
-            removedSessionIds.length > 0 ? { changedSessionIds: [], removedSessionIds, ordinaryMembershipChanges } : undefined,
+            removedSessionIds.length > 0 || ordinaryMembershipChanges.length > 0
+                ? { changedSessionIds: [], removedSessionIds, ordinaryMembershipChanges } : undefined,
         );
     });
 
@@ -1249,7 +1300,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
             let mergedOrdinaryMembershipByServerId = state.ordinarySessionListMembershipByServerId;
             const ordinaryMembershipChanges: OrdinarySessionMembershipChange[] = [];
             let ordinaryMembershipDeltaComplete = true;
-            let deletedSessionIds: Record<string, string | true> = state.deletedSessionIds;
+            let deletedSessionIds = state.deletedSessionIds;
             let mergedArchivedMembershipByServerId = state.archivedSessionListMembershipByServerId;
             const inactiveOwnerServerIdsNeedingIndexRebuild = new Set<string>();
             let mergedRenderables: Record<string, SessionListRenderableSession> = activeRows;
@@ -1312,7 +1363,14 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                 // Fresh data for the retired Home (for example a share granted again) lifts its retirement.
                 if (isSessionRetiredForServer(deletedSessionIds, incomingSession.id, ownerServerId)) {
                     if (deletedSessionIds === state.deletedSessionIds) deletedSessionIds = { ...deletedSessionIds };
-                    delete deletedSessionIds[incomingSession.id];
+                    const retirement = deletedSessionIds[incomingSession.id];
+                    const otherHomes = ownerServerId && typeof retirement !== 'string' && retirement !== true
+                        ? retirement.filter(home => !areServerProfileIdentifiersEquivalent(home, ownerServerId)) : [];
+                    if (otherHomes.length > 0) {
+                        deletedSessionIds[incomingSession.id] = otherHomes.length === 1 ? otherHomes[0] : otherHomes;
+                    } else {
+                        delete deletedSessionIds[incomingSession.id];
+                    }
                 }
                 const ownerRowsKey = resolveSessionListHomeKey(mergedRowsByServerId, ownerServerId);
                 const ownerRows = ownerRowsKey ? mergedRowsByServerId[ownerRowsKey] : {};
@@ -1324,7 +1382,10 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                     && orderedSession.meaningfulActivityAt == null
                     ? { ...previousRenderable, meaningfulActivityAt: undefined }
                     : previousRenderable;
-                const session = reconcileSessionLifecycleProjection(previousLifecycle, orderedSession);
+                const lifecycleSession = reconcileSessionLifecycleProjection(previousLifecycle, orderedSession);
+                const viewer = reconcileSessionViewerRequestCounts(previousRenderable?.viewer,
+                    reconcileSessionViewerRequestCounts(previousSession?.viewer, lifecycleSession.viewer));
+                const session = viewer === lifecycleSession.viewer ? lifecycleSession : { ...lifecycleSession, viewer };
                 // Use centralized resolver for consistent state management
                 const presence = session.presence;
 
@@ -1597,21 +1658,20 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                     () => ({ renderables: Object.keys(mergedRenderables).length }),
                     () => {
                         didReachablePeerReevaluation = true;
-                        const previousReachableRenderables = activeRows;
                         const nextReachableRenderables = applyReachableTargetsToSessionListRenderables({
                             sessions: mergedRenderables,
                             sessionRecords: mergedSessions,
+                            changedSessionIds: new Set([...hydratedSessionIds, ...changedRenderableSessionIds]),
                             machineRecords: state.machines,
                             getProjectForSession: state.getProjectForSession,
                         });
 
-                        for (const sessionId of new Set([
-                            ...Object.keys(previousReachableRenderables),
-                            ...Object.keys(nextReachableRenderables),
-                        ])) {
-                            const previousRenderable = previousReachableRenderables[sessionId];
+                        if (nextReachableRenderables === mergedRenderables) return;
+
+                        for (const sessionId in nextReachableRenderables) {
                             const nextRenderable = nextReachableRenderables[sessionId];
-                            if (!nextRenderable) continue;
+                            if (!nextRenderable || nextRenderable === mergedRenderables[sessionId]) continue;
+                            const previousRenderable = activeRows[sessionId];
                             const renderableChangeImpact = resolveSessionListRenderableChangeImpact(previousRenderable, nextRenderable, {
                                 sessionListIndexSettings,
                             });
@@ -1646,14 +1706,8 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                             ) {
                                 needsProjectManagerUpdate = true;
                             }
-
-                            if (needsSessionListIndexRebuild && needsProjectManagerUpdate) {
-                                break;
-                            }
                         }
-                        if (nextReachableRenderables !== mergedRenderables) {
-                            mergedRenderables = nextReachableRenderables;
-                        }
+                        mergedRenderables = nextReachableRenderables;
                     },
                 );
             }
@@ -2054,39 +2108,64 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                         : candidateArchivedMembership;
                 }
 
-                const previousOrdinaryMembershipSet = new Set(previousOrdinaryMembership);
-                const nextOrdinaryMembershipSet = new Set(nextOrdinaryMembership);
-                const addedOrdinarySessionIds = nextOrdinaryMembership.filter(
-                    (sessionId) => !previousOrdinaryMembershipSet.has(sessionId),
-                );
-                const removedOrdinarySessionIds = previousOrdinaryMembership.filter(
-                    (sessionId) => !nextOrdinaryMembershipSet.has(sessionId),
-                );
-                const publishedChangedSessionIds = [...new Set([
-                    ...changedSessionIds,
-                    ...addedOrdinarySessionIds,
-                ])];
+                const membershipUnchanged = nextOrdinaryMembership === previousOrdinaryMembership;
+                let previousOrdinaryMembershipSet: Set<string> | null = null;
+                let nextOrdinaryMembershipSet: Set<string> | null = null;
+                let addedOrdinarySessionIds: string[];
+                let removedOrdinarySessionIds: string[];
+                let publishedChangedSessionIds: string[];
+                if (membershipUnchanged) {
+                    addedOrdinarySessionIds = [];
+                    removedOrdinarySessionIds = [];
+                    publishedChangedSessionIds = changedSessionIds.length > 1
+                        ? [...new Set(changedSessionIds)]
+                        : changedSessionIds;
+                } else {
+                    previousOrdinaryMembershipSet = new Set(previousOrdinaryMembership);
+                    nextOrdinaryMembershipSet = new Set(nextOrdinaryMembership);
+                    addedOrdinarySessionIds = nextOrdinaryMembership.filter(
+                        (sessionId) => !previousOrdinaryMembershipSet!.has(sessionId),
+                    );
+                    removedOrdinarySessionIds = previousOrdinaryMembership.filter(
+                        (sessionId) => !nextOrdinaryMembershipSet!.has(sessionId),
+                    );
+                    publishedChangedSessionIds = [...new Set([
+                        ...changedSessionIds,
+                        ...addedOrdinarySessionIds,
+                    ])];
+                }
                 const settings = resolveSessionListIndexRebuildSettings(state.settings);
                 let listViewFieldChangeCount = addedOrdinarySessionIds.length + removedOrdinarySessionIds.length;
                 let didAnyImmediateWarmCacheRelevantRenderableChange = addedOrdinarySessionIds.length > 0
                     || removedOrdinarySessionIds.length > 0;
                 let didAnyDeferredWarmCacheRelevantRenderableChange = false;
-                let needsOrdinaryIndexRebuild = nextOrdinaryMembership !== previousOrdinaryMembership
+                let needsOrdinaryIndexRebuild = !membershipUnchanged
                     || (previousIndex != null && previousIndexKey !== serverId);
-                for (const { previous, next } of changedRows) {
-                    if (!previousOrdinaryMembershipSet.has(next.id) && !nextOrdinaryMembershipSet.has(next.id)) continue;
-                    const impact = resolveSessionListRenderableChangeImpact(previous, next, {
-                        sessionListIndexSettings: settings,
-                    });
-                    if (impact.needsSessionListIndexRebuild) {
-                        needsOrdinaryIndexRebuild = true;
-                        listViewFieldChangeCount += 1;
-                    }
-                    if (impact.didWarmCacheRelevantRenderableChange) {
-                        if (!impact.needsSessionListIndexRebuild && impact.isWarmCacheProgressOnlyChange) {
-                            didAnyDeferredWarmCacheRelevantRenderableChange = true;
-                        } else {
-                            didAnyImmediateWarmCacheRelevantRenderableChange = true;
+                if (changedRows.length > 0) {
+                    const unchangedMembershipSet = membershipUnchanged && changedRows.length > 2
+                        ? new Set(nextOrdinaryMembership)
+                        : null;
+                    for (const { previous, next } of changedRows) {
+                        if (membershipUnchanged) {
+                            if (unchangedMembershipSet
+                                ? !unchangedMembershipSet.has(next.id)
+                                : !nextOrdinaryMembership.includes(next.id)) continue;
+                        } else if (!previousOrdinaryMembershipSet!.has(next.id) && !nextOrdinaryMembershipSet!.has(next.id)) {
+                            continue;
+                        }
+                        const impact = resolveSessionListRenderableChangeImpact(previous, next, {
+                            sessionListIndexSettings: settings,
+                        });
+                        if (impact.needsSessionListIndexRebuild) {
+                            needsOrdinaryIndexRebuild = true;
+                            listViewFieldChangeCount += 1;
+                        }
+                        if (impact.didWarmCacheRelevantRenderableChange) {
+                            if (!impact.needsSessionListIndexRebuild && impact.isWarmCacheProgressOnlyChange) {
+                                didAnyDeferredWarmCacheRelevantRenderableChange = true;
+                            } else {
+                                didAnyImmediateWarmCacheRelevantRenderableChange = true;
+                            }
                         }
                     }
                 }
@@ -2108,7 +2187,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                 const didMembershipChange = nextOrdinaryMembership !== previousOrdinaryMembership
                     || nextArchivedMembership !== previousArchivedMembership;
                 if (nextRows === previousRows && !didMembershipChange && !needsOrdinaryIndexRebuild && !hasScopeAliases) {
-                    syncPerformanceTelemetry.count(eventName, {
+                    syncPerformanceTelemetry.countLazy(eventName, () => ({
                         incoming: sessions.length,
                         previous: Object.keys(previousRows).length,
                         changed: 0,
@@ -2121,7 +2200,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                         staleMetadataPreserved: staleMetadataPreservedCount,
                         stalePendingFlagsPreserved: stalePendingFlagsPreservedCount,
                         warmCacheRelevant: 0,
-                    });
+                    }));
                     return state;
                 }
 
@@ -2156,8 +2235,21 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                         buildOrdinaryIndex,
                     )
                     : previousIndex;
+                // Live updates carry no read state and rebuild the row from the full Session, so an
+                // accepted row hands its viewer facts to the full Session unless that one saw more.
+                let nextSessions = state.sessions;
+                for (const { next } of changedRows) {
+                    const session = state.sessions[next.id];
+                    if (!session || !next.viewer || next.seq < session.seq
+                        || !areServerProfileIdentifiersEquivalent(session.serverId, serverId)) continue;
+                    const viewer = retainDeep(session.viewer, reconcileSessionViewerRequestCounts(session.viewer, next.viewer));
+                    if (viewer === session.viewer) continue;
+                    if (nextSessions === state.sessions) nextSessions = { ...state.sessions };
+                    nextSessions[next.id] = { ...session, viewer };
+                }
                 const nextStateBase = {
                     ...state,
+                    sessions: nextSessions,
                     sessionListRowsByServerId: nextRowsByServerId,
                     ordinarySessionListMembershipByServerId: publishSessionListHomeValue(
                         state.ordinarySessionListMembershipByServerId, serverId,
@@ -2172,7 +2264,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                     sessionListIndexByServerId: publishSessionListHomeValue(state.sessionListIndexByServerId, serverId, nextIndex),
                 };
 
-                syncPerformanceTelemetry.count(eventName, {
+                syncPerformanceTelemetry.countLazy(eventName, () => ({
                     incoming: sessions.length,
                     previous: Object.keys(previousRows).length,
                     changed: changedSessionIds.length,
@@ -2185,7 +2277,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                     staleMetadataPreserved: staleMetadataPreservedCount,
                     stalePendingFlagsPreserved: stalePendingFlagsPreservedCount,
                     warmCacheRelevant: (didAnyImmediateWarmCacheRelevantRenderableChange || didAnyDeferredWarmCacheRelevantRenderableChange) ? 1 : 0,
-                });
+                }));
 
                 const isActiveServer = Boolean(activeServerId) && serverId === activeServerId;
                 const shouldPublishDelta = publishedChangedSessionIds.length > 0
@@ -2669,105 +2761,18 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                 }
             };
         }),
-        upsertSessionReviewCommentDraft: (sessionId: string, draft: ReviewCommentDraft) => set((state) => {
-            const existing = state.reviewCommentsDraftsBySessionId[sessionId] ?? [];
-            const previous = existing.find((d) => d.id === draft.id);
-            if (previous && areSessionValuesDeepEqual(previous, draft)) return state;
-            const nextDraft = retainDeep(previous, draft);
-            const next = previous
-                ? existing.map((d) => (d.id === draft.id ? nextDraft : d))
-                : [...existing, draft];
-
-            const merged = { ...state.reviewCommentsDraftsBySessionId, [sessionId]: next };
-            reviewCommentsDraftsBySessionId = merged;
-            saveSessionReviewCommentsDrafts(merged, sessionLocalStateScope);
-            return { ...state, reviewCommentsDraftsBySessionId: merged };
-        }),
-        setSessionReviewCommentDraftIncluded: (sessionId: string, commentId: string, included: boolean) => set((state) => {
-            const existing = state.reviewCommentsDraftsBySessionId[sessionId] ?? [];
-            if (!existing.some((draft) => draft.id === commentId && (draft.includeInPrompt !== false) !== included)) return state;
-            const next = existing.map((draft) => (
-                draft.id === commentId && (draft.includeInPrompt !== false) !== included
-                    ? { ...draft, includeInPrompt: included } : draft
-            ));
-            const merged = { ...state.reviewCommentsDraftsBySessionId, [sessionId]: next };
-            reviewCommentsDraftsBySessionId = merged;
-            saveSessionReviewCommentsDrafts(merged, sessionLocalStateScope);
-            return { ...state, reviewCommentsDraftsBySessionId: merged };
-        }),
-        deleteSessionReviewCommentDraft: (sessionId: string, commentId: string, expectedDraft?: ReviewCommentDraft) => set((state) => {
-            const existing = state.reviewCommentsDraftsBySessionId[sessionId] ?? [];
-            const next = existing.filter((draft) => draft.id !== commentId
-                || (expectedDraft !== undefined && !areSessionValuesDeepEqual(draft, expectedDraft)));
-            if (next.length === existing.length) return state;
-            const merged = { ...state.reviewCommentsDraftsBySessionId };
-            if (next.length > 0) merged[sessionId] = next;
-            else delete merged[sessionId];
-            reviewCommentsDraftsBySessionId = merged;
-            saveSessionReviewCommentsDrafts(merged, sessionLocalStateScope);
-            return { ...state, reviewCommentsDraftsBySessionId: merged };
-        }),
-        clearSessionReviewCommentDrafts: (sessionId: string) => set((state) => {
-            if (!(sessionId in state.reviewCommentsDraftsBySessionId)) return state;
-            const merged = { ...state.reviewCommentsDraftsBySessionId };
-            delete merged[sessionId];
-            reviewCommentsDraftsBySessionId = merged;
-            saveSessionReviewCommentsDrafts(merged, sessionLocalStateScope);
-            return { ...state, reviewCommentsDraftsBySessionId: merged };
-        }),
-        upsertWorkspaceReviewCommentDraft: (workspaceCacheKey: string, draft: ReviewCommentDraft) => set((state) => {
-            const key = String(workspaceCacheKey ?? '').trim();
-            if (!key) return state;
-            const existing = state.reviewCommentsDraftsByWorkspaceCacheKey[key] ?? [];
-            const previous = existing.find((d) => d.id === draft.id);
-            if (previous && areSessionValuesDeepEqual(previous, draft)) return state;
-            const nextDraft = retainDeep(previous, draft);
-            const next = previous
-                ? existing.map((d) => (d.id === draft.id ? nextDraft : d))
-                : [...existing, draft];
-            const merged = { ...state.reviewCommentsDraftsByWorkspaceCacheKey, [key]: next };
-            reviewCommentsDraftsByWorkspaceCacheKey = merged;
-            saveWorkspaceReviewCommentsDrafts(merged, sessionLocalStateScope);
-            return { ...state, reviewCommentsDraftsByWorkspaceCacheKey: merged };
-        }),
-        setWorkspaceReviewCommentDraftIncluded: (workspaceCacheKey: string, commentId: string, included: boolean) => set((state) => {
-            const key = String(workspaceCacheKey ?? '').trim();
-            if (!key) return state;
-            const existing = state.reviewCommentsDraftsByWorkspaceCacheKey[key] ?? [];
-            if (!existing.some((draft) => draft.id === commentId && (draft.includeInPrompt !== false) !== included)) return state;
-            const next = existing.map((draft) => (
-                draft.id === commentId && (draft.includeInPrompt !== false) !== included
-                    ? { ...draft, includeInPrompt: included } : draft
-            ));
-            const merged = { ...state.reviewCommentsDraftsByWorkspaceCacheKey, [key]: next };
-            reviewCommentsDraftsByWorkspaceCacheKey = merged;
-            saveWorkspaceReviewCommentsDrafts(merged, sessionLocalStateScope);
-            return { ...state, reviewCommentsDraftsByWorkspaceCacheKey: merged };
-        }),
-        deleteWorkspaceReviewCommentDraft: (workspaceCacheKey: string, commentId: string, expectedDraft?: ReviewCommentDraft) => set((state) => {
-            const key = String(workspaceCacheKey ?? '').trim();
-            if (!key) return state;
-            const existing = state.reviewCommentsDraftsByWorkspaceCacheKey[key] ?? [];
-            const next = existing.filter((draft) => draft.id !== commentId
-                || (expectedDraft !== undefined && !areSessionValuesDeepEqual(draft, expectedDraft)));
-            if (next.length === existing.length) return state;
-            const merged = { ...state.reviewCommentsDraftsByWorkspaceCacheKey };
-            if (next.length > 0) merged[key] = next;
-            else delete merged[key];
-            reviewCommentsDraftsByWorkspaceCacheKey = merged;
-            saveWorkspaceReviewCommentsDrafts(merged, sessionLocalStateScope);
-            return { ...state, reviewCommentsDraftsByWorkspaceCacheKey: merged };
-        }),
-        clearWorkspaceReviewCommentDrafts: (workspaceCacheKey: string) => set((state) => {
-            const key = String(workspaceCacheKey ?? '').trim();
-            if (!key) return state;
-            if (!(key in state.reviewCommentsDraftsByWorkspaceCacheKey)) return state;
-            const merged = { ...state.reviewCommentsDraftsByWorkspaceCacheKey };
-            delete merged[key];
-            reviewCommentsDraftsByWorkspaceCacheKey = merged;
-            saveWorkspaceReviewCommentsDrafts(merged, sessionLocalStateScope);
-            return { ...state, reviewCommentsDraftsByWorkspaceCacheKey: merged };
-        }),
+        upsertSessionReviewCommentDraft: (sessionId: string, draft: ReviewCommentDraft) =>
+            changeSessionReviewCommentDrafts(sessionId, upsertReviewCommentDraft(draft)),
+        setSessionReviewCommentDraftIncluded: (sessionId: string, commentId: string, included: boolean) =>
+            changeSessionReviewCommentDrafts(sessionId, includeReviewCommentDraft(commentId, included)),
+        deleteSessionReviewCommentDraft: (sessionId: string, commentId: string, expectedDraft?: ReviewCommentDraft) =>
+            changeSessionReviewCommentDrafts(sessionId, removeReviewCommentDraft(commentId, expectedDraft)),
+        upsertWorkspaceReviewCommentDraft: (workspaceCacheKey: string, draft: ReviewCommentDraft) =>
+            changeWorkspaceReviewCommentDrafts(workspaceCacheKey, upsertReviewCommentDraft(draft)),
+        setWorkspaceReviewCommentDraftIncluded: (workspaceCacheKey: string, commentId: string, included: boolean) =>
+            changeWorkspaceReviewCommentDrafts(workspaceCacheKey, includeReviewCommentDraft(commentId, included)),
+        deleteWorkspaceReviewCommentDraft: (workspaceCacheKey: string, commentId: string, expectedDraft?: ReviewCommentDraft) =>
+            changeWorkspaceReviewCommentDrafts(workspaceCacheKey, removeReviewCommentDraft(commentId, expectedDraft)),
 
         markSessionOptimisticThinking: (sessionId: string) => set((state) => {
             const session = state.sessions[sessionId];
@@ -3068,37 +3073,42 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
             ensureProjectManagerSession(sessionId);
             projectManager.updateSessionProjectScmSnapshotError(sessionId, error);
         },
-        publishSessionProjectScmSnapshots: (publishes) => {
-            // ProjectManager publishes SCM facts; only the legacy per-Session status mirror writes Zustand.
-            if (publishes.length === 0) return;
+        publishSessionProjectScmSnapshots: (publishes, workspaces = []) => {
+            const targets = new Map<string, {
+                scope: WorkspaceScopeBase;
+                publication: ScmRefreshPublication;
+                fromSession: boolean;
+                legacyIds: string[];
+            }>();
+            for (const workspace of workspaces) {
+                const key = tryBuildWorkspaceCacheKey(workspace.scope);
+                if (key) targets.set(key, { scope: workspace.scope, publication: workspace, fromSession: false, legacyIds: [] });
+            }
             const statusUpdates: Record<string, ScmStatus | null> = {};
-            for (const { sessionId, serverId, snapshot, status, options } of publishes) {
-                const scope = resolveSessionScmScope(sessionId, serverId);
-                if (serverId != null || scope) {
-                    if (!scope) continue;
-                    projectManager.updateWorkspaceScmSnapshot(scope, snapshot, options);
-                    projectManager.updateWorkspaceScmSnapshotError(scope, null);
-                    projectManager.updateWorkspaceScmStatus(scope, status);
-                    // A summary delivery has no rows: it cannot prove a selected path is gone.
-                    if (!snapshot.detail) {
-                        const activePaths = new Set(snapshot.entries.map((entry) => entry.path));
-                        projectManager.pruneWorkspaceScmCommitSelectionPaths(scope, activePaths);
-                        projectManager.pruneWorkspaceScmCommitSelectionPatches(scope, activePaths);
-                    }
-                    if (serverId == null) statusUpdates[sessionId] = status;
+            for (const publication of publishes) {
+                const { sessionId, serverId } = publication;
+                let scope = resolveSessionScmScope(sessionId, serverId);
+                if (!scope && serverId == null) {
+                    ensureProjectManagerSession(sessionId);
+                    scope = projectManager.getProjectForSession(sessionId)?.key ?? null;
+                }
+                const key = scope && tryBuildWorkspaceCacheKey(scope);
+                if (!scope || !key) {
+                    if (serverId == null && publication.snapshot !== undefined) statusUpdates[sessionId] = publication.status;
                     continue;
                 }
-                ensureProjectManagerSession(sessionId);
-                projectManager.updateSessionProjectScmSnapshot(sessionId, snapshot, options);
-                projectManager.updateSessionProjectScmSnapshotError(sessionId, null);
-                projectManager.updateSessionProjectScmStatus(sessionId, status);
-                if (!snapshot.detail) {
-                    const activePaths = new Set(snapshot.entries.map((entry) => entry.path));
-                    projectManager.pruneSessionProjectScmCommitSelectionPaths(sessionId, activePaths);
-                    projectManager.pruneSessionProjectScmCommitSelectionPatches(sessionId, activePaths);
-                }
-                statusUpdates[sessionId] = status;
+                const legacyIds = targets.get(key)?.legacyIds ?? [];
+                if (serverId == null) legacyIds.push(sessionId);
+                targets.set(key, { scope, publication, fromSession: true, legacyIds });
             }
+            for (const { scope, publication, fromSession, legacyIds } of targets.values()) {
+                const published = projectManager.publishWorkspaceScmRefresh(scope, publication, fromSession);
+                if (published && publication.snapshot !== undefined) {
+                    for (const id of legacyIds) statusUpdates[id] = publication.status;
+                }
+            }
+            // ProjectManager publishes SCM facts; only the legacy per-Session status mirror writes Zustand.
+            if (Object.keys(statusUpdates).length === 0) return;
             set((state) => {
                 let nextStatus = state.sessionScmStatus;
                 for (const [sessionId, status] of Object.entries(statusUpdates)) {
@@ -3310,6 +3320,16 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
             // Fence every list read already in flight for this exact Home (or every
             // Home, when no Home was addressed) before its response can reinsert the row.
             recordSessionRetirement(sessionId, targetServerId);
+            const previousRetirement = state.deletedSessionIds[sessionId];
+            let retirement = previousRetirement;
+            if (!targetServerId) {
+                retirement = true;
+            } else if (!previousRetirement) {
+                retirement = targetServerId;
+            } else if (previousRetirement !== true && !isSessionRetiredForServer(state.deletedSessionIds, sessionId, targetServerId)) {
+                retirement = typeof previousRetirement === 'string'
+                    ? [previousRetirement, targetServerId] : [...previousRetirement, targetServerId];
+            }
             const retireActiveCarrier = shouldRetireSessionCarrierForServer(
                 state.sessions[sessionId]?.serverId,
                 targetServerId,
@@ -3448,20 +3468,9 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                 ordinarySessionListMembershipByServerId: remainingOrdinaryMembershipByServerId,
                 archivedSessionListMembershipByServerId: remainingArchivedMembershipByServerId,
                 sessionListIndexByServerId: remainingIndexByServerId,
-                // The only durable record that this id is gone rather than merely uncached.
-                // Another Home's deletion cannot tombstone this bare id: its hydrated
-                // carrier remains authoritative even when that carrier's list row is evicted.
-                // The value is the Home this retirement addressed, so a same-id carrier on
-                // another Home is not read as deleted; `true` means no Home was addressed
-                // and every Home's row went, which is what the loops above just did.
-                ...(retireActiveCarrier
-                    ? {
-                        deletedSessionIds: {
-                            ...state.deletedSessionIds,
-                            [sessionId]: targetServerId ?? (true as const),
-                        },
-                    }
-                    : {}),
+                deletedSessionIds: retirement !== previousRetirement
+                    ? { ...state.deletedSessionIds, [sessionId]: retirement }
+                    : state.deletedSessionIds,
                 sessionMessages: remainingSessionMessages,
                 ...(remainingSessionPending !== state.sessionPending ? { sessionPending: remainingSessionPending } : {}),
                 sessionUserMessageHistory: retireActiveCarrier

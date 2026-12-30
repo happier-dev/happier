@@ -1,6 +1,7 @@
 import type { SessionTurnLifecycleMutationPort } from '@happier-dev/agent-session-host/sessionTurnLifecycle';
 import { PluginError } from '@happier-dev/plugin-sdk';
 
+import type { SessionLifecyclePoolTransport } from '@/app/automations/automationSessionLifecycleAdmission';
 import { readExactCurrentPublisherSessionInTx, type HomeSessionPublisherAuthority } from '@/app/session/pending/hasExactCurrentPublisherAuthorityInTx';
 import { applySessionTurnMutation } from '@/app/session/sessionWriteService';
 import { publishSessionTurnMutationAfterCommit } from '@/app/session/turns/publishSessionTurnMutationUpdate';
@@ -14,6 +15,7 @@ import type { HomeCloudRequester } from './homeCloudRequester';
 export function createHomeCloudTurnPort(
     homePublisher: HomeSessionPublisherAuthority,
     readAdmittedRequester: () => HomeCloudRequester | undefined,
+    poolTransport?: SessionLifecyclePoolTransport,
 ) {
     const { sessionId, accountId } = homePublisher;
     return {
@@ -21,7 +23,17 @@ export function createHomeCloudTurnPort(
         async enqueueSessionTurnMutation(mutation) {
             const applyStartedAtMs = Date.now();
             const homeTurnRequester = mutation.action === 'begin' ? readAdmittedRequester() : undefined;
-            const result = await applySessionTurnMutation({ homePublisher, mutation, homeTurnRequester });
+            const workflow = homeTurnRequester?.workflowInvocation;
+            const result = await applySessionTurnMutation({
+                homePublisher, homeTurnRequester, poolTransport,
+                mutation: mutation.action === 'begin' && workflow ? {
+                    ...mutation, initiator: 'workflow', workDepth: workflow.workDepth,
+                    workflowInvocation: {
+                        runId: workflow.runId, invocationRecordId: workflow.invocationRecordId,
+                        ...(workflow.turnPurpose === undefined ? {} : { turnPurpose: workflow.turnPurpose }),
+                    },
+                } : mutation,
+            });
             if (!result.ok) {
                 throw new PluginError({ code: 'code' in result && result.code ? result.code : result.error, effectAttempted: false });
             }

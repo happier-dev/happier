@@ -143,5 +143,9 @@ export function resolveRemoteAlertPolicyDecision(params: Readonly<{
   });
   const decision = resolveAttentionDeliveryPolicyDecision({ policy, event, channel: 'expo_push', now: params.now,
     foregroundState: params.foregroundState, follow: params.follow, inboxItemType: params.inboxItemType });
-  return { ...decision, previewBehavior: restrictAttentionPreviewBehavior(decision.previewBehavior, device.data.previewCeiling) };
+  return {
+    ...decision,
+    previewBehavior: restrictAttentionPreviewBehavior(decision.previewBehavior, device.data.previewCeiling),
+    badgeEnabled: device.data.badgeEnabled === true,
+  };
 }

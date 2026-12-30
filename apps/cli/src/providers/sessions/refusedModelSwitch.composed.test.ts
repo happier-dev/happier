@@ -1,9 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import type { SessionMetadata } from '@happier-dev/agents/session/state/types';
 import { readSessionModelSelectionV2FromMetadata, resolveModelSelectionIntentFromSessionMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { createModelIntentMetadataCasCandidate, createModelIntentV2MetadataCasCandidate } from '@happier-dev/agents/session/state/metadataWriters';
-import type { ProviderBoundModelRef, TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol';
+import type { ProviderBoundModelRef, SessionMetadata, TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { projectSessionModelTransitionRequestedSelectionV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
@@ -45,7 +44,7 @@ const readSaved = (metadata: SessionMetadata): SessionModelSelection | null => {
 const startOn = (metadata: SessionMetadata) => {
   const { snapshot, spawnOptions } = resolveSessionRuntimeSnapshot({
     incomingOptions: { directory: '/tmp/work', existingSessionId: 'session-1',
-      backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } }, persistedMetadata: metadata });
+      backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' } }, persistedMetadata: metadata });
   return { ref: spawnOptions.modelSelection?.ref, team: snapshot.teamCredentialBindings?.[0]?.resourceId ?? null };
 };
 
@@ -100,7 +99,7 @@ function runOn(working: SessionModelRef, policy: 'live' | 'restart_session' = 'r
       await transfer({ abortSignal: new AbortController().signal, dispatch: async () => undefined }); } }),
     pickElsewhere: (ref: SessionModelRef) => { metadata = save(metadata, ref, Date.now() + 60_000); },
     refuse: async (ref: SessionModelRef, whileReopening?: () => void, outcome: 'refused' | 'unknown' | Error = 'refused') => await coordinator.submit(ref, { source: 'prompt',
-      restartRuntime: { run: async () => {
+      restartRuntime: { required: false, run: async () => {
         whileReopening?.();
         if (outcome === 'unknown') throw new Error('The open Agent did not confirm that it closed');
         closed = true;
@@ -189,7 +188,7 @@ describe('a refused model switch', () => {
       for (const [working, next] of [[own('pc_work', 'working'), own('pc_other', 'other')], [native('working'), own('pc_work', 'other')]] as const) {
         const session = runOn(working, 'restart_session', ran);
         try {
-          expect(await session.coordinator.submit(next, { source: 'command' })).toMatchObject({ status: 'restart_required' });
+          expect(await session.coordinator.submit(next, { source: 'command' })).toMatchObject({ ok: true, status: 'armed' });
           expect(session.coordinator.readArmedSelection()).toEqual(next);
         } finally { await session.coordinator.dispose(); }
       }
@@ -210,7 +209,7 @@ describe('a refused model switch', () => {
     it('leaves every other Agent alone', async () => {
       const session = runOn(own('pc_work', 'working'), 'restart_session', { agentId: 'claude', hasMessages: true });
       try {
-        expect(await session.coordinator.submit(native('default'), { source: 'command' })).toMatchObject({ status: 'restart_required' });
+        expect(await session.coordinator.submit(native('default'), { source: 'command' })).toMatchObject({ ok: true, status: 'armed' });
       } finally { await session.coordinator.dispose(); }
     });
   });
@@ -220,7 +219,7 @@ describe('a refused model switch', () => {
       const session = runOn(own('pc_work', 'working'));
       try {
         await session.refuse(native('default'));
-        expect(await session.coordinator.submit(next, { source: 'command' })).toMatchObject({ status: 'restart_required' });
+        expect(await session.coordinator.submit(next, { source: 'command' })).toMatchObject({ ok: true, status: 'armed' });
         await session.reopen();
         expect(session.coordinator.readArmedSelection()).toEqual(next);
       } finally { await session.coordinator.dispose(); }
@@ -242,7 +241,7 @@ describe('a refused model switch', () => {
     const session = runOn(working);
     try {
       const broken = own('pc_broken', 'broken');
-      expect(await session.coordinator.submit(broken, { source: 'command' })).toMatchObject({ status: 'restart_required' });
+      expect(await session.coordinator.submit(broken, { source: 'command' })).toMatchObject({ ok: true, status: 'armed' });
       expect(await session.refuse(broken)).toMatchObject({ ok: false, status: 'apply_failed' });
       expect(await session.coordinator.submit(working, { source: 'command' })).toMatchObject({ ok: true, status: 'armed' });
     } finally { await session.coordinator.dispose(); }

@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 
+import { SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT, type SessionRuntimeActivitySnapshotAck } from '@happier-dev/protocol/sessions/runtime/activity/transport';
+
+import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
+import { ensureSessionMachineAccessKeyBinding } from '../../../../apps/cli/src/api/session/ensureSessionMachineAccessKeyBinding';
+import { getOrCreateSessionByTag } from '../../../../apps/cli/src/session/transport/http/sessionCreation';
+import { startFinJourneyFixture, type FinJourneyFixture } from '../../src/testkit/finJourney';
 import { createTestAuth } from '../../src/testkit/auth';
 import { fetchChanges, fetchCursor, type AccountChangeRow } from '../../src/testkit/changes';
 import { envFlag } from '../../src/testkit/env';
@@ -10,8 +16,8 @@ import { writeTestManifestForServer } from '../../src/testkit/manifestForServer'
 import { enqueuePendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { createSession, fetchSessionV2, fetchSessionsV2, type SessionV2ListRow } from '../../src/testkit/sessions';
-import { createUserScopedSocketCollector, type CapturedEvent } from '../../src/testkit/socketClient';
+import { createPlainSession, createSession, currentSessionContentHeaders, fetchSessionV2, fetchSessionsV2, type SessionV2ListRow } from '../../src/testkit/sessions';
+import { createSessionScopedSocketCollector, createUserScopedSocketCollector, type CapturedEvent } from '../../src/testkit/socketClient';
 import { addFriend, fetchAccountId, setUsername } from '../../src/testkit/socialFriends';
 import { waitFor } from '../../src/testkit/timing';
 import { findPendingChangedUpdateAfter, type PendingChangedUpdateBody } from '../../src/testkit/updates';
@@ -67,6 +73,7 @@ function findUpdateSessionAfter(params: {
   events: CapturedEvent[];
   sessionId: string;
   afterIndex: number;
+  matches?: (record: Readonly<Record<string, unknown>>) => boolean;
 }): Record<string, unknown> | null {
   const slice = params.events.slice(Math.max(0, params.afterIndex));
   for (const event of slice) {
@@ -76,6 +83,7 @@ function findUpdateSessionAfter(params: {
     const record = body as Record<string, unknown>;
     if (record.t !== 'update-session') continue;
     if (record.id !== params.sessionId && record.sid !== params.sessionId) continue;
+    if (params.matches && !params.matches(record)) continue;
     return record;
   }
   return null;
@@ -117,49 +125,28 @@ async function createPlainSharedSessionFixture(server: StartedServer): Promise<{
   await addFriend(server.baseUrl, owner.token, recipientId);
   await addFriend(server.baseUrl, recipient.token, ownerId);
 
-  const patchMode = await fetchJson<{ mode?: string }>(`${server.baseUrl}/v1/account/encryption`, {
-    method: 'PATCH',
-    headers: {
-      Authorization: `Bearer ${owner.token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ mode: 'plain' }),
-    timeoutMs: 15_000,
+  const sessionId = await createPlainSession({
+    baseUrl: server.baseUrl,
+    token: owner.token,
+    tag: `socket-first-share-${suffix}`,
+    metadata: { path: '/tmp', flavor: 'claude' },
   });
-  expect(patchMode.status).toBe(200);
-  expect(patchMode.data?.mode).toBe('plain');
-
-  const create = await fetchJson<{ session?: { id?: string; encryptionMode?: string } }>(`${server.baseUrl}/v1/sessions`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${owner.token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      tag: `socket-first-share-${suffix}`,
-      encryptionMode: 'plain',
-      metadata: JSON.stringify({ v: 1, path: '/tmp', flavor: 'claude' }),
-      agentState: null,
-      dataEncryptionKey: null,
-    }),
-    timeoutMs: 15_000,
-  });
-  expect(create.status).toBe(200);
-  expect(create.data?.session?.encryptionMode).toBe('plain');
-  const sessionId = create.data?.session?.id;
-  if (typeof sessionId !== 'string') {
-    throw new Error('Expected created plaintext session id');
-  }
 
   return { owner, recipient, recipientId, sessionId };
 }
 
 describe('core e2e: socket-first session convergence contract', () => {
   let server: StartedServer | null = null;
+  let publisherFixture: FinJourneyFixture | null = null;
 
   afterEach(async () => {
-    await server?.stop();
-    server = null;
+    try {
+      await server?.stop();
+    } finally {
+      server = null;
+      await publisherFixture?.stop();
+      publisherFixture = null;
+    }
   });
 
   it('emits a self-sufficient pending-changed payload for list ordering after pending enqueue', async () => {
@@ -304,12 +291,15 @@ describe('core e2e: socket-first session convergence contract', () => {
       extraEnv: {
         HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
         HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
+        HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
         HAPPIER_FEATURE_SOCIAL_FRIENDS__ENABLED: '1',
         HAPPIER_FEATURE_SOCIAL_FRIENDS__ALLOW_USERNAME: '1',
       },
     });
     const { owner, recipient, recipientId, sessionId } = await createPlainSharedSessionFixture(server);
-    const recipientSocket = createUserScopedSocketCollector(server.baseUrl, recipient.token);
+    const recipientSocket = createUserScopedSocketCollector(server.baseUrl, recipient.token, {
+      declareCurrentAccountStoredContentCompatibility: true,
+    });
 
     writeTestManifestForServer({
       testDir,
@@ -342,6 +332,7 @@ describe('core e2e: socket-first session convergence contract', () => {
           headers: {
             Authorization: `Bearer ${owner.token}`,
             'Content-Type': 'application/json',
+            ...currentSessionContentHeaders,
           },
           body: JSON.stringify({
             sessionId,
@@ -408,15 +399,33 @@ describe('core e2e: socket-first session convergence contract', () => {
     const saveArtifactsOnSuccess = envFlag(['HAPPIER_E2E_SAVE_ARTIFACTS', 'HAPPY_E2E_SAVE_ARTIFACTS'], false);
     const startedAt = new Date().toISOString();
 
-    server = await startServerLight({ testDir });
-    const auth = await createTestAuth(server.baseUrl);
-    const { sessionId } = await createSession(server.baseUrl, auth.token);
-    const sender = createUserScopedSocketCollector(server.baseUrl, auth.token);
-    const observer = createUserScopedSocketCollector(server.baseUrl, auth.token);
+    publisherFixture = await startFinJourneyFixture({ testDir });
+    const home = publisherFixture.server;
+    const account = await publisherFixture.createAccount('socket-first-publisher');
+    const machine = await publisherFixture.enrollDaemon(account, { recoverMachineContentRoot: true });
+    const { session: created } = await runWithServerHttpBaseUrl(home.baseUrl, () => getOrCreateSessionByTag({
+      credentials: account.credentials,
+      tag: randomUUID(),
+      launchMachineId: machine.target.machineId,
+      metadata: { path: machine.workspaceDir, host: 'socket-first-publisher', machineId: machine.target.machineId },
+      agentState: null,
+    }));
+    const sessionId = created.id;
+    await ensureSessionMachineAccessKeyBinding({
+      serverUrl: home.baseUrl,
+      token: account.terminal.token,
+      sessionId,
+      machineId: machine.target.machineId,
+      sessionCreatedByCaller: true,
+    });
+    const sender = createSessionScopedSocketCollector(home.baseUrl, account.terminal.token, sessionId, machine.target.machineId);
+    const observer = createUserScopedSocketCollector(home.baseUrl, account.auth.token, {
+      declareCurrentAccountStoredContentCompatibility: true,
+    });
 
     writeTestManifestForServer({
       testDir,
-      server,
+      server: home,
       startedAt,
       runId: run.runId,
       testName: 'session-socket-first-session-end-ack',
@@ -430,7 +439,7 @@ describe('core e2e: socket-first session convergence contract', () => {
     const artifacts = new FailureArtifacts();
     artifacts.json('sender.events.json', () => sender.getEvents());
     artifacts.json('observer.events.json', () => observer.getEvents());
-    artifacts.json('session.v2.json', async () => await fetchSessionV2(server!.baseUrl, auth.token, sessionId));
+    artifacts.json('session.v2.json', async () => await fetchSessionV2(home.baseUrl, account.auth.token, sessionId));
 
     let passed = false;
     try {
@@ -438,6 +447,12 @@ describe('core e2e: socket-first session convergence contract', () => {
       observer.connect();
       await waitFor(() => sender.isConnected() && observer.isConnected(), { timeoutMs: 20_000 });
 
+      const publisher = await sender.emitWithAck<SessionRuntimeActivitySnapshotAck>(SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT, {
+        sessionId,
+        mutationId: randomUUID(),
+        snapshot: { state: 'active', activeCount: 1 },
+      }, 20_000);
+      expect(publisher.status).toBe('applied');
       const senderStart = sender.getEvents().length;
       const observerStart = observer.getEvents().length;
       const observedAt = Date.now();
@@ -451,20 +466,21 @@ describe('core e2e: socket-first session convergence contract', () => {
       expect(ack.ok).toBe(true);
       expect(ack.applied).toBe(true);
       expect(ack.active).toBe(false);
-      expect(ack.activeAt).toBe(observedAt);
+      const closedAt = requireNumber(ack.activeAt, 'session-end.activeAt');
 
-      let observerUpdate: Record<string, unknown> | null = null;
-      await waitFor(() => {
-        observerUpdate = findUpdateSessionAfter({ events: observer.getEvents(), sessionId, afterIndex: observerStart });
-        return observerUpdate?.active === false && observerUpdate?.activeAt === observedAt;
-      }, { timeoutMs: 20_000 });
+      await waitFor(() => findUpdateSessionAfter({
+        events: observer.getEvents(),
+        sessionId,
+        afterIndex: observerStart,
+        matches: (record) => record.active === false && record.activeAt === closedAt,
+      }) !== null, { timeoutMs: 20_000 });
 
       const senderEcho = findUpdateSessionAfter({ events: sender.getEvents(), sessionId, afterIndex: senderStart });
       expect(senderEcho).toBeNull();
 
-      const session = await fetchSessionV2(server.baseUrl, auth.token, sessionId);
+      const session = await fetchSessionV2(home.baseUrl, account.auth.token, sessionId);
       expect(session.active).toBe(false);
-      expect(session.activeAt).toBe(observedAt);
+      expect(session.activeAt).toBe(closedAt);
 
       passed = true;
     } finally {

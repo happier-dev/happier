@@ -1,4 +1,4 @@
-import type { SessionRuntimeTeamCredentialDenialDetailsV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import type { SessionRuntimeTeamCredentialDenialDetailsV1, SessionRuntimeUsageLimitDetailsV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { ConnectedAccountQuotaFailureRequestV1 } from '@happier-dev/protocol';
 import type { ProviderBrokerApplicationFailure, SessionBrokerApplicationOutcomeRecorder } from './providerBrokerApplicationFailure';
 import { logger } from '@/ui/logger';
@@ -28,6 +28,7 @@ export type SessionBrokerApplicationFailureEvidence = Readonly<{
   denial: SessionRuntimeTeamCredentialDenialDetailsV1 | null;
   carrierFailure?: MachineCarrierFailureDiagnostic;
   managedGatewayFailure?: ManagedGatewayFailure;
+  requestAuthUsageLimit?: SessionRuntimeUsageLimitDetailsV1;
   /** The limit the Provider named when it refused this turn's request through the gateway. */
   providerLimit?: ProviderLimit;
 }>;
@@ -47,6 +48,8 @@ type SessionBrokerFailure =
   | Readonly<{ kind: 'team'; denial: SessionRuntimeTeamCredentialDenialDetailsV1 }>
   | SessionManagedGatewayFailure;
 
+type SessionBrokerOutcome = SessionBrokerFailure | Readonly<{ kind: 'team_success'; resourceId: string }>;
+
 /** In-memory evidence owned by one host Session lifetime, never Agent state. */
 export function createSessionBrokerApplicationEvidence(input: Readonly<{
   sessionId: string;
@@ -55,10 +58,10 @@ export function createSessionBrokerApplicationEvidence(input: Readonly<{
   readActiveTurnId(): string | null;
   isCurrent(): boolean;
 }>) {
-  let lastFailure: Readonly<{ turnId: string; failure: SessionBrokerFailure }> | null = null;
+  let lastOutcome: Readonly<{ turnId: string; outcome: SessionBrokerOutcome }> | null = null;
   let readCarrierFailure: (() => Promise<MachineCarrierFailureDiagnostic | undefined>) | undefined;
 
-  function beginFailureCapture(): (failure: SessionBrokerFailure | null) => void {
+  function beginOutcomeCapture(): (outcome: SessionBrokerOutcome | null) => void {
     const turnId = input.readActiveTurnId();
     const admitted = !!turnId && input.isCurrent();
     const record = (outcome: 'captured' | 'skipped', reason?: 'no_admitted_turn' | 'turn_mismatch' | 'pid_mismatch') => {
@@ -70,12 +73,15 @@ export function createSessionBrokerApplicationEvidence(input: Readonly<{
     };
     // Retain a recorder even without an admitted turn so only a refusal
     // reports missing attribution. Successful probes stay quiet.
-    return failure => {
+    return outcome => {
+      const failure = outcome && outcome.kind !== 'team_success';
       if (!turnId) { if (failure) record('skipped', 'no_admitted_turn'); return; }
       if (!admitted || !input.isCurrent()) { if (failure) record('skipped', 'pid_mismatch'); return; }
       if (input.readActiveTurnId() !== turnId) { if (failure) record('skipped', 'turn_mismatch'); return; }
-      if (failure) { lastFailure = { turnId, failure }; record('captured'); }
-      else if (lastFailure?.turnId === turnId) lastFailure = null;
+      if (outcome) {
+        lastOutcome = { turnId, outcome };
+        if (failure) record('captured');
+      } else if (lastOutcome?.turnId === turnId) lastOutcome = null;
     };
   }
 
@@ -86,15 +92,21 @@ export function createSessionBrokerApplicationEvidence(input: Readonly<{
       readCarrierFailure = read;
     },
     beginRequest(): SessionBrokerApplicationOutcomeRecorder {
-      const capture = beginFailureCapture();
-      return denial => capture(denial ? { kind: 'team', denial } : null);
+      const capture = beginOutcomeCapture();
+      return (denial, successfulResourceId) => capture(denial ? { kind: 'team', denial }
+        : successfulResourceId ? { kind: 'team_success', resourceId: successfulResourceId } : null);
     },
     beginManagedGatewayRequest(): (failure: SessionManagedGatewayFailure | null) => void {
-      return beginFailureCapture();
+      return beginOutcomeCapture();
+    },
+    readSuccessfulTeamResource(turnId: string): string | null {
+      return input.isCurrent() && lastOutcome?.turnId === turnId && lastOutcome.outcome.kind === 'team_success'
+        ? lastOutcome.outcome.resourceId : null;
     },
     async readFailureEvidence(turnId: string): Promise<SessionBrokerApplicationFailureEvidence> {
       const current = input.isCurrent();
-      const readFailure = () => current && lastFailure?.turnId === turnId ? lastFailure.failure : null;
+      const readFailure = () => current && lastOutcome?.turnId === turnId && lastOutcome.outcome.kind !== 'team_success'
+        ? lastOutcome.outcome : null;
       let failure = readFailure();
       let carrierFailure: MachineCarrierFailureDiagnostic | undefined;
       // Only an unexplained failure asks the carrier. Its native stage names
@@ -104,7 +116,7 @@ export function createSessionBrokerApplicationEvidence(input: Readonly<{
         failure = readFailure();
         if (failure) carrierFailure = undefined;
       }
-      const reason = failure ? undefined : !current ? 'pid_mismatch' : lastFailure ? 'turn_mismatch' : 'no_evidence';
+      const reason = failure ? undefined : !current ? 'pid_mismatch' : lastOutcome && lastOutcome.turnId !== turnId ? 'turn_mismatch' : 'no_evidence';
       recordSessionBrokerApplicationEvidenceRead({
         sessionId: input.sessionId, turnId, pid: input.pid,
         ...(input.processStartTimeMs !== undefined ? { processStartTimeMs: input.processStartTimeMs } : {}),

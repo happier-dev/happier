@@ -1,4 +1,4 @@
-import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
+import { HomeConnectionDescriptorV1Schema, type HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { forgetSavedHttpHomeAnswer } from '@/api/client/savedHttpHomeAnswer';
 import { configuration } from '@/configuration';
 import { updateSettings, writeServerProfileLastUsedAt } from '@/persistence';
@@ -11,6 +11,7 @@ export async function seedTestServerProfile(input: Readonly<{
   serverUrl: string;
   localServerUrl?: string;
   webappUrl?: string;
+  endpoints?: HomeConnectionDescriptorV1['endpoints'];
 }>): Promise<ServerProfile> {
   const profile: ServerProfile = {
     id: input.id, name: input.id, serverUrl: input.serverUrl, webappUrl: input.webappUrl ?? input.serverUrl,
@@ -18,7 +19,7 @@ export async function seedTestServerProfile(input: Readonly<{
     createdAt: 1, updatedAt: 1, lastUsedAt: 1, homeConnectionDescriptorAuthority: 'exact',
     homeConnectionDescriptor: HomeConnectionDescriptorV1Schema.parse({
       v: 1, homeServerIdentityId: input.homeId, canonicalServerUrl: input.serverUrl,
-      revision: 1, endpoints: [{ kind: 'https', url: input.serverUrl }],
+      revision: 1, endpoints: input.endpoints ?? [{ kind: 'https', url: input.serverUrl }],
     }),
   };
   const { lastUsedAt, ...storedProfile } = profile;

@@ -134,9 +134,9 @@ describe('fetchAndApplyArtifactsList', () => {
         const listed = store.getState().artifacts[team.id];
         expect(listed).toMatchObject({ title: 'Document 2', owner: { kind: 'team', teamId: 'team-1' }, access: 'edit' });
         expect(listed).not.toHaveProperty('ownerAccountId');
-        expect(readArtifactAccessCapabilities(listed)).toEqual({ isOwner: false, canEdit: true, canManage: false, canShare: false });
+        expect(readArtifactAccessCapabilities(listed)).toEqual({ isOwner: false, canEdit: true, canManage: false, canShare: false, canDelete: false });
         expect(readArtifactAccessCapabilities({ ...listed!, access: 'admin', canManageGrants: true, canDelete: true }))
-            .toEqual({ isOwner: false, canEdit: true, canManage: true, canShare: true });
+            .toEqual({ isOwner: false, canEdit: true, canManage: true, canShare: true, canDelete: true });
         const { ownerAccountId: _owner, ...moved } = { ...personal, owner: { kind: 'team', teamId: 'team-1' }, access: 'admin',
             canManageGrants: true, canDelete: true, publicAudience: 'none' };
         await fetchAndApplyArtifactChanges({ ...params, artifactIds: [personal.id], getCurrentArtifacts: () => store.getState().artifacts,

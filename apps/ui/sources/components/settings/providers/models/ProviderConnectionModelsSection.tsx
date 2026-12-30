@@ -10,6 +10,7 @@ import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { InlineAddExpander } from '@/components/ui/forms/InlineAddExpander';
 import type { TextInput } from '@/components/ui/text/Text';
 import { Item } from '@/components/ui/lists/Item';
+import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { ProviderModelManager } from '@/providers/models/ProviderModelManager';
 import { t } from '@/text';
 import { ProviderErrorItems } from '../ProviderErrorItems';
@@ -83,7 +84,6 @@ export function ProviderConnectionModelsPage(props: Readonly<{
                     saveLabel={models.editingModel ? t('common.save') : t('settingsProviders.models.add')}
                     autoFocusRef={models.editingModel ? undefined : models.manualModelsRef}
                 >
-                    {/* One column of equal fields: the model IDs (when adding), reasoning effort, context window. */}
                     <View style={styles.editorFields}>
                         {models.editingModel ? (
                             <ProviderReasoningEffortField
@@ -110,6 +110,20 @@ export function ProviderConnectionModelsPage(props: Readonly<{
                             error={models.contextWindowError}
                             onChangeText={models.onManualContextWindowTextChange}
                             onSubmitEditing={models.onSaveManualEditor}
+                        />
+                        <SegmentedChoiceItem
+                            presentation="flow"
+                            title={t('settingsProviders.models.imageInput')}
+                            subtitle={t('settingsProviders.models.imageInputDescription')}
+                            testIDPrefix="provider-manual-model-image-input"
+                            options={[
+                                { id: 'unknown', label: t('settingsProviders.models.imageInputUnknown') },
+                                { id: 'supported', label: t('settingsProviders.models.imageInputSupported') },
+                                { id: 'unsupported', label: t('settingsProviders.models.imageInputUnsupported') },
+                            ]}
+                            value={models.manualImageInput}
+                            disabled={models.savingManualModels}
+                            onChange={models.onManualImageInputChange}
                         />
                     </View>
                 </InlineAddExpander>

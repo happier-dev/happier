@@ -160,6 +160,17 @@ describe('SCM diff summary state', () => {
         });
     });
 
+    it('shows sign-in for a confirmed signed-out Agent and keeps a missing-model failure distinct', () => {
+        for (const [reasonCode, messageKey] of [
+            ['native_sign_in_required', 'session.startFailure.cause.agent_own_model_unavailable'],
+            ['MODEL_UNAVAILABLE', 'walkthrough.generationFailure.modelUnavailable'],
+        ] as const) {
+            const state = observe({ ...pending, outputs: { walkthrough: { state: 'failed', reasonCode } } });
+            expect(selectScmDiffSummaryViewModel(state, 'progressive', 'walkthrough').error)
+                .toMatchObject({ messageKey, nextAction: 'chooseModel' });
+        }
+    });
+
     it('presents a partial output that ended with a reason as an unfinished reading that keeps what was written', () => {
         const value = { title: 'Partial', intro: '', stops: [], otherChangeRefs: ['change_1'] };
         // The producer's sanitized reason is diagnostic text; only the typed presentation reaches the copy.

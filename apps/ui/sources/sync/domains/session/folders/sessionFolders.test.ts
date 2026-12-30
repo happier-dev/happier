@@ -7,8 +7,6 @@ import {
     compareSessionFolderWorkspaceRefs,
     createSessionFolder,
     deleteSessionFolder,
-    buildSessionFolderMoveTargets,
-    buildSessionFolderWorkspaceTargets,
     moveSessionFolder,
     renameSessionFolder,
     normalizeSessionFolderName,
@@ -328,98 +326,4 @@ describe('session folder domain helpers', () => {
             rootPath: 'c:/users/lee/repo',
         });
     });
-
-    it('builds workspace-scoped session move targets with current assignment disabled', () => {
-        const normalized = normalizeSessionFolders({
-            v: 1,
-            folders: [
-                folder({ id: 'root', name: 'Root' }),
-                folder({ id: 'child', name: 'Child', parentId: 'root' }),
-                folder({ id: 'other-workspace', name: 'Other', workspace: workspaceB }),
-            ],
-        });
-
-        const targets = buildSessionFolderMoveTargets({
-            folders: normalized,
-            workspace: workspaceA,
-            currentFolderIds: ['child'],
-            workspaceRootTitle: 'Workspace root',
-        });
-
-        expect(targets).toEqual([
-            {
-                id: 'session-folder-move-root',
-                folderId: null,
-                title: 'Workspace root',
-                depth: 0,
-                disabled: false,
-            },
-            {
-                id: 'session-folder-move-folder-root',
-                folderId: 'root',
-                title: 'Root',
-                depth: 0,
-                disabled: false,
-            },
-            {
-                id: 'session-folder-move-folder-child',
-                folderId: 'child',
-                title: 'Child',
-                depth: 1,
-                disabled: true,
-            },
-        ]);
-    });
-
-    it.each([
-        { currentFolderIds: ['child', null], disabled: [false, false, false] },
-        { currentFolderIds: ['child', 'child'], disabled: [false, false, true] },
-        { currentFolderIds: [null, null], disabled: [true, false, false] },
-        { currentFolderIds: [], disabled: [true, true, true] },
-    ])('disables only destinations that change none of the selected assignments: $currentFolderIds', ({ currentFolderIds, disabled }) => {
-        const targets = buildSessionFolderMoveTargets({
-            folders: normalizeSessionFolders({ v: 1, folders: [
-                folder({ id: 'root', name: 'Root' }),
-                folder({ id: 'child', name: 'Child', parentId: 'root' }),
-            ] }),
-            workspace: workspaceA,
-            currentFolderIds,
-            workspaceRootTitle: 'Workspace root',
-        });
-        expect(targets.map((target) => target.disabled)).toEqual(disabled);
-    });
-
-    it('shares normalized workspace folder targets with creation-draft pickers', () => {
-        const normalized = normalizeSessionFolders({
-            v: 1,
-            folders: [
-                folder({
-                    id: 'windows-folder',
-                    name: 'Windows project',
-                    workspace: {
-                        t: 'workspaceScope',
-                        serverId: 'server-a',
-                        machineId: 'machine-a',
-                        rootPath: 'C:\\Users\\Lee\\repo\\',
-                    },
-                }),
-                folder({ id: 'other-workspace', name: 'Other', workspace: workspaceB }),
-            ],
-        });
-
-        expect(buildSessionFolderWorkspaceTargets({
-            folders: normalized,
-            workspace: {
-                t: 'workspaceScope',
-                serverId: 'server-a',
-                machineId: 'machine-a',
-                rootPath: 'c:/users/lee/repo',
-            },
-        })).toEqual([{
-            folderId: 'windows-folder',
-            title: 'Windows project',
-            depth: 0,
-        }]);
-    });
-
 });

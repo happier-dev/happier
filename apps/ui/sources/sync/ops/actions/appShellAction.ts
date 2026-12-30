@@ -12,14 +12,13 @@ import { readAllActionOperations } from '@/sync/domains/actionOperations/useActi
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
-import { sessionSetManualReadStateWithServerScope } from '@/sync/ops';
+import { sessionsMarkReadWithServerScope } from '@/sync/ops/sessionReadState';
 import {
     deleteSessionDraft, deleteSessionDraftWithScopedRuntime, getSessionDraftSnapshot,
-    materializeExactSessionDraftWithScopedRuntime, flushSessionDraft, flushSessionDraftLocally,
-    ensureSessionDraftRepositoryHydrated,
+    materializeExactSessionDraftWithScopedRuntime,
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
-import { runWithSessionDraftRepositoryScopedRuntime } from '@/sync/ops/sessionDrafts/runWithSessionDraftRepositoryScopedRuntime';
-import { captureLazyActionAccountContext, type LazyActionAccountContext } from './actionAccountContext';
+import { mutateInactiveSessionDraft, runWithSessionDraftRepositoryScopedRuntime } from '@/sync/ops/sessionDrafts/runWithSessionDraftRepositoryScopedRuntime';
+import { artifactContentUnavailable, captureLazyActionAccountContext, type LazyActionAccountContext } from './actionAccountContext';
 import { appendHostComposerAttachment, applyRegisteredNewSessionAgentIntent, applyRegisteredNewSessionDirectoryIntent, applyRegisteredNewSessionModelIntent } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { invokeMountedWorkRead } from './mountedWorkReadAction';
@@ -29,11 +28,13 @@ import { navigateToSavedNewSessionDraft } from '@/components/sessions/drafts/new
 import { resolveRuntimeFeatureDecisionOrThrow } from '@/sync/domains/features/featureDecisionInputs';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionComposerDocumentBinding } from '@/components/sessions/composer/existingSessionComposerDocumentOwner';
 import { randomUUID } from '@/platform/randomUUID';
 import { t } from '@/text';
 import { isSideChatActionId } from '@happier-dev/protocol/actions/sideChatActionIds';
+import type { UiActionExecutorContext } from './defaultActionExecutor';
 import { invokeSideChatAction } from '@/components/sessions/sideChat/sideChatActionOwner';
 
 export async function openMaterializedNewSessionDraft(
@@ -104,7 +105,9 @@ export function createAppShellAction(accountContext?: LazyActionAccountContext):
                     write: async request => {
                         assertCurrent();
                         if (!basis) throw new Error('usage_notice_unavailable');
-                        await account.updateArtifact(request.artifactId, request.header, request.body, basis, assertCurrent);
+                        const committed = await account.updateArtifact(request.artifactId, request.header, request.body, basis, assertCurrent);
+                        if (!committed || committed.bodyVersion === undefined) throw artifactContentUnavailable(committed);
+                        return { ok: true, revision: { headerVersion: committed.headerVersion, bodyVersion: committed.bodyVersion } };
                     },
                 });
             } finally { if (!accountContext) account.dispose(); }
@@ -127,19 +130,18 @@ export function createAppShellAction(accountContext?: LazyActionAccountContext):
                 const createdAtMs = Date.now();
                 const scope = account.accountOnlyLifetime.scope;
                 if (!areServerAccountScopesEqual(getActiveServerAccountScope(), scope)) {
-                    return await runWithSessionDraftRepositoryScopedRuntime({ binding: account.accountOnlyLifetime,
-                        activeRequest: account.request, sessionId, operation: async ({ scope, runtime, isCurrent, session, syncEnabled }) => {
-                            if (!session) return { status: 'unavailable' as const };
-                            const address = { kind: 'session' as const, sessionId };
-                            if (syncEnabled) await materializeExactSessionDraftWithScopedRuntime({ scope, address, runtime, isCurrent });
-                            else await ensureSessionDraftRepositoryHydrated(scope);
+                    const appended = await mutateInactiveSessionDraft({
+                        binding: account.accountOnlyLifetime,
+                        activeRequest: account.request,
+                        sessionId,
+                        apply: async binding => {
                             account.assertCurrent();
-                            const appended = await appendActionInputToSessionDraft(parsed, scope, { scope, session, isCurrent });
-                            if (appended.status !== 'applied') return { status: 'unavailable' as const };
-                            if (syncEnabled) await flushSessionDraft({ scope, address, scoped: { runtime, isCurrent } });
-                            else await flushSessionDraftLocally({ scope });
-                            return { status: 'appended' as const, sessionId, createdAtMs };
-                        } }) ?? { status: 'unavailable' };
+                            return await appendActionInputToSessionDraft(parsed, binding.scope, binding);
+                        },
+                    });
+                    return appended?.status === 'applied'
+                        ? { status: 'appended', sessionId, createdAtMs }
+                        : { status: 'unavailable' };
                 }
                 return await appendToActiveSessionDraft(parsed,
                     account.accountOnlyLifetime, createdAtMs, context.signal, account.assertAccountCurrent);
@@ -195,15 +197,29 @@ export function createAppShellAction(accountContext?: LazyActionAccountContext):
         }
         if (actionId === 'inbox.mark_all_read') {
             const { targets } = AppShellActionInputSchemas[actionId].parse(input);
+            // The Inbox button captures the focused Account for admission and can mark across Homes.
+            const fromApp = context.surface === 'ui' && !context.expectedAccountId && isPresentUserHostInvocation(context);
+            const accountScoped = !fromApp && (accountContext?.accountId ?? context.runtimeAccountId ?? context.expectedAccountId);
+            const serverId = accountContext?.serverId ?? context.serverId;
             const result = await executeSessionBulkAction({
                 action: { id: SESSION_BULK_ACTION_IDS.markRead },
-                targets: targets.map((target) => ({ ...target, key: sessionAddressKey(target), readState: 'unread' })),
+                targets: targets.map((target) => ({
+                    ...target,
+                    key: sessionAddressKey(target),
+                    readState: accountScoped && !areServerProfileIdentifiersEquivalent(target.serverId, serverId) ? undefined : 'unread',
+                })),
                 context: {
-                    setManualReadState: (target, state) => sessionSetManualReadStateWithServerScope(target.sessionId, state, { serverId: target.serverId }),
+                    markSessionsRead: ({ serverId, targets: group }) =>
+                        sessionsMarkReadWithServerScope(serverId ?? '', group, context.signal),
                     ...(context.signal ? { cancelSignal: { isCancelled: () => context.signal?.aborted === true } } : {}),
                 },
             });
-            return { results: result.results.map(({ target, status }) => ({ serverId: target.serverId, sessionId: target.sessionId, status })) };
+            return { results: result.results.map(({ target, status, reasonCode }) => ({
+                serverId: target.serverId,
+                sessionId: target.sessionId,
+                status,
+                ...(status === 'failed' && reasonCode ? { reasonCode } : {}),
+            })) };
         }
         const { draftId } = AppShellActionInputSchemas[actionId].parse(input);
         const unavailable = () => actionId === 'session.draft.delete'
@@ -232,6 +248,12 @@ export function createAppShellAction(accountContext?: LazyActionAccountContext):
                 account.assertCurrent();
                 return await openMaterializedNewSessionDraft(draftId, account.accountLifetime, context.signal);
             }
+            const captured = (context as UiActionExecutorContext).newSessionDraftDeletion;
+            if (captured && (!areServerAccountScopesEqual(scope, captured.scope)
+                || captured.snapshot.address.kind !== 'newSession' || captured.snapshot.address.draftId !== draftId)) {
+                return unavailable();
+            }
+            const expectedSnapshot = captured?.snapshot;
             const disposition = () => {
                 account.assertCurrent();
                 const draft = getSessionDraftSnapshot(scope, address);
@@ -246,7 +268,7 @@ export function createAppShellAction(accountContext?: LazyActionAccountContext):
             if (synchronization.state !== 'enabled' && areServerAccountScopesEqual(getActiveServerAccountScope(), scope)) {
                 const status = disposition();
                 if (status !== 'deletable') return { status };
-                const deleted = await deleteSessionDraft({ scope, address });
+                const deleted = await deleteSessionDraft({ scope, address, expectedSnapshot });
                 account.assertCurrent();
                 return deleted ? { status: 'deleted' } : unavailable();
             }
@@ -260,7 +282,7 @@ export function createAppShellAction(accountContext?: LazyActionAccountContext):
                         const status = disposition();
                         if (status !== 'deletable') return { status };
                         deletionStarted = true;
-                        const deleted = await deleteSessionDraftWithScopedRuntime({ scope, address, runtime, isCurrent });
+                        const deleted = await deleteSessionDraftWithScopedRuntime({ scope, address, runtime, isCurrent, expectedSnapshot });
                         account.assertCurrent();
                         return deleted ? { status: 'deleted' as const }
                             : { ok: false as const, errorCode: 'session_draft_conflict', error: 'session_draft_conflict' };

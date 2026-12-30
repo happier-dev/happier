@@ -37,6 +37,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { EMPTY_TERMINAL_WORKSPACE, reduceSessionTerminalWorkspace } from '@/components/sessions/terminal/sessionTerminalWorkspace';
 import type { SessionTerminalWorkspaceV1 } from '@happier-dev/protocol/terminal/workspace';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { SessionTerminalWorkspaceView } from '@/components/sessions/terminal/strip/SessionTerminalWorkspaceView';
 import { SessionTerminalPage, SessionTerminalPageView } from '@/components/sessions/panes/terminal/SessionTerminalPage';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
@@ -211,6 +212,46 @@ describe('Project terminal through the incumbent pane workspace', () => {
         } finally { await screen?.unmount(); await home.dispose(); }
     });
 
+    it('opens a Project script on its checkout and restarts the same launch', async () => {
+        const serverId = 'srv_project_terminal_script';
+        const workspace = { serverId, workspaceId: 'accepted', machineId: 'machine', rootPath: '/accepted' };
+        const ref = { id: workspace.workspaceId, serverId, machineId: workspace.machineId, rootPath: workspace.rootPath, createdAtMs: 1 };
+        const home = await serveCensusHome(serverId, [ref], undefined, [], true);
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+            await vi.waitFor(() => expect(readCurrentProjectAccountRows(storage.getState())).toMatchObject({ status: 'ready', workspaceRefs: [ref] }));
+            const scopeId = buildProjectPaneScopeId(workspace.workspaceId, serverId);
+            const launch = { kind: 'package_script', runTargetId: 'build' };
+            const terminalId = 'project-script-process';
+            outputRpc.mockImplementation(async ({ method }) => {
+                if (method === RPC_METHODS.DAEMON_TERMINAL_LIST) {
+                    return { ok: true, terminals: [], machineShell: { ok: true, cwd: workspace.rootPath } };
+                }
+                if (method === RPC_METHODS.DAEMON_TERMINAL_ENSURE || method === RPC_METHODS.DAEMON_TERMINAL_RESTART) {
+                    return { ok: true, terminalId, reused: false };
+                }
+                return { ok: true, terminalId, frames: [], nextByteOffset: 0, availableByteOffset: 0, droppedBeforeByteOffset: 0, done: false };
+            });
+            screen = await renderScreen(<AppPaneProvider><RoutedProjectTerminal scopeId={scopeId} workspace={workspace}
+                workspaceRef={ref} phone={false} /></AppPaneProvider>);
+            await vi.waitFor(() => expect(screen!.findAllByType(SessionTerminalWorkspaceView)).toHaveLength(1));
+            expect(await invoke({ actionId: 'session.terminals.run_script', input: {
+                scopeId, machineId: workspace.machineId, cwd: workspace.rootPath, runTargetId: launch.runTargetId,
+            } })).toMatchObject({ ok: true });
+            const member = readSessionTerminalWorkspaceForScope(scopeId)?.tabs[0]?.terminals[0];
+            expect(member?.target).toMatchObject({ kind: 'workspace_shell', workspace, launch });
+            await vi.waitFor(() => expect(screen!.findAllByType('XtermBoundary')).toHaveLength(1));
+            await act(async () => screen!.findByType('XtermBoundary').props.onReady(80, 24));
+            const processRequests = (method: string) => outputRpc.mock.calls
+                .filter(([request]) => request.method === method).map(([request]) => request.payload);
+            await vi.waitFor(() => expect(processRequests(RPC_METHODS.DAEMON_TERMINAL_ENSURE)).toMatchObject([{ workspace, launch }]));
+            await vi.waitFor(() => expect(screen!.findByType(EmbeddedTerminalPane).props.controller.status).toBe('connected'));
+            await act(async () => screen!.findByType(SessionTerminalWorkspaceView).props.onTabMenuSelect(member!.id, 'restart'));
+            await vi.waitFor(() => expect(processRequests(RPC_METHODS.DAEMON_TERMINAL_RESTART)).toMatchObject([{ workspace, launch }]));
+        } finally { await screen?.unmount(); await home.dispose(); }
+    });
+
     it('discloses the Machine placement before opening a Project Shell and the terminal rights after it', async () => {
         const serverId = 'srv_project_terminal_trust';
         const workspace = { serverId, workspaceId: 'accepted', machineId: 'machine', rootPath: '/accepted' };
@@ -377,8 +418,6 @@ describe('Project terminal through the incumbent pane workspace', () => {
                                 encoding: 'base64', data: bytes.toString('base64') }],
                             nextByteOffset: bytes.length, availableByteOffset: bytes.length, droppedBeforeByteOffset: 0, done: false, holdForOutput: true,
                         } : nextRead.promise;
-                    case RPC_METHODS.DAEMON_TERMINAL_STREAM_ACK:
-                        return { ok: true };
                     default:
                         throw new Error(`Unexpected RPC ${method}`);
                 }
@@ -507,7 +546,7 @@ describe('Project terminal through the incumbent pane workspace', () => {
         }
     });
 
-    it.each(['selecting a running Shell', 'creating a new Shell', 'closing a recovered tab'])('lists this Project\'s running Shells on the Machine and preserves their original members when %s', async intent => {
+    it.each(['selecting a running Shell', 'creating a new Shell', 'closing a recovered tab', 'renaming a recovered Shell'])('lists this Project\'s running Shells on the Machine and preserves their original members when %s', async intent => {
         const serverId = 'srv_pf56_recover';
         const workspace = { serverId, workspaceId: 'accepted', machineId: 'machine', rootPath: '/accepted' };
         const sibling = { ...workspace, workspaceId: 'same-project-checkout', rootPath: '/accepted-sibling' };
@@ -544,6 +583,7 @@ describe('Project terminal through the incumbent pane workspace', () => {
                 rpc: outputRpc.mock.calls.map(([request]) => request.method), text: screen.getTextContent(),
                 rows: readCurrentProjectAccountRows(storage.getState())?.status,
             })).not.toBeNull());
+            expect(outputRpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_TERMINAL_LIST)).toHaveLength(1);
             expect(screen.findByTestId('project-terminal-workspace-list-row-sibling-shell')).not.toBeNull();
             expect(screen.findByTestId('project-terminal-workspace-list-row-ended')).toBeNull();
             expect(screen.findByTestId('project-terminal-workspace-list-row-private')).toBeNull();
@@ -560,6 +600,17 @@ describe('Project terminal through the incumbent pane workspace', () => {
                 await act(async () => screen.findAllByType(SessionTerminalWorkspaceView)[0]!.props.onNewShell());
                 await vi.waitFor(() => expect(readSessionTerminalWorkspaceForScope(scopeId)?.tabs
                     .some(tab => tab.terminals.some(member => !['old-desktop', 'sibling-shell'].includes(member.id)))).toBe(true));
+            } else if (intent === 'renaming a recovered Shell') {
+                const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValueOnce('Reopened shell');
+                try {
+                    const row = screen.findByTestId('project-terminal-workspace-list-row-sibling-shell')!;
+                    await act(async () => row.props.onLongPress({}));
+                    const menu = screen.findAllByType(DropdownMenu).find(node => node.props.items?.some((item: { id: string }) => item.id === 'rename'));
+                    expect(menu).toBeDefined();
+                    expect(readSessionTerminalWorkspaceForScope(scopeId, EMPTY_TERMINAL_WORKSPACE)?.tabs ?? []).toEqual([]);
+                    await act(async () => menu!.props.onSelect('rename'));
+                    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Reopened shell'));
+                } finally { prompt.mockRestore(); }
             } else {
                 await act(async () => screen.findByTestId('project-terminal-workspace-list-row-sibling-shell')!.props.onPress());
             }
@@ -577,7 +628,7 @@ describe('Project terminal through the incumbent pane workspace', () => {
                 expect(active?.terminals[0]).toMatchObject({ target: { kind: 'workspace_shell', workspace } });
                 expect(['old-desktop', 'sibling-shell']).not.toContain(active?.focusedTerminalId);
                 expect(active?.focusedTerminalId).toBe(active?.terminals[0]?.id);
-            } else if (intent !== 'closing a recovered tab') {
+            } else if (intent === 'selecting a running Shell') {
                 expect(recovered?.activeTabId).toBe('sibling-shell');
                 expect(active?.focusedTerminalId).toBe('sibling-shell');
             }
@@ -733,7 +784,7 @@ describe('Project terminal through the incumbent pane workspace', () => {
                 if (method === RPC_METHODS.DAEMON_TERMINAL_ENSURE || method === RPC_METHODS.DAEMON_TERMINAL_RESTART) {
                     return { ok: true, terminalId, reused: false };
                 }
-                return { ok: true, terminalId, frames: [], nextByteOffset: 0, availableByteOffset: 0, droppedBeforeByteOffset: 0, done: true };
+                return { ok: true, terminalId, frames: [], nextByteOffset: 0, availableByteOffset: 0, droppedBeforeByteOffset: 0, done: false };
             });
             const sessionId = 'asleep-session';
             const scopeId = isSession ? createSessionPaneScopeId(sessionId, serverId) : buildProjectPaneScopeId(workspace.workspaceId, serverId);

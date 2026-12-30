@@ -172,10 +172,22 @@ const FEATURE_CATALOG_DEFINITION = {
     dependencies: [],
     representation: 'server',
   },
+  'attachments.homeSessionPictures': {
+    description: 'Private picture uploads for plain Sessions running on the Home.',
+    defaultFailMode: 'fail_closed',
+    dependencies: ['attachments.uploads'],
+    representation: 'server',
+  },
   'sharing.session': {
     description: 'Session sharing with Accounts, Teams and Groups: access grants, responsibility and atomic initial access.',
     defaultFailMode: 'fail_closed',
     dependencies: [],
+    representation: 'server',
+  },
+  'sharing.sessionMinimumView': {
+    description: 'Preserve an existing direct Session grant when requesting at least View.',
+    defaultFailMode: 'fail_closed',
+    dependencies: ['sharing.session'],
     representation: 'server',
   },
   'sharing.public': {
@@ -310,6 +322,12 @@ const FEATURE_CATALOG_DEFINITION = {
     dependencies: ['machines'],
     representation: 'server',
   },
+  'machines.sessionHelperAccountLoans': {
+    description: 'Optional Connected Account grants at encrypted scoped Session start.',
+    defaultFailMode: 'fail_closed',
+    dependencies: ['machines'],
+    representation: 'server',
+  },
   'machines.pools': {
     description: 'Personal Machine Pool administration and exact target selection.',
     defaultFailMode: 'fail_closed',
@@ -365,7 +383,7 @@ const FEATURE_CATALOG_DEFINITION = {
     representation: 'client',
   },
   'machines.liveStream.directPeer': {
-    description: 'Direct peer machine live stream capability.',
+    description: 'Compatibility field for unavailable direct machine live stream delivery.',
     defaultFailMode: 'fail_closed',
     dependencies: ['machines.liveStream'],
     representation: 'server',

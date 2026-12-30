@@ -20,6 +20,11 @@ export function readBundledPluginName(pluginId: string): string | null {
     return resolvePluginLocalizedText({ projection: null, pluginId, value: BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION[pluginId]?.displayName }) || null;
 }
 
+/** What a plugin this App ships does, for a page that has no other word on it. */
+export function readBundledPluginDescription(pluginId: string): string | null {
+    return resolvePluginLocalizedText({ projection: null, pluginId, value: BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION[pluginId]?.description }) || null;
+}
+
 /** A plugin's version when it says something: "0.0.0" is a raw placeholder, never a version. */
 export function readablePluginVersion(version: string): string | null {
     const text = version.trim();

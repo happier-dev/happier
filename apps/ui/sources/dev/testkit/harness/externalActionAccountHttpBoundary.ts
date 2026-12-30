@@ -40,6 +40,7 @@ import {
 import { isDeploymentChildRootActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { computeExternalActionRequestEnvelopeDigestV1, decodeExternalActionResolvedTargetV1, signExternalActionApprovalInputV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { isDeploymentDatabaseStatementWriteAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { isDeploymentReadOnlyCarrierAdmissionV1, usesManagedControllerExternalActionCodecV1, openExternalActionInvocationTransportKeyV1, openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1,
     type ExternalActionRequesterInvocationV1, type RequestedSecretAnswerV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { ACTION_OPERATION_GET_ACTION_ID_V1, ACTION_OPERATION_LIST_ACTION_ID_V1, isRequesterOperationActionIdV1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
@@ -155,6 +156,7 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
             authorization: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>;
             envelope: ExternalActionRequestEnvelope;
             requesterAccountContext: NonNullable<ReturnType<typeof openExternalActionRequesterAccountContextV1>>;
+            runSignIns?: import('@happier-dev/protocol/workflows/workflowRunSignInsV1').WorkflowRunSignInsV1;
             pluginInvocation?: ExternalActionRequestEnvelopeV1['pluginInvocation'];
             requestId?: string;
             /** Actual network headers, for policy assertions at the HTTP boundary. */
@@ -228,9 +230,10 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
             resourceMode: codec ? 'e2ee' as const : 'plain' as const, accessState: 'ready' as const,
             ...(params.sessionStart ? { sessionStart: params.sessionStart } : {}) } } : {}),
     };
-    // As the Home does, an encrypted person's Workflow on another person's Full Machine is sealed to that installation.
-    const encryptedForeignWorkflow = params.encryption !== undefined && params.custodian !== undefined && params.custodian.accountId !== params.accountId
-        && params.accessClass === 'full' && params.actionId === 'workflow.run.start';
+    const encryptedFullGuest = params.encryption !== undefined && params.custodian !== undefined
+        && params.custodian.accountId !== params.accountId && params.accessClass === 'full';
+    const encryptedForeignWorkflow = encryptedFullGuest && params.actionId === 'workflow.run.start';
+    const encryptedForeignRun = encryptedFullGuest && params.actionId === 'execution.run.start' && params.sessionId !== undefined;
     const roots = new Map<string, ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>>();
     const projectMachineRow = (init?: RequestInit) =>
         !params.custodian && params.accessClass === undefined
@@ -297,10 +300,12 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
             if (params.managedOperationResourceId !== undefined && !managedOperation) {
                 return Response.json({ error: 'action_forbidden' }, { status: 403 });
             }
-            const plainDeploymentRead = envelope.v === 2 && !params.encryption && isDeploymentReadOnlyCarrierAdmissionV1(
-                projectExternalActionDeploymentReadEnvelopeAdmissionV1({ actionId: params.actionId, envelope }));
+            const deploymentAdmission = projectExternalActionDeploymentReadEnvelopeAdmissionV1({ actionId: params.actionId, envelope });
+            const plainDeploymentTransport = envelope.v === 2 && !params.encryption
+                && (isDeploymentReadOnlyCarrierAdmissionV1(deploymentAdmission)
+                    || isDeploymentDatabaseStatementWriteAdmissionV1(deploymentAdmission));
             // These requests can seal to the installation on either Account mode.
-            if ((envelope.v === 2) !== Boolean(params.encryption || requesterOperationRead || managedOperation || plainDeploymentRead
+            if ((envelope.v === 2) !== Boolean(params.encryption || requesterOperationRead || managedOperation || plainDeploymentTransport
                 || params.managedAcquireDelegation)) throw new Error('Unexpected external Action fixture Account mode');
             const target = envelope.target;
             if (!target || (request && request.machineId !== machine.id) || (target.kind === 'session'
@@ -384,11 +389,12 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                         ...(deploymentReadAdmission ? { deploymentReadAdmission } : {}),
                         ...(deploymentCandidatePublication ? { deploymentCandidatePublication } : {}),
                         ...(restrictedForeignCustody ? { restrictedTarget: true as const } : {}),
-                        ...(encryptedForeignWorkflow ? { fullRequesterStart: true as const, workflowRequesterConfirmation: request.workflowRequesterConfirmation } : {}),
+                        ...(encryptedForeignWorkflow || encryptedForeignRun ? { fullRequesterStart: true as const } : {}),
+                        ...(encryptedForeignWorkflow ? { workflowRequesterConfirmation: request.workflowRequesterConfirmation } : {}),
                         requestEnvelopeDigest,
                     },
                     installationRecipient: { ...installationRecipientAnswerFixture({ publicKey: installation.publicKey, secretKey: installation.privateKey },
-                        machine.installationId!), ...(encryptedForeignWorkflow ? { accessClass: 'full' as const } : {}) },
+                        machine.installationId!), ...(encryptedForeignWorkflow || encryptedForeignRun ? { accessClass: 'full' as const } : {}) },
                 });
                 roots.set(authorization.token, authorization);
                 return Response.json(authorization);
@@ -399,7 +405,7 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                 authentication: { kind: 'account' as const, tokenEpoch: params.tokenEpoch },
                 actionId: params.actionId, target };
             // Another person's computer opens these requests with its own key only, e.g. a change to a Sync link.
-            const usesControllerCodec = requesterOperationRead || ((params.encryption !== undefined || managedOperation || plainDeploymentRead || params.managedAcquireDelegation)
+            const usesControllerCodec = requesterOperationRead || ((params.encryption !== undefined || managedOperation || plainDeploymentTransport || params.managedAcquireDelegation)
                 && request?.executionAuthorization !== undefined
                 && !request.executionAuthorization.invocationTransportKey && usesManagedControllerExternalActionCodecV1(request.executionAuthorization.binding));
             const controllerCodec = usesControllerCodec
@@ -427,7 +433,8 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                     authorization: request.executionAuthorization, envelope, resourceContinuation, requestId: envelope.requestId,
                     signal: init?.signal, requestHeaders });
             } else if (params.requesterInvocation === 'optional' && !request?.executionAuthorization?.requesterAccountContext) {
-                result = await params.execute(input, { target: machineTarget, envelope, resourceContinuation, requestId: envelope.requestId, signal: init?.signal, requestHeaders });
+                result = await params.execute(input, { target: machineTarget, envelope, resourceContinuation, requestId: envelope.requestId,
+                    authorization: request?.executionAuthorization, signal: init?.signal, requestHeaders });
             } else if (params.requesterInvocation === 'none') {
                 if (!requesterOperationRead && request?.executionAuthorization?.requesterAccountContext) {
                     throw new Error('Unexpected private requester Account carrier');
@@ -454,6 +461,7 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                     if (!invocation) throw new Error('Missing private requester invocation');
                     result = await params.execute(input, { target: machineTarget, invocation,
                     authorization: request.executionAuthorization, envelope, requesterAccountContext: opened.credentials,
+                    runSignIns: opened.runSignIns,
                     ...(envelope.pluginInvocation ? { pluginInvocation: envelope.pluginInvocation } : {}),
                     requestId: envelope.requestId, signal: init?.signal, requestHeaders });
                 }
@@ -499,9 +507,9 @@ export async function createServedMachineActionRelay(params: Readonly<{
             serverUrl: home.serverUrl, serverIdentityId: home.serverIdentityId, accountId: home.accountId, machineId, actionId,
             tokenEpoch: home.tokenEpoch ?? 0, ...(home.encryption ? { encryption: home.encryption } : {}),
             // The receiving daemon reports its RPC failure as the Action's execution failure.
-            execute: async (input: unknown, opened?: Readonly<{ invocation?: ExternalActionRequesterInvocationV1 }>) => {
+            execute: async (input: unknown, opened: Readonly<{ target: MachineTarget; invocation?: ExternalActionRequesterInvocationV1 }>) => {
                 try { return await params.execute(actionId, input, { serverId: home.serverId, machineId, accountId: home.accountId,
-                    ...(opened?.invocation ? { invocation: opened.invocation } : {}) }); }
+                    ...(opened.invocation ? { invocation: opened.invocation } : {}) }); }
                 catch (error) { return { [relayedFailure]: { errorCode: readRpcErrorCode(error) ?? 'action_failed',
                     error: error instanceof Error ? error.message : 'action_failed',
                     ...(error instanceof Error && 'failureCause' in error ? { failureCause: error.failureCause } : {}),

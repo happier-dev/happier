@@ -1,3 +1,4 @@
+import type { ServerAccountReadContext } from '@/sync/api/account/serverAccountReadContext';
 import {
     getConnectedServiceQuotaSnapshotSealed,
     requestConnectedServiceQuotaSnapshotRefresh,
@@ -60,6 +61,7 @@ export type LegacyQuotaSnapshotLoadContext = Readonly<{
     credentials: AuthCredentials;
     credentialScope: string;
     serverBasis: ExpectedActiveServerFetchBasis;
+    accountRead?: ServerAccountReadContext;
     serviceId: ConnectedServiceId;
     profileId: string;
     resolveAccountMode: () => Promise<CredentialScopedAccountMode>;
@@ -200,7 +202,7 @@ function reconcilePolling(key: string, initialReadCompleted?: boolean): void {
         }),
     );
     if (!entry.observation) entry.observation = observeUsageProjection({
-        serverId: ctx.serverBasis.serverId,
+        serverId: ctx.accountRead?.accountLifetime.scope.serverId ?? ctx.serverBasis.serverId,
         initialReadCompleted: resolvedInitialReadCompleted,
         read: () => { entry.loadAttempted = true; return runLoad(key, ctx); },
         busy: () => Boolean(entry.loadPromise || entry.refreshPromise),
@@ -257,7 +259,8 @@ export function subscribeQuotaSnapshotEntry(key: string | null, listener: () => 
 async function runLoad(key: string, ctx: QuotaSnapshotLoadContext, signal?: AbortSignal): Promise<ConnectedServiceQuotaSnapshotV1 | null> {
     const entry = getOrCreateEntry(key);
     if (entry.loadPromise) return entry.loadPromise;
-    if (!isScopeActive(ctx.credentialScope)) return null;
+    const scopeIsCurrent = () => isScopeActive(ctx.credentialScope) && (ctx.accountRead?.accountLifetime.isCurrent() ?? true);
+    if (!scopeIsCurrent()) return null;
     entry.loading = true;
     entry.error = null;
     publish(key, entry);
@@ -266,7 +269,7 @@ async function runLoad(key: string, ctx: QuotaSnapshotLoadContext, signal?: Abor
         const isCurrent = () => entries.get(key) === entry && entry.loadPromise === promise;
         try {
             const mode = await ctx.resolveAccountMode();
-            if (!isCurrent() || !isScopeActive(ctx.credentialScope)) return null;
+            if (!isCurrent() || !scopeIsCurrent()) return null;
             // A read is the server's GET: the server decides the route and storage mode (404/409),
             // so no machine is asked. Daemon-executed operations (refresh, recovery) stay admitted.
 
@@ -275,10 +278,10 @@ async function runLoad(key: string, ctx: QuotaSnapshotLoadContext, signal?: Abor
                     serviceId: ctx.serviceId,
                     profileId: ctx.profileId,
                 }, {
-                    expectedActiveServer: ctx.serverBasis,
+                    ...(ctx.accountRead ? { request: ctx.accountRead.request } : { expectedActiveServer: ctx.serverBasis }),
                     ...(signal ? { signal } : {}),
                 });
-                if (!isCurrent() || !isScopeActive(ctx.credentialScope)) return null;
+                if (!isCurrent() || !scopeIsCurrent()) return null;
                 const opened = normalizePlanLabel(read?.snapshot ?? null);
                 entry.snapshot = opened ?? (entry.refreshing ? entry.snapshot : null);
                 entry.nextFetchAtMs = Number.POSITIVE_INFINITY;
@@ -293,10 +296,10 @@ async function runLoad(key: string, ctx: QuotaSnapshotLoadContext, signal?: Abor
                 serviceId: ctx.serviceId,
                 profileId: ctx.profileId,
             }, {
-                expectedActiveServer: ctx.serverBasis,
+                ...(ctx.accountRead ? { request: ctx.accountRead.request } : { expectedActiveServer: ctx.serverBasis }),
                 ...(signal ? { signal } : {}),
             });
-            if (!isCurrent() || !isScopeActive(ctx.credentialScope)) return null;
+            if (!isCurrent() || !scopeIsCurrent()) return null;
             const opened = normalizePlanLabel(sealed
                 ? openConnectedServiceQuotaViewSnapshot(ctx.credentials, sealed.sealed, {
                     serviceId: ctx.serviceId,
@@ -311,7 +314,7 @@ async function runLoad(key: string, ctx: QuotaSnapshotLoadContext, signal?: Abor
             }
             return opened;
         } catch (error) {
-            if (!isCurrent() || !isScopeActive(ctx.credentialScope)) return null;
+            if (!isCurrent() || !scopeIsCurrent()) return null;
             entry.error = sanitizeEndpointErrorMessage(error) ?? t('common.error');
             entry.nextFetchAtMs = Number.POSITIVE_INFINITY;
             if (!entry.snapshot) entry.snapshot = null;
@@ -388,6 +391,10 @@ export function retainQuotaSnapshotPolling(key: string, ctx: QuotaSnapshotLoadCo
 }
 
 export async function refreshQuotaSnapshot(key: string, ctx: QuotaSnapshotRefreshContext): Promise<void> {
+    if (ctx.accountRead) {
+        await runLoad(key, ctx);
+        return;
+    }
     const entry = getOrCreateEntry(key);
     const previousRefresh = entry.refreshPromise;
     if (previousRefresh && entry.refreshing) {

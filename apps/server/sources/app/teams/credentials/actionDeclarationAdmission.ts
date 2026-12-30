@@ -20,7 +20,7 @@ import type { Tx } from '@/storage/inTx';
 
 export type TeamCredentialActionDeclarationAdmission =
     | Readonly<{ ok: true; declaration: Readonly<{ version: string; manifestDigestSha256: PluginUiArtifactDigestV1 }>;
-        action: PluginActionContributionV2; manifest: ParsedPluginManifestV2 }>
+        action: PluginActionContributionV2; manifest: ParsedPluginManifestV2; deploymentObservation: boolean }>
     | Readonly<{ ok: false; reason: ProviderBrokerActionDeclarationRefusalV3 }>;
 
 type TeamCredentialDeclarationRead = Readonly<{
@@ -33,6 +33,7 @@ type TeamCredentialDeclarationRead = Readonly<{
 type TeamCredentialDeclarationAdmissionInput = TeamCredentialDeclarationRead & Readonly<{
     rootActionId: string;
     admittedReviewedChildActionId?: string;
+    requireDeploymentObservation?: boolean;
     pluginVersion: string;
     source: TeamCredentialSourceBindingV1;
     /** Read before the Account lock. */
@@ -43,15 +44,14 @@ function readProjectSystemToolIdentity(rootActionId: string | undefined, consume
     return rootActionId === consumer.actionId && isProjectFiniteActionIdV1(rootActionId) ? consumer.purpose.consumer : null;
 }
 
-/** Reads the consumer's selected declaration body before the caller takes its
- * Account serialization lock; admission rechecks only its identity under it. */
+/** Reads the consumer's selected declaration body. */
 export async function readTeamCredentialActionDeclaration(input: TeamCredentialDeclarationRead & Readonly<{
     directRootActionId?: string;
-}>): Promise<CurrentPluginDeclarationV1 | null> {
+}>, tx: Tx = db): Promise<CurrentPluginDeclarationV1 | null> {
     const identity = readProjectSystemToolIdentity(input.directRootActionId, input.consumer)
         ?? parseQualifiedPluginActionId(input.consumer.actionId);
     if (!identity) return null;
-    return await resolveCurrentPluginDeclarationTx({ tx: db, accountId: input.accountId,
+    return await resolveCurrentPluginDeclarationTx({ tx, accountId: input.accountId,
         pluginId: identity.pluginId, version: input.consumer.pluginVersion,
         machineId: input.machineId, machineInstallationId: input.machineInstallationId });
 }
@@ -126,20 +126,21 @@ function isDeploymentTargetActionForRoot(
     consumerActionId: string,
     identity: Readonly<{ pluginId: string; localId: string }>,
     manifest: ParsedPluginManifestV2,
+    requiredRole?: 'observe',
 ): boolean {
     const allowedRoles = DEPLOYMENT_ROOT_ACTION_ROLES_V1.get(rootActionId);
     if (!allowedRoles) return false;
     // Reviewed child roots require the signed reviewed-child annotation to match; deployments.targets.check
     // directly inspects the declared target under its own root without a separate review child.
-    if (rootActionId !== 'deployments.targets.check' && admittedReviewedChildActionId !== consumerActionId) {
+    if ((requiredRole || rootActionId !== 'deployments.targets.check') && admittedReviewedChildActionId !== consumerActionId) {
         return false;
     }
-    if (rootActionId === 'deployments.environments.update' && isDeclaredOptionsReadAction(identity, manifest)) {
+    if (!requiredRole && rootActionId === 'deployments.environments.update' && isDeclaredOptionsReadAction(identity, manifest)) {
         return true;
     }
     return (manifest.contributes.deploymentTargets ?? []).some(descriptor =>
         readDeploymentTargetActionRolesV1(descriptor).some(binding =>
-            binding.action === identity.localId && allowedRoles.has(binding.role),
+            binding.action === identity.localId && allowedRoles.has(binding.role) && (!requiredRole || binding.role === requiredRole),
         ),
     );
 }
@@ -171,12 +172,19 @@ export async function admitTeamCredentialActionDeclarationInTx(tx: Tx, input: Te
     const identity = parseQualifiedPluginActionId(input.consumer.actionId);
     if (!identity) return { ok: false, reason: 'action_not_declared' };
     const declaration = await readCurrentPreparedDeclaration(tx, input, identity.pluginId);
-    if (!declaration || (input.rootActionId !== input.consumer.actionId
-        && !(input.rootActionId === ACTION_INVOKE_ACTION_ID_V1 && input.admittedReviewedChildActionId === input.consumer.actionId)
-        && !isDeploymentTargetActionForRoot(input.rootActionId, input.admittedReviewedChildActionId, input.consumer.actionId, identity, declaration.manifest)
-        && !isDeclaredOptionsReadActionForRoot(input.rootActionId, identity, declaration.manifest)
-        && !isManagedProvisionerOperationActionForRootV1(input.rootActionId, identity, declaration.manifest)
-        && !isScmHostingOperationActionForRootV1(input.rootActionId, identity, declaration.manifest))) {
+    if (!declaration) return { ok: false, reason: 'action_not_declared' };
+    const deploymentObservation = input.requireDeploymentObservation === true;
+    const matchesDeclaration = deploymentObservation
+        ? isDeploymentTargetActionForRoot(input.rootActionId, input.admittedReviewedChildActionId,
+            input.consumer.actionId, identity, declaration.manifest, 'observe')
+        : input.rootActionId === input.consumer.actionId
+            || (input.rootActionId === ACTION_INVOKE_ACTION_ID_V1 && input.admittedReviewedChildActionId === input.consumer.actionId)
+            || isDeploymentTargetActionForRoot(input.rootActionId, input.admittedReviewedChildActionId,
+                input.consumer.actionId, identity, declaration.manifest)
+            || isDeclaredOptionsReadActionForRoot(input.rootActionId, identity, declaration.manifest)
+            || isManagedProvisionerOperationActionForRootV1(input.rootActionId, identity, declaration.manifest)
+            || isScmHostingOperationActionForRootV1(input.rootActionId, identity, declaration.manifest);
+    if (!matchesDeclaration) {
         return { ok: false, reason: 'action_not_declared' };
     }
     const requests = resolvePluginActionConnectedAccountUseRequestsV2(declaration.manifest, identity.localId);
@@ -193,5 +201,5 @@ export async function admitTeamCredentialActionDeclarationInTx(tx: Tx, input: Te
         return { ok: false, reason: 'source_not_declared' };
     }
     return { ok: true, declaration: { version: declaration.manifest.version, manifestDigestSha256: computePluginManifestDigestV2(declaration.manifest) },
-        action, manifest: declaration.manifest };
+        action, manifest: declaration.manifest, deploymentObservation };
 }

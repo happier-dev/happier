@@ -19,7 +19,8 @@ import {
 } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 
 import { readUnchosenAccountModes } from '../../governance/homeAccountModes';
-import type { HomeSettingDraft, HomeSettingDraftValue } from '../../governance/homeSettingDraft';
+import { isHomeSettingWritable } from '../../governance/homeSettingDeclaration';
+import { isHomeCertificateChoiceUnrecorded, type HomeSettingDraft, type HomeSettingDraftValue } from '../../governance/homeSettingDraft';
 
 /**
  * Certificate sign-in on Sign-in providers (Plan 2 U1, lab `certificate-sign-in-1217` final mode): which Home
@@ -39,7 +40,7 @@ export function isHomeCertificateSectionId(value: unknown): value is HomeCertifi
 /** The sections a first setup walks through before its one Save (`su` s1–s4); the last two read Policies. */
 export const HOME_CERTIFICATE_SETUP_SECTIONS = ['gateway', 'trust', 'recognise', 'opening'] as const;
 
-const CERTIFICATE_METHOD_ID = 'mtls';
+export const CERTIFICATE_METHOD_ID = 'mtls';
 
 /** The gateway's identity headers (the legacy input) and the certificate field each carries, in template order. */
 export const HOME_CERTIFICATE_HEADER_FIELDS: ReadonlyMap<string, 'email' | 'upn' | 'subject' | 'fingerprint' | 'issuer'> = new Map([
@@ -89,7 +90,14 @@ export function selectHomeCertificateEntries(settings: Pick<HomeSettingsProjecti
  * when this changes (a save, a restart applying, another person's change).
  */
 export function homeCertificateSetupKey(entries: HomeCertificateEntries): string {
-  return JSON.stringify(Object.values(entries).flat().map((entry) => entry ? [entry.key, entry.value, entry.applied?.pending ?? false] : null));
+  return JSON.stringify(Object.values(entries).flat().map((entry) => entry ? [
+    entry.key,
+    entry.value,
+    entry.applied?.pending ?? false,
+    entry === entries.identitySource || entry === entries.forwardedFormat
+      ? isHomeCertificateChoiceUnrecorded(entry) : null,
+    entry.recordedMappingValue,
+  ] : null));
 }
 
 /** A key's value as the draft has it, else as saved. */
@@ -141,6 +149,24 @@ export function stageEmailDomains(entry: HomeSettingEntryV1, domains: readonly s
   return sameList(saved, next) ? null : { kind: 'value', value: next.length > 0 ? next : null };
 }
 
+/**
+ * Whether new people may wait for the owner to confirm how certificates are read: the identity field is unrecorded, or
+ * the deployment sets a format other than the default that is. An unrecorded default format holds nobody back.
+ */
+export function needsHomeCertificateConfirmation(entries: HomeCertificateEntries): boolean {
+  return isHomeCertificateChoiceUnrecorded(entries.identitySource)
+    || (isHomeCertificateChoiceUnrecorded(entries.forwardedFormat) && entries.forwardedFormat.value !== 'legacy_headers');
+}
+
+/** The draft with every certificate choice this Home has not recorded staged as it is, so Save records it. */
+export function stageUnrecordedCertificateChoices(entries: HomeCertificateEntries, draft: HomeSettingDraft): HomeSettingDraft {
+  const next: Record<string, HomeSettingDraftValue> = { ...draft };
+  for (const entry of [entries.identitySource, entries.forwardedFormat]) {
+    if (isHomeCertificateChoiceUnrecorded(entry)) next[entry.key] ??= { kind: 'value', value: entry.value };
+  }
+  return next;
+}
+
 function sameList(left: readonly string[], right: readonly string[]): boolean {
   return left.length === right.length && left.every((item, index) => item === right[index]);
 }
@@ -176,9 +202,10 @@ export type HomeCertificateState =
  * certificate details. A proxy list alone does not: it serves every forwarded header, not only certificates.
  */
 export function isHomeCertificateConfigured(entries: HomeCertificateEntries): boolean {
-  if (entries.trustForwardedHeaders?.value === true) return true;
+  if (entries.trustForwardedHeaders?.value === true || entries.trustForwardedHeaders?.source === 'home') return true;
   const own = [
     entries.identitySource,
+    entries.forwardedFormat,
     entries.allowedIssuers,
     entries.allowedEmailDomains,
     entries.autoProvision,
@@ -187,9 +214,18 @@ export function isHomeCertificateConfigured(entries: HomeCertificateEntries): bo
   return own.some((entry) => entry !== undefined && (entry.source === 'home' || entry.fixed));
 }
 
-export function resolveHomeCertificateState(
+export function resolveHomeCertificateStatus(entries: HomeCertificateEntries, method: HomeCertificateMethod): Readonly<{
+  state: HomeCertificateState;
+  restartPending: boolean;
+}> {
+  const restartPending = entries.trustedProxies?.applied?.pending === true;
+  return { state: resolveHomeCertificateState(entries, method, restartPending), restartPending };
+}
+
+function resolveHomeCertificateState(
   entries: HomeCertificateEntries,
   method: HomeCertificateMethod,
+  restartPending: boolean,
 ): HomeCertificateState {
   if (method.fixed) return { kind: 'locked', on: method.on };
   const proxies = readHomeTrustedProxies(text(entries.trustedProxies?.value));
@@ -197,7 +233,7 @@ export function resolveHomeCertificateState(
   if (!configured) return { kind: 'not_set_up' };
   if (proxies.kind === 'all') return { kind: 'trusts_every_address' };
   if (!isDedicatedCertificateGatewayList(proxies)) return { kind: 'needs_address' };
-  if (entries.trustedProxies?.applied?.pending === true) return { kind: 'restart_needed' };
+  if (restartPending) return { kind: 'restart_needed' };
   return method.on ? { kind: 'on' } : { kind: 'off' };
 }
 
@@ -258,20 +294,17 @@ export function stageHomeCertificateAutomatic(
 ): HomeSettingDraft {
   const enabledEntry = entries.autoRedirectEnabled;
   const providerEntry = entries.autoRedirectProvider;
-  if (!enabledEntry || !providerEntry) return draft;
+  if (!isHomeSettingWritable(enabledEntry) || !providerEntry) return draft;
+  const replaceProvider = on && text(providerEntry.value).trim() !== CERTIFICATE_METHOD_ID;
+  if (replaceProvider && !isHomeSettingWritable(providerEntry)) return draft;
+
   const next: Record<string, HomeSettingDraftValue> = { ...draft };
   delete next[enabledEntry.key];
   delete next[providerEntry.key];
-  const saved = readSavedHomeAutomatic(entries);
   // Back to what is saved: nothing staged, the saved provider kept as it was.
-  if (on === saved.certificate) return next;
-  if (on) {
-    next[enabledEntry.key] = { kind: 'value', value: true };
-    next[providerEntry.key] = { kind: 'value', value: CERTIFICATE_METHOD_ID };
-    return next;
-  }
-  // Certificate was the automatic one: manual entry again.
-  next[enabledEntry.key] = { kind: 'value', value: false };
+  if (on === readSavedHomeAutomatic(entries).certificate) return next;
+  next[enabledEntry.key] = { kind: 'value', value: on };
+  if (replaceProvider) next[providerEntry.key] = { kind: 'value', value: CERTIFICATE_METHOD_ID };
   return next;
 }
 

@@ -1,4 +1,5 @@
 import { useState, type ReactElement } from 'react';
+import { providerPublicHeaderValuesAreSendable, PROVIDER_PUBLIC_HEADER_VALUE_ENCODING_ERROR } from '@happier-dev/protocol/providers/credential-headers';
 
 import { CountedDisclosureFrame } from './CountedDisclosureItem.js';
 import { HappierDisclosureCaret } from './DisclosureCaret.js';
@@ -43,18 +44,19 @@ export type EndpointHeadersEditorProps = Readonly<{
   copy: EndpointHeadersEditorCopy;
   disabled?: boolean;
   /** The layer's next entries, or null to remove them all (the layer then inherits every value). */
-  onChange: (next: Record<string, string> | null) => void;
+  onChange: (next: Record<string, string> | null) => void | Promise<boolean>;
   /** The hairline under the folded row; an enclosing group injects it. */
   showDivider?: boolean;
 }>;
 
-/** The header names one layer shows: the required ones, then what it inherits, then its own. */
+/** The header names one layer shows, including optional declarations with only a hint. */
 export function readEndpointHeaderNames(input: Readonly<{
   required?: readonly string[];
   inherited: EndpointHeaderMap;
   layer: EndpointHeaderMap | null;
+  hints?: EndpointHeaderMap;
 }>): string[] {
-  return [...new Set([...(input.required ?? []), ...Object.keys(input.inherited), ...Object.keys(input.layer ?? {})])];
+  return [...new Set([...(input.required ?? []), ...Object.keys(input.inherited), ...Object.keys(input.layer ?? {}), ...Object.keys(input.hints ?? {})])];
 }
 
 /**
@@ -64,11 +66,13 @@ export function readEndpointHeaderNames(input: Readonly<{
  * Values are never secrets: credentials belong in Saved Secrets, not in these maps.
  */
 export function EndpointHeadersEditor(props: EndpointHeadersEditorProps): ReactElement | null {
-  const { values, inherited, required, copy } = props;
-  const names = readEndpointHeaderNames({ required, inherited, layer: values });
-  const missing = names.filter((name) => (values?.[name] ?? inherited[name] ?? '') === '');
+  const { values, inherited, required, hints, copy } = props;
+  const names = readEndpointHeaderNames({ required, inherited, layer: values, hints });
+  const requiredNames = new Set(required);
+  const missing = [...requiredNames].filter((name) => (values?.[name] ?? inherited[name] ?? '') === '');
   const changedCount = Object.keys(values ?? {}).length;
   const [expanded, setExpanded] = useState(() => changedCount > 0 || missing.length > 0);
+  const [invalidHeader, setInvalidHeader] = useState<string | null>(null);
   if (names.length === 0) return null;
   const summary = missing.length > 0
     ? copy.needs(missing.join(', '))
@@ -76,12 +80,20 @@ export function EndpointHeadersEditor(props: EndpointHeadersEditorProps): ReactE
       // A draft has only its own changes; a saved layer says which layer holds them.
       ? props.layer === 'draft' ? copy.changedCount(changedCount) : `${copy.set} · ${copy.changedCount(changedCount)}`
       : copy.inherited;
-  const commit = (name: string, draft: string): string => {
+  const commit = (name: string, draft: string): string | void | Promise<boolean> => {
     const value = draft.trim();
+    if (!providerPublicHeaderValuesAreSendable({ [name]: value })) {
+      setInvalidHeader(name);
+      return;
+    }
+    setInvalidHeader(current => current === name ? null : current);
     const next: Record<string, string> = { ...values };
     if (value === '' || value === inherited[name]) delete next[name];
     else next[name] = value;
-    if ((values?.[name] ?? null) !== (next[name] ?? null)) props.onChange(Object.keys(next).length > 0 ? next : null);
+    if ((values?.[name] ?? null) !== (next[name] ?? null)) {
+      const saved = props.onChange(Object.keys(next).length > 0 ? next : null);
+      if (saved instanceof Promise) return saved;
+    }
     return next[name] ?? inherited[name] ?? '';
   };
   return (
@@ -104,14 +116,16 @@ export function EndpointHeadersEditor(props: EndpointHeadersEditorProps): ReactE
     >
       {names.map((name) => {
         const own = values?.[name];
-        const source = own !== undefined ? copy.set : inherited[name] !== undefined ? copy.inherited : copy.required;
-        const hint = props.hints?.[name];
+        const source = own !== undefined ? copy.set
+          : inherited[name] !== undefined ? copy.inherited
+            : requiredNames.has(name) ? copy.required : undefined;
+        const hint = hints?.[name];
         return (
           <Item
             key={name}
             testID={`${props.testID}.header.${name}.row`}
             title={name}
-            subtitle={hint ? `${source} · ${hint}` : source}
+            subtitle={source && hint ? `${source} · ${hint}` : source ?? hint}
             accessoryWraps
             accessoryOutsidePressable
             accessory={(
@@ -120,7 +134,8 @@ export function EndpointHeadersEditor(props: EndpointHeadersEditorProps): ReactE
                 presentation="field"
                 label={name}
                 value={own ?? inherited[name] ?? ''}
-                onChange={() => undefined}
+                error={invalidHeader === name ? PROVIDER_PUBLIC_HEADER_VALUE_ENCODING_ERROR : undefined}
+                onChange={() => setInvalidHeader(current => current === name ? null : current)}
                 onCommit={(draft) => commit(name, draft)}
                 allowEmpty
                 monospace
@@ -138,7 +153,10 @@ export function EndpointHeadersEditor(props: EndpointHeadersEditorProps): ReactE
           title={copy.reset}
           subtitle={copy.resetDescription}
           disabled={props.disabled}
-          onPress={() => props.onChange(null)}
+          onPress={() => {
+            setInvalidHeader(null);
+            props.onChange(null);
+          }}
         />
       ) : null}
     </CountedDisclosureFrame>

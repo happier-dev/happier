@@ -30,7 +30,11 @@ describe('teleportVoiceAgentToSessionRoot', () => {
   let bindingAtStop: ReturnType<typeof readVoiceConversationBindingMetadata>;
   let unsubscribeActivity: (() => void) | undefined;
 
-  function setTeleportPolicy(policy: Readonly<{ teleportEnabled?: boolean; stayInVoiceHome?: boolean }>) {
+  function setTeleportPolicy(policy: Readonly<{
+    teleportEnabled?: boolean;
+    stayInVoiceHome?: boolean;
+    rootSessionPolicy?: 'continue' | 'new';
+  }>) {
     const voice = storage.getState().settings.voice;
     const config = readLocalConversationVoiceSettings(voice);
     storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({ voice: writeVoiceProviderSettingsConfig(voice, 'local_conversation', {
@@ -111,7 +115,13 @@ describe('teleportVoiceAgentToSessionRoot', () => {
     await harness?.dispose();
   });
 
-  it('rebinds the global voice agent to the requested session root before stopping the global run', async () => {
+  it('rebinds to the requested repository before stopping the run even when another repository was used more recently', async () => {
+    setTeleportPolicy({ rootSessionPolicy: 'continue' });
+    const home = active.binding.conversationSessionAddress.serverId;
+    storage.getState().applySessions([createSessionFixture({ id: 'other-carrier', serverId: home, active: true,
+      createdAt: Date.now(), metadata: writeVoiceConversationScopeMetadata({ path: '/other-repo', host: 'voice.test',
+        machineId: 'machine-1', flavor: 'claude', ...buildSystemSessionMetadataV1({ key: 'voice_conversation', hidden: true }),
+      }, { kind: 'session_root', sessionRootId: 'other-root' }) })]);
     await expect(teleportVoiceAgentToSessionRoot({ sessionId: 's1' })).resolves.toEqual({ ok: true });
     const target = { serverId: active.binding.conversationSessionAddress.serverId, sessionId: 's1' };
     expect(voiceSessionBindingStore.getState().getByControlSessionId(VOICE_AGENT_GLOBAL_SESSION_ID))
@@ -121,6 +131,15 @@ describe('teleportVoiceAgentToSessionRoot', () => {
     expect(daemon.requests.filter(request => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP))
       .toEqual([{ method: SESSION_RPC_METHODS.EXECUTION_RUN_STOP, input: { runId: 'local-agent-run' } }]);
     expect(daemon.readRetainedRun()).toBeNull();
+  });
+
+  it('refuses an unmounted destination Home even when the mounted Home has the same Session id', async () => {
+    setTeleportPolicy({ rootSessionPolicy: 'new' });
+    const target = { sessionId: 's1', serverId: 'unmounted-home' };
+    await expect(teleportVoiceAgentToSessionRoot(target)).resolves.toEqual({ ok: false, code: 'VOICE_TELEPORT_UNAVAILABLE' });
+    expect(daemon.requests).toEqual([]);
+    expect(voiceSessionBindingStore.getState().getByControlSessionId(VOICE_AGENT_GLOBAL_SESSION_ID)).toEqual(active.binding);
+    expect(daemon.readRetainedRun()?.status).toBe('running');
   });
 
   it('fails closed when teleport is disabled', async () => {

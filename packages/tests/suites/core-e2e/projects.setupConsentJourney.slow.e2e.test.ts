@@ -1,12 +1,15 @@
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
 import { connectUiPersonActionClient } from '@happier-tests/ui-action-client';
 import { ProjectCommandActionOutputV1Schema } from '@happier-dev/protocol/actions/actionCompletion';
+import type { ProjectSetupReviewV1 } from '@happier-dev/protocol/actions/projectSetupConsentFailure';
 import { PROJECT_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { ActionOperationGetV1ResponseSchema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { readProjectCommandApproval } from '../../../../apps/ui/sources/components/approvals/ProjectCommandApprovalFacts';
+import { ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/workspaces/projectSetup/projectDefinitionInspectionV1';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import type { ProjectCommandSourceV1, ProjectManifestV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
@@ -85,12 +88,28 @@ async function executeAction(id: Parameters<NonNullable<typeof ui>['executePrese
   return result;
 }
 
-async function prepareThroughInbox(input: unknown) {
+async function prepareThroughInbox(
+  input: unknown,
+  decision: 'approve' | 'reject',
+  review: (setup: ProjectSetupReviewV1, remembersConsent: boolean) => Promise<void>,
+) {
   const person = ui;
   if (!person) throw new Error('Person Action connection unavailable');
-  // The mounted person retains the accepted checkout while answering the terminal's Ask.
-  return account.executeWithApproval('projects.prepare', input, artifactId =>
-    person.executeConfirmed('approval.request.decide', { artifactId, decision: 'approve' }, personActionContext(person.serverId)));
+  let asked = false;
+  const result = await account.executeWithApproval('projects.prepare', input, async artifactId => {
+    const request = await person.readStoredApproval(artifactId);
+    expect(request).toMatchObject({ actionId: 'projects.prepare', status: 'open' });
+    if (!request || !('actionId' in request) || request.actionId !== 'projects.prepare') {
+      throw new Error('Inbox approval omitted the Project Action');
+    }
+    const presentation = readProjectCommandApproval(request);
+    if (presentation?.kind !== 'setup' || !presentation.setupReview) throw new Error('Inbox omitted the setup review');
+    await review(presentation.setupReview, presentation.remembersConsent);
+    asked = true;
+    return person.executeConfirmed('approval.request.decide', { artifactId, decision }, personActionContext(person.serverId));
+  });
+  expect(asked, JSON.stringify(result)).toBe(true);
+  return result;
 }
 
 async function action(id: Parameters<NonNullable<typeof ui>['executePresented']>[0], input: unknown) {
@@ -110,7 +129,7 @@ async function observe(operationId: string, waitForTerminal = false) {
 
 async function expectSetupSucceeded(operationId: string, context: string) {
   const operation = await observe(operationId, true);
-  expect(operation.state, `${context}: ${operation.error?.errorCode ?? operation.state}`).toBe('succeeded');
+  expect(operation.state, `${context}: ${JSON.stringify(operation.error ?? operation.state)}`).toBe('succeeded');
 }
 
 async function settledOrReview(operationId: string) {
@@ -176,70 +195,138 @@ it.skipIf(process.platform === 'win32').each(cases)('remembers setup consent the
   const trust = async () => PROJECT_ACTION_OUTPUT_SCHEMAS_V1['projects.trust.list'].parse(await action('projects.trust.list', {
     project: { serverId: ui!.serverId, projectId },
   })).trust;
-  // The CLI requester passes its real Inbox review before its setup operation
-  // can hold for the person's separate This time / Remember decision in the UI.
-  // An initial own-UI press already consents to this invocation's setup effect.
-  const prepare = async () => {
-    const result = await prepareThroughInbox({ workspace, phase: 'setup' });
+  const setup = { workspace, phase: 'setup' as const };
+  const readEffects = () => readFile(join(root, 'effects'), 'utf8');
+  const confirmedPrepare = (input: unknown) =>
+    ui!.executeConfirmed('projects.prepare', input, personActionContext(ui!.serverId));
+  const operationFrom = (result: Awaited<ReturnType<typeof confirmedPrepare>>) => {
     expect(result.ok, JSON.stringify(result)).toBe(true);
     if (!result.ok) throw new Error(result.errorCode);
     return ProjectCommandActionOutputV1Schema.parse(result.result).operation;
   };
-  // The same checkout/principal first completes an ordinary supported setup.
-  // A later refusal is meaningful only after this real control has succeeded.
-  const control = await prepare();
-  const controlReview = await settledOrReview(control.operationId);
-  expect(controlReview.setupReview).toBeDefined();
-  await action('projects.prepare', { workspace, phase: 'setup', heldOperationId: control.operationId,
-    expectedEffectDigest: controlReview.setupReview!.reviewedEffectDigest, consentScope: 'thisTime' });
-  await expectSetupSucceeded(control.operationId, 'same-fixture known-good setup control');
+  const inspectSetup = async () => {
+    const { setupReview } = ProjectDefinitionInspectOutputSchema.parse(await action('projects.inspect', {
+      workspace, read: { kind: 'setup' },
+    }));
+    if (!setupReview) throw new Error('Project inspection omitted the setup review');
+    return setupReview;
+  };
+  const holdForRemember = async (reviewedEffectDigest: string) => {
+    // The App's Remember choice sends the reviewed digest without This time.
+    // The Computer holds the exact setup until the person records Trust.
+    const accepted = operationFrom(await confirmedPrepare({ ...setup, expectedEffectDigest: reviewedEffectDigest }));
+    const operation = await settledOrReview(accepted.operationId);
+    expect(operation.setupReview).toMatchObject({
+      code: 'project_setup_consent_required', reviewedEffectDigest,
+    });
+    return operation.operationId;
+  };
+  const rememberInput = (heldOperationId: string, expectedEffectDigest: string) => ({
+    ...setup, heldOperationId, expectedEffectDigest, consentScope: 'untilChanged' as const,
+  });
+
+  // Same-checkout positive control: the one Inbox approval runs the known setup
+  // and settles without another question or a remembered Trust record.
+  const control = operationFrom(await prepareThroughInbox(setup, 'approve', async (review, remembersConsent) => {
+    expect(remembersConsent).toBe(false);
+    expect(review.reviewedEffect).toMatchObject({
+      lifecycle: { setup: [{ command: 'printf control > control-effects' }] },
+    });
+    await expect(readFile(join(root, 'control-effects'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+  }));
+  const controlResult = await settledOrReview(control.operationId);
+  expect(controlResult.state, JSON.stringify(controlResult.error ?? controlResult.state)).toBe('succeeded');
+  expect(controlResult.setupReview).toBeUndefined();
   expect(await readFile(join(root, 'control-effects'), 'utf8')).toBe('control');
   expect(await trust()).toEqual([]);
-  await writeFile(manifestPath, JSON.stringify(manifest));
-  const first = await prepare();
-  const pending = await settledOrReview(first.operationId);
-  expect(pending.setupReview?.code).toBe('project_setup_consent_required');
-  const digest = pending.setupReview!.reviewedEffectDigest;
-  const consent = { workspace, phase: 'setup' as const, heldOperationId: first.operationId,
-    expectedEffectDigest: digest, consentScope: 'untilChanged' as const };
-  if (scenario.name === 'literal script') {
-    // The CLI decision must consume the same captured approval. Re-dispatching
-    // prepare changes its signed origin and conflicts before Trust is written.
-    const rememberedConsent = await prepareThroughInbox(consent);
-    expect(rememberedConsent.ok, JSON.stringify(rememberedConsent)).toBe(true);
-    if (!rememberedConsent.ok) throw new Error(rememberedConsent.errorCode);
-    expect(ProjectCommandActionOutputV1Schema.parse(rememberedConsent.result).operation.operationId).toBe(first.operationId);
-  } else await action('projects.prepare', consent);
-  await expectSetupSucceeded(first.operationId, 'approved setup succeeds');
-  expect(await readFile(join(root, 'effects'), 'utf8')).toBe('original');
-  expect(await trust()).toMatchObject([{ value: { reviewedEffectDigest: digest } }]);
 
-  const remembered = await settledOrReview((await prepare()).operationId);
+  await writeFile(manifestPath, JSON.stringify(manifest));
+  const { reviewedEffectDigest: digest } = await inspectSetup();
+  const firstId = await holdForRemember(digest);
+  await expect(readEffects()).rejects.toMatchObject({ code: 'ENOENT' });
+  const consent = rememberInput(firstId, digest);
+  if (scenario.name === 'literal script') {
+    // The CLI decision consumes the same captured approval and retained operation.
+    const remembered = operationFrom(await prepareThroughInbox(consent, 'approve', async (review, remembersConsent) => {
+      expect(remembersConsent).toBe(true);
+      expect(review.reviewedEffectDigest).toBe(digest);
+      await expect(readEffects()).rejects.toMatchObject({ code: 'ENOENT' });
+    }));
+    expect(remembered.operationId).toBe(firstId);
+  } else {
+    expect(operationFrom(await confirmedPrepare(consent)).operationId).toBe(firstId);
+  }
+  await expectSetupSucceeded(firstId, 'approved setup succeeds');
+  expect(await readEffects()).toBe('original');
+  const originalTrust = await trust();
+  expect(originalTrust).toMatchObject([{ value: { reviewedEffectDigest: digest } }]);
+
+  // The App passes the saved review as a freshness precondition. Only matching
+  // Trust can make this exact invocation run again without a question.
+  const [storedTrust] = originalTrust;
+  if (!storedTrust || !('value' in storedTrust)) throw new Error('Remembered setup Trust is missing');
+  const savedDigest = storedTrust.value.reviewedEffectDigest;
+  const remembered = await settledOrReview(operationFrom(await confirmedPrepare({
+    ...setup, expectedEffectDigest: savedDigest,
+  })).operationId);
   expect(remembered.state).toBe('succeeded');
   expect(remembered.setupReview).toBeUndefined();
-  expect(await readFile(join(root, 'effects'), 'utf8')).toBe('original');
+  expect(await readEffects()).toBe('originaloriginal');
 
   await writeFile(join(root, scenario.changedFile), scenario.changedBytes);
-  const changed = await settledOrReview((await prepare()).operationId);
-  expect(changed.setupReview?.reviewedEffectDigest).toBeTruthy();
-  expect(changed.setupReview?.reviewedEffectDigest).not.toBe(digest);
-  expect(changed.state).not.toBe('succeeded');
-  expect(await readFile(join(root, 'effects'), 'utf8')).toBe('original');
-  // A stale approval must not execute the new bytes. The next explicit person
-  // decision uses the current review, so the journey proves recovery too.
-  const staleApproval = await executeAction('projects.prepare', { workspace, phase: 'setup', heldOperationId: changed.operationId,
-    expectedEffectDigest: digest, consentScope: 'thisTime' });
+  const { reviewedEffectDigest: changedDigest } = await inspectSetup();
+  expect(changedDigest).not.toBe(digest);
+  const checkChangedReview = async (review: ProjectSetupReviewV1) => {
+    expect(review.reviewedEffectDigest).toBe(changedDigest);
+    const files = expect.arrayContaining([{
+      file: scenario.changedFile,
+      digest: createHash('sha256').update(scenario.changedBytes).digest('hex'),
+    }]);
+    expect(review.reviewedEffect).toMatchObject(scenario.toolchain
+      ? { toolchain: { files } }
+      : { lifecycle: { setup: [expect.objectContaining({ files })] } });
+    expect(await readEffects()).toBe('originaloriginal');
+    expect(await trust()).toEqual(originalTrust);
+  };
+  const denied = await prepareThroughInbox(setup, 'reject', async (review, remembersConsent) => {
+    expect(remembersConsent).toBe(false);
+    await checkChangedReview(review);
+  });
+  expect(denied).toMatchObject({ ok: false, errorCode: 'approval_rejected' });
+  expect(await readEffects()).toBe('originaloriginal');
+  expect(await trust()).toEqual(originalTrust);
+
+  const rememberChanged = scenario.name === 'literal script' || scenario.name === 'toolchain loaded file';
+  const changedHeldId = rememberChanged ? await holdForRemember(changedDigest) : undefined;
+  const staleApproval = await executeAction('projects.prepare', {
+    ...setup, ...(changedHeldId ? { heldOperationId: changedHeldId } : {}),
+    expectedEffectDigest: digest, consentScope: 'thisTime',
+  });
   expect(staleApproval).toMatchObject({ ok: false, errorCode: 'project_setup_effect_changed' });
-  const refused = await observe(changed.operationId);
-  expect(refused.state).not.toBe('succeeded');
-  expect(refused.setupReview?.reviewedEffectDigest).toBe(changed.setupReview!.reviewedEffectDigest);
-  expect(await readFile(join(root, 'effects'), 'utf8')).toBe('original');
-  expect(await trust()).toMatchObject([{ value: { reviewedEffectDigest: digest } }]);
-  await action('projects.prepare', { workspace, phase: 'setup', heldOperationId: changed.operationId,
-    expectedEffectDigest: refused.setupReview!.reviewedEffectDigest, consentScope: 'untilChanged' });
-  await expectSetupSucceeded(changed.operationId, 'changed setup succeeds after fresh consent');
-  expect(await readFile(join(root, 'effects'), 'utf8')).toBe('originalchanged');
-  expect(await trust()).toMatchObject([{ value: { reviewedEffectDigest: refused.setupReview!.reviewedEffectDigest } }]);
+  if (changedHeldId) {
+    const refused = await observe(changedHeldId);
+    expect(refused.state).not.toBe('succeeded');
+    expect(refused.setupReview?.reviewedEffectDigest).toBe(changedDigest);
+  }
+  expect(await readEffects()).toBe('originaloriginal');
+  expect(await trust()).toEqual(originalTrust);
+
+  const changed = operationFrom(await prepareThroughInbox(
+    changedHeldId ? rememberInput(changedHeldId, changedDigest) : setup, 'approve', async (review, remembersConsent) => {
+      expect(remembersConsent).toBe(rememberChanged);
+      await checkChangedReview(review);
+    },
+  ));
+  if (changedHeldId) expect(changed.operationId).toBe(changedHeldId);
+  const changedResult = await settledOrReview(changed.operationId);
+  expect(changedResult.state, JSON.stringify(changedResult.error ?? changedResult.state)).toBe('succeeded');
+  expect(changedResult.setupReview).toBeUndefined();
+  expect(await readEffects()).toBe('originaloriginalchanged');
+  if (rememberChanged) {
+    expect(await trust()).toMatchObject([{ value: { reviewedEffectDigest: changedDigest } }]);
+  } else {
+    expect(await trust()).toEqual(originalTrust);
+  }
   if (scenario.name === 'literal script') {
     await expect(readFile(join(root, 'teardown-effects'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
     const teardown = ProjectCommandActionOutputV1Schema.parse(await action('projects.prepare', { workspace, phase: 'teardown' })).operation;
@@ -247,6 +334,6 @@ it.skipIf(process.platform === 'win32').each(cases)('remembers setup consent the
     expect(rememberedTeardown.state).toBe('succeeded');
     expect(rememberedTeardown.setupReview).toBeUndefined();
     expect(await readFile(join(root, 'teardown-effects'), 'utf8')).toBe('removed');
-    expect(await readFile(join(root, 'effects'), 'utf8')).toBe('originalchanged');
+    expect(await readFile(join(root, 'effects'), 'utf8')).toBe('originaloriginalchanged');
   }
 });

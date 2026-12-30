@@ -9,12 +9,12 @@ import type {
 import type { ActionSettingsContributedAction } from '@/components/settings/actions/buildActionSettingsEntries';
 import type { ApprovalProfileSelectedActions } from '@/components/settings/actions/approvalProfileWrites';
 import { resolveSelectedActionIds } from '@/components/settings/actions/picker/actionPickerSelection';
-import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { isActionWithheldFromApiTokensV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { buildActionPickerCatalog, buildActionPickerPluginCategories, type ActionPickerCatalog } from '@/components/settings/actions/picker/actionPickerCatalog';
 import { providerModelConnectionTitle } from '@/providers/models/providerModelConnectionTitle';
 import { memoizeForLanguage } from '@/text/memoizeForLanguage';
 
-import type { ApiTokenGrantAudience } from './ApiTokenGrantEditor';
+import type { ApiTokenGrantAudience } from './apiTokenGrantComputerReach';
 import { apiTokenGrantModelKey, readApiTokenGrantSelection } from './apiTokenGrantDraft';
 
 const grantCatalog = {
@@ -32,7 +32,7 @@ export function buildApiTokenGrantActionCatalog(
     pluginTitles: ReadonlyMap<string, string>,
     audience: ApiTokenGrantAudience,
 ): ActionPickerCatalog {
-    return buildActionPickerCatalog(listActionSpecsForSurface(audience),
+    return buildActionPickerCatalog(listActionSpecsForSurface(audience).filter((spec) => !isActionWithheldFromApiTokensV1(spec.id)),
         buildActionPickerPluginCategories(contributed.filter((action) => action.surfaces.includes(audience)), pluginTitles));
 }
 

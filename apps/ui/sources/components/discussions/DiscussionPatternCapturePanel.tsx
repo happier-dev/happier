@@ -5,6 +5,7 @@ import type {
   WorkflowDefinitionCaptureRequestV1,
   WorkflowDefinitionCaptureResultV1,
 } from '@happier-dev/protocol/workflows/actionsV1';
+import { listWorkflowBlockOrdinalsV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 
 import { useExecutableParticipantLabel } from '@/components/sessions/authoring/useExecutableParticipantLabel';
 import { ExecutableParticipantPickerBody } from '@/components/sessions/authoring/ExecutableParticipantPickerBody';
@@ -16,7 +17,7 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { FieldItem } from '@/components/ui/forms/FieldItem';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Switch } from '@/components/ui/forms/Switch';
-import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
 import {
   ExpandableItem,
@@ -30,6 +31,7 @@ import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import {
   MODAL_AWARE_FLOATING_POPOVER_PORTAL_OPTIONS,
   Popover,
+  type PopoverAnchor,
 } from '@/components/ui/popover';
 import { SelectionListFilterChip } from '@/components/ui/selectionList/SelectionListFilterChips';
 import { StatusPill } from '@/components/ui/status/StatusPill';
@@ -37,6 +39,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { nameCapturedAgentInputs } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 import { projectWorkflowFlow } from '@/components/workflows/flow/workflowFlowProjection';
 import { listWorkflowPersonInputs, resolveWorkflowInputTitle } from '@/components/workflows/presentation/workflowBuiltinInputPresentation';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -54,13 +57,86 @@ export type DiscussionPatternCaptureMessage = Readonly<{
 }>;
 
 type Capture = ReturnType<typeof useDiscussionWorkflowCapture>;
-type CaptureStep = WorkflowDefinitionCaptureResultV1['steps'][number];
-type CaptureChoice = NonNullable<
+type DiscussionDraft = WorkflowDefinitionCaptureResultV1;
+type DiscussionChoice = NonNullable<
   WorkflowDefinitionCaptureRequestV1['choices']
 >[number];
-type CaptureRole = CaptureChoice['role'];
-type UnresolvedReason =
-  WorkflowDefinitionCaptureResultV1['unresolved'][number]['reason'];
+
+export type WorkflowCaptureRole = DiscussionChoice['role'];
+
+/** One piece of what happened, and what it becomes in the Workflow. */
+export type WorkflowCaptureStep = Readonly<{
+  id: string;
+  role: WorkflowCaptureRole;
+  text: string;
+  usesIds: readonly string[];
+  inputName?: string;
+  participantInputName?: string;
+  /** The step it became in the Workflow. */
+  blockId?: string;
+  participant?: DiscussionDraft['steps'][number]['participant'];
+  perRun: boolean;
+  /** Work of a Session brings its own name, who did it and what they were asked; a message has neither. */
+  work?: Readonly<{ title: string; who: string | null; instruction: string }>;
+}>;
+
+export type WorkflowCaptureStepPatch = Partial<
+  Pick<WorkflowCaptureStep, 'role' | 'usesIds' | 'participant' | 'perRun'>
+>;
+
+/** Something the source couldn't answer. What blocks keeps the editor closed; the rest is asked at each run. */
+export type WorkflowCaptureOpenPoint = Readonly<{
+  stepId: string | null;
+  text: string;
+  blocks: boolean;
+  actions?: readonly Readonly<{ id: string; label: string; onPress: () => void }>[];
+}>;
+
+export type WorkflowCaptureReview = Readonly<{
+  status: 'loading' | 'review' | 'failed';
+  error: unknown;
+  draft: Readonly<{
+    definition: DiscussionDraft['definition'];
+    inputs: DiscussionDraft['inputs'];
+    steps: readonly WorkflowCaptureStep[];
+  }> | null;
+  openPoints: readonly WorkflowCaptureOpenPoint[];
+  /** How many steps still need the person before the editor can open. */
+  blocked: number;
+  onRetry: () => void;
+  onChooseAgain: () => void;
+  onChoose: (step: WorkflowCaptureStep, patch: WorkflowCaptureStepPatch) => void;
+  /** Editing what a step is asked is typed here and read again once the field is left. */
+  onInstruction?: (step: WorkflowCaptureStep, instruction: string) => void;
+  onInstructionDone?: () => void;
+  onInputPerRun?: (name: string, perRun: boolean) => void;
+}>;
+
+export type WorkflowCaptureChoices = Readonly<{
+  /** Only the groups that hold something, in reading order; one group needs no title. */
+  groups: readonly Readonly<{
+    id: string;
+    title?: string;
+    items: readonly Readonly<{ id: string; title: string; detail?: string }>[];
+  }>[];
+  chosen: ReadonlySet<string>;
+  onToggle: (id: string) => void;
+  onReview: () => void;
+  /** What stands in the list's place while it is read or can't be. */
+  state?: Readonly<{ kind: 'loading' }> | Readonly<{ kind: 'failed'; error: unknown; onRetry: () => void }>;
+}>;
+
+type WorkflowCaptureCopy = Readonly<{
+  icon: IconName;
+  title: string;
+  subtitle: string;
+  choose: string;
+  empty: string;
+  change: string;
+  needsReview: string;
+  privacy: string;
+  roleInput: string;
+}>;
 
 const PANEL_WIDTH = 440;
 
@@ -113,13 +189,7 @@ function DiscussionPatternCaptureEditor(
     reviewed.current = state.request.messageIds;
 
   const toggle = React.useCallback(
-    (id: string) =>
-      setChosen((previous) => {
-        const next = new Set(previous);
-        if (next.has(id)) next.delete(id);
-        else next.add(id);
-        return next;
-      }),
+    (id: string) => setChosen((previous) => toggled(previous, id)),
     [setChosen],
   );
   const reviewChosen = React.useCallback(() => {
@@ -134,15 +204,17 @@ function DiscussionPatternCaptureEditor(
     void capture.review({ messageIds: [] });
   }, [capture, reviewed, setChosen]);
   const choose = React.useCallback(
-    (step: CaptureStep, patch: Partial<Omit<CaptureChoice, 'messageId'>>) => {
+    (step: WorkflowCaptureStep, patch: WorkflowCaptureStepPatch) => {
       const current = state.request?.choices ?? [];
-      const base = current.find(
-        (choice) => choice.messageId === step.messageId,
-      ) ?? { messageId: step.messageId, role: step.role };
+      const base = current.find((choice) => choice.messageId === step.id) ?? {
+        messageId: step.id,
+        role: step.role,
+      };
+      const { usesIds, ...rest } = patch;
       void capture.review({
         choices: [
-          ...current.filter((choice) => choice.messageId !== step.messageId),
-          { ...base, ...patch },
+          ...current.filter((choice) => choice.messageId !== step.id),
+          { ...base, ...rest, ...(usesIds ? { dependsOnMessageIds: [...usesIds] } : {}) },
         ],
       });
     },
@@ -154,6 +226,87 @@ function DiscussionPatternCaptureEditor(
   }, [capture, name, props.discussionTitle]);
 
   const draft = state.draft;
+  const blocked = new Set(draft?.unresolved.map((item) => item.messageId)).size;
+  const sourceCount =
+    draft?.provenance.messages.length ?? state.request?.messageIds.length ?? 0;
+  return (
+    <WorkflowCapturePanel
+      open
+      anchorRef={props.anchorRef}
+      onClose={capture.close}
+      copy={{
+        icon: 'bookmark',
+        title: t('workflows.start.capture.title'),
+        subtitle: t('workflows.start.capture.subtitle', { title: props.discussionTitle }),
+        choose: t('workflows.start.capture.chooseDescription'),
+        empty: t('workflows.start.capture.emptyBody'),
+        change: t('workflows.start.capture.changeMessages'),
+        needsReview: t('workflows.start.capture.needsReview', { count: blocked }),
+        privacy: t('workflows.start.capture.privacy', { count: sourceCount }),
+        roleInput: t('workflows.start.capture.roleInput'),
+      }}
+      name={name}
+      onNameChange={setName}
+      choices={choosing ? {
+        groups: [{ id: 'messages', items: props.messages.map((message) => ({
+          id: message.id, title: message.author, detail: message.text })) }],
+        chosen,
+        onToggle: toggle,
+        onReview: reviewChosen,
+      } : null}
+      review={{
+        status: state.status === 'failed' || state.status === 'loading' ? state.status : 'review',
+        error: state.error,
+        draft: draft ? {
+          definition: draft.definition,
+          inputs: draft.inputs,
+          steps: draft.steps.map(({ messageId, dependsOnMessageIds, ...step }) => ({
+            ...step, id: messageId, usesIds: dependsOnMessageIds })),
+        } : null,
+        openPoints: draft?.unresolved.map((item) => ({ stepId: item.messageId, blocks: true,
+          text: t(`workflows.start.capture.reasons.${item.reason}`) })) ?? [],
+        blocked,
+        onRetry: () => void capture.review(),
+        onChooseAgain: chooseAgain,
+        onChoose: choose,
+        onInputPerRun: draft?.provenance.workflow ? undefined
+          : (inputName, perRun) => void capture.setInputPerRun(inputName, perRun),
+      }}
+      canOpenEditor={capture.canOpenEditor}
+      openingEditor={state.status === 'loading'}
+      onOpenEditor={openEditor}
+      accountLifetime={props.accountLifetime}
+    />
+  );
+}
+
+export function toggled(previous: ReadonlySet<string>, id: string): ReadonlySet<string> {
+  const next = new Set(previous);
+  if (!next.delete(id)) next.add(id);
+  return next;
+}
+
+/**
+ * Make a Workflow of what happened: choose the pieces, settle what is open, then open the unsaved draft in the
+ * editor. A Discussion's messages and a Session's work both come here; each keeps its own reads and handoff.
+ */
+export function WorkflowCapturePanel(props: Readonly<{
+  open: boolean;
+  anchorRef?: React.RefObject<View | null>;
+  anchor?: PopoverAnchor;
+  onClose: () => void;
+  copy: WorkflowCaptureCopy;
+  name: string;
+  onNameChange: (name: string) => void;
+  /** Present while the person chooses; the review shows otherwise. */
+  choices: WorkflowCaptureChoices | null;
+  review: WorkflowCaptureReview;
+  canOpenEditor: boolean;
+  openingEditor: boolean;
+  onOpenEditor: () => void;
+  accountLifetime: ServerAccountScopeLifetime;
+}>) {
+  const { choices, copy } = props;
   const footer = (
     <RoundButtonSizeScope size="small" presentation="uniform">
       <View style={styles.footer}>
@@ -162,25 +315,25 @@ function DiscussionPatternCaptureEditor(
           size="small"
           display="inverted"
           title={t('common.cancel')}
-          onPress={capture.close}
+          onPress={props.onClose}
         />
         <View style={styles.footerEnd}>
-          {choosing ? (
+          {choices ? (
             <RoundButton
               testID="discussion-pattern-capture-review"
               size="small"
               title={t('workflows.start.capture.reviewSteps')}
-              disabled={chosen.size === 0}
-              onPress={reviewChosen}
+              disabled={choices.chosen.size === 0 || choices.state !== undefined}
+              onPress={choices.onReview}
             />
           ) : (
             <RoundButton
               testID="discussion-pattern-capture-open-editor"
               size="small"
               title={t('workflows.start.capture.openInEditor')}
-              disabled={!capture.canOpenEditor}
-              loading={state.status === 'loading'}
-              onPress={openEditor}
+              disabled={!props.canOpenEditor}
+              loading={props.openingEditor}
+              onPress={props.onOpenEditor}
             />
           )}
         </View>
@@ -190,8 +343,9 @@ function DiscussionPatternCaptureEditor(
 
   return (
     <Popover
-      open
+      open={props.open}
       anchorRef={props.anchorRef}
+      anchor={props.anchor}
       placement="bottom"
       gap={6}
       maxHeightCap={720}
@@ -199,8 +353,8 @@ function DiscussionPatternCaptureEditor(
       fit="shift"
       phonePresentation="sheet"
       sheetHeader="none"
-      accessibilityLabel={t('workflows.start.capture.title')}
-      onRequestClose={capture.close}
+      accessibilityLabel={copy.title}
+      onRequestClose={props.onClose}
       backdrop={{ enabled: false }}
       portal={MODAL_AWARE_FLOATING_POPOVER_PORTAL_OPTIONS}
     >
@@ -213,31 +367,23 @@ function DiscussionPatternCaptureEditor(
           header={
             <View style={styles.header}>
               <DiscussionSheetHeader
-                icon="bookmark"
-                title={t('workflows.start.capture.title')}
-                subtitle={t('workflows.start.capture.subtitle', {
-                  title: props.discussionTitle,
-                })}
+                icon={copy.icon}
+                title={copy.title}
+                subtitle={copy.subtitle}
               />
             </View>
           }
           footer={footer}
         >
           <View testID="discussion-pattern-capture" style={styles.body}>
-            {choosing ? (
-              <ChooseMessages
-                messages={props.messages}
-                chosen={chosen}
-                onToggle={toggle}
-              />
+            {choices ? (
+              <Choose choices={choices} copy={copy} />
             ) : (
               <Review
-                capture={capture}
-                draft={draft}
-                name={name}
-                onNameChange={setName}
-                onChooseAgain={chooseAgain}
-                onChoose={choose}
+                review={props.review}
+                copy={copy}
+                name={props.name}
+                onNameChange={props.onNameChange}
                 accountLifetime={props.accountLifetime}
               />
             )}
@@ -248,14 +394,36 @@ function DiscussionPatternCaptureEditor(
   );
 }
 
-function ChooseMessages(
-  props: Readonly<{
-    messages: readonly DiscussionPatternCaptureMessage[];
-    chosen: ReadonlySet<string>;
-    onToggle: (id: string) => void;
-  }>,
-) {
-  if (props.messages.length === 0) {
+function Choose({ choices, copy }: Readonly<{ choices: WorkflowCaptureChoices; copy: WorkflowCaptureCopy }>) {
+  const { state } = choices;
+  if (state) {
+    return state.kind === 'loading' ? (
+      <SurfaceStateCard
+        testID="discussion-pattern-capture-sources-loading"
+        size="line"
+        layout="inline"
+        kind="loading"
+        accessibilitySemantics="status"
+        title={t('workflows.start.capture.session.loading')}
+      />
+    ) : (
+      <SurfaceStateCard
+        testID="discussion-pattern-capture-sources-failed"
+        size="line"
+        layout="inline"
+        kind="error"
+        accessibilitySemantics="alert"
+        title={t('workflows.start.capture.session.loadFailed')}
+        reason={resolveWorkflowProblemPresentation(state.error).message}
+        action={{
+          testID: 'discussion-pattern-capture-sources-retry',
+          label: t('workflows.start.retry.action'),
+          onPress: state.onRetry,
+        }}
+      />
+    );
+  }
+  if (choices.groups.every((group) => group.items.length === 0)) {
     return (
       <SurfaceStateCard
         testID="discussion-pattern-capture-empty"
@@ -263,7 +431,7 @@ function ChooseMessages(
         layout="inline"
         kind="empty"
         title={t('workflows.start.capture.emptyTitle')}
-        reason={t('workflows.start.capture.emptyBody')}
+        reason={copy.empty}
       />
     );
   }
@@ -274,105 +442,115 @@ function ChooseMessages(
         presentation="menu"
         title={t('workflows.start.capture.chooseTitle')}
         trailing={
-          props.chosen.size > 0 ? (
+          choices.chosen.size > 0 ? (
             <Text style={styles.count}>
               {t('workflows.start.capture.chosenCount', {
-                count: props.chosen.size,
+                count: choices.chosen.size,
               })}
             </Text>
           ) : undefined
         }
       />
-      <Text style={styles.description}>
-        {t('workflows.start.capture.chooseDescription')}
-      </Text>
-      {props.messages.map((message) => {
-        const selected = props.chosen.has(message.id);
-        return (
-          <Item
-            key={message.id}
-            testID={`discussion-pattern-capture-message:${message.id}`}
-            density="compact"
-            rowRole="menu"
-            showChevron={false}
-            showDivider={false}
-            selected={selected}
-            accessibilityRole="checkbox"
-            accessibilityChecked={selected}
-            leftElement={
-              <Icon
-                name={selected ? 'check-square' : 'square'}
-                size={ICON_SIZE.sm}
+      <Text style={styles.description}>{copy.choose}</Text>
+      {choices.groups.map((group) => (
+        <View key={group.id}>
+          {group.title ? (
+            <CollectionListGroupLabel presentation="menu" title={group.title} />
+          ) : null}
+          {group.items.map((item) => {
+            const selected = choices.chosen.has(item.id);
+            return (
+              <Item
+                key={item.id}
+                testID={`discussion-pattern-capture-message:${item.id}`}
+                density="compact"
+                rowRole="menu"
+                showChevron={false}
+                showDivider={false}
+                selected={selected}
+                accessibilityRole="checkbox"
+                accessibilityChecked={selected}
+                leftElement={
+                  <Icon
+                    name={selected ? 'check-square' : 'square'}
+                    size={ICON_SIZE.sm}
+                  />
+                }
+                title={item.title}
+                titleLines={item.detail === undefined ? 2 : 1}
+                subtitle={item.detail}
+                subtitleLines={2}
+                onPress={() => choices.onToggle(item.id)}
               />
-            }
-            title={message.author}
-            subtitle={message.text}
-            subtitleLines={2}
-            onPress={() => props.onToggle(message.id)}
-          />
-        );
-      })}
+            );
+          })}
+        </View>
+      ))}
     </View>
   );
 }
 
 function Review(
   props: Readonly<{
-    capture: Capture;
-    draft: WorkflowDefinitionCaptureResultV1 | null;
+    review: WorkflowCaptureReview;
+    copy: WorkflowCaptureCopy;
     name: string;
     onNameChange: (name: string) => void;
-    onChooseAgain: () => void;
-    onChoose: (
-      step: CaptureStep,
-      patch: Partial<Omit<CaptureChoice, 'messageId'>>,
-    ) => void;
     accountLifetime: ServerAccountScopeLifetime;
   }>,
 ) {
-  const { state } = props.capture;
-  const draft = props.draft;
+  const { copy, review } = props;
+  const { draft } = review;
   const language = usePreferredLanguage();
   const definition = draft?.definition;
+  // A Session's steps stay editable here: each one is a piece of its work, with its own words and uses.
+  const showsFlow = Boolean(definition) && !draft?.steps.some((step) => step.work);
   // The ordinary Flow owner reads the exact draft that editor intake and Save consume.
   // Message roles below exist only to repair an unresolved source selection.
-  const flow = React.useMemo(() => definition ? projectWorkflowFlow(definition) : null, [definition, language]);
-  const inputs = definition ? listWorkflowPersonInputs(definition.inputs) : [];
+  const flow = React.useMemo(() => definition && showsFlow ? projectWorkflowFlow(definition) : null, [definition, language, showsFlow]);
+  // A Session's workflow asks in the order it runs; the chips keep the order of the steps above them.
+  const stepOf = (input: { name: string }) => draft?.steps.findIndex((step) => step.work
+    && (step.inputName === input.name || step.participantInputName === input.name)) ?? -1;
+  const inputs = definition ? [...listWorkflowPersonInputs(nameCapturedAgentInputs(definition).inputs)].sort((left, right) => stepOf(left) - stepOf(right)) : [];
   const numbers = React.useMemo(() => {
     const map = new Map<string, number>();
-    if (draft?.definition) return map;
+    if (showsFlow) return map;
+    // Once the pieces form a Workflow, each one carries the number its step has in the editor. Something asked at each run is no step.
+    const ordinals = definition ? listWorkflowBlockOrdinalsV1(definition.blocks) : null;
     draft?.steps
-      .filter((step) => step.role !== 'exclude')
-      .forEach((step, index) => map.set(step.messageId, index + 1));
+      .filter((step) => step.role !== 'exclude' && !(step.work && step.role === 'input'))
+      .forEach((step, index) => map.set(step.id, Number(ordinals?.get(step.blockId ?? '') ?? index + 1)));
     return map;
-  }, [draft]);
-  const unresolved = React.useMemo(() => {
-    const map = new Map<string, UnresolvedReason[]>();
-    for (const item of draft?.unresolved ?? [])
-      map.set(item.messageId, [
-        ...(map.get(item.messageId) ?? []),
-        item.reason,
-      ]);
-    return map;
-  }, [draft]);
+  }, [definition, draft, showsFlow]);
+  const pointsByStep = new Map<string, WorkflowCaptureOpenPoint[]>();
+  for (const point of review.openPoints)
+    if (point.stepId !== null)
+      pointsByStep.set(point.stepId, [...(pointsByStep.get(point.stepId) ?? []), point]);
   const [expanded, setExpanded] = React.useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  const isExpanded = (id: string) => expanded.has(id) || unresolved.has(id);
+  const isExpanded = (id: string) => expanded.has(id) || pointsByStep.get(id)?.some((point) => point.blocks) === true;
   const toggle = (id: string, next: boolean) =>
     setExpanded((previous) => {
-      const copy = new Set(previous);
-      if (next) copy.add(id);
-      else copy.delete(id);
-      return copy;
+      const updated = new Set(previous);
+      if (next) updated.add(id);
+      else updated.delete(id);
+      return updated;
     });
   const problem =
-    state.status === 'failed'
-      ? resolveWorkflowProblemPresentation(state.error)
+    review.status === 'failed'
+      ? resolveWorkflowProblemPresentation(review.error)
       : null;
-  const kept = draft?.definition ? [] : draft?.steps.filter((step) => step.role !== 'exclude') ?? [];
-  const sourceCount =
-    draft?.provenance.messages.length ?? state.request?.messageIds.length ?? 0;
+  const kept = definition ? [] : draft?.steps.filter((step) => step.role !== 'exclude') ?? [];
+  // A Session's piece is asked for when it is an input; only a message can be asked again as a step.
+  const askable = kept.filter((step) => !step.work || step.role === 'input');
+  const inputTitle = (input: (typeof inputs)[number]) => {
+    const step = draft?.steps[stepOf(input)];
+    if (step?.work) return step.inputName === input.name ? step.work.title
+      : t('workflows.start.capture.session.agentFor', { number: numbers.get(step.id) ?? 0 });
+    return input.presentation?.title === undefined && input.name === 'participants'
+      ? t('workflows.builtins.patternInputs.participants') : resolveWorkflowInputTitle(input);
+  };
 
   return (
     <View style={styles.review}>
@@ -396,20 +574,19 @@ function Review(
           reason={problem.message}
           action={{
             label: t('workflows.start.retry.action'),
-            onPress: () => void props.capture.review(),
+            onPress: review.onRetry,
           }}
         />
       ) : null}
-      {draft?.status === 'needs_review' && state.status === 'review' ? (
+      {review.blocked > 0 && review.status === 'review' ? (
         <SurfaceStateCard
           testID="discussion-pattern-capture-needs-review"
           size="line"
           layout="inline"
           kind="warning"
           accessibilitySemantics="status"
-          title={t('workflows.start.capture.needsReview', {
-            count: unresolved.size,
-          })}
+          title={copy.needsReview}
+          reason={review.openPoints.find((point) => point.stepId === null)?.text}
         />
       ) : null}
       <View>
@@ -420,12 +597,12 @@ function Review(
             <TextLinkButton
               testID="discussion-pattern-capture-change"
               size="meta"
-              label={t('workflows.start.capture.changeMessages')}
-              onPress={props.onChooseAgain}
+              label={copy.change}
+              onPress={review.onChooseAgain}
             />
           }
         />
-        {state.status === 'loading' ? (
+        {review.status === 'loading' ? (
           <SurfaceStateCard
             testID="discussion-pattern-capture-loading"
             size="line"
@@ -439,7 +616,7 @@ function Review(
           <ItemGroup
             header="none"
             surface="sheet"
-            style={state.status === 'loading' ? styles.stale : undefined}
+            style={review.status === 'loading' ? styles.stale : undefined}
           >
             {flow ? flow.nodes.map((node, index) => (
               <Item
@@ -454,23 +631,29 @@ function Review(
               />
             )) : draft.steps.map((step, index) => (
               <CaptureStepRow
-                key={step.messageId}
+                key={step.id}
                 step={step}
-                number={numbers.get(step.messageId) ?? null}
+                number={numbers.get(step.id) ?? null}
                 numbers={numbers}
-                earlier={draft.steps
-                  .slice(0, index)
-                  .filter((earlier) => earlier.role !== 'exclude')}
-                reasons={unresolved.get(step.messageId) ?? []}
-                expanded={isExpanded(step.messageId)}
-                onExpandedChange={(next) => toggle(step.messageId, next)}
+                // A message can only use what was said before it; a Session's work has no such order.
+                usable={draft.steps.filter((other, position) =>
+                  other.role !== 'exclude' && other.id !== step.id && (step.work ? true : position < index))}
+                points={pointsByStep.get(step.id) ?? NO_POINTS}
+                roleInput={copy.roleInput}
+                expanded={isExpanded(step.id)}
+                onExpandedChange={(next) => toggle(step.id, next)}
                 last={index === draft.steps.length - 1}
-                disabled={state.status === 'loading'}
+                disabled={review.status === 'loading'}
                 onChoose={(patch) => {
                   // A row the person is settling stays open once its reason clears.
-                  toggle(step.messageId, true);
-                  props.onChoose(step, patch);
+                  toggle(step.id, true);
+                  review.onChoose(step, patch);
                 }}
+                onInstruction={review.onInstruction && ((instruction) => {
+                  toggle(step.id, true);
+                  review.onInstruction?.(step, instruction);
+                })}
+                onInstructionDone={review.onInstructionDone}
                 accountLifetime={props.accountLifetime}
               />
             ))}
@@ -485,34 +668,32 @@ function Review(
           />
           <View testID="discussion-pattern-capture-asked" style={styles.chips}>
             {definition ? inputs.map((input) => {
-              const title = input.presentation?.title === undefined && input.name === 'participants'
-                ? t('workflows.builtins.patternInputs.participants') : resolveWorkflowInputTitle(input);
-              const chip = { name: input.name, title, perRun: input.required,
-                onToggle: !draft.provenance.workflow && state.status === 'review'
-                  ? () => void props.capture.setInputPerRun(input.name, !input.required) : undefined };
+              const chip = { name: input.name, title: inputTitle(input), perRun: input.required,
+                onToggle: review.onInputPerRun && review.status === 'review'
+                  ? () => review.onInputPerRun?.(input.name, !input.required) : undefined };
               return input.inputType && 'hostType' in input.inputType && input.inputType.hostType === 'agentParticipant'
                 ? <CaptureParticipantInputChip key={input.name} {...chip}
                     value={draft.inputs[input.name] ?? input.default} serverId={props.accountLifetime.scope.serverId} />
                 : <CaptureInputChip key={input.name} {...chip} />;
-            }) : kept.map((step) => (
+            }) : askable.map((step) => (
               <SelectionListFilterChip
-                key={step.messageId}
+                key={step.id}
                 filter={{
-                  id: `ask:${step.messageId}`,
-                  testID: `discussion-pattern-capture-ask:${step.messageId}`,
+                  id: `ask:${step.id}`,
+                  testID: `discussion-pattern-capture-ask:${step.id}`,
                   label: t('workflows.start.capture.askEachRun'),
-                  valueLabel: stepInputLabel(step, numbers.get(step.messageId) ?? 0),
+                  valueLabel: step.work?.title ?? stepInputLabel(step, numbers.get(step.id) ?? 0),
                   icon: <Icon name={step.role === 'step' ? 'users' : 'chat-circle'} size={ICON_SIZE.xs} />,
                   selected: step.perRun,
-                  onToggle: () => {
-                    if (state.status !== 'loading')
-                      props.onChoose(step, { perRun: !step.perRun });
+                  onToggle: step.work ? undefined : () => {
+                    if (review.status !== 'loading')
+                      review.onChoose(step, { perRun: !step.perRun });
                   },
                 }}
               />
             ))}
           </View>
-          {(definition ? inputs.length > 0 : kept.some((step) => step.perRun)) ? null : (
+          {(definition ? inputs.length > 0 : askable.some((step) => step.perRun)) ? null : (
             <Text style={styles.description}>
               {t('workflows.start.capture.askedNone')}
             </Text>
@@ -522,12 +703,14 @@ function Review(
       <View style={styles.note}>
         <Icon name="lock" size={ICON_SIZE.xs} />
         <Text style={styles.noteText}>
-          {t('workflows.start.capture.privacy', { count: sourceCount })}
+          {copy.privacy}
         </Text>
       </View>
     </View>
   );
 }
+
+const NO_POINTS: readonly WorkflowCaptureOpenPoint[] = [];
 
 type CaptureInputChipProps = Readonly<{
   name: string; title: string; perRun: boolean; valueLabel?: string; onToggle?: () => void;
@@ -546,7 +729,7 @@ function CaptureParticipantInputChip(props: CaptureInputChipProps & Readonly<{ v
   return <CaptureInputChip {...props} valueLabel={label} />;
 }
 
-function stepInputLabel(step: CaptureStep, number: number): string {
+function stepInputLabel(step: WorkflowCaptureStep, number: number): string {
   if (step.role === 'step')
     return t('workflows.start.capture.agentFor', { number });
   return step.inputName === 'question'
@@ -556,30 +739,35 @@ function stepInputLabel(step: CaptureStep, number: number): string {
 
 function CaptureStepRow(
   props: Readonly<{
-    step: CaptureStep;
+    step: WorkflowCaptureStep;
     number: number | null;
     numbers: ReadonlyMap<string, number>;
-    earlier: readonly CaptureStep[];
-    reasons: readonly UnresolvedReason[];
+    usable: readonly WorkflowCaptureStep[];
+    points: readonly WorkflowCaptureOpenPoint[];
+    roleInput: string;
     expanded: boolean;
     onExpandedChange: (next: boolean) => void;
     last: boolean;
     disabled: boolean;
-    onChoose: (patch: Partial<Omit<CaptureChoice, 'messageId'>>) => void;
+    onChoose: (patch: WorkflowCaptureStepPatch) => void;
+    onInstruction?: (instruction: string) => void;
+    onInstructionDone?: () => void;
     accountLifetime: ServerAccountScopeLifetime;
   }>,
 ) {
   const { theme } = useUnistyles();
-  const { step } = props;
+  const { points, step } = props;
+  const { work } = step;
   const participant = useExecutableParticipantLabel(
     step.participant,
     props.accountLifetime.scope.serverId,
   );
-  const uses = step.dependsOnMessageIds
-    .map((id) => props.numbers.get(id))
-    .filter((value): value is number => value !== undefined);
+  // Something asked at each run has no number: it goes by its own title.
+  const uses = step.usesIds.flatMap((id) => props.numbers.get(id) ?? props.usable.find((other) => other.id === id)?.work?.title ?? []);
   const title =
-    step.role === 'exclude'
+    work
+      ? work.title
+      : step.role === 'exclude'
       ? t('workflows.start.capture.leftOut')
       : step.role === 'step'
         ? participant
@@ -589,30 +777,34 @@ function CaptureStepRow(
   const excerpt =
     step.text.trim() ||
     t('session.collaboration.discussion.contentUnavailable');
-  const subtitle =
-    uses.length > 0 && step.role !== 'exclude'
-      ? `${t('workflows.start.capture.uses', { steps: uses.join(', ') })} · ${excerpt}`
-      : excerpt;
+  const usesText = uses.length > 0 && step.role !== 'exclude'
+    ? t('workflows.start.capture.uses', { steps: uses.join(', ') }) : null;
+  const subtitle = [
+    step.role === 'exclude' && work ? t('workflows.start.capture.leftOut') : null,
+    usesText,
+    work ? work.who : excerpt,
+  ].filter(Boolean).join(' · ') || undefined;
   const [browsingParticipants, setBrowsingParticipants] = React.useState(false);
   // Back (or a choice) returns focus to the Who answers row the picker replaced.
   const participantFocus = useInlineLevelFocusReturn(browsingParticipants);
   const toggleUse = (id: string) => {
-    const next = step.dependsOnMessageIds.includes(id)
-      ? step.dependsOnMessageIds.filter((value) => value !== id)
-      : [...step.dependsOnMessageIds, id];
-    props.onChoose({ dependsOnMessageIds: next });
+    const next = step.usesIds.includes(id)
+      ? step.usesIds.filter((value) => value !== id)
+      : [...step.usesIds, id];
+    props.onChoose({ usesIds: next });
   };
-  const attention = props.reasons.length > 0;
+  const blocking = points.find((point) => point.blocks);
+  const attention = blocking !== undefined;
   return (
     <ExpandableItem
-      testID={`discussion-pattern-capture-step:${step.messageId}`}
+      testID={`discussion-pattern-capture-step:${step.id}`}
       expanded={props.expanded}
       onExpandedChange={props.onExpandedChange}
       showDivider={!props.last}
       header={({ headerProps }) => (
         <Item
           {...headerProps}
-          testID={`discussion-pattern-capture-step:${step.messageId}:header`}
+          testID={`discussion-pattern-capture-step:${step.id}:header`}
           density="compact"
           leftElement={
             <Text
@@ -629,7 +821,7 @@ function CaptureStepRow(
           subtitle={
             attention ? (
               <Text style={styles.attention}>
-                {reasonCopy(props.reasons[0]!)}
+                {blocking.text}
               </Text>
             ) : (
               subtitle
@@ -638,9 +830,18 @@ function CaptureStepRow(
           subtitleLines={attention ? 0 : 1}
           keepChevronWithRightElement
           rightElement={
-            step.role === 'step' && step.perRun ? (
+            work ? step.role === 'input' ? (
               <StatusPill
-                testID={`discussion-pattern-capture-step-input:${step.messageId}`}
+                testID={`discussion-pattern-capture-step-input:${step.id}`}
+                variant="neutral"
+                shape="capsule"
+                hideDot
+                labelVariant="phrase"
+                label={props.roleInput}
+              />
+            ) : undefined : step.role === 'step' && step.perRun ? (
+              <StatusPill
+                testID={`discussion-pattern-capture-step-input:${step.id}`}
                 variant="neutral"
                 shape="capsule"
                 hideDot
@@ -649,7 +850,7 @@ function CaptureStepRow(
               />
             ) : undefined
           }
-          accessibilityLabel={`${props.number ?? ''} ${title}. ${attention ? props.reasons.map(reasonCopy).join(' ') : subtitle}`}
+          accessibilityLabel={`${props.number ?? ''} ${title}. ${attention ? points.map((point) => point.text).join(' ') : subtitle ?? ''}`}
         />
       )}
     >
@@ -669,45 +870,77 @@ function CaptureStepRow(
             } else props.onChoose({ participant: picked });
           }}
         /> : <>
-        {props.reasons.length > 1
-          ? props.reasons.slice(1).map((reason) => (
-              <Text key={reason} style={styles.attention}>
-                {reasonCopy(reason)}
-              </Text>
-            ))
-          : null}
-        {attention ? (
+        {points.map((point, index) => point === blocking && !point.actions ? null : (
+          <View key={index} style={styles.point}>
+            {point === blocking ? null : (
+              <Text style={point.blocks ? styles.attention : styles.pointText}>{point.text}</Text>
+            )}
+            {point.actions ? (
+              <View style={styles.pointActions}>
+                {point.actions.map((action) => (
+                  <TextLinkButton
+                    key={action.id}
+                    testID={`discussion-pattern-capture-point:${step.id}:${action.id}`}
+                    size="meta"
+                    label={action.label}
+                    disabled={props.disabled}
+                    onPress={action.onPress}
+                  />
+                ))}
+              </View>
+            ) : null}
+          </View>
+        ))}
+        {attention && !work ? (
           <Text style={styles.excerpt} numberOfLines={3}>
             {excerpt}
           </Text>
         ) : null}
-        <SegmentedChoiceItem<CaptureRole>
-          testIDPrefix={`discussion-pattern-capture-role:${step.messageId}`}
+        {work && step.role === 'step' && props.onInstruction ? (
+          <FieldItem label={t('workflows.start.capture.session.instruction')} style={styles.inset}>
+            <FieldTextInput
+              testID={`discussion-pattern-capture-instruction:${step.id}`}
+              accessibilityLabel={t('workflows.start.capture.session.instruction')}
+              value={work.instruction}
+              multiline
+              minLines={2}
+              growWithText
+              onChangeText={props.onInstruction}
+              onBlur={props.onInstructionDone}
+            />
+          </FieldItem>
+        ) : null}
+        <SegmentedChoiceItem<WorkflowCaptureRole>
+          testIDPrefix={`discussion-pattern-capture-role:${step.id}`}
           title={t('workflows.start.capture.usedAs')}
           density="compact"
           disabled={props.disabled}
-          options={[
-            { id: 'input', label: t('workflows.start.capture.roleInput') },
+          options={work ? [
+            { id: 'step', label: t('workflows.start.capture.roleStep') },
+            { id: 'input', label: props.roleInput },
+            { id: 'exclude', label: t('workflows.start.capture.roleExclude') },
+          ] : [
+            { id: 'input', label: props.roleInput },
             { id: 'step', label: t('workflows.start.capture.roleStep') },
             { id: 'exclude', label: t('workflows.start.capture.roleExclude') },
           ]}
           value={step.role}
           onChange={(role) => props.onChoose({ role })}
         />
-        {step.role !== 'exclude' && props.earlier.length > 0 ? (
+        {step.role !== 'exclude' && props.usable.length > 0 ? (
           <View>
             <Text style={styles.subLabel}>
               {t('workflows.start.capture.usesLabel')}
             </Text>
-            {props.earlier.map((earlier) => {
-              const checked = step.dependsOnMessageIds.includes(
-                earlier.messageId,
+            {props.usable.map((other) => {
+              const checked = step.usesIds.includes(
+                other.id,
               );
-              const number = props.numbers.get(earlier.messageId) ?? 0;
+              const number = props.numbers.get(other.id);
               return (
                 <Item
-                  key={earlier.messageId}
-                  testID={`discussion-pattern-capture-use:${step.messageId}:${earlier.messageId}`}
+                  key={other.id}
+                  testID={`discussion-pattern-capture-use:${step.id}:${other.id}`}
                   density="tight"
                   rowRole="menu"
                   showChevron={false}
@@ -726,17 +959,17 @@ function CaptureStepRow(
                       }
                     />
                   }
-                  title={`${number} · ${earlier.text.trim() || stepInputLabel(earlier, number)}`}
+                  title={[number, other.work?.title ?? (other.text.trim() || stepInputLabel(other, number ?? 0))].filter((part) => part !== undefined).join(' · ')}
                   titleLines={1}
-                  onPress={() => toggleUse(earlier.messageId)}
+                  onPress={() => toggleUse(other.id)}
                 />
               );
             })}
           </View>
         ) : null}
-        {step.role === 'step' ? (
+        {step.role === 'step' && !work ? (
           <Item
-            testID={`discussion-pattern-capture-participant:${step.messageId}`}
+            testID={`discussion-pattern-capture-participant:${step.id}`}
             pressableRef={participantFocus.attachOrigin}
             density="compact"
             title={t('workflows.start.capture.whoAnswers')}
@@ -747,9 +980,9 @@ function CaptureStepRow(
             onPress={() => setBrowsingParticipants(true)}
           />
         ) : null}
-        {step.role !== 'exclude' ? (
+        {step.role !== 'exclude' && !work ? (
           <Item
-            testID={`discussion-pattern-capture-per-run:${step.messageId}`}
+            testID={`discussion-pattern-capture-per-run:${step.id}`}
             density="compact"
             title={t('workflows.start.capture.askEachRun')}
             showChevron={false}
@@ -772,10 +1005,6 @@ function CaptureStepRow(
       </View>
     </ExpandableItem>
   );
-}
-
-function reasonCopy(reason: UnresolvedReason): string {
-  return t(`workflows.start.capture.reasons.${reason}`);
 }
 
 const styles = StyleSheet.create((theme) => ({
@@ -824,6 +1053,12 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.variant('meta'),
     color: theme.colors.state.attention.textForeground,
   },
+  point: { gap: theme.space.s4, paddingHorizontal: MENU_ROW_METRICS.paddingHorizontalPx },
+  pointText: {
+    ...Typography.variant('meta'),
+    color: theme.colors.text.secondary,
+  },
+  pointActions: { flexDirection: 'row', gap: theme.space.s12 },
   note: {
     flexDirection: 'row',
     alignItems: 'flex-start',

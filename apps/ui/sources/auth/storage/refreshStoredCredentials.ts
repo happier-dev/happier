@@ -2,7 +2,7 @@ import type { AuthCredentials } from './authCredentials';
 import { isSignInHeldForNewKey, TokenStorage } from './tokenStorage';
 import { admitHomeCredential, captureHomeCredentialReadSuccessor } from '@/sync/runtime/orchestration/homeAccountChange';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
-import { isLegacyHomeAccountToken } from '@/auth/context/credentialAuthority';
+import { isLegacyHomeAccountToken, isPasswordHomeAccountToken } from '@/auth/context/credentialAuthority';
 import { parseToken, parseTokenPayload } from '@/utils/auth/parseToken';
 import { decodeBase64 } from '@/encryption/base64';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
@@ -66,9 +66,10 @@ export async function refreshStoredCredentialsForServer(input: Readonly<{
         || input.credentials.refreshCredential !== undefined
             && stored.refreshCredential !== input.credentials.refreshCredential) return stored;
     if (isSignInHeldForNewKey(stored)) return stored;
-    if ('secret' in stored) {
+    const refreshCredential = stored.refreshCredential;
+    if ('secret' in stored && !refreshCredential && !(input.bootstrap && isPasswordHomeAccountToken(stored.token))) {
         // Released bearers go through the focused Home's admitted exchange.
-        if (isLegacyHomeAccountToken(stored.token)) return stored;
+        if (input.bootstrap || isLegacyHomeAccountToken(stored.token)) return stored;
         if (!input.force && !tokenExpiresSoon(stored.token)) return stored;
         const { authGetTokenAtEndpoint } = await import('@/auth/flows/getToken');
         const serverIdentityId = input.serverIdentityId ?? getServerProfileById(input.serverId)?.serverIdentityId;
@@ -89,13 +90,11 @@ export async function refreshStoredCredentialsForServer(input: Readonly<{
         return persisted ? { ...stored, token: renewed.token }
             : await readRefreshVault(input);
     }
-    const refreshCredential = stored.refreshCredential;
     if (refreshCredential && !input.force && !tokenExpiresSoon(stored.token)) return stored;
     // A rejected bearer cannot prove bootstrap authority. Claim a refresh
     // credential only while the bearer is still accepted on normal startup.
     if (!refreshCredential && (!input.bootstrap || input.force)) return stored;
-    // Paired and keyless devices claim their separate refresh credential once
-    // while the bearer is still accepted; subsequent renewals send only it.
+    // Bootstrap keeps the local key while exchanging only the admitted bearer.
     const path = refreshCredential ? ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1 : ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1;
     const init = {
         method: 'POST',

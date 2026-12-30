@@ -9,28 +9,28 @@ export type VoiceSettingsPagesCopy = Readonly<{
       select: (params: { choice: string; control: string }) => string;
     }>;
     minutes: Readonly<{
-      minLeft: (params: { minutes: number }) => string;
-      perConversation: (params: { minutes: number }) => string;
+      minLeft: (params: { duration: string }) => string;
+      perConversation: (params: { duration: string }) => string;
       dailyCapReached: string;
       leaseExpired: string;
       atATime: (params: { count: number }) => string;
-      monthLegend: (params: { left: number; total: number }) => string;
-      packLegend: (params: { minutes: number }) => string;
+      monthLegend: (params: { left: string; total: string }) => string;
+      packLegend: (params: { duration: string }) => string;
       resets: (params: { date: string }) => string;
-      packExpires: (params: { minutes: number; date: string }) => string;
+      packExpires: (params: { duration: string; date: string }) => string;
       noMinutesOnPlan: (params: { plan: string }) => string;
       noMinutesYourPlan: string;
       noMinutesMeta: string;
       addMinutes: string;
       stoppedAtZero: string;
       monthlySessionLimitReached: (params: { date: string }) => string;
-      remainingOnPlan: (params: { minutes: number; plan: string }) => string;
-      remaining: (params: { minutes: number }) => string;
+      remainingOnPlan: (params: { duration: string; plan: string }) => string;
+      remaining: (params: { duration: string }) => string;
       managed: string;
       includedWith: (params: { plan: string }) => string;
       noMinutesManaged: (params: { plan: string }) => string;
       usedUpTitle: string;
-      usedUpBody: (params: { minutes: number; date: string }) => string;
+      usedUpBody: (params: { duration: string; date: string }) => string;
       usedUpBodyShort: string;
       lowLeaseWarning: (params: { minutes: number }) => string;
       switchToOwnStack: string;
@@ -46,6 +46,10 @@ export type VoiceSettingsPagesCopy = Readonly<{
       everyMonth: string;
       thisMonth: string;
       minutesValue: (params: { minutes: number }) => string;
+      secondsValue: (params: { seconds: number }) => string;
+      lastCall: (params: { parts: string }) => string;
+      lastCallMonth: (params: { duration: string }) => string;
+      lastCallPack: (params: { duration: string }) => string;
       plusMinutesValue: (params: { minutes: number }) => string;
       perMonthValue: (params: { minutes: number }) => string;
       pay: (params: { amount: string }) => string;
@@ -113,6 +117,8 @@ export type VoiceSettingsPagesCopy = Readonly<{
       servicePolicy: string;
       hostedProcessingTitle: string;
       hostedProcessingNotice: string;
+      hostedProcessingAccepted: string;
+      withdrawHostedProcessing: string;
       hostedDictationProcessingNotice: string;
       noMicrophoneAudio: string;
       yourEndpoint: string;
@@ -260,6 +266,7 @@ export type VoiceSettingsPagesCopy = Readonly<{
       talkToSession: string;
       talkToAgent: string;
       agentFeatureRequired: (params: { feature: string }) => string;
+      mixedHomeSupport: string;
       agentRunsOn: (params: { machine: string }) => string;
       itMayTitle: string;
       itMayReadOnly: string;
@@ -360,13 +367,13 @@ export const en: VoiceSettingsPagesCopy = {
       select: ({ choice, control }) => `Select ${choice} in ${control} to change this setting.`,
     },
     minutes: {
-      minLeft: ({ minutes }) => `${minutes} min left`,
-      perConversation: ({ minutes }) => `${minutes} min per conversation`,
+      minLeft: ({ duration }) => `${duration} left`,
+      perConversation: ({ duration }) => `${duration} per conversation`,
       dailyCapReached: 'You reached the daily Happier Voice limit. Try again tomorrow.',
       leaseExpired: 'This Voice connection expired. Start a new conversation or dictation.',
       atATime: ({ count }) => count === 1 ? '1 conversation at a time' : `${count} conversations at a time`,
       monthLegend: ({ left, total }) => `${left} of ${total} this month`,
-      packLegend: ({ minutes }) => `${minutes} from a pack, used after`,
+      packLegend: ({ duration }) => `${duration} from a pack, used after`,
       resets: ({ date }) => `Resets ${date}`,
       noMinutesOnPlan: ({ plan }) => `No minutes on ${plan}`,
       noMinutesYourPlan: 'No minutes on your plan',
@@ -374,13 +381,13 @@ export const en: VoiceSettingsPagesCopy = {
       addMinutes: 'Add minutes',
       stoppedAtZero: 'Stopped at 0, nothing billed. Or switch to your own stack.',
       monthlySessionLimitReached: ({ date }) => `Monthly conversation limit reached. Resets ${date}.`,
-      remainingOnPlan: ({ minutes, plan }) => `${minutes} min of Happier Voice remaining on ${plan}`,
-      remaining: ({ minutes }) => `${minutes} min of Happier Voice remaining`,
+      remainingOnPlan: ({ duration, plan }) => `${duration} of Happier Voice remaining on ${plan}`,
+      remaining: ({ duration }) => `${duration} of Happier Voice remaining`,
       managed: 'Managed by Happier',
       includedWith: ({ plan }) => `Managed by Happier · Included with ${plan}`,
       noMinutesManaged: ({ plan }) => `Managed by Happier · no minutes on ${plan}`,
       usedUpTitle: 'Happier Voice minutes are used up',
-      usedUpBody: ({ minutes, date }) => `The conversation stopped at 0 min, so nothing extra was charged. Your next ${minutes} min arrive on ${date}.`,
+      usedUpBody: ({ duration, date }) => `The conversation stopped at 0 min, so nothing extra was charged. Your next ${duration} arrive on ${date}.`,
       usedUpBodyShort: 'The conversation stopped at 0 min, so nothing extra was charged.',
       lowLeaseWarning: ({ minutes }) => `${minutes} min of Happier Voice left · this conversation stops at 0`,
       switchToOwnStack: 'Switch to your own stack',
@@ -390,13 +397,17 @@ export const en: VoiceSettingsPagesCopy = {
       addonTitle: 'Voice add-on',
       leftNow: 'left now',
       thisPack: 'this pack',
-      packExpires: ({ date, minutes }) => `${minutes} pack min expire ${date}`,
+      packExpires: ({ duration, date }) => `${duration} from a pack expire ${date}`,
       afterYouPay: 'after you pay',
       perMinute: 'per minute',
       addon: 'add-on',
       everyMonth: 'every month',
       thisMonth: 'this month',
       minutesValue: ({ minutes }) => `${minutes} min`,
+      secondsValue: ({ seconds }) => `${seconds} s`,
+      lastCall: ({ parts }) => `Last call: ${parts}`,
+      lastCallMonth: ({ duration }) => `${duration} from this month`,
+      lastCallPack: ({ duration }) => `${duration} from a pack`,
       plusMinutesValue: ({ minutes }) => `+${minutes} min`,
       perMonthValue: ({ minutes }) => `+${minutes} / mo`,
       pay: ({ amount }) => `Pay ${amount}`,
@@ -423,7 +434,7 @@ export const en: VoiceSettingsPagesCopy = {
       dictationPurpose: 'the mic in the composer turns your speech into text you can edit',
       summarySessionSummaries: 'Session summaries',
       summaryRecentMessages: ({ count }) => `last ${count} messages`,
-      summaryNothingShared: 'Nothing shared when a conversation starts',
+      summaryNothingShared: 'Session summaries and recent messages are off',
       summaryRemembers: 'Voice agent remembers past conversations',
       summaryForgets: 'Voice agent forgets after each conversation',
       summaryVoiceComputer: ({ machine }) => `Voice machine: ${machine}`,
@@ -464,6 +475,8 @@ export const en: VoiceSettingsPagesCopy = {
       servicePolicy: "Follows your service account settings and terms.",
       hostedProcessingTitle: 'Hosted voice processing',
       hostedProcessingNotice: 'Hosted speech and realtime services may process microphone audio, dictation and conversation content outside Happier’s end-to-end encryption. The selected service may also receive the Voice context and tool information you allow.',
+      hostedProcessingAccepted: 'You agreed to this. If you withdraw, a running hosted call ends and Happier asks again before the next one.',
+      withdrawHostedProcessing: 'Withdraw',
       hostedDictationProcessingNotice: 'The hosted speech service processes Dictation audio outside Happier’s end-to-end encryption.',
       noMicrophoneAudio: "No microphone audio; reply text only.",
       yourEndpoint: "Your configured endpoint",
@@ -603,7 +616,7 @@ export const en: VoiceSettingsPagesCopy = {
       hearDescription: 'How your speech becomes text before it is answered.',
       speechRecognitionTitle: 'Speech recognition',
       handsFreeDescription: 'Keeps listening after each reply. Off: tap to talk each time.',
-      handsFreeUnsupported: 'Hands-free needs speech recognition on this device or a local speech model.',
+      handsFreeUnsupported: 'Hands-free needs speech recognition on this device or a local speech model that listens live.',
       handsFreeTimingUnavailable: 'Turn on Hands-free to change this.',
       interruptTitle: 'Interrupt by speaking',
       interruptDescription: 'Talking over a reply stops it.',
@@ -611,6 +624,7 @@ export const en: VoiceSettingsPagesCopy = {
       talkToSession: 'The session',
       talkToAgent: 'A Voice agent',
       agentFeatureRequired: ({ feature }) => `Enable ${feature} in Settings → Features.`,
+      mixedHomeSupport: 'Choose a Home that supports Voice Conversations.',
       agentRunsOn: ({ machine }) => `Runs on ${machine}, in a folder of its own.`,
       itMayTitle: 'It may',
       itMayReadOnly: 'Read only',

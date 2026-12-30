@@ -43,7 +43,7 @@ export function resolveSessionBoardPresentationOffset(input: Readonly<{
 function searchableItemText(item: SessionBoardItemProjection | undefined): string {
     if (item?.state.kind !== 'ready') return '';
     const source = item.state.item.source;
-    const body = source.kind === 'declarative' ? readSessionSurfaceNoteTextV1(source.document) : '';
+    const body = source.kind === 'declarative' ? (readSessionSurfaceNoteTextV1(source.document) ?? '') : '';
     return `${item.state.item.title}\n${body}`.toLocaleLowerCase();
 }
 

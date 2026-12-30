@@ -1,5 +1,8 @@
 import * as React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { PLUGIN_MANIFEST as OH_MY_PI_MANIFEST } from '@happier-dev/plugins-ohmypi/manifest';
+import { PluginContributesV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
 import type { AgentInputContentPopoverConfig } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
@@ -41,6 +44,8 @@ const resumeIdPickerModal = vi.hoisted(() => ({
 vi.mock('@/components/sessions/external/browse/openExternalSessionsResumeIdPickerModal', () => ({
     openExternalSessionsResumeIdPickerModal: (args: unknown) => resumeIdPickerModal.open(args),
 }));
+
+installDisconnectedServerSocketBoundary();
 
 // Collect the real hook graph before per-test timeouts start.
 await import('./useNewSessionInputPopovers');
@@ -144,9 +149,6 @@ function createParams(overrides: Partial<HookParams> = {}): HookParams {
         setSelectedPath: vi.fn(),
         setDraftSelectedPath: vi.fn(),
         recentPaths: [],
-        usePathPickerSearch: false,
-        pathPickerSearchQuery: '',
-        setPathPickerSearchQuery: vi.fn(),
         favoriteDirectories: [],
         setFavoriteDirectories: vi.fn(),
         machineGroups: [{
@@ -549,6 +551,74 @@ describe('useNewSessionInputPopovers', () => {
         expect(setResumeSessionId).toHaveBeenCalledWith(opaqueRemoteSessionId);
 
         await hook.unmount();
+    });
+
+    it('locks Resume Browse to the selected Account’s folder and falls back when it is unset', async () => {
+        const { createProviderSettingsAccountHarness } = await import('@/dev/testkit/harness/providerSettingsHarness');
+        const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { getStorage } = await import('@/sync/domains/state/storageStore');
+        const account = createProviderSettingsAccountHarness();
+        await account.restore({ machines: [] });
+        const pluginId = OH_MY_PI_MANIFEST.id;
+        const [agent] = PluginContributesV2Schema.parse(OH_MY_PI_MANIFEST.contributes).agents;
+        const agentType = agent!.id;
+        const pluginProjectionV2 = PluginProjectionV2Schema.parse({
+            v: 2,
+            generation: 1,
+            installedPackagesById: {
+                [pluginId]: { id: pluginId, displayName: 'Oh My Pi', enabled: true,
+                    source: { kind: 'bundled', locator: pluginId } },
+            },
+            agentsById: {
+                [agentType]: {
+                    id: agentType, title: 'Oh My Pi',
+                    externalSessions: {
+                        agent: { pluginId, localId: agentType },
+                        generation: 1,
+                        operations: { listCandidates: true, resolveLinkIdentity: true, pageTranscript: true, readAfterTranscript: true },
+                        sources: agent!.surfaces!.externalSession!.sources,
+                    },
+                },
+            },
+        });
+        getStorage().setState(({ settings }) => ({ settings: { ...settings, ohMyPiAgentDir: '/fixture/ambient' } }));
+        const accountScope = getActiveServerAccountScope();
+        expect(accountScope).not.toBeNull();
+        const otherAccountScope = { serverId: 'other-home', accountId: 'other-account' };
+
+        try {
+            for (const scenario of [
+                { targetServerId: account.serverId, accountScope, configuredDir: '/fixture/configured', expectedDir: '/fixture/configured' },
+                { targetServerId: null, accountScope, configuredDir: '/fixture/configured', expectedDir: '/fixture/configured' },
+                { targetServerId: account.serverId, accountScope, configuredDir: undefined, expectedDir: undefined },
+                { targetServerId: otherAccountScope.serverId, accountScope: otherAccountScope, configuredDir: '/fixture/other', expectedDir: '/fixture/other' },
+                { targetServerId: otherAccountScope.serverId, accountScope, configuredDir: '/fixture/configured', expectedDir: undefined },
+            ]) {
+                const { hook, resumeContentProps } = await renderResumePopoverContent({
+                    agentType, externalSessionsFeatureEnabled: true, pluginProjectionV2,
+                    targetServerId: scenario.targetServerId,
+                    agentSettings: scenario.configuredDir ? { ohMyPiAgentDir: scenario.configuredDir } : {},
+                    agentSettingsAccountScope: scenario.accountScope,
+                });
+                try {
+                    const resumeBrowse = resumeContentProps?.resumeBrowse as { onBrowse(): Promise<unknown> } | undefined;
+                    if (!resumeBrowse) throw new Error('Expected Resume Browse');
+                    await resumeBrowse.onBrowse();
+                    expect(resumeIdPickerModal.open).toHaveBeenLastCalledWith(expect.objectContaining({
+                        lockScope: expect.objectContaining({
+                            providerId: agentType,
+                            serverId: scenario.targetServerId,
+                            source: { kind: 'ohMyPiAgentDir', ...(scenario.expectedDir ? { agentDir: scenario.expectedDir } : {}) },
+                        }),
+                    }));
+                    expect(getActiveServerAccountScope()).toEqual(accountScope);
+                } finally {
+                    await hook.unmount();
+                }
+            }
+        } finally {
+            await account.reset();
+        }
     });
 
     it('offers the Cloud Where choice as the Resume source, so a Cloud thread resumes in Cloud (CG-007)', async () => {

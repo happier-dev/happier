@@ -86,7 +86,7 @@ export type ResolvedTerminalRequest =
   | { requested: 'zellij' }
   | { requested: 'agent_manager' }
   | { requested: 'herdr_core' }
-  | { requested: 'herdr'; herdr: { sessionName: string; socketPath?: string } }
+  | { requested: 'herdr'; herdr: { sessionName: string; socketPath?: string; binary?: string } }
   | {
     requested: 'tmux';
     tmux: {

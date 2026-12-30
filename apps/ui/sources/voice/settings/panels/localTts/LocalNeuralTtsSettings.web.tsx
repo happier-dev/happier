@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { getModelPackCatalogEntry } from '@happier-dev/protocol/modelPacks/catalog';
 
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import type { VoiceLocalTtsSettings } from '@/sync/domains/settings/voiceLocalTtsSettings';
@@ -6,12 +7,14 @@ import { t } from '@/text';
 import { resolveKokoroDaemonTtsPackId } from '@/voice/kokoro/assets/resolveKokoroDaemonTtsPackId';
 import { resolveLocalNeuralExecutionPolicy } from '@/voice/runtime/daemonInference/daemonVoiceInferencePolicy';
 import { DaemonVoiceInferenceExecutionChoice } from '@/voice/settings/panels/daemonInference/DaemonVoiceInferenceExecutionChoice';
+import { formatModelCatalogLanguages } from '@/voice/settings/panels/modelCatalog/formatModelCatalogRowDetail';
 import { SelectedDaemonModelPackRow } from '@/voice/settings/panels/modelCatalog/DaemonModelPackRow';
 import type { VoiceDaemonRouteDiagnosticReason } from '@/voice/settings/voiceProviderLocalAvailability';
 import { useDaemonVoiceModelCatalogController } from '@/voice/settings/panels/modelCatalog/DaemonVoiceModelCatalogContext';
 import { resolveDaemonTtsVoiceSelection } from './resolveDaemonTtsVoiceSelection';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { VOICE_CONVERSATIONS_SETTINGS } from '@/voice/settings/voiceSettingsDeclarations';
+import { useVoiceSettingsSearchPrerequisite } from '@/voice/settings/VoiceSettingsSearchPrerequisite';
 import { LocalNeuralTtsSpeedItem } from './LocalNeuralTtsSpeedItem';
 import { resolveLocalNeuralTtsOptions } from '@/voice/local/localVoiceSettings';
 
@@ -23,17 +26,18 @@ export function LocalNeuralTtsSettings(props: {
     daemonRouteDiagnosticReason?: VoiceDaemonRouteDiagnosticReason | null;
 }) {
     const [openMenu, setOpenMenu] = React.useState<null | 'voiceId'>(null);
+    const searchPrerequisite = useVoiceSettingsSearchPrerequisite();
 
     const executionPolicy = React.useMemo(() => resolveLocalNeuralExecutionPolicy({
         requestedExecution: props.cfgKokoro.execution,
         platformOs: 'web',
     }), [props.cfgKokoro.execution]);
-    const execution = executionPolicy.selectableExecution as 'auto' | 'daemon';
     const effectiveSpeed = resolveLocalNeuralTtsOptions(props.cfgKokoro).speed;
     const daemonPackId = React.useMemo(
         () => resolveKokoroDaemonTtsPackId(props.cfgKokoro.assetId),
         [props.cfgKokoro.assetId],
     );
+    const synthesisLanguages = formatModelCatalogLanguages(getModelPackCatalogEntry(daemonPackId)?.languages);
     const daemonCatalog = useDaemonVoiceModelCatalogController();
     const voiceSelection = React.useMemo(() => resolveDaemonTtsVoiceSelection({
         packId: daemonPackId,
@@ -63,12 +67,13 @@ export function LocalNeuralTtsSettings(props: {
         <>
             <SettingAnchor setting={VOICE_CONVERSATIONS_SETTINGS.settings.ttsExecution}>
             <DaemonVoiceInferenceExecutionChoice
-                execution={execution}
+                execution={executionPolicy.selectableExecution}
                 setExecution={(nextExecution) => applyKokoroUpdate({ execution: nextExecution })}
                 allowDeviceSelection={executionPolicy.allowDeviceSelection}
             />
             </SettingAnchor>
 
+            {executionPolicy.preferredExecution === 'daemon' ? <>
             <SelectedDaemonModelPackRow
                 packId={daemonPackId}
                 kind="tts_sherpa"
@@ -92,7 +97,7 @@ export function LocalNeuralTtsSettings(props: {
                 popoverBoundaryRef={props.popoverBoundaryRef}
                 itemTrigger={{
                     title: t('settingsVoice.local.kokoro.voice.titleWeb'),
-                    subtitle: t('settingsVoice.local.kokoro.voice.subtitleWeb'),
+                    subtitle: synthesisLanguages ?? t('settingsVoice.local.kokoro.voice.subtitleWeb'),
                     showSelectedSubtitle: false,
                     detailFormatter: () => selectedVoice?.title ?? t('common.unavailable'),
                 }}
@@ -108,6 +113,14 @@ export function LocalNeuralTtsSettings(props: {
             />
             </SettingAnchor>
             </SettingAnchor>
+            </> : searchPrerequisite({
+                settings: [VOICE_CONVERSATIONS_SETTINGS.settings.ttsAssetId, VOICE_CONVERSATIONS_SETTINGS.settings.ttsVoiceId,
+                    VOICE_CONVERSATIONS_SETTINGS.settings.ttsCatalog, VOICE_CONVERSATIONS_SETTINGS.settings.ttsCatalogRetry],
+                reason: t('settingsVoice.pages.search.select', {
+                    choice: t('settingsVoice.local.daemonInference.execution.options.daemon'),
+                    control: t('settingsVoice.local.daemonInference.execution.title'),
+                }),
+            })}
 
             <LocalNeuralTtsSpeedItem
                 speed={effectiveSpeed}

@@ -10,6 +10,8 @@ import { SetupNeedsEditor } from '@/components/sessions/bots/templates/SetupNeed
 import { useConnectedServicesAgents } from '@/components/settings/connectedServices/model/useConnectedServicesAgents';
 import { createCrewEditorActions, type CrewActionFailure } from '@/components/settings/crews/crewEditorActions';
 import { useCrewCatalogMachineId } from '@/components/settings/crews/useCrewBrowse';
+import { Item } from '@/components/ui/lists/Item';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -23,6 +25,8 @@ import { freezeArtifactForStore } from './freezeArtifactForStore';
 import type { StorePublication } from './storePublication';
 
 const NO_NEEDS: SetupNeedsV1 = { software: [], connectedAccounts: [], mcpServers: [] };
+type SoftwareNeed = SetupNeedsV1['software'][number];
+const softwareRecipeKey = ({ recipe }: SoftwareNeed) => JSON.stringify([recipe.pluginId, recipe.recipeId, recipe.revision]);
 const UNAVAILABLE: CrewActionFailure = { ok: false, errorCode: 'action_failed', error: 'action_failed' };
 
 /**
@@ -110,14 +114,45 @@ export function StorePublishCrewNeeds({ scope, crew, onRevised, onSettled }: Rea
         })().finally(() => { saving.current = null; });
     });
 
+    const portableNeeds = crew.copy.crew.needs;
+    const listedRecipes = new Set(needs.software.map(softwareRecipeKey));
+    const software = new Map<string, SoftwareNeed>();
+    for (const need of portableNeeds?.software ?? []) {
+        const key = softwareRecipeKey(need);
+        if (!listedRecipes.has(key) && !software.has(key)) software.set(key, need);
+    }
+    const listedToolNames = new Set(needs.mcpServers.map(need => need.name.trim()));
+    const toolNames = new Set<string>();
+    for (const { name } of portableNeeds?.mcpServers ?? []) {
+        const title = name.trim();
+        if (title && !listedToolNames.has(title)) toolNames.add(title);
+    }
+
     return <>
         <SetupNeedsEditor title={t('crews.worksBestWith')} description={t('botTemplates.needsDescription')} needs={needs} scope={scope}
             machine={{ serverId: scope.serverId, machineId }} authoring={authoring}
             onAuthoring={change => setAuthoring(current => ({ ...current, ...change }))} onAuthoringReset={() => setAuthoring(emptyNeedAuthoring)}
             proposedAccounts={{ services: usedServices, reason: t('crews.worksBestProposed') }}
-            onEdit={edit} onCommit={commit} />
+            onEdit={edit} onCommit={commit}
+            additionalProposals={software.size || toolNames.size ? <>
+                {[...software].map(([key, need]) => <CrewNeedProposal key={key} name={need.name} kind="software"
+                    onAdd={() => {
+                        edit(current => ({ ...current, software: [...current.software, need] }));
+                        commit();
+                    }} />)}
+                {[...toolNames].map(name => <CrewNeedProposal key={name} name={name} kind="mcp"
+                    onAdd={() => setAuthoring({ ...emptyNeedAuthoring, open: true, kind: 'mcpServers', name })} />)}
+            </> : <SurfaceStateCard size="line" kind="empty" title={t('crews.noMoreSoftwareOrTools')} />} />
         {failure ? <SurfaceStateCard testID="store.publish.needs.failure" kind="error" size="line"
             title={presentActionExecutionFailure(failure, t('common.unavailable')).reason}
             action={{ label: t('common.retry'), onPress: commit }} /> : null}
     </>;
+}
+
+/** A proposed need uses the same Add affordance as explicit account suggestions. */
+function CrewNeedProposal({ name, kind, onAdd }: Readonly<{ name: string; kind: 'software' | 'mcp'; onAdd: () => void }>) {
+    return <Item title={name} subtitle={t('crews.needNamedInCrew')} showChevron={false}
+        rightElement={<RoundButton size="small" display="secondary" title={t('common.add')}
+            accessibilityLabel={`${t('common.add')}: ${name}`} testID={`bot-template-need-proposal:${kind}:${name}`}
+            onPress={onAdd} />} />;
 }

@@ -9,8 +9,10 @@ import {
   createMachineMetadataFixture,
   createMachineReadBatchResponseFixture,
   createPlainMachineRowFixture,
+  createPlainSharedMachineRowFixture,
 } from '@/dev/testkit/fixtures/machineFixtures';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountSettingsHttpBoundary } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { MachineReadBatchRequestV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
@@ -23,16 +25,18 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
 
 // Settings renders the real catalog (no text mock): a mis-nested key shows as its raw path, which this test reads.
-const probe = vi.hoisted(() => ({ rpc: vi.fn() }));
+const probe = vi.hoisted(() => ({ rpc: vi.fn(), push: vi.fn(), page: undefined as string | undefined }));
 vi.mock(
   'expo-router',
   async () =>
     (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
-      params: {
+      params: () => ({
         id: 'settings-machine',
         serverId: 'srv_machine_settings',
         tab: 'settings',
-      },
+        page: probe.page,
+      }),
+      router: { push: probe.push },
     }).module,
 );
 vi.mock('react-native', async () =>
@@ -68,6 +72,8 @@ installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 await import('@/sync/ops/actions/defaultActionExecutor');
 const { MachinePageScreen } = await import('./MachinePageScreen');
+const { MachineSubPageScreen } = await import('./MachineSubPageScreen');
+const { Item } = await import('@/components/ui/lists/Item');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { AuthProvider } = await import('@/auth/context/AuthContext');
 const { PresentedDetailNavigationProvider } =
@@ -89,22 +95,24 @@ afterEach(() => {
   standardCleanup();
   vi.restoreAllMocks();
   probe.rpc.mockReset();
+  probe.push.mockReset();
+  probe.page = undefined;
 });
 
-async function mountSettings(options: Readonly<{ metadata?: Parameters<typeof createMachineMetadataFixture>[0] }> = {}) {
+async function mountSettings(options: Readonly<{ metadata?: Parameters<typeof createMachineMetadataFixture>[0]; shared?: boolean; sharedRole?: 'use' | 'manage'; madeByHome?: boolean }> = {}) {
   const serverId = 'srv_machine_settings';
   await prepareSessionDraftPersistenceStorage();
+  const custodianAccountId = options.shared ? 'other-account' : 'account-a';
   const machine = createHydratedPlainMachineFixture({
     id: 'settings-machine',
-    accountId: 'account-a',
-    machine: { active: true, activeAt: Date.now(), isShared: false,
+    accountId: custodianAccountId,
+    machine: { active: true, activeAt: Date.now(), isShared: options.shared === true,
+      ...(options.madeByHome ? { managedMachineRef: { homeId: serverId, managedId: 'managed-1' } } : {}),
       ...(options.metadata ? { metadata: createMachineMetadataFixture(options.metadata) } : {}) },
   });
-  const row = createPlainMachineRowFixture({
-    id: machine.id,
-    accountId: 'account-a',
-    machine,
-  });
+  const row = options.shared
+    ? createPlainSharedMachineRowFixture({ id: machine.id, custodianAccountId, role: options.sharedRole ?? 'manage', machine })
+    : createPlainMachineRowFixture({ id: machine.id, accountId: custodianAccountId, machine });
   // The Account's settings server: choosing a terminal is a real `settings.set` write against it.
   const settingsHttp = createAccountSettingsHttpBoundary({
     serverUrl: 'https://machine-settings.example.test',
@@ -113,18 +121,25 @@ async function mountSettings(options: Readonly<{ metadata?: Parameters<typeof cr
   const connection = await restoreServerAccountForTest({
     serverUrl: 'https://machine-settings.example.test',
     serverIdentityId: serverId,
+    accountId: 'account-a',
     request: async (url, init) => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/encryption')
         return Response.json({ mode: 'plain', updatedAt: 1 });
       if (path === '/v1/account/encryption/currentness')
         return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+      if (path === '/v1/features' || path === '/v1/features/authenticated')
+        return Response.json(createRootLayoutFeaturesResponse({ features: { browser: { enabled: true } },
+          ...(options.madeByHome ? { capabilities: { serverRelease: { version: '0.3.0' }, guestCli: {
+            source: 'home-payload', line: '0.3', channel: 'publicdev',
+            payloads: [{ target: { os: 'linux', arch: 'x64' }, sha256: 'a'.repeat(64), url: '/v1/runtime/guest-cli/payloads/a' }],
+          } } } : {}) }));
       const settingsResponse = settingsHttp.handle(url, init);
       if (settingsResponse) return settingsResponse;
       if (path === '/v1/machines') return Response.json([row]);
       if (path === '/v1/machines/settings-machine/access') return Response.json({
-        machineId: machine.id, custodian: { accountId: 'account-a', displayName: 'Owner' },
-        access: { custodian: { accountId: 'account-a', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+        machineId: machine.id, custodian: row.access?.custodian,
+        access: row.access,
         canManage: true, ownDirectGrant: false, ownAccessSources: [],
         grants: [{ machineId: machine.id, principal: { kind: 'account', accountId: 'bob' }, level: 'view',
           display: { name: 'Bob' }, readiness: 'ready', audience: [], removal: { losesAccessAccountIds: [] } }],
@@ -147,19 +162,33 @@ async function mountSettings(options: Readonly<{ metadata?: Parameters<typeof cr
   storage.setState({ isDataReady: true, isSessionDraftsReady: true });
   await publishMachineInventoryForTest(
     { serverId: connection.serverId, accountId: 'account-a' },
-    [machine],
+    [{ ...machine, access: row.access }, createHydratedPlainMachineFixture({ id: "owned-candidate", accountId: "account-a", machine: { isShared: false } })],
   );
   probe.rpc.mockImplementation(() => new Promise(() => {}));
-  const screen = await renderScreen(
+  const withMachineProviders = (child: React.ReactElement) => (
     <AuthProvider initialCredentials={connection.credentials}>
-      <PresentedDetailNavigationProvider>
-        <MachinePageScreen />
-      </PresentedDetailNavigationProvider>
-    </AuthProvider>,
+      <PresentedDetailNavigationProvider>{child}</PresentedDetailNavigationProvider>
+    </AuthProvider>
   );
+  const screen = await renderScreen(withMachineProviders(<MachinePageScreen />));
   onTestFinished(() => screen.unmount());
   await act(async () => {});
-  return screen;
+  return Object.assign(screen, {
+    async openDetailsPage() {
+      await screen.pressByTestIdAsync('machine-settings-details');
+      const href = new URL(probe.push.mock.calls.at(-1)![0], 'https://app.example.test');
+      expect(href.pathname).toBe('/settings/machines/settings-machine/details');
+      probe.page = 'details';
+      await screen.update(withMachineProviders(<MachineSubPageScreen />));
+    },
+    async openTerminalPage() {
+      await screen.pressByTestIdAsync('machine-settings-terminal-details');
+      const href = new URL(probe.push.mock.calls.at(-1)![0], 'https://app.example.test');
+      expect(href.pathname).toBe('/settings/machines/settings-machine/terminal');
+      probe.page = href.pathname.split('/').at(-1);
+      await screen.update(withMachineProviders(<MachineSubPageScreen />));
+    },
+  });
 }
 
 it('Settings (b5) says every setting in words, never a raw copy key', async () => {
@@ -178,6 +207,29 @@ it('Settings Share says who the authoritative grants share an owned machine with
     .toBe(t('machineDetailPage.summaries.sharedWithCount', { count: 1 })));
 });
 
+it('Settings leads to the browser on this Machine, without asking the Machine anything for its row', async () => {
+  const screen = await mountSettings();
+  await vi.waitFor(() => expect(screen.findByTestId('machine-settings-browser')).not.toBeNull());
+  expect(screen.findAllByType(SettingCard).find(card => card.props.testID === 'machine-settings-browser')?.props.value).toBeUndefined();
+  await screen.pressByTestIdAsync('machine-settings-browser');
+  expect(new URL(probe.push.mock.calls.at(-1)![0], 'https://app.example.test').pathname).toBe('/settings/machines/settings-machine/browser');
+  expect(JSON.stringify(probe.rpc.mock.calls)).not.toContain('browser.bridge');
+});
+
+it('Settings offers no browser on a Machine somebody else shares: only its owner’s browser connects there', async () => {
+  const screen = await mountSettings({ shared: true });
+  await vi.waitFor(() => expect(screen.findByTestId('machine-settings-details')).not.toBeNull());
+  expect(screen.findByTestId('machine-settings-browser')).toBeNull();
+});
+
+it.each(['use', 'manage'] as const)('offers Rename and Replace in Settings according to the shared Machine role: %s', async role => {
+  const screen = await mountSettings({ shared: true, sharedRole: role });
+  const expected = role === 'manage';
+  await vi.waitFor(() => expect(screen.findByTestId('machine-settings-details')).not.toBeNull());
+  expect.soft(Boolean(screen.findByTestId('machine-settings-rename'))).toBe(expected);
+  expect(Boolean(screen.findByTestId('machine-replacement-repair-open'))).toBe(expected);
+});
+
 function updatesLabel(screen: Awaited<ReturnType<typeof mountSettings>>): unknown {
   const card = screen.findAllByType(SettingCard).find(node => node.props.testID === 'machine-settings-updates');
   return (card?.props.control as React.ReactElement<{ label?: string }> | undefined)?.props.label;
@@ -188,9 +240,25 @@ const cliUpdate = (currentVersion: string, latestVersion: string | null) => ({
   updateCommand: null, canUpdateRemotely: true, lastUpdate: null,
 });
 
-it('Settings › Updates never offers an older release as an update (D5-5)', async () => {
-  const screen = await mountSettings({ metadata: { cliUpdate: cliUpdate('0.3.0', '0.2.26') } });
-  expect(updatesLabel(screen)).toBe(t('machineDetailPage.settingsTab.upToDate'));
+it.each(['0.2.26', '0.3.0'])('Settings › Updates does not call a stored newest version %s proof that nothing newer exists', async (latest) => {
+  const screen = await mountSettings({ metadata: { cliUpdate: cliUpdate('0.3.0', latest) } });
+  expect(updatesLabel(screen)).toBe(t('updates.summary.unchecked'));
+});
+
+it('Settings › Updates says up to date only once a release was checked', async () => {
+  const screen = await mountSettings({ metadata: { cliUpdate: cliUpdate('0.3.0', null) } });
+  expect(updatesLabel(screen)).toBe(t('updates.summary.notCheckedYet'));
+});
+
+it.each([
+  ['the same', '0.3.0', 'a', () => t('machineDetailPage.settingsTab.upToDate')],
+  ['an older', '0.2.9', 'b', () => t('machineDetailPage.settingsTab.updateAvailable', { version: '0.3.0' })],
+] as const)('Settings › Updates compares a computer its Home made with that Home: %s Happier', async (_name, version, build, label) => {
+  const screen = await mountSettings({ madeByHome: true, metadata: {
+    platform: 'linux', arch: 'x64', happyCliVersion: version,
+    happyLibDir: `/root/.happier/cli-dev/versions/local-${build.repeat(64)}`, cliUpdate: cliUpdate(version, null),
+  } });
+  await vi.waitFor(() => expect(updatesLabel(screen)).toBe(label()));
 });
 
 it('Settings › Updates offers a strictly newer release on the Machine channel', async () => {
@@ -198,12 +266,20 @@ it('Settings › Updates offers a strictly newer release on the Machine channel'
   expect(updatesLabel(screen)).toBe(t('machineDetailPage.settingsTab.updateAvailable', { version: '0.3.1' }));
 });
 
-it('Settings → This machine offers Remove beside Rename (lab b5: Rename · Replace · Remove)', async () => {
-  const screen = await mountSettings();
-  const remove = screen.findByTestId('machine-settings-remove');
-  expect(remove).not.toBeNull();
-  expect(screen.getTextContent()).toContain(t('machineDetailPage.settingsTab.removeTitle'));
+it.each([false, true])('offers Remove on Settings and Details only to the owner (shared: %s)', async shared => {
+  const screen = await mountSettings({ shared });
+  // Manage is still available to the recipient. This distinguishes a shared manager from a Use viewer.
   expect(screen.findByTestId('machine-settings-rename')).not.toBeNull();
+  const settingsOffersRemove = screen.findByTestId('machine-settings-remove') !== null;
+
+  await screen.openDetailsPage();
+  await vi.waitFor(() => expect(screen.findByTestId('machine-sub-page-header-details')).not.toBeNull());
+  const detailsOffersRemove = screen.findByTestId('machine-detail-remove') !== null;
+
+  expect({ settingsOffersRemove, detailsOffersRemove }).toEqual({
+    settingsOffersRemove: !shared,
+    detailsOffersRemove: !shared,
+  });
 });
 
 it('Settings ends with This machine: Ask an agent comes before it, so Remove is the last thing on the tab (R4-25)', async () => {
@@ -236,6 +312,19 @@ it('Settings chooses the terminal in place (lab b5): a select that writes the ke
   await vi.waitFor(() => expect(terminalSelect(screen).props.selectedId).toBe('zellij'));
   expect(terminalSelect(screen).props.value).toBe('Zellij');
   expect(storage.getState().settings.sessionTerminalHostByMachineId['settings-machine']).toBe('zellij');
+  await screen.openTerminalPage();
+  const override = screen.findAllByType(Item).find(item => item.props.title === t('machine.tmux.overrideTitle'));
+  expect(override?.props.onPress).toBeTypeOf('function');
+  await act(async () => override?.props.onPress());
+  await vi.waitFor(() => expect(storage.getState().settings.sessionTerminalHostByMachineId['settings-machine']).toBeUndefined());
+  expect(screen.findByTestId('machine-terminal-effective-host')).not.toBeNull();
+});
+
+it('Settings opens the Terminal page for Windows launch options when running directly', async () => {
+  const screen = await mountSettings({ metadata: { platform: 'win32' } });
+  expect(terminalSelect(screen).props.value).toBe(t('machineDetailPage.settingsTab.directly'));
+  await screen.openTerminalPage();
+  expect(screen.getTextContent()).toContain(t('machine.windows.remoteSessionModeOverrideTitle'));
 });
 
 it('Settings offers no terminal host where Separate users is on, and says so', async () => {

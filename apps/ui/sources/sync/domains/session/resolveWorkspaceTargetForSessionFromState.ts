@@ -1,3 +1,4 @@
+import { requiresManagedSessionWorkspace } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import type { SessionServerLookupStateLike } from '@/sync/domains/session/listing/sessionListLookupState';
 import {
     resolveSessionListLookupSessionServerScopeFromState,
@@ -7,6 +8,7 @@ import { hasAuthoritativeSessionRouteData } from '@/sync/domains/session/hasAuth
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import {
     isSessionMachineInventoryLoading,
+    readSessionTargetOwnerMetadataFromState,
     resolveMachineControlTargetForSessionFromState,
     resolveMachineTargetForSessionFromState,
     type SessionMachineTargetIdentity,
@@ -20,6 +22,7 @@ import type { StorageState } from '@/sync/store/types';
 export type WorkspaceTargetForSession = WorkspaceScopeBase & Readonly<{
     workspaceCacheKey: string;
     agentRootPath?: string;
+    requiresManagedTarget?: true;
 }>;
 
 export type WorkspaceTargetForSessionState = SessionMachineTargetState & SessionServerLookupStateLike;
@@ -30,13 +33,16 @@ type SessionWorkspaceTargetState =
 
 export function resolveSessionWorkspaceTargetState(
     state: StorageState,
-    sessionId: string,
+    session: SessionMachineTargetIdentity,
 ): SessionWorkspaceTargetState {
-    const target = resolveWorkspaceTargetForSessionFromState(state, sessionId);
+    const target = resolveWorkspaceTargetForSessionFromState(state, session);
     if (target) return { status: 'ready', ...target };
 
-    if (!hasAuthoritativeSessionRouteData(state.sessions[sessionId])) return { status: 'loading' };
-    const serverId = resolveSessionListPreferredServerIdFromState(state, sessionId);
+    const hasRouteData = typeof session === 'string'
+        ? hasAuthoritativeSessionRouteData(state.sessions[session])
+        : readSessionTargetOwnerMetadataFromState(state, session) != null;
+    if (!hasRouteData) return { status: 'loading' };
+    const serverId = typeof session === 'string' ? resolveSessionListPreferredServerIdFromState(state, session) : session.serverId;
     if (serverId && isSessionMachineInventoryLoading(state, serverId)) return { status: 'loading' };
     return { status: 'unavailable' };
 }
@@ -63,6 +69,7 @@ export function resolveWorkspaceTargetForSessionFromState(
     const rootPath = normalizeWorkspaceRootPath(machineTarget.basePath) ?? String(machineTarget.basePath ?? '').trim();
     if (!machineId || !rootPath) return null;
 
+    const requiresManagedTarget = requiresManagedSessionWorkspace(readSessionTargetOwnerMetadataFromState(state, session));
     const fallbackServerId = String(exactServerId ?? options?.fallbackServerId ?? getActiveServerSnapshot().serverId ?? '').trim();
     if (exactServerId) {
         const workspaceCacheKey = tryBuildWorkspaceCacheKey({
@@ -76,6 +83,7 @@ export function resolveWorkspaceTargetForSessionFromState(
             machineId,
             rootPath,
             serverId: exactServerId,
+            ...(requiresManagedTarget ? { requiresManagedTarget: true } : {}),
             ...(machineTarget.agentBasePath ? { agentRootPath: machineTarget.agentBasePath } : {}),
         };
     }
@@ -100,6 +108,7 @@ export function resolveWorkspaceTargetForSessionFromState(
         machineId,
         rootPath,
         serverId,
+        ...(requiresManagedTarget ? { requiresManagedTarget: true } : {}),
         ...(machineTarget.agentBasePath ? { agentRootPath: machineTarget.agentBasePath } : {}),
     };
 }

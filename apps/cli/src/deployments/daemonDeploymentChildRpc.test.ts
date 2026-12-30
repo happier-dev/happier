@@ -140,6 +140,8 @@ describe('installed deployment child ingress', () => {
         const deployRootInput = { serverId: environment.environment.serverId, environmentId: environment.environment.id,
             ...(mismatch === 'implicit link' ? {} : { targetLinkId: link.id }), requestKey: 'event-A',
             ...(mismatch === 'pr selector' ? { sourceIntent: selected } : { sha: selected.sha }) };
+        const catalogRequestKey = 'catalog-allocation';
+        const prepareRequestKey = create ? catalogRequestKey : 'private-deployment-request';
         const job = DeploymentChildRpcV1Schema.parse({ v: 1, kind, actionId: rollback ? 'deployments.rollback' : 'deployments.deploy', machineId: 'receiver',
             installationId: 'receiver-installation', ...(kind === 'prepare' ? { expectedRevision: environment.environment.revision, expectedTargetLinkRevision: link.revision }
                 : kind === 'review' ? {} : { deploymentId: 'deployment',
@@ -152,10 +154,10 @@ describe('installed deployment child ingress', () => {
                 } : { expectedRevision: environment.environment.revision, expectedTargetLinkRevision: link.revision,
                     ...(rollback ? { deploymentId: 'retained' } : {}),
                     contentArtifactId: 'candidate', contentHeaderVersion: 1, contentBodyVersion: 1 }),
-                requestKey: kind === 'prepare' ? 'private-deployment-request' : 'event-A' } });
+                requestKey: kind === 'prepare' ? prepareRequestKey : 'event-A' } });
         const channel = await createRequesterCurrentnessSocketHarness();
         const rootInput = kind === 'prepare' ? {
-            serverId: environment.environment.serverId, projectSourceId: selected.projectSourceId, requestKey: 'catalog-allocation',
+            serverId: environment.environment.serverId, projectSourceId: selected.projectSourceId, requestKey: catalogRequestKey,
             name: 'Catalog app', protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
             definition: { from: 'catalogApp', templateRef: { sourceId: 'catalog', itemId: 'app', version: '1',
                 ref: { kind: 'content', digest: `sha256:${'c'.repeat(64)}` } } },
@@ -433,6 +435,8 @@ describe('installed deployment child ingress', () => {
         let metadataReads = 0;
         let refusedReceiptReads = 0;
         let admissionReads = 0;
+        const daemonWork = new AbortController();
+        let checkInstalled = async () => true;
         try {
             // Home HTTP and the installed key/credential files are the system
             // boundaries; requester admission, signed packet and child stay real.
@@ -509,7 +513,7 @@ describe('installed deployment child ingress', () => {
             // as RpcHandlerRegistrar; the real handler parses every input.
             const handlers = new Map<string, RpcHandler>();
             registerDaemonDeploymentChildRpcHandler({ registerHandler(method, handler) { handlers.set(method, handler); } }, {
-                machineId: fixture.job.machineId,
+                machineId: fixture.job.machineId, signal: daemonWork.signal,
                 resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }),
                 resolveRequesterRuntime: ingress => resolveAdmittedRequesterAccountReadRuntime({ ingress,
                     serverId: fixture.profileId, machineId: fixture.job.machineId,
@@ -517,7 +521,7 @@ describe('installed deployment child ingress', () => {
                 // Installed credential storage is separate from requester custody.
                 resolveInstalledRuntime: async () => ({ serverId: fixture.profileId, machineId: fixture.job.machineId,
                     accountId: 'receiver-owner', credentials: fixture.ann, serverHttpBaseUrl: fixture.serverHttpBaseUrl,
-                    isCurrent: async () => true }),
+                    isCurrent: () => checkInstalled() }),
                 acquirePluginRuntimeRegistryLease: async () => { throw new Error('Unavailable environment must not acquire native execution'); },
             });
             const handler = handlers.get(RPC_METHODS.DAEMON_DEPLOYMENT_CHILD);
@@ -567,6 +571,17 @@ describe('installed deployment child ingress', () => {
                 await expect(handler(fixture.job, ingress)).resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action' });
                 expect(metadataReads).toBe(1);
                 expect(admissionReads).toBe(1);
+                if (kind === 'build' && encryptionMode === 'plain') {
+                    checkInstalled = async () => false;
+                    await expect(handler(fixture.job, ingress)).resolves.toMatchObject({ ok: false,
+                        errorCode: 'action_forbidden', error: 'action_forbidden (installed_target_not_current)' });
+                    checkInstalled = async () => {
+                        daemonWork.abort();
+                        return false;
+                    };
+                    await expect(handler(fixture.job, ingress)).resolves.toMatchObject({ ok: false, errorCode: 'cancelled' });
+                    expect(metadataReads).toBe(1);
+                }
                 return;
             }
             await expect(handler(fixture.job, ingress)).resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action' });

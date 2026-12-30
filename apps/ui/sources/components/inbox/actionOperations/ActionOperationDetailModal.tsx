@@ -214,7 +214,11 @@ export const ActionOperationDetailModal = React.memo(
     const setupReviewScope = operation?.snapshot.setupReview ? operationScope : null;
     const starterOutcome = operationScope && starterResult !== undefined ? readStarterCreateOutcome(starterResult) : null;
     const starterReceipt = operationScope && (starterOutcome?.kind === 'created' || starterOutcome?.kind === 'outcomeUnknown')
-      ? { scope: operationScope, outcome: starterOutcome } : null;
+      ? { scope: operationScope, outcome: starterOutcome }
+      : operationScope && starterOutcome?.kind === 'failed' && starterOutcome.resume && observedSnapshot?.scope.machineId
+        ? { scope: operationScope, outcome: starterOutcome, retry: { serverId: operationScope.serverId,
+          machineId: observedSnapshot.scope.machineId, resumeOperationId: observedSnapshot.operationId } }
+        : null;
     // An open setup review is the one decision this operation waits on: it leads, named after its project, and
     // nothing above it restates the status or the Machine its question already names.
     const reviewLeads = Boolean(operation?.snapshot.setupReview && setupReviewScope);
@@ -367,10 +371,10 @@ export const ActionOperationDetailModal = React.memo(
       status.label.kind === 'producer' ||
       status.label.value === 'reconnecting' ||
       status.label.value === 'unavailable';
-    const openSessionId =
-      detail.nextAction?.kind === 'open_session'
-        ? detail.nextAction.sessionId
-        : destinationSessionId;
+    const explicitSession = detail.nextAction?.kind === 'open_session' ? detail.nextAction : null;
+    const openSessionId = explicitSession?.sessionId ?? destinationSessionId;
+    const openSessionServerId = explicitSession ? operation.serverId
+      : readActionOperationDestinationServerId(snapshot, operation.serverId);
 
     const openRun = detail.nextAction?.kind === 'open_run' ? detail.nextAction : null;
 
@@ -502,7 +506,7 @@ export const ActionOperationDetailModal = React.memo(
 
         {/* Keyed by the Machine's question: a new question never inherits a draft, error or receipt. */}
         {sudoPrompt ? (
-          <ActionOperationSudoQuestion key={sudoPrompt.id} operation={sudoOperation} />
+          <ActionOperationSudoQuestion key={sudoPrompt.id} operation={sudoOperation} machineName={sourceContext.machineTitle} />
         ) : null}
         {snapshot.domainRef?.kind === 'systemTask' && snapshot.domainRef.prompt ? (
           <ActionOperationSshQuestion key={snapshot.domainRef.id} operation={operation} />
@@ -797,11 +801,7 @@ export const ActionOperationDetailModal = React.memo(
                   }}
                 />
               ) : null}
-              {openSessionId &&
-              readActionOperationDestinationServerId(
-                snapshot,
-                operation.serverId,
-              ) ? (
+              {openSessionId && openSessionServerId ? (
                 <RoundButton
                   title={t('runs.openSession')}
                   testID="action-operation-open-session"
@@ -809,10 +809,7 @@ export const ActionOperationDetailModal = React.memo(
                     router.push(
                       createActivitySurfaceSessionRoute(
                         openSessionId,
-                        readActionOperationDestinationServerId(
-                          snapshot,
-                          operation.serverId,
-                        ),
+                        openSessionServerId,
                       ),
                     );
                     props.onClose();

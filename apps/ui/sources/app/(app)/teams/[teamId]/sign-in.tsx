@@ -14,19 +14,20 @@ import { TeamAuthenticationStep } from '@/components/teams/entry/TeamAuthenticat
 import { projectTeamAuthSelection } from '@/components/teams/entry/teamAuthAction';
 import { resolveTeamSignInDestination, teamSignInReturnPath, useTeamSignInHome, type TeamSignInHome } from '@/components/teams/entry/teamSignInHome';
 import { AccountCredentialJourney } from '@/components/account/auth/AccountCredentialJourney';
-import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { HomeCredentialUnreadableCard } from '@/components/sessions/access/UnboundSessionHomeScopeCard';
 import { t } from '@/text';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import type { TeamInvitationPostAuthContinuationV1 } from '@happier-dev/protocol/teams';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { TeamJoinScreen } from '@/components/teams/join/TeamJoinScreen';
 import { UnauthenticatedRouteShell } from '@/components/onboarding/unauthShell';
 import { UnauthenticatedRouteStep, type AuthRouteStepAction } from '@/components/onboarding/ui/AuthRouteStepFrame';
 import type { IconName } from '@/components/ui/icons/Icon';
 import { StepMark } from '@/components/onboarding/unauthShell/StepMark';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { openAddHome } from '@/components/homes/add/openAddHome';
 import { createHomeCertificateRepairAction } from '@/components/homes/add/homeCertificateRepairAction';
 import { describeHomeCertificateFailure } from '@/components/homes/add/homeClientCertificatePresentation';
@@ -129,7 +130,7 @@ function TeamSignInRouteBody({ teamId, serverId, carrier, expectsPostAuthInvitat
     // consumes, and re-resolves when somebody adopts the Home from the recovery
     // action below, so neither case leaves this page stranded.
     const savedProfileId = home.kind === 'resolved' ? home.savedProfileId : null;
-    const scopeResolution = useServerCredentialAccountScopeResolution(savedProfileId);
+    const { resolution: scopeResolution, displayBinding } = useServerCredentialAccountScopeDisplayBinding(savedProfileId);
     const [selection, setSelection] = React.useState<TeamAuthEntrySelection | null>(null);
     /**
      * Choosing another Account re-opens this same Home's authentication without
@@ -150,41 +151,47 @@ function TeamSignInRouteBody({ teamId, serverId, carrier, expectsPostAuthInvitat
     const selected = selection ? projectTeamAuthSelection(selection) : null;
     const [postAuthState, setPostAuthState] = React.useState<
         | Readonly<{ kind: 'loading' }>
-        | Readonly<{ kind: 'ready'; continuation: TeamInvitationPostAuthContinuationV1 }>
+        | Readonly<{ kind: 'ready'; continuation: TeamInvitationPostAuthContinuationV1; release: () => void }>
         | Readonly<{ kind: 'unavailable' }>
     >({ kind: 'loading' });
-    const postAuthClaimRef = React.useRef<Promise<typeof postAuthState> | null>(null);
+    const postAuthReadRef = React.useRef<Promise<typeof postAuthState> | null>(null);
 
     React.useEffect(() => {
         if (postAuthState.kind !== 'loading' || !expectsPostAuthInvitation || !teamId || home.kind !== 'resolved'
             || scopeResolution.kind !== 'bound') return;
         let active = true;
-        postAuthClaimRef.current ??= (async () => {
+        postAuthReadRef.current ??= (async () => {
             const state = await TokenStorage.readPendingExternalAuthContinuationState();
             const pending = state.value;
             const continuation = pending?.postAuthInvitation;
+            const serverUrl = pending?.serverUrl;
             const matches = !state.serverMismatch && continuation
-                && pending?.serverUrl
+                && serverUrl
                 && continuation.teamId === teamId
                 && pending?.teamContinuation?.teamId === teamId
                 && pending.teamContinuation.homeServerIdentityId === carrier;
             if (!matches) {
                 return { kind: 'unavailable' } as const;
             }
-            const cleared = await TokenStorage.clearPendingExternalAuth({
-                serverUrl: pending.serverUrl,
-                serverId: pending.serverId,
-                removeExact: pending,
-            });
-            return cleared
-                ? { kind: 'ready', continuation } as const
-                : { kind: 'unavailable' } as const;
+            // A reload while the seat is waiting needs the opaque reference, never the
+            // sign-in secret. The Home owns invitation consumption and the reference's expiry.
+            const target = { serverUrl, serverId: pending.serverId };
+            const { secret, ...held } = pending;
+            if (secret !== undefined && !await TokenStorage.setPendingExternalAuth(held, target)
+                && !await TokenStorage.clearPendingExternalAuth({ ...target, removeExact: pending })) {
+                return { kind: 'unavailable' } as const;
+            }
+            return {
+                kind: 'ready', continuation,
+                release: () => fireAndForget(TokenStorage.clearPendingExternalAuth({ ...target, removeExact: held }),
+                    { tag: 'TeamSignInRoute.releaseHeldInvitation' }),
+            } as const;
         })();
-        void postAuthClaimRef.current.then((next) => {
+        void postAuthReadRef.current.then((next) => {
             if (active) setPostAuthState(next);
         });
         return () => { active = false; };
-    }, [expectsPostAuthInvitation, home, postAuthState.kind, scopeResolution, teamId]);
+    }, [expectsPostAuthInvitation, home, postAuthState.kind, scopeResolution, teamId, carrier]);
 
     // Two unusable-target states with two different remedies, matching the join
     // surface: a carrier this build cannot route is terminal for this device,
@@ -222,6 +229,19 @@ function TeamSignInRouteBody({ teamId, serverId, carrier, expectsPostAuthInvitat
         const repair = home.certificateRepair;
         const problem = repair ? describeHomeCertificateFailure(repair.failure.code) : null;
         const repairAction = createHomeCertificateRepairAction(repair, 'team-sign-in-use-client-certificate');
+        if (home.reason === 'relays_missing') {
+            return (
+                <TeamSignInStateStep
+                    stepId="unreachable-home"
+                    testID="team-sign-in-unreachable-home"
+                    title={t('welcome.serverUnavailableTitle')}
+                    subtitle={t('connect.browserHomeUnreachable')}
+                    glyph="house"
+                    onBack={goBackHome}
+                    primary={{ testID: 'team-sign-in-unreachable-home-action', label: t('common.retry'), onPress: home.retry }}
+                />
+            );
+        }
         return (
             <TeamSignInStateStep
                 stepId="unreachable-home"
@@ -248,6 +268,20 @@ function TeamSignInRouteBody({ teamId, serverId, carrier, expectsPostAuthInvitat
             />
         );
     }
+    // Keep the accepted result on this exact Home and Account while its credential
+    // refreshes. The join screen still waits for live authority before any request.
+    const displayedInvitationScope = displayBinding?.scope;
+    if (expectsPostAuthInvitation && postAuthState.kind === 'ready' && displayedInvitationScope) {
+        return (
+            <TeamJoinScreen
+                key={serverAccountScopeKeySuffix(displayedInvitationScope)}
+                postAuthContinuation={postAuthState.continuation}
+                onInvitationSettled={postAuthState.release}
+                homeTarget={carrier ?? serverId}
+            />
+        );
+    }
+
     // Only a Home with a local credential has a scope to wait for. A Home this
     // device addresses but has not signed in to is simply an anonymous visit.
     // A sign-in in progress keeps its step: the credential it just saved re-resolves this scope, and
@@ -291,7 +325,7 @@ function TeamSignInRouteBody({ teamId, serverId, carrier, expectsPostAuthInvitat
                 <SurfaceStateCard testID="team-sign-in-post-auth-loading" kind="loading" title={t('common.loading')} accessibilitySemantics="status" />
             </TeamSignInStateShell>
         );
-        if (postAuthState.kind === 'unavailable') return (
+        return (
             <TeamSignInStateStep
                 stepId="post-auth-unavailable"
                 testID="team-sign-in-post-auth-unavailable"
@@ -299,12 +333,6 @@ function TeamSignInRouteBody({ teamId, serverId, carrier, expectsPostAuthInvitat
                 subtitle={t('teams.join.askForNew')}
                 glyph="link"
                 onBack={goBackHome}
-            />
-        );
-        return (
-            <TeamJoinScreen
-                postAuthContinuation={postAuthState.continuation}
-                homeTarget={carrier ?? serverId}
             />
         );
     }

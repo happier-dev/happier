@@ -1,6 +1,7 @@
 import * as z from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ProjectSetupSelectionV1Schema, projectSetupSelectionV1, type ProjectAcceptedSharedSetupV1, type ProjectSetupSelectionV1 } from '../../projects/projectSetupV1.js';
+import { readActionErrorCodeV1 } from '../../actions/actionErrorClassV1.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { ProjectManifestV1Schema, type ProjectCommandSourceV1, type ProjectManifestV1 } from './projectManifestV1.js';
 
@@ -10,7 +11,7 @@ export const ProjectDefinitionOriginV1Schema = z.strictObject({
 export type ProjectDefinitionOriginV1 = z.infer<typeof ProjectDefinitionOriginV1Schema>;
 const ProjectSetupSummaryKindV1Schema = z.enum([
   'toolchain', 'devcontainer', 'worktreePorts', 'environmentVariables',
-  'workspaceSetup', 'workspaceTeardown', 'workspaceInputs', 'scripts', 'services',
+  'workspaceSetup', 'workspaceTeardown', 'workspaceInputs', 'workspaceMemory', 'scripts', 'services',
 ]);
 const ProjectSetupSummaryEntryV1Schema = z.strictObject({
   kind: ProjectSetupSummaryKindV1Schema, count: z.number().check(z.int(), z.nonnegative()),
@@ -51,7 +52,7 @@ export function createProjectDefinitionOriginLookupV1(definition: Pick<ProjectEf
 
 const SUMMARY_KIND_OF_ROW_V1 = {
   login: 'toolchain', tool: 'devcontainer', ports: 'worktreePorts', env: 'environmentVariables',
-  input: 'workspaceInputs', script: 'scripts', service: 'services',
+  input: 'workspaceInputs', memory: 'workspaceMemory', script: 'scripts', service: 'services',
 } as const satisfies Record<Exclude<ProjectSharedSetupChangeRowV1['entry'], 'step'>, ProjectSetupSummaryV1[number]['kind']>;
 const SUMMARY_KIND_ORDER_V1 = ProjectSetupSummaryKindV1Schema.options;
 
@@ -129,15 +130,26 @@ export function resolveProjectDefinitionV1(input: Readonly<{
   }
   const current: ProjectEffectiveDefinitionV1 = { effectiveManifest, origins };
   // The review compares these same two compositions: the accepted layers, then the Source's setup taken as the shared layer.
-  const pendingSharedSetup = input.pendingSharedSetup ? {
-    source: { id: input.pendingSharedSetup.source.id, name: input.pendingSharedSetup.source.name },
-    setup: projectSetupSelectionV1(input.pendingSharedSetup.setup),
-    summary: summarizeProjectSetupChangeV1(projectSharedSetupChangeRowsV1(current, resolveProjectDefinitionV1({
-      repositoryManifest: input.repositoryManifest,
-      acceptedSharedSetup: { ...input.pendingSharedSetup.setup, manifest: input.pendingSharedSetup.manifest },
-      ...(input.setupOverrides ? { setupOverrides: input.setupOverrides } : {}),
-    }))),
-  } : undefined;
+  const pending = input.pendingSharedSetup;
+  let pendingSharedSetup: ProjectPendingSharedSetupV1 | undefined;
+  if (pending) {
+    let prospective: ProjectEffectiveDefinitionV1 | undefined;
+    try {
+      prospective = resolveProjectDefinitionV1({
+        repositoryManifest: input.repositoryManifest,
+        acceptedSharedSetup: { ...pending.setup, manifest: pending.manifest },
+        ...(input.setupOverrides ? { setupOverrides: input.setupOverrides } : {}),
+      });
+    } catch (error) {
+      // Keep inspection usable. Explicit review composes the publication and reports the conflict.
+      if (readActionErrorCodeV1(error) !== 'invalid_manifest') throw error;
+    }
+    pendingSharedSetup = {
+      source: { id: pending.source.id, name: pending.source.name },
+      setup: projectSetupSelectionV1(pending.setup),
+      summary: prospective ? summarizeProjectSetupChangeV1(projectSharedSetupChangeRowsV1(current, prospective)) : [],
+    };
+  }
   if (!input.acceptedSharedSetup) return pendingSharedSetup ? { effectiveManifest, origins, pendingSharedSetup } : { effectiveManifest, origins };
   const sharedBasis = projectSetupSelectionV1(input.acceptedSharedSetup);
   return pendingSharedSetup ? { effectiveManifest, origins, sharedBasis, pendingSharedSetup } : { effectiveManifest, origins, sharedBasis };
@@ -157,6 +169,7 @@ export type ProjectSharedSetupChangeRowV1 =
   | (ProjectChangeRowV1<'step', ProjectCommandSourceV1> & Readonly<{ phase: 'setup' | 'teardown' }>)
   | ProjectChangeRowV1<'login', NonNullable<ProjectManifestV1['toolchain']>>
   | ProjectChangeRowV1<'input', readonly string[]>
+  | ProjectChangeRowV1<'memory', number>
   | ProjectChangeRowV1<'tool', NonNullable<ProjectManifestV1['devcontainer']>>
   | ProjectChangeRowV1<'env', NonNullable<ProjectManifestV1['environmentVariables']>[number]>
   | ProjectChangeRowV1<'ports', NonNullable<ProjectManifestV1['worktreePorts']>>
@@ -207,6 +220,8 @@ export function projectSharedSetupChangeRowsV1(
   const nextInputs = next?.workspace?.setupInputs;
   const inputs = declarationChange(previousInputs?.length ? previousInputs : undefined, nextInputs?.length ? nextInputs : undefined);
   if (inputs) rows.push({ entry: 'input', key: 'setupInputs', ...inputs, origin: origin(['workspace', 'setupInputs']) });
+  const memory = declarationChange(previous?.workspace?.memoryDemand?.bytes, next?.workspace?.memoryDemand?.bytes);
+  if (memory) rows.push({ entry: 'memory', key: 'memoryDemand', ...memory, origin: origin(['workspace', 'memoryDemand']) });
   const tool = declarationChange(previous?.devcontainer, next?.devcontainer);
   if (tool) rows.push({ entry: 'tool', key: 'devcontainer', ...tool, origin: origin(['devcontainer']) });
   for (const declaration of namedDeclarations(

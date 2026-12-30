@@ -62,29 +62,34 @@ export function memorySearchQueryGroups(query: string): readonly Readonly<{ whol
 }
 
 /** Original-text excerpt centred on the first match; offsets survive NFKC expansion. */
-export function createMemorySearchSnippet(text: string, query: string, maxChars: number): string {
-  const terms = tokenizeMemoryText(query);
-  const chars = Array.from(text);
-  let haystack = '';
+export function createMemorySearchSnippet(text: string, query: string, maxChars: number, matchedQuery?: string): string {
+  // ASCII characters are their own graphemes and never change length, so their offsets need no map.
+  const ascii = /^[\x00-\x7f]*$/.test(text);
+  const chars = ascii ? text : Array.from(text);
+  let haystack = ascii ? text : '';
   const sourceOffsets: number[] = [];
   let sourceIndex = 0;
   // Graphemes compose both accents and Hangul Jamo. Case expansion lengths
   // retain original offsets; whole-text lowercasing preserves final sigma.
-  for (const part of segmentGraphemes(text)) {
+  for (const part of ascii ? [] : segmentGraphemes(text)) {
     const normalized = part.segment.normalize('NFKC');
     haystack += normalized;
     for (let unit = 0; unit < normalized.toLowerCase().length; unit += 1) sourceOffsets.push(sourceIndex);
     sourceIndex += Array.from(part.segment).length;
   }
   haystack = haystack.toLowerCase();
-  let foundAt = -1;
-  for (const term of terms) {
-    const index = haystack.indexOf(term);
-    if (index >= 0 && (foundAt < 0 || index < foundAt)) foundAt = index;
+  const phrase = query.normalize('NFKC').toLowerCase().trim();
+  let foundAt = phrase ? haystack.indexOf(phrase) : -1;
+  if (foundAt < 0) {
+    for (const term of tokenizeMemoryText(matchedQuery ?? query)) {
+      const index = haystack.indexOf(term);
+      if (index >= 0 && (foundAt < 0 || index < foundAt)) foundAt = index;
+    }
   }
-  const matchPoint = foundAt < 0 ? 0 : sourceOffsets[foundAt] ?? 0;
+  const matchPoint = foundAt < 0 ? 0 : ascii ? foundAt : sourceOffsets[foundAt] ?? 0;
   const size = Math.max(1, Math.trunc(maxChars));
   const start = Math.min(Math.max(0, chars.length - size), Math.max(0, matchPoint - Math.floor(size / 3)));
   const end = Math.min(chars.length, start + size);
-  return `${start > 0 ? '…' : ''}${chars.slice(start, end).join('')}${end < chars.length ? '…' : ''}`;
+  const excerpt = chars.slice(start, end);
+  return `${start > 0 ? '…' : ''}${typeof excerpt === 'string' ? excerpt : excerpt.join('')}${end < chars.length ? '…' : ''}`;
 }

@@ -29,8 +29,8 @@ function requireSuccess(
  * scope, and otherwise created from the canonical draft every Home adds for a
  * registry requirement. A credential signs it in, and signing in runs the
  * profile owner's own check; `null` keeps an anonymous internal registry
- * profile, which is checked explicitly. That check records the availability
- * the listing's artifact access requires.
+ * profile, signing out a reused activation-local profile first. The Add or
+ * Test operation records the availability the listing's artifact access requires.
  */
 export async function selectEndpointRegistryProfile(params: Readonly<{
   happyHomeDir: string;
@@ -97,7 +97,16 @@ export async function selectEndpointRegistryProfile(params: Readonly<{
     if (signedIn.status === 'error' && signedIn.code !== 'authentication_failed' && signedIn.code !== 'offline') {
       requireSuccess(signedIn);
     }
-  } else {
+  } else if (existing) {
+    if (existing.hasCredentials) {
+      snapshot = requireSuccess(await service.mutate({
+        action: 'logout',
+        machineId: ENDPOINT_PROFILE_ACTOR,
+        expectedRevision: snapshot.revision,
+        mutationId: mutationId('logout'),
+        profileId,
+      })).snapshot;
+    }
     await service.mutate({
       action: 'test',
       machineId: ENDPOINT_PROFILE_ACTOR,

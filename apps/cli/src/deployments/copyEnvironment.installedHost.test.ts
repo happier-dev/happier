@@ -24,15 +24,37 @@ import { normalizeStoredComposeDefinitionInput } from '@/workspaces/projectSetup
 import { createDeploymentArtifactForHost } from './createArtifactForHost';
 import { createDaemonDeploymentActionDeps } from './createDaemonDeploymentActionDeps';
 
+import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import * as railwayData from '../../../../packages/plugins/deployment-railway/src/index.js';
+
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { installCopyDataProvider } from './copyEnvironment.installedHost.testkit';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-it('copies through the installed data declaration and reviewed children without reprovisioning a retried Create', async () => {
+it.each(['ready', 'adoption'] as const)('copies through reviewed children without reprovisioning a retried Create (%s)', async mode => {
+    const railway = mode === 'adoption';
+    const railwayProvision = railwayData.manifest.contributes.actions!.find(action => action.id === 'postgresql-provision')!;
+    const railwayWrites: unknown[] = [];
+    const railwayKit = railway ? await createPluginTestkit({ manifest: railwayData.manifest, module: railwayData,
+        services: { http: createPluginHttpFixture({ async request(request) {
+            const { query, variables } = JSON.parse(new TextDecoder().decode(request.body));
+            const data = query.includes('templateDeployV2') ? (() => {
+                railwayWrites.push(variables);
+                return { templateDeployV2: { projectId: 'railway-project', workflowId: 'railway-workflow' } };
+            })() : {
+                template: { id: 'template-pg', serializedConfig: 'fixture-config' },
+                project: { id: 'railway-project', workspaceId: 'railway-workspace', name: 'Orders' },
+                environment: { id: 'railway-environment', projectId: 'railway-project', name: 'Preview' },
+            };
+            return { status: 200, body: new TextEncoder().encode(JSON.stringify({ data })), headers: {} };
+        } }) },
+    }) : undefined;
     const serverHttpBaseUrl = 'https://copy-home.test';
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`, encryption: null };
     const { runtime, pluginId, account } = await installCopyDataProvider({
         credentials, serverHttpBaseUrl, serverId: 'home', machineId: 'controller',
+        ...(railway ? { adoptionResultSchema: railwayProvision.resultSchema! } : {}),
     });
     try {
         expect(runtime.registry.pluginDiagnosticsByPluginId[pluginId] ?? []).toEqual([]);
@@ -115,7 +137,7 @@ it('copies through the installed data declaration and reviewed children without 
             boundaryFailures.push({ method: request.method, path, error: 'unexpected_path' });
             return { status: 404, data: { error: 'not_found' } };
         });
-        const providerRequests: Record<string, unknown>[] = [];
+        const providerRequests: Record<string, JsonValue>[] = [];
         // Home HTTP and third-party provider HTTP are the only substituted boundaries.
         vi.stubGlobal('fetch', async (url: string | URL | Request, init?: RequestInit) => {
             const endpoint = new URL(url instanceof Request ? url.url : String(url));
@@ -129,6 +151,17 @@ it('copies through the installed data declaration and reviewed children without 
             try { providerRequests.push(JSON.parse(String(init?.body))); } catch (error) {
                 boundaryFailures.push({ method: 'POST', path: '/projects', errorClass: error instanceof Error ? error.name : 'unknown' });
                 return new Response(null, { status: 400 });
+            }
+            if (railwayKit) {
+                const railwayAccount = { service: { pluginId: 'happier.machine.railway', localId: 'railway-account' }, accountId: 'connected' };
+                const request = providerRequests.at(-1)!;
+                return Response.json(await railwayKit.invokeAction('postgresql-provision', {
+                    v: 1, serverId: request.serverId, environmentId: request.environmentId, expectedRevision: request.expectedRevision,
+                    providerEnvironment: { kind: 'native', selection: {} }, credentialRef: railwayAccount, credentialPrincipal: {
+                        kind: 'account', accountId: 'owner', purpose: { consumer: { pluginId: railwayData.manifest.id,
+                            localId: 'postgresql-provision' }, purpose: 'cloud-api' }, target: { kind: 'account', account: railwayAccount },
+                    }, providerAccountId: 'railway-project', railwayEnvironmentId: 'railway-environment', workspaceId: 'railway-workspace',
+                }));
             }
             return new Response(JSON.stringify({ state: 'provisioned', status: 'ACTIVE', ready: true, engine: 'postgres', providerResourceOrigin: 'created',
                 providerConsole: { url: 'https://copy-provider.test/projects/resource-1', label: 'Database' },
@@ -178,6 +211,24 @@ it('copies through the installed data declaration and reviewed children without 
         if ('errorCode' in prepared) throw new Error(JSON.stringify(prepared));
         const first = await executor.execute('deployments.environments.create', prepared.input, context);
         expect(boundaryFailures, JSON.stringify({ first, homeRequests, providerWrites: providerRequests.length, reviewedActionIds: reviews.map(value => value.actionId) })).toEqual([]);
+        if (railway) {
+            expect(railwayWrites).toEqual([{ input: { templateId: 'template-pg', serializedConfig: 'fixture-config',
+                projectId: 'railway-project', workspaceId: 'railway-workspace', environmentId: 'railway-environment' } }]);
+            expect(associated).toEqual([]);
+            expect(first).toMatchObject({ ok: false, errorCode: 'adoption_required', details: { kind: 'partial',
+                environmentId: destination.id, revision: 1, dataAdoption: {
+                    contribution: { pluginId, localId: 'database' }, credentialRef: account,
+                    receipt: { status: 'adoption_required', workflowId: 'railway-workflow', workspaceId: 'railway-workspace',
+                        providerAccountId: 'railway-project', railwayEnvironmentId: 'railway-environment',
+                        projectName: 'Orders', environmentName: 'Preview' },
+                },
+            } });
+            expect(await executor.execute('deployments.environments.create', prepared.input, context))
+                .toMatchObject({ ok: false, errorCode: 'deployment_conflict' });
+            expect(railwayWrites).toHaveLength(1);
+            expect(associated).toEqual([]);
+            return;
+        }
         expect(first, JSON.stringify({ first, homeRequests, providerWrites: providerRequests.length, reviewedActionIds: reviews.map(value => value.actionId) })).toMatchObject({ ok: true, result: { ok: true, environmentId: destination.id,
             projectSourceId: 'source', replayed: false, revision: 2 } });
         expect(providerRequests).toHaveLength(1);
@@ -213,5 +264,5 @@ it('copies through the installed data declaration and reviewed children without 
                     expect.objectContaining({ action: 'deployments.targets.link', role: 'copy-data-link:source-data' }),
                 ]) } });
 
-    } finally { await runtime.dispose(); }
+    } finally { await runtime.dispose(); await railwayKit?.dispose(); }
 });

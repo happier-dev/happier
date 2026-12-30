@@ -148,7 +148,8 @@ const reachableFailures = [
     ['deployment_env_var_missing', 'variables'],
     ['deployment_health_check_failed', 'logs'],
     ['deployment_port_in_use', 'source'],
-    ['deployment_image_pull_denied', 'connectedAccounts'],
+    ['deployment_image_pull_denied', 'registryCredentials'],
+    ['deployment_registry_secret_invalid', 'registryCredentials'],
     ['deployment_image_not_found', 'source'],
     ['deployment_image_rate_limited', 'registryCredentials'],
     ['deployment_network_unavailable', 'machines'],
@@ -194,6 +195,9 @@ const reachableFailures = [
     ['repository_required', 'source'],
     ['needs_repository', 'source'],
     ['deployment_build_requires_machine_owner', 'machines'],
+    ['deployment_personal_create_requires_own_machine', 'machines'],
+    ['deployment_create_machine_encryption_unavailable', 'machines'],
+    ['deployment_create_requires_machine_owner_fresh_create', 'machines'],
     ['source_access_denied', 'source'],
     ['source_changed', 'source'],
     ['source_identity_mismatch', 'source'],
@@ -231,6 +235,9 @@ const reachableFailures = [
     ['rollback_image_unavailable', 'history'],
     ['backup_required', 'settings'],
     ['backup_failed', 'settings'],
+    ['vault_quota_exceeded', 'backupSetup'],
+    ['vault_entitlement_required', 'backupSetup'],
+    ['vault_unavailable', 'backupSetup'],
     ['backup_repository_missing', 'backupSetup'],
     ['backup_source_not_running', 'settings'],
     ['backup_integrity_failed', 'settings'],
@@ -299,6 +306,23 @@ const reachableFailures = [
     ['private_service_container_bridge_unavailable', 'machines'],
 ] as const;
 
+it('opens registry settings for a typed pull denial on the Environment and receipt', () => {
+    const code = 'deployment_image_pull_denied';
+    const image = { kind: 'deploymentImageResolutionFailure', service: 'web', reference: 'ghcr.io/acme/web:2', reason: code };
+    expect(readDeploymentRefusalRecoveryV1('native_failed', image)?.nextAction.destination).toBe('registryCredentials');
+    const failure = DeploymentReceiptFailureV1Schema.parse({ code, phase: 'admission' });
+    expect(readDeploymentFailureRecoveryV1('deployment_failed', { failure })
+        .nextAction.destination).toBe('registryCredentials');
+});
+
+it('explains an unusable registry secret on a refusal and a retained receipt', () => {
+    const code = 'deployment_registry_secret_invalid';
+    const refusal = readDeploymentRefusalRecoveryV1(code);
+    expect(refusal?.nextAction.destination).toBe('registryCredentials');
+    const failure = DeploymentReceiptFailureV1Schema.parse({ code, phase: 'admission' });
+    expect(readDeploymentFailureRecoveryV1('deployment_failed', { failure })).toEqual(refusal);
+});
+
 describe('deployment failure recovery', () => {
     it.each(reachableFailures)('gives %s its own remedy and an existing recovery destination', (code, destination) => {
         const recovery = readDeploymentFailureRecoveryV1(code);
@@ -337,7 +361,8 @@ describe('deployment failure recovery', () => {
 
     it.each([
         ['cloudflare_selection_required', 'domains'], ['domain_ingress_required', 'domains'],
-        ['activeDomainMembers', 'deploy'], ['memberCaddyObservation', 'machines'],
+        ['activeDomainMembers', 'deploy'], ['servingReleaseVariables', 'deploy'], ['memberCaddyObservation', 'machines'],
+        ['joiningServingReleaseVariables', 'settings'],
         ['publicCaddyObservation', 'machines'], ['edgeCaddyMachine', 'domains'],
         ['privateCaddyListener', 'domains'], ['publicCaddyListener', 'domains'],
         ['sharedTunnelOrigin', 'domains'], ['cloudflarePreparation', 'domains'],
@@ -616,6 +641,14 @@ it('names the service a backup could not read, in words another language can pla
         remedy: expect.stringContaining('database-2'), nextAction: { destination: 'settings' } });
     expect(readDeploymentFailureRecoverySentencesV1('backup_source_not_running', details).remedy)
         .toEqual({ id: 'backup_service_not_running', values: { service: 'database-2' } });
+});
+
+it('names the service that kept a restore from starting', () => {
+    const details = { code: 'service_not_stopped', runningService: 'worker' };
+    expect(readDeploymentRefusalRecoveryV1('service_not_stopped', details)).toMatchObject({
+        remedy: expect.stringContaining('worker'), nextAction: { destination: 'logs' } });
+    expect(readDeploymentFailureRecoverySentencesV1('service_not_stopped', details).remedy)
+        .toEqual({ id: 'service_not_stopped_named', values: { service: 'worker' } });
 });
 
 it.each([['environmentVariablesSavedForContent', 'variables', /save them once/], ['targetLinkedForEnvironment', 'settings', /Link it again/],

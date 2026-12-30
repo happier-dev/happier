@@ -44,7 +44,7 @@ test('declares one public-only Projects and Tasks direct-Data surface', async ()
         parameters: { projectId: 'project-a' },
       },
       projection: {
-        titleField: { field: 'title', kind: 'string' },
+        titleField: { field: 'id', kind: 'string' },
         detailField: { field: 'dueAt', kind: 'instant' },
         statusField: { field: 'status', kind: 'string' },
       },
@@ -53,6 +53,12 @@ test('declares one public-only Projects and Tasks direct-Data surface', async ()
   assert.equal(manifest.contributes.ui.renderers
     .some((candidate) => candidate.id === 'projects-tasks-unavailable'), false);
 
+  const projects = manifest.contributes.accountCollections.find((collection) => collection.id === 'projects');
+  assert.deepEqual(projects.serverReadable, ['id']);
+  assert.deepEqual(projects.indexes, [{
+    id: 'by-id',
+    fields: [{ field: 'id', direction: 'asc' }],
+  }]);
   const tasks = manifest.contributes.accountCollections.find((collection) => collection.id === 'tasks');
   assert.deepEqual({
     schemaProperties: Object.keys(tasks.schema.properties).sort(),
@@ -64,7 +70,7 @@ test('declares one public-only Projects and Tasks direct-Data surface', async ()
   }, {
     schemaProperties: ['dueAt', 'id', 'projectId', 'status', 'title'],
     required: ['id', 'title', 'status', 'dueAt', 'projectId'],
-    serverReadable: ['title', 'status', 'dueAt', 'projectId'],
+    serverReadable: ['id', 'status', 'dueAt', 'projectId'],
     indexes: [{
       id: 'byProjectAndStatus',
       fields: [
@@ -83,7 +89,7 @@ test('declares one public-only Projects and Tasks direct-Data surface', async ()
       ],
       order: 'asc',
       pageSize: 50,
-      projectedFields: ['title', 'status', 'dueAt'],
+      projectedFields: ['id', 'status', 'dueAt'],
     }],
     relations: [{
       id: 'project',

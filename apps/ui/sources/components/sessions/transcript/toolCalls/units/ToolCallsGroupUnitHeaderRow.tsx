@@ -13,6 +13,7 @@ import {
 } from '@/components/sessions/transcript/transcriptSessionCommon';
 
 import {
+    resolveToolCallMessageForSession,
     resolveToolCallsGroupChromeVariant,
     resolveToolCallsGroupSummary,
     toolCallsGroupChromeModeForVariant,
@@ -22,6 +23,7 @@ import {
 import type { OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
 import { useToolMessagesInFlight } from '@/components/tools/shell/presentation/useToolCallsInFlight';
 import { resolveTranscriptToolCallsCollapsedPreviewCount } from '@/sync/domains/settings/transcriptToolCallsCollapsedPreviewCount';
+import { resolveToolCallsGroupPresentation } from '../resolveToolCallsGroupPresentation';
 import { resolveToolCallsGroupRunLine } from '../toolCallsGroupRunLine';
 import type { ToolCallsGroupUnitRowCommonProps } from './unitRowProps';
 
@@ -57,12 +59,18 @@ export const ToolCallsGroupUnitHeaderRowWithSessionCommon = React.memo(function 
     const { setExpanded } = props;
     const onToggleExpanded = React.useCallback(() => setExpanded(!props.expanded), [props.expanded, setExpanded]);
 
-    const toolMessages = useToolMessagesInFlight(props.toolMessages);
+    const { machineOffline, permissionDisabledReason, processLost } = props.interaction;
+    const projectedMessages = React.useMemo(
+        () => props.toolMessages.map((message) => resolveToolCallMessageForSession(message, { machineOffline, permissionDisabledReason, processLost })),
+        [machineOffline, permissionDisabledReason, processLost, props.toolMessages],
+    );
+    const toolMessages = useToolMessagesInFlight(projectedMessages);
     const summary = resolveToolCallsGroupSummary({
         showToolCalls: props.toolChromeCommon.showToolCalls,
         toolMessages,
         permissionDisabledReason: props.interaction.permissionDisabledReason,
         machineOffline: props.interaction.machineOffline,
+        processLost: props.interaction.processLost,
         machinePowerWord: props.interaction.machinePowerWord,
         approvalRequests: props.approvalRequests,
         sessionId: props.sessionId,
@@ -70,6 +78,12 @@ export const ToolCallsGroupUnitHeaderRowWithSessionCommon = React.memo(function 
 
     const density = props.messageDisplayCommon.transcriptDensity ?? 'full';
     const previewCount = resolveTranscriptToolCallsCollapsedPreviewCount(props.toolChromeCommon.transcriptToolCallsCollapsedPreviewCount);
+    const hasVisibleTools = summary.singleWriteRefusalLabel !== undefined && resolveToolCallsGroupPresentation({
+        toolCalls: toolMessages,
+        expanded: props.expanded,
+        collapsedPreviewCount: previewCount,
+        showToolCalls: props.toolChromeCommon.showToolCalls,
+    }).showBody;
     const runLine = React.useMemo(() => resolveToolCallsGroupRunLine({
         toolMessages,
         metadata: props.metadata,
@@ -100,6 +114,7 @@ export const ToolCallsGroupUnitHeaderRowWithSessionCommon = React.memo(function 
                         expanded={props.expanded}
                         onToggleExpanded={onToggleExpanded}
                         showToolCalls={props.toolChromeCommon.showToolCalls}
+                        hasVisibleTools={hasVisibleTools}
                         runLine={runLine}
                         // The row above is a message's action row, whose buttons overhang into this card: split the room.
                         hitReach={{ top: resolveMessageActionNeighbourGapPx(theme) / 2 }}

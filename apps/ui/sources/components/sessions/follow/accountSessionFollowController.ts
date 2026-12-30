@@ -7,6 +7,7 @@ import type {
     SetSessionFollowResponse,
 } from '@happier-dev/protocol/sessions/follow/api';
 
+import type { SessionFollowApiResult } from '@/sync/api/session/sessionFollowApi';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { FollowEventKindV1, FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { editFollowPolicyV1, projectFollowPolicyEditorV1, type FollowPolicyEditorEditV1 } from '@happier-dev/protocol/sessions/follow/followPolicyEditorV1';
@@ -24,11 +25,8 @@ type AccountSessionFollowIntent =
     | Readonly<{ kind: 'set'; preferences: AccountSessionFollowEdit }>
     | Readonly<{ kind: 'remove' }>;
 
-type FollowTransportError = SessionFollowErrorCodeV1 | 'credential_scope_denied' | 'unavailable';
-
-export type FollowTransportResult<T> =
-    | Readonly<{ kind: 'ok'; value: T }>
-    | Readonly<{ kind: 'failed'; error: FollowTransportError }>;
+export type FollowTransportResult<T> = SessionFollowApiResult<T, SessionFollowErrorCodeV1>;
+type FollowTransportError = Extract<FollowTransportResult<unknown>, { kind: 'failed' }>['error'];
 
 export type AccountSessionFollowTransport = Readonly<{
     get(address: SessionAddress): Promise<FollowTransportResult<GetSessionFollowResponse>>;
@@ -52,16 +50,21 @@ export type AccountSessionFollowEditorSnapshot = Readonly<{
 export function projectAccountSessionFollowPolicyEditor(
     snapshot: AccountSessionFollowEditorSnapshot,
     supportedEvents?: readonly FollowEventKindV1[],
+    matchedPolicies: readonly FollowPolicyV1[] = [],
 ) {
     const effective = snapshot.projection ? projectAccountSessionFollowEditorStateV1(snapshot.projection) : null;
-    const policy = snapshot.policyDraft ?? effective?.policy ?? null;
+    const activeMatches = effective && !effective.suppressed ? matchedPolicies : [];
+    const savedPolicy = effective?.policy ?? null;
+    const selectedPolicy = snapshot.policyDraft ?? savedPolicy;
+    const policy = selectedPolicy ?? activeMatches[0];
+    const model = policy ? projectFollowPolicyEditorV1(policy, supportedEvents, selectedPolicy ? activeMatches : activeMatches.slice(1)) : null;
     return {
         /** Owner relevance is independent of an active delivery choice. */
-        following: effective?.tracked === true,
+        following: effective?.tracked === true || activeMatches.length > 0,
         suppressed: effective?.suppressed === true,
-        deliveryEnabled: effective?.policy != null,
-        includeInVoice: effective?.includeInVoice === true,
-        model: policy ? projectFollowPolicyEditorV1(policy, supportedEvents) : null,
+        deliveryEnabled: savedPolicy !== null || activeMatches.length > 0,
+        includeInVoice: snapshot.policyDraft ? model?.voice === true : effective?.includeInVoice === true,
+        model,
         once: snapshot.projection?.follow?.once ?? null,
         hasDraft: snapshot.policyDraft != null,
         canEdit: snapshot.projection?.capabilities.manageFollow === true && snapshot.online && !snapshot.saving,

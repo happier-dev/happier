@@ -1,12 +1,12 @@
 import { AGENTS } from '../data/agents';
-import { InstallCommand } from '../components/InstallCommand';
+import { R11GetHappier } from '../r11/components/R11GetHappier';
 import { Island } from '../islands';
 import { R11Layout } from '../r11/components/R11Layout';
 import { R11AgentsIsland } from '../r11/components/R11AgentsIsland';
-import { AGENT_ROSTER, CUSTOM_ACP_AGENT, NAMED_AGENTS, REVIEW_ENGINES, type RosterAgent } from '../r11/agentRoster';
-
-// The wall: every bundled coding Agent, the review engines, then the Custom ACP slot (agentRoster.ts owns the list).
-const FEATURED_WALL = [...NAMED_AGENTS, ...REVIEW_ENGINES, CUSTOM_ACP_AGENT].map((agent) => ({ mark: agent.mark, label: agent.name }));
+import { AGENT_ROSTER, NAMED_AGENTS, REVIEW_ENGINES, type RosterAgent } from '../r11/agentRoster';
+import * as bag from '../r11/scenes/agent-class/bag.js';
+import forwardHTML from '../r11/scenes/agent-class/forward.js';
+import * as line from '../r11/scenes/agent-class/line.js';
 
 type DirectoryAgent = {
     id: string;
@@ -25,12 +25,11 @@ const PAGE_RECORDS = new Map(AGENTS.map((agent) => [agent.slug, agent]));
 /** An Agent with a detail page takes its card from that page's record; the rest carry their card in the roster. */
 function directoryCard(agent: RosterAgent): DirectoryAgent {
     const record = agent.page ? PAGE_RECORDS.get(agent.page) : undefined;
-    const experimental = agent.experimental ? ['Experimental'] : [];
     if (!record) {
         const card = agent.card!;
         return {
             id: agent.id, name: agent.name, vendor: card.vendor, command: card.command, mark: agent.mark,
-            href: '/features/agents', standfirst: card.standfirst, tags: [...card.tags], chips: [...card.chips, ...experimental],
+            href: '/features/agents', standfirst: card.standfirst, tags: [...card.tags], chips: [...card.chips],
         };
     }
     const hasTui = record.runtime.localControl.kind !== 'none';
@@ -49,7 +48,6 @@ function directoryCard(agent: RosterAgent): DirectoryAgent {
             ...(hasTui ? ['TUI handoff'] : []),
             ...(hasPool ? ['Account pool'] : []),
             isMcp ? 'Native MCP' : 'CLI tool bridge',
-            ...experimental,
         ],
     };
 }
@@ -57,11 +55,21 @@ function directoryCard(agent: RosterAgent): DirectoryAgent {
 const DIRECTORY_AGENTS: DirectoryAgent[] = [...AGENT_ROSTER, ...REVIEW_ENGINES].map(directoryCard);
 const CODING_AGENT_COUNT = NAMED_AGENTS.length;
 
+/** The directory's filters: [key, what is called out to the row of agents, the button]. */
+const ASKS = [
+    ['all', 'Is everybody here? One step forward!', `Everybody (${DIRECTORY_AGENTS.length})`],
+    ['tui', 'Who has a terminal of their own? Step forward!', 'Terminal TUI handoff'],
+    ['pool', 'Who can share a pool of accounts? Step forward!', 'Connected account pool'],
+    ['mcp', 'Who takes MCP tools straight from Happier? Step forward!', 'Native MCP'],
+];
+
 export function R11AgentsIndexPage() {
     return (
         <R11Layout activeSlug="agents" mood="warm">
             <link rel="stylesheet" href="/r11/styles/editorial.css" />
-            <div className="ed" id="main" data-r11-agents="">
+            <link rel="stylesheet" href="/r11/styles/shared/scenes.css" />
+            <link rel="stylesheet" href="/r11/styles/shared/agent-class.css" />
+            <div className="ed ed--scenes ed--agent-class" id="main" data-r11-agents="">
                 <header className="ed-hero ed-hero--center">
                     <div className="wrap">
                         <div className="ed-hero__words ed-hero__words--center" data-quiet="">
@@ -87,30 +95,18 @@ export function R11AgentsIndexPage() {
                             </div>
                         </div>
                     </div>
+                    <div className="ed-hero__scene" data-scene="line" dangerouslySetInnerHTML={{ __html: line.html }} />
                 </header>
-
-                <section className="ed-sec ed-sec--eco ed-sec--wall" aria-label="Supported coding agents">
-                    <div className="wrap">
-                        <div className="ed-eco ed-eco--wall" data-quiet="">
-                            <p className="ed-eco__label">Works with the coding agents you already run</p>
-                            <ul className="ed-eco__wall">
-                                {FEATURED_WALL.map((item) => (
-                                    <li key={item.label} className="ed-eco__fig">
-                                        <canvas data-mark={item.mark} data-size={44} aria-hidden="true" />
-                                        <span>{item.label}</span>
-                                    </li>
-                                ))}
-                            </ul>
-                        </div>
-                    </div>
-                </section>
 
                 <section className="ed-sec ed-sec--benefits" aria-label="What every agent gets inside Happier">
                     <div className="wrap">
                         <div className="ed-head" data-quiet="">
-                            <p className="ed-eyebrow">ONE WORKSPACE, ZERO LOCK-IN</p>
                             <h2>What every agent gains the moment it runs in Happier.</h2>
+                            <p className="ed-lede">The same nine things for all of them, whoever made them. One workspace, zero lock-in.</p>
                         </div>
+                    </div>
+                    <div className="ed-edge" data-scene="bag" dangerouslySetInnerHTML={{ __html: bag.html }} />
+                    <div className="wrap">
                         <ul className="ed-bn" style={{ '--bn-cols': 3 } as React.CSSProperties} data-quiet="">
                             <li className="ed-bn__item ed-bn__item--link">
                                 <a className="ed-bn__link" href="/features/agents">
@@ -224,81 +220,20 @@ export function R11AgentsIndexPage() {
                 <section className="ed-sec" id="directory" aria-labelledby="agents-dir-h">
                     <div className="wrap">
                         <div className="ed-head" data-quiet="">
-                            <p className="ed-eyebrow">AGENT DIRECTORY</p>
                             <h2 id="agents-dir-h">Every coding agent Happier 0.3 runs.</h2>
                             <p className="ed-lede">
-                                Pick any agent below for exact launch flags, sign-in flow, terminal handoff, account
-                                pooling and tool delivery, plus built-in review engines and any custom ACP CLI.
+                                {CODING_AGENT_COUNT} coding agents you may already use, {REVIEW_ENGINES.length} review engines, and a place for
+                                any other ACP CLI. Pick any agent below for exact launch flags, sign-in flow, terminal handoff, account
+                                pooling and tool delivery.
                             </p>
                         </div>
 
-                        <div
-                            style={{
-                                display: 'inline-flex',
-                                flexWrap: 'wrap',
-                                gap: 6,
-                                padding: 5,
-                                borderRadius: 12,
-                                background: 'var(--fill)',
-                                border: '1px solid var(--line)',
-                                marginBottom: 28,
-                            }}
-                            role="group"
-                            aria-label="Filter agents"
-                        >
-                            {[
-                                ['all', `All (${DIRECTORY_AGENTS.length})`],
-                                ['tui', 'Terminal TUI handoff'],
-                                ['pool', 'Connected account pool'],
-                                ['mcp', 'Native MCP'],
-                            ].map(([key, label]) => (
-                                <button
-                                    key={key}
-                                    type="button"
-                                    className="ag-filter-btn"
-                                    data-agent-filter={key}
-                                    aria-pressed={key === 'all'}
-                                >
-                                    {label}
-                                </button>
-                            ))}
-                        </div>
-
-                        <style
-                            dangerouslySetInnerHTML={{
-                                __html: `
-                          .ag-filter-btn { padding: 8px 14px; border-radius: 8px; font-size: 13.5px; font-weight: 500; color: var(--fg-2); background: transparent; border: 0; cursor: pointer; transition: background-color .15s, color .15s; }
-                          .ag-filter-btn:hover { color: var(--fg); }
-                          .ag-filter-btn[aria-pressed="true"] { background: var(--btn) !important; color: var(--on-btn) !important; }
-                          .ag-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 16px; }
-                          .ag-card { display: flex; flex-direction: column; gap: 12px; padding: 22px; border-radius: var(--r-3);
-                            background: var(--sheet); border: 1px solid var(--sheet-edge); transition: border-color .2s, transform .2s var(--ease-out); }
-                          .ag-card[hidden] { display: none; }
-                          .ag-card { scroll-margin-top: 96px; }
-                          .ag-card:target { border-color: var(--line-2); box-shadow: 0 0 0 1px var(--line-2); }
-                          .ag-card:hover { border-color: var(--line-2); transform: translateY(-2px); }
-                          .ag-card__top { display: flex; align-items: center; gap: 12px; }
-                          .ag-card__top canvas { width: 32px; height: 32px; flex: none; }
-                          .ag-card__top h3 { margin: 0; font: 500 18px/1.2 var(--display); color: var(--fg); }
-                          .ag-card__meta { font: 400 12px/1.2 var(--mono); color: var(--fg-3); margin-top: 2px; }
-                          .ag-card__p { margin: 0; font-size: 14.5px; line-height: 1.55; color: var(--fg-2); flex: 1; }
-                          .ag-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
-                          .ag-chip { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 999px;
-                            font: 500 11.5px/1 var(--sans); color: var(--fg-2); background: var(--fill); border: 1px solid var(--line); }
-                          /* Phones: a compact logo-and-name grid of about one screen; each tile opens its agent page.
-                             The vendor, standfirst and chips wait on that page. Desktop keeps the cards. */
-                          @media (max-width: 720px) {
-                            .ag-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-                            .ag-card { gap: 0; padding: 12px 6px 10px; border-radius: var(--r-2); text-align: center; }
-                            .ag-card:hover { transform: none; }
-                            .ag-card__top { flex-direction: column; gap: 7px; }
-                            .ag-card__top h3 { font: 500 13px/1.25 var(--sans); overflow-wrap: anywhere; }
-                            .ag-card__meta, .ag-card__p, .ag-chips { display: none; }
-                          }
-                        `,
-                            }}
-                        />
-
+                    </div>
+                    <div className="ed-edge" data-scene="forward">
+                        <script type="application/json" data-asks="" dangerouslySetInnerHTML={{ __html: JSON.stringify(Object.fromEntries(ASKS.map(([key, call]) => [key, call]))) }} />
+                        <div dangerouslySetInnerHTML={{ __html: forwardHTML(DIRECTORY_AGENTS, ASKS) }} />
+                    </div>
+                    <div className="wrap">
                         <div className="ag-grid">
                             {DIRECTORY_AGENTS.map((agent) => (
                                 <a
@@ -332,17 +267,17 @@ export function R11AgentsIndexPage() {
                     </div>
                 </section>
 
-                <section className="ed-sec" style={{ paddingBottom: 96 }} aria-label="Install Happier">
+                <section className="ed-sec" style={{ paddingBottom: 96 }} aria-label="Get Happier">
                     <div className="wrap" style={{ textAlign: 'center' }}>
                         <h2 style={{ fontSize: 'var(--fs-h2)', marginBottom: 16 }}>
-                            One install, every coding agent on your machine.
+                            One app, every coding agent on your computer.
                         </h2>
                         <p style={{ color: 'var(--fg-2)', maxWidth: '52ch', margin: '0 auto 28px', fontSize: 17 }}>
-                            Install the CLI on your computer, pick any agent you have signed in, and follow the session
-                            from desktop, browser, or phone.
+                            Connect your computer, pick any agent you have signed in, and follow the session from desktop,
+                            browser or phone.
                         </p>
                         <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 20 }}>
-                            <Island name="install-command" component={InstallCommand} />
+                            <R11GetHappier waitlist="agents" />
                         </div>
                     </div>
                 </section>

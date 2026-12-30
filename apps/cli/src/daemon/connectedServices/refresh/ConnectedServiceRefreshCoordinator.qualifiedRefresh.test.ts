@@ -51,6 +51,7 @@ import {
 } from './ConnectedServiceRefreshCoordinator';
 import { ConnectedServiceQuotasCoordinator } from '../quotas/ConnectedServiceQuotasCoordinator';
 import { createBuiltInQualifiedRefreshHarness } from './ConnectedServiceRefreshCoordinator.qualifiedRefresh.testkit';
+import { settleQualifiedConnectedAccountRenewals } from './refreshQualifiedConnectedAccount';
 import { persistConnectedServiceCredentialHealthForMaterializationFailure } from './failureHealth';
 import { createConnectedServiceSessionAuthSwitchCore } from '../runtimeAuth/connectedServiceSessionAuthSwitchCore';
 
@@ -95,6 +96,63 @@ afterEach(async () => {
 });
 
 describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () => {
+  it('delivers a retained rotation from the refresh loop even when the previous credential needs reconnect', async () => {
+    const updated = vi.fn(async () => {});
+    const harness = await createBuiltInQualifiedRefreshHarness({
+      primaryAccountId: 'deferred',
+      refreshLeaseMs: 250,
+      onQualifiedConnectedAccountCredentialUpdated: updated,
+    });
+    createdRegistries.push(harness);
+    const exchange = vi.fn(async () => Response.json({
+      access_token: 'access-new', refresh_token: 'refresh-new', expires_in: 3600,
+    }));
+    vi.stubGlobal('fetch', exchange);
+    const originalSave = harness.mutateCredential.getMockImplementation();
+    harness.mutateCredential.mockRejectedValue(Object.assign(new Error('Home unavailable'), { status: 503 }));
+    try {
+      await expect(harness.coordinator.refreshQualifiedConnectedAccountCredentialForRequestAuth({
+        account: harness.account, expectedCredentialRevision: firstRevision,
+      })).resolves.toBe(false);
+      harness.storeHealth(harness.account.accountId, 'needs_reauth');
+      expect((await harness.readCredential()).credentialRevision).toBe(firstRevision);
+      harness.mutateCredential.mockReset().mockImplementation(originalSave!);
+
+      await harness.coordinator.tickOnce({ skipQualified: true });
+
+      expect(await harness.readCredential()).toMatchObject({ credentialRevision: secondRevision, health: { status: 'connected' } });
+      await vi.waitFor(() => expect(updated).toHaveBeenCalledWith(harness.account, {
+        renewal: { credentialRevision: secondRevision, configurationRevision: null },
+      }));
+      expect(exchange).toHaveBeenCalledOnce();
+    } finally {
+      await settleQualifiedConnectedAccountRenewals(harness.credentials.token);
+    }
+  });
+
+  it('refuses Claude Direct export on a confirmed profile mismatch and tolerates an unreachable profile', async () => {
+    const harness = await createBuiltInQualifiedRefreshHarness({ serviceId: 'claude-subscription' });
+    createdRegistries.push(harness);
+    const profileRequest = vi.fn<typeof fetch>()
+      .mockRejectedValueOnce(new TypeError('Profile service unreachable'))
+      .mockResolvedValueOnce(Response.json({ account: { uuid: 'different-account' }, organization: { uuid: 'other-org' } }));
+    vi.stubGlobal('fetch', profileRequest);
+    const enrich = vi.spyOn(harness.coordinator, 'enrichQualifiedConnectedAccountCredentialContext');
+    const readForDirect = () => harness.establishedRuntimeOwner.readMaterialSnapshot({ account: harness.account });
+
+    await expect(readForDirect()).resolves.toMatchObject({
+      accessOnlyExport: expect.any(Object),
+      credential: { values: { accessToken: 'access-old' } },
+    });
+    await expect(enrich.mock.results[0]?.value).resolves.toEqual({ status: 'unavailable' });
+
+    await expect(readForDirect()).rejects.toMatchObject({ code: 'connected_service_credential_reconnect_required' });
+    await expect(enrich.mock.results[1]?.value).resolves.toMatchObject({
+      status: 'reconnect_required', diagnostic: { code: 'claude_subscription_profile_identity_mismatch' },
+    });
+    expect(profileRequest).toHaveBeenCalledTimes(2);
+    expect(String(profileRequest.mock.calls[0]?.[0])).toMatch(/\/profile$/);
+  });
   it.each(['connected', 'refresh_failed_retryable'] as const)('admits a non-expiring GitHub token with %s health without an SCM identity probe', async status => {
     const harness = await createBuiltInQualifiedRefreshHarness({ additionalPluginIds: ['happier.scm.forge.github'] });
     createdRegistries.push(harness);
@@ -723,7 +781,6 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
     ['happier.agent.claude', 'claude-subscription', 'quota_rejected_retry', 400],
     ['happier.agent.codex', 'openai-codex', 'revoked_refresh', 200],
     ['happier.agent.codex', 'openai-codex', 'coordinator_read_revoked', 200],
-    ['happier.agent.codex', 'openai-codex', 'cached_bridge_revoked', 200],
     ['happier.agent.codex', 'openai-codex', 'owner_read_revoked', 200],
     ['happier.agent.codex', 'openai-codex', 'owner_invoke_revoked', 200],
   ] as const)('settles expired %s / %s via %s after provider HTTP %i', async (pluginId, serviceId, entryPoint, providerStatus) => {
@@ -1257,22 +1314,6 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
         .rejects.toThrow('connected_account_runtime_not_current');
       expect(readCredential).toHaveBeenCalledTimes(admittedReads);
       expect(fetch).not.toHaveBeenCalled();
-      return;
-    }
-    if (entryPoint === 'cached_bridge_revoked') {
-      const request = {
-        selection: { kind: 'profile' as const, serviceId: 'openai-codex' as const, profileId: 'work' },
-        refreshAttemptId: 'requester-attempt',
-        expectedCredentialRevision: firstRevision,
-        chatgptPlanType: null,
-        forceRefresh: true,
-      };
-      await expect(coordinator.refreshOpenAiCodexChatGptTokensForBridge(request))
-        .resolves.toMatchObject({ accessToken: 'access-new' });
-      accountRuntimeCurrent = false;
-      await expect(coordinator.refreshOpenAiCodexChatGptTokensForBridge(request))
-        .rejects.toThrow('connected_account_runtime_not_current');
-      expect(mutateCredential).toHaveBeenCalledOnce();
       return;
     }
     if (entryPoint === 'revoked_refresh' || entryPoint === 'coordinator_read_revoked') {
@@ -2058,7 +2099,9 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
         warn.mockClear();
         await expect(coordinator.enrichQualifiedConnectedAccountCredentialContext({
           account: novelAccount, expectedCredentialRevision: revision,
-        })).resolves.toEqual({ status: 'unavailable' });
+        })).resolves.toEqual(status === 'not_connected'
+          ? { status: 'reconnect_required', diagnostic: { code: diagnosticCode, message: 'private-provider-message' } }
+          : { status: 'unavailable' });
         expect(warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
           service: novelService, status, diagnosticCode,
         }));

@@ -3,6 +3,7 @@ import type { Page } from '@playwright/test';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { runInThisContext } from 'node:vm';
 
 import {
   installVoiceMediaInstrumentation,
@@ -70,16 +71,16 @@ describe('installVoiceMediaInstrumentation', () => {
       },
     });
 
-    const initScripts: Array<() => void> = [];
+    const initScripts: Array<{ content: string }> = [];
     const page = {
-      addInitScript: vi.fn(async (script: () => void) => {
+      addInitScript: vi.fn(async (script: { content: string }) => {
         initScripts.push(script);
       }),
     } as unknown as Page; // Genuine Playwright boundary fixture; the init script itself remains real.
 
     await installVoiceMediaInstrumentation(page);
     expect(initScripts).toHaveLength(1);
-    initScripts[0]?.();
+    runInThisContext(initScripts[0]!.content);
 
     const requestedStream = navigator.mediaDevices.getUserMedia({ audio: true });
     expect((windowLike as typeof windowLike & {
@@ -115,15 +116,15 @@ describe('installVoiceMediaInstrumentation', () => {
       },
     });
 
-    const initScripts: Array<() => void> = [];
+    const initScripts: Array<{ content: string }> = [];
     const page = {
-      addInitScript: vi.fn(async (script: () => void) => {
+      addInitScript: vi.fn(async (script: { content: string }) => {
         initScripts.push(script);
       }),
     } as unknown as Page; // Genuine Playwright boundary fixture; the init script itself remains real.
 
     await installVoiceMediaInstrumentation(page);
-    initScripts[0]?.();
+    runInThisContext(initScripts[0]!.content);
 
     await expect(navigator.mediaDevices.getUserMedia({ audio: true })).rejects.toBe(denied);
     expect((windowLike as typeof windowLike & {
@@ -138,6 +139,7 @@ describe('installVoiceMediaInstrumentation', () => {
 
   it('records the first stopped track timestamp for the most recently admitted capture', async () => {
     const track = {
+      kind: 'audio',
       readyState: 'live',
       stop: vi.fn(() => {
         track.readyState = 'ended';
@@ -158,27 +160,26 @@ describe('installVoiceMediaInstrumentation', () => {
       },
     });
 
-    const initScripts: Array<() => void> = [];
+    const initScripts: Array<{ content: string }> = [];
     const page = {
-      addInitScript: vi.fn(async (script: () => void) => {
+      addInitScript: vi.fn(async (script: { content: string }) => {
         initScripts.push(script);
       }),
     } as unknown as Page; // Genuine Playwright boundary fixture; the init script itself remains real.
 
     await installVoiceMediaInstrumentation(page);
-    initScripts[0]?.();
+    runInThisContext(initScripts[0]!.content);
 
     await expect(navigator.mediaDevices.getUserMedia({ audio: true })).resolves.toBe(stream);
+    const observation = (windowLike as typeof windowLike & {
+      __happierVoiceMediaQa?: { readonly tracks: ReadonlyArray<{ kind: string; readyState: MediaStreamTrackState }> };
+    }).__happierVoiceMediaQa;
+    expect(observation).toMatchObject({ tracks: [{ kind: 'audio', readyState: 'live' }] });
     track.stop();
-
-    expect((windowLike as typeof windowLike & {
-      __happierVoiceMediaQa?: {
-        lastGetUserMediaAdmissionAtMs: number | null;
-        lastCaptureFirstTrackStopAtMs: number | null;
-      };
-    }).__happierVoiceMediaQa).toMatchObject({
+    expect(observation).toMatchObject({
       lastGetUserMediaAdmissionAtMs: 12_345,
       lastCaptureFirstTrackStopAtMs: 12_345,
+      tracks: [{ kind: 'audio', readyState: 'ended' }],
     });
   });
 
@@ -215,15 +216,15 @@ describe('installVoiceMediaInstrumentation', () => {
       },
     });
 
-    const initScripts: Array<() => void> = [];
+    const initScripts: Array<{ content: string }> = [];
     const page = {
-      addInitScript: vi.fn(async (script: () => void) => {
+      addInitScript: vi.fn(async (script: { content: string }) => {
         initScripts.push(script);
       }),
     } as unknown as Page; // Genuine Playwright boundary fixture; the init script itself remains real.
 
     await installVoiceMediaInstrumentation(page);
-    initScripts[0]?.();
+    runInThisContext(initScripts[0]!.content);
 
     await navigator.mediaDevices.getUserMedia({ audio: true });
     await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -256,15 +257,15 @@ describe('installVoiceMediaInstrumentation', () => {
     vi.stubGlobal('window', windowLike);
     vi.stubGlobal('navigator', { mediaDevices: undefined });
 
-    const initScripts: Array<() => void> = [];
+    const initScripts: Array<{ content: string }> = [];
     const page = {
-      addInitScript: vi.fn(async (script: () => void) => {
+      addInitScript: vi.fn(async (script: { content: string }) => {
         initScripts.push(script);
       }),
     } as unknown as Page; // Genuine Playwright boundary fixture; the init script itself remains real.
 
     await installVoiceMediaInstrumentation(page);
-    initScripts[0]?.();
+    runInThisContext(initScripts[0]!.content);
 
     let returnedResponse: Response | null = null;
     const wrappedFetch = window.fetch('blob:voice-qa-recording').then((received) => {
@@ -299,15 +300,15 @@ describe('installVoiceMediaInstrumentation', () => {
     vi.stubGlobal('URL', { createObjectURL, revokeObjectURL });
     vi.stubGlobal('navigator', { mediaDevices: undefined });
 
-    const initScripts: Array<() => void> = [];
+    const initScripts: Array<{ content: string }> = [];
     const page = {
-      addInitScript: vi.fn(async (script: () => void) => {
+      addInitScript: vi.fn(async (script: { content: string }) => {
         initScripts.push(script);
       }),
     } as unknown as Page; // Genuine Playwright boundary fixture; the init script itself remains real.
 
     await installVoiceMediaInstrumentation(page);
-    initScripts[0]?.();
+    runInThisContext(initScripts[0]!.content);
 
     URL.createObjectURL(new Blob(['fixture-audio']));
     URL.revokeObjectURL('blob:not-owned-by-voice-qa');

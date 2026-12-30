@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { type GestureResponderEvent, type ViewProps } from 'react-native';
+import { Platform, type GestureResponderEvent, type ViewProps } from 'react-native';
 
 import { dismissKeyboard } from '@/components/ui/keyboardAvoidance/dismissKeyboard';
 
@@ -11,15 +11,19 @@ type TapTrackingState = Readonly<{
     moved: boolean;
 }>;
 
+type KeyboardDismissOnTapHandlers = Pick<ViewProps, 'onTouchStart' | 'onTouchMove' | 'onTouchEnd' | 'onTouchCancel'> & {
+    onTouchMoveCapture?: (event: GestureResponderEvent) => void;
+};
+
 function readTouchPoint(event: GestureResponderEvent): Readonly<{ x: number; y: number }> | null {
-    const { pageX, pageY } = event.nativeEvent;
+    const { pageX, pageY } = event.nativeEvent.changedTouches?.[0] ?? event.nativeEvent;
     if (!Number.isFinite(pageX) || !Number.isFinite(pageY)) {
         return null;
     }
     return { x: pageX, y: pageY };
 }
 
-export function useKeyboardDismissOnTap(): Pick<ViewProps, 'onTouchStart' | 'onTouchMove' | 'onTouchEnd' | 'onTouchCancel'> {
+export function useKeyboardDismissOnTap(): KeyboardDismissOnTapHandlers {
     const tapStateRef = React.useRef<TapTrackingState | null>(null);
 
     const clearTapState = React.useCallback(() => {
@@ -64,7 +68,8 @@ export function useKeyboardDismissOnTap(): Pick<ViewProps, 'onTouchStart' | 'onT
 
     return React.useMemo(() => ({
         onTouchStart,
-        onTouchMove,
+        // The web transcript stops touchmove from bubbling into the surrounding viewport.
+        ...(Platform.OS === 'web' ? { onTouchMoveCapture: onTouchMove } : { onTouchMove }),
         onTouchEnd,
         onTouchCancel: clearTapState,
     }), [clearTapState, onTouchEnd, onTouchMove, onTouchStart]);

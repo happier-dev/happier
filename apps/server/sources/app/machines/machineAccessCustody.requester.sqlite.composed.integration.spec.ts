@@ -247,7 +247,7 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
             const admitted = await resolveMachineAdmission({ actorAccountId, machineId: machine.id, rpcMethod: method, requireOnline: true });
             expect(admitted).toMatchObject({ kind: 'admitted' });
             if (admitted.kind !== 'admitted') throw new Error('Expected real Machine admission');
-            return forwardRpcCall({ io, targetUserId: custodian.id, method: `${machine.id}:${method}`, callParams,
+            return forwardRpcCall({ scope: 'machine', io, targetUserId: custodian.id, method: `${machine.id}:${method}`, callParams,
                 callerAuthority: 'present_user', machineAdmission: { actorAccountId, custodianAccountId: custodian.id,
                     machineId: machine.id, installationId: admitted.installationId!, role: admitted.role, encryptionMode: 'plain' } });
         };
@@ -337,7 +337,7 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
             const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root,
                 purpose: { kind: 'machine_rpc', method: rpcMethod, params: request }, credentials: await encodeRequesterCredentials(setup.credentials),
                 ...installationRecipientFixture({ publicKey: decodeBase64(installed.installation.publicKey, 'base64url') }), randomBytes: tweetnacl.randomBytes });
-            const result = await forwardRpcCall({ io, targetUserId: custodian.id, method: `${installed.machineId}:${rpcMethod}`, callParams: request,
+            const result = await forwardRpcCall({ scope: 'machine', io, targetUserId: custodian.id, method: `${installed.machineId}:${rpcMethod}`, callParams: request,
                 callerAuthority: 'present_user', createCallerInputAuthorization: async () => authorization, originalActionEnvelope: envelope,
                 machineAdmission: { actorAccountId: member.id, custodianAccountId: custodian.id, machineId: installed.machineId,
                     installationId: admission.installationId!, role: admission.role, encryptionMode: 'plain' } });
@@ -427,7 +427,7 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
             purpose: { kind: 'machine_rpc', method: rpcMethod, params: request }, credentials: await encodeRequesterCredentials(setup.credentials),
             ...installationRecipientFixture({ publicKey: decodeBase64(installed.installation.publicKey, 'base64url') }), randomBytes: tweetnacl.randomBytes });
         expect(setup.targetPath.startsWith(`${setup.member.workspaceRoot}/`)).toBe(false);
-        const result = await forwardRpcCall({ io, targetUserId: custodian.id, method: `${installed.machineId}:${rpcMethod}`, callParams: request,
+        const result = await forwardRpcCall({ scope: 'machine', io, targetUserId: custodian.id, method: `${installed.machineId}:${rpcMethod}`, callParams: request,
             callerAuthority: 'present_user', createCallerInputAuthorization: async () => authorization, originalActionEnvelope: envelope,
             machineAdmission: { actorAccountId: member.id, custodianAccountId: custodian.id, machineId: installed.machineId,
                 installationId: admission.installationId!, role: admission.role, encryptionMode: 'plain' } });

@@ -1,5 +1,10 @@
 import { COMMUNITY_INDEX_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { CommunityIndexReportsV1Schema } from '@happier-dev/protocol/registries';
+import {
+  CommunityIndexReportsQueryV1Schema,
+  CommunityIndexReportsV1Schema,
+  CommunityIndexReportedListingV1Schema,
+  type CommunityIndexReviewedPublicationV1,
+} from '@happier-dev/protocol/registries';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
@@ -14,6 +19,31 @@ export type CommunityIndexReportsV1 = ReturnType<
   typeof CommunityIndexReportsV1Schema.parse
 >;
 export type CommunityIndexReportV1 = CommunityIndexReportsV1['reports'][number];
+export type CommunityIndexReportedListingV1 = ReturnType<typeof CommunityIndexReportedListingV1Schema.parse>;
+
+function queryCommunityIndexReports(params: Readonly<{
+  scope: ServerAccountScope;
+  input: ReturnType<typeof CommunityIndexReportsQueryV1Schema.parse>;
+  signal?: AbortSignal;
+  isCurrent?: () => boolean;
+}>): Promise<HomeGovernanceQueryOutcome<CommunityIndexReportsV1>> {
+  return queryHomeGovernanceAction({
+    ...params,
+    actionId: COMMUNITY_INDEX_ACTION_IDS_V1.reports,
+    parse: (value) => CommunityIndexReportsV1Schema.safeParse(value),
+  });
+}
+
+function requireReportsProjection<TKey extends 'listing' | 'reviewedPublication'>(
+  outcome: HomeGovernanceQueryOutcome<CommunityIndexReportsV1>,
+  key: TKey,
+): HomeGovernanceQueryOutcome<NonNullable<CommunityIndexReportsV1[TKey]>> {
+  if (outcome.kind === 'failed') return outcome;
+  const value = outcome.value[key];
+  // Older Homes answer the same Action with just the report queue.
+  if (!value) return { kind: 'failed', failure: { kind: 'unsupported', code: null, retryable: false } };
+  return { kind: 'succeeded', value };
+}
 
 /**
  * The Home's Community Index moderation, as its operators reach it: the open queue and its
@@ -27,22 +57,42 @@ export function listCommunityIndexReports(
     signal?: AbortSignal;
   }>,
 ): Promise<HomeGovernanceQueryOutcome<CommunityIndexReportsV1>> {
-  return queryHomeGovernanceAction({
-    scope: params.scope,
-    ...(params.signal ? { signal: params.signal } : {}),
-    actionId: COMMUNITY_INDEX_ACTION_IDS_V1.reports,
-    input: {},
-    parse: (value) => CommunityIndexReportsV1Schema.safeParse(value),
+  return queryCommunityIndexReports({ ...params, input: {} });
+}
+
+export async function readCommunityIndexReportedListing(params: Readonly<{
+  scope: ServerAccountScope;
+  reportId: string;
+  compareVersion?: string;
+  signal: AbortSignal;
+  isCurrent: () => boolean;
+}>): Promise<HomeGovernanceQueryOutcome<CommunityIndexReportedListingV1>> {
+  const { reportId, compareVersion, ...target } = params;
+  const outcome = await queryCommunityIndexReports({
+    ...target,
+    input: { reportId, ...(compareVersion ? { compareVersion } : {}) },
   });
+  return requireReportsProjection(outcome, 'listing');
+}
+
+export async function readCommunityIndexPublicationForVerification(params: Readonly<{
+  scope: ServerAccountScope;
+  slug: string;
+  isCurrent: () => boolean;
+}>): Promise<HomeGovernanceQueryOutcome<CommunityIndexReviewedPublicationV1>> {
+  const { slug, ...target } = params;
+  const outcome = await queryCommunityIndexReports({ ...target, input: { slug } });
+  return requireReportsProjection(outcome, 'reviewedPublication');
 }
 
 export type CommunityIndexModerationDecision =
   | Readonly<{
-      operation: 'restrict' | 'restore' | 'purge' | 'verificationGrant' | 'verificationRevoke';
+      operation: 'restrict' | 'restore' | 'purge' | 'verificationRevoke';
       slug: string;
       reason: string;
       version?: string;
     }>
+  | Readonly<{ operation: 'verificationGrant'; slug: string; reason: string; reviewedPublication: CommunityIndexReviewedPublicationV1 }>
   | Readonly<{ operation: 'dismiss'; reportId: string; reason: string }>;
 
 /** Runs a listing or report decision with the reason the Home audits. */
@@ -65,6 +115,7 @@ export async function moderateCommunityIndex(
       : {
           actionId: COMMUNITY_INDEX_ACTION_IDS_V1[decision.operation],
           input: { slug: decision.slug, reason: decision.reason,
+            ...(decision.operation === 'verificationGrant' ? { reviewedPublication: decision.reviewedPublication } : {}),
             ...(decision.operation === 'purge' && decision.version ? { version: decision.version } : {}) },
         }),
   });

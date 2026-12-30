@@ -2,19 +2,27 @@ import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { createMcpCatalogPermissionChoiceV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
-import type { NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/nativeChoicesV1';
+import type { NativePermissionChoicesV1, NativePermissionChoiceAvailabilityV1 } from '@happier-dev/protocol/sessions/permissions/nativeChoicesV1';
 import { PermissionComposerPlacementContext } from '@/components/sessions/composer/sessionPermissionComposer';
 import { createComposerTextStore } from '@/components/sessions/agentInput/composerTextStore';
 import { resolveSessionPermissionChoices } from '@/sync/ops/sessionPermissionChoices';
 
 import {
+  createSessionAccessFixture,
+  createSessionFixture,
   createTestSessionTranscriptSource,
   renderWithSessionTranscriptSource,
   standardCleanup,
 } from '@/dev/testkit';
 import { installPermissionShellCommonModuleMocks } from './permissionShellTestHelpers';
 
-installPermissionShellCommonModuleMocks();
+installPermissionShellCommonModuleMocks({
+  storage: importOriginal => importOriginal(),
+  text: async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({
+    translate: (key, params) => key === 'capabilities.session.toolAsk.ownerRequired' && params?.owner
+      ? `${key}(${params.owner})` : key,
+  }),
+});
 
 const { PermissionFooter } = await import('./PermissionFooter');
 const { PermissionAnswerOutcomeStatus } =
@@ -84,20 +92,19 @@ function createSource(respondToPermission = vi.fn(async () => {})) {
 
 async function renderFooter(
   input: Readonly<{
-    availability?: readonly {
-      choiceId: string;
-      allowed: boolean;
-      reason?: 'owner_required';
-    }[];
+    availability?: readonly NativePermissionChoiceAvailabilityV1[];
     respondToPermission?: ReturnType<typeof vi.fn>;
     onRender?: () => void;
+    serverId?: string;
     nativeChoices?: NativePermissionChoicesV1;
+    executionRun?: React.ComponentProps<typeof PermissionFooter>['executionRun'];
   }> = {},
 ) {
   const source = createSource(input.respondToPermission as never);
   const element = (
     <PermissionFooter
-      sessionId="s1"
+      {...(input.executionRun ? { executionRun: input.executionRun } : { sessionId: 's1' })}
+      serverId={input.serverId}
       toolName="Edit"
       metadata={{ flavor: 'native-test' }}
       canApprovePermissions
@@ -140,6 +147,7 @@ function choiceButtons(
 async function layOut(
   screen: Awaited<ReturnType<typeof renderFooter>>['screen'],
   width: number,
+  rowNaturalWidth = width,
 ) {
   // The footer and its choices each measure their own column; a phone column is narrow for both.
   const columns = screen.findAll(
@@ -150,7 +158,8 @@ async function layOut(
     },
   );
   await act(async () => {
-    for (const column of columns) column.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width, height: 40 } } });
+    for (const column of columns) column.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, height: 40,
+      width: column.props['aria-hidden'] ? rowNaturalWidth : width } } });
   });
 }
 
@@ -166,6 +175,15 @@ async function openAlways(screen: Awaited<ReturnType<typeof renderFooter>>['scre
 }
 
 describe('PermissionFooter offered native choices', () => {
+  it('withholds native decisions while the Workflow answer is awaiting settlement', async () => {
+    const respond = vi.fn(async () => {});
+    const { screen } = await renderFooter({
+      executionRun: { executionRunId: 'run-1', respond, pendingRequestIds: new Set(['edit-1']) },
+    });
+    await screen.pressByTestIdAsync('permission-footer.choice.opaque:reject');
+    expect(respond).not.toHaveBeenCalled();
+  });
+
   it('folds the lasting grants behind one Always… on a single row: refusal, Always…, then the primary on the end edge', async () => {
     const { screen } = await renderFooter();
     expect(rowOrder(screen)).toEqual(['opaque:reject', 'standing', 'opaque:once']);
@@ -187,6 +205,14 @@ describe('PermissionFooter offered native choices', () => {
     expect(menuItem('opaque:always')).not.toBeNull();
     expect(screen.getTextContent()).toContain('capabilities.session.toolAsk.untilSessionEnds');
     expect(screen.getTextContent()).toContain('capabilities.session.toolAsk.savedForLater');
+  });
+
+  it('stays a row when its words are longer than one line of the phone (lab t3: German, 130 % text)', async () => {
+    const { screen } = await renderFooter();
+    await layOut(screen, 334, 420);
+    // Listed, every lasting grant would stand open and the request would lose its room.
+    expect(rowOrder(screen)).toEqual(['opaque:reject', 'standing', 'opaque:once']);
+    expect(screen.getTextContent()).not.toContain('Always allow edits');
   });
 
   it('answers a lasting grant chosen from the Always… menu through the same offered-choice path', async () => {
@@ -269,6 +295,45 @@ describe('PermissionFooter offered native choices', () => {
     expect(rowHasText('opaque:custom', preview)).toBeGreaterThan(0);
   });
 
+  it('names the Home-published Session owner when a choice requires them', async () => {
+    const { serveAccountHomes } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const home = await serveAccountHomes({ homes: [
+      { key: 'captured', serverUrl: 'https://permission-owner.test', accountId: 'viewer' },
+      { key: 'focused', serverUrl: 'https://permission-other.test', accountId: 'other-viewer' },
+    ], route: request => request.path === '/v1/user/profiles' ? Response.json({ users: [{
+      id: 'owner-ada', name: 'Ada Lovelace', firstName: '', lastName: null, username: '', avatar: null,
+      bio: null, status: 'none', publicKey: null,
+    }] }) : undefined });
+    const serverId = home.homes.captured!.id;
+    const previous = storage.getState();
+    try {
+      storage.setState({ sessions: { s1: createSessionFixture({
+        id: 's1', serverId, ownerAccountId: 'owner-ada', access: createSessionAccessFixture('edit', { approveRuntimePermissions: true }),
+      }) } });
+      const { screen } = await renderFooter({ serverId, availability: [
+        { choiceId: 'opaque:always', allowed: false, reason: 'owner_required' },
+      ] });
+      try {
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('capabilities.session.toolAsk.ownerRequired(Ada Lovelace)'));
+        expect(home.requests.filter(request => request.path === '/v1/user/profiles')).toMatchObject([
+          { home: 'captured', accountId: 'viewer', body: { ids: ['owner-ada'] } },
+        ]);
+      } finally { await screen.unmount(); }
+    } finally { storage.setState(previous); await home.dispose(); }
+  });
+
+  it('omits the grouped Claude edit choice when the Machine ceiling denies it', async () => {
+    const [once, session, , reject] = nativeChoices.choices;
+    const { screen } = await renderFooter({
+      nativeChoices: { ...nativeChoices, source: 'claude', choices: [
+        once!, { ...session!, id: 'allow_all_edits', label: 'Allow all edits for this session' }, reject!,
+      ] },
+      availability: [{ choiceId: 'allow_all_edits', allowed: false, reason: 'permission_exceeds_ceiling' }],
+    });
+    expect(rowOrder(screen)).toEqual(['opaque:reject', 'opaque:once']);
+  });
+
   it('withholds a lasting choice from a shared approver with its reason, while once and session still answer', async () => {
     const respondToPermission = vi.fn(async () => {});
     const { screen } = await renderFooter({
@@ -323,6 +388,42 @@ describe('PermissionFooter offered native choices', () => {
       id: 'edit-1',
       turnId: 'turn-3',
       nativeChoice: { requirementId: 'occurrence-7', choiceId: 'opaque:reject', feedback: 'Use the staging schema instead' },
+    });
+  });
+
+  it('discards feedback when the standalone decision is cancelled', async () => {
+    const respondToPermission = vi.fn(async () => {});
+    const feedbackChoices = {
+      ...nativeChoices,
+      choices: nativeChoices.choices.map((choice) =>
+        choice.id === 'opaque:reject' ? { ...choice, label: 'Reject, and say why', allowsFeedback: true } : choice),
+    };
+    const source = createSource(respondToPermission as never);
+    const screen = await renderWithSessionTranscriptSource(
+      <PermissionFooter
+        sessionId="s1"
+        toolName="Edit"
+        metadata={{ flavor: 'native-test' }}
+        canApprovePermissions
+        permission={{ id: 'edit-1', turnId: 'turn-3', status: 'pending', nativeChoices: feedbackChoices }}
+      />,
+      source,
+    );
+    await screen.pressByTestIdAsync('permission-footer.choice.opaque:reject');
+    expect(respondToPermission).not.toHaveBeenCalled();
+    expect(choiceButtons(screen)).toHaveLength(0);
+    await act(async () => {
+      screen.changeTextByTestId('permission-footer.feedback', '  Use the staging schema instead  ');
+    });
+    await screen.pressByTestIdAsync('permission-footer.feedback.cancel');
+    expect(respondToPermission).not.toHaveBeenCalled();
+    await screen.pressByTestIdAsync('permission-footer.choice.opaque:reject');
+    await screen.pressByTestIdAsync('permission-footer.feedback.send');
+    expect(respondToPermission).toHaveBeenCalledTimes(1);
+    expect(respondToPermission).toHaveBeenCalledWith({
+      id: 'edit-1',
+      turnId: 'turn-3',
+      nativeChoice: { requirementId: 'occurrence-7', choiceId: 'opaque:reject' },
     });
   });
 

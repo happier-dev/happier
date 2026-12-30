@@ -1,7 +1,10 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
+import { readForegroundAgentRequestFollowEvent } from '@/agent/permissions/activeForegroundRequests';
 import { NATIVE_TOOL_APPROVAL_REQUEST_SOURCE, NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } from '@happier-dev/protocol/sessions/permissions/v1';
+import { resolveFollowDeliveryV1, type FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
+import { captureSemanticSessionFollowRuleSourceEvidenceV1, SessionFollowRuleSourceEvidenceV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleOccurrenceV1';
 import { ServerBoundPermissionRpcHandlerManager } from '@/agent/permissions/testkit/serverBoundPermissionRpcHandlerManager';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
@@ -322,11 +325,16 @@ describe('native Agent current-session interactions', () => {
         const { createClaudeNativeAgentSdkContext } = await import('../../../../../../../packages/plugins/claude/src/agent/runtime/nativeServices');
         const { createClaudePermissionHookHandler } = await import('../../../../../../../packages/plugins/claude/src/agent/runtime/shared/permissionHookHandler');
         const fixture = createFixture({ interactionDeadlineMs: undefined,
-            applyPermissionModeIntent: async permissionMode => {
+            preparePermissionModeIntent: () => async ({ mode: permissionMode }) => {
+                if (permissionMode === undefined) return;
                 fixture.session.updateMetadata(metadata => metadata
                     ? applyPermissionModeIntentSessionMetadata(metadata, { v: 1, permissionMode, updatedAt: 42 }) : metadata);
             },
-        });
+        }, { sessionOverrides: {
+            captureSessionFollowRuleEvidence: event => captureSemanticSessionFollowRuleSourceEvidenceV1({
+                serverId: 'home', ownerAccountId: 'alice', origin: { kind: 'none' }, event,
+            }),
+        } });
         fixture.session.__setMetadata(createTestMetadata({ permissionMode: 'plan' }));
         const context = {
             services: { logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }, exec: {},
@@ -348,7 +356,15 @@ describe('native Agent current-session interactions', () => {
         expect(response.hookSpecificOutput?.decision).toMatchObject({ behavior: 'allow',
             updatedPermissions: [{ type: 'setMode', mode: 'default', destination: 'session' }] });
         expect(fixture.session.__getMetadata()).toMatchObject({ permissionMode: 'default' });
-        expect(implicit).toEqual([]);
+        expect(implicit?.map(choice => choice.id)).toEqual(['allow']);
+
+        const policies: FollowPolicyV1[] = [{ preset: 'custom', events: { needs_you: { approval: { delivery: 'interrupt' } } } }];
+        const legacyEvent = readForegroundAgentRequestFollowEvent({ tool: request.tool });
+        expect(legacyEvent).toEqual({ kind: 'needs_you', type: 'decision' });
+        expect(resolveFollowDeliveryV1({ policies, event: legacyEvent! }).person.push).toBe(false);
+
+        const { event } = SessionFollowRuleSourceEvidenceV1Schema.parse(request.happierFollowRuleEvidenceV1);
+        expect(resolveFollowDeliveryV1({ policies, event }).person.push).toBe(true);
     });
 
     it('requires an offered native selection even inside a reviewed parent operation', async () => {
@@ -373,7 +389,8 @@ describe('native Agent current-session interactions', () => {
     });
     it('applies an offered read-only stop through the current Session mode owner', async () => {
         const fixture = createFixture({ interactionDeadlineMs: undefined,
-            applyPermissionModeIntent: async permissionMode => {
+            preparePermissionModeIntent: () => async ({ mode: permissionMode }) => {
+                if (permissionMode === undefined) return;
                 fixture.session.updateMetadata(metadata => metadata
                     ? applyPermissionModeIntentSessionMetadata(metadata, { v: 1, permissionMode, updatedAt: 42 }) : metadata);
             },
@@ -914,7 +931,7 @@ it('settles a runtime-native question through the guarded public Session handle'
     const source = 'fixture.native.question';
     const pending = permissions.requestDecision({
         requestId: 'native-question-A', source, toolName: 'AskUserQuestion',
-        input: { questions: [{ question: 'Continue?', options: [{ label: 'Yes' }, { label: 'No' }] }] },
+        input: { questions: [{ question: 'Continue?', allowNote: true, options: [{ label: 'Yes' }, { label: 'No' }] }] },
     });
     const { id, request } = await fixture.publishedRequest();
     expect(id).toBe('native-question-A');

@@ -1,5 +1,5 @@
 import type { ComputerProviderSettingsRow } from '@/sync/domains/computer/computerProviderSettings';
-import type { ComputerProviderSettingsMutation } from '@/sync/domains/computer/useComputerProviderSettings';
+import { isComputerProviderSettingsMutationBusy, type ComputerProviderSettingsMutation } from '@/sync/domains/computer/useComputerProviderSettings';
 
 export type ComputerProviderStatusKind =
     | 'none' | 'checking' | 'installsOnEnable' | 'installing' | 'installed' | 'missing' | 'failed' | 'unavailable';
@@ -24,7 +24,7 @@ export function resolveComputerProviderRowState(args: Readonly<{
     const { row, mutation } = args;
     const installing = (mutation.phase === 'installing' && mutation.provider === row.provider) || row.availability === 'installing';
     const failed = mutation.phase === 'failed' && mutation.provider === row.provider;
-    const busy = mutation.phase === 'installing' || mutation.phase === 'saving';
+    const busy = isComputerProviderSettingsMutationBusy(mutation);
 
     const status: ComputerProviderRowState['status'] = installing ? { kind: 'installing', tone: 'quiet', busy: true }
         : failed ? { kind: 'failed', tone: 'bad', busy: false }
@@ -45,6 +45,6 @@ export function resolveComputerProviderRowState(args: Readonly<{
     return {
         status,
         action: busy || (!args.online && action !== 'makeDefault') ? null : action,
-        toggle: row.isDefault ? null : { value: row.enabled || installing, disabled: lockedReason !== null, lockedReason },
+        toggle: row.isDefault ? null : { value: row.enabled || installing, disabled: busy || lockedReason !== null, lockedReason },
     };
 }

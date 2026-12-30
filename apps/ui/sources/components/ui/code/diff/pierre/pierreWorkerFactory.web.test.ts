@@ -2,15 +2,17 @@ import { readFileSync } from 'node:fs';
 import { findPackageJSON } from 'node:module';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
 describe('createPierreDiffWorker', () => {
-    it('uses window.location.origin (not document.baseURI) for the worker URL base', async () => {
-        const workers: { url: URL; options?: WorkerOptions }[] = [];
-        vi.stubGlobal('window', { location: { origin: 'https://good.example' } });
+    it.each(['', '/app'])('loads the worker from the export base %j', async (basePath) => {
+        vi.stubEnv('EXPO_BASE_URL', basePath);
+        const workers: { url: string; options?: WorkerOptions }[] = [];
+        vi.stubGlobal('location', { origin: 'https://good.example' });
+        vi.stubGlobal('window', { location: globalThis.location });
         vi.stubGlobal('document', { baseURI: 'https://evil.example/app/' });
         vi.stubGlobal('Worker', class Worker {
-            constructor(url: URL, options?: WorkerOptions) {
+            constructor(url: string, options?: WorkerOptions) {
                 workers.push({ url, options });
             }
         });
@@ -19,8 +21,7 @@ describe('createPierreDiffWorker', () => {
         const { PIERRE_DIFFS_VERSION } = await import('./pierreVersion');
         createPierreDiffWorker();
 
-        expect(workers[0]?.url.origin).toBe('https://good.example');
-        expect(workers[0]?.url.pathname).toBe(`/pierre-diff-worker.${PIERRE_DIFFS_VERSION}.js`);
+        expect(workers[0]?.url).toBe(`https://good.example${basePath}/pierre-diff-worker.${PIERRE_DIFFS_VERSION}.js`);
         expect(workers[0]?.options).toEqual(expect.objectContaining({ type: 'module' }));
     });
 

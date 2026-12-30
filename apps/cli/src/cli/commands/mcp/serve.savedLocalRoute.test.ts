@@ -140,6 +140,27 @@ describe('mcp serve saved same-Home local route', () => {
     },
   );
 
+  it('reports an unreachable saved HTTP Home before initializing stdio', async () => {
+    await withTempDir('happier-mcp-unreachable-home-', async (homeDir) => {
+      process.env = { HAPPIER_HOME_DIR: homeDir };
+      reloadConfiguration();
+      const home = createServer();
+      await new Promise<void>(resolve => home.listen(0, '127.0.0.1', resolve));
+      const address = home.address();
+      if (!address || typeof address === 'string') throw new Error('Expected a TCP Home');
+      const serverUrl = `http://127.0.0.1:${address.port}`;
+      await new Promise<void>((resolve, reject) => home.close(error => error ? reject(error) : resolve()));
+      const profile = await addServerProfile({ name: 'saved-home', serverUrl, webappUrl: serverUrl, use: true });
+      await writeStoredCredentialsForServerId(profile.id, { token: 'fixture-credential', encryption: null });
+      const connectMcpStdio = vi.fn(async () => {});
+      await expect(handleMcpCommand(['serve'], { connectMcpStdio })).rejects.toMatchObject({
+        code: 'home_unreachable',
+        message: expect.stringContaining("Couldn't reach your Home"),
+      });
+      expect(connectMcpStdio).not.toHaveBeenCalled();
+    });
+  });
+
   it('reports the missing selected-Home credentials on stderr before Session stdio initialization', async () => {
     await withTempDir('happier-mcp-session-credentials-', async (homeDir) => {
       const previousExitCode = process.exitCode;

@@ -2,9 +2,11 @@ import type { GithubTriageInvocationContext } from './invocation.js';
 import { decodeTriagePagingTokenV1, encodeTriagePagingTokenV1, readTriageResponseHeaderV1, TriageReadAttentionCredentialInputV1Schema, type TriageReadAttentionResultV1 } from '@happier-dev/triage-protocol/v1';
 import { GITHUB_API_ORIGIN } from '../observations/githubProviderContracts.js';
 import { openGithubTriageClient, resolveGithubTriageInstance } from './operations.js';
-import { githubSelectionIncludes } from './configuration.js';
+import { readIncludedGithubRepositoryKey } from './configuration.js';
 import { buildGithubEntryLocalRef } from './identity.js';
-import { runGithubTriageGet } from './get.js';
+import { readGithubPullRequest } from './get.js';
+import { parseGithubRoutingToken, type GithubRepositoryRouteV1 } from './locator.js';
+import { createGithubRepositoryReader } from './repositories.js';
 import { toTriageFailure, toTriageGetResult } from './mapping/protocol.js';
 import { classifyGithubResponseFailure, classifyGithubTransportFailure } from './errors.js';
 import { readValidatedGithubFollowUpPage, validateGithubFollowUpPageUrl } from './scan/link.js';
@@ -97,12 +99,11 @@ export async function readGithubAttention(input: unknown, context: GithubTriageI
       const matchedEntries: Array<{
         key: string;
         reason: unknown;
-        repositoryKey: string;
         localRef: NonNullable<ReturnType<typeof buildGithubEntryLocalRef>>;
       }> = [];
       const uniqueTargets: Array<{
         key: string;
-        repositoryKey: string;
+        route: GithubRepositoryRouteV1;
         localRef: NonNullable<ReturnType<typeof buildGithubEntryLocalRef>>;
       }> = [];
       const seenKeys = new Set<string>();
@@ -113,15 +114,17 @@ export async function readGithubAttention(input: unknown, context: GithubTriageI
         const route = new URL(subject.url);
         const path = /^\/repos\/([^/]+)\/([^/]+)\/pulls\/([1-9][0-9]*)$/u.exec(route.pathname);
         if (route.origin !== GITHUB_API_ORIGIN || route.username || route.password || route.hash || !path) continue;
-        const repositoryKey = `${path[1]}/${path[2]}`;
-        if (!githubSelectionIncludes(resolved.configuration, repositoryKey)) continue;
+        const repositoryKey = readIncludedGithubRepositoryKey(resolved.configuration, `${path[1]}/${path[2]}`);
+        if (repositoryKey === null) continue;
+        const repositoryRoute = parseGithubRoutingToken(repositoryKey);
+        if (repositoryRoute === null) continue;
         const localRef = buildGithubEntryLocalRef({ kindId: 'pull-request', repositoryId: repository?.id, nativeItemId: path[3] });
         if (!localRef) continue;
         const key = `${repositoryKey}\u0000${localRef.collisionScope}\u0000${localRef.entryId}`;
-        matchedEntries.push({ key, reason: row?.reason, repositoryKey, localRef });
+        matchedEntries.push({ key, reason: row?.reason, localRef });
         if (!seenKeys.has(key)) {
           seenKeys.add(key);
-          uniqueTargets.push({ key, repositoryKey, localRef });
+          uniqueTargets.push({ key, route: repositoryRoute, localRef });
         }
       }
       if (uniqueTargets.length > 0) {
@@ -130,6 +133,8 @@ export async function readGithubAttention(input: unknown, context: GithubTriageI
         if (context.signal.aborted) controller.abort(context.signal.reason);
         else context.signal.addEventListener('abort', onParentAbort, { once: true });
         const resultsByKey = new Map<string, ReturnType<typeof toTriageGetResult>>();
+        const dependencies = { client: opened.client, now: () => context.invokedAtMs, signal: controller.signal };
+        const repositories = createGithubRepositoryReader(dependencies);
         let nextIndex = 0;
         try {
           const workerCount = Math.min(4, uniqueTargets.length);
@@ -141,14 +146,8 @@ export async function readGithubAttention(input: unknown, context: GithubTriageI
               const target = uniqueTargets[index]!;
               try {
                 // A reason can change to state_change; terminal facts still retire the original review item.
-                const current = toTriageGetResult((await runGithubTriageGet({
-                  localRef: target.localRef,
-                  routingToken: target.repositoryKey,
-                }, {
-                  client: opened.client,
-                  now: () => context.invokedAtMs,
-                  signal: controller.signal,
-                })).observation, instance);
+                const read = await readGithubPullRequest(target.localRef, target.route, repositories, dependencies);
+                const current = toTriageGetResult(read.observation, instance);
                 resultsByKey.set(target.key, current);
                 if (current.kind === 'unresolved') {
                   controller.abort();

@@ -6,6 +6,7 @@ import { BrowserDaemonAdapterKindV1Schema, BrowserSemanticAdapterKindV1Schema } 
 import { BrowserEventV1Schema } from '../events/v1.js';
 import { BrowserViewTargetV1Schema } from '../target/v1.js';
 import { BrowserHttpUrlV1Schema } from '../url.js';
+import { BrowserRequestRulesV1Schema } from '../requestRules/v1.js';
 import { BrowserPlatformV1Schema } from '../view/v1.js';
 import { BrowserViewportEmulationV1Schema } from '../input/v1.js';
 export { BROWSER_VIEWPORT_PRESETS, BrowserViewportEmulationV1Schema, BrowserViewportPresetIdV1Schema } from '../input/v1.js';
@@ -119,6 +120,8 @@ export type BrowserCommandV1 = z.infer<typeof BrowserCommandV1Schema>;
 export const BrowserCommandErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'adapter_unavailable',
   'sandbox_unavailable',
+  'browser_root_unsupported',
+  'browser_request_rules_unsupported',
   'command_malformed',
   'feature_disabled',
   'permission_denied',
@@ -128,10 +131,15 @@ export const BrowserCommandErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'session_not_found',
   'unsupported_command',
   'view_not_found',
+  'tab_still_open',
   'user_revoked',
   'debugger_detached',
   'cdp_method_blocked',
   'url_scheme_blocked',
+  // Why the page's input owner did not take the command; the Automation Actions name the same reasons.
+  'human_interrupted',
+  'stale_navigation',
+  'automation_busy',
 ]));
 export type BrowserCommandErrorCodeV1 = z.infer<typeof BrowserCommandErrorCodeV1Schema>;
 
@@ -149,6 +157,10 @@ export const BrowserCommandDispatchResultV1Schema = lazyZodSchema(() => z.discri
       status: z.literal('dispatched'),
       adapterKind: BrowserSemanticAdapterKindV1Schema,
       events: z._default(z.array(BrowserEventV1Schema), []),
+      cleanupFailure: z.optional(z.strictObject({
+        viewId: z.string().check(z.trim(), z.minLength(1)),
+        error: BrowserCommandDispatchErrorV1Schema,
+      })),
     }),
   z.strictObject({
       v: z.literal(1),
@@ -243,3 +255,23 @@ export const DaemonBrowserViewWatchRequestV1Schema = lazyZodSchema(() => z.exten
   knownViewIds: z.array(IdSchema),
 }));
 export type DaemonBrowserViewWatchRequestV1 = z.infer<typeof DaemonBrowserViewWatchRequestV1Schema>;
+
+export const BrowserPagePictureInstalledTagsV1Schema = lazyZodSchema(() => z.array(z.tuple([z.string(), z.string()])));
+
+export const BrowserPagePictureRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  url: z.pipe(BrowserHttpUrlV1Schema, z.string().check(z.refine(value => {
+    const url = new URL(value);
+    return !url.username && !url.password;
+  }))),
+  pageEditor: z.optional(z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('tags') }),
+    z.strictObject({ kind: z.literal('version'), rules: BrowserRequestRulesV1Schema }),
+  ])),
+}));
+export type BrowserPagePictureRequestV1 = z.infer<typeof BrowserPagePictureRequestV1Schema>;
+
+export const BrowserPagePictureResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
+  z.strictObject({ ok: z.literal(true), pngBase64: z.base64().check(z.minLength(1)), title: z.nullable(z.string()), installedTags: z.optional(BrowserPagePictureInstalledTagsV1Schema), cleanupFailed: z.optional(z.literal(true)) }),
+  z.strictObject({ ok: z.literal(false), errorCode: z.string().check(z.minLength(1)), cleanupFailed: z.optional(z.literal(true)) }),
+]));
+export type BrowserPagePictureResultV1 = z.infer<typeof BrowserPagePictureResultV1Schema>;

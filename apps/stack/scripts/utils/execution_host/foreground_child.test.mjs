@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -49,6 +49,58 @@ test('foreground child forwarding keeps the wrapper alive until delegated cleanu
 });
 
 
+test('an interruption from a shared terminal reaches the child once', async () => {
+  const interrupt = async (detached, signal) => {
+    let onSignal;
+    let close;
+    const kills = [];
+    const running = runForegroundChild({ command: 'node', args: [], options: { stdio: 'inherit', detached }, boundary: {
+      spawn: () => ({ once(event, listener) { if (event === 'close') close = listener; }, kill: value => { kills.push(value); } }),
+      onSignal(handler) { onSignal = handler; return () => {}; },
+      sharesTerminal: () => true,
+    } });
+    onSignal(signal);
+    close(0, null);
+    assert.deepEqual(await running, { exitCode: null, signal });
+    return kills;
+  };
+  assert.deepEqual(await interrupt(false, 'SIGINT'), []);
+  assert.deepEqual(await interrupt(true, 'SIGINT'), ['SIGINT']);
+  assert.deepEqual(await interrupt(false, 'SIGTERM'), ['SIGTERM']);
+});
+
+test('SIGINT reaches the CLI group only for a detached terminal wrapper that shares it', async () => {
+  const cases = [
+    { terminal: true, forwardToGroup: true, target: 'group' },
+    { terminal: false, forwardToGroup: true, target: 'pid' },
+    { terminal: true, forwardToGroup: false, target: 'pid' },
+  ];
+  for (const { terminal, forwardToGroup, target } of cases) {
+    const deliveries = [];
+    const child = Object.assign(new EventEmitter(), { kill: signal => deliveries.push(['pid', signal]) });
+    let deliverSignal;
+    const running = runForegroundChild({
+      command: process.execPath,
+      args: [],
+      options: { stdio: 'inherit', detached: true },
+      forwardTerminalInterruptToDetachedGroup: forwardToGroup,
+      boundary: {
+        spawn: () => child,
+        sharesTerminal: () => terminal,
+        interruptDetachedGroup: () => deliveries.push(['group', 'SIGINT']),
+        onSignal(handler) {
+          deliverSignal = handler;
+          return () => {};
+        },
+      },
+    });
+    deliverSignal('SIGINT');
+    child.emit('close', 0, null);
+    assert.deepEqual(await running, { exitCode: null, signal: 'SIGINT' });
+    assert.deepEqual(deliveries, [[target, 'SIGINT']], `terminal=${terminal}, forwardToGroup=${forwardToGroup}`);
+  }
+});
+
 test('the public Stack launcher forwards interruption and waits for external-command cleanup', { skip: process.platform === 'win32' ? 'POSIX SIGINT cleanup contract' : false }, async (t) => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-foreground-signal-' });
   const bin = fixture.path('bin');
@@ -90,6 +142,89 @@ setTimeout(() => process.exit(0), 5000);
     }
     await closed;
   }
+});
+
+test('a terminal interrupt forwarded by hstack reaches the foreground tool once', { skip: process.platform !== 'linux', timeout: 20_000 }, async (t) => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-tools-foreground-' });
+  const home = fixture.path('home');
+  await mkdir(home);
+  const preload = fixture.path('tool.mjs');
+  // Substitute only the tool process, which otherwise needs a PR and a sandbox.
+  await writeFile(preload, `
+    if (process.argv[1]?.endsWith('/scripts/review_pr.mjs')) {
+      let interrupts = 0;
+      process.on('SIGINT', () => {
+        if (++interrupts === 1) setTimeout(() => {
+          console.log('TOOL_INTERRUPTS=' + interrupts);
+          process.exit(0);
+        }, 100);
+      });
+      console.log('TOOL_READY=' + process.pid);
+      await new Promise(resolve => setTimeout(resolve, 3000));
+      console.log('TOOL_INTERRUPTS=0');
+      process.exit(0);
+    }
+  `);
+  const driver = String.raw`
+import errno, os, pty, re, select, signal, sys, time
+
+launcher, terminal = pty.fork()
+if launcher == 0:
+    os.execv(sys.argv[1], sys.argv[1:])
+
+output = b''
+tool = None
+interrupted = False
+try:
+    deadline = time.monotonic() + 12
+    while time.monotonic() < deadline:
+        ready, _, _ = select.select([terminal], [], [], deadline - time.monotonic())
+        if not ready:
+            break
+        try:
+            data = os.read(terminal, 4096)
+        except OSError as error:
+            if error.errno == errno.EIO:
+                break
+            raise
+        if not data:
+            break
+        output += data
+        if not interrupted and (match := re.search(rb'TOOL_READY=(\d+)\r?\n', output)):
+            tool = int(match[1])
+            # Write Ctrl+C to the controlling PTY. The outer launcher gets the
+            # group signal and its real dispatcher must reach the detached tool.
+            os.write(terminal, b'\x03')
+            interrupted = True
+    if not interrupted or b'TOOL_INTERRUPTS=1' not in output:
+        raise AssertionError(output.decode(errors='replace'))
+finally:
+    if tool is not None:
+        try: os.kill(tool, signal.SIGKILL)
+        except ProcessLookupError: pass
+    try: os.kill(launcher, signal.SIGKILL)
+    except ProcessLookupError: pass
+    os.waitpid(launcher, 0)
+    os.close(terminal)
+`;
+  const child = spawn('python3', ['-c', driver, process.execPath,
+    new URL('../../../bin/hstack.mjs', import.meta.url).pathname, 'tools', 'review-pr'], {
+    env: {
+      ...process.env,
+      HOME: home,
+      NODE_OPTIONS: `--import=${preload}`,
+      HAPPIER_STACK_HOME_DIR: home,
+      HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
+      HAPPIER_STACK_SYNC_BUNDLED_WORKSPACES: '0',
+      HAPPIER_STACK_UPDATE_CHECK: '0',
+      HAPPIER_STACK_DISABLE_STACK_ENV_AUTOLOAD: '1',
+    },
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+  const [code] = await once(child, 'close');
+  assert.equal(code, 0, stderr);
 });
 
 test('a Node foreground child observes its launcher being killed as a hangup', { skip: process.platform === 'win32' ? 'SIGKILL of a POSIX launcher' : false, timeout: 20_000 }, async (t) => {

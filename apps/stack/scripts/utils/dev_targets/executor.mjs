@@ -263,7 +263,8 @@ export async function runDevTargetCommand(
   signal?.throwIfAborted();
   // Runtime-state observations do not consume a fresh source snapshot. Keep
   // their transport/cancellation without requiring mirror readiness or a flush.
-  if (sourceAdmission !== 'skip') await prepareDevTargetSourceCommand(
+  // Shipped tooling carries its own source and never reads the mirror.
+  if (sourceAdmission !== 'skip' && !toolingRepoDir) await prepareDevTargetSourceCommand(
     { target, stackBaseDir, syncAlreadyVerified, flush, env },
     { runCaptureResult: runCaptureResultImpl },
   );

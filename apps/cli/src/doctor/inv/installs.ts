@@ -5,20 +5,17 @@ import { configuration } from '@/configuration';
 import { resolveInvokerName } from '@/cli/runtime/resolveInvokerName';
 
 import {
+  doesCliLauncherUseInstallation,
   listInstalledVersionIdsNewestFirst,
   resolveFirstPartyVersionInstallPath,
   resolveInstalledFirstPartyComponentPaths,
 } from '@happier-dev/cli-common/firstPartyRuntime';
 import { getReleaseRingPublicLabel, PUBLIC_RELEASE_RING_IDS, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
-import type { DoctorSnapshot } from '@happier-dev/protocol';
+import type { DoctorSnapshot } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 
 type HappierInstallations = NonNullable<NonNullable<DoctorSnapshot['installations']>['happier']>;
 type HappierInstallation = HappierInstallations['installations'][number];
 type HappierActiveInvocation = NonNullable<HappierInstallations['activeInvocation']>;
-function toSnapshotRing(channel: PublicReleaseRingId): HappierInstallation['ring'] {
-  return channel === 'alpha' ? null : getReleaseRingPublicLabel(channel);
-}
-
 async function readPackageVersion(packageRoot: string): Promise<string | null> {
   const root = String(packageRoot ?? '').trim();
   if (!root) {
@@ -105,7 +102,7 @@ async function readManagedInstallation(channel: PublicReleaseRingId): Promise<Ha
     id: `firstPartyManaged:${getReleaseRingPublicLabel(channel)}`,
     source: 'firstPartyManaged',
     components: ['happier-cli'],
-    ring: toSnapshotRing(channel),
+    ring: getReleaseRingPublicLabel(channel),
     version: fallbackVersion,
     path: binaryPath,
     realPath: await resolveRealPath(binaryPath),
@@ -138,12 +135,11 @@ function resolveActiveInstallationId(
     }
   }
 
-  const currentRing = activeInvocation.ring;
-  if (!currentRing) {
-    return null;
-  }
-
-  return installations.find((installation) => installation.ring === currentRing)?.id ?? null;
+  if (process.platform !== 'win32') return null;
+  return installations.find((installation) => doesCliLauncherUseInstallation({
+    launcher: [...invokedPaths],
+    installationRoots: [dirname(installation.path)],
+  }))?.id ?? null;
 }
 
 async function readActiveInvocation(installations: readonly HappierInstallation[]): Promise<HappierActiveInvocation | null> {
@@ -157,7 +153,7 @@ async function readActiveInvocation(installations: readonly HappierInstallation[
     path,
     realPath: await resolveRealPath(path),
     invokerName: resolveInvokerName(),
-    ring: toSnapshotRing(configuration.publicReleaseRing),
+    ring: getReleaseRingPublicLabel(configuration.publicReleaseRing),
     version: String(configuration.currentCliVersion ?? '').trim() || null,
     installationId: null,
   };
@@ -174,8 +170,10 @@ export async function readDoctorInstallations(): Promise<HappierInstallations> {
   const installations = [...managedInstallations];
 
   if (activeInvocation && !activeInvocation.installationId) {
+    const id = `active:${activeInvocation.path}`;
+    activeInvocation.installationId = id;
     installations.unshift({
-      id: `active:${activeInvocation.path}`,
+      id,
       source: 'pathBinary',
       components: ['happier-cli'],
       ring: activeInvocation.ring,

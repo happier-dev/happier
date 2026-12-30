@@ -12,7 +12,7 @@ export const PluginToolCatalogDescriptorSchema = lazyZodSchema(() => z.strictObj
   actionId: z.string().check(z.trim(), z.minLength(1), z.maxLength(1_024)),
   name: z.string().check(z.trim(), z.minLength(1), z.maxLength(4_096)),
   title: z.string().check(z.trim(), z.minLength(1), z.maxLength(4_096)),
-  description: z.string().check(z.trim(), z.minLength(1), z.maxLength(4_096)),
+  description: z.string().check(z.trim(), z.minLength(1)),
   inputSchema: PluginJsonSchemaV2Schema,
   contextualDefaults: ActionDefinitionSummaryV1Schema.shape.contextualDefaults,
   outputSchema: z.optional(PluginJsonSchemaV2Schema),

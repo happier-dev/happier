@@ -1,11 +1,12 @@
 import type { ProjectSourceV1, ProjectSourceOwnerV1, ProjectSourceMoveContinuityFailureV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1, PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { getArtifactGrantInspectionPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { parseEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { readDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { readArtifactHeadersForCallerInTx, resolveArtifactAudiencesInTx } from '@/app/artifacts/artifactAccessService';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
-import { projectResourceRecipientEnvelope } from '@/app/teams/resourceGrantAccess';
+import { projectCurrentResourceRecipientEnvelope } from '@/app/teams/resourceGrantAccess';
+import { resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import { readProjectDeploymentDefaultsContentInTx } from '@/app/projects/projectDeploymentDefaultsService';
@@ -21,10 +22,11 @@ import { admitDeploymentStoredContentReadsInTx } from '@/app/deployments/deploym
 import { projectDeploymentTargetHeader, readDeploymentCurrentMachineInstallationsByIdsInTx, readDeploymentTargetLinkState, readDeploymentTargetRuntimeInstallations } from '@/app/deployments/deploymentTargetLinkService';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { resolveProjectSourceAudienceInTx } from './projectSourceService';
+import { resolveProjectSourceAudiencesInTx } from './projectSourceService';
 import { readProjectSourceContentReferencesInTx } from './projectSourceContentReferences';
 
 type AdmittedHeaderRead = Awaited<ReturnType<typeof readArtifactHeadersForCallerInTx>>[number]['read'];
+type DocumentRecipientAwaitingSignIn = Readonly<{ accountId: string; displayName: string | null }>;
 
 /** Artifact owns mode, keys and envelope currentness; Source consumes its recipient facts in O(1) batched queries. */
 async function recipientsReadyBatchInTx(
@@ -33,8 +35,10 @@ async function recipientsReadyBatchInTx(
     artifactIds: readonly string[],
     headerReads: ReadonlyMap<string, AdmittedHeaderRead>,
     audience: readonly string[],
-): Promise<boolean> {
-    if (artifactIds.length === 0) return true;
+    destinationMembers: ReadonlySet<string>,
+    sourceControlled: ReadonlySet<string> = new Set(),
+): Promise<{ ok: boolean; awaitingSignIn: DocumentRecipientAwaitingSignIn[] } | null> {
+    if (artifactIds.length === 0) return { ok: true, awaitingSignIn: [] };
     const uniqueAudience = [...new Set(audience)];
     const hasExternalAudience = uniqueAudience.some(accountId => accountId !== actorAccountId);
     const fullInspectIds: string[] = [];
@@ -43,33 +47,36 @@ async function recipientsReadyBatchInTx(
 
     for (const artifactId of artifactIds) {
         const read = headerReads.get(artifactId);
-        if (!read?.ok) return false;
+        if (!read?.ok) return null;
         const inspectAudience = read.artifact.access === 'owner'
             || getArtifactGrantInspectionPolicyV1(read.artifact.kindHint ?? null) === 'all';
-        if (!inspectAudience && hasExternalAudience) return false;
-        if (inspectAudience && hasExternalAudience) fullInspectIds.push(artifactId);
+        if (!sourceControlled.has(artifactId) && hasExternalAudience) {
+            if (!inspectAudience) return null;
+            fullInspectIds.push(artifactId);
+        }
         if (read.artifact.encryptionMode === 'e2ee') {
             e2eeArtifactIds.push(artifactId);
             if (read.artifact.access !== 'owner') nonOwnerE2eeIds.push(artifactId);
         }
     }
-    if (uniqueAudience.length === 0) return true;
+    if (uniqueAudience.length === 0) return { ok: true, awaitingSignIn: [] };
 
     const e2eeRecipients = new Map<string, Readonly<{
-        account: Parameters<typeof projectResourceRecipientEnvelope>[0];
+        account: Parameters<typeof projectCurrentResourceRecipientEnvelope>[0] & { name: string | null; username: string | null };
         readiness: ReturnType<typeof deriveAccountRecipientEnvelopeReadinessFromRow>;
     }>>();
     const plainAccountIds = new Set<string>();
     if (e2eeArtifactIds.length > 0) {
         for (const ids of portableQueryChunks({ values: uniqueAudience, bindingsPerValue: 1, fixedBindings: 0 })) {
-            const accounts = await tx.account.findMany({ where: { id: { in: [...ids] } }, select: RECIPIENT_READINESS_SELECT });
+            const accounts = await tx.account.findMany({ where: { id: { in: [...ids] } },
+                select: { ...RECIPIENT_READINESS_SELECT, name: true, username: true } });
             for (const account of accounts) {
                 const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
                 if (readiness.status === 'unavailable' && readiness.reason === 'plain_account') plainAccountIds.add(account.id);
                 else e2eeRecipients.set(account.id, { account, readiness });
             }
         }
-        if (e2eeRecipients.size + plainAccountIds.size !== uniqueAudience.length) return false;
+        if (e2eeRecipients.size + plainAccountIds.size !== uniqueAudience.length) return null;
     }
 
     if (fullInspectIds.length > 0) {
@@ -78,11 +85,11 @@ async function recipientsReadyBatchInTx(
         for (const artifactId of fullInspectIds) {
             const artifactAudience = new Set(audiencesByArtifact.get(artifactId) ?? []);
             const readers = e2eeIds.has(artifactId) ? e2eeRecipients.keys() : uniqueAudience;
-            for (const accountId of readers) if (!artifactAudience.has(accountId)) return false;
+            for (const accountId of readers) if (!artifactAudience.has(accountId)) return null;
         }
     }
 
-    if (e2eeArtifactIds.length === 0) return true;
+    if (e2eeArtifactIds.length === 0) return { ok: true, awaitingSignIn: [] };
     const recipientIds = [...e2eeRecipients.keys()];
     const currentRecipients = await readCurrentAccountResourceRecipientsInTx(tx, recipientIds);
 
@@ -125,35 +132,51 @@ async function recipientsReadyBatchInTx(
         }
     }
 
+    const awaitingSignIn = new Map<string, DocumentRecipientAwaitingSignIn>();
+    let ready = true;
     for (const artifactId of e2eeArtifactIds) {
         const read = headerReads.get(artifactId);
-        if (!read?.ok) return false;
+        if (!read?.ok) return null;
         const ownerKeys = read.artifact.access === 'owner'
             ? {
                 dataEncryptionKey: read.artifact.dataEncryptionKey,
                 provenanceDataEncryptionKey: read.artifact.provenanceDataEncryptionKey,
             }
             : ownerKeysById.get(artifactId);
-        if (!ownerKeys) return false;
+        if (!ownerKeys) return null;
         const hasValidOwnerDataKey = parseEncryptedDataKeyEnvelopeV1(ownerKeys.dataEncryptionKey) !== null;
         for (const [accountId, { account, readiness }] of e2eeRecipients) {
             if (accountId === read.artifact.ownerAccountId && hasValidOwnerDataKey) continue;
-            const envelope = envelopesByArtifactAndAccount.get(`${artifactId}\0${accountId}`);
             const current = currentRecipients.get(accountId);
-            if (!envelope || !projectResourceRecipientEnvelope(account, envelope, readiness, current)) return false;
-            if (ownerKeys.provenanceDataEncryptionKey !== null && (envelope.encryptedProvenanceDataKey === null
-                || !projectResourceRecipientEnvelope(account, {
+            // The grant still has to cover this Account. Ordinary Artifact delivery starts owing a
+            // copy once the first receiving key is published, as it does for a later Team member.
+            if (!current && readiness.status === 'unavailable' && readiness.reason === 'encryption_setup_required' && destinationMembers.has(accountId)) {
+                if (!awaitingSignIn.has(accountId)) awaitingSignIn.set(accountId, { accountId, displayName: resolveAccountDisplayLabelV1(account) });
+                continue;
+            }
+            const envelope = envelopesByArtifactAndAccount.get(`${artifactId}\0${accountId}`);
+            if (!envelope || !projectCurrentResourceRecipientEnvelope(account, envelope, readiness, current, true)) {
+                ready = false;
+            } else if (ownerKeys.provenanceDataEncryptionKey !== null && (envelope.encryptedProvenanceDataKey === null
+                || !projectCurrentResourceRecipientEnvelope(account, {
                     ...envelope, encryptedDataKey: envelope.encryptedProvenanceDataKey,
-                }, readiness, current))) return false;
+                }, readiness, current, true))) {
+                ready = false;
+            }
         }
     }
-    return true;
+    return { ok: ready, awaitingSignIn: [...awaitingSignIn.values()] };
 }
 
 /** Existing Source CAS consumes prepared custody; it never copies grants, content or CI authority. */
-export async function readProjectSourceOwnerContinuityFailureInTx(tx: Tx, actorAccountId: string,
+export async function readProjectSourceOwnerContinuityInTx(tx: Tx, actorAccountId: string,
     input: Readonly<{ source: ProjectSourceV1; owner: ProjectSourceOwnerV1 }>,
-): Promise<ProjectSourceMoveContinuityFailureV1 | null> {
+): Promise<ProjectSourceMoveContinuityFailureV1 | {
+    documentRecipientsAwaitingSignIn: DocumentRecipientAwaitingSignIn[];
+} | {
+    error: 'source_move_documents_unavailable';
+    details: { documentRecipientsAwaitingSignIn: DocumentRecipientAwaitingSignIn[] };
+} | null> {
     const defaults = await readProjectDeploymentDefaultsContentInTx(tx, actorAccountId, input.source.id, input.owner);
     if (!defaults.ok) return 'source_move_documents_unavailable';
     const environments = await tx.deploymentEnvironment.findMany({ where: { projectSourceId: input.source.id }, select: {
@@ -258,14 +281,25 @@ export async function readProjectSourceOwnerContinuityFailureInTx(tx: Tx, actorA
     const references = await readProjectSourceContentReferencesInTx(tx, { sourceIds: [input.source.id] });
     const inputs: Parameters<typeof admitDeploymentStoredContentReadsInTx>[2][number][] = references
         .filter(reference => reference.expectedStoredKind !== PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_STORED_KIND_V1)
-        .map(reference => ({ reference, expectedStoredKind: reference.expectedStoredKind, access: 'read', owner: input.owner }));
+        .map(reference => ({ reference, expectedStoredKind: reference.expectedStoredKind, access: 'read', owner: input.owner,
+            // A saved Version reference is already the Source's custody, including during Move.
+            ...(reference.expectedStoredKind === DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1 ? { sourceControlsContent: true } : {}),
+        }));
     const uniqueArtifactIds = [...new Set(references.map(reference => reference.contentArtifactId))];
     const headerReads = uniqueArtifactIds.length === 0
         ? new Map<string, AdmittedHeaderRead>()
         : new Map((await readArtifactHeadersForCallerInTx(tx, { actorAccountId, artifactIds: uniqueArtifactIds }))
             .map(item => [item.artifactId, item.read]));
     if ((await admitDeploymentStoredContentReadsInTx(tx, headerReads, inputs)).some(Boolean)) return 'source_move_documents_unavailable';
-    const audience = await resolveProjectSourceAudienceInTx(tx, [input.source]);
-    return await recipientsReadyBatchInTx(tx, actorAccountId, uniqueArtifactIds, headerReads, audience)
-        ? null : 'source_move_documents_unavailable';
+    const [audience, destinationMembers] = await resolveProjectSourceAudiencesInTx(tx, [
+        input.source,
+        ...(input.owner.kind === 'team' ? [{ ...input.source, owner: input.owner, audience: [] }] : []),
+    ]);
+    const versionContents = new Set(references.flatMap(reference => reference.expectedStoredKind === DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1
+        ? [reference.contentArtifactId] : []));
+    const readiness = await recipientsReadyBatchInTx(tx, actorAccountId, uniqueArtifactIds, headerReads, audience, new Set(destinationMembers), versionContents);
+    if (!readiness) return 'source_move_documents_unavailable';
+    const details = readiness.awaitingSignIn.length ? { documentRecipientsAwaitingSignIn: readiness.awaitingSignIn } : null;
+    if (!readiness.ok) return details ? { error: 'source_move_documents_unavailable', details } : 'source_move_documents_unavailable';
+    return details;
 }

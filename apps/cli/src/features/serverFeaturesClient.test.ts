@@ -10,6 +10,20 @@ import {
   resetServerFeaturesClientForTests,
 } from './serverFeaturesClient';
 
+function interruptedJsonResponse(status: number): Response {
+  let sentChunk = false;
+  return new Response(new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (sentChunk) {
+        controller.error(new TypeError('Connection closed while reading the response'));
+        return;
+      }
+      sentChunk = true;
+      controller.enqueue(new TextEncoder().encode('{"'));
+    },
+  }), { status, headers: { 'content-type': 'application/json' } });
+}
+
 describe('fetchServerFeaturesSnapshot', () => {
   it.each([302, 307])('follows HTTP %s without forwarding credentials cross-origin and preserves recovery', async (status) => {
     let redirect = true;
@@ -233,22 +247,25 @@ describe('fetchServerFeaturesSnapshot', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it('retains the last ready public snapshot through a retryable refresh failure', async () => {
+  it.each(['unavailable', 'interrupted'])('retains the last ready public snapshot when refresh is %s', async (failure) => {
     const fetchMock = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(new Response(JSON.stringify({
         features: {},
         capabilities: { serverIdentity: { serverIdentityId: 'srv_home' } },
-      }), { status: 200, headers: { 'content-type': 'application/json' } }))
-      .mockResolvedValueOnce(new Response(null, { status: 503 }));
+      }), { status: 200, headers: { 'content-type': 'application/json', etag: '"home-features"' } }))
+      .mockResolvedValueOnce(failure === 'interrupted' ? interruptedJsonResponse(200) : new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(new Response(null, { status: 304 }));
     vi.stubGlobal('fetch', fetchMock);
 
     const ready = await fetchServerFeaturesSnapshot({ serverUrl: 'https://server.example.test' });
     const afterFailure = await refreshServerFeaturesSnapshot({ serverUrl: 'https://server.example.test' });
+    const afterRecovery = await refreshServerFeaturesSnapshot({ serverUrl: 'https://server.example.test' });
 
     expect(ready).toMatchObject({ status: 'ready' });
-    expect(afterFailure).toBe(ready);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect.soft(afterFailure).toBe(ready);
+    expect.soft(afterRecovery).toBe(ready);
+    expect(new Headers(fetchMock.mock.calls[2]?.[1]?.headers).get('if-none-match')).toBe('"home-features"');
   });
 
   it('keeps the request-owned deadline classified as a timeout', async () => {
@@ -398,6 +415,37 @@ describe('fetchServerFeaturesSnapshot', () => {
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
+  it('keeps a redirected certificate page as an ordinary HTTP error', async () => {
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, {
+        status: 302,
+        headers: { location: 'https://other.example.test/features' },
+      }))
+      .mockResolvedValueOnce(new Response('<p>No required SSL certificate was sent</p>', {
+        status: 400,
+        headers: { 'content-type': 'text/html' },
+      }));
+
+    await expect(observeServerFeaturesSnapshot({
+      serverUrl: 'https://server.example.test',
+      readHomeRefusal: 'with_missing_client_certificate',
+      fetchImpl,
+    })).resolves.toEqual({ status: 'error', reason: 'response_status', httpStatus: 400 });
+  });
+
+  it('keeps the HTTP status when an authenticated refusal body is interrupted', async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(interruptedJsonResponse(403));
+
+    await expect(observeServerFeaturesSnapshot({
+      serverUrl: 'https://server.example.test',
+      token: 'home-token',
+      readHomeRefusal: true,
+      readPresentUserApprovalRefusal: true,
+      fetchImpl,
+    })).resolves.toEqual({ status: 'error', reason: 'response_status', httpStatus: 403 });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
   it('rejects an over-budget feature body without calling the unbounded JSON reader', async () => {
     const response = new Response('x'.repeat(FEATURES_RESPONSE_MAX_UTF8_BYTES_V1 + 1), {
       status: 200,
@@ -410,5 +458,15 @@ describe('fetchServerFeaturesSnapshot', () => {
       serverUrl: 'https://server.example.test',
     })).resolves.toEqual({ status: 'unsupported', reason: 'invalid_payload' });
     expect(json).not.toHaveBeenCalled();
+  });
+
+  it('classifies a complete malformed body as an invalid payload', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{"features":', {
+      headers: { 'content-type': 'application/json' },
+    })));
+
+    await expect(fetchServerFeaturesSnapshot({
+      serverUrl: 'https://server.example.test',
+    })).resolves.toEqual({ status: 'unsupported', reason: 'invalid_payload' });
   });
 });

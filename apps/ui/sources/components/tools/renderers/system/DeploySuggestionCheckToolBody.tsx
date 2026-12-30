@@ -12,6 +12,7 @@ import {
 import type { TranscriptDeploySuggestionCheck } from '@/components/sessions/transcript/references/transcriptDeploySuggestionReference';
 import { useOpenNewApp } from '@/components/projects/starters/newAppPresentation';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
@@ -32,12 +33,14 @@ export const DeploySuggestionCheckToolBody = React.memo(
   function DeploySuggestionCheckToolBody(
     props: Readonly<{
       check: TranscriptDeploySuggestionCheck;
+      serverId?: string;
       onUse: ((choice: DeploySuggestionChoice) => void) | null;
     }>,
   ) {
     const phone = useDeviceType() === 'phone';
     const { recommendations, catalog } = props.check;
-    const cards = useDeploySuggestionCards(recommendations, catalog);
+    const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
+    const cards = useDeploySuggestionCards(recommendations, catalog, binding, props.serverId);
     const [chosen, setChosen] = React.useState(() => deploySuggestionCardId(0));
     const recommendation =
       recommendations[deploySuggestionCardIndex(chosen) ?? -1] ?? null;
@@ -87,7 +90,7 @@ export function DeploySuggestionCheckResult(props: Readonly<{ check: TranscriptD
       catalog: choice.catalog,
     } });
   }, [check.description, openNewApp, serverId]);
-  return <DeploySuggestionCheckToolBody check={check} onUse={onUse} />;
+  return <DeploySuggestionCheckToolBody check={check} serverId={serverId} onUse={onUse} />;
 }
 
 const styles = StyleSheet.create((theme) => ({

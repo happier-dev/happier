@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useHasDestinationRoute } from '@/components/appShell/workspace/destinationInstanceContext';
 import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 
 import { PopoverScope } from '@/components/ui/popover';
@@ -19,9 +20,10 @@ import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentat
  */
 export function RouteModalPortalScope(props: Readonly<{ children: React.ReactNode }>) {
     const isFocused = useIsFocused();
+    const hasDestination = useHasDestinationRoute();
 
     return (
-        <PluginSurfaceFocusEligibilityProvider active={isFocused}>
+        <PluginSurfaceFocusEligibilityProvider active={isFocused} presentationActive={hasDestination || isFocused}>
             <PopoverScope>
                 <ModalProvider active={isFocused}>
                     {props.children}

@@ -5,8 +5,18 @@ import { PLUGIN_MANIFEST } from '../manifest.js';
 import * as plugin from '../manifest.js';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { ProviderUsageParseResultV1Schema } from '@happier-dev/protocol/providers/contributions';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { assertBundledProviderVerificationV1 } from '../../../../../apps/cli/scripts/build-owned/bundledProviderVerification';
+import verification from './verification/deepseek.json';
 
 describe('DEEPSEEK_PROVIDER_CONTRIBUTION', () => {
+  it('names a source for every declared fact', () => {
+    expect(assertBundledProviderVerificationV1({
+      buildQualifiedContributionKey: buildQualifiedPluginContributionKey, pluginId: PLUGIN_MANIFEST.id,
+      contribution: PLUGIN_MANIFEST.contributes.providers[0], verification, todayUtc: verification.reviewedAt,
+    }).contributionKey).toBe('happier.provider.deepseek/deepseek');
+  });
+
   it('projects current model identifiers and the effort levels from the hosted model inventory', async () => {
     const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: plugin });
     try {

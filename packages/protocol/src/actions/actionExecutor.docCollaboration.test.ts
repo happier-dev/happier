@@ -173,6 +173,7 @@ describe('Doc collaboration Actions', () => {
   it.each(['direct', 'explicit-approval', 'nested-reply'] as const)('replays the exact reviewed proposal basis and parent (%s)', async path => {
     let stored: ApprovalRequest | undefined;
     let reads = 0;
+    let lists = 0;
     const writes: unknown[] = [];
     const nestedRef = { ...rootMessage.messageRef, messageId: 'addressed-comment' };
     const nested = { ...rootMessage, id: nestedRef.messageId, messageRef: nestedRef, seq: 2,
@@ -191,6 +192,10 @@ describe('Doc collaboration Actions', () => {
             replyTarget: { ...rootMessage.replyTarget, doc: { ...rootMessage.replyTarget.doc, ref: storedTarget.ref } } };
           return { v: 1, serverId: 'home', discussionId: 'thread', messageSeq: 2, hasMoreOlder: false, incomplete: false,
             messages: [read.messageId === nested.id ? nested : root] };
+        }
+        if (actionId === 'discussion.list') {
+          lists++;
+          return { v: 1, serverId: 'home', discussions: [], nextCursor: lists % 2 === 1 ? `page-${lists}` : null };
         }
         if (actionId !== (path === 'nested-reply' ? 'discussion.reply' : 'discussion.post')) throw new Error('Unexpected Discussion operation');
         const post = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.post'].parse(input);
@@ -221,6 +226,7 @@ describe('Doc collaboration Actions', () => {
       target: reviewedTarget, baseRevision: revision, before: reviewedTarget.quote, after: proposal.after, reason: '' });
     expect(writes).toEqual([]);
     expect(reads).toBe(path === 'nested-reply' ? 0 : 1);
+    expect(lists).toBe(0);
     const decision = await executor.execute('approval.request.decide', { artifactId: 'thread-proposal', decision: 'approve' },
       { ...person, runtimeAccountId: 'reader', serverIdentityId: 'srv_home', actionCaller: { kind: 'host' } });
     expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true });
@@ -230,6 +236,7 @@ describe('Doc collaboration Actions', () => {
         before: 'Read this.', after: proposal.after, reason: '' } }, replyTarget: path === 'nested-reply'
         ? { kind: 'message', messageId: nested.id } : rootMessage.replyTarget }]);
     expect(reads).toBe(path === 'nested-reply' ? 2 : 1);
+    expect(lists).toBe(0);
   });
 
   it.each(['accepted', 'accepted-paged', 'unchanged-passage', 'reattached', 'reattached-paged', 'missing-passage', 'ambiguous-passage'] as const)(
@@ -616,7 +623,7 @@ describe('Doc collaboration Actions', () => {
     expect(await executor.replayApprovedApprovalRequest({ artifactId: 'approved-doc' })).toMatchObject({ ok: true });
     expect(publications).toEqual([expect.objectContaining({ authority: 'account_automation', surface: 'agent', defaultSessionId: 'receiver',
       actionCaller: { kind: 'session', sessionId: 'receiver', starterDepth: 0, turnDepth: 0 },
-      approvedActionReplay: { artifactId: 'approved-doc', personDecision: true, origin: { surface: 'agent', sessionId: 'receiver', accountId: 'reader',
+      approvedActionReplay: { artifactId: 'approved-doc', personDecision: true, origin: { authority: 'account_automation', surface: 'agent', sessionId: 'receiver', accountId: 'reader',
         caller: { kind: 'session', sessionId: 'receiver', starterDepth: 0, turnDepth: 0 } } } })]);
     expect(stored.status).toBe('executed');
   });

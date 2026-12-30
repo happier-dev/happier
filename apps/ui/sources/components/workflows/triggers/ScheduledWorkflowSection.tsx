@@ -13,13 +13,14 @@ import { useWorkflowReferenceTitles } from '@/components/workflows/presentation/
 import type { ScheduledWorkflowRow } from './scheduledWorkflowRows';
 import { CollectionRows } from '@/components/ui/lists/collection/CollectionList';
 import type { SessionWorkflowContextRead } from './useSessionWorkflowContext';
+import { resolveTriggerEditorHref } from './triggerEditorDestination';
 
 export type ScheduledWorkflowRowsRead = Readonly<{
     available: boolean;
     rows: readonly ScheduledWorkflowRow[];
     status: SessionWorkflowContextRead['status'];
     retry: SessionWorkflowContextRead['retry'];
-    serverId: string | null;
+    serverId: string;
 }>;
 
 /**
@@ -35,14 +36,12 @@ export const ScheduledWorkflowRows = React.memo(function ScheduledWorkflowRows(p
     const router = useRouter();
     const serverId = read.serverId;
     const open = React.useCallback((row: ScheduledWorkflowRow) => {
-        // An upcoming occurrence has no admitted Run id. Open its existing trigger
-        // editor, never infer an id or execute work from a navigation gesture.
-        const set = row.set;
-        if (set.scopeSessionId) router.push({ pathname: '/session/[id]/triggers',
-            params: { id: set.scopeSessionId, trigger: set.automationId, ...(serverId ? { serverId } : {}) } } as never);
-        else if (set.target?.kind === 'workflow') router.push({ pathname: '/workflows/[id]',
-            params: { id: set.target.ref, intent: 'schedule' } } as never);
-        else router.push({ pathname: '/workflows', params: { trigger: set.automationId } } as never);
+        router.push(resolveTriggerEditorHref({
+            serverId,
+            automationId: row.set.automationId,
+            triggerId: row.trigger.id,
+            scopeSessionId: row.set.scopeSessionId,
+        }));
     }, [router, serverId]);
     return <ScheduledWorkflowSectionView rows={read.rows} onOpen={open} resolveWorkflowTitle={resolveWorkflowTitle}
         sessionId={props.sessionId} />;

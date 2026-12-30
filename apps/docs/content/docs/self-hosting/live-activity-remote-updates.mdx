@@ -24,6 +24,8 @@ Remote updates do **not** currently support:
 - opaque hosted-relay target capability fields
 - per-user APNs key storage in the database
 
+Your Home uses its settled mode to find enrolled targets and send updates, including when an older computer requests another mode. An update that explicitly asks for background wake is sent only if the Home uses background wake.
+
 The server configuration is environment-variable based. There is no Live Activity-only settings file or database settings model for APNs credentials.
 
 ## Modes
@@ -73,7 +75,9 @@ Users can control remote Live Activity behavior from notification/activity-surfa
 - allow or disallow background-wake fallback
 - set local device overrides
 
-The server advertises diagnostics for each mode. If the preferred mode is unavailable, Happier falls back only when fallback is enabled; otherwise it returns to local-only behavior.
+The server advertises the one remote mode it has selected, along with configuration diagnostics. Happier uses that mode when it matches the account preference or fallback is enabled. Otherwise, the Live Activity updates locally.
+
+With **Only send encrypted notification content**, remote updates require a server using background wake. For other server modes, the Live Activity updates locally.
 
 ## Selected-server configuration
 
@@ -140,12 +144,14 @@ The duplicate cache is process-local. If you run multiple relay replicas, use st
 ## Registration flow
 
 1. The iOS app starts or reconciles a Live Activity.
-2. The app checks account settings, device overrides, and server capability diagnostics.
+2. The app checks account settings, device overrides, and the remote mode advertised by the server.
 3. If a remote mode is available, the app registers a target at `POST /v1/live-activity-targets`.
 4. The server verifies the session belongs to the account.
 5. The server stores the target, encrypting ActivityKit update tokens when present.
-6. The CLI or runtime sends update/end requests to `POST /v1/live-activity-remote-updates`.
-7. The server sends through direct APNs, hosted relay, or background wake depending on the target mode.
+6. The CLI or runtime uses the advertised mode to send update or end requests to `POST /v1/live-activity-remote-updates`.
+7. The server sends to matching targets through its selected mode. A response with no deliveries means no target was reached. The CLI counts a delivery when a target accepts the update or the server combines it with an earlier delivery.
+
+Background wake is best effort. A request clearance can wake the app inside the usual interval, and duplicate clearances are still combined.
 
 When the ActivityKit token rotates or the mode changes, Happier marks the old target ended and registers the new one.
 

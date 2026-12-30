@@ -1,12 +1,12 @@
 import * as React from 'react';
 import { storeKinds, type InstalledFamilyResult, type InstalledRow, type StoreDemand, type StoreInstalledInput } from '../catalog/storeKinds';
 import { useManagedInventoryAttention } from './useManagedInventoryAttention';
-import { useManagedConfiguredBackups, useManagedConfiguredChecks, useManagedSetup, useManagedWatchedServices, type ManagedConfiguredBackupRow, type ManagedConfiguredCheckRow, type ManagedSetupRow,
+import { useManagedConfiguredBackups, useManagedConfiguredChecks, useManagedWatchedServices, type ManagedConfiguredBackupRow, type ManagedConfiguredCheckRow,
     type ManagedWatchedServiceRow } from './managedOperationalInventory';
 import { useInstalledScope } from '../catalog/storeAccountAdmission';
 import type { ConfiguredCheckSelection } from './useConfiguredCheckDefinitions';
 
-export type ManagedInventoryRow = InstalledRow | ManagedWatchedServiceRow | ManagedSetupRow | ManagedConfiguredCheckRow | ManagedConfiguredBackupRow;
+export type ManagedInventoryRow = InstalledRow | ManagedWatchedServiceRow | ManagedConfiguredCheckRow | ManagedConfiguredBackupRow;
 
 export type ManagedInventoryKind = ManagedInventoryRow['kind'];
 export type ManagedInventoryQuery = StoreInstalledInput & StoreDemand & Readonly<{
@@ -34,7 +34,6 @@ const EMPTY_NATIVE_FAMILIES = Object.freeze({
     asset: EMPTY_ACCOUNT_FAMILY,
 }) as unknown as ManagedInventoryFamilies;
 const EMPTY_WATCHED_FAMILY = EMPTY_AVAILABLE_FAMILY as unknown as ReturnType<typeof useManagedWatchedServices>;
-const EMPTY_SETUP_FAMILY = EMPTY_AVAILABLE_FAMILY as unknown as ReturnType<typeof useManagedSetup>;
 const EMPTY_BACKUP_FAMILY = EMPTY_AVAILABLE_FAMILY as unknown as ReturnType<typeof useManagedConfiguredBackups>;
 const EMPTY_CHECK_FAMILY = EMPTY_AVAILABLE_FAMILY as unknown as ReturnType<typeof useManagedConfiguredChecks>;
 export type ManagedInventoryFamilies = Readonly<{
@@ -45,7 +44,6 @@ export type ManagedInventoryView = Readonly<{
     families: ManagedInventoryFamilies;
     operationalFamilies: Readonly<{
         watchedService: ReturnType<typeof useManagedWatchedServices>;
-        setup: ReturnType<typeof useManagedSetup>;
         configuredCheck: ReturnType<typeof useManagedConfiguredChecks>;
         configuredBackup: ReturnType<typeof useManagedConfiguredBackups>;
     }>;
@@ -75,7 +73,6 @@ export function useManagedConfiguredCheckInventory(query: ManagedInventoryQuery)
     const operationalFamilies = React.useMemo(
         () => ({
             watchedService: EMPTY_WATCHED_FAMILY,
-            setup: EMPTY_SETUP_FAMILY,
             configuredCheck,
             configuredBackup: EMPTY_BACKUP_FAMILY,
         }),
@@ -121,13 +118,12 @@ export function useManagedInventory(query: ManagedInventoryQuery): ManagedInvent
     const theme = storeKinds.theme.useInstalled(input, demand('theme'), admitted);
     const asset = storeKinds.asset.useInstalled(input, demand('asset'), admitted);
     const watchedService = useManagedWatchedServices(input, demand('watchedService'), admitted);
-    const setup = useManagedSetup(input, demand('setup'), admitted);
-    const operationalFamilies = React.useMemo(() => ({ watchedService, setup, configuredCheck: EMPTY_CHECK_FAMILY, configuredBackup }), [watchedService, setup, configuredBackup]);
+    const operationalFamilies = React.useMemo(() => ({ watchedService, configuredCheck: EMPTY_CHECK_FAMILY, configuredBackup }), [watchedService, configuredBackup]);
     const families = React.useMemo(() => ({ app, browserExtension, mcpServer, skill, agent, provider, plugin, software, theme, asset }),
         [app, browserExtension, mcpServer, skill, agent, provider, plugin, software, theme, asset]);
     const rows = React.useMemo<readonly ManagedInventoryRow[]>(() => [...app.rows, ...browserExtension.rows, ...mcpServer.rows, ...agent.rows, ...skill.rows,
-        ...provider.rows, ...plugin.rows, ...software.rows, ...theme.rows, ...asset.rows, ...setup.rows, ...watchedService.rows, ...configuredBackup.rows].filter(row => query.presented && (query.kinds === undefined || query.kinds.includes(row.kind))),
-        [query.presented, query.kinds, app.rows, browserExtension.rows, mcpServer.rows, agent.rows, skill.rows, provider.rows, plugin.rows, software.rows, theme.rows, asset.rows, setup.rows, watchedService.rows, configuredBackup.rows]);
+        ...provider.rows, ...plugin.rows, ...software.rows, ...theme.rows, ...asset.rows, ...watchedService.rows, ...configuredBackup.rows].filter(row => query.presented && (query.kinds === undefined || query.kinds.includes(row.kind))),
+        [query.presented, query.kinds, app.rows, browserExtension.rows, mcpServer.rows, agent.rows, skill.rows, provider.rows, plugin.rows, software.rows, theme.rows, asset.rows, watchedService.rows, configuredBackup.rows]);
     const attentionQuery = React.useMemo(() => ({ ...input, presented: query.presented }), [input, query.presented]);
     const attention = useManagedInventoryAttention(attentionQuery, families, rows, admitted.scope);
     return React.useMemo(() => {
@@ -135,7 +131,7 @@ export function useManagedInventory(query: ManagedInventoryQuery): ManagedInvent
             (!('appliesToScope' in family) || family.appliesToScope)
             && (query.kinds === undefined || query.kinds.includes(kind as keyof ManagedInventoryFamilies))).map(([, family]) => family),
             ...(requested('configuredBackup') && !requested('app') ? [configuredBackup] : []),
-            ...(requested('watchedService') ? [watchedService] : []), ...(requested('setup') ? [setup] : [])];
+            ...(requested('watchedService') ? [watchedService] : [])];
         return { families, operationalFamilies, rows, ...summarizeInstalledFamilies(results), ...attention };
-    }, [query.kinds, families, operationalFamilies, watchedService, setup, configuredBackup, rows, attention.attention, attention.noticeSource]);
+    }, [query.kinds, families, operationalFamilies, watchedService, configuredBackup, rows, attention.attention, attention.noticeSource]);
 }

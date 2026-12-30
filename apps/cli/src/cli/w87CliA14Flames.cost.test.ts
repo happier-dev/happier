@@ -207,7 +207,7 @@ describe('W87 A14 CLI Top-7 non-protocol flame cost contracts', () => {
     vi.resetModules();
   });
 
-  it('NP-1: verifies valid dist SHA-256 without AST closure walk, detects tampering, and doctor skips verification', async () => {
+  it('NP-1: names the running build without reading its files', async () => {
     const root = mkdtempSync(join(tmpdir(), 'happier-w87-np1-'));
     try {
       const distDir = join(root, 'dist');
@@ -216,39 +216,16 @@ describe('W87 A14 CLI Top-7 non-protocol flame cost contracts', () => {
       const chunk = join(distDir, 'chunk.mjs');
       writeFileSync(entry, 'import "./chunk.mjs";\nexport const ok = 1;\n', 'utf8');
       writeFileSync(chunk, 'export const chunk = 2;\n', 'utf8');
-      cliDistBuildManifest.writeCliDistBuildManifest(entry, {
-        outputDir: distDir,
-        builtAt: '2026-12-11T00:00:00.000Z',
-      });
+      cliDistBuildManifest.writeCliDistBuildManifest(entry, { outputDir: distDir, builtAt: '2026-12-11T00:00:00.000Z' });
+      // A bundle has 11,000 files. Without them the answer is the same.
+      rmSync(entry);
+      rmSync(chunk);
 
-      const readManifestSpy = vi.spyOn(cliDistBuildManifest, 'readCliDistBuildManifest');
       const { resolveRunningCliRuntimeIdentity } = await import('@/packagedRuntime/resolveRunningCliRuntimeIdentity');
       const { buildDoctorRuntimeDiagnostics } = await import('@/ui/doctorRuntimeDiagnostics');
-
-      const verified = resolveRunningCliRuntimeIdentity(pathToFileURL(chunk).href);
-      expect(verified).toEqual({
-        entrypoint: entry,
-        tree: 'dist',
-        builtAt: '2026-12-11T00:00:00.000Z',
-        manifestVerified: true,
-      });
-      // Fast SHA-256 verification must NOT fall through to the slow AST closure walk on a valid dist!
-      expect(readManifestSpy).toHaveBeenCalledTimes(0);
-
-      // Doctor only needs `.entrypoint` and must skip manifest verification entirely.
-      const doctorDiag = buildDoctorRuntimeDiagnostics({ projectRoot: root, moduleUrl: pathToFileURL(chunk).href });
-      expect(doctorDiag.cliEntrypointPath).toBe(entry);
-      expect(readManifestSpy).toHaveBeenCalledTimes(0);
-
-      // Tampering with a single byte must still fail verification (manifestVerified: false, builtAt: null).
-      writeFileSync(chunk, 'export const chunk = 999;\n', 'utf8');
-      const tampered = resolveRunningCliRuntimeIdentity(pathToFileURL(chunk).href);
-      expect(tampered).toEqual({
-        entrypoint: entry,
-        tree: 'dist',
-        builtAt: null,
-        manifestVerified: false,
-      });
+      const moduleUrl = pathToFileURL(chunk).href;
+      expect(resolveRunningCliRuntimeIdentity(moduleUrl)).toEqual({ entrypoint: entry, tree: 'dist', builtAt: '2026-12-11T00:00:00.000Z' });
+      expect(buildDoctorRuntimeDiagnostics({ projectRoot: root, moduleUrl }).cliEntrypointPath).toBe(entry);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

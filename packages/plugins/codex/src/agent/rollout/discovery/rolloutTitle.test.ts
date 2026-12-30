@@ -106,6 +106,12 @@ describe('Codex rollout title reader', () => {
       .toBe('Fix the Codex candidate title reader');
   });
 
+  it('derives a title from a prompt that quotes a harness marker', async () => {
+    const prompt = 'Explain the "<environment_context>" marker';
+    const filePath = await writeRollout('quoted-marker', [messageRecord('user', prompt)]);
+    expect((await readCodexRolloutHead(filePath, {})).title).toBe(prompt);
+  });
+
   it('prefers a later explicit title tool over the opening user-message fallback', async () => {
     const filePath = await writeRollout('explicit-title-after-user', [
       messageRecord('user', 'Opening prompt that is only fallback evidence'),
@@ -174,7 +180,7 @@ describe('Codex rollout title reader', () => {
     const filePath = await writeRollout('oversized-preamble', [
       messageRecord('user', repeatedHostPrompt),
       opaqueRecord(90 * 1024),
-      messageRecord('user', `<environment_context>${'x'.repeat(90 * 1024)}`),
+      messageRecord('user', `<environment_context>${'x'.repeat(90 * 1024)}</environment_context>`),
       messageRecord('user', 'Fix the Codex candidate title reader'),
       messageRecord('assistant', 'On it.'),
     ]);

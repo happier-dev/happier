@@ -4,7 +4,7 @@ import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portab
 import { teamCredentialRecipientCatalogSql } from './resourceAccess';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 
-type SelectedResourceIdentity = Readonly<{ id: string; teamId: string }>;
+type SelectedResourceIdentity = Readonly<{ id: string; teamId: string | null }>;
 
 export async function readSelectedTeamCredentialResourceIdentitiesInTx(tx: Tx, resourceIds: readonly string[]) {
     const rows: SelectedResourceIdentity[] = [];
@@ -17,18 +17,20 @@ export async function readSelectedTeamCredentialResourceIdentitiesInTx(tx: Tx, r
 }
 
 type ResourceSelection = Readonly<
-    | { kind: 'recipient'; accountId: string; teamIds: readonly string[]; resourceId?: string; selectedResources?: readonly SelectedResourceIdentity[] }
-    | { kind: 'custodian'; accountId: string; source?: TeamCredentialSourceLocatorV1; directOnly?: true }
->;
+    | { kind: 'recipient'; accountId: string; teamIds: readonly string[]; resourceId?: string; selectedResources?: readonly SelectedResourceIdentity[]; includeOwnBrokeredTeamShares?: true }
+    | { kind: 'custodian'; accountId: string; source?: TeamCredentialSourceLocatorV1; deliveryMode?: 'direct' | 'brokered'; brokerPermissionPreparation?: true }
+> & Readonly<{ includeAccountShares?: true }>;
 
 /** Administration and custodian selection use the same stored audience routes. */
-export function teamCredentialAudienceDeliveryWhere(mode: 'direct' | 'brokered') {
+export function teamCredentialAudienceDeliveryWhere(mode: 'direct' | 'brokered', includeAccountShares?: true) {
     const deliveryModes = [mode, 'both'];
+    const grantMode = { OR: [{ deliveryMode: { in: deliveryModes } }, { deliveryMode: { contains: JSON.stringify(mode) } }] };
     return { OR: [
         { allMembersDeliveryMode: { in: deliveryModes } },
         { allMembersDeliveryMode: { contains: JSON.stringify(mode) } },
-        { groupGrants: { some: { OR: [{ deliveryMode: { in: deliveryModes } }, { deliveryMode: { contains: JSON.stringify(mode) } }] } } },
-        { memberGrants: { some: { OR: [{ deliveryMode: { in: deliveryModes } }, { deliveryMode: { contains: JSON.stringify(mode) } }] } } },
+        { groupGrants: { some: grantMode } },
+        { memberGrants: { some: grantMode } },
+        ...(includeAccountShares ? [{ teamId: null, accountGrants: { some: grantMode } }] : []),
     ] };
 }
 
@@ -56,14 +58,21 @@ export async function readTeamCredentialResourceCandidatesInTx(tx: Tx, input: Re
             where: {
                 custodianAccountId: selection.accountId,
                 ...(sourceIdentityNeedle ? { sourceBindingJson: { contains: sourceIdentityNeedle } } : {}),
-                ...(selection.directOnly ? {
+                ...(selection.includeAccountShares ? {} : { teamId: { not: null } }),
+                ...(selection.deliveryMode || selection.brokerPermissionPreparation ? {
                     enabled: true,
-                    team: { archivedAt: null, memberships: { some: { accountId: selection.accountId, status: 'active' } } },
+                    OR: [
+                        { team: { archivedAt: null, memberships: { some: { accountId: selection.accountId, status: 'active' } } } },
+                        ...(selection.includeAccountShares ? [{ teamId: null }] : []),
+                    ],
                 } : {}),
-                AND: [...keyset, ...(selection.directOnly ? [
-                    { OR: [{ disclosureCeiling: 'direct_allowed' }, { disclosureCeiling: { contains: '"direct"' } }] },
-                    teamCredentialAudienceDeliveryWhere('direct'),
-                ] : [])],
+                AND: [
+                    ...keyset,
+                    ...(selection.deliveryMode === 'direct'
+                        ? [{ OR: [{ disclosureCeiling: 'direct_allowed' }, { disclosureCeiling: { contains: '"direct"' } }] }]
+                        : []),
+                    ...(selection.deliveryMode ? [teamCredentialAudienceDeliveryWhere(selection.deliveryMode, selection.includeAccountShares)] : []),
+                ],
             },
             orderBy: { id: 'asc' }, take: input.limit + 1,
         });
@@ -76,19 +85,30 @@ export async function readTeamCredentialResourceCandidatesInTx(tx: Tx, input: Re
     // Derive the actual fixed bind cost from the one eligibility owner, retaining
     // room for the previous top page, the keyset and SQL LIMIT.
     const fixedBindings = teamCredentialRecipientCatalogSql({ accountId: selection.accountId,
-        teamIds: [''], resourceId: selection.resourceId }).values.length - 1
+        teamIds: [''], resourceId: selection.resourceId, includeAccountShares: selection.includeAccountShares,
+        includeOwnBrokeredTeamShares: selection.includeOwnBrokeredTeamShares }).values.length - 1
         + input.limit + 1 + (after ? 1 : 0) + 1;
     const admittedTeams = new Set(selection.teamIds);
-    const selections = selection.selectedResources !== undefined
+    const selections: ReadonlyArray<{
+        teamIds: readonly string[];
+        ids?: string[];
+        includeAccountShares?: true;
+    }> = selection.selectedResources !== undefined
         ? portableQueryChunks({
-            values: selection.selectedResources.filter(row => admittedTeams.has(row.teamId)),
+            values: selection.selectedResources.filter(row => row.teamId === null ? selection.includeAccountShares : admittedTeams.has(row.teamId)),
             bindingsPerValue: 2, fixedBindings,
-        }).map(rows => ({ teamIds: [...new Set(rows.map(row => row.teamId))], ids: rows.map(row => row.id) }))
-        : portableQueryChunks({ values: selection.teamIds, bindingsPerValue: 1, fixedBindings })
-            .map(teamIds => ({ teamIds, ids: undefined }));
-    for (const { teamIds, ids } of selections) {
+        }).map(rows => ({
+            teamIds: [...new Set(rows.flatMap(row => row.teamId === null ? [] : [row.teamId]))],
+            ids: rows.map(row => row.id),
+            includeAccountShares: rows.some(row => row.teamId === null) ? true : undefined,
+        }))
+        : selection.teamIds.length === 0 && selection.includeAccountShares
+            ? [{ teamIds: [], includeAccountShares: true }]
+            : portableQueryChunks({ values: selection.teamIds, bindingsPerValue: 1, fixedBindings })
+                .map((teamIds, index) => ({ teamIds, includeAccountShares: index === 0 ? selection.includeAccountShares : undefined }));
+    for (const { teamIds, ids, includeAccountShares } of selections) {
         const eligible = teamCredentialRecipientCatalogSql({ accountId: selection.accountId,
-            teamIds, resourceId: selection.resourceId });
+            teamIds, resourceId: selection.resourceId, includeAccountShares, includeOwnBrokeredTeamShares: selection.includeOwnBrokeredTeamShares });
         const rows = await tx.$queryRaw<{ id: string }[]>(sql`
             SELECT ${idColumn} AS id FROM ${resourceTable} a
             WHERE ((${eligible} ${ids ? sql`AND ${idColumn} IN (${prismaRuntime.join(ids)})` : sql``}) ${candidateIds.length === 0 ? sql`` : sql`OR ${idColumn} IN (${prismaRuntime.join(candidateIds)})`})

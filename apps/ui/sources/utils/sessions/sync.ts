@@ -140,7 +140,7 @@ export class InvalidateSync {
      * A user-initiated read (pull to refresh, Retry): it starts at once even while the queue sleeps out
      * a retry backoff, and resolves with that attempt's cycle.
      */
-    retryNow(opts?: { signal?: AbortSignal }): Promise<void> {
+    retryNow(opts?: { signal?: AbortSignal; settleOnFirstAttempt?: boolean }): Promise<void> {
         const pending = this.invalidateAndAwait(opts);
         this.cutBackoff();
         return pending;

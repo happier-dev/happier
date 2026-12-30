@@ -1,4 +1,5 @@
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
+import { isSpawnSessionWebhookTimeout } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { isRpcMethodNotAvailableError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 
@@ -14,6 +15,7 @@ import {
     SESSION_MACHINE_TARGET_UNAVAILABLE_ERROR_CODE,
 } from '@/sync/runtime/sessionMachineRpcErrorCodes';
 import { isCreatedSessionLocalReadinessErrorMessage } from '@/sync/runtime/sessionMessageDeliveryErrors';
+import { classifyTransferFailure } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferFailureCode';
 
 export type MachineStatusLineInput =
     | Readonly<{
@@ -104,19 +106,18 @@ export async function promptDaemonUnavailableRetry(params: Readonly<{
     const statusLine = buildMachineStatusLine(params.machine);
     const message = `${t(params.bodyKey)}\n\n${statusLine}`;
 
-    return await new Promise<'retry' | 'cancel'>((resolve) => {
-        Modal.alert(t(params.titleKey), message, [
-            {
-                text: t('common.retry'),
-                onPress: () => resolve('retry'),
-            },
-            {
-                text: t('common.cancel'),
-                style: 'cancel',
-                onPress: () => resolve('cancel'),
-            },
-        ]);
-    });
+    let retryRequested = false;
+    await Modal.alertAsync(t(params.titleKey), message, [
+        {
+            text: t('common.retry'),
+            onPress: () => { retryRequested = true; },
+        },
+        {
+            text: t('common.cancel'),
+            style: 'cancel',
+        },
+    ]);
+    return retryRequested ? 'retry' : 'cancel';
 }
 
 export function tryShowDaemonUnavailableAlertForRpcError(params: Readonly<{
@@ -215,7 +216,7 @@ export type LaunchRetryFailurePhase = 'spawn' | 'upload' | 'send';
 export type LaunchRetryFailureClassification =
     | Readonly<{
         kind: 'retryable';
-        reason: 'daemon_unavailable' | 'session_target_unavailable' | 'launch_still_pending';
+        reason: 'daemon_unavailable' | 'session_target_unavailable' | 'launch_still_pending' | 'transfer_interrupted';
         titleKey: TranslationKey;
         bodyKey: TranslationKey;
         retryButtonKey: TranslationKey;
@@ -276,7 +277,7 @@ export function classifyLaunchRetryFailure(params: Readonly<{
 
     if (
         params.phase === 'spawn'
-        && normalizedCode === SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT
+        && isSpawnSessionWebhookTimeout(normalizedCode)
     ) {
         return {
             kind: 'retryable',
@@ -318,6 +319,17 @@ export function classifyLaunchRetryFailure(params: Readonly<{
         || (message ? isCreatedSessionLocalReadinessErrorMessage(message) : false)
     ) {
         return buildRetryableLaunchFailureClassification(params.phase, 'session_target_unavailable');
+    }
+
+    if (params.phase === 'upload' && classifyTransferFailure({ errorCode: normalizedCode }) === 'carrierInterrupted') {
+        return {
+            kind: 'retryable',
+            reason: 'transfer_interrupted',
+            titleKey: 'files.transfers.uploadFailed',
+            bodyKey: 'files.transfers.failureReasons.carrierInterrupted',
+            retryButtonKey: 'common.retry',
+            cancelButtonKey: 'common.cancel',
+        };
     }
 
     if (

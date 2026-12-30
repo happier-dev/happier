@@ -114,6 +114,16 @@ describe("external Session historical import create-race settlement", () => {
         vi.unstubAllEnvs();
     });
 
+    it("refuses to begin importing while the committed Session is active", async () => {
+        const { tx, sessionSystemRecordCreate } = createTx({ findResults: [null] });
+        vi.mocked(tx.session.findFirst).mockResolvedValueOnce({ ...session, active: true } as never);
+        transaction.mockImplementation(async (run: (tx: Tx) => Promise<unknown>) => run(withDatabaseTables(tx)));
+        expect(await executeExternalSessionHistoricalImportCommand({
+            actorUserId: "account-race", transportMachineId: "machine-race", command, limits,
+        })).toMatchObject({ kind: "error", errorCode: "session_active" });
+        expect(sessionSystemRecordCreate).not.toHaveBeenCalled();
+    });
+
     it("rejects source timestamps beyond the JavaScript Date ceiling before a transaction", async () => {
         const localId = "history:invalid-source-timestamp";
         const invalidTimestampMs = 8_640_000_000_000_001;

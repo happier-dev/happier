@@ -462,6 +462,81 @@ describe('ConnectedServiceAuthGroupSwitchCoordinator', () => {
     }
   });
 
+  it.each([
+    { runStillCurrent: true, sourceGeneration: 1, sourceRevision: failedCredentialRevision, joins: true },
+    { runStillCurrent: false, sourceGeneration: 1, sourceRevision: failedCredentialRevision, joins: false },
+    { runStillCurrent: true, sourceGeneration: 0, sourceRevision: failedCredentialRevision, joins: false },
+    { runStillCurrent: true, sourceGeneration: 1, sourceRevision: replacementCredentialRevision, joins: false },
+  ])('joins a Session switch only for the Run that reported its exact source ($joins)', async ({
+    runStillCurrent, sourceGeneration, sourceRevision, joins,
+  }) => {
+    let current = stateWithCredential('primary', 1, failedCredentialRevision);
+    const enteredCommit = Promise.withResolvers<void>();
+    const finishCommit = Promise.withResolvers<void>();
+    const appliedTo = new Map<string | undefined, string | null | undefined>();
+    let runCurrent = true;
+    const coordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
+      leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(),
+      nowMs: () => 1_000,
+      loadState: async () => current,
+      commitSwitch: async ({ toProfileId }) => {
+        enteredCommit.resolve();
+        await finishCommit.promise;
+        return current = stateWithCredential(toProfileId, 2, replacementCredentialRevision);
+      },
+      applyGeneration: async ({ sessionId, credentialRevision }) => {
+        appliedTo.set(sessionId, credentialRevision);
+        return { ok: true, mode: 'hot_apply' };
+      },
+    });
+    const refusal = { serviceId: 'openai-codex', groupId: 'main', observedProfileId: 'primary', reason: 'usage_limit' } as const;
+    const owner = coordinator.switchAfterClassifiedFailure({ ...refusal, sessionId: 'session' });
+    await enteredCommit.promise;
+    const follower = coordinator.switchAfterClassifiedFailure({
+      ...refusal,
+      expectedFailureSource: {
+        profileId: 'primary', groupGeneration: sourceGeneration, credentialRevision: sourceRevision,
+        isCurrent: () => runCurrent,
+      },
+    });
+    runCurrent = runStillCurrent;
+    finishCommit.resolve();
+
+    await expect(owner).resolves.toMatchObject({ status: 'switched', activeProfileId: 'backup', generation: 2 });
+    await expect(follower).resolves.toMatchObject(joins
+      ? { status: 'observed_generation', activeProfileId: 'backup', generation: 2 }
+      : { status: 'stale_context', generation: 2 });
+    expect(appliedTo).toEqual(new Map([
+      ['session', replacementCredentialRevision],
+      ...(joins ? [[undefined, replacementCredentialRevision] as const] : []),
+    ]));
+  });
+
+  it.each([true, false])('settles a refusal that arrives after the Session switched (live Run: %s)', async (runIsCurrent) => {
+    let current = stateWithCredential('primary', 1, failedCredentialRevision);
+    const coordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
+      leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(),
+      nowMs: () => 1_000,
+      loadState: async () => current,
+      commitSwitch: async ({ toProfileId }) => current = stateWithCredential(toProfileId, current.generation + 1, replacementCredentialRevision),
+      applyGeneration: async () => ({ ok: true, mode: 'hot_apply' }),
+    });
+    const refusal = { serviceId: 'openai-codex', groupId: 'main', reason: 'usage_limit', observedProfileId: 'primary' };
+    await expect(coordinator.switchAfterClassifiedFailure({ ...refusal, sessionId: 'session' }))
+      .resolves.toMatchObject({ status: 'switched', activeProfileId: 'backup', generation: 2 });
+
+    await expect(coordinator.switchAfterClassifiedFailure({
+      ...refusal,
+      expectedFailureSource: {
+        profileId: 'primary', groupGeneration: 1, credentialRevision: failedCredentialRevision,
+        isCurrent: () => runIsCurrent,
+      },
+    })).resolves.toMatchObject(runIsCurrent
+      ? { status: 'observed_generation', activeProfileId: 'backup', generation: 2, credentialRevision: replacementCredentialRevision }
+      : { status: 'stale_context', generation: 2 });
+    expect(current).toMatchObject({ activeProfileId: 'backup', generation: 2 });
+  });
+
   it('keeps same-named Account groups independent in the canonical lease owner', () => {
     const leases = new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry();
     const alice = leases.acquire({ serviceId: 'openai-codex', groupId: 'main',
@@ -850,6 +925,36 @@ describe('ConnectedServiceAuthGroupSwitchCoordinator', () => {
       serviceId: 'openai-codex', groupId: 'main', reason: 'usage_limit', observedProfileId: 'primary',
     })).resolves.toMatchObject({ status: 'observed_generation', activeProfileId: 'primary' });
     expect(debits).toEqual(when === 'before_debit' ? [] : ['primary']);
+  });
+
+  it('does not continue on an account whose reset has an unknown outcome, even when its quota reads as usable', async () => {
+    let stored: ConnectedServiceAuthGroupSwitchState = {
+      ...state('primary', 1),
+      policy: { ...state('primary', 1).policy, autoUseQuotaResetsWhenExhausted: true },
+      memberStatesByProfileId: new Map(['primary', 'backup'].map((profileId) => [profileId, {
+        quotaSnapshot: { staleAfterMs: 60_000, capturedAtMs: 900, effectiveRemainingPercent: 0, meters: [
+          { meterId: 'weekly', limitCategory: 'usage_limit' as const, remainingPct: 0, resetAtMs: 100_000, providerLimitId: null },
+        ] },
+      }])),
+    };
+    const attempts: string[] = [];
+    const coordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
+      leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(), nowMs: () => 1_000,
+      loadState: async () => stored,
+      commitSwitch: async () => { throw new Error('must not switch to an exhausted account'); },
+      applyGeneration: async () => { throw new Error('must not continue on an unknown reset'); },
+      consumeAvailableRecoveryCreditForProfile: async ({ profileId }) => {
+        attempts.push(profileId);
+        stored = { ...stored, memberStatesByProfileId: new Map(stored.memberStatesByProfileId).set(profileId, {
+          quotaSnapshot: { staleAfterMs: 60_000, capturedAtMs: 1_000, effectiveRemainingPercent: 100 },
+        }) };
+        return { ok: true, snapshot: null, receipt: { idempotencyKey: `reset:${profileId}`, status: 'unknown_after_timeout' } };
+      },
+    });
+    await expect(coordinator.switchAfterClassifiedFailure({
+      serviceId: 'openai-codex', groupId: 'main', reason: 'usage_limit', observedProfileId: 'primary',
+    })).resolves.toMatchObject({ status: 'no_eligible_member' });
+    expect(attempts).toEqual(['primary']);
   });
 
   it.each([false, true])('never cascades ambiguous reset expenditure (opt-in %s)', async (enabled) => {
@@ -1862,6 +1967,34 @@ describe('ConnectedServiceAuthGroupSwitchCoordinator', () => {
     ]);
   });
 
+  it.each([
+    { recoveryMode: 'wait_until_reset', resetsAtMs: 900, replayedFailureObservedAtMs: undefined, status: 'no_eligible_member' },
+    { recoveryMode: 'wait_until_reset', resetsAtMs: 9_000, replayedFailureObservedAtMs: 800, status: 'no_eligible_member' },
+    { recoveryMode: 'off', resetsAtMs: 900, replayedFailureObservedAtMs: 800, status: 'auto_switch_disabled' },
+  ] as const)('keeps policy $recoveryMode for a failure observed at $replayedFailureObservedAtMs with reset at $resetsAtMs', async ({
+    recoveryMode, resetsAtMs, replayedFailureObservedAtMs, status,
+  }) => {
+    const probes: string[] = [];
+    const current = state('primary', 1);
+    const coordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
+      leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(),
+      nowMs: () => 1_000,
+      loadState: async () => ({ ...current, policy: { ...current.policy, recoveryMode } }),
+      probeQuotaSnapshotsForGroup: async ({ profileIds }) => { probes.push(...profileIds); },
+      commitSwitch: async () => { throw new Error('The pool must keep its account'); },
+      applyGeneration: async () => { throw new Error('There is no due policy wait to continue'); },
+    });
+
+    await expect(coordinator.switchAfterClassifiedFailure({
+      serviceId: 'openai-codex', groupId: 'main', reason: 'usage_limit', observedProfileId: 'primary',
+      resetsAtMs, replayedFailureObservedAtMs, allowCurrentProfileRetry: true,
+    })).resolves.toMatchObject(status === 'no_eligible_member'
+      ? { status, retryAtMs: resetsAtMs, excluded: [expect.objectContaining({ reason: 'policy_wait_until_reset' }),
+        expect.objectContaining({ reason: 'policy_wait_until_reset' })] }
+      : { status });
+    expect(probes).toEqual([]);
+  });
+
   it('does not ask lease losers to apply a generation when no switch was committed', async () => {
     const applied: string[] = [];
     const events: unknown[] = [];
@@ -2160,6 +2293,34 @@ describe('ConnectedServiceAuthGroupSwitchCoordinator', () => {
       }),
     ]);
   });
+
+  it.each(['incomplete', 'reader_backoff'] as const)(
+    'tries an unrefused account for an account limit without waiting for the quota reader (%s)',
+    async (reader) => {
+      const now = 1_000;
+      let current = state('primary', 1);
+      const coordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
+        leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(),
+        nowMs: () => now,
+        loadState: async () => current,
+        probeQuotaSnapshotsForGroup: async () => reader === 'incomplete'
+          ? { status: 'incomplete', reason: 'probe_unavailable', requestedProfileCount: 1, completedProfileCount: 0, retryAtMs: 52_673 }
+          : { status: 'complete', requestedProfileCount: 1, completedProfileCount: 1, deferredProfiles: [{ profileId: 'backup', retryAtMs: 52_673 }] },
+        commitSwitch: async ({ toProfileId }) => {
+          current = state(toProfileId, 2);
+          return current;
+        },
+        applyGeneration: async () => ({ ok: true, mode: 'hot_apply' }),
+      });
+      const failure = { reason: 'usage_limit', quotaScope: 'account' } as const;
+      await expect(coordinator.switchAfterClassifiedFailure({
+        serviceId: 'openai-codex', groupId: 'main', observedProfileId: 'primary', ...failure,
+      })).resolves.toMatchObject({ status: 'switched', activeProfileId: 'backup', generation: 2 });
+      await expect(coordinator.observeCurrentGenerationForRecovery({
+        serviceId: 'openai-codex', groupId: 'main', observedProfileId: 'primary', failure,
+      })).resolves.toMatchObject({ status: 'observed_generation', activeProfileId: 'backup', generation: 2 });
+    },
+  );
 
   it('probes stale candidate quota state before selecting a runtime failure recovery member', async () => {
     const now = 1_000_000;

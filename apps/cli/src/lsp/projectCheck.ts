@@ -3,6 +3,9 @@ import { StringDecoder } from 'node:string_decoder';
 import { pathToFileURL } from 'node:url';
 import type { LanguageIntelligenceDiagnostic } from '@happier-dev/protocol/machines/languageIntelligence';
 import type { PluginProcessHandle, PluginProcessOutput } from '@happier-dev/plugin-sdk/exec';
+import { execFileWithDeadline } from '@happier-dev/cli-common/process';
+import type { WorkspaceChildProcess } from '@/workspaces/source/workspaceSource';
+import type { SourceLanguageServerCommands } from './sourceProtocol';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { HappierProcessRootSource } from '@/daemon/processes/roots/listHappierProcessRoots';
 import type { RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
@@ -15,15 +18,18 @@ import type { LanguageServerDefinition } from './languageServerDefinitions';
 import { createLanguageServerManagedExecAcquirer,
     type AcquireLanguageServerManagedExec, type LanguageServerManagedExec } from './managedProtocol';
 import { resolveWorkspacePath, workspaceUriToPath } from './workspaceUris';
+import { resolveLanguageServerRoot } from './rootResolution';
 
 export type LanguageServerProjectCheckInput = Readonly<{
     definition: LanguageServerDefinition;
     rootPath: string;
-    processOwner: ProcessOwnerRef;
+    path?: string;
     signal: AbortSignal;
     platform?: NodeJS.Platform;
     requesterWorkAttributionV1?: RequesterWorkAttributionV1;
-}>;
+}> & (
+    { processOwner: ProcessOwnerRef; target?: never } | { target: SourceLanguageServerCommands; processOwner?: never }
+);
 export type LanguageServerProjectCheckResult =
     | Readonly<{ status: 'completed'; diagnostics: LanguageIntelligenceDiagnostic[] }>
     | Readonly<{ status: 'failed'; reason: 'server_missing' | 'start_failed' | 'invalid_response' | 'request_failed' }>
@@ -31,7 +37,7 @@ export type LanguageServerProjectCheckResult =
     | Readonly<{ status: 'unsupported' }>;
 
 /** Decode the declared compiler format incrementally, independently of custody buffers. */
-function createOutputDecoder(input: LanguageServerProjectCheckInput) {
+function createOutputDecoder(input: Pick<LanguageServerProjectCheckInput, 'definition' | 'rootPath' | 'platform'>, cwd: string) {
     const platform = input.platform ?? process.platform;
     const api = platform === 'win32' ? win32 : posix;
     const context = { rootPath: input.rootPath, platform };
@@ -58,7 +64,7 @@ function createOutputDecoder(input: LanguageServerProjectCheckInput) {
             const sourcePath = file?.[1] ?? input.definition.projectCheck!.projectFile;
             let path = paths.get(sourcePath);
             if (path === undefined) {
-                const absolute = api.resolve(input.rootPath, sourcePath);
+                const absolute = api.resolve(cwd, sourcePath);
                 const mapped = workspaceUriToPath(context, pathToFileURL(absolute, { windows: platform === 'win32' }).href);
                 if (mapped.outsideWorkspace || !mapped.path) throw new Error('Diagnostic outside the workspace');
                 path = mapped.path;
@@ -88,13 +94,18 @@ function createOutputDecoder(input: LanguageServerProjectCheckInput) {
         stream.pending = parts.pop()!;
         for (const part of parts) line(part.replace(/\r$/u, ''), stream);
     }
+    function streamFor(name: PluginProcessOutput['stream']) {
+        let stream = streams.get(name);
+        if (!stream) {
+            stream = { decoder: new StringDecoder('utf8'), pending: '' };
+            streams.set(name, stream);
+        }
+        return stream;
+    }
     return {
+        text(stream: PluginProcessOutput['stream'], text: string) { consume(streamFor(stream), text); },
         output(output: PluginProcessOutput) {
-            let stream = streams.get(output.stream);
-            if (!stream) {
-                stream = { decoder: new StringDecoder('utf8'), pending: '' };
-                streams.set(output.stream, stream);
-            }
+            const stream = streamFor(output.stream);
             consume(stream, stream.decoder.write(Buffer.from(output.data)));
         },
         finish() {
@@ -107,6 +118,40 @@ function createOutputDecoder(input: LanguageServerProjectCheckInput) {
     };
 }
 
+function finishCheck(output: ReturnType<typeof createOutputDecoder>, exitCode: number): LanguageServerProjectCheckResult {
+    const decoded = output.finish();
+    return decoded.invalid || exitCode !== 0 && decoded.diagnostics.length === 0
+        ? { status: 'failed', reason: 'invalid_response' }
+        : { status: 'completed', diagnostics: decoded.diagnostics };
+}
+
+async function runTargetProjectCheck(input: LanguageServerProjectCheckInput, target: SourceLanguageServerCommands,
+    declaration: NonNullable<LanguageServerDefinition['projectCheck']>, cwd: string,
+): Promise<LanguageServerProjectCheckResult> {
+    const command = await target.resolveCommand(declaration.executable, input.definition.pluginId, input.signal);
+    const commandPaths = target.source.commandPaths;
+    const output = createOutputDecoder({ ...input, rootPath: commandPaths?.toCommandPath(input.rootPath) ?? input.rootPath,
+        platform: commandPaths ? 'linux' : input.platform }, commandPaths?.toCommandPath(cwd) ?? cwd);
+    let child: WorkspaceChildProcess | undefined;
+    let exitCode = 0;
+    try {
+        await execFileWithDeadline(command, declaration.args, {
+            signal: input.signal,
+            spawnChild: (command, args) => (child = target.source.spawn({ command, args, cwd })),
+            terminateOnAbort: async () => { await child?.terminateTree(); },
+            inputBytes: new Uint8Array(),
+            onStdoutChunk: text => output.text('stdout', text),
+            onStderrChunk: text => output.text('stderr', text),
+        });
+    } catch (error) {
+        if (input.signal.aborted) return { status: 'cancelled' };
+        if (error instanceof Error && 'signal' in error && error.signal) return { status: 'failed', reason: 'request_failed' };
+        if (!(error instanceof Error && 'code' in error && typeof error.code === 'number')) throw error;
+        exitCode = error.code;
+    }
+    return finishCheck(output, exitCode);
+}
+
 export function createLanguageServerProjectChecker(options: Readonly<{
     acquireExec?: AcquireLanguageServerManagedExec;
     acquireRuntimeRegistry?: () => Promise<PluginRuntimeRegistryLease>;
@@ -114,7 +159,7 @@ export function createLanguageServerProjectChecker(options: Readonly<{
     const acquireExec = options.acquireExec ?? createLanguageServerManagedExecAcquirer({
         acquireRuntimeRegistry: options.acquireRuntimeRegistry ?? (() => pluginReloadController.acquireRuntimeRegistry()),
     });
-    const processes = new Map<PluginProcessHandle, LanguageServerProjectCheckInput>();
+    const processes = new Map<PluginProcessHandle, Extract<LanguageServerProjectCheckInput, { processOwner: ProcessOwnerRef }>>();
     return {
         readProcessRoots(): readonly HappierProcessRootSource[] {
             return [...processes].flatMap(([handle, input]) => {
@@ -132,11 +177,15 @@ export function createLanguageServerProjectChecker(options: Readonly<{
             try {
                 input.signal.throwIfAborted();
                 resolveWorkspacePath(input, declaration.projectFile);
-                const output = createOutputDecoder(input);
+                const cwd = input.path === undefined ? input.rootPath
+                    : await resolveLanguageServerRoot({ ...input, path: input.path, rootMarkers: [declaration.projectFile] });
+                input.signal.throwIfAborted();
+                if (input.target) return await runTargetProjectCheck(input, input.target, declaration, cwd);
+                const output = createOutputDecoder(input, cwd);
                 managed = await acquireExec({ ...input,
                     definition: { ...input.definition, executable: declaration.executable, args: declaration.args } });
                 handle = await managed.service.spawn({ executable: declaration.executable,
-                    args: declaration.args, cwd: input.rootPath, stdin: new Uint8Array() });
+                    args: declaration.args, cwd, stdin: new Uint8Array() });
                 subscription = handle.onOutput(output.output);
                 processes.set(handle, input);
                 invalidateProcessLaunchDiscovery();
@@ -144,10 +193,7 @@ export function createLanguageServerProjectChecker(options: Readonly<{
                 if (managed.signal.aborted || result.termination.requestedBy.kind === 'abort') return { status: 'cancelled' };
                 if (result.termination.requestedBy.kind !== 'none' || result.termination.observed.kind !== 'exit')
                     return { status: 'failed', reason: 'request_failed' };
-                const decoded = output.finish();
-                if (decoded.invalid || result.termination.observed.exitCode !== 0 && decoded.diagnostics.length === 0)
-                    return { status: 'failed', reason: 'invalid_response' };
-                return { status: 'completed', diagnostics: decoded.diagnostics };
+                return finishCheck(output, result.termination.observed.exitCode);
             } catch (error) {
                 if (input.signal.aborted || managed?.signal.aborted) return { status: 'cancelled' };
                 return { status: 'failed', reason: isPluginError(error) && error.code === 'server_missing' ? 'server_missing' : 'start_failed' };

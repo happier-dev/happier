@@ -82,6 +82,7 @@ export type CurrentUiContextVoiceDictationCommand = Readonly<{
     kind: 'voiceDictation';
     operation: VoiceDictationOperation;
     account: ServerAccountScopeLifetime;
+    readFieldLabel?(): string | undefined;
     invoke(input: Readonly<{ signal: AbortSignal; context: ActionExecutorContext }>): Promise<VoiceDictationActionResult>;
 }>;
 
@@ -159,7 +160,7 @@ export type CurrentUiContextMountedEnrichment = Readonly<{
         command: CurrentUiContextMountedCommand;
         actionInputKeys?: readonly string[];
         /** Foreground overlay membership is supplied by the Modal presentation owner, never serialized. */
-        foreground?: Readonly<{ modalId: string | null }>;
+        foreground?: Readonly<{ modalId: string | null; recordScope?: ServerAccountScope }>;
         /** Supplied by the Details workspace boundary, never serialized. */
         workspaceHosted?: true;
     }>[];

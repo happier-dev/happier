@@ -21,11 +21,13 @@ import {
 import { VendorPluginMentionV1Schema } from '../../runtime/input/vendorPluginMentionV1.js';
 import { SkillMentionV1Schema } from '../../runtime/input/skillMentionV1.js';
 import { ExecutionRunInputTurnV1Schema, ExecutionRunRefusedToolSchema } from '../../execution/runs/responseSchemas.js';
+import { SIDE_QUESTION_TRANSCRIPT_META_KEY, SideQuestionTranscriptRefV1Schema } from '../../execution/runs/runPrimitives.js';
 import { SessionFollowRuleSourceEvidenceV1Schema } from '../follow/sessionFollowRuleOccurrenceV1.js';
 import { SessionForkVisualOriginV1Schema } from '../board/forkVisualCopies.js';
 import { SESSION_REACTION_WAKE_META_KEY_V1, SessionReactionWakeMetaV1Schema } from './sessionReactionWakeV1.js';
 import { SessionRuntimeIssueSourceV1Schema, SessionRuntimeIssueV1Schema } from '../control/runtimeIssueV1.js';
 import { SESSION_MESSAGE_MODEL_SELECTION_V1_META_KEY } from '../../providers/selection/v1.js';
+import { HOME_PICTURE_UPLOAD_IDS_META_KEY, HomePictureUploadIdsV1Schema } from './homePictureUploadIdsV1.js';
 import {
   SESSION_INPUT_AUTHORITY_META_KEY,
   SESSION_INPUT_REQUEST_META_KEY,
@@ -140,6 +142,7 @@ export function createSessionMessageMetaSchema(zod: typeof z) {
     lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(HappierMetaEnvelopeSchema).check(z.refine((value) => value.kind !== SESSION_MEDIA_MESSAGE_META_KIND_V1))),
   ]);
   return zod.looseObject({
+      [HOME_PICTURE_UPLOAD_IDS_META_KEY]: zod.catch(zod.optional(HomePictureUploadIdsV1Schema), undefined),
       // Source-owned facts, sealed with this original record; never delivery or Account-rule authority.
       happierFollowRuleEvidenceV1: zod.optional(SessionFollowRuleSourceEvidenceV1Schema),
       happierHostOnboardingV1: zod.catch(zod.optional(SessionHostOnboardingPresentationV1Schema), undefined),
@@ -169,6 +172,7 @@ export function createSessionMessageMetaSchema(zod: typeof z) {
       // The sender's own name for commits in somebody else's Session, sealed to the computer that runs it.
       sealedGitIdentityV1: z.catch(z.optional(z.string()), undefined),
       [SESSION_REACTION_WAKE_META_KEY_V1]: zod.catch(zod.optional(SessionReactionWakeMetaV1Schema), undefined),
+      [SIDE_QUESTION_TRANSCRIPT_META_KEY]: zod.catch(zod.optional(SideQuestionTranscriptRefV1Schema), undefined),
       forkVisualOriginV1: z.catch(z.optional(SessionForkVisualOriginV1Schema), undefined),
       [SESSION_MESSAGE_PROVENANCE_META_KEY]: z.optional(SessionMessageProvenanceSchema),
       [SESSION_INPUT_REQUEST_META_KEY]: z.optional(SessionInputRequestSchema),
@@ -187,6 +191,8 @@ export function createSessionMessageMetaSchema(zod: typeof z) {
       [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: z.catch(z.optional(HappierStructuredInputV1Schema), undefined),
       [HAPPIER_VENDOR_PLUGIN_MENTIONS_METADATA_KEY]: zod.catch(zod.optional(zod.array(VendorPluginMentionV1Schema)), undefined),
       [HAPPIER_SKILL_MENTIONS_METADATA_KEY]: zod.catch(zod.optional(zod.array(SkillMentionV1Schema)), undefined),
+      // Descriptive evidence is parsed by the Forge evidence reader.
+      forgeEvidence: zod.optional(zod.unknown()),
       happierBrowserContext: z.catch(z.optional(BrowserContextMessageMetaV1Schema), undefined),
       happierExecutionRunInputTurnV1: z.catch(z.optional(ExecutionRunInputTurnV1Schema), undefined),
       // A saved SCM result's publication or refusal beside its `scm_diff_summary.v1` envelope; the receipt reader validates it.

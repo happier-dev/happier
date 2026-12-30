@@ -120,6 +120,15 @@ afterEach(async () => {
 });
 
 describe('useMcpServerSignIn', () => {
+  it('keeps the HTTPS address refusal from the real sign-in mapper', async () => {
+    const code = 'mcp_oauth_resource_requires_https';
+    boundary.execute.mockResolvedValueOnce({ ok: false, errorCode: code, error: code });
+    const insecure = { ...server, remote: { ...server.remote!, url: 'http://example.test/mcp' } };
+    const hook = await renderHook(() => useMcpServerSignIn(insecure, online));
+    await act(async () => { await hook.getCurrent().start(); });
+    expect(hook.getCurrent().view).toEqual({ state: 'https_address_required' });
+  });
+
   it('uses the incumbent sign-in action for a challenged remote without an OAuth marker', async () => {
     boundary.execute.mockResolvedValueOnce({ ok: true, result: started });
     const unmarked = { ...server, remote: { ...server.remote!, auth: undefined } };
@@ -448,6 +457,23 @@ describe('useMcpServerSignIn', () => {
     expect(hook.getCurrent().view).toMatchObject({ state: 'signing', authorizationUrl: replacement.authorizationUrl });
     expect(boundary.open).toHaveBeenCalledTimes(1);
     expect(boundary.open).toHaveBeenCalledWith(replacement.authorizationUrl);
+  });
+
+  it('offers another try when starting fails before an answer, and only for the attempt on screen', async () => {
+    const response = createDeferred<unknown>();
+    boundary.execute.mockReturnValueOnce(response.promise);
+    const hook = await renderHook(() => useMcpServerSignIn(server, online));
+    let first: Promise<void>;
+    await act(async () => { first = hook.getCurrent().start(); });
+    boundary.execute.mockRejectedValueOnce(Object.assign(new Error('offline'), { code: 'account_settings_unavailable' }));
+    await act(async () => { await hook.getCurrent().start().catch(() => {}); });
+    expect(hook.getCurrent().busy).toBe(false);
+    expect(hook.getCurrent().view).toEqual({ state: 'did_not_finish', diagnosticCode: 'account_settings_unavailable' });
+
+    boundary.execute.mockResolvedValueOnce({ ok: true, result: started });
+    await act(async () => { await hook.getCurrent().start(); });
+    await act(async () => { response.reject(new Error('late')); await first!.catch(() => {}); });
+    expect(hook.getCurrent().view).toMatchObject({ state: 'signing', authorizationUrl: started.authorizationUrl });
   });
 
   it('cancel addresses the existing attempt and returns to Not connected', async () => {

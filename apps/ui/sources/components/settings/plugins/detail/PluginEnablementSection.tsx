@@ -4,7 +4,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Switch } from '@/components/ui/forms/Switch';
 import { OrganizationPolicyManagedLine } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
 import { t } from '@/text';
-import type { InstalledPluginEntry } from '../model/pluginMarketplaceModel';
+import { projectInstalledPluginPresentation, resolveInstalledPluginEnablementToggle, type InstalledPluginEntry } from '../model/pluginMarketplaceModel';
 import { PluginProjectScopeItem } from './PluginProjectScopeItem';
 
 type EnablementScope = 'account' | 'machine';
@@ -35,6 +35,7 @@ export function PluginEnablementSection(props: Readonly<{
     onChange: (action: 'enable' | 'disable', scope: EnablementScope) => void;
 }>) {
     const { installed } = props;
+    const requiredOn = installed.organizationPolicy?.rule === 'required' && resolveInstalledPluginEnablementToggle(installed).value;
     // The lifecycle owner says whether a change is in flight; the section only remembers which row asked.
     const [pressed, setPressed] = React.useState<EnablementScope | null>(null);
     React.useEffect(() => {
@@ -47,8 +48,14 @@ export function PluginEnablementSection(props: Readonly<{
                     <Item
                         key={scope}
                         title={t('settingsPlugins.enablement.machine')}
-                        subtitle={<OrganizationPolicyManagedLine lock={installed.organizationPolicy} />}
-                        detail={t(installed.organizationPolicy.rule === 'required' ? 'common.on' : 'common.off')}
+                        subtitle={<>
+                            {/* Required but off: the list shortens the reason, this row says all of it. */}
+                            {installed.organizationPolicy.rule === 'required' && !requiredOn
+                                ? projectInstalledPluginPresentation(installed).attentionLabel : null}
+                            <OrganizationPolicyManagedLine lock={installed.organizationPolicy} />
+                        </>}
+                        subtitleLines={0}
+                        detail={t(requiredOn ? 'common.on' : 'common.off')}
                         showChevron={false}
                     />
                 );

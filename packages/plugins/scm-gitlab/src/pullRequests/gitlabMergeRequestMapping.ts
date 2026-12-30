@@ -14,23 +14,13 @@ function readProjectId(raw: Record<string, unknown>, snakeKey: string, camelKey:
   return readPositiveInt(raw[snakeKey]) ?? readPositiveInt(raw[camelKey]);
 }
 
-function readHeadRepositoryNameWithOwner(provider: ScmHostingProviderRef, raw: Record<string, unknown>): string | null {
-  const sourceProjectId = readProjectId(raw, 'source_project_id', 'sourceProjectId');
-  const targetProjectId = readProjectId(raw, 'target_project_id', 'targetProjectId');
-  const providerNameWithOwner = provider.nameWithOwner?.trim() || null;
-  if (providerNameWithOwner && sourceProjectId !== null && sourceProjectId === targetProjectId) {
-    return providerNameWithOwner;
-  }
-  return null;
+export function readGitlabMergeRequestDraft(raw: Readonly<Record<string, unknown>>): boolean {
+  return typeof raw.draft === 'boolean' ? raw.draft : raw.work_in_progress === true;
 }
 
-function sameNameWithOwner(left: string, right: string): boolean {
-  return left.trim().toLowerCase() === right.trim().toLowerCase();
-}
-
-function mapGitlabMergeRequestState(value: unknown): ScmPullRequestState {
-  const state = readString(value)?.toLowerCase();
-  if (state === 'opened' || state === 'open') return 'open';
+function mapGitlabMergeRequestState(raw: Readonly<Record<string, unknown>>): ScmPullRequestState {
+  const state = readString(raw.state)?.toLowerCase();
+  if (state === 'opened' || state === 'open') return readGitlabMergeRequestDraft(raw) ? 'draft' : 'open';
   if (state === 'closed') return 'closed';
   if (state === 'merged') return 'merged';
   return 'unknown';
@@ -54,12 +44,16 @@ export function mapGitlabMergeRequest(
     ? String(raw.id)
     : undefined;
   const description = options?.includeDescription ? readString(raw.description) : null;
-  const headRepositoryNameWithOwner = readHeadRepositoryNameWithOwner(provider, raw);
-  const providerNameWithOwner = provider.nameWithOwner?.trim() || null;
+  const sourceProjectId = readProjectId(raw, 'source_project_id', 'sourceProjectId');
+  const targetProjectId = readProjectId(raw, 'target_project_id', 'targetProjectId');
+  const isCrossRepository = sourceProjectId === null || targetProjectId === null
+    ? undefined
+    : sourceProjectId !== targetProjectId;
+  const headRepositoryNameWithOwner = isCrossRepository === false ? provider.nameWithOwner?.trim() : undefined;
   const diffRefs = isRecord(raw.diff_refs) ? raw.diff_refs : null;
   const baseSha = diffRefs ? readString(diffRefs.base_sha) : null;
   const headSha = diffRefs ? readString(diffRefs.head_sha) : null;
-  const state = mapGitlabMergeRequestState(raw.state);
+  const state = mapGitlabMergeRequestState(raw);
   const mergeCommitSha = state === 'merged'
     ? readString(raw.merge_commit_sha) ?? readString(raw.squash_commit_sha)
     : null;
@@ -76,9 +70,7 @@ export function mapGitlabMergeRequest(
     baseBranch,
     headBranch,
     ...(headRepositoryNameWithOwner ? { headRepositoryNameWithOwner } : {}),
-    ...(headRepositoryNameWithOwner && providerNameWithOwner
-      ? { isCrossRepository: !sameNameWithOwner(headRepositoryNameWithOwner, providerNameWithOwner) }
-      : {}),
+    ...(isCrossRepository === undefined ? {} : { isCrossRepository }),
     state,
     ...(baseSha !== null ? { baseSha } : {}),
     ...(headSha !== null ? { headSha } : {}),

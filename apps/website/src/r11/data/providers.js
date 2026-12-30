@@ -1,27 +1,27 @@
 // Round 11 · Model Providers & Routing v1. Copy: the locked Neon Copy Sheet r11/copy/providers.md, verbatim.
 // Accuracy: r11/briefs/providers-complete-inventory.md. Zero Gemini CLI (always Antigravity), zero Without/With strips,
 // zero span:6 screenshot grids, zero leeroy PII, zero token resale claims.
-import { theme } from '../engines/runtime.ts';
-import { paintMarks } from '../engines/marks-r11.js';
 import { PROVIDER_WALL_GROUPS, PROVIDER_COUNT, SUBSCRIPTION_COUNT } from '../engines/model-providers.js';
-import { head as auiHead, you as auiYou, say as auiSay, composer as auiComposer, row as auiRow, group as auiGroup, toggle as auiToggle, btn as auiBtn } from '../engines/aui.js';
+import { row as auiRow, group as auiGroup, toggle as auiToggle, btn as auiBtn } from '../engines/aui.js';
+import { facts } from '../scenes/markup.js';
+import * as bill from '../scenes/providers/bill.js';
+import * as hide from '../scenes/providers/hide.js';
+import * as jukebox from '../scenes/providers/jukebox.js';
+import * as picker from '../scenes/providers/picker.js';
+import * as pumps from '../scenes/providers/pumps.js';
+import * as straws from '../scenes/providers/straws.js';
 
 // Verified 2x lab assets already in r11/assets/lab/
 const PROV_HOME = { lab: 'providers/crProv-home', size: [2880, 2600] };
 // Focused crops of the same captures: the list and pane the text talks about, not the whole settings window.
 const PROV_HOME_FOCUS = { ...PROV_HOME, crop: [593, 0, 2287, 1400] };
-const PROV_LOCAL = { ...PROV_HOME, crop: [1300, 230, 1480, 980] };
 const PROV_ADD = { ...PROV_HOME, crop: [1300, 1530, 1480, 830] };
-const CONNECT_PROV = { lab: 'providers/crConnect-provider', size: [2880, 1880], crop: [1300, 280, 1400, 980] };
-const MG_GW = { lab: 'providers/mgGw-fold', size: [2880, 2200], crop: [1340, 50, 1380, 1050] };
-const SECRET_DETAIL = { lab: 'secrets/secret-detail', size: [2880, 3000] };
+const CONNECT_PROV = { lab: 'providers/crConnect-provider-ok', size: [2880, 1880], crop: [1300, 280, 1400, 980] };
+const MG_GW = { lab: 'providers/gateway', size: [2880, 2200], crop: [1340, 50, 1380, 1050] };
+const SECRET_DETAIL = { lab: 'secrets/secret-detail-ok', size: [2880, 3000] };
 
 // Round 11's own 2x WebP exports in r11/media/providers/
-const ACCOUNT_VIEW = { r11: 'providers/s2svc-account', size: [2880, 1880] };
-const PICKER_VIEW = { r11: 'providers/rpicker-MP1', size: [1440, 940], crop: [455, 24, 784, 900] };
-const TEAMS_PROV = { r11: 'providers/crProv-teams', size: [2880, 2600] };
-
-const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+const ACCOUNT_VIEW = { r11: 'providers/account', size: [2880, 1880] };
 
 /* Vercel account after Sign in with Vercel (.project/plans/2026-11-18-vercel-signin F1/F2/F5/F6): one account, the
    granted team, an optional project for Sandboxes, Reconnect, and the Gateway balance. Sample team and figures. */
@@ -72,184 +72,17 @@ const POOL_SHEET = `<div class="aui pv-sheet"><div class="aui-body">
     ],
   })}
 </div></div>`;
-const dotMark = (id, size) => `<canvas data-mark="${id}" data-size="${size}" aria-hidden="true"></canvas>`;
-
-/* ── 3. Interactive Bespoke Block (#runs-through — Runs Through, Effort & Child Inheritance) ─────────────────────────── */
-const ROUTE_SCENARIOS = [
-  {
-    id: 'pool',
-    label: 'ChatGPT pool',
-    mark: 'codex',
-    agentMark: 'codex',
-    agent: 'Codex',
-    model: 'gpt-6',
-    session: 'Pairing retry loop',
-    project: 'happier · main',
-    ask: 'Tighten the pairing retry loop and add a test for the timeout path.',
-    reply: 'Reading the pairing client and its tests first, then I will add the timeout case.',
-    routeShort: 'ChatGPT · Work pool',
-    machine: 'MacBook Pro',
-    chip: 'Codex · gpt-6 · Reasoning High · Runs through ChatGPT Work pool · 5h 62% left',
-    details: 'Subagents, plans and reviews started from this session use the same pool. When an account runs low, the next turn moves to another account in the pool without restarting.',
-    routeSource: 'ChatGPT Work pool',
-    routeMeter: '5h 62% left · Expiring first',
-    effort: 'Reasoning High',
-    inheritance: 'Subagents, plans and reviews use the same pool',
-    fallback: 'Moves to another pool account, or waits for the reset',
-    statusTone: 'live',
-  },
-  {
-    id: 'vercel',
-    label: 'Vercel AI Gateway',
-    mark: 'vercel',
-    agentMark: 'claude',
-    agent: 'Claude Code',
-    model: 'Sonnet 5.5',
-    session: 'Plans table copy',
-    project: 'website',
-    ask: 'Rewrite the plans table so the yearly price reads first.',
-    reply: 'Drafting two versions of the table. The first leads with the yearly price per month.',
-    routeShort: 'Vercel AI Gateway · Acme Team',
-    machine: 'MacBook Pro',
-    chip: 'Claude Code · Runs through Vercel AI Gateway (Acme Team) · $41.80 credits',
-    details: 'Use one Vercel sign-in for compatible agents. Attached Happier Sessions can inherit the Acme route unless you choose another. Built-in workers follow their agent’s rules.',
-    routeSource: 'Vercel AI Gateway (Acme Team)',
-    routeMeter: '$41.80 credits left',
-    effort: 'Reasoning Standard',
-    inheritance: 'Compatible attached Sessions inherit this route',
-    fallback: 'Stops and tells you why if the gateway is down',
-    statusTone: 'live',
-  },
-  {
-    id: 'ollama',
-    label: 'Ollama on mac-studio',
-    mark: 'opencode',
-    agentMark: 'opencode',
-    agent: 'OpenCode',
-    model: 'qwen2.5-coder',
-    session: 'Offline docs search',
-    project: 'docs',
-    ask: 'Index the docs folder and answer from it. No network.',
-    reply: 'Indexed 214 pages on mac-studio. Ask away.',
-    routeShort: 'Ollama · mac-studio',
-    machine: 'mac-studio',
-    chip: 'OpenCode · qwen2.5-coder · Runs through Ollama on mac-studio · $0',
-    details: 'Found automatically on mac-studio, with tool calling and thinking detected. The local server is confirmed once for that machine, and if mac-studio sleeps the session stops and says so instead of switching to a paid API.',
-    routeSource: 'Local Ollama on mac-studio',
-    routeMeter: '$0 · confirmed for this machine',
-    effort: 'Thinking and tool calling detected',
-    inheritance: 'Stays on mac-studio, never another machine',
-    fallback: 'Stops and tells you why if mac-studio sleeps',
-    statusTone: 'local',
-  },
-];
-
-const runsThroughHTML = () => {
-  const tabs = ROUTE_SCENARIOS.map((sc, i) => `
-    <li role="presentation">
-      <button type="button" class="rt-tab" role="tab" id="rt-tab-${sc.id}" aria-controls="rt-panel-${sc.id}" aria-selected="${i === 0}" tabindex="${i === 0 ? 0 : -1}" data-rt-tab="${i}">
-        ${dotMark(sc.mark, 18)}
-        <span>${esc(sc.label)}</span>
-      </button>
-    </li>`).join('');
-
-  const panels = ROUTE_SCENARIOS.map((sc, i) => `
-    <div class="rt-panel" role="tabpanel" id="rt-panel-${sc.id}" aria-labelledby="rt-tab-${sc.id}" data-rt-panel="${i}"${i === 0 ? ' data-on' : ' hidden'}>
-      <div class="rt-win aui">
-        ${auiHead({ mark: `m:${sc.agentMark}`, title: sc.session, sub: sc.project, pill: { tone: 'work', text: 'Working' } })}
-        <div class="aui-feed"><div class="aui-feed__in">${auiYou(esc(sc.ask))}${auiSay(esc(sc.reply))}</div></div>
-        ${auiComposer({
-          placeholder: 'Message this session…',
-          chips: [
-            { g: `m:${sc.agentMark}`, label: esc(`${sc.agent} · ${sc.model}`), attrs: 'data-hot' },
-            { g: 'steer', label: esc(`Runs through ${sc.routeShort}`) },
-            { g: 'monitor', label: esc(sc.machine) },
-          ],
-        })}
-      </div>
-      <div class="rt-facts">
-      <p class="rt-details">${esc(sc.details)}</p>
-
-      <dl class="rt-grid">
-        <div class="rt-cell">
-          <dt>Active source</dt>
-          <dd><b>${esc(sc.routeSource)}</b><span>${esc(sc.routeMeter)}</span></dd>
-        </div>
-        <div class="rt-cell">
-          <dt>Reasoning effort</dt>
-          <dd><b>${esc(sc.effort)}</b><span>Applied to current turn</span></dd>
-        </div>
-        <div class="rt-cell">
-          <dt>Subagents</dt>
-          <dd><b>Same source</b><span>${esc(sc.inheritance)}</span></dd>
-        </div>
-        <div class="rt-cell rt-cell--guard">
-          <dt>If it fails</dt>
-          <dd><b>Never bills your own login</b><span>${esc(sc.fallback)}</span></dd>
-        </div>
-      </dl>
-      </div>
-    </div>`).join('');
-
-  return `<div class="rt-stage" data-rt>
-    <ol class="rt-rail" role="tablist" aria-label="Session routing scenarios">${tabs}</ol>
-    <div class="rt-body">${panels}</div>
-  </div>`;
-};
-
-function mountRunsThrough(sec) {
-  paintMarks(sec, theme());
-  const tabs = [...sec.querySelectorAll('[data-rt-tab]')];
-  const panels = [...sec.querySelectorAll('[data-rt-panel]')];
-  let cur = 0;
-
-  const select = (idx, focus = false) => {
-    cur = (idx + tabs.length) % tabs.length;
-    tabs.forEach((t, i) => {
-      t.setAttribute('aria-selected', String(i === cur));
-      t.tabIndex = i === cur ? 0 : -1;
-    });
-    panels.forEach((p, i) => {
-      const on = i === cur;
-      p.toggleAttribute('data-on', on);
-      p.hidden = !on;
-    });
-    if (focus) tabs[cur].focus({ preventScroll: true });
-  };
-
-  tabs.forEach((t, i) => {
-    t.addEventListener('click', () => select(i));
-    t.addEventListener('keydown', (e) => {
-      const next = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
-      if (next !== undefined) {
-        e.preventDefault();
-        select(next, true);
-      }
-    });
-  });
-}
-
 export default {
   docs: 'https://docs.happier.dev/models/providers',
+  look: 'scenes',
+  styles: ['scenes', 'shared-access'],
 
   hero: {
     layout: 'center',
-    title: 'Choose a model and where it runs, in the agent you already use.',
-    lede: 'Connect your model gateway, local models or ChatGPT and Claude plans for compatible agents. Pool accounts to keep work moving and share access with your team without handing out keys.',
-    desk: {
-      ...PROV_HOME_FOCUS,
-      alt: 'Providers overview in Happier 0.3 showing OpenRouter, DeepSeek, custom gateway, and local Ollama.',
-    },
-    // Phones get the real phone Providers page: the desktop overview shrinks its rows below reading size at 390px.
-    narrow: {
-      real: 'providers.hero-phone',
-      size: [1179, 2556],
-      density: 3,
-      crop: [0, 430, 1179, 1330],
-      alt: 'Providers on a phone: Add provider, with Ollama, OpenRouter and Vercel AI Gateway ready to add.',
-    },
-    cap: 'Providers: the model sources you connected and the ones you can add.',
-    disc: '0.5,0.12,1.15',
+    title: 'All your models.<br>Ready for every agent.',
+    lede: 'Your plans, API keys, gateways and local models, set up once. Choose a model and where it runs, in the agent you already use.',
+    scene: pumps.html,
+    mount: pumps.mount,
   },
 
   sections: [
@@ -261,110 +94,89 @@ export default {
     },
 
     {
-      type: 'gets',
-      id: 'gets',
-      eyebrow: 'One model layer',
-      title: 'Stop pasting API keys into six different agent configs',
-      items: [
-        {
-          icon: 'cube',
-          href: '#gateways',
-          title: `${PROVIDER_COUNT} providers built in, plus your own`,
-          text: 'Set up OpenRouter, Vercel or Cloudflare AI Gateway, DeepSeek, MiniMax, Z.AI or any OpenAI- or Anthropic-compatible endpoint once.',
-        },
-        {
-          icon: 'target',
-          href: '#runs-through',
-          title: 'One model picker that shows who pays',
-          text: 'Agent and provider models side by side, each labelled with where it runs through. Switch source mid-session and pin favorites to <kbd>⌘1–9</kbd>.',
-        },
-        {
-          icon: 'workflow',
-          href: '#managed-gateway',
-          title: 'Your ChatGPT or Claude plan, in other agents',
-          text: 'Lend ChatGPT, Claude, Muse, Antigravity, Kimi Code, xAI or Gemini accounts to OpenCode, Pi and other agents through one gateway.',
-        },
-        {
-          icon: 'machines',
-          href: '#local-models',
-          title: 'Local models, found for you',
-          text: 'Ollama and LM Studio on any of your machines show up on their own. Check and load LM Studio models from your phone. The Models view lets you unload a specific instance.',
-        },
-        {
-          icon: 'gauge',
-          href: '#account-pools',
-          title: 'Work keeps going before a limit hits',
-          text: 'Pool accounts from one vendor. Codex and Claude sessions can move to a fresh account mid-turn. Sessions set to wait can continue when a known limit resets.',
-        },
-        {
-          icon: 'team',
-          href: '#provider-tabs',
-          title: 'Share access, keep the keys',
-          text: 'Share accounts or providers with your team under spend limits, or let your other tools use them with one scoped key.',
-        },
-      ],
+      type: 'custom',
+      id: 'runs-through',
+      title: 'Who pays?<br>It’s on the bill.',
+      lede: 'Every session says which account pays. Switch in the middle of it, and the next round goes to somebody else.',
+      html: `${bill.html}${facts([
+        ['Your own login stays shut', 'If a source fails, the session stops and says why. It never quietly falls back to billing your own login.'],
+        ['The next one takes over', 'When an account in a pool runs low, the next turn moves to another account without restarting.'],
+        ['One Vercel sign-in', 'Use it for compatible agents. Attached Happier Sessions can inherit the Acme route unless you choose another; built-in workers follow their agent’s rules.'],
+        ['Local stays local', 'A local server is found automatically and confirmed once for that machine. If mac-studio sleeps, the session stops instead of switching to a paid API.'],
+      ])}`,
+      mount: bill.mount,
+      bleed: true,
     },
 
     {
       type: 'custom',
-      id: 'runs-through',
-      eyebrow: 'Know who pays',
-      title: 'See which account pays, and switch mid-session',
-      lede: 'Three sessions, three sources. Each one shows where the model runs through, how hard it thinks and what its subagents use, and none of them quietly falls back to billing your own login.',
-      html: runsThroughHTML(),
-      mount: mountRunsThrough,
+      id: 'one-for-all',
+      title: 'One account pays.<br>Everybody&nbsp;picks.',
+      lede: 'Put the whole team on one Vercel AI Gateway or OpenRouter key, or on a plan. They choose the model, you see who chose what, and the key stays with&nbsp;you.',
+      html: `${jukebox.html}${facts([
+        ['No key to pass around', 'The computer that holds the key sends the requests. Your teammates find its models in their own picker, with your name beside them.'],
+        ['You say what is on it', 'Allow every model or a few, up to the effort you want. Give one group the big ones and everybody the fast ones.'],
+        ['A limit for each of them', 'Requests, tokens or cost, by day, week or month. At the limit their next request waits, and yours don’t.'],
+        ['A plan works, too', 'If its provider allows sharing it. Some sign-ins only work for the person they belong to, and the app says so. <a href="/features/shared-access">Everything about shared access</a>'],
+      ])}`,
+      mount: jukebox.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'picker',
+      title: 'Your favorites,<br>one key away.',
+      lede: 'Agent models and provider models stand in one picker, each with its source. Save a model, a source and an effort together, and one key brings them back.',
+      html: `${picker.html}${facts([
+        ['Big catalogs stay folded', 'You see your favorites and your agent’s own models first. Open a source only when you want all of it.'],
+        ['Also by name', 'Press <kbd>⌘1–9</kbd> in the picker, or type a model in the command palette.'],
+        ['Mid-session, too', 'What you pick applies from your next message, and the chip under it says where that runs through.'],
+      ])}`,
+      mount: picker.mount,
+    },
+
+    {
+      type: 'custom',
+      id: 'managed-gateway',
+      title: 'One plan.<br>A straw for every agent.',
+      lede: 'Bring your ChatGPT or Claude account to a compatible agent. A subscription gateway lets OpenCode, Pi and others drink from the plan you already pay for.',
+      html: `${straws.html}${facts([
+        ['It speaks their language', 'The gateway speaks each agent’s API for it. Pick the agent, and Happier matches it to an API it speaks and the models that work through it.'],
+        ['One account or a whole pool', 'Add ChatGPT, Claude, Muse, Antigravity, Kimi Code, xAI or Gemini accounts, and test whether each works with your agent.'],
+        ['The glass stays yours', 'Guest sessions get short-lived access, never your sign-in tokens.'],
+        ['Nothing to keep running', 'It starts only when a session needs it, on that session’s machine or on one machine you choose.'],
+      ])}`,
+      mount: straws.mount,
+      bleed: true,
     },
 
     {
       type: 'spotlights',
       id: 'spotlights',
-      eyebrow: 'Gateways and local models',
-      title: 'Your subscriptions and your local models, in every agent',
+      label: 'Gateways and account pools in the app',
       items: [
         {
-          id: 'managed-gateway',
-          flip: false,
-          eyebrow: 'Subscription gateway',
-          title: 'Bring your ChatGPT or Claude account to a compatible agent',
-          text: 'Add ChatGPT, Claude, Muse, Antigravity, Kimi Code, xAI or Gemini accounts, or whole pools, to a gateway, and OpenCode, Pi and other agents can use them. The gateway speaks each agent’s API for it and starts only when a session needs it, on that session’s machine or on one machine you choose.',
-          points: [
-            'Pick the agent, and Happier matches it to an API it speaks and the models that work through it',
-            'Link an account or a whole pool and test whether it works with your agent',
-            'Guest sessions get short-lived access, never your sign-in tokens',
-            'Nothing to keep running in the background',
-          ],
+          id: 'gateway-in-the-app',
+          flip: true,
+          title: 'Which agent uses which account',
+          text: 'One screen shows the accounts that answer and the agents that use them. Link an account or a whole pool, press Test, and switch it on.',
           pic: {
             ...MG_GW,
             alt: 'Main gateway in Credentials: Claude and ChatGPT accounts answer requests, OpenCode and Pi use it.',
           },
         },
         {
-          id: 'local-models',
-          flip: true,
-          eyebrow: 'Local models',
-          title: 'Ollama and LM Studio show up on their own. Load models from your phone.',
-          text: 'Happier finds Ollama and LM Studio running on any of your machines, leaves out embedding-only models, and tells you which models can call tools or think. With LM Studio you can load models and unload individual instances from your phone.',
-          points: [
-            'Start Ollama on a remote dev box from the app',
-            'A local server is confirmed once per machine, and never reached from another',
-            'Cloud metadata addresses are always blocked',
-          ],
-          pic: {
-            ...PROV_LOCAL,
-            alt: 'Your providers: Ollama on mac-studio with 6 models, beside OpenRouter, DeepSeek and a custom gateway.',
-          },
-        },
-        {
           id: 'account-pools',
           flip: false,
-          eyebrow: 'Account pools',
-          title: 'Switch accounts before the limit, pick up again when it resets',
-          text: 'Put accounts from one vendor in a pool and choose which goes next: the one whose window resets soonest, the one with most left, a fixed order, or your pick. A new pool starts with automatic switching at 15% quota left. You can change that threshold. If every account is out, sessions set to wait can continue when a known limit resets. <a class="ed-inline-link" href="/features/usage-limits">How usage limits work →</a> <a class="ed-inline-link" href="https://docs.happier.dev/accounts/connected-services#multi-provider-pools-in-03-development">Multi-provider pools</a> can move a session to a mapped model when a provider runs out of quota.',
+          title: 'Switch before the limit, pick up when it resets',
+          text: 'Put accounts from one vendor in a pool and choose which goes next: <a class="ed-inline-link" href="/features/usage-limits#soonest-first">the one whose window resets soonest</a>, the one with most left, a fixed order, or your pick. A new pool switches by itself at 15% quota left, and you can change that. If every account is out, sessions set to wait can continue when a known limit resets. <a class="ed-inline-link" href="/features/usage-limits">How usage limits work →</a>',
           points: [
             'Codex and Claude switch mid-turn without restarting; Antigravity switches between turns',
             'Busy provider servers are retried for you, at the pace the provider asks',
             'Quota left shows in the composer and the model picker',
             'Include a Connected Account shared with you in a pool. Anyone you share the pool with needs their own access to the borrowed account.',
+            '<a class="ed-inline-link" href="https://docs.happier.dev/accounts/connected-services#multi-provider-pools-in-03-development">Multi-provider pools</a> can move a session to a mapped model when a provider runs out of quota',
           ],
           pic: { html: POOL_SHEET, ar: 0.9, w: 540, alt: 'Codex pool: three accounts in order with quota bars, the first active, and Switch before it runs out turned on.' },
         },
@@ -372,63 +184,73 @@ export default {
     },
 
     {
+      type: 'custom',
+      id: 'local-models',
+      title: 'Local models?<br>Found them all.',
+      lede: 'Ollama and LM Studio show up on their own, from any of your machines. No address to type, no config file.',
+      html: `${hide.html}${facts([
+        ['You see what each can do', 'Happier tells you which models can call tools or think, and leaves out embedding-only models.'],
+        ['Load them from your phone', 'Check and load LM Studio models from anywhere, and unload one specific instance in the Models view.'],
+        ['Confirmed once per machine', 'A local server is never reached from another machine, and cloud metadata addresses are always blocked.'],
+        ['Start Ollama from the app', 'Also on a remote dev box, without opening a terminal there.'],
+      ])}`,
+      mount: hide.mount,
+      bleed: true,
+    },
+
+    {
       type: 'tabs',
       id: 'provider-tabs',
-      eyebrow: 'Solo and team',
-      title: 'Built for solo power users and security-conscious teams',
+      title: 'For you alone,<br>or for your team',
       railLabel: 'Gateways, Connected Accounts, and Team Credentials',
       items: [
         {
           id: 'gateways',
           label: 'AI gateways',
           icon: 'cloud',
-          title: 'Vercel in one sign-in, Cloudflare private by default',
-          text: 'Sign in with Vercel, pick the team you granted and, if you like, a project. That one account then serves AI Gateway models, deployments and sandboxes, shows your credit balance, and asks you to reconnect only when Vercel needs new permissions. An API key still works too. On a direct OpenRouter connection, submit asynchronous batches, check their status, and read the results. Cloudflare AI Gateway connects with request logging and caching switched off until you turn them on. Browse Cloudflare account Chat models, set your preferred upstream providers or use Auto Router in OpenCode with model and provider filters. You can also route Kilo to OpenRouter using separate Saved Secrets.',
+          title: 'One sign-in for Vercel',
+          text: 'Sign in with Vercel, pick the team you granted and, if you like, a project. That one account then serves AI Gateway models, deployments and sandboxes, and shows your credit balance. It asks you to reconnect only when Vercel needs new permissions, and an API key still works too.',
+          points: [
+            '<b>Cloudflare, private by default</b>. AI Gateway connects with request logging and caching switched off until you turn them on. Browse Cloudflare account Chat models, set your preferred upstream providers or use Auto Router in OpenCode with model and provider filters.',
+            '<b>OpenRouter, in batches</b>. On a direct connection, submit asynchronous batches, check their status, and read the results.',
+            '<b>Kilo through OpenRouter</b>, with separate Saved Secrets.',
+          ],
           pic: { html: VERCEL_SHEET, ar: 1.05, w: 520, alt: 'Vercel account signed in for Acme Team: team and Sandboxes project, used for AI Gateway with $41.80 left, deployments and sandboxes, and a Reconnect button.' },
-        },
-        {
-          id: 'picker',
-          label: 'Model picker',
-          icon: 'target',
-          title: 'Every model in one picker, with effort and favorites',
-          text: 'Agent models and provider models sit together, each tagged with its source, and big catalogs stay folded until you open them. Save a model, source and effort combination to <kbd>⌘1–9</kbd> or the command palette.',
-          pic: {
-            ...PICKER_VIEW,
-            alt: 'Model picker over the composer: Claude models, Sonnet via OpenRouter, thinking effort set to High, and the Runs through chip below.',
-          },
         },
         {
           id: 'accounts',
           label: 'Agent sign-in',
           icon: 'agent',
-          title: 'Sign in the way each vendor allows, or bring the sign-in you have',
-          text: 'Sign in through the browser, a device code, a setup token or an API key, or import the sign-in your CLI already has. Claude, Codex, Antigravity and Muse keep each account’s sign-in separate, and can share session history and project instructions between accounts when you want.',
+          title: 'Bring the login you have',
+          text: 'Sign in the way each vendor allows: through the browser, a device code, a setup token or an API key, or import the sign-in your CLI already has. Claude, Codex, Antigravity and Muse keep each account’s sign-in separate, and can share session history and project instructions between accounts when you want.',
           pic: {
             ...ACCOUNT_VIEW,
-            alt: 'Connected Account details showing isolated auth, sign-in methods, and shared-state home options.',
+            crop: [1330, 236, 1360, 740],
+            alt: 'A connected ChatGPT account: its 5-hour and weekly limits, its plan, and the agents and the pool that use it.',
           },
         },
         {
           id: 'teams',
           label: 'Team sharing',
           icon: 'team',
-          title: 'Share team keys with spend limits, or use them from your own tools',
-          text: 'Share an account, pool, provider or saved secret with a team or group. With Through Happier, a provider credential stays on the machine making the request. Choose the models and effort levels allowed and set daily, weekly or monthly limits, or issue a scoped key so OpenAI- or Anthropic-compatible tools outside Happier can use it. <a class="ed-inline-link" href="/features/teams">Explore Teams &amp; Sharing →</a>',
+          title: 'Share the access, keep the key',
+          text: 'Share an account, pool, provider or saved secret with a team or group. With Through Happier, a provider credential stays on the machine making the request. Choose the models and effort levels allowed and set daily, weekly or monthly limits, or issue a scoped key so your own OpenAI- or Anthropic-compatible tools outside Happier can use it. <a class="ed-inline-link" href="/features/teams">Explore Teams &amp; Sharing →</a>',
           pic: {
-            ...TEAMS_PROV,
-            alt: 'Team shared provider credentials and broker spend limits in Happier 0.3.',
+            ...SECRET_DETAIL,
+            crop: [1330, 460, 1360, 810],
+            alt: 'What uses a shared secret, and who it is shared with: a Team of 6 people and one teammate.',
           },
         },
         {
           id: 'secrets',
           label: 'Keys and balances',
           icon: 'key',
-          title: 'Live balances, end-to-end encrypted keys',
+          title: 'Live balances, encrypted keys',
           text: 'Check OpenRouter, Vercel, DeepSeek and Moonshot balances, and see when your OpenCode Go allowances reset. Keys stay end-to-end encrypted in Happier or in 1Password, and are never written into your agents’ own config files. <a class="ed-inline-link" href="/features/secrets">Explore Credentials &amp; Secrets →</a>',
           pic: {
             ...SECRET_DETAIL,
-            crop: [600, 0, 2280, 1500],
-            alt: 'A saved secret linked from 1Password, with who can use it.',
+            crop: [1330, 60, 1360, 760],
+            alt: 'A saved, end-to-end encrypted token: its hidden value, and the deploy and the profile that use it.',
           },
         },
       ],
@@ -436,9 +258,22 @@ export default {
 
     {
       type: 'extras',
+      id: 'gets',
+      title: 'Set up once. No more keys in six config files.',
+      items: [
+        { icon: 'cube', href: '#provider-wall', title: `${PROVIDER_COUNT} providers built in, plus your own`, text: 'Set up OpenRouter, Vercel or Cloudflare AI Gateway, DeepSeek, MiniMax, Z.AI or any OpenAI- or Anthropic-compatible endpoint once.' },
+        { icon: 'target', href: '#runs-through', title: 'One model picker that shows who pays', text: 'Agent and provider models side by side, each labelled with where it runs through. Switch source mid-session and pin favorites to <kbd>⌘1–9</kbd>.' },
+        { icon: 'workflow', href: '#managed-gateway', title: 'Your ChatGPT or Claude plan, in other agents', text: 'Lend ChatGPT, Claude, Muse, Antigravity, Kimi Code, xAI or Gemini accounts to OpenCode, Pi and other agents through one gateway.' },
+        { icon: 'machines', href: '#local-models', title: 'Local models, found for you', text: 'Ollama and LM Studio on any of your machines show up on their own.' },
+        { icon: 'gauge', href: '#account-pools', title: 'Work keeps going before a limit hits', text: 'Pool accounts from one vendor. Codex and Claude sessions can move to a fresh account mid-turn. Sessions set to wait can continue when a known limit resets.' },
+        { icon: 'team', href: '#provider-tabs', title: 'Share access, keep the keys', text: 'Share accounts or providers with your team under spend limits, or let your other tools use them with one scoped key.' },
+      ],
+    },
+
+    {
+      type: 'extras',
       id: 'everything-else',
-      eyebrow: 'More routing details',
-      title: 'The small details, on desktop, phone, and CLI',
+      title: 'The small things, on desktop, phone and CLI',
       items: [
         {
           icon: 'phone',
@@ -448,7 +283,7 @@ export default {
         {
           icon: 'check',
           title: 'Know what works with what',
-          text: 'Every agent and provider pair is marked as working, experimental (asks you first) or not supported.',
+          text: 'Every agent and provider pair is marked as working, experimental or not supported, and a pair that can’t work isn’t offered.',
         },
         {
           icon: 'apps',
@@ -485,15 +320,14 @@ export default {
           title: 'Voice providers too',
           text: 'Connect OpenAI, OpenAI-compatible, ElevenLabs, Google, and xAI voice engines through the same secret model.',
         },
-        { icon: 'key', href: '/features/secrets#connected', title: 'Every account in one encrypted place', text: 'Keep every subscription and key together, and move to the next account when one runs out.' },
+        { icon: 'key', href: '/features/secrets#connected', title: 'Every account in one encrypted place', text: 'Keep every subscription and key together, and use each of them in every compatible agent.' },
       ],
     },
 
     {
       type: 'ledger',
       id: 'under-hood',
-      eyebrow: 'Under the hood',
-      title: 'The details security reviewers ask about',
+      title: 'What a security review asks',
       rows: [
         {
           title: 'How an agent reaches a model',
@@ -529,7 +363,7 @@ export default {
         },
         {
           title: 'Bedrock, Vertex AI and Azure',
-          claim: 'Not in the provider list yet. Reach them through presets or a custom endpoint.',
+          claim: 'Not in the built-in provider list. Reach them through presets or a custom endpoint.',
           body: 'Azure OpenAI and Gemini on Vertex AI come as presets, and Claude Code keeps its own Bedrock, Vertex and Foundry support. Fireworks, Groq, Together, Mistral, Perplexity, vLLM and llama.cpp connect as a custom provider or through a gateway.',
           specs: [
             ['Custom APIs', 'Any OpenAI- or Anthropic-compatible address, with your headers'],
@@ -563,8 +397,7 @@ export default {
     {
       type: 'faq',
       id: 'faq',
-      eyebrow: 'Questions',
-      title: 'Straight answers on billing, gateways, local models, and security',
+      title: 'Questions about billing, gateways, local models and security',
       items: [
         [
           'Does Happier resell tokens or add any markup?',
@@ -580,7 +413,7 @@ export default {
         ],
         [
           'Can Claude Code and Codex use the same OpenRouter connection?',
-          'Both agents can use compatible OpenRouter models with the same saved connection key. Pick your agent, then choose its OpenRouter model in the session picker.',
+          'Both agents can use compatible OpenRouter models with the same saved connection key. You can connect OpenRouter with a sign-in in your browser, without copying a key. Or paste one to use with a managed gateway. Pick your agent, then choose its OpenRouter model in the session picker.',
         ],
         [
           'What happens if a provider, local server, or team broker goes offline mid-session?',

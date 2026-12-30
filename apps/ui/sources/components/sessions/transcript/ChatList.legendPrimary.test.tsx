@@ -32,6 +32,8 @@ let sessionViewportState: Readonly<{
     source: 'default' | 'observed';
 }> | null = null;
 
+const readSavedViewport = vi.fn(() => sessionViewportState);
+
 const markdownRuntimeMockState = vi.hoisted(() => ({
     listeners: new Set<() => void>(),
     preload: vi.fn<() => Promise<void>>(() => Promise.resolve()),
@@ -57,7 +59,7 @@ vi.mock('@/components/sessions/chatListItems', () => ({
 
 vi.mock('@/sync/sync', async () => (
     (await import('@/dev/testkit/harness/chatListHarness')).createChatListHarnessSyncModuleMock({
-        getSessionViewport: () => sessionViewportState,
+        getSessionViewport: readSavedViewport,
     })
 ));
 
@@ -108,6 +110,7 @@ describe('ChatList Legend-primary host axis', () => {
     beforeEach(() => {
         resetChatListHarness({ platformOs: 'web' });
         sessionViewportState = null;
+        readSavedViewport.mockClear();
         chatListHarnessState.sessionMessagesState = {
             isLoaded: true,
             messages: [
@@ -303,6 +306,7 @@ describe('ChatList Legend-primary host axis', () => {
         await screen.settle();
 
         expect(requireCapturedLegendListProps().initialScrollAtEnd).toBe(true);
+        expect(readSavedViewport).not.toHaveBeenCalled();
 
         await screen.unmount();
     });

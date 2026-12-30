@@ -17,20 +17,24 @@ import { isRetryableSqliteWriteError } from "@/storage/sqliteRetryClassifier";
 import { readDatabaseErrorCode } from "@/storage/transactionErrors";
 import { warn } from "@/utils/logging/log";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
-import { scheduleTrackedSessionBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
 import {
     loadSessionTranscriptPublicationRecipientProjection,
     projectSessionTranscriptPublicationRealtimeProjection,
 } from "@/app/session/sessionTranscriptPublicationPolicy";
 import { expireSessionPublisherCandidates, retryHomePublisherRetirements } from "./sessionPublisherPresence";
 import { emitPendingActivationHint } from "@/app/session/pending/publishPendingMutation";
+import { recordSubmittedMachineOfflineNotice } from '@/app/activity/machineRestartNoticeOutages';
 import { submitMachineRemoteAlerts } from '@/app/activity/remoteAlerts/submitMachineRemoteAlerts';
 import { lockMachinePresenceInTx, markMachinePresenceInactive, type MachinePresenceRow } from './persistMachinePresence';
 import { inTx, type Tx } from '@/storage/inTx';
 import { resolveCurrentMachineRecipientAccountIdsInTx } from '@/app/machines/machineAccess';
 import type { MachineDaemonPresenceSource, ReadMachineDaemonPresence } from '@/app/machines/machineDaemonPresence';
 import type { PresenceDeadlineNotification } from './presenceDeadlineNotification';
+import { expireAutomaticMachineRestart, listAutomaticMachineRestartDeadlines,
+    type AutomaticRestartReceipt } from '@/app/machines/machineAutomaticRestart';
 import { retainMachinePresenceTransitionInTx } from './machinePresenceTransitions';
+import { isPendingMachineCaretaking, readMachineCaretakingEnrollment, recordMachineCaretakingOutageInTx,
+    retainPendingMachineCaretakingInTx, listPendingMachineCaretaking } from './machineCaretaking';
 import { withWebLatencyProducerTrace } from '@/utils/webLatencyTrace';
 
 export interface PresenceTimeoutConfig {
@@ -70,7 +74,23 @@ export function isMachinePresenceFresh(
     nowMs: number,
     timeoutMs = resolvePresenceTimeoutConfig().machineTimeoutMs,
 ): boolean {
-    return machine.active && machine.lastActiveAt.getTime() + timeoutMs > nowMs;
+    return machine.active && isMachineHeartbeatFresh(machine, nowMs, timeoutMs);
+}
+
+/** A disconnected publisher can return until its last committed heartbeat expires. */
+export function isMachineHeartbeatFresh(
+    machine: Readonly<{ lastActiveAt: Date }>,
+    nowMs: number,
+    timeoutMs = resolvePresenceTimeoutConfig().machineTimeoutMs,
+): boolean {
+    return machinePresenceStartupGraceEndsAt(machine.lastActiveAt.getTime(), timeoutMs) > nowMs;
+}
+
+export function machinePresenceStartupGraceEndsAt(
+    startedAt: number,
+    timeoutMs = resolvePresenceTimeoutConfig().machineTimeoutMs,
+): number {
+    return startedAt + timeoutMs;
 }
 
 type TimedOutPresenceCandidate = {
@@ -80,7 +100,13 @@ type TimedOutPresenceCandidate = {
     kind?: MachineKind;
 };
 type MachinePresenceObservation = Readonly<{ accountId: string; machineId: string; lastActiveAt: Date }>;
-export type MachineOfflinePublication = TimedOutPresenceCandidate & { recipientAccountIds: string[]; wentOfflineAt: Date };
+export type MachineOfflinePublication = TimedOutPresenceCandidate & {
+    recipientAccountIds: string[];
+    wentOfflineAt: Date;
+    caretaking: boolean;
+    atDeadline: boolean;
+    told: boolean;
+};
 
 /** Which computers answer, for a Workflow on a Machine Pool that an expiry here starts. */
 let poolTransport: MachineDaemonPresenceSource | undefined;
@@ -89,6 +115,9 @@ export async function publishInactiveMachines(machines: readonly MachineOfflineP
     for (const machine of machines) {
         // Runner presence belongs to its Session, not broad Machine inventory.
         if (!isPersistentMachine(machine)) continue;
+        if (machine.caretaking && !machine.atDeadline) scheduleLocalMachinePresenceDeadline({
+            machineId: machine.id, accountId: machine.accountId, lastActiveAt: machine.lastActiveAt,
+        });
         // A computer the Home runs may need its Happier started again.
         emitHostedPresetWake({ kind: 'machine', machineId: machine.id });
         for (const accountId of machine.recipientAccountIds) eventRouter.emitEphemeral({
@@ -98,7 +127,14 @@ export async function publishInactiveMachines(machines: readonly MachineOfflineP
         });
     }
     await Promise.all([
-        submitMachineRemoteAlerts({ machines: machines.map(machine => ({ machineId: machine.id, accountId: machine.accountId })), phase: 'offline' }),
+        submitMachineRemoteAlerts({
+            machines: machines.filter(machine => !machine.caretaking || machine.told)
+                .map(machine => ({ machineId: machine.id, accountId: machine.accountId })),
+            phase: 'offline', async onOfflineSubmitted(accepted) {
+                await Promise.all(machines.filter(machine => !machine.caretaking && accepted.has(machine.id) && isPersistentMachine(machine))
+                    .map(machine => recordSubmittedMachineOfflineNotice({ machineId: machine.id, accountId: machine.accountId },
+                        machine.wentOfflineAt.getTime())));
+            } }),
         ...machines.map(machine => settleDeploymentsOnControllerOffline(machine.id, machine.wentOfflineAt)),
         ...(machines.length ? [import('@/app/workflows/workflowRunService').then(async ({ settleStoppedWorkflowRunsOnMachineOffline }) => {
             await Promise.all(machines.filter(isPersistentMachine).map(machine => settleStoppedWorkflowRunsOnMachineOffline(machine.id, poolTransport)));
@@ -106,14 +142,21 @@ export async function publishInactiveMachines(machines: readonly MachineOfflineP
     ]);
 }
 
-async function persistMachineOfflineInTx(tx: Tx, machine: MachinePresenceRow) {
+async function persistMachineOfflineInTx(tx: Tx, machine: MachinePresenceRow, atDeadline = false) {
     if (await markMachinePresenceInactive(tx, { accountId: machine.accountId, machineId: machine.id,
         lastActiveAt: machine.lastActiveAt }) !== 1) return null;
     const recipientAccountIds = await resolveCurrentMachineRecipientAccountIdsInTx(tx, machine.id);
     const wentOfflineAt = await readTransactionDatabaseTime(tx);
+    const occurredAt = Date.now();
     await retainMachinePresenceTransitionInTx(tx, { machineId: machine.id, active: false,
-        occurredAt: Date.now(), recipientAccountIds });
-    return { ...machine, recipientAccountIds, wentOfflineAt };
+        occurredAt, recipientAccountIds });
+    const enrollment = await readMachineCaretakingEnrollment(tx, machine);
+    let told = false;
+    if (enrollment) {
+        if (atDeadline) told = await recordMachineCaretakingOutageInTx(tx, machine, enrollment, occurredAt);
+        else await retainPendingMachineCaretakingInTx(tx, enrollment);
+    }
+    return { ...machine, recipientAccountIds, wentOfflineAt, caretaking: enrollment !== null, atDeadline, told };
 }
 
 /** A confirmed managed Stop withdraws server presence through the same owner as socket expiry. */
@@ -142,7 +185,44 @@ export async function recordMachineDisconnect(
 export function createMachinePresenceDeadlineOwner(timeoutMs = resolvePresenceTimeoutConfig().machineTimeoutMs) {
     const timers = new Map<string, { deadline: number; timer: NodeJS.Timeout }>();
     const inFlight = new Set<Promise<void>>();
+    const silenceListeners = new Map<string, Set<() => void>>();
+    const automatic = new Map<string, { receipt: AutomaticRestartReceipt; timer: NodeJS.Timeout }>();
     let stopped = false;
+    const scheduleAutomatic = (receipt: AutomaticRestartReceipt, wakeAt = receipt.dueAt): void => {
+        if (stopped) return;
+        const current = automatic.get(receipt.machineId);
+        if (current?.receipt.operationId === receipt.operationId) return;
+        if (current && current.receipt.dueAt > receipt.dueAt) return;
+        if (current) clearTimeout(current.timer);
+        const timer = setTimeout(() => {
+            automatic.delete(receipt.machineId);
+            if (Date.now() < receipt.dueAt) {
+                scheduleAutomatic(receipt);
+                return;
+            }
+            const expiry = expireAutomaticMachineRestart(receipt, machine => isMachinePresenceFresh(machine, Date.now(), timeoutMs)).catch(error => {
+                warn({ module: 'presence-timeout', error }, 'Automatic restart deadline failed');
+                scheduleAutomatic(receipt, Date.now() + resolvePresenceTimeoutConfig().tickMs);
+            }).finally(() => { inFlight.delete(expiry); });
+            inFlight.add(expiry);
+        }, Math.max(0, wakeAt - Date.now()));
+        timer.unref?.();
+        automatic.set(receipt.machineId, { receipt, timer });
+    };
+    const cancelAutomatic = (machineId: string, operationId: string): void => {
+        const entry = automatic.get(machineId);
+        if (entry?.receipt.operationId !== operationId) return;
+        clearTimeout(entry.timer);
+        automatic.delete(machineId);
+    };
+    async function resumeAutomatic() {
+        const reconnectBy = machinePresenceStartupGraceEndsAt(Date.now(), timeoutMs);
+        for await (const receipt of listAutomaticMachineRestartDeadlines(MACHINE_PRESENCE_BOOTSTRAP_PAGE_SIZE)) {
+            if (stopped) return;
+            // Give Machines the ordinary presence window to reconnect to this Home.
+            scheduleAutomatic(receipt, Math.max(receipt.dueAt, reconnectBy));
+        }
+    }
     const schedule = (observation: MachinePresenceObservation, retryAtMs?: number, committed = false): void => {
         if (stopped) return;
         const timestamp = observation.lastActiveAt.getTime();
@@ -162,16 +242,27 @@ export function createMachinePresenceDeadlineOwner(timeoutMs = resolvePresenceTi
                 // lock or opening an expiry transaction. Actual expiry still
                 // reads under the same row lock as the canonical presence writer.
                 const observed = await db.machine.findUnique({ where: { id: observation.machineId },
-                    select: { id: true, accountId: true, active: true, lastActiveAt: true,
+                    select: { id: true, accountId: true, kind: true, active: true, lastActiveAt: true,
                         revokedAt: true, replacedByMachineId: true } });
-                if (!observed || !observed.active || observed.revokedAt || observed.replacedByMachineId) return null;
-                if (isMachinePresenceFresh(observed, Date.now(), timeoutMs)) return { kind: 'renewed' as const, machine: observed };
+                if (!observed || observed.revokedAt || observed.replacedByMachineId) return { kind: 'silenced' as const };
+                if (isMachineHeartbeatFresh(observed, Date.now(), timeoutMs)) return { kind: 'renewed' as const, machine: observed };
+                // A peer may have observed the disconnect before this deadline fired.
+                if (!observed.active && !isPendingMachineCaretaking(await readMachineCaretakingEnrollment(db, observed))) {
+                    return { kind: 'silenced' as const };
+                }
                 return inTx(async tx => {
                     const machine = await lockMachinePresenceInTx(tx, observation.machineId);
-                    if (!machine || !machine.active
-                        || machine.revokedAt || machine.replacedByMachineId) return null;
-                    if (isMachinePresenceFresh(machine, Date.now(), timeoutMs)) return { kind: 'renewed' as const, machine };
-                    const expired = await persistMachineOfflineInTx(tx, machine);
+                    if (!machine || machine.revokedAt || machine.replacedByMachineId) return { kind: 'silenced' as const };
+                    if (isMachineHeartbeatFresh(machine, Date.now(), timeoutMs)) return { kind: 'renewed' as const, machine };
+                    if (!machine.active) {
+                        const enrollment = await readMachineCaretakingEnrollment(tx, machine);
+                        if (isPendingMachineCaretaking(enrollment)
+                            && await recordMachineCaretakingOutageInTx(tx, machine, enrollment)) {
+                            return { kind: 'told' as const, machine };
+                        }
+                        return { kind: 'silenced' as const };
+                    }
+                    const expired = await persistMachineOfflineInTx(tx, machine, true);
                     return expired ? { kind: 'expired' as const, machine: expired } : null;
                 });
             }).then(async result => {
@@ -180,7 +271,13 @@ export function createMachinePresenceDeadlineOwner(timeoutMs = resolvePresenceTi
                 databaseSettled = true;
                 if (result?.kind === 'renewed') schedule({ accountId: result.machine.accountId,
                     machineId: result.machine.id, lastActiveAt: result.machine.lastActiveAt });
-                else if (result?.kind === 'expired') await publishInactiveMachines([result.machine]);
+                else if (result) {
+                    silenceListeners.get(observation.machineId)?.forEach(listener => listener());
+                    if (result.kind === 'expired') await publishInactiveMachines([result.machine]);
+                    if (result.kind === 'told') await submitMachineRemoteAlerts({
+                        phase: 'offline', machines: [{ machineId: result.machine.id, accountId: result.machine.accountId }],
+                    });
+                }
             });
             inFlight.add(expiry);
             void expiry.catch(error => {
@@ -195,9 +292,21 @@ export function createMachinePresenceDeadlineOwner(timeoutMs = resolvePresenceTi
         timers.set(observation.machineId, { deadline, timer });
     };
     return {
+        subscribeToSilence(machineId: string, listener: () => void): () => void {
+            const listeners = silenceListeners.get(machineId) ?? new Set();
+            listeners.add(listener);
+            silenceListeners.set(machineId, listeners);
+            return () => {
+                if (listeners.delete(listener) && listeners.size === 0) silenceListeners.delete(machineId);
+            };
+        },
         schedule(observation: MachinePresenceObservation): void { schedule(observation); },
         renew(observation: MachinePresenceObservation): void { schedule(observation, undefined, true); },
+        scheduleAutomatic,
+        cancelAutomatic,
+        resumeAutomatic,
         async start(): Promise<void> {
+            await resumeAutomatic();
             let afterId: string | undefined;
             while (!stopped) {
                 const machines = await db.machine.findMany({
@@ -215,21 +324,48 @@ export function createMachinePresenceDeadlineOwner(timeoutMs = resolvePresenceTi
                 if (machines.length < MACHINE_PRESENCE_BOOTSTRAP_PAGE_SIZE) break;
                 afterId = machines[machines.length - 1]!.id;
             }
+            for await (const machine of listPendingMachineCaretaking(MACHINE_PRESENCE_BOOTSTRAP_PAGE_SIZE)) {
+                if (stopped) return;
+                schedule({ ...machine, machineId: machine.id });
+            }
         },
         async stop(): Promise<void> {
             stopped = true;
             for (const { timer } of timers.values()) clearTimeout(timer);
             timers.clear();
+            silenceListeners.clear();
+            for (const { timer } of automatic.values()) clearTimeout(timer);
+            automatic.clear();
             await Promise.allSettled([...inFlight]);
         },
     };
 }
 
 let localMachineDeadlineOwner: ReturnType<typeof createMachinePresenceDeadlineOwner> | null = null;
+export function subscribeToLocalMachineSilence(machineId: string, listener: () => void): () => void {
+    localMachineDeadlineOwner ??= createMachinePresenceDeadlineOwner();
+    return localMachineDeadlineOwner.subscribeToSilence(machineId, listener);
+}
+
 export function scheduleLocalMachinePresenceDeadline(observation: MachinePresenceObservation): void {
     if (shutdownSignal.aborted) return;
     localMachineDeadlineOwner ??= createMachinePresenceDeadlineOwner();
     localMachineDeadlineOwner.schedule(observation);
+}
+export function cancelLocalAutomaticRestartDeadline(machineId: string, operationId: string): void {
+    localMachineDeadlineOwner?.cancelAutomatic(machineId, operationId);
+}
+
+/** A split-role Monitor worker also owns the return deadlines it dispatches. */
+export function resumeLocalAutomaticRestartDeadlines(): Promise<void> {
+    localMachineDeadlineOwner ??= createMachinePresenceDeadlineOwner();
+    return localMachineDeadlineOwner.resumeAutomatic();
+}
+
+export function scheduleLocalAutomaticRestartDeadline(receipt: AutomaticRestartReceipt): void {
+    if (shutdownSignal.aborted) return;
+    localMachineDeadlineOwner ??= createMachinePresenceDeadlineOwner();
+    localMachineDeadlineOwner.scheduleAutomatic(receipt);
 }
 /** Only the canonical presence writer calls this after its observation commits. */
 export function renewLocalMachinePresenceDeadline(observation: MachinePresenceObservation): void {
@@ -320,10 +456,6 @@ export async function runPresenceTimeoutTick(timeoutConfig: PresenceTimeoutConfi
                         });
                     }
                 }
-                scheduleTrackedSessionBadgeRefresh({
-                    badgeAttentionChanged: result.badgeAttentionChanged,
-                    sessionId: result.sessionId,
-                });
                 if (result.activationHint) {
                     await emitPendingActivationHint({
                         sessionId: result.sessionId,

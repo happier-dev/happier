@@ -2,7 +2,6 @@ import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadat
 import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { t } from '@/text';
 import * as React from 'react';
-import { useShallow } from 'zustand/react/shallow';
 
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import type { Session } from '@/sync/domains/state/storageTypes';
@@ -14,8 +13,8 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import { resolveSessionWorkspaceDisplayPresentation } from '@/sync/domains/session/listing/sessionWorkspaceDisplayPresentation';
 import type { WorkspacePathDisplayModeV1 } from '@/sync/domains/workspaces/workspaceDisplayPresentation';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { normalizeCredentialScopeServerId } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import type { AddressedWorkflowRunWindow, WorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 
 import { sessionTagKey } from './sessionTagUtils';
@@ -43,6 +42,12 @@ type WorkflowRunSearchKey = Readonly<{
     serverId: string;
     runId: string;
     key: string;
+    storeKey: string;
+}>;
+
+type WorkflowRunSearchWindows = Readonly<{
+    workflowRunWindow?: Pick<WorkflowRunWindow, 'serverId' | 'accountLifetime'>;
+    addressedWorkflowRunWindows?: ReadonlyMap<string, Pick<AddressedWorkflowRunWindow, 'lifetime'>>;
 }>;
 
 type SearchableSessionMetadata = Readonly<{
@@ -125,7 +130,13 @@ function collectSessionKeys(items: ReadonlyArray<SessionListIndexItem>): Readonl
     return keys;
 }
 
-function collectWorkflowRunKeys(items: ReadonlyArray<SessionListIndexItem>): readonly WorkflowRunSearchKey[] {
+function collectWorkflowRunKeys(
+    items: ReadonlyArray<SessionListIndexItem>,
+    activeWindow: WorkflowRunSearchWindows['workflowRunWindow'],
+    addressedWindows: WorkflowRunSearchWindows['addressedWorkflowRunWindows'],
+): readonly WorkflowRunSearchKey[] {
+    if (!activeWindow?.accountLifetime && !addressedWindows?.size) return [];
+    const activeHome = normalizeCredentialScopeServerId(activeWindow?.serverId);
     const keys: WorkflowRunSearchKey[] = [];
     const seen = new Set<string>();
     for (const item of items) {
@@ -133,7 +144,11 @@ function collectWorkflowRunKeys(items: ReadonlyArray<SessionListIndexItem>): rea
         const key = buildSessionListIndexNodeId(item);
         if (seen.has(key)) continue;
         seen.add(key);
-        keys.push({ serverId: item.serverId, runId: item.runId, key });
+        const home = normalizeCredentialScopeServerId(item.serverId);
+        const lifetime = addressedWindows?.get(home)?.lifetime
+            ?? (home === activeHome ? activeWindow?.accountLifetime : null);
+        if (!lifetime) continue;
+        keys.push({ serverId: item.serverId, runId: item.runId, key, storeKey: workflowRunStoreKey(item.runId, lifetime.scope) });
     }
     return keys;
 }
@@ -201,16 +216,11 @@ function buildSearchTextProjection(
 function buildWorkflowRunSearchText(
     state: StorageState,
     runKeys: readonly WorkflowRunSearchKey[],
-    scope: ServerAccountScope | null,
     organization?: SessionListSearchOrganization,
 ): Readonly<Record<string, string>> {
-    if (!scope || !areServerAccountScopesEqual(scope, state.profileScope)) return EMPTY_SEARCH_TEXT_BY_SESSION_KEY;
     const out: Record<string, string> = {};
     for (const entry of runKeys) {
-        // The caller supplies only rows from the current Account-owned window. A Run's bare id
-        // resolves solely in that map and only for its exact active Home; Session partitions stay separate.
-        if (!areServerProfileIdentifiersEquivalent(entry.serverId, scope.serverId)) continue;
-        const row = state.workflowRunsById[workflowRunStoreKey(entry.runId)];
+        const row = state.workflowRunsById[entry.storeKey];
         if (!row) continue;
         const parts = [entry.runId];
         if (row.metadata?.kind === 'available') {
@@ -240,10 +250,9 @@ function createSessionListSearchTextProjectionSelector(
     items: ReadonlyArray<SessionListIndexItem>,
     enabled: boolean,
     organization?: SessionListSearchOrganization,
-    workflowRunScope: ServerAccountScope | null = null,
+    runKeys: readonly WorkflowRunSearchKey[] = [],
 ): (state: StorageState) => SessionListSearchTextProjection {
     const sessionKeys = collectSessionKeys(items);
-    const runKeys = collectWorkflowRunKeys(items);
     const sessionTextCacheByKey = new Map<string, CachedSessionSearchTextEntry>();
     let previousState: StorageState | null = null;
     let previousDeltaRevision: number | null = null;
@@ -263,13 +272,13 @@ function createSessionListSearchTextProjectionSelector(
             && renderableDelta.removedSessionIds.length === 0
             && !renderableDelta.hydratedSessionIds?.length
         ));
-        const runsUnchanged = previousState !== null
-            && (previousState.profileScope === state.profileScope || areServerAccountScopesEqual(previousState.profileScope, state.profileScope))
-            && runKeys.every(({ runId }) => (
-                previousState!.workflowRunsById?.[workflowRunStoreKey(runId)]?.metadata === state.workflowRunsById?.[workflowRunStoreKey(runId)]?.metadata
-                && previousState!.workflowRunsById?.[workflowRunStoreKey(runId)]?.summary?.where === state.workflowRunsById?.[workflowRunStoreKey(runId)]?.summary?.where
-                && Boolean(previousState!.workflowRunsById?.[workflowRunStoreKey(runId)]) === Boolean(state.workflowRunsById?.[workflowRunStoreKey(runId)])
-            ));
+        const previousRuns = previousState?.workflowRunsById;
+        const runsUnchanged = previousState !== null && (previousRuns === state.workflowRunsById || runKeys.every(({ storeKey }) => {
+            const before = previousRuns?.[storeKey];
+            const after = state.workflowRunsById[storeKey];
+            return before === after || (Boolean(before) === Boolean(after)
+                && before?.metadata === after?.metadata && before?.summary?.where === after?.summary?.where);
+        }));
         if (previousResult && sessionsUnchanged && runsUnchanged) {
             previousState = state;
             previousDeltaRevision = renderableDelta?.revision ?? null;
@@ -286,7 +295,7 @@ function createSessionListSearchTextProjectionSelector(
             ? reuseSearchTextMap(previousResult.primarySearchableTextBySessionKey, sessions.primarySearchableTextBySessionKey)
             : sessions.primarySearchableTextBySessionKey;
         const nextRuns = runsUnchanged && previousResult ? previousResult.searchableTextByWorkflowRunKey
-            : buildWorkflowRunSearchText(state, runKeys, workflowRunScope, organization);
+            : buildWorkflowRunSearchText(state, runKeys, organization);
         const searchableTextByWorkflowRunKey = previousResult
             ? reuseSearchTextMap(previousResult.searchableTextByWorkflowRunKey, nextRuns) : nextRuns;
         previousResult = previousResult
@@ -314,26 +323,19 @@ export function useSessionListSearchTextByKey(
     items: ReadonlyArray<SessionListIndexItem>,
     enabled: boolean,
     organization?: SessionListSearchOrganization,
+    { workflowRunWindow, addressedWorkflowRunWindows }: WorkflowRunSearchWindows = {},
 ): SessionListSearchTextProjection {
-    const runStoreKeys = React.useMemo(() => {
-        if (!enabled) return [] as readonly string[];
-        const keys = new Set<string>();
-        for (const item of items) {
-            if (item.type === 'workflow_run' && item.serverId && item.runId) {
-                keys.add(workflowRunStoreKey(item.runId));
-            }
-        }
-        return keys.size > 0 ? [...keys] : ([] as readonly string[]);
-    }, [enabled, items]);
-    const searchRuns = runStoreKeys.length > 0;
-    const workflowRunScope = useStorage(useShallow((state) => searchRuns ? state.profileScope ?? null : null));
+    const runKeys = React.useMemo(
+        () => enabled ? collectWorkflowRunKeys(items, workflowRunWindow, addressedWorkflowRunWindows) : [],
+        [enabled, items, workflowRunWindow, addressedWorkflowRunWindows],
+    );
     const selector = React.useMemo(
-        () => createSessionListSearchTextProjectionSelector(items, enabled, organization, workflowRunScope),
-        [enabled, items, organization, workflowRunScope],
+        () => createSessionListSearchTextProjectionSelector(items, enabled, organization, runKeys),
+        [enabled, items, organization, runKeys],
     );
     const storageScope = React.useMemo(
-        () => (searchRuns ? { workflowRunsById: runStoreKeys } : undefined),
-        [runStoreKeys, searchRuns],
+        () => runKeys.length ? { workflowRunsById: runKeys.map(({ storeKey }) => storeKey) } : undefined,
+        [runKeys],
     );
     return useStorage(selector, storageScope);
 }

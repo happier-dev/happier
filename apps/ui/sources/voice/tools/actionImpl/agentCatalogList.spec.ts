@@ -259,6 +259,21 @@ describe('agent catalog voice tools', () => {
     expect(start.items.find(item => item.targetKey === start.defaultTargetKey)?.agentTarget).toEqual(target);
   });
 
+  it('returns the remembered eligible Agent when the catalog is limited to one choice', async () => {
+    const { rememberLastUsedBackendSelection } = await import('@/sync/domains/state/newSessionTargetUiState');
+    const { listAgentBackendsForVoiceTool } = await import('./agentCatalogList');
+    const scope = { machineId: 'm1', serverId: catalogHomeId, catalogOnly: true } as const;
+    const catalog = await listAgentBackendsForVoiceTool(scope);
+    const remembered = catalog.items.find((item, index) => index > 0 && item.enabled && item.agentTarget);
+    expect(remembered?.agentTarget).toBeDefined();
+    if (!remembered?.agentTarget) throw new Error('Expected more than one eligible Agent');
+    rememberLastUsedBackendSelection(catalogSettingsScope(), { lastUsedBackendTarget: remembered.agentTarget });
+
+    const limited = await listAgentBackendsForVoiceTool({ ...scope, limit: 1 });
+    expect(limited.defaultTargetKey).toBe(remembered.targetKey);
+    expect(limited.items.map(item => item.targetKey)).toEqual([remembered.targetKey]);
+  });
+
   it('resolves the remembered Session start Agent on an online Machine without waiting for readiness', async () => {
     await serveBackendEnablement({ ...defaultBackendEnablement, 'agent:acme.review/review-bot': true });
     const { storage } = await import('@/sync/domains/state/storageStore');
@@ -734,6 +749,27 @@ describe('agent catalog voice tools', () => {
     expect(configured.agentId).toBeUndefined();
     expect(configured).toMatchObject({ backendId: 'team-review' });
     expect(configured).not.toHaveProperty('identity');
+  });
+
+  it('excludes a legacy-disabled Agent from the default while listing it as disabled', async () => {
+    const disabledKey = 'agent:happier.agent.codex/codex';
+    const availableKey = 'agent:happier.agent.claude/claude';
+    const { listAgentBackendsForVoiceTool } = await import('./agentCatalogList');
+
+    const { rememberLastUsedBackendSelection } = await import('@/sync/domains/state/newSessionTargetUiState');
+    rememberLastUsedBackendSelection(catalogSettingsScope(), { lastUsedBackendTarget: {
+      kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
+    } });
+    const output = await listAgentBackendsForVoiceTool({
+      includeDisabled: true, catalogOnly: true,
+      backendEnabledByTargetKey: { ...defaultBackendEnablement, 'backend:codex': false, [availableKey]: true },
+    });
+
+    expect(output.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ targetKey: disabledKey, enabled: false }),
+      expect.objectContaining({ targetKey: availableKey, enabled: true }),
+    ]));
+    expect(output.defaultTargetKey).not.toBe(disabledKey);
   });
 
   it('projects canonical backend inventory rows with Agent identities', async () => {

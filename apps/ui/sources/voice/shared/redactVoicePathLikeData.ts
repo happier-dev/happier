@@ -76,15 +76,19 @@ function redactAddress(address: string): string {
 
 function redactPathLikeTokens(value: string, preserveCatalogRelativePaths = false): string {
     if (!value.includes('/') && !value.includes('\\')) return value;
-    return value.replace(CANDIDATE_PATH_TOKEN_PATTERN, (candidate) => {
+    return value.replace(CANDIDATE_PATH_TOKEN_PATTERN, (candidate: string, offset: number) => {
         if (candidate.includes('://')) return redactAddress(candidate);
         const trimmed = stripWrappingPunctuation(candidate);
         if (!trimmed) return candidate;
         if (preserveCatalogRelativePaths) {
-            return /^(?:\/|~[\\/]|\.{1,2}[\\/])/.test(trimmed)
-                ? candidate.replace(trimmed, REDACTED_PATH_TOKEN) : candidate;
-        }
-        if (!looksLikeRelativePathLike(trimmed)) return candidate;
+            if (!/^(?:\/|~[\\/]|\.{1,2}[\\/])/.test(trimmed)) return candidate;
+        } else if (trimmed.startsWith('/')) {
+            // The ASCII token matcher can start inside a slash-separated phrase.
+            const preceding = value[offset - 1];
+            if (preceding && preceding.charCodeAt(0) > 0x7f && /(?=\p{L})\p{Script=Latin}/u.test(preceding)) return candidate;
+            const namedParts = trimmed.split(/[\\/]+/).filter(part => part && part !== '.' && part !== '..');
+            if (namedParts.length < 2) return candidate;
+        } else if (!looksLikeRelativePathLike(trimmed)) return candidate;
         return candidate.replace(trimmed, REDACTED_PATH_TOKEN);
     });
 }

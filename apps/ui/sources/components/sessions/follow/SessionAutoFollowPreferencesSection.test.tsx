@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
+import { SetSessionAutoFollowPreferencesRequestSchema } from '@happier-dev/protocol/sessions/follow/api';
 import { resolveSessionFollowActionRequest } from '@happier-dev/protocol/sessions/follow/actionTransport';
 import { SessionAutoFollowPreferencesV1Schema, type SessionAutoFollowPreferencesV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { renderSettingsView } from '@/dev/testkit/harness/settingsViewHarness';
@@ -52,6 +53,10 @@ function isOn(screen: Screen, field: string): boolean | undefined {
 }
 function choose(screen: Screen, field: string, on: boolean) {
     screen.findByTestId(`session-auto-follow-${field}:${on ? 'important' : 'off'}`)?.props.onPress();
+}
+
+function applyPreferencesWrite(current: SessionAutoFollowPreferencesV1, body: unknown): SessionAutoFollowPreferencesV1 {
+    return { ...current, ...SetSessionAutoFollowPreferencesRequestSchema.parse(JSON.parse(String(body))) };
 }
 
 const preferencesPath = resolveSessionFollowActionRequest('follow.preferences.get', {}).path;
@@ -130,7 +135,7 @@ it.each(['managerPolicy', 'runReportPolicy', 'discussionReceivePolicy'] as const
         discussionReceivePolicy: { preset: 'quiet' } };
     const original = structuredClone(preferences);
     setPreferencesFetch(async (_url, init) => {
-        if (init?.method === 'PUT') preferences = SessionAutoFollowPreferencesV1Schema.parse(JSON.parse(String(init.body)));
+        if (init?.method === 'PUT') preferences = applyPreferencesWrite(preferences, init.body);
         return Response.json(preferences);
     });
     const executor = createDefaultActionExecutor();
@@ -163,7 +168,7 @@ it('returns confirmed save and retry outcomes and restores only changed fields t
         if (init?.method === 'PUT') {
             writes++;
             if (fail) return Response.json({}, { status: 503 });
-            preferences = SessionAutoFollowPreferencesV1Schema.parse(JSON.parse(String(init.body)));
+            preferences = applyPreferencesWrite(preferences, init.body);
         }
         return Response.json(preferences);
     });
@@ -190,9 +195,9 @@ it('returns confirmed save and retry outcomes and restores only changed fields t
     expect(preferences).toMatchObject({ direct: false, group: true, team: true });
     const undo = readPresentationNotice()?.undo;
     expect(undo).toBeDefined();
+    // Another device writes before its Account change reaches this view.
     preferences = { ...preferences, assigned: false };
-    await act(async () => publishHomeAccountChange(home.id));
-    await vi.waitFor(() => expect(hook.getCurrent().displayed?.assigned).toBe(false));
+    expect(hook.getCurrent().displayed?.assigned).toBe(true);
     fail = true;
     await act(async () => { undo?.run(); });
     await vi.waitFor(() => expect(readPresentationNotice()?.severity).toBe('error'));
@@ -216,7 +221,7 @@ it.each([false, true])('retains the latest same-field choice and retries a faile
             writes++;
             if (writes === 1) await held.promise;
             else if (rejectFollowup) return Response.json({}, { status: 503 });
-            preferences = SessionAutoFollowPreferencesV1Schema.parse(JSON.parse(String(init.body)));
+            preferences = applyPreferencesWrite(preferences, init.body);
         }
         return Response.json(preferences);
     });
@@ -234,13 +239,13 @@ it.each([false, true])('retains the latest same-field choice and retries a faile
     expect(writes).toBe(latest ? 1 : 2);
     expect(preferences).toMatchObject({ direct: true, team: true });
     expect(hook.getCurrent().displayed?.direct).toBe(true);
-    expect(hook.getCurrent().error).toBe(!latest);
+    expect(hook.getCurrent().error !== null).toBe(!latest);
     if (!latest) {
         expect(hook.getCurrent().failed?.patch.direct).toBe(false);
         rejectFollowup = false;
         await act(async () => { await hook.getCurrent().retry(); });
         expect(preferences).toMatchObject({ direct: false, team: true });
-        expect(hook.getCurrent().error).toBe(false);
+        expect(hook.getCurrent().error).toBeNull();
     }
     await hook.unmount();
 });
@@ -252,7 +257,7 @@ it('offers Retry when Undo restores a previously implicit default level', async 
     setPreferencesFetch(async (_url, init) => {
         if (init?.method === 'PUT') {
             if (fail) return Response.json({}, { status: 503 });
-            preferences = SessionAutoFollowPreferencesV1Schema.parse(JSON.parse(String(init.body)));
+            preferences = applyPreferencesWrite(preferences, init.body);
         }
         return Response.json(preferences);
     });
@@ -269,7 +274,7 @@ it('offers Retry when Undo restores a previously implicit default level', async 
     expect(screen.findByTestId('settings-coordination-levels-retry')).not.toBeNull();
     fail = false;
     await screen.pressByTestIdAsync('settings-coordination-levels-retry');
-    await vi.waitFor(() => expect(preferences.managerPolicy).toBeUndefined());
+    await vi.waitFor(() => expect(preferences.managerPolicy?.preset).toBe('important'));
     expect(level().props.selectedId).toBe('important');
     expect(readPresentationNotice()?.severity).toBe('info');
     await screen.unmount();
@@ -285,7 +290,7 @@ it('coalesces rapid choices across both Follow sections while preserving neighbo
     const writes: unknown[] = [];
     setPreferencesFetch(async (_url, init) => {
         if (init?.method === 'PUT') {
-            const next = SessionAutoFollowPreferencesV1Schema.parse(JSON.parse(String(init.body)));
+            const next = applyPreferencesWrite(preferences, init.body);
             writes.push(next);
             if (writes.length === 1) await held.promise;
             preferences = next;
@@ -337,7 +342,7 @@ it('retries failed edits across both sections on the latest confirmed Home prefe
     setPreferencesFetch(async (_url, init) => {
         if (init?.method === 'PUT') {
             if (fail) return Response.json({}, { status: 503 });
-            preferences = SessionAutoFollowPreferencesV1Schema.parse(JSON.parse(String(init.body)));
+            preferences = applyPreferencesWrite(preferences, init.body);
         }
         return Response.json(preferences);
     });
@@ -359,6 +364,29 @@ it('retries failed edits across both sections on the latest confirmed Home prefe
     await screen.unmount();
 });
 
+it('clears Retry when the Home saved a change whose reply was lost', async () => {
+    const home = await renderEnabledPreferencesSection('https://preferences-reply-lost.example');
+    let preferences: SessionAutoFollowPreferencesV1 = { assigned: true, direct: false, team: false, group: false };
+    let writes = 0;
+    setPreferencesFetch(async (_url, init) => {
+        if (init?.method === 'PUT') {
+            writes += 1;
+            preferences = applyPreferencesWrite(preferences, init.body);
+            return Response.json({}, { status: 503 });
+        }
+        return Response.json(preferences);
+    });
+    const screen = await renderSettingsView(<SessionAutoFollowPreferencesSection serverId={home.id} />);
+    await vi.waitFor(() => expect(isOn(screen, 'assigned')).toBe(true));
+    await act(async () => { choose(screen, 'direct', true); });
+    expect(screen.findByTestId('session-auto-follow-retry')).not.toBeNull();
+    await act(async () => { publishHomeAccountChange(home.id); });
+    await vi.waitFor(() => expect(isOn(screen, 'direct')).toBe(true));
+    await screen.pressByTestIdAsync('session-auto-follow-retry');
+    expect(writes).toBe(1);
+    expect(screen.findByTestId('session-auto-follow-retry')).toBeNull();
+});
+
 it('loads Account preferences on first render and preserves a failed toggle for retry', async () => {
     const home = await renderEnabledPreferencesSection('https://preferences-follow.example');
     let preferences: SessionAutoFollowPreferencesV1 = { assigned: true, direct: false, team: false, group: false };
@@ -367,7 +395,7 @@ it('loads Account preferences on first render and preserves a failed toggle for 
         if (new URL(String(url)).pathname === '/v1/auth/ping') return new Response('{}', { status: 200 });
         if (init?.method === 'PUT') {
             if (failWrite) return new Response('{}', { status: 503 });
-            preferences = SessionAutoFollowPreferencesV1Schema.parse(JSON.parse(String(init.body)));
+            preferences = applyPreferencesWrite(preferences, init.body);
         }
         return new Response(JSON.stringify(preferences), { status: 200 });
     });
@@ -389,6 +417,34 @@ it('loads Account preferences on first render and preserves a failed toggle for 
     expect(preferences.direct).toBe(true);
     expect(screen.findByTestId('session-auto-follow-retry')).toBeNull();
     await screen.unmount();
+});
+
+it('explains an unreachable Home when an automatic Follow choice fails and lets Retry save it', async () => {
+    const home = await renderEnabledPreferencesSection('https://preferences-unreachable.example');
+    let preferences: SessionAutoFollowPreferencesV1 = { assigned: true, direct: false, team: false, group: false };
+    let reachable = false;
+    setPreferencesFetch(async (_url, init) => {
+        if (init?.method === 'PUT') {
+            if (!reachable) throw new TypeError('Failed to fetch');
+            preferences = applyPreferencesWrite(preferences, init.body);
+        }
+        return Response.json(preferences);
+    });
+    const screen = await renderSettingsView(<SessionAutoFollowPreferencesSection serverId={home.id} />);
+    try {
+        await vi.waitFor(() => expect(isOn(screen, 'assigned')).toBe(true));
+        await act(async () => { choose(screen, 'team', true); });
+        const { t } = await import('@/text');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('sidebarFooter.homeStartupUnreachableTitle')));
+        expect(preferences.team).toBe(false);
+
+        reachable = true;
+        await act(async () => { screen.findByTestId('session-auto-follow-retry')?.props.onPress(); });
+        expect(preferences.team).toBe(true);
+        expect(screen.findByTestId('session-auto-follow-error')).toBeNull();
+    } finally {
+        await screen.unmount();
+    }
 });
 
 it('does not read preferences for 1,000 unrelated detailed Account changes but refreshes Follow configuration', async () => {
@@ -524,8 +580,9 @@ it('coalesces Account-change wakes during a save and reconciles to the Home afte
     setPreferencesFetch(async (url, init) => {
         if (new URL(String(url)).pathname === '/v1/auth/ping') return new Response('{}', { status: 200 });
         if (init?.method === 'PUT') {
-            retried = SessionAutoFollowPreferencesV1Schema.parse(JSON.parse(String(init.body)));
-            return new Response(String(init.body), { status: 200 });
+            authoritative = applyPreferencesWrite(authoritative, init.body);
+            retried = authoritative;
+            return Response.json(authoritative);
         }
         reads += 1;
         return new Response(JSON.stringify(authoritative), { status: 200 });

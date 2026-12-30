@@ -11,7 +11,7 @@ import { AddDialogEditorPage, AddDialogHostContext } from '@/components/capabili
 import { PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { readCustomProviderDefaultModelsPath, updateCustomProviderDraftAdvanced, type CustomProviderDraft } from '@/providers/authoring/state';
+import { customProviderDraftOffersClaudeSignIn, readCustomProviderDefaultModelsPath, updateCustomProviderDraftAdvanced, type CustomProviderDraft } from '@/providers/authoring/state';
 import { ProviderIcon } from '@/providers/connection/ProviderIcon';
 import { t } from '@/text';
 import { ProviderErrorItems } from '../ProviderErrorItems';
@@ -28,9 +28,10 @@ export type CustomProviderAuthoringViewModel = Readonly<{
     presets: readonly DropdownMenuItem[];
     presetOpen: boolean;
     invalidField: 'name' | 'baseUrl' | 'apiKey' | null;
+    baseUrlInvalid?: boolean;
+    invalidEndpointProtocols?: ReadonlySet<string>;
     localEndpoint: string | null;
     enableAfterSaving: boolean;
-    draftRequiresApiKey: boolean;
     secretSelected: boolean;
     selectedSecretName?: string | null;
     savedSecretSelectionEnabled: boolean;
@@ -44,6 +45,8 @@ export type CustomProviderAuthoringViewModel = Readonly<{
     editing?: boolean;
     probeState: 'idle' | 'probing' | 'success' | 'notSupported';
     savePending: boolean;
+    savedEndpointEnableFailed?: boolean;
+    savedEndpointEnablePending?: boolean;
     /** Save is waiting for its approval: say so and offer the approval, instead of a spinner. */
     pendingApproval?: Readonly<{ onOpen: () => void }> | null;
     error: ProviderErrorV1 | string | null;
@@ -86,9 +89,11 @@ export function CustomProviderAuthoringView(props: Readonly<{
 }>): React.ReactElement {
     const { model, actions } = props;
     const { draft } = model;
+    const advancedRequired = draft.advanced && updateCustomProviderDraftAdvanced(draft, false) === draft;
     const hosted = React.useContext(AddDialogHostContext);
     const { theme } = useUnistyles();
-    const saveBlocked = model.draftRequiresApiKey && !model.savedSecretSelectionEnabled;
+    const saveBlocked = model.savedEndpointEnableFailed
+        || !model.editing && draft.requiresApiKey && !model.savedSecretSelectionEnabled;
     // A failed test shows once, with its recovery, in the problem section below the header.
     const probeResult = model.probeError || model.editing
         ? null
@@ -143,6 +148,7 @@ export function CustomProviderAuthoringView(props: Readonly<{
                     <ProviderErrorItems
                         presentation="line"
                         error={model.error}
+                        subject={model.savedEndpointEnableFailed ? t('settingsProviders.authoring.endpointSaved') : undefined}
                         retry={model.errorRetry}
                         reviewConnection={actions.onReviewConnection}
                         reviewCurrentState={actions.onReviewCurrentState}
@@ -155,7 +161,7 @@ export function CustomProviderAuthoringView(props: Readonly<{
                     testID: 'settings-provider-authoring-save',
                     title: t('common.save'),
                     loading: model.savePending && !model.pendingApproval,
-                    disabled: saveBlocked || Boolean(model.pendingApproval),
+                    disabled: saveBlocked || Boolean(model.pendingApproval) || model.baseUrlInvalid === true || (model.invalidEndpointProtocols?.size ?? 0) > 0,
                     onPress: actions.onSave,
                 },
                 cancelAction: {
@@ -177,6 +183,12 @@ export function CustomProviderAuthoringView(props: Readonly<{
                 />
             ) : null}
 
+            {model.savedEndpointEnableFailed || model.savedEndpointEnablePending ? null : renderForm()}
+        </AddDialogEditorPage>
+    );
+
+    function renderForm(): React.ReactElement {
+        return (<>
             {model.probeError ? (
                 <ItemGroup>
                     {/* The Test's answer is a status row in the form, beside what it tested, not a page-sized card. */}
@@ -234,31 +246,42 @@ export function CustomProviderAuthoringView(props: Readonly<{
                         placeholder={t('settingsProviders.authoring.baseUrlPlaceholder')}
                         keyboardType="url"
                         monospace
-                        error={model.invalidField === 'baseUrl' ? t('settingsProviders.errors.connectionInvalidDescription') : undefined}
+                        error={model.baseUrlInvalid || model.invalidField === 'baseUrl' ? t('settingsProviders.authoring.baseUrlInvalid') : undefined}
                         onChangeText={actions.onBaseUrlChange}
                     />
                 ) : null}
-                {/* The key is asked for in the details (PA1); its header format lives with each endpoint in Advanced. */}
-                {!draft.advanced ? (
-                    <Item
-                        title={t('settingsProviders.authoring.requiresApiKey')}
-                        subtitle={draft.requiresApiKey ? t('settingsProviders.authoring.requiresApiKeyYes') : t('settingsProviders.authoring.requiresApiKeyNo')}
-                        showChevron={false}
-                        rightElement={<Switch testID="settings-provider-authoring-requires-api-key" accessibilityLabel={t('settingsProviders.authoring.requiresApiKey')} value={draft.requiresApiKey} onValueChange={(requiresApiKey) => actions.onDraftChange((current) => ({ ...current, requiresApiKey }))} />}
-                        rightElementOutsidePressable
-                    />
-                ) : null}
-                {model.draftRequiresApiKey && !model.editing ? <CustomProviderKeyEntry model={model} actions={actions} /> : null}
+                <Item
+                    title={t('settingsProviders.authoring.requiresApiKey')}
+                    subtitle={draft.requiresApiKey ? t('settingsProviders.authoring.requiresApiKeyYes')
+                        : customProviderDraftOffersClaudeSignIn(draft)
+                            ? t('settingsProviders.authoring.claudeSignInWithAddress')
+                            : t('settingsProviders.authoring.requiresApiKeyNo')}
+                    showChevron={false}
+                    rightElement={<Switch testID="settings-provider-authoring-requires-api-key" accessibilityLabel={t('settingsProviders.authoring.requiresApiKey')} value={draft.requiresApiKey} onValueChange={(requiresApiKey) => actions.onDraftChange((current) => ({ ...current, requiresApiKey }))} />}
+                    rightElementOutsidePressable
+                />
+                {draft.requiresApiKey && !model.editing ? <CustomProviderKeyEntry model={model} actions={actions} /> : null}
                 <Item
                     title={t('settingsProviders.authoring.advancedSetup')}
-                    subtitle={draft.advanced ? t('settingsProviders.authoring.advancedSetupEnabled') : t('settingsProviders.authoring.advancedSetupDisabled')}
+                    subtitle={advancedRequired ? t('settingsProviders.authoring.advancedSetupRequired')
+                        : draft.advanced ? t('settingsProviders.authoring.advancedSetupEnabled')
+                            : t('settingsProviders.authoring.advancedSetupDisabled')}
                     subtitleLines={0}
                     showChevron={false}
-                    rightElement={<Switch testID="settings-provider-authoring-advanced" accessibilityLabel={t('settingsProviders.authoring.advancedSetup')} value={draft.advanced} onValueChange={(advanced) => actions.onDraftChange((current) => updateCustomProviderDraftAdvanced(current, advanced))} />}
+                    rightElement={(
+                        <Switch
+                            testID="settings-provider-authoring-advanced"
+                            accessibilityLabel={t('settingsProviders.authoring.advancedSetup')}
+                            value={draft.advanced}
+                            disabled={advancedRequired}
+                            onValueChange={(advanced) => actions.onDraftChange((current) => updateCustomProviderDraftAdvanced(current, advanced))}
+                        />
+                    )}
                     rightElementOutsidePressable
                 />
             </ItemGroup>
-            {draft.advanced ? <CustomProviderAdvancedFields draft={draft} baseUrlFieldRef={model.baseUrlFieldRef} onChange={actions.onDraftChange} /> : null}
+            {draft.advanced ? <CustomProviderAdvancedFields draft={draft} baseUrlFieldRef={model.baseUrlFieldRef}
+                invalidEndpointProtocols={model.invalidEndpointProtocols} onChange={actions.onDraftChange} /> : null}
 
             <ItemGroup title={t('settingsProviders.authoring.catalogTitle')} description={t('settingsProviders.authoring.catalogFooter')}>
                 {!draft.advanced && draft.protocol !== 'anthropic' ? (
@@ -346,8 +369,8 @@ export function CustomProviderAuthoringView(props: Readonly<{
                     />
                 </ItemGroup>
             ) : null}
-        </AddDialogEditorPage>
-    );
+        </>);
+    }
 }
 
 /** The custom endpoint's key, typed where it is asked for, as on a catalog provider (PA1). */

@@ -33,6 +33,20 @@ export async function readHeadlessActionAccountState(
     return rows[0] ?? null;
 }
 
+function readHeadlessActionSettings(accountId: string, account: HeadlessActionAccountState) {
+    const content = openPlainAccountSettingsDbValue({ accountId, dbValue: account.settings });
+    return content?.t === "plain" ? {
+        accountSettings: content.v,
+        actionsSettings: normalizeActionsSettingsV1(content.v.actionsSettingsV1),
+    } : { accountSettings: account.settings === null ? {} : null, actionsSettings: undefined };
+}
+
+export async function readHeadlessActionToolSettings(accountId: string) {
+    const account = await readHeadlessActionAccountState(accountId);
+    // The projected row does not contain Settings content for encrypted Accounts.
+    return account?.settings ? readHeadlessActionSettings(accountId, account).actionsSettings : undefined;
+}
+
 /** Supplies authenticated Home context to the shared Action policy for a caller without an approval host. */
 export async function admitHeadlessAction(input: Readonly<{
     actionId: Parameters<typeof getActionSpec>[0];
@@ -63,12 +77,8 @@ export async function admitHeadlessAction(input: Readonly<{
     if (!account || encryption?.status !== "ready") {
         return { ok: false, errorCode: "account_encryption_mode_unavailable" } as const;
     }
-    const content = encryption.mode === "plain"
-        ? openPlainAccountSettingsDbValue({ accountId: principal.accountId, dbValue: account.settings })
-        : null;
-    const settings = content?.t === "plain"
-        ? normalizeActionsSettingsV1(content.v.actionsSettingsV1)
-        : undefined;
+    const opened = encryption.mode === "plain" ? readHeadlessActionSettings(principal.accountId, account) : null;
+    const settings = opened?.actionsSettings;
     const context = { surface, authority: principal.authority, externalActionCredential, actionsSettings: settings };
     if (surface === "mcp" && !approvalOwner
         && !resolveActionSurfaceAvailability({ actionId, surface, settings }).available) {
@@ -83,11 +93,12 @@ export async function admitHeadlessAction(input: Readonly<{
             context,
             encryptionMode: encryption.mode,
             approval,
+            accountState: account,
         } as const;
     }
 
-    return { ok: true, context, encryptionMode: encryption.mode,
-        /** Null when Home can't read this Account's Settings, or none were saved. */
-        accountSettings: content?.t === "plain" ? content.v : null,
+    return { ok: true, context, encryptionMode: encryption.mode, accountState: account,
+        /** Null when Home can't read this Account's Settings. */
+        accountSettings: opened?.accountSettings ?? null,
         namedToken: readPersonsYesV1(context, actionId, actionInput) === "named_token" } as const;
 }

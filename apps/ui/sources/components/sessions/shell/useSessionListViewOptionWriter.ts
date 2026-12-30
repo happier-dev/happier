@@ -27,7 +27,7 @@ export function useSessionListViewOptionWriter(savedCustom?: SessionRowCustomLay
             return setSetting(collectionDisplay, { kind: 'sessionWork', rowLayout });
         }
         if (key === 'layout' && (raw === 'projects' || raw === 'recent_activity')) {
-            return setSetting(collectionDisplay, { kind: 'sessionWork', groupBy: raw });
+            return setSetting(SESSION_SETTINGS.settings.layout, raw);
         }
         const setting = choiceSettings.get(key);
         return setting ? setSetting(setting, raw) : Promise.resolve(false);

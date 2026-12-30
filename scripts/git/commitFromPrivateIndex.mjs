@@ -123,8 +123,29 @@ function contains(repo, draft, base, landed) {
   }));
 }
 
+/** Leaves out a name that the text already imports from the same module. */
+function importOnce(text) {
+  const seen = new Set();
+  return text.replace(/^import (type )?(?:\{([^{}]*)\}|([\w$]+)) from (['"][^'"\n]+['"]);?\r?\n/gmu, (line, type = '', names, whole, from) => {
+    const all = whole ? [whole] : names.split(',').map(name => name.trim()).filter(Boolean);
+    const fresh = all.filter(name => !seen.has(`${type}${from} ${Boolean(whole)} ${name}`));
+    for (const name of fresh) seen.add(`${type}${from} ${Boolean(whole)} ${name}`);
+    if (fresh.length === all.length) return line;
+    return fresh.length ? line.replace(names, ` ${fresh.join(', ')} `) : '';
+  });
+}
+
+/** How often the text declares each name at its top level. */
+function declared(text) {
+  const count = new Map();
+  for (const [, kind, name] of text.matchAll(/^(?:export )?(?:default )?(?:declare )?(?:abstract )?(?:async )?(function|class|const|let|var|type|interface|enum)\*? ([\w$]+)/gmu)) {
+    count.set(`${kind} ${name}`, (count.get(`${kind} ${name}`) ?? 0) + 1);
+  }
+  return count;
+}
+
 /** The draft plus everything that landed since base. `false` when both changed the same lines. */
-function combine(repo, draft, base, landed) {
+function combine(repo, name, draft, base, landed) {
   if (draft === landed || base === landed) return draft;
   if (draft === base) return landed;
   if (!draft || !base || !landed) return false;
@@ -141,7 +162,14 @@ function combine(repo, draft, base, landed) {
     // 1 to 127 is the number of conflicts, 255 a file Git cannot merge.
     const merged = repo.raw(['merge-file', '-p', ...files], { encoding: 'buffer', exits: Array.from({ length: 256 }, (_, i) => i) });
     if (merged.status !== 0) return false;
-    return `${mode} ${repo.git(['hash-object', '-w', '--stdin'], { input: merged.stdout }).trim()}`;
+    let next = merged.stdout;
+    if (/\.[cm]?[jt]sx?$/u.test(name)) {
+      next = Buffer.from(importOnce(next.toString('latin1')), 'latin1');
+      const [draftNames, landedNames, names] = [files[0], files[2]].map(file => readFileSync(file, 'latin1')).concat(next.toString('latin1')).map(declared);
+      // Both added the same declaration at different places. Git sees no conflict there, but the file would not load.
+      if ([...names].some(([one, count]) => count > Math.max(draftNames.get(one) ?? 0, landedNames.get(one) ?? 0, 1))) return false;
+    }
+    return `${mode} ${repo.git(['hash-object', '-w', '--stdin'], { input: next }).trim()}`;
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
@@ -184,6 +212,8 @@ function undoneLandings(repo, base, tree, names, message, merged) {
   const last = new Map(names.map(name => [name, new Set()]));
   const log = git(['log', '--first-parent', '--since=2.days', '-z', '--name-only', '--no-renames',
     '--format=%x01%h%x09%ct%x09%(trailers:key=Lane,valueonly,separator=%x2C)%x09%s', base, '--', ...names]);
+  // Asked once for each commit somebody merged with: one question per landing and file held the lock for minutes.
+  const since = new Map([...new Set(merged.values())].map(known => [known, new Set(git(['log', '--first-parent', '--format=%h', `${known}..${base}`]).split('\n'))]));
   for (const entry of log.split('\x01').slice(1)) {
     const [head, ...files] = entry.split(/[\0\n]+/u);
     const [commit, time, by, subject] = head.split('\t');
@@ -191,7 +221,7 @@ function undoneLandings(repo, base, tree, names, message, merged) {
     landings.set(commit, { commit, by, subject, minutes: Math.round((Date.now() / 1000 - time) / 60) });
     for (const file of files) {
       const known = merged.get(file);
-      if (last.get(file)?.size < 5 && !(known && isAncestor(repo, commit, known))) last.get(file).add(commit);
+      if (last.get(file)?.size < 5 && (!known || since.get(known).has(commit))) last.get(file).add(commit);
     }
   }
   const commits = [...landings.keys()].filter(commit => names.some(name => last.get(name).has(commit)));
@@ -375,7 +405,7 @@ function advance(repo, to, scratch, merged = new Map(), from = repo.rev('HEAD'))
       const draft = here.get(name);
       const start = merged.get(name) ?? holdOf(repo, name);
       const base = start ? versions(repo, start, [name]).get(name) : old;
-      let next = combine(repo, draft, base, landed);
+      let next = combine(repo, name, draft, base, landed);
       // An old copy of a file that only a script writes holds nobody's work.
       if (next === false && madeByScript(name)) next = landed;
       // A file that never comes to rest waits for its author.
@@ -411,7 +441,15 @@ function advance(repo, to, scratch, merged = new Map(), from = repo.rev('HEAD'))
   }
   if (repo.rev('HEAD') !== to) git(['update-ref', '-m', 'follow v0.3', 'HEAD', to, from]);
   if (held.length) {
-    console.error(`These files keep an open edit to lines that also changed in v0.3:\n${held.map(name => `  ${name}`).join('\n')}`);
+    const landed = versions(repo, to, held);
+    const lines = held.map(name => {
+      const file = join(repo.root, name);
+      if (!/\.[cm]?[jt]sx?$/u.test(name) || !landed.has(name) || !statOf(file)?.isFile()) return `  ${name}`;
+      const here = namedExports(readFileSync(file, 'utf8'));
+      const lacks = here && [...namedExports(git(['cat-file', 'blob', blobOf(landed.get(name))])) ?? []].filter(one => one && !here.has(one));
+      return `  ${name}${lacks?.length ? `: does not export ${lacks.join(', ')} yet. What imports that is broken in this folder until it is merged.` : ''}`;
+    });
+    console.error(`These files keep an open edit to lines that also changed in v0.3:\n${lines.join('\n')}`);
   }
 }
 
@@ -420,11 +458,32 @@ const KEY_BODY = /-----BEGIN [A-Z ]*PRIVATE KEY-----(?:\\n|\n)?\+?[A-Za-z0-9+/=]
 const AI_AUTHOR = /^co-authored-by:.*\b(?:claude|anthropic|codex|openai|gpt|copilot|cursor|gemini)\b|generated with .*claude/imu;
 const MIGRATION = /^(apps\/server\/prisma\/(?:(?:mysql|sqlite)\/)?migrations\/[^/]+)\//u;
 
+const uncommented = text => text.replace(/\/\*[\s\S]*?\*\/|\/\/.*/gu, '');
+
+/** The names a file takes from others: [where from, name]. Not those it expects to be missing, or mocks. */
+export function namedImports(text) {
+  return [...text.matchAll(/(?<!@ts-expect-error.*\n)^(?:import|export)\s+(?:type\s+)?(?:[\w$]+\s*,\s*)?\{([^}]*)\}\s*from\s*['"]([^'"\n]+)['"]/gmu)].flatMap(([, names, from]) => text.includes(`mock('${from}'`) ? [] :
+    uncommented(names).split(',').map(name => name.trim().replace(/^type\s+(?!as\b)/u, '').split(/\s/u)[0]).filter(name => name && name !== 'default').map(name => [from, name]));
+}
+
+/** The names a file exports. Nothing when only running or following it would tell. */
+export function namedExports(text) {
+  if (/^\s*export\s*(?:(?:type\s*)?\*\s*from|(?:const|let|var)\s*[[{])|\bexports\b/mu.test(text)) return;
+  return new Set([
+    ...[...text.matchAll(/,\s*([\w$]+)\s*=(?![=>])/gu)].map(([, name]) => name), // export const a = 1, b = 2
+    ...[...text.matchAll(/^\s*export\s+(?:(?:declare|default|abstract|async)\s+)*(?:const\s+enum|function\s*\*?|class|const|let|var|type|interface|enum|namespace|import|\*\s*as)\s*([\w$]+)/gmu)].map(([, name]) => name),
+    ...[...text.matchAll(/^\s*export\s+(?:type\s+)?\{([^}]*)\}/gmu)].flatMap(([, names]) => uncommented(names).split(',').map(name => name.trim().split(/\s+/u).at(-1))),
+  ]);
+}
+
 function problems(repo, { base, tree, rows, message }) {
   const { git, root } = repo;
   const found = [];
   if (AI_AUTHOR.test(message)) found.push('The message names an AI as author. Remove that line.');
-  for (const { name } of rows) if (/^\.project(?:\/|$)/u.test(name)) found.push(`${name}: .project is never landed`);
+  for (const { name, from } of rows) {
+    if (/^\.project(?:\/|$)/u.test(name)) found.push(`${name}: .project is never landed`);
+    if (!from && /\.(?:rej|orig)$/u.test(name)) found.push(`${name}: left behind by patch. Put in what it refused, delete this file, then make the patch again.`);
+  }
 
   if (!/^Migration-Consolidation: approved$/mu.test(message)) {
     const folders = [...new Set(rows.map(({ name }) => MIGRATION.exec(name)?.[1]).filter(Boolean))];
@@ -446,23 +505,69 @@ function problems(repo, { base, tree, rows, message }) {
   }
   flush();
 
-  // A new file that a landed file imports but that nobody named.
-  const sources = rows.filter(row => row.to && /\.[cm]?[jt]sx?$/u.test(row.name));
-  if (sources.length) {
+  // A new file, or a new name in a file, that a landed file imports but that nobody named.
+  const code = rows.filter(row => /\.[cm]?[jt]sx?$/u.test(row.name));
+  if (code.length) {
+    const sources = code.filter(row => row.to);
     const landed = new Set(list(git(['ls-tree', '-r', '-z', '--name-only', tree])));
     const missing = new Map();
+    const taken = [];
     const text = readBlobs(repo, sources.map(row => blobOf(row.to)));
+    const pathsFrom = (name, specifier) => {
+      const app = /^apps\/[^/]+\/(?:sources|src)\//u.exec(name)?.[0];
+      const target = app && specifier.startsWith('@/') ? app + specifier.slice(2) : posix.join(posix.dirname(name), specifier);
+      const stem = target.replace(/\.([cm]?)jsx?$/u, '');
+      return [target, ...[target, stem, `${target}/index`].flatMap(path =>
+        ['.ts', '.tsx', '.mts', '.cts', '.js', '.mjs', '.cjs', '.d.ts', '.d.mts', '.json'].map(extension => path + extension))];
+    };
+
+    // A name that this landing takes away, but that a file it does not touch still imports.
+    const gone = new Map();
+    const changed = code.filter(row => row.from && !madeByScript(row.name));
+    readBlobs(repo, changed.map(row => blobOf(row.from))).forEach((source, i) => {
+      const { name, to } = changed[i];
+      const after = to ? namedExports(text[sources.indexOf(changed[i])]) : new Set();
+      const names = after && [...namedExports(source) ?? []].filter(one => one && !after.has(one));
+      if (names?.length) gone.set(name, new Set(names));
+    });
+    if (gone.size) {
+      const own = new Set(rows.map(row => row.name));
+      const names = [...new Set([...gone.values()].flatMap(one => [...one]))];
+      const users = list(git(['grep', '-lzFw', ...names.flatMap(one => ['-e', one]), tree, '--', ...['ts', 'tsx', 'mts', 'js', 'mjs'].map(end => `*.${end}`)],
+        { exits: [0, 1], literal: false })).map(one => one.slice(tree.length + 1)).filter(one => !own.has(one) && !madeByScript(one));
+      readBlobs(repo, users.map(one => `${tree}:${one}`)).forEach((source, i) => {
+        for (const [specifier, wanted] of namedImports(source)) {
+          if (!/^(?:\.{1,2}|@)\//u.test(specifier)) continue;
+          const files = pathsFrom(users[i], specifier);
+          const from = files.find(path => gone.get(path)?.has(wanted));
+          if (from) taken.push({ name: users[i], wanted, files: files.filter(path => landed.has(path)), from });
+        }
+      });
+    }
+
     sources.forEach(({ name }, i) => {
+      const paths = specifier => pathsFrom(name, specifier);
+      for (const [specifier, wanted] of namedImports(text[i])) {
+        if (!/^(?:\.{1,2}|@)\//u.test(specifier)) continue;
+        const files = paths(specifier).filter(path => landed.has(path));
+        if (files.length && !files.some(madeByScript)) taken.push({ name, wanted, files });
+      }
       for (const [, specifier] of text[i].matchAll(/(?:\bfrom|\bimport|\brequire)\s*\(?\s*['"](\.{1,2}\/[^'"]+)['"]/gu)) {
-        const target = posix.join(posix.dirname(name), specifier);
-        const stem = target.replace(/\.([cm]?)jsx?$/u, '');
-        const candidates = [target, ...[target, stem, `${target}/index`].flatMap(path =>
-          ['.ts', '.tsx', '.mts', '.cts', '.js', '.mjs', '.cjs', '.json'].map(extension => path + extension))];
+        const candidates = paths(specifier);
         if (candidates.some(path => landed.has(path))) continue;
         const local = candidates.find(path => statOf(join(root, path))?.isFile());
         if (local) missing.set(local, name);
       }
     });
+    const files = [...new Set(taken.flatMap(one => one.files))];
+    const exported = new Map(readBlobs(repo, files.map(path => `${tree}:${path}`)).map((source, i) => [files[i], namedExports(source)]));
+    for (const { name, wanted, files, from } of taken) {
+      if (files.some(path => !exported.get(path) || exported.get(path).has(wanted))) continue;
+      if (from) { found.push(`${name}: still imports ${wanted}, which this landing takes out of ${from}. Change this file too, or keep the name.`); continue; }
+      const open = files.find(path => statOf(join(root, path))?.isFile() && namedExports(readFileSync(join(root, path), 'utf8'))?.has(wanted));
+      found.push(open ? `${open}: ${name} imports ${wanted}, which is only in the open edit of it here. Land it too, or first.`
+        : `${name}: imports ${wanted} from ${files[0]}, which does not export it`);
+    }
     if (missing.size) {
       const ignored = new Set(list(repo.raw(['check-ignore', '-z', '--stdin'],
         { input: inputPaths([...missing.keys()]), exits: [0, 1], literal: false }).stdout));
@@ -493,6 +598,7 @@ function problems(repo, { base, tree, rows, message }) {
 }
 
 function readBlobs({ git }, blobs) {
+  if (!blobs.length) return [];
   const out = git(['cat-file', '--batch'], { input: blobs.join('\n') + '\n', encoding: 'buffer' });
   let at = 0;
   return blobs.map(() => {
@@ -503,16 +609,17 @@ function readBlobs({ git }, blobs) {
   });
 }
 
-function withLock(repo, run) {
+/** A dry run changes nothing, so it need not be alone: waiting for the landings, and holding them up, helps nobody. */
+function withLock(repo, run, alone = true) {
   const scratch = mkdtempSync(join(tmpdir(), 'happier-land-'));
   const fd = openSync(join(repo.common, 'p03-commit-partial.lock'), 'a');
   try {
     // The kernel releases the lock when this process ends, however it ends.
-    if (process.platform === 'linux') {
+    if (alone && process.platform === 'linux') {
       const lock = spawnSync('flock', ['3'], { stdio: ['ignore', 'ignore', 'inherit', fd] });
       if (lock.status !== 0) throw new Error('Could not lock the checkout for landing');
     }
-    if (repo.follows) recoverSwap(repo);
+    if (alone && repo.follows) recoverSwap(repo);
     return run(scratch);
   } finally {
     closeSync(fd);
@@ -554,6 +661,7 @@ export function land({ cwd = process.cwd(), paths = [], patchFile, messageFile, 
   const repo = openRepo(cwd);
   const { git, rev } = repo;
   const message = readFileSync(messageFile, 'utf8');
+  const patch = patchFile && readFileSync(patchFile);
   if (!message.trim()) throw new Error('The message is empty');
   if (!paths.length === !patchFile) throw new Error(usage);
   for (const name of paths) {
@@ -574,7 +682,7 @@ export function land({ cwd = process.cwd(), paths = [], patchFile, messageFile, 
       const index = join(scratch, 'land');
       git(['read-tree', base], { index });
       if (patchFile) {
-        try { git(['apply', '--cached', '--3way', '--whitespace=nowarn', '--', patchFile], { index }); }
+        try { git(['apply', '--cached', '--3way', '--whitespace=nowarn', '-'], { index, input: patch }); }
         catch (error) { throw new Error(`The patch does not fit the newest v0.3 (${base.slice(0, 11)}):\n${error.message}`); }
       } else {
         const here = drafts(repo, paths, scratch);
@@ -583,7 +691,7 @@ export function land({ cwd = process.cwd(), paths = [], patchFile, messageFile, 
         const next = paths.map(name => {
           const hold = merged.get(name) ?? holdOf(repo, name);
           const old = hold ? versions(repo, hold, [name]).get(name) : start.get(name);
-          const version = combine(repo, here.get(name), old, landed.get(name));
+          const version = combine(repo, name, here.get(name), old, landed.get(name));
           if (version === false) conflicts.push(name);
           else if (!version && !old && !landed.get(name)) throw new Error(`${name}: no such file`);
           return [name, version];
@@ -606,7 +714,7 @@ export function land({ cwd = process.cwd(), paths = [], patchFile, messageFile, 
       if (undone.length) throw new Error(undoneText(undone, base));
       const found = problems(repo, { base, tree, rows, message });
       if (found.length) throw new Error(`Not landed:\n${found.map(line => `  ${line}`).join('\n')}`);
-      const commit = git(['commit-tree', tree, '-p', base, '-F', resolve(messageFile)]).trim();
+      const commit = git(['commit-tree', tree, '-p', base, '-F', '-'], { input: message }).trim();
       if (dry) return commit;
       try { git(['push', '--quiet', '--no-follow-tags', 'origin', `${commit}:${BRANCH}`]); }
       catch (error) {
@@ -621,7 +729,7 @@ export function land({ cwd = process.cwd(), paths = [], patchFile, messageFile, 
       tellTypeErrors(repo, message);
       return commit;
     }
-  });
+  }, !dry);
 }
 
 /** Brings a checkout of v0.3 to the newest landed version. */
@@ -649,8 +757,6 @@ function main(args) {
     else if (arg === '--patch-file' && !options.patchFile) options.patchFile = resolve(args[++i]);
     else if (arg === '--merged') options.merged.push(args[++i]);
     else if (arg === '--dry-run' || arg === '--dry') options.dry = true;
-    else if (arg === '--queue-first') continue; // Written in many notes. There is no queue any more.
-    else if (arg === '--base') i += 1; // The merge finds the base itself.
     else if (arg === '--') { options.paths = args.slice(i + 1); break; } else throw new Error(usage);
   }
   if (!options.messageFile) throw new Error(usage);

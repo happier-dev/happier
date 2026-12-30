@@ -26,6 +26,21 @@ beforeEach(async () => {
 afterEach(async () => { standardCleanup(); clearMachineRequestReachabilityForTest(); vi.useRealTimers(); getStorage().setState(initialStorage, true); await home.reset(); });
 
 describe('useSessionMachineReachability', () => {
+    it('uses the observed handoff destination for presence while the cached computer remains online', async () => {
+        const store = getStorage();
+        const awayMachine = createAnsweredMachineFixture({ id: 'm2', active: false, activeAt: 1 });
+        await act(async () => store.getState().applyMachines([awayMachine], false, {
+            sourceServerId: serverId, sourceAccountId: 'account',
+        }));
+        const observed = createSessionFixture({ id: 's1', serverId, active: false,
+            metadata: { machineId: 'm2', path: '/handoff', host: 'host-2' } });
+        const prior = await renderHook(() => useSessionMachineReachability('s1', serverId));
+        expect(prior.getCurrent()).toMatchObject({ machineReachability: 'reachable', machineRpcTargetAvailable: true });
+
+        const current = await renderHook(() => useSessionMachineReachability('s1', serverId, observed));
+        expect(current.getCurrent()).toMatchObject({ machineReachability: 'unreachable', machineRpcTargetAvailable: false });
+    });
+
     it('renders the member Session header, Board card and Machine rail once for the same pushed native Start', async () => {
         const { buildUpdatedMachineFromSocketUpdate } = await import('@/sync/engine/machines/syncMachines');
         const { buildBoardCards } = await import('@/components/boards/model/boardCards');
@@ -112,23 +127,23 @@ describe('useSessionMachineReachability', () => {
         const hook = await renderHook(() => useSessionMachineReachability('  s1  ', serverId));
         const lastHeartbeat = getStorage().getState().machines.m1!.activeAt;
         expect(hook.getCurrent()).toEqual({ machineReachable: true, machineOnline: true,
-            machineRpcTargetAvailable: true, machineReachability: 'reachable', machineLastSeenAt: null, machinePower: null });
+            machineRpcTargetAvailable: true, machineReachability: 'reachable', machineLastSeenAt: null, machinePower: null, sleepingComputer: null });
         await act(async () => { vi.advanceTimersByTime(60_001); });
         // The server owns the deadline. A client's clock does not contradict
         // its pushed fact; expiry arrives with the last admitted heartbeat.
         expect(hook.getCurrent()).toEqual({ machineReachable: true, machineOnline: true,
-            machineRpcTargetAvailable: true, machineReachability: 'reachable', machineLastSeenAt: null, machinePower: null });
+            machineRpcTargetAvailable: true, machineReachability: 'reachable', machineLastSeenAt: null, machinePower: null, sleepingComputer: null });
         const source = { sourceServerId: serverId, sourceAccountId: 'account' };
         await act(async () => getStorage().getState().applyMachineActivityUpdates([
             { id: 'm1', active: false, activeAt: lastHeartbeat },
         ], source));
         expect(hook.getCurrent()).toEqual({ machineReachable: false, machineOnline: false,
-            machineRpcTargetAvailable: false, machineReachability: 'unreachable', machineLastSeenAt: lastHeartbeat, machinePower: null });
+            machineRpcTargetAvailable: false, machineReachability: 'unreachable', machineLastSeenAt: lastHeartbeat, machinePower: null, sleepingComputer: null });
         await act(async () => getStorage().getState().applyMachineActivityUpdates([
             { id: 'm1', active: true, activeAt: Date.now() },
         ], source));
         expect(hook.getCurrent()).toEqual({ machineReachable: true, machineOnline: true,
-            machineRpcTargetAvailable: true, machineReachability: 'reachable', machineLastSeenAt: null, machinePower: null });
+            machineRpcTargetAvailable: true, machineReachability: 'reachable', machineLastSeenAt: null, machinePower: null, sleepingComputer: null });
     });
 
     it('does not update visible reachability when an unrelated background session changes', async () => {

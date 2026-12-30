@@ -1,10 +1,11 @@
+import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { openBrowserRecordDatabase } from '@/sync/domains/state/browserRecordStorage';
 import { ATMOSPHERE_PICTURE_MAX_EDGE } from '@happier-dev/brand/atmosphere';
 import { createBuiltinPictureAcquisition, readPictureSource } from './ensureBuiltinPicture';
 import type { PictureInfo, PictureInput, PictureStore, BuiltinPicture, PicturePreparationOptions } from './pictureStore.types';
-import { createPictureStoreAccess } from './pictureStoreAccess';
+import { createPictureStoreAccess, pictureMatchesScope } from './pictureStoreAccess';
 
-type WebPictureRecord = PictureInfo & Readonly<{ data: Blob; thumb?: Blob; source?: BuiltinPicture['src'] }>;
+type WebPictureRecord = PictureInfo & Readonly<{ data: Blob; thumb?: Blob; source?: BuiltinPicture['src']; accountKey?: string }>;
 const access = createPictureStoreAccess(readRecordFromStore);
 const get = access.get;
 
@@ -20,6 +21,7 @@ function readRecord(value: unknown): WebPictureRecord | undefined {
     }
     const source = 'source' in value ? readPictureSource(value.source) : undefined;
     return { localId: value.localId, kind: value.kind, createdAtMs: value.createdAtMs, size: value.size,
+        ...('accountKey' in value && typeof value.accountKey === 'string' ? { accountKey: value.accountKey } : {}),
         ...(source ? { source } : {}),
         data: value.data, ...('thumb' in value && value.thumb instanceof Blob ? { thumb: value.thumb } : {}) };
 }
@@ -61,7 +63,14 @@ async function readRecordFromStore(localId: string): Promise<WebPictureRecord | 
     return new Promise((resolve, reject) => {
         const transaction = database.transaction('pictures', 'readonly');
         const request = transaction.objectStore('pictures').get(localId);
-        transaction.oncomplete = () => { try { resolve(readRecord(request.result)); } catch (error) { reject(error); } };
+        transaction.oncomplete = () => {
+            try {
+                const record = readRecord(request.result);
+                if (!record) return resolve(undefined);
+                const { accountKey: _accountKey, ...picture } = record;
+                resolve(picture);
+            } catch (error) { reject(error); }
+        };
         transaction.onabort = () => reject(transaction.error ?? new Error('Atmosphere picture read aborted.'));
         transaction.onerror = () => reject(transaction.error);
     });
@@ -72,6 +81,7 @@ async function put(input: PictureInput): Promise<WebPictureRecord> {
     const previous = await readRecordFromStore(input.localId);
     const record: WebPictureRecord = { localId: input.localId, kind: input.kind,
         createdAtMs: previous?.createdAtMs ?? Date.now(), size: data.size + (thumb?.size ?? 0), data,
+        ...(input.kind === 'user' ? { accountKey: serverAccountScopeKeySuffix(input.accountScope) } : {}),
         ...(input.source ? { source: input.source } : {}),
         ...(thumb ? { thumb } : {}) };
     const database = await openBrowserRecordDatabase('pictures');
@@ -83,28 +93,36 @@ async function put(input: PictureInput): Promise<WebPictureRecord> {
         transaction.onerror = () => reject(transaction.error);
     });
     access.changed(input.localId, input.kind, previous?.kind);
-    return record;
+    const { accountKey: _accountKey, ...picture } = record;
+    return picture;
 }
-async function remove(localId: string): Promise<void> {
+async function removeMatching(matches: (record: WebPictureRecord) => boolean, localId?: string): Promise<boolean> {
     const database = await openBrowserRecordDatabase('pictures');
-    let kind: WebPictureRecord['kind'] | undefined;
+    const removed: Array<Pick<PictureInfo, 'localId' | 'kind'>> = [];
     await new Promise<void>((resolve, reject) => {
         const transaction = database.transaction('pictures', 'readwrite', { durability: 'strict' });
         const store = transaction.objectStore('pictures');
-        const request = store.get(localId);
+        const request = localId === undefined ? store.index('kind').openCursor('user') : store.openCursor(localId);
         request.onsuccess = () => {
-            const value: unknown = request.result;
-            if (typeof value === 'object' && value !== null && 'kind' in value
-                && (value.kind === 'user' || value.kind === 'builtin')) kind = value.kind;
+            const cursor = request.result;
+            if (!cursor) return;
+            try {
+                const record = readRecord(cursor.value);
+                if (record && matches(record)) {
+                    cursor.delete();
+                    removed.push({ localId: record.localId, kind: record.kind });
+                }
+                if (localId === undefined) cursor.continue();
+            } catch (error) { transaction.abort(); reject(error); }
         };
-        store.delete(localId);
         transaction.oncomplete = () => resolve();
         transaction.onabort = () => reject(transaction.error ?? new Error('Atmosphere picture removal aborted.'));
         transaction.onerror = () => reject(transaction.error);
     });
-    access.changed(localId, kind);
+    for (const info of removed) access.changed(info.localId, info.kind);
+    return removed.length > 0;
 }
-async function list(kind?: PictureInfo['kind']): Promise<PictureInfo[]> {
+async function listMatching(kind: PictureInfo['kind'] | undefined, matches: (record: WebPictureRecord) => boolean): Promise<PictureInfo[]> {
     const database = await openBrowserRecordDatabase('pictures');
     return new Promise((resolve, reject) => {
         const transaction = database.transaction('pictures', 'readonly');
@@ -116,7 +134,7 @@ async function list(kind?: PictureInfo['kind']): Promise<PictureInfo[]> {
             if (!cursor) return;
             try {
                 const record = readRecord(cursor.value);
-                if (record) pictures.push({ localId: record.localId, kind: record.kind, createdAtMs: record.createdAtMs, size: record.size });
+                if (record && matches(record)) pictures.push({ localId: record.localId, kind: record.kind, createdAtMs: record.createdAtMs, size: record.size });
                 cursor.continue();
             } catch (error) { transaction.abort(); reject(error); }
         };
@@ -126,7 +144,17 @@ async function list(kind?: PictureInfo['kind']): Promise<PictureInfo[]> {
     });
 }
 export const pictureStore = {
-    prepare, put, get, remove, list,
+    prepare, put, get,
+    remove(localId: string, scope?: ServerAccountScope) {
+        return removeMatching(pictureMatchesScope(scope ? 'user' : 'builtin', scope), localId);
+    },
+    list(kind?: PictureInfo['kind'], scope?: ServerAccountScope | null) {
+        const matchesUser = pictureMatchesScope('user', scope);
+        return listMatching(kind, info => info.kind === 'builtin' || matchesUser(info));
+    },
+    async forgetAccounts(matches: (accountKey: string) => boolean) {
+        await removeMatching(info => info.kind === 'user' && info.accountKey !== undefined && matches(info.accountKey));
+    },
     ...createBuiltinPictureAcquisition({ get, put }, prepare, fetchBuiltinPicture),
     subscribe: access.subscribe,
     getRevision: access.getRevision,

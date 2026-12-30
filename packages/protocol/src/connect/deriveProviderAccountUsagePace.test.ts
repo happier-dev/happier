@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { buildProviderAccountUsageRecordId, PROVIDER_ACCOUNT_USAGE_DAY_MS, ProviderAccountUsageSnapshotV1Schema,
   type ProviderAccountUsageSnapshotV1 } from './providerAccountUsagePrimitives.js';
 import { buildProviderAccountUsageDaySummaryV1 } from './providerAccountUsageDaySummary.js';
+import { readProviderAccountUsagePaceHistoryV1 } from './providerAccountUsageHistory.js';
 import { deriveProviderAccountUsageEarlierWindowCurves, deriveProviderAccountUsagePace, deriveProviderAccountUsageUnusedCapacity,
   getProviderAccountUsageDerivationInterval, hasProviderAccountUsageWitnessedReset, readProviderAccountUsageWindowComparabilityReason,
   resolveProviderAccountUsageRecentHistoryRangesV1 } from './deriveProviderAccountUsagePace.js';
@@ -12,6 +13,29 @@ function snapshot(at = 250): ProviderAccountUsageSnapshotV1 {
 }
 
 describe('accepted provider usage pace', () => {
+  it('records the best ended week below exhaustion, with the historical meter and plan names', () => {
+    const day = PROVIDER_ACCOUNT_USAGE_DAY_MS;
+    const reading = (dayNumber: number, resetDay: number, used: number, durationDays = 7) => {
+      const value = snapshot(dayNumber * day);
+      return { ...value, planLabel: 'Historical plan', meters: [{ ...value.meters[0]!, label: 'Weekly requests',
+        used, utilizationPct: used, resetsAt: resetDay * day, windowDurationMs: durationDays * day }] };
+    };
+    const lower = reading(7, 7, 35);
+    const best = reading(14, 14, 94);
+    const exhausted = [reading(20, 21, 100), reading(21, 21, 100)];
+    const short = reading(22, 22, 99, 1);
+    const open = reading(25, 28, 99);
+    const nowMs = 25 * day;
+    const read = (history: ProviderAccountUsageSnapshotV1[]) => deriveProviderAccountUsageUnusedCapacity({ history, nowMs });
+    expect(read([lower, best, ...exhausted, short, open])).toMatchObject({
+      bestUsedWeek: { window: { windowStartAtMs: 7 * day, resetAtMs: 14 * day }, usedFraction: .94,
+        meterLabel: 'Weekly requests', planLabel: 'Historical plan' },
+    });
+    expect(read([...exhausted, short, open])).not.toHaveProperty('bestUsedWeek');
+    expect(read([lower])).toMatchObject({ bestUsedWeek: { usedFraction: .35 } });
+    expect(read([reading(14, 14, 100)])).toMatchObject({ bestUsedWeek: { usedFraction: 1 } });
+  });
+
   it('withholds pace and unused capacity when a counter drops and then recovers within the same window', () => {
     const reading = (at: number, used: number) => {
       const value = snapshot(at);
@@ -269,6 +293,26 @@ describe('accepted provider usage pace', () => {
           unusedFraction: expect.closeTo(8 / 15), sampleCount: 2 } },
         secondWindow,
       ] });
+  });
+  it('keeps what an ended window measured when the refresh after its last reading failed', () => {
+    const measured = snapshot(800);
+    const failure: ProviderAccountUsageSnapshotV1 = { ...measured, state: 'error_last_known_good',
+      diagnostics: [{ kind: 'provider_http', code: 'network', observedAtMs: 900 }] };
+    const summary = (snapshots: readonly ProviderAccountUsageSnapshotV1[]) =>
+      buildProviderAccountUsageDaySummaryV1({ recordId: measured.recordId, dayStartAtMs: 0, snapshots });
+    const unused = (history: readonly ProviderAccountUsageSnapshotV1[]) =>
+      deriveProviderAccountUsageUnusedCapacity({ history, nowMs: 1000 }).windows.map(({ value }) => value);
+    const known = [expect.objectContaining({ status: 'available', unusedFraction: .375 })];
+    for (const order of [[measured, failure], [failure, measured]]) {
+      expect.soft(unused(order)).toEqual(known);
+      expect.soft(unused(readProviderAccountUsagePaceHistoryV1([], [summary(order)]))).toEqual(known);
+    }
+    // The measured reading only survives in the day's summary; the failure is still among the details.
+    expect.soft(unused(readProviderAccountUsagePaceHistoryV1([failure], [summary([measured])]))).toEqual(known);
+    expect.soft(unused(readProviderAccountUsagePaceHistoryV1([measured], [summary([failure])]))).toEqual(known);
+    const onlyFailed = [{ status: 'insufficient_basis', reason: 'stale' }];
+    expect(unused([failure])).toEqual(onlyFailed);
+    expect(unused(readProviderAccountUsagePaceHistoryV1([failure], [summary([failure])]))).toEqual(onlyFailed);
   });
   it('withholds zero elapsed, stale, unknown window and incompatible history', () => {
     expect(deriveProviderAccountUsagePace({ snapshot: snapshot(0), meterId: 'weekly', nowMs: 0 })).toMatchObject({ status: 'unavailable', reason: 'zero_elapsed' });

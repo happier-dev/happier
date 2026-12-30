@@ -1,4 +1,8 @@
+import { fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { on } from 'node:events';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerAccountUsageRoutes } from '@/app/api/routes/account/registerAccountUsageRoutes';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -15,7 +19,8 @@ import { eventRouter } from '@/app/events/eventRouter';
 import { nativeUsageCoverageKey } from './nativeUsageSourceCoverage';
 import { admitTeamCredentialUsageInTx } from '@/app/teams/credentials/teamCredentialUsageAdmission';
 
-const deletePageSize = portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 1 });
+const deleteFixedBindings = 9;
+const deletePageSize = portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: deleteFixedBindings });
 
 function observation(observedAt: number, externalKey: string) {
     return {
@@ -23,6 +28,26 @@ function observation(observedAt: number, externalKey: string) {
         tokens: { input: 1, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1 },
         cost: { reportedUsd: 0, estimatedUsd: null, currency: 'USD' },
     } as const;
+}
+
+/** Another writer commits between the selection of a page and its deletion. */
+function afterCandidateRead(overlap: (rows: readonly { id: string }[]) => Promise<void>): () => void {
+    const transaction = db.$transaction;
+    db.$transaction = new Proxy(transaction, { apply(target, receiver, [run, options]) {
+        const observe = (tx: Tx) => run(new Proxy(tx, { get(storage, property, txReceiver) {
+            if (property !== 'usageEvent') return Reflect.get(storage, property, txReceiver);
+            return new Proxy(storage.usageEvent, { get(events, member, delegateReceiver) {
+                if (member !== 'findMany') return Reflect.get(events, member, delegateReceiver);
+                return async (args: Parameters<typeof events.findMany>[0]) => {
+                    const rows = await events.findMany(args);
+                    if (args?.select?.metadata) await overlap(rows);
+                    return rows;
+                };
+            } });
+        } }));
+        return Reflect.apply(target, receiver, [observe, options]);
+    } });
+    return () => { db.$transaction = transaction; };
 }
 
 describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Usage native-history write cost on PostgreSQL', () => {
@@ -169,7 +194,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Usage native-hi
                 expect(reads).toHaveLength(Math.ceil((count + 2) / deletePageSize));
                 expect(reads.slice(1).every(query => /"id"\s*>\s*\$\d+/i.test(query)), 'later reads must use the last candidate key').toBe(true);
                 expect(usageQueries.indexOf(deletes[0]!)).toBeLessThan(usageQueries.indexOf(reads[1]!));
-                expect(Math.max(...deletes.map(query => query.match(/\$\d+/g)?.length ?? 0))).toBeLessThanOrEqual(deletePageSize + 1);
+                expect(Math.max(...deletes.map(query => query.match(/\$\d+/g)?.length ?? 0))).toBeLessThanOrEqual(deletePageSize + deleteFixedBindings);
                 // Rows outside the range stay, so the source's fact stays too and only loses its completeness.
                 await expect(db.usageAccountingProjection.findUnique({ where: { recordKey: coverageKey } }))
                     .resolves.toMatchObject({ payload: 'invalidated' });
@@ -241,39 +266,46 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Usage native-hi
             const refreshedResources = () => statements
                 .filter(event => /^SELECT\b/i.test(event.query.trimStart()) && event.query.includes('"TeamCredentialResource"'))
                 .flatMap(event => JSON.parse(event.params) as string[]);
-            const transaction = db.$transaction;
+            const peerEntry = fileURLToPath(new URL('./nativeUsageDeletePeer.fixture.mjs', import.meta.url));
+            const peer = fork(peerEntry, [], {
+                cwd: fileURLToPath(new URL('../../..', import.meta.url)),
+                execArgv: ['--conditions=happier-source', '--import', createRequire(import.meta.url).resolve('tsx/esm')],
+            });
+            const exited = new Promise<void>(resolve => peer.once('close', () => resolve()));
+            const messages = on(peer, 'message', { close: ['exit'] });
+            const receive = async (stage: string): Promise<unknown> => {
+                const message = await messages.next();
+                if (message.done) throw new Error(`Deletion peer exited before ${stage}`);
+                return message.value[0];
+            };
             let overlapped = false;
             let deletedBeforeOverlap = false;
-            statements.length = 0;
-            db.$transaction = new Proxy(transaction, { apply(target, receiver, [run, options]) {
-                const observe = (tx: Tx) => run(new Proxy(tx, { get(storage, property, txReceiver) {
-                    if (property !== 'usageEvent') return Reflect.get(storage, property, txReceiver);
-                    return new Proxy(storage.usageEvent, { get(events, member, delegateReceiver) {
-                        if (member !== 'findMany') return Reflect.get(events, member, delegateReceiver);
-                        return async (args: Parameters<typeof events.findMany>[0]) => {
-                            const rows = await events.findMany(args);
-                            if (!overlapped && args?.select?.metadata && rows.some(row => row.id === conflictingId)) {
-                                overlapped = true;
-                                deletedBeforeOverlap = statements.some(event => /^DELETE\b/i.test(event.query.trimStart())
-                                    && event.query.includes('"UsageEvent"'));
-                                statements.length = 0;
-                                const narrow = { ...broad, dateRange: { startMs: firstObservedAt, endMs: firstObservedAt } };
-                                await expect(deleteNativeUsageHistory(accountId, narrow))
-                                    .resolves.toEqual({ ok: true, deletedEventCount: 1 });
-                                expect(refreshedResources()).toContain(resources[0]!.id);
-                                statements.length = 0;
-                            }
-                            return rows;
-                        };
-                    } });
-                } }));
-                return Reflect.apply(target, receiver, [observe, options]);
-            } });
             try {
-                await expect(deleteNativeUsageHistory(accountId, broad))
-                    .resolves.toEqual({ ok: true, deletedEventCount: deletePageSize + 1 });
+                expect(await receive('connecting')).toEqual({ ready: true });
+                statements.length = 0;
+                const restore = afterCandidateRead(async rows => {
+                    if (overlapped || !rows.some(row => row.id === conflictingId)) return;
+                    overlapped = true;
+                    deletedBeforeOverlap = statements.some(event => /^DELETE\b/i.test(event.query.trimStart())
+                        && event.query.includes('"UsageEvent"'));
+                    // Separate Home processes hold independent in-process write locks.
+                    peer.send({ accountId, request: { ...broad, dateRange: { startMs: firstObservedAt, endMs: firstObservedAt } } });
+                    expect(await receive('deleting')).toEqual({
+                        result: { ok: true, deletedEventCount: 1 },
+                        refreshedResources: expect.arrayContaining([resources[0]!.id]),
+                    });
+                    statements.length = 0;
+                });
+                try {
+                    await expect(deleteNativeUsageHistory(accountId, broad))
+                        .resolves.toEqual({ ok: true, deletedEventCount: deletePageSize + 1 });
+                } finally {
+                    restore();
+                }
             } finally {
-                db.$transaction = transaction;
+                await messages.return?.();
+                if (peer.exitCode === null && peer.signalCode === null && peer.pid) peer.kill();
+                await exited;
             }
             expect(overlapped).toBe(true);
             expect(deletedBeforeOverlap, 'overlap must occur after a page already deleted rows').toBe(true);
@@ -290,6 +322,31 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Usage native-hi
             await db.teamCredentialResource.deleteMany({ where: { teamId: team.id } });
             await db.team.delete({ where: { id: team.id } });
         }
+    });
+
+    it('keeps a native reply that an upload moves out of the dates while they are being deleted', async () => {
+        const machineId = randomUUID();
+        const subject = { kind: 'native' as const, machineId, sourceRootKey: randomUUID(),
+            agent: { pluginId: 'happier.agent.codex', localId: 'codex' }, nativeSessionKey: randomUUID() };
+        await db.machine.create({ data: { id: machineId, accountId, metadata: '{}' } });
+        const [stays, moves] = [randomUUID(), randomUUID()];
+        const native = [stays, moves].map(externalKey => ({ ...observation(1_000, externalKey), subject, source: 'codex-native' }));
+        await expect(recordNativeUsageEventBatch(accountId, native, () => false, native.length))
+            .resolves.toMatchObject({ acknowledgedCount: 2 });
+        const moved = await db.usageEvent.findFirstOrThrow({ where: { accountId, machineId, externalKey: moves } });
+        let reads = 0;
+        const restore = afterCandidateRead(async () => {
+            if (++reads === 1) await db.usageEvent.update({ where: { id: moved.id }, data: { observedAt: new Date(5_000) } });
+        });
+        try {
+            await expect(deleteNativeUsageHistory(accountId, { machineId, sourceRootKey: subject.sourceRootKey,
+                dateRange: { startMs: 1_000, endMs: 2_000 } })).resolves.toEqual({ ok: true, deletedEventCount: 1 });
+        } finally {
+            restore();
+        }
+        expect(reads).toBe(2);
+        expect(await db.usageEvent.findMany({ where: { accountId, machineId }, select: { externalKey: true, observedAt: true } }))
+            .toEqual([{ externalKey: moves, observedAt: new Date(5_000) }]);
     });
 
     it('lets an Account writer commit during a material usage write without serialization retries or a second parent update', async () => {

@@ -116,6 +116,7 @@ export async function withGeneratedElevenLabsVoiceRuntime(
         canApproveRequests?: boolean;
         actionsSettings?: ActionsSettingsV1;
         route?: Parameters<typeof serveAccountHomes>[0]['route'];
+        onTranscriptPage?: () => void;
     }> = {},
 ): Promise<void> {
     const { storage } = await import('@/sync/domains/state/storage');
@@ -147,7 +148,7 @@ export async function withGeneratedElevenLabsVoiceRuntime(
     const entry = BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES.find(value => value.pluginId === 'happier.voice.elevenlabs');
     if (!entry) throw new Error('Missing generated ElevenLabs contribution');
     const metadata = createSessionMetadataHttpBoundary(() => storage.getState().sessions);
-    const transcriptAcknowledgements = new Map<string, { id: string; seq: number; localId: string; createdAt: number }>();
+    const transcriptAcknowledgements = new Map<string, { id: string; seq: number; localId: string; createdAt: number; content: unknown }>();
     // A saved API key binds no connected Account; the Home still serves its empty purpose catalog.
     const purposes = createConnectedPurposeCatalogHttpBoundary();
     const features = createRootLayoutFeaturesResponse();
@@ -195,11 +196,14 @@ export async function withGeneratedElevenLabsVoiceRuntime(
                 SessionMessageRoleSchema.parse(body.messageRole);
                 const existing = transcriptAcknowledgements.get(body.localId);
                 const message = existing ?? { id: `qa-transcript-${transcriptAcknowledgements.size + 1}`,
-                    seq: transcriptAcknowledgements.size + 1, localId: body.localId, createdAt: Date.now() };
+                    seq: transcriptAcknowledgements.size + 1, localId: body.localId, createdAt: Date.now(), content: body.content };
                 transcriptAcknowledgements.set(body.localId, message);
                 return Response.json({ didWrite: !existing, didUpdate: !!existing, message });
             }
-            if (/\/messages$/.test(request.path)) return Response.json({ messages: [], hasMore: false });
+            if (/\/messages$/.test(request.path)) {
+                options.onTranscriptPage?.();
+                return Response.json({ messages: [...transcriptAcknowledgements.values()], hasMore: false });
+            }
             const init = { method: request.method, headers: request.headers,
                 body: request.body === undefined ? undefined : JSON.stringify(request.body) };
             return metadata.handle(request.url, init) ?? createEmptyAccountBootstrapHttpResponse(request.path, init) ?? undefined;

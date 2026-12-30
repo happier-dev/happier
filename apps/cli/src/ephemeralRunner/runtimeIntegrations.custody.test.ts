@@ -1002,6 +1002,39 @@ describe('production Runner pre-handle resource custody', () => {
     expect(h.sourceDispose).toHaveBeenCalledOnce();
   });
 
+  it.each(['pre-host startup', 'prompt loop'] as const)('keeps the %s error when ordinary Session shutdown fails too', async stage => {
+    const failure = new Error(`${stage} failed`);
+    const cleanupFailure = new Error('ordinary Session shutdown failed');
+    const stop = stage === 'pre-host startup' ? h.terminateMaterializedSession : h.ordinarySessionStop;
+    stop.mockRejectedValueOnce(cleanupFailure);
+    h.runHostSessionRuntimePlan.mockImplementationOnce(async (
+      plan: { config: { onRuntimeStopReady?(stop: () => Promise<void>): void } },
+    ) => {
+      if (stage === 'prompt loop') plan.config.onRuntimeStopReady?.(h.ordinarySessionStop);
+      throw failure;
+    });
+    const warn = vi.spyOn((await import('@/ui/logger')).logger, 'warn');
+    try {
+      const runtime = await start();
+      const terminal = await runtime.terminal;
+      expect(terminal.status === 'failed' && terminal.error).toBe(failure);
+      expect(stop).toHaveBeenCalledOnce();
+      expect(warn).toHaveBeenCalledWith('Runner Session terminalization failed');
+    } finally { warn.mockRestore(); }
+  });
+
+  it('keeps the construction error when pre-host terminalization fails too', async () => {
+    const failure = new Error('Session runtime plan failed');
+    h.createSessionRuntime.mockRejectedValueOnce(failure);
+    h.terminateMaterializedSession.mockRejectedValueOnce(new Error('ordinary Session shutdown failed'));
+    const warn = vi.spyOn((await import('@/ui/logger')).logger, 'warn');
+    try {
+      await expect(start()).rejects.toBe(failure);
+      expect(h.terminateMaterializedSession).toHaveBeenCalledOnce();
+      expect(warn).toHaveBeenCalledWith('Runner Session terminalization failed');
+    } finally { warn.mockRestore(); }
+  });
+
   it('cancels startup after plan creation and uses the pre-host ordinary Session terminal owner', async () => {
     const controller = new AbortController();
     h.createSessionRuntime.mockImplementationOnce(async () => {

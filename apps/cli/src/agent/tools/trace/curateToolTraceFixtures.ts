@@ -1,3 +1,4 @@
+import { getToolTraceFixtureBaseKeys } from './toolTraceFixtureKeys';
 import { getToolTraceSourceKey, type ToolTraceEvent } from './toolTraceEvent';
 import { getCallIdForIndex, readToolTraceFixtureEvents, sanitizeEventForFixture, type ToolTraceFixturesV2 } from './extractToolTraceFixtures';
 
@@ -87,7 +88,6 @@ export function curateToolTraceFixturesFromJsonlLines(lines: string[], opts?: {
     // Second pass: bucket recordable events using the completed callId index.
     for (const { event: fullEvent, toolName: toolNameFromEvent } of recordableEvents) {
         const sourceKey = getToolTraceSourceKey(fullEvent);
-        const baseKey = `${sourceKey}/${fullEvent.kind}`;
 
         const callId = getCallIdForIndex(fullEvent);
         const sessionId = typeof fullEvent.sessionId === 'string' ? fullEvent.sessionId : 'unknown';
@@ -102,15 +102,9 @@ export function curateToolTraceFixturesFromJsonlLines(lines: string[], opts?: {
                 : null;
         const toolName = toolNameFromEvent ?? toolNameFromCallId;
 
-        const keyWithToolName = toolName ? `${baseKey}/${toolName}` : baseKey;
-
-        // Back-compat for existing allowlists: allow either the more-specific keyWithToolName or the baseKey.
-        const key = (() => {
-            if (!allowlistKeys) return keyWithToolName;
-            if (allowlistKeys.has(keyWithToolName)) return keyWithToolName;
-            if (allowlistKeys.has(baseKey)) return baseKey;
-            return null;
-        })();
+        const key = getToolTraceFixtureBaseKeys(fullEvent, fullEvent.kind)
+            .flatMap(baseKey => toolName ? [`${baseKey}/${toolName}`, baseKey] : [baseKey])
+            .find(candidate => !allowlistKeys || allowlistKeys.has(candidate));
         if (!key) continue;
 
         const scored = { score: scoreEvent(fullEvent), event: fullEvent };

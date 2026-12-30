@@ -1,4 +1,5 @@
 import { SessionMediaFailureV1Schema, SessionMediaItemV1Schema, isReferenceSessionMediaVideoMimeType, type SESSION_MEDIA_VIDEO_MIME_TYPES_V1 } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
+import { readStoredHappierMetaEnvelope } from '@happier-dev/protocol/messages/structured/HappierMetaEnvelope';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { SessionAttachmentHandleV1 } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
 import type { SessionMediaItemV1 } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
@@ -85,6 +86,14 @@ function sanitizeAdvisoryDimensions(item: Record<string, unknown>): Record<strin
     return width && height
         ? { ...withoutDimensions, width, height }
         : withoutDimensions;
+}
+
+export function readStoredSessionMediaMessageMeta(meta: unknown): ParsedSessionMediaMessageMeta | null {
+    if (!isRecord(meta)) return null;
+    const primary = meta.happier == null ? null : readStoredHappierMetaEnvelope(meta.happier);
+    if (primary?.kind === 'session_media.v1') return parseSessionMediaMessageMeta(primary);
+    const legacy = meta.happierMedia == null ? null : readStoredHappierMetaEnvelope(meta.happierMedia);
+    return parseSessionMediaMessageMeta(legacy);
 }
 
 export function parseSessionMediaMessageMeta(value: unknown): ParsedSessionMediaMessageMeta | null {

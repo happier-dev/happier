@@ -1,6 +1,6 @@
 import { installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createScmCapabilities, ScmPullRequestPrepareWorktreeRequestSchema, buildScmChangeKeys,
+import { createScmCapabilities, ScmPullRequestPrepareWorktreeRequestSchema, buildReviewUnits, buildScmChangeKeys,
     SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN, buildScmReviewedMarksKey, buildScmReviewScopeId, type ScmComparison } from '@happier-dev/protocol/scm';
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -12,6 +12,9 @@ import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-de
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
+import { buildProjectAccountRowPhysicalKeyV1, ProjectAccountRowMutationRequestV1Schema, type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { createUiProjectAccountRowsClient } from '@/sync/api/projects/projectAccountRowsClient';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 const rpc = vi.hoisted(() => vi.fn());
@@ -124,6 +127,31 @@ describe('SCM Action target binding', () => {
                 context, executeCanonicalAction })).toMatchObject({ success: true, record: { reviewedChangeKeys: [] } });
             // Reset needs repository/scope authority, never per-file content bodies.
             expect(liveReads).toEqual(['scm.status.snapshot']);
+            const renamedPatch = 'diff --git a/old.ts b/new.ts\nsimilarity index 66%\nrename from old.ts\nrename to new.ts\n'
+                + '--- a/old.ts\n+++ b/new.ts\n@@ -1,3 +1,3 @@\n before\n-old\n+edited\n after\n';
+            const selected = buildReviewUnits('new.ts', 'staged', renamedPatch).map(unit => unit.key);
+            expect(selected).toHaveLength(1);
+            rpc.mockImplementation(async ({ method, payload }: { method: string; payload: unknown }) => {
+                if (method === 'scm.diff.file') {
+                    const renamed = payload && typeof payload === 'object' && 'renamed' in payload && payload.renamed;
+                    return { success: true, diff: renamed && typeof renamed === 'object' && 'previousPath' in renamed
+                        && 'path' in renamed && renamed.previousPath === 'old.ts' && renamed.path === 'new.ts' ? renamedPatch : '' };
+                }
+                if (method !== 'scm.status.snapshot') throw new Error('Expected live working-tree evidence');
+                return { success: true, snapshot: { projectKey: 'machine:/repo', fetchedAt: 1,
+                    repo: { isRepo: true, rootPath: '/repo', backendId: 'git', mode: '.git' },
+                    capabilities: createScmCapabilities({ supportedDiffAreas: ['included'] }),
+                    branch: { head: 'main', upstream: null, ahead: 0, behind: 0, detached: false }, hasConflicts: false,
+                    entries: [{ path: 'new.ts', previousPath: 'old.ts', kind: 'renamed', includeStatus: 'R', pendingStatus: '.', hasIncludedDelta: true }],
+                    totals: { includedFiles: 1, pendingFiles: 0, untrackedFiles: 0, includedAdded: 1, includedRemoved: 1,
+                        pendingAdded: 0, pendingRemoved: 0, isComplete: true } } };
+            });
+            const workingTree = { kind: 'workingTree' as const };
+            expect(await invoke({ actionId: 'scm.diffSummary.reviewed.mark',
+                input: { v: 2, cwd: '/repo', source: workingTree, changeKeys: selected }, context, executeCanonicalAction }))
+                .toMatchObject({ success: true, record: { reviewedChangeKeys: selected } });
+            const liveKey = buildScmReviewedMarksKey(buildScmReviewScopeId({ repositoryRootPath: '/repo', source: workingTree }));
+            expect(JSON.parse(Buffer.from(kv.read(liveKey)!.value!, 'base64').toString()).v.reviewedChangeKeys).toEqual(selected);
         } finally { account.dispose(); }
     });
     it.each([
@@ -182,6 +210,64 @@ describe('SCM Action target binding', () => {
             expect(rpc).not.toHaveBeenCalled();
         } finally { account.dispose(); }
     });
+    it.each(['owner', 'guest'])('forgets only the completed removal’s checkout from the %s Account', async accountId => {
+        const actionId = 'scm.worktree.remove';
+        const machineId = 'machine';
+        const homeId = 'srv_scm_checkout_removal';
+        const serverId = await harness.addHome({ name: 'Checkout Home', serverUrl: 'https://scm-checkout-removal.test',
+            serverIdentityId: homeId, accountId, currentAccount: true });
+
+        const workspace = { serverId, workspaceId: `${accountId}-checkout`, machineId, rootPath: '/worktrees/removed' };
+        const rows = new Map<string, ProjectAccountRowV1>();
+        for (const [id, rootPath] of [[workspace.workspaceId, workspace.rootPath], ['other-checkout', '/worktrees/keep']]) {
+            const key = { kind: 'workspace-ref' as const, id, serverId };
+            rows.set(buildProjectAccountRowPhysicalKeyV1(key), { key, revision: 0,
+                content: { t: 'plain', v: { key, value: { id, serverId, machineId, rootPath, createdAtMs: 1 } } } });
+        }
+        harness.answer(serverId, 'POST /v1/account/project-rows/list', { select: () => ({ body: {
+            status: 'listed', coverage: 'complete', rows: [...rows.values()],
+        } }) });
+        harness.answer(serverId, 'POST /v1/account/project-rows/mutate', { select: input => {
+            const request = ProjectAccountRowMutationRequestV1Schema.parse(input);
+            const updated = request.mutations.map(({ key, expectedRevision, content }) => {
+                const physicalKey = buildProjectAccountRowPhysicalKeyV1(key);
+                const prior = rows.get(physicalKey);
+                expect(expectedRevision).toBe(prior?.revision ?? 'absent');
+                const row = { key, revision: (prior?.revision ?? -1) + 1, content };
+                rows.set(physicalKey, row);
+                return row;
+            });
+            return { body: { status: 'updated', rows: updated, cursor: 1 } };
+        } });
+        const operationId = 'remove-checkout';
+        await answerExternalActionAccountForHome(harness, serverId, { actionId, machineId, tokenEpoch: 0,
+            ...(accountId === 'guest' ? { custodian: { accountId: 'owner', displayName: 'Owner' },
+                sharedMachineRole: 'use' as const, accessClass: 'full' as const } : {}),
+            requesterInvocation: 'required', execute: (_input, call) => {
+                expect(call.authorization.binding).toMatchObject({ accountId, custodianAccountId: 'owner',
+                    target: { kind: 'machine', machineId } });
+                return { status: 'accepted', operationId, machineId };
+            },
+        });
+        const removed = { success: true, removedWorkspace: workspace };
+        const openOperation = async () => ({ ok: true as const, result: { kind: 'found', operation: {
+            version: 1, operationId, revision: 1, actionId, state: 'succeeded', scope: { accountId, machineId },
+            title: 'Remove worktree', createdAt: 1, startedAt: 2, settledAt: 3, cancellation: 'supported', result: removed,
+        } } });
+        const account = await captureLazyActionAccountContext(serverId);
+        try {
+            const read = () => createUiProjectAccountRowsClient(account).read();
+            expect((await read()).workspaceRefs.map(ref => ref.id).sort()).toEqual([workspace.workspaceId, 'other-checkout'].sort());
+            const result = await createUiScmAction(account)({ actionId, input: { cwd: '/repo', worktreePath: workspace.rootPath,
+                confirmed: true, authorizationToken: SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN }, context: {
+                serverId, runtimeAccountId: accountId, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                externalActionTarget: { kind: 'machine', machineId },
+            }, executeCanonicalAction: openOperation });
+            expect(result).toMatchObject(removed);
+            expect((await read()).workspaceRefs.map(ref => ref.id)).toEqual(['other-checkout']);
+        } finally { account.dispose(); }
+    });
+
     it('refuses an unresolved Session run without issuing an Action or falling back to raw RPC', async () => {
         const serverId = await harness.addHome({ name: 'Missing Session', serverUrl: 'https://scm-missing.test',
             serverIdentityId: 'srv_scm_missing', accountId: 'requester', currentAccount: true });

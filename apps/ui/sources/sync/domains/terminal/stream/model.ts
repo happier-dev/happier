@@ -33,6 +33,7 @@ export type TerminalStreamExitFrame = Readonly<{
     byteOffset: number;
     exitCode: number | null;
     signal: number | null;
+    detached?: true;
 }>;
 
 export type TerminalStreamFrame =
@@ -97,6 +98,5 @@ export type TerminalStreamCarrier = Readonly<{
     kind: 'machine-rpc-base64';
     /** `signal` releases one held read; the carrier's own lifetime still ends every read. */
     read: (request: TerminalStreamReadRequest, options?: Readonly<{ signal?: AbortSignal }>) => Promise<TerminalStreamReadResponse>;
-    acknowledge: (ack: TerminalRendererAck) => Promise<void>;
     sendInput: (terminalId: string, event: TerminalInputEvent) => Promise<void>;
 }>;

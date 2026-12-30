@@ -213,6 +213,32 @@ describe('the composer status line on a phone (owner 2026-11-10)', () => {
     expect(action.right).toBeLessThanOrEqual(layout.rect('frame').right + 0.5);
   });
 
+  it('keeps a wrapping sentence as far from the message box as a sentence of one line', async () => {
+    const gapBelow = async (text: string) => {
+      host = document.createElement('div');
+      document.body.appendChild(host);
+      root = createRoot(host);
+      await act(async () => {
+        root!.render(
+          <View testID="frame" style={{ width: 358 }}>
+            <SessionInstrumentStrip connectionStatus={{ text, color: '#888', dotColor: '#888', wrapText: true }} />
+          </View>,
+        );
+      });
+      const layout = await measureWebLayout(host, { viewport: { width: 390, height: 844 }, texts: [text], settle: (replay) => act(replay) });
+      const sentence = layout.rect('agent-input-connection-status-text');
+      const measured = { gap: layout.rect('frame').bottom - sentence.bottom, height: sentence.bottom - sentence.top };
+      await act(async () => root?.unmount());
+      root = null;
+      host.remove();
+      return measured;
+    };
+    const one = await gapBelow('Not running');
+    const two = await gapBelow('Not running. Your message wakes it if its computer is on and nobody stopped it');
+    expect(two.height).toBeGreaterThan(one.height);
+    expect(two.gap).toBeGreaterThanOrEqual(one.gap - 1);
+  });
+
   it.each([[358, 390], [398, 430], [820, 1440]])('shows a refused message\'s whole sentence beside its action in %i px', async (width, viewport) => {
     const refusal = 'Not sent: this session can’t be started on that computer any more. Copy your message and start a new session.';
     const next = 'New session with same setup';
@@ -565,6 +591,24 @@ describe('work items on the status line (owner 2026-11-11, as 0.2)', () => {
 });
 
 describe('the status line right edge (owner 2026-11-11)', () => {
+  it('gives a work item without a status the whole line, not half of it', async () => {
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    const label = 'Dev crew \u00b7 Orchestrator starts Builder';
+    await act(async () => {
+      root!.render(
+        <View testID="frame" style={{ width: 358 }}>
+          <SessionInstrumentStrip statusBadges={[{ key: 'crew', label, testID: 'crew', placement: 'withStatus', emphasis: 'quiet' }]} />
+        </View>,
+      );
+    });
+    const layout = await measureWebLayout(host, {
+      viewport: { width: 390, height: 300 }, texts: [label], settle: (replay) => act(replay),
+    });
+    expect(layout.rect('crew').width).toBeGreaterThan(layout.rect('frame').width / 2);
+  });
+
   it('ends the last visible instrument on the composer content edge when a plugin region renders nothing', async () => {
     // A plugin region with nothing to say (a Session with no pull request) must take no slot or gap.
     function EmptyRegion() {
@@ -782,6 +826,52 @@ describe('a long side question beside the Session status (QA-1 pass 2, 2026-11-2
     expect(chip.left).toBeGreaterThanOrEqual(sentence.right - 0.5);
   });
 
+  it('keeps the words of a goal beside the status when a plugin that failed needs the rest of the line', async () => {
+    const GOAL = 'Goal complete';
+    const FAILURE = 'PRs & Issues can’t open';
+    const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+    const measure = async (label: string) => {
+      host = document.createElement('div');
+      document.body.appendChild(host);
+      root = createRoot(host);
+      await act(async () => {
+        root!.render(
+          <View testID="frame" style={{ width: 358 }}>
+            <SessionInstrumentStrip
+              connectionStatus={{ text: 'Unread', color: '#888', dotColor: '#888' }}
+              statusBadges={[
+                { key: 'work', placement: 'withStatus', label, testID: 'goal', tone: 'complete', emphasis: 'prominent',
+                  icon: () => <View style={{ width: 14, height: 14 }} />, renderPopover: () => null },
+                { key: 'note', label: 'Note', testID: 'note', emphasis: 'prominent' },
+              ]}
+              statusRegions={[{
+                emphasis: 'prominent',
+                node: <SurfaceStateCard key="failed" testID="failed" kind="error" title={FAILURE} summaryTitle={FAILURE} />,
+              }]}
+            />
+          </View>,
+        );
+      });
+      const layout = await measureWebLayout(host, {
+        viewport: { width: 400, height: 300 },
+        texts: ['Unread', label, FAILURE, 'Note'],
+        settle: (replay) => act(replay),
+      });
+      const rects = { frame: layout.rect('frame'), goal: layout.rect('goal'), failure: layout.rect('failed-summary') };
+      await act(async () => root?.unmount());
+      host.remove();
+      return rects;
+    };
+    const long = await measure(GOAL);
+    expect(long.goal.width).toBeGreaterThanOrEqual(104);
+    expect(long.goal.right).toBeLessThanOrEqual(long.frame.right + 0.5);
+    expect(long.failure.top).toBeGreaterThanOrEqual(long.goal.bottom - 4);
+    expect(long.failure.right).toBeLessThanOrEqual(long.frame.right + 0.5);
+    // A short word is whole on the one line.
+    const short = await measure('Goal');
+    expect(short.failure.top).toBeLessThan(short.goal.bottom);
+  });
+
   it('keeps the Session status readable beside the sentence of a plugin that failed', async () => {
     const STATUS = 'Beendet, um Speicher freizugeben';
     const FAILURE = 'PRs & Issues kann nicht geöffnet werden';
@@ -796,7 +886,7 @@ describe('a long side question beside the Session status (QA-1 pass 2, 2026-11-2
             connectionStatus={{ text: STATUS, color: '#888', dotColor: '#888' }}
             statusRegions={[{
               emphasis: 'prominent',
-              node: <SurfaceStateCard key="failed" testID="failed" kind="failed" title={FAILURE} summaryTitle={FAILURE} />,
+              node: <SurfaceStateCard key="failed" testID="failed" kind="error" title={FAILURE} summaryTitle={FAILURE} />,
             }]}
           />
         </View>,

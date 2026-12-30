@@ -8,7 +8,8 @@ import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { buildSessionSectionGroupKey } from '@/sync/domains/session/organization/sections';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
-import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
+import { buildSessionListIndexNodeId, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
+import { OLDER_SESSION_AGE_MS, projectOlderSessionRows } from '@/sync/domains/session/listing/nestSessionListReports';
 import type { UseSessionListRowInteractionsInput } from './useSessionListRowInteractions';
 import { treeRowId } from './drop-resolution/treeRowId';
 import { useEntityDragDomBinding } from '@/components/ui/treeDragDrop/useEntityDragDomBinding';
@@ -28,6 +29,7 @@ import { buildSessionOrganizationListViewStateForServers } from '@/sync/domains/
 import { buildSessionOrganizationServerKey } from '@/sync/domains/session/organization/keys';
 import { useFrozenSessionListItemsDuringDrag } from './drag/useFrozenSessionListItemsDuringDrag';
 import { SESSION_LIST_SUPPORTING_SECTIONS_NODE } from './sessionListVirtualizedNodes';
+import { useSessionListVirtualizedProjection } from './useSessionListVirtualizedProjection';
 
 // This suite statically imports the mounted Sync consumer; install its external transport first.
 vi.mock('socket.io-client', async importOriginal =>
@@ -175,7 +177,6 @@ describe('useSessionListRowInteractions', () => {
             setSessionWorkspaceOrderV1: vi.fn(async () => {}),
             pinnedKeySet: new Set(),
             setSessionPinForKey: vi.fn(),
-            sessionTags: {},
             setSessionTagsForKey: vi.fn(),
             ...overrides,
         };
@@ -188,9 +189,13 @@ describe('useSessionListRowInteractions', () => {
     async function renderMutableInteractions(value: UseSessionListRowInteractionsInput) {
         const hook = await renderHook((next: UseSessionListRowInteractionsInput) => useSessionListRowInteractions(next), { initialProps: value });
         const tree = (await import('./drop-resolution/buildSessionListTreeRows')).buildSessionListTreeRows({ items: value.listItems ?? [] });
-        const rowsByHome = new Map([...tree.rowMetadataById.values()].filter(row => row.serverId).map(row => [row.serverId, row]));
-        for (const sourceRow of rowsByHome.values()) await waitForHomeGovernance(() => {
-                const source = hook.getCurrent().prepareTreeRowSource(sourceRow.rowId);
+        // A list without headings keeps its Sessions beside the tree; their Homes settle the same way.
+        const rowIdByHome = new Map([
+            ...[...tree.unrootedSessionsByRowId].map(([rowId, item]) => [item.serverId, rowId] as const),
+            ...[...tree.rowMetadataById.values()].map(row => [row.serverId, row.rowId] as const),
+        ].filter(([serverId]) => serverId));
+        for (const rowId of rowIdByHome.values()) await waitForHomeGovernance(() => {
+                const source = hook.getCurrent().prepareTreeRowSource(rowId);
                 expect(source).not.toBeNull();
                 source?.dispose();
             });
@@ -556,18 +561,20 @@ describe('useSessionListRowInteractions', () => {
         const scrollToOffset = vi.fn();
         const initialInput = buildInteractionsInput({ listItems: twoSessionListItems, scrollToOffset });
         const hook = await renderMutableInteractions(initialInput);
+        let offset = 0;
         const sessionKey = sessionAddressKey({ serverId: ACTIVE_SCOPE.serverId, sessionId: 's2' });
         try {
             await act(async () => {
                 hook.getCurrent().handleTreeViewportMeasure({ measureInWindow: callback => callback(0, 0, 300, 300) });
-                hook.getCurrent().registerTreeRowBounds(treeRowId.session(ACTIVE_SCOPE.serverId, 's1'), { measureInWindow: callback => callback(0, 1000, 300, 500) });
-                hook.getCurrent().registerTreeRowBounds(treeRowId.session(ACTIVE_SCOPE.serverId, 's2'), { measureInWindow: callback => callback(0, 160, 300, 40) });
+                hook.getCurrent().registerTreeRowBounds(treeRowId.session(ACTIVE_SCOPE.serverId, 's1'), { measureInWindow: callback => callback(0, 1000 - offset, 300, 500) });
+                hook.getCurrent().registerTreeRowBounds(treeRowId.session(ACTIVE_SCOPE.serverId, 's2'), { measureInWindow: callback => callback(0, 160 - offset, 300, 40) });
                 hook.getCurrent().stagedMove.handleRowKey({ sessionKey, label: 'Two', key: ' ' });
             });
             await act(async () => { hook.getCurrent().stagedMove.handleRowKey({ sessionKey, label: 'Two', key: 'ArrowUp' }); });
             expect(scrollToOffset).toHaveBeenCalled();
             expect(hook.getCurrent().dropOverlayShared.overlayVisible.value).toBe(0);
-            await act(async () => { hook.getCurrent().handleTreeScroll({ nativeEvent: { contentOffset: { y: 900 } } }); });
+            offset = 900;
+            await act(async () => { hook.getCurrent().handleTreeScroll({ nativeEvent: { contentOffset: { y: offset } } }); });
             expect(hook.getCurrent().dropOverlayShared.overlayVisible.value).toBe(1);
             expect(hook.getCurrent().dropOverlayShared.overlayTop.value).toBe(99);
             await hook.rerender({ ...initialInput, sessionListLayoutV1: 'recent_activity' });
@@ -575,6 +582,67 @@ describe('useSessionListRowInteractions', () => {
             act(() => { hook.getCurrent().stagedMove.cancel(); });
             expect(initialInput.setSessionListGroupOrderV1).not.toHaveBeenCalled();
         } finally { await hook.unmount(); }
+    });
+
+    it.each([
+        { expanded: false, targetId: 's1', targetIndex: 2, order: ['s2', 's1', 'older-1', 'older-2'] },
+        { expanded: true, targetId: 'older-2', targetIndex: 4, order: ['s1', 'older-1', 's2', 'older-2'] },
+    ])('stages and commits at the displayed neighbor with Older expanded=$expanded', async ({ expanded, targetId, targetIndex, order }) => {
+        const [project, first, source] = twoSessionListItems;
+        if (!project || first?.type !== 'session' || source?.type !== 'session') throw new Error('Expected project Sessions');
+        const items = [project, first, { ...first, sessionId: 'older-1' }, { ...first, sessionId: 'older-2' }, source];
+        const olderRows = projectOlderSessionRows({
+            items, nowMs: OLDER_SESSION_AGE_MS + 1,
+            readFacts: item => ({
+                settledAt: item.sessionId.startsWith('older-') ? 0 : null,
+                lastFocusedAt: null, active: false, needsYou: false, selected: false,
+            }),
+        });
+        const projection = await renderHook(() => useSessionListVirtualizedProjection({
+            renderedListItems: items, scopeListItems: items, olderRows,
+            expandedOlderGroups: new Set(expanded ? ['project-a'] : []), isSidebar: true, showSessionSections: true,
+        }));
+        const scrollToIndex = vi.fn();
+        const setOrder = vi.fn(async (_next: Record<string, string[]>) => {});
+        const drops: Promise<boolean>[] = [];
+        const input = {
+            ...buildInteractionsInput({ listItems: items, scrollToIndex, setSessionListGroupOrderV1: setOrder,
+                onKeyboardDrop: drop => { drops.push(drop.applied); } }),
+            getDisplayedNodes: () => projection.getCurrent().nodes,
+        };
+        const hook = await renderMutableInteractions(input);
+        const press = async (key: string) => act(async () => {
+            hook.getCurrent().stagedMove.handleRowKey({
+                sessionKey: sessionAddressKey({ serverId: ACTIVE_SCOPE.serverId, sessionId: source.sessionId }),
+                label: 'Two', key,
+            });
+        });
+        try {
+            const nodes = projection.getCurrent().nodes;
+            expect(nodes[0]).toBe(SESSION_LIST_SUPPORTING_SECTIONS_NODE);
+            expect(nodes[targetIndex]?.id).toBe(buildSessionListIndexNodeId({ ...first, sessionId: targetId }));
+            expect(nodes.some(node => node.kind === 'older_sessions')).toBe(true);
+            await act(async () => {
+                hook.getCurrent().handleTreeViewportMeasure({ measureInWindow: callback => callback(0, 0, 300, 240) });
+            });
+            await press(' ');
+            await press('ArrowUp');
+            expect(scrollToIndex.mock.calls).toEqual([[targetIndex]]);
+            const targetTop = 100 + targetIndex * 20;
+            await act(async () => {
+                hook.getCurrent().registerTreeRowBounds(treeRowId.session(ACTIVE_SCOPE.serverId, targetId),
+                    { measureInWindow: callback => callback(0, targetTop, 300, 40) });
+            });
+            expect(hook.getCurrent().dropOverlayShared.overlayVisible.value).toBe(1);
+            expect(hook.getCurrent().dropOverlayShared.overlayTop.value).toBe(targetTop - 1);
+            await press('Enter');
+            await act(async () => { expect(await drops[0]).toBe(true); });
+            expect(setOrder.mock.calls[0]?.[0]['project-a']).toEqual(order.map(sessionId =>
+                sessionAddressKey({ serverId: ACTIVE_SCOPE.serverId, sessionId })));
+        } finally {
+            await hook.unmount();
+            await projection.unmount();
+        }
     });
 
     it('reports ordering refusals and the relation verdict for list-only Session rows', async () => {
@@ -609,6 +677,51 @@ describe('useSessionListRowInteractions', () => {
         }
     });
 
+    it('settles a refused desktop drop and cancels when the browser ends away from a destination', async () => {
+        const { useSessionInlineDrag } = await import('./useSessionInlineDrag');
+        const input = buildInteractionsInput({ listItems: twoSessionListItems, sessionListLayoutV1: 'recent_activity' });
+        const hook = await renderMutableInteractions(input);
+        const sessionKey = sessionAddressKey({ serverId: ACTIVE_SCOPE.serverId, sessionId: 's2' });
+        const source = document.createElement('div');
+        document.body.append(source);
+        platform.os = 'web';
+        const drag = await renderHook(() => {
+            const row = hook.getCurrent();
+            return useSessionInlineDrag({
+                sessionKey, groupKey: 'project-a', onDragStart: row.handleDragStart,
+                resolveDropResult: row.resolveDropResult, onDropResult: row.handleTreeDropResult, overlayShared: row.dropOverlayShared,
+            });
+        });
+        const dispatch = (type: string, y: number) => source.dispatchEvent(new MouseEvent(type,
+            { bubbles: true, cancelable: true, clientX: 10, clientY: y }));
+        try {
+            await act(async () => {
+                platform.os = 'ios';
+                hook.getCurrent().handleTreeViewportMeasure({ measureInWindow: callback => callback(0, 0, 300, 300) });
+                hook.getCurrent().registerTreeRowBounds(treeRowId.session(ACTIVE_SCOPE.serverId, 's1'),
+                    { measureInWindow: callback => callback(0, 100, 300, 40) });
+                hook.getCurrent().registerTreeRowBounds(treeRowId.session(ACTIVE_SCOPE.serverId, 's2'),
+                    { measureInWindow: callback => callback(0, 160, 300, 40) });
+                platform.os = 'web';
+                drag.getCurrent().dragSourceRef(source);
+            });
+            const runtime = hook.getCurrent().entityDragDrop.runtime;
+            await act(async () => { dispatch('dragstart', 165); dispatch('dragover', 105); });
+            expect(runtime.getSnapshot().admission).toMatchObject({ status: 'refused', reason: { code: 'ordering-mode' } });
+            await act(async () => { dispatch('dragend', 105); });
+            expect.soft(runtime.getSnapshot()).toMatchObject({
+                phase: 'settled', outcome: { status: 'refused', reason: { code: 'ordering-mode' } },
+            });
+            await act(async () => { dispatch('dragstart', 165); dispatch('dragover', 400); dispatch('dragend', 400); });
+            expect(runtime.getSnapshot()).toMatchObject({ phase: 'idle', outcome: null });
+            expect(input.setSessionListGroupOrderV1).not.toHaveBeenCalled();
+        } finally {
+            source.remove();
+            await drag.unmount();
+            await hook.unmount();
+        }
+    });
+
     it('releases over the dragged row own position without a refusal outcome or organization write', async () => {
         const initialInput = buildInteractionsInput({ listItems: twoSessionListItems });
         const hook = await renderMutableInteractions(initialInput);
@@ -629,6 +742,78 @@ describe('useSessionListRowInteractions', () => {
             expect(initialInput.setSessionListGroupOrderV1).not.toHaveBeenCalled();
             expect(initialInput.setSessionWorkspaceOrderV1).not.toHaveBeenCalled();
             expect(folderAssignmentRequests()).toEqual([]);
+        } finally {
+            act(() => hook.getCurrent().handleDragCancel());
+            await hook.unmount();
+        }
+    });
+
+    it.each(['reorder', 'leave viewport'] as const)('refreshes the held pointer cue before release (%s)', async (ending) => {
+        const second = twoSessionListItems[2]!;
+        if (second.type !== 'session') throw new Error('Expected a Session fixture');
+        const setOrder = vi.fn(async (_next: Record<string, string[]>) => {});
+        const source = { ...second, sessionId: 's3' };
+        const hook = await renderInteractions({ listItems: [...twoSessionListItems, source],
+            setSessionListGroupOrderV1: setOrder });
+        const serverId = ACTIVE_SCOPE.serverId;
+        const sessionKey = sessionAddressKey({ serverId, sessionId: 's3' });
+        const runtime = hook.getCurrent().entityDragDrop.runtime;
+        let offset = 0;
+        const scroll = (y: number) => {
+            offset = y;
+            hook.getCurrent().handleTreeScroll({ nativeEvent: { contentOffset: { y } } });
+        };
+        try {
+            await act(async () => {
+                hook.getCurrent().handleTreeViewportMeasure({ measureInWindow: callback => callback(0, 0, 300, 240) });
+                for (const [id, y] of [['s1', 100], ['s2', 160], ['s3', 220]] as const) {
+                    hook.getCurrent().registerTreeRowBounds(treeRowId.session(serverId, id),
+                        { measureInWindow: callback => callback(0, y - offset, 300, 40) });
+                }
+                hook.getCurrent().handleDragStart(sessionKey);
+            });
+            act(() => { hook.getCurrent().resolveDropResult({ sessionKey, groupKey: 'project-a', pointer: { x: 10, y: 105 } }); });
+            expect(runtime.getSnapshot().admission?.status).toBe('allowed');
+            expect(hook.getCurrent().dropOverlayShared.overlayTop.value).toBe(99);
+            act(() => scroll(57));
+            expect(runtime.getSnapshot().admission?.status).toBe('allowed');
+            expect(hook.getCurrent().dropOverlayShared.overlayTop.value).toBe(102);
+            if (ending === 'leave viewport') {
+                act(() => scroll(400));
+                expect(hook.getCurrent().dropOverlayShared.overlayVisible.value).toBe(0);
+            }
+            await act(async () => { await runtime.release(); });
+            if (ending === 'reorder') {
+                expect(setOrder.mock.calls[0]?.[0]['project-a']).toEqual(['s1', 's3', 's2'].map(sessionId =>
+                    sessionAddressKey({ serverId, sessionId })));
+            } else {
+                expect(setOrder).not.toHaveBeenCalled();
+            }
+        } finally { await hook.unmount(); }
+    });
+
+    it('places a row that arrived while the list was scrolling where it really stands', async () => {
+        const serverId = ACTIVE_SCOPE.serverId;
+        const template = twoSessionListItems[2]!;
+        if (template.type !== 'session') throw new Error('Expected a Session fixture');
+        const hook = await renderInteractions({ listItems: [...twoSessionListItems, { ...template, sessionId: 's3' }] });
+        const sessionKey = sessionAddressKey({ serverId, sessionId: 's1' });
+        const targetId = treeRowId.session(serverId, 's3');
+        let offset = 0;
+        const row = (contentY: number) => ({ getBoundingClientRectFn: () => ({ x: 0, y: contentY - offset, width: 300, height: 30 }) });
+        try {
+            await act(async () => {
+                hook.getCurrent().handleTreeViewportMeasure({ getBoundingClientRectFn: () => ({ x: 0, y: 0, width: 300, height: 600 }) });
+                hook.getCurrent().registerTreeRowBounds(treeRowId.session(serverId, 's1'), row(100));
+                hook.getCurrent().handleDragStart(sessionKey);
+            });
+            // The list has scrolled one step; its scroll event comes after the new row was drawn and measured.
+            offset = 12;
+            await act(async () => { hook.getCurrent().registerTreeRowBounds(targetId, row(500)); });
+            await act(async () => { hook.getCurrent().handleTreeScroll({ nativeEvent: { contentOffset: { y: offset } } }); });
+            let resolved: UseSessionInlineDragResolvedDrop | undefined;
+            act(() => { resolved = hook.getCurrent().resolveDropResult({ sessionKey, groupKey: 'project-a', pointer: { x: 10, y: 492 } }); });
+            expect(resolved!.geometry).toMatchObject({ kind: 'line', targetId, edge: 'top', geometry: { top: 487 } });
         } finally {
             act(() => hook.getCurrent().handleDragCancel());
             await hook.unmount();
@@ -810,7 +995,14 @@ describe('useSessionListRowInteractions', () => {
                 return Response.json({});
             } });
         const serverId = account.home.id;
-        const sessions = Object.fromEntries(['s1', 's2'].map(id => [id, createSessionFixture({ id, serverId })]));
+        const sessionRecords = Object.fromEntries(['s1', 's2', 'unrelated'].map(id => [id, createSessionFixture({ id, serverId })]));
+        let inventoryReads = 0;
+        const sessions = new Proxy(sessionRecords, {
+            ownKeys(target) {
+                inventoryReads += 1;
+                return Reflect.ownKeys(target);
+            },
+        });
         getStorage().setState({ profileScope: { serverId, accountId: ACTIVE_SCOPE.accountId }, sessions } as never);
         const currentWorkspace = { ...workspace, serverId };
         const folderGroupKey = buildSessionSectionGroupKey({ serverId, sectionId: 'folder-a' });
@@ -826,15 +1018,16 @@ describe('useSessionListRowInteractions', () => {
         const hook = await renderInteractions({ listItems: items, sessionSections: containerKind === 'folder'
             ? [{ address: { serverId, sectionId: 'folder-a' }, display: { status: 'available', value: { name: 'Folder A', icon: null } }, sortKey: null }] : [] });
         const sessionKey = sessionAddressKey({ serverId, sessionId: 's2' });
+        let offset = 0;
         const groupKey = containerKind === 'folder' ? folderGroupKey : 'project-a';
         try {
             await act(async () => {
                 hook.getCurrent().handleTreeViewportMeasure({ measureInWindow: callback => callback(0, 50, 300, 300) });
-                hook.getCurrent().registerTreeRowBounds(treeRowId.workspaceRoot('project-a'), { measureInWindow: callback => callback(0, 50, 300, 40) });
+                hook.getCurrent().registerTreeRowBounds(treeRowId.workspaceRoot('project-a'), { measureInWindow: callback => callback(0, 50 - offset, 300, 40) });
                 if (containerKind === 'folder') hook.getCurrent().registerTreeRowBounds(treeRowId.folder(serverId, 'folder-a'),
-                    { measureInWindow: callback => callback(0, 100, 300, 40) });
-                hook.getCurrent().registerTreeRowBounds(treeRowId.session(serverId, 's1'), { measureInWindow: callback => callback(0, 150, 300, 40) });
-                hook.getCurrent().registerTreeRowBounds(treeRowId.session(serverId, 's2'), { measureInWindow: callback => callback(0, 210, 300, 40) });
+                    { measureInWindow: callback => callback(0, 100 - offset, 300, 40) });
+                hook.getCurrent().registerTreeRowBounds(treeRowId.session(serverId, 's1'), { measureInWindow: callback => callback(0, 150 - offset, 300, 40) });
+                hook.getCurrent().registerTreeRowBounds(treeRowId.session(serverId, 's2'), { measureInWindow: callback => callback(0, 210 - offset, 300, 40) });
                 hook.getCurrent().handleDragStart(sessionKey);
             });
             await vi.waitFor(() => {
@@ -845,12 +1038,22 @@ describe('useSessionListRowInteractions', () => {
                 expect(resolved!.geometry).toMatchObject({ kind: 'outline', targetId: treeRowId.session(serverId, 's1'),
                     geometry: { top: 100, height: 40 } });
             });
-            await act(async () => { hook.getCurrent().handleTreeScroll({ nativeEvent: { contentOffset: { y: 80 } } }); });
+            offset = 80;
+            await act(async () => { hook.getCurrent().handleTreeScroll({ nativeEvent: { contentOffset: { y: offset } } }); });
             let scrolled: UseSessionInlineDragResolvedDrop | undefined;
+            inventoryReads = 0;
             act(() => { scrolled = hook.getCurrent().resolveDropResult({ sessionKey, groupKey, pointer: { x: 10, y: 90 } }); });
             expect(hook.getCurrent().entityDragDrop.runtime.getSnapshot().admission?.status).toBe('allowed');
             expect(scrolled!.geometry).toMatchObject({ kind: 'outline', targetId: treeRowId.session(serverId, 's1'),
                 geometry: { top: 20, height: 40 } });
+            expect.soft(inventoryReads).toBe(0);
+            await act(async () => {
+                const state = getStorage().getState();
+                getStorage().setState({ sessions: { ...state.sessions, s1: { ...sessionRecords.s1, archivedAt: 123 } } });
+            });
+            act(() => { hook.getCurrent().resolveDropResult({ sessionKey, groupKey, pointer: { x: 11, y: 90 } }); });
+            expect(hook.getCurrent().entityDragDrop.runtime.getSnapshot().admission)
+                .toMatchObject({ status: 'refused', reason: { code: 'archived' } });
         } finally {
             act(() => hook.getCurrent().handleDragCancel());
             await hook.unmount();
@@ -1423,15 +1626,14 @@ describe('useSessionListRowInteractions', () => {
         const hook = await renderInteractions({
             pinnedKeySet: new Set([SESSION_ONE_KEY]),
             setSessionPinForKey,
-            sessionTags: { [SESSION_ONE_KEY]: ['old'] },
             setSessionTagsForKey,
         });
 
         hook.getCurrent().handleTogglePinnedSessionKey(SESSION_ONE_KEY);
-        hook.getCurrent().handleSetTagsSessionKey(SESSION_ONE_KEY, ['new']);
+        hook.getCurrent().handleSetTagsSessionKey(SESSION_ONE_KEY, ['new'], 'add');
 
         expect(setSessionPinForKey).toHaveBeenCalledWith(SESSION_ONE_KEY, false);
-        expect(setSessionTagsForKey).toHaveBeenCalledWith(SESSION_ONE_KEY, ['new']);
+        expect(setSessionTagsForKey).toHaveBeenCalledWith(SESSION_ONE_KEY, ['new'], 'add');
 
         await hook.unmount();
     });
@@ -1490,7 +1692,6 @@ describe('useSessionListRowInteractions', () => {
             {
                 initialProps: buildInteractionsInput({
                     setSessionPinForKey,
-                    sessionTags: { [SESSION_ONE_KEY]: ['old'] },
                     setSessionTagsForKey,
                 }),
             },
@@ -1502,7 +1703,6 @@ describe('useSessionListRowInteractions', () => {
         await hook.rerender(buildInteractionsInput({
             pinnedKeySet: new Set([SESSION_ONE_KEY]),
             setSessionPinForKey,
-            sessionTags: { [SESSION_ONE_KEY]: ['old', 'new'] },
             setSessionTagsForKey,
         }));
 
@@ -1510,10 +1710,10 @@ describe('useSessionListRowInteractions', () => {
         expect(hook.getCurrent().handleSetTagsSessionKey).toBe(initialSetTags);
 
         hook.getCurrent().handleTogglePinnedSessionKey(SESSION_ONE_KEY);
-        hook.getCurrent().handleSetTagsSessionKey(SESSION_ONE_KEY, ['latest']);
+        hook.getCurrent().handleSetTagsSessionKey(SESSION_ONE_KEY, ['latest'], 'remove');
 
         expect(setSessionPinForKey).toHaveBeenLastCalledWith(SESSION_ONE_KEY, false);
-        expect(setSessionTagsForKey).toHaveBeenLastCalledWith(SESSION_ONE_KEY, ['latest']);
+        expect(setSessionTagsForKey).toHaveBeenLastCalledWith(SESSION_ONE_KEY, ['latest'], 'remove');
 
         await hook.unmount();
     });

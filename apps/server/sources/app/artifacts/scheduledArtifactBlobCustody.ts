@@ -12,7 +12,7 @@ import { ArtifactBlobReferenceV1Schema } from '@happier-dev/protocol/artifacts/a
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { resolveResourceGrantAccessInTx } from '@/app/teams/resourceGrantAccess';
+import { resolveResourceGrantAccessFromFacts, resolveResourceGrantContributedAccessFromFacts } from '@/app/teams/resourceGrantAccess';
 import { openArtifactBlobBytes } from './artifactBlobService';
 import { artifactVisibleWhere } from './artifactClassification';
 import { artifactGrantStorageAdapter } from './artifactGrantStorageAdapter';
@@ -43,9 +43,11 @@ export async function admitScheduledArtifactBlobInTx(tx: Tx, handoff: ScheduledA
         if (!recipient) return { ok: false, error: 'growth_worker_recipient_unavailable' };
         if (binding.recipientKeyId !== recipient.recipientKeyId) return { ok: false, error: 'artifact_recipient_mismatch' };
     }
-    const access = await resolveResourceGrantAccessInTx(tx, artifactGrantStorageAdapter, {
-        actorAccountId: binding.requesterAccountId, resourceId: binding.artifactId,
-    });
+    const facts = await artifactGrantStorageAdapter.readAccessFactsInTx(tx, binding.artifactId, binding.requesterAccountId);
+    if (!facts) return { ok: false, error: 'artifact_not_found' };
+    const access = binding.teamId === null
+        ? resolveResourceGrantAccessFromFacts(facts, binding.requesterAccountId)
+        : resolveResourceGrantContributedAccessFromFacts(facts, binding.requesterAccountId);
     if (!access) return { ok: false, error: 'artifact_not_found' };
     const personal = access.level === 'owner' || access.matchedGrants.some(grant =>
         grant.kind === 'account' && grant.accountId === binding.requesterAccountId);
@@ -69,7 +71,7 @@ export async function admitScheduledArtifactBlobInTx(tx: Tx, handoff: ScheduledA
         }
     }
     if (binding.teamId === null ? !personal : !team) return { ok: false, error: 'artifact_not_found' };
-    if (access.encryptionMode !== (plain ? 'plain' : 'e2ee')) return { ok: false, error: 'artifact_content_unavailable' };
+    if (facts.encryptionMode !== (plain ? 'plain' : 'e2ee')) return { ok: false, error: 'artifact_content_unavailable' };
     const row = await tx.artifact.findFirst({ where: { id: binding.artifactId, ...artifactVisibleWhere },
         select: { accountId: true, currentBlobId: true, bodyVersion: true, body: true, dataEncryptionKey: true } });
     if (!row || row.accountId == null || row.currentBlobId !== binding.blobId || row.bodyVersion !== binding.revision) {

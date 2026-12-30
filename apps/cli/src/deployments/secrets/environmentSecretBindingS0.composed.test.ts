@@ -122,15 +122,16 @@ describe('S0 exact installation secret custody', () => {
         }
     });
 
-    it('retains exact author-free grants and deploys unattended without Account keys', async () => {
+    it.each([undefined, { value: Buffer.alloc(32, 18).toString('base64url') }])(
+        'retains exact grants for unattended Deploy without Account keys (anchor: %j)', async (secretAnchor) => {
         const prepared = await prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer,
-            environmentId: 'staging', bindings, previousBindings: [], runtimeInstallations: [installation],
+            environmentId: 'staging', secretAnchor, bindings, previousBindings: [], runtimeInstallations: [installation],
             existingGrants: [], materializer: materializer(), assertCurrent,
         });
         expect(prepared.referencedSavedSecretRevisions).toEqual(captureDeploymentBindingSavedSecretRevisionsV1(bindings));
         expect(JSON.stringify(prepared)).not.toContain(secret);
         const unattended = await prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer,
-            environmentId: 'staging', bindings, previousBindings: bindings, runtimeInstallations: [installation],
+            environmentId: 'staging', secretAnchor, bindings, previousBindings: bindings, runtimeInstallations: [installation],
             existingGrants: prepared.grants, assertCurrent,
         });
         expect(unattended.grants).toEqual(prepared.grants);
@@ -142,6 +143,7 @@ describe('S0 exact installation secret custody', () => {
             const launch = await prepareEnvironmentSecretBindingsForLaunch({
                 environmentId: 'staging', machineId: installation.machineId, installationId: installation.installationId,
                 installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed, phase: 'runtime', bindings, grants: unattended.grants, assertCurrent,
+                requiredGrantAnchor: secretAnchor,
             });
             expect(launch.env.S0_SECRET).toBe(secret);
             expect(launch.env.PORT).toBe('3000');
@@ -168,6 +170,27 @@ describe('S0 exact installation secret custody', () => {
         await expect(prepareEnvironmentSecretBindingsForLaunch({ ...input, bindings: [
             variable('S0_SECRET', 'runtime', { kind: 'secret', ref, resourceRevision: 2 }),
         ] })).rejects.toMatchObject({ data: { code: 'secret_missing' } });
+    });
+
+    it('restores a recorded deployment fact after its variable grant is removed', async () => {
+        const commit = variable('DEPLOYED_COMMIT', 'runtime', { kind: 'deploymentFact', fact: 'commitSha' });
+        const telemetry = variable('COLLECTOR_ENDPOINT', 'runtime', { kind: 'deploymentFact', fact: 'telemetryEndpoint' });
+        const input = {
+            environmentId: 'staging', machineId: installation.machineId, installationId: installation.installationId,
+            installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed,
+            phase: 'runtime' as const, bindings: [commit], grants: [], assertCurrent,
+            resolveNonSecret: async () => 'recorded-commit',
+        };
+
+        await expect(prepareEnvironmentSecretBindingsForLaunch(input))
+            .rejects.toMatchObject({ data: { code: 'secret_missing' } });
+        await expect(prepareEnvironmentSecretBindingsForLaunch({ ...input, bindings: [telemetry], useRecordedRuntimeVariables: true }))
+            .rejects.toMatchObject({ data: { code: 'secret_missing' } });
+
+        const restored = await prepareEnvironmentSecretBindingsForLaunch({ ...input, useRecordedRuntimeVariables: true });
+        try {
+            expect(restored.env.DEPLOYED_COMMIT).toBe('recorded-commit');
+        } finally { restored.dispose(); }
     });
 
     it('retains the installation seal when an admitted binding changes its variable name without Account material', async () => {

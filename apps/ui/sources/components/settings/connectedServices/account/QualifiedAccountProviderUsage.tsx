@@ -18,12 +18,11 @@ import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
 
 export function QualifiedAccountProviderUsage(props: Readonly<{
-    profile: Pick<QualifiedConnectedAccountProfileV4, 'ref' | 'credentialRevision' | 'configurationRevision' | 'kind'>;
+    profile: Pick<QualifiedConnectedAccountProfileV4, 'ref' | 'kind'>;
     machineId: string | null;
     serverId: string;
     planLabel: string | null;
     serviceLabel: string;
-    onReconnect?: () => void;
 }>) {
     const presented = useLayoutPresentationActive();
     const enabled = useFeatureEnabled('providers', { scopeKind: 'spawn', serverId: props.serverId });
@@ -89,7 +88,7 @@ export function QualifiedAccountProviderUsage(props: Readonly<{
                     connectionId={readable.observationKey}
                     connectedAccountSource={readable.selected}
                     connectedAccountPlanLabel={props.planLabel}
-                    identity={JSON.stringify([readable.declarationBasis, props.profile.credentialRevision, props.profile.configurationRevision])}
+                    identity={readable.declarationBasis}
                     providerName={readable.providerName}
                     serverId={props.serverId}
                     scope={scope}
@@ -99,7 +98,6 @@ export function QualifiedAccountProviderUsage(props: Readonly<{
                     active
                     onChooseBillingKey={null}
                     onChooseApiKey={null}
-                    onReconnectAccount={props.onReconnect}
                 />
             ) : selected && machineId ? (
                 <ItemGroup>

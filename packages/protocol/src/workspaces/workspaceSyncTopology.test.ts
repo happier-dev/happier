@@ -7,6 +7,7 @@ import {
   deriveWorkspaceSyncTopology,
   resolveWorkspaceSyncReadControllerV1,
   resolveWorkspaceSyncEndpoint,
+  resolveWorkspaceSyncHandoffRoute,
   resolveWorkspaceSyncTransportAddress,
   resolveWorkspaceSyncTransferRoute,
   resolveWorkspaceSyncRelationshipEndpointRoles,
@@ -47,7 +48,7 @@ describe('workspaceSyncTopology', () => {
       controller: { machineId: 'host-machine', installationId: 'host-current' }, rootPath: '/repo', createdAtMs: 1 };
     const link = relationship('native-link', host.id, native.id, host.machineId, 'keep_synced');
     const input = { workspaceRefs: [host, native], relationships: [link] };
-    expect(deriveWorkspaceSyncTopology(input)).toEqual({ issues: [], sets: [{
+    expect(deriveWorkspaceSyncTopology(input)).toMatchObject({ issues: [], sets: [{
       hubWorkspaceRefId: host.id, controllerMachineId: host.machineId, relationships: [link],
     }] });
     expect(resolveWorkspaceSyncEndpoint({ ...input, workspace: native })).toEqual({ ok: true, workspace: native, endpoint: native });
@@ -136,7 +137,7 @@ describe('workspaceSyncTopology', () => {
 
     expect(deriveWorkspaceSyncTopology({
       serverId: 'server', workspaceRefs, relationships: [ab],
-    })).toEqual({
+    })).toMatchObject({
       issues: [],
       sets: [{ hubWorkspaceRefId: 'a', controllerMachineId: 'machine-a', relationships: [ab] }],
     });
@@ -144,7 +145,7 @@ describe('workspaceSyncTopology', () => {
       serverId: 'server', workspaceRefs, relationships: [ab],
       sourceWorkspaceRefId: 'a', targetWorkspaceRefId: 'b',
     })).toMatchObject({ ok: true, kind: 'direct', relationships: [ab] });
-    expect(deriveWorkspaceSyncTopology({ workspaceRefs, relationships: [ab] })).toEqual({
+    expect(deriveWorkspaceSyncTopology({ workspaceRefs, relationships: [ab] })).toMatchObject({
       sets: [],
       issues: [{ code: 'ambiguous_workspace_ref', relationshipIds: ['ab'], workspaceRefIds: ['a', 'b'] }],
     });
@@ -159,7 +160,7 @@ describe('workspaceSyncTopology', () => {
 
     expect(deriveWorkspaceSyncTopology({
       serverId: 'server', workspaceRefs, relationships: [ab],
-    })).toEqual({
+    })).toMatchObject({
       sets: [],
       issues: [{ code: 'ambiguous_workspace_ref', relationshipIds: ['ab'], workspaceRefIds: ['a'] }],
     });
@@ -173,13 +174,13 @@ describe('workspaceSyncTopology', () => {
     const ab = relationship('ab', 'a', 'b', 'machine-a');
     expect(deriveWorkspaceSyncTopology({
       serverId: 'missing-home', workspaceRefs: refs, relationships: [ab],
-    })).toEqual({
+    })).toMatchObject({
       sets: [],
       issues: [{ code: 'missing_workspace_ref', relationshipIds: ['ab'], workspaceRefIds: ['a', 'b'] }],
     });
     expect(deriveWorkspaceSyncTopology({
       serverId: ' ', workspaceRefs: refs, relationships: [ab],
-    })).toEqual({
+    })).toMatchObject({
       sets: [],
       issues: [{ code: 'invalid_workspace_ref', relationshipIds: ['ab'], workspaceRefIds: ['a', 'b'] }],
     });
@@ -196,7 +197,7 @@ describe('workspaceSyncTopology', () => {
 
     expect(deriveWorkspaceSyncTopology({
       serverId: 'server', context, workspaceRefs, relationships: [ab],
-    })).toEqual({
+    })).toMatchObject({
       issues: [],
       sets: [{ hubWorkspaceRefId: 'a', controllerMachineId: 'machine-a', relationships: [ab] }],
     });
@@ -297,5 +298,57 @@ describe('workspaceSyncTopology', () => {
       sourceWorkspaceRefId: 'c',
       targetWorkspaceRefId: 'b',
     })).toMatchObject({ ok: false, code: 'relationship_paused', relationshipId: 'ab' });
+  });
+
+  it('reads each workspace a fixed number of times while it looks for the one linked folder on a computer', () => {
+    const ref = (id: string, machineId: string, rootPath: string) => ({ id, serverId: 'server', machineId, rootPath, createdAtMs: 1 });
+    const outer = ref('outer', 'machine-a', '/source');
+    const link = relationship('link', outer.id, 'target-0', 'machine-a');
+    const readsPerWorkspace = [20, 200].map(count => {
+      const workspaceRefs = [outer, ref('inner', 'machine-a', '/source/inner'),
+        ...Array.from({ length: count }, (_, index) => ref(`target-${index}`, 'machine-b', `/target-${index}`))];
+      let reads = 0;
+      expect(resolveWorkspaceSyncHandoffRoute({ serverId: 'server', sourceMachineId: 'machine-a', sourceSessionPath: '/source/inner/task',
+        targetMachineId: 'machine-b', workspaceRefs, relationships: [link],
+        context: { normalizeServerId: id => { reads += 1; return id; } },
+      })).toMatchObject({ ok: true, source: outer, targetRootPath: '/target-0', sessionRelativeCwd: 'inner/task',
+        route: { kind: 'direct', relationships: [link] } });
+      return reads / workspaceRefs.length;
+    });
+    // Ten times the workspaces must not mean ten times the reads for each of them.
+    expect(readsPerWorkspace[1]).toBeLessThan(2 * readsPerWorkspace[0]!);
+  });
+
+  it('reads link endpoints proportionally to the number of links when finding a handoff folder', () => {
+    function resolveAndCount(count: number) {
+      let reads = 0;
+      const links = Array.from({ length: count }, (_, index) => relationship(
+        `link-${index}`, `source-${index}`, `target-${index}`, 'machine-a',
+      ));
+      const relationships = links.map(link => ({
+        ...link,
+        get alphaWorkspaceRefId() { reads += 1; return link.alphaWorkspaceRefId; },
+        get betaWorkspaceRefId() { reads += 1; return link.betaWorkspaceRefId; },
+      }));
+      const workspaceRefs = links.flatMap((_, index) => [
+        { ...refs[0]!, id: `source-${index}`, rootPath: `/source-${index}` },
+        { ...refs[1]!, id: `target-${index}`, rootPath: `/target-${index}` },
+      ]);
+
+      const route = resolveWorkspaceSyncHandoffRoute({
+        serverId: 'server', sourceMachineId: 'machine-a', sourceSessionPath: '/source-0/inner/task',
+        targetMachineId: 'machine-b', workspaceRefs, relationships,
+      });
+      const endpointReads = reads;
+      expect(route).toMatchObject({
+        ok: true, targetRootPath: '/target-0', sessionRelativeCwd: 'inner/task',
+        controllerMachineId: 'machine-a', route: { kind: 'direct', relationships: [links[0]] },
+      });
+      return endpointReads;
+    }
+
+    const readsAt20 = resolveAndCount(20);
+    const readsAt200 = resolveAndCount(200);
+    expect(readsAt200, `Endpoint reads at 20 and 200 links: ${readsAt20}, ${readsAt200}`).toBeLessThan(20 * readsAt20);
   });
 });

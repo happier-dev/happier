@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { parsePermissionIntentAlias } from '@happier-dev/agents';
 import type { JsonValue as StrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { ComposerAttachmentDraftV1Schema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
@@ -17,6 +18,10 @@ import { resolveReferenceKindLabel } from '@/components/ui/referenceChip/referen
 import { readSyncedSessionAuthoringFields } from '@/sync/domains/input/drafts/sessionAuthoringDraftProjection';
 import { getPermissionModeLabel } from '@/sync/domains/permissions/permissionModeOptions';
 import type { SessionDraftConflictField } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { getServerProfileById, readServerProfileHomeName, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { useServerScopedMachineRecordSelection } from '@/sync/domains/state/storage';
+import { isMachineDisplayHydrating, getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { t } from '@/text';
 
 /** One version of a conflicting draft field, as a person reads it. */
@@ -67,8 +72,7 @@ function readPermissionMode(value: StrictJsonValue): SessionDraftConflictReading
     return mode ? plain(getPermissionModeLabel(mode)) : unreadable();
 }
 
-function readAuthoring(fieldId: string, value: StrictJsonValue): SessionDraftConflictReading {
-    const authored = readSyncedSessionAuthoringFields({ [fieldId]: value });
+function readAuthoring(authored: ReturnType<typeof readSyncedSessionAuthoringFields>): SessionDraftConflictReading {
     if (authored.permissionMode) return readPermissionMode(authored.permissionMode);
     if (authored.agentTarget) {
         const { identity } = authored.agentTarget;
@@ -84,10 +88,29 @@ function readAuthoring(fieldId: string, value: StrictJsonValue): SessionDraftCon
     return typeof written === 'string' ? plain(written) : unreadable();
 }
 
-export function readSessionDraftConflictValue(
+export function useSessionDraftConflictValue(
     path: SessionDraftConflictField['path'],
     value: StrictJsonValue | null,
 ): SessionDraftConflictReading {
+    const authored = path.kind === 'authoring' && value !== null
+        ? readSyncedSessionAuthoringFields({ [path.fieldId]: value })
+        : null;
+    const target = authored?.executionTarget?.kind === 'machine' ? authored.executionTarget.target : null;
+    const serverId = target?.serverId;
+    const machineId = target?.machineId;
+    const targets = useMemo(() => serverId && machineId ? [{ serverId, machineId }] : [], [serverId, machineId]);
+    const machineLabel = useServerScopedMachineRecordSelection(targets, state => {
+        if (!serverId || !machineId) return null;
+        const machine = resolveServerScopedMachine(state, serverId, machineId);
+        if (!machine || isMachineDisplayHydrating(machine)) return null;
+        const scopeId = resolveServerProfileScopeIdForIdentifier(serverId);
+        return getMachineDisplayName(machine, state.machineListByServerId[scopeId] ?? []);
+    }, true);
+    if (serverId && machineId) {
+        const profile = getServerProfileById(serverId);
+        const home = (profile && readServerProfileHomeName(profile)) || serverId;
+        return plain(`${machineLabel ?? machineId} · ${home}`);
+    }
     if (value === null || (typeof value === 'string' && value.trim().length === 0)
         || (Array.isArray(value) && value.length === 0)) return empty();
     // A Run composer kept beside the Session's stores the same three fields under its own key.
@@ -98,7 +121,7 @@ export function readSessionDraftConflictValue(
     if ((field === 'text' || field === 'scmCommitMessageV1') && typeof value === 'string') return readText(value);
     if (field === 'mentions' && Array.isArray(value)) return readList(value, readMention);
     if (field === 'attachments' && Array.isArray(value)) return readList(value, readAttachment);
-    if (path.kind === 'authoring') return readAuthoring(path.fieldId, value);
+    if (authored) return readAuthoring(authored);
     return unreadable();
 }
 
@@ -149,6 +172,7 @@ export function readSessionDraftConflictFieldName(path: SessionDraftConflictFiel
     switch (path.kind) {
         case 'composer': return t(`sessionDrafts.conflict.field.${path.field}`);
         case 'authoring': {
+            if (path.fieldId === 'executionTarget') return t('common.machine');
             const fieldId = WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS.find((candidate) => candidate === path.fieldId);
             return fieldId ? resolveSessionAuthoringFieldTitle(fieldId) : null;
         }

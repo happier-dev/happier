@@ -1,10 +1,13 @@
+import type { SessionQuestionDelegationFactsV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { SessionAwarenessProjectionV1, SessionStatusResult } from '@happier-dev/protocol';
 import type { AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
-import { listPendingRequests, projectSessionStatusPendingRequestsV1, readSharedMetadataActionConfirmationState, type PendingRequestFacts } from '@happier-dev/session-core/pending';
+import { findSessionStatusPendingRequestIndex, listPendingRequests, projectSessionStatusPendingRequestsV1, readSharedMetadataActionConfirmationState, type PendingRequestFacts } from '@happier-dev/session-core/pending';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
+import { fetchSessionStatusById } from '@/session/transport/http/sessionStatusHttp';
+import { PrimaryTurnStatusV1Schema, projectSessionSummaryV1 } from '@happier-dev/protocol/sessions/control/contract';
 import { projectCliSessionAwarenessFromPresentationV1 } from '@/cli/output/session/sessionAwareness';
 import type { StoredCredentials } from '@/persistence';
 import { summarizeSessionRowWithMetadata, type SessionSummary } from '@/cli/output/session/sessionSummary';
@@ -20,6 +23,7 @@ import { resolveSessionTransportContext } from './resolveSessionTransportContext
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readSessionReadiness, type SessionReadinessInventoryReader, type SessionReadinessCredentialReader,
   type SessionReadinessTeamProviderResourcesReader } from './readSessionReadiness';
+import type { SessionStatusPendingRequestLookup } from '@happier-dev/protocol/sessions/control/contract';
 import type { SessionReadinessV1 } from '@happier-dev/protocol/sessions/control/sessionReadinessV1';
 import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeIdentity';
 import type { QualifiedConnectedAccountPurposeTeamResourceSelectionV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
@@ -46,6 +50,8 @@ export type GetSessionStatusResult =
       compaction: NonNullable<SessionStatusResult['compaction']>;
       rollbackModes?: SessionStatusResult['rollbackModes'];
       triggeringPendingRequest?: NonNullable<SessionStatusResult['pendingRequests']>[number];
+      selectedPendingQuestionCreatedAt?: number;
+      triggeringQuestion?: SessionQuestionDelegationFactsV1;
       pendingRequests: SessionStatusResult['pendingRequests'] }>
   | Readonly<{ ok: false; code: 'session_not_found' | 'session_id_ambiguous' | 'session_lookup_timeout' | 'unsupported' | 'encryption_material_unavailable'; candidates?: string[] }>;
 
@@ -90,12 +96,33 @@ function readChosenModel(metadata: unknown, agentTargetKey: string) {
   }
 }
 
+/** An already admitted exact Status without content custody. No credentials or private readers are available here. */
+export async function getKeylessSessionStatus(params: Pick<
+  Extract<Parameters<typeof fetchSessionStatusById>[0], { keyless: true }>,
+  'sessionId' | 'serverUrl' | 'signal' | 'resolveAuthorizationHeaders'
+>) {
+  const row = await fetchSessionStatusById({ ...params, keyless: true });
+  if (!row) return { ok: false as const, code: 'session_not_found' as const };
+  const latestTurnStatus = PrimaryTurnStatusV1Schema.safeParse(row.latestTurnStatus);
+  return {
+    ok: true as const,
+    session: projectSessionSummaryV1({
+      row: { ...row, latestTurnStatus: latestTurnStatus.success ? latestTurnStatus.data : null },
+      metadata: null,
+      encryption: null,
+    }),
+    agentState: null,
+    pendingRequests: null,
+  } satisfies SessionStatusResult & { ok: true };
+}
+
 export async function getSessionStatus(params: Readonly<{
   credentials: StoredCredentials;
   idOrPrefix: string;
   /** Host-admitted routing tuple; fresh status reads cannot select a different Session. */
   expectedSessionAddress?: Parameters<typeof resolveSessionTransportContext>[0]['expectedSessionAddress'];
   workflowAutomationCause?: AutomationRunCause;
+  pendingRequest?: SessionStatusPendingRequestLookup;
   live: boolean;
   readiness?: boolean;
   includeAcceptedWorkspace?: boolean;
@@ -120,6 +147,7 @@ export async function getSessionStatus(params: Readonly<{
 }>): Promise<GetSessionStatusResult> {
   const sessionTarget = await resolveSessionTransportContext({
     reason: 'session-query',
+    usage: 'owner-read',
     credentials: params.credentials,
     idOrPrefix: params.idOrPrefix,
     ...(params.expectedSessionAddress ? { expectedSessionAddress: params.expectedSessionAddress } : {}),
@@ -181,13 +209,16 @@ export async function getSessionStatus(params: Readonly<{
   }
 
   const openedAgentState = AgentStateSchema.safeParse(agentStateEvidence?.value);
-  const { presentation, ownerMetadata } = readSessionMetadataViews({
-    credentials: params.credentials,
-    accountEncryptionMode: sessionTarget.accountEncryptionCurrentness.mode,
-    recipientEnvelopeReadiness: sessionTarget.accountEncryptionCurrentness.recipientEnvelopeReadiness,
-    rawSession: sessionTarget.rawSession,
-    ...(params.exactSessionMaterial && sessionTarget.ctx ? { ctx: sessionTarget.ctx } : {}),
-  });
+  const { presentation, ownerMetadata } = sessionTarget.presentation
+    ? { presentation: sessionTarget.presentation, ownerMetadata: sessionTarget.historyView?.ownerMetadata ?? null }
+    // A scoped caller brings the exact Session key instead of opening it with Account custody.
+    : readSessionMetadataViews({
+        credentials: params.credentials,
+        accountEncryptionMode: sessionTarget.accountEncryptionCurrentness.mode,
+        recipientEnvelopeReadiness: sessionTarget.accountEncryptionCurrentness.recipientEnvelopeReadiness,
+        rawSession: sessionTarget.rawSession,
+        ...(params.exactSessionMaterial && sessionTarget.ctx ? { ctx: sessionTarget.ctx } : {}),
+      });
   const effectiveAccess = SessionEffectiveAccessV1Schema.safeParse(sessionTarget.rawSession.effectiveAccess);
   const accessRole = effectiveAccess.success
     ? sessionAccessProjectionRoleFromLevelV1(effectiveAccess.data.level)
@@ -225,15 +256,21 @@ export async function getSessionStatus(params: Readonly<{
   }
   const pendingRequests = openRequests === null ? null : projectSessionStatusPendingRequestsV1(openRequests);
   const cause = params.workflowAutomationCause;
-  let triggeringPendingRequest: NonNullable<SessionStatusResult['pendingRequests']>[number] | undefined;
-  if (cause?.kind === 'trigger' && cause.triggerKind === 'sessionLifecycle' && cause.evidence.event === 'userActionRequired'
-    && cause.evidence.sourceSessionId === sessionTarget.sessionId) {
-    const { requestId, sourceTurnId, requestKind } = cause.evidence;
-    // A republished question can share the original request and Turn IDs.
-    const index = openRequests?.findIndex(request => request.id === requestId && request.turnId === sourceTurnId
-      && request.kind === requestKind && (request.kind !== 'user_action' || request.createdAt === cause.occurredAt)) ?? -1;
-    triggeringPendingRequest = pendingRequests?.[index];
-  }
+  const workflowRequest = cause?.kind === 'trigger' && cause.triggerKind === 'sessionLifecycle'
+    && cause.evidence.event === 'userActionRequired' && cause.evidence.sourceSessionId === sessionTarget.sessionId
+    ? { requestId: cause.evidence.requestId, turnId: cause.evidence.sourceTurnId,
+        requestCreatedAt: cause.occurredAt, requestKind: cause.evidence.requestKind }
+    : undefined;
+  const selector = workflowRequest ?? params.pendingRequest;
+  const triggeringRequestIndex = selector && openRequests
+    ? findSessionStatusPendingRequestIndex(openRequests, selector, workflowRequest?.requestKind) : -1;
+  const triggeringPendingRequest = pendingRequests?.[triggeringRequestIndex];
+  // Approval can select a different question from the Workflow's triggering question.
+  const selectedRequest = params.pendingRequest?.readQuestionCreatedAt && openRequests
+    ? openRequests[workflowRequest ? findSessionStatusPendingRequestIndex(openRequests, params.pendingRequest, 'user_action') : triggeringRequestIndex]
+    : undefined;
+  const selectedPendingQuestionCreatedAt = selectedRequest?.kind === 'user_action' ? selectedRequest.createdAt : null;
+  const triggeringQuestion = workflowRequest ? openRequests?.[triggeringRequestIndex] : undefined;
 
   const connectedServices = ConnectedServiceBindingsV2IngressSchema.safeParse(ownerMetadata?.connectedServices);
   const observedControls = accessRole === 'owner' ? projectSessionObservedControlsV1(ownerMetadata) : undefined;
@@ -290,6 +327,11 @@ export async function getSessionStatus(params: Readonly<{
     agentState: agentStateSummary,
     pendingRequests,
     ...(triggeringPendingRequest ? { triggeringPendingRequest } : {}),
+    ...(selectedPendingQuestionCreatedAt !== null ? { selectedPendingQuestionCreatedAt } : {}),
+    ...(triggeringQuestion?.questionV1 ? { triggeringQuestion: {
+      ...(triggeringQuestion.questionKind ? { questionKind: triggeringQuestion.questionKind } : {}),
+      lasting: triggeringQuestion.questionV1.lasting,
+    } } : {}),
     awareness,
     ...(readiness !== undefined ? { readiness } : {}),
   };

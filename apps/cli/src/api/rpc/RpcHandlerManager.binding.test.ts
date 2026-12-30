@@ -5,9 +5,31 @@ import { describe, expect, it } from 'vitest';
 import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import type { PendingNativeAnswerV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { decodeBase64, encodeBase64, encrypt, decrypt } from '@/api/encryption';
 import { registerPathMutationHandlers } from '@/rpc/handlers/fileSystem/pathMutationHandlers';
 import { RpcHandlerManager } from './RpcHandlerManager';
+
+it('binds a retained answer ciphertext to the exact admitted row', async () => {
+  const key = new Uint8Array(32).fill(16);
+  const content: SocketRpcContent = { mode: 'e2ee', cipher: {
+    encryptRaw: async value => encodeBase64(encrypt(key, 'dataKey', value)),
+    decryptRaw: async value => decrypt(key, 'dataKey', decodeBase64(value)),
+  } };
+  const sessionId = 'waiting-session';
+  const rpc = new RpcHandlerManager({ scopePrefix: sessionId, encryptionKey: key, encryptionVariant: 'dataKey' });
+  const localId = 'aa'.repeat(16);
+  const method = RPC_METHODS.SESSION_PERMISSION_RESPOND;
+  const params = { id: 'tool-call', turnId: 'native-turn', approved: true };
+  const encoded = await socketRpcCodec.encodeParams(content, params, { method: `${sessionId}:${method}`, callId: localId });
+  expect(typeof encoded).toBe('string');
+  const answer: PendingNativeAnswerV1 = { localId, method, content: { t: 'encrypted', c: String(encoded) },
+    authorization: { kind: 'session.permission.respond', sessionId,
+      actor: { kind: 'accountUser', accountId: 'person', relationship: 'owner' } },
+  };
+  await expect(rpc.decodePendingNativeAnswerParams(answer)).resolves.toEqual({ params });
+  await expect(rpc.decodePendingNativeAnswerParams({ ...answer, localId: 'bb'.repeat(16) })).resolves.toBeNull();
+});
 
 describe.each(['legacy', 'dataKey'] as const)('encrypted RPC binding (%s)', (variant) => {
   it('binds method, target, call and direction, rejects unbound or malformed content, and preserves values', async () => {

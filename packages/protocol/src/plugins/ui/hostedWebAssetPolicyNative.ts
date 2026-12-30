@@ -1,7 +1,7 @@
 import { z } from '../../zodRuntimePolicy.js';
 
 import {
-  resolveHostedWebAssetPolicy,
+  prepareHostedWebAssetPolicy,
   type HostedWebAssetPolicyFailureCode,
   type HostedWebAssetPolicyInput,
   type HostedWebAssetPolicyResult,
@@ -21,7 +21,6 @@ const HostedWebAssetPolicyFailureCodeSchema = z.enum([
   'directory_listing_disabled',
   'invalid_request_path',
   'mime_type_not_allowed',
-  'source_map_unavailable',
 ]);
 const HostedWebAssetNativeHeadersV1Schema = z.strictObject({
   'Cache-Control': z.string().check(z.minLength(1)),
@@ -169,7 +168,6 @@ function statusForFailureCode(code: HostedWebAssetPolicyFailureCode): 400 | 404 
       return 415;
     case 'asset_not_declared':
     case 'directory_listing_disabled':
-    case 'source_map_unavailable':
       return 404;
   }
 }
@@ -185,20 +183,13 @@ function requestPathForCanonicalRelativePath(path: string): string {
   return `/${path.split('/').map((segment) => encodeURIComponent(segment)).join('/')}`;
 }
 
-function collectCandidateRequestPaths(input: HostedWebAssetPolicyInput): readonly string[] {
-  const assetRootId = normalizeHostedWebAssetArtifactPath(input.assetRootId);
-  if (assetRootId === null) return Object.freeze(['']);
-
+function collectCandidateRequestPaths(assetRootId: string, declaredFiles: ReadonlySet<string>): readonly string[] {
   const paths = new Set<string>(['']);
-  for (const declaredFile of input.files) {
-    const normalizedFile = normalizeHostedWebAssetArtifactPath(declaredFile);
-    if (normalizedFile === null || !isWithinHostedWebAssetRoot(assetRootId, normalizedFile)) {
+  for (const file of declaredFiles) {
+    if (!isWithinHostedWebAssetRoot(assetRootId, file) || file === assetRootId) {
       continue;
     }
-    if (normalizedFile === assetRootId) {
-      continue;
-    }
-    const relativePath = normalizedFile.slice(assetRootId.length + 1);
+    const relativePath = file.slice(assetRootId.length + 1);
     const normalizedRequest = normalizeHostedWebAssetRequestPath(
       requestPathForCanonicalRelativePath(relativePath),
     );
@@ -270,13 +261,14 @@ function tableBuildFailure(
 export function createHostedWebAssetNativePolicyTableV1(
   input: HostedWebAssetPolicyInput,
 ): HostedWebAssetNativePolicyTableBuildV1 {
-  const candidatePaths = collectCandidateRequestPaths(input);
+  const policy = prepareHostedWebAssetPolicy(input);
+  if (policy === null) {
+    return Object.freeze({ ok: false, code: 'invalid_request_path', status: 400 });
+  }
+  const candidatePaths = collectCandidateRequestPaths(policy.assetRootId, policy.declaredFiles);
   const candidates = candidatePaths.map((path) => Object.freeze({
     path,
-    result: resolveHostedWebAssetPolicy({
-      ...input,
-      requestPath: requestPathForCanonicalRelativePath(path),
-    }),
+    result: policy.resolve(requestPathForCanonicalRelativePath(path)),
   }));
   const entry = candidates.find((candidate) => candidate.path.length === 0)?.result;
   if (entry === undefined) {
@@ -299,10 +291,7 @@ export function createHostedWebAssetNativePolicyTableV1(
     while (candidatePaths.includes(fallbackProbe)) {
       fallbackProbe = `${fallbackProbe}_`;
     }
-    const resolved = resolveHostedWebAssetPolicy({
-      ...input,
-      requestPath: requestPathForCanonicalRelativePath(fallbackProbe),
-    });
+    const resolved = policy.resolve(requestPathForCanonicalRelativePath(fallbackProbe));
     if (resolved.ok && resolved.fallback === 'spa') {
       fallbackResult = resolved;
       servedPaths.add(resolved.relativePath);

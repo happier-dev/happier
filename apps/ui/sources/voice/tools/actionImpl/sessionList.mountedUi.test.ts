@@ -85,6 +85,16 @@ describe('mounted Session lists and Voice disclosure', () => {
             home.answer(serverId, '/v2/sessions', { body: createSessionListSourceFixture({
                 sessions: [sharedTitle, untitled], nextCursor: null, hasNext: false,
             }) });
+            storage.setState(state => ({ settings: { ...state.settings, voice: { ...state.settings.voice,
+                privacy: { ...state.settings.voice.privacy, shareSessionSummary: true, shareFilePaths: false },
+            } } }));
+            const summary = await listSessionsForVoiceTool({ view: 'summary' });
+            const summaries = SessionListActionResultV1Schema.parse(summary).sessions;
+            expect(summaries.find(session => 'id' in session && session.id === 'named')).toHaveProperty('title', 'Title from the shared row');
+            const unnamed = summaries.find(session => 'id' in session && session.id === 'untitled');
+            expect(unnamed).toBeDefined();
+            expect(unnamed).not.toHaveProperty('title');
+            expect(unnamed).not.toHaveProperty('locationLabel');
             const awareness = await listSessionsForVoiceTool({ view: 'awareness', serverId, context: mountedRequest.context });
             expect(awareness).toMatchObject({ view: 'awareness', sessions: expect.arrayContaining([
                 expect.objectContaining({ sessionId: 'named', title: 'Title from the shared row' }),

@@ -20,7 +20,10 @@ import { t } from '@/text';
 import { agentIdFromEngineKey, USAGE_MODEL_MIX_OTHER_KEY } from '@/sync/api/account/usageAnalytics';
 import { useUsageAgentColor, usageOtherColor, usageSignatureAccent } from '../usageAccent';
 import { formatUsageCalendarDate, formatUsageWeeklyBucketLabel, resolveUsageShownCalendarRange } from '@/sync/domains/usage/usageCalendarPresentation';
-import { usageHasRecordedUnpricedCost, usagePageCostCaption, usagePageCostTrend } from '../usageCostPresentation';
+import { isMonetaryUsageFact, resolveUsagePageCostSelectionMode } from '@happier-dev/protocol/usage/usageCostFacts';
+import { formatUsageCost } from '@/utils/format/usageNumbers';
+import { readUsageAppCallsEnvironmentIds } from '@/sync/domains/usage/usageAppCallsSource';
+import { usageCostKindPhrase, usageHasRecordedUnpricedCost, usagePageCostCaption, usagePageCostTrend } from '../usageCostPresentation';
 import { useUsageDrill } from '../usageDrill';
 import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetPageContext';
 import { useUsageChartDetails } from './usageMountedControls';
@@ -163,6 +166,14 @@ export function UsageDailyWidget(props: UsageBodyProps) {
   );
   const { basisSaid } = useUsageCardCaptionFacts(props.query);
   const costCaption = metric === 'cost' && view ? usagePageCostCaption(view.pageCost, props.query.sources, basisSaid) : undefined;
+  const excludedCost = React.useMemo(() => {
+    const selection = metric === 'cost' ? pageCost?.selection : null;
+    if (!selection) return [];
+    const mode = resolveUsagePageCostSelectionMode(selection);
+    return [...new Set((props.slice.costFactTotals ?? []).flatMap(fact =>
+      fact.currency !== selection.currency && fact.amountUsd !== null && isMonetaryUsageFact(fact)
+        && (mode === 'auto' || fact.kind === mode) ? [formatUsageCost(fact.amountUsd, fact.currency)] : []))];
+  }, [metric, pageCost, props.slice.costFactTotals]);
   const gapLabel = usageSeriesGapLabel(metric);
   // The lab's typical-day box compares today's observed total with the mean of known,
   // completed active days. It is neither a forecast nor a distribution/confidence band.
@@ -256,11 +267,12 @@ export function UsageDailyWidget(props: UsageBodyProps) {
   const lens = useUsageSeriesLens({
     gapLabel,
     gapBucketIds,
+    partialBucketIds: partialIds,
     series,
     format,
     accentColor: theme.colors.text.primary,
     ...(costCaption ? { footer: costCaption } : {}),
-    ...(drillable ? { choice } : {}),
+    ...(drillable ? { choice, agentFilterGranularity: range?.granularity ?? props.query.granularity } : {}),
     testID: `${props.testID}.lens`,
   });
   // The bucket owns the annotation once across the stack. Exact values and the plot
@@ -295,7 +307,10 @@ export function UsageDailyWidget(props: UsageBodyProps) {
   const saysCoverage = usageCoverageLineMode(coverageGaps, pageHasCoverageDetail) !== 'hidden';
   const coverageInCaption = saysCoverage && figureOverChart && !coverageGaps.some(isUsageCoverageFailure);
   const showsCoverage = saysCoverage && !coverageInCaption;
-  useWidgetFrameBodyCaption(joinUsageCaption(shown.metric, shown.period,
+  const chartCurrency = drawsChart && excludedCost.length > 0 ? pageCost?.selection?.currency : undefined;
+  const exclusion = drawsChart && excludedCost.length > 0
+    ? t('usage.board.page.chartExcludesAmounts', { amounts: excludedCost.join(' · ') }) : undefined;
+  useWidgetFrameBodyCaption(joinUsageCaption(chartCurrency, exclusion, shown.metric, shown.period,
     coverageInCaption && usageCoverageSummary(props.slice, COVERAGE_SOURCES)));
   const compactRoomPx = compact ? presentation?.geometry?.height : undefined;
   const fitHeight = compactRoomPx === undefined ? undefined
@@ -307,7 +322,7 @@ export function UsageDailyWidget(props: UsageBodyProps) {
   const chart = (
     <UsageDailyChart theme={chartTheme} gap={theme.space.s10} testID={props.testID} chart={{
         ...details,
-        label: `${seriesTitle} · ${caption}`,
+        label: joinUsageCaption(seriesTitle, chartCurrency, exclusion, caption) || seriesTitle,
         series: drawnSeries,
         size: compact ? 'tile' : 'full',
         viewportHeight: height,
@@ -370,7 +385,10 @@ export function UsageDailyWidget(props: UsageBodyProps) {
         <View style={phone ? { gap: theme.space.s8 } : { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s24 }}>
           {valuesOverFigure ? null : <View style={phone ? null : { flex: 1, minWidth: 0 }}>
             <WidgetSummary testID={`${props.testID}.summary`} hairline={false} figure={format(today)}
-              unit={metric === 'cost' ? t('usage.board.page.spentToday') : t('usage.board.page.tokensToday')} />
+              unit={metric === 'cost' ? joinUsageCaption(t('usage.today'),
+                pageCost?.selection && usageCostKindPhrase(pageCost.selection.kind, readUsageAppCallsEnvironmentIds(props.query.sources) !== null),
+                currentBucketId !== null && partialIds.has(currentBucketId) && t('usage.board.charts.coveragePartialShort'),
+              ) || undefined : t('usage.board.page.tokensToday')} />
           </View>}
           <View style={phone ? null : { flex: 2, minWidth: 0 }}>{chart}</View>
         </View>

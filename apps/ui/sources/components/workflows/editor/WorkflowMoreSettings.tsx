@@ -1,3 +1,4 @@
+import { readWorkflowPullRequestPolicyV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -31,7 +32,9 @@ import { Popover } from '@/components/ui/popover';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { findRoleDisplayName } from '@/sync/domains/roles/roleCatalog';
+import { workflowDefaultsChooseAgent } from '@/sync/domains/workflows/workflowAuthoring';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import { readSuiteRepairAgentPlace } from '@/sync/domains/workflows/workflowSuiteRepairAgent';
 import { t } from '@/text';
 
 import {
@@ -41,6 +44,8 @@ import {
 import { WorkflowLastRun } from './WorkflowRecentRuns';
 import { WorkflowRolesEditor } from './WorkflowRolesEditor';
 import { WorkflowObservationFingerprintField } from './WorkflowObservationFingerprintField';
+import { WorkflowSuiteSettingsFields } from './WorkflowSuiteSettingsFields';
+import { WorkflowTestFilesField } from './WorkflowTestFilesField';
 import { useWorkflowSettingsReveal, type WorkflowSettingsReveal } from './workflowSettingsReveal';
 import { WORKFLOW_SESSION_FIELD_IDS_BESIDE_ENGINE } from './WorkflowStepInspector';
 import { renderWorkflowCardFieldRow } from './workflowCardFieldRow';
@@ -115,24 +120,107 @@ export type WorkflowTriggerDispatchControl = Readonly<{
   onChange?: (next: Readonly<{ priority?: AutomationV3RulePriority; maxActiveRuns?: number | null }>) => void;
 }>;
 
-function formatDispatchSummary(dispatch: WorkflowTriggerDispatchControl): readonly string[] {
+/** `chosen` leaves the queueing defaults out: only a raised priority or a limit is the person's own. */
+function formatDispatchSummary(dispatch: WorkflowTriggerDispatchControl, only?: 'chosen'): readonly string[] {
   return [
-    dispatch.priority === 'high'
-      ? t('workflows.page.sections.prioritySummaryHigh')
-      : t('workflows.page.sections.prioritySummaryNormal'),
-    dispatch.maxActiveRuns === null
-      ? t('workflows.page.sections.concurrencySummaryNone')
-      : t('workflows.page.sections.concurrencySummary', { count: dispatch.maxActiveRuns }),
+    ...(dispatch.priority === 'high'
+      ? [t('workflows.page.sections.prioritySummaryHigh')]
+      : only === 'chosen' ? [] : [t('workflows.page.sections.prioritySummaryNormal')]),
+    ...(dispatch.maxActiveRuns !== null
+      ? [t('workflows.page.sections.concurrencySummary', { count: dispatch.maxActiveRuns })]
+      : only === 'chosen' ? [] : [t('workflows.page.sections.concurrencySummaryNone')]),
   ];
 }
 
 const readDefaults = (draft: WorkflowEditorDraft) => draft.defaults;
 const readRoles = (draft: WorkflowEditorDraft) => draft.roles;
+/** The rows of More settings that read the draft itself, named while they hold a choice (one stable string). */
+const readChosenDraftFields = (draft: WorkflowEditorDraft): string => [
+  ...(draft.observationFingerprint === undefined ? [] : ['observation']),
+  ...(draft.purpose === 'test' && (draft.pathPatterns?.length ?? 0) > 0 ? ['testFiles'] : []),
+  ...(draft.purpose !== undefined && !readWorkflowPullRequestPolicyV1(draft.pullRequests).posts ? ['noResults'] : []),
+  ...(draft.purpose === 'suite' && draft.automaticLocatorRepair === false ? ['noRepair'] : []),
+  ...(readSuiteRepairAgentPlace(draft) === 'repairs' && workflowDefaultsChooseAgent(draft.defaults) ? ['repairAgent'] : []),
+].join(' ');
 
 function roleNames(roles: WorkflowEditorDraft['roles']): string {
   return (roles ?? [])
     .map((role) => findRoleDisplayName(role.roleId, roles) ?? role.roleId)
     .join(', ');
+}
+
+/** What the workflow sets in More settings, as its closed line says it: `chosen` without the queueing defaults, `all` with them. */
+export function useWorkflowMoreSettingsSummary(
+  props: Readonly<{
+    draftStore: WorkflowEditorDraftStore;
+    authoringFacts: SessionAuthoringControlFacts | undefined;
+    triggerDispatch?: WorkflowTriggerDispatchControl;
+    description?: string;
+  }>,
+): Readonly<{ all: string; chosen: readonly string[]; roleNames: string }> {
+  const defaults = useWorkflowEditorSelector(props.draftStore, readDefaults);
+  const roles = useWorkflowEditorSelector(props.draftStore, readRoles);
+  const chosenFields = useWorkflowEditorSelector(props.draftStore, readChosenDraftFields);
+  const values = React.useMemo(
+    () => resolveWorkflowStepSelectionV1({ defaults, purpose: 'authoring' }).selection,
+    [defaults],
+  );
+  const setFields = React.useMemo(
+    () => MORE_SESSION_FIELDS.filter((field) => Object.hasOwn(defaults, field)),
+    [defaults],
+  );
+  const fieldSummary = useSessionAuthoringFieldSummary({
+    fields: setFields,
+    values,
+    namesOthers: true,
+    ...(props.authoringFacts === undefined ? {} : { facts: props.authoringFacts }),
+  });
+  const names = roleNames(roles);
+  const { triggerDispatch } = props;
+  const settings = [
+    ...fieldSummary,
+    ...(names.length === 0 ? [] : [t('workflows.page.sections.rolesRow') + ': ' + names]),
+    ...(chosenFields.includes('observation') ? [t('workflows.page.sections.observationFingerprint')] : []),
+    ...(chosenFields.includes('testFiles') ? [t('workflows.page.sections.testFiles')] : []),
+    ...(chosenFields.includes('noResults') ? [`${t('workflowSuites.settings.pullRequest')}: ${t('common.off')}`] : []),
+    ...(chosenFields.includes('noRepair') ? [`${t('workflowSuites.settings.repair')}: ${t('common.off')}`] : []),
+    ...(chosenFields.includes('repairAgent') ? [t('workflowSuites.settings.repairAgent')] : []),
+    ...(props.description?.trim() ? [t('workflows.page.descriptionLabel')] : []),
+  ];
+  return {
+    all: [...(triggerDispatch === undefined ? [] : formatDispatchSummary(triggerDispatch)), ...settings].join(' · '),
+    chosen: [...(triggerDispatch === undefined ? [] : formatDispatchSummary(triggerDispatch, 'chosen')), ...settings],
+    roleNames: names,
+  };
+}
+
+/** A closed group of this card: its caret and name, then what is set in it on one line. */
+export function WorkflowSettingsFoldHead(
+  props: Readonly<{ title: string; summary: string; open: boolean; onToggle: () => void; testID: string }>,
+): React.ReactElement {
+  const { theme } = useUnistyles();
+  const { open, summary } = props;
+  return (
+    <HappierPressable
+      testID={`${props.testID}-toggle`}
+      accessibilityRole="button"
+      accessibilityLabel={props.title}
+      {...(open || summary.length === 0 ? {} : { accessibilityHint: summary })}
+      expanded={open}
+      onPress={props.onToggle}
+      style={(state) => [
+        styles.head,
+        state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null,
+        focusRingStyle({ focused: state.focused, color: theme.colors.border.focus }),
+      ]}
+    >
+      <Icon name={open ? 'caret-down' : 'caret-right'} size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
+      <Text style={open ? styles.headLabelOpen : styles.headLabel}>{props.title}</Text>
+      {open || summary.length === 0 ? null : (
+        <Text testID={`${props.testID}-summary`} numberOfLines={1} style={styles.summary}>{summary}</Text>
+      )}
+    </HappierPressable>
+  );
 }
 
 /**
@@ -157,39 +245,19 @@ export function WorkflowMoreSettings(
     testIDPrefix: string;
   }>,
 ): React.ReactElement {
-  const { theme } = useUnistyles();
   const [open, setOpen] = React.useState(false);
   const { reveal } = props;
   React.useEffect(() => {
-    if (reveal?.part === 'roles') setOpen(true);
+    if (reveal?.part === 'roles' || reveal?.part === 'suite') setOpen(true);
   }, [reveal]);
   const defaults = useWorkflowEditorSelector(props.draftStore, readDefaults);
-  const roles = useWorkflowEditorSelector(props.draftStore, readRoles);
   const values = React.useMemo(
     () =>
       resolveWorkflowStepSelectionV1({ defaults, purpose: 'authoring' })
         .selection,
     [defaults],
   );
-  const setFields = React.useMemo(
-    () => MORE_SESSION_FIELDS.filter((field) => Object.hasOwn(defaults, field)),
-    [defaults],
-  );
-  const fieldSummary = useSessionAuthoringFieldSummary({
-    fields: setFields,
-    values,
-    ...(props.authoringFacts === undefined
-      ? {}
-      : { facts: props.authoringFacts }),
-  });
-  const names = roleNames(roles);
-  const summary = [
-    ...(props.triggerDispatch === undefined ? [] : formatDispatchSummary(props.triggerDispatch)),
-    ...fieldSummary,
-    ...(names.length === 0
-      ? []
-      : [t('workflows.page.sections.rolesRow') + ': ' + names]),
-  ].join(' · ');
+  const { all: summary, roleNames: names } = useWorkflowMoreSettingsSummary(props);
   const readDraft = props.draftStore.get;
   const { onChange } = props;
   const readOnly = !props.documentEditable;
@@ -206,41 +274,8 @@ export function WorkflowMoreSettings(
 
   return (
     <View style={styles.root} testID={id}>
-      <HappierPressable
-        testID={`${id}-toggle`}
-        accessibilityRole="button"
-        accessibilityLabel={t('workflows.page.sections.moreSettings')}
-        expanded={open}
-        onPress={() => setOpen((current) => !current)}
-        style={(state) => [
-          styles.head,
-          state.pressed
-            ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle }
-            : null,
-          focusRingStyle({
-            focused: state.focused,
-            color: theme.colors.border.focus,
-          }),
-        ]}
-      >
-        <Icon
-          name={open ? 'caret-down' : 'caret-right'}
-          size={ICON_SIZE.xs}
-          color={theme.colors.text.secondary}
-        />
-        <Text style={open ? styles.headLabelOpen : styles.headLabel}>
-          {t('workflows.page.sections.moreSettings')}
-        </Text>
-        {open || summary.length === 0 ? null : (
-          <Text
-            testID={`${id}-summary`}
-            numberOfLines={1}
-            style={styles.summary}
-          >
-            {summary}
-          </Text>
-        )}
-      </HappierPressable>
+      <WorkflowSettingsFoldHead title={t('workflows.page.sections.moreSettings')} summary={summary}
+        open={open} onToggle={() => setOpen((current) => !current)} testID={id} />
       {!open ? null : (
         <View style={styles.body}>
           {props.triggerDispatch === undefined ? null : (
@@ -266,6 +301,10 @@ export function WorkflowMoreSettings(
               editable={!readOnly} reveal={reveal} testID={`${id}-roles`} />)}
           <WorkflowObservationFingerprintField draftStore={props.draftStore} onChange={onChange}
             editable={!readOnly} testID={`${id}-observation`} />
+          <WorkflowTestFilesField draftStore={props.draftStore} onChange={onChange}
+            editable={!readOnly} testID={`${id}-test-files`} />
+          <WorkflowSuiteSettingsFields draftStore={props.draftStore} onChange={onChange} authoringFacts={props.authoringFacts}
+            editable={!readOnly} reveal={reveal} testIDPrefix={id} />
           {props.description === undefined && props.onChangeDescription === undefined ? null
             : renderWorkflowCardFieldRow('description', t('workflows.page.descriptionLabel'),
               <FieldTextInput

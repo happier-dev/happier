@@ -29,6 +29,7 @@ import {
 } from './pluginSurfaceLaunchInputStore';
 import type { PluginUiPolicyEvaluationContext } from '@/sync/domains/plugins/ui/policy';
 import { resolvePluginSurfaceDestinationDisabledReason } from './pluginSurfaceDestinations';
+import { matchesPluginUiDestination } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
 import type {
     PluginUiDestinationProjection,
     PluginUiProjectionModel,
@@ -229,16 +230,6 @@ function isDestinationOutsideTargetScope(
         && outcome.reason === 'plugin_surface_open_destination_unknown';
 }
 
-function isExactDestination(
-    placement: PluginUiDestinationProjection,
-    request: PluginSurfaceOpenRequest,
-    targetKind: PluginUiTargetKindV1,
-): boolean {
-    return placement.binding.targetKind === targetKind
-        && placement.binding.destination.pluginId === request.destination.pluginId
-        && placement.binding.destination.localId === request.destination.localId;
-}
-
 /**
  * Resolve one qualified destination exactly once for all mounted callers.
  *
@@ -259,7 +250,7 @@ export function resolvePluginSurfaceDestinationOpen(input: Omit<
         ...(input.placements ?? []),
         ...(input.settingsPages ?? []),
     ].filter((placement) => (
-        isExactDestination(placement, input.request, input.targetKind)
+        matchesPluginUiDestination(placement, input.request.destination, input.targetKind)
     ));
     if (matches.length === 0) {
         return unavailable('plugin_surface_open_destination_unknown');
@@ -466,7 +457,7 @@ function createPluginSurfaceDestinationNavigationBindingFromReader(
             return unavailable('plugin_surface_open_origin_unavailable');
         }
         const prepare = input.prepareExecutionOrigin && input.placements?.some(placement => (
-            isExactDestination(placement, request, input.targetKind)
+            matchesPluginUiDestination(placement, request.destination, input.targetKind)
             && (placement.binding.container === 'rightSidebarTab' || request.input !== undefined)
         )) ? input.prepareExecutionOrigin : null;
         const prepared = prepare ? await prepare(request.destination.pluginId) : undefined;
@@ -550,10 +541,18 @@ export function usePluginSurfaceDestinationNavigationBinding(): PluginSurfaceDes
     } satisfies PluginSurfaceDestinationNavigationBinding : null, [binding, openSurface]);
 }
 
+/** The incumbent Details owner a local control can capture for an Action. */
+export const PluginDetailsActionNavigationContext = React.createContext<Readonly<{
+    targetKind: 'app' | 'session';
+    openSurface: PluginSurfaceOpenHandler;
+}> | null>(null);
+
 /** Stamp the actual mounted column, including when a parent lends its opener to a child surface. */
 export function usePaneRegionPluginSurfaceOpener(open: PluginSurfaceOpenHandler | undefined): PluginSurfaceOpenHandler | undefined {
     const region = usePaneRegion();
-    return React.useMemo(() => open ? (request, account, origin) => open(request, account, origin ?? region) : undefined, [open, region]);
+    return React.useMemo(() => open
+        ? (request, account, origin, openTemporaryPage) => open(request, account, origin ?? region, openTemporaryPage)
+        : undefined, [open, region]);
 }
 
 /**
@@ -629,6 +628,7 @@ export function createPluginSurfacePaneLaunchStore(): PluginSurfacePaneLaunchSto
 type PluginSurfacePaneLaunchScopeValue = Readonly<{
     accountLifetime: ActiveServerAccountScopeLifetime | null;
     store: PluginSurfacePaneLaunchStore;
+    appScope: PluginSurfacePaneLaunchScopeValue | null;
 }>;
 
 const PluginSurfacePaneLaunchScopeContext = React.createContext<PluginSurfacePaneLaunchScopeValue | null>(null);
@@ -647,6 +647,8 @@ export function PluginSurfacePaneLaunchScope(props: Readonly<{
     /** Exact Session/Project scopes borrow their producer's lifetime, including unavailable `null`. */
     accountLifetime?: ServerAccountScopeLifetime | null;
 }>): React.ReactElement {
+    const parent = React.useContext(PluginSurfacePaneLaunchScopeContext);
+    const appScope = parent?.appScope ?? parent;
     const [store] = React.useState(createPluginSurfacePaneLaunchStore);
     const accountLifetime = props.accountLifetime === undefined
         ? captureActiveServerAccountScopeLifetime()
@@ -666,8 +668,8 @@ export function PluginSurfacePaneLaunchScope(props: Readonly<{
     React.useEffect(() => () => { store.retire(); }, [store]);
 
     const value = React.useMemo(
-        () => Object.freeze({ accountLifetime, store }),
-        [accountLifetime, store],
+        () => Object.freeze({ accountLifetime, store, appScope }),
+        [accountLifetime, appScope, store],
     );
     return React.createElement(
         PluginSurfacePaneLaunchScopeContext.Provider,
@@ -683,6 +685,12 @@ export function PluginSurfacePaneLaunchScope(props: Readonly<{
  */
 export function usePluginSurfacePaneLaunchScope(): PluginSurfacePaneLaunchScopeValue | null {
     return React.useContext(PluginSurfacePaneLaunchScopeContext);
+}
+
+/** App sidebar opens use the enclosing App handoff even inside a Session or Project scope. */
+export function useAppPluginSurfacePaneLaunchScope(): PluginSurfacePaneLaunchScopeValue | null {
+    const scope = usePluginSurfacePaneLaunchScope();
+    return scope?.appScope ?? scope;
 }
 
 function hasExactInstanceShape(
@@ -812,4 +820,21 @@ export function usePluginSurfacePaneLaunch(input: Readonly<{
     }, [delivered, deliveredIsCurrent]);
 
     return staged ?? (deliveredIsCurrent ? delivered : null);
+}
+
+const EMPTY_PLUGIN_DESTINATION: PluginUiDestinationReferenceV1 = Object.freeze({ pluginId: '', localId: '' });
+
+/** An embedded App selection consumes the same App-scoped handoff as its standalone sidebar. */
+export function useRightSidebarTabPaneLaunch(input: Omit<Parameters<typeof usePluginSurfacePaneLaunch>[0], 'container' | 'destination'>) {
+    const appScope = useAppPluginSurfacePaneLaunchScope();
+    const app = input.placement?.binding.targetKind === 'app';
+    return usePluginSurfacePaneLaunch({
+        ...input,
+        store: app ? appScope?.store ?? input.store : input.store,
+        accountLifetime: app && appScope ? appScope.accountLifetime : input.accountLifetime,
+        targetKind: app ? 'app' : input.targetKind,
+        scopedLaunchFacts: app ? undefined : input.scopedLaunchFacts,
+        container: 'rightSidebarTab',
+        destination: input.placement?.binding.destination ?? EMPTY_PLUGIN_DESTINATION,
+    });
 }

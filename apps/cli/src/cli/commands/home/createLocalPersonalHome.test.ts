@@ -107,10 +107,12 @@ function installRunner(params: Readonly<{
         throw new Error('Personal Home install task must carry object parameters.');
       }
       const taskParamsObject = taskParams as SystemTaskJsonObject;
-      if (typeof taskParamsObject.anonymousSignupEnabled !== 'boolean') {
+      const env = taskParamsObject.env;
+      const signup = env && typeof env === 'object' && 'AUTH_ANONYMOUS_SIGNUP_ENABLED' in env ? env.AUTH_ANONYMOUS_SIGNUP_ENABLED : undefined;
+      if (signup !== '0' && signup !== '1') {
         throw new Error('Personal Home install task must carry its signup policy.');
       }
-      const anonymousSignupEnabled = taskParamsObject.anonymousSignupEnabled;
+      const anonymousSignupEnabled = signup === '1';
       if (!params.state.installed) {
         const custodyDir = join(params.homeDir, 'personal-home-bootstrap');
         const custodyFiles = await readdir(custodyDir);
@@ -190,7 +192,8 @@ describe('createLocalPersonalHome production adapter', () => {
       });
       const payloadRoot = join(homeDir, 'artifact');
       await mkdir(payloadRoot, { recursive: true });
-      const cleanup = vi.fn(async () => undefined);
+      const cleanup = vi.fn(async () => undefined)
+        .mockRejectedValueOnce(Object.assign(new Error('scratch folder is busy'), { code: 'EBUSY' }));
       boundaries.prepareArtifact.mockResolvedValue({
         componentId: 'happier-server',
         channel: 'publicdev',
@@ -207,7 +210,8 @@ describe('createLocalPersonalHome production adapter', () => {
         import('@/persistence'),
       ]);
       (await import('@/configuration')).reloadConfiguration();
-      const { createLocalPersonalHome: createInitialPersonalHome } = await import('./createLocalPersonalHome');
+      const { createLocalPersonalHome: createInitialPersonalHome, reconcileCreatedPersonalHome } =
+        await import('./createLocalPersonalHome');
       await writeInitialArtifactCapability(payloadRoot);
 
       const preexisting = await adoptServerProfileHomeConnectionDescriptor({
@@ -271,6 +275,9 @@ describe('createLocalPersonalHome production adapter', () => {
       }));
 
       const result = await createInitialPersonalHome({ channel: 'dev', mode: 'user' });
+      await reconcileCreatedPersonalHome(result.profileId, { runSetup: vi.fn(async () => {}) });
+      const { configuration } = await import('@/configuration');
+      expect(configuration.activeServerId).toBe(result.profileId);
 
       expect(result).toEqual({
         profileId: preexisting.profile.id,
@@ -346,7 +353,9 @@ describe('createLocalPersonalHome production adapter', () => {
       envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
       const payloadRoot = join(homeDir, 'artifact');
       await mkdir(payloadRoot, { recursive: true });
-      const cleanup = vi.fn(async () => undefined);
+      const cleanup = vi.fn(async () => {
+        throw Object.assign(new Error('scratch folder is busy'), { code: 'EBUSY' });
+      });
       boundaries.prepareArtifact.mockResolvedValue({
         componentId: 'happier-server', channel: 'publicdev', versionId: 'server-v0.3.0-dev', payloadRoot, source: null, cleanup,
       });

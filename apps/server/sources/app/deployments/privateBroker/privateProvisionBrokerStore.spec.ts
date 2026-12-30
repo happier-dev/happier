@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HomeComputerLaunch } from '@/app/sandboxes/homeComputeProviders';
 
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
+import { closeBrokerAccount } from './privateBrokerAccountStore';
 import { connectPrivateProvisionBrokerStore } from './privateProvisionBrokerStore';
 
 const entry = (provider: string) => ({ provider,
@@ -168,12 +169,13 @@ describe('private provision broker store', () => {
             recovery: { reference: 'sandbox-uncertain', reason: 'e2b_acquisition_unconfirmed' } });
         const { form: otherForm } = await pin('other', 'account-other');
 
-        await store.closeAccountForms(homeId, 'account-d');
+        await closeBrokerAccount(pool, { homeId, accountId: 'account-d' }, client => store.eraseAccountForms(client, homeId, 'account-d'));
 
         const read = (form: typeof refusedForm) => store.readForm(form.brokerId, form.armId);
         expect.soft(await read(refusedForm)).toMatchObject({ withdrawn: true, form: { serializedArm: '' } });
         expect.soft(await read(uncertainForm)).toMatchObject({ withdrawn: true, form: { serializedArm: 'sealed-uncertain' } });
         expect.soft(await read(otherForm)).toMatchObject({ withdrawn: false, form: { serializedArm: 'sealed-other' } });
+        await expect(store.pinForm({ ...refusedForm, armId: randomUUID() }), 'a form that arrives after the close').resolves.toBe(false);
 
         await store.settleCleanup({ ...uncertain, outcome: { state: 'cleaned', providerResource: { sandboxId: 'sandbox-uncertain' } }, erasure: true });
         expect(await read(uncertainForm)).toMatchObject({ form: { serializedArm: '' } });

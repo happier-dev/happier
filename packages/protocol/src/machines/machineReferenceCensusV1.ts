@@ -76,8 +76,7 @@ export function readMachineReferenceFailureCauseV1(error: unknown): ActionFailur
 export type MachineReferencePoolListV1 = Readonly<{ pools: readonly MachinePoolViewV1[] }>;
 export type MachineReferenceCensusPortsV1 = Readonly<{
   artifacts: Pick<WorkflowDefinitionArtifactOperations, 'read' | 'list'> & Required<Pick<WorkflowDefinitionArtifactOperations, 'readMany'>>;
-  readSettings(): Promise<Readonly<Record<string, unknown>>>;
-  readProfileCatalog?(settings: Readonly<Record<string, unknown>>): Promise<ProfileCatalogSnapshotV1>;
+  readProfileCatalog?(): Promise<ProfileCatalogSnapshotV1>;
   readPools(): Promise<MachineReferencePoolListV1>;
   readAssignments(cursor?: string): Promise<AutomationDefinitionListResponse>;
   readDeployments?(input: MachineDeploymentReferencesInputV1): Promise<MachineDeploymentReferencesPageV1>;
@@ -94,9 +93,9 @@ export async function readMachineDeploymentReferencesV1(input: Readonly<{
     let cursor: string | undefined;
     do {
       input.signal?.throwIfAborted();
-      const page = MachineDeploymentReferencesPageV1Schema.parse(await readPage({
+      const page = await readPage({
         homeId: input.homeId, machineId: input.machineId, ...(cursor ? { cursor } : {}),
-      }));
+      });
       if (page.homeId !== input.homeId || page.machineId !== input.machineId
         || page.references.some(reference => reference.kind !== 'deployment_environment')) throw new Error('deployment_references_target_invalid');
       if (page.coverage !== 'complete') coverage = 'partial';
@@ -155,13 +154,12 @@ export async function readMachineReferenceCensusV1(input: Readonly<{
   const readProfiles = async () => {
     const references: MachineReferenceV1[] = [];
     try {
-      const settings = await ports.readSettings();
-      const catalog = await ports.readProfileCatalog?.(settings);
+      const catalog = await ports.readProfileCatalog?.();
       if (!catalog || (catalog.status !== 'ready' && catalog.status !== 'partial') || !catalog.source) throw new Error('profile_catalog_unavailable');
       if (catalog.status === 'partial') unavailable.add('profiles');
-      if (catalog.source === 'legacy' && settings.profiles !== undefined && !Array.isArray(settings.profiles)) unavailable.add('profiles');
+      if (catalog.source === 'legacy' && catalog.legacyProfiles !== undefined && !Array.isArray(catalog.legacyProfiles)) unavailable.add('profiles');
       const profileRows = catalog.source === 'destination' ? catalog.records.map(row => row.record)
-        : Array.isArray(settings.profiles) ? settings.profiles : [];
+        : Array.isArray(catalog.legacyProfiles) ? catalog.legacyProfiles : [];
       const artifactsById = await loadAiLaunchProfileArtifacts(profileRows, {
         read: (artifactId, options) => ports.artifacts.read(artifactId, { ...options, fresh: true }),
         readMany: async (artifactIds, options) => {

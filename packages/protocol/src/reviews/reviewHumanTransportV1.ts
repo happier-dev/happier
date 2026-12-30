@@ -88,11 +88,11 @@ export function createReviewHumanActionExecutorV1(context: Readonly<{
       const verdict = ReviewVerdictActionInputV1Schema.parse(input);
       const { body, ...withoutBody } = verdict;
       const opened = context.openedState;
-      // Only a matching opened round can supply the prose's original revision.
-      const transport = body === undefined ? withoutBody
+      const openedRound = opened?.reviewId === reviewId && opened.roundOrdinal === verdict.roundOrdinal ? opened : undefined;
+      // An opened form binds every verdict to its original revision, including prose-free submissions.
+      const transport = body === undefined && !openedRound ? withoutBody
         : await prepareReviewVerdictTransportInputV1(verdict, { accountId: context.accountId,
-          state: opened?.reviewId === reviewId && opened.roundOrdinal === verdict.roundOrdinal
-            ? opened : await send(REVIEW_HUMAN_ACTION_IDS_V1.get, { reviewId }),
+          state: openedRound ?? await send(REVIEW_HUMAN_ACTION_IDS_V1.get, { reviewId }),
           seal: async value => (await readResource()).seal(value) });
       state = await send(actionId, transport, true);
     } else {

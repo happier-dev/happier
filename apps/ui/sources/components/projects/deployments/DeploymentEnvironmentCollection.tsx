@@ -28,7 +28,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard, type SurfaceStateAction } from '@/components/ui/surfaces/SurfaceStateCard';
 import { selectDeploymentSingleDataMachineV1, type DeploymentReadControllerV1 } from '@happier-dev/deployments';
 
-import { deploymentActionRefusalRemedy, deploymentReceiptAtMs, deploymentRevisionLabel, deploymentSettledStateLabel, deploymentStrategyLabel, deploymentEnvironmentRowState } from './deploymentPresentation';
+import { deploymentActionRefusalRemedy, deploymentEnvironmentRunsVersion, deploymentReceiptAtMs, deploymentRevisionLabel, deploymentSettledStateLabel, deploymentStrategyLabel, deploymentEnvironmentRowState } from './deploymentPresentation';
 import { useDeploymentCollection } from './useDeploymentReads';
 import { deploymentStepCaption } from './DeploymentStepStrip';
 import { formatDeploymentLiveAddress } from './deploymentLiveAddressFacts';
@@ -275,7 +275,7 @@ export function useDeploymentEnvironmentRowParts(items: readonly EnvironmentItem
         platformMark: runtimeTargetLink?.source.kind === 'plugin' ? { pluginId: runtimeTargetLink.source.contribution.pluginId,
           title: platform ?? t('projects.deployments.platformLink.platform') } satisfies DeploymentPlatformIdentity : null,
         catalog: scope && item.catalogTemplate ? { scope, pin: item.catalogTemplate } : null,
-        unlinked: !runtimeTargetLink && !environment.runtimeTargetLinkId,
+        unlinked: runtimeTargetLink === null || (runtimeTargetLink === undefined && !environment.runtimeTargetLinkId),
         /** How it runs on a Machine target ("Compose" or "Railpack"); a platform names itself in Runs on. */
         runtimeKind: strategy,
         /** Where it runs in one line ("Machine · Compose", or its platform): a chooser row's distinguishing fact. */
@@ -295,7 +295,7 @@ export function useDeploymentEnvironmentRowParts(items: readonly EnvironmentItem
         // The State column: the state that speaks, else the latest deploy's own settled word, quiet; never deployed says so,
         // quietly, in the word its filter uses (PAGE-ACCEPT-176 R12-D8: it read "—").
         stateWord: latest ?? (environment.deletedAtMs !== undefined ? null : {
-          tone: 'quiet' as const, text: currentDeployment ? deploymentSettledStateLabel(currentDeployment.state)
+          tone: 'quiet' as const, text: currentDeployment && deploymentEnvironmentRunsVersion(item) ? deploymentSettledStateLabel(currentDeployment.state)
             : t('projects.deployments.services.filterNotDeployed'),
         }),
         removedAtMs: environment.deletedAtMs,

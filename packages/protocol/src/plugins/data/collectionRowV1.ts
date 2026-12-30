@@ -106,6 +106,17 @@ export type PluginCollectionProjectionV1 = z.infer<typeof PluginCollectionProjec
  */
 export const PluginCollectionRevisionV1Schema = lazyZodSchema(() => z.number().check(z.int(), z.positive(), z.maximum(PLUGIN_COLLECTION_REVISION_MAX)));
 
+/** A non-mutating exact-currentness precondition for one currently live row. */
+export const PluginCollectionBatchAssertV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('assert'),
+  // Omit for a row in the collection being mutated. Otherwise the Account and
+  // plugin namespace still come from the mutation's admitted request.
+  collectionId: z.optional(asProtocolZod(PluginContributionLocalIdSchema)),
+  rowId: PluginCollectionRowIdV1Schema,
+  expectedRevision: PluginCollectionRevisionV1Schema,
+}));
+export type PluginCollectionBatchAssertV1 = z.infer<typeof PluginCollectionBatchAssertV1Schema>;
+
 export const PluginCollectionMutationErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'collection_mutation_invalid',
   'collection_unavailable',

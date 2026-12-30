@@ -23,6 +23,7 @@ import { createAccountEncryptionCurrentnessRequestFixture, createSessionRecordFi
 import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 
 import { cmdSessionActionsExecute } from './execute';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 afterEach(() => {
     vi.restoreAllMocks();
@@ -137,6 +138,7 @@ it.each(['owner', 'owner-terminal', 'other-person', 'matching-native-record', 'd
             // The fixture Home relays its exact admitted carrier. The real
             // daemon opens it, resolves Session locality and invokes the effect.
             const result = await executeExternalAction({
+                receivingCustody: testAccountActionCustody,
                 actionId, envelope, currentMachineId: machineId, currentAccountId: 'owner',
                 currentInstallationId: installationId, currentServerId: serverIdentityId,
                 principal: kind === 'terminal'

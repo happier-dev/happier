@@ -152,7 +152,7 @@ function RoleEnginePopover(props: Readonly<{
         const agentTarget = changedTarget === undefined ? currentTarget : changedTarget ?? undefined;
         onChange({ ...current, ...changed, ...(agentTarget ? { agentTarget } : {}) });
     }, [onChange, value]);
-    const picker = useSessionAuthoringEnginePicker({ values: value, facts, onChangeFields,
+    const picker = useSessionAuthoringEnginePicker({ values: value, facts, onChangeFields, canonicalReasoningEffort: true,
         ...(props.roleSelection ? { roleSelection: props.roleSelection } : {}) });
 
     if (!ready) {
@@ -164,6 +164,7 @@ function RoleEnginePopover(props: Readonly<{
     }
     return (
         <>
+            {picker.readinessDemand}
             <AgentInputChipPickerPopover
                 open
                 anchorRef={props.anchorRef}
@@ -212,6 +213,7 @@ function LegacyRoleEnginePopover(props: Readonly<{
                 }
             },
             renderDetailContent: () => buildSessionAgentPickerDetailContent({
+                canonicalReasoningEffort: true,
                 backendTarget: entry.backendTarget,
                 agentCatalogEntry: entry.agentCatalogEntry,
                 runtimeCarrierAgentId: entry.agentId,

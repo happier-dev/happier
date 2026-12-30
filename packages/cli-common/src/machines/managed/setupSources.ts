@@ -1,5 +1,5 @@
 import { MachineSetupSourceApplyV1Schema, machineSetupSourceApplyOriginKeyV1, type MachineSetupResolvedOpaquePresetSourceV1,
-  type MachineSetupResolvedSourceEntryV1, type MachineSetupResolvedSourceV1, type MachineSetupSourceApplyV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+  type MachineSetupRequesterPresetV1, type MachineSetupResolvedSourceEntryV1, type MachineSetupResolvedSourceV1, type MachineSetupSourceApplyV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachinePresetContentV1Schema, type ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { readManagedMachinePresetContentOverrideForModeV1,
   resolveManagedMachinePresetSetupOverrideV1,
@@ -23,6 +23,7 @@ export type ManagedOpaqueSetupSourcePresentationV1 =
 type ManagedOpaqueSetupSourceHydrationParamsV1 = Readonly<{
   sources: MachineSetupSourceApplyV1;
   resolvedSources: readonly (MachineSetupResolvedSourceEntryV1 | null)[];
+  requesterPreset?: MachineSetupRequesterPresetV1;
   open: ManagedOpaqueSetupSourceOpenerV1;
 }>;
 
@@ -53,6 +54,17 @@ async function hydrateManagedOpaqueSetupSourceV1(params: ManagedOpaqueSetupSourc
     : readManagedMachinePresetContentOverrideForModeV1({ mode: resolved.contentEncryptionMode,
       override: resolved.presetContentOverride });
   if (override === null) return null;
+  const requesterPreset = params.requesterPreset;
+  if (requesterPreset && requesterPreset.presetId === resolved.presetId) {
+    if (requesterPreset.presetRevision !== resolved.presetRevision || resolved.contentEncryptionMode !== 'e2ee'
+      || !sameStrictJsonValue(requesterPreset.content, resolved.presetContent.content)
+      || !sameStrictJsonValue(requesterPreset.presetContentOverride ?? null, override ?? null)) return null;
+    const local = parseLocalSource({ kind: 'accountPreset', presetId: resolved.presetId, presetRevision: resolved.presetRevision,
+      ...(resolved.setupRevision === undefined ? {} : { setupRevision: resolved.setupRevision }),
+      contentEncryptionMode: resolved.contentEncryptionMode,
+      ...(override === undefined ? {} : { presetContentOverride: override }), setup: requesterPreset.setup });
+    return local === null ? null : { source: local };
+  }
   const [rawBase, rawOverride] = override === undefined
     ? [await params.open({ presetId: resolved.presetId,
         mode: resolved.contentEncryptionMode, projection: resolved.presetContent }), undefined]
@@ -99,6 +111,7 @@ export async function hydrateManagedOpaqueSetupSourcePresentationsV1(params: Man
 export async function hydrateManagedOpaqueSetupSourcesV1(params: Readonly<{
   sources: MachineSetupSourceApplyV1;
   resolvedSources: MachineSetupResolvedSourceV1;
+  requesterPreset?: MachineSetupRequesterPresetV1;
   open: ManagedOpaqueSetupSourceOpenerV1;
 }>): Promise<MachineSetupSourceV1 | null> {
   const presentation = await hydrateManagedOpaqueSetupSourcePresentationsV1(params);
@@ -123,7 +136,7 @@ export function projectManagedOpaqueSetupSourcesV1(sources: MachineSetupSourceV1
 
 /** An unchanged opaque address continues to use the Machine's admitted opened copy. */
 export function readRetainedManagedOpaqueSetupSourcesV1(sources: MachineSetupSourceApplyV1,
-  current: MachineSetupSourceV1): ReadonlyMap<string, MachineSetupSourceV1[number]> {
+  current: MachineSetupSourceV1): Map<string, MachineSetupSourceV1[number]> {
   const previous = projectManagedOpaqueSetupSourcesV1(current);
   const previousByOrigin = new Map(previous.map((wire, index) => [machineSetupSourceApplyOriginKeyV1(wire), { wire, local: current[index]! }]));
   const retained = new Map<string, MachineSetupSourceV1[number]>();

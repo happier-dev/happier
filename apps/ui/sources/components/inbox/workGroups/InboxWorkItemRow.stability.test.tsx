@@ -53,7 +53,7 @@ describe('Inbox Work row stability', () => {
         const { createActionExecuteFailureError } = await import('@happier-dev/protocol/actions/actionExecutionResult');
         const { InboxSessionRowMenu } = await import('./InboxSessionRowMenu');
         const { InboxRowMenu } = await import('../InboxRowMenu');
-        const { SessionReminderDateTimeModal } = await import('@/components/sessions/shell/row/actionMenu/SessionReminderDateTimeModal');
+        const { SessionReminderDateTimeModal } = await import('@/components/reminders/laterMenu/SessionReminderDateTimeModal');
         const { Modal } = await import('@/modal');
         const refusal = {
             ok: false as const, errorCode: 'session_attention_changed', error: 'session_attention_changed',
@@ -63,11 +63,47 @@ describe('Inbox Work row stability', () => {
         const screen = await renderScreen(<InboxSessionRowMenu session={createSessionFixture({ id: 'later', serverId: 'home' })}
             settle={async () => {}} setReminder={async () => { throw createActionExecuteFailureError(refusal); }} />);
         try {
+            await act(async () => screen.findAllByType(InboxRowMenu)[0]?.props.onOpenChange(true));
+            expect(screen.findAllByType(InboxRowMenu)[0]?.props.items.find(
+                (item: { id: string }) => item.id === 'attention-reminder',
+            )?.title).toBe('sessionsList.reminders.later');
             await act(async () => screen.findAllByType(InboxRowMenu)[0]?.props.onSelect('attention-reminder:custom'));
             const modal = show.mock.calls[0]?.[0];
             const form = modal?.props as React.ComponentProps<typeof SessionReminderDateTimeModal>;
             expect(await form.onSubmit({ remindAt: Date.now() + 60_000 })).toEqual(refusal);
             modal?.onRequestClose?.();
+        } finally {
+            await screen.unmount();
+            show.mockRestore();
+        }
+    });
+
+    it('offers Ask somebody… on a row only while it has open questions, for exactly those questions', async () => {
+        const { captureServerCredentialAccountScopeLifetime } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+        const { InboxSessionRowMenu } = await import('./InboxSessionRowMenu');
+        const { InboxRowMenu } = await import('../InboxRowMenu');
+        const { Modal } = await import('@/modal');
+        const scope = { serverId: 'ask-home', accountId: 'ask-person' };
+        captureServerCredentialAccountScopeLifetime({ kind: 'bound', scope });
+        const show = vi.spyOn(Modal, 'show').mockReturnValue('ask-somebody');
+        let open = ['where', 'when'];
+        const screen = await renderScreen(<InboxSessionRowMenu session={createSessionFixture({ id: 'asking', serverId: scope.serverId })}
+            setReminder={async () => {}} readQuestions={() => open.map(id => ({ key: id, sessionTitle: 'Asking',
+                address: { serverId: scope.serverId, sessionId: 'asking' },
+                request: { kind: 'user_action', tool: 'AskUserQuestion', id, createdAt: 2, arguments: { questions: [{ question: id }] } } }))} />);
+        const menu = () => screen.findAllByType(InboxRowMenu)[0]!.props;
+        const offered = () => menu().items.some((item: { id: string }) => item.id === 'inbox.askSomebody');
+        try {
+            await act(async () => menu().onOpenChange(true));
+            expect(offered()).toBe(true);
+            await act(async () => menu().onSelect('inbox.askSomebody'));
+            expect(show.mock.calls[0]?.[0].props).toMatchObject({ scope, items: [
+                { occurrence: { requestId: 'where', sessionId: 'asking', accountId: scope.accountId } }, { occurrence: { requestId: 'when' } },
+            ] });
+            await act(async () => menu().onOpenChange(false));
+            open = [];
+            await act(async () => menu().onOpenChange(true));
+            expect(offered()).toBe(false);
         } finally {
             await screen.unmount();
             show.mockRestore();
@@ -91,6 +127,24 @@ describe('Inbox Work row stability', () => {
             inAttentionWindow: false,
         } }));
     });
+    it('names the failed scheduled Run and shows its Agent failure once in Updates', async () => {
+        const summary = createWorkflowRunSummaryFixture({ id: 'digest', state: 'failed', failureUnseen: true,
+            errorCode: 'claude_sdk_stream_error' });
+        const row = { ...workflowRunRowFromSummary(summary, null),
+            metadata: { kind: 'available', value: { title: 'Review recent usage' } } as const };
+        const groups = buildInboxWorkGroups({ sessionEntries: [], workflowRuns: [row], automationRuns: [], automationServerId: null,
+            openApprovals: [], stalledSessions: [], landings: [], snoozed: [], resolveSession: () => null, resolveOriginRunId: () => null });
+        const item = groups.flatMap(group => group.items)[0]!;
+        const projected = buildInboxItems({ workGroups: groups, sessionPresentation: { sessionsNeedingAttention: [], readySessions: [],
+            markAllReadTargets: [], pendingRequestHydrationTargets: [] }, workflowServerId: 'home', accountServerId: 'home', notices: [] });
+        expect(projected).toMatchObject([{ title: 'Review recent usage', view: 'updates', context: 'errors.agentStoppedWithError' }]);
+        const screen = await renderScreen(<InboxWorkItemRow item={item} spansHomes={false} workflowServerId="home" identityDisplay="none"
+            presentation="screen" navigate={vi.fn()} settle={vi.fn(async () => {})} setReminder={vi.fn(async () => {})} />);
+        expect(screen.getTextContent()).toContain('Review recent usage');
+        expect(screen.getTextContent().split('errors.agentStoppedWithError')).toHaveLength(2);
+        await screen.unmount();
+    });
+
     it('reads a failed Run with unavailable history in the same Updates anatomy as a named Run', async () => {
         const summary = createWorkflowRunSummaryFixture({ id: 'failed-unreadable', state: 'failed', failureUnseen: true });
         const row = { ...workflowRunRowFromSummary(summary, null),
@@ -180,6 +234,47 @@ describe('Inbox Work row stability', () => {
             const word = candidate.workStatus.word.toLowerCase();
             expect(word).not.toBe('');
             expect(screen.getTextContent().toLowerCase().split(word)).toHaveLength(2);
+        } finally { await screen.unmount(); tablet.mockRestore(); }
+    });
+
+    it('shows distinct compact Home labels in narrow Session Updates', async () => {
+        const { buildActivityOverviewFromSource } = await import('@/activity/source/buildActivityOverviewFromSource');
+        const responsive = await import('@/utils/platform/responsive');
+        const tablet = vi.spyOn(responsive, 'useIsTablet').mockReturnValue(false);
+        const host = 'nldw3-5-36-32.long-shared-tailnet.example.test:8443';
+        const homes = ['north', 'south'].map((suffix) => ({
+            id: 'home-' + suffix, name: '', serverUrl: `https://${host}/${suffix}/`,
+            createdAt: 1, updatedAt: 1, lastUsedAt: 1, source: 'manual' as const,
+        }));
+        const sessions = homes.map((home) => createSessionFixture({ id: 'session-' + home.id, serverId: home.id,
+            metadata: { path: '/home/alice/garden', displayName: 'Session ' + home.id, host: 'dev-machine' } }));
+        const overview = buildActivityOverviewFromSource({
+            source: {
+                isDataReady: true, activeServerId: 'current-home',
+                sessionsById: Object.fromEntries(sessions.map(session => [session.id, session])),
+                serverProfilesById: Object.fromEntries(homes.map(home => [home.id, home])),
+                sessionListRowsByServerId: {}, ordinarySessionListMembershipByServerId: {},
+                sessionListIndexByServerId: {}, concurrentSessionListCacheByServerId: {},
+            },
+            addresses: sessions.map((session, index) => ({ sessionId: session.id, serverId: homes[index]!.id })),
+            nowMs: 1000,
+        });
+        expect(overview.candidates).toHaveLength(2);
+        const screen = await renderScreen(<>{overview.candidates.map((candidate) => (
+            <InboxWorkItemRow key={candidate.sessionId}
+                item={{ kind: 'session', key: candidate.sessionId, foldedUnderRunId: null,
+                    entry: { candidate, pendingPermissions: [], pendingUserActions: [] } }}
+                spansHomes workflowServerId="current-home" identityDisplay="none" presentation="screen"
+                navigate={vi.fn()} settle={vi.fn(async () => {})} setReminder={vi.fn(async () => {})} />
+        ))}</>);
+        try {
+            expect(screen.getTextContent()).not.toContain('https://');
+            for (const suffix of ['north', 'south']) {
+                const shownHome = `${host}/${suffix}`;
+                expect(screen.getTextContent()).toContain(shownHome);
+                expect(screen.getTextContent()).not.toContain(shownHome + '/');
+                expect(screen.findByTestId(`inbox.session.session-home-${suffix}`)?.props.accessibilityLabel).toContain(shownHome);
+            }
         } finally { await screen.unmount(); tablet.mockRestore(); }
     });
 

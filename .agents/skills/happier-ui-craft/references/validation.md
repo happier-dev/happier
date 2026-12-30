@@ -76,16 +76,26 @@ scope comes from the surfaces the program touched, not from a list of earlier fi
    - **Type:** family, size, weight, line height and colour role for title, body, meta and chips.
    - **Rhythm:** gaps between blocks, card padding, row heights, chip and control heights.
    - **Surfaces:** fill, border and edge strength, radius, elevation.
-   - **Elements both ways:** every live element exists in the lab or is a recorded refinement, and
-     every lab element exists live or is a recorded omission. Duplicate renderings of one fact are
+   - **Elements both ways:** every live element exists in the lab, is part of the shipped page around
+     the change, or is a recorded refinement (step 5), and every lab element exists live or is an omission
+     the owner approved. Duplicate renderings of one fact are
      defects.
    - **Content:** no raw ids, enums or hosts; no text shown twice; nothing clipped or overlapping.
-5. **Classify every difference.** The lab is the design intent, not a pixel contract. Each
+5. **Classify every difference.** What an approved lab changes is built exactly as drawn (owner,
+   2026-12-30: labs "are not suggestions … This is how things should look and how they should be
+   implemented exactly"). This replaces the earlier reading of a lab as intent only. "Changes" are the
+   parts under the lab's What's new marks and in its notes, or the whole page when the lab redesigns it.
+   Around them the shipped App is right. Exact means the rendered result: composition, elements, order,
+   words, states, behaviour and motion, reached through the product's own components and roles. Each
    difference is exactly one of:
-   - **defect**: fix it at the owner;
-   - **accepted refinement**: implementation needed something the lab didn't show, or found a better
-     answer; record the reason, and it must meet the same craft bar;
-   - **lab outdated**: update the lab scene so the reference stays true.
+   - **defect**: fix it at the owner. This is the default inside the changed parts;
+   - **accepted refinement**: the lab didn't show it and the real page needs it (a state, long or missing
+     data, a platform rule, accessibility), made in the lab's language and recorded with its reason; or the
+     owner approved the difference. A better answer to something the lab does show is a question to the
+     owner with both pictures. Until they answer, the lab is built;
+   - **lab outdated**: a later owner decision replaced it, or the lab drew the shipped page around its
+     change wrongly. Update the lab scene so the reference stays true. Never remove a shipped feature
+     because a lab didn't draw it.
 
    Write the classification next to the comparison in the program's review report; don't create a
    separate ledger. Resolve every defect through the shared owner, never with a fork:
@@ -120,7 +130,7 @@ scope comes from the surfaces the program touched, not from a list of earlier fi
     once, at the level that owns it (an unreachable checkout is said once for the checkout; its widgets
     inherit it), through the shared state components. Several widgets each failing in their own style is
     a defect even when every message is true. When the lab has no scene for a state, design it with this
-    skill and record it as an accepted refinement.
+    skill in the lab's language and record it as an accepted refinement.
 11. **Content that looks real.** Judge pages with plausible content. Raw QA leftovers (dozens of test
     drafts, duplicated tabs, retired machines) can hide or fake defects; tidy the account or seed
     realistic objects through the product before judging, and say which you did. If the flow that
@@ -273,9 +283,10 @@ Labs are good because one designer composes a whole page in one pass, at one sca
 - **Keep design lanes on design.** Compile closure, gate attribution and partition chores go to
   non-design lanes. A design lane whose context was spent on that work hands visual verification to a
   fresh design lane.
-- **The lab is the intent, judged as a whole.** Briefs say so explicitly. Lanes judge each page
-  against the reference as a page, then record refinements. They never reproduce cell by cell, and
-  never stop at "the components match".
+- **The approved lab is built exactly, and judged as a whole.** Briefs say both, and name what the lab
+  changes and what is the shipped page around it. Lanes judge each page against the reference as a page
+  first, then region by region until no unexplained difference remains. They never copy the lab's HTML or
+  numbers past the shared components, and never stop at "the components match".
 
 - Give each lane the reference (lab concept or shipped screen), the side-by-side acceptance rule, the
   owner map and the explicit decisions already taken; ask for a per-gate report and the list of
@@ -348,22 +359,21 @@ of the rule; the other sections point here.
 
 - **Fix through the shared owner, never around it.** When a difference comes from a shared component
   or primitive (row, chip, card, popover, field, header), the choice is only:
-  - **accept the difference** as a refinement, which is the default when the canonical component
-    differs only slightly from the lab; or
-  - **refine the shared component** when the lab's version is a real step-up (clearer hierarchy,
-    better rhythm, nicer motion): improve the canonical component itself, as a variant, token, prop or
-    refactor, so every consumer gains. Check those consumers in the render loop and keep their
-    behaviour intact before calling it done.
+  - **refine the shared component**, when the difference is in what the approved lab changes: improve
+    the canonical component itself, as a variant, token, prop or refactor, so every consumer gains. Check
+    those consumers in the render loop and keep their behaviour intact before calling it done. If the
+    change would hurt other consumers, ask the owner with both pictures; or
+  - **keep the shipped component and correct the lab**, when the lab only drew it as surroundings.
 - **A fork is a defect even if the pixels match.** Never make a screen match its lab with a duplicate,
   competing or similar-but-different component, style, helper or logic path: no local lookalike,
   hand-rolled copy, one-page variant, page-local restyle, one-off style or call-site override. Reuse,
   extend, extract or refactor the existing component instead.
 - **A reuse that lowers the look** is a defect to fix in the owner, not an excuse for a fork.
 - **Keep other lanes' step-ups.** Before changing a shared component, read its current bytes and
-  recent history. An improvement another lane made that is better than the lab is an accepted
-  refinement: keep it, classify the lab as outdated and update it if it should become the reference.
-  Don't regress it to match an older scene; a refinement layers on it unless it is clearly better, and
-  the reason is recorded.
+  recent history. An improvement another lane made outside what the lab changes stays: classify the lab
+  as outdated and update it. Where it contradicts something the approved lab changes, don't undo it and
+  don't drop the lab silently: ask the owner with both pictures.
+  Never regress it to match an older scene.
 - **Contract what you find.** When the comparison or the touched corridor exposes two components,
   presenters, state owners or helpers for one thing (two renderings of one condition, two rows for one
   fact, two decision paths, two formatters, two card frames, two menu styles, two empty states, local

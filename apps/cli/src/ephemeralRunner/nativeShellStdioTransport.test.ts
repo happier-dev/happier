@@ -37,6 +37,21 @@ describe('Runner native-shell stdio transport', () => {
       optionalSelections: [{ accessId: 'clipboard.write', selected: true }] });
   });
 
+  it('refuses a review after its Runner has closed without writing to the shell', async () => {
+    const readable = new PassThrough();
+    const write = vi.fn();
+    const transport = createEphemeralRunnerNativeShellStdioTransport({ readable, write });
+    const outcome = transport.request({ v: 1, type: 'review', review: {} as never }, AbortSignal.abort())
+      .catch((error: unknown) => error);
+
+    try {
+      expect(write).not.toHaveBeenCalled();
+      await expect(outcome).resolves.toMatchObject({ message: 'runner_native_shell_request_aborted' });
+    } finally {
+      transport.dispose?.();
+    }
+  });
+
   it('carries a registry token only with Sign in and rejects an empty one', async () => {
     const readable = new PassThrough();
     const writes: string[] = [];

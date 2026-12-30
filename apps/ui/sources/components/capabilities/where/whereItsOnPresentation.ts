@@ -174,7 +174,7 @@ export function describeOfflineMachines(machineNames: readonly string[]): string
 
 export function describeReach(
   projection: readonly HappierWhereItsOnProjectionRow[],
-  machines: readonly Readonly<{ machineId: string; online: boolean | null }>[],
+  machines: Parameters<typeof describeHappierReach>[1],
   names: WhereItsOnNames,
   agentTakes: (agentId: string) => 'full' | 'index' | 'none',
   kind: 'skill' | 'mcp_server' = 'skill',

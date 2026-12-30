@@ -1,13 +1,14 @@
 {
   "v": 1,
   "contributionKey": "happier.agent.claude/anthropic",
-  "reviewedAt": "2026-12-23",
+  "reviewedAt": "2026-12-29",
   "sources": [
     { "id": "api-overview", "kind": "official-doc", "url": "https://platform.claude.com/docs/en/api/overview", "accessedAt": "2026-08-12", "revision": "current-2026-08-12" },
     { "id": "models-api", "kind": "official-doc", "url": "https://platform.claude.com/docs/en/api/models/list", "accessedAt": "2026-08-12", "revision": "current-2026-08-12" },
     { "id": "models-overview", "kind": "official-doc", "url": "https://platform.claude.com/docs/en/models/overview", "accessedAt": "2026-09-22", "revision": "current-2026-09-22" },
     { "id": "model-effort", "kind": "official-doc", "url": "https://platform.claude.com/docs/en/build-with-claude/effort", "accessedAt": "2026-12-23", "revision": "current-2026-12-23" },
     { "id": "claude-code-models", "kind": "official-doc", "url": "https://code.claude.com/docs/en/model-config#adjust-effort-level", "accessedAt": "2026-12-23", "revision": "current-2026-12-23" },
+    { "id": "anthropic-connected-account", "kind": "repository-history", "locator": "packages/plugins/claude/src/connectedAccounts/anthropicRuntime.ts", "accessedAt": "2026-12-29", "revision": "connected Anthropic API key materializer" },
     { "id": "claude-curated-catalog", "kind": "repository-history", "locator": "packages/plugins/claude/src/agent/models.ts", "accessedAt": "2026-08-12", "revision": "shared-curated-fallback-at-implementation" },
     { "id": "usage-sonnet-label", "kind": "product-decision", "locator": ".project/plans/2026-10-09-usage-insights-program/lanes/USAGE-ACCEPT-LOGIC-1109.md", "accessedAt": "2026-11-09", "revision": "user-request-observed-Sonnet-5.5-identity-and-display-name-only" },
     { "id": "usage-haiku-label", "kind": "product-decision", "locator": ".project/plans/2026-10-09-usage-insights-program/lanes/FIX-M.md", "accessedAt": "2026-10-12", "revision": "FIX-M-requested-observed-model-identity-and-catalog-label" }
@@ -33,6 +34,12 @@
     { "path": "catalog.staticModels.claude-haiku-4-5", "sourceIds": ["models-overview", "claude-curated-catalog"], "status": "verified" },
     { "path": "catalog.staticModels.claude-opus-4-5", "sourceIds": ["models-overview", "claude-curated-catalog"], "status": "verified" },
     { "path": "catalog.staticModels.claude-sonnet-4-5", "sourceIds": ["models-overview", "claude-curated-catalog"], "status": "verified" },
+    { "path": "connectedAccounts.model-inference.service.anthropic", "sourceIds": ["anthropic-connected-account"], "status": "verified" },
+    { "path": "connectedAccounts.model-inference.required", "sourceIds": ["anthropic-connected-account"], "status": "verified" },
+    { "path": "connectedAccounts.model-inference.materializationKinds.httpHeaders", "sourceIds": ["anthropic-connected-account"], "status": "verified" },
+    { "path": "requestAuthUses.model-inference.materialization.kind.httpHeaders", "sourceIds": ["api-overview", "anthropic-connected-account"], "status": "verified" },
+    { "path": "requestAuthUses.model-inference.materialization.origin.https%3A%2F%2Fapi.anthropic.com", "sourceIds": ["api-overview", "anthropic-connected-account"], "status": "verified" },
+    { "path": "requestAuthUses.model-inference.materialization.headerNames.x-api-key", "sourceIds": ["api-overview", "anthropic-connected-account"], "status": "verified" },
     { "path": "credential.keyUrl", "sourceIds": ["api-overview"], "status": "verified" },
     { "path": "credential.kind", "sourceIds": ["api-overview"], "status": "verified" },
     { "path": "credential.required", "sourceIds": ["api-overview"], "status": "verified" },

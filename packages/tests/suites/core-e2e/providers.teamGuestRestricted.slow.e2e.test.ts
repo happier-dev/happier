@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { delimiter, join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
-import { installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
+import { installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary, submitUiSessionSpawnNew } from '@happier-tests/ui-action-client';
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -14,16 +14,22 @@ import { ProviderConnectionIdSchema, normalizeCustomProviderTemplateV1 } from '@
 import { projectApplicationEndpoint } from '@happier-dev/protocol/providers/catalog/brokerApplicationProjectionV1';
 import type { SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
 import { DaemonProviderConnectionsDescribeResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
-import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { TeamCredentialResourceEntitledPageV1Schema, TeamCredentialResourceSummaryV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import type { PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import { SessionMessageSendActionResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SessionSpawnNewActionResultV1Schema, SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { TeamCredentialCreateActionOutputV1Schema } from '@happier-dev/protocol/teams/credentials/actionsV1';
+import { TeamCredentialResourceEntitledPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { TeamCredentialProviderModelSelectionV1Schema } from '@happier-dev/protocol/teams/credentials/providerModelSelectionV1';
 import { TeamMembershipV1Schema } from '@happier-dev/protocol/teams/membership';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readCurrentContributionRegistry } from '../../../../apps/cli/src/agent/catalog/snapshot';
 import { projectProviderConnectionBrokerApplication } from '../../../../apps/cli/src/providers/broker/providerConnectionBrokerApplication';
+import { createDeferred } from '../../../../apps/cli/src/testkit/async/deferred';
 import { writeFakeCodexAppServerScript } from '../../src/testkit/codexAppServerRemoteHarness';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { ensureProductionIrohNodeAddon, stageProductionIrohNodeAddonForConsumer } from '../../src/testkit/iroh/productionIrohNodeAddon';
 import { writeOpenCodeResponsesBoundary } from '../../src/testkit/openCodeNativeBoundary';
+import { fetchJson } from '../../src/testkit/http';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
 import { repoRootDir } from '../../src/testkit/paths';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -49,39 +55,58 @@ async function filesContaining(directory: string, values: readonly string[]) {
   return found.filter(path => path !== null);
 }
 
-it.each(['brokered', 'direct'] as const)("runs an encrypted member's %s Team model on the computer of somebody outside the Team", async deliveryMode => {
+it.each([
+  { deliveryMode: 'brokered', accountMode: 'encrypted', accessClass: 'restricted' },
+  { deliveryMode: 'direct', accountMode: 'encrypted', accessClass: 'restricted' },
+  { deliveryMode: 'direct', accountMode: 'encrypted', accessClass: 'full' },
+] as const)("runs an $accountMode member's $deliveryMode Team model on a $accessClass computer of somebody outside the Team", async ({ deliveryMode, accessClass }) => {
   onTestFinished(installPersonFirstUseAnswerBoundary());
   onTestFinished(installPersonTransientConfirmationBoundary());
-  const testDir = run.testDir(deliveryMode);
+  const testDir = run.testDir(`${deliveryMode}-${accessClass}`);
   // A key that goes to the member's device needs a declared Provider. OpenAI's is offered over Chat, which OpenCode speaks.
   const direct = deliveryMode === 'direct';
   const agentTarget = { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[direct ? 'opencode' : 'codex'] } as const;
   const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
   const modelId = 'gpt-5.4';
   const providerKey = `synthetic-team-provider-key-${randomUUID()}`;
-  let answered = 0;
+  const replacementModelId = 'gpt-5.4-mini';
+  const replacementKey = `synthetic-team-provider-key-${randomUUID()}`;
+  const answeredModels: string[] = [];
+  const releaseFirstAnswer = createDeferred<void>();
   const misdirected: string[] = [];
   const upstream = createServer(async (request, response) => {
     // OpenCode speaks both forms, and its own order decides which one a start takes.
     const chat = request.url === '/v1/chat/completions';
-    if (request.method !== 'POST' || (!chat && request.url !== '/v1/responses') || request.headers.authorization !== `Bearer ${providerKey}`) {
-      misdirected.push(`${request.method} ${request.url}, the Team's key ${request.headers.authorization === `Bearer ${providerKey}` ? 'sent' : 'missing'}`);
+    if (request.method !== 'POST' || (!chat && request.url !== '/v1/responses')) {
+      misdirected.push(`${request.method} ${request.url}`);
       response.writeHead(401).end();
       return;
     }
     request.setEncoding('utf8');
     let body = '';
     for await (const chunk of request) body += chunk;
-    answered += 1;
+    const { model } = JSON.parse(body) as { model: string };
+    const expectedKey = model === modelId ? providerKey
+      : direct && model === replacementModelId ? replacementKey : undefined;
+    if (!expectedKey || request.headers.authorization !== `Bearer ${expectedKey}`) {
+      misdirected.push(`unexpected model or credential for ${model}`);
+      response.writeHead(401).end();
+      return;
+    }
+    const answered = answeredModels.push(model);
+    if (direct && accessClass === 'restricted' && answered === 1) await releaseFirstAnswer.promise;
     response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(chat
       ? { choices: [{ message: { role: 'assistant', content: `Team answer ${answered}.` } }] } : {
-      id: `resp_team_guest_${answered}`, object: 'response', status: 'completed', model: (JSON.parse(body) as { model: string }).model,
+      id: `resp_team_guest_${answered}`, object: 'response', status: 'completed', model,
       output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: `Team answer ${answered}.` }] }],
       usage: { input_tokens: 8, output_tokens: 5, total_tokens: 13 },
     }));
   });
   upstream.listen(0, '127.0.0.1');
-  onTestFinished(() => new Promise<void>((resolve, reject) => upstream.close(error => error ? reject(error) : resolve())));
+  onTestFinished(() => {
+    releaseFirstAnswer.resolve();
+    return new Promise<void>((resolve, reject) => upstream.close(error => error ? reject(error) : resolve()));
+  });
   await once(upstream, 'listening');
   const address = upstream.address();
   if (address === null || typeof address === 'string') throw new Error('Missing fixture upstream port');
@@ -122,79 +147,105 @@ it.each(['brokered', 'direct'] as const)("runs an encrypted member's %s Team mod
   const source = await fixture.enrollDaemon(custodian, native);
   const machine = await fixture.enrollDaemon(host, native);
   const hostInPerson = { execute: host.executeAsPerson };
-  expect(await action(hostInPerson, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'restricted',
+  expect(await action(hostInPerson, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass,
     principal: { kind: 'account', accountId: guestId } })).toMatchObject({ kind: 'saved' });
   expect(await action(hostInPerson, 'machines.access.prepareKeys', machine.target)).toMatchObject({ kind: 'prepared' });
 
-  const { secretId } = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.create'].parse(await action(custodian, 'secrets.create', {
-    name: 'Synthetic Team Provider credential', kind: 'apiKey', value: providerKey }));
   const sourceActions = await custodian.actionsFromEnrolledCli(source);
   const configureProvider = async (actionId: ActionId, input: unknown) => {
     const result = await sourceActions.executeReviewed(actionId, input, { presentUserConfirmation: { actionId } });
     if (!result.ok) throw new Error(`Custodian ${actionId} refused: ${result.errorCode}`);
     expect(result.result, `${actionId} must settle before sharing`).toMatchObject({ status: 'success' });
   };
-  const connectionId = ProviderConnectionIdSchema.parse('pc_team_guest_journey');
-  const onSource = { connectionId, machineId: source.target.machineId };
-  const describe = async () => {
-    const described = DaemonProviderConnectionsDescribeResponseV1Schema.parse(await action(sourceActions, 'providers.connections.describe', onSource));
-    if (described.status !== 'success') throw new Error(`Custodian Provider source refused: ${described.error.code}`);
-    const connection = described.connections.find(candidate => candidate.connectionId === connectionId);
-    if (!connection) throw new Error('Missing custodian Provider connection');
-    return connection;
-  };
-  const upstreamUrl = `http://127.0.0.1:${address.port}/v1`;
-  if (direct) {
-    await configureProvider('providers.connections.create_contribution', { action: 'createContribution', ...onSource, enable: false,
-      contributionKey: 'happier.provider.openai/openai', displayName: 'Team OpenAI fixture', savedSecretId: secretId });
-    for (const endpointTemplateId of ['openai-chat', 'openai-responses']) {
-      await configureProvider('providers.connections.endpoint.set', { action: 'setEndpointOverride', connectionId,
-        expectedRevision: (await describe()).revision, scope: 'account', endpointTemplateId, baseUrl: upstreamUrl });
-    }
-    await configureProvider('providers.models.manual.add', { action: 'manualAdd', connectionId,
-      expectedConnectionRevision: (await describe()).revision, models: [{ id: modelId }] });
-  } else {
-    await configureProvider('providers.connections.create_custom', { action: 'createCustom', ...onSource, savedSecretId: secretId, enable: true,
-      template: normalizeCustomProviderTemplateV1({ name: 'Team custom fixture', protocol: 'openai-responses',
-        baseUrl: upstreamUrl, credentialStyle: 'bearer', catalog: 'manual' }), manualModels: [{ id: modelId }] });
-  }
-  await configureProvider('providers.connections.enabled.set', { action: 'setEnabled', scope: 'machine', enabled: true, ...onSource });
-  const offer = (await describe()).teamCredentialSourceOffer;
-  if (!offer) throw new Error('Missing custodian Provider offer');
-  const resource = TeamCredentialResourceSummaryV1Schema.parse(await action(custodian, 'teams.credentials.create', {
-    teamId: team.id, resourceId: randomUUID(), displayName: 'Shared Responses fixture',
-    source: { v: 1, kind: 'provider_connection', connectionId, connectionSecurityFingerprint: offer.connectionSecurityFingerprint,
-      credentialSlotId: offer.credentialSlotId },
-    deliveryPolicy: { preferredAllowedModes: [deliveryMode] },
-    brokerPlacement: deliveryMode === 'brokered' ? { kind: 'machine', machineId: source.target.machineId } : null, sessionUsePolicy: 'personal_allowed',
-    requestPolicy: null, allMembersAllowedRoutes: [deliveryMode], groupGrants: [], memberGrants: [], usageLimits: [] }));
   const registry = readCurrentContributionRegistry();
   const openAi = registry.providersByContributionKey.get('happier.provider.openai/openai');
   const application = !direct ? projectProviderConnectionBrokerApplication({ registry, agentTargetKey, protocol: 'openai-responses' })
     : openAi && projectApplicationEndpoint({ agentTargetKey, implementationIdentity: openAi.identity,
       endpointTemplates: openAi.definition.endpointTemplates, protocol: 'openai-chat' });
   if (!application) throw new Error('Missing qualified Team Provider application');
-  let modelSelection: SessionModelSelectionV2 | undefined;
-  await waitFor(async () => {
-    const offered = TeamCredentialResourceEntitledPageV1Schema.parse(await action(guest, 'teams.credentials.entitled.list', {
-      teamId: team.id, resourceId: resource.id, executionMachineId: machine.target.machineId, application })).resources[0];
-    const selected = offered?.providerModels.find(row => row.selection.modelId === modelId && row.selection.deliveryMode === deliveryMode
-      && row.availability === 'available');
-    if (!selected) throw new Error(`Offer unavailable: ${JSON.stringify({ readiness: offered?.readiness, material: offered?.directMaterialState,
-      models: offered?.providerModels.map(row => row.availability) })}`);
-    const { kind: _kind, ...picked } = selected.selection;
-    modelSelection = { v: 2, updatedAt: Date.now(), ref: { source: 'team_resource', ...picked } };
-    return true;
-  }, { context: 'The member sees the Team model for that computer', timeoutMs: 60_000 });
+  const shareModel = async (connectionKey: string, modelId: string, providerKey: string) => {
+    const { secretId } = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.create'].parse(await action(custodian, 'secrets.create', {
+      name: 'Synthetic Team Provider credential', kind: 'apiKey', value: providerKey }));
+    const connectionId = ProviderConnectionIdSchema.parse(connectionKey);
+    const onSource = { connectionId, machineId: source.target.machineId };
+    const describe = async () => {
+      const described = DaemonProviderConnectionsDescribeResponseV1Schema.parse(await action(sourceActions, 'providers.connections.describe', onSource));
+      if (described.status !== 'success') throw new Error(`Custodian Provider source refused: ${described.error.code}`);
+      const connection = described.connections.find(candidate => candidate.connectionId === connectionId);
+      if (!connection) throw new Error('Missing custodian Provider connection');
+      return connection;
+    };
+    const upstreamUrl = `http://127.0.0.1:${address.port}/v1`;
+    if (direct) {
+      await configureProvider('providers.connections.create_contribution', { action: 'createContribution', ...onSource, enable: false,
+        contributionKey: 'happier.provider.openai/openai', displayName: 'Team OpenAI fixture', savedSecretId: secretId });
+      for (const endpointTemplateId of ['openai-chat', 'openai-responses']) {
+        await configureProvider('providers.connections.endpoint.set', { action: 'setEndpointOverride', connectionId,
+          expectedRevision: (await describe()).revision, scope: 'account', endpointTemplateId, baseUrl: upstreamUrl });
+      }
+      await configureProvider('providers.models.manual.add', { action: 'manualAdd', connectionId,
+        expectedConnectionRevision: (await describe()).revision, models: [{ id: modelId }] });
+    } else {
+      await configureProvider('providers.connections.create_custom', { action: 'createCustom', ...onSource, savedSecretId: secretId, enable: true,
+        template: normalizeCustomProviderTemplateV1({ name: 'Team custom fixture', protocol: 'openai-responses',
+          baseUrl: upstreamUrl, credentialStyle: 'bearer', catalog: 'manual' }), manualModels: [{ id: modelId }] });
+    }
+    await configureProvider('providers.connections.enabled.set', { action: 'setEnabled', scope: 'machine', enabled: true, ...onSource });
+    const offer = (await describe()).teamCredentialSourceOffer;
+    if (!offer) throw new Error('Missing custodian Provider offer');
+    return TeamCredentialCreateActionOutputV1Schema.parse(await action(custodian, 'teams.credentials.create', {
+      teamId: team.id, resourceId: randomUUID(), displayName: 'Shared Responses fixture',
+      source: { v: 1, kind: 'provider_connection', connectionId, connectionSecurityFingerprint: offer.connectionSecurityFingerprint,
+        credentialSlotId: offer.credentialSlotId },
+      deliveryPolicy: { preferredAllowedModes: [deliveryMode] },
+      brokerPlacement: deliveryMode === 'brokered' ? { kind: 'machine', machineId: source.target.machineId } : null, sessionUsePolicy: 'personal_allowed',
+      requestPolicy: null, allMembersAllowedRoutes: [deliveryMode], groupGrants: [], memberGrants: [], usageLimits: [] }));
+  };
+  const pickModel = async (resourceId: string, modelId: string) => {
+    let selection;
+    await waitFor(async () => {
+      const offered = TeamCredentialResourceEntitledPageV1Schema.parse(await action(guest, 'teams.credentials.entitled.list', {
+        teamId: team.id, resourceId, executionMachineId: machine.target.machineId, application })).resources[0];
+      const selected = offered?.providerModels.find(row => row.selection.modelId === modelId && row.selection.deliveryMode === deliveryMode
+        && row.availability === 'available');
+      if (!selected) throw new Error(`Offer unavailable: ${JSON.stringify({ readiness: offered?.readiness, material: offered?.directMaterialState,
+        models: offered?.providerModels.map(row => row.availability) })}`);
+      selection = selected.selection;
+      return true;
+    }, { context: 'The member sees the Team model for that computer', timeoutMs: 60_000 });
+    return TeamCredentialProviderModelSelectionV1Schema.parse(selection);
+  };
+  const initialResource = await shareModel('pc_team_guest_journey', modelId, providerKey);
+  const preparedSelection = await pickModel(initialResource.id, modelId);
+  if (accessClass === 'full') {
+    // Change Team policy without rotating the source connection or its prepared recipient envelope.
+    let expectedRevision = preparedSelection.expectedResourceRevision;
+    for (const sessionUsePolicy of ['team_context_required', 'personal_allowed'] as const) {
+      await expect(action(custodian, 'teams.credentials.update', {
+        resourceId: initialResource.id, expectedRevision, sessionUsePolicy,
+      })).resolves.toMatchObject({ resourceId: initialResource.id, revision: expectedRevision + 1 });
+      expectedRevision++;
+    }
+  }
+  const initialSelection = accessClass === 'full' ? await pickModel(initialResource.id, modelId) : preparedSelection;
+  if (accessClass === 'full') expect(initialSelection.expectedResourceRevision).toBeGreaterThan(preparedSelection.expectedResourceRevision);
+  const { kind: _kind, ...picked } = initialSelection;
+  const modelSelection: SessionModelSelectionV2 = { v: 2, updatedAt: Date.now(), ref: { source: 'team_resource', ...picked } };
+  const replacement = direct && accessClass === 'restricted'
+    ? await pickModel((await shareModel('pc_team_guest_replacement', replacementModelId, replacementKey)).id, replacementModelId)
+    : null;
 
   // The Team's key is in no file of that computer, whichever way the model is reached; neither is an Account key of the member.
-  const secrets = [providerKey, ...[guest.auth.accountSigningSeed, deriveAccountContentRootV2(guest.auth.accountSigningSeed)]
+  const accountSecrets = [deriveAccountContentRootV2(guest.auth.accountSigningSeed)];
+  const secrets = [providerKey, replacementKey, ...[guest.auth.accountSigningSeed, ...accountSecrets]
     .flatMap(secret => (['base64', 'base64url', 'hex'] as const).map(encoding => Buffer.from(secret).toString(encoding)))];
   const keepsNoKey = async () => expect(await filesContaining(machine.homeDir, secrets)).toEqual([]);
 
   // One App at a time: the other two act between the guest's own steps.
-  const asGuest = (steps: (guest: ReturnType<typeof guestSteps>) => Promise<void>) => guest.withPersonActionClient(execute => steps(guestSteps(execute)));
-  const guestSteps = (execute: Account['executeAsPerson']) => {
+  type OpenSession = Parameters<Parameters<Account['withPersonActionClient']>[0]>[2];
+  const asGuest = <Result,>(steps: (guest: ReturnType<typeof guestSteps>) => Promise<Result>) => guest.withPersonActionClient(
+    (execute, _compose, openSession) => steps(guestSteps(execute, openSession)));
+  const guestSteps = (execute: Account['executeAsPerson'], openSession: OpenSession) => {
     const act = (actionId: ActionId, input: unknown) => action({ execute }, actionId, input);
     const start = async () => {
       const started = await joinSessionStart({ executeAsPerson: execute }, machine.target.serverId, await execute('session.spawn_new', {
@@ -205,26 +256,133 @@ it.each(['brokered', 'direct'] as const)("runs an encrypted member's %s Team mod
       return session.sessionId;
     };
     const transcript = async (sessionId: string) => JSON.stringify(await act('session.transcript.get', { sessionId }));
-    const say = async (sessionId: string) => {
-      const next = `Team answer ${answered + 1}.`;
+    const send = async (sessionId: string) => {
       await act('session.message.send', { sessionId, message: `Ask the Team model ${randomUUID()}`, reply: 'none' });
+    };
+    const expectAnswer = async (sessionId: string, before: number, expectedModelId: string) => {
+      const next = `Team answer ${before + 1}.`;
       let seen = '';
       await waitFor(async () => (seen = await transcript(sessionId)).includes(next), { timeoutMs: 60_000, context: next })
-        .catch(cause => { throw new Error(`${next} never came (refused: ${misdirected.join('; ')}): ${seen}`, { cause }); });
+        .catch(async cause => {
+          const notes = await readFile(join(testDir, 'native-opencode-failures.log'), 'utf8').catch(() => '');
+          const boundaryFailures = notes.split('\n').filter(note =>
+            /^(missing_provider|fetch_failed|provider_response_unavailable|Synthetic upstream (?:refused with status [0-9]{3}|response is not JSON|response lacks the selected protocol text))$/.test(note));
+          throw new Error(`${next} never came (routing: ${[...misdirected, ...boundaryFailures].join(', ')})`, { cause });
+        });
+      expect(answeredModels.slice(before)).toEqual([expectedModelId]);
     };
-    return { act, start, transcript, say };
+    const say = async (sessionId: string, expectedModelId: string) => {
+      const before = answeredModels.length;
+      await send(sessionId);
+      await expectAnswer(sessionId, before, expectedModelId);
+    };
+    return { act, start, send, say, expectAnswer, openSession };
   };
 
-  await asGuest(async ({ act, start, say }) => {
-    const sessionId = await start();
-    await say(sessionId);
+  if (accessClass === 'full') {
+    const prompt = 'Answer with the directly shared Team model';
+    const action = await submitUiSessionSpawnNew({
+      serverUrl: fixture.actionServerApiUrl, addressAnchorUrl: baseUrl,
+      accountSecret: guest.auth.accountSigningSeed, machineHomeDir: machine.homeDir,
+      userAttemptId: `new-session-attempt-${randomUUID()}`,
+      input: { executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
+        agentTarget, permissionMode: 'read-only', approvalProfileId: null,
+        connectedServices: { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'plain' }, modelSelection, initialInput: { text: prompt } },
+    });
+    if (!action.ok) throw new Error(`New Session refused: ${action.errorCode}`);
+    const started = SessionSpawnNewResultV1Schema.parse(action.result);
+    if (started.type === 'error') {
+      throw new Error(`New Session refused: ${[started.code, 'launchError' in started && started.launchError?.code,
+        'providerError' in started && started.providerError?.code,
+        'failureCause' in started && started.failureCause?.phase].filter(Boolean).join(' / ')}`);
+    }
+    if (started.type !== 'success') throw new Error(`New Session returned ${started.type}`);
+    expect(started.initialInput?.status).toMatch(/^(accepted|alreadyAccepted)$/);
+    await asGuest(async ({ act, expectAnswer }) => {
+      await expectAnswer(started.sessionId, 0, modelId);
+      await act('session.stop', { sessionId: started.sessionId });
+    });
     await keepsNoKey();
+    return;
+  }
+
+  const sessionId = await asGuest(async ({ act, start, send, say, expectAnswer, openSession }) => {
+    const sessionId = await start();
+    if (replacement) {
+      try {
+        await openSession(sessionId);
+        await send(sessionId);
+        await waitFor(() => answeredModels.length === 1, { timeoutMs: 60_000, context: 'Model A begins its turn' });
+        expect(await act('session.model.set', { sessionId, teamCredentialModel: replacement })).toMatchObject({
+          status: 'intent_updated',
+        });
+      } finally {
+        releaseFirstAnswer.resolve();
+      }
+      await expectAnswer(sessionId, 0, modelId);
+      await say(sessionId, replacementModelId);
+    } else {
+      await say(sessionId, modelId);
+    }
+    await keepsNoKey();
+    const currentModelId = replacement?.modelId ?? modelId;
     // The Agent is stopped and the next message opens the Session again.
     await act('session.stop', { sessionId });
-    await say(sessionId);
+    await say(sessionId, currentModelId);
+    if (replacement) {
+      // The member can choose a fresh grant even after Stop. The retired initial grant is not available.
+      await act('session.stop', { sessionId });
+      expect(await act('session.model.set', { sessionId, teamCredentialModel: initialSelection })).toMatchObject({
+        status: 'intent_updated',
+      });
+      await say(sessionId, modelId);
+    }
     // The computer's Happier restarts while the Session is open.
     await machine.restart();
-    await say(sessionId);
+    await say(sessionId, modelId);
     expect(await filesContaining(machine.homeDir, [guest.credentials.token])).toEqual([]);
+    if (replacement) {
+      expect(await act('session.model.set', { sessionId, teamCredentialModel: replacement })).toMatchObject({
+        status: 'intent_updated',
+      });
+    }
+    return sessionId;
   });
+
+  if (replacement) {
+    await action(custodian, 'teams.credentials.audience.set', {
+      resourceId: replacement.resourceId, expectedRevision: replacement.expectedResourceRevision,
+      allMembersAllowedRoutes: null, groupGrants: [], memberGrants: [],
+    });
+    await asGuest(async ({ act, expectAnswer, openSession, say }) => {
+      await openSession(sessionId);
+      const before = answeredModels.length;
+      const result = SessionMessageSendActionResultV1Schema.parse(await act('session.message.send', {
+        sessionId, message: 'A request after the Team withdrew B', reply: 'none',
+      }));
+      if (!('status' in result) || result.status !== 'accepted') throw new Error('Expected the input to enter Pending');
+      const { localId } = result;
+      const pendingUrl = `${baseUrl}/v2/sessions/${encodeURIComponent(sessionId)}/pending`;
+      await waitFor(async () => {
+        const { status, data } = await fetchJson<{ pending: { localId: string; deliveryStatus: PendingDeliveryStatusV1 }[] }>(
+          pendingUrl, { headers: { Authorization: `Bearer ${guest.auth.token}` } });
+        expect(status).toBe(200);
+        const row = data.pending.find(input => input.localId === localId);
+        if (row?.deliveryStatus.status !== 'blocked') return false;
+        expect(row.deliveryStatus).toMatchObject({
+          reason: 'team_access_removed',
+          runtimeIssueV1: { failureCause: { providerErrorCode: 'access_removed' } },
+        });
+        return true;
+      }, { timeoutMs: 60_000, context: 'B was withdrawn before the next input' });
+      expect(answeredModels).toHaveLength(before);
+      expect(await act('session.model.set', { sessionId, teamCredentialModel: initialSelection })).toMatchObject({
+        status: 'intent_updated',
+      });
+      expect(await act('session.pending.sendAsNew', { sessionId, localId })).toMatchObject({ newLocalId: expect.any(String) });
+      await expectAnswer(sessionId, before, modelId);
+      await say(sessionId, modelId);
+      await keepsNoKey();
+    });
+  }
 }, 900_000);

@@ -4,6 +4,7 @@ import type { ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machine
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { useServerScopedMachine } from '@/sync/domains/state/storage';
 import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { useManagedStartNowMs } from './useManagedMachineStart';
 import {
     useManagedMachineInventory,
     type ManagedMachineInventoryEntry,
@@ -41,6 +42,8 @@ export function useManagedEnrolledMachine(
     const [denial, setDenial] = React.useState<ManagedMachineInventoryEntry | null>(null);
     const found = enrolledMachineId ? inventory.machinesByEnrolledMachineIdByServerId[serverId]?.[enrolledMachineId] : undefined;
     const machine = !found || entry?.status === 'denied' || (denial && (entry?.status !== 'ready' || denial === entry)) ? undefined : found;
+    // A start nobody answered stops reading as Starting on this page when its time is up.
+    useManagedStartNowMs(machine);
     const deny = React.useCallback(() => setDenial(entryRef.current ?? null), []);
     return { serverId, inventory, entry, machine, executeAction, deny };
 }

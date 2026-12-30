@@ -3,7 +3,7 @@ import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { withNativeComposeBuildFixture } from './nativeComposeBuild.testkit';
 import { readNativeComposeSourceBytes } from './nativeComposeSource';
-import { projectDeploymentException, projectDeploymentFailure } from '@/deployments/deploymentFailure';
+import { projectDeploymentException, projectDeploymentFailure, projectDeploymentReceiptFailure } from '@/deployments/deploymentFailure';
 import { readDeploymentChildResult } from '@/deployments/deploymentChild';
 import { readDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { projectExternalActionExecutionResultV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -46,7 +46,11 @@ it('keeps that a missing Compose file was a folder’s, so its recovery never as
 it.each([
     ['manifest unknown', 'deployment_image_not_found', 'could not find'],
     ['registry.example.test/web:mutable: not found', 'deployment_image_not_found', 'could not find'],
-    ['unauthorized: authentication required', 'deployment_image_pull_denied', 'denied access'],
+    ['unauthorized: authentication required', 'deployment_image_pull_denied', 'may need a sign-in or may not exist'],
+    // ghcr.io for a private or missing image, and a registry that asks for a user name.
+    ['ERROR: failed to authorize: failed to fetch anonymous token: unexpected status from GET request to https://ghcr.io/token?scope=repository%3Aacme%2Fweb%3Apull&service=ghcr.io: 403 Forbidden', 'deployment_image_pull_denied', 'may need a sign-in or may not exist'],
+    ['ERROR: failed to authorize: failed to fetch anonymous token: denied', 'deployment_image_pull_denied', 'may need a sign-in or may not exist'],
+    ['ERROR: unexpected status from HEAD request to https://registry.example.test/v2/web/manifests/mutable: 401 Unauthorized', 'deployment_image_pull_denied', 'may need a sign-in or may not exist'],
     ['connection timed out', 'native_compose_command_failed', 'could not resolve'],
 ] as const)('preserves a review image lookup failure (%s) for CLI and agent Actions', async (stderr, reason, explanation) => {
     await withNativeComposeBuildFixture(async ({ project, requests }) => {
@@ -79,6 +83,20 @@ it.each([
         expect(JSON.stringify(failure)).not.toContain('PRIVATE_REGISTRY_OUTPUT');
         expect(requests.some(request => request.args.includes('up') || request.args.includes('pull'))).toBe(false);
     }, { prebuiltIndex: true, preapprovalIndex: true, failureOutput: { command: 'imagetools', imageReference: 'registry.example.test/web:mutable', stderr: `ERROR: ${stderr}\nPRIVATE_REGISTRY_OUTPUT` } });
+});
+
+it('preserves an unusable saved registry secret through Deploy preparation and the receipt', async () => {
+    await withNativeComposeBuildFixture(async ({ project, requests }) => {
+        const failure = await project.prepareImages({ planOnly: true }).then(
+            () => { throw new Error('Expected the invalid registry secret to refuse Deploy preparation'); },
+            error => projectDeploymentException(error),
+        );
+        expect(failure.errorCode).toBe('deployment_registry_secret_invalid');
+        expect(readDeploymentChildResult(JSON.parse(JSON.stringify(failure)))).toMatchObject({ ok: false, errorCode: failure.errorCode });
+        const receipt = projectDeploymentReceiptFailure(failure, 'admission');
+        expect(readDeploymentFailureRecoveryV1(receipt.code, receipt).nextAction.destination).toBe('registryCredentials');
+        expect(requests.some(({ args }) => args.includes('imagetools'))).toBe(false);
+    }, { prebuiltIndex: true, preapprovalIndex: true, invalidRegistrySecret: true });
 });
 
 it('keeps an interpolated secret out of the review image failure', async () => {

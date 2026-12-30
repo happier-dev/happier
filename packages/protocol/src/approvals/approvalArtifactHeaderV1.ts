@@ -277,6 +277,10 @@ export function buildApprovalRequestArtifactHeaderV1(
   };
 }
 
+function approvalListFactsMatch(header: ApprovalArtifactHeaderCandidateV1, request: ApprovalRequest): boolean {
+  return header.approvalListFacts === undefined || listFactsEqual(header.approvalListFacts, deriveApprovalArtifactListFactsV1(request));
+}
+
 export function approvalRequestArtifactHeaderMatches(
   header: ApprovalArtifactHeaderCandidateV1,
   request: ApprovalRequest,
@@ -300,7 +304,7 @@ export function approvalRequestArtifactHeaderMatches(
     && sessionBindingMatches(header, sessionId || null)
     && (header.askingSessionId === undefined
       || header.askingSessionId === readOtherAskingSessionId(origin ? { executionOriginV1: origin } : null, sessionId))
-    && (options.ignoreListFacts === true || header.approvalListFacts === undefined || listFactsEqual(header.approvalListFacts, deriveApprovalArtifactListFactsV1(request)))
+    && (options.ignoreListFacts === true || approvalListFactsMatch(header, request))
     && (header.workflowRunId === undefined
       || header.workflowRunId === (readWorkflowPublicationApprovalTargetV1({ family: 'built_in', request })?.runId ?? null))
     && (request.v === 1 || (
@@ -365,7 +369,7 @@ export function readApprovalArtifactObservationRequestV1(
   return approval.success ? { family: 'built_in', request: approval.data } : null;
 }
 
-function approvalHeaderTarget(header: ApprovalArtifactHeaderCandidateV1): ExternalActionTargetV1 | null {
+export function readApprovalArtifactHeaderTargetV1(header: ApprovalArtifactHeaderCandidateV1): ExternalActionTargetV1 | null {
   if (header.approvalTargetKind !== undefined && header.approvalTargetKind !== 'session' && header.approvalTargetKind !== 'machine') return null;
   return header.approvalTargetKind !== 'machine' && typeof header.sessionId === 'string' && header.sessionId
     ? { kind: 'session', sessionId: header.sessionId }
@@ -376,7 +380,7 @@ function approvalHeaderTarget(header: ApprovalArtifactHeaderCandidateV1): Extern
 /** Project subject kind separately from the requesting Session and execution placement. */
 function approvalObservationTargetKind(target: ExternalActionTargetV1 | undefined, sessionId: string | null | undefined,
   machineId: string | null | undefined) {
-  return (target ?? approvalHeaderTarget({ sessionId, machineId }))?.kind;
+  return (target ?? readApprovalArtifactHeaderTargetV1({ sessionId, machineId }))?.kind;
 }
 
 /** The body subject is distinct from the Machine that captured execution custody. */
@@ -390,7 +394,7 @@ export function readApprovalArtifactObservationSubjectV1(parsed: ApprovalObserva
   const origin = parsed.family === 'target_action' ? parsed.request.executionOriginV1
     : parsed.request.v === 2 ? parsed.request.executionOriginV1 : null;
   return { sessionId: typeof header.sessionId === 'string' ? header.sessionId.trim() || null : null,
-    target: origin?.target ?? approvalHeaderTarget(header) };
+    target: origin?.target ?? readApprovalArtifactHeaderTargetV1(header) };
 }
 
 /** Session-to-Machine membership comes only from authenticated current Session authority. */
@@ -453,27 +457,8 @@ export function approvalArtifactBodyMatchesHeaderV1(
   /** A stored file is never an approval request, so it doesn't match. */
   body: ArtifactBodyV1 | null | undefined,
 ): ParsedApprovalArtifactBodyV1 | null {
-  if (typeof body !== 'string') return null;
-  let value: unknown;
-  try {
-    value = JSON.parse(body);
-  } catch {
-    return null;
-  }
-
-  if (header.kind === APPROVAL_ARTIFACT_KINDS_V1.builtIn) {
-    const parsed = StoredApprovalRequestSchema.safeParse(value);
-    return parsed.success && approvalRequestArtifactHeaderMatches(header, parsed.data)
-      ? { family: 'built_in', request: parsed.data }
-      : null;
-  }
-  if (header.kind === APPROVAL_ARTIFACT_KINDS_V1.targetAction) {
-    const parsed = StoredTargetActionApprovalRequestV1Schema.safeParse(value);
-    return parsed.success && targetActionApprovalArtifactHeaderMatches(header, parsed.data)
-      ? { family: 'target_action', request: parsed.data }
-      : null;
-  }
-  return null;
+  const admission = readApprovalArtifactAdmissionV1(header, typeof body === 'string' ? body : null);
+  return admission.disposition === 'presented' ? admission.parsed : null;
 }
 
 /**
@@ -494,10 +479,10 @@ export function readApprovalArtifactAdmissionV1(
     const parsed = StoredApprovalRequestSchema.safeParse(value);
     if (!parsed.success) return { disposition: 'unreadable' };
     const candidate = { family: 'built_in' as const, request: parsed.data };
-    if (approvalRequestArtifactHeaderMatches(header, parsed.data)) return { disposition: 'presented', parsed: candidate };
+    if (!approvalRequestArtifactHeaderMatches(header, parsed.data, { ignoreListFacts: true })) return { disposition: 'unreadable' };
+    if (approvalListFactsMatch(header, parsed.data)) return { disposition: 'presented', parsed: candidate };
     const facts = header.approvalListFacts;
-    if (parsed.data.v === 1 && facts && typeof facts === 'object' && !Array.isArray(facts)
-      && approvalRequestArtifactHeaderMatches(header, parsed.data, { ignoreListFacts: true })) {
+    if (parsed.data.v === 1 && facts && typeof facts === 'object' && !Array.isArray(facts)) {
       return { disposition: 'not_presented', reason: 'superseded_header_facts' };
     }
     return { disposition: 'unreadable' };
@@ -597,7 +582,7 @@ export async function listApprovalArtifactsV1(params: Readonly<{
       ...(sessionId ? { approvalSessionIds: [sessionId] } : {}),
       ...(params.subjectKey ? { indexedKinds: [approvalArtifactSubjectIndexedKindV1(params.subjectKey)] } : {}),
       ...(params.targetGrant?.targets ? { headerAdmission: async (header: ApprovalArtifactHeaderCandidateV1) => {
-        const target = approvalHeaderTarget(header);
+        const target = readApprovalArtifactHeaderTargetV1(header);
         const candidates = [target];
         // Older headers cannot distinguish an explicit Machine subject from
         // its requesting Session. Exclude only if neither possible subject is

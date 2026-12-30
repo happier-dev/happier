@@ -119,6 +119,67 @@ function scrollIngressCallbacks(
 }
 
 describe('observeTranscriptScrollIngress', () => {
+    it('keeps native reveal held when the scroll frame at the quiet boundary has moved', () => {
+        const quietWindowMs = 100;
+        const lifecycleHost = createTranscriptLifecycleHost({
+            mountSettleTuning: { quiescentWindowMs: quietWindowMs, dimensionNoiseFloorPx: 1, bottomDistanceNoiseFloorPx: 2 },
+        });
+        const sessionId = 'session-a';
+        lifecycleHost.enterSession({ platform: 'native', sessionId, shouldFollowLiveTail: false });
+        lifecycleHost.recordMountSettleFirstListPaint({ sessionId, nowMs: 1 });
+        lifecycleHost.recordMountSettleLayoutCommitObserved({ sessionId, nowMs: 1 });
+        const observeMetrics = ({ nowMs, distanceFromBottom }: { nowMs: number; distanceFromBottom: number }) => {
+            lifecycleHost.observeMountSettleMetrics({
+                sessionId, nowMs, distanceFromBottom, initialFillStatus: 'done',
+                listContentHeight: 1200, listLayoutHeight: 400, composerInsetHeight: 0,
+            });
+        };
+        observeMetrics({ nowMs: 10, distanceFromBottom: 0 });
+        const frame = {
+            eventNativeEvent: {
+                contentOffset: { y: 765 }, contentSize: { height: 1200 }, layoutMeasurement: { height: 400 },
+            },
+            hasNativeContentMeasurement: true,
+            hasNativeInitialViewportApplied: true,
+            lastScrollOffsetForIntent: 800,
+            nativeMountSettleStable: false,
+            platform: 'native' as const,
+        };
+        const callbacks = scrollIngressCallbacks({ lifecycleHost, observeMountSettleMetrics: observeMetrics });
+        observeTranscriptScrollIngress(webScrollIngressInput({ ...frame, nowMs: 10 + quietWindowMs }), callbacks);
+        expect(lifecycleHost.getMountSettleSnapshot().stableSettle).toBe(false);
+
+        observeTranscriptScrollIngress(webScrollIngressInput({ ...frame, nowMs: 10 + 2 * quietWindowMs }), callbacks);
+        expect(lifecycleHost.getMountSettleSnapshot().stableSettle).toBe(true);
+    });
+
+    it('does not treat a native layout sample at a history edge as user scroll intent', () => {
+        const lifecycleHost = createTranscriptLifecycleHost();
+        lifecycleHost.enterSession({
+            platform: 'native',
+            sessionId: 'session-a',
+            shouldFollowLiveTail: false,
+        });
+        const applyScrollObservationPlan = vi.fn<TranscriptScrollIngressCallbacks['applyScrollObservationPlan']>(() => true);
+
+        observeTranscriptScrollIngress(webScrollIngressInput({
+            eventNativeEvent: {
+                contentOffset: { y: 800 },
+                contentSize: { height: 1200 },
+                layoutMeasurement: { height: 400 },
+            },
+            hasNativeContentMeasurement: true,
+            hasNativeInitialViewportApplied: true,
+            lastScrollOffsetForIntent: 800,
+            platform: 'native',
+            targetWindowHasMoreNewer: true,
+        }), scrollIngressCallbacks({ lifecycleHost, applyScrollObservationPlan }));
+
+        const plan = applyScrollObservationPlan.mock.calls[0]?.[0];
+        expect(plan?.nativePassiveScrollObservationEffect?.reason).toBe('skipped');
+        expect(plan?.nativeUserScrollTakeoverEffects).toEqual([]);
+    });
+
     it('still observes exact-top pagination when jump promotion consumes generic viewport publication', () => {
         const observeOlderPaginationScroll = vi.fn();
         const applyScrollObservationPlan = vi.fn(() => false);

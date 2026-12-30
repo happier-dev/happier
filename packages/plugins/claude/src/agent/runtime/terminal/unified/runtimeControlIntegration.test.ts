@@ -235,6 +235,24 @@ describe('createClaudeUnifiedRuntimeConfigOutcomeEmitter', () => {
     expect(sendSessionEvent).toHaveBeenCalledTimes(2);
   });
 
+  it('emits a model switch back and suppresses a subsequent duplicate', async () => {
+    const published: unknown[] = [];
+    const emitter = createClaudeUnifiedRuntimeConfigOutcomeEmitter({
+      sendSessionEvent: async event => {
+        published.push(event.changes[0]?.requested);
+        return { status: 'custodied' };
+      },
+    });
+
+    for (const model of ['sonnet', 'haiku', 'sonnet', 'sonnet']) {
+      await emitter.emit(aggregateApplyOutcome([
+        { key: 'model', status: 'applied', timing: 'current_window', requested: model, effective: model },
+      ]));
+    }
+
+    expect(published).toEqual(['sonnet', 'haiku', 'sonnet']);
+  });
+
   it('does not commit transition dedupe until durable transcript custody is accepted', async () => {
     const sendSessionEvent = vi
       .fn()

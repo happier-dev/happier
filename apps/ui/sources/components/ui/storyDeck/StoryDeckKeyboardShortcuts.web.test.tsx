@@ -14,11 +14,13 @@ type FakeKeyboardEvent = KeyboardEvent & Readonly<{
 
 function createFakeKeyboardEvent(input: Readonly<{
     key: string;
+    repeat?: boolean;
     isComposing?: boolean;
     target?: unknown;
 }>): FakeKeyboardEvent {
     return {
         key: input.key,
+        repeat: input.repeat === true,
         defaultPrevented: false,
         metaKey: false,
         ctrlKey: false,
@@ -51,7 +53,7 @@ describe('StoryDeckKeyboardShortcuts (web)', () => {
         vi.unstubAllGlobals();
     });
 
-    it('advances with navigation keys when focus is outside editable surfaces', async () => {
+    it('allows a held navigation key to keep turning a tour', async () => {
         const { StoryDeckKeyboardShortcuts } = await import('./StoryDeckKeyboardShortcuts.web');
         const onAdvance = vi.fn();
         const fakeWindow = installFakeWindow();
@@ -62,8 +64,9 @@ describe('StoryDeckKeyboardShortcuts (web)', () => {
         });
 
         fakeWindow.dispatch(createFakeKeyboardEvent({ key: 'ArrowRight' }));
+        fakeWindow.dispatch(createFakeKeyboardEvent({ key: 'ArrowRight', repeat: true }));
 
-        expect(onAdvance).toHaveBeenCalledTimes(1);
+        expect(onAdvance).toHaveBeenCalledTimes(2);
 
         act(() => {
             tree?.unmount();
@@ -137,6 +140,42 @@ describe('StoryDeckKeyboardShortcuts (web)', () => {
         // The dialog itself holds focus as the deck opens: Enter turns the page there.
         fakeWindow.dispatch(createFakeKeyboardEvent({ key: 'Enter', target: document.querySelector('main') }));
         expect(onAdvance).toHaveBeenCalledTimes(2);
+
+        act(() => { tree?.unmount(); });
+    });
+
+    it('presses a host answer once by its own letter, and types that letter in a field', async () => {
+        const { StoryDeckKeyboardShortcuts } = await import('./StoryDeckKeyboardShortcuts.web');
+        const fix = vi.fn();
+        const onAdvance = vi.fn();
+        const fakeWindow = installFakeWindow();
+
+        let tree: renderer.ReactTestRenderer | null = null;
+        act(() => { tree = renderer.create(<StoryDeckKeyboardShortcuts onAdvance={onAdvance} keys={{ f: fix }} />); });
+
+        fakeWindow.dispatch(createFakeKeyboardEvent({ key: 'f', target: { tagName: 'INPUT' } }));
+        expect(fix).not.toHaveBeenCalled();
+        fakeWindow.dispatch(createFakeKeyboardEvent({ key: 'f' }));
+        fakeWindow.dispatch(createFakeKeyboardEvent({ key: 'f', repeat: true }));
+        fakeWindow.dispatch(createFakeKeyboardEvent({ key: 'x' }));
+        expect(fix).toHaveBeenCalledTimes(1);
+        expect(onAdvance).not.toHaveBeenCalled();
+
+        act(() => { tree?.unmount(); });
+    });
+
+    it('answers with the arrows where the host gives them an answer', async () => {
+        const { StoryDeckKeyboardShortcuts } = await import('./StoryDeckKeyboardShortcuts.web');
+        const onAdvance = vi.fn();
+        const fix = vi.fn();
+        const fakeWindow = installFakeWindow();
+        let tree: renderer.ReactTestRenderer | null = null;
+        act(() => { tree = renderer.create(<StoryDeckKeyboardShortcuts onAdvance={onAdvance} keys={{ ArrowRight: fix }} />); });
+
+        fakeWindow.dispatch(createFakeKeyboardEvent({ key: 'ArrowRight' }));
+        fakeWindow.dispatch(createFakeKeyboardEvent({ key: 'ArrowRight', repeat: true }));
+        expect(fix).toHaveBeenCalledTimes(1);
+        expect(onAdvance).not.toHaveBeenCalled();
 
         act(() => { tree?.unmount(); });
     });

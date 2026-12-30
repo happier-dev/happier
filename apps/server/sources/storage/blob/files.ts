@@ -12,6 +12,8 @@ import { randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { isAbsolute, relative, sep } from 'node:path';
 
+import { readS3StorageOptions } from './s3StorageOptions';
+
 export type ImageRef = {
     width: number;
     height: number;
@@ -103,6 +105,22 @@ function toZeroCopyBuffer(data: Uint8Array): Buffer {
     return Buffer.isBuffer(data) ? data : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
 }
 
+async function removePrivateObjectsWithPrefix(
+    client: InstanceType<typeof import('minio').Client>, bucket: string, prefix: string,
+): Promise<number> {
+    const objects: Array<{ name: string; versionId: string | undefined }> = [];
+    for await (const item of client.listObjects(bucket, prefix, true, { IncludeVersion: true })) {
+        if (item && 'name' in item && typeof item.name === 'string') {
+            objects.push({ name: item.name, versionId: writtenVersionId(item) });
+        }
+    }
+    for (const { name, versionId } of objects) {
+        if (versionId) await client.removeObject(bucket, name, { versionId });
+        else await client.removeObject(bucket, name);
+    }
+    return objects.length;
+}
+
 const PRIVATE_OBJECT_ACL = { 'x-amz-acl': 'private' };
 
 /**
@@ -111,17 +129,8 @@ const PRIVATE_OBJECT_ACL = { 'x-amz-acl': 'private' };
  */
 async function removeLeftoverPrivacyProbes(client: InstanceType<typeof import('minio').Client>, bucket: string): Promise<void> {
     try {
-        const leftovers: Array<{ name: string; versionId: string | undefined }> = [];
-        for await (const item of client.listObjects(bucket, PRIVACY_PROBE_PREFIX, true, { IncludeVersion: true })) {
-            if (item && typeof item === 'object' && 'name' in item && typeof item.name === 'string') {
-                leftovers.push({ name: item.name, versionId: writtenVersionId(item) });
-            }
-        }
-        for (const { name, versionId } of leftovers) {
-            if (versionId) await client.removeObject(bucket, name, { versionId });
-            else await client.removeObject(bucket, name);
-        }
-        if (leftovers.length > 0) log({ module: 'files', level: 'warn', leftoverPrivacyProbes: leftovers.length }, 'Removed private S3 storage probe objects left by an earlier start');
+        const count = await removePrivateObjectsWithPrefix(client, bucket, PRIVACY_PROBE_PREFIX);
+        if (count > 0) log({ module: 'files', level: 'warn', leftoverPrivacyProbes: count }, 'Removed private S3 storage probe objects left by an earlier start');
     } catch (error) {
         log({ module: 'files', level: 'warn', errorClass: error instanceof Error ? error.name : 'unknown' },
             'Could not list or remove leftover private S3 storage probe objects');
@@ -162,6 +171,7 @@ async function refusesAnonymousRead(objects: PrivacyProbeObjects, objectUrl: (ke
 }
 
 export async function initFilesS3FromEnv(env: NodeJS.ProcessEnv = process.env): Promise<void> {
+    const { port, useSSL, publicReadAcl } = readS3StorageOptions(env);
     const s3bucket = env.S3_BUCKET?.trim();
     const privateBucket = env.S3_PRIVATE_BUCKET?.trim();
     const s3public = env.S3_PUBLIC_URL?.trim();
@@ -177,11 +187,8 @@ export async function initFilesS3FromEnv(env: NodeJS.ProcessEnv = process.env): 
     try {
         if (privateBucket && privateBucket === s3bucket) throw invalidS3Setting('S3_PRIVATE_BUCKET');
         const endPoint = requiredEnv(env, 'S3_HOST');
-        const portRaw = env.S3_PORT?.trim();
-        const port = portRaw ? Number(portRaw) : undefined;
-        if (port !== undefined && (!Number.isInteger(port) || port < 1 || port > 65535)) throw invalidS3Setting('S3_PORT');
+        if (port === null) throw invalidS3Setting('S3_PORT');
         const credentials = resolveS3Credentials(env, Minio);
-        const useSSL = env.S3_USE_SSL ? env.S3_USE_SSL === 'true' : true;
         const origin = `${useSSL ? 'https' : 'http'}://${endPoint}${port === undefined ? '' : `:${port}`}`;
         anonymousObjectUrl = (bucket, key) => `${origin}/${encodeURIComponent(bucket)}/${key.split('/').map(encodeURIComponent).join('/')}`;
         try {
@@ -205,7 +212,7 @@ export async function initFilesS3FromEnv(env: NodeJS.ProcessEnv = process.env): 
     // Some S3 services (OVHcloud) have no bucket policies, so a public bucket cannot
     // grant anonymous reads; the operator opts in to per-object public-read ACLs.
     // Off by default: AWS buckets with ACLs disabled reject them.
-    const publicObjectMetadata = env.S3_PUBLIC_READ_ACL?.trim() === 'true' ? { 'x-amz-acl': 'public-read' } : undefined;
+    const publicObjectMetadata = publicReadAcl ? { 'x-amz-acl': 'public-read' } : undefined;
     if (!s3bucket || !s3public) {
         markPublicStorageUnavailable(invalidS3Setting(s3bucket ? 'S3_PUBLIC_URL' : 'S3_BUCKET'));
     } else backend = {
@@ -290,6 +297,9 @@ export async function initFilesS3FromEnv(env: NodeJS.ProcessEnv = process.env): 
             },
             async deletePrivateFile(key) {
                 await s3client.removeObject(privateBucket, normalizePrivateFileKey(key));
+            },
+            async deletePrivateFileTree(key) {
+                await removePrivateObjectsWithPrefix(s3client, privateBucket, `${normalizePrivateFileKey(key)}/`);
             },
         }, async () => {
             try {
@@ -460,6 +470,12 @@ export async function readPrivateFile(key: string): Promise<Uint8Array> {
 
 export async function deletePrivateFile(key: string): Promise<void> {
     await deleteFromPrivateBackend(await requirePrivateFilesBackend(), key);
+}
+
+export async function deletePrivateFileTree(key: string): Promise<void> {
+    const files = await requirePrivateFilesBackend();
+    if (!files.deletePrivateFileTree) throw new PrivateStorageUnavailableError('backend_unavailable');
+    await files.deletePrivateFileTree(key);
 }
 
 async function deleteFromPrivateBackend(files: PrivateFileOperations, key: string): Promise<void> {

@@ -17,7 +17,19 @@ installSettingsViewCommonModuleMocks({
 });
 afterEach(() => standardCleanup());
 
-const { MachineSetupPlanReview } = await import('./MachineSetupPlanReview');
+const { MachineSetupPlanReview, MachineSetupReviewFooter } = await import('./MachineSetupPlanReview');
+
+it('discloses visibility of applied setup to a guest at the Apply button', async () => {
+    const screen = await renderScreen(<>
+        <MachineSetupReviewFooter prepared={{ facts: [{ homeId: 'home', machineId: 'shared', support: [],
+            appliedSetupVisibleToOwner: true }] }} cancelTestID="guest-cancel" onCancel={() => {}}
+            primary={{ label: 'Apply shared setup', testID: 'guest-apply', onPress: () => {} }} />
+        <MachineSetupReviewFooter prepared={{ facts: [{ homeId: 'home', machineId: 'own', support: [] }] }}
+            cancelTestID="owner-cancel" onCancel={() => {}}
+            primary={{ label: 'Apply own setup', testID: 'owner-apply', onPress: () => {} }} />
+    </>);
+    expect(screen.getTextContent().split('The owner of this computer can see the setup you apply.')).toHaveLength(2);
+});
 
 it('presents a refused setup read with the shared Action sentence instead of a raw envelope diagnostic', async () => {
   const { describeMachineSetupPlanFailure } = await import('./MachineSetupPlanReview');
@@ -115,7 +127,7 @@ describe('MachineSetupPlanReview', () => {
   it.each([
     { recipeId: 'ssh-fail2ban', values: ['maxretry=5', 'findtime=600', 'bantime=3600', 'maxretry=3', 'findtime=86400', 'bantime=604800'] },
     { recipeId: 'bounded-journal', values: ['SystemMaxUse=1G'] },
-    { recipeId: 'caddy', values: ['# Apps add their sites here when you deploy them.', '0640'] },
+    { recipeId: 'caddy', values: ['initial.json', '"happier_private"', '404', '0640'] },
   ])('discloses the applied $recipeId defaults in Plan changes', async ({ recipeId, values }) => {
     const { PLUGIN_MANIFEST } = await import('../../../../../../../packages/plugins/machine-recipes/src/manifest');
     const { resolveMachineRecipeStepInputsV1 } = await import('@happier-dev/protocol/machines/setup/machineRecipeV1');

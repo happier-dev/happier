@@ -20,6 +20,20 @@ export { formatUsageUtcOffset } from '@happier-dev/protocol/usage/usageFormattin
 
 const MINUTE_MS = 60_000;
 
+const COMPLETED_WAIT_LABELS = {
+  permission_wait: 'usage.board.howYouWork.completedWaitApproval',
+  child_wait: 'usage.board.howYouWork.completedWaitChild',
+  user_wait: 'usage.board.howYouWork.completedWaitReply',
+} as const;
+
+export function formatUsageCompletedWait(span: Readonly<{
+  kind: keyof typeof COMPLETED_WAIT_LABELS;
+  startMs: number;
+  endMs: number;
+}>): string {
+  return t(COMPLETED_WAIT_LABELS[span.kind], { duration: formatUsageDuration(span.endMs - span.startMs) });
+}
+
 /** "2:40 AM" for minutes from the start of the query's own calendar day (its fixed offset already applied), on the person's clock. */
 export function formatUsageClockMinutes(minutes: number): string {
   if (!Number.isFinite(minutes)) return t('usage.board.howYouWork.notRecorded');
@@ -207,13 +221,7 @@ export function groupUsageTodayLanes(
           lane: group.label,
           track: lane.workId,
           order: clipped.start,
-          label: `${title} · ${t(
-            span.kind === 'child_wait'
-              ? 'usage.board.howYouWork.waitChild'
-              : span.kind === 'permission_wait'
-                ? 'usage.board.howYouWork.waitApproval'
-                : 'usage.board.howYouWork.waitReply',
-          )}`,
+          label: `${title} · ${formatUsageCompletedWait(span)}`,
           color: labels.waitColor,
           pattern: 'hatched',
           waitKind: span.kind,

@@ -103,8 +103,9 @@ it('reads completion missed while the held secondary Session socket was retired'
         await replaceCertificate();
         await vi.waitFor(() => expect(snapshots.filter(value => value === 'replacement')).toEqual(['replacement']));
         await expect(result).resolves.toMatchObject({ ok: true, sessionId });
-        expect(snapshots).toEqual(['original', 'replacement']);
-        expect(activityReads).toEqual(['original', 'replacement']);
+        // The Account feed's first connection may read the old state once more.
+        expect([...new Set(snapshots)]).toEqual(['original', 'replacement']);
+        expect([...new Set(activityReads)]).toEqual(['original', 'replacement']);
     } finally {
         controller.abort();
         await result.catch(() => undefined);
@@ -138,6 +139,37 @@ it('catches up Hosted Analytics once when its pooled secondary Home certificate 
             serverId: 'analytics-source', environmentId: 'environment', active: true,
         });
         expect(boundary.socketBoundaries.map(dial => dial.serverUrl)).toEqual([url, url]);
+    } finally {
+        stop();
+        account.dispose();
+    }
+});
+
+it('carries a Hosted Analytics watch refusal and retries on the same socket', async () => {
+    let allowWatch = false;
+    boundary.setSocketAckResponder(async ({ event, payload }) => {
+        if (event !== HOSTED_ANALYTICS_WATCH_EVENT_V1) return null;
+        if (!HostedAnalyticsWatchV1Schema.parse(payload).active || allowWatch) return { ok: true };
+        return { ok: false, code: 'hosted_analytics_watch_unavailable' };
+    });
+    const account = await captureLazyActionAccountContext(protectedHome.id);
+    const refresh = vi.fn();
+    const watchResult = vi.fn<(code: string | null, retry: () => void) => void>();
+    const stop = observeHostedAnalyticsChanges({
+        lifetime: account.accountLifetime, serverId: 'analytics-source', environmentId: 'environment',
+    }, refresh, watchResult);
+    try {
+        await vi.waitFor(() => {
+            expect(refresh).toHaveBeenCalledTimes(1);
+            expect(watchResult).toHaveBeenCalledWith('hosted_analytics_watch_unavailable', expect.any(Function));
+        });
+        allowWatch = true;
+        watchResult.mock.calls[0]![1]();
+        await vi.waitFor(() => {
+            expect(refresh).toHaveBeenCalledTimes(2);
+            expect(watchResult).toHaveBeenLastCalledWith(null, expect.any(Function));
+        });
+        expect(boundary.socketBoundaries.map(dial => dial.serverUrl)).toEqual([url]);
     } finally {
         stop();
         account.dispose();

@@ -2,11 +2,12 @@ import * as React from 'react';
 import { useActiveServerAccountScope, useSession } from '@/sync/domains/state/storage';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { nowServerMs } from '@/sync/runtime/time';
-import { deriveLatestPendingRequestObservedAtFromSession, derivePendingRequestFlagsFromSession, listPendingSessionRequests } from '../pending/listPendingSessionRequests';
+import { derivePendingRequestFlagsFromSession, listPendingSessionRequests } from '../pending/listPendingSessionRequests';
 import { readSessionRuntimePresentationFreshnessExpirations } from '../attention/runtimePresentation';
 import { projectUiSessionAwareness, type UiSessionAwarenessProjection } from './sessionAwareness';
 import type { Session } from '@/sync/domains/state/storageTypes';
-import { selectOldestPendingRequest, type SessionPendingRequest } from '@happier-dev/session-core/pending';
+import { selectFirstSessionPendingRequest } from '@/activity/presentation/rankPendingOccurrences';
+import type { SessionPendingRequest } from '@happier-dev/session-core/pending';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { buildPermissionToolCallRoute } from '@/utils/sessions/permissions/buildPermissionToolCallRoute';
@@ -25,7 +26,7 @@ type AwarenessBinding<TSession extends Session | null, TAwareness extends UiSess
     turnStartedAtMs: number | null;
     pendingRequests: readonly SessionPendingRequest[];
     /** Existing pending-navigation landing consumes this exact id/source after opening requestHref. */
-    oldestPendingRequest: SessionPendingRequest | null;
+    firstPendingRequest: SessionPendingRequest | null;
     requestHref: string | null;
 }>;
 
@@ -74,34 +75,29 @@ export function useSessionAwareness(sessionId: string, serverId: string | null, 
     // Summary retains its already-authorized shell while a live row is absent.
     // App transcripts deliberately provide no fallback and never invent activity.
     const session = currentScope ? liveSession ?? fallbackSession ?? null : null;
-    const pendingFacts = React.useMemo(() => session ? {
-        flags: derivePendingRequestFlagsFromSession(session, []),
-        observedAt: deriveLatestPendingRequestObservedAtFromSession(session, []),
-    } : null, [session]);
+    const pendingFlags = React.useMemo(() => session ? derivePendingRequestFlagsFromSession(session, []) : null, [session]);
     const readNextRefreshAtMs = React.useCallback((nowLocalMs: number): number | null => {
-        if (!session || !pendingFacts) return null;
+        if (!session || !pendingFlags) return null;
         const clockOffset = nowServerMs() - Date.now();
         const nowSrvMs = nowLocalMs + clockOffset;
         const expirations = readSessionRuntimePresentationFreshnessExpirations({
             ...session,
-            ...pendingFacts.flags,
-            pendingRequestObservedAt: pendingFacts.observedAt,
+            ...pendingFlags,
         }, nowSrvMs).filter((expiry) => expiry > nowSrvMs);
         return expirations.length > 0 ? Math.min(...expirations) - clockOffset : null;
-    }, [pendingFacts, session]);
+    }, [pendingFlags, session]);
     const localNow = useSessionListRuntimeDeadlineNowMs(readNextRefreshAtMs, session !== null);
     const serverNow = React.useMemo(() => localNow + (nowServerMs() - Date.now()), [localNow, session]);
-    const awareness = React.useMemo(() => session && pendingFacts ? projectUiSessionAwareness(session, serverNow, {
-        hasPendingPermissionRequests: pendingFacts.flags.hasPendingPermissionRequests,
-        hasPendingUserActionRequests: pendingFacts.flags.hasPendingUserActionRequests,
-        pendingRequestObservedAt: pendingFacts.observedAt,
-    }) : null, [pendingFacts, serverNow, session]);
+    const awareness = React.useMemo(() => session && pendingFlags ? projectUiSessionAwareness(session, serverNow, {
+        hasPendingPermissionRequests: pendingFlags.hasPendingPermissionRequests,
+        hasPendingUserActionRequests: pendingFlags.hasPendingUserActionRequests,
+    }) : null, [pendingFlags, serverNow, session]);
     const turnStartedAtMs = session ? readSessionTurnStartedAtMs(session) : null;
     const pendingRequests = React.useMemo(() => session && isSessionContentReadable(readSessionContentAvailability(session))
         // Explicit empty transcript prevents a same-id ambient transcript from another Home entering this scoped row.
         ? listPendingSessionRequests(session, []) : NO_PENDING_REQUESTS, [session]);
-    const oldestPendingRequest = React.useMemo(() => selectOldestPendingRequest(pendingRequests), [pendingRequests]);
-    const requestHref = oldestPendingRequest && serverId ? buildPermissionToolCallRoute({ sessionId, serverId, location: null }) : null;
+    const firstPendingRequest = React.useMemo(() => selectFirstSessionPendingRequest(pendingRequests), [pendingRequests]);
+    const requestHref = firstPendingRequest && serverId ? buildPermissionToolCallRoute({ sessionId, serverId, location: null }) : null;
     const contentPending = scopeRequired && currentScope && settledAcquisition !== acquisition;
     return React.useMemo(() => ({
         session,
@@ -109,7 +105,7 @@ export function useSessionAwareness(sessionId: string, serverId: string | null, 
         contentPending,
         turnStartedAtMs,
         pendingRequests,
-        oldestPendingRequest,
+        firstPendingRequest,
         requestHref,
-    }), [awareness, contentPending, oldestPendingRequest, pendingRequests, requestHref, session, turnStartedAtMs]);
+    }), [awareness, contentPending, firstPendingRequest, pendingRequests, requestHref, session, turnStartedAtMs]);
 }

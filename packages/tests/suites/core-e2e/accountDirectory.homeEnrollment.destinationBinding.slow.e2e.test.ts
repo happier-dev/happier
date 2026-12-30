@@ -28,6 +28,7 @@ import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailable
 import { startFakeGitHubOAuthServer, type StopFn } from '../../src/testkit/oauth/fakeGithubOAuthServer';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createRunDirs } from '../../src/testkit/runDir';
+import { fetchAccountId } from '../../src/testkit/socialFriends';
 import {
     createEphemeralTlsServerFixture,
     type EphemeralTlsServerFixture,
@@ -387,6 +388,8 @@ describe('core e2e: Account Directory Home enrollment is bound to its credential
             extraEnv: {
                 HAPPIER_SERVER_IDENTITY_ID: 'srv_accountDirectoryDestBindingHomeA1',
                 HAPPIER_PUBLIC_SERVER_URL: homeBaseUrl,
+                // People reach this Home through its HTTPS front, so that is its own address too.
+                HAPPIER_CANONICAL_SERVER_URL: homeBaseUrl,
                 // Home-owned approval policy: the v1 source of truth. A destination mismatch must
                 // be refused before this policy is ever evaluated.
                 HAPPIER_HOME_DEVICE_APPROVAL_REQUIRED: '1',
@@ -702,10 +705,7 @@ describe('core e2e: Account Directory Home enrollment is bound to its credential
             session,
             intent: { kind: 'enroll', homeServerIdentityId: homeIdentity },
         });
-        expect({
-            kind: enrollment.kind,
-            detail: 'reason' in enrollment ? enrollment.reason : null,
-        }).toEqual({ kind: 'approval_required', detail: null });
+        expect(enrollment.kind === 'failure' ? `${enrollment.stage}/${JSON.stringify(enrollment.code)}` : enrollment.kind).toBe('approval_required');
         if (enrollment.kind !== 'approval_required') throw new Error('unreachable');
         const pending = requesterModules.enrollment.getPendingDirectoryHomeEnrollment();
         expect(pending?.kind).toBe('approval_required');
@@ -727,6 +727,7 @@ describe('core e2e: Account Directory Home enrollment is bound to its credential
         expect(resumed).toEqual({
             kind: 'home_material_required',
             homeServerIdentityId: homeIdentity,
+            homeAccountId: await fetchAccountId(homeBaseUrl, approverHomeToken),
             reason: 'missing_material',
             intent: { kind: 'enroll', homeServerIdentityId: homeIdentity },
         });

@@ -92,7 +92,7 @@ vi.mock('./useMarkdownEditMode', () => ({
 
 import { MarkdownCodeEditorField } from './MarkdownCodeEditorField';
 import { StyleSheet } from 'react-native';
-import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { createHappierMarkdownEditorModeControl, HAPPIER_FIELD_BOX_METRICS, HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { CODE_EDITOR_BASE_FONT_SIZE, CODE_EDITOR_BASE_LINE_HEIGHT } from '@/components/ui/code/editor/codeEditorFontMetrics';
 import { MARKDOWN_PROSE_BODY_METRICS } from './markdownEditorProseStyle';
 import { resolveMarkdownRichProseLayout } from './markdownEditorTheme';
@@ -106,6 +106,7 @@ beforeEach(() => {
         markdownEditMode: 'rich',
         richEligible: true,
         richDisabledReason: undefined,
+        richEligibilityPending: false,
         resetKey: 'base:rich:0',
         showToggle: true,
     });
@@ -139,6 +140,29 @@ describe('MarkdownCodeEditorField', () => {
             <MarkdownCodeEditorField value="# Doc" onChange={vi.fn()} resetKey="base" language="markdown" />,
         );
         expect(tree.findAllByType('MarkdownEditorToolbar' as any).length).toBe(0);
+    });
+
+    it.each([
+        ['a read-only document', { readOnly: true }, {}],
+        ['a source-only page', { sourceOnly: true }, {}],
+        ['a file that is not Markdown', {}, { showToggle: false }],
+        ['a document still being checked', {}, { richEligibilityPending: true }],
+    ] as const)('says why a table opens as text, but not in %s', async (_name, props, hook) => {
+        setHook({ markdownEditMode: 'raw', richEligible: false, richDisabledReason: 'pipe-tables', resetKey: 'base:raw:0' });
+        const field = (extra: object) => <MarkdownCodeEditorField value="| a |" onChange={vi.fn()} resetKey="base" language="markdown" testID="field" {...extra} />;
+        expect((await renderScreen(field({}))).findHostByTestId('field:raw-reason')).not.toBeNull();
+        setHook(hook);
+        expect((await renderScreen(field(props))).findHostByTestId('field:raw-reason')).toBeNull();
+    });
+
+    it('leads the text with the reason when the switch sits in a form footer and no header is drawn', async () => {
+        setHook({ markdownEditMode: 'raw', richEligible: false, richDisabledReason: 'pipe-tables', resetKey: 'base:raw:0' });
+        const screen = await renderScreen(
+            <MarkdownCodeEditorField value="| a |" onChange={vi.fn()} resetKey="base" language="markdown" testID="field"
+                formatting="selection" modeControl={createHappierMarkdownEditorModeControl()} />,
+        );
+        expect(screen.findHostByTestId('field:header')).toBeNull();
+        expect(screen.findHostByTestId('field:raw-reason')).not.toBeNull();
     });
 
     it('does not render an inline toolbar when readOnly', async () => {
@@ -186,7 +210,7 @@ describe('MarkdownCodeEditorField', () => {
         );
         expect(rich.findHostByTestId('markdown-editor-accessory-suggest')).toBeNull();
     });
-    it.each(['canvas', 'framed'] as const)('puts the %s empty-document hint on the rich first line, in its prose type', async (presentation) => {
+    it.each(['canvas', 'framed', 'field'] as const)('puts the %s empty-document hint on the rich first line, in its prose type', async (presentation) => {
         const screen = await renderScreen(
             <MarkdownCodeEditorField value="" onChange={vi.fn()} resetKey="base" language="markdown"
                 placeholder="Write here" presentation={presentation} testID="field" />,
@@ -195,6 +219,15 @@ describe('MarkdownCodeEditorField', () => {
         const { firstLine } = resolveMarkdownRichProseLayout(presentation);
         expect({ top: style.top, left: style.left, fontSize: style.fontSize, lineHeight: style.lineHeight })
             .toEqual({ ...firstLine, ...MARKDOWN_PROSE_BODY_METRICS });
+    });
+
+    it('starts a form field\u2019s text where the other fields\u2019 text starts', async () => {
+        const screen = await renderScreen(
+            <MarkdownCodeEditorField value="" onChange={vi.fn()} resetKey="base" language="markdown"
+                placeholder="Write here" presentation="field" testID="field" />,
+        );
+        expect(StyleSheet.flatten(screen.findHostByTestId('field:placeholder')!.props.style).left)
+            .toBe(HAPPIER_FIELD_BOX_METRICS.borderWidthPx + HAPPIER_FIELD_BOX_METRICS.paddingLeftPx);
     });
 
     it('puts the raw empty-document hint on the source first line, in the source type', async () => {

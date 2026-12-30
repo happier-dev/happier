@@ -33,6 +33,7 @@ describe('resolveWizardCapabilities', () => {
     const previousDeny = process.env.EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY;
 
     afterEach(() => {
+        vi.unstubAllGlobals();
         nativeSshAvailabilityMock.available = false;
         if (previousDeny === undefined) delete process.env.EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY;
         else process.env.EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY = previousDeny;
@@ -59,6 +60,8 @@ describe('resolveWizardCapabilities', () => {
 
     it('allows remote SSH relay choice by default on desktop shell', async () => {
         delete process.env.EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY;
+        vi.stubGlobal('isTauri', true);
+        vi.stubGlobal('__TAURI_INTERNALS__', {});
         const mod = await importFresh();
 
         const caps = mod.resolveWizardCapabilities({ platform: 'desktop', isDesktopShell: true });

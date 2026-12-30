@@ -2,7 +2,7 @@ import type { SessionListFilterV1} from '@happier-dev/protocol/sessions/listFilt
 import type { SessionSpaceMembershipV1 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { ALL_SESSION_LIST_STARTERS_V1, matchSessionListFilterV1, readSessionListStartedByV1, sessionWorkFilterFields, SessionListStatusV1Schema, type SessionListFilterFactsV1, type SessionListFilterMatchV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import { ALL_SESSION_LIST_STARTERS_V1, matchSessionListFilterV1, readSessionListAudiencesV1, readSessionListStartedByV1, sessionWorkFilterFields, SessionListStatusV1Schema, type SessionListFilterFactsV1, type SessionListFilterMatchV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { compileEntityListFilterV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
 import type { QualifiedSessionSectionV1 } from '@happier-dev/protocol/sessions/organization/folders';
 import { projectSessionListFilterAfterHomeQueryV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterQueryV1';
@@ -46,7 +46,6 @@ export type SessionListRowFilterFactsOptions = Readonly<{
     /** The row is read as part of the Session that started it, as a step is of its Run: its own starter is not asked. */
     followsLead?: boolean;
     underSessionMatches?: boolean;
-    audiences?: SessionListFilterFactsV1['audiences'];
     tagIds?: readonly string[];
     attentionRequired?: boolean;
     section?: QualifiedSessionSectionV1 | null;
@@ -116,10 +115,10 @@ export function buildSessionListRowFilterFacts(
             kind: 'session', facts: readSessionWorkStatusFacts(row, options.nowMs, source),
         })) : {}),
         source: options.storageKind ?? (options.includeSource !== false && row
-            ? getSessionStorageKind({ metadata: ownerMetadata }) : undefined),
+            ? getSessionStorageKind({ metadata: ownerMetadata, currentStorageState: row.currentStorageState }) : undefined),
         attentionRequired: options.attentionRequired ?? row?.viewer?.attention.needsAttention,
         scopeMatches, underSessionMatches: options.underSessionMatches,
-        audiences: options.audiences, tagIds: options.tagIds,
+        audiences: readSessionListAudiencesV1(row?.access?.audienceContext), tagIds: options.tagIds,
         workspaceRefs: projectCensus.workspaceRefs, workspaceContext: { ...(options.workspaceContext ?? workspaceRefResolutionContextV1()),
             sessionProjectKeyResolver: projectCensus.sessionProjectKeyResolver },
     };

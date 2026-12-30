@@ -165,10 +165,27 @@ describe('Agent isolation review in the operation detail', () => {
 
   it('turning separate users off says agents return to Happier’s user and names no Docker loss', async () => {
     const off = heldReview();
-    const screen = await renderHeldReview({ ...off, observation: { ...off.observation!, enabled: false } as typeof off.observation });
+    const current = preview('retirement', []);
+    const screen = await renderHeldReview({ ...off, observation: {
+      kind: 'review_required', code: 'agent_isolation_effect_changed', machineId: 'machine-1', enabled: false,
+      current: { ...current, plan: { ...current.plan, retirement: [
+          { stepId: 'managed', kind: 'file', target: '/etc/sudoers.d/happier-managed', observation: 'present', action: 'remove' },
+          { stepId: 'edited', kind: 'file', target: '/etc/sudoers.d/happier-edited', observation: 'unknown', action: 'retain',
+            reasonCode: 'native_check_unavailable', remedy: 'Ask an administrator to inspect the edited rule.' },
+          { stepId: 'absent', kind: 'file', target: '/etc/sudoers.d/happier-absent', observation: 'absent', action: 'none' },
+        ] } },
+    } });
     const text = screen.getTextContent();
     expect(text).toContain('inbox.actionOperations.isolationReview.afterOff');
     expect(screen.findByTestId('action-operation-isolation-docker')).toBeNull();
+    expect(screen.findByTestId('action-operation-isolation-retirement-managed')).not.toBeNull();
+    expect(text).toContain('/etc/sudoers.d/happier-managed');
+    expect(text).toContain('common.remove');
+    expect(screen.findByTestId('action-operation-isolation-retirement-edited')).not.toBeNull();
+    expect(text).toContain('/etc/sudoers.d/happier-edited');
+    expect(text).toContain('Ask an administrator to inspect the edited rule.');
+    expect(text).not.toContain('/etc/sudoers.d/happier-absent');
+    expect(screen.findByTestId('action-operation-isolation-approve')).not.toBeNull();
   });
 
   it('lists a held review among the Inbox items that need the person, and puts it nowhere once it is decided', () => {
@@ -222,6 +239,38 @@ describe('Agent isolation review in the operation detail', () => {
     expect(
       screen.findByTestId('action-operation-isolation-approve'),
     ).toBeNull();
+  });
+
+  it.each(['accepted', 'unchanged'] as const)('shows a daemon refresh after %s and on reopening', async (kind) => {
+    const detail = 'Start the daemon from a fresh login session after the group membership change.';
+    const result = {
+      kind, metadataVersion: 8,
+      ...(kind === 'accepted' ? { operationId: 'operation-1' } : {}),
+      status: { kind: 'unavailable', code: 'provisioning_unavailable', prerequisite: {
+        reason: 'native_effect_pending', requiredFact: 'daemon_group_refresh', detail,
+        remedy: 'machines.agentIsolation.preview',
+      } },
+    };
+    const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+      machineAgentIsolationAction: async () => result,
+    }));
+    frontDoor.execute.mockImplementation((id, input, context) => executor.execute(id, input,
+      { ...context, runtimeAccountId: 'account-1' }));
+    const screen = await renderHeldReview();
+    await screen.pressByTestIdAsync('action-operation-isolation-approve');
+    expect(screen.getTextContent()).toContain(detail);
+    expect(screen.getTextContent()).not.toContain('inbox.actionOperations.isolationRecovery.applyingTitle');
+    await screen.unmount();
+
+    const held = heldReview();
+    const reopened = await renderHeldReview({
+      ...held, revision: held.revision + 1, observation: undefined,
+      state: 'succeeded', settledAt: 1_200, result,
+    });
+    try {
+      expect(reopened.findByTestId('action-operation-warning')).not.toBeNull();
+      expect(reopened.getTextContent()).toContain(detail);
+    } finally { await reopened.unmount(); }
   });
 
   it('keeps the typed Tailscale refusal visible when the Inbox review settles', async () => {

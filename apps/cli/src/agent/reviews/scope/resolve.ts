@@ -1,5 +1,6 @@
 import { ReviewScmScopeV1Schema, readReviewSelectedPathsV1, resolveCapturedReviewScmScopeV1, unsupportedReviewScmScopeV1 } from '@happier-dev/protocol/reviews/scope';
 import { sep } from 'node:path';
+import { isRpcError } from '@happier-dev/protocol/rpc/errors';
 import { hasConflictingReviewScope, ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { ScmComparisonSchema, ScmRevisionRangeV1Schema } from '@happier-dev/protocol/scm/comparison';
 import { resolveScmPullRequestReviewScope } from '@happier-dev/protocol/reviews/scmPullRequestScope';
@@ -140,7 +141,7 @@ async function resolveReviewCheckout(
       if (snapshot.repo.rootPath !== scope.repositoryRoot) return mismatch;
       if (workingTree) {
         const current = await readCurrentWholeWorkingTreeComparison({ cwd: context.cwd, area: source.area, registry });
-        if (!current || current.id !== comparison?.id) return mismatch;
+        if (!current || (source.baseOid ? current.treeOid !== headOid : current.id !== comparison?.id)) return mismatch;
         const { hasStagedChanges } = current;
         return { ...scope, checkout: { status: 'working_tree',
           ...(hasStagedChanges === undefined ? {} : { hasStagedChanges }) } };
@@ -233,11 +234,16 @@ export async function resolveReviewScmScope(input: ResolveReviewScmScopeInput): 
     }
 
     if (capturesCommittedBranch) {
-      const source = await resolveReviewComparisonSourceV1({ ...reviewInput, source: reviewInput.record.source }, async () => status.snapshot);
-      const captured = await captureScmComparison({ cwd: resolvedCwd.cwd, source: source!, registry });
-      return resolveReviewCheckout(resolveCapturedReviewScmScopeV1(captured.comparison, reviewInput.record), {
-        cwd: resolvedCwd.cwd, registry, snapshot: status.snapshot,
-      });
+      try {
+        const source = await resolveReviewComparisonSourceV1({ ...reviewInput, source: reviewInput.record.source }, async () => status.snapshot);
+        const captured = await captureScmComparison({ cwd: resolvedCwd.cwd, source: source!, registry });
+        return resolveReviewCheckout(resolveCapturedReviewScmScopeV1(captured.comparison, reviewInput.record), {
+          cwd: resolvedCwd.cwd, registry, snapshot: status.snapshot,
+        });
+      } catch (error) {
+        if (!isRpcError(error) || error.rpcErrorCode !== 'scm_status_unavailable') throw error;
+        return unsupportedReviewScmScopeV1({ code: error.rpcErrorCode, message: error.message });
+      }
     }
     const changedPaths = status.snapshot.entries.map((entry) => toReviewScopePath({
       entry,

@@ -66,17 +66,17 @@ export async function settleManagedWebhookSaves(params: Readonly<{
         return request ? [request] : [];
     });
     const publicBaseUrl = params.publicBaseUrl ?? (sep3415.length > 0 ? await readWebhookAddress(params.request) : null);
-    const managedGithubRepositoryHooks = await Promise.all(github.map(async ({ trigger, repositoryId }) => {
-        const result = await registerManagedPluginWebhookForEndpoint({
+    const githubSaves = await Promise.all(github.map(async ({ trigger, repositoryId }) => {
+        const { observation, ...result } = await registerManagedPluginWebhookForEndpoint({
             accountId, automationId: automation.id, triggerId: trigger.id, triggerRevision: trigger.revision,
             repositoryId, publicBaseUrl, forward,
         });
-        return { triggerId: trigger.id, result };
+        return { triggerId: trigger.id, result, observation };
     }));
     const subscriptions = await Promise.all(sep3415.map(request => registerManagedSep3415Webhook({ accountId, request, publicBaseUrl, forward })));
-    const changed = new Map(subscriptions.flatMap(result => {
+    const changed = new Map([...githubSaves, ...subscriptions].flatMap(result => {
         const triggerId: string = result.triggerId;
-        return 'observation' in result ? [[triggerId, result.observation] as const] : [];
+        return 'observation' in result && result.observation ? [[triggerId, result.observation] as const] : [];
     }));
     return {
         automation: changed.size === 0 ? automation : {
@@ -87,7 +87,7 @@ export async function settleManagedWebhookSaves(params: Readonly<{
             }),
         },
         webhookSaves: {
-            ...(managedGithubRepositoryHooks.length > 0 ? { managedGithubRepositoryHooks } : {}),
+            ...(githubSaves.length > 0 ? { managedGithubRepositoryHooks: githubSaves.map(({ triggerId, result }) => ({ triggerId, result })) } : {}),
             ...(subscriptions.length > 0 ? { managedSep3415Webhooks: subscriptions.map(({ triggerId, result }) => ({ triggerId, result })) } : {}),
         },
     };

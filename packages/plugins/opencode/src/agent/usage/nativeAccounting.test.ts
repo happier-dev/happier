@@ -284,3 +284,59 @@ it('reads exact paid messages in a consented directory and walks all pages after
   expect(reads).toContain('/api/session?cursor=directory-page-2');
   expect(reads).toContain(`/api/session/${sessionId}/message?cursor=message-page-2`);
 });
+
+it('clears partial coverage only after a full read sees all repaired messages', async () => {
+  const sessions = [{ id: 'ses-first' }, { id: 'ses-second' }];
+  const repaired = new Set<string>();
+  const reads: string[] = [];
+  const managedEndpointRead: AgentExternalSessionsManagedEndpointRead = async ({ pathAndQuery }) => {
+    const path = new URL(pathAndQuery, 'http://fixture').pathname;
+    const session = sessions.find(({ id }) => path === `/api/session/${id}` || path.startsWith(`/api/session/${id}/`));
+    const message = session && { id: `msg-${session.id}`, type: 'assistant', status: 'completed',
+      time: { created: 100, completed: 200 }, ...(repaired.has(session.id) ? { tokens: { input: 10, output: 5 } } : {}) };
+    const value = path === '/api/info' ? { version: '2.0.15', pid: 1, urls: [], paths: {} }
+      : path === '/api/session' ? { data: sessions }
+      : session && path === `/api/session/${session.id}` ? { data: session }
+      : session && path === `/api/session/${session.id}/message` ? { data: [message] }
+      : session && path === `/api/session/${session.id}/message/${message?.id}` ? { data: message } : undefined;
+    if (path !== '/api/info') reads.push(pathAndQuery);
+    const response = value ? Response.json(value) : new Response('Not Found', { status: 404 });
+    return { ok: response.ok, status: response.status, statusText: response.statusText, headers: {}, body: response.body };
+  };
+  const contribution = createOpenCodeExternalSessionsContribution({ env: {} });
+  const request = accountingRequest(managedEndpointRead);
+  const partial = { complete: false, reason: 'native_accounting_unavailable' };
+  const fullReadPaths = ['/api/session', '/api/session/ses-first/message', '/api/session/ses-second/message'];
+  const readFull = async (cursor?: string) => {
+    reads.length = 0;
+    const result = await contribution.readAccounting!({ ...request, cursor });
+    expect([...reads].sort()).toEqual(fullReadPaths);
+    return result;
+  };
+  const repairAddressed = async (cursor: string, nativeSessionId: string) => {
+    const inferenceId = `msg-${nativeSessionId}`;
+    repaired.add(nativeSessionId);
+    reads.length = 0;
+    const result = await contribution.readAccounting!({ ...request, cursor, changedNativeSessionIds: [nativeSessionId],
+      changedNativeInferences: [{ nativeSessionId, inferenceId }] });
+    expect(reads).toEqual([`/api/session/${nativeSessionId}`, `/api/session/${nativeSessionId}/message/${inferenceId}`]);
+    if (!result.ok || result.value.outcome !== 'advanced') throw new Error('Addressed repair did not advance');
+    expect(result.value.coverage).toEqual(partial);
+    expect(result.value.observations.map(row => row.inferenceId)).toEqual([inferenceId]);
+    return result.value.nextCursor;
+  };
+
+  const initial = await readFull();
+  if (!initial.ok || initial.value.outcome !== 'advanced') throw new Error('Initial read did not advance');
+  expect(initial.value.coverage).toEqual(partial);
+  expect(initial.value.observations).toEqual([]);
+
+  const firstRepair = await repairAddressed(initial.value.nextCursor, 'ses-first');
+  expect(await readFull(firstRepair)).toEqual({ ok: true, value: { outcome: 'unchanged' } });
+
+  const secondRepair = await repairAddressed(firstRepair, 'ses-second');
+  const recovered = await readFull(secondRepair);
+  expect(recovered).toMatchObject({ ok: true, value: { outcome: 'advanced', coverage: { complete: true }, observations: [] } });
+  if (!recovered.ok || recovered.value.outcome !== 'advanced') throw new Error('Coverage recovery did not advance');
+  expect(await readFull(recovered.value.nextCursor)).toEqual({ ok: true, value: { outcome: 'unchanged' } });
+});

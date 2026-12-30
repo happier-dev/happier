@@ -20,7 +20,8 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+const routeParams = vi.hoisted(() => ({ setting: undefined as string | undefined }));
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ params: () => routeParams }).module);
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -33,12 +34,18 @@ const { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountS
 const { useSettingActionWriter } = await import('@/components/settings/catalog/useSettingActionWriter');
 const { SessionHandoffSettingsView } = await import('./SessionHandoffSettingsView');
 const { ToolRenderingSettingsView } = await import('./ToolRenderingSettingsView');
+const { CollectionSpacesSettingsView } = await import('./CollectionSpacesSettingsView');
+const { collectionSpaceSettingRefs } = await import('./collectionSpaceSettings');
+const { SESSION_PROVIDER_LIMITS_SETTINGS } = await import('./sessionProviderLimitsSettings');
+const { SESSION_RESUME_SETTINGS } = await import('./sessionResumeSettings');
+const { useResolvedSettingsPageCatalog } = await import('@/components/settings/catalog/runtime/useResolvedSettingsPageCatalog');
 const { SessionProviderLimitsSettingsView } = await import('./SessionProviderLimitsSettingsView');
 const { ProviderUsageGaugeSettingsGroup } = await import('@/components/settings/connectedServices/ProviderUsageGaugeSettingsGroup');
 
 const originalState = storage.getState();
 let previousAuth: ReturnType<typeof getCurrentAuth>;
 beforeEach(() => {
+    routeParams.setting = undefined;
     previousAuth = getCurrentAuth();
     vi.mocked(Modal.confirm).mockReset();
     vi.mocked(Modal.alert).mockClear();
@@ -49,7 +56,8 @@ function accountCredentials(id: string) {
     return { accountId: id, serverUrl: `https://${id}.example.test`, token: createAccountTokenForTests(id, { currentAccount: true }) };
 }
 
-async function renderAccountSettings(element: React.ReactElement, account: Awaited<ReturnType<typeof createSecretSettingsTestHarness>>) {
+async function renderAccountSettings(element: React.ReactElement, account: Awaited<ReturnType<typeof createSecretSettingsTestHarness>>,
+    options?: Parameters<typeof renderSettingsView>[1]) {
     let isCurrent: (() => boolean) | undefined;
     function Ready() {
         isCurrent = useSettingActionWriter().isCurrent;
@@ -65,7 +73,7 @@ async function renderAccountSettings(element: React.ReactElement, account: Await
             </ServerCredentialAccountScopeBindingProvider>
         </InjectedAuthProvider>;
     }
-    const screen = await renderSettingsView(element, { wrapper: AccountSettingsBoundary });
+    const screen = await renderSettingsView(element, { ...options, wrapper: AccountSettingsBoundary });
     await vi.waitFor(() => expect(isCurrent?.()).toBe(true));
     return screen;
 }
@@ -145,6 +153,65 @@ const scenarios: readonly Scenario[] = [
         neighbor: (screen: SettingsViewHarness) => { control(screen, 'settings-session-providerUsageGauge-labels', 'onPress').props.onPress(); },
     })),
 ];
+
+describe('Session Settings search destinations', () => {
+    it('reveals the governing switch when the Sessions list Spaces switch is hidden', async () => {
+        const refs = collectionSpaceSettingRefs('sessionWork');
+        routeParams.setting = refs.enabled.anchor;
+        const account = await createSecretSettingsTestHarness({
+            ...accountCredentials('search-hidden-spaces'), settings: settingsParse({ collectionSpacesEnabled: false }),
+        });
+        try {
+            const screen = await renderAccountSettings(<CollectionSpacesSettingsView entityKind="sessionWork" />, account, {
+                createNodeMock: () => Object.assign(new EventTarget(), {
+                    getBoundingClientRect: () => ({ x: 0, y: 0, width: 400, height: 56 }),
+                }),
+            });
+            expect(screen.findRow('collection-spaces-settings.master')).toBeTruthy();
+            expect(screen.findRow('collection-spaces-settings.list')).toBeNull();
+            await vi.waitFor(() => expect(screen.findByTestId(`setting-reveal.${refs.enabled.sectionId}`)).toBeTruthy());
+        } finally { standardCleanup(); await account.dispose(); }
+    });
+
+    it.each([
+        { setting: 'customResumePrompt', section: 'usageLimitRecovery', visible: 'settings-session-usage-limit-recovery-resume-prompt' },
+        { setting: 'poolPaceTarget', section: 'capacityAlerts', visible: 'settings-usage-pace-target' },
+    ] as const)('reveals the Provider limits section for a hidden $setting', async ({ setting, section, visible }) => {
+        routeParams.setting = SESSION_PROVIDER_LIMITS_SETTINGS.settings[setting].anchor;
+        const account = await createSecretSettingsTestHarness({
+            ...accountCredentials(`search-provider-${setting.toLowerCase()}`),
+            settings: settingsParse({ usageLimitRecoverySettingsV1: { ...recoveryDefaults, resumePromptMode: 'standard' } }),
+            features: createRootLayoutFeaturesResponse({ features: {
+                sessions: { usageLimitRecovery: { enabled: true } }, connectedServices: { quotas: { enabled: true } },
+            } }),
+        });
+        try {
+            const screen = await renderAccountSettings(<SessionProviderLimitsSettingsView />, account);
+            await vi.waitFor(() => expect(screen.findByTestId(visible)).toBeTruthy());
+            const sectionId = SESSION_PROVIDER_LIMITS_SETTINGS.sectionRefs[section].id;
+            await vi.waitFor(() => expect(screen.findByTestId(`setting-reveal.${sectionId}`)).toBeTruthy());
+        } finally { standardCleanup(); await account.dispose(); }
+    });
+
+    it.each([false, true])('lists the side question settings only when execution runs are enabled (%s)', async (enabled) => {
+        const account = await createSecretSettingsTestHarness({
+            ...accountCredentials(`search-side-question-${enabled}`),
+            settings: settingsParse({ featureToggles: { 'execution.runs': enabled } }),
+        });
+        let catalog: ReturnType<typeof useResolvedSettingsPageCatalog> | undefined;
+        function SearchProbe() {
+            catalog = useResolvedSettingsPageCatalog();
+            return null;
+        }
+        try {
+            const rendered = await renderAccountSettings(<SearchProbe />, account);
+            await vi.waitFor(() => expect(catalog?.presentationStatus).toBe('ready'));
+            const { anchor, titleKey } = SESSION_RESUME_SETTINGS.settings.sideQuestionRunner;
+            expect(catalog?.search(titleKey).some(result => result.setting?.anchor === anchor)).toBe(enabled);
+            rendered.unmount();
+        } finally { standardCleanup(); await account.dispose(); }
+    });
+});
 
 describe('compound Session preference Action ingress', () => {
     it('keeps both tool choices when another row is changed before the first Action settles', async () => {

@@ -104,6 +104,26 @@ describe('B1: launchUsable gating for deferred runtimes and SessionsList markdow
         }
     });
 
+    it('lets the layout error boundary recover a required shell load failure', async () => {
+        const { createDeferredMount } = await import('@/boot/createDeferredMount');
+        const RequiredShell = createDeferredMount(async () => {
+            throw new Error('shell chunk unavailable');
+        }, { waitForLaunchUsable: false, required: true });
+        class Boundary extends React.Component<React.PropsWithChildren, { failed: boolean }> {
+            state = { failed: false };
+            static getDerivedStateFromError() { return { failed: true }; }
+            render() {
+                return this.state.failed
+                    ? React.createElement('Recovery', { testID: 'shell-load-recovery' })
+                    : this.props.children;
+            }
+        }
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const screen = await renderScreen(<Boundary><RequiredShell /></Boundary>);
+        await flushHookEffects();
+        expect(screen.findAllByTestId('shell-load-recovery')).toHaveLength(1);
+    });
+
     it('deduplicates deferred mount helpers into canonical createDeferredMount with zero module-level promise caches', () => {
         const targets = [
             path.join(UI_SRC, 'app/_layout.tsx'),

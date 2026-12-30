@@ -140,7 +140,7 @@ export type VoicePromptPreparation = Readonly<{
   preparedInstructionsFor?: Readonly<{ serverId: string; sessionId: string }>;
 }>;
 
-export type VoiceAgentTurn = { role: 'user' | 'assistant' | 'context'; text: string };
+export type VoiceAgentTurn = { role: 'user' | 'assistant' | 'context' | 'tool'; text: string };
 
 /** Host-private projection of the exact runtime's already selected model fact. */
 export type VoiceHistoryContextWindowReader = (input: Readonly<{

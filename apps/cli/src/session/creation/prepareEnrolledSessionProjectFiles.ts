@@ -7,7 +7,7 @@ import { buildSessionProjectFilesSourceOpenInputV1, needsEnrolledSessionProjectF
   SESSION_PROJECT_FILES_OPEN_CHILDREN_V1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
 import { readSessionPlacementProjectFilesV1, type SessionManagedTargetPlacementV1, type SessionPlacementSelectionV1, type SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
-import { computeWorkspaceSyncPolicyDigest, createDefaultWorkspaceContentPolicyV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { createDefaultWorkspaceContentPolicyV1, createWorkspaceContentPolicyForTransfer } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { buildWorkspaceSyncMaterializationOpenInputV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { isManagedWorkspaceRefV2, type ManagedWorkspaceRefV2, type WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { SessionProjectFilesOriginV1, SessionManagedGitCheckoutV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -79,11 +79,17 @@ export async function resolveSessionProjectFiles(input: Readonly<{
 
 type CopiedProjectFiles = Extract<SessionProjectFilesV1, { kind: 'copy_once' | 'sync' }>;
 
-/** A folder without a repository has no ignore rules to select by: all of it is the chosen folder. */
-function selectWholeFolder<T extends CopiedProjectFiles>(projectFiles: T): T {
-  const { policyDigest: _digest, ...chosen } = projectFiles.contentPolicy ?? createDefaultWorkspaceContentPolicyV1();
-  const policy = { ...chosen, selection: 'all_files' as const };
-  return { ...projectFiles, contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } };
+function prepareCopiedProjectFiles<T extends CopiedProjectFiles>(projectFiles: T, wholeFolder?: true): T {
+  if (!wholeFolder && !projectFiles.contentPolicy) return projectFiles;
+  const policy = projectFiles.contentPolicy ?? createDefaultWorkspaceContentPolicyV1();
+  return { ...projectFiles, contentPolicy: createWorkspaceContentPolicyForTransfer({
+    ...policy, selection: wholeFolder ? 'all_files' : policy.selection,
+  }) };
+}
+
+/** A folder without a repository has no Git ignore rules to select by. */
+export function selectWholeFolder<T extends CopiedProjectFiles>(projectFiles: T): T {
+  return prepareCopiedProjectFiles(projectFiles, true);
 }
 
 /** Opens the folder a sandbox on this computer copies from and names what of it is copied. */
@@ -96,10 +102,11 @@ export async function openSandboxCopySource(input: Readonly<{
   const { projectFiles } = input;
   const opened = await prepareSessionProjectFilesSource(input);
   if (!opened.ok) throw createActionExecuteFailureError(opened);
+  const effective = projectFiles?.kind === 'copy_once' || projectFiles?.kind === 'sync'
+    ? prepareCopiedProjectFiles(projectFiles, opened.noRepository) : projectFiles;
   return {
     ...(isManagedWorkspaceRefV2(opened.sourceWorkspace) ? {} : { projectFilesSourceWorkspace: opened.sourceWorkspace }),
-    ...(projectFiles ? { projectFiles: opened.noRepository && (projectFiles.kind === 'copy_once' || projectFiles.kind === 'sync')
-      ? selectWholeFolder(projectFiles) : projectFiles } : {}),
+    ...(effective ? { projectFiles: effective } : {}),
   };
 }
 
@@ -114,8 +121,7 @@ export async function prepareSessionProjectFilesTarget(input: Readonly<{
   invokeReviewedChild?: HostReviewedChildPortV1['invoke'];
   signal?: AbortSignal;
 }>): ReturnType<typeof invokeReviewedProjectOpen> {
-  const chosen = input.projectFiles ?? { kind: 'copy_once' as const };
-  const choice = input.sourceNoRepository ? selectWholeFolder(chosen) : chosen;
+  const choice = prepareCopiedProjectFiles(input.projectFiles ?? { kind: 'copy_once' }, input.sourceNoRepository);
   const contentPolicy = choice.contentPolicy ?? createDefaultWorkspaceContentPolicyV1();
   return invokeReviewedProjectOpen({ request: buildWorkspaceSyncMaterializationOpenInputV1({
     serverId: input.executionTarget.serverId, source: input.sourceWorkspace,

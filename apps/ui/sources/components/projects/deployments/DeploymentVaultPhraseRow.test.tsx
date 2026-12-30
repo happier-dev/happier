@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
 import 'fake-indexeddb/auto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -8,9 +11,10 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { encodeBase64 } from '@/encryption/base64';
 import { DeploymentBackupConfigurationV1Schema } from '@happier-dev/deployments/contracts/v1';
-import type { DeploymentVaultRecoveryResultV1 } from '@happier-dev/protocol/deployments/deploymentVaultRecoveryV1';
+import { DeploymentVaultRecoveryResultV1Schema, type DeploymentVaultRecoveryRequestV1, type DeploymentVaultRecoveryResultV1 } from '@happier-dev/protocol/deployments/deploymentVaultRecoveryV1';
 import { BACKUP_VAULT_DESTINATION_REF_V1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/socketRpc';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -30,24 +34,26 @@ const { SecretKeyBackupModal } = await import('@/components/account/SecretKeyBac
 const { DeploymentVaultPhraseRow } = await import('./DeploymentVaultPhraseRow');
 afterEach(() => { standardCleanup(); modal.show.mockClear(); modal.alert.mockClear(); transport.call.mockReset(); vi.restoreAllMocks(); });
 
+const accountId = '91af2c4a-0fda-4a80-b770-1d42289634c0';
+const accountSecret = new Uint8Array(32).fill(7);
 const PHRASE = `happier-vault-v1:${'Ab3_'.repeat(10)}xyz`;
 const configuration = (destinationRef: { pluginId: string; localId: string }) => DeploymentBackupConfigurationV1Schema.parse({
   configRevision: 1, destinationRef, occurrenceId: 'vault', config: {}, credentialBindings: [],
   sources: [{ kind: 'dump', sourceId: 'database', service: 'postgres', consistency: 'logical' }],
   ownership: { environmentId: 'environment', prefix: '' }, retention: { kind: 'keepEverything' } });
 
-async function openRow(mode: 'plain' | 'e2ee', answer: (intent: string) => DeploymentVaultRecoveryResultV1, ref = BACKUP_VAULT_DESTINATION_REF_V1) {
+async function openRow(mode: 'plain' | 'e2ee', answer: (intent: string, payload: DeploymentVaultRecoveryRequestV1) => DeploymentVaultRecoveryResultV1 | Promise<DeploymentVaultRecoveryResultV1>, ref = BACKUP_VAULT_DESTINATION_REF_V1) {
   await homes.reset();
-  const serverId = await homes.addHome({ name: 'Vault', serverUrl: 'https://vault-phrase.test', accountId: 'alice', currentAccount: true,
+  const serverId = await homes.addHome({ name: 'Vault', serverUrl: 'https://vault-phrase.test', accountId, currentAccount: true,
     ...(mode === 'e2ee' ? { accountEncryptionMode: mode,
-      credentials: { token: createAccountTokenForTests('alice'), secret: encodeBase64(new Uint8Array(32).fill(7)) } } : {}) });
+      credentials: { token: createAccountTokenForTests(accountId), secret: encodeBase64(accountSecret) } } : {}) });
   const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
   const account = await captureLazyActionAccountContext(serverId);
   const calls: Array<{ intent: string; encrypted: boolean }> = [];
-  transport.call.mockImplementation(async (request: { method: string; machineId: string; payload: { intent: string }; onContentMode?: unknown }) => {
-    expect(request).toMatchObject({ method: RPC_METHODS.DAEMON_DEPLOYMENT_VAULT_RECOVERY, machineId: 'backup-machine', accountId: 'alice' });
+  transport.call.mockImplementation(async (request: { method: string; machineId: string; payload: DeploymentVaultRecoveryRequestV1; onContentMode?: unknown }) => {
+    expect(request).toMatchObject({ method: RPC_METHODS.DAEMON_DEPLOYMENT_VAULT_RECOVERY, machineId: 'backup-machine', accountId });
     calls.push({ intent: request.payload.intent, encrypted: request.onContentMode !== undefined });
-    return answer(request.payload.intent);
+    return answer(request.payload.intent, request.payload);
   });
   const screen = await renderScreen(<DeploymentVaultPhraseRow configuration={configuration(ref)} machineId="backup-machine"
     machineName="Studio" lifetime={account.accountLifetime} presented testID="backups" />);
@@ -58,13 +64,39 @@ async function openRow(mode: 'plain' | 'e2ee', answer: (intent: string) => Deplo
 it('shows the phrase in its dialog only, and goes away once the person says they saved it', async () => {
   const written: unknown[] = [];
   for (const level of ['log', 'info', 'warn', 'error', 'debug'] as const) vi.spyOn(console, level).mockImplementation((...args) => { written.push(args); });
-  let saved = false;
-  const { screen, calls, row, close } = await openRow('e2ee', intent => {
-    if (intent === 'show') return { kind: 'phrase', phrase: PHRASE };
-    if (intent === 'saved') saved = true;
-    return { kind: 'status', phrase: saved ? 'saved' : 'notSaved', showable: true };
-  });
+  // Load the daemon sources at the transport boundary so the App's typecheck does not resolve CLI aliases.
+  const daemonHandlerModule = '../../../../../cli/src/api/machine/rpcHandlers.vaultRecovery.ts';
+  const daemonCustodyModule = '../../../../../cli/src/deployments/backups/vaultRepositoryPassword.ts';
+  const { registerMachineVaultRecoveryRpcHandler } = await import(/* @vite-ignore */ daemonHandlerModule);
+  const { createVaultRepositoryPasswordCustody } = await import(/* @vite-ignore */ daemonCustodyModule);
+  type RpcHandler = (payload: DeploymentVaultRecoveryRequestV1, context: {
+    signal: AbortSignal;
+    contentMode: 'e2ee';
+    machineAdmission: SocketRpcMachineAdmissionContextV1;
+  }) => Promise<unknown>;
+  const homeDir = await mkdtemp(join(tmpdir(), 'happier-vault-phrase-app-'));
+  let closeRow: (() => Promise<void>) | undefined;
   try {
+    const custody = createVaultRepositoryPasswordCustody({ homeDir, keyFile: join(homeDir, 'device-local-key.json') });
+    await custody.readOrCreate(accountId);
+    const phrase = `happier-vault-v1:${await custody.read(accountId)}`;
+    const machineId = 'backup-machine';
+    let handler: RpcHandler | undefined;
+    registerMachineVaultRecoveryRpcHandler({
+      rpcHandlerManager: { registerHandler: (_method: string, registered: RpcHandler) => { handler = registered; } },
+      machineId, installedCredentials: { token: createAccountTokenForTests(accountId), encryption: { type: 'legacy', secret: accountSecret } },
+      getCustody: () => custody, verifyRepository: async () => 'verified',
+    });
+    const proofIntents: string[] = [];
+    const { screen, calls, row, close } = await openRow('e2ee', async (intent, payload) => {
+      if ('accountKeyProof' in payload) proofIntents.push(intent);
+      return DeploymentVaultRecoveryResultV1Schema.parse(await handler!(payload, {
+        signal: new AbortController().signal, contentMode: 'e2ee',
+        machineAdmission: { machineId, actorAccountId: accountId, custodianAccountId: accountId,
+          installationId: 'installation', role: 'manage', encryptionMode: 'e2ee' },
+      }));
+    });
+    closeRow = close;
     await vi.waitFor(() => expect(row('vaultPhrase')?.props.subtitle).toBe(t('projects.deployments.settingsSections.vaultPhraseWarning')));
     await screen.pressByTestIdAsync('backups.vaultPhrase.export');
     await vi.waitFor(() => expect(modal.show).toHaveBeenCalledOnce());
@@ -77,9 +109,9 @@ it('shows the phrase in its dialog only, and goes away once the person says they
     let footer: React.ReactNode = null;
     const dialog = await renderScreen(<SecretKeyBackupModal {...shown.props} onClose={() => {}}
       setChrome={chrome => { footer = chrome?.kind === 'card' ? chrome.footer : null; }} />);
-    expect(dialog.getTextContent()).not.toContain(PHRASE);
+    expect(dialog.getTextContent()).not.toContain(phrase);
     await act(async () => { dialog.root.findAll(node => node.props.accessibilityRole === 'button' && typeof node.props.onPress === 'function')[0]!.props.onPress(); });
-    expect(dialog.getTextContent()).toContain(PHRASE);
+    expect(dialog.getTextContent()).toContain(phrase);
     const actions = await renderScreen(<>{footer}</>);
     await actions.pressByTestIdAsync('recovery-key-saved');
     await actions.unmount();
@@ -90,9 +122,14 @@ it('shows the phrase in its dialog only, and goes away once the person says they
     const { storage } = await import('@/sync/domains/state/storageStore');
     const kept = JSON.stringify({ state: storage.getState(), local: { ...localStorage }, session: { ...sessionStorage },
       requests: homes.requests, written, text: screen.getTextContent() });
-    expect(kept).not.toContain(PHRASE);
+    expect(kept).not.toContain(phrase);
     expect(modal.alert).not.toHaveBeenCalled();
-  } finally { await close(); }
+    expect(proofIntents).toEqual(['show', 'saved']);
+    expect(await custody.readRecoveryState(accountId)).toBe('saved');
+  } finally {
+    await closeRow?.();
+    await rm(homeDir, { recursive: true, force: true });
+  }
 });
 
 it('retries an unavailable status on the same Machine and restores the recovery reminder', async () => {

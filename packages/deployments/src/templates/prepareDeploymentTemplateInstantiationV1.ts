@@ -1,7 +1,7 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { StoredAppPresetInputV1, DeploymentEnvironmentContentV1, EnvironmentVariableBindingInputV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentTemplateV1, DeploymentTemplateSecretProfileV1, DeploymentTemplateCapacityReviewV1, DeploymentTemplateInstantiateInputV1 } from '@happier-dev/protocol';
-import { prepareDeploymentTemplateAdditionV1 } from './prepareDeploymentTemplateAdditionV1.js';
+import { deploymentTemplateResourceKinds, deploymentTemplateServiceName, prepareDeploymentTemplateAdditionV1 } from './prepareDeploymentTemplateAdditionV1.js';
 import { selectDeploymentTemplateVariableBindingsV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { readDeploymentDomainHostnameV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
@@ -11,6 +11,7 @@ export type DeploymentTemplateInstantiationPreparationInputV1 = Readonly<{
     template: DeploymentTemplateV1; templateRef: TemplateRef; intent?: DeploymentTemplateInstantiateInputV1['intent'];
     /** Parsed by P41's source syntax owner, never a separately interpreted template language. */
     source: Record<string, unknown>;
+    deploy?: DeploymentTemplateInstantiateInputV1['deploy'];
     current?: Readonly<{ content: DeploymentEnvironmentContentV1; source: Record<string, unknown>; publicFiles?: DeploymentTemplateV1['compose']['publicFiles'];
         baseline?: Readonly<{ templateRef: TemplateRef; source: Record<string, unknown> }> & Pick<DeploymentTemplateV1['compose'], 'publicFiles'> }>;
     /** Preset selections, or a previous preparation's settled rows when re-preparing after Saved Secret creation. */
@@ -19,7 +20,7 @@ export type DeploymentTemplateInstantiationPreparationInputV1 = Readonly<{
     reservedVariableNames?: readonly string[];
     replace?: readonly string[]; domainBindings?: Readonly<NonNullable<DeploymentTemplateInstantiateInputV1['domainBindings']>>;
     volumeBindings?: Readonly<NonNullable<DeploymentTemplateInstantiateInputV1['volumeBindings']>>;
-    /** Selected optional companions; every other declared companion leaves the source. */
+    /** Explicit companion choice. During an update, omission retains still-offered installed companions. */
     companions?: Readonly<NonNullable<DeploymentTemplateInstantiateInputV1['companions']>>;
     /** One finite receiver sampler snapshot; absent facts remain unknown. */
     targetResources?: Readonly<{ sampledAt: number; memoryBytes?: number }>;
@@ -35,9 +36,10 @@ export type PreparedDeploymentTemplateInstantiationV1 = Readonly<{
 }> & Pick<DeploymentTemplateV1['compose'], 'publicFiles'>;
 export class DeploymentTemplatePreparationErrorV1 extends Error {
     constructor(readonly code: string, readonly details?: Readonly<{ key: string; dependency?: string }
-        | { key: string; field: 'hostname'; reason: 'invalid_hostname' }>) {
+        | { key: string; field: 'hostname'; reason: 'invalid_hostname' }
+        | { service: string; keys: readonly string[] }>) {
         const remedy = code === 'template_domain_invalid' ? readDeploymentRefusalRecoveryV1(code, details)?.remedy : undefined;
-        super(remedy ?? (details ? `${code}: ${JSON.stringify(details.key)}` : code));
+        super(remedy ?? (details && 'key' in details ? `${code}: ${JSON.stringify(details.key)}` : code));
         Object.assign(this, createActionExecuteFailureError({ ok: false, errorCode: code, error: this.message,
             ...(details ? { details } : {}) }));
     }
@@ -166,7 +168,7 @@ function prepareCompanions(input: DeploymentTemplateInstantiationPreparationInpu
         ...(exports ? { exports } : {}) } };
 }
 
-/** Add-only/metadata composition needs no historical source; replacing an existing service does. */
+/** An update uses its installed pin even when the catalog and installed service names differ. */
 export function resolveDeploymentTemplateInstantiationBaselineRefV1(
     input: Pick<DeploymentTemplateInstantiationPreparationInputV1, 'templateRef' | 'source' | 'current' | 'intent'>,
 ): TemplateRef | undefined {
@@ -174,14 +176,38 @@ export function resolveDeploymentTemplateInstantiationBaselineRefV1(
     const current = input.current;
     const recorded = current?.content.template?.templateRef;
     if (!current || !recorded || recorded.sourceId !== input.templateRef.sourceId || recorded.itemId !== input.templateRef.itemId) return undefined;
-    const currentServices = record(current.source.services);
-    return Object.keys(record(input.source.services)).some(service => Object.hasOwn(currentServices, service)) ? recorded : undefined;
+    return recorded;
 }
 
 /** One inert plan for preview/apply. P41 admits the output; Actions alone create refs and write content. */
 export function prepareDeploymentTemplateInstantiationV1(input: DeploymentTemplateInstantiationPreparationInputV1): PreparedDeploymentTemplateInstantiationV1 {
-    const pristineCompose = structuredClone(input.template.compose);
-    input = prepareDeploymentTemplateAdditionV1(prepareVolumeBindings(prepareCompanions(input)));
+    const recorded = resolveDeploymentTemplateInstantiationBaselineRefV1(input);
+    const upgrading = recorded !== undefined;
+    const previousTemplate = input.current?.content.template;
+    const baseline = upgrading ? input.current?.baseline : undefined;
+    if (upgrading && !baseline) return refuse('template_source_unavailable');
+    if (baseline && !equal(baseline.templateRef, recorded)) return refuse('template_changed');
+    const installed = upgrading ? previousTemplate?.installation : undefined;
+    const baselineServices = baseline ? record(baseline.source.services) : {};
+    if (baseline && !installed) {
+        // Old records only prove the namespace when their inventory matches the catalog source exactly.
+        const names = new Set(previousTemplate?.services);
+        if (names.size !== Object.keys(baselineServices).length
+            || Object.keys(baselineServices).some(name => !names.has(name))) return refuse('template_needs_review');
+    }
+    const currentServices = input.current ? record(input.current.source.services) : {};
+    const companions = input.companions ?? (upgrading ? input.template.companions?.filter(companion =>
+        companion.services.some(service => {
+            const name = deploymentTemplateServiceName(service, installed?.ordinal ?? 1);
+            return Object.hasOwn(baselineServices, name) && Object.hasOwn(currentServices, name);
+        })).map(companion => companion.id) : undefined);
+    const volumeBindings = input.volumeBindings ?? installed?.volumeBindings?.filter(binding =>
+        input.template.volumes.some(volume => volume.id === binding.templateVolumeId));
+    const choices = { ...input, ...(companions ? { companions } : {}), ...(volumeBindings ? { volumeBindings } : {}) };
+    const installedOrdinal = upgrading ? installed?.ordinal ?? 1 : undefined;
+    const named = prepareDeploymentTemplateAdditionV1(prepareVolumeBindings(prepareCompanions(choices)), installedOrdinal);
+    if (!named) return refuse('template_resource_conflict');
+    input = named.input;
     const { template } = input;
     const source = structuredClone(input.source);
     const declaredServices = record(source.services);
@@ -192,11 +218,9 @@ export function prepareDeploymentTemplateInstantiationV1(input: DeploymentTempla
         ...template.variables.flatMap(variable => variable.sites.map(site => site.service)),
         ...Object.values(template.exports ?? {}).map(output => output.service)];
     if (referencedServices.some(service => !Object.hasOwn(declaredServices, service))) return refuse('template_needs_review');
-    const recorded = resolveDeploymentTemplateInstantiationBaselineRefV1(input);
-    const upgrading = recorded !== undefined;
-    const baseline = upgrading ? input.current?.baseline : undefined;
-    if (upgrading && !baseline) return refuse('template_source_unavailable');
-    if (baseline && !equal(baseline.templateRef, recorded)) return refuse('template_changed');
+    if (baseline && Object.keys(declaredServices).some(service =>
+        !Object.hasOwn(baselineServices, service) && Object.hasOwn(currentServices, service))) return refuse('template_service_conflict');
+    const baselineCompose = { ...template.compose, document: JSON.stringify(source) };
     const document = input.current ? structuredClone(input.current.source) : {};
     const fileMap = (files: DeploymentTemplateV1['compose']['publicFiles']) => Object.fromEntries((files ?? []).map(file => [file.path, file.content]));
     const currentDefinition = input.current?.content.definition;
@@ -215,14 +239,17 @@ export function prepareDeploymentTemplateInstantiationV1(input: DeploymentTempla
         content: typeof content === 'string' ? content : refuse('template_resource_conflict') }));
     for (const key of new Set([...Object.keys(source), ...Object.keys(baseline?.source ?? {})])) {
         const value = source[key];
+        const namedEntries = key === 'services' || deploymentTemplateResourceKinds.some(kind => kind === key);
         if (baseline) {
-            const merged = mergePinnedSource(baseline.source[key], document[key], value,
-                key === 'services' ? 'template_service_conflict' : 'template_resource_conflict');
-            if (merged === undefined) delete document[key];
+            const merged = namedEntries
+                ? mergePinnedSource(baseline.source[key] ?? {}, document[key] ?? {}, value ?? {},
+                    key === 'services' ? 'template_service_conflict' : 'template_resource_conflict')
+                : mergePinnedSource(baseline.source[key], document[key], value, 'template_resource_conflict');
+            if (merged === undefined || (namedEntries && value === undefined && Object.keys(record(merged)).length === 0)) delete document[key];
             else document[key] = merged;
             continue;
         }
-        if (['services', 'volumes', 'networks', 'configs', 'secrets'].includes(key)) {
+        if (namedEntries) {
             const incumbent = document[key] === undefined ? {} : record(document[key]);
             const addition = record(value);
             for (const name of Object.keys(addition)) {
@@ -242,7 +269,8 @@ export function prepareDeploymentTemplateInstantiationV1(input: DeploymentTempla
     if (unknownDomain) return refuse('template_domain_unknown', { key: unknownDomain.templateDomainId });
     const domains = template.domains.flatMap(domain => {
         const selected = input.domainBindings?.find(binding => binding.templateDomainId === domain.key);
-        if (!selected) return domain.required ? refuse('template_domain_required', { key: domain.key }) : [];
+        if (!selected) return domain.required && (!upgrading || input.deploy)
+            ? refuse('template_domain_required', { key: domain.key }) : [];
         // The existing own-server Domain route and probe contract is HTTP only.
         if (domain.protocol === 'tcp') return refuse('template_needs_review');
         // The receiver takes the canonical address; the form uses the same owner to normalize typed text.
@@ -299,10 +327,10 @@ export function prepareDeploymentTemplateInstantiationV1(input: DeploymentTempla
             if (outputs.has(key) && outputs.get(key) !== value) return refuse('template_needs_review');
             outputs.set(key, value);
         }
-        for (const [key, value] of outputs) {
-            if (Object.hasOwn(env, key) && env[key] !== value && !replacements.has(key)) return refuse('template_binding_conflict');
-            env[key] = value;
-        }
+        const conflicts = [...outputs].flatMap(([key, value]) =>
+            Object.hasOwn(env, key) && env[key] !== value && !replacements.has(key) ? [key] : []);
+        if (conflicts.length) return refuse('template_binding_conflict', { service: name, keys: conflicts });
+        for (const [key, value] of outputs) env[key] = value;
         app.environment = env;
         if (template.data) {
             const dependency = template.data.service;
@@ -315,9 +343,11 @@ export function prepareDeploymentTemplateInstantiationV1(input: DeploymentTempla
     const current = input.current?.content.definition;
     const selectors = current?.kind === 'repository' || current?.kind === 'folder' ? current.compose : current;
     const profiles = [...new Set([...(selectors?.profiles ?? []), ...template.compose.profiles])];
+    const mergedServices = record(document.services);
     const services = selectors && selectors.services.length === 0 ? []
-        : [...new Set([...(selectors?.services ?? []), ...selectedServices])];
-    const primaryService = selectors?.primaryService ?? template.compose.primaryService;
+        : [...new Set([...(selectors?.services ?? []), ...selectedServices])].filter(service => Object.hasOwn(mergedServices, service));
+    const primaryService = [selectors?.primaryService, template.compose.primaryService]
+        .find(service => service !== undefined && Object.hasOwn(mergedServices, service));
     const capacity: DeploymentTemplateCapacityReviewV1 = [];
     for (const resource of ['memoryBytes', 'freeDiskBytes'] as const) {
         const minimumBytes = template.minimumResources?.[resource];
@@ -329,8 +359,6 @@ export function prepareDeploymentTemplateInstantiationV1(input: DeploymentTempla
             observedAt: observedBytes === null ? null : input.targetResources!.sampledAt,
             state: observedBytes === null ? 'unknown' : observedBytes < minimumBytes ? 'shortfall' : 'meetsMinimum' });
     }
-    const previousTemplate = input.current?.content.template;
-    const mergedServices = record(document.services);
     const replacedServices = new Set(selectedServices);
     const retainMetadata = <T extends { service: string }>(entries: readonly T[] | undefined) =>
         (entries ?? []).filter(entry => !replacedServices.has(entry.service) && Object.hasOwn(mergedServices, entry.service));
@@ -340,7 +368,8 @@ export function prepareDeploymentTemplateInstantiationV1(input: DeploymentTempla
     const templateServices = [...new Set([...(previousTemplate?.services ?? []), ...selectedServices])]
         .filter(service => Object.hasOwn(mergedServices, service));
     return { connectToServices: input.current ? Object.keys(record(input.current.source.services)) : [], document: JSON.stringify(document), ...(publicFiles.length ? { publicFiles } : {}), profiles, services, ...(primaryService ? { primaryService } : {}), bindings, generatedSecrets, domains, capacity,
-        template: { templateRef: input.templateRef, compose: pristineCompose, services: templateServices,
+        template: { templateRef: input.templateRef, compose: baselineCompose, services: templateServices,
+            installation: { ordinal: named.ordinal, ...(volumeBindings?.length ? { volumeBindings: [...volumeBindings] } : {}) },
             ...(health.length ? { health } : {}),
             ...(volumes.length ? { volumes } : {}),
             ...(data.length ? { data } : {}), ...(template.exports ? { exports: template.exports } : {}),

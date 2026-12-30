@@ -1,14 +1,15 @@
 import { mkdtemp, rm, writeFile, chmod, appendFile, mkdir, readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, delimiter, resolve } from 'node:path';
 
+import { writeExecutableShim } from '@/testkit/fs/executableShim';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
 
+import { LEGACY_CAPABILITIES, writeKimiFixture } from './kimiReadiness.testkit';
 import { createPluginExecSystemToolResolver } from './resolveGrant';
 import type { PluginExecSystemToolDefinition } from './definitions';
 
@@ -20,23 +21,6 @@ afterEach(async () => {
         temporaryRoots.delete(root);
     }));
 });
-
-type FixtureAcpMode = 'current' | 'legacy' | 'malformed' | 'exit' | 'hang';
-type FixtureSurfaceMode = 'supported' | 'unsupported' | 'hang';
-
-const CURRENT_CAPABILITIES = {
-    loadSession: true,
-    sessionCapabilities: { list: {}, resume: {}, close: {}, delete: {}, fork: {} },
-    promptCapabilities: { image: true, audio: false, embeddedContext: true },
-    mcpCapabilities: { http: true, sse: true },
-};
-
-const LEGACY_CAPABILITIES = {
-    loadSession: true,
-    sessionCapabilities: { list: {}, resume: {} },
-    promptCapabilities: { image: true, audio: false, embeddedContext: true },
-    mcpCapabilities: { http: true, sse: false },
-};
 
 /**
  * Provider-shaped readiness declaration under test. The versions below are
@@ -93,85 +77,6 @@ function kimiDefinition(): PluginExecSystemToolDefinition {
     };
 }
 
-function resolveSdkEntry(): string {
-    const requireFromHere = createRequire(import.meta.url);
-    return requireFromHere.resolve('@agentclientprotocol/sdk/unstable', { paths: [process.cwd()] });
-}
-
-/**
- * Writes a fake `kimi` executable that answers from a genuine OS process
- * boundary: a real spawn, a real NDJSON ACP initialize exchange through the
- * installed ACP SDK, and a real `migrate --help` exit code. Every invocation
- * appends its argv to the log file so tests can prove version probes never run.
- */
-async function writeKimiFixture(params: Readonly<{
-    dir: string;
-    name?: string;
-    acpMode: FixtureAcpMode;
-    surface: FixtureSurfaceMode;
-    version: string;
-    capabilities?: unknown;
-    invocationLog: string;
-    acpDelayMs?: number;
-    surfaceDelayMs?: number;
-    processLog?: string;
-    contextLog?: string;
-}>): Promise<string> {
-    const filePath = join(params.dir, params.name ?? 'kimi');
-    const caps = JSON.stringify(params.capabilities ?? CURRENT_CAPABILITIES);
-    const source = `#!${process.execPath}
-const fs = require('node:fs');
-const logFile = ${JSON.stringify(params.invocationLog)};
-const argv = process.argv.slice(2);
-const contextLog = ${JSON.stringify(params.contextLog ?? null)};
-if (contextLog) fs.appendFileSync(contextLog, JSON.stringify({ command: argv[0], cwd: process.cwd(), marker: process.env.READINESS_SESSION_MARKER }) + String.fromCharCode(10));
-try { fs.appendFileSync(logFile, JSON.stringify(argv) + '\\n'); } catch {}
-const MODE = ${JSON.stringify(params.acpMode)};
-const processLog = ${JSON.stringify(params.processLog ?? null)};
-if (processLog) fs.appendFileSync(processLog, JSON.stringify({ pid: process.pid, command: argv[0] }) + String.fromCharCode(10));
-const SURFACE = ${JSON.stringify(params.surface)};
-async function main() {
-  if (argv[0] === 'migrate') {
-    if (SURFACE === 'hang') { process.stdin.resume(); await new Promise(() => {}); return; }
-    await new Promise((resolve) => setTimeout(resolve, ${params.surfaceDelayMs ?? 0}));
-    if (SURFACE === 'supported') { process.stdout.write('Migrate Kimi CLI state.\\n'); return; }
-    process.stderr.write("Usage: kimi [OPTIONS] COMMAND [ARGS]...\\nNo such command 'migrate'.\\n");
-    process.exit(2);
-  }
-  if (argv[0] !== 'acp') { process.stderr.write('unknown command\\n'); process.exit(2); }
-  if (MODE === 'exit') process.exit(7);
-  if (MODE === 'hang') { process.stdin.resume(); await new Promise(() => {}); return; }
-  if (MODE === 'malformed') {
-    const readline = require('node:readline');
-    const rl = readline.createInterface({ input: process.stdin });
-    rl.on('line', (line) => {
-      let id = 1;
-      try { id = JSON.parse(line).id ?? 1; } catch {}
-      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result: { malformed: true } }) + '\\n');
-    });
-    await new Promise((resolve) => setTimeout(resolve, 5000));
-    return;
-  }
-  const { pathToFileURL } = require('node:url');
-  const acp = await import(pathToFileURL(${JSON.stringify(resolveSdkEntry())}).href);
-  const { Readable, Writable } = require('node:stream');
-  const stream = acp.ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin));
-  const caps = ${caps};
-  const app = acp.agent({ name: 'fixture-kimi' }).onRequest('initialize', async () => ({
-    protocolVersion: acp.PROTOCOL_VERSION,
-    agentCapabilities: caps,
-  }));
-  await new Promise((resolve) => setTimeout(resolve, ${params.acpDelayMs ?? 0}));
-  const connection = app.connect(stream);
-  await connection.closed;
-}
-main().then(() => process.exit(0), () => process.exit(1));
-`;
-    await writeFile(filePath, source, 'utf8');
-    await chmod(filePath, 0o755);
-    return filePath;
-}
-
 async function writeLegacyNameFixture(params: Readonly<{
     dir: string;
     invocationLog: string;
@@ -205,6 +110,24 @@ function resolverForPath(pathValue: string) {
         registerGrant() {},
     });
 }
+
+it('does not start an install-on-launch candidate to fingerprint its command surface', async () => {
+    const cwd = await makeRoot();
+    const marker = join(cwd, 'executed');
+    await writeExecutableShim({
+        dir: cwd, fileName: process.platform === 'win32' ? 'kimi.cmd' : 'kimi',
+        contents: process.platform === 'win32' ? `@echo off
+rem ascii-harness-shim
+echo started > "${marker}"
+`
+            : `#!/bin/sh
+# ascii-harness-shim
+printf started > "${marker}"
+`,
+    });
+    await resolverForPath(cwd).resolve({ toolId: 'kimi-cli', purpose: 'Readiness', cwd }).catch(() => undefined);
+    await expect(readFile(marker)).rejects.toMatchObject({ code: 'ENOENT' });
+});
 
 async function readLogLines(logFile: string): Promise<readonly (readonly string[])[]> {
     try {
@@ -274,6 +197,22 @@ describe('system tool readiness (capability fingerprint, never semver)', () => {
             ]));
         }
     }, 20_000);
+
+    it.skipIf(process.platform === 'win32')('considers later Windows PATH entries with PATHEXT', async () => {
+        const first = await makeRoot();
+        const later = await makeRoot();
+        await writeKimiFixture({ dir: first, name: 'kimi.exe', acpMode: 'legacy', surface: 'unsupported',
+            capabilities: LEGACY_CAPABILITIES, version: '1.49.0', invocationLog: join(first, 'invocations.log') });
+        const current = await writeKimiFixture({ dir: later, name: 'kimi.exe', acpMode: 'current', surface: 'supported',
+            version: '0.1.1', invocationLog: join(later, 'invocations.log') });
+        const resolver = createPluginExecSystemToolResolver({
+            definitions: [kimiDefinition()],
+            baseEnv: { PATH: [first, later].join(delimiter), PATHEXT: '.EXE' },
+            platform: 'win32',
+            registerGrant() {},
+        });
+        await expect(resolver.resolve({ toolId: 'kimi-cli', purpose: 'test' })).resolves.toMatchObject({ executablePath: current });
+    });
 
     it('waits for current ACP readiness beyond the diagnostic probe budget', async () => {
         if (process.platform === 'win32') return;
@@ -381,6 +320,23 @@ describe('system tool readiness (capability fingerprint, never semver)', () => {
         expect(String((failure as { message?: unknown }).message)).toContain('kimi migrate');
         const { readFile } = await import('node:fs/promises');
         await expect(readFile(marker, 'utf8').then(() => true, () => false)).resolves.toBe(false);
+    }, 20_000);
+
+    it('recognizes the current Agent after replacement at the same path', async () => {
+        if (process.platform === 'win32') return;
+        const root = await makeRoot();
+        const invocationLog = join(root, 'invocations.log');
+        const resolveTool = () => resolverForPath(root).resolve({ toolId: 'kimi-cli', purpose: 'test' });
+        const candidate = await writeKimiFixture({
+            dir: root, acpMode: 'legacy', surface: 'unsupported', version: '1.49.0',
+            capabilities: LEGACY_CAPABILITIES, invocationLog,
+        });
+        await expect(resolveTool()).rejects.toMatchObject({ code: 'plugin_exec_system_tool_legacy' });
+        await expect(resolveTool()).rejects.toMatchObject({ code: 'plugin_exec_system_tool_legacy' });
+        expect((await readLogLines(invocationLog)).filter(([command]) => command === 'acp')).toHaveLength(1);
+
+        await writeKimiFixture({ dir: root, acpMode: 'current', surface: 'supported', version: '0.1.1', invocationLog });
+        await expect(resolveTool()).resolves.toMatchObject({ executablePath: candidate });
     }, 20_000);
 
     it('detects a legacy-only install that kept just the kimi-cli name', async () => {

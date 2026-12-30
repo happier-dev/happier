@@ -52,6 +52,7 @@ import {
   presentHomeBillingMovement,
 } from '../homeAuditPresentation';
 import { homeGovernanceFailureNotice } from '../homeGovernanceLabels';
+import { HomePagedReadFailure } from '../HomePagedReadFailure';
 import { showHomeBillingCancelSheet } from './HomeBillingCancelSheet';
 import { showHomeBillingCreditsSheet } from './HomeBillingCreditsSheet';
 import {
@@ -112,6 +113,7 @@ export function HomeBillingPersonSection(
   const plans = homePlans.snapshot?.data ?? null;
   const [resyncing, setResyncing] = React.useState(false);
   const refreshBilling = billing.refresh;
+  const invalidateBilling = billing.invalidate;
   const refreshEvents = history.reload;
   const refreshPlans = homePlans.refresh;
   // Try again asks for everything the plan line and its sheets read.
@@ -120,9 +122,9 @@ export function HomeBillingPersonSection(
     refreshPlans();
   }, [refreshBilling, refreshPlans]);
   const onChanged = React.useCallback(() => {
-    refreshBilling();
+    invalidateBilling();
     refreshEvents();
-  }, [refreshBilling, refreshEvents]);
+  }, [invalidateBilling, refreshEvents]);
 
   const resync = React.useCallback(async () => {
     setResyncing(true);
@@ -154,6 +156,7 @@ export function HomeBillingPersonSection(
           ? (homePlans.snapshot?.failure ?? null)
           : null)
       }
+      billingStale={billing.snapshot?.stale ?? true}
       readAt={billing.snapshot?.readAt ?? null}
       history={history}
       resyncing={resyncing}
@@ -181,6 +184,7 @@ export function HomeBillingPersonView(
     /** The plans this Home sells, or null until it has said them: Set plan and Cancel wait for them. */
     plans: HomePlans | null;
     failure: HomeActionFailure | null;
+    billingStale?: boolean;
     /** When `person` was read; shown while a later read failed. */
     readAt: number | null;
     history: HomePagedList<HomeBillingHistoryEntryV1>;
@@ -257,6 +261,7 @@ export function HomeBillingPersonView(
 
   const held = person !== null && failure !== null;
   const cancelTargets = person ? homeBillingCancelTargets(person) : null;
+  const polarHeld = held || props.billingStale || !person?.providerFactsVerified;
   const store = person ? homeBillingStorePayer(person) : null;
   const sourceIcon = person
     ? homeBillingSourceIcon(person.effective.source)
@@ -383,7 +388,9 @@ export function HomeBillingPersonView(
               testID="home-billing-person-set-plan"
               size="small"
               title={t('homeGovernance.billing.person.setPlan')}
-              disabled={held || plans === null}
+              disabled={held || plans === null || props.billingStale || (
+                (!!person?.polarSubscriptionId || cancelTargets?.includes('polar')) && polarHeld
+              )}
               onPress={() => showHomeBillingSetPlanSheet({ subject })}
             />
             <RoundButton
@@ -406,7 +413,7 @@ export function HomeBillingPersonView(
                 size="small"
                 display="secondary"
                 title={t('homeGovernance.billing.person.cancelSubscription')}
-                disabled={held || plans === null}
+                disabled={polarHeld || plans === null}
                 onPress={() => showHomeBillingCancelSheet({ subject, target: 'polar' })}
               />
             ) : null}
@@ -416,7 +423,7 @@ export function HomeBillingPersonView(
                 size="small"
                 display="secondary"
                 title={t('homeGovernance.billing.sheets.refund')}
-                disabled={held || plans === null}
+                disabled={polarHeld || plans === null}
                 onPress={() => showHomeBillingCancelSheet({ subject, target: 'polar',
                   retryRefundForSubscriptionId: person.polarRefundRetrySubscriptionId })}
               />
@@ -477,7 +484,7 @@ export function HomeBillingPersonView(
         // The section's one quiet action keeps the title line on a phone, as the lab draws it.
         actionLayout="trailing"
         action={
-          history.hasMore ? (
+          history.hasMore && !history.failure ? (
             <SectionActionButton
               testID="home-billing-person-timeline-all"
               title={t('homeGovernance.activity.showOlder')}
@@ -509,23 +516,12 @@ export function HomeBillingPersonView(
               />
             ))}
           </TwoLineTimelineList>
-        ) : history.readAt !== null ? (
+        ) : history.failure ? null : history.readAt !== null ? (
           <SurfaceStateCard
             testID="home-billing-person-timeline-empty"
             kind="empty"
             size="line"
             title={t('homeGovernance.billing.person.timelineEmpty')}
-          />
-        ) : history.failure ? (
-          <SurfaceStateCard
-            testID="home-billing-person-timeline-failed"
-            kind="error"
-            size="line"
-            title={t('homeGovernance.billing.person.timelineFailed')}
-            action={{
-              label: t('homeGovernance.billing.person.tryAgain'),
-              onPress: history.reload,
-            }}
           />
         ) : (
           <ItemLoadStateRows
@@ -535,6 +531,16 @@ export function HomeBillingPersonView(
             accessibilityLabel={t('homeGovernance.loading')}
           />
         )}
+        {history.failure ? (
+          <HomePagedReadFailure
+            testID="home-billing-person-timeline-failed"
+            failure={history.failure}
+            fallback={t('homeGovernance.billing.person.timelineFailed')}
+            reload={history.reload}
+            retry={history.hasMore ? history.loadMore : history.reload}
+            serverId={scope.serverId}
+          />
+        ) : null}
       </ItemGroup>
     </>
   );

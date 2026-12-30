@@ -14,11 +14,11 @@ const result = SkillFoundListResultV1Schema.parse({
   scannedAt: 1,
   roots: [],
   items: [
-    { name: 'held', description: null, path: '/s/held', digest: 'a', agents: ['claude'], scope: 'user', inLibrary: 'held', masksLibrary: false, happierInstalled: false, pluginOwned: null },
-    { name: 'plug', description: null, path: '/p/plug', digest: 'b', agents: ['claude'], scope: 'plugin', inLibrary: null, masksLibrary: false, happierInstalled: false, pluginOwned: { pluginName: 'frontend' } },
-    { name: 'same-name', description: null, path: '/s/same-name', digest: 'c', agents: ['codex'], scope: 'user', inLibrary: null, masksLibrary: true, happierInstalled: false, pluginOwned: null },
-    { name: 'plain', description: null, path: '/s/plain', digest: 'd', agents: ['claude'], scope: 'user', inLibrary: null, masksLibrary: false, happierInstalled: false, pluginOwned: null },
-    { name: 'plain-2', description: null, path: '/s/plain-2', digest: 'e', agents: ['claude'], scope: 'user', inLibrary: null, masksLibrary: false, happierInstalled: false, pluginOwned: null },
+    { name: 'held', description: null, path: '/s/held', digest: 'a', agents: ['claude'], scope: 'user', inLibrary: 'held', masksLibrary: false, happierInstalled: false, managedSkillId: null, pluginOwned: null },
+    { name: 'plug', description: null, path: '/p/plug', digest: 'b', agents: ['claude'], scope: 'plugin', inLibrary: null, masksLibrary: false, happierInstalled: false, managedSkillId: null, pluginOwned: { pluginName: 'frontend' } },
+    { name: 'same-name', description: null, path: '/s/same-name', digest: 'c', agents: ['codex'], scope: 'user', inLibrary: null, masksLibrary: true, happierInstalled: false, managedSkillId: null, pluginOwned: null },
+    { name: 'plain', description: null, path: '/s/plain', digest: 'd', agents: ['claude'], scope: 'user', inLibrary: null, masksLibrary: false, happierInstalled: false, managedSkillId: null, pluginOwned: null },
+    { name: 'plain-2', description: null, path: '/s/plain-2', digest: 'e', agents: ['claude'], scope: 'user', inLibrary: null, masksLibrary: false, happierInstalled: false, managedSkillId: null, pluginOwned: null },
   ],
 });
 const byName = (name: string) => result.items.find((item) => item.name === name)!;
@@ -42,7 +42,7 @@ describe('Found rows', () => {
     const copy = (path: string, agents: string[], extra: Record<string, unknown> = {}) => SkillFoundListResultV1Schema.parse({
       scannedAt: 1,
       roots: [],
-      items: [{ name: 'frontend-design', description: null, path, digest: path, agents, scope: 'user', inLibrary: null, masksLibrary: false, happierInstalled: false, pluginOwned: null, ...extra }],
+      items: [{ name: 'frontend-design', description: null, path, digest: path, agents, scope: 'user', inLibrary: null, masksLibrary: false, happierInstalled: false, managedSkillId: null, pluginOwned: null, ...extra }],
     }).items[0]!;
     const groups = groupFoundRowsByName([
       copy('/h/.claude/skills/frontend-design', ['claude', 'codex']),
@@ -76,8 +76,8 @@ describe('Found on the homepage', () => {
     scannedAt: 2,
     roots: [],
     items: [
-      { name: 'plain', description: null, path: '/o/plain', digest: 'd', agents: ['codex'], scope: 'user', inLibrary: null, masksLibrary: false, happierInstalled: false, pluginOwned: null },
-      { name: 'remote-only', description: null, path: '/o/remote-only', digest: 'f', agents: ['codex'], scope: 'user', inLibrary: null, masksLibrary: false, happierInstalled: false, pluginOwned: null },
+      { name: 'plain', description: null, path: '/o/plain', digest: 'd', agents: ['codex'], scope: 'user', inLibrary: null, masksLibrary: false, happierInstalled: false, managedSkillId: null, pluginOwned: null },
+      { name: 'remote-only', description: null, path: '/o/remote-only', digest: 'f', agents: ['codex'], scope: 'user', inLibrary: null, masksLibrary: false, happierInstalled: false, managedSkillId: null, pluginOwned: null },
     ],
   });
 

@@ -1,8 +1,8 @@
 import type { ProtocolComposerRefV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { isHostCancellation } from '../hostCancellation.js';
-import { readTriageResourceIntent } from '../ui/contributions.js';
-import { TRIAGE_APP_PAGE_DESTINATION_V1, TRIAGE_APP_PAGE_LOCAL_ID_V1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1,
+import { buildTriageEntryRouteSegmentV1, INTERNAL_TASK_SOURCE_INSTANCE_ID_V1, isInternalTaskReferenceV1,
+    readTriageResourceIntent, TRIAGE_APP_PAGE_DESTINATION_V1, TRIAGE_APP_PAGE_LOCAL_ID_V1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1,
     TRIAGE_TASKS_PAGE_DESTINATION_V1, TRIAGE_TASKS_PAGE_LOCAL_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import type { TriageEntryRefV1, TriageSourceInstanceRefV1 } from '@happier-dev/triage-protocol/v1';
 
@@ -72,6 +72,10 @@ export type TriageEntryDetailOpenRequestV1 = Readonly<{
      * Absent for an app-origin open; never inferred from `current()`/`active()`.
      */
     originComposer?: ProtocolComposerRefV1;
+    detailsTab?: Readonly<{
+        destination: Parameters<PluginUiHostApi['openSurface']>[0];
+        instanceKey: string;
+    }>;
     signal?: AbortSignal;
 }>;
 
@@ -98,17 +102,24 @@ export async function openTriageEntryDetails(
     try {
         // Resource opens carry no Composer address. Only an ordinary detail
         // open may use them; a Composer launch retains its strict input below.
-        const resource = request.originComposer === undefined && request.webUrl !== undefined
+        const resource = request.detailsTab === undefined && request.originComposer === undefined && request.webUrl !== undefined
             ? readTriageResourceIntent(request.webUrl)
             : undefined;
         if (resource !== undefined) {
             await request.hostApi.openResource(resource, request.signal === undefined ? undefined : { signal: request.signal });
             return { kind: 'opened' };
         }
+        const taskAddress = request.detailsTab && isInternalTaskReferenceV1(parsed.input.entryRef)
+            && parsed.input.sourceInstance.sourceInstanceId === INTERNAL_TASK_SOURCE_INSTANCE_ID_V1
+            ? buildTriageEntryRouteSegmentV1(parsed.input.entryRef)
+            : undefined;
         await request.hostApi.openSurface(
-            TRIAGE_ENTRY_DETAIL_DESTINATION_V1,
+            request.detailsTab?.destination ?? TRIAGE_ENTRY_DETAIL_DESTINATION_V1,
             parsed.input,
-            { subPath: '', ...(request.signal === undefined ? {} : { signal: request.signal }) },
+            {
+                ...(request.detailsTab ? { instanceKey: taskAddress ?? request.detailsTab.instanceKey } : { subPath: '' }),
+                ...(request.signal === undefined ? {} : { signal: request.signal }),
+            },
         );
     } catch (error) {
         // A fail-closed destination resolver is correct behaviour, not something

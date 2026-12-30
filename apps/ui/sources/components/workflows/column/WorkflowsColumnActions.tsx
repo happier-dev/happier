@@ -16,7 +16,7 @@ import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { WorkflowExamplesPopover } from '../library/WorkflowExamplesPopover';
 import { useWorkflowAgentAuthoring } from '../authoring/useWorkflowAgentAuthoring';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { WORKFLOWS_IMPORT_ROUTE, WORKFLOWS_NEW_ROUTE, WORKFLOWS_RUN_SETTINGS_ROUTE } from '../workflowsRoutes';
+import { WORKFLOWS_IMPORT_ROUTE, WORKFLOWS_NEW_ROUTE, WORKFLOWS_NEW_SUITE_ROUTE, WORKFLOWS_RUN_SETTINGS_ROUTE } from '../workflowsRoutes';
 
 const LazyWorkflowSentenceBuilder = retryableLazy(async () => ({
     default: (await import('../sentence/WorkflowSentenceBuilder')).WorkflowSentenceBuilder,
@@ -94,7 +94,9 @@ export const WorkflowsColumnActions = React.memo(function WorkflowsColumnActions
             icon: <Icon name="download" />,
         },
     ];
-    const addItems: readonly DropdownMenuItem[] = [workflowItems[0]!, newTriggerItem, {
+    const newSuiteItem: DropdownMenuItem = { id: 'suite', testID: 'workflows-column:add:suite', title: t('workflowSuites.page.newSuite'),
+        subtitle: t('workflowSuites.page.newSuiteNote'), icon: <Icon name="stack" /> };
+    const addItems: readonly DropdownMenuItem[] = [workflowItems[0]!, newSuiteItem, newTriggerItem, {
         id: 'schedule',
         testID: 'workflows-column:add:schedule',
         title: t('workflows.triggers.hosted.newSchedule'),
@@ -159,6 +161,7 @@ export const WorkflowsColumnActions = React.memo(function WorkflowsColumnActions
                         if (id === 'schedule') { setScheduleLifetime(captureActiveServerAccountScopeLifetime()); return; }
                         if (id === 'example') { setExamplesOpen(true); return; }
                         if (id === 'agent') { openAgent(buildWorkflowAgentAuthoringSeed({ kind: 'create' })); return; }
+                        if (id === 'suite') { router.pushRetainingCurrent(WORKFLOWS_NEW_SUITE_ROUTE as never); return; }
                         if (id === 'import') router.pushRetainingCurrent(WORKFLOWS_IMPORT_ROUTE as never);
                         else newWorkflow();
                     }}

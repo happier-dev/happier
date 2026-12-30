@@ -20,7 +20,7 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 
 import { createGithubRequestHeaders } from '../observations/githubRequestHeaders.js';
 import { readGithubDecodedResponseFacts, type GithubApiMethodV1 } from '../observations/githubApiClient.js';
-import { requestGithubAccountForgeJsonV1 } from '../observations/githubForgeHttpFetcher.js';
+import { requestGithubAccountForgeJsonResponseV1 } from '../observations/githubForgeHttpFetcher.js';
 import {
   classifyGithubResponseFacts,
   GITHUB_RESPONSE_FAILURE_CODE,
@@ -43,6 +43,7 @@ import {
 import { mapGithubRepositorySummary } from './githubRepositoryMapping.js';
 import { mapGithubLatestStableReleaseV1 } from '../releases/mapping.js';
 import { decodeGithubRepositoryMetadata } from '../triage/repositories.js';
+import { readValidatedGithubFollowUpPage } from '../triage/scan/link.js';
 
 type GithubRestResponse = ScmForgeHttpResponse;
 
@@ -212,6 +213,10 @@ function createAuthSummary(profileKey: string | undefined, account?: ConnectedAc
   };
 }
 
+function supportedRepositoryVisibilities(ownerKind: ScmHostingRepositoryPublishTarget['ownerKind']): ScmHostingRepositoryPublishTarget['supportedVisibilities'] {
+  return ownerKind === 'org' ? ['private', 'public', 'internal'] : ['private', 'public'];
+}
+
 function createTarget(input: Readonly<{
   provider: ScmHostingProviderRef;
   owner: string;
@@ -226,9 +231,7 @@ function createTarget(input: Readonly<{
     ownerKind: input.ownerKind,
     label: input.label,
     ...(input.isDefault ? { isDefault: true } : {}),
-    supportedVisibilities: input.ownerKind === 'org'
-      ? ['private', 'public', 'internal']
-      : ['private', 'public'],
+    supportedVisibilities: supportedRepositoryVisibilities(input.ownerKind),
     supportedRemoteUrlKinds: ['https', 'ssh'],
     auth: input.auth,
   };
@@ -269,30 +272,32 @@ export function createGithubRepositoryRestAdapter(params?: Readonly<{
 
   async function requestJson(
     provider: ScmHostingProviderRef,
-    path: string,
+    path: string | URL,
     init?: Readonly<{ method?: GithubApiMethodV1; body?: string }>,
     runtimeServices?: ScmHostingProviderRuntimeServices,
     signal?: AbortSignal,
     resolvedAuth?: Readonly<{ token?: string; profileKey?: string; account?: ConnectedAccountRef }>,
   ): Promise<Readonly<{
     raw: unknown;
+    headers: Readonly<Record<string, string>>;
     profileKey?: string;
     account?: ConnectedAccountRef;
   }>> {
     const auth = resolvedAuth ?? await resolveToken(provider, runtimeServices);
-    const raw = await requestGithubAccountForgeJsonV1({
-      url: `${resolveGithubRepositoryApiBaseUrl(provider)}${path}`,
+    const apiBase = resolveGithubRepositoryApiBaseUrl(provider);
+    const response = await requestGithubAccountForgeJsonResponseV1({
+      url: path instanceof URL ? path.href : `${apiBase}${path}`,
       ...init,
       ...(signal ? { signal } : {}),
       headers: buildHeaders(auth.token),
       auth,
-      executionOrigin: new URL(resolveGithubRepositoryApiBaseUrl(provider)).origin,
+      executionOrigin: new URL(apiBase).origin,
       lifetime: adapterLifetime,
       fetcher,
       mapError: context => mapGithubRepositoryRestError(context, !auth.token),
     });
     return {
-      raw,
+      ...response,
       ...(auth.profileKey ? { profileKey: auth.profileKey } : {}),
       ...(auth.account ? { account: auth.account } : {}),
     };
@@ -314,8 +319,8 @@ export function createGithubRepositoryRestAdapter(params?: Readonly<{
 
   return Object.freeze({
     async describePublishTargets(input) {
-      const user = await requestJson(input.provider, '/user', { method: 'GET' }, input.runtimeServices, input.signal);
-      const orgs = await requestJson(input.provider, '/user/orgs', { method: 'GET' }, input.runtimeServices, input.signal);
+      const credentials = await resolveToken(input.provider, input.runtimeServices);
+      const user = await requestJson(input.provider, '/user', { method: 'GET' }, input.runtimeServices, input.signal, credentials);
       const auth = createAuthSummary(user.profileKey, user.account);
       const targets: ScmHostingRepositoryPublishTarget[] = [];
       const userLogin = readLogin(user.raw);
@@ -329,18 +334,26 @@ export function createGithubRepositoryRestAdapter(params?: Readonly<{
           auth,
         }));
       }
-      if (Array.isArray(orgs.raw)) {
-        for (const org of orgs.raw) {
-          const owner = readLogin(org);
-          if (!owner) continue;
-          targets.push(createTarget({
-            provider: input.provider,
-            owner,
-            ownerKind: 'org',
-            label: readLabel(org, owner),
-            auth,
-          }));
+      let orgsUrl = new URL(`${resolveGithubRepositoryApiBaseUrl(input.provider)}/user/orgs`);
+      for (;;) {
+        const orgs = await requestJson(input.provider, orgsUrl, { method: 'GET' }, input.runtimeServices, input.signal, credentials);
+        if (Array.isArray(orgs.raw)) {
+          for (const org of orgs.raw) {
+            const owner = readLogin(org);
+            if (!owner) continue;
+            targets.push(createTarget({
+              provider: input.provider,
+              owner,
+              ownerKind: 'org',
+              label: readLabel(org, owner),
+              auth,
+            }));
+          }
         }
+        const next = readValidatedGithubFollowUpPage(orgs.headers, orgsUrl.href);
+        if (next.kind === 'ended') break;
+        if (next.kind === 'invalid') throw createGithubRepositoryCommandFailedError();
+        orgsUrl = new URL(next.url);
       }
       return {
         auth,
@@ -360,6 +373,9 @@ export function createGithubRepositoryRestAdapter(params?: Readonly<{
           throw createGithubRepositoryRemoteRejectedError('GitHub can only create a personal repository for the authenticated user');
         }
         ownerKind = isPersonalOwner ? 'user' : 'org';
+      }
+      if (!supportedRepositoryVisibilities(ownerKind).includes(input.visibility)) {
+        throw createGithubRepositoryRemoteRejectedError('GitHub offers Internal only for repositories of an organization');
       }
       const description = input.description?.trim();
       const body = ownerKind === 'org'

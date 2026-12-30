@@ -181,7 +181,8 @@ it.each(cases)('$surface refuses a late $kind answer when OpenCode withdraws the
           const last = (await readRun()).inputTurns?.last;
           return !!sent.localId && last?.state === 'completed' && last.inputIds.includes(sent.localId);
         });
-        answer = (await nativeHistory()).find(entry => entry.event === 'answer' && entry.sessionId === native?.sessionId)?.text;
+        answer = (await nativeHistory()).find(entry =>
+          entry.event === 'answer' && entry.sessionId === native?.sessionId && entry.text?.includes(next))?.text;
         expect(answer).toContain(next);
         expect(await requests()).toEqual([]);
         expect(await receivedResponses()).toEqual(responsesBeforeLateAnswer);

@@ -71,6 +71,8 @@ export type CommittedAutomationEventObservationV1 = Readonly<{
   signal: AbortSignal;
   /** Another person's admitted Action: its projections belong to that person, not to the installed Account. */
   requesterContext?: RpcActionExecutorContext;
+  /** The admitted local observer's context for native subject reads after commit. */
+  localObserverContext?: RpcActionExecutorContext;
 }>;
 
 type StatusPublication = {
@@ -695,7 +697,10 @@ export function createAutomationEventActionExecutor(params: Readonly<{
             await onCommittedObservation({ admitted: outcome.kind === 'admitted' || outcome.kind === 'rejoined',
               caller: materialization.data, actionCaller: args.caller, definition,
               observation: admissionInput.data, signal,
-              ...(delegatedPublisher && context ? { requesterContext: context } : {}) });
+              ...(delegatedPublisher && context ? { requesterContext: context } : {}),
+              ...(!delegatedPublisher && definition.observationTransport.kind === 'checkpointedPull'
+                && args.caller.originSurface === 'background' && !args.caller.initiatingCaller && context?.requesterWorkAttributionV1
+                ? { localObserverContext: context } : {}) });
           }
         }
         recordCurrentPluginWebhookAutomationAdmissionResultV1({ input: admissionInput.data, result });

@@ -64,8 +64,7 @@ export function readProjectAtmospherePreview(project: Readonly<{ serverId: strin
 
 /** One hold per write, transferred from any gesture owner and withdrawn only by this write. */
 export function holdSettingWrite(setting: Readonly<{ anchor: string; target?: SettingsDeclarationTargetV1 }>, value: unknown,
-    mutate?: (current: Settings) => SettingsWriteDelta | null) {
-    const scope = getStorage().getState().settingsScope;
+    mutate?: (current: Settings) => SettingsWriteDelta | null, scope = getStorage().getState().settingsScope) {
     const owner = Symbol(setting.anchor);
     const declaration = readBuiltInSettingDeclarationV1(setting.anchor);
     const project = declaration?.storage?.scope === 'project' && setting.target?.kind === 'project' ? setting.target : null;

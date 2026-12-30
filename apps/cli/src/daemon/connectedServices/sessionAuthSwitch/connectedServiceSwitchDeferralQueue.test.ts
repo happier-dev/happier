@@ -35,6 +35,7 @@ describe('connectedServiceSwitchDeferralQueue', () => {
             sessionId: 'sess_1',
             policy: 'defer_until_turn_boundary',
             source: 'manual',
+            requestIdentity: 'switch-request',
             target: target(),
             runSwitch,
         });
@@ -68,6 +69,7 @@ describe('connectedServiceSwitchDeferralQueue', () => {
             sessionId: 'sess_1',
             policy: 'defer_until_turn_boundary',
             source: 'automatic',
+            requestIdentity: 'switch-request',
             target: target(),
             runSwitch,
         });
@@ -166,6 +168,7 @@ describe('connectedServiceSwitchDeferralQueue', () => {
             sessionId: 'sess_1',
             policy: 'defer_until_turn_boundary',
             source: 'manual',
+            requestIdentity: 'switch-request',
             target: target(),
             runSwitch,
         });
@@ -182,17 +185,17 @@ describe('connectedServiceSwitchDeferralQueue', () => {
         expect(runSwitch).toHaveBeenCalledTimes(1);
     });
 
-    it('cancels the queued switch when the user stops the live turn', async () => {
+    it('applies the chosen account when the person stops the live turn', async () => {
         const runSwitch = vi.fn(async () => {});
         const queue = createConnectedServiceSwitchDeferralQueue({ disableDeferral: false });
         queue.recordTurnLifecycleEvent({ sessionId: 'stopped', event: 'prompt_or_steer' });
         const pending = queue.requestSwitch({ sessionId: 'stopped', policy: 'defer_until_turn_boundary',
-            source: 'manual', target: target(), runSwitch });
+            source: 'manual', requestIdentity: 'switch-request', target: target(), runSwitch });
         const outcome = pending.then(() => 'applied', (error: unknown) =>
             error instanceof ConnectedServiceSwitchDeferralConflictError ? error.code : 'unknown');
         queue.recordTurnLifecycleEvent({ sessionId: 'stopped', event: 'turn_cancelled' });
-        expect(await outcome).toBe('switch_cancelled');
-        expect(runSwitch).not.toHaveBeenCalled();
+        expect(await outcome).toBe('applied');
+        expect(runSwitch).toHaveBeenCalledTimes(1);
     });
 
     it('applies the selected automatic account after the user stops the live turn', async () => {
@@ -205,7 +208,7 @@ describe('connectedServiceSwitchDeferralQueue', () => {
         queue.recordTurnLifecycleEvent({ sessionId: 'stopped', event: 'prompt_or_steer' });
         const pending = queue.requestSwitch({
             sessionId: 'stopped', policy: 'defer_until_turn_boundary',
-            source: 'automatic', target: selected, runSwitch: async () => selected,
+            source: 'automatic', requestIdentity: 'runner', target: selected, runSwitch: async () => selected,
         });
         const outcome = pending.catch((error: unknown) =>
             error instanceof ConnectedServiceSwitchDeferralConflictError ? error.code : error);
@@ -235,6 +238,7 @@ describe('connectedServiceSwitchDeferralQueue', () => {
             sessionId: 'sess_1',
             policy: 'defer_until_turn_boundary',
             source: 'manual',
+            requestIdentity: 'switch-request',
             target: target(),
             runSwitch,
         });
@@ -275,6 +279,7 @@ describe('connectedServiceSwitchDeferralQueue', () => {
             sessionId: 'sess_1',
             policy: 'defer_until_turn_boundary',
             source: 'manual',
+            requestIdentity: 'switch-request',
             target: target(),
             runSwitch,
         });
@@ -298,6 +303,7 @@ describe('connectedServiceSwitchDeferralQueue', () => {
             sessionId: 'sess_1',
             policy: 'defer_until_turn_boundary',
             source: 'manual',
+            requestIdentity: 'switch-request',
             target: target(),
             runSwitch,
         });
@@ -338,7 +344,7 @@ describe('connectedServiceSwitchDeferralQueue', () => {
         const sessionId = 'sess_1';
         const receipt = { ok: true, action: 'restart_requested' };
         const runSwitch = vi.fn(async () => receipt);
-        const input = { sessionId, policy: 'defer_until_turn_boundary', source: 'manual', target: target(), runSwitch } as const;
+        const input = { sessionId, policy: 'defer_until_turn_boundary', source: 'manual', requestIdentity: 'switch-request', target: target(), runSwitch } as const;
         queue.recordTurnLifecycleEvent({ sessionId, event: 'task_started' });
         const caller = new AbortController();
         const cancelled = queue.requestSwitch({ ...input, signal: caller.signal });
@@ -365,6 +371,7 @@ describe('connectedServiceSwitchDeferralQueue', () => {
             sessionId: 'sess_1',
             policy: 'defer_until_turn_boundary',
             source: 'automatic',
+            requestIdentity: 'runner',
             target: target({ generation: 5 }),
             runSwitch,
         });
@@ -372,6 +379,7 @@ describe('connectedServiceSwitchDeferralQueue', () => {
             sessionId: 'sess_1',
             policy: 'defer_until_turn_boundary',
             source: 'automatic',
+            requestIdentity: 'runner',
             target: target({ generation: 5 }),
             runSwitch,
         });
@@ -379,6 +387,7 @@ describe('connectedServiceSwitchDeferralQueue', () => {
             sessionId: 'sess_1',
             policy: 'defer_until_turn_boundary',
             source: 'automatic',
+            requestIdentity: 'runner',
             target: target({ profileId: 'backup', generation: 6 }),
             runSwitch,
         });
@@ -387,6 +396,7 @@ describe('connectedServiceSwitchDeferralQueue', () => {
             sessionId: 'sess_1',
             policy: 'defer_until_turn_boundary',
             source: 'automatic',
+            requestIdentity: 'runner',
             target: target({ profileId: 'older', generation: 4 }),
             runSwitch,
         })).rejects.toMatchObject({ code: 'group_generation_conflict' });
@@ -395,6 +405,7 @@ describe('connectedServiceSwitchDeferralQueue', () => {
             sessionId: 'sess_1',
             policy: 'defer_until_turn_boundary',
             source: 'manual',
+            requestIdentity: 'manual-request',
             target: target({ profileId: 'manual', generation: 6 }),
             runSwitch,
         });
@@ -406,13 +417,15 @@ describe('connectedServiceSwitchDeferralQueue', () => {
         await expect(replacedByManual).resolves.toBeUndefined();
 
         expect(runSwitch).toHaveBeenCalledTimes(1);
-        expect(emitSessionEvent).toHaveBeenCalledWith('sess_1', expect.objectContaining({
-            type: 'connected_service_account_switch_deferral_superseded',
-        }));
-        expect(emitSessionEvent).toHaveBeenCalledWith('sess_1', expect.objectContaining({
-            type: 'connected_service_account_switch_deferral_completed',
-            reason: 'switch_cancelled',
-        }));
+        const notices = emitSessionEvent.mock.calls.map(([, event]) => event);
+        const waiting = notices.find(event => event.type === 'connected_service_account_switch_deferred');
+        const superseded = notices.filter(event => event.type === 'connected_service_account_switch_deferral_superseded');
+        const cancelled = notices.filter(event => event.type === 'connected_service_account_switch_deferral_completed'
+            && event.reason === 'switch_cancelled');
+        expect(superseded).toHaveLength(2);
+        expect(cancelled.map(event => event.occurrenceId)).toEqual(superseded.map(event => event.occurrenceId));
+        expect(superseded[0]?.occurrenceId).toBe(waiting?.occurrenceId);
+        expect(superseded[1]?.occurrenceId).not.toBe(waiting?.occurrenceId);
     });
 
     it('defers quota pre-turn switchUntilIdle and runs before the next forwardable turn when idle is reached', async () => {
@@ -429,6 +442,7 @@ describe('connectedServiceSwitchDeferralQueue', () => {
             sessionId: 'sess_1',
             policy: 'defer_until_idle',
             source: 'automatic',
+            requestIdentity: 'switch-request',
             target: target(),
             runSwitch,
         });
@@ -461,6 +475,7 @@ describe('connectedServiceSwitchDeferralQueue', () => {
             sessionId: 'sess_1',
             policy: 'defer_until_turn_boundary',
             source: 'automatic',
+            requestIdentity: 'switch-request',
             target: target(),
             runSwitch,
         });
@@ -487,6 +502,7 @@ describe('connectedServiceSwitchDeferralQueue', () => {
             sessionId: 'sess_1',
             policy: 'defer_until_turn_boundary',
             source: 'automatic',
+            requestIdentity: 'switch-request',
             target: target(),
             runSwitch,
         });
@@ -500,6 +516,7 @@ describe('connectedServiceSwitchDeferralQueue', () => {
             sessionId: 'sess_2',
             policy: 'defer_until_turn_boundary',
             source: 'automatic',
+            requestIdentity: 'second-request',
             target: target({ serviceId: 'anthropic' }),
             runSwitch,
         });
@@ -538,6 +555,7 @@ describe('connectedServiceSwitchDeferralQueue', () => {
             sessionId: 'sess_1',
             policy: 'defer_until_turn_boundary',
             source: 'manual',
+            requestIdentity: 'switch-request',
             target: target(),
             signal: caller.signal,
             runSwitch,

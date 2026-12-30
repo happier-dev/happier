@@ -29,6 +29,7 @@ export function useLocalNeuralModelPackState(params: {
   enabled?: boolean;
   /** Publication controls observation only; manual preparation is admitted by its Action owner. */
   readEnabled?: boolean;
+  onInstalledChange?: (packId: string, installed: boolean | null) => void;
 }) {
   const role = params.role ?? 'tts_sherpa';
   const enabled = params.enabled ?? true;
@@ -67,6 +68,7 @@ export function useLocalNeuralModelPackState(params: {
       setInstallSummary(current => retainDeep(current, summary));
       setModelStatus((cur) => cur === 'downloading' ? cur : summary.installed ? 'ready' : 'idle');
       setUpdateCheckedRemote(null);
+      params.onInstalledChange?.(params.packId, summary.installed);
       return summary;
     } catch (error) {
       if (!isCurrent() || !accountLifetime.isCurrent()) return;
@@ -74,8 +76,9 @@ export function useLocalNeuralModelPackState(params: {
       setInstallSummary(null);
       setModelStatus((cur) => cur === 'downloading' ? cur : 'idle');
       setUpdateCheckedRemote(null);
+      params.onInstalledChange?.(params.packId, null);
     }
-  }, [isCurrent, params.packId, readEnabled]);
+  }, [isCurrent, params.onInstalledChange, params.packId, readEnabled]);
 
   React.useEffect(() => {
     mountedRef.current = true;
@@ -166,7 +169,11 @@ export function useLocalNeuralModelPackState(params: {
       if (!current()) return;
       if (result.status === 'unavailable') {
         if (result.reason === 'model_runtime_unsupported') {
-          await Modal.alert(t('common.error'), t('settingsVoice.local.kokoro.alerts.runtimeUnsupported.body'));
+          if (role === 'stt_sherpa') {
+            await Modal.alert(t('common.unavailable'), t('settingsVoice.local.localNeuralStt.modelFiles.subtitle'));
+          } else {
+            await Modal.alert(t('common.error'), t('settingsVoice.local.kokoro.alerts.runtimeUnsupported.body'));
+          }
         } else if (result.reason === 'model_manifest_unavailable') {
           await Modal.alert(t('settingsVoice.local.kokoro.alerts.missingManifest.title'),
             t('settingsVoice.local.kokoro.alerts.missingManifest.body'));

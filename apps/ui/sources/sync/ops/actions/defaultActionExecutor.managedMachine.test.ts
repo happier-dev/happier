@@ -1,3 +1,4 @@
+import { PluginAvailabilityIntentReadActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -94,7 +95,7 @@ describe('managed native UI Action frontdoor', () => {
                 role: 'check', input: {} }]);
         } finally { account.dispose(); }
     });
-    it.each(['forged-exec', 'forged-provider', 'authentic', 'native-selected'] as const)('admits only the host-selected provisioner before role review (%s)', async variant => {
+    it.each(['forged-exec', 'forged-provider', 'changed-title', 'authentic', 'native-selected'] as const)('admits only the host-selected provisioner before role review (%s)', async variant => {
         const target = await upsertServerProfile({ serverUrl: 'https://selected-provisioner-admission.test' });
         await setServerProfileIdentityForUrl(target.serverUrl, 'srv_selected_provider');
         const token = `e30.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'account-a', tokenEpoch: 3,
@@ -139,7 +140,8 @@ describe('managed native UI Action frontdoor', () => {
         const reviewedFacts = buildManagedConfigurationFactsV1({
             choicesSchema: createPluginJsonSchemaZodValueAdapter(selected.descriptor.launchSchema), launch, ...(controller ? { controller } : {}),
             provisioner: variant === 'forged-exec' ? { ...selected.descriptor,
-                bootstrapTransport: { ...bootstrapTransport, exec: 'not-a-provisioner-role' } } : selected.descriptor,
+                bootstrapTransport: { ...bootstrapTransport, exec: 'not-a-provisioner-role' } }
+                : variant === 'changed-title' ? { ...selected.descriptor, title: 'Different reviewed title' } : selected.descriptor,
             optionStatus: 'current', prerequisites: [], billing: selected.descriptor.billing, retentionCapabilities: selected.descriptor.retention,
             machineOverride: { retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
         });
@@ -161,7 +163,10 @@ describe('managed native UI Action frontdoor', () => {
         // and the person declines it; a refused descriptor never reaches a review.
         const confirmation = holdNativeConfirmation();
         const pending = executor.execute('machines.managed.acquire', actionInput, context);
-        if (admittedDescriptor) {
+        if (variant === 'changed-title') {
+            await Promise.race([pending, vi.waitFor(() => expect(confirmation.presented).toHaveLength(1))]);
+            if (confirmation.presented.length) confirmation.settle(false);
+        } else if (admittedDescriptor) {
             await vi.waitFor(() => expect(confirmation.presented).toHaveLength(1));
             confirmation.settle(false);
         }
@@ -173,6 +178,92 @@ describe('managed native UI Action frontdoor', () => {
         expect(artifacts.list()).toHaveLength(0);
         expect(effects).toEqual([]);
         if (!controller) expect(machineReads).toBe(0);
+    });
+
+    it.each([
+        ['machines.managed.inspect', {}, 'inspect'],
+        ['machines.managed.delete', { intent: 'delete', when: 'now', expectedRevision: 2, reviewedDependencies: true }, 'destroy'],
+        ['machines.managed.power.set', { intent: 'stop', when: 'now', expectedRevision: 2 }, 'power'],
+        ['machines.managed.bootstrap.retry', { expectedIntentRevision: 2 }, 'bootstrap'],
+        ['machines.managed.inspect', {}, null],
+    ] as const)('reviews %s for the November Agent37 machine from the App Account path', async (actionId, input, role) => {
+        const { PLUGIN } = await import('../../../../../../packages/plugins/machine-agent37/src/manifest');
+        const { createHistoricalAgent37Machine, fakeAgent37PackageAssetArchive } = await import('../../../../../../packages/plugins/machine-agent37/src/machine/retainedProvisioner.testkit');
+        const { prepareUiManagedProvisionerAdmission } = await import('./managedProvisionerAction');
+        const target = await upsertServerProfile({ serverUrl: 'https://november-agent37.test' });
+        const homeId = 'srv_november_agent37';
+        await setServerProfileIdentityForUrl(target.serverUrl, homeId);
+        const token = `e30.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'account-a', tokenEpoch: 3,
+            provenance: { v: 1, kind: 'account', authority: 'present_user' } })), 'base64url')}.signature`;
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
+        const retained = createHistoricalAgent37Machine(homeId, 'account-a');
+        const manifest = PLUGIN.manifest;
+        const installed = role !== null;
+        const deleting = actionId === 'machines.managed.delete';
+        const historical = retained.reviewedFacts!;
+        let machine = { ...retained, reviewedFacts: { ...historical,
+            provisioner: { ...historical.provisioner!, actions: { ...historical.provisioner!.actions,
+                destroy: 'retired-destroy', inspect: 'retired-inspect', power: 'retired-power' } } } };
+        const observation = { observedAt: 20, availability: 'present', power: 'stopped' };
+        replacePluginAccountAvailabilityProjection({ scope: { serverId: resolveServerProfileScopeIdForIdentifier(target.id), accountId: 'account-a' },
+            snapshot: { availabilityCursor: 1, intentReads: installed ? [{ pluginId: manifest.id, response: PluginAvailabilityIntentReadActionOutputV1Schema.parse({
+                availabilityCursor: 1, hostingCapability: { enabled: true, maxArtifactBytes: 1024, maxAccountBytes: 2048 },
+                intent: { pluginId: manifest.id, desiredVersion: manifest.version, enabled: true, offlineUiHosting: 'enabled',
+                    writableCollections: [], revision: 'agent37-intent' },
+                release: { ref: { pluginId: manifest.id, version: manifest.version }, archiveDigestSha256: `sha256:${'a'.repeat(64)}`,
+                    normalizedManifest: manifest, collectionContracts: [], uiSlots: [],
+                    packageAssetArchive: fakeAgent37PackageAssetArchive(manifest) },
+                uiArtifacts: [], packageAssets: [],
+            }) }] : [], materializations: [], snapshots: [] } });
+        setRuntimeFetch(async rawUrl => {
+            const path = new URL(String(rawUrl)).pathname;
+            const plainAccount = createPlainAccountActionAdmissionHttpResponse(path); if (plainAccount) return plainAccount;
+            if (path === '/v1/machines/managed/actions/get') return Response.json(retained);
+            if (path.endsWith('/controller/context')) return Response.json({ machine, requestId: 'original-creation' });
+            if (path.endsWith('/controller/report')) return Response.json({ machine: { ...machine, observation } });
+            if (path.endsWith('/controller/admit-control')) {
+                machine = { ...machine, desired: deleting ? 'delete' : 'stop', intentRevision: 3 };
+                return Response.json({ machine, replayed: false });
+            }
+            if (path.endsWith('/controller/submit-intent')) return Response.json({ machine, submitted: true });
+            if (path.endsWith('/controller/report-intent')) return Response.json({ machine: deleting
+                ? { ...machine, allocation: 'confirmed-absent', resource: undefined } : { ...machine, observation } });
+            if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+            return Response.json({ error: 'unsupported' }, { status: 404 });
+        });
+        const account = await captureLazyActionAccountContext(target.id);
+        try {
+            const actionInput = { homeId, managedId: retained.id, ...input };
+            const context = { surface: 'ui', authority: 'present_user', serverId: target.id,
+                actionRequestId: 'agent37-control', runtimeAccountId: 'account-a' } as const;
+            const result = await prepareUiManagedProvisionerAdmission({ actionId, input: actionInput, context }, account);
+            if (!installed) {
+                const { resolveActionExecutionFailureMessage } = await import('./resolveActionExecutionFailureMessage');
+                expect(result).toMatchObject({ ok: false, errorCode: 'provider_unavailable' });
+                expect(resolveActionExecutionFailureMessage(result, 'Check failed')).toBe('session.providerEndpointFailure.unavailable');
+                return;
+            }
+            expect(result).toMatchObject({ children: expect.arrayContaining([{
+                action: { pluginId: manifest.id, localId: role }, role,
+            }]) });
+            if (actionId === 'machines.managed.bootstrap.retry') return;
+            if (!result || !('children' in result)) throw new Error('Expected selected Agent37 children');
+            const { createHostReviewedChildPortV1 } = await import('@happier-dev/protocol/actions/actionExecutor');
+            const { executeManagedMachineNativeAction } = await import('../../api/machines/managedMachineOrigination');
+            const native = vi.fn(async (body: unknown) => {
+                expect(body).toMatchObject({ input: { resource: retained.resource!.value } });
+                return { ok: true as const, result: (body as { action: { localId: string } }).action.localId === 'inspect'
+                    ? observation : { kind: 'confirmed' } };
+            });
+            const hostReviewedChild = createHostReviewedChildPortV1({ actionId, input: actionInput, context,
+                plan: result, reviewAdmitted: true, execute: native });
+            const executed = await executeManagedMachineNativeAction({ account, actionId, input: actionInput,
+                context: { ...context, hostReviewedChild } });
+            expect(executed).toMatchObject(actionId === 'machines.managed.inspect'
+                ? { ok: true, result: { machine: { observation } } } : { ok: true, result: { kind: 'accepted', managedId: retained.id } });
+            expect(native).toHaveBeenCalledWith(expect.objectContaining({ action: { pluginId: manifest.id, localId: role },
+                input: { resource: retained.resource!.value, ...(role === 'power' ? { intent: 'stop' } : {}) } }), expect.anything(), 'action.invoke');
+        } finally { account.dispose(); }
     });
 
     it.each(['execute', 'prepare', 'selected'] as const)('lists bundled Account provisioners before the first Machine or plugin intent exists (%s)', async method => {
@@ -265,6 +356,44 @@ describe('managed native UI Action frontdoor', () => {
             })();
         expect(result).toEqual({ ok: true, result: page });
         expect(artifacts.list()).toHaveLength(0);
+    });
+
+    it('sends an inventory Delete directly to Home without reading a retained Machine', async () => {
+        const target = await upsertServerProfile({ serverUrl: 'https://inventory-delete.test' });
+        const homeId = 'srv_inventory_delete';
+        await setServerProfileIdentityForUrl(target.serverUrl, homeId);
+        await resetPendingQueueState({ serverId: 'server-b', accountId: 'account-b' });
+        const token = `e30.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'account-a', tokenEpoch: 3,
+            provenance: { v: 1, kind: 'account', authority: 'present_user' } })), 'base64url')}.signature`;
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
+        const input = {
+            homeId, providerInventory: { providerId: 'provider-a', nativeId: 'native-a', managedId: 'unrecorded-a' },
+            intent: 'delete', reviewedDependencies: true,
+        };
+        const machineRequests: { path: string; method?: string; body: unknown }[] = [];
+        const output = { kind: 'provider-inventory-deleted' };
+        setRuntimeFetch(async (rawUrl, init) => {
+            const { pathname } = new URL(String(rawUrl));
+            const plainAccount = createPlainAccountActionAdmissionHttpResponse(pathname);
+            if (plainAccount) return plainAccount;
+            if (pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+            if (pathname.startsWith('/v1/machines')) {
+                machineRequests.push({ path: pathname, method: init?.method, body: init?.body ? JSON.parse(String(init.body)) : null });
+            }
+            if (pathname === '/v1/machines/managed/actions/delete') return Response.json(output);
+            return Response.json({ code: 'unexpected_request' }, { status: 404 });
+        });
+
+        const confirmation = holdNativeConfirmation();
+        const pending = createDefaultActionExecutor().execute('machines.managed.delete', input, {
+            serverId: target.id, expectedAccountId: 'account-a', surface: 'ui', authority: 'present_user',
+        });
+
+        await vi.waitFor(() => expect(confirmation.presented).toHaveLength(1));
+        expect(machineRequests).toEqual([]);
+        confirmation.settle(true);
+        await expect(pending).resolves.toEqual({ ok: true, result: output });
+        expect(machineRequests).toEqual([{ path: '/v1/machines/managed/actions/delete', method: 'POST', body: input }]);
     });
 
     it.each(['execute', 'prepare'] as const)('keeps required Delete approval at the retained controller (%s)', async method => {

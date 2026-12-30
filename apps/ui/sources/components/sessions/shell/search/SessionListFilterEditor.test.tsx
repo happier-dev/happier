@@ -77,7 +77,6 @@ function editorProps(overrides: HarnessOverrides = {}): SessionListFilterEditorP
         tags: [],
         labels,
         updateFilters: vi.fn(),
-        removeAuthoritativelyDeletedSelections: vi.fn(),
         setIncludeInactive: vi.fn(),
         setSource: vi.fn(),
         resetFilters: vi.fn(),
@@ -111,6 +110,44 @@ describe('the Sessions filter menu', () => {
             expect(projectRowsRead).toBeGreaterThan(0);
             await screen.unmount();
         } finally { storage.setState(previous, true); }
+    });
+
+    it('offers populated Projects only with applicable kinds and keeps the held token removable', async () => {
+        const previous = storage.getState();
+        const scope = { serverId: getActiveServerSnapshot().serverId, accountId: 'filter-project-applicability' };
+        const project = { serverId: scope.serverId, projectKey: 'release-project' };
+        storage.setState({ profileScope: scope, projectAccountRows: createProjectAccountRowsFixture(scope, { workspaceRefs: [{
+            ...project, id: 'release-workspace', machineId: 'm', rootPath: '/release', label: 'Release project', createdAtMs: 1,
+        }] }) });
+        const defaults = createSessionListViewFilterDefaults({ homeServerIds: [scope.serverId] });
+        const updateFilters = vi.fn();
+        let filter!: CollectionFilter;
+        function Filter({ show, held = false }: { show: typeof defaults.show; held?: boolean }) {
+            filter = useSessionListFilter(editorProps({
+                homes: [{ serverId: scope.serverId, label: 'Home' }],
+                filters: { ...defaults, show, ...(held ? { projects: { include: [project], exclude: [] } } : {}) },
+                updateFilters,
+            }), true).build(LABELS);
+            return null;
+        }
+        const screen = await renderScreen(<Filter show={['runs']} />);
+        const projectField = () => {
+            const menu = buildCollectionConditionMenu(filter, { query: '' });
+            return [...menu.items, ...menu.groups.flatMap(group => group.items)].find(entry => entry.id === fieldId('projects'));
+        };
+        try {
+            expect(projectField()).toBeUndefined();
+            await screen.update(<Filter show={['sessions', 'runs']} />);
+            expect(projectField()?.submenu?.items.some(option => option.label === 'Release project')).toBe(true);
+            await screen.update(<Filter show={['runs']} held />);
+            const token = buildCollectionConditionTokens(filter).find(entry => entry.fieldId === 'projects');
+            expect(token).toMatchObject({ value: 'Release project', removable: true });
+            await act(async () => filter.onChange({ type: 'remove', rowId: token!.rowId }));
+            expect(updateFilters.mock.lastCall?.[0].projects).toBeUndefined();
+        } finally {
+            await screen.unmount();
+            storage.setState(previous, true);
+        }
     });
 
     it('keeps the fixed Runs filter summary visible at its default and Reset preserves the Runs destination', async () => {
@@ -171,7 +208,7 @@ describe('the Sessions filter menu', () => {
         const defaults = createSessionListViewFilterDefaults({ homeServerIds: ['home-a'] });
         const controller: SessionListViewFilterController = {
             filters: defaults, displayFilters: defaults, defaultFilters: defaults, contextDefaultFilters: defaults, updateFilters: vi.fn(), setSearchQuery: vi.fn(),
-            removeAuthoritativelyDeletedSelections: vi.fn(), resetFilters: vi.fn(), includeInactive: true,
+            resetFilters: vi.fn(), includeInactive: true,
             navigationRequest: null, acknowledgeNavigationRequest: vi.fn(),
             corpusStorage: 'active', setIncludeInactive: vi.fn(), setSource: vi.fn(), queryEnabled: true, identityConflictHomeIds: [],
             corpusPresentation: 'semantic_query', queryHomes: [], pagingHomes: [], followingAvailable: true,
@@ -242,6 +279,24 @@ describe('the Sessions filter menu', () => {
         expect(menu.tokens().map((token) => token.fieldId)).toEqual(['startedBy']);
         await menu.remove('startedBy');
         expect(menu.tokens()).toEqual([]);
+    });
+
+    it.each([
+        { operator: 'is', saved: false, expected: { include: [], exclude: ['failed'] } },
+        { operator: 'is_not', saved: false, expected: { include: ['thinking'], exclude: [] } },
+        { operator: 'is', saved: true, expected: { include: ['ready'], exclude: ['failed'] } },
+        { operator: 'is_not', saved: true, expected: { include: ['thinking'], exclude: ['disconnected'] } },
+    ] as const)('restores only the removed status operator ($operator, saved Space $saved)', async ({ operator, saved, expected }) => {
+        const defaults = createSessionListViewFilterDefaults({ homeServerIds: ['home-a'] });
+        const updateFilters = vi.fn();
+        const menu = await mountFilter(() => editorProps({
+            filters: { ...defaults, statuses: { include: ['thinking'], exclude: ['failed'] } },
+            ...(saved ? { baseFilters: { ...defaults, statuses: { include: ['ready'], exclude: ['disconnected'] } } } : {}),
+            updateFilters,
+        }));
+        const row = menu.filter().model.rows.find(row => row.fieldId === 'statuses' && row.operator === operator)!;
+        await act(async () => menu.filter().onChange({ type: 'remove', rowId: row.id }));
+        expect(updateFilters).toHaveBeenCalledWith(expect.objectContaining({ statuses: expected }));
     });
 
     it('keeps the Runs destination fixed while leaving its Started by field available', async () => {

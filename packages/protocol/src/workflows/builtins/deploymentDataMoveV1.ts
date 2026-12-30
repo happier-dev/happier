@@ -109,6 +109,7 @@ export function createDeploymentDataMoveWorkflowV1(reviewed?: StatefulDeployment
   const restore = (ref: References): Bindings => ({
     ...fields('restoreTarget', keys(DeploymentBackupRestorePrepareInputV1Schema, reviewed?.restoreTarget)
       .filter(key => key !== 'mode' && key !== 'source')),
+    ...(!reviewed ? { destination: operand('restoreTarget', 'destination') } : {}),
     // The Run's admitted backup result travels with the copy: a destination on another Machine never ran it.
     source: { kind: 'object', fields: { kind: literal('repository'), origin: operand('origin'),
       snapshotId: { kind: 'item', field: 'value', path: ['snapshot', 'snapshotId'] }, backupOperationId: ref('backup', ['operationId']),
@@ -172,7 +173,8 @@ export function createDeploymentDataMoveWorkflowV1(reviewed?: StatefulDeployment
     const successful = phase.recoverRefusal ? all(hasResult, phase.success(ref)) : phase.success(ref);
     return [{ kind: 'action', id: phase.id, name: phase.name, actionId: phase.actionId, input: phase.fields(ref),
       ...(phase.onlyWhen ? { onlyWhen: phase.onlyWhen } : {}),
-      ...(phase.recoverRefusal ? { onFailure: { then: 'continue' as const, steps: recovery(`${phase.id}Refused`, false) } } : {}) },
+      ...(phase.recoverRefusal ? { onFailure: { then: 'continue' as const, steps: recovery(`${phase.id}Refused`, false) } }
+        : phase.failed ? { onFailure: { then: 'continue' as const } } : {}) },
       { kind: 'if', id: `${phase.id}Succeeded`, name: `Check the result: ${phase.name}`,
         when: next.length ? successful : { kind: 'not', condition: successful },
         then: next.length ? next : failed, otherwise: next.length ? (phase.recoverRefusal
@@ -198,7 +200,8 @@ export function createDeploymentDataMoveWorkflowV1(reviewed?: StatefulDeployment
       environmentId: operand('origin', 'environmentId'), expectedRevision: operand('backupTarget', 'expectedRevision'),
       copyRestoreSeal: { kind: 'object', fields: { machineId: operand('restoreTarget', 'machineId'),
         installationId: operand('restoreTarget', 'installationId') } } }),
-    success: ref => ({ kind: 'any', conditions: [sourceMachine, equal(ref('copyRestoreSeal', ['ok']), true)] }),
+    success: ref => ({ kind: 'any', conditions: [sourceMachine,
+      all({ kind: 'exists', value: ref('copyRestoreSeal') }, equal(ref('copyRestoreSeal', ['ok']), true))] }),
     failed: [{ kind: 'wait', id: 'copyRestoreSealRefused', name: 'Needs decision',
       document: document('The destination Machine could not receive the source backup credential, so nothing has been stopped. Inspect this step’s refusal, fix it, and start a new Move.') }] };
   const restoreAndCutover = (depth: number, producers: Readonly<Record<string, number>>): WorkflowBlock[] => [{ kind: 'loop', id: 'snapshots',

@@ -10,8 +10,11 @@ export {
 import { AccountEncryptionOffCiphertextSchema } from './encryptionMode.js';
 import { maxCodeUnits } from '../strings/maxCodeUnits.js';
 import { AccountEncryptionMigrateDiscussionsDirectiveV1Schema } from '../discussions/accountEncryptionMigration.js';
-import { ArtifactReviewGraphAccountEncryptionMigrationReplacementV1Schema } from '../artifacts/artifactAccountEncryptionMigrationV1.js';
-import { ArtifactActionTriggerDefinitionsAccountEncryptionMigrationReplacementV1Schema } from '../artifacts/artifactAccountEncryptionMigrationV1.js';
+import {
+  ArtifactActionTriggerDefinitionsAccountEncryptionMigrationReplacementV1Schema,
+  ArtifactDesignBuildAccountEncryptionMigrationReplacementV1Schema,
+  ArtifactReviewGraphAccountEncryptionMigrationReplacementV1Schema,
+} from '../artifacts/artifactAccountEncryptionMigrationV1.js';
 import { ArtifactKeyHandoffRequiredResponseV1Schema } from '../artifacts/artifactOwnerV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { zodSchemaToJsonSchemaObject } from '../actions/actionInputJsonSchema.js';
@@ -71,10 +74,12 @@ import {
 } from '../connect/qualifiedConnectedAccountProjectionsV4.js';
 import { PluginContributionLocalIdSchema } from '../plugins/contributionIdentity.js';
 import { PluginIdSchema } from '../plugins/pluginId.js';
+import { PluginAccountStorageEnvelopeV1Schema } from '../plugins/data/accountKvV1.js';
+import { PluginAccountSettingsContentV1Schema } from '../plugins/settings/accountSettingsV1.js';
 import {
   PluginCollectionContentEnvelopeV1Schema,
   PluginCollectionContractDigestV1Schema,
-  PluginCollectionOpaqueCursorV1Schema,
+  PluginCollectionProjectionV1Schema,
   PluginCollectionRevisionV1Schema,
   PluginCollectionRowIdV1Schema,
   PluginCollectionSchemaVersionV1Schema,
@@ -97,17 +102,12 @@ import {
   AutomationOccurrenceEvidenceEqualityTagV1Schema,
 } from '../automations/automationOccurrenceV1.js';
 import {
-  AutomationIdV1Schema,
-} from '../automations/automationIdV1.js';
-import { AutomationRunCauseSchema } from '../automations/automationRunCause.js';
-import {
   WorkflowInvocationRecordIdSchema,
-  WorkflowRunIdV1Schema,
 } from '../workflows/workflowIdsV1.js';
 import {
-  WorkflowRunAutomationOriginV1Schema,
-  WorkflowRunDirectOriginV1Schema,
+  WorkflowRunDestinationWriteV1Schema,
   WorkflowRunInvocationIndexV1Schema,
+  WorkflowRunStoredEnvelopeStringSchema,
 } from '../workflows/workflowProgressV1.js';
 import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopesV1Schema } from '../workflows/workflowRunKeyV1.js';
 import { SessionDataKeyEnvelopeBytesV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
@@ -118,9 +118,6 @@ import {
 import {
   MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES,
 } from '../automations/automationStoredContentEnvelopeV1.js';
-import {
-  AUTOMATION_TEMPLATE_CIPHERTEXT_MAX_CHARS,
-} from '../automations/automationTemplateEnvelope.js';
 import { AccountSettingsStoredContentEnvelopeSchema } from './settings/accountSettingsStoredContentEnvelope.js';
 import { AccountEncryptionMigrateSavedSecretResourcesDirectiveV1Schema, type AccountEncryptionMigrateSavedSecretResourcesDirectiveV1 } from './settings/savedSecretResourceActionsV1.js';
 import { AccountEncryptionMigrateManagedMachinePresetsDirectiveV1Schema, type AccountEncryptionMigrateManagedMachinePresetsDirectiveV1 } from '../machines/managed/managedMachinePresetV1.js';
@@ -342,11 +339,11 @@ export type AccountEncryptionMigrateConnectedServicesDirective = z.infer<
  * ceiling would make a validly persisted envelope unmigratable.
  */
 export const ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS = {
-  templateCiphertext: z.string().check(z.minLength(1), z.maxLength(AUTOMATION_TEMPLATE_CIPHERTEXT_MAX_CHARS)),
+  templateCiphertext: z.string().check(z.minLength(1), maxCodeUnits(MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES)),
   triggerDefinitionEnvelope: z.string().check(z.minLength(1), maxCodeUnits(MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES)),
-  triggerEvidenceEnvelope: z.string().check(z.minLength(1), z.maxLength(220_000)),
+  triggerEvidenceEnvelope: z.string().check(z.minLength(1), maxCodeUnits(MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES)),
   occurrenceEvidenceEqualityTag: AutomationOccurrenceEvidenceEqualityTagV1Schema,
-  executionInputEnvelope: z.string().check(z.minLength(1), z.maxLength(220_512)),
+  executionInputEnvelope: z.string().check(z.minLength(1), maxCodeUnits(MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES)),
   resultEnvelope: z.string().check(z.minLength(1), maxCodeUnits(MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES)),
   replyContextEnvelope: z.string().check(z.minLength(1), maxCodeUnits(MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES)),
   failureDetailEnvelope: z.string().check(z.minLength(1), maxCodeUnits(MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES)),
@@ -385,6 +382,9 @@ const AutomationsMigrationItemSchema = lazyZodSchema(() => z.strictObject({
     triggerDefinitionEnvelopes: AutomationTriggerDefinitionEnvelopesMigrationSchema,
   }));
 
+const WorkflowDestinationMigrationEnvelopesSchema = lazyZodSchema(() =>
+  z.array(WorkflowRunDestinationWriteV1Schema.shape.contentEnvelope));
+
 /**
  * One immutable retained-Run private-content transition. Run
  * revision is the canonical monotonic Run-row currentness boundary;
@@ -392,22 +392,38 @@ const AutomationsMigrationItemSchema = lazyZodSchema(() => z.strictObject({
  * Account coordinator owns mode activation.
  */
 export const AccountEncryptionMigrateWorkflowRunDirectiveSchema = lazyZodSchema(() => z.strictObject({
-  sourceAcceptedSnapshotEnvelope: ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.resultEnvelope,
-  acceptedSnapshotEnvelope: ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.resultEnvelope,
-  sourceCheckpointEnvelope: z.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.resultEnvelope),
-  checkpointEnvelope: z.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.resultEnvelope),
+  sourceAcceptedSnapshotEnvelope: WorkflowRunStoredEnvelopeStringSchema,
+  acceptedSnapshotEnvelope: WorkflowRunStoredEnvelopeStringSchema,
+  sourceCheckpointEnvelope: z.nullable(WorkflowRunStoredEnvelopeStringSchema),
+  checkpointEnvelope: z.nullable(WorkflowRunStoredEnvelopeStringSchema),
   expectedDataEncryptionKey: zMini.nullable(SessionDataKeyEnvelopeBytesV1Schema),
   recipientKeyEnvelopes: WorkflowRunRecipientKeyEnvelopesV1Schema,
   invocations: z.array(z.strictObject({
     id: WorkflowInvocationRecordIdSchema,
     expectedContentRevision: WorkflowRunInvocationIndexV1Schema.shape.contentRevision,
-    sourceContentEnvelope: ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.resultEnvelope,
-    contentEnvelope: ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.resultEnvelope,
+    sourceContentEnvelope: WorkflowRunStoredEnvelopeStringSchema,
+    contentEnvelope: WorkflowRunStoredEnvelopeStringSchema,
+    destinationEnvelopes: z.optional(WorkflowDestinationMigrationEnvelopesSchema),
   })),
 }));
 export type AccountEncryptionMigrateWorkflowRunDirective = z.infer<typeof AccountEncryptionMigrateWorkflowRunDirectiveSchema>;
 
-const AutomationRunMigrationItemSchema = lazyZodSchema(() => z.strictObject({
+// The result column serves both Run kinds. Workflow Runs reuse their storage
+// schema while other Automation Runs retain the existing result budget.
+const checkAutomationMigrationRunResult = z.superRefine<{
+  resultEnvelope: string | null;
+  workflow?: unknown;
+}>((row, context) => {
+  if (row.workflow !== undefined || row.resultEnvelope === null) return;
+  const result = ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.resultEnvelope.safeParse(row.resultEnvelope);
+  if (!result.success) {
+    for (const issue of result.error.issues) {
+      context.addIssue({ ...issue, path: ['resultEnvelope', ...issue.path] });
+    }
+  }
+});
+
+const AutomationRunMigrationItemShape = {
     runId: z.string().check(z.minLength(1), z.maxLength(256)),
     expectedRunRevision: NonNegativeSafeIntegerSchema,
     triggerDefinitionEnvelope: z.optional(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.triggerDefinitionEnvelope),
@@ -418,15 +434,17 @@ const AutomationRunMigrationItemSchema = lazyZodSchema(() => z.strictObject({
     executionInputEnvelope:
       z.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.executionInputEnvelope),
     resultEnvelope:
-      z.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.resultEnvelope),
+      z.nullable(WorkflowRunStoredEnvelopeStringSchema),
     replyContextEnvelope:
       z.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.replyContextEnvelope),
     failureDetailEnvelope:
       z.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.failureDetailEnvelope),
-    workflow: z.optional(AccountEncryptionMigrateWorkflowRunDirectiveSchema),
-  }));
+} as const;
 
-export const ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATIONS_MAX_ITEMS = 500;
+const AutomationRunMigrationItemSchema = lazyZodSchema(() => z.strictObject({
+    ...AutomationRunMigrationItemShape,
+    workflow: z.optional(AccountEncryptionMigrateWorkflowRunDirectiveSchema),
+  }).check(checkAutomationMigrationRunResult));
 
 export const AccountEncryptionMigrateAutomationsDirectiveSchema =
   lazyZodSchema(() => z.discriminatedUnion('action', [
@@ -434,10 +452,12 @@ export const AccountEncryptionMigrateAutomationsDirectiveSchema =
     z.strictObject({ action: z.literal('clear') }),
     z.strictObject({
         action: z.literal('migrate'),
-        templates: z
-          .array(AutomationsMigrationItemSchema).check(z.maxLength(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATIONS_MAX_ITEMS)),
-        runs: z
-          .array(AutomationRunMigrationItemSchema).check(z.maxLength(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATIONS_MAX_ITEMS)),
+        templates: z.array(AutomationsMigrationItemSchema),
+        runs: z.array(AutomationRunMigrationItemSchema),
+        retainedFinishedRuns: z.optional(z.strictObject({
+          afterRunId: z.nullable(AutomationRunMigrationItemSchema.shape.runId),
+          count: NonNegativeSafeIntegerSchema,
+        })),
       }),
   ]));
 export type AccountEncryptionMigrateAutomationsDirective = z.infer<
@@ -448,24 +468,33 @@ export type AccountEncryptionMigrateAutomationsDirectiveInput = z.input<
   typeof AccountEncryptionMigrateAutomationsDirectiveSchema
 >;
 
-/** Complete current owner inventory for the active V4 transition, not V5 staging. */
-export const AccountEncryptionMigrateAutomationsInventoryResponseSchema = lazyZodSchema(() => z.strictObject({
-  templates: z.array(AutomationsMigrationItemSchema).check(z.maxLength(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATIONS_MAX_ITEMS)),
-  runs: z.array((<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(AutomationRunMigrationItemSchema, { workflow: true }), {
+const AutomationRunMigrationInventoryItemSchema = lazyZodSchema(() =>
+  z.strictObject({
+    ...AutomationRunMigrationItemShape,
     automationId: z.nullable(z.string().check(z.minLength(1))),
     occurrenceKey: z.nullable(z.string().check(z.minLength(1))),
     triggerId: z.nullable(z.string().check(z.minLength(1))),
     summaryCiphertext: z.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.summaryCiphertext),
     workflow: z.optional(z.strictObject({
-      acceptedSnapshotEnvelope: ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.resultEnvelope,
-      checkpointEnvelope: z.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.resultEnvelope),
+      acceptedSnapshotEnvelope: WorkflowRunStoredEnvelopeStringSchema,
+      checkpointEnvelope: z.nullable(WorkflowRunStoredEnvelopeStringSchema),
       keyCensus: WorkflowRunRecipientCensusResponseV1Schema,
       invocations: z.array(z.strictObject({
         index: WorkflowRunInvocationIndexV1Schema,
-        contentEnvelope: ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.resultEnvelope,
+        contentEnvelope: WorkflowRunStoredEnvelopeStringSchema,
+        destinationEnvelopes: z.optional(WorkflowDestinationMigrationEnvelopesSchema),
       })),
     })),
-  }))).check(z.maxLength(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATIONS_MAX_ITEMS)),
+  }).check(checkAutomationMigrationRunResult));
+
+export const AccountEncryptionMigrateAutomationsInventoryResponseSchema = lazyZodSchema(() => z.strictObject({
+  templates: z.array(AutomationsMigrationItemSchema),
+  runs: z.array(AutomationRunMigrationInventoryItemSchema),
+  finishedRuns: z.optional(z.strictObject({
+    total: NonNegativeSafeIntegerSchema,
+    items: z.array(AutomationRunMigrationInventoryItemSchema),
+    nextBeforeRunId: z.optional(AutomationRunMigrationItemSchema.shape.runId),
+  })),
 }));
 export type AccountEncryptionMigrateAutomationsInventoryResponse = z.infer<typeof AccountEncryptionMigrateAutomationsInventoryResponseSchema>;
 
@@ -485,7 +514,7 @@ export const AccountEncryptionMigrateMachinesDirectiveSchema =
     z.strictObject({ action: z.literal('assert_empty') }),
     z.strictObject({
         action: z.literal('migrate'),
-        items: z.array(AccountEncryptionMigrateMachineItemSchema).check(z.maxLength(500)),
+        items: z.array(AccountEncryptionMigrateMachineItemSchema),
       }),
   ]));
 export type AccountEncryptionMigrateMachinesDirective = z.infer<
@@ -509,7 +538,7 @@ export const AccountEncryptionMigrateTodosDirectiveSchema =
     z.strictObject({ action: z.literal('assert_empty') }),
     z.strictObject({
         action: z.literal('migrate'),
-        items: z.array(AccountEncryptionMigrateTodoItemSchema).check(z.maxLength(1_000)),
+        items: z.array(AccountEncryptionMigrateTodoItemSchema),
       }),
   ]));
 export type AccountEncryptionMigrateTodosDirective = z.infer<
@@ -545,6 +574,7 @@ const AccountEncryptionMigrateArtifactItemSchema = lazyZodSchema(() => z.strictO
     artifactId: z.string().check(z.uuid()),
     reviewGraph: z.optional(ArtifactReviewGraphAccountEncryptionMigrationReplacementV1Schema),
     actionTriggerDefinitions: z.optional(ArtifactActionTriggerDefinitionsAccountEncryptionMigrationReplacementV1Schema),
+    designBuilds: z.optional(ArtifactDesignBuildAccountEncryptionMigrationReplacementV1Schema),
     expectedHeaderVersion: NonNegativeSafeIntegerSchema,
     expectedBodyVersion: NonNegativeSafeIntegerSchema,
     header: z.string().check(z.minLength(1), z.maxLength(4_000_000)),
@@ -555,6 +585,8 @@ const AccountEncryptionMigrateArtifactItemSchema = lazyZodSchema(() => z.strictO
     expectedProvenance: z.optional(z.nullable(z.string().check(z.minLength(1)))),
     expectedProvenanceDataEncryptionKey: z.optional(z.nullable(z.string().check(z.minLength(1), z.maxLength(16_384)))),
     provenance: z.optional(z.nullable(z.string().check(z.minLength(1)))),
+    // The converted body is shared with the new head. Provenance is bound to the former body version.
+    retainedHeadProvenance: z.optional(z.nullable(z.string().check(z.minLength(1)))),
     provenanceDataEncryptionKey: z.optional(z.nullable(z.string().check(z.minLength(1), z.maxLength(16_384)))),
     recipientKeyEnvelopes: ArtifactRecipientKeyEnvelopesV1Schema,
     blobs: z.array(z.strictObject({
@@ -637,7 +669,7 @@ export const AccountEncryptionMigrateSessionsDirectiveSchema =
     z.strictObject({ action: z.literal('assert_empty') }),
     z.strictObject({
         // The Account transition is one atomic census. Its real transport
-        // ceiling is the aggregate 8 MiB request bound enforced at ingress;
+        // ceiling is the Home’s HTTP request body limit enforced at ingress;
         // an item-count ceiling rejects otherwise valid complete inventories.
         action: z.literal('migrate'),
         items: z.array(AccountEncryptionMigrateSessionItemSchema),
@@ -729,8 +761,6 @@ export type AccountEncryptionMigratePetsDirective = z.infer<
   typeof AccountEncryptionMigratePetsDirectiveSchema
 >;
 
-export const ACCOUNT_ENCRYPTION_MIGRATE_REQUEST_MAX_UTF8_BYTES = 8_000_000;
-
 /** One Account-owned new-session draft replacement in the atomic V4 migration. */
 export const AccountEncryptionMigrateSessionDraftItemSchema = lazyZodSchema(() => z.strictObject({
   address: z.strictObject({
@@ -765,7 +795,10 @@ function refineAccountEncryptionMigrateRequest(
     };
     artifacts?: {
       action: string;
-      items?: Array<{ blobs: Array<{ content: { t: string } }> }>;
+      items?: Array<{
+        blobs: Array<{ content: { t: string } }>;
+        designBuilds?: z.infer<typeof ArtifactDesignBuildAccountEncryptionMigrationReplacementV1Schema>;
+      }>;
     };
     promptLibrary?: AccountEncryptionMigratePromptLibraryDirectiveV1;
     sessionFollowRules?: AccountEncryptionMigrateSessionFollowRulesDirectiveV1;
@@ -892,9 +925,9 @@ function refineAccountEncryptionMigrateRequest(
       if (item.replacement.content.t !== targetEnvelopeKind) context.addIssue({ code: 'custom',
         path: ['managedMachinePresets', 'snapshots', index, 'replacement', 'content'], message: 'Managed Preset retained snapshot replacement must match the target Account mode' });
     });
-    const privateLabelSourceEnvelopeKind = targetEnvelopeKind === 'plain' ? 'encrypted' : 'plain';
+    const sourceEnvelopeKind = targetEnvelopeKind === 'plain' ? 'encrypted' : 'plain';
     request.privateLabels?.items.forEach((item, index) => {
-      if (item.expectedLabel.content.t !== privateLabelSourceEnvelopeKind) {
+      if (item.expectedLabel.content.t !== sourceEnvelopeKind) {
         context.addIssue({
           code: 'custom',
           path: ['privateLabels', 'items', index, 'expectedLabel', 'content'],
@@ -910,11 +943,21 @@ function refineAccountEncryptionMigrateRequest(
       }
     });
     if (request.artifacts?.action === 'migrate' && request.artifacts.items) {
-      request.artifacts.items.forEach((item, index) => item.blobs.forEach((blob, blobIndex) => {
-        if (blob.content.t !== targetEnvelopeKind) context.addIssue({ code: 'custom',
-          path: ['artifacts', 'items', index, 'blobs', blobIndex, 'content'],
-          message: 'Artifact blob replacement must match the target account encryption mode' });
-      }));
+      request.artifacts.items.forEach((item, index) => {
+        item.blobs.forEach((blob, blobIndex) => {
+          if (blob.content.t !== targetEnvelopeKind) context.addIssue({ code: 'custom',
+            path: ['artifacts', 'items', index, 'blobs', blobIndex, 'content'],
+            message: 'Artifact blob replacement must match the target account encryption mode' });
+        });
+        item.designBuilds?.forEach((build, buildIndex) => {
+          if (build.expectedManifest.t !== sourceEnvelopeKind) context.addIssue({ code: 'custom',
+            path: ['artifacts', 'items', index, 'designBuilds', buildIndex, 'expectedManifest'],
+            message: 'Artifact Design Build manifest must match the source Account mode' });
+          if (build.manifest.t !== targetEnvelopeKind) context.addIssue({ code: 'custom',
+            path: ['artifacts', 'items', index, 'designBuilds', buildIndex, 'manifest'],
+            message: 'Artifact Design Build replacement must match the target Account mode' });
+        });
+      });
     }
     if (
       request.connectedServices.action === 'migrate'
@@ -955,8 +998,6 @@ function refineAccountEncryptionMigrateRequest(
         }
       });
     }
-    const sourceEnvelopeKind =
-      request.toMode === 'plain' ? 'encrypted' : 'plain';
     if (request.sessions?.action === 'migrate' && request.sessions.items) {
       request.sessions.items.forEach((item, index) => {
         if (isAccountEncryptionMigrateRetainedSessionItem(item)) return;
@@ -1121,19 +1162,8 @@ export type AccountEncryptionMigrateExternalAuthProof = z.infer<
   typeof AccountEncryptionMigrateExternalAuthProofSchema
 >;
 
-/**
- * V5 is an Account-owned migration transition. Collection rows only provide
- * exact source/target evidence; they never own transition authority or state.
- */
-export const AccountEncryptionMigrateTransitionIdSchema = lazyZodSchema(() => z.string().check(z.uuid()));
-export type AccountEncryptionMigrateTransitionId = z.infer<
-  typeof AccountEncryptionMigrateTransitionIdSchema
->;
-
 export const ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS =
   500;
-export const ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_STAGE_BATCH_MAX_UTF8_BYTES =
-  8 * 1024 * 1024;
 
 const AccountEncryptionMigrateCollectionIdentityShape = {
   pluginId: asProtocolZod(PluginIdSchema),
@@ -1152,73 +1182,52 @@ const AccountEncryptionMigrateCollectionSourceShape = {
   resource: z.optional(ResourceAccessRecipientCensusV1Schema),
 } as const;
 
-/** The exact Collection row state from which a transition client derives a target. */
-export const AccountEncryptionMigrateCollectionInventoryItemSchema = lazyZodSchema(() => z.strictObject(AccountEncryptionMigrateCollectionSourceShape));
-export type AccountEncryptionMigrateCollectionInventoryItem = z.infer<
-  typeof AccountEncryptionMigrateCollectionInventoryItemSchema
->;
+const AccountEncryptionMigratePluginRecordShape = {
+  pluginId: asProtocolZod(PluginIdSchema),
+  revision: NonNegativeSafeIntegerSchema,
+} as const;
 
-/** One staged Collection replacement, guarded by identity, revision, and contract. */
-export const AccountEncryptionMigrateCollectionStageItemSchema = lazyZodSchema(() => z.strictObject({
-    ...AccountEncryptionMigrateCollectionIdentityShape,
-    expectedRevision: PluginCollectionRevisionV1Schema,
-    sourceEnvelope: PluginCollectionContentEnvelopeV1Schema,
-    targetEnvelope: PluginCollectionContentEnvelopeV1Schema,
-    recipientKeyEnvelopes: z.optional(ResourceRecipientKeyEnvelopesV1Schema),
-    schemaVersion: PluginCollectionSchemaVersionV1Schema,
-    contractDigest: PluginCollectionContractDigestV1Schema,
-  }));
-export type AccountEncryptionMigrateCollectionStageItem = z.infer<
-  typeof AccountEncryptionMigrateCollectionStageItemSchema
->;
+/** Live plugin Settings and KV use the same envelopes for inventory and replacement. */
+export const AccountEncryptionMigratePluginRecordsSchema = lazyZodSchema(() => z.strictObject({
+  settings: z.array(z.strictObject({
+    ...AccountEncryptionMigratePluginRecordShape,
+    envelope: PluginAccountSettingsContentV1Schema,
+  })),
+  storage: z.array(z.strictObject({
+    ...AccountEncryptionMigratePluginRecordShape,
+    envelope: PluginAccountStorageEnvelopeV1Schema,
+  })),
+}));
+export type AccountEncryptionMigratePluginRecords = z.infer<typeof AccountEncryptionMigratePluginRecordsSchema>;
 
-export const AccountEncryptionMigrateTransitionPrepareRequestSchema = lazyZodSchema(() => z.strictObject({
-    toMode: AccountEncryptionMigrateToModeSchema,
-    expectedAccountVersion: NonNegativeSafeIntegerSchema,
-    expectedSigningKeyFingerprint: z.nullable(z.string().check(z.minLength(1), z.maxLength(256))),
-    expectedContentKeyFingerprint: z.nullable(z.string().check(z.minLength(1), z.maxLength(256))),
-  }));
-export type AccountEncryptionMigrateTransitionPrepareRequest = z.infer<
-  typeof AccountEncryptionMigrateTransitionPrepareRequestSchema
->;
+export const AccountEncryptionMigrateCollectionRowInventoryItemSchema = lazyZodSchema(() => z.strictObject({
+  ...AccountEncryptionMigrateCollectionSourceShape,
+  sourceEnvelope: z.nullable(PluginCollectionContentEnvelopeV1Schema),
+  projection: PluginCollectionProjectionV1Schema,
+}));
+export type AccountEncryptionMigrateCollectionRowInventoryItem = z.infer<typeof AccountEncryptionMigrateCollectionRowInventoryItemSchema>;
 
-/** Server-created transition facts that authorization and every stage bind to. */
-export const AccountEncryptionMigrateTransitionPrepareResponseSchema = lazyZodSchema(() => z.strictObject({
-    transitionId: AccountEncryptionMigrateTransitionIdSchema,
-    fromMode: AccountEncryptionMigrateToModeSchema,
-    toMode: AccountEncryptionMigrateToModeSchema,
-    expectedAccountVersion: NonNegativeSafeIntegerSchema,
-    expectedSigningKeyFingerprint: z.nullable(z.string().check(z.minLength(1), z.maxLength(256))),
-    expectedContentKeyFingerprint: z.nullable(z.string().check(z.minLength(1), z.maxLength(256))),
-  }).check(z.superRefine((value, context) => {
-    if (value.fromMode === value.toMode) {
-      context.addIssue({
-        code: "custom",
-        path: ['toMode'],
-        message: 'Transition source and target Account encryption modes must differ',
-      });
-    }
-  })));
-export type AccountEncryptionMigrateTransitionPrepareResponse = z.infer<
-  typeof AccountEncryptionMigrateTransitionPrepareResponseSchema
->;
+export const AccountEncryptionMigrateCollectionRowInventorySchema = lazyZodSchema(() => z.strictObject({
+  items: z.array(AccountEncryptionMigrateCollectionRowInventoryItemSchema),
+}));
 
-const AccountEncryptionMigrateTransitionAuthorizationSchema = lazyZodSchema(() => z.discriminatedUnion(
-  'kind',
-  [
-    z.strictObject({ kind: z.literal('present_user_confirmation') }),
-    z.strictObject({
-      kind: z.literal('first_key'),
-      keyProof: AccountEncryptionMigrateKeyProofSchema,
-      externalAuthProof: AccountEncryptionMigrateExternalAuthProofSchema,
-    }),
-  ],
-));
+export const AccountEncryptionMigrateCollectionRowReplacementSchema = lazyZodSchema(() => z.strictObject({
+  ...AccountEncryptionMigrateCollectionIdentityShape,
+  schemaVersion: PluginCollectionSchemaVersionV1Schema,
+  contractDigest: PluginCollectionContractDigestV1Schema,
+  expectedRevision: PluginCollectionRevisionV1Schema,
+  targetEnvelope: z.nullable(PluginCollectionContentEnvelopeV1Schema),
+  targetRowId: z.optional(PluginCollectionRowIdV1Schema),
+  targetProjection: z.optional(PluginCollectionProjectionV1Schema),
+  recipientKeyEnvelopes: z.optional(ResourceRecipientKeyEnvelopesV1Schema),
+}));
+export type AccountEncryptionMigrateCollectionRowReplacement = z.infer<typeof AccountEncryptionMigrateCollectionRowReplacementSchema>;
+const AccountEncryptionMigrateCollectionRowReplacementsSchema = lazyZodSchema(() => z.array(AccountEncryptionMigrateCollectionRowReplacementSchema));
 
 /**
  * A prepared replacement password credential for an Account that has one
  * enrolled. Changing the Account's mode changes which credential kind is valid,
- * so the replacement is authorized and staged here and committed by the same
+ * so the replacement is authorized and committed by the same
  * Account mode flip — the Account is never published in one mode beside a
  * credential of the other.
  *
@@ -1239,378 +1248,6 @@ export type AccountEncryptionMigrateTransitionPasswordCredential = z.infer<
   typeof AccountEncryptionMigrateTransitionPasswordCredentialSchema
 >;
 
-/**
- * This phase is mandatory before Collection inventory or staging. The Account
- * coordinator persists the accepted confirmation or first-key authorization.
- */
-export const AccountEncryptionMigrateTransitionAuthorizeRequestSchema = lazyZodSchema(() => z.strictObject({
-    transitionId: AccountEncryptionMigrateTransitionIdSchema,
-    authorization: AccountEncryptionMigrateTransitionAuthorizationSchema,
-    passwordCredential:
-      z.optional(AccountEncryptionMigrateTransitionPasswordCredentialSchema),
-  }));
-export type AccountEncryptionMigrateTransitionAuthorizeRequest = z.infer<
-  typeof AccountEncryptionMigrateTransitionAuthorizeRequestSchema
->;
-
-/** One fixed-size inventory page from the Account-owned transition census. */
-export const AccountEncryptionMigrateCollectionInventoryPageRequestSchema = lazyZodSchema(() => z.strictObject({
-    transitionId: AccountEncryptionMigrateTransitionIdSchema,
-    cursor: zMini.optional(asProtocolZod(PluginCollectionOpaqueCursorV1Schema)),
-  }));
-export type AccountEncryptionMigrateCollectionInventoryPageRequest = z.infer<
-  typeof AccountEncryptionMigrateCollectionInventoryPageRequestSchema
->;
-
-export const AccountEncryptionMigrateCollectionInventoryPageSchema = lazyZodSchema(() => z.strictObject({
-    items: z
-      .array(AccountEncryptionMigrateCollectionInventoryItemSchema).check(z.maxLength(ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS)),
-    nextCursor: zMini.optional(asProtocolZod(PluginCollectionOpaqueCursorV1Schema)),
-  }));
-export type AccountEncryptionMigrateCollectionInventoryPage = z.infer<
-  typeof AccountEncryptionMigrateCollectionInventoryPageSchema
->;
-
-function collectionStageItemIdentity(
-  item: AccountEncryptionMigrateCollectionStageItem,
-): string {
-  return `${item.pluginId}\u0000${item.collectionId}\u0000${item.rowId}`;
-}
-
-function utf8JsonByteLength(value: unknown): number {
-  const encoded = JSON.stringify(value);
-  if (encoded === undefined) {
-    throw new Error('Account encryption migration stage batches must be JSON serializable');
-  }
-  return new TextEncoder().encode(encoded).length;
-}
-
-/**
- * A bounded batch for the Account coordinator. It is intentionally free of
- * aggregate/lifetime limits, which the Account lifecycle owner must measure.
- */
-export const AccountEncryptionMigrateCollectionStageBatchRequestSchema = lazyZodSchema(() => z.strictObject({
-    transitionId: AccountEncryptionMigrateTransitionIdSchema,
-    targetAccountRecipient: z.optional(AccountPqCurrentBindingProofSchema),
-    items: z
-      .array(AccountEncryptionMigrateCollectionStageItemSchema).check(z.minLength(1), z.maxLength(ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS)),
-  }).check(z.superRefine((value, context) => {
-    const seen = new Set<string>();
-    value.items.forEach((item, index) => {
-      const identity = collectionStageItemIdentity(item);
-      if (seen.has(identity)) {
-        context.addIssue({
-          code: "custom",
-          path: ['items', index],
-          message: 'A transition stage batch cannot contain the same Collection row twice',
-        });
-      }
-      seen.add(identity);
-    });
-    if (
-      utf8JsonByteLength(value)
-      > ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_STAGE_BATCH_MAX_UTF8_BYTES
-    ) {
-      context.addIssue({
-        code: "custom",
-        path: ['items'],
-        message: 'Collection transition stage batch exceeds the encoded 8 MiB limit',
-      });
-    }
-  })));
-export type AccountEncryptionMigrateCollectionStageBatchRequest = z.infer<
-  typeof AccountEncryptionMigrateCollectionStageBatchRequestSchema
->;
-
-export const AccountEncryptionMigrateTransitionCancelRequestSchema = lazyZodSchema(() => z.strictObject({ transitionId: AccountEncryptionMigrateTransitionIdSchema }));
-export type AccountEncryptionMigrateTransitionCancelRequest = z.infer<
-  typeof AccountEncryptionMigrateTransitionCancelRequestSchema
->;
-
-/** The only V5 Collection finalization directive; no direct payload bypass exists. */
-export const AccountEncryptionMigrateCollectionDirectiveSchema = lazyZodSchema(() => z.strictObject({
-    action: z.literal('staged'),
-    transitionId: AccountEncryptionMigrateTransitionIdSchema,
-  }));
-export type AccountEncryptionMigrateCollectionDirective = z.infer<
-  typeof AccountEncryptionMigrateCollectionDirectiveSchema
->;
-
-/**
- * V5's closed Automation participant mirrors the Collection transition shape:
- * source facts are explicit, a target is only accepted against those facts,
- * and the Account transition remains the only lifecycle/activation owner.
- */
-const AccountEncryptionMigrateAutomationDefinitionContentSchema = lazyZodSchema(() => z.strictObject({
-    templateCiphertext:
-      ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.templateCiphertext,
-    triggerDefinitionEnvelopes: AutomationTriggerDefinitionEnvelopesMigrationSchema,
-  }));
-
-const AccountEncryptionMigrateAutomationRunSourceContentSchema = lazyZodSchema(() => z.strictObject({
-    triggerDefinitionEnvelope: z.optional(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.triggerDefinitionEnvelope),
-    triggerEvidenceEnvelope:
-      z.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.triggerEvidenceEnvelope),
-    occurrenceEvidenceEqualityTag:
-      zMini.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.occurrenceEvidenceEqualityTag),
-    executionInputEnvelope:
-      z.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.executionInputEnvelope),
-    workflowAcceptedSnapshotEnvelope:
-      z.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.resultEnvelope),
-    workflowCheckpointEnvelope:
-      z.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.resultEnvelope),
-    resultEnvelope:
-      z.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.resultEnvelope),
-    replyContextEnvelope:
-      z.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.replyContextEnvelope),
-    failureDetailEnvelope:
-      z.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.failureDetailEnvelope),
-    summaryCiphertext:
-      z.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.summaryCiphertext),
-  }));
-
-const AccountEncryptionMigrateAutomationRunTargetContentSchema = lazyZodSchema(() => z.strictObject({
-    triggerDefinitionEnvelope: z.optional(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.triggerDefinitionEnvelope),
-    triggerEvidenceEnvelope:
-      z.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.triggerEvidenceEnvelope),
-    occurrenceEvidenceEqualityTag:
-      zMini.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.occurrenceEvidenceEqualityTag),
-    executionInputEnvelope:
-      z.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.executionInputEnvelope),
-    workflowAcceptedSnapshotEnvelope:
-      z.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.resultEnvelope),
-    workflowCheckpointEnvelope:
-      z.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.resultEnvelope),
-    resultEnvelope:
-      z.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.resultEnvelope),
-    replyContextEnvelope:
-      z.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.replyContextEnvelope),
-    failureDetailEnvelope:
-      z.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.failureDetailEnvelope),
-    summaryCiphertext:
-      z.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.summaryCiphertext),
-  }));
-
-const AccountEncryptionMigrateWorkflowInvocationContentSchema = lazyZodSchema(() => z.strictObject({
-  contentEnvelope: ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.resultEnvelope,
-}));
-
-const AccountEncryptionMigrateRunShape = {
-  kind: z.literal('run'),
-  runId: WorkflowRunIdV1Schema,
-  source: AccountEncryptionMigrateAutomationRunSourceContentSchema,
-} as const;
-
-const AccountEncryptionMigrateAutomationOriginShape = {
-  origin: WorkflowRunAutomationOriginV1Schema,
-  cause: AutomationRunCauseSchema,
-} as const;
-
-const AccountEncryptionMigrateDirectOriginShape = {
-  origin: WorkflowRunDirectOriginV1Schema,
-} as const;
-
-export const AccountEncryptionMigrateAutomationInventoryItemSchema =
-  lazyZodSchema(() => z.union([
-    z.strictObject({
-      kind: z.literal('definition'),
-      automationId: asProtocolZod(AutomationIdV1Schema),
-      revision: NonNegativeSafeIntegerSchema,
-      source: AccountEncryptionMigrateAutomationDefinitionContentSchema,
-    }),
-    z.strictObject({
-      ...AccountEncryptionMigrateRunShape,
-      ...AccountEncryptionMigrateAutomationOriginShape,
-      revision: NonNegativeSafeIntegerSchema,
-    }),
-    z.strictObject({
-      ...AccountEncryptionMigrateRunShape,
-      ...AccountEncryptionMigrateDirectOriginShape,
-      revision: NonNegativeSafeIntegerSchema,
-    }),
-    z.strictObject({
-      kind: z.literal('workflow_invocation'),
-      runId: WorkflowRunIdV1Schema,
-      invocationRecordId: WorkflowInvocationRecordIdSchema,
-      source: AccountEncryptionMigrateWorkflowInvocationContentSchema,
-    }),
-  ]));
-export type AccountEncryptionMigrateAutomationInventoryItem = z.infer<
-  typeof AccountEncryptionMigrateAutomationInventoryItemSchema
->;
-
-export const AccountEncryptionMigrateAutomationStageItemSchema =
-  lazyZodSchema(() => z.union([
-    z.strictObject({
-      kind: z.literal('definition'),
-      automationId: asProtocolZod(AutomationIdV1Schema),
-      expectedRevision: NonNegativeSafeIntegerSchema,
-      source: AccountEncryptionMigrateAutomationDefinitionContentSchema,
-      target: AccountEncryptionMigrateAutomationDefinitionContentSchema,
-    }),
-    z.strictObject({
-      ...AccountEncryptionMigrateRunShape,
-      ...AccountEncryptionMigrateAutomationOriginShape,
-      expectedRevision: NonNegativeSafeIntegerSchema,
-      target: AccountEncryptionMigrateAutomationRunTargetContentSchema,
-    }),
-    z.strictObject({
-      ...AccountEncryptionMigrateRunShape,
-      ...AccountEncryptionMigrateDirectOriginShape,
-      expectedRevision: NonNegativeSafeIntegerSchema,
-      target: AccountEncryptionMigrateAutomationRunTargetContentSchema,
-    }),
-    z.strictObject({
-      kind: z.literal('workflow_invocation'),
-      runId: WorkflowRunIdV1Schema,
-      invocationRecordId: WorkflowInvocationRecordIdSchema,
-      source: AccountEncryptionMigrateWorkflowInvocationContentSchema,
-      target: AccountEncryptionMigrateWorkflowInvocationContentSchema,
-    }),
-  ]));
-export type AccountEncryptionMigrateAutomationStageItem = z.infer<
-  typeof AccountEncryptionMigrateAutomationStageItemSchema
->;
-
-export const AccountEncryptionMigrateAutomationInventoryPageRequestSchema = lazyZodSchema(() => z.strictObject({
-    transitionId: AccountEncryptionMigrateTransitionIdSchema,
-    cursor: zMini.optional(asProtocolZod(PluginCollectionOpaqueCursorV1Schema)),
-  }));
-export type AccountEncryptionMigrateAutomationInventoryPageRequest = z.infer<
-  typeof AccountEncryptionMigrateAutomationInventoryPageRequestSchema
->;
-
-export const AccountEncryptionMigrateAutomationInventoryPageSchema = lazyZodSchema(() => z.strictObject({
-    items: z
-      .array(AccountEncryptionMigrateAutomationInventoryItemSchema).check(z.maxLength(ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS)),
-    nextCursor: zMini.optional(asProtocolZod(PluginCollectionOpaqueCursorV1Schema)),
-  }));
-export type AccountEncryptionMigrateAutomationInventoryPage = z.infer<
-  typeof AccountEncryptionMigrateAutomationInventoryPageSchema
->;
-
-function automationStageItemIdentity(
-  item: AccountEncryptionMigrateAutomationStageItem,
-): string {
-  return item.kind === 'definition'
-    ? `definition\u0000${item.automationId}`
-    : item.kind === 'run'
-      ? `run\u0000${item.runId}`
-      : `workflow_invocation\u0000${item.runId}\u0000${item.invocationRecordId}`;
-}
-
-export const AccountEncryptionMigrateAutomationStageBatchRequestSchema = lazyZodSchema(() => z.strictObject({
-    transitionId: AccountEncryptionMigrateTransitionIdSchema,
-    items: z
-      .array(AccountEncryptionMigrateAutomationStageItemSchema).check(z.minLength(1), z.maxLength(ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS)),
-  }).check(z.superRefine((value, context) => {
-    const seen = new Set<string>();
-    value.items.forEach((item, index) => {
-      const identity = automationStageItemIdentity(item);
-      if (seen.has(identity)) {
-        context.addIssue({
-          code: "custom",
-          path: ['items', index],
-          message: 'A transition stage batch cannot contain the same Automation participant twice',
-        });
-      }
-      seen.add(identity);
-    });
-    if (
-      utf8JsonByteLength(value)
-      > ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_STAGE_BATCH_MAX_UTF8_BYTES
-    ) {
-      context.addIssue({
-        code: "custom",
-        path: ['items'],
-        message: 'Automation transition stage batch exceeds the encoded 8 MiB limit',
-      });
-    }
-  })));
-export type AccountEncryptionMigrateAutomationStageBatchRequest = z.infer<
-  typeof AccountEncryptionMigrateAutomationStageBatchRequestSchema
->;
-
-/** The only V5 Automation finalization directive; no direct payload bypass exists. */
-export const AccountEncryptionMigrateAutomationDirectiveSchema = lazyZodSchema(() => z.strictObject({
-    action: z.literal('staged'),
-    transitionId: AccountEncryptionMigrateTransitionIdSchema,
-  }));
-export type AccountEncryptionMigrateAutomationDirective = z.infer<
-  typeof AccountEncryptionMigrateAutomationDirectiveSchema
->;
-
-/** Current V5 activation is a transition reference, not a second authorization. */
-export const AccountEncryptionMigrateTransitionActivateRequestSchema = lazyZodSchema(() => z.strictObject({
-    transitionId: AccountEncryptionMigrateTransitionIdSchema,
-    collections: AccountEncryptionMigrateCollectionDirectiveSchema,
-    automations: AccountEncryptionMigrateAutomationDirectiveSchema,
-  }).check(z.superRefine((value, context) => {
-    if (value.collections.transitionId !== value.transitionId) {
-      context.addIssue({
-        code: "custom",
-        path: ['collections', 'transitionId'],
-        message: 'Collection staged directive must reference the activated transition',
-      });
-    }
-    if (value.automations.transitionId !== value.transitionId) {
-      context.addIssue({
-        code: "custom",
-        path: ['automations', 'transitionId'],
-        message: 'Automation staged directive must reference the activated transition',
-      });
-    }
-  })));
-export type AccountEncryptionMigrateTransitionActivateRequest = z.infer<
-  typeof AccountEncryptionMigrateTransitionActivateRequestSchema
->;
-
-/** Authorization and cancellation acknowledge only the Account-owned transition. */
-export const AccountEncryptionMigrateTransitionAuthorizeResponseSchema = lazyZodSchema(() => z.strictObject({ success: z.literal(true) }));
-export type AccountEncryptionMigrateTransitionAuthorizeResponse = z.infer<
-  typeof AccountEncryptionMigrateTransitionAuthorizeResponseSchema
->;
-
-export const AccountEncryptionMigrateTransitionCancelResponseSchema = lazyZodSchema(() => z.strictObject({ success: z.literal(true) }));
-export type AccountEncryptionMigrateTransitionCancelResponse = z.infer<
-  typeof AccountEncryptionMigrateTransitionCancelResponseSchema
->;
-
-/**
- * Aggregate stage counters describe Account-owned accepted state; the V5
- * 500-row and 8 MiB limits bound one transport batch, never the aggregate.
- */
-export const AccountEncryptionMigrateCollectionStageBatchResponseSchema = lazyZodSchema(() => z.strictObject({
-    success: z.literal(true),
-    stagedParticipantCount: NonNegativeSafeIntegerSchema,
-    stagedSourceBytes: NonNegativeSafeIntegerSchema,
-    stagedTargetBytes: NonNegativeSafeIntegerSchema,
-  }));
-export type AccountEncryptionMigrateCollectionStageBatchResponse = z.infer<
-  typeof AccountEncryptionMigrateCollectionStageBatchResponseSchema
->;
-
-export const AccountEncryptionMigrateAutomationStageBatchResponseSchema = lazyZodSchema(() => z.strictObject({
-    success: z.literal(true),
-    stagedParticipantCount: NonNegativeSafeIntegerSchema,
-    stagedSourceBytes: NonNegativeSafeIntegerSchema,
-    stagedTargetBytes: NonNegativeSafeIntegerSchema,
-  }));
-export type AccountEncryptionMigrateAutomationStageBatchResponse = z.infer<
-  typeof AccountEncryptionMigrateAutomationStageBatchResponseSchema
->;
-
-/** Activation exposes only the canonical post-commit Account facts. */
-export const AccountEncryptionMigrateTransitionActivateResponseSchema = lazyZodSchema(() => z.strictObject({
-    success: z.literal(true),
-    mode: AccountEncryptionMigrateToModeSchema,
-    accountVersion: NonNegativeSafeIntegerSchema,
-    updatedAt: NonNegativeSafeIntegerSchema,
-  }));
-export type AccountEncryptionMigrateTransitionActivateResponse = z.infer<
-  typeof AccountEncryptionMigrateTransitionActivateResponseSchema
->;
-
 export const AccountEncryptionMigrateSessionDraftsDirectiveSchema: z.ZodMiniUnion<readonly [
   z.ZodMiniObject<{ items: z.ZodMiniArray<typeof AccountEncryptionMigrateSessionDraftItemSchema> }, z.core.$strict>,
   z.ZodMiniObject<{
@@ -1625,14 +1262,14 @@ export const AccountEncryptionMigrateSessionDraftsDirectiveSchema: z.ZodMiniUnio
   }, z.core.$strict>,
 ]> = lazyZodSchema(() => z.union([
   z.strictObject({
-    items: z.array(AccountEncryptionMigrateSessionDraftItemSchema).check(z.maxLength(ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS)),
+    items: z.array(AccountEncryptionMigrateSessionDraftItemSchema),
   }),
   z.strictObject({
     v: z.literal(2),
     items: z.array(z.extend(AccountEncryptionMigrateSessionDraftItemSchema, {
       address: AccountOwnedDraftAddressV2Schema,
       content: SessionDraftStoredContentEnvelopeV2Schema,
-    })).check(z.maxLength(ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS)),
+    })),
   }),
 ]).check(z.superRefine((value, context) => {
   const seen = new Set<string>();
@@ -1848,6 +1485,8 @@ const AccountEncryptionMigrateCurrentRequestShape: {
   readonly reviewComments: typeof AccountEncryptionMigrateReviewCommentsDirectiveSchema;
   readonly sessionOrganization: typeof AccountEncryptionMigrateSessionOrganizationDirectiveSchema;
   readonly pets: typeof AccountEncryptionMigratePetsDirectiveSchema;
+  readonly pluginRecords: z.ZodMiniOptional<typeof AccountEncryptionMigratePluginRecordsSchema>;
+  readonly collections: z.ZodMiniOptional<typeof AccountEncryptionMigrateCollectionRowReplacementsSchema>;
   readonly sessionDrafts: z.ZodMiniOptional<typeof AccountEncryptionMigrateSessionDraftsDirectiveSchema>;
   readonly authoringMemory: z.ZodMiniOptional<typeof AccountEncryptionMigrateAuthoringMemoryDirectiveSchema>;
   readonly promptLibrary: zMini.ZodMiniOptional<typeof AccountEncryptionMigratePromptLibraryDirectiveV1Schema>;
@@ -1897,6 +1536,8 @@ const AccountEncryptionMigrateCurrentRequestShape: {
   sessionOrganization:
     AccountEncryptionMigrateSessionOrganizationDirectiveSchema,
   pets: AccountEncryptionMigratePetsDirectiveSchema,
+  pluginRecords: z.optional(AccountEncryptionMigratePluginRecordsSchema),
+  collections: z.optional(AccountEncryptionMigrateCollectionRowReplacementsSchema),
   sessionDrafts: z.optional(AccountEncryptionMigrateSessionDraftsDirectiveSchema),
   authoringMemory: z.optional(AccountEncryptionMigrateAuthoringMemoryDirectiveSchema),
   promptLibrary: zMini.optional(AccountEncryptionMigratePromptLibraryDirectiveV1Schema),
@@ -2144,145 +1785,12 @@ export function attachAccountEncryptionMigrateProofSignatureV1(
   });
 }
 
-const ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_AUTHORIZATION_BINDING_DIGEST_V1_PREFIX =
-  'aemtb1_';
-const ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_AUTHORIZATION_PROOF_SIGNING_DOMAIN_V1 =
-  'happier.account-encryption-migrate-transition-authorization-proof.v1';
-
-export const AccountEncryptionMigrateTransitionAuthorizationBindingDigestV1Schema = lazyZodSchema(() => z
-  .string().check(z.regex(/^aemtb1_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/)));
-export type AccountEncryptionMigrateTransitionAuthorizationBindingDigestV1 = z.infer<
-  typeof AccountEncryptionMigrateTransitionAuthorizationBindingDigestV1Schema
->;
-
-/**
- * First-key step-up providers persist an opaque authorization binding, not a
- * route shape. V5 adds the transition-bound digest alongside the established
- * one-request digest; accepting any other prefix would detach a proof from
- * its Account transition facts.
- */
-export const AccountEncryptionMigrateExternalAuthBindingDigestV1Schema = lazyZodSchema(() => z.union([
-  AccountEncryptionMigrateRequestBindingDigestV1Schema,
-  AccountEncryptionMigrateTransitionAuthorizationBindingDigestV1Schema,
-]));
+/** The external-auth handoff binds only the canonical one-request migration. */
+export const AccountEncryptionMigrateExternalAuthBindingDigestV1Schema =
+  AccountEncryptionMigrateRequestBindingDigestV1Schema;
 export type AccountEncryptionMigrateExternalAuthBindingDigestV1 = z.infer<
   typeof AccountEncryptionMigrateExternalAuthBindingDigestV1Schema
 >;
-
-type AccountEncryptionMigrateTransitionAuthorizationBindingParamsV1 = Readonly<{
-  accountId: string;
-  prepared: AccountEncryptionMigrateTransitionPrepareResponse;
-  request: AccountEncryptionMigrateTransitionAuthorizeRequest;
-}>;
-
-function normalizeAccountEncryptionMigrateTransitionAuthorizationBindingV1(
-  params: AccountEncryptionMigrateTransitionAuthorizationBindingParamsV1,
-) {
-  const accountId = z.string().check(z.trim(), z.minLength(1), z.maxLength(256)).parse(params.accountId);
-  const prepared = AccountEncryptionMigrateTransitionPrepareResponseSchema.parse(
-    params.prepared,
-  );
-  const request = AccountEncryptionMigrateTransitionAuthorizeRequestSchema.parse(
-    params.request,
-  );
-  if (prepared.transitionId !== request.transitionId) {
-    throw new Error(
-      'Account encryption migration transition authorization must bind the prepared transition',
-    );
-  }
-  if (request.authorization.kind !== 'first_key') {
-    throw new Error(
-      'Account encryption migration transition key proof requires first-key authorization',
-    );
-  }
-  const keyProof = request.authorization.keyProof;
-  return {
-    domain:
-      ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_AUTHORIZATION_PROOF_SIGNING_DOMAIN_V1,
-    accountId,
-    transitionId: prepared.transitionId,
-    sourceMode: prepared.fromMode,
-    targetMode: prepared.toMode,
-    expectedAccountVersion: prepared.expectedAccountVersion,
-    expectedSigningKeyFingerprint: prepared.expectedSigningKeyFingerprint,
-    expectedContentKeyFingerprint: prepared.expectedContentKeyFingerprint,
-    proposedSigningKeyFingerprint:
-      computeAccountEncryptionMigrateKeyFingerprintV1(
-        decodeBase64(keyProof.publicKey),
-      ),
-    proposedContentKeyFingerprint: keyProof.contentPublicKey
-      ? computeAccountEncryptionMigrateKeyFingerprintV1(
-          decodeBase64(keyProof.contentPublicKey),
-        )
-      : null,
-    keyProof: {
-      v: keyProof.v,
-      publicKey: keyProof.publicKey,
-      contentPublicKey: keyProof.contentPublicKey,
-      contentPublicKeySig: keyProof.contentPublicKeySig,
-    },
-    // The staged replacement credential is part of what the first-key signature
-    // and the external-auth proof authorize. Leaving it out would let a
-    // substituted password credential ride an otherwise valid authorization.
-    passwordCredential: request.passwordCredential
-      ? {
-          expectedRevision: request.passwordCredential.expectedRevision,
-          credential: request.passwordCredential.credential,
-        }
-      : null,
-  } as const;
-}
-
-function createAccountEncryptionMigrateTransitionAuthorizationBindingDigestBytesV1(
-  params: AccountEncryptionMigrateTransitionAuthorizationBindingParamsV1,
-): Uint8Array {
-  return sha256(
-    utf8ToBytes(
-      createCanonicalJsonSigningInput(
-        normalizeAccountEncryptionMigrateTransitionAuthorizationBindingV1(
-          params,
-        ),
-      ),
-    ),
-  );
-}
-
-export function createAccountEncryptionMigrateTransitionAuthorizationBindingDigestV1(
-  params: AccountEncryptionMigrateTransitionAuthorizationBindingParamsV1,
-): AccountEncryptionMigrateTransitionAuthorizationBindingDigestV1 {
-  return AccountEncryptionMigrateTransitionAuthorizationBindingDigestV1Schema.parse(
-    `${
-      ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_AUTHORIZATION_BINDING_DIGEST_V1_PREFIX
-    }${
-      encodeBase64(
-        createAccountEncryptionMigrateTransitionAuthorizationBindingDigestBytesV1(
-          params,
-        ),
-        'base64url',
-      )
-    }`,
-  );
-}
-
-/**
- * The first-key signature and external-auth authorization share this immutable
- * transition binding. External-auth proof bytes and the outer signature are
- * deliberately excluded to avoid self-referential proof serialization.
- */
-export function createAccountEncryptionMigrateTransitionAuthorizationProofSigningInputV1(
-  params: AccountEncryptionMigrateTransitionAuthorizationBindingParamsV1,
-): Uint8Array {
-  const digest = createAccountEncryptionMigrateTransitionAuthorizationBindingDigestV1(
-    params,
-  );
-  return utf8ToBytes(
-    `${
-      ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_AUTHORIZATION_PROOF_SIGNING_DOMAIN_V1
-    }\u0000${digest.slice(
-      ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_AUTHORIZATION_BINDING_DIGEST_V1_PREFIX.length,
-    )}`,
-  );
-}
 
 // Declarations name each part: the fully inferred response exceeds the
 // compiler's serialization limit (TS7056) as its row schemas grow.
@@ -2336,11 +1844,11 @@ export const AccountEncryptionMigrateSuccessResponseSchema: z.ZodMiniType<Accoun
     projectTrust: z.optional(z.strictObject({ rows: z.array(ProjectTrustInventoryRowV1Schema) })),
     sessionDrafts: z.optional(z.union([
       z.strictObject({
-        records: z.array(SessionDraftRecordV1Schema).check(z.maxLength(ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS)),
+        records: z.array(SessionDraftRecordV1Schema),
       }),
       z.strictObject({
         v: z.literal(2),
-        records: z.array(SessionDraftRecordV2Schema).check(z.maxLength(ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS)),
+        records: z.array(SessionDraftRecordV2Schema),
       }),
     ])),
   }));
@@ -2352,16 +1860,31 @@ export const AccountEncryptionMigrateInvalidParamsReasonSchema = lazyZodSchema((
   'migration_inventory_changed',
   'workflow_admission_approval_pending',
   'home_computers_present',
+  'broker_operation_unavailable',
 ]));
 export type AccountEncryptionMigrateInvalidParamsReason = z.infer<
   typeof AccountEncryptionMigrateInvalidParamsReasonSchema
 >;
+
+export const AccountEncryptionMigrateBlockersResponseSchema =
+  lazyZodSchema(() => z.strictObject({
+    pets: z.boolean(),
+    pluginWebhooks: z.boolean(),
+    linkedArtifactIds: z.array(z.string()),
+  }));
+
+export const AccountEncryptionMigrateTooLargeResponseSchema =
+  lazyZodSchema(() => z.strictObject({
+    error: z.literal('migration_too_large'),
+    reason: z.optional(z.literal('transaction_deadline')),
+  }));
 
 export const AccountEncryptionMigrateBadRequestResponseSchema =
   lazyZodSchema(() => z.discriminatedUnion('error', [
     z.strictObject({
         error: z.literal('invalid-params'),
         reason: z.optional(AccountEncryptionMigrateInvalidParamsReasonSchema),
+        presetWithComputerToDelete: z.optional(z.string()),
       }),
     z.strictObject({ error: z.literal('connected_services_not_empty') }),
     z.strictObject({ error: z.literal('automations_not_empty') }),
@@ -2371,8 +1894,8 @@ export const AccountEncryptionMigrateBadRequestResponseSchema =
     z.strictObject({ error: z.literal('review_comments_not_empty') }),
     z.strictObject({ error: z.literal('session_organization_not_empty') }),
     z.strictObject({ error: z.literal('pets_not_empty') }),
-    z.strictObject({ error: z.literal('plugin_collections_not_empty') }),
-    z.strictObject({ error: z.literal('migration_too_large') }),
+    z.strictObject({ error: z.literal('plugin_webhooks_pending') }),
+    AccountEncryptionMigrateTooLargeResponseSchema,
     z.strictObject({
       error: z.literal('metadata_privacy_upgrade_required'),
     }),

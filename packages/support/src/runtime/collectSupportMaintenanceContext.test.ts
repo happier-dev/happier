@@ -21,6 +21,7 @@ import { collectSupportMaintenanceContext } from './collectSupportMaintenanceCon
 describe('collectSupportMaintenanceContext', () => {
     it('selects the canonical npm-global happier installation for the preferred CLI shim', async () => {
         runtimeMocks.discoverHappierInstallationsMock.mockResolvedValue({
+            get pathInstallations() { return this.installations.filter((entry) => entry.onPath); },
             activeInvocation: null,
             installations: [
                 {

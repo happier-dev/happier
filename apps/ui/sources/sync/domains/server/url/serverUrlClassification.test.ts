@@ -38,7 +38,7 @@ describe('serverUrlClassification', () => {
     it.each([
         'http://localhost:3005', 'http://[::1]:3005', 'http://10.0.0.4:3005', 'http://172.16.0.4:3005', 'http://192.168.1.4:3005',
         'http://169.254.1.4:3005', 'http://[fd7a:115c:a1e0::1]:3005', 'http://100.64.0.1:3005', 'http://100.127.255.254:3005',
-        'http://box.tailnet.ts.net:3005', 'http://box.tailnet.ts.net.:3005', 'http://box.local:3005', 'http://box:3005',
+        'http://box.local:3005', 'http://box:3005', 'http://box.tailnet.ts.net:3005', 'http://box.tailnet.ts.net.:3005',
     ])('knows that %s stays on a private network', (address) => {
         expect(isInsecureRemoteHttpServerUrl(address)).toBe(false);
     });

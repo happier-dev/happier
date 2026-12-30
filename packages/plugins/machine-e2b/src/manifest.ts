@@ -16,11 +16,13 @@ import { createE2bPreparationClient, E2B_PREPARATION_HOME, E2bPreparationInputSc
 import { BILLING, E2B_BASE_TEMPLATE, reference, RETENTION, sized, type E2bTemplateSize, CONTRIBUTION, ROLE_SCHEMAS, RECONCILIATION, E2bLaunchSchema, E2bOptionsSchema, E2bResourceSchema, E2bOperationSchema } from './machine/schemas.js';
 
 export { ROLE_SCHEMAS, prepareStoredSchemas } from './machine/schemas.js';
-const defaults = { scopes: ['global'], surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'], hostAccess: ['native-api', ACCOUNT_PURPOSE],
+// People reach these through the machine form and page, not Search.
+const defaults = { scopes: ['global'], placementBindings: [], surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'], hostAccess: ['native-api', ACCOUNT_PURPOSE],
   execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
 } as const;
 const confirmation = { title: { key: 'plugins.machineE2b.text.manageThisE2bSandboxQuestion', fallback: 'Manage this E2B sandbox?' }, body: { key: 'plugins.machineE2b.text.e2bBillsRunningComputePausePreservesMemory', fallback: 'E2B bills running compute. Pause preserves memory and disk; delete permanently removes both.' } };
 const runtime = (context: PluginAccountActionContext | PluginInvocationContext) => createE2bNativeClient(nativeFetch(context), context.signal, context.invokedAtMs);
+export const openHostedComputeInventory = (context: PluginInvocationContext) => runtime(context).inventory;
 const preparationRuntime = (context: PluginAccountActionContext | PluginInvocationContext) => createE2bPreparationClient(nativeFetch(context), context.services.http, context.signal);
 const sizeTitle = (size: E2bTemplateSize) => `${HOSTED_COMPUTE_SIZES[size].cpuCores} vCPU · ${HOSTED_COMPUTE_SIZES[size].memoryGb} GB`;
 const sizeDimensions = (size: E2bTemplateSize) => ({ cpuCores: HOSTED_COMPUTE_SIZES[size].cpuCores, memoryBytes: HOSTED_COMPUTE_SIZES[size].memoryGb * 1024 ** 3 });
@@ -34,6 +36,7 @@ export const MACHINE_PROVISIONER = {
   billing: BILLING, retention: RETENTION,
   actions: { check: 'check', options: 'options', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', power: 'power', renew: 'renew', destroy: 'destroy' },
   bootstrapTransport: { kind: 'native', exec: 'exec', putFile: 'put-file' },
+  homeComputeOwnership: true,
   reconciliation: { nativeOperationSchema: E2bOperationSchema.jsonSchema, action: 'reconcile', continueAcquire: true },
   preparation: { inputSchema: E2bPreparationInputSchema.jsonSchema, artifactSchema: E2bPreparedArtifactSchema.jsonSchema,
     nativeOperationSchema: E2bPreparationOperationSchema.jsonSchema, artifactLaunchPath: 'launch',
@@ -121,17 +124,19 @@ export const PLUGIN = definePlugin({
         // Create leaves nothing to finish on a sandbox that exists.
         if (input.resource) return { kind: 'bound', resource: { ...reference(input.resource), origin: 'created' } };
         const template = await preparationRuntime(context).resolveLaunchTemplate(input.launch, () => context.services.machineProvisioners.waitForNativeObservation());
-        return template.kind === 'ready' ? runtime(context).acquire(input.launch, input.managedId, template.templateId) : template; } },
+        return template.kind === 'ready' ? runtime(context).acquire(input.launch, input.managedId, template.templateId, input) : template; } },
     reconcile: { ...defaults, title: { key: 'plugins.machine.e2b.actions.reconcile', fallback: 'Recover E2B sandbox' }, dangerLevel: 'safe', inputSchema: RECONCILIATION.input, resultSchema: RECONCILIATION.result,
-      async run(input, context) { return runtime(context).recover('nativeOperation' in input ? input.nativeOperation
-        : { kind: 'acquire', managedId: input.correlation.managedId, launch: input.correlation.launch }); } },
+      async run(input, context) { const client = runtime(context);
+        if ('nativeOperation' in input) return client.recover(input.nativeOperation);
+        const { managedId, launch } = input.correlation;
+        return client.recover({ kind: 'acquire', managedId, launch }, input.correlation); } },
     bootstrap: { ...defaults, title: { key: 'plugins.machine.e2b.actions.bootstrap', fallback: 'Prepare E2B guest' }, dangerLevel: 'writesRemote', confirmation, inputSchema: ROLE_SCHEMAS.bootstrapInput, resultSchema: MachineProvisionerBootstrapCarrierV1Schema,
       async run(input, context) { return runtime(context).bootstrap(input.resource); } },
     inspect: { ...defaults, title: { key: 'plugins.machine.e2b.actions.inspect', fallback: 'Inspect E2B sandbox' }, dangerLevel: 'safe', inputSchema: ROLE_SCHEMAS.resourceInput, resultSchema: MachineProvisionerObservationV1Schema,
       async run(input, context) { try { return await runtime(context).inspect(input.resource); }
         catch (error) { return projectE2bNativeFailure(error, () => observeMachineProvisionerNativeRead(context.invokedAtMs, { kind: 'unknown', reason: errorCode(error) })); } } },
     power: { ...defaults, title: { key: 'plugins.machine.e2b.actions.power', fallback: 'Pause or resume E2B sandbox' }, dangerLevel: 'writesRemote', changesAccount: true, confirmation, inputSchema: ROLE_SCHEMAS.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
-      async run(input, context) { try { return await runtime(context).power(input.resource, input.intent); }
+      async run(input, context) { try { return await runtime(context).power(input.resource, input.intent, input.deadlineAt); }
         catch (error) { return projectE2bNativeFailure(error, () => ({ kind: 'unknown', code: errorCode(error) })); } } },
     renew: { ...defaults, title: { key: 'plugins.machine.e2b.actions.renew', fallback: 'Keep an active E2B sandbox available' }, confirmation: {
       title: { key: 'plugins.machineE2b.text.keepThisE2bSandboxAvailableQuestion', fallback: 'Keep this E2B sandbox available?' }, body: { key: 'plugins.machineE2b.text.movesTheEndThatE2bSetsFor', fallback: 'Moves the end that E2B sets for a running sandbox. E2B runtime charges continue.' },

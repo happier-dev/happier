@@ -15,13 +15,14 @@ import { bindFilesystemItem, filesystemAdapterForEntry } from './filesystemAdapt
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 
 const AcpOwnerSchema = z.strictObject({ kind: z.literal('managed_acp'), accountNamespace: z.string().check(z.regex(/^[a-f0-9]{64}$/)),
-    definitionId: z.string().check(z.minLength(1)), version: z.string().check(z.minLength(1)), installKind: z.enum(['archive', 'npm', 'uv']) });
+    definitionId: z.string().check(z.minLength(1)), installId: z.string().check(z.minLength(1)) });
+const managedAcpRestorable = false;
 const StoredAcpOwnerSchema = createStoredReadSchema(AcpOwnerSchema);
 const environment = (deps: StorageCategoryCatalogDeps) => ({ ...process.env, HAPPIER_HOME_DIR: deps.happyHomeDir });
 function acpAdapter(ownerData: JsonValue, deps: StorageCategoryCatalogDeps): StorageCategoryAdapter {
     const parsed = StoredAcpOwnerSchema.safeParse(ownerData);
     if (!parsed.success) throw new StorageCategoryAdapterError('owner_data_invalid');
-    return { ownerData: parsed.data, restorable: false,
+    return { ownerData: parsed.data, restorable: managedAcpRestorable,
         async retire() { throw new StorageCategoryAdapterError('restore_unsupported'); },
         async reinstate() { throw new StorageCategoryAdapterError('restore_unsupported'); },
         async discard({ payloadPath, beforeEffect }) {
@@ -72,7 +73,7 @@ export const caches: StorageCategoryDefinition = {
     async bindAdapter(item, context) {
         const install = (await listManagedAcpInstalls({ env: environment(context.deps) })).find(install => canonicalAbsolutePathsEqual(install.installRoot, item.path));
         return install ? acpAdapter({ kind: 'managed_acp', accountNamespace: install.accountNamespace,
-            definitionId: install.definitionId, version: install.version, installKind: install.kind }, context.deps) : bindFilesystemItem(item);
+            definitionId: install.definitionId, installId: install.installId }, context.deps) : bindFilesystemItem(item);
     },
     async adapterForEntry(data, deps) {
         return data && typeof data === 'object' && !Array.isArray(data) && 'kind' in data && data.kind === 'managed_acp'
@@ -123,7 +124,7 @@ export const caches: StorageCategoryDefinition = {
                     const removed = acpAccountNamespace !== null && install.accountNamespace === acpAccountNamespace
                         && catalogDefinitionIds !== null && !catalogDefinitionIds.has(install.definitionId);
                     result.push(item('caches', path, verdict, { title: `${install.title}${removed ? ' · removed agent' : ''}`,
-                        evidence: ['managed_acp_install'] }));
+                        trashAvailable: managedAcpRestorable, evidence: ['managed_acp_install'] }));
                     continue;
                 }
                 if (root === snapshots) {

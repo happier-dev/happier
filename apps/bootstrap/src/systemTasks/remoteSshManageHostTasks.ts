@@ -23,8 +23,8 @@ import {
 } from '@happier-dev/cli-common/ssh';
 
 import { redactSshText } from '../ssh/index.js';
-import { checkRelayRuntimeHealthDefault, controlRelayRuntimeDefault, installOrUpdateRelayRuntimeDefault, readRelayRuntimeStatusDefault } from './relayRuntimeTasks.js';
-import { normalizeBootstrapChannel, resolveDefaultKnownHostsPath } from './taskRuntime.js';
+import { controlRelayRuntimeDefault, installOrUpdateRelayRuntimeDefault, readRelayRuntimeStatusDefault } from './relayRuntimeTasks.js';
+import { normalizeBootstrapChannel, resolveBootstrapSshKnownHosts } from './taskRuntime.js';
 import { resolveRemoteInstalledFirstPartyBinaryPath } from './remoteFirstPartyPayloadInstaller.js';
 
 type RemoteSshAuth =
@@ -48,14 +48,6 @@ function buildRemoteSshConnection(
     ...(auth.mode === 'keyFile' ? { identityFile: auth.privateKeyPath } : {}),
     ...(auth.mode === 'password' ? { password: auth.password } : {}),
   };
-}
-
-function resolveKnownHostsConfig(
-  ssh: SystemTaskSshConnectionConfig,
-  knownHostsMode: 'app' | 'system',
-): Readonly<{ mode: 'app'; path: string } | { mode: 'system' }> {
-  if (knownHostsMode === 'system') return { mode: 'system' };
-  return { mode: 'app', path: ssh.knownHostsPath || resolveDefaultKnownHostsPath() };
 }
 
 function resolveOpenSshAuth(ssh: SshConnectionWithPasswordConfig): OpenSshAuth {
@@ -99,7 +91,7 @@ export async function testRemoteSshConnectionDefault(params: Readonly<{
   signal?: AbortSignal;
 }>): Promise<void> {
   const ssh = buildRemoteSshConnection(params.ssh, params.auth);
-  const knownHosts = resolveKnownHostsConfig(ssh, params.knownHostsMode);
+  const knownHosts = resolveBootstrapSshKnownHosts(ssh, params.knownHostsMode);
   const auth: OpenSshAuth = ssh.auth === 'keyfile'
     ? { mode: 'keyFile', privateKeyPath: String(ssh.identityFile ?? '') }
     : ssh.auth === 'password'
@@ -122,15 +114,17 @@ export async function installRemoteCliForManageHostDefault(params: Readonly<{
   knownHostsMode: 'app' | 'system';
   channel: RemoteSshTaskChannel;
   purpose?: 'personal-home';
+  emit?: Parameters<typeof createOpenSshRemoteCliTransport>[0]['emit'];
   signal?: AbortSignal;
 }>): Promise<void> {
-  const { ssh, auth, channel, knownHostsMode, purpose, signal } = params;
-  const knownHosts = resolveKnownHostsConfig(ssh, knownHostsMode);
+  const { ssh, auth, channel, knownHostsMode, purpose, signal, emit } = params;
+  const knownHosts = resolveBootstrapSshKnownHosts(ssh, knownHostsMode);
   await installRemoteCli({
     channel,
     purpose,
     signal,
     transport: createOpenSshRemoteCliTransport({
+      emit,
       ssh: buildRemoteSshConnection(ssh, auth),
       auth,
       channel,
@@ -151,7 +145,7 @@ export async function runRemoteDaemonServiceCommandDefault(params: Readonly<{
   signal?: AbortSignal;
 }>): Promise<void> {
   const ssh = buildRemoteSshConnection(params.ssh, params.auth);
-  const knownHosts = resolveKnownHostsConfig(ssh, params.knownHostsMode);
+  const knownHosts = resolveBootstrapSshKnownHosts(ssh, params.knownHostsMode);
   const { releaseChannel } = normalizeBootstrapChannel(params.channel);
   const happier = resolveRemoteInstalledFirstPartyBinaryPath({
     componentId: 'happier-cli',
@@ -189,7 +183,7 @@ export async function runRemoteRelayRuntimeCommandDefault(params: Readonly<{
   const taskParams: RelayRuntimeTaskParams = {
     target: {
       kind: 'ssh',
-      ssh,
+      ssh: { ...ssh, knownHostsPath: resolveBootstrapSshKnownHosts(ssh, params.knownHostsMode).path },
     },
     channel: params.channel,
     mode: params.mode,
@@ -199,14 +193,11 @@ export async function runRemoteRelayRuntimeCommandDefault(params: Readonly<{
 
   if (params.action === 'status') {
     const snapshot = await readRelayRuntimeStatusDefault(taskParams);
-    const healthy = typeof snapshot.healthy === 'boolean'
-      ? snapshot.healthy
-      : await checkRelayRuntimeHealthDefault({ baseUrl: snapshot.baseUrl });
     return {
       installed: snapshot.installed,
       version: snapshot.version,
       relayUrl: snapshot.baseUrl,
-      healthy,
+      healthy: snapshot.healthy ?? null,
       service: {
         active: snapshot.service.active,
         enabled: snapshot.service.enabled,
@@ -239,12 +230,12 @@ export async function runRemotePersonalHomeCommandDefault(params: Readonly<{
   mode: 'user' | 'system';
   args: readonly string[];
   input?: string;
-  resultContract?: 'create' | 'task';
+  resultContract?: 'create' | 'json' | 'task';
   timeoutMs?: number | null;
   signal?: AbortSignal;
 }>): Promise<SystemTaskJsonObject> {
   const ssh = buildRemoteSshConnection(params.ssh, params.auth);
-  const knownHosts = resolveKnownHostsConfig(ssh, params.knownHostsMode);
+  const knownHosts = resolveBootstrapSshKnownHosts(ssh, params.knownHostsMode);
   const auth: OpenSshAuth = ssh.auth === 'keyfile'
     ? { mode: 'keyFile', privateKeyPath: String(ssh.identityFile ?? '') }
     : ssh.auth === 'password'
@@ -269,14 +260,14 @@ export async function runRemotePersonalHomeCommandDefault(params: Readonly<{
       });
     },
   });
-  if (params.resultContract === 'create') {
+  if (params.resultContract === 'create' || params.resultContract === 'json') {
     const envelope = await executor.runHappierJson(params.args, {
       signal: params.signal,
       timeoutMs: params.timeoutMs,
       ...(params.input === undefined ? {} : { input: params.input }),
     });
     if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) {
-      throw new Error('Remote Personal Home creation did not return an object result.');
+      throw new Error('Remote command did not return an object result.');
     }
     return envelope as SystemTaskJsonObject;
   }
@@ -312,17 +303,19 @@ export function createRemoteSshPersonalHomeRelocationDestinationDefault(params: 
   ): Promise<void>;
 }>): PersonalHomeRelocationDestinationOwner {
   const ssh = buildRemoteSshConnection(params.ssh, params.auth);
-  const knownHosts = resolveKnownHostsConfig(ssh, params.knownHostsMode);
+  const knownHosts = resolveBootstrapSshKnownHosts(ssh, params.knownHostsMode);
   const auth = resolveOpenSshAuth(ssh);
   return createRemoteSshPersonalHomeRelocationDestination({
     ...params,
-    runPersonalHomeCommand: async ({ args, signal }) => await runRemotePersonalHomeCommandDefault({
+    runPersonalHomeCommand: async ({ args, resultContract, signal, timeoutMs }) => await runRemotePersonalHomeCommandDefault({
       ssh: params.ssh,
       auth: params.auth,
       knownHostsMode: params.knownHostsMode,
       channel: params.channel,
       mode: params.mode,
       args,
+      resultContract,
+      timeoutMs,
       ...(signal ? { signal } : {}),
     }),
     transferPersonalHomeArchive: async ({ direction, localPath, remotePath, signal }) => {
@@ -338,6 +331,7 @@ export function createRemoteSshPersonalHomeRelocationDestinationDefault(params: 
           localPath,
           remotePath,
           connectTimeoutSec: 10,
+          timeoutMs: null,
           ...(signal ? { signal } : {}),
         });
       } catch (error) {

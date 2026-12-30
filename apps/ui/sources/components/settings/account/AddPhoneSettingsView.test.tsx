@@ -127,6 +127,7 @@ const request: NonNullable<Parameters<typeof setRuntimeFetch>[0]> = async (input
 
 async function saveHome(options: Readonly<{
     name?: string; local?: boolean; boundQrV2?: boolean; descriptor?: HomeConnectionDescriptorV1;
+    settings?: Readonly<Record<string, unknown>>;
 }> = {}): Promise<SavedHome> {
     const sequence = ++fixtureSequence;
     const serverUrl = options.descriptor?.canonicalServerUrl
@@ -139,7 +140,7 @@ async function saveHome(options: Readonly<{
     const savedId = await homes.addHome({ name: options.name ?? 'Focused Home', serverUrl,
         serverIdentityId: homeServerIdentityId, accountId: 'phone-account', currentAccount: true, active: false });
     // Pairing observes the static QR; its real Account settings read must retain that preference.
-    homes.answer(savedId, '/v2/account/settings', { body: { version: 1, content: { t: 'plain', v: accountSettings } } });
+    homes.answer(savedId, '/v2/account/settings', { body: { version: 1, content: { t: 'plain', v: { ...accountSettings, ...options.settings } } } });
     const profile = descriptor ? await profiles.adoptHomeProfile({ descriptor, source: 'qr',
         descriptorAuthority: 'current_connection_observation' }) : profiles.getServerProfileById(savedId);
     if (!profile) throw new Error('Add Phone fixture Home was not saved');
@@ -166,10 +167,10 @@ async function focusHome(options: Parameters<typeof saveHome>[0] = {}) {
     });
 }
 
-async function renderAuthenticated(element: React.ReactNode) {
+async function renderAuthenticated(element: React.ReactNode, scopedRequest = request) {
     if (!connection) throw new Error('Add Phone fixture Account was not restored');
     // The same external port also serves Homes saved after the focused Account was restored.
-    setRuntimeFetch(request);
+    setRuntimeFetch(scopedRequest);
     return renderScreen(<AuthProvider initialCredentials={connection.credentials}>{element}</AuthProvider>);
 }
 
@@ -293,6 +294,32 @@ describe('AddPhoneSettingsView', () => {
         expect(screen.getTextContent().includes('homeSetup.waitingForPhone')).toBe(true);
     });
 
+    it('gives a dense QR two pixels per module when the phone pairing panel has room', async () => {
+        const serverUrl = 'https://dense-phone.example.test';
+        const relayUrls = Array.from({ length: 13 }, (_, index) => `https://relay-${index}.example.test/${'a'.repeat(43)}`);
+        await focusHome({ descriptor: {
+            v: 1, revision: 1, homeServerIdentityId: 'srv_' + 'b'.repeat(32), canonicalServerUrl: serverUrl,
+            endpoints: [{ kind: 'https', url: serverUrl }, {
+                kind: 'iroh', endpointId: 'a'.repeat(64), relayUrls, directAddresses: ['192.0.2.10:443', '[2001:db8:0:1:0:0:0:2]:443'],
+            }],
+            machineRelayUrls: relayUrls,
+        } });
+        const screen = await renderPhone();
+        const code = () => screen.findByTestId('add-phone-qr')?.findAll(node => typeof node.props.data === 'string')[0];
+        const link = code()?.props.data;
+        expect(typeof link).toBe('string');
+        const { createQRMatrix } = await import('@/components/qr/qrMatrix');
+        const matrix = createQRMatrix(link, code()?.props.errorCorrectionLevel);
+        expect(matrix.size).toBeGreaterThan(145);
+
+        const card = screen.findByTestId('add-phone-code-card');
+        await act(async () => card?.props.onLayout?.({ nativeEvent: { layout: { width: 400 } } }));
+        expect(Math.floor(code()?.props.size / matrix.size)).toBeGreaterThanOrEqual(2);
+        await act(async () => card?.props.onLayout?.({ nativeEvent: { layout: { width: 256 } } }));
+        expect(code()?.props.size).toBeLessThan(256);
+        expect(code()?.props.data === link).toBe(true);
+    });
+
     it('pairs against the selected saved Home without changing the focused Home', async () => {
         const background = await saveHome({ name: 'Home B' });
         const screen = await renderPhone();
@@ -306,6 +333,30 @@ describe('AddPhoneSettingsView', () => {
         expect(screen.getTextContent().includes('connect.addPhoneChooseHomeFooter')).toBe(true);
     });
 
+    it('lets the phone pair and cancel on the only eligible saved Home while an ineligible Home stays focused', async () => {
+        const previous = focusedHome.profileId;
+        await focusHome({ local: true });
+        await profiles.removeServerProfile(previous);
+        const background = await saveHome({ name: 'Home B' });
+        const focused = getActiveServerSnapshot().serverId;
+        expect(profiles.listServerProfiles().filter(profile => profiles.buildHomeConnectionDescriptorForProfile(profile))
+            .map(profile => profile.id)).toEqual([background.profileId]);
+        const screen = await renderPhone();
+
+        await screen.pressByTestIdAsync(`add-phone-home-profile-${background.profileId}`);
+        await waitForHomeGovernance(() => {
+            expect(readInvite(screen).home.homeServerIdentityId).toBe(background.serverIdentityId);
+        });
+        expect(requestsFor('/v1/auth/pairing/start')).toEqual([
+            expect.objectContaining({ serverId: background.profileId, authenticatedForTarget: true }),
+        ]);
+        await screen.pressByTestIdAsync('add-phone-cancel');
+        await waitForHomeGovernance(() => expect(requestsFor('/v1/auth/pairing/consume')).toHaveLength(1));
+        expectCancellation();
+        expect(requestsFor('/v1/auth/pairing/consume')[0]?.serverId).toBe(background.profileId);
+        expect(getActiveServerSnapshot().serverId).toBe(focused);
+    });
+
     it('clears the QR code when the Home gives up on a code early, and offers a new one', async () => {
         pairingStatusResponse = { status: 404, body: { error: 'not_found' } };
         const screen = await renderPhone();
@@ -314,6 +365,33 @@ describe('AddPhoneSettingsView', () => {
         expect(screen.getTextContent().includes('homeSetup.codeExpiredTitle')).toBe(true);
         expect(screen.findByTestId('add-phone-generate')?.props.disabled).toBe(false);
         expect(requestsFor('/v1/auth/pairing/start').length).toBe(1);
+    });
+
+    it('announces code generation and cancels an unanswered Home feature read when the page closes', async () => {
+        let featureRead: AbortSignal | undefined;
+        const response = createDeferred<Response>();
+        const screen = await renderAuthenticated(<AddPhoneSettingsView />, async (input, init) => {
+            const url = new URL(input instanceof Request ? input.url : String(input));
+            if (url.pathname !== '/v1/features/authenticated') return request(input, init);
+            if (!init?.signal) throw new Error('Expected the Home read to have a transport signal');
+            featureRead = init.signal;
+            const onAbort = () => response.reject(new DOMException('Aborted', 'AbortError'));
+            init.signal.addEventListener('abort', onAbort, { once: true });
+            try {
+                return await response.promise;
+            } finally {
+                init.signal.removeEventListener('abort', onAbort);
+            }
+        });
+        try {
+            await vi.waitFor(() => expect(featureRead).toBeDefined());
+            expect(screen.getTextContent()).toContain('homeSetup.makingCode');
+            expect(requestsFor('/v1/auth/pairing/start')).toHaveLength(0);
+            await screen.unmount();
+            await vi.waitFor(() => expect(featureRead?.aborted).toBe(true));
+        } finally {
+            response.resolve(Response.json(featureReplies.get(new URL(focusedHome.serverUrl).origin)));
+        }
     });
 
     it('makes the next code when the current one runs out while the page stays open', async () => {
@@ -368,6 +446,35 @@ describe('AddPhoneSettingsView', () => {
         expect(parseHomeQrInviteDeepLink(String(writeClipboard.mock.calls[0]?.[0]))?.invite.v === 2).toBe(true);
         expect(modalMocks.alertAsync).not.toHaveBeenCalledWith('common.success', 'common.copied');
         expect(screen.findByTestId('add-phone-pairing-link-copy-feedback') !== null).toBe(true);
+    });
+
+    it('copies the link from its details under the selected Home when the focused Home has copying turned off', async () => {
+        // Only a phone or desktop copy asks the Home's Action settings; a browser copies in the press itself.
+        const { Platform } = await import('react-native');
+        const nativeClipboard = await import('expo-clipboard');
+        const copied = vi.spyOn(nativeClipboard, 'setStringAsync').mockResolvedValue(true);
+        await focusHome({ settings: { actionsSettingsV1: { v: 1, actions: { 'clipboard.write': { disabledSurfaces: ['ui'] } } } } });
+        const background = await saveHome({ name: 'Home B' });
+        const screen = await renderPhone();
+        const copyDetails = async () => {
+            if (screen.findByTestId('add-phone-pairing-link-copy') === null) {
+                await screen.pressByTestIdAsync('add-phone-pairing-link-details');
+            }
+            const os = Platform.OS;
+            Platform.OS = 'ios';
+            try { await screen.pressByTestIdAsync('add-phone-pairing-link-copy'); } finally { Platform.OS = os; }
+        };
+        await copyDetails();
+        expect(copied).not.toHaveBeenCalled();
+
+        await screen.pressByTestIdAsync(`add-phone-home-profile-${background.profileId}`);
+        await waitForHomeGovernance(() => {
+            expect(readInvite(screen).home.homeServerIdentityId).toBe(background.serverIdentityId);
+        });
+        await copyDetails();
+        expect(copied).toHaveBeenCalledOnce();
+        expect(parseHomeQrInviteDeepLink(String(copied.mock.calls[0]?.[0]))?.invite.home.homeServerIdentityId)
+            .toBe(background.serverIdentityId);
     });
 
     it('automatically completes the captured Home once with no code or direct-QR decision UI', async () => {

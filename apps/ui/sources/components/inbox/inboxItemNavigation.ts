@@ -6,26 +6,47 @@ export function readInboxItemSelectionKey(focus: InboxItemFocus | null): string 
     return focus ? createInboxItemRoute(focus).params.item : null;
 }
 
-/**
- * The row a selection points at. Every route key encodes its kind and id, so only rows with both can match;
- * the full address is derived for those alone, never once per Inbox row.
- */
-export function findInboxItemForFocus<T extends Pick<InboxItem, 'focus'>>(
+type SelectionItem = Pick<InboxItem, 'focus'> & { source: Pick<InboxItem['source'], 'kind'> };
+
+function preferInboxSelectionItem(candidate: SelectionItem, previous: SelectionItem): boolean {
+    return candidate.focus.kind === 'session' && candidate.source.kind === 'session' && previous.source.kind !== 'session';
+}
+
+/** Prefer the actual Session when a Workflow row mirrors its focus during a wait. */
+export function findInboxItemForFocus<T extends SelectionItem>(
     items: readonly T[], focus: InboxItemFocus | null,
 ): T | undefined {
     const target = readInboxItemSelectionKey(focus);
     if (target === null || !focus) return undefined;
-    return items.find(item => item.focus.id === focus.id && item.focus.kind === focus.kind
-        && readInboxItemSelectionKey(item.focus) === target);
+    let selected: T | undefined;
+    for (const item of items) {
+        if (item.focus.id !== focus.id || item.focus.kind !== focus.kind || readInboxItemSelectionKey(item.focus) !== target) continue;
+        if (!selected || preferInboxSelectionItem(item, selected)) selected = item;
+        if (focus.kind !== 'session' || selected.source.kind === 'session') break;
+    }
+    return selected;
 }
 
-type NavigationItem = Pick<InboxItem, 'key' | 'focus' | 'view'>;
+/** Preserve the visible order of each destination, including when a later row is its actionable Session. */
+export function selectDistinctInboxItems<T extends SelectionItem>(items: readonly T[], excluding?: InboxItemFocus | null): T[] {
+    const excludedKey = readInboxItemSelectionKey(excluding ?? null);
+    const destinations = new Map<string, T>();
+    for (const item of items) {
+        const key = readInboxItemSelectionKey(item.focus)!;
+        if (key === excludedKey) continue;
+        const previous = destinations.get(key);
+        if (!previous || preferInboxSelectionItem(item, previous)) destinations.set(key, item);
+    }
+    return [...destinations.values()];
+}
 
-export function moveInboxItem(
-    items: readonly NavigationItem[], selectedKey: string | null, direction: -1 | 1,
-): NavigationItem | null {
+export function moveInboxItem<T extends SelectionItem>(
+    items: readonly T[], focus: InboxItemFocus | null, direction: -1 | 1,
+): T | null {
     if (items.length === 0) return null;
-    const index = items.findIndex(item => item.key === selectedKey);
-    if (index < 0) return direction === 1 ? items[0]! : items[items.length - 1]!;
-    return items[Math.max(0, Math.min(items.length - 1, index + direction))]!;
+    const destinations = selectDistinctInboxItems(items);
+    const selected = findInboxItemForFocus(destinations, focus);
+    const index = selected ? destinations.indexOf(selected) : -1;
+    if (index < 0) return direction === 1 ? destinations[0]! : destinations[destinations.length - 1]!;
+    return destinations[Math.max(0, Math.min(destinations.length - 1, index + direction))]!;
 }

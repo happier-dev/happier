@@ -183,6 +183,8 @@ export async function pageExternalSessionCandidatesByActivity<
     /** Checks a proposed row against the existing append-only page. Takes precedence over fits. */
     fitsAppend?(candidates: readonly TCandidate[], proposed: TCandidate, next: ExternalSessionActivityPosition | null): boolean;
     signal?: AbortSignal;
+    /** Ends the page after the batch that reaches it, so a search with few matches continues in the next request. */
+    scanDeadlineAtMs?: number;
 }>): Promise<Readonly<{
     candidates: TCandidate[];
     next: ExternalSessionActivityPosition | null;
@@ -199,7 +201,7 @@ export async function pageExternalSessionCandidatesByActivity<
     const candidates: TCandidate[] = [];
     let consumed = 0;
     let rowsRead = 0;
-    let budgetStopped = false;
+    let stopped = false;
     let lastConsumed: TEntry | undefined;
 
     const processBatch = async (batch: readonly TEntry[], totalEligible: number): Promise<void> => {
@@ -226,7 +228,7 @@ export async function pageExternalSessionCandidatesByActivity<
                             'External-session candidate result byte budget cannot fit one candidate.',
                         );
                     }
-                    budgetStopped = true;
+                    stopped = true;
                     break;
                 }
                 candidates.push(row);
@@ -234,6 +236,7 @@ export async function pageExternalSessionCandidatesByActivity<
             lastConsumed = rowEntry;
             consumed += 1;
         }
+        if (params.scanDeadlineAtMs !== undefined && Date.now() >= params.scanDeadlineAtMs) stopped = true;
     };
 
     // Bounded top-K selection avoids an O(N log N) full sort and full array copy when
@@ -258,7 +261,7 @@ export async function pageExternalSessionCandidatesByActivity<
         topK.sort((a, b) => compareIndexedEntries(entries, a, b));
         await processBatch(topK.map((idx) => entries[idx]!), eligibleCount);
 
-        if (!budgetStopped && candidates.length < limit && consumed < eligibleCount) {
+        if (!stopped && candidates.length < limit && consumed < eligibleCount) {
             // Some rows in the top-K batch were excluded by `readRows` (returned null).
             // Heapify only the remaining eligible entries in O(M) and pop exact batches.
             const consumedIndices = new Set<number>(topK);
@@ -271,7 +274,7 @@ export async function pageExternalSessionCandidatesByActivity<
             for (let i = (remaining.length >>> 1) - 1; i >= 0; i -= 1) {
                 minHeapSiftDown(remaining, entries, i);
             }
-            while (!budgetStopped && candidates.length < limit && remaining.length > 0) {
+            while (!stopped && candidates.length < limit && remaining.length > 0) {
                 const need = Math.min(limit - candidates.length, remaining.length);
                 const batch: TEntry[] = [];
                 for (let k = 0; k < need; k += 1) {
@@ -295,7 +298,7 @@ export async function pageExternalSessionCandidatesByActivity<
         ? entries.filter((entry) => compareExternalSessionActivityPositions(entry, after) > 0)
         : [...entries];
     eligible.sort(compareExternalSessionActivityPositions);
-    while (!budgetStopped && candidates.length < limit && consumed < eligible.length) {
+    while (!stopped && candidates.length < limit && consumed < eligible.length) {
         const batch = eligible.slice(consumed, consumed + (limit - candidates.length));
         await processBatch(batch, eligible.length);
     }

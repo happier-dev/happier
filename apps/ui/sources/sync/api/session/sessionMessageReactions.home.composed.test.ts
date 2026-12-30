@@ -1,4 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { RUNNER_ARTIFACT_PRODUCT } from '@happier-dev/protocol/ephemeralRunner/runnerArtifact';
+import { EPHEMERAL_RUNNER_ARTIFACTS_PATH_V1 } from '@happier-dev/protocol/ephemeralRunner/routes';
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import type {
   MessageReactionV1,
@@ -20,7 +24,40 @@ import {
   createSessionAccessFixture,
   createSessionFixture,
 } from '@/dev/testkit/fixtures/sessionFixtures';
-import { standardCleanup } from '@/dev/testkit';
+import { renderHook, standardCleanup } from '@/dev/testkit';
+
+const certificateBoundary = vi.hoisted(() => ({ origin: '', failRelease: false }));
+vi.mock(import('@/sync/runtime/homeClientCertificates/runtime'), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    // This is the native certificate endpoint lease. The request owner, HTTP
+    // carrier, Action executor and response projections run normally.
+    async prepareHomeClientCertificateEndpoint(...args: Parameters<typeof actual.prepareHomeClientCertificateEndpoint>) {
+      const [origin] = args;
+      if (origin !== certificateBoundary.origin) return await actual.prepareHomeClientCertificateEndpoint(...args);
+      return {
+        origin,
+        bindingId: 'scoped-release-test',
+        endpoint: {
+          leaseId: 'scoped-release-test',
+          direct: true as const,
+          requestUrl: (url: string) => url,
+          requestHeaders: (headers: Headers) => headers,
+          socketDial: (endpoint: string, extraHeaders: Readonly<Record<string, string>> = {}) => ({ endpoint, extraHeaders }),
+          isListening: async () => true,
+          async release() {
+            if (!certificateBoundary.failRelease) return;
+            certificateBoundary.failRelease = false;
+            throw new Error('injected native lease release failure');
+          },
+        },
+      };
+    },
+  };
+});
+
+const cleanupMessage = 'Failed to release a Home request carrier';
 
 // Credentials, HTTP and the socket are the genuine boundaries. Authority capture, the
 // Session snapshot read, key hydration, sealing and the reaction store stay real.
@@ -44,8 +81,11 @@ const { deriveAccountSigningPublicKey } =
 beforeEach(async () => {
   await homes.reset();
   installHomeGovernanceBoundaries(httpBoundary);
+  certificateBoundary.origin = '';
+  certificateBoundary.failRelease = false;
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   clearSessionMessageReactions();
   standardCleanup();
 });
@@ -59,9 +99,11 @@ function answerReactionWrite(
   serverId: string,
   sessionId: string,
   actorId: string,
+  onWrite?: () => void,
 ) {
   homes.answer(serverId, reactionsPath(sessionId), {
     select: (input) => {
+      onWrite?.();
       const body = input as Readonly<{
         equalityToken: string;
         encryptedPayload: ReactionFactV1['encryptedPayload'];
@@ -157,7 +199,9 @@ describe('reactToSessionMessageOnHome', () => {
         },
       },
     });
-    answerReactionWrite(serverId, sessionId, 'alice');
+    const warning = vi.spyOn(console, 'warn');
+    certificateBoundary.origin = 'https://reactions-source.test';
+    answerReactionWrite(serverId, sessionId, 'alice', () => { certificateBoundary.failRelease = true; });
 
     const actionId = ActionIdSchema.safeParse('session.message.reaction.mutate');
     expect(actionId.success, 'the Session reaction has a registered Action').toBe(true);
@@ -202,6 +246,7 @@ describe('reactToSessionMessageOnHome', () => {
       }),
     ).toEqual(reaction);
     expect(readSessionMessageReactions({ serverId, accountId: 'alice' }, sessionId, 'msg-1')).toHaveLength(1);
+    expect(warning.mock.calls.filter(([message]) => message === cleanupMessage)).toEqual([[cleanupMessage]]);
   });
 
   it('refuses an E2EE Session whose key is unavailable with a typed error and writes nothing', async () => {
@@ -302,5 +347,101 @@ describe('reactToSessionMessageOnHome', () => {
     });
     expect(homes.requestsFor(`/v2/sessions/${sessionId}`)).toEqual([]);
     expect(homes.requestsFor(reactionsPath(sessionId))).toHaveLength(1);
+  });
+});
+
+
+describe('completed requests on a secondary Home with a failed carrier release', () => {
+  async function addSecondaryPlainHome() {
+    await addFocusedPlainHome();
+    certificateBoundary.origin = 'https://scoped-release-source.test';
+    const serverId = await homes.addHome({
+      name: 'Source', serverUrl: certificateBoundary.origin, accountId: 'alice', active: false,
+    });
+    return { serverId, accountId: 'alice' };
+  }
+
+  it.each(['catalog', 'typed failure'] as const)('shows the Temporary computer %s and reports cleanup separately', async (outcome) => {
+    const scope = await addSecondaryPlainHome();
+    const warning = vi.spyOn(console, 'warn');
+    const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    const { useTemporaryComputerAvailability } = await import('@/components/sessions/new/hooks/useTemporaryComputerAvailability');
+    const savedProfile = getServerProfileById(scope.serverId)!;
+    const profile = { ...savedProfile, homeConnectionDescriptor: {
+      v: 1 as const, homeServerIdentityId: 'srv_home_secondary',
+      canonicalServerUrl: savedProfile.serverUrl, revision: 1,
+      endpoints: [{ kind: 'https' as const, url: savedProfile.serverUrl }],
+    } };
+    const features = createRootLayoutFeaturesResponse();
+    for (const feature of ['sessions', 'machines', 'sessions.drafts', 'sessions.ephemeralRunner'] as const) {
+      expect(tryWriteServerEnabledBitInPlace(features, feature, true)).toBe(true);
+    }
+    homes.answer(scope.serverId, '/v1/features', { body: features });
+    primeServerFeaturesSnapshot({ serverId: scope.serverId, snapshot: { status: 'ready', features } });
+
+    const publicationFailure = { reason: 'upstream', status: 503 } as const;
+    const artifact = {
+      identity: { product: RUNNER_ARTIFACT_PRODUCT, version: '0.3.0', target: 'linux-x64', sha256: 'c'.repeat(64) },
+      channel: 'stable', url: 'https://artifact.test/runner.tar.gz',
+      checksumsUrl: 'https://artifact.test/checksums.txt', checksumsSignatureUrl: 'https://artifact.test/checksums.txt.minisig',
+      sizeBytes: 123, entries: [{ path: 'happier-runner', kind: 'file', sizeBytes: 100, mode: 0o755 }],
+    };
+    homes.answer(scope.serverId, EPHEMERAL_RUNNER_ARTIFACTS_PATH_V1, { select: () => {
+      certificateBoundary.failRelease = true;
+      return outcome === 'catalog'
+        ? { body: { status: 'available', artifacts: [artifact] } }
+        : { status: 503, body: { error: 'runner_artifact_publication_unavailable', publicationFailure } };
+    } });
+
+    const hook = await renderHook(() => useTemporaryComputerAvailability({
+      serverId: scope.serverId, accountScope: scope, profile, interactive: true,
+    }));
+    try {
+      await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject(outcome === 'catalog'
+        ? { status: 'available', artifacts: [artifact] }
+        : { status: 'unavailable', reason: 'unavailable', publicationFailure }));
+      expect(warning.mock.calls.filter(([message]) => message === cleanupMessage)).toEqual([[cleanupMessage]]);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  it('keeps the typed read-state conflict and its viewer details when release fails', async () => {
+    const scope = await addSecondaryPlainHome();
+    const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+    const connection = await restoreServerAccountForTest({
+      serverUrl: 'https://reactions-focused.test', accountId: 'bob',
+      credentials: { token: createAccountTokenForTests('bob', { currentAccount: true }) },
+      request: httpBoundary.request,
+    });
+    (await import('@/utils/system/runtimeFetch')).setRuntimeFetch(httpBoundary.request);
+    const warning = vi.spyOn(console, 'warn');
+    const viewer = {
+      latestFailureSeq: null, readState: { state: 'not_started' },
+      relevance: { relevant: false, reasons: [] },
+      attention: { needsAttention: false, reasons: [], primary: null, presentation: 'full' },
+      follow: { follows: false, notificationLevel: null },
+      notification: { level: 'none', source: 'none' },
+    };
+    const path = '/v2/sessions/untracked/read-state';
+    homes.answer(scope.serverId, `POST ${path}`, { select: () => {
+      certificateBoundary.failRelease = true;
+      return { status: 409, body: { error: 'session_not_tracked', viewer } };
+    } });
+    const { sessionReadStateAction } = await import('./sessionReadStateAction');
+    try {
+      const result = await sessionReadStateAction({
+        context: { surface: 'ui', authority: 'present_user' },
+        actionId: 'session.read_state.set', input: { sessionId: 'untracked', state: 'read' }, serverId: scope.serverId,
+      });
+      expect(homes.requestsFor(path)).toHaveLength(1);
+      expect(result).toEqual({
+        ok: false, error: 'session_not_tracked', errorCode: 'session_not_tracked', details: { viewer },
+      });
+      expect(warning.mock.calls.filter(([message]) => message === cleanupMessage)).toEqual([[cleanupMessage]]);
+    } finally {
+      await connection.dispose();
+    }
   });
 });

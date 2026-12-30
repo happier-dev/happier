@@ -27,11 +27,18 @@ export function subscribeAccountCatalogInvalidation(
     };
 }
 
-/** A feed receipt for the exact revision already held leaves the catalog current. */
-export function accountCatalogSettingsSourceChanged(event: HomeAccountChangeEvent): boolean {
-    return event.settingsDocumentChange !== undefined || event.entityIds?.includes('self') === true;
+/**
+ * Account Settings can still hold a catalog's older source. With the catalog's own source keys, a change that is known
+ * to touch other settings only is none of its business.
+ */
+export function accountCatalogSettingsSourceChanged(event: HomeAccountChangeEvent, sourceKeys?: readonly string[]): boolean {
+    if (event.entityIds?.includes('self') === true) return true;
+    const changedKeys = event.changedAccountSettingsKeys;
+    return event.settingsDocumentChange !== undefined
+        && (!sourceKeys || !changedKeys || changedKeys.some(key => sourceKeys.includes(key)));
 }
 
+/** A feed receipt for the exact revision already held leaves the catalog current. */
 export function accountCatalogRowWakeNeedsRead(event: HomeAccountChangeEvent, key: string, revision: number | 'absent' | undefined): boolean {
     return !homeAccountChangeRowsAlreadyHeld(event, id => id === key, () => typeof revision === 'number' ? revision : undefined);
 }

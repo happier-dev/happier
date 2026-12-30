@@ -1,1036 +1,41 @@
-// Round 11 · Teams & Sharing. Round 4 premium overhaul: top-lit glass cards (teams.css `.tg`), one showcase of everything a
-// team can share (#share), a shared-session follow map with four levels (#follow), and a Team compute & cloud sandboxes
-// diagram (#shared-compute). Credentials are shown both ways the product shares them: Brokered (the raw key stays on the
-// custodian's Machine) and Direct encrypted share (a Saved Secret given to the recipient end to end encrypted).
-// Zero Without/With contrast strip. Zero Gemini CLI (uses Antigravity). Zero SCIM, zero-knowledge or seat prices (links to /plans).
-// Signing in, certificates and managed devices belong to /features/managed-sign-in, a newcomer's first day to
-// /use-cases/onboard-an-engineering-team; this page keeps who joins the Team and what they share.
-import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
-import { theme } from '../engines/runtime.ts';
-import { paintMarks } from '../engines/marks-r11.js';
-import { FOLLOW_LEVELS, followRoute } from '../engines/follow.js';
+// Teams: who is in, what each of them can see, steer and use, and what stays private. Live scenes (../scenes/teams) tell it with things
+// everybody knows: a table, a fridge, dust sheets, a piano, cats, an aquarium, bags, hats, a magnifying glass, a camp, an ice cream van, a photo.
+//
+// Two chapters are the App itself, quiet between strong ones: Team Sessions and the Team’s cloud computers.
+//
+// What the page may say: a key is shown both ways it is shared, brokered (it stays on the custodian's Machine) and direct (a Saved Secret,
+// end to end encrypted for its recipient); external API traffic is not end-to-end encrypted; limits stop the next request, not the current
+// one; an outage of the directory removes nobody. No seat prices (they are on /plans). Signing in, certificates and managed devices belong
+// to /features/managed-sign-in, a newcomer's first day step by step to /use-cases/onboard-an-engineering-team. Styles: /features/teams.
 import * as A from '../engines/aui.js';
-import { computeTopologyHTML, mountComputeTopology } from '../engines/compute-topology.js';
-import { keyShareHTML } from '../engines/key-share.js';
-import { reserveHTML } from '../engines/reserve.js';
-
-/* ── Follow levels & Post update (#follow). Maya's shared session posts one update (the Talk sheet's Post update verb),
-   then needs a decision, fails, finishes or just talks. Each teammate keeps their own level; routing comes from the shared
-   follow engine's `followRoute` (the product's table). "Not following" is the state a shared session starts in. */
-const FOLLOW_TEAM = {
-  label: 'What happens in Maya’s session',
-  source: { icon: 'sessions', title: 'Ship rc.2', sub: 'Maya’s session · shared with Northstar Studio' },
-  events: [
-    { id: 'update', kind: 'update_posted', seg: 'Post update', say: 'Maya posts one update.',
-      card: `<div class="efl__talk"><div class="efl__verbs"><span>Send</span><span>Ask</span><span data-on>Post update</span></div>
-        <p class="efl__mean">Everyone following this session hears it, at their own level.</p>
-        <p class="efl__text">rc.2 is on TestFlight. Smoke tests pass on the iPhone 15 and Pixel 8; release notes are next.</p>
-        <span class="efl__chip">Post update to followers</span></div>` },
-    { id: 'decision', kind: 'needs_you', seg: 'Needs a decision', say: 'The agent stops for a decision.',
-      card: `<div class="efl__msg"><span class="efl__av efl__av--agent" aria-hidden="true"><canvas data-mark="claude" data-size="18"></canvas></span><p><b>Claude Code</b><span>Build 412 passed every check. One choice before it goes out.</span></p></div>
-        <div class="efl__card" data-tone="attention"><p><i></i>Needs a decision</p><p>Send rc.2 to the 38 external testers tonight, or keep it internal?</p></div>` },
-    { id: 'failed', kind: 'failed_or_stopped', seg: 'A run fails', say: 'The smoke test fails.',
-      card: `<div class="efl__card" data-tone="ember"><p><i></i>Failed</p><p>Smoke test on Pixel 8 · 2 of 9 checks failed after a fresh install.</p></div>` },
-    { id: 'finished', kind: 'finished', seg: 'It finishes', say: 'The turn finishes.',
-      card: `<div class="efl__card" data-tone="live"><p><i></i>Finished</p><p>rc.2 uploaded · release notes drafted for review.</p></div>` },
-    { id: 'message', kind: 'message', seg: 'Just a message', say: 'An ordinary message lands.',
-      card: `<div class="efl__msg"><span class="efl__av efl__av--agent" aria-hidden="true"><canvas data-mark="claude" data-size="18"></canvas></span><p><b>Claude Code</b><span>Bumped the build number to 413 and re-ran fastlane.</span></p></div>` },
-  ],
-  followers: [
-    { av: 'JC', tone: 'live', name: 'Jules', sub: 'Responsible · Can steer', kind: 'person', level: 'important' },
-    { av: 'AN', tone: 'sun', name: 'Ana', sub: 'Can steer · wants it all', kind: 'person', level: 'everything' },
-    { av: 'BE', tone: 'azure', name: 'Ben', sub: 'Can view · Inbox only', kind: 'person', level: 'quiet' },
-    { av: 'PR', tone: 'rose', name: 'Priya', sub: 'Can view · opens it when needed', kind: 'person', level: 'off' },
-    { icon: 'subagents', name: 'Release lead', sub: 'Lead session · same Home · follows this one', kind: 'session', level: 'important' },
-  ],
-  note: 'Sharing never signs anyone up for notifications. Shared sessions start at Not following, each person picks a level, and following never changes who can open the session.',
-};
-
-const esc =(s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
-const dotIcon = (name, size) => `<canvas data-dot-icon="${name}" data-size="${size}" aria-hidden="true"></canvas>`;
-const paintIcons = (root) => root.querySelectorAll('canvas[data-dot-icon]').forEach((c) => {
-  const size = +c.dataset.size;
-  const markup = DOT_ICONS[c.dataset.dotIcon];
-  if (markup) paintDotIcon(c, markup, { size, theme: theme(), pitch: size < 40 ? 1.8 : 2.4, depth: 0.9, accent: 0.5 });
-});
-const paintAll = (root) => { paintMarks(root, theme()); paintIcons(root); };
-const CHECK = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+import { facts } from '../scenes/markup.js';
+import * as aquarium from '../scenes/teams/aquarium.js';
+import * as bags from '../scenes/teams/bags.js';
+import * as camp from '../scenes/teams/camp.js';
+import * as cats from '../scenes/teams/cats.js';
+import * as clouds from '../scenes/teams/clouds.js';
+import * as dj from '../scenes/teams/dj.js';
+import * as fridge from '../scenes/teams/fridge.js';
+import * as hats from '../scenes/teams/hats.js';
+import * as lens from '../scenes/teams/lens.js';
+import * as photo from '../scenes/teams/photo.js';
+import * as piano from '../scenes/teams/piano.js';
+import * as sheets from '../scenes/teams/sheets.js';
+import * as table from '../scenes/teams/table.js';
+import { mountTeamSessions, teamSessionsHTML } from '../scenes/teams/team-sessions.js';
+import * as van from '../scenes/teams/van.js';
 
 // 2x WebP exports in r11/media/teams/ (sanitized: zero personal names, zero hdev, zero purple 'new' pills).
-const INVITES       = { r11: 'teams/invites',           size: [2880, 1880], crop: [1250, 150, 1360, 1220] };
-const MEMBERS       = { r11: 'teams/members-roster',    size: [2880, 1880], crop: [712, 140, 1888, 1470] };
-const TEAM_SETTINGS = { r11: 'teams/team-settings',     size: [2880, 1880], crop: [1250, 150, 1360, 1340] };
-const AUTH_DIR      = { r11: 'teams/auth-directory',    size: [2880, 1880], crop: [1250, 150, 1360, 1260] };
-const TEAM_DEFAULTS = { r11: 'teams/team-defaults',     size: [2880, 1880], crop: [740, 100, 1900, 1300] };
-const HOME_ADMIN    = { r11: 'teams/home-admin',        size: [2880, 1880], crop: [1290, 1110, 1240, 650] };
+const INVITES       = { r11: 'teams/invites',           size: [2880, 1880], crop: [1298, 150, 1208, 1220] };
+const MEMBERS       = { r11: 'teams/members-roster',    size: [2880, 1880], crop: [1320, 250, 1222, 1360] };
+const TEAM_SETTINGS = { r11: 'teams/team-settings',     size: [2880, 1880], crop: [1290, 850, 1224, 640] };
+const TEAM_DEFAULTS = { r11: 'teams/team-defaults',     size: [2880, 1880], crop: [884, 300, 1722, 1090] };
+const HOME_ADMIN    = { r11: 'teams/home-admin',        size: [2880, 1880], crop: [1290, 330, 1240, 1170] };
 
-// Existing 2x lab/r11 visuals for reusable setups.
+/** Quiet links under a scene: [where to, what it says]. */
+const more = (...links) => `<p class="ed-more">${links.map(([href, label]) => `<a href="${href}">${label} <span class="arrow" aria-hidden="true">→</span></a>`).join('')}</p>`;
 
-const AGAIN = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.4-5.7M4 4v4.6h4.6"/></svg>';
-const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
-const listNames = (names) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`);
-const verbFor = (names, one, many) => `${listNames(names)} ${names.length === 1 ? one : many}`;
-
-/* ── Shared building blocks for the Teams demos: app avatars, level words, the Share sheet (real "Session access" copy) ─ */
-const av = (ini, tone = '') => `<span class="tav"${tone ? ` data-tone="${tone}"` : ''} aria-hidden="true">${esc(ini)}</span>`;
-const sw = (on, attrs = '') => `<span class="tsw" role="switch" aria-checked="${on}"${attrs ? ` ${attrs}` : ''}><i></i></span>`;
-
-/* ── You can share almost everything (#share): every shareable kind, verified against docs accounts/session-sharing,
-   team-credentials, teams and organize/artifacts. Picking a kind fills the Share sheet with its real levels. ───────── */
-const P_MAYA = ['MP', 'sun', 'Maya Park', 'You'];
-const SHARE_GROUPS = [
-  { title: 'Live work', items: [
-    { id: 'session', g: 'terminal', name: 'Sessions', levels: 'Can view · Can steer · Admin', head: 'm:claude', item: 'Fix checkout retries', sub: 'Claude Code · northstar/web',
-      rows: [[...P_MAYA, 'Owner'], ['JC', 'live', 'Jules Chen', 'Responsible', 'Can steer'], ['MO', 'azure', 'Mobile', 'Group · 6 people', 'Can view'], ['NS', '', 'Northstar Studio', 'Team · 14 people', 'Can view']],
-      extra: ['Jules can approve permission requests', false],
-      note: 'Approving the agent’s tools is its own switch, person by person. A copied link grants nothing; public links are read-only.' },
-    { id: 'discussion', g: 'hash', name: 'Discussions', levels: 'Can read · Can post', head: 'hash', item: 'Release plan for 2.4', sub: 'Discussion · 2 agents answer when asked',
-      rows: [[...P_MAYA, 'Owner'], ['JC', 'live', 'Jules Chen', 'Invited', 'Can post'], ['NS', '', 'Northstar Studio', 'Team · 14 people', 'Can read']],
-      note: 'A mention never grants permission. Each agent in the room keeps its own session, machine and approvals.' },
-    { id: 'board', g: 'chart', name: 'Documents & boards', levels: 'Can read · Can edit · Admin', head: 'chart', item: 'Release health', sub: 'Board · 6 widgets',
-      rows: [[...P_MAYA, 'Owner'], ['JC', 'live', 'Jules Chen', 'Person', 'Can edit'], ['NS', '', 'Northstar Studio', 'Team · 14 people', 'Can read']],
-      note: 'Sharing a board shares its layout and widget names, never your connections or the data behind a widget.' },
-  ] },
-  { title: 'Compute', items: [
-    { id: 'machine', g: 'monitor', name: 'Machines', levels: 'Can use · Can manage', head: 'monitor', item: 'build-box-01', sub: 'Ubuntu 24.04 · online',
-      rows: [[...P_MAYA, 'Owner'], ['JC', 'live', 'Jules Chen', 'Own Linux user', 'Can use'], ['AR', 'azure', 'Alex Rivera', 'Person', 'Can manage'], ['SK', 'rose', 'Sam Kim', 'Guest · own Linux user', 'Can use']],
-      note: 'For people you trust: each guest can get their own Linux user. For isolation, teammates launch a sandbox instead.' },
-    { id: 'preset', g: 'layers', name: 'Sandbox presets', levels: 'Members may create', head: 'm:docker', item: 'web-ci', sub: 'Docker sandbox on the Team server',
-      rows: [[...P_MAYA, 'Owner'], ['NS', '', 'Northstar Studio', 'Team · 14 people', 'May create']],
-      note: 'Each sandbox belongs to the member who launched it, under the preset’s cap. The cloud token stays with Maya.' },
-  ] },
-  { title: 'Keys', items: [
-    { id: 'account', g: 'sparkle', name: 'Model accounts', levels: 'Brokered · Direct', head: 'm:claude', item: 'Anthropic Team account', sub: 'Connected account · through Maya’s Mac',
-      rows: [[...P_MAYA, 'Owner'], ['FE', 'live', 'Frontend', 'Group · 5 people', 'Can use'], ['SK', 'rose', 'Sam Kim', '100 requests a day', 'Can use']],
-      note: 'Brokered: they run models with it and the key never leaves Maya’s Mac. Giving the key directly is optional, and the sheet says so.' },
-    { id: 'secret', g: 'shield', name: 'Saved secrets', levels: 'Can use', head: 'shield', item: 'STAGING_STRIPE_KEY', sub: 'Saved secret · end-to-end encrypted',
-      rows: [[...P_MAYA, 'Owner'], ['SK', 'rose', 'Sam Kim', 'Ready', 'Can use'], ['JC', 'live', 'Jules Chen', 'Preparing encrypted access', 'Can use']],
-      note: 'This one gives them the value, end-to-end encrypted or Home-managed, with reveal history. Each person shows Ready before they can use it.' },
-    { id: 'onepassword', g: 'key', name: '1Password references', levels: 'Can use', head: 'key', item: 'MAPBOX_TOKEN', sub: '1Password reference · each member’s own vault',
-      rows: [[...P_MAYA, 'Owner'], ['FE', 'live', 'Frontend', 'Group · 5 people', 'Can use']],
-      note: 'Every member resolves the reference from their own 1Password vault. Move a saved secret to 1Password from Settings.' },
-  ] },
-  { title: 'How you work', items: [
-    { id: 'workflow', g: 'workflow', name: 'Workflows & roles', levels: 'Can use · Can edit · Admin', head: 'workflow', item: 'Prepare a release', sub: 'Workflow · 4 steps',
-      rows: [[...P_MAYA, 'Owner'], ['JC', 'live', 'Jules Chen', 'Person', 'Can edit'], ['NS', '', 'Northstar Studio', 'Team · 14 people', 'Can use']],
-      note: 'Runs stay with whoever starts them, and the Team sees each Run and trigger History. Prefer a snapshot? Send a copy as JSON.' },
-    { id: 'profile', g: 'sliders', name: 'Presets', levels: 'Can use · Can edit · Admin', head: 'sliders', item: 'web · staging', sub: 'Preset · 2 secret references',
-      rows: [[...P_MAYA, 'Owner'], ['FE', 'live', 'Frontend', 'Group · 5 people', 'Can use']],
-      note: 'A shared profile carries references to secrets and refuses a pasted value. Sharing the secret itself is a separate choice.' },
-    { id: 'source', g: 'folder', name: 'Project setups', levels: 'Can use', head: 'folder', item: 'northstar/web', sub: 'Project source · ports, scripts, presets',
-      rows: [[...P_MAYA, 'Owner'], ['NS', '', 'Northstar Studio', 'Team · 14 people', 'Can use']],
-      note: 'A Team can own a Project Source. Teammates accept the shared setup on their own clone, keep their own choices and review each update.' },
-    { id: 'bot', g: 'sparkle', name: 'Bot templates', levels: 'Make my own', head: 'sparkle', item: 'Visual review', sub: 'Bot template · triggers start paused',
-      rows: [[...P_MAYA, 'Owner'], ['NS', '', 'Northstar Studio', 'Team · 14 people', 'Can use']],
-      note: 'Teammates make their own copy and connect their own accounts: a template carries no credentials.' },
-  ] },
-];
-const SHARE_ALL = SHARE_GROUPS.flatMap((g) => g.items);
-
-function shareSheetHTML(k) {
-  const rows = k.rows.map(([ini, tone, name, sub, level]) => `<li class="tss__row">${av(ini, tone)}<span class="tss__id"><b>${esc(name)}</b><small>${esc(sub)}</small></span><span class="tss__lv">${esc(level)}${level === 'Owner' ? '' : A.icon('chevD', 14)}</span></li>`).join('');
-  const extra = k.extra ? `<div class="tss__sw"><span class="tss__id"><b>${esc(k.extra[0])}</b><small>Separate from Can steer · off</small></span>${sw(k.extra[1])}</div>` : '';
-  return `<div class="tss__top"><span class="tss__mark">${k.head.startsWith('m:') ? A.mark(k.head.slice(2), 18) : A.icon(k.head, 18)}</span><span class="tss__t"><small>Share</small><b>${esc(k.item)}</b><span>${esc(k.sub)}</span></span></div>
-    <p class="tss__search">${A.icon('search', 15)}<span>Search people, groups, or teams</span></p>
-    <p class="tss__h">Has access</p>
-    <ul class="tss__rows">${rows}</ul>
-    ${extra}
-    <p class="tss__note">${esc(k.note)}</p>
-    <div class="tss__foot"><span>${A.icon('globe', 15)}Copy link</span><b>Done</b></div>`;
-}
-
-// The sheet keeps the height of its longest kind (engines/reserve.js), so picking another kind never resizes the demo; a
-// shorter sheet keeps its Copy link and Done row at the bottom.
-function shareCatalogHTML() {
-  const groups = SHARE_GROUPS.map((g) => `<li class="tsc__grp"><p class="tsc__gt">${esc(g.title)}</p><ul class="tsc__items">${g.items.map((k) => `<li><button type="button" class="tsc__it" role="tab" aria-selected="${k.id === 'session'}" tabindex="${k.id === 'session' ? 0 : -1}" aria-controls="tsc-sheet" data-tsc="${k.id}">${A.icon(k.g, 17)}<span><b>${esc(k.name)}</b><small>${esc(k.levels)}</small></span></button></li>`).join('')}</ul></li>`).join('');
-  return `<div class="tsc" data-tsc-root>
-    <ol class="tsc__list" role="tablist" aria-label="What you can share">${groups}</ol>
-    <div class="ed-plate tsc__stage" data-palette="sand" data-disc="0.62,0.22,1.05"><canvas class="art" aria-hidden="true"></canvas>
-      <div class="tss-hold ed-reserve"><div class="aui tss" id="tsc-sheet" role="tabpanel" aria-live="polite" data-tsc-sheet>${shareSheetHTML(SHARE_ALL[0])}</div>${reserveHTML(SHARE_ALL.map((k) => `<div class="aui tss">${shareSheetHTML(k)}</div>`), 'div')}</div>
-    </div>
-  </div>`;
-}
-
-function mountShareCatalog(sec) {
-  const root = sec.querySelector('[data-tsc-root]');
-  if (!root) return;
-  const sheet = root.querySelector('[data-tsc-sheet]');
-  const tabs = [...root.querySelectorAll('[data-tsc]')];
-  const pick = (id, focus) => {
-    const k = SHARE_ALL.find((x) => x.id === id) || SHARE_ALL[0];
-    tabs.forEach((t) => {
-      const on = t.dataset.tsc === k.id;
-      t.setAttribute('aria-selected', String(on));
-      t.tabIndex = on ? 0 : -1;
-      if (on && focus) t.focus();
-    });
-    sheet.innerHTML = shareSheetHTML(k);
-    if (!reducedMotion()) { sheet.classList.remove('is-in'); void sheet.offsetWidth; sheet.classList.add('is-in'); }
-  };
-  tabs.forEach((t, i) => {
-    t.addEventListener('click', () => pick(t.dataset.tsc));
-    t.addEventListener('keydown', (e) => {
-      const d = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
-      if (!d) return;
-      e.preventDefault();
-      pick(tabs[(i + d + tabs.length) % tabs.length].dataset.tsc, true);
-    });
-  });
-}
-
-/* ── Who can see, steer and use what (#grants): one row per thing, one column per person. Every share is its own grant
-   (docs teams "Team membership, Machine access and Session sharing are separate grants"). ─────────────────────────── */
-const GRANT_PEOPLE = [
-  { id: 'maya', ini: 'MP', tone: 'sun', name: 'Maya', role: 'Owner · Team admin',
-    say: 'Maya shared each thing on its own: the checkout session with the Team, build-box-01 with Jules and Sam, the Anthropic account through the broker. Jules’s private session stays Jules’s to share.' },
-  { id: 'jules', ini: 'JC', tone: 'live', name: 'Jules', role: 'Member · Frontend',
-    say: 'Jules steers Maya’s session, works on build-box-01, runs models on the Team account without ever seeing the key, holds the staging Stripe key as an encrypted share, and edits the release workflow.' },
-  { id: 'ben', ini: 'BE', tone: 'azure', name: 'Ben', role: 'Member · Mobile',
-    say: 'Ben follows Maya’s session through the Mobile Group and can use the Team account and the release workflow. Nothing else came along: no machine, no secrets.' },
-  { id: 'sam', ini: 'SK', tone: 'rose', name: 'Sam', role: 'Guest · contractor',
-    say: 'Sam, a guest, works on build-box-01 with a separate Linux user and runs models with a limit of 100 requests a day. Team sessions stay out of reach.' },
-];
-// cell: [word, tone] · tone: own | steer | use | view | none
-const GRANT_ROWS = [
-  { g: 'terminal', name: 'Fix checkout retries', kind: 'Maya’s session', cells: { maya: ['Owner', 'own'], jules: ['Can steer', 'steer'], ben: ['Can view', 'view'], sam: ['No access', 'none'] } },
-  { g: 'terminal', name: 'Ship rc.2', kind: 'Jules’s private session', cells: { maya: ['No access', 'none'], jules: ['Owner', 'own'], ben: ['No access', 'none'], sam: ['No access', 'none'] } },
-  { g: 'monitor', name: 'build-box-01', kind: 'Maya’s machine', cells: { maya: ['Owner', 'own'], jules: ['Can use', 'use'], ben: ['No access', 'none'], sam: ['Can use', 'use'] } },
-  { g: 'sparkle', name: 'Anthropic Team account', kind: 'Model account · brokered', cells: { maya: ['Holds the key', 'own'], jules: ['Uses it · key hidden', 'use'], ben: ['Uses it · key hidden', 'use'], sam: ['100 requests a day', 'use'] } },
-  { g: 'shield', name: 'STAGING_STRIPE_KEY', kind: 'Saved secret', cells: { maya: ['Owner', 'own'], jules: ['Has the value', 'steer'], ben: ['No access', 'none'], sam: ['No access', 'none'] } },
-  { g: 'workflow', name: 'Prepare a release', kind: 'Workflow', cells: { maya: ['Admin', 'own'], jules: ['Can edit', 'steer'], ben: ['Can use', 'use'], sam: ['No access', 'none'] } },
-];
-
-function grantsHTML() {
-  const pick = GRANT_PEOPLE.map((p, i) => `<button type="button" class="tgr__who" role="radio" aria-checked="${i === 1}" tabindex="${i === 1 ? 0 : -1}" data-tgr-p="${p.id}">${av(p.ini, p.tone)}<span><b>${esc(p.name)}</b><small>${esc(p.role)}</small></span></button>`).join('');
-  const headCells = GRANT_PEOPLE.map((p) => `<span class="tgr__ch" data-col="${p.id}">${av(p.ini, p.tone)}<b>${esc(p.name)}</b></span>`).join('');
-  const rows = GRANT_ROWS.map((r) => `<li class="tgr__row"><span class="tgr__thing">${A.icon(r.g, 16)}<span><b>${esc(r.name)}</b><small>${esc(r.kind)}</small></span></span>${GRANT_PEOPLE.map((p) => { const [w, t] = r.cells[p.id]; return `<span class="tgr__cell" data-col="${p.id}" data-t="${t}"><i aria-hidden="true"></i><span>${esc(w)}</span></span>`; }).join('')}</li>`).join('');
-  return `<div class="tgr" data-tgr data-on="jules">
-    <div class="tgr__pick" role="radiogroup" aria-label="Show what each person can do">${pick}</div>
-    <div class="aui tgr__grid">
-      <div class="tgr__hrow"><span class="tgr__ch tgr__ch--thing">What is shared</span>${headCells}</div>
-      <ul class="tgr__rows">${rows}</ul>
-    </div>
-    <p class="tgr__say ed-reserve"><span aria-live="polite" data-tgr-say>${esc(GRANT_PEOPLE[1].say)}</span>${reserveHTML(GRANT_PEOPLE.map((p) => esc(p.say)))}</p>
-  </div>`;
-}
-
-function mountGrants(sec) {
-  const root = sec.querySelector('[data-tgr]');
-  if (!root) return;
-  const btns = [...root.querySelectorAll('[data-tgr-p]')];
-  const say = root.querySelector('[data-tgr-say]');
-  const pick = (id, focus) => {
-    const p = GRANT_PEOPLE.find((x) => x.id === id) || GRANT_PEOPLE[1];
-    root.dataset.on = p.id;
-    btns.forEach((b) => {
-      const on = b.dataset.tgrP === p.id;
-      b.setAttribute('aria-checked', String(on));
-      b.tabIndex = on ? 0 : -1;
-      if (on && focus) b.focus();
-    });
-    say.textContent = p.say;
-  };
-  btns.forEach((b, i) => {
-    b.addEventListener('click', () => pick(b.dataset.tgrP));
-    b.addEventListener('keydown', (e) => {
-      const d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
-      if (!d) return;
-      e.preventDefault();
-      pick(btns[(i + d + btns.length) % btns.length].dataset.tgrP, true);
-    });
-  });
-  root.querySelectorAll('.tgr__ch[data-col], .tgr__cell').forEach((c) => c.addEventListener('click', () => pick(c.dataset.col)));
-}
-
-/* ── Run agents together, approvals stay yours (#together): one shared session seen as each person. Levels and the
-   separate approval switch follow docs accounts/session-sharing ("Can view", "Can steer", "Admin", permission-approval
-   delegation); a Can view collaborator who tries to send is asked to request Can steer. ─────────────────────────── */
-const TOG_PEOPLE = [
-  { id: 'maya', ini: 'MP', tone: 'sun', name: 'Maya Park', short: 'Maya', level: 'Owner', via: 'Started this session' },
-  { id: 'jules', ini: 'JC', tone: 'live', name: 'Jules Chen', short: 'Jules', level: 'Can steer', via: 'Responsible' },
-  { id: 'ben', ini: 'BE', tone: 'azure', name: 'Ben Okafor', short: 'Ben', level: 'Can view', via: 'Through the Mobile Group' },
-];
-
-// The approval card's actions and the composer change with the seat. Each keeps the height of its tallest variant
-// (engines/reserve.js), so switching seats never resizes the demo on any width.
-function togAskBody(viewer, delegated) {
-  const can = viewer === 'maya' || (viewer === 'jules' && delegated);
-  const who = delegated ? 'Maya or Jules' : 'Maya';
-  return can
-    ? `<div class="ttg__btns"><span class="ttg__b ttg__b--go">Allow once</span><span class="ttg__b">Always allow</span><span class="ttg__b">Deny</span></div>`
-    : `<p class="ttg__wait">${A.icon('shield', 14)}<span>Waiting for ${who} to approve. You can keep reading and ${viewer === 'jules' ? 'queue a follow-up' : 'follow along'}.</span></p>`;
-}
-
-function togComposerBody(viewer) {
-  if (viewer === 'ben') return `<div class="ttg__locked"><span>${A.icon('eye', 15)}You can view this session</span><span class="ttg__b">Request Can steer</span></div>`;
-  return A.composer({ placeholder: viewer === 'jules' ? 'Queue a follow-up for Claude Code…' : 'Reply to Claude Code…', chips: [{ g: 'm:claude', label: 'Claude Sonnet' }, { g: 'shield', label: 'Ask first' }] });
-}
-
-const TOG_SEATS = ['maya', 'jules', 'ben'];
-
-function togAsk(viewer, delegated) {
-  const can = viewer === 'maya' || (viewer === 'jules' && delegated);
-  const every = TOG_SEATS.flatMap((v) => [false, true].map((d) => togAskBody(v, d)));
-  return `<div class="ttg__ask" data-can="${can}">
-    <p class="ttg__ah">${A.icon('terminal', 15)}<b>Run a command</b><span>Claude Code is waiting</span></p>
-    <code>pnpm test checkout --retries=3</code>
-    <div class="ed-reserve">${togAskBody(viewer, delegated)}${reserveHTML(every, 'div')}</div>
-  </div>`;
-}
-
-function togComposer(viewer) {
-  return `<div class="ed-reserve ttg__comp">${togComposerBody(viewer)}${reserveHTML(TOG_SEATS.map(togComposerBody), 'div')}</div>`;
-}
-
-function togWindowHTML(viewer, delegated) {
-  const face = `<span class="ttg__face" title="Viewing now">${TOG_PEOPLE.map((p) => av(p.ini, p.tone)).join('')}<small>3 here</small></span>`;
-  return `${A.head({ mark: 'm:claude', title: 'Fix checkout retries', sub: 'northstar/web · build-box-01', pill: { tone: 'needs', text: 'Needs approval' }, extra: face })}
-    <div class="aui-feed"><div class="aui-feed__in">
-      ${A.you('Make checkout retry with backoff, three tries at most.', 'Maya Park')}
-      ${A.say('Added exponential backoff to <code>retryCheckout</code> and capped it at three attempts.')}
-      ${A.you('Also cover the 502 the payments proxy sends.', 'Jules Chen')}
-      ${A.say('Good catch. The 502 now retries too. Running the checkout tests.')}
-      ${togAsk(viewer, delegated)}
-    </div></div>
-    ${togComposer(viewer)}`;
-}
-
-export function togetherHTML() {
-  const seg = TOG_PEOPLE.map((p, i) => `<button type="button" role="radio" aria-checked="${i === 0}" tabindex="${i === 0 ? 0 : -1}" data-ttg-v="${p.id}">${esc(p.short)} · ${esc(p.level)}</button>`).join('');
-  const rows = TOG_PEOPLE.map((p) => `<li class="ttg__row" data-ttg-row="${p.id}"${p.id === 'maya' ? ' data-me' : ''}>${av(p.ini, p.tone)}<span class="tss__id"><b>${esc(p.name)}</b><small>${esc(p.via)}</small></span><span class="tss__lv">${esc(p.level)}</span>${p.id === 'jules' ? `<div class="ttg__del"><span class="tss__id"><b>Can approve permission requests</b><small>A separate switch for each person</small></span><button type="button" class="tsw" role="switch" aria-checked="false" aria-label="Jules can approve permission requests" data-ttg-del><i></i></button></div>` : ''}</li>`).join('');
-  return `<div class="ttg" data-ttg>
-    <div class="ttg__top" data-quiet><span class="ttg__as">See it as</span><div class="seg" role="radiogroup" aria-label="See the session as">${seg}</div></div>
-    <div class="ed-plate ttg__stage" data-palette="sand" data-disc="0.38,0.24,1.05"><canvas class="art" aria-hidden="true"></canvas>
-      <div class="ttg__map">
-        <div class="aui ttg__win" data-ttg-win>${togWindowHTML('maya', false)}</div>
-        <aside class="aui ttg__acc" aria-label="Session access">
-          <p class="ttg__acch"><b>Session access</b><small>Viewing now: Maya, Jules and Ben</small></p>
-          <ul class="ttg__rows">${rows}</ul>
-          <dl class="ttg__key">
-            <div><dt>Can view</dt><dd>Reads along live, nothing more</dd></div>
-            <div><dt>Can steer</dt><dd>Sends prompts and queues follow-ups</dd></div>
-            <div><dt>Admin</dt><dd>Also manages who has access</dd></div>
-          </dl>
-        </aside>
-      </div>
-    </div>
-    <p class="ttg__status ed-reserve"><span aria-live="polite" data-ttg-status>${esc(TOG_SAY.maya(false))}</span>${reserveHTML(TOG_PEOPLE.flatMap((p) => [false, true].map((d) => esc(TOG_SAY[p.id](d)))))}</p>
-  </div>`;
-}
-
-const TOG_SAY = {
-  maya: (d) => `Maya started the session, so the approval comes to Maya${d ? ', and to Jules once Jules’s switch is on' : ''}. Everyone else keeps working while it waits.`,
-  jules: (d) => (d ? 'Jules’s approval switch is on, so Jules can allow the command directly.' : 'Jules can steer: sending prompts and queueing follow-ups, while the approval waits for Maya. Turn on Jules’s switch to hand it over.'),
-  ben: () => 'Ben can view: every turn arrives live, read only. To write, Ben asks Maya for Can steer.',
-};
-
-export function mountTogether(sec) {
-  const root = sec.querySelector('[data-ttg]');
-  if (!root) return;
-  const win = root.querySelector('[data-ttg-win]');
-  const status = root.querySelector('[data-ttg-status]');
-  const del = root.querySelector('[data-ttg-del]');
-  const segs = [...root.querySelectorAll('[data-ttg-v]')];
-  let viewer = 'maya';
-  let delegated = false;
-  const paint = () => {
-    win.innerHTML = togWindowHTML(viewer, delegated);
-    root.querySelectorAll('[data-ttg-row]').forEach((r) => r.toggleAttribute('data-me', r.dataset.ttgRow === viewer));
-    del.setAttribute('aria-checked', String(delegated));
-    status.textContent = TOG_SAY[viewer](delegated);
-  };
-  const pick = (id, focus) => {
-    viewer = id;
-    segs.forEach((b) => {
-      const on = b.dataset.ttgV === id;
-      b.setAttribute('aria-checked', String(on));
-      b.tabIndex = on ? 0 : -1;
-      if (on && focus) b.focus();
-    });
-    paint();
-  };
-  segs.forEach((b, i) => {
-    b.addEventListener('click', () => pick(b.dataset.ttgV));
-    b.addEventListener('keydown', (e) => {
-      const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
-      if (!d) return;
-      e.preventDefault();
-      pick(segs[(i + d + segs.length) % segs.length].dataset.ttgV, true);
-    });
-  });
-  del.addEventListener('click', () => { delegated = !delegated; paint(); });
-  paint();
-}
-
-/* ── Team visibility (#team-sessions): the Team Sessions route lists shared work the viewer may open, with who is
-   responsible and each person's level (apps/ui app/(app)/teams/[teamId]/sessions.tsx). Opening the first row shows its
-   Session Discussion's decision. Both views share one grid cell, so opening one never resizes the card. ─────────── */
-const TTS_ROWS = [
-  { g: 'm:claude', title: 'Fix checkout retries', sub: 'Responsible: Jules Chen · Can steer', meta: 'Running', open: true },
-  { g: 'm:codex', title: 'Audit Stripe webhooks', sub: 'Responsible: Priya Nair · Can view', meta: 'Running' },
-  { g: 'm:claude', title: 'Release 2.4 notes', sub: 'Responsible: Maya Park · Can view', meta: 'Idle' },
-];
-function teamSessionsHTML() {
-  const rows = TTS_ROWS.map((r) => (r.open
-    ? `<li class="aui-row tts__row"><button type="button" class="tts__hit" data-tts-open aria-expanded="false" aria-controls="tts-disc" aria-label="Open the Discussion beside ${esc(r.title)}"></button><span class="aui-row__g">${A.mark(r.g.slice(2), 18)}</span><span class="aui-row__t"><b>${esc(r.title)}</b><small>${esc(r.sub)}</small></span><span class="aui-row__meta">${esc(r.meta)}</span><span class="tts__disc">${A.icon('chat', 14)}Discussion</span><span class="aui-row__chev">${A.icon('chevR', 14)}</span></li>`
-    : A.row({ g: r.g, title: esc(r.title), sub: esc(r.sub), meta: esc(r.meta) }))).join('');
-  const list = A.sheet('Team sessions', 'Northstar Studio · shared work you can open', A.group({ title: 'Active now', rows: [rows] }));
-  const disc = A.sheet('Fix checkout retries', 'Session Discussion · Jules, Priya and Claude Code', `
-    ${A.group({ title: 'Decided here', rows: [
-      A.row({ g: 'check', title: 'Keep retry backoff at 30s', sub: 'Agreed by Jules Chen and Priya Nair' }),
-      A.row({ g: 'm:claude', title: 'Claude Code', sub: 'The backoff test passes at 30s on staging.', meta: '10:42' }),
-    ] })}
-    <div class="aui-acts"><button type="button" class="aui-btn aui-btn--text" data-tts-back>Back to Team sessions</button></div>`);
-  return `<div class="tts" data-tts>
-    <div class="ed-plate tts__stage" data-palette="sand" data-disc="0.42,0.22,1.05"><canvas class="art" aria-hidden="true"></canvas>
-      <div class="tts__cell"><div class="tts__view" data-tts-list>${list}</div><div class="tts__view" id="tts-disc" data-tts-disc inert>${disc}</div></div>
-    </div>
-    <p class="tts__more"><span>Shared work only: private sessions never appear here.</span><a class="ed-quiet" href="/features/discussions">See Discussions <span class="arrow" aria-hidden="true">→</span></a></p>
-  </div>`;
-}
-function mountTeamSessions(sec) {
-  const root = sec.querySelector('[data-tts]');
-  if (!root) return;
-  const open = root.querySelector('[data-tts-open]');
-  const back = root.querySelector('[data-tts-back]');
-  const list = root.querySelector('[data-tts-list]');
-  const disc = root.querySelector('[data-tts-disc]');
-  const show = (on) => {
-    root.toggleAttribute('data-open', on);
-    open.setAttribute('aria-expanded', String(on));
-    disc.inert = !on;
-    list.inert = on;
-    (on ? back : open).focus({ preventScroll: true });
-  };
-  open.addEventListener('click', () => show(true));
-  back.addEventListener('click', () => show(false));
-}
-
-/* ── Share keys if you want to (#keys): brokered (the raw key stays on the custodian's Machine; the default for new
-   credentials) or a direct share of a Saved Secret, encrypted end to end (docs team-credentials). ───────────────────── */
-function keysHTML() {
-  return keyShareHTML({
-    modes: [
-      { id: 'brokered', label: 'Brokered', tag: 'Brokered · the default', title: 'They use it, they never see it', sub: 'For model accounts and API keys',
-        flow: [
-          { fig: A.icon('monitor', 18), title: 'Maya’s Mac', sub: 'Anthropic Team account · the key lives here', val: 'Stays here', valHTML: A.icon('shield', 12) },
-          { link: 'requests in · answers out' },
-          { fig: A.icon('sliders', 18), title: 'Happier broker', sub: 'Allowed models · reasoning effort · per-person limits', hub: true },
-          { link: 'model replies only' },
-          { fig: av('JC', 'live'), title: 'Jules’s session', sub: 'Runs Claude Sonnet on the Team account', val: 'sk-ant-•••• never shown', valKind: 'hidden' },
-        ],
-        facts: ['The key never leaves the machine that holds it', 'Models, effort and limits are checked on every request', 'Remove someone and their next request stops'] },
-      { id: 'direct', label: 'Direct encrypted share', tag: 'Direct encrypted share', title: 'Give them the value', sub: 'For a key someone must paste or run themselves',
-        flow: [
-          { fig: A.icon('shield', 18), title: 'Saved secret', sub: 'STAGING_STRIPE_KEY · encrypted on your device', val: 'E2EE' },
-          { link: 'sealed for each person' },
-          { fig: A.icon('globe', 18), title: 'Your Home', sub: 'Keeps the sealed copy · cannot open it', hub: true },
-          { link: 'opened on their devices' },
-          { fig: av('SK', 'rose'), title: 'Sam’s laptop', sub: 'Ready · can use and copy it', val: 'sk_test_••••4242', valKind: 'shown' },
-        ],
-        facts: ['You choose it per share; nothing turns direct on its own', 'Stored end to end encrypted: the Home never reads it', 'A copy someone already made can’t be recalled, so the sheet says so'] },
-    ],
-    rule: `${A.icon('globe', 14)}<span>Prefer not to share a key at all? Teammates can sign in with their own accounts; every sharing choice is optional. <a class="tsh__more" href="/features/secrets#boundaries">Compare every way to share a key</a></span>`,
-  });
-}
-
-/* ── Hero: one shared session (approvals stay with its owner) beside everything else the Team shares, each at its level ─ */
-const heroRow = (fig, title, sub, tag) => `<li class="aui thx__row"><span class="thx__fig">${fig}</span><span class="tss__id"><b>${esc(title)}</b><small>${esc(sub)}</small></span><span class="thx__tag">${esc(tag)}</span></li>`;
-function heroStageHTML() {
-  const rows = [['MP', 'sun', 'Maya Park', 'You', 'Owner'], ['JC', 'live', 'Jules Chen', 'Responsible', 'Can steer'], ['MO', 'azure', 'Mobile', 'Group · 6 people', 'Can view']]
-    .map(([ini, tone, name, sub, level]) => `<li class="tss__row">${av(ini, tone)}<span class="tss__id"><b>${esc(name)}</b><small>${esc(sub)}</small></span><span class="tss__lv">${esc(level)}</span></li>`).join('');
-  return `<div class="thx">
-    <div class="aui thx__win">
-      ${A.head({ mark: 'm:claude', title: 'Fix checkout retries', sub: 'northstar/web · build-box-01', pill: { tone: 'needs', text: 'Needs approval' }, extra: `<span class="ttg__face">${av('MP', 'sun')}${av('JC', 'live')}${av('BE', 'azure')}<small>3 here</small></span>` })}
-      <div class="aui-feed"><div class="aui-feed__in">
-        ${A.you('Make checkout retry with backoff, three tries at most.', 'Maya Park')}
-        ${A.say('Added exponential backoff to <code>retryCheckout</code>, capped at three attempts.')}
-        ${A.you('Also cover the 502 the payments proxy sends.', 'Jules Chen')}
-        ${togAsk('maya', false)}
-      </div></div>
-    </div>
-    <div class="thx__side">
-      <div class="aui thx__sheet"><p class="thx__sh"><small>Share</small><b>Fix checkout retries</b></p><ul class="tss__rows">${rows}</ul>
-        <div class="tss__sw"><span class="tss__id"><b>Jules can approve permission requests</b><small>A separate switch per person</small></span>${sw(false)}</div></div>
-      <ul class="thx__rows">
-        ${heroRow(A.icon('monitor', 17), 'build-box-01', 'Machine · Jules and Sam work on it', 'Can use')}
-        ${heroRow(A.mark('claude', 17), 'Anthropic Team account', 'The key stays on Maya’s Mac', 'Brokered')}
-        ${heroRow(A.icon('shield', 17), 'STAGING_STRIPE_KEY', 'Sent to Sam, encrypted end to end', 'Direct share')}
-        ${heroRow(A.icon('workflow', 17), 'Prepare a release', 'Workflow · the whole Team', 'Can use')}
-      </ul>
-    </div>
-  </div>`;
-}
-
-/* ── Shared session + followers (#follow): a diagram of one shared session and everyone who can open it. Wires show who
-   hears what; people who can open it but don't follow sit apart, joined only by a faint access line ("Sharing never
-   signs anyone up": docs session-sharing "Team and Group access", organize/following-sessions levels). ──────────── */
-const FOLLOW_LV = { ...FOLLOW_LEVELS, off: { label: 'Not following', hint: 'Nothing reaches you; you can still open the session' } };
-const FOLLOW_OUT = {
-  person: { interrupt: 'Push + Inbox', quiet: 'Inbox', off: 'Not included' },
-  session: { interrupt: 'Wakes it', quiet: 'Next turn', off: 'Not included' },
-};
-const routeFor = (level, kind) => (level === 'off' ? 'off' : followRoute(level, kind));
-
-// What a row shows once settled for an event (paintRow), shared by the server HTML and the mount.
-const tflOut = (f, level, kind) => (level === 'off' ? 'Can open it' : FOLLOW_OUT[f.kind][routeFor(level, kind)]);
-// The server HTML is the settled first state the mount starts in (settle()), so the diagram has its final height before
-// the script arrives; the walkthrough then plays from it when it scrolls into view.
-const tflNode = (f, i, ev0) => `<li class="tfl__node" data-tfl-row="${i}" data-out="${routeFor(f.level, ev0.kind)}" data-lv="${f.level}">
-    ${f.icon ? `<span class="tav tav--bot" aria-hidden="true">${A.icon('sparkle', 14)}</span>` : av(f.av, f.tone)}
-    <span class="tfl__id"><b>${esc(f.name)}</b><small>${esc(f.sub)}</small></span>
-    <span class="tfl__out" data-tfl-out><i aria-hidden="true"></i><span>${esc(tflOut(f, f.level, ev0.kind))}</span></span>
-    <span class="tfl__lvw">
-      <button type="button" class="tfl__lvbtn" aria-haspopup="menu" aria-expanded="false" aria-label="How much ${esc(f.name)} hears" data-tfl-lvbtn><span data-tfl-lvlabel>${esc(FOLLOW_LV[f.level].label)}</span>${A.icon('chevD', 13)}</button>
-      <span class="aui-pop tfl__menu" role="menu" hidden data-tfl-menu>${Object.entries(FOLLOW_LV).map(([id, l]) => `<button type="button" class="aui-pop__it" role="menuitemradio" aria-checked="${id === f.level}" data-tfl-lv="${id}"><span>${esc(l.label)}</span><small>${esc(l.hint)}</small>${A.icon('check', 14)}</button>`).join('')}</span>
-    </span>
-  </li>`;
-
-// The line under the diagram: who hears the event, and how, at these levels.
-function followSummary(cfg, ev, levels) {
-  const route = (i) => routeFor(levels[i], ev.kind);
-  const pick = (fn) => cfg.followers.filter((f, i) => fn(f, i)).map((f) => f.name);
-  const parts = [];
-  const push = pick((f, i) => f.kind === 'person' && route(i) === 'interrupt');
-  const woken = pick((f, i) => f.kind === 'session' && route(i) === 'interrupt');
-  const inbox = pick((f, i) => f.kind === 'person' && route(i) === 'quiet');
-  const later = pick((f, i) => f.kind === 'session' && route(i) === 'quiet');
-  const skipped = pick((f, i) => levels[i] !== 'off' && route(i) === 'off');
-  const notFollowing = pick((f, i) => levels[i] === 'off');
-  if (push.length) parts.push(verbFor(push, 'gets a push', 'get a push'));
-  if (woken.length) parts.push(verbFor(woken, 'is woken', 'are woken'));
-  if (inbox.length) parts.push(verbFor(inbox, 'finds it in Inbox', 'find it in Inbox'));
-  if (later.length) parts.push(verbFor(later, 'reads it on its next turn', 'read it on their next turn'));
-  if (skipped.length) parts.push(verbFor(skipped, 'isn’t included', 'aren’t included'));
-  if (notFollowing.length) parts.push(verbFor(notFollowing, 'hears nothing and can still open the session', 'hear nothing and can still open the session'));
-  return `${ev.say ? `${ev.say} ` : ''}${parts.join('; ')}.`;
-}
-
-const tflCount = (levels) => `Shared with ${levels.length} · ${levels.filter((l) => l !== 'off').length} following`;
-function followTeamHTML(cfg) {
-  const events = cfg.events.map((e, i) => `<button type="button" role="radio" aria-checked="${i === 0}" tabindex="${i === 0 ? 0 : -1}" data-tfl-ev="${e.id}">${esc(e.seg)}</button>`).join('');
-  const levels0 = cfg.followers.map((f) => f.level);
-  // The two groups at some levels; `live` keeps the mount's hooks. Moving a row between the groups never resizes the
-  // demo: the fan keeps the height of its tallest arrangement (engines/reserve.js), every row following, none, or one off.
-  const fan = (levels, live) => {
-    const nodes = (on) => cfg.followers.map((f, i) => ((levels[i] !== 'off') === on ? tflNode({ ...f, level: levels[i] }, i, cfg.events[0]) : '')).join('');
-    const html = `<section class="tfl__grp" aria-label="Following"><p class="tfl__h"><b>Following</b><small>Each hears it at their own level</small></p><ul class="tfl__nodes" data-tfl-grp="on">${nodes(true)}</ul></section>
-          <section class="tfl__grp tfl__grp--off"${levels.every((l) => l !== 'off') ? ' data-empty' : ''} aria-label="Can open it, not following"><p class="tfl__h"><b>Can open it, not following</b><small>Shared without a single notification</small></p><ul class="tfl__nodes" data-tfl-grp="off">${nodes(false)}</ul></section>`;
-    return `<div class="tfl__fan-in">${live ? html : html.replace(/ data-tfl-[a-z]+(="[^"]*")?/g, '')}</div>`;
-  };
-  const arrangements = [levels0.map(() => 'important'), levels0.map(() => 'off'), ...levels0.map((_, j) => levels0.map((l, i) => (i === j ? 'off' : l === 'off' ? 'important' : l)))];
-  return `<div class="tfl" data-tfl>
-    <div class="tfl__top" data-quiet>
-      <div class="seg tfl__events" role="radiogroup" aria-label="${esc(cfg.label)}">${events}</div>
-      <button type="button" class="ed-bars__replay" data-tfl-replay>${AGAIN}<span>Replay</span></button>
-    </div>
-    <div class="ed-plate tfl__stage" data-palette="sand" data-disc="0.3,0.3,1.05"><canvas class="art" aria-hidden="true"></canvas>
-      <div class="tfl__map" data-tfl-map>
-        <svg class="tfl__wires" aria-hidden="true" data-tfl-wires></svg>
-        <figure class="aui tfl__src" aria-label="Shared session ${esc(cfg.source.title)}" data-tfl-src>
-          ${A.head({ mark: 'm:claude', title: cfg.source.title, sub: cfg.source.sub, pill: { tone: 'ok', text: 'Live' }, more: false })}
-          <div class="efl__event tfl__event" data-tfl-card>${cfg.events[0].card}</div>
-          <p class="tfl__shared" data-tfl-count>${tflCount(levels0)}</p>
-        </figure>
-        <div class="tfl__fan ed-reserve">${fan(levels0, true)}${reserveHTML(arrangements.map((l) => fan(l, false)), 'div')}</div>
-      </div>
-    </div>
-    <div class="tfl__foot" data-quiet><p class="tfl__status ed-reserve"><span aria-live="polite" data-tfl-status>${esc(followSummary(cfg, cfg.events[0], levels0))}</span>${reserveHTML(cfg.events.map((e) => esc(followSummary(cfg, e, cfg.followers.map((f) => f.level)))))}</p><p class="tfl__note">${esc(cfg.note)}</p></div>
-  </div>`;
-}
-
-function mountFollowTeam(sec, cfg) {
-  const root = sec.querySelector('[data-tfl]');
-  if (!root) return;
-  const map = root.querySelector('[data-tfl-map]');
-  const svg = root.querySelector('[data-tfl-wires]');
-  const src = root.querySelector('[data-tfl-src]');
-  const grpOn = root.querySelector('[data-tfl-grp="on"]');
-  const grpOff = root.querySelector('[data-tfl-grp="off"]');
-  const rows = cfg.followers.map((_, i) => root.querySelector(`[data-tfl-row="${i}"]`));
-  const card = root.querySelector('[data-tfl-card]');
-  const status = root.querySelector('[data-tfl-status]');
-  const count = root.querySelector('[data-tfl-count]');
-  const evButtons = [...root.querySelectorAll('[data-tfl-ev]')];
-  const levels = cfg.followers.map((f) => f.level);
-  let ev = cfg.events[0];
-  let timers = [];
-  let started = false;
-  const stop = () => { timers.forEach(clearTimeout); timers = []; };
-  const route = (i) => routeFor(levels[i], ev.kind);
-
-  const wires = () => {
-    const box = map.getBoundingClientRect();
-    if (!box.width || getComputedStyle(svg).display === 'none') { svg.innerHTML = ''; return; }
-    const s = src.getBoundingClientRect();
-    const x0 = s.right - box.left;
-    const y0 = s.top - box.top + s.height / 2;
-    svg.setAttribute('viewBox', `0 0 ${box.width} ${box.height}`);
-    svg.innerHTML = rows.map((r) => {
-      const b = r.getBoundingClientRect();
-      const x1 = b.left - box.left;
-      const y1 = b.top - box.top + b.height / 2;
-      const mx = x0 + (x1 - x0) * 0.55;
-      return `<path d="M${x0.toFixed(1)} ${y0.toFixed(1)} C${mx.toFixed(1)} ${y0.toFixed(1)} ${mx.toFixed(1)} ${y1.toFixed(1)} ${x1.toFixed(1)} ${y1.toFixed(1)}" data-out="${r.dataset.out}" data-lv="${r.dataset.lv}"/>`;
-    }).join('');
-  };
-  const paintRow = (i) => {
-    const f = cfg.followers[i];
-    const r = route(i);
-    const row = rows[i];
-    row.dataset.out = r;
-    row.dataset.lv = levels[i];
-    row.querySelector('[data-tfl-out] span').textContent = tflOut(f, levels[i], ev.kind);
-    row.querySelector('[data-tfl-lvlabel]').textContent = FOLLOW_LV[levels[i]].label;
-    row.querySelectorAll('[data-tfl-lv]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.tflLv === levels[i])));
-    const want = levels[i] === 'off' ? grpOff : grpOn;
-    if (row.parentElement !== want) {
-      const sibs = [...want.children].filter((n) => +n.dataset.tflRow > i);
-      want.insertBefore(row, sibs[0] || null);
-    }
-  };
-  const paintCount = () => {
-    const following = levels.filter((l) => l !== 'off').length;
-    count.textContent = tflCount(levels);
-    grpOff.closest('.tfl__grp').toggleAttribute('data-empty', following === levels.length);
-  };
-  const summary = () => followSummary(cfg, ev, levels);
-  const settle = () => { rows.forEach((_, i) => paintRow(i)); paintCount(); wires(); status.textContent = summary(); };
-  const play = (anim = true) => {
-    stop();
-    started = true;
-    card.innerHTML = ev.card;
-    paintAll(card);
-    status.textContent = '';
-    if (!anim || reducedMotion()) { settle(); return; }
-    rows.forEach((r) => { r.dataset.out = 'idle'; });
-    wires();
-    card.classList.add('is-new');
-    requestAnimationFrame(() => requestAnimationFrame(() => card.classList.remove('is-new')));
-    rows.forEach((_, i) => timers.push(setTimeout(() => { paintRow(i); wires(); }, 520 + i * 220)));
-    timers.push(setTimeout(() => { paintCount(); status.textContent = summary(); }, 520 + rows.length * 220));
-  };
-  const pickEvent = (id, focus = false) => {
-    ev = cfg.events.find((e) => e.id === id) || cfg.events[0];
-    evButtons.forEach((b) => {
-      const on = b.dataset.tflEv === ev.id;
-      b.setAttribute('aria-checked', String(on));
-      b.tabIndex = on ? 0 : -1;
-      if (on && focus) b.focus();
-    });
-    play();
-  };
-  evButtons.forEach((b) => b.addEventListener('click', () => pickEvent(b.dataset.tflEv)));
-  root.querySelector('.tfl__events').addEventListener('keydown', (e) => {
-    const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
-    if (!d) return;
-    e.preventDefault();
-    const i = cfg.events.indexOf(ev);
-    pickEvent(cfg.events[(i + d + cfg.events.length) % cfg.events.length].id, true);
-  });
-
-  // Level menus: the app's follow picker as an anchored menu (one open at a time; Escape or a click outside closes it).
-  let open = null;
-  const close = (focusBtn) => {
-    if (!open) return;
-    open.menu.hidden = true;
-    open.btn.setAttribute('aria-expanded', 'false');
-    open.row.removeAttribute('data-open');
-    if (focusBtn) open.btn.focus();
-    open = null;
-  };
-  rows.forEach((row, i) => {
-    const btn = row.querySelector('[data-tfl-lvbtn]');
-    const menu = row.querySelector('[data-tfl-menu]');
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const was = open?.row === row;
-      close(false);
-      if (was) return;
-      menu.hidden = false;
-      btn.setAttribute('aria-expanded', 'true');
-      row.setAttribute('data-open', '');
-      open = { row, btn, menu };
-      (menu.querySelector('[aria-checked="true"]') || menu.querySelector('button')).focus();
-    });
-    menu.addEventListener('click', (e) => {
-      const b = e.target.closest('[data-tfl-lv]');
-      if (!b) return;
-      e.stopPropagation();
-      stop();
-      levels[i] = b.dataset.tflLv;
-      close(true);
-      settle();
-    });
-    menu.addEventListener('keydown', (e) => {
-      const items = [...menu.querySelectorAll('button')];
-      const k = items.indexOf(document.activeElement);
-      if (e.key === 'Escape') { e.preventDefault(); close(true); }
-      else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); items[(k + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length].focus(); }
-    });
-  });
-  document.addEventListener('click', (e) => { if (open && !open.row.contains(e.target)) close(false); });
-  root.querySelector('[data-tfl-replay]').addEventListener('click', () => play());
-  paintAll(root);
-  paintCount();
-  if ('ResizeObserver' in window) new ResizeObserver(() => wires()).observe(map);
-  if (reducedMotion() || !('IntersectionObserver' in window)) play(false);
-  else {
-    settle();
-    const io = new IntersectionObserver((entries) => {
-      if (entries.some((e) => e.isIntersecting) && !started) { play(); io.disconnect(); }
-    }, { threshold: 0.35 });
-    io.observe(root.querySelector('.tfl__stage'));
-  }
-}
-
-/* ── Team compute (#shared-compute): the machines lane's compute topology (engines/compute-topology.js, one owner for that
-   diagram), framed for a Team: members' sessions in their own sandboxes on a shared server, cloud sandboxes members start
-   from Team presets, and the custodian keeping every provider token (docs teams "Team pools and presets", apps/daemon). ── */
-const COMPUTE_DETAIL = {
-  team: {
-    title: 'A shared team server, one sandbox per session',
-    text: 'A Team admin connects one Hetzner server and publishes a preset. Members start sessions from New Session, each session runs in its own Docker sandbox enrolled to that member, and the server’s keys stay with the admin.',
-    facts: ['Members start sandboxes from presets the Team approved', 'Each preset sets how many sandboxes run at once and how long they live', 'Remove someone and their next launch is refused'],
-    link: { href: '/features/machines#topology', label: 'See every place a session can run' },
-  },
-  cloud: {
-    title: 'Cloud sandboxes members start on demand',
-    text: 'A Team preset can create a Vercel, Daytona or E2B sandbox for one session when a member presses Send. The provider token stays on the custodian’s machine; members only ever see their own sandbox.',
-    facts: ['Created on Send; the preset decides when it is removed', 'Enrolled to the member who started it', 'Starts with the credential broker off'],
-    link: { href: '/features/machines#lazy-start', label: 'See how a cloud sandbox starts' },
-  },
-  server: {
-    title: 'Or lend a whole server you trust people on',
-    text: 'Share a machine at Can use or Can manage, with a separate Linux user for each guest. A shared machine is for people you trust; for isolation, members launch their own sandbox.',
-    facts: ['Can use runs sessions, Can manage administers', 'The owner sees a work summary and can stop any job', 'Remove access and the next start is refused'],
-    link: { href: '#share', label: 'What else you can share' },
-  },
-};
-const computeFacts = () => `<ul class="tcp__facts">
-    <li class="tg">${A.icon('shield', 18)}<span class="tss__id"><b>Keys stay with the custodian</b><small>Hetzner, Vercel and Daytona tokens never leave the custodian’s machine. Members launch; nobody copies a token.</small></span></li>
-    <li class="tg">${A.icon('layers', 18)}<span class="tss__id"><b>Every sandbox is theirs</b><small>Each box enrolls to the member who started it, and they can delete what they created.</small></span></li>
-    <li class="tg">${A.icon('activity', 18)}<span class="tss__id"><b>Offboarding stops new spend</b><small>Remove someone and their next launch is refused; work already running finishes.</small></span></li>
-  </ul>`;
-
-/* ── Bespoke Interactive Block: Team setup & auto-onboarding (#team-setup) ───────────────────────────────────────────── */
-// Grounded in docs accounts/teams.mdx ("Set up for a Team", "What new members get", managed defaults) and the Team setup
-// program: one page lists Machine / Repos / Agents / Keys, one Set up, reviewed rows become live progress, sudo and GitHub
-// device codes surface as "Waiting for you", the suggested first task opens editable. Recipes are real machine-recipes
-// entries. MCP servers and Skills live in each person's Account and follow them; the Team does not push them.
-const SETUP_KINDS = [
-  { id: 'recipes', label: 'Recipes', icon: 'cube' },
-  { id: 'creds', label: 'Credentials', icon: 'key' },
-  { id: 'profile', label: 'Role & Preset', icon: 'plan' },
-  { id: 'tools', label: 'Agents, MCP & Skills', icon: 'agent' },
-  { id: 'compute', label: 'Machine & sandbox presets', icon: 'server' },
-  { id: 'guard', label: 'Guardrails', icon: 'lock' },
-];
-
-const SETUP_ROLES = [
-  {
-    id: 'frontend',
-    label: 'Frontend engineer',
-    tag: 'Member · Frontend Group',
-    icon: 'browser',
-    machine: 'Your MacBook',
-    repos: ['northstar/web', 'northstar/design-system'],
-    kinds: {
-      recipes: { from: 'Team preset “web-dev”', items: [
-        { t: 'Google Chrome', s: 'For previews and browser checks' },
-        { t: 'Fonts', s: 'Screenshots and rendered pages read properly' },
-        { t: 'Sign this Machine in to GitHub', s: 'Native gh sign-in on your laptop', wait: 'Waiting for you · enter the one-time code in your browser' },
-      ] },
-      creds: { from: 'Shared with the Frontend Group', items: [
-        { t: 'Anthropic Team Account', s: 'Through Happier’s broker · raw key stays with the custodian' },
-        { t: 'STAGING_STRIPE_KEY', s: 'Saved Secret, referenced by the Preset' },
-        { t: 'MAPBOX_TOKEN', s: '1Password reference · resolved from your own vault' },
-      ] },
-      profile: { from: 'Team & Group defaults', items: [
-        { t: 'Member · Frontend Group', s: 'Team role plus a flat Group' },
-        { t: 'Preset “web · staging”', s: 'Shared with you · secrets travel as references' },
-        { t: 'Claude Code with the Team account', s: 'Group default, preselected in New Session' },
-      ] },
-      tools: { from: 'Preset Agents · your Account', items: [
-        { t: 'Claude Code and Codex', s: 'Installed from the Agent catalog' },
-        { t: 'Your MCP servers and Skills', s: 'Follow your Account to this Machine' },
-        { t: 'Bot template “Visual review”', s: 'Make my own · triggers start paused' },
-      ] },
-      compute: { from: 'Team Machine Pool', items: [
-        { t: 'Team preset “web-ci”', s: 'Members may create · creation cap and retention apply' },
-        { t: 'Your own sandboxes', s: 'Spin one up from New Session · delete what you created' },
-      ] },
-      guard: { from: 'Team policy', items: [
-        { t: 'Permission mode: Ask first', s: 'Team default for new Sessions' },
-        { t: 'Shared approval profile', s: 'Can only tighten what you allow' },
-        { t: 'New Sessions start Shared', s: 'Visible to the Team · you can still make one private' },
-      ] },
-    },
-    task: { repo: 'northstar/web', text: 'Fix the flaky checkout test' },
-    aside: 'Frontend teammates get a browser-ready laptop, the Team’s model account and staging keys as references, and Session defaults their Group already chose.',
-    checks: [
-      'No .env file passed around: keys arrive as broker access or references',
-      'Your own 1Password vault resolves your own tokens',
-      'Every default shows where it came from, and you can change it',
-    ],
-  },
-  {
-    id: 'backend',
-    label: 'Backend & infra',
-    tag: 'Member · Infra Group',
-    icon: 'server',
-    machine: 'Your Linux workstation',
-    repos: ['northstar/api', 'northstar/infra'],
-    kinds: {
-      recipes: { from: 'Team preset “api-dev”', items: [
-        { t: 'Docker Engine', s: 'Runs the local Postgres and services', wait: 'Waiting for you · sudo password, answered privately' },
-        { t: 'Tailscale', s: 'Reach the Team’s private network' },
-        { t: 'SSH hardening', s: 'Security recipe from the preset' },
-      ] },
-      creds: { from: 'Shared with the Infra Group', items: [
-        { t: 'OpenAI Team Account', s: 'Through Happier’s broker · Codex models only' },
-        { t: 'Anthropic Team Account', s: 'Through Happier’s broker · Group token limit' },
-        { t: 'DATABASE_URL', s: 'Required by northstar/api · you add your own value' },
-      ] },
-      profile: { from: 'Team & Group defaults', items: [
-        { t: 'Member · Infra Group', s: 'Team role plus a flat Group' },
-        { t: 'Preset “api · local”', s: 'Shared with you · no raw values allowed' },
-        { t: 'Codex with the Team account', s: 'Group default, preselected in New Session' },
-      ] },
-      tools: { from: 'Preset Agents · your Account', items: [
-        { t: 'Codex, Claude Code and OpenCode', s: 'Installed from the Agent catalog' },
-        { t: 'Your MCP servers and Skills', s: 'Project rules turn them on for northstar/api' },
-        { t: 'Workflow “Prepare a release”', s: 'Can use · Team-visible Runs' },
-      ] },
-      compute: { from: 'Team Machine Pool', items: [
-        { t: 'Team preset “infra-sandbox”', s: 'Hetzner VMs · Members may create' },
-        { t: 'Sandboxes start broker-off', s: 'Turn the credential broker on deliberately' },
-      ] },
-      guard: { from: 'Team & Group policy', items: [
-        { t: 'Infra approval profile', s: 'Group default · only tightens' },
-        { t: 'Credentials stay in Team Sessions', s: 'Usable only in Sessions this Team can see' },
-        { t: 'Weekly Group token limit', s: 'Checked on every brokered request' },
-      ] },
-    },
-    task: { repo: 'northstar/api', text: 'Add a health check to the payments service' },
-    aside: 'Infra teammates get Docker, the private network and both Team model accounts, plus a sandbox preset that starts with the broker off.',
-    checks: [
-      'Sudo prompts surface in place and are answered privately',
-      'Missing keys name the repo that needs them, nothing is guessed',
-      'Sandboxes enroll to your Account, under the preset’s cap',
-    ],
-  },
-  {
-    id: 'contractor',
-    label: 'Contractor',
-    tag: 'Guest · Contractors Group',
-    icon: 'lock',
-    machine: 'Shared Machine build-box-01',
-    repos: ['northstar/web'],
-    kinds: {
-      recipes: { from: 'Already on build-box-01', items: [
-        { t: 'Nothing installs on your laptop', s: 'You work on a Machine the Team already set up' },
-        { t: 'Your own Linux user', s: 'Separate home folder and your own Git identity' },
-      ] },
-      creds: { from: 'Shared with you by name', items: [
-        { t: 'Anthropic Team Account', s: 'Through Happier’s broker · you never see the key' },
-        { t: '100 requests a day for you', s: 'Per-person limit set by an admin' },
-      ] },
-      profile: { from: 'Explicit shares only', items: [
-        { t: 'Guest · Contractors Group', s: 'Sees only what is shared with them or their Group' },
-        { t: 'Preset “web · review”', s: 'Shared with the Contractors Group' },
-      ] },
-      tools: { from: 'build-box-01 · your Account', items: [
-        { t: 'Claude Code on build-box-01', s: 'Already installed by the custodian' },
-        { t: 'Your MCP servers and Skills', s: 'Only what you add to your own Account' },
-      ] },
-      compute: { from: 'Machine access', items: [
-        { t: 'build-box-01 · Can use', s: 'For people you trust · a shared Machine is not a sandbox' },
-      ] },
-      guard: { from: 'Team policy', items: [
-        { t: 'External sharing: Nobody', s: 'Team Sessions stay inside the Team' },
-        { t: 'Contractor approval profile', s: 'Only tightens · Ask first stays on' },
-        { t: 'The custodian sees all work', s: 'And can stop any job on the Machine' },
-      ] },
-    },
-    task: { repo: 'northstar/web', text: 'Review the onboarding copy changes' },
-    aside: 'Contractors get exactly what was shared with them by name: one repo, one brokered model account with a personal limit, and a Can use seat on a Team Machine.',
-    checks: [
-      'Model access without ever holding a raw key',
-      'Remove them and their next request stops',
-      'Nothing on their own laptop changes',
-    ],
-  },
-];
-
-const SETUP_MARK = {
-  idle: '<i class="tsu__mk tsu__mk--idle" aria-hidden="true"></i>',
-  run: '<i class="tsu__mk tsu__mk--run" aria-hidden="true"></i>',
-  wait: '<i class="tsu__mk tsu__mk--wait" aria-hidden="true"></i>',
-  done: `<i class="tsu__mk tsu__mk--done" aria-hidden="true">${CHECK}</i>`,
-};
-
-/** A role's setup panel as render() draws it; the server HTML is the first role before anything runs, so the panel has its
- *  final height before the script arrives. `prevTitles` marks what changed since the previous role. */
-function tsuPanelHTML(r, prevTitles) {
-  const changed = (t) => prevTitles && !prevTitles.has(t);
-  const kinds = SETUP_KINDS.map((k) => {
-    const g = r.kinds[k.id];
-    const items = g.items.map((it) => `<li class="tsu__item${changed(it.t) ? ' is-new' : ''}" data-tsu-item>${SETUP_MARK.idle}<span class="tsu__itxt"><b>${esc(it.t)}</b><small class="ed-reserve"><span data-tsu-sub>${esc(it.s)}</span>${it.wait ? reserveHTML([esc(it.s), esc(it.wait)]) : ''}</small></span></li>`).join('');
-    return `<li class="tsu__kind">
-      <div class="tsu__khead">${dotIcon(k.icon, 16)}<b>${esc(k.label)}</b><span class="tsu__from">${esc(g.from)}</span></div>
-      <ul class="tsu__items">${items}</ul>
-    </li>`;
-  }).join('');
-  return `
-    <div class="tsu__win tg">
-      <div class="tsu__head">
-        <div class="tsu__htxt"><b>Set up for Northstar Studio</b><small>${esc(r.tag)} · applies to your Account and ${esc(r.machine)}</small></div>
-        <span class="tsu__badge" data-tsu-badge>One click</span>
-      </div>
-      <div class="tsu__repos"><span class="tsu__repos-label">Repos</span>${r.repos.map((x) => `<span class="tsu__repo">${dotIcon('branch', 14)}${esc(x)}</span>`).join('')}<span class="tsu__clones">Find existing clones keeps your local changes</span></div>
-      <ol class="tsu__kinds">${kinds}</ol>
-      <div class="tsu__task" data-tsu-task hidden>${dotIcon('chat', 16)}<span><small>Suggested first task · ${esc(r.task.repo)} · editable before you send</small><b>${esc(r.task.text)}</b></span></div>
-      <div class="tsu__foot">
-        <span class="tsu__status" data-tsu-status aria-live="polite">Everything the Team shares with you, in one view. One click sets it all up.</span>
-        <span class="tsu__actions"><button type="button" class="tsu__answer" data-tsu-answer hidden>I entered it</button><button type="button" class="tsu__go" data-tsu-go>Set up</button></span>
-      </div>
-    </div>
-    <aside class="tsu__aside tg">
-      <h3>${esc(r.label)}</h3>
-      <p>${esc(r.aside)}</p>
-      <ul class="tsu__checks">${r.checks.map((c) => `<li>${CHECK}<span>${esc(c)}</span></li>`).join('')}</ul>
-      <p class="tsu__note">${prevTitles ? 'Highlighted rows are what changed for this role.' : 'Switch roles to see what changes.'} Admins set all of it once under <b>What new members get</b> and can <b>Preview as a member</b>.</p>
-    </aside>`;
-}
-
-// The panel keeps the height of its tallest role, finished run and suggested task included (engines/reserve.js), so neither
-// switching roles nor Set up resizes the demo. The ghosts mark every row as changed, the role's tallest wording.
-function teamSetupHTML() {
-  const tabs = SETUP_ROLES.map((r, i) => `<li role="presentation"><button type="button" class="tsu__tab" role="tab" id="tsu-t-${r.id}" aria-controls="tsu-panel" aria-selected="${i === 0}" tabindex="${i === 0 ? 0 : -1}" data-tsu-tab="${r.id}">${dotIcon(r.icon, 18)}<span class="tsu__tabtxt"><b>${esc(r.label)}</b><small>${esc(r.tag)}</small></span></button></li>`).join('');
-  return `<div class="tsu" data-tsu>
-    <ol class="tsu__rail" role="tablist" aria-label="New teammate">${tabs}</ol>
-    <div class="ed-plate tsu__stage" data-palette="moss" data-disc="0.45,0.18,1.1"><canvas class="art" aria-hidden="true"></canvas>
-      <div class="tsu__hold ed-reserve"><div class="tsu__grid" data-tsu-panel role="tabpanel" id="tsu-panel" aria-labelledby="tsu-t-${SETUP_ROLES[0].id}">${tsuPanelHTML(SETUP_ROLES[0], null)}</div>${reserveHTML(SETUP_ROLES.map((r) => `<div class="tsu__grid">${tsuPanelHTML(r, new Set()).replace(' data-tsu-task hidden', '').replace(' data-tsu-answer hidden', '').replace(/ data-tsu-[a-z]+/g, '')}</div>`), 'div')}</div>
-    </div>
-  </div>`;
-}
-
-function mountTeamSetup(sec) {
-  const root = sec.querySelector('[data-tsu]');
-  if (!root) return;
-  const tabs = [...root.querySelectorAll('[data-tsu-tab]')];
-  const panel = root.querySelector('[data-tsu-panel]');
-  const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-  let cur = SETUP_ROLES[0];
-  let prevTitles = null;
-  let runToken = 0;
-  let state = 'ready'; // ready · running · done
-
-  const allItems = (r) => SETUP_KINDS.flatMap((k) => r.kinds[k.id].items.map((it) => ({ ...it, kind: k.id })));
-
-  const render = () => {
-    panel.setAttribute('aria-labelledby', `tsu-t-${cur.id}`);
-    panel.innerHTML = tsuPanelHTML(cur, prevTitles);
-    paintAll(panel);
-    panel.querySelector('[data-tsu-go]').addEventListener('click', () => (state === 'running' ? null : run()));
-  };
-
-  const wait = (ms) => new Promise((res) => setTimeout(res, reduce ? Math.min(ms, 60) : ms));
-
-  async function run() {
-    const token = ++runToken;
-    state = 'running';
-    const rows = [...panel.querySelectorAll('[data-tsu-item]')];
-    const items = allItems(cur);
-    const go = panel.querySelector('[data-tsu-go]');
-    const status = panel.querySelector('[data-tsu-status]');
-    const badge = panel.querySelector('[data-tsu-badge]');
-    const answer = panel.querySelector('[data-tsu-answer]');
-    const task = panel.querySelector('[data-tsu-task]');
-    task.hidden = true;
-    go.disabled = true;
-    go.textContent = 'Setting up…';
-    badge.textContent = 'Running';
-    rows.forEach((row) => { row.querySelector('.tsu__mk').outerHTML = SETUP_MARK.idle; row.classList.remove('is-new', 'is-done', 'is-wait'); });
-    for (let i = 0; i < rows.length; i += 1) {
-      if (token !== runToken) return;
-      const row = rows[i];
-      const it = items[i];
-      const sub = row.querySelector('[data-tsu-sub]');
-      row.querySelector('.tsu__mk').outerHTML = SETUP_MARK.run;
-      status.textContent = `${it.t} · ${i + 1} of ${rows.length}`;
-      await wait(it.kind === 'recipes' || it.kind === 'tools' ? 620 : 300);
-      if (token !== runToken) return;
-      if (it.wait) {
-        row.classList.add('is-wait');
-        row.querySelector('.tsu__mk').outerHTML = SETUP_MARK.wait;
-        sub.textContent = it.wait;
-        status.textContent = 'Waiting for you';
-        answer.hidden = false;
-        await new Promise((res) => {
-          const t = setTimeout(res, reduce ? 400 : 2600);
-          answer.onclick = () => { clearTimeout(t); res(); };
-        });
-        answer.hidden = true;
-        answer.onclick = null;
-        if (token !== runToken) return;
-        row.classList.remove('is-wait');
-        sub.textContent = it.s;
-      }
-      row.classList.add('is-done');
-      row.querySelector('.tsu__mk').outerHTML = SETUP_MARK.done;
-    }
-    state = 'done';
-    badge.textContent = 'Ready';
-    status.textContent = `Ready. ${rows.length} items set up, nothing copied by hand.`;
-    task.hidden = false;
-    go.disabled = false;
-    go.textContent = 'Run again';
-  }
-
-  const pick = (id, focus = false) => {
-    const next = SETUP_ROLES.find((r) => r.id === id) || SETUP_ROLES[0];
-    if (next === cur && panel.childElementCount) return;
-    prevTitles = new Set(allItems(cur).map((it) => it.t));
-    cur = next;
-    runToken += 1;
-    state = 'ready';
-    tabs.forEach((t) => {
-      const on = t.dataset.tsuTab === id;
-      t.setAttribute('aria-selected', String(on));
-      t.tabIndex = on ? 0 : -1;
-      if (on && focus) t.focus();
-    });
-    render();
-  };
-
-  tabs.forEach((t, i) => {
-    t.addEventListener('click', () => pick(t.dataset.tsuTab));
-    t.addEventListener('keydown', (e) => {
-      const d = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: 1, ArrowUp: -1 }[e.key];
-      if (!d) return;
-      e.preventDefault();
-      pick(tabs[(i + d + tabs.length) % tabs.length].dataset.tsuTab, true);
-    });
-  });
-  paintIcons(root.querySelector('.tsu__rail'));
-  render();
-
-  // Play the setup once when the section first comes into view, so the page shows it alive.
-  if (!reduce && 'IntersectionObserver' in window) {
-    const io = new IntersectionObserver((entries) => {
-      if (!entries.some((e) => e.isIntersecting)) return;
-      io.disconnect();
-      if (state === 'ready') run();
-    }, { threshold: 0.4 });
-    io.observe(panel);
-  }
-}
-
-/* ── App sheets for public links, outside-tool keys, managed policy and shared setups; code panels for the ledger ─────────────────────────────────────────── */
-/* App recreations built from the real components where a code panel stood in before (copy follows the app's own
-   strings: teamsTranslations externalApi, sessionSharing public link, OrganizationPolicy, share sheet). */
+// What the app shows for a Team model account used outside Happier, in its own words (teamsTranslations externalApi).
 const { sheet } = A;
 
 const EXTERNAL_API_SHEET = sheet('Anthropic Team account', 'Shared credential · Northstar Studio', `
@@ -1078,43 +83,16 @@ const LEDGER_CLI_CODE = {
 <span class="c-sun">$</span> happier home audit list --limit 25 --json`,
 };
 
-const PUBLIC_LINK_SHEET = sheet('Share Fix checkout retries', 'Claude Code · northstar/web', `
-  ${A.group({ title: 'Public link', desc: 'Anyone with this link can view anonymously. Delete or regenerate it to revoke access for everyone.', rows: [
-    A.row({ g: 'globe', title: 'Public link is active', sub: 'Read-only · active', right: A.btn('Copy link') }),
-    A.row({ title: 'Expires in', right: A.seg(['7 days', '30 days', 'Never'], 0) }),
-    A.row({ title: 'Maximum uses', right: A.seg(['10 uses', '50 uses', 'Unlimited'], 1) }),
-    A.row({ title: 'Usage count', meta: '12/50 uses' }),
-    A.row({ title: 'Require consent', sub: 'Ask viewers to consent before their access is logged.', right: A.toggle(true) }),
-  ] })}
-  <p class="aui-note">Public links are read-only. Permission approvals are not available.</p>
-  <div class="aui-acts">${A.btn('Delete public link', 'danger')}${A.btn('Regenerate public link')}</div>`);
-
-/* ── Team Project Context (#team-context): a Team Project's context, where attaching a document never grants access to
-   it, beside the separate permissions for collaborators, clients and runtime approvals. Shared .aui sheet rows. ── */
-const TEAM_CONTEXT_HTML = `<div class="aui aui--sheet" role="img" aria-label="Northwind web, a Team Project: its context holds a brand voice guide teammates can read and a client contract only its owner can open; collaborators can steer, clients get a read-only link, and runtime approvals stay with two people.">
-  <div class="aui-body">
-    <div class="aui-sheet__h"><b>Northwind web</b><small>Team Project · Kestrel Labs</small></div>
-    ${A.group({ title: 'Project context', rows: [
-      A.row({ g: 'book', title: 'Brand voice guide', sub: 'Teammates can read' }),
-      A.row({ g: 'lock', title: 'Client contract', sub: 'Only Maya can open it' }),
-    ] })}
-    ${A.group({ title: 'Who can do what', rows: [
-      A.row({ g: 'user', title: 'Collaborators', meta: 'Can steer' }),
-      A.row({ g: 'globe', title: 'Clients', meta: 'Read-only link' }),
-      A.row({ g: 'shield', title: 'Runtime approvals', meta: 'Maya and Dana' }),
-    ] })}
-  </div>
-</div>`;
-
 export default {
+  look: 'scenes',
+  styles: ['scenes'],
 
   hero: {
     layout: 'center',
-    title: 'Share sessions, machines, credentials and setups, securely and on your terms',
-    lede: 'Bring your team into one Home. Steer the same live session together, lend machines, and share a setup that has <a href="/use-cases/onboard-an-engineering-team">a new engineer working on day one</a>. Your keys can stay on your own machine.',
-    stage: heroStageHTML(),
-    cap: 'A shared session whose approvals stay with its owner, beside everything else the Team shares.',
-    disc: '0.5,0.12,1.15',
+    title: 'Bring everyone to the table.<br>Keep your own keys.',
+    lede: 'Share sessions, machines, credentials and setups with your team, securely and on your terms. Steer the same live session together, lend machines, and have <a href="/use-cases/onboard-an-engineering-team">a new engineer working on day one</a>.',
+    scene: table.html,
+    mount: table.mount,
   },
 
   sections: [
@@ -1143,14 +121,107 @@ export default {
     },
 
     {
+      type: 'custom',
+      id: 'share',
+      title: 'Share almost everything.<br>Just put a label on it.',
+      lede: 'You can share sessions, discussions, boards, machines, sandbox presets, model accounts, secrets, workflows and project setups. Press one and read its note.',
+      html: `${fridge.html}${facts([
+        ['With whom you like', 'A person, a Group, the whole Team or a friend, at the level you pick. Search people, groups, or teams, and add them.'],
+        ['Steering isn’t approving', '“Jules can approve permission requests” is its own switch. It is separate from Can steer, and off until you turn it on. <a href="/use-cases/two-weeks-off">Somebody who says yes while you’re away</a>.'],
+        ['Take it back', 'Change a level or remove somebody in the same place. It counts from their next request.'],
+        ['More readers than you thought?', 'If a room has grown since you wrote your message, it isn’t posted. You see who can read it now, and then you decide.'],
+      ])}`,
+      mount: fridge.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'grants',
+      title: 'What you didn’t share<br>stays covered.',
+      lede: 'See exactly who can see, steer and use each thing. Sharing a session never shares the machine it runs on, and lending a machine never shares your keys.',
+      html: sheets.html,
+      mount: sheets.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'together',
+      title: 'Run agents together.<br>Approvals stay yours.',
+      lede: 'Everyone in a shared session works at their own level, on the same agent, at the same moment. When it needs a yes, it waits for you.',
+      html: `${piano.html}${facts([
+        ['Can view', 'Reads along live, nothing more. Ben sees every turn arrive, and asks Maya for Can steer to write too.'],
+        ['Can steer', 'Sends prompts, queues follow-ups, stops Runs and cancels responses in the Session. Its approvals still go to whoever started the session.'],
+        ['Admin', 'Also manages who has access.'],
+        ['Approving, person by person', 'Allow once, Always allow or Deny stays with you unless you hand that over. While it waits, everyone keeps reading, and Jules can queue a follow-up.'],
+      ])}`,
+      mount: piano.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'follow',
+      title: 'Share a session.<br>Wake nobody.',
+      lede: 'Everyone on the Team can open it. Who hears about it, and how much, is up to each of them.',
+      html: `${cats.html}${facts([
+        ['Four follow levels', 'Everything interrupts whenever something happens. Important, only when something needs attention, fails or stalls. Quiet waits in the Inbox. Not following hears nothing.'],
+        ['Sharing signs nobody up', 'Shared sessions start at Not following. Following never changes who can open the session.'],
+        ['Post one update', 'Next to Send and Ask, Post update tells everyone following, each at their own level. <a href="/use-cases/across-time-zones">Lisbon stops, Singapore goes on</a>.'],
+        ['Sessions follow, too', 'A lead session in the same Home can follow another and gets its updates on the next turn, without inheriting extra access or keys. <a href="/features/agents#orchestrate">See orchestrator sessions</a>'],
+      ])}`,
+      mount: cats.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'team-sessions',
+      title: 'See what your team works on<br>before you do it twice.',
+      lede: 'Open Team Sessions to scan active shared work, see who is responsible, open a linked Discussion or step in when a teammate hands the session over.',
+      html: teamSessionsHTML(),
+      mount: mountTeamSessions,
+    },
+
+    {
+      type: 'custom',
+      id: 'public-links',
+      title: 'Let a client look in.<br>Through the glass.',
+      lede: 'Show a session to a client or an outside reviewer with a read-only link that expires. They read along, even without signing in, and can’t touch a thing.',
+      html: `${aquarium.html}${facts([
+        ['How long, how often', 'Choose 7 days, 30 days, or never, and 10, 50, or unlimited opens. Regenerate or delete the link at any time, and it is over for everyone.'],
+        ['They agree first', 'With consent on, viewers see who shared it and choose Accept and view. Their IP and user agent are recorded for 90 days; with consent off, nothing is logged.'],
+        ['Looking is all it does', 'Public links are read-only. Viewers can’t approve anything and never borrow your credentials. Embedded visuals load without reaching the network.'],
+        ['Team policy holds', 'Your Team’s external-sharing rule gates creating or widening links.'],
+      ])}`,
+      mount: aquarium.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'team-setup',
+      title: 'Their first day?<br>The bag is packed.',
+      lede: 'A new teammate gets the tools, access and defaults you chose for their role, in one click. No .env files, no setup wiki.',
+      html: `${bags.html}${facts([
+        ['They see it first', 'Everything the Team shares with them, what applies to their account, and what still needs setting up on their machine. Every default shows where it came from, and they can change it unless the Team fixed it.'],
+        ['It stops only for them', 'For a sudo password, answered privately, or a GitHub code. If a step fails, Retry picks up from that step. The finished setup becomes their defaults in New Session.'],
+        ['No keys passed around', 'Keys arrive as broker access or references. A missing key names the repo that needs it, nothing is guessed. Find existing clones keeps their local changes.'],
+        ['Set once by an admin', 'Under <b>What new members get</b>. <b>Preview as a member</b> shows it the way they will see it.'],
+      ])}`,
+      mount: bags.mount,
+      bleed: true,
+    },
+
+    {
       type: 'spotlights',
       id: 'day-one',
       label: 'A new teammate’s first day',
       items: [
         {
           id: 'invite',
-          flip: false,
-          eyebrow: 'A new teammate’s first day',
+          flip: true,
           title: 'Prepare it once. Everyone after starts&nbsp;ready.',
           text: 'Invite someone by link, email or QR code. They get the tools, repositories and defaults you chose, and a first task to send, on their own computer.',
           points: [
@@ -1165,55 +236,48 @@ export default {
 
     {
       type: 'custom',
-      id: 'share',
-      eyebrow: 'What you can share',
-      title: 'You can share almost everything',
-      lede: 'Share sessions, discussions, boards, machines, sandbox presets, model accounts, secrets, workflows and project setups with a person, a Group, the whole Team or a friend at the level you pick. Choose any kind below to see how.',
-      html: shareCatalogHTML(),
-      mount: mountShareCatalog,
+      id: 'team-context',
+      title: 'Every Team session starts<br>with the same context.',
+      lede: 'Attach documents to a Team Project and every session there starts with them.',
+      html: `${facts([
+        ['Attaching never grants access', 'Each person gets document access separately. In Northwind web, a Team Project of Kestrel Labs, teammates can read the brand voice guide, and only Maya can open the client contract.'],
+        ['Three kinds of permission', 'Collaborators can steer, clients get a read-only link, and runtime approvals stay with two people, Maya and Dana. A client link never approves a tool.'],
+        ['Changes apply at the next request', 'Removing someone takes effect the next time they open or start work.'],
+      ])}${more(['/features/sessions#project-context', 'How Project Context works'])}`,
     },
 
     {
       type: 'custom',
-      id: 'grants',
-      eyebrow: 'Who gets what',
-      title: 'See exactly who can see, steer and use each thing',
-      lede: 'Every share stands on its own: sharing a session never shares the machine it runs on, and lending a machine never shares your keys. Pick a person to see what they can do.',
-      html: grantsHTML(),
-      mount: mountGrants,
+      id: 'settings-levels',
+      title: 'Set it where it belongs.<br>See whose choice counts.',
+      lede: 'Choose how your agents work for yourself, a Team, a project, a preset or just one step. The closest choice counts, and the screen says whose it is.',
+      html: `${hats.html}${facts([
+        ['Take yours back', 'Remove your choice and the next one counts again. What somebody else set stays as it was.'],
+        ['Fixed means fixed', 'A Team can suggest a value or fix it. When it is fixed, everybody can read who set it and whom to ask. If your company fixes one too, the company’s counts.'],
+        ['Say it in the chat', '“In this project, always show me the plan first” is kept for that project, with Undo. “Show me the plan first” counts once.'],
+        ['Work that runs keeps its settings', 'A change counts from the next start. Look, language, keyboard and your own notifications are always yours.'],
+      ])}`,
+      mount: hats.mount,
+      bleed: true,
     },
 
     {
       type: 'spotlights',
       id: 'collaboration',
-      label: 'Public links and Team defaults',
+      label: 'Team defaults and Groups',
       items: [
         {
-          id: 'public-links',
-          eyebrow: 'External sharing',
-          title: 'Show a session to a client with a read-only link that expires',
-          text: 'Need to show a transcript to a client or an outside reviewer? Create a read-only link from the Share sheet and choose how long it lives and how many times it opens. When the link requires consent, viewers see who shared it and choose Accept and view before they read, even without signing in. Embedded visuals load without reaching the network.',
-          points: [
-            '<b>Bounded exposure.</b> Choose 7 days, 30 days, or never; cap opens at 10, 50, or unlimited; regenerate or delete at any time.',
-            '<b>Consent &amp; access log.</b> Enable consent to record viewer IP and user agent for 90 days (with consent off, nothing is logged).',
-            '<b>Team policy holds.</b> Your Team’s external-sharing rule gates creating or widening links, and public viewers never borrow your credentials.',
-          ],
-          pic: { html: PUBLIC_LINK_SHEET, ar: 0.98, w: 500, alt: 'Share sheet for Fix checkout retries: an active public link with Copy link, Expires in 7 days, Maximum uses 50 with 12 used, Require consent on, and Delete or Regenerate.' },
-          cap: 'The public link lives in the Share sheet, next to everyone who has access.',
-        },
-        {
           id: 'session-policy',
-          flip: true,
-          eyebrow: 'Team defaults & Groups',
-          title: 'Decide what new Sessions do on day one',
+          flip: false,
+          title: 'Decide what new Sessions do on day&nbsp;one',
           text: 'Set Team-wide defaults so new Sessions start Private, Shared, or Always shared at Can steer, choose whether newcomers see history From joining or Earlier too, and organize people into flat Groups like "On-call" or "Mobile" synced straight from your directory.<span id="defaults"></span>',
           points: [
             '<b>Team &amp; Group managed defaults.</b> Preselect model, Machine placement, connected service, permission mode, and approval profile, always showing where each choice came from.',
-            '<b>Defaults guide, never trap.</b> Managed defaults preselect without locking, while shared approval profiles only tighten.',
+            '<b>Defaults guide. Fixed ones hold.</b> Managed defaults preselect without locking, so everybody can still change them. What must hold, <a href="#settings-levels">the Team fixes</a>. Shared approval profiles only tighten.',
             '<b>External sharing rules.</b> Set external sharing to Allowed, Team admins only, or Disabled, with a preview whenever a Session’s Primary Team changes.',
             '<b>Groups &amp; history horizon.</b> Put a newcomer in the Release Group with history set to From joining so they see new Team shares without retroactive access to older grants.',
           ],
-          pic: { ...TEAM_SETTINGS, alt: 'Team Settings with New sessions set to Private, Shared, or Always shared, Sharing outside the Team, and New members see From joining or Earlier too.' },
+          pic: { ...TEAM_SETTINGS, alt: 'Team Settings, Sharing: New sessions set to Private, Shared, or Always shared, Sharing outside the Team, and New members see From joining or Earlier too.' },
           cap: 'New-session sharing, external sharing, and history for newcomers, set once per Team.',
         },
       ],
@@ -1221,114 +285,77 @@ export default {
 
     {
       type: 'custom',
-      id: 'follow',
-      eyebrow: 'Follow levels & updates',
-      title: 'Share a session without forcing notifications on anyone',
-      lede: 'One live session, shared with the Team. Each teammate chooses Everything, Important, Quiet or Not following, and a lead session in the same Home can follow another session to receive its updates on the next turn without inheriting extra access or keys. Pick what happens, then change anyone’s level. <a href="/features/agents#orchestrate">See orchestrator sessions →</a>',
-      html: followTeamHTML(FOLLOW_TEAM),
-      mount: (sec) => mountFollowTeam(sec, FOLLOW_TEAM),
-    },
-
-    {
-      type: 'custom',
-      id: 'team-sessions',
-      eyebrow: 'Team visibility',
-      title: 'See what your team is working on before you duplicate it',
-      lede: 'Open Team Sessions to scan active shared work, see who is responsible, open a linked Discussion or step in when a teammate hands the session over.',
-      html: teamSessionsHTML(),
-      mount: mountTeamSessions,
-    },
-
-    {
-      type: 'custom',
-      id: 'together',
-      eyebrow: 'Live session collaboration',
-      title: 'Run agents together, keep approvals yours',
-      lede: 'Everyone in a shared session works at their own level: some read along, some steer the agent, and approving its tools stays with you unless you hand that over, person by person.',
-      html: togetherHTML(),
-      mount: mountTogether,
-    },
-
-    {
-      type: 'spotlights',
-      id: 'team-context',
-      label: 'Team Project Context',
-      items: [
-        {
-          flip: false,
-          eyebrow: 'Team Project Context',
-          title: 'Give every Team session the same starting&nbsp;context',
-          text: 'Attach documents to a Team Project and every session there starts with them. Attaching never grants access; each person gets document access separately.',
-          points: [
-            '<b>Three kinds of permission.</b> Collaborators, clients and runtime approvals are set apart, so a client link never approves a tool.',
-            '<b>Changes apply at the next request.</b> Removing someone takes effect the next time they open or start work.',
-          ],
-          link: { href: '/features/sessions#project-context', label: 'How Project Context works →' },
-          pic: { html: TEAM_CONTEXT_HTML, ar: 1.05, w: 460 },
-          cap: 'One Team Project: shared context, and separate permissions for each kind of access.',
-        },
-      ],
-    },
-
-    {
-      type: 'custom',
-      id: 'team-setup',
-      eyebrow: 'Team project setup',
-      title: 'Review and apply your team’s project setup',
-      lede: 'They see everything shared with them, what applies to their account, and what still needs setting up on their machine. One click handles it all with no .env files or setup wiki, pausing in place only when a sudo password or GitHub code needs them. If a step fails, Retry picks up from that step, and the finished setup becomes their defaults in New Session.',
-      html: teamSetupHTML(),
-      mount: mountTeamSetup,
-    },
-
-    {
-      type: 'seat',
       id: 'encryption',
-      eyebrow: 'End-to-end encrypted Teams',
-      title: 'The Home runs the Team. Encrypted Session content stays private.',
+      title: 'The Home runs the Team.<br>Encrypted Session content stays private.',
       lede: 'Home admins manage membership, identity and policies. For end-to-end encrypted Sessions, decryption keys stay with the people and Machines granted access. The Home can read content stored in plaintext mode.',
-      people: [
-        { kind: 'person', id: 'you@happier', label: 'You', sub: 'Keyholder' },
-        { kind: 'person', id: 'maya@northstar', label: 'Maya', sub: 'Team Owner' },
-        { kind: 'person', id: 'jules@northstar', label: 'Jules', sub: 'Member · Ready' },
-        { kind: 'empty', id: 'home', label: 'Happier Home', sub: 'no Session keys' },
-      ],
-      vows: [
-        {
-          title: 'Prepare encrypted access',
-          text: 'An authorized online keyholder prepares encrypted Team access after the invite is accepted, showing Ready, Needs preparing, or Setup required.',
-        },
-        {
-          title: 'Encrypted labels too',
-          text: 'Group names, shared credentials, API keys, and Machine Pools stay encrypted and re-key automatically when members join.',
-        },
-        {
-          title: 'Never falls back to plaintext',
-          text: 'Encrypted Session sharing stays locked until recipient envelopes are ready, never silently downgrading to plaintext.',
-        },
-        {
-          title: 'Protected Session content',
-          text: 'On encrypted Accounts, Happier encrypts supported Session content end to end. A Home admin role alone does not grant access to it.',
-        },
-      ],
+      html: `${lens.html}${facts([
+        ['Prepare encrypted access', 'An authorized online keyholder prepares encrypted Team access after the invite is accepted, showing Ready, Needs preparing, or Setup required.'],
+        ['Encrypted labels too', 'Group names, shared credentials, API keys, and Machine Pools stay encrypted and re-key automatically when members join.'],
+        ['Never falls back to plaintext', 'Encrypted Session sharing stays locked until recipient envelopes are ready, never silently downgrading to plaintext.'],
+        ['Protected Session content', 'On encrypted Accounts, Happier encrypts supported Session content end to end. A Home admin role alone does not grant access to it.'],
+      ])}`,
+      mount: lens.mount,
+      bleed: true,
     },
 
     {
       type: 'custom',
       id: 'shared-compute',
-      eyebrow: 'Team compute & cloud sandboxes',
-      title: 'Compute on demand without handing out cloud tokens',
-      lede: 'Publish a few presets once so members can launch their own sandboxes on a shared team server or in the cloud straight from New Session, while the tokens stay on the custodian’s machine. Pick a computer to see what runs there.',
-      html: `${computeTopologyHTML({ id: 'teams-ctp', nodes: ['team', 'cloud', 'server'], initial: 'team', label: 'Where your Team’s sessions run', detail: COMPUTE_DETAIL })}${computeFacts()}`,
-      mount: (sec) => mountComputeTopology(sec),
+      title: 'A computer for everyone.<br>The token stays yours.',
+      lede: 'Publish a few presets once. Members launch their own sandboxes from New Session, on your team server or in the cloud, and nobody needs a cloud token.',
+      html: `${camp.html}${facts([
+        ['A shared team server', 'A Team admin connects one Hetzner server and publishes a preset. Each session runs in its own Docker sandbox, enrolled to the member who started it; they can delete what they created. Each preset sets how many sandboxes run at once and how long they live. <a href="/features/machines#topology">See every place a session can run</a>'],
+        ['Cloud sandboxes on demand', 'A preset can create a Vercel, Daytona or E2B sandbox when a member presses Send, and decides when it is removed. Members only ever see their own sandbox. It starts with the credential broker off. <a href="/features/machines#lazy-start">See how a cloud sandbox starts</a>'],
+        ['A whole server, for people you trust', 'Can use runs sessions, Can manage administers. Each guest gets a separate Linux user, and the commits of their turns carry their own Git name. The owner sees a work summary and can stop any job. For isolation, members launch their own sandbox. <a href="#share">What else you can share</a>'],
+        ['Tokens stay with the custodian', 'Hetzner, Vercel and Daytona tokens never leave the custodian’s machine. Members launch; nobody copies a token. Remove someone and their next launch is refused; work already running finishes.'],
+      ])}`,
+      mount: camp.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'team-clouds',
+      title: 'Every cloud computer.<br>One list.',
+      lede: 'Connect the cloud account your Team already pays. Members start computers there without seeing the key, and you see each of them: whose it is and how long it has run.',
+      html: `${clouds.html}${facts([
+        ['You say how much', 'How many hours each member gets a month, how many computers run at once and in which size, and the most the Team spends in a day and in a month. A single member can have other hours.'],
+        ['Pause a provider', 'New computers start at the next one in your order. What already runs there goes on.'],
+        ['Somebody forgot one?', 'Stop or delete it from any device, your phone included.'],
+        ['Hours, never words', 'You see hours and estimated cost. What a private session says stays private.'],
+      ])}`,
+      mount: clouds.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'forgotten',
+      title: 'Forgotten, and still running?<br>Happier finds it.',
+      lede: 'What you rent by the hour is easily left on. Once an hour, Happier looks for cloud computers it started that belong to nobody any more.',
+      html: `${dj.html}${facts([
+        ['It asks the provider', 'Happier compares the provider’s own list with what it knows. What nobody here knows any more stands under No Happier record, with its age and what it costs.'],
+        ['You hear about it once', 'One notice in the Inbox, for the people who look after the Team’s cloud account.'],
+        ['Exactly this one', 'Delete asks first, then removes that one computer and the files still on it. Nobody else’s is touched. <a href="/use-cases/cut-the-cloud-bill">How one was found</a>.'],
+        ['Where it works', 'With E2B and Boat. At every other provider, you stop and delete computers in the list above.'],
+      ])}`,
+      mount: dj.mount,
+      bleed: true,
     },
 
     {
       type: 'custom',
       id: 'keys',
-      eyebrow: 'Credentials',
-      title: 'Share a key only if you want to, and pick how',
-      lede: 'Broker a model account and teammates run models with it while the key stays on your machine. When someone truly needs the value, give it as a direct share, encrypted end to end to their devices.',
-      html: keysHTML(),
+      title: 'Share the account.<br>Keep the key.',
+      lede: 'Teammates run models on your account while the key stays on your machine. Share a key only if you want to, and pick how.',
+      html: `${van.html}${facts([
+        ['Brokered, the default', 'For model accounts and API keys. The key never leaves the machine that holds it, here Maya’s Mac: requests in, answers out. Jules runs Claude Sonnet on the Team account, and sk-ant-•••• is never shown.'],
+        ['Checked on every request', 'Allowed models, reasoning effort and per-person limits. Remove someone and their next request stops.'],
+        ['Direct encrypted share', 'When someone truly needs the value. You choose it per share; nothing turns direct on its own. A Saved Secret is sealed for each person and opened on their devices; your Home keeps the sealed copy and never reads it. A copy someone already made can’t be recalled, so the sheet says so.'],
+        ['No key at all', 'Teammates can sign in with their own accounts; every sharing choice is optional. <a href="/features/shared-access">Models, deployments, databases and computers without the key</a>, or <a href="/features/secrets#boundaries">compare every way to share a key</a>'],
+      ])}`,
+      mount: van.mount,
+      bleed: true,
     },
 
     {
@@ -1338,21 +365,20 @@ export default {
       items: [
         {
           id: 'credentials',
-          eyebrow: 'Brokered model credentials',
-          title: 'Decide what a shared model account serves, and who uses it',
-          text: 'Share a connected account, a pool of accounts or a model source with the Team, then decide which models, how much reasoning effort and which sessions can use it. The usage view shows who used how much, by day.',
+          wide: true,
+          title: 'You decide what it serves.',
+          text: 'Decide what a shared model account serves, and who uses it. Share a connected account, a pool of accounts or a model source with the whole Team or selected members, then decide which models, how much reasoning effort and which sessions can use it. The usage view shows who used how much, by day.',
           points: [
             '<b>Pick what it serves.</b> Choose the allowed models and reasoning effort; models Happier has not checked yet are labeled as such.',
             '<b>Pick where it works.</b> Any session you allow, only sessions in this Team, or sessions this Team can see.',
             '<b>Test it first, keep it up.</b> Test a shared credential before members rely on it, and run the broker on one machine or across a pool.',
           ],
-          pic: { real: 'team.credential-usage', crop: [756, 270, 1368, 1260], alt: 'Shared credential usage and broker policy controls.' },
+          pic: { real: 'team.credential-usage', crop: [806, 425, 1268, 1083], alt: 'Shared credential usage and broker policy controls.' },
           cap: 'Brokered credentials keep raw keys on the custodian’s Machine while enforcing policy.',
         },
         {
           id: 'external-api',
           flip: true,
-          eyebrow: 'Outside tools',
           title: 'Use your Team’s models from scripts, editors and CI',
           text: 'Give a script, an editor or a CI job its own API key for a Team model account. External API traffic passes through your Home (not end-to-end encrypted) and enforces request-count limits only. Each key is shown once, can expire after 30 days, 90 days or a year, and changes apply at the next request or admission. When your Team requires company sign-in, the person a key is assigned to authorizes it first.<span id="usage-activity"></span>',
           points: [
@@ -1367,47 +393,35 @@ export default {
     },
 
     {
-      type: 'bars',
+      type: 'contrast',
       id: 'limits',
-      eyebrow: 'Spend & request limits',
-      title: 'Set limits per credential, per member, per Group, or per person',
-      lede: 'Checked on every brokered request. Changes apply at the next request or admission while in-flight calls finish.',
-      status: 'Checked on every brokered request.',
-      items: [
-        { name: 'Whole credential · reported cost · monthly', pct: 72, state: 'active' },
-        { name: 'Each member · requests · daily', pct: 48 },
-        { name: 'Mobile Group · tokens · weekly', pct: 61 },
+      title: 'Limits that hold.',
+      lede: 'Set them per credential, per member, per Group, or per person. These limits can apply at the same time. When a limit is reached, the next brokered or external API request is blocked. Calls already in progress finish. Direct delivery bypasses limits. A cost limit requires a price for every allowed model, and unknown spend is marked incomplete.',
+      columns: [
+        { label: 'Monthly', items: ['Reported cost for the whole credential'] },
+        { label: 'Daily', items: ['Requests for each member'] },
+        { label: 'Weekly', items: ['Tokens for the Mobile Group'] },
       ],
-      note: 'Limits cover brokered and external-API use only. Direct delivery bypasses limits; a cost limit requires a price for every allowed model, and unknown spend is marked incomplete, never $0.',
     },
 
     {
-      type: 'spotlights',
+      type: 'custom',
       id: 'company-directory',
-      label: 'Teams that follow your company directory',
-      items: [
-        {
-          id: 'directory-sync',
-          flip: true,
-          eyebrow: 'Your company directory',
-          title: 'People join and leave with your&nbsp;directory',
-          text: 'Connect WorkOS or your GitHub organization and its groups become Groups in your Team. Or let people join by invitation, or when they first sign in.',
-          points: [
-            '<b>Roles stay yours.</b> Only a Team owner makes someone an owner or admin.',
-            '<b>An outage removes nobody.</b> Access ends only when your directory says so.',
-            '<b>Ask for company sign-in</b> before anyone starts, moves or shares Team work.',
-          ],
-          link: { href: '/features/managed-sign-in', label: 'Set up company sign-in →' },
-          pic: { ...AUTH_DIR, alt: 'The Acme directory: when it last synced, the people it provides, and its groups mapped to Team Groups.' },
-        },
-      ],
+      title: 'People join and leave<br>with your directory.',
+      lede: 'Connect WorkOS or your GitHub organization and its groups become Groups in your Team. Or let people join by invitation, or when they first sign in.',
+      html: `<article id="directory-sync">${photo.html}${facts([
+        ['Roles stay yours', 'Only a Team owner makes someone an owner or admin.'],
+        ['An outage removes nobody', 'Access ends only when your directory says so.'],
+        ['Ask for company sign-in', 'Before anyone starts, moves or shares Team work.'],
+      ])}${more(['/features/managed-sign-in', 'Set up company sign-in'])}</article>`,
+      mount: photo.mount,
+      bleed: true,
     },
 
     {
       type: 'tabs',
       id: 'governance',
-      eyebrow: 'Defaults & administration',
-      title: 'Decide how work starts, and who runs the&nbsp;Home',
+      title: 'Decide how work starts,<br>and who runs the&nbsp;Home.',
       lede: 'Set defaults once, look after members over time, and run the Home itself from the app. Settings for work laptops and phones are part of <a href="/features/managed-sign-in#devices">Company sign-in</a>.',
       railLabel: 'Defaults and administration',
       items: [
@@ -1416,7 +430,7 @@ export default {
           label: 'Clear default precedence',
           icon: 'plan',
           title: 'Clear default precedence',
-          text: 'Locked policy always wins. Otherwise: your explicit choice → personal project → project → member → Group (skipped if Groups disagree) → Team → Home → unlocked policy.',
+          text: 'Locked policy always wins: what your company or your Team has fixed. Otherwise the closest choice counts: this request → the step or Workflow → the preset → your own for the project (personal project) → the project → you (member) → Group (skipped if Groups disagree) → Team → Home → unlocked policy.',
           pic: { ...TEAM_DEFAULTS, alt: 'Session defaults for the Acme team showing Machine, Agent, permission mode, model, and the credential each runs through.' },
           cap: 'Every default shows where the choice came from.',
         },
@@ -1426,7 +440,7 @@ export default {
           icon: 'team',
           title: 'Member lifecycle & invitations',
           text: 'Suspend and reactivate members without losing Group assignments, remove cleanly while preserving authorship, transfer Managed by to a directory, or archive and restore Teams.',
-          pic: { ...MEMBERS, alt: 'Member lifecycle roster with Suspend, Remove, and directory ownership.' },
+          pic: { ...MEMBERS, alt: 'A member of the Team: role, Groups, session history, encrypted access that needs preparing, and Suspend or Remove.' },
           cap: 'Suspend, reactivate, remove, or archive cleanly while preserving authorship.',
         },
         {
@@ -1435,7 +449,7 @@ export default {
           icon: 'homes',
           title: 'Home administration & audit',
           text: 'Claim Home ownership with a 15-minute code, set Who can join (Self-service / Invitation only / Closed) and Team creation (Anyone / Admins / Nobody), Sign out everywhere, Disable accounts, and inspect Home Activity.',
-          pic: { ...HOME_ADMIN, alt: 'Home Policies showing who can create an account (Anyone, Invitation only, Nobody) and the encryption storage policy.' },
+          pic: { ...HOME_ADMIN, alt: 'Home Policies: the sign-in methods, and who can create an account (Anyone, Invitation only, Nobody).' },
           cap: 'Full Home governance for self-hosted operators and organization admins.',
         },
       ],
@@ -1444,8 +458,7 @@ export default {
     {
       type: 'extras',
       id: 'everything-else',
-      eyebrow: 'More built into Teams & Sharing',
-      title: 'Every detail for growing teams and self-hosted Homes',
+      title: 'And the small things a growing team needs.',
       items: [
         { icon: 'team', title: 'Friends & @username sharing', text: 'Share directly with accepted friends outside your Teams via @username search.' },
         { icon: 'browser', title: 'Share deep links', text: 'Paste a link in chat to jump teammates straight to the right Session and sheet.' },
@@ -1453,6 +466,7 @@ export default {
         { icon: 'chat', title: 'Encrypted Discussions', text: 'Bring teammates and agents into shared rooms with their own audience.', href: '/features/discussions' },
         { icon: 'bot', title: 'Shared Bot attribution', text: 'See asked by, answered by, and using, with requester confirmation on outward writes.', href: '/features/bots' },
         { icon: 'review', title: 'Share Reviews, Tasks & Artifacts', text: 'Share Reviews, Artifacts (Can read / Can use / Can edit / Admin), Project Context documents (with separate document access), Tasks, and collections.', href: '/features/reviews' },
+        { icon: 'machines', title: 'A running session on a colleague’s computer', text: 'Move it there with its files, and take it back later. What can’t come along is said before you press.', href: '/features/machines#handoff' },
         { icon: 'homes', title: 'Teams across multiple Homes', text: 'Work across company and personal Homes; unreachable Homes show last known data. Find linked Homes on a new device.', href: '/features/self-hosting#linked-homes' },
         { icon: 'server', title: 'Per-worktree ports & services', text: 'Run parallel checkouts per project without port collisions across teammates.', href: '/features/servers' },
         { mark: 'muse', title: 'Muse is brokered-only', text: 'Share Muse accounts with your Team through the broker with zero key exposure.' },
@@ -1462,20 +476,20 @@ export default {
         { icon: 'workflow', title: 'Unattended Team CI tokens', text: 'Renew Team API tokens cleanly for CI pipelines without manual rotation.', href: '/features/workflows' },
         { icon: 'subagents', title: 'Shared Task contributions', text: 'Work on a shared Task from your own Session or Crew. You choose whether the lead sees the work or only your report.' },
         { icon: 'apps', title: 'Team-owned reusable setup', text: 'Give the Team its own Roles, Presets and Workflows. Everyone starts from the same setup, and it stays when someone leaves.' },
-        { icon: 'clock', title: 'Usage & access-log retention', text: '90 days of detailed usage history and public-link access logs, then daily rollups.' },
+        { icon: 'clock', title: 'Usage & access-log retention', text: 'Usage history stays until the Home sets an age. Public-link access logs are kept for 90 days by default.' },
         { icon: 'check', title: 'Cloud hours in every seat', text: 'Each paid seat includes 30 standard cloud computer hours a month (preview, may change). Admins see hours and cost, never what a private Session says.', href: '/plans' },
+        { icon: 'server', title: 'Your Team’s own cloud account', text: 'Connect the provider your Team already pays. Members start cloud computers there without seeing the key, you set the hours for each member, and one list shows every computer with its hours and cost.', href: '/features/machines' },
       ],
     },
 
     {
       type: 'ledger',
       id: 'under-the-hood',
-      eyebrow: 'Under the hood',
-      title: 'Full CLI parity and brokered APIs',
+      title: 'Everything here has a command, too.',
       rows: [
         {
           title: 'Typed Actions & CLI',
-          claim: 'App, CLI, and MCP parity',
+          claim: 'Full CLI parity across app, CLI, and MCP',
           body: 'Every Team, member, Group, credential, secret, Machine preset, and Home governance operation is a typed Action across app, CLI, and MCP.',
           specs: [
             ['CLI', 'happier teams · credentials · secrets · session access · machines presets · home audit'],
@@ -1505,7 +519,6 @@ export default {
     {
       type: 'faq',
       id: 'faq',
-      eyebrow: 'Questions',
       title: 'Common questions about Teams & Sharing',
       items: [
         [
@@ -1521,6 +534,10 @@ export default {
           'Yes, if your Team’s external-sharing policy allows it. You can share directly with accepted Friends (@username) or create a read-only public link with expiry, max uses, consent logging, and a no-network view.',
         ],
         [
+          'Can I share a connected account with a friend?',
+          'Open Share on a connected account you own and pick an accepted friend alongside Teams. Choose Let them use it or, when supported, Give them the value. The account appears in their catalog with Shared by and your name. The share stays active after unfriending. Remove the person in the same Share sheet to stop new requests and delivery through Happier. They can still read a copy they already received.',
+        ],
+        [
           'What does a new Team member see from before they joined?',
           'Your Team’s history policy decides whether new members see Sessions From joining or Earlier too. An authorized online keyholder prepares encrypted Team access after the invite is accepted.',
         ],
@@ -1533,8 +550,24 @@ export default {
           'Yes. Create an External API key to call /api/provider-broker/v1 (OpenAI Responses, Chat Completions, and Anthropic Messages). Note that External API traffic is not end-to-end encrypted, enforces request-count limits only, and does not record cost.',
         ],
         [
+          'Can our Team pay for cloud computers with its own provider account?',
+          'Yes. An owner or admin connects one or more providers with the Team’s key and puts them in order. Members pick the Team in New Session, and the entry says that the Team pays its own provider. You set how many hours each member gets a month and the most the Team spends in a day and in a month, see every running and stopped computer with its hours and estimated cost, and stop or delete one from any device. Usage keeps these hours apart from those of your plan.',
+        ],
+        [
+          'Whose name is on the commits when I work on a colleague’s computer?',
+          'Yours. When you ask an agent for something in a colleague’s session, the commits of that turn carry the Git name and email from your own Settings, never the owner’s. They travel sealed to the computer that runs the session. If you haven’t set a name, Git refuses the commit instead of using somebody else’s.',
+        ],
+        [
+          'Can a Team decide a setting so that nobody changes it?',
+          'Yes. A Team can suggest a value, which everybody may change, or fix it. A fixed value counts before every other choice, and people can read who set it and where to ask for a change. Work that is already running keeps the choices it started with. Your look, language, keyboard and own notifications can’t be fixed by anybody.',
+        ],
+        [
           'Is a shared Machine a security sandbox?',
           'No. Shared Machines are for people you trust. Happier offers separate Linux users per guest and gives the custodian a full work summary with stop controls, while Can manage never lets an admin attach to another person’s terminal.',
+        ],
+        [
+          'What if somebody leaves with the only key to a shared result?',
+          'Before the last person who can open it leaves the Team, Happier names the result and asks them to pass the key on. A leaked key can be replaced first. If the Team’s last key is lost for good, the person who had it can start a new one, after a warning that says how many Team items stay locked.',
         ],
         [
           'Can I turn Teams off on my self-hosted Home?',

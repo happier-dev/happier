@@ -42,8 +42,12 @@ const authMock = vi.hoisted(() => ({
 }));
 
 const serverFetchMock = vi.hoisted(() => vi.fn());
+const homeLocation = vi.hoisted((): { url: string; explicit: boolean; kept?: boolean; canonicalUrl?: string } => ({
+    url: 'https://relay.example.test', explicit: false,
+}));
 const modalAlertMock = vi.hoisted(() => vi.fn());
 const modalAlertAsyncMock = vi.hoisted(() => vi.fn<IModal['alertAsync']>(async () => {}));
+const gatewayConfirm = vi.hoisted(() => vi.fn<IModal['confirm']>());
 const modalShowMock = vi.hoisted(() => vi.fn<IModal['show']>(() => 'modal-id'));
 const trackAccountCreatedMock = vi.hoisted(() => vi.fn());
 const activeServerSwitchMock = vi.hoisted(() => vi.fn(async () => 'switched' as const));
@@ -55,7 +59,7 @@ function buildWelcomeFeaturesResponse() {
         ...response,
         capabilities: {
             ...response.capabilities,
-            server: { canonicalServerUrl: 'https://relay.example.test' },
+            server: { canonicalServerUrl: homeLocation.canonicalUrl ?? homeLocation.url },
             serverIdentity: { serverIdentityId: 'srv_home_a' },
             auth: {
                 ...response.capabilities.auth,
@@ -209,7 +213,7 @@ vi.mock('react-native-keyboard-controller', () => ({}));
 
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-    return createModalModuleMock({ spies: { show: modalShowMock, alert: modalAlertMock, alertAsync: modalAlertAsyncMock } }).module;
+    return createModalModuleMock({ spies: { confirm: gatewayConfirm, show: modalShowMock, alert: modalAlertMock, alertAsync: modalAlertAsyncMock } }).module;
 });
 
 vi.mock('@/sync/domains/server/activeServerSwitch', async (importOriginal) => {
@@ -278,7 +282,8 @@ vi.mock('@/sync/domains/pending/pendingSetupIntent', () => ({
 vi.mock('@/sync/domains/server/serverRuntime', () => ({
     getActiveServerSnapshot: () => ({
         serverId: 'server-a',
-        serverUrl: 'https://relay.example.test',
+        serverUrl: homeLocation.url,
+        isSelectionExplicit: homeLocation.explicit,
         generation: 1,
     }),
     getActiveServerHomeCarrier: () => null,
@@ -293,9 +298,13 @@ vi.mock('@/sync/domains/server/serverProfiles', async (importOriginal) => {
         getServerProfileById: (serverId: string) => serverId === 'server-a' ? {
             id: 'server-a',
             name: 'Example Home',
-            serverUrl: 'https://relay.example.test',
-            canonicalServerUrl: 'https://relay.example.test',
+            serverUrl: homeLocation.url,
+            canonicalServerUrl: homeLocation.canonicalUrl ?? homeLocation.url,
             serverIdentityId: 'srv_home_a',
+            ...(homeLocation.kept ? { addressSelection: {
+                enteredUrl: homeLocation.url, canonicalServerUrl: homeLocation.canonicalUrl ?? homeLocation.url, useCanonical: false,
+                selectedBy: 'person', serverIdentityId: 'srv_home_a',
+            } } : {}),
         } : null,
     };
 });
@@ -321,7 +330,8 @@ vi.mock('@/encryption/libsodium.lib', () => ({
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock({ translate: (key: string) => key });
+    return createTextModuleMock({ translate: (key, values) => key === 'homesJourneys.certificate.gatewayQuestionBody'
+        ? String(values?.address) : key });
 });
 
 describe('PreAuthOnboardingWizardEntry shell integration', () => {
@@ -330,6 +340,10 @@ describe('PreAuthOnboardingWizardEntry shell integration', () => {
 
     beforeEach(async () => {
         routerMocks.params = {};
+        homeLocation.url = 'https://relay.example.test';
+        homeLocation.explicit = false;
+        delete homeLocation.kept;
+        delete homeLocation.canonicalUrl;
         previousAuthHistory = onboardingAuthHistoryState.read('completed');
         // This suite exercises the returning-user shell; first-time entry belongs to the Journey host suite.
         onboardingAuthHistoryState.set('completed', true);
@@ -377,12 +391,112 @@ describe('PreAuthOnboardingWizardEntry shell integration', () => {
         routerMocks.back.mockClear();
     });
 
+    it.each([
+        { kept: false, gatewayIsCanonical: false },
+        { kept: true, gatewayIsCanonical: false },
+        { kept: true, gatewayIsCanonical: true },
+    ])('starts the Welcome certificate shortcut at the advertised gateway (kept: $kept, canonical gateway: $gatewayIsCanonical)', async ({ kept, gatewayIsCanonical }) => {
+        const gateway = 'https://gateway.example.test:8443';
+        homeLocation.explicit = true;
+        homeLocation.kept = kept;
+        homeLocation.canonicalUrl = gatewayIsCanonical ? gateway : homeLocation.url;
+        gatewayConfirm.mockReset();
+        gatewayConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+        serverFetchMock.mockImplementation(async (path: string) => {
+            if (path !== '/v1/features') return new Response(null, { status: 404 });
+            const features = buildWelcomeFeaturesResponse();
+            return Response.json({
+                ...features,
+                capabilities: { ...features.capabilities, auth: { ...features.capabilities.auth,
+                    methods: [{ id: 'mtls', actions: [{ id: 'login', mode: 'keyless', enabled: true }] }],
+                } },
+                homeConnectionDescriptor: {
+                    v: 1, revision: 1, homeServerIdentityId: 'srv_home_a', canonicalServerUrl: homeLocation.canonicalUrl,
+                    endpoints: [{ kind: 'https', url: gateway }],
+                },
+            });
+        });
+        const navigate = vi.fn<(url: string) => void>();
+        const browser = await installBrowserRuntimeForTests({ url: 'https://app.example.test/', onNavigate: navigate });
+        try {
+            const { PreAuthOnboardingWizardEntry } = await import('./PreAuthOnboardingWizardEntry');
+            const screen = await renderScreen(<PreAuthOnboardingWizardEntry />);
+            const shortcut = () => ['welcome-mtls-login', 'welcome-mtls-primary', 'welcome-way-mtls']
+                .find(id => screen.findByTestId(id));
+            await vi.waitFor(() => expect(shortcut()).toBeDefined());
+            expect(gatewayConfirm).not.toHaveBeenCalled();
+            expect(navigate).not.toHaveBeenCalled();
+            expect(serverFetchMock.mock.calls.some(([path]) => path === '/v1/auth/mtls/start')).toBe(false);
+            await screen.pressByTestIdAsync(shortcut()!);
+            if (kept) {
+                expect(gatewayConfirm).toHaveBeenCalledWith('homesJourneys.certificate.gatewayQuestion', gateway, expect.anything());
+                expect(navigate).not.toHaveBeenCalled();
+                await screen.pressByTestIdAsync(shortcut()!);
+            }
+            await vi.waitFor(() => expect(navigate).toHaveBeenCalledOnce());
+            const start = new URL(navigate.mock.calls[0]![0]);
+            expect(start.origin + start.pathname).toBe(gateway + '/v1/auth/mtls/start');
+        } finally {
+            browser.restore();
+        }
+    });
+
     it('opens the public Home step inside the welcome pane', async () => {
         routerMocks.params = { step: 'home' };
         const { PreAuthOnboardingWizardEntry } = await import('./PreAuthOnboardingWizardEntry');
         const screen = await renderScreen(<PreAuthOnboardingWizardEntry />);
         expect(screen.findByTestId('unauth-shell-route-setup-pre-auth')).toBeTruthy();
         expect(screen.findByTestId('relay-select-route-content')).toBeTruthy();
+    });
+
+    it('offers direct Home sign-in when a private HTTP Home advertises self mode', async () => {
+        homeLocation.url = 'http://10.200.95.2:3005';
+        homeLocation.explicit = true;
+        serverFetchMock.mockImplementation(async (path: string) => path === '/v1/features'
+            ? Response.json({ ...buildWelcomeFeaturesResponse(), signInService: { v: 1, mode: 'self' } })
+            : new Response(null, { status: 404 }));
+
+        const { PreAuthOnboardingWizardEntry } = await import('./PreAuthOnboardingWizardEntry');
+        const screen = await renderScreen(<PreAuthOnboardingWizardEntry />);
+        await vi.waitFor(() => expect(
+            screen.findByTestId('welcome-primary-start') ?? screen.findByTestId('restore-new-account'),
+        ).not.toBeNull());
+        // The service is checked after the Home answered, so its refusal would appear a moment later.
+        await expect(vi.waitFor(() => expect(screen.getTextContent()).toContain('welcome.signInServiceUnavailableTitle'), { timeout: 1_500 }))
+            .rejects.toThrow();
+        expect(screen.findByTestId('welcome-account-service-retry')).toBeNull();
+    });
+
+    it('retries an external HTTPS sign-in service after a temporary outage', async () => {
+        homeLocation.explicit = true;
+        const { createDirectoryHttpFixture } = await import('@/sync/ops/accountDirectory/accountDirectoryTestFixtures');
+        const directory = createDirectoryHttpFixture();
+        const serviceUrl = directory.service.endpointUrl;
+        let reachable = false;
+        serverFetchMock.mockImplementation(async (path: string) => path === '/v1/features'
+            ? Response.json({ ...buildWelcomeFeaturesResponse(), signInService: { v: 1, mode: 'external', endpoint: serviceUrl } })
+            : new Response(null, { status: 404 }));
+        setRuntimeFetch(async (input, init) => {
+            const url = new URL(input instanceof Request ? input.url : String(input));
+            if (url.origin !== serviceUrl) return serverFetchMock(url.pathname, init);
+            if (!reachable) throw new TypeError('Failed to fetch');
+            return directory.request(url.origin, url.pathname, init);
+        });
+
+        const { PreAuthOnboardingWizardEntry } = await import('./PreAuthOnboardingWizardEntry');
+        const screen = await renderScreen(<PreAuthOnboardingWizardEntry />);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('welcome.signInServiceUnavailableTitle'));
+        const retry = screen.findByTestId('welcome-account-service-retry');
+        expect(retry).not.toBeNull();
+        reachable = true;
+        await act(async () => { retry!.props.onPress(); });
+        await vi.waitFor(() => {
+            expect(directory.state.calls).toEqual(expect.arrayContaining([
+                expect.objectContaining({ endpoint: serviceUrl, path: '/v1/auth/entry' }),
+            ]));
+            expect(Boolean(screen.findByTestId('welcome-account-service-recovery'))).toBe(false);
+        });
+        expect(screen.getTextContent()).not.toContain('welcome.signInServiceUnavailableTitle');
     });
 
     it('holds the real Welcome E2EE provision destination behind the canonical recovery-key decision and skips it for Plain', async () => {
@@ -645,17 +759,33 @@ describe('PreAuthOnboardingWizardEntry shell integration', () => {
         }, controller.signal);
         await vi.waitFor(() => expect(readHomeArrival().phase).toBe('failed'));
         act(() => controller.abort());
-        await act(async () => { await finished; });
+        await vi.waitFor(() => expect(modalShowMock).toHaveBeenCalledOnce());
+        const disclosure = modalShowMock.mock.calls[0]?.[0] as unknown as {
+            dismissible?: boolean;
+            props?: { secret?: Uint8Array; onSaved?: () => Promise<void> };
+        };
+        expect(disclosure.dismissible).toBe(false);
+        expect(disclosure.props?.secret).toBeInstanceOf(Uint8Array);
+        expect(disclosure.props!.secret).not.toEqual(new Uint8Array(32));
+        expect(disclosure.props?.onSaved).toBeTypeOf('function');
+        await act(async () => {
+            await disclosure.props!.onSaved!();
+            await finished;
+        });
+        expect(disclosure.props!.secret).toEqual(new Uint8Array(32));
 
         expect(authMock.loginWithCredentials).not.toHaveBeenCalled();
         expect(generatedAsyncBytes).toHaveLength(1);
         expect([...generatedAsyncBytes[0]!]).toEqual(new Array(32).fill(0));
     });
 
-    it('discards the closed Restore entry on Forward so the next native Back can leave Welcome', async () => {
+    it('uses browser Back for the active Restore way and keeps a claimed Restore in place', async () => {
         const browser = await installBrowserRuntimeForTests({ url: 'https://app.example.test/previous' });
         try {
             const { history } = browser.window;
+            Object.defineProperty(browser.window.navigator, 'mediaDevices', {
+                value: { getUserMedia: vi.fn().mockRejectedValue(new Error('Camera unavailable')) },
+            });
             history.pushState({ id: 'welcome' }, '', '/');
             let settleTraversal: (() => void) | undefined;
             browser.window.addEventListener('popstate', () => {
@@ -676,6 +806,25 @@ describe('PreAuthOnboardingWizardEntry shell integration', () => {
 
             await screen.pressByTestIdAsync('welcome-scan-existing-home');
             await vi.waitFor(() => expect(screen.findByTestId('unauth-shell-route-restore')).toBeTruthy());
+
+            const findPasteAction = () => screen.findByTestId('restore-enter-pairing-link')
+                ?? screen.findByTestId('restore-scan-paste-link');
+            await vi.waitFor(() => expect(findPasteAction()).not.toBeNull());
+            await screen.pressByTestIdAsync(findPasteAction()!.props.testID);
+            expect(screen.findByTestId('restore-sign-in-use-camera')).toBeTruthy();
+            await traverse('back');
+            expect(screen.findByTestId('restore-sign-in-use-camera')).toBeNull();
+            expect(screen.findByTestId('unauth-shell-route-restore')).toBeTruthy();
+
+            const { RestoreIndexEmbedded } = await import('../restore/RestoreIndexEmbedded');
+            const restore = screen.findByType(RestoreIndexEmbedded);
+            await act(async () => restore.props.onNavigationLockChange(true));
+            const back = screen.findByTestId(UNAUTH_BACK_TEST_ID);
+            if (back && !back.props.disabled) await screen.pressByTestIdAsync(UNAUTH_BACK_TEST_ID);
+            expect(screen.findByTestId('unauth-shell-route-restore')).toBeTruthy();
+            await traverse('back');
+            expect(screen.findByTestId('unauth-shell-route-restore')).toBeTruthy();
+            await act(async () => restore.props.onNavigationLockChange(false));
 
             await traverse('back');
             expect(browser.window.location.pathname).toBe('/');
@@ -763,7 +912,9 @@ describe('PreAuthOnboardingWizardEntry shell integration', () => {
         }));
         try {
             const fixture = createDirectoryHttpFixture();
-            const actions = projectAuthEntryMethodCapabilities(emailPasswordHomeLoginEntryFixture()).authenticationActions;
+            const entry = emailPasswordHomeLoginEntryFixture();
+            if (entry.state !== 'ready') throw new Error('Expected a ready sign-in entry');
+            const actions = projectAuthEntryMethodCapabilities(entry).authenticationActions;
             const fabric = createFabricHostFixture();
             const screen = await renderScreen(<StepMotionStage>
                 <HomeAuthenticationFlow

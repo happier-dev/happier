@@ -17,6 +17,10 @@ import type { WorkspaceNavigationContextValue } from '../../workspace/WorkspaceN
 import { resolveWorkspaceEntityDrop, WORKSPACE_ENTITY_KINDS } from '../../workspace/workspaceEntityDrop';
 import { presentPaneDropAdmission } from '../presentation/paneDropPresentation';
 import { SplitCanvasHost, type SplitCanvasHostControls } from './SplitCanvasHost';
+import { KeyboardShortcutProvider } from '@/keyboard';
+import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
+import { createSplitCanvasState, splitCanvasReduce } from '../model/splitCanvasReducer';
+import type { SplitCanvasLeafNode, SplitCanvasState } from '../model/splitCanvasTypes';
 
 // RNW supplies the real DOM hosts and drag delivery. Theme/native OS facilities are boundaries.
 vi.mock('react-native', () => vi.importActual('react-native-web'));
@@ -96,6 +100,148 @@ async function harness(width = 1400) {
         begin: () => event('dragstart', 20, 380), move: (x: number, y = 380) => event('dragover', x, y),
         drop: (x: number, y = 380) => event('drop', x, y) };
 }
+
+it('focuses the visible right neighbor after the viewport clamps the saved divisions', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    scratch.push(async () => { await act(async () => root.unmount()); container.remove(); });
+    const leaf = (id: string): SplitCanvasLeafNode<string> => ({ kind: 'leaf', id, leafKind: 'test', payload: id });
+    const initial: SplitCanvasState<string> = {
+        root: { kind: 'split', id: 'root', axis: 'row', ratio: 0.5,
+            first: { kind: 'split', id: 'left', axis: 'column', ratio: 0.8, first: leaf('left-top'), second: leaf('left-bottom') },
+            second: { kind: 'split', id: 'right', axis: 'column', ratio: 0.2, first: leaf('right-top'), second: leaf('right-bottom') },
+        },
+        focusedLeafId: 'left-top', maximizedLeafId: null,
+    };
+    function Canvas() {
+        const [state, dispatch] = React.useReducer(splitCanvasReduce<string>, initial);
+        return <>
+            <SplitCanvasHost state={state} dispatch={dispatch} renderLeaf={() => null}
+                getLeafMinimumSizePx={node => ({ width: 100, height: node.id === 'right-top' ? 440 : 60 })} />
+            <output data-testid="focused">{state.focusedLeafId}</output>
+        </>;
+    }
+    await act(async () => root.render(<Canvas />));
+    await act(async () => {
+        for (const [id, width] of [['host', 1200], ['split-root', 1200], ['split-left', 595], ['split-right', 595]] as const) {
+            const node = container.querySelector(`[data-testid="split-canvas-${id}"]`)!;
+            Reflect.get(node, '__reactLayoutHandler')({ nativeEvent: { layout: { x: 0, y: 0, width, height: 600 } } });
+        }
+    });
+    await act(async () => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', ctrlKey: true, altKey: true }));
+    });
+    expect(container.querySelector('[data-testid="focused"]')?.textContent).toBe('right-top');
+});
+
+describe('keyboard ownership across retained Details', () => {
+    it.each(['registry', 'fallback'] as const)('gives the outer canvas Maximize while Details is hidden via %s', async (delivery) => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const container = document.createElement('div');
+        document.body.append(container);
+        const root = createRoot(container);
+        scratch.push(async () => { await act(async () => root.unmount()); container.remove(); });
+        const leaf = (id: string): SplitCanvasLeafNode<string> => ({ kind: 'leaf', id, leafKind: 'test', payload: id });
+        const outerStart = createSplitCanvasState<string>({ root: leaf('outer'), focusedLeafId: 'outer' });
+        const innerStart: SplitCanvasState<string> = {
+            root: { kind: 'split', id: 'details', axis: 'row', ratio: 0.5, first: leaf('left'), second: leaf('right') },
+            focusedLeafId: 'left',
+            maximizedLeafId: null,
+        };
+        const renderLeaf = () => null;
+        function Canvases({ overlayOpen }: { overlayOpen: boolean }) {
+            const [outer, dispatchOuter] = React.useReducer(splitCanvasReduce<string>, outerStart);
+            const [inner, dispatchInner] = React.useReducer(splitCanvasReduce<string>, innerStart);
+            return <>
+                <SplitCanvasHost keyboardEnabled={delivery === 'registry' || !overlayOpen} state={outer} dispatch={dispatchOuter} renderLeaf={renderLeaf} />
+                <output data-testid="outer-maximized">{outer.maximizedLeafId}</output>
+                <RetainedPanelSurface isActive={overlayOpen} testID="details-overlay">
+                    <SplitCanvasHost state={inner} dispatch={dispatchInner} renderLeaf={renderLeaf} />
+                    <output data-testid="inner-maximized">{inner.maximizedLeafId}</output>
+                    <output data-testid="inner-focused">{inner.focusedLeafId}</output>
+                </RetainedPanelSurface>
+            </>;
+        }
+        const render = async (overlayOpen: boolean) => {
+            const canvases = <Canvases overlayOpen={overlayOpen} />;
+            await act(async () => root.render(delivery === 'registry'
+                ? <KeyboardShortcutProvider handlers={{}}>{canvases}</KeyboardShortcutProvider> : canvases));
+        };
+        const key = (init: KeyboardEventInit) => act(async () => {
+            window.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }));
+        });
+        const find = (id: string) => container.querySelector(`[data-testid="${id}"]`);
+        const maximize = { key: 'm', code: 'KeyM', altKey: true };
+
+        await render(false);
+        await render(true);
+        const overlay = find('details-overlay');
+        await key(maximize);
+        expect(find('inner-maximized')?.textContent).toBe('left');
+        expect(find('outer-maximized')?.textContent).toBe('');
+
+        await render(false);
+        expect(find('details-overlay')).toBe(overlay);
+        await key(maximize);
+        expect(find('outer-maximized')?.textContent).toBe('outer');
+        expect(find('inner-maximized')?.textContent).toBe('left');
+
+        await render(true);
+        await key(maximize);
+        await key(delivery === 'registry'
+            ? { key: 'L', code: 'KeyL', ctrlKey: true, altKey: true, shiftKey: true }
+            : { key: 'ArrowRight', code: 'ArrowRight', ctrlKey: true, altKey: true });
+        expect(find('inner-maximized')?.textContent).toBe('');
+        expect(find('inner-focused')?.textContent).toBe('right');
+        expect(find('outer-maximized')?.textContent).toBe('outer');
+    });
+});
+
+it('previews and settles a divider drag only when both pane minimums fit', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    scratch.push(async () => { await act(async () => root.unmount()); container.remove(); });
+    const leaf = (id: string): SplitCanvasLeafNode<string> => ({ kind: 'leaf', id, leafKind: 'test', payload: id });
+    const initial: SplitCanvasState<string> = {
+        root: { kind: 'split', id: 'resize', axis: 'row', ratio: 0.5, first: leaf('left'), second: leaf('right') },
+        focusedLeafId: 'left', maximizedLeafId: null,
+    };
+    function Canvas() {
+        const [state, dispatch] = React.useReducer(splitCanvasReduce<string>, initial);
+        return <SplitCanvasHost state={state} dispatch={dispatch} keyboardEnabled={false} renderLeaf={() => null}
+            getLeafMinimumSizePx={() => ({ width: 400, height: 100 })} />;
+    }
+    await act(async () => root.render(<Canvas />));
+    const find = (id: string) => container.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
+    const layout = (width: number) => act(async () => {
+        for (const id of ['split-canvas-host', 'split-canvas-split-resize']) {
+            Reflect.get(find(id), '__reactLayoutHandler')({ nativeEvent: { layout: { x: 0, y: 0, width, height: 600 } } });
+        }
+    });
+    const ratio = () => Number(getComputedStyle(find('split-canvas-pane-first-resize')).flexGrow);
+    const drag = (from: number, to: number) => act(async () => {
+        find('split-canvas-divider-handle-resize').dispatchEvent(new MouseEvent('pointerdown', { clientX: from, bubbles: true }));
+        window.dispatchEvent(new MouseEvent('pointermove', { clientX: to }));
+        await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    });
+    const release = (x: number) => act(async () => { window.dispatchEvent(new MouseEvent('pointerup', { clientX: x })); });
+    await layout(760);
+    expect(ratio()).toBe(0.5);
+    await drag(380, 450);
+    expect(ratio()).toBe(0.5);
+    await release(450);
+    expect(ratio()).toBe(0.5);
+
+    await layout(1000);
+    await drag(500, 570);
+    expect(ratio()).toBeGreaterThan(0.5);
+    await release(570);
+    expect(ratio()).toBeGreaterThan(0.5);
+});
 
 describe('pane DOM carry through workspace owners', () => {
     it('presents an addressed tab when a hidden webview has layout but has not delivered onLayout', async () => {

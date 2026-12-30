@@ -5,14 +5,14 @@ import { hideAppSplash, scheduleHideAppSplashOnNextFrame } from '@/boot/hideAppS
 import { loadAsync as loadExpoFontsAsync } from 'expo-font';
 import { loadBundledFontAssets } from '@/constants/bundledFonts';
 import { Ionicons } from '@expo/vector-icons';
-import { Slot, Stack } from 'expo-router';
+import { Slot, Stack, usePathname, type ErrorBoundaryProps } from 'expo-router';
 import { useCurrentRoutePathname, useCurrentRoutePathnameSelector, useCurrentRouteSegments } from '@/components/appShell/workspace/currentRouteLocation';
 import { ctx } from 'expo-router/_ctx';
 import { registerWorkspaceRouteContext } from '@/components/appShell/workspace/workspaceRouteContext';
 import { preloadWorkspaceDestinationBody } from '@/components/appShell/workspace/WorkspaceDestinationBody';
 import {
     PUSH_NOTIFICATION_BUNDLED_SOUND_FILES, PUSH_NOTIFICATION_ANDROID_CHANNEL_IDS, resolveAndroidNotificationSoundName, } from '@happier-dev/protocol/push/pushNotificationActions';
-import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { TokenStorage, homeAccountCredentialScope, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { isWelcomeRoute } from '@/auth/routing/authRouting';
 import { AuthProvider, InjectedAuthProvider, ConcurrentSessionCacheRuntime, useAuth } from '@/auth/context/AuthContext';
 import { WebServerOverrideGate } from '@/components/navigation/root/RootLayoutRedirectGate';
@@ -34,10 +34,7 @@ import { tracking } from '@/track/tracking';
 import '@/sync/localHydration';
 import { restoreConnectionToActiveServer } from '@/sync/runtime/orchestration/connectionManager';
 import { storage } from '@/sync/domains/state/storage';
-import {
-    clearSessionSurfaceVisibilityForNonSessionRoute,
-    isSessionSurfaceVisible,
-} from '@/sync/domains/session/sessionSurfaceVisibility';
+import { isSessionSurfaceVisible } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { InboxWorkSourcesBoundary } from '@/hooks/inbox/InboxWorkSourcesBoundary';
 import { NotificationsSettingsV1Schema } from '@happier-dev/protocol/account/settings/accountSettings';
 import { useTrackScreens } from '@/track/useTrackScreens';
@@ -51,8 +48,7 @@ import { SideChatHost } from '@/components/sessions/sideChat/SideChatHost';
 import { WorkspaceAppShellProvider } from '@/components/appShell/workspace/WorkspaceAppShellProvider';
 import { WelcomeHost } from '@/components/onboarding/preAuth/WelcomeHost';
 import { AuthenticatedTeamSetupPlanProvider } from '@/components/teams/setup/TeamSetupPlanProvider';
-import { useDestinationRouter } from '@/components/appShell/workspace/DestinationInstanceHost';
-import { useWorkspaceNavigationActive } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import { RestartBugReportNavigation } from '@/components/settings/bugReports/RestartBugReportNavigation';
 import { BrowserPresentationRetentionProvider } from '@/components/browser/surfaces/browserPresentationRetention';
 import { SessionCockpitChromeRegistryProvider } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { StatusBarProvider } from '@/components/ui/layout/StatusBarProvider';
@@ -85,7 +81,8 @@ import { AppLaunchState, LaunchCurtain } from '@/components/appShell/workspace/A
 import { finishLaunchCurtain, useLaunchCurtainHold, useLaunchDestinationBodyMounted, useLaunchUsable } from '@/boot/launchCurtain';
 import { createDeferredMount } from '@/boot/createDeferredMount';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
-import { prepareWarmCacheStorage } from '@/sync/domains/state/warmCachePersistence';
+import { preparePluginUiProjectionWarmCacheEntries, prepareWarmCacheStorage } from '@/sync/domains/state/warmCachePersistence';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { installTauriMcpBridgeOnce } from '@/desktop/mcp/maybeInstallTauriMcpBridge';
 import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
 import { isTerminalConnectWebPathname } from '@/utils/path/terminalConnectUrl';
@@ -110,11 +107,12 @@ import { AppPresentationPlatformProvider } from '@/components/ui/presentation/Ap
 import { CompanionNoDragRegionProvider } from '@/components/companion/interaction/CompanionNoDragRegion';
 import { isPersonalHomeBootstrapRuntimeHost } from '@/utils/platform/personalHomeBootstrapHost';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
+import { EMBED_PREVIEW_PATH } from '@/embed/preview/embedPreviewRoute';
 
 // Primary shell wrappers and embed roots must load without waiting on launchUsable so they never hold up the first destination.
 const DeferredPersonalHomeBootstrapRuntimeMount = createDeferredMount<Readonly<{ children: React.ReactNode }>>(
     () => import('@/components/personalHome/bootstrap/usePersonalHomeBootstrapRuntime').then((module) => module.PersonalHomeBootstrapRuntimeMount),
-    { waitForLaunchUsable: false },
+    { waitForLaunchUsable: false, required: true },
 );
 const DeferredNewSessionDockedRuntime = createDeferredMount(
     () => import('@/components/sessions/new/components/NewSessionDockedHost').then((module) => module.NewSessionDockedRuntime),
@@ -147,7 +145,7 @@ const DeferredEmbedAppShell = createDeferredMount(async () => {
             </EmbedSessionRuntimeProvider>
         );
     };
-}, { waitForLaunchUsable: false });
+}, { waitForLaunchUsable: false, required: true });
 const DeferredDesktopFallbackShellChrome = createDeferredMount<Readonly<{
     chromeSafeArea: Readonly<{ top: number; left: number }>;
 }>>(async () => {
@@ -445,14 +443,15 @@ function configureForegroundNotificationHandler(Notifications: ExpoNotifications
             isSessionVisible: (address) => isSessionSurfaceVisible(address.sessionId, address.serverId),
         });
 
+        // ActivityBadgeRuntime owns the foreground badge across all Homes.
         switch (foregroundBehavior) {
             case 'off':
-                return { shouldPlaySound: false, shouldSetBadge: true, shouldShowBanner: false, shouldShowList: false };
+                return { shouldPlaySound: false, shouldSetBadge: false, shouldShowBanner: false, shouldShowList: false };
             case 'silent':
-                return { shouldPlaySound: false, shouldSetBadge: true, shouldShowBanner: true, shouldShowList: true };
+                return { shouldPlaySound: false, shouldSetBadge: false, shouldShowBanner: true, shouldShowList: true };
             case 'full':
             default:
-                return { shouldPlaySound: true, shouldSetBadge: true, shouldShowBanner: true, shouldShowList: true };
+                return { shouldPlaySound: true, shouldSetBadge: false, shouldShowBanner: true, shouldShowList: true };
         }
         },
     });
@@ -562,10 +561,19 @@ void (async () => {
     }
 })();
 
-export {
-    // Catch any errors thrown by the Layout component.
-    ErrorBoundary,
-} from 'expo-router';
+/** An error outside the App's own crash boundary, which the embed shell doesn't mount: the App's error page, not the router's. */
+export function ErrorBoundary({ error, retry }: ErrorBoundaryProps): React.ReactElement {
+    return (
+        <AppBlockingScreen
+            testID="app-error"
+            title={t('appCrash.title')}
+            subtitle={t('sessionConversation.discussion.errorReason')}
+            detailsTitle={t('appCrash.detailsTitle')}
+            details={error.message}
+            actions={[{ testID: 'app-error-retry', label: t('common.retry'), onPress: () => { void retry(); }, variant: 'primary' }]}
+        />
+    );
+}
 
 // Configure splash screen
 SplashScreen.setOptions({
@@ -724,6 +732,7 @@ function EmbedRootLayout() {
 }
 
 function EmbedAppBoot() {
+    const pathname = usePathname();
     const [ready, setReady] = React.useState(false);
     const [error, setError] = React.useState<Error | null>(null);
     React.useEffect(() => {
@@ -752,7 +761,7 @@ function EmbedAppBoot() {
     }, []);
     if (error) throw error;
     if (!ready) return null;
-    return <DeferredEmbedAppShell />;
+    return pathname === EMBED_PREVIEW_PATH ? <Slot /> : <DeferredEmbedAppShell />;
 }
 
 function FullAppRootLayout() {
@@ -797,26 +806,6 @@ function FullAppRootLayout() {
     );
 }
 
-/** Recovery enters through the same retained-destination owner as ordinary navigation. */
-function RestartBugReportNavigation(props: Readonly<{ pending: boolean; onDispatched: () => void }>) {
-    const router = useDestinationRouter();
-    // Reads only whether the workspace hosts the route, so tab and query writes do not wake it.
-    const workspaceActive = useWorkspaceNavigationActive();
-    // The provider also exists on native, where the stack owns navigation and
-    // an inactive workspace is not a hydration barrier for that stack.
-    const ready = Platform.OS !== 'web' || workspaceActive;
-    React.useEffect(() => {
-        if (!props.pending || !ready) return;
-        try {
-            router.push('/settings/report-issue');
-            props.onDispatched();
-        } catch {
-            console.warn('[bug-report] Could not open the saved crash report');
-        }
-    }, [props.onDispatched, props.pending, ready, router]);
-    return null;
-}
-
 const GESTURE_HANDLER_ROOT_STYLE = { flex: 1 } as const;
 const POSTHOG_AUTOCAPTURE = { captureScreens: false } as const;
 const EMPTY_SEGMENTS: readonly string[] = Object.freeze([]);
@@ -824,15 +813,6 @@ const EMPTY_SEGMENTS: readonly string[] = Object.freeze([]);
 /** Isolated leaf so route/session switches do not re-render AppBoot and all root providers. */
 const AppBootScreenTracker = React.memo(function AppBootScreenTracker(): null {
     useTrackScreens();
-    return null;
-});
-
-/** Isolated leaf so pathname changes clear non-session visibility without re-rendering AppBoot. */
-const AppBootSessionVisibilityRouteSync = React.memo(function AppBootSessionVisibilityRouteSync(): null {
-    const pathname = useCurrentRoutePathname();
-    React.useEffect(() => {
-        clearSessionSurfaceVisibilityForNonSessionRoute(pathname);
-    }, [pathname]);
     return null;
 });
 
@@ -879,6 +859,11 @@ const AppBootWelcomeShellLayoutBridge = React.memo(function AppBootWelcomeShellL
     return props.children(isWelcomeRoute(segments) ? undefined : props.onAcknowledgeLayout);
 });
 
+function prepareBrowserCredentialWarmCache(credentials: AuthCredentials): void {
+    const scope = homeAccountCredentialScope(browserAppWindow?.homeId ?? getActiveServerSnapshot().serverId, credentials.token);
+    if (scope) void preparePluginUiProjectionWarmCacheEntries(scope.serverId, scope.accountId);
+}
+
 function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
     //
     // Init sequence
@@ -920,7 +905,6 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
     const renderFirstOpen = (content: React.ReactNode, launch?: React.ReactNode) => (
         <>
             <AppBootScreenTracker />
-            <AppBootSessionVisibilityRouteSync />
             {launchCurtain ? <AppBootLaunchCurtainHold enabled={launchCurtain} /> : null}
             {!bootReady ? <AppBootFirstOpenSegmentsSync segmentsRef={firstOpenSegments} /> : null}
             {launch}
@@ -963,6 +947,7 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
                         serverId: browserAppWindow.homeId, accountId: browserAppWindow.accountId,
                     }, receivePrepared),
             prepareWarmCache: prepareWarmCacheStorage,
+            ...(Platform.OS === 'web' ? { prepareCredentialWarmCache: prepareBrowserCredentialWarmCache } : {}),
             waitForWarmCache: Platform.OS === 'ios' || Platform.OS === 'android',
             prepareSessionDrafts: prepareSessionDraftPersistenceStorage,
             prepareTranslations: () => preloadTranslations(),
@@ -1042,7 +1027,6 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
         ? realtimeRouteContent
         : <AppActivityOwner>{realtimeRouteContent}</AppActivityOwner>;
 
-    const rootAuthenticated = initState?.authenticatedDisplay ?? (initState?.credentials != null);
     const rootShellBody = primaryRealm && isPersonalHomeBootstrapRuntimeHost()
         ? <DeferredPersonalHomeBootstrapRuntimeMount>{routeContent}</DeferredPersonalHomeBootstrapRuntimeMount>
         : routeContent;
@@ -1051,7 +1035,6 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
             {(effectiveOnLayout) => (
                 <RootShellChromeFrame
                     onLayout={effectiveOnLayout}
-                    isAuthenticated={rootAuthenticated}
                     fullChrome={fullChrome}
                 >
                     {rootShellBody}
@@ -1061,7 +1044,6 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
     ) : (
         <RootShellChromeFrame
             onLayout={onShellLayout}
-            isAuthenticated={rootAuthenticated}
             fullChrome={fullChrome}
         >
             {rootShellBody}
@@ -1206,7 +1188,6 @@ function SignedInNewSessionDockedHost(props: React.PropsWithChildren) {
 /** Breakpoint geometry updates this frame without rebuilding the boot/provider/route tree. */
 function RootShellChromeFrame(props: React.PropsWithChildren<Readonly<{
     onLayout?: (event: LayoutChangeEvent) => void;
-    isAuthenticated: boolean;
     fullChrome: boolean;
 }>>) {
     const { isAuthenticated } = useAuth();
@@ -1215,7 +1196,7 @@ function RootShellChromeFrame(props: React.PropsWithChildren<Readonly<{
     const isTablet = useIsTablet();
     const desktopHost = isDesktopHost();
     const chromeHost = !props.fullChrome ? 'none' : resolveAppShellChromeHost({
-        isAuthenticated: props.isAuthenticated,
+        isAuthenticated,
         isDesktopHost: desktopHost,
         isTablet,
         isTerminalConnectRoute,

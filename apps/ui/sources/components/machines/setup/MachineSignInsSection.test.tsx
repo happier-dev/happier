@@ -1,10 +1,14 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react-test-renderer';
 
 import { createMachineFixture, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import type { MachineCliSignInRow } from '@/agents/machineAgents/signIn/useAgentSignIn';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { machineAgentSignInTerminalKey } from '@happier-dev/protocol/daemon/agentSignIn';
+import { createModalModuleMock } from '@/dev/testkit/mocks/modal';
+import { Modal } from '@/modal';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installOwnMachineApprovalReplayBoundary } from '@/dev/testkit/harness/approvalInbox';
@@ -70,7 +74,7 @@ async function installSignInsMachine(status: StatusAnswer, agentsById: Record<st
   prepareScope?: 'machineOwner' | 'member' | 'sharedAgent', machineId = 'github-sign-in') {
   await home.reset();
   boundary.rpc.mockReset();
-  const serverId = await home.addHome({ name: 'Sign-in', serverUrl: 'https://fixture.invalid', accountId: 'fixture-account' });
+  const serverId = await home.addHome({ name: 'Sign-in', serverUrl: 'https://fixture.invalid', accountId: 'fixture-account', terminalByteStreamEnabled: true });
   const { PLUGIN_MANIFEST: github } = await import('../../../../../../packages/plugins/scm-github/src/manifest');
   const definition = github.contributes!.systemTools!.find(tool => tool.id === 'gh')!;
   const toolId = `${github.id}/${definition.id}`;
@@ -165,6 +169,65 @@ describe('Machine sign-ins (E U4)', () => {
       expect(terminalHost.open).toHaveBeenCalledOnce();
       expect(boundary.confirm).not.toHaveBeenCalled();
     } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('reopens the same GitHub CLI terminal after the sheet is dismissed without launching again', async () => {
+    const { serverId, machineId, toolId } = await installSignInsMachine(async () => ({
+      installed: true, status: 'signedOut', checkedAt: Date.now(), nativeLogin: 'login_terminal',
+      connectedServices: [],
+    }), {}, 'member', 'reopen-github-sign-in');
+    const rpc = boundary.rpc.getMockImplementation()!;
+    const stream = createDeferred();
+    const calls = (method: string) => boundary.rpc.mock.calls.filter(([request]) => request.method === method);
+    boundary.rpc.mockImplementation(async (request) => {
+      if (request.method === RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES) return stream.promise;
+      if (request.method === 'daemon.terminal.list') return { ok: true, terminals: calls('daemon.terminal.ensure').length ? [
+        { terminalId: 'github-login', terminalKey: machineAgentSignInTerminalKey(machineId, toolId), cwd: '/fixture', ended: false, exit: null },
+      ] : [] };
+      return await rpc(request);
+    });
+    const { module: sheet, spies: sheetSpies } = createModalModuleMock({ renderCustomModals: true });
+    const openSheet = vi.mocked(Modal.show);
+    const show = openSheet.getMockImplementation();
+    openSheet.mockImplementation(sheet.Modal.show);
+    const screen = await renderScreen(
+      <sheet.ModalProvider>
+        <MachineSignInsSection serverId={serverId} machineId={machineId} machineName="Devbox" presented editable />
+      </sheet.ModalProvider>,
+    );
+    const waitForTerminal = () => waitForHomeGovernance(() => {
+      const session = screen.find((node) => node.props.testID === 'agent-sign-in' && Boolean(node.props.session)).props.session;
+      expect(session).toMatchObject({ phase: 'waiting', terminalId: 'github-login' });
+    });
+    try {
+      const start = `machine-setup-sign-in-start:${toolId}`;
+      await waitForHomeGovernance(() => expect(screen.findByTestId(start)).not.toBeNull());
+      await screen.pressByTestIdAsync(start);
+      await waitForTerminal();
+
+      // Simulate ordinary dismissal at the sheet host, distinct from the terminal's cancel action.
+      const sheetId = sheetSpies.show.mock.results[0]!.value;
+      await act(async () => sheet.Modal.hide(sheetId));
+      expect(screen.findByTestId('agent-sign-in')).toBeNull();
+      expect(screen.findByTestId(start)).toBeNull();
+      expect(calls('daemon.terminal.close')).toHaveLength(0);
+      const firstStreamReadCount = calls(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES).length;
+      expect(firstStreamReadCount).toBeGreaterThan(0);
+
+      await screen.pressByTestIdAsync(`machine-setup-sign-in-show-terminal:${toolId}`);
+      await waitForTerminal();
+      await waitForHomeGovernance(() => {
+        const reads = calls(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES).slice(firstStreamReadCount);
+        expect(reads[0]?.[0].payload.terminalId).toBe('github-login');
+      });
+      expect(calls('daemon.agents.signIn.prepare')).toHaveLength(1);
+      expect(calls('daemon.terminal.ensure')).toHaveLength(1);
+      expect(calls('daemon.terminal.close')).toHaveLength(0);
+    } finally {
+      openSheet.mockReset();
+      if (show) openSheet.mockImplementation(show);
       await screen.unmount();
     }
   });

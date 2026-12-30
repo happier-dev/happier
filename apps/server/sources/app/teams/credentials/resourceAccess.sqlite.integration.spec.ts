@@ -3,6 +3,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import type { Fastify } from "@/app/api/types";
+import { projectTeamCredentialBrokerAdministrationReadiness } from "./registerTeamCredentialResourceRoutes";
 import { resolveTeamCredentialEntitlementInTx } from "./resourceAccess";
 import { setTeamCredentialAudienceInTx } from "./resourceAudience";
 import { countTeamCredentialResourcesInTx, readTeamCredentialCatalogInTx, readTeamCredentialResourceAdministrationInTx } from './resourceRead';
@@ -89,6 +91,14 @@ describe("Team credential transactional entitlement", () => {
         } };
         await expect(readAdministration(admin.id, true)).resolves.toMatchObject(adminView);
         await expect(readAdministration(custodian.id, true)).resolves.toMatchObject(adminView);
+        // The person who shared it gets the same answer from the route's own projection.
+        const app = { machineDaemonPresence: undefined, forwardRpcForUser: async () => ({ ok: false, error: 'offline' }) } as unknown as Fastify;
+        for (const viewer of [admin, custodian]) {
+            const read = await readAdministration(viewer.id, true);
+            if (!read.ok) throw new Error(read.error);
+            await expect(projectTeamCredentialBrokerAdministrationReadiness(app, viewer.id,
+                [read.resource], new Map([[read.resource.id, read.readinessResource]]))).resolves.toMatchObject([adminView.resource]);
+        }
         await expect(readAdministration(recipient.id, true)).resolves.toMatchObject({ ok: false, error: 'not_found_or_not_visible' });
         await expect(readAdministration(admin.id)).resolves.not.toMatchObject(adminView);
         await expect(resolveForAutomation()).resolves.toMatchObject({ ok: true, allowedRoutes: ['brokered'], mayReceiveDirect: false });

@@ -3,7 +3,7 @@ import { Platform } from 'react-native';
 
 /** What a typed-in-place setting holds: free text, a whole number or a decimal. */
 export type HappierFieldValueKind = 'text' | 'integer' | 'decimal';
-export type HappierFieldStepperBounds = Readonly<{ min?: number; max?: number; step: number }>;
+export type HappierFieldStepperBounds = Readonly<{ min?: number; max?: number; step: number; emptyValue?: number }>;
 
 /**
  * The draft a number field keeps: digits only (one decimal point for a
@@ -68,6 +68,8 @@ export function useHappierFieldValueDraft(input: HappierFieldValueDraftInput): R
   draft: string;
   change: (text: string) => void;
   commit: () => void;
+  /** Commits a value already validated by a discrete control, such as a stepper. */
+  commitValue: (text: string) => void;
   cancel: () => void;
   stepBy: (direction: -1 | 1) => void;
   canDecrement: boolean;
@@ -137,7 +139,8 @@ export function useHappierFieldValueDraft(input: HappierFieldValueDraftInput): R
     // Submit and blur can arrive before the Action's acknowledgement. They complete one edit.
     if (submitted.current?.text !== next) submit(next);
   }, [allowEmpty, cancel, committedValue, kind, normalize, submit, trim]);
-  const current = draft.trim() !== '' && Number.isFinite(Number(draft)) ? Number(draft) : Number(value);
+  const current = draft.trim() === '' ? stepper?.emptyValue ?? Number(value)
+    : Number.isFinite(Number(draft)) ? Number(draft) : Number(value);
   const stepBy = useCallback((direction: -1 | 1) => {
     if (!stepper || !Number.isFinite(current)) return;
     const next = Math.max(stepper.min ?? -Infinity, Math.min(stepper.max ?? Infinity, current + direction * stepper.step));
@@ -146,7 +149,7 @@ export function useHappierFieldValueDraft(input: HappierFieldValueDraftInput): R
     submit(text);
   }, [cancel, current, stepper, submit, value]);
   return {
-    draft, change, commit, cancel, stepBy,
+    draft, change, commit, commitValue: submit, cancel, stepBy,
     canDecrement: Number.isFinite(current) && current > (stepper?.min ?? -Infinity),
     canIncrement: Number.isFinite(current) && current < (stepper?.max ?? Infinity),
   };

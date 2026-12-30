@@ -49,10 +49,22 @@ type Charge = Readonly<{
   price: string | null;
 }>;
 
+function lowestAddOnPrice(offers: PlanOffers) {
+  const alwaysOn = offers.alwaysOn;
+  const currency = alwaysOn?.alwaysOn.currency;
+  const alwaysOnPrices = [alwaysOn?.managedServers.unitPriceCents, alwaysOn?.serverMonitors.packPriceCents]
+    .flatMap(amountMinor => amountMinor && currency ? [{ amountMinor, currency }] : []);
+  let lowest: Readonly<{ amountMinor: number; currency: string }> | null = null;
+  for (const offer of [...alwaysOnPrices, ...(offers.voicePacks ?? []), ...(offers.backupVault ?? [])]) {
+    if (!lowest || offer.amountMinor < lowest.amountMinor) lowest = offer;
+  }
+  return lowest;
+}
+
 /**
- * "What Happier charges for": the plan read's prices, with the public catalog where the read has none. Plan, seat and
- * add-on prices show only where this app may show web prices (`showsHostedPrices`); native apps name what Happier
- * charges for without them, and their store sheet shows its own.
+ * "What Happier charges for": prices from the plan read, with a public catalog fallback for plans, seats and Supporter.
+ * Prices show only where this app may show web prices (`showsHostedPrices`); native apps name what Happier
+ * charges for, and their store sheet shows its own prices.
  */
 function buildCharges(offers: PlanOffers | null): readonly Charge[] {
   const priced = showsHostedPrices();
@@ -67,13 +79,7 @@ function buildCharges(offers: PlanOffers | null): readonly Charge[] {
   const dearest = prices[prices.length - 1];
   const seatPrices = offers ? offers.teams?.seatPrices ?? [] : catalog.config.teams?.seatPrices ?? [];
   const seat = priced ? monthlyPrice({ prices: seatPrices }) : null;
-  const addOnFromMinor = priced
-    ? Math.min(
-        catalog.addOns.extraManagedServer.amountMinor,
-        catalog.addOns.voicePack.amountMinor,
-        ...catalog.addOns.backupVault.map((tier) => tier.amountMinor),
-      )
-    : null;
+  const addOnFrom = priced && offers ? lowestAddOnPrice(offers) : null;
   const supporterFromMinor = priced
     ? offers?.supporter?.minimumMinor ?? (offers === null ? catalog.config.supporter?.minimumMinor ?? null : null)
     : null;
@@ -110,10 +116,10 @@ function buildCharges(offers: PlanOffers | null): readonly Charge[] {
       title: t('planSurface.funding.addOnsTitle'),
       subtitle: t('planSurface.funding.addOnsSubtitle'),
       price:
-        addOnFromMinor === null
+        addOnFrom === null
           ? null
           : t('planSurface.funding.from', {
-              price: formatMinorAmount(addOnFromMinor, catalog.currency),
+              price: formatMinorAmount(addOnFrom.amountMinor, addOnFrom.currency),
             }),
     },
     {

@@ -9,7 +9,7 @@ import { retainKeyedRows, retainShallow } from '@/sync/domains/state/structuralS
 import { createFrontDoorActionExecute, type FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
-import { useServerCredentialAccountScopeBinding, useServerCredentialAccountScopeStates, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useServerCredentialAccountScopeStates, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { awaitActionApprovalResult, createActionApprovalContinuation, type ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
@@ -21,7 +21,7 @@ import {
     registerAdmittedManagedEnrollmentNameReader, registerCurrentManagedMachineInventoryReader,
 } from './managedMachineInventorySnapshotReader';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
-import { readManagedNameForEnrollment } from '@/utils/sessions/machineDisplayNames';
+import { readManagedLaunchName, readManagedNameForEnrollment } from '@/utils/sessions/machineDisplayNames';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { isActionApprovalRequiredForAccount } from '@/sync/domains/settings/actionsSettings';
@@ -515,10 +515,12 @@ function getInventoryReader(serverId: string, accountId: string, homeId: string,
 
 /** Borrow the same active inventory as the host hook; the last current consumer releases its read and observation. */
 export function retainManagedMachineInventory(lifetime: ServerAccountScopeLifetime, listener: (entry: ManagedMachineInventoryEntry) => void,
-    selection?: Readonly<{ managedId?: string; enrolledMachineId?: string }>) {
+    selection?: Readonly<{ managedId?: string; enrolledMachineId?: string; expectedHomeId?: string }>) {
     const serverId = resolveServerProfileScopeIdForIdentifier(lifetime.scope.serverId) || lifetime.scope.serverId;
     const homeId = getServerProfileById(serverId)?.serverIdentityId;
-    if (!homeId || !lifetime.isCurrent()) throw Object.assign(new Error('Managed inventory Account is unavailable'), { code: 'plugin_resource_unavailable' });
+    if (!homeId || (selection?.expectedHomeId !== undefined && selection.expectedHomeId !== homeId) || !lifetime.isCurrent()) {
+        throw Object.assign(new Error('Managed inventory Account is unavailable'), { code: 'plugin_resource_unavailable' });
+    }
     const reader = getInventoryReader(serverId, lifetime.scope.accountId, homeId, selection?.managedId, false, execute,
         undefined, selection?.enrolledMachineId);
     const getSnapshot = () => reader.select(false);
@@ -590,31 +592,43 @@ export type ManagedMachineMembershipInput = Readonly<{
 }>;
 
 /** The collection's selected snapshots can read the shared receipt without subscribing React to the full entry. */
-export function useHomeManagedMachineMembershipSource(serverId: string | undefined) {
+export function useManagedMachineMembershipSource(serverIds: readonly string[]) {
     const presented = useLayoutPresentationSignal();
-    const { binding, resolution } = useServerCredentialAccountScopeBinding(serverId);
-    const homeId = serverId && getServerProfileById(serverId)?.serverIdentityId;
+    const accountScopes = useServerCredentialAccountScopeStates(serverIds);
     return React.useMemo(() => {
         const demand = inventoryDemand(execute);
-        const key = inventoryKey(serverId ?? '', binding?.accountId, homeId, undefined, true);
-        const read = (): ManagedMachineMembershipInput => {
-            if (!homeId || !binding?.isCurrent()) {
-                return { machines: undefined, firstAnswerPending: Boolean(homeId && resolution.kind === 'resolving') };
+        const homes = new Map(serverIds.map(id => {
+            const serverId = resolveServerProfileScopeIdForIdentifier(id) || id;
+            const homeId = getServerProfileById(serverId)?.serverIdentityId;
+            const scope = accountScopes.get(serverId);
+            const binding = scope?.binding;
+            const key = inventoryKey(serverId, binding?.accountId, homeId, undefined, true);
+            return [id, { serverId, homeId, binding, key, resolving: scope?.resolution.kind === 'resolving' }] as const;
+        }));
+        const read = (id: string): ManagedMachineMembershipInput => {
+            const home = homes.get(id);
+            if (!home?.homeId || !home.binding?.isCurrent()) {
+                return { machines: undefined, firstAnswerPending: Boolean(home?.homeId && home.resolving) };
             }
-            const reader = demand.readers.get(key);
+            const reader = demand.readers.get(home.key);
             const live = reader?.isCurrent() ? reader.get() : undefined;
             const lifetime = live ? null : captureActiveServerAccountScopeLifetime();
-            const entry = live ?? (lifetime?.isCurrent() ? demand.retained.get(lifetime)?.get(key)?.entry : undefined);
+            const entry = live ?? (lifetime?.isCurrent() ? demand.retained.get(lifetime)?.get(home.key)?.entry : undefined);
             return { machines: entry?.machines,
                 firstAnswerPending: entry?.asOf === undefined && (!entry || entry.status === 'loading') };
         };
         const subscribe = (listener: () => void) => subscribePresentedInventory(presented, visible => {
-            if (!visible || !serverId || !homeId || !binding?.isCurrent()) return;
-            const reader = getInventoryReader(serverId, binding.accountId, homeId, undefined, true, execute);
-            return reader.subscribe(binding, listener);
+            if (!visible) return;
+            const releases: (() => void)[] = [];
+            for (const { serverId, homeId, binding } of homes.values()) {
+                if (!homeId || !binding?.isCurrent()) continue;
+                const reader = getInventoryReader(serverId, binding.accountId, homeId, undefined, true, execute);
+                releases.push(reader.subscribe(binding, listener));
+            }
+            return () => { for (const release of releases) release(); };
         });
         return { read, subscribe };
-    }, [binding, homeId, presented, resolution.kind, serverId]);
+    }, [accountScopes, presented, serverIds]);
 }
 
 /** A demanded projection of the canonical server inventory, with no persisted UI resource state. */
@@ -716,19 +730,23 @@ export function useManagedMachineInventory<TExecute extends InventoryExecute = F
         return previousDisplay.current = { machinesByServerId, machinesByEnrolledMachineIdByServerId };
     }, [currentEntries, requestedIdsKey]);
 
-    let loading = false;
-    let firstAnswerPending = false;
-    for (const serverId of ids) {
-        const pending = getServerProfileById(serverId)?.serverIdentityId
-            && ((!accountScopes.has(serverId) || accountScopes.get(serverId)?.resolution.kind === 'resolving')
-                || (bindings.has(serverId) && (!currentEntries[serverId] || currentEntries[serverId]?.status === 'loading')));
-        if (!pending) continue;
-        loading = true;
-        // Active membership admits the collection even while archive recovery is
-        // pending. Refreshes keep that receipt; terminal failures settle the wait.
-        if (currentEntries[serverId]?.asOf === undefined) firstAnswerPending = true;
-    }
-    return { entries: currentEntries, machinesByServerId, machinesByEnrolledMachineIdByServerId, refresh: refreshAll, bindings, accountScopes, loading, firstAnswerPending, executeAction };
+    const { loading, firstAnswerPendingServerIds } = React.useMemo(() => {
+        let loading = false;
+        const firstAnswerPendingServerIds = new Set<string>();
+        for (const requestedId of JSON.parse(requestedIdsKey) as string[]) {
+            const serverId = resolveServerProfileScopeIdForIdentifier(requestedId) || requestedId;
+            const pending = getServerProfileById(serverId)?.serverIdentityId
+                && ((!accountScopes.has(serverId) || accountScopes.get(serverId)?.resolution.kind === 'resolving')
+                    || (bindings.has(serverId) && (!currentEntries[serverId] || currentEntries[serverId]?.status === 'loading')));
+            if (!pending) continue;
+            loading = true;
+            // Active membership admits this Home while archive recovery is pending.
+            if (currentEntries[serverId]?.asOf === undefined) firstAnswerPendingServerIds.add(requestedId);
+        }
+        return { loading, firstAnswerPendingServerIds };
+    }, [accountScopes, bindings, currentEntries, requestedIdsKey]);
+    return { entries: currentEntries, machinesByServerId, machinesByEnrolledMachineIdByServerId, refresh: refreshAll,
+        bindings, accountScopes, loading, firstAnswerPending: firstAnswerPendingServerIds.size > 0, firstAnswerPendingServerIds, executeAction };
 }
 
 /**
@@ -742,6 +760,17 @@ export function readCurrentManagedMachineInventoryMachines(
     enrolledMachineId?: string,
     managedId?: string,
 ): readonly ManagedMachineV1[] | undefined {
+    return readInventoryMachines(scope, homeId, executeAction, enrolledMachineId, managedId, false);
+}
+
+function readInventoryMachines(
+    scope: ServerAccountScope,
+    homeId: string,
+    executeAction: InventoryExecute,
+    enrolledMachineId: string | undefined,
+    managedId: string | undefined,
+    requireLatestHomeChange: boolean,
+): readonly ManagedMachineV1[] | undefined {
     const resolvedServerId = resolveServerProfileScopeIdForIdentifier(scope.serverId) || scope.serverId;
     const demand = demandedInventories.get(inventoryExecuteFor(executeAction));
     if (!demand) return undefined;
@@ -749,7 +778,8 @@ export function readCurrentManagedMachineInventoryMachines(
     const reader = demand.readers.get(key);
     if (reader?.isCurrent()) {
         const entry = reader.get();
-        if (entry.status === 'ready' && entry.accountId === scope.accountId && entry.homeId === homeId) {
+        if (entry.status === 'ready' && entry.accountId === scope.accountId && entry.homeId === homeId
+            && (!requireLatestHomeChange || reader.getObservedChange() === (demand.changes.get(resolvedServerId) ?? 0))) {
             return entry.machines;
         }
         return undefined;
@@ -774,22 +804,49 @@ export function readCurrentManagedMachineInventoryMachines(
     return undefined;
 }
 
+/** A click can borrow one inventory read without keeping a view mounted or waiting for approval UI. */
+export async function readManagedMachineInventoryOnce(
+    lifetime: ServerAccountScopeLifetime,
+    homeId: string,
+): Promise<readonly ManagedMachineV1[] | undefined> {
+    const { scope } = lifetime;
+    if (!lifetime.isCurrent() || getServerProfileById(scope.serverId)?.serverIdentityId !== homeId) return undefined;
+    const cached = readInventoryMachines(scope, homeId, execute, undefined, undefined, true);
+    if (cached) return cached;
+    const reader = getInventoryReader(scope.serverId, scope.accountId, homeId, undefined, false, execute);
+    let release: (() => void) | undefined;
+    let retirement: ReturnType<ServerAccountScopeLifetime['onRetire']> | undefined;
+    try {
+        return await new Promise<readonly ManagedMachineV1[] | undefined>((resolve) => {
+            retirement = lifetime.onRetire(() => resolve(undefined));
+            release = reader.subscribe(lifetime, () => {
+                if (reader.get().approval) resolve(undefined);
+            });
+            if (reader.get().approval) return;
+            void Promise.resolve(reader.refresh()).then(() => resolve(lifetime.isCurrent()
+                ? readInventoryMachines(scope, homeId, execute, undefined, undefined, true)
+                : undefined));
+        });
+    } finally {
+        retirement?.dispose();
+        release?.();
+    }
+}
+
 registerCurrentManagedMachineInventoryReader((scope, homeId) => readCurrentManagedMachineInventoryMachines(scope, homeId));
 
 registerAdmittedManagedEnrollmentNameReader(enrollment => {
     if (isEmbedWindowContext()) return undefined;
     const { scope, homeId, managedId, enrolledMachineId } = enrollment;
-    const lifetime = captureActiveServerAccountScopeLifetime();
-    if (!lifetime?.isCurrent() || lifetime.scope.accountId !== scope.accountId
-        || !areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, scope.serverId)) return undefined;
     const serverId = resolveServerProfileScopeIdForIdentifier(scope.serverId) || scope.serverId;
     if (getServerProfileById(serverId)?.serverIdentityId !== homeId) return undefined;
     // Borrow authorized List and Get receipts; labels never create demand.
     const exact = readCurrentManagedMachineInventoryMachines(scope, homeId, execute, enrolledMachineId, managedId);
-    const enrollmentRows = readCurrentManagedMachineInventoryMachines(scope, homeId, execute, enrolledMachineId);
+    const enrollmentRows = enrolledMachineId ? readCurrentManagedMachineInventoryMachines(scope, homeId, execute, enrolledMachineId) : undefined;
     const fleet = readCurrentManagedMachineInventoryMachines(scope, homeId, execute);
     const managed = indexInventoryRows(exact ?? EMPTY_ROWS).get(managedId)
         ?? indexInventoryRows(enrollmentRows ?? EMPTY_ROWS).get(managedId)
         ?? indexInventoryRows(fleet ?? EMPTY_ROWS).get(managedId);
-    return readManagedNameForEnrollment(enrollment, enrolledMachineId, managed);
+    if (enrolledMachineId) return readManagedNameForEnrollment(enrollment, enrolledMachineId, managed);
+    return managed?.homeId === homeId && managed.archivedAt === undefined ? readManagedLaunchName(managed) : undefined;
 });

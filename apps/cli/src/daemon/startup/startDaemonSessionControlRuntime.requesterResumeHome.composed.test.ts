@@ -1,9 +1,12 @@
-import { access, unlink, writeFile } from 'node:fs/promises';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { access, readFile, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { configuration } from '@/configuration';
-import type { startDaemonControlServer } from '@/daemon/controlServer';
+import { createDaemonControlApp, type startDaemonControlServer } from '@/daemon/controlServer';
+import { admitDaemonForegroundAgentRuntime, claimDaemonForegroundAgentRuntime } from '@/daemon/controlClient';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import { requesterSessionCredentialPath } from '../sessionEncryption/requesterSessionCredentials';
 import { createOnChildExited } from '../sessions/onChildExited';
@@ -12,6 +15,9 @@ import { createRunnerIsolationIdentity } from '../agentRuntime/runnerIsolationId
 import { createDaemonAdmissionDrain } from '../lifecycle/admissionDrain';
 import { createManagedActivityInventory } from '../lifecycle/managedActivity';
 import { createDeferred } from '@/testkit/async/deferred';
+import * as accountSockets from '@/api/session/sockets';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { acquireRequesterAccountEncryptionCurrentness, readLastAcceptedAccountEncryptionMode } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { registerManagedActivityRpcHandlers } from '@/api/machine/rpcHandlers.managedActivity';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { MANAGED_ACTIVITY_READ_RPC_METHOD, MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedIntentV1';
@@ -148,6 +154,295 @@ it.each(['unchanged', 'renewed', 'other-account', 'other-daemon-account'] as con
     .resolves.toMatchObject({ type: 'error', errorCode: signIn === 'other-account' || signIn === 'other-daemon-account'
       ? 'DAEMON_RPC_UNAVAILABLE' : 'INVALID_ENVIRONMENT_VARIABLES' });
 });
+
+it('aborts a disconnected foreground Resume Home read and admits the next attempt', async () => {
+  const home = 'srv_foreground_resume_abort';
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
+    ordinaryAccountSession: true, externalActionAccountId: 'requester', homeServerIdentityId: home,
+    resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: home, machineId: 'machine' }),
+  });
+  h.trackedSessionsByKey.clear();
+  const control = boundary.control!;
+  const app = createDaemonControlApp({ ...control, controlToken: 'foreground-test-control' });
+  const disconnect = new AbortController();
+  const entered = createDeferred();
+  const released = createDeferred();
+  let firstRead = true;
+  let homeReadAborted = false;
+  const read = vi.mocked(axios.get).getMockImplementation()!;
+  vi.mocked(axios.get).mockImplementation(async (...args) => {
+    if (firstRead && String(args[0]).endsWith('/v1/account/profile') && args[1]?.params?.projection === 'self') {
+      firstRead = false;
+      const signal = args[1]?.signal;
+      const abort = () => { homeReadAborted = true; released.resolve(); };
+      signal?.addEventListener?.('abort', abort);
+      entered.resolve();
+      await released.promise;
+      signal?.removeEventListener?.('abort', abort);
+      if (homeReadAborted) throw new DOMException('Aborted', 'AbortError');
+    }
+    return read(...args);
+  });
+  try {
+    const url = await app.listen({ port: 0, host: '127.0.0.1' });
+    const target = { pid: process.pid, httpPort: Number(new URL(url).port), controlToken: 'foreground-test-control' };
+    const request = {
+      v: 1 as const, attemptId: 'foreground-first', sessionId: h.sessionId, existingSessionId: h.sessionId,
+      foregroundPid: process.pid, directory: h.cwd, agentId: 'acme.project-launch/agent',
+      backendTarget: { kind: 'backend' as const, backendId: 'acme.project-launch/agent' },
+    };
+    const first = admitDaemonForegroundAgentRuntime(request, { target, signal: disconnect.signal });
+    expect(await Promise.race([entered.promise.then(() => 'reading Home'), first])).toBe('reading Home');
+    disconnect.abort();
+    await first;
+    await vi.waitFor(() => expect(homeReadAborted).toBe(true));
+    await expect(admitDaemonForegroundAgentRuntime({ ...request, attemptId: 'foreground-second' }, { target }))
+      .resolves.toMatchObject({ ok: true });
+    await control.foregroundAgentRuntimeAdmission?.release('foreground-second', h.sessionId);
+  } finally {
+    disconnect.abort();
+    released.resolve();
+    await app.close();
+  }
+});
+
+it.each([
+  'ready', 'changed while waiting', 'accepted then away', 'signed out after acceptance', 'withdrawn Account mode',
+  'synchronous Home feature failure',
+  'first observation delayed', 'first observation withdrawn', 'first observation unreachable',
+  'first observation sign-in refused', 'first observation sign-in changed', 'first observation cancelled', 'unsupported observer',
+] as const)(
+  'counts the ordinary foreground Account check at Home HTTP with Machine policy %s',
+  async state => {
+    const home = 'srv_foreground_account_reads';
+    const networkFetch = globalThis.fetch;
+    const profileReads: string[] = [];
+    let profileAccount = 'requester';
+    const cold = state.startsWith('first observation') || state === 'unsupported observer';
+    const installedAccountId = 'foreground-installed';
+    const installedToken = `e30.${Buffer.from(JSON.stringify({ sub: installedAccountId,
+      provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
+    const initialRead = createDeferred();
+    const answerCurrentness = createDeferred();
+    let observeColdStart = false;
+    let observationReads = 0;
+    let profileAvailable = true;
+    const profileHome = createServer((request, response) => {
+      profileReads.push(request.url ?? '');
+      if (!profileAvailable) { request.socket.destroy(); return; }
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ id: profileAccount }));
+    });
+    profileHome.listen(0, '127.0.0.1');
+    await once(profileHome, 'listening');
+    const address = profileHome.address();
+    if (!address || typeof address === 'string') throw new Error('Missing Home HTTP address');
+    const profileHomeUrl = 'http://127.0.0.1:' + address.port;
+    onTestFinished(() => new Promise<void>((resolve, reject) => {
+      profileHome.close(error => error ? reject(error) : resolve());
+    }));
+
+    let readable = state !== 'changed while waiting';
+    const waitingForMachine = createDeferred();
+    const publishMachine = createDeferred();
+    let births = 0;
+    const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
+      ordinaryAccountSession: true, externalActionAccountId: cold ? installedAccountId : 'requester', homeServerIdentityId: home,
+      ...(state === 'synchronous Home feature failure' ? {
+        resolveServerFeaturesSnapshot: () => ({ status: 'error', reason: 'network' }),
+      } : {}),
+      ...(cold ? {
+        additionalAccountCredentials: [{ token: installedToken, encryption: null }],
+        installedSignIn: async () => {
+          await writeStoredCredentialsForServerId('session-home', { token: installedToken, encryption: null });
+          const stored = await readStoredCredentialsForServerId('session-home');
+          expect(stored?.credentialProvenance).toBe('stored_session');
+          if (!stored) throw new Error('Missing installed terminal sign-in');
+          return stored;
+        },
+      } : {}),
+      resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: home, machineId: 'machine' }),
+      readAdditionalHttpResponse: async (url, options) => {
+        if (observeColdStart && url.endsWith(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1)
+          && options?.headers?.Authorization === `Bearer ${installedToken}`) {
+          observationReads++;
+          initialRead.resolve();
+          await answerCurrentness.promise;
+          if (state === 'first observation unreachable') {
+            throw Object.assign(new Error('Home connection reset'), { code: 'ECONNRESET' });
+          }
+          if (state === 'first observation sign-in refused') return { status: 401, data: {} };
+          // Unhandled here means the Home fixture answers with its canonical plain witness.
+          return undefined;
+        }
+        if (!url.endsWith('/v1/account/profile') || options?.params?.projection !== 'self') return undefined;
+        const response = await networkFetch(profileHomeUrl + '/v1/account/profile?projection=self');
+        return { status: response.status, data: await response.json() };
+      },
+      agentIsolation: {
+        read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
+        awaitReadable: async () => { waitingForMachine.resolve(); await publishMachine.promise; },
+      },
+      getOrCreateSession: async request => {
+        births++;
+        const session = { id: 'foreground-account-read-test', encryptionMode: 'plain' as const,
+          agentState: null, agentStateVersion: 0, metadataVersion: 0, seq: 0 };
+        return { ...session, metadata: request.metadata,
+          sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } },
+          launchWitness: { accountEncryptionMode: 'plain', rawSession: { ...session, metadata: JSON.stringify(request.metadata) } },
+        };
+      },
+    });
+    vi.spyOn(h.machine, 'getMachineMetadataSnapshot').mockImplementation(() => readable
+      ? { status: 'ready', metadataVersion: 1, metadata: {
+        host: 'fixture', platform: process.platform, happyCliVersion: '1.0.0', homeDir: h.cwd, happyHomeDir: h.f.directory,
+      } }
+      : { status: 'unavailable' });
+    const postHome = vi.mocked(axios.post).getMockImplementation()!;
+    vi.mocked(axios.post).mockImplementation(async (url, body, options) => {
+      if (new URL(url).pathname === '/v2/sessions/foreground-account-read-test/archive') {
+        return { status: 200, data: { success: true, archivedAt: 1 } };
+      }
+      return postHome(url, body, options);
+    });
+    h.trackedSessionsByKey.clear();
+    const control = boundary.control!;
+    const controlToken = 'foreground-account-read-test';
+    const app = createDaemonControlApp({ ...control, controlToken });
+    try {
+      const daemonUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+      const target = { pid: process.pid, httpPort: Number(new URL(daemonUrl).port), controlToken };
+      const offlineBirth = !cold && state !== 'ready' && state !== 'changed while waiting';
+      if (cold) {
+        observeColdStart = true;
+        if (state === 'unsupported observer') {
+          vi.mocked(accountSockets.createUserScopedSocketConnection).mockImplementationOnce(() => {
+            throw new Error('Socket transport unavailable on this installation');
+          });
+        }
+        const scope = {
+          accountId: installedAccountId, serverBaseUrl: 'https://session-home.test', token: installedToken,
+        };
+        const held = acquireRequesterAccountEncryptionCurrentness(scope);
+        onTestFinished(() => held.dispose());
+        expect(readLastAcceptedAccountEncryptionMode(scope)).toBeNull();
+      }
+      if (offlineBirth) {
+        const credentials = await readStoredCredentialsForServerId('session-home');
+        if (!credentials) throw new Error('Missing fixture credentials');
+        const scope = { accountId: 'requester', serverBaseUrl: 'https://session-home.test', token: credentials.token };
+        const held = acquireRequesterAccountEncryptionCurrentness(scope);
+        onTestFinished(() => held.dispose());
+        await expect(held.read(h.signal, { requireLiveObservation: true })).resolves.toMatchObject({ mode: 'plain' });
+        if (state === 'withdrawn Account mode') await h.f.channel.push(scope.accountId, null);
+        await h.f.channel.disconnect();
+        if (state === 'signed out after acceptance') {
+          await writeStoredCredentialsForServerId('session-home', { token: 'other-account-token', encryption: null });
+        }
+      }
+      if (offlineBirth) profileAvailable = false;
+      const request = {
+        v: 1 as const, attemptId: 'foreground-account-read-test', sessionId: 'foreground-provisional',
+        sessionBirth: state !== 'changed while waiting' ? { sessionCreationTag: `create:v1:${'a'.repeat(43)}` } : {},
+        foregroundPid: process.pid, directory: h.cwd, agentId: 'acme.project-launch/agent',
+        backendTarget: { kind: 'backend' as const, backendId: 'acme.project-launch/agent' },
+      };
+      profileReads.length = 0;
+      const cancellation = new AbortController();
+      const admission = admitDaemonForegroundAgentRuntime(request, { target, signal: cancellation.signal });
+
+      if (cold) {
+        expect(await Promise.race([initialRead.promise.then(() => 'reading mode'), admission])).toBe('reading mode');
+        expect(births).toBe(0);
+        if (state === 'first observation withdrawn') await h.f.channel.push(installedAccountId, null);
+        if (state === 'first observation sign-in changed') {
+          await writeStoredCredentialsForServerId('session-home', { token: 'other-account-token', encryption: null });
+        }
+        if (state === 'first observation cancelled') {
+          cancellation.abort();
+          await admission;
+          expect(births).toBe(0);
+          expect(observationReads).toBe(1);
+          return;
+        }
+        answerCurrentness.resolve();
+        const result = await admission;
+        if (state !== 'unsupported observer') expect(observationReads).toBe(1);
+        if (state === 'first observation unreachable') {
+          expect(result).toMatchObject({ ok: false, error: {
+            code: 'account_encryption_mode_unavailable',
+            message: 'Connect to your Home once before starting a Session offline.',
+          } });
+          expect(births).toBe(0);
+        } else if (state === 'first observation withdrawn' || state === 'first observation sign-in refused'
+          || state === 'first observation sign-in changed') {
+          expect(result).toMatchObject({ ok: false, error: { code: 'provider_authorization_changed' } });
+          expect(births).toBe(0);
+        } else {
+          expect(result).toMatchObject({ ok: true, sessionCreation: { sessionId: 'foreground-account-read-test' } });
+          expect(births).toBe(1);
+          await control.foregroundAgentRuntimeAdmission?.release(request.attemptId, request.sessionId);
+        }
+        return;
+      }
+
+      if (state === 'changed while waiting') {
+        expect(await Promise.race([waitingForMachine.promise.then(() => 'waiting for policy'), admission]))
+          .toBe('waiting for policy');
+        expect(profileReads).toEqual(['/v1/account/profile?projection=self']);
+        profileAccount = 'another-account';
+        readable = true;
+        publishMachine.resolve();
+        await expect(admission).resolves.toMatchObject({ ok: false, error: { code: 'provider_authorization_changed' } });
+        expect(births).toBe(0);
+        expect(profileReads).toHaveLength(2);
+        return;
+      }
+
+      const admitted = await admission;
+      if (state === 'synchronous Home feature failure') {
+        expect(admitted).toMatchObject({ ok: false, error: { code: 'account_encryption_mode_unavailable' } });
+        expect(births).toBe(0);
+        return;
+      }
+      if (offlineBirth) {
+        expect(profileReads).toEqual([]);
+        if (state === 'withdrawn Account mode') {
+          expect(admitted).toMatchObject({ ok: false, error: { code: 'provider_authorization_changed' } });
+          expect(births).toBe(0);
+          return;
+        }
+        if (state === 'signed out after acceptance') {
+          expect(admitted).toMatchObject({ ok: false, error: { code: 'provider_authorization_changed' } });
+          expect(births).toBe(0);
+          return;
+        }
+        if (!admitted.ok) throw new Error(JSON.stringify(admitted.error));
+        expect(admitted.sessionCreation?.sessionId).toBe('foreground-account-read-test');
+        expect(births).toBe(1);
+        return;
+      }
+      if (!admitted.ok) throw new Error(JSON.stringify(admitted.error));
+      expect(births).toBe(1);
+      expect(admitted.sessionCreation?.sessionId).toBe('foreground-account-read-test');
+      await writeStoredCredentialsForServerId('session-home', { token: 'other-account-token', encryption: null });
+      const { descriptor, admissionFilePath } = admitted.capability;
+      const { capability } = JSON.parse(await readFile(admissionFilePath, 'utf8')) as { capability: string };
+      const claimed = await claimDaemonForegroundAgentRuntime({
+        v: 1, attemptId: request.attemptId, provisionalSessionId: request.sessionId, canonicalSessionId: 'foreground-account-read-test',
+        foregroundPid: request.foregroundPid, pluginId: descriptor.pluginId, agentId: descriptor.agentId,
+        occurrenceId: descriptor.occurrenceId, sourceCustody: descriptor.sourceCustody, capability,
+        foregroundSatisfiedProfileSecretRequirementNames: [],
+      }, { target });
+      expect(claimed).toMatchObject({ ok: false, error: { code: 'provider_authorization_changed' } });
+      expect(profileReads).toEqual([]);
+    } finally {
+      answerCurrentness.resolve();
+      publishMachine.resolve();
+      await app.close();
+    }
+  },
+);
 
 it('qualifies pool birth under its Account before any Session exists', async () => {
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control);

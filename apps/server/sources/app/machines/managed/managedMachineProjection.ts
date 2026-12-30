@@ -1,3 +1,4 @@
+import { HOSTED_BOOTSTRAP_LOGIN_RETIREMENT } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { isManagedPowerAsleepV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import * as z from 'zod/mini';
 
@@ -10,6 +11,8 @@ import { ManagedMachineFullV1Schema, ManagedOpaqueMachineSetupStateV1Schema, Man
 import { ManagedOpaquePresetObservationV1Schema, SharedSavedSecretRefV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { deriveManagedDevcontainerChildProjectionV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
 import { ManagedMachinePresetContentV1Schema, ManagedMachinePresetEnvelopeV1Schema, type ManagedMachinePresetEnvelopeV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { WorkflowRunEndEffectV1Schema, type ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { RetentionV1Schema, type RetentionV1 } from '@happier-dev/protocol/machines/managed/retentionV1';
 import type { ManagedDeclaration, StoredManagedAdmission, StoredManagedMachine } from './managedRows';
 
 /**
@@ -20,10 +23,12 @@ import type { ManagedDeclaration, StoredManagedAdmission, StoredManagedMachine }
 export type StoredOpaquePresetLaunch = ManagedMachinePresetEnvelopeV1 & Readonly<{
     contentEncryptionMode: 'plain' | 'e2ee';
     stopWhenQuiet?: boolean;
+    workflowRunEndEffect?: ManagedMachinePresetV1['workflowRunEndEffect'];
 }>;
 
 const StoredPresetEnvelopeSchema = lazyDefinition(() => z.extend(ManagedMachinePresetEnvelopeV1Schema, {
     stopWhenQuiet: z.optional(z.boolean()),
+    workflowRunEndEffect: z.optional(WorkflowRunEndEffectV1Schema),
 }));
 
 function requireStoredPresetMode(contentEncryptionMode: 'plain' | 'e2ee', content: ManagedMachinePresetEnvelopeV1['content']): void {
@@ -101,12 +106,14 @@ export function storeOpaquePresetLaunch(input: Readonly<{
     recipients: ManagedMachinePresetEnvelopeV1['recipients'];
     controllerPoolId?: ManagedMachinePresetEnvelopeV1['controllerPoolId'];
     stopWhenQuiet?: boolean;
+    workflowRunEndEffect?: ManagedMachinePresetV1['workflowRunEndEffect'];
 }>): StoredOpaquePresetLaunch {
     const envelope = StoredPresetEnvelopeSchema.parse({
         content: input.content,
         recipients: input.recipients,
         ...(input.controllerPoolId === undefined ? {} : { controllerPoolId: input.controllerPoolId }),
         ...(input.stopWhenQuiet === undefined ? {} : { stopWhenQuiet: input.stopWhenQuiet }),
+        ...(input.workflowRunEndEffect === undefined ? {} : { workflowRunEndEffect: input.workflowRunEndEffect }),
     });
     requireStoredPresetMode(input.contentEncryptionMode, envelope.content);
     return { contentEncryptionMode: input.contentEncryptionMode, ...envelope };
@@ -126,6 +133,20 @@ export function readManagedAdmissionState(value: unknown): StoredManagedAdmissio
     return value as StoredManagedAdmission;
 }
 
+export function readManagedBrokerRental(admitted: StoredManagedAdmission) {
+    return admitted.computeInput && 'brokerRental' in admitted.computeInput ? admitted.computeInput.brokerRental : undefined;
+}
+
+/** Wake of a retained Broker rental is a signed control by its original renter. */
+export function readSignedManagedBrokerRentalWake(admitted: StoredManagedAdmission) {
+    const rental = admitted.brokerRentalAnswer && readManagedBrokerRental(admitted);
+    return rental?.input.retention.kind === 'computer' ? rental : undefined;
+}
+
+export function readManagedRentalWakeOwner(row: Pick<StoredManagedMachine, 'admittedInput'>): string | undefined {
+    return readSignedManagedBrokerRentalWake(readManagedAdmissionState(row.admittedInput))?.press.request.requester.accountId;
+}
+
 /** Persisted fields consumed by the checked Machine projections. */
 export const managedMachineProjectionSelect = {
     id: true, homeId: true, custodianAccountId: true, controllerMachineId: true,
@@ -139,8 +160,8 @@ export const managedMachineProjectionSelect = {
 type ManagedMachineProjectionRow = Pick<StoredManagedMachine, keyof typeof managedMachineProjectionSelect>;
 
 /** Home owns a controllerless Broker-funded row's Start, Stop, Delete and Cancel, with or without a Broker receipt. */
-export function hasManagedHomeLifecycle(row: Pick<StoredManagedMachine, 'controllerMachineId'>, admitted: Pick<StoredManagedAdmission, 'privateProvisionBroker'>): boolean {
-    return row.controllerMachineId === null && admitted.privateProvisionBroker !== undefined;
+export function hasManagedHomeLifecycle(row: Pick<StoredManagedMachine, 'controllerMachineId'>, admitted: Pick<StoredManagedAdmission, 'privateProvisionBroker' | 'homeFunding'>): boolean {
+    return row.controllerMachineId === null && (admitted.privateProvisionBroker !== undefined || admitted.homeFunding !== undefined);
 }
 
 /** Home alone runs a controllerless preset computer: funded, or created with a provider key its owner let the Home use. */
@@ -153,7 +174,7 @@ export function isHomeRunManagedMachine(row: Pick<StoredManagedMachine, 'control
 
 /** What opens the provider for a computer the Home runs: the Home's own key, or the one its owner let the Home use. */
 export type HostedCredentialRef = Readonly<{ kind: 'home' } | { kind: 'saved_secret'; resourceId: string; resourceRevision: number }>;
-export function readHostedCredentialRef(row: Pick<StoredManagedMachine, 'bootstrapCredentialRef' | 'launch'>): HostedCredentialRef | undefined {
+export function readHostedCredentialRef(row: Pick<StoredManagedMachine, 'bootstrapCredentialRef'> & Parameters<typeof isHomeProvidedMachine>[0]): HostedCredentialRef | undefined {
     if (isHomeProvidedMachine(row)) return { kind: 'home' };
     const ref = SharedSavedSecretRefV1Schema.safeParse(row.bootstrapCredentialRef).data;
     return ref?.resourceRevision === undefined ? undefined
@@ -161,7 +182,8 @@ export function readHostedCredentialRef(row: Pick<StoredManagedMachine, 'bootstr
 }
 
 /** The Home pays for this one and made it with one of its own providers. */
-export function isHomeProvidedMachine(row: Pick<StoredManagedMachine, 'launch'>): boolean {
+export function isHomeProvidedMachine(row: Pick<StoredManagedMachine, 'launch'> & Partial<Pick<StoredManagedMachine, 'admittedInput'>>): boolean {
+    if (row.admittedInput != null && readManagedAdmissionState(row.admittedInput).homeFunding) return true;
     const launch = row.launch as { content?: { t?: unknown; v?: { funding?: { kind?: unknown } } } } | null;
     return launch?.content?.t === 'plain' && launch.content.v?.funding?.kind === 'home';
 }
@@ -203,6 +225,28 @@ export function doesHomeDeleteManagedMachine(row: Parameters<typeof canHomeStart
     return hasManagedHomeLifecycle(row, admitted) || canHomeStartManagedMachine(row) || admitted.homeCreation !== undefined;
 }
 
+const StoredManagedRetentionSchema = createStoredReadSchema(RetentionV1Schema);
+
+export function readStoredManagedRetention(value: unknown): RetentionV1 {
+    return StoredManagedRetentionSchema.parse(value);
+}
+
+/** The ended scope activates the ordinary unused/drain policy for this computer. */
+export function projectManagedEffectiveRetention(
+    row: Pick<StoredManagedMachine, 'admittedInput' | 'retention'>,
+    { creationScopeRetention: scope } = readManagedAdmissionState(row.admittedInput),
+): RetentionV1 {
+    return scope?.endedAt === undefined
+        ? readStoredManagedRetention(row.retention)
+        : { kind: 'unused', afterMs: scope.afterMs ?? 0, effect: scope.effect };
+}
+
+/** Resolve the opt-in only for an unadmitted direct Workflow placement. */
+export function resolveWorkflowRunPresetMachine(preset: Pick<StoredOpaquePresetLaunch, 'workflowRunEndEffect'> | undefined, runId: string | undefined) {
+    const effect = preset?.workflowRunEndEffect;
+    return runId && effect ? { runId, effect } : null;
+}
+
 function projectManagedMachineStructural(row: ManagedMachineProjectionRow) {
     const admission = readManagedAdmissionState(row.admittedInput);
     const submitted = admission.submittedEffect;
@@ -232,23 +276,22 @@ function projectManagedMachineStructural(row: ManagedMachineProjectionRow) {
             ...(submitted.reviewedEffectDigest ? { reviewedEffectDigest: submitted.reviewedEffectDigest } : {}) } } : {}),
         ...(row.archivedAt !== null ? { archivedAt: row.archivedAt.getTime() } : {}),
         ...(admission.hostedLifecycle ? { hostedLifecycle: admission.hostedLifecycle } : {}),
-        // The source lifecycle selects the existing unused/drain effect. The
-        // person's ordinary retention selection remains intact when they choose Keep.
-        retention: admission.creationScopeRetention?.endedAt !== undefined
-            ? { kind: 'unused', afterMs: admission.creationScopeRetention.afterMs ?? 0, effect: admission.creationScopeRetention.effect }
-            : row.retention,
+        retention: projectManagedEffectiveRetention(row, admission),
         wakeOnAcceptedMessage: admission.creationScopeRetention?.endedAt !== undefined && admission.creationScopeRetention.effect === 'delete'
             ? false : row.wakeOnAcceptedMessage,
+        ...(admission.workflowRunId ? { workflowRunId: admission.workflowRunId } : {}),
         ...(admission.creationScopeRetention ? { creationScopeRetention: admission.creationScopeRetention } : {}),
         ...(row.cleanup !== null ? { cleanup: row.cleanup } : {}),
     };
     const homeStop = hasManagedHomeLifecycle(row, admission);
-    // Home, not sealed content, holds a funded row's native identity: the Broker receipt it verified at enrollment.
-    const fundedResult = homeStop && row.allocation === 'bound' ? admission.privateProvisionBroker?.receipt?.nativeResult : undefined;
+    // Home, not sealed content, holds a funded row's native identity: the Broker receipt it verified at enrollment, or what its own provider made.
+    const brokerResult = admission.privateProvisionBroker?.receipt?.nativeResult;
+    const fundedResource = !homeStop || row.allocation !== 'bound' ? undefined
+        : brokerResult?.kind === 'bound' ? brokerResult.resource : admission.homeResource;
     return { structural, enrollmentIdentity, workspaceAttachment: admission.workspaceAttachment, homeStop,
         homeCreation: admission.homeCreation,
         startRefusal: admission.refusedStart?.intentRevision === row.intentRevision ? admission.refusedStart.errorCode : undefined,
-        ...(fundedResult?.kind === 'bound' ? { fundedResource: fundedResult.resource } : {}) };
+        ...(fundedResource ? { fundedResource } : {}) };
 }
 
 // Retain at most 2 MiB of declaration text (including the parsed projection).
@@ -356,6 +399,12 @@ export function projectManagedMachineOpaque(row: ManagedMachineProjectionRow, ad
 /** Project admitted storage through the generic stored reader, never today's provider declaration. */
 export function projectManagedMachine(row: StoredManagedMachine): ManagedMachineV1 {
     return isStoredOpaquePresetMachine(row) ? projectManagedMachineOpaque(row) : projectManagedMachineFull(row);
+}
+
+/** The Home owns this setup operation. */
+export function isHostedBootstrapLoginRetirement(setup: unknown): boolean {
+    const parsed = ManagedOpaqueMachineSetupStateV1Schema.safeParse(setup);
+    return parsed.success && parsed.data.operation?.operationId === HOSTED_BOOTSTRAP_LOGIN_RETIREMENT;
 }
 
 /** The computer signed in, but its Happier never told this Home anything. */

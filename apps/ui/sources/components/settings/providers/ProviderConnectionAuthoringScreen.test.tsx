@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createProviderErrorV1} from '@happier-dev/protocol/providers/errors';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
@@ -426,6 +427,43 @@ describe('ProviderConnectionAuthoringScreen', () => {
         }), 'save'));
     });
 
+    it.each(['', '   '])('connects using the default Provider name when the name field becomes %j', async value => {
+        const { ProviderConnectionAuthoringScreen } = await import('./ProviderConnectionAuthoringScreen');
+        const screen = await renderScreen(
+            <ProviderConnectionAuthoringScreen contributionKey="acme.plugin/ollama" displayName="Local models" />,
+        );
+        await waitForHomeGovernance(() => expect(describeProviderConnections).toHaveBeenLastCalledWith(expect.objectContaining({
+            authoringPreview: expect.objectContaining({ displayName: 'Local models' }),
+        })));
+        await React.act(async () => { screen.changeTextByTestId('settings-provider-authoring-name', value); });
+        await waitForHomeGovernance(() => expect(describeProviderConnections).toHaveBeenLastCalledWith(expect.objectContaining({
+            authoringPreview: expect.objectContaining({ displayName: null }),
+        })));
+        expect(screen.findByTestId('settings-provider-authoring-name')?.props.value).toBe(value);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('settings-provider-authoring-connect')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('settings-provider-authoring-connect');
+        await waitForHomeGovernance(() => expect(run).toHaveBeenCalledWith(expect.objectContaining({
+            action: 'createContribution', displayName: null,
+        }), 'save'));
+    });
+
+    it('creates a Gateway with its automatic name when the name field contains only spaces', async () => {
+        await account.publishMachines(account.serverId, []);
+        await account.selectMachine(account.serverId, null);
+        const pool = { kind: 'group' as const, service: CODEX_SERVICE, groupId: 'work-pool' };
+        const { ConnectedServiceGatewayPage } = await import('../connectedServices/ConnectedServiceGatewayPage');
+        const screen = await renderScreen(<ConnectedServiceGatewayPage
+            contributionKey="happier.provider.cliproxyapi/cliproxyapi" displayName="Work gateway"
+            slot={{ purpose: 'openai-upstream', target: pool }} onCreated={() => {}}
+        />);
+        await expectGatewayDraftReady(screen);
+        await React.act(async () => { screen.changeTextByTestId('settings-provider-authoring-name', '   '); });
+        await screen.pressByTestIdAsync('settings-provider-authoring-connect');
+        await waitForHomeGovernance(() => expect(stored.catalog.connections).toMatchObject([
+            { role: 'default', displayNameMode: 'automatic', deployment: { kind: 'managedLocal' } },
+        ]));
+    });
+
     it('re-describes the preview when a default draft becomes named and when discarding restores its default role', async () => {
         const { ProviderConnectionAuthoringScreen } = await import('./ProviderConnectionAuthoringScreen');
         const screen = await renderScreen(<ProviderConnectionAuthoringScreen contributionKey="acme.plugin/ollama" />);
@@ -473,6 +511,41 @@ describe('ProviderConnectionAuthoringScreen', () => {
         expect(routerReplace).toHaveBeenCalledWith('/(app)/settings/providers');
     });
 
+    it('asks before Cancel leaves typed text behind, and offers no Save for an address that is none', async () => {
+        const { ProviderConnectionAuthoringScreen } = await import('./ProviderConnectionAuthoringScreen');
+        const screen = await renderScreen(<ProviderConnectionAuthoringScreen contributionKey="acme.plugin/ollama" />);
+        const endpoint = () => screen.findAllByType(FieldTextInput)
+            .find(field => field.props.testID === 'settings-provider-authoring-endpoint-chat');
+        await waitForHomeGovernance(() => expect(endpoint()).toBeDefined());
+        describeProviderConnections.mockClear();
+        await React.act(async () => { endpoint()!.props.onChangeText('broken-url'); });
+        await React.act(async () => { endpoint()!.props.onBlur?.(); await flushHookEffects(); });
+        expect(endpoint()!.props.error).toBe('settingsProviders.authoring.baseUrlInvalid');
+        expect(describeProviderConnections).not.toHaveBeenCalled();
+        expect(screen.findByTestId('settings-provider-authoring-connect')?.props.disabled).toBe(true);
+
+        const cancel = async () => {
+            modalAlert.mockClear();
+            await React.act(async () => {
+                screen.findByTestId('settings-provider-authoring-cancel')?.props.onPress?.();
+                await flushHookEffects({ cycles: 1, turns: 2 });
+            });
+            return modalAlert.mock.calls.at(-1)?.[2] as Array<{ text?: string; style?: string; onPress?: () => void }>;
+        };
+        const press = async (buttons: Awaited<ReturnType<typeof cancel>>, style: string) => React.act(async () => {
+            buttons.find(button => button.style === style)?.onPress?.();
+            await flushHookEffects({ cycles: 1, turns: 2 });
+        });
+        const first = await cancel();
+        expect(first?.map(button => button.text)).toEqual(['common.discard', 'common.keepEditing']);
+        await press(first, 'cancel');
+        expect(routerReplace).not.toHaveBeenCalled();
+        expect(endpoint()!.props.value).toBe('broken-url');
+        await press(await cancel(), 'destructive');
+        expect(routerReplace).toHaveBeenCalledWith('/(app)/settings/providers');
+        expect(run).not.toHaveBeenCalled();
+    });
+
     it.each(['discard', 'create'] as const)('P8 gateway draft checklist · %s uses the shared authoring owner without a Machine', async intent => {
         await account.publishMachines(account.serverId, []);
         await account.selectMachine(account.serverId, null);
@@ -511,27 +584,71 @@ describe('ProviderConnectionAuthoringScreen', () => {
         expect(probeProviderDraft).not.toHaveBeenCalled();
     });
 
-    it('opens Gateway Connect for the addressed Home while another Home is active', async () => {
+    it.each(['active', 'addressed'] as const)('uses the addressed Home when only the %s Home has a gateway account', async (owner) => {
         installBundledProviderDeclarationsRpcBoundary(providerHarness);
         await account.publishMachines(foreignServerId, [createMachineFixture({
             ...machine, id: 'machine-b', activeAt: Date.now(),
         })]);
         await account.selectMachine(foreignServerId, 'machine-b');
+        const features = createRootLayoutFeaturesResponse({
+            features: { providers: { enabled: true } },
+            capabilities: { connectedServices: { credentialDelete: { revisionGuard: false }, qualifiedAccounts: { protocolVersion: 4 } } },
+        });
+        await account.publishFeatures(account.serverId, features);
+        await account.publishFeatures(foreignServerId, features);
+        await seedConnectedAccounts(owner === 'active' ? [CODEX_SERVICE] : []);
+        const target = { kind: 'account' as const, account: { service: CODEX_SERVICE, accountId: '37a1d8ec-633c-4bda-9e0d-7055ac95b8a0' } };
+        const { profileDefaults } = await import('@/sync/domains/profiles/profile');
+        account.home.answer(foreignServerId, 'GET /v1/account/profile', { body: {
+            ...profileDefaults,
+            id: 'account-foreign',
+            connectedAccountsV4: owner === 'addressed' ? [{
+                ref: target.account, status: 'connected', authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
+                credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', configurationReady: true, configurationRevision: null,
+                displayName: 'Addressed subscription', scopes: [],
+            }] : [],
+        } });
+        const foreign = installProviderConnectionsCatalogHttpBoundary({
+            home: account.home, serverId: foreignServerId, catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+        });
         const { ConnectedServiceGatewayPage } = await import('../connectedServices/ConnectedServiceGatewayPage');
+        const { ConnectedAccountPurposeTargetChooser } = await import('@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser');
         const screen = await renderScreen(<ConnectedServiceGatewayPage
             contributionKey="happier.provider.cliproxyapi/cliproxyapi" displayName="Other Home gateway"
+            onCreated={() => {}} onDiscard={() => {}}
         />);
-        await waitForHomeGovernance(() => expect(screen.findByTestId('provider-gateway-slot:openai-upstream:connect')).toBeTruthy());
-        await screen.pressByTestIdAsync('provider-gateway-slot:openai-upstream:connect');
-        const modal = modalShow.mock.calls.at(-1)?.[0] as {
-            props?: { request?: unknown }; onRequestClose?: () => void;
-        } | undefined;
-        expect(modal?.props?.request).toMatchObject({
-            scope: { serverId: resolveServerProfileScopeIdForIdentifier(foreignServerId), accountId: 'account-foreign' },
-            service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' },
-        });
-        modal?.onRequestClose?.();
-        expect(routerPush).not.toHaveBeenCalled();
+        const chooser = () => screen.findAllByType(ConnectedAccountPurposeTargetChooser)
+            .find(row => row.props.declaration.purpose === 'openai-upstream');
+        if (owner === 'active') {
+            await vi.waitFor(() => {
+                expect(chooser()?.props.value ?? null).toBeNull();
+                expect(GATEWAY_CREATE(screen)?.props.disabledReason).toBe('settingsProvidersCollection.gateway.createNeedsAccount');
+                expect(screen.findByTestId('provider-gateway-slot:openai-upstream:connect')).toBeTruthy();
+            }, GATEWAY_WAIT);
+            await screen.pressByTestIdAsync('provider-gateway-slot:openai-upstream:connect');
+            const modal = modalShow.mock.calls.at(-1)?.[0] as {
+                props?: { request?: unknown }; onRequestClose?: () => void;
+            } | undefined;
+            expect(modal?.props?.request).toMatchObject({
+                scope: { serverId: resolveServerProfileScopeIdForIdentifier(foreignServerId), accountId: 'account-foreign' },
+                service: CODEX_SERVICE,
+            });
+            modal?.onRequestClose?.();
+            expect(foreign.writes).toBe(0);
+        } else {
+            await vi.waitFor(() => expect(chooser()?.props.value).toEqual(target), GATEWAY_WAIT);
+            expect(GATEWAY_CREATE(screen)?.props.disabled).toBe(false);
+            expect(screen.getTextContent()).toContain('Addressed subscription');
+            const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+            const menu = () => screen.findAllByType(DropdownMenu)
+                .find(item => item.props.testID === 'provider-gateway-slot:openai-upstream:menu')!;
+            await React.act(async () => menu().props.onOpenChange(true));
+            expect(menu().props.items.map((item: DropdownMenuItem) => item.title)).toContain('Addressed subscription');
+            await React.act(async () => menu().props.onOpenChange(false));
+            await screen.pressByTestIdAsync('settings-provider-authoring-connect');
+            await waitForHomeGovernance(() => expect(foreign.writes).toBe(1));
+            expect(foreign.catalog.connections[0]?.purposeBindingDefaults).toEqual({ 'openai-upstream': target });
+        }
         expect(stored.writes).toBe(0);
     });
 
@@ -554,7 +671,7 @@ describe('ProviderConnectionAuthoringScreen', () => {
         await waitForHomeGovernance(() => expect(stored.catalog.connections).toHaveLength(1));
         const saved = stored.catalog.connections[0]!;
         expect(saved).toMatchObject({ deployment: { kind: 'managedLocal' }, gatewayPlacement: { kind: 'machine', machineId: 'offline-hub' } });
-        await waitForHomeGovernance(() => expect(onCreated).toHaveBeenCalledWith(saved.id));
+        await waitForHomeGovernance(() => expect(onCreated).toHaveBeenCalledWith(saved.id, resolveServerProfileScopeIdForIdentifier(account.serverId)));
         expect(stored.writes).toBe(1);
         expect(run).not.toHaveBeenCalled();
         expect(probeProviderDraft).not.toHaveBeenCalled();
@@ -587,7 +704,7 @@ describe('ProviderConnectionAuthoringScreen', () => {
         expect(stored.writes).toBe(0);
     });
 
-    it('keeps a named gateway draft open, saving nothing, when Save is chosen while leaving before any account is', async () => {
+    it('offers no Save when a named gateway draft is left before any account is chosen, and keeps it open', async () => {
         await account.publishMachines(account.serverId, []);
         await account.selectMachine(account.serverId, null);
         await seedConnectedAccounts([CODEX_SERVICE]);
@@ -611,7 +728,8 @@ describe('ProviderConnectionAuthoringScreen', () => {
         });
         const buttons = modalAlert.mock.calls.at(-1)?.[2] as Array<{ text?: string; onPress?: () => void }>;
         await React.act(async () => {
-            buttons.find(button => button.text === 'common.save')!.onPress?.();
+            expect(buttons.map(button => button.text)).toEqual(['common.discard', 'common.keepEditing']);
+            buttons.find(button => button.text === 'common.keepEditing')!.onPress?.();
             await navigationResult;
             await flushHookEffects({ cycles: 1, turns: 2 });
         });
@@ -1069,8 +1187,9 @@ describe('ProviderConnectionAuthoringScreen', () => {
         }
     });
 
-    it('keeps a draft free of the saved provider\'s `⋯` menu, website included (P2-7)', async () => {
+    it('opens the projected website from the Connect key field without a menu', async () => {
         state.websiteUrl = 'https://provider.example.test';
+        state.credential = { required: true, keyUrl: 'https://provider.example.test/keys' };
         const { ProviderConnectionAuthoringScreen } = await import('./ProviderConnectionAuthoringScreen');
         const screen = await renderScreen(
             <ProviderConnectionAuthoringScreen contributionKey="acme.plugin/ollama" />,
@@ -1078,6 +1197,11 @@ describe('ProviderConnectionAuthoringScreen', () => {
         await waitForHomeGovernance(() => expect(screen.findByTestId('settings-provider-authoring-built-in')).not.toBeNull());
 
         expect(findEditorMenuAction(screen, 'website')).toBeUndefined();
+        expect(findProviderExternalLink(screen, 'settingsProviders.links.getApiKey')).toBeDefined();
+        const website = findProviderExternalLink(screen, 'settingsProviders.links.providerWebsite');
+        expect(website).toBeDefined();
+        await React.act(async () => { await website?.props.onPress(); });
+        expect(openUrl).toHaveBeenCalledWith(state.websiteUrl);
         expect(run).not.toHaveBeenCalled();
     });
 
@@ -1504,6 +1628,42 @@ describe('ProviderConnectionAuthoringScreen', () => {
         expect(probeProviderDraft).not.toHaveBeenCalled();
     });
 
+    it.each(['built-in', 'custom'] as const)('marks an invalid %s address and allows valid addresses', async kind => {
+        const { ProviderConnectionAuthoringScreen } = await import('./ProviderConnectionAuthoringScreen');
+        const builtIn = kind === 'built-in';
+        const screen = await renderScreen(<ProviderConnectionAuthoringScreen
+            contributionKey={builtIn ? state.contributionKey : undefined} />);
+        const fieldId = builtIn ? 'settings-provider-authoring-endpoint-chat' : 'settings-provider-authoring-base-url';
+        const actionId = builtIn ? 'settings-provider-authoring-connect' : 'settings-provider-authoring-save';
+        const address = () => screen.findAllByType(FieldTextInput).find(field => field.props.testID === fieldId)!;
+        const disabled = () => screen.findByTestId(actionId)?.props.disabled;
+        const enter = async (value: string) => {
+            await React.act(async () => { address().props.onChangeText(value); });
+            await React.act(async () => { address().props.onBlur?.(); });
+        };
+        if (!builtIn) {
+            await React.act(async () => {
+                screen.findAllByType(FieldTextInput)
+                    .find(field => field.props.accessibilityLabel === 'settingsProviders.authoring.name')!.props.onChangeText('Gateway');
+                screen.findAllByType(Item).find(item => item.props.title === 'settingsProviders.authoring.requiresApiKey')!
+                    .props.rightElement.props.onValueChange(false);
+            });
+        }
+        for (const url of ['http://192.168.1.20', 'https://models.example:8443', 'https://models.example/gateway/v1']) {
+            await enter(url);
+            await waitForHomeGovernance(() => expect(disabled()).toBe(false));
+            expect(address().props.error).toBeFalsy();
+        }
+
+        await enter('invalid-address');
+        expect(disabled()).toBe(true);
+        expect(address().props.error).toBeTruthy();
+
+        await enter('https://models.example/v1');
+        await waitForHomeGovernance(() => expect(disabled()).toBe(false));
+        expect(address().props.error).toBeFalsy();
+    });
+
     it('reviews a configured endpoint without requiring overrides for unused protocol families', async () => {
         state.endpointTemplates = [
             { id: 'chat', protocol: 'openai-chat' },
@@ -1656,6 +1816,45 @@ describe('ProviderConnectionAuthoringScreen', () => {
         expect(run).not.toHaveBeenCalled();
     });
 
+    it('saves and reopens a keyed custom connection on the addressed Home', async () => {
+        await account.publishMachines(foreignServerId, [createMachineFixture({
+            ...machine, id: 'machine-b', activeAt: Date.now(),
+        })]);
+        await account.selectMachine(foreignServerId, 'machine-b');
+        const connectionId = ProviderConnectionIdSchema.parse('pc_gateway');
+        const template = buildCustomProviderTemplate({
+            ...createCustomProviderDraft('openai-responses'), name: 'Gateway', baseUrl: 'https://gateway.example/v1',
+        });
+        const bindings = { account: { apiKey: 'happier:shared-secret:v1:foreign-provider-key' } };
+        const foreign = installProviderConnectionsCatalogHttpBoundary({
+            home: account.home, serverId: foreignServerId,
+            catalog: ProviderConnectionsCatalogV1Schema.parse({
+                ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+                connections: [{
+                    v: 1, id: connectionId, role: 'named', displayName: 'Gateway', displayNameMode: 'custom',
+                    revision: 1, createdAt: 1, updatedAt: 1, source: { kind: 'custom', template },
+                }],
+                secretBindingsByConnectionId: { [connectionId]: bindings },
+            }),
+        });
+        const { ProviderCustomConnectionEditScreen } = await import('./ProviderConnectionAuthoringScreen');
+        const screen = await renderScreen(<ProviderCustomConnectionEditScreen connectionId={connectionId} />);
+        const url = (view: RenderedScreen) => findComposite(view, 'settings-provider-authoring-base-url', 'onChangeText');
+        await waitForHomeGovernance(() => expect(url(screen)?.props.value).toBe('https://gateway.example/v1'));
+        expect(screen.findByTestId('settings-provider-authoring-api-key.choose')).toBeNull();
+        await React.act(async () => url(screen)!.props.onChangeText('https://updated.example/v1'));
+        expect(findComposite(screen, 'settings-provider-authoring-save', 'onPress')?.props.disabled).toBe(false);
+        await screen.pressByTestIdAsync('settings-provider-authoring-save');
+        await waitForHomeGovernance(() => expect(foreign.writes).toBe(1));
+        expect(foreign.catalog.secretBindingsByConnectionId[connectionId]).toEqual(bindings);
+        expect(stored.writes).toBe(0);
+        await screen.unmount();
+        const reopened = await renderScreen(<ProviderCustomConnectionEditScreen connectionId={connectionId} />);
+        await waitForHomeGovernance(() => expect(url(reopened)?.props.value).toBe('https://updated.example/v1'));
+        expect(reopened.findAllByType(Item).find(row =>
+            row.props.title === 'settingsProviders.authoring.requiresApiKey')?.props.rightElement.props.value).toBe(true);
+    });
+
     it('progressively reveals all advanced protocol endpoints without a modal', async () => {
         const { ProviderConnectionAuthoringScreen } = await import('./ProviderConnectionAuthoringScreen');
         const screen = await renderScreen(<ProviderConnectionAuthoringScreen />);
@@ -1686,6 +1885,156 @@ describe('ProviderConnectionAuthoringScreen', () => {
                 'settingsProviders.authoring.protocol.anthropic.title, settingsProviders.authoring.endpointEnabled',
                 'settingsProviders.authoring.protocol.openai-realtime.title, settingsProviders.authoring.endpointEnabled',
             ]);
+    });
+
+    it.each([
+        { keyMode: 'keyed', requiresApiKey: true },
+        { keyMode: 'unkeyed', requiresApiKey: false },
+    ])('saves and reopens two Advanced endpoints as a $keyMode connection', async ({ requiresApiKey }) => {
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const { ProviderConnectionAuthoringScreen, ProviderCustomConnectionEditScreen } = await import('./ProviderConnectionAuthoringScreen');
+        const secretRef = requiresApiKey ? await publishProviderKey() : null;
+        const screen = await renderScreen(<ProviderConnectionAuthoringScreen />);
+        const keyRows = (view: RenderedScreen) => view.findAllByType(Item)
+            .filter(item => item.props.title === 'settingsProviders.authoring.requiresApiKey');
+        const formats = (view: RenderedScreen) => view.findAllByType(DropdownMenu)
+            .filter(menu => menu.props.itemTrigger?.title === 'settingsProviders.authoring.credentialStyleTitle');
+        const setField = (testID: string, value: string) => screen.findAllByType(FieldTextInput)
+            .find(field => field.props.testID === testID)!.props.onChangeText(value);
+        await React.act(async () => {
+            setField('settings-provider-authoring-name', 'Gateway');
+            setField('settings-provider-authoring-base-url', 'https://responses.example/v1');
+            keyRows(screen)[0]!.props.rightElement.props.onValueChange(requiresApiKey);
+        });
+        if (secretRef) {
+            const sheet = await openProviderKeySheet(screen);
+            await React.act(async () => { sheet.onResult({ kind: 'selected', secretRef }); });
+        }
+        await React.act(async () => {
+            screen.findByTestId('settings-provider-authoring-advanced')!.props.onValueChange(true);
+        });
+        const chatEnabled = screen.findAllByType(Item).find(item => item.props.rightElement?.props?.accessibilityLabel ===
+            'settingsProviders.authoring.protocol.openai-chat.title, settingsProviders.authoring.endpointEnabled')!;
+        await React.act(async () => chatEnabled.props.rightElement.props.onValueChange(true));
+        await React.act(async () => setField('settings-provider-authoring-base-url:openai-chat', 'https://chat.example/v1'));
+        if (requiresApiKey) {
+            expect(formats(screen)).toHaveLength(2);
+            await React.act(async () => formats(screen)[1]!.props.onSelect('custom-header'));
+            await React.act(async () => setField('settings-provider-authoring-credential-header:openai-chat', 'x-gateway-key'));
+        }
+
+        await screen.pressByTestIdAsync('settings-provider-authoring-save');
+        await waitForHomeGovernance(() => expect(stored.writes, screen.getTextContent()).toBe(1));
+        const saved = stored.catalog.connections[0]!;
+        if (saved.source.kind !== 'custom') throw new Error('Expected a custom Provider');
+        expect(saved.source.template.endpointTemplates).toMatchObject([
+            { protocol: 'openai-responses', baseUrl: 'https://responses.example/v1' },
+            { protocol: 'openai-chat', baseUrl: 'https://chat.example/v1' },
+        ]);
+        if (requiresApiKey) {
+            expect(saved.source.template.credential).toMatchObject({ required: true, transports: [
+                { protocols: ['openai-responses'], destination: { name: 'authorization', format: 'bearer' } },
+                { protocols: ['openai-chat'], destination: { name: 'x-gateway-key', format: 'raw' } },
+            ] });
+        } else {
+            expect(saved.source.template.credential).toBeUndefined();
+        }
+        expect(keyRows(screen).map(row => row.props.rightElement.props.value)).toEqual([requiresApiKey]);
+        await screen.unmount();
+        const reopened = await renderScreen(<ProviderCustomConnectionEditScreen connectionId={saved.id} />);
+        await waitForHomeGovernance(() => expect(keyRows(reopened).map(row => row.props.rightElement.props.value)).toEqual([requiresApiKey]));
+        expect(formats(reopened).map(menu => menu.props.selectedId)).toEqual(requiresApiKey ? ['bearer', 'custom-header'] : []);
+        if (requiresApiKey) {
+            expect(reopened.findAllByType(FieldTextInput)
+                .find(field => field.props.testID === 'settings-provider-authoring-credential-header:openai-chat')?.props.value)
+                .toBe('x-gateway-key');
+        }
+    });
+
+    it('keeps the enabled protocol when moving between Advanced and Simple', async () => {
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const { ProviderConnectionAuthoringScreen } = await import('./ProviderConnectionAuthoringScreen');
+        const screen = await renderScreen(<ProviderConnectionAuthoringScreen />);
+        const input = (testID: string) => findComposite(screen, testID, 'onChangeText')!;
+        const advanced = () => screen.findByTestId('settings-provider-authoring-advanced')!;
+        const selectedProtocol = () => screen.findAllByType(DropdownMenu).find(menu =>
+            menu.props.testID === 'settings-provider-authoring-protocol')?.props.selectedId;
+        const endpointSwitch = (protocol: string) => screen.findAllByType(Item).find(item =>
+            item.props.rightElement?.props?.accessibilityLabel ===
+                'settingsProviders.authoring.protocol.' + protocol + '.title, settingsProviders.authoring.endpointEnabled')!
+            .props.rightElement;
+        await React.act(async () => advanced().props.onValueChange(true));
+        await React.act(async () => advanced().props.onValueChange(false));
+        expect(advanced().props.value).toBe(false);
+        await React.act(async () => {
+            input('settings-provider-authoring-name').props.onChangeText('Gateway');
+            input('settings-provider-authoring-base-url').props.onChangeText('https://responses.example/v1');
+            screen.findAllByType(Item).find(row => row.props.title === 'settingsProviders.authoring.requiresApiKey')!
+                .props.rightElement.props.onValueChange(false);
+        });
+        await React.act(async () => advanced().props.onValueChange(true));
+        await React.act(async () => endpointSwitch('openai-chat').props.onValueChange(true));
+        await React.act(async () => input('settings-provider-authoring-base-url:openai-chat').props.onChangeText('https://chat.example/v1'));
+        await React.act(async () => endpointSwitch('openai-responses').props.onValueChange(false));
+        await React.act(async () => advanced().props.onValueChange(false));
+        expect(selectedProtocol()).toBe('openai-chat');
+        expect(input('settings-provider-authoring-base-url').props.value).toBe('https://chat.example/v1');
+        await React.act(async () => advanced().props.onValueChange(true));
+        expect(endpointSwitch('openai-responses').props.value).toBe(false);
+        await React.act(async () => endpointSwitch('openai-responses').props.onValueChange(true));
+        expect(input('settings-provider-authoring-base-url').props.value).toBe('https://responses.example/v1');
+        expect(advanced().props.value).toBe(true);
+        expect(advanced().props.disabled).toBe(true);
+        expect(screen.getTextContent()).toContain('settingsProviders.authoring.advancedSetupRequired');
+        expect(endpointSwitch('openai-chat').props.value).toBe(true);
+        await React.act(async () => endpointSwitch('openai-chat').props.onValueChange(false));
+        expect(advanced().props.disabled).not.toBe(true);
+        expect(screen.getTextContent()).not.toContain('settingsProviders.authoring.advancedSetupRequired');
+        await React.act(async () => advanced().props.onValueChange(false));
+        expect(selectedProtocol()).toBe('openai-responses');
+        await React.act(async () => advanced().props.onValueChange(true));
+        await React.act(async () => endpointSwitch('openai-chat').props.onValueChange(true));
+        await React.act(async () => endpointSwitch('openai-responses').props.onValueChange(false));
+        await screen.pressByTestIdAsync('settings-provider-authoring-save');
+        await waitForHomeGovernance(() => expect(stored.writes).toBe(1));
+        const source = stored.catalog.connections[0]?.source;
+        expect(source?.kind === 'custom' && source.template.endpointTemplates.map(endpoint => endpoint.protocol)).toEqual(['openai-chat']);
+    });
+
+    it.each([
+        { setting: 'multiple probe paths', paths: '/v1/models\n/v2/models', headers: '', expectedPaths: ['/v1/models', '/v2/models'] },
+        { setting: 'public headers with one probe path', paths: '/v1/models', headers: 'x-region: test', expectedPaths: ['/v1/models'] },
+    ])('keeps $setting through an attempted switch to Simple, Save and reopen', async ({ paths, headers, expectedPaths }) => {
+        const { ProviderConnectionAuthoringScreen, ProviderCustomConnectionEditScreen } = await import('./ProviderConnectionAuthoringScreen');
+        const screen = await renderScreen(<ProviderConnectionAuthoringScreen />);
+        const field = (view: RenderedScreen, id: string) => findComposite(view, `settings-provider-authoring-${id}`, 'onChangeText')!;
+        const advanced = () => screen.findByTestId('settings-provider-authoring-advanced')!;
+        await React.act(async () => {
+            field(screen, 'name').props.onChangeText('Gateway');
+            field(screen, 'base-url').props.onChangeText('https://models.example/v1');
+            screen.findAllByType(Item).find(row => row.props.title === 'settingsProviders.authoring.requiresApiKey')!
+                .props.rightElement.props.onValueChange(false);
+            advanced().props.onValueChange(true);
+        });
+        await React.act(async () => {
+            field(screen, 'probe-paths:openai-responses').props.onChangeText(paths);
+            field(screen, 'public-headers:openai-responses').props.onChangeText(headers);
+        });
+        await React.act(async () => advanced().props.onValueChange(false));
+        expect(advanced().props.value).toBe(true);
+        await screen.pressByTestIdAsync('settings-provider-authoring-save');
+        await waitForHomeGovernance(() => expect(stored.writes, screen.getTextContent()).toBe(1));
+        const saved = stored.catalog.connections[0]!;
+        if (saved.source.kind !== 'custom' || saved.source.template.catalog.source !== 'probe') {
+            throw new Error('Expected a custom Provider with catalog probes');
+        }
+        expect(saved.source.template.catalog.probes.map(probe => probe.path)).toEqual(expectedPaths);
+        expect(saved.source.template.endpointTemplates[0]?.publicHeaders).toEqual(headers ? { 'x-region': 'test' } : undefined);
+        await screen.unmount();
+        const reopened = await renderScreen(<ProviderCustomConnectionEditScreen connectionId={saved.id} />);
+        await waitForHomeGovernance(() => expect(field(reopened, 'probe-paths:openai-responses')?.props.value).toBe(paths));
+        expect(field(reopened, 'public-headers:openai-responses').props.value).toBe(headers ? 'x-region: test' : '');
+        expect(reopened.findByTestId('settings-provider-authoring-advanced')?.props.value).toBe(true);
     });
 
     it('returns an invalid advanced-header probe to its preserved draft without routing', async () => {
@@ -1910,6 +2259,55 @@ describe('ProviderConnectionAuthoringScreen', () => {
         expect(getActiveUnsavedChangesGuard()?.isDirtyRef.current).toBe(true);
         expect(run).not.toHaveBeenCalled();
     }));
+
+    it('shares the saved connection name between detail and custom edit', async () => {
+        const connectionId = ProviderConnectionIdSchema.parse('pc_gateway');
+        const template = buildCustomProviderTemplate({
+            ...createCustomProviderDraft('openai-responses'), name: 'Gateway template',
+            baseUrl: 'https://gateway.example/v1', requiresApiKey: false,
+        });
+        stored = installProviderConnectionsCatalogHttpBoundary({
+            home: account.home, serverId: account.serverId,
+            catalog: ProviderConnectionsCatalogV1Schema.parse({
+                ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+                connections: [{
+                    v: 1, id: connectionId, role: 'named', displayName: 'Gateway', displayNameMode: 'custom',
+                    revision: 1, createdAt: 1, updatedAt: 1, source: { kind: 'custom', template },
+                }],
+            }),
+        });
+        const { ProviderConnectionDetailScreen } = await import('./ProviderConnectionDetailScreen');
+        const { ProviderCustomConnectionEditScreen } = await import('./ProviderConnectionAuthoringScreen');
+        const detailName = (view: RenderedScreen) => findComposite(view, 'provider-connection-name', 'onChangeText');
+        const editName = (view: RenderedScreen) => findComposite(view, 'settings-provider-authoring-name', 'onChangeText');
+        const detail = await renderScreen(<ProviderConnectionDetailScreen connectionId={connectionId} />);
+        await waitForHomeGovernance(() => expect(detailName(detail)?.props.value).toBe('Gateway'));
+        await React.act(async () => detailName(detail)!.props.onChangeText('Gateway from details'));
+        await React.act(async () => detailName(detail)!.props.onSubmitEditing());
+        await waitForHomeGovernance(() => expect(stored.catalog.connections[0]?.displayName).toBe('Gateway from details'));
+        await detail.unmount();
+
+        const edit = await renderScreen(<ProviderCustomConnectionEditScreen connectionId={connectionId} />);
+        await waitForHomeGovernance(() => expect(editName(edit)?.props.value).toBe('Gateway from details'));
+        await React.act(async () => findComposite(edit, 'settings-provider-authoring-base-url', 'onChangeText')!
+            .props.onChangeText('https://updated.example/v1'));
+        await edit.pressByTestIdAsync('settings-provider-authoring-save');
+        await waitForHomeGovernance(() => expect(stored.writes).toBe(2));
+        expect(stored.catalog.connections[0]?.displayName).toBe('Gateway from details');
+        await edit.unmount();
+
+        const rename = await renderScreen(<ProviderCustomConnectionEditScreen connectionId={connectionId} />);
+        await waitForHomeGovernance(() => expect(editName(rename)?.props.value).toBe('Gateway from details'));
+        await React.act(async () => editName(rename)!.props.onChangeText('Gateway from editor'));
+        await rename.pressByTestIdAsync('settings-provider-authoring-save');
+        await waitForHomeGovernance(() => expect(stored.catalog.connections[0]?.displayName).toBe('Gateway from editor'));
+        await rename.unmount();
+        const reopenedDetail = await renderScreen(<ProviderConnectionDetailScreen connectionId={connectionId} />);
+        await waitForHomeGovernance(() => expect(detailName(reopenedDetail)?.props.value).toBe('Gateway from editor'));
+        await reopenedDetail.unmount();
+        const reopenedEditor = await renderScreen(<ProviderCustomConnectionEditScreen connectionId={connectionId} />);
+        await waitForHomeGovernance(() => expect(editName(reopenedEditor)?.props.value).toBe('Gateway from editor'));
+    });
 
     it('keeps the required connection name visible, focusable, and continuous in advanced mode', async () => {
         const { ProviderConnectionAuthoringScreen } = await import('./ProviderConnectionAuthoringScreen');
@@ -2170,7 +2568,7 @@ describe('ProviderConnectionAuthoringScreen', () => {
             await flushHookEffects({ cycles: 1, turns: 2 });
         });
 
-        if (presentation === 'add sheet') expect(onCreated).toHaveBeenCalledExactlyOnceWith(connectionId);
+        if (presentation === 'add sheet') expect(onCreated).toHaveBeenCalledExactlyOnceWith(connectionId, resolveServerProfileScopeIdForIdentifier(account.serverId));
         else expect(routerReplace).toHaveBeenCalledWith(`/(app)/settings/providers/${encodeURIComponent(connectionId)}`);
         expect(getActiveUnsavedChangesGuard()?.isDirtyRef.current).toBe(false);
         expect(modalAlert).not.toHaveBeenCalled();
@@ -2233,7 +2631,7 @@ describe('ProviderConnectionAuthoringScreen', () => {
         expect(run).not.toHaveBeenCalled();
     });
 
-    it('asks on which Machine a saved address counts once it turns local, and turns it on there with the save', async () => {
+    it('retries enabling a saved local address on its Machine without updating the template again', async () => {
         const connectionId = ProviderConnectionIdSchema.parse('pc_moved');
         let catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [{ v: 1,
             id: connectionId, source: { kind: 'custom', template: buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-chat'),
@@ -2263,10 +2661,28 @@ describe('ProviderConnectionAuthoringScreen', () => {
         expect(notice()?.props.subtitle)
             .toBe('settingsProviders.authoring.localAddressDescription(machine=Mac,endpoint=http://127.0.0.1:1234/v1)');
         expect(screen.findByType(MachineAdministrationContextBar).props.selection.selectedTarget?.machineId).toBe('machine-a');
-        await React.act(async () => { await screen.findByTestId('settings-provider-authoring-save')?.props.onPress?.(); });
-        await waitForHomeGovernance(() => expect(run).toHaveBeenCalledWith(expect.objectContaining({
-            action: 'setEnabled', scope: 'machine', machineId: 'machine-a', connectionId, enabled: true }), connectionId));
+        const enableRequest = expect.objectContaining({
+            action: 'setEnabled', scope: 'machine', machineId: 'machine-a', connectionId, enabled: true,
+        });
+        run.mockResolvedValueOnce({ status: 'error', error: createProviderErrorV1('provider_endpoint_unreachable', { connectionId }) });
+        await screen.pressByTestIdAsync('settings-provider-authoring-save');
+        await waitForHomeGovernance(() => expect(run).toHaveBeenCalledWith(enableRequest, connectionId));
         expect(stored.catalog.connections[0]).toMatchObject({ source: { template: { endpointTemplates: [{ baseUrl: 'http://127.0.0.1:1234/v1' }] } } });
+        expect(routerReplace).not.toHaveBeenCalled();
+        expect(stored.writes).toBe(1);
+        expect(screen.findByTestId('provider-error:provider_endpoint_unreachable')).toBeDefined();
+        expect(screen.getTextContent()).toContain('settingsProviders.authoring.endpointSaved');
+        expect(screen.findByTestId('settings-provider-authoring-name')).toBeNull();
+        expect(baseUrl()).toBeUndefined();
+        expect(screen.findByTestId('settings-provider-authoring-advanced')).toBeNull();
+        expect(screen.findByTestId('settings-provider-authoring-save')?.props.disabled).toBe(true);
+        expect(screen.findByTestId('settings-provider-authoring-cancel')?.props.disabled).not.toBe(true);
+        const retry = findProviderRecoveryAction(screen, 'settingsProviders.errors.actions.retry');
+        expect(retry).toBeDefined();
+        await React.act(async () => { await retry!.props.onPress(); });
+        await waitForHomeGovernance(() => expect(routerReplace).toHaveBeenCalledWith(expect.stringContaining(`/settings/providers/${connectionId}`)));
+        expect(run.mock.calls).toEqual([[enableRequest, connectionId], [enableRequest, connectionId]]);
+        expect(stored.writes).toBe(1);
     });
 
     it('ignores a probe response that completes after the draft changes', async () => {

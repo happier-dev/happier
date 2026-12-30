@@ -2,7 +2,7 @@ import type { AccountHistoricalEncryptionKeyForgetResultV1} from '@happier-dev/p
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { getCurrentAuth } from '@/auth/context/currentAuth';
-import { isTokenOnlyAuthCredentials, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { isTokenOnlyAuthCredentials } from '@/auth/storage/tokenStorage';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -12,15 +12,15 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 
 import { fetchAccountEncryptionMigrationAutomationsInventory } from './fetchAccountEncryptionMigrationAutomationsInventory';
-import { fetchAccountEncryptionMigrationSessionInventory } from './fetchAccountEncryptionMigrationSessionInventory';
+import { scanAccountEncryptionSessionInventory } from './fetchAccountEncryptionMigrationSessionInventory';
 import { isAccountEncryptionMigrationAutomationContentPlain, readAccountEncryptionMigrationPlainAutomationTarget } from './buildAccountEncryptionMigrationAutomations';
 
-export async function readHistoricalEncryptionInventory(credentials: AuthCredentials, captured: CapturedAccountSettingsRequest) {
+export async function readHistoricalEncryptionInventory(captured: CapturedAccountSettingsRequest) {
     const sessions = new Map<string, Readonly<{ sessionId: string; encryptionMode: 'plain' | 'e2ee' }>>();
     const [automations] = await Promise.all([
         fetchAccountEncryptionMigrationAutomationsInventory({ request: captured.request }),
-        fetchAccountEncryptionMigrationSessionInventory({ token: credentials.token,
-            request: captured.request, scope: captured, onSession: session => sessions.set(session.sessionId, session) }),
+        scanAccountEncryptionSessionInventory({ token: captured.credentials.token, request: captured.request, scope: captured },
+            (row, encryptionMode) => { sessions.set(row.id, { sessionId: row.id, encryptionMode }); }),
     ]);
     return { automations, sessions };
 }
@@ -31,19 +31,20 @@ export async function forgetHistoricalEncryptionKey(params: Readonly<{
     signal?: AbortSignal;
 }>): Promise<AccountHistoricalEncryptionKeyForgetResultV1 | ActionExecuteFailure> {
     const auth = getCurrentAuth();
-    const credentials = auth?.credentials;
-    const token = credentials?.token;
-    if (!auth || !credentials || !token) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
-    const captured = await captureAccountSettingsRequest({ credentials, ...params });
+    const renderedCredentials = auth?.credentials;
+    if (!auth || !renderedCredentials?.token) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+    const captured = await captureAccountSettingsRequest({ credentials: renderedCredentials, ...params });
     const scopeChanged = (): ActionExecuteFailure => ({ ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' });
     if (!captured) return scopeChanged();
+    const { credentials } = captured;
+    const { token, refreshCredential } = credentials;
     try {
         if (isTokenOnlyAuthCredentials(credentials)) return { status: 'nothing_retained' };
         const currentness = await fetchAccountEncryptionCurrentness(credentials, { request: captured.request });
         if (!captured.isCurrent()) return scopeChanged();
         if (currentness.mode !== 'plain') return { ok: false, errorCode: 'account_encryption_mode_mismatch', error: 'account_encryption_mode_mismatch' };
         // This census informs a destructive human decision, never automatic discard.
-        const inventory = await readHistoricalEncryptionInventory(credentials, captured);
+        const inventory = await readHistoricalEncryptionInventory(captured);
         if (!captured.isCurrent()) return scopeChanged();
         const items: string[] = [];
         for (const session of inventory.sessions.values()) {
@@ -71,7 +72,9 @@ export async function forgetHistoricalEncryptionKey(params: Readonly<{
         const latest = await fetchAccountEncryptionCurrentness(credentials, { request: captured.request });
         if (!captured.isCurrent()) return scopeChanged();
         if (latest.mode !== 'plain') return { ok: false, errorCode: 'account_encryption_mode_mismatch', error: 'account_encryption_mode_mismatch' };
-        const replacementCredentials = { token };
+        const replacementCredentials = {
+            token, ...(refreshCredential ? { refreshCredential } : {}),
+        };
         captured.prepareCredentialAdoption(replacementCredentials);
         const replacement = await auth.loginWithCredentials(replacementCredentials,
             { target: captured.target, expectedCredentials: credentials, discardHistoricalEncryption: true });

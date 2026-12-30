@@ -10,13 +10,14 @@ import {
 import { z } from 'zod/mini';
 
 import {
+    projectMachineMaintenancePolicyForClient,
     readMachineMaintenancePolicyInTx,
     setMachineMaintenancePolicyInTx,
 } from '@/app/machines/machineMaintenancePolicy';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { homeDomainActionPathForMethod } from '../actions/homeDomainActionRoute';
 import type { Fastify } from '../../types';
-import { PresentUserRequiredResponseSchema, requirePresentUser } from '../../utils/requirePresentUser';
+import { PresentUserRequiredResponseSchema, requireOwnSignIn } from '../../utils/requirePresentUser';
 
 export function registerMachineMaintenanceRoutes(app: Fastify): void {
     app.post(homeDomainActionPathForMethod(MACHINE_MAINTENANCE_GET_ACTION_ID_V1, 'POST'), {
@@ -34,11 +35,13 @@ export function registerMachineMaintenanceRoutes(app: Fastify): void {
             actorAccountId: request.userId,
             machineId: request.body.machineId,
         }));
-        return reply.code(result.ok ? 200 : result.error === 'machine_unavailable' ? 404 : 403).send(result);
+        if (!result.ok) return reply.code(result.error === 'machine_unavailable' ? 404 : 403).send(result);
+        return reply.code(200).send({ ...result, policy: projectMachineMaintenancePolicyForClient(result.policy,
+            request.body.includeServiceRestart === true) });
     });
 
     app.post(homeDomainActionPathForMethod(MACHINE_MAINTENANCE_SET_ACTION_ID_V1, 'POST'), {
-        preHandler: [app.authenticate, requirePresentUser],
+        preHandler: [app.authenticate, requireOwnSignIn],
         schema: {
             body: MachineMaintenanceSetInputV1Schema,
             response: {
@@ -48,13 +51,12 @@ export function registerMachineMaintenanceRoutes(app: Fastify): void {
             },
         },
     }, async (request, reply) => {
-        const { machineId, window, grants } = request.body;
         const result = await inTx(tx => setMachineMaintenancePolicyInTx(tx, {
+            ...request.body,
             actorAccountId: request.userId,
-            machineId,
-            window,
-            grants,
-        }));
-        return reply.code(result.ok ? 200 : result.error === 'machine_unavailable' ? 404 : 403).send(result);
+        }), { isolationLevel: 'Serializable' });
+        if (!result.ok) return reply.code(result.error === 'machine_unavailable' ? 404 : 403).send(result);
+        return reply.code(200).send({ ...result, policy: projectMachineMaintenancePolicyForClient(result.policy,
+            request.body.includeServiceRestart === true) });
     });
 }

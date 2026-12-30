@@ -69,9 +69,9 @@ export function useHomeAtmosphereValueEditor(): AtmosphereEditor &
 }
 
 /** Picture controls decorate the one value/mutation owner with the actual shown presentation. */
-export function useHomeAtmosphereEditor(): ReturnType<typeof useHomeAtmosphereValueEditor> {
+export function useHomeAtmosphereEditor(surface: 'home' | 'new-session' = 'home'): ReturnType<typeof useHomeAtmosphereValueEditor> {
   const editor = useHomeAtmosphereValueEditor();
-  const atmosphere = useAtmosphere('home');
+  const atmosphere = useAtmosphere(surface);
   const shownPictureRef = atmosphere.source === 'picture' ? atmosphere.picture.ref : editor.value.picture.ref;
   return React.useMemo(() => ({ ...editor, shownPictureRef }), [editor, shownPictureRef]);
 }

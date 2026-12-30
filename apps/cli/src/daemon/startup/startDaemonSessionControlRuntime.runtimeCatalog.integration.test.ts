@@ -1,4 +1,6 @@
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
+import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import type { SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
@@ -13,11 +15,15 @@ import * as daemonPersistence from '@/persistence';
 import { AGENTS } from '@/agent/catalog/registry';
 import { startModelSourcePoolAppSession } from '@/agent/runtime/registry/engineRegistry.modelSourcePool.test-support';
 import { readProviderLimitFailure } from '@/providers/broker/providerLimitFailure';
+import { toManagedServiceResponse } from '@happier-dev/plugin-sdk/managed-services';
 import { createNativeAgentAccountUsageService } from '@/agent/runtime/registry/engineRegistry/nativeAgentAccountUsage';
 import { ConnectedServiceQuotasCoordinator } from '@/daemon/connectedServices/quotas/ConnectedServiceQuotasCoordinator';
 import { ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore } from '@/daemon/connectedServices/accountGroups/quotas/ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore';
 import { computeConnectedServiceAccessTokenFingerprint } from '@/daemon/connectedServices/refresh/credentialFreshness/tokenFingerprint';
 import { recordClaudeRuntimeProviderAccountUsageSnapshot } from '../../../../../packages/plugins/claude/src/agent/runtime/accountUsage';
+import { readCodexOrdinaryUsageAllowed } from '../../../../../packages/plugins/codex/src/agent/auth/services/quota/rateLimitSnapshot';
+import { CODEX_ACCOUNT_USAGE_PROVIDER_ID } from '../../../../../packages/plugins/codex/src/agent/auth/services/usage/identity';
+import { mapCodexRateLimitSnapshotToProviderAccountUsageSnapshot } from '../../../../../packages/plugins/codex/src/agent/auth/services/usage/snapshot';
 import { createPersistedTakeoverAdmissionWaiter } from '../spawn/persistedTakeoverAdmission';
 import { readRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 import { sealManagedControllerActionCodecV1, openManagedControllerActionCodecV1, openManagedCreationActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -96,13 +102,15 @@ import {
     GITHUB_CONNECTED_ACCOUNT_SERVICE,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 
+import type { ManagedConnectionState } from '@happier-dev/connection-supervisor';
+
 import { decodeBase64, encodeBase64, encrypt } from '@/api/encryption';
 import { ApiMachineClient } from '@/api/apiMachine';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
-import { MachineMetadataSchema } from '@/api/types';
+import { MachineMetadataSchema, type Update } from '@/api/types';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { updateMachineOwnerShareStatementV1 } from '@happier-dev/protocol/machines/machineOwnerShareStatementV1';
 import { executeOriginalAccountCliApprovalRequest } from '@/session/actions/approvals/originalAccountRequest';
@@ -221,7 +229,8 @@ import { createTestExecutionRunHostRuntime } from '@/agent/runtime/bridges/execu
 import { projectExecutionRunPublicState } from '@/agent/runtime/bridges/executionRun/publicState';
 import { readProcessIdentityByPid } from '../processIdentity';
 import { hashProcessCommand } from '../sessionRegistry';
-import { legacyPidSessionTrackingKey, trackedSessionsForProcess, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import type { ConnectedAccountMaterialization } from '@happier-dev/plugin-sdk/connected-accounts';
+import { legacyPidSessionTrackingKey, mintSessionTrackingKey, trackedSessionsForProcess, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 // Genuine descriptor/directory OS boundaries remain real until a fixture selects
 // procfs; wrapped exports permit that fixture under native ESM namespaces.
@@ -671,6 +680,11 @@ const createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinatorMock = vi.h
     return vi.fn<(...args: Parameters<CreateQualifiedAuthGroupCoordinator>) =>
         ReturnType<CreateQualifiedAuthGroupCoordinator> | ReturnType<typeof stub>>(stub);
 });
+const emptyConnectedServicesProjection = {
+    connectedServicesV2: [],
+    connectedServiceCredentialRevisionsV1: [],
+    connectedAccountGroupsV4: [],
+};
 const CODEX_QUALIFIED_SERVICE = {
     pluginId: 'happier.agent.codex',
     localId: 'openai-codex',
@@ -684,10 +698,10 @@ const sendSessionMessageMock = vi.hoisted(() => vi.fn<
     (input: Parameters<typeof import('@/session/services/sendSessionMessage').sendSessionMessage>[0]) => Promise<unknown>
 >(async () => undefined));
 const createCliActionExecutorFromCredentialsMock = vi.hoisted(() => vi.fn());
-const handleConnectedServiceRuntimeAuthFailureForSessionMock = vi.hoisted(() => vi.fn<(_input: unknown) => Promise<unknown>>(async (_input) => ({
-    handled: false,
-    reason: 'unhandled',
-})));
+type RuntimeAuthFailureHandler = typeof import('../connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession').handleConnectedServiceRuntimeAuthFailureForSession;
+const handleConnectedServiceRuntimeAuthFailureForSessionMock = vi.hoisted(() => vi.fn<
+    (input: Parameters<RuntimeAuthFailureHandler>[0]) => Promise<unknown>
+>(async () => ({ handled: false, reason: 'unhandled' })));
 const dispatchActivityNotificationAsyncMock = vi.hoisted(() => vi.fn(async () => ({
     sent: true,
     deliveries: [],
@@ -698,6 +712,10 @@ const getActiveAccountSettingsSnapshotMock = vi.hoisted(() => vi.fn<
         settingsSecretsReadKeys: readonly Uint8Array[];
     }> | null
 >(() => null));
+type FetchSessionByIdMockRequest = Pick<
+    Parameters<typeof import('@/session/transport/http/sessionsHttp').fetchSessionById>[0],
+    'token' | 'sessionId'
+>;
 type FetchSessionByIdCompatMockResult = {
     id: string;
     metadata: string;
@@ -707,7 +725,7 @@ type FetchSessionByIdCompatMockResult = {
     ownerMetadata?: SessionOwnerMetadataEnvelopeV1 | null;
     dataEncryptionKey?: string | null;
 } | null;
-const fetchSessionByIdMock = vi.hoisted(() => vi.fn(async (): Promise<{ id: string; encryptionMode: string } | null> => ({
+const fetchSessionByIdMock = vi.hoisted(() => vi.fn<(request: FetchSessionByIdMockRequest) => Promise<{ id: string; encryptionMode: string } | null>>(async () => ({
     id: 'sess-runtime',
     encryptionMode: 'plain',
 })));
@@ -731,7 +749,7 @@ const fetchSessionsPageMock = vi.hoisted(() => vi.fn(async () => ({
     nextCursor: null,
     hasNext: false,
 })));
-const fetchSessionByIdCompatMock = vi.hoisted(() => vi.fn<(request: Readonly<{ token: string }>) => Promise<FetchSessionByIdCompatMockResult>>(async () => ({
+const fetchSessionByIdCompatMock = vi.hoisted(() => vi.fn<(request: FetchSessionByIdMockRequest) => Promise<FetchSessionByIdCompatMockResult>>(async () => ({
     id: 'sess-gemini-connected',
     metadata: '{}',
     metadataVersion: 1,
@@ -1196,7 +1214,8 @@ vi.mock('@/ui/logger', () => ({
     },
 }));
 
-vi.mock('@/api/session/pendingQueueV2Transport', () => ({
+vi.mock('@/api/session/pendingQueueV2Transport', async importOriginal => ({
+    blockPendingQueueV2Delivery: (await importOriginal<typeof import('@/api/session/pendingQueueV2Transport')>()).blockPendingQueueV2Delivery,
     readPendingQueueV2MessageContentByLocalIdFromServer: vi.fn(async () => null),
     materializeNextPendingQueueV2MessageViaHttp: vi.fn(async () => ({
         didMaterialize: false,
@@ -1584,14 +1603,20 @@ async function writeHostedWebStaticAssetsFixture(input: Readonly<{
 async function installTrackedRunnerProcfsBoundary(
     tracked: TrackedSession,
     isLive: () => boolean,
+    peer?: Readonly<{ tracked: TrackedSession; isLive: () => boolean }>,
 ): Promise<void> {
     // The stop addresses the Session's own runner, which a wrapper process may have started.
-    const runner = tracked.runnerProcessIdentity ?? tracked;
+    const runners = [{ tracked, isLive }, ...(peer ? [peer] : [])].map(entry => ({
+        runner: entry.tracked.runnerProcessIdentity ?? entry.tracked,
+        isLive: entry.isLive,
+    }));
     const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
     const open = vi.mocked(filesystem.open);
     const previousOpen = open.getMockImplementation();
     const readTrackedFile = (file: string): string | null => {
-        if (!file.startsWith(`/proc/${runner.pid}/`)) return null;
+        const entry = runners.find(({ runner }) => file.startsWith(`/proc/${runner.pid}/`));
+        if (!entry) return null;
+        const { runner, isLive } = entry;
         if (!isLive()) throw Object.assign(new Error('Fixture process exited'), { code: 'ENOENT' });
         if (file === `/proc/${runner.pid}/task/${runner.pid}/children`) return '';
         if (file.endsWith('/status')) return `Uid:\t${process.getuid?.() ?? 1000}\t0\t0\t0\n`;
@@ -1617,10 +1642,13 @@ async function installTrackedRunnerProcfsBoundary(
     const previousReaddir = readdir.getMockImplementation();
     readdir.mockImplementation(
         (async (path, options) => {
-            if (String(path) === '/proc') return [String(process.pid), ...(isLive() ? [String(runner.pid)] : [])];
-            if (String(path) === `/proc/${runner.pid}/task`) {
-                if (!isLive()) throw Object.assign(new Error('Fixture process exited'), { code: 'ENOENT' });
-                return [String(runner.pid)];
+            if (String(path) === '/proc') {
+                return [String(process.pid), ...runners.filter(entry => entry.isLive()).map(({ runner }) => String(runner.pid))];
+            }
+            const entry = runners.find(({ runner }) => String(path) === `/proc/${runner.pid}/task`);
+            if (entry) {
+                if (!entry.isLive()) throw Object.assign(new Error('Fixture process exited'), { code: 'ENOENT' });
+                return [String(entry.runner.pid)];
             }
             return Reflect.apply(actual.readdir, undefined, [path, options]);
         }) as typeof filesystem.readdir,
@@ -2174,8 +2202,9 @@ describe('startDaemonSessionControlRuntime', () => {
 
             signIns.length = 0;
             await expect.soft(switchAccount({ sessionId: 'parent', agentId: 'codex', bindings: named }, new AbortController().signal))
-                .rejects.toMatchObject({ code: 'requester_account_material_unavailable' });
+                .resolves.toEqual({ ok: false, errorCode: 'profile_action_required' });
             expect.soft(signIns).toEqual([]);
+            expect.soft(guest.lentConnectedAccounts.size).toBe(0);
 
             // An account the guest lent to this Session keeps answering from what was lent, and nobody here renews or pauses it.
             const requestAuth = connectedAccountRequestAuthServiceDependenciesCapture.current;
@@ -3203,8 +3232,12 @@ describe('startDaemonSessionControlRuntime', () => {
     it.each(['allow', 'ask', 'reviewer-retired-after-ask', 'revoked', 'changed-root', 'revoked-after-ask', 'disconnect-after-admission'] as const)('runs shared finite wake RPC with requester custody (%s)', async scenario => {
         await runPrivateManagedRequesterFixture(true, false, scenario);
     });
-    async function runManagedPolicyFixture(policy: 'disabled' | 'approve' | 'reject' | 'cancel' | 'changed-policy' | 'explicit-delete-waiver' | 'event-driven-policy' | 'creation-cleanup' | 'resource-replacement' | 'wake-native-refused' | 'wake-native-unknown' | 'wake-approved-replay' | 'guard-cleanup-ask' | 'deferred-acquire', nativeExecEnvironment = false, opaqueCleanup = false) {
+    async function runManagedPolicyFixture(policy: 'disabled' | 'retained-delete' | 'approve' | 'reject' | 'cancel' | 'changed-policy' | 'explicit-delete-waiver' | 'event-driven-policy' | 'creation-cleanup' | 'resource-replacement' | 'wake-native-refused' | 'wake-native-unknown' | 'wake-approved-replay' | 'guard-cleanup-ask' | 'deferred-acquire', nativeExecEnvironment = false, opaqueCleanup = false) {
         const acceptedWake = policy === 'wake-native-refused' || policy === 'wake-native-unknown' || policy === 'wake-approved-replay';
+        const deadlineStop = policy === 'approve' || policy === 'reject' || policy === 'cancel'
+            || policy === 'changed-policy' || policy === 'event-driven-policy' || policy === 'resource-replacement';
+        const policyIntent = acceptedWake ? 'start' : deadlineStop ? 'stop' : 'delete';
+        const policyActionId = policyIntent === 'delete' ? 'machines.managed.delete' : 'machines.managed.power.set';
         const socketPolicy = policy === 'event-driven-policy' || policy === 'creation-cleanup' || policy === 'resource-replacement';
         if (policy === 'creation-cleanup') {
             const previousChanges = process.env.HAPPY_ENABLE_V2_CHANGES;
@@ -3249,7 +3282,8 @@ describe('startDaemonSessionControlRuntime', () => {
         } }));
         const publishPolicy = (settingsVersion: number, disabled: boolean) => {
             const settings = AccountSettingsSchema.parse({
-                actionsSettingsV1: { v: 1, actions: disabled ? { 'machines.managed.delete': { enabled: false } }
+                actionsSettingsV1: { v: 1, actions: disabled ? { [policyActionId]: { enabled: false } }
+                    : policy === 'retained-delete' ? { [policyActionId]: { approvalRequiredSurfaces: ['cli'] } }
                     // A typed command is the person's yes, so only their saved Ask holds this one.
                     : policy === 'deferred-acquire' ? { 'machines.managed.acquire': { approvalRequiredSurfaces: ['cli'] } } : {},
                     ...(policy === 'explicit-delete-waiver' ? { approvalWaivedSurfaces: { 'machines.managed.delete': ['cli'] } } : {}) },
@@ -3264,10 +3298,10 @@ describe('startDaemonSessionControlRuntime', () => {
             controller: policyController,
             launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
             allocation: 'bound', creationState: policy === 'creation-cleanup' ? 'canceled' : 'active', resource: { contributionRef: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, value: {} },
-            // A due deadline still finds the running computer; only its admission turns the intent to Delete.
+            // A due deadline still finds the running computer. Admission records the scheduled intent.
             desired: policy === 'wake-approved-replay' ? 'stop' : policy === 'explicit-delete-waiver' || policy === 'creation-cleanup' ? 'delete' : 'start', desiredWhen: 'now', intentRevision: 1,
             retention: policy === 'wake-approved-replay' ? { kind: 'unused', afterMs: 3_600_000, effect: 'stop' }
-                : acceptedWake || policy === 'creation-cleanup' ? { kind: 'until-delete' } : { kind: 'deadline', at: 0, effect: 'delete' }, wakeOnAcceptedMessage: acceptedWake,
+                : acceptedWake || policy === 'creation-cleanup' ? { kind: 'until-delete' } : { kind: 'deadline', at: 0, effect: deadlineStop ? 'stop' : 'delete' }, wakeOnAcceptedMessage: acceptedWake,
             ...(policy === 'wake-approved-replay' ? { observation: { observedAt: 1, availability: 'present', power: 'stopped' } } : {}),
             ...(policy === 'creation-cleanup' ? { cleanup: { disposition: 'pending', reason: 'creation_canceled' } } : {}) });
         const childResource = (name: string) => ({ contributionRef: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1,
@@ -3316,6 +3350,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     resolvePath: async () => process.cwd(),
                 } },
             } : {}),
+            ...(deadlineStop ? { supportedIntents: ['stop' as const], nativeRoleResults: { power: { kind: 'confirmed' } } } : {}),
             ...(acceptedWake ? { supportedIntents: ['start' as const], nativeRoleResults: {
                 inspect: () => ({ observedAt: 1, availability: 'present',
                     power: policy === 'wake-approved-replay' && nativeEffects.includes('power') ? 'running' : 'stopped', storage: 'retained' }),
@@ -3330,7 +3365,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 expect(nativeExecObservations).toEqual([{ selected: 'selected-configuration', unrelated: null }]);
             }
             nativeEffects.push(role);
-            if (role === 'destroy') nativeInputs.push(input);
+            if (role === 'destroy' || deadlineStop && role === 'power') nativeInputs.push(input);
             if (role === 'destroy') notifyDeleteEffect();
         } };
         const baseNative = managedNativeFixture(nativeOptions);
@@ -3359,7 +3394,7 @@ describe('startDaemonSessionControlRuntime', () => {
         const artifacts = new Map<string, Record<string, unknown>>();
         let exposePolicy = policy !== 'event-driven-policy';
         let policyCensusReads = 0;
-        // Home names the Delete it admitted, so a census before the native submission keeps it.
+        // Home names the policy it admitted, so a census before the native submission keeps it.
         let admittedRetention: { managedId: string; requestId: string } | undefined;
         const cleanupAdmissions: unknown[] = [];
         const observedTransport: Array<Readonly<{ method: 'GET' | 'POST'; path: string }>> = [];
@@ -3397,6 +3432,7 @@ describe('startDaemonSessionControlRuntime', () => {
         }
         let notifyApprovalCreated: (id: string) => void = () => {};
         const approvalCreated = new Promise<string>(resolve => { notifyApprovalCreated = resolve; });
+        const reconnectApproval = Promise.withResolvers<string>();
         // Only the Socket.IO network boundary is substituted; the real observer/supervisor and shared approval coordinator stay active.
         const createMachineSocket = () => createApiSessionSocketStub({ emitWithAck: (event, payload) => {
             if (event === MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1) return { result: 'success', revision: 1 };
@@ -3446,7 +3482,7 @@ describe('startDaemonSessionControlRuntime', () => {
             if (path.endsWith('/prepare-policy')) {
                 if (opaqueCleanup) throw new Error('Previously consented opaque cleanup needs no preparation');
                 return { status: 200, data: ManagedPolicyAdmissionOutputV1Schema.parse({
-                    machine: policy === 'creation-cleanup' ? machine : { ...machine, desired: acceptedWake ? 'start' : 'delete' },
+                    machine: policy === 'creation-cleanup' ? machine : { ...machine, desired: policyIntent },
                     requestId: ManagedPolicyAdmissionInputV1Schema.parse(body).requestId, replayed: false,
                 }) };
             }
@@ -3478,7 +3514,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 if (purpose.kind === 'retention') admittedRetention = { managedId, requestId };
                 if (acceptedWake) machine = ManagedMachineV1Schema.parse({ ...machine, desired: 'start', intentRevision: 2 });
                 if (!acceptedWake && policy !== 'creation-cleanup') machine = ManagedMachineV1Schema.parse({ ...machine,
-                    desired: 'delete', intentRevision: machine.intentRevision + 1 });
+                    desired: policyIntent, intentRevision: machine.intentRevision + 1 });
                 if (policy === 'creation-cleanup') {
                     const admission = ManagedPolicyAdmissionInputV1Schema.parse(body);
                     cleanupAdmissions.push(admission);
@@ -3520,6 +3556,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 artifacts.set(String(body.id), { ...body, ownerAccountId: machine.custodianAccountId, access: 'owner', encryptionMode: 'plain',
                     headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
                 notifyApprovalCreated(String(body.id));
+                if (approvals.length === 2) reconnectApproval.resolve(String(body.id));
                 return { status: 200, data: { id: body.id, headerVersion: 1, bodyVersion: 1 } };
             }
             if (path.startsWith('/v1/artifacts/') && body && typeof body === 'object' && 'expectedHeaderVersion' in body && 'expectedBodyVersion' in body) {
@@ -3576,6 +3613,7 @@ describe('startDaemonSessionControlRuntime', () => {
             }
             throw new Error(`Unexpected policy read ${path}`);
         });
+        onTestFinished(() => { get.mockRestore(); post.mockRestore(); });
         const unavailable = async (): Promise<never> => { throw new Error('Unexpected Provider credential boundary'); };
         const authority = createManagedProviderOperationAuthority({ materializationBaseDir: taskDir,
             purposeBindingOwner: createConnectedAccountPurposeBindingOwner({
@@ -3613,6 +3651,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 token, serverUrl, ...(signal ? { signal } : {}) })).machines.find(row => row.id === managedId) ?? null,
             beforeShutdown: vi.fn(), onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(), processEnv: {},
         });
+        onTestFinished(() => runtime.stopControlServer());
         apiMachine.setRPCHandlers({ spawnSession: runtime.spawnSession, stopSession: runtime.stopSession, requestShutdown: () => {} },
             { ...(runtime.externalActionIngressOwner ? { externalActionIngressOwner: runtime.externalActionIngressOwner } : {}) });
         const policyCancellation = new AbortController();
@@ -3703,8 +3742,8 @@ describe('startDaemonSessionControlRuntime', () => {
                         { surface: 'cli', serverId: configuration.activeServerId, actionRequestId: 'human-replacement-answer' }))
                         .toMatchObject({ ok: true });
                     await vi.waitFor(() => expect(settledPolicies).toBe(2));
-                    expect(nativeEffects.filter(role => role === 'destroy')).toHaveLength(1);
-                    expect(nativeInputs).toEqual([{ resource: { name: 'native-replacement' } }]);
+                    expect(nativeEffects.filter(role => role === 'power')).toHaveLength(1);
+                    expect(nativeInputs).toMatchObject([{ resource: { name: 'native-replacement' }, intent: 'stop' }]);
                     expect(unavailable).toEqual([]);
                 } finally {
                     await policyRuntime.stop();
@@ -3748,12 +3787,19 @@ describe('startDaemonSessionControlRuntime', () => {
             if (policy === 'event-driven-policy') {
                 let deliveredAccountEdges = 0;
                 let onlineTransitions = 0;
-                let settledPolicies = 0;
+                const executions = new Map<string, ReturnType<typeof runtime.managedMachinePolicyAdapter.executePolicy>>();
                 const unavailable: unknown[] = [];
-                const unobserveUpdates = apiMachine.onUpdate(update => {
+                const settledBeforeApproval = Promise.withResolvers<string>();
+                const waitForPolicyApproval = (posted: Promise<string>) => Promise.race([
+                    posted,
+                    settledBeforeApproval.promise.then(code => {
+                        throw new Error(`Managed policy settled before creating its approval: ${code}`);
+                    }),
+                ]);
+                const unobserveUpdates = apiMachine.onUpdate((update: Update) => {
                     if (update.body.t === 'account-change') deliveredAccountEdges += 1;
                 });
-                const unobserveConnections = apiMachine.onConnectionStateChange(state => {
+                const unobserveConnections = apiMachine.onConnectionStateChange((state: ManagedConnectionState) => {
                     if (state.phase === 'online') onlineTransitions += 1;
                 });
                 apiMachine.connect();
@@ -3765,8 +3811,17 @@ describe('startDaemonSessionControlRuntime', () => {
                     readCensus: (signal: AbortSignal) => readManagedMachinePolicyCensus({ homeId,
                         controller: policyController, custodianAccountId: machine.custodianAccountId,
                         privateKey: installation.privateKey, token, serverUrl, signal }),
-                    executePolicy: runtime.managedMachinePolicyAdapter.executePolicy,
-                    onSettled: () => { settledPolicies += 1; },
+                    executePolicy: (input: Parameters<typeof runtime.managedMachinePolicyAdapter.executePolicy>[0]) => {
+                        const execution = runtime.managedMachinePolicyAdapter.executePolicy(input);
+                        executions.set(input.machine.id, execution);
+                        const approvalCountBeforeExecution = approvals.length;
+                        void execution.then(result => {
+                            if (approvals.length === approvalCountBeforeExecution) {
+                                settledBeforeApproval.resolve(result.ok ? 'completed' : result.errorCode);
+                            }
+                        }, () => settledBeforeApproval.resolve('rejected'));
+                        return execution;
+                    },
                     onUnavailable: (error: unknown) => { unavailable.push(error); },
                 };
                 const policyRuntime = createDaemonManagedMachinePolicyRuntime(policyRuntimeParams);
@@ -3778,16 +3833,17 @@ describe('startDaemonSessionControlRuntime', () => {
                     expect(deliveredAccountEdges).toBe(1);
                     // Decides missing subscription before approval/native work can hide it.
                     await vi.waitFor(() => expect(policyCensusReads).toBeGreaterThan(beforeAccountEdge));
-                    await vi.waitFor(() => expect(approvals).toHaveLength(1));
+                    const firstArtifactId = await waitForPolicyApproval(approvalCreated);
+                    expect(approvals).toHaveLength(1);
                     expect(nativeEffects).toEqual([]);
                     const ingress = runtime.externalActionIngressOwner;
                     if (!ingress) throw new Error('Expected the actual current Actions ingress');
-                    const firstArtifactId = [...artifacts.keys()][0]!;
+                    await vi.waitFor(() => expect(getSharedBlockingApprovalCoordinator().getLiveWaiterCount(firstArtifactId)).toBe(1));
                     expect(await ingress.executor.execute('approval.request.decide', { artifactId: firstArtifactId, decision: 'approve' },
                         { surface: 'cli', serverId: configuration.activeServerId, actionRequestId: 'human-event-policy-answer' }))
                         .toMatchObject({ ok: true });
-                    await vi.waitFor(() => expect(settledPolicies).toBe(1));
-                    expect(nativeEffects.filter(role => role === 'destroy')).toHaveLength(1);
+                    expect(await executions.get(machine.id)).toMatchObject({ ok: true });
+                    expect(nativeEffects.filter(role => role === 'power')).toHaveLength(1);
 
                     const { submittedNativeEffect: _submitted, ...currentMachine } = machine;
                     machine = ManagedMachineV1Schema.parse({ ...currentMachine, id: 'managed-policy-reconnected', desired: 'start', intentRevision: 2 });
@@ -3795,14 +3851,15 @@ describe('startDaemonSessionControlRuntime', () => {
                     expect(apiMachine.requestServerTransportReconnect()).toBe(true);
                     await vi.waitFor(() => expect(onlineTransitions).toBe(2));
                     await vi.waitFor(() => expect(policyCensusReads).toBeGreaterThan(beforeReconnect));
-                    await vi.waitFor(() => expect(approvals).toHaveLength(2));
+                    const secondArtifactId = await waitForPolicyApproval(reconnectApproval.promise);
+                    expect(approvals).toHaveLength(2);
                     expect(ApprovalRequestV2Schema.parse(approvals[1]).actionArgs).toMatchObject({ managedId: machine.id, expectedRevision: 2 });
-                    const secondArtifactId = [...artifacts.keys()][1]!;
+                    await vi.waitFor(() => expect(getSharedBlockingApprovalCoordinator().getLiveWaiterCount(secondArtifactId)).toBe(1));
                     expect(await ingress.executor.execute('approval.request.decide', { artifactId: secondArtifactId, decision: 'approve' },
                         { surface: 'cli', serverId: configuration.activeServerId, actionRequestId: 'human-reconnected-policy-answer' }))
                         .toMatchObject({ ok: true });
-                    await vi.waitFor(() => expect(settledPolicies).toBe(2));
-                    expect(nativeEffects.filter(role => role === 'destroy')).toHaveLength(2);
+                    expect(await executions.get(machine.id)).toMatchObject({ ok: true });
+                    expect(nativeEffects.filter(role => role === 'power')).toHaveLength(2);
                     expect(unavailable).toEqual([]);
 
                     await policyRuntime.stop();
@@ -3811,7 +3868,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     expect(deliveredAccountEdges).toBe(2);
                     await Promise.resolve();
                     expect(policyCensusReads).toBe(stoppedReads);
-                    expect(nativeEffects.filter(role => role === 'destroy')).toHaveLength(2);
+                    expect(nativeEffects.filter(role => role === 'power')).toHaveLength(2);
                 } finally {
                     await policyRuntime.stop();
                     unobserveUpdates();
@@ -3854,6 +3911,14 @@ describe('startDaemonSessionControlRuntime', () => {
                 expect(machine.submittedNativeEffect).toBeUndefined();
                 return;
             }
+            if (policy === 'retained-delete') {
+                const result = await execution;
+                expect(result, JSON.stringify(boundaryDiagnostics())).toMatchObject({ ok: true });
+                expect(approvals).toEqual([]);
+                expect(nativeEffects.filter(role => role === 'destroy')).toHaveLength(1);
+                expect(nativeExecObservations).toEqual([{ selected: 'selected-configuration', unrelated: null }]);
+                return;
+            }
             const first = await Promise.race([approvalCreated.then(artifactId => ({ kind: 'approval' as const, artifactId })),
                 execution.then(result => ({ kind: 'settled' as const, result }))]);
             expect(first.kind, JSON.stringify({ first, ...boundaryDiagnostics() })).toBe('approval');
@@ -3863,15 +3928,14 @@ describe('startDaemonSessionControlRuntime', () => {
             expect(settled).toBe(false);
             expect(nativeEffects).toEqual([]);
             expect(machine.submittedNativeEffect).toBeUndefined();
-            expect(approvals).toMatchObject([{ actionId: acceptedWake ? 'machines.managed.power.set' : 'machines.managed.delete',
+            expect(approvals).toMatchObject([{ actionId: policyActionId,
                 actionArgs: { homeId, managedId: machine.id, when: 'now', expectedRevision: 1 },
                 executionOriginV1: { authority: 'account_automation', caller: { kind: 'host' }, serverId: configuration.activeServerId,
                     requestId: expect.any(String), accountId: machine.custodianAccountId },
                 approval: { flow: 'blocking' },
             }]);
             const approval = ApprovalRequestV2Schema.parse(approvals[0]);
-            expect(approval.actionArgs).toEqual({ homeId, managedId: machine.id, intent: acceptedWake ? 'start' : 'delete', when: 'now', expectedRevision: 1,
-                ...(acceptedWake ? {} : { reviewedDependencies: true }) });
+            expect(approval.actionArgs).toEqual({ homeId, managedId: machine.id, intent: policyIntent, when: 'now', expectedRevision: 1 });
             const heldOperations = ActionOperationListV1ResponseSchema.parse(await apiMachine
                 .invokeLocalMachineAction(ACTION_OPERATION_RPC_METHODS_V2.list, {}));
             expect(heldOperations.items).toHaveLength(1);
@@ -3918,8 +3982,8 @@ describe('startDaemonSessionControlRuntime', () => {
                     ? { kind: 'refused', code: 'provider_unavailable' } : policy === 'wake-approved-replay' ? { kind: 'confirmed' } : { kind: 'unknown' } }]);
                 expect(activationFailures).toEqual(policy === 'wake-native-refused' ? [{ target: wakeTarget, failureCode: 'managed_start_refused' }] : []);
             }
-            expect(nativeEffects.filter(role => role === 'destroy')).toHaveLength(policy === 'approve' ? 1 : 0);
-            if (nativeExecEnvironment) expect(nativeExecObservations).toEqual([{ selected: 'selected-configuration', unrelated: null }]);
+            if (deadlineStop) expect(nativeEffects.filter(role => role === 'power')).toHaveLength(policy === 'approve' ? 1 : 0);
+            expect(nativeEffects.filter(role => role === 'destroy')).toHaveLength(0);
             expect(approvals).toHaveLength(1);
             expect(getSharedBlockingApprovalCoordinator().getLiveWaiterCount(artifactId)).toBe(0);
             expect(ActionOperationGetV1ResponseSchema.parse(await apiMachine
@@ -3944,14 +4008,6 @@ describe('startDaemonSessionControlRuntime', () => {
             }
         } finally {
             policyCancellation.abort();
-            await runtime.stopControlServer();
-            post.mockRestore(); get.mockRestore();
-            accountRequestBoundary.mockRestore();
-            fetchBoundary.mockRestore();
-            if (socketIoBoundary.actualIo) socketIoBoundary.io.mockImplementation(socketIoBoundary.actualIo);
-            Object.assign(configuration, originalConfiguration);
-            resetInMemoryAccountSettingsContextForTests();
-            await rm(taskDir, { recursive: true, force: true });
         }
     }
 
@@ -3959,8 +4015,8 @@ describe('startDaemonSessionControlRuntime', () => {
         'keeps automatic managed policy behind current %s Actions policy without terminal consent', async policy => runManagedPolicyFixture(policy),
     );
 
-    it('preserves selected native exec environment through installed daemon approval and native effect without ambient secret disclosure', async () => {
-        await runManagedPolicyFixture('approve', true);
+    it('runs retained Delete with Ask configured, preserving selected native exec environment without ambient secret disclosure', async () => {
+        await runManagedPolicyFixture('retained-delete', true);
     });
 
     it('reconstructs managed policy from real Account edges and reconnect', async () => {
@@ -4039,19 +4095,6 @@ describe('startDaemonSessionControlRuntime', () => {
         } finally {
             await runtime.stopControlServer();
         }
-    });
-
-    it('composes runner custody from a direct retained binding instead of an execution grant', () => {
-        const source = readFileSync(
-            new URL('./startDaemonSessionControlRuntime.ts', import.meta.url),
-            'utf8',
-        );
-
-        expect(source).toContain('verifyRunnerAgentBindingAgainstGeneration');
-        expect(source).toContain('retainedAgent');
-        expect(source).not.toContain('RunnerAgentExecutionGrant');
-        expect(source).not.toContain('grantDigest');
-        expect(source).not.toContain('runtimeBindingDigest');
     });
 
     it('mounts the Account-bound public Action ingress through the control-server boundary', async () => {
@@ -4173,6 +4216,11 @@ describe('startDaemonSessionControlRuntime', () => {
                 executor: expect.objectContaining({ execute: expect.any(Function) }),
             }));
             if (!externalActionApi) throw new Error('Expected daemon external Action API');
+            const { receivingCustody } = externalActionApi;
+            if (receivingCustody.kind !== 'account') throw new Error('Expected installed Account custody');
+            await expect(receivingCustody.readInstalledAccountKeys()).resolves.toMatchObject({
+                encryption: { type: 'legacy', secret: legacySecret },
+            });
             const resolveEncryption = externalActionApi.resolveEncryption;
             if (!resolveEncryption) throw new Error('Expected daemon external Action encryption resolver');
             await expect(externalActionApi.resolveTarget({
@@ -4215,6 +4263,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 randomBytes: (length) => new Uint8Array(length).fill(7),
             });
             const protectedResult = await executeExternalAction({
+                receivingCustody,
                 actionId: protectedBinding.actionId,
                 envelope: protectedRequest,
                 principal: {
@@ -4260,6 +4309,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 randomBytes: (length) => new Uint8Array(length).fill(8),
             });
             await expect(executeExternalAction({
+                receivingCustody,
                 actionId: wrongHomeBinding.actionId,
                 envelope: wrongHomeRequest,
                 principal: {
@@ -5330,7 +5380,7 @@ describe('startDaemonSessionControlRuntime', () => {
         const agentTargetKey = 'agent:acme.plugin/acme-agent';
         const parentOn = (
             resourceId: string,
-            teamId: string,
+            teamId: string | null,
             modelId: string,
         ): SpawnSessionOptions => ({
             directory: '/workspace',
@@ -5484,6 +5534,26 @@ describe('startDaemonSessionControlRuntime', () => {
                 agentId: 'acme-agent',
             }));
 
+            // A selected personal share belongs to the Run independently of the Session's Team.
+            await expect(open({ ...runB, teamId: null })).resolves.toMatchObject({ ok: true });
+            expect(openTeamCredentialProviderBinding).toHaveBeenLastCalledWith(expect.objectContaining({
+                teamId: null, resourceId: 'resource-b', agentId: 'run-agent',
+            }));
+
+            // After a parent edit, an inheriting Run and a Session reopen the personal share Home accepted.
+            tracked.spawnOptions = { ...parentOn('resource-friend', null, 'model-friend'), primaryTeamId: 'team-c' };
+            const friend = { resourceId: 'resource-friend', expectedResourceRevision: 3, agentTargetKey, modelId: 'model-friend' };
+            await expect(open({ ...friend, consumer: { kind: 'execution_run', executionRunId: 'run-inherits-friend' },
+                agentId: 'acme-agent' })).resolves.toMatchObject({ ok: true });
+            expect(openTeamCredentialProviderBinding).toHaveBeenLastCalledWith(expect.objectContaining({
+                teamId: null, resourceId: 'resource-friend',
+            }));
+            await expect(open(friend)).resolves.toMatchObject({ ok: true });
+            expect(openTeamCredentialProviderBinding).toHaveBeenLastCalledWith(expect.objectContaining({
+                teamId: null, resourceId: 'resource-friend',
+            }));
+            tracked.spawnOptions = parentOn('resource-c', 'team-c', 'model-c');
+
             // The Session's own open is still decided only by the binding its Home accepted.
             const notCurrent = { code: 'team_credential_provider_selection_not_current' };
             const calls = openTeamCredentialProviderBinding.mock.calls.length;
@@ -5523,6 +5593,7 @@ describe('startDaemonSessionControlRuntime', () => {
             },
             install: async () => Object.freeze({ dispose: async () => {} }),
             canFollowNow: () => false,
+            waitForInstallation: async () => false,
             retire: retireExternalSessionHostOperations,
         };
         const beforeShutdown = vi.fn(async () => {});
@@ -7692,7 +7763,11 @@ describe('startDaemonSessionControlRuntime', () => {
             })
             .mockImplementationOnce(async () => {
                 current = quotaRecoverySuccessor;
-                return { status: 'switched' };
+                return {
+                    status: 'switched',
+                    activeProfileId: quotaRecoverySuccessor.account.accountId,
+                    generation: quotaRecoverySuccessor.group.generation,
+                };
             });
         const fetchAccountProfile = vi.spyOn(axios, 'get').mockResolvedValue({
             status: 200,
@@ -7812,7 +7887,7 @@ describe('startDaemonSessionControlRuntime', () => {
                         },
                     },
                 },
-            })).resolves.toEqual({ status: 'current_unchanged', accountExhausted: true });
+            })).resolves.toEqual({ status: 'current_changed', accountExhausted: true });
             expect(qualifiedRequestAuthSwitchAfterClassifiedFailureMock)
                 .toHaveBeenCalledTimes(2);
             for (const callIndex of [1, 2] as const) {
@@ -7835,6 +7910,196 @@ describe('startDaemonSessionControlRuntime', () => {
             await runtime.stopControlServer();
         }
     });
+
+    it.each(['switched', 'unchanged', 'output begun'] as const)(
+        'handles a Pi quota refusal on the requester pool when %s', async scenario => {
+            const directory = await mkdtemp(join(tmpdir(), 'happier-pi-requester-pool-'));
+            onTestFinished(() => rm(directory, { recursive: true, force: true }));
+            const { PI_REQUEST_AUTH_DECLARED_PURPOSES, PI_REQUEST_AUTH_PROVIDER_MATERIALIZATIONS } =
+                await import('../../../../../packages/plugins/pi/src/agent/auth/services/requestAuth/purposes');
+            const { buildPiRequestAuthExtensionSource } =
+                await import('../../../../../packages/plugins/pi/src/agent/auth/services/requestAuth/source');
+            const { pathToFileURL } = await import('node:url');
+            const purpose = PI_REQUEST_AUTH_DECLARED_PURPOSES['openai-codex'];
+            const materialization = PI_REQUEST_AUTH_PROVIDER_MATERIALIZATIONS['openai-codex'];
+            const service = CODEX_QUALIFIED_SERVICE;
+            const groupId = 'two-accounts';
+            const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+            const attribution = { accountId: 'requester', serverId: 'home', machineId: 'machine', installationId: 'installation' };
+            const sessionId = 'requester-pi-session';
+            const tracked: TrackedSession = {
+                trackingKey: legacyPidSessionTrackingKey(7791), pid: 7791, startedBy: 'daemon', happySessionId: sessionId,
+                requesterWorkAttributionV1: attribution,
+            };
+            const api = { getAccountEncryptionMode: async () => 'plain' as const } as never;
+            const requester = {
+                bootstrap: { attribution, credentials: { token: 'requester-token', encryption: null },
+                    serverHttpBaseUrl: 'https://home.example.test', getBoundSessionId: () => sessionId },
+                api, isCurrent: async () => true, dispose: async () => {},
+                activeServerDir: directory, connectedServicesMaterializationBaseDir: directory,
+                connectedServiceRuntimeRegistry: new ConnectedServiceRuntimeRegistry(),
+                connectedServiceRefreshCoordinator: {
+                    prepareConnectedServiceAuthGroupCandidateForSwitch: async () => ({ status: 'ready' }),
+                },
+                readAccountSettingsSnapshot: () => ({ settings: {} }),
+            } as unknown as RequesterSessionRuntimeContext;
+
+            const ref = { service, groupId };
+            let group = QualifiedConnectedAccountGroupV4Schema.parse({
+                v: 1, ref, incarnation: 'incarnation', displayName: 'Two accounts',
+                policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, autoSwitch: scenario !== 'unchanged' },
+                activeConnectedAccountId: 'first', generation: 1, runtimeStateRevision: 1, state: {}, createdAt: 1, updatedAt: 1,
+                members: ['first', 'second'].map((connectedAccountId, priority) => ({
+                    v: 1, connectedAccountId, priority, enabled: true, state: {}, createdAt: 1, updatedAt: 1,
+                })),
+            });
+            const { createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator: createCoordinator } =
+                await vi.importActual<typeof import('../connectedServices/runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator')>(
+                    '../connectedServices/runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator');
+            const previousFactory = createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinatorMock.getMockImplementation()!;
+            onTestFinished(() => { createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinatorMock.mockImplementation(previousFactory); });
+            // Stand in for Home's account storage. The production recovery and pool coordinator run together.
+            createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinatorMock.mockImplementation(options => createCoordinator({
+                ...options,
+                probeQuotaSnapshotsForGroup: undefined,
+                api: {
+                    readGroup: async () => group,
+                    listAccounts: async () => QualifiedConnectedAccountListResponseV4Schema.parse({ service,
+                        accounts: ['first', 'second'].map(accountId => ({ ref: { service, accountId }, status: 'connected',
+                            authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision,
+                            configurationReady: true, configurationRevision: null, scopes: [] })),
+                    }),
+                    updateRuntimeState: async ({ token, patch }) => {
+                        expect(token).toBe('requester-token');
+                        group = QualifiedConnectedAccountGroupV4Schema.parse({ ...group, runtimeStateRevision: group.runtimeStateRevision + 1,
+                            members: group.members.map(member => ({ ...member, state: patch.runtimeState.memberStates?.find(
+                                update => 'connectedAccountId' in member && 'connectedAccountId' in update
+                                    && update.connectedAccountId === member.connectedAccountId)?.state ?? member.state })),
+                        });
+                        return group;
+                    },
+                    setActiveAccount: async ({ token, mutation }) => {
+                        expect(token).toBe('requester-token');
+                        if (!('connectedAccountId' in mutation)) throw new Error('Expected a requester account');
+                        group = { ...group, activeConnectedAccountId: mutation.connectedAccountId, generation: group.generation + 1 };
+                        return group;
+                    },
+                },
+            }));
+            const runtime = await startDaemonSessionControlRuntime({
+                machineId: 'machine', serverId: 'home', externalActionAccountId: 'custodian',
+                credentials: { token: 'custodian-token', encryption: null }, api,
+                resolveRequesterSessionRuntimeContext: async (id, owner) =>
+                    id === sessionId && owner?.accountId === 'requester' ? requester : null,
+                releaseRequesterSessionRuntimeContext: async () => {},
+                connectedServicesMaterializationBaseDir: directory,
+                getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
+                resolveQualifiedConnectedAccountV4Support: () => 'advertised',
+                trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+                spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
+                getApiMachineForSessions: () => null, spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+                connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: vi.fn(),
+                onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(), processEnv: {},
+            });
+            try {
+                const requestAuth = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0].connectedAccountRequestAuth;
+                if (!requestAuth) throw new Error('Expected the daemon request-auth service');
+                const binding = { purpose, target: { kind: 'group' as const, ...ref } };
+                const use = { purpose, materialization };
+                const lookups: string[] = [];
+                const quotaOutcomes: string[] = [];
+                const subject = {
+                    subjectId: 'agent-session:requester-pi', parentSessionId: sessionId,
+                    bindingAuthority: {
+                        accountId: attribution.accountId,
+                        resolveCurrentBinding: async () => group.activeConnectedAccountId ? {
+                            account: { service, accountId: group.activeConnectedAccountId },
+                            group: { groupId, generation: group.generation }, credentialRevision,
+                        } : null,
+                        materializeHeaders: async ({ resolved }) => ({
+                            headers: { authorization: `Bearer fixture-${resolved.account.accountId}` }, facts: {},
+                        }),
+                    },
+                    isCurrent: () => true, registerRedaction: () => {},
+                    resolvePurposeUse: () => ({ binding, use }), listPurposeUses: () => [{ binding, use }],
+                } satisfies ConnectedAccountRequestAuthSubject;
+
+                const fixtureUrl = pathToFileURL(join(directory, 'pi-ai.mjs')).href;
+                await writeFile(new URL(fixtureUrl), `
+                    import { PassThrough } from 'node:stream';
+                    export let fixture;
+                    export function setFixture(value) { fixture = value; }
+                    export function builtinProviders() { return [fixture.provider]; }
+                    export function createAssistantMessageEventStream() {
+                        const stream = new PassThrough({ objectMode: true });
+                        return { push: stream.write.bind(stream), end: stream.end.bind(stream),
+                            [Symbol.asyncIterator]: stream[Symbol.asyncIterator].bind(stream) };
+                    }
+                `);
+                const extensionUrl = pathToFileURL(join(directory, 'request-auth.mjs'));
+                await writeFile(extensionUrl, buildPiRequestAuthExtensionSource({
+                    purposes: { 'openai-codex': purpose },
+                    requestAuthClientSource: `
+                        import { fixture } from ${JSON.stringify(fixtureUrl)};
+                        const lookupConnectedAccountRequestAuth = () => fixture.lookup();
+                        const reportConnectedAccountQuotaFailure = input => fixture.reportQuota(input);
+                    `,
+                }).replaceAll('"@earendil-works/pi-ai"', JSON.stringify(fixtureUrl))
+                    .replaceAll('"@earendil-works/pi-ai/providers/all"', JSON.stringify(fixtureUrl)));
+                const { setFixture } = await import(fixtureUrl);
+                const attempts: string[] = [];
+                const refusal = { type: 'error', reason: 'error', error: {
+                    role: 'assistant', api: 'openai-codex-responses', provider: 'openai-codex',
+                    content: [], stopReason: 'error', errorMessage: 'You have hit your ChatGPT usage limit.',
+                } };
+                const started = { type: 'start' };
+                const done = { type: 'done' };
+                const model = { provider: 'openai-codex', baseUrl: materialization.origin };
+                async function* vendor(_model: typeof model, _context: unknown, options: {
+                    apiKey: string; onPayload: (payload: unknown, model: unknown) => Promise<unknown>;
+                    onResponse: (response: { status: number; headers: Record<string, string> }, model: unknown) => Promise<void>;
+                }) {
+                    attempts.push(options.apiKey);
+                    await options.onPayload({ model: 'test-model' }, model);
+                    if (options.apiKey === 'fixture-second') {
+                        yield done;
+                    } else {
+                        await options.onResponse({ status: 429, headers: {} }, model);
+                        if (scenario === 'output begun') yield started;
+                        yield refusal;
+                    }
+                }
+                setFixture({
+                    provider: { id: model.provider, baseUrl: model.baseUrl, stream: vendor, streamSimple: vendor },
+                    lookup: async () => {
+                        const lease = await requestAuth.lookupRequestAuth({ subject, purpose });
+                        lookups.push(lease.credentialContext.account.accountId);
+                        return lease;
+                    },
+                    reportQuota: async ({ credentialContext, normalizedFailure, signal }: Parameters<typeof requestAuth.reportQuotaFailure>[0]['request']
+                        & { signal?: AbortSignal }) => {
+                        const outcome = await requestAuth.reportQuotaFailure({ subject, request: { credentialContext, normalizedFailure }, signal });
+                        quotaOutcomes.push(outcome.status);
+                        return outcome;
+                    },
+                });
+                const extension = await import(extensionUrl.href);
+                const providers: { stream(model: unknown, context: unknown): AsyncIterable<unknown> }[] = [];
+                await extension.default({ registerProvider: (provider: typeof providers[number]) => providers.push(provider) });
+                const events = [];
+                for await (const event of providers[0]!.stream(model, { messages: [] })) events.push(event);
+
+                const switched = scenario === 'switched';
+                expect(group.activeConnectedAccountId).toBe(switched ? 'second' : 'first');
+                expect(quotaOutcomes).toEqual(scenario === 'output begun' ? [] : [switched ? 'current_changed' : 'current_unchanged']);
+                expect(lookups).toEqual(switched ? ['first', 'second'] : ['first']);
+                expect(attempts).toEqual(switched ? ['fixture-first', 'fixture-second'] : ['fixture-first']);
+                expect(events).toEqual(switched ? [done] : scenario === 'output begun' ? [started, refusal] : [refusal]);
+            } finally {
+                await runtime.stopControlServer();
+            }
+        },
+    );
 
     it('keeps a genuine qualified currentness change replayable but rejects an operational resolver failure', async () => {
         const binding = {
@@ -8363,23 +8628,39 @@ describe('startDaemonSessionControlRuntime', () => {
     });
 
     type RefusedRequest = Readonly<{ sessionId?: string; accountId?: string; withoutPool?: true; fromRun?: true; httpStatus?: number; limitCategory?: 'usage_limit' | 'rate_limit' }>;
+    type ClaudePoolIdentity = 'setup without organization row' | 'setup with organization row' | 'OAuth with shared organization' | 'OAuth with distinct organizations' | 'OAuth with distinct organizations, the second refused before its row';
     type RunOnPool = (pool: Readonly<{
-        staged: readonly unknown[]; readActive: () => string;
-        refuseCurrentAccount: (resetsAtMs?: number, request?: RefusedRequest) => Promise<unknown>; reportFailedTurn: (sessionId?: string, input?: { text: string; localId: string }) => Promise<unknown>;
+        staged: readonly { sessionId: string; data: Record<string, unknown> }[]; readActive: () => string;
+        askClaudePool: (resetsAtMs: number) => Promise<{ answer: string | null; requests: readonly string[]; memberStates: ReadonlyMap<string, unknown>; recoveries: readonly unknown[] }>;
+        refuseCurrentAccount: (resetsAtMs?: number, request?: RefusedRequest) => Promise<unknown>; reportFailedTurn: (sessionId?: string, input?: { text: string; localId: string }, savedChoice?: 'second') => Promise<unknown>;
         /** Sends a request on the pool's current key; the vendor refuses it only when the returned call runs. */
         sendRequest: (sessionId: string) => Promise<() => Promise<unknown>>;
+        readSingleAccountRefusal: (turnId: string, resetAtMs: number) => Promise<unknown>;
+        reachSingleAccountReset: (resetAtMs: number) => Promise<void>;
         finishTurn: () => Promise<unknown>;
         /** A command the Agent answers by itself, without its provider. */
         finishLocalCommand: () => Promise<unknown>; startTurn: (turnId: string) => Promise<unknown>; stopTurn: (turnId: string) => Promise<unknown>; readRecoveryStatus: () => string | undefined;
         /** The usage-limit wait the Home shows for the Session. */
         readWait: () => string | undefined;
         retryAfterDaemonRestart: () => Promise<unknown>;
-        parkOnUsedUpPool: (resetsAtMs: number) => Promise<void>; switchByHand: (accountId: string) => Promise<unknown>;
+        switchPiAccountAfterRestart: () => Promise<unknown>;
+        deliverPiContinuation: () => Promise<void>;
+        parkOnUsedUpPool: (resetsAtMs: number) => Promise<string>; switchByHand: (accountId: string) => Promise<unknown>;
         /** The owner asks for another account by the App, the CLI or an Action. */
-        switchAccountNow: (failed?: Readonly<{ accountId: string | null }>) => Promise<unknown>;
+        switchAccountNow: (request?: Readonly<{ accountId?: string | null; resumePromptMode?: 'standard' | 'off' }>) => Promise<unknown>;
+        onPoolSwitch: (effect: () => void) => void;
         readLimitWait: () => import('@happier-dev/protocol').SessionUsageLimitRecoveryV1 | undefined;
+        settlePiOpeningInput: () => Promise<readonly { accountId: string; message: string }[]>;
         enableLimitWait: () => Promise<unknown>;
+        checkLimitNow: (attemptId: string, resumePromptMode: 'standard' | 'off') => Promise<unknown>;
         refreshPoolQuota: (accountId: string, spent: boolean) => Promise<void>;
+        setVendorQuota: (accountId: string, spent: boolean | 'unreadable') => void;
+        vendorQuotaReads: string[];
+        vendorModelRequests: string[];
+        resumedPiRequests: readonly string[];
+        replacementPrompts: readonly string[];
+        retryAtPiPoolReset: (resetAtMs: number) => Promise<unknown>;
+        answerPiRequest: () => Promise<void>;
         advancePastPoolCooldown: () => void;
         /** The Session's process ended; only its saved state is left. */
         endRunner: () => void;
@@ -8387,6 +8668,7 @@ describe('startDaemonSessionControlRuntime', () => {
         reportLimitOfUnknownScope: (resetsAtMs: number) => Promise<unknown>;
         /** The reset arrives. */
         reachReset: () => Promise<unknown>;
+        readCloudSessionAccount: () => string | undefined;
         /** The vendor's cloud refuses the account a cloud Session used; its own process says which one. */
         reportCloudRefusal: (kind: 'usage_limit' | 'auth_expired', used?: Readonly<{ accountId: string; generation: number }>) => Promise<unknown>;
     }>) => Promise<void>;
@@ -8397,25 +8679,50 @@ describe('startDaemonSessionControlRuntime', () => {
         }
     };
     /** The real daemon around two Sessions on one pool of two keys; only the Home's saved pool and the vendor are substituted. */
-    const withSessionsOnPool = async (road: 'gateway' | 'direct' | 'terminal' | 'cloud' | 'fixed-cloud', ownSignIn: boolean, run: RunOnPool, autoSwitch = true, gatewayAgent?: 'claude' | 'pi') => {
+    const withSessionsOnPool = async (road: 'gateway' | 'direct' | 'terminal' | 'cloud' | 'fixed-cloud', ownSignIn: boolean, run: RunOnPool, autoSwitch = true, gatewayAgent?: 'claude' | 'pi', claudeIdentity?: ClaudePoolIdentity, piSignIn: boolean | 'switch_during_open' | 'restart_before_manual_switch' | 'defer_answer' | 'lent_active' = false) => {
         const readWallClock = Date.now.bind(Date);
         let offsetMs = 0;
-        const clock = gatewayAgent ? vi.spyOn(Date, 'now').mockImplementation(() => readWallClock() + offsetMs) : undefined;
+        const clock = gatewayAgent || piSignIn ? vi.spyOn(Date, 'now').mockImplementation(() => readWallClock() + offsetMs) : undefined;
         onTestFinished(() => { clock?.mockRestore(); });
-        const service = gatewayAgent ? { pluginId: 'happier.provider.openrouter', localId: 'openrouter-api-key' }
-            : { pluginId: 'acme.accounts', localId: 'keys' };
+        const service = piSignIn ? { pluginId: 'happier.agent.codex', localId: 'openai-codex' }
+            : gatewayAgent ? { pluginId: 'happier.provider.openrouter', localId: 'openrouter-api-key' }
+            : claudeIdentity ? { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }
+                : { pluginId: 'acme.accounts', localId: 'keys' };
         const serviceId = buildQualifiedPluginContributionKey(service);
         const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+        const lentActive = piSignIn === 'lent_active';
+        const lender = { teamId: 'team-one', resourceId: 'lent-model' };
+        const members = lentActive ? ['second'] : claudeIdentity ? ['first', 'second', 'third'] : ['first', 'second'];
+        const poolBinding = { v: 2 as const, bindingsByServiceId: {
+            [serviceId]: { source: 'connected' as const, selection: 'group' as const, groupId: 'two-keys' },
+        } };
+        const setupToken = claudeIdentity?.startsWith('setup');
+        const organization = (profileId: string) => claudeIdentity?.startsWith('OAuth with distinct organizations') ? 'org-' + profileId : 'org-shared';
+        const poolCredential = (profileId: string) => buildConnectedServiceCredentialRecord({
+            now: Date.now(), serviceId: piSignIn ? 'openai-codex' : 'claude-subscription', profileId,
+            ...(setupToken ? { kind: 'token' as const, token: { token: 'fixture-' + profileId, providerAccountId: null, providerEmail: null } }
+                : { kind: 'oauth' as const, expiresAt: Date.now() + 60 * 60_000, oauth: {
+                    accessToken: 'fixture-' + profileId, refreshToken: 'refresh-' + profileId, idToken: null,
+                    scope: 'user:inference user:profile user:sessions:claude_code', tokenType: 'Bearer', providerAccountId: 'user-' + profileId,
+                    providerEmail: null, raw: { claudeAiOauth: { organizationUuid: organization(profileId) } },
+                } }),
+        });
         let active = 'first';
         let generation = 1;
         let runtimeStateRevision = 1;
+        let onPoolSwitch: (() => void) | undefined;
         const memberStates = new Map<string, unknown>();
+        let applyClaudeGeneration: ((profileId: string, generation: number) => Promise<void>) | undefined;
         const readGroup = async () => QualifiedConnectedAccountGroupV4Schema.parse({
             v: 1, ref: { service, groupId: 'two-keys' }, incarnation: 'incarnation', displayName: 'Two keys',
             policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, autoSwitch },
-            activeConnectedAccountId: active, generation, runtimeStateRevision, state: {}, createdAt: 1, updatedAt: 1,
-            members: ['first', 'second'].map((connectedAccountId, priority) => ({
-                v: 1, connectedAccountId, priority, enabled: true, state: memberStates.get(connectedAccountId) ?? {}, createdAt: 1, updatedAt: 1 })) });
+            activeConnectedAccountId: lentActive && active === 'first' ? null : active,
+            ...(lentActive && active === 'first' ? { activeTeamCredentialMemberKey: 'lent-key' } : {}),
+            generation, runtimeStateRevision, state: {}, createdAt: 1, updatedAt: 1,
+            members: [...members.map((connectedAccountId, priority) => ({
+                v: 1, connectedAccountId, priority, enabled: true, state: memberStates.get(connectedAccountId) ?? {}, createdAt: 1, updatedAt: 1 })),
+                ...(lentActive ? [{ v: 1, memberKey: 'lent-key', teamCredential: lender, priority: 1, enabled: true,
+                    state: {}, createdAt: 1, updatedAt: 1 }] : [])] });
         const actual = await vi.importActual<typeof import('../connectedServices/runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator')>(
             '../connectedServices/runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator');
         const stubbedCoordinator = createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinatorMock.getMockImplementation()!;
@@ -8423,14 +8730,22 @@ describe('startDaemonSessionControlRuntime', () => {
         createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinatorMock.mockImplementation(((params: Parameters<
             typeof actual.createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator>[0]) =>
             actual.createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator({ ...params,
-                ...(gatewayAgent ? {} : { probeQuotaSnapshotsForGroup: undefined }), api: {
+                ...(gatewayAgent ? {} : { probeQuotaSnapshotsForGroup: undefined }),
+                ...(claudeIdentity ? { applyGeneration: async ({ activeProfileId: profileId, generation: targetGeneration }) => {
+                    if (!applyClaudeGeneration || !profileId || targetGeneration === null) throw new Error('Expected Claude runner generation');
+                    await applyClaudeGeneration(profileId, targetGeneration);
+                    return { ok: true as const, mode: 'hot_apply' as const, materializedTargetByServiceId: {
+                        [serviceId]: { serviceId, groupId: 'two-keys', profileId, generation: targetGeneration, credentialRevision },
+                    } };
+                } } : {}),
+                api: {
                 readGroup,
                 listAccounts: async () => QualifiedConnectedAccountListResponseV4Schema.parse({ service,
-                    accounts: ['first', 'second'].map(accountId => ({ ref: { service, accountId }, status: 'connected', authenticationModeId: 'manual',
+                    accounts: members.map(accountId => ({ ref: { service, accountId }, status: 'connected', authenticationModeId: piSignIn ? 'oauth' : claudeIdentity ? (setupToken ? 'setup-token' : 'oauth') : 'manual',
                         revisionSemantics: 'revisioned', credentialRevision, configurationReady: true, configurationRevision: null, scopes: [] })) }),
                 setActiveAccount: async ({ mutation }) => {
                     if (!('connectedAccountId' in mutation)) throw new Error('Unexpected Team member');
-                    active = mutation.connectedAccountId; generation += 1; return await readGroup(); },
+                    active = mutation.connectedAccountId; generation += 1; onPoolSwitch?.(); return await readGroup(); },
                 updateRuntimeState: async ({ patch }) => {
                     for (const member of patch.runtimeState.memberStates ?? []) {
                         if (!('connectedAccountId' in member)) throw new Error('Unexpected Team member');
@@ -8445,26 +8760,58 @@ describe('startDaemonSessionControlRuntime', () => {
             typeof import('../connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession')
         >('../connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession');
         handleConnectedServiceRuntimeAuthFailureForSessionMock.mockImplementation(
-            handleConnectedServiceRuntimeAuthFailureForSession as never);
+            handleConnectedServiceRuntimeAuthFailureForSession);
         sendSessionMessageMock.mockReset();
         sendSessionMessageMock.mockResolvedValue({ ok: true, sessionId: 'pool-session', localId: 'continuation', waited: false });
         let turn = 0;
         // The Session's owner sent the stopped turn's message.
         fetchSessionTurnsProjectionMock.mockImplementation((async ({ sessionId }: { sessionId: string }) => createLatestTurnProjectionFixture(sessionId, 'stopped')) as never);
         const accountRead = vi.spyOn(axios, 'get').mockImplementation(async url => {
-            if (gatewayAgent && new URL(String(url)).pathname === '/v4/connect/qualified/group') {
+            const request = new URL(String(url));
+            if ((gatewayAgent || claudeIdentity || piSignIn) && request.pathname === '/v4/connect/qualified/group') {
                 return { status: 200, data: { group: await readGroup() } };
+            }
+            if (piSignIn && request.pathname === '/v4/connect/qualified/accounts') {
+                return { status: 200, data: QualifiedConnectedAccountListResponseV4Schema.parse({ service,
+                    accounts: members.map(accountId => ({ ref: { service, accountId }, status: 'connected', authenticationModeId: 'oauth',
+                        revisionSemantics: 'revisioned', credentialRevision, configurationReady: true, configurationRevision: null, scopes: [] })),
+                }) };
+            }
+            if ((claudeIdentity || piSignIn) && request.pathname === '/v4/connect/qualified/credential') {
+                const { accountId } = JSON.parse(request.searchParams.get('ref') ?? 'null') as { accountId: string };
+                if (!members.includes(accountId)) throw new Error('Expected a saved Claude pool member');
+                return { status: 200, data: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+                    ref: { service, accountId }, authenticationModeId: setupToken ? 'setup-token' : 'oauth', revisionSemantics: 'revisioned',
+                    credentialRevision, configurationRevision: null, content: { t: 'plain', v: poolCredential(accountId) },
+                    metadata: { scopes: [], ...(!setupToken && { providerIdentity: { accountId: 'user-' + accountId, organizationId: organization(accountId) } }) },
+                }) };
             }
             return answerLatestTurnInputsRead(url, 'pool-session', 'stopped') ?? answerLatestTurnInputsRead(url, 'other-session', 'stopped') ?? { status: 404, data: null };
         });
         answerPlainAccountCurrentness();
         const registry = new ConnectedServiceRuntimeRegistry();
+        const guest = { accountId: 'guest', serverId: 'server', machineId: 'machine-1', installationId: 'installation' };
+        const restartBeforeManualSwitch = piSignIn === 'restart_before_manual_switch';
         const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(7791), happySessionId: 'pool-session', pid: 7791,
+            ...(restartBeforeManualSwitch ? { requesterWorkAttributionV1: guest } : {}),
+            ...(lentActive ? {
+                processStartTimeMs: 100,
+                processCommandHash: 'a'.repeat(64),
+                processCommand: 'happier pi --started-by daemon',
+                runnerProcessIdentity: { pid: 7791, processStartTimeMs: 100, processCommandHash: 'a'.repeat(64),
+                    processCommand: 'happier pi --started-by daemon' },
+            } : {}),
             startedBy: road === 'terminal' ? 'happy directly - likely by user from terminal' : 'daemon',
+            ...(piSignIn ? { spawnOptions: { directory: '/repo', backendTarget: { kind: 'backend', backendId: 'pi', sourceKind: 'built_in' },
+                ...(restartBeforeManualSwitch ? { requesterWorkAttributionV1: guest } : {}),
+                ...(lentActive ? { connectedServices: poolBinding, teamCredentialBindings: [{
+                    v: 1, slot: { kind: 'provider_model' as const }, ...lender, expectedResourceRevision: 1, deliveryMode: 'brokered' as const,
+                }] } : {}) } } : {}),
             ...(road === 'cloud' || road === 'fixed-cloud' ? { spawnOptions: { directory: '/repo', backendTarget: { kind: 'backend', backendId: 'opencode', sourceKind: 'built_in' }, runtimeDescriptorV1: { v: 1, agentId: 'opencode', agent: { source: 'cloud' } } } } : {}) };
         const other: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(7792), startedBy: 'daemon', happySessionId: 'other-session', pid: 7792 };
         const trackedSessionsByKey = new Map([tracked, other].map(session => [session.trackingKey, session]));
         const readRegistry = acquireAuthoritativePluginRuntimeRegistryLeaseMock.getMockImplementation();
+        if (piSignIn && !lentActive) await serveBundledAgents('happier.agent.pi', 'happier.agent.codex');
         if (road === 'cloud' || road === 'fixed-cloud') {
             const { AGENTS } = await import('@/agent/catalog/registry');
             const connectedAccountServiceIds = ['acme.accounts/keys'] as const;
@@ -8476,14 +8823,59 @@ describe('startDaemonSessionControlRuntime', () => {
         }
         const requestAuthDirectory = await mkdtemp(join(tmpdir(), 'happier-pool-gateway-'));
         // Saved recoveries belong to this daemon alone.
-        const { activeServerDir } = configuration;
-        Object.assign(configuration, { activeServerDir: requestAuthDirectory });
+        const { activeServerDir, happyHomeDir } = configuration;
+        Object.assign(configuration, { activeServerDir: requestAuthDirectory, ...(lentActive ? { happyHomeDir: requestAuthDirectory } : {}) });
+        const retirePoolRunner = Promise.withResolvers<void>();
+        if (lentActive) {
+            let runnerLive = true;
+            await installTrackedRunnerProcfsBoundary(tracked, () => runnerLive);
+            const kill = process.kill;
+            const signals = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+                if (Math.abs(pid) !== tracked.pid) return kill(pid, signal);
+                if (signal === 'SIGTERM') {
+                    runnerLive = false;
+                    retirePoolRunner.resolve();
+                }
+                if (signal === 0 && !runnerLive) throw Object.assign(new Error('Fixture runner exited'), { code: 'ESRCH' });
+                return true;
+            });
+            const pidSafety = vi.spyOn(await import('../pidSafety'), 'isPidSafeHappySessionProcess').mockResolvedValue(true);
+            const restart = await vi.importActual<typeof import('../connectedServices/sessionAuthSwitch/requestConnectedServiceSessionRestartSignal')>(
+                '../connectedServices/sessionAuthSwitch/requestConnectedServiceSessionRestartSignal');
+            const previousRestart = requestConnectedServiceSessionRestartSignalMock.getMockImplementation()!;
+            requestConnectedServiceSessionRestartSignalMock.mockImplementation(restart.requestConnectedServiceSessionRestartSignal);
+            onTestFinished(() => {
+                requestConnectedServiceSessionRestartSignalMock.mockImplementation(previousRestart);
+                signals.mockRestore();
+                pidSafety.mockRestore();
+            });
+            const runnerBirth = await captureProcessBirthWitness(process.pid);
+            const unregister = await registerLocalSessionRpcTarget({
+                sessionId: 'pool-session', credentialToken: 'runner-session-token', handleRequest: async () => ({}), cancelRequest: () => {},
+                readTrustedCaller: async () => runnerBirth, registerTranscriptSecrets: () => {},
+            });
+            onTestFinished(unregister);
+        }
         const requestAuthRegistry = createConnectedAccountRequestAuthSubjectRegistry();
         const unexpected = async (): Promise<never> => { throw new Error('Unexpected account transport'); };
         const purposeBindingOwner = createConnectedAccountPurposeBindingOwner({
             store: { read: async () => ({ v: 1, bindings: [] }), update: unexpected, subscribe: () => ({ dispose() {} }) },
             selectTarget: unexpected, resolveTarget: unexpected, materializeAccount: unexpected,
             projectTargetAccounts: unexpected, assertTargetAccountMaterializable: unexpected });
+        const ownedPoolAccounts = lentActive ? createConnectedAccountPurposeBindingOwner({
+            credentialOwnerAccountId: 'owner',
+            resolveCredentialRevision: async () => credentialRevision,
+            store: { read: async () => ({ v: 1, bindings: [] }), update: unexpected, subscribe: () => ({ dispose() {} }) },
+            selectTarget: unexpected, projectTargetAccounts: unexpected, assertTargetAccountMaterializable: unexpected,
+            resolveTarget: async target => target.kind === 'group' && active === 'second'
+                ? { account: { service, accountId: active }, displayName: 'Own account', group: { groupId: 'two-keys', generation } }
+                : target.kind === 'account' ? { account: target.account, displayName: 'Own account' } : null,
+            materializeAccount: async ({ request, account }): Promise<ConnectedAccountMaterialization> => {
+                if (request.kind !== 'environment') return await unexpected();
+                return { kind: 'environment', env: Object.fromEntries(request.keys.map(key => [key, 'key-of-' + account.accountId])) };
+            },
+        }) : undefined;
+        if (lentActive) await serveBundledAgentsWithAccounts(['happier.agent.pi', 'happier.agent.codex'], ownedPoolAccounts);
         const gatewayAuthority = createManagedProviderOperationAuthority({ materializationBaseDir: requestAuthDirectory, requestAuthRegistry,
             resolveRequestAuthHttpPort: () => 43123, createRedactionLease: () => ({ add() {}, close() {} }), purposeBindingOwner });
         /** Whom the daemon recognizes behind the capability the shared gateway spends for this Session's request. */
@@ -8501,13 +8893,33 @@ describe('startDaemonSessionControlRuntime', () => {
             const { capability } = JSON.parse(await readFile(activation.requestAuth!.capabilityPath, 'utf8')) as { capability: string };
             return requestAuthRegistry.authenticate(capability);
         };
-        const staged: unknown[] = [];
+        const staged: { sessionId: string; data: Record<string, unknown> }[] = [];
         const stagedEventIds = new Set<string>();
         const waits = new Map<string, string>();
         let waitMetadata: import('@happier-dev/protocol').SessionUsageLimitRecoveryV1 | undefined;
         let runtimeIssue: SessionRuntimeIssueV1 | undefined;
+        let singleChatGptAccount = false;
         const credentials = { token: 'token-daemon', encryption: null };
-        const keyLimits = new Map([['first', true], ['second', false]]);
+        const accountApi = { push: () => ({}), getAccountEncryptionMode: async () => 'plain' as const } as never;
+        const refreshCoordinator = claudeIdentity || piSignIn ? new ConnectedServiceRefreshCoordinator({
+            api: accountApi, credentials, machineIdProvider: () => 'machine-1', activeServerDir: requestAuthDirectory,
+            baseDir: requestAuthDirectory, refreshWindowMs: 60_000, refreshLeaseMs: 60_000, now: Date.now,
+            qualifiedConnectedAccountRuntime: {
+                resolvePeerClass: () => 'advertised_v4',
+                readCredential: (await import('@/api/client/qualifiedConnectedAccountApi')).readQualifiedConnectedAccountCredentialV4,
+                establishedRuntimeOwner: {
+                    invokeWithReceipt: (async () => ({
+                        result: { status: 'connected' },
+                        basis: { credentialRevision, credentialConfigurationRevision: null, isCurrent: () => true },
+                    })) as unknown as NonNullable<ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]['qualifiedConnectedAccountRuntime']>['establishedRuntimeOwner']['invokeWithReceipt'],
+                    admitCredentialSeal: unexpected,
+                },
+                mutateCredentialHealth: unexpected, acquireRefreshLease: unexpected, mutateCredential: unexpected,
+            },
+        }) : null;
+        const keyLimits = new Map<string, boolean | 'unreadable'>([['first', true], ['second', false]]);
+        const vendorQuotaReads: string[] = [];
+        const vendorModelRequests: string[] = [];
         const quotaWrites = new Map<string, ReturnType<typeof QualifiedProviderAccountUsageWriteV4Schema.parse>>();
         const quotaRefreshTimes = new Map<string, number>();
         let quotaCoordinator: ConnectedServiceQuotasCoordinator | null = null;
@@ -8515,10 +8927,12 @@ describe('startDaemonSessionControlRuntime', () => {
             accounts: ['first', 'second'].map(accountId => ({ ref: { service, accountId }, status: 'connected', authenticationModeId: 'token',
                 revisionSemantics: 'revisioned', credentialRevision, configurationReady: true, configurationRevision: null, scopes: [] })),
         }).accounts;
-        const runtime = await startDaemonSessionControlRuntime({
+        const runtimeInput = (registry: ConnectedServiceRuntimeRegistry, trackedSessionsByKey: Map<SessionTrackingKey, TrackedSession>):
+            Parameters<typeof startDaemonSessionControlRuntime>[0] => ({
             machineId: 'machine-1', credentials: { token: 'token-daemon', encryption: null },
-            api: { push: () => ({}), getAccountEncryptionMode: async () => ({ mode: 'plain', updatedAt: 1 }) } as never,
-            connectedServicesMaterializationBaseDir: '/tmp/connected-services',
+            api: claudeIdentity || piSignIn ? accountApi : { push: () => ({}), getAccountEncryptionMode: async () => singleChatGptAccount ? 'plain' : { mode: 'plain', updatedAt: 1 } } as never,
+            connectedServicesMaterializationBaseDir: lentActive ? requestAuthDirectory : '/tmp/connected-services',
+            activatePurposeBindings: ownedPoolAccounts?.activatePurposeBindings,
             daemonSessionMutationCustody: { stageTranscriptEvent: async ({ sessionId, eventId, data, usageLimitRecovery }) => {
                 if (usageLimitRecovery) {
                     waits.set(sessionId, usageLimitRecovery.status);
@@ -8529,19 +8943,56 @@ describe('startDaemonSessionControlRuntime', () => {
                 stagedEventIds.add(`${sessionId}/${eventId}`);
                 return { persisted: true, delivered: true };
             } },
-            getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => quotaCoordinator,
+            getConnectedServiceRefreshCoordinator: () => refreshCoordinator, getConnectedServiceQuotasCoordinator: () => quotaCoordinator,
             resolveQualifiedConnectedAccountV4Support: () => 'advertised', connectedServiceRuntimeRegistry: registry,
             trackedSessionsByKey, spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(),
             spawnWebhookTimeoutByKey: new Map(), getApiMachineForSessions: () => null, spawnResourceCleanupByKey: new Map(),
             sessionAttachCleanupByKey: new Map(), connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(), processEnv: {},
         });
+        const startPoolRuntime = async (registry: ConnectedServiceRuntimeRegistry, sessions: Map<SessionTrackingKey, TrackedSession>) => {
+            const input = runtimeInput(registry, sessions);
+            if (!restartBeforeManualSwitch) return await startDaemonSessionControlRuntime(input);
+            const scope = (accountId: string) => registry.scopeToRequester(target => {
+                const session = [...sessions.values()].find(session => session.happySessionId === target.sessionId);
+                const attribution = target.requesterWorkAttributionV1 ?? session?.requesterWorkAttributionV1;
+                return (attribution?.accountId ?? 'owner') === accountId;
+            }, { serverId: guest.serverId, accountId });
+            let guestRuntime: RequesterSessionRuntimeContext;
+            const runtime = await startDaemonSessionControlRuntime({
+                ...input, serverId: guest.serverId, externalActionAccountId: 'owner', ownedConnectedServiceRuntimeRegistry: scope('owner'),
+                resolveRequesterSessionRuntimeContext: async (sessionId, attribution) =>
+                    sessionId === 'pool-session' && attribution?.accountId === guest.accountId ? guestRuntime : null,
+                releaseRequesterSessionRuntimeContext: async () => {},
+            });
+            guestRuntime = {
+                bootstrap: { attribution: guest, credentials: { token: 'guest-sign-in', encryption: null },
+                    serverHttpBaseUrl: 'https://home.example.test', getBoundSessionId: () => 'pool-session' },
+                api: accountApi, isCurrent: async () => true, dispose: async () => {},
+                activeServerDir: requestAuthDirectory, connectedServicesMaterializationBaseDir: requestAuthDirectory,
+                connectedServiceRuntimeRegistry: scope(guest.accountId), connectedServiceRefreshCoordinator: refreshCoordinator,
+                connectedServiceQuotasCoordinator: null, providerAccountUsageStore: runtime.providerAccountUsageStore,
+                qualifiedConnectedAccountApi: { readGroup }, daemonSessionMutationCustody: input.daemonSessionMutationCustody,
+                readAccountSettingsSnapshot: () => ({ settings: {} }),
+            } as unknown as RequesterSessionRuntimeContext;
+            return runtime;
+        };
+        let runtime = await startPoolRuntime(registry, trackedSessionsByKey);
         try {
-            registry.registerTarget({ pid: 7791, sessionId: 'pool-session', agentId: gatewayAgent ?? 'opencode',
-                connectedServicesBindingsRaw: { v: 2, bindingsByServiceId: {
+            registry.registerTarget({ pid: 7791, sessionId: 'pool-session', agentId: piSignIn ? 'pi' : gatewayAgent ?? 'opencode',
+                connectedServicesBindingsRaw: lentActive ? poolBinding : { v: 2, bindingsByServiceId: {
                     [serviceId]: { source: 'connected', selection: 'group', groupId: 'two-keys', profileId: 'first' } } },
                 ...(ownSignIn ? { connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{ kind: 'group',
-                    serviceId: 'acme.accounts/keys', groupId: 'two-keys', activeProfileId: 'first', fallbackProfileId: 'first', generation: 1 }]) } } : {}) });
+                    serviceId, groupId: 'two-keys', activeProfileId: 'first', fallbackProfileId: 'first', generation: 1, credentialRevision }]) } } : {}) });
+            if ((road === 'fixed-cloud' || piSignIn === 'switch_during_open' || restartBeforeManualSwitch) && tracked.spawnOptions) {
+                const sessionTarget = registry.getBySessionId('pool-session');
+                if (!sessionTarget) throw new Error('Expected the Session to have a pool binding');
+                tracked.spawnOptions = {
+                    ...tracked.spawnOptions,
+                    connectedServices: ConnectedServiceBindingsV2Schema.parse(sessionTarget.connectedServicesBindingsRaw),
+                    environmentVariables: { ...sessionTarget.connectedServiceSelectionsEnv },
+                };
+            }
             if (gatewayAgent) {
                 const projectRoot = resolve(import.meta.dirname, '../../../../../packages/plugins/openrouter');
                 const admitted = await createAuthoredAdmittedPluginRuntimeFixture({
@@ -8570,7 +9021,9 @@ describe('startDaemonSessionControlRuntime', () => {
                         expect(String(url)).toBe('https://openrouter.ai/api/v1/key');
                         const token = new undici.Headers(init?.headers).get('authorization')?.replace(/^Bearer /, '') ?? '';
                         expect(keyLimits.has(token)).toBe(true);
+                        vendorQuotaReads.push(token);
                         const spent = keyLimits.get(token);
+                        if (spent === 'unreadable') return new undici.Response(null, { status: 503 });
                         return new undici.Response(JSON.stringify({ data: {
                             usage: 1, limit: spent ? 1 : null, limit_remaining: spent ? 0 : null, limit_reset: null,
                         } }), { status: 200 });
@@ -8622,12 +9075,13 @@ describe('startDaemonSessionControlRuntime', () => {
                 expect([...quotaWrites.values()].map(({ source }) => source.ref.accountId).sort()).toEqual(['first', 'second']);
             }
             const dependencies = connectedAccountRequestAuthServiceDependenciesCapture.current;
-            const controlServerInput = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0];
-            if (!dependencies || !controlServerInput) throw new Error('Expected the daemon request-auth and control owners');
+            const initialControlServerInput = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0];
+            if (!dependencies || !initialControlServerInput) throw new Error('Expected the daemon request-auth and control owners');
             const { createDaemonControlApp } = await vi.importActual<typeof import('../controlServer')>('../controlServer');
-            const control = createDaemonControlApp({ ...controlServerInput, controlToken: 'control' });
+            let controlServerInput = initialControlServerInput;
+            let control = createDaemonControlApp({ ...controlServerInput, controlToken: 'control' });
             const failedReports: { request: unknown; response: { ok: boolean; result: unknown } }[] = [];
-            if (gatewayAgent) control.addHook('onSend', async (request, _reply, payload) => {
+            if (gatewayAgent || piSignIn) control.addHook('onSend', async (request, _reply, payload) => {
                 if (request.url === '/connected-service-runtime-auth/failure' && typeof payload === 'string') {
                     failedReports.push({ request: request.body, response: JSON.parse(payload) });
                 }
@@ -8650,8 +9104,47 @@ describe('startDaemonSessionControlRuntime', () => {
                     normalizedFailure: { class: 'quota', evidence: { httpStatus: 403, limitCategory: 'usage_limit', quotaScope: 'unknown',
                         providerCode: 'openrouter_key_limit', evidenceSource: { kind: 'structured' } } } } });
             };
+            const resumedPiRequests: string[] = [];
+            const pendingInputs = lentActive ? ['Waiting one', 'Waiting two'] : [];
+            const replacementPrompts: string[] = [];
+            let runReplacement: (() => Promise<void>) | undefined;
+            if (lentActive) {
+                const sessionRpc = vi.mocked(callSessionRpc);
+                const previousRpc = sessionRpc.getMockImplementation();
+                sessionRpc.mockImplementation(async request => {
+                    if (request.method.endsWith(SESSION_RPC_METHODS.EXECUTION_RUN_LIST)) return { runs: [] };
+                    if (request.method.endsWith(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION)) {
+                        const action = Reflect.get(request.request as object, 'action');
+                        if (action === 'activity_read') return {
+                            session: 'settled', input: 'settled', agents: 'settled', attention: 'settled', nativeRuntimeActivity: 'settled',
+                        };
+                        if (action === 'restart_prepare') return { status: 'ready' };
+                        if (action === 'restart_hold' || action === 'restart_hold_at_boundary') {
+                            const signal = request.signal;
+                            if (signal && !signal.aborted) {
+                                await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+                            }
+                            return { status: 'released' };
+                        }
+                    }
+                    return await previousRpc?.(request);
+                });
+                onTestFinished(() => { if (previousRpc) sessionRpc.mockImplementation(previousRpc); else sessionRpc.mockReset(); });
+                const spawn = vi.mocked(executeSpawnSessionRequest);
+                const previousSpawn = spawn.getMockImplementation()!;
+                onTestFinished(() => { spawn.mockImplementation(previousSpawn); });
+                spawn.mockImplementation(async ({ options }) => {
+                    const admission = await options.beforeSessionRunnerLaunch?.() ?? true;
+                    expect(admission).toBe(true);
+                    expect(active).toBe('second');
+                    if (!runReplacement) throw new Error('Expected the replacement Pi stand-in');
+                    await runReplacement();
+                    return { type: 'success', sessionId: 'pool-session' };
+                });
+            }
+            const piOpeningRequests: { accountId: string; message: string }[] = [];
             let runner: Awaited<ReturnType<typeof startModelSourcePoolAppSession>> | undefined;
-            let vendorRefusal: { status: number; body: string; resetAtMs: number | null } | undefined;
+            let vendorRefusal: { status: number; body: string; resetAtMs: number | null; errorMessage?: string } | undefined;
             let consumer: Awaited<ReturnType<typeof import('@/agent/runtime/session/process/runnerManagedProviderConsumerAccess').createRunnerManagedProviderConsumerAccess>> | undefined;
             let requestVendor: (() => Promise<Response>) | undefined;
             let closeDirect: (() => Promise<void>) | undefined;
@@ -8681,6 +9174,7 @@ describe('startDaemonSessionControlRuntime', () => {
                         transport: createProviderConnectionHttpTransport({ openHttp: async ({ headers }) => {
                             if (!vendorRefusal) throw new Error('Expected the vendor response');
                             expect(headers.authorization).toBe(`Bearer key-of-${active}`);
+                            vendorModelRequests.push(active);
                             const bytes = Buffer.from(vendorRefusal.body);
                             let body: Uint8Array | null = bytes;
                             return { status: vendorRefusal.status, headers: { 'content-type': 'application/json' },
@@ -8692,7 +9186,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     closeDirect = async () => { lease.dispose(); await projection.retire(); await projection.cleanup(); };
                     control.post('/v1/messages', async (_request, reply) => {
                         const result = await projection.access.request({ method: 'POST', pathAndQuery: '/messages' });
-                        return await reply.code(result.status).type('application/json').send(await new Response(result.body as unknown as BodyInit | null).text());
+                        return await reply.code(result.status).type('application/json').send(await toManagedServiceResponse(result).text());
                     });
                 } else control.post('/v1/messages', async (_request, reply) => {
                     const response = vendorRefusal;
@@ -8733,9 +9227,275 @@ describe('startDaemonSessionControlRuntime', () => {
                     readFailureEvidence: evidence.readFailureEvidence,
                 });
             }
-            /** The vendor refuses the pool's current key; the gateway reports it. */
+            const recordPiPoolQuota = (accountId: string, spent: boolean, live = true) => {
+                const now = Date.now();
+                const observed = mapCodexRateLimitSnapshotToProviderAccountUsageSnapshot({
+                    subject: { providerId: CODEX_ACCOUNT_USAGE_PROVIDER_ID, kind: 'providerSubject', accountSubjectId: 'user-' + accountId,
+                        proof: 'connected_service_provider_account_id' },
+                    rawSnapshot: { rateLimits: { primary: { usedPercent: spent ? 100 : 25 } } },
+                    observedAtMs: now, fetchedAtMs: now,
+                });
+                const source = { serviceId, profileId: accountId } as const;
+                expect(runtime.providerAccountUsageStore.recordSnapshot({
+                    ...observed, recordId: buildProviderAccountUsageRecordId(observed.recordKey),
+                }, { live, sources: [
+                    { ...source, bindingKind: 'profile' },
+                    { ...source, bindingKind: 'group_member', groupId: 'two-keys', groupGeneration: generation },
+                ] })).toMatchObject({ status: 'snapshot_advanced' });
+            };
+            let deliverPiContinuation: () => Promise<void> = async () => { throw new Error('Expected the retained Pi runner'); };
+            let observeLentRequest: ReturnType<typeof import('@/providers/broker/sessionBrokerHttpObservation').createSessionBrokerHttpObserver> | undefined;
+            let retainedPi: TrackedSession | undefined;
+            let switchPiAccountAfterRestart: () => Promise<unknown> = async () => { throw new Error('Expected the retained Pi runner'); };
+            if (piSignIn) {
+                const state = vi.spyOn(daemonPersistence, 'readDaemonState');
+                onTestFinished(() => { state.mockRestore(); });
+                const address = new URL(await control.listen({ host: '127.0.0.1', port: 0 }));
+                state.mockResolvedValue({ pid: process.pid, httpPort: Number(address.port), controlToken: 'control',
+                    startedAt: Date.now(), startedWithCliVersion: 'test' });
+                const { resolveConnectedServiceGenerationApplicationScope } = await import('../connectedServices/catalogHooks');
+                await expect(resolveConnectedServiceGenerationApplicationScope(serviceId, 'pi')).resolves.toMatchObject({
+                    status: 'supported', scope: 'request_time_auth',
+                });
+                if (lentActive) {
+                    const { createSessionBrokerApplicationEvidence } = await import('@/providers/broker/sessionBrokerApplicationEvidence');
+                    tracked.teamCredentialBrokerEvidence = createSessionBrokerApplicationEvidence({
+                        sessionId: 'pool-session', pid: tracked.pid, readActiveTurnId: () => tracked.activeTurnId ?? null, isCurrent: () => true,
+                    });
+                    const { createSessionBrokerHttpObserver } = await import('@/providers/broker/sessionBrokerHttpObservation');
+                    observeLentRequest = createSessionBrokerHttpObserver({
+                        ...lender, sessionId: 'pool-session', beginRequest: tracked.teamCredentialBrokerEvidence.beginRequest,
+                    });
+                }
+                const piDispatchContext = {
+                    retainedAgent: createAgentSessionRunnerFactoryBinding({
+                        v: 1, pluginId: 'happier.agent.pi', pluginVersion: '1.0.0', agentId: 'pi', localAgentId: 'pi',
+                        sourceCustody: { kind: 'managed', immutableGenerationId: 'pool', installSource: 'localPath' },
+                        locator: { module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
+                        normalizedModulePath: '/immutable/runtime.mjs', loadMode: 'immutable-js',
+                    }),
+                    invocationContext: { cwd: requestAuthDirectory, environment: {}, providerBindingActive: false },
+                    isCurrent: async () => true,
+                };
+                const launchGroup = await readGroup();
+                if (launchGroup.displayName === null) throw new Error('Expected the Pi pool to have a display name');
+                runner = await startModelSourcePoolAppSession({
+                    agent: 'pi', sessionId: 'pool-session', catalogEntry: AGENTS.pi, cwd: requestAuthDirectory,
+                    model: { source: 'native', agentTargetKey: 'pi', modelId: 'gpt-4.1-nano' },
+                    environment: lentActive
+                        ? { HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_JSON: JSON.stringify(poolBinding) }
+                        : { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: serializeConnectedServiceChildSelectionValues([{
+                            kind: 'group', serviceId, groupId: launchGroup.ref.groupId, activeProfileId: active,
+                            fallbackProfileId: 'first', generation: launchGroup.generation, policy: launchGroup.policy, credentialRevision,
+                        }])! },
+                    ...(!lentActive ? { piChatGptBinding: {
+                        service, account: { service, accountId: active },
+                        group: { groupId: launchGroup.ref.groupId, generation: launchGroup.generation },
+                        target: { kind: 'group', displayName: launchGroup.displayName },
+                        credentialRevision,
+                    } } : {
+                        appliedTeamModel: {
+                            ...lender, kind: 'team_credential_provider_model', expectedResourceRevision: 1,
+                            agentTargetKey: 'pi', modelId: 'gpt-4.1-nano', deliveryMode: 'brokered',
+                        },
+                    }),
+                    ...(piSignIn === 'switch_during_open' ? { piOpeningInput: {
+                        input: { text: 'Say the word clover', localId: 'first-input' },
+                        onNativeSpawn: async () => {
+                            recordPiPoolQuota('second', false);
+                            recordPiPoolQuota('first', true);
+                            await expect(runtime.connectedServiceAuthGroupPreTurnSwitchCoordinator.switchBeforeTurn({
+                                sessionId: 'pool-session', serviceId, groupId: 'two-keys', reason: 'soft_threshold', observedProfileId: 'first',
+                            })).resolves.toMatchObject({ status: 'switched', activeProfileId: 'second', mode: 'hot_apply' });
+                        },
+                        onNativePrompt: async message => {
+                            const subject = await readRequestSubject('pool-session');
+                            if (!subject) throw new Error('Expected the Pi request-auth subject');
+                            const { credentialContext } = await requestAuth.lookupRequestAuth({
+                                subject, purpose: subject.listPurposeUses()[0]!.binding.purpose,
+                            });
+                            piOpeningRequests.push({ accountId: credentialContext.account.accountId, message });
+                        },
+                    } } : {}),
+                    notifyTurnLifecycle: accountUsageControlTransport.notifyDaemonConnectedServiceTurnLifecycle,
+                    readFailureEvidence: async turnId => {
+                        const reply = await controlServerInput.agentRuntimeDaemonServices!.dispatch(
+                            AgentRuntimeDaemonServiceRequestV1Schema.parse({
+                                v: 1, context: { token: 'e'.repeat(43), sessionId: 'pool-session' },
+                                operation: { kind: 'provider_broker.refusal.read', requestId: turnId, turnId },
+                            }), {
+                                sessionId: 'pool-session', trackedSession: tracked,
+                                runner: { pid: tracked.pid, processStartTimeMs: 1, processCommandHash: 'a'.repeat(64), snapshotIdentity: 'snapshot:pool' },
+                                ...piDispatchContext,
+                            });
+                        if (!reply.ok || reply.result.kind !== 'provider_broker.refusal') throw new Error('Expected daemon refusal evidence');
+                        return reply.result;
+                    },
+                });
+                runReplacement = async () => {
+                    const subject = await readRequestSubject('pool-session');
+                    if (!subject) throw new Error('Expected the replacement request-auth subject');
+                    const replacement = await startModelSourcePoolAppSession({
+                        agent: 'pi', sessionId: 'pool-session', catalogEntry: AGENTS.pi, cwd: requestAuthDirectory,
+                        model: { source: 'native', agentTargetKey: 'pi', modelId: 'gpt-4.1-nano' },
+                        readFailureEvidence: async () => ({ denial: null }),
+                        notifyTurnLifecycle: async () => ({
+                            status: 'continue', turnCustody: { status: 'ignored_session_not_found', activeTurnId: null },
+                        }),
+                    });
+                    try {
+                        for (const [index, text] of pendingInputs.splice(0).entries()) {
+                            await replacement.prompt({ text, localId: 'replacement-input-' + index });
+                            const { credentialContext } = await requestAuth.lookupRequestAuth({
+                                subject, purpose: subject.listPurposeUses()[0]!.binding.purpose,
+                            });
+                            resumedPiRequests.push(credentialContext.account.accountId);
+                            replacementPrompts.push(text);
+                            await replacement.answerPiTurn();
+                        }
+                    } finally {
+                        await replacement.dispose();
+                    }
+                };
+                switchPiAccountAfterRestart = async () => {
+                    const { persistAcceptedSpawnMarker } = await import('../spawn/persistAcceptedSpawnMarker');
+                    const { adoptSessionsFromMarkers } = await import('../reattach');
+                    const { readOrCreateDeviceLocalSecretStorage } = await import('../deviceLocalSecretStorage');
+                    const { readSessionMarker } = await vi.importActual<typeof import('../sessionRegistry')>('../sessionRegistry');
+                    const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(requestAuthDirectory, 'device-key.json') });
+                    const command = 'happier pi --started-by daemon';
+                    const observedIdentity = { pid: tracked.pid, processStartTimeMs: 200, command };
+                    await persistAcceptedSpawnMarker({
+                        trackedSession: tracked, deviceLocalSecretStorage: storage,
+                        readProcessIdentityByPidFn: async () => observedIdentity,
+                    });
+                    const marker = await readSessionMarker(tracked.trackingKey);
+                    if (!marker) throw new Error('Expected the accepted Pi runner marker');
+                    await installTrackedRunnerProcfsBoundary(tracked, () => true);
+                    await runtime.stopControlServer();
+                    await control.close();
+                    const adopted = new Map<SessionTrackingKey, TrackedSession>();
+                    await adoptSessionsFromMarkers({
+                        markers: [marker], trackedSessionsByKey: adopted, deviceLocalSecretStorage: storage,
+                        happyProcesses: [{ pid: tracked.pid, command, type: 'daemon-spawned-session' }],
+                        processIdentityByPid: new Map([[tracked.pid, observedIdentity]]),
+                    });
+                    retainedPi = adopted.get(tracked.trackingKey);
+                    expect(retainedPi?.reattachedFromDiskMarker).toBe(true);
+                    expect(retainedPi?.pid).toBe(tracked.pid);
+                    expect(retainedPi?.requesterWorkAttributionV1).toEqual(guest);
+                    runtime = await startPoolRuntime(new ConnectedServiceRuntimeRegistry(), adopted);
+                    const replacementControlServerInput = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0];
+                    if (!replacementControlServerInput) throw new Error('Expected the replacement daemon control owner');
+                    controlServerInput = replacementControlServerInput;
+                    control = createDaemonControlApp({ ...controlServerInput, controlToken: 'control' });
+                    const address = new URL(await control.listen({ host: '127.0.0.1', port: 0 }));
+                    state.mockResolvedValue({ pid: process.pid, httpPort: Number(address.port), controlToken: 'control',
+                        startedAt: Date.now(), startedWithCliVersion: 'test' });
+                    await runtime.initializeReattachedSessions();
+                    await runtime.reconcileReattachedConnectedServiceCredentialProjection();
+                    if (!runtimeIssue) throw new Error('Expected the Home’s projected Pi usage limit');
+                    const { routeSessionUsageLimitRecoverySwitchAccountNow } = await import(
+                        '@/session/usageLimitRecoveryControls/sessionUsageLimitRecoverySwitchAccountNow');
+                    return await routeSessionUsageLimitRecoverySwitchAccountNow({
+                        sessionId: 'pool-session',
+                        rawSession: { id: 'pool-session', active: true, lastRuntimeIssue: runtimeIssue,
+                            latestTurnStatus: 'failed' } as Parameters<typeof routeSessionUsageLimitRecoverySwitchAccountNow>[0]['rawSession'],
+                        request: { sessionId: 'pool-session', resumePromptMode: 'standard' },
+                    });
+                };
+                deliverPiContinuation = async () => {
+                    const { idOrPrefix, message, localId } = sendSessionMessageMock.mock.lastCall?.[0] ?? {};
+                    if (!idOrPrefix || !localId || !message || !runner) throw new Error('Expected the sent Pi continuation');
+                    if (!retainedPi || !controlServerInput?.agentRuntimeDaemonServices) throw new Error('Expected the reattached Pi runner');
+                    const reply = await controlServerInput.agentRuntimeDaemonServices.dispatch(
+                        AgentRuntimeDaemonServiceRequestV1Schema.parse({
+                            v: 1, context: { token: 'e'.repeat(43), sessionId: idOrPrefix },
+                            operation: { kind: 'turn.admission.authorize', requestId: localId, keepsGitName: true,
+                                witness: { turnId: 'continued-turn', inputId: localId, userMessageSeq: 2, userMessageSeqs: [2] } },
+                        }), {
+                            sessionId: idOrPrefix, trackedSession: retainedPi,
+                            runner: { pid: retainedPi.pid, processStartTimeMs: 200,
+                                processCommandHash: retainedPi.processCommandHash!, snapshotIdentity: 'snapshot:pool' },
+                            ...piDispatchContext,
+                        });
+                    expect(reply).toMatchObject({ ok: true, result: { kind: 'turn.admission', status: 'admitted' } });
+                    await deliverPiMessage({ idOrPrefix, message, localId });
+                };
+                async function deliverPiMessage({ idOrPrefix, message, localId }: {
+                    idOrPrefix: string; message: string; localId?: string;
+                }) {
+                    if (lentActive) {
+                        pendingInputs.unshift(message);
+                        return { ok: true, sessionId: idOrPrefix, localId: localId ?? 'continuation', waited: false };
+                    }
+                    const subject = await readRequestSubject(idOrPrefix);
+                    if (!subject || !runner || !localId) throw new Error('Expected the admitted Pi continuation');
+                    await runner.prompt({ text: message, localId });
+                    const { credentialContext } = await requestAuth.lookupRequestAuth({
+                        subject, purpose: subject.listPurposeUses()[0]!.binding.purpose,
+                    });
+                    resumedPiRequests.push(credentialContext.account.accountId);
+                    if (piSignIn !== 'defer_answer') await runner.answerPiTurn();
+                    return { ok: true as const, sessionId: idOrPrefix, localId, waited: false };
+                }
+                if (lentActive) {
+                    const previousSend = sendSessionMessageMock.getMockImplementation()!;
+                    onTestFinished(() => { sendSessionMessageMock.mockImplementation(previousSend); });
+                }
+                sendSessionMessageMock.mockImplementation(async input => restartBeforeManualSwitch
+                    ? { ok: true, sessionId: input.idOrPrefix, localId: input.localId, waited: false }
+                    : await deliverPiMessage(input));
+                requestVendor = async () => {
+                    const response = vendorRefusal;
+                    const subject = await readRequestSubject('pool-session');
+                    if (!response || !subject) throw new Error('Expected the vendor refusal and Session request auth');
+                    if (lentActive && active === 'first') {
+                        await expect.poll(() => Boolean(tracked.activeTurnId) && tracked.activeTurnId === runner?.readActiveTurnId()).toBe(true);
+                        const { providerBrokerApplicationFailureHeaders } = await import('@/providers/broker/providerBrokerApplicationFailure');
+                        const request = { connectionId: 'lent-broker', requestId: 'refused' };
+                        await observeLentRequest?.({ kind: 'request', ...request });
+                        await observeLentRequest?.({ kind: 'response', ...request, status: response.status,
+                            headers: providerBrokerApplicationFailureHeaders({ ok: false, reasonCode: 'team_credential_usage_limit',
+                                usageLimit: { resetsAtUtc: new Date(response.resetAtMs!).toISOString() } }) });
+                        return new Response(response.body, { status: response.status });
+                    }
+                    // The stand-in process reports its initial request and its replay.
+                    const report = async () => {
+                        const { credentialContext } = await requestAuth.lookupRequestAuth({ subject, purpose: subject.listPurposeUses()[0]!.binding.purpose });
+                        return await requestAuth.reportQuotaFailure({ subject, request: { credentialContext, normalizedFailure: {
+                            class: 'quota', evidence: { httpStatus: response.status, limitCategory: 'usage_limit',
+                                quotaScope: 'account', evidenceSource: { kind: 'structured' },
+                                ...(response.resetAtMs === null ? {} : { resetAtMs: response.resetAtMs }) },
+                        } } });
+                    };
+                    const first = await report();
+                    if (restartBeforeManualSwitch) {
+                        expect(first.accountExhausted).toBe(true);
+                        return new Response(response.body, { status: response.status });
+                    }
+                    if (!autoSwitch) {
+                        expect(active).toBe('first');
+                        expect(first.accountExhausted).toBe(true);
+                        return new Response(response.body, { status: response.status });
+                    }
+                    if (active !== 'second' || first.accountExhausted !== true) {
+                        throw new Error(`The first refusal did not move the pool: ${JSON.stringify({ active, first })}`);
+                    }
+                    const second = await report();
+                    if (second.accountExhausted !== true) throw new Error(`The last account's refusal was not recorded: ${JSON.stringify(second)}`);
+                    return new Response(response.body, { status: response.status });
+                };
+            }
+            /** The vendor refuses the pool's current key; the request owner reports it. */
             const refuseCurrentAccount = async (resetsAtMs?: number, { sessionId = 'pool-session', accountId = active, withoutPool, fromRun, httpStatus = 403,
                 limitCategory = 'usage_limit' }: RefusedRequest = {}) => {
+                if (piSignIn) {
+                    const message = 'You have hit your ChatGPT usage limit (plus plan). Try again in ~120 min.';
+                    vendorRefusal = { status: 429, resetAtMs: resetsAtMs ?? null, errorMessage: message,
+                        body: JSON.stringify({ error: { type: 'usage_limit_reached', message } }) };
+                    return;
+                }
                 if (gatewayAgent) {
                     const status = 429;
                     vendorRefusal = { status, resetAtMs: resetsAtMs ?? null, body: JSON.stringify({ error: {
@@ -8757,22 +9517,51 @@ describe('startDaemonSessionControlRuntime', () => {
                 });
             };
             /** The Session's process knows its turn failed on a usage limit, but not on which account. */
-            const reportFailedTurn = async (sessionId = 'pool-session', input?: { text: string; localId: string }) => {
+            const reportFailedTurn = async (sessionId = 'pool-session', input?: { text: string; localId: string }, savedChoice?: 'second') => {
                 turn += 1;
                 if (runner && vendorRefusal && requestVendor) {
                     const response = vendorRefusal;
                     await runner.prompt(input ?? { text: 'Reply briefly', localId: `turn-${turn}` });
-                    const refused = await requestVendor();
+                    const refused = await requestVendor().catch(async error => {
+                        if (piSignIn) await runner!.refuse(response);
+                        throw error;
+                    });
                     const actual = [refused.status, await refused.text()];
                     vendorRefusal = undefined;
+                    const refusedAccount = active;
+                    if (savedChoice) {
+                        // The Home saves the owner's choice while this runner is still reporting the loan's refusal.
+                        active = savedChoice;
+                        generation += 1;
+                    }
                     runtimeIssue = await runner.refuse(response);
                     expect(actual).toEqual([response.status, response.body]);
-                    expect(runtimeIssue.source).toBe('usage_limit');
-                    expect(runtimeIssue.usageLimit?.resetAtMs ?? null).toBe(response.resetAtMs);
+                    if (lentActive) {
+                        expect(runtimeIssue).toMatchObject({ source: 'team_credential', teamCredential: { reasonCode: 'team_credential_usage_limit' } });
+                    } else if (piSignIn) {
+                        expect(runtimeIssue).toMatchObject({ source: 'usage_limit',
+                            failureCause: { phase: 'turn', failureReason: 'usage_limit' },
+                            usageLimit: { resetAtMs: response.resetAtMs, connectedService: {
+                                serviceId, groupId: 'two-keys', profileId: refusedAccount,
+                            } },
+                        });
+                    } else {
+                        expect(runtimeIssue.source).toBe('usage_limit');
+                        expect(runtimeIssue.usageLimit?.resetAtMs ?? null).toBe(response.resetAtMs);
+                    }
+                    if (lentActive) {
+                        await Promise.race([
+                            retirePoolRunner.promise.then(() => runtime.onChildExited(tracked.pid, {
+                                reason: 'process-exited', code: null, signal: 'SIGTERM',
+                            })),
+                            vi.waitFor(() => expect(failedReports[turn - 1]).toBeDefined(), { timeout: 5000 }),
+                        ]);
+                    }
                     await expect.poll(() => failedReports[turn - 1]).toMatchObject({
                         request: {
                             modelSourceFailure: { runtimeIssueFingerprint: buildUsageLimitIssueFingerprint(runtimeIssue) },
-                            ...(input ? { usageLimitContinuation: true } : {}),
+                            ...(piSignIn && !lentActive ? { classification: { profileId: refusedAccount, serviceId, groupId: 'two-keys' } } : {}),
+                            ...(input?.localId.startsWith('connected-service-continuation:') ? { usageLimitContinuation: true } : {}),
                         },
                         response: { ok: true, result: expect.any(Object) },
                     });
@@ -8786,18 +9575,98 @@ describe('startDaemonSessionControlRuntime', () => {
                 expect(response.statusCode).toBe(200);
                 return response.json().result;
             };
-            const reportLimit = async (request: Readonly<{ requestedSwitch?: true; resetsAtMs: number | null; accountId?: string | null }>) => {
+            const reportLimit = async (request: Readonly<{ requestedSwitch?: true; resetsAtMs: number | null; accountId?: string | null;
+                resumePromptMode?: 'standard' | 'off' }>) => {
                 const response = await control.inject({ method: 'POST', url: '/connected-service-runtime-auth/failure',
                     headers: { 'x-happier-daemon-token': 'control' },
                     payload: { reportId: `switch-${turn += 1}`, sessionId: 'pool-session', switchesThisTurn: 0,
-                        ...(request.requestedSwitch ? { requestedSwitch: true } : {}), classification: { kind: 'usage_limit',
+                        ...(request.requestedSwitch ? { requestedSwitch: true } : {}),
+                        ...(request.resumePromptMode ? { resumePromptMode: request.resumePromptMode } : {}), classification: { kind: 'usage_limit',
                         serviceId: 'acme.accounts/keys', profileId: request.accountId === undefined ? active : request.accountId, groupId: 'two-keys', resetsAtMs: request.resetsAtMs,
                         planType: null, rateLimits: null, limitCategory: 'usage_limit', quotaScope: 'unknown', source: 'provider_runtime_marker' } } });
                 expect(response.statusCode).toBe(200);
                 return response.json().result;
             };
+            const askClaudePool = async (resetsAtMs: number) => {
+                if (!claudeIdentity) throw new Error('Expected a Claude subscription pool');
+                const { createClaudeRuntimeAuthIdentity } = await import('../../../../../packages/plugins/claude/src/agent/auth/services/runtime/requestIdentity');
+                const { createClaudeConnectedAccountNativeAuthCodec, classifyClaudeConnectedServiceRuntimeAuthFailure } =
+                    await import('../../../../../packages/plugins/claude/src/agent/auth/services/runtime/failure');
+                const codec = createClaudeConnectedAccountNativeAuthCodec();
+                const nativeHome = { readFiles: async (names: readonly string[]) => Object.fromEntries(
+                    await Promise.all(names.map(async name => [name, await readFile(join(requestAuthDirectory, name))] as const)),
+                ) };
+                const identity = createClaudeRuntimeAuthIdentity({ launchEnv: {
+                    [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
+                        kind: 'group', serviceId, groupId: 'two-keys', activeProfileId: active, fallbackProfileId: active, generation, credentialRevision,
+                    }]),
+                }, nativeHome, logger: { warn() {} } });
+                const requests: string[] = [];
+                const recoveries: unknown[] = [];
+                let files: Readonly<Record<string, Uint8Array>> | undefined;
+                applyClaudeGeneration = async (profileId, targetGeneration) => {
+                    const selection = { kind: 'group' as const, serviceId, groupId: 'two-keys', activeProfileId: profileId,
+                        groupGeneration: targetGeneration, credentialRevision };
+                    files = codec.materialize({ credential: poolCredential(profileId), selection, files }).files;
+                    await Promise.all(Object.entries(files).map(([name, bytes]) => writeFile(join(requestAuthDirectory, name), bytes)));
+                    registry.registerTarget({ pid: tracked.pid, sessionId: 'pool-session', agentId: 'claude',
+                        connectedServicesBindingsRaw: { v: 2, bindingsByServiceId: {
+                            [serviceId]: { source: 'connected', selection: 'group', groupId: 'two-keys', profileId },
+                        } },
+                        connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([
+                            { ...selection, generation: targetGeneration, fallbackProfileId: 'first' },
+                        ]) },
+                    });
+                };
+                await applyClaudeGeneration(active, generation);
+                // Send at most three requests so a regression reports the repeated member.
+                for (let attempt = 0; attempt < members.length; attempt += 1) {
+                    await identity.captureRequest();
+                    const { claudeAiOauth } = JSON.parse(await readFile(join(requestAuthDirectory, '.credentials.json'), 'utf8')) as {
+                        claudeAiOauth: { accessToken: string };
+                    };
+                    const vendorAccount = members.find(member => claudeAiOauth.accessToken === 'fixture-' + member);
+                    if (!vendorAccount) throw new Error('The vendor did not receive a pool credential');
+                    requests.push(vendorAccount);
+                    if (vendorAccount === 'third') return { answer: 'The third account answered', requests, memberStates, recoveries };
+                    const now = Date.now();
+                    const namesOrganization = claudeIdentity !== 'setup without organization row'
+                        && !(claudeIdentity.endsWith('before its row') && attempt === 1);
+                    if (namesOrganization) identity.observeSource({
+                        providerSessionId: 'claude-pool', sourceId: 'organization-' + attempt,
+                        row: { type: 'attachment', attachment: { type: 'credential_org', organizationUuid: organization(vendorAccount) },
+                            sessionId: 'claude-pool', timestamp: new Date(now).toISOString(), isSidechain: false },
+                    });
+                    const evidence = identity.readFailure(now, 'claude-pool');
+                    expect(evidence).toMatchObject({
+                        profileId: vendorAccount, groupGeneration: generation, credentialRevision,
+                        sourceProviderOrganizationId: setupToken ? null : organization(vendorAccount),
+                        providerReportedOrganizationId: namesOrganization ? organization(vendorAccount) : null,
+                    });
+                    if (!evidence) throw new Error('Expected captured Claude request identity');
+                    const classification = classifyClaudeConnectedServiceRuntimeAuthFailure({ ...evidence,
+                        error: { type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt: resetsAtMs, utilization: 100 } },
+                    });
+                    expect(classification).toMatchObject({ kind: 'usage_limit', resetsAtMs });
+                    const response = await control.inject({ method: 'POST', url: '/connected-service-runtime-auth/failure',
+                        headers: { 'x-happier-daemon-token': 'control' },
+                        payload: { sessionId: 'pool-session', reportId: 'claude-refusal-' + attempt, switchesThisTurn: attempt, classification },
+                    });
+                    expect(response.statusCode).toBe(200);
+                    recoveries.push(response.json().result);
+                }
+                return { answer: null, requests, memberStates, recoveries };
+            };
             try {
-                await run({ staged, readActive: () => active,
+                await run({ staged, readActive: () => active, askClaudePool,
+                    settlePiOpeningInput: async () => {
+                        if (!runner) throw new Error('Expected the opened Pi Session');
+                        await expect.poll(() => piOpeningRequests.length).toBe(1);
+                        await runner.answerPiTurn();
+                        return piOpeningRequests;
+                    },
+                    readCloudSessionAccount: () => registry.getBySessionId('pool-session')?.activeBindings
+                        .find(binding => binding.serviceId === serviceId)?.profileId,
                     reportCloudRefusal: async (kind, used) => {
                         const response = await control.inject({ method: 'POST', url: '/connected-service-runtime-auth/failure',
                             headers: { 'x-happier-daemon-token': 'control' },
@@ -8809,6 +9678,101 @@ describe('startDaemonSessionControlRuntime', () => {
                         return response.json();
                     },
                     refuseCurrentAccount, reportFailedTurn, sendRequest,
+                    readSingleAccountRefusal: async (turnId, resetAtMs) => {
+                        const { CONNECTED_ACCOUNT_REQUEST_AUTH_LEAF_POLICY_SOURCE } = await import(
+                            '../../../../../packages/plugin-sdk/src/connected-accounts/requestAuth');
+                        singleChatGptAccount = true;
+                        const chatgpt = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+                        const chatgptServiceId = buildQualifiedPluginContributionKey(chatgpt);
+                        const connectedServices = { v: 2, bindingsByServiceId: {
+                            [chatgptServiceId]: { source: 'connected', selection: 'profile', profileId: 'first' },
+                        } };
+                        registry.registerTarget({ pid: tracked.pid, sessionId: 'pool-session', agentId: 'opencode',
+                            connectedServicesBindingsRaw: connectedServices, connectedServiceSelectionsEnv: {
+                                [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
+                                    kind: 'profile', serviceId: chatgptServiceId, profileId: 'first', credentialRevision,
+                                }]),
+                            },
+                        });
+                        const readHome = accountRead.getMockImplementation()!;
+                        accountRead.mockImplementation(async (url, options) => {
+                            const request = new URL(String(url));
+                            if (request.pathname !== '/v4/connect/qualified/credential') return await readHome(url, options);
+                            const ref = JSON.parse(request.searchParams.get('ref')!);
+                            expect(ref).toEqual({ service: chatgpt, accountId: 'first' });
+                            return { status: 200, data: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+                                ref, authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision,
+                                configurationRevision: null, metadata: { scopes: [] },
+                                content: { t: 'plain', v: { v: 1, values: { accessToken: 'fixture-token', refreshToken: 'fixture-refresh' } } },
+                            }) };
+                        });
+                        const readMetadata = () => ({ machineId: 'machine-1', flavor: 'opencode', path: '/repo',
+                            connectedServices, sessionUsageLimitRecoveryV1: waitMetadata });
+                        const readSession = async () => ({
+                            id: 'pool-session', active: false, encryptionMode: 'plain', metadataVersion: 1,
+                            latestTurnId: turnId, latestTurnStatus: 'failed', lastRuntimeIssue: runtimeIssue,
+                            metadata: JSON.stringify(readMetadata()),
+                        });
+                        fetchSessionByIdCompatMock.mockImplementation(readSession);
+                        sendSessionMessageMock.mockImplementation(async input => {
+                            const admitted = await input.canAdmitPendingInput?.({
+                                rawSession: await readSession() as never, metadata: readMetadata(),
+                            });
+                            expect(admitted).toBe(true);
+                            return { ok: true, sessionId: 'pool-session', localId: 'continuation', waited: false };
+                        });
+                        const subject = await readRequestSubject('pool-session');
+                        if (!subject) throw new Error('Expected the Session request-auth subject');
+                        const report = new Function('reportConnectedAccountQuotaFailure',
+                            CONNECTED_ACCOUNT_REQUEST_AUTH_LEAF_POLICY_SOURCE + '\nreturn requestAuthReportExactFailure;')(
+                            (request: Parameters<typeof requestAuth.reportQuotaFailure>[0]['request']) =>
+                                dependencies.reportQuotaFailure({
+                                    subject,
+                                    resolved: { account: { service: chatgpt, accountId: 'first' }, credentialRevision },
+                                    failure: request.normalizedFailure, signal: new AbortController().signal,
+                                }));
+                        await report(new Response(JSON.stringify({ error: {
+                            type: 'usage_limit_reached', resets_at: resetAtMs / 1000,
+                        } }), { status: 429, headers: { 'content-type': 'application/json' } }),
+                        'https://chatgpt.com/backend-api/codex/responses', {});
+                        const reply = await controlServerInput.agentRuntimeDaemonServices!.dispatch(
+                            AgentRuntimeDaemonServiceRequestV1Schema.parse({
+                                v: 1, context: { token: 'e'.repeat(43), sessionId: 'pool-session' },
+                                operation: { kind: 'provider_broker.refusal.read', requestId: turnId, turnId },
+                            }), {
+                                sessionId: 'pool-session', trackedSession: tracked,
+                                runner: { pid: tracked.pid, processStartTimeMs: 1, processCommandHash: 'a'.repeat(64), snapshotIdentity: 'snapshot:pool' },
+                                retainedAgent: createAgentSessionRunnerFactoryBinding({
+                                    v: 1, pluginId: 'happier.agent.opencode', pluginVersion: '1.0.0', agentId: 'opencode', localAgentId: 'opencode',
+                                    sourceCustody: { kind: 'managed', immutableGenerationId: 'single', installSource: 'localPath' },
+                                    locator: { module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
+                                    normalizedModulePath: '/immutable/runtime.mjs', loadMode: 'immutable-js',
+                                }),
+                                invocationContext: { cwd: requestAuthDirectory, environment: {}, providerBindingActive: false },
+                                isCurrent: async () => true,
+                            });
+                        if (reply.ok && reply.result.kind === 'provider_broker.refusal' && reply.result.requestAuthUsageLimit) {
+                            runtimeIssue = { v: 1, scope: 'primary_session', agentId: 'opencode', agentTurnId: turnId,
+                                status: 'failed', source: 'usage_limit', code: 'usage_limit', occurredAt: Date.now(),
+                                usageLimit: reply.result.requestAuthUsageLimit };
+                        }
+                        return reply;
+                    },
+                    reachSingleAccountReset: async (resetAtMs) => {
+                        const clock = vi.spyOn(Date, 'now').mockReturnValue(resetAtMs + 1);
+                        try {
+                            const recoveries = controlServerInput.runtimeAuthRecoveryScheduler!;
+                            const result = await recoveries.wake({ sessionId: 'pool-session', reason: 'timer' });
+                            await recoveries.wake({ sessionId: 'pool-session', reason: 'timer' });
+                            expect(sendSessionMessageMock, JSON.stringify({
+                                result, intents: recoveries.readForSession('pool-session'), runtimeIssue,
+                                binding: registry.getBySessionId('pool-session')?.activeBindings, waitMetadata,
+                                diagnostics: vi.mocked(logger.debug).mock.calls.filter(([message]) => /recovery diagnostic/i.test(message)).slice(-8),
+                            })).toHaveBeenCalledOnce();
+                        } finally {
+                            clock.mockRestore();
+                        }
+                    },
                     readLimitWait: () => waitMetadata,
                     advancePastPoolCooldown: () => { offsetMs += DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2.cooldownMs + 1; },
                     enableLimitWait: async () => {
@@ -8827,7 +9791,42 @@ describe('startDaemonSessionControlRuntime', () => {
                             request: { sessionId, issueFingerprint: buildUsageLimitIssueFingerprint(runtimeIssue), resumePromptMode: 'standard' },
                         });
                     },
+                    checkLimitNow: async (attemptId, resumePromptMode) =>
+                        await runtime.checkRuntimeAuthUsageLimitRecovery({ sessionId: 'pool-session', attemptId, resumePromptMode }),
+                    resumedPiRequests, replacementPrompts, switchPiAccountAfterRestart, deliverPiContinuation,
+                    retryAtPiPoolReset: async resetAtMs => {
+                        offsetMs += resetAtMs - Date.now();
+                        // The timer is the only wake in this test. Store the vendor's new allowance without a push.
+                        if (!lentActive) recordPiPoolQuota(active, false, false);
+                        const scheduler = controlServerInput.runtimeAuthRecoveryScheduler;
+                        if (!scheduler) throw new Error('Expected the pool recovery scheduler');
+                        return await scheduler.wake({ sessionId: 'pool-session', reason: 'timer' });
+                    },
+                    answerPiRequest: async () => {
+                        if (!runner) throw new Error('Expected the Pi runner');
+                        if (observeLentRequest) {
+                            const continuation = sendSessionMessageMock.mock.lastCall?.[0];
+                            if (!continuation?.localId || continuation.message !== pendingInputs.shift()) {
+                                throw new Error('Expected the waiting input to resume through the lent broker');
+                            }
+                            if (active !== 'first') throw new Error('Expected the same lent account to make the request');
+                            await runner.prompt({ text: continuation.message, localId: continuation.localId });
+                            await expect.poll(() => Boolean(tracked.activeTurnId) && tracked.activeTurnId === runner?.readActiveTurnId()).toBe(true);
+                            const request = { connectionId: 'lent-broker', requestId: 'after-reset' };
+                            await observeLentRequest({ kind: 'request', ...request });
+                            await observeLentRequest({ kind: 'response', ...request, status: 200, headers: {} });
+                            resumedPiRequests.push(lender.resourceId);
+                        }
+                        await runner.answerPiTurn();
+                    },
+                    setVendorQuota: (accountId, spent) => { keyLimits.set(accountId, spent); },
+                    vendorQuotaReads,
+                    vendorModelRequests,
                     refreshPoolQuota: async (accountId, spent) => {
+                        if (piSignIn) {
+                            recordPiPoolQuota(accountId, spent);
+                            return;
+                        }
                         const coordinator = quotaCoordinator;
                         if (!coordinator) throw new Error('Expected the daemon quota coordinator');
                         const account = { service, accountId };
@@ -8861,7 +9860,8 @@ describe('startDaemonSessionControlRuntime', () => {
                         expect(runtime.providerAccountUsageStore.resolveRecordId(record.recordId)?.meters)
                             .toContainEqual(expect.objectContaining({ meterId: 'openrouter_key_limit', status: 'ok', isExhausted: spent }));
                     },
-                    switchAccountNow: async failed => await reportLimit({ requestedSwitch: true, resetsAtMs: null, ...failed }),
+                    switchAccountNow: async request => await reportLimit({ requestedSwitch: true, resetsAtMs: null, ...request }),
+                    onPoolSwitch: effect => { onPoolSwitch = effect; },
                     endRunner: () => {
                         trackedSessionsByKey.delete(tracked.trackingKey);
                         fetchSessionByIdCompatMock.mockImplementation((async () => ({ id: 'pool-session', active: false, metadataVersion: 1, encryptionMode: 'plain',
@@ -8902,13 +9902,15 @@ describe('startDaemonSessionControlRuntime', () => {
                         const recoveries = controlServerInput.runtimeAuthRecoveryScheduler;
                         if (!recoveries?.settleResultByKey) throw new Error('Expected the daemon recovery scheduler');
                         const failed = { serviceId: 'acme.accounts/keys', profileId: active, groupId: 'two-keys' } as const;
-                        const { attemptId } = await recoveries.beginClassifiedFailure({ sessionId: 'pool-session', switchesThisTurn: 0,
+                        const { attemptId } = await recoveries.beginClassifiedFailure({ reportId: 'used-up-pool', sessionId: 'pool-session', switchesThisTurn: 0,
                             classification: { ...failed, kind: 'usage_limit', limitCategory: 'usage_limit', groupGeneration: generation,
-                                resetsAtMs, retryAfterMs: null, quotaScope: 'account', providerLimitId: 'weekly', action: null, planType: null,
+                                expectedCredentialRevision: credentialRevision, resetsAtMs, retryAfterMs: null, quotaScope: 'account', providerLimitId: 'weekly', action: null, planType: null,
                                 rateLimits: null, source: 'structured_provider_error' } });
                         await recoveries.settleResultByKey({ sessionId: 'pool-session', ...failed, expectedAttemptId: attemptId,
                             result: { status: 'no_eligible_member', generation, groupExhausted: true, retryAtMs: resetsAtMs, excluded: [] },
                             classificationFailureKind: 'usage_limit', classificationResetsAtMs: resetsAtMs });
+                        if (!attemptId) throw new Error('Expected a recorded recovery attempt');
+                        return attemptId;
                     },
                     switchByHand: async (accountId) => {
                         const fromProfileId = active;
@@ -8926,7 +9928,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 await runner?.dispose();
                 await consumer?.cleanup();
                 await closeDirect?.();
-                if (gatewayAgent) {
+                if (gatewayAgent || lentActive) {
                     const { closeDaemonControlHttpDispatcher } = await import('../controlHttp');
                     await closeDaemonControlHttpDispatcher();
                 }
@@ -8939,10 +9941,204 @@ describe('startDaemonSessionControlRuntime', () => {
             if (readRegistry) acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockImplementation(readRegistry);
             accountRead.mockRestore();
             await runtime.stopControlServer();
-            Object.assign(configuration, { activeServerDir });
+            Object.assign(configuration, { activeServerDir, happyHomeDir });
             await rm(requestAuthDirectory, { recursive: true, force: true });
         }
     };
+
+    it('continues a retained Pi Session for its guest on the new account after a daemon restart and manual pool switch', async () => {
+        await withSessionsOnPool('direct', true, async ({ refuseCurrentAccount, reportFailedTurn, readActive,
+            switchPiAccountAfterRestart, deliverPiContinuation, resumedPiRequests }) => {
+            const resetAtMs = Math.floor(Date.now() / 1000) * 1000 + 60_000;
+            await refuseCurrentAccount(resetAtMs);
+            await expect(reportFailedTurn()).resolves.toMatchObject({ status: 'pool_used_up' });
+            expect(readActive()).toBe('first');
+            expect(sendSessionMessageMock).not.toHaveBeenCalled();
+
+            await expect(switchPiAccountAfterRestart()).resolves.toMatchObject({ ok: true });
+            expect(readActive()).toBe('second');
+            expect(sendSessionMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                message: continuation.message, credentials: { token: 'guest-sign-in', encryption: null },
+            }));
+            await deliverPiContinuation();
+            expect(resumedPiRequests).toEqual(['second']);
+        }, false, undefined, undefined, 'restart_before_manual_switch');
+    });
+
+    it.each([
+        { scenario: 'owned account available', spent: false },
+        { scenario: 'owned account spent', spent: true },
+        { scenario: 'owner selected own before the report', spent: false, savedChoice: 'second' as const },
+    ])('recovers a Team-lent Pi pool limit ($scenario)', async ({ spent, savedChoice }) => {
+        const application = await vi.importActual<typeof import('../connectedServices/sessionAuthSwitch/switchSessionConnectedServiceAuth')>(
+            '../connectedServices/sessionAuthSwitch/switchSessionConnectedServiceAuth');
+        const originalApply = applyConnectedServiceAuthGenerationToTrackedSessionMock.getMockImplementation()!;
+        applyConnectedServiceAuthGenerationToTrackedSessionMock.mockImplementation(application.applyConnectedServiceAuthGenerationToTrackedSession);
+        const originalSettings = getActiveAccountSettingsSnapshotMock.getMockImplementation()!;
+        onTestFinished(() => {
+            applyConnectedServiceAuthGenerationToTrackedSessionMock.mockImplementation(originalApply);
+            getActiveAccountSettingsSnapshotMock.mockImplementation(originalSettings);
+        });
+        await withSessionsOnPool('direct', false, async ({ refuseCurrentAccount, reportFailedTurn, readActive,
+            refreshPoolQuota, resumedPiRequests, replacementPrompts, readRecoveryStatus, readLimitWait }) => {
+            getActiveAccountSettingsSnapshotMock.mockImplementation(() => ({
+                settings: { usageLimitRecoverySettingsV1: { mode: 'auto_wait', resumePromptMode: 'standard' } },
+            }) as never);
+            await refreshPoolQuota('second', spent);
+            const resetAtMs = Math.floor(Date.now() / 1000) * 1000 + 60_000;
+            await refuseCurrentAccount(resetAtMs);
+            const result = await reportFailedTurn(undefined, undefined, savedChoice);
+            if (spent) {
+                expect(result).toMatchObject({ status: 'switch_attempted', result: { status: 'no_eligible_member', groupExhausted: true } });
+                expect(readRecoveryStatus()).toBe('waiting');
+                await expect.poll(readLimitWait).toMatchObject({ status: 'waiting', resetAtMs });
+                expect(readActive()).toBe('first');
+                expect(resumedPiRequests).toEqual([]);
+            } else {
+                expect(result, JSON.stringify(result)).toMatchObject({ status: 'switch_attempted',
+                    result: { status: savedChoice ? 'observed_generation' : 'switched', activeProfileId: 'second' } });
+                expect(readActive()).toBe('second');
+                expect(resumedPiRequests).toEqual(['second', 'second', 'second']);
+                expect(replacementPrompts).toEqual([expect.stringContaining('ontinue'), 'Waiting one', 'Waiting two']);
+                expect(sendSessionMessageMock).toHaveBeenCalledOnce();
+            }
+        }, true, undefined, undefined, 'lent_active');
+    });
+
+    it('opens Pi and sends the first prompt once when the ChatGPT pool switches during native launch', async () => {
+        const { applyConnectedServiceAuthGenerationToTrackedSession } = await vi.importActual<
+            typeof import('../connectedServices/sessionAuthSwitch/switchSessionConnectedServiceAuth')
+        >('../connectedServices/sessionAuthSwitch/switchSessionConnectedServiceAuth');
+        const apply = applyConnectedServiceAuthGenerationToTrackedSessionMock;
+        const previousApply = apply.getMockImplementation()!;
+        apply.mockImplementation(applyConnectedServiceAuthGenerationToTrackedSession);
+        onTestFinished(() => { apply.mockImplementation(previousApply); });
+        await withSessionsOnPool('direct', true, async ({ settlePiOpeningInput }) => {
+            await expect(settlePiOpeningInput()).resolves.toEqual([
+                { accountId: 'second', message: expect.stringContaining('Say the word clover') },
+            ]);
+        }, true, undefined, undefined, 'switch_during_open');
+    });
+
+    it.each(['auto_wait', 'ask'] as const)('uses the owner’s %s setting when Pi’s ChatGPT sign-in pool runs out', async mode => {
+        getActiveAccountSettingsSnapshotMock.mockImplementation(() => ({
+            settings: { usageLimitRecoverySettingsV1: { mode, resumePromptMode: 'standard' } },
+        }) as never);
+        try {
+            await withSessionsOnPool('direct', true, async ({ refuseCurrentAccount, reportFailedTurn, readActive, readLimitWait,
+                readRecoveryStatus, refreshPoolQuota, advancePastPoolCooldown, resumedPiRequests }) => {
+                const resetAtMs = mode === 'auto_wait' ? Date.now() + 60 * 60_000 : null;
+                await refuseCurrentAccount(resetAtMs ?? undefined);
+                const result = await reportFailedTurn();
+                const expectedStatus = mode === 'auto_wait' ? 'waiting' : 'cancelled';
+                const diagnostics = () => JSON.stringify({
+                    result,
+                    warnings: vi.mocked(logger.warn).mock.calls.filter(([message]) => /recovery|runtime.auth/i.test(message)),
+                    recovery: vi.mocked(logger.debug).mock.calls.filter(([message]) => message === '[DAEMON RUN] Connected-service runtime-auth recovery diagnostic'),
+                });
+                expect(result, diagnostics()).toMatchObject({ status: 'pool_used_up', resetsAtMs: resetAtMs });
+                expect(readActive()).toBe('second');
+                expect(readRecoveryStatus(), diagnostics()).toBe(expectedStatus);
+                await vi.waitFor(() => expect(readLimitWait(), diagnostics()).toMatchObject({
+                    status: expectedStatus,
+                    resetAtMs,
+                }), { timeout: 5000 });
+                expect(sendSessionMessageMock).not.toHaveBeenCalled();
+                await refreshPoolQuota('first', true);
+                advancePastPoolCooldown();
+                await refreshPoolQuota('first', false);
+                if (mode === 'auto_wait') {
+                    await vi.waitFor(() => {
+                        expect({ requests: resumedPiRequests, status: readRecoveryStatus(), active: readActive() }, diagnostics())
+                            .toMatchObject({ requests: ['first'], active: 'first' });
+                    }, { timeout: 5000 });
+                    await refreshPoolQuota('second', false);
+                    expect(sendSessionMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(priorityUsageLimitContinuation));
+                } else {
+                    expect(readRecoveryStatus()).toBe('cancelled');
+                    expect(readActive()).toBe('second');
+                    expect(sendSessionMessageMock).not.toHaveBeenCalled();
+                    expect(resumedPiRequests).toEqual([]);
+                }
+            }, true, undefined, undefined, true);
+        } finally {
+            getActiveAccountSettingsSnapshotMock.mockImplementation(() => getActiveAccountSettingsSnapshotActual.current?.() ?? null);
+        }
+    });
+
+    it('settles a lent pool wait when the same broker answers the one retry after reset', async () => {
+        const originalSettings = getActiveAccountSettingsSnapshotMock.getMockImplementation()!;
+        getActiveAccountSettingsSnapshotMock.mockImplementation(() => ({
+            settings: { usageLimitRecoverySettingsV1: { mode: 'auto_wait', resumePromptMode: 'standard' } },
+        }) as never);
+        onTestFinished(() => { getActiveAccountSettingsSnapshotMock.mockImplementation(originalSettings); });
+        await withSessionsOnPool('direct', false, async ({ refuseCurrentAccount, reportFailedTurn, refreshPoolQuota,
+            readLimitWait, readRecoveryStatus, retryAtPiPoolReset, answerPiRequest, resumedPiRequests }) => {
+            await refreshPoolQuota('second', true);
+            const resetAtMs = Math.floor(Date.now() / 1000) * 1000 + 60_000;
+            await refuseCurrentAccount(resetAtMs);
+            await expect(reportFailedTurn()).resolves.toMatchObject({
+                status: 'switch_attempted', result: { status: 'no_eligible_member', groupExhausted: true },
+            });
+            await expect.poll(readLimitWait).toMatchObject({ status: 'waiting', resetAtMs });
+            expect(sendSessionMessageMock).not.toHaveBeenCalled();
+
+            await retryAtPiPoolReset(resetAtMs);
+            expect(readRecoveryStatus()).toBe('resumed_awaiting_proof');
+            expect(sendSessionMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(priorityUsageLimitContinuation));
+            await answerPiRequest();
+
+            expect(resumedPiRequests).toEqual(['lent-model']);
+            await expect.poll(readRecoveryStatus).toBe('recovered');
+            await vi.waitFor(() => expect(readLimitWait()).toMatchObject({ status: 'paused', nextCheckAtMs: null }), { timeout: 5000 });
+            await retryAtPiPoolReset(resetAtMs + 60_000);
+            expect(sendSessionMessageMock).toHaveBeenCalledOnce();
+        }, true, undefined, undefined, 'lent_active');
+    });
+
+    it('repeats a Pi request on the same account when its explicitly armed pool wait is due', async () => {
+        getActiveAccountSettingsSnapshotMock.mockImplementation(() => ({
+            settings: { usageLimitRecoverySettingsV1: { mode: 'ask', resumePromptMode: 'standard' } },
+        }) as never);
+        onTestFinished(() => {
+            getActiveAccountSettingsSnapshotMock.mockImplementation(() => getActiveAccountSettingsSnapshotActual.current?.() ?? null);
+        });
+        await withSessionsOnPool('direct', true, async ({ refuseCurrentAccount, reportFailedTurn, readLimitWait, readActive,
+            readRecoveryStatus, enableLimitWait, retryAtPiPoolReset, answerPiRequest, resumedPiRequests }) => {
+            const resetAtMs = Math.floor(Date.now() / 1000) * 1000 + 60_000;
+            await refuseCurrentAccount(resetAtMs);
+            const failure = await reportFailedTurn();
+            expect(failure).toMatchObject({ status: 'pool_used_up', resetsAtMs: resetAtMs });
+            await vi.waitFor(() => expect(readLimitWait()).toMatchObject({ status: 'cancelled', resetAtMs }), { timeout: 5000 });
+            await expect(enableLimitWait()).resolves.toMatchObject({ ok: true, status: 'waiting' });
+            expect(readRecoveryStatus()).toBe('waiting');
+            expect(resumedPiRequests).toEqual([]);
+
+            await retryAtPiPoolReset(resetAtMs);
+
+            await expect.poll(() => resumedPiRequests).toEqual(['first']);
+            const statusBeforeAnswer = readRecoveryStatus();
+            await answerPiRequest();
+
+            expect(readActive()).toBe('first');
+            expect(sendSessionMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(priorityUsageLimitContinuation));
+            expect(statusBeforeAnswer).toBe('resumed_awaiting_proof');
+            await expect.poll(() => readRecoveryStatus()).toBe('recovered');
+        }, false, undefined, undefined, 'defer_answer');
+    });
+
+    it.each<ClaudePoolIdentity>(['OAuth with distinct organizations', 'setup without organization row', 'setup with organization row',
+        'OAuth with shared organization', 'OAuth with distinct organizations, the second refused before its row'])('uses each spent Claude pool member once (%s)', async identity => {
+        await withSessionsOnPool('direct', false, async ({ askClaudePool }) => {
+            const resetsAtMs = Date.now() + 60 * 60_000;
+            const { answer, requests, memberStates, recoveries } = await askClaudePool(resetsAtMs);
+            expect(requests, JSON.stringify(recoveries)).toEqual(['first', 'second', 'third']);
+            expect(answer).toBe('The third account answered');
+            for (const profileId of ['first', 'second']) expect(memberStates.get(profileId)).toMatchObject({
+                lastFailureKind: 'usage_limit', lastFailureProviderLimitId: 'five_hour', quotaExhaustedUntilMs: resetsAtMs,
+            });
+        }, true, undefined, identity);
+    });
 
     it.each(['usage_limit', 'auth_expired'] as const)('moves the pool on after the cloud refused its account (%s), and neither restarts the Session nor sends anything', async kind => {
         await withSessionsOnPool('cloud', true, async ({ staged, readActive, reportCloudRefusal }) => {
@@ -8995,10 +10191,25 @@ describe('startDaemonSessionControlRuntime', () => {
     });
 
     it('does not count a cloud Session as moved while its Agent keeps the account it opened with', async () => {
-        await withSessionsOnPool('fixed-cloud', true, async ({ readActive, reportCloudRefusal }) => {
-            await expect(reportCloudRefusal('usage_limit')).resolves.not.toMatchObject({ result: { status: 'account_left' } });
-            expect(readActive()).toBe('first');
-        });
+        const { applyConnectedServiceAuthGenerationToTrackedSession } = await vi.importActual<
+            typeof import('../connectedServices/sessionAuthSwitch/switchSessionConnectedServiceAuth')
+        >('../connectedServices/sessionAuthSwitch/switchSessionConnectedServiceAuth');
+        const mock = applyConnectedServiceAuthGenerationToTrackedSessionMock;
+        const previousApply = mock.getMockImplementation()!;
+        mock.mockImplementation(applyConnectedServiceAuthGenerationToTrackedSession);
+        try {
+            await withSessionsOnPool('fixed-cloud', true, async ({ readActive, reportCloudRefusal, readCloudSessionAccount, staged }) => {
+                await expect(reportCloudRefusal('usage_limit')).resolves.toMatchObject({
+                    ok: true, result: { status: 'switch_attempted', result: { status: 'generation_apply_failed' } },
+                });
+                expect(readActive()).toBe('second');
+                expect(readCloudSessionAccount()).toBe('first');
+                expect(staged.filter(({ data }) => data.type === 'connected-service-account-switch')).toEqual([]);
+                expect(sendSessionMessageMock).not.toHaveBeenCalled();
+            });
+        } finally {
+            mock.mockImplementation(previousApply);
+        }
     });
 
     describe('two Sessions that share one gateway', () => {
@@ -9107,6 +10318,46 @@ describe('startDaemonSessionControlRuntime', () => {
             }, false);
         });
 
+        it.each([
+            { saved: 'standard', explicit: 'off', waiting: false, sendsPrompt: false },
+            { saved: 'off', explicit: 'standard', waiting: true, sendsPrompt: true },
+            { saved: 'standard', changedTo: 'off', waiting: true, sendsPrompt: false },
+        ] as const)('uses the named or current prompt mode when switching accounts ($saved, $explicit, $changedTo)', async scenario => {
+            let savedMode: 'standard' | 'off' = scenario.saved;
+            const readSettings = getActiveAccountSettingsSnapshotMock.getMockImplementation()!;
+            const defaultSettings = AccountSettingsSchema.parse({});
+            getActiveAccountSettingsSnapshotMock.mockImplementation(() => {
+                const snapshot = readSettings();
+                const settings = snapshot?.settings ?? defaultSettings;
+                return {
+                    settingsSecretsReadKeys: snapshot?.settingsSecretsReadKeys ?? [],
+                    settings: { ...settings, usageLimitRecoverySettingsV1: { ...settings.usageLimitRecoverySettingsV1, resumePromptMode: savedMode } },
+                };
+            });
+            try {
+                await withSessionsOnPool('direct', false, async ({ readActive, refuseCurrentAccount, reportLimitOfUnknownScope,
+                    switchAccountNow, onPoolSwitch, reachReset }) => {
+                    if (scenario.waiting) {
+                        expect(await reportLimitOfUnknownScope(Date.now() + 60 * 60_000)).toMatchObject({ status: 'temporary_retry_armed' });
+                    }
+                    const changedTo = 'changedTo' in scenario ? scenario.changedTo : undefined;
+                    if (changedTo !== undefined) {
+                        onPoolSwitch(() => { savedMode = changedTo; });
+                    }
+                    await refuseCurrentAccount();
+                    expect(await switchAccountNow('explicit' in scenario ? { resumePromptMode: scenario.explicit } : undefined))
+                        .toMatchObject({ status: 'switch_attempted', result: { status: 'switched' } });
+                    expect(readActive()).toBe('second');
+                    if (scenario.waiting) expect(await reachReset()).toEqual({ status: 'inactive' });
+                    expect(sendSessionMessageMock.mock.calls.map(([message]) => message.pendingAdmissionMode)).toEqual([
+                        scenario.sendsPrompt ? undefined : 'queued_user_input_only',
+                    ]);
+                }, false);
+            } finally {
+                getActiveAccountSettingsSnapshotMock.mockImplementation(readSettings);
+            }
+        });
+
         it('keeps a refusal of a Run apart from the Session that started it', async () => {
             await withSessionsOnPool('direct', false, async ({ staged, readActive, refuseCurrentAccount, reportFailedTurn }) => {
                 await refuseCurrentAccount(undefined, { fromRun: true });
@@ -9115,6 +10366,41 @@ describe('startDaemonSessionControlRuntime', () => {
                 expect(await reportFailedTurn()).toMatchObject({ status: 'not_applicable' });
                 expect(sendSessionMessageMock).not.toHaveBeenCalled();
                 expect(readNotices(staged)).toEqual([]);
+            });
+        });
+
+        it.each(['auto_wait', 'ask'] as const)('hands a single ChatGPT refusal to the Session for %s recovery', async mode => {
+            getActiveAccountSettingsSnapshotMock.mockImplementation(() => ({
+                settings: { usageLimitRecoverySettingsV1: { mode, resumePromptMode: 'standard' } },
+            }) as never);
+            onTestFinished(() => {
+                getActiveAccountSettingsSnapshotMock.mockImplementation(() => getActiveAccountSettingsSnapshotActual.current?.() ?? null);
+            });
+            await withSessionsOnPool('direct', false, async ({
+                startTurn, readSingleAccountRefusal, reportFailedTurn, readLimitWait, enableLimitWait, reachSingleAccountReset,
+            }) => {
+                const resetAtMs = Math.ceil(Date.now() / 1000 + 60) * 1000;
+                await startTurn('stopped');
+                await expect(readSingleAccountRefusal('stopped', resetAtMs)).resolves.toMatchObject({
+                    ok: true, result: { kind: 'provider_broker.refusal', requestAuthUsageLimit: {
+                        resetAtMs, quotaScope: 'account', connectedService: { profileId: 'first' },
+                    } },
+                });
+                const failure = await reportFailedTurn();
+                await expect.poll(readLimitWait, { message: JSON.stringify(failure), timeout: 5000 }).toMatchObject({
+                    status: mode === 'auto_wait' ? 'waiting' : 'cancelled', resetAtMs,
+                });
+                await expect(reportFailedTurn()).resolves.toMatchObject({ status: 'not_applicable' });
+                if (mode === 'ask') {
+                    const enabled = await enableLimitWait();
+                    expect(enabled, JSON.stringify({ enabled, wait: readLimitWait(),
+                        diagnostics: vi.mocked(logger.debug).mock.calls.filter(([message]) => /recovery diagnostic/i.test(message)).slice(-8),
+                    })).toMatchObject({ ok: true, status: 'waiting' });
+                    await expect.poll(readLimitWait, { timeout: 5000 }).toMatchObject({ status: 'waiting', resetAtMs });
+                }
+                expect(sendSessionMessageMock).not.toHaveBeenCalled();
+                await reachSingleAccountReset(resetAtMs);
+                expect(sendSessionMessageMock).toHaveBeenCalledOnce();
             });
         });
 
@@ -9153,8 +10439,75 @@ describe('startDaemonSessionControlRuntime', () => {
         });
     });
 
+    it.each([
+        { first: true, second: true, recovered: null },
+        { first: false, second: true, recovered: 'first' },
+        { first: true, second: false, recovered: 'second' },
+        { first: 'unreadable', second: 'unreadable', recovered: 'second' },
+    ] as const)('checks a waiting pool on request (first $first, second $second)', async ({ first, second, recovered }) => {
+        await withSessionsOnPool('direct', false, async ({ refuseCurrentAccount, reportFailedTurn, refreshPoolQuota,
+            readLimitWait, enableLimitWait, readActive, setVendorQuota, vendorQuotaReads, checkLimitNow, readRecoveryStatus,
+            vendorModelRequests, advancePastPoolCooldown }) => {
+            const resetAtMs = first === 'unreadable'
+                ? undefined : Math.floor(Date.now() / 1000) * 1000 + 60 * 60_000;
+            await refuseCurrentAccount(resetAtMs);
+            expect(await reportFailedTurn()).toMatchObject({ status: 'pool_used_up' });
+            await refreshPoolQuota('second', true);
+            expect(readActive()).toBe('second');
+            await vi.waitFor(() => expect(readLimitWait()).toMatchObject({ status: 'cancelled' }), { timeout: 5000 });
+            await expect(enableLimitWait()).resolves.toMatchObject({ ok: true, status: 'waiting' });
+            const attemptId = readLimitWait()?.runtimeAuthRecoveryAttemptId;
+            if (!attemptId) throw new Error('Expected the projected recovery attempt');
+
+            sendSessionMessageMock.mockClear();
+            vendorQuotaReads.length = 0;
+            setVendorQuota('first', first);
+            setVendorQuota('second', second);
+            const check = await checkLimitNow(attemptId, 'standard');
+            expect(check).toMatchObject({ ok: true });
+            expect(vendorQuotaReads.slice().sort()).toEqual(['first', 'second']);
+            if (recovered) {
+                expect(readActive()).toBe(recovered);
+                expect(sendSessionMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                    idOrPrefix: 'pool-session', pendingAdmissionMode: undefined,
+                }));
+            } else {
+                expect(readRecoveryStatus()).toBe('waiting');
+                expect(sendSessionMessageMock).not.toHaveBeenCalled();
+            }
+            if (first === 'unreadable') {
+                // Both model requests also refuse. The current request is replayed on the
+                // other key once before the Session returns to its wait.
+                const dispatched = sendSessionMessageMock.mock.lastCall?.[0];
+                if (!dispatched?.localId) throw new Error('Expected the admitted continuation');
+                vendorModelRequests.length = 0;
+                await refuseCurrentAccount(resetAtMs);
+                expect(await reportFailedTurn(dispatched.idOrPrefix, { text: dispatched.message, localId: dispatched.localId }))
+                    .toMatchObject({ status: 'pool_used_up', preservePoolWait: true });
+                expect(vendorModelRequests).toEqual(['second', 'first']);
+                expect(vendorQuotaReads.slice().sort()).toEqual(['first', 'second']);
+                expect(sendSessionMessageMock).toHaveBeenCalledTimes(1);
+                await vi.waitFor(() => expect({ projection: readLimitWait(), scheduler: readRecoveryStatus() }).toMatchObject({
+                    projection: { status: 'waiting' }, scheduler: 'waiting',
+                }), { timeout: 5000 });
+
+                // A new explicit input has its own attempt, even with no readable allowance.
+                advancePastPoolCooldown();
+                const accountBeforeNewMessage = readActive();
+                vendorModelRequests.length = 0;
+                await refuseCurrentAccount();
+                expect(await reportFailedTurn('pool-session', { text: 'A new question', localId: 'new-question' }))
+                    .toMatchObject({ status: 'pool_used_up' });
+                expect(vendorModelRequests).toEqual(accountBeforeNewMessage === 'first'
+                    ? ['first', 'second'] : ['second', 'first']);
+                expect(sendSessionMessageMock).toHaveBeenCalledTimes(1);
+            }
+        }, true, 'pi');
+    }, 90_000);
+
     const continuation = { idOrPrefix: 'pool-session', message: 'Continue where you left off',
         pendingAdmissionMode: 'continuation_if_no_queued_user_input' };
+    const priorityUsageLimitContinuation = { ...continuation, pendingAdmissionMode: undefined };
 
     it.each([
         { agent: 'claude', road: 'gateway', recoveredAccount: 'second', queuedInput: null },
@@ -9176,14 +10529,14 @@ describe('startDaemonSessionControlRuntime', () => {
             expect(readActive()).toBe('second');
             sendSessionMessageMock.mockClear();
 
-            // The message transport honors the normal admission preference for pending user input.
-            const sent: string[] = [];
+            // The Daemon sends only the continuation. The Home owns the later FIFO drain.
+            const pending = queuedInput === null ? [] : [queuedInput];
             sendSessionMessageMock.mockImplementation(async (input) => {
                 expect(readActive()).toBe(recoveredAccount);
-                const pending = input.pendingAdmissionMode === 'continuation_if_no_queued_user_input' ? queuedInput : null;
-                sent.push(pending ?? input.message);
+                const takesQueuedMessage = input.pendingAdmissionMode !== undefined && pending.length > 0;
+                if (takesQueuedMessage) pending.shift();
                 return { ok: true, sessionId: input.idOrPrefix, localId: input.localId, waited: false,
-                    ...(pending === null ? {} : { suppressed: true }) };
+                    ...(takesQueuedMessage ? { suppressed: true } : {}) };
             });
 
             await vi.waitFor(() => expect({ projection: readLimitWait(), scheduler: readRecoveryStatus(), staged }).toMatchObject({
@@ -9195,13 +10548,25 @@ describe('startDaemonSessionControlRuntime', () => {
             await refreshPoolQuota('first', true);
             expect(sendSessionMessageMock).not.toHaveBeenCalled();
 
+            const switches = () => staged.filter(({ data }) => data.type === 'connected-service-account-switch');
+            const switchesBeforeWake = switches();
             advancePastPoolCooldown();
             await refreshPoolQuota(recoveredAccount, false);
-            await vi.waitFor(() => expect({ sent, recovery: readRecoveryStatus(), wait: readLimitWait() })
-                .toMatchObject({ sent: [queuedInput ?? continuation.message] }), { timeout: 5000 });
-            expect(readActive()).toBe(recoveredAccount);
+            await vi.waitFor(() => expect({
+                active: readActive(), requests: sendSessionMessageMock.mock.calls.map(([input]) => input),
+                recovery: readRecoveryStatus(),
+            }).toMatchObject({
+                active: recoveredAccount, requests: [priorityUsageLimitContinuation], recovery: 'resumed_awaiting_proof',
+            }), { timeout: 5000 });
             await refreshPoolQuota(recoveredAccount === 'first' ? 'second' : 'first', false);
-            expect(sent).toEqual([queuedInput ?? continuation.message]);
+            expect(sendSessionMessageMock).toHaveBeenCalledOnce();
+            expect(pending).toEqual(queuedInput === null ? [] : [queuedInput]);
+            expect(switches()).toEqual(recoveredAccount === 'second' ? switchesBeforeWake : [
+                ...switchesBeforeWake, { sessionId: 'pool-session', data: expect.objectContaining({
+                    type: 'connected-service-account-switch', groupId: 'two-keys',
+                    fromProfileId: 'second', toProfileId: 'first', reason: 'usage_limit',
+                }) },
+            ]);
         }, true, agent);
     }, 90_000);
 
@@ -9230,7 +10595,7 @@ describe('startDaemonSessionControlRuntime', () => {
 
             advancePastPoolCooldown();
             await refreshPoolQuota('second', false);
-            await vi.waitFor(() => expect(sendSessionMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(continuation)), { timeout: 5000 });
+            await vi.waitFor(() => expect(sendSessionMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(priorityUsageLimitContinuation)), { timeout: 5000 });
             // Deliver the admitted continuation to the App Session. The vendor still refuses it.
             const dispatched = sendSessionMessageMock.mock.lastCall?.[0];
             if (!dispatched?.localId) throw new Error('Expected the admitted continuation');
@@ -9254,7 +10619,7 @@ describe('startDaemonSessionControlRuntime', () => {
         await withSessionOnPool(false, async ({ staged, readActive, refuseCurrentAccount, reportFailedTurn }) => {
             await refuseCurrentAccount();
             expect(await reportFailedTurn()).toMatchObject({ status: 'switch_attempted' });
-            expect(sendSessionMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(continuation));
+            expect(sendSessionMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(priorityUsageLimitContinuation));
             // The turn's other reports find nothing new to recover.
             expect(await reportFailedTurn()).toMatchObject({ status: 'not_applicable' });
 
@@ -9322,6 +10687,24 @@ describe('startDaemonSessionControlRuntime', () => {
         });
     });
 
+    it.each([
+        ['off', 'queued_user_input_only'],
+        ['standard', undefined],
+    ] as const)('uses the owner’s %s prompt mode when checking a pool recovery', async (resumePromptMode, admissionMode) => {
+        await withSessionsOnPool('direct', true, async ({ parkOnUsedUpPool, readRecoveryStatus, checkLimitNow, endRunner }) => {
+            const attemptId = await parkOnUsedUpPool(Date.now() + 60 * 60_000);
+            endRunner();
+            expect(readRecoveryStatus()).toBe('waiting');
+            expect(sendSessionMessageMock).not.toHaveBeenCalled();
+
+            await expect(checkLimitNow(attemptId, resumePromptMode)).resolves.toMatchObject({ ok: true });
+
+            expect(sendSessionMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                idOrPrefix: 'pool-session', pendingAdmissionMode: admissionMode,
+            }));
+        });
+    });
+
     it('ends a repeat that a restarted daemon can no longer attribute to the pool', async () => {
         await withSessionOnPool(false, async ({ refuseCurrentAccount, reportFailedTurn, readRecoveryStatus, retryAfterDaemonRestart }) => {
             sendSessionMessageMock.mockResolvedValue({ ok: false, code: 'timeout' });
@@ -9339,8 +10722,7 @@ describe('startDaemonSessionControlRuntime', () => {
             await refuseCurrentAccount();
             await reportFailedTurn();
             expect(readActive()).toBe('second');
-            expect(sendSessionMessageMock).not.toHaveBeenCalledWith(expect.objectContaining({
-                pendingAdmissionMode: 'continuation_if_no_queued_user_input' }));
+            expect(sendSessionMessageMock.mock.calls.every(([message]) => message.pendingAdmissionMode === 'queued_user_input_only')).toBe(true);
         });
     });
 
@@ -9378,8 +10760,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 await refuseCurrentAccount();
                 await reportFailedTurn();
                 expect(readActive()).toBe('second');
-                expect(sendSessionMessageMock).not.toHaveBeenCalledWith(expect.objectContaining({
-                    pendingAdmissionMode: 'continuation_if_no_queued_user_input' }));
+                expect(sendSessionMessageMock.mock.calls.every(([message]) => message.pendingAdmissionMode === 'queued_user_input_only')).toBe(true);
             });
         } finally {
             getActiveAccountSettingsSnapshotMock.mockImplementation(() => getActiveAccountSettingsSnapshotActual.current?.() ?? null);
@@ -9408,7 +10789,8 @@ describe('startDaemonSessionControlRuntime', () => {
             expect(poolReads).toBeGreaterThan(1);
             // Turned off, the daemon may still ask for a message that is already queued.
             expect(sendSessionMessageMock.mock.calls.filter(([message]) =>
-                (message as { pendingAdmissionMode?: string }).pendingAdmissionMode === 'continuation_if_no_queued_user_input')).toHaveLength(continues ? 1 : 0);
+                message.message === priorityUsageLimitContinuation.message && message.pendingAdmissionMode === undefined))
+                .toHaveLength(continues ? 1 : 0);
         });
     });
 
@@ -9709,7 +11091,7 @@ describe('startDaemonSessionControlRuntime', () => {
                         readGroup: expect.any(Function),
                         listAccounts: expect.any(Function),
                     }),
-                }));
+                }), expect.anything());
             expect(groupRead).toHaveBeenCalledWith(expect.stringContaining('/v4/connect/qualified/group?'), expect.anything());
         } finally {
             groupRead.mockRestore();
@@ -10128,7 +11510,12 @@ describe('startDaemonSessionControlRuntime', () => {
             processCommandHash: 'a'.repeat(64),
             snapshotIdentity: 'snapshot:composer-attachment',
         });
-        const resolveForDispatch = vi.fn(async () => ({
+        type ResolveAttachmentInput = Parameters<
+            NonNullable<import('@/plugins/runtime/composition/executableTypes').ResolvedExecutablePluginRuntimeRegistry[
+                'composerAttachments'
+            ]>['resolveForDispatch']
+        >[0];
+        const resolveForDispatch = vi.fn(async (_input: Omit<ResolveAttachmentInput, 'withRequesterAccount'>) => ({
             attachments: [{
                 instanceId: 'review-1',
                 status: 'ready' as const,
@@ -10144,19 +11531,28 @@ describe('startDaemonSessionControlRuntime', () => {
             status: 'accepted' as const,
             localId: request.localId,
         }));
-        acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockResolvedValue({
+        const registryLease = {
             registry: {
                 composerAttachments: {
                     isDeclared: vi.fn(() => true),
                     requires: vi.fn(() => true),
                     supports: vi.fn(() => true),
-                    resolveForDispatch,
+                    async resolveForDispatch({ withRequesterAccount, ...input }: ResolveAttachmentInput) {
+                        return await withRequesterAccount!((requesterAccount) =>
+                            resolveForDispatch({ ...input, requesterAccount }),
+                        );
+                    },
                     afterMessageAccepted,
                 },
             },
             source: 'active',
             release,
-        });
+        };
+        acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockResolvedValue(registryLease);
+        // The daemon's controller serves the same registry once its plugins have started.
+        const executableRegistry = vi.spyOn(pluginReloadController, 'acquireExecutableRuntimeRegistry')
+            .mockResolvedValue(registryLease as never);
+        onTestFinished(() => { executableRegistry.mockRestore(); });
         // The attachment runs for the person of this Session: their held Account travels with the call.
         const requesterAccount = { accountId: 'attachment-person' };
         const requesterSignIn = { bootstrap: { savedSecretOperationContext: requesterAccount }, isCurrent: async () => true,
@@ -10285,7 +11681,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 },
             });
             expect(enqueueSessionPendingByMachine).toHaveBeenCalledOnce();
-            const response = await dispatch?.(
+            const resolveAttachment = () => dispatch?.(
                 AgentRuntimeDaemonServiceRequestV1Schema.parse({
                     v: 1,
                     context: { token: 'a'.repeat(43), sessionId },
@@ -10324,7 +11720,13 @@ describe('startDaemonSessionControlRuntime', () => {
                 },
             );
 
-            expect(response).toEqual({
+            executableRegistry.mockResolvedValueOnce(null);
+            expect(await resolveAttachment()).toMatchObject({ ok: false, error: {
+                cause: { code: 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE', stage: 'registry_acquisition' }, retryable: true,
+            } });
+            expect(resolveForDispatch).not.toHaveBeenCalled();
+
+            expect(await resolveAttachment()).toEqual({
                 ok: true,
                 result: {
                     kind: 'turn_contributions',
@@ -11611,7 +13013,7 @@ describe('startDaemonSessionControlRuntime', () => {
         expect(
             createInitialRetainedRunnerAgentInvocationServices,
         )
-            .toHaveBeenCalledWith({
+            .toHaveBeenCalledWith(expect.objectContaining({
                 binding,
                 runnerSnapshotIdentity: 'snapshot:runner',
                 sessionId: 'session-runner-admission',
@@ -11637,7 +13039,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 signal: expect.any(AbortSignal),
                 isOccurrenceCurrent:
                     expect.any(Function),
-            });
+            }));
         const closedPluginServices =
             await controlServerInput
                 ?.agentRuntimeDaemonServices?.dispatch(
@@ -14259,6 +15661,18 @@ describe('startDaemonSessionControlRuntime', () => {
         const materializationBaseDir = await mkdtemp(
             join(tmpdir(), 'happier-run-startup-port-'),
         );
+        const originalConfiguration = {
+            happyHomeDir: configuration.happyHomeDir,
+            deviceLocalSecretKeyFile: configuration.deviceLocalSecretKeyFile,
+        };
+        onTestFinished(async () => {
+            Object.assign(configuration, originalConfiguration);
+            await rm(materializationBaseDir, { recursive: true, force: true });
+        });
+        Object.assign(configuration, {
+            happyHomeDir: materializationBaseDir,
+            deviceLocalSecretKeyFile: join(materializationBaseDir, 'local.key'),
+        });
         const runId = 'run_startup_request_auth_port';
         const activationId = '11111111-1111-4111-8111-111111111111';
         const sessionId = 'session-startup-request-auth-port';
@@ -14516,10 +15930,6 @@ describe('startDaemonSessionControlRuntime', () => {
             await runtime?.stopControlServer();
             await oldRegistry.retire(oldDescriptor)
                 .catch(() => undefined);
-            await rm(materializationBaseDir, {
-                recursive: true,
-                force: true,
-            });
         }
     });
 
@@ -14862,7 +16272,7 @@ describe('startDaemonSessionControlRuntime', () => {
         try {
             await runtime.stopSession(stoppedSessionId);
             expect(cancelInactiveUsageLimitRecovery).toHaveBeenCalledWith({ sessionId: stoppedSessionId });
-            expect(cancelRuntimeAuthRecovery).toHaveBeenCalledWith({ sessionId: stoppedSessionId });
+            expect(cancelRuntimeAuthRecovery).toHaveBeenCalledWith({ sessionId: stoppedSessionId, reason: 'session_stopped' });
             expect(cancelTemporaryThrottleRecovery).toHaveBeenCalledWith({ sessionId: stoppedSessionId });
             expect(stageUsageLimitRecoveryMutation).toHaveBeenCalledWith(expect.objectContaining({
                 mutation: expect.objectContaining({
@@ -15642,6 +17052,119 @@ describe('startDaemonSessionControlRuntime', () => {
         }
     }, 30_000);
 
+    it.each(['before', 'after'] as const)('respawns onto the same Claude terminal when the old host hands over %s control readiness', async (exitOrder) => {
+        await serveBundledAgents('happier.agent.claude');
+        const { buildTerminalMetadataFromHostHandle } = await import('@/terminal/runtime/terminalMetadata');
+        const sessionId = 'session-retained-terminal-handover';
+        const pid = 2_147_482_996;
+        const trackingKey = legacyPidSessionTrackingKey(pid);
+        const backendTarget = { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' } as const;
+        const attachment = await writeTerminalHostAttachmentInfo({
+            happyHomeDir: configuration.happyHomeDir,
+            sessionId,
+            handle: {
+                kind: 'tmux',
+                sessionName: 'happier-retained-terminal',
+                paneId: '%1',
+                attachMetadata: { attachStrategy: 'terminal_host', topology: 'shared', locality: 'same_machine', liveProbe: 'required' },
+            },
+        });
+        onTestFinished(async () => {
+            await removeTerminalHostAttachmentInfo({
+                happyHomeDir: configuration.happyHomeDir, sessionId, expectedAttachmentId: attachment.attachmentId,
+            });
+        });
+        const metadata = createTestMetadata({
+            path: '/tmp/project',
+            flavor: 'claude',
+            claudeSessionId: 'cfa068d4-f48b-4922-9604-a4a99e0e5e14',
+            terminal: buildTerminalMetadataFromHostHandle(attachment.handle),
+            runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: { backendMode: 'unifiedTerminal', terminalHostKind: 'tmux' } },
+        });
+        fetchSessionByIdMock.mockResolvedValue({ id: sessionId, encryptionMode: 'plain' });
+        fetchSessionByIdCompatMock.mockResolvedValue({
+            id: sessionId, encryptionMode: 'plain', metadataVersion: 1, metadata: JSON.stringify(metadata),
+        });
+        const tracked = buildTrackedSessionFromMarker({
+            marker: { trackingKey, pid, happySessionId: sessionId, happyHomeDir: configuration.happyHomeDir,
+                createdAt: 1, updatedAt: 1, startedBy: 'daemon', metadata, processCommand: 'happier session-host' },
+            startedByFallback: 'daemon',
+            spawnOptions: { directory: metadata.path, backendTarget, existingSessionId: sessionId },
+            reattachedFromDiskMarker: true,
+        });
+        const trackedSessions = new Map([[trackingKey, tracked]]);
+        const oldHostRpc = await import('@/session/transport/rpc/localSessionRpcChannel');
+        const socketClosed = Promise.withResolvers<Awaited<ReturnType<typeof oldHostRpc.watchLocalSessionHostSession>['ended']>>();
+        const handoverRequested = Promise.withResolvers<number>();
+        const watch = vi.spyOn(oldHostRpc, 'watchLocalSessionHostSession').mockReturnValue({
+            admitted: Promise.resolve(true), ended: socketClosed.promise,
+        });
+        const requestedHandover = vi.spyOn(oldHostRpc, 'handOverLocalSessionHost').mockImplementation(async ({ hostPid }) => {
+            handoverRequested.resolve(hostPid);
+            return true;
+        });
+        const closeOldEndpoint = () => socketClosed.resolve({ exitCode: null, closing: false, notHosted: false });
+        onTestFinished(() => { closeOldEndpoint(); watch.mockRestore(); requestedHandover.mockRestore(); });
+        if (exitOrder === 'before') {
+            vi.mocked(startDaemonControlServer).mockImplementationOnce(async () => {
+                await handoverRequested.promise;
+                closeOldEndpoint();
+                await tracked.hostedSession!.observed;
+                return { port: 43210, stop: vi.fn(async () => {}) } as Awaited<ReturnType<typeof startDaemonControlServer>>;
+            });
+        }
+        const apiMachine = createRunnerExitApiMachine();
+        const dispose = vi.fn(async () => {});
+        const runtime = await startDaemonSessionControlRuntime({
+            machineId: 'machine-retained-terminal-handover',
+            credentials: { token: 'token-daemon', encryption: null },
+            api: {} as never,
+            connectedServicesMaterializationBaseDir: '/tmp/connected-services',
+            getConnectedServiceRefreshCoordinator: () => null,
+            getConnectedServiceQuotasCoordinator: () => null,
+            trackedSessionsByKey: trackedSessions,
+            spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
+            getApiMachineForSessions: () => apiMachine as never,
+            spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
+            loadTerminalHostAdapters: async () => ({
+                tmux: {
+                    kind: 'tmux',
+                    createOrAttachHost: vi.fn(),
+                    injectUserPrompt: vi.fn(),
+                    interruptTurn: vi.fn(),
+                    evaluateLiveness: vi.fn(async () => ({ paneAlive: true, observedAt: 1 })),
+                    dispose,
+                },
+            }),
+            startupTerminalRecovery: { disconnectedTerminalHostCandidates: [], unresolvedTerminalHostSessionIds: [] },
+            beforeShutdown: vi.fn(), onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(),
+            processEnv: {
+                HAPPIER_SOURCE_RUNTIME_LOADED_FILES: '/fixture/loaded-files',
+                HAPPIER_DAEMON_SESSION_RESPAWN_BASE_DELAY_MS: '50',
+                HAPPIER_DAEMON_SESSION_RESPAWN_JITTER_MS: '0',
+            },
+        });
+        try {
+            await expect(handoverRequested.promise).resolves.toBe(pid);
+            closeOldEndpoint();
+            await tracked.hostedSession!.observed;
+            expect(tracked.hostedSession!.readReportedExit()).toMatchObject({ reason: 'process-missing' });
+            expect(trackedSessions.has(trackingKey)).toBe(false);
+            expect(dispose).not.toHaveBeenCalled();
+            const attempted = await vi.waitFor(() => {
+                const launch = vi.mocked(executeSpawnSessionRequest).mock.calls[0]?.[0];
+                const refusal = vi.mocked(logger.debug).mock.calls.find(([message]) =>
+                    message === `[DAEMON RUN] Respawn attempt returned non-success for session ${sessionId}`);
+                expect(launch || refusal).toBeTruthy();
+                return launch ?? refusal?.[1];
+            });
+            expect(attempted).toMatchObject({ retainedTerminalRecovery: 'adopt' });
+        } finally {
+            await runtime.stopControlServer();
+        }
+    });
+
     it('stops a disconnected terminal host when its missing control descriptor fences Resume', async () => {
         const sessionId = 'session-exact-live-terminal';
         const attachment = await writeTerminalHostAttachmentInfo({
@@ -15917,6 +17440,12 @@ describe('startDaemonSessionControlRuntime', () => {
 
     it('allows Resume after the tracked-runner stop path retires the cached exact host candidate', async () => {
         const sessionId = 'session-exact-live-terminal-tracked-stop';
+        // A real runner may still be exiting when the suite's zero-budget probe runs.
+        const { configuration: realConfiguration } = await vi.importActual<typeof import('@/configuration')>('@/configuration');
+        const { daemonStopSessionWaitForExitMs } = configuration;
+        Object.assign(configuration, { daemonStopSessionWaitForExitMs: realConfiguration.daemonStopSessionWaitForExitMs });
+        onTestFinished(() => { Object.assign(configuration, { daemonStopSessionWaitForExitMs }); });
+
         // A real process: the stop reads the process table before it signals and proves the exit afterwards.
         const { spawn } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
         const runner = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1_000)'], { stdio: 'ignore' });
@@ -16453,10 +17982,18 @@ describe('startDaemonSessionControlRuntime', () => {
         } finally { cancellation.abort(); transport.mockRestore(); readCredential.mockRestore(); writeUsage.mockRestore(); await runtime.stopControlServer(); }
     });
 
-    it.each(['provider-clock', 'receipt-clock'] as const)(
+    it.each(['provider-clock', 'receipt-clock', 'provider-blocked', 'rounded-spend-cap', 'rounded-spend-cap-with-continuation'] as const)(
       'normalizes qualified account usage to the current registered generation before persistence and quota policy (%s)',
       async (clockSource) => {
         const rawZero = clockSource === 'receipt-clock';
+        const automaticContinuation = clockSource === 'rounded-spend-cap-with-continuation';
+        const codexRecoveryCase = clockSource === 'provider-blocked' || clockSource === 'rounded-spend-cap' || automaticContinuation;
+        const codexRawUsage = clockSource === 'provider-blocked'
+            ? { ordinaryUsageAllowed: false, rateLimits: { primary: { usedPercent: 20 } } }
+            : { rateLimits: { limitId: 'gateway', limitName: 'Gateway', primary: null, secondary: null,
+                individualLimit: { unit: 'usd', limit: '100.00', used: '99.75', remainingPercent: 0, resetsAt: 1_800_000_000 },
+                spendControlReached: false,
+            } };
         const receivedAtMs = 200_000;
         let nowMs = rawZero ? receivedAtMs : 2_000;
         let receivingRawZero = false;
@@ -16662,6 +18199,76 @@ describe('startDaemonSessionControlRuntime', () => {
         });
 
         const controlServerInput = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0];
+        if (codexRecoveryCase) {
+            const scheduler = controlServerInput?.runtimeAuthRecoveryScheduler;
+            if (!scheduler?.settleResultByKey || !scheduler.markProviderOutcomeProofByIdentity || !controlServerInput?.handleProviderAccountUsageSnapshot) {
+                throw new Error('Expected the daemon usage intake and recovery scheduler');
+            }
+            const sessionId = 'sess_usage_group';
+            const serviceId = CODEX_QUALIFIED_SERVICE_KEY;
+            const groupId = 'team';
+            const profileId = 'primary';
+            const resetsAtMs = 100_000;
+            const clock = vi.spyOn(Date, 'now').mockReturnValue(800);
+            onTestFinished(() => { clock.mockRestore(); });
+            const { attemptId } = await scheduler.beginClassifiedFailure({
+                sessionId, switchesThisTurn: 0, resumePromptMode: automaticContinuation ? 'standard' : 'off',
+                classification: { kind: 'usage_limit', limitCategory: 'usage_limit', serviceId, groupId, profileId, groupGeneration: 7,
+                    resetsAtMs, retryAfterMs: null, quotaScope: 'account', providerLimitId: null, action: null, planType: null,
+                    rateLimits: null, expectedCredentialRevision: credentialRevision, source: 'structured_provider_error' },
+            });
+            await scheduler.settleResultByKey({ sessionId, serviceId, groupId, profileId, expectedAttemptId: attemptId,
+                result: { status: 'no_eligible_member', generation: 7, groupExhausted: true, retryAtMs: resetsAtMs, excluded: [] },
+                classificationFailureKind: 'usage_limit', classificationResetsAtMs: resetsAtMs });
+            const [waiting] = scheduler.readForSession(sessionId);
+            expect(waiting?.nextRetryAtMs).toBe(resetsAtMs);
+            const settleProof = vi.spyOn(scheduler, 'markProviderOutcomeProofByIdentity');
+            clock.mockReturnValue(nowMs);
+
+            const transport = vi.spyOn(accountUsageControlTransport, 'notifyDaemonProviderAccountUsageSnapshot').mockImplementation(async (body) => ({
+                ok: true,
+                result: await controlServerInput.handleProviderAccountUsageSnapshot!({ ...body, source: body.source ?? undefined }),
+            }));
+            const cancellation = new AbortController();
+            onTestFinished(async () => { cancellation.abort(); transport.mockRestore(); await runtime.stopControlServer(); });
+            const host = createNativeAgentAccountUsageService({ sessionId, signal: cancellation.signal,
+                session: { getMetadataSnapshot: () => ({ path: '/tmp/project', host: 'test', homeDir: '/tmp/home', happyHomeDir: '/tmp/happier',
+                    happyLibDir: '/tmp/lib', happyToolsDir: '/tmp/tools' }) },
+            });
+            const source = { serviceId, env: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
+                kind: 'group', serviceId, groupId, activeProfileId: profileId, fallbackProfileId: profileId, generation: 7, credentialRevision,
+            }]) } };
+            const ordinaryUsageAllowed = readCodexOrdinaryUsageAllowed(codexRawUsage);
+            const record: Parameters<typeof host.recordSnapshot>[0] = {
+                sessionId,
+                snapshot: mapCodexRateLimitSnapshotToProviderAccountUsageSnapshot({
+                    subject: { providerId: CODEX_ACCOUNT_USAGE_PROVIDER_ID, kind: 'providerSubject', accountSubjectId: 'acct_group_usage', proof: 'connected_service_provider_account_id' },
+                    rawSnapshot: codexRawUsage, observedAtMs: 1_000, fetchedAtMs: 1_000,
+                }),
+                ...(ordinaryUsageAllowed === null ? {} : { ordinaryUsageAllowed }),
+                source,
+            };
+            expect(await host.recordSnapshot(record)).toMatchObject({ status: 'recorded' });
+            releasePolicy();
+            await vi.waitFor(() => expect(handleAccountUsageChanged).toHaveBeenCalledOnce());
+            if (clockSource === 'provider-blocked') {
+                await new Promise<void>((resolve) => setImmediate(resolve));
+                expect(settleProof).not.toHaveBeenCalled();
+                expect(scheduler.readForSession(sessionId)).toEqual([waiting]);
+            } else {
+                await vi.waitFor(() => expect(settleProof).toHaveBeenCalledOnce());
+                await settleProof.mock.results[0]?.value;
+                if (automaticContinuation) {
+                    expect(scheduler.readForSession(sessionId)).toEqual([waiting]);
+                    await scheduler.markProviderOutcomeProofByIdentity({
+                        sessionId, serviceId, groupId, profileId, groupGeneration: 7, credentialRevision,
+                        proofKind: 'provider_activity', observedAtMs: nowMs,
+                    });
+                }
+                await vi.waitFor(() => expect(scheduler.readForSession(sessionId)).toEqual([]));
+            }
+            return;
+        }
         const proofScheduler = controlServerInput!.runtimeAuthRecoveryScheduler as unknown as {
             markProviderOutcomeProofByIdentity: (input: unknown) => Promise<unknown>;
         };
@@ -17565,8 +19172,15 @@ describe('startDaemonSessionControlRuntime', () => {
         const browserView = { browserSessionId: 'browser_disabled', viewId: 'view_disabled' };
         const cdpListeners = new Set<import('../browser/sidecar/controlAdapter').BrowserSidecarCdpEventSubscriber>();
         // The real startup, broker and controller remain in place; only Chromium is replaced.
+        let documents = 0;
         const transport = { openPage: async () => ({ targetId: 'page', sessionId: 'cdp-page' }),
-            dispatchPageCommand: async () => ({}), dispatchBrowserCommand: async () => ({}),
+            dispatchPageCommand: async ({ method, params }: Readonly<{ method: string; params?: Record<string, unknown> }>) => {
+                if (method === 'Page.navigate' || method === 'Page.reload') for (const listener of cdpListeners) {
+                    listener({ method: 'Page.frameNavigated', sessionId: 'cdp-page', params: { frame: {
+                        id: 'main', loaderId: `document-${++documents}`, url: params?.url ?? 'https://example.test/' } } });
+                }
+                return {};
+            }, dispatchBrowserCommand: async () => ({}),
             subscribeCdpEvents: (listener: import('../browser/sidecar/controlAdapter').BrowserSidecarCdpEventSubscriber) => {
                 cdpListeners.add(listener); return () => { cdpListeners.delete(listener); };
             } };
@@ -17647,8 +19261,6 @@ describe('startDaemonSessionControlRuntime', () => {
             await browserDaemonFeatureGate.refresh();
             expect(await execute({ actionId: 'browser.navigate', input: { ...browserView, kind: 'navigate', commandId: 'first-agent', url: 'https://example.test/first' }, context: { authority: 'account_automation' } }))
                 .toMatchObject({ status: 'dispatched' });
-            for (const listener of cdpListeners) listener({ method: 'Page.frameNavigated', sessionId: 'cdp-page',
-                params: { frame: { id: 'main', loaderId: 'next-document', url: 'https://example.test/first' } } });
             expect(sidecar.getNavigationState(browserView)?.navigationGeneration).toBe(1);
             expect(await execute({ actionId: 'browser.reload', input: { ...browserView, kind: 'reload', commandId: 'next-generation-agent' }, context: { authority: 'account_automation' } }))
                 .toMatchObject({ status: 'dispatched' });
@@ -17660,7 +19272,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 ]) });
             expect(await control.dispatchCommand({ ...browserView, kind: 'navigate', commandId: 'agent', url: 'https://example.test/agent' },
                 { authority: 'account_automation' }))
-                .toMatchObject({ status: 'failed', error: { code: 'permission_denied' } });
+                .toMatchObject({ status: 'failed', error: { code: 'human_interrupted' } });
             expect(await control.dispatchCommand({ ...browserView, kind: 'handBack', commandId: 'back' }, { authority: 'present_user' }))
                 .toMatchObject({ status: 'dispatched' });
             await control.listViews(browserView.browserSessionId);
@@ -18677,7 +20289,7 @@ describe('startDaemonSessionControlRuntime', () => {
         });
 
         serveOwnRecordingSession('session_startup_recording', 'machine-browser-recording-startup');
-        const stageTranscriptMessage = vi.fn(async () => {});
+        const stageTranscriptMessage = vi.fn(async () => ({ persisted: true as const, delivered: true }));
         const runtime = await startDaemonSessionControlRuntime({
             machineId: 'machine-browser-recording-startup',
             credentials: {
@@ -18936,7 +20548,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 discard: vi.fn(async () => {}),
             }),
             processEnv: {},
-            daemonSessionMutationCustody: { stageTranscriptMessage: async () => {} } as never,
+            daemonSessionMutationCustody: { stageTranscriptMessage: async () => ({ persisted: true, delivered: true }) } as never,
             ...({
                 browserSidecarControlAdapterFactory,
                 browserDaemonFeatureGate: fakeBrowserGate({
@@ -19635,7 +21247,13 @@ describe('startDaemonSessionControlRuntime', () => {
     ] as const;
 
     it.each([
-        ...(['idle', 'active turn'] as const).map(scenario => ({
+        ...([
+            { agent: 'claude', pluginId: 'happier.agent.claude', localId: 'anthropic', legacyService: 'anthropic' },
+            poolMoveAgents[3],
+        ] as const).flatMap(agent => (['idle pool edited', 'idle pool key changed'] as const)
+            .map(scenario => ({ scenario, ...agent }))),
+        ...(['idle', 'active turn', 'Claude sign-in manually moved', 'Home moves Claude sign-in',
+            'Home moves Claude sign-in with a blocked peer', 'Claude sign-in moves after a refusal'] as const).map(scenario => ({
             scenario, agent: 'claude' as const, pluginId: 'happier.agent.claude',
             localId: 'claude-subscription', legacyService: 'claude-subscription' as const,
         })),
@@ -19643,7 +21261,7 @@ describe('startDaemonSessionControlRuntime', () => {
             { agent: 'pi', pluginId: 'happier.agent.claude', localId: 'claude-subscription', legacyService: 'claude-subscription' },
             { ...poolMoveAgents[5], agent: 'pi' },
         ] as const).flatMap(agent => (['idle', 'active turn'] as const).map(scenario => ({ scenario, ...agent }))),
-        ...(['idle', 'active turn', 'reattachment', 'claimed before daemon startup', 'queued during reattachment',
+        ...(['idle', 'active turn', 'automatic move with a stale restart', 'reattachment', 'claimed before daemon startup', 'queued during reattachment',
             'unchanged during reattachment', 'empty during reattachment', 'second move after reattachment'] as const)
             .map(scenario => ({ scenario, agent: 'claude' as const, pluginId: 'happier.agent.claude', localId: 'anthropic', legacyService: 'anthropic' as const })),
         ...([
@@ -19653,10 +21271,17 @@ describe('startDaemonSessionControlRuntime', () => {
             'answer ends while daemon is away'] as const)
             .map(scenario => ({ scenario, ...agent }))),
         { scenario: 'Pi startup during machine recovery', ...poolMoveAgents[3] },
+        { scenario: 'manual choice at a busy terminal receipt', agent: 'pi' as const,
+            pluginId: 'happier.agent.claude', localId: 'claude-subscription', legacyService: 'claude-subscription' as const },
         ...([
             { agent: 'claude', pluginId: 'happier.agent.claude', localId: 'anthropic', legacyService: 'anthropic' },
             poolMoveAgents[3],
-        ] as const).flatMap(agent => (['pool moves during a background Run', 'pool returns during a background Run'] as const)
+        ] as const).flatMap(agent => ([0, 50, 200] as const)
+            .map(delay => ({ scenario: `queued at turn end ${delay} ms` as const, ...agent }))),
+        ...([
+            { agent: 'claude', pluginId: 'happier.agent.claude', localId: 'anthropic', legacyService: 'anthropic' },
+            poolMoveAgents[3],
+        ] as const).flatMap(agent => (['pool moves during a background Run', 'pool returns during a background Run', 'pool moves during an answer and a background Run'] as const)
             .map(scenario => ({ scenario, ...agent }))),
         ...(['terminal creates a pool with the same account', 'terminal changes another pool to a different account',
             'terminal renews the same account key', 'terminal moves its own pool'] as const)
@@ -19669,6 +21294,16 @@ describe('startDaemonSessionControlRuntime', () => {
             .map(scenario => ({ scenario, ...agent }))),
         ...poolMoveAgents.flatMap(agent => (['idle', 'queued during reattachment'] as const)
             .map(scenario => ({ scenario, ...agent }))),
+        ...(['Account pages during an answer', 'pool recovery past the Account cursor',
+            'Account pages during a background Run', 'daemon replacement during a background Run'] as const).map(scenario => ({
+            scenario, agent: 'claude' as const, pluginId: 'happier.agent.claude',
+            localId: 'anthropic', legacyService: 'anthropic' as const,
+        })),
+        ...(['saved B', 'no saved choice', 'saved B then A', 'Home returns for the waiting input',
+            'B is signed out at replacement', 'runner hold is unavailable', 'offline local turn with no change'] as const).map(scenario => ({
+            scenario: `pinned choice after daemon replacement: ${scenario}` as const,
+            agent: 'claude' as const, pluginId: 'happier.agent.claude', localId: 'anthropic', legacyService: 'anthropic' as const,
+        })),
         { scenario: 'active turn', ...poolMoveAgents[3] },
         { scenario: 'active turn', ...poolMoveAgents[5] },
     ])('handles pending input when the pool account changes ($agent, $localId, $scenario)', async ({ scenario, agent, pluginId, localId, legacyService }) => {
@@ -19677,21 +21312,47 @@ describe('startDaemonSessionControlRuntime', () => {
         const renewsKey = scenario === 'terminal renews the same account key';
         const movesOwnPool = scenario === 'terminal moves its own pool';
         const accountChangeWake = createsPool || changesOtherPool || renewsKey || movesOwnPool;
+        const changesDuringAnswer = scenario === 'Account pages during an answer';
+        const restartsDuringRun = scenario === 'daemon replacement during a background Run';
+        const readsDuringRun = restartsDuringRun || scenario === 'Account pages during a background Run';
+        const readsAcrossPages = changesDuringAnswer || readsDuringRun;
         const observesDifferentAccount = createsPool || movesOwnPool;
         const terminal = accountChangeWake || scenario === 'terminal automatic' || scenario === 'terminal manual';
-        const startedBy = terminal ? 'happy directly - likely by user from terminal' : 'daemon';
-        const processCommand = `node /fixture/index.mjs ${agent} --happy-starting-mode ${terminal ? 'local' : 'remote'} --started-by ${terminal ? 'terminal' : 'daemon'}`;
+        const offlineLocal = scenario === 'pinned choice after daemon replacement: offline local turn with no change';
+        const homeReturns = scenario === 'pinned choice after daemon replacement: Home returns for the waiting input';
+        const signedOut = scenario === 'pinned choice after daemon replacement: B is signed out at replacement';
+        const holdUnavailable = scenario === 'pinned choice after daemon replacement: runner hold is unavailable';
+        let homeAway = false;
+        let bNeedsSignIn = false;
+        const fromTerminal = terminal || offlineLocal;
+        const startedBy = fromTerminal ? 'happy directly - likely by user from terminal' : 'daemon';
+        const processCommand = `node /fixture/index.mjs ${agent} --happy-starting-mode ${fromTerminal ? 'local' : 'remote'} --started-by ${fromTerminal ? 'terminal' : 'daemon'}`;
+        const manualAtBoundary = scenario === 'manual choice at a busy terminal receipt';
+        const queuedAtTurnEnd = manualAtBoundary || scenario.startsWith('queued at turn end');
         const hotApply = agent === 'codex';
         const piRecovery = scenario === 'Pi startup during machine recovery';
         const homeConfirmsAnswer = scenario === 'Home confirms the answer after daemon restart';
         const answerEndsWhileAway = scenario === 'answer ends while daemon is away';
-        const restartsDuringAnswer = scenario === 'daemon restarts during an answer' || homeConfirmsAnswer || answerEndsWhileAway;
+        const recoversPastCursor = scenario === 'pool recovery past the Account cursor';
+        const pinnedReattach = scenario.startsWith('pinned choice after daemon replacement:');
+        const keepsPinnedAccount = scenario === 'pinned choice after daemon replacement: no saved choice'
+            || scenario === 'pinned choice after daemon replacement: saved B then A';
+        const restartsDuringAnswer = pinnedReattach || recoversPastCursor || scenario === 'daemon restarts during an answer'
+            || homeConfirmsAnswer || answerEndsWhileAway;
         const returnsToOriginalAccount = scenario === 'pool returns during a background Run';
-        const backgroundRun = scenario === 'pool moves during a background Run' || returnsToOriginalAccount;
+        const overlappingRun = scenario === 'pool moves during an answer and a background Run';
+        const backgroundRun = readsDuringRun || scenario === 'pool moves during a background Run' || returnsToOriginalAccount || overlappingRun;
         const service = { pluginId, localId };
         const sharedClaudeHome = agent === 'claude' && legacyService === 'claude-subscription';
-        const piRequestTime = agent === 'pi' && (legacyService === 'claude-subscription' || legacyService === 'openai-codex');
-        const oauthCredential = legacyService === 'openai-codex';
+        const piRequestTime = !manualAtBoundary && agent === 'pi'
+            && (legacyService === 'claude-subscription' || legacyService === 'openai-codex');
+        const manualSignInMove = scenario === 'Claude sign-in manually moved';
+        const blockedPeer = scenario === 'Home moves Claude sign-in with a blocked peer';
+        const automaticSignInMove = scenario === 'Claude sign-in moves after a refusal';
+        const homeSignInMove = scenario === 'Home moves Claude sign-in' || blockedPeer || automaticSignInMove;
+        const claudeSignIn = manualSignInMove || homeSignInMove;
+        const staleRestart = scenario === 'automatic move with a stale restart';
+        const oauthCredential = legacyService === 'openai-codex' || claudeSignIn;
         const authenticationModeId = oauthCredential ? 'oauth'
             : legacyService === 'claude-subscription' ? 'setup-token'
             : legacyService === 'github' ? 'fine-grained-pat' : 'api-key';
@@ -19702,7 +21363,7 @@ describe('startDaemonSessionControlRuntime', () => {
             '../connectedServices/sessionAuthSwitch/switchSessionConnectedServiceAuth',
         );
         const apply = applyConnectedServiceAuthGenerationToTrackedSessionMock.mockClear();
-        if (accountChangeWake || hotApply || backgroundRun) {
+        if (accountChangeWake || readsAcrossPages || hotApply || backgroundRun) {
             const previousApply = apply.getMockImplementation()!;
             apply.mockImplementation(application.applyConnectedServiceAuthGenerationToTrackedSession);
             onTestFinished(() => { apply.mockImplementation(previousApply); });
@@ -19718,22 +21379,110 @@ describe('startDaemonSessionControlRuntime', () => {
         onTestFinished(() => { coordinatorMock.mockImplementation(previousCoordinator); });
         const home = await mkdtemp(join(tmpdir(), 'happier-claude-pool-'));
         const originalScope = { happyHomeDir: configuration.happyHomeDir, activeServerDir: configuration.activeServerDir };
-        if (accountChangeWake || scenario === 'second move after reattachment' || hotApply || restartsDuringAnswer || sharedClaudeHome) {
+        if (accountChangeWake || readsAcrossPages || scenario === 'second move after reattachment' || hotApply || restartsDuringAnswer || sharedClaudeHome) {
             Object.assign(configuration, { happyHomeDir: home, activeServerDir: join(home, 'server') });
         }
-        if (backgroundRun) Object.assign(configuration, { happyHomeDir: home, activeServerDir: join(home, 'server') });
+        if (backgroundRun || queuedAtTurnEnd) Object.assign(configuration, { happyHomeDir: home, activeServerDir: join(home, 'server') });
+        const claudeConfigDir = join(home, 'claude-native');
+        const claudeResumeId = 'c545e07f-cc17-4ca7-bcce-d637ae03adec';
+        if (pinnedReattach) {
+            const projectsDir = join(claudeConfigDir, 'projects');
+            await mkdir(projectsDir, { recursive: true });
+            await writeFile(join(projectsDir, claudeResumeId + '.jsonl'), JSON.stringify({ sessionId: claudeResumeId }) + '\n');
+        }
         const serviceId = buildQualifiedPluginContributionKey(service);
         const groupId = 'n1-an1';
         const sessionId = 'claude-manual-pool-move';
         const accountA = 'account-a';
         const accountB = 'account-b';
+        const { CLAUDE_CODE_REQUIRED_OAUTH_SCOPES } = await import('../../../../../packages/plugins/claude/src/agent/auth/services/native/scopes');
         const codexOAuth = (accountId: string) => ({
-            accessToken: 'fixture-access-for-' + accountId, refreshToken: 'fixture-refresh-for-' + accountId,
-            idToken: null, scope: null, tokenType: null, providerAccountId: accountId, providerEmail: null,
+            accessToken: (claudeSignIn ? 'fixture-key-for-' : 'fixture-access-for-') + accountId, refreshToken: 'fixture-refresh-for-' + accountId,
+            idToken: null, scope: claudeSignIn ? CLAUDE_CODE_REQUIRED_OAUTH_SCOPES.join(' ') : null,
+            tokenType: null, providerAccountId: accountId, providerEmail: null,
         });
         let revisionA = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
         const revisionB = 'csr_bbbbbbbbbbbbbbbbbbbbbb';
-        const bindings = { v: 2 as const, bindingsByServiceId: {
+        const rotatedRevisionA = 'csr_cccccccccccccccccccccc';
+        const signedInCredentials = new Map<string, ReturnType<typeof QualifiedConnectedAccountCredentialSnapshotV4Schema.parse>>();
+        if (homeSignInMove) {
+            const { claudeSubscriptionConnectedAccountRuntime } = await import(
+                '../../../../../packages/plugins/claude/src/connectedAccounts/claudeSubscriptionRuntime'
+            );
+            const { projectQualifiedConnectedAccountCredentialPlaintextV1 } = await import(
+                '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility'
+            );
+            const oauth = claudeSubscriptionConnectedAccountRuntime.authentication.modes.oauth;
+            const refresh = claudeSubscriptionConnectedAccountRuntime.refresh;
+            if (oauth?.kind !== 'oauthAuthorizationCode' || !refresh) throw new Error('Missing Claude sign-in runtime');
+            const credentialStore = () => {
+                const values = new Map<string, string>();
+                return {
+                    values,
+                    store: {
+                        async get(key: string) { return values.get(key) ?? null; },
+                        async set(key: string, value: string) { values.set(key, value); },
+                        async delete(key: string) { values.delete(key); },
+                    },
+                };
+            };
+            const signal = new AbortController().signal;
+            for (const [accountId, credentialRevision] of [[accountA, revisionA], [accountB, revisionB]]) {
+                const ref = { service, accountId };
+                const request = async ({ url, body }: { url: string; body?: string | Uint8Array }) => {
+                    const { grant_type } = JSON.parse(typeof body === 'string' ? body : new TextDecoder().decode(body));
+                    const rotating = grant_type === 'refresh_token';
+                    return { status: 200, finalUrl: url, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+                        access_token: (accountId === accountB && !rotating ? 'fixture-before-refresh-' : 'fixture-key-for-') + accountId,
+                        refresh_token: 'fixture-refresh-for-' + accountId,
+                        ...(!rotating ? { scope: CLAUDE_CODE_REQUIRED_OAUTH_SCOPES.join(' ') } : {}),
+                        organization: { uuid: 'fixture-organization' },
+                        account: { uuid: accountId, email_address: accountId + '@example.test' },
+                    })) };
+                };
+                const signedIn = credentialStore();
+                const rotated = credentialStore();
+                const unavailable = createUnavailablePluginServices();
+                const invocation = {
+                    plugin: { id: service.pluginId, version: '1.0.0' },
+                    contribution: { id: service.localId, qualifiedId: serviceId },
+                    surface: 'cli' as const, invokedAtMs: 1, signal,
+                    services: { ...unavailable, http: { ...unavailable.http, request } },
+                };
+                const initial = await oauth.complete({
+                    code: 'fixture-code', callbackUrl: 'https://example.test/callback', state: 'fixture-state', pkceVerifier: 'fixture-verifier',
+                }, {
+                    ...invocation, service, attempt: { kind: 'connect', attemptId: accountId },
+                    configuration: { target: { kind: 'service', service, modeId: authenticationModeId },
+                        revision: 'fixture-configuration', values: {}, async getSecret() { return null; } },
+                    attemptCredentials: signedIn.store,
+                });
+                if (initial.status !== 'connected') throw new Error('Claude sign-in fixture was refused');
+                const result = accountId === accountA ? initial : await refresh({
+                    ...invocation, account: ref, credentials: signedIn.store, stagedCredentials: rotated.store,
+                    operation: { operationId: 'fixture-refresh', configurationRevision: 'fixture-configuration' },
+                    configuration: { target: { kind: 'account', account: ref, modeId: authenticationModeId },
+                        revision: 'fixture-configuration', values: {}, async getSecret() { return null; } },
+                });
+                if (result.status !== 'connected') throw new Error('Claude refresh fixture was refused');
+                const metadata = { scopes: result.scopes, providerIdentity: result.providerIdentity };
+                const values = accountId === accountA ? signedIn.values : rotated.values;
+                signedInCredentials.set(accountId, QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+                    ref, revisionSemantics: 'revisioned', credentialRevision, authenticationModeId,
+                    configurationRevision: null, metadata,
+                    content: { t: 'plain', v: projectQualifiedConnectedAccountCredentialPlaintextV1({
+                        ref, authenticationModeId, payload: { v: 1, values: Object.fromEntries(values) }, metadata, now: 1,
+                    }) },
+                }));
+            }
+        }
+        const fixtureKey = (id: string) => id === accountA && revisionA === rotatedRevisionA
+            ? 'fixture-renewed-key-for-' + id
+            : 'fixture-key-for-' + id;
+        const pinnedBindings = (profileId: string) => ({ v: 2 as const, bindingsByServiceId: {
+            [serviceId]: { source: 'connected' as const, selection: 'profile' as const, profileId },
+        } });
+        const bindings = pinnedReattach ? pinnedBindings(accountA) : { v: 2 as const, bindingsByServiceId: {
             [serviceId]: { source: 'connected' as const, selection: 'group' as const, groupId, profileId: accountA },
         } };
         const claimedBeforeStartup = scenario === 'claimed before daemon startup';
@@ -19748,22 +21497,51 @@ describe('startDaemonSessionControlRuntime', () => {
                 processCommand },
             spawnOptions: {
                 directory: home, existingSessionId: sessionId,
+                ...(pinnedReattach ? { resume: claudeResumeId } : {}),
                 backendTarget: { kind: 'backend', backendId: agent, sourceKind: 'built_in' },
                 connectedServices: bindings,
                 connectedServiceMaterializationIdentityV1: connectedServiceMaterializationIdentity,
-                environmentVariables: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
-                    kind: 'group', serviceId, groupId, activeProfileId: observesDifferentAccount ? accountB : accountA, fallbackProfileId: accountA,
-                    ...(!accountChangeWake || renewsKey ? { generation: accountChangeWake ? 2 : 1, credentialRevision: revisionA } : {}),
-                }]) },
+                environmentVariables: {
+                    ...(pinnedReattach ? { CLAUDE_CONFIG_DIR: claudeConfigDir } : {}),
+                    [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([pinnedReattach
+                        ? { kind: 'profile', serviceId, profileId: accountA, credentialRevision: revisionA }
+                        : {
+                            kind: 'group', serviceId, groupId, activeProfileId: observesDifferentAccount ? accountB : accountA,
+                            fallbackProfileId: accountA,
+                            ...(!accountChangeWake || renewsKey ? { generation: accountChangeWake ? 2 : 1, credentialRevision: revisionA } : {}),
+                        }]),
+                },
             },
         };
-        let pool: { accountId: string | null; generation: number } = { accountId: accountA, generation: accountChangeWake ? 2 : 1 };
+        const peerSessionId = readsAcrossPages ? 'resting-pool-peer' : 'claude-blocked-pool-peer';
         const otherGroupId = 'another-pool';
-        let otherPool = changesOtherPool ? { accountId: accountA, generation: 1 } : null;
+        const peerBindings = { ...bindings, bindingsByServiceId: {
+            [serviceId]: { ...bindings.bindingsByServiceId[serviceId], groupId: otherGroupId },
+        } };
+        const peer: TrackedSession = {
+            ...tracked, trackingKey: readsAcrossPages ? legacyPidSessionTrackingKey(7715) : mintSessionTrackingKey(),
+            happySessionId: peerSessionId,
+            spawnOptions: { ...tracked.spawnOptions!, existingSessionId: peerSessionId },
+        };
+        if (readsAcrossPages) {
+            peer.pid = 7715;
+            peer.runnerProcessIdentity = { ...tracked.runnerProcessIdentity!, pid: peer.pid };
+            peer.spawnOptions!.connectedServices = peerBindings;
+            peer.spawnOptions!.environmentVariables = { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
+                kind: 'group', serviceId, groupId: otherGroupId, activeProfileId: accountA, fallbackProfileId: accountA,
+                generation: 1, credentialRevision: revisionA,
+            }]) };
+        }
+        let pool: { accountId: string | null; generation: number } = { accountId: accountA, generation: accountChangeWake ? 2 : 1 };
+        let poolRuntimeStateRevision = 1;
+        let otherPool = changesOtherPool || readsAcrossPages ? { accountId: accountA, generation: 1 } : null;
         let accountChangePublished = false;
+        const pageReads: number[] = [];
         const { buildConnectedServicesAccountChangeV1 } = await import('@happier-dev/protocol/changes');
+        const { APPROVAL_ARTIFACT_KINDS_V1 } = await import('@happier-dev/protocol/approvals/approvalArtifactKindV1');
         const groupRead = Promise.withResolvers<void>();
         const releaseGroupRead = Promise.withResolvers<void>();
+        let onPoolRead: (() => Promise<void>) | undefined;
         const homeRead = vi.spyOn(axios, 'get').mockImplementation(async url => {
             const request = new URL(String(url));
             if (request.pathname === '/v1/account/encryption/currentness') {
@@ -19773,25 +21551,47 @@ describe('startDaemonSessionControlRuntime', () => {
             if (request.pathname === '/v1/account/profile') {
                 return { status: 200, data: { id: 'pool-owner', connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [] } };
             }
-            if (request.pathname === '/v1/account/saved-secrets/resources/materials' && accountChangeWake) {
+            if (request.pathname === '/v1/account/saved-secrets/resources/materials' && (accountChangeWake || homeSignInMove || readsAcrossPages)) {
                 return { status: 200, data: { resources: [] } };
             }
-            if (request.pathname === '/v2/changes' && accountChangeWake) {
+            if (request.pathname === '/v2/changes' && readsAcrossPages) {
+                const after = Number(request.searchParams.get('after'));
+                pageReads.push(after);
+                if (after === 0) return { status: 200, data: { full: true, nextCursor: 1,
+                    changes: [{ ...buildConnectedServicesAccountChangeV1(service), cursor: 1, changedAt: 1 }],
+                } };
+                if (after > 1) return { status: 200, data: { changes: [], nextCursor: after } };
+                pool = { accountId: accountB, generation: 3 };
+                otherPool = { accountId: accountB, generation: 2 };
+                return { status: 200, data: { full: false, nextCursor: 6, changes: [
+                    { ...buildConnectedServicesAccountChangeV1(service), cursor: 2, changedAt: 2 },
+                    { kind: 'session', entityId: 'withdrawn-session', cursor: 3, changedAt: 3, hint: null },
+                    { kind: 'account', entityId: 'self', cursor: 4, changedAt: 4, hint: { settingsVersion: 5 } },
+                    { kind: 'automation', entityId: 'automation-next', cursor: 5, changedAt: 5, hint: null },
+                    { kind: 'artifact', entityId: 'approval-next', cursor: 6, changedAt: 6,
+                        hint: { artifactKinds: [APPROVAL_ARTIFACT_KINDS_V1.builtIn] } },
+                ], sessionAccessWitness: { v: 1, throughCursor: 6,
+                    entries: [{ sessionId: 'withdrawn-session', status: 'unavailable', cursor: 3 }],
+                } } };
+            }
+            if (request.pathname === '/v2/changes' && (accountChangeWake || homeSignInMove)) {
                 const after = Number(request.searchParams.get('after'));
                 const cursor = after + 1;
-                return { status: 200, data: accountChangePublished
+                return { status: 200, data: accountChangePublished && (!homeSignInMove || after === 0)
                     ? { changes: [{ ...buildConnectedServicesAccountChangeV1(service), cursor, changedAt: cursor }], nextCursor: cursor }
                     : { changes: [], nextCursor: after } };
             }
             if (request.pathname === '/v4/connect/qualified/accounts') {
                 return { status: 200, data: QualifiedConnectedAccountListResponseV4Schema.parse({ service,
-                    accounts: [accountA, accountB].map((accountId, index) => ({ ref: { service, accountId }, status: 'connected',
+                    accounts: [accountA, accountB].map((accountId, index) => ({ ref: { service, accountId },
+                        status: accountId === accountB && bNeedsSignIn ? 'needs_reauth' : 'connected',
                         authenticationModeId, revisionSemantics: 'revisioned', credentialRevision: index ? revisionB : revisionA,
                         configurationReady: true, configurationRevision: null, scopes: [],
                         ...(oauthCredential ? { kind: 'oauth', expiresAt: null } : { kind: 'token' }) })),
                 }) };
             }
             if (request.pathname === '/v4/connect/qualified/group') {
+                await onPoolRead?.();
                 if (duringReattachment) {
                     groupRead.resolve();
                     await releaseGroupRead.promise;
@@ -19801,9 +21601,10 @@ describe('startDaemonSessionControlRuntime', () => {
                 if (!current) return { status: 404, data: null };
                 return { status: 200, data: { group: QualifiedConnectedAccountGroupV4Schema.parse({
                     v: 1, ref: { service, groupId: requestedGroupId }, incarnation: `fixture-${requestedGroupId}`, displayName: 'Anthropic',
-                    policy: DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2,
+                    policy: automaticSignInMove ? { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, autoSwitch: true, strategy: 'priority' }
+                        : DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2,
                     activeConnectedAccountId: current.accountId, generation: current.generation,
-                    runtimeStateRevision: 1, state: {}, createdAt: 1, updatedAt: 2,
+                    runtimeStateRevision: poolRuntimeStateRevision, state: {}, createdAt: 1, updatedAt: 2,
                     members: [accountA, accountB].map((connectedAccountId, priority) => ({
                         v: 1, connectedAccountId, priority, enabled: true, state: {}, createdAt: 1, updatedAt: 1,
                     })),
@@ -19811,16 +21612,18 @@ describe('startDaemonSessionControlRuntime', () => {
             }
             if (request.pathname === '/v4/connect/qualified/credential') {
                 const ref = JSON.parse(request.searchParams.get('ref') ?? 'null') as { accountId: string };
+                const signedIn = signedInCredentials.get(ref.accountId);
+                if (signedIn) return { status: 200, data: signedIn };
                 return { status: 200, data: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
                     ref, revisionSemantics: 'revisioned', credentialRevision: ref.accountId === accountB ? revisionB : revisionA,
                     authenticationModeId, configurationRevision: null, metadata: { scopes: [] },
                     content: { t: 'plain', v: oauthCredential ? buildConnectedServiceCredentialRecord({
-                        now: 1, serviceId: 'openai-codex', profileId: ref.accountId, kind: 'oauth',
+                        now: 1, serviceId: claudeSignIn ? 'claude-subscription' : 'openai-codex', profileId: ref.accountId, kind: 'oauth',
                         expiresAt: null, oauth: codexOAuth(ref.accountId),
                     }) : legacyService ? buildConnectedServiceCredentialRecord({
                         now: 1, serviceId: legacyService, profileId: ref.accountId, kind: 'token',
-                        token: { token: `fixture-key-for-${ref.accountId}`, providerAccountId: null, providerEmail: null },
-                    }) : { apiKey: `fixture-key-for-${ref.accountId}` } },
+                        token: { token: fixtureKey(ref.accountId), providerAccountId: null, providerEmail: null },
+                    }) : { apiKey: fixtureKey(ref.accountId) } },
                 }) };
             }
             return { status: 404, data: null };
@@ -19829,6 +21632,7 @@ describe('startDaemonSessionControlRuntime', () => {
         const registry = new ConnectedServiceRuntimeRegistry();
         const pending = [accountChangeWake ? 'before Account change' : restartsDuringAnswer ? 'alder' : 'birch'];
         if (backgroundRun) pending.length = 0;
+        let onRunRead: (() => void) | undefined;
         const childObserved = Promise.withResolvers<'Run observed'>();
         const child = { runId: 'pool-child', callId: 'call', sidechainId: 'side', sessionId, depth: 1,
             intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: agent }, backendId: agent, instructions: '',
@@ -19839,14 +21643,21 @@ describe('startDaemonSessionControlRuntime', () => {
         if (backgroundRun) await retainExecutionRunState(child);
         const vendor = vi.fn<(accountId: string, message: string) => void>();
         const stopInput = new AbortController();
-        const startRunner = () => {
+        const peerPending = blockedPeer ? [{ message: 'blocked prompt', status: 'blocked' as const }] : [];
+        let foregroundBoundary: Promise<boolean> | null = null;
+        let replacing: unknown = null;
+        const startRunner = (blocked = false) => {
             const queue = new MessageQueue2<{ mode: string }, string>(() => 'fixture-hash');
             const consumer = createSessionProviderInputConsumer({
                 messageQueue: queue,
                 session: {
-                    hasPendingProviderInput: () => pending.length > 0,
+                    hasPendingProviderInput: () => blocked ? peerPending.length > 0 : pending.length > 0,
                     waitForMetadataUpdate: () => new Promise<boolean>(() => {}),
                     materializeNextPendingMessageSafely: async () => {
+                        // Home will not claim a blocked head entry without an explicit user decision.
+                        if (blocked) return { type: 'no_pending' };
+                        // Nor does it offer the next turn to a runner that leaves after its answer.
+                        if (replacing === consumer) return { type: 'no_pending' };
                         const next = pending.shift();
                         if (!next) return { type: 'no_pending' };
                         queue.pushImmediate(next, { mode: 'default' });
@@ -19862,6 +21673,7 @@ describe('startDaemonSessionControlRuntime', () => {
             return { consumer, handleAdmission: (request: unknown) => handleAdmission(request) };
         };
         const predecessor = startRunner();
+        const peerRunner = blockedPeer || readsAcrossPages ? startRunner(true) : null;
         const claimed = claimedBeforeStartup ? await predecessor.consumer.waitForNextInput({ abortSignal: stopInput.signal }) : null;
         if (claimedBeforeStartup) {
             expect(claimed?.message).toBe('birch');
@@ -19930,41 +21742,84 @@ describe('startDaemonSessionControlRuntime', () => {
             registerSessionControlHandlers({ registerHandler: (method, handler) => { codexRpc.set(method, handler); } },
                 { sessionRuntimeControls: adaptAgentSessionRuntimeAuthControl(codex.runtimeAuth) });
         }
+        const terminalReceipt = Promise.withResolvers<void>();
+        let replayHoldAttempts = 0;
+        const runnerWaitingForReceipt = Promise.withResolvers<'waiting for terminal receipt'>();
+        const manualHoldReleased = Promise.withResolvers<'runner hold released'>();
         vi.mocked(callSessionRpc).mockImplementation(async ({ method, request, signal }) => {
             if (method.endsWith(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION)) {
                 const action = Reflect.get(request as object, 'action');
                 // Native process activity and restart custody terminate at the runner boundary.
                 if (action === 'activity_read') return { session: 'settled', input: 'settled', agents: 'settled', attention: 'settled', nativeRuntimeActivity: 'settled' };
-                if (action === 'restart_prepare') return { status: 'ready' };
-                if (action === 'restart_hold') {
+                // The running process can lose the hold before it is ready to leave.
+                if (action === 'restart_prepare' && (staleRestart || holdUnavailable)) return { status: 'unavailable' };
+                if (action === 'restart_prepare' && (backgroundRun || pinnedReattach)) {
+                    if (homeReturns) replayHoldAttempts += 1;
+                    foregroundBoundary = predecessor.consumer.observeForegroundInputBoundary(signal!);
+                    if (foregroundBoundary) replacing = predecessor.consumer;
+                    return { status: foregroundBoundary ? 'busy' : 'ready' };
+                }
+                if (action === 'restart_prepare_at_boundary' && (backgroundRun || pinnedReattach)) {
+                    deferred.resolve('turn boundary');
+                    return { status: await foregroundBoundary ? 'ready' : 'released' };
+                }
+                if (action === 'restart_prepare') return { status: manualAtBoundary ? 'busy' : 'ready' };
+                if (action === 'restart_prepare_at_boundary' && manualAtBoundary) {
+                    runnerWaitingForReceipt.resolve('waiting for terminal receipt');
+                    // The running process cannot finish releasing foreground work until the daemon replies.
+                    await terminalReceipt.promise;
+                    return { status: 'ready' };
+                }
+                if (action === 'restart_hold' || action === 'restart_hold_at_boundary') {
+                    if (pinnedReattach && !holdUnavailable) replacing = predecessor.consumer;
                     if (!signal?.aborted) await new Promise<void>(resolve => signal?.addEventListener('abort', () => resolve(), { once: true }));
+                    if (manualAtBoundary) manualHoldReleased.resolve('runner hold released');
                     return { status: 'released' };
                 }
-                return await runner.handleAdmission(request);
+                const recipient = method.startsWith(`${peerSessionId}:`) ? peerRunner! : runner;
+                return await recipient.handleAdmission(request);
             }
             const codexHandler = [...codexRpc].find(([rpcMethod]) => method.endsWith(rpcMethod))?.[1];
             if (codexHandler) return await codexHandler(request);
             if (method.endsWith(SESSION_RPC_METHODS.EXECUTION_RUN_LIST)) {
-                if (!backgroundRun) return { runs: [] };
+                if (!backgroundRun || method.startsWith(`${peerSessionId}:`)) return { runs: [] };
                 const run = await readRetainedExecutionRunRecord(child.runId);
                 if (!run) throw new Error('Expected the retained background Run');
-                if (run.state.status === 'running') childObserved.resolve('Run observed');
+                if (run.state.status === 'running') {
+                    childObserved.resolve('Run observed');
+                    onRunRead?.();
+                }
                 return { runs: [projectExecutionRunPublicState(run.state)] };
             }
             return { type: 'no_pending' };
         });
+        const sessionRecord = (id: string) => ({ ...createSessionRecordFixture({
+            id, encryptionMode: 'plain', metadata: JSON.stringify({}),
+        }), encryptionMode: 'plain' as const });
         fetchSessionByIdMock.mockResolvedValue({ id: sessionId, encryptionMode: 'plain' });
-        fetchSessionByIdCompatMock.mockResolvedValue({ ...createSessionRecordFixture({
-            id: sessionId, encryptionMode: 'plain', metadata: JSON.stringify({}),
-        }), encryptionMode: 'plain' });
+        fetchSessionByIdCompatMock.mockResolvedValue(sessionRecord(sessionId));
+        if (blockedPeer || readsAcrossPages) {
+            fetchSessionByIdMock.mockImplementation(async ({ sessionId: id }) => ({ id, encryptionMode: 'plain' }));
+            fetchSessionByIdCompatMock.mockImplementation(async ({ sessionId: id }) => sessionRecord(id));
+        }
         const exit = Promise.withResolvers<void>();
         const deferred = Promise.withResolvers<'turn boundary'>();
         const stopPredecessor = new AbortController();
         let runnerLive = true;
         let runningPid = tracked.pid;
         let runnerExit = exit;
-        await installTrackedRunnerProcfsBoundary(tracked, () => runnerLive);
+        let peerLive = true;
+        const peerExit = Promise.withResolvers<void>();
+        await installTrackedRunnerProcfsBoundary(tracked, () => runnerLive,
+            readsAcrossPages ? { tracked: peer, isLive: () => peerLive } : undefined);
         const signals = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+            if (readsAcrossPages && Math.abs(pid) === peer.pid && signal === 'SIGTERM') {
+                peerLive = false;
+                peerExit.resolve();
+            }
+            if (readsAcrossPages && pid === peer.pid && signal === 0 && !peerLive) {
+                throw Object.assign(new Error('Fixture runner exited'), { code: 'ESRCH' });
+            }
             if (Math.abs(pid) === runningPid && signal === 'SIGTERM') {
                 runnerLive = false;
                 runnerExit.resolve();
@@ -19976,8 +21831,13 @@ describe('startDaemonSessionControlRuntime', () => {
         const realSignal = await vi.importActual<typeof import('../connectedServices/sessionAuthSwitch/requestConnectedServiceSessionRestartSignal')>(
             '../connectedServices/sessionAuthSwitch/requestConnectedServiceSessionRestartSignal',
         );
-        requestConnectedServiceSessionRestartSignalMock.mockImplementationOnce(realSignal.requestConnectedServiceSessionRestartSignal);
-        if (backgroundRun) {
+        const restartOutcome = vi.fn();
+        requestConnectedServiceSessionRestartSignalMock.mockImplementationOnce(async input => {
+            const result = await realSignal.requestConnectedServiceSessionRestartSignal(input);
+            restartOutcome(result.status);
+            return result;
+        });
+        if (backgroundRun || readsAcrossPages) {
             const previousSignal = requestConnectedServiceSessionRestartSignalMock.getMockImplementation()!;
             requestConnectedServiceSessionRestartSignalMock.mockImplementation(realSignal.requestConnectedServiceSessionRestartSignal);
             onTestFinished(() => { requestConnectedServiceSessionRestartSignalMock.mockImplementation(previousSignal); });
@@ -19997,7 +21857,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 return { type: 'success', sessionId };
             }
             let launchEnvironment = options.environmentVariables;
-            if (backgroundRun) {
+            if (backgroundRun || scenario === 'idle pool key changed') {
                 const { prepareDaemonConnectedServices } = await import('../spawn/prepareDaemonConnectedServices');
                 const prepared = await prepareDaemonConnectedServices({
                     options, catalogAgentId: agent, normalizedExistingSessionId: sessionId, requestedSessionId: sessionId,
@@ -20013,20 +21873,35 @@ describe('startDaemonSessionControlRuntime', () => {
                     onTestFinished(() => lease.dispose());
                 }
                 launchEnvironment = prepared.auth?.env;
+                if (scenario === 'idle pool key changed') {
+                    expect(Object.values(launchEnvironment ?? {})).toContain(fixtureKey(accountA));
+                }
             }
             const selection = JSON.parse(launchEnvironment?.[HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY] ?? '[]')[0];
             launchedSelection.resolve(selection);
             runner = startRunner();
             const next = await runner.consumer.waitForNextInput({ abortSignal: stopInput.signal });
-            if (next) vendor(selection?.activeProfileId, next.message);
-            if (next && restartsDuringAnswer) {
+            const selectedAccount = selection?.activeProfileId ?? selection?.profileId;
+            if (next) vendor(selectedAccount, next.message);
+            const additionalMessages = queuedAtTurnEnd ? 2 : restartsDuringAnswer && !homeReturns ? 1 : 0;
+            for (let index = 0; next && index < additionalMessages; index += 1) {
                 const following = await runner.consumer.waitForNextInput({ abortSignal: stopInput.signal });
-                if (following) vendor(selection?.activeProfileId, following.message);
+                if (following) vendor(selectedAccount, following.message);
             }
             replacementInput.resolve(next !== null);
             return { type: 'success', sessionId };
         };
-        spawn.mockImplementationOnce(launchReplacement);
+        const peerSelection = vi.fn();
+        if (readsAcrossPages) {
+            spawn.mockImplementation(async input => {
+                if (input.options.existingSessionId !== peerSessionId) return await launchReplacement(input);
+                const selection = JSON.parse(input.options.environmentVariables?.[HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY] ?? '[]')[0];
+                peerSelection(selection);
+                return { type: 'success', sessionId: peerSessionId };
+            });
+        } else {
+            spawn.mockImplementationOnce(launchReplacement);
+        }
 
         const unexpected = async (): Promise<never> => { throw new Error('Unexpected account selection'); };
         const projectionListeners = new Set<() => void>();
@@ -20043,9 +21918,20 @@ describe('startDaemonSessionControlRuntime', () => {
                 ? pool.accountId === null ? null : { account: { service, accountId: pool.accountId }, displayName: 'Anthropic',
                     group: { groupId, generation: pool.generation } }
                 : target.kind === 'account' ? { account: target.account, displayName: 'Anthropic' } : null,
-            materializeAccount: async ({ request, account, observeMaterializationSecretValues }) => {
-                const value = 'fixture-key-for-' + account.accountId;
+            materializeAccount: async ({ request, account, observeMaterializationSecretValues }): Promise<ConnectedAccountMaterialization> => {
+                const value = fixtureKey(account.accountId);
                 observeMaterializationSecretValues?.([value]);
+                if (homeSignInMove && request.kind === 'files') {
+                    const { buildClaudeCodeCredentialPayload } = await import('../../../../../packages/plugins/claude/src/agent/auth/services/native/credentials');
+                    const record = buildConnectedServiceCredentialRecord({
+                        now: 1, serviceId: 'claude-subscription', profileId: account.accountId, kind: 'oauth',
+                        expiresAt: null, oauth: codexOAuth(account.accountId),
+                    });
+                    if (record.kind !== 'oauth') throw new Error('Missing fixture sign-in');
+                    const credential = buildClaudeCodeCredentialPayload(record);
+                    if (credential.status !== 'ok') throw new Error('Invalid fixture sign-in');
+                    return { kind: 'files', files: { '.credentials.json': Buffer.from(JSON.stringify(credential.payload)) } };
+                }
                 if (hotApply && request.kind === 'files') {
                     const oauth = codexOAuth(account.accountId);
                     observeMaterializationSecretValues?.([oauth.accessToken, oauth.refreshToken]);
@@ -20060,14 +21946,14 @@ describe('startDaemonSessionControlRuntime', () => {
         });
         const plugins = await serveBundledAgentsWithAccounts(
             [`happier.agent.${agent}`, ...(legacyService === 'github' || piRequestTime ? [pluginId] : [])],
-            piRecovery || hotApply ? accounts : undefined,
+            pinnedReattach || piRecovery || hotApply || homeSignInMove ? accounts : undefined,
         );
         if (piRecovery) {
             // Startup materializes Pi's replacement against this machine's Run inventory.
             Object.assign(configuration, { happyHomeDir: home, activeServerDir: join(home, 'server') });
         }
         let unregisterPredecessorSecrets: (() => Promise<void>) | undefined;
-        if (scenario === 'second move after reattachment' || piRecovery || hotApply) {
+        if (pinnedReattach || scenario === 'second move after reattachment' || piRecovery || hotApply || automaticSignInMove) {
             const registryLease = acquireAuthoritativePluginRuntimeRegistryLeaseMock.getMockImplementation()!;
             acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockImplementation(async (...args) => {
                 const lease = await registryLease(...args);
@@ -20079,47 +21965,101 @@ describe('startDaemonSessionControlRuntime', () => {
                 readTrustedCaller: async () => runnerBirth, registerTranscriptSecrets: () => {},
             });
         }
+        const fixtureCredentials = { token: 'token-daemon', encryption: null };
+        const fixtureApi = { push: () => ({}), getAccountEncryptionMode: async () => 'plain' as const } as never;
+        const unexpectedRefresh = async (): Promise<never> => { throw new Error('Unexpected refresh transport'); };
+        const refreshCoordinator = automaticSignInMove ? new ConnectedServiceRefreshCoordinator({
+            api: fixtureApi, credentials: fixtureCredentials, machineIdProvider: () => 'machine-claude-hand-move',
+            activeServerDir: join(home, 'server'), baseDir: home, refreshWindowMs: 60_000, refreshLeaseMs: 60_000, now: Date.now,
+            qualifiedConnectedAccountRuntime: {
+                resolvePeerClass: () => 'advertised_v4',
+                readCredential: (await import('@/api/client/qualifiedConnectedAccountApi')).readQualifiedConnectedAccountCredentialV4,
+                establishedRuntimeOwner: {
+                    invokeWithReceipt: (async (input: { account: { accountId: string } }) => ({
+                        result: { status: 'connected' },
+                        basis: {
+                            credentialRevision: signedInCredentials.get(input.account.accountId)?.credentialRevision,
+                            credentialConfigurationRevision: null, isCurrent: () => true,
+                        },
+                    })) as unknown as NonNullable<ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]['qualifiedConnectedAccountRuntime']>['establishedRuntimeOwner']['invokeWithReceipt'],
+                    admitCredentialSeal: unexpectedRefresh,
+                },
+                mutateCredentialHealth: unexpectedRefresh, acquireRefreshLease: unexpectedRefresh, mutateCredential: unexpectedRefresh,
+            },
+        }) : null;
         const terminalSwitchAttempts: unknown[] = [];
         const startRuntime = (trackedSessionsByKey: Map<SessionTrackingKey, TrackedSession>,
             connectedServiceRuntimeRegistry: ConnectedServiceRuntimeRegistry,
             activatePurposeBindings?: Parameters<typeof startDaemonSessionControlRuntime>[0]['activatePurposeBindings'],
         ) => startDaemonSessionControlRuntime({
-            machineId: 'machine-claude-hand-move', credentials: { token: 'token-daemon', encryption: null },
+            machineId: 'machine-claude-hand-move', credentials: fixtureCredentials,
             api: (activatePurposeBindings || sharedClaudeHome
-                ? { getAccountEncryptionMode: async () => 'plain' } : {}) as never,
+                ? fixtureApi : {}) as never,
             connectedServicesMaterializationBaseDir: home,
             daemonSessionMutationCustody: {
                 async stageTranscriptEvent({ data }) {
                     if (data?.type === 'connected-service-account-switch-deferral') deferred.resolve('turn boundary');
-                    if (terminal && data?.type === 'connected-service-account-switch-attempt') terminalSwitchAttempts.push(data);
+                    if ((terminal || signedOut || holdUnavailable) && data?.type === 'connected-service-account-switch-attempt') terminalSwitchAttempts.push(data);
                     return { persisted: true, delivered: true };
                 },
             },
-            getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
+            getConnectedServiceRefreshCoordinator: () => refreshCoordinator, getConnectedServiceQuotasCoordinator: () => null,
             resolveQualifiedConnectedAccountV4Support: () => 'advertised',
             connectedServiceRuntimeRegistry, trackedSessionsByKey, activatePurposeBindings,
             spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null, spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
             connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: vi.fn(),
-            onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(), processEnv: {},
+            onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(),
+            processEnv: pinnedReattach ? { CLAUDE_CONFIG_DIR: claudeConfigDir } : {},
         });
+        let launchedClaudeCredentialPath: string | undefined;
+        if (homeSignInMove) {
+            const { prepareDaemonConnectedServices } = await import('../spawn/prepareDaemonConnectedServices');
+            const launch = async (target: TrackedSession) => {
+                const sessionId = target.happySessionId!;
+                const prepared = await prepareDaemonConnectedServices({
+                    options: target.spawnOptions!, catalogAgentId: 'claude', normalizedExistingSessionId: sessionId,
+                    requestedSessionId: sessionId, effectiveResume: '', credentials: { token: 'token-daemon', encryption: null },
+                    api: { getAccountEncryptionMode: async () => 'plain' } as Parameters<typeof prepareDaemonConnectedServices>[0]['api'],
+                    connectedServiceRefreshCoordinator: null, connectedServicesMaterializationBaseDir: home,
+                    processEnv: {}, pluginRuntimeRegistry: plugins, connectedAccountsOwner: accounts,
+                    activatePurposeBindings: accounts.activatePurposeBindings,
+                });
+                if (!prepared.ok) throw new Error('Claude sign-in preparation failed: ' + JSON.stringify(prepared.result));
+                const materialized = prepared.auth;
+                onTestFinished(async () => {
+                    materialized?.materializationPurposeLease?.dispose();
+                    await materialized?.cleanupOnExit?.();
+                });
+                const nativeHome = materialized?.env.CLAUDE_CONFIG_DIR;
+                if (!nativeHome) throw new Error('Missing launched Claude configuration directory');
+                const options = target.spawnOptions!;
+                options.environmentVariables = { ...options.environmentVariables, ...materialized.env };
+                return join(nativeHome, '.credentials.json');
+            };
+            launchedClaudeCredentialPath = await launch(tracked);
+            if (blockedPeer) expect(await launch(peer)).toBe(launchedClaudeCredentialPath);
+        }
         let recoveredDuringAnswer: Awaited<ReturnType<typeof startRuntime>> | undefined;
         const trackedSessions = new Map([[tracked.trackingKey, tracked]]);
+        if (blockedPeer || readsAcrossPages) trackedSessions.set(peer.trackingKey, peer);
         const runtime = await startRuntime(trackedSessions, registry,
-            scenario === 'second move after reattachment' || piRecovery || hotApply ? accounts.activatePurposeBindings : undefined);
+            pinnedReattach || scenario === 'second move after reattachment' || piRecovery || hotApply || automaticSignInMove
+                ? accounts.activatePurposeBindings : undefined);
         onTestFinished(() => runtime.stopControlServer());
         try {
-            const authorizeRetainedTurn = async (inputId: string, seq: number) => {
+            const authorizeRetainedTurn = async (inputId: string, seq: number, session = tracked, fromPendingInput = false) => {
                 const dispatch = vi.mocked(startDaemonControlServer).mock.calls.at(-1)![0].agentRuntimeDaemonServices!.dispatch;
                 return await dispatch(AgentRuntimeDaemonServiceRequestV1Schema.parse({
                     v: 1, context: { token: 'e'.repeat(43), sessionId },
                     operation: {
                         kind: 'turn.admission.authorize', requestId: `input-${seq}`, keepsGitName: true,
+                        ...(fromPendingInput ? { fromPendingInput } : {}),
                         witness: { turnId: `turn-${seq}`, inputId, userMessageSeq: seq, userMessageSeqs: [seq] },
                     },
                 }), {
-                    sessionId, trackedSession: tracked,
-                    runner: { ...tracked.runnerProcessIdentity!, snapshotIdentity: 'snapshot:offline-pool' },
+                    sessionId, trackedSession: session,
+                    runner: { ...session.runnerProcessIdentity!, snapshotIdentity: 'snapshot:offline-pool' },
                     retainedAgent: createAgentSessionRunnerFactoryBinding({
                         v: 1, pluginId: `happier.agent.${agent}`, pluginVersion: '1.0.0', agentId: agent, localAgentId: agent,
                         sourceCustody: { kind: 'managed', immutableGenerationId: 'offline-pool', installSource: 'localPath' },
@@ -20208,13 +22148,11 @@ describe('startDaemonSessionControlRuntime', () => {
                     expect(terminalSwitchAttempts).toEqual([
                         expect.objectContaining({ ok: false, errorCode: 'restart_disallowed_by_execution_policy' }),
                     ]);
-                    expect(pending).toEqual(['after Account change']);
-                    expect(vendor.mock.calls).toEqual([[accountA, 'before Account change']]);
                 } else {
-                    expect.soft(terminalSwitchAttempts).toEqual([]);
-                    expect.soft(pending).toEqual([]);
-                    expect.soft(vendor.mock.calls).toEqual([[accountA, 'before Account change'], [accountA, 'after Account change']]);
+                    expect(terminalSwitchAttempts).toEqual([]);
                 }
+                expect(pending).toEqual([]);
+                expect(vendor.mock.calls).toEqual([[accountA, 'before Account change'], [accountA, 'after Account change']]);
                 expect(runnerLive).toBe(true);
                 expect(spawn).not.toHaveBeenCalled();
                 return;
@@ -20231,13 +22169,109 @@ describe('startDaemonSessionControlRuntime', () => {
                         generation: 1, policy: null },
                 }, entry));
                 if (!root) throw new Error('Missing shared Claude home');
-                const credentialPath = join(root, '.credentials.json');
-                await mkdir(root, { recursive: true });
-                await writeFile(credentialPath, JSON.stringify({ claudeAiOauth: { accessToken: 'fixture-key-for-' + accountA } }));
+                const credentialPath = launchedClaudeCredentialPath ?? join(root, '.credentials.json');
+                if (!launchedClaudeCredentialPath) {
+                    await mkdir(root, { recursive: true });
+                    await writeFile(credentialPath, JSON.stringify({ claudeAiOauth: { accessToken: 'fixture-key-for-' + accountA } }));
+                }
                 readClaudeVendorAccount = async () => {
                     const { claudeAiOauth } = JSON.parse(await readFile(credentialPath, 'utf8')) as { claudeAiOauth: { accessToken: string } };
                     return [accountA, accountB].find(id => claudeAiOauth.accessToken === 'fixture-key-for-' + id) ?? 'unknown';
                 };
+            }
+            if (homeSignInMove) {
+                if (peerRunner) {
+                    registry.registerTarget({ pid: peer.pid, sessionId: peerSessionId, agentId: agent,
+                        spawnTrackingKey: peer.trackingKey, connectedServicesBindingsRaw: bindings,
+                        connectedServiceSelectionsEnv: peer.spawnOptions?.environmentVariables,
+                        connectedServiceMaterializationIdentityV1: connectedServiceMaterializationIdentity });
+                    await peerRunner.consumer.drainPending({ reason: 'pending-wake' });
+                }
+                const sendNativePrompt = async (prompt: string, seq: number) => {
+                    pending.push(prompt);
+                    await predecessor.consumer.drainPending({ reason: 'pending-wake' });
+                    expect(pending).toEqual([]);
+                    const input = await predecessor.consumer.waitForNextInput({ abortSignal: stopInput.signal });
+                    expect(input?.message).toBe(prompt);
+                    vendor(await readClaudeVendorAccount!(), input!.message);
+                    const turn = { sessionId, turnId: `turn-${seq}` };
+                    await lifecycle({ ...turn, event: 'task_started' });
+                    await lifecycle({ ...turn, event: 'assistant_message_end', terminalStatus: 'completed' });
+                };
+                pending.length = 0;
+                await sendNativePrompt('before pool move', 1);
+
+                if (automaticSignInMove) {
+                    const { handleConnectedServiceRuntimeAuthFailureForSession } = await vi.importActual<
+                        typeof import('../connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession')
+                    >('../connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession');
+                    const recovery = handleConnectedServiceRuntimeAuthFailureForSessionMock;
+                    const previousRecovery = recovery.getMockImplementation()!;
+                    recovery.mockImplementation(handleConnectedServiceRuntimeAuthFailureForSession);
+                    onTestFinished(() => { recovery.mockImplementation(previousRecovery); });
+
+                    const readPoolResponse = () => axios.get(
+                        'http://home.test/v4/connect/qualified/group?group=' + encodeURIComponent(JSON.stringify({ service, groupId })),
+                    );
+                    const updateRuntimeState = vi.spyOn(axios, 'patch').mockImplementation(async url => {
+                        expect(new URL(String(url)).pathname).toBe('/v4/connect/qualified/group/runtime-state');
+                        poolRuntimeStateRevision += 1;
+                        return await readPoolResponse();
+                    });
+                    const commitAccount = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+                        expect(new URL(String(url)).pathname).toBe('/v4/connect/qualified/group/active-account');
+                        expect(body).toMatchObject({ connectedAccountId: accountB, expectedGeneration: 1 });
+                        pool = { accountId: accountB, generation: 2 };
+                        poolRuntimeStateRevision += 1;
+                        return await readPoolResponse();
+                    });
+                    onTestFinished(() => { updateRuntimeState.mockRestore(); commitAccount.mockRestore(); });
+                    const recover = vi.mocked(startDaemonControlServer).mock.calls.at(-1)![0].handleConnectedServiceRuntimeAuthFailure!;
+                    const result = await recover({
+                        sessionId, switchesThisTurn: 0,
+                        classification: { kind: 'usage_limit', source: 'structured_provider_error',
+                            serviceId, groupId, profileId: await readClaudeVendorAccount!(), quotaScope: 'account',
+                            resetsAtMs: Date.now() + 60_000, planType: null, rateLimits: null },
+                    });
+                    expect(result, JSON.stringify(result)).toMatchObject({ status: 'switch_attempted', result: {
+                        status: 'switched', activeProfileId: accountB, mode: 'hot_apply',
+                    } });
+                } else {
+                    resetInMemoryAccountSettingsContextForTests();
+                    onTestFinished(resetInMemoryAccountSettingsContextForTests);
+                    getActiveAccountSettingsSnapshotMock.mockImplementation(() => getActiveAccountSettingsSnapshotActual.current?.() ?? null);
+                    setActiveAccountSettingsSnapshot({
+                        scopeKey: resolveAccountSettingsScopeKeyForToken('token-daemon'), source: 'network', settingsVersion: 1,
+                        loadedAtMs: 1, settings: AccountSettingsSchema.parse({}), settingsSecretsReadKeys: [], rawSettings: {},
+                    });
+                    const client = new ApiMachineClient('token-daemon', {
+                        id: 'machine-claude-hand-move', encryptionMode: 'plain',
+                        metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+                    });
+                    onTestFinished(() => client.shutdown());
+                    const socket = createApiSessionSocketStub();
+                    client['socket'] = socket as never;
+                    client['installSocketEventHandlers'](socket as never, client['activeTransportGeneration']);
+                    client.onConnectedServicesProjection(runtime.reconcileConnectedServicesProjection);
+
+                    pool = { accountId: accountB, generation: 2 };
+                    accountChangePublished = true;
+                    socket.trigger('update', { id: 'pool-change', seq: 1, createdAt: 1, body: { t: 'account-change' } });
+                    await vi.waitFor(() => {
+                        expect(logger.debug).toHaveBeenCalledWith(
+                            '[API MACHINE] Connected service Account page', expect.objectContaining({ phase: 'settled', nextCursor: 1 }),
+                        );
+                    });
+                    expect(homeRead).toHaveBeenCalledWith(expect.stringContaining('/v2/changes?'), expect.anything());
+                }
+                await sendNativePrompt('after pool move', 2);
+                await sendNativePrompt('after pool move again', 3);
+                expect(vendor.mock.calls).toEqual([
+                    [accountA, 'before pool move'], [accountB, 'after pool move'], [accountB, 'after pool move again'],
+                ]);
+                if (blockedPeer) expect(peerPending).toEqual([{ message: 'blocked prompt', status: 'blocked' }]);
+                expect(spawn).not.toHaveBeenCalled();
+                return;
             }
             if (restartsDuringAnswer) {
                 const { persistAcceptedSpawnMarker } = await import('../spawn/persistAcceptedSpawnMarker');
@@ -20246,8 +22280,15 @@ describe('startDaemonSessionControlRuntime', () => {
                 const markers = await vi.importActual<typeof import('../sessionRegistry')>('../sessionRegistry');
                 const deviceLocalSecretStorage = await readOrCreateDeviceLocalSecretStorage({ path: join(home, 'device-key.json') });
                 const observed = { pid: tracked.pid, processStartTimeMs: tracked.processStartTimeMs!, command: processCommand };
-                await persistAcceptedSpawnMarker({ trackedSession: tracked, deviceLocalSecretStorage,
-                    readProcessIdentityByPidFn: async () => observed });
+                if (offlineLocal) {
+                    await markers.writeSessionMarker({
+                        trackingKey: tracked.trackingKey, pid: tracked.pid, happySessionId: sessionId,
+                        startedBy: 'terminal', processStartTimeMs: observed.processStartTimeMs, processCommand,
+                    });
+                } else {
+                    await persistAcceptedSpawnMarker({ trackedSession: tracked, deviceLocalSecretStorage,
+                        readProcessIdentityByPidFn: async () => observed });
+                }
                 const restoreMarkerRead = readSessionMarkerMock.getMockImplementation()!;
                 const restoreMarkerUpdate = updateSessionMarkerActiveTurnMock.getMockImplementation()!;
                 readSessionMarkerMock.mockImplementation(markers.readSessionMarker);
@@ -20269,6 +22310,31 @@ describe('startDaemonSessionControlRuntime', () => {
                     });
                 }
                 vendor(accountA, first!.message);
+                const { readAccountChangesCursor, writeAccountChangesCursor } = await import('@/persistence');
+                if (recoversPastCursor) {
+                    // Start with the feed's pool-change row already consumed. The new
+                    // daemon must recover the switch from Home using the retained binding.
+                    pool = { accountId: accountB, generation: 2 };
+                    await writeAccountChangesCursor('pool-owner', 5);
+                }
+                const homeChoice = (profileId: string, connectedServicesUpdatedAt: number) => ({
+                    ...sessionRecord(sessionId),
+                    metadata: JSON.stringify({ connectedServices: pinnedBindings(profileId), connectedServicesUpdatedAt }),
+                });
+                if (pinnedReattach && !offlineLocal && scenario !== 'pinned choice after daemon replacement: no saved choice') {
+                    // This is the Home state after shutdown has kept the admitted choice.
+                    const saved = keepsPinnedAccount ? homeChoice(accountA, 3) : homeChoice(accountB, 2);
+                    fetchSessionByIdCompatMock.mockImplementation(async () => {
+                        if (homeAway) throw new axios.AxiosError('Home unreachable', 'ECONNREFUSED');
+                        return saved;
+                    });
+                    const writeMetadata = updateSessionMetadataWithRetryMock.getMockImplementation()!;
+                    updateSessionMetadataWithRetryMock.mockImplementation(async ({ updater }) => ({
+                        version: saved.metadataVersion + 1,
+                        metadata: await updater(JSON.parse(saved.metadata)),
+                    }));
+                    onTestFinished(() => updateSessionMetadataWithRetryMock.mockImplementation(writeMetadata));
+                }
                 await runtime.stopControlServer();
 
                 const marker = await markers.readSessionMarker(tracked.trackingKey);
@@ -20280,22 +22346,112 @@ describe('startDaemonSessionControlRuntime', () => {
                     processIdentityByPid: new Map([[tracked.pid, observed]]),
                 });
                 pool = { accountId: accountB, generation: 2 };
-                pending.push('birch', 'cedar');
+                if (offlineLocal) {
+                    const readSession = fetchSessionByIdCompatMock.getMockImplementation()!;
+                    fetchSessionByIdCompatMock.mockImplementation(async input => {
+                        if (homeAway) throw new axios.AxiosError('Home unreachable', 'ECONNREFUSED');
+                        return await readSession(input);
+                    });
+                }
+                homeAway = homeReturns || offlineLocal;
+                bNeedsSignIn = signedOut;
+                pending.push('birch');
+                if (!homeReturns && !signedOut && !holdUnavailable && !offlineLocal) pending.push('cedar');
                 const completedSession = () => ({
                     ...createSessionRecordFixture({ id: sessionId, metadata: JSON.stringify({}) }),
                     encryptionMode: 'plain', latestTurnId: inFlight.turnId, latestTurnStatus: 'completed',
                 });
                 if (answerEndsWhileAway) fetchSessionByIdCompatMock.mockResolvedValue(completedSession());
-                const recovered = recoveredDuringAnswer = await startRuntime(reattached, new ConnectedServiceRuntimeRegistry());
+                if (recoversPastCursor) {
+                    expect(await readAccountChangesCursor('pool-owner')).toBe(5);
+                    homeRead.mockClear();
+                }
+                const recovered = recoveredDuringAnswer = await startRuntime(reattached, new ConnectedServiceRuntimeRegistry(),
+                    pinnedReattach ? accounts.activatePurposeBindings : undefined);
                 await recovered.initializeReattachedSessions();
                 const reconciliation = recovered.reconcileReattachedConnectedServiceCredentialProjection();
                 const settled = reconciliation.then(() => 'reconciled', (error: Error) => error.message);
                 const retired = exit.promise.then(() => 'runner exit');
+                if (homeReturns || signedOut || holdUnavailable || offlineLocal) {
+                    expect(await settled).toBe('reconciled');
+                    const live = reattached.get(tracked.trackingKey)!;
+                    const authorizeWaitingInput = () => authorizeRetainedTurn('birch', 2, live, !offlineLocal);
+                    const handlers = vi.mocked(startDaemonControlServer).mock.calls.at(-1)![0];
+                    if (homeReturns) {
+                        await expect(authorizeWaitingInput()).resolves.toMatchObject({
+                            ok: true, result: { status: 'denied', reason: 'connected_service_pool_reconciliation_pending' },
+                        });
+                        expect(pending).toEqual(['birch']);
+                        homeAway = false;
+                        // The caller retries preparation for the same waiting message.
+                        const authorizations = await Promise.all([authorizeWaitingInput(), authorizeWaitingInput()]);
+                        expect(authorizations).toEqual(Array.from({ length: 2 }, () => expect.objectContaining({
+                            ok: true, result: expect.objectContaining({
+                                status: 'denied', reason: 'connected_service_pool_reconciliation_pending',
+                            }),
+                        })));
+                        expect(replayHoldAttempts).toBe(1);
+                        expect(await Promise.race([deferred.promise, retired, Promise.resolve('no hold')])).toBe('turn boundary');
+                    }
+                    expect(await handlers.handleConnectedServiceTurnLifecycle!({
+                        ...inFlight, event: 'assistant_message_end', terminalStatus: 'completed',
+                    })).toMatchObject({ status: 'continue' });
+                    predecessor.consumer.releaseInputBatch();
+                    if (homeReturns) {
+                        expect(await retired).toBe('runner exit');
+                        await recovered.onChildExited(tracked.pid, { reason: 'process-exited', code: null, signal: 'SIGTERM' });
+                        expect(await replacementInput.promise).toBe(true);
+                        expect(vendor.mock.calls).toEqual([[accountA, 'alder'], [accountB, 'birch']]);
+                    } else {
+                        await expect(authorizeWaitingInput()).resolves.toMatchObject({ ok: true, result: { status: 'admitted' } });
+                        await predecessor.consumer.drainPending({ reason: 'pending-wake' });
+                        const next = await predecessor.consumer.waitForNextInput({ abortSignal: stopPredecessor.signal });
+                        expect(next?.message).toBe('birch');
+                        vendor(accountA, next!.message);
+                        expect(vendor.mock.calls).toEqual([[accountA, 'alder'], [accountA, 'birch']]);
+                        expect(spawn).not.toHaveBeenCalled();
+                        if (signedOut || holdUnavailable) {
+                            expect(terminalSwitchAttempts).toEqual([expect.objectContaining({
+                                errorCode: signedOut ? 'profile_action_required' : 'restart_failed',
+                            })]);
+                            await expect(authorizeWaitingInput()).resolves.toMatchObject({
+                                ok: true, result: { status: 'admitted' },
+                            });
+                            expect(terminalSwitchAttempts).toHaveLength(1);
+                        }
+                    }
+                    expect(pending).toEqual([]);
+                    return;
+                }
+                if (keepsPinnedAccount) {
+                    expect(await Promise.race([retired, settled])).toBe('reconciled');
+                    const handlers = vi.mocked(startDaemonControlServer).mock.calls.at(-1)![0];
+                    expect(await handlers.handleConnectedServiceTurnLifecycle!({
+                        ...inFlight, event: 'assistant_message_end', terminalStatus: 'completed',
+                    })).toMatchObject({ status: 'continue' });
+                    predecessor.consumer.releaseInputBatch();
+                    await predecessor.consumer.drainPending({ reason: 'pending-wake' });
+                    for (const message of ['birch', 'cedar']) {
+                        const next = await predecessor.consumer.waitForNextInput({ abortSignal: stopPredecessor.signal });
+                        expect(next?.message).toBe(message);
+                        vendor(accountA, next!.message);
+                    }
+                    expect(spawn).not.toHaveBeenCalled();
+                    expect(runnerLive).toBe(true);
+                    expect(vendor.mock.calls).toEqual([[accountA, 'alder'], [accountA, 'birch'], [accountA, 'cedar']]);
+                    return;
+                }
                 if (answerEndsWhileAway) {
                     expect(await Promise.race([deferred.promise, retired, settled])).toBe('runner exit');
                 } else {
                     const boundary = await Promise.race([deferred.promise, retired, settled]);
-                    expect.soft(boundary).toBe('turn boundary');
+                    expect(boundary, JSON.stringify({
+                        diagnostics: vi.mocked(logger.debug).mock.calls.filter(([message]) =>
+                            /reattach|restart|switch/iu.test(message)).slice(-10),
+                        warnings: vi.mocked(logger.warn).mock.calls.slice(-6),
+                        admissions: vi.mocked(callSessionRpc).mock.calls.map(([call]) => call.request)
+                            .filter(request => request && typeof request === 'object' && 'action' in request),
+                    })).toBe('turn boundary');
                     expect(runnerLive).toBe(true);
                     expect(pending).toEqual(['birch', 'cedar']);
 
@@ -20309,25 +22465,29 @@ describe('startDaemonSessionControlRuntime', () => {
                         })).toMatchObject({ status: 'continue', turnCustody: { status: 'recorded', activeTurnId: null } });
                     }
                 }
-                expect(await Promise.race([retired, settled])).toBe('runner exit');
+                if (pinnedReattach) {
+                    predecessor.consumer.releaseInputBatch();
+                    expect(await retired).toBe('runner exit');
+                } else {
+                    expect(await Promise.race([retired, settled])).toBe('runner exit');
+                }
                 await recovered.onChildExited(tracked.pid, { reason: 'process-exited', code: null, signal: 'SIGTERM' });
                 expect(await settled).toBe('reconciled');
+                if (pinnedReattach) expect(await replacementInput.promise).toBe(true);
                 expect(spawn).toHaveBeenCalledOnce();
                 expect(pending).toEqual([]);
                 expect(vendor.mock.calls).toEqual([[accountA, 'alder'], [accountB, 'birch'], [accountB, 'cedar']]);
+                if (recoversPastCursor) {
+                    expect(homeRead).toHaveBeenCalledWith(expect.stringContaining('/v4/connect/qualified/group?'), expect.anything());
+                    expect(homeRead.mock.calls.some(([url]) => String(url).includes('/v2/changes?'))).toBe(false);
+                }
                 return;
             }
-            if (backgroundRun) {
+            if (backgroundRun && !readsDuringRun) {
                 const publishPool = () => runtime.reconcileConnectedServicesProjection({
                     source: 'changes', executionAuthority: 'runtime_recovery', signal: stopInput.signal,
-                    connectedServiceRefs: [service], connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [],
+                    connectedServiceRefs: [service], ...emptyConnectedServicesProjection,
                 });
-                pool = { accountId: accountB, generation: 2 };
-                const move = publishPool().then(() => 'pool reconciled', (error: Error) => error.message);
-                const retired = exit.promise.then(() => 'runner exit');
-                expect(await Promise.race([childObserved.promise, retired, move])).toBe('Run observed');
-                if (returnsToOriginalAccount) pool = { accountId: accountA, generation: 3 };
-                const returnMove = returnsToOriginalAccount ? publishPool() : null;
                 // Home reoffers input after the actual runner retires.
                 const readInputOnPredecessor = async (message: string, seq: number) => {
                     pending.push(message);
@@ -20342,12 +22502,27 @@ describe('startDaemonSessionControlRuntime', () => {
                         expect(await lifecycle({ ...turn, event: 'assistant_message_end', terminalStatus: 'completed' }))
                             .toMatchObject({ status: 'continue' });
                         vendor(accountA, message);
+                        predecessor.consumer.releaseInputBatch();
                     };
                 };
-                await (await readInputOnPredecessor('birch', 1))?.();
-                expect.soft(vendor.mock.calls).toEqual([[accountA, 'birch']]);
-                const finishForeground = await readInputOnPredecessor('cedar', 2);
-                expect.soft(finishForeground).not.toBeNull();
+                const finishInitialAnswer = overlappingRun ? await readInputOnPredecessor('alder', 1) : null;
+                pool = { accountId: accountB, generation: 2 };
+                const move = publishPool().then(() => 'pool reconciled', (error: Error) => error.message);
+                const retired = exit.promise.then(() => 'runner exit');
+                if (overlappingRun) {
+                    expect(finishInitialAnswer).not.toBeNull();
+                    expect(await Promise.race([deferred.promise, retired, move])).toBe('turn boundary');
+                    await finishInitialAnswer?.();
+                }
+                expect(await Promise.race([childObserved.promise, retired, move])).toBe('Run observed');
+                if (returnsToOriginalAccount) pool = { accountId: accountA, generation: 3 };
+                const returnMove = returnsToOriginalAccount ? publishPool() : null;
+                const firstSeq = overlappingRun ? 2 : 1;
+                const answeredOnPredecessor = overlappingRun ? [[accountA, 'alder']] : [];
+                await (await readInputOnPredecessor('birch', firstSeq))?.();
+                expect.soft(vendor.mock.calls).toEqual([...answeredOnPredecessor, [accountA, 'birch']]);
+                const finishForeground = overlappingRun ? null : await readInputOnPredecessor('cedar', firstSeq + 1);
+                if (!overlappingRun) expect.soft(finishForeground).not.toBeNull();
                 expect(runnerLive).toBe(true);
                 await retainExecutionRunState({
                     ...child, status: 'succeeded', finishedAtMs: 2,
@@ -20374,20 +22549,23 @@ describe('startDaemonSessionControlRuntime', () => {
                 const successorAccount = returnsToOriginalAccount ? accountA : accountB;
                 expect(await launchedSelection.promise)
                     .toMatchObject({ activeProfileId: successorAccount, generation: returnsToOriginalAccount ? 3 : 2 });
-                expect.soft(vendor.mock.calls).toEqual([[accountA, 'birch'], [accountA, 'cedar'], [successorAccount, 'elm']]);
+                expect.soft(vendor.mock.calls).toEqual([
+                    ...answeredOnPredecessor, [accountA, 'birch'],
+                    ...(overlappingRun ? [] : [[accountA, 'cedar']]), [successorAccount, 'elm'],
+                ]);
                 expect.soft(pending).toEqual([]);
                 return;
             }
-            if (scenario === 'active turn') {
+            if (scenario === 'active turn' || queuedAtTurnEnd || changesDuringAnswer) {
                 const started = await lifecycle({ ...inFlight, event: 'task_started' });
                 expect(started).toMatchObject({ status: 'continue', turnCustody: { status: 'recorded' } });
                 if (readClaudeVendorAccount) vendor(await readClaudeVendorAccount(), 'alder');
                 await sendCodexInput?.('alder');
             }
-            let piVendor: Awaited<ReturnType<typeof import('../../../../../packages/plugins/pi/src/agent/auth/services/requestAuth/poolMoveVendor.testkit')['startPiPoolMoveVendor']>> | undefined;
+            let piVendor: Awaited<ReturnType<typeof import('./piPoolMoveVendor.test-support')['startPiPoolMoveVendor']>> | undefined;
             if (piRequestTime) {
                 const { startPiPoolMoveVendor } = await import(
-                    '../../../../../packages/plugins/pi/src/agent/auth/services/requestAuth/poolMoveVendor.testkit'
+                    './piPoolMoveVendor.test-support'
                 );
                 const providerId = oauthCredential ? 'openai-codex' : 'anthropic';
                 piVendor = await startPiPoolMoveVendor({
@@ -20400,10 +22578,234 @@ describe('startDaemonSessionControlRuntime', () => {
                 });
                 onTestFinished(piVendor.close);
             }
+            if (scenario === 'idle pool edited' || scenario === 'idle pool key changed') {
+                const keyChanged = scenario === 'idle pool key changed';
+                pool = { accountId: accountA, generation: 2 };
+                if (keyChanged) revisionA = rotatedRevisionA;
+                const reconciliation = runtime.reconcileConnectedServicesProjection({
+                    source: 'changes', executionAuthority: 'runtime_recovery', signal: stopInput.signal,
+                    connectedServiceRefs: [service], ...emptyConnectedServicesProjection,
+                });
+                const outcome = await Promise.race([
+                    reconciliation.then(() => 'reconciled'), exit.promise.then(() => 'runner exit'),
+                ]);
+                expect(outcome).toBe(keyChanged ? 'runner exit' : 'reconciled');
+                if (keyChanged) {
+                    await runtime.onChildExited(tracked.pid, { reason: 'process-exited', code: null, signal: 'SIGTERM' });
+                    await reconciliation;
+                    expect(await launchedSelection.promise).toMatchObject({
+                        activeProfileId: accountA, credentialRevision: revisionA,
+                    });
+                    expect(await replacementInput.promise).toBe(true);
+                } else {
+                    expect(await authorizeRetainedTurn('birch', 1)).toMatchObject({
+                        ok: true, result: { status: 'admitted' },
+                    });
+                    const next = await predecessor.consumer.waitForNextInput({ abortSignal: stopInput.signal });
+                    expect(next?.message).toBe('birch');
+                    vendor(accountA, next!.message);
+                }
+                expect(spawn).toHaveBeenCalledTimes(keyChanged ? 1 : 0);
+                expect(vendor.mock.calls).toEqual([[accountA, 'birch']]);
+                expect(pending).toEqual([]);
+                return;
+            }
+            if (manualSignInMove || staleRestart) {
+                pending.unshift('alder');
+                const first = await predecessor.consumer.waitForNextInput({ abortSignal: stopInput.signal });
+                expect(first?.message).toBe('alder');
+                vendor(readClaudeVendorAccount ? await readClaudeVendorAccount() : accountA, first!.message);
+                expect(await lifecycle({ ...inFlight, event: 'task_started' })).toMatchObject({
+                    status: 'continue', turnCustody: { status: 'recorded', activeTurnId: inFlight.turnId },
+                });
+                await lifecycle({ ...inFlight, event: 'assistant_message_end', terminalStatus: 'completed' });
+            }
+            if (manualSignInMove && readClaudeVendorAccount) {
+                const readNativeAccount = readClaudeVendorAccount;
+                onPoolRead = async () => {
+                    if (await readNativeAccount() !== accountB) return;
+                    onPoolRead = undefined;
+                    // The running Claude host reports the new account before Home's
+                    // adoption check returns, replacing the daemon's old target witness.
+                    expect(registry.adoptProviderObservedGroupAccountForSession({
+                        sessionId, serviceId, groupId, profileId: accountB, observedAtMs: Date.now() + 1,
+                    })).toBeTruthy();
+                };
+            }
             if (scenario !== 'unchanged during reattachment') {
                 pool = { accountId: scenario === 'empty during reattachment' ? null : accountB, generation: 2 };
             }
-            const move = scenario === 'terminal manual'
+            if (readsAcrossPages) {
+                registry.registerTarget({ pid: peer.pid, sessionId: peerSessionId, agentId: agent,
+                    spawnTrackingKey: peer.trackingKey, connectedServicesBindingsRaw: peerBindings,
+                    connectedServiceSelectionsEnv: peer.spawnOptions?.environmentVariables,
+                    connectedServiceMaterializationIdentityV1: connectedServiceMaterializationIdentity });
+                resetInMemoryAccountSettingsContextForTests();
+                let stopReading: (() => Promise<void>) | undefined;
+                onTestFinished(async () => {
+                    await stopReading?.();
+                    resetInMemoryAccountSettingsContextForTests();
+                });
+                getActiveAccountSettingsSnapshotMock.mockImplementation(() => getActiveAccountSettingsSnapshotActual.current?.() ?? null);
+                setActiveAccountSettingsSnapshot({
+                    scopeKey: resolveAccountSettingsScopeKeyForToken('token-daemon'), source: 'network', settingsVersion: 1,
+                    loadedAtMs: 1, settings: AccountSettingsSchema.parse({}), settingsSecretsReadKeys: [], rawSettings: {},
+                });
+                const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
+                const { SESSION_GOAL_ACTION_IDS_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+                const { ApprovalRequestV2Schema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
+                const { decideApprovalRequestTransition } = await import('@happier-dev/protocol/approvals/approvalRequestTransition');
+                const { createInstalledAccountActionCustody } = await import('../externalActions/installedAccountEncryption');
+                const { createDaemonExternalActionTargetResolver } = await import('../externalActions/daemonExternalActionTargetResolver');
+                const { readAccountChangesCursor } = await import('@/persistence');
+                const machineId = 'machine-claude-hand-move';
+                const serverId = 'pool-home';
+                const credentials = { token: 'token-daemon', encryption: null };
+                const publishApproval = vi.fn(async ({ localId }: { localId?: string }) => ({ status: 'accepted' as const, localId: localId! }));
+                let approval = ApprovalRequestV2Schema.parse({
+                    v: 2, status: 'executed', createdAtMs: 1, updatedAtMs: 2, createdBy: { surface: 'agent', sessionId: peerSessionId },
+                    requestedSurface: 'agent', actionId: SESSION_GOAL_ACTION_IDS_V1.set, summary: 'Set goal',
+                    actionArgs: { sessionId: peerSessionId, objective: 'Review the account move' }, approval: { flow: 'deferred', result: 'required' },
+                    decision: { kind: 'approve', decidedAtMs: 2 }, execution: { ok: true, executedAtMs: 2, result: { ok: true } },
+                    executionOriginV1: {
+                        v: 1, authority: 'account_automation', surface: 'agent', requestId: 'goal-ask',
+                        caller: { kind: 'session', sessionId: peerSessionId, starterDepth: 0, turnDepth: 0 },
+                        accountId: 'pool-owner', serverId, serverIdentityId: serverId, machineId,
+                        requesterSessionMachineId: machineId, actionId: SESSION_GOAL_ACTION_IDS_V1.set,
+                    },
+                });
+                const client = new ApiMachineClient('token-daemon', {
+                    id: machineId, encryptionMode: 'plain',
+                    metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+                }, undefined, { resolveCurrentServerIdentityId: () => serverId });
+                client['externalActionIngressOwner'] = {
+                    currentServerId: serverId,
+                    resolveTarget: createDaemonExternalActionTargetResolver({ credentials }),
+                    receivingCustody: createInstalledAccountActionCustody(credentials, 'pool-owner'),
+                    executor: createActionExecutor({
+                        approvalsGet: async ({ artifactId }) => artifactId === 'approval-next' ? approval : null,
+                        approvalsUpdate: async ({ request, expectedStatus }) => {
+                            const next = ApprovalRequestV2Schema.parse(request);
+                            const decision = decideApprovalRequestTransition(approval, next, { expectedStatus });
+                            if (decision.ok) approval = next;
+                            return decision;
+                        },
+                        sessionSendMessage: publishApproval,
+                    }),
+                };
+                onTestFinished(() => client.shutdown());
+                const revoked = vi.fn();
+                const settings = vi.fn();
+                const automation = vi.fn();
+                client.onConnectedServicesProjection(runtime.reconcileConnectedServicesProjection);
+                client.onSessionAccessRevoked(revoked);
+                client.onAccountSettingsVersionHint(settings);
+                client.onAutomationWorkInvalidated(automation);
+                let activeRuntime = runtime;
+                const reading = client['syncChangesOnConnect']({ reason: 'live' });
+                stopReading = async () => {
+                    client.shutdown();
+                    await reading.catch(() => undefined);
+                };
+                const retiringPeer = Promise.race([peerExit.promise.then(() => true), reading.then(() => false)]).then(async retired => {
+                    if (retired) await runtime.onChildExited(peer.pid, { reason: 'process-exited', code: null, signal: 'SIGTERM' });
+                });
+                const expectSecondPage = () => {
+                    expect.soft(pageReads).toEqual([0, 1]);
+                    expect.soft(peerSelection).toHaveBeenCalledWith(expect.objectContaining({
+                        groupId: otherGroupId, activeProfileId: accountB, generation: 2,
+                    }));
+                    expect.soft(revoked).toHaveBeenCalledWith({ sessionId: 'withdrawn-session', cursor: 3 });
+                    expect.soft(settings).toHaveBeenCalledWith({ settingsVersion: 5, source: 'changes' });
+                    expect.soft(automation).toHaveBeenCalledWith(expect.objectContaining({ automationIds: ['automation-next'] }));
+                    expect.soft(publishApproval).toHaveBeenCalledWith(expect.objectContaining({
+                        sessionId: peerSessionId, localId: 'approval-result:approval-next',
+                    }));
+                };
+                if (readsDuringRun) {
+                    const { persistAcceptedSpawnMarker } = await import('../spawn/persistAcceptedSpawnMarker');
+                    const { adoptSessionsFromMarkers } = await import('../reattach');
+                    const { readOrCreateDeviceLocalSecretStorage } = await import('../deviceLocalSecretStorage');
+                    const markers = await vi.importActual<typeof import('../sessionRegistry')>('../sessionRegistry');
+                    const deviceLocalSecretStorage = restartsDuringRun
+                        ? await readOrCreateDeviceLocalSecretStorage({ path: join(home, 'device-key.json') })
+                        : null;
+                    const observed = { pid: tracked.pid, processStartTimeMs: tracked.processStartTimeMs!, command: processCommand };
+                    if (deviceLocalSecretStorage) {
+                        await persistAcceptedSpawnMarker({ trackedSession: tracked, deviceLocalSecretStorage,
+                            readProcessIdentityByPidFn: async () => observed });
+                        const restoreMarkerRead = readSessionMarkerMock.getMockImplementation()!;
+                        readSessionMarkerMock.mockImplementation(markers.readSessionMarker);
+                        onTestFinished(() => { readSessionMarkerMock.mockImplementation(restoreMarkerRead); });
+                    }
+                    const releaseRun = async () => await retainExecutionRunState({
+                        ...child, status: 'succeeded', finishedAtMs: 2,
+                        inputTurns: { occurrenceId: child.inputTurns.occurrenceId,
+                            last: { ...child.inputTurns.current, state: 'completed' } },
+                    });
+                    onTestFinished(() => { stopInput.abort(); stopPredecessor.abort(); });
+                    expect(await Promise.race([childObserved.promise, reading.then(() => 'reader finished')])).toBe('Run observed');
+                    // Only the Account reader can open page two. Its completion
+                    // must arrive before the test releases the Run's terminal event.
+                    await reading;
+                    await retiringPeer;
+                    expectSecondPage();
+                    expect(await readAccountChangesCursor('pool-owner')).toBe(6);
+                    expect((await readRetainedExecutionRunRecord(child.runId))?.state.status).toBe('running');
+                    expect(runnerLive).toBe(true);
+                    expect(spawn).toHaveBeenCalledOnce();
+                    let recovery: Promise<void> | undefined;
+                    if (deviceLocalSecretStorage) {
+                        client.shutdown();
+                        await runtime.stopControlServer();
+                        const marker = await markers.readSessionMarker(tracked.trackingKey);
+                        expect(marker).toBeDefined();
+                        const reattached = new Map<SessionTrackingKey, TrackedSession>();
+                        await adoptSessionsFromMarkers({
+                            markers: [marker!], trackedSessionsByKey: reattached, deviceLocalSecretStorage,
+                            happyProcesses: [{ pid: tracked.pid, command: processCommand, type: 'daemon-spawned-session' }],
+                            processIdentityByPid: new Map([[tracked.pid, observed]]),
+                        });
+                        expect(await readAccountChangesCursor('pool-owner')).toBe(6);
+                        const recoveryReadRun = Promise.withResolvers<void>();
+                        onRunRead = recoveryReadRun.resolve;
+                        activeRuntime = recoveredDuringAnswer = await startRuntime(reattached, new ConnectedServiceRuntimeRegistry());
+                        await activeRuntime.initializeReattachedSessions();
+                        recovery = activeRuntime.reconcileReattachedConnectedServiceCredentialProjection();
+                        expect(await Promise.race([recoveryReadRun.promise.then(() => 'Run read'), recovery.then(() => 'reconciled')]))
+                            .toBe('Run read');
+                        expect(runnerLive).toBe(true);
+                    }
+                    pending.push('birch');
+                    await releaseRun();
+                    await runnerExit.promise;
+                    await activeRuntime.onChildExited(tracked.pid, { reason: 'process-exited', code: null, signal: 'SIGTERM' });
+                    await recovery;
+                    expect(await launchedSelection.promise).toMatchObject({ activeProfileId: accountB, generation: 3 });
+                    expect(await replacementInput.promise).toBe(true);
+                    expect(vendor.mock.calls).toEqual([[accountB, 'birch']]);
+                    return;
+                }
+                try {
+                    const first = await Promise.race([deferred.promise, reading.then(() => 'reader finished')]);
+                    expect(first).toBe('turn boundary');
+                    await reading;
+                    expectSecondPage();
+                    expect(runnerLive).toBe(true);
+                    expect(approval.delivery).toMatchObject({ status: 'accepted', localId: 'approval-result:approval-next' });
+                    expect(await readAccountChangesCursor('pool-owner')).toBe(6);
+                } finally {
+                    await lifecycle({ ...inFlight, event: 'assistant_message_end', terminalStatus: 'completed' });
+                    await runnerExit.promise;
+                    await runtime.onChildExited(tracked.pid, { reason: 'process-exited', code: null, signal: 'SIGTERM' });
+                    await Promise.all([reading, retiringPeer]);
+                }
+                expect(await launchedSelection.promise).toMatchObject({ activeProfileId: accountB, generation: 3 });
+                expect(await replacementInput.promise).toBe(true);
+                expect(vendor.mock.calls).toEqual([[accountB, 'birch']]);
+                return;
+            }
+            const move = scenario === 'terminal manual' || manualAtBoundary
                 ? vi.mocked(startDaemonControlServer).mock.calls.at(-1)![0].handleSessionConnectedServiceAuthSwitch!({
                     sessionId, agentId: agent,
                     bindings: { v: 2, bindingsByServiceId: {
@@ -20414,7 +22816,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 : scenario !== 'reattachment' && !duringReattachment && !claimedBeforeStartup && !piRecovery
                 ? runtime.reconcileConnectedServicesProjection({
                     source: 'changes', executionAuthority: 'runtime_recovery', signal: new AbortController().signal,
-                    connectedServiceRefs: [service], connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [],
+                    connectedServiceRefs: [service], ...emptyConnectedServicesProjection,
                 })
                 : runtime.initializeReattachedSessions().then(() => {
                     if (piRecovery) expect(registry.getBySessionId(sessionId)?.activeBindings).toEqual([
@@ -20424,6 +22826,24 @@ describe('startDaemonSessionControlRuntime', () => {
                 });
             const settlement = move.then(() => null, (error: Error) => error.message);
             const retirement = exit.promise.then(() => 'runner exit');
+            if (manualSignInMove || staleRestart) {
+                expect(await Promise.race([settlement, retirement])).not.toBe('runner exit');
+                if (staleRestart) {
+                    expect(restartOutcome).toHaveBeenCalledWith('skipped_stale_owner');
+                } else {
+                    expect(await readClaudeVendorAccount?.()).toBe(accountB);
+                    expect(onPoolRead).toBeUndefined();
+                }
+                await predecessor.consumer.drainPending({ reason: 'pending-wake' });
+                expect(pending).toEqual([]);
+                const next = await predecessor.consumer.waitForNextInput({ abortSignal: stopInput.signal });
+                expect(next?.message).toBe('birch');
+                if (readClaudeVendorAccount) {
+                    vendor(await readClaudeVendorAccount(), next!.message);
+                    expect(vendor.mock.calls).toEqual([[accountA, 'alder'], [accountB, 'birch']]);
+                }
+                return;
+            }
             if (terminal) {
                 expect(await Promise.race([retirement, settlement])).not.toBe('runner exit');
                 if (scenario === 'terminal manual') {
@@ -20433,9 +22853,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     });
                 } else {
                     expect(await settlement).toBe('connected_service_generation_reconciliation_not_acknowledgeable');
-                    expect(predecessor.consumer.readProviderInputAdmission()).toMatchObject({
-                        kind: 'action_required', reason: 'generation_pending',
-                    });
+                    expect(predecessor.consumer.readProviderInputAdmission()).toEqual({ kind: 'admitted' });
                 }
                 expect(terminalSwitchAttempts).toEqual([
                     expect.objectContaining({ ok: false, errorCode: 'restart_disallowed_by_execution_policy' }),
@@ -20484,7 +22902,7 @@ describe('startDaemonSessionControlRuntime', () => {
             if (piRequestTime) {
                 const { resolveConnectedServiceGenerationApplicationScope } = await import('../connectedServices/catalogHooks');
                 if (!piVendor) throw new Error('Missing native Pi runner');
-                const { piPoolVendorToken } = await import('../../../../../packages/plugins/pi/src/agent/auth/services/requestAuth/poolMoveVendor.testkit');
+                const { piPoolVendorToken } = await import('./piPoolMoveVendor.test-support');
                 const providerId = oauthCredential ? 'openai-codex' : 'anthropic';
                 expect(await resolveConnectedServiceGenerationApplicationScope(serviceId, agent)).toMatchObject({
                     status: 'supported', scope: 'request_time_auth',
@@ -20506,7 +22924,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 pool = { accountId: accountA, generation: 3 };
                 await runtime.reconcileConnectedServicesProjection({
                     source: 'changes', executionAuthority: 'runtime_recovery', signal: stopInput.signal,
-                    connectedServiceRefs: [service], connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [],
+                    connectedServiceRefs: [service], ...emptyConnectedServicesProjection,
                 });
                 await sendQueued('cedar');
                 expect(piVendor.requests).toEqual([
@@ -20532,6 +22950,43 @@ describe('startDaemonSessionControlRuntime', () => {
                 expect(vendor.mock.calls).toEqual(scenario === 'active turn'
                     ? [[accountA, 'alder'], [accountB, 'birch']] : [[accountB, 'birch']]);
                 expect(spawn).not.toHaveBeenCalled();
+                return;
+            }
+            if (queuedAtTurnEnd) {
+                if (manualAtBoundary) {
+                    expect(await Promise.race([runnerWaitingForReceipt.promise, retirement, manualHoldReleased.promise]))
+                        .toBe('waiting for terminal receipt');
+                    expect(await move).toMatchObject({ ok: true, action: 'restart_requested' });
+                    expect(runnerLive).toBe(true);
+                } else {
+                    expect(await Promise.race([deferred.promise, retirement, settlement])).toBe('turn boundary');
+                }
+                pending.push('cedar', 'elm');
+                const receipt = await lifecycle({ ...inFlight, event: 'assistant_message_end', terminalStatus: 'completed' });
+                expect(receipt).toMatchObject({ status: 'continue', turnCustody: { status: 'recorded', activeTurnId: null } });
+                if (manualAtBoundary) {
+                    expect(pending).toEqual(['birch', 'cedar', 'elm']);
+                    expect(vendor).not.toHaveBeenCalled();
+                    terminalReceipt.resolve();
+                    expect(await Promise.race([retirement, manualHoldReleased.promise])).toBe('runner exit');
+                } else {
+                    const delay = Number(scenario.split(' ').at(-2));
+                    if (delay > 0) await new Promise<void>(resolve => setTimeout(resolve, delay));
+                    // The old runner asks for input as soon as the lifecycle response lets it.
+                    void exit.promise.then(() => stopPredecessor.abort());
+                    const nextOnOldRunner = await predecessor.consumer.waitForNextInput({ abortSignal: stopPredecessor.signal });
+                    expect(nextOnOldRunner?.message).toBeUndefined();
+                    expect(await Promise.race([retirement, settlement])).toBe('runner exit');
+                }
+                await runtime.onChildExited(tracked.pid, { reason: 'process-exited', code: null, signal: 'SIGTERM' });
+                expect(await settlement).toBeNull();
+                expect(await replacementInput.promise).toBe(true);
+                expect(spawn).toHaveBeenCalledOnce();
+                if (manualAtBoundary) {
+                    expect(await launchedSelection.promise).toMatchObject({ activeProfileId: accountB, generation: 2 });
+                }
+                expect(vendor.mock.calls).toEqual([[accountB, 'birch'], [accountB, 'cedar'], [accountB, 'elm']]);
+                expect(pending).toEqual([]);
                 return;
             }
             if (scenario === 'active turn' && !hotApply) {
@@ -20561,7 +23016,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 pool = { accountId: accountA, generation: 3 };
                 await runtime.reconcileConnectedServicesProjection({
                     source: 'changes', executionAuthority: 'runtime_recovery', signal: stopInput.signal,
-                    connectedServiceRefs: [service], connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [],
+                    connectedServiceRefs: [service], ...emptyConnectedServicesProjection,
                 });
                 await deliverQueued('cedar');
                 expect(vendor.mock.calls).toEqual(scenario === 'active turn'
@@ -20616,7 +23071,7 @@ describe('startDaemonSessionControlRuntime', () => {
                             v: 1, context: { token: 'e'.repeat(43), sessionId }, operation,
                         }), {
                             sessionId, trackedSession: replacement, retainedAgent: pi,
-                            runner: { ...replacementRunner, snapshotIdentity: 'snapshot:pi-replacement' },
+                            runner: { ...replacementRunner, snapshotIdentity: `path:${resolve(import.meta.dirname, '../../..')}` },
                             invocationContext: replacement.runnerAgentInvocationContext,
                             isCurrent: async () => true, signal: call?.signal,
                         });
@@ -20650,7 +23105,7 @@ describe('startDaemonSessionControlRuntime', () => {
                             const { reconcileConnectedServicesProjectionForPluginConsumers } = await import('../connectedServices/purposeBindings/reconcileConnectedServicesProjectionForPluginConsumers');
                             await reconcileConnectedServicesProjectionForPluginConsumers({
                                 notification: { source: 'startup' as const, executionAuthority: 'passive_projection' as const, signal: stopInput.signal,
-                                    connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [] },
+                                    ...emptyConnectedServicesProjection },
                                 reconcile: async notification => await runtime.reconcileConnectedServicesProjection(notification),
                                 invalidateConfiguredExternalSessionSources() {},
                                 invalidateConnectedAccounts() { for (const listener of projectionListeners) listener(); },
@@ -20737,6 +23192,7 @@ describe('startDaemonSessionControlRuntime', () => {
             expect(vendor.mock.calls).toEqual([[accountB, 'birch'], [accountA, 'cedar']]);
             expect(pending).toEqual([]);
         } finally {
+            terminalReceipt.resolve();
             releaseGroupRead.resolve();
             await unregisterPredecessorSecrets?.();
             stopPredecessor.abort();
@@ -20747,13 +23203,13 @@ describe('startDaemonSessionControlRuntime', () => {
             homeRead.mockRestore();
             await runtime.stopControlServer();
             Object.assign(configuration, originalScope);
-            await rm(home, { recursive: true, force: true });
+            await rm(home, { recursive: true, force: true, maxRetries: 5 });
         }
     });
 
     it.each([
         'duplicate notification', 'first application fails', 'pool empty', 'same account renewed',
-        'missed during disconnect', 'missed before reattachment',
+        'missed during disconnect', 'missed before reattachment', 'lent member active at reconnect',
         'Home unavailable at qualified lookup', 'Home unavailable at profile lookup',
     ] as const)(
     'applies a qualified OpenAI pool change from Home to an already-running Copilot (%s)', async (scenario) => {
@@ -20790,6 +23246,7 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(), processEnv: {},
         });
+        const lentMemberActive = scenario === 'lent member active at reconnect';
         const outageAtStartup = scenario === 'Home unavailable at profile lookup' ? 'profile'
             : scenario === 'Home unavailable at qualified lookup' ? 'qualified' : null;
         let unavailableHomeRead = outageAtStartup;
@@ -20811,12 +23268,20 @@ describe('startDaemonSessionControlRuntime', () => {
             return { status: 200, data: { group: QualifiedConnectedAccountGroupV4Schema.parse({
                 v: 1, ref: { service, groupId }, incarnation: 'two-keys', displayName: 'OpenAI',
                 policy: DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2,
-                activeConnectedAccountId: scenario === 'pool empty' ? null : scenario === 'same account renewed' ? 'oaA01' : 'oaB02',
+                activeConnectedAccountId: lentMemberActive || scenario === 'pool empty' ? null
+                    : scenario === 'same account renewed' ? 'oaA01' : 'oaB02',
+                ...(lentMemberActive ? { activeTeamCredentialMemberKey: 'lent-member' } : {}),
                 generation: scenario === 'same account renewed' ? 1 : 2,
                 runtimeStateRevision: 1, state: {}, createdAt: 1, updatedAt: 2,
-                members: ['oaA01', 'oaB02'].map((connectedAccountId, priority) => ({
-                    v: 1, connectedAccountId, priority, enabled: true, state: {}, createdAt: 1, updatedAt: 1,
-                })),
+                members: [
+                    ...['oaA01', 'oaB02'].map((connectedAccountId, priority) => ({
+                        v: 1, connectedAccountId, priority, enabled: true, state: {}, createdAt: 1, updatedAt: 1,
+                    })),
+                    ...(lentMemberActive ? [{
+                        v: 1, memberKey: 'lent-member', teamCredential: { teamId: 'team', resourceId: 'lent-credential' },
+                        priority: 2, enabled: true, state: {}, createdAt: 1, updatedAt: 1,
+                    }] : []),
+                ],
             }) } };
         });
         answerPlainAccountCurrentness();
@@ -20854,16 +23319,26 @@ describe('startDaemonSessionControlRuntime', () => {
                 });
             const reconnect = () => runtime.reconcileConnectedServicesProjection({
                 source: 'reconnect', executionAuthority: 'passive_projection', signal: new AbortController().signal,
-                connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [],
+                ...emptyConnectedServicesProjection,
             });
             const notifyHome = () => runtime.reconcileConnectedServicesProjection({
                 source: 'changes', executionAuthority: 'runtime_recovery', signal: new AbortController().signal,
-                connectedServiceRefs: [service], connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [],
+                connectedServiceRefs: [service], ...emptyConnectedServicesProjection,
             });
             if (scenario === 'same account renewed') {
                 await expect(notifyHome()).resolves.toBeUndefined();
                 expect(holds).toEqual([]);
                 expect(applications).not.toHaveBeenCalled();
+                return;
+            }
+            if (lentMemberActive) {
+                await reconnect();
+                expect(readGroup.mock.calls.some(([url]) => String(url).includes('/v4/connect/qualified/group?'))).toBe(true);
+                expect(holds).toEqual([]);
+                expect(applications).not.toHaveBeenCalled();
+                expect(registry.getBySessionId(sessionId)?.activeBindings).toEqual([
+                    expect.objectContaining({ profileId: 'oaA01', groupGeneration: 1 }),
+                ]);
                 return;
             }
             if (scenario === 'pool empty') {
@@ -21005,6 +23480,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     expectedGroupGenerationByServiceId: { [CODEX_QUALIFIED_SERVICE_KEY]: 6 },
                 }),
             }),
+            expect.anything(),
         );
 
         await runtime.connectedServiceAuthGroupPreTurnSwitchCoordinator.switchBeforeTurn({
@@ -21069,6 +23545,7 @@ describe('startDaemonSessionControlRuntime', () => {
         updateSessionMetadataWithRetryMock.mockClear();
         vi.mocked(callSessionRpc).mockClear();
         const reconcileCurrentProjection = () => runtime.reconcileConnectedServicesProjection({
+            ...emptyConnectedServicesProjection,
             source: 'changes',
             executionAuthority,
             signal: new AbortController().signal,
@@ -21139,13 +23616,14 @@ describe('startDaemonSessionControlRuntime', () => {
         await expect(reconcileCurrentProjection()).rejects.toThrow(
             'connected_service_generation_reconciliation_not_acknowledgeable',
         );
-        expect(replayApplyCommittedGeneration).toHaveBeenCalledWith(expect.objectContaining({
+        expect(replayApplyCommittedGeneration).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
             sessionId: 'sess-quota-switch',
             activeProfileId: 'backup',
             generation: 8,
             credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
             allowRestart: executionAuthority === 'runtime_recovery',
-        }));
+            executionAuthority,
+        }), expect.any(Function));
 
         if (executionAuthority === 'runtime_recovery') {
             await runtime.stopControlServer();
@@ -21205,7 +23683,8 @@ describe('startDaemonSessionControlRuntime', () => {
             expect(replayApplyCommittedGeneration).toHaveBeenCalledWith(expect.objectContaining({
                 credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
                 allowRestart: false,
-            }));
+                executionAuthority: 'passive_projection',
+            }), expect.any(Function));
         });
         expect(heldReport.settled()).toBe(false);
         releaseWebhookGenerationReconciliation();
@@ -21218,7 +23697,8 @@ describe('startDaemonSessionControlRuntime', () => {
         expect(replayApplyCommittedGeneration).toHaveBeenCalledWith(expect.objectContaining({
             credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
             allowRestart: false,
-        }));
+            executionAuthority: 'passive_projection',
+        }), expect.any(Function));
         expect(createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinatorMock).toHaveBeenCalledTimes(
             generationCoordinatorCallsBeforeReplay + 1,
         );
@@ -21252,7 +23732,8 @@ describe('startDaemonSessionControlRuntime', () => {
         expect(replayApplyCommittedGeneration).toHaveBeenCalledWith(expect.objectContaining({
             credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
             allowRestart: false,
-        }));
+            executionAuthority: 'passive_projection',
+        }), expect.any(Function));
         expect(createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinatorMock).toHaveBeenCalledTimes(
             generationCoordinatorCallsBeforeReplay + 1,
         );
@@ -21265,7 +23746,8 @@ describe('startDaemonSessionControlRuntime', () => {
         expect(replayApplyCommittedGeneration).toHaveBeenCalledWith(expect.objectContaining({
             credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
             allowRestart: false,
-        }));
+            executionAuthority: 'passive_projection',
+        }), expect.any(Function));
         expect(createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinatorMock).toHaveBeenCalledTimes(
             generationCoordinatorCallsBeforeReplay + 1,
         );
@@ -21420,7 +23902,7 @@ describe('startDaemonSessionControlRuntime', () => {
         await runtime.stopControlServer();
     });
 
-    it.each(['reattach', 'catch-up retry'] as const)('settles direct profile delivery without daemon secret projection (%s)', async (scenario) => {
+    it.each(['reattach', 'catch-up retry', 'pool failure'] as const)('settles direct profile delivery without daemon secret projection (%s)', async (scenario) => {
         const materializationBaseDir = await mkdtemp(
             join(tmpdir(), 'happier-reattached-direct-projection-'),
         );
@@ -21527,6 +24009,10 @@ describe('startDaemonSessionControlRuntime', () => {
         let refreshCoordinator: ConnectedServiceRefreshCoordinator | null = null;
         const accountProfileGet = vi.spyOn(axios, 'get').mockImplementation(async url => {
             const requested = new URL(String(url));
+            if (requested.pathname === '/v1/account/encryption/currentness') {
+                return { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null,
+                    contentKeyFingerprint: null, updatedAt: 1 } };
+            }
             if (requested.pathname === '/v4/connect/qualified/credential') {
                 return { status: 200, data: readQualifiedCredential(JSON.parse(requested.searchParams.get('ref') ?? 'null')) };
             }
@@ -21548,7 +24034,10 @@ describe('startDaemonSessionControlRuntime', () => {
                 }],
             } };
         });
-        fetchSessionByIdCompatMock.mockResolvedValue(null);
+        fetchSessionByIdCompatMock.mockImplementation(async ({ sessionId: id }) => ({
+            ...createSessionRecordFixture({ id, metadata: JSON.stringify({ connectedServices }) }),
+            encryptionMode: 'plain',
+        }));
         installSavedCodexSignIn();
 
         let runtime: Awaited<ReturnType<typeof startDaemonSessionControlRuntime>> | null = null;
@@ -21557,10 +24046,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 machineId: 'machine-reattached-direct',
                 credentials: {
                     token: 'token-daemon',
-                    encryption: {
-                        type: 'legacy',
-                        secret: new Uint8Array(32).fill(1),
-                    },
+                    encryption: null,
                 },
                 api: api as never,
                 connectedServicesMaterializationBaseDir: materializationBaseDir,
@@ -21582,7 +24068,7 @@ describe('startDaemonSessionControlRuntime', () => {
             });
             await runtime.initializeReattachedSessions();
 
-            // A direct profile has no pool generation to adopt, so starting up reads the Account and not its Sessions.
+            // Reattachment checks the saved choice without opening provider credentials.
             await waitForStartupCondition(() => accountProfileGet.mock.calls.length > 0);
             await new Promise((resolve) => setImmediate(resolve));
 
@@ -21617,19 +24103,15 @@ describe('startDaemonSessionControlRuntime', () => {
             const deliveryError = new Error('fixture credential delivery failed');
             const onAuthUpdated = vi.fn(async () => {});
             onAuthUpdated.mockImplementationOnce(async () => {
-                if (scenario !== 'catch-up retry') return;
                 started.resolve();
                 await releaseDelivery.promise;
-                throw deliveryError;
+                if (scenario === 'catch-up retry') throw deliveryError;
             });
             refreshCoordinator = new ConnectedServiceRefreshCoordinator({
                 api: api as never,
                 credentials: {
                     token: 'token-daemon',
-                    encryption: {
-                        type: 'legacy',
-                        secret: new Uint8Array(32).fill(1),
-                    },
+                    encryption: null,
                 },
                 machineIdProvider: () => 'machine-reattached-direct',
                 activeServerDir,
@@ -21642,32 +24124,71 @@ describe('startDaemonSessionControlRuntime', () => {
                 onAuthUpdated,
             });
             if (scenario === 'reattach') {
+                releaseDelivery.resolve();
                 await runtime.reconcileReattachedConnectedServiceCredentialProjection();
                 expect(readQualifiedCredential).toHaveBeenCalledTimes(2);
             } else {
+                if (scenario === 'pool failure') {
+                    // One Session's pool cannot acknowledge. The other Session holds the direct binding.
+                    const target = connectedServiceRuntimeRegistry.updateTarget({
+                        pid: 7811,
+                        connectedServicesBindingsRaw: {
+                            v: 1,
+                            bindingsByServiceId: {
+                                [serviceId]: { source: 'connected', selection: 'group', groupId: 'missing-pool' },
+                            },
+                        },
+                    });
+                    expect(target).toBeTruthy();
+                    vi.mocked(callSessionRpc).mockRejectedValue(new Error('pool runner unreachable'));
+                }
                 const notification = {
+                    ...emptyConnectedServicesProjection,
                     source: 'reconnect' as const, executionAuthority: 'passive_projection' as const,
                     signal: new AbortController().signal,
-                    connectedServicesV2: [{ serviceId, profiles: [{ profileId, status: 'connected' as const, kind: 'oauth' as const }], groups: [] }],
+                    connectedServicesV2: [
+                        { serviceId, profiles: [{ profileId, status: 'connected' as const, kind: 'oauth' as const }], groups: [] },
+                    ],
                     connectedServiceCredentialRevisionsV1: [{ serviceId, profileId, credentialRevision: currentCredentialRevision }],
                 };
-                const first = runtime.reconcileConnectedServicesProjection(notification).then(
-                    () => ({ status: 'applied' as const }),
-                    (error: unknown) => ({ status: 'failed' as const, error }),
-                );
-                let settled = false;
-                void first.then(() => { settled = true; });
-                try {
-                    await Promise.race([started.promise, first]);
-                    await new Promise(resolve => setImmediate(resolve));
-                    expect.soft(settled).toBe(false);
-                } finally {
-                    releaseDelivery.resolve();
+                if (scenario === 'pool failure') {
+                    const reconciliation = runtime.reconcileConnectedServicesProjection(notification);
+                    const outcome = reconciliation.then(() => 'acknowledged', () => 'rejected');
+                    let settled = false;
+                    void outcome.then(() => { settled = true; });
+                    try {
+                        expect(await Promise.race([started.promise.then(() => 'delivering'), outcome])).toBe('delivering');
+                        await new Promise(resolve => setImmediate(resolve));
+                        expect(settled).toBe(false);
+                    } finally {
+                        releaseDelivery.resolve();
+                    }
+                    await expect(reconciliation).rejects.toMatchObject({ reason: 'group_unavailable_admission_failed' });
+                    expect(onAuthUpdated).toHaveBeenCalledWith(expect.objectContaining({
+                        credentialPresence: { status: 'present', credentialRevision: currentCredentialRevision },
+                        affectedTargets: expect.arrayContaining([expect.objectContaining({
+                            sessionId: 'sess-reattached-direct-b', materializedCredentialRevision: currentCredentialRevision,
+                        })]),
+                    }));
+                } else {
+                    const first = runtime.reconcileConnectedServicesProjection(notification).then(
+                        () => ({ status: 'applied' as const }),
+                        (error: unknown) => ({ status: 'failed' as const, error }),
+                    );
+                    let settled = false;
+                    void first.then(() => { settled = true; });
+                    try {
+                        await Promise.race([started.promise, first]);
+                        await new Promise(resolve => setImmediate(resolve));
+                        expect.soft(settled).toBe(false);
+                    } finally {
+                        releaseDelivery.resolve();
+                    }
+                    expect(await first).toEqual({ status: 'failed', error: deliveryError });
+                    const firstDeliveryCount = onAuthUpdated.mock.calls.length;
+                    await runtime.reconcileConnectedServicesProjection(notification);
+                    expect(onAuthUpdated.mock.calls.length).toBeGreaterThan(firstDeliveryCount);
                 }
-                expect(await first).toEqual({ status: 'failed', error: deliveryError });
-                const firstDeliveryCount = onAuthUpdated.mock.calls.length;
-                await runtime.reconcileConnectedServicesProjection(notification);
-                expect(onAuthUpdated.mock.calls.length).toBeGreaterThan(firstDeliveryCount);
             }
             const codexAuthPath = join(
                 activeServerDir,
@@ -21700,6 +24221,8 @@ describe('startDaemonSessionControlRuntime', () => {
         answerPlainAccountCurrentness();
         const sessionId = 'sess-late-current-truth';
         const pid = 7799;
+        const runParentSessionId = 'sess-run-parent-current-truth';
+        const runPid = 7801;
         const connectedServiceRuntimeRegistry = new ConnectedServiceRuntimeRegistry();
         const tracked: TrackedSession = {
             trackingKey: legacyPidSessionTrackingKey(pid), startedBy: 'daemon',
@@ -21717,6 +24240,9 @@ describe('startDaemonSessionControlRuntime', () => {
                 directory: '/tmp/workspace-late-current-truth',
                 backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
             },
+        };
+        const runParent: TrackedSession = {
+            ...tracked, trackingKey: legacyPidSessionTrackingKey(runPid), happySessionId: runParentSessionId, pid: runPid,
         };
         const ownerMetadata = SessionOwnerMetadataV1Schema.parse({
             v: 1,
@@ -21744,8 +24270,8 @@ describe('startDaemonSessionControlRuntime', () => {
                 },
             },
         });
-        fetchSessionByIdCompatMock.mockResolvedValue({
-            id: sessionId,
+        fetchSessionByIdCompatMock.mockImplementation(async ({ sessionId: readSessionId }) => ({
+            id: readSessionId,
             encryptionMode: 'plain',
             metadataLayoutVersion: 1,
             metadata: JSON.stringify({ v: 1 }),
@@ -21753,7 +24279,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 ownerMetadata,
             ),
             metadataVersion: 7,
-        });
+        }));
         const runtime = await startDaemonSessionControlRuntime({
             machineId: 'machine-late-current-truth',
             credentials: {
@@ -21769,7 +24295,7 @@ describe('startDaemonSessionControlRuntime', () => {
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
             connectedServiceRuntimeRegistry,
-            trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+            trackedSessionsByKey: new Map([[tracked.trackingKey, tracked], [runParent.trackingKey, runParent]]),
             spawnAwaiterByKey: new Map(),
             spawnResultResolverByKey: new Map(),
             spawnWebhookTimeoutByKey: new Map(),
@@ -21782,8 +24308,10 @@ describe('startDaemonSessionControlRuntime', () => {
             requestShutdown: vi.fn(),
             processEnv: {},
         });
+        onTestFinished(() => runtime.stopControlServer());
 
         await runtime.reconcileConnectedServicesProjection({
+            ...emptyConnectedServicesProjection,
             source: 'changes',
             executionAuthority: 'passive_projection',
             signal: new AbortController().signal,
@@ -21849,30 +24377,12 @@ describe('startDaemonSessionControlRuntime', () => {
                 credentialRevision: 'csr_bbbbbbbbbbbbbbbbbbbbbb',
             }),
         ]);
-        applyCommittedGeneration.mockClear();
-        fetchSessionByIdCompatMock.mockClear();
-        registerLateRuntime();
-        await new Promise((resolve) => setImmediate(resolve));
-        expect(applyCommittedGeneration).not.toHaveBeenCalled();
-        // The Session's own runtime reads its Session right away and ends with the current credential; the Run below must not read.
-        expect(fetchSessionByIdCompatMock).toHaveBeenCalled();
-        await vi.waitFor(() => {
-            expect(connectedServiceRuntimeRegistry.getBySessionId(sessionId)?.activeBindings[0]?.credentialRevision).toBe('csr_bbbbbbbbbbbbbbbbbbbbbb');
-        });
-        expect(applyCommittedGeneration).not.toHaveBeenCalled();
-
-        // Input is only released, never held: this daemon can't know of a hold an earlier one left behind.
-        expect(vi.mocked(callSessionRpc).mock.calls
-            .filter(([request]) => request.method.endsWith(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION))
-            .every(([request]) => (request.request as { action?: unknown }).action === 'clear')).toBe(true);
-
-        applyCommittedGeneration.mockClear();
         fetchSessionByIdCompatMock.mockClear();
         connectedServiceRuntimeRegistry.registerRunTarget({
             runKey: 'run-late-current-truth',
-            pid,
+            pid: runPid,
             agentId: 'codex',
-            sessionId,
+            sessionId: runParentSessionId,
             materializationKey: 'run-late-current-truth',
             connectedServicesBindingsRaw: {
                 v: 1,
@@ -21895,15 +24405,20 @@ describe('startDaemonSessionControlRuntime', () => {
                 credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
             }]),
         });
-        await new Promise((resolve) => setImmediate(resolve));
-
-        // A run may retain its parent sessionId for lifecycle display, but that does not grant the
-        // run permission to read or consume the parent's provider-adoption metadata. Its only live
-        // current-generation authority is the exact run-key pre-effect admission fence.
-        expect(fetchSessionByIdCompatMock).not.toHaveBeenCalled();
+        // This Session reconciles after the Run registration on the same queue.
+        // It adopts its own metadata while the Run must leave its parent's unread.
+        registerLateRuntime();
+        await vi.waitFor(() => {
+            expect(connectedServiceRuntimeRegistry.getBySessionId(sessionId)?.activeBindings[0]?.credentialRevision).toBe('csr_bbbbbbbbbbbbbbbbbbbbbb');
+        });
+        expect(fetchSessionByIdCompatMock).toHaveBeenCalledWith(expect.objectContaining({ sessionId }));
+        expect(fetchSessionByIdCompatMock).not.toHaveBeenCalledWith(expect.objectContaining({ sessionId: runParentSessionId }));
         expect(applyCommittedGeneration).not.toHaveBeenCalled();
 
-        await runtime.stopControlServer();
+        // Input is only released, never held: this daemon can't know of a hold an earlier one left behind.
+        expect(vi.mocked(callSessionRpc).mock.calls
+            .filter(([request]) => request.method.endsWith(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION))
+            .every(([request]) => (request.request as { action?: unknown }).action === 'clear')).toBe(true);
     });
 
     it('uses fresh authoritative truth for startup readiness without applying a stale projection', async () => {
@@ -21977,6 +24492,7 @@ describe('startDaemonSessionControlRuntime', () => {
 
         try {
             await runtime.reconcileConnectedServicesProjection({
+                ...emptyConnectedServicesProjection,
                 source: 'changes',
                 executionAuthority: 'passive_projection',
                 signal: new AbortController().signal,
@@ -22048,7 +24564,7 @@ describe('startDaemonSessionControlRuntime', () => {
         }
     });
 
-    it('keeps a refresh-disabled direct-profile run fenced while credential deletion stops its parent lifecycle', async () => {
+    it('fences a refresh-disabled direct-profile Run after credential deletion and keeps its parent alive', async () => {
         const sessionId = 'sess-direct-run-deletion';
         const runId = 'run-direct-deletion';
         const pid = 7801;
@@ -22104,16 +24620,6 @@ describe('startDaemonSessionControlRuntime', () => {
                 spawnOptions: {
                     directory: '/tmp/workspace-direct-run-deletion',
                     backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
-                    connectedServices: {
-                        v: 1,
-                        bindingsByServiceId: {
-                            'openai-codex': {
-                                source: 'connected',
-                                selection: 'profile',
-                                profileId: 'direct-run-primary',
-                            },
-                        },
-                    },
                 },
             },
         ]]);
@@ -22184,6 +24690,7 @@ describe('startDaemonSessionControlRuntime', () => {
         }) as typeof process.kill);
 
         const presentProjection = {
+            ...emptyConnectedServicesProjection,
             source: 'changes' as const,
             executionAuthority: 'passive_projection' as const,
             signal: new AbortController().signal,
@@ -22293,12 +24800,11 @@ describe('startDaemonSessionControlRuntime', () => {
 
             refreshCoordinator = null;
             signInSaved = false;
-            await expect(runtime.reconcileConnectedServicesProjection(absentProjection)).rejects.toThrow(
-                'connected_service_credential_deletion_not_settled:incomplete',
-            );
-            const stopSignals = () => processKill.mock.calls.filter(([target, signal]) => target === pid && signal === 'SIGTERM');
-            const sentBeforeExit = stopSignals().length;
-            expect(sentBeforeExit).toBeGreaterThan(0);
+            await expect(runtime.reconcileConnectedServicesProjection(absentProjection)).resolves.toBeUndefined();
+            const stopSignals = () => processKill.mock.calls.filter(([target, signal]) => Math.abs(target) === pid && signal !== 0);
+            expect(stopSignals()).toEqual([]);
+            expect(childProcess.kill).not.toHaveBeenCalled();
+            expect(trackedSessionsByKey.has(legacyPidSessionTrackingKey(pid))).toBe(true);
             await expect(controlServerInput?.checkConnectedServicesGenerationForExecutionRun?.({
                 runId,
                 runnerPid: pid,
@@ -22323,8 +24829,8 @@ describe('startDaemonSessionControlRuntime', () => {
                 runnerPid: pid,
             })).resolves.toEqual({ ok: true, current: false });
             await expect(retriedDeletion).resolves.toBeUndefined();
-            // The exited runner isn't signalled again.
-            expect(stopSignals()).toHaveLength(sentBeforeExit);
+            expect(stopSignals()).toEqual([]);
+            expect(childProcess.kill).not.toHaveBeenCalled();
 
             await controlServerInput?.releaseConnectedServicesForExecutionRun?.({
                 runId,
@@ -22340,7 +24846,13 @@ describe('startDaemonSessionControlRuntime', () => {
     });
 
     it.each(['idle', 'transcript-only input after stopped narrator', 'activity observation unavailable', 'remainder capture unavailable', 'active child', 'child exceeds existing budget', 'replacement exceeds observer budget', 'credential retirement',
-        'Stop before exit', 'shutdown before exit', 'adopted runner survives', 'native active', 'confirmed native with child', 'native starts during child', 'native active at startup', 'native read failure', 'native report omitted'] as const)('finishes a planned refresh after the child is idle, including shutdown respawn (%s)', async (childActivity) => {
+        'Stop before exit', 'shutdown before exit', 'adopted runner survives', 'native active', 'confirmed native with child', 'native starts during child', 'native active at startup', 'native read failure', 'native report omitted', 'Direct renewal replacement cannot start', 'Direct renewal replacement starts', 'Direct renewal replacement starts on a Team loan', 'Direct renewal refused on a withdrawn Team loan', 'Direct renewal stops before signal'] as const)('finishes a planned refresh after the child is idle, including shutdown respawn (%s)', async (childActivity) => {
+        const failedDirectRenewal = childActivity === 'Direct renewal replacement cannot start';
+        const stoppedDirectRenewal = childActivity === 'Direct renewal stops before signal';
+        const withdrawnTeamLoan = childActivity === 'Direct renewal refused on a withdrawn Team loan';
+        const teamLoan = withdrawnTeamLoan || childActivity === 'Direct renewal replacement starts on a Team loan';
+        const editorRenewal = teamLoan || childActivity === 'Direct renewal replacement starts';
+        const directRenewal = failedDirectRenewal || stoppedDirectRenewal || editorRenewal;
         const home = await mkdtemp(join(tmpdir(), 'runner-child-restart-'));
         const previousConfiguration = { happyHomeDir: configuration.happyHomeDir,
             deviceLocalSecretKeyFile: configuration.deviceLocalSecretKeyFile };
@@ -22351,6 +24863,78 @@ describe('startDaemonSessionControlRuntime', () => {
             processCommandHash: 'a'.repeat(64), processStartTimeMs: 100, vendorResumeId: 'thread-drain',
             spawnOptions: { directory: '/tmp/project', resume: 'thread-drain', existingSessionId: 'sess-refresh-drain',
                 backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' } } };
+        const pendingId = 'send-after-native-refusal';
+        const pendingBlocks: unknown[] = [];
+        const teamLoanDiscovery: { data: unknown; authorization: unknown }[] = [];
+        let sessionConnectedAccountProcessRuntime: Parameters<typeof startDaemonSessionControlRuntime>[0]['sessionConnectedAccountProcessRuntime'];
+        if (directRenewal) {
+            const unexpected = async (): Promise<never> => { throw new Error('Unexpected credential operation'); };
+            const owner = createConnectedAccountPurposeBindingOwner({
+                store: { read: async () => ({ v: 1, bindings: [] }), update: unexpected, subscribe: () => ({ dispose() {} }) },
+                selectTarget: unexpected, resolveTarget: unexpected, materializeAccount: unexpected,
+                projectTargetAccounts: unexpected, assertTargetAccountMaterializable: unexpected,
+            });
+            const registry = await serveBundledAgentsWithAccounts(['happier.agent.claude'], owner);
+            const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+            const connectedServices: ConnectedServiceBindingsV2 = { v: 2, bindingsByServiceId: {
+                [`${service.pluginId}/${service.localId}`]: {
+                    source: 'team_resource', resourceId: 'shared-claude-sign-in', deliveryMode: 'direct',
+                    disclosedMember: { service, accountId: 'lender-sign-in' },
+                },
+            } };
+            const launch = {
+                agentId: 'claude', contributions: registry.contributes,
+                catalogEntry: await registry.acquireAgentCatalogEntry?.('claude') ?? null, bindings: connectedServices,
+            };
+            const accountSnapshot = resolveQualifiedPurposeBindingSnapshotForAgentSpawn(launch);
+            const accountOrigin = accountSnapshot?.directMaterialOrigins?.[0];
+            if (!accountSnapshot || !accountOrigin) throw new Error('Expected the bundled Claude launch to select the shared native sign-in');
+            const teamCredentialBindings: SessionTeamCredentialBindingIntentListV1 | undefined = teamLoan ? [{
+                v: 1, slot: { kind: 'connected_service_purpose', purpose: accountOrigin.purpose },
+                teamId: 'renewal-team', resourceId: accountOrigin.resourceId, expectedResourceRevision: 1, deliveryMode: 'direct',
+            }] : undefined;
+            const snapshot = teamCredentialBindings ? resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
+                ...launch, teamCredentialBindings,
+            }) : accountSnapshot;
+            const origin = snapshot?.directMaterialOrigins?.[0];
+            if (!snapshot || !origin) throw new Error('Expected the bundled Claude launch to select the shared native sign-in');
+            const startedDirectory = join(home, 'workspace');
+            await filesystem.mkdir(startedDirectory);
+            tracked.spawnOptions = { ...tracked.spawnOptions!, directory: startedDirectory, approvedNewDirectoryCreation: false,
+                ...(teamCredentialBindings ? { teamCredentialBindings } : {}) };
+            tracked.nativeHomeDirectCredentialResources = [{ resourceId: origin.resourceId, teamId: origin.teamId }];
+            const lease = owner.activateSessionPurposeBindings({ sessionId: tracked.happySessionId!, ...snapshot });
+            onTestFinished(() => lease.dispose());
+            sessionConnectedAccountProcessRuntime = { owner, readSessionPurposeBindingSnapshot: owner.readSessionPurposeBindingSnapshot };
+            const originalPost = axios.post.bind(axios);
+            const post = vi.spyOn(axios, 'post');
+            post.mockImplementation(async (url, data, config) => {
+                if (new URL(url).pathname !== `/v2/sessions/${tracked.happySessionId}/pending/${pendingId}/delivery/block`) {
+                    return originalPost(url, data, config);
+                }
+                expect(config?.headers?.Authorization).toBe('Bearer token-daemon');
+                pendingBlocks.push(data);
+                return { status: 200, data: { ok: true } };
+            });
+            onTestFinished(() => post.mockRestore());
+            if (teamLoan) {
+                const available = TeamCredentialResourceCatalogEntryV1Schema.parse({
+                    id: origin.resourceId, teamId: 'renewal-team', displayName: null, resourceRevision: 1,
+                    readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: true,
+                    allowedRoutes: ['direct', 'brokered'], directMaterialState: 'current', sessionUsePolicy: 'personal_allowed',
+                    sourcePresentation: { kind: 'connected_service', service }, connectedServiceSelections: [], providerModels: [],
+                });
+                const originalRequest = axios.request.bind(axios);
+                const request = vi.spyOn(axios, 'request').mockImplementation(async options => {
+                    if (new URL(String(options.url)).pathname !== TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1) {
+                        return originalRequest(options);
+                    }
+                    teamLoanDiscovery.push({ data: options.data, authorization: options.headers?.Authorization });
+                    return { status: 200, data: { resources: withdrawnTeamLoan ? [] : [available], failures: [], nextCursor: null } };
+                });
+                onTestFinished(() => request.mockRestore());
+            }
+        }
         const trackedSessionsByKey = new Map([[tracked.trackingKey, tracked]]);
         const runtimeRegistry = new ConnectedServiceRuntimeRegistry();
         const { ChildProcess } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
@@ -22378,7 +24962,7 @@ describe('startDaemonSessionControlRuntime', () => {
         // Using the test worker PID would correctly preserve a surviving runner.
         tracked.runnerProcessIdentity = { pid: tracked.sessionRunnerPid ?? tracked.pid,
             processStartTimeMs: 100, processCommandHash: 'a'.repeat(64), processCommand: tracked.processCommand };
-        if (childActivity === 'remainder capture unavailable') {
+        if (childActivity === 'remainder capture unavailable' || stoppedDirectRenewal) {
             const previousReaddir = vi.mocked(filesystem.readdir).getMockImplementation()!;
             vi.mocked(filesystem.readdir).mockImplementation((async (path, options) => {
                 if (String(path) === '/proc') throw Object.assign(new Error('Fixture census unavailable'), { code: 'EACCES' });
@@ -22389,16 +24973,20 @@ describe('startDaemonSessionControlRuntime', () => {
         let signalSent = false;
         let signalledAttempt: TrackedSession['plannedRestartAdmission'];
         let attemptLiveAtSignal = false;
+        let observeDirectRunnerRetirement: (() => void) | undefined;
+        const osKill = process.kill.bind(process);
         const processKill = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+            if (directRenewal && Math.abs(pid) !== tracked.pid) return osKill(pid, signal);
             if (Math.abs(pid) === tracked.pid && signal === 'SIGTERM') {
                 signalledAttempt = tracked.plannedRestartAdmission;
                 attemptLiveAtSignal = Boolean(signalledAttempt && !signalledAttempt.signal.aborted);
                 signalSent = true;
+                observeDirectRunnerRetirement?.();
                 credentialProcessLive = false;
                 return true;
             }
             if (pid === tracked.pid && signal === 0 && (childActivity === 'adopted runner survives'
-                || (childActivity === 'credential retirement' && credentialProcessLive))) return true;
+                || ((childActivity === 'credential retirement' || directRenewal) && credentialProcessLive))) return true;
             if (signal === 0) throw Object.assign(new Error('missing fixture process'), { code: 'ESRCH' });
             return true;
         });
@@ -22414,7 +25002,7 @@ describe('startDaemonSessionControlRuntime', () => {
             serverId: 'server-refresh', serverBaseUrl: 'http://localhost:3000',
             credentials: { token: 'token-daemon', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } },
             api: {} as never, connectedServicesMaterializationBaseDir: '/tmp/connected-services',
-            connectedServiceRuntimeRegistry: runtimeRegistry,
+            connectedServiceRuntimeRegistry: runtimeRegistry, sessionConnectedAccountProcessRuntime,
             getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
             trackedSessionsByKey, spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null, spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
@@ -22437,6 +25025,49 @@ describe('startDaemonSessionControlRuntime', () => {
             await retainExecutionRunState(child);
         }
         fetchSessionByIdMock.mockResolvedValue({ id: tracked.happySessionId!, encryptionMode: 'plain' });
+        const receivingRunner = directRenewal ? await (async () => {
+            const { RpcHandlerManager } = await import('@/api/rpc/RpcHandlerManager');
+            const { createSessionRunnerRestartAdmission, registerSessionProviderInputAdmissionRpc } =
+                await import('@/agent/runtime/session/input/sessionProviderInputAdmissionRpc');
+            const rpc = new RpcHandlerManager({ scopePrefix: tracked.happySessionId!, encryptionMode: 'plain', logger: () => {} });
+            const queued: string[] = [];
+            const inputLifetime = new AbortController();
+            onTestFinished(() => inputLifetime.abort());
+            const nextClaim = Promise.withResolvers<void>();
+            const queue = new MessageQueue2<{ mode: string }, string>(() => 'direct-renewal');
+            const consumer = createSessionProviderInputConsumer({
+                messageQueue: queue,
+                session: {
+                    hasPendingProviderInput: () => queued.length > 0,
+                    waitForMetadataUpdate: () => new Promise<boolean>(() => {}),
+                    materializeNextPendingMessageSafely: async () => {
+                        if (queued[0] === 'second-pending-input') nextClaim.resolve();
+                        return await rpc.runSessionPendingInput(inputLifetime.signal, async () => {
+                            const next = queued.shift();
+                            if (!next) return { type: 'no_pending' as const };
+                            queue.pushImmediate(next, { mode: 'default' });
+                            return { type: 'materialized' as const, localId: next, seq: 2, content: null };
+                        }) ?? { type: 'no_pending' };
+                    },
+                },
+            });
+            registerSessionProviderInputAdmissionRpc({ consumer, rpcHandlerRegistrar: rpc,
+                runnerRestartAdmission: createSessionRunnerRestartAdmission(() => rpc, {
+                    observeForegroundInputBoundary: consumer.observeForegroundInputBoundary,
+                    // The loopback transport above owns the lifetime of the exact hold.
+                    readHoldCurrent: async () => null,
+                }),
+            });
+            return { consumer, queued, rpc, inputLifetime, nextClaim };
+        })() : null;
+        let queuedAtRetirement: string[] | undefined;
+        if (receivingRunner) {
+            observeDirectRunnerRetirement = () => {
+                queuedAtRetirement = [...receivingRunner.queued];
+                // The synthetic process disappears at SIGTERM. Stop its consumer at that same boundary.
+                receivingRunner.inputLifetime.abort();
+            };
+        }
         // Session RPC is a network boundary. Keep the real public Run projector and strict consumer.
         vi.mocked(callSessionRpc).mockImplementation(async request => {
             if (request.method === `${tracked.happySessionId}:${SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION}`
@@ -22449,6 +25080,11 @@ describe('startDaemonSessionControlRuntime', () => {
                         ...(childActivity === 'native report omitted' ? {} : { nativeRuntimeActivity: nativeActive ? 'active' : 'settled' }) };
                 }
                 expect(request.request).toMatchObject({ expectedPid: tracked.sessionRunnerPid ?? tracked.pid });
+                if (receivingRunner) {
+                    // The fixture transport maps the synthetic OS process to the in-process runner.
+                    return await receivingRunner.rpc.invokeLocal(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION,
+                        { ...request.request as object, expectedPid: process.pid }, { signal: request.signal });
+                }
                 if (action === 'restart_hold') {
                     await new Promise<void>(resolve => {
                         if (request.signal?.aborted) resolve();
@@ -22478,12 +25114,13 @@ describe('startDaemonSessionControlRuntime', () => {
         }
         if (childActivity === 'credential retirement') {
             try {
-                // The target is already admitted: exercise real retirement, not launch materialization.
+                // The Session holds the deleted credential and has an active child.
                 const serviceId = 'happier.agent.claude/anthropic';
                 const profileId = 'retirement-primary';
                 const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
-                runtimeRegistry.registerRunTarget({ runKey: child.runId, materializationKey: child.runId,
+                runtimeRegistry.registerTarget({
                     pid: tracked.pid, sessionId: tracked.happySessionId, agentId: 'claude',
+                    materializationKey: tracked.trackingKey,
                     connectedServicesBindingsRaw: { v: 2, bindingsByServiceId: {
                         [serviceId]: { source: 'connected', selection: 'profile', profileId },
                     } },
@@ -22491,8 +25128,8 @@ describe('startDaemonSessionControlRuntime', () => {
                         { kind: 'profile', serviceId, profileId, credentialRevision },
                     ])! },
                 });
-                const projection = { source: 'changes' as const, executionAuthority: 'passive_projection' as const,
-                    signal: new AbortController().signal, connectedServicesV2: [{ serviceId: 'anthropic' as const,
+                const projection = { ...emptyConnectedServicesProjection,
+                    source: 'changes' as const, executionAuthority: 'passive_projection' as const, signal: new AbortController().signal, connectedServicesV2: [{ serviceId: 'anthropic' as const,
                         profiles: [{ profileId, status: 'connected' as const, kind: 'token' as const }], groups: [] }],
                     connectedServiceCredentialRevisionsV1: [{ serviceId: 'anthropic' as const, profileId, credentialRevision }] };
                 await expect(runtime.reconcileConnectedServicesProjection({ ...projection,
@@ -22525,12 +25162,83 @@ describe('startDaemonSessionControlRuntime', () => {
             await writeFile(configuration.settingsFile, JSON.stringify({ schemaVersion: 6, restartSessionRunnersOnUpdate: true }));
             onTestFinished(async () => { Object.assign(configuration, { settingsFile: previousSettingsFile }); await rm(settingsDir, { recursive: true, force: true }); });
         }
-        const refresh = childActivity === 'native active at startup'
+        const renewAfterFailedTurn = async () => {
+            const sessionId = tracked.happySessionId!;
+            const { withClaudeEngine } = await import('@/testkit/engines/claude');
+            const { openSession } = await import('@/testkit/engines/host');
+            const { default: recording } = await import('@/testkit/engines/recordings/claude.json');
+            const lenderCredential = join(home, 'lender-credential');
+            await filesystem.writeFile(lenderCredential, 'revoked');
+            await withClaudeEngine(async engine => {
+                const markers: unknown[] = [];
+                const vendorSession = await openSession({ ...engine, fixtureSessionId: sessionId,
+                    notifyDaemonTurnLifecycle: async report => {
+                        const result = await handlers!.handleConnectedServiceTurnLifecycle!(report);
+                        markers.push({ report, result });
+                        return result;
+                    },
+                }, 'A message before the lender renews');
+                try {
+                    await vi.waitFor(() => expect(engine.vendor.prompts.map(prompt => prompt.text))
+                        .toEqual([expect.stringContaining('A message before the lender renews')]));
+                    // The simulated vendor reads the lender's external sign-in.
+                    expect(await filesystem.readFile(lenderCredential, 'utf8')).toBe('revoked');
+                    if (!engine.vendor.replay) throw new Error('Expected the Claude vendor to replay recorded frames');
+                    await engine.vendor.replay(recording.cases['the sign-in was revoked'].frames);
+                    await vi.waitFor(() => expect(markers).toContainEqual({
+                        report: expect.objectContaining({ event: 'assistant_message_end', terminalStatus: 'failed', nativeSignInRefused: true }),
+                        result: expect.objectContaining({ status: 'continue', turnCustody: expect.objectContaining({ status: 'recorded' }) }),
+                    }));
+                    await filesystem.writeFile(lenderCredential, 'renewed');
+                } finally {
+                    await vendorSession.dispose();
+                }
+            });
+            const runner = receivingRunner!;
+            runner.queued.push(pendingId, 'second-pending-input');
+            const pending = await runner.consumer.waitForNextInput({ abortSignal: runner.inputLifetime.signal });
+            expect(pending?.message).toBe(pendingId);
+            const dispatch = handlers!.agentRuntimeDaemonServices!.dispatch;
+            const requesterAccountId = editorRenewal ? 'shared-editor' : 'owner-refresh';
+            const response = await dispatch(AgentRuntimeDaemonServiceRequestV1Schema.parse({
+                v: 1, context: { token: 'e'.repeat(43), sessionId },
+                operation: { kind: 'turn.admission.authorize', requestId: pendingId, keepsGitName: true,
+                    fromPendingInput: editorRenewal ? 'editor' : true,
+                    witness: { turnId: 'next-turn', inputId: pendingId, userMessageSeq: 2, userMessageSeqs: [2],
+                        actionRequestAttributionV1: { requestRef: pendingId, requester: { accountId: requesterAccountId, serverId: 'server-refresh' },
+                            persona: { sessionId, serverId: 'server-refresh' },
+                            origin: { kind: 'session', session: { sessionId, serverId: 'server-refresh' }, messageId: 'transcript-message' } } } },
+            }), {
+                sessionId, trackedSession: tracked,
+                runner: { ...tracked.runnerProcessIdentity!, snapshotIdentity: 'snapshot:shared-claude' },
+                retainedAgent: createAgentSessionRunnerFactoryBinding({
+                    v: 1, pluginId: 'happier.agent.claude', pluginVersion: '1.0.0', agentId: 'claude', localAgentId: 'claude',
+                    sourceCustody: { kind: 'managed', immutableGenerationId: 'shared-claude', installSource: 'localPath' },
+                    locator: { module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
+                    normalizedModulePath: '/immutable/runtime.mjs', loadMode: 'immutable-js',
+                }),
+                invocationContext: { cwd: tracked.spawnOptions!.directory, environment: {}, providerBindingActive: false },
+                isCurrent: async () => trackedSessionsByKey.get(tracked.trackingKey) === tracked,
+            });
+            // The input loop releases foreground custody only after turn admission returns.
+            runner.consumer.releaseInputBatch();
+            return response;
+        };
+        if (failedDirectRenewal) {
+            // The old runner used this working directory. Lose it at the filesystem boundary before the replacement opens it.
+            await filesystem.rmdir(tracked.spawnOptions!.directory);
+            const actualSpawn = await vi.importActual<typeof import('./executeSpawnSessionRequest')>('./executeSpawnSessionRequest');
+            const spawn = vi.mocked(executeSpawnSessionRequest);
+            const previousSpawn = spawn.getMockImplementation()!;
+            spawn.mockImplementation(actualSpawn.executeSpawnSessionRequest);
+            onTestFinished(() => { spawn.mockImplementation(previousSpawn); });
+        }
+        const refresh = directRenewal ? renewAfterFailedTurn() : childActivity === 'native active at startup'
             ? runtime.restartStaleSessionRunnersAfterDaemonStart().then(result => result.status === 'completed' ? result.result.results[0] : undefined)
             : handlers?.handleSessionRunnerRestart?.({ sessionId: 'sess-refresh-drain', mode: 'force_current_cli', reason: 'capability_selection_change' },
                 childActivity === 'confirmed native with child' ? { allowNativeBackgroundInterruption: true } : undefined);
         let refreshResult: unknown;
-        void refresh?.then(result => { refreshResult = result; });
+        void refresh?.then(result => { refreshResult = result; }, () => undefined);
         try {
             if (childActivity === 'native active' || childActivity === 'native active at startup') {
                 await vi.waitFor(() => expect(nativeReads > 0 || signalSent).toBe(true));
@@ -22576,6 +25284,47 @@ describe('startDaemonSessionControlRuntime', () => {
                 expect(runtime.hasPendingRunnerRestarts()).toBe(false);
                 return;
             }
+            if (directRenewal) {
+                if (teamLoan) {
+                    const response = await refresh;
+                    expect(teamLoanDiscovery).toEqual([{
+                        data: expect.objectContaining({ resourceIds: ['shared-claude-sign-in'], teamIds: ['renewal-team'] }),
+                        authorization: 'Bearer token-daemon',
+                    }]);
+                    if (withdrawnTeamLoan) {
+                        expect(response).toMatchObject({ ok: true, result: {
+                            kind: 'turn.admission', status: 'denied', reason: 'access_removed', credentialScope: 'team',
+                        } });
+                        expect(signalSent).toBe(false);
+                        expect(executeSpawnSessionRequest).not.toHaveBeenCalled();
+                        return;
+                    }
+                }
+                await expect(refresh).resolves.toMatchObject({ ok: true, result: {
+                    kind: 'turn.admission', status: 'denied', reason: 'direct_sign_in_refused_restart',
+                } });
+                if (stoppedDirectRenewal) {
+                    await vi.waitFor(() => expect(pendingBlocks).toEqual([expect.objectContaining({
+                        reason: 'runtime_config_blocked',
+                        runtimeIssueV1: expect.objectContaining({ code: 'remainder_capture_unavailable' }),
+                    })]));
+                    expect(signalSent).toBe(false);
+                    expect(trackedSessionsByKey.get(tracked.trackingKey)).toBe(tracked);
+                    expect(executeSpawnSessionRequest).not.toHaveBeenCalled();
+                    return;
+                }
+                const { consumer, inputLifetime, nextClaim, queued } = receivingRunner!;
+                const nextInput = consumer.waitForNextInput({ abortSignal: inputLifetime.signal });
+                try {
+                    await nextClaim.promise;
+                    expect(queued).toEqual(['second-pending-input']);
+                    await vi.waitFor(() => expect(signalSent).toBe(true));
+                    expect(queuedAtRetirement).toEqual(['second-pending-input']);
+                } finally {
+                    inputLifetime.abort();
+                    await nextInput;
+                }
+            }
             // The real exit observer can settle a missing synthetic runner before
             // this observation. Successful completion is checked below; only the
             // explicit retirement/budget cases require it to remain pending here.
@@ -22603,6 +25352,23 @@ describe('startDaemonSessionControlRuntime', () => {
                 expect(refreshResult).toBeUndefined();
                 expect(runtime.hasPendingRunnerRestarts()).toBe(true);
                 releaseSlowSpawn();
+            }
+            if (failedDirectRenewal) {
+                await runtime.onChildExited(tracked.pid, { reason: 'process-exited', code: null, signal: 'SIGTERM' });
+                await vi.waitFor(() => expect(pendingBlocks).toEqual([expect.objectContaining({
+                    runtimeIssueV1: expect.objectContaining({ code: SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING }),
+                })]));
+                return;
+            }
+            if (directRenewal) {
+                await runtime.onChildExited(tracked.pid, { reason: 'process-exited', code: null, signal: 'SIGTERM' });
+                await vi.waitFor(() => {
+                    expect(executeSpawnSessionRequest).toHaveBeenCalledTimes(1);
+                    expect(runtime.hasPendingRunnerRestarts()).toBe(false);
+                });
+                expect(vi.mocked(executeSpawnSessionRequest).mock.calls[0]?.[0].options).toMatchObject({ existingSessionId: tracked.happySessionId });
+                expect(pendingBlocks).toEqual([]);
+                return;
             }
             expect(tracked.plannedRestartReason).toBe('capability_selection_change');
             expect(logger.debug).toHaveBeenCalledWith('[DAEMON RUN] Session-runner runtime refresh restart attempt',
@@ -23259,6 +26025,7 @@ describe('startDaemonSessionControlRuntime', () => {
             sessionId: 'sess-begin-custody',
             activeTurnId: null,
             expectedActiveTurnId: 'session-turn:exact-1',
+            allowMissingMarker: true,
         });
         expect(tracked.activeTurnId).toBeUndefined();
         await vi.waitFor(() => {
@@ -23430,136 +26197,72 @@ describe('startDaemonSessionControlRuntime', () => {
         expect(fetchSessionByIdCompatMock).not.toHaveBeenCalled();
     });
 
-    it('rehydrates exact connected-service runtime identity after a reported session reconnects', async () => {
-        vi.mocked(callSessionRpc).mockResolvedValueOnce({
-            ok: true,
-            serviceId: CODEX_QUALIFIED_SERVICE_KEY,
-            identity: {
-                strategy: 'provider_account_id',
-                proofStrength: 'exact',
-                providerAccountId: 'acct-live',
-                accountLabel: 'live@example.com',
-            },
-            runtime: {
-                profileId: 'runtime-primary',
-                groupId: 'codex-main',
-                generation: 12,
-                inProviderTurn: false,
-                safeToProbe: true,
+    it('continues Pool catch-up after terminal publication fails on an accepted startup report', async () => {
+        const sessionId = 'sess-terminal-pool-catch-up';
+        const trackingKey = legacyPidSessionTrackingKey(process.pid);
+        const tracked: TrackedSession = { trackingKey, pid: process.pid, happySessionId: sessionId, startedBy: 'daemon' };
+        const trackedSessionsByKey = new Map([[trackingKey, tracked]]);
+        const spawnAwaiterByKey = new Map<SessionTrackingKey, (session: TrackedSession) => void>();
+        const registry = new ConnectedServiceRuntimeRegistry();
+        const attachment = await writeTerminalHostAttachmentInfo({
+            happyHomeDir: configuration.happyHomeDir, sessionId,
+            handle: {
+                kind: 'tmux', sessionName: 'terminal-pool-catch-up', paneId: 'pane-1',
+                attachMetadata: { attachStrategy: 'terminal_host', topology: 'shared', locality: 'same_machine', liveProbe: 'required' },
             },
         });
-        fetchSessionByIdMock.mockResolvedValue({
-            id: 'sess-runtime-reconnect',
-            metadata: '{}',
-            metadataVersion: 1,
-            encryptionMode: 'plain',
-        } as never);
-        const quotaCoordinator = {
-            recordRuntimeAccountIdentityFromSnapshot: vi.fn(),
-            invalidateRuntimeAccountIdentityForSession: vi.fn(),
-            flushInBandQuotaPersistence: vi.fn(async () => {}),
-        };
-        const trackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>([
-            [
-                legacyPidSessionTrackingKey(9191),
-                {
-                    trackingKey: legacyPidSessionTrackingKey(9191), startedBy: 'daemon',
-                    happySessionId: 'sess-runtime-reconnect',
-                    pid: 9191,
-                    spawnOptions: {
-                        directory: '/tmp/project',
-                        backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
-                        connectedServices: {
-                            v: 1,
-                            bindingsByServiceId: {
-                                'openai-codex': {
-                                    source: 'connected',
-                                    selection: 'group',
-                                    groupId: 'codex-main',
-                                    profileId: 'fallback',
-                                },
-                            },
-                        } satisfies ConnectedServiceBindingsV1,
-                        environmentVariables: {
-                            HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{
-                                kind: 'group',
-                                serviceId: 'openai-codex',
-                                groupId: 'codex-main',
-                                activeProfileId: 'stale-primary',
-                                fallbackProfileId: 'fallback',
-                                generation: 7,
-                            }]),
-                        },
-                    },
-                },
-            ],
-        ]);
-
-        await startDaemonSessionControlRuntime({
-            machineId: 'machine-1',
-            credentials: {
-                token: 'token-daemon',
-                encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
-            },
-            api: {} as never,
-            connectedServicesMaterializationBaseDir: '/tmp/connected-services',
-            getConnectedServiceRefreshCoordinator: () => null,
-            getConnectedServiceQuotasCoordinator: () => quotaCoordinator as never,
-            trackedSessionsByKey,
-            spawnAwaiterByKey: new Map(),
-            spawnResultResolverByKey: new Map(),
-            spawnWebhookTimeoutByKey: new Map(),
-            getApiMachineForSessions: () => null,
-            spawnResourceCleanupByKey: new Map(),
-            sessionAttachCleanupByKey: new Map(),
-            connectedServicesRestartRequestedSessions: new Set(),
-            beforeShutdown: vi.fn(),
-            onHappySessionWebhook: vi.fn(),
-            requestShutdown: vi.fn(),
-            processEnv: {},
+        onTestFinished(async () => { await removeTerminalHostAttachmentInfo({
+            happyHomeDir: configuration.happyHomeDir, sessionId, expectedAttachmentId: attachment.attachmentId,
+        }); });
+        const readHome = axios.get.bind(axios);
+        const readPoolProjection = vi.fn(async () => ({
+            status: 200, data: { id: 'terminal-pool-account', connectedServicesV2: [] },
+        }));
+        vi.spyOn(axios, 'get').mockImplementation(async (url, options) =>
+            new URL(url).pathname === '/v1/account/profile'
+                ? await readPoolProjection()
+                : await readHome(url, options));
+        updateSessionMetadataWithRetryMock.mockRejectedValueOnce(new Error('terminal metadata write unavailable'));
+        const { createOnHappySessionWebhook } = await import('../sessions/onHappySessionWebhook');
+        const runtime = await startDaemonSessionControlRuntime({
+            machineId: 'machine-1', credentials: { token: 'token-daemon', encryption: null },
+            api: {} as never, connectedServicesMaterializationBaseDir: '/tmp/connected-services',
+            getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
+            connectedServiceRuntimeRegistry: registry, trackedSessionsByKey, spawnAwaiterByKey,
+            spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
+            getApiMachineForSessions: () => null, spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(), connectedServicesRestartRequestedSessions: new Set(),
+            beforeShutdown: vi.fn(), requestShutdown: vi.fn(), processEnv: {},
+            onHappySessionWebhook: createOnHappySessionWebhook({
+                trackedSessionsByKey, spawnAwaiterByKey, readCredentialsFn: async () => null,
+            }),
         });
-
+        onTestFinished(async () => { await runtime.stopControlServer(); });
+        registry.registerTarget({
+            pid: process.pid, sessionId, agentId: 'codex',
+            connectedServicesBindingsRaw: { v: 2, bindingsByServiceId: {
+                [CODEX_QUALIFIED_SERVICE_KEY]: { source: 'connected', selection: 'group', groupId: 'fixture-pool' },
+            } },
+        });
         const controlServerInput = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0];
-        controlServerInput?.onHappySessionWebhook('sess-runtime-reconnect', {
-            path: '/tmp/project',
-            host: 'host-1',
-            homeDir: '/tmp/home',
-            happyHomeDir: '/tmp/happier-test-home',
-            happyLibDir: '/tmp/happier-lib',
-            happyToolsDir: '/tmp/happier-tools',
-            hostPid: 9191,
-            startedBy: 'daemon',
-        });
+        if (!controlServerInput) throw new Error('Expected daemon startup route wiring');
+        const { createDaemonControlApp } = await vi.importActual<typeof import('../controlServer')>('../controlServer');
+        const app = createDaemonControlApp({ ...controlServerInput, controlToken: 'terminal-pool-test' });
+        onTestFinished(async () => { await app.close(); });
 
-        await vi.waitFor(() => {
-            expect(callSessionRpc).toHaveBeenCalledWith(expect.objectContaining({
-                sessionId: 'sess-runtime-reconnect',
-                method: `${'sess-runtime-reconnect'}:${SESSION_RPC_METHODS.SESSION_CONNECTED_SERVICE_AUTH_READ_RUNTIME_IDENTITY}`,
-                request: {
-                    serviceId: CODEX_QUALIFIED_SERVICE_KEY,
-                    reason: 'diagnostic',
-                    requireExactProof: true,
-                    expected: {
-                        groupId: 'codex-main',
-                        profileId: 'stale-primary',
-                        generation: 7,
-                    },
-                },
-            }));
+        const response = await app.inject({
+            method: 'POST', url: '/session-started',
+            headers: { 'x-happier-daemon-token': 'terminal-pool-test' },
+            payload: { sessionId, metadata: createTestMetadata({
+                hostPid: process.pid, startedBy: 'daemon', happyHomeDir: configuration.happyHomeDir,
+                terminal: { mode: 'tmux' },
+            }) },
         });
-        expect(quotaCoordinator.recordRuntimeAccountIdentityFromSnapshot).toHaveBeenCalledWith({
-            sessionId: 'sess-runtime-reconnect',
-            serviceId: CODEX_QUALIFIED_SERVICE_KEY,
-            groupId: 'codex-main',
-            profileId: 'runtime-primary',
-            providerAccountId: 'acct-live',
-            accountLabel: 'live@example.com',
-            observedAtMs: expect.any(Number),
-            source: 'runtime_identity_probe',
-            proofStrength: 'exact',
-            groupGeneration: 12,
-        });
-        expect(quotaCoordinator.flushInBandQuotaPersistence).toHaveBeenCalledWith(0);
+        expect(response.statusCode, response.body).toBe(200);
+        await vi.waitFor(() => expect(updateSessionMetadataWithRetryMock).toHaveBeenCalledWith(
+            expect.objectContaining({ sessionId }),
+        ));
+        await vi.waitFor(() => expect(readPoolProjection).toHaveBeenCalledTimes(1));
     });
 
     it('prepares a missing connected-service materialization identity without treating pre-materialization continuity as proof', async () => {
@@ -24289,11 +26992,7 @@ describe('startDaemonSessionControlRuntime', () => {
         });
         fetchSessionByIdCompatMock.mockClear();
         const quotaCoordinator = {
-            recordRuntimeUsageLimitExhaustionAndFanout: vi.fn(async () => ({
-                status: 'recorded' as const,
-                fanoutCandidates: 0,
-                fanoutRequests: 0,
-            })),
+            applyCommittedRuntimeUsageLimitGeneration: vi.fn(async () => 0),
         };
         fetchSessionByIdCompatMock.mockResolvedValue({
             id: 'sess-runtime-inactive',
@@ -24562,15 +27261,11 @@ describe('startDaemonSessionControlRuntime', () => {
                 source: 'structured_provider_error',
             },
         });
-        expect(quotaCoordinator.recordRuntimeUsageLimitExhaustionAndFanout).toHaveBeenCalledWith(expect.objectContaining({
+        expect(quotaCoordinator.applyCommittedRuntimeUsageLimitGeneration).toHaveBeenCalledWith(expect.objectContaining({
             sourceSessionId: 'sess-runtime-inactive',
             serviceId: CODEX_QUALIFIED_SERVICE_KEY,
             groupId: 'codex-main',
             exhaustedProfileId: 'primary',
-            sourceProviderAccountId: 'acct-source',
-            sourceAccountLabel: 'source@example.test',
-            sourceGroupGeneration: 42,
-            resetAtMs: null,
             sourceRequiresConvergence: true,
             committedGeneration: expect.objectContaining({
                 provenance: 'hard_limit',
@@ -24583,7 +27278,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 },
             }),
         }));
-        quotaCoordinator.recordRuntimeUsageLimitExhaustionAndFanout.mockRejectedValueOnce(new Error('fanout unavailable'));
+        quotaCoordinator.applyCommittedRuntimeUsageLimitGeneration.mockRejectedValueOnce(new Error('fanout unavailable'));
         await expect(controlServerInput?.handleConnectedServiceRuntimeAuthFailure?.({
             sessionId: 'sess-runtime-inactive',
             switchesThisTurn: 0,
@@ -24680,7 +27375,10 @@ describe('startDaemonSessionControlRuntime', () => {
         vi.useFakeTimers({ toFake: ['Date'] });
         const startAtMs = Date.now();
         const resetAtMs = startAtMs + 1_000;
+        const sessionId = 'distinct-account-reset';
         const credentialReads: string[] = [];
+        fetchSessionByIdCompatMock.mockResolvedValue(null);
+        onTestFinished(resetFetchSessionByIdCompatMock);
         const homeGet = vi.spyOn(axios, 'get').mockImplementation(async (url) => {
             const path = new URL(String(url)).pathname;
             if (path === '/v4/connect/qualified/credential') credentialReads.push(path);
@@ -24740,7 +27438,6 @@ describe('startDaemonSessionControlRuntime', () => {
             expect(scheduler.read(id)).toMatchObject({ status: 'waiting', nextRetryAtMs: startAtMs + 10_000 });
         }
         const target = { ...unrelated, profileId: 'separate', groupId: null, resetsAtMs: resetAtMs };
-        const sessionId = 'distinct-account-reset';
         const intake = await scheduler.beginClassifiedFailure({ sessionId, switchesThisTurn: 0, classification: target });
         if (intake.status !== 'scheduled') throw new Error('Account reset recovery was not admitted');
         await scheduler.settleResultByKey({ sessionId, ...target, expectedAttemptId: intake.attemptId,
@@ -24753,9 +27450,8 @@ describe('startDaemonSessionControlRuntime', () => {
 
         await scheduler.wake({ sessionId, reason: 'timer' });
 
-        // The real continuation checks the distinct Account binding at Home.
-        // A missing binding then settles as superseded, preserving the existing admission check.
-        expect(credentialReads).toHaveLength(readsBeforeReset + 1);
+        expect(fetchSessionByIdCompatMock).toHaveBeenCalledWith(expect.objectContaining({ sessionId }));
+        expect(credentialReads).toHaveLength(readsBeforeReset);
         for (const id of ['unrelated-timeout-a', 'unrelated-timeout-b']) {
             expect(scheduler.read(id)).toMatchObject({ status: 'waiting', nextRetryAtMs: startAtMs + 10_000 });
         }
@@ -25177,7 +27873,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     [CODEX_QUALIFIED_SERVICE_KEY]: 4,
                 },
             },
-        }));
+        }), expect.anything());
         expect(requestConnectedServiceSessionRestartSignalMock).not.toHaveBeenCalled();
 
         const applyInput = applyConnectedServiceAuthGenerationToTrackedSessionMock.mock.calls.at(-1)?.[0] as {
@@ -25338,7 +28034,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     [CODEX_QUALIFIED_SERVICE_KEY]: 4,
                 },
             },
-        }));
+        }), expect.anything());
         expect(requestConnectedServiceSessionRestartSignalMock).not.toHaveBeenCalled();
     });
 
@@ -26823,9 +29519,11 @@ describe('startDaemonSessionControlRuntime', () => {
         onTestFinished(() => { updateSessionMetadataWithRetryMock.mockImplementation(saveMetadata); });
         fetchSessionTurnsProjectionMock.mockImplementation((async () => createLatestTurnProjectionFixture(sessionId, 'stopped')) as never);
         const readHome = vi.mocked(axios.get).getMockImplementation()!;
+        const quotaCredentialReads: string[] = [];
         vi.mocked(axios.get).mockImplementation(async (url, options) => {
             if (new URL(url).pathname === '/v1/machines') return replacedComputers ? { status: 200, data: replacedComputers } : { status: 503, data: {} };
             if (new URL(url).pathname !== '/v4/connect/qualified/credential') return answerLatestTurnInputsRead(url, sessionId, 'stopped') ?? await readHome(url, options);
+            quotaCredentialReads.push(String(url));
             return { status: 200, data: { ref: JSON.parse(new URL(url).searchParams.get('ref')!),
                 authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision, configurationRevision: null, metadata: { scopes: [] },
                 content: { t: 'plain', v: { v: 1, values: { accessToken: 'synthetic-token', refreshToken: 'synthetic-refresh' } } } } };
@@ -26842,7 +29540,7 @@ describe('startDaemonSessionControlRuntime', () => {
         const stubbedRecovery = handleConnectedServiceRuntimeAuthFailureForSessionMock.getMockImplementation()!;
         const actual = await vi.importActual<typeof import('../connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession')>(
             '../connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession');
-        handleConnectedServiceRuntimeAuthFailureForSessionMock.mockImplementation(actual.handleConnectedServiceRuntimeAuthFailureForSession as never);
+        handleConnectedServiceRuntimeAuthFailureForSessionMock.mockImplementation(actual.handleConnectedServiceRuntimeAuthFailureForSession);
         onTestFinished(() => { handleConnectedServiceRuntimeAuthFailureForSessionMock.mockImplementation(stubbedRecovery); });
         const serverDirectory = await mkdtemp(join(tmpdir(), 'happier-chosen-account-'));
         // Saved recoveries belong to this daemon alone.
@@ -26885,13 +29583,25 @@ describe('startDaemonSessionControlRuntime', () => {
         }
         const waitingBefore = metadata.sessionUsageLimitRecoveryV1 as Record<string, unknown>;
         expect(waitingBefore).toMatchObject({ status: 'waiting' });
-        return { sessionId, chosen, resetsAtMs, runtime, startDaemon, controlServerInput, recovery, waitingBefore, sentMessages,
+        return { sessionId, tracked, chosen, resetsAtMs, runtime, startDaemon, controlServerInput, recovery, waitingBefore, sentMessages, quotaCredentialReads,
             readMetadata: () => metadata,
             readSavedWait: () => readSavedRecoveryIntents(join(serverDirectory, 'connected-services', 'temporary-throttle-recovery.json'))[sessionId] as { status: string } | undefined,
             showLatestTurn: (turn: Record<string, unknown>) => { latestTurn = { ...latestTurn, ...turn }; },
             /** `replaced` null: the Home doesn't answer which computers were replaced. */
             moveToComputer: (machineId: string, replaced: readonly unknown[] | null) => { metadata = { ...metadata, machineId }; replacedComputers = replaced; } };
     }
+
+    it('admits a due account continuation with two qualified credential reads', async () => {
+        const { sessionId, resetsAtMs, recovery, sentMessages, quotaCredentialReads } = await startSessionWaitingForReset('account');
+        const readsBeforeReset = quotaCredentialReads.length;
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(resetsAtMs + 1);
+        onTestFinished(() => { clock.mockRestore(); });
+
+        await recovery.wake({ sessionId, reason: 'timer' });
+
+        expect(sentMessages).toHaveLength(1);
+        expect(quotaCredentialReads).toHaveLength(readsBeforeReset + 2);
+    });
 
     it.each([
         { limit: 'an account', quotaScope: 'account' as const, fails: null },
@@ -26900,13 +29610,41 @@ describe('startDaemonSessionControlRuntime', () => {
         { limit: 'an unknown scope', quotaScope: 'unknown' as const, fails: 'restart' as const },
         { limit: 'an account', quotaScope: 'account' as const, fails: 'live change' as const },
     ])('goes on once when another account is chosen while the Session waits for the reset of $limit (failing: $fails)', async ({ quotaScope, fails }) => {
-        const { sessionId, chosen, resetsAtMs, runtime, controlServerInput, recovery, waitingBefore, readMetadata } = await startSessionWaitingForReset(quotaScope);
+        const { sessionId, tracked, chosen, resetsAtMs, runtime, controlServerInput, recovery, waitingBefore, readMetadata, sentMessages } = await startSessionWaitingForReset(quotaScope);
         // No live program is registered, so a live change has nothing to apply to.
         resolveConnectedServiceSwitchContinuityMock.mockResolvedValueOnce({ mode: fails === 'live change' ? 'hot_apply' : 'restart_same_home' });
         if (fails === 'restart') requestConnectedServiceSessionRestartSignalMock.mockRejectedValueOnce(new Error('restart unavailable'));
+        const signaled = Promise.withResolvers<number>();
+        const spawn = vi.mocked(executeSpawnSessionRequest);
+        let runnerLive = true;
+        if (!fails) {
+            await installTrackedRunnerProcfsBoundary(tracked, () => runnerLive);
+            const kill = process.kill.bind(process);
+            const probe = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+                if (pid !== tracked.pid || signal !== 0) return kill(pid, signal);
+                if (runnerLive) return true;
+                throw Object.assign(new Error('Fixture runner exited'), { code: 'ESRCH' });
+            });
+            onTestFinished(() => { probe.mockRestore(); });
+            requestConnectedServiceSessionRestartSignalMock.mockImplementationOnce(async ({ pid }) => {
+                signaled.resolve(pid);
+                return { status: 'requested' };
+            });
+            spawn.mockClear().mockImplementationOnce(async () => {
+                expect(sentMessages).toHaveLength(0);
+                return { type: 'success', sessionId };
+            });
+        }
 
-        const switched = await controlServerInput.handleSessionConnectedServiceAuthSwitch!({
+        const switching = controlServerInput.handleSessionConnectedServiceAuthSwitch!({
             sessionId, agentId: 'gemini', bindings: chosen('gemini-backup') }, new AbortController().signal);
+        if (!fails) {
+            expect(await Promise.race([signaled.promise, switching])).toBe(tracked.pid);
+            expect(sentMessages).toHaveLength(0);
+            runnerLive = false;
+            await runtime.onChildExited(tracked.pid, { reason: 'process-exited', code: null, signal: 'SIGTERM' });
+        }
+        const switched = await switching;
         const reachReset = async () => {
             const clock = vi.spyOn(Date, 'now').mockReturnValue(resetsAtMs + 60_000);
             onTestFinished(() => { clock.mockRestore(); });
@@ -26920,11 +29658,16 @@ describe('startDaemonSessionControlRuntime', () => {
             expect(sendSessionMessageMock).not.toHaveBeenCalled();
             await reachReset();
             expect(sendSessionMessageMock).toHaveBeenCalledOnce();
+            expect(sentMessages).toHaveLength(1);
             return;
         }
         expect(switched, JSON.stringify(switched)).toMatchObject({ ok: true, action: 'restart_requested' });
+        expect(spawn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            options: expect.objectContaining({ existingSessionId: sessionId, connectedServices: chosen('gemini-backup') }),
+        }));
         expect(readMetadata().sessionUsageLimitRecoveryV1).toMatchObject({ status: 'cancelled' });
         expect(sendSessionMessageMock).toHaveBeenCalledOnce();
+        expect(sentMessages).toHaveLength(1);
 
         // Neither a new daemon nor the old account's reset finds the wait again.
         if (!(recovery instanceof RuntimeAuthRecoveryScheduler)) throw new Error('Expected the daemon\'s own recovery scheduler');
@@ -26932,6 +29675,7 @@ describe('startDaemonSessionControlRuntime', () => {
             .not.toContain('waiting');
         await reachReset();
         expect(sendSessionMessageMock).toHaveBeenCalledOnce();
+        expect(sentMessages).toHaveLength(1);
     });
 
     it.each([

@@ -25,7 +25,10 @@ function parseFlags(args: readonly string[]): UninstallFlags {
     };
 }
 
-async function printJson(data: unknown): Promise<void> {
+async function printJson(data: { ok: boolean } & Record<string, unknown>): Promise<void> {
+    if (!data.ok) {
+        process.exitCode = Math.max(Number(process.exitCode ?? 0), 1);
+    }
     await writeJsonStdout(data);
 }
 
@@ -64,6 +67,7 @@ export async function handleUninstallCliCommand(context: CommandContext): Promis
         inferredUnsupportedSource: parseUnsupportedInstallSourceFromInstallationId(
             installations.activeInvocation?.installationId ?? null,
         ),
+        inferredUnsupportedPath: installations.activeInvocation?.path,
         services: servicesInventory.services,
         keepService: flags.keepService,
     });
@@ -78,7 +82,7 @@ export async function handleUninstallCliCommand(context: CommandContext): Promis
             });
             return;
         }
-        throw new Error(`Automatic uninstall is only supported for managed Happier CLI installs. Try: ${plan.manualCommands[0]}`);
+        throw new Error(plan.manualCommands[0]);
     }
 
     if (plan.kind === 'active-installation-not-found') {
@@ -92,37 +96,28 @@ export async function handleUninstallCliCommand(context: CommandContext): Promis
     const previewOnly = flags.dryRun || !flags.yes;
     if (previewOnly) {
         if (flags.json) {
-            await printJson(plan.kind === 'npm-global-installation'
-                ? {
-                    ok: true,
-                    executed: false,
-                    installation: {
-                        id: plan.installation.id,
-                        source: plan.installation.source,
-                        ring: plan.installation.ring,
-                        path: plan.installation.path,
-                    },
+            await printJson({
+                ok: true,
+                executed: false,
+                installation: {
+                    id: plan.installation.id,
+                    source: plan.installation.source,
+                    ring: plan.installation.ring,
+                    path: plan.installation.path,
+                },
+                serviceTargets: plan.serviceTargets.map((service) => ({
+                    id: service.id,
+                    label: service.label,
+                    ring: service.ring,
+                    instanceId: service.instanceId,
+                })),
+                ...(plan.kind === 'npm-global-installation' ? {
                     actions: [{
-                        command: [plan.command.cmd, ...plan.command.args].join(' '),
+                        command: plan.previewCommand,
                         reason: 'npm-global-installation',
                     }],
-                }
-                : {
-                    ok: true,
-                    executed: false,
-                    installation: {
-                        id: plan.installation.id,
-                        source: plan.installation.source,
-                        ring: plan.installation.ring,
-                        path: plan.installation.path,
-                    },
-                    serviceTargets: plan.serviceTargets.map((service) => ({
-                        id: service.id,
-                        label: service.label,
-                        ring: service.ring,
-                        instanceId: service.instanceId,
-                    })),
-                });
+                } : {}),
+            });
             return;
         }
         process.stdout.write(`${usage()}\n`);
@@ -150,27 +145,30 @@ export async function handleUninstallCliCommand(context: CommandContext): Promis
         throw new Error(`Root privileges are required to uninstall system-scoped Happier services. Try: ${manualCommand}`);
     }
 
-    const result = await applyCliUninstallPlan({
-        plan,
-        processEnv: process.env,
-    });
+    let result;
+    try {
+        result = await applyCliUninstallPlan({
+            plan,
+            processEnv: process.env,
+        });
+    } catch (error) {
+        if (!flags.json) throw error;
+        await printJson({ ok: false, error: error instanceof Error ? error.message : String(error) });
+        return;
+    }
 
     if (flags.json) {
         await printJson({
             ok: true,
             executed: true,
             removedPaths: result.removedPaths,
-            ...(plan.kind === 'npm-global-installation'
-                ? { actions: result.actions ?? [] }
-                : {
-                    serviceTargets: plan.serviceTargets.map((service) => ({
-                        id: service.id,
-                        label: service.label,
-                    })),
-                }),
+            serviceTargets: result.serviceTargets,
+            ...(plan.kind === 'npm-global-installation' ? { actions: result.actions ?? [] } : {}),
         });
         return;
     }
 
-    process.stdout.write(`${ok('Happier CLI uninstalled.')}\n`);
+    process.stdout.write(`${ok(plan.kind === 'npm-global-installation'
+        ? `Happier CLI uninstalled from ${result.removedPaths[0]}.`
+        : 'Happier CLI uninstalled.')}\n`);
 }

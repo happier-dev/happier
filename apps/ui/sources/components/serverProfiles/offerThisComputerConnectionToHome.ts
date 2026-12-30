@@ -8,12 +8,12 @@ import { resolveThisComputerConnection } from '@/sync/domains/server/relayDrift/
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { confirmThisComputerAccountMove } from '@/components/settings/machines/localControl/thisComputerConnectionPresentation';
 import { readLocalDaemonStatusData } from '@/components/settings/machines/localControl/useLocalDaemonControl';
-import { readLocalDaemonSharedState, startLocalComputerSetup } from '@/components/settings/machines/localControl/localDaemonSharedState';
+import { startLocalComputerSetup } from '@/components/settings/machines/localControl/localDaemonSharedState';
 import { getSystemTasksRunner } from '@/components/systemTasks/systemTasksRuntime';
 import { waitForSystemTaskResult } from '@/components/systemTasks/createSystemTaskRunner';
 import { buildLocalDaemonServiceSystemTaskSpec } from '@/components/systemTasks/specs/localControl/buildLocalDaemonServiceSystemTaskSpec';
 import { buildLocalMachineSetupSystemTaskSpec } from '@/components/systemTasks/buildLocalMachineSetupSystemTaskSpec';
-import { readSystemTaskStartErrorMessage } from '@/components/systemTasks/systemTaskStartError';
+import { isSystemTaskBridgeUnavailableError, readSystemTaskStartErrorMessage } from '@/components/systemTasks/systemTaskStartError';
 import type { SystemTaskRunner } from '@/components/systemTasks/types';
 
 /** Asked once, when a Home is added. Later, the person connects this computer from its settings page. */
@@ -58,15 +58,16 @@ export async function offerThisComputerConnectionToHome(
         if (!currentProfile || currentProfile.serverUrl !== profile.serverUrl
             || currentProfile.serverIdentityId !== profile.serverIdentityId
             || current.kind !== 'bound' || current.scope.accountId !== accountId) return;
-        const taskId = await startLocalComputerSetup(runner, buildLocalMachineSetupSystemTaskSpec({
+        await startLocalComputerSetup(runner, buildLocalMachineSetupSystemTaskSpec({
             activeRelayUrl: profile.serverUrl,
             activeWebappUrl: resolveWebappUrlFromServerUrl(profile.serverUrl),
             activeServerIdentityId: profile.serverIdentityId,
             activeAccountId: accountId,
             installService: true, startService: true, verifyService: true,
         }), { expectedRelayUrl: profile.serverUrl, serverId, expectedAccountId: accountId }, readLocalDaemonStatusData);
-        if (!taskId) Modal.alert(t('common.error'), readLocalDaemonSharedState(runner).setup.errorMessage ?? t('settings.systemTaskStartFailed'));
     } catch (error) {
-        Modal.alert(t('common.error'), readSystemTaskStartErrorMessage(error) ?? t('settings.systemTaskStartFailed'));
+        Modal.alert(t('common.error'), isSystemTaskBridgeUnavailableError(error)
+            ? t('settings.systemTaskBridgeUnavailable')
+            : (readSystemTaskStartErrorMessage(error) ?? t('settings.systemTaskStartFailed')));
     }
 }

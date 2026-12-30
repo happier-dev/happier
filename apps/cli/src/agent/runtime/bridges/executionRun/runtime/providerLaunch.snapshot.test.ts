@@ -11,6 +11,8 @@ import { AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/sessi
 import { splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot,
     type AccountSettingsSnapshotResolver, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { createSecretSourceHostFixture } from '@/plugins/testkit/secretSources';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -19,6 +21,10 @@ import { prepareExecutionRunProviderLaunch } from './providerLaunch';
 import { logger } from '@/ui/logger';
 import { resolveCliEngineRegistry } from '@/agent/runtime/registry/engineRegistry';
 import { createExecutionRunRuntime } from './create';
+import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
+import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { ExecutionRunHostBridge } from '../ExecutionRunHostBridge';
 import { AgentRuntimeDaemonServiceRequestV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 
@@ -154,8 +160,111 @@ describe('execution-run pinned Provider preparation', () => {
         }
     });
 
-    it('refuses an explicitly undeclared effort at launch before acquiring an endpoint', async () => {
-        const fixture = await createManagedRunLaunchFixture({ physicalGateway: true, supportsReasoningEffort: true });
+    it('acquires the admitted requester vault at Run start and reopen and skips supplied environments', async () => {
+        const fixture = await createManagedRunLaunchFixture({ resumableConversation: true });
+        const vault = await createSecretSourceHostFixture({ runtime: { async acquire() {
+            throw new Error('The installed Account vault must not reach its native source');
+        } } });
+        const ref = 'happier:shared-secret:v1:preset-vault';
+        const installedCredentials = { token: 'installed-account', encryption: null } as const;
+        const requesterCredentials = { token: 'requester-account', encryption: null } as const;
+        const resource = {
+            resourceId: 'preset-vault', ownerAccountId: 'requester', relationship: 'owner' as const,
+            displayName: 'Preset field', kind: 'token' as const, encryptionMode: 'plain' as const,
+            revision: 1, materialStatus: 'ready' as const, storedContent: { t: 'plain' as const, v: {
+                v: 2 as const, name: 'Preset field', kind: 'token' as const,
+                source: { kind: 'external' as const, contribution: vault.contribution, account: 'requester-vault', reference: 'op://vault/item/field' },
+            } },
+        };
+        const scope = (credentials: typeof requesterCredentials | typeof installedCredentials) =>
+            runWithServerHttpBaseUrl('https://preset-home.test', () => resolveAccountSettingsScopeKey(credentials));
+        setActiveAccountSettingsSnapshot({ ...fixture.snapshot, scopeKey: scope(installedCredentials),
+            savedSecretResources: [{ ...resource, ownerAccountId: 'installed' }], savedSecretCatalogState: 'ready' });
+        const snapshot: ActiveAccountSettingsSnapshot = { ...fixture.snapshot, scopeKey: scope(requesterCredentials),
+            savedSecretResources: [resource], savedSecretCatalogState: 'ready' };
+        let sourceValue = 'requester-start-field';
+        const acquiredValues: string[] = [];
+        const acquire = vi.fn<typeof vault.host.acquire>(async (source, options) => {
+            if (source.account !== 'requester-vault' || options?.requester?.credentials !== requesterCredentials) {
+                return { ok: false, code: 'access_denied' };
+            }
+            acquiredValues.push(sourceValue);
+            return { ok: true, value: sourceValue };
+        });
+        const makeOperationContext = (role: 'manage' | 'use', runner: boolean) => createInvocationSavedSecretOperationContextV1({
+            credentials: requesterCredentials, snapshot, serverHttpBaseUrl: 'https://preset-home.test', isCurrent: async () => true,
+            machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'installed', role },
+            ...(runner ? {} : { secretSources: { ...vault.host, acquire } }),
+        });
+        const makeResolver = (role: 'manage' | 'use', runner: boolean) => {
+            const operationContext = makeOperationContext(role, runner);
+            const read = vi.fn<AccountSettingsSnapshotResolver>(async () => operationContext.readSnapshot());
+            return Object.assign(read, { readOperationContext: () => operationContext,
+                ...(runner ? { savedSecretSources: { acquire } } : {}) });
+        };
+        const machineResolver = makeResolver('manage', false);
+        const sessionResolver = makeResolver('manage', true);
+        const secretReferenceOverlay = { v: 1 as const, bindings: { TOKEN: { ref, revision: 1 } } };
+        let runtime: ReturnType<typeof createExecutionRunRuntime> | undefined;
+        let manager: ExecutionRunHostBridge | undefined;
+        try {
+            const engineRegistry = await resolveCliEngineRegistry({ runtimeRegistry: fixture.lease.registry });
+            const profileCatalog = await engineRegistry.resolveExecutionRunProfileCatalog({
+                resolveAgentIdentity: () => ({ pluginId: 'acme.managed-run', localId: 'agent' }) });
+            const bindAccount = Object.assign(async () => {
+                throw new Error('Run start must read the admitted Account');
+            }, { forInvocation: () => machineResolver });
+            manager = new ExecutionRunHostBridge({ parentProvider: 'codex', runtimeAccountId: 'installed', cwd: fixture.happyHomeDir,
+                happyHomeDir: fixture.happyHomeDir, machineId: fixture.machineId, sendAcp: async () => {},
+                resolveAccountSettingsSnapshot: bindAccount,
+                resolveExecutionRunProfileCatalog: async () => ({ profileCatalog, engineRegistry }) });
+            await expect(manager.start({ sessionId: null, intent: 'agent',
+                backendTarget: convertBackendTargetRefV2ToV1({ kind: 'backend', backendId: fixture.agentId }),
+                instructions: 'Inspect project.', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+                runClass: 'bounded', ioMode: 'request_response', secretReferenceOverlay })).resolves.toMatchObject({ runId: expect.any(String) });
+            expect(acquiredValues).toEqual(['requester-start-field']);
+            sourceValue = 'requester-reopened-field';
+            const reopen = (resolver: AccountSettingsSnapshotResolver, environment?: Readonly<Record<string, string>>) =>
+                createExecutionRunRuntime({ launchAuthority: 'installed_account', cwd: fixture.happyHomeDir, happyHomeDir: fixture.happyHomeDir,
+                    scope: 'detached', runId: 'preset-vault-run', backendId: fixture.agentId, permissionMode: 'default',
+                    start: { intent: 'agent' }, connectedServices: null, engineRegistry, secretReferenceOverlay,
+                    secretReferenceEnvironment: environment, resolveAccountSettingsSnapshot: resolver });
+            const resume = { resumeRuntimeId: 'conversation', initialPrompt: 'Continue.' };
+            runtime = reopen(sessionResolver);
+            await runtime.provisionRuntime(resume);
+            await runtime.dispose();
+            expect(acquiredValues).toEqual(['requester-start-field', 'requester-reopened-field']);
+            expect(machineResolver.mock.calls.filter(([demand]) => demand?.secretReferenceOverlay)).toHaveLength(1);
+            expect(sessionResolver.mock.calls.filter(([demand]) => demand?.secretReferenceOverlay)).toHaveLength(1);
+
+            sessionResolver.mockClear();
+            runtime = reopen(sessionResolver, { TOKEN: 'previously-admitted-field' });
+            await runtime.provisionRuntime(resume);
+            await runtime.dispose();
+            expect(sessionResolver.mock.calls.filter(([demand]) => demand?.secretReferenceOverlay)).toHaveLength(0);
+            expect(acquire).toHaveBeenCalledTimes(2);
+
+            runtime = reopen(makeResolver('use', false));
+            await expect(runtime.provisionRuntime(resume)).rejects.toMatchObject({
+                details: { providerError: { savedSecretReason: 'reference_forbidden' } },
+            });
+            expect(acquire).toHaveBeenCalledTimes(2);
+        } finally {
+            await runtime?.dispose(); await manager?.dispose();
+            resetActiveAccountSettingsSnapshotForTests(); await vault.dispose(); await fixture.cleanup();
+        }
+    });
+
+    it.each(['explicit', 'inherited'] as const)('handles an undeclared %s effort at Run start', async origin => {
+        const owner = 'fixture-account';
+        const fixture = await createManagedRunLaunchFixture({ physicalGateway: true, supportsReasoningEffort: true,
+            agentIsolation: {
+                requesterIdentity: selectHostRequesterExecutionIdentity({ hostHomeServerIdentityId: 'fixture-home',
+                    hostAccountAgent: { accountId: owner, custodianAccountId: owner,
+                        machineId: 'fixture-machine', installationId: 'fixture-installation' } }),
+                read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
+            },
+        });
         const catalog = splitProviderSettingsV1({ ...fixture.providerSettings,
             manualModelsByConnectionId: { [ProviderConnectionIdSchema.parse('run-gateway')]: [{ id: 'example', addedAt: 1, reasoningEffortLevels: ['low', 'high'] }] },
         }).catalog;
@@ -164,8 +273,19 @@ describe('execution-run pinned Provider preparation', () => {
         const resources = createProviderLaunchResourceScope();
         let manager: ExecutionRunHostBridge | undefined;
         let endpoints = 0;
+        const endpoint = 'http://127.0.0.1:43129';
+        const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
+            if (String(url) !== endpoint + '/responses') throw new Error('Unexpected request in the Run fixture');
+            return new Response('ready');
+        });
         try {
             const backendTarget = { kind: 'backend' as const, backendId: fixture.agentId };
+            const modelSelection = { agentTargetKey: fixture.agentTargetKey,
+                providerConnectionId: ProviderConnectionIdSchema.parse('run-gateway'), modelId: 'example' };
+            const session = createMutableApiSessionClientFixture({ sessionId: 'effort-session',
+                metadata: createTestMetadata({ path: fixture.happyHomeDir }) });
+            const effortChosenAt = Date.now() - 1_000;
+            const runStartedAt = effortChosenAt + 1_000;
             const descriptor = await resolveRunnerAgentSessionDescriptorForLease({ target: backendTarget, lease: fixture.lease });
             const binding = fixture.lease.registry.agentRuntimesByAgentId.get(fixture.agentId)?.sessionRunnerFactoryBinding;
             if (!descriptor || !binding) throw new Error('Expected admitted executable Agent source');
@@ -183,7 +303,11 @@ describe('execution-run pinned Provider preparation', () => {
                     happyHomeDir: fixture.happyHomeDir, accountSettingsSnapshot: snapshot,
                     readCurrentnessRefusal: async () => null,
                     resolveManagedPurposeBindingIntent: fixture.gateway!.purposeBindingOwner.resolveBindingIntent,
-                    prepareManagedEndpoint: async () => { endpoints += 1; throw new Error('Endpoint must not be reached'); },
+                    prepareManagedEndpoint: async () => {
+                        endpoints += 1;
+                        return { normalizedUrl: endpoint, downstreamBearer: 'fixture-token',
+                            revalidateBeforeCommit: async () => ({ ok: true as const }), cleanup: async () => {} };
+                    },
                     };
                 },
             });
@@ -192,21 +316,42 @@ describe('execution-run pinned Provider preparation', () => {
                 resolveAgentIdentity: () => ({ pluginId: 'acme.managed-run', localId: 'agent' }),
             });
             manager = new ExecutionRunHostBridge({ parentProvider: 'codex', cwd: fixture.happyHomeDir,
-                happyHomeDir: fixture.happyHomeDir, machineId: fixture.machineId, sendAcp: async () => {},
+                happyHomeDir: fixture.happyHomeDir, machineId: fixture.machineId, runtimeAccountId: owner, sendAcp: async () => {},
+                resolveRunReportPolicy: async () => ({ preset: 'important' }),
                 resolveProvidersFeatureEnabled: () => true, resolveAccountSettingsSnapshot: async () => snapshot,
+                getNowMs: () => runStartedAt,
+                ...(origin === 'inherited' ? { sessionInteractionHost: {
+                    session, machineId: fixture.machineId,
+                    permissionHandler: new ProviderEnforcedPermissionHandler(session, { logPrefix: '[Run fixture]' }),
+                    readAppliedChildSelection: () => ({ status: 'applied' as const, backendTarget,
+                        modelId: modelSelection.modelId, modelSelection, connectedServices: null,
+                        reasoningEffort: { optionId: 'reasoning_effort', value: 'ultra' } }),
+                } } : {}),
                 resolveExecutionRunProfileCatalog: async () => ({ profileCatalog, engineRegistry, providerLaunch }),
             });
-            const started = await manager.start({ sessionId: null, intent: 'agent', backendTarget: convertBackendTargetRefV2ToV1(backendTarget),
-                modelSelection: { agentTargetKey: fixture.agentTargetKey, providerConnectionId: ProviderConnectionIdSchema.parse('run-gateway'), modelId: 'example' },
-                sessionConfigOptionOverrides: { v: 1, updatedAt: 1, overrides: { reasoning_effort: { updatedAt: 1, value: 'ultra' } } },
-                accountSettings: fixture.snapshot.settings, instructions: 'Do not create a Run.', permissionMode: 'read_only',
+            const started = await manager.start({
+                sessionId: origin === 'inherited' ? session.sessionId : null,
+                intent: 'agent', backendTarget: convertBackendTargetRefV2ToV1(backendTarget),
+                ...(origin === 'explicit' ? { modelSelection, sessionConfigOptionOverrides: { v: 1,
+                    updatedAt: effortChosenAt, overrides: { reasoning_effort: { updatedAt: effortChosenAt, value: 'ultra' } },
+                } } : {}),
+                accountSettings: fixture.snapshot.settings, instructions: 'Inspect the project.', permissionMode: 'read_only',
                 retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
             });
             await manager.waitForTerminal(started.runId);
-            expect(manager.getPublic(started.runId)).toMatchObject({ status: 'failed',
-                error: { code: 'provider_model_config_option_unsupported' } });
-            expect(endpoints).toBe(0);
-        } finally { await manager?.dispose(); await resources.release(); await fixture.cleanup(); }
+            if (origin === 'explicit') {
+                expect(endpoints).toBe(0);
+                expect(manager.getPublic(started.runId)).toMatchObject({ status: 'failed',
+                    error: { code: 'provider_model_config_option_unsupported',
+                        message: expect.stringContaining('The selected Provider model or Agent does not support the requested reasoning effort.') } });
+            } else {
+                const completed = manager.getPublic(started.runId);
+                expect(completed?.status, JSON.stringify(completed?.error)).toBe('succeeded');
+                expect(endpoints).toBe(1);
+                expect(upstream).toHaveBeenCalledOnce();
+                expect(JSON.parse(String(upstream.mock.calls[0]?.[1]?.body))).not.toHaveProperty('reasoning_effort');
+            }
+        } finally { await manager?.dispose(); upstream.mockRestore(); await resources.release(); await fixture.cleanup(); }
     });
 
     it('attributes the real lazy runtime shell once without provisioning a native Agent', async () => {
@@ -285,6 +430,30 @@ describe('execution-run pinned Provider preparation', () => {
             expect(endpointReleased).toBe(true);
             expect(fixture.lease.registry.agentRuntimesByAgentId.get(fixture.agentId)?.isCurrent()).toBe(true);
             expect(pluginReloadController.getState().activeRegistry).toBeNull();
+        } finally { await fixture.cleanup(); }
+    });
+
+    it('preserves the provider refusal when releasing the prepared endpoint fails', async () => {
+        const fixture = await createManagedRunLaunchFixture({ physicalGateway: true });
+        const cleanup = vi.fn(async () => { throw new Error('test endpoint release failed'); });
+        try {
+            const input = {
+                selection: { agentTargetKey: fixture.agentTargetKey, providerConnectionId: ProviderConnectionIdSchema.parse('run-gateway'), modelId: 'example' },
+                backendTarget: { kind: 'backend' as const, backendId: fixture.agentId },
+                agentId: fixture.agentId, runId: 'cleanup-refusal-run', machineId: fixture.machineId,
+                featureEnabled: true, happyHomeDir: fixture.happyHomeDir, accountSettingsSnapshot: fixture.snapshot,
+                runtimeRegistryLease: fixture.lease,
+                resolveManagedPurposeBindingIntent: fixture.gateway!.purposeBindingOwner.resolveBindingIntent,
+                prepareManagedEndpoint: async () => ({
+                    normalizedUrl: 'http://127.0.0.1:43129',
+                    downstreamBearer: 'pinned-consumer-token',
+                    revalidateBeforeCommit: async () => ({ ok: true as const }),
+                    cleanup,
+                }),
+                retainCleanup: () => { input.selection = { ...input.selection, modelId: 'changed-model' }; },
+            };
+            await expect(prepareExecutionRunProviderLaunch(input)).rejects.toMatchObject({ code: 'provider_authorization_changed' });
+            expect(cleanup).toHaveBeenCalledTimes(1);
         } finally { await fixture.cleanup(); }
     });
 

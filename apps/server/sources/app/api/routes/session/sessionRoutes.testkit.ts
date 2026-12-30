@@ -107,7 +107,6 @@ export const clearSessionRuntimeActivityProjectionInTx = vi.fn(async () => ({
         runtimeActivityRevision: 0,
     },
     recipientCursors: [],
-    badgeAttentionChanged: false,
 }));
 
 export const catchupFetchesInc = vi.fn();
@@ -396,6 +395,7 @@ export const txSessionUpdate = txDbMocks.db.session.update;
 export const txSessionUpdateMany = txDbMocks.db.session.updateMany;
 export const txSessionMessageFindMany = txDbMocks.db.sessionMessage.findMany;
 export const txSessionMessageFindFirst = txDbMocks.db.sessionMessage.findFirst;
+export const txSessionPendingMessageFindUnique = txDbMocks.db.sessionPendingMessage.findUnique;
 export const txSessionShareFindMany = txDbMocks.db.sessionGrant.findMany;
 export const txSessionTurnFindFirst = txDbMocks.db.sessionTurn.findFirst;
 export const txSessionTurnFindMany = txSessionTurnFindManyDelegate;
@@ -610,20 +610,6 @@ vi.doMock("@/storage/prisma", async (importOriginal) => {
     return { ...original, getActivePrismaRuntime: () => original.prismaRuntime };
 });
 
-export const markSessionInactive = vi.fn();
-vi.mock("@/app/presence/sessionCache", () => ({
-    activityCache: { markSessionInactive },
-}));
-export const scheduleTrackedSessionBadgeRefresh = vi.fn(async () => {});
-export const scheduleAccountActivityBadgeRefresh = vi.fn(() => {});
-vi.mock("@/app/activity/refreshAccountActivityBadgePushes", () => ({
-    scheduleTrackedSessionBadgeRefresh,
-    scheduleAccountActivityBadgeRefresh,
-}));
-export const didSessionActivityBadgeSignalChange = vi.fn(() => false);
-vi.mock("@/app/activity/accountActivityBadge", () => ({
-    didSessionActivityBadgeSignalChange,
-}));
 type SessionDeleteMockResult =
     | Readonly<{ ok: true }>
     | Readonly<{
@@ -742,10 +728,6 @@ export function resetSessionRouteMocks(): void {
     });
     emitEphemeral.mockReset();
     buildSessionActivityEphemeral.mockClear();
-    markSessionInactive.mockReset();
-    scheduleTrackedSessionBadgeRefresh.mockClear();
-    scheduleAccountActivityBadgeRefresh.mockClear();
-    didSessionActivityBadgeSignalChange.mockReturnValue(false);
     sessionUpdate.mockImplementation(async () => {
         throw new Error("sessionUpdate not configured for test");
     });

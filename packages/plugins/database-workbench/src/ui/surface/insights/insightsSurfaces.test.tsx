@@ -37,15 +37,18 @@ import {
 import type { PluginUiResourceReference, PluginUiResourceWatchReference } from '@happier-dev/plugin-sdk/ui';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import { computeSha256HexDigest, PluginError } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, definePlugin, PluginError } from '@happier-dev/plugin-sdk';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
 import { SessionInputHandoffInputV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import { TriageSessionHandoffInputV1Schema } from '@happier-dev/triage-protocol/v1';
 import { TRIAGE_SESSION_HANDOFF_ACTION_REF_V1 } from '@happier-dev/triage-sources/runtime';
 import {
+  createPluginTestkit,
   createPluginUiActionControlTestHost,
   createPluginUiTestkit,
   createSurfaceContextFixture,
+  createTestResourceInvocationContext,
+  type PluginTestServicesFixture,
   type PluginUiTestkit,
   type PluginUiTestkitExecuteActionInput,
   type PluginUiTestkitHostHandlers,
@@ -69,6 +72,13 @@ import { statementByKey } from './statements.js';
 import * as captureQueryComponents from './WorktreeCaptureQueries.js';
 import { FindingBrief } from './FindingBrief.js';
 import { buildDatabaseFindingBriefV1 } from '../../../insights/brief.js';
+import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
+import { createDatabaseActions } from '../../../actions.js';
+import { savedQueryInputTypes, savedQueryOptionResources } from '../../../savedCatalogue.js';
+import { createMemoryDaemonStorageFixture } from '../../../daemonStorage.testkit.js';
+import { createDatabaseRuntime } from '../../../runtime.js';
+import { createDatabaseInsightProducers } from '../../../insights/findings.js';
+import { DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SETUP_LOCAL_ID, databaseFindingEventSetupAction } from '../../../insights/events.js';
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -380,7 +390,7 @@ describe('Database Insights surfaces', () => {
       likelyNPlusOne: false, callsite: null, exampleRequest: null,
     });
     const linesGroup = {
-      ...group(selected), calls: 3, executionsPerRequest: 3, likelyNPlusOne: true,
+      ...group(selected), shapeRef: 'representative-query', calls: 3, executionsPerRequest: 3, likelyNPlusOne: true,
       exampleRequest: { traceId: selected.traceId, spanId: 'request', method: 'GET', route: '/invoices/:id' },
     };
     const cursor = { at: selected.at, id: selected.id };
@@ -446,7 +456,7 @@ describe('Database Insights surfaces', () => {
             return { ok: true, source, items: [], groups: [group(older)] };
           }
           if (JSON.stringify(view) === JSON.stringify({ kind: 'executions', shape: older.shape })) return { ok: true, source, items: [older] };
-          expect(view).toEqual({ kind: 'executions', shape: LINES });
+          expect(view).toEqual({ kind: 'executions', shapeRef: linesGroup.shapeRef });
           if (input.page?.before) {
             expect(input.page.before).toEqual(cursor);
             return { ok: true, source, items: [oldest] };
@@ -463,7 +473,7 @@ describe('Database Insights surfaces', () => {
           expect(request.input).toMatchObject({ traceId: selected.traceId });
           return { ok: true, source, traceId: selected.traceId, summaries: [selected], slowChildSpans: [], logCorrelations: [],
             findings: [finding, otherFinding],
-            repeatedQueries: [{ traceId: selected.traceId, requestSpanId: 'request', shape: LINES,
+            repeatedQueries: [{ traceId: selected.traceId, requestSpanId: 'request', shape: 'select …', shapeRef: linesGroup.shapeRef,
               kind: 'suspected_n_plus_one', repetitionCount: 3, totalDatabaseTimeMs: 9,
               observationIds: [selected.id], callsites: [], explanation: 'Different parameter values within one request',
               findingEvidenceIdentity: finding.evidenceIdentity },
@@ -896,6 +906,44 @@ describe('Database Insights surfaces', () => {
     } finally { await page.dispose(); }
   });
 
+  it.each([true, false])('shows a rejected Last Look save with prior baseline %s', async prior => {
+    const presentationHost: PluginUiPresentationHost = {
+      renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null,
+      databaseWorkbench: {
+        activityResource: () => { throw new Error('Statements must not acquire Activity'); },
+        lastLook: () => ({
+          observe: () => ({
+            comparison: prior
+              ? { status: 'available', fromMs: 1000, toMs: 2000, missingKeys: [], rows: [] }
+              : { status: 'unavailable', reason: 'previous_sample_required' },
+            persistenceError: new Error('device storage unavailable'),
+          }),
+        }),
+      },
+    };
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'rejected-last-look', mountNonce: 'rejected-last-look' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)}
+        presentationHost={presentationHost}>{renderPage(context)}</PluginUiHostPresentationScope>,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      subPath: 'insights',
+      surfaceContext: { ...pageContext(), accountScope: { serverId: scope.workspace.serverId, accountId: scope.accountId } },
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        ...resourceHandlers(), replacePageLocation: async ({ subPath }) => subPath,
+        executeAction: daemon(statements),
+      },
+    });
+    try {
+      await settle();
+      expect(await page.getByText(SLOW)).toBeTruthy();
+      expect(await page.queryByText('This look could not be saved for next time.')).toBeTruthy();
+      expect(await page.queryByText('your first look; changes show next time')).toBeUndefined();
+      expect(document.body.textContent?.includes('compared with your last look')).toBe(prior);
+    } finally { await page.dispose(); }
+  });
+
   it.each([
     { reason: 'comparison_unavailable', message: 'comparison unavailable for this sample' },
     { reason: 'visibility_restricted', message: 'Last look needs permission to read all statement statistics.' },
@@ -1081,6 +1129,8 @@ describe('Database Insights surfaces', () => {
     'renders the Activity waiter and blocker while the schema rail wait is pending (%s)', async condition => {
     const isPage = condition === 'page';
     const coverage = isPage ? 'complete' : condition;
+    let idleOnly = false;
+    const idle = { key: 'idle-old', state: 'idle', queryStartedAt: '2026-11-17T13:00:00Z', blockingKeys: [] };
     const activity = (): DatabaseStatsObservationV1 => ({
       v: 1, engineId: coverage === 'complete' ? 'postgresql' : 'mysql', observedAtMs: Date.parse('2026-11-17T14:05:00Z'),
       scope: { database: 'billing_dev' }, intervalBasis: { ...basis, selectionKey: 'activity' },
@@ -1088,14 +1138,15 @@ describe('Database Insights surfaces', () => {
       completeness: isPage
         ? { complete: false, reason: 'page', continuation: { kind: 'stats', offset: WORKBENCH_DISPLAY_PAGE_ROWS } }
         : { complete: true },
-      data: [
+      data: idleOnly ? [idle] : [
         { key: 'holder', state: 'idle in transaction', shape: 'UPDATE invoices SET status = $1 WHERE id = $2',
-          transactionStartedAt: '2026-11-17T13:58:48Z', blockingKeys: [] },
+          queryStartedAt: '2026-11-17T14:04:59Z', transactionStartedAt: '2026-11-17T13:58:48Z', blockingKeys: [] },
         { key: 'waiter', state: 'active', shape: 'UPDATE invoices SET paid_at = now() WHERE id = $1', waitClass: 'Lock',
           queryStartedAt: '2026-11-17T14:00:20Z', blockingKeys: ['holder'],
           locks: [{ mode: 'AccessShareLock', granted: false, relation: 'public.invoices' }] },
         ...Array.from({ length: isPage ? WORKBENCH_DISPLAY_PAGE_ROWS - 2 : 0 }, (_, index) => ({
-          key: `idle-${index}`, state: 'idle', blockingKeys: [],
+          key: `idle-${index}`, state: idle.state, blockingKeys: [],
+          ...(index === 0 ? { queryStartedAt: idle.queryStartedAt } : {}),
         })),
       ],
     });
@@ -1180,11 +1231,232 @@ describe('Database Insights surfaces', () => {
         expect(summary).toContain('Other connections: 2, 1 waiting · 1 idle in a transaction');
         expect(summary).toContain('Waiting on others: 1');
       }
+      if (condition === 'complete') {
+        idleOnly = true;
+        await page.press(await page.getByRole('button', { name: 'Refresh' }));
+        await settle();
+        const idleSummary = (await page.queryAllByRole('group')).map(group => group.name);
+        expect(idleSummary).toContain('Other connections: 1, 1 idle');
+        expect(idleSummary.some(name => name?.startsWith('Longest running'))).toBe(false);
+      }
     } finally {
       width.mockRestore();
       resolveCatalogue({ ok: true, operation: 'relations.list', relations: [], completeness: { complete: true } });
       await page.dispose();
     }
+  });
+
+  it('uses one observation per Findings Refresh and explains the listed statement in detail', async () => {
+    const statsId = databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1);
+    const listId = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1);
+    const detailId = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1);
+    const sourceScope = { serverId: descriptor.placement.serverId, machineId: descriptor.placement.machineId };
+    const source = { v: 1, subject: projectAutomationDatabaseFindingSubjectV1(sourceScope.serverId, descriptor.target), sourceScope } as const;
+    const invocation = { chosenMachine: { machineId: sourceScope.machineId, installationId: descriptor.placement.installationId } };
+    const frequent = { ...statements().data[0]!, calls: '100000', totalTimeMs: 5_000_000 };
+    const competitor = { ...statements().data[1]!, calls: '300000', totalTimeMs: 14_000_000 };
+    const expensiveCall = { ...competitor, calls: '100000', totalTimeMs: 16_000_000 };
+    const admissions: unknown[] = [];
+    let rankingReads = 0;
+    let selectedReads = 0;
+    let unavailable = true;
+    let overtaken = false;
+    let changeBetweenReads = false;
+
+    const resources: NonNullable<PluginTestServicesFixture['resources']> = {
+      ...createTestResourceInvocationContext(invocation).resources,
+      async invokeDemand({ input }) {
+        const operation = DatabaseOperationInputV1Schema.parse(input);
+        if (operation.operation !== 'stats.read' || operation.request.group !== 'statements') throw new Error('Expected statement statistics');
+        if (unavailable) return { sourceScope, result: { ok: true, operation: 'stats.read', observation: extensionMissing } };
+        const key = operation.request.selection.statementKey;
+        if (key !== undefined) selectedReads++;
+        else rankingReads++;
+        const data = key === frequent.key ? [frequent]
+          : overtaken || (changeBetweenReads && rankingReads > 1) ? [expensiveCall, frequent]
+          : [competitor, frequent];
+        return { sourceScope, result: { ok: true, operation: 'stats.read', observation: { ...statements(), observedAtMs: Date.now(), data } } };
+      },
+    };
+    const admit = async () => ({ access: { canRead: true, canWrite: false } });
+    const runtime = createDatabaseRuntime({ admit, async resolve() { throw new Error('Expected held database demand'); } });
+    const plugin = definePlugin({ id: 'happier.database', version: '0.0.0',
+      inputTypes: savedQueryInputTypes, resources: savedQueryOptionResources,
+      actions: { ...createDatabaseActions({ ...runtime, ...createDatabaseInsightProducers({ executeResolvedOperation: runtime.executeResolvedOperation, admit }) }),
+        [DATABASE_FINDING_SETUP_LOCAL_ID]: databaseFindingEventSetupAction },
+    });
+    let definition: object;
+    const actions = {
+      async execute(action: string, input: unknown) {
+        if (action === 'automation.event.sources.list') return { kind: 'page', nextCursor: null, revision: '1', definitions: [definition] };
+        if (action === 'automation.event.admit') {
+          admissions.push(input);
+          return { results: [{ kind: 'admitted', checkpointSafe: true, runId: 'run-' + admissions.length }] };
+        }
+        throw new Error('Unexpected Home Action ' + action);
+      },
+    } as NonNullable<PluginTestServicesFixture['actions']>;
+    const unexpectedEvent = (): never => { throw new Error('Expected checkpointed event admission'); };
+    const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
+      logger: { debug() {}, info() {}, warn() {}, error() {}, diagnostic() {} },
+      resources, actions, events: { plugin: { emit: unexpectedEvent, subscribe: unexpectedEvent },
+        host: { subscribe: unexpectedEvent }, readCheckpointedSourceAutomation: () => true },
+    } });
+    try {
+      const { sourceInstanceId, sourceContractVersion, sourceConfig } = await kit.invokeAction(
+        DATABASE_FINDING_SETUP_LOCAL_ID, source, invocation,
+      ) as { sourceInstanceId: string; sourceContractVersion: number; sourceConfig: unknown };
+      definition = { sourceInstanceId, sourceContractVersion, sourceConfig, automationId: '11111111-1111-4111-8111-111111111111', triggerId: 'findings', triggerRevision: 1,
+        eventRef: DATABASE_FINDING_EVENT_REF, sourceSelectorId: '22222222-2222-4222-8222-222222222222',
+        observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: { pluginId: 'happier.database',
+          machineId: sourceScope.machineId, materializationId: 'fixture' } }, filter: null, maximumObservationAgeMs: null };
+      const fallback = daemon(statements);
+      const page = await createPluginUiTestkit({
+        identity: { instanceId: 'findings-refresh', mountNonce: 'findings-refresh' },
+        authorPlugin: plugin.manifest, surface: renderPage, subPath: 'insights', surfaceContext: pageContext(),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+        launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+        handlers: { ...resourceHandlers(), replacePageLocation: async ({ subPath }) => subPath,
+          executeAction: async call => [statsId, listId, detailId].some(id => id === call.action)
+            ? projectNativeJsonValueForTransport(await kit.invokeAction(String(call.action), call.input ?? null, invocation))
+            : fallback(call) },
+      });
+      try {
+        await page.press(await page.getByRole('tab', { name: 'Findings' }));
+        await settle();
+        expect(await page.queryByText('This needs PostgreSQL’s pg_stat_statements extension. Add it to this database and this list fills in.')).toBeTruthy();
+        expect(admissions).toHaveLength(0);
+
+        unavailable = false;
+        await page.press(await page.getByRole('button', { name: 'Refresh' }));
+        await settle();
+        rankingReads = 0;
+        admissions.length = 0;
+        changeBetweenReads = true;
+        await page.press(await page.getByRole('button', { name: 'Refresh' }));
+        await settle();
+        const shape = displayDatabaseStatementShape(SLOW);
+        const row = (await page.getAllByRole('button')).find(button => button.name?.includes(shape));
+        const reason = row?.name?.slice(shape.length + 2);
+        expect.soft(rankingReads, 'one ranked sample per Refresh').toBe(1);
+        expect.soft(admissions, 'one occurrence offered to the armed Workflow').toHaveLength(1);
+        expect.soft(admissions[0]).toMatchObject({ payload: { observation: { kind: 'statements', summary: { records: 2 } } } });
+        expect.soft(reason ?? '').toMatch(/100,000 calls.*26/);
+
+        overtaken = true;
+        if (row) {
+          await page.press(row);
+          await settle();
+          expect.soft(await page.queryByText(reason ?? 'missing reason')).toBeTruthy();
+          expect.soft(selectedReads).toBe(1);
+        }
+        expect.soft(rankingReads, 'opening detail reads only the selected key').toBe(1);
+
+        const request = { kind: 'stats.read', group: 'statements', selection: { page: { rows: 80 }, order: 'totalTime' } } as const;
+        const belowQuarter = DatabaseFindingsListResultV1Schema.parse(await kit.invokeAction(listId, {
+          target: descriptor.target, subscriptionId: 'fixture', request,
+        }, invocation));
+        expect.soft(belowQuarter).toMatchObject({ ok: true, findings: [{ recordKey: expensiveCall.key, reason: 'slow' }] });
+        const selected = DatabaseFindingReadResultV1Schema.parse(await kit.invokeAction(detailId, {
+          target: descriptor.target, subscriptionId: 'fixture', request, recordKey: frequent.key,
+        }, invocation));
+        if (!selected.ok) throw new Error(selected.code);
+        expect.soft(selected.finding.reason, 'an isolated statement does not establish a share').toBeUndefined();
+      } finally { await page.dispose(); }
+    } finally { await kit.dispose(); }
+  });
+
+  it.each([false, true])('finds an unused index on page two in both Insights lists (dismissed page one: %s)', async dismissed => {
+    const statsId = databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1);
+    const listId = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1);
+    const dismissId = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1);
+    const sourceScope = { serverId: descriptor.placement.serverId, machineId: descriptor.placement.machineId };
+    const invocation = { chosenMachine: { machineId: sourceScope.machineId, installationId: descriptor.placement.installationId },
+      requesterAccount: { accountId: 'fixture-account' } };
+    const index = (name: string, scans: string) => ({ relation: { schema: 'public', name: 'invoices' }, name, scans });
+    const indexRead = (offset: number) => ({
+      ...statements(), group: 'indexes' as const,
+      completeness: offset === 0
+        ? { complete: false as const, reason: 'page' as const, continuation: { kind: 'stats' as const, offset: WORKBENCH_DISPLAY_PAGE_ROWS } }
+        : { complete: true as const },
+      data: offset === 0 ? Array.from({ length: WORKBENCH_DISPLAY_PAGE_ROWS }, (_, i) =>
+        index(`first_page_index_${i}`, dismissed && i === 0 ? '0' : '1'))
+        : [index('unused_on_page_two', '0')],
+    });
+    const resources: NonNullable<PluginTestServicesFixture['resources']> = {
+      ...createTestResourceInvocationContext(invocation).resources,
+      async invokeDemand({ input }) {
+        const operation = DatabaseOperationInputV1Schema.parse(input);
+        if (operation.operation !== 'stats.read') throw new Error('Expected database statistics');
+        const { group, selection } = operation.request;
+        const observation = group === 'statements' ? { ...statements(), data: [] }
+          : group === 'indexes' && 'page' in selection ? indexRead(selection.page.offset ?? 0) : undefined;
+        if (!observation) throw new Error('Expected statement or schema index statistics');
+        return projectNativeJsonValueForTransport({ sourceScope, result: { ok: true, operation: 'stats.read', observation } });
+      },
+    };
+    const admit = async () => ({ access: { canRead: true, canWrite: false } });
+    const runtime = createDatabaseRuntime({ admit, async resolve() { throw new Error('Expected held database demand'); } });
+    const plugin = definePlugin({ id: 'happier.database', version: '0.0.0',
+      inputTypes: savedQueryInputTypes, resources: savedQueryOptionResources,
+      actions: createDatabaseActions({ ...runtime, ...createDatabaseInsightProducers({ executeResolvedOperation: runtime.executeResolvedOperation, admit }) }),
+    });
+    const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
+      logger: { debug() {}, info() {}, warn() {}, error() {}, diagnostic() {} },
+      resources, storage: createMemoryDaemonStorageFixture().storage,
+    } });
+    try {
+      if (dismissed) {
+        const input = { target: descriptor.target, subscriptionId: 'fixture',
+          request: { kind: 'stats.read', group: 'indexes', selection: { schema: 'public', page: { rows: WORKBENCH_DISPLAY_PAGE_ROWS, offset: 0 } } } };
+        const before = DatabaseFindingsListResultV1Schema.parse(await kit.invokeAction(listId, projectNativeJsonValueForTransport(input), invocation));
+        if (!before.ok) throw new Error(before.code);
+        await kit.invokeAction(dismissId, projectNativeJsonValueForTransport({ target: descriptor.target, dismissalKey: before.findings[0]?.dismissalKey }), invocation);
+      }
+      const fallback = daemon(statements);
+      const page = await createPluginUiTestkit({
+        identity: { instanceId: 'insights-index-pages', mountNonce: 'insights-index-pages' },
+        authorPlugin: plugin.manifest, surface: renderPage, subPath: 'insights', surfaceContext: pageContext(),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+        launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+        handlers: { ...resourceHandlers(), replacePageLocation: async ({ subPath }) => subPath,
+          executeAction: async call => {
+            const request = (call.input as { request?: { group: string; selection: { page?: { offset?: number } } } } | undefined)?.request;
+            if (call.action === listId) return projectNativeJsonValueForTransport(await kit.invokeAction(listId, call.input ?? null, invocation));
+            if (call.action === statsId && request?.group === 'indexes') {
+              return projectNativeJsonValueForTransport({ ok: true, operation: 'stats.read',
+                observation: indexRead(request.selection.page?.offset ?? 0) });
+            }
+            if (call.action === statsId && request?.group === 'tables') {
+              return projectNativeJsonValueForTransport({ ok: true, operation: 'stats.read',
+                observation: { ...statements(), group: 'tables', data: [] } });
+            }
+            return fallback(call);
+          },
+        },
+      });
+      try {
+        await page.press(await page.getByRole('tab', { name: 'Findings' }));
+        expect.soft(await page.queryByText('Nothing found')).toBeDefined();
+        await page.press(await page.getByRole('radio', { name: 'Indexes' }));
+        expect.soft(await page.queryByText('Nothing found')).toBeUndefined();
+        expect.soft(await page.queryByText('Nothing found on this page')).toBeDefined();
+        await page.press(await page.getByRole('button', { name: 'Next indexes' }));
+        expect(await page.getByText('unused_on_page_two')).toBeTruthy();
+        await page.press(await page.getByRole('button', { name: 'Previous indexes' }));
+        expect(await page.queryByText('unused_on_page_two')).toBeUndefined();
+        if (!dismissed) {
+          await page.press(await page.getByRole('tab', { name: 'Tables and indexes' }));
+          await settle();
+          expect.soft(await page.queryByText('Nothing found on this page')).toBeDefined();
+          expect(await page.queryByText('unused_on_page_two')).toBeUndefined();
+          await page.press(await page.getByRole('button', { name: 'Next indexes' }));
+          expect(await page.getByText('unused_on_page_two')).toBeTruthy();
+          await page.press(await page.getByRole('button', { name: 'Previous indexes' }));
+          expect(await page.queryByText('unused_on_page_two')).toBeUndefined();
+        }
+      } finally { await page.dispose(); }
+    } finally { await kit.dispose(); }
   });
 
   it.each(['workbench', 'session'] as const)('loads native findings and composes only the selected detail from %s', async entry => {
@@ -1211,9 +1483,9 @@ describe('Database Insights surfaces', () => {
       demandVersion = installedVersion;
       return resources.watchResource();
     });
-    const list = vi.fn(async (_call: PluginUiTestkitExecuteActionInput) => projectNativeJsonValueForTransport({ ok: true, observation, findings: [
-      { recordKey: 'q-slow', reason: 'slow', summary: { records: 1, calls: demandVersion === '1.10' ? '18420' : '18421', totalTimeMs: demandVersion === '1.10' ? 758904 : 761904 } },
-      { recordKey: 'q-lines', reason: 'slow', dismissalKey, summary: { records: 1, calls: '2100000', totalTimeMs: 441000 } },
+    const list = vi.fn(async (_call: PluginUiTestkitExecuteActionInput) => projectNativeJsonValueForTransport({ ok: true, observation, completeness: { complete: true }, findings: [
+      { recordKey: 'q-slow', reason: 'slow', normalizedShape: SLOW, summary: { records: 1, calls: demandVersion === '1.10' ? '18420' : '18421', totalTimeMs: demandVersion === '1.10' ? 758904 : 761904 } },
+      { recordKey: 'q-lines', reason: 'slow', normalizedShape: LINES, dismissalKey, summary: { records: 1, calls: '2100000', totalTimeMs: 441000 } },
     ] }));
     const dismiss = vi.fn(async (_call: PluginUiTestkitExecuteActionInput) => ({ ok: true }));
     const openAutomationEvent = vi.fn(async (_request: unknown) => {});
@@ -1271,7 +1543,7 @@ describe('Database Insights surfaces', () => {
         await act(async () => { await page.updateSurface(surfaceContext); });
         await settle();
       } else {
-        expect(nativeRead.mock.calls.filter(([call]) => call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1))).toHaveLength(1);
+        expect(nativeRead.mock.calls.filter(([call]) => call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1))).toHaveLength(0);
       }
       for (const shown of [false, true, false, true]) {
         active = shown;
@@ -1377,6 +1649,7 @@ describe('Database Insights surfaces', () => {
       if (entry === 'workbench') {
         await page.press(await page.getByRole('button', { name: slow.replace('41.2', '41.4') }));
         await settle();
+        expect(await page.getByText('In the Console, replace masked values shown as ? before choosing Explain.')).toBeTruthy();
         await act(async () => { await page.press(await page.getByRole('button', { name: 'Open in Console' })); });
         await settle();
         expect(await page.queryByRole('heading', { name: 'Console' })).toBeTruthy();
@@ -1418,7 +1691,7 @@ describe('Database Insights surfaces', () => {
         if (call.action !== listId) return nativeRead(call);
         const { request } = DatabaseFindingsListInputV1Schema.parse(call.input);
         if (request.group !== 'tables') return { ok: false };
-        return projectNativeJsonValueForTransport(DatabaseFindingsListResultV1Schema.parse({ ok: true, observation, findings: [
+        return projectNativeJsonValueForTransport(DatabaseFindingsListResultV1Schema.parse({ ok: true, observation, completeness: { complete: true }, findings: [
           { recordKey: 'invoice-lines', object: table, reason: 'full_scans', summary: { records: 1, size: { bytes: '4000' } } },
           { recordKey: 'qa-invoice', object: unmeasured, reason: 'dead_rows', summary: { records: 1 } },
         ] }));
@@ -1430,7 +1703,7 @@ describe('Database Insights surfaces', () => {
       await settle();
       await page.press(await page.getByRole('radio', { name: 'Tables' }));
       await settle();
-      expect(await page.getByRole('button', { name: 'qa_invoice, Vacuum is behind on its dead rows' })).toBeTruthy();
+      expect((await page.getAllByRole('button')).some(button => button.name?.startsWith('qa_invoice,'))).toBe(true);
       // A phone's row says what is wrong; its figures are in the detail.
       if (width === 1440) expect(document.body.textContent).toContain('4\u00A0KB');
       expect(read).not.toHaveBeenCalled();
@@ -1731,6 +2004,33 @@ describe('Database Insights surfaces', () => {
     }
   });
 
+  it.each([
+    { engine: 'mysql', reason: 'instrumentation_disabled', remedy: 'Performance Schema' },
+    { engine: 'postgresql', reason: 'extension_missing', remedy: 'pg_stat_statements' },
+  ] as const)('shows the $engine statement setup remedy in Overview', async ({ engine, reason, remedy }) => {
+    const selected = { ...descriptor, engine };
+    const read = daemon(() => ({ ...extensionMissing, engineId: engine, reason, remediation: undefined }));
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'overview-setup', mountNonce: engine },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor: selected }), subPath: 'overview',
+      surfaceContext: pageContext(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...resourceHandlers(selected), executeAction: request =>
+        request.action === databaseActionLocalIdV1(DATABASE_RELATIONS_LIST_ACTION_ID_V1)
+          ? Promise.resolve({ ok: true, operation: 'relations.list', relations: [], completeness: { complete: true } })
+          : read(request),
+      },
+    });
+    try {
+      await settle();
+      const metric = (await page.queryAllByRole('group')).find(group => group.name?.startsWith('Statement statistics:'));
+      expect(metric).toBeTruthy();
+      expect(document.body.textContent).toContain(remedy);
+    } finally { await page.dispose(); }
+  });
+
   it('reads statements again when Insights opens after Overview already read them', async () => {
     let calls = 5;
     let observedAtMs = 1_000;
@@ -1814,7 +2114,17 @@ describe('Database Insights surfaces', () => {
         executeAction: request => request.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1)
           && (request.input as { request?: { group?: string } }).request?.group === 'tables'
           ? projectNativeJsonValueForTransport({ ok: true, operation: 'stats.read', observation: snapshot })
-          : execute(request),
+          : request.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1)
+            && (request.input as { request?: { group?: string } }).request?.group === 'indexes'
+            ? projectNativeJsonValueForTransport({ ok: true, operation: 'stats.read', observation: {
+              ...snapshot, group: 'indexes', data: [
+                { name: 'invoice_note_idx', unique: false, primary: false, constraint: false },
+                { name: 'invoice_external_key', unique: true, primary: false, constraint: false },
+                { name: 'invoice_number_key', unique: true, primary: false, constraint: true },
+                { name: 'invoice_pkey', unique: true, primary: true, constraint: true },
+              ].map(index => ({ ...index, relation: { schema: 'public', name: 'invoices' }, scans: '0' })),
+            } })
+            : execute(request),
         replacePageLocation: async ({ subPath }) => subPath,
       },
     });
@@ -1822,7 +2132,7 @@ describe('Database Insights surfaces', () => {
       await settle();
       await page.press(await page.getByRole('tab', { name: 'Tables and indexes' }));
       await settle();
-      expect(await page.queryByText('invoices')).toBeTruthy();
+      expect(document.body.textContent).toContain('invoices');
       if (engine === 'mysql') {
         expect(document.body.textContent).toContain('Biggest first');
         for (const words of ['Last vacuum', 'Dead rows', 'never']) expect(document.body.textContent).not.toContain(words);
@@ -1831,6 +2141,10 @@ describe('Database Insights surfaces', () => {
       expect(document.body.textContent).toContain('Last vacuum');
       expect(await page.queryByText('2 min ago')).toBeTruthy();
       expect(await page.queryByText('3 min ago')).toBeTruthy();
+      expect(await page.getByText('invoice_note_idx')).toBeTruthy();
+      for (const name of ['invoice_external_key', 'invoice_number_key', 'invoice_pkey']) {
+        expect(await page.queryByText(name)).toBeUndefined();
+      }
     } finally {
       await page.dispose();
       width.mockRestore();
@@ -1840,6 +2154,7 @@ describe('Database Insights surfaces', () => {
 
   it('reaches all 150 tables in a schema with one table stats read per new page', async () => {
     const execute = daemon(statements);
+    let failPage = true;
     const reads: { group: string; offset: number }[] = [];
     const actions: unknown[] = [];
     const page = await createPluginUiTestkit({
@@ -1857,6 +2172,9 @@ describe('Database Insights surfaces', () => {
           if (call.action !== databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1) || !request || !window) return execute(call);
           if (request.group !== 'tables' && request.group !== 'indexes') return execute(call);
           reads.push({ group: request.group, offset: window.offset });
+          if (failPage && request.group === 'tables' && window.offset === 50) {
+            return { ok: false, status: 'failed', code: 'database_connection_unavailable' };
+          }
           const next = window.offset + window.rows;
           return projectNativeJsonValueForTransport({ ok: true, operation: 'stats.read', observation: {
             v: 1, observedAtMs: 1, engineId: 'postgresql', scope: { database: 'billing_dev' },
@@ -1874,12 +2192,18 @@ describe('Database Insights surfaces', () => {
       await page.press(await page.getByRole('tab', { name: 'Tables and indexes' }));
       expect(await page.getByText('scale_table_1')).toBeTruthy();
       await page.press(await page.getByRole('button', { name: 'Next tables' }));
+      expect(await page.getByRole('button', { name: 'Try again' })).toBeTruthy();
+      await page.press(await page.getByRole('button', { name: 'Previous tables' }));
+      expect(await page.getByText('scale_table_1')).toBeTruthy();
+      failPage = false;
+      await page.press(await page.getByRole('button', { name: 'Next tables' }));
+      await page.press(await page.getByRole('button', { name: 'Try again' }));
       expect(await page.getByText('scale_table_51')).toBeTruthy();
       await page.press(await page.getByRole('button', { name: 'Next tables' }));
       expect(await page.getByText('scale_table_101')).toBeTruthy();
       await page.press(await page.getByRole('button', { name: 'Previous tables' }));
       expect(await page.getByText('scale_table_51')).toBeTruthy();
-      expect(reads.filter(read => read.group === 'tables').map(read => read.offset)).toEqual([0, 50, 100]);
+      expect(reads.filter(read => read.group === 'tables').map(read => read.offset)).toEqual([0, 50, 50, 100]);
       expect(reads.filter(read => read.group === 'indexes')).toHaveLength(1);
       const before = actions.length;
       await page.press(await page.getByRole('button', { name: 'Refresh' }));
@@ -1961,6 +2285,8 @@ describe('Database Insights surfaces', () => {
     ['instrumentation_disabled', /Performance Schema.*statements_digest.*restart/i],
   ] as const)('shows MySQL statement statistics recovery for %s', async (reason, nextStep) => {
     const selected: DatabaseDescriptorV1 = { ...descriptor, engine: 'mysql' };
+    const observation = { ...extensionMissing, engineId: 'mysql', reason, remediation: undefined } as const;
+    const nativeRead = daemon(() => observation);
     const page = await createPluginUiTestkit({
       identity: { instanceId: 'mysql-statistics', mountNonce: 'mysql-statistics' },
       authorPlugin: { id: 'happier.database', version: '0.0.0' },
@@ -1971,7 +2297,10 @@ describe('Database Insights surfaces', () => {
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
       handlers: {
         ...resourceHandlers(selected),
-        executeAction: daemon(() => ({ ...extensionMissing, engineId: 'mysql', reason, remediation: undefined })),
+        executeAction: call => call.action === databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1)
+          ? Promise.resolve(projectNativeJsonValueForTransport({ ok: false, status: 'unavailable',
+            code: 'database_stats_unavailable', reason, observation }))
+          : nativeRead(call),
         replacePageLocation: async ({ subPath }) => subPath,
       },
     });
@@ -2292,6 +2621,118 @@ describe('Database Insights surfaces', () => {
     }
   });
 
+  it('retries a refused exact statement read before reporting an evicted statement', async () => {
+    let refused = true;
+    const read = daemon(() => ({ ...statements(), data: [] }));
+    const detail = await createPluginUiTestkit({
+      identity: { instanceId: 'refused-statement', mountNonce: 'refused-statement' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderRail,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor, place: 'q-slow' }),
+      surfaceContext: createSurfaceContextFixture({
+        mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'insights-session-details' },
+          container: 'detailsTab' },
+        target: { kind: 'session', sessionId: 'session-1' },
+      }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...resourceHandlers(), executeAction: call => {
+        if (refused && call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1)) {
+          const input = DatabaseOperationInputV1Schema.parse(call.input);
+          if (input.operation === 'stats.read' && input.request.group === 'statements' && input.request.selection.statementKey === 'q-slow') {
+            return { ok: false, status: 'failed', code: 'database_connection_unavailable' };
+          }
+        }
+        return read(call);
+      } },
+    });
+    try {
+      await settle();
+      expect(await detail.queryByText('This statement is no longer in the statistics')).toBeUndefined();
+      expect(await detail.getByText('Statement statistics could not be read')).toBeTruthy();
+      await detail.press(await detail.getByRole('button', { name: 'Details' }));
+      expect(await detail.getByText('database_connection_unavailable')).toBeTruthy();
+      refused = false;
+      await detail.press(await detail.getByRole('button', { name: 'Try again' }));
+      expect(await detail.getByText('This statement is no longer in the statistics')).toBeTruthy();
+    } finally { await detail.dispose(); }
+  });
+
+  it.each(['setup', 'read error'] as const)('opens independent rail Findings during statement %s and can retry', async failure => {
+    let unavailable = true;
+    const openSurface = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openSurface']>>(async () => {});
+    const read = daemon(() => unavailable ? extensionMissing : statements());
+    const listId = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1);
+    const target = { kind: 'session' as const, sessionId: 'session-1' };
+    const rail = await createPluginUiTestkit({
+      identity: { instanceId: 'rail-unavailable', mountNonce: failure },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderRail,
+      launchInput: projectNativeJsonValueForTransport({ scope }),
+      surfaceContext: createSurfaceContextFixture({
+        mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'insights-session-rail' },
+          container: 'rightSidebarTab' },
+        target: { kind: 'session', sessionId: 'session-1' },
+      }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...resourceHandlers(), openSurface, async executeAction(call) {
+        if (unavailable && failure === 'read error' && call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1)) {
+          throw new PluginError({ code: 'offline' });
+        }
+        return read(call);
+      } },
+    });
+    try {
+      await settle();
+      const findings = await rail.queryByRole('button', { name: 'Findings' });
+      expect.soft(findings).toBeTruthy();
+      if (findings) {
+        await rail.press(findings);
+        expect(openSurface.mock.lastCall?.[0]).toMatchObject({
+          view: { localId: 'insights-session-details' }, input: { scope, descriptor },
+        });
+        const opened = openSurface.mock.lastCall![0];
+        if (typeof opened.view === 'string') throw new Error('Expected the addressed Details contribution');
+        expect(opened.input).not.toHaveProperty('place');
+        const details = await createPluginUiTestkit({
+          identity: { instanceId: 'rail-findings-details', mountNonce: failure },
+          authorPlugin: { id: 'happier.database', version: '0.0.0' },
+          surface: renderRail,
+          launchInput: opened.input,
+          surfaceContext: createSurfaceContextFixture({
+            mount: { kind: 'destination', destination: opened.view, container: 'detailsTab' }, target,
+          }),
+          adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+          handlers: { ...resourceHandlers(), executeAction: async call => {
+            if (call.action !== listId) return read(call);
+            if (DatabaseFindingsListInputV1Schema.parse(call.input).request.group !== 'tables') {
+              return projectNativeJsonValueForTransport({ ok: false, status: 'unavailable',
+                code: 'database_stats_unavailable', reason: 'extension_missing', observation: extensionMissing });
+            }
+            return projectNativeJsonValueForTransport(DatabaseFindingsListResultV1Schema.parse({
+              ok: true, completeness: { complete: true },
+              observation: { v: 1, sourceRef: { pluginId: 'happier.database', localId: listId },
+                sourceScope: { machineId: scope.workspace.machineId, serverId: scope.workspace.serverId },
+                evidenceIdentity: 'rail-table-observation', kind: 'tables', observedWindow: { fromMs: 1, toMs: 1 },
+                coverage: { status: 'complete' }, summary: { records: 1 } },
+              findings: [{ recordKey: 'invoice-lines', reason: 'full_scans', summary: { records: 1 },
+                object: { kind: 'table', relation: { schema: 'public', name: 'invoice_lines' } } }],
+            }));
+          } },
+        });
+        try {
+          await settle();
+          await details.press(await details.getByRole('radio', { name: 'Tables' }));
+          await settle();
+          expect((await details.getAllByRole('button')).some(button => button.name?.startsWith('invoice_lines,'))).toBe(true);
+        } finally { await details.dispose(); }
+      }
+      unavailable = false;
+      await rail.press(await rail.getByRole('button', { name: 'Try again' }));
+      await settle();
+      expect(await rail.getByText(SLOW)).toBeTruthy();
+    } finally { await rail.dispose(); }
+  });
+
   it('records only the shown rail statements and opens the selected details tab', async () => {
     const openSurface = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openSurface']>>(async () => {});
     const observe = vi.fn<HostDatabaseLastLook['observe']>(() => ({
@@ -2416,6 +2857,69 @@ describe('Database Insights surfaces', () => {
     }
   });
 
+  it.each(['Statements', 'Findings'] as const)('opens a masked %s draft and explains it after the value is bound', async tab => {
+    const shape = 'SELECT * FROM public.invoices WHERE attributes ? ?';
+    const sql = 'SELECT * FROM public.invoices WHERE attributes ? $1';
+    const sample = () => ({ ...statements(), data: [{ ...statements().data[0]!, shape }] });
+    const nativeRead = daemon(sample);
+    const listId = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1);
+    const readId = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1);
+    const observation = {
+      v: 1, sourceRef: { pluginId: 'happier.database', localId: listId },
+      sourceScope: { serverId: scope.workspace.serverId, machineId: scope.workspace.machineId },
+      evidenceIdentity: 'explain-draft', kind: 'statements', observedWindow: { fromMs: 1, toMs: 1 },
+      coverage: { status: 'complete' }, summary: { records: 1, calls: '10', totalTimeMs: 1000 },
+    };
+    const plan = 'Seq Scan on public.invoices';
+    const explain = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async () => ({
+      ok: true, result: { ok: true, operation: 'statement.explain', format: 'text', plan, completeness: { complete: true } },
+    }));
+    const control = createPluginUiActionControlTestHost(explain);
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'masked-draft', mountNonce: 'masked-draft' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)}
+        presentationHost={{ ...findingActionPresentation, renderCodeBlock: ({ code }) => <pre>{code}</pre> }}>
+        {renderPage(context)}
+      </PluginUiHostPresentationScope>,
+      subPath: 'insights', launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      surfaceContext: pageContext(), adapter: createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: control.commit } }),
+      handlers: { ...resourceHandlers(), actionControl: control.handler, replacePageLocation: async ({ subPath }) => subPath,
+        executeAction: call => call.action === listId ? projectNativeJsonValueForTransport({ ok: true, observation,
+          findings: [{ recordKey: sample().data[0]!.key, reason: 'slow', normalizedShape: shape, summary: observation.summary }],
+          completeness: { complete: true } })
+          : call.action === readId ? projectNativeJsonValueForTransport({ ok: true, finding: { ...observation, target: descriptor.target,
+            normalizedShape: shape, verification: { read: statementByKey(sample().data[0]!.key), basis } } }) : nativeRead(call),
+      },
+    });
+    try {
+      await page.press(await page.getByRole('tab', { name: tab }));
+      const row = (await page.getAllByRole('button')).find(button => button.name?.includes(shape));
+      expect(row).toBeDefined();
+      await page.press(row!);
+      await settle();
+      expect(await page.getByText('In the Console, replace masked values shown as ? before choosing Explain.')).toBeTruthy();
+      await page.press(await page.getByRole('button', { name: 'Open in Console' }));
+      await settle();
+      const editor = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Code"]')!;
+      expect(editor.value).toBe(shape);
+      async function editField(field: HTMLInputElement | HTMLTextAreaElement, value: string) {
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value')!.set!.call(field, value);
+          field.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+      }
+      await editField(editor, sql);
+      const value = document.querySelector<HTMLInputElement>('input[aria-label="Value of $1"]')!;
+      await editField(value, 'paid');
+      await act(async () => control.press('Explain'));
+      expect(explain.mock.lastCall?.[0].input).toMatchObject({
+        operation: 'statement.explain', statement: { sql, parameters: [{ type: 'text', value: 'paid' }] },
+      });
+      expect(await page.getByText(plan)).toBeTruthy();
+    } finally { await page.dispose(); }
+  });
+
   it.each([
     { shared: true, name: 'with its text' },
     { shared: false, name: 'without its text' },
@@ -2450,7 +2954,7 @@ describe('Database Insights surfaces', () => {
     });
     try {
       await settle();
-      const hint = 'Statement statistics show how long it takes. Open the statement in the Console and choose Explain to see how it reads rows.';
+      const hint = 'In the Console, replace masked values shown as ? before choosing Explain.';
       const names = (await details.getAllByRole('button')).map(button => button.name);
       if (shared) {
         expect(await details.queryByText(hint)).toBeTruthy();

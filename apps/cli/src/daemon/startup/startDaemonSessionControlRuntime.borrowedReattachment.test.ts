@@ -173,9 +173,10 @@ describe('startup borrowed-terminal reattachment', () => {
             const restoration = runtime.restoreReattachedSessionTargetRelays();
             attachResponse.resolve();
             await restoration;
-            await vi.waitFor(() => expect(output.mock.calls.flatMap(args => args.flatMap(argument =>
-                typeof argument === 'object' && argument !== null && 'code' in argument
-                    ? [argument.code] : []))).toContain('admission_unavailable'));
+            expect(targetReadStarted).toBe(true);
+            expect(output).toHaveBeenCalledWith(expect.any(String),
+                '[DAEMON RUN] Session target relay could not be served again',
+                expect.stringMatching(/"code":\s*"admission_unavailable"/));
         } finally {
             await runtime?.stopControlServer();
             output.mockRestore();

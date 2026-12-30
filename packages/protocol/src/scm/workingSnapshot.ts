@@ -213,6 +213,8 @@ export const ScmWorkingSnapshotSchema = lazyZodSchema(() => z.object({
     headOid: z.optional(z.string()),
     upstream: z.nullable(z.string()),
     upstreamOid: z.optional(z.string()),
+    /** The configured remote and branch, given when a remote name contains `/` and the `upstream` text can't be split safely. */
+    upstreamTarget: z.optional(z.object({ remote: z.string().check(z.minLength(1)), branch: z.string().check(z.minLength(1)) })),
     ahead: z.number().check(z.int(), z.nonnegative()),
     behind: z.number().check(z.int(), z.nonnegative()),
     detached: z.boolean(),

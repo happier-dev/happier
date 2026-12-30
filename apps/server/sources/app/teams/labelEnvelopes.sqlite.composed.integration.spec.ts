@@ -2,6 +2,8 @@ import * as accountKeyBinding from "@happier-dev/protocol/crypto/accountContentK
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
+import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { sealSavedSecretResourceRecipientEnvelopesV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -22,10 +24,7 @@ import type { AccountEncryptionCredentials } from '../../../../cli/src/persisten
 
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
-import {
-  createLightSqliteHarness,
-  type LightSqliteHarness,
-} from '@/testkit/lightSqliteHarness';
+import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import {
   prepareCurrentE2eePrivateLabelForAccount,
   storedPlainPrivateLabel,
@@ -41,13 +40,17 @@ import { TEAM_CHANGE_ENTITY_ID } from './teamChanges';
 import { registerTeamGroupRoutes } from './groups/registerTeamGroupRoutes';
 
 describe('Team label envelope repair for credential, external-key and Pool labels', () => {
-  let harness: LightSqliteHarness;
+  let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
   let app: ReturnType<typeof createAuthenticatedTestApp>;
   beforeAll(async () => {
-    harness = await createLightSqliteHarness({
+    harness = await createDatabaseIntegrationHarness({
       tempDirPrefix: 'happier-team-label-envelopes-',
       initAuth: false,
-      env: { HAPPIER_FEATURE_TEAMS__ENABLED: '1' },
+      env: {
+        HAPPIER_FEATURE_TEAMS__ENABLED: '1',
+        HAPPIER_SQL_TELEMETRY: '1',
+        HAPPIER_SQL_TELEMETRY_FINGERPRINTS: '1',
+      },
     });
     app = createAuthenticatedTestApp();
     registerTeamGroupRoutes(app);
@@ -175,7 +178,7 @@ describe('Team label envelope repair for credential, external-key and Pool label
     expect(await work(member.accountId)).toEqual({ teams: [] });
   });
 
-  it('discovers the one owed label and performs no classical binding verification once all 1,001 labels are prepared', async () => {
+  it.skipIf(process.env.HAPPIER_DB_CONTRACT_CONTAINER_ID !== undefined)('discovers the one owed label and performs no classical binding verification once all 1,001 labels are prepared', async () => {
     const owner = await createRotatedE2eeAccount();
     const newcomer = await createRotatedE2eeAccount();
     const team = await db.team.create({ data: { name: 'Label census at scale' } });
@@ -336,6 +339,36 @@ describe('Team label envelope repair for credential, external-key and Pool label
     );
     expect(joined.ok).toBe(true);
 
+    const group = await db.teamGroup.create({
+      data: { teamId: team.id, name: storedPlainPrivateLabel('Discussion readers') },
+    });
+    const joinedMembership = await db.teamMembership.findUniqueOrThrow({
+      where: { teamId_accountId: { teamId: team.id, accountId: nora.accountId } },
+    });
+    await db.teamGroupMembership.create({
+      data: { teamId: team.id, teamGroupId: group.id, teamMembershipId: joinedMembership.id, nativeContribution: true },
+    });
+    for (const principalKind of ['team', 'group'] as const) {
+      const discussion = await db.discussion.create({
+        data: {
+          ownerAccountId: a.accountId, createdByAccountId: a.accountId, encryptionMode: 'plain',
+          creationLocalId: crypto.randomUUID(), creationEqualityEvidenceV1: {}, lastMessageAt: new Date(),
+          dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+          titleContent: { t: 'plain', v: { v: 1, title: `${principalKind} discussion` } },
+        },
+      });
+      await db.discussionGrant.create({
+        data: {
+          discussionId: discussion.id, principalKind, accessLevel: 'view', createdByAccountId: a.accountId,
+          ...(principalKind === 'team' ? { teamId: team.id } : { teamGroupId: group.id }),
+        },
+      });
+    }
+    const discussionFeed = () => db.accountChange.findMany({
+      where: { kind: 'discussion' }, select: { accountId: true, entityId: true, cursor: true },
+      orderBy: [{ accountId: 'asc' }, { entityId: 'asc' }],
+    });
+
     const readStored = async () =>
       ({
         'team_credential_resource:displayName': (
@@ -468,8 +501,18 @@ describe('Team label envelope repair for credential, external-key and Pool label
         orderBy: { kind: 'asc' },
       });
     const beforeRepair = await readRepairFeed();
-    const repaired = await publish(a.accountId);
-    expect(repaired.statusCode, repaired.body).toBe(200);
+    const beforeDiscussions = await discussionFeed();
+    const teamLabels = labels.filter(item => item.binding.entity !== 'machine_pool');
+    const poolLabels = labels.filter(item => item.binding.entity === 'machine_pool');
+    const repairs = [];
+    for (const submitted of [teamLabels, poolLabels]) {
+      const repair = await captureSqlTelemetry(() => publish(a.accountId, submitted));
+      expect(repair.result.statusCode, repair.result.body).toBe(200);
+      expect(repair.summary?.sqlCount).toBeGreaterThan(0);
+      repairs.push(repair.summary?.sqlFingerprints?.filter(row => row.table?.startsWith('Discussion')));
+    }
+    expect(repairs).toEqual([[], []]);
+    expect(await discussionFeed()).toEqual(beforeDiscussions);
     const afterRepair = await readRepairFeed();
     expect(afterRepair).toHaveLength(2);
     expect(afterRepair.every((row) => !beforeRepair.some(

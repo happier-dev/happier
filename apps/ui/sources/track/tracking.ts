@@ -97,6 +97,8 @@ export type TrackingClient = Readonly<{
     /** Forget the person; the next Account's choice is unknown until its settings arrive. */
     reset(): void;
     flush(): Promise<void>;
+    isConsentAllowed(): boolean;
+    subscribeConsent(listener: () => void): () => void;
     /** The Account's analytics opt-out is known and allows analytics. */
     optIn(): void;
     /** The Account's analytics opt-out is known and set. */
@@ -127,13 +129,11 @@ function createTrackingClient(): TrackingClient | null {
     const postHogKey = config.postHogKey?.trim();
     if (!happierConfig && !postHogKey) return null;
 
-    const startupChoices = loadStartupAccountPrivacyChoices();
-    let consent: TrackingConsent = startupChoices === null
-        ? 'pending'
-        : startupChoices.analyticsOptOut ? 'denied' : 'allowed';
+    // A cached refusal is safe to honor. Only this Account's current settings can start sending.
+    let consent: TrackingConsent = loadStartupAccountPrivacyChoices()?.analyticsOptOut ? 'denied' : 'pending';
     const postHog = !happierConfig && postHogKey ? new PostHog(postHogKey, {
         host: (config.postHogHost ?? POSTHOG_DEFAULT_HOST).trim() || POSTHOG_DEFAULT_HOST,
-        defaultOptIn: consent === 'allowed',
+        defaultOptIn: false,
         // The app uses no PostHog flags, surveys or remote config; these fetches would carry
         // the distinct id even for an opted-out Account.
         disableRemoteConfig: true,
@@ -142,6 +142,9 @@ function createTrackingClient(): TrackingClient | null {
         before_send: sendScreenViewsOncePerSessionPersonless,
         customAppProperties: withHappierAppProperties,
     }) : null;
+    // identify(), group() and reset() ask for flags with the distinct id even while opted out, and
+    // the SDK has no option against it (@posthog/core 1.14.1).
+    if (postHog) postHog.reloadFeatureFlags = () => undefined;
     const clientSurface = happierConfig ? resolveClientSurface() : null;
     const nativePlatform = Platform.OS === 'ios' ? 'iOS' : Platform.OS === 'android' ? 'Android' : undefined;
     const selectedClient = postHog ?? (happierConfig && clientSurface ? createHappierAnalyticsClient({
@@ -155,6 +158,14 @@ function createTrackingClient(): TrackingClient | null {
     }) : null);
     if (!selectedClient) return null;
     const client = selectedClient;
+    const consentListeners = new Set<() => void>();
+    const isConsentAllowed = () => consent === 'allowed';
+
+    function publishConsentChange(previousConsent: TrackingConsent): void {
+        if ((previousConsent === 'allowed') !== isConsentAllowed()) {
+            consentListeners.forEach((listener) => listener());
+        }
+    }
 
     // Held calls of a pending device. Bounded by the session: they leave on the first decision.
     type Transport = typeof client;
@@ -166,18 +177,20 @@ function createTrackingClient(): TrackingClient | null {
     }
 
     function decide(next: 'allowed' | 'denied'): void {
+        if (consent === next) return;
+        const previousConsent = consent;
         consent = next;
         const calls = held.splice(0);
-        if (next === 'denied') {
+        if (next === 'allowed') {
+            void client.optIn();
+            for (const call of calls) call(client);
+        } else {
             void client.optOut();
-            return;
         }
-        void client.optIn();
-        for (const call of calls) call(client);
+        publishConsentChange(previousConsent);
     }
 
-    if (consent === 'allowed') void client.optIn();
-    else void client.optOut();
+    void client.optOut();
 
     const tracking: TrackingClient = {
         client: postHog,
@@ -201,9 +214,16 @@ function createTrackingClient(): TrackingClient | null {
         group: (groupType, groupKey, properties) => run((transport) => transport.group(groupType, groupKey, properties)),
         reset: () => {
             held.length = 0;
+            const previousConsent = consent;
             consent = 'pending';
             client.reset();
             void client.optOut();
+            publishConsentChange(previousConsent);
+        },
+        isConsentAllowed,
+        subscribeConsent: (listener) => {
+            consentListeners.add(listener);
+            return () => consentListeners.delete(listener);
         },
         flush: () => consent === 'allowed' ? client.flush() : Promise.resolve(),
         optIn: () => decide('allowed'),

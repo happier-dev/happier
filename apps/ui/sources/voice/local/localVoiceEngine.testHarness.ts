@@ -18,6 +18,8 @@ import { createRetainedVoiceAgentRpcBoundary } from '@/dev/testkit/harness/voice
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
+import { decodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec, SessionSendMessageInputSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
@@ -147,7 +149,9 @@ const initialSpeechBoundary = localVoiceSpeechOutputBoundary.reset();
 localVoiceSpeechOutputBoundary.subscribeSpeech(event => publishLocalVoiceBoundaryEvent(event === 'speak' ? 'speech' : 'speech-stop'));
 localVoiceSpeechOutputBoundary.subscribeFileRecording(event => publishLocalVoiceBoundaryEvent(event === 'start' ? 'audio-start' : 'recording-stop'));
 
-export const sessionRpcWithServerScope = vi.fn<(request: Readonly<{ sessionId: string; serverId: string; method: string; payload: unknown }>) => Promise<unknown>>();
+export const sessionRpcWithServerScope = vi.fn<(request: Readonly<{ sessionId: string; serverId: string; method: string; payload: unknown;
+    /** The computer answers from its records, also without the Session's own process. */
+    fromRecords?: true }>) => Promise<unknown>>();
 export const machineRpcWithServerScope = vi.fn();
 export let localVoiceAgentRpc: Awaited<ReturnType<typeof createRetainedVoiceAgentRpcBoundary>>;
 export const localVoiceSpeechTranscription = vi.fn<(request: DaemonVoiceSpeechTranscribeRequest) => Promise<string>>();
@@ -413,7 +417,7 @@ export async function readLocalVoiceMachinePrerequisites() {
     };
 }
 
-async function createVoiceConversationSessionFixture(raw: unknown) {
+export async function createVoiceConversationSessionFixture(raw: unknown, sessionId = 'voice-home-session') {
     const args = SessionSpawnNewInputV2Schema.parse(raw);
     const { machineId, serverId } = args.executionTarget;
     const startup = args.agentSessionStartupInstructionsV1;
@@ -425,7 +429,6 @@ async function createVoiceConversationSessionFixture(raw: unknown) {
     // publishes its resolved location as ordinary Session metadata.
     const directory = args.directory.kind === 'path' ? args.directory.path : '/daemon/managed/carrier';
     const spawnedAgentId = readBackendTargetRefV2(args.agentTarget).backendId;
-    const sessionId = 'voice-home-session';
     const storage = await getStorage();
     const current = storage.getState();
         const existing = current.sessions?.[sessionId];
@@ -682,7 +685,7 @@ async function createLocalVoiceAccountHarness() {
     return {
         async setup(serverIdentityId = 'srv_local_voice_actions', extraHomes: Parameters<
             typeof import('@/dev/testkit/harness/actionHomesHttpHarness')['serveAccountHomes']
-        >[0]['homes'] = []) {
+        >[0]['homes'] = [], alternateMachineId?: string) {
             await connection?.dispose();
             metadataHttp = createSessionMetadataHttpBoundary(() => storage.getState().sessions);
             const authoringMemoryHttp = createAuthoringMemoryHttpBoundary();
@@ -694,9 +697,9 @@ async function createLocalVoiceAccountHarness() {
             const accountSettings = normalizeVoiceSettingsLocalDelta(BASE_SETTINGS);
             // Voice launch now crosses the signed Account HTTP front door. Keep
             // its custody/crypto real and substitute only the receiving daemon.
-            const createRunBoundary = (actionId: 'execution.run.start' | 'execution.run.ensure') =>
+            const createRunBoundary = (actionId: 'execution.run.start' | 'execution.run.ensure', machineId: string) =>
                 createExternalActionAccountHttpBoundary({ serverUrl: 'https://local-voice-actions.example.test',
-                    serverIdentityId, accountId: 'account-a', machineId: 'machine-1', actionId, tokenEpoch: 0,
+                    serverIdentityId, accountId: 'account-a', machineId, actionId, tokenEpoch: 0,
                     async execute(input, context) {
                         if (!input || typeof input !== 'object' || !('sessionId' in input) || typeof input.sessionId !== 'string') {
                             throw new Error('Expected attached Voice Run admission');
@@ -724,26 +727,22 @@ async function createLocalVoiceAccountHarness() {
                         return failed.success ? failed.data : null;
                     },
                 });
-            const runStart = await createRunBoundary('execution.run.start');
-            const runEnsure = await createRunBoundary('execution.run.ensure');
-            const createRunReadBoundary = (actionId: 'execution.run.get' | 'execution.run.list') =>
+            const createRunReadBoundary = (actionId: 'execution.run.get' | 'execution.run.list', machineId: string) =>
                 createExternalActionAccountHttpBoundary({ serverUrl: 'https://local-voice-actions.example.test',
-                    serverIdentityId, accountId: 'account-a', machineId: 'machine-1', actionId, tokenEpoch: 0,
+                    serverIdentityId, accountId: 'account-a', machineId, actionId, tokenEpoch: 0,
                     async execute(input) {
                         if (!input || typeof input !== 'object' || !('sessionId' in input) || typeof input.sessionId !== 'string') {
                             throw new Error('Expected attached retained Voice Run read');
                         }
                         const { sessionId, ...payload } = input;
                         return await sessionRpcWithServerScope({ sessionId, serverId: localVoiceHomeId,
-                            method: actionId, payload });
+                            method: actionId, payload, fromRecords: true });
                     },
                     failure(result) {
                         const failed = ActionExecuteFailureSchema.safeParse(result);
                         return failed.success ? failed.data : null;
                     },
                 });
-            const runGet = await createRunReadBoundary('execution.run.get');
-            const runList = await createRunReadBoundary('execution.run.list');
             const sessionSendSchema = await createExternalActionAccountHttpBoundary({
                 serverUrl: 'https://local-voice-actions.example.test', serverIdentityId,
                 accountId: 'account-a', machineId: 'machine-1', actionId: 'action.spec.get', tokenEpoch: 0,
@@ -779,14 +778,14 @@ async function createLocalVoiceAccountHarness() {
                         : { status: 'outcomeUnknown', localId, code: 'session_input_pending' });
                 },
             });
-            const spawn = await createExternalActionAccountHttpBoundary({
+            const createSpawnBoundary = (machineId: string) => createExternalActionAccountHttpBoundary({
                 serverUrl: 'https://local-voice-actions.example.test', serverIdentityId,
-                accountId: 'account-a', machineId: 'machine-1', actionId: 'session.spawn_new', tokenEpoch: 0,
+                accountId: 'account-a', machineId, actionId: 'session.spawn_new', tokenEpoch: 0,
                 // Native carrier creation has no private invocation; Voice tools
                 // send the retained Run's requester invocation to this same endpoint.
                 requesterInvocation: 'optional',
                 async execute(input) {
-                    const responding = machineRpcWithServerScope({ serverId: localVoiceHomeId, machineId: 'machine-1',
+                    const responding = machineRpcWithServerScope({ serverId: localVoiceHomeId, machineId,
                         method: RPC_METHODS.SESSION_SPAWN_NEW,
                         payload: admitSessionSpawnNewActionInputV2(SessionSpawnNewActionInputV2Schema.parse(input)) });
                     publishLocalVoiceBoundaryEvent(`rpc:${RPC_METHODS.SESSION_SPAWN_NEW}`);
@@ -799,6 +798,15 @@ async function createLocalVoiceAccountHarness() {
                     return failed.success ? failed.data : null;
                 },
             });
+            const createVoiceActionBoundaries = (machineId: string) => Promise.all([
+                createRunBoundary('execution.run.start', machineId), createRunBoundary('execution.run.ensure', machineId),
+                createRunReadBoundary('execution.run.get', machineId), createRunReadBoundary('execution.run.list', machineId),
+                createSpawnBoundary(machineId),
+            ]);
+            const [primaryActions, alternateActions] = await Promise.all([
+                createVoiceActionBoundaries('machine-1'),
+                alternateMachineId ? createVoiceActionBoundaries(alternateMachineId) : undefined,
+            ]);
             const { serveAccountHomes } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
             const { profileDefaults } = await import('@/sync/domains/profiles/profile');
             const { createPlainAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
@@ -833,6 +841,16 @@ async function createLocalVoiceAccountHarness() {
                         return Response.json({ ...created, session });
                     }
                     if (path.startsWith('/v1/actions/')) {
+                        let voiceActions = primaryActions;
+                        if (alternateActions) {
+                            const authorized = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(request.body);
+                            const encodedTarget = request.headers.get(EXTERNAL_ACTION_RESOLVED_TARGET_HEADER);
+                            const target = encodedTarget ? decodeExternalActionResolvedTargetV1(encodedTarget)
+                                : ExternalActionRequestEnvelopeSchema.safeParse(request.body).data?.target;
+                            if ((authorized.success ? authorized.data.machineId : target?.kind === 'machine' ? target.machineId : null)
+                                === alternateMachineId) voiceActions = alternateActions;
+                        }
+                        const [runStart, runEnsure, runGet, runList, spawn] = voiceActions;
                         const response = await runStart.handle(input, init) ?? await runEnsure.handle(input, init)
                             ?? await runGet.handle(input, init) ?? await runList.handle(input, init)
                             ?? await spawn.handle(input, init) ?? await sessionSend.handle(input, init)
@@ -912,7 +930,7 @@ async function createLocalVoiceAccountHarness() {
                             daemonStateVersion: machine.daemonStateVersion,
                             revokedAt: machine.revokedAt ?? null, replacedByMachineId: machine.replacedByMachineId ?? null,
                             ...(machine.installationId ? { installationId: machine.installationId } : {}),
-                            installationPublicKey: runStart.machine.installationPublicKey,
+                            installationPublicKey: primaryActions[0].machine.installationPublicKey,
                             ...(machine.operationProtocolCapabilities ? { operationProtocolCapabilities: machine.operationProtocolCapabilities,
                                 operationProtocolCapabilitiesRevision: machine.operationProtocolCapabilitiesRevision } : {}),
                             metadata: machine.metadata ? encodePlainMachineStoredContent(machine.metadata) : null,
@@ -1057,6 +1075,7 @@ vi.mock('expo-audio', () => ({
 
 export function registerLocalVoiceEngineHarnessHooks(options?: Readonly<{
     serverIdentityId?: string;
+    alternateMachineId?: string;
 }>) {
     const originalFetch = globalThis.fetch;
     const originalCreateObjectURL = (globalThis as any)?.URL?.createObjectURL;
@@ -1302,7 +1321,7 @@ export function registerLocalVoiceEngineHarnessHooks(options?: Readonly<{
                 }
             }
         };
-        await (await installLocalVoiceAccountHarness()).setup(options?.serverIdentityId);
+        await (await installLocalVoiceAccountHarness()).setup(options?.serverIdentityId, [], options?.alternateMachineId);
         const storage = await getStorage();
         const fixtureMachine = createMachineFixture();
         if (!fixtureMachine.metadata) throw new Error('Expected canonical Machine fixture metadata');

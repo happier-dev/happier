@@ -1,5 +1,8 @@
+import { SessionAuthoringCheckoutCreationDraftV1Schema } from '../../sessions/authoring/creationFieldsV1.js';
 import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { WorkspacePathSpellingV1Schema } from '../../workspaces/workspacePathSpellingV1.js';
+import { StartedByRequestV1Schema, type StartedByV1 } from '../../sessions/relations/startedByV1.js';
 import { actionInputRefinementMessage } from '../../actions/executor/actionInputValidation.js';
 import {
   NonBlankOpaqueIdentifierSchema,
@@ -21,6 +24,7 @@ import {
 import { PersonalSessionModelRefSchema } from '../../providers/selection/v2.js';
 import { AgentExecutionTargetV1Schema } from '../../agents/executionTargetV1.js';
 import { ConnectedServiceBindingsV2IngressSchema } from '../../connect/connectedServiceBindings.js';
+import { SessionTeamCredentialBindingIntentsV1Schema } from '../../teams/credentials/sessionBindingIntentV1.js';
 import { CodingPromptBehaviorOverridesV1Schema } from '../../prompts/codingPromptBehaviorV1.js';
 import { AcpConfigOptionOverridesV1Schema } from '../../sessions/metadata/metadataOverridesV1.js';
 import { SessionCapabilitySelectionAuthoringV1Schema } from '../../reach/sessionCapabilitySelectionV1.js';
@@ -281,17 +285,52 @@ const ExecutionRunExternalLaunchOriginSchema = lazyZodSchema(() => z.strictObjec
   kind: z.literal('external'),
   source: z.optional(z.enum(['cli', 'mcp', 'action'])),
 }));
-const ExecutionRunAuthoredLaunchOriginSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+export const ExecutionRunAuthoredLaunchOriginSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   ExecutionRunSessionLaunchOriginSchema,
   DiscussionSelectionSourceV1Schema,
   ExecutionRunExternalLaunchOriginSchema,
 ]));
+const ExecutionRunSessionLaunchOriginWithCrewSchema = lazyZodSchema(() => z.extend(ExecutionRunSessionLaunchOriginSchema, {
+  crewRowId: z.optional(z.string().check(z.minLength(1))),
+}));
 export const ExecutionRunLaunchOriginSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.extend(ExecutionRunSessionLaunchOriginSchema, { crewRowId: z.optional(z.string().check(z.minLength(1))) }),
+  ExecutionRunSessionLaunchOriginWithCrewSchema,
   DiscussionSelectionSourceV1Schema,
   ExecutionRunExternalLaunchOriginSchema,
 ]));
 export type ExecutionRunLaunchOrigin = z.infer<typeof ExecutionRunLaunchOriginSchema>;
+
+/** The admitted launch and its retained host record carry the exact input privately. */
+export const ExecutionRunHostLaunchOriginSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.extend(ExecutionRunSessionLaunchOriginWithCrewSchema, { startedBy: z.optional(StartedByRequestV1Schema) }),
+  DiscussionSelectionSourceV1Schema,
+  z.extend(ExecutionRunExternalLaunchOriginSchema, { startedBy: z.optional(StartedByRequestV1Schema) }),
+]));
+export type ExecutionRunHostLaunchOrigin = z.infer<typeof ExecutionRunHostLaunchOriginSchema>;
+
+export function readExecutionRunStartedByV1(run: Readonly<{
+  sessionId?: string | null;
+  launchOrigin?: ExecutionRunHostLaunchOrigin;
+  parentRunId?: string | null;
+}>): StartedByV1 | undefined {
+  const { launchOrigin, parentRunId } = run;
+  const sessionId = launchOrigin?.kind === 'session' ? launchOrigin.sessionId : undefined;
+  const requestLocalId = launchOrigin?.kind !== 'discussion' ? launchOrigin?.startedBy?.requestLocalId : undefined;
+  const request = requestLocalId === undefined ? {} : { requestLocalId };
+  if (parentRunId) {
+    return { kind: 'execution_run', runId: parentRunId, ...(sessionId ? { sessionId } : {}), ...request };
+  }
+  if (sessionId && launchOrigin?.kind === 'session' && launchOrigin.startedBy) {
+    return { kind: 'session', sessionId, ...request };
+  }
+  return undefined;
+}
+
+/** Whether this is a conversation draft for the Session, from it or a Discussion. Its Run starts before its first message. */
+export function isExecutionRunDraftLaunchOriginV1(origin: ExecutionRunLaunchOrigin | undefined, sessionId?: unknown): boolean {
+  return (origin?.kind === 'discussion' || (origin?.kind === 'session' && (sessionId === undefined || sessionId === origin.sessionId)))
+    && origin.draftCorrelationId !== undefined;
+}
 
 export const ExecutionRunSideQuestionReplayRequestSchema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('side_question.v1'),
@@ -456,8 +495,24 @@ export function normalizeExecutionRunStartBackendTargetInput(input: unknown): un
   return normalizeBackendTargetRefV2InputToV2(input);
 }
 
+export const SharedWorktreeChoiceV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('shared_new_worktree'),
+  displayName: SessionAuthoringCheckoutCreationDraftV1Schema.shape.displayName,
+  baseRef: z.optional(SessionAuthoringCheckoutCreationDraftV1Schema.shape.baseRef),
+}));
+
+const SharedRunWorktreePlacementV1Schema = lazyZodSchema(() => z.union([
+  SharedWorktreeChoiceV1Schema,
+  z.strictObject({
+    kind: z.literal('reuse_shared_worktree'),
+    producerRunId: z.string().check(z.minLength(1)),
+  }),
+]));
+export type SharedRunWorktreePlacementV1 = z.infer<typeof SharedRunWorktreePlacementV1Schema>;
+
 export const ExecutionRunStartRequestBaseSchema = lazyZodSchema(() => z.looseObject({
   ...AgentSessionToolPolicyShapeV1,
+  sharedWorkspacePlacement: z.optional(SharedRunWorktreePlacementV1Schema),
   /** Existing Agent workspace ceiling, independent of tool permission mode. */
   workspaceWrites: z.optional(z.literal('deny')),
   kind: z.optional(ExecutionRunKindSchema),
@@ -467,6 +522,10 @@ export const ExecutionRunStartRequestBaseSchema = lazyZodSchema(() => z.looseObj
   /** Sparse values from an admitted Workflow leaf. An empty object records explicit absence. */
   codingPromptBehaviorOverrides: z.optional(CodingPromptBehaviorOverridesV1Schema),
   intent: ExecutionRunIntentSchema,
+  /** A native Workflow child carries its admitted failure notification owner. */
+  workflowOwnsRunFailure: z.optional(z.literal(true)),
+  /** Runtime choice carried only by a host-admitted detached Workflow Agent start. */
+  tellLeadWhenQuietAfterMs: z.optional(z.nullable(z.number().check(z.positive()))),
   runnerAgentTarget: z.optional(AgentExecutionTargetV1Schema),
   backendTarget: (<I extends zMini.core.$ZodType, O extends zMini.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as zMini.ZodMiniPipe<I, O>)(z.transform(normalizeExecutionRunStartBackendTargetInput), PersistedBackendTargetRefV2Schema),
   instructions: z.optional(z.string()),
@@ -505,7 +564,7 @@ export const ExecutionRunStartRequestBaseSchema = lazyZodSchema(() => z.looseObj
   /** Exact result requested for the initial native turn only. */
   resultContract: zMini.optional(ExecutionRunResultContractV1Schema),
   /** Authored execution cwd; the daemon validates and binds it before start. */
-  cwd: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  cwd: z.optional(WorkspacePathSpellingV1Schema),
   /** Canonical capability selection bound to this Run's working location. */
   capabilitySelection: zMini.optional(SessionCapabilitySelectionAuthoringV1Schema),
   /**
@@ -559,6 +618,7 @@ export const ExecutionRunStartRequestBaseSchema = lazyZodSchema(() => z.looseObj
    * the run does not start when the daemon cannot resolve + materialize the selected auth.
    */
   connectedServices: zMini.optional(zMini.nullable(ConnectedServiceBindingsV2IngressSchema)),
+  teamCredentialBindings: zMini.optional(lazyZodSchema(() => SessionTeamCredentialBindingIntentsV1Schema)),
   /**
    * Bare per-service default tokens (RO-F5): serviceIds asking for their STORED account default. Set by
    * the action boundary alongside `connectedServices` so the run-start owner resolves each named
@@ -629,7 +689,6 @@ export function refineExecutionRunStartRequest(
     });
   }
   refuseUnjoinedProvider(value, ctx);
-  const origin = value.launchOrigin;
   // A Session Run draft starts its recipient before Pending admits the first turn.
   const awaitsComposerInput = value.intent === 'delegate'
     && value.instructions === undefined
@@ -637,9 +696,7 @@ export function refineExecutionRunStartRequest(
     && value.runClass === 'long_lived'
     && value.retentionPolicy === 'resumable'
     && value.ioMode === 'streaming'
-    && ((origin?.kind === 'session' && origin.draftCorrelationId !== undefined
-        && (value.sessionId === undefined || value.sessionId === origin.sessionId))
-      || (origin?.kind === 'discussion' && origin.draftCorrelationId !== undefined));
+    && isExecutionRunDraftLaunchOriginV1(value.launchOrigin, value.sessionId);
   if ((value.intent === 'delegate' || value.intent === 'plan') && !value.instructions?.trim() && !awaitsComposerInput) {
     ctx.addIssue({
       code: 'custom',
@@ -1041,6 +1098,8 @@ export const ExecutionRunDetachedStartRequestV1Schema = lazyZodSchema(() => (<T 
   bootstrapMode: true,
   replay: true,
   launchOrigin: true,
+  workflowOwnsRunFailure: true,
+  tellLeadWhenQuietAfterMs: true,
   teamCredentialSessionBindingConsent: true,
 }), {
   intent: z.literal('task'),

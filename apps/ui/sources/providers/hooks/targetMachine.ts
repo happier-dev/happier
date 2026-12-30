@@ -19,9 +19,9 @@ import {
 import {
     captureActiveServerAccountScopeLifetime,
 } from '@/sync/domains/scope/activeServerAccountScope';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
-import { resolveServerProfileForPortableIdentity } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, resolveServerProfileForPortableIdentity } from '@/sync/domains/server/serverProfiles';
 
 export type ProviderTargetIntent = 'provider-grant';
 
@@ -48,6 +48,8 @@ export type ProviderSettingsTargetV1 = Readonly<{
     serverId: string | null;
     /** The selected Home's Account address, independent of Machine availability. */
     accountServerId: string | null;
+    /** Address to forward when opening another page for the same connection. */
+    connectionRouteTarget: Readonly<{ serverId?: string; machine?: MachineAdministrationTargetV1 }>;
     /** Explicit missing or ambiguous selected Homes must never adopt the active Account. */
     accountAddressAvailable: boolean;
     /** Canonical permission to compose active-Account settings with this target. */
@@ -134,50 +136,61 @@ export function useProviderGatewayMachineRows(scope: ServerAccountScope | null, 
 export function useProviderSettingsTarget(
     options?: Readonly<{ rows?: 'choices' | 'selected'; initialTarget?: MachineAdministrationTargetV1 }>,
 ): ProviderSettingsTargetV1 {
-    const route = useLocalSearchParams<{ machineId?: string | string[]; serverIdentityId?: string | string[] }>();
+    const route = useLocalSearchParams<{ machineId?: string | string[]; serverIdentityId?: string | string[]; serverId?: string | string[] }>();
+    const routeServerId = (Array.isArray(route.serverId) ? route.serverId[0] : route.serverId)?.trim() || undefined;
+    const addressedHome = useServerCredentialAccountScopeBinding(routeServerId);
+    const addressedScope = addressedHome.binding?.scope;
     const routeTarget = React.useMemo(() => readMachineAdministrationTargetRouteParams(route),
         [route.machineId, route.serverIdentityId]);
     const initialTarget = options?.initialTarget ?? routeTarget;
     const selection = useMachineAdministrationTargetSelection(
         MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.providers,
-        initialTarget || options?.rows
+        initialTarget || options?.rows || addressedScope
             ? {
+                ...(addressedScope ? { accountScope: addressedScope } : {}),
                 ...(initialTarget ? { initialTarget } : {}),
                 ...(options?.rows ? { rows: options.rows } : {}),
             }
             : undefined,
     );
+    const selectedTarget = selection.selectedTarget && (!routeServerId
+        || (addressedScope && areServerProfileIdentifiersEquivalent(selection.selectedTarget.serverIdentityId, addressedScope.serverId)))
+        ? selection.selectedTarget : null;
+    const connectionRouteTarget = React.useMemo(() => ({
+        serverId: routeServerId, machine: selectedTarget ?? undefined,
+    }), [routeServerId, selectedTarget]);
     const executionTarget = React.useMemo(() => {
-        const selectedTarget = selection.selectedTarget;
         const resolvedTarget = selection.resolveExecutionTarget();
         return selectedTarget !== null
             && resolvedTarget !== null
             && machineAdministrationTargetsEqual(selectedTarget, resolvedTarget.target)
             ? resolvedTarget
             : null;
-    }, [selection]);
+    }, [selectedTarget, selection]);
     // The sole active-Account lifetime fences captured execution callbacks and owns unselected Home reads.
     const accountLifetime = captureActiveServerAccountScopeLifetime();
-    const homeIdentifier = selection.selectedTarget?.serverIdentityId
-        ?? (accountLifetime?.isCurrent() ? accountLifetime.scope.serverId : null);
-    const homeServerId = homeIdentifier ? getServerProfileById(homeIdentifier)?.id ?? homeIdentifier : null;
-    const selectedServerIdentityId = selection.selectedTarget?.serverIdentityId ?? homeServerId;
+    const activeServerId = accountLifetime?.isCurrent() ? accountLifetime.scope.serverId : null;
+    const selectedServerIdentityId = selectedTarget?.serverIdentityId
+        ?? (routeServerId ? addressedScope?.serverId ?? null : activeServerId);
     const pickerRows = selection.pickerRows;
     const machineRows = useProviderSettingsMachineRows(pickerRows, selectedServerIdentityId);
     // Identity, not object identity: the candidate projection rebuilds on every
     // machine heartbeat, and a resolver that churned with it would restart the
     // mutation scope — discarding the result of a write already in flight.
-    const expectedMachineId = selection.selectedTarget?.machineId ?? null;
+    const expectedMachineId = selectedTarget?.machineId ?? null;
     const resolveExecutionTarget = selection.resolveExecutionTarget;
     // The sole active-Account lifetime, not a Provider-owned epoch. It is
     // stable while one Account is mounted, so binding the resolver to it does
     // not restart an in-flight mutation scope.
-    const accountProfile = selection.selectedTarget
-        ? resolveServerProfileForPortableIdentity(selection.selectedTarget.serverIdentityId)
+    const accountProfile = !routeServerId && selectedTarget
+        ? resolveServerProfileForPortableIdentity(selectedTarget.serverIdentityId)
         : null;
-    const accountServerId = accountProfile
-        ? accountProfile.kind === 'resolved' ? accountProfile.profile.id : null
-        : accountLifetime?.isCurrent() ? accountLifetime.scope.serverId : null;
+    const accountServerId = routeServerId ? addressedScope?.serverId ?? null
+        : accountProfile ? accountProfile.kind === 'resolved' ? accountProfile.profile.id : null
+            : activeServerId;
+    const selectedTargetServerMatchesActiveAccount = routeServerId
+        ? Boolean(accountServerId && activeServerId && areServerProfileIdentifiersEquivalent(accountServerId, activeServerId))
+        : selection.selectedTarget === null ? activeServerId !== null : selection.selectedTargetServerMatchesActiveAccount;
     const accountAddressAvailable = accountServerId !== null;
     const resolveCurrentTarget = React.useCallback((intent?: ProviderTargetIntent) => {
         if (accountLifetime && !accountLifetime.isCurrent()) return null;
@@ -203,11 +216,10 @@ export function useProviderSettingsTarget(
         serverId: executionTarget?.serverId ?? accountServerId,
         accountServerId,
         accountAddressAvailable,
-        selectedTargetServerMatchesActiveAccount: selection.selectedTarget === null
-            ? accountLifetime?.isCurrent() === true
-            : selection.selectedTargetServerMatchesActiveAccount,
+        connectionRouteTarget,
+        selectedTargetServerMatchesActiveAccount,
         machineRows,
         resolveCurrentTarget,
         machineGrantTargetReady: resolveCurrentTarget('provider-grant') !== null,
-    }), [accountAddressAvailable, accountLifetime, accountServerId, executionTarget, machineRows, resolveCurrentTarget, selection]);
+    }), [accountAddressAvailable, accountServerId, connectionRouteTarget, executionTarget, machineRows, resolveCurrentTarget, selectedTargetServerMatchesActiveAccount, selection]);
 }

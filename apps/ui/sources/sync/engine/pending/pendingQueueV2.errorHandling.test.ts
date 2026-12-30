@@ -402,19 +402,22 @@ describe('pendingQueueV2 error handling', () => {
     });
 
     it.each([
-        { body: { error: 'forbidden' }, refusal: { code: 'forbidden' }, says: 'errors.permissionDenied' },
-        { body: { error: 'team_seat_required' }, refusal: { code: 'team_seat_required' }, says: 'errors.permissionDenied' },
-        { body: { error: 'machine_reach_denied', details: { rule: 'only_own' } },
+        { status: 403, body: { error: 'forbidden' }, refusal: { code: 'forbidden' }, says: 'errors.permissionDenied' },
+        { status: 403, body: { error: 'team_seat_required' }, refusal: { code: 'team_seat_required' },
+            says: 'session.startFailure.teamCredentialBinding.presetSeatRequired' },
+        { status: 403, body: { error: 'machine_reach_denied', details: { rule: 'only_own' } },
             refusal: { code: 'machine_reach_denied', details: { rule: 'only_own' } }, says: 'errors.permissionDenied' },
         // What the Home answers a person with view access.
-        { body: { error: 'forbidden', code: 'session_access_forbidden' }, refusal: { code: 'session_access_forbidden' },
+        { status: 403, body: { error: 'forbidden', code: 'session_access_forbidden' }, refusal: { code: 'session_access_forbidden' },
             says: 'session.pendingMessages.admissionRejected.steerAccessRequired' },
-    ] as const)('keeps the Home’s reason for refusing a send: $refusal.code', async ({ body, refusal, says }) => {
+        { status: 400, body: { error: 'invalid-params', code: 'storage_policy_requires_e2ee' },
+            refusal: { code: 'storage_policy_requires_e2ee' }, says: 'settingsAccount.encryptionRequiredByHome' },
+    ] as const)('keeps the Home’s reason for refusing a send: $refusal.code', async ({ status, body, refusal, says }) => {
         const sessionId = `s_test_enqueue_refused_${refusal.code}`;
         storage.getState().applySessions([buildSession({ sessionId, overrides: { encryptionMode: 'plain' } })]);
         const encryption = await createPendingQueueEncryption({ sessionId, seedByte: 9 });
         const error: unknown = await enqueuePendingMessageV2({ sessionId, text: 'hello', encryption, outboxScope,
-            request: async () => Response.json(body, { status: 403 }) }).catch((caught: unknown) => caught);
+            request: async () => Response.json(body, { status }) }).catch((caught: unknown) => caught);
         expect(error).toMatchObject(refusal);
         expect(isTerminalAuthError(error)).toBe(false);
         // What typed chat then tells the person.
@@ -612,6 +615,24 @@ describe('pendingQueueV2 error handling', () => {
             .toEqual({ status: 'refused', reason: refusedByStatus[status].code });
     });
 
+    it('keeps a confirmed reorder applied when refreshing a loaded queue fails', async () => {
+        const sessionId = 's_test_reorder_refresh_failure';
+        const encryption = await createPendingQueueEncryption({ sessionId, seedByte: 8 });
+        insertEditablePendingMessage(sessionId);
+        storage.getState().applyPendingLoaded(sessionId);
+
+        await expect(reorderPendingMessagesV2({
+            sessionId, orderedLocalIds: ['p1'], encryption,
+            request: async (_path, init) => {
+                if (init?.method === 'POST') return Response.json({ ok: true });
+                throw new Error('Home disconnected during refresh');
+            },
+        })).resolves.toBeUndefined();
+        expect(storage.getState().sessionPending[sessionId]).toMatchObject({
+            isLoaded: true, readState: 'error', messages: [{ localId: 'p1' }],
+        });
+    });
+
     it.each([400, 404] as const)('distinguishes acknowledged reorder rejection %s from an unknown transport outcome', async status => {
         const sessionId = 's_test_reorder_rejected';
         const encryption = await createPendingQueueEncryption({ sessionId, seedByte: 8 });
@@ -631,6 +652,8 @@ describe('pendingQueueV2 error handling', () => {
         }).catch((error: unknown) => error);
         expect(unknownOutcome).toBe(transportFailure);
         expect(resolveListReorderFailure(unknownOutcome, true)).toEqual({ status: 'unknown', reason: 'reorder_failed' });
+        // Before anything was sent, a Home out of reach is named, so the person reads that and not "not available".
+        expect(resolveListReorderFailure(new TypeError('Failed to fetch'), false)).toEqual({ status: 'refused', reason: 'server_unreachable' });
         expect(storage.getState().sessionPending[sessionId]).toBe(prior);
 
         // A 5xx can be emitted after a successful mutation, so it is not a definitive refusal.
@@ -1427,7 +1450,7 @@ describe('pendingQueueV2 error handling', () => {
 
         expect(paths).toEqual([
             `/v2/sessions/${sessionId}/pending/${localId}/delivery/dismiss`,
-            `/v2/sessions/${sessionId}/pending?includeDiscarded=1`,
+            `/v2/sessions/${sessionId}/pending?includeDiscarded=1&includeNativeAnswers=1`,
         ]);
         expect(storage.getState().sessionPending[sessionId]?.messages).toEqual([]);
     });
@@ -1459,7 +1482,7 @@ describe('pendingQueueV2 error handling', () => {
 
         expect(calls.map(({ path }) => path)).toEqual([
             `/v2/sessions/${sessionId}/pending/${localId}/delivery/block`,
-            `/v2/sessions/${sessionId}/pending?includeDiscarded=1`,
+            `/v2/sessions/${sessionId}/pending?includeDiscarded=1&includeNativeAnswers=1`,
         ]);
         expect(calls[0]?.init).toMatchObject({
             method: 'POST',
@@ -1533,7 +1556,7 @@ describe('pendingQueueV2 error handling', () => {
 
         expect(paths).toEqual([
             `/v2/sessions/${sessionId}/pending/${localId}/delivery/handled`,
-            `/v2/sessions/${sessionId}/pending?includeDiscarded=1`,
+            `/v2/sessions/${sessionId}/pending?includeDiscarded=1&includeNativeAnswers=1`,
         ]);
         expect(storage.getState().sessionPending[sessionId]?.messages).toEqual([diagnostic]);
         expect(await loadPendingOutboxForSession(sessionId, outboxScope)).toEqual(quarantinedCustody);
@@ -1731,7 +1754,7 @@ describe('pendingQueueV2 error handling', () => {
         });
         expect(paths).toEqual([
             `/v2/sessions/${sessionId}/pending/reorder`,
-            `/v2/sessions/${sessionId}/pending?includeDiscarded=1`,
+            `/v2/sessions/${sessionId}/pending?includeDiscarded=1&includeNativeAnswers=1`,
         ]);
         expect(storage.getState().sessionPending[sessionId]?.messages
             .filter((message) => message.source === 'server_pending')

@@ -81,7 +81,7 @@ export function createRequesterConnectedAccountPurposeBindingRuntime(input: Read
     nativeReloadController: input.nativeReloadController,
     readQuotaRuntime: input.readQuotaRuntime,
     listTeamResources: createConnectedAccountActionTeamResourceCatalogReader({
-      privateLabelOpen: createCliPrivateLabelActionOpener(credentials.encryption),
+      privateLabelOpen: createCliPrivateLabelActionOpener(credentials),
       homeDomainAction: (...args) => createAccountServerActionDeps({ token: credentials.token, credentials,
         serverId: input.serverId, serverHttpBaseUrl: operationContext.serverHttpBaseUrl }).homeDomainAction!(...args),
     }),

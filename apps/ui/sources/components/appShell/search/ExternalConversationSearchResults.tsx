@@ -222,7 +222,9 @@ function ActivatedResults(props: ExternalConversationSearchResultsProps) {
     listRowsRef.current = listRows;
     const firstMatchedRow = listRows.find((row): row is Extract<ConversationResultRow, { kind: 'candidate' }> => row.kind === 'candidate' && Boolean(row.candidate.match));
     React.useEffect(() => {
-        if (wide && highlight === null && firstMatchedRow) setHighlight(firstMatchedRow.source.describe(firstMatchedRow.candidate));
+        if (!wide || !firstMatchedRow || highlight?.isCurrent()) return;
+        const next = firstMatchedRow.source.describe(firstMatchedRow.candidate);
+        if (next.isCurrent()) setHighlight(next);
     }, [wide, highlight, firstMatchedRow]);
     if (browseScope) return <ExternalSessionsBrowseScreen lockScope={browseScope} accountLifetime={props.accountLifetime} initialSearchTarget="content" initialSearchQuery={props.query} onRequestClose={props.onRequestClose} closeButton />;
     // Lab H1r: the palette keeps its band (the query, and the way back to Search), one group named for where
@@ -247,6 +249,11 @@ function ActivatedResults(props: ExternalConversationSearchResultsProps) {
                 {search.error ? <View style={styles.statusRow}><Text style={styles.statusInline}>{t('externalSessions.browseFailedToLoad')}</Text><TextLinkButton size="meta" tone="strong" label={t('common.retry')} onPress={search.reload} /></View> : null}
                 </>}
                 ListFooterComponent={<>
+                {search.result?.continuations?.map(continuation => continuation.machineId !== null && continuation.sourceKey === undefined
+                    ? <TextLinkButton key={continuation.machineId} testID={`external-conversation-index-more:${continuation.machineId}`} size="meta" tone="strong"
+                        label={allMachines ? [t('externalSessions.browseContentMore'), machineName(continuation.machineId)].join(' · ') : t('externalSessions.browseContentMore')}
+                        disabled={search.loading} onPress={() => { void search.loadMore(continuation); }} />
+                    : null)}
                 {/* How much was covered closes the list (lab H1r "Searched 3,102 conversations"): hits first. */}
                 {coverage ? <Text testID="external-conversation-coverage" style={styles.status}>{coverage}</Text> : null}
                 {failures.length > 0 ? <CoverageFailures failures={failures} sources={sources} machineName={machineName} showMachine={allMachines} defaultExpanded={hitCount === 0}
@@ -498,14 +505,15 @@ function ContentSourceFooter({ source: model }: Readonly<{ source: ContentSource
         && results.candidates.some(candidate => candidate.searchMode === 'standard');
     // Rows only: the agent's mark on each row says whose conversation it is, so a source draws no heading,
     // and a source with nothing to show draws nothing.
+    const canLoadMore = results.nextCursor !== undefined && !busy;
     if (results.candidates.length === 0 && !results.nextCursor) return null;
     return <View testID={`external-conversation-source:${source.key}`}>
         {mixed ? <Text style={styles.status}>{t('conversationSearch.mixedResults')}</Text> : null}
-        {(results.nextCursor && !busy && !results.cancelled) || nothingNew || !props.wide ? <View style={styles.statusRow}>
+        {(canLoadMore) || nothingNew || !props.wide ? <View style={styles.statusRow}>
             {/* A source with no rows has no hit to explain it, so its line always says whose "Search more" this is. */}
             {props.namesSource || results.candidates.length === 0 ? <Text testID={`external-conversation-source-name:${source.key}`} style={[styles.statusInline, props.wide ? null : styles.sourceNameNarrow]}>{[props.showMachine ? props.machineLabel : null, source.label, source.detail].filter(Boolean).join(' · ')}</Text> : null}
             {nothingNew ? <Text testID={`external-conversation-more-result:${source.key}`} style={styles.statusInline}>{t(results.nextCursor ? 'conversationSearch.moreNothingNew' : 'conversationSearch.moreExhausted')}</Text> : null}
-            {results.nextCursor && !busy && !results.cancelled ? <TextLinkButton testID={`external-conversation-more:${source.key}`} size="meta" tone="strong" label={t('externalSessions.browseContentMore')} disabled={props.offline} onPress={searchMore} /> : null}
+            {canLoadMore ? <TextLinkButton testID={`external-conversation-more:${source.key}`} size="meta" tone="strong" label={t('externalSessions.browseContentMore')} disabled={props.offline} onPress={searchMore} /> : null}
             {/* Narrow cards have no preview: the source's full listing is one quiet link away. */}
             {!props.wide ? <TextLinkButton size="meta" label={t('externalSessions.browseContentShow')} onPress={props.onShow} /> : null}
         </View> : null}

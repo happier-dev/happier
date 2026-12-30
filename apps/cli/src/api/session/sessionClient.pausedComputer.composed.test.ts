@@ -13,13 +13,14 @@ import { waitForNextPermissionModeMessage } from '@/agent/runtime/waitForNextPer
 import axios from '@/api/client/credentialAxios';
 import { ApiMachineClient } from '@/api/apiMachine';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { prepareDaemonHomeIrohTransport } from '@/daemon/peer/iroh/daemonHomeIrohTransport';
 import { getDirectHttpAgents } from '@/utils/proxy/agents';
 import type { ClientToServerEvents, ServerToClientEvents } from '@/api/types';
 import { createApiSessionSocketStub, createSessionRuntimeActivityHomeStub, resolveApiSessionSocketDefaultAck } from '@/testkit/backends/apiSessionSocketHarness';
 import { createAccountEncryptionCurrentnessFixture, createMockSession, createPlainSessionFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { addRestrictedSessionRuntimeCallProof } from './client/transport/restrictedSessionRuntimeCallProof';
 import { ApiSessionClient } from './sessionClient';
 
 /** A Home behind a network that can forget the connections of a computer that was paused. */
@@ -120,10 +121,13 @@ describe('a computer that comes back from a pause', () => {
         { currentStorageState: 'snapshot_complete', mode: 'e2ee', selectedModel: 'guestbed/fixture-alt' },
         { currentStorageState: 'machine_only', mode: 'plain', selectedModel: 'guestbed/fixture-alt' },
         { currentStorageState: 'hosted', mode: 'plain', selectedModel: 'guestbed/fixture-alt' },
-    ] as const)('settles a selected model before dispatch in $currentStorageState ($mode, $selectedModel)', async ({
-        currentStorageState, mode, selectedModel,
-    }) => {
-        const id = 'selected-model';
+        { currentStorageState: 'hosted', mode: 'e2ee', selectedModel: 'guestbed/fixture-alt', scoped: true },
+    ] as const)('settles a selected model before dispatch in $currentStorageState ($mode, $selectedModel)', async (fixture) => {
+        const { currentStorageState, mode, selectedModel } = fixture;
+        const scoped = 'scoped' in fixture;
+        const id = scoped ? 'scoped-selected-model' : 'selected-model';
+        const token = scoped ? 'machine-token' : 'test-token';
+        const proof = { 'x-fixture-session-proof': 'signed' };
         const machineId = 'machine-1';
         const home = fastify();
         let featuresRead = false;
@@ -132,13 +136,17 @@ describe('a computer that comes back from a pause', () => {
             return { features: {}, capabilities: { session: { publisherAuthority: { protocolVersion: 1 } } } };
         });
         let dividerWrites = 0;
-        home.post(`/v2/sessions/${id}/agent-transition/cutover/route-model`, async (_request, reply) => {
+        home.post(`/v2/sessions/${id}/agent-transition/cutover/route-model`, async (request, reply) => {
+            if (scoped && (request.headers.authorization !== `Bearer ${token}` || request.headers['x-fixture-session-proof'] !== 'signed')) {
+                return reply.code(403).send({ error: 'credential_scope_denied' });
+            }
             if (currentStorageState !== 'hosted') return reply.code(400).send({ error: 'invalid-params' });
             dividerWrites++;
             return { success: true, dividerSeq: 1 };
         });
         cleanups.push(() => home.close());
         const serverUrl = await home.listen({ host: '127.0.0.1', port: 0 });
+        if (scoped) addRestrictedSessionRuntimeCallProof({ sessionId: id, serverUrl, token, proof });
         const activity = createSessionRuntimeActivityHomeStub({ machineId });
         const socket = createApiSessionSocketStub({
             connected: false,
@@ -150,10 +158,11 @@ describe('a computer that comes back from a pause', () => {
             currentStorageState,
             ...(currentStorageState === 'snapshot_complete' ? { externalLinkedRuntimeBound: true as const } : {}),
         };
-        const client = new ApiSessionClient('test-token', session, {
+        const client = new ApiSessionClient(token, session, {
             transport: {
                 serverId: 'selected-model-home',
                 serverUrl,
+                ...(scoped ? { sessionDetailProof: async () => proof } : {}),
                 createSessionSocketTransport: () => ({
                     socket: socket as unknown as Socket<ServerToClientEvents, ClientToServerEvents>,
                     transport: {
@@ -167,7 +176,7 @@ describe('a computer that comes back from a pause', () => {
                     },
                 }),
             },
-            metadataAuthority: { kind: 'owner', credentials: { token: 'test-token', encryption: null } },
+            metadataAuthority: scoped ? { kind: 'shared_editor' } : { kind: 'owner', credentials: { token, encryption: null } },
             localMachineId: machineId,
             durableMutationDeliveryInitiallyActive: false,
         });
@@ -335,7 +344,7 @@ describe('a computer that comes back from a pause', () => {
         const network = await createHomeBehindNetwork(false, true);
         cleanups.push(network.close);
         await runWithServerHttpBaseUrl(network.url, async () => {
-            const { installationId } = readOrCreateInstallationIdentitySync();
+            const { installationId } = await readOrCreateInstallationIdentity();
             const token = 'test-token';
             const home = await prepareDaemonHomeIrohTransport({ runtime: null, profile: { serverUrl: network.url }, token });
             cleanups.unshift(() => home.release());

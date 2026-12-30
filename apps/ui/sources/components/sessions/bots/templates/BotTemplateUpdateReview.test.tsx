@@ -5,6 +5,8 @@ import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import { BotTemplateUpdateApplyInputV1Schema, BotTemplateUpdateDiffResultV1Schema,
     type BotTemplateUpdateApplyInputV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
+import { compareSkillUpdateFilesV1 } from '@happier-dev/protocol/prompts/library/skills/skillUpdateFilesV1';
+import { DiffViewer } from '@/components/ui/code/diff/DiffViewer';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
@@ -18,6 +20,7 @@ import { registerCurrentUiContextActionPort } from '@/components/appShell/curren
 import { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { BotTemplateUpdateForm } from './BotTemplateUpdateReview';
+import { BotTemplateConnectionsSetup, EMPTY_BOT_TEMPLATE_SETUP, getBotTemplateSetupReadiness } from './BotTemplateSetup';
 
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
@@ -59,6 +62,16 @@ describe('template update review', () => {
         expect(screen.getTextContent()).toContain('Ana');
         expect(screen.getTextContent()).toContain('botTemplates.shared');
     });
+    it('says why the source can\'t be opened and offers a retry only when one can help', async () => {
+        const controls = { mutation: { kind: 'idle' as const }, reload: async () => {}, skip: async () => {}, stop: async () => {}, apply: async () => {} };
+        const screen = await renderScreen(<BotTemplateUpdateForm review={reviewFixture()} ready update={{ ...controls,
+            errorCode: 'recipient_key_unavailable', refusal: 'plain_account' }} />);
+        expect(screen.getTextContent()).toContain('botTemplates.encryptedAccountRequired');
+        expect(screen.getTextContent()).not.toContain('common.retry');
+        await screen.update(<BotTemplateUpdateForm review={reviewFixture()} ready update={{ ...controls, errorCode: 'network_error', refusal: null }} />);
+        expect(screen.getTextContent()).toContain('common.retry');
+        await screen.unmount();
+    });
     // REAL-USER-PASS F8: the page named the template over the person's own Bot and dumped the whole document.
     it("leads with the recipient's own Bot and the changed lines, and says what Update will do", async () => {
         const { storage } = await import('@/sync/domains/state/storageStore');
@@ -82,8 +95,34 @@ describe('template update review', () => {
         expect(text).not.toContain('New section');
         await screen.pressByTestIdAsync('bot-template-update:taken');
         expect(changedWords('bot-template-update:taken:1:theirs.changed')).toBe('New section');
+        expect(screen.findAllHostsByTestId('bot-template-update:taken:1:mine')).toHaveLength(0);
         // The resulting document stays behind its own disclosure.
         expect(screen.findByTestId('bot-template-update:preview-read')).toBeNull();
+        await screen.unmount();
+    });
+    it('attributes removed instructions to the contributor who removed them', async () => {
+        const fixture = reviewFixture();
+        const role = fixture.startsAs.role!;
+        const review = BotTemplateUpdateDiffResultV1Schema.parse({ ...fixture, startsAs: { ...fixture.startsAs,
+            role: { ...role, comparison: { segments: [
+                { index: 0, kind: 'conflict', base: 'Water the herbs.\n', mine: 'Water the mint.\n', theirs: '' },
+                { index: 1, kind: 'theirs', base: 'Check the forecast.\n', mine: 'Check the forecast.\n', theirs: '' },
+                { index: 2, kind: 'theirs', base: 'Write at noon.\n', mine: 'Write at noon.\n', theirs: 'Write at dusk.\n' },
+            ], text: 'Water the mint.\nWrite at dusk.\n' } } } });
+        const screen = await renderScreen(<BotTemplateUpdateForm review={review} ready update={{ mutation: { kind: 'idle' },
+            errorCode: null, reload: async () => {}, skip: async () => {}, stop: async () => {}, apply: async () => {} }} />);
+        const conflict = 'bot-template-update:instructions:0:theirs';
+        expect(screen.findAllHostsByTestId(conflict).some(row => screen.getTextContent(row).includes('Ana'))).toBe(true);
+        expect(screen.findByTestId(`${conflict}.removed`)?.props.children).toBe('Water the herbs.');
+
+        await screen.pressByTestIdAsync('bot-template-update:taken');
+        const taken = 'bot-template-update:taken:1:theirs';
+        expect(screen.getTextContent(screen.findByTestId(taken)!)).toContain('Ana');
+        expect(screen.findByTestId(`${taken}.removed`)?.props.children).toBe('Check the forecast.');
+        // A replaced line keeps its earlier wording beside the new one.
+        const before = screen.findByTestId('bot-template-update:taken:2:mine')!;
+        expect(screen.getTextContent(before)).toContain('Write at noon');
+        expect(screen.getTextContent(screen.findByTestId('bot-template-update:taken:2:theirs')!)).toContain('Write at dusk');
         await screen.unmount();
     });
     it('shows the changed first task and reviews the installed Preset separately', async () => {
@@ -106,6 +145,20 @@ describe('template update review', () => {
         expect(submitted?.startsAs?.role?.expectedRevision).toEqual({ headerVersion: 2, bodyVersion: 4 });
         expect(submitted?.startsAs?.preset).toBeUndefined();
         expect(submitted).not.toHaveProperty('firstTask');
+        await screen.unmount();
+    });
+    it('says which tool the new version no longer needs', async () => {
+        const fixture = reviewFixture();
+        const update = { mutation: { kind: 'idle' as const }, errorCode: null, reload: async () => {},
+            skip: async () => {}, stop: async () => {}, apply: async () => {} };
+        const same = await renderScreen(<BotTemplateUpdateForm review={fixture} ready update={update} />);
+        expect(same.getTextContent()).not.toContain('botTemplateRecipient.needs');
+        await same.unmount();
+        const screen = await renderScreen(<BotTemplateUpdateForm ready update={update}
+            review={BotTemplateUpdateDiffResultV1Schema.parse({ ...fixture, acceptedSuggestions: { needs: ['Harvest search'] } })} />);
+        expect(screen.getTextContent()).toContain('botTemplateRecipient.needs');
+        expect(screen.getTextContent()).toContain('Harvest search');
+        expect(screen.getTextContent()).toContain('common.none');
         await screen.unmount();
     });
     it('keeps unchanged first tasks quiet and shows removal explicitly', async () => {
@@ -137,14 +190,50 @@ describe('template update review', () => {
         expect(removed.getTextContent()).toContain('common.none');
         await removed.unmount();
     });
+    it('shows the installed side for whole-file removals and binary replacements', async () => {
+        const original = { path: 'notes.txt', contentKind: 'utf8' as const, contentBase64: 'b3JpZ2luYWw=' };
+        const edited = { path: 'local.txt', contentKind: 'utf8' as const, contentBase64: 'bG9jYWw=' };
+        const binary = { path: 'image.bin', contentKind: 'binary' as const, contentBase64: 'AAE=' };
+        const files = compareSkillUpdateFilesV1([original, edited, binary], [{ ...binary, contentBase64: 'AAI=' }],
+            [original, { ...edited, contentBase64: original.contentBase64 }, binary]);
+        const review = BotTemplateUpdateDiffResultV1Schema.parse({ ...reviewFixture(), skills: [{
+            key: 'herbs', title: 'Herbs', status: 'existing', canTake: true, skillId: 'herbs-copy', revision: 'r1', files,
+        }] });
+        let submitted: BotTemplateUpdateApplyInputV1 | undefined;
+        const screen = await renderScreen(<BotTemplateUpdateForm review={review} ready update={{ mutation: { kind: 'idle' },
+            errorCode: null, reload: async () => {}, skip: async () => {}, stop: async () => {},
+            apply: async input => { submitted = input; } }} />);
+        const selected = (path: string, side: 'mine' | 'theirs') =>
+            screen.findByTestId(`bot-template-update:file:herbs:${path}:${side}`)?.props.accessibilityState?.checked;
+        const removal = () => screen.findAllByType(DiffViewer).find(node => node.props.filePath === 'notes.txt')?.props.prose.kept;
+        expect(selected('notes.txt', 'theirs')).toBe(true);
+        expect(removal()).toBe('new');
+        expect(selected('local.txt', 'mine')).toBe(true);
+        expect(selected('image.bin', 'theirs')).toBe(true);
+        await screen.pressByTestIdAsync('bot-template-update:apply');
+        expect(submitted?.skills?.herbs.choices).toBeUndefined();
+
+        await screen.pressByTestIdAsync('bot-template-update:file:herbs:notes.txt:mine');
+        await screen.pressByTestIdAsync('bot-template-update:file:herbs:image.bin:mine');
+        expect(removal()).toBe('old');
+        expect(selected('image.bin', 'mine')).toBe(true);
+        await screen.pressByTestIdAsync('bot-template-update:apply');
+        expect(submitted?.skills?.herbs.choices).toEqual({ 'notes.txt': 'mine', 'image.bin': 'mine' });
+        await screen.unmount();
+    });
+
     it.each([false, true])('uses the owner’s Add availability for a deleted skill (canTake=%s)', async canTake => {
         const review = BotTemplateUpdateDiffResultV1Schema.parse({ ...reviewFixture(), skills: [{ key: 'herbs', title: 'Herbs',
-            status: 'deleted', canTake, files: [] }] });
+            status: 'deleted', canTake, files: compareSkillUpdateFilesV1([], canTake
+                ? [{ path: 'image.bin', contentKind: 'binary', contentBase64: 'AAI=' }]
+                : [], [{ path: 'image.bin', contentKind: 'binary', contentBase64: 'AAE=' }]) }] });
         let submitted: BotTemplateUpdateApplyInputV1 | undefined;
         const screen = await renderScreen(<BotTemplateUpdateForm review={review} ready update={{ mutation: { kind: 'idle' },
             errorCode: null, reload: async () => {}, skip: async () => {}, stop: async () => {},
             apply: async input => { submitted = input; } }} />);
         expect(screen.findByTestId('bot-template-update:skill:herbs:take')?.props.disabled).toBe(!canTake);
+        expect(screen.findByTestId('bot-template-update:file:herbs:image.bin:mine')).toBeNull();
+        expect(screen.findByTestId('bot-template-update:file:herbs:image.bin:theirs')).toBeNull();
         await screen.pressByTestIdAsync('bot-template-update:apply');
         expect(submitted?.skills?.herbs.choice).toBe('skip');
         if (canTake) {
@@ -230,6 +319,37 @@ describe('template update review', () => {
         await screen.update(<BotTemplateUpdateForm review={review} update={update} ready setup={{ value, ready: true, content: null }} />);
         await screen.pressByTestIdAsync('bot-template-update:apply');
         expect(submitted?.setup).toEqual(value);
+        await screen.unmount();
+    });
+
+    it('can apply an update after walking back a partial optional MCP binding', async () => {
+        const review = BotTemplateUpdateDiffResultV1Schema.parse({ ...reviewFixture(), needs: {
+            software: [], connectedAccounts: [], mcpServers: [{ key: 'search', name: 'Search', requirement: 'optional',
+                purpose: 'Find plants', skipConsequence: 'No search',
+                definition: { name: 'search', transport: 'stdio', stdio: { command: { kind: 'literal', value: 'search-mcp' }, args: [] },
+                    env: { INDEX: { kind: 'input', key: 'index' }, REGION: { kind: 'input', key: 'region' } },
+                    inputs: [
+                        { key: 'index', label: 'Index', purpose: 'Choose index', secret: false, required: true },
+                        { key: 'region', label: 'Region', purpose: 'Choose region', secret: false, required: true },
+                    ] },
+            }],
+        } });
+        let submitted: BotTemplateUpdateApplyInputV1 | undefined;
+        function Review() {
+            const [value, onChange] = React.useState(EMPTY_BOT_TEMPLATE_SETUP);
+            return <BotTemplateUpdateForm review={review} ready update={{ mutation: { kind: 'idle' }, errorCode: null,
+                reload: async () => {}, skip: async () => {}, stop: async () => {},
+                apply: async input => { submitted = BotTemplateUpdateApplyInputV1Schema.parse(input); } }}
+                setup={{ value, onChange, ready: getBotTemplateSetupReadiness(review.needs, value).ready,
+                    content: <BotTemplateConnectionsSetup needs={review.needs} value={value} onChange={onChange} scope={null} /> }} />;
+        }
+        const screen = await renderScreen(<Review />);
+        await act(async () => { screen.changeTextByTestId('bot-template-mcp-search-index', 'herbs'); });
+        expect(screen.findByTestId('bot-template-update:apply')?.props.disabled).toBe(true);
+        await screen.pressByTestIdAsync('bot-template-mcp-search-skip');
+        expect(screen.findByTestId('bot-template-update:apply')?.props.disabled).toBe(false);
+        await screen.pressByTestIdAsync('bot-template-update:apply');
+        expect(submitted?.setup?.mcpServers).toEqual([{ key: 'search', selection: { action: 'skip' } }]);
         await screen.unmount();
     });
 

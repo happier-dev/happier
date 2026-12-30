@@ -37,7 +37,7 @@ export async function readScmHostingRepository(input: Readonly<{
         const repository = await capability.getRepository({ provider, owner: name.slice(0, separator),
             repositoryName: name.slice(separator + 1), ...(input.signal ? { signal: input.signal } : {}) });
         current();
-        if (!repository) return { success: true, kind: 'unknown' };
+        if (repository === null) return { success: true, kind: 'not_found' };
         if (repository.visibility === 'private' || repository.visibility === 'internal') return { success: true, kind: 'private' };
         if (repository.visibility !== 'public') return { success: true, kind: 'unknown' };
         const publicResult = ScmHostingRepositoryGetResponseV1Schema.safeParse({ success: true, kind: 'public',

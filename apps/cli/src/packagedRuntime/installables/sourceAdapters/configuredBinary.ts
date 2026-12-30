@@ -1,3 +1,4 @@
+import { resolveExecutableCommand } from '@happier-dev/cli-common/process';
 import { compareVersions } from '@happier-dev/cli-common/update';
 import type { InstallableDependencyDescriptor } from '@happier-dev/protocol';
 import { resolveManagedDependencyCommand, validateManagedDependencyCommand, type ManagedDependencyCommand } from '@happier-dev/cli-common/agents';
@@ -20,7 +21,13 @@ export function createConfiguredBinaryRuntimeInstallableAdapter(
     binaryName, displayName: descriptor.display.name, declaration, env, resolveExistingManagedBinPath,
     currentWorkingDirectory: sessionWorkingDirectory(),
   });
-  const validate = (spec: ManagedDependencyCommand, env: NodeJS.ProcessEnv) => validateManagedDependencyCommand(spec, binaryName, { env });
+  const resolveSystemCommand = (env: NodeJS.ProcessEnv) => resolveExecutableCommand(binaryName, { env, cwd: sessionWorkingDirectory() });
+  const validate = (spec: ManagedDependencyCommand, env: NodeJS.ProcessEnv, systemCommand: string | null) => {
+    if (spec.command !== binaryName) return validateManagedDependencyCommand(spec, binaryName, { env });
+    return systemCommand
+      ? { ok: true as const }
+      : { ok: false as const, errorMessage: `${binaryName} is not available on PATH` };
+  };
 
   return {
     ...hostAdapter,
@@ -30,9 +37,9 @@ export function createConfiguredBinaryRuntimeInstallableAdapter(
     detectLaunchResolution: async (params = {}) => {
       const env = params.env ?? sessionProcessEnvironment();
       try {
-        const resolved = resolveSpawn(env);
-        const availability = validate(resolved, env);
         const managedPath = resolveManagedBin(env);
+        const resolved = resolveSpawn(env, () => managedPath);
+        const availability = validate(resolved, env, resolved.command === binaryName ? resolveSystemCommand(env) : null);
         return {
           availability,
           canAutoInstall: !hasExplicitOverride(env) && resolved.command === binaryName && !availability.ok,
@@ -50,12 +57,13 @@ export function createConfiguredBinaryRuntimeInstallableAdapter(
       try {
         const explicitOverride = hasExplicitOverride(env);
         const managedPath = resolveManagedBin(env);
-        const systemAvailable = validate({ command: binaryName, args: [] }, env).ok;
-        const resolved = resolveSpawn(env, params.sourcePreference !== 'managed-first' && systemAvailable ? () => null : resolveManagedBin);
-        const availability = validate(resolved, env);
+        const preferSystem = params.sourcePreference !== 'managed-first';
+        const systemCommand = !explicitOverride && (preferSystem || !managedPath) ? resolveSystemCommand(env) : null;
+        const resolved = resolveSpawn(env, () => preferSystem && systemCommand ? null : managedPath);
+        const availability = validate(resolved, env, systemCommand);
         if (!availability.ok) return { ok: false, errorMessage: availability.errorMessage, canAutoInstall: !explicitOverride && resolved.command === binaryName };
         return {
-          ok: true, command: resolved.command, args: resolved.args,
+          ok: true, command: resolved.command === binaryName ? systemCommand! : resolved.command, args: resolved.args,
           source: explicitOverride ? 'user_config' : managedPath && resolved.command === managedPath ? 'managed' : resolved.command === binaryName ? 'system' : 'unknown',
         };
       } catch (error) {

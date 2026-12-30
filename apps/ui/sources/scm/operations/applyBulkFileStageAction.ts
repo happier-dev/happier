@@ -52,9 +52,9 @@ export async function applyBulkFileStageAction(input: Readonly<{
             storage.getState().markSessionProjectScmCommitSelectionPaths(sessionId, paths, serverId);
         } else {
             storage.getState().unmarkSessionProjectScmCommitSelectionPaths(sessionId, paths, serverId);
-        }
-        for (const path of paths) {
-            storage.getState().removeSessionProjectScmCommitSelectionPatch(sessionId, path, serverId);
+            for (const path of paths) {
+                storage.getState().removeSessionProjectScmCommitSelectionPatch(sessionId, path, serverId);
+            }
         }
         reportSessionScmOperation({
             state: storage.getState(),

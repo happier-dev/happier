@@ -4,6 +4,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { useHappierCollectionLayout } from '@happier-dev/plugin-ui/presentation';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { showStoreSoftwarePresetReview } from '@/components/store/StoreSoftwareReview';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -19,7 +20,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SkeletonItem } from '@/components/ui/lists/SkeletonRows';
 import { Switch } from '@/components/ui/forms/Switch';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
-import { machinePresetEditDraftUpdatePatch } from '@/sync/domains/machines/presets/machinePresetEditDraft';
+import { machinePresetEditDraftContent } from '@/sync/domains/machines/presets/machinePresetEditDraft';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { useTeamBinding } from '@/hooks/teams/useTeamBinding';
 import { getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
@@ -28,12 +29,11 @@ import { resolveMachinePickerPresence } from '@/sync/domains/machines/identity/r
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
 import { getMachineDisplayName, getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t } from '@/text';
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
-import { describeRetention } from './managedRetentionPresentation';
+import { describeRetention, describeRetentionConsequence } from './managedRetentionPresentation';
 import { resolveHomeMadeMachineRetentionV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { MachinePresetDetail, managedPresetLimitRow, type MachinePresetDetailModel } from './MachinePresetDetail';
 import { ManagedReceiptPageLayout } from './ManagedReceiptPageLayout';
@@ -47,11 +47,14 @@ import type { HostedWorkerSecretPinV1 } from '@happier-dev/protocol/account/sett
 import { buildManagedMachineConfigurationRoute } from './managedMachineConfigurationRoute';
 import { useManagedControllerScope } from './useManagedControllerScope';
 import { describeControllerPresence, managedFromField } from './managedFromField';
-import { buildManagedConfigurationReceipt, managedCredentialReceiptTargets, managedSizeDimensions } from './managedConfigurationPresentation';
-import { cloudComputerSizeFacts, describeCloudComputerHours } from './cloudComputerPresentation';
+import { buildManagedConfigurationReceipt, readDeclaredManagedBilling, managedCredentialReceiptTargets } from './managedConfigurationPresentation';
+import { cloudComputerSizeText } from './managedSizePresentation';
+import { describeCloudComputerHours, describeCloudComputerSizeRefusal } from './cloudComputerPresentation';
 import { useCloudComputerOffer } from './useCloudComputerOffer';
 import { useCloudComputerHoldsHours } from './useRunningCloudComputers';
+import { describePresetArchiveShareRecordFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { describeManagedPresetAvailabilityFailure, describeManagedPresetUnopened, describeManagedPresetReadFailure } from './managedNativeFailurePresentation';
+import { describeMachinePresenceLine, projectMachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
 import { findPresetLastSavedFacts } from './managedPresetHistory';
 import { useQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountTargetPresentations';
 import { useMachinePresetDetail, useMachinePresetConfiguration, useMachinePresetPreparation } from './useMachinePresets';
@@ -98,13 +101,13 @@ function MachinePresetPrepareSection(props: Readonly<{
     const operation = preparation.operation;
     const active = !preparation.interrupted && (preparation.awaitingOperation
         || operation !== null && !isActionOperationTerminal(operation.snapshot.state));
-    const retry = preparation.interrupted || preparation.reportedStatus === 'failed' || preparation.reportedStatus === 'cancelled'
+    const retry = preparation.error !== null || preparation.interrupted || preparation.reportedStatus === 'failed' || preparation.reportedStatus === 'cancelled'
         || operation?.snapshot.state === 'failed' || operation?.snapshot.state === 'cancelled';
     // The image's reported state in the one owner's words (the Presets table says the same): "Image ready", "Image out
     // of date", "Not built yet". A live operation, an interruption or a failed request says its own word first.
     const image = describePresetImage({ ...props.preset, preparation: props.preparation }, preparation.readySummary);
     const settledReady = preparation.reportedStatus === 'ready' && !active && !retry;
-    const status = preparation.error ? t('ui.pluginUi.actionFailed') : preparation.interrupted ? t('voiceAssistant.interrupted')
+    const status = preparation.interrupted ? t('voiceAssistant.interrupted')
         : settledReady ? image.word
         : operation
             ? describeActionOperationStatusLabel(resolveActionOperationStatus(operation.snapshot, operation.observation).label)
@@ -117,7 +120,7 @@ function MachinePresetPrepareSection(props: Readonly<{
             title={t('common.stop')} disabled={disabled || preparation.stopControl.pending || preparation.stopControl.stopRequested}
             loading={preparation.stopControl.pending} onPress={preparation.stopControl.requestStop} />
         : !active ? <SectionActionButton testID={retry ? 'machine-preset.preparation.retry' : 'machine-preset.preparation.prepare'}
-            title={retry || preparation.error ? t('common.retry') : built ? t('machinePresets.prepareRebuild') : t('machinePresets.prepareBuild')}
+            title={retry ? t('common.retry') : built ? t('machinePresets.prepareRebuild') : t('machinePresets.prepareBuild')}
             disabled={disabled || machineId === null} loading={preparation.pending}
             onPress={() => fireAndForget(preparation.prepare(), { tag: 'MachinePresetView.prepare' })} /> : null;
     // Turning the switch on is asking for an image: once a revision that wants one is saved, its build starts through the
@@ -143,8 +146,8 @@ function MachinePresetPrepareSection(props: Readonly<{
     const statusLine = building ? startedAt != null ? t('machinePresets.prepareStarted', { time: formatAsOfTime(startedAt) }) : null
         : describePreparedImageBuilt(summary);
     // A failed build says why in one line, with its typed cause behind Details and Retry in the same place.
-    const failure = active || preparation.interrupted || preparation.error ? null
-        : describePresetPreparationFailure(preparation.prepared, operation?.snapshot ?? null);
+    const failure = preparation.error || !active && !preparation.interrupted
+        ? describePresetPreparationFailure(preparation.prepared, operation?.snapshot ?? null, preparation.error) : null;
     const steps = building || retry ? projectPresetPreparationSteps(preparation.steps) : [];
     return <ItemGroup testID="machine-preset.prepare" title={t('machinePresets.prepareSection')}
         description={t(props.bills ? 'machinePresets.prepareSectionHelp' : 'machinePresets.prepareSectionHelpLocal')}>
@@ -244,7 +247,7 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
     type EditPatch = Parameters<typeof detail.update>[0];
     const [pendingEdit, setPendingEdit] = React.useState<EditPatch | null>(null);
     const [savingEdit, setSavingEdit] = React.useState<EditPatch | null>(null);
-    const [mutationError, setMutationError] = React.useState<string | null>(null);
+    const [mutationError, setMutationError] = React.useState<{ code: string; details?: unknown } | null>(null);
     const revealArchiveFeedback = React.useRef(false);
     const busy = mutating || approval.approvalPending;
     const teamDenied = preset?.owner.kind === 'team' && (teamState?.team.capabilities.viewTeam === false
@@ -265,15 +268,14 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
         ? visiblePreset.owner.accountId === detail.accountId
         : Boolean(teamState?.team.capabilities.viewTeam);
     const mark = presentation.mark;
-    // A cloud computer of the Home: the App made this preset for one source of hours, and there is nothing in it to choose.
+    // The App made a cloud computer preset for one source of hours.
     const cloudFunding = visiblePreset?.funding?.kind === 'home' ? visiblePreset.funding : null;
     const cloudComputerOffer = useCloudComputerOffer(catalog.binding, { enabled: cloudFunding !== null && visiblePreset?.archivedAt === undefined });
     const hoursHeld = useCloudComputerHoldsHours(props.serverId, catalog.binding?.accountId, visiblePreset?.archivedAt === undefined ? cloudFunding : null);
     const rowMark = presentation.markAt(MANAGED_PROVISIONER_MARK_SIZE.row);
     const homeName = resolveHomeDisplayLabel(getServerProfileById(props.serverId), props.serverId);
     const navigate = (href: string) => {
-        const result = runGuardedNavigation(() => router.push(href as never));
-        if (result !== true) fireAndForget(result, { tag: 'MachinePresetView.navigate' });
+        router.push(href as never);
     };
     const openConfiguration = (edit: boolean) => {
         if (!visibleCreation) return;
@@ -288,12 +290,12 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
         setMutationError(null);
         try {
             const result = await mutation();
-            if (result.kind === 'failed') setMutationError(result.code);
+            if (result.kind === 'failed') setMutationError({ code: result.code, details: result.failure?.details });
             if (result.kind === 'failed' || (result.kind === 'succeeded' && result.value.kind !== 'saved')) {
                 setPendingEdit(null);
             }
         } catch {
-            setMutationError('request_failed');
+            setMutationError({ code: 'request_failed' });
             setPendingEdit(null);
         }
         finally { setMutating(false); }
@@ -316,11 +318,11 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
         provisioner?.descriptor.preparation) ?? { enabled: false };
     // Project files is private content too: every in-place edit carries both, so one never drops the other.
     const desiredProjectFiles = desiredEdit.privateContent ? desiredEdit.privateContent.projectFiles : preset?.projectFiles;
-    // The Credential broker opt-in is private content as well, carried by the same full edit.
+    // The Credential broker opt-in is private content as well.
     const desiredBroker = (desiredEdit.privateContent ? desiredEdit.privateContent.credentialBroker : preset?.credentialBroker) === true;
     // So is which saved permission lets the Home use the preset's own provider account; null removes it.
     const desiredCloudRuns = (desiredEdit.privateContent ?? preset)?.hostedProviderSecretRef ?? null;
-    // No controller is the Home's own; a change still being saved counts, so the next edit never puts the old one back.
+    // Show the controller being saved so the controller row and Project files use the same choice.
     const desiredController = desiredEdit.controller === undefined ? creation?.controller : desiredEdit.controller ?? undefined;
     const editContent = (next: Readonly<{ preparation?: PresetPreparation; projectFiles?: SessionProjectFilesV1; credentialBroker?: boolean;
         hostedProviderSecretRef?: HostedWorkerSecretPinV1 | null }>) => {
@@ -329,16 +331,13 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
         const projectFiles = next.projectFiles ?? desiredProjectFiles;
         const credentialBroker = next.credentialBroker ?? desiredBroker;
         const preparation = next.preparation ?? (desiredEdit.privateContent ? desiredEdit.privateContent.preparation : preset?.preparation);
-        edit(machinePresetEditDraftUpdatePatch({ name: creation.name, setup: creation.setup,
+        const { privateContent } = machinePresetEditDraftContent({ name: creation.name, setup: creation.setup,
             ...(preparation ? { preparation } : {}), ...(projectFiles ? { projectFiles } : {}),
             ...(credentialBroker ? { credentialBroker: true } : {}),
             ...(hostedProviderSecretRef ? { hostedProviderSecretRef } : {}),
-            creation: { launch: creation.launch,
-                ...(creation.controllerPoolId && desiredEdit.controllerPoolId === undefined ? { controllerPoolId: creation.controllerPoolId }
-                    : desiredController ? { controller: desiredController } : {}),
-                ...(creation.retention ? { retention: creation.retention } : {}),
-                ...(creation.wakeOnAcceptedMessage !== undefined ? { wakeOnAcceptedMessage: creation.wakeOnAcceptedMessage } : {}),
-                ...(creation.simultaneousLimit ? { simultaneousLimit: creation.simultaneousLimit } : {}) } }));
+            ...(creation.funding ? { funding: creation.funding } : {}),
+            creation: { launch: creation.launch } });
+        edit({ privateContent });
     };
     const openApproval = () => navigate(buildApprovalHref(approval.approvalId!, props.serverId));
     useCurrentUiContextLocalCommands(approval.approvalId ? [{
@@ -445,41 +444,55 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
             {conflict || mutationError || refusal ? <SurfaceStateCard testID="machine-preset.mutation-error" kind="error" size="line"
                 title={conflict ? t('machinePresets.conflict') : refusal === 'permission_denied' ? t('machinePresets.accessLost')
                     : revealArchiveFeedback.current ? t('machinePresets.archiveFailed') : t('machinePresets.loadFailed')}
-                diagnosticCode={mutationError ?? refusal ?? undefined} action={{ label: t(conflict ? 'managedMachines.actions.review' : 'common.retry'), onPress: () => { setMutationError(null); detail.refresh(); } }} /> : null}
+                reason={describePresetArchiveShareRecordFailure(mutationError?.code, mutationError?.details) ?? undefined}
+                diagnosticCode={mutationError?.code ?? refusal ?? undefined} action={{ label: t(conflict ? 'managedMachines.actions.review' : 'common.retry'), onPress: () => { setMutationError(null); detail.refresh(); } }} /> : null}
         </ItemGroup> : null}
         </>
     </RowArrivalReveal>;
     // What it puts on a Machine leads the page; whoever can manage it edits it in the one editor.
-    const editSetup = canManage && !archived ? visibleCreation ? () => openConfiguration(true)
+    const canEditSetup = canManage && !archived && (!cloudFunding
+        || visiblePreset.contentEncryptionMode === 'e2ee' && visiblePreset.owner.kind === 'account');
+    const editSetup = canEditSetup ? visibleCreation ? () => openConfiguration(true)
         : () => navigate(`/settings/machines/presets/${encodeURIComponent(visiblePreset.id)}?serverId=${encodeURIComponent(props.serverId)}&edit=true`) : undefined;
-    const setup: MachinePresetDetailModel['setup'] = { value: visiblePreset.setup, scope: detail.scope, ...(editSetup && !cloudFunding ? { onEdit: editSetup } : {}) };
+    const setup: MachinePresetDetailModel['setup'] = { value: visiblePreset.setup, scope: detail.scope, ...(editSetup ? { onEdit: editSetup } : {}) };
     const audience: MachinePresetDetailModel['audience'] = { title: ownerTitle,
         description: visiblePreset.owner.kind === 'account' ? t('machinePresets.audiencePersonalHelp') : undefined,
         leading: <Icon name={visiblePreset.owner.kind === 'team' ? 'users' : 'user-circle'} color={theme.colors.text.secondary} />,
         subtitle: [canUse ? t('machinePresets.canUse') : null, canManage ? t('machinePresets.canManage') : null].filter(Boolean).join(' · ') };
+    const joinedPresence = (row: (typeof detail.history)[number]) => {
+        const joined = machines?.find(machine => machine.id === row.machine.enrolledMachineId);
+        return joined ? describeMachinePresenceLine(joined, presenceNowMs, projectMachineManagedPresence(joined, row.machine, row.title),
+            catalog.binding?.isCurrent() ? catalog.binding.scope : null).label : null;
+    };
     // Under "Made from this preset" a row is the machine, who made it and its state (lab m-presets); an
     // older revision says so, since edits apply only to machines made after them.
     const madeMachines = (mark: React.ReactNode): MachinePresetDetailModel['machines'] => detail.history.map(row => ({ id: row.managedId, title: row.title,
         subtitle: [row.machine.custodianAccountId === detail.accountId ? t('machinePresets.historyYou') : null,
             row.presetRevision !== visiblePreset.revision ? t('machinePresets.historyRevision', { revision: row.presetRevision }) : null,
-            row.subtitle].filter(Boolean).join(' · '),
+            row.subtitle ?? joinedPresence(row)].filter(Boolean).join(' · '),
         mark, onPress: () => navigate(row.href) }));
-    // A setup-only preset: what it sets up, who can use it, and archive; nothing about creating Machines.
+    const setupScope = detail.scope;
+    // Setup-only and Home-funded presets share the editor for presets without a provider launch.
     if (!visibleCreation) return <MachinePresetDetail compact={layout?.mode !== 'split'} testID="machine-preset.detail" model={{
         name: visiblePreset.name, setup,
         mark: <ManagedPresetMark serverId={props.serverId} preset={visiblePreset} size={MANAGED_PROVISIONER_MARK_SIZE.header} />,
-        description: cloudFunding ? archived ? undefined : t('machinePresets.purposePersonal', { what: t('common.machine') }) : t('machinePresets.setupOnlyPurpose'),
+        description: cloudFunding ? archived ? undefined : describeCloudComputerSizeRefusal(cloudComputerOffer.offer, cloudFunding)
+            ?? t('machinePresets.purposePersonal', { what: t('common.machine') }) : t('machinePresets.setupOnlyPurpose'),
         meta: [{ key: 'home', text: homeName }, { key: 'owner', text: visiblePreset.owner.kind === 'account' ? t('machinePresets.ownerPersonal') : ownerTitle }],
         audience,
         ...(cloudFunding ? { machines: madeMachines(<ManagedPresetMark serverId={props.serverId} preset={visiblePreset} size={MANAGED_PROVISIONER_MARK_SIZE.row} />) } : {}),
         // Its setup facts are the receipt's rows; a spec line would only repeat them.
         receipt: { caption: cloudFunding ? t('managedMachines.receipt.eachOne', { revision: visiblePreset.revision }) : t('machinePresets.setup.title'), name: visiblePreset.name,
             mark: <ManagedPresetMark serverId={props.serverId} preset={visiblePreset} size={MANAGED_PROVISIONER_MARK_SIZE.receipt} />,
-            spec: cloudFunding ? managedSizeDimensions(cloudComputerSizeFacts(cloudFunding.size)).join(' · ') : '',
+            spec: cloudFunding ? cloudComputerSizeText(cloudFunding.size) : '',
             facts: cloudFunding && !archived ? describeCloudComputerHours(cloudFunding, cloudComputerOffer, hoursHeld) : [], cost: null, ...(visiblePreset.setup ? { setup: visiblePreset.setup } : {}),
+            ...(!cloudFunding && !archived && canUse && visiblePreset.setup && setupScope ? { primary: {
+                label: t('machinePresets.setUpMachines'),
+                onPress: () => showStoreSoftwarePresetReview({ name: visiblePreset.name, preset: visiblePreset, scope: setupScope }),
+            } } : {}),
             // The same Edit as a preset that creates Machines, into the one editor.
-            ...(canManage && !cloudFunding && visiblePreset.archivedAt === undefined ? { secondary: [{ label: t('machinePresets.editSetup'), testID: 'machine-preset.edit',
-                onPress: () => navigate(`/settings/machines/presets/${encodeURIComponent(visiblePreset.id)}?serverId=${encodeURIComponent(props.serverId)}&edit=true`),
+            ...(editSetup ? { secondary: [{ label: t('machinePresets.editSetup'), testID: 'machine-preset.edit',
+                onPress: editSetup,
                 disabled: busy }], secondaryNote: t('machinePresets.setupOnlyEditNote') } : {}) },
         archiveHelp: t(cloudFunding ? 'machinePresets.archiveHelp' : 'machinePresets.archiveSetupHelp'),
         ...archiveActions, archivePending: busy, notice,
@@ -491,7 +504,7 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
         othersAccounts: visiblePreset.owner.kind === 'team' && !canManage, ...(lastSaved ? { lastSaved } : {}),
         providerTitle: presentation.title, localized: presentation.localized,
         controllerName, homeName,
-        ...(pooled ? { pooledController: { sentenceName: controllerSentenceName } } : {}), declaredBilling: presentation.billing, setup: visiblePreset.setup,
+        ...(pooled ? { pooledController: { sentenceName: controllerSentenceName } } : {}), declaredBilling: readDeclaredManagedBilling(presentation.descriptor, visibleCreation.launch.choices), setup: visiblePreset.setup,
         preset: { id: visiblePreset.id, revision: visiblePreset.revision, name: visiblePreset.name },
         presetPolicy: { ...(visiblePreset.retention ? { retention: visiblePreset.retention } : {}),
             ...(visiblePreset.wakeOnAcceptedMessage !== undefined ? { wakeOnAcceptedMessage: visiblePreset.wakeOnAcceptedMessage } : {}) },
@@ -524,7 +537,16 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
     const stopWhenQuiet = desiredEdit.stopWhenQuiet === undefined ? visiblePreset.stopWhenQuiet : desiredEdit.stopWhenQuiet;
     const quietStopChoice = stopWhenQuiet == null ? 'default' : stopWhenQuiet ? 'stop' : 'never';
     // What each choice does to a computer this preset makes, so the one in force reads as a fact.
-    const quietStopRule = (choice: boolean | null) => describeRetention(resolveHomeMadeMachineRetentionV1(visiblePreset.retention, choice));
+    const quietStopRule = (choice: boolean | null) => {
+        const retention = resolveHomeMadeMachineRetentionV1(visiblePreset.retention, choice);
+        return {
+            title: describeRetention(retention),
+            ...(retention.kind !== 'until-delete' && retention.effect === 'delete'
+                ? { subtitle: describeRetentionConsequence(retention, { location: 'local', stoppedBilling: 'unknown', provider: '' }) } : {}),
+        };
+    };
+    const defaultQuietStop = quietStopRule(null);
+    const currentQuietStop = quietStopRule(stopWhenQuiet ?? null);
     const model: MachinePresetDetailModel = {
         name: visiblePreset.name, mark, setup,
         // The page says what this preset makes and who may make it; the edit rule sits under Edit choices.
@@ -535,12 +557,12 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
         ...(sessionSandbox ? {} : { audience }),
         ...(!archived && !visiblePreset.controller && !pooled ? { quietStop: {
             title: t('managedRetention.whenUnused'),
-            ...(canManage ? {} : { subtitle: quietStopRule(stopWhenQuiet ?? null) }),
+            ...(canManage ? {} : { subtitle: currentQuietStop.subtitle ?? currentQuietStop.title }),
             ...(canManage ? {
                 choices: [
-                    { id: 'default', title: t('teams.settings.memberDefaults.useDefault', { value: quietStopRule(null) }) },
-                    { id: 'stop', title: quietStopRule(true) },
-                    { id: 'never', title: quietStopRule(false) },
+                    { ...defaultQuietStop, id: 'default', title: t('teams.settings.memberDefaults.useDefault', { value: defaultQuietStop.title }) },
+                    { ...quietStopRule(true), id: 'stop' },
+                    { ...quietStopRule(false), id: 'never' },
                 ],
                 value: quietStopChoice,
                 disabled: approval.approvalPending,
@@ -581,7 +603,7 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
             ? { archiveHelp: t('machinePresets.archivePreparedHelp') } : {}),
         // How each new machine gets the session's folder; an archived preset makes none.
         ...(!archived ? { projectFiles: <MachinePresetProjectFilesSection testID="machine-preset.project-files" value={desiredProjectFiles}
-            serverId={props.serverId} machineId={desiredController?.machineId ?? null}
+            serverId={props.serverId} lifetime={detail.binding} machineId={desiredController?.machineId ?? null}
             {...(canManage && !approval.approvalPending ? { onChange: (projectFiles: SessionProjectFilesV1) => editContent({ projectFiles }) } : {})} /> } : {}),
         // Offered wherever its provider can keep an image ready, and kept for a preset that already prepares.
         ...(!archived && (provisioner?.descriptor.preparation || desiredPreparation.enabled || visiblePreset.prepared)

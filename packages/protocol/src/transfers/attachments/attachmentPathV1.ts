@@ -7,10 +7,9 @@ export const AttachmentNameV1Schema = z.string().check(z.refine(value =>
 /** Shared Session/Discussion relative paths; absolute paths and traversal fail closed. */
 export function normalizeAttachmentRelativePathV1(value: unknown): string | null {
   if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  if (!trimmed || trimmed.startsWith('/') || trimmed.startsWith('\\')) return null;
-  if (trimmed.includes('\0') || /^[A-Za-z]:/.test(trimmed)) return null;
-  const parts = trimmed.split(/[\\/]+/g).filter(Boolean);
+  if (!value || value.startsWith('/') || value.startsWith('\\')) return null;
+  if (value.includes('\0') || /^[A-Za-z]:/.test(value)) return null;
+  const parts = value.split(/[\\/]+/g).filter(Boolean);
   if (parts.some(part => part === '.' || part === '..')) return null;
   return parts.join('/');
 }

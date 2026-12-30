@@ -1,5 +1,7 @@
+import { readSshCommandFailure } from '@happier-dev/protocol/ssh/commandFailure';
 import { describe, expect, it } from 'vitest';
 
+import { readKnownSystemTaskFailure } from '../systemTasks/runSystemTask.js';
 import { createRelayHostEngine } from './relayHostEngine.js';
 
 type RemoteUninstallFixture = Readonly<{ status: number; stdout: string; stderr: string }>;
@@ -81,14 +83,14 @@ describe('RelayHostEngine remote installation ownership', () => {
           stdout: `${JSON.stringify({
             ok: true,
             kind: 'relay_host_install',
-            data: { relayUrl: 'http://127.0.0.1:3005', mode: 'system' },
+            data: { relayUrl: 'http://127.0.0.1:3005', mode: 'system', keptInstalledVersion: '0.3.8' },
           })}\n`,
           stderr: '',
         };
       },
     });
 
-    await engine.installOrUpdate({
+    const installed = await engine.installOrUpdate({
       target: { kind: 'ssh', ssh: { target: 'dev@example.test', auth: 'agent' } },
       channel: 'preview',
       mode: 'system',
@@ -102,10 +104,11 @@ describe('RelayHostEngine remote installation ownership', () => {
     expect(installCommand).toContain('--server-binary');
     expect(installCommand).toContain('/home/remote/.happier/happier-server/preview/current/bin/happier-server');
     expect(installCommand).toContain('--mode system');
+    expect(installed.keptInstalledVersion).toBe('0.3.8');
     expect(installCommand).toMatch(/^sudo -n /u);
   });
 
-  it('surfaces the canonical remote installer error instead of interpreting partial output', async () => {
+  function installFromRemoteResult(result: Readonly<{ status: number; stdout: string; stderr: string }>) {
     const engine = createRelayHostEngine({
       resolveRemoteReleaseTarget: async () => ({ os: 'linux', arch: 'x64' }),
       copyLocalDirectoryToRemote: async () => {},
@@ -113,22 +116,45 @@ describe('RelayHostEngine remote installation ownership', () => {
         binaryPath: '$HOME/.happier/cli/current/happier',
         versionId: 'stable-1',
       }),
-      runRemoteText: async () => ({
-        status: 1,
-        stdout: `${JSON.stringify({
-          ok: false,
-          kind: 'relay_host',
-          error: { message: 'predecessor recovery could not be verified' },
-        })}\n`,
-        stderr: 'remote command failed',
-      }),
+      runRemoteText: async () => result,
     });
 
-    await expect(engine.installOrUpdate({
+    return engine.installOrUpdate({
       target: { kind: 'ssh', ssh: { target: 'dev@example.test', auth: 'agent' } },
-      channel: 'stable',
+      channel: 'alpha',
       mode: 'user',
-    })).rejects.toThrow('predecessor recovery could not be verified');
+    }).catch((error: unknown) => error);
+  }
+
+  it.each([
+    { code: 'personal_home_update_retry_required', expectedCode: 'personal_home_update_retry_required' },
+    { code: undefined, expectedCode: 'unknown_error' },
+  ])('preserves the remote CLI failure with code $expectedCode', async ({ code, expectedCode }) => {
+    const failure = await installFromRemoteResult({
+      status: 1,
+      stdout: `${JSON.stringify({
+        v: 1,
+        ok: false,
+        kind: 'relay_host',
+        error: { code, message: 'The Home update stopped: storage is full. Bearer PRIVATE_TOKEN' },
+      })}\n`,
+      stderr: 'PRIVATE_STDERR',
+    });
+    const knownFailure = readKnownSystemTaskFailure(failure);
+    expect(knownFailure?.code).toBe(expectedCode);
+    expect(knownFailure?.message).toContain('The Home update stopped: storage is full.');
+    expect(knownFailure?.message).toContain('Bearer [redacted-secret]');
+    expect(knownFailure?.message).toContain('phase relay.runtime.install; exitStatus 1');
+    expect(knownFailure?.message).not.toContain('PRIVATE_');
+  });
+
+  it('reports process facts without disclosing plain remote output', async () => {
+    const failure = await installFromRemoteResult({ status: 1, stdout: 'PRIVATE_STDOUT', stderr: 'PRIVATE_STDERR' });
+    const knownFailure = readKnownSystemTaskFailure(failure);
+    const projected = readSshCommandFailure(knownFailure?.code, knownFailure?.message);
+    expect(projected?.code).toBe('ssh_command_failed');
+    expect(projected?.message).toContain('phase relay.runtime.install; exitStatus 1; stdoutPresent true; stderrPresent true');
+    expect(knownFailure?.message).not.toContain('PRIVATE_');
   });
 });
 

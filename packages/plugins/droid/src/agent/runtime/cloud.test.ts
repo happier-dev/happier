@@ -5,8 +5,10 @@ import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import { createForegroundPurposeOwnerFixture } from '@/daemon/agentRuntime/prepareForegroundAdmission.connectedServices.testkit';
 import { createStablePluginConnectedAccountsHost } from '@/plugins/runtime/invocation/services/connectedAccounts';
 
+import { prepareCloudTranscriptProjection } from '../../../../../agent-session-host/src/cloudTranscriptObservation.js';
 import { createNativeAgentSessionOperations } from '../../../../../agent-session-host/src/nativeSessionOperations.js';
 import { normalizeHostProviderInputOutcome, projectSessionProviderInputRuntimeIssue } from '../../../../../agent-session-host/src/providerInputOutcome.js';
+import { createFetchPluginHttpRuntime } from '../../../../../cli-common/src/plugins/http/fetchTransport.js';
 import { cloudProviderConformance } from '../../../../../plugin-sdk/src/testing/cloudProviderConformance.js';
 
 import { createDroidAgentRuntime } from './factory.js';
@@ -22,18 +24,33 @@ function submittedPrompts(request: ReturnType<typeof fixture>['request']): strin
     ? [JSON.parse(new TextDecoder().decode(call.body)).prompt] : []);
 }
 
+function factoryMessage(id: string, role: 'user' | 'assistant', text: string, createdAt: number) {
+  return { id, role, createdAt, updatedAt: createdAt, content: [{ type: 'text', text }] };
+}
+
+function requestedMessageCursors(request: ReturnType<typeof fixture>['request']) {
+  return request.mock.calls.flatMap(([call]) => {
+    const url = new URL(call.url);
+    return url.pathname.endsWith('/messages') ? [url.searchParams.get('cursor')] : [];
+  });
+}
+
 function fixture() {
   let pending = true;
   let awaitingInput = true;
   let status: 'idle' | 'running' = 'idle';
   /** When Factory wrote its own row about the end of a turn without an answer (recorded 2026-12-26; it sends no completion time). */
   let endedAt: number | undefined;
+  let pageEndNote = false;
+  let messagePages: ReadonlyArray<ReadonlyArray<ReturnType<typeof factoryMessage>>> | undefined;
   let messagesGate: Promise<void> | undefined;
+  let failedCursor: string | undefined;
+  let heldPage: { cursor: string; started: () => void; wait: Promise<void> } | undefined;
   const messagesStarted = Promise.withResolvers<void>();
   const started = { status: 0, messages: 0, elicitations: 0 };
   /** Factory's answer to a Stop. */
   let interrupt: { status: number; body: unknown } = { status: 200, body: { status: 'running' } };
-  const request = vi.fn<HttpService['request']>(async request => {
+  const request = vi.fn<HttpService['request']>(async (request, options) => {
     const url = new URL(request.url);
     expect(url.origin).toBe(FACTORY_CLOUD_ORIGIN);
     expect(request.headers?.authorization).toBe('Bearer synthetic-factory-key');
@@ -55,10 +72,35 @@ function fixture() {
       started.messages += 1;
       messagesStarted.resolve();
       await messagesGate;
-      const message = (id: string, role: string, text: string, createdAt: number) => ({ id, role, createdAt, updatedAt: createdAt, content: [{ type: 'text', text }] });
-      return reply(200, { messages: [message('message-one', 'user', input.input.text, 2), message('older', 'assistant', 'A previous response', 1),
-        ...(endedAt === undefined ? [] : [{ ...message('factory-note', 'user', 'Request interrupted by user', endedAt), visibility: 'llm_only' }]),
-        ...(pending ? [] : [message('reply-one', 'assistant', 'Review ready', 3)])], pagination: { hasMore: false, nextCursor: null } });
+      if (heldPage && url.searchParams.get('cursor') === heldPage.cursor) {
+        const { started, wait } = heldPage;
+        const requestSignal = options?.signal;
+        const { promise: aborted, reject } = Promise.withResolvers<never>();
+        const abort = () => reject(requestSignal?.reason);
+        requestSignal?.throwIfAborted();
+        requestSignal?.addEventListener('abort', abort, { once: true });
+        started();
+        try { await Promise.race([wait, aborted]); }
+        finally { requestSignal?.removeEventListener('abort', abort); }
+      }
+      if (failedCursor !== undefined && url.searchParams.get('cursor') === failedCursor) {
+        failedCursor = undefined;
+        return reply(503, {});
+      }
+      if (messagePages) {
+        const page = Number(url.searchParams.get('cursor') ?? 0);
+        const hasMore = page + 1 < messagePages.length;
+        return reply(200, { messages: messagePages[page], pagination: { hasMore, nextCursor: hasMore ? String(page + 1) : null } });
+      }
+      const endNote = endedAt === undefined ? [] : [
+        { ...factoryMessage('factory-note', 'user', 'Request interrupted by user', endedAt), visibility: 'llm_only' },
+      ];
+      if (pageEndNote && !url.searchParams.has('cursor')) {
+        return reply(200, { messages: endNote, pagination: { hasMore: true, nextCursor: 'older-page' } });
+      }
+      return reply(200, { messages: [factoryMessage('message-one', 'user', input.input.text, 2), factoryMessage('older', 'assistant', 'A previous response', 1),
+        ...(pageEndNote ? [] : endNote),
+        ...(pending ? [] : [factoryMessage('reply-one', 'assistant', 'Review ready', 3)])], pagination: { hasMore: false, nextCursor: null } });
     }
     expect(url.pathname).toBe('/api/v0/sessions/factory-session');
     started.status += 1;
@@ -70,10 +112,19 @@ function fixture() {
   const context = { signal, agent: { id: 'droid' }, session: { id: 'session' }, services: { http: { request }, connectedAccounts: { materialize } } } as unknown as AgentSessionRuntimeContext;
   return { runtime, context, request, started, messagesStarted: messagesStarted.promise,
     holdMessages(until: Promise<void>) { messagesGate = until; },
+    failMessagesOnce(cursor: string) { failedCursor = cursor; },
+    holdMessagePage(cursor: string) {
+      const started = Promise.withResolvers<void>();
+      const wait = Promise.withResolvers<void>();
+      heldPage = { cursor, started: started.resolve, wait: wait.promise };
+      return { started: started.promise, release: () => { heldPage = undefined; wait.resolve(); } };
+    },
     holdVendorQuestion() { awaitingInput = true; }, finishVendorQuestion() { awaitingInput = false; },
     setRunning() { status = 'running'; }, setIdle() { status = 'idle'; },
     answerInterrupt(status: number, body: unknown) { interrupt = { status, body }; },
     finishWithoutReply(at: number) { status = 'idle'; endedAt = at; },
+    paginateEndNote() { pageEndNote = true; },
+    setMessagePages(pages: NonNullable<typeof messagePages>) { messagePages = pages; },
     recordReply() { pending = false; status = 'idle'; } };
 }
 
@@ -108,6 +159,57 @@ describe('Factory hosted Droid Session', () => {
       expect(await bound.materialize(purpose, { kind: 'httpHeaders', origin: FACTORY_CLOUD_ORIGIN, headerNames: ['authorization'] }, {
         expectedAccount: { ...account, accountId: 'requester-factory-account' },
       })).toEqual(await materialize());
+    } finally {
+      host.retire();
+    }
+  });
+
+  it('rejects the first prompt when the admitted account loses selection before Execute', async () => {
+    const factory = fixture();
+    const { consumer, purpose } = FACTORY_CLOUD_QUALIFIED_PURPOSE;
+    const { owner, store } = createForegroundPurposeOwnerFixture({
+      consumer, purpose, service: account.service, accountId: account.accountId, materializeAccount: materialize,
+    });
+    const host = createStablePluginConnectedAccountsHost(owner);
+    const bound = host.bind({
+      plugin: { id: consumer.pluginId, version: '0.0.0' },
+      contribution: { id: consumer.localId, qualifiedId: `${consumer.pluginId}/agents/${consumer.localId}` },
+      occurrenceId: 'factory-fixture', correlationId: 'factory-initial-prompt', surface: 'cli', signal,
+      retirementSignal: signal, isOccurrenceCurrent: () => true,
+    }, [{ purpose, serviceRefs: [account.service], operations: ['use'], materializationKinds: ['httpHeaders'] }]);
+    const context = { ...factory.context, services: { ...factory.context.services, connectedAccounts: bound } };
+    const descriptor = factory.runtime.sessions.resolveCloudSourceDescriptor?.({
+      kind: 'environment', selection: { savedEnvironmentId: 'environment:env-one' },
+    });
+    try {
+      const session = await factory.runtime.sessions.open({
+        kind: 'create', sessionId: 'happier-session', cwd: '/managed', sessionDirectoryKind: 'managed',
+        runtimeDescriptorV1: descriptor ?? undefined, connectedAccounts: [{ purpose, account }],
+      }, context);
+      const { operations } = createNativeAgentSessionOperations({
+        host: { logger: { debug() {}, warn() {}, infoFile() {} }, classifyRuntimeIssue() { throw new Error('Unexpected runtime exit'); } },
+        session, expectedSessionId: 'happier-session',
+        directFacets: {
+          context, cwd: '/managed', connectedAccounts: [],
+          capabilities: { open: ['create'], delivery: ['newTurn'] },
+          cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
+        },
+      });
+      const outcomes: unknown[] = [];
+      operations.setOnPromptDeliveryOutcome?.(evidence => {
+        const outcome = normalizeHostProviderInputOutcome(evidence);
+        if (outcome) outcomes.push(outcome);
+      });
+      try {
+        await store.update(current => ({ ...current, bindings: [] }));
+        await operations.sendTurnPrompt(input.input.text, { localId: 'first', turnId: 'turn-one' }).catch(() => undefined);
+        expect(factory.request).not.toHaveBeenCalled();
+        expect(outcomes).toMatchObject([{
+          kind: 'rejected_before_effect', diagnostic: { code: 'plugin_host_access_resource_not_selected' },
+        }]);
+      } finally {
+        await operations.resetOrDisposeRuntime('runtime_recovery');
+      }
     } finally {
       host.retire();
     }
@@ -221,6 +323,32 @@ describe('Factory hosted Droid Session', () => {
     } finally { await session.dispose(); }
   });
 
+  it('moves the pool when Factory refuses the key during Stop', async () => {
+    const { factory, session, refreshRuntimeAuth } = await openOnPool();
+    try {
+      await expect(session.send(input)).resolves.toEqual({ status: 'admitted' });
+      factory.answerInterrupt(401, { status: 401, title: 'Unauthorized' });
+      await expect(session.cancel!({ turnId: 'turn-one', reason: 'user' }))
+        .resolves.toMatchObject({ status: 'unavailable', diagnostic: { code: 'factory_cloud_http_401' } });
+      expect(refreshRuntimeAuth).toHaveBeenCalledWith(expect.objectContaining({
+        classification: expect.objectContaining({ kind: 'auth_expired', profileId: 'first-key' }),
+      }), expect.anything());
+    } finally { await session.dispose(); }
+  });
+
+  it('offers a new Session when Factory has deleted the retained task', async () => {
+    const { session, factory, refuse } = await openOnPool();
+    try {
+      await expect(session.send(input)).resolves.toEqual({ status: 'admitted' });
+      factory.finishVendorQuestion(); factory.recordReply();
+      await expect(session.readCloudTranscript!({ after: null, signal })).resolves.toMatchObject({ terminalTurn: { kind: 'turn-complete' } });
+      refuse('first-key', 404);
+      await expect(session.send({ ...input, inputIds: ['next'], delivery: { kind: 'newTurn', turnId: 'turn-two' } })).resolves.toMatchObject({
+        status: 'rejected', retryable: false, diagnostic: { code: 'AGENT_RESUME_PROVIDER_STATE_MISSING' },
+      });
+    } finally { await session.dispose(); }
+  });
+
   it('tells the pool once while Factory keeps refusing the same account', async () => {
     const { session, refreshRuntimeAuth, refuse } = await openOnPool({ providerSessionId: 'factory-session' });
     try {
@@ -263,12 +391,6 @@ describe('Factory hosted Droid Session', () => {
       expect(factory.request).not.toHaveBeenCalled();
       await expect(session.send({ ...input, causalPermissionAuthority: {
         kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default',
-      } })).resolves.toMatchObject({
-        status: 'rejected', diagnostic: { code: 'cloud_permission_policy_unsupported' }, retryable: false,
-      });
-      expect(factory.request).not.toHaveBeenCalled();
-      await expect(session.send({ ...input, causalPermissionAuthority: {
-        kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo',
       } })).resolves.toEqual({ status: 'admitted' });
       cloudProviderConformance.admittedPrompt(events, submittedPrompts(factory.request), 'first', input.input.text);
       cloudProviderConformance.providerThread(events, 'factory-session');
@@ -347,7 +469,8 @@ describe('Factory hosted Droid Session', () => {
       await read();
       await expect(session.cancel!({ turnId: 'another-turn', reason: 'user' })).resolves.toEqual({ status: 'notRunning' });
       await expect(session.cancel!({ turnId: 'turn-one', reason: 'sessionDispose' })).resolves.toEqual({ status: 'unsupported' });
-      await expect(session.cancel!({ turnId: 'turn-one', reason: 'user' })).resolves.toEqual({ status: 'requested', turnId: 'turn-one' });
+      await expect(session.cancel!({ turnId: 'turn-one', reason: 'user' }))
+        .resolves.toEqual({ status: 'requested', turnId: 'turn-one', providerStopAccepted: true });
       expect(await read()).not.toHaveProperty('terminalTurn');
       expect(events.map(event => event.kind)).not.toContain('turn-cancelled');
       factory.setIdle();
@@ -361,19 +484,25 @@ describe('Factory hosted Droid Session', () => {
     const { factory, session, events, read } = await openRunningTurn();
     try {
       factory.answerInterrupt(200, { status: 'idle' });
-      await expect(session.cancel!({ turnId: 'turn-one', reason: 'user' })).resolves.toEqual({ status: 'requested', turnId: 'turn-one' });
+      await expect(session.cancel!({ turnId: 'turn-one', reason: 'user' }))
+        .resolves.toEqual({ status: 'requested', turnId: 'turn-one', providerStopAccepted: true });
       cloudProviderConformance.terminal(events, 'turn-one', 'turn-cancelled');
       expect(await read()).not.toHaveProperty('terminalTurn');
     } finally { await session.dispose(); }
   });
 
-  it.each([403, 503])('says that Factory may still work when it does not confirm the Stop (%i)', async status => {
+  it.each([403, 503])('returns Factory’s refusal without ending the turn (%i)', async status => {
     const { factory, session, events } = await openRunningTurn();
     try {
-      factory.answerInterrupt(status, {});
-      await expect(session.cancel!({ turnId: 'turn-one', reason: 'user' })).resolves.toEqual({ status: 'requested', turnId: 'turn-one' });
+      factory.answerInterrupt(status, { title: 'Access denied', detail: 'Only admins can interrupt this session.' });
+      await expect(session.cancel!({ turnId: 'turn-one', reason: 'user' })).resolves.toMatchObject({
+        status: 'unavailable', diagnostic: {
+          code: `factory_cloud_http_${status}`, details: { status },
+          ...(status === 403 ? { message: 'Only admins can interrupt this session.' } : {}),
+        },
+      });
       expect(events.map(event => event.kind)).not.toContain('turn-cancelled');
-      expect(events.at(-1)).toMatchObject({ kind: 'transcript-message-committed', role: 'assistant', text: expect.stringContaining('did not confirm the Stop') });
+      expect(events.map(event => event.kind)).not.toContain('transcript-message-committed');
     } finally { await session.dispose(); }
   });
 
@@ -426,39 +555,201 @@ describe('Factory hosted Droid Session', () => {
     expect(submittedPrompts(factory.request)).toEqual([]);
   });
 
+  const acceptedPrompt = factoryMessage('message-one', 'user', input.input.text, 2);
+  const ownReply = factoryMessage('reply-one', 'assistant', 'Review ready', 3);
+  const laterPrompt = factoryMessage('message-two', 'user', 'Check the logs', 4);
+  const laterReply = factoryMessage('reply-two', 'assistant', 'The logs are clear', 5);
+
+  async function openObservedFactory(
+    factory: ReturnType<typeof fixture>,
+    published: AgentSessionRuntimeEvent[],
+    kind: 'create' | 'resume',
+    committed = new Map<string, number>(),
+  ) {
+    const source = kind === 'create'
+      ? { kind: 'environment' as const, selection: { savedEnvironmentId: 'environment:env-one' } }
+      : { kind: 'resume' as const, providerSessionId: 'factory-session' };
+    const session = await factory.runtime.sessions.open({
+      ...source, sessionId: 'happier-session', cwd: '/managed', sessionDirectoryKind: 'managed',
+      runtimeDescriptorV1: factory.runtime.sessions.resolveCloudSourceDescriptor?.(source) ?? undefined,
+      connectedAccounts: [{ purpose: 'factory-cloud', account }],
+    }, factory.context);
+    const projection = prepareCloudTranscriptProjection({
+      session: {
+        sessionId: 'happier-session',
+        async enqueueAgentMessageCommitted(_provider, _body, { localId }) {
+          const committedSequence = committed.size + 1;
+          committed.set(localId, committedSequence);
+          return { committedSequence, persisted: true, delivered: true };
+        },
+        async readCommittedCloudReplySequence(localId) { return committed.get(localId); },
+      },
+      provider: 'droid',
+      loadCommittedLocalIds: async () => ({ complete: true, localIds: new Set(committed.keys()) }),
+      onReplyCommitted() {},
+    });
+    const { operations } = createNativeAgentSessionOperations({
+      host: { logger: { debug() {}, warn() {}, infoFile() {} }, classifyRuntimeIssue() { throw new Error('Unexpected runtime exit'); } },
+      session, expectedSessionId: 'happier-session',
+      directFacets: {
+        context: factory.context, cwd: '/managed', connectedAccounts: [],
+        capabilities: { open: ['create', 'resume'], delivery: ['newTurn'] },
+        cancellation: { declared: true, cancel: session.cancel!.bind(session) }, configuration: { declared: false }, compaction: { capability: null },
+        createCloudTranscriptProjection: () => ({ ...projection,
+          async projectReplayEvent(event, signal) {
+            const count = committed.size;
+            const projected = await projection.projectReplayEvent(event, signal);
+            if (committed.size > count) published.push(event);
+            return projected;
+          } }),
+      },
+    });
+    operations.subscribeRuntimeEvents(event => published.push(event));
+    return operations;
+  }
+
+  it.each([3, 10])('drains %i pages in one observation, then reads only the growing tail', async pageCount => {
+    const factory = fixture();
+    const published: AgentSessionRuntimeEvent[] = [];
+    factory.finishVendorQuestion();
+    factory.setRunning();
+    const operations = await openObservedFactory(factory, published, 'create');
+    const pages = Array.from({ length: pageCount - 1 }, (_, page) =>
+      Array.from({ length: 100 }, (_, index) => factoryMessage(
+        `old-${page}-${index}`, 'assistant', 'Previous answer', -1000 + page * 100 + index,
+      )),
+    );
+    pages.at(-1)!.splice(99, 1, acceptedPrompt);
+    const tailCursor = String(pageCount - 1);
+    try {
+      await operations.sendTurnPrompt(input.input.text, { localId: 'first', turnId: 'turn-one' });
+      factory.setMessagePages([...pages, [ownReply]]);
+      expect(await operations.observeCloudTranscript!()).toEqual({ status: 'observed' });
+      expect(requestedMessageCursors(factory.request)).toEqual([null, ...pages.map((_, page) => String(page + 1))]);
+      expect(published).toContainEqual(expect.objectContaining({ messageId: ownReply.id, turnId: 'turn-one' }));
+      expect(published).not.toContainEqual(expect.objectContaining({ kind: 'turn-complete' }));
+
+      factory.setMessagePages([...pages, [ownReply, factoryMessage('reply-final', 'assistant', 'Final answer', 4)]]);
+      factory.setIdle();
+      expect(await operations.observeCloudTranscript!()).toEqual({ status: 'observed' });
+      expect(requestedMessageCursors(factory.request).slice(pageCount)).toEqual([tailCursor]);
+      expect(published.filter(event => 'messageId' in event && event.messageId === ownReply.id)).toHaveLength(1);
+      expect(published).toContainEqual(expect.objectContaining({ messageId: 'reply-final', turnId: 'turn-one' }));
+      expect(published).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId: 'turn-one' }));
+    } finally { await operations.resetOrDisposeRuntime('runtime_recovery'); }
+  });
+
+  it('resumes a failed middle page and publishes the answer once', async () => {
+    const factory = fixture();
+    const published: AgentSessionRuntimeEvent[] = [];
+    factory.finishVendorQuestion();
+    factory.setMessagePages([[acceptedPrompt], [], [ownReply]]);
+    const operations = await openObservedFactory(factory, published, 'create');
+    try {
+      await operations.sendTurnPrompt(input.input.text, { localId: 'first', turnId: 'turn-one' });
+      factory.failMessagesOnce('1');
+      expect(await operations.observeCloudTranscript!()).toEqual({ status: 'unavailable', code: 'factory_cloud_http_503' });
+      expect(requestedMessageCursors(factory.request)).toEqual([null, '1']);
+      expect(published).not.toContainEqual(expect.objectContaining({ kind: 'turn-complete' }));
+
+      expect(await operations.observeCloudTranscript!()).toEqual({ status: 'observed' });
+      expect(requestedMessageCursors(factory.request)).toEqual([null, '1', '1', '2']);
+      expect(published.filter(event => 'messageId' in event && event.messageId === ownReply.id))
+        .toEqual([expect.objectContaining({ messageId: ownReply.id, turnId: 'turn-one' })]);
+      expect(published.filter(event => event.kind === 'turn-complete')).toHaveLength(1);
+      expect(submittedPrompts(factory.request)).toEqual([input.input.text]);
+    } finally { await operations.resetOrDisposeRuntime('runtime_recovery'); }
+  });
+
+  it('stops a Factory turn while a transcript page is pending', async () => {
+    const factory = fixture();
+    const published: AgentSessionRuntimeEvent[] = [];
+    factory.finishVendorQuestion();
+    factory.setRunning();
+    factory.setMessagePages([[acceptedPrompt], [], [ownReply]]);
+    const middle = factory.holdMessagePage('1');
+    const operations = await openObservedFactory(factory, published, 'create');
+    try {
+      await operations.sendTurnPrompt(input.input.text, { localId: 'first', turnId: 'turn-one' });
+      const reading = operations.observeCloudTranscript!();
+      await Promise.race([middle.started, reading.then(() => {
+        throw new Error('The transcript read finished before requesting the middle page');
+      })]);
+
+      factory.setIdle();
+      factory.answerInterrupt(200, { status: 'idle' });
+      await operations.cancelTurn();
+      expect(published).toContainEqual(expect.objectContaining({ kind: 'turn-cancelled', turnId: 'turn-one' }));
+
+      middle.release();
+      expect(await reading).toEqual({ status: 'observed' });
+      expect(published.filter(event => event.kind === 'turn-complete' || event.kind === 'turn-cancelled'))
+        .toEqual([expect.objectContaining({ kind: 'turn-cancelled', turnId: 'turn-one' })]);
+    } finally {
+      middle.release();
+      await operations.resetOrDisposeRuntime('runtime_recovery');
+    }
+  });
+
+  it('restarts during a middle page and projects only messages that are missing', async () => {
+    const factory = fixture();
+    const published: AgentSessionRuntimeEvent[] = [];
+    const committed = new Map<string, number>();
+    factory.finishVendorQuestion();
+    factory.setRunning();
+    factory.setMessagePages([[acceptedPrompt, ownReply]]);
+    let operations = await openObservedFactory(factory, published, 'create', committed);
+    const middle = factory.holdMessagePage('1');
+    try {
+      await operations.sendTurnPrompt(input.input.text, { localId: 'first', turnId: 'turn-one' });
+      expect(await operations.observeCloudTranscript!()).toEqual({ status: 'observed' });
+      expect(committed.has(ownReply.id)).toBe(true);
+      const started = published.find(event => event.kind === 'turn-start');
+      if (started?.kind !== 'turn-start' || !started.agentTurnId) throw new Error('Expected the accepted Factory turn');
+
+      const finalReply = factoryMessage('reply-final', 'assistant', 'Final answer', 4);
+      factory.setMessagePages([[acceptedPrompt, ownReply], [], [finalReply]]);
+      const reading = operations.observeCloudTranscript!();
+      await middle.started;
+      await operations.resetOrDisposeRuntime('runtime_recovery');
+      expect(await reading).toMatchObject({ status: 'unavailable' });
+      middle.release();
+      expect(requestedMessageCursors(factory.request)).toEqual([null, null, '1']);
+      expect(published).not.toContainEqual(expect.objectContaining({ kind: 'turn-complete' }));
+
+      factory.setIdle();
+      operations = await openObservedFactory(factory, published, 'resume', committed);
+      operations.takeUpCloudTurn!({ turnId: started.turnId, agentTurnId: started.agentTurnId });
+      expect(await operations.observeCloudTranscript!()).toEqual({ status: 'observed' });
+      expect(requestedMessageCursors(factory.request).slice(3)).toEqual([null, '1', '2']);
+      expect(published.filter(event => 'messageId' in event && event.messageId === ownReply.id)).toHaveLength(1);
+      expect(published).toContainEqual(expect.objectContaining({ messageId: finalReply.id, turnId: 'turn-one' }));
+      expect(published.filter(event => event.kind === 'turn-complete')).toHaveLength(1);
+      expect(submittedPrompts(factory.request)).toEqual([input.input.text]);
+    } finally {
+      middle.release();
+      await operations.resetOrDisposeRuntime('runtime_recovery');
+    }
+  });
+
   it.each([
+    { when: 'with only a later reply', outcome: 'turn-failed', pages: [[acceptedPrompt, laterPrompt, laterReply]] },
+    { when: 'with both replies in one page', outcome: 'turn-complete', pages: [[acceptedPrompt, ownReply, laterPrompt, laterReply]] },
+    { when: 'with replies on different pages', outcome: 'turn-complete', pages: [[laterPrompt, laterReply], [acceptedPrompt, ownReply]] },
+    { when: 'with the later prompt on a subsequent page', outcome: 'turn-failed', pages: [[acceptedPrompt, laterReply], [laterPrompt]] },
+    { when: 'with the accepted prompt on a subsequent page', outcome: 'turn-complete', pages: [[ownReply, laterPrompt, laterReply], [acceptedPrompt]] },
     { when: 'between readings', outcome: 'turn-failed' },
     { when: 'across restart', outcome: 'turn-failed' },
+    { when: 'across a paged restart', outcome: 'turn-failed' },
     { when: 'after reopening mid-turn', outcome: 'turn-failed' },
     { when: 'with a reply between readings', outcome: 'turn-complete' },
     { when: 'after Stop', outcome: 'turn-cancelled' },
-  ] as const)('publishes Factory $outcome $when and accepts the next message', async ({ when, outcome }) => {
+  ] as const)('publishes Factory $outcome $when and accepts the next message', async scenario => {
+      const { when, outcome } = scenario;
       const factory = fixture();
       factory.finishVendorQuestion();
       const published: AgentSessionRuntimeEvent[] = [];
-      async function open(kind: 'create' | 'resume') {
-        const source = kind === 'create'
-          ? { kind: 'environment' as const, selection: { savedEnvironmentId: 'environment:env-one' } }
-          : { kind: 'resume' as const, providerSessionId: 'factory-session' };
-        const session = await factory.runtime.sessions.open({
-          ...source, sessionId: 'happier-session', cwd: '/managed', sessionDirectoryKind: 'managed',
-          runtimeDescriptorV1: factory.runtime.sessions.resolveCloudSourceDescriptor?.(source) ?? undefined,
-          connectedAccounts: [{ purpose: 'factory-cloud', account }],
-        }, factory.context);
-        const { operations } = createNativeAgentSessionOperations({
-          host: { logger: { debug() {}, warn() {}, infoFile() {} }, classifyRuntimeIssue() { throw new Error('Unexpected runtime exit'); } },
-          session, expectedSessionId: 'happier-session',
-          directFacets: {
-            context: factory.context, cwd: '/managed', connectedAccounts: [],
-            capabilities: { open: ['create', 'resume'], delivery: ['newTurn'] },
-            cancellation: { declared: true, cancel: session.cancel!.bind(session) }, configuration: { declared: false }, compaction: { capability: null },
-            createCloudTranscriptProjection: () => ({ committedLocalIds: new Set(), async projectReplayEvent(event) { published.push(event); return true; } }),
-          },
-        });
-        operations.subscribeRuntimeEvents(event => published.push(event));
-        return operations;
-      }
-      let operations = await open('create');
+      let operations = await openObservedFactory(factory, published, 'create');
       const terminal = () => published.filter(event => event.kind === 'turn-complete' || event.kind === 'turn-failed' || event.kind === 'turn-cancelled');
       const observe = () => expect(operations.observeCloudTranscript!()).resolves.toEqual({ status: 'observed' });
       try {
@@ -471,9 +762,9 @@ describe('Factory hosted Droid Session', () => {
         else factory.finishWithoutReply(1);
         await observe();
         expect(terminal()).toEqual([]);
-        if (when === 'across restart' || when === 'after reopening mid-turn') {
+        if (when === 'across restart' || when === 'across a paged restart' || when === 'after reopening mid-turn') {
           await operations.resetOrDisposeRuntime('runtime_recovery');
-          operations = await open('resume');
+          operations = await openObservedFactory(factory, published, 'resume');
           operations.takeUpCloudTurn!({ turnId: started.turnId, agentTurnId: started.agentTurnId });
         }
         if (when === 'across restart') {
@@ -488,7 +779,9 @@ describe('Factory hosted Droid Session', () => {
           expect(published).toContainEqual(expect.objectContaining({ messageId: 'factory-input:request-one' }));
           factory.finishVendorQuestion();
         }
-        if (outcome === 'turn-complete') factory.recordReply();
+        if ('pages' in scenario) {
+          factory.setMessagePages(scenario.pages);
+        } else if (outcome === 'turn-complete') factory.recordReply();
         else {
           if (outcome === 'turn-cancelled') {
             factory.setRunning();
@@ -498,12 +791,20 @@ describe('Factory hosted Droid Session', () => {
           }
           factory.finishWithoutReply(4);
         }
+        if (when === 'across a paged restart') factory.paginateEndNote();
         await observe();
         expect(terminal()).toMatchObject([{
           kind: outcome, turnId: 'turn-one',
           ...(outcome === 'turn-failed' ? { diagnostic: { code: 'factory_cloud_turn_without_answer' } } : {}),
         }]);
-        if (outcome === 'turn-complete') expect(published).toContainEqual(expect.objectContaining({ messageId: 'reply-one', text: 'Review ready' }));
+        if (outcome === 'turn-complete') expect(published).toContainEqual(expect.objectContaining({
+          messageId: 'reply-one', text: 'Review ready', turnId: 'turn-one',
+        }));
+        if ('pages' in scenario) {
+          const laterEvent = published.find(event => 'messageId' in event && event.messageId === 'reply-two');
+          expect(laterEvent).toMatchObject({ text: 'The logs are clear' });
+          expect(laterEvent).not.toHaveProperty('turnId');
+        }
         await operations.sendTurnPrompt('Go on', { localId: 'next', turnId: 'turn-two' });
         expect(submittedPrompts(factory.request)).toEqual([input.input.text, 'Go on']);
       } finally { await operations.resetOrDisposeRuntime('runtime_recovery'); }
@@ -617,15 +918,43 @@ describe('Factory hosted Droid Session', () => {
     }
   });
 
-  it('says a prompt was not sent when Factory refuses the connection', async () => {
+  it.each(['refused send', 'interrupted send', 'interrupted read'] as const)('reports a Factory %s through Fetch', async failure => {
     const factory = fixture();
     const descriptor = factory.runtime.sessions.resolveCloudSourceDescriptor?.({ kind: 'environment', selection: { savedEnvironmentId: 'environment:env-one' } });
+    const fetch = vi.fn(async () => Response.json({
+      sessionId: 'factory-session', computerId: 'factory-computer', messageId: 'message-one',
+    }, { status: 202 }));
+    const { request } = createFetchPluginHttpRuntime(fetch);
     const session = await factory.runtime.sessions.open({ kind: 'create', sessionId: 'happier-session', cwd: '/managed',
-      sessionDirectoryKind: 'managed', runtimeDescriptorV1: descriptor ?? undefined, connectedAccounts: [{ purpose: 'factory-cloud', account }] }, factory.context);
+      sessionDirectoryKind: 'managed', runtimeDescriptorV1: descriptor ?? undefined, connectedAccounts: [{ purpose: 'factory-cloud', account }] }, {
+      ...factory.context, services: { ...factory.context.services, http: { ...factory.context.services.http, request } },
+    });
+    const events: AgentSessionRuntimeEvent[] = [];
+    session.watch(event => events.push(event));
+    const socketError = new TypeError('fetch failed', { cause: Object.assign(new Error('Connection failed'), {
+      code: failure === 'refused send' ? 'ECONNREFUSED' : 'ECONNRESET',
+    }) });
     try {
-      factory.request.mockRejectedValueOnce(Object.assign(new Error('connect'), { code: 'ECONNREFUSED' }));
-      await expect(session.send(input)).resolves.toMatchObject({ status: 'rejected', diagnostic: { code: 'cloud_agent_unreachable' } });
-      await expect(session.send(input)).resolves.toEqual({ status: 'admitted' });
+      if (failure === 'interrupted read') {
+        await expect(session.send(input)).resolves.toEqual({ status: 'admitted' });
+        fetch.mockRejectedValueOnce(socketError);
+        await expect(session.readCloudTranscript!({ after: null, signal })).resolves.toMatchObject({ status: 'unavailable' });
+        expect(events).toContainEqual(expect.objectContaining({
+          kind: 'turn-progress', turnId: 'turn-one', retry: { reason: 'connection_failed' },
+        }));
+      } else {
+        fetch.mockRejectedValueOnce(socketError);
+        if (failure === 'refused send') {
+          await expect(session.send(input)).resolves.toMatchObject({ status: 'rejected', diagnostic: { code: 'cloud_agent_unreachable' } });
+          await expect(session.send(input)).resolves.toEqual({ status: 'admitted' });
+        } else {
+          await expect(session.send(input)).resolves.toEqual({ status: 'admitted' });
+          expect(events).toContainEqual(expect.objectContaining({
+            kind: 'input-custody-unknown', issue: expect.objectContaining({ code: 'input_custody_unknown' }),
+          }));
+          expect(fetch).toHaveBeenCalledTimes(1);
+        }
+      }
     } finally {
       await session.dispose();
     }

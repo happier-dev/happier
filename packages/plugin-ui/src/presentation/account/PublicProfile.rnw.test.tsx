@@ -1,4 +1,5 @@
 import { act, createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_PUBLIC_PROFILE_POLICY_V1,
@@ -898,6 +899,25 @@ describe('HappierPublicProfile', () => {
     }
   });
 
+  it('paints the shared Account photo with the portable image when the host supplies no image adapter', () => {
+    const avatarUrl = 'https://photos.example.test/ada.png';
+    const view = projectPublicProfile({
+      context: { ...context, identity: { ...context.identity, avatarUrl } },
+      metadata: { avatar: { kind: 'account' } }, appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, snapshot,
+      policy: DEFAULT_PUBLIC_PROFILE_POLICY_V1, layout: { v: 1, items: [] },
+    });
+    const mounted = mountThroughReactNativeWeb(createElement(HappierUiEnvironmentProvider, {
+      environment: projectHappierUiEnvironment(createSurfaceContext()),
+      children: createElement(HappierPublicProfile, { view, labels }),
+    }));
+    try {
+      const photo = mounted.container.querySelector('[data-testid="public-profile-avatar"] img');
+      expect(photo?.getAttribute('src')).toBe(avatarUrl);
+    } finally {
+      mounted.unmount();
+    }
+  });
+
   it('gives each Totals figure its own in-place control for its owner, and none to visitors', () => {
     const view = projectPublicProfile({
       context, metadata: {}, appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, snapshot,
@@ -1549,6 +1569,45 @@ describe('HappierPublicProfile', () => {
       mounted.unmount();
     }
   });
+  it.each(['full', 'half'] as const)('places a %s profile group beside a Medium widget only when it fits', (width) => {
+    const input = {
+      context, policy: DEFAULT_PUBLIC_PROFILE_POLICY_V1, metadata: {}, snapshot,
+      appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1,
+      layout: PublicProfileLayoutV1Schema.parse({
+        v: 1,
+        items: [
+          { kind: 'group', id: 'work', title: 'Observed work', width, frameStyle: 'plain', dividers: 'none',
+            children: [metric('peak', 'At once', 'peakParallel', 'medium')] },
+          metric('tokens', 'Tokens', 'tokens', 'medium'),
+        ],
+      }),
+    };
+    const preview = projectPublicProfilePreview(input);
+    const visitor = projectPublicProfile(input);
+    if (!preview || !visitor) throw new Error('expected both profile views');
+    const page = (view: typeof preview | typeof visitor) => createElement(HappierUiEnvironmentProvider, {
+      environment: projectHappierUiEnvironment(createSurfaceContext()),
+      children: createElement(HappierPublicProfile, { view, labels }),
+    });
+    const mounted = mountThroughReactNativeWeb(page(preview));
+    const visitorHtml = document.body.appendChild(document.createElement('div'));
+    visitorHtml.innerHTML = renderToStaticMarkup(page(visitor));
+    try {
+      for (const root of [mounted.container, visitorHtml]) {
+        const group = root.querySelector('[data-testid="public-profile-group-work"]')!;
+        const widget = root.querySelector('[data-testid="public-profile-block-tokens"]')!;
+        expect(group.textContent).toContain('At once');
+        expect(widget.textContent).toContain('Tokens');
+        const container = group.parentElement!.parentElement!;
+        const sharesRow = container.contains(widget) && getComputedStyle(container).flexDirection === 'row';
+        expect(sharesRow).toBe(width === 'half');
+      }
+    } finally {
+      visitorHtml.remove();
+      mounted.unmount();
+    }
+  });
+
   it('draws Sky of days without measurement on a cold host, at a width the page column gives a wide row and a half', () => {
     const publicSnapshot = PublicProfileSnapshotV1Schema.parse({
       ...snapshot,

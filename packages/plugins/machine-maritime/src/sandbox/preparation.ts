@@ -23,8 +23,8 @@ const resourcesSchema = defineProtocolObject({ vcpu: defineProtocolNumber({ inte
   memoryMib: defineProtocolNumber({ integer: true }), diskGib: defineProtocolNumber({ integer: true }) }, open);
 const snapshotSchema = defineProtocolObject({ name: text, sourceSandboxId: text.nullable(), resources: resourcesSchema.nullable() }, open);
 
-export function createMaritimePreparationClient(request: typeof fetch, signal: AbortSignal, dataFetch: typeof fetch = fetch) {
-  const native = createMaritimeSandboxClient(request, signal, 0, dataFetch);
+export function createMaritimePreparationClient(request: typeof fetch, signal: AbortSignal) {
+  const native = createMaritimeSandboxClient(request, signal, 0);
   const operationFor = (operationId: string, launch: SandboxLaunch): Operation => ({ name: 'happier-prepared-' + text.parse(operationId), launch });
   const builderFor = (operation: Operation) => ({ name: operation.name + '-builder', ...(operation.sourceSandboxId === undefined ? {} : { sandboxId: operation.sourceSandboxId }) });
   const path = (operation: Operation) => '/snapshots/' + encodeURIComponent(operation.name);

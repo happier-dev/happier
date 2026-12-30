@@ -1,6 +1,6 @@
 import type { classifyUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
 import { HappyError } from '@/utils/errors/errors';
-import { readUsageAuthorityRefusalCode, USAGE_COACH_PREFERENCES_READ_SOURCE, type UsageQuerySourceState } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import { isUsageWorkReadFailureCode, readUsageAuthorityRefusalCode, USAGE_COACH_PREFERENCES_READ_SOURCE, USAGE_PERSONAL_QUOTA_REAUTH_ERROR_CODE, type UsageQuerySourceState } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 
 type CoverageStatus = Pick<UsageQuerySourceState, 'source' | 'status' | 'errorCode' | 'unreadSessions'>;
 
@@ -14,7 +14,7 @@ function hasRetryableUnreadWork(state: CoverageStatus): boolean {
 }
 
 export function isUsageCoverageFailure(source: CoverageStatus): boolean {
-    return source.status === 'error' || source.source === 'work' && (source.errorCode === 'work_evidence_failed'
+    return source.status === 'error' || source.source === 'work' && (isUsageWorkReadFailureCode(source.errorCode)
         || source.status === 'stale' && hasRetryableUnreadWork(source))
         || source.status === 'stale' && source.errorCode !== undefined && usagePageReadFamily(source.source) === 'quota'
         || source.source === USAGE_COACH_PREFERENCES_READ_SOURCE && source.status === 'pending' && source.errorCode !== undefined;
@@ -28,6 +28,10 @@ export function isUsageQuotaOwnershipUnproven(state: UsageQuerySourceState): boo
     return usagePageReadFamily(state.source) === 'quota' && state.errorCode === 'ownership_unproven';
 }
 
+export function isUsageQuotaReconnectRequired(state: UsageQuerySourceState): boolean {
+    return usagePageReadFamily(state.source) === 'quota' && state.errorCode === USAGE_PERSONAL_QUOTA_REAUTH_ERROR_CODE;
+}
+
 /** Typed scope denials keep their cause and require a scope or authority change. */
 export function usageScopeRefusalCode(state: CoverageStatus) {
     if (!isUsageCoverageFailure(state)) return null;
@@ -35,7 +39,7 @@ export function usageScopeRefusalCode(state: CoverageStatus) {
 }
 
 export function canRetryUsageCoverageFailure(state: UsageQuerySourceState): boolean {
-    if (needsNewerServer(state)) return false;
+    if (needsNewerServer(state) || isUsageQuotaReconnectRequired(state)) return false;
     // An explicit reread can reestablish quota ownership using the same credential material.
     if (isUsageQuotaOwnershipUnproven(state)) return true;
     if (state.source === 'work' && (state.status === 'partial' || state.unreadSessions !== undefined)) {

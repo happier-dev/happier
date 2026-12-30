@@ -19,6 +19,12 @@ export function isVoiceConversationCustodySessionMetadata(metadata: unknown): bo
   );
 }
 
+export function isLegacyVoiceConversationCustodySessionMetadata(metadata: unknown): boolean {
+  return typeof metadata === 'object' && metadata !== null
+    && 'hiddenSystemSession' in metadata && metadata.hiddenSystemSession === true
+    && 'systemSessionKind' in metadata && metadata.systemSessionKind === 'voice_custody';
+}
+
 export function isVoiceConversationSystemSessionMetadata(metadata: unknown): boolean {
   const systemSession = readSystemSessionMetadataFromMetadata({ metadata });
   const key = String(systemSession?.key ?? '').trim();
@@ -32,3 +38,15 @@ export const VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG =
   'system:voice-transcript-history:v1';
 export const VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_KEY =
   'voice_transcript_history';
+
+export function isVoiceTranscriptHistorySessionMetadata(metadata: unknown): boolean {
+  const marker = readSystemSessionMetadataFromMetadata({ metadata });
+  return marker?.v === 1 && marker.hidden === true && marker.key === VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_KEY;
+}
+
+/** The owner history includes retired carriers and targetless transcripts. */
+export function isVoiceConversationHistorySessionMetadata(metadata: unknown): boolean {
+  return readSystemSessionMetadataFromMetadata({ metadata })
+    ? isVoiceConversationCustodySessionMetadata(metadata) || isVoiceTranscriptHistorySessionMetadata(metadata)
+    : isLegacyVoiceConversationCustodySessionMetadata(metadata);
+}

@@ -99,9 +99,12 @@ export function resolveSessionListInstruction(params: Readonly<{
     canPutSessionUnder?: (sessionId: string, managerSessionId: string) => boolean;
 }>): SessionListTreeDropResult {
     let moveRefusal: SessionListInstructionBlockReason | null = null;
-    const canMoveTo = (container: SessionListTreeContainerMetadata | undefined | null) => {
+    const canMoveTo = (
+        container: SessionListTreeContainerMetadata | undefined | null,
+        anchor?: SessionListTreeRowMetadata,
+    ) => {
         if (!container) return false;
-        const decision = resolveSessionListContainerMove(params.source.metadata, container);
+        const decision = resolveSessionListContainerMove(params.source.metadata, container, anchor);
         moveRefusal = decision === 'allowed' || decision === 'workspace-scope-mismatch' ? null : decision;
         return decision === 'allowed';
     };
@@ -148,7 +151,7 @@ export function resolveSessionListInstruction(params: Readonly<{
                 if (targetMetadata.kind === 'workspace-root'
                     || (params.source.metadata.kind === 'session' && targetMetadata.kind === 'folder')) return false;
                 const container = params.tree.containerMetadataById.get(targetMetadata.containerId);
-                return canMoveTo(container);
+                return canMoveTo(container, targetMetadata);
             },
         },
     });

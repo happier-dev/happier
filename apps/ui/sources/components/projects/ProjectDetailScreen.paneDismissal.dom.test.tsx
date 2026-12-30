@@ -154,7 +154,7 @@ describe('Project companion pane dismissal in the DOM', () => {
         expect(paneUiState.read(buildProjectPaneScopeId('wr_1', runtime.serverId))?.right.isOpen).toBe(true);
     });
 
-    it('opens the single phone Add gallery after dismissing Git and persists additions to both dashboard areas', async () => {
+    it('opens one phone Add gallery after dismissing Git and counts Readiness in the selected area', async () => {
         const surface = { serverId: runtime.serverId, accountId: 'account-a',
             owner: { kind: 'project' as const, projectId: 'project-alpha' } };
         const artifactId = buildWidgetSurfaceArtifactIdV1(surface);
@@ -180,14 +180,20 @@ describe('Project companion pane dismissal in the DOM', () => {
         await vi.waitFor(() => expect(gallery()).not.toBeNull());
         expect(artifacts.list().map(row => row.id)).toEqual([artifactId]);
         expect(WidgetAreaLayoutV1Schema.parse(JSON.parse(artifacts.readPlainBody(artifactId)!))).toEqual(empty);
+        const galleryControl = (id: string) => gallery()?.querySelector<HTMLElement>(`[data-testid="${id}"]`);
         const clickGallery = async (id: string) => {
-            const control = gallery()?.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+            const control = galleryControl(id);
             expect(control).not.toBeNull();
             await act(async () => control!.click());
         };
-        for (const [area, widget] of [['main', 'project_about'], ['aside', 'project_readme']] as const) {
+        const widget = 'project_readiness';
+        const readinessEntry = `project-overview-main.addPopover.entry.plugin-builtin:${widget}`;
+        const readinessLabel = () => galleryControl(readinessEntry)?.getAttribute('aria-label');
+        for (const area of ['main', 'aside'] as const) {
             await clickGallery(`project-overview-main.addPopover.area:${area}`);
-            await clickGallery(`project-overview-main.addPopover.entry.plugin-builtin:${widget}`);
+            expect(readinessLabel()).toContain('projects.readiness.title');
+            expect(readinessLabel()).not.toContain('widgetAdd.added');
+            await clickGallery(readinessEntry);
             await vi.waitFor(() => expect(gallery()?.querySelector('[data-testid$=".submit"]')).not.toBeNull());
             await act(async () => gallery()!.querySelector<HTMLElement>('[data-testid$=".submit"]')!.click());
             await vi.waitFor(() => {
@@ -198,7 +204,10 @@ describe('Project companion pane dismissal in the DOM', () => {
             });
             const back = gallery()?.querySelector<HTMLElement>('[data-testid$=".detail.back"]');
             if (back) await act(async () => back.click());
+            await vi.waitFor(() => expect(readinessLabel()).toContain('widgetAdd.added'));
         }
+        await clickGallery('project-overview-main.addPopover.area:main');
+        expect(readinessLabel()).toContain('widgetAdd.added');
         await clickGallery('project-overview-main.addPopover.done');
         await act(async () => root.render(<runtime.Wrapper />));
         await renderProject('overview');
@@ -282,6 +291,26 @@ describe('Project companion pane dismissal in the DOM', () => {
         await act(async () => runtime.pane.setRightTabState('git', { query: 'after dismissal' }));
         expect(container.querySelector('[data-testid="multi-pane-right-modal"]')).toBeNull();
     });
+    it.each([{ width: 820, editorStaysOpen: true }, { width: 650, editorStaysOpen: false }])(
+        'reopens Changes from the rail at $width with editor open = $editorStaysOpen',
+        async ({ width, editorStaysOpen }) => {
+            await resize(width);
+            await renderProject('code');
+            const file = createWorkspaceFileDetailsTab('index.html');
+            await act(async () => {
+                runtime.pane.openRight({ tabId: 'services' });
+                runtime.pane.openDetailsTab(file, { intent: 'pinned', origin: 'main' });
+            });
+            expect(runtime.pane.scopeState?.details).toMatchObject({ isOpen: true, activeTabKey: file.key });
+            await act(async () => element('project-rightpanel-action:git').click());
+            expect(runtime.pane.scopeState?.right).toMatchObject({ isOpen: true, activeTabId: 'git' });
+            expect(runtime.pane.scopeState?.details.isOpen).toBe(editorStaysOpen);
+            if (editorStaysOpen) {
+                expect(runtime.pane.scopeState?.details.activeTabKey).toBe(file.key);
+                expect(element('multi-pane-details-modal').getAttribute('aria-modal')).toBe('true');
+            }
+        },
+    );
     it('toggles Git closed through the real rail and explicitly opens it again', async () => {
         await resize(1100);
         await renderProject();

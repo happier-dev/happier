@@ -6,7 +6,7 @@ import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelp
 import { t } from '@/text';
 import { ManagedMachinePolicySection } from './ManagedMachineDetailSections';
 import { ManagedMachineKeepControl } from './ManagedMachineKeepControl';
-import { buildRetentionChoices, describeRetention } from './managedRetentionPresentation';
+import { buildRetentionChoices, describeRetention, describeRetentionConsequence } from './managedRetentionPresentation';
 
 installSettingsViewCommonModuleMocks({ text: async () => vi.importActual<typeof import('@/text')>('@/text') });
 afterEach(() => standardCleanup());
@@ -154,7 +154,8 @@ describe('explicit interrupting deadline', () => {
         return renderScreen(<ManagedMachineKeepControl
             policy={{ retention: { kind: 'unused', afterMs: 3_600_000, effect: 'stop' }, wakeOnAcceptedMessage: true }}
             inherited presentation="choices" effects={['stop', 'delete']} canWake deadline={deadline}
-            consequence={() => 'Kept'} onChange={onChange} onReset={vi.fn()} testID="keep" />);
+            consequence={(retention) => describeRetentionConsequence(retention, { location: 'local', stoppedBilling: 'unknown', provider: '' })}
+            onChange={onChange} onReset={vi.fn()} testID="keep" />);
     };
     const type = async (screen: Awaited<ReturnType<typeof render>>, testID: string, text: string) => {
         const input = screen.tree.findAll(node => node.props.testID === testID && typeof node.props.onChangeText === 'function')[0];
@@ -177,6 +178,9 @@ describe('explicit interrupting deadline', () => {
         await type(screen, 'keep:deadline-date-input', '2099-01-02');
         await type(screen, 'keep:deadline-time-input', '18:30');
         await screen.pressByTestIdAsync('keep:deadline:effect:delete');
+        expect(screen.findByTestId('keep:deadline:review')?.props.children).toBe(
+            describeRetentionConsequence({ kind: 'deadline', at, effect: 'delete' }, { location: 'local', stoppedBilling: 'unknown', provider: '' }),
+        );
         await screen.pressByTestIdAsync('keep:deadline:confirm');
         expect(onChange).toHaveBeenCalledTimes(1);
         expect(onChange).toHaveBeenCalledWith({
@@ -184,6 +188,36 @@ describe('explicit interrupting deadline', () => {
         });
         expect(screen.findByTestId('keep:deadline:confirm')).toBeNull();
         await screen.unmount();
+    });
+
+    it('refuses a deadline that passes while Keep is open and lets the user correct it', async () => {
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(at - 60_000);
+        try {
+            const onChange = vi.fn();
+            const screen = await render(onChange, true);
+            await screen.pressByTestIdAsync('keep:choice:deadline');
+            await type(screen, 'keep:deadline-date-input', '2099-01-02');
+            await type(screen, 'keep:deadline-time-input', '18:30');
+            await screen.pressByTestIdAsync('keep:deadline:effect:delete');
+            expect(screen.findByTestId('keep:deadline:review')).not.toBeNull();
+
+            clock.mockReturnValue(at + 1);
+            expect(screen.findByTestId('keep:deadline-past-instant')).toBeNull();
+            await screen.pressByTestIdAsync('keep:deadline:confirm');
+            expect(onChange).not.toHaveBeenCalled();
+            expect(screen.findByTestId('keep:deadline-past-instant')).not.toBeNull();
+
+            await type(screen, 'keep:deadline-time-input', '19:30');
+            await screen.pressByTestIdAsync('keep:deadline:confirm');
+            expect(onChange).toHaveBeenCalledExactlyOnceWith({
+                retention: { kind: 'deadline', at: new Date(2099, 0, 2, 19, 30).getTime(), effect: 'delete' },
+                wakeOnAcceptedMessage: false,
+            });
+            expect(screen.findByTestId('keep:deadline:confirm')).toBeNull();
+            await screen.unmount();
+        } finally {
+            clock.mockRestore();
+        }
     });
 
     it('names a set deadline once and keeps its interruption in view', async () => {
@@ -321,8 +355,10 @@ describe('finite resource lifetime control', () => {
         const field = screen.tree.findAllByType(HappierChoiceField).find(node => node.props.testID === 'keep:retention');
         const labels = field!.props.options.map((option: { label: string }) => option.label);
         expect(labels.slice(0, 2)).toEqual([t(until), t(stop)]);
+        expect(field!.props.options[0].description).toBe(t('managedRetention.consequence.deleteOnEnd'));
         const consequence = screen.tree.findAllByType(HappierField).find(node => node.props.testID === 'keep:consequence');
         expect(consequence!.props.hint).toContain(t(hint));
+        expect(consequence!.props.hint).toContain(t('managedRetention.consequence.deleteOnEnd'));
         await screen.unmount();
     });
 });

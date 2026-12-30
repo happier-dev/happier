@@ -39,7 +39,7 @@ describe('search-backed code Actions', () => {
       const id = ActionIdSchema.parse(item.id);
       const input = bindContextualActionToolInput({ actionId: id, input: { path: 'a.ts', ...item.input }, context });
       expect(await executor.execute(id, input, context)).toEqual({ ok: true, result: { status: 'loading' } });
-      expect(requests.at(-1)).toEqual({ machineId: 'machine', request: { rootPath: '/repo', path: 'a.ts', text: 'disk', ...item.query } });
+      expect(requests.at(-1)).toEqual({ machineId: 'machine', actionId: id, request: { rootPath: '/repo', path: 'a.ts', text: 'disk', ...item.query } });
       expect(isApprovalRequiredByActionsSettings(id, { v: 1, actions: {} }, context)).toBe(false);
     }
     expect(requests).toHaveLength(cases.length);
@@ -70,7 +70,7 @@ describe('search-backed code Actions', () => {
       expect(await executor.execute(id, { ...target, operation: { kind: 'preview',
         ...(kind === 'format' ? { range, formattingOptions } : {}) } }, { surface: 'ui', authority: 'present_user' }))
         .toEqual({ ok: true, result: { status: 'loading' } });
-      expect(requests.at(-1)).toEqual({ machineId: 'machine', request: { rootPath: '/repo', path: 'a.ts', text: 'disk',
+      expect(requests.at(-1)).toEqual({ machineId: 'machine', actionId: id, request: { rootPath: '/repo', path: 'a.ts', text: 'disk',
         kind: kind === 'format' ? 'rangeFormatting' : 'organizeImports', ...(kind === 'format' ? { range, formattingOptions } : {}) } });
       expect(await executor.execute(id, { ...target, operation: { kind: 'apply', files } }, { surface: 'ui', authority: 'present_user' }))
         .toEqual({ ok: true, result: { ok: true, results: [] } });
@@ -98,7 +98,7 @@ describe('search-backed code Actions', () => {
       defaultSessionRootPath: '/session/repo' };
     const input = bindContextualActionToolInput({ actionId: 'code.definition.get', input: { path: 'example.ts', line: 1, symbol: 'example' }, context });
     expect(await executor.execute('code.definition.get', input, context)).toEqual({ ok: true, result: { status: 'loading' } });
-    expect(requests).toEqual([{ machineId: 'session-machine', request: { rootPath: '/session/repo', path: 'example.ts',
+    expect(requests).toEqual([{ machineId: 'session-machine', actionId: 'code.definition.get', request: { rootPath: '/session/repo', path: 'example.ts',
       kind: 'definition', text: 'disk', position: { line: 0, symbol: 'example' } } }]);
   });
   it('presents real semantic approvals using fields from each operation rather than positional-query operands', async () => {
@@ -188,7 +188,7 @@ describe('search-backed code Actions', () => {
     } } as unknown as ActionExecutorDeps);
     const input = { machineId: 'machine', rootPath: '/repo', path: 'a.ts', line: 4, symbol: 'Name', occurrence: 2 };
     expect(await executor.execute(id, input, { surface: 'agent' })).toMatchObject({ ok: true, result: { status: 'ok', fileHash } });
-    expect(requests).toEqual([{ machineId: 'machine', request: { rootPath: '/repo', path: 'a.ts', kind: 'hover',
+    expect(requests).toEqual([{ machineId: 'machine', actionId: id, request: { rootPath: '/repo', path: 'a.ts', kind: 'hover',
       position: { line: 3, symbol: 'Name', occurrence: 2 }, text: 'disk' } }]);
     for (const outcome of [{ status: 'loading' }, { status: 'unavailable', reason: 'server_missing' },
       { status: 'error', errorCode: 'unsaved_editor_changes', diskHash: fileHash },

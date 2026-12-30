@@ -7,8 +7,10 @@ import type { RoleSourceInventoryV1 } from '@happier-dev/protocol/prompts/roles/
 import { listRolesLeftOutV1, roleSourcesUnavailableV1, type RoleLeftOutV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import { readSessionCapabilitySelectionFromMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import type { AccountSettings, AgentStartContextV1, PersistedBackendTargetRefV2, ResolvedRolesSnapshotV1, RoleEngineV1 } from '@happier-dev/protocol';
-import { createPersonalSessionModelSelection, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
-import { readAcpSessionModeIntentFromMetadata, readAcpConfigOptionIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
+import { isNativeAutomaticModelSelectionInputV1, SessionModelSelectionResolutionError } from '@happier-dev/protocol/providers/model-selection';
+import { createPersonalSessionModelSelection, isSessionModelRefSourceBound, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import { readAcpSessionModeIntentFromMetadata, readAcpConfigOptionIntentFromMetadata,
+  resolveSessionModelSelectionFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import type { ExecutionRunAppliedParentSelection } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -38,6 +40,15 @@ export function readCliSessionEngineBaselineV1(input: Readonly<{
   const modelSelection = applied?.modelSelection ?? (!applied?.teamCredentialModel && applied?.modelId
     ? { agentTargetKey, providerConnectionId: null, modelId: applied.modelId } : undefined);
   return { modelSelection, defaultEngine: { agentTargetKey, ...(modelSelection?.modelId ? { modelId: modelSelection.modelId } : {}) } };
+}
+
+function readSavedModel(metadata: Readonly<Record<string, unknown>>, agentTargetKey: string) {
+  try {
+    return resolveSessionModelSelectionFromMetadata(metadata, agentTargetKey)?.ref ?? null;
+  } catch (error) {
+    if (error instanceof SessionModelSelectionResolutionError) return undefined;
+    throw error;
+  }
 }
 
 /** Adapts existing host snapshots; policy and role precedence remain Protocol-owned. */
@@ -87,15 +98,25 @@ export function resolveCliAgentStartContextV1(input: Readonly<{
   // Detached steps and a Run's own children have no Session configuration to inherit.
   const metadata = runCaller ? {} : input.metadata ?? {};
   const applied = !workflowRun && input.appliedChildSelection?.status === 'applied' ? input.appliedChildSelection : undefined;
+  const teamModel = applied?.teamCredentialModel;
+  // The runner reports the Team member that pays for this turn. A plain model on the
+  // Agent's applied pool must start its child with the pool selection intact.
+  const savedPoolModel = !runCaller && teamModel && Object.values(applied?.connectedServices?.bindingsByServiceId ?? {}).some(binding =>
+    binding.source === 'connected' && binding.selection === 'group')
+    ? readSavedModel(metadata, teamModel.agentTargetKey) : undefined;
+  const inheritsPool = teamModel && (savedPoolModel === null
+    || (savedPoolModel !== undefined && !isSessionModelRefSourceBound(savedPoolModel)
+      && (savedPoolModel.modelId === teamModel.modelId || isNativeAutomaticModelSelectionInputV1(savedPoolModel))));
+  const inheritedTeamModel = inheritsPool ? undefined : teamModel;
   const { modelSelection: model, defaultEngine: engineBaseline } = readCliSessionEngineBaselineV1({ backendTarget: input.backendTarget,
-    appliedChildSelection: applied });
+    appliedChildSelection: inheritsPool && applied ? { ...applied, teamCredentialModel: undefined } : applied });
   const defaultEngine = applied || workflowRun || input.useCallerAgentForRoles || input.retainedCrewRun
     ? engineBaseline : input.workflowStepRoleDefaultEngine;
   // Workflow materialization needs the applied source. Generic child configuration
   // leaves custody to the attached launch owner.
   let appliedTeamModelSelection: AgentStartContextV1['baseline']['appliedTeamModelSelection'];
-  if (applied?.teamCredentialModel) {
-    const { kind: _kind, ...ref } = applied.teamCredentialModel;
+  if (inheritedTeamModel) {
+    const { kind: _kind, ...ref } = inheritedTeamModel;
     appliedTeamModelSelection = { v: 2, updatedAt: 0, ref: { source: 'team_resource', ...ref } };
   }
   const mode = readAcpSessionModeIntentFromMetadata(metadata)?.modeId ?? undefined;
@@ -142,7 +163,7 @@ export function resolveCliAgentStartContextV1(input: Readonly<{
     modelSelection: model && 'source' in model ? createPersonalSessionModelSelection(model, 0) : model,
     agentModeId: mode, configOptions,
     ...(typeof metadata.profileId === 'string' ? { profileId: metadata.profileId } : {}),
-    connectedServices: applied.teamCredentialModel ? undefined : applied.connectedServices,
+    connectedServices: inheritedTeamModel ? undefined : applied.connectedServices,
     capabilitySelection: readSessionCapabilitySelectionFromMetadataV1(metadata),
     ...(metadata.transcriptStorage === 'direct' || metadata.transcriptStorage === 'persisted' ? { transcriptStorage: metadata.transcriptStorage } : {}),
   } : input.retainedCrewRun ? { agentTarget: input.backendTarget } : undefined;
@@ -160,7 +181,7 @@ export function resolveCliAgentStartContextV1(input: Readonly<{
       ...(configuration ? { configuration } : {}) },
     ledSubtreeSessionIds: [], roles, rolesLeftOut: input.rolesLeftOut ?? listRolesLeftOutV1(input.roleSourceInventory), crew: sessionRoles?.crew, callerPermissionCeiling: ceiling,
     availableAgentTargetKeys: input.availableAgentTargetKeys,
-    workDepthLimit: input.settings?.workDepthLimit ?? 4,
+    workDepthLimit: input.settings?.workDepthLimit ?? null,
     allowLists: input.settings?.sessionAgentStartAllowListsV1,
   };
 }

@@ -222,7 +222,24 @@ describe('SessionMessageReactionsStrip (E-R-02)', () => {
         expect(openScreen.findByTestId('session-message-reactions:msg-1')).toBeNull();
     });
 
-    it('shows the Home admission refusal when a reaction cannot wake the Session', async () => {
+    it.each([
+        {
+            name: 'rejected permission mode',
+            code: 'permission_mode_not_granted',
+            message: 'session.pendingMessages.admissionRejected.permissionModeNotGranted',
+        },
+        {
+            name: 'withdrawn Machine access',
+            code: 'session_input_machine_binding_unavailable',
+            failureCause: {
+                phase: 'session.input.committed_machine_binding',
+                errorClass: 'HttpStatusError',
+                errorCode: 'access_removed',
+                httpStatus: 403,
+            },
+            message: 'session.accessWithdrawnBody',
+        },
+    ])('restores settled reactions and shows the wake refusal for $name', async ({ code, failureCause, message }) => {
         const { SessionMessageReactionsStrip } = await import('./SessionMessageReactionsStrip');
         const serverId = await homes.addHome({ name: 'Source', serverUrl: 'https://strip-wake-refusal.test',
             accountId: 'alice', currentAccount: true });
@@ -232,7 +249,7 @@ describe('SessionMessageReactionsStrip (E-R-02)', () => {
         ) });
         homes.answer(serverId, REACTIONS_PATH, {
             status: 403,
-            body: { error: 'forbidden', admissionRejectionCode: 'permission_mode_not_granted' },
+            body: { error: 'forbidden', admissionRejectionCode: code, ...(failureCause ? { failureCause } : {}) },
         });
 
         const screen = await renderScreen(<SessionMessageReactionsStrip
@@ -252,8 +269,8 @@ describe('SessionMessageReactionsStrip (E-R-02)', () => {
         expect(homes.requests.filter(request => request.path === REACTIONS_PATH)).toHaveLength(1);
         expect(readSessionMessageReactions(scope, 'sess-1', 'msg-1')).toEqual([]);
         expect(readPresentationNotices()).toEqual([expect.objectContaining({
-            code: 'permission_mode_not_granted',
-            message: 'session.pendingMessages.admissionRejected.permissionModeNotGranted',
+            code,
+            message,
         })]);
     });
 

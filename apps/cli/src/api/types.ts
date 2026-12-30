@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
-import type { NativePendingPresentOwner } from '@happier-dev/agent-session-host/runtimeTurnOperations';
+import type { NativePendingPresentWriter } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { MachineInstallationXWingKeySignatureV1Schema, MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { MachineInstallationStoredBindingSchema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { z } from 'zod/mini'
@@ -42,7 +42,7 @@ import {
 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { SentFromSchema } from '@happier-dev/protocol/sentFrom';
 import { ExternalSessionStorageStateV1Schema } from '@happier-dev/protocol/sessions/external/operationV1';
-import type { SessionLifecycleStateReason, SessionNativeVendorResumeIdFieldV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import type { SessionLifecycleStateReason, SessionNativeVendorResumeIdFieldV1, SessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type {
   AcceptedPendingSettlementRequestV1,
   AcceptedPendingSettlementResponseV1,
@@ -97,6 +97,14 @@ export {
 import { SESSION_RUNNER_RUNTIME_METADATA_KEY } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
 import type { SessionIdentityAdditions } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
+import {
+  SESSION_PENDING_NATIVE_ANSWER_READ_EVENT_V1,
+  SESSION_PENDING_NATIVE_ANSWER_SETTLE_EVENT_V1,
+  type PendingNativeAnswerReadRequestV1Schema,
+  type PendingNativeAnswerReadResultV1,
+  type PendingNativeAnswerSettleRequestV1Schema,
+  type PendingNativeAnswerSettleResultV1,
+} from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { SessionStoredMessageContent, UsageEventIngestRequest } from '@happier-dev/protocol';
 export { EphemeralUpdateSchema, MessageAckResponseSchema, SessionEndAckResponseSchema, UpdateMetadataAckResponseSchema, UpdateStateAckResponseSchema } from '@happier-dev/protocol/updates';
 
@@ -177,6 +185,14 @@ export interface ClientToServerEvents extends Record<typeof SESSION_FOLLOW_OBSER
     data: SessionFollowObservePendingRequestV1,
     cb: (answer: SessionFollowObservePendingResponseV1) => void,
   ) => void> {
+  [SESSION_PENDING_NATIVE_ANSWER_READ_EVENT_V1]: (
+    data: ReturnType<typeof PendingNativeAnswerReadRequestV1Schema.parse>,
+    cb: (answer: PendingNativeAnswerReadResultV1) => void,
+  ) => void;
+  [SESSION_PENDING_NATIVE_ANSWER_SETTLE_EVENT_V1]: (
+    data: ReturnType<typeof PendingNativeAnswerSettleRequestV1Schema.parse>,
+    cb: (answer: PendingNativeAnswerSettleResultV1) => void,
+  ) => void;
   [HOSTED_ANALYTICS_WATCH_EVENT_V1]: (
     data: ReturnType<typeof HostedAnalyticsWatchV1Schema.parse>,
     cb?: (answer: HostedAnalyticsWatchResultV1) => void,
@@ -582,8 +598,21 @@ export const UserMessageSchema = lazyZodSchema(() => z.looseObject({
   meta: z.optional(MessageMetaSchema)
 }))
 
-export { nativePendingVerifiedPresentOwner, type NativePendingPresentOwner } from '@happier-dev/agent-session-host/runtimeTurnOperations';
-export type UserMessage = z.infer<typeof UserMessageSchema> & NativePendingPresentOwner;
+export { nativePendingVerifiedPresentWriter, type NativePendingPresentWriter } from '@happier-dev/agent-session-host/runtimeTurnOperations';
+// The Home original from this live Pending claim, carried only inside this host.
+export const claimedPendingInputOriginal = Symbol('claimedPendingInputOriginal');
+// Home's effective delivery for a claimed signed wake, local to this host.
+export const quietClaimedFollowReport = Symbol('quietClaimedFollowReport');
+export type ClaimedPendingInputOriginal = Readonly<{
+  localId: string;
+  readOriginal: (socket: unknown) => import('./session/pendingQueueV2Transport').PendingQueueMaterializedMessage | undefined;
+}>;
+
+export type UserMessage = z.infer<typeof UserMessageSchema> & NativePendingPresentWriter & Readonly<{
+  [claimedPendingInputOriginal]?: ClaimedPendingInputOriginal;
+  [quietClaimedFollowReport]?: true;
+  pendingTogetherTurnSignal?: AbortSignal;
+}>;
 
 export const AgentMessageSchema = lazyZodSchema(() => z.looseObject({
   role: z.literal('agent'),
@@ -660,9 +689,10 @@ export type Metadata = Readonly<Partial<RuntimeDescriptorMetadataCarrier>> & Rea
   & Pick<NonNullable<SessionOwnerMetadataV1['system']>, 'attestedContext'>
   & Pick<NonNullable<SessionOwnerMetadataV1['workspace']>, 'branch' | 'projectId' | 'workspaceId'>
   & Pick<NonNullable<SessionOwnerMetadataV1['history']>, 'replaySeedV1' | 'moveRecapV1'>
-  & Pick<NonNullable<SessionOwnerMetadataV1['runtime']>, 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'agentRuntimeCapabilitiesV1' | 'agentRuntimeFacetsV1' | 'mcpCapabilityNoticeV1'>
+  & Pick<NonNullable<SessionOwnerMetadataV1['runtime']>, 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'agentRuntimeCapabilitiesV1' | 'agentRuntimeFacetsV1' | 'mcpCapabilityNoticeV1' | 'cloudStopAcceptedTurnId' | 'tellLeadWhenQuietAfterMs'>
   & Pick<NonNullable<SessionOwnerMetadataV1['history']>, 'forkV1'>
-  & Pick<SessionOwnerCompatibilityViewV1, 'actionConfirmationsV1'> & {
+  & Pick<SessionSharedMetadataV1, 'projectSourceId'>
+  & Pick<SessionOwnerCompatibilityViewV1, 'actionConfirmationsV1' | 'agentPresentation'> & {
   path: string,
   host: string,
   version?: string,
@@ -694,6 +724,8 @@ export type Metadata = Readonly<Partial<RuntimeDescriptorMetadataCarrier>> & Rea
   sessionCreationCorrespondenceV1?: import('@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1').SessionCreationCorrespondenceV1,
   /** Informational creation origin; never execution authority. */
   placementOrigin?: import('@happier-dev/protocol').MachinePoolSelectionOriginV1,
+  /** Shared presentation of the Session's admitted usage-limit wait. */
+  usageLimitWaitV1?: import('@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery').SessionSharedUsageLimitWaitV1,
   /** Durable connected-service generation reconciliation state; parsed fail-closed by its owner. */
   connectedServicePendingAuthGroupGenerationsV1?: unknown,
   locallyConsumedUserMessageSeqsV1?: number[],
@@ -911,6 +943,7 @@ export type AgentState = {
           /** Occurrence requests outlive incidental retirement of their producing turn. */
           lifetime?: 'turn' | 'occurrence'
           questionV1?: import('@happier-dev/protocol/sessions/permissions/v1').SessionQuestionContextV1
+          questionKind?: import('@happier-dev/protocol/sessions/permissions/v1').SessionQuestionKindV1
           currentHandler?: import('@happier-dev/protocol/sessions/permissions/v1').SessionQuestionHandlerV1
           /**
            * Optional provider-provided permission suggestions for this request.
@@ -935,6 +968,8 @@ export type AgentState = {
            * Timestamp (ms) when a push notification was sent for this permission request.
            * Used to avoid duplicate notifications across restarts/resumes.
            */
+          replacedRequestCreatedAt?: number
+          revisesPlanRequestId?: string
           pushNotifiedAt?: number
           /**
            * Private, outstanding-only first-answer-wins permission claim.
@@ -955,19 +990,24 @@ export type AgentState = {
         arguments: any,
         createdAt: number,
         completedAt: number,
+        revisesPlanRequestId?: string,
         /** The Agent's own option the person chose. */
         nativeChoice?: import('@happier-dev/protocol/sessions/permissions/respondRpcParamsV1').NativePermissionChoiceAnswerV1,
         turnId?: string,
         answeringClientCategory?: import('@happier-dev/protocol/sessions/permissions/respondRpcParamsV1').SessionPermissionAnsweringClientCategoryV1,
         questionV1?: import('@happier-dev/protocol/sessions/permissions/v1').SessionQuestionContextV1,
+        questionKind?: import('@happier-dev/protocol/sessions/permissions/v1').SessionQuestionKindV1,
         currentHandler?: import('@happier-dev/protocol/sessions/permissions/v1').SessionQuestionHandlerV1,
         answeredBy?: import('@happier-dev/protocol/sessions/permissions/v1').SessionQuestionHandlerV1,
         structuredAnswersV1?: import('@happier-dev/protocol/tools/structuredQuestionAnswersV1').StructuredQuestionAnswersV1,
+        answerDetails?: import('@happier-dev/protocol/tools/structuredQuestionAnswersV1').StructuredQuestionAnswerDetailsV1,
         status: 'canceled' | 'denied' | 'approved',
       reason?: string,
       mode?: PermissionMode,
         decision?: 'approved' | 'approved_for_session' | 'approved_execpolicy_amendment' | 'denied' | 'abort',
         allowedTools?: string[]
+        /** The Mode revision at which the person granted a grouped native tool choice. */
+        nativeSessionGrantModeVersion?: number | null
         allowTools?: string[] // legacy alias
         updatedPermissions?: unknown
         responseTarget?: { kind: string, [key: string]: unknown }

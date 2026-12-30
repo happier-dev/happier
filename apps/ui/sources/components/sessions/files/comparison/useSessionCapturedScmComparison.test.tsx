@@ -38,7 +38,8 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
             if (boundary.response instanceof Error) throw boundary.response;
             return typeof boundary.response === 'function' ? boundary.response(request.payload) : boundary.response;
         }
-        if (request.method === RPC_METHODS.SCM_DIFF_FILE) return boundary.pinnedFileResponse;
+        if (request.method === RPC_METHODS.SCM_DIFF_FILE) return typeof boundary.pinnedFileResponse === 'function'
+            ? boundary.pinnedFileResponse() : boundary.pinnedFileResponse;
         if (request.method === RPC_METHODS.SCM_CHANGE_DISCARD) return boundary.response;
         if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_LIST) return boundary.savedInventory ?? { success: true,
             results: [], count: 0, bytes: 0, sevenDayCost: { status: 'unavailable', pricedRunCount: 0, unpricedRunCount: 0, sinceMs: 0, untilMs: 0 } };
@@ -290,7 +291,7 @@ describe('Files reads the canonical captured comparison through authenticated RP
         const { CapturedComparisonFilesView } = await import('./CapturedComparisonFilesView');
         const { ChangedFilesReview } = await import('@/components/workspaces/scm/review/ChangedFilesReview');
         const { KeyboardShortcutProvider } = await import('@/keyboard/KeyboardShortcutProvider');
-        const { retainCapturedScmFile } = await import('@/sync/ops/scmDiffSummary/generate');
+        const { capturedScmFileReadKey, retainCapturedScmFile } = await import('@/sync/ops/scmDiffSummary/generate');
         const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
         const comparison = ScmComparisonSchema.parse({ id: 'a'.repeat(64), source: { kind: 'session', sessionId },
             repository: { rootPath: '/repo/exact' }, endpoints: {}, inventory: { state: 'complete', reasons: [],
@@ -302,7 +303,7 @@ describe('Files reads the canonical captured comparison through authenticated RP
         const scope = await renderHook(() => useServerCredentialAccountScopeBinding(serverId));
         await vi.waitFor(() => expect(scope.getCurrent().binding).toBeTruthy());
         const binding = scope.getCurrent().binding!;
-        const evidenceKey = JSON.stringify([serverId, 'captured-account', sessionId, undefined, '/repo/exact', comparison.id]);
+        const evidenceKey = capturedScmFileReadKey(binding.scope, { sessionId }, '/repo/exact', comparison.id);
         await act(async () => retainCapturedScmFile(binding, { sessionId, cwd: '/repo/exact' }, evidenceKey,
             { ...comparison.inventory.files[0]!, evidence: changedFile.evidence }));
         const after = screen.findByType(ChangedFilesReview).props;
@@ -361,12 +362,22 @@ describe('Files reads the canonical captured comparison through authenticated RP
             expect(comparisonCalls().slice(readsBeforeResize)).toEqual([]);
             expect(retainedError()).toEqual(failedRead);
         }
-        boundary.response = { success: true, comparison, metadata: { sourceKey: comparison.id, source: comparison.source },
-            page: { totalFiles: 2, nextCursor: 1 } };
+        const failedPageRequest = comparisonCalls().at(-1)?.payload;
+        const secondPath = 'second-captured-file.ts';
+        const firstFile = comparison.inventory.files[0]!;
+        const secondFile = { ...firstFile, path: secondPath, occurrences: firstFile.occurrences.map(occurrence => ({
+            ...occurrence, path: secondPath, id: 'second-captured-file:hunk', alias: 'second-captured-file:hunk',
+        })) };
+        boundary.response = { success: true, comparison: { ...comparison, inventory: { ...comparison.inventory, files: [secondFile] } },
+            metadata: { sourceKey: comparison.id, source: comparison.source }, page: { totalFiles: 2, nextCursor: null } };
         await screen.pressByTestIdAsync('captured-comparison-refresh-error-action');
         await vi.waitFor(() => expect(screen.findByTestId('captured-comparison-refresh-error')).toBeNull());
         expect(screen.findHostByTestId('captured-comparison-files')).toBeTruthy();
         expect(comparisonCalls()).toHaveLength(readsBeforeResize + 1);
+        expect(failedPageRequest).toMatchObject({ comparisonId: comparison.id, projection: { cursor: 1 } });
+        expect(comparisonCalls().at(-1)?.payload).toEqual(failedPageRequest);
+        expect(screen.getTextContent()).toContain('changed.ts');
+        expect(screen.getTextContent()).toContain(secondPath);
     });
     it('restores the selected Review scope and loaded pages when Home reopens an untargeted Review', async () => {
         const source = { kind: 'session' as const };
@@ -442,7 +453,7 @@ describe('Files reads the canonical captured comparison through authenticated RP
                 metadata: { sourceKey: comparison.id, source: comparison.source }, comparison,
                 requestedOutputs: ['walkthrough'], outputs: { walkthrough: { state: 'pending' } },
                 analysis: { suppliedChangeRefs: [], analysedChangeRefs: [], remainingChangeRefs: [] } } });
-        await act(async () => { loadSavedScmDiffSummaryResult({ sessionId, scope: { serverId, accountId: 'captured-account' }, result }); });
+        await act(async () => { loadSavedScmDiffSummaryResult({ cwd: '/repo/exact', sessionId, scope: { serverId, accountId: 'captured-account' }, result }); });
         await first.unmount();
         const readsBeforeReturn = comparisonCalls().length;
         const returned = await renderHook(() => useSessionCapturedScmComparison({ sessionId, serverId, comparison: source, knownComparison: comparison, indexPageSize: 1 }));
@@ -661,6 +672,7 @@ describe('Files reads the canonical captured comparison through authenticated RP
         const hook = await renderHook((revision: number) => useFileChangesScope({
             host: { sessionId }, serverId, machine: { machineId: 'machine:capture-session', basePath: '/repo/exact' },
             identity: { machineId: 'machine:capture-session', basePath: '/repo/exact' },
+            filePath: '/repo/exact/src/a.ts', liveChanged: true,
             view: { changesScope: { kind: 'workingTree' } }, onChangesScopeChange: () => {}, latestTurnId: 'turn-4',
         }), { initialProps: 0 });
         for (const revision of [1, 2, 3]) await hook.rerender(revision);
@@ -671,6 +683,7 @@ describe('Files reads the canonical captured comparison through authenticated RP
         const pinned = await renderHook(() => useFileChangesScope({
             host: { sessionId }, serverId, machine: { machineId: 'machine:capture-session', basePath: '/repo/exact' },
             identity: { machineId: 'machine:capture-session', basePath: '/repo/exact' }, active: false,
+            filePath: '/repo/exact/src/a.ts', liveChanged: true,
             onChangesScopeChange: () => {}, initialChanges: { kind: 'turnCheckpoint', turnId: 'turn-3', comparisonId: 'a'.repeat(64) }, latestTurnId: 'turn-4',
         }));
         expect(pinned.getCurrent().options.map(option => option.sourceKind).sort()).toEqual(['session', 'turnCheckpoint', 'workingTree']);
@@ -951,9 +964,13 @@ describe('Files reads the canonical captured comparison through authenticated RP
         boundary.savedResponse = { success: true, result };
         boundary.savedInventory = { success: true, results: [{ cwd: '/repo/exact', sessionId, resultId, revision: 1, comparisonId: id,
             source, bytes: 1, updatedAtMs: 1 }], count: 1, bytes: 1 };
-        boundary.pinnedFileResponse = availability === 'available'
-            ? { success: true, capturedFile, diff: capturedFile.evidence.unifiedDiff }
-            : { success: false, errorCode: 'FEATURE_UNSUPPORTED', error: 'The pinned patch is unavailable.' };
+        const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+        const patch = createDeferred<void>();
+        boundary.pinnedFileResponse = async () => {
+            await patch.promise;
+            return availability === 'available' ? { success: true, capturedFile, diff: capturedFile.evidence.unifiedDiff }
+                : { success: false, errorCode: 'FEATURE_UNSUPPORTED', error: 'The pinned patch is unavailable.' };
+        };
 
         const reads = () => boundary.calls.filter(call => call.method === RPC_METHODS.SCM_DIFF_FILE);
         const scopeId = `session:${sessionId}:deferred-captions`;
@@ -968,8 +985,15 @@ describe('Files reads the canonical captured comparison through authenticated RP
         await vi.waitFor(() => expect(reads()).toHaveLength(1));
         expect(reads()[0]).toMatchObject({ accountId: 'captured-account',
             payload: { cwd: '/repo/exact', captured: { comparisonId: id, source, sessionId, path: changedFile.path } } });
+        try {
+            const { t } = await import('@/text');
+            expect(screen.getTextContent()).toContain(t('common.loading'));
+            expect(screen.getTextContent()).not.toContain(t('walkthrough.evidence.displayFailed'));
+        } finally {
+            await act(async () => patch.resolve());
+        }
         if (availability === 'unavailable') {
-            await vi.waitFor(() => expect(screen.findByTestId(`walkthrough-evidence-${changedFile.path}`)).toBeTruthy());
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('The pinned patch is unavailable.'));
             await screen.update(pane('walkthrough', false));
             expect(reads()).toHaveLength(1);
             await screen.unmount();
@@ -1093,7 +1117,7 @@ describe('Files reads the canonical captured comparison through authenticated RP
                 metadata: { sourceKey: comparison.id, source }, comparison, requestedOutputs: ['walkthrough'],
                 producer: { kind: 'generation', modelId: 'fixture-model' },
                 outputs: { walkthrough: { state: 'complete', value: SPECIMEN_WALKTHROUGH } }, analysis: SPECIMEN_ANALYSIS_COMPLETE } });
-        loadSavedScmDiffSummaryResult({ sessionId: 'capture-commit', scope, result });
+        loadSavedScmDiffSummaryResult({ cwd: '/repo/exact', sessionId: 'capture-commit', scope, result });
         const { createSessionPaneScopeId } = await import('@/components/sessions/panes/sessionPaneScopeId');
         // Earlier cases deliberately leave retained pane navigation behind. This is a new
         // mounted destination instance, so exercise its navigation without inheriting theirs.

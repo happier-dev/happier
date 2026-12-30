@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { computeWorkspaceSyncPolicyDigest, createDefaultWorkspaceContentPolicyV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { ACTION_OPERATION_RPC_METHODS_V2, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { createSocketIoBoundaryStub } from '@/dev/testkit/mocks/socketIo';
+import { apiSocket } from '@/sync/api/session/apiSocket';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { upsertServerProfile, setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
@@ -8,6 +12,12 @@ import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } f
 import { preflightWorkspaceDestinationReplacement } from './sessionHandoffs';
 
 const machineRpc = vi.hoisted(() => vi.fn());
+const network = vi.hoisted(() => ({ connect: vi.fn() }));
+
+vi.mock('socket.io-client', async importOriginal => ({
+    ...await importOriginal<typeof import('socket.io-client')>(),
+    io: (...args: unknown[]) => network.connect(...args),
+}));
 
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({
     machineRpcWithServerScope: machineRpc,
@@ -52,6 +62,54 @@ describe('session handoff UI request client', () => {
             targetMachineId: 'target-1', serverId: 'srv_fx14_owned', workspaceAction: { kind: 'none' },
             ...(actionRequestId ? { actionRequestId } : {}) });
         expect(result).toMatchObject({ ok: true, result: { handoffId: actionRequestId ?? expect.any(String) } });
+    });
+
+    it('reads the same workspace handoff after Home reconnects without sending the move again', async () => {
+        const boundary = createSocketIoBoundaryStub({ autoConnect: false });
+        network.connect.mockReturnValue(boundary.socket);
+        apiSocket.initialize({ endpoint: 'https://fx14-owned.example.test', serverId: 'srv_fx14_owned',
+            token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`,
+            request: async () => Response.json({ cursor: 0, changesFloor: 0 }),
+        }, null);
+        const requestId = 'movefiles-reconnect-request';
+        const completed = {
+            handoffId: requestId,
+            status: { handoffId: requestId, status: 'completed', phase: 'finalizing', recoveryActions: [] },
+            workspace: { kind: 'none' },
+        };
+        const terminal = { version: 1, operationId: requestId, requestId, revision: 3, actionId: 'session.handoff',
+            state: 'succeeded', scope: { accountId: 'owner', machineId: 'source-1', sessionId: 'session-1' },
+            title: 'Move Session', createdAt: 1_000, startedAt: 1_500, settledAt: 2_000, cancellation: 'unsupported',
+            result: completed,
+        } satisfies ActionOperationSnapshotV1;
+        machineRpc.mockResolvedValueOnce({ errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN, error: 'Connection closed' })
+            .mockResolvedValueOnce({ errorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE, error: 'Home unavailable' })
+            .mockResolvedValueOnce({ items: [terminal], nextCursor: null })
+            .mockResolvedValueOnce({ kind: 'found', operation: terminal });
+        const controller = new AbortController();
+        try {
+            await vi.waitFor(() => expect(boundary.socket.connect).toHaveBeenCalled());
+            boundary.trigger('connect');
+            const { startSessionHandoff } = await import('./sessionHandoffs');
+            const pending = startSessionHandoff({ sourceMachineId: 'source-1', sessionId: 'session-1', actionRequestId: requestId,
+                targetMachineId: 'target-1', serverId: 'srv_fx14_owned', workspaceAction: { kind: 'copy_once', contentPolicy: createDefaultWorkspaceContentPolicyV1() },
+                signal: controller.signal });
+            await vi.waitFor(() => expect(machineRpc).toHaveBeenCalledWith(expect.objectContaining({
+                machineId: 'source-1', method: ACTION_OPERATION_RPC_METHODS_V2.list,
+                payload: { requestIdentity: { actionId: 'session.handoff', requestId } },
+            })));
+            boundary.trigger('disconnect', 'transport close');
+            boundary.trigger('connect');
+            await expect(pending).resolves.toEqual({ ok: true, result: completed });
+            expect(machineRpc.mock.calls.map(([call]) => call.method)).toEqual([
+                'daemon.sessionHandoff.start.v3', ACTION_OPERATION_RPC_METHODS_V2.list,
+                ACTION_OPERATION_RPC_METHODS_V2.list, ACTION_OPERATION_RPC_METHODS_V2.get,
+            ]);
+        } finally {
+            controller.abort();
+            apiSocket.disconnect();
+            network.connect.mockReset();
+        }
     });
 
     it.each(['returned', 'thrown'] as const)('keeps target preflight refusal evidence (%s)', async mode => {

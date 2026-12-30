@@ -9,12 +9,13 @@ import { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader
 import { useActiveHomeAlwaysOnOffer } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
 import { SERVICES_ROUTE } from '@/components/projects/deployments/deploymentNavigation';
 import { ServiceCheckList, useServiceCheckSelection, type ServiceCheckSelection } from '@/components/projects/deployments/ServiceCheckList';
-import { useServiceCheckOfflineObservers } from '@/components/projects/deployments/useServiceCheckOfflineObservers';
+import { useServiceCheckIdleObservers } from '@/components/projects/deployments/useServiceCheckOfflineObservers';
 import {
   servicesFamilyCoverage,
   servicesFamilyMore,
 } from '@/components/projects/deployments/ServicesChecks';
 import { SharedServiceCheckState } from '@/components/projects/deployments/SharedServiceCheckState';
+import { MetricCheckActionsContext, metricCheckListRows, metricCheckSummary, type MetricCheckListRow } from '@/components/projects/deployments/metricCheckRows';
 import { useSharedServiceChecks, type ServiceCheckRow, type SharedServiceChecks } from '@/components/projects/deployments/sharedServiceChecks';
 import { ServicesPaging } from '@/components/projects/deployments/ServicesViews';
 import {
@@ -26,22 +27,42 @@ import {
   type ManagedConfiguredCheckRow,
 } from '@/components/store/inventory/managedOperationalInventory';
 import type { ManagedInventorySectionsState } from '@/components/store/inventory/ManagedInventorySections';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { t } from '@/text';
-import { fireAndForget } from '@/utils/system/fireAndForget';
+import { useDeviceType } from '@/utils/platform/responsive';
+
+import { useProjectSourceNames } from '@/components/projects/sources/useProjectSources';
+import { monitoringMetricCheckActions, useMonitoringMetricCheckHistory, useMonitoringMetricChecks } from '@/components/workflows/checks/monitoringMetricChecks';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { MonitoringAddCheck, showAddressCheckSheet } from './MonitoringAddCheck';
+import { useMonitoringCheckFilter, type MonitoringCheckFilter } from './useMonitoringCheckFilter';
 
 const m = 'projects.deployments.monitoring' as const;
 const CHECK_KINDS = ['configuredCheck'] as const;
 const NO_OPEN = () => {};
 export type MonitoringView = 'list' | 'grid';
+/** The checks of numbers beside the others, with their looks already joined, and whether they could be read. */
+export type MonitoringMetrics = Readonly<{
+  /** All of them, also those the filter hides. */
+  all: readonly MetricCheckListRow[];
+  shown: readonly MetricCheckListRow[];
+  status: 'loading' | 'ready' | 'unavailable';
+  retry: () => void;
+}>;
+const NO_METRICS: MonitoringMetrics = Object.freeze({ all: Object.freeze([]), shown: Object.freeze([]), status: 'ready', retry: () => {} });
+/** Room for the numbers while they are read beside checks that already stand. */
+const PENDING_METRIC_ROWS = 2;
 
 /**
  * Monitoring (MONITOR-LAB-1115 B): whether everything the person runs is up. The glance line says what is down,
@@ -96,7 +117,8 @@ export function MonitoringScreen() {
               <MonitoringSectionBody
                 state={state}
                 shared={shared}
-                scope={scope}
+                lifetime={lifetime}
+                presented={presented}
                 view={view}
                 onView={setView}
                 selection={selection}
@@ -113,13 +135,15 @@ function MonitoringSectionBody(
   props: Readonly<{
     state: ManagedInventorySectionsState;
     shared: SharedServiceChecks;
-    scope: ServerAccountScope | null;
+    lifetime: ServerAccountScopeLifetime | null;
+    presented: boolean;
     view: MonitoringView;
     onView: (view: MonitoringView) => void;
     selection: ServiceCheckSelection;
   }>,
 ) {
-  const { state } = props;
+  const { state, shared, lifetime, presented } = props;
+  const scope = lifetime?.scope ?? null;
   const rows = React.useMemo(
     () =>
       state.rows.filter(
@@ -146,19 +170,53 @@ function MonitoringSectionBody(
     () => servicesFamilyMore(family, isConfiguredCheckResultsPartial),
     [family],
   );
-  return (
-    <MonitoringBody
-      rows={rows}
-      shared={props.shared}
-      scope={props.scope}
-      view={props.view}
-      onView={props.onView}
-      selection={props.selection}
-      pending={pending}
-      reading={!hasRows && pending !== null}
-      more={more}
-    />
+  const checks = React.useMemo<readonly ServiceCheckRow[]>(
+    () => shared.rows.length > 0 ? [...rows, ...shared.rows] : rows,
+    [rows, shared.rows],
   );
+  const numbers = useMonitoringMetricChecks(lifetime, presented);
+  const projectNames = useMetricCheckProjectNames(numbers.rows, lifetime, presented);
+  const filter = useMonitoringCheckFilter(checks, numbers.rows, projectNames);
+  // Only what the filter shows has its last looks read.
+  const history = useMonitoringMetricCheckHistory(lifetime, filter.shownMetrics, presented);
+  const metrics = React.useMemo((): MonitoringMetrics => ({
+    all: scope ? metricCheckListRows(scope, numbers.rows, history) : NO_METRICS.all,
+    shown: scope ? metricCheckListRows(scope, filter.shownMetrics, history) : NO_METRICS.shown,
+    status: numbers.status,
+    retry: numbers.retry,
+  }), [filter.shownMetrics, history, numbers.retry, numbers.rows, numbers.status, scope]);
+  const actions = React.useMemo(() => lifetime && monitoringMetricCheckActions(lifetime), [lifetime]);
+  return (
+    <MetricCheckActionsContext.Provider value={actions}>
+      <MonitoringBody
+        rows={rows}
+        shared={shared}
+        scope={scope}
+        view={props.view}
+        onView={props.onView}
+        selection={props.selection}
+        pending={pending}
+        reading={!hasRows && pending !== null}
+        more={more}
+        metrics={metrics}
+        filter={filter}
+      />
+    </MetricCheckActionsContext.Provider>
+  );
+}
+
+/** The names of the Projects these checks belong to, for the filter. */
+function useMetricCheckProjectNames(
+  rows: ReturnType<typeof useMonitoringMetricChecks>['rows'],
+  lifetime: ServerAccountScopeLifetime | null,
+  presented: boolean,
+): ReadonlyMap<string, string> {
+  const ids = React.useMemo(() => [...new Set(rows.flatMap((row) => row.projectId ?? []))].sort(), [rows]);
+  const names = useProjectSourceNames(lifetime, ids, presented);
+  return React.useMemo(() => new Map(ids.flatMap((id, index) => {
+    const name = names[index];
+    return name ? [[id, name] as const] : [];
+  })), [ids, names]);
 }
 
 /** The page under its shell: exported so the dev specimen draws the real page over fixture rows. */
@@ -174,22 +232,32 @@ export const MonitoringBody = React.memo(function MonitoringBody(
     pending: React.ReactNode | null;
     reading: boolean;
     more: (() => unknown) | null;
+    metrics?: MonitoringMetrics;
+    filter?: MonitoringCheckFilter;
   }>,
 ) {
   const router = useRouter();
-  const { shared } = props;
+  const { shared, filter, metrics = NO_METRICS } = props;
   const rows = React.useMemo<readonly ServiceCheckRow[]>(
     () => shared && shared.rows.length > 0 ? [...props.rows, ...shared.rows] : props.rows,
     [props.rows, shared],
   );
-  const offlineObservers = useServiceCheckOfflineObservers(rows, props.scope);
+  const offlineObservers = useServiceCheckIdleObservers(rows, props.scope);
+  const total = rows.length + metrics.all.length;
+  const shownKeys = filter?.shownKeys ?? null;
+  const shownRows = React.useMemo(() => shownKeys === null ? rows : rows.filter((row) => shownKeys.has(row.key)), [rows, shownKeys]);
+  // The glance line counts the rows under it, so its numbers and the sections agree, also while a filter hides some.
   const summary = React.useMemo(
-    () => serviceCheckMonitorSummary(rows, offlineObservers),
-    [rows, offlineObservers],
+    () => serviceCheckMonitorSummary(shownRows, offlineObservers),
+    [shownRows, offlineObservers],
   );
+  const numbers = React.useMemo(() => metricCheckSummary(metrics.shown), [metrics.shown]);
+  // A number says no more than that it needs the person: the line then counts its whole section, addresses included.
+  const needYou = numbers.needsYou.size === 0 ? 0 : numbers.needsYou.size
+    + shownRows.filter((row) => row.kind !== 'sharedCheck' && summary.needsYou.has(row.key)).length;
   // Nothing is said to be missing while a colleague's checks may still arrive, or could not be read.
-  const awaitingShared = shared !== undefined && shared.pending && rows.length === 0 && !props.reading;
-  const empty = rows.length === 0 && !props.reading && !awaitingShared && !shared?.issues.length;
+  const awaitingShared = shared !== undefined && shared.pending && total === 0 && !props.reading;
+  const empty = total === 0 && !props.reading && !awaitingShared && !shared?.issues.length && metrics.status === 'ready';
   const openServices = React.useCallback(
     () => router.push(SERVICES_ROUTE as never),
     [router],
@@ -202,11 +270,8 @@ export const MonitoringBody = React.memo(function MonitoringBody(
   // A check this page adds runs on the Home, so it needs no computer; an app's own page adds one a Machine runs.
   const lifetime = useActiveServerAccountScopeLifetime();
   const offer = useActiveHomeAlwaysOnOffer(props.scope?.serverId ?? null);
-  const addCheck =
-    lifetime && offer.kind !== 'unavailable'
-      ? () => fireAndForget(import('@/components/projects/deployments/HomeCheckSheet')
-          .then(({ showHomeCheckSheet }) => showHomeCheckSheet({ lifetime })))
-      : null;
+  const homeChecks = offer.kind !== 'unavailable';
+  const addCheck = lifetime && homeChecks ? () => showAddressCheckSheet(lifetime) : null;
   return (
     <>
       <MainScreenHeader
@@ -215,20 +280,20 @@ export const MonitoringBody = React.memo(function MonitoringBody(
         alwaysShowTitle
         description={t(`${m}.description`)}
         actions={
-          addCheck && !empty ? (
-            <RoundButton
-              testID="monitoring.addCheck"
-              size="small"
-              display="secondary"
-              title={t('projects.deployments.settingsSections.addCheck')}
-              onPress={addCheck}
-            />
-          ) : undefined
+          empty ? undefined : (
+            <>
+              {filter && total > 0 ? filter.filterButton : null}
+              {lifetime ? <MonitoringAddCheck lifetime={lifetime} homeChecks={homeChecks} /> : null}
+            </>
+          )
         }
+        conditions={filter?.tokenRow}
         band={
           empty ? null : (
             <MonitoringBand
               summary={summary}
+              numbers={numbers}
+              needYou={needYou}
               view={props.view}
               onView={props.onView}
             />
@@ -243,9 +308,9 @@ export const MonitoringBody = React.memo(function MonitoringBody(
           scene="nothingListening"
           title={t(`${m}.emptyTitle`)}
           subtitle={
-            offer.kind === 'unavailable'
+            [offer.kind === 'unavailable'
               ? t(`${m}.emptyBody`)
-              : t(`${m}.homeCheck.emptyBody`, { home: offer.homeName })
+              : t(`${m}.homeCheck.emptyBody`, { home: offer.homeName }), t(`${m}.metric.emptyNumber`)].join(' ')
           }
           {...(addCheck
             ? {
@@ -258,11 +323,17 @@ export const MonitoringBody = React.memo(function MonitoringBody(
               }
             : { primaryAction: deployments })}
         />
-      ) : rows.length > 0 ? (
+      ) : total > 0 && shownRows.length === 0 && metrics.shown.length === 0 && filter ? (
+        <ItemGroup surface="none" header="none">
+          <SurfaceStateCard testID="monitoring.noMatch" size="line" kind="empty" title={t(`${m}.metric.noMatch`)}
+            action={{ label: t('usage.board.page.clearFiltersLabel'), onPress: filter.clear, testID: 'monitoring.noMatch.clear' }} />
+        </ItemGroup>
+      ) : total > 0 ? (
         <>
           <ServiceCheckList
             testID="monitoring.checks"
-            rows={rows}
+            rows={shownRows}
+            metrics={metrics.shown}
             scope={props.scope}
             offlineObservers={offlineObservers}
             selection={props.selection}
@@ -272,6 +343,15 @@ export const MonitoringBody = React.memo(function MonitoringBody(
           />
           <ServicesPaging testID="monitoring.checks.paging" more={props.more} />
         </>
+      ) : null}
+      {metrics.status === 'loading' && !props.reading ? (
+        <ItemGroup surface="none" header="none"><SkeletonRows rows={PENDING_METRIC_ROWS} testID="monitoring.metrics.loading" /></ItemGroup>
+      ) : null}
+      {metrics.status === 'unavailable' ? (
+        <ItemGroup surface="none" header="none">
+          <SurfaceStateCard testID="monitoring.metrics.unavailable" size="line" kind="unavailable" title={t(`${m}.metric.readFailed`)}
+            action={{ label: t('common.retry'), onPress: metrics.retry, testID: 'monitoring.metrics.retry' }} />
+        </ItemGroup>
       ) : null}
       {shared && !props.reading ? (
         <SharedServiceCheckState testID="monitoring.shared" checks={shared} rows={awaitingShared ? 3 : shared.expected} />
@@ -284,13 +364,25 @@ export const MonitoringBody = React.memo(function MonitoringBody(
 function MonitoringBand(
   props: Readonly<{
     summary: ServiceCheckMonitorSummary;
+    numbers: ReturnType<typeof metricCheckSummary>;
+    /** How many rows stand under Needs you, once a number is among them. */
+    needYou: number;
     view: MonitoringView;
     onView: (view: MonitoringView) => void;
   }>,
 ) {
   const { theme } = useUnistyles();
-  const { summary } = props;
+  const phone = useDeviceType() === 'phone';
+  const { summary, numbers, needYou } = props;
+  const passing = summary.passing + numbers.passing;
   const parts = [
+    needYou > 0
+      ? {
+          key: 'needYou',
+          text: t(`${m}.metric.needYou`, { count: needYou }),
+          color: theme.colors.state.warning.textForeground,
+        }
+      : null,
     summary.down > 0
       ? {
           key: 'down',
@@ -305,10 +397,10 @@ function MonitoringBand(
           color: theme.colors.state.warning.textForeground,
         }
       : null,
-    summary.passing > 0
+    passing > 0
       ? {
           key: 'passing',
-          text: t(`${m}.glancePassing`, { count: summary.passing }),
+          text: t(`${m}.glancePassing`, { count: passing }),
           color: theme.colors.text.secondary,
         }
       : null,
@@ -316,6 +408,13 @@ function MonitoringBand(
       ? {
           key: 'notChecked',
           text: t(`${m}.glanceNotChecked`, { count: summary.notChecked }),
+          color: theme.colors.text.secondary,
+        }
+      : null,
+    numbers.paused > 0
+      ? {
+          key: 'paused',
+          text: t(`${m}.metric.glancePaused`, { count: numbers.paused }),
           color: theme.colors.text.secondary,
         }
       : null,
@@ -352,8 +451,10 @@ function MonitoringBand(
       style={{
         flexDirection: 'row',
         alignItems: 'center',
-        flexWrap: 'wrap',
         gap: theme.space.s16,
+        // The headline has air of its own between the title and the table (Agents at Work story 9).
+        paddingTop: phone ? 0 : theme.space.s8,
+        paddingBottom: theme.space.s8,
       }}
     >
       <View
@@ -364,8 +465,10 @@ function MonitoringBand(
           flexWrap: 'wrap',
           columnGap: theme.space.s24,
           rowGap: theme.space.s4,
-          flexGrow: 1,
-          flexShrink: 1,
+          // Words stand under the title; the counts take a second line before List | Cards leaves its place.
+          paddingLeft: PAGE_LIST_METRICS.headingOpticalInsetPx,
+          flex: 1,
+          minWidth: 0,
         }}
       >
         {parts.map((part, index) => (

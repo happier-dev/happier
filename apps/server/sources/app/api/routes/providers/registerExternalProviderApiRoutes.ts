@@ -11,6 +11,7 @@ import { TEAM_CREDENTIAL_EXTERNAL_PROVIDER_API_BASE_PATH_V1, TEAM_CREDENTIAL_EXT
 import { resolveTeamCredentialExternalApiAvailability } from '@happier-dev/protocol/features/payload/capabilities/teamCredentialCapabilities';
 import type { Fastify } from "@/app/api/types";
 import { readHomeEffectiveEnv, resolveServerFeaturesForGating } from "@/app/features/catalog/serverFeatureGate";
+import { createRequestAbortSignal } from "@/app/api/utils/createRequestAbortSignal";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { inTx } from "@/storage/inTx";
 import { getMachineDaemonPresenceInventory } from "@/app/machines/machineDaemonPresence";
@@ -148,13 +149,11 @@ function forwardHeaders(
 async function* streamWithCancellation(
     body: AsyncIterable<Uint8Array>,
     cancellation: AbortController,
-    cleanup: () => void,
 ): AsyncGenerator<Uint8Array> {
     try {
         for await (const chunk of body) yield chunk;
     } finally {
         cancellation.abort();
-        cleanup();
     }
 }
 
@@ -199,8 +198,11 @@ export function registerExternalProviderApiRoutes(
                 reply.header("cache-control", "no-store");
                 const token = readExternalProviderApiCredential(request.headers, request.raw.rawHeaders);
                 if (!token) return sendError(reply, "invalid_api_key");
+                const cancellation = new AbortController();
+                const signal = createRequestAbortSignal(reply, cancellation);
                 // The check holds the Team member's Account against a removal, which a read snapshot cannot.
                 const verified = await inTx(tx => readTeamCredentialExternalBrokerOpenInTx(tx, token));
+                if (signal.aborted) return sendError(reply, "request_cancelled");
                 if (!verified.ok) return sendError(reply, "invalid_api_key");
                 const { authority } = verified;
                 const headers = forwardHeaders(request.headers, request.raw.rawHeaders);
@@ -230,28 +232,15 @@ export function registerExternalProviderApiRoutes(
                 if (!applicationRequest.success) return sendError(reply, "invalid_request");
                 const dispatch = dependencies.dispatch ?? app.forwardExternalProviderBrokerRequest;
                 if (!dispatch) return sendError(reply, "broker_unavailable");
-                const cancellation = new AbortController();
-                function cleanup() {
-                    request.raw.off("aborted", abort);
-                    reply.raw.off("close", abort);
-                }
-                function abort() {
-                    cancellation.abort();
-                    cleanup();
-                }
-                request.raw.once("aborted", abort);
-                reply.raw.once("close", abort);
                 const placement = await resolveTeamCredentialExternalBrokerPlacement({
                     open: verified,
                     catalogOnly: route === "models",
-                    signal: cancellation.signal,
+                    signal,
                     readCurrentPresence: readCurrentBrokerPresence,
                     readPoolSourceEligibility,
                 }).catch(() => ({ ok: false as const, error: "broker_unavailable" as const }));
-                if (!placement.ok) {
-                    cleanup();
-                    return sendError(reply, placement.error);
-                }
+                if (signal.aborted) return sendError(reply, "request_cancelled");
+                if (!placement.ok) return sendError(reply, placement.error);
                 const target = {
                     custodianAccountId: placement.custodianAccountId,
                     brokerMachineId: placement.brokerMachineId,
@@ -263,18 +252,13 @@ export function registerExternalProviderApiRoutes(
                     result = await dispatch({
                         request: applicationRequest.data,
                         target,
-                        signal: cancellation.signal,
+                        signal,
                     });
                 } catch {
-                    cleanup();
-                    return sendError(reply, cancellation.signal.aborted ? "request_cancelled" : "broker_unavailable");
+                    return sendError(reply, signal.aborted ? "request_cancelled" : "broker_unavailable");
                 }
-                if (cancellation.signal.aborted) {
-                    cleanup();
-                    return sendError(reply, "request_cancelled");
-                }
+                if (signal.aborted) return sendError(reply, "request_cancelled");
                 if (!result.ok) {
-                    cleanup();
                     return sendError(reply, result.error, result.retryAtMs, dependencies.nowMs?.() ?? Date.now());
                 }
                 for (const [name, value] of Object.entries(result.headers)) {
@@ -285,7 +269,7 @@ export function registerExternalProviderApiRoutes(
                 }
                 reply.code(result.statusCode);
                 return reply.send(Readable.from(
-                    streamWithCancellation(result.body, cancellation, cleanup),
+                    streamWithCancellation(result.body, cancellation),
                     { objectMode: false, highWaterMark: 1 },
                 ));
             },

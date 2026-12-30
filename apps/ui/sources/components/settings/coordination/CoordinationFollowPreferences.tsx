@@ -8,6 +8,7 @@ import { SettingAnchor, SettingSection } from '@/components/settings/shell/Setti
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { t } from '@/text';
 import { COORDINATION_SETTINGS } from './coordinationSettings';
 import { showCoordinationLevelsSheet } from './CoordinationLevelsSheet';
@@ -95,7 +96,9 @@ function DefaultLevelsGroup(props: Readonly<{
             />
             {!online || sectionError ? <Item
                 testID="settings-coordination-levels-error"
-                title={!online ? t('session.follow.offline') : failedField && confirmed
+                title={!online ? t('session.follow.offline')
+                    : error === SERVER_UNREACHABLE_ERROR_CODE ? t('sidebarFooter.homeStartupUnreachableTitle')
+                    : failedField && confirmed
                     ? t('settingsCoordination.followDefaultSaveFailed', { field: t(COORDINATION_SETTINGS.settings[failedField].titleKey),
                         value: t(`session.follow.policy.${(confirmed[failedField] ?? DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1[failedField]).preset}`) })
                     : t('errors.unknownError')}

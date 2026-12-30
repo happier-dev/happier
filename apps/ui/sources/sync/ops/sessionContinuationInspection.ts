@@ -5,14 +5,13 @@ import type { SessionAgentTransitionSelectionV1 } from '@happier-dev/protocol/se
 
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
-import type { SessionContinuationInspectionQueryV1 as MachineInspectionQuery } from './sessionContinuationInspectionRpc';
+const execute = createFrontDoorActionExecute();
+const inspectionOutput = SESSION_AGENT_TRANSITION_ACTION_OUTPUT_SCHEMAS[SESSION_CONTINUATION_INSPECT_ACTION_ID_V1];
+type MachineInspectionQuery = Extract<ReturnType<typeof inspectionOutput.parse>, { status: 'batch' }>['inspections'][number];
 
 export type SessionContinuationInspectionQueryV1 =
     | MachineInspectionQuery
     | Readonly<{ status: 'refused'; failure: ActionExecuteFailure }>;
-
-const execute = createFrontDoorActionExecute();
-const inspectionOutput = SESSION_AGENT_TRANSITION_ACTION_OUTPUT_SCHEMAS[SESSION_CONTINUATION_INSPECT_ACTION_ID_V1];
 
 /** The Action admits the read and locates the Machine for this Session. */
 export async function inspectSessionContinuationsOnMachine(input: Readonly<{

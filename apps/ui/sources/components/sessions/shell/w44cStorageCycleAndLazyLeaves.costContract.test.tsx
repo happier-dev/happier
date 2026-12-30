@@ -218,13 +218,13 @@ vi.mock('@/components/sessions/keepOrLetGo/LeavingFoot', () => ({
 }));
 
 vi.mock('@/components/sessions/shell/SessionsList', () => ({
-    SessionsListViewWithFilterController: (props: { emptyBody?: React.ReactNode }) => {
+    SessionsListViewWithFilterController: (props: { firstRunBody?: React.ReactNode; emptyBody?: React.ReactNode }) => {
         lazySpies.sessionsListRenders += 1;
         React.useEffect(() => {
             lazySpies.sessionsListMounts += 1;
             return () => { lazySpies.sessionsListUnmounts += 1; };
         }, []);
-        return React.createElement('SessionsListViewWithFilterController', { testID: 'sessions-list-spy' }, props.emptyBody ?? null);
+        return React.createElement('SessionsListViewWithFilterController', { testID: 'sessions-list-spy' }, props.firstRunBody ?? props.emptyBody ?? null);
     },
 }));
 
@@ -286,7 +286,7 @@ vi.mock('@/sync/domains/scope/useServerCredentialAccountScopes', () => ({
 vi.mock('@/components/approvals/useMountedActionExecution', () => ({
     useMountedActionExecution: () => ({ binding: null, execute: vi.fn() }),
 }));
-vi.mock('@/components/ui/popover', async (importOriginal) =>
+vi.mock('@/components/ui/popover/Popover', async (importOriginal) =>
     (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal, {
         maxHeight: 600,
         maxWidth: 400,

@@ -1036,7 +1036,10 @@ describe('useWorkspaceFileEditorState autosave', () => {
         expect(hook.getCurrent().editorDirty).toBe(false);
     });
 
-    it('keeps dirty typing local to the Markdown leaf across the real document publication cadence', async () => {
+    it.each([
+        { mode: 'raw', detail: 'keeps dirty typing local to the Markdown leaf across its publication cadence' },
+        { mode: 'rich', detail: 'preserves a dirty Rich workspace file when the feature is switched off' },
+    ] as const)('$mode mode $detail', async ({ mode }) => {
         const { MarkdownCodeEditorField } = await import('@/components/ui/markdown/editor/MarkdownCodeEditorField');
         const { MarkdownEditModeMenu } = await import('@/components/ui/markdown/editorChrome/MarkdownEditModeMenu');
         const { loadAccountSettings, saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
@@ -1049,12 +1052,12 @@ describe('useWorkspaceFileEditorState autosave', () => {
         const persistedSettings = loadAccountSettings(settingsScope);
         const enabledSettings = { ...settingsParse(persistedSettings.settings), experiments: true,
             featureToggles: { ...settingsParse(persistedSettings.settings).featureToggles, 'files.editor': true, 'files.markdownRichEditor': true },
-            markdownDefaultEditMode: 'raw' as const,
+            markdownDefaultEditMode: mode,
         };
         saveAccountSettings(settingsScope, enabledSettings, persistedSettings.version ?? 0);
         storage.setState({ settings: { ...originalSettings, experiments: true,
             featureToggles: { ...originalSettings.featureToggles, 'files.editor': true, 'files.markdownRichEditor': true },
-            markdownDefaultEditMode: 'raw',
+            markdownDefaultEditMode: mode,
         } });
         let headerRenders = 0;
         let leafCommits = 0;
@@ -1085,6 +1088,20 @@ describe('useWorkspaceFileEditorState autosave', () => {
             expect(editor.editorDirty).toBe(true);
             expect(editor.liveValue.get()).toBe('# First dirty edit');
             expect(screen.findByType(MarkdownEditModeMenu).props.richEligible).toBe(true);
+            if (mode === 'rich') {
+                const handle = editor.editorHandleRef.current;
+                expect(editor.editorSeedText).toBe('# Original');
+                expect(handle?.getValue()).toBe('# First dirty edit');
+                await act(async () => {
+                    storage.getState().applySettingsLocal({ featureToggles: {
+                        ...storage.getState().settings.featureToggles, 'files.markdownRichEditor': false,
+                    } });
+                });
+                expect(screen.findAllByType(MarkdownEditModeMenu)).toHaveLength(0);
+                expect(editor.editorHandleRef.current).toBe(handle);
+                expect(editor.editorHandleRef.current?.getValue()).toBe('# First dirty edit');
+                return;
+            }
             const afterDirty = { headerRenders, leafCommits, persisted: persistDraft.mock.calls.length };
             // docChanged is already debounced inside the native WebView. The
             // state owner's established cadence admits its first two events

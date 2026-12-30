@@ -808,6 +808,7 @@ export type PluginContributes = Readonly<{
   subjectKinds: NonNullable<NonNullable<PluginManifest['contributes']>['subjectKinds']>;
   inputTypes: NonNullable<NonNullable<PluginManifest['contributes']>['inputTypes']>;
   atmospherePictures: NonNullable<NonNullable<PluginManifest['contributes']>['atmospherePictures']>;
+  sounds: NonNullable<NonNullable<PluginManifest['contributes']>['sounds']>;
   themes: NonNullable<NonNullable<PluginManifest['contributes']>['themes']>;
   registrySources: NonNullable<NonNullable<PluginManifest['contributes']>['registrySources']>;
   mediaSource: NonNullable<NonNullable<PluginManifest['contributes']>['mediaSource']>;
@@ -920,7 +921,7 @@ export type PluginManifestParseResult =
  * installation, trust, or currentness state.
  */
 export function parsePluginManifest(input: unknown): PluginManifestParseResult {
-  const parsed = ingestPluginManifestV2(input);
+  const parsed = ingestPluginManifestV2(input, { mode: 'author' });
   if (!parsed.ok) return parsed;
   const diagnostics = validatePublicPluginManifestPolicy(parsed.manifest);
   if (diagnostics.length > 0) return { ok: false, diagnostics };

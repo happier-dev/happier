@@ -50,6 +50,7 @@ import { findModelOptionForEffectiveModelId, getModelOptionsForSession } from '@
 import { summarizeUsageWorkSession, type UsageWorkMoneyBasis, type UsageWorkTurnRow } from './usageWorkPresentation';
 import {
   formatUsageDuration,
+  formatUsageCompletedWait,
   readUsageWorkSessionId,
   readUsageWorkTurnId,
 } from './usageHowYouWorkPresentation';
@@ -67,11 +68,6 @@ import {
 
 const PLOT_MIN_WIDTH_PX = 360;
 
-const WAIT_LABELS = {
-  permission_wait: 'usage.board.howYouWork.waitApproval',
-  child_wait: 'usage.board.howYouWork.waitChild',
-  user_wait: 'usage.board.howYouWork.waitReply',
-} as const;
 const PHASE_LABELS = {
   read: 'usage.board.work.phase_read', change: 'usage.board.work.phase_change', execute: 'usage.board.work.phase_execute',
   delegate: 'usage.board.work.phase_delegate', compaction: 'usage.board.work.phase_compaction', unknown: 'usage.board.work.phase_unknown',
@@ -222,12 +218,12 @@ function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation:
           })),
           ...lane.waits.map((span) => ({
             id: `${lane.workId}:${span.evidenceId}`,
-            label: t(WAIT_LABELS[span.kind]),
+            label: formatUsageCompletedWait(span),
             start: span.startMs,
             end: span.endMs,
             color: quiet,
             pattern: 'hatched' as const,
-            annotation: `${label} · ${t('usage.board.work.phaseWaited', { duration: formatUsageDuration(span.endMs - span.startMs) })}`,
+            annotation: label,
           })),
         ];
       }),
@@ -303,6 +299,12 @@ function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation:
   // What every turn shares is said once in the summary, not on each row.
   const identities = new Set(turns.map(identityLine));
   const sharedIdentity = identities.size === 1 ? [...identities][0]! : null;
+  const linkedOutcomeLine = outcomes.length > 0
+    ? `${t('usage.board.work.linkedOutcome')}: ${outcomes
+      .map((outcome) => `${usageWorkPullRequestTitle(outcome.pullRequest)} · ${usageWorkPullRequestState(outcome.pullRequest)}`)
+      .join(', ')}`
+    : linksNotice.state === 'observed' ? t('usage.board.work.unlinkedTitle') : null;
+  const outcomeDetail = [linkedOutcomeLine, sharedIdentity].filter(Boolean).join(' · ');
   return (
     <View testID={props.testID} style={styles.body}>
       {/* A Session nothing has read yet has no figures: the same one line Period summary says, never "0", "$0.00" and a
@@ -376,17 +378,7 @@ function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation:
               testID={props.testID}
             />
             </View>
-            <Text style={[styles.outcomeText, caption]}>
-              {[
-                // With no outcome the line says the state itself, never a label over its own negation.
-                outcomes.length === 0 ? t('usage.board.work.unlinkedTitle') : `${t('usage.board.work.linkedOutcome')}: ${outcomes
-                  .map((outcome) => `${usageWorkPullRequestTitle(outcome.pullRequest)} · ${usageWorkPullRequestState(outcome.pullRequest)}`)
-                  .join(', ')}`,
-                sharedIdentity,
-              ]
-                .filter(Boolean)
-                .join(' · ')}
-            </Text>
+            {outcomeDetail ? <Text style={[styles.outcomeText, caption]}>{outcomeDetail}</Text> : null}
           </View> : null}
         </View>
       ) : isUsageAccountingUnread(props.slice) ? (
@@ -508,8 +500,7 @@ function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation:
             onToggle={() => setPhasesExpanded(value => !value)} testID={`${props.testID}.phases.more`} />
           {phases?.unknownEndCount ? (
             <Text style={[styles.note, caption]} testID={`${props.testID}.unknownEnds`}>
-              {t('usage.board.howYouWork.unknownEnds', { count: phases.unknownEndCount })} ·{' '}
-              {t('usage.board.howYouWork.unknownEndsReason')}
+              {t('usage.board.howYouWork.unplottedIntervals', { count: phases.unknownEndCount })}
             </Text>
           ) : null}
         </View>

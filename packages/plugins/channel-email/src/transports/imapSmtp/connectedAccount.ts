@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1, type ConnectedAccountAuthenticationContext,
   type ConnectedAccountAuthCompletionResult, type ConnectedAccountHealthResult,
   type ConnectedAccountManualCompletion, type ConnectedAccountReadContext,
@@ -8,7 +9,7 @@ import { createImapSmtpTransport, type ImapSmtpAccount } from './client.js';
 import { EmailCredentialError, requestMicrosoftAppOnlyTokenGrant, type MicrosoftAppOnlyTokenGrant } from './credentials.js';
 import { isResendApiKey, RESEND_API_KEY_ENVIRONMENT_KEY, RESEND_API_KEY_FIELD, RESEND_API_KEY_PATTERN } from '../resend/credentials.js';
 
-export const IMAP_SMTP_CONNECTED_ACCOUNT_ID = 'email-imap-smtp';
+export { IMAP_SMTP_CONNECTED_ACCOUNT_ID } from '@happier-dev/channels-protocol/v1';
 export const IMAP_SMTP_CREDENTIAL_PURPOSE = 'email-mailbox';
 export const IMAP_SMTP_ENVIRONMENT_KEY = 'HAPPIER_EMAIL_IMAP_SMTP_ACCOUNT';
 
@@ -182,7 +183,8 @@ async function authenticate(
   return { ...config, auth: { user: config.mailbox, accessToken } };
 }
 
-function diagnostic(code: string) { return { code, severity: 'error' as const, message: 'The mailbox could not be authenticated. Check its settings and credentials.' }; }
+const authenticationFailureMessage = 'The mailbox could not be authenticated. Check its settings and credentials.';
+function diagnostic(code: string) { return { code, severity: 'error' as const, message: authenticationFailureMessage }; }
 function rejected(error: unknown): boolean {
   return error instanceof EmailCredentialError ? error.reason !== 'network'
     : Boolean(error && typeof error === 'object' && (
@@ -260,7 +262,15 @@ export const imapSmtpConnectedAccountRuntime: ConnectedAccountRuntime = {
     const needsAccount = request.keys.includes(IMAP_SMTP_ENVIRONMENT_KEY);
     const needsResendKey = request.keys.includes(RESEND_API_KEY_ENVIRONMENT_KEY);
     const [account, resendKey] = await Promise.all([
-      needsAccount ? readAccount(context, signal) : Promise.resolve(undefined),
+      needsAccount ? readAccount(context, signal).catch((error: unknown) => {
+        signal.throwIfAborted();
+        if (!(error instanceof EmailCredentialError) || !rejected(error)) throw error;
+        throw new PluginError({
+          code: 'connected_service_credential_reconnect_required',
+          message: authenticationFailureMessage,
+          retryable: false,
+        }, { cause: error });
+      }) : Promise.resolve(undefined),
       needsResendKey ? context.credentials.get(RESEND_API_KEY_FIELD, { signal }) : Promise.resolve(undefined),
     ]);
     if (account !== undefined) {
@@ -322,12 +332,17 @@ const microsoftMode = {
     { id: 'clientSecret', title: { key: 'plugins.channelEmail.text.applicationClientSecret', fallback: 'Application client secret' }, secret: true as const, schema: { type: 'string' as const, minLength: 1 } }],
 };
 
+const resendDirectExport = {
+  ...mailboxMode.directExport,
+  homeCloudCredentialFields: [RESEND_API_KEY_FIELD],
+};
+
 export const imapSmtpConnectedAccountDescriptor = {
-  declaration: { title: { key: 'plugins.channelEmail.text.emailImapSmtp', fallback: 'Email account' }, description: { key: 'plugins.channelEmail.text.mailboxCredentialsForSecureImapReceivingAnd', fallback: 'Sign in to a mailbox so Happier can read and send mail. Works with any provider that offers IMAP and SMTP.' },
+  declaration: { title: { key: 'plugins.channelEmail.text.emailImapSmtp', fallback: 'Email' }, description: { key: 'plugins.channelEmail.text.mailboxCredentialsForSecureImapReceivingAnd', fallback: 'Sign in to a mailbox so Happier can read and send mail. Works with any provider that offers IMAP and SMTP.' },
     authentication: { defaultModeId: 'password', modes: [
       passwordMode,
       microsoftMode,
-      { ...passwordMode, id: RESEND_PASSWORD_MODE, title: { key: 'plugins.channelEmail.text.appPasswordWithResend', fallback: 'App password with Resend' }, fields: [...passwordMode.fields, resendApiKeyField] },
-      { ...microsoftMode, id: RESEND_MICROSOFT_MODE, title: { key: 'plugins.channelEmail.text.microsoftAppOnlyWithResend', fallback: 'Microsoft 365 through an Entra app, with Resend' }, fields: [...microsoftMode.fields, resendApiKeyField] },
+      { ...passwordMode, id: RESEND_PASSWORD_MODE, directExport: resendDirectExport, title: { key: 'plugins.channelEmail.text.appPasswordWithResend', fallback: 'App password with Resend' }, fields: [...passwordMode.fields, resendApiKeyField] },
+      { ...microsoftMode, id: RESEND_MICROSOFT_MODE, directExport: resendDirectExport, title: { key: 'plugins.channelEmail.text.microsoftAppOnlyWithResend', fallback: 'Microsoft 365 through an Entra app, with Resend' }, fields: [...microsoftMode.fields, resendApiKeyField] },
     ] } }, runtime: imapSmtpConnectedAccountRuntime,
 };

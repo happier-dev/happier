@@ -28,7 +28,7 @@ export function SessionTemplateSection(props: Readonly<{ session: Session; serve
     const open = useOpenBotTemplate(props.session, props.serverId);
     const [expanded, setExpanded] = React.useState(false);
     if (readSessionBotV1(props.session.metadata?.bot)?.kind !== 'bot') return null;
-    const draft = readSessionTemplateDraftRef(props.session);
+    const draft = readSessionTemplateDraftRef(props.session, props.serverId);
     const metadata = readSessionOwnerMetadataView(props.session);
     const instance = metadata ? readSessionStateFieldFromMetadata(metadata, 'intent.templateInstance') : null;
     if (!instance && !open) return null;

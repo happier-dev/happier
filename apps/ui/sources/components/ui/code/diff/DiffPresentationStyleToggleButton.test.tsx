@@ -1,7 +1,9 @@
 import * as React from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPartialStorageModuleMock } from '@/dev/testkit/mocks/storage';
-import { pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
+import { pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
+import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
+import { storage } from '@/sync/domains/state/storageStore';
 import { installCodeDiffCommonModuleMocks } from './codeDiffTestHelpers';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -38,6 +40,44 @@ vi.mock('@expo/vector-icons', () => ({
 }));
 
 describe('DiffPresentationStyleToggleButton', () => {
+    const initialState = storage.getState();
+    let browser: Awaited<ReturnType<typeof installBrowserRuntimeForTests>>;
+
+    beforeEach(async () => {
+        browser = await installBrowserRuntimeForTests({ url: 'http://localhost/' });
+        vi.stubGlobal('Worker', class Worker {});
+        storage.setState({ settings: { ...initialState.settings, filesDiffRendererMode: 'pierre' } });
+    });
+
+    afterEach(() => {
+        standardCleanup();
+        storage.setState(initialState, true);
+        browser?.restore();
+    });
+
+    it.each(['icon', 'segmented'] as const)('leaves Split unavailable with the Happier renderer (%s)', async (presentation) => {
+        setFilesDiffPresentationStyle.mockClear();
+        styleSettingValue = 'split';
+        storage.setState({ settings: {
+            ...initialState.settings, filesDiffRendererMode: 'happier', filesDiffPresentationStyle: 'split',
+        } });
+        const { DiffPresentationStyleToggleButton } = await import('./DiffPresentationStyleToggleButton');
+        const { DiffPresentationWidthProvider } = await import('./diffPresentationStyle');
+        const screen = await renderScreen(
+            <DiffPresentationWidthProvider widthPx={1100}>
+                <DiffPresentationStyleToggleButton presentation={presentation} />
+            </DiffPresentationWidthProvider>,
+        );
+        try {
+            expect(screen.findByTestId('diff-presentation:split')).toBeNull();
+            expect(screen.findAllByProps({ accessibilityRole: 'button' })).toHaveLength(0);
+            expect(setFilesDiffPresentationStyle).not.toHaveBeenCalled();
+            expect(storage.getState().settings.filesDiffPresentationStyle).toBe('split');
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('offers both view choices explicitly and applies the selected view', async () => {
         setFilesDiffPresentationStyle.mockClear();
         styleSettingValue = 'unified';

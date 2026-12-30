@@ -26,6 +26,7 @@ export type PoolGatewayChoice = Readonly<{
 /** The contribution supplies vendor slots; a pool supplies its qualified service, never a protocol. */
 export function buildPoolGatewayChoices(input: Readonly<{
     connections: readonly ProviderConnectionV1[];
+    serverId: string;
     target: PoolTarget;
     accountGrants: readonly Readonly<{ connectionId: string }>[];
     machineGrants: readonly Readonly<{ connectionId: string }>[];
@@ -42,7 +43,7 @@ export function buildPoolGatewayChoices(input: Readonly<{
             const purposeBindingDefaults = saved.purposeBindingDefaults ?? {};
             const current = purposeBindingDefaults[declaration.purpose] ?? null;
             const enabled = connectedAccountPurposeTargetChoiceId(current) === targetKey;
-            choices.push({ connectionId: saved.id, title: saved.displayName, detailRoute: buildConnectedServicesGatewayRoute({ connectionId: saved.id }),
+            choices.push({ connectionId: saved.id, title: saved.displayName, detailRoute: buildConnectedServicesGatewayRoute({ connectionId: saved.id, serverId: input.serverId }),
                 revision: saved.revision, purpose: declaration.purpose, service: declaration.service, enabled, gatewayOn,
                 replacementTarget: enabled ? null : current, purposeBindingDefaults });
         }

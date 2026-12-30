@@ -3,7 +3,9 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { AgentCatalogIdentityIcon } from '@/agents/presentation/AgentCatalogIdentityIcon';
+import { formatBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { getResolvedBackendCatalogEntries, type ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
+import { resolvePreferredBackendTarget } from '@/agents/backendCatalog/resolvePreferredBackendTarget';
 import { getEnabledAgentIds } from '@/agents/catalog/enabled';
 import { EMPTY_MACHINE_AGENTS } from '@/agents/machineAgents/machineAgentInventoryStore';
 import { useMachineAgentsByMachine } from '@/agents/machineAgents/useMachineAgents';
@@ -34,6 +36,8 @@ import { resolveMachinePickerPresence } from '@/sync/domains/machines/identity/r
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { readLastUsedBackendSelection } from '@/sync/domains/state/newSessionTargetUiState';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useAcpCatalogForServer } from '@/sync/store/useAcpCatalog';
 import { t } from '@/text';
 
@@ -226,22 +230,32 @@ function useEmbedAgentOptions(input: Readonly<{ serverId: string | null; machine
     );
 }
 
+export function useEmbedCreationMachines(encrypted: boolean, selectedMachineId: string | undefined) {
+    const machines = useActiveMachineFacts();
+    const resolveUnavailableReason = React.useCallback((machine: Machine) =>
+        encrypted && machine.isShared === true ? t('settingsEmbeds.sessions.encryptedOwnComputer') : undefined, [encrypted]);
+    const selected = machines.find((machine) => machine.id === selectedMachineId) ?? null;
+    return { machines, selected, resolveUnavailableReason, selectedReason: selected ? resolveUnavailableReason(selected) : undefined };
+}
+
 /**
  * Sessions (enforced): whether this key can create sessions, and the computer and agent every
  * creation must use. "Start new chats in the embed" is the host's choice under it.
  */
-export const EmbedSessionsSection = React.memo(function EmbedSessionsSection(props: EmbedDraftSectionProps & OrganizationContext) {
+export const EmbedSessionsSection = React.memo(function EmbedSessionsSection(props: EmbedDraftSectionProps & OrganizationContext & {
+    creationMachines: ReturnType<typeof useEmbedCreationMachines>;
+}) {
     const { theme } = useUnistyles();
     const { draft, onChange } = props;
-    const machines = useActiveMachineFacts();
+    const { machines, selected, selectedReason, resolveUnavailableReason } = props.creationMachines;
     const create = draft.access.create;
     // Creation binds a computer this Home can reach now, by the same presence the machine picker shows.
     const { binding } = useServerCredentialAccountScopeBinding(props.serverId ?? getAppliedActiveServerSnapshot().serverId);
     const scope = binding?.isCurrent() ? binding.scope : null;
     const reachabilityRevision = useMachineReachabilityRevision(scope !== null, scope ?? undefined);
     const selectableMachines = React.useMemo(
-        () => machines.filter((machine) => resolveMachinePickerPresence(machine, undefined, scope).selectable),
-        [machines, reachabilityRevision, scope],
+        () => machines.filter((machine) => !resolveUnavailableReason(machine) && resolveMachinePickerPresence(machine, undefined, scope).selectable),
+        [machines, reachabilityRevision, resolveUnavailableReason, scope],
     );
     // Turning creation on starts from the active computer.
     const defaultMachine = selectableMachines.find((candidate) => candidate.active) ?? selectableMachines[0] ?? null;
@@ -257,16 +271,22 @@ export const EmbedSessionsSection = React.memo(function EmbedSessionsSection(pro
     const changeCreation = (binding: Parameters<typeof setEmbedSessions>[1]) => {
         onChange(withEligibleEmbedFolder(setEmbedSessions(draft, binding), projection, props.serverId));
     };
-    const selectedMachine = create ? machines.find((machine) => machine.id === create.machineId) ?? null : null;
     const selectedAgent = create ? agents.find((entry) => entry.backendTargetKey === create.agentTargetKey) ?? null : null;
+    const creationDisabledReason = defaultMachine === null ? machines.map(resolveUnavailableReason).find(Boolean) : undefined;
 
     const enable = (on: boolean) => {
         if (!on) {
             changeCreation(null);
             return;
         }
-        const agent = agents[0];
-        if (!defaultMachine || !agent) return;
+        if (!defaultMachine || agents.length === 0) return;
+        const remembered = scope ? readLastUsedBackendSelection(scope) : null;
+        const preferred = remembered && (remembered.lastUsedBackendTarget || remembered.lastUsedAgent)
+            ? resolvePreferredBackendTarget({ ...remembered, availableBackendTargets: agents.map(agent => agent.backendTarget) })
+            : null;
+        const preferredKey = preferred ? formatBackendTargetKeyV2(preferred) : null;
+        const agent = agents.find(entry => entry.backendTargetKey === preferredKey) ?? agents[0];
+        if (!agent) return;
         changeCreation({ machineId: defaultMachine.id, agentTargetKey: agent.backendTargetKey });
     };
 
@@ -278,7 +298,7 @@ export const EmbedSessionsSection = React.memo(function EmbedSessionsSection(pro
             <SettingRow
                 setting={EMBED_SETTINGS.settings.createSessions}
                 testID="settings-embed-sessions"
-                subtitle={create ? undefined : t('settingsEmbeds.sessions.offConsequence')}
+                subtitle={create ? selectedReason : (creationDisabledReason ?? t('settingsEmbeds.sessions.offConsequence'))}
                 subtitleLines={0}
                 showChevron={false}
                 rightElement={(
@@ -296,10 +316,11 @@ export const EmbedSessionsSection = React.memo(function EmbedSessionsSection(pro
                     <MachineSelector
                         presentation="dropdown"
                         machines={machines}
-                        selectedMachine={selectedMachine}
+                        selectedMachine={selected}
                         serverId={props.serverId}
                         dropdownTitle={t('settingsEmbeds.sessions.computer')}
                         dropdownTestID="settings-embed-computer"
+                        resolveMachineUnavailableReason={resolveUnavailableReason}
                         includeSelectedUnavailableMachine
                         onSelect={(machine) => changeCreation({ machineId: machine.id, agentTargetKey: create.agentTargetKey })}
                     />

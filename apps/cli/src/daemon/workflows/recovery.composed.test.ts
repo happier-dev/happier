@@ -32,6 +32,7 @@ import {
   WorkflowRunSummaryV1Schema,
   freezeActionCompletionContractV1,
   getActionSpec,
+  prepareActionCompletionV1,
 } from '@happier-dev/protocol';
 
 import { stopsWorkflowOwnedWork } from './coordinator';
@@ -64,6 +65,100 @@ const runId = '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
 const now = '2026-09-08T12:00:00.000Z';
 const availability = { pause: false, resumeBoundary: false,
     restoreWorkspace: false, cancel: false, inspectExecution: true, disabledReasons: [] };
+
+it.each(['forgotten', 'unavailable'] as const)('reopens the known result of two admitted delegates when one is %s', async loss => {
+  const rootId = '33333333-3333-4333-8333-333333333333';
+  const childId = '44444444-4444-4444-8444-444444444444';
+  const actionId = 'subagents.delegate.start';
+  const declaration = getActionSpec(actionId).completion!;
+  const completion = freezeActionCompletionContractV1(declaration);
+  const prepared = prepareActionCompletionV1(declaration, { ok: true, result: { intent: 'delegate', sessionId: 'lead', results: [
+    { key: 'finished', ok: true, result: { runId: 'native-finished' } },
+    { key: 'missing', ok: true, result: { runId: 'native-missing' } },
+  ] } });
+  if (prepared.kind !== 'awaiting') throw new Error('Expected admitted delegate Runs');
+  const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {},
+    blocks: [{ kind: 'action', id: 'delegate', actionId, input: {} }] };
+  const kit = createWorkflowRunStorageTestkit({ runId, machineId, now, origin: { kind: 'direct' },
+    acceptedEnvelope: directAcceptedEnvelope({ definition, materializedLeaves: [{ sourceKey: '$root', blockId: 'delegate',
+      kind: 'action', actionId, selection: {}, executionTarget: { kind: 'detached_run' },
+      authoredWorkspace: { kind: 'inherit' }, actionContract: { inputSchema: {}, outputSchema: {}, completion } }] }) });
+  const binding = (root: boolean) => ({ v: 1 as const, purpose: 'invocation_progress' as const, accountId, runId,
+    recordId: root ? rootId : childId, sequence: root ? '0' : '1', parentRecordId: root ? null : rootId,
+    memberOrdinal: '0', attempt: '0' });
+  const seal = (root: boolean) => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+    mode: 'plain', binding: binding(root), progress: { kind: 'happier.workflow-progress.v1', blockKind: root ? 'root' : 'action',
+      invocationPath: { blockId: root ? '$root' : 'delegate', scope: [] }, attempt: '0',
+      logicalInvocationRecordId: root ? rootId : childId,
+      ...(root ? {} : { execution: { kind: 'action' as const, actionId, actionRequestId: 'request',
+        localInputId: 'request', input: {}, ...prepared.state } }) },
+  }));
+  await kit.execute({ operation: 'initialize', runId, expectedRevision: 0, checkpointEnvelope: checkpointEnvelope(rootId),
+    rootInvocation: { id: rootId, contentEnvelope: seal(true) } });
+  await kit.execute({ operation: 'invocations.admit', runId, expectedRevision: 1, checkpointEnvelope: checkpointEnvelope(rootId),
+    invocations: [{ id: childId, sequence: '1', parentRecordId: rootId, memberOrdinal: '0',
+      lifecycle: 'running', contentEnvelope: seal(false) }] });
+  const output = { summary: 'Retain the finished work' };
+  const recoveredOutput = { summary: 'Retain the recovered work' };
+  let transportReopened = false;
+  let disconnectedReason = 'execution_run_observation_unavailable';
+  const observe = createWorkflowInvocationRecoveryObserver({ credentials: { token: 'token', encryption: null }, machineId,
+    actionExecutor: { execute: async () => { throw new Error('Unexpected Action replay'); } },
+    nativeActionRuns: { get: async id => {
+      if (id === 'native-missing' && !transportReopened) {
+        if (loss === 'unavailable') throw Object.assign(new Error('Connection closed'), { code: disconnectedReason });
+        return { ok: false, errorCode: 'execution_run_not_found', error: 'Run not found' };
+      }
+      if (id === 'native-finished' && transportReopened) throw new Error('Finished Run transport unavailable');
+      return { run: { runId: id, callId: 'call', sidechainId: 'side', intent: 'delegate',
+        backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'default', retentionPolicy: 'resumable',
+        runClass: 'bounded', ioMode: 'request_response', status: 'succeeded', startedAtMs: 1 },
+        latestToolResult: id === 'native-missing' ? recoveredOutput : output };
+    }, stop: async () => { throw new Error('Unexpected Stop'); }, wait: async () => { throw new Error('Unexpected wait'); } } });
+  const recover = createWorkflowRunRecoveryReader({ accountId, machineId,
+    storage: { execute: async (operation, options) => operation.operation === 'recovery.list'
+      ? { candidates: [{ run: kit.run(), parentAttempt: 0 }] } : await kit.execute(operation, options) },
+    resolveAccountEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+    reconcileInvocation: observe });
+  await recover('startup');
+  const row = kit.rowById(childId);
+  expect(row?.index.lifecycle).toBe(loss === 'unavailable' ? 'needs_attention' : 'outcome_uncertain');
+  const envelope = parseWorkflowStoredContentEnvelopeV1(row?.contentEnvelope);
+  const reopened = envelope && openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', binding: binding(false), envelope });
+  expect(reopened).toMatchObject({ kind: 'available' });
+  if (loss === 'forgotten') {
+    expect(reopened).toMatchObject({ content: { result: {
+      delegates: [{ key: 'finished', runId: 'native-finished', value: output }],
+      perEngineOutcome: [{ key: 'finished', outcome: 'completed' }],
+      uncertainOutcomes: [{ key: 'missing', runId: 'native-missing', errorCode: 'execution_run_not_found' }],
+    } } });
+  } else {
+    expect(reopened).not.toHaveProperty('content.result');
+    expect(reopened).toHaveProperty('content.reason.code', disconnectedReason);
+    disconnectedReason = 'machine_unreachable';
+    await recover('startup');
+    const pendingRow = kit.rowById(childId);
+    expect(pendingRow?.index.lifecycle).toBe('needs_attention');
+    const pending = parseWorkflowStoredContentEnvelopeV1(pendingRow?.contentEnvelope);
+    expect(pending && openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', binding: binding(false), envelope: pending }))
+      .toHaveProperty('content.reason.code', disconnectedReason);
+    transportReopened = true;
+    await recover('startup');
+    const settledRow = kit.rowById(childId);
+    expect(settledRow?.index.lifecycle).toBe('completed');
+    const saved = parseWorkflowStoredContentEnvelopeV1(settledRow?.contentEnvelope);
+    const settled = saved && openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', binding: binding(false), envelope: saved });
+    expect(settled).toMatchObject({ kind: 'available', content: { result: {
+      delegates: [
+        { key: 'finished', runId: 'native-finished', value: output },
+        { key: 'missing', runId: 'native-missing', value: recoveredOutput },
+      ],
+      perEngineOutcome: [{ key: 'finished', outcome: 'completed' }, { key: 'missing', outcome: 'completed' }],
+    } } });
+    expect(settled).not.toHaveProperty('content.result.uncertainOutcomes');
+    expect(settled).not.toHaveProperty('content.reason');
+  }
+});
 
 it.each(['deny', 'approve', 'approve_private', 'cancel', 'expiry', 'withdrawn'] as const)(
   'retires a stopped Run\'s question once, whether it is withdrawn or an answer came first (%s)', async outcome => {
@@ -833,6 +928,59 @@ describe.each(['plain', 'e2ee'] as const)('frozen result recovery (%s)', (mode) 
 });
 
 describe('workflow Run startup/reconnect recovery', () => {
+  it('recovers both interrupted invocation results after the first clears Run attention', async () => {
+    const rootId = '33333333-3333-4333-8333-333333333333';
+    const leaves = [
+      { id: '44444444-4444-4444-8444-444444444444', blockId: 'first', lifecycle: 'needs_attention' },
+      { id: '55555555-5555-4555-8555-555555555555', blockId: 'second', lifecycle: 'running' },
+    ] as const;
+    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: leaves.map(({ blockId }) => ({
+      kind: 'step', id: blockId, document: { text: blockId, references: [], attachments: [] }, input: [], result: { kind: 'text' },
+    })) };
+    const acceptedEnvelope = directAcceptedEnvelope({ definition, materializedLeaves: leaves.map(({ blockId }) => ({
+      sourceKey: '$root', blockId, kind: 'step', authoredWorkspace: { kind: 'inherit' }, selection: definition.defaults,
+      executionTarget: { kind: 'session' },
+    })) });
+    const kit = createWorkflowRunStorageTestkit({ accountId, runId, machineId, now, origin: { kind: 'direct' }, acceptedEnvelope });
+    const checkpoint = checkpointEnvelope(rootId);
+    const seal = (id: string, blockId: string, parentRecordId: string | null, sequence: string, memberOrdinal: string) =>
+      serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+        binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: id, sequence, parentRecordId, memberOrdinal, attempt: '0' },
+        progress: { kind: 'happier.workflow-progress.v1', blockKind: parentRecordId ? 'step' : 'root',
+          invocationPath: { blockId, scope: [] }, attempt: '0', logicalInvocationRecordId: id,
+          ...(parentRecordId ? { execution: { kind: 'session' as const, sessionId: `session-${blockId}`, localInputId: `input-${blockId}` } }
+            : { stepProgress: { completed: 0, total: leaves.length } }) },
+      }));
+    await kit.execute({ operation: 'initialize', runId, expectedRevision: 0, checkpointEnvelope: checkpoint,
+      rootInvocation: { id: rootId, contentEnvelope: seal(rootId, '$root', null, '0', '0') } });
+    await kit.execute({ operation: 'invocations.admit', runId, expectedRevision: 1, checkpointEnvelope: checkpoint,
+      invocations: leaves.map(({ id, blockId, lifecycle }, i) => ({
+        id, sequence: String(i + 1), parentRecordId: rootId, memberOrdinal: String(i), lifecycle,
+        contentEnvelope: seal(id, blockId, rootId, String(i + 1), String(i)),
+      })) });
+    await kit.execute({ operation: 'transition', runId, expectedRevision: 2, state: 'interrupted', checkpointEnvelope: checkpoint });
+    const before = kit.run();
+    expect(before.invocationAttentionRequired).toBe(true);
+    const witness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
+    const recover = createWorkflowRunRecoveryReader({ accountId, machineId,
+      storage: { execute: async (operation, options) => operation.operation === 'recovery.list'
+        ? { candidates: [{ run: kit.run(), parentAttempt: 0 }] } : await kit.execute(operation, options) },
+      resolveAccountEncryption: async () => ({ kind: 'available', witness }),
+      reconcileInvocation: async ({ progress }) => ({ kind: 'completed', result: `answer for ${progress.invocationPath.blockId}` }),
+    });
+
+    await recover('reconnect');
+
+    const reader = createWorkflowInvocationRecoveryFactWriter({ accountId, run: kit.run(), expectedRevision: kit.run().revision,
+      storage: kit, encryption: { witness, runCrypto: { mode: 'plain' } } });
+    for (const { id, blockId } of leaves) {
+      expect(await reader.readInvocation(id)).toMatchObject({ index: { lifecycle: 'completed' },
+        progress: { result: `answer for ${blockId}` } });
+    }
+    expect(kit.run()).toMatchObject({ state: 'interrupted', workflowCustodyState: 'pending',
+      invocationAttentionRequired: false, revision: before.revision + 1 });
+  });
+
   it.each(['already_completed', 'late_completion', 'aggregate_publication_lost', 'wrong_birth',
     'startup_failed', 'startup_failed_expired', 'startup_failed_missing_correspondence', 'startup_failure_wrong_request'] as const)(
     'reconciles an uncertain startup with its exact Session input (%s)', async scenario => {

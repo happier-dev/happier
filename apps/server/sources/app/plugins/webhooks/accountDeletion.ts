@@ -1,5 +1,6 @@
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import type { Tx } from "@/storage/inTx";
+import { getActivePrismaRuntime } from "@/storage/prisma";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
 import { publishHomeDiscordBindingChangeAfterCommit } from "./homeDiscordBindingChange";
@@ -80,7 +81,7 @@ export async function cleanupPluginWebhooksForAccountDeletionTxV1(
 
     const sharedEndpointIds = sharedEndpoints.filter((endpoint) => endpoint.providerInstallationId !== null).map((endpoint) => endpoint.id);
     let sharedEndpointsScrubbed = 0;
-    for (const chunk of portableQueryChunks({ values: sharedEndpointIds, bindingsPerValue: 1, fixedBindings: 28 })) {
+    for (const chunk of portableQueryChunks({ values: sharedEndpointIds, bindingsPerValue: 1, fixedBindings: 29 })) {
         sharedEndpointsScrubbed += (await tx.pluginWebhookEndpoint.updateMany({
             where: {
                 id: { in: [...chunk] },
@@ -97,6 +98,7 @@ export async function cleanupPluginWebhooksForAccountDeletionTxV1(
                 ensureIdempotencyKey: null,
                 ensureRequestFingerprint: null,
                 setupKind: null,
+                routingPolicy: getActivePrismaRuntime().DbNull,
                 enabled: false,
                 revision: { increment: 1 },
                 revokedAt: null,

@@ -27,6 +27,7 @@ import {
   type AccountScopedCryptoMaterial,
   deriveAccountMachineKeyFromRecoverySecret,
   derivePluginCollectionIdentityTagV1,
+  convertPluginCollectionIdentityTagV1,
   deriveDeploymentEnvironmentCreateCommitmentV1,
 } from './accountScopedCipher.js';
 import {
@@ -1623,6 +1624,40 @@ describe('derivePluginCollectionIdentityTagV1', () => {
     field: 'entryTag',
     components: ['happier.scm-github/items', 'pull-request', 'octo/repo', '42'],
     ...overrides,
+  });
+
+  it('derives and converts the same identity in both directions against fixed vectors', () => {
+    // SHA-256, HMAC-SHA-512 and AES-256 vectors computed with OpenSSL via Node crypto.
+    const plain = 'pApXJJ3b7661ziBw_jiO-3wJGtC_HuP2r6CWH1a0rCR';
+    const encrypted = 'yRl8qQzsxERm5lqKU9VQRTYCeZpo4_aSwuFcXQj8pf2';
+    const material = materialFor(1);
+
+    expect(derivePluginCollectionIdentityTagV1(request({ accountEncryptionMode: 'plain', material: null }))).toBe(plain);
+    expect(derivePluginCollectionIdentityTagV1(request({ material }))).toBe(encrypted);
+    expect(convertPluginCollectionIdentityTagV1({ tag: plain, targetAccountEncryptionMode: 'e2ee', material })).toBe(encrypted);
+    expect(convertPluginCollectionIdentityTagV1({ tag: encrypted, targetAccountEncryptionMode: 'plain', material })).toBe(plain);
+  });
+
+  it('uses the same child identity when its parent is rendered in either mode', () => {
+    const plain = { accountEncryptionMode: 'plain', material: null } as const;
+    const parentPlain = derivePluginCollectionIdentityTagV1(request(plain));
+    const parentEncrypted = derivePluginCollectionIdentityTagV1(request());
+    const childPlain = derivePluginCollectionIdentityTagV1(request({ ...plain, components: [parentPlain] }));
+    const childEncrypted = derivePluginCollectionIdentityTagV1(request({ components: [parentEncrypted] }));
+
+    expect(convertPluginCollectionIdentityTagV1({ tag: childEncrypted, targetAccountEncryptionMode: 'plain',
+      material: materialFor(1) })).toBe(childPlain);
+    expect(convertPluginCollectionIdentityTagV1({ tag: childPlain, targetAccountEncryptionMode: 'e2ee',
+      material: materialFor(1) })).toBe(childEncrypted);
+  });
+
+  it('rejects wrong lengths, an ordinary digest and the unassigned mark', () => {
+    const tag = 'pApXJJ3b7661ziBw_jiO-3wJGtC_HuP2r6CWH1a0rCR';
+    for (const invalid of ['id', tag + '=', tag.slice(0, -1) + 'Q', tag.slice(0, -1) + 'T']) {
+      expect(() => convertPluginCollectionIdentityTagV1({
+        tag: invalid, targetAccountEncryptionMode: 'e2ee', material: materialFor(1),
+      })).toThrow(/invalid.*identity tag/i);
+    }
   });
 
   it('derives a different tag for identical field and components requested by a second plugin', () => {

@@ -1,0 +1,193 @@
+import { EXPERIMENT_BEFORE_ID, readExperimentBaseValue, readExperimentBestValue, resolveExperimentStepId, type ExperimentTry, type ExperimentView } from './experimentView';
+
+/** The path in px. A step is as high as what was measured, and up is always better, whatever is measured. */
+export type ExperimentPathStep = Readonly<{
+    id: string;
+    x: number;
+    width: number;
+    /** The part its own words stand on: up to the first try that hangs below it. */
+    ownWidth: number;
+    y: number;
+    item: ExperimentTry | null;
+    best: boolean;
+}>;
+export type ExperimentPathPost = Readonly<{
+    id: string;
+    x: number;
+    width: number;
+    /** The height of the step it was tried from. */
+    fromY: number;
+    /** Null without a valid measurement: only its place and its reason. */
+    y: number | null;
+    /** Its number beside its mark, or null where the words of its step or a neighbour leave no room: the open try and the list say it. */
+    value: Readonly<{ text: string; width: number; side: 'left' | 'right' }> | null;
+    item: ExperimentTry;
+}>;
+export type ExperimentPathLayout = Readonly<{
+    groundY: number;
+    steps: readonly ExperimentPathStep[];
+    posts: readonly ExperimentPathPost[];
+    current: Readonly<{ x: number; width: number; y: number }> | null;
+    /** The line of good enough, or null when it is too far away to draw to scale. */
+    targetY: number | null;
+    /** Where the line is drawn: a step that rises above it carries words there. */
+    targetLines: readonly (readonly [number, number])[];
+    targetReached: boolean;
+    /** Too many tries for words below the ground: they stay in the list and in the open try. */
+    dense: boolean;
+}>;
+
+export const EXPERIMENT_PATH_METRICS = Object.freeze({
+    wordsHeight: 84,
+    /** Three lines for its name, two for what came of it. */
+    captionsHeight: 92,
+    wordsInset: 12,
+    depthX: 14,
+    depthY: 9,
+    minimumTopRoom: 44,
+    markRadius: 7,
+});
+
+/** In a list: only what a step brought stands on it, and nothing below the ground. */
+const SMALL = { wordsHeight: 74, captionsHeight: 2 } as const;
+/** Under a page's ground without words: only the room to the dock. */
+const BARE_GROUND_PX = 16;
+const STEP_UNITS = 1.55;
+/** Two marks beside each other stay apart. */
+const MINIMUM_POST_PX = 24;
+/** Room for what is still to come; versions side by side and an ended path have nothing to come. */
+const MINIMUM_UNITS = 7.6;
+const MINIMUM_UNITS_SETTLED = 4.6;
+/** A narrower column can't hold the words of a try. */
+const MINIMUM_CAPTION_PX = 60;
+/** The figure of a step ("−0.2 s") is never cut: its widest character and the room at its sides. */
+const FIGURE_CHARACTER_PX = 14;
+const FIGURE_ROOM_PX = 14;
+const LONGEST_FIGURE = 10;
+/** What words keep free before a hanging mark: half of it and a gap. */
+const HANGING_MARK_ROOM_PX = 12;
+/** Beside a mark stands its number: how far from the middle of the mark, and how wide it is. */
+const VALUE_GAP_PX = 4;
+const VALUE_CHARACTER_PX = 8;
+const VALUE_INSETS_PX = 6;
+const VALUE_LINE_PX = 16;
+/** A target further away than this many times what was gained would flatten the picture. */
+const FAR_TARGET_RATIO = 2.4;
+const BELOW_TARGET_PX = 5;
+
+const valueWidth = (text: string) => VALUE_INSETS_PX + VALUE_CHARACTER_PX * text.length;
+const valueReach = (text: string) => EXPERIMENT_PATH_METRICS.markRadius + VALUE_GAP_PX + valueWidth(text);
+
+export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ width: number; height: number; topRoom: number; small?: boolean }>): ExperimentPathLayout | null {
+    const before = view.before.value;
+    if (before === null || size.width <= 0 || size.height <= 0) return null;
+    const direction = view.measure.lowerIsBetter ? -1 : 1;
+    const gain = (value: number) => direction * (value - before);
+    const best = readExperimentBestValue(view) ?? before;
+
+    const groups: Array<{ id: string; item: ExperimentTry | null; value: number; posts: ExperimentTry[] }> = [{ id: EXPERIMENT_BEFORE_ID, item: null, value: before, posts: [] }];
+    for (const item of view.tries) {
+        if (item.value !== null && (item.outcome === 'kept' || (view.compared && item.outcome !== 'broke'))) groups.push({ id: item.id, item, value: item.value, posts: [] });
+        else {
+            const stepId = resolveExperimentStepId(view, item.baseId, (id) => groups.some((group) => group.id === id));
+            groups.find((group) => group.id === stepId)!.posts.push(item);
+        }
+    }
+
+    const gains = [0, ...view.tries.flatMap((item) => item.value === null ? [] : [gain(item.value)])];
+    const lowest = Math.min(...gains);
+    const highest = Math.max(...gains);
+    const target = view.measure.target;
+    const targetFar = target !== null && view.tries.length > 1 && highest > lowest
+        && gain(target) - lowest > FAR_TARGET_RATIO * (highest - lowest);
+    const top = target === null || targetFar ? highest : Math.max(highest, gain(target));
+    const span = top - lowest || 1;
+
+    const { depthX, depthY } = EXPERIMENT_PATH_METRICS;
+
+    const units = groups.reduce((sum, group) => sum + STEP_UNITS + group.posts.length, 0) + (view.current ? STEP_UNITS : 0);
+    const evenUnit = (size.width - depthX) / Math.max(units, view.compared || view.end !== null ? MINIMUM_UNITS_SETTLED : MINIMUM_UNITS);
+    // On a narrow page the steps keep room for their figure, and what didn't help shares the rest.
+    const stepCount = groups.length + (view.current ? 1 : 0);
+    const postCount = groups.reduce((sum, group) => sum + group.posts.length, 0);
+    const figures = groups.map(({ item, value }) => {
+        const from = item ? readExperimentBaseValue(view, item.baseId) : null;
+        return from === null ? view.measure.format(value) : view.measure.formatChange(from, value);
+    });
+    const figureWidth = FIGURE_ROOM_PX + FIGURE_CHARACTER_PX * Math.min(LONGEST_FIGURE, Math.max(...figures.map((figure) => figure.length)));
+    const narrow = !size.small && postCount > 0 && STEP_UNITS * evenUnit < figureWidth;
+    const narrowPost = (size.width - depthX - stepCount * figureWidth) / Math.max(1, postCount);
+    const keepsFigures = narrow && narrowPost >= MINIMUM_POST_PX;
+    const stepWidth = keepsFigures ? figureWidth : STEP_UNITS * evenUnit;
+    const unit = keepsFigures ? narrowPost : evenUnit;
+    const dense = size.small === true || (postCount > 0 && unit < MINIMUM_CAPTION_PX);
+    const { wordsHeight, captionsHeight } = size.small ? SMALL : EXPERIMENT_PATH_METRICS;
+    const groundY = size.height - (size.small || (!dense && postCount > 0) ? captionsHeight : BARE_GROUND_PX);
+    const room = Math.max(0, groundY - wordsHeight - size.topRoom);
+    const yOf = (value: number) => groundY - wordsHeight - room * Math.min(1, Math.max(0, (gain(value) - lowest) / span));
+
+    const targetY = target === null || targetFar ? null : yOf(target);
+    /** "Under 2 s" isn't reached by 2.0: what the evaluator doesn't call good enough stands visibly below the line. */
+    const placeOf = (value: number) => {
+        const y = yOf(value);
+        const short = targetY !== null && (gain(value) < gain(target!) || value === target && !view.measure.targetIncluded);
+        return short ? Math.max(y, targetY! + depthY + BELOW_TARGET_PX) : y;
+    };
+
+    /** What hangs below its step or stands above it says its number where neither the step's words nor a neighbour's mark or number stand. */
+    const placePosts = (items: readonly ExperimentTry[], startX: number, fromY: number) => {
+        const drawn = items.flatMap((item, index) => item.value === null ? [] : [{ index, center: startX + (index + 0.5) * unit, y: placeOf(item.value) }]);
+        const own: ExperimentPathPost[] = [];
+        items.forEach((item, index) => {
+            const mark = drawn.find((other) => other.index === index);
+            const text = size.small || !mark || Math.abs(mark.y - fromY) < 1 ? null : view.measure.format(item.value!);
+            let value: ExperimentPathPost['value'] = null;
+            if (mark && text !== null) {
+                // A neighbour is in the way with its mark and with the line it hangs from.
+                const near = drawn.filter(({ y }) => mark.y > Math.min(y, fromY) - VALUE_LINE_PX && mark.y < Math.max(y, fromY) + VALUE_LINE_PX);
+                const next = near.find((other) => other.index > index);
+                const before = near.filter((other) => other.index < index).at(-1);
+                const beforeValue = before && own[before.index]!.value;
+                const free = next ? next.center - EXPERIMENT_PATH_METRICS.markRadius : startX + items.length * unit;
+                const taken = before ? before.center + (beforeValue?.side === 'right' ? valueReach(beforeValue.text) : EXPERIMENT_PATH_METRICS.markRadius) : startX;
+                const reach = valueReach(text);
+                if (mark.center + reach <= free) value = { text, width: valueWidth(text), side: 'right' };
+                else if (mark.center - reach >= taken) value = { text, width: valueWidth(text), side: 'left' };
+            }
+            own.push({ id: item.id, item, x: startX + index * unit, width: unit, fromY, y: mark?.y ?? null, value });
+        });
+        return own;
+    };
+
+    let x = 0;
+    const steps: ExperimentPathStep[] = [];
+    const posts: ExperimentPathPost[] = [];
+    for (const group of groups) {
+        const width = stepWidth + group.posts.length * unit;
+        const y = placeOf(group.value);
+        const own = placePosts(group.posts, x + stepWidth, y);
+        const hanging = own.find((post) => post.y !== null && post.y > y + 1);
+        const wordsEnd = hanging ? hanging.x + hanging.width / 2 - (hanging.value?.side === 'left' ? valueReach(hanging.value.text) : HANGING_MARK_ROOM_PX) - x : width;
+        steps.push({ id: group.id, x, width, ownWidth: hanging ? Math.max(stepWidth, wordsEnd) : width, y, item: group.item,
+            best: view.bestId === null ? group.item === null : group.id === view.bestId });
+        posts.push(...own);
+        x += width;
+    }
+    const targetLines: [number, number][] = [];
+    let from = 0;
+    for (const step of targetY === null ? [] : steps.filter(({ y }) => y < targetY - 1)) {
+        if (step.x > from) targetLines.push([from, step.x]);
+        from = step.x + step.width + depthX;
+    }
+    if (targetY !== null && from < size.width - depthX) targetLines.push([from, size.width - depthX]);
+    return {
+        groundY,
+        steps,
+        posts,
+        current: view.current ? { x, width: stepWidth, y: placeOf(best) } : null,
+        targetY,
+        targetLines,
+        targetReached: target !== null && view.reached,
+        dense,
+    };
+}

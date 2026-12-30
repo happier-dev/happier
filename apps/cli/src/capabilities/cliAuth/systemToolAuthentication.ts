@@ -6,6 +6,7 @@ import { createPluginExecSystemToolResolver } from '@/plugins/runtime/exec/syste
 import { projectPluginSystemToolContributions } from '@/plugins/runtime/exec/system/tools/definitions';
 import { createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
 import { resolveCliSnapshotProbeTimeoutMs } from '@/capabilities/snapshots/cliSnapshotProbeTimeout';
+import { stripUnsetEnvironmentVariables, type ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
 import type { CliAuthNativeExecution } from './types';
 
 /** Machine CLIs and Agents share sign-in Actions; tool command facts stay with the plugin declaration. */
@@ -17,14 +18,13 @@ export function readSystemToolAuthentication(id: string) {
 
 type Declaration = NonNullable<ReturnType<typeof readSystemToolAuthentication>>;
 
-export function systemToolAuthenticationEnvironment(declaration: Declaration,
-  inherited: Readonly<Record<string, string | undefined>>): Record<string, string> {
+export function systemToolAuthenticationEnvironment(declaration: Declaration, inherited: ProcessEnvInput, platform?: NodeJS.Platform) {
   const { authentication } = declaration;
-  return Object.fromEntries(Object.entries({ ...inherited, ...authentication.environment }).filter(
-    (entry): entry is [string, string] => typeof entry[1] === 'string'
-      && !authentication.unsetEnvironmentKeys?.includes(entry[0])
-      && !authentication.unsetEnvironmentKeyPrefixes?.some(prefix => entry[0].startsWith(prefix)),
-  ));
+  const environment = { ...inherited, ...authentication.environment };
+  const prefixes = authentication.unsetEnvironmentKeyPrefixes ?? [];
+  const unsetEnvKeys = [...(authentication.unsetEnvironmentKeys ?? []),
+    ...Object.keys(environment).filter(key => prefixes.some(prefix => key.toUpperCase().startsWith(prefix.toUpperCase())))];
+  return { environment: stripUnsetEnvironmentVariables(environment, unsetEnvKeys, platform), unsetEnvKeys };
 }
 
 export function createSystemToolAuthenticationResolver(declaration: Declaration,
@@ -41,7 +41,7 @@ export function createSystemToolAuthenticationResolver(declaration: Declaration,
 export async function probeSystemToolAuthentication(declaration: Declaration,
   nativeExecution?: CliAuthNativeExecution | null): Promise<Pick<AgentSignInStatusResponse, 'status' | 'installed'>> {
   if (nativeExecution === null) return { status: 'unknown', installed: null };
-  const environment = systemToolAuthenticationEnvironment(declaration,
+  const { environment } = systemToolAuthenticationEnvironment(declaration,
     nativeExecution?.processEnv ?? sessionProcessEnvironment());
   const cwd = nativeExecution?.cwd ?? sessionWorkingDirectory();
   const signal = nativeExecution?.signal ?? new AbortController().signal;

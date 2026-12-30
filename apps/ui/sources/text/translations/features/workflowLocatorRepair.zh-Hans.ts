@@ -1,0 +1,47 @@
+import { createWorkflowLocatorRepairTranslations } from '../workflowLocatorRepairTranslations.shared';
+
+export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
+    notFound: ({ name }) => `找不到“${name}”`,
+    notFoundUnnamed: '找不到该控件',
+    ambiguous: ({ name }) => `有多个“${name}”`,
+    ambiguousUnnamed: '有多个控件符合',
+    stoppedTests: ({ count }) => count === 1 ? '1 个测试停在这里' : `${count} 个测试停在这里`,
+    stoppedPlaces: ({ count }) => count === 1 ? '在这里停了 1 次' : `在这里停了 ${count} 处`,
+    onlyShown: '仅涵盖目前已加载的步骤。',
+    before: '保存时', now: '现在', nothingFits: '没有合适的',
+    inContext: ({ context }) => `位于“${context}”`,
+    kind: {
+        button: '按钮', link: '链接', field: '输入框', checkbox: '复选框', choice: '选项', list: '列表', tab: '标签页', heading: '标题',
+        menuItem: '菜单项', picture: '图片', text: '文本', testId: '页面代码中的标记', selector: '通过页面代码定位', other: '控件',
+    },
+    unsearched: { title: '查明发生了什么变化', body: 'QA 会查看停下的页面。只有这一部分使用 AI。' },
+    looking: { title: 'QA 正在查找变化', body: '运行已结束。只有这一部分使用 AI。' },
+    found: {
+        title: ({ name }) => `改用“${name}”`, titleUnnamed: 'QA 找到了该控件',
+        checksStay: '测试检查的内容不变。',
+        partly: ({ count, total }) => `${total} 处中找到 ${count} 处，其余保持不变。`,
+    },
+    nothing: {
+        title: '此页面上没有作用相同的控件', body: '该控件可能被误删了。',
+        undecided: '未找到修复方法',
+        unproven: 'QA 有一个想法，但无法在页面上证实。',
+        changedMeanwhile: 'QA 查找期间页面发生了变化。', noAnswer: 'QA 结束时没有给出答案。',
+    },
+    searchStopped: { title: '查找没有完成', body: '没有更改任何内容。你可以再找一次。' },
+    searchStoppedBy: ({ agent }) => `${agent} 没有完成查找`,
+    changed: { title: '此步骤在运行后被修改过', body: '请再次运行测试，看看是否仍会停下。' },
+    conflicting: { title: '同一步骤需要两种不同的修复', body: '请在编辑器中修改。' },
+    halfSaved: ({ total, done }) => `已保存到 ${total} 个测试中的 ${done} 个`,
+    notStarted: '已保存，但新的运行尚未开始',
+    running: { title: '已保存，正在重新运行', body: '只有通过后才会变绿。' },
+    passed: { title: '新的运行已通过', body: '新步骤会保留在测试中。这次运行仍为红色。' },
+    red: { title: '新的运行未通过', body: '新步骤已保存。打开新的运行，查看它停在哪里。' },
+    open: '修复已保存。打开新的运行以继续。',
+    notYours: '只有启动这次运行的人才能修复。',
+    offline: ({ machine }) => `${machine} 已离线，修复需要它。`,
+    action: {
+        find: '查找修复方法', again: '再找一次', accept: '接受并重新运行', saveRest: '保存其余部分',
+        start: '启动新的运行', openRun: '打开新的运行', openSearch: '打开这次查找',
+    },
+    details: { title: '测试如何找到它', before: '已保存的定位器', now: '新的定位器' },
+});

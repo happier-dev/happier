@@ -29,6 +29,7 @@ export function createForegroundPurposeOwnerFixture(input: Readonly<{
   service: QualifiedConnectedAccountServiceRef;
   accountId?: string;
   purpose?: string;
+  openTeamDirect?: ConnectedAccountPurposeBindingOwnerDependencies['openTeamDirect'];
   materializeAccount: ConnectedAccountPurposeBindingOwnerDependencies['materializeAccount'];
   resolveTarget?: ConnectedAccountPurposeBindingOwnerDependencies['resolveTarget'];
   resolveCredentialRevision?: ConnectedAccountPurposeBindingOwnerDependencies['resolveCredentialRevision'];
@@ -59,6 +60,7 @@ export function createForegroundPurposeOwnerFixture(input: Readonly<{
     resolveTarget: input.resolveTarget ?? (async (target) => target.kind === 'account'
       ? { displayName: target.account.accountId, account: target.account }
       : null),
+    openTeamDirect: input.openTeamDirect,
     materializeAccount: input.materializeAccount,
     ...(input.resolveCredentialRevision ? { resolveCredentialRevision: input.resolveCredentialRevision } : {}),
     projectTargetAccounts: async () => { throw new Error('Foreground admission does not list purpose Accounts'); },

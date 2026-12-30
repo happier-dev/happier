@@ -5,32 +5,32 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { registerKillSessionHandler } from './killSession';
 
 describe('registerKillSessionHandler', () => {
-  it('returns requested without treating termination initiation as physical exit', async () => {
+  it('reports a failed Stop and acknowledges a retry after initiation', async () => {
     const handlers = new Map<string, (input: unknown) => unknown>();
-    const killThisHappier = vi.fn(async () => new Promise<void>(() => {}));
+    let finishDisposal!: () => void;
+    const disposal = new Promise<void>(resolve => { finishDisposal = resolve; });
+    const initiateStop = vi.fn()
+      .mockRejectedValueOnce(new Error('Runtime disposal failed'))
+      .mockImplementationOnce(() => disposal);
 
     registerKillSessionHandler({
       registerHandler(method, handler) {
         handlers.set(method, handler as (input: unknown) => unknown);
       },
-    }, killThisHappier);
-
-    await expect(handlers.get(RPC_METHODS.KILL_SESSION)?.({})).resolves.toEqual({ status: 'requested' });
-    expect(killThisHappier).toHaveBeenCalledTimes(1);
-  });
-
-  it('keeps duplicate requests truthful while cleanup is already in progress', async () => {
-    const handlers = new Map<string, (input: unknown) => unknown>();
-    const killThisHappier = vi.fn(async () => new Promise<void>(() => {}));
-
-    registerKillSessionHandler({
-      registerHandler(method, handler) {
-        handlers.set(method, handler as (input: unknown) => unknown);
-      },
-    }, killThisHappier);
+    }, initiateStop);
 
     const handler = handlers.get(RPC_METHODS.KILL_SESSION);
-    await expect(handler?.({})).resolves.toEqual({ status: 'requested' });
-    await expect(handler?.({})).resolves.toEqual({ status: 'requested' });
+    if (!handler) throw new Error('Expected the Stop RPC handler');
+    await expect(handler({})).resolves.toEqual({ status: 'incomplete', reason: 'explicit_stop_failed' });
+
+    const retry = Promise.resolve(handler({}));
+    const pending = Symbol('pending');
+    try {
+      expect(await Promise.race([retry, new Promise(resolve => setImmediate(() => resolve(pending)))]))
+        .toBe(pending);
+    } finally {
+      finishDisposal();
+    }
+    await expect(retry).resolves.toEqual({ status: 'requested' });
   });
 });

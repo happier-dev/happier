@@ -86,7 +86,7 @@ const agentCallbackCaptures = {
             ...methods,
             localHistory: Object.freeze({
                 storage,
-                ...captureRegistrationMethods(historyReceiver, historyLabel, ['describeLogs'], ['resolveRoots', 'findCandidates', 'keep', 'remove']),
+                ...captureRegistrationMethods(historyReceiver, historyLabel, ['describeLogs'], ['storageForSource', 'resolveRoots', 'findCandidates', 'keep', 'remove']),
                 ...(retention !== undefined && { retention: Object.freeze(captureRegistrationMethods(retention, `${historyLabel}.retention`, ['read', 'write'])) }),
             }),
         };

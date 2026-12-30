@@ -1,4 +1,7 @@
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DetailsTab } from '@/components/appShell/panes/model/appPaneReducer';
+import { scmComparisonKey } from '@/components/sessions/files/comparison/filesComparison';
 import { resolveExecutionRunAvailableBackends, type ExecutionRunBackendCapabilityMap } from '@/sync/domains/executionRuns/resolveExecutionRunAvailableBackends';
 import type { PermissionMode } from '@/sync/domains/permissions/permissionTypes';
 import { resolveExecutionRunIntentTitle } from '@/components/sessions/runs/resolveExecutionRunIntentTitle';
@@ -6,6 +9,12 @@ import { t } from '@/text';
 import { ExecutionRunIntentSchema } from '@happier-dev/protocol/execution/runs/index';
 import type { DiscussionSelectionSourceV1 } from '@happier-dev/protocol/discussions/content';
 import type { ComparisonReviewDraftInput } from './useComparisonReviewDraft';
+
+export type ExecutionRunInputRecovery = Readonly<{
+    retryInputLocalId: string;
+    initialText?: string;
+    inputFailure?: ActionExecuteFailure | string;
+}>;
 
 export const EXECUTION_RUN_LAUNCH_INTENTS = ['review', 'plan', 'delegate'] as const;
 
@@ -35,6 +44,10 @@ export function resolveExecutionRunLauncherActionId(intent: ExecutionRunIntent):
         case 'delegate':
             return 'subagents.delegate.start';
     }
+}
+
+export function resolveExecutionRunLauncherIntentForAction(actionId: ActionId): ExecutionRunIntent | null {
+    return EXECUTION_RUN_LAUNCH_INTENTS.find(intent => resolveExecutionRunLauncherActionId(intent) === actionId) ?? null;
 }
 
 /** The Action input field that lists who runs the launch: reviews use their roster, everything else Agent targets. */
@@ -102,7 +115,11 @@ export function createComparisonReviewExecutionRunDraftDetailsTab(
     sessionId?: string,
 ): DetailsTab {
     const tab = createExecutionRunLauncherDetailsTab('review');
-    return { ...tab, resource: { kind: 'executionRunLauncher', intent: 'review', comparisonReview,
+    const { cwd, comparison, comparisonId } = comparisonReview;
+    const comparisonKey = scmComparisonKey(comparisonId ? { ...comparison, comparisonId } : comparison);
+    // A Project pane can open the same comparison selector for two evidence Sessions before either is captured.
+    const key = `${tab.key}:${JSON.stringify([cwd, comparisonKey, ...(sessionId ? [sessionId] : [])])}`;
+    return { ...tab, key, resource: { kind: 'executionRunLauncher', intent: 'review', comparisonReview,
         ...(detachedWorkspace ? { sessionId: null, workspace: detachedWorkspace } : {}),
         ...(sessionId ? { sessionId } : {}) } };
 }
@@ -154,11 +171,11 @@ export function createDiscussionSelectionInteractiveExecutionRunDraftDetailsTab(
  */
 export function createExecutionRunDetailsTab(
     runId: string,
-    recovery?: Readonly<{ retryInputLocalId: string; initialText?: string }>,
+    recovery?: ExecutionRunInputRecovery,
     title?: string | null,
     detachedWorkspace?: Readonly<{ machineId: string; cwd: string }>,
     review?: ExecutionRunReviewPresentation,
-): DetailsTab {
+) {
     return {
         key: `execution-run:${runId}`,
         kind: 'executionRun',
@@ -166,5 +183,5 @@ export function createExecutionRunDetailsTab(
         resource: { kind: 'executionRun', runId, ...(recovery ?? {}),
             ...(review ?? {}),
             ...(detachedWorkspace ? { sessionId: null, workspace: detachedWorkspace } : {}) },
-    };
+    } satisfies DetailsTab;
 }

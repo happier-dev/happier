@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 import { PUBLIC_PROFILE_FIELDS_V1 } from '@happier-dev/protocol/account/publicProfile';
-import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -22,12 +21,11 @@ import { resolveHomeDisplayName } from '@/components/settings/server/homeDisplay
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { formatUsageCalendarPeriod } from '@/sync/domains/usage/usageCalendarPresentation';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
-import { useProfile } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import {
-  publicProfileMutationNotice,
+  reportPublicProfileMutationFailure,
   settlePublicProfileMutation,
   type PublicProfileOperation,
 } from './publicProfileMutation';
@@ -39,17 +37,21 @@ import { publicProfileLinkLabel } from './publicProfilePresentation';
  * public, indexing, and the reversible-then-destructive lifecycle controls (lab S0/S1/S2).
  * Field choices live on the page itself; this page only summarises them.
  */
-export const PublicProfileSettingsScreen = React.memo(
-  function PublicProfileSettingsScreen() {
+export function PublicProfileSettingsScreen() {
+  const scope = useAccountSettingsScope();
+  return <CapturedPublicProfileSettingsScreen key={JSON.stringify(scope)} scope={scope} />;
+}
+
+const CapturedPublicProfileSettingsScreen = React.memo(
+  function CapturedPublicProfileSettingsScreen({ scope }: Readonly<{ scope: ReturnType<typeof useAccountSettingsScope> }>) {
     const router = useRouter();
     const { theme } = useUnistyles();
-    const scope = useAccountSettingsScope();
     const execution = useMountedActionExecution(scope);
     const feature = useFeatureDecision('account.publicProfiles', {
       scopeKind: 'runtime',
     });
+    const publicationEnabled = feature?.state === 'enabled';
     const friendsEnabled = useFriendsEnabled();
-    const profileUsername = useProfile((profile) => profile.username ?? null, ['username']);
     const activeServer = useActiveServerSnapshot();
     const homeName = resolveHomeDisplayName(getServerProfileById(activeServer.serverId));
     const { state, reload, acknowledge } = usePublicProfileOwnerRead(execution, scope);
@@ -69,17 +71,14 @@ export const PublicProfileSettingsScreen = React.memo(
             input,
           );
           if (!outcome.ok) {
-            if (!isActionApprovalDeclinedErrorCode(outcome.errorCode))
-              setNotice(publicProfileMutationNotice(outcome));
+            await reportPublicProfileMutationFailure(outcome, setNotice, reload);
             return;
           }
           const message = settlePublicProfileMutation(outcome.result, acknowledge);
           if (message) setNotice(message);
           // Successful changes arrive through the shared publication push, once.
         } catch {
-          // The answer was lost, not refused: reread the record rather than guess what changed.
-          setNotice(t('publicIdentity.profile.actionUncertain'));
-          await reload();
+          await reportPublicProfileMutationFailure(undefined, setNotice, reload);
         } finally {
           setPending(null);
         }
@@ -91,7 +90,7 @@ export const PublicProfileSettingsScreen = React.memo(
     const record = read?.kind === 'ready' ? read.record : null;
     const live = record !== null && record.state !== 'draft';
     const pageUrl = read?.context.urls?.page ?? null;
-    const handle = read?.context.handle ?? profileUsername;
+    const handle = read?.context.handle ?? null;
 
     const header = (
       <SettingsPageHeader
@@ -135,10 +134,21 @@ export const PublicProfileSettingsScreen = React.memo(
       </ItemGroup>
     ) : null;
 
+    const mutationNotice = notice ? (
+      <SurfaceStateCard
+        testID="settings-public-profile-notice"
+        kind="warning"
+        layout="inline"
+        size="line"
+        title={notice}
+      />
+    ) : null;
+
     if (state.kind === 'loading' || (feature === null && !record)) {
       return (
         <ItemList style={{ paddingTop: 0 }}>
           {header}
+          {mutationNotice}
           <SurfaceStateCard
             testID="settings-public-profile-loading"
             kind="loading"
@@ -149,11 +159,12 @@ export const PublicProfileSettingsScreen = React.memo(
       );
     }
     // A service without public profiles (or one too old to answer) says so; a switched-off service
-  // still lets an owner withdraw a page that is already public.
-    if (!live && feature?.state !== 'enabled') {
+    // still lets an owner withdraw a page that is already public.
+    if (!live && !publicationEnabled) {
       return (
         <ItemList style={{ paddingTop: 0 }}>
           {header}
+          {mutationNotice}
           <SurfaceStateCard
             testID="settings-public-profile-unavailable"
             kind="unavailable"
@@ -168,6 +179,7 @@ export const PublicProfileSettingsScreen = React.memo(
       return (
         <ItemList style={{ paddingTop: 0 }}>
           {header}
+          {mutationNotice}
           <SurfaceStateCard
             testID="settings-public-profile-load-failed"
             kind="error"
@@ -186,6 +198,7 @@ export const PublicProfileSettingsScreen = React.memo(
       return (
         <ItemList style={{ paddingTop: 0 }}>
           {header}
+          {mutationNotice}
           {restrictedNotice}
           <EmptyState
             testID="settings-public-profile-invitation"
@@ -221,15 +234,7 @@ export const PublicProfileSettingsScreen = React.memo(
       <ItemList style={{ paddingTop: 0 }}>
         {header}
         {restrictedNotice}
-        {notice ? (
-          <SurfaceStateCard
-            testID="settings-public-profile-notice"
-            kind="warning"
-            layout="inline"
-            size="line"
-            title={notice}
-          />
-        ) : null}
+        {mutationNotice}
 
         <ItemGroup title={t('publicIdentity.profile.yourPage')}>
           {pageUrl ? (
@@ -257,7 +262,7 @@ export const PublicProfileSettingsScreen = React.memo(
             }
             showChevron={false}
             rightElement={
-              record.state === 'published' && !restriction ? (
+              publicationEnabled && record.state === 'published' && !restriction ? (
                 <RoundButton
                   testID="settings-public-profile-sync"
                   size="small"
@@ -313,7 +318,7 @@ export const PublicProfileSettingsScreen = React.memo(
               mode="info"
             />
           ) : null}
-          {record.policy ? (
+          {publicationEnabled && record.policy ? (
             <Item
               testID="settings-public-profile-edit"
               icon={<Icon name="eye" size={20} color={theme.colors.text.secondary} />}
@@ -340,16 +345,16 @@ export const PublicProfileSettingsScreen = React.memo(
           <ItemGroup title={t('publicIdentity.profile.searchEngines')}>
             <IndexingRow
               indexable={record.policy.indexable}
-              disabled={pending !== null || Boolean(restriction)}
+              disabled={!publicationEnabled || pending !== null || Boolean(restriction)}
               onChange={(indexable) =>
-                run('update', { policy: { ...record.policy!, indexable } })
+                run('update', { policy: { indexable } })
               }
             />
           </ItemGroup>
         ) : null}
 
         <ItemGroup title={t('publicIdentity.profile.pauseOrRemove')}>
-          {record.state === 'paused' ? (
+          {record.state === 'paused' && publicationEnabled ? (
             <Item
               testID="settings-public-profile-resume-row"
               title={t('publicIdentity.profile.resumeTitle')}
@@ -368,7 +373,8 @@ export const PublicProfileSettingsScreen = React.memo(
                 />
               }
             />
-          ) : (
+          ) : null}
+          {record.state === 'published' ? (
             <Item
               testID="settings-public-profile-pause-row"
               title={t('publicIdentity.profile.pauseTitle')}
@@ -387,7 +393,7 @@ export const PublicProfileSettingsScreen = React.memo(
                 />
               }
             />
-          )}
+          ) : null}
           <Item
             testID="settings-public-profile-unpublish-row"
             title={t('publicIdentity.profile.unpublishTitle')}

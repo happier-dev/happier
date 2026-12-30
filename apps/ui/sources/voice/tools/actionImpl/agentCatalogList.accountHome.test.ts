@@ -2,8 +2,8 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ProviderConnectionsCatalogV1Schema, DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { serializeModelVisibilityRefV1 } from '@happier-dev/protocol/providers/model-selection';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
-import { teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
+import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
+import { teamCredentialCatalogEntryFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { parseProviderContributionIdentityV1 } from '@happier-dev/protocol/providers/contribution-identity';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -50,7 +50,8 @@ async function restoreVoiceModelHome(teamsEnabled = false, providersEnabled = tr
     const scope = await account.restore({
         accountId: 'voice-model-account',
         settings: {},
-        features: createRootLayoutFeaturesResponse({ features: { providers: { enabled: providersEnabled }, teams: {
+        features: createRootLayoutFeaturesResponse({ features: { providers: { enabled: providersEnabled },
+            voice: { enabled: true }, teams: {
             enabled: teamsEnabled, credentialResources: { enabled: teamsEnabled, externalApi: { enabled: false } },
         } } }),
         machines: [createMachineFixture({ id: machineId, activeAt: Date.now() })],
@@ -116,10 +117,87 @@ describe('Voice Agent model catalog at its admitted Account Home', () => {
         expect(result).not.toHaveProperty('executionTarget');
         expect(daemon.state.requests.slice(before)).toEqual([]);
     });
-    it.each([true, false])('discovers and preserves the exact Team model selection with personal Providers enabled=%s', async providersEnabled => {
+    it('suggests the Agent using an already loaded Home-wide Team default on the selected Machine', async () => {
+        const scope = await restoreVoiceModelHome(true);
+        const otherMachineId = 'other-voice-machine';
+        await account.publishMachines(scope.serverId, [
+            createMachineFixture({ id: machineId, activeAt: Date.now() }),
+            createMachineFixture({ id: otherMachineId, activeAt: Date.now() }),
+        ]);
+        const identity = { pluginId: 'acme.review', localId: 'review' };
+        const service = { pluginId: identity.pluginId, localId: 'account' };
+        const qualifiedAgentId = `${identity.pluginId}/${identity.localId}`;
+        const reviewTarget = { kind: 'agent' as const, identity };
+        const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+            agentsById: { [qualifiedAgentId]: { id: 'review', identity, title: 'Review', connectedAccounts: [
+                { purpose: 'primary', service, credentialKinds: ['oauth'] },
+            ], capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } },
+            familiesById: { connectedAccounts: { family: 'connectedAccounts', entriesById: {
+                'acme.review/account': {
+                    id: 'account', serviceId: 'account', pluginId: service.pluginId, title: 'Review account',
+                    provenance: 'external', sourceKind: 'installed', capabilities: [], diagnostics: [],
+                    availability: { state: 'available', reason: 'resolved' },
+                    authentication: { defaultModeId: 'oauth', modes: [{
+                        id: 'oauth', kind: 'oauthAuthorizationCode', callbackUrl: 'http://127.0.0.1:4000/auth/callback',
+                        pkce: 'required', outcomeReconciliation: 'providerCheck',
+                    }] },
+                },
+            } } },
+        });
+        daemon.setResponse(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, { protocolVersion: 1, projection });
+        daemon.intercept('capabilities.detect', async ({ machineId: requestedMachine }) => ({
+            protocolVersion: 1,
+            results: { [`cli.${qualifiedAgentId}`]: { ok: true, checkedAt: 12, data: {
+                agentId: qualifiedAgentId, title: 'Review', installed: requestedMachine === machineId, version: '1', isLoggedIn: false,
+                latestVersion: '1', update: { supported: false, command: null }, authStatus: { state: 'logged_out', checkedAt: 12 },
+                signIn: { status: 'signedOut', loginSupport: 'login_terminal' }, platform: { supported: true },
+                install: { available: false, mode: 'manual', sizeBytes: null, guideUrl: null }, dependencies: [],
+            } } },
+        }));
+        account.home.answer(scope.serverId, ACP_CATALOG_ROWS_ROUTE_V1, { body: {
+            status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, definitions: [] } },
+        } });
+        await refreshAcpCatalog(scope);
+        const { applyTeamCredentialResourceCatalog } = await import('@/sync/store/teams/teamsSnapshots');
+        const { applyConnectedAccountCatalogSnapshot } = await import('@/sync/store/settings/connectedAccountCatalogSnapshot');
+        const { homeTeamCredentialCatalogSelection } = await import('@/hooks/teams/homeTeamCredentialModelCatalog');
+        const address = { serverId: scope.serverId, teamId: 'voice-team' };
+        const selection = { source: 'team_resource' as const, resourceId: 'review-resource', deliveryMode: 'brokered' as const };
+        const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+            ...teamCredentialCatalogEntryFixture({ id: selection.resourceId, teamId: address.teamId, displayName: 'Review Team credential' }),
+            sourcePresentation: { kind: 'connected_service', service },
+            connectedServiceSelections: [selection],
+        });
+        applyTeamCredentialResourceCatalog({ scope, ...homeTeamCredentialCatalogSelection(address), resources: [resource], observedAt: 1 });
+        applyConnectedAccountCatalogSnapshot(scope, 'purposes', { status: 'ready', revision: 1, record: {
+            key: 'purposes', value: { v: 1, bindings: [], teamResourceSelections: [
+                { purpose: { consumer: identity, purpose: 'primary' }, teamId: address.teamId, selection },
+            ] },
+        } }, true);
+        rememberLastUsedBackendSelection(scope, { lastUsedBackendTarget: reviewTarget, lastUsedAgent: qualifiedAgentId });
+        const before = account.home.requestsFor(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1).length;
+        const key = buildBackendTargetKeyV2(reviewTarget);
+        const inventory = await listAgentBackendsForVoiceTool({ serverId: scope.serverId, machineId });
+        expect(inventory.items.find(item => item.targetKey === key)?.readiness).toBe('ready');
+        expect(inventory.defaultTargetKey).toBe(key);
+        const other = await listAgentBackendsForVoiceTool({ serverId: scope.serverId, machineId: otherMachineId });
+        expect(other.items.find(item => item.targetKey === key)?.readiness).not.toBe('ready');
+        expect(account.home.requestsFor(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1)).toHaveLength(before);
+    });
+
+    it.each([
+        { providersEnabled: true, membershipPages: 1, continuationFails: false, inspectFirst: false },
+        { providersEnabled: false, membershipPages: 1, continuationFails: false, inspectFirst: false },
+        { providersEnabled: true, membershipPages: 2, continuationFails: false, inspectFirst: false },
+        { providersEnabled: true, membershipPages: 2, continuationFails: false, inspectFirst: true },
+        { providersEnabled: true, membershipPages: 2, continuationFails: true, inspectFirst: false },
+    ])('discovers the Team model with $membershipPages membership pages (Providers=$providersEnabled, inspect first=$inspectFirst, failed continuation=$continuationFails)', async ({
+        providersEnabled, membershipPages, inspectFirst, continuationFails,
+    }) => {
         const scope = await restoreVoiceModelHome(true, providersEnabled);
         const demand = resolveAccountAgentTeamCredentialDemand(targetKey, { kind: 'account' });
-        const application = demand.applications[0]!;
+        const application = demand.applications.find(candidate => 'implementationIdentity' in candidate);
+        if (!application) throw new Error('Missing built-in Claude broker application');
         const declarations = readAccountProviderDeclarations({ kind: 'account' });
         daemon.setResponse(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, { protocolVersion: 1,
             projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1,
@@ -137,22 +215,70 @@ describe('Voice Agent model catalog at its admitted Account Home', () => {
                 selection: { kind: 'team_credential_provider_model', resourceId: 'resource', teamId: 'team', expectedResourceRevision: 3,
                     deliveryMode: 'brokered', agentTargetKey: targetKey, modelId: 'shared-model' },
                 application }] });
-        account.home.answer(scope.serverId, '/v1/teams/list', { body: { items: [teamSummaryFixture({ id: 'team' })], nextCursor: null } });
+        const membershipPath = '/v1/teams/list';
+        let fail = continuationFails;
+        account.home.answer(scope.serverId, membershipPath, { select: input => {
+            const continuation = typeof input === 'object' && input !== null && 'cursor' in input && input.cursor === 'next-memberships';
+            if (continuation && fail) return { status: 503, body: { error: 'temporarily_unavailable' } };
+            const team = teamSummaryFixture({ id: 'team' });
+            if (membershipPages === 1) return { body: { items: [team], nextCursor: null } };
+            if (continuation) return { body: { items: continuationFails ? [] : [team], nextCursor: null } };
+            const items = Array.from({ length: 50 }, (_, index) => continuationFails && index === 0
+                ? team : teamSummaryFixture({ id: `other-${index}` }));
+            return { body: { items, nextCursor: 'next-memberships' } };
+        } });
         // Generic plus application demand is one batched read: the Home answers each requested application in order.
         account.home.answer(scope.serverId, '/v1/teams/credential-resources/entitled/discover', { select: input => {
             const applications = typeof input === 'object' && input !== null && 'applications' in input && Array.isArray(input.applications)
                 ? input.applications : [];
-            const page = { resources: [resource], nextCursor: null };
+            const matches = typeof input === 'object' && input !== null && 'teamIds' in input && Array.isArray(input.teamIds) && input.teamIds.includes('team');
+            const page = { resources: matches ? [resource] : [], nextCursor: null };
             return { body: { ...page, failures: [], ...(applications.length > 0 ? { applicationPages: applications.map(() => page) } : {}) } };
         } });
-        daemon.setResponse(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, {
-            ...createProviderModelProjectionFixture({ agentTargetKey: targetKey, groups: [] }), teamCredentialResources: [resource],
+        daemon.intercept(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, ({ payload }) => {
+            const inputs = typeof payload === 'object' && payload !== null && 'teamCredentialResources' in payload
+                && Array.isArray(payload.teamCredentialResources) ? payload.teamCredentialResources : [];
+            return { ...createProviderModelProjectionFixture({ agentTargetKey: targetKey, groups: [] }),
+                teamCredentialResources: inputs };
         });
-        const result = await listAgentModelsForVoiceTool({ agentId: 'claude', machineId, serverId: scope.serverId });
+        if (inspectFirst) {
+            const { settingsParse } = await import('@/sync/domains/settings/settings');
+            const { inspectVoiceSettingsSemanticReadiness } = await import('@/voice/settings/voiceProviderReadinessInspection');
+            const settings = settingsParse({ experiments: true, featureToggles: { voice: true, 'voice.agent': true },
+                voice: { providerId: 'local_conversation', executionMachine: { mode: 'fixed', machineId },
+                    providers: { local_conversation: { schemaVersion: 1, config: {
+                        conversationMode: 'agent', agent: { agentSource: 'agent', agentId: 'claude',
+                            chatModelSource: 'custom', chatModelSelection: resource.providerModels[0]!.selection },
+                        stt: { provider: 'device' }, tts: { provider: 'device' },
+                    } } } },
+            });
+            const isCurrent = () => true;
+            await inspectVoiceSettingsSemanticReadiness({ settings, purpose: 'conversation', isCurrent,
+                machine: { selectedMachineId: machineId, machineId, machineLabel: machineId, selectionKind: 'resolved' },
+                context: { isCurrent, readSettings: async () => settings,
+                    mutateSettings: async () => { throw new Error('Unexpected Settings write'); },
+                    services: { readConnectedAccountPurposes: async () => null } },
+            });
+            const inspection = daemon.state.requests.find(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION);
+            expect(inspection?.payload).toMatchObject({ teamCredentialResources: [resource] });
+            expect(account.home.requestsFor(membershipPath)).toHaveLength(2);
+        }
+        const readModels = () => listAgentModelsForVoiceTool({ agentId: 'claude', machineId, serverId: scope.serverId });
+        const result = await readModels();
         expect(result).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ modelId: 'shared-model',
             teamCredentialModel: resource.providerModels[0]!.selection })]) });
         const request = daemon.state.requests.find(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION);
         expect(request?.payload).toMatchObject({ teamCredentialResources: [resource] });
+        expect(account.home.requestsFor(membershipPath)).toHaveLength(membershipPages);
+        if (!continuationFails) expect(result).not.toHaveProperty('refreshError');
+        if (continuationFails) {
+            expect(result).toMatchObject({ refreshError: true });
+            fail = false;
+            const recovered = await readModels();
+            expect(recovered).not.toHaveProperty('refreshError');
+            expect(recovered).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ modelId: 'shared-model',
+                teamCredentialModel: resource.providerModels[0]!.selection })]) });
+        }
     });
     it('loads rootless Provider catalog visibility on first demand through the actual model-list owner', async () => {
         const scope = await restoreVoiceModelHome();

@@ -242,7 +242,7 @@ export function CollectionToolbar(props: CollectionToolbarProps): ReactElement {
   );
   useLayoutEffect(() => { lend?.set(lent); });
   useLayoutEffect(() => () => lend?.set(null), [lend]);
-  if (props.sectionSwitch != null) return <SectionToolbar toolbar={props} compact={compact} />;
+  if (props.sectionSwitch != null) return <SectionToolbar toolbar={props} compact={compact} statusInFooter={footerStatus !== null} />;
   return <StandardToolbar toolbar={props} compact={compact} lending={lending} statusInFooter={statusInFooter} />;
 }
 
@@ -268,9 +268,10 @@ const sectionControls = Object.freeze({
 const VIEW_MENU_GROUP_ID = 'collection-toolbar:view';
 const VIEW_MENU_ITEM_PREFIX = `${VIEW_MENU_GROUP_ID}:`;
 
-function SectionToolbar({ toolbar: props, compact }: Readonly<{
+function SectionToolbar({ toolbar: props, compact, statusInFooter }: Readonly<{
   toolbar: CollectionToolbarProps;
   compact: boolean;
+  statusInFooter: boolean;
 }>): ReactElement {
   const { spacing } = usePluginTheme();
   const chrome = useHappierPageChromeInternal();
@@ -285,7 +286,9 @@ function SectionToolbar({ toolbar: props, compact }: Readonly<{
     return () => toggleRef(null);
   }, [toggleRef, focusToggle]);
 
-  const menu = <MoreMenu {...props} folded plain viewMenu />;
+  const { refresh: _refresh, ...withoutRefresh } = props;
+  const menuProps = statusInFooter ? { ...withoutRefresh, freshness: null } : props;
+  const menu = <MoreMenu {...menuProps} folded plain viewMenu />;
   const nav = props.slots?.pageActions == null ? undefined : chrome?.renderNavigationActions;
   const primary = props.primary === undefined ? null : <PrimaryControl primary={props.primary} folded plain titleRow />;
   const actions = nav === undefined ? <>{menu}{props.slots?.pageActions}</>
@@ -293,7 +296,7 @@ function SectionToolbar({ toolbar: props, compact }: Readonly<{
       menu,
       items: props.more?.items ?? [],
       onSelect: (id) => props.more?.onSelect(id),
-      ...(narrow ? { foldedMenu: (leading) => <MoreMenu {...props} folded plain viewMenu
+      ...(narrow ? { foldedMenu: (leading) => <MoreMenu {...menuProps} folded plain viewMenu
         {...(leading === undefined ? {} : { leading })} /> } : {}),
     });
   const gap = HAPPIER_COLLECTION_LIST_METRICS.headerActionGap;
@@ -920,7 +923,8 @@ function MoreMenu(
     ...(choices?.radioGroups ?? []),
   ];
   if (items.length === 0 && groups.length === 0) return null;
-  const label = views?.label ?? more?.label ?? refresh?.label ?? props.leading?.item.label ?? '';
+  const label = views?.label ?? more?.label ?? refresh?.label ?? props.leading?.item.label
+    ?? choices?.groups[0]?.accessibilityLabel ?? '';
   return (
     <Menu
       open={open}

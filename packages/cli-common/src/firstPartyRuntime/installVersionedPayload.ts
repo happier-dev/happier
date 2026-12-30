@@ -1,13 +1,16 @@
 import { withDesktopResourceOwnership } from './desktopResourceOwnership.js';
 import { randomUUID } from 'node:crypto';
 import type { FirstPartyAcquisitionOptions } from './acquisitionProgress.js';
+import { existsSync } from 'node:fs';
 import { lstat, rename } from 'node:fs/promises';
 
 import type { FirstPartyComponentId } from './componentCatalog.js';
-import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import { getReleaseRingPublicLabel, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { listInstalledVersionIdsNewestFirst } from './listInstalledVersionIdsNewestFirst.js';
 import { promoteVersionedPayloadWithoutLock, type FirstPartyPayloadPromotionResult } from './promoteVersionedPayload.js';
+import { MutagenEngineArtifactError } from './mutagenEngineArtifact.js';
 import { pruneRetainedVersions } from './pruneRetainedVersions.js';
+import { warnFirstPartyRetentionAfterInstallFailed } from './retentionWarning.js';
 import { readInstalledVersionMarkers } from './versionMarkers.js';
 import {
   resolveDefaultReleaseChannelAfterInstall,
@@ -15,9 +18,30 @@ import {
   writeDefaultManagedReleaseChannel,
 } from './defaultReleaseChannelState.js';
 import { syncInstalledFirstPartyShims } from './syncInstalledFirstPartyShims.js';
+import { resolveInstalledFirstPartyComponentPaths } from './resolveInstalledComponentPaths.js';
+import {
+  captureShimActivationState,
+  discardActivationStateSnapshot,
+  FirstPartyPayloadStateRestoreIncompleteError,
+  restoreShimActivationState,
+} from './restoreInstalledPayloadState.js';
 import { joinPathForPathShape } from '../path/pathShape.js';
+import { compareVersions } from '../update/compareVersions.js';
 import { resolveFirstPartyActivationLockTarget, resolveFirstPartyInstallLayout, resolveFirstPartyVersionInstallPath, type FirstPartyInstallLayout } from './installLayout.js';
 import { withFirstPartyActivationLock, withFirstPartyPayloadMutationLock } from './withFirstPartyPayloadMutationLock.js';
+
+/** The caller supplies the installed version for the ring it is about to activate. */
+export function describeCliPayloadDowngrade(input: Readonly<{
+  installedVersion: string | null;
+  candidateVersion: string;
+  explicitlyRequested: boolean;
+}>): Readonly<{ keepInstalled: boolean; message: string }> | null {
+  const { installedVersion, candidateVersion, explicitlyRequested } = input;
+  if (!installedVersion || compareVersions(candidateVersion, installedVersion) >= 0) return null;
+  return explicitlyRequested
+    ? { keepInstalled: false, message: `Installing older Happier CLI ${candidateVersion} over installed ${installedVersion}.` }
+    : { keepInstalled: true, message: `Keeping installed Happier CLI ${installedVersion} because ${candidateVersion} is older.` };
+}
 
 function readErrorCode(error: unknown): string | null {
   if (typeof error !== 'object' || error === null || !('code' in error)) {
@@ -177,22 +201,11 @@ async function resolveWindowsRetryPayloadRoot(params: Readonly<{
   return params.payloadRoot;
 }
 
-export async function installVersionedPayload(params: FirstPartyAcquisitionOptions & Readonly<{
-  desktopBundleId?: string;
-  componentId: FirstPartyComponentId;
-  versionId: string;
-  payloadRoot: string;
-  payloadRootAlreadyFiltered?: boolean;
-  /**
-   * The user explicitly chose this channel as the default `happier` command (the official
-   * installer's `--channel`). Without it an install never takes the default away from another
-   * channel that is already installed — see `resolveDefaultReleaseChannelAfterInstall`.
-   */
-  selectAsDefaultReleaseChannel?: boolean;
-  channel?: PublicReleaseRingId;
-  releaseRing?: PublicReleaseRingId;
-  processEnv?: NodeJS.ProcessEnv;
-}>): Promise<FirstPartyPayloadPromotionResult> {
+type VersionedPayloadInstallParams = VersionedPayloadActivationParams & Readonly<{
+  validateExistingPayload?: (payloadRoot: string) => unknown;
+}>;
+
+export async function installVersionedPayload(params: VersionedPayloadInstallParams): Promise<FirstPartyPayloadPromotionResult> {
   params.signal?.throwIfAborted();
   const layout = resolveFirstPartyInstallLayout({
     componentId: params.componentId,
@@ -216,29 +229,19 @@ export async function installVersionedPayload(params: FirstPartyAcquisitionOptio
 }
 
 async function installVersionedPayloadWithLockHeld(
-  params: FirstPartyAcquisitionOptions & Readonly<{
-    desktopBundleId?: string;
-  componentId: FirstPartyComponentId;
-    versionId: string;
-    payloadRoot: string;
-    payloadRootAlreadyFiltered?: boolean;
-    /**
-     * The user explicitly chose this channel as the default `happier` command (the official
-     * installer's `--channel`). Without it an install never takes the default away from another
-     * channel that is already installed — see `resolveDefaultReleaseChannelAfterInstall`.
-     */
-    selectAsDefaultReleaseChannel?: boolean;
-    channel?: PublicReleaseRingId;
-    releaseRing?: PublicReleaseRingId;
-    processEnv?: NodeJS.ProcessEnv;
-  }>,
+  params: VersionedPayloadInstallParams,
   layout: FirstPartyInstallLayout,
 ): Promise<FirstPartyPayloadPromotionResult> {
   // Cancellation while waiting for the mutation lock must not start promotion.
   params.signal?.throwIfAborted();
+  // Only a positively identified incomplete engine may replace the pinned version.
+  // Read errors here must surface before Windows install-root recovery can act on them.
+  const replaceIncompleteVersion = params.componentId === 'mutagen-engine' && params.validateExistingPayload
+    ? await isIncompleteMutagenVersion(resolveFirstPartyVersionInstallPath(params), params.validateExistingPayload)
+    : false;
   const install = async (): Promise<FirstPartyPayloadPromotionResult> => {
     try {
-      return await installVersionedPayloadOnce(params);
+      return await installVersionedPayloadOnce(params, replaceIncompleteVersion);
     } catch (error) {
       if (!isRecoverableWindowsInstallRootError(error, layout)) {
         throw error;
@@ -253,7 +256,7 @@ async function installVersionedPayloadWithLockHeld(
       return await installVersionedPayloadOnce({
         ...params,
         payloadRoot: retryPayloadRoot,
-      });
+      }, replaceIncompleteVersion);
     }
   };
   if (params.componentId !== 'happier-cli') return await install();
@@ -268,6 +271,26 @@ async function installVersionedPayloadWithLockHeld(
       return { value: await install(), created: !exists };
     },
   });
+}
+
+async function isIncompleteMutagenVersion(
+  versionPath: string,
+  validatePayload: NonNullable<VersionedPayloadInstallParams['validateExistingPayload']>,
+): Promise<boolean> {
+  const exists = await lstat(versionPath).then(() => true).catch((error: unknown) => {
+    if (readErrorCode(error) === 'ENOENT') return false;
+    throw error;
+  });
+  if (!exists) return false;
+  try {
+    await validatePayload(versionPath);
+    return false;
+  } catch (error) {
+    if (error instanceof MutagenEngineArtifactError && error.code === 'mutagen_engine_artifact_incomplete') {
+      return true;
+    }
+    throw error;
+  }
 }
 
 type VersionedPayloadActivationParams = FirstPartyAcquisitionOptions & Readonly<{
@@ -287,8 +310,11 @@ type VersionedPayloadActivationParams = FirstPartyAcquisitionOptions & Readonly<
   processEnv?: NodeJS.ProcessEnv;
 }>;
 
-async function installVersionedPayloadOnce(params: VersionedPayloadActivationParams): Promise<FirstPartyPayloadPromotionResult> {
-  const promotion = await activateVersionedPayload(params);
+async function installVersionedPayloadOnce(
+  params: VersionedPayloadActivationParams,
+  replaceIncompleteVersion: boolean,
+): Promise<FirstPartyPayloadPromotionResult> {
+  const promotion = await activateVersionedPayload(params, replaceIncompleteVersion);
   await pruneInstalledVersions({
     componentId: params.componentId,
     channel: params.channel,
@@ -297,7 +323,7 @@ async function installVersionedPayloadOnce(params: VersionedPayloadActivationPar
     currentVersionId: promotion.currentVersionId,
     previousVersionId: promotion.previousVersionId,
     onWarning: params.onWarning,
-  });
+  }).catch(() => warnFirstPartyRetentionAfterInstallFailed(params.onWarning));
   return promotion;
 }
 
@@ -309,7 +335,10 @@ async function installVersionedPayloadOnce(params: VersionedPayloadActivationPar
  * Superseded versions are reclaimed before staging; `runManagedCliUpdate` retires the previous
  * rollback version only after the new version proves itself (plan R13 f).
  */
-export async function activateVersionedPayload(params: VersionedPayloadActivationParams): Promise<FirstPartyPayloadPromotionResult> {
+export async function activateVersionedPayload(
+  params: VersionedPayloadActivationParams,
+  replaceIncompleteVersion = false,
+): Promise<FirstPartyPayloadPromotionResult> {
   const layout = resolveFirstPartyInstallLayout(params);
   const markers = await readInstalledVersionMarkers(layout);
   // Reclaim superseded payloads before allocating staging bytes. Without a
@@ -325,6 +354,7 @@ export async function activateVersionedPayload(params: VersionedPayloadActivatio
     versionId: params.versionId,
     stagedPayloadPath: params.payloadRoot,
     stagedPayloadAlreadyFiltered: params.payloadRootAlreadyFiltered === true,
+    replaceIncompleteVersion,
     channel: params.channel,
     releaseRing: params.releaseRing,
     processEnv: params.processEnv,
@@ -338,22 +368,73 @@ export async function activateVersionedPayload(params: VersionedPayloadActivatio
     processEnv: params.processEnv,
   });
 
+  await activateInstalledShims(layout, releaseChannel, params.processEnv);
+  return promotion;
+}
+
+async function activateInstalledShims(
+  layout: FirstPartyInstallLayout,
+  releaseChannel: PublicReleaseRingId,
+  processEnv?: NodeJS.ProcessEnv,
+): Promise<void> {
   await syncInstalledFirstPartyShims({
-    componentId: params.componentId,
-    channel: params.channel,
+    componentId: layout.componentId,
+    channel: layout.channel,
     defaultReleaseChannelOverride: releaseChannel,
-    releaseRing: params.releaseRing,
-    processEnv: params.processEnv,
+    processEnv,
   });
 
-  if (shouldPersistDefaultManagedReleaseChannel(params.componentId, layout.channel)) {
+  if (shouldPersistDefaultManagedReleaseChannel(layout.componentId, layout.channel)) {
     await writeDefaultManagedReleaseChannel({
       releaseChannel,
-      processEnv: params.processEnv,
+      processEnv,
     });
   }
+}
 
-  return promotion;
+export async function selectInstalledCliReleaseChannel(params: Readonly<{
+  releaseChannel: PublicReleaseRingId;
+  processEnv?: NodeJS.ProcessEnv;
+}>): Promise<void> {
+  const { releaseChannel, processEnv } = params;
+  if (releaseChannel === 'alpha') throw new Error('Alpha uses the independent halpha launcher.');
+  const target = { componentId: 'happier-cli' as const, channel: releaseChannel, processEnv };
+  const layout = resolveFirstPartyInstallLayout(target);
+  await withFirstPartyPayloadMutationLock({
+    layout,
+    operation: async () => await withFirstPartyActivationLock({
+      activationLockTarget: resolveFirstPartyActivationLockTarget(layout),
+      happyHomeDir: layout.happyHomeDir,
+      operation: async () => {
+        const paths = resolveInstalledFirstPartyComponentPaths(target);
+        if (!existsSync(paths.resolvedBinaryPath ?? paths.binaryPath)) {
+          throw new Error(`Cannot set default release channel to ${getReleaseRingPublicLabel(releaseChannel)}: managed CLI install is missing`);
+        }
+        const snapshot = await captureShimActivationState({
+          layout,
+          processEnv,
+          defaultReleaseChannelOverride: releaseChannel,
+        });
+        try {
+          await activateInstalledShims(layout, releaseChannel, processEnv);
+        } catch (mutationError) {
+          try {
+            await restoreShimActivationState(snapshot);
+          } catch (restorationError) {
+            throw new FirstPartyPayloadStateRestoreIncompleteError({
+              mutationError,
+              restorationErrors: restorationError instanceof AggregateError
+                ? restorationError.errors
+                : [restorationError],
+            });
+          }
+          await discardActivationStateSnapshot(snapshot);
+          throw mutationError;
+        }
+        await discardActivationStateSnapshot(snapshot);
+      },
+    }),
+  });
 }
 
 /** Keep activation's current + previous and native users through the shared retention policy. */

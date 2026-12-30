@@ -72,6 +72,52 @@ describe('deleted Environment tombstone exclusion', () => {
     standardCleanup();
   });
 
+  it('drops an erased Account’s shared Environment from the guest’s open list on the deployment change', async () => {
+    const serverId = await homes.addHome({
+      name: 'Guest Home', serverUrl: 'https://guest-home.test', accountId: 'guest', currentAccount: true,
+    });
+    const account = await captureLazyActionAccountContext(serverId);
+    const shared = createDeploymentEnvironmentHeaderV1({
+      id: 'shared-environment', serverId, projectSourceId: 'shared-project',
+      owner: { kind: 'account', accountId: 'leaving-account' }, contentRedacted: true,
+    });
+    const healthy = createDeploymentEnvironmentHeaderV1({
+      id: 'healthy-environment', serverId, projectSourceId: 'healthy-project',
+      owner: { kind: 'account', accountId: 'guest' }, contentRedacted: true,
+    });
+    let items = [shared, healthy];
+    homes.answer(serverId, '/v1/deployments/environments', {
+      select: () => ({ body: { ok: true, items, nextCursor: null } }),
+    });
+
+    function Harness() {
+      const read = useServicesDeploymentInventory(account.accountLifetime, shown);
+      return <AllDeploymentsView read={read} serverId={serverId} lifetime={account.accountLifetime}
+        controller={read.controller} demand={shown} />;
+    }
+
+    const screen = await renderScreen(<Harness />);
+    const sharedRow = () => screen.findByTestId(`all-deployments.row.${shared.id}`);
+    try {
+      await act(async () => {
+        await waitForTestEvent(screen.subscribe, sharedRow, row => row !== null);
+      });
+      items = [healthy];
+      expect(sharedRow()).not.toBeNull();
+      const change = buildDeploymentAccountChangeV1({
+        projectSourceId: shared.projectSourceId, environmentId: shared.id, revision: shared.revision + 1,
+      });
+      await act(async () => {
+        await publishHomeAccountChange(serverId, [change.entityId], { changeKinds: ['account'] });
+        await waitForTestEvent(screen.subscribe, sharedRow, row => row === null);
+      });
+      expect(screen.findByTestId(`all-deployments.row.${healthy.id}`)).not.toBeNull();
+    } finally {
+      await screen.unmount();
+      account.dispose();
+    }
+  });
+
   it('excludes a deleted Environment created by deployments.environments.delete from the sidebar, Environment list, and count while keeping the tombstone readable', async () => {
     const serverId = await homes.addHome({
       name: 'Tombstone Home',

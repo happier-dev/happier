@@ -77,8 +77,6 @@ export type VoiceMomentsTranslation = Readonly<{
     nowTalkingTo: (params: Readonly<{ title: string }>) => string;
     nowTalkingToAnother: string;
     notTalkingToSession: string;
-    spokenTurn: string;
-    spokenAloud: string;
     /** The account-wide Voice a conversation belongs to, in a Voice conversation's header. */
     globalVoice: string;
     dismiss: string;
@@ -102,7 +100,7 @@ export const voiceMomentsTranslationsEnglish = { en: {
         setupServiceDetail: 'What hears you and speaks back. You can change it later.',
         setupChange: 'Change',
         setupReadinessTitle: ({ service }) => `Finish setting up ${service}`,
-        setupReadinessDone: 'Everything it needs is set up',
+        setupReadinessDone: 'Voice service is set up',
         setupReadinessDoneOnMachine: ({ machine }) => `Speech models installed on ${machine}`,
         setupReadinessTitleGeneric: 'Get the service ready',
         setupReadinessUnknown: 'Open its settings to check what it still needs.',
@@ -159,8 +157,6 @@ export const voiceMomentsTranslationsEnglish = { en: {
         nowTalkingTo: ({ title }) => `Now talking to ${title}`,
         nowTalkingToAnother: 'Now talking to another session',
         notTalkingToSession: 'Not talking to a session',
-        spokenTurn: 'Spoken',
-        spokenAloud: 'Spoken aloud',
         globalVoice: 'Global Voice',
         dismiss: 'Dismiss',
     } } satisfies Pick<Readonly<Record<string, VoiceMomentsTranslation>>, "en">;

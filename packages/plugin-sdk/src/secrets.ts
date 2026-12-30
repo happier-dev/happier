@@ -18,6 +18,9 @@ export interface MachineConnectorSecretsService {
 /** @realm any */
 export { SecretStringV1Schema } from '@happier-dev/protocol/crypto/settingsSecretStringSchemasV1';
 
+/** @realm any */
+export { SAVED_SECRET_DISPLAY_NAME_MAX_LENGTH_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceUpdateInputV1';
+
 export type SecretStatus = Readonly<{
     state: 'configured' | 'missing' | 'denied' | 'unavailable';
     revision: string;
@@ -39,7 +42,29 @@ export type SharedSecretSaveInput = Readonly<{
 }>;
 export type SharedSecretSaveResult = Readonly<{ ref: string; resourceRevision: number }>;
 
+/** A person's reviewed database login creation, bound to one Account, computer and Team audience. */
+interface DatabaseReadOnlyShareService {
+    prepare(input: Readonly<{ connectionString: string; loginUsernameSuffix?: string }>,
+        options?: { signal?: AbortSignal }): Promise<Readonly<{ ref: string; username: string; created: boolean }>>;
+    provision(input: Readonly<{ ref: string; retire?: true }>, options?: { signal?: AbortSignal }): Promise<Readonly<{
+        omittedSchemas?: readonly string[];
+    }>>;
+    withdraw(input: Readonly<{ ref: string; ifManagedLogin?: true }>, options?: { signal?: AbortSignal }): Promise<boolean>;
+    finishWithdrawal(input: Readonly<{ ref: string }>, options?: { signal?: AbortSignal }): Promise<boolean>;
+    discard(input: Readonly<{ ref: string }>, options?: { signal?: AbortSignal }): Promise<void>;
+    share(input: Readonly<{ ref: string; teamGrants: readonly string[] }>, options?: { signal?: AbortSignal }): Promise<SharedSecretSaveResult>;
+}
+
+/** Private credential custody for a connection and exact Team audience reviewed in the App. */
+interface DatabaseLoginShareService {
+    prepare(input: Readonly<{ label: string; sourceRef: string }>, options?: { signal?: AbortSignal }): Promise<Readonly<{ ref: string }>>;
+    share(input: Readonly<{ ref: string; teamGrants: readonly string[] }>, options?: { signal?: AbortSignal }): Promise<void>;
+}
+
 export interface SecretsService {
+    readonly databaseLoginShare?: DatabaseLoginShareService;
+    /** Available only in the App after the person reviews this exact database operation. */
+    readonly databaseReadOnlyShare?: DatabaseReadOnlyShareService;
     /** Save under the exact id, purpose and audience reviewed by the parent Action. */
     saveShared(id: string, input: SharedSecretSaveInput, options?: { signal?: AbortSignal }): Promise<SharedSecretSaveResult>;
     /** Read a Saved Secret reference through this invocation's captured Account custody. */

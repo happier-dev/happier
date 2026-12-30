@@ -14,6 +14,7 @@ import { inspectSessionAccessGrants } from "@/app/session/access/sessionAccessGr
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { V2SessionListResponseSchema, V2SessionRecordSchema, projectSessionDisplayV1,
     sealSessionSharedDisplayEnvelopeV1Sync, sealSessionOwnerDisplayEnvelopeV1 } from '@happier-dev/protocol';
+import { matchSessionListFilterV1, normalizeSessionListFilterV1, readSessionListAudiencesV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 
 type Deferred = Readonly<{
@@ -315,6 +316,55 @@ describe("sessionRoutes current shared-participant reads (integration)", () => {
         }
     });
 
+    it('returns typed Team sign-in denials on the turns route while hiding the Session from outsiders', async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '1' });
+        const fixture = await createSharedSessionFixture();
+        await revokeShare(fixture);
+        const team = await db.team.create({ data: { name: crypto.randomUUID(),
+            authenticationPolicy: { v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId: 'key_challenge' }] },
+        } });
+        await db.teamMembership.create({ data: {
+            teamId: team.id, accountId: fixture.collaboratorId, role: 'member', sessionAccessStartsAt: null,
+        } });
+        const grant = await db.sessionGrant.create({ data: { principalKind: 'team',
+            sessionId: fixture.sessionId, teamId: team.id, accessLevel: 'view', effectiveAt: new Date() } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        try {
+            await withAuthenticatedTestApp(sessionRoutes, async app => {
+                const readTurns = (accountId: string, sessionId: string, evidence?: string) => app.inject({
+                    method: 'GET', url: `/v1/sessions/${sessionId}/turns`,
+                    headers: { 'x-test-user-id': accountId,
+                        ...(evidence ? { 'x-test-authentication-evidence': evidence } : {}) },
+                });
+                const required = await readTurns(fixture.collaboratorId, fixture.sessionId);
+                const signedIn = await readTurns(fixture.collaboratorId, fixture.sessionId,
+                    JSON.stringify([{ kind: 'home_method', methodId: 'key_challenge' }]));
+                expect(signedIn.statusCode, signedIn.body).toBe(200);
+                expect(signedIn.json()).toMatchObject({
+                    v: 1, sessionId: fixture.sessionId, turns: [expect.objectContaining({ turnId: 'turn-1' })],
+                });
+
+                await db.team.update({ where: { id: team.id }, data: {
+                    authenticationPolicy: { v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId: 'missing-method' }] },
+                } });
+                const unavailable = await readTurns(fixture.collaboratorId, fixture.sessionId);
+                const hidden = await readTurns(outsider.id, fixture.sessionId);
+                const missing = await readTurns(outsider.id, crypto.randomUUID());
+                expect(hidden.statusCode).toBe(404);
+                expect(missing.statusCode).toBe(404);
+                expect(hidden.json()).toEqual({ error: 'Session not found' });
+                expect(missing.json()).toEqual(hidden.json());
+
+                expect.soft(required.statusCode, required.body).toBe(403);
+                expect.soft(required.json()).toEqual({ error: 'team_authentication_required' });
+                expect.soft(unavailable.statusCode, unavailable.body).toBe(503);
+                expect.soft(unavailable.json()).toEqual({ error: 'team_authentication_unavailable' });
+            });
+        } finally {
+            await db.sessionGrant.delete({ where: { id: grant.id } });
+        }
+    });
+
     it.each([
         { methodId: 'key_challenge', statusCode: 403, error: 'team_authentication_required' },
         { methodId: 'missing-method', statusCode: 503, error: 'team_authentication_unavailable' },
@@ -369,6 +419,50 @@ describe("sessionRoutes current shared-participant reads (integration)", () => {
             await db.sessionGrant.delete({ where: { id: grant.id } });
             await db.teamMembership.delete({ where: { id: membership.id } });
             await db.team.delete({ where: { id: team.id } });
+        }
+    });
+
+    it("tells each reader every Team of theirs that has the Session, and no other", async () => {
+        const fixture = await createSharedSessionFixture();
+        await db.session.update({ where: { id: fixture.sessionId }, data: { metadataLayoutVersion: 1, metadata: JSON.stringify({ v: 1 }),
+            ownerMetadata: JSON.stringify({ t: 'plain', v: { v: 1 } }), displayProjectionV1: JSON.stringify({ v: 1, sourceMetadataVersion: 0,
+                metadataLayoutVersion: 1, shared: { t: 'plain', v: { v: 1 } } }) } });
+        const teams = await Promise.all(['both', 'both', 'owner', 'nobody'].map(() => db.team.create({ data: { name: crypto.randomUUID() } })));
+        const [first, second, ownerOnly, unseen] = teams.map(team => team.id) as [string, string, string, string];
+        const teamIds = teams.map(team => team.id);
+        await db.teamMembership.createMany({ data: [
+            ...[first, second, ownerOnly].map(teamId => ({ teamId, accountId: fixture.ownerId, role: 'member' as const })),
+            ...[first, second].map(teamId => ({ teamId, accountId: fixture.collaboratorId, role: 'member' as const })),
+        ] });
+        await db.sessionGrant.createMany({ data: teamIds.map(teamId => ({
+            principalKind: 'team', sessionId: fixture.sessionId, teamId, accessLevel: 'view' as const, effectiveAt: new Date(),
+        })) });
+        try {
+            await withAuthenticatedTestApp(app => sessionRoutes(app), async app => {
+                const read = async (accountId: string, query = '?accessProjectionVersion=1') => {
+                    const response = await app.inject({ url: `/v2/sessions/${fixture.sessionId}${query}`,
+                        headers: { 'x-test-user-id': accountId, 'x-happier-account-stored-content-protocol': '4' } });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return V2SessionRecordSchema.parse(response.json().session).effectiveAccess;
+                };
+                const follows = (access: Awaited<ReturnType<typeof read>>, teamId: string) => matchSessionListFilterV1(
+                    normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: ['home'],
+                        startedBy: ['you', 'other_account', 'triggers', 'agents'],
+                        audiences: { include: [{ serverId: 'home', kind: 'team', teamId }], exclude: [] } }),
+                    { serverId: 'home', kind: 'session', startedBy: 'you', audiences: readSessionListAudiencesV1(access?.audienceContext) }, 'daemonRule');
+                const owner = await read(fixture.ownerId);
+                expect(teamIds.map(teamId => follows(owner, teamId))).toEqual(['match', 'match', 'match', 'miss']);
+                const member = await read(fixture.collaboratorId);
+                expect(teamIds.map(teamId => follows(member, teamId))).toEqual(['match', 'match', 'miss', 'miss']);
+                for (const hidden of [ownerOnly, unseen]) expect(JSON.stringify(member)).not.toContain(hidden);
+                // The released request leaves Teams out, so it must not say that there are none.
+                const released = await read(fixture.ownerId, '');
+                expect(follows(released, first)).toBe('unavailable');
+            });
+        } finally {
+            await db.sessionGrant.deleteMany({ where: { sessionId: fixture.sessionId } });
+            await db.teamMembership.deleteMany({ where: { teamId: { in: teamIds } } });
+            await db.team.deleteMany({ where: { id: { in: teamIds } } });
         }
     });
 

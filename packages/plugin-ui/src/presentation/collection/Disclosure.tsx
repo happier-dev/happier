@@ -1,4 +1,5 @@
 import {
+  Fragment,
   cloneElement,
   isValidElement,
   memo,
@@ -281,7 +282,7 @@ function HappierDisclosureImpl<Motion extends HappierDisclosureMotion>(props: Ha
   const resolvedHeader = typeof header === 'function'
     ? header({ expanded, toggle, headerProps })
     : header;
-  const headerNode = isValidElement(resolvedHeader)
+  const headerNode = isValidElement(resolvedHeader) && resolvedHeader.type !== Fragment
     ? cloneElement(resolvedHeader as ReactElement<{ showDivider?: boolean }>, { showDivider: false })
     : resolvedHeader;
 

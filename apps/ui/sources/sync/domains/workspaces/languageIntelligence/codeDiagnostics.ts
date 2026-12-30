@@ -46,8 +46,16 @@ export function mergeCodeDiagnostics(previous: CodeDiagnosticsProjection, update
     }
     for (const [path, servers] of Object.entries(update.diagnostics)) {
         for (const [serverId, entry] of Object.entries(servers)) {
-            if (failed.has(serverId) || !current(path, serverId, entry)) continue;
+            if (failed.has(serverId)) continue;
             let entries = paths.get(path);
+            if (!current(path, serverId, entry)) {
+                // Problems of an earlier version keep their old place, yet still say how the new check is going.
+                const retained = entries?.get(serverId);
+                if (retained?.stale && entry.state !== 'ready' && entry.state !== retained.state
+                    && entry.version === retained.version && entry.generation === retained.generation)
+                    entries?.set(serverId, { ...retained, state: entry.state });
+                continue;
+            }
             if (!entries) { entries = new Map(); paths.set(path, entries); }
             const prior = entries.get(serverId);
             entries.set(serverId, prior && sameDiagnosticEntry(prior, entry) ? prior : entry);

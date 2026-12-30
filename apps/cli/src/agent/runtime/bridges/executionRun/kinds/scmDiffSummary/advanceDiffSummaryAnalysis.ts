@@ -10,7 +10,7 @@ import { parseDiffSummaryModelOutput } from './parseDiffSummaryModelOutput';
 import { presentScmDiffSummaryModelContext } from './presentScmDiffSummaryModelContext';
 import { buildReviewNarrationInputContext, readReviewNarration } from '@/agent/executionRuns/profiles/review/reviewNarrationContext';
 import { findingCitationInstructions } from '@/agent/executionRuns/profiles/review/reviewFindingCitations';
-import { readScmDiffSummaryFailureReasonCode, readScmDiffSummaryProducerModelId } from './publishSavedScmDiffSummaryTurn';
+import { readScmDiffSummaryAvailableRefs, readScmDiffSummaryFailureReasonCode, readScmDiffSummaryProducerModelId } from './publishSavedScmDiffSummaryTurn';
 
 const FragmentSchema = z.strictObject({ path: z.string(), startOffset: z.number().check(z.int(), z.nonnegative()),
   endOffset: z.number().check(z.int(), z.nonnegative()), hunkHeader: z.string(), contextBefore: z.string(), contextAfter: z.string(),
@@ -74,11 +74,6 @@ function hunkSourceOffsets(diff: string): readonly number[] {
   }
   return headers;
 }
-function availableRefs(comparison: ScmComparison): string[] {
-  return comparison.inventory.files.flatMap((file) => file.occurrences.filter((change) =>
-    change.evidence?.state === 'available' || (!change.evidence && file.evidence.state === 'available')).map((change) => change.id));
-}
-
 function splitContent(text: string): readonly [string, string] | null {
   let scalarCount = 0;
   for (let offset = 0; offset < text.length; offset += 1) {
@@ -363,12 +358,20 @@ export function advanceDiffSummaryAnalysis(params: ExecutionRunProfileTurnComple
     const prior = ScmDiffSummaryGenerateOutputSchema.safeParse(params.previousStructuredMeta.payload);
     if (!prior.success || Object.values(prior.data.outputs ?? {}).some((output) => output?.value !== undefined)) return null;
   }
+  const { scmAnalysisPrompt, ...retainedInput } = input;
+  const prompt = record(scmAnalysisPrompt ?? input);
   const state: AnalysisState = saved.success ? saved.data : {
     phase: 'evidence', current: allRefs(comparison), pending: [], parts: [], supplied: [], analysed: [], failures: [], failedRefs: [],
-    instructions: typeof input.instructions === 'string' ? input.instructions : undefined,
-    outputLanguage: typeof input.outputLanguage === 'string' ? input.outputLanguage : undefined,
-    evidenceContext: buildReviewNarrationInputContext(input) || undefined,
-    taskInstructions: readReviewNarration(input) ? findingCitationInstructions : undefined,
+    instructions: typeof prompt.instructions === 'string' ? prompt.instructions : undefined,
+    outputLanguage: typeof prompt.outputLanguage === 'string' ? prompt.outputLanguage : undefined,
+    ...(scmAnalysisPrompt ? {
+      promptPrefix: typeof prompt.promptPrefix === 'string' ? prompt.promptPrefix : undefined,
+      evidenceContext: typeof prompt.evidenceContext === 'string' ? prompt.evidenceContext : undefined,
+      taskInstructions: typeof prompt.taskInstructions === 'string' ? prompt.taskInstructions : undefined,
+    } : {
+      evidenceContext: buildReviewNarrationInputContext(input) || undefined,
+      taskInstructions: readReviewNarration(input) ? findingCitationInstructions : undefined,
+    }),
   };
   if (state.phase === 'done') return null;
   if (state.expectedInputId && !params.inputIds?.includes(state.expectedInputId)) return null;
@@ -407,7 +410,7 @@ export function advanceDiffSummaryAnalysis(params: ExecutionRunProfileTurnComple
     for (const pending of state.pending) {
       for (const ref of pending.refs) pendingRefs.add(ref);
     }
-    const supplied = availableRefs(part).filter((ref) => !pendingRefs.has(ref));
+    const supplied = readScmDiffSummaryAvailableRefs(part).filter((ref) => !pendingRefs.has(ref));
     state.supplied = [...new Set([...state.supplied, ...supplied])];
     if (!parsed) {
       state.failures.push('An analysis part did not return valid structured output');
@@ -473,9 +476,10 @@ export function advanceDiffSummaryAnalysis(params: ExecutionRunProfileTurnComple
   const nextLocalId = `scm-analysis-part:${params.start.runId}:${params.turnId}`;
   if (next) state.expectedInputId = nextLocalId;
   else delete state.expectedInputId;
+  const updatedIntentInput = { ...retainedInput, scmAnalysis: state };
   return { status: 'succeeded', summary: '',
     toolResultOutput: result, structuredMeta: { kind: EXECUTION_RUN_KIND_BY_INTENT.scm_diff_summary, payload: result },
-    updatedIntentInput: { ...input, scmAnalysis: state },
-    ...(next ? { nextInput: { instructions: next, intentInput: { ...input, scmAnalysis: state }, localId: nextLocalId } } : {}),
+    updatedIntentInput,
+    ...(next ? { nextInput: { instructions: next, intentInput: updatedIntentInput, localId: nextLocalId } } : {}),
   };
 }

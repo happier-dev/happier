@@ -26,8 +26,8 @@ const UsageSumSchema = createStoredReadSchema(z.object({
     fromMs: z.number(),
     /** Keys of the replies, one after the other. */
     replyKeys: z.string().optional(),
-    /** Only the newest reply can still change, so only its amounts are kept. */
-    newest: z.object({ key: z.string(), atMs: z.number(), amounts: UsageSumAmountsSchema.optional() }),
+    /** Only the newest reply can still change, so only its amounts and capture frontier are kept. */
+    newest: z.object({ key: z.string(), atMs: z.number(), amounts: UsageSumAmountsSchema.optional(), asOfMs: z.number().optional() }),
 }));
 export type UsageSum = z.infer<typeof UsageSumSchema>;
 

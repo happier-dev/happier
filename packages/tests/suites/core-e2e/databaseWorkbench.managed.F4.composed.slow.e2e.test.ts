@@ -4,6 +4,7 @@ import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { beforeAll, expect, it } from 'vitest';
 
 import {
@@ -19,6 +20,7 @@ import {
     DATABASE_PLUGIN_ID_V1,
     DATABASE_STATEMENT_RUN_ACTION_ID_V1,
     DATABASE_DESCRIBE_ACTION_ID_V1,
+    DATABASE_STRUCTURE_READ_ACTION_ID_V1,
     DATABASE_RELATIONS_LIST_ACTION_ID_V1,
     DATABASE_SCHEMAS_LIST_ACTION_ID_V1,
     DATABASE_EDITS_APPLY_ACTION_ID_V1,
@@ -186,6 +188,26 @@ async function exerciseManagedDatabase(provider: (typeof providers)[number], mod
     expect(await fixture.postgres.sql('happier', 'SELECT count(*) FROM "Machine"')).toBe('0');
     await fixture.claimHomeOwner(owner);
     expect((await fetchJson(`${fixture.server.baseUrl}/health`)).status, 'Plan 85 Home READY').toBe(200);
+    let poolerTlsImport = '';
+    if (provider === 'supabase') {
+      const postgres = new URL(fixture.postgres.selectedDatabaseUrl);
+      const preload = join(testDir, 'supabase-pooler-tls.mjs');
+      // Bind the substitute CA to the fixture's PostgreSQL socket. The real
+      // driver still checks the certificate and the endpoint's identity.
+      await writeFile(preload, `import tls from 'node:tls';
+import { readFileSync } from 'node:fs';
+const ca = readFileSync(${JSON.stringify(postgresTls.caCertificatePath)}, 'utf8');
+const connect = tls.connect;
+tls.connect = function (...args) {
+  const options = args[0];
+  if (options?.ca && options.host === ${JSON.stringify(postgres.hostname)} && options.socket?.remotePort === ${Number(postgres.port)}) {
+    args[0] = { ...options, ca };
+  }
+  return Reflect.apply(connect, this, args);
+};
+`);
+      poolerTlsImport = ` --import ${pathToFileURL(preload).href}`;
+    }
     const requesterVendor = mode === 'session' ? await createIsolatedFakeClaudeControlShim({
       testDir: join(testDir, 'requester-claude'), captureEnvironmentKeys: [], logFullStdin: false,
     }) : undefined;
@@ -194,7 +216,7 @@ async function exerciseManagedDatabase(provider: (typeof providers)[number], mod
         resolve(repoRootDir(), 'apps/cli/src/index.ts')], cwd: repoRootDir() }, env: { ...hostEnv,
       ...(requesterVendor ? { HAPPIER_CLAUDE_PATH: requesterVendor.executablePath } : {}),
       HAPPIER_DEPLOYED_TELEMETRY_PORT: String(collectorPort),
-      NODE_OPTIONS: `${fixture.sourceOptions} --import ${providerHttpPreload}` } };
+      NODE_OPTIONS: `${fixture.sourceOptions} --import ${providerHttpPreload}${poolerTlsImport}` } };
     const machine = await fixture.enrollDaemon(owner, managedDaemonOptions);
     const account = { ...owner, ...await owner.actionsFromEnrolledCli(machine) };
     await writeFile(join(testDir, 'runtime.json'), JSON.stringify({ homeId: fixture.serverId,
@@ -475,24 +497,35 @@ async function exerciseManagedDatabase(provider: (typeof providers)[number], mod
             ? { operation: 'edits.apply', available: false, code: 'read_role_setup_required' }
             : { operation: 'edits.apply', available: true })]) } });
         // TS.P3.F5e-managed-write: the supported selected managed read above is
-        // P3-F5e-known-good-managed-read. Bind the existing direct connection
-        // Saved Secret through the public P42 path; no provider admin fallback.
+        // P3-F5e-known-good-managed-read. Bind the provider's write login as
+        // a Saved Secret through the public P42 path.
         const database = provider === 'neon' ? 'neondb' : 'postgres';
         const table = `dbw_write_${branch.name}`;
         await fixture.postgres.sql(database, `CREATE TABLE ${table}(id bigint PRIMARY KEY, value text NOT NULL, mutations integer NOT NULL DEFAULT 0);
           INSERT INTO ${table} VALUES (1, 'before')`);
         const direct = new URL(fixture.postgres.selectedDatabaseUrl);
         direct.pathname = `/${database}`;
+        const writer = new URL(direct);
+        if (provider === 'supabase') {
+          // Model Supavisor's qualified login on the real fixture Postgres.
+          writer.username = `postgres.${branch.supabaseRef}`;
+          writer.password = randomUUID();
+          const role = `"${writer.username}"`;
+          await fixture.postgres.sql(database, `CREATE ROLE ${role} LOGIN PASSWORD '${writer.password}';
+            GRANT SELECT, INSERT, UPDATE, DELETE ON ${table} TO ${role}`);
+        }
         const secret = await createDatabaseWorkbenchSavedSecret(account, fixture.server.baseUrl,
-          { name: 'Existing direct connection', kind: 'token', value: direct.href });
+          { name: 'Existing write connection', kind: 'token', value: writer.href });
         const bindingBasis = DeploymentEnvironmentGetResultV1Schema.parse(await invoke('deployments.environments.get', address));
         if (!bindingBasis.ok) throw new Error(`F5e write binding setup failed (${bindingBasis.error})`);
         expect(bindingBasis.environment).toMatchObject({ dataEditorMode: 'managers', capabilities: { editData: true } });
         await setBindings({ ...address, expectedRevision: bindingBasis.environment.revision,
           set: [{ purpose: 'dataRole', targetLinkId: link.targetLinkId, role: 'write', source: secret }], remove: [] });
-        const write = (statements: { sql: string; parameters: { type: 'text'; value: string }[] }[]) =>
-          semantic(DATABASE_STATEMENT_RUN_ACTION_ID_V1, DatabaseWriteStatementInputV1Schema.parse({
-            operation: 'statement.run', mode: 'write', target, executionMode: 'transaction', statements }), 'person');
+        const writeInput = (statements: { sql: string; parameters: { type: 'text'; value: string }[] }[]) =>
+          DatabaseWriteStatementInputV1Schema.parse({
+            operation: 'statement.run', mode: 'write', target, executionMode: 'transaction', statements });
+        const write = (statements: Parameters<typeof writeInput>[0]) =>
+          semantic(DATABASE_STATEMENT_RUN_ACTION_ID_V1, writeInput(statements), 'person');
         // Match the real qualified contributed Action against the selected
         // managed Database, excluding a neighboring binding.
         const armAfter = async (targetLinkId: string) => {
@@ -765,6 +798,15 @@ async function exerciseManagedDatabase(provider: (typeof providers)[number], mod
           { sql: `INSERT INTO ${table}(id,value) VALUES (1,$1)`, parameters: [{ type: 'text', value: 'conflict' }] }]))
           .toMatchObject({ ok: false, status: 'failed', cause: { source: 'engine', code: '23505' } });
         expect(await fixture.postgres.sql(database, `SELECT value FROM ${table} WHERE id=1`)).toBe('committed');
+        if (provider === 'supabase') {
+          boundary.rejectNextSupabasePooler();
+          const refused = await executeDatabase(DATABASE_STATEMENT_RUN_ACTION_ID_V1,
+            writeInput([{ sql: `UPDATE ${table} SET value=$1, mutations=mutations+1 WHERE id=1`,
+              parameters: [{ type: 'text', value: 'must-not-write' }] }]), 'person');
+          expect(refused).toMatchObject({ ok: false, errorCode: 'provider_request_failed',
+            failureCause: { phase: 'deployment.supabase.provider', httpStatus: 503 } });
+          expect(await fixture.postgres.sql(database, `SELECT value, mutations FROM ${table} WHERE id=1`)).toBe('committed|1');
+        }
         const apply = (changes: unknown[]) => semantic(DATABASE_EDITS_APPLY_ACTION_ID_V1,
           DatabaseEditsApplyInputV1Schema.parse({ operation: 'edits.apply', target,
             relation: { schema: 'public', name: table }, changes }), 'person');
@@ -784,14 +826,13 @@ async function exerciseManagedDatabase(provider: (typeof providers)[number], mod
         ] }])).toMatchObject({ ok: false, status: 'failed', cause: { source: 'engine', code: '23505' } });
         expect(await fixture.postgres.sql(database, `SELECT value FROM ${table} WHERE id=1`)).toBe('edited');
         if (provider === 'supabase') {
-          const readWithoutReader = await executeDatabase(DATABASE_STATEMENT_RUN_ACTION_ID_V1,
-            DatabaseReadStatementInputV1Schema.parse({ operation: 'statement.run', mode: 'read', target,
-              statement: { sql, parameters: [] } }), 'person');
-          expect(readWithoutReader).toMatchObject({ ok: false, errorCode: 'read_role_setup_required' });
+          const structureWithoutReader = await semantic(DATABASE_STRUCTURE_READ_ACTION_ID_V1,
+            { operation: 'relation.structure', target, relation: { schema: 'public', name: table } }, 'person');
+          expect(structureWithoutReader).toMatchObject({ ok: false, status: 'unavailable', code: 'read_role_setup_required' });
         } else {
           expect(await read(sql)).toMatchObject({ ok: true });
         }
-        expect(JSON.stringify(committed)).not.toContain(direct.href);
+        expect(JSON.stringify(committed)).not.toContain(writer.href);
 
         // Exercise missing setup only after the same selected transport's real
         // admitted write and native effects have established G1.

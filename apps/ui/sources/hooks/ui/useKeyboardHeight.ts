@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { isWebMobileLikeHost } from '@/utils/platform/webMobileHeuristics';
+import { isWebMobileHost } from '@/utils/platform/webMobileHeuristics';
 
 import { resolveWebVisualViewportKeyboardInset } from './resolveWebVisualViewportKeyboardInset';
 
@@ -28,10 +28,7 @@ function readWebKeyboardHeight(): number {
         visualViewportHeight: visualViewport.height,
         visualViewportOffsetTop: visualViewport.offsetTop,
         isEditableElementFocused: isEditableElementFocused(document.activeElement),
-        isMobileLikeHost: isWebMobileLikeHost({
-            width: visualViewport.width,
-            height: visualViewport.height,
-        }),
+        isMobileLikeHost: isWebMobileHost(),
     });
 }
 
@@ -92,7 +89,7 @@ function attachSharedListeners(): () => void {
     };
 }
 
-function subscribeKeyboardHeight(listener: () => void): () => void {
+export function subscribeWebKeyboardHeight(listener: () => void): () => void {
     if (listeners.size === 0 && detachSharedListeners === null) {
         detachSharedListeners = attachSharedListeners();
     }
@@ -108,7 +105,7 @@ function subscribeKeyboardHeight(listener: () => void): () => void {
     };
 }
 
-function getKeyboardHeightSnapshot(): number {
+export function getWebKeyboardHeightSnapshot(): number {
     if (!initialized) {
         currentHeight = readWebKeyboardHeight();
         initialized = true;
@@ -122,14 +119,14 @@ function getServerKeyboardHeightSnapshot(): number {
 
 export function useKeyboardHeight(): number {
     return React.useSyncExternalStore(
-        subscribeKeyboardHeight,
-        getKeyboardHeightSnapshot,
+        subscribeWebKeyboardHeight,
+        getWebKeyboardHeightSnapshot,
         getServerKeyboardHeightSnapshot,
     );
 }
 
 function getKeyboardOpenSnapshot(): boolean {
-    return getKeyboardHeightSnapshot() > 0;
+    return getWebKeyboardHeightSnapshot() > 0;
 }
 
 function getServerKeyboardOpenSnapshot(): boolean {
@@ -139,7 +136,7 @@ function getServerKeyboardOpenSnapshot(): boolean {
 /** Boolean soft-keyboard visibility signal; re-renders only on open/closed transitions. */
 export function useKeyboardOpen(): boolean {
     return React.useSyncExternalStore(
-        subscribeKeyboardHeight,
+        subscribeWebKeyboardHeight,
         getKeyboardOpenSnapshot,
         getServerKeyboardOpenSnapshot,
     );

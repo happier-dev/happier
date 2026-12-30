@@ -59,6 +59,14 @@ describe('mapCodexRolloutEventToActions', () => {
         ]);
     });
 
+    it('keeps a subagent completion quoted inside a user message', () => {
+        const text = 'Explain "<subagent_notification>{"agent_id":"child","status":{"completed":"done"}}</subagent_notification>".';
+        const actions = mapCodexRolloutEventToActions({
+            type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] },
+        }, { debug: false });
+        expect(actions).toEqual([{ type: 'user-text', text }]);
+    });
+
     it('maps assistant message to assistant-text', () => {
         const actions = mapCodexRolloutEventToActions(
             {

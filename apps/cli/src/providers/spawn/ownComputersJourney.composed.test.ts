@@ -3,6 +3,7 @@ import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/re
 import { accountSettingsParse, buildBackendTargetKeyV2, ProviderConnectionIdSchema, ProviderProbeObservationIdentityV1Schema } from '@happier-dev/protocol';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, type ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { createAccountProviderActionExecuteV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
+import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1';
 import { projectProviderDescribeV1 } from '@happier-dev/protocol/providers/connections/describeProjectionV1';
 import { selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { createProviderActionExecuteV1 } from '@happier-dev/protocol/providers/executeProviderActionV1';
@@ -15,7 +16,7 @@ import { createRuntimeProviderConnectionServices } from '../connections/runtimeS
 import { createProviderLaunchResourceScope } from '../lifecycle/resourceScope';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { isRetainedManagedProviderSettingsGrantCurrent } from '../sessions/retainedManagedProviderPolicy';
-import { readProviderSettingsForCli } from '../settings/read';
+import { projectSelectedProviderSnapshot, readProviderSettingsForCli } from '../settings/read';
 
 const connectionId = ProviderConnectionIdSchema.parse('main-gateway');
 const contributionKey = 'happier.provider.cliproxyapi/cliproxyapi';
@@ -47,7 +48,7 @@ const provider = () => {
 };
 
 /** The App's own save. Only the Home row and the call to a computer are stand-ins; nobody writes a grant by hand. */
-const save = (actionId: 'providers.connections.create_contribution' | 'providers.connections.update' | 'providers.connections.enabled.set',
+const save = (actionId: 'providers.connections.create_contribution' | 'providers.connections.create_custom' | 'providers.connections.update' | 'providers.connections.enabled.set',
   input: Record<string, unknown>, context: Parameters<ReturnType<typeof createProviderActionExecuteV1>>[1] = presentPerson) =>
   createProviderActionExecuteV1({
     assertCurrent() {},
@@ -67,7 +68,9 @@ const snapshot = (requiresMachineGrant?: OnTheirComputer) => ({ source: 'network
     catalog: requiresMachineGrant ? { ...catalog, accountGrants: [] } : catalog },
   ...(requiresMachineGrant ? { requiresMachineGrant } : {}) });
 
-async function start(machineId: string, requiresMachineGrant?: OnTheirComputer) {
+type PreparedProviderLaunch = Extract<Awaited<ReturnType<typeof prepareDaemonProviderLaunch>>, { ok: true }>;
+async function start(machineId: string, accountSettingsSnapshot: ActiveAccountSettingsSnapshot = snapshot(),
+  inspectLaunch?: (prepared: PreparedProviderLaunch) => Promise<void>) {
   const scope = createProviderLaunchResourceScope();
   try {
     const prepared = await prepareDaemonProviderLaunch({
@@ -76,13 +79,14 @@ async function start(machineId: string, requiresMachineGrant?: OnTheirComputer) 
       profileEnvironmentVariables: {}, daemonSpawnHooks: null, persistedProviderBinding: null,
       normalizedExistingSessionId: '', providerRuntimeHomeDir: runtime.happyHomeDir,
       processEnv: { [resolveAgentCliOverrideEnvKey('claude')]: executable },
-      accountSettingsSnapshot: snapshot(requiresMachineGrant), resolveProvidersFeatureEnabled: () => true,
+      accountSettingsSnapshot, resolveProvidersFeatureEnabled: () => true,
       // An encrypted person's sign-ins stay off somebody else's computer.
-      ...(requiresMachineGrant === 'without_account_sign_in' ? {}
+      ...(accountSettingsSnapshot.requiresMachineGrant === 'without_account_sign_in' ? {}
         : { resolveManagedPurposeBindingIntent: async ({ purpose, target }) => ({ purpose, target }) }),
       pluginRuntimeLease: { currentRegistry: runtime.registry, acquire: async () => runtime.lease, release: async () => {} },
       launchResourceScope: scope,
     });
+    if (prepared.ok) await inspectLaunch?.(prepared);
     return prepared.ok ? prepared.attempt?.authorization.sessionBindingMetadata : prepared.result;
   } finally { await scope.release(); }
 }
@@ -126,6 +130,32 @@ it('starts on both own computers after creating the gateway, and goes on after i
   expect(machineCalls).toEqual([]);
 });
 
+it('materializes a Claude launch after the App saves an address-only connection', async () => {
+  const baseUrl = 'https://gateway.example.test/anthropic';
+  const template = normalizeCustomProviderTemplateV1({
+    name: 'Custom Anthropic gateway', protocol: 'anthropic', baseUrl, catalog: 'manual',
+  });
+  expect(await save('providers.connections.create_custom', {
+    action: 'createCustom', connectionId, template, savedSecretId: null, enable: true,
+    manualModels: [{ id: selection.ref.modelId }],
+  })).toMatchObject({ ok: true, result: { status: 'success' } });
+
+  expect(await start('computer-a', snapshot(), async ({ attempt }) => {
+    if (!attempt || !('materializeAfterHooks' in attempt)) throw new Error('Expected Claude launch materialization');
+    expect(await attempt.materializeAfterHooks()).toMatchObject({
+      ok: true,
+      materialization: {
+        launchMaterialization: { kind: 'spawnEnv', nativeSignInStandInEnvKeys: ['ANTHROPIC_AUTH_TOKEN'] },
+        providerEnvironmentOverlay: expect.arrayContaining([
+          { name: 'ANTHROPIC_BASE_URL', value: baseUrl, source: 'provider' },
+          { name: 'ANTHROPIC_API_KEY', value: null, source: 'provider' },
+          { name: 'ANTHROPIC_AUTH_TOKEN', value: 'no-key-required', source: 'provider' },
+        ]),
+      },
+    });
+  })).toMatchObject(started);
+});
+
 /** The two requests a person's App sends to somebody else's computer about their own connection. */
 function onTheirComputer(accountMaterialWithheld: boolean) {
   const machineId = 'their-computer';
@@ -139,25 +169,32 @@ function onTheirComputer(accountMaterialWithheld: boolean) {
     operationContext: createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: 'https://home.test', isCurrent: async () => true,
       machineAdmission: { actorAccountId: 'guest', custodianAccountId: 'owner', role: 'use' }, snapshot: null, settingsWithheld: true,
       selectedProviderConnection: selected.selectedProviderConnection, ...(accountMaterialWithheld ? { accountMaterialWithheld } : {}) }) });
-  return { describe: () => services.describeForRequester(machineId, projectProviderDescribeV1(catalog, { machineId })),
+  return { selected: selected.selectedProviderConnection,
+    describe: () => services.describeForRequester(machineId, projectProviderDescribeV1(catalog, { machineId })),
     enable: () => services.mutateConnection({ action: 'setEnabled', scope: 'machine', enabled: true, machineId, connectionId }) };
 }
 
 it('keeps the question on another person\'s computer', async () => {
   expect(await create({ kind: 'sessionMachine' })).toMatchObject({ ok: true });
-  expect(await start('their-computer', true)).toMatchObject(refused('provider_not_enabled_on_machine'));
+  expect(await start('their-computer', snapshot(true))).toMatchObject(refused('provider_not_enabled_on_machine'));
   const enabled = await onTheirComputer(false).enable();
   if (enabled.status !== 'success' || !('machineGrant' in enabled) || !enabled.machineGrant) throw new Error(JSON.stringify(enabled));
   catalog = { ...catalog, machineGrants: [enabled.machineGrant] };
-  expect(await start('their-computer', true)).toMatchObject(started);
+  expect(await start('their-computer', snapshot(true))).toMatchObject(started);
   // The same yes, saved before the Account was encrypted, has no effect.
-  expect(await start('their-computer', 'without_account_sign_in')).toMatchObject(refused('provider_own_machine_required'));
+  expect(await start('their-computer', snapshot('without_account_sign_in'))).toMatchObject(refused('provider_own_machine_required'));
 });
 
-it('asks no question on another person\'s computer where an encrypted Account\'s sign-in is missing', async () => {
-  expect(await create({ kind: 'sessionMachine' })).toMatchObject({ ok: true });
-  expect(await start('their-computer', 'without_account_sign_in')).toMatchObject(refused('provider_own_machine_required'));
-  const { describe, enable } = onTheirComputer(true);
+it.each([
+  { kind: 'sessionMachine' },
+  { kind: 'machine', machineId: 'computer-a' },
+])('refuses managed Gateway placement $kind where the encrypted Account sign-in is missing', async (placement) => {
+  expect(await create(placement)).toMatchObject({ ok: true });
+  const { selected, describe, enable } = onTheirComputer(true);
+  const guestSnapshot = projectSelectedProviderSnapshot(selected, {
+    scopeKey: 'own-computers', ownerAccountId: 'guest', withoutAccountSignIn: true,
+  });
+  expect(await start('their-computer', guestSnapshot)).toMatchObject(refused('provider_own_machine_required'));
   expect(await describe()).toMatchObject({ status: 'success', connections: [{ authorized: false,
     authorizationError: { code: 'provider_own_machine_required' } }] });
   expect(await enable()).toMatchObject({ status: 'error', error: { code: 'provider_own_machine_required' } });

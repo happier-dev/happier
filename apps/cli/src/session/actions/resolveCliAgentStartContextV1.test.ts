@@ -251,7 +251,7 @@ describe('host agent-start snapshots', () => {
       engine: { agentTargetKey: buildBackendTargetKeyV2(backendTarget) } });
   });
   it('uses background Run depth over the hosting Session and refuses the next start at the limit', () => {
-    const context = requireContext({ ...input, starterDepth: 0,
+    const context = requireContext({ ...input, settings: accountSettingsParse({ workDepthLimit: 4 }), starterDepth: 0,
       runCaller: { hostSessionId: 'lead', callingRunId: 'background-run', callingRunDepth: 4 },
     });
     expect(context?.caller).toEqual({ kind: 'session', sessionId: 'lead', starterDepth: 4, turnDepth: 0 });
@@ -296,7 +296,7 @@ describe('host agent-start snapshots', () => {
   });
   it('uses the Account limit and existing role/model owners, preserving inherited choices', () => {
     const selection = { agentTargetKey: buildBackendTargetKeyV2(backendTarget), providerConnectionId: null, modelId: 'model' };
-    const context = requireContext({ ...input, turnDepth: 4,
+    const context = requireContext({ ...input, settings: accountSettingsParse({ workDepthLimit: 4 }), turnDepth: 4,
       appliedChildSelection: { status: 'applied', backendTarget, modelId: selection.modelId, modelSelection: selection, connectedServices: null }, metadata: {
       modelSelectionIntentV1: { v: 1, selection: { ...selection, modelId: 'pending-other-model' }, updatedAt: 10 },
     } });

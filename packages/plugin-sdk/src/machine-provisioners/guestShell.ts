@@ -3,10 +3,20 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 import { FIRST_PARTY_MANAGED_TOOLS_DIR_NAME } from '@happier-dev/cli-common/firstPartyRuntime/installLayoutContract';
 import { projectMachineProvisionerGuestCommandFailure } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { PluginError } from '../errors.js';
-import type { ExecService, PluginExecSpawnRequest, PluginProcessResult } from '../exec.js';
+import type { ExecService, PluginExecSpawnRequest, PluginProcessHandle, PluginProcessResult } from '../exec.js';
 import type { ManagedGuestCliBuildInputV1, MachineProvisionerNativeCauseV1 } from '../machineProvisioners.js';
 
 export { projectMachineProvisionerGuestCommandFailure };
+
+/** Report process cleanup failure without replacing a settled result or refusal. */
+export async function disposeMachineProvisionerProcess(handle: Pick<PluginProcessHandle, 'dispose'>): Promise<void> {
+  try {
+    await handle.dispose();
+  } catch {
+    // Process errors can carry invocation details. Keep this diagnostic free of them.
+    process.stderr.write('[happier] Managed Machine process cleanup failed\n');
+  }
+}
 
 export const quoteMachineProvisionerShellArgument = (value: string): string => "'" + value.replaceAll("'", "'\\''") + "'";
 const quote = quoteMachineProvisionerShellArgument;
@@ -177,11 +187,7 @@ export async function runMachineProvisionerPosixCommandWithEofLifetime(
     return result;
   } finally {
     if (timer !== undefined) clearTimeout(timer);
-    try {
-      await handle?.dispose();
-    } catch {
-      // Cleanup never replaces a settled process result or primary failure.
-    }
+    if (handle) await disposeMachineProvisionerProcess(handle);
   }
 }
 
@@ -235,7 +241,9 @@ export function assertMachineProvisionerGuestCommandSucceeded(
 export function buildMachineProvisionerShellCommand(argv: readonly string[]): string {
   return 'umask 077; d=$(mktemp -d) || exit 1; trap \'rm -rf "$d"\' EXIT; '
       + argv.map(quote).join(' ') + ' >"$d/out" 2>"$d/err"; s=$?; '
-      + 'printf \'{"exitCode":%s,"stdoutBase64":"%s","stderrBase64":"%s"}\\n\' "$s" "$(base64 <"$d/out" | tr -d \'\\n\')" "$(base64 <"$d/err" | tr -d \'\\n\')"';
+      + 'encode() { encoded=$(base64) || return 1; printf "%s" "$encoded" | tr -d \'\\n\'; }; '
+      + 'out=$(encode <"$d/out") || exit 1; err=$(encode <"$d/err") || exit 1; '
+      + 'printf \'{"exitCode":%s,"stdoutBase64":"%s","stderrBase64":"%s"}\\n\' "$s" "$out" "$err"';
 }
 
 /** Give a command its stdin over a native API that has no stdin channel. The vendor's own file

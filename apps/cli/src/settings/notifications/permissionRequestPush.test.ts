@@ -1,4 +1,7 @@
+import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
+import type { AgentState } from '@/api/types';
 import * as pinnedHttp from '@/network/pinnedHttp';
+import { createNotificationAccountSnapshotFixture } from '@/testkit/notificationAccountSnapshot';
 import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -7,8 +10,15 @@ import { type LiveActivityRemoteUpdateRequestV1 } from '@happier-dev/protocol';
 import { notificationSettingsSnapshotFixture as accountSettingsParse } from '@/notifications/activity/activityNotification.testkit';
 import { logger } from '@/ui/logger';
 import {
+  getActiveAccountSettingsSnapshot,
+  getActiveAccountSettingsSnapshotLifetimeToken,
   resetActiveAccountSettingsSnapshotForTests,
+  setActiveAccountSettingsSnapshot,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+
+import { applyAccountSettingsV2Update } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 
 import {
   sendPermissionRequestPushNotificationAsync,
@@ -117,7 +127,7 @@ describe('sendPermissionRequestPushNotificationAsync', () => {
 
   it('forwards permission requests to the Live Activity remote sender', async () => {
     const sendToAllDevicesAsync = vi.fn(async () => { return true; });
-    const sendLiveActivityRemoteUpdateAsync = vi.fn(async (_request: LiveActivityRemoteUpdateRequestV1) => {});
+    const sendLiveActivityRemoteUpdateAsync = vi.fn(async (_request: LiveActivityRemoteUpdateRequestV1) => true as const);
     const settings = accountSettingsParse({
       attentionDeliveryPolicyV1: {
         v: 1,
@@ -248,6 +258,99 @@ describe('sendPermissionRequestPushNotificationAsync', () => {
     expect(sendToAllDevicesAsync).not.toHaveBeenCalled();
     expect(requests).toHaveLength(1);
   });
+
+  it.each(['before request', 'before completion'] as const)(
+    'delivers and clears permission notifications after an unrelated Settings update %s',
+    async (saveTiming) => {
+      vi.useFakeTimers();
+      const sendWebhook = vi.spyOn(pinnedHttp, 'openPinnedHttpStream').mockResolvedValue({
+        status: 202, headers: {}, contentLength: 0, read: async () => null, cancel: () => {},
+      });
+      const sendLiveActivityRemoteUpdateAsync = vi.fn(async (_request: LiveActivityRemoteUpdateRequestV1) => true as const);
+      const credentials = { token: 'permission-notification-account', encryption: null };
+      const scopeKey = resolveAccountSettingsScopeKey(credentials);
+      const preferences = {
+        attentionDeliveryPolicyV1: {
+          v: 1,
+          channels: { expo_push: { enabled: false }, webhook: { enabled: true } },
+          liveActivityRemoteUpdates: { enabled: true, preferredMode: 'direct_apns' },
+        },
+      };
+      const launch = createNotificationAccountSnapshotFixture({
+        scopeKey,
+        settings: accountSettingsParse(preferences),
+        rawSettings: preferences,
+        channels: [{
+          v: 1, id: 'permission-hook', kind: 'webhook', enabled: true,
+          url: 'https://93.184.216.34/happier', signingSecretRef: null,
+          topics: { permissionRequest: true },
+        }],
+      });
+      setActiveAccountSettingsSnapshot(launch);
+      const lifetime = getActiveAccountSettingsSnapshotLifetimeToken();
+      const isCurrent = () => getActiveAccountSettingsSnapshotLifetimeToken() === lifetime
+        && getActiveAccountSettingsSnapshot()?.scopeKey === scopeKey;
+      const operation = createInvocationSavedSecretOperationContextV1({
+        credentials, snapshot: launch, serverHttpBaseUrl: 'https://permission-notification.test',
+        readSourceSnapshot: () => isCurrent() ? getActiveAccountSettingsSnapshot() : null,
+        isCurrent: async () => isCurrent(),
+      });
+      const saveUnrelatedSettings = async () => {
+        await applyAccountSettingsV2Update({
+          credentials, expectedAccountEncryptionMode: 'plain',
+          update: { version: 2, content: { t: 'plain', v: { ...preferences, themePreference: 'dark' } } },
+        });
+        expect(getActiveAccountSettingsSnapshot()).toMatchObject({
+          settingsVersion: 2, settings: { themePreference: 'dark' }, notificationChannelCatalog: { status: 'ready' },
+        });
+        expect(isCurrent()).toBe(true);
+      };
+      const turnStartedAtMs = Date.now();
+      let state: AgentState = { requests: {}, completedRequests: {} };
+      const saveState = (update: (state: AgentState) => AgentState) => { state = update(state); };
+      const options = {
+        session: {
+          sessionId: 'live-settings-permissions',
+          getAgentStateSnapshot: () => state,
+          updateAgentState: saveState,
+          updateAgentStateRequestSettlement: async (update: (state: AgentState) => AgentState) => saveState(update),
+          getActiveTurnStartedAtMs: () => turnStartedAtMs,
+        },
+        logPrefix: '[test]',
+        pushSender: {
+          fetchSessionNotificationContext, readAccountSessionDeliveryMutedScopes: async () => [],
+          serverId: 'server-a', sendToAllDevicesAsync: async () => true, sendLiveActivityRemoteUpdateAsync,
+        },
+        getAccountSettings: () => launch.settings,
+        readNotificationAccountOperation: () => operation,
+      };
+      const store = new AgentStateRequestStore(options);
+      try {
+        if (saveTiming === 'before request') await saveUnrelatedSettings();
+        await store.publishRequestAndWait({
+          requestId: 'permission-1', toolName: 'Write', toolInput: {}, createdAt: Date.now(),
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(sendWebhook).toHaveBeenCalledOnce();
+        expect(sendLiveActivityRemoteUpdateAsync).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ contentState: expect.objectContaining({ attentionState: 'permission_required' }) }),
+          expect.anything(),
+        );
+
+        if (saveTiming === 'before completion') await saveUnrelatedSettings();
+        expect(await store.completeRequest({ requestId: 'permission-1', status: 'denied', decision: 'denied' })).toBe(true);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(sendWebhook).toHaveBeenCalledOnce();
+        expect(sendLiveActivityRemoteUpdateAsync).toHaveBeenCalledTimes(2);
+        expect(sendLiveActivityRemoteUpdateAsync.mock.calls[1]?.[0]).toMatchObject({
+          activityKey: sendLiveActivityRemoteUpdateAsync.mock.calls[0]?.[0].activityKey,
+          contentState: { ask: null, previewText: null, turnStartedAtMs, work: { bucket: 'working', tone: 'neutral' } },
+        });
+      } finally {
+        store.dispose();
+      }
+    },
+  );
 
   it('does not throw when push sender throws', async () => {
     const settings = accountSettingsParse({

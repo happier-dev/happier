@@ -42,7 +42,7 @@ type CaptionFileState = Readonly<{
 type CaptionDriver = Readonly<{
   enter: (key: string) => void;
   leave: () => void;
-  reveal: (key: string, options?: Readonly<{ allowMissingMarker: true }>) => boolean;
+  reveal: (key: string) => boolean;
 }>;
 
 const NO_PLACED: ReadonlySet<string> = new Set();
@@ -59,7 +59,7 @@ export type WalkthroughCaptionFocus = Readonly<{
   drive: (path: string, driver: CaptionDriver | null) => void;
   enter: (path: string, key: string) => void;
   leave: (path: string) => void;
-  /** Brings a caption's lines into view and keeps its callout open; false when its code is not drawn. */
+  /** Brings a placed caption's lines into view and keeps its callout open. */
   reveal: (path: string, key: string) => boolean;
   /** Steps among the captions placed in this lane, in their display order. */
   step: (path: string, delta: -1 | 1) => boolean;
@@ -108,7 +108,7 @@ export function createWalkthroughCaptionFocus(): WalkthroughCaptionFocus {
       const keys = [...placed];
       const index = keys.findIndex((key) => key === active?.key);
       const next = keys[index + delta];
-      return next === undefined ? false : (drivers.get(path)?.reveal(next, { allowMissingMarker: true }) ?? false);
+      return next === undefined ? false : (drivers.get(path)?.reveal(next) ?? false);
     },
   };
 }
@@ -541,6 +541,10 @@ export function WalkthroughCaptionLane(
     },
     [show],
   );
+  const [scrollRequest, setScrollRequest] = React.useState<Readonly<{ lineId: string; requestId: number }> | null>(null);
+  const requestLine = React.useCallback((lineId: string | undefined) => {
+    if (lineId) setScrollRequest((current) => ({ lineId, requestId: (current?.requestId ?? 0) + 1 }));
+  }, []);
   const driver = React.useMemo<CaptionDriver>(
     () => ({
       enter: (key) => {
@@ -549,10 +553,16 @@ export function WalkthroughCaptionLane(
         triggerHoverProps(key)?.onPointerEnter();
       },
       leave: () => triggerHoverProps('')?.onPointerLeave(),
-      reveal: (key, options) => {
+      reveal: (key) => {
+        const lineIds = placement.lineIds.get(key);
+        if (!lineIds) return false;
         const marker = markers.current.get(key);
-        if (!placement.lineIds.has(key) || (!marker && !options?.allowMissingMarker)) return false;
-        if (marker) {
+        if (!ends.current.has(key)) {
+          // A virtual row cannot anchor the callout until the diff brings the end of the range into view.
+          requestLine(lineIds.at(-1));
+        } else if (!marker) {
+          requestLine(lineIds[0]);
+        } else {
           const node = marker as unknown as {
             scrollIntoView?: (options: object) => void;
             focus?: () => void;
@@ -565,7 +575,7 @@ export function WalkthroughCaptionLane(
         return true;
       },
     }),
-    [onMarkerPress, placement, triggerHoverProps],
+    [onMarkerPress, placement, requestLine, triggerHoverProps],
   );
   React.useLayoutEffect(() => {
     focus.drive(focusKey, driver);
@@ -575,10 +585,19 @@ export function WalkthroughCaptionLane(
   const registerAnchor = React.useCallback(
     (key: string, node: View | null, kind: 'marker' | 'last') => {
       const map = kind === 'marker' ? markers.current : ends.current;
-      if (node) map.set(key, node);
-      else map.delete(key);
+      if (!node) {
+        map.delete(key);
+        return;
+      }
+      const newlyMounted = !map.has(key);
+      map.set(key, node);
+      // A ref alone does not render the lane when the diff mounts the active caption's anchor.
+      if (kind === 'last' && newlyMounted && pinned.current) {
+        const active = focus.read(focusKey).active;
+        if (active?.key === key && active.mode === 'open') show(key);
+      }
     },
-    [],
+    [focus, focusKey, show],
   );
   const onMarkerFocus = React.useCallback(
     (key: string) => {
@@ -593,6 +612,7 @@ export function WalkthroughCaptionLane(
   }, [close]);
   const requestClose = React.useCallback(() => {
     pinned.current = false;
+    setScrollRequest(null);
     close();
   }, [close]);
 
@@ -626,14 +646,14 @@ export function WalkthroughCaptionLane(
   );
   // A phone's caption sheet covers the bottom of the screen: the code view lands the caption's first line at its
   // reading line, above the sheet (each opening a new request, so stepping back to a caption lands again).
-  const [scrollRequest, setScrollRequest] = React.useState<Readonly<{ lineId: string; requestId: number }> | null>(null);
   const revealAboveSheet = React.useCallback((key: string) => {
-    const lineId = placement.lineIds.get(key)?.[0];
-    if (lineId) setScrollRequest((current) => ({ lineId, requestId: (current?.requestId ?? 0) + 1 }));
-  }, [placement]);
+    requestLine(placement.lineIds.get(key)?.[0]);
+  }, [placement, requestLine]);
   const lane = React.useMemo<WalkthroughCaptionLaneProps>(
-    () => ({ renderLeadingLane, highlightLineIds, interactionLines: lines, scrollToLineId: scrollRequest?.lineId, scrollToLineRequestId: scrollRequest?.requestId }),
-    [highlightLineIds, lines, renderLeadingLane, scrollRequest],
+    () => ({ renderLeadingLane, highlightLineIds, interactionLines: lines,
+      scrollToLineId: activeKey ? scrollRequest?.lineId : undefined,
+      scrollToLineRequestId: activeKey ? scrollRequest?.requestId : undefined }),
+    [activeKey, highlightLineIds, lines, renderLeadingLane, scrollRequest],
   );
 
   const index = placed.findIndex((caption) => caption.key === activeKey);
@@ -815,7 +835,7 @@ function CaptionSheetBody(
 
 /**
  * A stop's captions in this file, under its note (lab "Hover a caption"): letter, lines and the sentence. Pointing at
- * one pairs it with its lines like its marker does; pressing brings the lines into view and focuses the marker. A
+ * one pairs it with its lines like its marker does; pressing brings the lines into view. A
  * caption whose lines are not drawn reads as plain text: no pairing, no jump.
  */
 export const WalkthroughCaptionList = React.memo(

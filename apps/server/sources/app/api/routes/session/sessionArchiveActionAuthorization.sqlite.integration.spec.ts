@@ -14,7 +14,11 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 import { sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
+import { executeAdmittedHomeDomainAction } from '@/app/api/routes/actions/executeAdmittedHomeDomainAction';
+import type { SessionSectionActionIdV1 } from '@happier-dev/protocol/actions/sessionFolders';
 import { registerSessionArchiveRoutes } from './registerSessionArchiveRoutes';
+import { registerSessionResponsibilityRoutes } from './registerSessionResponsibilityRoutes';
+import { preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { registerSessionPatchRoute } from './registerSessionPatchRoute';
 import { auth } from '@/app/auth/auth';
 import { verifyExternalActionDomainExecutionRequest } from '@/app/auth/externalActionExecutionAuthorization';
@@ -72,14 +76,32 @@ it.each([
         homeId: 'archive-test-home', accountId: account.id, sessionId: session.id,
         machineId: machine.id, installationId: machine.installationId,
     } } });
-    const { app } = await createApp(async () => machine.id);
+    const { app } = await createApp(async () => machine.id, routes => {
+        routes.post<{ Body: { actionId: SessionSectionActionIdV1; input: unknown } }>(
+            '/__test/admitted-folder-action', { preHandler: [routes.authenticate] },
+            async request => executeAdmittedHomeDomainAction(routes, request, request.body.actionId, request.body.input, {
+                encryptionMode: 'plain', signal: new AbortController().signal,
+            }),
+        );
+    });
     try {
         const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
-        const response = await app.inject({ method: 'POST', url: `/v2/sessions/${session.id}/archive`,
-            payload: {}, headers: { authorization: `Bearer ${token}` } });
+        const headers = { authorization: `Bearer ${token}` };
+        const folderAction = async (actionId: SessionSectionActionIdV1, input: unknown) =>
+            (await app.inject({ method: 'POST', url: '/__test/admitted-folder-action', headers, payload: { actionId, input } })).json();
+        const section = await folderAction('session.folders.create', { name: 'Archive candidates' });
+        expect(section).toMatchObject({ ok: true, result: { folder: { folderId: expect.any(String) } } });
+        const folderId = section.result.folder.folderId;
+        expect(await folderAction('session.folder.set', { folderId, sessionIds: [session.id] })).toMatchObject({
+            ok: true, result: { results: [{ ok: true, sessionId: session.id }] },
+        });
+        const response = await app.inject({ method: 'POST', url: `/v2/sessions/${session.id}/archive`, payload: {}, headers });
         if (machineOnline) {
             expect(response.statusCode, response.body).toBe(409);
             expect(response.json()).toEqual({ error: 'session-active' });
+            expect(await folderAction('session.folders.archive', { folderId })).toMatchObject({
+                ok: true, result: { archivedSessionIds: [], failures: [{ sessionId: session.id, code: 'session_active' }] },
+            });
             return;
         }
         expect(response.statusCode, response.body).toBe(200);
@@ -91,6 +113,19 @@ it.each([
             archivedAt: persisted.archivedAt?.getTime(),
             stopOutcome: { status: 'physical_stop_unconfirmed', reason: 'target_daemon_unavailable' },
         });
+        if (sessionActive) {
+            const changes = await db.accountChange.findMany({ where: { accountId: account.id } });
+            await db.machine.update({ where: { id: machine.id }, data: { active: true } });
+            const repeated = await app.inject({ method: 'POST', url: `/v2/sessions/${session.id}/archive`,
+                payload: {}, headers: { authorization: `Bearer ${token}` } });
+            expect(repeated.statusCode, repeated.body).toBe(200);
+            expect(repeated.json()).toEqual({ success: true, archivedAt: persisted.archivedAt?.getTime() });
+            expect(await folderAction('session.folders.archive', { folderId })).toEqual({
+                ok: true, result: { archivedSessionIds: [session.id], failures: [], unknownSessionIds: [] },
+            });
+            expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toEqual(persisted);
+            expect(await db.accountChange.findMany({ where: { accountId: account.id } })).toEqual(changes);
+        }
     } finally {
         await app.close();
     }
@@ -162,7 +197,7 @@ it.each([
         tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}', active: false } });
     await db.accessKey.create({ data: { accountId: fixture.account.id, machineId: fixture.machine.id,
         sessionId: caller.id, data: 'installed-resume-source' } });
-    const authentication = createPresentUserSessionAccessAuthentication({ env: {} });
+    const authentication = createPresentUserSessionAccessAuthentication({ env: { NODE_ENV: 'test' } });
     expect(await setSessionManager({ accountId: fixture.account.id, sessionId: child.id,
         managerSessionId: caller.id, expectedManagerSessionId: null, authentication })).toMatchObject({ ok: true });
     let publisher: string | null = fixture.machine.id;
@@ -308,15 +343,65 @@ async function createFixture() {
     return { account, machine, keyPair };
 }
 
-async function createApp(resolveCurrentSessionMachine: () => Promise<string | null>) {
+async function createApp(
+    resolveCurrentSessionMachine: () => Promise<string | null>,
+    extend?: (app: ReturnType<typeof createAuthenticatedTestApp>) => void,
+) {
     const app = createAuthenticatedTestApp({ authentication: 'real' });
     app.decorate('resolveCurrentSessionMachine', resolveCurrentSessionMachine);
     registerExternalActionRoutes(app, { dispatch: async () => ({ kind: 'placement_error', code: 'target_unavailable' }) });
     registerSessionArchiveRoutes(app);
     registerSessionPatchRoute(app);
+    extend?.(app);
     await app.ready();
     return { app };
 }
+
+it.each(['session', 'machine'] as const)('uses exact %s token grants for Session lifecycle and responsibility', async scope => {
+    const { account, machine } = await createFixture();
+    const session = await db.session.create({ data: {
+        accountId: account.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}',
+        archivedAt: new Date(123), responsibleAccountId: account.id, publisherGeneration: 1n,
+    } });
+    await db.session.update({ where: { id: session.id }, data: { runtimeMachineTarget: {
+        homeId: await getOrCreateServerIdentityId(), accountId: account.id, sessionId: session.id,
+        machineId: machine.id, installationId: machine.installationId!,
+    } } });
+    await db.accessKey.create({ data: { accountId: account.id, machineId: machine.id, sessionId: session.id, data: 'test-machine' } });
+    const label = await preparePlainAccountApiTokenLabel(account.id, 'Session operations');
+    const mint = (id: 'session.unarchive' | 'session.responsibility.set' | 'session.responsibility.candidates.list',
+        includeMessage = false) => auth.createApiToken({
+        accountId: account.id, tokenId: crypto.randomUUID(), label,
+        grant: { v: 1, actions: { families: [], ids: includeMessage ? [id, 'session.message.send'] : [id] },
+            targets: { sessions: scope === 'session' ? [session.id] : [], machines: scope === 'machine' ? [machine.id] : [] },
+            approve: false, origins: [], models: null, permissionModes: null, create: null },
+    });
+    const app = createAuthenticatedTestApp({ authentication: 'real' });
+    app.decorate('resolveCurrentSessionMachine', async () => machine.id);
+    registerSessionArchiveRoutes(app);
+    registerSessionResponsibilityRoutes(app);
+    const post = (url: string, token: string, payload: Record<string, unknown> = {}) =>
+        app.inject({ method: 'POST', url, headers: { authorization: `Bearer ${token}` }, payload });
+    try {
+        const unarchive = await post(`/v2/sessions/${session.id}/unarchive`, (await mint('session.unarchive')).token);
+        expect(unarchive.statusCode, unarchive.body).toBe(200);
+        expect(unarchive.json()).toMatchObject({ archivedAt: null });
+
+        const set = await post('/v2/sessions/responsibility/set', (await mint('session.responsibility.set')).token,
+            { sessionId: session.id, responsibleAccountId: null });
+        expect(set.statusCode, set.body).toBe(200);
+        expect(set.json()).toMatchObject({ changed: true, responsibleAccountId: null });
+
+        const url = '/v2/sessions/responsibility/candidates';
+        const list = await post(url, (await mint('session.responsibility.candidates.list')).token, { sessionId: session.id, purpose: 'assignment' });
+        expect(list.statusCode, list.body).toBe(200);
+        expect(list.json()).toMatchObject({ candidates: [{ accountId: account.id }] });
+        const mention = await post(url, (await mint('session.responsibility.candidates.list', true)).token, { sessionId: session.id, purpose: 'mention' });
+        expect(mention.statusCode, mention.body).toBe(200);
+        const refused = await post(url, (await mint('session.responsibility.set')).token, { sessionId: session.id, purpose: 'assignment' });
+        expect(refused.json()).toEqual({ error: 'credential_scope_denied' });
+    } finally { await app.close(); }
+});
 
 it.each([
     ['session.archive', 'self'], ['session.archive', 'child'], ['session.unarchive', 'child'],
@@ -331,7 +416,7 @@ it.each([
     if (target === 'child') {
         expect(await setSessionManager({ accountId: fixture.account.id, sessionId: child.id,
             managerSessionId: caller.id, expectedManagerSessionId: null,
-            authentication: createPresentUserSessionAccessAuthentication({ env: {} }) })).toMatchObject({ ok: true });
+            authentication: createPresentUserSessionAccessAuthentication({ env: { NODE_ENV: 'test' } }) })).toMatchObject({ ok: true });
     }
     await db.accessKey.create({ data: { accountId: fixture.account.id, machineId: fixture.machine.id,
         sessionId: caller.id, data: 'installed-lifecycle-source' } });
@@ -488,7 +573,7 @@ it.each(['plain', 'e2ee'] as const)('settles hostless waiting Turns on Archive w
         expect((await invoke(account.id, 'unarchive')).statusCode).toBe(200);
         expect(projectQuestions(null)).toEqual([]);
         expect(await applySessionTurnMutation({ actorUserId: account.id,
-            authentication: createPresentUserSessionAccessAuthentication({ env: {} }),
+            authentication: createPresentUserSessionAccessAuthentication({ env: { NODE_ENV: 'test' } }),
             mutation: { v: 1, sessionId: session.id, turnId: 'waiting-turn', mutationId: 'late-complete',
                 action: 'complete', observedAt: Date.now() },
         })).toMatchObject({ ok: true, didApply: false, reason: 'terminal-turn' });

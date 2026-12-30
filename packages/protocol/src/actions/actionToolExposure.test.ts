@@ -6,7 +6,7 @@ import {
 } from '../workflows/actionsV1.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { getCachedActionSpecDeclaration } from './actionSpecNormalization.js';
-import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, isRuntimeActionIdV1, SESSION_SUBAGENTS_GET_ACTION_ID, SESSION_SUBAGENTS_LIST_ACTION_ID } from './actionIds.js';
+import { ACTION_ID_FAMILIES_V1, BILLING_CHECKOUT_OPEN_ACTION_ID_V1, isRuntimeActionIdV1, SESSION_SUBAGENTS_GET_ACTION_ID, SESSION_SUBAGENTS_LIST_ACTION_ID } from './actionIds.js';
 import {
   isRuntimeActionExecutorReal,
   resolveRuntimeActionSurfaces,
@@ -667,15 +667,11 @@ describe('actionToolExposure', () => {
     }
   });
 
-  it('keeps every final public projection valid after openness and caller-policy normalization', () => {
-    const invalidSpecs = listActionSpecs().flatMap((spec) => {
-      const parsed = ActionSpecSchema.safeParse(spec);
-      return parsed.success ? [] : parsed.error.issues.map(({ path, message }) => ({
-        actionId: spec.id, path: path.join('.'), message,
-      }));
-    });
-
-    expect(invalidSpecs).toEqual([]);
+  it.each(Object.entries(ACTION_ID_FAMILIES_V1))('keeps final %s public projections valid after openness and caller-policy normalization', (_family, ids) => {
+    for (const id of ids) {
+      const parsed = ActionSpecSchema.safeParse(getActionSpec(id));
+      expect(parsed.success, parsed.success ? id : `${id}: ${JSON.stringify(parsed.error.issues)}`).toBe(true);
+    }
   });
 
   it('projects collision-free SDK method paths without reserved or object-hazard segments', () => {

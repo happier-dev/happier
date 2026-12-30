@@ -13,6 +13,7 @@ import {
     withDefaultActionExecuteContext,
 } from './lazyDefaultActionExecutor';
 import type { InboundMachineRpcContext } from '@/sync/api/session/apiSocket';
+import { admittedClientAgentSession } from '@/sync/domains/scope/serverAccountScope';
 
 /** The server authenticates the App or exact Machine continuing its admitted Action. */
 export function createUiClientActionReverseHandler(binding: Readonly<{
@@ -20,6 +21,7 @@ export function createUiClientActionReverseHandler(binding: Readonly<{
     accountId: string;
     /** Existing Machine carrier for the admitted continuation. */
     machineId?: string;
+    sessionScoped?: boolean;
     isCurrent(): boolean;
     canExecute?(sessionId?: string): boolean;
 }>) {
@@ -38,13 +40,19 @@ export function createUiClientActionReverseHandler(binding: Readonly<{
             ...(binding.machineId && parentRequestId
                 ? { admittedClientActionParent: { machineId: binding.machineId, requestId: parentRequestId } } : {}) });
         try {
+            const caller = admitted.actionCaller;
+            // Only the Machine's Session RPC can carry its admitted Agent caller into the App.
+            const agentSession = binding.machineId && binding.sessionScoped && admitted.surface === 'agent'
+                && caller?.kind === 'session' && caller.sessionId === request.data.sessionId
+                ? { serverId: binding.serverId, accountId: binding.accountId, sessionId: caller.sessionId } : undefined;
             const invocation = {
                 ...admitted,
                 serverId: binding.serverId,
                 expectedAccountId: binding.accountId,
                 signal: context.signal,
+                ...(agentSession ? { [admittedClientAgentSession]: agentSession } : {}),
             };
-            const execution = matchesRequesterAppReview(spec, input, admitted.actionCaller)
+            const execution = matchesRequesterAppReview(spec, input, admitted.actionCaller, admitted.surface)
                 ? await (async () => {
                     const personAtCli = admitted.surface === 'cli' && isPresentUserHostInvocation(admitted);
                     if (!canRouteRequesterAppReview(spec, admitted.surface)

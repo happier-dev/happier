@@ -49,6 +49,7 @@ import type {
 import type { ModelPackManifest } from '@happier-dev/protocol/modelPacks/manifest';
 import {
   createSha256Hasher,
+  getModelPackConcurrentTransferBytes,
   isLegacyModelPackPromotionIntent,
   MODEL_PACK_PROMOTION_INTENT_MAX_BYTES,
   parseModelPackPromotionIntentV1,
@@ -284,7 +285,9 @@ function assertStagingFitsOnDisk(fs: InstallerFs, directory: ExpoFsDirectory, pl
     const size = file.exists ? file.size : 0;
     if (typeof size === 'number' && Number.isSafeInteger(size) && size >= 0 && size <= entry.sizeBytes) reusableBytes += size;
   }
-  const requiredBytes = Math.max(0, plan.totalBytes - reusableBytes);
+  // The download file stays live while its bytes are also in scratch. A server
+  // can ignore Range, so even a resumed file may need a full temporary response.
+  const requiredBytes = Math.max(0, plan.totalBytes - reusableBytes) + getModelPackConcurrentTransferBytes(plan.files);
   if (requiredBytes > available) throw new ModelPackInsufficientDiskSpaceError(requiredBytes, available);
 }
 

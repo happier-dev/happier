@@ -1,10 +1,12 @@
+import { createRequestAbortSignal } from "@/app/api/utils/createRequestAbortSignal";
+import { BrokerOAuthStartError } from "./oauthExternal/brokerSignInBrowserAttempt";
 import { z } from "zod/mini";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
 
 import { type Fastify } from "../../types";
 import { resolveAuthPolicyFromEnv } from "@/app/auth/authPolicy";
-import { captureOrdinaryHomeAuthMethodActions, isEffectiveHomeAuthMethodActionEnabled } from "@/app/auth/methods/effectiveHomeAuthMethods";
+import { captureOrdinaryHomeAuthMethodActions } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import { OAUTH_STATE_UNAVAILABLE_CODE } from "@/app/auth/oauthStateErrors";
 import { resolveOAuthRuntimeById } from "@/app/auth/providers/identityProviderCatalog";
 import { createExternalAuthorizeAttempt, createExternalAuthorizeUrl } from "./oauthExternal/createExternalAuthorizeUrl";
@@ -13,8 +15,7 @@ import { OAUTH_NOT_CONFIGURED_ERROR } from "./oauthExternal/oauthExternalErrors"
 import { registerExternalAuthFinalizeRoute } from "./oauthExternal/registerExternalAuthFinalizeRoute";
 import { registerExternalAuthFinalizeKeylessRoute } from "./oauthExternal/registerExternalAuthFinalizeKeylessRoute";
 import { registerExternalAuthTokenExchangeRoute } from "./oauthExternal/registerExternalAuthTokenExchangeRoute";
-import { oauthAuthPendingSchema } from "./oauthExternal/oauthExternalSchemas";
-import { deleteOAuthPendingBestEffort, loadValidOAuthPending } from "./connectRoutes.oauthPending";
+import { cancelExternalOAuthPending } from "./connectRoutes.oauthPending";
 import { AccountEncryptionMigrateExternalAuthBindingDigestV1Schema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { PasswordCredentialMutationDigestV1Schema } from '@happier-dev/protocol/auth/passwordMutationChallenge';
 import { ExternalOAuthErrorResponseSchema, ExternalOAuthParamsResponseSchema, TEAM_OAUTH_INVITATION_HEADER_V1 } from '@happier-dev/protocol/auth/externalOAuth';
@@ -116,6 +117,7 @@ export function connectAuthExternalRoutes(app: Fastify) {
                 400: ExternalOAuthErrorResponseSchema,
                 403: ExternalOAuthErrorResponseSchema,
                 404: z.object({ error: z.literal("unsupported-provider") }),
+                409: ExternalOAuthErrorResponseSchema,
                 503: ExternalOAuthErrorResponseSchema,
             },
         },
@@ -219,7 +221,7 @@ export function connectAuthExternalRoutes(app: Fastify) {
                     ...(webAppOAuthReturnUrl
                         ? { webAppOAuthReturnUrl }
                         : {}),
-                });
+                }, provider.brokerSignIn ? createRequestAbortSignal(reply) : undefined);
                 if (!url) {
                     return reply
                         .code(400)
@@ -227,6 +229,10 @@ export function connectAuthExternalRoutes(app: Fastify) {
                 }
                 return reply.send({ url });
             } catch (error) {
+                if (error instanceof BrokerOAuthStartError) {
+                    reply.statusCode = error.status;
+                    return reply.send({ error: error.message });
+                }
                 if (
                     error instanceof Error
                     && error.message === OAUTH_NOT_CONFIGURED_ERROR
@@ -296,38 +302,25 @@ export function connectAuthExternalRoutes(app: Fastify) {
             : isAccountDirectory
             ? reference.source !== "managed" && policy.signupProviders.includes(providerId)
             : ordinaryActions?.("provision", "keyed") === true;
-        let keylessAllowed = false;
         if (isAccountDirectory && !keyedAllowed) {
             return reply.code(403).send({ error: "signup-provider-disabled" });
         }
         if (mode === "keyless" && ordinaryActions) {
-            keylessAllowed = ordinaryActions("login", "keyless");
+            const keylessAllowed = ordinaryActions("login", "keyless");
             const availability = resolveKeylessAccountsAvailability(requestHomeEnv);
             if (!availability.ok) {
                 return reply.code(403).send({ error: availability.reason === "e2ee-required" ? "e2ee-required" : "keyless-disabled" });
             }
             if (!keylessAllowed) return reply.code(403).send({ error: "keyless-disabled" });
-        } else {
-            // Universal proofHash auth-start: allow if either keyed signup or keyless is allowed.
+        } else if (!keyedAllowed) {
+            // A proof-hash start can use either keyed signup or keyless login.
             const proofHashCandidate = String((request.query as any)?.proofHash ?? "").trim();
-            if (proofHashCandidate) {
-                keylessAllowed = ordinaryActions ? ordinaryActions("login", "keyless") : await isEffectiveHomeAuthMethodActionEnabled({
-                    env: requestHomeEnv,
-                    methodId: providerId,
-                    actionId: "login",
-                    mode: "keyless",
-                });
-                if (!keyedAllowed && !keylessAllowed) {
-                    return reply.code(403).send({ error: "signup-provider-disabled" });
-                }
-                if (keylessAllowed) {
-                    const availability = resolveKeylessAccountsAvailability(requestHomeEnv);
-                    if (!availability.ok && !keyedAllowed) {
-                        return reply.code(403).send({ error: availability.reason === "e2ee-required" ? "e2ee-required" : "keyless-disabled" });
-                    }
-                }
-            } else if (!keyedAllowed) {
+            if (!proofHashCandidate || !ordinaryActions?.("login", "keyless")) {
                 return reply.code(403).send({ error: "signup-provider-disabled" });
+            }
+            const availability = resolveKeylessAccountsAvailability(requestHomeEnv);
+            if (!availability.ok) {
+                return reply.code(403).send({ error: availability.reason === "e2ee-required" ? "e2ee-required" : "keyless-disabled" });
             }
         }
 
@@ -376,7 +369,7 @@ export function connectAuthExternalRoutes(app: Fastify) {
                     ...(teamAdmissionBinding?.connection ? { connection: teamAdmissionBinding.connection } : {}),
                     admission: teamAdmissionBinding?.admission ?? null,
                     ...returnTarget,
-                });
+                }, provider.brokerSignIn ? createRequestAbortSignal(reply) : undefined);
                 if (!attempt) return reply.code(400).send({ error: OAUTH_STATE_UNAVAILABLE_CODE });
                 return reply.send({
                     url: attempt.url,
@@ -407,7 +400,7 @@ export function connectAuthExternalRoutes(app: Fastify) {
                     }
                     : {}),
                 ...returnTarget,
-            });
+            }, provider.brokerSignIn ? createRequestAbortSignal(reply) : undefined);
             if (!attempt) {
                 return reply.code(400).send({ error: OAUTH_STATE_UNAVAILABLE_CODE });
             }
@@ -430,6 +423,10 @@ export function connectAuthExternalRoutes(app: Fastify) {
                 }
                 : start);
         } catch (error) {
+            if (error instanceof BrokerOAuthStartError) {
+                reply.statusCode = error.status;
+                return reply.send({ error: error.message });
+            }
             if (error instanceof Error && error.message === OAUTH_NOT_CONFIGURED_ERROR) {
                 return reply.code(400).send({ error: OAUTH_NOT_CONFIGURED_ERROR });
             }
@@ -449,30 +446,10 @@ export function connectAuthExternalRoutes(app: Fastify) {
             }),
             response: {
                 200: z.object({ success: z.literal(true) }),
-                404: z.object({ error: z.literal("unsupported-provider") }),
             },
         },
     }, async (request, reply) => {
-        const requestHomeEnv = await readRequestHomeEnv(request);
-        const providerId = request.params.provider.toString().trim().toLowerCase();
-        if (!await resolveOAuthRuntimeById(requestHomeEnv, providerId)) {
-            return reply.code(404).send({ error: "unsupported-provider" });
-        }
-
-        const pendingKey = request.params.pending.toString().trim();
-        if (!pendingKey) return reply.send({ success: true });
-
-        const pending = await loadValidOAuthPending(pendingKey);
-        if (!pending) return reply.send({ success: true });
-        try {
-            const parsed = oauthAuthPendingSchema.safeParse(JSON.parse(pending.value));
-            if (!parsed.success) return reply.send({ success: true });
-            if (parsed.data.provider.toString().trim().toLowerCase() !== providerId) return reply.send({ success: true });
-        } catch {
-            return reply.send({ success: true });
-        }
-
-        await deleteOAuthPendingBestEffort(pendingKey);
+        await cancelExternalOAuthPending({ flow: "auth", key: request.params.pending, providerId: request.params.provider });
         return reply.send({ success: true });
     });
 }

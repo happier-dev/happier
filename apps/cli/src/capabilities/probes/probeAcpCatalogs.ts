@@ -1,6 +1,6 @@
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { AgentAcpRuntimeOptions, AgentPreflightJsonRpcRequestClientV1, AgentPreflightSessionControlsContributionV1 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { readJsonRpcApplicationRejection } from '@happier-dev/plugin-sdk/exec/protocol-clients';
+import { readJsonRpcApplicationRejection, type PluginJsonRpcClient } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import type { AgentModelsProbeObservation, ProbedCatalogOptionValue } from '@happier-dev/protocol/capabilities';
 import { projectSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { buildAcpModelPickerMetadata } from '@/agent/acp/connection/acpModelPickerMetadata';
@@ -37,8 +37,14 @@ function asRecord(value: unknown): Readonly<Record<string, unknown>> | null {
     : null;
 }
 
+export type AcpCatalogProcessObservation = Readonly<{
+  onNotificationReceived: PluginJsonRpcClient['onNotificationReceived'];
+  waitForCompletion(): Promise<never>;
+}>;
+
 type AcpPreflightSessionParams = Readonly<{
   client: AgentPreflightJsonRpcRequestClientV1;
+  processObservation?: AcpCatalogProcessObservation;
   cwd: string;
   signal: AbortSignal;
   authenticationMethodId?: string;
@@ -78,7 +84,8 @@ async function withAcpPreflightSession<TResult>(
     params.signal.addEventListener('abort', onAbort, { once: true });
   });
   const permissions = params.client.onRequest('session/request_permission', () => ({ outcome: { outcome: 'cancelled' } }));
-  const notifications = params.client.onNotification((message) => {
+  const subscribe = params.processObservation?.onNotificationReceived ?? params.client.onNotification.bind(params.client);
+  const notifications = subscribe((message) => {
     if (message.method !== 'session/update') return;
     const notification = asRecord(message.params);
     const update = asRecord(notification?.update);
@@ -118,9 +125,9 @@ async function withAcpPreflightSession<TResult>(
         ...(pickerMetadata ? { _meta: pickerMetadata } : {}),
       }).catch((error: unknown) => {
         const rejection = params.projectSessionOpenError ? readJsonRpcApplicationRejection(error) : null;
-        if (rejection?.method === 'session/new') {
-          const data = error instanceof Error && 'data' in error ? error.data : undefined;
-          throw params.projectSessionOpenError?.({ code: rejection.providerErrorCode ?? null, data }) ?? error;
+        if (rejection?.method === 'session/new' && error instanceof Error) {
+          const data = 'data' in error ? error.data : undefined;
+          throw params.projectSessionOpenError?.({ code: rejection.providerErrorCode ?? null, message: error.message, data }) ?? error;
         }
         throw error;
       }));
@@ -132,7 +139,10 @@ async function withAcpPreflightSession<TResult>(
       if (snapshot !== undefined) resolveCommands(snapshot);
       snapshots.clear();
       const version = asRecord(initialized?.agentInfo)?.version;
-      return await inspect(session, () => commandsUpdate, typeof version === 'string' ? version : undefined, initializeResult);
+      const readCommands = () => params.processObservation
+        ? Promise.race([commandsUpdate, params.processObservation.waitForCompletion()])
+        : commandsUpdate;
+      return await inspect(session, readCommands, typeof version === 'string' ? version : undefined, initializeResult);
     };
     return await Promise.race([discover(), cancelled]);
   } finally {
@@ -141,7 +151,13 @@ async function withAcpPreflightSession<TResult>(
       // Once cancelled, the host's same bounded client cannot issue further requests.
       // Process disposal remains with the executor; no second client or cleanup budget is created.
       if (nativeSessionId !== null && supportsClose && !params.signal.aborted) {
-        await params.client.request('session/close', { sessionId: nativeSessionId });
+        try {
+          await params.client.request('session/close', { sessionId: nativeSessionId });
+        } catch (error) {
+          logger.warnLocalFile('[agent-preflight] ACP Session close failed', {
+            code: readJsonRpcApplicationRejection(error)?.providerErrorCode ?? null,
+          });
+        }
       }
     } finally {
       await notifications.dispose();

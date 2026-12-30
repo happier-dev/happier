@@ -21,6 +21,7 @@ import { act, type ReactTestInstance } from 'react-test-renderer';
 import { createPassThroughModule } from '@/dev/testkit/mocks/components';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { resolveLocalPetCatalogKey } from '@/sync/domains/pets/normalizeLocalPetSources';
 import type { LocalPetSourceMetadata } from '@/sync/domains/pets/localPetSourceTypes';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { StorageState } from '@/sync/store/types';
@@ -38,8 +39,8 @@ const featureState = vi.hoisted(() => ({
     companionEnabled: true,
     syncEnabled: false,
 }));
-const tauriDesktopState = vi.hoisted(() => ({
-    current: true,
+const desktopHostState = vi.hoisted(() => ({
+    kind: 'tauri' as 'tauri' | 'electron' | null,
 }));
 const localSettingsState = vi.hoisted(() => ({
     petsDetectCodexPets: true,
@@ -57,25 +58,42 @@ const petPreviewCredentials = vi.hoisted(() => ({ accountId: '', token: '' }));
 const accountPetsState = vi.hoisted(() => ({
     current: {} as Record<string, AccountPetLibraryEntryV1>,
 }));
+const accountPetListeners = vi.hoisted(() => new Set<() => void>());
+function subscribeToAccountPets(listener: () => void): () => void {
+    accountPetListeners.add(listener);
+    return () => { accountPetListeners.delete(listener); };
+}
 const upsertAccountPetSpy = vi.hoisted(() => vi.fn((pet: AccountPetLibraryEntryV1) => {
     accountPetsState.current = {
         ...accountPetsState.current,
         [pet.accountPetId]: pet,
     };
+    for (const listener of accountPetListeners) listener();
 }));
 const localPetSourcesState = vi.hoisted(() => ({
     current: {} as Record<string, LocalPetSourceMetadata>,
 }));
+const localPetSourceListeners = vi.hoisted(() => new Set<() => void>());
+function subscribeToLocalPetSources(listener: () => void): () => void {
+    localPetSourceListeners.add(listener);
+    return () => { localPetSourceListeners.delete(listener); };
+}
 const upsertLocalPetSourcesSpy = vi.hoisted(() => vi.fn((sources: readonly LocalPetSourceMetadata[]) => {
-    localPetSourcesState.current = {
-        ...localPetSourcesState.current,
-        ...Object.fromEntries(sources.map((source) => [source.sourceKey, source])),
-    };
+    const next = { ...localPetSourcesState.current };
+    const keys = sources.map((source) => {
+        const key = resolveLocalPetCatalogKey(next, source);
+        next[key] = source;
+        return key;
+    });
+    localPetSourcesState.current = next;
+    for (const listener of localPetSourceListeners) listener();
+    return keys;
 }));
 const removeLocalPetSourceSpy = vi.hoisted(() => vi.fn((sourceKey: string) => {
     const next = { ...localPetSourcesState.current };
     delete next[sourceKey];
     localPetSourcesState.current = next;
+    for (const listener of localPetSourceListeners) listener();
 }));
 const machinesState = vi.hoisted((): { current: Machine[] } => ({
     current: [
@@ -115,7 +133,7 @@ const administrationTargetState = vi.hoisted(() => {
         } | null;
     } = {
         current: {
-            target: { serverIdentityId: 'identity-pets', machineId: 'machine-pets' },
+            target: { serverIdentityId: 'server-pets', machineId: 'machine-pets' },
             serverId: 'server-pets',
             machine: { id: 'machine-pets' },
         },
@@ -261,16 +279,24 @@ vi.mock('@/hooks/server/useActiveServerSnapshot', () => ({
     useActiveServerSnapshot: () => activeServerSnapshotState.current,
 }));
 
-vi.mock('@/sync/domains/machines/administration/useTargetSelection', () => ({
-    useMachineAdministrationTargetSelection: () => {
-        const target = administrationTargetState.current;
-        return {
-            selectedTarget: target?.target ?? null,
-            canExecute: target !== null,
-            resolveExecutionTarget: administrationTargetState.resolveExecutionTarget,
-        };
-    },
-}));
+vi.mock('@/sync/domains/machines/administration/useTargetSelection', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/sync/domains/machines/administration/useTargetSelection')>();
+    return {
+        ...actual,
+        useMachineAdministrationTargetSelection: () => {
+            const target = administrationTargetState.current;
+            return {
+                selectedTarget: target?.target ?? null,
+                selectedTargetServerMatchesActiveAccount: actual.doesMachineAdministrationTargetMatchActiveAccount({
+                    target: target?.target ?? null,
+                    activeAccountServerId: activeServerSnapshotState.current.serverId,
+                }),
+                canExecute: target !== null,
+                resolveExecutionTarget: administrationTargetState.resolveExecutionTarget,
+            };
+        },
+    };
+});
 
 vi.mock('@/components/settings/machines/MachineAdministrationTargetSelector', () => ({
     MachineAdministrationTargetSelector: (props: Record<string, unknown>) => (
@@ -283,8 +309,8 @@ vi.mock('@/utils/platform/desktopHost', async (importOriginal) => {
     return createDesktopHostModuleMock({
         importOriginal,
         overrides: {
-            desktopHostKind: () => tauriDesktopState.current ? 'tauri' : null,
-            isDesktopHost: () => tauriDesktopState.current,
+            desktopHostKind: () => desktopHostState.kind,
+            isDesktopHost: () => desktopHostState.kind !== null,
             getDesktopHostWindowLabel: () => null,
             listenDesktopHostEvent: async () => () => {},
         },
@@ -294,7 +320,11 @@ vi.mock('@/utils/platform/desktopHost', async (importOriginal) => {
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock({
-        translate: (key: string) => `${translationPrefix}:${key}`,
+        translate: (key: string, args?: { code?: string }) => (
+            key === 'settingsPets.removeFromDeviceDaemonErrorSubtitle' && args?.code
+                ? `${translationPrefix}:${key} (${args.code})`
+                : `${translationPrefix}:${key}`
+        ),
         translateLoose: (key: string) => `${translationPrefix}:${key}`,
         getPreferredLanguage: () => translationPrefix,
     });
@@ -330,6 +360,14 @@ vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
         destroy: () => undefined,
     }) satisfies UseBoundStore<StoreApi<StorageState>>;
 
+    function usePetsStorage(): StorageState;
+    function usePetsStorage<U>(selector: (state: StorageState) => U): U;
+    function usePetsStorage<U>(selector?: (state: StorageState) => U): StorageState | U {
+        React.useSyncExternalStore(subscribeToAccountPets, () => accountPetsState.current);
+        React.useSyncExternalStore(subscribeToLocalPetSources, () => localPetSourcesState.current);
+        return selector ? storage(selector) : storage();
+    }
+
     return createStorageModuleMock({
         importOriginal,
         overrides: {
@@ -351,6 +389,7 @@ vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
             })[name],
             useAllMachines: () => machinesState.current,
             storage,
+            useStorage: usePetsStorage,
         },
     });
 });
@@ -486,7 +525,7 @@ describe('PetsSettingsScreen', () => {
         standardCleanup();
         featureState.companionEnabled = true;
         featureState.syncEnabled = false;
-        tauriDesktopState.current = true;
+        desktopHostState.kind = 'tauri';
         localSettingsState.petsDetectCodexPets = true;
         localSettingsState.petsCompanionSizeScale = 1;
         localSettingsState.petsSelectedPetOverride = { kind: 'inherit' };
@@ -506,7 +545,7 @@ describe('PetsSettingsScreen', () => {
             generation: 1,
         };
         administrationTargetState.current = {
-            target: { serverIdentityId: 'identity-pets', machineId: 'machine-pets' },
+            target: { serverIdentityId: 'server-pets', machineId: 'machine-pets' },
             serverId: 'server-pets',
             machine: { id: 'machine-pets' },
         };
@@ -637,14 +676,24 @@ describe('PetsSettingsScreen', () => {
         }
     });
 
-    it('hides desktop overlay controls outside the Tauri desktop shell', async () => {
-        tauriDesktopState.current = false;
+    it('hides desktop overlay controls in the browser', async () => {
+        desktopHostState.kind = null;
 
         const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
         const screen = await renderScreen(<PetsSettingsScreen />);
 
         expect(screen.findByTestId('settings-pets-desktop-overlay-enabled')).toBeNull();
         expect(screen.findByTestId('settings-pets-desktop-overlay-device-override')).toBeNull();
+        expect(screen.findByTestId('settings-pets-desktop-overlay-reset-position')).toBeNull();
+    });
+
+    it('keeps desktop overlay controls but hides position reset on Electron', async () => {
+        desktopHostState.kind = 'electron';
+        const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
+        const screen = await renderScreen(<PetsSettingsScreen />);
+
+        expect(screen.findByTestId('settings-pets-desktop-overlay-enabled')).not.toBeNull();
+        expect(screen.findByTestId('settings-pets-desktop-overlay-device-override')).not.toBeNull();
         expect(screen.findByTestId('settings-pets-desktop-overlay-reset-position')).toBeNull();
     });
 
@@ -763,7 +812,7 @@ describe('PetsSettingsScreen', () => {
     });
 
     it('cancels unanswered discovery through real scoped transport and retries after target replacement', async () => {
-        tauriDesktopState.current = false;
+        desktopHostState.kind = null;
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
         const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
@@ -932,6 +981,52 @@ describe('PetsSettingsScreen', () => {
         expect(screen.findByTestId('settings-pets-detected-codex-pets-list')).toBeNull();
     });
 
+    it.each(['read', 'decode'] as const)('settles a preview that fails to %s while two other cold previews render', async (failure) => {
+        const unreadablePet = {
+            ...detectedPet,
+            petId: 'unreadable-pet',
+            sourceKey: 'detected:unreadable-pet',
+            digest: 'sha256:unreadable',
+            manifest: { ...petManifest, id: 'unreadable-pet' },
+        };
+        machineRpcWithServerScopeMock.mockImplementation(async ({ method, payload }: {
+            method: string;
+            payload?: { sourceKey: string };
+        }) => {
+            if (method === PET_DAEMON_RPC_METHODS.DISCOVER_PACKAGES) {
+                return { ok: true, pets: [detectedPet, alternateDetectedPet, unreadablePet] };
+            }
+            if (method !== PET_DAEMON_RPC_METHODS.READ_PREVIEW_ASSET) throw new Error(`Unexpected RPC method ${method}`);
+            const pet = [detectedPet, alternateDetectedPet, unreadablePet].find((candidate) => candidate.sourceKey === payload?.sourceKey);
+            if (!pet) throw new Error('Unexpected preview source');
+            if (pet === unreadablePet && failure === 'read') throw new Error('Unreadable preview');
+            return {
+                sourceKey: pet.sourceKey,
+                mediaType: pet.mediaType,
+                digest: pet.digest,
+                dataBase64: 'AQID',
+                sizeBytes: 3,
+            };
+        });
+        const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
+        const screen = await renderScreen(<PetsSettingsScreen />);
+        await screen.pressByTestIdAsync('settings-pets-detect-codex-pets');
+        await flushHookEffects();
+
+        if (failure === 'decode') {
+            const image = screen.findByTestId('settings-pets-detected-preview-unreadable-pet')?.findByType('Image');
+            expect(image).toBeDefined();
+            await act(async () => image?.props.onError?.({ error: 'Invalid atlas' }));
+        }
+
+        for (const pet of [detectedPet, alternateDetectedPet]) {
+            const preview = screen.findByTestId(`settings-pets-detected-preview-${pet.petId}`);
+            expect(preview?.findAllByType('Image')).toHaveLength(1);
+        }
+        expect(screen.findByTestId('settings-pets-detected-preview-unreadable-pet-skeleton')).toBeNull();
+        expect(screen.findByTestId('settings-pets-detected-preview-unreadable-pet-unavailable')).not.toBeNull();
+    });
+
     it('shows a skeleton while detected Codex pet previews are loading', async () => {
         const preview = createDeferred<{
             sourceKey: string;
@@ -989,6 +1084,23 @@ describe('PetsSettingsScreen', () => {
 
         expect(screen.findByTestId('settings-pets-detected-codex-pets-empty')).not.toBeNull();
         expect(screen.findByTestId('settings-pets-detected-codex-pets-list')).toBeNull();
+    });
+
+    it.each([
+        { pets: [], hasPet: false },
+        { pets: [detectedPet], hasPet: true },
+    ])('discloses a partial Codex scan with results present: $hasPet', async ({ pets, hasPet }) => {
+        machineRpcWithServerScopeMock.mockImplementation(async ({ method }: { method: string }) =>
+            method === PET_DAEMON_RPC_METHODS.DISCOVER_PACKAGES ? { ok: true, pets, partial: true } : null,
+        );
+        const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
+        const screen = await renderScreen(<PetsSettingsScreen />);
+
+        await screen.pressByTestIdAsync('settings-pets-detect-codex-pets');
+
+        expect(screen.findByTestId('settings-pets-detected-codex-pets-partial')).not.toBeNull();
+        expect(screen.findByTestId('settings-pets-detected-codex-pets-empty')).toBeNull();
+        expect(screen.findByTestId('settings-pets-detected-source-blink-e2e-fixture') !== null).toBe(hasPet);
     });
 
     it('shows an error state when Codex pet detection fails', async () => {
@@ -1129,7 +1241,7 @@ describe('PetsSettingsScreen', () => {
         expect(screen.findByTestId('settings-pets-account-pet-card-grid')).not.toBeNull();
         expect(screen.findByTestId('settings-pets-account-tile-blink-e2e-fixture')).not.toBeNull();
         expect(screen.findByTestId('settings-pets-account-preview-blink-e2e-fixture')).not.toBeNull();
-        expect(screen.findByTestId('settings-pets-account-preview-blink-e2e-fixture-skeleton')).not.toBeNull();
+        expect(screen.findByTestId('settings-pets-account-preview-blink-e2e-fixture-unavailable')).not.toBeNull();
         expect(findSettingsItemByTestId(screen, 'settings-pets-select-source-account-blink-e2e-fixture')).toBeNull();
         expect(screen.findByTestId('settings-pets-select-source-account-blink-e2e-fixture')).not.toBeNull();
     });
@@ -1498,6 +1610,31 @@ describe('PetsSettingsScreen', () => {
         expect(screen.findByTestId('settings-pets-select-source-local-blink-e2e-fixture')).toBeNull();
     });
 
+    it('reports the daemon cleanup refusal and rediscovers the retained package after reopening', async () => {
+        localPetSourcesState.current = { [importedLocalPetMetadata.sourceKey]: importedLocalPetMetadata };
+        machineRpcWithServerScopeMock.mockImplementation(async ({ method }: { method: string }) => {
+            if (method === PET_DAEMON_RPC_METHODS.FORGET_LOCAL_PACKAGE) {
+                return { ok: false, errorCode: 'rate_limited', error: 'Pet removal is rate limited.' };
+            }
+            if (method === PET_DAEMON_RPC_METHODS.DISCOVER_PACKAGES) {
+                return { ok: true, pets: [{ ...importedLocalPet, packageFormat: PET_PACKAGE_FORMAT_CODEX_ATLAS_V1 }] };
+            }
+            return null;
+        });
+        const { Modal } = await import('@/modal');
+        const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
+        const screen = await renderScreen(<PetsSettingsScreen />);
+
+        await screen.pressByTestIdAsync('settings-pets-remove-from-device-blink-e2e-fixture');
+        expect(screen.findByTestId('settings-pets-select-source-local-blink-e2e-fixture')).toBeNull();
+        expect(Modal.alert).toHaveBeenCalledWith(expect.any(String), expect.stringContaining('rate_limited'));
+
+        await act(async () => { screen.unmount(); });
+        const reopened = await renderScreen(<PetsSettingsScreen />);
+        await reopened.pressByTestIdAsync('settings-pets-detect-codex-pets');
+        expect(reopened.findByTestId('settings-pets-select-source-local-blink-e2e-fixture')).not.toBeNull();
+    });
+
     it('deduplicates repeated remove presses while daemon removal is running', async () => {
         localPetSourcesState.current = {
             [importedLocalPetMetadata.sourceKey]: importedLocalPetMetadata,
@@ -1640,6 +1777,53 @@ describe('PetsSettingsScreen', () => {
         expect(upsertAccountPetSpy).not.toHaveBeenCalled();
     });
 
+    it('keeps discovery and local use on a foreign Home while blocking Account imports', async () => {
+        featureState.syncEnabled = true;
+        const sameHomeTarget = administrationTargetState.current!;
+        const { screen, PetsSettingsScreen } = await renderAccountPetImport();
+        machineRpcWithServerScopeMock.mockImplementation(async ({ method }: { method: string }) => {
+            if (method === PET_DAEMON_RPC_METHODS.DISCOVER_PACKAGES) return { ok: true, pets: [detectedPet] };
+            if (method === PET_DAEMON_RPC_METHODS.IMPORT_ACCOUNT_PACKAGE) {
+                return { ok: true, target: 'account', account: { ok: true, pet: accountPet } };
+            }
+            if (method === PET_DAEMON_RPC_METHODS.IMPORT_LOCAL_PACKAGE) return { importedPet: importedLocalPet };
+            return null;
+        });
+        const importId = 'settings-pets-import-to-account-blink-e2e-fixture';
+        await screen.pressByTestIdAsync('settings-pets-detect-codex-pets');
+        const importFromPreviousTarget = screen.findByTestId(importId)?.props.onPress;
+        expect(importFromPreviousTarget).toBeTypeOf('function');
+
+        administrationTargetState.current = {
+            ...sameHomeTarget,
+            target: { ...sameHomeTarget.target, serverIdentityId: 'identity-other' },
+            serverId: 'server-other',
+        };
+        await act(async () => { await importFromPreviousTarget(); });
+        await flushHookEffects();
+        expect.soft(machineRpcWithServerScopeMock.mock.calls.some(([request]) =>
+            request.method === PET_DAEMON_RPC_METHODS.IMPORT_ACCOUNT_PACKAGE)).toBe(false);
+
+        await act(async () => { screen.update(<PetsSettingsScreen />); });
+        await screen.pressByTestIdAsync('settings-pets-detect-codex-pets');
+        expect(machineRpcWithServerScopeMock).toHaveBeenCalledWith(expect.objectContaining({
+            serverId: 'server-other',
+            method: PET_DAEMON_RPC_METHODS.DISCOVER_PACKAGES,
+        }));
+        await screen.pressByTestIdAsync('settings-pets-use-on-this-device-blink-e2e-fixture');
+        expect(machineRpcWithServerScopeMock).toHaveBeenCalledWith(expect.objectContaining({
+            serverId: 'server-other',
+            method: PET_DAEMON_RPC_METHODS.IMPORT_LOCAL_PACKAGE,
+        }));
+        expect.soft(screen.findByTestId(importId)).toBeNull();
+        expect.soft(screen.findByTestId('settings-pets-select-source-account-blink-e2e-fixture')).toBeNull();
+
+        administrationTargetState.current = sameHomeTarget;
+        await act(async () => { screen.update(<PetsSettingsScreen />); });
+        await screen.pressByTestIdAsync('settings-pets-detect-codex-pets');
+        expect(screen.findByTestId(importId)).not.toBeNull();
+    });
+
     it('uses only the scoped account import action test id for one detected pet', async () => {
         featureState.syncEnabled = true;
         machineRpcWithServerScopeMock.mockImplementation(async ({ method }: { method: string }) => {
@@ -1674,6 +1858,12 @@ describe('PetsSettingsScreen', () => {
         });
         const { Modal } = await import('@/modal');
         expect(vi.mocked(Modal.alert).mock.lastCall).toBeUndefined();
+        expect(upsertAccountPetSpy).toHaveBeenCalledTimes(1);
+        expect(screen.findByTestId('settings-pets-select-source-account-blink-e2e-fixture')).not.toBeNull();
+
+        accountPetsState.current = {};
+        await screen.pressByTestIdAsync('settings-pets-detect-codex-pets');
+        expect(screen.findByTestId('settings-pets-select-source-account-blink-e2e-fixture')).toBeNull();
     });
 
     it('persists explicit account enablement and local device override actions', async () => {

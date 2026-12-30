@@ -239,6 +239,7 @@ jobs:
           ref: ${{ job.workflow_sha }}
           persist-credentials: false
           fetch-depth: 0
+          filter: blob:none
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -1145,12 +1146,12 @@ jobs:
           test -d "${PACKAGED_PAYLOAD_PATH}"
           PACKAGED_IROH_ROOT="${PACKAGED_PAYLOAD_PATH}/node_modules/@happier-dev/iroh-native"
           test -f "${PACKAGED_IROH_ROOT}/native/happier-iroh-native-lifecycle.${IROH_ADDON_TARGET}.node"
-          node "${PACKAGED_IROH_ROOT}/scripts/generate-native-release-evidence.mjs" \
+          node "${GITHUB_WORKSPACE}/packages/iroh-native/scripts/generate-native-release-evidence.mjs" \
             --manifest-path "${GITHUB_WORKSPACE}/packages/iroh-native/rust/Cargo.toml" \
             --output-dir "${PACKAGED_IROH_ROOT}/release-evidence" \
             --check
-          node "${PACKAGED_IROH_ROOT}/scripts/verify-node-addon-load.mjs" --package-root "$PACKAGED_IROH_ROOT"
-          bun "${PACKAGED_IROH_ROOT}/scripts/verify-node-addon-load.mjs" --package-root "$PACKAGED_IROH_ROOT"
+          node "${GITHUB_WORKSPACE}/packages/iroh-native/scripts/verify-node-addon-load.mjs" --package-root "$PACKAGED_IROH_ROOT"
+          bun "${GITHUB_WORKSPACE}/packages/iroh-native/scripts/verify-node-addon-load.mjs" --package-root "$PACKAGED_IROH_ROOT"
           PACKAGED_IROH_SMOKE="${PACKAGED_PAYLOAD_PATH}/iroh-native-compiled-smoke${IROH_COMPILED_SMOKE_SUFFIX}"
           cp "${GITHUB_WORKSPACE}/dist/iroh-native-compiled-smoke${IROH_COMPILED_SMOKE_SUFFIX}" "$PACKAGED_IROH_SMOKE"
           "$PACKAGED_IROH_SMOKE"
@@ -1557,6 +1558,7 @@ jobs:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
 
       - name: Setup Node

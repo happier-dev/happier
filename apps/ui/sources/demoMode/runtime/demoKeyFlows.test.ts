@@ -2,8 +2,10 @@
 import { afterAll, expect, it, vi } from 'vitest';
 import { ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import type { DemoStory } from '@happier-dev/protocol/demo/story';
 import { decodeTerminalStreamBytesFrame } from '@happier-dev/protocol/terminal/stream';
 import { installBrowserStorageLockBoundary } from '@/dev/testkit/harness/browserStorageLockBoundary';
+import type { createDiscussionClient } from '@/sync/api/discussions/discussionActions';
 import { installDemoBrowserStorage } from './demoStorage';
 import type { DemoClock } from './turnPlayer';
 
@@ -146,7 +148,6 @@ it('holds an idle terminal read, wakes on input and settles on close without tim
     expect(next.ok && next.frames.some(frame => frame.t === 'bytes'
         && new TextDecoder().decode(decodeTerminalStreamBytesFrame(frame)).includes(story.checkout.root))).toBe(true);
     if (!next.ok) throw new Error(next.code);
-    expect(await term.machineTerminalStreamAcknowledge(machine, { terminalId, ackedByteOffset: next.nextByteOffset }, opts)).toEqual({ ok: true });
     expect(await term.machineTerminalStreamSendInput(machine, { terminalId, event: { t: 'text', text: 'unknown\r' } }, opts)).toEqual({ ok: true });
     const help = await read(next.nextByteOffset);
     if (!help.ok) throw new Error(help.code);
@@ -198,6 +199,11 @@ it('opens and closes the mounted terminal through the demo Account lifetime', as
     } finally { await hook.unmount(); }
 });
 
+function demoComposerReply({ discussionId, localId, replyTarget, content }: DemoStory['discussion']['reply']) {
+    if (!localId) throw new Error('Expected a local ID for the demo reply');
+    return { discussionId, localId, replyTarget, content } satisfies Parameters<ReturnType<typeof createDiscussionClient>['reply']>[0];
+}
+
 it('reconciles Discussion replies and preserves exact-read refusals through the client', async () => {
     const setTimeout = vi.fn(globalThis.setTimeout);
     const { backend, story, scope } = await bootDemoRuntime(new URL('/?capture', location.origin), { now: Date.now, setTimeout, clearTimeout });
@@ -206,7 +212,8 @@ it('reconciles Discussion replies and preserves exact-read refusals through the 
     const { DISCUSSION_HTTP_PATHS_V1, DiscussionExactMessagesResponseV1Schema, DiscussionAttentionResponseV1Schema } =
         await import('@happier-dev/protocol/discussions/api');
     const client = () => createDiscussionClient({ scope, availability: 'available' });
-    const { summary, messages, reply } = story.discussion;
+    const { summary, messages } = story.discussion;
+    const reply = demoComposerReply(story.discussion.reply);
     expect(await client().list()).toMatchObject({ kind: 'succeeded', value: { discussions: [{ id: summary.id }] } });
     expect(await client().get(summary.id)).toMatchObject({ kind: 'succeeded' });
     expect(await client().read(summary.id, { limit: 1 })).toMatchObject({ kind: 'succeeded', value: { hasMoreOlder: true, messages: [messages[1]] } });
@@ -217,7 +224,7 @@ it('reconciles Discussion replies and preserves exact-read refusals through the 
     const draftAddress = { kind: 'discussion', discussionId: summary.id } as const;
     const { captureSessionDraftCurrentness } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
     const currentness = captureSessionDraftCurrentness({ scope, address: draftAddress });
-    expect(await repository().post({ ...reply, localId: reply.localId!,
+    expect(await repository().post({ ...reply,
         draftSubmission: { scope, address: draftAddress, currentness } })).toMatchObject({ kind: 'succeeded', value: { message: { localId: reply.localId } } });
     expect(await client().reply(reply)).toMatchObject({ kind: 'succeeded', value: { messageSeq: 3 } });
     expect(await client().read(summary.id, { localId: reply.localId })).toMatchObject({ kind: 'succeeded', value: { messages: [{ localId: reply.localId }] } });
@@ -292,7 +299,8 @@ it('serves Workflow pages and refreshes the submitted run through scoped invalid
             expect(await call('workflow.run.start', start)).toMatchObject({ admission: 'existing', run: { id: runId } });
             expect(await call('workflow.run.list', { runIds: [runId] })).toMatchObject({ runs: [{ id: runId }] });
             const discussion = createDiscussionClient({ scope, availability: 'available' });
-            const { summary, reply } = story.discussion;
+            const { summary } = story.discussion;
+            const reply = demoComposerReply(story.discussion.reply);
             expect(await discussion.reply(reply)).toMatchObject({ kind: 'succeeded', value: { messageSeq: summary.messageSeq + 1 } });
             expect(await discussion.read(summary.id)).toMatchObject({ kind: 'succeeded', value: { messageSeq: summary.messageSeq + 1 } });
             await vi.advanceTimersByTimeAsync(story.workflow.runSteps.at(-1)!.atMs);

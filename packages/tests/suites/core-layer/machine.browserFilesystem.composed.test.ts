@@ -7,7 +7,11 @@ import { io } from 'socket.io-client';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema,
     ExternalActionResponseEnvelopeV1Schema, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1,
 } from '@happier-dev/protocol/actions/externalActionApi';
-import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { isManagedControllerCodecActionV1, sealExternalActionRequesterAccountContextV1,
+    sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { openExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
     type MachineInstallationIdentityV1 } from '@happier-dev/protocol';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -20,6 +24,7 @@ import { ApiMachineClient } from '../../../../apps/cli/src/api/apiMachine';
 import { ApiClient } from '../../../../apps/cli/src/api/api';
 import { RpcHandlerManager } from '../../../../apps/cli/src/api/rpc/RpcHandlerManager';
 import { readOrCreateInstallationIdentity } from '../../../../apps/cli/src/daemon/identity/store';
+import { readInstallationXWingPublicKey } from '../../../../apps/cli/src/daemon/identity/readInstallationXWingPublicKey';
 import { withConfiguredDaemonTestHome } from '../../../../apps/cli/src/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { writeStoredCredentialsForServerId } from '../../../../apps/cli/src/persistence';
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
@@ -38,6 +43,7 @@ interface BrowserMachineHome {
     readReceiverAdmission(): { connected: boolean; installationVerified: boolean; externalRegistered: boolean };
     readOwnerMintPrerequisites(): Promise<Readonly<{ credentialVerified: boolean; credentialKind?: string;
         credentialAuthority?: string; signedEpochCurrent: boolean; physicalMachineCurrent: boolean }>>;
+    createOwnerApiToken(label: string): Promise<string>;
     setProtectedSupport(supported: boolean): Promise<void>;
     close(): Promise<void>;
 }
@@ -51,10 +57,11 @@ it('preserves browser owner identity through Home HTTP Action forwarding and the
         env: { HAPPIER_ACTIVE_SERVER_ID: serverId, HAPPIER_SERVER_URL: undefined } }, async ({ homeDir: directory }) => {
         const installation = await readOrCreateInstallationIdentity();
         const { startBrowserMachineActionServer } = await import(serverTestkitPath) as {
-            startBrowserMachineActionServer(input: { machineId: string; installation: MachineInstallationIdentityV1; happyHomeDir: string }): Promise<BrowserMachineHome>;
+            startBrowserMachineActionServer(input: { machineId: string; installation: MachineInstallationIdentityV1; installationXWingPublicKey: string; happyHomeDir: string }): Promise<BrowserMachineHome>;
         };
         const machineId = 'browser-filesystem-machine';
-        const home = await startBrowserMachineActionServer({ machineId, installation, happyHomeDir: directory });
+        const home = await startBrowserMachineActionServer({ machineId, installation,
+            installationXWingPublicKey: await readInstallationXWingPublicKey(installation), happyHomeDir: directory });
         let machine: ApiMachineClient | undefined;
         let daemon: Awaited<ReturnType<typeof createRequesterSessionControlRuntimeFixture>> | undefined;
         const browsers: ReturnType<typeof io>[] = [];
@@ -79,8 +86,12 @@ it('preserves browser owner identity through Home HTTP Action forwarding and the
                 const api = await ApiClient.create({ token: home.installedToken, encryption: null });
                 const snapshot = await api.getMachine(machineId);
                 if (!snapshot) throw new Error('Missing real Home Machine content projection');
-                machine = api.machineSyncClient(snapshot, { runtimeId: randomUUID(), startupSource: 'manual', serviceManaged: false },
-                    { resolveCurrentServerIdentityId: () => home.homeId, directPeerServerLifecycle: transfers });
+                machine = await api.machineSyncClient(snapshot, { runtimeId: randomUUID(), startupSource: 'manual', serviceManaged: false },
+                    { resolveCurrentServerIdentityId: () => home.homeId, directPeerServerLifecycle: transfers,
+                        agentIsolation: { read: () => ({
+                            enabled: true, status: { kind: 'unavailable', code: 'provisioning_unavailable' },
+                            workspaceRoots: [directory],
+                        }) } });
                 const owner = daemon.runtime.externalActionIngressOwner;
                 if (!owner) throw new Error('Missing actual daemon external Action owner');
                 expect(owner.externalActionMachineRequestPrivateKey !== undefined).toBe(true);
@@ -122,8 +133,16 @@ it('preserves browser owner identity through Home HTTP Action forwarding and the
                     .toMatchObject({ success: true, entries: expect.arrayContaining([expect.objectContaining({ name: 'ordinary.txt', type: 'file' })]) });
                 const action = async (token: string, actionId: string, input: unknown,
                     authority: 'present_user' | 'account_automation' = 'present_user'):
-                    Promise<ReturnType<typeof ExternalActionResponseEnvelopeV1Schema.parse>['execution']> => {
-                    const envelope = { v: 1, requestId: randomUUID(), target: { kind: 'machine', machineId }, input };
+                    Promise<ActionExecuteResult> => {
+                    const target = { kind: 'machine', machineId } as const;
+                    const requestId = randomUUID();
+                    const binding = { serverIdentityId: home.homeId, accountId: home.memberAccountId, actionId, requestId, target,
+                        authentication: { kind: 'account', tokenEpoch: 0 } as const };
+                    const material = token === home.memberToken && isManagedControllerCodecActionV1(binding)
+                        ? { type: 'dataKey' as const, machineKey: randomBytes(32) } : undefined;
+                    const envelope = material ? sealExternalActionRequestV2({ binding, material, input, randomBytes,
+                        writePolicy: 'invocation', projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 })
+                        : { v: 1 as const, requestId, target, input };
                     const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json',
                         ...(authority === 'account_automation' ? { [AUTHORITY_CEILING_HEADER_V1]: authority } : {}) };
                     // Exact UI sequence: mint current Home authority, seal the requester
@@ -144,17 +163,26 @@ it('preserves browser owner identity through Home HTTP Action forwarding and the
                     expect(parsedAuthorization.success).toBe(true);
                     if (!parsedAuthorization.success) throw new Error('invalid_execution_authorization_response');
                     const authorization = parsedAuthorization.data;
-                    const executionAuthorization = 'authentication' in authorization.binding ? sealExternalActionRequesterAccountContextV1({ authorization,
-                        credentials: { token, encryption: null }, purpose: { kind: 'external_action' },
-                        ...(await readAuthorizationRecipientV1(authorization))!, randomBytes,
-                        invocation: { caller: { kind: 'host' }, surface: 'ui', authority } }) : authorization;
+                    let executionAuthorization = authorization;
+                    if ('authentication' in authorization.binding) {
+                        const recipient = await readAuthorizationRecipientV1(authorization);
+                        if (!recipient) throw new Error('Missing admitted Machine recipient');
+                        const invocation = { caller: { kind: 'host' }, surface: 'ui', authority } as const;
+                        executionAuthorization = material
+                            ? sealManagedControllerActionCodecV1({ authorization, material, ...recipient, randomBytes, invocation })
+                            : sealExternalActionRequesterAccountContextV1({ authorization, credentials: { token },
+                                purpose: { kind: 'external_action' }, ...recipient, randomBytes, invocation });
+                    }
                     const response = await fetch(`${home.baseUrl}/v1/actions/${actionId}`, { method: 'POST', headers,
                         body: JSON.stringify({ v: 1, machineId, envelope, executionAuthorization }) });
                     const result: unknown = await response.json();
                     const safeResponse = result && typeof result === 'object' ? Object.fromEntries(['code', 'errorCode']
                         .flatMap(key => typeof Reflect.get(result, key) === 'string' ? [[key, Reflect.get(result, key)]] : [])) : {};
                     expect(response.status, JSON.stringify(safeResponse)).toBe(200);
-                    const execution = ExternalActionResponseEnvelopeV1Schema.parse(result).execution;
+                    const execution = envelope.v === 2 && material
+                        ? openExternalActionResponseV2({ envelope: result, binding, material, request: envelope })
+                        : ExternalActionResponseEnvelopeV1Schema.parse(result).execution;
+                    if (!execution) throw new Error('Unable to open the Machine Action response');
                     if (!execution.ok) console.info(JSON.stringify({ gate: 'browser-machine-action', actionId,
                         authority, ok: false, errorCode: execution.errorCode }));
                     return execution;
@@ -208,10 +236,10 @@ it('preserves browser owner identity through Home HTTP Action forwarding and the
                 await expect(action(home.memberToken, 'action.spec.get', { id: 'daemon.filesystem.readFile' }))
                     .resolves.toMatchObject({ ok: true, result: { actionSpec: { id: 'daemon.filesystem.readFile' } } });
                 await expect(action(home.memberToken, 'daemon.filesystem.readFile', { rootPath: directory, path }))
-                    .resolves.toMatchObject({ ok: false, errorCode: 'filesystem_identity_custody_unavailable' });
+                    .resolves.toMatchObject({ ok: false, errorCode: 'agent_isolation_unavailable' });
                 await expect(action(home.memberToken, 'daemon.filesystem.writeFile', { rootPath: directory, path,
                     content: Buffer.from('forbidden-member-edit').toString('base64') }))
-                    .resolves.toMatchObject({ ok: false, errorCode: 'filesystem_identity_custody_unavailable' });
+                    .resolves.toMatchObject({ ok: false, errorCode: 'agent_isolation_unavailable' });
                 for (const [method, params] of [
                     [RPC_METHODS.READ_FILE, { rootPath: directory, path }],
                     [RPC_METHODS.LIST_DIRECTORY, { rootPath: directory, path: '.' }],
@@ -226,9 +254,8 @@ it('preserves browser owner identity through Home HTTP Action forwarding and the
                     expect.soft(denied).not.toHaveProperty('entries');
                 }
                 expect.soft(transfers.getState().publishedTransferCount).toBe(1);
-                const memberTerminals = await raw(memberBrowser, RPC_METHODS.DAEMON_TERMINAL_LIST, {});
-                expect.soft(memberTerminals).toMatchObject({ errorCode: 'agent_isolation_unavailable' });
-                expect.soft(memberTerminals).not.toHaveProperty('terminals');
+                await expect.soft(raw(memberBrowser, RPC_METHODS.DAEMON_TERMINAL_LIST, { machineShell: true }))
+                    .resolves.toMatchObject({ ok: true, terminals: [], machineShell: { ok: false } });
                 const memberCapabilityRoot = join(directory, 'member-capability');
                 const capabilityRefusal = await raw(memberBrowser, RPC_METHODS.CAPABILITIES_INVOKE, { id: 'tool.plugins', method: 'create', params: {
                     targetDir: memberCapabilityRoot, pluginId: 'review.member', displayName: 'Refused member fixture' } })
@@ -280,37 +307,33 @@ it('preserves browser owner identity through Home HTTP Action forwarding and the
                     execution: safeFailure(execution) })).toBe('executed');
                 expect(await readFile(approvedPath, 'utf8')).toBe('approved-automation-effect');
 
-                // Home permits different-effect umbrella resolution for PAT
-                // roots only. An Account/terminal root must not borrow approval
-                // to expand its effect family, even for the physical custodian.
-                const umbrellaPath = join(directory, 'approved-umbrella.txt');
-                await writeFile(umbrellaPath, 'before-umbrella');
-                const umbrella = await action(home.installedToken, 'approval.request.create', {
+                // An Account proposal keeps its original Home root. The
+                // installation witnesses the exact effect the person approves.
+                const proposalPath = join(directory, 'approved-account-proposal.txt');
+                await writeFile(proposalPath, 'before-approval');
+                const proposalInput = { rootPath: directory, path: proposalPath,
+                    content: Buffer.from('approved-account-effect').toString('base64') };
+                const proposal = await action(home.installedToken, 'approval.request.create', {
                     actionId: 'daemon.filesystem.writeFile', summary: 'Request a filesystem write', createdBy: { surface: 'system' },
-                    actionArgs: { rootPath: directory, path: umbrellaPath,
-                        content: Buffer.from('approved-umbrella-effect').toString('base64') },
+                    actionArgs: proposalInput,
                 }, 'account_automation');
-                expect(umbrella, JSON.stringify(safeFailure(umbrella))).toMatchObject({ ok: true });
-                if (!umbrella.ok || !umbrella.result || typeof umbrella.result !== 'object'
-                    || !('artifactId' in umbrella.result) || typeof umbrella.result.artifactId !== 'string') {
-                    throw new Error('umbrella_approval_not_created');
-                }
-                const umbrellaId = umbrella.result.artifactId;
-                expect(await readFile(umbrellaPath, 'utf8')).toBe('before-umbrella');
+                expect(proposal, JSON.stringify(safeFailure(proposal))).toMatchObject({ ok: true });
+                const proposalId = proposal.ok && proposal.result && typeof proposal.result === 'object'
+                    && 'artifactId' in proposal.result && typeof proposal.result.artifactId === 'string' ? proposal.result.artifactId : null;
+                if (!proposalId) throw new Error('account_proposal_not_created');
+                const storedProposal = await approvalStore.approvalsGet({ artifactId: proposalId });
+                expect(storedProposal?.status).toBe('open');
+                if (!storedProposal || storedProposal.v !== 2) throw new Error('account_proposal_missing_origin');
+                const proposalAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse(
+                    storedProposal.executionOriginV1.externalActionExecutionAuthorization,
+                );
+                expect(proposalAuthorization.binding.actionId).toBe('approval.request.create');
+                expect(storedProposal.actionId).toBe('daemon.filesystem.writeFile');
+                expect(storedProposal.actionArgs).toMatchObject(proposalInput);
+                expect(await readFile(proposalPath, 'utf8')).toBe('before-approval');
                 const patPath = join(directory, 'approved-pat-umbrella.txt');
                 await writeFile(patPath, 'before-pat-approval');
-                // The Home helper initialized this existing canonical issuer;
-                // no test token producer or private admission is substituted.
-                // This genuine cross-app module boundary follows the Home
-                // helper's nonliteral import, keeping Server's @ alias local.
-                const serverAuthPath = '../../../../apps/server/sources/app/auth/auth';
-                const { auth }: { auth: {
-                    verifyTokenForRoute(token: string): Promise<unknown>;
-                    createApiToken(input: Readonly<{ accountId: string; tokenId: string; label: string }>): Promise<Readonly<{ token: string }>>;
-                } } = await import(serverAuthPath);
-                expect(await auth.verifyTokenForRoute(home.ownerToken) !== null).toBe(true);
-                const { token: ownerPatToken } = await auth.createApiToken({ accountId: home.ownerAccountId,
-                    tokenId: randomUUID(), label: 'Browser approval fixture' });
+                const ownerPatToken = await home.createOwnerApiToken('Browser approval fixture');
                 const patProposal = await action(ownerPatToken, 'approval.request.create', {
                     actionId: 'daemon.filesystem.writeFile', summary: 'Request a PAT filesystem write', createdBy: { surface: 'system' },
                     actionArgs: { rootPath: directory, path: patPath, content: Buffer.from('approved-pat-effect').toString('base64') },
@@ -331,16 +354,13 @@ it('preserves browser owner identity through Home HTTP Action forwarding and the
                 expect(patSettled?.status, JSON.stringify({ currentStatus: patSettled?.status,
                     execution: safeFailure(patExecution) })).toBe('executed');
                 expect(await readFile(patPath, 'utf8')).toBe('approved-pat-effect');
-                const umbrellaDecision = await action(home.ownerToken, 'approval.request.decide', {
-                    artifactId: umbrellaId, decision: 'approve', serverIdentityId: home.homeId,
+                const proposalDecision = await action(home.ownerToken, 'approval.request.decide', {
+                    artifactId: proposalId, decision: 'approve', serverIdentityId: home.homeId,
                 });
-                expect(umbrellaDecision, JSON.stringify(safeFailure(umbrellaDecision))).toMatchObject({ ok: true });
-                const umbrellaSettled = await approvalStore.approvalsGet({ artifactId: umbrellaId });
-                const umbrellaExecution = umbrellaSettled && 'execution' in umbrellaSettled ? umbrellaSettled.execution : undefined;
-                expect(umbrellaSettled?.status, JSON.stringify({ currentStatus: umbrellaSettled?.status,
-                    execution: safeFailure(umbrellaExecution) })).toBe('failed');
-                expect(safeFailure(umbrellaExecution)).toMatchObject({ errorCode: 'approval_stale' });
-                expect(await readFile(umbrellaPath, 'utf8')).toBe('before-umbrella');
+                expect(proposalDecision, JSON.stringify(safeFailure(proposalDecision))).toMatchObject({ ok: true });
+                const proposalSettled = await approvalStore.approvalsGet({ artifactId: proposalId });
+                expect(proposalSettled?.status).toBe('executed');
+                expect(await readFile(proposalPath, 'utf8')).toBe('approved-account-effect');
             });
         } finally {
             filesystemWarnings.mockRestore();

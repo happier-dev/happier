@@ -49,7 +49,7 @@ on:
       resume_workflow:
         description: "Recovery — Workflow that produced the origin's desktop artifacts"
         required: false
-        default: nightly-dev.yml
+        default: release.yml
         type: choice
         options:
           - nightly-dev.yml
@@ -69,7 +69,7 @@ on:
       resume_workflow:
         description: "Workflow that produced the admitted desktop origin"
         required: false
-        default: nightly-dev.yml
+        default: release.yml
         type: string
       candidate_cli_version:
         description: "Published CLI candidate for the desktop setup gate"
@@ -203,7 +203,7 @@ jobs:
     uses: ./.github/workflows/resolve-release-resume.yml
     with:
       origin_run_id: ${{ inputs.resume_run_id }}
-      expected_workflow: ${{ format('.github/workflows/{0}', inputs.resume_workflow || 'nightly-dev.yml') }}
+      expected_workflow: ${{ format('.github/workflows/{0}', inputs.resume_workflow || 'release.yml') }}
       expected_channel: ${{ inputs.environment }}
       expected_source_sha: ${{ inputs.source_ref }}
       expected_operation_id: ${{ inputs.resume_operation_id || '' }}
@@ -984,6 +984,7 @@ jobs:
           ref: ${{ job.workflow_sha }}
           # Compare predecessor setup files against characterized immutable desktop tags.
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
 
       - name: Setup Node

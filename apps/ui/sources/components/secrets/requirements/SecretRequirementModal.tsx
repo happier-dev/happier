@@ -11,7 +11,6 @@ import type { CustomModalInjectedProps } from '@/modal';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import { t } from '@/text';
 import { useMachineEnvPresence } from '@/hooks/machine/useMachineEnvPresence';
-import { getActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { SecretsList } from '@/components/secrets/SecretsList';
 import { useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalog';
 import { ItemListStatic } from '@/components/ui/lists/ItemList';
@@ -22,7 +21,6 @@ import { resolveMachineReachability } from '@/sync/domains/machines/reachability
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
@@ -34,6 +32,7 @@ import { useScrollViewWheelScrollTo } from '@/components/ui/scroll/useScrollView
 import { Icon } from '@/components/ui/icons/Icon';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { resolveStrictProfileSecretSource } from '@/utils/secrets/strictProfileSecretSource';
 
 
 export type SecretRequirementModalResult =
@@ -58,6 +57,8 @@ export type SecretRequirementModalProps = CustomModalInjectedProps & Readonly<{
      */
     secretEnvVarNames?: ReadonlyArray<string>;
     machineId: string | null;
+    /** Home of the launch Machine, independent of the Saved Secrets Account scope. */
+    machineServerId?: string;
     defaultSecretId: string | null;
     selectedSavedSecretId?: string | null;
     /**
@@ -85,6 +86,8 @@ export type SecretRequirementModalProps = CustomModalInjectedProps & Readonly<{
     allowManage?: boolean;
     onResolve: (result: SecretRequirementModalResult) => void;
     allowSessionOnly?: boolean;
+    /** A Machine launch takes Saved Secret references, with Machine environment as the fallback. */
+    strictLaunch?: boolean;
     /** Exact Home feature decision; false keeps personal choices but never observes shared rows. */
     sharedSavedSecretsEnabled?: boolean;
     /** Exact Account/Home for mounted cross-Home launchers. */
@@ -167,29 +170,31 @@ export function SecretRequirementModal(props: SecretRequirementModalProps) {
     }, [normalizedSecretEnvVarName, props.secretEnvVarNames]);
 
     const [activeEnvVarName, setActiveEnvVarName] = React.useState(() => normalizedSecretEnvVarName);
-    const activeServerId = Object.prototype.hasOwnProperty.call(props, 'accountScope')
-        ? props.accountScope?.serverId ?? '' : getActiveServerId();
-    const { binding } = useServerCredentialAccountScopeBinding(activeServerId);
-    const machineScope = binding?.isCurrent() && (!props.accountScope || areServerAccountScopesEqual(binding.scope, props.accountScope))
-        ? binding.scope : null;
+    const { machineServerId } = props;
+    const machineId = machineServerId ? props.machineId : null;
+    const { binding } = useServerCredentialAccountScopeBinding(machineId ? machineServerId : null);
+    const machineScope = binding?.isCurrent() ? binding.scope : null;
     const envPresence = useMachineEnvPresence(
-        props.machineId,
+        machineId,
         secretEnvVarNames,
-        { ttlMs: 2 * 60_000, serverId: activeServerId },
+        { ttlMs: 2 * 60_000, serverId: machineServerId },
     );
-    const machine = useServerScopedMachine(activeServerId, props.machineId ?? '');
+    const machine = useServerScopedMachine(machineServerId, machineId);
     const observedMachines = React.useMemo(() => machine ? [machine] : [], [machine]);
     const presenceNowMs = useMachinePresenceNowMs(observedMachines);
-    const reachabilityRevision = useMachineReachabilityRevision(Boolean(machine && machineScope), machineScope ?? undefined, props.machineId);
+    const reachabilityRevision = useMachineReachabilityRevision(Boolean(machine && machineScope), machineScope ?? undefined, machineId);
 
     const variant: SecretRequirementModalVariant = props.variant ?? 'requirement';
+    const strictLaunch = variant === 'requirement' && props.strictLaunch === true;
+    const allowSessionOnly = !strictLaunch && props.allowSessionOnly !== false;
 
     const [sessionOnlyValue, setSessionOnlyValue] = React.useState(() => {
         const initial = props.sessionOnlySecretValueByEnvVarName?.[activeEnvVarName];
         return typeof initial === 'string' ? initial : '';
     });
     const sessionOnlyInputRef = React.useRef<React.ElementRef<typeof TextInput> | null>(null);
-    const [selectedSource, setSelectedSource] = React.useState<'machine' | 'saved' | 'once' | null>(() => {
+    const [chosenSource, setSelectedSource] = React.useState<'machine' | 'saved' | 'once' | null>(() => {
+        if (strictLaunch) return null;
         if (variant === 'defaultForProfile') return 'saved';
         const selectedRaw = props.selectedSecretIdByEnvVarName?.[activeEnvVarName];
         const hasSessionOnly = typeof props.sessionOnlySecretValueByEnvVarName?.[activeEnvVarName] === 'string'
@@ -236,28 +241,29 @@ export function SecretRequirementModal(props: SecretRequirementModalProps) {
         }
         if (props.machineId) sources.push('machine');
         sources.push('saved');
-        if (props.allowSessionOnly !== false) sources.push('once');
+        if (allowSessionOnly) sources.push('once');
         return sources;
-    }, [props.allowSessionOnly, props.machineId, variant]);
+    }, [allowSessionOnly, props.machineId, variant]);
 
     React.useEffect(() => {
-        if (selectedSource && allowedSources.includes(selectedSource)) return;
+        if (strictLaunch) return;
+        if (chosenSource && allowedSources.includes(chosenSource)) return;
         if (variant === 'defaultForProfile') {
             setSelectedSource('saved');
             return;
         }
         setSelectedSource(null);
-    }, [allowedSources, localDefaultSecretId, props.defaultSecretId, props.machineId, selectedSource, variant]);
+    }, [allowedSources, chosenSource, localDefaultSecretId, props.defaultSecretId, props.machineId, strictLaunch, variant]);
 
     // When "Use once" is selected, focus the input. This avoids cases where touch handling
     // inside nested modal/list layouts makes the TextInput hard to focus.
     React.useEffect(() => {
-        if (selectedSource !== 'once') return;
+        if (strictLaunch || chosenSource !== 'once') return;
         const id = setTimeout(() => {
             sessionOnlyInputRef.current?.focus();
         }, 50);
         return () => clearTimeout(id);
-    }, [selectedSource]);
+    }, [chosenSource, strictLaunch]);
 
     const machineEnvTitle = React.useMemo(() => {
         const envName = activeEnvVarName || t('profiles.requirements.secretRequired');
@@ -295,12 +301,24 @@ export function SecretRequirementModal(props: SecretRequirementModalProps) {
         return null;
     }, [activeEnvVarName, normalizedSecretEnvVarName, props.defaultSecretId, props.defaultSecretIdByEnvVarName]);
 
+    const launchSource = strictLaunch ? resolveStrictProfileSecretSource({
+        selectedReference: activeSelectedSavedSecretId,
+        defaultReference: activeDefaultSecretId,
+        machineEnvironmentReady: machineHasRequiredSecret === true,
+        required: true,
+    }) : null;
+    // Choosing Machine clears the per-launch override. A Preset binding still wins.
+    const showMachineChoice = Boolean(props.machineId && !launchSource?.defaultRef);
+    const selectedSource = launchSource
+        ? chosenSource === 'saved' || launchSource.source.kind !== 'machine_environment' ? 'saved' : 'machine'
+        : chosenSource;
+
     const [showChoiceDropdown, setShowChoiceDropdown] = React.useState(false);
     const [showEnvVarDropdown, setShowEnvVarDropdown] = React.useState(false);
 
     // If the machine env option is disabled, never show it as the selected option.
     React.useEffect(() => {
-        if (variant !== 'requirement') return;
+        if (variant !== 'requirement' || strictLaunch) return;
         if (selectedSource === 'machine' && machineHasRequiredSecret !== true) {
             setSelectedSource('saved');
         }
@@ -320,9 +338,10 @@ export function SecretRequirementModal(props: SecretRequirementModalProps) {
             }
             setSelectedSource('saved');
         }
-    }, [activeDefaultSecretId, machineHasRequiredSecret, props.machineId, selectedSource, variant]);
+    }, [activeDefaultSecretId, machineHasRequiredSecret, props.machineId, selectedSource, strictLaunch, variant]);
 
     React.useEffect(() => {
+        if (strictLaunch) return;
         // When switching which env var we're resolving, restore any stored session-only value
         // and default the source based on current state.
         const nextSessionOnly = props.sessionOnlySecretValueByEnvVarName?.[activeEnvVarName];
@@ -362,6 +381,7 @@ export function SecretRequirementModal(props: SecretRequirementModalProps) {
         props.machineId,
         props.selectedSecretIdByEnvVarName,
         props.sessionOnlySecretValueByEnvVarName,
+        strictLaunch,
         variant,
     ]);
 
@@ -452,6 +472,7 @@ export function SecretRequirementModal(props: SecretRequirementModalProps) {
                                     ),
                                 }))}
                                 onSelect={(id) => {
+                                    if (strictLaunch) setSelectedSource(null);
                                     setActiveEnvVarName(id);
                                 }}
                             />
@@ -544,7 +565,7 @@ export function SecretRequirementModal(props: SecretRequirementModalProps) {
                                     </View>
                                 )}
                                 items={[
-                                    ...(props.machineId ? [{
+                                    ...(showMachineChoice ? [{
                                         id: 'machine',
                                         title: machineEnvTitle,
                                         subtitle: machineEnvSubtitle,
@@ -565,7 +586,7 @@ export function SecretRequirementModal(props: SecretRequirementModalProps) {
                                             </View>
                                         ),
                                     },
-                                    ...(props.allowSessionOnly !== false ? [{
+                                    ...(allowSessionOnly ? [{
                                         id: 'once',
                                         title: t('profiles.requirements.options.enterOnce.title'),
                                         subtitle: t('profiles.requirements.options.enterOnce.subtitle'),
@@ -578,14 +599,14 @@ export function SecretRequirementModal(props: SecretRequirementModalProps) {
                                 ]}
                                 onSelect={(id) => {
                                     if (id === 'machine') {
-                                        if (machineHasRequiredSecret === true) {
+                                        if (showMachineChoice && machineHasRequiredSecret === true) {
                                             setSelectedSource('machine');
                                             props.onResolve({ action: 'useMachine', envVarName: activeEnvVarName });
                                             props.onClose();
                                         }
                                         return;
                                     }
-                                    setSelectedSource(id as any);
+                                    if (id === 'saved' || (id === 'once' && allowSessionOnly)) setSelectedSource(id);
                                 }}
                             />
                         </ItemGroup>
@@ -610,7 +631,9 @@ export function SecretRequirementModal(props: SecretRequirementModalProps) {
                             noneSubtitle={variant === 'defaultForProfile' ? t('secrets.noneSubtitle') : undefined}
                             selectedId={variant === 'defaultForProfile'
                                 ? (localDefaultSecretId ?? '')
-                                : (activeSelectedSavedSecretId ?? '')
+                                : (launchSource?.source.kind === 'saved_reference'
+                                    ? launchSource.source.reference
+                                    : activeSelectedSavedSecretId ?? '')
                             }
                             onSelectId={(id) => {
                                 if (variant === 'defaultForProfile') {
@@ -671,7 +694,7 @@ export function SecretRequirementModal(props: SecretRequirementModalProps) {
                         </ItemGroup>
                     ) : null}
 
-                    {selectedSource === 'once' && props.allowSessionOnly !== false && (
+                    {selectedSource === 'once' && allowSessionOnly && (
                         <ItemGroup title={t('profiles.requirements.sections.useOnceTitle')} description={t('profiles.requirements.sections.useOnceFooter')}>
                             <View style={{ paddingHorizontal: theme.space.s16, paddingTop: theme.space.s12, paddingBottom: theme.space.s16 }}>
                                 <Text style={styles.fieldLabel}>{t('profiles.requirements.sections.useOnceLabel')}</Text>

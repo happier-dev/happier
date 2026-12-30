@@ -3,7 +3,7 @@ import { applyFeatureDependencies, evaluateServerFeatureDecisions } from '@happi
 import { evaluateFeatureBuildPolicy, type FeatureBuildPolicy } from '@happier-dev/protocol/features/buildPolicy';
 import { FEATURE_IDS, FEATURE_CATALOG, getCanonicalFeatureId, isFeatureServerRepresented, type FeatureId } from '@happier-dev/protocol/features/catalog';
 import { FeatureGatesSchema } from '@happier-dev/protocol/features/payload/featureGatesSchema';
-import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { readServerEnabledBit, tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { type FeatureDecision } from '@happier-dev/protocol/features/decision';
 
 import type { ServerFeatureResolver } from './serverFeatureRegistry';
@@ -472,6 +472,10 @@ function evaluateServerFeaturePayloadUncached(
     // 2) Enforce dependencies between represented server features to a fixed point.
     applyFeatureDependencies({ serverPayload: payload });
     applyBrowserCapabilityFeatureGateClosure(payload);
+    if (readServerEnabledBit(payload, 'plugins.webhooks') !== true && payload.capabilities.plugins) {
+        delete payload.capabilities.plugins.publicWebhooks;
+        delete payload.capabilities.plugins.homeChannelApps;
+    }
 
     // Retained clients read this historical bit; Sections share Sessions availability.
     payload.features.sessions.folders.enabled = payload.features.sessions.enabled;

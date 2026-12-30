@@ -48,6 +48,7 @@ const triageActions = TriageActionReadRecordsV1Schema;
 export const TriageReadActionsInputV1Schema = defineProtocolObject({
     v: defineProtocolLiteral(1),
     fresh: defineProtocolLiteral(true).optional(),
+    button: defineProtocolLiteral(true).optional(),
 }, { policy: 'closed' });
 export type TriageReadActionsInputV1 = ReturnType<typeof TriageReadActionsInputV1Schema.parse>;
 
@@ -72,6 +73,7 @@ const TriageActionsAvailabilityV1Schema = defineProtocolUnion([
 export const TriageReadActionsResultV1Schema = defineProtocolObject({
     v: defineProtocolLiteral(1),
     availability: TriageActionsAvailabilityV1Schema,
+    shippedFix: defineProtocolLiteral(true).optional(),
     actions: triageActions,
     /**
      * The revision this catalogue was read at, returned so the editor can state

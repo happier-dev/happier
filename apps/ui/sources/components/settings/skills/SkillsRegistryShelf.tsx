@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { RegistryShelf, RegistryShelfAddControl, registryShelfCardKey, registryShelfProjection, resolveRegistryShelfUnavailable } from '@/components/capabilities/add/RegistryShelf';
+import { describeRegistrySourceStatus, readRegistryFailureStatus, type RegistryFailureStatus } from '@/registries/describeRegistrySourceStatus';
 import type { RegistryCatalogItemSummary } from '@/registries/registryBrandMark';
 import { findHeldSkillV1, type SkillListItemV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 
@@ -18,7 +19,7 @@ import { t } from '@/text';
 const SHELF_SIZE = 3;
 
 type ShelfCard = RegistryCatalogItemSummary;
-type AddState = Readonly<{ status: 'adding' | 'added' | 'failed' | 'partial'; outcome?: SkillInstallAcknowledgment }>;
+type AddState = Readonly<{ status: 'adding' | 'added' | 'failed' | 'partial'; outcome?: SkillInstallAcknowledgment; failure?: RegistryFailureStatus | null }>;
 
 const cardKey = registryShelfCardKey;
 
@@ -102,10 +103,12 @@ export const SkillsRegistryShelf = React.memo(function SkillsRegistryShelf(
         ? await installSkills(execute, { source: { kind: 'registry', sourceId: card.sourceId, itemId: card.itemId, version } })
           .catch(() => null)
         : null;
+      const installFailure = result?.ok === false ? result.status : undefined;
+      const failure = installFailure ?? (read?.ok === false ? readRegistryFailureStatus(read.details, read.errorCode) : null);
       setAdds((previous) =>
         new Map(previous).set(key, result && (result.ok || result.skillIds.length > 0)
           ? { outcome: result, status: !result.ok || result.incomplete.length > 0 ? 'partial' : 'added' }
-          : { status: 'failed' }),
+          : { status: 'failed', failure }),
       );
       if (result && result.skillIds.length > 0) retry();
     },
@@ -136,7 +139,7 @@ export const SkillsRegistryShelf = React.memo(function SkillsRegistryShelf(
           title={card.title}
           addLabel={t('capabilities.skillsUpdates.shelf.add')}
           addedLabel={t('capabilities.skillsUpdates.shelf.inLibrary')}
-          failedLabel={t('capabilities.skillsUpdates.shelf.addFailed')}
+          failedLabel={state?.failure ? describeRegistrySourceStatus(state.failure) : t('capabilities.skillsUpdates.shelf.addFailed')}
           onAdd={() => void add(card)}
         />
       );

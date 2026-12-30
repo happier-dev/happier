@@ -1,20 +1,8 @@
 import sodium from '@/encryption/libsodium.lib';
 import { getRandomBytes } from '@/platform/cryptoRandom';
-import { deriveBoxPublicKeyFromSeed, openBoxBundle, sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
+import { openBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import { stringifySerializedJsonValue } from '@happier-dev/protocol/crypto/serializedJsonValue';
 import { encodeUTF8 } from './text';
-
-export function getPublicKeyForBox(secretKey: Uint8Array): Uint8Array {
-    return deriveBoxPublicKeyFromSeed(secretKey);
-}
-
-export function encryptBox(data: Uint8Array, recipientPublicKey: Uint8Array): Uint8Array {
-    return sealBoxBundle({
-        plaintext: data,
-        recipientPublicKey,
-        randomBytes: getRandomBytes,
-    });
-}
 
 export function decryptBox(encryptedBundle: Uint8Array, recipientSecretKey: Uint8Array): Uint8Array | null {
     return openBoxBundle({

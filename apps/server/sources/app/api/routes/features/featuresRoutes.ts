@@ -26,15 +26,18 @@ import type { HomeConnectionDescriptorContinuityStore } from '@/app/features/hom
 import { resolveEffectiveHomeAuthMethods, type EffectiveHomeAuthMethodsResult } from '@/app/auth/methods/effectiveHomeAuthMethods';
 import { toPublishedAuthMethods } from '@/app/auth/methods/effectiveAuthMethods';
 import { deriveLegacySignupMethodsFromAuthMethods } from '@/app/features/authFeature';
-import { isAuthEmailDeliveryReady } from '@/app/auth/email/resolveAuthEmailDelivery';
+import type { createHomeMailLinkTargetResolver } from '@/app/auth/email/homeAuthEmailDelivery';
+import { isAuthEmailTransportConfigured, resolveAuthEmailReadiness } from '@/app/auth/email/resolveAuthEmailDelivery';
 import { isRestrictedAuthTokenKind } from '@/app/api/utils/apiTokenRouteAdmission';
 import { captureFastifyExceptionForSentry } from '@/app/monitoring/sentry';
 import { readRequestHomeEnv, readRequestHomeGovernancePolicy } from '@/app/home/settings/requestHomeEnv';
 import { registerServerGuestCliPayloadRoutes } from '@/app/runtime/serverGuestCliPayload';
 import { readFileStorageAvailability } from '@/storage/blob/files';
+import { createPrivateBrokerOperatorAppFacts } from '@/app/deployments/privateBroker/privateBrokerOperatorAppFacts';
 
 export function featuresRoutes(app: Fastify, params: Readonly<{
     resolveHomeSearchCapability?: () => HomeSearchCapabilities | undefined;
+    resolveAuthEmailApplicationLinkTarget?: ReturnType<typeof createHomeMailLinkTargetResolver>;
     /** Narrow injected Home Iroh state resolver for route tests; production reads the live owner. */
     resolveHomeIrohEndpointState?: () => HomeIrohEndpointState | Promise<HomeIrohEndpointState>;
     /** Startup-selected durable owner; null/absent means descriptor publication is unavailable. */
@@ -46,6 +49,7 @@ export function featuresRoutes(app: Fastify, params: Readonly<{
     const featuresRateLimit = resolveApiHotEndpointRateLimit(process.env, "features");
     const hostFactAbort = new AbortController();
     let currentHomeHostFact: HomeHostFact = { kind: 'unknown' };
+    const readBrokerOperatorApps = createPrivateBrokerOperatorAppFacts(process.env, hostFactAbort.signal);
     app.addHook('onClose', () => hostFactAbort.abort());
     void (params.resolveHomeHostFact ?? readHomeHostFact)(hostFactAbort.signal).then(
         (fact) => { currentHomeHostFact = fact; },
@@ -57,6 +61,7 @@ export function featuresRoutes(app: Fastify, params: Readonly<{
         effectiveHomeMethods: EffectiveHomeAuthMethodsResult;
         serverIdentityId: string | null;
         homeHostFact: HomeHostFact | undefined;
+        brokerOperatorChannelApps: string[] | undefined;
         homeSearch: HomeSearchCapabilities | undefined;
         fileStorage: ReturnType<typeof readFileStorageAvailability>;
         homeSearchKey: string;
@@ -94,24 +99,8 @@ export function featuresRoutes(app: Fastify, params: Readonly<{
         const homeHostFact = effectiveDescriptorVisibility === 'authenticated'
             ? currentHomeHostFact
             : undefined;
-        const effectiveHomeMethodsPromise: Promise<EffectiveHomeAuthMethodsResult> = homeConfigSnapshotError !== undefined
-            ? (() => {
-                app.log.error({ err: homeConfigSnapshotError }, 'Failed to resolve the Home authentication policy for public features');
-                captureFastifyExceptionForSentry(homeConfigSnapshotError, request);
-                return Promise.resolve({ status: 'unavailable' as const });
-            })()
-            : (async (): Promise<EffectiveHomeAuthMethodsResult> => {
-                const emailDeliveryReady = await isAuthEmailDeliveryReady({ env: requestHomeEnv });
-                return await resolveEffectiveHomeAuthMethods({
-                    env: requestHomeEnv,
-                    emailDeliveryReady,
-                    homeGovernancePolicy,
-                });
-            })().catch((error: unknown) => {
-                app.log.error({ err: error }, 'Failed to resolve the Home authentication policy for public features');
-                captureFastifyExceptionForSentry(error, request);
-                return { status: 'unavailable' as const };
-            });
+        const brokerOperatorChannelApps = effectiveDescriptorVisibility === 'authenticated'
+            ? readBrokerOperatorApps() : undefined;
         // Request-time read: the descriptor always reflects the current
         // endpoint lifecycle and is never cached beyond this response.
         const resolvedHomeConnectionDescriptorPromise: Promise<HomeConnectionDescriptorV1 | undefined> =
@@ -133,6 +122,30 @@ export function featuresRoutes(app: Fastify, params: Readonly<{
                             : {}),
                     })
                 : Promise.resolve(undefined);
+        const effectiveHomeMethodsPromise: Promise<EffectiveHomeAuthMethodsResult> = homeConfigSnapshotError !== undefined
+            ? (() => {
+                app.log.error({ err: homeConfigSnapshotError }, 'Failed to resolve the Home authentication policy for public features');
+                captureFastifyExceptionForSentry(homeConfigSnapshotError, request);
+                return Promise.resolve({ status: 'unavailable' as const });
+            })()
+            : (async (): Promise<EffectiveHomeAuthMethodsResult> => {
+                const resolveLinkTarget = params.resolveAuthEmailApplicationLinkTarget;
+                const emailDeliveryReady = await resolveAuthEmailReadiness({
+                    transportReady: isAuthEmailTransportConfigured(requestHomeEnv),
+                    resolveApplicationLinkTarget: resolveLinkTarget
+                        ? () => resolveLinkTarget(requestHomeEnv, () => resolvedHomeConnectionDescriptorPromise)
+                        : null,
+                });
+                return await resolveEffectiveHomeAuthMethods({
+                    env: requestHomeEnv,
+                    emailDeliveryReady,
+                    homeGovernancePolicy,
+                });
+            })().catch((error: unknown) => {
+                app.log.error({ err: error }, 'Failed to resolve the Home authentication policy for public features');
+                captureFastifyExceptionForSentry(error, request);
+                return { status: 'unavailable' as const };
+            });
         const [effectiveHomeMethods, resolvedHomeConnectionDescriptor] = await Promise.all([
             effectiveHomeMethodsPromise,
             resolvedHomeConnectionDescriptorPromise,
@@ -159,6 +172,7 @@ export function featuresRoutes(app: Fastify, params: Readonly<{
                     && entry.effectiveHomeMethods === effectiveHomeMethods
                     && entry.serverIdentityId === serverIdentityId
                     && entry.homeHostFact === homeHostFact
+                    && entry.brokerOperatorChannelApps === brokerOperatorChannelApps
                     && (entry.homeSearch === homeSearch || entry.homeSearchKey === getHomeSearchKey())
                     && (entry.fileStorage === fileStorage || entry.fileStorageKey === getFileStorageKey())
                 ) {
@@ -219,6 +233,9 @@ export function featuresRoutes(app: Fastify, params: Readonly<{
                     },
                     capabilities: {
                         ...environmentPayload.capabilities,
+                        ...(brokerOperatorChannelApps && environmentPayload.capabilities.plugins ? {
+                            plugins: { ...environmentPayload.capabilities.plugins, brokerOperatorChannelApps },
+                        } : {}),
                         auth: {
                             ...priorAuthWithoutStructuredMethods,
                             ...(methods !== undefined ? { methods } : {}),
@@ -275,6 +292,7 @@ export function featuresRoutes(app: Fastify, params: Readonly<{
                 effectiveHomeMethods,
                 serverIdentityId,
                 homeHostFact,
+                brokerOperatorChannelApps,
                 homeSearch,
                 fileStorage,
                 homeSearchKey: getHomeSearchKey(),

@@ -41,29 +41,31 @@ describe('presentSessionTeamCredentialDenial', () => {
     it('says who has to share it again, by name when this viewer knows it, and never the code', () => {
         const issue = runtimeIssue({ teamCredential: { v: 1, resourceId: 'resource-acme', reasonCode: 'share_again_required' } });
         const named = presentSessionTeamCredentialDenial({ issue, resolveResourceDisplayName, resolveSourceOwnerName: () => 'Ada Lovelace' });
-        expect(named?.body).toContain(t('teams.credentials.share.askAgainNamed', { name: 'Ada Lovelace' }));
+        expect(named?.title).toContain(t('teams.credentials.share.askAgainNamed', { name: 'Ada Lovelace' }));
         const unnamed = presentSessionTeamCredentialDenial({ issue, resolveResourceDisplayName });
-        expect(unnamed?.body).toContain(t('teams.credentials.share.askAgain'));
+        expect(unnamed?.title).toContain(t('teams.credentials.share.askAgain'));
         const unchecked = presentSessionTeamCredentialDenial({ resolveResourceDisplayName,
             issue: runtimeIssue({ teamCredential: { v: 1, resourceId: 'resource-acme', reasonCode: 'share_record_unavailable' } }) });
         expect(unchecked?.body).toContain(t('teams.credentials.share.memberCheckFailed'));
-        for (const { body } of [named!, unnamed!, unchecked!]) expect(body).not.toMatch(/share_(again|record)/);
+        for (const presentation of [named, unnamed, unchecked]) {
+            expect([presentation?.title, presentation?.body].join(' ')).not.toMatch(/share_(again|record)/);
+        }
     });
 
     it('says who changed the shared connection, not that the provider refused', () => {
         const issue = runtimeIssue({ teamCredential: { v: 1, resourceId: 'resource-acme', reasonCode: 'shared_connection_changed' } });
-        expect(presentSessionTeamCredentialDenial({ issue, resolveResourceDisplayName, resolveSourceOwnerName: () => 'Ada Lovelace' })?.body)
-            .toBe('Acme OpenAI · Ada Lovelace changed this shared connection. Ask them to share it again.');
-        expect(presentSessionTeamCredentialDenial({ issue, resolveResourceDisplayName })?.body)
-            .toBe('Acme OpenAI · This connection was changed. Ask the person who shared this to share it again.');
+        expect(presentSessionTeamCredentialDenial({ issue, resolveResourceDisplayName, resolveSourceOwnerName: () => 'Ada Lovelace' })?.title)
+            .toBe('Ada Lovelace changed this shared connection. Ask them to share it again.');
+        expect(presentSessionTeamCredentialDenial({ issue, resolveResourceDisplayName })?.title)
+            .toBe('This connection was changed. Ask the person who shared this to share it again.');
     });
 
     it('says who turned the shared connection off, not that the provider refused', () => {
         const issue = runtimeIssue({ teamCredential: { v: 1, resourceId: 'resource-acme', reasonCode: 'shared_connection_off' } });
-        expect(presentSessionTeamCredentialDenial({ issue, resolveResourceDisplayName, resolveSourceOwnerName: () => 'Ada Lovelace' })?.body)
-            .toBe('Acme OpenAI · This shared connection is turned off. Ask Ada Lovelace to turn it on.');
-        expect(presentSessionTeamCredentialDenial({ issue, resolveResourceDisplayName })?.body)
-            .toBe('Acme OpenAI · This shared connection is turned off. Ask the person who shared this to turn it on.');
+        expect(presentSessionTeamCredentialDenial({ issue, resolveResourceDisplayName, resolveSourceOwnerName: () => 'Ada Lovelace' })?.title)
+            .toBe('This shared connection is turned off. Ask Ada Lovelace to turn it on.');
+        expect(presentSessionTeamCredentialDenial({ issue, resolveResourceDisplayName })?.title)
+            .toBe('This shared connection is turned off. Ask the person who shared this to turn it on.');
     });
 
     it('preserves reconnect recovery from the real retained transcript reader', () => {
@@ -101,9 +103,8 @@ describe('presentSessionTeamCredentialDenial', () => {
             resolveResourceDisplayName,
         });
         expect(presentation).toMatchObject({ kind: 'team-credential-denied', resourceId: 'resource-acme',
-            action: 'choose-model', actionLabel: 'Choose another credential' });
-        expect(presentation?.body).toContain('Acme OpenAI');
-        expect(presentation?.body).toContain('managed by this Team');
+            action: 'choose-model', actionLabel: 'Choose model' });
+        expect(presentation?.body).toBe(`Acme OpenAI · ${t('session.startFailure.teamCredentialBinding.access_removed')}`);
     });
 
     it('shows access removed for a withdrawn broker credential in the retained transcript', () => {
@@ -164,7 +165,7 @@ describe('presentSessionTeamCredentialDenial', () => {
         expect(presentation?.body).toContain('0 remaining');
         expect(presentation?.body).toContain('Resets');
         expect(presentation?.action).toBe('choose-model');
-        expect(presentation?.actionLabel).toBe('Choose another credential');
+        expect(presentation?.actionLabel).toBe('Choose model');
     });
 
     it('reads a structural refusal in the credential surfaces’ own words and names no limit', () => {
@@ -215,7 +216,13 @@ describe('presentSessionTeamCredentialDenial', () => {
         });
 
         expect(presentation?.body).not.toContain('resource-unknown');
-        expect(presentation?.body).toContain('managed by this Team');
+        expect(presentation?.body).toBe(t('session.startFailure.teamCredentialBinding.access_removed'));
+    });
+
+    it('tells a member that access ended when shared history keeps only the closed code', () => {
+        const { sanitizedPreview: _preview, ...issue } = runtimeIssue({ code: 'resource_forbidden' });
+        expect(presentSessionTeamCredentialDenial({ issue, resolveResourceDisplayName })?.body)
+            .toBe(t('session.startFailure.teamCredentialBinding.access_removed'));
     });
 
     it('answers nothing for a runtime issue another owner presents', () => {

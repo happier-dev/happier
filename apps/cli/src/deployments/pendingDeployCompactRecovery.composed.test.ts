@@ -3,8 +3,9 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import type { ActionExecutorContext, DeploymentSourceIntentV1 } from '@happier-dev/protocol';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createActionOperationCancellationFixture } from '@/daemon/actionOperations/actionOperationCancellation.testkit';
 import { createActionOperationStore } from '@/daemon/actionOperations/actionOperationStore';
@@ -28,7 +29,10 @@ it.each([
     { sourceMethod: 'upload', requestedSourceMethod: undefined, admittedMachineRole: 'manage', expectedError: 'unsupported_action' },
     { sourceMethod: 'upload', requestedSourceMethod: 'gitIntegration', admittedMachineRole: 'manage', expectedError: 'deployment_conflict' },
     { sourceMethod: 'gitIntegration', requestedSourceMethod: undefined, admittedMachineRole: 'manage', expectedError: 'unsupported_action' },
-] as const)('opens the retained compact source before candidate publication instead of preparing the latest stored definition (captured=$sourceMethod requested=$requestedSourceMethod)', async ({ sourceMethod, requestedSourceMethod, admittedMachineRole, expectedError }) => {
+    { sourceMethod: undefined, requestedSourceMethod: undefined, admittedMachineRole: 'manage', services: ['app'] },
+] as const)('opens the retained compact input before candidate publication (captured=$sourceMethod requested=$requestedSourceMethod services=$services)', async row => {
+    const { sourceMethod, requestedSourceMethod, admittedMachineRole } = row;
+    const services = 'services' in row ? [...row.services] : undefined;
     const directory = await mkdtemp(join(tmpdir(), 'happier-pending-compact-'));
     const detail = createDeploymentEnvironmentDetailV1();
     const serverId = 'srv_pending_compact';
@@ -39,22 +43,26 @@ it.each([
         owner: { kind: 'account' as const, accountId } };
     const link = detail.targetLinks[0].targetLink;
     const input = { serverId, environmentId: environment.id, targetLinkId: link.id, requestKey: 'retained-compact-request', whenBusy: 'supersede' as const,
-        ...(requestedSourceMethod ? { sourceMethod: requestedSourceMethod } : {}) };
+        ...(requestedSourceMethod ? { sourceMethod: requestedSourceMethod } : {}), ...(services ? { services } : {}) };
     let installationId = '';
-    const candidatePublications: unknown[] = [];
+    const candidatePublications: Record<string, unknown>[] = [];
+    const unexpectedRequests: string[] = [];
+    let candidate: Record<string, unknown> | undefined;
     const store = createActionOperationStore();
     const runner = createActionOperationRunner({ store, resolveAction: () => null });
-    const document = (image: string, contentRevision: number): DeploymentSourceIntentV1 => {
-        const body = JSON.stringify({ services: { app: { image } } });
+    const document = (image: string, contentRevision: number, sidecarImage?: string): DeploymentSourceIntentV1 => {
+        const composeServices = { app: { image }, ...(sidecarImage ? { sidecar: { image: sidecarImage } } : {}) };
+        const body = JSON.stringify({ services: composeServices });
         return { kind: 'stored', contentRevision, document: body,
-            composeDigest: `sha256:${createHash('sha256').update(body).digest('hex')}`, profiles: [], services: ['app'] };
+            composeDigest: `sha256:${createHash('sha256').update(body).digest('hex')}`, profiles: [], services: Object.keys(composeServices) };
     };
     let retained = document('registry.invalid/app:retained', 1);
     let current = document('registry.invalid/app:latest', 2);
     const readMetadata = () => ({ ok: true, environment, secretScope: detail.secretScope,
         targetLinks: [{ ...link, machines: [machineId], members: [{ ...link.members[0]!, machineId, installationId }] }],
         pendingDeploy: { t: 'plain', v: { sourceIntent: retained, requestKey: input.requestKey,
-            targetLinkId: link.id, actionOperationId: operationId, ...(sourceMethod ? { sourceMethod } : {}) } },
+            targetLinkId: link.id, actionOperationId: operationId, ...(sourceMethod ? { sourceMethod } : {}),
+            ...(services ? { services } : {}) } },
         pendingAdmission: { requesterAccountId: accountId, serverId, requestKey: input.requestKey,
             actionOperationId: operationId, controller: { machineId, installationId }, environmentRevision: environment.revision } });
     const fixture = await createActionOperationCancellationFixture({ mode: 'plain', accountId, actionId: 'deployments.deploy', actionInput: input,
@@ -64,7 +72,12 @@ it.each([
         async requestHttp(request) {
             const path = new URL(request.url).pathname;
             if (request.method === 'GET' && path.startsWith('/v1/artifacts/')) {
-                const isEnvironment = path.endsWith(`/${environment.contentArtifactId}`);
+                const artifactId = decodeURIComponent(path.slice('/v1/artifacts/'.length));
+                if (artifactId === candidate?.id) return { status: 200, data: candidate };
+                if (artifactId !== environment.contentArtifactId && artifactId !== link.contentArtifactId) {
+                    return { status: 404, data: { error: 'Artifact not found' } };
+                }
+                const isEnvironment = artifactId === environment.contentArtifactId;
                 return { status: 200, data: { id: isEnvironment ? environment.contentArtifactId : link.contentArtifactId,
                     ownerAccountId: accountId, access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
                     dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -73,13 +86,25 @@ it.each([
                     headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } };
             }
             if (request.method === 'GET' && path === `/v1/deployments/environments/${environment.id}`) return { status: 200, data: readMetadata() };
-            if (request.method === 'GET' && path.endsWith('/deployments')) return { status: 200, data: { ok: true, items: [], nextCursor: null } };
+            if (request.method === 'GET' && (path.endsWith('/deployments') || path.endsWith('/domains'))) return { status: 200, data: { ok: true, items: [], nextCursor: null } };
+            if (request.method === 'POST' && path.endsWith('/secret-launch-admission')) return { status: 200, data: { ok: true, grants: [] } };
             if (request.method === 'POST' && path === '/v1/artifacts') {
-                candidatePublications.push(readCarrierMutation(request.body));
-                // A real Home write refusal keeps the diagnostic finite. The
-                // deciding contract is that this wrong-candidate write is never issued.
-                return { status: 403, data: { error: 'Forbidden' } };
+                const content = readCarrierMutation(request.body);
+                candidatePublications.push(content);
+                candidate = { ...content, ownerAccountId: accountId, access: 'owner', publicAudience: 'none',
+                    encryptionMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+                return { status: 200, data: { id: candidate.id, headerVersion: 1, bodyVersion: 1 } };
             }
+            if (request.method === 'POST' && candidate && path === `/v1/artifacts/${candidate.id}`) {
+                const content = readCarrierMutation(request.body);
+                const { headerVersion, bodyVersion } = z.object({ headerVersion: z.number(), bodyVersion: z.number() }).parse(candidate);
+                expect(content).toMatchObject({ expectedHeaderVersion: headerVersion, expectedBodyVersion: bodyVersion });
+                candidatePublications.push(content);
+                candidate = { ...candidate, header: content.header, body: content.body,
+                    headerVersion: headerVersion + 1, bodyVersion: bodyVersion + 1 };
+                return { status: 200, data: { success: true, headerVersion: candidate.headerVersion, bodyVersion: candidate.bodyVersion } };
+            }
+            unexpectedRequests.push(`${request.method} ${path}`);
             return undefined;
         },
     });
@@ -101,6 +126,10 @@ it.each([
         // With the same Source, omission must retain the admitted Upload choice;
         // this native target then refuses Upload at its own method boundary.
         if (sourceMethod === 'upload' && requestedSourceMethod === undefined) current = retained;
+        if (services) {
+            const sidecarImage = await docker.registerImage('sidecar', 'retained');
+            current = retained = document(selectedImage.registryReference!, 1, sidecarImage.registryReference!);
+        }
         vi.stubEnv('PATH', `${directory}${delimiter}${previousPath ?? ''}`);
         fresh = await fixture.prepareRoot();
         expect(fresh, JSON.stringify(fixture.diagnostics)).not.toBeNull();
@@ -131,13 +160,21 @@ it.each([
             expect(recovered?.captured.sourceMethod).toBeUndefined();
         }
         const result = await deps.prepareDeploymentAction({ actionId: 'deployments.deploy', input, context });
+        if (!('expectedError' in row)) {
+            expect(candidatePublications, JSON.stringify({ result, unexpectedRequests })).toHaveLength(2);
+            const { body } = z.object({ body: z.string() }).parse(
+                decodePlainArtifactStoredContent(String(candidatePublications[1]!.body)));
+            expect(JSON.parse(body)).toMatchObject({ sourceIntent: retained, services,
+                images: [{ service: 'app', manifestDigest: selectedImage.manifestDigest }] });
+            return;
+        }
         expect(candidatePublications).toEqual([]);
         // Manage reaches retained-pin correspondence and the native method
         // boundary. Use cannot request an explicit source method. The older
         // retained source conflicts with the current content revision; the
         // captured Git method is unsupported by this native target. Neither
         // may silently prepare the latest stored definition instead.
-        expect(result).toMatchObject({ ok: false, errorCode: expectedError });
+        expect(result).toMatchObject({ ok: false, errorCode: row.expectedError });
         expect(await docker.readInvocations()).toEqual([]);
     } finally {
         await fresh?.dispose();

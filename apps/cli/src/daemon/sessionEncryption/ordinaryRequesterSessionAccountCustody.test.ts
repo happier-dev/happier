@@ -3,7 +3,7 @@ import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } from '@happier-dev/protocol/ma
 import { MachinePublishedRowWireV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { encryptSecretStringForAccount } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
+import { resealAccountSettingsSecretsForWrite } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { readAccountSettingsSecretValue } from '@/settings/secrets/settingsSecretsKey';
@@ -55,10 +55,11 @@ it.each([
     const rotated = { ...credentials, encryption: { type: 'rotatedContent', contentRoot, recoveryLocator } } as const;
     const material = { type: 'contentRoot', contentRoot } as const;
     const policy = { writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), randomBytes };
-    const nested = encryptSecretStringForAccount('synthetic-ready', { material, ...policy });
+    const nested = resealAccountSettingsSecretsForWrite({ _isSecretValue: true, value: 'synthetic-ready' },
+      undefined, { material, ...policy })!;
     const currentSettingsContent = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material, ...policy,
       payload: { secrets: [{ id: 'terminal_current', name: 'Current', kind: 'token', createdAt: 1, updatedAt: 1,
-        encryptedValue: { _isSecretValue: true, encryptedValue: nested } }] } }) } as const;
+        encryptedValue: nested }] } }) } as const;
     let rotatedCurrentness: Readonly<{ signingKeyFingerprint: string; rotatedContentKeyFingerprint: string }> | undefined;
 
     const fixture = await createProjectSessionRuntimeFixture({ serverId: 'owner-profile', serverUrl: 'https://session-home.test',

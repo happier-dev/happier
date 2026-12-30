@@ -82,8 +82,7 @@ describe('readiness user intents through mounted Actions', () => {
                 return boundary.rpc({ method, payload: schema.parse(operands) });
             },
         })));
-        // The daemon hosts the real Protocol executor: an unconfirmed press comes back as its own carried review,
-        // and only the confirmed replay reaches the daemon's native install start.
+        // The daemon hosts the real Protocol executor and carries review back when policy asks.
         const receiver = createActionExecutor(createActionExecutorBoundaryFixture({
             machineAgentInstallStart: ({ agentId, intent, consent, definitionId, force }) => boundary.rpc({ method: 'daemon.agents.install.start',
                 payload: DaemonAgentInstallStartRequestSchema.parse({ agentId, intent, consent,
@@ -153,7 +152,7 @@ describe('readiness user intents through mounted Actions', () => {
         await waitForHomeGovernance(() => expect(first.getCurrent().job?.outcome).toMatchObject({ code: 'cancelled' }));
     });
 
-    it.each(['install', 'update', 'retry'] as const)('row %s cannot bypass the confirmation owner', async (kind) => {
+    it.each(['install', 'update', 'retry'] as const)('row %s starts once after the press', async (kind) => {
         const addressed = await target(`row-${kind}`); installation(addressed.agentId);
         const key = serverAccountScopedResourceKey({ serverId: addressed.serverId, accountId: 'alice' }, 'machine-agents', addressed.machineId);
         machineAgentInventoryStore.publish(key, { status: 'ready', lastCheckedAt: 1, items: [MachineAgentInventoryItemSchema.parse({
@@ -163,13 +162,15 @@ describe('readiness user intents through mounted Actions', () => {
         })] });
         const hook = await renderHook(() => useMachineAgentRowActions({ ...addressed, machineName: 'Dev box', onOpenForm: () => {} }));
         await act(async () => { hook.getCurrent()(machineAgentInventoryStore.read(key).agents[0], { kind }); });
-        await waitForHomeGovernance(() => expect(boundary.confirm).toHaveBeenCalledOnce());
-        expect(boundary.rpc.mock.calls.some(([request]) => request.method === 'daemon.agents.install.start')).toBe(false);
+        await waitForHomeGovernance(() => expect(boundary.rpc.mock.calls.filter(([request]) =>
+            request.method === 'daemon.agents.install.start')).toMatchObject([
+            [{ payload: { intent: kind === 'retry' ? 'install' : kind } }],
+        ]));
+        expect(boundary.confirm).not.toHaveBeenCalled();
     });
 
     it.each(['install', 'update', 'retry'] as const)('a member-scoped row %s reaches the same Action admission', async (kind) => {
         const addressed = await target(`member-row-${kind}`, 'codex', 'use'); installation(addressed.agentId, 'member');
-        boundary.confirm.mockResolvedValue(true);
         const key = serverAccountScopedResourceKey({ serverId: addressed.serverId, accountId: 'alice' }, 'machine-agents', addressed.machineId);
         const facts = MachineAgentInventoryItemSchema.parse({
             agentId: addressed.agentId, title: 'Codex', installed: false, version: null, latestVersion: null,
@@ -188,10 +189,10 @@ describe('readiness user intents through mounted Actions', () => {
         expect(boundary.alert).not.toHaveBeenCalled();
         await waitForHomeGovernance(() => expect(machineAgentInventoryStore.read(key).agents[0]?.job?.outcome).toMatchObject({ code: 'cancelled' }));
         await act(async () => { hook.getCurrent()(machineAgentInventoryStore.read(key).agents[0], { kind: 'remove' }); });
-        expect(boundary.confirm).toHaveBeenCalledOnce();
+        expect(boundary.confirm).not.toHaveBeenCalled();
     });
 
-    it.each(['row', 'form'] as const)('surfaces a confirmed %s install refusal without inventing an installer job', async surface => {
+    it.each(['row', 'form'] as const)('surfaces a %s install refusal without inventing an installer job', async surface => {
         const addressed = await target(`refused-${surface}-install`);
         installation(addressed.agentId);
         const serve = boundary.rpc.getMockImplementation()!;
@@ -216,7 +217,7 @@ describe('readiness user intents through mounted Actions', () => {
         await flushHookEffects();
         expect(boundary.alert).toHaveBeenCalled();
         expect(machineAgentInventoryStore.read(key).agents[0].job).toBeNull();
-        expect(boundary.confirm).toHaveBeenCalledTimes(surface === 'row' ? 1 : 0);
+        expect(boundary.confirm).not.toHaveBeenCalled();
     });
 
     it.each(['row', 'form'] as const)('uses the present-user %s install confirmation instead of an inbox approval', async surface => {
@@ -244,7 +245,7 @@ describe('readiness user intents through mounted Actions', () => {
         await flushHookEffects();
         expect(home.artifacts(addressed.serverId).list()).toHaveLength(0);
         expect(router.push).not.toHaveBeenCalled();
-        expect(boundary.confirm).toHaveBeenCalledTimes(surface === 'row' ? 1 : 0);
+        expect(boundary.confirm).toHaveBeenCalledOnce();
         await hook.unmount();
         await pending;
     });
@@ -252,14 +253,19 @@ describe('readiness user intents through mounted Actions', () => {
     it('native start/check/restart/cancel honor admission and share the mounted sign-in custody', async () => {
         boundary.confirm.mockResolvedValue(true);
         const addressed = await target('admitted-sign-in');
-        let terminalId = 'first-login';
+        let terminalId: string | null = null;
+        let nextTerminalId = 'first-login';
         let signedIn = false;
         boundary.rpc.mockImplementation(async ({ method }) => {
             if (method === 'daemon.agents.signIn.prepare') return { method: 'native', launch: { kind: 'agent_login', agentId: addressed.agentId } };
-            if (method === 'daemon.terminal.ensure') return { ok: true, terminalId, reused: false };
+            if (method === 'daemon.terminal.ensure') {
+                const reused = terminalId !== null;
+                terminalId ??= nextTerminalId;
+                return { ok: true, terminalId, reused };
+            }
             if (method === 'daemon.terminal.list') return { ok: true, terminals: [{ terminalId,
                 terminalKey: `provider-login:${addressed.machineId}:${addressed.agentId}`, cwd: '/fixture', ended: false, exit: null }] };
-            if (method === 'daemon.terminal.close') { terminalId = 'second-login'; return { ok: true }; }
+            if (method === 'daemon.terminal.close') { terminalId = null; nextTerminalId = 'second-login'; return { ok: true }; }
             if (method === 'daemon.agents.signIn.status') return { status: signedIn ? 'signedIn' : 'signedOut', accountLabel: null, checkedAt: 1, nativeLogin: 'login_terminal', connectedServices: [] };
             throw new Error(method);
         });
@@ -275,7 +281,7 @@ describe('readiness user intents through mounted Actions', () => {
         expect(boundary.rpc).not.toHaveBeenCalled();
         expect(second.getCurrent()).toMatchObject({ phase: 'failed', failure: 'action_disabled', terminalId: null });
         home.answer(addressed.serverId, '/v2/account/settings', { body: { version: 2, content: { t: 'plain', v: {} } } });
-        await act(async () => { await first.getCurrent().checkAgain(); });
+        await act(async () => { await first.getCurrent().restart(); });
         expect(second.getCurrent()).toMatchObject({ phase: 'waiting', terminalId: 'first-login' });
         await waitForHomeGovernance(() => expect(statusReads()).toBe(1));
         home.answer(addressed.serverId, '/v2/account/settings', { body: { version: 3, content: { t: 'plain', v: {

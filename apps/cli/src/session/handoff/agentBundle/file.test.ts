@@ -6,12 +6,17 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
-  createSessionHandoffAgentBundlePayloadSource,
   readSessionHandoffAgentBundleFile,
+  writeSessionHandoffAgentBundleArtifact,
 } from './file';
 import type { SessionHandoffAgentBundle } from '../types';
 
 const handoffTypesSource = readFileSync(new URL('../types.ts', import.meta.url), 'utf8');
+
+async function writeTestBundle(root: string, agentBundle: SessionHandoffAgentBundle) {
+  const filePath = join(root, 'provider-bundle.bin');
+  return { filePath, ...await writeSessionHandoffAgentBundleArtifact({ agentBundle, filePath }) };
+}
 
 describe('session handoff provider bundle file ABI', () => {
   it('round-trips a valid manifest beyond the former 64 MiB policy limit', async () => {
@@ -20,13 +25,13 @@ describe('session handoff provider bundle file ABI', () => {
       remoteSessionId: 'large-manifest',
       context: 'x'.repeat(65 * 1024 * 1024),
     } satisfies SessionHandoffAgentBundle;
-    const source = await createSessionHandoffAgentBundlePayloadSource(bundle);
+    const root = await mkdtemp(join(tmpdir(), 'happier-handoff-large-manifest-'));
     try {
-      if (source.kind !== 'file') throw new Error('Expected file-backed provider bundle payload');
+      const source = await writeTestBundle(root, bundle);
       const imported = await readSessionHandoffAgentBundleFile(source.filePath);
       expect(imported.context).toBe(bundle.context);
     } finally {
-      await source.dispose?.();
+      await rm(root, { recursive: true, force: true });
     }
   });
 
@@ -63,41 +68,77 @@ describe('session handoff provider bundle file ABI', () => {
       },
     } as unknown as SessionHandoffAgentBundle;
 
-    const source = await createSessionHandoffAgentBundlePayloadSource(bundle);
+    const root = await mkdtemp(join(tmpdir(), 'happier-handoff-provider-bundle-'));
     try {
-      expect(source.kind).toBe('file');
-      if (source.kind !== 'file') {
-        throw new Error('Expected file-backed provider bundle payload');
-      }
+      const source = await writeTestBundle(root, bundle);
       await expect(readFile(source.filePath, 'utf8')).resolves.toMatch(/^HAPPIER_SESSION_HANDOFF_BUNDLE_V2/u);
       await expect(readSessionHandoffAgentBundleFile(source.filePath)).resolves.toEqual(bundle);
     } finally {
-      await source.dispose?.();
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('rejects conflicting canonical and deployed-compat bundle identities', async () => {
-    await expect(createSessionHandoffAgentBundlePayloadSource({
-      agentId: 'codex',
-      providerId: 'claude',
-      remoteSessionId: 'remote-session-conflict',
-    })).rejects.toThrow('Invalid session handoff transfer payload');
+    const root = await mkdtemp(join(tmpdir(), 'happier-handoff-conflict-'));
+    try {
+      await expect(writeTestBundle(root, {
+        agentId: 'codex',
+        providerId: 'claude',
+        remoteSessionId: 'remote-session-conflict',
+      })).rejects.toThrow('Invalid session handoff transfer payload');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('reads the predecessor providerId identity from the shared binary artifact contract', async () => {
-    const source = await createSessionHandoffAgentBundlePayloadSource({
+    const root = await mkdtemp(join(tmpdir(), 'happier-handoff-predecessor-'));
+    try {
+      const source = await writeTestBundle(root, {
       providerId: 'codex',
       remoteSessionId: 'predecessor-session-1',
       files: [],
-    } as never);
-    try {
-      if (source.kind !== 'file') throw new Error('Expected file-backed provider bundle payload');
+      } as never);
       await expect(readSessionHandoffAgentBundleFile(source.filePath)).resolves.toMatchObject({
         agentId: 'codex',
         remoteSessionId: 'predecessor-session-1',
       });
     } finally {
-      await source.dispose?.();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['binary artifact', 'plain JSON'] as const)('rejects a nested local reference tag in a received %s', async (format) => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-handoff-bundle-received-'));
+    const filePath = join(root, 'bundle');
+    // A reference tag without a usable path is enough to test the decoder boundary.
+    const bundle = {
+      providerId: 'codex',
+      remoteSessionId: 'received-session',
+      metadata: [{ nested: { t: 'happier.handoff.file.v1' } }],
+    };
+    try {
+      if (format === 'binary artifact') {
+        const entry = Buffer.from('bundle-owned text');
+        const manifest = Buffer.from(JSON.stringify({
+          t: 'session_handoff_bundle_artifact_v1',
+          bundle: { ...bundle, attachment: { t: 'happier.handoff.entry.v1', entry: 0, sizeBytes: entry.length } },
+          entries: [{ sizeBytes: entry.length }],
+        }));
+        const length = Buffer.alloc(8);
+        length.writeBigUInt64BE(BigInt(manifest.length));
+        await writeFile(filePath, Buffer.concat([
+          Buffer.from('HAPPIER_SESSION_HANDOFF_BUNDLE_V2\n'),
+          length,
+          manifest,
+          entry,
+        ]));
+      } else {
+        await writeFile(filePath, JSON.stringify(bundle));
+      }
+      await expect(readSessionHandoffAgentBundleFile(filePath)).rejects.toThrow('Invalid session handoff transfer payload');
+    } finally {
+      await rm(root, { recursive: true, force: true });
     }
   });
 
@@ -108,12 +149,13 @@ describe('session handoff provider bundle file ABI', () => {
       await writeFile(filePath, JSON.stringify({
         providerId: 'codex',
         remoteSessionId: 'legacy-session-1',
-        files: [],
+        files: [{ relativePath: 'sessions/rollout.jsonl', contentBase64: 'aW5saW5l' }],
       }), 'utf8');
 
       await expect(readSessionHandoffAgentBundleFile(filePath)).resolves.toMatchObject({
         agentId: 'codex',
         remoteSessionId: 'legacy-session-1',
+        files: [{ relativePath: 'sessions/rollout.jsonl', contentBase64: 'aW5saW5l' }],
       });
     } finally {
       await rm(root, { recursive: true, force: true });
@@ -139,9 +181,8 @@ describe('session handoff provider bundle file ABI', () => {
       }],
     } satisfies SessionHandoffAgentBundle;
 
-    const source = await createSessionHandoffAgentBundlePayloadSource(bundle);
+    const source = await writeTestBundle(root, bundle);
     try {
-      if (source.kind !== 'file') throw new Error('Expected file-backed provider bundle payload');
       expect(source.sizeBytes).toBeLessThan(contents.length + 64 * 1024);
       const artifact = await readFile(source.filePath);
       expect(artifact.includes(Buffer.from(sourcePath, 'utf8'))).toBe(false);
@@ -167,7 +208,7 @@ describe('session handoff provider bundle file ABI', () => {
         await artifactFile.close();
       }
     } finally {
-      await source.dispose?.();
+      await rm(root, { recursive: true, force: true });
     }
   });
 });

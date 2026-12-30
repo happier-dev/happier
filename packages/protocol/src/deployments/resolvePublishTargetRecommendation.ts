@@ -6,7 +6,7 @@ import type { DeploySuggestionCatalogV1 } from './suggestions/deploySuggestionsV
 type Target = NonNullable<DeploymentTargetRecommendationV1['target']>;
 export type PublishTargetRecommendationInput = Readonly<{
     deploy?: DeployShapeV1;
-    definition: Readonly<{ kind: 'repository'; compose?: unknown }> | Readonly<{ kind: 'stored' }> | Readonly<{ from: unknown }> | null;
+    definition: Readonly<{ kind: 'repository'; compose?: unknown }> | Readonly<{ kind: 'stored' | 'folder' }> | Readonly<{ from: unknown }> | null;
     repositoryRootCompose?: 'present' | 'absent' | 'unknown';
     targets: readonly (Target & Readonly<{ availability: DeploySuggestionCatalogV1['targets'][number]['availability'];
         accepts?: Readonly<DeploymentTargetContributionV1['accepts']>;
@@ -24,20 +24,20 @@ export const DEPLOYMENT_TARGET_REQUIRES_REPOSITORY_DEFINITION = 'deployment_targ
 
 export function readDeploymentDefinitionSourceKindV1(
     definition: PublishTargetRecommendationInput['definition'],
-): 'repository' | 'stored' | null {
+): 'repository' | 'stored' | 'folder' | null {
     if (definition === null) return null;
-    return 'from' in definition || definition.kind === 'stored' ? 'stored' : 'repository';
+    if ('from' in definition) return definition.from === 'folder' ? 'folder' : 'stored';
+    return definition.kind;
 }
 
-function refuseStoredDefinition(sourceKind: ReturnType<typeof readDeploymentDefinitionSourceKindV1>) {
-    return sourceKind === 'stored' ? DEPLOYMENT_TARGET_REQUIRES_REPOSITORY_DEFINITION : null;
-}
-
-/** The declared source requirement. With no requirement, the caller need not open protected content. */
+/** The platform source requirement. With no requirement, the caller need not open protected content. */
 export function readDeploymentTargetSourceCheckV1(
-    target: Pick<PublishTargetRecommendationInput['targets'][number], 'needs'>,
-): typeof refuseStoredDefinition | null {
-    return target.needs?.includes('repository') ? refuseStoredDefinition : null;
+    target: Pick<PublishTargetRecommendationInput['targets'][number], 'needs' | 'sources'>,
+): ((sourceKind: ReturnType<typeof readDeploymentDefinitionSourceKindV1>) => typeof DEPLOYMENT_TARGET_REQUIRES_REPOSITORY_DEFINITION | null) | null {
+    const requiresRepository = target.needs?.includes('repository');
+    if (!requiresRepository && !target.sources) return null;
+    return sourceKind => sourceKind === 'stored' || sourceKind === 'folder' && (requiresRepository || !target.sources?.upload)
+        ? DEPLOYMENT_TARGET_REQUIRES_REPOSITORY_DEFINITION : null;
 }
 
 /** No detection, probes, credential reads or effects. Owners supply admitted definition and availability facts. */
@@ -60,6 +60,7 @@ export function resolvePublishTargetRecommendation(input: PublishTargetRecommend
     const outputs: readonly DeployShapeV1['output'][] | null = input.deploy ? [input.deploy.output]
         : stored ? ['compose', 'container'] : compose ? ['compose'] : null;
     const sourceCompatible = (target: PublishTargetRecommendationInput['targets'][number]) => {
+        if (sourceKind === 'folder') return target.targetClass === 'ownServer' || target.sources?.upload === true;
         if (input.publishProviderKinds === undefined && input.repositoryProviderKind === undefined) return true;
         return Boolean(input.publishProviderKinds?.some(providerKind =>
             (!input.repositoryProviderKind || providerKind === input.repositoryProviderKind)
@@ -67,7 +68,7 @@ export function resolvePublishTargetRecommendation(input: PublishTargetRecommend
                 || target.sources?.upload && input.uploadAvailable)));
     };
     const sourceCandidates = input.targets.filter(target => {
-        if (readDeploymentTargetSourceCheckV1(target)?.(sourceKind)) {
+        if (target.targetClass === 'platform' && readDeploymentTargetSourceCheckV1(target)?.(sourceKind)) {
             corrections.push({ targetId: target.id, kind: 'prepare_repository' });
             return false;
         }
@@ -87,7 +88,7 @@ export function resolvePublishTargetRecommendation(input: PublishTargetRecommend
     if (servers.some(target => target.availability === 'unknown')) uncertainty.push('machine_availability_unknown');
     for (const target of servers) {
         if (target.availability === 'unavailable') corrections.push({ targetId: target.id, kind: 'choose_machine' });
-        if (!stored && !repositoryCompose && !input.deploy) corrections.push({ targetId: target.id, kind: 'prepare_repository' });
+        if (sourceKind !== 'folder' && !stored && !repositoryCompose && !input.deploy) corrections.push({ targetId: target.id, kind: 'prepare_repository' });
     }
     for (const target of input.targets) {
         if (target.targetClass === 'platform' && target.availability === 'unavailable') corrections.push({ targetId: target.id, kind: 'repair_target' });

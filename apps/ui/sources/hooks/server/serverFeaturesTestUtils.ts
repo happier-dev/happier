@@ -91,9 +91,7 @@ export function buildServerFeaturesResponse(overrides: FixtureOverrides = {}): F
                 management: { enabled: true },
                 secretMaterial: { enabled: false },
             },
-            attachments: {
-                uploads: { enabled: true },
-            },
+            attachments: FeatureGatesSchema.shape.attachments.parse({ uploads: { enabled: true } }),
             pets: {
                 companion: { enabled: overrides.petsCompanionEnabled ?? false },
                 sync: { enabled: overrides.petsSyncEnabled ?? false },
@@ -131,6 +129,7 @@ export function buildServerFeaturesResponse(overrides: FixtureOverrides = {}): F
             },
             sharing: {
                 session: { enabled: true },
+                sessionMinimumView: { enabled: false },
                 public: { enabled: true },
                 contentKeys: { enabled: true },
                 pendingQueueV2: { enabled: false },

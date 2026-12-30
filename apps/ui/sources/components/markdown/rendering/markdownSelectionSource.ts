@@ -1,4 +1,4 @@
-import { decodeMarkdownTextQuoteAnchor, locateQuoteRangeInText, type MarkdownReviewPinV1 } from '@happier-dev/protocol/artifacts/markdownTextQuoteAnchorV1';
+import { decodeMarkdownTextQuoteAnchor, locateQuoteRangeInTextProjections, type MarkdownReviewPinV1 } from '@happier-dev/protocol/artifacts/markdownTextQuoteAnchorV1';
 
 import { projectMarkdownFindText } from './markdownFindProjection';
 
@@ -38,7 +38,7 @@ function readMarkdownFindProjection(markdown: string): MarkdownFindProjection {
         projectionCache.set(markdown, cached);
         return cached;
     }
-    const projected = projectMarkdownFindText(markdown);
+    const projected = projectMarkdownFindText(markdown, { includeListItemJoins: true });
     projectionCache.set(markdown, projected);
     if (projectionCache.size > MAX_CACHE_ENTRIES) {
         const oldestKey = projectionCache.keys().next().value;
@@ -229,13 +229,18 @@ export function mapMarkdownSourceToRenderedRange(input: Readonly<{
     return first === null || last === null ? null : { start: first, end: last + 1 };
 }
 
-/** The visible characters of a text, each with its place in it; block breaks and spacing differ between renderers. */
-function readVisibleText(text: string): Readonly<{ text: string; indices: readonly number[] }> {
+function projectQuoteWhitespace(text: string, omitLineBreak?: (index: number) => boolean): Readonly<{ text: string; indices: readonly number[] }> {
     const chars: string[] = [];
     const indices: number[] = [];
     for (let index = 0; index < text.length; index += 1) {
-        if (isWhitespaceCode(text.charCodeAt(index))) continue;
-        chars.push(text[index]!);
+        const code = text.charCodeAt(index);
+        if (isWhitespaceCode(code)) {
+            if ((code === 0x0a || code === 0x0d) && omitLineBreak?.(index)) continue;
+            if (chars[chars.length - 1] === ' ') continue;
+            chars.push(' ');
+        } else {
+            chars.push(text[index]!);
+        }
         indices.push(index);
     }
     return { text: chars.join(''), indices };
@@ -249,9 +254,29 @@ export function locatePublicReviewPinInMarkdown(markdown: string, pin: MarkdownR
     const quote = decodeMarkdownTextQuoteAnchor(pin);
     if (!quote) return null;
     const display = readMarkdownFindProjection(markdown);
-    const visible = readVisibleText(display.text);
-    const located = locateQuoteRangeInText(visible.text, { kind: 'text_quote', exact: readVisibleText(quote.exact).text,
-        prefix: readVisibleText(quote.prefix ?? '').text, suffix: readVisibleText(quote.suffix ?? '').text }, pin.x);
-    return located && { start: display.sourceOffsets[visible.indices[located.start]!]!,
-        end: display.sourceEnds[visible.indices[located.end - 1]!]! };
+    const exact = quote.exact.trim().replace(/\s+/gu, ' ');
+    // Spaces selected at either end belong to the words around the quote.
+    const [leading] = quote.exact.match(/^\s*/u)!;
+    const [trailing] = quote.exact.match(/\s*$/u)!;
+    const prefix = (quote.prefix ?? '') + leading;
+    const suffix = trailing + (quote.suffix ?? '');
+    const project = (omitLineBreak?: (index: number) => boolean, omitContextLineBreaks = false) => {
+        const normalizeContext = (context: string) => {
+            const text = omitContextLineBreaks ? context.replace(/[\r\n]/gu, '') : context;
+            return text.replace(/\s+/gu, ' ');
+        };
+        return {
+            ...projectQuoteWhitespace(display.text, omitLineBreak),
+            quote: { kind: quote.kind, exact, prefix: normalizeContext(prefix), suffix: normalizeContext(suffix) },
+        };
+    };
+    const projections = [project()];
+    // The guest page joins adjacent list items and puts text whitespace between top-level blocks.
+    const { listItemJoins } = display;
+    if (listItemJoins) projections.push(project(index => listItemJoins.has(index)));
+    if (display.text.includes('\n')) projections.push(project(() => true, true));
+    const range = locateQuoteRangeInTextProjections(projections, pin.x);
+    if (!range) return null;
+    const { indices } = projections[range.projection]!;
+    return { start: display.sourceOffsets[indices[range.start]!]!, end: display.sourceEnds[indices[range.end - 1]!]! };
 }

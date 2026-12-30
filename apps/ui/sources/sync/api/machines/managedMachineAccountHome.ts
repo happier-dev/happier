@@ -12,6 +12,8 @@ import type { AcquireResultV1 } from '@happier-dev/protocol/machines/managed/pro
 import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ManagedMachineFailureDetailsV1Schema } from '@happier-dev/protocol/actions/operations/v1';
+import { ManagedBrokerRentalRefusalV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { HOSTED_TERMS_OPT_IN_CONTEXTS_HEADER, parseHostedTermsOptInContextsHeader, type HostedTermsOptInContext } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
@@ -44,6 +46,7 @@ export function createUiManagedAccountHomeRequest(params: Readonly<{
     account: Pick<LazyActionAccountContext, 'request'>;
     signal?: AbortSignal;
     onIssued?: () => void;
+    brokerRental?: true;
 }>) {
     return async function post<T>(path: string, body: unknown, schema: Readonly<{ parse(value: unknown): T }>,
         signal: AbortSignal | null | undefined = params.signal): Promise<T> {
@@ -62,6 +65,11 @@ export function createUiManagedAccountHomeRequest(params: Readonly<{
                 if (contexts.length > 0) {
                     throw new ManagedHostedTermsRequired(contexts, response.status);
                 }
+            }
+            if (params.brokerRental) {
+                const brokerRefusal = ManagedBrokerRentalRefusalV1Schema.safeParse(payload);
+                if (brokerRefusal.success) throw new ManagedMachineControllerError(brokerRefusal.data.code, response.status,
+                    ManagedMachineFailureDetailsV1Schema.safeParse(brokerRefusal.data.details).data);
             }
             throw new ManagedMachineControllerError(refusal.success ? refusal.data.code : 'managed_request_failed');
         }

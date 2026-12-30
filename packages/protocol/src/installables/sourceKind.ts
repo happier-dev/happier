@@ -45,12 +45,17 @@ export const GitHubReleaseBinaryInstallableSourceSchema = lazyZodSchema(() => z.
   })),
 }));
 
+export const ManagedNpmPackageNameSchema = lazyZodSchema(() => z.string().check(z.regex(/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/)));
+export const ManagedNpmExactVersionSchema = lazyZodSchema(() => z.string().check(z.regex(/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/)));
+export const ManagedNpmDependencyPinsSchema = lazyZodSchema(() => z.record(ManagedNpmPackageNameSchema, ManagedNpmExactVersionSchema));
+
 export const ManagedPackageInstallableSourceSchema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('managed_package'),
   packageName: z.string().check(z.trim(), z.minLength(1)),
   packageManager: z.enum(['managed_js_runtime', 'managed_uv']),
   version: z.optional(z.string().check(z.trim(), z.minLength(1))),
-}));
+  dependencyPins: z.optional(ManagedNpmDependencyPinsSchema),
+}).check(z.refine(source => source.dependencyPins === undefined || source.packageManager === 'managed_js_runtime', 'Dependency pins require the managed JavaScript runtime')));
 
 export const ManagedPypiWheelAssetInstallableSourceSchema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('managed_pypi_wheel_asset'),

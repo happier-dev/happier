@@ -1,8 +1,9 @@
-import type { PluginCancellationOptions } from '@happier-dev/plugin-sdk';
+import type { JsonValue, PluginCancellationOptions } from '@happier-dev/plugin-sdk';
+import type { AgentExecutionTargetV1 } from '@happier-dev/plugin-sdk/agents';
 import type { PluginUiHostApi, PluginUiSessionPlacementCandidateV1 } from '@happier-dev/plugin-sdk/ui';
 import type { TriageActionExecutionPlacementV1 } from '../../sessions/actionLaunch.js';
 import { selectTriageSessionPlacementV1 } from '../../sessions/newSessionAuthoring.js';
-import { triageNewSessionDraftSeedV1, type TriageNewSessionDraftActionContextV1, type TriageNewSessionPreferenceV1 } from './newSessionDestination.js';
+import { projectTriageNextChoiceV1, triageNewSessionDraftSeedV1, type TriageNewSessionDraftActionContextV1, type TriageNewSessionPreferenceV1 } from './newSessionDestination.js';
 import { isHostCancellation } from '../../hostCancellation.js';
 import { projectTriageNewSessionFailureV1, type TriageNewSessionFailureV1 } from './newSessionSeedCommand.js';
 
@@ -60,8 +61,15 @@ export async function requestTriageNewSessionDraft(
     input: Readonly<{
         preference: TriageNewSessionPreferenceV1;
         placement?: TriageActionExecutionPlacementV1;
+        agentTarget?: AgentExecutionTargetV1;
+        subjectLabel?: string;
         actionContext?: TriageNewSessionDraftActionContextV1;
         projectQuery?: Parameters<typeof selectTriageSessionPlacementV1>[1];
+        /**
+         * What the person settled for the entry before this one. It is offered again, except its folder: that is
+         * only offered where this entry names its own, or `keepsFolder` says it belongs to no repository.
+         */
+        previousChoice?: Readonly<{ settlement: unknown; keepsFolder: boolean }>;
     }>,
     options?: PluginCancellationOptions,
 ): Promise<TriageNewSessionDraftResultV1> {
@@ -92,10 +100,27 @@ export async function requestTriageNewSessionDraft(
                 preference = preference.agentId === undefined ? {} : { agentId: preference.agentId };
             }
         }
-        const seed = triageNewSessionDraftSeedV1(preference, placement, input.actionContext);
+        const baseSeed = triageNewSessionDraftSeedV1(preference, placement, input.actionContext);
+        const seed = input.subjectLabel === undefined && input.agentTarget === undefined ? baseSeed : {
+            ...baseSeed,
+            ...(input.subjectLabel === undefined ? {} : { subjectLabel: input.subjectLabel }),
+            ...(input.agentTarget === undefined ? {} : { agentTarget: input.agentTarget }),
+        };
+        const placed = placement?.directory !== undefined || placement?.directoryIntent !== undefined;
+        const previous = input.previousChoice;
+        const choices = previous && projectTriageNextChoiceV1(previous.settlement);
+        const previousSeed: Readonly<Record<string, JsonValue>> | null = choices
+            ? placed || (placement === undefined && previous?.keepsFolder)
+                ? { existingDraft: choices }
+                : { previousAgentChoice: {
+                    serverId: choices.executionTarget.serverId,
+                    agentTarget: choices.agentTarget,
+                    ...(choices.modelSelection === undefined ? {} : { modelSelection: choices.modelSelection }),
+                } }
+            : null;
         const selected = await host.selectActionInput({
             hostAction: NEW_SESSION_DRAFT_REQUEST,
-            ...(seed ? { draft: seed } : {}),
+            ...(seed || previousSeed ? { draft: { ...seed, ...previousSeed } } : {}),
         }, options);
         if (selected.kind === 'cancelled') return { status: 'cancelled' };
         if (selected.kind !== 'serverStartDraft') return { status: 'unavailable' };

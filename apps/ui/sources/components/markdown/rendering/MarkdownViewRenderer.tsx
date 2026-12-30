@@ -8,6 +8,7 @@ import { isAssistantMarkdownProfile } from './MarkdownRenderingProfile';
 import type { StyleProp, TextStyle } from 'react-native';
 import { Platform, View } from 'react-native';
 
+import { MarkdownCodeFenceStreamingModeContext } from '../MarkdownCodeBlock';
 import type { Option, OptionLongPressHandler } from '../MarkdownBlockView';
 import type { MarkdownSelectionAction, MarkdownSourceMarkKind, MarkdownSourceRange, MarkdownSourceRangeAction, MarkdownSourceRangeLayoutObserver } from '../MarkdownView';
 import { MarkdownSourceMarkKindContext } from './MarkdownFindDecorationContext';
@@ -61,6 +62,7 @@ type MarkdownViewRendererProps = Readonly<{
     inlineReferences?: MarkdownInlineReferences;
     images?: MarkdownImageResolver;
     imageScope?: WorkspaceScopeBase;
+    imageReloadToken?: string | number;
 }>;
 
 const ASSISTANT_TEXT_SURFACE_DATA_SET = {
@@ -127,7 +129,7 @@ export const MarkdownViewRenderer = React.memo((props: MarkdownViewRendererProps
     }, [preparedMarkdown, props.renderCacheKey, props.streamingMode, sourceRangeInteractionsActive, splitEnrichedSourceRanges, imagesEnabled]);
     // Consent and streaming re-project this same reader's gallery, not its admitted local bytes.
     const imageAcquisitionKey = React.useMemo(() => props.images?.resolve ? createImagePreviewAcquisition() : undefined,
-        [props.images?.resolve, props.imageScope?.serverId, props.imageScope?.machineId, props.imageScope?.rootPath]);
+        [props.images?.resolve, props.imageScope?.serverId, props.imageScope?.machineId, props.imageScope?.rootPath, props.imageReloadToken]);
     const imageDocument = React.useMemo(() => props.images
         ? buildMarkdownImageDocument({ markdown: preparedMarkdown, images: props.images, segments, acquisitionKey: imageAcquisitionKey })
         : undefined, [preparedMarkdown, props.images, segments, imageAcquisitionKey]);
@@ -180,6 +182,7 @@ export const MarkdownViewRenderer = React.memo((props: MarkdownViewRendererProps
 
     return (
         <MarkdownSourceMarkKindContext.Provider value={props.sourceMarkKind}>
+        <MarkdownCodeFenceStreamingModeContext.Provider value={props.streamingMode}>
         <MarkdownWorkspaceFileLinksContext.Provider value={props.workspaceFileLinks === true}>
         <View
             testID={props.testID}
@@ -229,6 +232,7 @@ export const MarkdownViewRenderer = React.memo((props: MarkdownViewRendererProps
             {staticRenderPlaceholder.visible ? <StaticMarkdownRenderPlaceholder /> : null}
         </View>
         </MarkdownWorkspaceFileLinksContext.Provider>
+        </MarkdownCodeFenceStreamingModeContext.Provider>
         </MarkdownSourceMarkKindContext.Provider>
     );
 });

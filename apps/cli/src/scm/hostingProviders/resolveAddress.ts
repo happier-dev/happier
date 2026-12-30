@@ -3,7 +3,12 @@ import {
     projectScmHostingRepositoryAddressV1,
     type ScmHostingRepositoryResolveAddressResponseV1,
 } from '@happier-dev/protocol/scm/repositoryClone';
-import { parseScmRemoteUrl } from '@happier-dev/plugin-sdk/scm';
+import { parseScmRemoteUrl } from '@happier-dev/plugin-sdk/scm/remote-identity';
+import {
+    readScmHostingRepositoryIdentity,
+    sameScmHostingRepositoryIdentity,
+    type ScmHostingRepositoryIdentityV1,
+} from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { ScmHostingProviderRefSchema } from '@happier-dev/protocol/scm/pullRequests';
 import type { HostingProviderResolvedRegistry } from '@happier-dev/plugin-sdk/scm/hosting';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
@@ -41,7 +46,8 @@ export async function resolveScmHostingRepositoryAddress(input: Readonly<{
     signal?: AbortSignal;
 }>): Promise<ScmHostingRepositoryResolveAddressResponseV1> {
     input.signal?.throwIfAborted();
-    const remote = parseScmHostingRepositoryAddressV1(input.address, parseScmRemoteUrl);
+    const { withoutAzureOrganizationPrefix } = await import('@happier-dev/plugins-scm-azure-devops');
+    const remote = parseScmHostingRepositoryAddressV1(withoutAzureOrganizationPrefix(input.address), parseScmRemoteUrl);
     if (remote.kind !== 'remote') return remote;
     const resolve = async (registry: Pick<HostingProviderResolvedRegistry, 'detectRemote' | 'getRepositoryClone'>): Promise<ScmHostingRepositoryResolveAddressResponseV1> => {
         input.signal?.throwIfAborted();
@@ -58,4 +64,21 @@ export async function resolveScmHostingRepositoryAddress(input: Readonly<{
         return defaultBranch ? { ...result, selector: { ...result.selector, repository: { ...result.selector.repository, defaultBranch } } } : result;
     };
     return await withScmHostingProviderRegistry({ registry: input.registry, signal: input.signal }, resolve);
+}
+
+export async function managedOriginMatchesRepository(
+    remote: string,
+    repository: ScmHostingRepositoryIdentityV1,
+    signal?: AbortSignal,
+): Promise<boolean> {
+    const url = new URL(remote);
+    const deployment = new URL(repository.deployment);
+    if (url.protocol !== 'https:' || url.username || url.password || url.origin !== deployment.origin) return false;
+    const basePath = deployment.pathname.replace(/\/+$/, '');
+    if (basePath && !url.pathname.startsWith(`${basePath}/`)) return false;
+    const address = await resolveScmHostingRepositoryAddress({ address: `${url.origin}${url.pathname}`, signal });
+    if (!address.success || address.kind !== 'resolved') return false;
+    const actual = readScmHostingRepositoryIdentity({ ...address.selector.provider,
+        nameWithOwner: address.selector.repository.nameWithOwner });
+    return sameScmHostingRepositoryIdentity(actual, repository);
 }

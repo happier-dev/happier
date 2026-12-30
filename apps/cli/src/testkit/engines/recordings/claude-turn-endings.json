@@ -1,0 +1,42 @@
+{
+  "cli": "2.1.358",
+  "madeWith": "Stream JSON against a scripted local model.",
+  "cases": {
+    "a dropped connection": {
+      "status": "failed",
+      "personReads": "Connection dropped",
+      "frames": [
+        {"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 10, "retry_delay_ms": 595, "error_status": null, "error": "unknown", "session_id": "$conversation", "uuid": "$id"},
+        {"type": "assistant", "parent_tool_use_id": null, "error": "server_error", "is_api_error_message": true, "api_error": "connection_failed", "message": {"type": "message", "role": "assistant", "model": "<synthetic>", "stop_reason": "stop_sequence", "content": [{"type": "text", "text": "API Error: Connection dropped (ECONNRESET). Check the gateway, then try again."}], "id": "$id"}, "session_id": "$conversation", "uuid": "$id"},
+        {"type": "result", "subtype": "success", "stop_reason": "stop_sequence", "terminal_reason": "api_error", "is_error": true, "num_turns": 1, "api_error_status": null, "api_error": "connection_failed", "result": "API Error: Connection dropped (ECONNRESET). Check the gateway, then try again.", "session_id": "$conversation", "uuid": "$id"}
+      ]
+    },
+    "an organization policy denies access": {
+      "status": "failed",
+      "personReads": "organization has disabled.*access",
+      "frames": [
+        {"type": "assistant", "parent_tool_use_id": null, "error": "authentication_failed", "is_api_error_message": true, "api_error_status": 403, "api_error": "request_forbidden", "api_error_type": "permission_error", "message": {"type": "message", "role": "assistant", "model": "<synthetic>", "stop_reason": "stop_sequence", "content": [{"type": "text", "text": "API Error: 403 Your organization has disabled Claude subscription access for Claude Code"}], "id": "$id"}, "session_id": "$conversation", "uuid": "$id"},
+        {"type": "result", "subtype": "success", "stop_reason": "stop_sequence", "terminal_reason": "api_error", "is_error": true, "num_turns": 1, "api_error_status": 403, "api_error_type": "permission_error", "api_error": "request_forbidden", "result": "API Error: 403 Your organization has disabled Claude subscription access for Claude Code", "session_id": "$conversation", "uuid": "$id"}
+      ]
+    },
+    "a refused compaction summary": {
+      "status": "failed",
+      "personReads": "Summary refused",
+      "frames": [
+        {"type": "system", "subtype": "status", "status": "compacting", "session_id": "$conversation", "uuid": "$id"},
+        {"type": "system", "subtype": "status", "status": null, "compact_result": "failed", "compact_error": "API Error: 400 Summary refused.", "session_id": "$conversation", "uuid": "$id"},
+        {"type": "assistant", "parent_tool_use_id": null, "error": "invalid_request", "is_api_error_message": true, "api_error_status": 400, "api_error_type": "invalid_request_error", "message": {"type": "message", "role": "assistant", "model": "<synthetic>", "stop_reason": "stop_sequence", "content": [{"type": "text", "text": "Prompt is too long · automatic compaction failed: API Error: 400 Summary refused."}], "id": "$id"}, "session_id": "$conversation", "uuid": "$id"},
+        {"type": "result", "subtype": "success", "stop_reason": "stop_sequence", "terminal_reason": "prompt_too_long", "is_error": true, "num_turns": 1, "api_error_status": 400, "api_error_type": "invalid_request_error", "result": "Prompt is too long · automatic compaction failed: API Error: 400 Summary refused.", "session_id": "$conversation", "uuid": "$id"}
+      ]
+    },
+    "an answer after capacity retries": {
+      "status": "completed",
+      "personReads": "A complete answer\\.",
+      "frames": [
+        {"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 10, "retry_delay_ms": 525, "error_status": 529, "error": "overloaded", "session_id": "$conversation", "uuid": "$id"},
+        {"type": "assistant", "parent_tool_use_id": null, "message": {"type": "message", "role": "assistant", "model": "fixture-model", "stop_reason": null, "content": [{"type": "text", "text": "A complete answer."}], "id": "$id"}, "session_id": "$conversation", "uuid": "$id"},
+        {"type": "result", "subtype": "success", "stop_reason": "end_turn", "terminal_reason": "completed", "is_error": false, "num_turns": 1, "api_error_status": null, "result": "A complete answer.", "session_id": "$conversation", "uuid": "$id"}
+      ]
+    }
+  }
+}

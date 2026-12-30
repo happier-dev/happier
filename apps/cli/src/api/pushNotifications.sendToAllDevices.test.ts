@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import axios from 'axios';
+import { FeaturesResponseSchema, buildLiveActivityRemoteUpdateCapabilityDiagnostics } from '@happier-dev/protocol';
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import { buildGuardStopWarningPushDataV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import { readPushTapRouteV1 } from '@happier-dev/protocol/push/pushTapRouteDataV1';
@@ -169,6 +170,41 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
     expect(sendPushNotificationsAsyncSpy.mock.calls[0]?.[0]).toEqual([
       expect.objectContaining({ categoryId: undefined, data: { topic: 'account_notice' } }),
     ]);
+  });
+
+  it('preserves the authenticated self-hosted Home when reading the delivered provider health push', async () => {
+    const home = 'https://home-b.example.test';
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'notification-account' })).toString('base64url')}.signature`;
+    const fetchFeatures = vi.fn(async () => new Response(JSON.stringify({
+      features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_health_home_b' } },
+    }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchFeatures);
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    vi.mocked(axios.get)
+      .mockResolvedValueOnce({ data: { tokens: [{ id: 'health-phone', token: 'ExponentPushToken[health]' }] } })
+      .mockResolvedValueOnce({ data: { badgeCount: 0 } });
+
+    const sender = new PushNotificationClient(token, {}, home);
+    const settings = accountSettingsParse({});
+    await expect(dispatchActivityNotificationAsync({
+      settings, ...notificationCatalogFixture(settings), expoPushSender: sender, pluginNotifications: null,
+      channels: ['builtin:expo_push'],
+      event: { topic: 'connected_service_credential_health', status: 'reconnect_required',
+        serviceId: 'happier.scm.forge.github/github-account', profileId: 'work' },
+    })).resolves.toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
+
+    const data = sendPushNotificationsAsyncSpy.mock.calls[0]?.[0]?.[0]?.data;
+    expect(data).toMatchObject({
+      topic: 'connected_service_credential_health', homeServerIdentityId: 'srv_health_home_b',
+      registrationId: 'health-phone', accountId: 'notification-account',
+      serviceId: 'happier.scm.forge.github/github-account', profileId: 'work', status: 'reconnect_required',
+    });
+    expect(data).not.toHaveProperty('serverUrl');
+    expect(readPushTapRouteV1(data)).toEqual({
+      topic: 'connected_service_credential_health',
+      data: { topic: 'connected_service_credential_health', homeServerIdentityId: 'srv_health_home_b',
+        accountId: 'notification-account', serviceId: 'happier.scm.forge.github/github-account', profileId: 'work' },
+    });
   });
 
   it('delivers a guard warning with its actionable category and content-free occurrence identity', async () => {
@@ -663,9 +699,17 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
       },
     } satisfies LiveActivityRemoteUpdateRequestV1;
 
-    const client = new PushNotificationClient('t', {}, 'https://api.example.test', 'server-a');
-    expect(typeof client.sendLiveActivityRemoteUpdateAsync).toBe('function');
-    await client.sendLiveActivityRemoteUpdateAsync(request);
+    const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { liveActivities: {
+      remoteUpdates: buildLiveActivityRemoteUpdateCapabilityDiagnostics({
+        expoWidgetsPushNotificationsEnabled: true,
+        hostedRelay: { allowed: false, capabilityAvailable: false },
+        directApns: { configured: true },
+        backgroundWake: { enabled: false },
+      }),
+    } } });
+    const client = new PushNotificationClient('t', {}, 'https://api.example.test', 'server-a',
+      undefined, () => ({ status: 'ready', features }));
+    await expect(client.sendLiveActivityRemoteUpdateAsync(request)).resolves.toEqual({ errorCode: 'not_accepted', retryable: false });
 
     expect(vi.mocked(axios.post)).toHaveBeenCalledWith(
       'https://api.example.test/v1/live-activity-remote-updates',
@@ -702,7 +746,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
     });
   });
 
-  it('leaves the app badge to the server: no badge on alert pushes and no badge recount per push', async () => {
+  it('sends daemon alerts without a badge or a badge recount', async () => {
     (axios as any).get
       .mockResolvedValueOnce({
         data: {
@@ -717,7 +761,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
     expect(Array.isArray(chunk)).toBe(true);
     expect(chunk).toHaveLength(1);
     expect((chunk as any[])[0]).not.toHaveProperty('badge');
-    // The only HTTP read is the token list; the server's own badge_refresh owns the count.
+    // The only HTTP read is the token list.
     expect((axios as any).get).toHaveBeenCalledTimes(1);
     expect((axios as any).get).not.toHaveBeenCalledWith(
       'https://api.example.test/v1/account/activity/badge-snapshot',

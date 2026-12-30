@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { buildWorkspaceFileRestoreOperation, computeFileReplacement, type ReplaceMatcher } from './workspaceFilesReplace.js';
 import { applyInverseEdits } from '../diff/hunks.js';
 import { DaemonWorkspaceFileReplaceApplyRequestSchema } from './workspaceFiles.js';
@@ -74,6 +74,41 @@ describe('computeFileReplacement', () => {
       { line: 1, column16: 8, replacedText: '😀 old new' },
       { line: 2, column16: 1, replacedText: 'new' },
     ]);
+  });
+
+  it('scans a long line once for captures and preserves an excluded match and the inverse', () => {
+    const count = 8_000;
+    const before = 'xold7 '.repeat(count);
+    const matcher = { ...literal, query: '(?<=x)old(?<n>\\d)', regex: true, replacement: '$<n>:$&:$$' };
+    const nativeExec = RegExp.prototype.exec;
+    let scans = 0;
+    const exec = vi.spyOn(RegExp.prototype, 'exec').mockImplementation(function (this: RegExp, text: string) {
+      if (this.source === matcher.query && text === before) scans++;
+      return nativeExec.call(this, text);
+    });
+    let result: ReturnType<typeof computeFileReplacement>;
+    try {
+      result = computeFileReplacement(encode(before), matcher, [{ line: 1, column16: 2 }]);
+    } finally {
+      exec.mockRestore();
+    }
+    if (result.kind !== 'ok') throw new Error('Expected text replacements');
+    const after = 'xold7 ' + 'x7:old7:$ '.repeat(count - 1);
+    expect(result.matches).toHaveLength(count - 1);
+    expect(result.matches[0]).toMatchObject({ column16: 8, replacedText: after });
+    expect(decode(result.newBytes)).toBe(after);
+    expect(applyInverseEdits(after, result.edits)).toEqual({ ok: true, text: before });
+    expect(scans).toBe(count + 1);
+  });
+
+  it.each([
+    ['(a)(b)?', '$0/$01/$10/$2/$22/$<missing$&>'],
+    ['(?<head>a)(?<tail>b)?', '$<head>/$<tail>/$<missing>/$<open$&'],
+  ])('expands numeric and named replacement tokens like the runtime for %s', (query, replacement) => {
+    const before = 'a ab a';
+    const result = computeFileReplacement(encode(before), { ...literal, query, replacement, regex: true });
+    if (result.kind !== 'ok') throw new Error('Expected text replacements');
+    expect(decode(result.newBytes)).toBe(before.replace(new RegExp(query, 'gu'), replacement));
   });
 
   it('uses the existing file/search LF line coordinates when content contains a bare CR', () => {

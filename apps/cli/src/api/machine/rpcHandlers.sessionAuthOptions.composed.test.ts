@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SessionConnectedServiceAuthSwitchOptionsResultSchema } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
-import { TeamCredentialResourceEntitledPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoveryPageV1Schema,
+  TeamCredentialResourceEntitledPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { MultiProviderPoolPinV1Schema } from '@happier-dev/protocol/connect/multiProviderPoolV1';
 import { QualifiedConnectedAccountGroupRefSchema, QualifiedConnectedAccountGroupV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
@@ -66,13 +67,13 @@ it.each([
   const signal = new AbortController().signal;
   setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1,
     loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
-  const teamRoutes = TeamCredentialResourceEntitledPageV1Schema.parse({ resources: [{
+  const teamRoutes = TeamCredentialResourceDiscoveryPageV1Schema.parse({ resources: teamScoped ? [{
     id: teamSelection.resourceId, teamId: team.id, resourceRevision: 7, displayName: null,
     readiness: { kind: 'available' }, recoveryAction: null, mayBroker: false, mayReceiveDirect: true,
     directMaterialState: 'never_delivered', sessionUsePolicy: 'team_visibility_required',
     connectedServiceSelections: [teamSelection], providerModels: [],
     sourcePresentation: { kind: 'connected_service', service },
-  }], nextCursor: null });
+  }] : [], nextCursor: null, failures: [] });
   // Home HTTP is the only external boundary. No live runner, provider or control server is installed.
   vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
     const path = new URL(String(url)).pathname;
@@ -106,8 +107,10 @@ it.each([
     expect(config.signal).toBe(signal);
     const path = new URL(String(config.url)).pathname;
     if (path === '/v1/teams/list') return { status: 200, data: { items: teamScoped ? [team] : [], nextCursor: null } };
-    if (teamScoped && path === '/v1/teams/credential-resources/entitled/list') {
-      expect(config.data).toMatchObject({ teamId: team.id, executionMachineId: machineId });
+    if (path === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1) {
+      expect(config.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+      expect(config.data).toMatchObject({ teamIds: teamScoped ? [team.id] : [],
+        includeAccountShares: true, executionMachineId: machineId });
       return { status: 200, data: teamRoutes };
     }
     throw new Error(`Unexpected Home POST ${path}`);

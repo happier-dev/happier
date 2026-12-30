@@ -1,3 +1,7 @@
+import { canonicalizeToolNameV2 } from '@/agent/tools/normalization';
+
+import type { MergedAcpToolCall } from './types';
+
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -27,4 +31,24 @@ export function buildAcpToolNameResolverInput(input: unknown, title: unknown, ki
     if (Object.keys(metadata).length > 0) next._acp = Object.freeze(metadata);
     else delete next._acp;
     return Object.freeze(next);
+}
+
+/** Pending descriptions, diffs and terminal references describe the call. Other command blocks carry output. */
+export function splitAcpCommandContent(call: MergedAcpToolCall): Readonly<{
+    output: readonly unknown[];
+    context: readonly unknown[];
+}> | null {
+    if (!call.content?.length || call.toolMetadata?.nativeSubagent?.kind === 'launch') return null;
+    const toolInput = buildAcpToolNameResolverInput(call.rawInput, call.title, call.kind);
+    if (canonicalizeToolNameV2({ protocol: 'acp', toolName: call.toolName, toolInput, callId: call.toolCallId }) !== 'Bash') {
+        return null;
+    }
+    if (call.contentReportedWhilePending) return { output: [], context: call.content };
+    const output: unknown[] = [];
+    const context: unknown[] = [];
+    for (const block of call.content) {
+        const isCallContext = isRecord(block) && (block.type === 'diff' || block.type === 'terminal');
+        (isCallContext ? context : output).push(block);
+    }
+    return { output, context };
 }

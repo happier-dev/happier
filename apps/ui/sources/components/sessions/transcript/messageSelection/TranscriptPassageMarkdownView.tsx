@@ -10,12 +10,13 @@ import { annotateTranscriptPassage, captureTranscriptPassage, quoteTranscriptPas
 
 const EMPTY_WEB_DATA_SET = {} as const;
 
-/** Adds passage actions only around the completed prose body, never row chrome or attachments. */
+/** Publishes a passage source around the completed message body. */
 export const TranscriptPassageMarkdownView = React.memo(function TranscriptPassageMarkdownView(props: React.ComponentProps<typeof MarkdownView> & Readonly<{
     passageSource: SessionMessageRefV1 | null;
     destinationSessionId: string;
+    canDiscuss?: boolean;
 }>) {
-    const { passageSource, destinationSessionId, ...markdownProps } = props;
+    const { passageSource, destinationSessionId, canDiscuss, ...markdownProps } = props;
     const [annotation, setAnnotation] = React.useState<CapturedTranscriptPassage | null>(null);
     const basis = React.useRef(props);
     basis.current = props;
@@ -39,9 +40,10 @@ export const TranscriptPassageMarkdownView = React.memo(function TranscriptPassa
     }, [destinationSessionId, passageSource, props.markdown]);
     const webPassageDataSet = React.useMemo(
         () => (Platform.OS === 'web' && passageSource
-            ? { dataSet: { happierTranscriptPassage: JSON.stringify(passageSource) } }
+            ? { dataSet: { happierTranscriptPassage: JSON.stringify(passageSource),
+                ...(canDiscuss ? { happierTranscriptDiscuss: 'true' } : {}) } }
             : EMPTY_WEB_DATA_SET),
-        [passageSource],
+        [passageSource, canDiscuss],
     );
     const body = <MarkdownView {...markdownProps} selectionActions={selectionActions} />;
     return <>

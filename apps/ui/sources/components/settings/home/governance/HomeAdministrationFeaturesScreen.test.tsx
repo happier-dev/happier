@@ -264,6 +264,35 @@ describe('HomeAdministrationFeaturesScreen', () => {
         expect(harness.requestsFor(SETTINGS_GET)).toHaveLength(1);
     });
 
+    it('says at the field why the Home refuses a limit that does not fit the others', async () => {
+        const home = await addHome();
+        const key = 'HAPPIER_COLLECTION_MAX_ACCOUNT_ROWS';
+        const message = 'maxBatchRows cannot exceed maxAccountRows. Check HAPPIER_COLLECTION_MAX_BATCH_ROWS.';
+        harness.answer(home, SETTINGS_GET, { body: featuresProjection({
+            entries: [
+                ...featuresProjection().entries,
+                homeFeatureSwitchEntryFixture('bugReports'),
+                homeSettingEntryFixture(key, {
+                    value: 200,
+                    apply: 'restart',
+                    declaration: { type: 'int', section: 'features', family: 'bugReports', featureId: 'bugReports', bounds: { min: 1, max: 1000 } },
+                }),
+            ],
+            featureDecisions: [...(featuresProjection().featureDecisions ?? []), featureDecisionFixture('bugReports')],
+        }) });
+        harness.answer(home, SETTINGS_SET, {
+            status: 400, body: { error: 'home_settings_invalid', key, reason: 'out_of_bounds', message },
+        });
+        const screen = await renderFeatures(home);
+        await act(async () => { screen.pressByTestId('home-feature-family:bugReports.header'); });
+        await act(async () => { screen.findByTestId(`home-feature-limit:${key}.input`)?.props.onChangeText('50'); });
+        await act(async () => { await screen.pressByTestIdAsync('home-features-save'); });
+
+        await waitForHomeGovernance(() => {
+            expect(textUnder(screen.findByTestId(`home-feature-limit:${key}.input.error`))).toBe(message);
+        });
+    });
+
     it('reverts every staged change on Discard without writing', async () => {
         const home = await addHome();
         harness.answer(home, SETTINGS_GET, { body: featuresProjection() });

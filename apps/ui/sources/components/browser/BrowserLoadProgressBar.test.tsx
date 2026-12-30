@@ -1,11 +1,29 @@
 import * as React from 'react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
 
 import { BrowserLoadProgressBar } from './BrowserLoadProgressBar';
 
 const TEST_ID = 'browser-progress';
+
+// The platform animation library settles a timing at once here, so where a line started is read from what
+// was written to its shared values.
+const written = vi.hoisted(() => [] as unknown[]);
+vi.mock('react-native-reanimated', async () => {
+    const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
+    const module = createReanimatedModuleMock();
+    return { ...module, useSharedValue: (initial: unknown) => {
+        const shared = module.useSharedValue(initial);
+        const [recorded] = React.useState(() => new Proxy(shared as object, {
+            set: (target, key, value) => {
+                if (key === 'value') written.push(value);
+                return Reflect.set(target, key, value, target);
+            },
+        }));
+        return recorded;
+    } };
+});
 
 function flattenStyle(style: unknown): Record<string, unknown> {
     if (Array.isArray(style)) {
@@ -58,6 +76,14 @@ describe('BrowserLoadProgressBar', () => {
         expect(screen.findHostByTestId(TEST_ID)?.props['aria-valuenow']).toBeUndefined();
     });
 
+    it('drifts from its first sliver while a load that has begun still stands at 0', async () => {
+        const element = <BrowserLoadProgressBar testID={TEST_ID} progress={0} loadingState="loading" reducedMotion={false} />;
+        const screen = await renderScreen(element);
+        await settle(screen, element);
+        expect(fillScale(screen)).toBeGreaterThan(0.5);
+        expect(fillScale(screen)).toBeLessThan(1);
+    });
+
     it.each(['failed', 'idle'] as const)('removes the line without completing when navigation becomes %s', async (loadingState) => {
         const screen = await renderScreen(
             <BrowserLoadProgressBar testID={TEST_ID} progress={0.4} loadingState="loading" reducedMotion={false} />,
@@ -93,6 +119,26 @@ describe('BrowserLoadProgressBar', () => {
         await screen.update(next);
         await settle(screen, next);
         expect(fillScale(screen)).toBeCloseTo(0.2);
+    });
+
+    it.each([
+        { reducedMotion: false, starts: 'under the pressed row' },
+        { reducedMotion: true, starts: 'in place' },
+    ])('starts the line of a page opened from a row $starts (reduced motion: $reducedMotion), once', async ({ reducedMotion }) => {
+        const originRef: { current: number | null } = { current: null };
+        const bar = (loadingState: 'idle' | 'loading' | 'ready') => (
+            <BrowserLoadProgressBar testID={TEST_ID} progress={null} loadingState={loadingState} reducedMotion={reducedMotion} originRef={originRef} />
+        );
+        const screen = await renderScreen(bar('idle'));
+        originRef.current = 0.625;
+        written.length = 0;
+        await screen.update(bar('loading'));
+        expect(written.includes(0.625)).toBe(!reducedMotion);
+        // A later load in this page has no pressed row.
+        await screen.update(bar('ready'));
+        written.length = 0;
+        await screen.update(bar('loading'));
+        expect(written).not.toContain(0.625);
     });
 
     it('under reduced motion disappears on ready with no travel', async () => {

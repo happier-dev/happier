@@ -168,10 +168,11 @@ export async function prepareMachineSetupPlanV1(params: Readonly<{
     return { 'daemon.primaryGroup': observation?.daemonPrimaryGroup ?? null,
       'daemon.username': observation?.daemonUsername ?? null };
   })();
-  const pendingCandidateChecks = (input.candidateCheckRecipes ?? []).filter(selection => !sources.some(source =>
-    (source.setup.items ?? []).some(item => isMachineSetupRecipeItemV1(item)
-      && item.selection.ref.pluginId === selection.ref.pluginId
-      && item.selection.ref.recipeId === selection.ref.recipeId)));
+  const savedCandidateChecks = (input.candidateCheckRecipes ?? []).map(selection => ({
+    selection, saved: recipeItems.find(({ item, execute }) => execute
+      && item.selection.ref.pluginId === selection.ref.pluginId && item.selection.ref.recipeId === selection.ref.recipeId),
+  }));
+  const pendingCandidateChecks = savedCandidateChecks.flatMap(({ selection, saved }) => saved ? [] : [selection]);
   const backend = createReviewedMachineSetupBackend({ ...params, machineId: input.machineId, desiredRevision: current.policy.revision });
   let recipes: readonly PluginProjectedMachineRecipeEntryV1[] | undefined;
   const needsCatalog = selected.length > 0 || pendingCandidateChecks.length > 0;
@@ -331,6 +332,14 @@ export async function prepareMachineSetupPlanV1(params: Readonly<{
       if (observed.reason) entry.reason = observed.reason;
       else delete entry.reason;
     }
+  }
+  for (const { selection, saved } of savedCandidateChecks) {
+    if (!saved) continue;
+    const entry = supportByKey.get(`${saved.sourceIndex}:${saved.itemIndex}`);
+    if (!entry) continue;
+    const { status, reason, requiredFact } = entry;
+    (candidateCheckSupport ??= []).push({ ref: selection.ref, status,
+      ...(reason ? { reason } : {}), ...(requiredFact ? { requiredFact } : {}) });
   }
   const review = input.mode ? (() => {
     const unsupportedScriptCheck = executingSetups.some(setup => setup.scripts?.some(script => script.body && script.check?.requiredFacts?.length));

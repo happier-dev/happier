@@ -1,7 +1,8 @@
 import type { ActionId, ActionSpec, ActionSurfaces } from '@happier-dev/protocol';
 import type { VoiceActionTransport } from '@happier-dev/protocol/actions/actionSpecs';
 import { listActionSpecsForCatalogSurface, serializeActionSpec } from '@happier-dev/protocol/actions/actionCatalog';
-import { MCP_WATCH_TOOL_NAME, registerMcpWatchSubscriptions, type McpWatchOptions } from './watchSubscriptions';
+import { registerMcpWatchSubscriptions, type McpWatchOptions } from './watchSubscriptions';
+import { MCP_WATCH_TOOL_NAME } from './watchToolName';
 
 export const HAPPIER_MCP_ACTION_SPECS_RESOURCE_URI = 'happier://action-specs/catalog';
 

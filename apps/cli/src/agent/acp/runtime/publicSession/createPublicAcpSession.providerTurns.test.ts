@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { appendFile, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { createAntigravityBackgroundContinuation } from '../../../../../../../packages/plugins/antigravity/src/agent/runtime/backgroundContinuation';
+import { projectKimiTerminalEvidence } from '../../../../../../../packages/plugins/kimi/src/agent/acp/failures';
 import { createKimiWireSource } from '../../../../../../../packages/plugins/kimi/src/agent/acp/wireSource';
 import { kimiExternalSessionsContribution } from '../../../../../../../packages/plugins/kimi/src/agent/externalSessions/contribution';
 import { writeKimiFixture } from '../../../../../../../packages/plugins/kimi/src/agent/externalSessions/__fixtures__/kimiCode.test-support';
@@ -61,6 +62,61 @@ it('reopens the exact local Kimi journal reported at native ACP open', async () 
         ok: false, code: 'candidate_not_found',
       });
     } finally { await runtime.dispose(); }
+  });
+});
+
+it.each([
+  { nativeCode: 'turn.agent_busy', manualCompaction: true },
+  { nativeCode: 'turn.agent_busy', manualCompaction: false },
+  { nativeCode: 'turn.some_other_failure', manualCompaction: true },
+])('settles an unread input from $nativeCode with a manual compaction ($manualCompaction)', async ({
+  nativeCode, manualCompaction,
+}) => {
+  await withTempDir('kimi-compaction-acp-', async directory => {
+    const cwd = await realpath(directory);
+    const home = join(cwd, 'native-home');
+    const journal = await writeKimiFixture(home, 'owned');
+    const wire = (event: object) => JSON.stringify(event) + '\n';
+    await writeFile(journal.wirePath, wire({ type: 'metadata', protocol_version: '1.5' }));
+    await writeFile(join(home, 'session_index.jsonl'), wire({ sessionId: 'owned', sessionDir: journal.sessionDir, workDir: cwd }));
+    const script = writeProviderTurnAgent(cwd, { firstPromptError: {
+      code: -32600, message: 'another turn is already in progress', data: { code: nativeCode },
+    } });
+    const runtime = await createPublicAcpSession({ kind: 'create', sessionId: 'public', cwd }, {
+      transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'fixture' }, env: { KIMI_CODE_HOME: home } },
+      definition: { mcp: { policy: 'pass_through' }, sessionUpdates: { project: () => null, projectTerminalEvidence: projectKimiTerminalEvidence } },
+      providerTurnSource: createKimiWireSource(),
+    }, {
+      pluginId: 'happier.agent.kimi', agentId: 'kimi', signal: new AbortController().signal, isCurrent: () => true,
+      systemTools: { resolve: async () => ({ toolId: 'fixture', launch: { kind: 'binary', executablePath: process.execPath, args: [script] } }) },
+      interactions: new TestInteractions(async () => { throw new Error('Unexpected interaction'); }),
+      media: { async registerSourceRoot() { throw new Error('Unexpected media'); } },
+      models: { bind: () => ({ dispose() {} }) }, modes: { bind: () => ({ dispose() {} }) },
+    });
+    const events: AgentSessionRuntimeEvent[] = [];
+    const subscription = runtime.watch(event => { events.push(event); });
+    try {
+      if (manualCompaction) await appendFile(journal.wirePath, wire({ type: 'full_compaction.begin', agentId: 'main', source: 'manual' }));
+      const delivery = { kind: 'newTurn', turnId: 'original-turn' } as const;
+      await runtime.send({ inputIds: ['original-input'], input: { text: 'Follow up' }, delivery });
+      if (nativeCode === 'turn.agent_busy' && manualCompaction) {
+        expect(await runtime.requestExtension('test/status', {})).toMatchObject({ prompts: 1 });
+        await appendFile(journal.wirePath, wire({ type: 'full_compaction.complete', agentId: 'main' }));
+        await expect.poll(() => events.filter(event => event.kind === 'input-accepted')).toEqual([
+          expect.objectContaining({ inputIds: ['original-input'], delivery }),
+        ]);
+        await expect.poll(() => events.filter(event => event.kind === 'turn-complete')).toEqual([
+          expect.objectContaining({ turnId: delivery.turnId }),
+        ]);
+        expect(events).not.toContainEqual(expect.objectContaining({ kind: 'input-rejected' }));
+        expect(await runtime.requestExtension('test/status', {})).toMatchObject({ prompts: 2 });
+      } else {
+        await expect.poll(() => events.find(event => event.kind === 'input-rejected')).toMatchObject({
+          inputIds: ['original-input'], diagnostic: { code: 'acp_input_rejected_before_effect' },
+        });
+        expect(await runtime.requestExtension('test/status', {})).toMatchObject({ prompts: 1 });
+      }
+    } finally { subscription.dispose(); await runtime.dispose(); }
   });
 });
 
@@ -597,6 +653,32 @@ it('keeps the output a tool sends after it was reported as done', async () => {
   });
 });
 
+
+it('projects ACP output aliases with the selected content fallback and preserves literal output', async () => {
+  await withPublicContinuation(async ({ host, events }) => {
+    const sink = host.beginContinuation({ id: 'task', turnId: '1' });
+    if (!sink) throw new Error('Missing provider continuation');
+    const content = [{ type: 'content', content: { type: 'text', text: 'tool response' } }];
+    const cases = [
+      { fields: { content }, expected: content },
+      { fields: { output: '', content }, expected: content },
+      { fields: { rawOutput: '', content }, expected: content },
+      { fields: { rawOutput: '  ', content }, expected: content },
+      { fields: { rawOutput: 'actual result', content }, expected: 'actual result' },
+      { fields: { rawOutput: '' }, expected: '' },
+    ];
+    for (const [index, { fields }] of cases.entries()) {
+      const toolCallId = `1:result-${index}`;
+      await sink.update({ sessionUpdate: 'tool_call', toolCallId, title: 'Read', kind: 'read', status: 'pending', rawInput: {} });
+      await sink.update({ sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', ...fields });
+    }
+    await sink.finish({ kind: 'completed' });
+    await expect.poll(() => events.some(event => event.kind === 'turn-complete')).toBe(true);
+    expect(events.filter(event => event.kind === 'tool-result' && event.toolCallId.startsWith('1:result-'))).toEqual(cases.map(({ expected }, index) =>
+      expect.objectContaining({ toolCallId: `1:result-${index}`, output: expect.objectContaining({ output: expected }) })));
+  });
+});
+
 it('uses the awaitable plugin invocation for a native permission request', async () => {
   await withPublicContinuation(async ({ runtime, host, events, requestInteraction }) => {
     const sink = host.beginContinuation({ id: 'task', turnId: '1' });
@@ -757,6 +839,32 @@ it.each(['hold', 'reject'] as const)('keeps the public runtime usable after a na
     await expect.poll(() => events.some(event => event.kind === 'turn-complete' && event.turnId === 'next')).toBe(true);
   });
 }, 10_000);
+
+it('delivers the next input after stopping a prompt that must reload its native session', async () => {
+  await withPublicContinuation(async ({ runtime, events }) => {
+    await runtime.send({ inputIds: ['held-input'], input: { text: 'HOLD_TURN' },
+      delivery: { kind: 'newTurn', turnId: 'held' } });
+    await expect.poll(() => events.some(event => event.kind === 'input-accepted' && event.inputIds.includes('held-input'))).toBe(true);
+    await runtime.requestExtension('test/hold-load', {});
+    if (!runtime.cancel) throw new Error('Expected the ACP runtime to support cancellation');
+    const stopping = runtime.cancel({ turnId: 'held', reason: 'user' });
+    let successor: ReturnType<typeof runtime.send> | undefined;
+    try {
+      await expect.poll(() => events.some(event => event.kind === 'turn-cancelled' && event.turnId === 'held')).toBe(true);
+      await expect.poll(() => runtime.requestExtension('test/status', {})).toMatchObject({ loads: 1 });
+      successor = runtime.send({ inputIds: ['waiting-input'], input: { text: 'Successor.' },
+        delivery: { kind: 'newTurn', turnId: 'successor' } });
+      await runtime.requestExtension('test/status', {});
+    } finally {
+      await runtime.requestExtension('test/release-load', {});
+      await stopping;
+    }
+    await expect(successor).resolves.toEqual({ status: 'admitted' });
+    await expect.poll(() => events.find(event => 'inputIds' in event && event.inputIds.includes('waiting-input')))
+      .toMatchObject({ kind: 'input-accepted', delivery: { kind: 'newTurn', turnId: 'successor' } });
+    await expect.poll(() => events.some(event => event.kind === 'turn-complete' && event.turnId === 'successor')).toBe(true);
+  });
+});
 
 it('retires the public runtime when native cancellation recovery fails', async () => {
   await withPublicContinuation(async ({ runtime, host, events }) => {

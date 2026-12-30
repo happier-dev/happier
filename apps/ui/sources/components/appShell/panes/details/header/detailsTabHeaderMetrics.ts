@@ -1,3 +1,4 @@
+import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 import { HEADER_BAND_HORIZONTAL_PADDING_PX } from '@/components/ui/layout/headerBand';
 import { Typography } from '@/constants/Typography';
 
@@ -51,7 +52,8 @@ export const DETAILS_TAB_HEADER_METRICS: Readonly<Record<DetailsTabHeaderDensity
     phone: {
         paddingStartPx: HEADER_BAND_HORIZONTAL_PADDING_PX,
         paddingEndPx: HEADER_BAND_HORIZONTAL_PADDING_PX,
-        meta: Typography.variant('body'),
+        // One size with the facts of the large header these words stand among.
+        meta: { ...Typography.variant('body'), ...happierPageTextMetrics('pageDescription') },
         body: Typography.variant('body'),
     },
 });

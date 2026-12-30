@@ -14,7 +14,7 @@ it.each([
     { cap: "Account", accountCap: true, homeCap: false },
     { cap: "Home", accountCap: false, homeCap: true },
     { cap: "combined Account and Home", accountCap: true, homeCap: true },
-])("includes an unsettled lease across UTC midnight under the $cap daily cap", async ({ accountCap, homeCap }) => {
+])("counts a call on the day it ended, and an unsettled lease across UTC midnight, under the $cap daily cap", async ({ accountCap, homeCap }) => {
     const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-daily-midnight-", env: {
         ...hostedVoiceBridgeTestEnv,
         HAPPIER_FEATURE_VOICE__ENABLED: "true",
@@ -88,13 +88,26 @@ it.each([
             payload: { leaseId: overnight.leaseId, providerConversationId: overnight.sessionId },
         });
         expect(completed.statusCode, completed.body).toBe(200);
-        expect(completed.json()).toEqual({ ok: true, durationSeconds: 10 });
+        expect(completed.json()).toMatchObject({ ok: true, durationSeconds: 10 });
 
         // Today's settled seconds replace the overnight reservation. The old, expired
         // lease never settled and its prior day's attestation must leave today's headroom alone.
         const admitted = await mint(homeCap ? other.id : owner.id);
         expect(admitted.statusCode).toBe(200);
         expect(admitted.json()).toMatchObject({ allowed: true, reservedSeconds: 10 });
+
+        // A call that closed before midnight and settles after it leaves the new day whole.
+        const closedBefore = await open("2026-12-13T23:50:00Z");
+        vi.setSystemTime(new Date("2026-12-13T23:51:00Z"));
+        await closedBefore.close(60);
+        vi.setSystemTime(new Date("2026-12-14T00:01:00Z"));
+        const settledAfter = await app.inject({
+            method: "POST", url: "/v1/voice/session/complete", headers: { "x-test-user-id": owner.id },
+            payload: { leaseId: closedBefore.leaseId, providerConversationId: closedBefore.sessionId },
+        });
+        expect(settledAfter.json()).toMatchObject({ ok: true, durationSeconds: 60 });
+        const nextDay = await mint(homeCap ? other.id : owner.id);
+        expect(nextDay.json()).toMatchObject({ allowed: true, reservedSeconds: 330 });
     } finally {
         vi.useRealTimers();
         await Promise.all([app.close(), bridge.close()]);

@@ -32,6 +32,7 @@ import {
     buildNewSessionTempDataFromAuthoringDraft,
     hydrateSessionAuthoringDraftFromAutomationTemplate,
 } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
+import { buildNewSessionInitialAutomation } from '@/components/sessions/new/modules/newSessionAutomationWhen';
 import { decodeAutomationTemplate } from '@/sync/domains/automations/automationTemplateCodec';
 import type { NewSessionAutomationDraft } from '@/sync/domains/automations/automationDraft';
 import { PluginUiJsonObjectV1Schema } from '@happier-dev/protocol/plugins/ui';
@@ -360,6 +361,18 @@ describe('sessionAuthoringDraftAdapters', () => {
         expect(applyWorkflowSelectionToServerStartSpawnDraftV1({ spawn: nativeSpawn, selection: {},
             configurationUpdatedAtMs: 2 })).toMatchObject({ kind: 'available', spawn: { projectContext } });
     });
+    it.each([
+        ['leaves the primary Team out of a private start', null, {}],
+        ['sends a cleared primary Team beside a shared Team', { grants: [{
+            subject: { kind: 'team' as const, teamId: 'team-a' }, accessLevel: 'view' as const, canApprovePermissions: false }] }, { primaryTeamId: null }],
+    ])('%s', (_name, access, expected) => {
+        const draft = buildNewSessionAuthoringDraftFromTempData({ prompt: 'Start here', directory: '/workspace/project',
+            executionTarget: { kind: 'machine', target: { serverId: 'server-1', machineId: 'machine-1' } },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, access, primaryTeamId: null });
+        const { primaryTeamId } = buildSessionSpawnNewInputV2FromAuthoringDraft({ draft, creationKey: 'team-choice',
+            permissionMode: 'default', configurationUpdatedAtMs: 1 });
+        expect(primaryTeamId === undefined ? {} : { primaryTeamId }).toEqual(expected);
+    });
     it('starts a Session that was authored without a Project on both Session admission paths', () => {
         const draft = buildNewSessionAuthoringDraftFromTempData({ prompt: 'Start here', directory: '/workspace/project',
             executionTarget: { kind: 'machine', target: { serverId: 'server-1', machineId: 'machine-1' } },
@@ -609,7 +622,7 @@ describe('sessionAuthoringDraftAdapters', () => {
         });
     });
 
-    it('keeps the chosen Section when a Cloud Session starts on Home compute', () => {
+    it.each([false, true])('starts a Session on Home compute with its Section and saved follow-up (authored: %s)', withFollowUp => {
         const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
         const executionTarget = { serverId: 'server-1', machineId: 'machine-1' };
         const authored = buildSessionAuthoringDraftFromServerStartSpawnDraftV1({
@@ -626,17 +639,39 @@ describe('sessionAuthoringDraftAdapters', () => {
             agentTargetCatalog: [{ agentTarget, agentId: 'codex', backendTarget: { kind: 'backend', backendId: 'codex' } }],
         });
         if (authored.kind !== 'available') throw new Error(authored.reason);
-        // The person moves the same authored choices onto Home compute: no Machine, a chosen Section.
-        const draft = { ...authored.draft, executionTarget: null, sessionPlacement: null,
-            organizationPlacement: { folderId: 'section-release', tagIds: ['tag-1'] } };
-        expect(buildHomeCloudSessionSpawnFromAuthoringDraft({ draft, permissionMode: 'default',
-            configurationUpdatedAtMs: 1, creationKey: 'home-cloud-section', initialMessage: 'Check the README' })).toMatchObject({
+        const message = buildNewSessionInitialAutomation({ kind: 'turnEnds' }, 'Review the changes again');
+        if (!message) throw new Error('Expected the follow-up to be authored');
+        const followUp: typeof message = { ...message, project: { directory: '~',
+            sessionPlacement: { kind: 'pool', homeId: 'server-1', poolId: 'pool-1' },
+        } };
+        const draft = { ...authored.draft, executionTarget: null, sessionPlacement: undefined,
+            organizationPlacement: { folderId: 'section-release', tagIds: ['tag-1'] },
+            initialTriggers: withFollowUp ? [followUp] : [] };
+        const saved = buildPersistedNewSessionDraftFromAuthoringDraft({
+            draft, machineId: null, updatedAt: 1, selectedSecretId: null,
+            selectedSecretIdByProfileIdByEnvVarName: {}, sessionOnlySecretValueEncByProfileIdByEnvVarName: {},
+            backendNewSessionOptionStateByTargetKey: {},
+        });
+        const reopened = buildNewSessionAuthoringDraftFromPersistedDraft(saved);
+        const launch = buildHomeCloudSessionSpawnFromAuthoringDraft({
+            draft: { ...reopened, providerEnvironment: authored.draft.providerEnvironment }, permissionMode: 'default',
+            configurationUpdatedAtMs: 1, creationKey: 'home-cloud-section', initialMessage: 'Check the README',
+        });
+        expect(launch).toMatchObject({
             sessionPlacement: { kind: 'home' },
             organizationPlacement: { sectionId: 'section-release', tagIds: ['tag-1'] },
+            ...(withFollowUp ? { initialTriggers: [followUp] } : {}),
         });
+        if (!withFollowUp) expect(launch).not.toHaveProperty('initialTriggers');
     });
 
-    it.each([
+    const startCases: Array<{
+        name: string;
+        picked: NonNullable<Parameters<typeof buildSessionSpawnNewInputV2FromAuthoringDraft>[0]['authoredConnectedServices']>['bindingsByServiceId'] | null | undefined;
+        sent: string[] | undefined;
+        team: string[] | undefined;
+        from?: 'session' | 'conversation';
+    }> = [
         { name: 'an ordinary retained request', picked: undefined, sent: ['acme.models/account', 'acme.mail/mailbox'], team: ['studio-account'] },
         { name: 'nothing picked', picked: null, sent: undefined, team: undefined },
         { name: 'a personal account', picked: { 'acme.mail/mailbox': { source: 'connected', selection: 'profile', profileId: 'picked-mailbox' } }, sent: ['acme.mail/mailbox'], team: undefined },
@@ -645,8 +680,8 @@ describe('sessionAuthoringDraftAdapters', () => {
         { name: 'nothing picked with an earlier Session', picked: null, from: 'session', sent: ['acme.models/account', 'acme.mail/mailbox'], team: ['studio-account'] },
         { name: 'nothing picked with a conversation to resume', picked: null, from: 'conversation', sent: ['acme.models/account', 'acme.mail/mailbox'], team: ['studio-account'] },
         { name: 'a personal account with an earlier Session', picked: { 'acme.mail/mailbox': { source: 'connected', selection: 'profile', profileId: 'picked-mailbox' } }, from: 'session', sent: ['acme.mail/mailbox'], team: undefined },
-    ] as const)('builds a Session start request for $name', ({ picked, sent, team, ...start }) => {
-        const from = 'from' in start ? start.from : undefined;
+    ];
+    it.each(startCases)('builds a Session start request for $name', ({ picked, sent, team, from }) => {
         const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
         const authored = buildSessionAuthoringDraftFromServerStartSpawnDraftV1({
             spawn: { executionTarget: { serverId: 'server-1', machineId: 'machine-1' }, agentTarget, directory: { kind: 'managed' }, profileId: 'preset-1', permissionMode: 'default',

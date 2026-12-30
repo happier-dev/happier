@@ -52,7 +52,7 @@ launcher when available. Explicit runtime paths take precedence.
 Platform notes:
 
 - **macOS**: LaunchAgent
-- **Linux**: `systemd --user`, with `systemctl` available and a working systemd user session. Linux systems without systemd cannot use this automatic startup path.
+- **Linux**: `systemd --user`, with `systemctl` available and a working systemd user session. Linux systems without systemd cannot use this automatic startup path. In current development builds, installing the service also lets it start after a restart before anyone logs in; if your system refuses that, Happier prints the one command to run.
 - **Windows**: Scheduled Task (user-level). Run `happier service paths` to print the Scheduled Task name and wrapper path.
 
 To remove automatic startup:
@@ -62,6 +62,8 @@ happier service uninstall
 ```
 
 On Windows, if the Scheduled Task owns the active daemon, `happier service uninstall` stops its tracked Sessions before removing the task. If a Session stays active, uninstall leaves the task registered. Stop the blocking Session, then retry uninstall. In 0.3 development builds, service repair follows the same rule when it removes a Scheduled Task.
+
+On Linux, uninstalling leaves your account's `loginctl` linger setting on, because other services may use it. To turn it off, run `loginctl disable-linger`.
 
 ## What depends on the daemon
 
@@ -178,11 +180,15 @@ A Machine Pool is a named group of your own persistent machines and saved machin
 
 Add a saved preset to let the Pool start machines for you. **At most** sets how many machines this Pool may have started from the preset at once. **Sessions per machine** sets how many sessions one of them takes before the Pool uses another; a sandbox on your own computer always takes one. The preset's own limit still applies to everything started from it.
 
-**Keep ready** keeps that many of the preset's machines on, even when they are quiet. Busy ones count too. It is offered for presets the Home itself runs, with your provider key or your cloud hours, and is off until you set it. A machine kept ready runs day and night, and the sheet says about how many hours a day that is before you save. When you raise **Keep ready**, **Save** starts the missing machines. A machine you stop stays off, and one you delete is replaced when the next session needs it. When your included and bought hours are used up, the machine stops. Archiving the preset ends it too. Set **Keep ready** back to 0 and each machine stops after its usual quiet time.
+**Keep ready** keeps that many of the preset's machines on, even when they are quiet. Busy ones count too. It is offered for presets the Home itself runs, with your provider key or your cloud hours, and is off until you set it. A machine kept ready runs day and night, and the sheet says about how many hours a day that is before you save. When you raise **Keep ready**, **Save** starts the missing machines. If the number is raised through an approval or from the command line, the Home starts filling the Pool when it starts or wakes a machine for work. A machine you stop stays off until it is started again. The Home starts a replacement when it confirms a deletion that leaves the Pool below its **Keep ready** target. When your included and bought hours are used up, the machine stops. Archiving the preset ends it too. Set **Keep ready** back to 0 and each machine stops after its usual quiet time.
+
+A Run can finish its answer while its Agent is still doing background work. When the Agent reports active work, the machine stays busy until that work or its host ends. You can send a follow-up as soon as the Run is ready.
 
 Under **Choose a machine**, **Least busy** spreads sessions out, and **Fill one first** fills one machine before using the next.
 
-A session goes to the first group with room. Inside a group, your own machines come first, then a machine the Pool already started, then a new one. In the App, when Machine Guard reports memory pressure on the chosen machine, a new session can go to another machine already in the Pool if it has room, even in a later group. Before a new machine starts, you see the preset's usual review with its cost. When everything is full and no more machines may start, the session joins the least busy machine the Pool started; if none is running, the Pool says that its maximum is reached. The Pool starts machines for sessions you create in **New Session**, and for workflows you run now or start with a schedule or trigger: choose the Pool under **Runs on**. If the Pool has no machine for a scheduled or triggered run, that run fails and says why. On an encrypted account, schedules and triggers only use machines the Pool already has, with full access: a new one can't get your keys while you're away. Project jobs only use machines that are already there.
+Under **Avoid busy machines**, set **CPU use above**, **Free memory below**, or both, as percentages. When a machine passes a limit, the App starts new sessions on another machine already in the Pool if one has room. If all are busy, sessions still start; schedules and triggers don't use these limits.
+
+A session goes to the first group with room. Inside a group, your own machines come first, then a machine the Pool already started, then a new one. In the App, when Machine Guard reports memory pressure on the chosen machine, a new session can go to another machine already in the Pool if it has room, even in a later group. Before a new machine starts, you see the preset's usual review with its cost. When everything is full and no more machines may start, the session joins the least busy machine the Pool started; if none is running, the Pool says that its maximum is reached. The Pool starts machines for sessions you create in **New Session**, and for workflows you run now or start with a schedule or trigger: choose the Pool under **Runs on**. If the Pool has no machine for a scheduled or triggered run, that run fails and says why. On an encrypted account, schedules and triggers only use machines the Pool already has, with full access: a new one can't get your keys while you're away. If no Pool machine is online, a Project job can wake an existing machine the Pool has started before. The job checks for the Project folder once the machine connects. If the folder is missing, the job reports it and the machine follows its usual quiet-time policy.
 
 In 0.3 development builds, a Team administrator can share a Pool they manage with that Team. The Account keeps custody of its machines and the Pool's member list. Team members can see the Pool's name and description, but sharing does not reveal its machine list or let members start sessions directly on those machines.
 
@@ -190,7 +196,7 @@ A Team machine preset can use the shared Pool as its controller location. With *
 
 Each save replaces the whole definition together (details, enabled members, and tiers share one revision). If another device saved the Pool first, Happier reports the conflict and keeps your unsaved form so you can reload. Empty Pools are valid. Deleting a Pool leaves already selected exact machines unchanged and does not delete machines or stop running sessions. A shared credential that runs through the Pool needs another machine or Pool before its use can continue.
 
-Pool names, descriptions, membership, and priority settings are administration data that the Home can read, even when your Account uses end-to-end encryption. Do not put secrets in a Pool name or description. Machine and session content keeps its existing encryption behavior.
+The Home can read Pool membership and priority settings. In 0.3 development builds, Pool names and descriptions follow the owning Account’s encryption mode, including when a Pool is shared with a Team. The Home can read these labels for Pools owned by plaintext Accounts.
 
 In **New Session**, a Pool appears in the **Run on** picker alongside specific machines. Happier asks that Home to choose an available member from the first eligible priority tier and starts the session on that exact machine. When a Code repository is selected and its workspace inventory is already loaded for that Home and Account, Happier prefers a machine with that repository within the selected tier. Availability is an observation rather than stored capacity: if a Home is signed out, loading, or cannot observe machine presence, the Pool stays unavailable until presence refreshes. The daemon receives the chosen exact machine and does not monitor the Pool or fail over a session if that machine later goes offline. Usual agent, provider, folder, permission, and launch checks still apply.
 
@@ -217,7 +223,7 @@ Each machine runs a set of roles. Choose them under **Security → Roles** on th
 | Sessions | Starts and hosts sessions, workflows and delegated runs |
 | Credential broker | Lends connected provider accounts to your other machines |
 | Work intake | Channels, webhooks and triggers that start work |
-| Deployments | Deployments, local services and backups |
+| Deployments | Deployments, local services, backups and saved checks |
 | Workspaces | Workspace sync and project jobs |
 | Relay | Peer connections, service exports and SSH tunnels |
 | Memory | Indexing sessions for memory search |
@@ -227,6 +233,7 @@ Each machine runs a set of roles. Choose them under **Security → Roles** on th
 - A machine with no saved roles runs all of them; existing machines need no change.
 - Initial roles depend on the enrollment type: a server runs Sessions, Credential broker, Workspaces, and Relay; a deploy target runs Deployments and Sessions; a sandbox that enrolls as a guest process runs Sessions. Happier-created isolation guests start with Credential broker off unless the preset enables it (you can enable it under **Security → Roles**).
 - Work for a disabled role is refused by that machine, and Happier does not pick that machine for it. A machine with Sessions off is never the default for a new session.
+- Checks saved on a machine without Deployments don't run, and that machine doesn't watch for deployment, service or folder events. The check or trigger says so and lets you turn the role on.
 - Turning Sessions off lets running sessions finish while refusing new ones.
 - Turning Local tools off immediately stops the managed browser, simulator preview, and computer use on that machine, and deletes session or temporary browser profiles; they start again when you turn the role back on.
 - Turning Credential broker off immediately stops lending that machine's accounts and stops shared credentials from running through it.
@@ -300,7 +307,7 @@ The unreleased 0.3 daemon supplies the [Processes](/accounts/processes) view: ow
 
 Process sampling pauses when no surface is watching; owner-exit and daemon-start cleanup checks run separately from live viewing. Restarting the daemon clears its temporary process history and restarts leftover confirmation. A read failure does not mean every process ended. On macOS and Windows, a missing native helper makes process facts unavailable — check the machine's installation before retrying.
 
-In 0.3 development builds, `hdev doctor clean` stops stale daemons of the local Home and asks an interactive user to review confirmed **Left behind** processes when the daemon can answer. It is not a blanket cleanup of every related process.
+In 0.3 development builds, `hdev doctor clean` asks an interactive user to review confirmed **Left behind** processes when the daemon can answer. If the daemon is starting, wait until it is ready and run the command again.
 
 ## Related
 

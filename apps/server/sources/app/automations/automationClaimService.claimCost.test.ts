@@ -108,6 +108,7 @@ it('W5-BE-03/R2-BE-5: parses executionInputEnvelope 1x, reads Machine 1x, runs e
         causeKind: 'manual',
         causeTriggerKind: null,
         causeOccurredAt: now,
+        causeScheduleTimezone: null,
         causeSourceSessionId: null,
         causeSourceTurnId: null,
         causeOccurrenceKey: null,
@@ -274,7 +275,6 @@ it('W5-BE-03/R2-BE-5: parses executionInputEnvelope 1x, reads Machine 1x, runs e
         accountId,
         machineId,
         leaseDurationMs: 30_000,
-        recipeFeaturePolicy: { workflowsEnabled: true },
         claimRequest: {
             machineInstallationId,
             nonce: 'nonce-1',

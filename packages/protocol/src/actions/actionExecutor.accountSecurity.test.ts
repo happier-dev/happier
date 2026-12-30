@@ -9,6 +9,7 @@ import { normalizeActionsSettingsV1 } from './actionSettings.js';
 import { createBlockingApprovalCoordinator } from './blockingApprovalCoordinator.js';
 import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
 import { getActionSpec } from './actionSpecs.js';
+import { formatPluginWebhookEndpointIdV1 } from '../plugins/webhooks/endpointV1.js';
 
 function createDeps(overrides: Partial<ActionExecutorDeps> = {}): ActionExecutorDeps {
   return {
@@ -38,7 +39,6 @@ function createDeps(overrides: Partial<ActionExecutorDeps> = {}): ActionExecutor
     sessionTargetTrackedSet: vi.fn(async () => ({})),
     sessionList: vi.fn(async () => ({})),
     sessionActivityGet: vi.fn(async () => ({})),
-    sessionRecentMessagesGet: vi.fn(async () => ({})),
     resetGlobalVoiceAgent: vi.fn(),
     ...overrides,
   };
@@ -281,6 +281,45 @@ describe('createActionExecutor (Account Security)', () => {
     expect(created?.actionArgs).toEqual({ v: 1, kind: 'plain', expectedCredentialRevision: 7 });
     expect(JSON.stringify(persisted)).not.toContain(input.currentAuthKey);
     expect(JSON.stringify(persisted)).not.toContain(input.newPasswordKey.authKey);
+  });
+
+  it.each(['imported', 'generated'] as const)('keeps a webhook %s credential private through Ask', async kind => {
+    const actionId = 'plugin.webhook.endpoint.credential.configure';
+    const webhookEndpointId = formatPluginWebhookEndpointIdV1(new Uint8Array(16));
+    const publicInput = { webhookEndpointId, expectedRevision: 1 };
+    const secret = 'fixture-webhook-signing-secret';
+    const input = { ...publicInput, ...(kind === 'imported' ? { providerSigningSecret: secret } : {}) };
+    const publicOutput = { kind: 'configured' as const, webhookEndpointId, revision: 2, credentialVersionId: 'current' };
+    const output = { ...publicOutput, ...(kind === 'generated' ? { oneTimeGeneratedSecret: secret } : {}) };
+    const persisted: ApprovalRequest[] = [];
+    const pluginWebhookAction = vi.fn(async () => output);
+    const executor = createActionExecutor(createDeps({
+      pluginWebhookAction,
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] } } }),
+      approvalsCreate: async ({ request }) => {
+        persisted.push(ApprovalRequestV2Schema.parse(request));
+        return { artifactId: 'webhook-credential-approval' };
+      },
+      approvalsGet: async () => persisted.at(-1) ?? null,
+      approvalsUpdate: async ({ request }) => {
+        persisted.push(ApprovalRequestV2Schema.parse(request));
+        return { ok: true as const };
+      },
+      approvalsWaitForDecision: async ({ request }) => ({
+        decision: 'approve' as const,
+        request: { ...request, status: 'approved' as const, decision: { kind: 'approve' as const, decidedAtMs: 2 } },
+      }),
+      isApprovalExecutionOriginCurrent: async () => true,
+    }));
+
+    await expect(executor.execute(actionId, input, { surface: 'cli', authority: 'present_user',
+      serverId: 'server-1', runtimeAccountId: 'account-1', actionRequestId: 'request-webhook-credential',
+      actionCaller: { kind: 'host' },
+    })).resolves.toMatchObject({ ok: true, result: output });
+    expect(pluginWebhookAction).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ input }));
+    expect(persisted.at(0)?.actionArgs).toEqual(publicInput);
+    expect(persisted.at(-1)?.execution).toMatchObject({ ok: true, result: publicOutput });
+    expect(JSON.stringify(persisted)).not.toContain(secret);
   });
 
   it('refuses a durable approval request for a live-only credential input', async () => {

@@ -1,7 +1,9 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import {
   ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION,
+  accountSettingsParse,
   isRetiredAccountSettingsRootKey,
 } from './accountSettings.js';
 import { applyAccountSettingsHistoryRestoreV1, normalizeTransferredAccountSettingsHistoryV1 } from './accountSettingsHistoryRestoreV1.js';
@@ -10,6 +12,9 @@ import { AccountSettingsHistorySavedSecretTransferV1Schema } from './accountSett
 import { WebhookNotificationChannelV1Schema } from './notificationChannels.js';
 import { HAPPIER_REPLAY_MIN_SEED_CHARS } from '../../sessions/replaySeedBudget.js';
 import { DEFAULT_PROVIDER_SETTINGS_V1 } from '../../providers/settings/v1.js';
+
+const releasedAccountSettings = JSON.parse(readFileSync(new URL(
+  '../../../../../apps/ui/sources/sync/engine/settings/releasedAccountSettings.v0.2.28.fixture.json', import.meta.url), 'utf8'));
 
 const historicalProviderSelection = { 'agent:codex': { v: 1 as const, updatedAt: 1,
   ref: { agentTargetKey: 'agent:codex', providerConnectionId: 'pc_historical', modelId: 'historic/model' } } };
@@ -229,6 +234,76 @@ describe('applyAccountSettingsHistoryRestoreV1', () => {
     expect(readAccountAttentionDeliveryPolicy(result.raw)).toEqual(readAccountAttentionDeliveryPolicy(released));
   });
 
+  it('restores every setting released 0.2 wrote under the name and shape it is read by now', () => {
+    const released = {
+      ...releasedAccountSettings,
+      backendEnabledByTargetKey: { ...releasedAccountSettings.backendEnabledByTargetKey, 'agent:customAcp': true },
+      sessionDefaultPermissionModeByTargetKey: { ...releasedAccountSettings.sessionDefaultPermissionModeByTargetKey, 'agent:customAcp': 'default' },
+    };
+    const result = applyAccountSettingsHistoryRestoreV1({}, released, { activeTransferredRoots: ['mcpServersSettingsV1'] });
+    if (result.status === 'invalid') throw new Error(result.reason);
+    const read = accountSettingsParse(released);
+    const restored = accountSettingsParse(result.raw);
+    for (const key of ['backendEnabledByTargetKey', 'sessionDefaultPermissionModeByTargetKey', 'collectionDisplayPreferencesV1',
+      'sessionListLayoutV1', 'sessionListAttentionPlacementV1', 'attentionDeliveryPolicyV1'] as const) {
+      expect(restored[key], key).toEqual(read[key]);
+    }
+    expect(JSON.stringify(result.raw)).not.toContain('customAcp');
+  });
+
+  it('restores a version that holds an MCP server nobody can move, without bringing that server back', () => {
+    const server = (id: string, rest: object) => ({ id, name: id, env: {}, createdAt: 1, updatedAt: 1, ...rest });
+    const history = { analyticsOptOut: true, mcpServersSettingsV1: { v: 1, strictMode: true, bindings: [], servers: [
+      server('whole', { transport: 'stdio', stdio: { command: 'echo', args: [] } }), { id: 'broken', name: 'broken', transport: 'unreadable' }] } };
+    expect(applyAccountSettingsHistoryRestoreV1({}, history, { activeTransferredRoots: ['mcpServersSettingsV1'] })).toEqual({
+      status: 'applied', raw: { analyticsOptOut: true, mcpServersStrictMode: true, schemaVersion: ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION } });
+  });
+
+  it('keeps only the live entries that are not moved yet alongside active catalogs', () => {
+    const liveSources = {
+      mcpServersSettingsV1: { v: 1, strictMode: false, servers: [{ id: 'live-mcp', transport: 'unreadable' }],
+        bindings: [{ id: 'live-rule', serverId: 'live-mcp', target: 7 }] },
+      acpCatalogSettingsV1: { v: 2, backends: [{ id: 'live-acp', command: 7 }] },
+      notificationChannelsV1: [{ id: 'live-hook', kind: 'webhook', url: 'unreadable', topics: { ready: false } }],
+    };
+    const history = {
+      mcpServersSettingsV1: { v: 1, strictMode: true, servers: ['moved-mcp', 'old-mcp'].map(id => ({
+        id, name: id, transport: 'stdio', stdio: { command: 'echo', args: [] }, env: {}, createdAt: 1, updatedAt: 1,
+      })), bindings: [] },
+      acpCatalogSettingsV1: { v: 2, backends: [{ id: 'moved-acp' }, { id: 'old-acp' }] },
+      notificationChannelsV1: [{ id: 'moved-hook', kind: 'webhook' }, { id: 'old-hook', kind: 'webhook' }],
+    };
+    expect(applyAccountSettingsHistoryRestoreV1({ ...liveSources, mcpServersStrictMode: false }, history,
+      { activeTransferredRoots: Object.keys(liveSources) })).toEqual({
+      status: 'applied',
+      raw: { ...liveSources, mcpServersStrictMode: true, schemaVersion: ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION },
+    });
+  });
+
+  it.each([[8, {}], [9, { 'files.markdownRichEditor': false }]] as const)(
+    'restores Rich Markdown preferences from schema %s', (schemaVersion, expectedToggles) => {
+      expect(applyAccountSettingsHistoryRestoreV1({}, {
+        schemaVersion, featureToggles: { 'files.markdownRichEditor': false },
+      })).toEqual({ status: 'applied', raw: {
+        schemaVersion: ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION, featureToggles: expectedToggles,
+      } });
+    });
+
+  it.each([undefined, false])('restores phone muting from mixed Settings with a canonical choice of %s', mute => {
+    const attentionDeliveryPolicyV1 = {
+      ...readAccountAttentionDeliveryPolicy({}),
+      ...(mute === undefined ? {} : { mutePhoneWhenComputerFocused: mute }),
+    };
+    const result = applyAccountSettingsHistoryRestoreV1({}, {
+      notificationsSettingsV1: { v: 1, mutePhoneWhenComputerFocused: true },
+      attentionDeliveryPolicyV1,
+    });
+    expect(result).toMatchObject({ status: 'applied', raw: {
+      attentionDeliveryPolicyV1: { mutePhoneWhenComputerFocused: mute ?? true },
+    } });
+    if (result.status !== 'invalid') expect(result.raw).not.toHaveProperty('notificationsSettingsV1');
+  });
+
   it('restores the released Machine restriction through the current policy writer', () => {
     const result = applyAccountSettingsHistoryRestoreV1({}, {
       sessionAgentSpawnPolicyV1: { v: 1, allowCrossMachine: false, allowEnvironmentVariables: false },
@@ -250,7 +325,6 @@ describe('applyAccountSettingsHistoryRestoreV1', () => {
     for (const malformed of [
       { sessionAgentSpawnPolicyV1: { machineReach: { kind: 'invalid' } } },
       { sessionAgentSpawnPolicyV1: { allowCrossMachine: 'yes' } },
-      { sessionReplayMaxSeedChars: '1024' },
     ]) expect(applyAccountSettingsHistoryRestoreV1({}, malformed)).toEqual({ status: 'invalid', reason: 'invalidValue' });
   });
   it('cannot reinstate active Profile entities or retired preference aliases from either history baseline', () => {
@@ -261,6 +335,8 @@ describe('applyAccountSettingsHistoryRestoreV1', () => {
     const historical = { ...aliases, profiles: [{ id: 'old-profile' }], preferredLanguage: 'de' };
     expect(applyAccountSettingsHistoryRestoreV1(latest, historical, { activeTransferredRoots: ['profiles'] }))
       .toEqual({ status: 'applied', raw: { preferredLanguage: 'de', futureLatest: latest.futureLatest,
+        // The choice behind the old list names is kept under the name it is read by now.
+        collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'detailed' } } },
         schemaVersion: ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION } });
   });
   it('restores historical MCP policy without copying latest policy or resurrecting MCP entities', () => {
@@ -430,12 +506,26 @@ describe('applyAccountSettingsHistoryRestoreV1', () => {
     });
   });
 
-  it('fails typed when a historical preference value cannot satisfy its current schema', () => {
-    const application = applyAccountSettingsHistoryRestoreV1(
-      { preferredLanguage: 'en' },
-      { preferredLanguage: 42 },
-    );
-    expect(application).toEqual({ status: 'invalid', reason: 'invalidValue' });
+  it('leaves refused preferences at their current value or absence and restores other preferences', () => {
+    expect(applyAccountSettingsHistoryRestoreV1(
+      { avatarStyle: 'pixelated', wrapChatCodeBlocks: true },
+      { avatarStyle: 'meshGradient', sessionNonSteerableSendPrompt: 'ask', wrapChatCodeBlocks: false },
+    )).toEqual({
+      status: 'applied',
+      raw: { avatarStyle: 'pixelated', wrapChatCodeBlocks: false, schemaVersion: ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION },
+    });
+  });
+
+  it('refuses an older upload policy above the current file limit even when preferences can restore', () => {
+    expect(applyAccountSettingsHistoryRestoreV1(
+      { attachmentsUploadsMaxFileBytes: 1024, wrapChatCodeBlocks: true },
+      { attachmentsUploadsMaxFileBytes: 1024 ** 3, wrapChatCodeBlocks: false },
+    )).toEqual({ status: 'invalid', reason: 'tooLarge' });
+  });
+
+  it('refuses a malformed retained root from the current document', () => {
+    expect(applyAccountSettingsHistoryRestoreV1({ profiles: {} }, { wrapChatCodeBlocks: false }))
+      .toEqual({ status: 'invalid', reason: 'invalidValue' });
   });
 
   it('fails typed when the merged document would exceed the canonical document ceiling', () => {

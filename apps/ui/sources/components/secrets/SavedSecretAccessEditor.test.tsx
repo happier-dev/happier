@@ -10,6 +10,9 @@ import { installSettingsViewCommonModuleMocks } from '@/components/settings/sett
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+const announceAccessibilityMessage = vi.hoisted(() => vi.fn());
+vi.mock('@/components/ui/accessibility/announceAccessibilityMessage', () => ({ announceAccessibilityMessage }));
+
 const confirmDisclosure = vi.hoisted(() => vi.fn<IModal['confirm']>(async () => true));
 
 installSettingsViewCommonModuleMocks({
@@ -30,6 +33,7 @@ const { teamSummaryFixture, teamGroupFixture } = await import('@/dev/testkit/fix
 let home: Awaited<ReturnType<typeof serveSavedSecretEditorHomes>> | null = null;
 let testScope = { serverId: '', accountId: 'account-owner' };
 let automationScopeCatalogResponse: (() => Response) | null = null;
+let groupsResponse = () => Response.json({ items: [teamGroupFixture({ id: 'group-new', teamId: 'team-new', name: 'New Group' })], nextCursor: null });
 beforeEach(async () => {
     home = await serveSavedSecretEditorHomes({
         homes: [{ key: 'home-a', serverUrl: 'https://saved-secret-access.test',
@@ -44,7 +48,7 @@ beforeEach(async () => {
                 { id: 'account-old', firstName: 'Old', lastName: 'Person', username: 'old-person', avatar: null, bio: null, status: 'none', publicKey: null },
             ], nextCursor: null });
             if (request.path === '/v1/teams/list') return Response.json({ items: [teamSummaryFixture({ id: 'team-new', name: 'New Team' })], nextCursor: null });
-            if (request.path === '/v1/teams/groups/list') return Response.json({ items: [teamGroupFixture({ id: 'group-new', teamId: 'team-new', name: 'New Group' })], nextCursor: null });
+            if (request.path === '/v1/teams/groups/list') return groupsResponse();
             return undefined;
         },
     });
@@ -75,6 +79,7 @@ afterEach(async () => {
     await home?.dispose();
     home = null;
     automationScopeCatalogResponse = null;
+    groupsResponse = () => Response.json({ items: [teamGroupFixture({ id: 'group-new', teamId: 'team-new', name: 'New Group' })], nextCursor: null });
     confirmDisclosure.mockReset();
     confirmDisclosure.mockResolvedValue(true);
 });
@@ -124,6 +129,41 @@ describe('SavedSecretAccessEditor', () => {
         expect(SharedSavedSecretGrantsSetInputV1Schema.parse(grantWrites()[1]!.body).automationScope)
             .toEqual({ grant, allowed: false });
         expect(home!.requests.filter(request => request.path === '/v1/account/saved-secrets/resources/materials')).toEqual([]);
+    });
+
+    it('updates open consent on a matching Home change at the same resource revision', async () => {
+        const { SavedSecretAccessEditor } = await import('./SavedSecretAccessEditor');
+        const { Switch } = await import('@/components/ui/forms/Switch');
+        const { publishHomeAccountChangeWake } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const team = { kind: 'team' as const, teamId: 'team-new', name: 'New Team' };
+        const target = { ...entry, audience: { accounts: [], teams: [team], groups: [] } };
+        const grant = { kind: 'team' as const, teamId: team.teamId };
+        let allowed = true;
+        automationScopeCatalogResponse = () => Response.json({
+            resources: [{ ...target, automationScopes: [{ grant, allowed }] }],
+        });
+        const screen = await renderScreen(<SavedSecretAccessEditor target={{ kind: 'shared', entry: target }}
+            scope={testScope} onClose={() => {}} onSaved={async () => {}} />);
+        const toggle = () => screen.findAllByType(Switch).find(node => node.props.testID === 'saved-secret-automation-scope-team:team-new');
+        const exactReads = () => home!.requests.filter(request => request.path === '/v1/account/saved-secrets/resources'
+            && request.url.searchParams.get('automationScopesResourceId') === 'resource-1');
+        const wake = (serverId: string, resourceId: string) => publishHomeAccountChangeWake(serverId,
+            { t: 'account-change', entityIds: [resourceId], changeKinds: ['savedSecretResource'] }, 'socket');
+        await vi.waitFor(() => expect(toggle()?.props.value).toBe(true));
+        expect(exactReads()).toHaveLength(1);
+
+        allowed = false;
+        await act(async () => {
+            wake(testScope.serverId, 'another-resource');
+            wake('another-home', 'resource-1');
+        });
+        expect(toggle()?.props.value).toBe(true);
+        expect(exactReads()).toHaveLength(1);
+
+        await act(async () => { wake(testScope.serverId, 'resource-1'); });
+        await vi.waitFor(() => expect(toggle()?.props.value).toBe(false));
+        expect(exactReads()).toHaveLength(2);
+        expect(grantWrites()).toEqual([]);
     });
 
     it('publishes only its visible approval navigation and retires the address when the link disappears', async () => {
@@ -263,6 +303,31 @@ describe('SavedSecretAccessEditor', () => {
         expect(onClose).toHaveBeenCalledOnce();
     });
 
+    it('updates open cross-Team Group choices after a Home change', async () => {
+        const { SavedSecretAccessEditor } = await import('./SavedSecretAccessEditor');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const screen = await renderScreen(
+            <SavedSecretAccessEditor target={{ kind: 'shared', entry }}
+                scope={testScope} onClose={vi.fn()} onSaved={vi.fn(async () => {})} />,
+        );
+        await startAdding(screen);
+        const oldGroup = 'saved-secret-access-candidate-group:team-new:group-new';
+        const newGroup = 'saved-secret-access-candidate-group:team-new:group-later';
+        await vi.waitFor(() => expect(screen.findByTestId(oldGroup)).toBeTruthy());
+
+        groupsResponse = () => Response.json({
+            items: [
+                teamGroupFixture({ id: 'group-new', teamId: 'team-new', name: 'New Group' }),
+                teamGroupFixture({ id: 'group-later', teamId: 'team-new', name: 'Later Group' }),
+            ],
+            nextCursor: null,
+        });
+        await act(async () => { publishHomeAccountChange(testScope.serverId); });
+
+        await vi.waitFor(() => expect(screen.findByTestId(newGroup)).toBeTruthy());
+        expect(screen.findByTestId(oldGroup)).toBeTruthy();
+    });
+
     it.each([false, true])('settles an acknowledged grant after its own catalog revision arrives unless the resource changed (%s)', async differentResource => {
         const { SavedSecretAccessEditor } = await import('./SavedSecretAccessEditor');
         const request = createDeferred<Response>();
@@ -394,6 +459,34 @@ describe('SavedSecretAccessEditor', () => {
             teamGrants: [],
             groupGrants: [],
         });
+    });
+
+    it.each(['cancel', 'save'] as const)('announces a removed Group only on Save (%s)', async (action) => {
+        announceAccessibilityMessage.mockClear();
+        const { SavedSecretAccessEditor } = await import('./SavedSecretAccessEditor');
+        const group = teamGroupFixture({ id: 'group-new', teamId: 'team-new', name: 'New Group' });
+        const shared: SavedSecretCatalogEntryV1 = { ...entry, audience: {
+            accounts: [], teams: [], groups: [{
+                kind: 'group', teamId: group.teamId, groupId: group.id, name: group.name, teamName: 'New Team',
+            }],
+        } };
+        const screen = await renderScreen(
+            <SavedSecretAccessEditor target={{ kind: 'shared', entry: shared }}
+                scope={testScope} onClose={vi.fn()} onSaved={vi.fn(async () => {})} />,
+        );
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('New Group'));
+        const { t } = await import('@/text');
+        const announcement = t('shareSheet.removedAnnouncement', { name: 'New Group' });
+        await screen.pressByTestIdAsync('saved-secret-access-remove:group:team-new:group-new');
+        expect(announceAccessibilityMessage).not.toHaveBeenCalledWith(announcement);
+        await screen.pressByTestIdAsync(`saved-secret-access-${action}`);
+
+        if (action === 'save') {
+            await vi.waitFor(() => expect(announceAccessibilityMessage).toHaveBeenCalledWith(announcement));
+        } else {
+            expect(grantWrites()).toHaveLength(0);
+            expect(announceAccessibilityMessage).not.toHaveBeenCalled();
+        }
     });
 
     it('refreshes authoritative state and stays open when grant outcome is unknown', async () => {

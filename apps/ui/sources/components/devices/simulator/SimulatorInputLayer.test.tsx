@@ -52,13 +52,13 @@ describe('SimulatorInputLayer', () => {
             />,
         );
 
-        invokeTestInstanceHandler(screen.findByTestId('simulator-input-capture'), 'onResponderGrant', {
+        invokeTestInstanceHandler(screen.findByTestId('simulator-input-capture'), 'onResponderStart', {
             nativeEvent: { locationX: 200, locationY: 200 },
         });
         invokeTestInstanceHandler(screen.findByTestId('simulator-input-capture'), 'onResponderRelease', {
             nativeEvent: { locationX: 200, locationY: 200 },
         });
-        invokeTestInstanceHandler(screen.findByTestId('simulator-input-capture'), 'onResponderGrant', {
+        invokeTestInstanceHandler(screen.findByTestId('simulator-input-capture'), 'onResponderStart', {
             nativeEvent: { locationX: 50, locationY: 200 },
         });
         invokeTestInstanceHandler(screen.findByTestId('simulator-input-capture'), 'onResponderRelease', {
@@ -243,13 +243,13 @@ describe('SimulatorInputLayer', () => {
         );
 
         const capture = screen.findByTestId('simulator-input-capture');
-        invokeTestInstanceHandler(capture, 'onResponderGrant', {
+        invokeTestInstanceHandler(capture, 'onResponderStart', {
             nativeEvent: { locationX: 200, locationY: 200, timestamp: 1_000 },
         });
         invokeTestInstanceHandler(capture, 'onResponderRelease', {
             nativeEvent: { locationX: 200, locationY: 200, timestamp: 1_700 },
         });
-        invokeTestInstanceHandler(capture, 'onResponderGrant', {
+        invokeTestInstanceHandler(capture, 'onResponderStart', {
             nativeEvent: { locationX: 40, locationY: 200, timestamp: 2_000 },
         });
         invokeTestInstanceHandler(capture, 'onResponderMove', {
@@ -318,7 +318,7 @@ describe('SimulatorInputLayer', () => {
         );
 
         const capture = screen.findByTestId('simulator-input-capture');
-        invokeTestInstanceHandler(capture, 'onResponderGrant', {
+        invokeTestInstanceHandler(capture, 'onResponderStart', {
             nativeEvent: {
                 locationX: 200,
                 locationY: 200,
@@ -344,7 +344,7 @@ describe('SimulatorInputLayer', () => {
             nativeEvent: { locationX: 200, locationY: 200, timestamp: 1_200 },
         });
 
-        invokeTestInstanceHandler(capture, 'onResponderGrant', {
+        invokeTestInstanceHandler(capture, 'onResponderStart', {
             nativeEvent: {
                 locationX: 200,
                 locationY: 200,

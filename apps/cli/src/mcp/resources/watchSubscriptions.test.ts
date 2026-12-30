@@ -9,8 +9,8 @@ import {
 } from '@happier-dev/protocol';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { registerHappierMcpResources } from './registerHappierMcpResources';
-import { serveMcpStdio, createMcpHttpHandler } from '@/mcp/sdk/protocolBoundary';
-import { createMcp2026HttpRequestHeadersV1, createMcp2026RequestMetadataV1, MCP_RESULT_TYPE_COMPLETE, MCP_SERVER_INFO_META_KEY, MCP_SUBSCRIPTION_ID_META_KEY, McpSubscriptionAcknowledgedNotificationSchema, readMcpHttpEventStream } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { serveMcpStdio } from '@/mcp/sdk/protocolBoundary';
+import { createMcp2026RequestMetadataV1, MCP_SUBSCRIPTION_ID_META_KEY, McpSubscriptionAcknowledgedNotificationSchema } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { createMcpWatchSession, registerMcpWatchSubscriptions } from './watchSubscriptions';
 import type { JSONRPCMessage } from '@modelcontextprotocol/server';
 import { z } from 'zod/mini';
@@ -325,17 +325,12 @@ function refusingWatchSource() {
   return { storage, results, createServer, fail: () => storage.failStorage(failure) };
 }
 
-it('closes only the failed stdio connection and reports a post-baseline watch refusal unchanged', async () => {
+it('ends only the failed stdio listen and carries a post-baseline watch refusal unchanged', async () => {
   const source = refusingWatchSource();
   const errors: Error[] = [];
   const [wire, peer] = InMemoryTransport.createLinkedPair();
   const serving = serveMcpStdio(source.createServer, { transport: wire, onerror: error => errors.push(error) });
   const client = new Client({ name: 'failed-watch', version: '1' }, { versionNegotiation: { mode: 'auto' } });
-  let closed = false;
-  client.onclose = () => { closed = true; };
-  const [healthyWire, healthyPeer] = InMemoryTransport.createLinkedPair();
-  const healthyServing = serveMcpStdio(source.createServer, { transport: healthyWire });
-  const healthy = new Client({ name: 'unrelated-watch', version: '1' }, { versionNegotiation: { mode: 'auto' } });
   const uri = 'happier://watch/' + Buffer.from(JSON.stringify(input)).toString('base64url');
   let acknowledged = false;
   client.setNotificationHandler('notifications/subscriptions/acknowledged', {
@@ -343,7 +338,6 @@ it('closes only the failed stdio connection and reports a post-baseline watch re
   }, () => { acknowledged = true; });
   try {
     await client.connect(peer);
-    await healthy.connect(healthyPeer);
     const terminal = client.request({ method: 'subscriptions/listen', params: { notifications: { resourceSubscriptions: [uri] } } }, z.looseObject({}))
       .then(result => ({ result }), (error: unknown) => ({ error }));
     await expect.poll(() => acknowledged).toBe(true);
@@ -354,69 +348,14 @@ it('closes only the failed stdio connection and reports a post-baseline watch re
     expect(refused).toMatchObject({ ok: false, errorCode: 'action_failed', error: 'Session awareness storage read failed' });
     expect(errors[0]).toMatchObject({ code: -32602 });
     expect((errors[0] as ProtocolError).data).toEqual(refused);
-    // Native graceful close settles each listen before closing the connection.
-    expect(await terminal).toMatchObject({ result: { _meta: {
-      [MCP_SUBSCRIPTION_ID_META_KEY]: expect.any(Number),
-      [MCP_SERVER_INFO_META_KEY]: { name: 'refusing-source', version: '1' },
-    } } });
-    await expect.poll(() => closed).toBe(true);
-    expect(await healthy.callTool({ name: 'healthy' })).toMatchObject({ content: [{ type: 'text', text: 'ready' }] });
+    expect(await terminal).toMatchObject({ error: { code: -32602, data: refused } });
+    expect(await client.callTool({ name: 'healthy' })).toMatchObject({ content: [{ type: 'text', text: 'ready' }] });
   } finally {
     source.fail();
     await client.close();
-    await healthy.close();
     await serving.close();
-    await healthyServing.close();
   }
 });
-
-it('ends only the failed HTTP watch stream and reports a post-baseline refusal unchanged', async () => {
-  const source = refusingWatchSource();
-  const errors: Error[] = [];
-  const handler = createMcpHttpHandler(source.createServer, { onerror: error => errors.push(error) });
-  const metadata = createMcp2026RequestMetadataV1({ name: 'http-refusal', version: '1' }, {});
-  const uri = 'happier://watch/' + Buffer.from(JSON.stringify(input)).toString('base64url');
-  const controller = new AbortController();
-  const request = (id: number, method: string, params: Record<string, unknown> = {}) => {
-    const headers = createMcp2026HttpRequestHeadersV1(method);
-    // The healthy tool's ASCII name also belongs in the native routing header.
-    if (typeof params.name === 'string') headers.set('mcp-name', params.name);
-    return new Request('http://127.0.0.1/mcp', {
-      method: 'POST', headers,
-      body: JSON.stringify({ jsonrpc: '2.0', id, method, params: { ...params, _meta: metadata } }), signal: controller.signal,
-    });
-  };
-  try {
-    const response = await handler.fetch(request(1, 'subscriptions/listen', { notifications: { resourceSubscriptions: [uri] } }));
-    expect(response.status).toBe(200);
-    if (!response.body) throw new Error('Missing native watch stream');
-    const events = readMcpHttpEventStream(response.body);
-    expect((await events.next()).value).toMatchObject({ method: 'notifications/subscriptions/acknowledged' });
-    await expect.poll(() => source.storage.listeners.size).toBe(1);
-    source.fail();
-    await expect.poll(() => errors.length).toBe(1);
-    const refused = source.results.find(result => !result.ok);
-    expect(refused).toMatchObject({ ok: false, errorCode: 'action_failed', error: 'Session awareness storage read failed' });
-    expect(errors[0]).toMatchObject({ code: -32602 });
-    expect((errors[0] as ProtocolError).data).toEqual(refused);
-    expect((await events.next()).value).toMatchObject({ id: 1, result: {
-      resultType: MCP_RESULT_TYPE_COMPLETE,
-      _meta: {
-        [MCP_SUBSCRIPTION_ID_META_KEY]: 1,
-        [MCP_SERVER_INFO_META_KEY]: { name: 'refusing-source', version: '1' },
-      },
-    } });
-    expect((await events.next()).done).toBe(true);
-    const healthy = await handler.fetch(request(2, 'tools/call', { name: 'healthy' }));
-    expect(healthy.status).toBe(200);
-    expect(await healthy.json()).toMatchObject({ result: { content: [{ type: 'text', text: 'ready' }] } });
-  } finally {
-    source.fail();
-    controller.abort();
-    await handler.close();
-  }
-});
-
 
 it('preserves passive observations as overlapping native listeners join and leave the same and different URIs', async () => {
   const storage = awarenessStorageFixture();

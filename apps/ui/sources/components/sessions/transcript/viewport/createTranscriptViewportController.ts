@@ -81,6 +81,7 @@ export function createTranscriptViewportController(): TranscriptViewportControll
                             reason: 'jump-to-seq',
                             mode: 'jump-to-seq',
                             seq: input.seq,
+                            ...(input.itemId !== undefined ? { itemId: input.itemId } : {}),
                             ...(routeMessageId ? { routeMessageId } : {}),
                             ...(transcriptBlockIndex !== null ? { transcriptBlockIndex } : {}),
                             ...(role ? { role } : {}),
@@ -172,7 +173,7 @@ function normalizeJumpAlignment(
     }
     if (align?.kind === 'reveal') {
         const clearancePx = Number.isFinite(align.clearancePx) ? Math.max(0, Math.trunc(align.clearancePx)) : 0;
-        return { align: { kind: 'reveal', clearancePx, ...(align.focusTestId ? { focusTestId: align.focusTestId } : {}) } };
+        return { align: { ...align, clearancePx } };
     }
     return null;
 }

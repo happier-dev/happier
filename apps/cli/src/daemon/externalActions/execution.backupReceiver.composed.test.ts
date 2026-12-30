@@ -33,6 +33,7 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol/features';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { configuration } from '@/configuration';
 
 function unmounted<T>(name: string): T {
   const unavailable = () => {
@@ -58,6 +59,7 @@ it.each([
     credentialProvenance: 'stored_session',
   };
   const homeId = 'srv_backup_home';
+  const serverProfileId = configuration.activeServerId;
   const target = { kind: 'machine' as const, machineId: 'source' };
   const rootInput = { serverId: homeId, environmentId: 'environment', expectedRevision: 3, intent: 'test' as const,
     destinationSetup: { kind: 'anotherMachine' as const, machineId: 'receiver', expectedInstallationId: 'receiver-installation', receiverInputs: {} },
@@ -143,7 +145,7 @@ it.each([
   const isCallerCurrent = async () => true;
   const createExternal = createDaemonExternalActionExecution({
     params: {
-      machineId, serverId: 'home', serverBaseUrl: 'https://home.invalid', credentials,
+      machineId, serverId: serverProfileId, serverBaseUrl: 'https://home.invalid', credentials,
       getApiMachineForSessions: () => apiMachine,
       resolveServerFeaturesSnapshot: () => ({
         status: 'ready' as const,
@@ -163,7 +165,7 @@ it.each([
     shutdownCancellationDomains: createDaemonShutdownCancellationDomains(),
     isSessionCallerCurrent: isCallerCurrent,
     externalActionApprovalExecutionOriginCurrentness: createDaemonApprovalExecutionOriginCurrentnessFromCredentials({
-      credentials, serverId: 'home', serverApiUrl: 'https://home.invalid', machineId, isSessionCallerCurrent: isCallerCurrent }),
+      credentials, serverId: serverProfileId, serverApiUrl: 'https://home.invalid', machineId, isSessionCallerCurrent: isCallerCurrent }),
     externalActionIngressOwner: undefined,
     externalActionContributedApprovalReplay: null,
     observeContributedPluginExecution: unmounted('pluginExecution'),
@@ -210,7 +212,7 @@ it.each([
       authorizeRequest: async () => ({ ok: true }),
       prepareRequesterAccountContext: request => prepareRequesterAccountActionContext({
         ...request, machineId, installationId: installation.installationId, installationPrivateKey: receiverKeys.secretKey,
-        serverId: 'home', serverIdentityId: homeId, serverHttpBaseUrl: 'https://home.invalid',
+        serverId: serverProfileId, serverIdentityId: homeId, serverHttpBaseUrl: 'https://home.invalid',
         isCurrent: async () => !request.signal?.aborted,
         createExecutor: requester => createExternal(requester.credentials, () => 0, requester.isCurrent, undefined, null, undefined, requester),
       }),

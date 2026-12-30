@@ -4,56 +4,36 @@ import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
 
 type DirectPermissionDecision = 'allow' | 'deny';
 
-const ALLOW_OPTION_PATTERNS = [
-    /\byes\b/i,
-    /\bapprove\b/i,
-    /\ballow\b/i,
-    /\bgrant\b/i,
-    /\bcreate\b/i,
-    /\bcontinue\b/i,
-    /\bproceed\b/i,
-    /\bok\b/i,
-];
-
-const DENY_OPTION_PATTERNS = [
-    /\bno\b/i,
-    /\bdeny\b/i,
-    /\breject\b/i,
-    /\bdecline\b/i,
-    /\bskip\b/i,
-    /\bcancel\b/i,
-    /\bstop\b/i,
-    /\bdon't\b/i,
-    /\bdo not\b/i,
-    /\brequest changes\b/i,
-];
+const EXPLICIT_OPTION_LABEL = {
+    allow: /^(?:(?:yes|oui|ja|s[iíì]|sim|tak|да|はい|是的?|好)(?:$|\s*[,.:，．：。、])|(?:approve|allow(?: once)?|accept|ok|continue|proceed|允许)$)/iu,
+    deny: /^(?:(?:no|non|nein|n[aã]o|nie|нет|いいえ|否|不)(?:$|\s*[,.:，．：。、])|(?:deny|reject|decline|拒绝)$)/iu,
+};
 
 function pickOptionLabel(options: readonly string[], decision: DirectPermissionDecision): string | null {
-    const patterns = decision === 'allow' ? ALLOW_OPTION_PATTERNS : DENY_OPTION_PATTERNS;
+    const matches: string[] = [];
+    const cancels: string[] = [];
     for (const option of options) {
-        if (patterns.some((pattern) => pattern.test(option))) {
-            return option;
-        }
+        const label = option.normalize('NFC').split(/[(\[（［–—]| -/u, 1)[0]?.trim();
+        if (!label) continue;
+        if (EXPLICIT_OPTION_LABEL[decision].test(label)) matches.push(option);
+        else if (decision === 'deny' && /^cancel$/iu.test(label)) cancels.push(option);
     }
-
-    if (options.length === 2) {
-        return decision === 'allow' ? options[0] ?? null : options[1] ?? null;
-    }
-
-    return null;
+    const candidates = matches.length > 0 ? matches : cancels;
+    return candidates.length === 1 ? candidates[0]! : null;
 }
 
+// Undefined leaves ordinary decisions to the caller. Null means the question needs an explicit choice.
 export function resolveAskUserQuestionDecisionAnswers(
     request: PendingPermissionRequest | null | undefined,
     decision: DirectPermissionDecision,
-): ReadonlyArray<Readonly<{ question: string; values: readonly string[] }>> | null {
-    if (!request || typeof request.tool !== 'string') return null;
+): ReadonlyArray<Readonly<{ question: string; values: readonly string[] }>> | null | undefined {
+    if (!request || typeof request.tool !== 'string') return undefined;
     const questions = buildAgentRequestSemanticSummary({
         kind: 'user_action',
         toolName: request.tool,
         toolInput: request.arguments,
     }).questions;
-    if (questions.length === 0) return null;
+    if (questions.length === 0) return undefined;
 
     const answers: Array<Readonly<{ question: string; values: readonly string[] }>> = [];
     for (const questionSummary of questions) {
@@ -66,5 +46,5 @@ export function resolveAskUserQuestionDecisionAnswers(
         answers.push({ question, values: [answer] });
     }
 
-    return answers.length > 0 ? answers : null;
+    return answers;
 }

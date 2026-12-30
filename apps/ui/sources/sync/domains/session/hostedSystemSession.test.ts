@@ -2,7 +2,7 @@ import { createPredecessorSessionOwnerWriteContentFixture } from '@/dev/testkit/
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { computeSessionKeyDigestV1, openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import {
     createPlainSessionOwnerMetadataEnvelopeV1,
     createSessionOwnerMetadataV1,
@@ -129,8 +129,11 @@ describe('createHostedSystemSessionEnsurer', () => {
             request: async (path, init) => {
                 routes.push(path);
                 const body = JSON.parse(String(init.body));
+                const dataKey = await encryption.decryptEncryptionKey(body.dataEncryptionKey, { dataKeyPurpose: 'session' });
+                if (!dataKey) throw new Error('Expected the Session data key');
                 expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', material, envelope: body.ownerMetadata }))
-                    .toMatchObject({ ok: true, ownerMetadata: { workspace: { path: '/private/birth' } } });
+                    .toMatchObject({ ok: true, ownerMetadata: { workspace: { path: '/private/birth' },
+                        sessionId: body.preparedFinalSessionId, sessionKeyDigest: computeSessionKeyDigestV1(body.preparedFinalSessionId, dataKey) } });
                 expect(openSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', material, envelope: body.displayProjectionV1.owner }))
                     .toMatchObject({ ok: true });
                 return sessionResponse({
@@ -218,6 +221,25 @@ describe('createHostedSystemSessionEnsurer', () => {
         expect(posted).not.toHaveProperty('templateRequesterAuthorization');
         expect(result).toMatchObject({ disposition: 'created', session: { id: 'committed-bot', encryptionMode: accountMode } });
     });
+    it('refuses a plain birth receipt for an encrypted App Session', async () => {
+        const credentials = createLegacyCredentials();
+        const encryption = await createEncryptionFromAuthCredentials(credentials);
+        await expect(createSessionCreateOrLoad({
+            credentials, accountMode: 'e2ee', encryption,
+            accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('e2ee', credentials),
+            tag: 'encrypted-app-birth', metadata: { name: 'Encrypted Session' },
+            randomBytes: tweetnacl.randomBytes, assertCurrent: () => {},
+            request: async (_path, init) => {
+                const body = JSON.parse(String(init.body));
+                expect(body.encryptionMode).toBe('e2ee');
+                return sessionResponse({
+                    id: body.preparedFinalSessionId, metadata: '{"v":1}', ownerMetadata: body.ownerMetadata,
+                    encryptionMode: 'plain', dataEncryptionKey: null,
+                });
+            },
+        })).rejects.toMatchObject({ code: 'account_mode_downgrade_unverified' });
+    });
+
     it('returns the server-selected row and refuses stale requester preparation', async () => {
         let current = true;
         const input = {
@@ -532,25 +554,29 @@ describe('createHostedSystemSessionEnsurer', () => {
         expect(request).not.toHaveBeenCalled();
     });
 
-    it('loads a current layout-one session whose fixed transcript mode differs from Account mode', async () => {
+    it.each([
+        { accountMode: 'plain', historyMode: 'e2ee' },
+        { accountMode: 'e2ee', historyMode: 'plain' },
+    ] as const)('loads retained Voice history ($historyMode) for a $accountMode Account', async ({ accountMode, historyMode }) => {
+        const credentials = accountMode === 'e2ee' ? createDataKeyCredentials() : { token: 'token' };
         const hydrate = vi.fn(async () => ({
             kind: 'available' as const,
-            sessionId: 'history-retained-e2ee',
+            sessionId: 'history-retained',
         }));
         const request = vi.fn(async (_path: string, init?: RequestInit) => {
             const body = JSON.parse(String(init?.body));
-            expect(body.encryptionMode).toBe('plain');
+            expect(body.encryptionMode).toBe(accountMode);
             return sessionResponse({
-                id: 'history-retained-e2ee',
+                id: 'history-retained',
                 metadata: body.sharedMetadata.ciphertext,
                 ownerMetadata: body.ownerMetadata,
-                encryptionMode: 'e2ee',
-                dataEncryptionKey: 'retained-session-key',
+                encryptionMode: historyMode,
+                dataEncryptionKey: historyMode === 'e2ee' ? 'retained-session-key' : null,
                 created: false,
             });
         });
         const ensurer = createHostedSystemSessionEnsurer({
-            fetchAccountEncryptionCurrentness: vi.fn(async () => ({ mode: 'plain' as const })),
+            fetchAccountEncryptionCurrentness: vi.fn(async () => ({ mode: accountMode })),
             randomBytes: vi.fn((length: number) => new Uint8Array(length)),
             request,
             hydrate,
@@ -559,17 +585,17 @@ describe('createHostedSystemSessionEnsurer', () => {
 
         await expect(ensurer.ensure({
             scopeKey: 'server-a/account-a',
-            credentials: { token: 'token' },
-            encryption: null,
+            credentials,
+            encryption: accountMode === 'e2ee' ? createEncryptionFixture() : null,
             serverBasis: SERVER_BASIS,
             authority: ACCOUNT_A_AUTHORITY,
             tag: 'system:voice-transcript-history:v1',
             metadata: {
                 systemSessionV1: { v: 1, key: 'voice_transcript_history', hidden: true },
             },
-        })).resolves.toEqual({ sessionId: 'history-retained-e2ee' });
+        })).resolves.toEqual({ sessionId: 'history-retained' });
         expect(hydrate).toHaveBeenCalledWith(
-            'history-retained-e2ee',
+            'history-retained',
             ACCOUNT_A_AUTHORITY,
         );
     });

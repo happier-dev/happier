@@ -13,10 +13,12 @@ import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { RelationshipStatus } from "@/storage/prisma";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { passwordSignInFixture, passwordSignInFixtureBytes } from "@/testkit/passwordSignInFixture";
 import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 
 import { registerNativeAuthEmailOperationRoutes } from "@/app/api/routes/auth/registerNativeAuthEmailPreviewRoutes";
 import { issueNativeAuthOneTimeOperationInTx } from "@/app/auth/email/nativeAuthOneTimeOperations";
+import { hashPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifier";
 import { createHostedGrowthStore } from "@/app/growth/growthStore";
 import { revokeBackupVaultKeysForAccount } from "@/app/backupVault/lifecycle";
 import { materializeDailyAccountCosts } from "@/app/economics/operatorCosts";
@@ -129,20 +131,32 @@ describe("W74-SERVER-P13 Single-Query inReadSnapshot, N+1 Batching & Portable Bi
 
     it("1A: native auth email verify & password reset preview routes eliminate inReadSnapshot TX and select narrow RepeatKey columns", async () => {
         const now = new Date();
+        const email = "preview.user@example.test";
+        const passwordFixture = "w74-reset-preview";
+        const credentialHash = await hashPasswordMaterial(passwordSignInFixtureBytes(passwordFixture));
         const issued = await inTx(async (tx) => {
+            const account = await tx.account.create({ data: { encryptionMode: "plain" } });
+            const identity = await tx.accountIdentity.create({ data: {
+                accountId: account.id, provider: "email", providerUserId: email,
+            } });
+            const credential = await tx.accountPasswordCredential.create({ data: {
+                accountId: account.id,
+                credential: { v: 1, kind: "password_verifier", kdf: passwordSignInFixture(passwordFixture).kdf,
+                    authVerifier: { v: 1, hash: credentialHash } },
+            } });
             const verify = await issueNativeAuthOneTimeOperationInTx(tx, {
                 v: 1,
                 purpose: "verify_native_email",
-                normalizedEmail: "preview.user@example.test",
+                normalizedEmail: email,
                 consumer: { kind: "fresh_account", continuationId: "cont-p13-1" },
             }, { now: () => now });
             const reset = await issueNativeAuthOneTimeOperationInTx(tx, {
                 v: 1,
                 purpose: "reset_plain_password",
-                accountId: `acct-${randomUUID()}`,
-                credentialRevision: 1,
-                nativeIdentityId: `ni-${randomUUID()}`,
-                expectedNativeIdentity: "preview.user@example.test",
+                accountId: account.id,
+                credentialRevision: credential.revision,
+                nativeIdentityId: identity.id,
+                expectedNativeIdentity: email,
             }, { now: () => now });
             return { verify, reset };
         });
@@ -183,7 +197,8 @@ describe("W74-SERVER-P13 Single-Query inReadSnapshot, N+1 Batching & Portable Bi
             expect(captured.result.r2.json()).toEqual({ v: 1, valid: true });
 
             expect(captured.summary!.txCount).toBe(0);
-            expect(captured.summary!.sqlCount).toBe(2);
+            expect(captured.summary!.sqlCount).toBe(3);
+            expect(countTableVerb(captured.summary!, "SELECT", "AccountPasswordCredential")).toBe(1);
             const repeatKeySelects = observedStatements.filter((sql) => /\bSELECT\b.*\bRepeatKey\b/i.test(sql));
             expect(repeatKeySelects.length).toBe(2);
             for (const sql of repeatKeySelects) {
@@ -252,7 +267,7 @@ describe("W74-SERVER-P13 Single-Query inReadSnapshot, N+1 Batching & Portable Bi
         expect(captured.summary!.sqlCount).toBe(3);
     });
 
-    it("2A: materializeDailyAccountCosts eliminates single-query inReadSnapshot TXs and batches clear/create/update rollups", async () => {
+    it("2A: materializeDailyAccountCosts batches rollup writes with one Account admission transaction", async () => {
         const dayKey = "2026-12-08";
         const staleAccounts = await Promise.all(
             Array.from({ length: 6 }, () => db.account.create({ data: { publicKey: randomUUID() } })),
@@ -329,7 +344,8 @@ describe("W74-SERVER-P13 Single-Query inReadSnapshot, N+1 Batching & Portable Bi
         );
 
         expect(captured.result).toBe(staleAccounts.length + existingActiveAccounts.length + freshActiveAccounts.length);
-        expect(captured.summary!.txCount).toBe(0);
+        // Keep Account admission and the changed rollups in one transaction for this batch.
+        expect(captured.summary!.txCount).toBe(1);
         expect(countTableVerb(captured.summary!, "UPDATE", "AccountDailyCostRollup")).toBeLessThanOrEqual(2);
         expect(countTableVerb(captured.summary!, "INSERT", "AccountDailyCostRollup")).toBeLessThanOrEqual(1);
 

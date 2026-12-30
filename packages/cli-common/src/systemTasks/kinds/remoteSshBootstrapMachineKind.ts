@@ -54,18 +54,11 @@ type RemoteCommandResult = Readonly<{
   data: Record<string, unknown>;
 }>;
 
-// The SSH install path still supports the three pre-alpha lanes.
-export type RemoteSshTaskChannel = Exclude<PublicReleaseRingLabel, 'alpha'>;
-type ParsedRemoteSshBootstrapMachineParams = Omit<RemoteBootstrapMachineParams, 'channel'> & Readonly<{
-  channel: RemoteSshTaskChannel;
-}>;
+export type RemoteSshTaskChannel = PublicReleaseRingLabel;
+type ParsedRemoteSshBootstrapMachineParams = RemoteBootstrapMachineParams;
 
-export function readRemoteSshTaskChannel(raw: unknown): RemoteSshTaskChannel {
-  const channel = normalizePublicReleaseRingLabel(raw);
-  if (channel === 'alpha') {
-    throw new SystemTaskExecutionError('unsupported', 'Alpha is unavailable for remote SSH setup and management.');
-  }
-  return channel || 'stable';
+export function readRemoteSshTaskChannel(raw: unknown): PublicReleaseRingLabel {
+  return normalizePublicReleaseRingLabel(raw) || 'stable';
 }
 
 export type RemoteBootstrapExistingDaemonServiceSummary = Readonly<{
@@ -141,34 +134,6 @@ function shouldIgnoreLocalApprovalError(error: unknown): boolean {
   return /not authenticated/i.test(message);
 }
 
-export function summarizeDiscoveredRemoteDaemonServices(data: Record<string, unknown>): RemoteBootstrapExistingDaemonServiceSummary[] {
-  const rawServices = Array.isArray(data.services) ? data.services : [];
-  return rawServices.flatMap((entry) => {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-      return [];
-    }
-    const record = entry as Record<string, unknown>;
-    if (record.serviceType !== 'daemon') {
-      return [];
-    }
-    const label = typeof record.label === 'string' ? record.label.trim() : '';
-    if (!label) {
-      return [];
-    }
-    const releaseChannel = normalizePublicReleaseRingLabel(record.ring) || null;
-    const targetMode =
-      record.targetMode === 'default-following' || record.targetMode === 'pinned'
-        ? record.targetMode
-        : null;
-    return [{
-      label,
-      releaseChannel,
-      targetMode,
-      running: record.running === true,
-    }];
-  });
-}
-
 /**
  * The one remedy for `service_reconciliation_declined`, shared by machine setup
  * and Home creation. It names no host-specific control or flag, so it stays
@@ -182,22 +147,22 @@ function readRemoteServicePlatform(value: unknown): HappierServicePlatform | nul
 }
 
 /**
- * Whether the remote host's installed daemon services conflict with the service
- * this setup is about to install, decided by the one canonical install conflict
+ * The remote host's daemon services that conflict with the service this
+ * setup is about to install, selected by the canonical install conflict
  * plan over the remote `service list --json` inventory. Every listed service
  * lives on the same remote host, so an entry that omits its platform shares
  * the host platform. The inventory carries no Happier home directory, so
  * foreign-home detection stays with the remote CLI's own install/setup owner.
  */
-function remoteDaemonServicesConflictWithInstallTarget(params: Readonly<{
+function resolveCompetingRemoteDaemonServices(params: Readonly<{
   data: Record<string, unknown>;
   targetReleaseChannel: PublicReleaseRingLabel;
   mode: 'user' | 'system';
-}>): boolean {
+}>): readonly HappierService[] {
   const entries = (Array.isArray(params.data.services) ? params.data.services : [])
     .filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry))
     .filter((entry) => entry.serviceType === 'daemon');
-  if (entries.length === 0) return false;
+  if (entries.length === 0) return [];
   const platform = entries.map((entry) => readRemoteServicePlatform(entry.platform)).find((value) => value !== null) ?? 'linux';
   const services = entries.map((entry, index): HappierService => {
     const mode = entry.mode === 'system' ? 'system' : 'user';
@@ -208,7 +173,7 @@ function remoteDaemonServicesConflictWithInstallTarget(params: Readonly<{
       serviceType: 'daemon',
       platform,
       backend: resolveDaemonServiceBackend(platform, mode),
-      label: typeof entry.label === 'string' ? entry.label : '',
+      label: typeof entry.label === 'string' ? entry.label.trim() : '',
       ...(entry.targetMode === 'default-following' || entry.targetMode === 'pinned' ? { targetMode: entry.targetMode } : {}),
       verification: 'verified',
       ring: normalizePublicReleaseRingLabel(entry.ring) || null,
@@ -234,7 +199,7 @@ function remoteDaemonServicesConflictWithInstallTarget(params: Readonly<{
     },
     strategy: 'require-explicit',
     services,
-  }).competingServices.length > 0;
+  }).competingServices;
 }
 
 /**
@@ -259,11 +224,12 @@ export async function preflightRemoteBackgroundServiceReplacement(params: Readon
     // The remote install/setup owner still returns its exact typed failure.
     return false;
   }
-  if (!remoteDaemonServicesConflictWithInstallTarget({
+  const competingServices = resolveCompetingRemoteDaemonServices({
     data,
     targetReleaseChannel: params.targetReleaseChannel,
     mode: params.mode,
-  })) {
+  });
+  if (competingServices.length === 0) {
     return false;
   }
   const answer = await params.ctx.prompt({
@@ -273,7 +239,12 @@ export async function preflightRemoteBackgroundServiceReplacement(params: Readon
     data: {
       targetServerUrl: params.targetServerUrl,
       targetReleaseChannel: params.targetReleaseChannel,
-      services: summarizeDiscoveredRemoteDaemonServices(data),
+      services: competingServices.flatMap((service): RemoteBootstrapExistingDaemonServiceSummary[] => service.label ? [{
+        label: service.label,
+        releaseChannel: service.ring,
+        targetMode: service.targetMode ?? null,
+        running: service.running === true,
+      }] : []),
     },
   }) as { replaceExistingServices?: boolean } | null;
   if (answer?.replaceExistingServices !== true) {
@@ -294,6 +265,7 @@ export interface RemoteBootstrapMachineParams {
     publicRelayUrl?: string;
   }>;
   homeTarget?: ResolvedHomeTarget;
+  expectedAccountId?: string;
   managedEnrollment?: MachineEnrollmentCorrelationV1;
   /** Initial managed-guest presentation, not an update to an incumbent Machine name. */
   machineDisplayName?: string;
@@ -367,6 +339,7 @@ export type RemoteSshBootstrapMachineDeps = Readonly<{
     context?: Pick<InteractiveSystemTaskContext, 'taskId' | 'emit' | 'prompt'>;
     signal?: AbortSignal;
   }>) => Promise<void | Readonly<{ binaryPath: string; initialAdminAccess?: MachineAdminAccessV1 }>>;
+  checkLocalApprovalAccount?: (parsed: RemoteBootstrapMachineParams, signal?: AbortSignal) => Promise<void>;
   approveLocalAuthRequest: (params: Readonly<{
     publicKey: string;
     machineId?: string;
@@ -405,6 +378,7 @@ export type RemoteSshBootstrapMachineDeps = Readonly<{
       | 'daemon.service.install'
       | 'daemon.service.uninstallAll'
       | 'daemon.service.start'
+      | 'daemon.service.restart'
       | 'relay.runtime.install';
     parsed: ParsedRemoteSshBootstrapMachineParams;
     auth: RemoteSshAuth;
@@ -439,6 +413,12 @@ export function createRemoteSshBootstrapMachineTaskKind(
       let cleanupTempIdentityFile: (() => Promise<void>) | null = null;
       try {
         const parsedRaw = await parseRemoteBootstrapMachineParamsAsync(ctx.params);
+        if (parsedRaw.expectedAccountId) {
+          if (!deps.checkLocalApprovalAccount) {
+            throw new SystemTaskExecutionError('ssh_approval_check_unavailable', 'Update Happier on this computer and retry SSH setup.');
+          }
+          await deps.checkLocalApprovalAccount(parsedRaw, ctx.signal);
+        }
         const publicRelayUrl = typeof parsedRaw.relay.publicRelayUrl === 'string'
           ? parsedRaw.relay.publicRelayUrl.trim()
           : '';
@@ -468,9 +448,7 @@ export function createRemoteSshBootstrapMachineTaskKind(
           if (carrier.kind === 'unavailable') {
             throw new SystemTaskExecutionError(
               descriptor ? carrier.code : 'relay_url_unreachable',
-              descriptor
-                ? 'This Home is not reachable from other machines. Add a public HTTPS, tailnet, or Iroh endpoint.'
-                : 'Remote setup cannot use a loopback Relay URL. Provide relay.publicRelayUrl.',
+              'This Home is not reachable from other machines. Add a public HTTPS, tailnet, or Iroh endpoint.',
             );
           }
         }
@@ -708,6 +686,8 @@ function parseRemoteBootstrapMachineParamsBase(params: unknown): ParsedRemoteSsh
       ...(typeof relayRecord.publicRelayUrl === 'string' ? { publicRelayUrl: relayRecord.publicRelayUrl } : {}),
     },
     ...(value.homeTarget !== undefined ? { homeTarget: parseResolvedHomeTarget(value.homeTarget) } : {}),
+    ...(value.expectedAccountId !== undefined
+      ? { expectedAccountId: ensureNonEmptyString(value.expectedAccountId, 'expectedAccountId') } : {}),
     ...(value.guestCli !== undefined ? { guestCli: GuestCliIdentityV1Schema.parse(value.guestCli) } : {}),
     ...(value.deploymentAppBinding !== undefined ? { deploymentAppBinding: DeploymentAppMachineBindingSchema.parse(value.deploymentAppBinding) } : {}),
     ...(value.machineDisplayName !== undefined ? { machineDisplayName: MachineDisplayNameSchema.parse(value.machineDisplayName) } : {}),
@@ -764,7 +744,7 @@ async function resolveRemoteSshAuth(params: Readonly<{
 
   if (auth.mode === 'password') {
     const passwordFromParams = typeof params.parsedRemote.ssh.password === 'string'
-      ? params.parsedRemote.ssh.password.trim()
+      ? params.parsedRemote.ssh.password
       : '';
     if (passwordFromParams) {
       return {
@@ -1141,6 +1121,7 @@ async function runRemoteMachineBootstrapRecipe({
       const flowResult: EnrollMachineFlowResult = enrolledMachineId ? { machineId: enrolledMachineId, publicKey: null } : await runEnrollMachineFlow({
         relayProfile,
         executor: flowExecutor,
+        expectedAccountId: parsedRemote.expectedAccountId,
         // Explicit Home enrollment selects the guest profile from pairing authority.
         // A URL-only `server set` would select a credential scope before that identity is known.
         ...(initialAuthStatus ? { initialAuthStatus } : parsedRemote.homeTarget
@@ -1300,6 +1281,7 @@ async function runRemoteMachineBootstrapRecipe({
           'daemon_service_not_ready', 'The enrolled daemon did not reach a ready state.');
       }
 
+      let machineId = flowResult.machineId;
       if (parsedRemote.homeTarget) {
         // Daemon status already reads the active Home's credential and registration owner.
         // Standalone enrollment and older daemon status replies still need auth status.
@@ -1316,12 +1298,13 @@ async function runRemoteMachineBootstrapRecipe({
             'The selected Home did not confirm the remote machine registration.',
           );
         }
-        if (flowResult.machineId && flowResult.machineId !== confirmed.machineId) {
+        if (machineId && machineId !== confirmed.machineId) {
           throw new SystemTaskExecutionError(
             'machine_identity_mismatch',
             'The selected Home confirmed a different remote machine identity.',
           );
         }
+        machineId = confirmed.machineId;
         if (
           (shouldManageService || processManaged)
           && enrolledRemoteProfileId
@@ -1343,7 +1326,7 @@ async function runRemoteMachineBootstrapRecipe({
 
         return {
           ...(flowResult.publicKey ? { publicKey: flowResult.publicKey } : {}),
-          machineId: flowResult.machineId,
+          machineId,
           ...(relayRuntime ? { relayRuntime } : {}),
         };
 }

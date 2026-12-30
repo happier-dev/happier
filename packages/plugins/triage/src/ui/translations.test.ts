@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 import { TRANSLATED_TRIAGE_EMPTY_KINDS_V1, readTriageListEmptyStateKeys } from './shell/emptyState.js';
+import { getTriagePluralRules } from './triageIntlCache.js';
 
 const PACKAGED_UI_TRANSLATIONS = readPluginTranslationResources(new URL('../../', import.meta.url));
 
@@ -23,14 +24,24 @@ const CATALOGS = [
 ];
 
 describe('the Triage UI catalog', () => {
-    it.each(CATALOGS)('$id carries the same keys in every first-party locale', ({ messages }) => {
+    it.each(CATALOGS)('$id carries the same keys in every first-party locale', ({ id, messages }) => {
         // A key present only in `en` renders English on every other device and
         // nothing fails, so the drift has to be asserted rather than noticed.
         const english = Object.keys(messages.en!).sort();
+        const englishKeys = new Set(english);
+        const pluralBases = id === 'triage' ? english
+            .filter(key => key.endsWith('.one'))
+            .map(key => key.slice(0, -'.one'.length))
+            .filter(key => englishKeys.has(`${key}.other`)) : [];
         expect(LOCALES.length).toBeGreaterThan(1);
         expect(Object.keys(messages).sort()).toEqual([...LOCALES].sort());
         for (const locale of LOCALES) {
-            expect(Object.keys(messages[locale]!).sort(), locale).toEqual(english);
+            const { pluralCategories } = getTriagePluralRules(locale).resolvedOptions();
+            // The Triage resolver uses locale-specific forms and falls back to .other.
+            const localPluralKeys = new Set(pluralBases.flatMap(key => pluralCategories.map(form => `${key}.${form}`)));
+            const commonKeys = Object.keys(messages[locale]!)
+                .filter(key => englishKeys.has(key) || !localPluralKeys.has(key));
+            expect(commonKeys.sort(), locale).toEqual(english);
         }
     });
 

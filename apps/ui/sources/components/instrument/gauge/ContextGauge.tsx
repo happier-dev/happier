@@ -64,7 +64,8 @@ export type ContextGaugeProps = Readonly<{
 }>;
 
 function roundToLabelBucket(pct: number): number {
-    return Math.round(pct / 5) * 5;
+    'worklet';
+    return pct === 100 ? 100 : Math.min(95, Math.round(pct / 5) * 5);
 }
 
 const GaugeRingWithTone = React.memo(function GaugeRingWithTone(props: Readonly<{
@@ -147,6 +148,12 @@ export const ContextGauge = React.memo(function ContextGauge(props: ContextGauge
     useAnimatedReaction(
         () => clampUsedPct(externalSV ? externalSV.value : numericTargetSV.value),
         (current, previous) => {
+            if (externalSV) {
+                const nextBucket = roundToLabelBucket(current);
+                if (previous == null || nextBucket !== roundToLabelBucket(previous)) {
+                    runOnJS(updateLabelBucket)(nextBucket);
+                }
+            }
             if (previous == null) {
                 fillPct.value = current;
                 return;
@@ -155,11 +162,6 @@ export const ContextGauge = React.memo(function ContextGauge(props: ContextGauge
             fillPct.value = animateFill
                 ? withSpring(current, INSTRUMENT_SPRINGS.standard)
                 : current;
-            const nextBucket = Math.round(current / 5) * 5;
-            const prevBucket = Math.round(previous / 5) * 5;
-            if (nextBucket !== prevBucket) {
-                runOnJS(updateLabelBucket)(nextBucket);
-            }
             if (crossedHapticThreshold(previous, current) !== null) {
                 runOnJS(fireThresholdFeedback)();
                 if (animateFill) {
@@ -188,7 +190,7 @@ export const ContextGauge = React.memo(function ContextGauge(props: ContextGauge
 
     const accessibilityLabel = stale
         ? t('instrument.contextGauge.staleLabel')
-        : t('instrument.contextGauge.usedLabel', { percent: labelPct });
+        : t('instrument.contextGauge.usedLabel', { percent: isSharedInput ? labelPct : numericTarget });
 
     const body = (
         <Animated.View style={pulseStyle}>

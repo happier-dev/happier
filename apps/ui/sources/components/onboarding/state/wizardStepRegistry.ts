@@ -11,6 +11,7 @@ const onboardingVisible = (stepId: WizardStepId) => (context: WizardContext): bo
     if (context.mode !== 'onboarding') return false;
     switch (stepId) {
         case 'relay_select':
+            return context.allowRelaySelection;
         case 'auth':
         case 'auth_restore':
         case 'auth_secret_key':

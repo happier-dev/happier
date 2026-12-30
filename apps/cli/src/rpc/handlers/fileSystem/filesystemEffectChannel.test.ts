@@ -1,16 +1,22 @@
-import { chmod, readdir, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { chmod, readdir, mkdir, readFile, symlink, truncate, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { dirname, join, relative } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/mini';
 import { DaemonFilesystemListRootsResponseSchema } from '@happier-dev/protocol/machines/fileBrowser';
+import { computeLineContentHashV1 } from '@happier-dev/protocol';
+import { createMaskedBrowserHar } from '@happier-dev/protocol/browser/diagnostics/egress/har';
 
 import { bindTransferEnvelope } from '@happier-dev/transfers';
 import { createFiniteUploadSender } from '@happier-dev/transfers/node';
 import { SessionAttachmentHandleV1Schema } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { configuration } from '@/configuration';
+import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
+import { registerWorkspaceAnchorHandlers } from '../workspaceAnchors/registerWorkspaceAnchorHandlers';
+import { registerWorkspaceFaviconHandlers } from '../workspaceFavicon/registerWorkspaceFaviconHandlers';
+import { createFilesystemEffectAdmission, createFilesystemEffectRpcRegistrar } from './accessPolicy/filesystemEffectAdmission';
 import { startAdmittedTransferTcpProxy } from '@/machines/transfer/admittedTransferTcpProxy.testkit';
 import { createDirectTransferImportSessionManager } from '@/machines/transfer/directTransferImportSession';
 import { createDirectPeerTransferApp, requestDirectPeerTransferToFile } from '@/machines/transfer/directPeerTransport';
@@ -20,6 +26,9 @@ import { createFilesystemEffectChannel, createFilesystemEffectImportAdapter,
   initializeFilesystemEffectChannel, openFilesystemEffectDownload, openFilesystemEffectEntryExport,
   openFilesystemEffectWorktreeCheckout, prepareFilesystemEffectEntryDestination } from './filesystemEffectChannel';
 import { readInlineFilesystemWriteLimit } from './writeFileForRpc';
+import { createBrowserDaemonRuntimeActionExecutor } from '@/daemon/browser/actions/runtimeActionExecutor';
+import { createBrowserDaemonControlRoutes } from '@/daemon/browser/control/routes';
+import { readNativeHarWorkspaceFile, saveNativeHarWorkspaceFile } from '@/daemon/browser/diagnostics/nativeHarWorkspaceFile';
 import { createBufferTransferPayloadSource, createFileTransferPayloadSource, readTransferPayloadChunk, resolveTransferPayloadManifestHash,
   resolveTransferPayloadSizeBytes } from '@/machines/transfer/transferPayloadSource';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -49,6 +58,51 @@ async function openNativePipe(root: string, configuration: Partial<FilesystemEff
 }
 
 describe('native filesystem mounted byte corridor', () => {
+  it.skipIf(process.platform !== 'linux')('delivers workspace anchors and favicons for an admitted native member', async () => {
+    await withTempDir('native-workspace-metadata-', async root => {
+      await writeFile(join(root, 'index.ts'), 'const first = 1;\nconst moved = 2;\n');
+      const icon = '<svg xmlns="http://www.w3.org/2000/svg" />';
+      await writeFile(join(root, 'favicon.svg'), icon);
+      const handlers = new Map<string, RpcHandler<unknown, unknown>>();
+      const rpc = createFilesystemEffectRpcRegistrar({ registerHandler(method, handler) {
+        handlers.set(method, handler as RpcHandler<unknown, unknown>);
+      } }, createFilesystemEffectAdmission({
+        resolveHomeServerIdentityId: async () => 'native-home',
+        async executeNativeRpc({ identity, method, input }) {
+          const channel = await openNativePipe(root, { requesterAccountId: identity.requester.accountId,
+            capabilityAgentInstallExecutionScope: 'member' });
+          try { return await channel.request({ kind: 'filesystem.rpc', method, input }); }
+          finally { await channel.dispose(); }
+        },
+      }));
+      const deps = { defaultDirectory: root, accessPolicy: { kind: 'restrictedRoots' as const, roots: [root] } };
+      registerWorkspaceAnchorHandlers(rpc, deps);
+      registerWorkspaceFaviconHandlers(rpc, deps);
+      const invoke = async (method: string, input: unknown, actorAccountId: string) => {
+        const context: RpcHandlerContext = {
+          signal: new AbortController().signal, callerAuthority: 'present_user',
+          machineAdmission: { actorAccountId, custodianAccountId: 'owner', machineId: 'machine',
+            installationId: 'installation', role: 'use', encryptionMode: 'plain' },
+          verifyMachineAdmissionCurrent: async () => true,
+        };
+        return await handlers.get(method)!(input, context);
+      };
+      const cases = [
+        { method: RPC_METHODS.WORKSPACE_ANCHORS_RESOLVE, input: { workspacePath: root, comments: [{ id: 'moved',
+          filePath: 'index.ts', source: 'file', anchor: { kind: 'line', filePath: 'index.ts', line: 99,
+            lineHash: computeLineContentHashV1('const moved = 2;') } }] }, expected: { success: true,
+          resolutions: [{ id: 'moved', status: 'hash', resolvedAnchor: { kind: 'line', line: 2 } }] } },
+        { method: RPC_METHODS.WORKSPACE_FAVICON_RESOLVE, input: { workspacePath: root }, expected: { success: true,
+          found: true, relativePath: 'favicon.svg', contentBase64: Buffer.from(icon).toString('base64') } },
+      ];
+      for (const { method, input, expected } of cases) {
+        const ordinary = await invoke(method, input, 'owner');
+        expect(ordinary, method).toMatchObject(expected);
+        expect.soft(await invoke(method, input, nativeTransferAdmission.accountId), method).toEqual(ordinary);
+      }
+    });
+  });
+
   it('reads the exact byte range and file size through the admitted native worktree', async () => {
     await withTempDir('native-worktree-range-', async root => {
       const checkout = join(root, 'checkout');
@@ -62,6 +116,66 @@ describe('native filesystem mounted byte corridor', () => {
         await expect(port?.readFileRange({ path: 'missing.png', offset: 0, length: 4 })).resolves.toBeUndefined();
         await expect(port?.readFileRange({ path: '../outside.png', offset: 0, length: 4 }))
           .rejects.toMatchObject({ code: 'access_denied' });
+      } finally { await channel.dispose(); }
+    });
+  });
+
+  it('saves and reads an isolated 5 MB HAR without dropping or reordering bytes', async () => {
+    await withTempDir('native-browser-har-', async rootPath => {
+      const recordingFile = 'answers.har';
+      const bytes = JSON.stringify(createMaskedBrowserHar(Array.from({ length: 10 }, (_, index) => ({
+        url: `https://catalog.test/items?page=${index}`, method: 'GET', startedAtMs: index, durationMs: 1, status: 200,
+        responseBody: { mimeType: 'text/plain', text: `fixture-answer-é-${index}\n`.repeat(25_000) },
+      }))));
+      const expected = Buffer.from(bytes);
+      const hash = createHash('sha256').update(expected).digest('hex');
+      const writer = await openNativePipe(rootPath);
+      try {
+        expect(await saveNativeHarWorkspaceFile(writer, { rootPath, recordingFile, bytes }))
+          .toEqual({ recordingFile, hash });
+      } finally { await writer.dispose(); }
+
+      const saved = await readFile(join(rootPath, recordingFile));
+      expect(saved.equals(expected)).toBe(true);
+      const reader = await openNativePipe(rootPath);
+      try {
+        const replayed = await readNativeHarWorkspaceFile(reader, { rootPath, path: recordingFile });
+        expect(replayed.equals(saved)).toBe(true);
+      } finally { await reader.dispose(); }
+    });
+  });
+
+  it('returns the native upload refusal through the Agent Action for a HAR one byte above the upload limit', async () => {
+    await withTempDir('native-browser-har-too-large-', async rootPath => {
+      const sessionId = 'recording-session';
+      const recordingFile = 'too-large.har';
+      const har = createMaskedBrowserHar([]);
+      const empty = JSON.stringify(har);
+      const bytes = empty.padEnd(configuration.filesUploadMaxFileBytes + 1);
+      const channel = await openNativePipe(rootPath);
+      try {
+        const execute = createBrowserDaemonRuntimeActionExecutor({
+          featureGate: { isEnabled: () => true, refresh: async () => {} },
+          control: createBrowserDaemonControlRoutes({
+            broker: { dispatchCommand: async () => { throw new Error('No browser commands expected during save'); } },
+            // Chromium provides the reviewed recording. The native upload and Action result are real.
+            har: {
+              start: async () => false,
+              stop: async () => null,
+              browserForOwner: () => sessionId,
+              review: async () => ({ entries: har.log.entries, partial: false, bytes }),
+            },
+            saveReviewedHar: (input, context) =>
+              saveNativeHarWorkspaceFile(channel, { ...input, rootPath, signal: context.signal }),
+          }),
+        });
+        await expect(execute({
+          actionId: 'browser.har.record.save',
+          context: { surface: 'agent', authority: 'account_automation', defaultSessionId: sessionId,
+            runtimeAccountId: nativeTransferAdmission.accountId },
+          input: { recordingFile },
+        })).resolves.toEqual({ ok: false, errorCode: 'request_too_large', error: 'File exceeds upload size limit' });
+        await expect(readFile(join(rootPath, recordingFile))).rejects.toMatchObject({ code: 'ENOENT' });
       } finally { await channel.dispose(); }
     });
   });
@@ -344,6 +458,21 @@ describe('native filesystem mounted byte corridor', () => {
         await expect(invoke('listDirectory', { path: member })).resolves.toMatchObject({
           success: true, entries: [expect.objectContaining({ name: 'owned.txt' })],
         });
+        const readRootedFile = (path: string) => channel.request({
+          kind: 'action', actionId: 'daemon.filesystem.readFile', input: { rootPath: member, path },
+        });
+        if (process.platform !== 'win32') {
+          await symlink('owned.txt', join(member, 'in-root.txt'));
+          await symlink(join(neighbor, 'private.txt'), join(member, 'out-of-root.txt'));
+          await expect(readRootedFile('in-root.txt')).resolves.toMatchObject({
+            success: true, content: Buffer.from('native alias fixture').toString('base64'),
+          });
+          await expect(readRootedFile('out-of-root.txt')).resolves.toMatchObject({ success: false, errorCode: 'access_denied' });
+        }
+        const oversizedFile = join(member, 'oversized.txt');
+        await writeFile(oversizedFile, '');
+        await truncate(oversizedFile, configuration.filesReadMaxBytes + 1);
+        await expect(readRootedFile('oversized.txt')).resolves.toMatchObject({ success: false });
         await expect(invoke('writeFile', { path: join(member, 'written.txt'), content: Buffer.from('native write').toString('base64') }))
           .resolves.toMatchObject({ success: true });
         expect(await readFile(join(member, 'written.txt'), 'utf8')).toBe('native write');

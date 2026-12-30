@@ -37,8 +37,14 @@ const { ModalProvider } = await import('@/modal/ModalProvider');
 const { Modal } = await import('@/modal/ModalManager');
 const { PersonalizeSheetModal } = await import('@/components/onboarding/personalize/useOpenPersonalize');
 const { personalizeSheetChrome } = await import('@/components/onboarding/personalize/personalizeSheetChrome');
+// Prepare the real lazy sheet module before timing its footer layout.
+await import('@/components/onboarding/personalize/PersonalizeFlowView');
 const { showWorkflowRepositoryCopySheet } = await import('@/components/workflows/library/WorkflowRepositoryCopySheet');
 const { ItemList } = await import('@/components/ui/lists/ItemList');
+const { ShareSheet } = await import('@happier-dev/plugin-ui/components');
+const { SHARE_SHEET_HOST } = await import('@/components/sharing/shareSheetHost');
+const { presentShareSheet } = await import('@/components/sharing/presentShareSheet');
+const { createDocumentShareAdapter } = await import('@/components/sharing/documents/documentShareAdapter');
 const { PresentationNoticeHost } = await import('./PresentationNoticeHost');
 const { publishPresentationNotice, retirePresentationNotice } = await import('./presentationNotices');
 
@@ -133,22 +139,49 @@ it('keeps the Personalize sheet rail clear of the notice and pressable', async (
     try {
         await act(async () => root.render(<ModalProvider><PresentationNoticeHost /></ModalProvider>));
         await act(async () => {
-            Modal.show({ component: PersonalizeSheetModal, closeOnBackdrop: true, chrome: personalizeSheetChrome() });
+            Modal.show({ component: PersonalizeSheetModal, props: { initialPage: 'look' }, closeOnBackdrop: true, chrome: personalizeSheetChrome() });
         });
         await showNotice();
-        await vi.waitFor(async () => {
-            const layout = await measureWebLayout(document.body, options);
-            expect(layout.rect('personalize-sheet-config-actions').height, 'the Skip and Next rail is on screen').toBeGreaterThan(0);
-        });
+        await vi.waitFor(() => expect(document.querySelector('[data-testid="personalize-sheet-config-actions"]')).not.toBeNull());
         const layout = await measureWebLayout(document.body, options);
         const notice = layout.rect('current-session-presentation-notice');
         const footer = layout.rect('modal-card-footer');
         const rail = layout.rect('personalize-sheet-config-actions');
         expect(notice.height, 'the notice is on screen').toBeGreaterThan(0);
+        expect(rail.height, 'the Skip and Next rail is on screen').toBeGreaterThan(0);
         expect(rail.top, 'the rail stands in the frame footer').toBeGreaterThanOrEqual(footer.top);
         expect(notice.bottom, 'the notice ends above the footer').toBeLessThanOrEqual(footer.top);
         expect(layout.rect('personalize-sheet-config-skip').receivesPointer).toBe(true);
         expect(layout.rect('personalize-sheet-config-primary').receivesPointer).toBe(true);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
+/** The Share sheet draws its action bar in its own body, on every step of the sheet; the notice stands above it too. */
+it('keeps the Share sheet Done clear of the notice and pressable', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    const noop = () => {};
+    const adapter = { ...createDocumentShareAdapter({ artifactId: 'poster', kind: 'work-board.v1', grants: [], loading: false,
+        readOnly: false, retryContent: noop }), composition: 'people' as const };
+    const Share = ({ onClose }: { onClose: () => void }) => <ShareSheet host={SHARE_SHEET_HOST} adapter={adapter} presentation="full"
+        onRequestClose={onClose} testID="document-share-editor" model={{ revision: 0, editable: true, stale: false, owner: null, grants: [], directory: { query: '', sections: [] } }}
+        actions={{ setQuery: noop, retryDirectory: noop, loadMore: noop, addPrincipal: noop, retryMutation: noop, setAccessLevel: noop,
+            requestRemove: noop, confirmRemove: noop, cancelRemove: noop, explain: noop }} />;
+    try {
+        await act(async () => root.render(<ModalProvider><PresentationNoticeHost /></ModalProvider>));
+        await act(async () => { presentShareSheet({ component: Share, props: {}, title: 'Share Poster', testID: 'share-modal' }); });
+        await showNotice();
+        const layout = await measureWebLayout(document.body, options);
+        const notice = layout.rect('current-session-presentation-notice');
+        const done = layout.rect('document-share-done');
+        expect(notice.height, 'the notice is on screen').toBeGreaterThan(0);
+        expect(done.height, 'Done is on screen').toBeGreaterThan(0);
+        expect(notice.bottom, 'the notice ends above Done').toBeLessThanOrEqual(done.top);
+        expect(done.receivesPointer).toBe(true);
     } finally {
         await act(async () => root.unmount());
         host.remove();

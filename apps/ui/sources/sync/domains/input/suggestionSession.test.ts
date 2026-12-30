@@ -112,6 +112,23 @@ describe('composer session suggestion source (D-7, D-8)', () => {
         }
     });
 
+    it('shows the Machine for a managed Session and the folder for a workspace Session', () => {
+        const byServer = { 'server-a': [
+            renderable('managed', { metadata: {
+                name: 'Model reviewer', path: '/private/model-backing-folder', host: 'Review box',
+                machineId: 'review-machine', sessionDirectoryV1: { v: 1, kind: 'managed' },
+            } }),
+            renderable('workspace', { metadata: {
+                name: 'Working copy', path: '/repo', host: 'Review box', machineId: 'review-machine',
+            } }),
+        ] };
+        expect(projectComposerSessionSuggestionItems(state({ byServer }), { serverId: 'server-a', currentSessionId: null }))
+            .toEqual(expect.arrayContaining([
+                expect.objectContaining({ id: 'managed', workspaceLabel: 'Review box' }),
+                expect.objectContaining({ id: 'workspace', workspaceLabel: '/repo' }),
+            ]));
+    });
+
     it('projects only the carried identity through the same current Session eligibility', () => {
         const current = state({ byServer: { 'server-a': [renderable('selected'), renderable('neighbor'),
             renderable('archived', { archivedAt: 42 }), renderable('current')] } });

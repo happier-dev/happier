@@ -1,3 +1,4 @@
+import { fakeDockerLogResponse } from './dockerLogBoundary.testkit';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,7 +13,7 @@ import { createOwnServerDockerBoundary } from '@/deployments/targets/ownServer/o
 import { createNativeComposeLifecycle } from './nativeComposeLifecycle';
 import { machineNativeEffectAdmission } from './machineNativeEffectAdmission';
 
-it.skipIf(process.platform === 'win32').each(['proven', 'beforeCreate', 'missingVariable', 'restartLoop', 'restarted', 'addressPoolExhausted', 'cancelled', 'unprovedRemoval', 'imageCleanupWarning', 'previewFresh', 'previewExisting'] as const)('limits first-deploy cleanup to witnessed introduced containers and fresh preview data after %s failure', async mode => {
+it.skipIf(process.platform === 'win32').each(['proven', 'beforeCreate', 'missingVariable', 'restartLoop', 'restarted', 'addressPoolExhausted', 'cancelled', 'unprovedRemoval', 'imageCleanupWarning', 'cleanupLog', 'previewFresh', 'previewExisting'] as const)('limits first-deploy cleanup to witnessed introduced containers and fresh preview data after %s failure', async mode => {
     const root = await mkdtemp(join(tmpdir(), 'happier-first-deploy-'));
     const captures = new Set<ProjectNativeEffectCaptureForHost>();
     try {
@@ -38,10 +39,17 @@ it.skipIf(process.platform === 'win32').each(['proven', 'beforeCreate', 'missing
         let failBeforeCreate = false;
         let removalUnproved = false;
         const capturedLogs: string[] = [];
+        let cleanupLog: string | undefined;
         let incumbentIds: readonly string[];
         // Lost caller custody immediately after Docker's real OS effect. This
         // boundary interruption must not be interpreted as proven failure.
-        const io = { ...realIo, async run(request: Parameters<typeof realIo.run>[0]) {
+        const io = { ...realIo, ...(mode === 'missingVariable' ? {
+            openDockerStream: fakeDockerLogResponse(id => {
+                capturedLogs.push(id);
+                const log = incumbentIds.includes(id) ? 'incumbent log' : 'FIELD_NOTES_SECRET_KEY is not set';
+                return [['stderr', `${log}\n`]];
+            }),
+        } : {}), async run(request: Parameters<typeof realIo.run>[0]) {
             // Docker can refuse up before creating a candidate container.
             if (failBeforeCreate && request.args.includes('up')) {
                 // Compose may allocate the first network before a later
@@ -53,13 +61,6 @@ it.skipIf(process.platform === 'win32').each(['proven', 'beforeCreate', 'missing
                     : 'fixture up refused before create' };
             }
             if (removalUnproved && ['ps', 'inspect'].includes(request.args[0]!)) return { exitCode: 1, stdout: '[]', stderr: '' };
-            if (mode === 'missingVariable' && request.args[0] === 'logs') {
-                const id = request.args.at(-1)!;
-                capturedLogs.push(id);
-                const log = incumbentIds.includes(id) ? 'incumbent log' : 'FIELD_NOTES_SECRET_KEY is not set';
-                request.output?.onChunk?.('stderr', Buffer.from(`${log}\n`));
-                return { exitCode: 0, stdout: '', stderr: '' };
-            }
             if (mode === 'imageCleanupWarning' && request.args[0] === 'image' && request.args[1] === 'rm') {
                 return { exitCode: 1, stdout: '', stderr: 'fixture image removal refused' };
             }
@@ -84,6 +85,8 @@ it.skipIf(process.platform === 'win32').each(['proven', 'beforeCreate', 'missing
         const native = (services: readonly string[], images: readonly DeploymentImageV1[]) => createNativeComposeLifecycle({ kind: 'environmentProject', source, exec, envPort,
             files: ['compose.yaml'], services, images, io,
             ...(mode === 'missingVariable' || mode === 'restartLoop' || mode === 'restarted' ? { stageOutput: { appendRedacted() {}, assertWritten() {} } } : {}),
+            ...(mode === 'cleanupLog' ? { stageOutput: { async beginFailureCleanup() { cleanupLog = ''; }, assertWritten() {},
+                appendRedacted(_stream, bytes) { if (cleanupLog !== undefined) cleanupLog += Buffer.from(bytes).toString(); } } } : {}),
             storage: { runtimeMachineCount: 1, ...(mode.startsWith('preview')
                 ? { previewDataVolumes: [{ service: 'app', target: '/data' }] } : {}) }, async settleNative() {
                 await Promise.all([...captures].map(capture => capture.waitForSettlement()));
@@ -116,7 +119,7 @@ it.skipIf(process.platform === 'win32').each(['proven', 'beforeCreate', 'missing
             if (mode === 'previewExisting') await docker.seedVolume(appVolume, rendered.projectName);
             const activation = machineNativeEffectAdmission.run({ operation: { operationId: 'first', kind: 'deployments.deploy', signal: candidateSignal }, keys: rendered.keys },
                 context => project.activate({ render: rendered, context, signal: candidateSignal,
-                    cleanupOnFailure: mode === 'imageCleanupWarning' ? 'abandon-images' : 'retain-images' }));
+                    cleanupOnFailure: mode === 'imageCleanupWarning' || mode === 'cleanupLog' ? 'abandon-images' : 'retain-images' }));
             if (mode === 'missingVariable') {
                 const error = await activation.catch((failure: unknown) => failure);
                 const failure = projectDeploymentReceiptFailure(projectDeploymentException(error), 'activate');
@@ -129,6 +132,14 @@ it.skipIf(process.platform === 'win32').each(['proven', 'beforeCreate', 'missing
                 });
                 expect(capturedLogs).toHaveLength(2);
                 expect(capturedLogs).toEqual(expect.arrayContaining([...incumbentIds]));
+                return;
+            } else if (mode === 'cleanupLog') {
+                await activation.catch(() => undefined);
+                // The step's log names what was removed, not what Docker answered while Happier looked for it.
+                expect(cleanupLog).toMatch(/[a-f0-9]{64}/u);
+                expect(cleanupLog).not.toContain('RepoTags');
+                expect(cleanupLog).not.toContain('com.docker.compose.project');
+                expect(cleanupLog).not.toContain('db_data');
                 return;
             } else if (mode === 'restartLoop' || mode === 'restarted') {
                 const error = await activation.catch((failure: unknown) => failure);

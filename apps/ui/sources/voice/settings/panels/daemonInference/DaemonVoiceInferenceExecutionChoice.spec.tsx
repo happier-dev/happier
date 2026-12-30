@@ -10,7 +10,7 @@ import { t } from '@/text';
 afterEach(standardCleanup);
 
 describe('DaemonVoiceInferenceExecutionChoice', () => {
-    it('offers only the places this surface can run, as one segmented choice', async () => {
+    it('shows a saved device choice until the person picks a supported place', async () => {
         const setExecution = vi.fn();
         const { DaemonVoiceInferenceExecutionChoice } = await import('./DaemonVoiceInferenceExecutionChoice');
 
@@ -23,11 +23,13 @@ describe('DaemonVoiceInferenceExecutionChoice', () => {
         );
 
         const segmented = tree.root.findByType(SegmentedChoiceItem);
-        expect(segmented.props.value).toBe('daemon');
-        expect(segmented.props.options.map((option: { id: string }) => option.id)).toEqual(['auto', 'daemon']);
+        expect(segmented.props.value).toBe('device');
+        expect(segmented.props.options).toContainEqual(expect.objectContaining({ id: 'device', disabled: true }));
+        expect(tree.root.findAllByProps({ testID: 'settings.voice.executionMachine.field' })).toHaveLength(0);
+        expect(setExecution).not.toHaveBeenCalled();
 
-        await act(async () => { segmented.props.onChange('auto'); });
-        expect(setExecution).toHaveBeenCalledWith('auto');
+        await act(async () => { segmented.props.onChange('daemon'); });
+        expect(setExecution).toHaveBeenCalledWith('daemon');
     });
 
     it('names the places, and opens Runs on right below only for On a machine', async () => {

@@ -133,6 +133,7 @@ const HomeClaimWithCode = React.memo(function HomeClaimWithCode(props: HomeClaim
                         <CodeBlockView
                             code={PRINT_CLAIM_CODE_COMMAND}
                             language="bash"
+                            wrap
                             showHeaderRow={false}
                             showCopyButton
                             scrollTestID="home-claim-command"

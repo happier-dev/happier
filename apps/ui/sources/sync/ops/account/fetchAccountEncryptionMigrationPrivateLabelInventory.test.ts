@@ -43,11 +43,14 @@ describe('fetchAccountEncryptionMigrationPrivateLabelInventory', () => {
         expect(result).toEqual(items);
     });
 
-    it('fails when the authenticated migration census is unavailable', async () => {
+    it.each([
+        ['encryption_unavailable', 400], ['not_found', 404],
+    ] as const)('keeps the Home answer %s of the migration census', async (error, status) => {
         await expect(fetchAccountEncryptionMigrationPrivateLabelInventory({
-            request: async () => Response.json({ error: 'encryption_unavailable' }, { status: 400 }),
+            request: async () => Response.json({ error }, { status, headers: { 'x-request-id': 'request-a' } }),
             scope,
-        })).rejects.toThrow();
+        })).rejects.toMatchObject({ code: error, status, requestId: 'request-a',
+            message: expect.stringContaining('Private label migration census is unavailable') });
     });
 
     it('does not return a partial migration inventory after its captured Account scope retires', async () => {

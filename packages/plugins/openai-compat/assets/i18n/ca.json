@@ -1,8 +1,8 @@
 {
-  "settingsVoice.realtimeProviders.speechProcessing.openAiCompatStt": "L’àudio per a la transcripció s’envia des de la màquina d’execució seleccionada al punt final compatible amb OpenAI que configuris. L’operador del punt final pot conservar les dades rebudes segons les seves condicions.",
-  "settingsVoice.realtimeProviders.speechProcessing.openAiCompatTts": "El text de la resposta per a la síntesi de veu s’envia des de la màquina d’execució seleccionada al punt final compatible amb OpenAI que configuris. L’operador del punt final pot conservar les dades rebudes segons les seves condicions.",
+  "settingsVoice.realtimeProviders.speechProcessing.openAiCompatStt": "L’àudio per a la transcripció s’envia al punt final compatible amb OpenAI que configuris. L’operador del punt final pot conservar les dades rebudes segons les seves condicions.",
+  "settingsVoice.realtimeProviders.speechProcessing.openAiCompatTts": "El text de la resposta per a la síntesi de veu s’envia al punt final compatible amb OpenAI que configuris. L’operador del punt final pot conservar les dades rebudes segons les seves condicions.",
   "plugin.openaiCompat.name": "Veu compatible amb OpenAI",
-  "plugin.openaiCompat.description": "Transcripció i síntesi de veu amb un punt d’accés compatible amb OpenAI a la màquina seleccionada.",
+  "plugin.openaiCompat.description": "Transcripció i síntesi de veu amb un punt d’accés compatible amb OpenAI.",
   "plugins.openaiCompat.text.openaiCompatibleSpeechToText": "Veu a text compatible amb OpenAI",
   "plugins.openaiCompat.text.openaiCompatibleSttApiKey": "Clau d’API d’STT compatible amb OpenAI",
   "plugins.openaiCompat.text.transcriptionEndpoint": "Punt d’accés de transcripció",

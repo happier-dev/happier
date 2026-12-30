@@ -116,13 +116,16 @@ describe('Azure repository publication before a checkout exists', () => {
     expect((await adapter.getRepository(input))?.visibility).toBe('public');
   });
 
-  it('keeps a missing repository distinct from authentication and interrupted reads', async () => {
-    const failures = [new Error('The repository was not found'), new Error('authentication failed'), new Error('lost connection')];
-    const runtimeServices = commandBoundary(() => failures.shift());
+  it('keeps a missing repository distinct from failed or unreadable reads', async () => {
+    const responses = [new Error('The repository was not found'),
+      new Error('TF401019: The Git repository with name or identifier new-app does not exist or you do not have permissions for the operation you are attempting.'), new Error('authentication failed'), new Error('lost connection'), {}];
+    const runtimeServices = commandBoundary(() => responses.shift());
     const adapter = createAzureDevopsOperationsAdapter();
     const input = { provider, owner: 'happier-dev/platform', repositoryName: 'new-app', runtimeServices };
     expect(await adapter.getRepository(input)).toBeNull();
+    expect(await adapter.getRepository(input)).toBeNull();
     await expect(adapter.getRepository(input)).rejects.toMatchObject({ errorCode: SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED });
+    await expect(adapter.getRepository(input)).rejects.toMatchObject({ errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED });
     await expect(adapter.getRepository(input)).rejects.toMatchObject({ errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED });
   });
 

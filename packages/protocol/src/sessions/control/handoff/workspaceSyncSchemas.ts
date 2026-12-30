@@ -6,6 +6,7 @@ import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { HandoffTargetReplacementApprovalV1Schema } from './handoffTargetReplacementApprovalV1.js';
 import { MachineInstallationPublicIdentityV1Schema, MachineInstallationRecipientPublicationV1Schema } from '../../../machines/identity/installationKeySchemas.js';
 import { WorkspaceRefV1Schema } from '../../../workspaces/workspaceRefV1.js';
+import { readWorkspacePathSpellingV1, WorkspacePathSpellingV1Schema } from '../../../workspaces/workspacePathSpellingV1.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../../../json/storedReadSchema.js';
 import { ActionFailureCauseV1Schema } from '../../../actions/actionExecutionResult.js';
 import { OpenProjectRefusalV1Schema } from '../../../projects/openProjectRefusalV1.js';
@@ -15,6 +16,19 @@ const MAX_RELATIONSHIP_ID_LENGTH = 256;
 const MAX_MACHINE_ID_LENGTH = 256;
 const MAX_WORKSPACE_REF_ID_LENGTH = 256;
 const MAX_PATH_LENGTH = 4096;
+export const SessionHandoffRecapFrameV1Schema = lazyZodSchema(() => z.discriminatedUnion('phase', [
+  z.strictObject({ phase: z.literal('leave') }),
+  z.strictObject({ phase: z.literal('start'), handoffId: z.string().check(z.minLength(1)),
+    targetPath: z.string().check(z.minLength(1)) }),
+]));
+export type SessionHandoffRecapFrameV1 = z.infer<typeof SessionHandoffRecapFrameV1Schema>;
+export const SessionHandoffRecapReplyV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
+  z.strictObject({ ok: z.literal(true) }),
+  z.strictObject({ ok: z.literal(false), errorCode: z.string().check(z.minLength(1)),
+    effectAttempted: z.optional(z.boolean()) }),
+]));
+export type SessionHandoffRecapReplyV1 = z.infer<typeof SessionHandoffRecapReplyV1Schema>;
+const BoundedWorkspacePathSpellingV1Schema = lazyZodSchema(() => WorkspacePathSpellingV1Schema.check(z.maxLength(MAX_PATH_LENGTH)));
 export const WORKSPACE_SYNC_MAX_PATTERN_BYTES = 1024;
 export const WORKSPACE_SYNC_MAX_PATTERNS = 128;
 const MAX_ERROR_CODE_LENGTH = 256;
@@ -52,12 +66,17 @@ export const WorkspaceContentPolicyV1Schema = lazyZodSchema(() => WorkspaceConte
 })));
 export type WorkspaceContentPolicyV1 = z.infer<typeof WorkspaceContentPolicyV1Schema>;
 
+/** Made at a copy's start; the receiving computer brings it back with every request for that copy's files. */
+const WorkspaceSyncSeedRequestKeyV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^[a-f0-9]{64}$/u)));
+
 /** Existing finite seed-export body, shared by its installed and Account ingress. */
 export const WorkspaceSyncSeedExportPrepareV1Schema = lazyZodSchema(() => z.strictObject({
   t: z.literal('workspace_sync_seed_v1'),
   operationId: z.string().check(z.minLength(1)),
   sourceWorkspaceRefId: z.string().check(z.minLength(1)),
   targetMachineId: z.string().check(z.minLength(1)),
+  /** The value the prepare of this copy carried. */
+  seedRequestKey: WorkspaceSyncSeedRequestKeyV1Schema,
   contentPolicy: WorkspaceContentPolicyV1Schema,
   exclusionCandidates: z.optional(z.readonly(z.array(WorkspaceManifestRelativePathSchema))),
 }));
@@ -82,6 +101,21 @@ export function computeWorkspaceSyncPolicyDigest(
     ...(policy.contentOnly ? { contentOnly: true } : {}),
   });
   return bytesToHex(sha256(utf8ToBytes(canonical)));
+}
+
+/** In whole-folder copies, an include can only override an explicit exclusion. */
+export function workspaceContentPolicySupportsIncludes(
+  policy: Pick<WorkspaceContentPolicyV1, 'selection'> & { extraIgnorePatterns?: readonly string[] },
+): boolean {
+  return policy.selection === 'git_worktree' || (policy.extraIgnorePatterns?.length ?? 0) > 0;
+}
+
+/** Fingerprint the policy that the copy or link will actually use. */
+export function createWorkspaceContentPolicyForTransfer(
+  policy: Omit<WorkspaceContentPolicyV1, 'policyDigest'>,
+): WorkspaceContentPolicyV1 {
+  const effective = workspaceContentPolicySupportsIncludes(policy) ? policy : { ...policy, extraIncludePatterns: [] };
+  return { ...effective, policyDigest: computeWorkspaceSyncPolicyDigest(effective) };
 }
 
 /** Default Included selection shared by Session acquisition and Workspace handoff. */
@@ -528,6 +562,12 @@ export const WorkspaceSyncRelationshipIdV1Schema = lazyZodSchema(() => z.strictO
 }));
 export type WorkspaceSyncRelationshipIdV1 = z.infer<typeof WorkspaceSyncRelationshipIdV1Schema>;
 
+export const WorkspaceSyncRelationshipTerminateRpcResultV1Schema = lazyZodSchema(() => z.strictObject({
+  ok: z.literal(true),
+  uncheckedMachineIds: z.optional(z.array(exactBoundedString(MAX_MACHINE_ID_LENGTH))),
+}));
+export type WorkspaceSyncRelationshipTerminateRpcResultV1 = z.infer<typeof WorkspaceSyncRelationshipTerminateRpcResultV1Schema>;
+
 /** Private two-phase target effect: transfer/capture settles before engine pause. */
 export const WorkspaceSyncTargetConflictStageV1Schema = lazyZodSchema(() => z.strictObject({
   actionReceiptId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_RELATIONSHIP_ID_LENGTH)),
@@ -629,7 +669,7 @@ export const HandoffTargetReplacementPreflightV1Schema = lazyZodSchema(() => z.s
   serverId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_MACHINE_ID_LENGTH)),
   machineId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_MACHINE_ID_LENGTH)),
   operationId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_RELATIONSHIP_ID_LENGTH)),
-  targetPath: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_PATH_LENGTH)),
+  targetPath: BoundedWorkspacePathSpellingV1Schema,
   /** The selected link may lend its exact retained target custody for inspection. */
   replaceRelationshipId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_RELATIONSHIP_ID_LENGTH))),
   /**
@@ -685,6 +725,8 @@ export const WorkspaceSyncTargetBootstrapPrepareV1Schema = lazyZodSchema(() => z
   endpointRole: z.enum(['alpha', 'beta']),
   policyDigest: WorkspaceSyncHexDigestV1Schema,
   createIfMissing: z.boolean(),
+  /** New for every prepare. It belongs to this preparation, never to the definition, a saved row or a log. */
+  seedRequestKey: WorkspaceSyncSeedRequestKeyV1Schema,
   /** Explicit only for a new copy/relationship target; existing relationships rehydrate READY custody. */
   targetBootstrap: z.optional(z.enum(['use_existing', 'materialize_from_source_workspace'])),
   /** Predecessor relationship being replaced on the same physical target directory. */
@@ -1077,8 +1119,8 @@ export const WorkspaceSyncStatusV1Schema = lazyZodSchema(() => z.strictObject({
     'error',
     'stopped',
   ]),
-  alphaPath: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_PATH_LENGTH)),
-  betaPath: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_PATH_LENGTH)),
+  alphaPath: BoundedWorkspacePathSpellingV1Schema,
+  betaPath: BoundedWorkspacePathSpellingV1Schema,
   mode: WorkspaceSyncModeV1Schema,
   endpointStates: z.strictObject({
     alpha: z.nullable(WorkspaceSyncEndpointStatusV1Schema),
@@ -1276,7 +1318,8 @@ export const WorkspaceSyncRelationshipCreateActionInputV1Schema = lazyZodSchema(
   v: z.literal(1),
   sourceWorkspaceRefId: exactBoundedString(MAX_WORKSPACE_REF_ID_LENGTH),
   targetMachineId: exactBoundedString(MAX_MACHINE_ID_LENGTH),
-  targetPath: exactBoundedString(MAX_PATH_LENGTH),
+  targetPath: z.string().check(z.minLength(1), z.maxLength(MAX_PATH_LENGTH),
+    z.refine(value => value === readWorkspacePathSpellingV1(value), 'value must not carry surrounding whitespace')),
   mode: WorkspaceSyncPersistentModeV1Schema,
   contentPolicy: WorkspaceContentPolicyV1Schema,
   destinationIntent: WorkspaceSyncDestinationIntentV1Schema,
@@ -1317,6 +1360,7 @@ export const WorkspaceSyncRelationshipTerminateActionOutputV1Schema = lazyZodSch
   v: z.literal(1),
   relationshipId: exactBoundedString(MAX_RELATIONSHIP_ID_LENGTH),
   terminated: z.literal(true),
+  uncheckedMachineIds: WorkspaceSyncRelationshipTerminateRpcResultV1Schema.shape.uncheckedMachineIds,
 }));
 export type WorkspaceSyncRelationshipTerminateActionOutputV1 = z.infer<
   typeof WorkspaceSyncRelationshipTerminateActionOutputV1Schema
@@ -1570,8 +1614,8 @@ export const SessionHandoffWorkspaceCaptureRequestV3Schema = lazyZodSchema(() =>
   targetMachineId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_MACHINE_ID_LENGTH)),
   operationId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_RELATIONSHIP_ID_LENGTH)),
   accountServerId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_MACHINE_ID_LENGTH)),
-  sourceRootPath: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_PATH_LENGTH)),
-  targetPath: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_PATH_LENGTH)),
+  sourceRootPath: BoundedWorkspacePathSpellingV1Schema,
+  targetPath: BoundedWorkspacePathSpellingV1Schema,
   workspaceAction: HandoffWorkspaceActionV1Schema.check(z.refine(action => action.kind === 'copy_once' || action.kind === 'create_relationship')),
   /** The SOURCE's terminal state: release this operation's capture unless a created relationship now owns it. */
   release: z.optional(z.literal(true)),
@@ -1585,7 +1629,7 @@ export const SessionHandoffWorkspaceCaptureResultV3Schema = lazyZodSchema(() => 
     capture: z.literal('member'),
     /** Both endpoint rows exist in the requester's Account once this result returns. */
     sourceWorkspaceRefId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_WORKSPACE_REF_ID_LENGTH)),
-    targetRootPath: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_PATH_LENGTH)),
+    targetRootPath: BoundedWorkspacePathSpellingV1Schema,
     targetWorkspaceRefId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_WORKSPACE_REF_ID_LENGTH)),
   }),
   z.strictObject({
@@ -1609,10 +1653,10 @@ export const SessionHandoffWorkspaceEndpointsHandbackV1Schema = lazyZodSchema(()
   serverId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_MACHINE_ID_LENGTH)),
   sourceMachineId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_MACHINE_ID_LENGTH)),
   /** Settled source Git root; the Session keeps its working directory relative to it. */
-  sourceRootPath: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_PATH_LENGTH)),
+  sourceRootPath: BoundedWorkspacePathSpellingV1Schema,
   sourceWorkspaceRefId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_WORKSPACE_REF_ID_LENGTH)),
   targetMachineId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_MACHINE_ID_LENGTH)),
-  targetRootPath: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_PATH_LENGTH)),
+  targetRootPath: BoundedWorkspacePathSpellingV1Schema,
   targetWorkspaceRefId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_WORKSPACE_REF_ID_LENGTH)),
 }));
 export type SessionHandoffWorkspaceEndpointsHandbackV1 = z.infer<typeof SessionHandoffWorkspaceEndpointsHandbackV1Schema>;

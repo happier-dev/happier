@@ -22,7 +22,7 @@ import {
     resolveStoryDeckPosterImageSources,
     type StoryDeckImageSource,
 } from './StoryDeckMediaSources';
-import { resolveStoryDeckPresentation, type StoryDeckCardLayout } from './storyDeckPresentation';
+import { resolveStoryDeckCardTitleKey, resolveStoryDeckPresentation, type StoryDeckCardLayout } from './storyDeckPresentation';
 
 export type StoryDeckSlideAnimation = 'pager' | 'softBlur';
 
@@ -60,16 +60,15 @@ const stylesheet = StyleSheet.create({
     },
     page: {
         flex: 1,
+        minHeight: 0,
+    },
+    clippedPage: {
         overflow: 'hidden',
     },
 });
 
 const DRAG_SLIDE_MIN_DISTANCE = 48;
 const DRAG_SLIDE_DOMINANCE_RATIO = 1.2;
-
-function getCardTitleKey(card: StoryDeckCard): string {
-    return card.titleKey;
-}
 
 export function StoryDeckSurface(props: StoryDeckSurfaceProps) {
     useUnistyles();
@@ -182,6 +181,30 @@ export function StoryDeckSurface(props: StoryDeckSurfaceProps) {
         nextIndex: currentIndex,
     });
 
+    const renderPage = (card: StoryDeckCard, index: number) => {
+        const scrollable = presentation.cardLayout === 'stacked' && card.kind !== 'list';
+        const Page = scrollable ? ScrollView : View;
+        return (
+            <Page
+                key={`${card.kind}-${index}`}
+                style={[styles.page, { width: pageWidth }, !scrollable && styles.clippedPage]}
+                testID={`${props.testID ?? 'story-deck'}-page-${index}`}
+                {...(scrollable ? { alwaysBounceVertical: false } : null)}
+            >
+                {renderCard(
+                    card,
+                    index === currentIndex,
+                    `${props.testID ?? 'story-deck'}-card-${index}`,
+                    presentation.mediaSurface,
+                    presentation.cardLayout,
+                    index,
+                    pageWidth,
+                    props.alternateWideMediaPlacement === true,
+                )}
+            </Page>
+        );
+    };
+
     return (
         <View
             style={styles.container}
@@ -191,7 +214,7 @@ export function StoryDeckSurface(props: StoryDeckSurfaceProps) {
             <StoryDeckA11yAnnouncements
                 currentIndex={currentIndex}
                 totalCount={totalCount}
-                currentTitleKey={currentCard ? getCardTitleKey(currentCard) : ''}
+                currentTitleKey={currentCard ? resolveStoryDeckCardTitleKey(currentCard, presentation.cardLayout) : ''}
             />
             <StoryDeckKeyboardShortcuts
                 onAdvance={handlePrimary}
@@ -224,24 +247,7 @@ export function StoryDeckSurface(props: StoryDeckSurfaceProps) {
                         onMomentumScrollEnd={handleScrollEnd}
                         keyboardShouldPersistTaps="handled"
                     >
-                        {props.cards.map((card, index) => (
-                            <View
-                                key={`${card.kind}-${index}`}
-                                style={[styles.page, { width: pageWidth }]}
-                                testID={`${props.testID ?? 'story-deck'}-page-${index}`}
-                            >
-                                {renderCard(
-                                    card,
-                                    index === currentIndex,
-                                    `${props.testID ?? 'story-deck'}-card-${index}`,
-                                    presentation.mediaSurface,
-                                    presentation.cardLayout,
-                                    index,
-                                    pageWidth,
-                                    props.alternateWideMediaPlacement === true,
-                                )}
-                            </View>
-                        ))}
+                        {props.cards.map(renderPage)}
                     </ScrollView>
                 ) : (
                     <View
@@ -257,25 +263,7 @@ export function StoryDeckSurface(props: StoryDeckSurfaceProps) {
                             testID={`${props.testID ?? 'story-deck'}-soft-slide`}
                             transitionKey={currentIndex}
                         >
-                            {currentCard
-                                ? (
-                                    <View
-                                        style={[styles.page, { width: pageWidth }]}
-                                        testID={`${props.testID ?? 'story-deck'}-page-${currentIndex}`}
-                                    >
-                                        {renderCard(
-                                            currentCard,
-                                            true,
-                                            `${props.testID ?? 'story-deck'}-card-${currentIndex}`,
-                                            presentation.mediaSurface,
-                                            presentation.cardLayout,
-                                            currentIndex,
-                                            pageWidth,
-                                            props.alternateWideMediaPlacement === true,
-                                        )}
-                                    </View>
-                                )
-                                : null}
+                            {currentCard ? renderPage(currentCard, currentIndex) : null}
                         </SoftSlideTransitionFrame>
                     </View>
                 )}

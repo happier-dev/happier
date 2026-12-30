@@ -24,7 +24,8 @@ function stubWebRuntime(
     options: Readonly<{ locks?: boolean }> = {},
 ) {
     const store = new Map<string, string>();
-    const storageListeners = new Set<(event: { key: string | null }) => void>();
+    type StorageChange = Pick<StorageEvent, 'key'> & Partial<Pick<StorageEvent, 'oldValue' | 'newValue'>>;
+    const storageListeners = new Set<(event: StorageChange) => void>();
     const storage = {
         getItem: (k: string) => store.get(k) ?? null,
         setItem: (k: string, v: string) => void store.set(k, String(v)),
@@ -43,10 +44,10 @@ function stubWebRuntime(
     vi.stubGlobal('window', {
         location: { origin, hostname },
         localStorage: storage,
-        addEventListener: (type: string, listener: (event: { key: string | null }) => void) => {
+        addEventListener: (type: string, listener: (event: StorageChange) => void) => {
             if (type === 'storage') storageListeners.add(listener);
         },
-        removeEventListener: (type: string, listener: (event: { key: string | null }) => void) => {
+        removeEventListener: (type: string, listener: (event: StorageChange) => void) => {
             if (type === 'storage') storageListeners.delete(listener);
         },
     });
@@ -68,8 +69,9 @@ function stubWebRuntime(
     }
     return {
         store,
-        emitStorage: (key: string | null) => {
-            for (const listener of storageListeners) listener({ key });
+        emitStorage: (key: string | null, oldValue?: string | null, newValue = key === null ? null : store.get(key) ?? null) => {
+            const event = oldValue === undefined ? { key } : { key, oldValue, newValue };
+            for (const listener of storageListeners) listener(event);
         },
     };
 }
@@ -1262,7 +1264,7 @@ describe('serverProfiles', () => {
         });
         expect(personalHome.personalHomeBootstrapCompleted).toBe(true);
 
-        await expect(profiles.adoptHomeProfile({
+        const secondHome = await profiles.adoptHomeProfile({
             source: 'qr',
             preserveUserLabel: true,
             descriptor: {
@@ -1272,12 +1274,14 @@ describe('serverProfiles', () => {
                 revision: 2,
                 endpoints: [{ kind: 'https', url: 'http://127.0.0.1:43123' }],
             },
-        })).rejects.toThrow('Home identity conflicts with URL');
-
+        });
+        expect(secondHome.id).not.toBe(personalHome.id);
+        expect(secondHome.personalHomeBootstrapCompleted).toBeUndefined();
         expect(profiles.getServerProfileById(personalHome.id)?.personalHomeBootstrapCompleted).toBe(true);
 
         await profiles.removeServerProfile(personalHome.id);
         expect(profiles.getServerProfileById(personalHome.id)).toBeNull();
+        expect(profiles.getServerProfileById(secondHome.id)?.serverIdentityId).toBe('srv_personal_home_identity_b');
         expect(profiles.listServerProfiles().some((profile) => profile.personalHomeBootstrapCompleted === true)).toBe(false);
     });
 
@@ -2956,6 +2960,144 @@ describe('serverProfiles', () => {
         for (const unsubscribe of unsubscribers) unsubscribe();
     });
 
+    it.each([false, true])('publishes Home removal and re-add to the other tab (read before delivery: %s)', async (readBeforeDelivery) => {
+        const scope = randomScope();
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = scope;
+        const web = stubWebRuntime('https://origin.example.test');
+        const writingTab = await importSeparateInstance();
+        const home = await writingTab.upsertServerProfile({ serverUrl: 'https://removed.example.test', name: 'Removable Home' });
+        const observingTab = await importSeparateInstance();
+        expect(observingTab.getServerProfileById(home.id)?.id).toBe(home.id);
+
+        const observed: Array<string | undefined> = [];
+        const unsubscribe = observingTab.subscribeServerProfiles(() => {
+            observed.push(observingTab.getServerProfileById(home.id)?.id);
+        });
+        const key = `${scopedStorageId('server-profiles', scope)}:server-state-v1`;
+        try {
+            const beforeRemoval = web.store.get(key) ?? null;
+            await writingTab.removeServerProfile(home.id);
+            if (readBeforeDelivery) expect(observingTab.getServerProfileById(home.id)).toBeNull();
+            web.emitStorage(key, beforeRemoval);
+
+            const beforeReadd = web.store.get(key) ?? null;
+            const readded = await writingTab.upsertServerProfile({ serverUrl: home.serverUrl, name: home.name });
+            if (readBeforeDelivery) expect(observingTab.getServerProfileById(readded.id)?.id).toBe(readded.id);
+            web.emitStorage(key, beforeReadd);
+            expect(readded.id).toBe(home.id);
+            expect(observed).toEqual([undefined, home.id]);
+        } finally {
+            unsubscribe();
+        }
+    });
+
+    it.each([false, true])('publishes a queued Home removal after two storage writes (also read the second: %s)', async readSecondWrite => {
+        const scope = randomScope();
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = scope;
+        const web = stubWebRuntime('https://origin.example.test');
+        const writingTab = await importSeparateInstance();
+        const home = await writingTab.upsertServerProfile({ serverUrl: 'https://removed.example.test', name: 'Removable Home' });
+        const activeId = writingTab.getActiveServerId();
+        await writingTab.setActiveServerId(activeId, { scope: 'device' });
+        const observingTab = await importSeparateInstance();
+        expect(observingTab.getServerProfileById(home.id)?.id).toBe(home.id);
+
+        const histories: Array<{ hasHome: boolean; activeId: string }> = [];
+        const endpoints: Array<string | undefined> = [];
+        const activeChanged = vi.fn();
+        const viewChanged = vi.fn();
+        const stops = [
+            observingTab.subscribeServerProfiles(() => histories.push({
+                hasHome: observingTab.getServerProfileById(home.id) !== null,
+                activeId: observingTab.getActiveServerId(),
+            })),
+            observingTab.subscribeAccountServiceEndpoint(endpoint => endpoints.push(endpoint?.url)),
+            observingTab.subscribeActiveServer(activeChanged),
+            observingTab.subscribeHomeViewState(viewChanged),
+        ];
+        const key = `${scopedStorageId('server-profiles', scope)}:server-state-v1`;
+        const persisted = () => web.store.get(key) ?? null;
+        const remoteEndpoint = 'https://accounts-other-tab.example.test';
+        try {
+            const beforeRemoval = persisted();
+            await writingTab.removeServerProfile(home.id);
+            expect(observingTab.getServerProfileById(home.id)).toBeNull();
+            const removal = persisted();
+            await writingTab.setAccountServiceEndpoint({ url: remoteEndpoint, source: 'user' });
+            const afterSecondWrite = persisted();
+            expect(afterSecondWrite).not.toBe(removal);
+            if (readSecondWrite) expect(observingTab.getAccountServiceEndpointSnapshot()?.url).toBe(remoteEndpoint);
+            expect(histories).toEqual([]);
+
+            web.emitStorage(key, beforeRemoval, removal);
+            expect.soft(histories).toEqual([{ hasHome: false, activeId }]);
+            web.emitStorage(key, removal, afterSecondWrite);
+            expect.soft(histories).toEqual([{ hasHome: false, activeId }]);
+            expect.soft(endpoints).toEqual([remoteEndpoint, remoteEndpoint]);
+
+            // Replay the original event. Its old bytes are a comparison basis; readers still see current storage.
+            web.emitStorage(key, beforeRemoval, removal);
+            expect.soft(histories).toEqual([{ hasHome: false, activeId }, { hasHome: false, activeId }]);
+            expect.soft(endpoints).toEqual([remoteEndpoint, remoteEndpoint, remoteEndpoint]);
+
+            const localEndpoint = 'https://accounts-this-tab.example.test';
+            await observingTab.setAccountServiceEndpoint({ url: localEndpoint, source: 'user' });
+            expect.soft(endpoints.at(-1)).toBe(localEndpoint);
+            expect.soft(endpoints).toHaveLength(4);
+            expect.soft(histories).toHaveLength(2);
+            expect(viewChanged).not.toHaveBeenCalled();
+            // Browsers do not echo local writes. Simulate an echo to exercise the observer against them.
+            web.emitStorage(key, afterSecondWrite, persisted());
+            expect(endpoints.slice(-2)).toEqual([localEndpoint, localEndpoint]);
+            expect(observingTab.getAccountServiceEndpointSnapshot()?.url).toBe(localEndpoint);
+            expect(observingTab.getServerProfileById(home.id)).toBeNull();
+            expect.soft(histories).toHaveLength(2);
+            expect(activeChanged).not.toHaveBeenCalled();
+            expect(viewChanged).not.toHaveBeenCalled();
+        } finally {
+            stops.forEach(stop => stop());
+        }
+    });
+
+    it.each([
+        { name: 'another tab without an early read', local: false, earlyRead: false },
+        { name: 'another tab after an early read', local: false, earlyRead: true },
+        { name: 'this tab with a storage echo', local: true, earlyRead: false },
+    ])('publishes the fallback once when the active Home is removed in $name', async ({ local, earlyRead }) => {
+        const scope = randomScope();
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = scope;
+        const web = stubWebRuntime('https://origin.example.test');
+        const writingTab = await importSeparateInstance();
+        for (const seeded of writingTab.listServerProfiles()) await writingTab.removeServerProfile(seeded.id);
+        const fallback = await writingTab.upsertServerProfile({ serverUrl: 'https://fallback.example.test', name: 'Fallback Home' });
+        const active = await writingTab.upsertServerProfile({ serverUrl: 'https://active.example.test', name: 'Active Home' });
+        await writingTab.setActiveServerId(active.id, { scope: 'device' });
+
+        const observingTab = await importSeparateInstance();
+        const initial = observingTab.getActiveServerSnapshot();
+        expect(initial.serverId).toBe(active.id);
+        const changed = vi.fn();
+        const stop = observingTab.subscribeActiveServer(changed);
+        const key = `${scopedStorageId('server-profiles', scope)}:server-state-v1`;
+        try {
+            const oldValue = web.store.get(key) ?? null;
+            await (local ? observingTab : writingTab).removeServerProfile(active.id);
+            if (earlyRead) expect(observingTab.getActiveServerSnapshot().serverId).toBe(fallback.id);
+            expect(changed).toHaveBeenCalledTimes(local ? 1 : 0);
+
+            web.emitStorage(key, oldValue);
+            expect(changed).toHaveBeenCalledExactlyOnceWith(
+                expect.objectContaining({ serverId: fallback.id, serverUrl: fallback.serverUrl }),
+                { followsOtherTab: !local },
+            );
+            expect(observingTab.getActiveServerSnapshot().generation).toBeGreaterThan(initial.generation);
+            web.emitStorage(key, oldValue);
+            expect(changed).toHaveBeenCalledTimes(1);
+        } finally {
+            stop();
+        }
+    });
+
     it('publishes a changed descriptor from another tab without publishing a Home view change', async () => {
         const scope = randomScope();
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = scope;
@@ -3136,7 +3278,7 @@ describe('serverProfiles', () => {
         expect(profiles.getActiveServerUrl()).not.toBe('https://api.happier.dev');
     });
 
-    it.each(['native', 'desktop', 'hosted-web', 'docker-web'])('selects alpha endpoints on fresh %s startup', (surface) => {
+    it.each(['native', 'desktop', 'hosted-web', 'docker-web'])('starts a fresh alpha %s without a Home nobody chose', (surface) => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
         vi.stubEnv('EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL', 'alpha');
         vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON', JSON.stringify({
@@ -3151,9 +3293,30 @@ describe('serverProfiles', () => {
         if (surface === 'docker-web') {
             stubWebRuntimeWithRuntimeConfig('https://alpha.happier.dev', { serverUrl: 'https://docker-home.example.test' });
         }
-        const expectedHome = surface === 'docker-web' ? 'https://docker-home.example.test' : 'https://api-alpha.happier.dev';
-        expect(profiles.getActiveServerUrl()).toBe(expectedHome);
-        expect(profiles.listServerProfiles().map((profile) => profile.serverUrl)).toEqual([expectedHome]);
+        const homes = surface === 'docker-web' ? ['https://docker-home.example.test'] : [];
+        expect(profiles.getActiveServerUrl()).toBe(homes[0] ?? '');
+        expect(profiles.listServerProfiles().map((profile) => profile.serverUrl)).toEqual(homes);
+        expect(profiles.resolveSelectedAccountServiceEndpoint().url).toBe('');
+    });
+
+    it.each([
+        { surface: 'phone', saved: ['https://api.happier.dev', 'https://own-home.example.test'] },
+        { surface: 'desktop', saved: ['https://api.happier.dev', 'https://own-home.example.test'] },
+        { surface: 'its own web', saved: ['https://own-home.example.test'] },
+    ])('keeps the Home of a release build saved beside the only Home the person added on $surface', async ({ surface, saved }) => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        delete process.env.EXPO_PUBLIC_HAPPY_SERVER_URL;
+        delete process.env.EXPO_PUBLIC_HAPPY_PRECONFIGURED_SERVERS;
+        vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON', JSON.stringify({ home: { url: 'https://api.happier.dev' } }));
+        if (surface === 'desktop') {
+            stubWebRuntime('http://tauri.localhost');
+            vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async () => null });
+        }
+        if (surface === 'its own web') stubWebRuntime('https://own-home.example.test');
+
+        await profiles.upsertServerProfile({ serverUrl: 'https://own-home.example.test', source: 'manual' });
+
+        expect(profiles.listServerProfiles().map((profile) => profile.serverUrl).sort()).toEqual(saved);
     });
 
     it('seeds a same-origin server profile on web when no preconfigured env exists', async () => {
@@ -3168,6 +3331,22 @@ describe('serverProfiles', () => {
         expect(profiles.getActiveServerId()).toBeTruthy();
         // Opening the Home's own UI is an entry to that Home even without ?server=.
         expect(profiles.getActiveServerSnapshot().isSelectionExplicit).toBe(true);
+    });
+
+    it.each([
+        { configured: 'https://selfhost.example.test/home', selected: 'https://selfhost.example.test/home', explicit: true },
+        { configured: 'https://selfhost.example.test/home', selected: 'https://selfhost.example.test/other', explicit: false },
+        { configured: 'https://api.example.test/home', selected: 'https://api.example.test/home', explicit: false },
+    ])('recognizes the serving Home only at the configured browser endpoint ($selected)', async ({ configured, selected, explicit }) => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        process.env.EXPO_PUBLIC_HAPPY_SERVER_URL = configured;
+        process.env.EXPO_PUBLIC_HAPPY_PRECONFIGURED_SERVERS = JSON.stringify([selected]);
+        stubWebRuntime('https://selfhost.example.test');
+
+        expect(profiles.getActiveServerSnapshot()).toMatchObject({
+            serverUrl: selected,
+            isSelectionExplicit: explicit,
+        });
     });
 
     it('avoids seeding Metro/local UI origins as a relay server in stack context', async () => {

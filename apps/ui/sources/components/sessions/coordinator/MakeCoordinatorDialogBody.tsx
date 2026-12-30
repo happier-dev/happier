@@ -1,11 +1,11 @@
 import * as React from 'react';
 import { COORDINATOR_KEEP_VALUES } from '@happier-dev/protocol/account/settings/accountSettings';
-import { useShallow } from 'zustand/react/shallow';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionCoordinatorEnableResultV1Schema } from '@happier-dev/protocol/sessions/follow/sessionCoordinatorActionsV1';
-import type { SessionCoordinatorRuleCensusV1 } from '@happier-dev/protocol/sessions/follow/sessionCoordinatorSetupV1';
+import { suggestSessionCoordinatorManagerV1, type SessionCoordinatorRuleCensusV1 } from '@happier-dev/protocol/sessions/follow/sessionCoordinatorSetupV1';
+import { useSessionManagedDefaults } from '@/hooks/session/useSessionManagedDefaults';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
@@ -40,8 +40,7 @@ import { describeFollowRuleMatchCount, useFollowRuleMatchCounts, type FollowRule
 import { leaveProjectToFollowRule, undoFollowRuleProjectEdit } from '@/sync/api/session/sessionFollowRuleEdits';
 import { useSessionFollowRules, type SessionFollowRulesController } from '@/components/sessions/follow/useSessionFollowRules';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
-import { useSession, useSessionDisplayNameProjections, useSetting } from '@/sync/domains/state/storage';
-import { readProjectAccountWorkspaceRefs, useProjectAccountRows, type ProjectAccountRowsSnapshot } from '@/sync/domains/workspaces/projectAccountRows';
+import { useSession, useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
 import { sessionCoordinatorActions } from '@/sync/ops/sessions/sessionCoordinatorActions';
 import { t } from '@/text';
 import { inferProjectTitleFromPath } from '@/utils/path/browseSegments';
@@ -86,30 +85,48 @@ import { publishMakeCoordinatorNotice } from './MakeCoordinatorDialog';
  * ordinary pieces (role, Bot/pin, manager, rule follows) and reports each one.
  */
 export function MakeCoordinatorDialogBody(props: MakeCoordinatorDialogProps) {
-    const { sessionId, serverId, onClose } = props;
+    const { sessionId, serverId } = props;
     const session = useSession(sessionId, serverId);
-    const settings = {
-        coordinationCoordinatorRoleId: useSetting('coordinationCoordinatorRoleId'),
-        coordinationCoordinatorKeep: useSetting('coordinationCoordinatorKeep'),
-        coordinationCoordinatorAnswersWorkerQuestions: useSetting('coordinationCoordinatorAnswersWorkerQuestions'),
-        coordinationCoordinatorSuggestProjectRule: useSetting('coordinationCoordinatorSuggestProjectRule'),
-        coordinationCoordinatorSuggestHomeRule: useSetting('coordinationCoordinatorSuggestHomeRule'),
-    };
-    const ownerMetadata = session ? readSessionOwnerMetadataView(session) : null;
-    const projectCensus = useProjectAccountRows(useShallow((rows: ProjectAccountRowsSnapshot | null) => ({
-        scope: rows?.scope, refs: readProjectAccountWorkspaceRefs({ projectAccountRows: rows }),
-    })));
-    const workspaceRefs = projectCensus.refs;
+    const { ownerMetadata, read, projectRead, projectSelection } = useSessionManagedDefaults({ session, serverId });
+    const readyDefaults = read.status === 'ready' ? read.context : null;
+    const [previousDefaults, setPreviousDefaults] = React.useState(readyDefaults);
+    React.useEffect(() => {
+        if (readyDefaults) setPreviousDefaults(readyDefaults);
+    }, [readyDefaults]);
+    const managedDefaults = readyDefaults ?? previousDefaults;
     const ruleIds = React.useRef({ project: randomUUID(), home: randomUUID() }).current;
-    const initialSettings = React.useRef(settings).current;
-    const preparedDraft = React.useMemo(() => buildMakeCoordinatorDraft({ serverId, sessionId, ownerMetadata, projectKey: session?.projectKey,
-        workspaceRefsScope: projectCensus.scope,
-        sessionAuthority: { ownerAccountId: session?.ownerAccountId, access: session?.access, accessLevel: session?.accessLevel },
-        workspaceRefs, settings: initialSettings, ruleIds, ruleCensus: null }),
-    [serverId, sessionId, ownerMetadata, session?.projectKey, session?.ownerAccountId, session?.access, session?.accessLevel,
-        projectCensus.scope, workspaceRefs, initialSettings, ruleIds]);
+    const setup = React.useMemo(() => {
+        if (!managedDefaults) return null;
+        try {
+            return { draft: buildMakeCoordinatorDraft({
+                serverId, sessionId, projectSelection, managedDefaults, ruleIds, ruleCensus: null,
+            }) };
+        } catch (error) {
+            return { error };
+        }
+    }, [serverId, sessionId, projectSelection, managedDefaults, ruleIds]);
+    const failure = setup?.error ?? (projectRead.status === 'error' || projectRead.status === 'unavailable' ? projectRead.error : null);
+    React.useEffect(() => {
+        if (!failure) return;
+        publishPresentationNotice({ key: `session-coordinator:${serverId}:${sessionId}`,
+            severity: 'error', message: t('sessionCoordinator.make.failed') });
+        props.onClose();
+    }, [failure, props.onClose, serverId, sessionId]);
+    if (!setup?.draft) return null;
+    return <MakeCoordinatorAdmittedDialog {...props} preparedDraft={setup.draft} session={session}
+        ownerMetadata={ownerMetadata} defaultsReady={readyDefaults !== null} />;
+}
+
+function MakeCoordinatorAdmittedDialog(props: MakeCoordinatorDialogProps & Readonly<{
+    session: ReturnType<typeof useSession>;
+    ownerMetadata: ReturnType<typeof readSessionOwnerMetadataView> | null;
+    preparedDraft: MakeCoordinatorDraft;
+    defaultsReady: boolean;
+}>) {
+    const { sessionId, serverId, onClose, preparedDraft, session, ownerMetadata, defaultsReady } = props;
     const [capturedDraft, setDraft] = React.useState<MakeCoordinatorDraft>(preparedDraft);
     const rulesChosen = React.useRef(false);
+    const managedByChosen = React.useRef(false);
     const draft = reconcileMakeCoordinatorProjectDraft(capturedDraft, preparedDraft, rulesChosen.current);
     const project = draft.project;
     // A name only from a readable path; never an id or a hash in its place.
@@ -117,6 +134,9 @@ export function MakeCoordinatorDialogBody(props: MakeCoordinatorDialogProps) {
         ? inferProjectTitleFromPath(ownerMetadata.path) : null;
     const projectLabel = projectName ?? t('sessionCoordinator.make.thisProject');
     const currentManagerSessionId = readSessionManagerSessionIdV1(session);
+    const managedBySessionId = managedByChosen.current
+        ? draft.managedBySessionId
+        : currentManagerSessionId ?? draft.managedBySessionId;
     const name = session ? getSessionName(session, serverId) : '';
 
     // Capture setup choices for this open. Late Project hydration can supply the
@@ -127,18 +147,16 @@ export function MakeCoordinatorDialogBody(props: MakeCoordinatorDialogProps) {
     const ruleInputs = useSessionFollowRules(serverId, true);
     const census: Census = ruleInputs.snapshot === null ? (ruleInputs.loading ? 'loading' : null)
         : ruleInputs.snapshot.status === 'ready' ? { serverId, coverage: 'complete', rules: ruleInputs.snapshot.rules } : null;
-    const managedByChosen = React.useRef(false);
     React.useEffect(() => {
-        if (!ruleInputs.snapshot || managedByChosen.current) return;
+        if (!ruleInputs.snapshot || currentManagerSessionId !== null || managedByChosen.current || draft.managedBySessionId !== null) return;
         const next = ruleInputs.snapshot.status === 'ready'
             ? { serverId, coverage: 'complete' as const, rules: ruleInputs.snapshot.rules } : null;
-        const suggested = buildMakeCoordinatorDraft({ serverId, sessionId, ownerMetadata, projectKey: session?.projectKey,
-            workspaceRefsScope: projectCensus.scope,
-            sessionAuthority: { ownerAccountId: session?.ownerAccountId, access: session?.access, accessLevel: session?.accessLevel },
-            workspaceRefs, settings, ruleIds, ruleCensus: next }).managedBySessionId;
-        setDraft(current => current.managedBySessionId === suggested ? current : { ...current, managedBySessionId: suggested });
+        const suggested = suggestSessionCoordinatorManagerV1(serverId, sessionId, next);
+        if (suggested === null) return;
+        setDraft(current => managedByChosen.current || current.managedBySessionId !== null
+            ? current : { ...current, managedBySessionId: suggested });
         // Setup choices were captured for this open; only its authoritative rule input changes this suggestion.
-    }, [ruleInputs.snapshot]); // eslint-disable-line react-hooks/exhaustive-deps
+    }, [ruleInputs.snapshot, currentManagerSessionId]); // eslint-disable-line react-hooks/exhaustive-deps
 
     const counts = useRulePreviews(serverId, sessionId, draft.rules, ruleInputs);
     const [submitting, setSubmitting] = React.useState(false);
@@ -147,9 +165,10 @@ export function MakeCoordinatorDialogBody(props: MakeCoordinatorDialogProps) {
     const [roleHeld, setRoleHeld] = React.useState<RoleHeld | null>(null);
 
     const submit = async () => {
+        if (!defaultsReady) return;
         setSubmitting(true);
         setFootnote(null);
-        const result = await sessionCoordinatorActions.enable(sessionId, buildMakeCoordinatorEnableInput(draft, { currentManagerSessionId }), { serverId });
+        const result = await sessionCoordinatorActions.enable(sessionId, buildMakeCoordinatorEnableInput({ ...draft, managedBySessionId }, { currentManagerSessionId }), { serverId });
         setSubmitting(false);
         if (!result.ok) { setFootnote(t('sessionCoordinator.make.failed')); return; }
         if (ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) {
@@ -197,7 +216,7 @@ export function MakeCoordinatorDialogBody(props: MakeCoordinatorDialogProps) {
                         testID="make-coordinator-submit"
                         size="small"
                         title={roleHeld ? t('common.retry') : t('sessionCoordinator.make.submit')}
-                        disabled={submitting}
+                        disabled={submitting || !defaultsReady}
                         loading={submitting}
                         onPress={() => { void submitRef.current(); }}
                     />}
@@ -206,7 +225,7 @@ export function MakeCoordinatorDialogBody(props: MakeCoordinatorDialogProps) {
                 </SectionButtonRow>
             </View>
         ),
-    }), [footnote, noRules, onClose, project, projectLabel, roleHeld, submitting]));
+    }), [defaultsReady, footnote, noRules, onClose, project, projectLabel, roleHeld, submitting]));
 
     const ruleTitle = (scope: RuleScope) => scope === 'project'
         ? t('sessionCoordinator.make.ruleProject', { project: projectLabel })
@@ -220,7 +239,7 @@ export function MakeCoordinatorDialogBody(props: MakeCoordinatorDialogProps) {
                     sessionId={sessionId}
                     serverId={serverId}
                     census={census}
-                    value={draft.managedBySessionId}
+                    value={managedBySessionId}
                     onChange={(managedBySessionId) => { managedByChosen.current = true; setDraft({ ...draft, managedBySessionId }); }}
                 />
             </ItemGroup>
@@ -276,7 +295,7 @@ type RoleHeld = Readonly<{ title: string; message: string; endingTurnClearsIt: b
 function RoleHeldNotice(props: Readonly<{ sessionId: string; serverId: string; held: RoleHeld }>) {
     const session = useSession(props.sessionId, props.serverId);
     const status = useSessionStatus(session ?? null, { subscribeToTranscript: false });
-    const turnRunning = status !== null && shouldShowAbortButtonForSessionState(status.state, status.actionRequiredReason);
+    const turnRunning = status !== null && shouldShowAbortButtonForSessionState(status.state, status.actionRequiredReason, status.awareness.operational.reasons);
     const [stopping, setStopping] = React.useState(false);
     const stopTurn = () => {
         setStopping(true);

@@ -19,11 +19,15 @@ import {
     type GitHubAppRegistrationSecretHealthFact,
     type GitHubAppSecretHealthV1,
 } from "./githubManagedApp";
-import { readGitHubAppInstallationEvidence } from "./githubAppInstallationClient";
 import {
-    classifyGitHubDirectoryRequestFailure,
-    GITHUB_MAX_DIRECTORY_PAGE_SIZE,
+    readGitHubAppAccess,
+    readGitHubAppInstallationEvidence,
     readPurposeNarrowedGitHubDirectoryPage,
+    type GitHubAppAccess,
+} from "./githubAppHomeClient";
+import {
+    classifyGitHubInstallationEvidenceFailure,
+    GITHUB_MAX_DIRECTORY_PAGE_SIZE,
 } from "./githubDirectoryAdapter";
 import {
     isGitHubAppRegistrationOwnerEligible,
@@ -109,7 +113,9 @@ type ResolvedManagedDirectory = Readonly<{
     installation: NonNullable<SourceRow["githubAppInstallation"]>;
     registration: NonNullable<SourceRow["githubAppInstallation"]>["registration"];
     organizationLogin: string;
-    privateKey: string;
+    /** The organization name this source was last saved with. */
+    boundOrganizationLogin: string;
+    access: GitHubAppAccess;
     network: ReturnType<typeof resolveManagedIdentityNetworkPolicy>;
 }>;
 
@@ -135,11 +141,11 @@ export type StoredGitHubDirectoryReadinessInput = Readonly<{
 }>;
 
 type StoredGitHubDirectoryReadiness =
-    | Readonly<{ ok: true; privateKey: string }>
+    | Readonly<{ ok: true; access: GitHubAppAccess }>
     | ManagedGitHubDirectoryFailure;
 
 type StoredGitHubDirectorySecrets = Readonly<{
-    privateKey: string | undefined;
+    access: GitHubAppAccess | null;
     secretHealth: GitHubAppSecretHealthV1;
 }>;
 
@@ -202,7 +208,7 @@ function evaluateStoredGitHubDirectoryReadiness(
                     registrationId: registration.id,
                     encryptedSecrets: Uint8Array.from(registration.encryptedSecrets),
                 });
-                secrets = { privateKey: decrypted.privateKey, secretHealth: projectGitHubAppSecretHealthV1(decrypted) };
+                secrets = { access: readGitHubAppAccess(decrypted), secretHealth: projectGitHubAppSecretHealthV1(decrypted) };
                 secretsByRegistration.set(registrationKey, secrets);
             } catch {
                 secretsByRegistration.set(registrationKey, null);
@@ -212,8 +218,8 @@ function evaluateStoredGitHubDirectoryReadiness(
         if (secrets === null) return { ok: false, code: "installation_unavailable" };
         const readiness = evaluateStoredGitHubDirectorySecretHealth(input, secrets.secretHealth);
         if (!readiness.ok) return readiness;
-        return secrets.privateKey
-            ? { ok: true, privateKey: secrets.privateKey }
+        return secrets.access
+            ? { ok: true, access: secrets.access }
             : { ok: false, code: "installation_unavailable" };
     } catch {
         return { ok: false, code: "installation_unavailable" };
@@ -280,7 +286,8 @@ async function resolveManagedDirectory(
             installation,
             registration,
             organizationLogin: installation.githubOrganizationLogin,
-            privateKey: readiness.privateKey,
+            boundOrganizationLogin: binding.githubOrganizationLogin,
+            access: readiness.access,
             network: resolveManagedIdentityNetworkPolicy({
                 env: process.env,
                 timeoutSeconds: 30,
@@ -324,15 +331,20 @@ async function refreshOrganizationLogin(
             || installation.registration.githubAppId !== resolved.registration.githubAppId
             || installation.registration.securityRevision !== resolved.registration.securityRevision
         ) return false;
-        if (installation.githubOrganizationLogin === organizationLogin) return true;
-        await tx.gitHubAppInstallation.update({
-            where: { id: installation.id },
-            data: { githubOrganizationLogin: organizationLogin },
-        });
+        if (installation.githubOrganizationLogin !== organizationLogin) {
+            await tx.gitHubAppInstallation.update({
+                where: { id: installation.id },
+                data: { githubOrganizationLogin: organizationLogin },
+            });
+        }
+        // Verifying the App again renames the installation only, so the source is compared on its own.
+        const bound = parseTeamDirectoryBindingConfigV1(current.bindingConfig);
+        if (bound.kind !== "github_organization") return false;
+        if (bound.githubOrganizationLogin === organizationLogin) return true;
         await tx.teamDirectorySource.update({
             where: { id: current.id },
             data: {
-                displayName: organizationLogin,
+                ...(current.displayName === bound.githubOrganizationLogin ? { displayName: organizationLogin } : {}),
                 bindingConfig: { v: 1, kind: "github_organization", githubOrganizationLogin: organizationLogin },
             },
         });
@@ -350,18 +362,12 @@ export async function beginManagedGitHubDirectoryRead(
         observed = await readGitHubAppInstallationEvidence({
             githubHost: resolved.value.registration.githubHost,
             githubAppId: resolved.value.registration.githubAppId,
-            privateKey: resolved.value.privateKey,
+            ...resolved.value.access,
             githubInstallationId: resolved.value.installation.githubInstallationId,
             networkPolicy: resolved.value.network.policy,
         });
     } catch (error) {
-        if (error instanceof DOMException && error.name === "TimeoutError") {
-            return { ok: false, code: "request_timeout" };
-        }
-        if (error instanceof DOMException && error.name === "AbortError") {
-            return { ok: false, code: "request_cancelled" };
-        }
-        return classifyGitHubDirectoryRequestFailure(error, new AbortController().signal);
+        return classifyGitHubInstallationEvidenceFailure(error);
     }
     const evidence = validateGitHubAppInstallationEvidenceV1({
         expected: {
@@ -403,7 +409,8 @@ export async function beginManagedGitHubDirectoryRead(
                 : "installation_unavailable",
         };
     }
-    if (evidence.value.githubOrganizationLogin !== resolved.value.organizationLogin) {
+    if (evidence.value.githubOrganizationLogin !== resolved.value.organizationLogin
+        || evidence.value.githubOrganizationLogin !== resolved.value.boundOrganizationLogin) {
         if (!await refreshOrganizationLogin(resolved.value, evidence.value.githubOrganizationLogin)) {
             return { ok: false, code: "installation_stale" };
         }
@@ -473,7 +480,7 @@ export async function readManagedGitHubDirectoryPage(params: Readonly<{
     const directoryPage = await readPurposeNarrowedGitHubDirectoryPage({
         githubHost: before.value.registration.githubHost,
         githubAppId: before.value.registration.githubAppId,
-        privateKey: before.value.privateKey,
+        ...before.value.access,
         githubInstallationId: before.value.installation.githubInstallationId,
         networkPolicy: before.value.network.policy,
         organizationLogin: params.context.organizationLogin,

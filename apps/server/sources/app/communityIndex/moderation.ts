@@ -1,18 +1,21 @@
 import type { z } from 'zod/mini';
-import type { CommunityIndexReportKindV1Schema } from '@happier-dev/protocol/registries';
+import type { CommunityIndexReportKindV1Schema, CommunityIndexReviewedPublicationV1 } from '@happier-dev/protocol/registries';
 import { AccountNoticeArtifactBodyV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 
 import { writeAccountNotice } from '@/app/activity/writeAccountNotice';
-import { recordHomeAdministrationEventInTx } from '@/app/home/audit/homeAdministrationEvents';
+import { listHomeAdministrationEventsInTx, recordHomeAdministrationEventInTx } from '@/app/home/audit/homeAdministrationEvents';
 import { acquireHomeGovernanceAdmissionInTx, publishHomeGovernanceChangedInTx, readHomeGovernanceChangeAccountIdsInTx } from '@/app/home/governance/governanceChanges';
 import { authorizeHomeGovernanceMutationInTx } from '@/app/home/governance/homeCapabilities';
-import { inReadSnapshot, inTx } from '@/storage/inTx';
+import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { log } from '@/utils/logging/log';
 import { writeCommunityIndexCatalogRevisionInTx } from './catalogRevision';
 import { purgeCommunityIndexListingInTx } from './erase';
+import { publishedVersionWhere, versionOrder } from './listingSummaries';
+import { readReportedListingInTx } from './read';
 
 type ReportKind = z.infer<typeof CommunityIndexReportKindV1Schema>;
 const notFound = { status: 404, body: { error: 'community_index_not_found' } } as const;
+const publicationChanged = { status: 409, body: { error: 'community_index_publication_changed' } } as const;
 const forbidden = { status: 403, body: { error: 'home_governance_forbidden' } } as const;
 const accepted = { status: 200, body: { ok: true } } as const;
 const listingOperationStatuses = {
@@ -48,6 +51,8 @@ export async function submitCommunityIndexReport(input: Readonly<{
             },
             select: { id: true },
         });
+        // An open report queue follows this change, also when the notice below cannot be written.
+        await publishHomeGovernanceChangedInTx(tx, { facet: 'communityIndex' });
         const operatorIds = await readHomeGovernanceChangeAccountIdsInTx(tx);
         return { status: 201, body: report, operatorIds } as const;
     }, { isolationLevel: 'ReadCommitted' });
@@ -67,8 +72,46 @@ export async function submitCommunityIndexReport(input: Readonly<{
     return { status: 201, body: saved.body } as const;
 }
 
-export async function readCommunityIndexOperatorReports(actorAccountId: string) {
+async function readReviewedPublicationInTx(tx: Tx, listingId: string): Promise<CommunityIndexReviewedPublicationV1 | null> {
+    const listing = await tx.communityIndexListing.findUnique({
+        where: { id: listingId },
+        select: {
+            publisherByline: true,
+            versions: { where: publishedVersionWhere, select: { version: true }, orderBy: versionOrder, take: 1 },
+        },
+    });
+    const version = listing?.versions[0]?.version;
+    return version && listing?.publisherByline ? { version, publisherByline: listing.publisherByline } : null;
+}
+
+export async function readCommunityIndexOperatorReports(actorAccountId: string, query: Readonly<{
+    reportId?: string;
+    slug?: string;
+    compareVersion?: string;
+}> = {}) {
     return inReadSnapshot(async tx => {
+        if (query.reportId !== undefined || query.slug !== undefined) {
+            const select = { id: true, publisherAccountId: true } as const;
+            const target = query.reportId !== undefined
+                ? (await tx.communityIndexReport.findUnique({
+                    where: { id: query.reportId }, select: { listing: { select } },
+                }))?.listing
+                : await tx.communityIndexListing.findUnique({ where: { slug: query.slug }, select });
+            const admission = await authorizeHomeGovernanceMutationInTx(tx, {
+                actorAccountId,
+                request: { operation: 'manage_community_index', targetAccountId: target?.publisherAccountId ?? null },
+            });
+            if (admission.status === 'rejected') return admission.code === 'home_account_not_found' ? notFound : forbidden;
+            if (!target) return notFound;
+            if (query.slug !== undefined) {
+                const reviewedPublication = await readReviewedPublicationInTx(tx, target.id);
+                return reviewedPublication ? { status: 200, body: { reports: [], reviewedPublication } } as const : notFound;
+            }
+            const listing = await readReportedListingInTx(tx, target.id, query.compareVersion);
+            const history = await listHomeAdministrationEventsInTx(tx, { targetId: listing.id });
+            if (history.status !== 'ok') throw new Error('Listing history read without a cursor failed');
+            return { status: 200, body: { reports: [], listing: { ...listing, history: history.result } } } as const;
+        }
         const admission = await authorizeHomeGovernanceMutationInTx(tx, { actorAccountId, request: { operation: 'view' } });
         if (admission.status === 'rejected') return forbidden;
         const rows = await tx.communityIndexReport.findMany({
@@ -85,7 +128,9 @@ export async function readCommunityIndexOperatorReports(actorAccountId: string) 
 
 /** Home governance owns listing moderation and verification, with one audit and change publication per mutation. */
 export async function moderateCommunityIndex(actorAccountId: string, input: Readonly<{
-    operation: ListingOperation | 'verificationGrant' | 'verificationRevoke'; slug: string; reason: string;
+    operation: ListingOperation | 'verificationRevoke'; slug: string; reason: string;
+} | {
+    operation: 'verificationGrant'; slug: string; reason: string; reviewedPublication: CommunityIndexReviewedPublicationV1;
 } | {
     operation: 'purge'; slug: string; reason: string; version?: string;
 } | {
@@ -126,6 +171,12 @@ export async function moderateCommunityIndex(actorAccountId: string, input: Read
             });
         } else if (input.operation === 'verificationGrant' || input.operation === 'verificationRevoke') {
             const verified = input.operation === 'verificationGrant';
+            if (input.operation === 'verificationGrant') {
+                // Both publishers and moderation take the publisher's existing Account admission lock.
+                const current = await readReviewedPublicationInTx(tx, listing.id);
+                if (current?.version !== input.reviewedPublication.version
+                    || current.publisherByline !== input.reviewedPublication.publisherByline) return publicationChanged;
+            }
             const result = await tx.communityIndexListing.updateMany({
                 where: { id: listing.id, verified: !verified }, data: { verified },
             });

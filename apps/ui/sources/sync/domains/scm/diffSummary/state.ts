@@ -73,7 +73,7 @@ export type ScmDiffSummaryEntry = Readonly<{
 export type CapturedScmRead = Readonly<{
     key: string;
     comparison: ScmComparison | null;
-    error: ScmDiffSummaryEntry['error'];
+    error: (NonNullable<ScmDiffSummaryEntry['error']> & Readonly<{ failedPageLimit?: number }>) | null;
     loading: boolean;
     page: Readonly<{ totalFiles: number; nextCursor: number | null }> | null;
 }>;
@@ -131,6 +131,7 @@ export type ScmDiffSummaryEvent =
 
 export type ScmDiffSummaryViewModel = Readonly<{
     requestKey: string;
+    cwd: string | null;
     observedAtMs: number | null;
     status: ScmDiffSummaryRequestStatus;
     admission?: ScmDiffSummaryGenerateOutput['admission'] | null;
@@ -193,7 +194,7 @@ export function selectScmDiffSummaryProducerModel(viewModel: Pick<ScmDiffSummary
 /** The presentation receives a typed recovery reason, never an RPC code as its copy key. */
 export type ScmDiffSummaryFailurePresentation =
     | Readonly<{ reason: 'invalidRequest'; messageKey: 'walkthrough.generationFailure.invalidRequest'; nextAction: 'reviewRequest'; nextActionKey: 'walkthrough.generationFailure.reviewRequest' }>
-    | Readonly<{ reason: 'modelUnavailable'; messageKey: 'walkthrough.generationFailure.modelUnavailable'; nextAction: 'chooseModel'; nextActionKey: 'walkthrough.notice.chooseModel' }>
+    | Readonly<{ reason: 'modelUnavailable'; messageKey: 'walkthrough.generationFailure.modelUnavailable' | 'session.startFailure.cause.agent_own_model_unavailable'; nextAction: 'chooseModel'; nextActionKey: 'walkthrough.notice.chooseModel' }>
     | Readonly<{ reason: 'freeModelLimit'; messageKey: 'session.runtimeFailure.freeModelsLimit'; nextAction: 'chooseModel'; nextActionKey: 'walkthrough.notice.chooseModel' }>
     | Readonly<{ reason: 'agentUnavailable'; messageKey: 'newSession.agentUnavailable'; nextAction: 'chooseModel'; nextActionKey: 'walkthrough.notice.chooseModel' }>
     | Readonly<{ reason: 'modelCatalogUnavailable'; messageKey: 'walkthroughSettings.loadModelsFailed'; nextAction: 'chooseModel'; nextActionKey: 'walkthrough.notice.chooseModel' }>
@@ -240,7 +241,10 @@ function presentScmDiffSummaryFailure(error: NonNullable<ScmDiffSummaryEntry['er
         return { reason: 'invalidRequest', messageKey: 'walkthrough.generationFailure.invalidRequest',
             nextAction: 'reviewRequest', nextActionKey: 'walkthrough.generationFailure.reviewRequest' };
     }
-    switch (error.reasonCode === 'invalid_output' || error.reasonCode === 'FreeUsageLimitError' ? error.reasonCode : error.code) {
+    const reason = error.reasonCode;
+    switch (reason === 'invalid_output' || reason === 'FreeUsageLimitError' || reason === 'native_sign_in_required' ? reason : error.code) {
+        case 'native_sign_in_required':
+            return { ...SCM_DIFF_SUMMARY_MODEL_UNAVAILABLE_FAILURE, messageKey: 'session.startFailure.cause.agent_own_model_unavailable' };
         case 'FreeUsageLimitError':
             return { reason: 'freeModelLimit', messageKey: 'session.runtimeFailure.freeModelsLimit',
                 nextAction: 'chooseModel', nextActionKey: 'walkthrough.notice.chooseModel' };
@@ -572,6 +576,7 @@ export function selectScmDiffSummaryViewModel(state: ScmDiffSummaryState, key: s
     const isShowingLastKnownSummary = Boolean(entry && !entry.finalSummary && entry.lastKnownSummary);
     return {
         requestKey: key,
+        cwd: entry?.input.cwd ?? null,
         observedAtMs: entry?.observedAtMs ?? null,
         status,
         admission: output?.admission ?? null,

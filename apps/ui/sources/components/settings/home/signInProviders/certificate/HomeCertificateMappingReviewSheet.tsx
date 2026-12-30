@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierMetadata } from '@happier-dev/plugin-ui/presentation';
-import type { HomeMtlsMappingReviewV1 } from '@happier-dev/protocol/home/governance';
+import { HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1, type HomeMtlsMappingReviewV1 } from '@happier-dev/protocol/home/governance';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -31,7 +31,7 @@ type ReviewProps = Readonly<{
     startsFingerprints: boolean;
     viewerAccountId: string;
     review: HomeMtlsMappingReviewV1;
-    onPage: (cursor: string) => Promise<HomeMtlsMappingReviewV1 | null>;
+    onPage: (cursor: string) => Promise<HomeMtlsMappingReviewV1 | 'revision_conflict' | null>;
     onDecision: (confirmation: string | null) => void;
 }>;
 
@@ -50,6 +50,7 @@ function itemRemedy(reason: ImpactItem['reason'], startsFingerprints: boolean): 
 function HomeCertificateMappingReviewSheet(props: ReviewProps & CustomModalInjectedProps) {
     const { serverId, canManageAccounts, startsFingerprints, viewerAccountId, onPage, onDecision, onClose, setChrome } = props;
     const [review, setReview] = React.useState(props.review);
+    const [visibleCount, setVisibleCount] = React.useState(HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1);
     const [loadingPage, setLoadingPage] = React.useState(false);
     const [pageFailed, setPageFailed] = React.useState(false);
     const [impactChanged, setImpactChanged] = React.useState(false);
@@ -71,7 +72,13 @@ function HomeCertificateMappingReviewSheet(props: ReviewProps & CustomModalInjec
 
     const { confirmation, impact } = review;
     const { counts, items, nextCursor } = impact;
+    const visibleItems = items.slice(0, visibleCount);
+    const hasLocalPage = visibleCount < items.length;
     const loadMore = async () => {
+        if (hasLocalPage) {
+            setVisibleCount(count => count + HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1);
+            return;
+        }
         if (nextCursor === null || loadingPage || impactChanged) return;
         setLoadingPage(true);
         try {
@@ -81,7 +88,8 @@ function HomeCertificateMappingReviewSheet(props: ReviewProps & CustomModalInjec
                 setPageFailed(true);
                 return;
             }
-            if (page.confirmation !== confirmation
+            if (page === 'revision_conflict'
+                || page.confirmation !== confirmation
                 || !sameStrictJsonValue(page.impact.counts, counts)
                 || page.impact.teamRequiresCertificate !== impact.teamRequiresCertificate) {
                 setImpactChanged(true);
@@ -89,7 +97,9 @@ function HomeCertificateMappingReviewSheet(props: ReviewProps & CustomModalInjec
             }
             setPageFailed(false);
             const accountIds = new Set(items.map((item) => item.accountId));
-            setReview({ ...page, impact: { ...page.impact, items: [...items, ...page.impact.items.filter((item) => !accountIds.has(item.accountId))] } });
+            const mergedItems = [...items, ...page.impact.items.filter((item) => !accountIds.has(item.accountId))];
+            setReview({ ...page, impact: { ...page.impact, items: mergedItems } });
+            setVisibleCount(mergedItems.length);
         } finally {
             if (alive.current) setLoadingPage(false);
         }
@@ -135,7 +145,7 @@ function HomeCertificateMappingReviewSheet(props: ReviewProps & CustomModalInjec
             {groups.filter((group) => group.count > 0).map((group) => (
                 <View key={group.status} style={styles.group}>
                     <Text variant="body" emphasis="semiBold" accessibilityRole="header" style={styles.primary}>{group.heading}</Text>
-                    {items.filter((item) => item.status === group.status).map((item) => {
+                    {visibleItems.filter((item) => item.status === group.status).map((item) => {
                         const person = resolveAccountDisplayName({
                             profile: item.displayName ? { ...NO_PROFILE, name: item.displayName } : null,
                             accountId: item.accountId,
@@ -165,13 +175,16 @@ function HomeCertificateMappingReviewSheet(props: ReviewProps & CustomModalInjec
                     {group.status === 'needs_attention' && !startsFingerprints ? (
                         <Text variant="meta" style={styles.secondary}>{t('homeGovernance.certificate.mappingReview.disconnectInstead')}</Text>
                     ) : null}
+                    {group.status === 'needs_attention' ? (
+                        <Text variant="meta" style={styles.secondary}>{t('homeGovernance.certificate.mappingReview.earlierChoice')}</Text>
+                    ) : null}
                 </View>
             ))}
             {impactChanged || pageFailed ? (
                 <NoticeLine testID={`${TEST_ID}-failure`} iconName="warning-circle" iconColor={theme.colors.state.danger.foreground}
                     title={t(impactChanged ? 'homeSettings.page.conflictBody' : 'homeGovernance.certificate.mappingReview.pageFailed')} wrap />
             ) : null}
-            {nextCursor && !impactChanged ? (
+            {(hasLocalPage || nextCursor) && !impactChanged ? (
                 <View style={styles.more}>
                     <RoundButton size="small" display="secondary" testID={`${TEST_ID}-load-more`} title={t('homeGovernance.loadMore')} loading={loadingPage} onPress={() => { void loadMore(); }} />
                 </View>

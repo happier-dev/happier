@@ -8,9 +8,10 @@ import { bindTransferEnvelope, type FiniteCarrierAdmission } from '@happier-dev/
 import { createFiniteTransferRecipient, createFiniteUploadSender, createTransferManifestHash, openFiniteTransfer, startFiniteTransfer } from '@happier-dev/transfers/node';
 
 import { startAdmittedTransferTcpProxy } from './admittedTransferTcpProxy.testkit';
-import { createDirectPeerTransferApp, createDirectPeerTransferRegistry, requestDirectPeerTransferToFile } from './directPeerTransport';
+import { buildDirectPeerTransferEndpointPath, createDirectPeerTransferApp, createDirectPeerTransferRegistry, requestDirectPeerTransferToFile } from './directPeerTransport';
 import { createDirectTransferServerLifecycle, type DirectTransferServerLifecycle } from './directTransferServerLifecycle';
 import { createDirectTransferImportSessionManager } from './directTransferImportSession';
+import { publishWorkspaceSyncFileList } from './prepareWorkspaceSyncSeedExport';
 import { resolveMachineTransferRuntimeConfig } from './transferRuntimeConfig';
 import { createBufferTransferPayloadSource, createFileTransferPayloadSource } from './transferPayloadSource';
 
@@ -279,6 +280,31 @@ describe('direct peer machine transfer', () => {
       const wrongPeer = await lifecycle.resolveFiniteTransferApplicationTarget('another-admitted-handoff-grant', signal, actor);
       expect(wrongPeer.localCapability).toBeTruthy();
       expect(await send(wrongPeer, openPath)).toBe(401);
+    } finally {
+      await lifecycle.stop();
+    }
+  });
+
+  it('checks the authenticated endpoint of an early carrier when opening its prepared export', async () => {
+    const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
+    try {
+      const { grantId, ...actor } = carrierAdmission;
+      const expectedRemoteEndpointId = 'a'.repeat(64);
+      const signal = new AbortController().signal;
+      const prepare = (endpointId: string) => lifecycle.resolveFiniteTransferApplicationTarget(grantId, signal, actor, endpointId);
+      const targets = await Promise.all(['b'.repeat(64), expectedRemoteEndpointId, 'b'.repeat(64), expectedRemoteEndpointId]
+        .map(prepare));
+      const payloadSource = createBufferTransferPayloadSource(Buffer.from('prepared export'));
+      const published = await lifecycle.publishTransferWhenReady({
+        transferId: 'bundle', payloadSource, finiteCarrierGrantId: grantId, expectedRemoteEndpointId,
+        onDemandScope: { allowTransferId: id => id === 'seed-file', resolvePayloadSourceOnOpen: async () => payloadSource },
+      });
+      const { recipientPublicKeyBase64: recipient } = await createFiniteTransferRecipient();
+      const transfers = ['bundle', 'bundle', 'seed-file', 'seed-file'];
+      const responses = await Promise.all(targets.map((target, index) => requestAdmittedDirectPeer(target, {
+        path: buildDirectPeerOpenUrl(transfers[index]!), token: published.transferToken, recipient,
+      })));
+      expect(responses.map(response => response.statusCode)).toEqual([401, 200, 401, 200]);
     } finally {
       await lifecycle.stop();
     }
@@ -2225,6 +2251,70 @@ describe('direct peer machine transfer', () => {
 
     await stop();
     await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+  });
+
+  it('requires the admitted installation recipient for the file list and its unread on-demand blobs', async () => {
+    const { lifecycle, carrier, stop } = await startAdmittedPeer();
+    const directory = await mkdtemp(join(tmpdir(), 'happier-installation-transfer-'));
+    try {
+      const recipient = await createFiniteTransferRecipient();
+      const otherRecipient = await createFiniteTransferRecipient();
+      const fileListId = 'installed-transfer-list';
+      const blobId = 'installed-transfer-blob';
+      const fileListPath = join(directory, 'files.json');
+      const blobPath = join(directory, 'blob.bin');
+      const list = Buffer.from(JSON.stringify({ file: 'blob.bin' }));
+      const blob = Buffer.alloc(512 * 1024 + 1, 0xcb);
+      await Promise.all([writeFile(fileListPath, list), writeFile(blobPath, blob)]);
+      const resolvedBlobs: string[] = [];
+      const publication = await publishWorkspaceSyncFileList({
+        lifecycle,
+        operationId: fileListId,
+        recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
+        prepared: {
+          payloadSource: createFileTransferPayloadSource({ filePath: fileListPath }),
+          onDemandScope: {
+            allowTransferId: transferId => transferId === blobId,
+            resolvePayloadSourceOnOpen: async ({ transferId }) => {
+              resolvedBlobs.push(transferId);
+              return createFileTransferPayloadSource({ filePath: blobPath });
+            },
+          },
+        },
+      });
+      const download = (transferId: string, requestedRecipient: typeof recipient) => lifecycle.requestPayloadFile({
+        transferId,
+        recipient: requestedRecipient,
+        envelope: admittedEnvelope,
+        endpointCandidates: carrier.route(publication.endpointCandidates).map(candidate => {
+          const url = new URL(candidate.url);
+          url.pathname = buildDirectPeerTransferEndpointPath(transferId);
+          return { ...candidate, url: url.toString() };
+        }),
+        destinationPath: join(directory, `${transferId}.download`),
+      });
+
+      await expect(download(fileListId, otherRecipient)).rejects.toThrow('status 401');
+      expect(fileOpenBoundary.observe.mock.calls.some(([, path]) => path === fileListPath)).toBe(false);
+      await expect(download(blobId, otherRecipient)).rejects.toThrow('status 401');
+      expect(resolvedBlobs).toEqual([]);
+
+      await download(fileListId, recipient);
+      await download(blobId, recipient);
+      expect(resolvedBlobs).toEqual([blobId]);
+      await expect(readFile(join(directory, `${fileListId}.download`))).resolves.toEqual(list);
+      await expect(readFile(join(directory, `${blobId}.download`))).resolves.toEqual(blob);
+      await expect(download(blobId, otherRecipient)).rejects.toThrow('status 401');
+
+      const endpoint = carrier.route(publication.endpointCandidates)[0]!;
+      const unpinnedChunk = await fetch(new URL(buildDirectPeerChunkUrl(blobId, 0), endpoint.url), {
+        headers: { authorization: `Bearer ${endpoint.authorizationToken}` },
+      });
+      expect(unpinnedChunk.status).toBe(401);
+    } finally {
+      await stop();
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it('gives each on-demand resource its own recipient key under one scoped token and refuses a second recipient', async () => {

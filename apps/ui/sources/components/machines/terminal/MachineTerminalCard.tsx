@@ -10,8 +10,7 @@ import { machineTerminalHostLabel, useMachineTerminalHostChoice } from './useMac
 
 /**
  * Settings' Terminal card (machine-surfaces-1204 b5): the terminal host new sessions open in here, chosen in place
- * through the one choice owner. tmux's own details (session, isolated server) stay one press away on the Terminal page,
- * which also owns asking the machine whether tmux is installed; this card shows that answer once it exists.
+ * through the one choice owner. The Terminal page owns the override and launch options, and probes tool availability.
  */
 export function MachineTerminalCard(
   props: Readonly<{
@@ -54,11 +53,11 @@ export function MachineTerminalCard(
         />
       )}
       rows={
-        terminal.value === 'tmux' ? (
+        !terminal.fixedReason ? (
           <SettingCardRow
-            testID="machine-settings-terminal-tmux"
+            testID="machine-settings-terminal-details"
             first
-            label={t('profiles.tmuxSession')}
+            label={t('tabs.settings')}
             onPress={props.onOpenTerminalPage}
           />
         ) : undefined

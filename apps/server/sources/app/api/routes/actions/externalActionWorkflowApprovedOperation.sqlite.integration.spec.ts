@@ -814,10 +814,10 @@ it('admits a Workflow backup run root at secret launch like the direct root, onl
     // The admitted root names one Environment and one installation.
     expect((await launch(workflowRoot, sibling)).status).not.toBe(200);
     expect((await launch(workflowRoot, own, { machineId: other.id, installationId: other.installationId })).status).not.toBe(200);
-    // A Workflow step naming an Environment the requester can no longer deploy is refused at mint.
+    // A Workflow step naming a removed Environment is refused at mint, and says that it is gone.
     const retired = await backupEnvironment();
     await db.deploymentEnvironment.update({ where: { id: retired.environment.id }, data: { deletedAt: new Date() } });
-    expect((await requestWorkflowRoot(backupInput(retired))).status).toBe(403);
+    expect((await requestWorkflowRoot(backupInput(retired))).status).toBe(409);
 }, 120_000);
 
 it('admits same-Account accepted Run placement without deciding receiver consent, with receiving installation currentness', async () => {
@@ -948,14 +948,14 @@ it('admits same-Account accepted Run placement without deciding receiver consent
         await db.automationRun.update({ where: { id: runId }, data: { state: 'claimed', workflowCustodyState: 'pending' } });
     }
     const foreign = await db.account.create({ data: { encryptionMode: 'plain', publicKey: null } });
-    // Even a shared recipient is not same-Account standing authority.
+    // The computer belongs to somebody else now. The proof for its earlier owner ends; a new step asks for the person's own right there.
     await db.machine.update({ where: { id: receiver.id }, data: { accountId: foreign.id } });
     const team = await db.team.create({ data: { name: 'Shared receiver' } });
     await db.teamMembership.createMany({ data: [{ teamId: team.id, accountId: foreign.id, role: 'owner' },
         { teamId: team.id, accountId: server.accountId, role: 'member' }] });
     await db.machineGrant.create({ data: { principalKind: 'team', machineId: receiver.id, teamId: team.id,
         accessLevel: 'admin', createdByAccountId: foreign.id } });
-    await expectWorkflowScopeDenied(mint());
+    expect((await mint()).status).toBe(200);
     expect((await verify()).status).toBe(401);
     await db.machine.update({ where: { id: receiver.id }, data: { accountId: server.accountId } });
     await db.machine.update({ where: { id: receiver.id }, data: { revokedAt: new Date() } });

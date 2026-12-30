@@ -219,7 +219,7 @@ describe('PierreDiffViewer (web) performance & lifecycle', () => {
             return id;
         });
         vi.spyOn(globalThis, 'cancelAnimationFrame').mockImplementation((id) => {
-            cancelledIds.push(id);
+            if (id != null) cancelledIds.push(id);
         });
 
         const fakeVirtualizer = {

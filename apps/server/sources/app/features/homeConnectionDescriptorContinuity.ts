@@ -1,3 +1,4 @@
+import type { ServerConfigEnv } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -7,9 +8,11 @@ import {
     replacePersonalHomeFileDurably,
 } from '@happier-dev/cli-common/firstPartyRuntime/server';
 import { IrohEndpointIdV1Schema } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
-import { type HomeConnectionEndpointV1 } from '@happier-dev/protocol/auth/accountDirectory';
-import { compareAndSetSimpleCache, compareAndSetSimpleCacheInTx, readFromSimpleCache } from '@/storage/cache/simpleCache';
-import type { Tx } from '@/storage/inTx';
+import { HomeConnectionDescriptorV1Schema, type HomeConnectionDescriptorV1, type HomeConnectionEndpointV1 } from '@happier-dev/protocol/auth/accountDirectory';
+import { compareAndSetSimpleCache, compareAndSetSimpleCacheInTx, readFromSimpleCache, writeToSimpleCache } from '@/storage/cache/simpleCache';
+import { db } from '@/storage/db';
+import { inTx, TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
+import { isPrismaErrorCode } from '@/storage/prismaErrors';
 import { isPersonalHomeRuntimePurpose } from '@/app/runtime/personalHomeRuntimePurpose';
 import { isSharedDatabaseConsumer, resolveServerPrivateRuntimeDir } from '@/config/sharedDatabaseConsumer';
 
@@ -22,7 +25,14 @@ export type HomeConnectionDescriptorContinuity = Readonly<{
 
 export type HomeConnectionDescriptorContinuityStore = Readonly<{
     read: (tx?: Tx) => Promise<HomeConnectionDescriptorContinuity | null>;
-    write: (continuity: HomeConnectionDescriptorContinuity, tx?: Tx) => Promise<HomeConnectionDescriptorContinuityWriteResult>;
+    /** Returns null for a missing copy and throws when an existing copy cannot be read. */
+    readPublishedDescriptor?: (tx?: Tx) => Promise<HomeConnectionDescriptorV1 | null>;
+    clearPublishedDescriptor?: (tx?: Tx) => Promise<void>;
+    write: (
+        continuity: HomeConnectionDescriptorContinuity,
+        tx?: Tx,
+        holderDescriptor?: HomeConnectionDescriptorV1,
+    ) => Promise<HomeConnectionDescriptorContinuityWriteResult>;
 }>;
 
 export type HomeConnectionDescriptorContinuityWriteResult = Readonly<{
@@ -38,6 +48,7 @@ export class HomeConnectionDescriptorContinuityMalformedError extends Error {
 }
 
 export const HOME_CONNECTION_DESCRIPTOR_CONTINUITY_CACHE_KEY = 'home.connection-descriptor.continuity.v1';
+export const HOME_CONNECTION_DESCRIPTOR_PUBLISHED_CACHE_KEY = 'home.connection-descriptor.published.v1';
 
 export function resolveHomeConnectionDescriptorContinuityPath(irohEndpointKeyPath: string): string {
     return join(dirname(irohEndpointKeyPath), 'home.descriptor.json');
@@ -65,7 +76,7 @@ const defaultStoreDependencies: HomeConnectionDescriptorContinuityStoreDependenc
 };
 
 export function createHomeConnectionDescriptorContinuityStoreForServer(
-    env: NodeJS.ProcessEnv,
+    env: ServerConfigEnv,
     dependencies: HomeConnectionDescriptorContinuityStoreDependencies = defaultStoreDependencies,
 ): HomeConnectionDescriptorContinuityStore | null {
     const managedPurpose = String(env.HAPPIER_MANAGED_RELAY_PURPOSE ?? '').trim();
@@ -243,41 +254,38 @@ export function createFileHomeConnectionDescriptorContinuityStore(
 export function createSimpleCacheHomeConnectionDescriptorContinuityStore(
     dependencies: HomeConnectionDescriptorContinuityStoreDependencies = defaultStoreDependencies,
 ): HomeConnectionDescriptorContinuityStore {
-    return {
-        read: async (tx) => {
-            const raw = await dependencies.readSimpleCache(HOME_CONNECTION_DESCRIPTOR_CONTINUITY_CACHE_KEY, tx);
-            return raw === null ? null : parseSerializedContinuity(raw);
-        },
-        write: async (continuity, tx) => {
-            const normalized = parseHomeConnectionDescriptorContinuity(continuity);
-            const nextValue = serializeContinuity(normalized);
-            // Only this database boundary has MySQL's varchar(191) budget.
-            if (nextValue.length > SIMPLE_CACHE_VALUE_MAX_LENGTH) {
-                throw new HomeConnectionDescriptorContinuityMalformedError();
-            }
-            while (true) {
-                const observedRaw = await dependencies.readSimpleCache(HOME_CONNECTION_DESCRIPTOR_CONTINUITY_CACHE_KEY, tx);
-                const observed = observedRaw === null ? null : parseSerializedContinuity(observedRaw);
-                if (observed) {
-                    const sameGenerationResult = resolveSameGenerationResult(observed, normalized);
-                    if (sameGenerationResult?.status === 'unchanged') {
-                        if (observedRaw === nextValue) return sameGenerationResult;
-                        if (await dependencies.compareAndSetSimpleCache(
-                            HOME_CONNECTION_DESCRIPTOR_CONTINUITY_CACHE_KEY,
-                            observedRaw,
-                            serializeContinuity(sameGenerationResult.continuity),
-                            tx,
-                        )) {
-                            return sameGenerationResult;
-                        }
-                        continue;
+    const writeContinuity = async (continuity: HomeConnectionDescriptorContinuity, tx?: Tx): Promise<HomeConnectionDescriptorContinuityWriteResult> => {
+        const normalized = parseHomeConnectionDescriptorContinuity(continuity);
+        const nextValue = serializeContinuity(normalized);
+        // Preserve the legacy continuity payload budget. The separate descriptor
+        // key uses the current PostgreSQL TEXT / MySQL LONGTEXT value column.
+        if (nextValue.length > SIMPLE_CACHE_VALUE_MAX_LENGTH) {
+            throw new HomeConnectionDescriptorContinuityMalformedError();
+        }
+        while (true) {
+            const observedRaw = await dependencies.readSimpleCache(HOME_CONNECTION_DESCRIPTOR_CONTINUITY_CACHE_KEY, tx);
+            const observed = observedRaw === null ? null : parseSerializedContinuity(observedRaw);
+            if (observed) {
+                const sameGenerationResult = resolveSameGenerationResult(observed, normalized);
+                if (sameGenerationResult?.status === 'unchanged') {
+                    if (observedRaw === nextValue) return sameGenerationResult;
+                    if (await dependencies.compareAndSetSimpleCache(
+                        HOME_CONNECTION_DESCRIPTOR_CONTINUITY_CACHE_KEY,
+                        observedRaw,
+                        serializeContinuity(sameGenerationResult.continuity),
+                        tx,
+                    )) {
+                        return sameGenerationResult;
                     }
-                    if (sameGenerationResult?.status === 'superseded') return sameGenerationResult;
+                    continue;
                 }
-                if (observed && observed.revision >= normalized.revision
-                    && !sameDescriptorGeneration(observed, normalized)) {
-                    return { status: 'superseded', continuity: observed };
-                }
+                if (sameGenerationResult?.status === 'superseded') return sameGenerationResult;
+            }
+            if (observed && observed.revision >= normalized.revision
+                && !sameDescriptorGeneration(observed, normalized)) {
+                return { status: 'superseded', continuity: observed };
+            }
+            try {
                 if (await dependencies.compareAndSetSimpleCache(
                     HOME_CONNECTION_DESCRIPTOR_CONTINUITY_CACHE_KEY,
                     observedRaw,
@@ -286,7 +294,38 @@ export function createSimpleCacheHomeConnectionDescriptorContinuityStore(
                 )) {
                     return { status: 'committed', continuity: normalized };
                 }
+            } catch (error) {
+                if (tx && observedRaw === null && isPrismaErrorCode(error, 'P2002')) {
+                    throw new TransactionReplayRequiredError('home-connection-descriptor-initial-publication-raced');
+                }
+                throw error;
             }
+        }
+    };
+
+    return {
+        read: async (tx) => {
+            const raw = await dependencies.readSimpleCache(HOME_CONNECTION_DESCRIPTOR_CONTINUITY_CACHE_KEY, tx);
+            return raw === null ? null : parseSerializedContinuity(raw);
+        },
+        readPublishedDescriptor: async (tx) => {
+            const raw = await dependencies.readSimpleCache(HOME_CONNECTION_DESCRIPTOR_PUBLISHED_CACHE_KEY, tx);
+            return raw === null ? null : HomeConnectionDescriptorV1Schema.parse(JSON.parse(raw));
+        },
+        clearPublishedDescriptor: async (tx) => {
+            await (tx ?? db).simpleCache.deleteMany({ where: { key: HOME_CONNECTION_DESCRIPTOR_PUBLISHED_CACHE_KEY } });
+        },
+        write: async (continuity, tx, holderDescriptor) => {
+            if (!holderDescriptor) return await writeContinuity(continuity, tx);
+            const commitPublication = async (publicationTx: Tx) => {
+                const result = await writeContinuity(continuity, publicationTx);
+                if (result.continuity.contentKey === continuity.contentKey) {
+                    const value = JSON.stringify({ ...holderDescriptor, revision: result.continuity.revision });
+                    await writeToSimpleCache(HOME_CONNECTION_DESCRIPTOR_PUBLISHED_CACHE_KEY, value, publicationTx);
+                }
+                return result;
+            };
+            return tx ? await commitPublication(tx) : await inTx(commitPublication);
         },
     };
 }

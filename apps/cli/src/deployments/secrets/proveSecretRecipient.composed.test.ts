@@ -7,6 +7,7 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { DeploymentActionInputSchemasV1, DeploymentBackupRestoreInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentDomainHeaderV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { MACHINE_PREPARED_BIRTH_PROJECTION_V1, MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
@@ -28,6 +29,16 @@ import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secret
 import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { openMachineSecretGrant } from './machineSecretGrant';
 import { machineSecretGrantTestKeys, publishedMachineInstallationRow, readMachineSecretGrantTestSeedForIdentity, serveHomeIdentity } from './machineSecretGrant.testkit';
+import { createCliDeploymentActionDeps } from '../createCliDeploymentActionDeps';
+import { createDeploymentRestoreActionForHost } from '../actions/restore';
+import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
+import { evaluateWorkflowCondition, resolveWorkflowActionFieldBinding, type WorkflowValueResolutionRuntime } from '@/daemon/workflows/input';
+import { DeploymentBackupRunResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { BACKUP_VAULT_DESTINATION_REF_V1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
+import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows';
+import { createDeploymentDataMoveWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/deploymentDataMoveV1';
 import { resolveEnvironmentCreatePreviewForHost } from '../prepareEnvironmentCreateForHost';
 import { requireLiveDeploymentEnvironmentForHost } from '../readEnvironmentForHost';
 import { createPrepareEnvironmentContentForHost } from '../prepareEnvironmentContentForHost';
@@ -58,6 +69,7 @@ const testComputer = async (name: string, fill: number) => {
 
 /** The Home over HTTP: its admission and Machine rows are the inputs under test; everything above HTTP is real. */
 async function home(options: Readonly<{ bindings?: readonly EnvironmentSecretBindingV1[]; environmentId?: string;
+    backup?: DeploymentEnvironmentContentV1['backup'];
     /** A Team Environment: its other members, and the Home, can write content for this person. */
     team?: true; confirmed?: DeploymentEnvironmentContentV1['confirmedSecretRecipients'];
     previewOf?: string; runtime?: { machineId: string; installationId: string }; buildMachineId?: string }> = {}) {
@@ -71,9 +83,11 @@ async function home(options: Readonly<{ bindings?: readonly EnvironmentSecretBin
     const detail = createDeploymentEnvironmentDetailV1();
     const environment = { ...detail.environment, serverId: homeId, buildMachineId: options.buildMachineId,
         ...(options.environmentId ? { id: options.environmentId } : {}),
-        ...(options.team ? { owner: { kind: 'team' as const, teamId: 'team' } } : {}) };
+        owner: options.team ? { kind: 'team' as const, teamId: 'team' } : { kind: 'account' as const, accountId: me.accountId },
+        createdByAccountId: me.accountId };
     const repository = { kind: 'github' as const, deployment: 'https://github.com', repository: 'owner/app' };
     const content = { ...detail.content, bindings: options.bindings ?? [],
+        ...(options.backup ? { backup: options.backup } : {}),
         ...(options.runtime ? { definition: { kind: 'repository' as const, ref: 'main', compose: { path: 'compose.yaml', profiles: [], services: [] } } } : {}),
         ...(options.confirmed ? { confirmedSecretRecipients: options.confirmed } : {}),
         ...(options.previewOf ? { previewProvenance: { v: 1 as const, templateEnvironmentId: options.previewOf, runtimeTargetLinkId: 'link',
@@ -154,7 +168,10 @@ async function home(options: Readonly<{ bindings?: readonly EnvironmentSecretBin
     const scope = { serverId: homeId, environmentId: environment.id, expectedRevision: environment.revision };
     const prepareContent = createPrepareEnvironmentContentForHost({ credentials, serverHttpBaseUrl, accountArtifacts,
         resolveRequestHeaders: () => ({ Authorization: `Bearer ${token}` }) });
-    return { ...state, state, mine, credentials, contentRoot, scope, environment, repository,
+    const carrier = createCliDeploymentActionDeps({ serverHttpBaseUrl, prepareBindings: prepare, admitAccount: () => null,
+        resolveRequestHeaders: () => ({ Authorization: `Bearer ${token}` }),
+        async dispatchReceipt() { throw new Error('Seal preparation must not dispatch a deployment'); } });
+    return { ...state, state, mine, credentials, contentRoot, scope, environment, repository, dispatch: carrier.deploymentAction!,
         async readPreviewTemplate() {
             const artifact = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => accountArtifacts.read(environment.contentArtifactId,
                 { prepareRecipients: false, includeSharedAudience: false }));
@@ -196,7 +213,7 @@ async function home(options: Readonly<{ bindings?: readonly EnvironmentSecretBin
 it('seals to the person’s own computer and names it', async () => {
     const f = await home();
     const prepared = await f.save();
-    if ('errorCode' in prepared) throw new Error(JSON.stringify(prepared));
+    if (!('grants' in prepared)) throw new Error(JSON.stringify(prepared));
     expect(prepared.secretRecipients).toEqual([{ machineId: f.mine.wire.machineId, owner: 'you' }]);
     expect(prepared.grants).toHaveLength(1);
     expect(await openMachineSecretGrant({ grant: prepared.grants[0]!, machineId: f.mine.wire.machineId,
@@ -213,7 +230,7 @@ it.each([
     f.state.rows.set(unbound.wire.machineId, publishedMachineInstallationRow({ installation: unbound.wire, owner: me }));
     const refused = await f.save(present ? undefined : workflowStep);
     expect(shown(refused)).toMatchObject({ ok: false, errorCode: 'installation_key_unbound', effectAttempted: false,
-        details: remedy('Update or restart Happier on unbound-computer') });
+        details: remedy('update or restart Happier on unbound-computer') });
     expect(refused).not.toHaveProperty('grants');
     expect(f.state.artifactWrites).toBe(0);
 });
@@ -232,7 +249,7 @@ it('names another person’s computer when a person saves, and refuses it in a W
     f.state.preparation = { runtimeInstallations: [f.mine.wire, theirs.wire] };
     f.state.rows.set(theirs.wire.machineId, publishedMachineInstallationRow({ installation: theirs.wire, owner: teammate }));
     const prepared = await f.save();
-    if ('errorCode' in prepared) throw new Error(JSON.stringify(prepared));
+    if (!('grants' in prepared)) throw new Error(JSON.stringify(prepared));
     expect(prepared.secretRecipients).toEqual([{ machineId: 'my-computer', owner: 'you' }, { machineId: 'team-server', owner: teammate }]);
     expect(prepared.grants).toHaveLength(2);
     const writes = f.state.artifactWrites;
@@ -432,6 +449,96 @@ it.each(['unbound', 'someone else’s'] as const)('sends the backup password onl
     expect(await f.run(input)).toMatchObject({ grants: [{ machineId: 'destination' }] });
 });
 
+it.each(['Duplicate', 'Move', 'ordinary destination'] as const)('handles a cross-Machine seal for %s through restore', async journey => {
+    const environmentId = 'source-environment';
+    const source = { schemaVersion: 1 as const, kind: 'dump' as const, environmentId, sourceId: 'database', configRevision: 1,
+        repositoryId: 'a'.repeat(64), producerChecksumSha256: 'b'.repeat(64),
+        snapshot: { snapshotId: 'c'.repeat(64), treeId: 'd'.repeat(64), hostname: 'source', time: '2026-11-28T00:00:00Z',
+            paths: ['/database.dump'], tags: [] }, totalBytesProcessed: 100, totalFilesProcessed: 1 };
+    const configuration = { configRevision: 1, destinationRef: journey === 'ordinary destination'
+        ? { pluginId: BACKUP_VAULT_DESTINATION_REF_V1.pluginId, localId: 's3' } : BACKUP_VAULT_DESTINATION_REF_V1,
+        occurrenceId: 'backup-storage', config: {}, credentialBindings: [], sources: [
+            { kind: 'dump', sourceId: source.sourceId, service: 'postgres', consistency: 'logical' },
+        ], ownership: { environmentId, prefix: environmentId }, retention: { kind: 'keepEverything' } } satisfies NonNullable<DeploymentEnvironmentContentV1['backup']>;
+    const f = await home({ environmentId, backup: structuredClone(configuration) });
+    const target = { serverId: homeId, environmentId: 'destination-environment', machineId: 'destination',
+        installationId: 'destination-installation', targetLinkId: 'destination-link', deploymentId: 'destination-deployment', expectedRevision: 7 };
+    const destination = { kind: 'database' as const, service: 'postgres', database: 'app' };
+    const nativeDestination = { service: destination.service, database: destination.database, adapter: 'postgres-v1' as const,
+        environmentId: target.environmentId, revision: target.expectedRevision,
+        stagingDatabase: 'app_staging', recoveryDatabase: 'app_recovery', databaseExists: true, hasMeaningfulData: false, writerServices: [] };
+    const origin = { environmentId, targetLinkId: 'source-link' };
+    const capture = { source, configuration, target: { service: destination.service, database: destination.database, adapter: 'postgres-v1' },
+        sourceFormat: 'postgresCustom', repository: { repository: '/repository' } } as const;
+    const backup = DeploymentBackupRunResultV1Schema.parse({ kind: 'verified', operationId: 'backup-run', manifests: [source], restoreCaptures: [capture] });
+    const results = new Map<string, unknown>([['backup', backup]]);
+    const workflow = walkWorkflowBlocks(createDeploymentDataMoveWorkflowV1().blocks);
+    const runtime: WorkflowValueResolutionRuntime = {
+        inputs: { dataMove: normalizeStrictJsonValue({ serverId: homeId, origin, restoreTarget: { ...target, destination },
+            backupTarget: { ...f.scope, machineId: f.mine.wire.machineId, installationId: f.mine.wire.installationId } }) },
+        item: { value: source, index: 0, position: 1, count: 1 },
+        async resolveResult({ blockId }) { return normalizeStrictJsonValue(results.get(blockId)); },
+        async resolveWorkspace() { throw new Error('No workspace expected'); },
+    };
+    const moveInput = async (id: string) => {
+        const block = workflow.find(candidate => candidate.id === id);
+        if (block?.kind !== 'action') throw new Error(`Missing Action ${id}`);
+        return Object.fromEntries(await Promise.all(Object.entries(block.input ?? {})
+            .map(async ([name, binding]) => [name, await resolveWorkflowActionFieldBinding(binding, runtime)])));
+    };
+    const context: ActionExecutorContext = journey === 'Move' ? workflowStep : { surface: 'ui', authority: 'present_user' };
+    const seal = await f.dispatch(DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, journey === 'Move'
+        ? DeploymentActionInputSchemasV1[DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1].parse(await moveInput('copyRestoreSeal'))
+        : { ...f.scope, copyRestoreSeal: { machineId: target.machineId, installationId: target.installationId } }, context);
+    expect(vi.mocked(axios.request).mock.calls.filter(([request]) => request.method !== 'GET')).toEqual([]);
+    expect(f.state.artifactWrites).toBe(0);
+    if (journey === 'ordinary destination') {
+        expect(seal).toMatchObject({ ok: false, errorCode: 'backup_required' });
+        return;
+    }
+    expect(seal).toEqual({ ok: true, environmentId, revision: f.scope.expectedRevision });
+    results.set('copyRestoreSeal', seal);
+    if (journey === 'Move') {
+        const gate = workflow.find(block => block.id === 'copyRestoreSealSucceeded');
+        if (gate?.kind !== 'if') throw new Error('Move must consume the seal result');
+        expect(await evaluateWorkflowCondition(gate.when, runtime)).toBe(true);
+    }
+
+    vi.mocked(identityStore.readInstallationIdentityIfExistsSync).mockReturnValue({
+        ...identityStore.readInstallationIdentityIfExistsSync()!, installationId: target.installationId,
+    });
+    const operations = createHostActionOperationRuntime({ machineId: target.machineId, serverId: homeId,
+        custodyBinding: { serverId: homeId, installationId: target.installationId }, resolveAccountId: async () => me.accountId });
+    const restore = createDeploymentRestoreActionForHost({ ...target, async assertCurrent() {},
+        readBackupOperations: (requestTarget, caller) => operations.readDeploymentBackupOperations({ target: requestTarget, context: caller }),
+        readPreparation: (operationId, caller) => operations.readRestorePreparation({ operationId, context: caller }),
+        async restore(request) {
+            if (request.input.mode === 'prepare') {
+                expect(request.backup).toEqual({ manifest: source, capture, carried: true });
+                return { kind: 'prepared', configuration: structuredClone(configuration), prepared: { kind: 'prepared',
+                    operationId: 'prepare-restore', source, sourceFormat: 'postgresCustom', destination: nativeDestination, repository: capture.repository } };
+            }
+            expect(request.prepared?.configuration).toEqual(configuration);
+            return { kind: 'restored', verified: true, nextAction: 'none', source, steps: [], destination: nativeDestination };
+        },
+    });
+    const restoreContext = (operationId: string): ActionExecutorContext => ({ ...context, runtimeAccountId: me.accountId,
+        operationAcceptance: { actionId: DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, operationId, accept() {} } });
+    const duplicateOperands = { ...target, destination, source: { kind: 'repository' as const, origin, backup,
+        backupOperationId: 'backup-run', snapshotId: source.snapshot.snapshotId } };
+    const prepareInput = DeploymentBackupRestoreInputV1Schema.parse(journey === 'Move' ? await moveInput('prepareRestore')
+        : { ...duplicateOperands, mode: 'prepare' });
+    const prepared = await restore(prepareInput, restoreContext('prepare-restore'));
+    expect(prepared).toMatchObject({ kind: 'prepared', operationId: 'prepare-restore' });
+    operations.store.create({ operationId: 'prepare-restore', actionId: DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, title: 'Prepare restore',
+        scope: { accountId: me.accountId, machineId: target.machineId }, cancellation: 'supported', inputIdentity: JSON.stringify(prepareInput) });
+    operations.store.succeed('prepare-restore', prepared);
+    results.set('prepareRestore', prepared);
+    const confirmInput = DeploymentBackupRestoreInputV1Schema.parse(journey === 'Move' ? await moveInput('restore')
+        : { ...duplicateOperands, mode: 'confirm', prepareOperationId: 'prepare-restore' });
+    expect(await restore(confirmInput, restoreContext('restore'))).toMatchObject({ kind: 'restored', verified: true });
+});
+
 it('sends the tunnel token to no computer when one of them is unproven', async () => {
     const f = await home();
     const unbound = await testComputer('unbound-computer', 67);
@@ -461,7 +568,7 @@ it.each([2, 20])('reads the receiving computers once for %i of them', async coun
     for (const { wire } of computers) f.state.rows.set(wire.machineId, publishedMachineInstallationRow({ installation: wire, owner: me,
         boundBy: { homeId, accountId: me.accountId, contentRoot: f.contentRoot } }));
     const prepared = await f.save();
-    if ('errorCode' in prepared) throw new Error(JSON.stringify(prepared));
+    if (!('grants' in prepared)) throw new Error(JSON.stringify(prepared));
     expect(prepared.grants).toHaveLength(count);
     expect(f.state.machineReads).toBe(1);
 });

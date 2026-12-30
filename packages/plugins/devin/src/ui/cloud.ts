@@ -8,7 +8,7 @@ export const DEVIN_CLOUD_UI = {
   environment: {
     requiredKey: key('environmentRequired'),
     fields: [
-      { key: 'organizationId', labelKey: key('organization'), kind: 'text', pattern: DEVIN_CLOUD_ORGANIZATION_ID_PATTERN.source, testId: 'new-session-devin-cloud-organization' },
+      { key: 'organizationId', labelKey: key('organization'), kind: 'text', defaultFromProviderIdentity: 'organizationId', pattern: DEVIN_CLOUD_ORGANIZATION_ID_PATTERN.source, testId: 'new-session-devin-cloud-organization' },
       { key: 'repo', labelKey: key('repository'), kind: 'text', pattern: DEVIN_CLOUD_REPOSITORY_PATTERN.source, placeholder: 'owner/repository', testId: 'new-session-devin-cloud-repository' },
     ],
     selection: { kind: 'savedId', separator: '/' },

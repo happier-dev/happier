@@ -27,6 +27,10 @@ import { createHostReviewedChildPortV1, invokeHostReviewedChildV1 } from '@happi
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { projectDeploymentNativeAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { createCliMachineActionTransport } from '@/session/actions/cliActionDeps/machineTransport';
+import { describeExecutionRunProtocolV2 } from '@/session/actions/cliActionDeps/preflight';
+import { executionRunsCapability } from '@/capabilities/registry/toolExecutionRuns';
+import { createCapabilitiesService } from '@/capabilities/service';
+import { CHECKLIST_IDS } from '@/capabilities/checklistIds';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
@@ -89,7 +93,14 @@ async function createHome(ownerToken: string | null, keys?: Readonly<{ publicKey
     socket.on(SOCKET_RPC_EVENTS.CALL, async (request, acknowledge) => {
       calls.push(request.method);
       const opened = await socketRpcCodec.decodeRequestParams(content, request.params, request.method);
-      acknowledge(request.method === 'old:status'
+      if (request.method === `current:${RPC_METHODS.CAPABILITIES_DESCRIBE}`) {
+        const capabilities = createCapabilitiesService({ capabilities: [executionRunsCapability],
+          checklists: { [CHECKLIST_IDS.NEW_SESSION]: [], [CHECKLIST_IDS.MACHINE_DETAILS]: [] },
+          buildContext: async () => { throw new Error('Describe must not discover native capabilities'); } });
+        acknowledge({ ok: true, result: await socketRpcCodec.encodeResponse(content, capabilities.describe(), opened.callId) });
+        return;
+      }
+      acknowledge(request.method === 'old:status' || request.method === `old:${RPC_METHODS.CAPABILITIES_DESCRIBE}`
         ? { ok: false, error: RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE }
         : { ok: true, result: await socketRpcCodec.encodeResponse(content, { status: 'running' }, opened.callId) });
     });
@@ -297,6 +308,21 @@ describe('Machine RPC replacement Home custody', () => {
     await expect(invoke()).rejects.toMatchObject({ code: 'machine_target_not_current', reason: 'requester_not_current' });
     expect(owner.calls).toHaveLength(2);
   });
+  it('does not use a replacement Machine to answer an exact Run preflight', async () => {
+    const credentials = { token: 'captured-owner-account', encryption: null } as const;
+    const owner = await createHome(credentials.token);
+    const { callMachineAction } = createCliMachineActionTransport({
+      credentials, serverHttpBaseUrl: owner.url,
+    });
+    const requirement = { detachedScope: true, startAndWait: false, exactInputResults: true,
+      runScopedAgentBindings: false, secretReferenceOverlay: false };
+    await expect(describeExecutionRunProtocolV2(callMachineAction, 'current', requirement))
+      .resolves.toEqual({ ok: true, exactMachineId: 'current' });
+    await expect(describeExecutionRunProtocolV2(callMachineAction, 'old', requirement))
+      .resolves.toMatchObject({ ok: false });
+    expect(owner.calls).toEqual([`current:${RPC_METHODS.CAPABILITIES_DESCRIBE}`, `old:${RPC_METHODS.CAPABILITIES_DESCRIBE}`]);
+  });
+
   it('keeps the replacement lookup and successful retry on the captured Home', async () => {
     const credentials = { token: 'captured-owner-account', encryption: null } as const;
     const owner = await createHome(credentials.token);

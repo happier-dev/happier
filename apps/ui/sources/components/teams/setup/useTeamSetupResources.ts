@@ -1,8 +1,10 @@
 import * as React from 'react';
 import { useProjectSources } from '@/components/projects/sources/useProjectSources';
-import { useMachinePreset } from '@/components/settings/machines/managed/useMachinePresets';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { useMachinePreset, useMachinePresets } from '@/components/settings/machines/managed/useMachinePresets';
 import type { TeamSectionContext } from '@/components/settings/teams/teamSectionContext';
 import { useOpenedTeamCredentialDisplayNames } from '@/components/settings/teams/credentials/teamCredentialPrivateLabels';
+import { useLockedTeamLabel } from '@/components/settings/teams/useLockedTeamLabel';
 import { useTeamCredentialResourceCatalog } from '@/hooks/teams/useTeamCredentialResources';
 import { useTeamSharedResourcesSummary } from '@/hooks/teams/useTeamSharedResourcesSummary';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
@@ -35,13 +37,23 @@ export function readTeamSetupOffer(input: Readonly<{
 /** Preset and Source detail shared by Joined and Setup. */
 function useTeamSetupResourceDetails(context: TeamSetupResourceContext) {
     const defaults = context.team.policy.managedDefaults;
-    const managedDefaults = readManagedSessionDefaults({
+    const managedDefaults = context.preview ? null : readManagedSessionDefaults({
         serverId: context.scope.serverId, teamId: context.address.teamId,
         memberAccountId: context.scope.accountId, agentTargetKey: '',
         context: buildManagedSessionDefaultsContext({ team: context.team, primaryTeamId: context.address.teamId }),
     });
-    const placement = managedDefaults.status === 'ready' ? managedDefaults.defaults.placement.value : undefined;
-    const preset = useMachinePreset(context.scope.serverId, !context.preview && placement?.kind === 'preset' ? placement.presetId : '');
+    const placement = managedDefaults?.status === 'ready' ? managedDefaults.defaults.placement.value : undefined;
+    const preset = useMachinePreset(context.scope.serverId, placement?.kind === 'preset' ? placement.presetId : '');
+    const teamPlacement = context.preview && defaults?.team.placement?.kind === 'preset' ? defaults.team.placement : null;
+    const { serverId } = context.scope;
+    const previewHome = teamPlacement && getServerProfileById(serverId)?.serverIdentityId === teamPlacement.homeId;
+    const teamPresets = useMachinePresets(previewHome ? [serverId] : [], undefined, {
+        sharedWithTeamId: context.address.teamId,
+    });
+    const previewPreset = teamPlacement ? {
+        row: teamPresets.presetsByServerId[serverId]?.find(row => row.id === teamPlacement.presetId && row.sharedWithTeamScope === 'team'),
+        loading: teamPresets.statesByServerId[serverId]?.loading === true,
+    } : null;
     const sources = useProjectSources(context.scope, {
         lifetime: context.lifetime,
         sharedWithTeamId: context.address.teamId,
@@ -50,7 +62,8 @@ function useTeamSetupResourceDetails(context: TeamSetupResourceContext) {
     return {
         defaults,
         managedDefaultsStatus: context.team.policy.managedDefaultsStatus,
-        preset: !context.preview && placement?.kind === 'preset' ? preset : null,
+        preset: placement?.kind === 'preset' ? preset : null,
+        previewPreset,
         sources,
     };
 }
@@ -88,12 +101,14 @@ export function useTeamSetupResources(context: TeamSetupResourceContext) {
     const credentialDisplayNames = useOpenedTeamCredentialDisplayNames({
         scope: context.scope, resources: credentials.resources, enabled: credentialsEnabled,
     });
+    const lockedCredentialLabel = useLockedTeamLabel(context.scope, credentials.resources.map(resource => resource.displayName));
     return {
         ...summary,
         ...sourceKinds,
         credentials,
         credentialsEnabled,
         credentialDisplayNames,
+        lockedCredentialLabel,
     };
 }
 

@@ -13,6 +13,7 @@ import {
   type MachineVitalsTimeline,
 } from '@/components/machines/vitals/machineVitalsPresentation';
 import { formatVitalsPercent, resolveVitalsAxis, vitalsAreaWash } from '@/components/machines/vitals/vitalsFormat';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { describeActionExecutionPrerequisite, presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -32,18 +33,31 @@ export const MachineServiceUsageHistory = React.memo(function MachineServiceUsag
   machineId: string;
   serviceId: string;
   active: boolean;
+  replicas: readonly number[];
 }>) {
   const language = usePreferredLanguage();
   const { theme } = useUnistyles();
   const [range] = useMachineVitalsRange();
+  const [selected, setSelected] = React.useState<number>();
+  const [selectorOpen, setSelectorOpen] = React.useState(false);
+  const replica = selected !== undefined && props.replicas.includes(selected) ? selected : undefined;
+  const replicaItems = React.useMemo(() => [
+    { id: 'all', testID: 'machine-service-history-replica:all', title: t('machineServices.usage.allReplicas') },
+    ...props.replicas.map(number => ({ id: String(number), testID: `machine-service-history-replica:${number}`,
+      title: t('machineServices.usage.replica', { number }) })),
+  ], [props.replicas, language]);
   const usage = useMachineServiceUsageHistory({ serverId: props.serverId, machineId: props.machineId,
-    serviceId: props.serviceId, range, enabled: props.active });
+    serviceId: props.serviceId, replica, range, enabled: props.active });
   const read = React.useMemo(() => buildMachineServiceTimeline({ range, serviceId: props.serviceId, history: usage.history }),
     [range, props.serviceId, usage.history]);
-  // While another range reads, the last drawn history stays (never a flash of nothing); the axis still names the new range.
-  const lastDrawn = React.useRef<MachineVitalsTimeline | null>(null);
-  if (read) lastDrawn.current = read;
-  const timeline = read ?? (usage.status === 'loading' ? lastDrawn.current : null);
+  const history = usage.history;
+  const hasServiceHistory = history?.service?.serviceId === props.serviceId;
+  // While another range reads, keep the same service's history view and name the new range on its axis.
+  const serviceKey = JSON.stringify([props.serverId, props.machineId, props.serviceId]);
+  const lastDrawn = React.useRef<{ serviceKey: string; replica?: number; supported: boolean; timeline: MachineVitalsTimeline | null } | null>(null);
+  if (history) lastDrawn.current = { serviceKey, replica, supported: hasServiceHistory, timeline: read };
+  const retained = usage.status === 'loading' && lastDrawn.current?.serviceKey === serviceKey ? lastDrawn.current : null;
+  const timeline = read ?? (retained?.replica === replica ? retained?.timeline : null) ?? null;
   const freshness = usage.status === 'error' ? 'stale' : 'live';
   const axis = React.useMemo(() => resolveVitalsAxis(range, timeline, false), [range, timeline, language]);
   const accent = usageSignatureAccent(theme);
@@ -54,11 +68,18 @@ export const MachineServiceUsageHistory = React.memo(function MachineServiceUsag
     : null;
   const accessRefused = usage.status === 'error'
     && describeActionExecutionPrerequisite(usage.failure?.errorCode)?.recovery === 'access';
-  // The range picker shows with a history to draw; a service with none says so in one line, without a picker over nothing.
   return (
     <>
-      {timeline && charts ? (
+      {hasServiceHistory || retained?.supported ? (
         <ItemGroup header="none" surface="none">
+          {props.replicas.length ? (
+            <DropdownMenu testID="machine-service-history-replica" items={replicaItems}
+              open={selectorOpen} onOpenChange={setSelectorOpen}
+              itemTrigger={{ showSelectedDetail: false,
+                title: replica === undefined ? t('machineServices.usage.allReplicas') : t('machineServices.usage.replica', { number: replica }) }}
+              selectedId={replica === undefined ? 'all' : String(replica)}
+              onSelect={(id) => setSelected(id === 'all' ? undefined : Number(id))} />
+          ) : null}
           <MachineVitalsRangeBar freshness={NO_FRESHNESS} showRange />
         </ItemGroup>
       ) : null}
@@ -86,10 +107,9 @@ export const MachineServiceUsageHistory = React.memo(function MachineServiceUsag
             action={accessRefused ? undefined : { label: t('common.retry'), onPress: usage.retry }} />
         </ItemGroup>
       ) : timeline && charts || usage.status === 'loading' ? null : (
-        // An older Machine, or one that kept no minute for this service in the range: said, never drawn empty.
         <ItemGroup header="none" surface="none">
-          <SurfaceStateCard testID="machine-service-usage-history-none" size="line" kind="unavailable"
-            title={t('machineVitals.notReported')} />
+          <SurfaceStateCard testID="machine-service-usage-history-none" size="line" kind={hasServiceHistory ? 'empty' : 'unavailable'}
+            title={hasServiceHistory ? t('ui.pluginUi.empty') : t('machineVitals.notReported')} />
         </ItemGroup>
       )}
     </>

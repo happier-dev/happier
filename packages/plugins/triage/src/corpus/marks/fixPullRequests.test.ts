@@ -144,7 +144,10 @@ async function resolve(
     const sources = await readFixPullRequestSources({ collections: fixture.collections, sourceRelations: fixture.relations, entryRef: ERROR_REF });
     return resolveFixPullRequests(sources, {
         workflowSubjectOf,
-        presentationOf: (ref) => presentation[ref.entryId] ?? null,
+        observationOf: (ref) => {
+            const state = presentation[ref.entryId];
+            return state === undefined ? null : { presentation: state };
+        },
     });
 }
 
@@ -159,18 +162,18 @@ describe('fix pull request links', () => {
             linked: true, fixPullRequest: explicit, displayAtLink: ERROR_DISPLAY, nowMs: 1 });
         const base = await readFixPullRequestSources({ collections: fixture.collections, sourceRelations: fixture.relations, entryRef: ERROR_REF });
         const sources = { ...base, native: [{ entryRef: native, status: 'open' as const, display: { title: 'Native update' } }] };
-        const projected = resolveFixPullRequests(sources, { workflowSubjectOf, presentationOf: () => 'active' });
+        const projected = resolveFixPullRequests(sources, { workflowSubjectOf, observationOf: () => ({ presentation: 'active' }) });
         expect(projected.candidates.map(({ entryRef, origins }) => [entryRef.entryId, origins])).toEqual([
             ['explicit', ['user']], ['native', ['session', 'native']],
         ]);
         expect(projected.primary?.entryRef).toEqual(explicit);
         expect(resolveFixPullRequests({ ...sources, dismissed: [native], incomplete: true }, {
-            workflowSubjectOf, presentationOf: () => 'active',
+            workflowSubjectOf, observationOf: () => ({ presentation: 'active' }),
         })).toMatchObject({ candidates: [{ entryRef: explicit }], incomplete: true });
         expect((await readFixPullRequestSources({ collections: fixture.collections, sourceRelations: fixture.relations, entryRef: ERROR_REF })).linked)
             .toHaveLength(1);
         expect(resolveFixPullRequests({ ...sources, linked: [], coLinked: [], native: [{ ...sources.native[0]!, status: 'closed' }] }, {
-            workflowSubjectOf, presentationOf: () => null,
+            workflowSubjectOf, observationOf: () => null,
         }).primary).toBeNull();
     });
     it.each(['ready', 'failed'] as const)('discovers fix PRs through composed relations when the PR owner is %s', async (role) => {
@@ -180,7 +183,7 @@ describe('fix pull request links', () => {
         await link(fixture, GITHUB_ISSUE, 'session-a', 3_000);
         const result = await readTriageFixPullRequests({ v: 1, entryRef: ERROR_REF }, {
             collections: fixture.collections, sourceRelations: fixture.relations, nowMs: () => 5_000,
-            projection: { workflowSubjectOf, presentationOf: () => 'active' },
+            projection: { workflowSubjectOf, observationOf: () => ({ presentation: 'active' }) },
         });
         expect(result.candidates.map((candidate) => candidate.entryRef.entryId)).toEqual(role === 'ready' ? ['canonical'] : []);
         expect(result.incomplete).toBe(role === 'failed');
@@ -195,7 +198,7 @@ describe('fix pull request links', () => {
         const setupQueries = fixture.readCosts().linkQueries.length;
         const read = () => readTriageFixPullRequests({ v: 1, entryRef: ERROR_REF }, {
             collections: fixture.collections, sourceRelations: fixture.relations, nowMs: () => 5_000,
-            projection: { workflowSubjectOf, presentationOf: () => 'active' },
+            projection: { workflowSubjectOf, observationOf: () => ({ presentation: 'active' }) },
         });
         const first = await read();
         expect(first.incomplete).toBe(false);
@@ -218,7 +221,7 @@ describe('fix pull request links', () => {
         fixture.refuseSetQuery();
         const result = await readTriageFixPullRequests({ v: 1, entryRef: ERROR_REF }, {
             collections: fixture.collections, sourceRelations: fixture.relations, nowMs: () => 5_000,
-            projection: { workflowSubjectOf, presentationOf: () => 'active' },
+            projection: { workflowSubjectOf, observationOf: () => ({ presentation: 'active' }) },
         });
         expect(result).toMatchObject({ incomplete: false, primary: { entryRef: githubPr('corpus-fix'), origins: ['session'] } });
         expect(fixture.readCosts().linkQueries.slice(setupQueries)).toContainEqual(expect.objectContaining({
@@ -248,7 +251,7 @@ describe('fix pull request links', () => {
         const sources = await readFixPullRequestSources({ collections: fixture.collections, sourceRelations: fixture.relations, entryRef: ERROR_REF });
         const resolved = await readTriageFixPullRequests({ v: 1, entryRef: ERROR_REF }, {
             collections: fixture.collections, sourceRelations: fixture.relations, nowMs: () => 1_100,
-            projection: { workflowSubjectOf, presentationOf: () => null },
+            projection: { workflowSubjectOf, observationOf: () => null },
         });
         expect(resolved.candidates).toEqual([expect.objectContaining({ entryRef: pr, origins: ['session'] })]);
         expect(sources.coLinked).toHaveLength(MAX_TRIAGE_LINKED_SESSIONS_PAGE_SIZE_V1 + 110);
@@ -299,7 +302,7 @@ describe('fix pull request links', () => {
         }
         const result = await readTriageFixPullRequests({ v: 1, entryRef: ERROR_REF }, {
             collections: fixture.collections, sourceRelations: fixture.relations, nowMs: () => choices + 1,
-            projection: { workflowSubjectOf, presentationOf: () => 'active' },
+            projection: { workflowSubjectOf, observationOf: () => ({ presentation: 'active' }) },
         });
         expect(result.candidates).toHaveLength(choices);
         expect(result.incomplete).toBe(false);
@@ -333,7 +336,7 @@ describe('fix pull request links', () => {
             nowMs: () => 5_000,
             projection: {
                 workflowSubjectOf,
-                presentationOf: async (ref: TriageEntryRefV1) => ref.entryId === '41' ? 'closed' : 'resolved',
+                observationOf: async (ref: TriageEntryRefV1) => ({ presentation: ref.entryId === '41' ? 'closed' : 'resolved' }),
             },
         });
 
@@ -376,7 +379,7 @@ describe('fix pull request links', () => {
         const result = await readTriageFixPullRequests({ v: 1, entryRef: ERROR_REF }, {
             collections: fixture.collections, sourceRelations: fixture.relations,
             nowMs: () => 5_000,
-            projection: { workflowSubjectOf, presentationOf: async () => { throw new Error('Source unreachable'); } },
+            projection: { workflowSubjectOf, observationOf: async () => { throw new Error('Source unreachable'); } },
         });
         expect(result.primary).toMatchObject({ entryRef: githubPr('41'), status: 'unknown' });
         const controller = new AbortController();
@@ -385,7 +388,7 @@ describe('fix pull request links', () => {
             sourceRelations: fixture.relations,
             nowMs: () => 5_000,
             signal: controller.signal,
-            projection: { workflowSubjectOf, presentationOf: async () => {
+            projection: { workflowSubjectOf, observationOf: async () => {
                 controller.abort();
                 throw controller.signal.reason;
             } },
@@ -442,10 +445,10 @@ describe('fix pull request links', () => {
             displayAtLink: { title: 'Another issue', scopeLabel: 'acme/web' }, nowMs: 1000,
         });
         const sources = await readFixPullRequestSources({ collections: fixture.collections, sourceRelations: fixture.relations, entryRef: ERROR_REF });
-        expect(resolveFixPullRequests(sources, { workflowSubjectOf, presentationOf: () => 'active' }))
+        expect(resolveFixPullRequests(sources, { workflowSubjectOf, observationOf: () => ({ presentation: 'active' }) }))
             .toEqual({ candidates: [], primary: null, incomplete: false });
         // A stale display projection cannot stand in for an unavailable source descriptor.
-        const unavailable = resolveFixPullRequests(sources, { workflowSubjectOf: () => null, presentationOf: () => 'active' });
+        const unavailable = resolveFixPullRequests(sources, { workflowSubjectOf: () => null, observationOf: () => ({ presentation: 'active' }) });
         expect(unavailable.primary).toMatchObject({ entryRef: GITHUB_ISSUE, status: 'unknown' });
     });
 

@@ -1,11 +1,12 @@
 import { isPluginError, type JsonValue, type PluginCancellationOptions, type PluginContributionRef } from '@happier-dev/plugin-sdk';
+import { PromptInvocationAvailabilityV1Schema, type PromptInvocationAvailabilityV1 } from '@happier-dev/plugin-sdk/actions';
 import { ProtocolLaunchProfilePlacementPreferenceV1Schema, ProtocolLaunchProfileCheckoutPreferenceV1Schema } from '@happier-dev/plugin-sdk/protocol';
 import type { TriageSourceInstanceRefV1, TriageSourceWorkflowSubjectV1, TriageSessionHandoffInputV1 } from '@happier-dev/triage-protocol/v1';
 import { TriageReadActionsResultV1Schema } from '../actions/actionsCatalogProtocol.js';
 import { TRIAGE_READ_SESSION_HANDOFF_CHOICES_ACTION_REF_V1 } from '@happier-dev/triage-protocol/v1';
 import { planTriageOfferableActionsV1, planTriageOfferedActionsV1, type TriageActionV1 } from '../settings/actions.js';
 
-import type { TriageActionProfilePreferencesV1 } from './actionLaunch.js';
+import type { TriageActionProfilePreferencesV1, TriageCheckingMachineV1 } from './actionLaunch.js';
 import { resolveTriageActionPlacementV1 } from './actionLaunch.js';
 import { readTriageProjectRegistryV1 } from './projectCandidates.js';
 import type { TriageForgeIdentityV1 } from './launchPlacement.js';
@@ -18,10 +19,11 @@ export function resolveTriageActionPlacementFromRegistryV1(
     repository: TriageForgeIdentityV1 | undefined,
     registry: Awaited<ReturnType<typeof readTriageProjectRegistryV1>> | undefined,
     reviewSource?: TriageSourceInstanceRefV1['source'],
+    checkingMachine?: TriageCheckingMachineV1,
 ) {
     const projects = registry?.status === 'read' ? registry.projects : [];
     const placement = resolveTriageActionPlacementV1({
-        workspaceMode: action.workspaceMode, profile, forge: repository,
+        workspaceMode: action.workspaceMode, profile, forge: repository, checkingMachine,
         projects,
         registryComplete: registry?.status === 'read' && registry.complete,
     });
@@ -347,6 +349,7 @@ export type TriagePromptInvocationOptionV1 = Readonly<{
     token: string;
     title: string;
     allowArgs: boolean;
+    availableIn: PromptInvocationAvailabilityV1;
 }>;
 
 export type TriagePromptInvocationsReadV1 =
@@ -375,7 +378,8 @@ export async function readTriagePromptInvocationsV1(
         if (!isRecord(item)) continue;
         const id = readNonEmptyString(item.id);
         const token = readNonEmptyString(item.token);
-        if (id === null || token === null) continue;
+        const availability = PromptInvocationAvailabilityV1Schema.safeParse(item.availableIn);
+        if (id === null || token === null || !availability.success) continue;
         // A missing title is not a missing invocation: the token is what a
         // person types and it is enough to recognise one by.
         invocations.push({
@@ -383,6 +387,7 @@ export async function readTriagePromptInvocationsV1(
             token,
             title: readNonEmptyString(item.title) ?? token,
             allowArgs: item.allowArgs === true,
+            availableIn: availability.data,
         });
     }
     return {

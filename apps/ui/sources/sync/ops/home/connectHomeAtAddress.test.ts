@@ -3,8 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { RELEASED_SERVER_V0_2_1_FEATURES_JSON } from '@/dev/testkit/fixtures/releasedServerV021Compatibility';
+import type { ConnectHomeAtAddressInput } from './connectHomeAtAddress';
 
 const boundary = vi.hoisted(() => ({ fetch: vi.fn() }));
 
@@ -74,6 +77,7 @@ describe('connectHomeAtAddress', () => {
     const previousScope = process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE;
     let storage: ReturnType<typeof installLocalStorageMock>;
     let locks: ReturnType<typeof installWebLockManagerMock>;
+    let browser: Awaited<ReturnType<typeof installBrowserRuntimeForTests>> | undefined;
     let advertisedFeatures: unknown = featurePayload();
     let healthStatus = 200;
     let featuresStatus = 200;
@@ -102,6 +106,8 @@ describe('connectHomeAtAddress', () => {
     });
 
     afterEach(() => {
+        browser?.restore();
+        browser = undefined;
         vi.useRealTimers();
         locks.restore();
         storage.restore();
@@ -132,12 +138,10 @@ describe('connectHomeAtAddress', () => {
         serverUrl: string;
         source: 'manual' | 'url' | 'notification';
         signal: AbortSignal;
-        confirmInsecureHttp: () => Promise<boolean>;
-        confirmCanonicalUrl: () => Promise<boolean>;
+        confirmCanonicalUrl: ConnectHomeAtAddressInput['confirmCanonicalUrl'];
     }> = {}) {
         return {
             serverUrl: enteredUrl,
-            confirmInsecureHttp: vi.fn(async () => true),
             confirmCanonicalUrl: vi.fn(async () => true),
             ...overrides,
         };
@@ -296,10 +300,7 @@ describe('connectHomeAtAddress', () => {
         ['different origins', 'https://other.example.test/b'],
     ])('adds an independent Home on %s and keeps Home A signed in after reload', async (_placement, addressB) => {
         vi.resetModules();
-        const location = new URL('https://client.example.test/');
-        vi.stubGlobal('window', { ...windowEvents, location });
-        vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }));
-        vi.stubGlobal('location', location);
+        browser = await installBrowserRuntimeForTests({ url: 'https://client.example.test/' });
         const { operation, profiles } = await owner();
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const addressA = 'https://gateway.example.test/a';
@@ -378,20 +379,162 @@ describe('connectHomeAtAddress', () => {
         expect(profileFacts()).toEqual(before);
     });
 
-    it('asks before insecure remote HTTP and leaves declined addresses unsaved', async () => {
-        const { operation, before, profileFacts } = await owner();
-        const attempt = input({ serverUrl: 'http://home.example.test', confirmInsecureHttp: async () => false });
-        expect(await operation.connectHomeAtAddress(attempt)).toEqual({ kind: 'declined' });
-        expect(boundary.fetch).not.toHaveBeenCalled();
-        expect(profileFacts()).toEqual(before);
+    it('keeps a private address entered during first setup after its HTTPS endpoint is learned', async () => {
+        vi.stubGlobal('location', { protocol: 'http:' });
+        const { operation, profiles } = await owner();
+        const address = 'http://192.168.10.11:3005';
+        const descriptor = { v: 1 as const, homeServerIdentityId: homeIdentity, canonicalServerUrl: address,
+            revision: 1, endpoints: [{ kind: 'https' as const, url: 'https://edge.example.test' }] };
+        advertisedFeatures = createRootLayoutFeaturesResponse({
+            capabilities: { server: { canonicalServerUrl: address }, serverIdentity: { serverIdentityId: homeIdentity } },
+        });
+        expect(await operation.connectHomeAtAddress(input({ serverUrl: address, source: 'url' })))
+            .toMatchObject({ kind: 'connected' });
+        await profiles.reconcileServerProfileHomeConnectionDescriptor({
+            descriptor, serverUrl: address, observedServerIdentityId: homeIdentity,
+        });
+        profiles.resetServerProfilesRuntimeForTests();
+        expect(profiles.getSavedHomeConnectionAddress({ canonicalServerUrl: address, serverIdentityId: homeIdentity })).toBe(address);
     });
 
-    it('connects to an HTTP address on a tailnet without a question', async () => {
+    it.each(['url', 'manual'] as const)('moves a Home with a known HTTPS address to private HTTP only when it is typed (%s)', async (source) => {
+        vi.stubGlobal('location', { protocol: 'http:' });
+        const address = 'http://192.168.10.11:3005';
+        const secureAddress = 'https://edge.example.test';
+        const [{ MMKV }, { scopedStorageId }] = await Promise.all([import('react-native-mmkv'), import('@/utils/system/storageScope')]);
+        const savedProfiles = new MMKV({ id: scopedStorageId('server-profiles', process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE!) });
+        savedProfiles.set('server-state-v1', JSON.stringify({ activeServerId: 'saved', servers: { saved: {
+            id: 'saved', name: 'Saved Home', serverUrl: address, source: 'qr', serverIdentityId: homeIdentity,
+            homeConnectionDescriptor: { v: 1, homeServerIdentityId: homeIdentity, canonicalServerUrl: address,
+                revision: 1, endpoints: [{ kind: 'https', url: secureAddress }] },
+        } } }));
+        advertisedFeatures = createRootLayoutFeaturesResponse({
+            capabilities: { server: { canonicalServerUrl: address }, serverIdentity: { serverIdentityId: homeIdentity } },
+        });
+        const { operation, profiles } = await owner();
+        const target = { canonicalServerUrl: address, serverIdentityId: homeIdentity };
+        expect(profiles.getSavedHomeConnectionAddress(target)).toBe(secureAddress);
+        expect(await operation.connectHomeAtAddress(input({ serverUrl: address, source }))).toMatchObject({ kind: 'connected' });
+        expect(profiles.getSavedHomeConnectionAddress(target)).toBe(source === 'url' ? secureAddress : address);
+    });
+
+    it.each((['manual', 'url', 'notification'] as const).flatMap(source => [
+        'http://home.tailnet.ts.net:3005', 'http://192.168.10.11:3005', 'http://127.0.0.1:3005', 'http://localhost:3005', 'http://[::1]:3005',
+    ].map(address => ({ source, address }))))('connects a new Home at $address without a question ($source)', async ({ source, address }) => {
+        vi.stubGlobal('location', { protocol: 'http:' });
         const { operation } = await owner();
-        const confirmInsecureHttp = vi.fn(async () => false);
-        const result = await operation.connectHomeAtAddress(input({ serverUrl: 'http://home.tailnet.ts.net:3005', confirmInsecureHttp }));
-        expect(result.kind).not.toBe('declined');
-        expect(confirmInsecureHttp).not.toHaveBeenCalled();
+        const attempt = input({ serverUrl: address, source });
+        expect(await operation.connectHomeAtAddress(attempt))
+            .toMatchObject({ kind: 'connected', profile: { addressSelection: { enteredUrl: address } } });
+        expect(attempt.confirmCanonicalUrl).not.toHaveBeenCalled();
+    });
+
+    it.each(['url', 'notification'] as const)('asks before a %s moves a saved Home to another private HTTP address', async source => {
+        vi.stubGlobal('location', { protocol: 'http:' });
+        const address = 'http://192.168.10.11:3005';
+        const offered = 'http://192.168.10.12:3005';
+        advertisedFeatures = createRootLayoutFeaturesResponse({
+            capabilities: { server: { canonicalServerUrl: address }, serverIdentity: { serverIdentityId: homeIdentity } },
+        });
+        const { operation, profileFacts } = await owner();
+        expect(await operation.connectHomeAtAddress(input({ serverUrl: address }))).toMatchObject({ kind: 'connected' });
+        const saved = profileFacts();
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        await TokenStorage.setCredentialsForServerUrl(address, { serverId: homeIdentity }, { token: 'eyJhbGciOiJub25lIn0.eyJzdWIiOiJhY2NvdW50X2EifQ.sig' });
+        boundary.fetch.mockClear();
+        const attempt = input({ serverUrl: offered, source, confirmCanonicalUrl: vi.fn(async () => false) });
+        expect(await operation.connectHomeAtAddress(attempt)).toEqual({ kind: 'declined' });
+        expect(attempt.confirmCanonicalUrl).toHaveBeenCalledWith(expect.objectContaining({ previousUrl: address, nextUrl: offered }));
+        expect(JSON.stringify(boundary.fetch.mock.calls)).not.toContain('eyJzdWIiOiJhY2NvdW50X2EifQ');
+        expect(profileFacts()).toEqual(saved);
+    });
+
+    it.each(['http://localhost:3005', 'http://192.168.10.11:3005'])(
+        'reconnects at the address already in use %s with an HTTPS main address', async address => {
+            vi.stubGlobal('location', { protocol: 'http:' });
+            const { operation, profiles } = await owner();
+            expect(await operation.connectHomeAtAddress(input({ serverUrl: address }))).toMatchObject({ kind: 'connected' });
+            const reconnect = input({ serverUrl: address, source: 'url' });
+            expect(await operation.connectHomeAtAddress(reconnect)).toMatchObject({ kind: 'connected' });
+            const { resolveHomeConnectionAddress } = await import('@/sync/domains/server/homeAddressSelection');
+            const saved = profiles.getServerProfileById(homeIdentity)!;
+            expect(resolveHomeConnectionAddress(saved)).toBe(address);
+            expect(saved.canonicalServerUrl).toBe(canonicalUrl);
+            expect(reconnect.confirmCanonicalUrl).not.toHaveBeenCalled();
+        },
+    );
+
+    it.each(['http://localhost:3005', 'http://192.168.10.11:3005'])(
+        'keeps the typed address %s without replacing the saved HTTPS main address', async address => {
+            vi.stubGlobal('location', { protocol: 'http:' });
+            const { operation, profiles } = await owner();
+            expect(await operation.connectHomeAtAddress(input({ serverUrl: canonicalUrl }))).toMatchObject({ kind: 'connected' });
+            const typed = input({ serverUrl: address, source: 'manual' });
+            expect(await operation.connectHomeAtAddress(typed)).toMatchObject({ kind: 'connected' });
+            const { resolveHomeConnectionAddress } = await import('@/sync/domains/server/homeAddressSelection');
+            const saved = profiles.getServerProfileById(homeIdentity)!;
+            expect(resolveHomeConnectionAddress(saved)).toBe(address);
+            expect(saved.canonicalServerUrl).toBe(canonicalUrl);
+            expect(typed.confirmCanonicalUrl).toHaveBeenCalledTimes(1);
+        },
+    );
+
+    it('uses the typed HTTP address of a signed-in Home without accepting its HTTP descriptor', async () => {
+        vi.stubGlobal('location', { protocol: 'http:' });
+        const { operation, profiles } = await owner();
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { resolveHomeConnectionAddress } = await import('@/sync/domains/server/homeAddressSelection');
+        const descriptor = { v: 1 as const, homeServerIdentityId: homeIdentity, canonicalServerUrl: canonicalUrl,
+            revision: 7, endpoints: [{ kind: 'https' as const, url: canonicalUrl }] };
+        await profiles.adoptHomeProfile({ descriptor, source: 'manual' });
+        const credentials = { token: 'eyJhbGciOiJub25lIn0.eyJzdWIiOiJhY2NvdW50X2EifQ.sig' };
+        await TokenStorage.setCredentialsForServerUrl(canonicalUrl, { serverId: homeIdentity }, credentials);
+        const address = 'http://192.168.10.11:3005';
+        advertisedFeatures = {
+            ...createRootLayoutFeaturesResponse({ capabilities: {
+                server: { canonicalServerUrl: address }, serverIdentity: { serverIdentityId: homeIdentity },
+            } }),
+            homeConnectionDescriptor: { ...descriptor, revision: 8, canonicalServerUrl: address, endpoints: [{ kind: 'https', url: address }] },
+        };
+        const attempt = input({ serverUrl: address, source: 'manual' });
+        const result = await operation.connectHomeAtAddress(attempt);
+        expect(result).toMatchObject({ kind: 'connected', profile: {
+            canonicalServerUrl: canonicalUrl, homeConnectionDescriptor: descriptor,
+        } });
+        expect(resolveHomeConnectionAddress(profiles.getServerProfileById(homeIdentity)!)).toBe(address);
+        expect(await TokenStorage.getCredentialsForServerUrl(canonicalUrl, { serverId: homeIdentity })).toEqual(credentials);
+    });
+
+    it.each(['url', 'notification'] as const)('reports an HTTPS downgrade from a %s and keeps the selected address', async source => {
+        vi.stubGlobal('location', { protocol: 'http:' });
+        const { operation, before, profileFacts } = await owner();
+        expect(await operation.connectHomeAtAddress(input({ serverUrl: canonicalUrl }))).toMatchObject({ kind: 'connected' });
+        const saved = profileFacts();
+        expect(saved).not.toEqual(before);
+        expect(await operation.connectHomeAtAddress(input({ serverUrl: 'http://localhost:3005', source })))
+            .toMatchObject({ kind: 'invalid_address', secureAddress: canonicalUrl });
+        expect(profileFacts()).toEqual(saved);
+    });
+
+    it.each([
+        ['http://home.example.test', { kind: 'invalid_address', needsHttps: true }],
+        ['http://203.0.113.7:3005', { kind: 'invalid_address', needsHttps: true }],
+        ['not an address', { kind: 'invalid_address' }],
+        ['http://user:password@home.example.test', { kind: 'invalid_address' }],
+    ])('tells an address that only lacks HTTPS from one that is wrong (%s)', async (serverUrl, expected) => {
+        const { operation, before, profileFacts } = await owner();
+        expect(await operation.connectHomeAtAddress(input({ serverUrl }))).toEqual(expected);
+        // Signed in, the same connection runs as an Action, whose published answer holds only the kind.
+        const { createMachineConnectionActionDeps } = await import('@/sync/ops/actions/machineConnectionActionDeps');
+        const delivered = vi.fn();
+        const answer = await createMachineConnectionActionDeps({ homeAddressDelivery: {
+            onResult: delivered, confirmCanonicalUrl: async () => false,
+        } }).homeConnect?.({ address: serverUrl, acceptCanonicalUrl: false }, { surface: 'ui' });
+        const { HomeConnectOutputSchema } = await import('@happier-dev/protocol');
+        expect(HomeConnectOutputSchema.safeParse(answer).success).toBe(true);
+        expect(delivered).toHaveBeenCalledWith(expected);
+        expect(boundary.fetch).not.toHaveBeenCalled();
+        expect(profileFacts()).toEqual(before);
     });
 
     it('retains the Home readiness cause without saving an unreachable address', async () => {
@@ -408,13 +551,13 @@ describe('connectHomeAtAddress', () => {
 
     it('does not save browser-blocked mixed content', async () => {
         const { operation, before, profileFacts } = await owner();
-        expect(await operation.connectHomeAtAddress(input({ serverUrl: 'http://home.example.test' })))
+        expect(await operation.connectHomeAtAddress(input({ serverUrl: 'http://192.168.10.11' })))
             .toEqual({ kind: 'mixed_content' });
         expect(boundary.fetch).not.toHaveBeenCalled();
         expect(profileFacts()).toEqual(before);
     });
 
-    it('keeps the reached HTTPS Home for recovery when its canonical audience is HTTP', async () => {
+    it('keeps the known HTTPS Home and its signing anchor when the Home announces HTTP', async () => {
         const httpAudience = 'http://happier-home.localhost:3033';
         const location = new URL('/restore/manual', enteredUrl);
         location.searchParams.set('server', enteredUrl);
@@ -445,7 +588,7 @@ describe('connectHomeAtAddress', () => {
 
         const { resolveHomeKeyChallengeExpectedAudience } = await import('@/auth/flows/resolveHomeAuthenticationTarget');
         expect(resolveHomeKeyChallengeExpectedAudience({ kind: 'saved_profile', profileRef: result.profile.id }))
-            .toEqual({ origin: httpAudience, serverIdentityId: homeIdentity });
+            .toEqual({ origin: enteredUrl, serverIdentityId: homeIdentity });
         const { createEndpointReadinessProbe } = await import('@/sync/runtime/connectivity/createEndpointReadinessProbe');
         const active = profiles.getActiveServerSnapshot();
         await expect(createEndpointReadinessProbe({ endpoint: active.runtimeOrigin ?? active.serverUrl, token: null })())
@@ -626,7 +769,7 @@ describe('connectHomeAtAddress', () => {
                 expect(await TokenStorage.getCredentialsForServerUrl(canonicalUrl, { serverId: homeIdentity })).not.toBeNull();
             } else {
                 expect(await operation.connectHomeAtAddress(attempt)).toMatchObject({ kind: 'declined' });
-                expect(attempt.confirmCanonicalUrl).toHaveBeenCalledWith({ previousUrl: canonicalUrl, nextUrl: enteredUrl });
+                expect(attempt.confirmCanonicalUrl).toHaveBeenCalledWith({ previousUrl: canonicalUrl, nextUrl: enteredUrl, advertisedUrl: enteredUrl });
             }
             expect(profileFacts()).toEqual(before);
             expect(boundary.fetch.mock.calls.every(([url]) => new URL(String(url)).origin === enteredUrl)).toBe(true);
@@ -804,8 +947,22 @@ describe('connectHomeAtAddress', () => {
         } });
         vi.resetModules();
         const moved = await owner();
-        expect((await moved.operation.connectHomeAtAddress(input({ confirmCanonicalUrl }))).kind).toBe('connected');
-        expect(confirmCanonicalUrl.mock.calls).toEqual([[{ previousUrl: canonicalUrl, nextUrl: enteredUrl }]]);
+        const { confirmCanonicalHomeUrl } = await import('@/components/homes/add/homeConnectPresentation');
+        const { Modal } = await import('@/modal');
+        const confirmation = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
+        const before = moved.profileFacts();
+        try {
+            expect(await moved.operation.connectHomeAtAddress(input({ confirmCanonicalUrl: confirmCanonicalHomeUrl })))
+                .toEqual({ kind: 'declined' });
+            expect(confirmation).toHaveBeenCalledOnce();
+            const body = confirmation.mock.calls[0]?.[1];
+            expect(body).toContain(enteredUrl);
+            expect(body).toContain(canonicalUrl);
+            expect(body).toContain('https://moved.example.test');
+            expect(moved.profileFacts()).toEqual(before);
+        } finally {
+            confirmation.mockRestore();
+        }
     });
 
     it.each(['manual', 'url', 'notification'] as const)('uses the %s address that just answered, without asking about the main one', async (source) => {
@@ -833,6 +990,72 @@ describe('connectHomeAtAddress', () => {
         const reloaded = await owner();
         expect(reloaded.profiles.getSavedHomeConnectionAddress({ serverIdentityId: homeIdentity, canonicalServerUrl: canonicalUrl }))
             .toBe(canonicalUrl);
+    });
+
+    it.each([
+        { address: 'an HTTPS address', main: canonicalUrl, typed: enteredUrl },
+        { address: 'an address on the same network', main: 'http://192.168.10.10:3005', typed: 'http://192.168.10.11:3005' },
+    ])('asks, then reaches a saved Home that names no address of its own at $address the person typed', async ({ main, typed }) => {
+        // An address on the network is only reachable from a page that is itself served over HTTP.
+        vi.stubGlobal('location', { protocol: new URL(main).protocol });
+        const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: homeIdentity } } });
+        advertisedFeatures = features;
+        const { operation, profiles } = await owner();
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { resolveHomeConnectionAddress } = await import('@/sync/domains/server/homeAddressSelection');
+        const existing = await profiles.adoptHomeProfile({
+            descriptor: { serverUrl: main, canonicalServerUrl: main, displayName: 'Attic', homeServerIdentityId: homeIdentity },
+            source: 'manual',
+        });
+        const credentials = { token: 'eyJhbGciOiJub25lIn0.eyJzdWIiOiJhY2NvdW50X2EifQ.sig' };
+        await TokenStorage.setCredentialsForServerUrl(main, { serverId: homeIdentity }, credentials);
+        const signedRequests = () => boundary.fetch.mock.calls.filter(([, init]) => new Headers(init?.headers).has('Authorization'));
+
+        const no = vi.fn(async () => false);
+        expect(await operation.connectHomeAtAddress(input({ serverUrl: typed, source: 'manual', confirmCanonicalUrl: no }))).toEqual({ kind: 'declined' });
+        expect(no.mock.calls).toEqual([[{ previousUrl: main, nextUrl: typed }]]);
+        expect(signedRequests()).toEqual([]);
+        expect(profiles.getServerProfileById(existing.id)).toEqual(existing);
+
+        // Another Home that repeats the public identity but not the signed-in one gets neither the address nor the sign-in.
+        const answer = boundary.fetch.getMockImplementation()!;
+        boundary.fetch.mockImplementation(async (url: RequestInfo | URL, init?: RequestInit) => String(url).endsWith('/v1/features/authenticated')
+            ? response(200, createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: 'srv_other_home' } } }))
+            : answer(url, init));
+        expect(await operation.connectHomeAtAddress(input({ serverUrl: typed, source: 'manual' }))).toMatchObject({ kind: 'identity_mismatch' });
+        expect(profiles.getServerProfileById(existing.id)).toEqual(existing);
+        boundary.fetch.mockImplementation(answer);
+
+        const moved = await operation.connectHomeAtAddress(input({ serverUrl: typed, source: 'manual' }));
+        if (moved.kind !== 'connected') throw new Error('expected a connected Home');
+        expect(moved.profile).toMatchObject({ id: existing.id, name: existing.name, serverIdentityId: homeIdentity });
+        expect(resolveHomeConnectionAddress(moved.profile)).toBe(typed);
+
+        vi.resetModules();
+        const reloaded = await owner();
+        const tokens = await import('@/auth/storage/tokenStorage');
+        expect(reloaded.profiles.listServerProfiles().filter(profile => profile.serverIdentityId === homeIdentity)).toHaveLength(1);
+        expect(reloaded.profiles.getSavedHomeConnectionAddress({ serverIdentityId: homeIdentity, canonicalServerUrl: main })).toBe(typed);
+        expect(await tokens.TokenStorage.getCredentialsForServerUrl(main, { serverId: homeIdentity })).toEqual(credentials);
+        // The address in use is known now; the first one can be typed again.
+        const again = input({ serverUrl: typed, source: 'manual' });
+        expect((await reloaded.operation.connectHomeAtAddress(again)).kind).toBe('connected');
+        expect(again.confirmCanonicalUrl).not.toHaveBeenCalled();
+        const back = await reloaded.operation.connectHomeAtAddress(input({ serverUrl: main, source: 'manual' }));
+        if (back.kind !== 'connected') throw new Error('expected a connected Home');
+        expect(reloaded.profiles.getSavedHomeConnectionAddress({ serverIdentityId: homeIdentity, canonicalServerUrl: main })).toBe(main);
+    });
+
+    it.each(['url', 'notification'] as const)('keeps the saved address when a %s names another one for a Home without an address of its own', async (source) => {
+        advertisedFeatures = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: homeIdentity } } });
+        const { operation, profiles } = await owner();
+        const existing = await profiles.adoptHomeProfile({
+            descriptor: { serverUrl: canonicalUrl, canonicalServerUrl: canonicalUrl, homeServerIdentityId: homeIdentity }, source: 'manual',
+        });
+        const attempt = input({ source });
+        expect(await operation.connectHomeAtAddress(attempt)).toMatchObject({ kind: 'connected', profile: { id: existing.id } });
+        expect(attempt.confirmCanonicalUrl).not.toHaveBeenCalled();
+        expect(profiles.getSavedHomeConnectionAddress({ serverIdentityId: homeIdentity, canonicalServerUrl: canonicalUrl })).toBe(canonicalUrl);
     });
 
     it('asks before a saved sign-in goes to an address the person had declined for the main one', async () => {
@@ -990,7 +1213,7 @@ describe('connectHomeAtAddress', () => {
         const confirmCanonicalUrl = vi.fn(async (change?: { previousUrl: string; nextUrl: string }) => Boolean(change));
         const result = await operation.connectHomeAtAddress(input({ confirmCanonicalUrl }));
         expect(result).toEqual({ kind: 'connected', profile: { ...existing, addressSelection: {
-            serverIdentityId: homeIdentity, enteredUrl, canonicalServerUrl: canonicalUrl, useCanonical: false,
+            serverIdentityId: homeIdentity, enteredUrl, canonicalServerUrl: canonicalUrl, useCanonical: false, selectedBy: 'person',
         } } });
         expect(confirmCanonicalUrl).toHaveBeenCalledWith({ previousUrl: canonicalUrl, nextUrl: enteredUrl });
     });
@@ -1022,16 +1245,25 @@ describe('connectHomeAtAddress', () => {
         await TokenStorage.setCredentialsForServerUrl(oldUrl, { serverId: homeIdentity }, { token: 'saved-action-token' });
         const { createMachineConnectionActionDeps } = await import('@/sync/ops/actions/machineConnectionActionDeps');
         expect(await createMachineConnectionActionDeps().homeConnect?.({
-            address: enteredUrl, acceptCanonicalUrl: true, acceptInsecureHttp: true,
+            address: enteredUrl, acceptCanonicalUrl: true,
         }, { surface: 'ui' })).toEqual({ kind: 'declined' });
         expect(boundary.fetch.mock.calls.some(([, init]) => new Headers(init?.headers).has('Authorization'))).toBe(false);
         expect(profiles.getServerProfileById(existing.id)).toEqual(existing);
     });
 
     it.each([
-        { oldUrl: 'https://old-home.example.test', newUrl: canonicalUrl },
-        { oldUrl: 'http://qa-home.localhost:3010', newUrl: 'http://qa-home.localhost:3012' },
-    ])('reconnects the signed-in Home after its address changes from $oldUrl', async ({ oldUrl, newUrl }) => {
+        { oldUrl: 'https://old-home.example.test', newUrl: canonicalUrl, desktop: false },
+        { oldUrl: 'http://qa-home.localhost:3010', newUrl: 'http://qa-home.localhost:3012', desktop: false },
+        { oldUrl: 'https://old-home.example.test', newUrl: canonicalUrl, desktop: true },
+    ])('reconnects the signed-in Home after its address changes from $oldUrl (desktop: $desktop)', async ({ oldUrl, newUrl, desktop }) => {
+        const vault = createDesktopSecureStorageBoundary();
+        const nativeInvoke = vi.fn(async (command: string, args?: Readonly<Record<string, unknown>>) => {
+            if (command === 'desktop_app_windows_teardown') throw new Error('unexpected Account replacement');
+            return await vault.invoke(command, args);
+        });
+        if (desktop) {
+            vi.stubGlobal('__TAURI_INTERNALS__', { invoke: nativeInvoke, metadata: { currentWindow: { label: 'main' } } });
+        }
         if (newUrl.startsWith('http:')) vi.stubGlobal('location', { protocol: 'http:' });
         const features = createRootLayoutFeaturesResponse({ capabilities: {
             server: { canonicalServerUrl: newUrl }, serverIdentity: { serverIdentityId: homeIdentity },
@@ -1068,6 +1300,10 @@ describe('connectHomeAtAddress', () => {
         expect(profiles.listServerProfiles()).toHaveLength(countBefore);
         expect(profiles.getActiveServerId()).toBe(activeBefore);
         expect(await TokenStorage.getCredentialsForServerUrl(newUrl, { serverId: homeIdentity })).toEqual(credentials);
+        if (desktop) {
+            expect(nativeInvoke.mock.calls.filter(([command]) => command === 'desktop_app_windows_teardown')).toEqual([]);
+            expect(await TokenStorage.getCredentialsForServerUrl(oldUrl, {})).toBeNull();
+        }
     });
 
     it('leaves a saved Home intact after Keep and Continue when the reached Home publishes a stale canonical move', async () => {
@@ -1124,7 +1360,7 @@ describe('connectHomeAtAddress', () => {
         const confirmCanonicalUrl = vi.fn(async () => false);
         expect(await operation.connectHomeAtAddress(input({ serverUrl: nextUrl, confirmCanonicalUrl })))
             .toEqual({ kind: 'declined' });
-        expect(confirmCanonicalUrl).toHaveBeenCalledWith({ previousUrl: oldUrl, nextUrl });
+        expect(confirmCanonicalUrl).toHaveBeenCalledWith({ previousUrl: oldUrl, nextUrl, ...(oldUrl !== canonicalUrl ? { advertisedUrl: canonicalUrl } : {}) });
         expect(boundary.fetch.mock.calls.some(([, init]) => new Headers(init?.headers).has('Authorization'))).toBe(false);
         expect(profiles.getServerProfileById(existing.id)).toEqual(existing);
         expect(await TokenStorage.getCredentialsForServerUrl(oldUrl, { serverId: homeIdentity })).toEqual(credentials);
@@ -1186,8 +1422,29 @@ describe('connectHomeAtAddress', () => {
         expect(boundary.fetch.mock.calls.some(([, init]) => new Headers(init?.headers).has('Authorization'))).toBe(false);
         expect(await TokenStorage.getCredentialsForServerUrl(canonicalUrl, { serverId: homeIdentity })).toEqual(credentials);
         expect(profiles.getServerProfileById(existing.id)).toEqual({ ...existing, addressSelection: {
-            serverIdentityId: homeIdentity, enteredUrl, canonicalServerUrl: canonicalUrl, useCanonical: true,
+            serverIdentityId: homeIdentity, enteredUrl, canonicalServerUrl: canonicalUrl, useCanonical: true, selectedBy: 'person',
         } });
+    });
+
+    it('uses the main address when an Action explicitly accepts it over a kept address', async () => {
+        const { profiles } = await owner();
+        const { resolveHomeConnectionAddress } = await import('@/sync/domains/server/homeAddressSelection');
+        const descriptor = { v: 1 as const, homeServerIdentityId: homeIdentity, canonicalServerUrl: canonicalUrl,
+            revision: 7, endpoints: [{ kind: 'https' as const, url: canonicalUrl }] };
+        const saved = await profiles.adoptHomeProfile({
+            descriptor, source: 'manual', descriptorAuthority: 'current_connection_observation',
+            addressSelection: {
+                serverIdentityId: homeIdentity, canonicalServerUrl: canonicalUrl, enteredUrl, useCanonical: false, selectedBy: 'person',
+            },
+        });
+        expect(resolveHomeConnectionAddress(saved)).toBe(enteredUrl);
+        const { createMachineConnectionActionDeps } = await import('@/sync/ops/actions/machineConnectionActionDeps');
+        expect(await createMachineConnectionActionDeps().homeConnect?.({
+            address: enteredUrl, acceptCanonicalUrl: true,
+        }, { surface: 'ui' })).toMatchObject({ kind: 'connected', serverId: saved.id });
+        const updated = profiles.getServerProfileById(saved.id)!;
+        expect(resolveHomeConnectionAddress(updated)).toBe(canonicalUrl);
+        expect(updated.addressSelection).toMatchObject({ useCanonical: true, selectedBy: 'person' });
     });
 
     it.each(['identity_mismatch', 'missing_descriptor', 'cancelled'] as const)('preserves the saved Home and credential when the fresh observation is %s', async (failure) => {
@@ -1225,7 +1482,7 @@ describe('connectHomeAtAddress', () => {
             if (failure === 'identity_mismatch') {
                 const { createMachineConnectionActionDeps } = await import('@/sync/ops/actions/machineConnectionActionDeps');
                 expect(await createMachineConnectionActionDeps().homeConnect?.({
-                    address: enteredUrl, acceptCanonicalUrl: true, acceptInsecureHttp: true,
+                    address: enteredUrl, acceptCanonicalUrl: true,
                 }, { surface: 'ui' })).toMatchObject({ kind: 'declined' });
             }
         }

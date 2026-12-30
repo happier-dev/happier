@@ -99,7 +99,7 @@ describe('messages domain: ordering', () => {
         domain.markSessionMessagesHistoryStartLoaded('s1');
         const entry = get().sessionMessages.s1;
         expect(entry.messageIdsOldestFirst).toHaveLength(1);
-        expect(entry.messagesById[entry.messageIdsOldestFirst[0]]).toMatchObject({ tool: { result: { answers: { choice: 'yes' } } } });
+        expect(entry.messagesById[entry.messageIdsOldestFirst[0]]).toMatchObject({ tool: { permission: { questionAnswer: { answers: { choice: 'yes' } } } } });
         const previous = get();
         domain.markSessionMessagesHistoryStartLoaded('s1');
         expect(get()).toBe(previous);

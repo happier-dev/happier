@@ -114,21 +114,27 @@ describe('parseVoiceAgentRunMetadataV1', () => {
 });
 
 describe('buildVoiceAgentRunMetadataV1', () => {
-  it('retains the previous stamp only for unchanged run content', () => {
+  it('keeps the previous period for the same Run and requires a current period to change Runs', () => {
     const previous = buildVoiceAgentRunMetadataV1({
-      runId: 'run-1', backendTarget: builtInTarget, resumeHandle: null, updatedAtMs: 100,
+      runId: 'run-1', backendTarget: builtInTarget, resumeHandle: null, updatedAtMs: 100, transcriptEpoch: 7,
     });
     expect(previous).not.toBeNull();
     const same = buildVoiceAgentRunMetadataV1({
       runId: 'run-1', backendTarget: builtInTarget, resumeHandle: null, updatedAtMs: 200,
       previous,
     });
-    const changed = buildVoiceAgentRunMetadataV1({
+    const unstamped = buildVoiceAgentRunMetadataV1({
       runId: 'run-2', backendTarget: builtInTarget, resumeHandle: null, updatedAtMs: 200,
       previous,
     });
+    const changed = buildVoiceAgentRunMetadataV1({
+      runId: 'run-2', backendTarget: builtInTarget, resumeHandle: null, updatedAtMs: 200, transcriptEpoch: 7,
+      previous,
+    });
     expect(same?.updatedAtMs).toBe(100);
-    expect(changed?.updatedAtMs).toBe(200);
+    expect(same?.transcriptEpoch).toBe(7);
+    expect(unstamped).toBe(previous);
+    expect(changed).toMatchObject({ runId: 'run-2', updatedAtMs: 200, transcriptEpoch: 7 });
   });
 
   it('derives backendId from a builtInAgent target and never writes streamId', () => {

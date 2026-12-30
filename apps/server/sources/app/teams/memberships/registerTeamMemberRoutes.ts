@@ -43,7 +43,7 @@ import {
     getTeamMemberForActorInTx,
     listTeamMembersForActorInTx,
     reactivateTeamMemberForActorInTx,
-    removeTeamMemberForActorInTx,
+    removeTeamMemberForActor,
     setTeamMemberManagementForActorInTx,
     setTeamMemberRoleForActorInTx,
     suspendTeamMemberForActorInTx,
@@ -76,7 +76,8 @@ type TeamErrorReply = Readonly<{
 }>;
 
 type TeamMemberMutationReply = TeamErrorReply & Readonly<{
-    code: (status: 402) => { send: (payload: { error: "payment_failed" }) => void };
+    code: ((status: 402) => { send: (payload: { error: "payment_failed" }) => void })
+        & ((status: 502) => { send: (payload: { error: "provider_unavailable" }) => void });
     send: (payload: TeamMemberMutationResultV1) => void;
 }>;
 
@@ -117,7 +118,7 @@ export function registerTeamMemberRoutes(app: Fastify) {
     async function settleMemberMutation(
         request: object,
         reply: TeamMemberMutationReply,
-        teamId: string,
+        { teamId, renewalShown, purchaseShown }: Readonly<{ teamId: string; renewalShown?: boolean; purchaseShown?: string }>,
         run: () => ReturnType<typeof addTeamMemberForActorInTx>,
     ) {
         let result = await run();
@@ -125,12 +126,13 @@ export function registerTeamMemberRoutes(app: Fastify) {
             const env = await readHomeEffectiveEnv({ request });
             const config = readPolarConfig(env);
             const confirmed = config && await confirmPendingTeamSeatRequest({
-                teamId, requestId: result.requestId, env, polar: createPolarClient(config),
+                teamId, requestId: result.requestId, env, polar: createPolarClient(config), mayRenew: renewalShown, approval: { purchaseShown },
             });
             const refusal = confirmed && readTeamSeatConfirmationRefusal(confirmed);
             if (refusal?.status === 402) return reply.code(402).send({ error: refusal.error });
-            // When Polar doesn't answer, the owner's yes stands and the seat is still being added.
-            if (refusal && refusal.status !== 502) return fail(reply, refusal.error);
+            if (refusal?.status === 502 && !refusal.purchaseMayContinue) return reply.code(502).send({ error: refusal.error });
+            // An answer lost during the seat change can still finish in the background.
+            if (refusal && refusal.status !== 502) return fail(reply, refusal.error, "details" in refusal ? refusal.details : undefined);
             // The person is in now, so asking again answers with their membership.
             if (confirmed?.ok) result = await run();
         }
@@ -220,7 +222,7 @@ export function registerTeamMemberRoutes(app: Fastify) {
             body: TeamMemberAddInputV1Schema,
             response: {
                 200: TeamMemberMutationResultV1Schema, ...TEAM_ERROR_RESPONSES,
-                402: TeamSeatPaymentFailedV1Schema,
+                402: TeamSeatPaymentFailedV1Schema, 502: z.strictObject({ error: z.literal("provider_unavailable") }),
             },
         },
     }, async (request, reply) => {
@@ -230,7 +232,7 @@ export function registerTeamMemberRoutes(app: Fastify) {
         if (request.validationError) return fail(reply, "invalid_team_input");
         const supporterEnabled = await isServerFeatureEnabledForHome("supporter", { request });
         const { teamId, accountId } = request.body;
-        return settleMemberMutation(request, reply, teamId, () => inTx(async (tx) => addTeamMemberForActorInTx(tx, {
+        return settleMemberMutation(request, reply, request.body, () => inTx(async (tx) => addTeamMemberForActorInTx(tx, {
             teamId,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),
@@ -247,6 +249,7 @@ export function registerTeamMemberRoutes(app: Fastify) {
         attachValidation: true,
         schema: { body: TeamMemberRoleSetInputV1Schema, response: {
             200: TeamMemberMutationResultV1Schema, ...TEAM_ERROR_RESPONSES, 402: TeamSeatPaymentFailedV1Schema,
+            502: z.strictObject({ error: z.literal("provider_unavailable") }),
         } },
     }, async (request, reply) => {
         // A malformed body is answered in the one shared Team error envelope. Without
@@ -254,7 +257,7 @@ export function registerTeamMemberRoutes(app: Fastify) {
         // declared 400 schema, fail, and surface as a 500 for a plain client mistake.
         if (request.validationError) return fail(reply, "invalid_team_input");
         const supporterEnabled = await isServerFeatureEnabledForHome("supporter", { request });
-        return settleMemberMutation(request, reply, request.body.teamId, () => inTx(async (tx) => setTeamMemberRoleForActorInTx(tx, {
+        return settleMemberMutation(request, reply, request.body, () => inTx(async (tx) => setTeamMemberRoleForActorInTx(tx, {
             teamId: request.body.teamId,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),
@@ -291,6 +294,7 @@ export function registerTeamMemberRoutes(app: Fastify) {
         attachValidation: true,
         schema: { body: TeamMemberReactivateInputV1Schema, response: {
             200: TeamMemberMutationResultV1Schema, ...TEAM_ERROR_RESPONSES, 402: TeamSeatPaymentFailedV1Schema,
+            502: z.strictObject({ error: z.literal("provider_unavailable") }),
         } },
     }, async (request, reply) => {
         // A malformed body is answered in the one shared Team error envelope. Without
@@ -298,7 +302,7 @@ export function registerTeamMemberRoutes(app: Fastify) {
         // declared 400 schema, fail, and surface as a 500 for a plain client mistake.
         if (request.validationError) return fail(reply, "invalid_team_input");
         const supporterEnabled = await isServerFeatureEnabledForHome("supporter", { request });
-        return settleMemberMutation(request, reply, request.body.teamId, () => inTx(async (tx) => reactivateTeamMemberForActorInTx(tx, {
+        return settleMemberMutation(request, reply, request.body, () => inTx(async (tx) => reactivateTeamMemberForActorInTx(tx, {
             teamId: request.body.teamId,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),
@@ -320,12 +324,12 @@ export function registerTeamMemberRoutes(app: Fastify) {
         // this the framework's own validation body would be serialized against the
         // declared 400 schema, fail, and surface as a 500 for a plain client mistake.
         if (request.validationError) return fail(reply, "invalid_team_input");
-        const result = await inTx(async (tx) => removeTeamMemberForActorInTx(tx, {
+        const result = await removeTeamMemberForActor({
             teamId: request.body.teamId,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),
             membershipId: request.body.membershipId,
-        }), { isolationLevel: "ReadCommitted" /* The canonical Team guard precedes fresh surviving-owner and membership-lifetime credential withdrawal. */ });
+        });
         if (!result.ok) return fail(reply, result.error, "details" in result ? result.details : undefined);
         return reply.send(result.value);
     });
@@ -336,11 +340,11 @@ export function registerTeamMemberRoutes(app: Fastify) {
         schema: { body: TeamRefInputV1Schema, response: { 200: TeamMemberRemoveResultV1Schema, ...TEAM_ERROR_RESPONSES } },
     }, async (request, reply) => {
         if (request.validationError) return fail(reply, "invalid_team_input");
-        const result = await inTx((tx) => removeTeamMemberForActorInTx(tx, {
+        const result = await removeTeamMemberForActor({
             teamId: request.body.teamId,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),
-        }), { isolationLevel: "ReadCommitted" /* The canonical Team guard precedes fresh leave authority and membership-lifetime credential withdrawal. */ });
+        });
         if (!result.ok) return fail(reply, result.error, "details" in result ? result.details : undefined);
         return reply.send(result.value);
     });

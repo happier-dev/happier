@@ -63,11 +63,20 @@ import { useBoardWidgets } from '@/components/boards/model/useBoardContent';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { useWidgetFrameTitle } from '@/components/widgets/frame/widgetFrameTitle';
 import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_WIDGET_ID } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { ArtifactReadBatchHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { createArtifactReadBatchHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
-import { useWidgetDefinition } from '@/sync/domains/widgets/useWidgetDefinition';
 import { parseToken } from '@/utils/auth/parseToken';
+import { buildWidgetSurfaceArtifactHeaderV1, buildWidgetSurfaceArtifactIdV1, WidgetAreaLayoutV1Schema, WidgetLayoutFragmentSummaryV1Schema } from '@happier-dev/protocol/widgets';
+import { DEFAULT_PUBLIC_PROFILE_POLICY_V1, PublicProfileSnapshotV1Schema } from '@happier-dev/protocol/account/publicProfile';
+import { DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, PublicProfileOwnerReadV1Schema } from '@happier-dev/protocol/account/publicProfilePublication';
+import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
+import { BoardWidgetCard } from '@/components/boards/cards/BoardWidgetCard';
+import { WidgetArea } from '@/components/widgets/area/WidgetArea';
+import { useProjectWidgetAreaBinding } from '@/components/widgets/area/useProjectWidgetAreaBinding';
+import { WidgetGroupFragmentPreview } from '@/components/widgets/group/widgetGroupFragmentSetup';
+import { WidgetSetupPreview } from './WidgetSetupPreview';
 
 // Statically imported surface consumers reach Sync; install its external Socket boundary before that graph loads.
 vi.mock('socket.io-client', async importOriginal =>
@@ -79,7 +88,7 @@ const frames = vi.hoisted(() => [] as Record<string, unknown>[]);
 vi.mock('@/components/browser/frame/BrowserViewFrame.web', () => ({
     BrowserViewFrame: (props: Readonly<{ engine?: Record<string, unknown> }>) => {
         if (props.engine) frames.push(props.engine);
-        return React.createElement('BrowserViewFrame', { testID: 'html-copy-frame' });
+        return React.createElement('BrowserViewFrame', { testID: 'html-copy-frame', engine: props.engine });
     },
 }));
 
@@ -194,6 +203,57 @@ it('settles the frame title from the installed body read without a second defini
     } finally { await screen.unmount(); await connection.dispose(); }
 });
 
+it('calls a saved view\u2019s widget by the view\u2019s own name until the person names the copy', async () => {
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://view-widget-title.test', accountId: 'viewer', request: createHomeHubArtifactHttpBoundary('viewer').request });
+    const surface = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_WIDGET_ID };
+    const projection = widgetProjectionOf([{ ...surface, target: 'app', homeDefault: 'shown' }], { [surface.pluginId]: widgetInstalledPackage(surface.pluginId, 'Data Views') });
+    const runtime = { pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current' as const, interactionEnabled: true,
+        machineId: null, serverId: getActiveServerAccountScope()!.serverId, platform: 'web' as const, accountLifetime: captureActiveServerAccountScopeLifetime(),
+        clientExecutableActivation: { status: 'ready' as const }, reloadClientExecutables() {}, reloadConnectedAccountProjection() {} };
+    await act(async () => { storage.getState().addArtifact({ id: 'orders-view', header: { title: 'Orders per hour' }, title: 'Orders per hour', headerVersion: 1, seq: 1,
+        createdAt: 1, updatedAt: 1, isDecrypted: true } as Parameters<ReturnType<typeof storage.getState>['addArtifact']>[0]); });
+    const instance: WidgetInstanceV1 = { v: 1, id: 'orders-card', definition: { kind: 'installed', surface },
+        bindings: { artifactId: { kind: 'value', value: 'orders-view' } } };
+    const wrapper = ({ children }: React.PropsWithChildren) => <AppShellPluginUiProjectionValueProvider value={runtime}>{children}</AppShellPluginUiProjectionValueProvider>;
+    const hook = await renderHook((props: { instance: WidgetInstanceV1 }) => useWidgetFrameTitle(props.instance, { title: 'Data View' }), { initialProps: { instance }, wrapper });
+    try {
+        expect(hook.getCurrent()).toMatchObject({ title: 'Orders per hour', name: 'Orders per hour' });
+        await hook.rerender({ instance: { ...instance, displayName: 'My orders' } });
+        expect(hook.getCurrent()).toMatchObject({ title: 'My orders', name: 'My orders' });
+        // A view this reader can\u2019t open keeps the widget\u2019s own name.
+        await act(async () => { storage.getState().addArtifact({ id: 'closed-view', header: null, title: null, headerVersion: 1, seq: 1,
+            createdAt: 1, updatedAt: 1, isDecrypted: true } as Parameters<ReturnType<typeof storage.getState>['addArtifact']>[0]); });
+        await hook.rerender({ instance: { ...instance, bindings: { artifactId: { kind: 'value', value: 'closed-view' } } } });
+        expect(hook.getCurrent()).toMatchObject({ title: 'Data View', name: 'Data View' });
+    } finally { await hook.unmount(); await connection.dispose(); }
+});
+
+it('says Not set up for a requested widget whose plugin is absent from the current installation inventory', async () => {
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://widget-installation.test', accountId: 'viewer', request: createHomeHubArtifactHttpBoundary('viewer').request });
+    const scope = { ...getActiveServerAccountScope()!, owner: { kind: 'sessionBoard' as const, sessionId: 'session-a' } };
+    const runtime = { pluginUiProjection: { ...EMPTY_PLUGIN_UI_PROJECTION, generation: 1 }, pluginBrowserProjection: null,
+        phase: 'current' as const, interactionEnabled: true, machineId: 'machine-a', serverId: scope.serverId,
+        platform: 'web' as const, accountLifetime: captureActiveServerAccountScopeLifetime(),
+        clientExecutableActivation: { status: 'ready' as const }, reloadClientExecutables() {}, reloadConnectedAccountProjection() {} };
+    const instance: WidgetInstanceV1 = { v: 1, id: 'session-task-list', definition: {
+        kind: 'installed', surface: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: 'session-tasks' },
+    }, bindings: {} };
+    try {
+        const screen = await renderScreen(<AppShellPluginUiProjectionValueProvider value={runtime}>
+            <WidgetSurface scope={scope} instance={instance} descriptor={null} providedContext={{}} appRuntime={runtime}
+                recordRevision="missing:1" presentation="content" testID="missing-widget" />
+        </AppShellPluginUiProjectionValueProvider>);
+        expect(screen.tree.root.findAllByType(SurfaceStateCard).map(card => card.props.title)).toContain('Not set up');
+        const installed = { ...runtime, pluginUiProjection: { ...runtime.pluginUiProjection,
+            installedPackagesById: { [TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1]: widgetInstalledPackage(TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, "Triage") } } };
+        await screen.update(<AppShellPluginUiProjectionValueProvider value={installed}>
+            <WidgetSurface scope={scope} instance={instance} descriptor={null} providedContext={{}} appRuntime={installed}
+                recordRevision="missing:1" presentation="content" testID="missing-widget" />
+        </AppShellPluginUiProjectionValueProvider>);
+        expect(screen.tree.root.findAllByType(SurfaceStateCard).map(card => card.props.title)).not.toContain('Not set up');
+    } finally { await connection.dispose(); }
+});
+
 it('explains another Account\u2019s saved definition as a neutral durable fact with its host\u2019s About, never as a start-up state', async () => {
     const http = createHomeHubArtifactHttpBoundary('viewer');
     const connection = await restoreServerAccountForTest({ serverUrl: 'https://private-definition.test', accountId: 'viewer', request: http.request });
@@ -247,7 +307,7 @@ it.each([
     { accountId: 'owner', mayRead: true },
     { accountId: 'viewer', mayRead: true },
     { accountId: 'board-only-viewer', mayRead: false },
-])('opens the exact saved definition only with an Artifact grant for $accountId', async ({ accountId, mayRead }) => {
+])('names the saved Board widget only with definition access for $accountId', async ({ accountId, mayRead }) => {
     const saved = WidgetDefinitionV1Schema.parse({ v: 1, id: 'shared-definition', name: 'Board marks',
         sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' }, inputs: { fields: [] },
         inputSchema: { type: 'object', additionalProperties: false }, provenance: { source: { kind: 'authored' } },
@@ -280,14 +340,31 @@ it.each([
     } });
     const viewer = getActiveServerAccountScope()!;
     const scope = { serverId: viewer.serverId, accountId: owner, owner: { kind: 'workBoard' as const, boardId: 'shared-board' } };
-    const hook = await renderHook(() => useWidgetDefinition(scope, { kind: 'artifact', artifactId: saved.id }, true,
-        accountId === owner ? undefined : viewer));
+    const instance: WidgetInstanceV1 = { v: 1, id: 'board-marks', definition: { kind: 'artifact', artifactId: saved.id }, bindings: {} };
+    const ref = { surface: scope, instanceId: instance.id };
+    const dispatch = async () => { throw new Error('Viewing the card must not write the Board'); };
+    const renderCard = (placed: WidgetInstanceV1) => (
+        <InjectedAuthProvider credentials={connection.credentials}>
+            <BoardWidgetCard boardId="shared-board" placement={{ kind: 'widget', ref, instance: placed, size: 'medium' }}
+                scope={scope} admittedViewer={accountId === owner ? undefined : viewer} descriptor={null} size="medium"
+                index={0} count={1} active readOnly dispatch={dispatch} testID="board-marks" />
+        </InjectedAuthProvider>
+    );
+    const screen = await renderScreen(renderCard(instance));
     try {
-        await vi.waitFor(() => expect(hook.getCurrent().state).not.toBe('loading'));
-        if (mayRead) expect(hook.getCurrent()).toMatchObject({ state: 'available', definition: saved });
-        else expect(hook.getCurrent()).toEqual({ state: 'unavailable', definition: null, reasonCode: 'widget_definition_not_found' });
+        if (mayRead) {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Granted by the owner'));
+            expect(screen.getTextContent()).toContain(saved.name);
+            await screen.update(renderCard({ ...instance, displayName: 'Renamed by the owner' }));
+            expect(screen.getTextContent()).toContain('Renamed by the owner');
+            expect(screen.getTextContent()).toContain('Granted by the owner');
+        } else {
+            await vi.waitFor(() => expect(screen.findAllByType(SurfaceStateCard).map(card => card.props.diagnosticCode))
+                .toContain('widget_definition_not_found'));
+            expect(screen.getTextContent()).not.toContain(saved.name);
+        }
         expect(callers).toEqual(new Set([accountId]));
-    } finally { await hook.unmount(); await connection.dispose(); }
+    } finally { await screen.unmount(); await connection.dispose(); }
 });
 
 it('renders an exact saved definition while unrelated layout reads remain pending', async () => {
@@ -970,6 +1047,11 @@ it('renders an HTML copy through the shared sandbox with its copied policy and r
         instance.networkOverride = { networkOrigins: ['https://copy.example.com'] };
         await screen.update(body());
         expect(screen.tree.root.findByType(HostedHtmlSurfaceAdapter).props.requestedCapabilities).toEqual({ actions: ['session.board.get'], networkOrigins: ['https://copy.example.com'] });
+        // Admission and the approval read the body's request; one inside the file bundle asks for nothing.
+        instance.definition = { kind: 'inline', definition: WidgetDefinitionV1Schema.parse({ ...definition, body: { kind: 'html', source: {
+            ...artifactHtmlBundleFromBodyV1('<main>Saved HTML</main>'), requestedCapabilities: { hostMethods: ['executeAction'], actions: ['session.archive'] } } } }) };
+        await screen.update(body());
+        expect(screen.tree.root.findByType(HostedHtmlSurfaceAdapter).props.requestedCapabilities).toEqual({ networkOrigins: ['https://copy.example.com'] });
         current = false;
         await screen.update(body());
         expect(screen.tree.root.findAllByProps({ testID: 'html-copy-frame' })).toHaveLength(0);
@@ -1122,6 +1204,7 @@ it.each([
     ['HTML on a Board of a Session the viewer does not own', 'foreign-session', true],
     // An editor of a surface or a library definition can write the HTML its owner then opens.
     ['the owner\'s own HTML on their own surface another Account can edit', 'own-editable-surface', true],
+    ['saved HTML on a Project dashboard another Account can edit', 'own-editable-surface-saved', true],
     ['the owner\'s HTML from a library definition shared for editing', 'own-shared-definition', true],
     ['the owner\'s own HTML on their own Work Board that an editor can write', 'own-shared-work-board', true],
     ['the owner\'s own HTML on their own Work Board whose writers are unknown', 'own-unknown-work-board', true],
@@ -1150,7 +1233,9 @@ it.each([
         provenance: { source: { kind: 'authored' } },
         body: { kind: 'html', source: artifactHtmlBundleFromBodyV1('<main>Sessions</main>'),
             requestedCapabilities: { network: 'open', hostMethods: ['context', 'executeAction'], actions: ['session.list'] } } });
-    const library = shape === 'own-shared-definition' || shape === 'own-view-shared-definition' || shape === 'own-private-definition'
+    const rosterHeld = createDeferred<void>();
+    let rosterReads = 0;
+    const library = shape === 'own-editable-surface-saved' || shape === 'own-shared-definition' || shape === 'own-view-shared-definition' || shape === 'own-private-definition'
         || shape === 'own-downgraded-definition' || shape === 'own-revoked-definition'
         ? createLayoutArtifactHttpBoundary('viewer', { artifactId: definition.id, kind: 'widget-definition.v1',
             defaultLayout: definition, parseLayout: value => WidgetDefinitionV1Schema.parse(value), buildHeader: buildWidgetDefinitionArtifactHeaderV1 })
@@ -1162,7 +1247,14 @@ it.each([
     // The server marked the definition when the editor wrote it; a grant change does not clear the mark.
     if (shape === 'own-downgraded-definition' || shape === 'own-revoked-definition') library?.setWrittenByOthers(true);
     const connection = await restoreServerAccountForTest({ serverUrl: `https://html-audience-${shape}.test`, serverIdentityId: `srv_html-audience-${shape}`, accountId: 'viewer',
-        request: (input, init) => library && new URL(String(input)).pathname.startsWith('/v1/artifacts') ? library.request(input, init) : http.request(input, init) });
+        request: async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (shape === 'own-editable-surface-saved' && path.endsWith('/access/grants')) {
+                rosterReads += 1;
+                await rosterHeld.promise;
+            }
+            return library && path.startsWith('/v1/artifacts') ? library.request(input, init) : http.request(input, init);
+        } });
     const viewer = getActiveServerAccountScope();
     if (!viewer) throw new Error('Expected restored viewer Account');
     const disposeActionLoader = await installRealActionExecutorModuleLoader();
@@ -1176,7 +1268,7 @@ it.each([
         : shape === 'own-unknown-work-board' ? { ...viewer, owner: { kind: 'workBoard', boardId: 'unknown-board' } }
         : { ...viewer, owner: { kind: 'project', projectId: 'mine' } };
     // WidgetArea hands over its read's fact; the Work Board store learns it from the same read that delivers the body.
-    let othersCanWrite = shape === 'own-editable-surface' ? true : shape === 'own-view-only-surface' || shape === 'foreign-account' ? false : undefined;
+    let othersCanWrite = shape === 'own-editable-surface' || shape === 'own-editable-surface-saved' ? true : shape === 'own-view-only-surface' || shape === 'foreign-account' ? false : undefined;
     if (scope.owner.kind === 'workBoard') {
         const persistence = createWorkBoardArtifactBoundary({ v: 1, boards: ['edited-board', 'viewed-board', 'unknown-board', 'private-board']
             .map(id => createWorkBoardV1({ id, name: id })) });
@@ -1211,6 +1303,7 @@ it.each([
             await flushHookEffects();
             expect(frames.length, JSON.stringify(screen.tree.toJSON())).toBeGreaterThan(0);
         }, { timeout: 10_000 });
+        if (shape === 'own-editable-surface-saved') expect(rosterReads).toBe(0);
         const guest = readGuestFrame(frames.at(-1)!);
         let result: unknown;
         await React.act(async () => {
@@ -1227,7 +1320,8 @@ it.each([
                 sessions: [{ id: listedSession.id }],
             } } });
         }
-    } finally { await screen.unmount(); await connection.dispose(); disposeActionLoader(); vi.unstubAllGlobals(); }
+    } finally {
+        rosterHeld.resolve(); await screen.unmount(); await connection.dispose(); disposeActionLoader(); vi.unstubAllGlobals(); }
 });
 
 it.each([
@@ -1284,5 +1378,179 @@ it.each([
         expect(result).toMatchObject({ kind: 'result', payload: foreign ? { kind: 'error', error: { code: 'action_disabled' } }
             : { kind: 'result', result: { sessions: [{ id: listedSession.id }] } } });
         expect(listReads).toBe(foreign ? 0 : 1);
+    } finally { await screen.unmount(); await connection.dispose(); disposeActionLoader(); vi.unstubAllGlobals(); }
+});
+
+
+it.each([
+    { host: 'Project', flow: 'edit', writer: 'other' },
+    { host: 'Work Board', flow: 'edit', writer: 'other' },
+    { host: 'Session Board', flow: 'edit', writer: 'other' },
+    { host: 'Session Board', flow: 'edit', writer: 'viewer' },
+    { host: 'Session Board', flow: 'copy', writer: 'other' },
+    { host: 'Session Board', flow: 'copy', writer: 'shared session' },
+    { host: 'Session Board', flow: 'copy', writer: 'viewer' },
+    { host: 'Session Board', flow: 'public copy', writer: 'viewer' },
+    { host: 'saved group', flow: 'add', writer: 'viewer' },
+] as const)('shows the $host $flow preview for $writer', async ({ host, flow, writer }) => {
+    const listedSession = createPlainSessionCurrentProjectionRecordFixture({ id: 'listed-session' });
+    let listReads = 0;
+    const http = createHomeHubArtifactHttpBoundary('viewer', undefined, { sessionList: query => {
+        if (query.get('limit') !== '1') return [];
+        listReads += 1;
+        return [listedSession];
+    } });
+    const features = createRootLayoutFeaturesResponse();
+    if (flow === 'public copy' && !tryWriteServerEnabledBitInPlace(features, 'account.publicProfiles', true)) {
+        throw new Error('Expected the Public profile feature');
+    }
+    const publicText = 'Public widget preview';
+    const definition = WidgetDefinitionV1Schema.parse({
+        v: 1, id: 'html-reader', name: 'Session reader', sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' },
+        inputs: { fields: [{ path: 'label', title: 'Label', widget: 'text' }] },
+        inputSchema: { type: 'object', properties: { label: { type: 'string' } }, additionalProperties: false },
+        provenance: { source: { kind: 'authored' } },
+        body: { kind: 'html', source: artifactHtmlBundleFromBodyV1('<main>Sessions</main>'),
+            requestedCapabilities: { network: 'open', hostMethods: ['context', 'executeAction'], actions: ['session.list'] } },
+        ...(flow === 'public copy' ? { publicPresentation: {
+            kind: 'declarative', document: { version: 1, root: { kind: 'text', text: publicText } },
+        } } : {}),
+    });
+    const instance = { v: 1, id: 'reader', definition: { kind: 'inline', definition },
+        bindings: { label: { kind: 'value', value: 'Sessions' } }, networkOverride: { network: 'none' } } satisfies WidgetInstanceV1;
+    let project: ReturnType<typeof createLayoutArtifactHttpBoundary<ReturnType<typeof WidgetAreaLayoutV1Schema.parse>>> | undefined;
+    const fixtureId = `preview-${host}-${flow}-${writer}`.toLowerCase().replaceAll(' ', '-');
+    const connection = await restoreServerAccountForTest({
+        serverUrl: `https://${fixtureId}.test`, serverIdentityId: `srv_${fixtureId}`,
+        accountId: 'viewer', request: (url, init) => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Promise.resolve(Response.json(features));
+            if (project && path.startsWith('/v1/artifacts')) return project.request(url, init);
+            if (flow === 'public copy' && path === '/v1/account/public-profile') {
+                const snapshot = PublicProfileSnapshotV1Schema.parse({ v: 1, computedAtMs: 10,
+                    coverage: { status: 'partial', method: 'runtime' }, fieldCoverage: {},
+                    period: { startMs: 1, endMs: 9, timeZoneOffsetMinutes: 0 }, facts: {} });
+                return Promise.resolve(Response.json(PublicProfileOwnerReadV1Schema.parse({
+                    kind: 'ready', context: { handle: 'viewer', identity: {}, service: null, urls: null },
+                    record: { state: 'published', policy: DEFAULT_PUBLIC_PROFILE_POLICY_V1, metadata: {}, projectSelections: [],
+                        query: { period: { relative: '90days' } }, snapshot, layout: { v: 1, items: [] },
+                        appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, updatedAtMs: 1, publishedAtMs: 1, restriction: null },
+                })));
+            }
+            return http.request(url, init);
+        },
+    });
+    const viewer = getActiveServerAccountScope()!;
+    const disposeActionLoader = await installRealActionExecutorModuleLoader();
+    const runtime = { pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION, pluginBrowserProjection: null, phase: 'current' as const,
+        interactionEnabled: true, machineId: null, serverId: viewer.serverId, platform: 'web' as const,
+        accountLifetime: captureActiveServerAccountScopeLifetime(), clientExecutableActivation: { status: 'ready' as const },
+        reloadClientExecutables: () => {}, reloadConnectedAccountProjection: () => {} };
+    const descriptor = describeAuthoredWidgetDefinitionV1(definition, instance.definition);
+    const projectScope: WidgetSurfaceRefV1 = { ...viewer, owner: { kind: 'project', projectId: 'dashboard' } };
+    const isForeign = writer !== 'viewer';
+
+    function Dashboard() {
+        const { port, context } = useProjectWidgetAreaBinding({
+            serverId: viewer.serverId, projectName: 'Dashboard',
+            activeCheckout: { id: 'checkout', serverId: viewer.serverId, machineId: 'machine', rootPath: '/repo',
+                projectKey: 'dashboard', createdAtMs: 1 },
+        });
+        return <WidgetArea port={port} context={context} geometry="column" title="Dashboard" surfaceName="Dashboard"
+            dashboard={{ addLabel: 'Add widget' }} testID="dashboard" />;
+    }
+
+    let content: React.ReactElement;
+    if (host === 'Project') {
+        const layout = WidgetAreaLayoutV1Schema.parse({ v: 1, surface: projectScope, items: [{ kind: 'widget', instance, size: 'medium' }] });
+        project = createLayoutArtifactHttpBoundary('viewer', { artifactId: buildWidgetSurfaceArtifactIdV1(projectScope),
+            kind: 'widget-area-layout.v1', defaultLayout: layout, parseLayout: value => WidgetAreaLayoutV1Schema.parse(value),
+            buildHeader: buildWidgetSurfaceArtifactHeaderV1 });
+        project.seed(layout);
+        project.setGrants([{ principal: { kind: 'team', teamId: 'studio' }, accessLevel: 'edit', createdByAccountId: 'viewer',
+            createdAt: 1, display: { name: 'Studio' } }]);
+        content = <Dashboard />;
+    } else if (host === 'Work Board') {
+        const scope: WidgetSurfaceRefV1 = { serverId: viewer.serverId, accountId: 'board-owner', owner: { kind: 'workBoard', boardId: 'board' } };
+        const placement = { kind: 'widget', ref: { surface: scope, instanceId: instance.id }, instance, size: 'medium' } as const;
+        const board = WorkBoardV1Schema.parse({ ...createWorkBoardV1({ id: 'board', name: 'Work Board' }), widgets: [placement] });
+        const persistence = createWorkBoardArtifactBoundary({ v: 1, boards: [board] });
+        persistence.rows.set('board', { ...persistence.rows.get('board')!, shared: true, othersCanWrite: true });
+        const store = createWorkBoardAccountStore(persistence.transport, () => runtime.accountLifetime?.isCurrent() === true);
+        const releaseBoard = store.retainView(() => () => {}, 'board:board');
+        await store.refresh();
+        const othersCanWrite = store.isBoardWritableByOthers('board');
+        releaseBoard();
+        expect(othersCanWrite).toBe(true);
+        content = <BoardWidgetCard boardId="board" placement={placement} scope={scope} admittedViewer={viewer}
+            descriptor={descriptor} othersCanWrite={othersCanWrite} audience="shared" dispatch={store.queue.dispatch}
+            size="medium" index={0} count={1} active testID="reader" />;
+    } else if (host === 'Session Board') {
+        const session = createSessionFixture({ id: 'board', serverId: viewer.serverId,
+            access: createSessionAccessFixture(writer === 'shared session' ? 'edit' : 'owner') });
+        storage.getState().applySessions([session]);
+        const item = SessionSurfaceItemV1Schema.parse({ v: 1, title: 'Session reader', frame: 'card', height: { mode: 'auto', fallback: 'regular' },
+            ...(writer === 'other' ? { fromAnotherPerson: true } : {}), source: { kind: 'widget', instance } });
+        content = <SessionWidgetHost sessionId={session.id} serverId={viewer.serverId} session={session} host="details" density="full" canEdit
+            item={{ itemId: instance.id, revision: 'revision-1', state: { kind: 'ready', item } }}
+            resolveSourceAvailability={createSessionBoardSourceAvailabilityResolver({ hostedHtmlRendererAvailable: true })}
+            onSetInputs={async () => ({ ok: true })} testID="reader" />;
+    } else {
+        const { id: _placementId, ...child } = instance;
+        const fragment = WidgetLayoutFragmentSummaryV1Schema.parse({ artifactId: 'group', name: 'Session widgets', childCount: 1,
+            inputs: { fields: [] }, inputSchema: { type: 'object', additionalProperties: false },
+            group: { width: 'full', children: [{ kind: 'widget', instance: child, size: 'medium' }] } });
+        content = <WidgetGroupFragmentPreview fragment={fragment} candidates={[descriptor]} draft={{ bindings: {} }}
+            scope={{ ...viewer, owner: { kind: 'home' } }} providedContext={{}} phone={false} testID="group-preview" />;
+    }
+
+    vi.stubGlobal('location', { origin: 'https://app.happier.dev' });
+    await import('@/components/plugins/hostedWeb/guestBootstrap.generated');
+    const screen = await renderScreen(<InjectedAuthProvider credentials={connection.credentials}>
+        <AppShellPluginUiProjectionValueProvider value={runtime}>{content}</AppShellPluginUiProjectionValueProvider>
+    </InjectedAuthProvider>);
+    try {
+        await act(async () => { await loadPluginUiHostSupport(); });
+        if (host === 'Work Board') {
+            await vi.waitFor(() => expect(screen.findAllByTestId('html-copy-frame').some(node => Boolean(node.props.engine)), screen.getTextContent()).toBe(true));
+        }
+        if (host !== 'saved group') {
+            const trigger = host === 'Project' ? 'dashboard.widget.reader.menuTrigger' : host === 'Work Board' ? 'reader.menu' : 'reader-actions';
+            const entry = flow !== 'edit' ? 'addTo' : host === 'Session Board' ? 'edit-inputs' : 'editInputs';
+            const menuEntry = () => screen.findAllByType(ItemRowActions).find(node => node.props.overflowTriggerTestID === trigger)
+                ?.props.actions.find((action: { id: string }) => action.id === entry);
+            await vi.waitFor(() => expect(menuEntry()?.onPress, screen.getTextContent()).toBeTypeOf('function'));
+            await act(async () => { menuEntry()!.onPress(); });
+            if (flow !== 'edit') await screen.pressByTestIdAsync(`reader.addTo.destination.${flow === 'public copy' ? 'public-profile' : 'home'}`);
+        }
+        const preview = () => screen.findAllByType(WidgetSetupPreview).at(-1);
+        await vi.waitFor(() => expect(preview(), screen.getTextContent()).toBeDefined());
+        if (flow === 'public copy') {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(publicText));
+            expect(preview()!.findAllByType(SurfaceStateCard).some(node => node.props.kind === 'unavailable')).toBe(false);
+            return;
+        }
+        const previewFrame = () => preview()?.findAll(node => node.props.testID === 'html-copy-frame' && Boolean(node.props.engine))[0]
+            ?.props.engine as Record<string, unknown> | undefined;
+        await vi.waitFor(async () => {
+            await flushHookEffects();
+            const diagnostics = preview()?.findAllByType(SurfaceStateCard).map(node => node.props.diagnosticCode).join(', ');
+            expect(previewFrame(), diagnostics || screen.getTextContent()).toBeDefined();
+        }, { timeout: 10_000 });
+        const frame = previewFrame()!;
+        expect.soft(String(frame.html).match(/connect-src ([^;]+);/)?.[1]).toBe('data:');
+        if (host === 'saved group') return;
+
+        const guest = readGuestFrame(frame);
+        let result: unknown;
+        await act(async () => {
+            await guest.send('ready', { ready: true });
+            await guest.send('hostApi', { wireVersion: 1, kind: 'negotiate', identity: guest.identity, apiRange: '^1.0.0' });
+            result = await guest.send('hostApi', { wireVersion: 1, kind: 'request', identity: guest.identity, requestId: 'list',
+                method: 'executeAction', payload: { action: 'session.list', input: { limit: 1 } } });
+        });
+        expect.soft(result).toMatchObject({ kind: 'result', payload: isForeign ? { kind: 'error', error: { code: 'action_disabled' } }
+            : { kind: 'result', result: { sessions: [{ id: listedSession.id }] } } });
+        expect(listReads).toBe(isForeign ? 0 : 1);
     } finally { await screen.unmount(); await connection.dispose(); disposeActionLoader(); vi.unstubAllGlobals(); }
 });

@@ -1,6 +1,5 @@
 import {
     sealTerminalProvisioningV3Response,
-    sealTerminalProvisioningV3TokenOnlyPayload,
     sealTerminalProvisioningV3Payload,
     type TerminalProvisioningV2Response,
 } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
@@ -23,18 +22,6 @@ export function buildTerminalResponseV3(params: Readonly<{
     expiresAtMs: number;
 }>): Uint8Array {
     return sealTerminalProvisioningV3Payload({
-        ...params,
-        randomBytes: getRandomBytes,
-    });
-}
-
-export function buildTerminalTokenOnlyResponseV3(params: Readonly<{
-    terminalEphemeralPublicKey: Uint8Array;
-    pairingSecret: Uint8Array;
-    createdAtMs: number;
-    expiresAtMs: number;
-}>): Uint8Array {
-    return sealTerminalProvisioningV3TokenOnlyPayload({
         ...params,
         randomBytes: getRandomBytes,
     });

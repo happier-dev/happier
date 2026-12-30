@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync } from 'node:fs';
-import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   IROH_NATIVE_ROOT, PROCESS_CUSTODY_ROOT, isDaemonNativeBuildInput, sourceRuntimeCargoTarget, sourceRuntimeIrohInputDigest,
@@ -88,8 +88,54 @@ export function resolveDirectSourceRuntimeLaunch({ repoDir, component, stackBase
       HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR: join(stackBaseDir, 'cache', 'direct-source-tsx') } } };
 }
 
+const PLUGIN_TOOLS = 'apps/cli/scripts/build-owned';
+
+/** The folder whose `assets/bundled-plugin-manifests` fit the source this daemon loads: the checkout's when they do, which
+ * a schema edited or landed a moment ago prevents, else the Stack's own, which the generator writes when needed. That
+ * takes about three minutes, and the daemon that runs stays up meanwhile. */
+async function preparePluginManifestRoot({ repoDir, stackBaseDir, env, signal, logger }) {
+  const checkout = join(repoDir, 'apps/cli');
+  const check = join(repoDir, PLUGIN_TOOLS, 'bundledPlugins/actionSurfaceParity.ts');
+  if (!stackBaseDir || !existsSync(check)) return checkout;
+  const { run, runCapture } = await import('../../utils/proc/proc.mjs');
+  const output = join(stackBaseDir, 'cache', 'direct-plugin-manifests');
+  const own = join(output, 'apps/cli');
+  const nodeEnv = { ...env, HAPPIER_SOURCE_RUNTIME_ONE_SHOT: '1',
+    HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR: join(stackBaseDir, 'cache', 'direct-source-tsx') };
+  const code = `const { readBundledManifestFindings } = await import(${JSON.stringify(pathToFileURL(check).href)});
+    console.log(JSON.stringify(${JSON.stringify([checkout, own])}.map(root => {
+      try { return readBundledManifestFindings(root); } catch (error) { return [error.message]; }
+    })));`;
+  const made = `${output}.${process.pid}`;
+  try {
+    const [stored, last] = JSON.parse(await runCapture(process.execPath,
+      sourceBuildNodeArgs({ repoDir, scriptPath: '--input-type=module', args: ['-e', code] }), { cwd: repoDir, signal, env: nodeEnv }));
+    if (!stored.length) return checkout;
+    const behind = `the stored plugin manifests don't fit the source (${stored[0]}${stored.length > 1 ? `, ${stored.length - 1} more` : ''})`;
+    if (!last.length) {
+      logger.log(`[local] ${behind}; using this Stack's own`);
+      return own;
+    }
+    logger.log(`[local] ${behind}; writing this Stack's own, about three minutes`);
+    await run(process.execPath, sourceBuildNodeArgs({ repoDir, scriptPath: join(repoDir, PLUGIN_TOOLS, 'generateBundledPluginEntries.ts'),
+      args: ['--mode', 'write', '--daemon-projections', '--daemon-output-root', made] }), { cwd: repoDir, env: nodeEnv, signal,
+      stdio: ['ignore', 'ignore', 'inherit'], captureFailureDiagnostic: true, terminateGroupOnExit: true });
+    await rm(output, { recursive: true, force: true });
+    await rename(made, output);
+    return own;
+  } catch (error) {
+    signal?.throwIfAborted();
+    logger.warn(`[local] could not prepare plugin manifests of this Stack's own, using the stored ones: ${error.err?.trim() || error.message}`);
+    return checkout;
+  } finally {
+    await rm(made, { recursive: true, force: true });
+  }
+}
+
 /** Prepare host Session executables and bundled plugin screens before launching the daemon. */
-export async function prepareDirectSourceDaemonLaunch({ repoDir, stackBaseDir, env = process.env, signal }) {
+export async function prepareDirectSourceDaemonLaunch({ repoDir, stackBaseDir, env = process.env, signal, logger = console }) {
+  // Always named, so that a daemon which starts its own successor passes on what this start chose.
+  const manifests = { HAPPIER_SOURCE_RUNTIME_PLUGIN_MANIFEST_ROOT: await preparePluginManifestRoot({ repoDir, stackBaseDir, env, signal, logger }) };
   // Source-runtime fixtures can omit the entire native source closure.
   if (existsSync(join(repoDir, PROCESS_CUSTODY_ROOT)) || existsSync(join(repoDir, IROH_NATIVE_ROOT, 'rust'))) {
     const { prepareNativeCustody, prepareIrohNodeAddon } = await import('../../../../cli/scripts/prepareNativeCustody.ts');
@@ -123,11 +169,11 @@ export async function prepareDirectSourceDaemonLaunch({ repoDir, stackBaseDir, e
   }
   if (existsSync(join(repoDir, 'packages/plugins'))) {
     try {
-      const [{ prepareSourceCliPluginUiArtifacts }, { sourceRevisionTreesRoot, withSourcePluginUiInputCache }] = await Promise.all([
-        import('../../../../cli/scripts/prepareSourcePluginUiArtifacts.mjs'), import('../../build/source_revision_install.mjs'),
+      const [{ prepareSourceCliPluginUiInOwnProcess }, { sourceRevisionTreesRoot }] = await Promise.all([
+        import('../../build/source_revision_tree.mjs'), import('../../build/source_revision_install.mjs'),
       ]);
-      await withSourcePluginUiInputCache(sourceRevisionTreesRoot(stackBaseDir), inputCacheDir =>
-        prepareSourceCliPluginUiArtifacts({ repoRoot: repoDir, inputCacheDir, changedOnly: true }));
+      await prepareSourceCliPluginUiInOwnProcess({ repoDir, compilerDir: fileURLToPath(new URL('../../../../../', import.meta.url)),
+        treesRoot: sourceRevisionTreesRoot(stackBaseDir), env: { ...env, ...manifests }, signal });
     } catch (error) {
       // The publisher reports individual plugin failures. Its own failure is
       // optional too: a Computer still has to accept ordinary Sessions.
@@ -135,7 +181,8 @@ export async function prepareDirectSourceDaemonLaunch({ repoDir, stackBaseDir, e
       console.error(redactFailureDiagnostic(`[source-ui] Unable to prepare bundled plugin screens: ${error.message}`, env));
     }
   }
-  return resolveDirectSourceRuntimeLaunch({ repoDir, stackBaseDir, component: 'daemon' });
+  const prepared = resolveDirectSourceRuntimeLaunch({ repoDir, stackBaseDir, component: 'daemon' });
+  return { ...prepared, launch: { ...prepared.launch, env: { ...prepared.launch.env, ...manifests } } };
 }
 
 const SQLITE_MIGRATIONS = 'apps/server/prisma/sqlite/migrations/';

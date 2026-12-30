@@ -25,8 +25,6 @@ import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useMachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
 import { formatLastSeen } from '@/utils/sessions/sessionUtils';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 /**
  * The shared vocabulary of the ten Machine widget bodies (plan 60 EU-6). It reads nothing of its own: the
@@ -132,12 +130,7 @@ export function useOpenMachinePage(
   return React.useCallback(
     (tab?: MachinePageTabParams) => {
       if (!target) return;
-      const result = runGuardedNavigation(() =>
-        router.push(
-          machinePageHref({ door, target, ...(tab ? { tab } : {}) }) as never,
-        ),
-      );
-      if (result !== true) fireAndForget(result, { tag: 'MachineWidget.open' });
+      router.push(machinePageHref({ door, target, ...(tab ? { tab } : {}) }) as never);
     },
     [door, router, target],
   );
@@ -201,13 +194,14 @@ export function useMachineWidgetFreshness(
 export function MachineWidgetState(
   props: Readonly<
     | { kind: 'loading'; rows?: number; testID: string }
-    | {
+    | ({
         kind: 'offline';
-        machineName: string;
-        lastSeenAt: number | null;
         detail?: string;
         testID: string;
-      }
+      } & (
+        | { machineName: string; lastSeenAt: number | null; title?: never }
+        | { title: string; machineName?: never; lastSeenAt?: never }
+      ))
     | {
         kind: 'not_reported';
         machineName: string;
@@ -258,6 +252,9 @@ export function MachineWidgetState(
           time: formatLastSeen(props.lastSeenAt),
         })
       : null;
+    const title = props.machineName === undefined
+      ? props.title
+      : t('machines.widgets.body.common.machineOffline', { machine: props.machineName });
     return (
       <SurfaceStateCard
         testID={`${props.testID}.offline`}
@@ -267,9 +264,7 @@ export function MachineWidgetState(
         // The frame's meta already says "Offline" and its subtitle names the machine, so the body says
         // only what that leaves out: when it was last seen. Never seen: it says who is offline.
         // "Last seen …" is a sentence, so a detail follows it as the next sentence, never after a " · ".
-        title={seen && props.detail ? `${seen} ${props.detail}` : seen ?? t('machines.widgets.body.common.machineOffline', {
-          machine: props.machineName,
-        })}
+        title={seen && props.detail ? `${seen} ${props.detail}` : seen ?? title}
         reason={seen ? undefined : props.detail || undefined}
       />
     );

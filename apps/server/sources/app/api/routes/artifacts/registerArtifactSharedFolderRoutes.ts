@@ -25,6 +25,7 @@ import { inReadSnapshot, inTx } from '@/storage/inTx';
 const folderFailureStatus = {
     artifact_folder_not_found: 404,
     artifact_folder_access_forbidden: 403,
+    artifact_folder_item_sharing_restricted: 403,
     artifact_folder_cycle: 409,
     artifact_folder_owner_grant_invalid: 400,
     artifact_folder_subject_not_found: 404,
@@ -46,12 +47,14 @@ export function registerArtifactSharedFolderRoutes(app: Fastify): void {
     app.get(operations[action.list].path, {
         preHandler, schema: { querystring: ArtifactSharedFolderListQueryV1Schema, response: { 200: ArtifactSharedFolderListResponseV1Schema, 304: z.undefined() } },
     }, async (request, reply) => sendJsonWithHttpEntityTag(request, reply, await inReadSnapshot(tx =>
-        listArtifactSharedFoldersInTx(tx, { actorAccountId: request.userId, ...request.query }))));
+        listArtifactSharedFoldersInTx(tx, { ...request.query, actorAccountId: request.userId,
+            authentication: readSessionAccessAuthenticationFromRequest(request) }))));
 
     app.post(operations[action.create].path, {
         preHandler, schema: { body: ArtifactSharedFolderCreateInputV1Schema, response: { 200: ArtifactSharedFolderV1Schema, ...failure } },
     }, async (request, reply) => {
-        const result = await inTx(tx => createArtifactSharedFolderInTx(tx, { ...request.body, actorAccountId: request.userId }), mutation);
+        const result = await inTx(tx => createArtifactSharedFolderInTx(tx, { ...request.body, actorAccountId: request.userId,
+            authentication: readSessionAccessAuthenticationFromRequest(request) }), mutation);
         return result.ok ? reply.send(result.value) : reply.code(folderFailureStatus[result.error]).send({ error: result.error });
     });
 
@@ -74,7 +77,8 @@ export function registerArtifactSharedFolderRoutes(app: Fastify): void {
     app.get(operations[action.listGrants].path, {
         preHandler, schema: { params: folderParams, response: { 200: ArtifactSharedFolderGrantsV1Schema, 304: z.undefined(), ...failure } },
     }, async (request, reply) => {
-        const result = await inReadSnapshot(tx => readArtifactSharedFolderGrantsInTx(tx, { actorAccountId: request.userId, folderId: request.params.folderId }));
+        const result = await inReadSnapshot(tx => readArtifactSharedFolderGrantsInTx(tx, { actorAccountId: request.userId,
+            folderId: request.params.folderId, authentication: readSessionAccessAuthenticationFromRequest(request) }));
         return result.ok ? sendJsonWithHttpEntityTag(request, reply, result.value) : reply.code(folderFailureStatus[result.error]).send({ error: result.error });
     });
 

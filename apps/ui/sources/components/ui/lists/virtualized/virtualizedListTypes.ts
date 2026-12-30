@@ -102,6 +102,10 @@ export type VirtualizedListProps<T> = Readonly<{
     onStartReachedThreshold?: number;
 
     initialScrollIndex?: number;
+    /** Open at the measured end of the content. */
+    initialScrollAtEnd?: boolean;
+    /** Keep layout and data updates at the end while the caller still owns that intent. */
+    maintainScrollAtEnd?: () => boolean;
     /** Where a newly mounted list starts, in pixels: a remounted list resumes the reader's place in its first layout. */
     initialScrollOffset?: number;
     initialNumToRender?: number;
@@ -137,7 +141,12 @@ export type VirtualizedListProps<T> = Readonly<{
         onTouchMove?: (event: unknown) => void;
         onPointerMove?: React.PointerEventHandler<HTMLElement>;
         onPointerLeave?: React.PointerEventHandler<HTMLElement>;
+        /** A list whose rows are wider than itself scrolls sideways too; `onScroll` tells only its own axis. */
+        onScrollCapture?: React.UIEventHandler<HTMLElement>;
     }>;
+
+    /** Items that stay at the top while the rows under them scroll, such as a table's head. */
+    stickyHeaderIndices?: number[];
 
     /**
      * Rerenders every row when it changes. Prefer per-row subscriptions; kept

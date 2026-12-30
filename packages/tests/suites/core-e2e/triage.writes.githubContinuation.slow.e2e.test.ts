@@ -42,10 +42,10 @@ const repositories = [
   { route: 'octo-org/example-app', id: '4210', body: GITHUB_REPOSITORY_RESPONSE },
   { route: 'octo-org/example-tools', id: '8815', body: GITHUB_OTHER_REPOSITORY_RESPONSE },
 ];
-// Caller-selected geometry: one row for each repository specimen per call.
+// Caller-selected geometry: too small to search all five lanes in one call.
 // This is not a feature limit; the public scan contract owns admitted limits.
-const limit = repositories.length;
-const providerPages = [1, 2];
+const limit = 2;
+const pullRequestNumbers = [1, 2];
 
 it('QB-46 resumes only unsubmitted GitHub frontiers across five lanes and same-number PRs in two repositories', async () => {
   const testDir = run.testDir(randomUUID());
@@ -56,6 +56,13 @@ it('QB-46 resumes only unsubmitted GitHub frontiers across five lanes and same-n
     buildGithubLaneQuery({ laneId, repositoryKeys }), laneId,
   ]));
   expect(laneQueries.size).toBe(GITHUB_SCAN_LANE_ORDER_V1.length);
+  // Both repositories expose PR #1, then PR #2. A number-only identity
+  // loses one sibling; each involvement encounter remains independently submitted.
+  const laneRows = pullRequestNumbers.flatMap(number => repositories.map(repository => ({ number, repository })));
+  const markerFor = (lane: string, row: (typeof laneRows)[number]) => `frontier-${lane}-${row.number}-${row.repository.id}`;
+  const expected = new Map(GITHUB_SCAN_LANE_ORDER_V1.flatMap(lane => laneRows.map(row => [markerFor(lane, row), {
+    kindId: 'pull-request', collisionScope: `github:${row.repository.id}`, entryId: String(row.number),
+  }] as const)));
   const servedRows: string[] = [];
   const cleanup: Array<() => void | Promise<void>> = [];
   try {
@@ -76,24 +83,25 @@ it('QB-46 resumes only unsubmitted GitHub frontiers across five lanes and same-n
         if (url.pathname !== '/search/issues') return ok({ message: 'Unexpected continuation fixture route' }, 404);
         const lane = laneQueries.get(url.searchParams.get('q') ?? '');
         const page = Number(url.searchParams.get('page') ?? '1');
-        if (!lane || !providerPages.includes(page)) return ok({ message: 'Unknown search frontier' }, 422);
-        // Both repositories expose PR #1, then PR #2. A number-only identity
-        // loses one sibling; each involvement encounter remains independently submitted.
-        const items = repositories.map(candidate => {
-          const marker = `frontier-${lane}-${page}-${candidate.id}`;
+        const perPage = Number(url.searchParams.get('per_page'));
+        const rows = laneRows.slice((page - 1) * perPage, page * perPage);
+        if (!lane || rows.length === 0) return ok({ message: 'Unknown search frontier' }, 422);
+        const items = rows.map(row => {
+          const { number, repository: candidate } = row;
+          const marker = markerFor(lane, row);
           servedRows.push(marker);
-          return { ...GITHUB_SEARCH_PULL_REQUEST_ITEM, id: Number(candidate.id) * 100 + page,
-            node_id: `PR_fixture_${candidate.id}_${page}`, number: page, title: marker,
-            url: `https://api.github.com/repos/${candidate.route}/issues/${page}`,
+          return { ...GITHUB_SEARCH_PULL_REQUEST_ITEM, id: Number(candidate.id) * 100 + number,
+            node_id: `PR_fixture_${candidate.id}_${number}`, number, title: marker,
+            url: `https://api.github.com/repos/${candidate.route}/issues/${number}`,
             repository_url: `https://api.github.com/repos/${candidate.route}`,
-            html_url: `https://github.com/${candidate.route}/pull/${page}`,
+            html_url: `https://github.com/${candidate.route}/pull/${number}`,
             repository: candidate.body, pull_request: {
-              url: `https://api.github.com/repos/${candidate.route}/pulls/${page}`,
-              html_url: `https://github.com/${candidate.route}/pull/${page}`, merged_at: null,
+              url: `https://api.github.com/repos/${candidate.route}/pulls/${number}`,
+              html_url: `https://github.com/${candidate.route}/pull/${number}`, merged_at: null,
             } };
         });
-        const body = githubSearchResponse({ items, totalCount: repositories.length * providerPages.length });
-        if (page === providerPages.at(-1)) return ok(body);
+        const body = githubSearchResponse({ items, totalCount: laneRows.length });
+        if (page * perPage >= laneRows.length) return ok(body);
         // The physical peer issues the next URL, preserving all actual query
         // parameters. Production validates this Link and owns its continuation.
         const next = new URL(url);
@@ -129,8 +137,10 @@ it('QB-46 resumes only unsubmitted GitHub frontiers across five lanes and same-n
     const originalFetch = globalThis.fetch.bind(globalThis);
     setRuntimeFetch((input, init) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
-      const external = { ...init, dispatcher } satisfies RequestInit & { dispatcher: typeof dispatcher };
-      return originalFetch(input, url.hostname === 'api.github.com' ? external : init);
+      if (url.hostname !== 'api.github.com') return originalFetch(input, init);
+      // Node's own fetch only takes a dispatcher of the undici version it was built with.
+      // Only this third-party HTTP adapter has its own Response type.
+      return undici.fetch(url.href, { ...init, dispatcher } as import('undici').RequestInit) as unknown as Promise<Response>;
     });
     cleanup.push(async () => { resetRuntimeFetch(); await dispatcher.close(); });
     const context = { surface: 'ui' as const, authority: 'present_user' as const,
@@ -146,10 +156,10 @@ it('QB-46 resumes only unsubmitted GitHub frontiers across five lanes and same-n
     }, context);
     const begun = connectionOutputs['connectedServices.authentication.beginConnect'].parse(await action(
       'connectedServices.authentication.beginConnect', { service: GITHUB_CONNECTED_ACCOUNT_SERVICE, modeId: 'fine-grained-pat' }, context));
-    if (begun.status !== 'awaitingManual') throw new Error(`GitHub Connect settled ${begun.status}`);
+    if (begun.status !== 'awaitingManual') throw new Error(`GitHub Connect did not ask for a token: ${JSON.stringify(begun)}`);
     const connected = connectionOutputs['connectedServices.authentication.submitManual'].parse(await action(
       'connectedServices.authentication.submitManual', { attemptId: begun.attemptId, fields: { [GITHUB_TOKEN_CREDENTIAL_KEY]: token } }, context));
-    if (connected.status !== 'connected') throw new Error(`GitHub Connect settled ${connected.status}`);
+    if (connected.status !== 'connected') throw new Error(`GitHub Connect refused the token: ${JSON.stringify(connected)}`);
     await client.waitForConnectedAccountProfile(connected.account);
     const configurationToken = encodeGithubTriageConfiguration({ v: 1, selection: { kind: 'selected', unitIds: repositoryKeys } });
     if (configurationToken === null) throw new Error('GitHub continuation configuration could not encode');
@@ -170,57 +180,67 @@ it('QB-46 resumes only unsubmitted GitHub frontiers across five lanes and same-n
       GITHUB_PLUGIN_ID, GITHUB_TRIAGE_ACTION_IDS_V1.scan, { v: 1, instance, page }));
     const searches = () => proxy.entries().filter(request => new URL(request.path, 'https://api.github.com').pathname === '/search/issues');
     const delivered: string[] = [];
-    let page: TriageScanInputV1['page'] = { kind: 'initial', limit };
+    const submitted = new Set<string>();
+    let page: TriageScanInputV1['page'] | null = { kind: 'initial', limit };
     let firstContinuation: string | undefined;
-    for (const providerPage of providerPages) {
-      for (const lane of GITHUB_SCAN_LANE_ORDER_V1) {
-        const beforeRows = servedRows.length;
-        const beforeSearches = searches().length;
-        const result = await scan(page);
-        if (result.kind === 'failed') throw new Error(`GitHub continuation scan failed (${result.failure.code})`);
-        expect(result.observations).toHaveLength(repositories.length);
-        const omitted = result.evidence.kind === 'partial' ? result.evidence.omittedItemCount ?? 0 : 0;
-        expect(result.observations.length + omitted).toBeLessThanOrEqual(limit);
-        expect(servedRows.length - beforeRows).toBeLessThanOrEqual(limit);
-        const requests = searches().slice(beforeSearches);
-        expect(requests).toHaveLength(1);
-        const request = new URL(requests[0]!.path, 'https://api.github.com');
-        expect(laneQueries.get(request.searchParams.get('q') ?? '')).toBe(lane);
-        expect(Number(request.searchParams.get('page') ?? '1')).toBe(providerPage);
-        expect(Number(request.searchParams.get('per_page'))).toBe(limit);
-        expect(requests[0]!.authorizationFingerprint).toBe(tokenFingerprint);
-        expect(result.observations.map(observation => observation.localRef)).toEqual(repositories.map(repository => ({
-          kindId: 'pull-request', collisionScope: `github:${repository.id}`, entryId: String(providerPage),
-        })));
-        for (const [index, observation] of result.observations.entries()) {
-          expect(observation.kind).toBe('present');
-          if (observation.kind !== 'present') throw new Error('Expected the constructed PR observation');
-          const marker = `frontier-${lane}-${providerPage}-${repositories[index]!.id}`;
-          expect(observation.snapshot.title).toBe(marker);
-          expect(delivered).not.toContain(marker);
-          delivered.push(marker);
+    // Every call delivers at least one row, so the walk cannot take more calls than rows.
+    for (let call = 0; page !== null; call += 1) {
+      expect(call).toBeLessThan(expected.size);
+      const beforeRows = servedRows.length;
+      const beforeSearches = searches().length;
+      const result = await scan(page);
+      if (result.kind === 'failed') throw new Error(`GitHub continuation scan failed (${result.failure.code})`);
+      const served = servedRows.slice(beforeRows);
+      const omitted = result.evidence.kind === 'partial' ? result.evidence.omittedItemCount ?? 0 : 0;
+      expect(omitted).toBe(0);
+      expect(served.length).toBeGreaterThan(0);
+      expect(served.length).toBeLessThanOrEqual(limit);
+      let requestedRows = 0;
+      for (const sent of searches().slice(beforeSearches)) {
+        const request = new URL(sent.path, 'https://api.github.com');
+        const lane = laneQueries.get(request.searchParams.get('q') ?? '');
+        expect(lane).toBeDefined();
+        requestedRows += Number(request.searchParams.get('per_page'));
+        expect(sent.authorizationFingerprint).toBe(tokenFingerprint);
+        // A resumed call asks only for frontiers no earlier call submitted.
+        const frontier = `${lane}:${request.searchParams.get('page') ?? '1'}`;
+        expect(submitted).not.toContain(frontier);
+        submitted.add(frontier);
+      }
+      expect(requestedRows).toBeLessThanOrEqual(limit);
+      const received = result.observations.map(observation => {
+        if (observation.kind !== 'present') throw new Error('Expected the constructed PR observation');
+        const marker = observation.snapshot.title;
+        expect(observation.localRef).toEqual(expected.get(marker));
+        expect(delivered).not.toContain(marker);
+        delivered.push(marker);
+        return marker;
+      });
+      // Every row GitHub served in this call is delivered by this call.
+      expect([...received].sort()).toEqual([...served].sort());
+      if (result.kind === 'complete') {
+        expect(result).toMatchObject({ evidence: { kind: 'walkFinished' } });
+        page = null;
+      } else {
+        const continuation = result.continuation.token;
+        if (firstContinuation === undefined) {
+          firstContinuation = continuation;
+          // Lanes the first call never searched must survive in the continuation.
+          expect(submitted.size).toBeLessThan(GITHUB_SCAN_LANE_ORDER_V1.length);
         }
-        const last = providerPage === providerPages.at(-1) && lane === GITHUB_SCAN_LANE_ORDER_V1.at(-1);
-        if (last) expect(result).toMatchObject({ kind: 'complete', evidence: { kind: 'walkFinished' } });
-        else {
-          expect(result.kind).toBe('page');
-          if (result.kind !== 'page') throw new Error('GitHub continuation ended before the unsubmitted frontier');
-          const continuation = result.continuation.token;
-          firstContinuation ??= continuation;
-          expect(Buffer.byteLength(continuation, 'utf8')).toBeLessThanOrEqual(MAX_TRIAGE_PAGING_TOKEN_UTF8_BYTES_V1);
-          // Use the protocol codec, never a second token parser. Already delivered
-          // payloads cannot grow the token; only unsubmitted provider frontiers remain.
-          const decoded = decodeTriagePagingTokenV1(continuation);
-          expect(decoded).not.toBeNull();
-          for (const marker of delivered) expect(JSON.stringify(decoded)).not.toContain(marker);
-          for (const repository of repositories) expect(JSON.stringify(decoded)).not.toContain(`github:${repository.id}`);
-          expect(continuation).not.toContain(token);
-          page = { kind: 'continuation', continuation: result.continuation };
-        }
+        expect(Buffer.byteLength(continuation, 'utf8')).toBeLessThanOrEqual(MAX_TRIAGE_PAGING_TOKEN_UTF8_BYTES_V1);
+        // Use the protocol codec, never a second token parser. Already delivered
+        // payloads cannot grow the token; only unsubmitted provider frontiers remain.
+        const decoded = decodeTriagePagingTokenV1(continuation);
+        expect(decoded).not.toBeNull();
+        for (const marker of delivered) expect(JSON.stringify(decoded)).not.toContain(marker);
+        for (const repository of repositories) expect(JSON.stringify(decoded)).not.toContain(`github:${repository.id}`);
+        expect(continuation).not.toContain(token);
+        page = { kind: 'continuation', continuation: result.continuation };
       }
     }
-    expect(delivered).toHaveLength(repositories.length * providerPages.length * GITHUB_SCAN_LANE_ORDER_V1.length);
-    expect(searches()).toHaveLength(providerPages.length * GITHUB_SCAN_LANE_ORDER_V1.length);
+    expect([...delivered].sort()).toEqual([...expected.keys()].sort());
+    expect(searches()).toHaveLength(submitted.size);
     // After the known-good control, altered version and malformed JSON must be
     // typed refusals before any provider search. No private cursor is hand-minted.
     if (!firstContinuation) throw new Error('GitHub never returned a continuation');

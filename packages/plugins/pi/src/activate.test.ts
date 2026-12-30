@@ -13,9 +13,10 @@ import type {
   AgentSessionRuntimeEvent,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { buildQualifiedPluginContributionKey, PluginError } from '@happier-dev/plugin-sdk';
 import type { PluginJsonStreamClient, PluginProtocolClientHandle } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON_ENV } from '@happier-dev/plugin-sdk/connected-accounts';
 import { describe, expect, it, vi } from 'vitest';
 
 import { activate } from './activate.js';
@@ -23,7 +24,7 @@ import { PI_QUALIFIED_CONNECTED_ACCOUNT_PURPOSES } from './agent/auth/services/q
 
 const purposeIds = PI_QUALIFIED_CONNECTED_ACCOUNT_PURPOSES.map(row => row.purpose);
 import { createPiAgentRuntime } from './agent/runtime/engine.js';
-import { PI_DIRECT_AUTH_ENV_KEYS, PI_CONNECTED_ACCOUNT_MODEL_ENV } from './agent/launchEnvironment.js';
+import { PI_DIRECT_AUTH_ENV_KEYS, PI_CONNECTED_ACCOUNT_MODEL_ENV, PI_NATIVE_TERMINAL_ENV, PI_NATIVE_TERMINAL_LANGUAGE_ENV, resolvePiSessionRuntimePreferences } from './agent/launchEnvironment.js';
 import { piExternalSessionsContribution } from './agent/externalSessions/contribution.js';
 import { PLUGIN_MANIFEST } from './manifest.js';
 import {
@@ -1348,13 +1349,133 @@ describe('activate', () => {
     expect(disposedPurposes.sort()).toEqual([...purposeIds].sort());
   });
 
+  it('starts in Pi’s native view only when the account opted in from a terminal', async () => {
+    const activation = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    try {
+      const build = activation.registration('agents', 'pi')!.cliSessionCommand!.buildSessionOptions!;
+      const options = async (value: boolean | undefined, startOrigin: 'terminal' | 'daemon', preferredLanguage?: string) => {
+        const result = await build({
+          isExplicitCliSubcommand: true,
+          parsed: { agentArgs: [], directory: '/workspace' },
+          settings: { preferredLanguage },
+          pluginSettings: value === undefined ? {} : { account: { piNativeTerminalEnabled: value } },
+          environment: {},
+          startOrigin,
+        });
+        if (!result.ok) throw new Error(result.errorMessage);
+        return result.options;
+      };
+      expect(await options(true, 'terminal')).toMatchObject({ startingMode: 'terminal' });
+      expect((await options(false, 'terminal')).startingMode).toBeUndefined();
+      expect((await options(undefined, 'terminal')).startingMode).toBeUndefined();
+      expect(await options(true, 'daemon')).toMatchObject({
+        startNotice: 'Pi’s native view needs a terminal. Opening Happier’s view.',
+      });
+      expect((await options(true, 'daemon')).startingMode).toBeUndefined();
+      expect(await options(true, 'terminal', 'de')).toMatchObject({
+        environmentVariables: { [PI_NATIVE_TERMINAL_LANGUAGE_ENV]: 'de' },
+      });
+      expect(await options(true, 'daemon', 'de')).toMatchObject({
+        startNotice: 'Die native Pi-Oberfläche benötigt ein Terminal. Die Happier-Oberfläche wird geöffnet.',
+      });
+    } finally {
+      await activation.dispose();
+    }
+  });
+
+  it('prepares native presentation from a terminal with a configured Pi directory', async () => {
+    const capture: Capture = { specs: [], written: [] };
+    const context = createContext(capture);
+    const publishSessionEvent = vi.fn(async () => {});
+    const restoreTerminal = [process.stdin, process.stdout].map(stream => {
+      const previous = Object.getOwnPropertyDescriptor(stream, 'isTTY');
+      Object.defineProperty(stream, 'isTTY', { value: true, configurable: true });
+      return () => {
+        if (previous) Object.defineProperty(stream, 'isTTY', previous);
+        else Reflect.deleteProperty(stream, 'isTTY');
+      };
+    });
+    try {
+      const runtime = await createPiRuntime(context.factory);
+      const preferences = resolvePiSessionRuntimePreferences({
+        settings: { piAgentDir: '/tmp/pi-personal-directory' },
+        environment: {},
+        cwd: '/tmp/pi-workspace',
+      });
+      const session = await runtime.sessions!.open({
+        kind: 'create',
+        sessionId: 'pi-configured-folder',
+        cwd: '/tmp/pi-workspace',
+        launchEnvironment: { values: { ...preferences.environmentVariables, [PI_NATIVE_TERMINAL_ENV]: '1' }, unset: [] },
+      }, {
+        ...context.session,
+        session: {
+          ...context.session.session,
+          services: {
+            ...context.session.session.services,
+            transcripts: { ...context.session.session.services.transcripts, publishSessionEvent },
+          },
+        },
+      });
+      try {
+        expect(session.prepareTerminalPresentation).toBeDefined();
+        expect(publishSessionEvent).not.toHaveBeenCalled();
+      } finally {
+        await session.dispose();
+      }
+    } finally {
+      for (const restore of restoreTerminal) restore();
+    }
+  });
+
+  it.each([
+    [false, 'en', 'Pi’s native view needs a terminal. Opening Happier’s view.'],
+    [true, 'en', 'Pi’s native view is unavailable with a connected sign-in. Opening Happier’s view.'],
+    [true, 'de', 'Die native Pi-Oberfläche ist mit einem verbundenen Konto nicht verfügbar. Die Happier-Oberfläche wird geöffnet.'],
+  ] as const)('opens RPC with one fallback notice (connected sign-in: %s, language: %s)', async (connectedSignIn, language, message) => {
+    const capture: Capture = { specs: [], written: [] };
+    const context = createContext(capture);
+    const publishSessionEvent = vi.fn(async () => {});
+    const runtime = await createPiRuntime(context.factory);
+    const session = await runtime.sessions!.open({
+      kind: 'create',
+      sessionId: 'pi-terminal-fallback',
+      cwd: '/tmp/pi-workspace',
+      launchEnvironment: { values: {
+        [PI_NATIVE_TERMINAL_ENV]: '1',
+        [PI_NATIVE_TERMINAL_LANGUAGE_ENV]: language,
+        ...(connectedSignIn ? { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON_ENV]: JSON.stringify([
+          { serviceId: buildQualifiedPluginContributionKey(PI_QUALIFIED_CONNECTED_ACCOUNT_PURPOSES[0].service) },
+        ]) } : {}),
+      }, unset: [] },
+    }, {
+      ...context.session,
+      session: {
+        ...context.session.session,
+        services: {
+          ...context.session.session.services,
+          transcripts: { ...context.session.session.services.transcripts, publishSessionEvent },
+        },
+      },
+    });
+    try {
+      expect(publishSessionEvent.mock.calls).toEqual([[{ type: 'message', message }]]);
+      expect(session.prepareTerminalPresentation).toBeUndefined();
+      expect(capture.specs).toEqual([expect.objectContaining({
+        launch: expect.objectContaining({ args: expect.arrayContaining(['--mode', 'rpc']) }),
+      })]);
+    } finally {
+      await session.dispose();
+    }
+  });
+
   describe('happier pi --continue', () => {
     async function withPiFolders(run: (folders: Readonly<{
       cwd: string;
       agentDir: string;
       flatDir: string;
       write(dir: string, id: string, hour: number, cwd?: string): Promise<string>;
-      start(agentArgs: readonly string[], options?: Readonly<{ resume?: string; environment?: NodeJS.ProcessEnv }>): Promise<unknown>;
+      start(agentArgs: readonly string[], options?: Readonly<{ resume?: string; environment?: NodeJS.ProcessEnv; piAgentDir?: string }>): Promise<unknown>;
     }>) => Promise<void>): Promise<void> {
       const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-pi-continue-')));
       const activation = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
@@ -1379,7 +1500,8 @@ describe('activate', () => {
             const result = await buildSessionOptions({
               isExplicitCliSubcommand: true,
               parsed: { agentArgs, directory: cwd, ...(options.resume ? { resume: options.resume } : {}) },
-              settings: {}, pluginSettings: {},
+              settings: {},
+              pluginSettings: options.piAgentDir ? { account: { piAgentDir: options.piAgentDir } } : {},
               environment: { HOME: root, PI_CODING_AGENT_DIR: agentDir, ...options.environment },
               startOrigin: 'terminal',
             });
@@ -1439,6 +1561,36 @@ describe('activate', () => {
           delete environment.PI_CODING_AGENT_SESSION_DIR;
         }
         await expect(start(['--continue'], { environment })).resolves.toEqual({ resume: 'here', startNotice: undefined });
+      });
+    });
+
+    it('continues from workspace settings with an alternate agent directory and an empty fallback', async () => {
+      await withPiFolders(async ({ cwd, agentDir, flatDir, write, start }) => {
+        await mkdir(join(agentDir, 'sessions'), { recursive: true });
+        await mkdir(join(cwd, '.pi'));
+        await writeFile(join(cwd, '.pi', 'settings.json'), JSON.stringify({ sessionDir: '../sessions with spaces' }));
+        await write(flatDir, 'older_here', 8);
+        await write(flatDir, 'latest_here', 10);
+        await write(flatDir, 'other_project', 12, `${cwd}-other`);
+        await expect(start(['--continue'])).resolves.toEqual({ resume: 'latest_here', startNotice: undefined });
+      });
+    });
+
+    it('uses the account-selected agent settings and lets an explicit session directory win', async () => {
+      await withPiFolders(async ({ cwd, agentDir, flatDir, write, start }) => {
+        const piAgentDir = join(cwd, 'account-agent');
+        const explicitDir = join(cwd, 'explicit-sessions');
+        await mkdir(piAgentDir);
+        await writeFile(join(piAgentDir, 'settings.json'), JSON.stringify({ sessionDir: flatDir }));
+        await write(folderOf(agentDir, cwd), 'ambient_agent', 14);
+        await write(folderOf(piAgentDir, cwd), 'fallback', 13);
+        await write(flatDir, 'account_agent', 10);
+        await write(explicitDir, 'explicit', 8);
+
+        await expect(start(['--continue'], { piAgentDir })).resolves.toEqual({ resume: 'account_agent', startNotice: undefined });
+        await expect(start(['--continue'], {
+          piAgentDir, environment: { PI_CODING_AGENT_SESSION_DIR: explicitDir },
+        })).resolves.toEqual({ resume: 'explicit', startNotice: undefined });
       });
     });
 

@@ -57,6 +57,7 @@ export const HostedDataViewReadResultSuccessV1Schema = z.strictObject({
   runId: id,
   viewId: id,
   viewRevision: positiveInt,
+  sourceRevision: z.optional(positiveInt),
   sourceKind: z.enum(['database_query', 'analytics_view']),
   rowCount: z.number().check(z.int(), z.nonnegative()),
   projection: StrictJsonValueSchema,
@@ -84,6 +85,17 @@ export const HostedDataViewPublishInputV1Schema = z.strictObject({
 });
 export const HostedDataViewPublishInputV1ProtocolSchema = projectZodProtocolSchema(HostedDataViewPublishInputV1Schema);
 export type HostedDataViewPublishInputV1 = z.infer<typeof HostedDataViewPublishInputV1Schema>;
+
+export const HostedDataViewBrokerPublishInputV1Schema = z.strictObject({
+  id: HostedDataViewPublishInputV1Schema.shape.id,
+  viewArtifactId: HostedDataViewPublishInputV1Schema.shape.viewArtifactId,
+  viewRevision: HostedDataViewPublishInputV1Schema.shape.viewRevision,
+  expectedRevision: HostedDataViewPublishInputV1Schema.shape.expectedRevision,
+  source: z.strictObject({ kind: z.literal('broker_delivery') }),
+});
+export const HostedDataViewPublishRequestV1Schema = z.union([
+  HostedDataViewPublishInputV1Schema, HostedDataViewBrokerPublishInputV1Schema,
+]);
 
 export const HostedDataViewPublishFailureV1Schema = z.strictObject({ ok: z.literal(false), code: z.enum([
   'data_view_invalid_request', 'data_view_consent_required', 'data_view_access_denied',
@@ -120,6 +132,6 @@ export const HostedDataViewRemoveResultV1Schema = z.union([
 ]);
 
 export const HostedDataViewActionFailureV1Schema = z.union([
-  HostedDataViewRemoveFailureV1Schema,
+  HostedDataViewRemoveFailureV1Schema, HostedDataViewPrepareDeliveryFailureV1Schema,
   HostedDataViewPublishFailureV1Schema, HostedDataViewInvalidateFailureV1Schema, HostedDataViewReadResultFailureV1Schema,
 ]);

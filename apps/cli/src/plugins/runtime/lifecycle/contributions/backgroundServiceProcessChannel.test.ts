@@ -181,6 +181,53 @@ describe('background service process channel', () => {
     });
   });
 
+  it.skipIf(process.platform !== 'linux')('starts on the next demand after an entrypoint was missing', async () => {
+    await withTempHappyCliEntrypoint(async (entrypoint) => {
+      writeFileSync(entrypoint, `
+        const send = value => {
+          const body = Buffer.from(JSON.stringify(value));
+          const header = Buffer.alloc(4);
+          header.writeUInt32BE(body.length);
+          process.stdout.write(Buffer.concat([header, body]));
+        };
+        let buffered = Buffer.alloc(0);
+        process.stdin.on('data', chunk => {
+          buffered = Buffer.concat([buffered, chunk]);
+          while (buffered.length >= 4 && buffered.length >= buffered.readUInt32BE(0) + 4) {
+            const length = buffered.readUInt32BE(0);
+            const message = JSON.parse(buffered.subarray(4, length + 4).toString());
+            buffered = buffered.subarray(length + 4);
+            if (message.kind === 'initialize') send({kind:'ready', pid:process.pid});
+            else if (message.kind === 'run') send({kind:'settled', id:message.id});
+            else if (message.kind === 'stop') process.exit(0);
+          }
+        });
+      `);
+      envScope.patch({
+        HAPPIER_CLI_SUBPROCESS_RUNTIME: 'node', HAPPIER_CLI_SUBPROCESS_ENTRYPOINT: `${entrypoint}.missing`,
+        HAPPIER_CLI_SUBPROCESS_ALLOW_TSX_FALLBACK: '0', HAPPIER_CLI_SUBPROCESS_RUNTIME_BACKED: undefined,
+        HAPPIER_MANAGED_NODE_BIN: process.execPath,
+      });
+      const host = createBackgroundServiceRunnerHost({
+        registrations: [{
+          owner: { kind: 'host', serviceId: 'indexer' }, occurrenceId: 'test', localId: 'index',
+          placement: 'process', activation: 'demand', async runner() {},
+          createExecution: () => createBackgroundServiceProcessExecution({
+            bootstrap: { entry: 'host', entryId: 'memory-indexer', payload: null }, serviceId: 'indexer', services: {},
+          }),
+        }],
+        createContext() { throw new Error('Host process demands do not construct plugin context'); },
+      });
+      try {
+        await expect(host.demand({ serviceId: 'indexer' }).settlement).rejects.toMatchObject({
+          code: 'background_service_process_launch_failed', message: expect.stringContaining('.missing'),
+        });
+        envScope.patch({ HAPPIER_CLI_SUBPROCESS_ENTRYPOINT: entrypoint });
+        await expect(host.demand({ serviceId: 'indexer' }).settlement).resolves.toBeUndefined();
+      } finally { await host.dispose(); }
+    });
+  });
+
   it('refuses Windows launch when the shared custody helper is absent', async () => {
     if (!platform) throw new Error('Expected configurable process platform');
     Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });

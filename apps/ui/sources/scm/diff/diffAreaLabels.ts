@@ -1,39 +1,23 @@
 import type { ScmDiffArea } from '@happier-dev/protocol/scm/workingSnapshot';
 
-import { isAtomicCommitStrategy, type ScmCommitStrategy } from '@/scm/settings/commitStrategy';
 import { t } from '@/text';
 
 /**
- * The words for a diff area. They follow what the areas are, not the backend: with an index (Git
- * staging) they are Unstaged / Staged / Both; with Happier's own commit selection (the atomic
- * strategy) they stay Pending / Included / Combined. The file header and Review's area choice both
- * read them here, so a file never says "Staged" while Review says "Included" for the same thing.
+ * The words for a diff area. They follow what the areas are, not how the commit is picked: the `included` area is
+ * the index, so a backend that has one (it offers that area) says Unstaged / Staged / Both. "+" and "✓" belong to
+ * the commit selection, which can be Happier's own, so a staged file is never called included while it still offers
+ * "+". A backend without an index (one working copy) has Pending / Combined. The file header and Review's area choice
+ * both read them here.
  */
-export type ScmDiffAreaVocabulary = 'index' | 'selection';
-
-export function resolveScmDiffAreaVocabulary(commitStrategy: ScmCommitStrategy): ScmDiffAreaVocabulary {
-    return isAtomicCommitStrategy(commitStrategy) ? 'selection' : 'index';
-}
-
-export function resolveScmDiffAreaLabel(area: ScmDiffArea, vocabulary: ScmDiffAreaVocabulary): string {
-    if (vocabulary === 'index') {
-        return area === 'pending'
-            ? t('detailsSurface.file.areaUnstaged')
-            : area === 'included'
-                ? t('detailsSurface.file.areaStaged')
-                : t('detailsSurface.file.areaBoth');
-    }
-    return area === 'pending'
-        ? t('files.diffModes.pending')
-        : area === 'included'
-            ? t('files.diffModes.included')
-            : t('files.diffModes.combined');
-}
-
-export function resolveScmDiffAreaLabels(vocabulary: ScmDiffAreaVocabulary): Readonly<Record<ScmDiffArea, string>> {
+export function resolveScmDiffAreaLabels(hasIndex: boolean): Readonly<Record<ScmDiffArea, string>> {
     return {
-        pending: resolveScmDiffAreaLabel('pending', vocabulary),
-        included: resolveScmDiffAreaLabel('included', vocabulary),
-        both: resolveScmDiffAreaLabel('both', vocabulary),
+        pending: hasIndex ? t('detailsSurface.file.areaUnstaged') : t('files.diffModes.pending'),
+        included: t('detailsSurface.file.areaStaged'),
+        both: hasIndex ? t('detailsSurface.file.areaBoth') : t('files.diffModes.combined'),
     };
+}
+
+/** What a list showing only the other area leaves out ("Staged changes in 3 files not shown"). A file can hold both. */
+export function resolveScmDiffAreaNotShownLabel(area: Exclude<ScmDiffArea, 'both'>, count: number): string {
+    return area === 'pending' ? t('detailsSurface.file.notShownUnstaged', { count }) : t('detailsSurface.file.notShownStaged', { count });
 }

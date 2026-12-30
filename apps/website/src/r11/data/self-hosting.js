@@ -1,259 +1,76 @@
-// Round 11 · Self-Hosting & Home. Plain-language copy (founder review 2026-11-28): short scannable lines, no internal env
-// names or release tags in marketing copy. Honesty kept: Personal Home data is unencrypted at rest so local search works,
-// Home ownership governs and never decrypts, prebuilt images carry SQLite + Postgres (MySQL builds from source).
-// Who signs in, and how, belongs to /features/managed-sign-in.
+// Self-hosting: your own Happier Home, on your own machine. Live scenes (../scenes/self-hosting) tell it with a small house on two legs, a
+// jelly and its mould, wardrobes, a jumper, changing cabins, a whistle and an old tree. Styles: /features/self-hosting.css.
+//
+// What the page may say: Personal Home data is unencrypted at rest so local search works, and so is its backup archive; Home ownership
+// governs and never decrypts; prebuilt images carry SQLite and Postgres (MySQL builds from source); unlinking changes future sign-ins only.
+// No environment names or release tags in the story. Who signs in, and how, belongs to /features/managed-sign-in.
+import * as A from '../engines/aui.js';
+import { facts } from '../scenes/markup.js';
+import * as cabins from '../scenes/self-hosting/cabins.js';
+import * as jelly from '../scenes/self-hosting/jelly.js';
+import * as jumper from '../scenes/self-hosting/jumper.js';
+import * as stones from '../scenes/self-hosting/stones.js';
+import * as tree from '../scenes/self-hosting/tree.js';
+import * as walk from '../scenes/self-hosting/walk.js';
+import * as wardrobes from '../scenes/self-hosting/wardrobes.js';
+import * as whistle from '../scenes/self-hosting/whistle.js';
+import { said } from '../shared/said.js';
 
-// Newly exported WebP assets in r11/media/self-hosting/
-import { sheet as auiSheet, group as auiGroup, row as auiRow, btn as auiBtn, notice as auiNotice } from '../engines/aui.js';
-
-// 1x exports of a 1440 window: density 1, cropped to the pane the text is about.
-const HC_OVERVIEW = { r11: 'self-hosting/hcOverview-A', size: [1440, 940], density: 1, crop: [352, 62, 966, 818] };
-const HC_HOMES = { r11: 'self-hosting/hcHomes-A', size: [1440, 940], density: 1, crop: [470, 60, 720, 560] };
-const HC_SERVER = { r11: 'self-hosting/hcServer-A', size: [1440, 940], density: 1, crop: [630, 70, 630, 520] };
-const HC_SIGNIN = { r11: 'self-hosting/hcSignin-RA', size: [1440, 1500], density: 1, crop: [630, 70, 630, 620] };
-const HC_REACH = { r11: 'self-hosting/hcReach-B', size: [1440, 940], density: 1, crop: [630, 70, 630, 520] };
+// 1x exports of a 1440 window. Each crop ends where the app has a gap; none shows a person's or a computer's real name.
+const pane = (id, h, y = 70, rest = {}) => ({ r11: `self-hosting/${id}`, size: [1440, 940], density: 1, crop: [630, y, 630, h], ...rest });
+const HC_SERVER = pane('hcServer-A', 522);
+const HC_SIGNIN = pane('hcSignin-RA', 612, 70, { size: [1440, 1500] });
+const HC_DATA = pane('hcData-D', 460);
+const HC_FEATURES = pane('hcFeatures-A', 481);
+const HC_OVERVIEW = pane('hcOverview-top', 376, 70, { size: [1440, 450] });
 const HC_PEOPLE = { r11: 'self-hosting/hcPeople-PD', size: [390, 844] };
-const HC_DATA = { r11: 'self-hosting/hcData-D', size: [1440, 940], density: 1, crop: [630, 70, 630, 520] };
-const HC_FEATURES = { r11: 'self-hosting/hcFeatures-A', size: [1440, 940], density: 1, crop: [630, 70, 630, 520] };
-const HC_POLICIES = { r11: 'self-hosting/hcPolicies-W', size: [1440, 940], density: 1, crop: [630, 70, 630, 520] };
 
-const esc = (s) =>
-  String(s)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/"/g, '&quot;');
-const dotIcon = (name, size) =>
-  `<canvas data-dot-icon="${name}" data-size="${size}" aria-hidden="true"></canvas>`;
-
-/* ── 3. Interactive Self-Host Topology Selector (#topology-sim) ─────────────────────────────────────────────────────── */
-const TOPOLOGIES = [
-  {
-    id: 'personal',
-    icon: 'server',
-    label: 'Personal Home',
-    badge: 'One machine · SQLite',
-    summary:
-      'Everything on one machine with no outside services. Your devices connect through an encrypted tunnel, so no ports need to be opened.',
-    command: 'happier home create --ssh user@my-vps',
-    facts: [
-      ['Database', 'SQLite, built in'],
-      ['Open ports', 'None'],
-      ['Stored data', 'Unencrypted on disk, so search works locally'],
-      ['Backups', 'One command'],
-    ],
-  },
-  {
-    id: 'team',
-    icon: 'database',
-    label: 'Team Server',
-    badge: 'Docker · PostgreSQL',
-    summary:
-      'One container with the web app built in, backed by your PostgreSQL and S3-compatible storage.',
-    command:
-      'docker run -d --name happier -e HAPPIER_SERVER_FLAVOR=full -e HAPPIER_DB_PROVIDER=postgres -e DATABASE_URL=postgres://... happierdev/relay-server:stable',
-    facts: [
-      ['Database', 'PostgreSQL (MySQL from source)'],
-      ['Files', 'S3, MinIO, or local disk'],
-      ['Runs as', 'Non-root user'],
-      ['Sign-in', 'GitHub, OIDC, WorkOS, certificates'],
-    ],
-  },
-  {
-    id: 'cluster',
-    icon: 'cloud',
-    label: 'Scaled Cluster',
-    badge: 'Kubernetes · Redis',
-    summary:
-      'Separate API and worker replicas share live traffic through Redis, deployed with plain Kubernetes manifests.',
-    command:
-      'kubectl apply -f apps/server/deploy/config.yaml -f apps/server/deploy/migrate.yaml -f apps/server/deploy/server.yaml',
-    facts: [
-      ['Measured', '6,000 machines on 2 API + 2 workers'],
-      ['Migrations', 'Run as their own job before deploy'],
-      ['Packaging', 'Plain manifests, no Helm needed'],
-      ['Storage on AWS', 'IAM roles, no static keys'],
-    ],
-  },
-];
-
-const topologySimHTML = () => `<div class="tsim" data-tsim>
-  <div class="tsim__rail" role="tablist" aria-label="Self-hosting setups">
-    ${TOPOLOGIES.map(
-      (
-        t,
-        i,
-      ) => `<button type="button" class="tsim__tab" role="tab" id="topology-tab-${t.id}" aria-controls="topology-panel-${t.id}" aria-selected="${i === 0}" tabindex="${i === 0 ? 0 : -1}" data-ti="${i}">
-      ${dotIcon(t.icon, 20)}
-      <span class="tsim__tab-txt"><b>${esc(t.label)}</b><small>${esc(t.badge)}</small></span>
-    </button>`,
-    ).join('')}
-  </div>
-  <div class="ed-plate tsim__plate" data-palette="moss" data-disc="0.5,0.2,1.05">
-    <canvas class="art" aria-hidden="true"></canvas>
-    <div class="tsim__stage">
-      ${TOPOLOGIES.map(
-        (
-          t,
-          i,
-        ) => `<div class="tsim__panel" role="tabpanel" id="topology-panel-${t.id}" aria-labelledby="topology-tab-${t.id}" data-tp="${i}"${i === 0 ? ' data-on' : ' hidden'}>
-        <div class="tsim__head">
-          <div class="tsim__title">
-            ${dotIcon(t.icon, 28)}
-            <h3>${esc(t.label)}</h3>
-          </div>
-          <span class="tsim__badge">${esc(t.badge)}</span>
-        </div>
-        <p class="tsim__summary">${esc(t.summary)}</p>
-        <div class="ed-code tsim__cmd">
-          <div class="ed-code__bar">
-            <span>Start it</span>
-            <button type="button" data-copy-cmd="${esc(t.command)}" aria-label="Copy command for ${esc(t.label)}"><span class="label">Copy</span></button>
-          </div>
-          <pre><code><span class="c-dim">$ </span>${esc(t.command)}</code></pre>
-        </div>
-        <dl class="tsim__facts">
-          ${t.facts.map(([k, v]) => `<div class="tsim__fact"><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}
-        </dl>
-      </div>`,
-      ).join('')}
-    </div>
-  </div>
-</div>`;
-
-function mountTopologySim(sec) {
-  const tabs = [...sec.querySelectorAll('[role="tab"]')];
-  const panels = [...sec.querySelectorAll('[data-tp]')];
-  let cur = 0;
-
-  const activate = (idx, focus = false) => {
-    cur = (idx + tabs.length) % tabs.length;
-    tabs.forEach((t, k) => {
-      const on = k === cur;
-      t.setAttribute('aria-selected', String(on));
-      t.tabIndex = on ? 0 : -1;
-    });
-    panels.forEach((p, k) => {
-      const on = k === cur;
-      p.toggleAttribute('data-on', on);
-      p.hidden = !on;
-    });
-    if (focus) tabs[cur].focus({ preventScroll: true });
-  };
-
-  tabs.forEach((t, i) => {
-    t.addEventListener('click', () => activate(i));
-    t.addEventListener('keydown', (e) => {
-      const map = {
-        ArrowRight: i + 1,
-        ArrowLeft: i - 1,
-        Home: 0,
-        End: tabs.length - 1,
-      };
-      if (map[e.key] !== undefined) {
-        e.preventDefault();
-        activate(map[e.key], true);
-      }
-    });
-  });
-
-  sec.querySelectorAll('[data-copy-cmd]').forEach((btn) => {
-    let timer = 0;
-    btn.addEventListener('click', async () => {
-      const text = btn.getAttribute('data-copy-cmd') || '';
-      const label = btn.querySelector('.label');
-      try {
-        await navigator.clipboard.writeText(text);
-      } catch {
-        // Fallback for non-secure or headless contexts.
-        const ta = document.createElement('textarea');
-        ta.value = text;
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.select();
-        try {
-          document.execCommand('copy');
-        } catch {}
-        ta.remove();
-      }
-      btn.setAttribute('data-done', '');
-      if (label) label.textContent = 'Copied';
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        btn.removeAttribute('data-done');
-        if (label) label.textContent = 'Copy';
-      }, 1800);
-    });
-  });
-}
-
-/* ── 4. Storage policy cards (#privacy-seat) ────────────────────────────────────────────────────────────────────────── */
-const STORAGE_POLICIES = [
-  {
-    id: 'required_e2ee',
-    icon: 'lock',
-    featured: true,
-    title: 'End-to-end encrypted',
-    meta: 'Default',
-    body: 'Your Home stores only ciphertext. It can’t read transcripts, diffs, or secrets, and neither can its owner.',
-  },
-  {
-    id: 'optional',
-    icon: 'devices',
-    featured: false,
-    title: 'Each account chooses',
-    meta: 'Per account',
-    body: 'Accounts choose encrypted or plain mode when the operator enables opt-out. Changing mode applies to new sessions without rewriting older ones.',
-  },
-  {
-    id: 'plaintext_only',
-    icon: 'search',
-    featured: false,
-    title: 'Plain and searchable',
-    meta: 'Optional plaintext',
-    body: 'Optional local or server plaintext where you manage encryption at the infrastructure layer. Credentials and sensitive settings stay sealed at rest.',
-  },
-];
-
-const privacySeatHTML = () => `<div class="pseat" data-quiet>
-  <ul class="pseat__grid">
-    ${STORAGE_POLICIES.map(
-      (
-        p,
-      ) => `<li class="pseat__card${p.featured ? ' pseat__card--default' : ''}">
-      <div class="pseat__top">
-        ${dotIcon(p.icon, 28)}
-        <span class="pseat__meta">${esc(p.meta)}</span>
-      </div>
-      <h3>${esc(p.title)}</h3>
-      <p class="pseat__body">${esc(p.body)}</p>
-    </li>`,
-    ).join('')}
-  </ul>
-</div>`;
-
-/* ── Linked Homes (#linked-homes): finding a Home linked to the sign-in service from a fresh device (the real Homes
-   settings capture, where Acme was found through Happier Cloud), and unlinking delegated sign-in for future sign-ins
-   (shared .aui sheet: the Home's sign-in row and one quiet notice that says what changes). ── */
-const UNLINK_HTML = auiSheet('Acme', 'Home settings · on this device', `
-  ${auiGroup({ title: 'Sign-in', rows: [auiRow({ g: 'globe', title: 'Happier Cloud sign-in', sub: 'Linked · used on 3 devices', right: auiBtn('Unlink', 'danger') })] })}
-  ${auiNotice({ tone: 'quiet', title: 'Only future sign-ins change', text: 'New sign-ins to Acme use its own sign-in. Devices already signed in stay signed in until they sign out.' })}`);
+/** Home administration, Policies: who may create an account and how data is stored, in the app's own words. */
+const POLICIES = A.sheet('Policies', 'Who can sign in, who can join, and how data is stored', `
+  ${A.group({ title: 'New accounts', rows: [
+    A.row({ g: 'user', title: 'Who can create an account', right: A.seg(['Anyone', 'Invitation only', 'Nobody'], 1) }),
+    A.row({ g: 'key', title: 'Anonymous sign-up', sub: 'An account with only a recovery key and no email', right: A.toggle(false) }),
+  ] })}
+  ${A.group({ title: 'Encryption', rows: [
+    A.row({ g: 'lock', title: 'Storage policy', sub: 'Applies after restart', right: A.seg(['Required E2EE', 'Optional', 'Plaintext only'], 0) }),
+  ] })}`);
+const HOME_CLI = {
+  title: 'Your Home from the terminal',
+  copy: 'happier home status',
+  html: `<span class="c-sun">$</span> happier home create
+<span class="c-sun">$</span> happier home status --json
+<span class="c-sun">$</span> happier home backup
+<span class="c-sun">$</span> happier home verify-backup &lt;archive&gt;
+<span class="c-sun">$</span> happier home restore &lt;archive&gt;
+<span class="c-sun">$</span> happier home relocate --target user@my-vps`,
+};
+const POLICY_FILE = {
+  title: 'policy.json',
+  copy: '{\n  "schemaVersion": 1,\n  "organization": "Northstar Studio",\n  "supportUrl": "https://it.northstar.example",\n  "home": {\n    "url": "https://home.northstar.example",\n    "locked": true\n  }\n}',
+  html: `{
+  <span class="c-sun">"schemaVersion"</span>: 1,
+  <span class="c-sun">"organization"</span>: "Northstar Studio",
+  <span class="c-sun">"supportUrl"</span>: "https://it.northstar.example",
+  <span class="c-sun">"home"</span>: {
+    "url": "https://home.northstar.example",
+    "locked": true
+  }
+}`,
+};
+/** Quiet links under a scene: [where to, what it says]. */
+const more = (...links) => `<p class="ed-more">${links.map(([href, label]) => `<a href="${href}">${label} <span class="arrow" aria-hidden="true">→</span></a>`).join('')}</p>`;
 
 export default {
+  look: 'scenes',
+  styles: ['scenes', 'said'],
   docs: 'https://docs.happier.dev/self-hosting',
 
   hero: {
     layout: 'center',
-    title: 'Run your own Home. Keep every byte.',
-    lede: 'Start a private Home with one command and no open ports, or run it on Docker and Kubernetes for your whole company. Manage people, sign-in, and settings right from the app.',
-    // On phones the hero shows the Overview pane itself (what needs attention, then ownership), not the whole window.
-    desk: {
-      ...HC_OVERVIEW,
-      mcrop: [636, 75, 610, 600],
-      alt: 'Home administration Overview, showing only what needs attention.',
-    },
-    cap: 'Home administration · Overview',
-    disc: '0.5,0.12,1.15',
+    title: 'Run your own Home.<br>Keep every byte.',
+    lede: 'Start a private Home with one command and no open ports, on your laptop, a server or the little box under the stairs. Or run it on Docker and Kubernetes for your whole company.',
+    scene: walk.html,
+    mount: walk.mount,
   },
 
   sections: [
@@ -273,9 +90,194 @@ export default {
     },
 
     {
+      type: 'custom',
+      id: 'personal-home',
+      title: 'Back up your Home.<br>Then let the cat in.',
+      lede: 'One command keeps a verified copy, another puts it back. If your Home ever lands on the floor, you make the same one again.',
+      html: `<article id="personal-home-lifecycle">${jelly.html}</article>${facts([
+        ['A Home in one command', 'Run <code>happier home create</code> on your laptop, or add <code>--ssh</code> to set one up on any VPS. There are no ports to open and no certificates to manage.'],
+        ['Back it up', '<code>happier home backup</code> writes a verified archive of everything in it. Anyone who has the archive can read it, so keep it somewhere you trust.'],
+        ['Put it back', '<code>happier home restore</code> checks the archive first, and rolls back if anything fails.'],
+        ['Move house', '<code>happier home relocate</code> moves it to a new server whenever you like.'],
+      ])}${said('selfhost', { cls: 'said--by' })}`,
+      mount: jelly.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'go-back',
+      title: 'The update went wrong?<br>Step back.',
+      lede: 'The version you had stays where it is until the new one has answered. So on update day, nobody has to hold their breath.',
+      html: `${stones.html}${facts([
+        ['It never started?', 'If an update fails before the new version was started, the one you had comes back by itself, and Happier tells you why.'],
+        ['It started, and hangs?', 'If the new version started and doesn’t answer, press Go back. Happier says from when the copy of your data is and what would be lost, and asks first.'],
+        ['Nothing is thrown away early', 'Your present data is kept until the version before answers again. If going back fails, you have lost nothing.'],
+        ['From a terminal, too', '<code>happier relay host install --go-back</code> does the same. Once the new version has answered, the update is finished and there is no way back. A Home on PGlite keeps no such copy: there you try the update again.'],
+      ])}`,
+      mount: stones.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'home-administration',
+      label: 'Home administration',
+      items: [
+        {
+          id: 'home-console',
+          wide: true,
+          title: 'Run your Home from the app,<br>not from config files',
+          text: 'Open Home administration on desktop, web, or phone. The Overview shows only what needs attention, and every setting tells you whether it applies right away or after a restart. Manage people, sign-in, and settings right there.',
+          points: [
+            'Claim ownership with a one-time code, with no first-signup race',
+            'You can’t accidentally lock out the last owner',
+            'Settings fixed by your deployment stay locked and clearly marked',
+          ],
+          pic: {
+            ...HC_SERVER,
+            crop: [352, 62, 966, 818],
+            mcrop: [630, 70, 630, 522],
+            alt: 'Server settings in Home administration, marking which apply live and which are fixed by the deployment.',
+          },
+        },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'reach',
+      title: 'No open ports.<br>You still get in.',
+      lede: 'Your phone and laptop reach your Home from anywhere, through an encrypted tunnel. From the street, it’s a house without a front door.',
+      html: `${wardrobes.html}${facts([
+        ['An encrypted tunnel by default', 'Your devices and your Home find each other. You don’t need a domain, a TLS certificate or a rule in your router.'],
+        ['Prefer your own setup?', 'Use Tailscale, a Cloudflare Tunnel, or plain HTTPS. Reachability shows which way a new device takes.'],
+        ['See your work in progress', 'Open a dev server from your machine on your phone, through your own Home.'],
+      ])}`,
+      mount: wardrobes.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'topology-sim',
+      title: 'Start on one container.<br>Scale to a cluster.',
+      lede: 'It’s the same Happier in every size. Three common setups, each with the command that starts it.',
+      html: jumper.html,
+      mount: jumper.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'privacy-seat',
+      title: 'You run the Home.<br>What people write stays theirs.',
+      lede: 'Choose how your Home stores data. It never quietly changes: every Home declares one storage policy up front. By default, owning the Home lets you govern it, never read what people wrote.',
+      html: `${cabins.html}${facts([
+        ['End-to-end encrypted, the default', 'Your Home stores only ciphertext. It can’t read transcripts, diffs, or secrets, and neither can its owner.'],
+        ['Each account chooses', 'Accounts choose encrypted or plain mode when the operator enables opt-out. Changing mode applies to new sessions without rewriting older ones.'],
+        ['Plain and searchable', 'Optional local or server plaintext where you manage encryption at the infrastructure layer. Credentials and sensitive settings stay sealed at rest.'],
+      ])}${more(['/security', 'How the encryption works'], ['/security#post-quantum', 'Post-quantum-ready encryption'])}`,
+      mount: cabins.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'linked-homes',
+      title: 'Got a new phone?<br>Your Homes come running.',
+      lede: 'Sign in on a new phone or laptop and choose <b>Find your Homes</b>. Every Home you linked to your Happier sign-in appears in the list, ready to open and approve.',
+      html: `<article id="find-homes">${whistle.html}</article><article id="unlink-sign-in">${facts([
+        ['Only the ones you linked', 'A Home asks you to sign in before it shows anything. Opening one connects this device the same way as adding it by hand.'],
+        ['Or add one yourself', 'Choose Add a Home from your account menu: connect with a pairing link or QR code, enter its address, or set one up on a server over SSH.'],
+        ['Unlink delegated sign-in', 'Stop signing in to a Home through your Happier account. The next sign-in uses the Home’s own sign-in.'],
+        ['Only future sign-ins change', 'Devices already signed in keep working until they sign out.'],
+      ])}</article>`,
+      mount: whistle.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'retention',
+      title: 'See what would go.<br>Then let it go.',
+      lede: 'Keep everything forever, or clean up on a schedule. A dry run shows exactly what would go before anything does.',
+      html: `${tree.html}${facts([
+        ['A rule for each kind of data', 'Set retention for sessions, subagent transcripts, usage events and runs separately. Each one is kept forever or deleted after the days you choose.'],
+        ['Pinned stays', 'Pinned sessions are always kept, however old they are.'],
+        ['Count first', 'Run a dry run whenever you like. The results show how much of each kind would be deleted, and nothing is.'],
+      ])}`,
+      mount: tree.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'tabs',
+      id: 'ops-tabs',
+      title: 'People, sign-in and policies, all from the app',
+      railLabel: 'Home administration views',
+      items: [
+        {
+          id: 'overview',
+          label: 'Overview',
+          icon: 'pulse',
+          title: 'Only what needs you',
+          text: 'Email that isn’t set up, an update for your Home, a setting fixed by your deployment: the Overview lists what needs attention and takes you to the page that solves it.',
+          pic: { ...HC_OVERVIEW, alt: 'Home administration Overview, showing only what needs attention.' },
+        },
+        {
+          id: 'people',
+          label: 'People & roles',
+          icon: 'team',
+          title: 'Bring people in safely. Offboard them cleanly.',
+          text: 'Hand out admin roles, sign a device out or sign out everywhere, withdraw delegated sign-in for future sign-ins, or disable an account. Ownership transfers are checked first.',
+          pic: {
+            ...HC_PEOPLE,
+            alt: 'Account detail sheet on a phone with Sign out everywhere, Disable, and Delete.',
+          },
+        },
+        {
+          id: 'signin',
+          label: 'Sign-in providers',
+          icon: 'key',
+          title: 'Add a sign-in provider, test it, then turn it on',
+          text: 'Connect your identity provider in the app, with no redeploy. <a href="/features/managed-sign-in">See company sign-in</a>, with certificates and managed devices.',
+          marks: [
+            { mark: 'okta', label: 'Okta' },
+            { mark: 'azure', label: 'Entra ID' },
+            { mark: 'github', label: 'GitHub' },
+            { mark: 'workos', label: 'WorkOS' },
+          ],
+          pic: {
+            ...HC_SIGNIN,
+            alt: 'Sign-in provider setup in Home administration with Test sign-in.',
+          },
+        },
+        {
+          id: 'features',
+          label: 'Features & activity',
+          icon: 'gauge',
+          title: 'Switch features on or off, and see who changed what',
+          text: 'Every feature and limit lives in one list, with a clear reason when something is unavailable. Home Activity records admitted Team and operator events with actor, resource, action and outcome.',
+          pic: {
+            ...HC_FEATURES,
+            alt: 'Feature switches in Home administration.',
+          },
+        },
+        {
+          id: 'policies',
+          label: 'Policies & laptops',
+          icon: 'lock',
+          title: 'Set who can join, and lock down company laptops',
+          text: 'Policies decide who joins and how data is stored, and ask before letting just anyone in. One policy file pins company laptops to your Home.',
+          pic: { html: POLICIES, ar: 1.5, w: 600, alt: 'Home Policies: new accounts by invitation only, and the storage policy set to Required E2EE.' },
+        },
+      ],
+    },
+
+    {
       type: 'gets',
       id: 'gets',
-      eyebrow: 'What you get',
       title: 'Your server, your data, your rules',
       items: [
         {
@@ -318,186 +320,8 @@ export default {
     },
 
     {
-      type: 'spotlights',
-      id: 'personal-home',
-      label: 'Personal Home and Home administration',
-      items: [
-        {
-          id: 'personal-home-lifecycle',
-          flip: false,
-          eyebrow: 'One command',
-          title: 'Create a Home in one command. Back it up or move it anytime.',
-          text: 'Run <code>happier home create</code> on your laptop, or add <code>--ssh</code> to set one up on any VPS. Your phone and laptop connect through an encrypted tunnel, so there are no ports to open and no certificates to manage.',
-          points: [
-            '<code>happier home backup</code> writes a verified archive',
-            '<code>happier home restore</code> rolls back if anything fails',
-            '<code>happier home relocate</code> moves it to a new server',
-          ],
-          pic: {
-            ...HC_HOMES,
-            alt: 'Homes list with a Personal Home and its backup and move options.',
-          },
-        },
-        {
-          id: 'home-console',
-          flip: true,
-          eyebrow: 'Run it from the app',
-          title: 'Run your Home from the app, not from config files',
-          text: 'Open Home administration on desktop, web, or phone. The Overview shows only what needs attention, and every setting tells you whether it applies right away or after a restart.',
-          points: [
-            'Claim ownership with a one-time code, with no first-signup race',
-            'You can’t accidentally lock out the last owner',
-            'Settings fixed by your deployment stay locked and clearly marked',
-          ],
-          pic: {
-            ...HC_SERVER,
-            alt: 'Server settings in Home administration, marking which apply live and which are fixed by the deployment.',
-          },
-        },
-      ],
-    },
-
-    {
-      type: 'spotlights',
-      id: 'linked-homes',
-      label: 'Find and unlink Homes',
-      items: [
-        {
-          id: 'find-homes',
-          flip: false,
-          eyebrow: 'Find your Homes',
-          title: 'Find a linked Home on another&nbsp;device',
-          text: 'Sign in on a new phone or laptop and choose <b>Find your Homes</b>. Homes you linked to your Happier sign-in appear in the list, ready to open and approve.',
-          points: [
-            'Only Homes you linked are listed; a Home asks you to sign in before it shows anything',
-            'Opening one connects this device the same way as adding it by hand',
-            'Or choose Add a Home from your account menu: connect with a pairing link or QR code, enter its address, or set one up on a server over SSH',
-          ],
-          pic: { ...HC_HOMES, crop: [490, 175, 680, 335], mcrop: [490, 370, 680, 140], alt: 'Homes on a new device: Personal, Work and Lab Homes, and Acme, found through Happier Cloud with Sign in beside it.' },
-          cap: 'Acme, found through your Happier sign-in, waiting for you to sign in.',
-        },
-        {
-          id: 'unlink-sign-in',
-          flip: true,
-          eyebrow: 'Unlink',
-          title: 'Unlink delegated sign-in for future&nbsp;sign-ins',
-          text: 'Stop signing in to a Home through your Happier account. The next sign-in uses the Home’s own sign-in; devices already signed in keep working until they sign out.',
-          pic: { html: UNLINK_HTML, ar: 1.35, w: 460 },
-          cap: 'Unlinking changes the next sign-in, not the devices already in.',
-        },
-      ],
-    },
-
-    {
-      type: 'custom',
-      id: 'topology-sim',
-      eyebrow: 'Pick your setup',
-      title: 'Start on one container. Scale to a cluster.',
-      lede: 'Three common setups, each with the command that starts it.',
-      html: topologySimHTML(),
-      mount: mountTopologySim,
-    },
-
-    {
-      type: 'custom',
-      id: 'privacy-seat',
-      eyebrow: 'How data is stored',
-      title: 'Choose how your Home stores data. It never quietly changes.',
-      lede: 'Every Home declares one storage policy up front. Owning the Home lets you govern it, never read what people wrote.',
-      html: privacySeatHTML(),
-    },
-
-    {
-      type: 'tabs',
-      id: 'ops-tabs',
-      eyebrow: 'Day to day',
-      title: 'Reach, people, sign-in and retention, all from the app',
-      railLabel: 'Home administration views',
-      items: [
-        {
-          id: 'reachability',
-          label: 'Reachability',
-          icon: 'cloud',
-          title: 'Reach your Home from anywhere, no open ports needed',
-          text: 'Devices connect through an encrypted tunnel by default. Prefer your own setup? Use Tailscale, a Cloudflare Tunnel, or plain HTTPS.',
-          marks: [
-            { mark: 'tailscale', label: 'Tailscale' },
-            { mark: 'cloudflare', label: 'Cloudflare Tunnel' },
-            { mark: 'iroh', label: 'Encrypted tunnel' },
-          ],
-          pic: {
-            ...HC_REACH,
-            alt: 'Reachability settings for the encrypted tunnel, Tailscale, Cloudflare Tunnel, and HTTPS.',
-          },
-        },
-        {
-          id: 'people',
-          label: 'People & roles',
-          icon: 'team',
-          title: 'Bring people in safely. Offboard them cleanly.',
-          text: 'Hand out admin roles, sign a device out or sign out everywhere, withdraw delegated sign-in for future sign-ins, or disable an account. Ownership transfers are checked first.',
-          pic: {
-            ...HC_PEOPLE,
-            alt: 'Account detail sheet on a phone with Sign out everywhere, Disable, and Delete.',
-          },
-        },
-        {
-          id: 'signin',
-          label: 'Sign-in providers',
-          icon: 'key',
-          title: 'Add a sign-in provider, test it, then turn it on',
-          text: 'Connect your identity provider in the app, with no redeploy. <a href="/features/managed-sign-in">See company sign-in</a>, with certificates and managed devices.',
-          marks: [
-            { mark: 'okta', label: 'Okta' },
-            { mark: 'azure', label: 'Entra ID' },
-            { mark: 'github', label: 'GitHub' },
-            { mark: 'workos', label: 'WorkOS' },
-          ],
-          pic: {
-            ...HC_SIGNIN,
-            alt: 'Sign-in provider setup in Home administration with Test sign-in.',
-          },
-        },
-        {
-          id: 'retention',
-          label: 'Retention',
-          icon: 'clock',
-          title: 'Keep everything forever, or clean up on a schedule',
-          text: 'Set retention for each kind of data and preview exactly what would go before anything does. Pinned sessions are always kept.',
-          pic: {
-            ...HC_DATA,
-            alt: 'Data retention settings with a Dry run preview.',
-          },
-        },
-        {
-          id: 'features',
-          label: 'Features & activity',
-          icon: 'gauge',
-          title: 'Switch features on or off, and see who changed what',
-          text: 'Every feature and limit lives in one list, with a clear reason when something is unavailable. Home Activity records admitted Team and operator events with actor, resource, action and outcome.',
-          pic: {
-            ...HC_FEATURES,
-            alt: 'Feature switches in Home administration.',
-          },
-        },
-        {
-          id: 'policies',
-          label: 'Policies & laptops',
-          icon: 'lock',
-          title: 'Set who can join, and lock down company laptops',
-          text: 'Policies decide who joins and how data is stored, and ask before letting just anyone in. One policy file pins company laptops to your Home.',
-          pic: {
-            ...HC_POLICIES,
-            alt: 'Home Policies with a question before anyone may create an account.',
-          },
-        },
-      ],
-    },
-
-    {
       type: 'extras',
       id: 'everything-else',
-      eyebrow: 'Also included',
       title: 'The operational details, already handled',
       items: [
         {
@@ -523,7 +347,7 @@ export default {
         {
           icon: 'phone',
           title: 'iOS Live Activities',
-          text: 'Lock Screen updates with your own push key or the hosted relay.',
+          text: 'Lock Screen updates with your own push key or Happier’s push relay.',
         },
         {
           icon: 'apps',
@@ -565,7 +389,6 @@ export default {
     {
       type: 'ledger',
       id: 'under-hood',
-      eyebrow: 'Under the hood',
       title: 'The details operators ask about',
       rows: [
         {
@@ -584,10 +407,7 @@ export default {
             ],
             ['Remote access', '<code>happier relay access configure</code>'],
           ],
-          pic: {
-            ...HC_HOMES,
-            alt: 'Personal Home lifecycle and status.',
-          },
+          pic: { code: HOME_CLI },
           cap: 'Create, back up, restore, and move a Home from the CLI.',
         },
         {
@@ -637,10 +457,7 @@ export default {
             ['Windows', '<code>Program Files\\Happier\\policy.json</code>'],
             ['Not covered', 'Browser and phone apps'],
           ],
-          pic: {
-            ...HC_POLICIES,
-            alt: 'Home Policies with governance and encryption controls.',
-          },
+          pic: { code: POLICY_FILE },
           cap: 'One policy file for macOS, Linux, and Windows.',
         },
       ],
@@ -649,7 +466,6 @@ export default {
     {
       type: 'faq',
       id: 'faq',
-      eyebrow: 'Questions',
       title: 'Straight answers',
       items: [
         [

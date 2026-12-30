@@ -127,7 +127,7 @@ const ExistingHomeGroupPage = React.memo(function ExistingHomeGroupPage(props: R
                 groupId={controller.editedServerGroupId === group.id ? group.id : null}
                 selectedGroupServerIds={controller.selectedGroupServerIds}
                 servers={controller.servers}
-                onToggleGroupPresentation={controller.onToggleGroupPresentation}
+                onSelectGroupPresentation={controller.onSelectGroupPresentation}
                 onToggleGroupServer={controller.onToggleGroupServer}
             />
         </ItemList>

@@ -1,15 +1,34 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { createPluginTestkit, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
+import { PLUGIN } from '../manifest.js';
 import { describe, expect, it } from 'vitest';
 import { readFileSync, statSync, mkdirSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { railwayVendor } from '../../testkit/vendor.js';
 import { createRailwayNativeClient } from './nativeClient.js';
+import { RECONCILIATION } from './schemas.js';
 const launch = { environmentId: 'environment-one' };
 async function bound(client: ReturnType<typeof createRailwayNativeClient>) {
   const acquired = await client.acquire(launch, 'managed-one');
   if (acquired.kind !== 'bound') throw new Error('Expected bound sandbox');
   return acquired.resource.value;
 }
+
+function createAcquisitionKit(fetcher: typeof fetch) {
+  const services = {
+    connectedAccounts: { async materialize() {
+      return { kind: 'httpHeaders', headers: { Authorization: 'Bearer fixture-token' } };
+    } },
+    http: { async request({ url, method, headers, body }, options) {
+      const response = await fetcher(url, { method, headers, signal: options?.signal,
+        body: body === undefined ? undefined : new TextDecoder().decode(body) });
+      return { status: response.status, finalUrl: url, headers: Object.fromEntries(response.headers),
+        body: new Uint8Array(await response.arrayBuffer()) };
+    } },
+  } satisfies PluginTestServicesFixture;
+  return createPluginTestkit({ manifest: PLUGIN.manifest, module: PLUGIN, services });
+}
+
 describe('Railway documented network contracts', () => {
   it('preserves a typed HTTP refusal during a native read', async () => {
     const refusal = new PluginError({ code: 'plugin_fetch_interceptor_failed', message: 'Interceptor activation failed',
@@ -113,27 +132,61 @@ describe('Railway documented network contracts', () => {
       expect(v.calls[0]?.variables.input).toEqual({ environmentId: 'environment-one', idleTimeoutMinutes: 5 });
     } finally { v.cleanup(); }
   });
-  it('does not replay an ambiguous paid create', async () => {
+  it.each(['lost response', 429])('does not replay an ambiguous paid create (%s)', async failure => {
     const v = railwayVendor();
-    try { const client = createRailwayNativeClient(v.request); v.loseCreate();
-      expect(await client.acquire(launch, 'managed-one')).toMatchObject({ kind: 'unknown' });
-      expect(await client.recover({ kind: 'acquire', environmentId: 'environment-one', managedId: 'managed-one' })).toMatchObject({ kind: 'bound', resource: { value: { sandboxId: 'sandbox-one' } } });
+    try {
+      if (failure === 'lost response') v.loseCreate();
+      const request: typeof fetch = async (input, init) => {
+        const response = await v.request(input, init);
+        return String(init?.body).includes('sandboxCreate(') ? new Response(null, { status: 429 }) : response;
+      };
+      const kit = await createAcquisitionKit(request);
+      try {
+        expect(await kit.invokeAction('acquire', { launch, managedId: 'managed-one' }, { surface: 'plugin' }))
+          .toMatchObject({ kind: 'unknown' });
+        expect(await kit.invokeAction('reconcile', { correlation: { launch, managedId: 'managed-one', requestId: 'request-one' } }, { surface: 'plugin' }))
+          .toMatchObject({ kind: 'bound', resource: { value: { sandboxId: 'sandbox-one' } } });
+      } finally { await kit.dispose(); }
       expect(v.calls.filter(c => c.query.includes('sandboxCreate('))).toHaveLength(1);
     } finally { v.cleanup(); }
   });
-  it('reconciles a returned CREATING identity by reading it, without allocating again', async () => {
+  it.each([429, 'missing', 'DESTROYED'])('settles the returned CREATING identity after a %s read', async failure => {
     const v = railwayVendor();
+    let failRead = true;
+    const request: typeof fetch = async (input, init) => {
+      const response = await v.request(input, init);
+      if (!String(init?.body).includes('sandbox(') || failure === 'DESTROYED') return response;
+      if (failRead) {
+        return failure === 429 ? new Response(null, { status: 429 }) : Response.json({ data: { sandbox: null } });
+      }
+      return response;
+    };
+    const kit = await createAcquisitionKit(request);
     try {
-      const client = createRailwayNativeClient(v.request); v.setStatus('CREATING');
-      const acquired = await client.acquire(launch, 'managed-one');
+      v.setStatus('CREATING');
+      const acquired = RECONCILIATION.result.parse(
+        await kit.invokeAction('acquire', { launch, managedId: 'managed-one' }, { surface: 'plugin' }));
       expect(acquired.kind).toBe('pending');
       if (acquired.kind !== 'pending') throw new Error('Expected retained native ID');
       expect(acquired.nativeOperationRef.value).toMatchObject({ sandboxId: 'sandbox-one', environmentId: 'environment-one' });
-      expect(await client.recover(acquired.nativeOperationRef.value)).toMatchObject({ kind: 'pending' });
+      if (failure === 'DESTROYED') v.setStatus(failure);
+      const reread = await kit.invokeAction('reconcile', { nativeOperation: acquired.nativeOperationRef.value }, { surface: 'plugin' });
+      if (failure === 'DESTROYED') {
+        expect(reread).toMatchObject({ kind: 'bound', resource: { value: { sandboxId: 'sandbox-one' } } });
+        expect(v.calls.filter(call => call.query.includes('sandboxCreate('))).toHaveLength(1);
+        return;
+      }
+      if (failure === 'missing') {
+        // Railway's own answer for the exact id: nothing is left to wait for.
+        expect(reread).toEqual({ kind: 'rejected', code: 'managed_not_found' });
+        return;
+      }
+      expect(reread).toEqual(acquired);
+      failRead = false;
       v.setStatus('RUNNING');
-      expect(await client.recover(acquired.nativeOperationRef.value)).toMatchObject({ kind: 'bound', resource: { value: { sandboxId: 'sandbox-one' } } });
+      expect(await kit.invokeAction('reconcile', { nativeOperation: acquired.nativeOperationRef.value }, { surface: 'plugin' })).toMatchObject({ kind: 'bound', resource: { value: { sandboxId: 'sandbox-one' } } });
       expect(v.calls.filter(call => call.query.includes('sandboxCreate('))).toHaveLength(1);
-    } finally { v.cleanup(); }
+    } finally { await kit.dispose(); v.cleanup(); }
   });
   it('represents timeout and transport cancellation without claiming the remote command stopped', async () => {
     const v = railwayVendor();

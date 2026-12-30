@@ -14,6 +14,8 @@ import {
   projectPluginInstallAdditions,
 } from './updateReviewPolicy';
 
+import { projectPluginInstallationReview } from './installationReview';
+
 const registry = createDefaultPluginAccessScopeRegistry();
 
 function manifest(
@@ -245,11 +247,23 @@ describe('Connected Accounts plugin update review policy', () => {
     )).toBe(true);
   });
 
-  it('names an account that an update newly uses', () => {
+  it('discloses a newly declared Agent account purpose both on first install and on update', () => {
     const before = readCanonicalPluginManifest(createPluginManifestV2Fixture({ id: 'acme.agent.consumer' }))!;
-    expect(projectPluginInstallAdditions(before, agentManifest()).requiredHostAccess)
+    const candidate = agentManifest();
+    const update = projectPluginInstallAdditions(before, candidate);
+    expect(update.requiredHostAccess)
       .toEqual([expect.objectContaining({ capability: 'connectedAccounts', reason: expect.stringContaining('account') })]);
-    expect(projectPluginInstallAdditions(agentManifest(), agentManifest()).requiredHostAccess).toEqual([]);
+    expect(projectPluginInstallAdditions(candidate, candidate).requiredHostAccess).toEqual([]);
+    const firstInstall = projectPluginInstallationReview({
+      manifest: candidate,
+      source: {
+        kind: 'path', locator: '/tmp/consumer', development: false, packageName: null,
+        publisher: { status: 'unavailable' }, signature: { status: 'notProvided' },
+        provenance: { status: 'notProvided' }, curation: { status: 'notApplicable' }, updatePolicy: 'allowed',
+      },
+      uiArtifacts: { verification: 'verified', contributionIds: [] },
+    });
+    expect(firstInstall.requiredHostAccess).toEqual(update.requiredHostAccess);
   });
 
   it('canonicalizes local and explicit self-qualified Agent purpose service references', () => {

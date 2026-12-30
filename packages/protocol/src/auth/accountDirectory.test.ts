@@ -132,6 +132,18 @@ describe('Account Directory protocol DTOs', () => {
     expect(AccountDirectoryHomeEntryV1Schema.safeParse({ ...entry, label: null }).success).toBe(true);
   });
 
+  it('keeps link and direct Home descriptors distinct from Directory sign-in destinations', () => {
+    const lan = 'http://192.168.10.2:3000';
+    const localEndpoint = { ...HTTPS_DESCRIPTOR, endpoints: [{ kind: 'https' as const, url: lan }] };
+    const localCanonical = { ...HTTPS_DESCRIPTOR, canonicalServerUrl: lan };
+    for (const connectionDescriptor of [localEndpoint, localCanonical]) {
+      expect(HomeConnectionDescriptorV1Schema.safeParse(connectionDescriptor).success).toBe(true);
+      expect(AccountDirectoryHomePutRequestV1Schema.safeParse({
+        v: 1, label: plainStoredLabel('Home'), connectionDescriptor,
+      }).success).toBe(false);
+    }
+  });
+
   it('owns strict Home approval decision DTOs and canonical parameterized paths', () => {
     expect(HomeDeviceApprovalDecisionRequestV1Schema.parse({ decision: 'approve' }))
       .toEqual({ decision: 'approve' });
@@ -259,11 +271,33 @@ describe('Account Directory protocol DTOs', () => {
       'http://localhost:3010',
       'http://127.0.0.2:3010',
       'http://[::1]:3010',
+      'http://10.0.0.0', 'http://10.255.255.255',
+      'http://172.16.0.0', 'http://172.31.255.255',
+      'http://192.168.0.0', 'http://192.168.255.255',
+      'http://169.254.0.0', 'http://169.254.255.255',
+      'http://100.64.0.0', 'http://100.127.255.255',
+      'http://[fc00::]', 'http://[fdff:ffff::1]',
+      'http://[fe80::]', 'http://[febf:ffff::1]',
+      'http://[::ffff:10.0.0.1]', 'http://[0:0:0:0:0:ffff:c0a8:1]',
+      'http://relay.local.', 'http://relay',
+      'http://167772161', 'http://012.0.0.1',
     ]) {
       expect(HomeApplicationOriginV1Schema.parse(value)).toBe(value);
     }
+    expect(HomeApplicationOriginV1Schema.parse('http://home.office.ts.net:3005')).toBe('http://home.office.ts.net:3005');
     for (const value of [
       'http://home.example.test',
+      'http://example.local.evil.com', 'http://evil-ts.net', 'http://ts.net.example.com', 'http://ts.net',
+      'http://9.255.255.255', 'http://11.0.0.1',
+      'http://172.15.255.255', 'http://172.32.0.1',
+      'http://192.167.255.255', 'http://192.169.0.1',
+      'http://169.253.255.255', 'http://169.255.0.1',
+      'http://100.63.255.255', 'http://100.128.0.1',
+      'http://[fbff:ffff::1]', 'http://[fe00::1]',
+      'http://[fe7f:ffff::1]', 'http://[fec0::1]',
+      'http://[2001:4860::1]', 'http://[::ffff:11.0.0.1]',
+      'http://184549377', 'http://013.0.0.1', 'http://0.0.0.0',
+      'http://user:pass@relay', 'http://relay?', 'http://relay#',
       'https://user:pass@home.example.test',
       'https://home.example.test?mode=enroll',
       'https://home.example.test#enroll',
@@ -724,5 +758,15 @@ describe('Account Directory protocol DTOs', () => {
       ...withRelays,
       unexpectedField: true,
     }).success).toBe(false);
+  });
+});
+
+describe('Account Service application endpoint', () => {
+  it('accepts HTTPS and loopback while refusing network HTTP destinations', async () => {
+    const { normalizeAccountServiceEndpoint } = await import('./accountServiceEndpoint.js');
+    expect(normalizeAccountServiceEndpoint('https://account.example/sign-in/')).toBe('https://account.example/sign-in');
+    expect(normalizeAccountServiceEndpoint('http://127.0.0.1:8080/sign-in')).toBe('http://127.0.0.1:8080/sign-in');
+    expect(normalizeAccountServiceEndpoint('http://192.168.10.2:8080/sign-in')).toBeNull();
+    expect(normalizeAccountServiceEndpoint('http://account.example/sign-in')).toBeNull();
   });
 });

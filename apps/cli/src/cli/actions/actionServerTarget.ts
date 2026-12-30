@@ -1,9 +1,8 @@
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import type { StoredCredentials } from '@/persistence';
 import { resolveServerProfileHomeIdentityId, type getServerProfile } from '@/server/serverProfiles';
-import { observeAuthenticatedHomeConnection, observeServerProfileHomeConnection } from '@/server/profileObservation';
 import { configuration } from '@/configuration';
-import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveServerProfileApiUrl } from '@/configuration/serverSelection';
 import { ACTION_CLI_SERVER_ID_FLAG } from './parseCommandInput';
 
@@ -66,6 +65,7 @@ export async function resolveActionCliCredentialTarget(params: Readonly<{
 }>): Promise<Readonly<{
   credentials: StoredCredentials | null;
   fixedServer: ActionCliFixedServerTarget | null;
+  currentServer?: ActionCliFixedServerTarget;
   serverIdentityId?: string;
   /** Portable endpoint for exported commands, not a device-local connection override. */
   canonicalServerUrl?: string;
@@ -76,9 +76,11 @@ export async function resolveActionCliCredentialTarget(params: Readonly<{
     const { renewCredentialForActionInvocation } = await import('@/auth/refreshStoredCredentials');
     return await renewCredentialForActionInvocation(serverId, credentials, { serverHttpBaseUrl, signal: params.signal });
   };
-  const readAmbientCredentials = async () => await renewCredentials(
-    configuration.activeServerId, resolveServerHttpBaseUrl(), await params.deps.readCredentialsFn(),
-  );
+  const readAmbientCredentials = async () => {
+    const currentServer = { serverId: configuration.activeServerId, serverApiUrl: resolveServerHttpBaseUrl() };
+    const credentials = await renewCredentials(currentServer.serverId, currentServer.serverApiUrl, await params.deps.readCredentialsFn());
+    return { credentials, currentServer };
+  };
   const prepareProfile = async (profile: Awaited<ReturnType<typeof readProfile>> | null, credentials: StoredCredentials | null) => {
     if (!profile || !credentials || profile.homeConnectionDescriptorAuthority === 'exact' && profile.homeConnectionDescriptor) {
       const identity = profile?.verifiedHomeIdentityId === undefined && profile
@@ -88,6 +90,7 @@ export async function resolveActionCliCredentialTarget(params: Readonly<{
     }
     // URL-only profiles can authenticate a Home even while its descriptor is
     // withheld. Keep that identity invocation-scoped at the observation owner.
+    const { observeServerProfileHomeConnection } = await import('@/server/profileObservation');
     const observation = await observeServerProfileHomeConnection({ profileId: profile.id,
       serverUrl: profile.localServerUrl ?? profile.serverUrl, token: credentials.token,
     }).catch(() => null);
@@ -95,11 +98,10 @@ export async function resolveActionCliCredentialTarget(params: Readonly<{
     return { profile: observation.profile, serverIdentityId: observation.serverIdentityId };
   };
   if (params.requestedServerId === null) {
-    const credentials = await readAmbientCredentials();
-    if (!credentials) return { credentials: null, fixedServer: null };
-    const { serverIdentityId } = await prepareProfile(await readProfile(configuration.activeServerId).catch(() => null), credentials);
-    return { credentials, fixedServer: null,
-      ...(serverIdentityId ? { serverIdentityId } : {}) };
+    const ambient = await readAmbientCredentials();
+    if (!ambient.credentials) return { credentials: null, fixedServer: null };
+    const { serverIdentityId } = await prepareProfile(await readProfile(ambient.currentServer.serverId).catch(() => null), ambient.credentials);
+    return { ...ambient, fixedServer: null, ...(serverIdentityId ? { serverIdentityId } : {}) };
   }
   const selectedProfile = await readProfile(params.requestedServerId).catch((error: unknown) => {
     // An environment-selected Home may have no saved profile (no daemon has run
@@ -109,29 +111,34 @@ export async function resolveActionCliCredentialTarget(params: Readonly<{
     throw error;
   });
   if (!selectedProfile) {
-    const credentials = await readAmbientCredentials();
-    if (!credentials || !params.requireServerIdentityId) return { credentials, fixedServer: null };
+    const ambient = await readAmbientCredentials();
+    if (!ambient.credentials) return { credentials: null, fixedServer: null };
+    if (!params.requireServerIdentityId) return { ...ambient, fixedServer: null };
     // URL-selected Homes need the same authenticated identity as saved Homes.
+    const { observeAuthenticatedHomeConnection } = await import('@/server/profileObservation');
     const observedHome = await observeAuthenticatedHomeConnection({
-      serverUrl: resolveServerHttpBaseUrl(),
-      token: credentials.token,
+      serverUrl: ambient.currentServer.serverApiUrl,
+      token: ambient.credentials.token,
       signal: params.signal,
     }).catch(() => null);
     const serverIdentityId = observedHome?.serverIdentityId;
     if (!serverIdentityId) {
       throw Object.assign(new Error('The active Home has no verified server identity.'), { code: 'server_identity_unavailable' });
     }
-    return { credentials, fixedServer: null, serverIdentityId };
+    return { ...ambient, fixedServer: null, serverIdentityId };
   }
   const exactDescriptor = selectedProfile.homeConnectionDescriptorAuthority === 'exact'
     ? selectedProfile.homeConnectionDescriptor : undefined;
   const serverApiUrl = resolveServerProfileApiUrl(selectedProfile, exactDescriptor
     ? resolveHomeTargetFromDescriptor({ descriptor: exactDescriptor, authority: 'saved_profile', profile: selectedProfile })
     : undefined);
-  const credentials = await renewCredentials(
-    selectedProfile.id, serverApiUrl, await params.deps.readCredentialsForServerIdFn(selectedProfile.id),
-  );
-  const prepared = await prepareProfile(selectedProfile, credentials);
+  const target = { serverId: selectedProfile.id, serverApiUrl };
+  const { credentials, prepared } = await runWithServerHttpBaseUrl(target, async () => {
+    const credentials = await renewCredentials(
+      target.serverId, target.serverApiUrl, await params.deps.readCredentialsForServerIdFn(target.serverId),
+    );
+    return { credentials, prepared: await prepareProfile(selectedProfile, credentials) };
+  });
   const profile = prepared.profile ?? selectedProfile;
   const serverIdentityId = prepared.serverIdentityId;
   if (params.requireServerIdentityId && !serverIdentityId) {
@@ -147,9 +154,8 @@ export async function resolveActionCliCredentialTarget(params: Readonly<{
     fixedServer: {
       // Descriptor adoption may rejoin another profile for the same Home. Keep
       // credentials and daemon transport paired with the selected local scope.
-      serverId: selectedProfile.id,
+      ...target,
       ...(serverIdentityId ? { serverIdentityId } : {}),
-      serverApiUrl,
     },
   };
 }

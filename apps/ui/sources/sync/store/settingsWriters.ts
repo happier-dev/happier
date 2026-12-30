@@ -15,9 +15,10 @@ import { settingsDefaults, settingsParse } from '../domains/settings/settings';
 import type { VoiceSettings } from '../domains/settings/voiceSettings';
 import { voiceSettingsEditRegistry } from '@/voice/settings/voiceSettingsEdit';
 import { captureConversationLanguagePreferenceOwner } from '@/voice/settings/language/conversationLanguage';
-import { isLaunchProfileV2, type AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
-import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
+import { isLaunchProfileV2, type AiLaunchProfile, type AiLaunchProfileSourceV1 } from '@happier-dev/protocol/profiles/read';
+import { getProfileCatalogSnapshot } from './settings/profileCatalogSnapshot';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import type { ArtifactSharingResourceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { ProfileLegacyCloneSourceV1, ProfileRecordV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
@@ -124,6 +125,12 @@ export function useApplySettings(): (change: SettingsWrite) => Promise<void> {
   }, [apply]);
 }
 
+function showSettingWriteFailure(failure: unknown): void {
+  fireAndForget(import('@/components/settings/shell/writeFailure').then(({ presentSettingWriteFailure }) => {
+    presentSettingWriteFailure(failure);
+  }), { tag: 'settings.write.feedback' });
+}
+
 const pendingMachineFavoriteWrites = new Map<string, Promise<void>>();
 
 export function useMachineFavorites(newFavoritePosition: 'first' | 'last' = 'last') {
@@ -145,7 +152,7 @@ export function useMachineFavorites(newFavoritePosition: 'first' | 'last' = 'las
     const previous = pendingMachineFavoriteWrites.get(key);
     // The declared setting takes a whole value. Wait for its write to publish before
     // reading the next value, including when the presses come from different pickers.
-    const settled = (previous ? previous.then(write) : write()).then(() => {}, () => {});
+    const settled = (previous ? previous.then(write) : write()).then(() => {}, showSettingWriteFailure);
     pendingMachineFavoriteWrites.set(key, settled);
     void settled.then(() => {
       if (pendingMachineFavoriteWrites.get(key) === settled) pendingMachineFavoriteWrites.delete(key);
@@ -239,7 +246,7 @@ export function useApplyProfileSave(options?: ProfileActionExecutionOptions): (i
 export function useProfileActionExecute(options?: ProfileActionExecutionOptions) {
   const focusedScope = useAccountSettingsScope();
   const { execute } = useMountedActionExecution(options?.scope === undefined ? focusedScope : options.scope, options);
-  return React.useCallback(async (request: ProfileActionRequestV1, operation?: Pick<UiActionOperation, 'confirmed'>): Promise<unknown> => {
+  return React.useCallback(async (request: Extract<ProfileActionRequestV1, { input: unknown }>, operation?: Pick<UiActionOperation, 'confirmed'>): Promise<unknown> => {
     const result = await execute(request.actionId, request.input, operation);
     if (!result.ok) throw createActionExecuteFailureError(result);
     return result.result;
@@ -266,19 +273,34 @@ export function useProfileFavoriteIdsMutable(): [Settings['favoriteProfiles'],
   return [favorites, replace];
 }
 
-type ReviewedProfileDeletion = number | Readonly<{ artifactId: string; expectedArtifactRevision: ArtifactRevisionV1 }>;
+type ReviewedProfileDeletion = number | Pick<AiLaunchProfileSourceV1, 'profileRecordRevision' | 'artifactId' | 'revision'>;
+
+/** Team Presets are deleted at the Artifact. Personal Presets remove this Account's reviewed row. */
+export function readReviewedProfileRemovalInput(profileId: string, reviewed: ReviewedProfileDeletion | undefined,
+    artifact: Pick<ArtifactSharingResourceV1, 'artifactId' | 'owner'> | undefined) {
+  const source = typeof reviewed === 'object' ? reviewed : undefined;
+  if (artifact?.owner?.kind === 'team') {
+    return source?.revision && { id: profileId, artifactId: artifact.artifactId, expectedArtifactRevision: source.revision };
+  }
+  const expectedRevision = typeof reviewed === 'number' ? reviewed : source?.profileRecordRevision;
+  return expectedRevision === undefined ? undefined : { id: profileId, expectedRevision };
+}
 
 export function useDeleteAiLaunchProfile(options?: ProfileActionExecutionOptions): (profileId: string, reviewed?: ReviewedProfileDeletion,
   operation?: Pick<UiActionOperation, 'confirmed'>) => Promise<ProfileRemovalResult> {
+  const focusedScope = useAccountSettingsScope();
+  const scope = options?.scope === undefined ? focusedScope : options.scope;
   const execute = useProfileActionExecute(options);
   return React.useCallback(async (profileId: string, reviewed?: ReviewedProfileDeletion, operation?: Pick<UiActionOperation, 'confirmed'>) => {
-    if (reviewed === undefined) throw new Error('profile_review_unavailable');
-    const input = typeof reviewed === 'number' ? { id: profileId, expectedRevision: reviewed } : { id: profileId, ...reviewed };
+    const source = typeof reviewed === 'object' ? reviewed : undefined;
+    const artifact = source?.artifactId ? getProfileCatalogSnapshot(scope)?.artifactsById.get(source.artifactId) : undefined;
+    const input = readReviewedProfileRemovalInput(profileId, reviewed, artifact);
+    if (!input) throw new Error('profile_review_unavailable');
     const result = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.delete'].parse(
       await execute({ actionId: 'launch_profiles.delete', input }, operation));
     requireUpdatedProfileOperation(result);
     return result;
-  }, [execute]);
+  }, [execute, scope]);
 }
 
 export function requireUpdatedProfileOperation(result: ProfileOperationResult | ProfileBuiltinEnabledResultV1 | ProfileRemovalResult): void {
@@ -347,11 +369,9 @@ export function useApplyLocalSettings(): (delta: Partial<LocalSettings>) => void
       const parsed = SettingsDeclarationValueV1Schema.safeParse(value);
       return parsed.success ? [{ declaration, value: parsed.data }] : [];
     });
-    for (const { declaration, value } of declaredWrites) await writeSetting(declaration, value);
+    for (const { declaration, value } of declaredWrites) {
+      requireActionSuccess(await writeSetting(declaration, value));
+    }
   }, [writeSetting]);
-  return React.useCallback((delta: Partial<LocalSettings>) => {
-    const operation = apply(delta);
-    fireAndForget(operation, { tag: 'settings.local.apply' });
-    return operation;
-  }, [apply]);
+  return React.useCallback((delta: Partial<LocalSettings>) => apply(delta).catch(showSettingWriteFailure), [apply]);
 }

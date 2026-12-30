@@ -1,11 +1,13 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { WebView } from 'react-native-webview';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 const postMessageSpy = vi.fn();
 let lastWebViewProps: any = null;
+let lastWebViewInstance: object | null = null;
 let webViewRenderCount = 0;
 const unistylesState = vi.hoisted(() => ({
     themeOverride: {
@@ -35,6 +37,7 @@ vi.mock('react-native-webview', () => ({
     WebView: React.forwardRef((props: any, ref: any) => {
         webViewRenderCount += 1;
         lastWebViewProps = props;
+        lastWebViewInstance = React.useRef({}).current;
         if (ref) {
             ref.current = {
                 postMessage: postMessageSpy,
@@ -105,6 +108,98 @@ function findPostedInitPayload(callStartIndex: number): any {
 }
 
 describe('CodeMirrorWebViewSurface (native)', () => {
+
+    it('restarts after a process exit, rejects the interrupted save, and confirms edits on the replacement', async () => {
+        const ref = React.createRef<CodeEditorHandle>();
+        const onChange = vi.fn();
+        await renderScreen(<CodeMirrorWebViewSurface ref={ref} resetKey="draft" value="original" onChange={onChange} language="text" />);
+        const editor = ref.current!;
+        const history = vi.fn();
+        editor.subscribeHistory!(history);
+        emitEnvelope({ v: 1, type: 'ready', payload: {} });
+        emitEnvelope({ v: 1, type: 'docChanged', payload: { doc: 'confirmed draft' } });
+        emitEnvelope({ v: 1, type: 'history.state', payload: { canUndo: true, canRedo: false } });
+        expect(history).toHaveBeenLastCalledWith({ canUndo: true, canRedo: false });
+        const options = { matchCase: true, regex: false };
+        editor.find!.set('draft', options);
+        const interrupted = editor.flushPendingChange().then(() => 'saved', () => 'unconfirmed');
+        const deadPage = lastWebViewProps;
+        const deadInstance = lastWebViewInstance;
+        const start = postMessageSpy.mock.calls.length;
+
+        await act(async () => {
+            deadPage.onRenderProcessGone({ nativeEvent: { didCrash: true } });
+            deadPage.onMessage({ nativeEvent: { data: JSON.stringify({ v: 1, type: 'docChanged', payload: { doc: 'late stale draft' } }) } });
+        });
+
+        expect(lastWebViewInstance).not.toBe(deadInstance);
+        expect(await Promise.race([interrupted, Promise.resolve('still waiting')])).toBe('unconfirmed');
+        expect(history).toHaveBeenLastCalledWith({ canUndo: false, canRedo: false });
+        emitEnvelope({ v: 1, type: 'ready', payload: {} });
+        expect(findPostedInitPayload(start)).toMatchObject({ doc: 'confirmed draft', readOnly: false });
+        expect(postMessageSpy.mock.calls.slice(start).map(([raw]) => JSON.parse(raw))).toContainEqual(
+            expect.objectContaining({ type: 'find.set', payload: { query: 'draft', options } }),
+        );
+
+        emitEnvelope({ v: 1, type: 'docChanged', payload: { doc: 'kept typing' } });
+        expect(onChange).toHaveBeenLastCalledWith('kept typing');
+        const saveStart = postMessageSpy.mock.calls.length;
+        const save = editor.flushPendingChange();
+        emitEnvelope({ v: 1, type: 'docSnapshot', payload: { requestId: readRequestDocRequestIdFromPostedMessages(saveStart), doc: 'kept typing' } });
+        await expect(save).resolves.toBeUndefined();
+        expect(editor.getValue()).toBe('kept typing');
+    });
+
+    it('retries before first ready, restores its retry after editor.ready, and stops after consecutive exits', async () => {
+        const ref = React.createRef<CodeEditorHandle>();
+        const screen = await renderScreen(<CodeMirrorWebViewSurface ref={ref} resetKey="draft" value="original" onChange={vi.fn()} language="text" />);
+        const initialPage = lastWebViewInstance;
+        const exit = () => act(async () => { lastWebViewProps.onRenderProcessGone({ nativeEvent: { didCrash: true } }); });
+        await exit();
+        expect(lastWebViewInstance).not.toBe(initialPage);
+        const start = postMessageSpy.mock.calls.length;
+        emitEnvelope({ v: 1, type: 'ready', payload: {} });
+        expect(findPostedInitPayload(start)).toMatchObject({ doc: 'original' });
+        emitEnvelope({ v: 1, type: 'editor.ready', payload: {} });
+        emitEnvelope({ v: 1, type: 'docChanged', payload: { doc: 'confirmed draft' } });
+
+        const readyPage = lastWebViewInstance;
+        await exit();
+        expect(lastWebViewInstance).not.toBe(readyPage);
+        expect(screen.findAllByType(WebView)).toHaveLength(1);
+        emitEnvelope({ v: 1, type: 'ready', payload: {} });
+        const editor = ref.current!;
+        const interrupted = editor.flushPendingChange().then(() => 'saved', () => 'unconfirmed');
+
+        await exit();
+
+        expect(await Promise.race([interrupted, Promise.resolve('still waiting')])).toBe('unconfirmed');
+        expect(screen.findAllByType('WebView' as never)).toHaveLength(0);
+        await expect(editor.flushPendingChange()).rejects.toThrow('editor_document_snapshot_unconfirmed');
+        expect(editor.getValue()).toBe('confirmed draft');
+    });
+
+    it.each(['ready', 'readOnly'] as const)('keeps the latest confirmed text when %s initializes the editor again', async (restart) => {
+        const ref = React.createRef<CodeEditorHandle>();
+        const onChange = vi.fn();
+        const render = (value: string, readOnly = false) => (
+            <CodeMirrorWebViewSurface ref={ref} resetKey="draft" value={value} language="text" onChange={onChange} readOnly={readOnly} />
+        );
+        const screen = await renderScreen(render('Initial notes'));
+        emitEnvelope({ v: 1, type: 'ready', payload: { ok: true } });
+        await screen.update(render('Shared notes'));
+        emitEnvelope({ v: 1, type: 'docChanged', payload: { doc: 'Edited notes' } });
+        await screen.update(render('Edited notes'));
+        expect(ref.current!.getValue()).toBe('Edited notes');
+
+        const restartStart = postMessageSpy.mock.calls.length;
+        if (restart === 'ready') emitEnvelope({ v: 1, type: 'ready', payload: { ok: true } });
+        else await screen.update(render('Edited notes', true));
+
+        expect(findPostedInitPayload(restartStart)?.doc).toBe('Edited notes');
+        expect(ref.current!.getValue()).toBe('Edited notes');
+    });
+
     it('publishes compact text changes before context and authorizes only the current explicit ghost acceptance', async () => {
         postMessageSpy.mockClear();
         const ref = React.createRef<CodeEditorHandle>();
@@ -351,7 +446,7 @@ describe('CodeMirrorWebViewSurface (native)', () => {
         emitEnvelope({ v: 1, type: 'ready', payload: { ok: true } });
         const listener = vi.fn();
         ref.current!.subscribeSelection!(listener);
-        // Unknown geometry is asked for, never guessed.
+        const stopWatching = ref.current!.watchGeometry!([{ line: 2, character: null }, { line: 3, character: 5 }]);
         expect(ref.current!.getLineRect!(2)).toBeNull();
         expect(ref.current!.getPositionRect!(3, 5)).toBeNull();
         const watched = postMessageSpy.mock.calls.map(([raw]) => JSON.parse(raw)).filter((envelope) => envelope.type === 'geometry.watch').at(-1);
@@ -369,6 +464,21 @@ describe('CodeMirrorWebViewSurface (native)', () => {
         // A new document starts with no geometry.
         await screen.update(<CodeMirrorWebViewSurface ref={ref} resetKey="geometry-2" value="other" language="text" onChange={vi.fn()} />);
         expect(ref.current!.getPositionRect!(3, 5)).toBeNull();
+        stopWatching();
+        await screen.unmount();
+    });
+    it('keeps a line that a single read asked for up to date as the text scrolls', async () => {
+        postMessageSpy.mockClear();
+        const ref = React.createRef<CodeEditorHandle>();
+        const screen = await renderScreen(<CodeMirrorWebViewSurface ref={ref} resetKey="anchor" value="one" language="text" onChange={() => {}} />);
+        emitEnvelope({ v: 1, type: 'ready', payload: { ok: true } });
+        expect(ref.current!.getLineRect!(1)).toBeNull();
+        expect(postMessageSpy.mock.calls.map(([raw]) => JSON.parse(raw)).filter(envelope => envelope.type === 'geometry.watch').at(-1)?.payload.positions)
+            .toEqual([{ line: 1, character: null }]);
+        const answer = (y: number) => emitEnvelope({ v: 1, type: 'geometry', payload: { items: [{ line: 1, character: null, rect: { x: 40, y, width: 300, height: 18 } }] } });
+        answer(20);
+        answer(-60);
+        expect(ref.current!.getLineRect!(1)?.y).toBe(-60);
         await screen.unmount();
     });
     it('reveals after document initialization and publishes engine history without rerendering its host', async () => {
@@ -614,6 +724,33 @@ describe('CodeMirrorWebViewSurface (native)', () => {
         });
 
         expect(findPostedInitPayload(0)).toBeNull();
+    });
+
+    it('keeps typed text the page has not reported yet when the theme changes', async () => {
+        const ref = React.createRef<CodeEditorHandle>();
+        const onChange = vi.fn();
+        const render = () => <CodeMirrorWebViewSurface ref={ref} resetKey="draft" value="saved" language="text" onChange={onChange} />;
+        const screen = await renderScreen(render());
+        emitEnvelope({ v: 1, type: 'ready', payload: {} });
+        const firstHtml = lastWebViewProps.source.html;
+
+        const start = postMessageSpy.mock.calls.length;
+        const previousTheme = unistylesState.themeOverride;
+        try {
+            unistylesState.themeOverride = { dark: true, colors: { syntax: { keyword: '#123456' } } };
+            await screen.update(render());
+            expect(lastWebViewProps.source.html).toBe(firstHtml);
+
+            await act(async () => {
+                emitEnvelope({ v: 1, type: 'docSnapshot', payload: { requestId: readRequestDocRequestIdFromPostedMessages(start), doc: 'typed' } });
+            });
+            expect(lastWebViewProps.source.html).toContain('#123456');
+            emitEnvelope({ v: 1, type: 'ready', payload: {} });
+            expect(findPostedInitPayload(start)?.doc).toBe('typed');
+            expect(onChange).toHaveBeenLastCalledWith('typed');
+        } finally {
+            unistylesState.themeOverride = previousTheme;
+        }
     });
 
     it('rebuilds WebView HTML when syntax theme colors change', async () => {

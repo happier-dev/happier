@@ -33,3 +33,17 @@ export class TailscaleCommandError extends Error {
     } : null;
   }
 }
+
+export function isTailscaleExecutableMissing(error: unknown): boolean {
+  if (error instanceof TailscaleCommandError) {
+    if (error.failure) return false;
+    if ((error.cause as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') return true;
+    return error.result.exitCode === 127
+      && /(?:^|[\s:])(?:[^\s:]+\/)?tailscale:\s+(?:command )?not found\b/i.test(error.result.stderr);
+  }
+
+  const message = error instanceof Error && error.message.trim()
+    ? error.message.trim()
+    : String(error ?? '');
+  return /(enoent|cli not found|not found|cannot find)/i.test(message);
+}

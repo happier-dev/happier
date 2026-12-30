@@ -26,23 +26,33 @@ export function sanitizeAnalyticsCampaignLabel(value: unknown): string | undefin
 
 export const campaignLabel = sanitizeAnalyticsCampaignLabel;
 
-export function pageviewPath(path: string | undefined, currentLocation: Location | undefined): string | undefined {
+export function readPageviewAttribution(path: string | undefined, currentLocation: Location | undefined, entry: boolean): {
+  pathname?: string;
+  campaign?: Partial<Record<AnalyticsCampaignKey, string>>;
+} {
   const source = path ?? currentLocation?.pathname;
-  if (source === undefined) return undefined;
+  if (source === undefined) return {};
   const beforeFragment = source.split('#', 1)[0]!;
   const queryStart = beforeFragment.indexOf('?');
   const pathname = queryStart < 0 ? beforeFragment : beforeFragment.slice(0, queryStart);
+  if (!entry) return { pathname };
   const search = queryStart >= 0 ? beforeFragment.slice(queryStart + 1)
     : pathname === currentLocation?.pathname ? currentLocation.search : undefined;
-  if (!search) return pathname;
+  if (!search) return { pathname };
 
   const query = new URLSearchParams(search);
-  const campaign = new URLSearchParams();
-  for (const key of campaignKeys) {
+  const campaign: Partial<Record<AnalyticsCampaignKey, string>> = {};
+  for (const key of ANALYTICS_CAMPAIGN_KEYS) {
     const value = campaignLabel(query.get(key));
-    if (value !== undefined) campaign.set(key, value);
+    if (value !== undefined) campaign[key] = value;
   }
-  const retained = campaign.toString();
+  return { pathname, campaign };
+}
+
+/** Formats a path with public campaign parameters for callers of the attribution subpath. */
+export function pageviewPath(path: string | undefined, currentLocation: Location | undefined): string | undefined {
+  const { pathname, campaign } = readPageviewAttribution(path, currentLocation, true);
+  const retained = campaign && new URLSearchParams(campaign).toString();
   return retained ? `${pathname}?${retained}` : pathname;
 }
 

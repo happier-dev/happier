@@ -14,6 +14,7 @@ import {
     type DiscussionStorageMessage,
 } from '@/components/storage/discussion/discussionStorageMessages';
 import { projectArtifactLimit, type ArtifactLimitStanding } from '@/components/storage/storageQuotaState';
+import { readArtifactOwnerKey } from '@/sync/domains/artifacts/artifactOwnerAccess';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 
 /**
@@ -146,6 +147,8 @@ export type AccountStorageItem = Readonly<{
     /** The server admits this viewer clearing the Artifact's old versions (`viewerMayTrim`). */
     viewerMayTrim: boolean;
     trimPreviewBytes?: number;
+    /** Trim bytes attributable to the displayed Artifact allowance. */
+    billedTrimPreviewBytes?: number;
 }>;
 
 /** Where a Discussion file lives: its name in its message, its Discussion's title and who sent it ("from Mika Tanaka"). */
@@ -265,6 +268,10 @@ export function projectAccountStorageItems(items: readonly StorageInventoryItemV
             viewerMayRemove: item.viewerMayRemove === true,
             viewerMayTrim: item.viewerMayTrim === true,
             trimPreviewBytes: item.trimPreviewBytes,
+            // The Account's trim-eligible history counts toward its allowance. The inventory can
+            // also show managed Teams without saying which Team, if any, the allowance covers.
+            billedTrimPreviewBytes: item.trimPreviewBytes !== undefined && artifact && artifact !== 'failed'
+                && readArtifactOwnerKey(artifact)?.startsWith('account:') ? item.trimPreviewBytes : undefined,
         };
     });
 }

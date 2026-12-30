@@ -32,6 +32,75 @@ describe('durable Review lifecycle metadata', () => {
     afterAll(async () => {
         await harness?.close();
     });
+    // Only the Artifact transport is adapted; its real access, CAS and SQLite writers remain in the path.
+    function homeReviewRecords() {
+        const read: ReviewArtifactTransportV1['read'] = async id => {
+            const result = await inTx(tx => readArtifactForCallerInTx(tx, { actorAccountId: accountId, artifactId: id }));
+            if (!result.ok) return null;
+            const header = ReviewArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(
+                privacyKit.encodeBase64(result.artifact.header)));
+            const body = decodePlainArtifactStoredContent(privacyKit.encodeBase64(result.artifact.body));
+            if (!body || typeof body !== 'object' || !('body' in body) || typeof body.body !== 'string') {
+                throw new Error('Review body was not opened');
+            }
+            return { artifactId: id, header, body: body.body,
+                revision: { headerVersion: result.artifact.headerVersion, bodyVersion: result.artifact.bodyVersion } };
+        };
+        return createReviewRecordPortV1({ read,
+            create: async input => {
+                const result = await createArtifact({ actorUserId: accountId, artifactId: input.artifactId,
+                    header: privacyKit.decodeBase64(encodePlainArtifactStoredContent(input.header)),
+                    body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: input.body })),
+                    dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER), reviewMetadata: input.reviewMetadata });
+                if (!result.ok) throw new Error(JSON.stringify(result));
+                const opened = await read(input.artifactId);
+                if (!opened) throw new Error('Created Review unavailable');
+                return opened;
+            },
+            update: async input => {
+                const result = await updateArtifact({ actorUserId: accountId, artifactId: input.artifactId,
+                    header: { bytes: privacyKit.decodeBase64(encodePlainArtifactStoredContent(input.header)),
+                        expectedVersion: input.expectedRevision.headerVersion },
+                    body: { bytes: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: input.body })),
+                        expectedVersion: input.expectedRevision.bodyVersion }, reviewMetadata: input.reviewMetadata });
+                if (!result.ok || !result.header || !result.body) throw new Error(JSON.stringify(result));
+                return { ok: true, revision: { headerVersion: result.header.version, bodyVersion: result.body.version } };
+            },
+        });
+    }
+    it.each([
+        ['a resumed Run', 'failed', 'run-1'],
+        ['a Run whose start seemed to have failed', 'unstarted', 'run-1'],
+    ] as const)('stores the late result of %s in the Review and its list row', async (_name, loss, runId) => {
+        const records = homeReviewRecords();
+        const artifactId = randomUUID();
+        const start = { reviewId: artifactId, title: 'Late result', subjectKind: 'comparison' as const,
+            sourceKind: 'direct' as const, reviewerIds: ['engine'], startedAt: 10 };
+        const { reviewRound: first } = await records.start(start);
+        const settle = (outcome: 'failed' | 'completed', finishedAt: number, id = runId as string) => records.settle({ ...first, outcome, finishedAt,
+            reviewerOutcomes: [{ key: 'engine', runId: id, outcome, ...(outcome === 'completed' ? { materialization: { kind: 'complete' as const } } : {}) }],
+            runs: [{ kind: 'execution', runId: id, machineId: 'machine-1' }] });
+        if (loss === 'failed') await settle('failed', 20);
+        else await records.settle({ ...first, outcome: 'failed', finishedAt: 20, runs: [], reviewerOutcomes: [{ key: 'engine', outcome: 'failed' }] });
+        if (loss === 'failed') await expect(settle('completed', 25, 'run-2')).rejects.toMatchObject({ code: 'version_mismatch' });
+        await settle('completed', 30);
+        expect(await records.read(artifactId)).toMatchObject({ rounds: [{ state: 'completed', finishedAt: 30, runs: [{ runId }] }] });
+        expect(await db.reviewMetadata.findUnique({ where: { artifactId } })).toMatchObject({ state: 'completed', finishedAt: new Date(30) });
+    });
+    it('keeps a replaced round as it ended when its Run is resumed later', async () => {
+        const records = homeReviewRecords();
+        const artifactId = randomUUID();
+        const start = { reviewId: artifactId, title: 'Replaced round', subjectKind: 'comparison' as const,
+            sourceKind: 'direct' as const, reviewerIds: ['engine'], startedAt: 10 };
+        const { reviewRound: first } = await records.start(start);
+        const settle = (outcome: 'failed' | 'completed', finishedAt: number) => records.settle({ ...first, outcome, finishedAt,
+            reviewerOutcomes: [{ key: 'engine', runId: 'run-1', outcome }], runs: [{ kind: 'execution', runId: 'run-1', machineId: 'machine-1' }] });
+        await settle('failed', 20);
+        await records.start({ ...start, startedAt: 30, newRound: true });
+        await expect(settle('completed', 40)).resolves.toMatchObject({ state: 'failed', finishedAt: 20 });
+        expect(await records.read(artifactId)).toMatchObject({ rounds: [{ state: 'failed', finishedAt: 20 }, { state: 'running' }] });
+        expect(await db.reviewMetadata.findUnique({ where: { artifactId } })).toMatchObject({ state: 'running', currentRoundOrdinal: 2, finishedAt: null });
+    });
     it('records completed person-only rounds and corrects a refused initial admission without reopening ordinary completed work', async () => {
         const artifactId = randomUUID();
         await db.artifact.create({ data: { id: artifactId, accountId, kind: 'v1:other:review.v1',
@@ -141,40 +210,7 @@ describe('durable Review lifecycle metadata', () => {
     });
     it('keeps an absent finding unknown after real partial settlement without changing its decision', async () => {
         const artifactId = randomUUID();
-        const read: ReviewArtifactTransportV1['read'] = async id => {
-            const result = await inTx(tx => readArtifactForCallerInTx(tx, { actorAccountId: accountId, artifactId: id }));
-            if (!result.ok) return null;
-            const header = ReviewArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(
-                privacyKit.encodeBase64(result.artifact.header)));
-            const body = decodePlainArtifactStoredContent(privacyKit.encodeBase64(result.artifact.body));
-            if (!body || typeof body !== 'object' || !('body' in body) || typeof body.body !== 'string') {
-                throw new Error('Review body was not opened');
-            }
-            return { artifactId: id, header, body: body.body,
-                revision: { headerVersion: result.artifact.headerVersion, bodyVersion: result.artifact.bodyVersion } };
-        };
-        // Only the Artifact transport is adapted; its real access, CAS and SQLite writers remain in the path.
-        const records = createReviewRecordPortV1({ read,
-            create: async input => {
-                const result = await createArtifact({ actorUserId: accountId, artifactId: input.artifactId,
-                    header: privacyKit.decodeBase64(encodePlainArtifactStoredContent(input.header)),
-                    body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: input.body })),
-                    dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER), reviewMetadata: input.reviewMetadata });
-                if (!result.ok) throw new Error(JSON.stringify(result));
-                const opened = await read(input.artifactId);
-                if (!opened) throw new Error('Created Review unavailable');
-                return opened;
-            },
-            update: async input => {
-                const result = await updateArtifact({ actorUserId: accountId, artifactId: input.artifactId,
-                    header: { bytes: privacyKit.decodeBase64(encodePlainArtifactStoredContent(input.header)),
-                        expectedVersion: input.expectedRevision.headerVersion },
-                    body: { bytes: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: input.body })),
-                        expectedVersion: input.expectedRevision.bodyVersion }, reviewMetadata: input.reviewMetadata });
-                if (!result.ok || !result.header || !result.body) throw new Error(JSON.stringify(result));
-                return { ok: true, revision: { headerVersion: result.header.version, bodyVersion: result.body.version } };
-            },
-        });
+        const records = homeReviewRecords();
         const start = { reviewId: artifactId, title: 'Partial round evidence', subjectKind: 'repository' as const,
             sourceKind: 'direct' as const, reviewerIds: ['reviewer-a', 'reviewer-b'], startedAt: 10 };
         const { reviewRound: first } = await records.start(start);

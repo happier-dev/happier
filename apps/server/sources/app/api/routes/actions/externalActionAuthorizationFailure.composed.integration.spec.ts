@@ -2,17 +2,20 @@ import Fastify from 'fastify';
 import { type ZodTypeProvider } from 'fastify-type-provider-zod';
 import type { Server } from 'socket.io';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { decodeBase64 } from 'privacy-kit';
+import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { createDaemonApprovalExecutionOriginCurrentness } from '../../../../../../cli/src/daemon/externalActions/daemonExternalActionTargetResolver';
-import { verifyExternalActionExecutionAuthorizationCurrent } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
+import { createExternalActionAuthorizedRequestHeaders, verifyExternalActionExecutionAuthorizationCurrent } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
 import { installAxiosFastifyAdapter } from '../../../../../../cli/src/testkit/http/axiosAdapter';
+import { encrypt } from '../../../../../../cli/src/api/encryption';
 import { preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { API_TOKEN_FULL_GRANT_V1, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
-import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions';
+import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, computeExternalActionRequestEnvelopeDigestV1,
+    ExternalActionExecutionAuthorizationV1Schema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionHttpError';
 import type { Fastify as AppFastify } from '@/app/api/types';
@@ -35,6 +38,97 @@ beforeAll(async () => {
             HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: 'true' } });
 }, 120_000);
 afterAll(async () => { if (harness) await harness.close(); });
+
+it.each(['plain', 'e2ee'] as const)('allows the recorded full replacement to verify an owner resume before a successor runner exists (%s)', async (encryptionMode) => {
+    const owner = await db.account.create({ data: { encryptionMode } });
+    const other = await db.account.create({ data: { encryptionMode } });
+    const contentKey = tweetnacl.randomBytes(32);
+    const machineMetadata = { host: 'container', platform: 'linux', happyCliVersion: 'test',
+        homeDir: '/root', happyHomeDir: '/root/.happier' };
+    const createMachine = async (accountId: string, accessClass = 'full') => {
+        const key = tweetnacl.sign.keyPair();
+        const machine = await db.machine.create({ data: {
+            id: crypto.randomUUID(), accountId, accessClass, active: true,
+            metadata: encryptionMode === 'e2ee' ? encodeBase64(encrypt(contentKey, 'legacy', machineMetadata))
+                : encodePlainMachineStoredContent(machineMetadata),
+            ...(encryptionMode === 'plain' ? { dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } : {}),
+            installationId: crypto.randomUUID(), installationPublicKey: key.publicKey,
+            operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
+        } });
+        return { machine, key };
+    };
+    const predecessor = await createMachine(owner.id);
+    const successor = await createMachine(owner.id);
+    const unrelated = await createMachine(owner.id);
+    const foreign = await createMachine(other.id);
+    const serverId = await getOrCreateServerIdentityId();
+    const sessionId = crypto.randomUUID();
+    const sessionMetadata = { machineId: predecessor.machine.id, path: '/workspaces/rebuild', flavor: 'pi' };
+    await db.session.create({ data: { id: sessionId, tag: sessionId, accountId: owner.id, encryptionMode,
+        metadata: encryptionMode === 'e2ee' ? encodeBase64(encrypt(contentKey, 'legacy', sessionMetadata))
+            : JSON.stringify(sessionMetadata), active: false, runtimeMachineTarget: {
+            homeId: serverId, accountId: owner.id, sessionId, machineId: predecessor.machine.id,
+            installationId: predecessor.machine.installationId!,
+        } } });
+    const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
+    enableSchemaValidation(app);
+    enableAuthentication(app);
+    registerExternalActionRoutes(app, { dispatch: async () => { throw new Error('Verification must stay at Home'); } });
+    const pointReplacementAt = (machineId: string) => db.machine.update({ where: { id: predecessor.machine.id },
+        data: { active: false, replacedByMachineId: machineId } });
+    const verify = async (receiver: typeof successor, actionId: typeof SESSION_OPEN_ACTION_ID_V1 | typeof SESSION_MESSAGE_SEND_ACTION_ID_V1,
+        account = owner) => {
+        const requestId = crypto.randomUUID();
+        const target = { kind: 'machine' as const, machineId: receiver.machine.id };
+        const input = actionId === SESSION_OPEN_ACTION_ID_V1 ? { sessionId, intent: 'resume' } : { sessionId, message: 'Continue' };
+        const authorization = await auth.mintExternalActionExecutionAuthorization({
+            serverIdentityId: serverId, accountId: account.id, authentication: { kind: 'account', tokenEpoch: account.tokenEpoch },
+            machineId: target.machineId, actionId, requestId, target,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, target, input }),
+        });
+        const path = bindExternalActionExecutionAuthorizationVerifyHttpPathV1(actionId);
+        const body = { v: 1 as const, binding: authorization.binding };
+        return app.inject({ method: 'POST', url: path, payload: body, headers: createExternalActionAuthorizedRequestHeaders({
+            authorization, effectActionId: actionId, target: { kind: 'session', sessionId },
+            installationId: receiver.machine.installationId!, method: 'POST', path, body, privateKey: receiver.key.secretKey,
+        }) });
+    };
+    const expectOriginalTargetRefusal = (response: Awaited<ReturnType<typeof verify>>) => {
+        expect(response.statusCode, response.body).toBe(401);
+        expect(response.json()).toMatchObject({ authorizationRefusal: 'original_target' });
+    };
+    try {
+        await pointReplacementAt(foreign.machine.id);
+        expectOriginalTargetRefusal(await verify(foreign, SESSION_OPEN_ACTION_ID_V1, other));
+        await pointReplacementAt(successor.machine.id);
+        expectOriginalTargetRefusal(await verify(unrelated, SESSION_OPEN_ACTION_ID_V1));
+        expectOriginalTargetRefusal(await verify(successor, SESSION_MESSAGE_SEND_ACTION_ID_V1));
+
+        const successorWhere = { id: successor.machine.id };
+        await db.machine.update({ where: successorWhere, data: { accessClass: 'restricted' } });
+        expectOriginalTargetRefusal(await verify(successor, SESSION_OPEN_ACTION_ID_V1));
+        await db.machine.update({ where: successorWhere, data: { accessClass: 'full' } });
+
+        const sessionWhere = { id: sessionId };
+        await db.session.update({ where: sessionWhere, data: { active: true } });
+        expectOriginalTargetRefusal(await verify(successor, SESSION_OPEN_ACTION_ID_V1));
+        await db.session.update({ where: sessionWhere, data: { active: false, archivedAt: new Date() } });
+        expectOriginalTargetRefusal(await verify(successor, SESSION_OPEN_ACTION_ID_V1));
+        const runtimeTarget = (receiver: typeof successor) => ({
+            homeId: serverId, accountId: owner.id, sessionId, machineId: receiver.machine.id,
+            installationId: receiver.machine.installationId!,
+        });
+        await db.session.update({ where: sessionWhere, data: { archivedAt: null, runtimeMachineTarget: runtimeTarget(unrelated) } });
+        expectOriginalTargetRefusal(await verify(successor, SESSION_OPEN_ACTION_ID_V1));
+        await db.session.update({ where: sessionWhere, data: { runtimeMachineTarget: runtimeTarget(predecessor) } });
+
+        expect(await db.accessKey.count({ where: { sessionId } })).toBe(0);
+        const response = await verify(successor, SESSION_OPEN_ACTION_ID_V1);
+        expect(response.statusCode, response.body).toBe(200);
+        expect(await db.accessKey.count({ where: { sessionId } })).toBe(0);
+    } finally { await app.close(); }
+});
 
 it.each([
     ['invalid_token', 400, { error: 'invalid_request', code: 'invalid_token' }],

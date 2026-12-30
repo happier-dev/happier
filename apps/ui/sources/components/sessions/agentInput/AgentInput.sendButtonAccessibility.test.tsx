@@ -2,6 +2,8 @@ import React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { collectUnexpectedRawTextNodes, createRootLayoutFeaturesResponse, renderScreen } from '@/dev/testkit';
+import { resolveSessionComposerSendActions } from '@/sync/domains/session/control/submitMode';
+import type { Session } from '@/sync/domains/state/storageTypes';
 import { installAgentInputCommonModuleMocks } from './agentInputTestHelpers';
 import type { AutocompleteSuggestion } from '@/components/autocomplete/autocompleteTypes';
 import type { AgentInputAttachmentsRowItem } from './agentInputContracts';
@@ -340,6 +342,44 @@ describe('AgentInput (send button accessibility)', () => {
         await act(async () => { screen.pressByTestId('session-composer-send'); });
         expect(onSend).toHaveBeenCalledExactlyOnceWith(undefined);
         await screen.unmount();
+    });
+
+    it.each([true, false])('explains unavailable Steer only for a busy Agent without support (%s)', async (supported) => {
+        const { AgentInput } = await import('./AgentInput');
+        const session = {
+            active: true,
+            presence: 'online',
+            latestTurnStatus: 'in_progress',
+            pendingVersion: 2,
+            metadata: { version: '999.0.0' },
+            agentState: { capabilities: { inFlightSteerSupported: supported, inFlightSteerAvailable: supported } },
+        } as Session;
+        const { modes, steeringUnsupported } = resolveSessionComposerSendActions({ session, configuredMode: 'server_pending' });
+        // The button says what pressing it does: with Steer saved but unsupported the message waits.
+        expect(resolveSessionComposerSendActions({ session, configuredMode: 'agent_queue' }).queues).toBe(!supported);
+        expect(resolveSessionComposerSendActions({ session, configuredMode: 'interrupt' }).queues).toBe(false);
+        const onSend = vi.fn();
+        const screen = await renderScreen(<AgentInput
+            sessionId="session-1" value="Keep this draft" placeholder="Type"
+            onChangeText={() => {}} onSend={onSend}
+            sendMenuModes={modes} sendMenuSteeringUnsupported={steeringUnsupported}
+            autocompleteKinds={[]} autocompleteSuggestions={async () => []}
+        />);
+        try {
+            const send = screen.findByTestId('session-composer-send');
+            await act(async () => { send?.props.onLongPress(); });
+            const steer = screen.findHostByTestId('agent-input-send-option-agent_queue');
+            expect(steer).not.toBeNull();
+            expect(steer?.props.disabled === true).toBe(!supported);
+            expect(screen.getTextContent().includes('agentInput.sendOptions.steeringUnsupported')).toBe(!supported);
+            expect(screen.findByTestId('agent-input-send-option-server_pending')).toBeTruthy();
+            if (!supported) {
+                await act(async () => { screen.pressByTestId('agent-input-send-option-agent_queue'); });
+                expect(onSend).not.toHaveBeenCalled();
+            }
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it.each([
@@ -1738,7 +1778,7 @@ describe('AgentInput (send button accessibility)', () => {
         await screen.pressByTestIdAsync('agent-input-dictation');
         await vi.waitFor(() => expect(recognition.start).toHaveBeenCalledOnce());
         await act(async () => { recognition.listeners.get('error')?.({ error: 'audio-capture' }); });
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain('voiceAssistant.dictationErrors.captureFailed'));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('settingsVoice.local.machineErrors.speech_recognition_unavailable'));
         const { voiceDictationController } = await import('@/voice/dictation/voiceDictationRuntime');
         expect(voiceDictationController.getSnapshot().failure).toBeUndefined();
         expect(modalAlertMock).not.toHaveBeenCalled();

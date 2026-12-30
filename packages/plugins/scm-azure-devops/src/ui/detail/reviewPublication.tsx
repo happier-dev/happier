@@ -150,6 +150,12 @@ const buildSingleThreadInput = (input: TriageDetailSurfaceInputV1, { proposals: 
 function readPublicationAnswer(value: unknown, text: PluginTranslate): TriageReviewPublicationAnswerV1 | null {
   const parsed = AzureReviewPublicationResultV1Schema.safeParse(value);
   if (!parsed.success) return null;
+  if (parsed.data.kind === 'settled' && parsed.data.settlement === 'unrecorded') {
+    return { ...parsed.data, unrecorded: {
+      title: text('plugins.azureDevops.ui.publication.settlementUnrecorded', 'Published on Azure DevOps, but Happier could not record it.'),
+      description: text('plugins.triage.publication.reload', 'Reload this entry before deciding whether to try again.'),
+    } };
+  }
   return parsed.data.kind === 'rejected' && parsed.data.reason === 'thread-not-found'
     ? { ...parsed.data, title: text('plugins.azureDevops.ui.publication.threadMissing', 'Nothing was published because this thread no longer exists.') }
     : parsed.data;
@@ -195,16 +201,22 @@ export function AzureReviewPublicationControls({ input, open, onOpenChange }: Re
   );
 }
 
-export function AzureThreadReplyPublicationControl({ input, thread }: Readonly<{
+export function AzureThreadReplyPublicationControl({ input, thread, onReplyPublished }: Readonly<{
   input: TriageDetailSurfaceInputV1;
   thread: AzureProjectedThreadRowV1;
+  onReplyPublished: () => void;
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const read = useProposals(input);
   const { proposals } = read;
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
   const action = useTriageReviewPublicationActionV1({
-    forgeName: 'Azure DevOps', readAnswer: readPublicationAnswer, onPublished: ({ complete }) => { if (complete) setSelectedId(null); },
+    forgeName: 'Azure DevOps',
+    readAnswer: readPublicationAnswer,
+    onPublished: ({ commentIds, complete }) => {
+      if (complete) setSelectedId(null);
+      if (commentIds.length > 0) onReplyPublished();
+    },
   });
   const selected = proposals.find((proposal) => proposal.id === selectedId) ?? null;
   const parent = thread.comments.at(-1);

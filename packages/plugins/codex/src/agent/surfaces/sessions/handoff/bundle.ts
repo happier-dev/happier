@@ -4,13 +4,15 @@ import type {
   HandoffImportResultV1,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { open } from 'node:fs/promises';
+import { Readable } from 'node:stream';
 import { array as zArray, enum as zEnum, int as zInt, literal as zLiteral, minLength as zMinLength, nonnegative as zNonnegative, nullable as zNullable, number as zNumber, optional as zOptional, record as zRecord, refine as zRefine, strictObject as zStrictObject, string as zString, unknown as zUnknown, type infer as ZodInfer } from 'zod/mini';
 
 import {
   buildCodexAgentRuntimeDescriptor,
   readExactCodexProviderSessionId,
 } from '../../../../protocol/runtimeDescriptorV1.js';
-import { isMatchingCodexRolloutIdentity, parseCodexSessionMetaLine, readCodexPhysicalRolloutId } from '../../../rollout/discovery/indexData.js';
+import { isCodexCompressedRolloutPath, readCodexCompressedRolloutPrefix } from '../../../rollout/discovery/compressed.js';
+import { isMatchingCodexRolloutIdentity, parseCodexSessionMetaLine, readCodexPhysicalRolloutId, resolveCodexLogicalRolloutPath } from '../../../rollout/discovery/indexData.js';
 import { readCodexPaginatedHistoryBase } from '../../../rollout/discovery/historyBase.js';
 import {
   CodexExternalSessionHandoffSourceSchema,
@@ -136,9 +138,29 @@ function readCodexHandoffSessionMetaLine(content: Buffer, totalSize = content.by
   }
 }
 
-async function readCodexHandoffSessionMetaLineFromFile(file: CodexHandoffBundleFile): Promise<string | null> {
+async function readCompressedCodexHandoffSessionMetaLine(file: Readable, signal?: AbortSignal): Promise<string | null> {
+  const prefix = await readCodexCompressedRolloutPrefix(file, CODEX_HANDOFF_SESSION_META_PROBE_BYTES, { signal }, 0x0a)
+    .catch(() => {
+      signal?.throwIfAborted();
+      return null;
+    });
+  if (!prefix || (prefix.length === CODEX_HANDOFF_SESSION_META_PROBE_BYTES && prefix.at(-1) !== 0x0a)) return null;
+  return readCodexHandoffSessionMetaLine(prefix);
+}
+
+async function readCodexHandoffSessionMetaLineFromFile(
+  file: CodexHandoffBundleFile,
+  compressed: boolean,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  if (file.sizeBytes === 0) return null;
   const source = await open(file.filePath, 'r');
   try {
+    if (compressed) {
+      return await readCompressedCodexHandoffSessionMetaLine(source.createReadStream({
+        autoClose: false, signal, start: file.offsetBytes, end: file.offsetBytes + file.sizeBytes - 1,
+      }), signal);
+    }
     const probe = Buffer.alloc(Math.min(file.sizeBytes, CODEX_HANDOFF_SESSION_META_PROBE_BYTES));
     const { bytesRead } = await source.read(probe, 0, probe.length, file.offsetBytes);
     if (bytesRead !== probe.length) return null;
@@ -157,7 +179,7 @@ function assertCanonicalCodexHandoffRolloutPath(relativePath: string): void {
     || !CODEX_HANDOFF_ROLLOUT_ROOTS.has(root)
     || segments.length < 2
     || !fileName?.startsWith('rollout-')
-    || !fileName.endsWith('.jsonl')
+    || !resolveCodexLogicalRolloutPath(fileName).endsWith('.jsonl')
   ) {
     invalidCodexHandoffBundle(`Codex handoff file is not a canonical rollout: ${relativePath}`);
   }
@@ -199,25 +221,29 @@ function classifyCodexHandoffRolloutLine(params: Readonly<{
  */
 export async function validateCodexSessionHandoffFiles(
   bundle: Pick<CodexSessionHandoffBundle, 'remoteSessionId' | 'files'>,
+  signal?: AbortSignal,
 ): Promise<readonly ValidatedCodexSessionHandoffFile[]> {
   let hasRootRollout = false;
   const entries = await Promise.all(bundle.files.map(async (file) => {
     const relativePath = normalizeCodexHandoffBundleRelativePath(file.relativePath);
     assertCanonicalCodexHandoffRolloutPath(relativePath);
+    const compressed = isCodexCompressedRolloutPath(relativePath);
     const content = file.contentBase64
       ? decodeCanonicalBase64(file.contentBase64, relativePath)
       : undefined;
     let firstLine: string | null;
     let validatedFile: ValidatedCodexSessionHandoffFile;
     if (content) {
-      firstLine = readCodexHandoffSessionMetaLine(content);
+      firstLine = compressed
+        ? await readCompressedCodexHandoffSessionMetaLine(Readable.from([content]), signal)
+        : readCodexHandoffSessionMetaLine(content);
       validatedFile = { relativePath, content };
     } else {
       if (!file.contentFile) {
         invalidCodexHandoffBundle(`Codex handoff rollout has no content: ${relativePath}`);
       }
       const contentFile: CodexHandoffBundleFile = file.contentFile;
-      firstLine = await readCodexHandoffSessionMetaLineFromFile(contentFile);
+      firstLine = await readCodexHandoffSessionMetaLineFromFile(contentFile, compressed, signal);
       validatedFile = { relativePath, contentFile };
     }
     return { validatedFile, firstLine, metadata: firstLine ? parseCodexSessionMetaLine(firstLine) : null };
@@ -246,6 +272,9 @@ export async function validateCodexSessionHandoffFiles(
       ));
       if (candidates.length !== 1) invalidCodexHandoffBundle(`Missing or ambiguous Codex history base rollout: ${base.rolloutId}`);
       const ancestor = candidates[0];
+      if (isCodexCompressedRolloutPath(ancestor.validatedFile.relativePath)) {
+        invalidCodexHandoffBundle(`Codex history base rollout is compressed: ${base.rolloutId}`);
+      }
       if (!readExactCodexProviderSessionId(ancestor.metadata?.id)) {
         invalidCodexHandoffBundle(`Codex history base has no native session metadata: ${base.rolloutId}`);
       }

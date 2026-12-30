@@ -14,6 +14,8 @@ import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dro
 import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SkeletonTitle } from '@/components/ui/lists/SkeletonRows';
+import { Typography } from '@/constants/Typography';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { Modal } from '@/modal';
@@ -26,7 +28,7 @@ import { t } from '@/text';
 import type { ManagedReceiptFact } from './managedMachineDisplay';
 import { normalizeMachineSetup } from './normalizeMachineSetup';
 import { groupMachineSetupItems, machineSetupAdapters, machineSetupItemPresentation, moveMachineSetupItem, removeMachineSetupItem, renameMachineSetupApp, setMachineSetupAppDomain,
-  type MachineSetupItemKind } from './machineSetupItems';
+  type MachineSetupItemGroupKind } from './machineSetupItems';
 import { openMachineSetupAddItems } from './MachineSetupAddItems';
 import { StoreItemMark } from '@/components/store/catalog/StoreItemMark';
 import { useMachineSetupRecipeOptions } from '@/components/store/catalog/storeSoftware';
@@ -160,7 +162,7 @@ export const MachineSetupSection = React.memo(
     // Presentation reads all Account recipe declarations, including recipes outside Software browsing.
     const offerTarget = React.useMemo(() => props.scope ? { scope: props.scope, machine: null } : null, [props.scope]);
     const recipeOptions = useMachineSetupRecipeOptions(offerTarget, { presented: items.some((item) => item.kind !== 'app') });
-    const offers = recipeOptions.state.status === 'ready' ? recipeOptions.state.options : null;
+    const offers = recipeOptions.offers;
     const addItems = props.editable && props.scope ? () => openMachineSetupAddItems({ scope: props.scope!,
       name: props.name ?? t('machinePresets.setup.itemsTitle'), setup: props.setup, onChange: (next) => props.onChange(next) }) : null;
     const addAction = addItems ? <SectionActionButton testID={`${props.testID}.items.add`} icon="plus"
@@ -173,7 +175,7 @@ export const MachineSetupSection = React.memo(
     };
     return (
       <>
-      {/* The one ordered item list (S60-U3b): shown by kind in apply order, every edit writes the same array; saving stays inert. */}
+      {/* The one ordered item list (S60-U3b): shown in apply groups, every edit writes the same array; saving stays inert. */}
       {groups.map((group, groupIndex) => (
         <ItemGroup key={group.kind} testID={`${props.testID}.items.${group.kind}`}
           title={t(MACHINE_SETUP_ITEM_GROUP_TITLE[group.kind])}
@@ -458,15 +460,17 @@ function MachineSetupAppAddresses(props: Readonly<{
     onChangeHostname={props.onChangeHostname} testIDPrefix={props.testIDPrefix} />;
 }
 
-/** Each item kind's heading, in the editor and wherever a preset's setup is read. */
+/** Each apply group's heading, in the editor and wherever a preset's setup is read. */
 export const MACHINE_SETUP_ITEM_GROUP_TITLE = {
-  setupRecipe: 'machinePresets.setup.itemsGroupSetup',
-  softwareRecipe: 'machinePresets.setup.itemsGroupSoftware',
+  recipe: 'managedMachines.creationReview.setupAndSoftware',
   agent: 'settingsAgents.title',
   app: 'machinePresets.setup.itemsGroupApps',
-} as const satisfies Record<MachineSetupItemKind, string>;
+} as const satisfies Record<MachineSetupItemGroupKind, string>;
 
 /** The receipt's read-only environment lines: what each new machine is set up with. */
+/** A recipe's name still arriving holds its slot; its technical id is never shown for it meanwhile. */
+const RECIPE_NAME_PENDING_TITLE = <SkeletonTitle lineHeight={Typography.variant('body').lineHeight as number} />;
+
 /** How a Preset item reads as a row: its mark, name and what it is. The editor adds its actions; the creation review shows it as it is. */
 export function machineSetupItemReadRow(item: MachinePresetItemV1, presented: ReturnType<typeof machineSetupItemPresentation>) {
   const title = presented.title;
@@ -474,7 +478,7 @@ export function machineSetupItemReadRow(item: MachinePresetItemV1, presented: Re
     icon: <StoreItemMark size={20} facts={item.kind === 'app' ? { kind: 'app', title }
       : item.kind === 'agent' ? { kind: 'agent', title, agentId: presented.markAgentId ?? null, iconToken: presented.icon ?? null }
       : { kind: 'software', title, bundledPluginId: item.selection.ref.pluginId, iconToken: presented.icon ?? null }} />,
-    title,
+    title: presented.pending ? RECIPE_NAME_PENDING_TITLE : title,
     // An App's saved addresses follow where it lives, so a read-only preset still says where the App is reached.
     subtitle: item.kind === 'app'
       ? joinHappierFacts(appProjectText(item), ...(item.definition.domainBindings ?? []).map((binding) => binding.hostname))

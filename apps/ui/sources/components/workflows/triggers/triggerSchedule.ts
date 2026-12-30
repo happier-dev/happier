@@ -23,10 +23,18 @@ export function requiresFutureRetainedOnceTime(enabled: boolean, nextRunAt: numb
     return enabled && nextRunAt == null && !spent;
 }
 
+export function isOnceScheduleTimePast(scheduledAt: number, nowMs: number): boolean {
+    return scheduledAt <= nowMs;
+}
+
+export function hasElapsedOnceSchedule(trigger: OnceScheduleSource, nowMs: number): boolean {
+    return trigger.kind === 'schedule' && trigger.schedule?.kind === 'once'
+        && trigger.schedule.scheduledAt !== undefined && isOnceScheduleTimePast(trigger.schedule.scheduledAt, nowMs);
+}
+
 /** Switched on after its time: the Home gave it no next start, so its occurrence never comes. */
 export function isExpiredOnceSchedule(trigger: OnceScheduleSource, nowMs = Date.now()): boolean {
-    return trigger.kind === 'schedule' && trigger.schedule?.kind === 'once' && trigger.nextRunAt === null
-        && !isSpentOnceSchedule(trigger) && trigger.schedule.scheduledAt !== undefined && trigger.schedule.scheduledAt <= nowMs;
+    return trigger.nextRunAt === null && hasElapsedOnceSchedule(trigger, nowMs) && !isSpentOnceSchedule(trigger);
 }
 
 /** A one-time instant in the viewer's clock: the year only when it isn't this year, and no zone. */
@@ -56,8 +64,11 @@ export function presentSpentOnceSchedule(trigger: OnceScheduleSource, historyRun
         const time = formatOnceScheduleInstant(scheduledAt);
         if (state === 'missed') return { state, line: t('workflows.triggers.once.missedOn', { time }) };
         if (state === 'stopped') return { state, line: t('workflows.triggers.once.stoppedOn', { time }) };
-        if (runState === 'succeeded' || trigger.spentOnceRun?.startedAt != null) {
-            return { state: 'done', line: t('workflows.triggers.once.ranOn', { time }) };
+        const startedAt = trigger.spentOnceRun?.startedAt;
+        if (runState === 'succeeded' || startedAt != null) {
+            return { state: 'done', line: t('workflows.triggers.once.ranOn', {
+                time: startedAt == null ? time : formatOnceScheduleInstant(startedAt),
+            }) };
         }
     }
     return { state: 'unknown', line: t('workflows.triggers.once.noMoreOccurrences') };
@@ -98,9 +109,9 @@ export function readOnceDateTimeBound(draft: OnceScheduleDraft, nowMs = Date.now
 export function resolveOnceSchedule(draft: OnceScheduleDraft, nowMs = Date.now(), requireFutureRetained = false): number | null {
     const relative = draft.relative.trim();
     if (relative.length === 0) {
-        if (draft.scheduledAt !== undefined && !requireFutureRetained) return draft.scheduledAt;
-        const resolved = resolveHappierFutureLocalDateTime(draft, readOnceDateTimeBound(draft, nowMs, requireFutureRetained) ?? nowMs);
-        return resolved === null ? null : draft.scheduledAt ?? resolved;
+        if (draft.scheduledAt === undefined) return resolveHappierFutureLocalDateTime(draft, nowMs);
+        if (requireFutureRetained && (isOnceScheduleTimePast(draft.scheduledAt, nowMs) || parseHappierLocalDateTime(draft) === null)) return null;
+        return draft.scheduledAt;
     }
     const match = /^(?:in\s+)?(\d+(?:\.\d+)?)\s*(min(?:ute)?s?|h(?:ours?)?|d(?:ays?)?)$/iu.exec(relative);
     if (!match) return null;
@@ -129,14 +140,17 @@ export function readTriggerIntervalUnit(everyMs: number): TriggerIntervalUnit {
     return 'minutes';
 }
 
+/** Which of a weekday's dates in the month a monthly schedule takes. */
+export const MONTHLY_ORDINALS = ['first', 'last'] as const;
+export type MonthlyOrdinal = typeof MONTHLY_ORDINALS[number];
+
 export type SimpleSchedule = Readonly<{
-    repeat: SimpleScheduleRepeat;
     /** Kept while the schedule is hourly, so switching back to a day keeps its time. */
     hour: number;
     minute: number;
-    /** Cron day of week, 0 = Sunday; only for `weekly`. */
+    /** Cron day of week, 0 = Sunday, for weekly and monthly weekday schedules. */
     day: number;
-}>;
+}> & (Readonly<{ repeat: SimpleScheduleRepeat }> | Readonly<{ repeat: 'monthlyWeekday'; ordinal: MonthlyOrdinal }>);
 
 function readNumber(field: string, max: number): number | null {
     if (!/^\d{1,2}$/u.test(field)) return null;
@@ -144,7 +158,7 @@ function readNumber(field: string, max: number): number | null {
     return value <= max ? value : null;
 }
 
-/** The hourly, daily, weekday and weekly crons; any other expression is `null` and stays as written. */
+/** Editable crons, including a first or last weekday of each month. Other expressions stay as written. */
 export function parseSimpleSchedule(expression: string): SimpleSchedule | null {
     const fields = expression.trim().split(/\s+/u);
     if (fields.length !== 5 || fields[2] !== '*' || fields[3] !== '*') return null;
@@ -156,6 +170,9 @@ export function parseSimpleSchedule(expression: string): SimpleSchedule | null {
     if (weekdays === '*') return { repeat: 'daily', hour, minute, day: 1 };
     if (weekdays === '1-5') return { repeat: 'weekdays', hour, minute, day: 1 };
     if (/^[0-7]$/u.test(weekdays)) return { repeat: 'weekly', hour, minute, day: Number(weekdays) % 7 };
+    if (/^[0-7](?:#1|L)$/u.test(weekdays)) {
+        return { repeat: 'monthlyWeekday', hour, minute, day: Number(weekdays[0]), ordinal: weekdays.endsWith('L') ? 'last' : 'first' };
+    }
     return null;
 }
 
@@ -232,6 +249,9 @@ export function formatCalendarDate(schedule: Readonly<{ month: number; day: numb
 
 export function buildSimpleScheduleCron(schedule: SimpleSchedule): string {
     if (schedule.repeat === 'hourly') return `${schedule.minute} * * * *`;
+    if (schedule.repeat === 'monthlyWeekday') {
+        return `${schedule.minute} ${schedule.hour} * * ${schedule.day}${schedule.ordinal === 'last' ? 'L' : '#1'}`;
+    }
     const weekdays = schedule.repeat === 'daily' ? '*' : schedule.repeat === 'weekdays' ? '1-5' : String(schedule.day);
     return `${schedule.minute} ${schedule.hour} * * ${weekdays}`;
 }

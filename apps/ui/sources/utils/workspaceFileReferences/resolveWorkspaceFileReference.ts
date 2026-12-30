@@ -21,27 +21,35 @@ export type ResolvedWorkspaceFileReference = Readonly<{
     column?: number;
 }>;
 
+const SANDBOX_ARTIFACT_ROOT = '/mnt/data/';
+
 function normalizeRelativePath(value: string): string {
     return normalizeRelativeLocalPath(value.trim());
 }
 
-function splitLineSuffix(value: string): Readonly<{
+function splitLineSuffix(value: string, urlHash?: string): Readonly<{
     path: string;
     line?: number;
     endLine?: number;
     column?: number;
 }> {
-    const hashMatch = /^(.*?)#L([1-9]\d*)(?:-L?([1-9]\d*))?$/i.exec(value);
-    if (hashMatch?.[1] && hashMatch[2]) {
-        const line = Number.parseInt(hashMatch[2], 10);
-        const endLine = hashMatch[3] ? Number.parseInt(hashMatch[3], 10) : undefined;
+    // URL input supplies its authored fragment separately from the path.
+    const hashIndex = urlHash === undefined ? value.lastIndexOf('#') : -1;
+    const hash = urlHash ?? (hashIndex < 0 ? '' : value.slice(hashIndex));
+    const hashPath = hashIndex < 0 ? value : value.slice(0, hashIndex);
+    const hashMatch = /^#L([1-9]\d*)(?:-L?([1-9]\d*))?$/i.exec(hash);
+    if (hashPath && hashMatch?.[1]) {
+        const line = Number.parseInt(hashMatch[1], 10);
+        const endLine = hashMatch[2] ? Number.parseInt(hashMatch[2], 10) : undefined;
         if (!Number.isSafeInteger(line) || line <= 0) return { path: value };
         if (typeof endLine === 'number') {
             if (!Number.isSafeInteger(endLine) || endLine < line) return { path: value };
-            return { path: hashMatch[1], line, endLine };
+            return { path: hashPath, line, endLine };
         }
-        return { path: hashMatch[1], line };
+        return { path: hashPath, line };
     }
+
+    if (urlHash) return { path: value };
 
     const rangeMatch = /^(.*?):([1-9]\d*)-([1-9]\d*)$/.exec(value);
     if (rangeMatch?.[1] && rangeMatch[2] && rangeMatch[3]) {
@@ -76,7 +84,9 @@ function hasNonFilePathScheme(path: string): boolean {
 
 /** Authored links may name files without extensions or line numbers. */
 export function isWorkspaceFileLinkTarget(value: string, allowUnqualifiedPath: boolean): boolean {
-    if (hasNonFilePathScheme(value)) return allowUnqualifiedPath && readInlineCodeWorkspaceFileReference(value) !== null;
+    if (hasNonFilePathScheme(value)) {
+        return allowUnqualifiedPath && (readSandboxArtifactLocation(value) !== null || readInlineCodeWorkspaceFileReference(value) !== null);
+    }
     return pathSeparator.test(value) || allowUnqualifiedPath && (
         value.startsWith('#') || resolveWorkspaceFileReference({ url: value, workspacePath: null }) !== null
     );
@@ -116,19 +126,36 @@ function withOptionalAnchor(
     };
 }
 
-function readUrlPath(rawUrl: string): string | null {
+type UrlLocation = ReturnType<typeof splitLineSuffix> & Readonly<{ sandboxArtifact?: true }>;
+
+function readEncodedLocation(path: string, hash: string): UrlLocation {
+    // Decode after parsing anchors so encoded colons stay in the filename.
+    const location = splitLineSuffix(path, decodeURIComponent(hash));
+    return { ...location, path: decodeURIComponent(location.path) };
+}
+
+function readSandboxArtifactLocation(url: string): UrlLocation | null {
+    const sandbox = /^sandbox:\/{1,3}mnt\/data\/([^?#]+)(#[^?]*)?$/.exec(url);
+    if (!sandbox) return null;
+    try {
+        const location = readEncodedLocation(sandbox[1], sandbox[2] ?? '');
+        if (!isSafeWorkspaceRelativePath(location.path) || /[\u0000-\u001f\u007f]/.test(location.path)) return null;
+        return { ...location, path: SANDBOX_ARTIFACT_ROOT + location.path, sandboxArtifact: true };
+    } catch {
+        return null;
+    }
+}
+
+function readUrlLocation(rawUrl: string): UrlLocation | null {
     const trimmed = unquoteGitPath(String(rawUrl ?? '').trim());
     if (!trimmed) return null;
+    if (trimmed.startsWith('sandbox:')) return readSandboxArtifactLocation(trimmed);
 
     if (/^file:\/\//i.test(trimmed)) {
         try {
             const parsed = new URL(trimmed);
-            const pathname = decodeURIComponent(parsed.pathname);
-            const hash = parsed.hash ? decodeURIComponent(parsed.hash) : '';
-            if (parsed.host) {
-                return `//${parsed.host}${pathname}${hash}`;
-            }
-            return `${pathname}${hash}`;
+            const path = parsed.host ? `//${parsed.host}${parsed.pathname}` : parsed.pathname;
+            return readEncodedLocation(path, parsed.hash);
         } catch {
             return null;
         }
@@ -138,10 +165,13 @@ function readUrlPath(rawUrl: string): string | null {
     // identity, including loopback links that open on the Session's Machine.
     if (/^https?:\/\//i.test(trimmed)) return null;
 
+    const hashIndex = trimmed.indexOf('#');
+    const path = (hashIndex < 0 ? trimmed : trimmed.slice(0, hashIndex)).replace(/\?.*$/, '');
+    const hash = hashIndex < 0 ? '' : trimmed.slice(hashIndex);
     try {
-        return decodeURIComponent(trimmed.replace(/\?[^#]*/, ''));
+        return readEncodedLocation(path, hash);
     } catch {
-        return trimmed;
+        return splitLineSuffix(path, hash);
     }
 }
 
@@ -212,11 +242,10 @@ export function resolveWorkspaceFileReference(params: Readonly<{
     /** Transcript references may address another readable machine path; rendered documents stay contained. */
     allowOutsideWorkspace?: boolean;
 }>): ResolvedWorkspaceFileReference | null {
-    const rawPath = readUrlPath(params.url);
-    if (!rawPath) return null;
-    const location = splitLineSuffix(rawPath);
+    const location = readUrlLocation(params.url);
+    if (!location?.path) return null;
     if (params.allowOutsideWorkspace && hasNonFilePathScheme(location.path)) return null;
-    const parsed = { ...location, path: resolveAbsolutePath(location.path.replace(/#.*$/, ''), params.homeDir) };
+    const parsed = { ...location, path: resolveAbsolutePath(location.path, params.homeDir) };
     const filePath = resolveWorkspaceFilePath({ path: parsed.path, workspacePath: params.workspacePath,
         allowOutsideWorkspace: params.allowOutsideWorkspace });
     return filePath === null ? null : withOptionalAnchor(filePath, parsed);
@@ -237,29 +266,29 @@ export function hasMarkdownPathCharacterReference(value: string): boolean {
 function resolveMarkdownLocalReference(input: WorkspaceMarkdownReferenceInput): ResolvedWorkspaceFileReference | null {
     const raw = input.destination.trim();
     if (hasMarkdownPathCharacterReference(raw)) return null;
-    if (!raw || /^(?:data|javascript|vbscript|mailto):/i.test(raw)
-        || /^[a-z][a-z\d+.-]*:\/\//i.test(raw) && !/^file:\/\//i.test(raw)) return null;
+    if (!raw || /^(?:data|javascript|vbscript|mailto):/i.test(raw)) return null;
     if ((raw.startsWith('//') || raw.startsWith('\\\\'))
         && resolvePathRelativeToRoot({ path: raw, root: input.workspacePath ?? '' }) === null) return null;
-    const path = readUrlPath(raw);
+    const parsed = readUrlLocation(raw);
     const root = normalizeLocalPathForComparison(input.workspacePath ?? '');
-    if (!path || !root) return null;
+    if (!parsed || !root) return null;
+    const machineFileUrl = parsed.sandboxArtifact || /^file:\/\//i.test(raw);
+    if (!machineFileUrl && /^[a-z][a-z\d+.-]*:\/\//i.test(raw)) return null;
     const rootPrefix = root.endsWith('/') ? root : `${root}/`;
-    const parsed = splitLineSuffix(path);
-    const candidate = parsed.path.replace(/#.*$/, '').replace(/\\/g, '/');
+    const candidate = parsed.path.replace(/\\/g, '/');
     if (!candidate || candidate.includes('\0') || candidate.startsWith('~')) return null;
     const absolute = isAbsoluteLocalPath(candidate);
     let joined: string;
-    if (/^file:\/\//i.test(raw) || /^[A-Za-z]:\//.test(candidate) || candidate.startsWith('//')) {
+    if (machineFileUrl || /^[A-Za-z]:\//.test(candidate) || candidate.startsWith('//')) {
         joined = candidate;
     } else if (absolute) {
         // Existing absolute workspace paths retain their meaning; other slash-prefixed Markdown paths are root-relative.
         const contained = resolvePathRelativeToRoot({ path: candidate, root });
         joined = contained === null ? `${rootPrefix}${candidate.replace(/^\/+/, '')}` : candidate;
     } else {
-        const source = resolveWorkspaceFileReference({ url: input.sourceFilePath, workspacePath: root });
+        const source = resolveWorkspaceFilePath({ path: input.sourceFilePath, workspacePath: root });
         if (!source) return null;
-        const directory = source.filePath.includes('/') ? source.filePath.slice(0, source.filePath.lastIndexOf('/')) : '';
+        const directory = source.slice(0, Math.max(0, source.lastIndexOf('/')));
         joined = `${rootPrefix}${directory ? `${directory}/` : ''}${candidate}`;
     }
     const normalized = normalizeAbsoluteLocalPath(joined);
@@ -277,7 +306,7 @@ export function resolveWorkspaceMarkdownImage(input: WorkspaceMarkdownReferenceI
         } catch { /* Invalid URLs stay inert. */ }
         return { kind: 'blocked' };
     }
-    if (/^(?:data|javascript|mailto):/i.test(destination)) return { kind: 'blocked' };
+    if (/^(?:data|javascript|mailto|sandbox):/i.test(destination)) return { kind: 'blocked' };
     const resolved = resolveMarkdownLocalReference(input);
     return resolved ? { kind: 'workspace', path: resolved.filePath } : { kind: 'blocked' };
 }

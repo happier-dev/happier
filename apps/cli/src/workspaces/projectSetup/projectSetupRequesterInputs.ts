@@ -7,6 +7,25 @@ import type { ProjectFiniteActionRuntime } from './projectFiniteAction';
 import type { ProjectSetupAcceptedAssociation } from './projectSetupAcceptedWorkspace';
 import { mergeProjectLaunchLayers } from './projectLaunchEnvironment';
 
+/** All exact references join the inherited materializer as a single overlay. */
+export function composeProjectLauncherSecretBindings(
+    savedSecrets: SecretReferenceOverlayV1 | undefined,
+    testSecrets: SecretReferenceOverlayV1 | undefined,
+    platform: NodeJS.Platform,
+): SecretReferenceOverlayV1 | undefined {
+    if (!testSecrets) return savedSecrets;
+    const identity = (name: string) => platform === 'win32' ? name.toUpperCase() : name;
+    const variables = new Set(Object.keys(savedSecrets?.bindings ?? {}).map(identity));
+    for (const name of Object.keys(testSecrets.bindings)) {
+        const variable = identity(name);
+        if (variables.has(variable)) {
+            throw Object.assign(new Error('project_environment_binding_unavailable'), { code: 'project_environment_binding_unavailable' });
+        }
+        variables.add(variable);
+    }
+    return { v: 1, bindings: mergeProjectLaunchLayers(savedSecrets?.bindings, undefined, testSecrets.bindings) };
+}
+
 export function selectProjectRequesterSecretBindings(saved: SecretReferenceOverlayV1 | undefined,
     requirements: ProjectSecretReferenceEnvironmentInput['requirements'], invocation?: SecretReferenceOverlayV1): SecretReferenceOverlayV1 | undefined {
     const projectBindings = saved ? Object.fromEntries(requirements.flatMap(requirement => {

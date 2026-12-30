@@ -15,6 +15,7 @@ export const withUnsetAccountSettings = <Services extends Readonly<{ settings: S
 export function managedServiceHandle(params: Readonly<{
   baseUrl: string;
   state?: () => ManagedServiceSnapshot['state'];
+  startedAtMs?: number;
   waitError?: Error;
   onDispose?: () => void;
   request?: (input: ManagedServiceRequest) => Promise<ManagedServiceResponse>;
@@ -25,8 +26,8 @@ export function managedServiceHandle(params: Readonly<{
     state: params.state?.() ?? 'healthy',
     mode: 'spawn',
     baseUrl: params.baseUrl,
-    startedAtMs: 100,
-    lastHealthyAtMs: 101,
+    startedAtMs: params.startedAtMs ?? 100,
+    lastHealthyAtMs: (params.startedAtMs ?? 100) + 1,
     diagnostics: [],
     diagnosticsTruncated: false,
   });

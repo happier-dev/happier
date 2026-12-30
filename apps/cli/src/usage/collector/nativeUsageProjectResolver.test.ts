@@ -318,15 +318,21 @@ describe('native accounting Account Project resolution', () => {
             collector = createNativeUsageCollector(deps);
             await collector.initialize();
             await collector.flushPending();
-            const accepted = rows.find(row => row.key.kind === 'project-organization');
-            const projectKey = accepted?.key.kind === 'project-organization' ? accepted.key.projectKey : null;
+            const acceptedProjectKey = (label: string) => {
+                const accepted = rows.find(row => row.key.kind === 'project-organization' && row.content?.t === 'plain'
+                    && ProjectAccountOrganizationV1Schema.safeParse(row.content.v.value).data?.label === label);
+                return accepted?.key.kind === 'project-organization' ? accepted.key.projectKey : undefined;
+            };
+            const projectKey = acceptedProjectKey('native');
+            const otherProjectKey = acceptedProjectKey('second');
             expect(projectKey).toEqual(expect.any(String));
+            expect(otherProjectKey).toEqual(expect.any(String));
+            expect(otherProjectKey).not.toBe(projectKey);
             expect(attempted.length).toBeGreaterThan(0);
             expect(published).toEqual([]);
             const pending = (await store.read()).sources[0].pending;
             expect(pending).toEqual([expect.objectContaining({ inferenceId: 'paid', projectKey }),
-                expect.objectContaining({ inferenceId: 'other-paid', projectKey: expect.any(String) })]);
-            expect(pending[1]?.projectKey).not.toBe(projectKey);
+                expect.objectContaining({ inferenceId: 'other-paid', projectKey: otherProjectKey })]);
             const batchLists = transport.mock.calls.filter(([url]) => url.endsWith('/list')).length - beforeLists;
             expect(pending[0]).not.toHaveProperty('project');
             expect(JSON.stringify(pending)).not.toContain('/work/native');
@@ -338,11 +344,14 @@ describe('native accounting Account Project resolution', () => {
             await collector.initialize();
             await collector.flushPending();
             expect(published).toHaveLength(2);
-            const body = UsageEventIngestRequestSchema.parse(published[0]);
-            expect(body).toMatchObject({ projectKey: accepted?.key.kind === 'project-organization' ? accepted.key.projectKey : null,
-                workspaceId: null });
-            expect(JSON.stringify(body)).not.toContain('/work/native');
-            expect(JSON.stringify(body)).not.toContain(agentDir);
+            const events = published.map(event => UsageEventIngestRequestSchema.parse(event));
+            expect(events).toEqual(expect.arrayContaining([
+                expect.objectContaining({ projectKey, workspaceId: null }),
+                expect.objectContaining({ projectKey: otherProjectKey, workspaceId: null }),
+            ]));
+            expect(JSON.stringify(events)).not.toContain('/work/native');
+            expect(JSON.stringify(events)).not.toContain('/work/second');
+            expect(JSON.stringify(events)).not.toContain(agentDir);
             expect(JSON.stringify(transport.mock.calls.map(([, request]) => request))).not.toContain('/work/native');
             expect((await store.read()).sources[0].pending).toEqual([]);
             expect(batchLists).toBe(1);

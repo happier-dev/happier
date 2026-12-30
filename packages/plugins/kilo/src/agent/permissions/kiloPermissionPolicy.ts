@@ -17,7 +17,13 @@ type KiloPermissions = ReturnType<typeof resolveOpenCodeStylePermissions>;
 function nameEveryKiloTool(permissions: KiloPermissions): KiloPermissions {
   const others = permissions['*'];
   if (!others) return permissions;
-  return { '*': others, ...Object.fromEntries(Object.keys(resolveOpenCodeStylePermissions(null, 'deny')).map(name => [name, others])), ...permissions };
+  return {
+    '*': others,
+    ...Object.fromEntries(Object.keys(resolveOpenCodeStylePermissions(null, 'deny')).map(name => [name, others])),
+    ...permissions,
+    // Kilo's native question has no answer channel over ACP.
+    question: 'deny',
+  };
 }
 
 /** The rules of a launch that may use only the listed tools. */

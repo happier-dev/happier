@@ -158,6 +158,21 @@ describe('supplied Home admission before shell mount', () => {
         }
     });
 
+    it('says that a public address needs HTTPS instead of offering a Retry that cannot help', async () => {
+        const mountedHomes: string[] = [];
+        const { screen } = await mountFor('http://home.example.test', (serverUrl) => { mountedHomes.push(serverUrl); });
+        try {
+            const { Modal } = await import('@/modal');
+            const { t } = await import('@/text');
+            await vi.waitFor(() => expect(Modal.alertAsync).toHaveBeenCalledWith(t('common.error'), t('homeAdd.publicHttp')));
+            expect(Modal.confirm).not.toHaveBeenCalled();
+            expect(runtimeFetch).not.toHaveBeenCalled();
+            await vi.waitFor(() => expect(mountedHomes).toEqual(['https://retained.example.test']));
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('opens the supplied path on a shared gateway in its own tab and retains the signed-in Home', async () => {
         await import('@/sync/syncEngine');
         const profiles = await import('@/sync/domains/server/serverProfiles');
@@ -257,11 +272,42 @@ describe('supplied Home admission before shell mount', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('selects the people-share Home from a native preview link and carries it into sign-in', async () => {
+        const address = 'https://preview-link-destination.test';
+        const { Platform } = await import('react-native');
+        const originalPlatform = Platform.OS;
+        Platform.OS = 'ios';
+        try {
+            await import('@/sync/syncEngine');
+            const profiles = await import('@/sync/domains/server/serverProfiles');
+            const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
+            await upsertAndActivateServer({ serverUrl: 'https://retained.example.test', source: 'manual', scope: 'device' });
+            navigation.pathname = '/preview-link/exposure-1';
+            navigation.segments = ['(app)', 'preview-link', '[exposureId]'];
+            navigation.params = { exposureId: 'exposure-1', server: address };
+            runtimeFetch.mockImplementation(async url => Response.json(String(url).endsWith('/health')
+                ? { status: 'ok' } : createSignInServiceFeaturesResponse(address)));
+            const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+            const { WorkspaceRouteBody } = await import('@/app/(app)/preview-link/[exposureId]');
+            const screen = await renderScreen(<InjectedAuthProvider credentials={null}><WorkspaceRouteBody /></InjectedAuthProvider>);
+            try {
+                await vi.waitFor(() => expect(profiles.getActiveServerSnapshot().serverUrl).toBe(address));
+                await vi.waitFor(() => expect(screen.findByTestId('local-service-preview-landing-sign-in-cta')).not.toBeNull());
+                await screen.pressByTestIdAsync('local-service-preview-landing-sign-in-cta');
+                const route = new URL(String(navigation.replace.mock.calls.at(-1)?.[0]), 'https://app.test');
+                expect(JSON.parse(route.searchParams.get('onboardingDestination')!)).toEqual([
+                    '/preview-link/exposure-1', profiles.getActiveServerId(), false, null,
+                ]);
+            } finally { await screen.unmount(); }
+        } finally { Platform.OS = originalPlatform; }
+    });
+
     it('opens a native-issued link on the signed-in Home through the browser route', async () => {
         const { createArtifactPublicLinkActionsV1 } = await import('@happier-dev/protocol/actions');
         const { ArtifactActionOutputSchemasV1 } = await import('@happier-dev/protocol/artifacts/artifactActionsV1');
         const { encodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
         const { createPlainArtifactHomeFixture } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+        const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const { getActiveServerUrl } = await import('@/sync/domains/server/serverProfiles');
         const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
@@ -328,7 +374,8 @@ describe('supplied Home admission before shell mount', () => {
                 // The admitted entry must still own its one-use fragment then.
                 window.history.replaceState(window.history.state, '', '/share');
                 await screen.update(app(true));
-                expect(screen.findByTestId('artifact-signed-in-link-open')).not.toBeNull();
+                // Open is offered at once and can be pressed as soon as the sign-in of this Home is read.
+                await waitForHomeGovernance(() => expect(screen.findByTestId('artifact-signed-in-link-open')?.props.disabled).toBe(false));
                 await screen.pressByTestIdAsync('artifact-signed-in-link-open');
                 await vi.waitFor(() => expect(fixture.requests.filter(request => request.path === joinPath).map(request => request.method))
                     .toEqual(['GET', 'POST']));
@@ -513,13 +560,59 @@ describe('supplied Home admission before shell mount', () => {
             await vi.waitFor(() => expect(mounted).toHaveBeenCalled());
             expect(replaceRelativeUrl).toHaveBeenCalledWith(null, '', '/?tab=work');
             expect(screen.findAllByTestId('home-unreachable')).toHaveLength(0);
-            // Never sent back into the Home that did not answer: the route settles on the cleaned address.
-            await vi.waitFor(() => expect(navigation.replace).toHaveBeenCalledWith('/?tab=work'));
+            await vi.waitFor(() => expect(navigation.replace).toHaveBeenCalledWith('/'));
             expect(navigation.replace.mock.calls.map(([href]) => String(href)))
                 .not.toContainEqual(expect.stringContaining('failed-first-load'));
             expect(confirm).not.toHaveBeenCalled();
         } finally {
             await screen.unmount();
+        }
+    });
+
+    it.each([
+        { platform: 'web', signedIn: false }, { platform: 'ios', signedIn: false }, { platform: 'web', signedIn: true },
+    ] as const)('leaves the unreachable invitation when choosing another Home ($platform, signed in: $signedIn)', async ({ platform, signedIn }) => {
+        const address = 'https://unreachable-invitation.test';
+        const { Platform } = await import('react-native');
+        const originalPlatform = Platform.OS;
+        Platform.OS = platform;
+        navigation.pathname = '/share/artifact/invite';
+        navigation.segments = ['(app)', 'share', 'artifact', '[lookupId]'];
+        navigation.params = { lookupId: 'invite', server: address };
+        runtimeFetch.mockRejectedValue(new TypeError('Failed to fetch'));
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.show).mockClear();
+        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+        const { WorkspaceRouteBody } = await import('@/app/(app)/share/artifact/[lookupId]');
+        const { RootLayoutRedirectGate, WebServerOverrideGate } = await import('./RootLayoutRedirectGate');
+        const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
+        const credentials = signedIn ? { token: createAccountTokenForTests('retained-account') } : null;
+        const previousHref = window.location.href;
+        const previousState = window.history.state;
+        window.history.replaceState(null, '', `${navigation.pathname}?server=${encodeURIComponent(address)}#k=${'c'.repeat(43)}`);
+        try {
+            const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
+                {platform === 'web' ? <WebServerOverrideGate><RootLayoutRedirectGate><WorkspaceRouteBody /></RootLayoutRedirectGate></WebServerOverrideGate>
+                    : <WorkspaceRouteBody />}
+            </InjectedAuthProvider>);
+            try {
+                await vi.waitFor(() => expect(screen.findByTestId('home-unreachable-use-another')).not.toBeNull());
+                await screen.pressByTestIdAsync('home-unreachable-use-another');
+                if (signedIn) {
+                    await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledWith(expect.objectContaining({
+                        chrome: expect.objectContaining({ testID: 'homes-chooser-sheet' }),
+                    })));
+                    expect(navigation.replace.mock.calls).toEqual([['/share/artifact/invite']]);
+                } else {
+                    await vi.waitFor(() => expect(navigation.replace.mock.calls).toEqual([['/']]));
+                    expect(screen.findByTestId('artifact-signed-in-link-sign-in')).toBeNull();
+                    expect(Modal.show).not.toHaveBeenCalled();
+                }
+                if (platform === 'web') expect(new URL(window.location.href).searchParams.has('server')).toBe(false);
+            } finally { await screen.unmount(); }
+        } finally {
+            Platform.OS = originalPlatform;
+            window.history.replaceState(previousState, '', previousHref);
         }
     });
 
@@ -553,12 +646,12 @@ describe('supplied Home admission before shell mount', () => {
         navigation.params = { id: 'session-cancel' };
         const { Modal } = await import('@/modal');
         let dismiss!: () => void;
-        const choice = new Promise<boolean>((resolve) => { dismiss = () => resolve(false); });
-        // Declining the plain-HTTP address keeps the supplied Home as an unsaved draft.
-        const confirm = vi.spyOn(Modal, 'confirm').mockReturnValue(choice);
+        const choice = new Promise<void>((resolve) => { dismiss = resolve; });
+        // Closing the refusal of the plain-HTTP address keeps the supplied Home as an unsaved draft.
+        const alert = vi.spyOn(Modal, 'alertAsync').mockReturnValue(choice);
         const { screen, profiles } = await mountFor('http://failed-session-home.example.test', () => {}, true);
         try {
-            await vi.waitFor(() => expect(confirm).toHaveBeenCalled());
+            await vi.waitFor(() => expect(alert).toHaveBeenCalled());
             const { storage } = await import('@/sync/domains/state/storage');
             await act(async () => {
                 storage.getState().setSyncError({ kind: 'auth', message: 'Authentication required', retryable: false, at: 1, serverId: profiles.getActiveServerSnapshot().serverId });

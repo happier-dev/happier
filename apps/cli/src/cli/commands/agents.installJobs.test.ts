@@ -223,6 +223,31 @@ describe('Agent CLI compiled install jobs', () => {
     }
   });
 
+  it.skipIf(process.platform === 'win32')('reports setup dry-run skips for installed Agents and plans missing and forced installs', async () => {
+    const spec = getAgentCliRuntimeSpec('codex');
+    if (!spec) throw new Error('Codex runtime spec is required');
+    const command = resolveAgentCliManagedCommandPathForRuntime(spec, { happyHomeDir: home });
+    const owner = fixture();
+    const output = captureConsoleLogAndMuteStdout();
+    try {
+      await owner.run(['setup', '--provider', 'codex', '--dry-run']);
+      expect(output.logs.pop()).toMatch(/would install codex/u);
+      await mkdir(dirname(command), { recursive: true });
+      await writeFile(command, '#!/bin/sh\nprintf "codex 1.2.3\\n"\n', { mode: 0o755 });
+      await owner.run(['setup', '--provider', 'codex', '--dry-run']);
+      expect.soft(output.logs.pop()).toMatch(/skip.*codex.*already installed/iu);
+      const { staticCommandDescriptors } = await import('@/cli/commandDescriptors');
+      const alias = staticCommandDescriptors.agent;
+      if (!alias?.handler) throw new Error('The singular agent command is required');
+      const aliasArgs = ['agent', 'setup', '--provider', 'codex', '--dry-run'];
+      await alias.handler({ args: aliasArgs, rawArgv: ['happier', ...aliasArgs], terminalRuntime: null });
+      expect(output.logs.pop()).toMatch(/skip.*codex.*already installed/iu);
+      await owner.run(['setup', '--provider', 'codex', '--dry-run', '--force']);
+      expect(output.logs.pop()).toMatch(/would install codex/u);
+      expect(owner.requests).toEqual([]);
+    } finally { output.restore(); }
+  });
+
   it.each([
     { args: ['setup', '--yes'], decision: 'approve' },
     // Naming one Agent on a plain install keeps the ordinary Ask.
@@ -240,6 +265,46 @@ describe('Agent CLI compiled install jobs', () => {
     try {
       await owner.run(args);
       expect(decisions[0] ?? null).toBe(decision);
+    } finally { output.restore(); }
+  });
+
+  it.each([
+    [['--provider', 'codex', '--provider', 'claude']],
+    [['--provider=codex', '--provider=claude']],
+    [['--providers', 'codex,claude']],
+    [['--providers=codex,claude']],
+  ])('setup queues exactly the Agents named by %j', async (selection) => {
+    const owner = fixture();
+    const output = captureConsoleLogAndMuteStdout();
+    try {
+      await owner.run(['setup', ...selection, '--yes', '--json']);
+      expect(JSON.parse(output.logs.join('\n'))).toMatchObject({ ok: true, data: { agents: [
+        { agentId: 'codex' }, { agentId: 'claude' },
+      ] } });
+      expect(owner.requests.filter(request => request && typeof request === 'object' && 'agentId' in request))
+        .toEqual([expect.objectContaining({ agentId: 'codex' }), expect.objectContaining({ agentId: 'claude' })]);
+    } finally { output.restore(); }
+  });
+
+  it.each([
+    [['--provider=']],
+    [['--provider']],
+  ])('setup refuses malformed selection %j before queuing jobs', async (selection) => {
+    const owner = fixture();
+    const output = captureConsoleLogAndMuteStdout();
+    try {
+      await expect(owner.run(['setup', '--yes', '--json', ...selection])).rejects.toThrow('--provider requires a value');
+      expect(owner.requests).toEqual([]);
+    } finally { output.restore(); }
+  });
+
+  it.each(['--provider=not-an-agent', '--providers=,'])('setup refuses selection %s before queuing jobs', async (selection) => {
+    const owner = fixture();
+    const output = captureConsoleLogAndMuteStdout();
+    try {
+      await owner.run(['setup', selection, '--yes', '--json']);
+      expect(JSON.parse(output.logs.join('\n'))).toMatchObject({ ok: false, error: { code: 'unsupported_agent' } });
+      expect(owner.requests).toEqual([]);
     } finally { output.restore(); }
   });
 

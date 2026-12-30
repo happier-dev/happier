@@ -13,7 +13,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { packAssetKey } from '@/components/store/catalog/resolveAssetPackPickerData';
 import { useInstalledAssetPacks } from '@/components/store/catalog/storeAssetsInstalled';
-import type { PluginMediaSource } from '@/components/plugins/mediaSources/resolvePluginMediaSources';
+import { requiresExternalGifConsent, type PluginMediaSource } from '@/components/plugins/mediaSources/resolvePluginMediaSources';
 import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { buildSettingHref } from '@/components/settings/catalog/settingDeclarations';
@@ -48,7 +48,6 @@ import {
   projectExpressionPackBrowse,
   searchExpressions,
   type ExpressionInstalledPack,
-  type ExpressionSearchResults,
   type PackExpressionItem,
 } from './expressionCatalog';
 import {
@@ -91,7 +90,7 @@ export type ExpressionPickerProps = PickerCommon &
 export type ExpressionPickerViewProps = ExpressionPickerProps &
   Readonly<{
     gifSource: PluginMediaSource | null;
-    askBeforeLoadingExternalGifs: boolean;
+    askBeforeLoadingExternalGifs: boolean | undefined;
     onAlwaysLoadGifs: () => void;
     onManagePacks: () => void;
     /** Opens the Store's asset packs to browse more; the sticker rail's dashed + leads there. */
@@ -213,7 +212,6 @@ export function buildEmojiRows(
   packs: readonly ExpressionInstalledPack[],
   recents: readonly ExpressionRecent[],
   skinTone: EmojiSkinTone = 'default',
-  searchResults?: ExpressionSearchResults,
 ): Readonly<{
   rows: readonly PickerRow[];
   categoryRowIndex: ReadonlyMap<UnicodeEmojiCategoryId, number>;
@@ -229,7 +227,7 @@ export function buildEmojiRows(
     cells,
   });
   if (query.trim().length > 0) {
-    const results = searchResults ?? searchExpressions(query, packs, SEARCH_GROUP_LIMIT);
+    const results = searchExpressions(query, packs, SEARCH_GROUP_LIMIT, 'emoji');
     const cells: EmojiCell[] = [
       ...results.customEmoji.map((item): EmojiCell => ({ kind: 'pack', item })),
       ...results.unicode.map((entry): EmojiCell => ({
@@ -284,7 +282,6 @@ export function buildStickerRows(
   query: string,
   packs: readonly ExpressionInstalledPack[],
   recents: readonly ExpressionRecent[],
-  searchResults?: ExpressionSearchResults,
 ): Readonly<{ rows: readonly PickerRow[]; packRowIndex: ReadonlyMap<string, number>; packJumps: readonly PackJump[] }> {
   const rows: PickerRow[] = [];
   const packRowIndex = new Map<string, number>();
@@ -296,7 +293,7 @@ export function buildStickerRows(
     pushCells(
       rows,
       'search',
-      (searchResults ?? searchExpressions(query, packs, SEARCH_GROUP_LIMIT)).stickers,
+      searchExpressions(query, packs, SEARCH_GROUP_LIMIT, 'stickers').stickers,
       STICKER_COLUMNS,
       stickerRow,
     );
@@ -376,15 +373,14 @@ export function ExpressionPicker(
   const { accountLifetime } = props;
   const usesAmbientAccount = accountLifetime === undefined;
   const boundScope = accountLifetime?.isCurrent() ? accountLifetime.scope : null;
-  const { settings: preferences } = useScopedAccountSettingsValues(
-    usesAmbientAccount ? undefined : boundScope, EXPRESSION_PREFERENCE_KEYS, { requireAccepted: true },
-  );
   const { source, context } = useExpressionGifSource(
     usesAmbientAccount || (props.mode === 'compose' && boundScope !== null), accountLifetime);
   const ambientLifetime = context.accountLifetime;
   const scope = usesAmbientAccount && ambientLifetime?.isCurrent() ? ambientLifetime.scope : boundScope;
-  const askBeforeLoadingExternalGifs = preferences?.askBeforeLoadingExternalGifs
-    ?? settingsDefaults.askBeforeLoadingExternalGifs;
+  const { settings: preferences } = useScopedAccountSettingsValues(
+    scope, EXPRESSION_PREFERENCE_KEYS, { requireAccepted: true },
+  );
+  const askBeforeLoadingExternalGifs = preferences?.askBeforeLoadingExternalGifs;
   const skinTone = preferences?.expressionSkinTone ?? settingsDefaults.expressionSkinTone;
   const storeInstalledPacks = useInstalledAssetPacks(
     props.installedPacks === undefined && (props.mode === 'react' || props.attachments !== false),
@@ -492,7 +488,7 @@ export function ExpressionPickerView(
     ? JSON.stringify([recentsScope?.serverId, recentsScope?.accountId, props.gifSource.id])
     : null;
   const needsConsent =
-    gifsVisible && props.askBeforeLoadingExternalGifs && gifConsent !== gifConsentTarget;
+    gifsVisible && requiresExternalGifConsent(props.askBeforeLoadingExternalGifs) && gifConsent !== gifConsentTarget;
   const gifState = useGifSearch(
     props.gifSource,
     query.trim(),
@@ -502,18 +498,13 @@ export function ExpressionPickerView(
   const listRef = React.useRef<VirtualizedListRef>(null);
 
   const searching = query.trim().length > 0;
-  const searchingInstalled = searching && tab !== 'gifs';
-  const searchResults = React.useMemo(
-    () => searchingInstalled ? searchExpressions(query, emojiPacks, SEARCH_GROUP_LIMIT) : undefined,
-    [emojiPacks, query, searchingInstalled],
-  );
   const emoji = React.useMemo(
-    () => tab === 'emoji' ? buildEmojiRows(query, emojiPacks, recents, skinTone, searchResults) : null,
-    [emojiPacks, query, recents, searchResults, skinTone, tab],
+    () => tab === 'emoji' ? buildEmojiRows(query, emojiPacks, recents, skinTone) : null,
+    [emojiPacks, query, recents, skinTone, tab],
   );
   const stickerRows = React.useMemo(
-    () => (tab === 'stickers' ? buildStickerRows(query, packs, recents, searchResults) : null),
-    [packs, query, recents, searchResults, tab],
+    () => tab === 'stickers' ? buildStickerRows(query, packs, recents) : null,
+    [packs, query, recents, tab],
   );
   const rows: readonly PickerRow[] = React.useMemo(() => {
     if (emoji) return emoji.rows;

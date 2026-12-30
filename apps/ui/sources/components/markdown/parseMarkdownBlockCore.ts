@@ -1,7 +1,8 @@
-import type { MarkdownBlock, MarkdownTableAlignment } from "./markdownTypes";
+import type { MarkdownBlock, MarkdownSpan, MarkdownTableAlignment } from "./markdownTypes";
 import { parseMarkdownSpans } from "./parseMarkdownSpansCore";
 import { continuesListItem } from './rendering/normalizeLooseListContinuations';
 import { portableMarkdownLinkPolicy, type MarkdownLinkPolicy } from './markdownLinkPolicyCore';
+import { readMarkdownLineContent } from './markdownLineContent';
 
 const MIN_CODE_FENCE_LENGTH = 3;
 const MAX_CODE_FENCE_INDENT = 3;
@@ -240,28 +241,25 @@ function parseTable(
     const rowSources: MarkdownTableCellSource[][] | null = includeTableSources ? [] : null;
     let sourceStart = tableSourceStart + tableLines[0].length + tableLines[1].length + 2;
     for (let i = 2; i < tableLines.length; i++) {
-        const rowLine = tableLines[i].trim();
-        if (rowLine.startsWith('|')) {
-            if (rowSources) {
-                const cellSources = splitTableRowCells(tableLines[i], sourceStart);
-                const rowCells = cellSources.map((cell) => cell.text);
+        if (rowSources) {
+            const cellSources = splitTableRowCells(tableLines[i], sourceStart);
+            const rowCells = cellSources.map((cell) => cell.text);
 
-                // Pad row to match header count (handles rows with fewer cells)
-                while (rowCells.length < headers.length) {
-                    rowCells.push('');
-                    cellSources.push({ text: '', sourceOffsets: [], sourceEnds: [] });
-                }
-
-                // Include rows (even if all cells are empty, as long as they have pipe structure)
-                rows.push(rowCells);
-                rowSources.push(cellSources.slice(0, headers.length));
-            } else {
-                const rowCells = splitTableRowTexts(tableLines[i]);
-                while (rowCells.length < headers.length) {
-                    rowCells.push('');
-                }
-                rows.push(rowCells);
+            // Pad row to match header count (handles rows with fewer cells)
+            while (rowCells.length < headers.length) {
+                rowCells.push('');
+                cellSources.push({ text: '', sourceOffsets: [], sourceEnds: [] });
             }
+
+            // Include rows (even if all cells are empty, as long as they have pipe structure)
+            rows.push(rowCells);
+            rowSources.push(cellSources.slice(0, headers.length));
+        } else {
+            const rowCells = splitTableRowTexts(tableLines[i]);
+            while (rowCells.length < headers.length) {
+                rowCells.push('');
+            }
+            rows.push(rowCells);
         }
         sourceStart += tableLines[i].length + 1;
     }
@@ -300,9 +298,11 @@ export function readMarkdownOption(line: string): string | null {
     return null;
 }
 
+type BlockSpanProjection = (text: string, header: boolean) => MarkdownSpan[];
+
 export function parseMarkdownBlock(
     markdown: string,
-    options: Readonly<{ imagesEnabled?: boolean; optionsEnabled?: boolean }> = {},
+    options: Readonly<{ imagesEnabled?: boolean; optionsEnabled?: boolean; projectSpans?: BlockSpanProjection }> = {},
     policy: MarkdownLinkPolicy = portableMarkdownLinkPolicy,
     imagePolicy?: MarkdownImagePolicy,
 ) {
@@ -315,7 +315,7 @@ export function parseMarkdownCodeSources(markdown: string, policy: MarkdownLinkP
 
 export function parseMarkdownBlockContent(
     markdown: string,
-    options: Readonly<{ includeCodeSources?: boolean; includeTableSources?: boolean; imagesEnabled?: boolean; optionsEnabled?: boolean }> = {},
+    options: Readonly<{ includeCodeSources?: boolean; includeTableSources?: boolean; imagesEnabled?: boolean; optionsEnabled?: boolean; projectSpans?: BlockSpanProjection }> = {},
     policy: MarkdownLinkPolicy = portableMarkdownLinkPolicy,
     imagePolicy?: MarkdownImagePolicy,
 ): Readonly<{
@@ -331,6 +331,7 @@ export function parseMarkdownBlockContent(
     const tableSources = new Map<number, MarkdownTableSource>();
     const codeSources = new Map<number, MarkdownCodeSource>();
     const lines = markdown.split('\n');
+    const readLine = (index: number) => readMarkdownLineContent(lines[index]!);
     let lineOffsets: number[] | null = null;
     if (includeCodeSources || includeTableSources || imagesEnabled) {
         lineOffsets = new Array<number>(lines.length);
@@ -342,12 +343,12 @@ export function parseMarkdownBlockContent(
     }
     const imageSources = imagesEnabled ? new Map(imagePolicy!.split(markdown)
         .filter(source => source.imageBlock).map(source => [source.sourceStart, source])) : null;
-    const parseSpans = (text: string, header: boolean) => parseMarkdownSpans(
+    const parseSpans = options.projectSpans ?? ((text: string, header: boolean) => parseMarkdownSpans(
         imagesEnabled ? imagePolicy!.apply(text) : text, header, {}, undefined, policy,
-    );
+    ));
     let index = 0;
     outer: while (index < lines.length) {
-        const line = lines[index]!;
+        const line = readLine(index);
         index++;
 
         // Headers
@@ -376,7 +377,7 @@ export function parseMarkdownBlockContent(
             const sourceOffsets: number[] | null = includeCodeSources ? [] : null;
             let closed = false;
             while (index < lines.length) {
-                const nextLine = lines[index]!;
+                const nextLine = readLine(index);
                 if (isClosingCodeFence(nextLine, openingCodeFence)) {
                     closed = true;
                     index++;
@@ -424,7 +425,7 @@ export function parseMarkdownBlockContent(
             if (hasOptionsWrapper || firstOption !== null) {
                 const items: string[] = firstOption === null ? [] : [firstOption];
                 while (index < lines.length) {
-                    const nextLine = lines[index]!;
+                    const nextLine = readLine(index);
                     if (nextLine.trim() === '</options>') {
                         index++;
                         break;
@@ -458,10 +459,10 @@ export function parseMarkdownBlockContent(
                     content: numberedListMatch[3]!,
                 }];
                 while (index < lines.length) {
-                    const nextLine = lines[index]!;
+                    const nextLine = readLine(index);
                     const nextMatch = NUMBERED_LIST_RE.exec(nextLine);
                     if (!nextMatch) {
-                        if (!continuesListItem(lines[index - 1]!, nextLine)) break;
+                        if (!continuesListItem(readLine(index - 1), nextLine)) break;
                         const last = allLines[allLines.length - 1]!;
                         last.content = `${last.content} ${nextLine.trim()}`;
                         index++;
@@ -488,10 +489,10 @@ export function parseMarkdownBlockContent(
             if (bulletListMatch) {
                 const allLines = [{ depth: Math.floor(bulletListMatch[1]!.length / 2), content: bulletListMatch[2]! }];
                 while (index < lines.length) {
-                    const nextLine = lines[index]!;
+                    const nextLine = readLine(index);
                     const nextMatch = BULLET_LIST_RE.exec(nextLine);
                     if (!nextMatch) {
-                        if (!continuesListItem(lines[index - 1]!, nextLine)) break;
+                        if (!continuesListItem(readLine(index - 1), nextLine)) break;
                         const last = allLines[allLines.length - 1]!;
                         last.content = `${last.content} ${nextLine.trim()}`;
                         index++;

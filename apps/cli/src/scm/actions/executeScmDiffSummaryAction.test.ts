@@ -13,7 +13,7 @@ import axios from 'axios';
 import { ExecutionRunStartRequestSchema, ExecutionRunScmDiffSummaryInputV1Schema, ScmComparisonSchema, accountSettingsParse, buildBackendTargetKeyV2, type ScmComparisonSource } from '@happier-dev/protocol';
 import { getAgentStaticModels } from '@happier-dev/agents';
 import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/model-selection';
-import { decodeScmDiffSummaryModelOverride, encodeScmDiffSummaryModelOverride } from '@happier-dev/protocol/actions/settings/scmDiffSummarySettings';
+import { decodeScmDiffSummaryModelOverride, encodeScmDiffSummaryModelOverride, SCM_DIFF_SUMMARY_SETTING_KEYS } from '@happier-dev/protocol/actions/settings/scmDiffSummarySettings';
 import { resolveExecutionRunChildSelection } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
 
 import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
@@ -236,9 +236,13 @@ describe('executeScmDiffSummaryAction', () => {
         }
     });
 
-    it('grounds a PR draft in the captured template, matching summary and recorded command outcomes without publishing', async () => {
+    it.each(['direct completion', 'native context rejection'] as const)('grounds a PR draft in captured evidence after %s', async mode => {
         const fixture = await changedRepository();
+        if (mode === 'native context rejection') await writeFile(join(fixture.rootPath, 'extra.txt'), 'Another change\n');
         const sessionId = 'draft-session';
+        const roleGuidance = 'Keep the admitted role guidance.\n\n';
+        const draftBody = '## Changes\nDescription\n## Testing\nyarn test: échec (exit 1)';
+        const fallbackPrompts: string[] = [];
         const captured = await captureScmComparison({ cwd: fixture.rootPath, source: { kind: 'workingTree' }, sessionId });
         await scmDiffSummaryResultStore.create({ cwd: fixture.rootPath, sessionId,
             output: savedSummaryOutput(captured, 'Existing explanation') });
@@ -273,14 +277,19 @@ describe('executeScmDiffSummaryAction', () => {
                         { command: 'yarn test', state: 'error', result: { stdout: '1 test failed', exitCode: 1 } },
                     ] } });
                 expect(intent.outputs).toEqual(['summary']);
-                const prepared = await ScmDiffSummaryProfile.prepareStartParams!({ cwd: fixture.rootPath, sessionId, request: start });
-                if (!prepared) throw new Error('Pull request draft preparation is unavailable');
+                const early = await ScmDiffSummaryProfile.prepareStartParams!({ cwd: fixture.rootPath, sessionId, request: start });
+                if (!early) throw new Error('Pull request draft preparation is unavailable');
+                const finalized = await ScmDiffSummaryProfile.finalizeStartParams!({ cwd: fixture.rootPath, sessionId,
+                    request: { ...start, ...early, instructions: roleGuidance + early.instructions },
+                });
+                const prepared = { ...early, ...finalized };
+                expect(prepared.intentInput).not.toHaveProperty('scmAnalysis');
                 expect(prepared?.instructions).toContain('Prose language: fr');
                 expect(prepared?.instructions).toContain('Pull request drafting evidence:');
                 expect(prepared?.instructions).toContain('yarn test');
                 expect(prepared?.instructions).toContain('no claim that it passed');
                 expect(prepared?.instructions).not.toContain('User instructions:\nPull request drafting evidence:');
-                const preparedModel = ProviderBoundModelRefSchema.safeParse(prepared.modelSelection);
+                const preparedModel = ProviderBoundModelRefSchema.safeParse(early.modelSelection);
                 const run: ExecutionRunProfileStartParams = { ...start, ...prepared, sessionId, runId: 'pr-draft-run', callId: 'call', sidechainId: 'sidechain',
                     modelSelection: (preparedModel.success ? preparedModel.data : undefined) ?? start.modelSelection ?? undefined,
                     backendTarget: { kind: 'builtInAgent' as const, agentId: 'codex' },
@@ -288,10 +297,21 @@ describe('executeScmDiffSummaryAction', () => {
                     intent: 'scm_diff_summary' as const, retentionPolicy: 'resumable' as const,
                     runClass: 'long_lived' as const, ioMode: 'streaming' as const, permissionMode: 'read_only' };
                 const begun = await ScmDiffSummaryProfile.onStarted!({ start: run, rawText: '', finishedAtMs: 1 });
-                const completion = await ScmDiffSummaryProfile.onTurnComplete!({ start: run, finishedAtMs: 2,
-                    turnId: 'draft-turn',
-                    previousStructuredMeta: begun?.structuredMeta,
-                    rawText: JSON.stringify({ summaryMarkdown: 'Résumé', suggestedPrBody: '## Changes\nDescription\n## Testing\nyarn test: échec (exit 1)' }) });
+                const draftOutput = JSON.stringify({ summaryMarkdown: 'Résumé', suggestedPrBody: draftBody });
+                const initialTurn = { start: run, finishedAtMs: 2, turnId: 'draft-turn', previousStructuredMeta: begun?.structuredMeta };
+                let completion = mode === 'native context rejection'
+                    ? await ScmDiffSummaryProfile.onTurnFailed!({ ...initialTurn, rawText: '', diagnostic: { code: 'agent_context_window_exceeded' } })
+                    : await ScmDiffSummaryProfile.onTurnComplete!({ ...initialTurn, rawText: draftOutput });
+                while (completion?.nextInput) {
+                    const { instructions, intentInput, localId } = completion.nextInput;
+                    fallbackPrompts.push(instructions);
+                    const nextRun = { ...run, instructions, intentInput };
+                    await ScmDiffSummaryProfile.onBeforeRetainedInput!({ start: nextRun, localId });
+                    completion = await ScmDiffSummaryProfile.onTurnComplete!({
+                        start: nextRun, previousStructuredMeta: completion.structuredMeta, inputIds: [localId],
+                        turnId: `draft-part-${fallbackPrompts.length}`, finishedAtMs: 2 + fallbackPrompts.length, rawText: draftOutput,
+                    });
+                }
                 expect(ScmDiffSummaryGenerateOutputSchema.parse(completion?.toolResultOutput)).toMatchObject({
                     success: true, outputs: { summary: { state: 'complete', value: { suggestedPrBody: expect.stringContaining('exit 1') } } },
                 });
@@ -306,9 +326,23 @@ describe('executeScmDiffSummaryAction', () => {
         });
         const response = await executor.execute('scm.diffSummary.draftPullRequest', request,
             { surface: 'cli', defaultSessionId: sessionId });
+        if (mode === 'native context rejection') {
+            expect(fallbackPrompts).toHaveLength(3);
+            for (const prompt of fallbackPrompts) {
+                expect(prompt).toContain('Pull request drafting evidence:');
+                expect(prompt).toContain('yarn test');
+                expect(prompt).toContain('this field is required for this request');
+                expect(prompt.startsWith(roleGuidance)).toBe(true);
+            }
+            expect(fallbackPrompts.at(-1)).toContain('Integrate the retained part outputs');
+        }
         expect(response).toMatchObject({ ok: true });
         const output = response.ok ? response.result : null;
         expect(output).toMatchObject({ success: true, runId: 'pr-draft-run', resultId });
+        const saved = await scmDiffSummaryResultStore.read({ cwd: fixture.rootPath, sessionId, resultId: resultId! });
+        expect(saved).toMatchObject({ success: true, result: { output: {
+            outputs: { summary: { state: 'complete', value: { suggestedPrBody: draftBody } } },
+        } } });
         expect(actions).toEqual(['scm.pullRequest.openCompose', 'execution.run.start']);
     });
 
@@ -574,6 +608,45 @@ describe('executeScmDiffSummaryAction', () => {
         }
     });
 
+    it('uses the Account model again after an invocation that explicitly chooses Auto', async () => {
+        const fixture = await changedRepository();
+        const previous = getActiveAccountSettingsSnapshot();
+        const savedModelId = 'claude-sonnet-4-6';
+        const agentTargetKey = buildBackendTargetKeyV2(READY_SESSION_TARGET);
+        const settings = accountSettingsParse({
+            backendEnabledByTargetKey: Object.fromEntries([...readCurrentContributionRegistry().agentDefinitionsById.values()]
+                .flatMap(entry => entry.identity ? listAgentExecutionTargetsV1(entry.identity)
+                    .map(target => [buildBackendTargetKeyV2(target), buildBackendTargetKeyV2(target) === agentTargetKey]) : [])),
+            [SCM_DIFF_SUMMARY_SETTING_KEYS.runner]: { v: 1, modelSelection: { agentTargetKey, modelId: savedModelId, providerConnectionId: null } },
+        });
+        setActiveAccountSettingsSnapshot({ source: 'network', settings, settingsVersion: 1, loadedAtMs: 1,
+            settingsSecretsReadKeys: [], scopeKey: 'invocation-auto-fixture' });
+        try {
+            const captured = await captureScmComparison({ cwd: fixture.rootPath, source: { kind: 'workingTree' } });
+            const admittedModelIds: Array<string | undefined> = [];
+            for (const invocation of [{}, { runnerChoice: { v: 1, mode: 'auto' } as const }, {}]) {
+                const request = ScmDiffSummaryGenerateInputSchema.parse({ cwd: fixture.rootPath, source: { kind: 'workingTree' },
+                    comparisonId: captured.comparison.id, cachePolicy: { mode: 'bypass' }, ...invocation });
+                const generated = await executeScmDiffSummaryAction({ request, machineId: 'machine', backendTarget: null,
+                    executeCanonicalAction: async (_actionId, input) => {
+                        const start = ExecutionRunStartRequestSchema.parse(input);
+                        const intent = ExecutionRunScmDiffSummaryInputV1Schema.parse(start.intentInput);
+                        expect(intent.runnerChoice).toBeUndefined();
+                        expect(intent.modelSelector?.modelId).toBe(start.modelId);
+                        admittedModelIds.push(start.modelId ?? undefined);
+                        return { ok: true, result: { runId: `run-${admittedModelIds.length}`, callId: 'call', sidechainId: 'sidechain' } };
+                    },
+                });
+                expect(generated).toMatchObject({ success: true });
+            }
+            expect(admittedModelIds).toEqual([savedModelId, expect.any(String), savedModelId]);
+            expect(getAgentStaticModels(READY_SESSION_TARGET.backendId, { catalogOnly: true })
+                .find(model => model.id === admittedModelIds[1])?.costTier).toBe('low');
+        } finally {
+            if (previous) setActiveAccountSettingsSnapshot(previous); else clearActiveAccountSettingsSnapshot();
+        }
+    });
+
     it('starts an attached automatic summary on the cheapest ready model instead of the signed-out Agent of its Session', async () => {
         const fixture = await changedRepository();
         let admitted: ReturnType<typeof ExecutionRunStartRequestSchema.parse> | undefined;
@@ -713,7 +786,7 @@ describe('executeScmDiffSummaryAction', () => {
         expect(executeCanonicalAction).not.toHaveBeenCalled();
     });
 
-    it('refuses detached generation without an admitted low-cost model while retaining its captured inventory', async () => {
+    it('reports the confirmed sign-out of the selected Agent while retaining its captured inventory', async () => {
         const fixture = await changedRepository();
         for (const key of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN']) vi.stubEnv(key, undefined);
         const executeCanonicalAction = vi.fn();
@@ -722,6 +795,7 @@ describe('executeScmDiffSummaryAction', () => {
             machineId: 'machine-low-tier-unavailable', backendTarget: BACKEND_TARGET, executeCanonicalAction });
         expect(output).toMatchObject({ success: false, errorCode: 'MODEL_UNAVAILABLE', nextAction: 'chooseModel',
             comparison: { inventory: { files: [expect.objectContaining({ path: fixture.trackedPath })] } } });
+        expect(output.outputs?.summary?.reasonCode).toBe('native_sign_in_required');
         expect(executeCanonicalAction).not.toHaveBeenCalled();
     });
 

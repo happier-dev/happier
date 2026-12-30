@@ -55,12 +55,12 @@ export function declarativeCollectionUiQueryKey(collectionId: string, uiQueryId:
 
 function admitParsedQualifiedReference(input: Readonly<{
     value: PluginDeclarativeProjectedQualifiedReferenceV1;
-    pluginId: string;
+    pluginId?: string;
     occurrenceId?: string;
 }>): AdmittedDeclarativeDestination | null {
     const { identity, qualifiedId, occurrenceId } = input.value;
     if (
-        identity.pluginId !== input.pluginId
+        (input.pluginId !== undefined && identity.pluginId !== input.pluginId)
         || occurrenceId !== input.occurrenceId
         || qualifiedId !== buildQualifiedPluginContributionKey(identity)
     ) {
@@ -169,7 +169,7 @@ export function admitDeclarativeStaticModel(input: Readonly<{
 
     for (let i = 0; i < inventory.destinations.length; i += 1) {
         const entry = inventory.destinations[i]!;
-        const reference = admitParsedQualifiedReference({ value: entry, pluginId: input.expectedPluginId, occurrenceId });
+        const reference = admitParsedQualifiedReference({ value: entry, occurrenceId });
         if (!reference || destinations.has(reference.qualifiedId)) return remember(null);
         destinations.set(reference.qualifiedId, reference);
     }

@@ -2,12 +2,17 @@ import type { InjectOptions } from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { buildConnectedServicesAccountChangeV1 } from '@happier-dev/protocol/changes';
 import { QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
-import { AccountProfileSchema } from '@happier-dev/protocol';
+import { CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { QualifiedConnectedAccountCredentialMutationSuccessV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { AccountProfileSchema, buildConnectedServiceCredentialRecord } from '@happier-dev/protocol';
 
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { buildAccountConnectedServicesProjection } from '@/app/api/routes/account/connectedServicesProjection';
-import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { submitManagedAcquire } from '@/app/machines/managed/managedMutations';
+import { registerConnectedServiceCredentialRoutesV2 } from '../connectedServicesV2/registerConnectedServiceCredentialRoutesV2';
+import { registerConnectedServiceCredentialRoutesV3 } from '../connectedServicesV3/registerConnectedServiceCredentialRoutesV3';
+import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from './registerQualifiedConnectedAccountCredentialRoutesV4';
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -29,6 +34,7 @@ import {
 } from "./credentialRepository";
 import {
     createServiceAccountTokenIdentityFields,
+    resolveLegacyQualifiedConnectedAccountService,
     resolveLegacyServiceAccountTokenIdentityFields,
 } from "./identity";
 import {
@@ -300,6 +306,100 @@ describe("qualified Connected Account credential repository", () => {
             expect(revoked.json()).toEqual({ success: true });
         } finally { await app.close(); }
         expect(await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } })).toMatchObject({ allocation: "bound" });
+    });
+
+    it.each([
+        { version: 2, mode: 'e2ee' },
+        { version: 3, mode: 'plain' },
+    ] as const)('reports a managed removal conflict to V$version clients ($mode)', async ({ version, mode }) => {
+        const homeId = `srv_${'a'.repeat(32)}`;
+        harness.resetEnv({
+            HAPPIER_SERVER_IDENTITY_ID: homeId,
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+            HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_CREDENTIALS_AT_REST: 'none',
+        });
+        const account = await db.account.create({ data: {
+            ...(mode === 'e2ee' ? createSignedAccountContentBinding() : {}),
+            encryptionMode: mode,
+        } });
+        const serviceId = 'openai-codex';
+        const service = resolveLegacyQualifiedConnectedAccountService(serviceId);
+        const headers = { 'x-test-user-id': account.id };
+        await withAuthenticatedTestApp(app => {
+            registerConnectedServiceCredentialRoutesV2(app, { credentialMaxLen: 220_000 });
+            registerConnectedServiceCredentialRoutesV3(app);
+            registerQualifiedConnectedAccountCredentialRoutesV4(app);
+        }, async app => {
+            async function connect(accountId: string) {
+                const ref = { service, accountId };
+                const written = await mutateQualifiedConnectedServiceCredential({
+                    accountId: account.id, ref, expectedCredentialRevision: null, authenticationModeId: 'oauth',
+                    content: mode === 'e2ee'
+                        ? { t: 'encrypted', c: 'opaque-test-credential' }
+                        : { t: 'plain', v: buildConnectedServiceCredentialRecord({
+                            now: 1_000,
+                            serviceId,
+                            profileId: accountId,
+                            kind: 'oauth',
+                            oauth: {
+                                accessToken: 'test-credential',
+                                refreshToken: 'test-refresh',
+                                idToken: null,
+                                scope: null,
+                                tokenType: null,
+                                providerAccountId: null,
+                                providerEmail: null,
+                            },
+                        }) },
+                    metadata,
+                });
+                if (written.status !== 'written') throw new Error('Expected credential creation');
+                const path = `/v${version}/connect/${serviceId}/profiles/${accountId}/credential`;
+                const query = new URLSearchParams({ expectedCredentialRevision: written.credentialRevision });
+                return { ref, path, query, revision: written.credentialRevision };
+            }
+
+            const unused = await connect('unused');
+            const removed = await app.inject({ method: 'DELETE', url: `${unused.path}?${unused.query}`, headers });
+            expect(removed.statusCode, removed.body).toBe(200);
+            expect(removed.json()).toEqual({ success: true });
+            expect((await app.inject({ method: 'GET', url: unused.path, headers })).statusCode).toBe(404);
+
+            const retained = await connect('retained');
+            const controller = { machineId: 'removal-controller', installationId: 'removal-installation' };
+            await db.machine.create({ data: {
+                id: controller.machineId, accountId: account.id, metadata: '{}', installationId: controller.installationId,
+            } });
+            const provider = { pluginId: 'fixture.compute', localId: 'cloud' };
+            const requestId = 'managed-acquire';
+            const managed = await db.managedMachine.create({ data: {
+                homeId, custodianAccountId: account.id, controllerMachineId: controller.machineId,
+                controllerInstallationId: controller.installationId, admittedActionRequestId: requestId, admittedInput: {},
+                launch: { provider, schemaVersion: 1, name: 'Guest', choices: {},
+                    credentials: [{ purpose: { consumer: provider, purpose: 'compute' }, account: retained.ref }] },
+                retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            } });
+            await expect(submitManagedAcquire({
+                homeId, managedId: managed.id, controller, requestId, expectedIntentRevision: 0,
+            })).resolves.toMatchObject({ submitted: true, machine: { allocation: 'may-exist' } });
+
+            const qualifiedQuery = new URLSearchParams(retained.query);
+            qualifiedQuery.set('ref', JSON.stringify(retained.ref));
+            qualifiedQuery.set('cleanupGroupReferences', 'false');
+            const qualified = await app.inject({ method: 'DELETE', url: `/v4/connect/qualified/credential?${qualifiedQuery}`, headers });
+            expect(qualified.statusCode, qualified.body).toBe(409);
+            expect(qualified.json()).toMatchObject({
+                error: 'managed_resources_review_required',
+                resources: [{ managedId: managed.id, allocation: 'may-exist' }],
+            });
+
+            const refused = await app.inject({ method: 'DELETE', url: `${retained.path}?${retained.query}`, headers });
+            const stillPresent = await app.inject({ method: 'GET', url: retained.path, headers });
+            expect(stillPresent.statusCode, stillPresent.body).toBe(200);
+            expect(stillPresent.json()).toMatchObject({ credentialRevision: retained.revision });
+            expect(refused.statusCode, refused.body).toBe(409);
+            expect(refused.json()).toEqual(qualified.json());
+        });
     });
 
     it("resolves only the opaque Connected Account record within its owning Account", async () => {
@@ -1005,6 +1105,51 @@ describe("qualified Connected Account credential repository", () => {
         expect(JSON.stringify(stored.metadata)).not.toMatch(
             /accessToken|refreshToken|password|apiKey/i,
         );
+    });
+
+    it("retains omitted and clears null export contracts on reconnect", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const ref = { service, accountId: "reconnect" };
+        const app = createAuthenticatedTestApp();
+        registerQualifiedConnectedAccountCredentialRoutesV4(app);
+        await app.ready();
+        try {
+            const submit = async (payload: InjectOptions["payload"]) => {
+                const response = await app.inject({
+                    method: "POST", url: "/v4/connect/qualified/credential",
+                    headers: { "x-test-user-id": owner.id }, payload,
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                return QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse(response.json());
+            };
+            const offers = () => inTx(tx => listQualifiedConnectedAccountSourceOffersInTx(tx, { accountId: owner.id }));
+            const credential = {
+                ref, authenticationModeId: "oauth", metadata: { ...metadata, kind: "oauth" },
+                content: { t: "plain", v: { v: 1, values: { accessToken: "fixture-token" } } },
+            };
+            const created = await submit({
+                ...credential, expectedCredentialRevision: null,
+                directExportContract: CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1,
+                contributionContractVersion: "fixture-contribution",
+            });
+            expect(await offers()).toMatchObject([{ directExportSupport: "supported" }]);
+
+            const retained = await submit({
+                ...credential, reconnect: {},
+                expectedCredentialRevision: created.credentialRevision,
+                expectedConfigurationRevision: created.configurationRevision,
+            });
+            expect(await offers()).toMatchObject([{ directExportSupport: "supported" }]);
+
+            await submit({
+                ...credential, reconnect: {}, directExportContract: null,
+                expectedCredentialRevision: retained.credentialRevision,
+                expectedConfigurationRevision: retained.configurationRevision,
+            });
+            expect(await offers()).toMatchObject([{ directExportSupport: "unsupported" }]);
+        } finally {
+            await app.close();
+        }
     });
 
     it("refreshes a pre-declaration account's export support through health publication without reconnecting", async () => {

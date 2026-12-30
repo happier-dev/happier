@@ -5,11 +5,16 @@ import type { DoctorRepairReport } from '@/diagnostics/doctorRepair';
 import {
   CLEAN_STATE_HEADER,
   CONFIGURED_NOT_RUNNING,
+  HEALTHY_WORD,
   MATCHES_THIS_CLI,
+  MISMATCHED_STATE_HEADER,
   SECTION_BACKGROUND_SERVICES,
   SECTION_CURRENT_CLI,
   SECTION_LOCAL_RELAYS,
+  UNHEALTHY_WORD,
 } from './prompts/_copy';
+import { renderAuthentication } from './sections/renderAuthentication';
+import { localRelayStatus } from './sections/renderLocalRelays';
 
 function column1(label: string): string {
   return bold(label.padEnd(20));
@@ -37,11 +42,15 @@ function summarizeAutomaticStartupStatus(
  * section — when everything matches, the Automatic startup line already says so.
  */
 export function renderCleanStateSummary(report: DoctorRepairReport, invocationLine?: string): string[] {
+  const cli = report.currentCli;
+  const matchingRelay = report.localRelays.find((r) => r.ringId === cli.ringId);
+  const relayStatus = matchingRelay ? localRelayStatus(matchingRelay) : null;
+  // The Home didn't confirm the sign-in, so nothing here is known to work.
+  const signInUnconfirmed = report.authProfiles.some(profile => profile.isActive && profile.credentialState === 'unknown');
   const lines: string[] = [];
-  lines.push(success(CLEAN_STATE_HEADER));
+  lines.push(relayStatus === UNHEALTHY_WORD || signInUnconfirmed ? MISMATCHED_STATE_HEADER : success(CLEAN_STATE_HEADER));
   lines.push('');
 
-  const cli = report.currentCli;
   const cliSummary = `${formatReleaseChannel(cli.releaseChannel)} • ${compactVersion(cli.version)}`;
   const compactedPath = compactHomePath(cli.binaryPath);
   const binarySuffix = cli.shim && compactedPath
@@ -61,13 +70,13 @@ export function renderCleanStateSummary(report: DoctorRepairReport, invocationLi
   }
 
   // Local relay line — only if a matching one is installed
-  const matchingRelay = report.localRelays.find((r) => r.ringId === cli.ringId);
   if (matchingRelay) {
     const ver = compactVersion(matchingRelay.version ?? cli.version);
     const url = matchingRelay.relayUrl ?? '(no URL)';
-    const status = matchingRelay.serviceActive && matchingRelay.healthy ? 'running' : 'stopped';
+    const status = relayStatus === HEALTHY_WORD ? 'running' : relayStatus;
     lines.push(`     ${column1(SECTION_LOCAL_RELAYS)}${formatReleaseChannel(matchingRelay.releaseChannel)} • ${ver}   ${muted(`${status} on ${url}`)}`);
   }
+  if (signInUnconfirmed) lines.push('', ...renderAuthentication(report.authProfiles, report.hasAnyServerProfile, cli.invoker));
 
   return lines;
 }

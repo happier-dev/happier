@@ -6,12 +6,17 @@ import dotenv from 'dotenv';
 import { fileURLToPath } from 'node:url';
 import { createTestHomeEnvironment } from '../../scripts/testing/testHomeEnvironment.mjs';
 import { resolveVitestFeatureTestExcludeGlobs } from '../../scripts/testing/featureTestGating';
+import { workspacePackageSourcesPlugin } from './scripts/vitestWorkspacePackageResolution';
 
 const testEnv = dotenv.config({
   path: '.env.integration-test',
 }).parsed ?? {};
 
+const installedCli = Boolean(process.env.HAPPIER_CLI_TEST_INSTALLED_PACKAGE_ROOT);
+const daemonTestServerUrl = process.env.HAPPIER_DAEMON_TEST_SERVER_URL?.trim();
+
 export default defineConfig({
+  plugins: installedCli ? [workspacePackageSourcesPlugin] : [],
   test: {
     ...resolveVitestWorkers(),
     globals: false,
@@ -37,6 +42,10 @@ export default defineConfig({
     env: {
       ...process.env,
       ...testEnv,
+      ...(daemonTestServerUrl ? {
+        HAPPIER_SERVER_URL: daemonTestServerUrl,
+        HAPPIER_WEBAPP_URL: daemonTestServerUrl,
+      } : {}),
       HAPPIER_FEATURE_POLICY_ENV: '',
       ...createTestHomeEnvironment().env,
     },

@@ -3,6 +3,7 @@ import type { LinkedIdentityManagementReasonV1, LinkedIdentityManagementV1 } fro
 import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 
+import { readHomeCertificateRecoveryGateway } from '@/auth/flows/authenticationFailure';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -25,7 +26,7 @@ export type AccountCertificateIdentityState = Readonly<{
     canDisconnect: boolean;
     disconnectReason: LinkedIdentityManagementReasonV1 | null;
     pending: AccountCertificateIdentityOperation | null;
-    failure: Readonly<{ operation: AccountCertificateIdentityOperation; code: string }> | null;
+    failure: Readonly<{ operation: AccountCertificateIdentityOperation; code: string; gatewayUrl?: string }> | null;
     clearFailure: () => void;
     connect: () => void;
     replace: () => void;
@@ -60,7 +61,9 @@ export function useAccountCertificateIdentity(input: AccountCertificateIdentityI
                 return;
             }
             if (!isActionApprovalDeclinedErrorCode(result.errorCode)) {
-                setFailure({ operation, code: result.errorCode });
+                const gatewayUrl = result.errorCode === 'destination_unavailable'
+                    ? readHomeCertificateRecoveryGateway(result.details) : undefined;
+                setFailure({ operation, code: result.errorCode, ...(gatewayUrl ? { gatewayUrl } : {}) });
             }
         } finally {
             setPending(null);

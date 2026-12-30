@@ -6,14 +6,25 @@ import {
     type TeamGroupMembershipLifetimeContext,
 } from "../groups/effectiveGroupMembership";
 import type { Tx } from "@/storage/inTx";
-import type { TeamRole } from '@/storage/enums.generated';
+import type { AccountStatus, TeamRole } from '@/storage/enums.generated';
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { TEAM_CREDENTIAL_ROUTES_V1, type TeamCredentialRouteV1, type TeamCredentialDeliveryPolicyV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { readTeamCredentialAllowedRoutes, readTeamCredentialDeliveryConfiguration } from './resourceDeliveryRead';
-import { resourceGrantMembershipSqlPredicate, resolveTeamResourceGrantMatchedContributionsFromFacts, type ResourceGrantTeamPrincipal } from '../resourceGrantAccess';
+import { resourceGrantMembershipSqlPredicate, resolveResourceGrantMatchedContributionsFromFacts, resolveTeamResourceGrantMatchedContributionsFromFacts, type ResourceGrantTeamPrincipal } from '../resourceGrantAccess';
 
-export type TeamCredentialMatchedGrant = ResourceGrantTeamPrincipal;
+export type TeamCredentialMatchedGrant = ResourceGrantTeamPrincipal | Readonly<{ kind: 'account'; accountId: string }>;
+
+export async function admitAccountCredentialResourceCustodianInTx(tx: Tx, input: Readonly<{
+    custodianAccountId: string | null;
+    actorAccountId: string;
+}>): Promise<boolean> {
+    if (input.custodianAccountId !== input.actorAccountId) return false;
+    return (await tx.account.findUnique({
+        where: { id: input.actorAccountId },
+        select: { status: true },
+    }))?.status === 'active';
+}
 
 /** One credential-resource seat decision shared by audience and custodian reads. */
 export function requiresTeamCredentialSeat(
@@ -40,7 +51,7 @@ type TeamCredentialUse = 'armed_automation';
 export type TeamCredentialEntitlementInput = Readonly<{
     resource: Readonly<{
         id: string;
-        teamId: string;
+        teamId: string | null;
         custodianAccountId: string;
         revision: number;
         enabled: boolean;
@@ -49,8 +60,11 @@ export type TeamCredentialEntitlementInput = Readonly<{
         allMembersAllowTeamAutomations?: boolean;
         groupGrants: readonly Readonly<{ teamGroupId: string; deliveryMode: string; allowTeamAutomations?: boolean }>[];
         memberGrants: readonly Readonly<{ teamMembershipId: string; deliveryMode: string; allowTeamAutomations?: boolean }>[];
-        team: Readonly<{ paidSeats: number; planEndsAt: Date | null }>;
+        accountGrants?: readonly Readonly<{ accountId: string; deliveryMode: string; account: Readonly<{ status: AccountStatus }> }>[];
+        custodianAccount?: Readonly<{ status: AccountStatus }>;
+        team: Readonly<{ paidSeats: number; planEndsAt: Date | null }> | null;
     }>;
+    accountId?: string;
     membership: TeamMembershipLifetimeContext | null;
     custodianMembership: TeamMembershipLifetimeContext | null;
     groupMemberships: readonly TeamGroupMembershipLifetimeContext[];
@@ -75,6 +89,11 @@ export function isTeamCredentialEntitlementCatalogVisible(entitlement: TeamCrede
     return entitlement.ok || entitlement.reason === 'resource_corrupt' || entitlement.reason === 'source_owner_required';
 }
 
+/** External API keys reach the provider through the sharing computer, so only a brokered grant may use one. */
+export function mayUseTeamCredentialExternalApiKey(entitlement: TeamCredentialEntitlementDecision): boolean {
+    return entitlement.ok && entitlement.mayBroker;
+}
+
 /** One eligibility projection for recipient pages and scalar metadata counts.
  * Principal arms start at their existing indexes. Custodian withdrawal is tested
  * against the resource's own Team, retaining the same unavailable-source row as
@@ -82,10 +101,11 @@ export function isTeamCredentialEntitlementCatalogVisible(entitlement: TeamCrede
  * The caller supplies the resource table as alias `a`.
  */
 export function teamCredentialRecipientCatalogSql(input: Readonly<{
-    accountId: string; teamIds: readonly string[]; resourceId?: string;
+    accountId: string; teamIds: readonly string[]; resourceId?: string; includeAccountShares?: true;
+    includeOwnBrokeredTeamShares?: true;
 }>): ReturnType<typeof prismaRuntime.sql> {
     const sql = prismaRuntime.sql;
-    if (input.teamIds.length === 0) return sql`1 = 0`;
+    if (input.teamIds.length === 0 && !input.includeAccountShares) return sql`1 = 0`;
     const provider = getDbProviderFromEnv(process.env, 'postgres');
     const identifier = (name: string) => prismaRuntime.raw(provider === 'mysql'
         ? `\`${name.replaceAll('`', '``')}\`` : `"${name.replaceAll('"', '""')}"`);
@@ -94,6 +114,13 @@ export function teamCredentialRecipientCatalogSql(input: Readonly<{
     const accounts = identifier('Account');
     const teams = identifier('Team');
     const resources = identifier('TeamCredentialResource');
+    const otherCustodian = sql`${column('a', 'custodianAccountId')} <> ${input.accountId}`;
+    // A custodian gets their own Team route only through a matching brokered grant.
+    const recipientGrant = (alias: string, field: string) => {
+        const mode = column(alias, field);
+        return sql`(${otherCustodian}
+            OR ${mode} IN (${'brokered'}, ${'both'}) OR ${mode} LIKE ${'%"brokered"%'})`;
+    };
     const member = resourceGrantMembershipSqlPredicate({ actorAccountId: input.accountId,
         membershipAlias: 'm', accountAlias: 'c', teamAlias: 't', principal: 'member' });
     const teamMember = resourceGrantMembershipSqlPredicate({ actorAccountId: input.accountId,
@@ -104,21 +131,23 @@ export function teamCredentialRecipientCatalogSql(input: Readonly<{
     const seatedOrFree = sql`(${column('t', 'paidSeats')} <= 0
         OR (${column('t', 'planEndsAt')} IS NOT NULL AND ${column('t', 'planEndsAt')} <= ${now})
         OR ${column('m', 'role')} <> ${SEATED_TEAM_ROLE_WHERE.role.not})`;
-    return sql`${column('a', 'teamId')} IN (${prismaRuntime.join([...input.teamIds])})
-        AND ${column('a', 'custodianAccountId')} <> ${input.accountId}
-        ${input.resourceId === undefined ? sql`` : sql`AND ${column('a', 'id')} = ${input.resourceId}`}
+    const teamAudience = input.teamIds.length === 0 ? sql`1 = 0` : sql`${column('a', 'teamId')} IN (${prismaRuntime.join([...input.teamIds])})
         AND (${column('a', 'enabled')} = ${true} OR NOT EXISTS (
             SELECT 1 FROM ${members} cm
             JOIN ${accounts} cc ON ${column('cc', 'id')} = ${column('cm', 'accountId')}
             JOIN ${teams} ct ON ${column('ct', 'id')} = ${column('cm', 'teamId')}
             WHERE ${column('cm', 'teamId')} = ${column('a', 'teamId')} AND ${custodian}
         ))
+        ${input.includeOwnBrokeredTeamShares ? sql`AND (${otherCustodian}
+            OR ${column('a', 'sourceBindingJson')} LIKE ${'%"kind":"connected_account"%'}
+            OR ${column('a', 'sourceBindingJson')} LIKE ${'%"kind":"connected_pool"%'})` : sql`AND ${otherCustodian}`}
         AND ${column('a', 'id')} IN (
             SELECT ${column('r', 'id')} FROM ${members} m
             JOIN ${accounts} c ON ${column('c', 'id')} = ${column('m', 'accountId')}
             JOIN ${teams} t ON ${column('t', 'id')} = ${column('m', 'teamId')}
             JOIN ${resources} r ON ${column('r', 'teamId')} = ${column('m', 'teamId')}
             WHERE ${teamMember} AND ${seatedOrFree} AND ${column('r', 'allMembersDeliveryMode')} IS NOT NULL
+                ${input.includeOwnBrokeredTeamShares ? sql`AND ${recipientGrant('r', 'allMembersDeliveryMode')}` : sql``}
             UNION ALL
             SELECT ${column('g', 'resourceId')} FROM ${members} m
             JOIN ${accounts} c ON ${column('c', 'id')} = ${column('m', 'accountId')}
@@ -131,6 +160,7 @@ export function teamCredentialRecipientCatalogSql(input: Readonly<{
             JOIN ${resources} r ON ${column('r', 'id')} = ${column('g', 'resourceId')}
                 AND ${column('r', 'teamId')} = ${column('m', 'teamId')}
             WHERE ${member} AND ${seatedOrFree} AND ${column('gr', 'archivedAt')} IS NULL
+                ${input.includeOwnBrokeredTeamShares ? sql`AND ${recipientGrant('g', 'deliveryMode')}` : sql``}
             UNION ALL
             SELECT ${column('g', 'resourceId')} FROM ${members} m
             JOIN ${accounts} c ON ${column('c', 'id')} = ${column('m', 'accountId')}
@@ -138,14 +168,35 @@ export function teamCredentialRecipientCatalogSql(input: Readonly<{
             JOIN ${identifier('TeamCredentialMemberGrant')} g ON ${column('g', 'teamMembershipId')} = ${column('m', 'id')}
             JOIN ${resources} r ON ${column('r', 'id')} = ${column('g', 'resourceId')}
                 AND ${column('r', 'teamId')} = ${column('m', 'teamId')}
-            WHERE ${member} AND ${seatedOrFree}
+            WHERE ${member} AND ${seatedOrFree} ${input.includeOwnBrokeredTeamShares ? sql`AND ${recipientGrant('g', 'deliveryMode')}` : sql``}
         )`;
+    const accountAudience = input.includeAccountShares ? sql`OR (
+        ${column('a', 'teamId')} IS NULL
+        AND ${otherCustodian}
+        AND (${column('a', 'enabled')} = ${true} OR NOT EXISTS (
+            SELECT 1 FROM ${accounts} cc
+            WHERE ${column('cc', 'id')} = ${column('a', 'custodianAccountId')} AND ${column('cc', 'status')} = ${'active'}
+        ))
+        AND ${column('a', 'id')} IN (
+            SELECT ${column('g', 'resourceId')} FROM ${identifier('TeamCredentialAccountGrant')} g
+            JOIN ${accounts} c ON ${column('c', 'id')} = ${column('g', 'accountId')}
+            WHERE ${column('g', 'accountId')} = ${input.accountId} AND ${column('c', 'status')} = ${'active'}
+        )
+    )` : sql``;
+    return sql`(${teamAudience} ${accountAudience})
+        ${input.resourceId === undefined ? sql`` : sql`AND ${column('a', 'id')} = ${input.resourceId}`}`;
 }
+
+export const TEAM_CREDENTIAL_ACCOUNT_GRANT_ENTITLEMENT_SELECT = {
+    accountId: true, deliveryMode: true, account: { select: { status: true } },
+} as const;
 
 export const TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT = {
     id: true, teamId: true, custodianAccountId: true, revision: true, enabled: true,
     disclosureCeiling: true, allMembersDeliveryMode: true, allMembersAllowTeamAutomations: true,
     team: { select: { paidSeats: true, planEndsAt: true } },
+    accountGrants: { select: TEAM_CREDENTIAL_ACCOUNT_GRANT_ENTITLEMENT_SELECT },
+    custodianAccount: { select: { status: true } },
     groupGrants: { select: { teamGroupId: true, deliveryMode: true, allowTeamAutomations: true } },
     memberGrants: { select: { teamMembershipId: true, deliveryMode: true, allowTeamAutomations: true } },
 } as const;
@@ -169,6 +220,11 @@ export async function resolveTeamCredentialEntitlementsForResourceInTx(
     const accountIds = [...new Set(input.accountIds)];
     if (accountIds.length === 0) return new Map();
     const { resource } = input;
+    if (resource.teamId === null) {
+        return new Map(accountIds.map(accountId => [accountId, projectTeamCredentialEntitlement({
+            resource, accountId, membership: null, custodianMembership: null, groupMemberships: [], purpose: input.purpose,
+        })]));
+    }
     const membershipsByAccount = new Map<string, TeamMembershipLifetimeContext>();
     for (const chunk of portableQueryChunks({
         values: [...new Set([...accountIds, resource.custodianAccountId])], bindingsPerValue: 1, fixedBindings: 2,
@@ -205,6 +261,7 @@ export async function resolveTeamCredentialEntitlementsForResourcesInTx(
     const teamAccountKey = (teamId: string, accountId: string) => `${teamId}\u0000${accountId}`;
     const wantedMemberships = new Map<string, { teamId: string; accountId: string }>();
     for (const { resource, accountId } of uses) {
+        if (resource.teamId === null) continue;
         for (const id of [accountId, resource.custodianAccountId]) {
             wantedMemberships.set(teamAccountKey(resource.teamId, id), { teamId: resource.teamId, accountId: id });
         }
@@ -217,6 +274,7 @@ export async function resolveTeamCredentialEntitlementsForResourcesInTx(
 
     const wantedGroups = new Map<string, { teamMembershipId: string; teamGroupId: string }>();
     for (const { resource, accountId } of uses) {
+        if (resource.teamId === null) continue;
         const membership = memberships.get(teamAccountKey(resource.teamId, accountId));
         if (!membership?.effective) continue;
         for (const { teamGroupId } of resource.groupGrants) {
@@ -237,6 +295,11 @@ export async function resolveTeamCredentialEntitlementsForResourcesInTx(
     }
 
     return uses.map(({ resource, accountId, purpose }) => {
+        if (resource.teamId === null) {
+            return projectTeamCredentialEntitlement({
+                resource, accountId, membership: null, custodianMembership: null, groupMemberships: [], purpose,
+            });
+        }
         const key = teamAccountKey(resource.teamId, accountId);
         return projectTeamCredentialEntitlement({
             resource,
@@ -280,7 +343,7 @@ export function projectTeamCredentialEntitlement(
 ): TeamCredentialEntitlementDecision {
     const { resource, custodianMembership } = input;
 
-    const candidates = [
+    const teamCandidates = [
         ...(resource.allMembersDeliveryMode === null ? [] : [{
             source: { kind: "team" } as const,
             mode: resource.allMembersDeliveryMode,
@@ -297,24 +360,36 @@ export function projectTeamCredentialEntitlement(
             allowTeamAutomations: grant.allowTeamAutomations,
         })),
     ];
-    const matched = new Set(resolveTeamResourceGrantMatchedContributionsFromFacts({
-        teamId: resource.teamId, membership: input.membership, groupMemberships: input.groupMemberships,
-        grants: candidates
-            .filter(candidate => input.purpose !== 'armed_automation' || candidate.allowTeamAutomations === true)
-            .map(candidate => ({ principal: candidate.source, contribution: candidate })),
+    const accountCandidates = (resource.accountGrants ?? []).map(grant => ({
+        source: { kind: 'account', accountId: grant.accountId } as const,
+        mode: grant.deliveryMode,
+        active: grant.account.status === 'active',
     }));
-    // Custodian standing, enablement and the source owner's ceiling are the
-    // audience's business. A same-Team caller who matches no grant learns only
-    // that they have no access, exactly as the catalog read already decides.
-    if (matched.size === 0) {
-        return { ok: false, reason: "access_removed" };
-    }
-    if (input.membership?.effective && requiresTeamCredentialSeat(resource.team, input.membership.role)) {
-        return { ok: false, reason: 'team_seat_required' };
-    }
-    if (!custodianMembership?.effective || custodianMembership.teamId !== resource.teamId
-        || custodianMembership.accountId !== resource.custodianAccountId) {
-        return { ok: false, reason: "source_owner_required" };
+    const candidates = resource.teamId === null ? accountCandidates : teamCandidates;
+    const matched = new Set<(typeof candidates)[number]>(resource.teamId === null
+        ? (input.accountId && input.purpose !== 'armed_automation'
+            ? resolveResourceGrantMatchedContributionsFromFacts(accountCandidates.map(candidate => ({
+                principal: { ...candidate.source, active: candidate.active }, contribution: candidate,
+            })), input.accountId)
+            : [])
+        : resolveTeamResourceGrantMatchedContributionsFromFacts({
+            teamId: resource.teamId, membership: input.membership, groupMemberships: input.groupMemberships,
+            grants: teamCandidates
+                .filter(candidate => input.purpose !== 'armed_automation' || candidate.allowTeamAutomations === true)
+                .map(candidate => ({ principal: candidate.source, contribution: candidate })),
+        }));
+    // Source standing and configuration are visible only to a matching audience.
+    if (matched.size === 0) return { ok: false, reason: 'access_removed' };
+    if (resource.teamId === null) {
+        if (resource.custodianAccount?.status !== 'active') return { ok: false, reason: 'source_owner_required' };
+    } else {
+        if (resource.team && input.membership?.effective && requiresTeamCredentialSeat(resource.team, input.membership.role)) {
+            return { ok: false, reason: 'team_seat_required' };
+        }
+        if (!custodianMembership?.effective || custodianMembership.teamId !== resource.teamId
+            || custodianMembership.accountId !== resource.custodianAccountId) {
+            return { ok: false, reason: 'source_owner_required' };
+        }
     }
     if (!resource.enabled) return { ok: false, reason: "disabled" };
 

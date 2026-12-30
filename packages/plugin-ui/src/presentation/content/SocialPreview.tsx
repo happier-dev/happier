@@ -575,7 +575,10 @@ function AttachmentPreview({ theme, media, network, narrow, partId }: Readonly<{
   const roles = useRoles(theme);
   const multipleImages = media.length > 1 && media.every(entry => entry.kind === 'image');
   const grid = multipleImages && network === 'x';
-  const layout = grid ? 'grid' : multipleImages && network === 'linkedin' ? 'carousel' : multipleImages && network === 'instagram' ? 'paged' : 'stack';
+  const layout = grid ? 'grid' : multipleImages && network === 'linkedin' ? 'carousel' : media.length > 1 && network === 'instagram' ? 'paged' : 'stack';
+  const defaultFrame = layout === 'paged' ? 'portrait'
+    : network === 'instagram' && media[0]?.kind === 'video' ? 'reel'
+    : network === 'instagram' || grid ? 'square' : 'landscape';
   const paged = layout === 'paged' || layout === 'carousel';
   const active = Math.min(index, media.length - 1);
   const entries = paged ? [[media[active]!, active] as const] : media.map((entry, slot) => [entry, slot] as const);
@@ -585,7 +588,7 @@ function AttachmentPreview({ theme, media, network, narrow, partId }: Readonly<{
       {entries.map(([entry, mediaIndex]) => (
         <View key={`${entry.name}:${mediaIndex}`} style={{ marginTop: 8, ...(grid ? { flexBasis: '47%', minWidth: 0 } : {}) }}>
           <MediaTile theme={theme} media={entry} narrow={narrow || grid}
-            frame={entry.frame ?? (layout === 'paged' ? 'portrait' : network === 'instagram' || grid ? 'square' : 'landscape')}
+            frame={entry.frame ?? defaultFrame}
             testID={partId ? `${partId}-media-${mediaIndex}` : undefined} />
           <AltLine theme={theme} media={entry} testID={partId ? `${partId}-alt-${mediaIndex}` : undefined} />
         </View>
@@ -595,8 +598,12 @@ function AttachmentPreview({ theme, media, network, narrow, partId }: Readonly<{
           {([-1, 1] as const).map(direction => {
             const previous = direction === -1;
             const label = previous
-              ? localization?.translate('happier.plugin-ui.social.previousImage', 'Previous image') ?? 'Previous image'
-              : localization?.translate('happier.plugin-ui.social.nextImage', 'Next image') ?? 'Next image';
+              ? multipleImages
+                ? localization?.translate('happier.plugin-ui.social.previousImage', 'Previous image') ?? 'Previous image'
+                : localization?.translate('happier.plugin-ui.social.previousMedia', 'Previous') ?? 'Previous'
+              : multipleImages
+                ? localization?.translate('happier.plugin-ui.social.nextImage', 'Next image') ?? 'Next image'
+                : localization?.translate('happier.plugin-ui.social.nextMedia', 'Next') ?? 'Next';
             return (
               <HappierPressable key={direction} accessibilityRole="button" accessibilityLabel={label}
                 disabled={active + direction < 0 || active + direction >= media.length} onPress={() => setIndex(active + direction)}

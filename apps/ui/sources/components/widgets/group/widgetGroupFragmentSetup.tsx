@@ -271,6 +271,7 @@ export function WidgetGroupFragmentPreview(props: Readonly<{
             ) : entry.candidate ? (
               <WidgetSetupPreview scope={props.scope} providedContext={groupContext} candidate={entry.candidate}
                 projectContext={props.projectContext}
+                networkOverride={entry.child.instance.networkOverride}
                 draft={{ bindings: entry.child.instance.bindings, ...(size ? { size } : {}) }} testID={`${props.testID}.${id}.body`} />
             ) : null }} />
         );

@@ -15,12 +15,8 @@ import type {
 import type { Disposable } from '@happier-dev/plugin-sdk';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionPluginCaller } from '@happier-dev/protocol/actions';
+import { ApprovalRequestV2StatusSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-
-import {
-    getSharedBlockingApprovalCoordinator,
-    type BlockingApprovalCoordinator,
-} from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 
 import type { PluginInvocationServicesSeed } from './types';
 import { resolvePluginActionCaller } from './actionCaller';
@@ -35,7 +31,10 @@ export type ApprovalActionExecutor = Readonly<{
 
 type ApprovalQueueOwnerOptions = Readonly<{
     resolveExecutor: () => Promise<ApprovalActionExecutor | null>;
-    coordinator?: BlockingApprovalCoordinator;
+    resolveWatch?: (seed: PluginInvocationServicesSeed) => Promise<Readonly<{
+        executor: ApprovalActionExecutor;
+        subscribe(deliver: () => void, onError: (error: unknown) => void): Disposable;
+    }> | null>;
     recordDiagnostic?: (seed: PluginInvocationServicesSeed, error: unknown) => void;
 }>;
 
@@ -134,12 +133,7 @@ function strictJsonExecutionResultOrOmit(value: unknown): JsonValue | undefined 
 }
 
 function isApprovalStatus(value: unknown): value is ApprovalRequestStatus {
-    return value === 'open'
-        || value === 'approved'
-        || value === 'rejected'
-        || value === 'executed'
-        || value === 'failed'
-        || value === 'canceled';
+    return ApprovalRequestV2StatusSchema.safeParse(value).success;
 }
 
 function invalidQueueResponse(): never {
@@ -157,12 +151,15 @@ function projectApprovalRequest(
     if (
         !request
         || !isApprovalStatus(request.status)
-        || typeof request.actionId !== 'string'
         || typeof request.summary !== 'string'
         || typeof request.createdAtMs !== 'number'
         || typeof request.updatedAtMs !== 'number'
     ) return invalidQueueResponse();
-    const actionArgs = strictJsonOrInvalidQueueResponse(request.actionArgs);
+    const subject = request.kind === 'plugin_target_action'
+        ? { actionId: request.qualifiedActionId, input: request.input }
+        : { actionId: request.actionId, input: request.actionArgs };
+    if (typeof subject.actionId !== 'string') return invalidQueueResponse();
+    const input = strictJsonOrInvalidQueueResponse(subject.input);
     const decision = readRecord(request.decision);
     const execution = readRecord(request.execution);
     const executionResult = execution
@@ -171,8 +168,8 @@ function projectApprovalRequest(
     return Object.freeze({
         approvalRequestId,
         status: request.status,
-        actionId: request.actionId,
-        input: actionArgs,
+        actionId: subject.actionId,
+        input,
         summary: request.summary,
         createdAtMs: request.createdAtMs,
         updatedAtMs: request.updatedAtMs,
@@ -222,7 +219,6 @@ export function createStablePluginApprovalQueueOwner(
     options: ApprovalQueueOwnerOptions,
 ): StablePluginApprovalQueueOwner {
     const resolveExecutor = options.resolveExecutor;
-    const coordinator = options.coordinator ?? getSharedBlockingApprovalCoordinator();
 
     return Object.freeze({
         bind(seed): ApprovalQueueService {
@@ -232,9 +228,10 @@ export function createStablePluginApprovalQueueOwner(
                 input: unknown,
                 signal: AbortSignal,
                 buildInput?: (caller: ActionPluginCaller) => unknown | Promise<unknown>,
+                watchExecutor?: ApprovalActionExecutor,
             ): Promise<unknown> => {
                 assertInvocationCurrent(seed, signal);
-                const executor = await resolveExecutor();
+                const executor = watchExecutor ?? await resolveExecutor();
                 // The resolver can suspend while a plugin retires. Re-admit
                 // immediately before binding or executing the host Action.
                 assertInvocationCurrent(seed, signal);
@@ -270,6 +267,16 @@ export function createStablePluginApprovalQueueOwner(
                 assertInvocationCurrent(seed, signal);
                 if (readActionFailure(result)) throwActionFailure(result);
                 return result;
+            };
+
+            const readSnapshot = async (
+                query: ApprovalQueueQuery | undefined,
+                signal: AbortSignal,
+                watchExecutor?: ApprovalActionExecutor,
+            ): Promise<ApprovalQueueSnapshot> => {
+                const result = readActionResult(await execute('approval.request.list', query ?? {}, signal, undefined, watchExecutor));
+                const rawItems = Array.isArray(result?.items) ? result.items : [];
+                return Object.freeze({ items: Object.freeze(rawItems.map(projectApprovalListItem)) });
             };
 
             const service: ApprovalQueueService = Object.freeze({
@@ -351,12 +358,7 @@ export function createStablePluginApprovalQueueOwner(
                     query: ApprovalQueueQuery = {},
                     requestOptions?: InteractionOptions,
                 ): Promise<ApprovalQueueSnapshot> {
-                    const signal = operationSignal(seed, requestOptions?.signal);
-                    const result = readActionResult(await execute('approval.request.list', query, signal));
-                    const rawItems = Array.isArray(result?.items) ? result.items : [];
-                    return Object.freeze({
-                        items: Object.freeze(rawItems.map(projectApprovalListItem)),
-                    });
+                    return readSnapshot(query, operationSignal(seed, requestOptions?.signal));
                 },
                 async watch(
                     query: ApprovalQueueQuery | undefined,
@@ -365,7 +367,15 @@ export function createStablePluginApprovalQueueOwner(
                 ): Promise<Disposable> {
                     const signal = operationSignal(seed, requestOptions?.signal);
                     assertInvocationCurrent(seed, signal);
+                    const watch = await options.resolveWatch?.(seed);
+                    assertInvocationCurrent(seed, signal);
+                    if (!watch) {
+                        throwApprovalQueueError('plugin_interaction_unavailable', 'Approval watch requires requester Account custody');
+                    }
                     let disposed = false;
+                    const report = (error: unknown): void => {
+                        if (!disposed && !signal.aborted) options.recordDiagnostic?.(seed, error);
+                    };
                     let releaseInitial!: () => void;
                     let tail: Promise<void> = new Promise<void>((resolve) => {
                         releaseInitial = resolve;
@@ -373,15 +383,11 @@ export function createStablePluginApprovalQueueOwner(
                     const deliver = (): void => {
                         tail = tail.then(async () => {
                             if (disposed) return;
-                            const snapshot: ApprovalQueueSnapshot = await service.list(query, { signal });
+                            const snapshot = await readSnapshot(query, signal, watch.executor);
                             if (!disposed) await listener(snapshot);
-                        }).catch((error) => {
-                            if (!disposed && !signal.aborted) options.recordDiagnostic?.(seed, error);
-                        });
+                        }).catch(report);
                     };
-                    const subscription = coordinator.subscribeApprovalChanges(({ request }) => {
-                        if (!('kind' in request)) deliver();
-                    });
+                    const subscription = watch.subscribe(deliver, report);
                     const abort = (): void => dispose();
                     const dispose = (): void => {
                         if (disposed) return;
@@ -391,7 +397,7 @@ export function createStablePluginApprovalQueueOwner(
                     };
                     signal.addEventListener('abort', abort, { once: true });
                     try {
-                        const initial = await service.list(query, { signal });
+                        const initial = await readSnapshot(query, signal, watch.executor);
                         if (!disposed) await listener(initial);
                         releaseInitial();
                     } catch (error) {

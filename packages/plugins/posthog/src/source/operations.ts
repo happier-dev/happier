@@ -34,6 +34,7 @@ import {
     isTriageSourceConnectedAccountInstanceV1,
     TriageListInstancesInputV1Schema,
     TriageScanInputV1Schema,
+    TRIAGE_SOURCE_SORT_UNSUPPORTED_CODE_V1,
     type TriageGetResultV1,
     type TriageListInstancesResultV1,
     type TriageScanResultV1,
@@ -119,6 +120,7 @@ import {
     type PosthogConfigurationToken,
     type PosthogConfiguredEnvironment,
     readPosthogEnvironmentSelection,
+    isPosthogEnvironmentIncluded,
 } from './instance.js';
 import { createPosthogInvocationClient } from '../api/invocationClient.js';
 import { runPosthogBoundedInvocation } from './invocationDeadline.js';
@@ -776,6 +778,7 @@ export async function listPosthogInstances(
  */
 type PosthogScanGeometry = Readonly<{
     v: 1;
+    sortScope?: string;
     sourceInstanceDigest: string;
     environmentTeamUuid: string;
     offset: number;
@@ -831,6 +834,7 @@ function decodeScanGeometry(
     token: string,
     sourceInstanceDigest: string,
     environments: readonly PosthogConfiguredEnvironment[],
+    sortScope: string | undefined,
 ): PosthogScanGeometry | null {
     // The bounded JSON envelope has one owner across every source; only the frontier
     // fields below are PostHog's, and they are still validated here.
@@ -848,7 +852,8 @@ function decodeScanGeometry(
     const keys = Object.keys(raw);
     if (
         walkHealth === null
-        || keys.length !== 8
+        || keys.length !== (sortScope === undefined ? 8 : 9)
+        || raw['sortScope'] !== sortScope
         || ![
             'v',
             'sourceInstanceDigest',
@@ -879,6 +884,7 @@ function decodeScanGeometry(
     return {
         v: 1,
         sourceInstanceDigest: tokenDigest,
+        ...(sortScope === undefined ? {} : { sortScope }),
         environmentTeamUuid,
         offset,
         from,
@@ -913,7 +919,9 @@ export async function scanPosthogSource(
         return failed(sourceFailure('unsupportedContract', 'unsupported-credential-source'));
     }
 
-    const routed = await resolveInvokedInstance(parsed.instance, context);
+    const scope = resolveInvokedScope(parsed.instance);
+    if (!scope.ok) return failed(scope.failure);
+    const routed = await resolveInvokedEnvironments(parsed.instance, context, scope);
     if (!routed.ok) return failed(routed.failure);
     const { origin, configuration } = routed;
     if (configuration.environments.length === 0) return routed.incomplete
@@ -921,38 +929,46 @@ export async function scanPosthogSource(
         : { kind: 'complete', observations: [], evidence: { kind: 'walkFinished' } };
     const sourceInstanceDigest = deriveTriageConfiguredSourceInstanceDigestV1(parsed.instance);
 
-    if (parsed.sort !== undefined) {
-        if (!isPosthogSortField(parsed.sort.field)) return failed(sourceFailure('unsupportedContract', POSTHOG_FAILURE_CODES.requestInvalid));
-        const outcome = await scanSortedPosthogPage({ client: createPosthogInvocationClient(context, parsed.instance.binding.account, origin), origin,
-            environments: configuration.environments, sourceInstanceDigest, sort: { ...parsed.sort, field: parsed.sort.field }, page: parsed.page,
+    const field = parsed.sort?.field;
+    if (field !== undefined && !isPosthogSortField(field)) {
+        return failed(sourceFailure('unsupportedContract', POSTHOG_FAILURE_CODES.requestInvalid));
+    }
+    const sort = field === undefined || parsed.sort === undefined ? undefined : { field, direction: parsed.sort.direction };
+    const sortScope = sort === undefined ? undefined : JSON.stringify([sourceInstanceDigest, sort.field, sort.direction]);
+    const client = createPosthogInvocationClient(context, parsed.instance.binding.account, origin);
+    const startOrdinary = (window: PosthogResolvedWindow, nativeLimit: number): PosthogScanGeometry => ({
+        v: 1,
+        sourceInstanceDigest,
+        ...(sortScope === undefined ? {} : { sortScope }),
+        environmentTeamUuid: configuration.environments[0]!.teamUuid,
+        offset: 0,
+        from: window.from,
+        to: window.to,
+        nativeLimit,
+        walkHealth: routed.incomplete ? [POSTHOG_FAILURE_CODES.malformedRows] : [],
+    });
+    let geometry = parsed.page.kind === 'continuation'
+        ? decodeScanGeometry(parsed.page.continuation.token, sourceInstanceDigest, configuration.environments, sortScope)
+        : null;
+
+    if (geometry === null && sortScope !== undefined && sort !== undefined) {
+        const outcome = await scanSortedPosthogPage({ client, origin,
+            environments: configuration.environments, scope: sortScope, sort, page: parsed.page,
             window: resolvePosthogWindowPolicy(configuration.scanWindowPolicy, Date.now()), incomplete: routed.incomplete === true, signal: context.signal });
         if (!outcome.ok) return failed(outcome.failure === undefined
             ? sourceFailure('unsupportedContract', POSTHOG_FAILURE_CODES.continuationUnreadable) : toTriageSourceFailure(outcome.failure));
-        const observations = outcome.observations.map(({ observation, environment }) => projectPosthogScanObservation(observation, environment));
-        const evidence = resolvePageEvidence({ malformedRowCount: 0, nonAdvancing: outcome.nonAdvancing, unresumable: outcome.open && outcome.token === null, finished: !outcome.open,
-            walkHealth: new Set(outcome.malformed ? [POSTHOG_FAILURE_CODES.malformedRows] : []) });
-        return outcome.token === null ? { kind: 'complete', observations, evidence } : { kind: 'page', observations, evidence, continuation: { v: 1, token: outcome.token } };
+        if (outcome.overflow === undefined) {
+            const observations = outcome.observations.map(({ observation, environment }) => projectPosthogScanObservation(observation, environment));
+            const evidence = resolvePageEvidence({ malformedRowCount: 0, nonAdvancing: outcome.nonAdvancing, unresumable: false, finished: !outcome.open,
+                walkHealth: new Set(outcome.malformed ? [POSTHOG_FAILURE_CODES.malformedRows] : []) });
+            return outcome.token === null ? { kind: 'complete', observations, evidence } : { kind: 'page', observations, evidence, continuation: { v: 1, token: outcome.token } };
+        }
+        // Sorted offsets belong to different provider orderings. Start the ordinary
+        // walk at its first environment within the same frozen window.
+        geometry = startOrdinary(outcome.overflow.window, outcome.overflow.nativeLimit);
+    } else if (parsed.page.kind === 'initial') {
+        geometry = startOrdinary(resolvePosthogWindowPolicy(configuration.scanWindowPolicy, Date.now()), resolvePosthogNativeLimit(parsed.page.limit));
     }
-
-    const geometry = parsed.page.kind === 'initial'
-        ? ((): PosthogScanGeometry => {
-            const window = resolvePosthogWindowPolicy(configuration.scanWindowPolicy, Date.now());
-            return {
-                v: 1,
-                sourceInstanceDigest,
-                environmentTeamUuid: configuration.environments[0]!.teamUuid,
-                offset: 0,
-                from: window.from,
-                to: window.to,
-                nativeLimit: resolvePosthogNativeLimit(parsed.page.limit),
-                walkHealth: routed.incomplete ? [POSTHOG_FAILURE_CODES.malformedRows] : [],
-            };
-        })()
-        : decodeScanGeometry(
-            parsed.page.continuation.token,
-            sourceInstanceDigest,
-            configuration.environments,
-        );
     if (geometry === null) {
         return failed(sourceFailure(
             'unsupportedContract',
@@ -971,7 +987,6 @@ export async function scanPosthogSource(
         ));
     }
 
-    const client = createPosthogInvocationClient(context, parsed.instance.binding.account, origin);
     const page = await scanPosthogIssuePage(
         client,
         {
@@ -1023,7 +1038,7 @@ export async function scanPosthogSource(
     // result object, so emitting it would fail validation of the WHOLE page and discard
     // every row above. The walk therefore ends here and says why.
     const token = next === null ? null : encodeTriagePagingTokenV1(next);
-    const evidence = resolvePageEvidence({
+    const walkEvidence = resolvePageEvidence({
         malformedRowCount: page.malformedRowCount,
         nonAdvancing,
         unresumable: next !== null && token === null,
@@ -1031,6 +1046,10 @@ export async function scanPosthogSource(
         walkHealth,
     });
 
+    const evidence: TriageSourceScanEvidenceV1 = sortScope === undefined ? walkEvidence : {
+        ...(walkEvidence.kind === 'partial' ? walkEvidence : { kind: 'partial', reason: TRIAGE_SOURCE_SORT_UNSUPPORTED_CODE_V1 }),
+        failure: sourceFailure('unsupportedContract', TRIAGE_SOURCE_SORT_UNSUPPORTED_CODE_V1),
+    };
     if (token === null) {
         return Object.freeze({ kind: 'complete' as const, observations, evidence });
     }
@@ -1112,10 +1131,7 @@ type InvokedInstance =
  * trusted as a credential authority: the account binding stays the host's, and the
  * origin is revalidated as a canonical HTTPS origin before it can route anything.
  */
-async function resolveInvokedInstance(
-    instance: TriageListScopeUnitsInputV1['draft'],
-    context: PosthogSourceContext,
-): Promise<InvokedInstance> {
+function resolveInvokedScope(instance: TriageListScopeUnitsInputV1['draft']): InvokedInstance {
     const scope = resolvePosthogInvocationScope(instance);
     if (!scope.ok) {
         const code = scope.reason === 'instanceKeyUnreadable'
@@ -1130,12 +1146,23 @@ async function resolveInvokedInstance(
             failure: sourceFailure('unsupportedContract', code),
         });
     }
+    return scope;
+}
+
+async function resolveInvokedEnvironments(
+    instance: TriageListScopeUnitsInputV1['draft'],
+    context: PosthogSourceContext,
+    scope: Extract<InvokedInstance, { ok: true }>,
+    targetTeamUuid?: string,
+): Promise<InvokedInstance> {
     const selection = readPosthogEnvironmentSelection(scope.configuration);
     if (selection === null) return { ok: false, failure: sourceFailure('unsupportedContract', POSTHOG_FAILURE_CODES.configurationUndecodable) };
     const selectedUnitIds = selection.kind === 'selected' ? new Set(selection.unitIds) : null;
     if (selection.kind === 'selected' && selectedUnitIds !== null) {
         const configuredEnvIds = new Set(scope.configuration.environments.map((entry) => entry.teamUuid));
-        if (selection.unitIds.every((id) => configuredEnvIds.has(id))) {
+        if (targetTeamUuid === undefined
+            ? selection.unitIds.every((id) => configuredEnvIds.has(id))
+            : configuredEnvIds.has(targetTeamUuid)) {
             return { ok: true, origin: scope.origin, organizationUuid: scope.organizationUuid,
                 configuration: { ...scope.configuration, environments: scope.configuration.environments.filter((entry) => selectedUnitIds.has(entry.teamUuid)) } };
         }
@@ -1153,8 +1180,8 @@ async function resolveInvokedInstance(
         for (const row of page.rows) if (selectedUnitIds === null || selectedUnitIds.has(row.teamUuid)) environments.set(row.teamUuid, row);
         incomplete ||= page.incomplete === true;
         next = page.next;
-    } while (next !== undefined);
-    if (selection.kind === 'selected' && !selection.unitIds.every((id) => environments.has(id))) return { ok: false, failure: sourceFailure('unsupportedContract', POSTHOG_FAILURE_CODES.environmentNotConfigured) };
+    } while (next !== undefined && (targetTeamUuid === undefined || !environments.has(targetTeamUuid)));
+    if (targetTeamUuid === undefined && selection.kind === 'selected' && !selection.unitIds.every((id) => environments.has(id))) return { ok: false, failure: sourceFailure('unsupportedContract', POSTHOG_FAILURE_CODES.environmentNotConfigured) };
     return Object.freeze({
         ok: true as const,
         origin: scope.origin,
@@ -1365,13 +1392,13 @@ async function resolvePosthogIssueScope(
     localRef: Readonly<{ kindId: string; collisionScope: string; entryId: string }>,
     context: PosthogSourceContext,
 ): Promise<PosthogIssueScope> {
-    const routed = await resolveInvokedInstance(instance, context);
-    if (!routed.ok) return routed;
+    const invoked = resolveInvokedScope(instance);
+    if (!invoked.ok) return invoked;
     const scope = parsePosthogCollisionScope(localRef.collisionScope);
     if (
         localRef.kindId !== POSTHOG_ENTRY_KIND
         || scope === null
-        || scope.origin !== (routed.origin as string)
+        || scope.origin !== (invoked.origin as string)
     ) {
         return {
             ok: false,
@@ -1381,6 +1408,17 @@ async function resolvePosthogIssueScope(
             ),
         };
     }
+    if (!UUID_PATTERN.test(localRef.entryId)) {
+        return {
+            ok: false,
+            failure: sourceFailure('unsupportedContract', POSTHOG_FAILURE_CODES.entryIdMalformed),
+        };
+    }
+    if (!isPosthogEnvironmentIncluded(invoked.configuration, scope.teamUuid)) {
+        return { ok: false, failure: sourceFailure('unsupportedContract', POSTHOG_FAILURE_CODES.environmentNotConfigured) };
+    }
+    const routed = await resolveInvokedEnvironments(instance, context, invoked, scope.teamUuid);
+    if (!routed.ok) return routed;
     const environment = routed.configuration.environments
         .find((candidate) => candidate.teamUuid === scope.teamUuid);
     if (environment === undefined) {
@@ -1389,15 +1427,6 @@ async function resolvePosthogIssueScope(
             failure: sourceFailure(
                 'unsupportedContract',
                 POSTHOG_FAILURE_CODES.environmentNotConfigured,
-            ),
-        };
-    }
-    if (!UUID_PATTERN.test(localRef.entryId)) {
-        return {
-            ok: false,
-            failure: sourceFailure(
-                'unsupportedContract',
-                POSTHOG_FAILURE_CODES.entryIdMalformed,
             ),
         };
     }

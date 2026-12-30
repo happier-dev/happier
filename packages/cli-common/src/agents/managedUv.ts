@@ -60,32 +60,27 @@ export async function ensureManagedUvCommand(processEnv: NodeJS.ProcessEnv = pro
   const [triple, digest] = UV_ASSETS[target as keyof typeof UV_ASSETS];
   const archiveName = `uv-${triple}.${process.platform === 'win32' ? 'zip' : 'tar.gz'}`;
   const root = managedUvInstallDir(processEnv);
-  try {
-    return await withWorkspaceBundleLock(async () => {
-      const afterLock = resolveExistingManagedUvCommand(processEnv);
-      if (afterLock) return afterLock;
-      const scratch = await createManagedToolScratchDir({ installDir: root, prefix: 'bootstrap' });
-      const candidate = join(scratch, 'next');
-      try {
-        const archive = join(scratch, archiveName);
-        await (deps.downloadGitHubReleaseAsset ?? downloadGitHubReleaseAsset)({
-          url: `https://releases.astral.sh/github/uv/releases/download/${MANAGED_UV_VERSION}/${archiveName}`,
-          destinationPath: archive, digest, signal, onProgress: options.onProgress, userAgent: 'happier-cli',
-        });
-        const extract = join(scratch, 'extract');
-        await extractArchivePayloadToDirectory({ archiveName, archivePath: archive, extractDir: extract, signal });
-        const binary = process.platform === 'win32' ? 'uv.exe' : 'uv';
-        const output = join(candidate, 'bin', binary);
-        await mkdir(dirname(output), { recursive: true });
-        await rename(join(extract, ...(process.platform === 'win32' ? [] : [`uv-${triple}`]), binary), output);
-        if (process.platform !== 'win32') await chmod(output, 0o755);
-        signal?.throwIfAborted();
-        await promoteManagedCurrentInstall({ installRoot: root, candidatePath: candidate, signal });
-        return resolveExistingManagedUvCommand(processEnv);
-      } finally { await removeHappierTempDirAsync(scratch); }
-    }, { signal, lockPath: join(root, '.lock', 'bootstrap.lock'), errorLabel: 'managed uv bootstrap lock' });
-  } catch {
-    signal?.throwIfAborted();
-    return null;
-  }
+  return await withWorkspaceBundleLock(async () => {
+    const afterLock = resolveExistingManagedUvCommand(processEnv);
+    if (afterLock) return afterLock;
+    const scratch = await createManagedToolScratchDir({ installDir: root, prefix: 'bootstrap' });
+    const candidate = join(scratch, 'next');
+    try {
+      const archive = join(scratch, archiveName);
+      await (deps.downloadGitHubReleaseAsset ?? downloadGitHubReleaseAsset)({
+        url: `https://releases.astral.sh/github/uv/releases/download/${MANAGED_UV_VERSION}/${archiveName}`,
+        destinationPath: archive, digest, signal, onProgress: options.onProgress, userAgent: 'happier-cli',
+      });
+      const extract = join(scratch, 'extract');
+      await extractArchivePayloadToDirectory({ archiveName, archivePath: archive, extractDir: extract, signal });
+      const binary = process.platform === 'win32' ? 'uv.exe' : 'uv';
+      const output = join(candidate, 'bin', binary);
+      await mkdir(dirname(output), { recursive: true });
+      await rename(join(extract, ...(process.platform === 'win32' ? [] : [`uv-${triple}`]), binary), output);
+      if (process.platform !== 'win32') await chmod(output, 0o755);
+      signal?.throwIfAborted();
+      await promoteManagedCurrentInstall({ installRoot: root, candidatePath: candidate, signal });
+      return resolveExistingManagedUvCommand(processEnv);
+    } finally { await removeHappierTempDirAsync(scratch); }
+  }, { signal, lockPath: join(root, '.lock', 'bootstrap.lock'), errorLabel: 'managed uv bootstrap lock' });
 }

@@ -17,11 +17,16 @@ import { resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollment
 import { readOriginalRecoveryContentKey } from '@/auth/encryption/readOriginalRecoveryContentKey';
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
+import { AccountEncryptionCurrentnessReadinessError } from '@/sync/api/account/accountEncryptionCurrentnessReadinessError';
+import { refreshAuthenticatedServerFeaturesSnapshot, type ServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { buildHomeConnectionDescriptorForProfile, resolveServerProfileForPortableIdentity } from '@/sync/domains/server/serverProfiles';
 import { parseToken } from '@/utils/auth/parseToken';
 import { encodeBase64 } from '@/encryption/base64';
 import { HappyError } from '@/utils/errors/errors';
 import { isExplicitlyRetryableError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
+import { resolveServerScopedTransport } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { refreshAccountHomeDirectory } from './refreshAccountHomeDirectory';
 import { provisionAuthenticatedHomeLink } from './provisionAuthenticatedHomeLink';
 import { enrollDirectoryHome, finalizeDirectoryHomeEntryIntent, type DirectoryHomeEnrollmentResult } from './enrollDirectoryHome';
@@ -29,8 +34,9 @@ import type { HomeLoginContinuationResult } from './homeLoginApproval';
 
 export type AccountPostAuthFailureCode =
     | { source: 'directory'; code: AccountDirectoryErrorCodeV1 }
-    | { source: 'home_auth'; code: 'restore_required' }
-    | { source: 'home'; code: Exclude<HomeLoginContinuationResult['kind'], 'enrolled' | 'approval_required'>;
+    | { source: 'home_auth'; code: 'restore_required' | 'encryption_setup_required' }
+    | { source: 'home'; code: 'transport_unavailable'; reason?: 'relays_missing' }
+    | { source: 'home'; code: Exclude<HomeLoginContinuationResult['kind'], 'enrolled' | 'approval_required' | 'transport_unavailable'>;
         reason?: Extract<HomeLoginContinuationResult, { kind: 'failed' }>['reason'] }
     | { source: 'directory_validation'; code: Extract<AccountServiceDirectoryClassification, { kind: 'invalid' }>['reason'] }
     | { source: 'local'; code: 'session_mismatch' | 'link_failed' | 'refresh_failed' | 'account_mode_unavailable' | 'entry_failed' };
@@ -134,6 +140,10 @@ function projectFailure(stage: Failure['stage'], error: unknown, homeCommitted =
                 : error.transient ? 'retry_stage' : 'stop';
         return failure(stage, error.code ? { source: 'directory', code: error.code } : fallback, recovery, homeCommitted, target, homeAccountId);
     }
+    if (stage === 'material' && error instanceof AccountEncryptionCurrentnessReadinessError
+        && error.recipientEnvelopeReadiness.reason === 'encryption_setup_required') {
+        return failure(stage, { source: 'home_auth', code: error.recipientEnvelopeReadiness.reason }, 'stop', homeCommitted, target, homeAccountId);
+    }
     if (stage === 'enroll' && error instanceof HappyError && error.kind === 'auth') {
         return failure(stage, { source: 'home', code: 'failed' }, 'use_home_auth', homeCommitted, target, homeAccountId);
     }
@@ -194,8 +204,7 @@ async function completeMaterial(input: AccountPostAuthInput, homeServerIdentityI
     let homeAccountId: string | undefined;
     if (shouldCancel()) return stopped(input);
     const resolved = resolveServerProfileForPortableIdentity(homeServerIdentityId);
-    const descriptor = resolved.kind === 'resolved' ? buildHomeConnectionDescriptorForProfile(resolved.profile) : null;
-    if (!descriptor || descriptor.homeServerIdentityId !== homeServerIdentityId || resolved.kind !== 'resolved') {
+    if (resolved.kind !== 'resolved') {
         return failure('material', { source: 'local', code: 'account_mode_unavailable' }, 'stop', true, homeServerIdentityId, homeAccountId);
     }
     try {
@@ -216,6 +225,38 @@ async function completeMaterial(input: AccountPostAuthInput, homeServerIdentityI
         if (expectedHomeAccountId !== undefined && homeAccountId !== expectedHomeAccountId) {
             return { kind: 'stopped', reason: 'superseded' };
         }
+        let descriptor = buildHomeConnectionDescriptorForProfile(resolved.profile);
+        if (!descriptor) {
+            // Address-opened Homes can commit sign-in before the signed feature read files their descriptor.
+            if (shouldCancel()) return stopped(input);
+            const unreachable = () => failure('material', { source: 'home', code: 'transport_unavailable' }, 'retry_stage', true, homeServerIdentityId, homeAccountId);
+            let transport: Awaited<ReturnType<typeof resolveServerScopedTransport>>;
+            try {
+                transport = await resolveServerScopedTransport({ profile: resolved.profile, credentials, signal: input.signal });
+            } catch (error) {
+                if (!shouldCancel() && error instanceof ServerScopedTransportUnavailableError) return unreachable();
+                throw error;
+            }
+            let snapshot: ServerFeaturesSnapshot;
+            try {
+                if (shouldCancel()) return stopped(input);
+                snapshot = await refreshAuthenticatedServerFeaturesSnapshot({
+                    credentials, serverId: resolved.profile.id, signal: input.signal, scopedTransport: transport, force: true,
+                });
+            } finally {
+                await transport.release().catch(error => {
+                    fireAndForget(Promise.reject(error), { tag: 'account-post-auth-descriptor-transport-release' });
+                });
+            }
+            if (shouldCancel()) return stopped(input);
+            const refreshed = resolveServerProfileForPortableIdentity(homeServerIdentityId);
+            descriptor = refreshed.kind === 'resolved' ? buildHomeConnectionDescriptorForProfile(refreshed.profile) : null;
+            if (!descriptor && snapshot.status === 'error'
+                && (snapshot.reason === 'network' || snapshot.reason === 'home_unreachable' || snapshot.reason === 'timeout')) return unreachable();
+        }
+        if (descriptor?.homeServerIdentityId !== homeServerIdentityId) {
+            return failure('material', { source: 'local', code: 'account_mode_unavailable' }, 'stop', true, homeServerIdentityId, homeAccountId);
+        }
         const materialRequired = (reason: 'missing_material' | 'invalid_material'): AccountPostAuthResult => ({
             kind: 'home_material_required', homeServerIdentityId, homeAccountId: homeAccountId!, intent: input.intent, reason,
         });
@@ -226,8 +267,16 @@ async function completeMaterial(input: AccountPostAuthInput, homeServerIdentityI
                 return materialRequired('invalid_material');
             }
         }
-        const transportResult = await resolveHomeEnrollmentTransport(descriptor, { verification: { kind: 'authenticated', token: credentials.token } });
-        if (!transportResult.ok) return failure('material', { source: 'home', code: 'transport_unavailable' }, 'retry_stage', true, homeServerIdentityId, homeAccountId);
+        const transportResult = await resolveHomeEnrollmentTransport(descriptor, {
+            directoryEnrollment: true, verification: { kind: 'authenticated', token: credentials.token },
+        });
+        if (!transportResult.ok) {
+            if (transportResult.reason === 'relays_missing') {
+                return failure('material', { source: 'home', code: 'transport_unavailable', reason: transportResult.reason },
+                    'stop', true, homeServerIdentityId, homeAccountId);
+            }
+            return failure('material', { source: 'home', code: 'transport_unavailable' }, 'retry_stage', true, homeServerIdentityId, homeAccountId);
+        }
         const transport = transportResult.transport;
         try {
             const request = transport.createRequest({ credentials });
@@ -329,9 +378,11 @@ async function completeEnrollment(input: AccountPostAuthInput, homeServerIdentit
             result.reason === 'account_mismatch' ? 'use_home_auth' : 'stop', false, homeServerIdentityId);
     }
     if (result.kind === 'failed' && 'error' in result && result.error) return projectFailure('enroll', result.error, false, homeServerIdentityId);
-    return failure('enroll', { source: 'home', code: result.kind },
-        result.kind === 'transport_unavailable' ? 'retry_stage' : 'stop',
-        result.kind === 'partial_commit', homeServerIdentityId);
+    if (result.kind === 'transport_unavailable') {
+        const reason = result.reason === 'relays_missing' ? result.reason : undefined;
+        return failure('enroll', { source: 'home', code: result.kind, reason }, reason ? 'stop' : 'retry_stage', false, homeServerIdentityId);
+    }
+    return failure('enroll', { source: 'home', code: result.kind }, 'stop', result.kind === 'partial_commit', homeServerIdentityId);
 }
 
 async function runPostAuth(input: AccountPostAuthInput, stage: 'link' | 'refresh' | 'enroll' = 'link', retryTarget?: string, relink = false): Promise<AccountPostAuthResult> {
@@ -500,11 +551,15 @@ export async function completeAccountServiceHomeAuthentication(
         : input.intent.kind === 'refresh' ? null : input.intent.homeServerIdentityId;
     if (intentTarget && intentTarget !== target) return { kind: 'stopped', reason: 'superseded' };
     if ('code' in authenticatedHome) return failure('material', { source: 'home_auth', code: authenticatedHome.code }, 'use_home_auth', false, target);
-    const resolved = resolveServerProfileForPortableIdentity(target);
-    if (resolved.kind !== 'resolved') return failure('material', { source: 'local', code: 'account_mode_unavailable' }, 'stop', true, target);
-    const committed = await TokenStorage.getCredentialsForServerUrl(resolved.profile.serverUrl, { serverId: target });
-    if (shouldCancel()) return stopped(input);
-    if (!committed || committed.token !== authenticatedHome.credentials.token) return { kind: 'stopped', reason: 'superseded' };
-    if (input.intent.kind === 'link') return await runPostAuth(input, 'link');
-    return await completeMaterial(input, target, retainedSelection(input, target), shouldCancel, undefined, authenticatedHome.credentials);
+    let homeAccountId: string;
+    try {
+        homeAccountId = parseToken(authenticatedHome.credentials.token);
+    } catch {
+        return stopped(input);
+    }
+    if (input.intent.kind === 'link') {
+        if (!await isHomeAccountCurrent(target, homeAccountId) || shouldCancel()) return stopped(input);
+        return await runPostAuth(input, 'link');
+    }
+    return await completeMaterial(input, target, retainedSelection(input, target), shouldCancel, undefined, undefined, homeAccountId);
 }

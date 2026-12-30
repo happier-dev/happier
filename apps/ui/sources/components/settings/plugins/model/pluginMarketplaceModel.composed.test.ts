@@ -7,10 +7,12 @@ import { BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION } from '@/agents/registry/gener
 import { createPluginInstallationReviewFixture } from '@happier-dev/protocol/testing/pluginInstallationReviewFixture';
 import { resolvePluginLocalizedText } from '@/sync/domains/plugins/ui/i18n';
 import { resolvePluginDetailFacts } from '../detail/PluginDetailHeader';
+import type { PluginMarketplaceCatalogEntry } from '../readPluginMarketplaceCatalog';
 
 import {
   createPluginSettingsViews,
   filterInstalledPlugins,
+  indexInstalledPluginIdsByCatalogEntry,
   projectBrowseSections,
   projectDevelopmentPluginPresentation,
   projectInstalledPluginLifecycleCapabilities,
@@ -233,6 +235,9 @@ describe('installed plugin lifecycle capabilities', () => {
       'elsewhere.plugin',
     ]);
     expect(rows[0]).toBe(installed);
+    // A placeholder is never shown as a version.
+    expect(resolvePluginDetailFacts({ ...rows[1]!, version: '0.0.0' }, null).some(fact => fact.key === 'version')).toBe(false);
+    expect(resolvePluginDetailFacts(rows[1]!, null).find(fact => fact.key === 'version')?.text).toBe('2.0.0');
     const expectedTrust = trustState === 'trusted' ? 'trusted' : 'untrusted';
     expect(resolvePluginDetailFacts(rows[1]!, null).find(fact => fact.key === 'trust')?.text)
       .toBe(t(`settingsPlugins.trustPolicy.${expectedTrust}`));
@@ -367,6 +372,19 @@ describe('installed plugin lifecycle capabilities', () => {
     expect(offered('blocked')).toEqual({ canEnable: false, canDisable: false, canUninstall: true, canForgetTrust: true, canUpdate: false });
     // The Account's switch still speaks for the person's other computers.
     expect(offered('required', 'account').canDisable).toBe(true);
+  });
+
+  it('keeps a required plugin this computer lacks installable, and offers no update for it', () => {
+    const listing = { id: installed.pluginId } as PluginMarketplaceCatalogEntry;
+    const missing: InstalledPluginEntry = { ...installed, enabled: false, organizationPolicy: { rule: 'required', organization: 'Example' },
+      source: { kind: 'marketplace', locator: installed.pluginId, trustPolicy: 'prompt' },
+      install: { mode: 'managed_install', manifestVersion: 'unknown', installedPath: null } };
+    const listed = (entry: InstalledPluginEntry) => indexInstalledPluginIdsByCatalogEntry(new Map([[entry.pluginId, entry]]))(listing);
+    expect(listed(missing)).toBeNull();
+    expect(projectInstalledPluginLifecycleCapabilities(missing).canUpdate).toBe(false);
+    const present: InstalledPluginEntry = { ...missing, enabled: true, install: { ...missing.install, installedPath: '/plugins/example' } };
+    expect(listed(present)).toBe(installed.pluginId);
+    expect(projectInstalledPluginLifecycleCapabilities(present).canUpdate).toBe(true);
   });
 
   it('offers each scope from its own desired state when Account disablement masks Machine enablement', () => {

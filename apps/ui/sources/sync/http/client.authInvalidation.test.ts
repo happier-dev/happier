@@ -289,7 +289,7 @@ describe('serverFetch auth invalidation', () => {
             } else {
                 // This read has already captured the old bytes when the sibling commits.
                 // The new bytes first become visible to the later 401 fallback.
-                const storagePrototype = browser.window.Storage.prototype;
+                const storagePrototype: Storage = browser.window.Storage.prototype;
                 const getItem = storagePrototype.getItem;
                 const readBoundary = vi.spyOn(storagePrototype, 'getItem').mockImplementation(function (this: Storage, key: string) {
                     const value = getItem.call(this, key);
@@ -374,7 +374,8 @@ describe('serverFetch auth invalidation', () => {
             recovery: { pending: { accountEncryptionFirstKey: { migrationSubmissionAttempted: true,
                 rejectedCredentialTokenDigest: expect.any(String) } } } });
         const { peekServerReachabilityToken } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
-        expect(peekServerReachabilityToken(serverUrl, null)).toBeNull();
+        // Rejecting a bearer must not create an idle anonymous reachability monitor.
+        expect(peekServerReachabilityToken(serverUrl, null)).toBeUndefined();
 
         expect((await serverFetch('/v1/machines')).status).toBe(401);
         expect((await serverFetch('/v1/machines', { headers: { Authorization: `Bearer ${rejectedToken}` } }, { includeAuth: false })).status).toBe(401);
@@ -636,7 +637,7 @@ describe('serverFetch auth invalidation', () => {
         const { serverFetch } = await import('./client');
         const init = { method: 'POST', body: '{}' };
         const options = { retry: 'none' } as const;
-        const storagePrototype = browser.window.Storage.prototype;
+        const storagePrototype: Storage = browser.window.Storage.prototype;
         const getItem = storagePrototype.getItem;
         let restoreReadBoundary: (() => void) | undefined;
         const operation = entry === 'prepared' ? apiSocket.request(writePath, init, options) : serverFetch(writePath, init, options);

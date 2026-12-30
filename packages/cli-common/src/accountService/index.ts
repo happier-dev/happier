@@ -1,4 +1,5 @@
 import { OpenedAccountDirectoryHomeEntryV1Schema, type OpenedAccountDirectoryHomeEntryV1 } from '@happier-dev/protocol/auth/openedAccountDirectoryHome';
+import { normalizeAccountServiceEndpoint } from '@happier-dev/protocol/auth/accountServiceEndpoint';
 import type { HomeSignInServicePolicyV1 } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import {
   ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES,
@@ -36,7 +37,7 @@ export type EffectiveSignInService =
 
 export function resolveEffectiveSignInService(input: Readonly<{
   targetContext:
-    | Readonly<{ kind: 'home'; target: HomeTargetInput; policy?: HomeSignInServicePolicyV1 }>
+    | Readonly<{ kind: 'home'; target: HomeTargetInput; policy?: HomeSignInServicePolicyV1; selfEndpoint?: string }>
     | Readonly<{ kind: 'none' }>;
   deviceSelection?: Readonly<{ endpoint: string; expectedServerIdentityId?: string }>;
   builtInNoTargetDefault?: Readonly<{ endpoint: string; expectedServerIdentityId?: string }>;
@@ -44,7 +45,11 @@ export function resolveEffectiveSignInService(input: Readonly<{
   if (input.targetContext.kind === 'home') {
     const policy = input.targetContext.policy;
     if (!policy || policy.mode === 'disabled') return { kind: 'not_offered' };
-    if (policy.mode === 'self') return { kind: 'self', target: input.targetContext.target };
+    if (policy.mode === 'self') {
+      return input.targetContext.selfEndpoint && !normalizeAccountServiceEndpoint(input.targetContext.selfEndpoint)
+        ? { kind: 'not_offered' }
+        : { kind: 'self', target: input.targetContext.target };
+    }
     return {
       kind: 'external',
       endpoint: policy.endpoint,
@@ -248,7 +253,7 @@ export async function adoptAccountServiceDirectoryHomes(input: Readonly<{
   const failures: Array<AccountServiceDirectoryAdoptionTarget & Readonly<{ error: unknown }>> = [];
   for (const home of input.homes) {
     if (input.shouldCancel?.()) return { kind: 'cancelled', adopted, failures };
-    const target = { homeServerIdentityId: home.homeServerIdentityId, label: home.label };
+    const target = { homeServerIdentityId: home.homeServerIdentityId, label: home.label ?? home.canonicalServerUrl };
     try {
       await input.adoptHome(home);
       adopted.push(target);

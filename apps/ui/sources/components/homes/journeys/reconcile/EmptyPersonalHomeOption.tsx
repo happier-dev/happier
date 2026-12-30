@@ -9,20 +9,20 @@ import { t } from '@/text';
 import { useEmptyPersonalHomeRemoval, type EmptyPersonalHomeRemoval } from '../useEmptyPersonalHomeRemoval';
 
 /**
- * The choice to remove the empty Personal Home when the sheet commits (on by default), and what that
+ * The choice to remove the empty Personal Home when the flow commits, and what that
  * commit runs. `removal` is null — and the row absent — unless the Home itself said it is empty.
  */
-export function useEmptyPersonalHomeChoice(personal: ServerProfile | null): Readonly<{
+export function useEmptyPersonalHomeChoice(personal: ServerProfile | null, initiallySelected = true): Readonly<{
     removal: EmptyPersonalHomeRemoval | null;
     remove: boolean;
     setRemove: (next: boolean) => void;
     /** Runs the removal when it is offered and chosen; safe to call either way. */
-    commit: () => Promise<void>;
+    commit: (isCurrent?: () => boolean) => Promise<void>;
 }> {
     const removal = useEmptyPersonalHomeRemoval(personal);
-    const [remove, setRemove] = React.useState(true);
-    const commit = React.useCallback(async () => {
-        if (removal && remove) await removal.remove();
+    const [remove, setRemove] = React.useState(initiallySelected);
+    const commit = React.useCallback(async (isCurrent?: () => boolean) => {
+        if (removal && remove) await removal.remove(isCurrent);
     }, [remove, removal]);
     return { removal, remove, setRemove, commit };
 }

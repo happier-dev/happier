@@ -8,7 +8,7 @@ import { t } from '@/text';
 
 import {
     CEILING_PRESET_BYTES, CEILING_WARN_PRESETS, LEFT_BEHIND_GRACE_PRESETS_MS, describeCeilingUnavailable, describeLeftBehindRow,
-    formatGuardCeiling, formatGuardGrace, parseCustomCeilingBytes, parseCustomGuardGrace, parseCustomWarnPercent,
+    formatCustomCeilingInput, formatGuardCeiling, formatGuardGrace, parseCustomCeilingBytes, parseCustomGuardGrace, parseCustomWarnPercent,
 } from './guardPresentation';
 import { GuardChoiceRow, GuardSelectRow, ReadOnlyValue } from './guardRows';
 import type { GuardRowId } from './useGuardPolicy';
@@ -102,7 +102,7 @@ export const LimitsAndPowerSection = React.memo(function LimitsAndPowerSection(p
                 <GuardSelectRow<number | null> testID="machine-guard-ceiling" title={t('machineGuard.limits.ceilingTitle')} subtitle={t('machineGuard.limits.ceilingHelp')}
                     label={t('machineGuard.limits.ceilingLabel')} value={ceiling.bytes} format={formatGuardCeiling} presets={[null, ...CEILING_PRESET_BYTES]}
                     custom={{ title: t('machineGuard.limits.customCeiling.title'), body: t('machineGuard.limits.customCeiling.body'),
-                        invalid: t('machineGuard.limits.customCeiling.invalid'), defaultValue: ceiling.bytes === null ? '' : formatGuardCeiling(ceiling.bytes), parse: parseCustomCeilingBytes }}
+                        invalid: t('machineGuard.limits.customCeiling.invalid'), defaultValue: formatCustomCeilingInput(ceiling.bytes), parse: parseCustomCeilingBytes }}
                     editable={editable && ceilingCapability !== null} failed={failure('ceiling')} awaiting={awaiting('ceiling')}
                     onChange={bytes => save('ceiling', { sessionMemoryCeiling: { bytes } })} />
             )}

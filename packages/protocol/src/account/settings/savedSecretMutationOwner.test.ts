@@ -914,7 +914,8 @@ describe('classified legacy credential import', () => {
     const result = rewrite(raw, { source: { kind: 'profile-environment-variable', profileId: 'legacy', envName: 'TOKEN' },
       sharedSecretRef: 'happier:shared-secret:v1:imported' });
     expect(result.value).toBe('private-literal');
-    expect(result.settings.profiles[0]).toEqual({ ...raw.profiles[0], environmentVariables: [
+    expect(result.settings.profiles[0]).toEqual({ ...raw.profiles[0],
+      envVarRequirements: [{ name: 'TOKEN', kind: 'secret', required: true }], environmentVariables: [
       { name: 'TOKEN', value: '${TOKEN}', isSecret: true }, { name: 'MODE', value: 'dev' }] });
     expect(result.settings.profiles[1]).toBe(sibling);
     expect(result.settings.machineLogin).toBe(raw.machineLogin);
@@ -942,7 +943,10 @@ describe('classified legacy credential import', () => {
     const sourceCatalog = { profileRecords: [staged.record, sibling.record], profileRows: [staged, sibling] };
     const result = rewrite({ profiles: [rawProfile] }, input, sourceCatalog);
     expect(result.profileRows?.[0]).toMatchObject({ revision: 4, record: { enabled: false,
-      definition: { profile: { environmentVariables: [{ name: 'TOKEN', value: '${TOKEN}', isSecret: true }] } },
+      definition: { profile: {
+        environmentVariables: [{ name: 'TOKEN', value: '${TOKEN}', isSecret: true }],
+        envVarRequirements: [{ name: 'TOKEN', kind: 'secret', required: true }],
+      } },
       secretBindings: { OTHER: 'other-personal', TOKEN: input.sharedSecretRef } } });
     expect(result.profileRows?.[1]).toBe(sibling);
     expect(staged.record.secretBindings).toEqual({ OTHER: 'other-personal' });
@@ -1092,18 +1096,14 @@ describe('Voice source mutation resource-use admission', () => {
     expect(resolveVoiceCredentialSource(result.settings, null).savedSecret?.secretId).toBe(sharedA);
   });
 
-  it('refuses replacement without full opened catalogs even when no old slot-local secret needs deletion', () => {
+  it('replaces a Voice binding using only the Connected Account purpose destination', () => {
+    const replacement = { ...secret, id: 'new-voice-secret' };
     const mutation = { ...sourceMutation, savedSecretMutation: { kind: 'replaceVoiceCredentialSecret' as const,
-      target, expectedSecretId: null, expectedSecretUpdatedAt: null, secret: { ...secret, id: 'new-voice-secret' } } };
-    expect(() => savedSecretOwner.applySavedSecretCatalogVoiceCredentialSourceMutationV1({}, mutation,
-      voiceDeclaration, purposes)).toThrowError(expect.objectContaining({ code: 'saved_secret_reference_invalid' }));
-    const full = { ...purposes, profileRecords: [], mcp: null, acp: null, providerConnections: null,
-      connectedConfigurations: null };
-    expect(savedSecretOwner.applySavedSecretCatalogVoiceCredentialSourceMutationV1({}, mutation,
-      voiceDeclaration, full).settings.secrets).toEqual([mutation.savedSecretMutation.secret]);
-    expect(() => savedSecretOwner.applySavedSecretCatalogVoiceCredentialSourceMutationV1({}, mutation,
-      voiceDeclaration, { ...full, profileRecords: [{ invalid: true }] } as never))
-      .toThrowError(expect.objectContaining({ code: 'saved_secret_reference_invalid' }));
+      target, expectedSecretId: null, expectedSecretUpdatedAt: null, secret: replacement } };
+    const result = savedSecretOwner.applySavedSecretCatalogVoiceCredentialSourceMutationV1({}, mutation,
+      voiceDeclaration, purposes);
+    expect(result.settings.secrets).toEqual([replacement]);
+    expect(resolveVoiceCredentialSource(result.settings, null).savedSecret?.secretId).toBe(replacement.id);
   });
 
   it('requires only changed or newly activated next selected shared references, not revoked or unrelated old refs', () => {
@@ -1736,82 +1736,35 @@ describe('Account Settings SavedSecret mutation owner', () => {
     });
   });
 
-  it('erases one plugin binding set through the canonical census without deleting shared or user-owned SavedSecrets', () => {
-    const orphan = { ...secret, id: 'secret-plugin-orphan', name: 'Plugin orphan' };
-    const shared = { ...secret, id: 'secret-plugin-shared', name: 'Shared with sibling' };
-    const userOwned = { ...secret, id: 'secret-user-owned', name: 'Selected by user' };
-    const siblingOwned = { ...secret, id: 'secret-sibling-owned', name: 'Sibling-owned' };
-    const settings = {
-      secrets: [orphan, shared, userOwned, siblingOwned],
-      pluginSecretBindingsV1: {
-        '["acme.erase","account","first"]': {
-          pluginId: 'acme.erase',
-          custody: 'account',
-          localId: 'first',
-          savedSecretId: orphan.id,
-          createdForBinding: true,
-        },
-        '["acme.erase","account","second"]': {
-          pluginId: 'acme.erase',
-          custody: 'account',
-          localId: 'second',
-          savedSecretId: orphan.id,
-          createdForBinding: false,
-        },
-        '["acme.erase","account","shared"]': {
-          pluginId: 'acme.erase',
-          custody: 'account',
-          localId: 'shared',
-          savedSecretId: shared.id,
-          createdForBinding: true,
-        },
-        '["acme.erase","account","selected"]': {
-          pluginId: 'acme.erase',
-          custody: 'account',
-          localId: 'selected',
-          savedSecretId: userOwned.id,
-          createdForBinding: false,
-        },
-        '["sibling.plugin","account","shared"]': {
-          pluginId: 'sibling.plugin',
-          custody: 'account',
-          localId: 'shared',
-          savedSecretId: shared.id,
-          createdForBinding: false,
-        },
-        '["sibling.plugin","account","owned"]': {
-          pluginId: 'sibling.plugin',
-          custody: 'account',
-          localId: 'owned',
-          savedSecretId: siblingOwned.id,
-          createdForBinding: true,
-        },
-      },
+  it('erases only the selected plugin bindings and retains the personal SavedSecret', () => {
+    const target = { pluginId: 'acme.erase', localId: 'selected' };
+    const sibling = { pluginId: 'sibling.plugin', localId: 'token' };
+    const bound = applyAccountSettingsSavedSecretMutation({
+      secrets: [secret],
       untouchedFutureRoot: { preserve: true },
-    };
-
-    const result = eraseAccountSettingsPluginSecretBindings(settings, 'acme.erase');
-
-    expect(result.removedBindingCount).toBe(4);
-    expect(result.removedSavedSecretCount).toBe(1);
-    expect((result.settings.secrets as Array<{ id: string }>).map(({ id }) => id))
-      .toEqual([shared.id, userOwned.id, siblingOwned.id]);
-    expect(result.settings.pluginSecretBindingsV1).toEqual({
-      '["sibling.plugin","account","owned"]': {
-        pluginId: 'sibling.plugin',
-        custody: 'account',
-        localId: 'owned',
-        savedSecretId: siblingOwned.id,
-        createdForBinding: true,
-      },
-      '["sibling.plugin","account","shared"]': {
-        pluginId: 'sibling.plugin',
-        custody: 'account',
-        localId: 'shared',
-        savedSecretId: shared.id,
-        createdForBinding: false,
-      },
+    }, {
+      kind: 'bindPluginSecret',
+      target,
+      expectedSecretId: null,
+      expectedSecretUpdatedAt: null,
+      secretId: secret.id,
     });
+    const siblingRef = 'happier:shared-secret:v1:sibling-resource';
+    const settings = applyAccountSettingsSavedSecretMutation(bound.settings, {
+      kind: 'replacePluginSecret',
+      target: sibling,
+      expectedSecretId: null,
+      expectedSecretUpdatedAt: null,
+      secretId: siblingRef,
+    }).settings;
+
+    const result = eraseAccountSettingsPluginSecretBindings(settings, target.pluginId);
+
+    expect(result.removedBindingCount).toBe(1);
+    expect(result.removedSavedSecretCount).toBe(0);
+    expect(resolveAccountSettingsPluginSecretBinding(result.settings, target)).toBeNull();
+    expect(resolveAccountSettingsPluginSecretBinding(result.settings, sibling)?.savedSecretId).toBe(siblingRef);
+    expect(result.settings.secrets).toEqual([secret]);
     expect(result.settings.untouchedFutureRoot).toEqual({ preserve: true });
   });
 
@@ -1867,7 +1820,7 @@ describe('Account Settings SavedSecret mutation owner', () => {
           custody: 'account',
           localId: 'webhook-token',
           savedSecretId: secret.id,
-          createdForBinding: true,
+          createdForBinding: false,
         },
       },
     };
@@ -2100,7 +2053,7 @@ describe('Account Settings SavedSecret mutation owner', () => {
     });
 
     expect(result.settings).toMatchObject({
-      secrets: [{ id: replacement.id }],
+      secrets: [{ id: replacement.id }, { id: secret.id }],
       voiceSettingsV1: {
         credentialBindings: [{
           contribution: voiceContribution,
@@ -2850,37 +2803,40 @@ describe('Account Settings SavedSecret mutation owner', () => {
     expect(unbound.settings.secrets).toEqual(before.secrets);
   });
 
-  it('atomically removes one Voice binding and deletes its secret only when no sibling still references it', () => {
-    const exclusive = {
-      ...referencedSettings(),
-      secretBindingsByProfileId: {},
-      providerSettingsV1: { v: 1, secretBindingsByConnectionId: {} },
-      voice: { credentialBindings: [] },
-      mcpServersSettingsV1: { v: 1, servers: [], bindings: [] },
-      acpCatalogSettingsV1: { v: 2, backends: [] },
-      connectedAccountServiceConfigurationsV1: { v: 1, entries: [] },
-    };
-    const result = applyAccountSettingsSavedSecretMutation(exclusive, {
-      kind: 'removeVoiceCredentialSecret',
-      target: {
+  it.each(['remove', 'replace'] as const)(
+    'can %s a Voice binding while retaining the key used by a separate catalog',
+    (operation) => {
+      const target = {
         contribution: voiceContribution,
         credentialSlotId: 'api_key',
         machineId: null,
-      },
-      expectedSecretId: secret.id,
-      expectedSecretUpdatedAt: 1,
-    });
+      };
+      const before = applyAccountSettingsSavedSecretMutation({ secrets: [secret] }, {
+        kind: 'bindVoiceCredentialSavedSecret', target, secretId: secret.id,
+        expectedSecretId: null, expectedSecretUpdatedAt: null,
+      }).settings;
+      const mcp = McpServerCatalogV1Schema.parse({ v: 1, servers: [{
+        id: 'tool', name: 'tool', transport: 'http',
+        remote: { url: 'https://example.test/mcp', headers: { Authorization: { t: 'savedSecret', secretId: secret.id } } },
+        env: {}, createdAt: 1, updatedAt: 1,
+      }], bindings: [] });
+      const catalogs = { profileRecords: [], mcp };
+      expect(listAccountSettingsSavedSecretReferences(before, secret.id, catalogs).map(ref => ref.owner))
+        .toEqual(expect.arrayContaining(['voice', 'mcp']));
 
-    expect(result.settings.secrets).toEqual([]);
-    expect(result.settings.voiceSettingsV1).toMatchObject({
-      credentialBindings: [{
-        contribution: voiceContribution,
-        credentialSlotId: 'api_key',
-        credentialSource: { kind: 'savedSecret' },
-        credentialBindings: {},
-      }],
-    });
-  });
+      const expectation = { target, expectedSecretId: secret.id, expectedSecretUpdatedAt: 1 };
+      const replacement = { ...unrelatedSecret, id: 'replacement-key', createdAt: 2, updatedAt: 2 };
+      const result = applyAccountSettingsSavedSecretMutation(before, operation === 'remove'
+        ? { kind: 'removeVoiceCredentialSecret', ...expectation }
+        : { kind: 'replaceVoiceCredentialSecret', ...expectation, secret: replacement });
+
+      expect(resolveAccountSettingsVoiceCredentialSecret(result.settings, target).exactSecretId)
+        .toBe(operation === 'remove' ? null : replacement.id);
+      expect(listAccountSettingsSavedSecretReferences(result.settings, secret.id, catalogs).map(ref => ref.owner))
+        .toEqual(['mcp']);
+      expect(result.settings.secrets).toEqual(operation === 'remove' ? [secret] : [replacement, secret]);
+    },
+  );
 
   it('rejects a stale Voice target before creating or deleting any SavedSecret', () => {
     expect(() => applyAccountSettingsSavedSecretMutation(referencedSettings(), {

@@ -8,6 +8,7 @@ import {
   AttentionDeliveryPolicyV1Schema,
   DEFAULT_ATTENTION_DELIVERY_POLICY_V1,
   DEFAULT_ATTENTION_PREVIEW_BEHAVIOR,
+  MACHINE_NOTIFICATION_TOPIC_EVENT_IDS,
   normalizeAttentionDeliveryEventId,
   resolveHappierNotificationSoundId,
   type AttentionDeliveryChannelConfig,
@@ -358,7 +359,10 @@ export function resolveAttentionDeliveryPolicyDecision(
   if (channelConfig.enabled === false) {
     return buildDecision({ ...base, delivery: 'suppress', reason: 'channel_disabled' });
   }
-  if (channelEventConfig.enabled === false) {
+  // The Machines push setting is stored as the service_health event preference.
+  const machinesPushDisabled = channel === 'expo_push' && channelConfig.events.service_health?.enabled === false
+    && MACHINE_NOTIFICATION_TOPIC_EVENT_IDS.some(id => id === event);
+  if (channelEventConfig.enabled === false || machinesPushDisabled) {
     return buildDecision({ ...base, delivery: 'suppress', reason: 'event_disabled' });
   }
   const follow = params.follow ? resolveFollowDeliveryV1(params.follow)
@@ -373,16 +377,11 @@ export function resolveAttentionDeliveryPolicyDecision(
   if (params.terminalFrontmost === true && shouldSuppressForTerminalFrontmost(channel)) {
     return buildDecision({ ...base, delivery: 'suppress', reason: 'terminal_frontmost' });
   }
-  if (
-    params.foregroundState === 'foreground'
+  const restrictInForeground = params.foregroundState === 'foreground'
     && (channel === 'expo_push' || channel === 'local_notification')
-    && policy.foregroundBehavior !== 'full'
-  ) {
-    return buildDecision({
-      ...base,
-      delivery: policy.foregroundBehavior === 'silent' ? 'silent' : 'suppress',
-      reason: 'foreground_suppressed',
-    });
+    && policy.foregroundBehavior !== 'full';
+  if (restrictInForeground && policy.foregroundBehavior === 'off') {
+    return buildDecision({ ...base, delivery: 'suppress', reason: 'foreground_suppressed' });
   }
   if (quietHoursActive) {
     const behavior =
@@ -393,9 +392,12 @@ export function resolveAttentionDeliveryPolicyDecision(
           ?? channelConfig.quietHoursBehavior
           ?? ATTENTION_DELIVERY_CHANNEL_DEFAULT_QUIET_HOURS_BEHAVIOR[channel as AttentionDeliveryChannelId]
           ?? 'suppress';
-    if (behavior !== 'deliver') {
+    if (behavior === 'suppress' || (behavior === 'silent' && !restrictInForeground)) {
       return buildDecision({ ...base, delivery: behavior, reason: 'quiet_hours' });
     }
+  }
+  if (restrictInForeground) {
+    return buildDecision({ ...base, delivery: 'silent', reason: 'foreground_suppressed' });
   }
 
   return buildDecision({ ...base, delivery: 'deliver', reason: 'deliver' });

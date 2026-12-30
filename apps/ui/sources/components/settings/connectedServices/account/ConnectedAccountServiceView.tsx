@@ -101,7 +101,7 @@ import {
     captureActiveServerAccountScopeCurrentness,
 } from '@/sync/domains/scope/activeServerAccountScope';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
-import { subscribeToConnectedAccountOAuthSettlement } from '@/sync/ops/connectedAccounts/connectedAccountOAuthCallback';
+import { readConnectedAccountBrokerReturn, subscribeToConnectedAccountBrokerReturn, subscribeToConnectedAccountOAuthSettlement } from '@/sync/ops/connectedAccounts/connectedAccountOAuthCallback';
 
 import {
     readConnectedServiceSettingsErrorCode,
@@ -129,7 +129,7 @@ import { resolveConnectedServiceRegistryEntryDisplayName } from '../model/resolv
 import { ConnectedServiceMark } from '../ConnectedServiceMark';
 import { getConnectedAccountAuthentication, readConnectedServiceDeclaredCapabilities, type ConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { CONNECTED_ACCOUNT_CONNECTION_TEST_CAPABILITY, isAccountDirectConnectedAccountModeV1, listConnectedAccountSecretCredentialKeysV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
-import { resolveAccountDirectSaveTarget } from './accountDirectSaveTarget';
+import { resolveAccountDirectSaveTarget, type AccountDirectSaveTarget } from './accountDirectSaveTarget';
 import { randomUUID } from '@/platform/randomUUID';
 import { filterConnectedAccountSetupModesByKind, rankConnectedAccountSetupModes, resolveConnectedAccountLeadModeId, resolveConnectedAccountSetupMode } from '../setup/rankConnectedAccountSetupModes';
 import { ConnectedServiceBrowserHandoff, ConnectedServiceSetupFlowActions, ConnectedServiceSetupFlowBody } from '../setup/ConnectedServiceSetupFlowBody';
@@ -166,7 +166,9 @@ function resolveManualReconnectMethods(
     const savedManualMode = authentication?.modes.find(mode => mode.id === savedModeId);
     if (savedManualMode?.kind !== 'manual') return null;
     const defaultReconnectMode = authentication?.modes.find(mode => mode.id === authentication.defaultModeId);
-    return defaultReconnectMode?.kind === 'oauthAuthorizationCode' ? { savedManualMode, defaultReconnectMode } : null;
+    // Browser-issued fixed keys belong under Add when the saved method is a pasted key.
+    return defaultReconnectMode?.kind === 'oauthAuthorizationCode' && defaultReconnectMode.credentialKind !== 'token'
+        ? { savedManualMode, defaultReconnectMode } : null;
 }
 
 function asStringParam(value: unknown): string {
@@ -460,6 +462,7 @@ const ConnectedAccountServiceController = React.memo(
         ? profile.connectedAccountsV4.find(account => account.ref.accountId === panelIntent.accountId
             && account.ref.service.pluginId === service.pluginId && account.ref.service.localId === service.localId) ?? null
         : null;
+    const reconnectDraftTarget = React.useRef<(Extract<AccountDirectSaveTarget, { kind: 'save' }> & { modeId: string }) | null>(null);
     const manualReconnectMethods = configurationRepair ? null
         : resolveManualReconnectMethods(serviceDeclaration, reconnectedAccount?.authenticationModeId);
     const serviceCapabilities = service ? readConnectedServiceDeclaredCapabilities(service, connectedServicesRegistry) : null;
@@ -567,7 +570,7 @@ const ConnectedAccountServiceController = React.memo(
         service, selectedMachineId: selectedDescriptionMachineId,
         ...(expectedActiveServer ? { expectedActiveServer } : {}),
         getSignal: getAccountSignal, assertCurrent: assertCapturedAccountCurrent,
-        isCurrent: isAccountControllerCurrent, onError: onDescriptionError,
+        isCurrent: isAccountControllerCurrent,
         enabled: !controllerProps.serviceFacts && exactRoute && accountDirectMode === null,
     });
     const accountServiceDescription = controllerProps.serviceFacts?.description ?? localServiceDescription;
@@ -719,17 +722,22 @@ const ConnectedAccountServiceController = React.memo(
     React.useEffect(() => {
         accountDirectIdRef.current = null;
     }, [accountDirectContext]);
+    const readAccountDirectTarget = React.useCallback((accounts: typeof profile.connectedAccountsV4) => {
+        if (!accountDirectMode || !service || !panelIntent) return null;
+        const target = resolveAccountDirectSaveTarget({ intent: panelIntent, service, modeId: accountDirectMode.id,
+            accounts, newAccountId: () => accountDirectIdRef.current ??= randomUUID() });
+        return target.kind === 'save' ? { ...target, modeId: accountDirectMode.id } : null;
+    }, [accountDirectMode, panelIntent, service]);
     const saveAccountCredential = React.useCallback(async (input: Parameters<React.ComponentProps<typeof ConnectedAccountManualForm>['onSubmit']>[0]): Promise<boolean> => {
         if (!accountDirectMode || !service || !panelIntent || !isAccountControllerCurrent()) return false;
         const draftEpoch = setupAttemptEpochRef.current;
         const displayName = input.displayName?.trim();
-        const target = resolveAccountDirectSaveTarget({ intent: panelIntent, service, modeId: accountDirectMode.id,
-            accounts: profile.connectedAccountsV4, newAccountId: () => accountDirectIdRef.current ??= randomUUID() });
-        if (target.kind !== 'save') { setErrorCode('connected_account_credential_changed'); return false; }
+        const target = panelIntent.kind === 'reconnect' ? reconnectDraftTarget.current : readAccountDirectTarget([]);
+        if (!target) { setErrorCode('connected_account_credential_changed'); return false; }
         setBusy(true);
         try {
             const result = await executeAction('connectedServices.accounts.credentials.save', {
-                account: target.account, modeId: accountDirectMode.id, fields: input.fields,
+                account: target.account, modeId: target.modeId, fields: input.fields,
                 ...(displayName ? { savedSecretName: displayName } : {}),
                 ...(input.selectedSecrets ? { selectedSecrets: input.selectedSecrets } : {}),
                 ...(target.expectedCredentialRevision ? { expectedCredentialRevision: target.expectedCredentialRevision } : {}),
@@ -748,7 +756,7 @@ const ConnectedAccountServiceController = React.memo(
             if (isAccountControllerCurrent() && draftEpoch === setupAttemptEpochRef.current) setErrorCode(readConnectedServiceSettingsErrorCode(error) ?? 'connected_service_request_failed');
             return false;
         } finally { if (isAccountControllerCurrent() && draftEpoch === setupAttemptEpochRef.current) setBusy(false); }
-    }, [accountDirectMode, getAccountSignal, completeSetup, executeAction, isAccountControllerCurrent, panelIntent, profile.connectedAccountsV4, renameAccount, service]);
+    }, [accountDirectMode, getAccountSignal, completeSetup, executeAction, isAccountControllerCurrent, panelIntent, readAccountDirectTarget, renameAccount, service, setErrorCode]);
     const retireNativeWork = useEventCallback(() => {
         // Account presentation stays mounted; only the exact machine's native work retires.
         flowGenerationRef.current += 1;
@@ -814,7 +822,9 @@ const ConnectedAccountServiceController = React.memo(
     const { present: presentAccountIdentity } = useConnectedAccountIdentityPrivacy();
     const focusedAccountId = route?.focus?.kind === 'account' ? route.focus.accountId
         : configurationRepair && panelIntent?.kind === 'reconnect' ? panelIntent.accountId : null;
+    const pendingReconnectAccountId = panelIntent?.kind === 'reconnect' ? panelIntent.accountId : focusedAccountId;
     const focusedPool = route?.focus?.kind === 'group';
+    const discoversPendingSignIn = !route?.focus || route.focus.kind === 'account';
     const machineAccounts = React.useMemo<
         readonly ConnectedAccountServiceProfile[]
     >(() => {
@@ -1073,7 +1083,8 @@ const ConnectedAccountServiceController = React.memo(
         }
         if (response.status === 'awaitingDeviceAuthorization') deviceCodeRef.current = response;
         else if (response.status !== 'pending' || deviceCodeRef.current?.attemptId !== response.attemptId) deviceCodeRef.current = null;
-        setAttempt(response);
+        setAttempt(current => current?.status === 'awaitingOAuth' && current.brokerEntryDigest
+            && response.status === 'unavailable' && response.attemptId === current.attemptId ? current : response);
         if (isTerminalAttempt(response)) {
             if (response.status === 'connected' || response.status === 'cancelled') {
                 setPendingIntent(null);
@@ -1096,8 +1107,11 @@ const ConnectedAccountServiceController = React.memo(
             setAttempt(null);
             setConfiguration(null);
             completeSetup(response.account, response.includesApiKey ? { includesApiKey: response.includesApiKey } : undefined);
-            // The new account joins the Collection; the setup flow closes.
-            await refreshDescription();
+            // Closing the completed setup can cancel this follow-up read.
+            const signal = getLifecycleSignal();
+            await refreshDescription(signal).catch(error => {
+                if (isControllerCurrent() && !signal.aborted) onDescriptionError(error);
+            });
             return;
         }
         if (
@@ -1115,10 +1129,10 @@ const ConnectedAccountServiceController = React.memo(
         } else if (!options?.retainUnresolvedError) {
             setErrorCode(null);
         }
-    }, [cancelDiscardedAttempt, completeSetup, isControllerCurrent, readConfiguration, refreshDescription, renameAccount, setSubmittedManualDraft]);
+    }, [cancelDiscardedAttempt, completeSetup, getLifecycleSignal, isControllerCurrent, onDescriptionError, readConfiguration, refreshDescription, renameAccount, setSubmittedManualDraft]);
 
     React.useEffect(() => {
-        if (attempt?.status !== 'awaitingOAuth' || !attempt.authorizationUrl || !('scope' in accountLifetime)) return;
+        if (attempt?.status !== 'awaitingOAuth' || attempt.brokerEntryDigest || !attempt.authorizationUrl || !('scope' in accountLifetime)) return;
         const requestEpoch = setupAttemptEpochRef.current;
         return subscribeToConnectedAccountOAuthSettlement({ serverId: accountLifetime.scope.serverId,
             expectedAccountId: accountLifetime.scope.accountId }, attempt.authorizationUrl, response => {
@@ -1127,10 +1141,12 @@ const ConnectedAccountServiceController = React.memo(
     }, [acceptAttemptResponse, accountLifetime, attempt]);
 
     React.useEffect(() => {
-        if (defersManualReconnect) return;
+        // Pool pages open their own Connect sheet. Only service and account pages restore in place.
+        if (!discoversPendingSignIn || defersManualReconnect) return;
         if (!resumeAttemptId && panelIntent?.kind === 'add' && !hasExplicitAuthenticationIntent && !preparesInitialClientConfiguration && !restoresInitialDeviceAttempt) return;
         if ((!description && !restoresInitialDeviceAttempt) || !service || !serverId || machineRequired && !machineId || attempt || busy) return;
-        const scopeKey = JSON.stringify([serverId, machineRequired ? machineId : null, service.pluginId, service.localId]);
+        const scopeKey = JSON.stringify([serverId, machineRequired ? machineId : null, service.pluginId, service.localId,
+            pendingReconnectAccountId, resumeAttemptId]);
         if (discoveredScopeRef.current === scopeKey) return;
         discoveredScopeRef.current = scopeKey;
         const generation = flowGenerationRef.current;
@@ -1159,9 +1175,13 @@ const ConnectedAccountServiceController = React.memo(
             // An explicit method choice wins over an older, still-cancelling attempt.
             const pending = resumeAttemptId
                 ? listed.attempts.find(candidate => candidate.attemptId === resumeAttemptId)
-                : listed.attempts.find(candidate => restoresInitialDeviceAttempt
-                    ? candidate.kind === 'device' && candidate.intent === 'connect'
-                    : activeModeId === null || candidate.modeId === activeModeId);
+                : listed.attempts.find(candidate => (
+                    pendingReconnectAccountId === null
+                        ? candidate.intent === 'connect'
+                        : candidate.intent === 'reconnect' && candidate.reconnectAccountId === pendingReconnectAccountId
+                ) && (restoresInitialDeviceAttempt
+                    ? candidate.kind === 'device'
+                    : activeModeId === null || candidate.modeId === activeModeId));
             if (!pending) {
                 completed = true;
                 setNoPendingAttempt(true);
@@ -1193,9 +1213,10 @@ const ConnectedAccountServiceController = React.memo(
             if (!isControllerCurrent() || request.signal.aborted || generation !== flowGenerationRef.current) return;
             setActiveModeId(pending.modeId);
             setCollapsedRestoredAttemptId(pending.attemptId);
-            // Restored connects retain the same intent as a fresh begin, including after expiry.
             if (pending.intent === 'connect') {
                 setPendingIntent({ kind: 'connect', service, modeId: pending.modeId });
+            } else if (pending.reconnectAccountId) {
+                setPendingIntent({ kind: 'reconnect', account: { service, accountId: pending.reconnectAccountId } });
             }
             await acceptAttemptResponse(response, requestEpoch);
             completed = true;
@@ -1212,19 +1233,19 @@ const ConnectedAccountServiceController = React.memo(
                 discoveredScopeRef.current = null;
             }
         };
-    }, [acceptAttemptResponse, accountLifetime, activeModeId, assertCapturedAccountCurrent, attempt, busy, cancelDiscardedAttempt, defersManualReconnect, description, executeAction, expectedActiveServer, hasExplicitAuthenticationIntent, isControllerCurrent, getLifecycleSignal, machineId, machineRequired, panelIntent?.kind, preparesInitialClientConfiguration, restoresInitialDeviceAttempt, resumeAttemptId, serverId, service]);
+    }, [acceptAttemptResponse, accountLifetime, activeModeId, assertCapturedAccountCurrent, attempt, busy, cancelDiscardedAttempt, defersManualReconnect, description, discoversPendingSignIn, executeAction, expectedActiveServer, hasExplicitAuthenticationIntent, isControllerCurrent, getLifecycleSignal, machineId, machineRequired, panelIntent?.kind, pendingReconnectAccountId, preparesInitialClientConfiguration, restoresInitialDeviceAttempt, resumeAttemptId, serverId, service]);
 
     const runAuthentication = React.useCallback(async (
         command: Parameters<typeof runConnectedAccountAuthenticationAction>[0]['command'],
-    ): Promise<boolean> => {
-        if (!('scope' in accountLifetime) || !isControllerCurrent() || !serverId) return false;
+    ): Promise<ConnectedAccountAttemptResponse | null> => {
+        if (!('scope' in accountLifetime) || !isControllerCurrent() || !serverId) return null;
         const beginModeId = command.operation === 'beginConnect' ? command.modeId
             : command.operation === 'beginReconnect' ? visibleAccounts.find(account => account.ref.accountId === command.account.accountId
                 && account.ref.service.pluginId === command.account.service.pluginId
                 && account.ref.service.localId === command.account.service.localId)?.authenticationModeId : null;
         const nativeBegin = beginModeId !== null && beginModeId !== undefined && accountModeIds !== null
             && !accountModeIds.includes(beginModeId);
-        if (nativeBegin && !machineId) return false;
+        if (nativeBegin && !machineId) return null;
         const draftEpoch = setupAttemptEpochRef.current;
         setBusy(true);
         try {
@@ -1238,16 +1259,16 @@ const ConnectedAccountServiceController = React.memo(
                 command,
                 signal: getLifecycleSignal(),
             });
-            if (!isControllerCurrent()) return false;
+            if (!isControllerCurrent()) return null;
             await acceptAttemptResponse(response, draftEpoch);
-            return isControllerCurrent() && draftEpoch === setupAttemptEpochRef.current;
+            return isControllerCurrent() && draftEpoch === setupAttemptEpochRef.current ? response : null;
         } catch (error) {
-            if (!isControllerCurrent()) return false;
+            if (!isControllerCurrent()) return null;
             setErrorCode(readConnectedServiceSettingsErrorCode(error) ?? 'connected_account_daemon_unavailable',
                 command.operation === 'beginConnect' || command.operation === 'beginReconnect' ? 'load'
                     : command.operation === 'completeOAuth' ? 'oauthCompletion' : 'change',
                 readConnectedServiceSettingsErrorRequestId(error));
-            return false;
+            return null;
         } finally {
             if (isControllerCurrent()) setBusy(false);
         }
@@ -1264,6 +1285,15 @@ const ConnectedAccountServiceController = React.memo(
         visibleAccounts,
         serverId,
     ]);
+
+    React.useEffect(() => {
+        if (attempt?.status !== 'awaitingOAuth' || !attempt.brokerEntryDigest) return;
+        const { brokerEntryDigest, callbackUrl, attemptId } = attempt;
+        return subscribeToConnectedAccountBrokerReturn(callbackUrl, brokerEntryDigest, url => {
+            const completion = readConnectedAccountBrokerReturn(url, callbackUrl, brokerEntryDigest);
+            if (completion) void runAuthentication({ operation: 'completeOAuth', attemptId, completion });
+        });
+    }, [attempt, runAuthentication]);
 
     const beginIntent = React.useCallback(async (
         intent: PendingIntent,
@@ -1356,16 +1386,16 @@ const ConnectedAccountServiceController = React.memo(
         configuration?.mode ?? (canReadActiveMode ? descriptorModes.find(candidate => candidate.id === activeModeId) : null)
         ?? accountDirectMode ?? (panelIntent?.kind === 'add' ? selectedSetupMode : null);
     const activeModeKind = activeMode?.kind ?? null;
-    const submitManualAuthentication = useEventCallback((
+    const submitManualAuthentication = useEventCallback(async (
         attemptId: string,
         { fields, displayName, selectedSecrets }: Pick<NonNullable<typeof submittedManualDraftRef.current>, 'fields' | 'displayName' | 'selectedSecrets'>,
     ) => {
         const savedSecretName = listConnectedAccountSecretCredentialKeysV1(activeMode).size > 0 ? displayName?.trim() : undefined;
-        return runAuthentication({
+        return (await runAuthentication({
             operation: 'submitManual', attemptId, fields,
             ...(savedSecretName ? { savedSecretName } : {}),
             ...(selectedSecrets ? { selectedSecrets } : {}),
-        });
+        })) !== null;
     });
     const flowActive = Boolean(accountDirectMode || attempt || configuration || errorCode
         || panelIntent?.kind === 'add' && activeMode?.kind === 'manual');
@@ -1598,13 +1628,18 @@ const ConnectedAccountServiceController = React.memo(
             return reply.success ? reply.data : null;
         };
 
+        const providerRemovalNotice = profile.secretLocation === 'broker'
+            ? t('connectedServicesSettings.detailRemoveBrokerProviderAccess', { provider: brand })
+            : resolveConnectedAccountAccessMode(profile)?.kind === 'apiKey'
+                ? t('connectedServicesSettings.detailRemoveProviderKeyRevocation', { provider: brand })
+                : t('connectedServicesSettings.detailRemoveProviderSignOut', { provider: brand });
         setBusy(true);
         try {
             const confirmed = await Modal.confirm(t('connectedServicesSettings.detailRemoveAccount'),
                 [question, ...(presetsUsingAccount.length > 0 ? [t('connectedServicesSettings.detailRemovePresets', {
                     names: presetsUsingAccount.map(preset => preset.name).join(', ') })] : []),
                     t('connectedServicesSettings.detailRemoveSavedSecrets'),
-                    t('connectedServicesSettings.detailRemoveProviderSignOut', { provider: brand })].join('\n\n'), {
+                    providerRemovalNotice].join('\n\n'), {
                     confirmText: t('connectedServicesSettings.detailRemoveAccount'),
                     cancelText: t('common.cancel'), destructive: true,
                 });
@@ -1619,11 +1654,17 @@ const ConnectedAccountServiceController = React.memo(
                 if (!result || !isControllerCurrent()) return false;
             }
             if (result.status === 'revoked') {
-                if ('savedSecretCleanup' in result && result.savedSecretCleanup === 'incomplete') {
-                    await Modal.alertAsync(t('connectedServicesSettings.detailRemoveAccount'),
-                        'savedSecretCleanupReason' in result && result.savedSecretCleanupReason === 'unreadable_references'
-                            ? t('connectedServicesSettings.detailRemoveSavedSecretCleanupUnreadablePresets')
-                            : t('connectedServicesSettings.detailRemoveSavedSecretCleanupIncomplete'));
+                const cleanupNotice = 'savedSecretCleanup' in result && result.savedSecretCleanup === 'incomplete'
+                    ? ('savedSecretCleanupReason' in result && result.savedSecretCleanupReason === 'unreadable_references'
+                        ? t('connectedServicesSettings.detailRemoveSavedSecretCleanupUnreadablePresets')
+                        : t('connectedServicesSettings.detailRemoveSavedSecretCleanupIncomplete'))
+                    : undefined;
+                const instruction = result.revocationInstruction;
+                if (instruction || cleanupNotice) {
+                    await Modal.alertAsync(
+                        instruction ? t('connectedServicesSettings.detailAccountRemoved') : t('connectedServicesSettings.detailRemoveAccount'),
+                        [instruction, cleanupNotice].filter(Boolean).join('\n\n'),
+                    );
                 }
                 return true;
             }
@@ -1732,6 +1773,23 @@ const ConnectedAccountServiceController = React.memo(
             || !credentialWriteAllowed || machineRequired && !machineId || !isControllerCurrent()) return;
         configureOpened.current = configureAccount({ service, accountId: focusedAccountId });
     }, [configureRequested, service, focusedAccountId, credentialWriteAllowed, machineRequired, machineId, isControllerCurrent, configureAccount]);
+
+    const combinedFlowActive = panelIntent?.kind === 'add' || pendingIntent !== null || configurationContinuationAttemptId !== null;
+    const combinesManualConfiguration = activeMode?.kind === 'manual' && activeMode.configuration !== undefined && combinedFlowActive;
+    // The key form is on screen: a failure then stands with it, above its footer, instead of below the sheet.
+    const manualFormShown = !setupCompleted && activeMode?.kind === 'manual' && (attempt?.status === 'awaitingManual' || Boolean(accountDirectMode)
+        || combinesManualConfiguration && (configuration !== null || combinedDraftSubmitted)
+        || panelIntent?.kind === 'add' && !attempt);
+    const reconnectDraftOpen = manualFormShown && accountDirectMode !== null && panelIntent?.kind === 'reconnect';
+    React.useLayoutEffect(() => () => {
+        reconnectDraftTarget.current = null;
+    }, [accountDirectContext, reconnectDraftOpen]);
+    React.useLayoutEffect(() => {
+        // Bind the first available revision to this draft, even if the account list arrived late.
+        if (reconnectDraftOpen && reconnectedAccount && !reconnectDraftTarget.current) {
+            reconnectDraftTarget.current = readAccountDirectTarget([reconnectedAccount]);
+        }
+    }, [readAccountDirectTarget, reconnectDraftOpen, reconnectedAccount]);
 
     if (controllerProps.panel && (!exactRoute || !service)) {
         return <ConnectedServiceSetupFlowBody state={connectedServicesRegistry.status === 'loading' ? 'preparing' : 'unknownService'} />;
@@ -1859,6 +1917,7 @@ const ConnectedAccountServiceController = React.memo(
         setAttempt(null);
         deviceCodeRef.current = null;
         accountDirectIdRef.current = null;
+        reconnectDraftTarget.current = null;
         setSubmittedManualDraft(null);
         setBusy(false);
         if (attemptId && attempt) {
@@ -1905,8 +1964,6 @@ const ConnectedAccountServiceController = React.memo(
             ...(homeWebappUrl ? { homeWebappUrl } : {}),
         }) },
     } : undefined;
-    const combinedFlowActive = panelIntent?.kind === 'add' || pendingIntent !== null || configurationContinuationAttemptId !== null;
-    const combinesManualConfiguration = activeMode?.kind === 'manual' && activeMode.configuration !== undefined && combinedFlowActive;
     // A submitted draft belongs to its flow; the next flow starts from the saved settings again.
     if (combinedDraftSubmitted && !combinedFlowActive) setCombinedDraftSubmitted(false);
     const holdsCombinedDraft = combinesManualConfiguration && combinedDraftSubmitted;
@@ -1938,13 +1995,33 @@ const ConnectedAccountServiceController = React.memo(
         setAttempt(null);
         completeSetup({ service, accountId: existingAccountId });
     };
-    // The key form is on screen: a failure then stands with it, above its footer, instead of below the sheet.
-    const manualFormShown = !setupCompleted && activeMode?.kind === 'manual' && (attempt?.status === 'awaitingManual' || Boolean(accountDirectMode)
-        || combinesManualConfiguration && (configuration !== null || combinedDraftSubmitted)
-        || panelIntent?.kind === 'add' && !attempt);
+    const refreshReconnectDraft = async () => {
+        if (!('scope' in accountLifetime) || !isAccountControllerCurrent()) return;
+        const draftEpoch = setupAttemptEpochRef.current;
+        const isCurrentDraft = () => isAccountControllerCurrent() && draftEpoch === setupAttemptEpochRef.current;
+        setBusy(true);
+        try {
+            const { refreshAccountProfileOnce } = await import('@/sync/engine/account/syncAccount');
+            await refreshAccountProfileOnce(accountLifetime, getAccountSignal(), refreshed => {
+                if (!isCurrentDraft()) return;
+                const target = readAccountDirectTarget(refreshed.connectedAccountsV4);
+                if (!target) return;
+                reconnectDraftTarget.current = target;
+                setErrorCode(null);
+            });
+        } catch {
+            // Keep the existing refusal and draft available for another explicit retry.
+        } finally {
+            if (isCurrentDraft()) setBusy(false);
+        }
+    };
     const recoverSetupError = () => {
         if (accountDirectMode) {
-            setErrorCode(null);
+            if (reconnectDraftOpen && (errorCode === 'connected_account_credential_changed' || errorCode === 'connect_credential_mutation_superseded')) {
+                void refreshReconnectDraft();
+            } else {
+                setErrorCode(null);
+            }
             return;
         }
         const draft = submittedManualDraftRef.current;
@@ -2069,15 +2146,16 @@ const ConnectedAccountServiceController = React.memo(
                     key={attempt.attemptId}
                     authorizationUrl={attempt.authorizationUrl ?? ''}
                     callbackUrl={attempt.callbackUrl}
+                    brokerEntryDigest={attempt.brokerEntryDigest}
                     allowRawAuthorizationCode={activeMode?.kind === 'oauthAuthorizationCode' && activeMode.allowRawAuthorizationCode === true}
                     submitting={busy}
                     navigation={navigation}
                     onCancel={panelCancel}
-                    onSubmit={(completion) => runAuthentication({
+                    onSubmit={async (completion) => (await runAuthentication({
                         operation: 'completeOAuth',
                         attemptId: attempt.attemptId,
                         completion,
-                    })}
+                    })) !== null}
                 />
             ) : null}
 
@@ -2100,10 +2178,18 @@ const ConnectedAccountServiceController = React.memo(
                         });
                     }}
                     onResume={async () => {
-                        await runAuthentication({
-                            operation: 'resumeDevice',
+                        if (!pendingIntent) return;
+                        const retired = await runAuthentication({
+                            operation: 'cancel',
                             attemptId: visibleDeviceCode.attemptId,
                         });
+                        if (retired?.status === 'cancelled'
+                            || retired?.status === 'unavailable' && (
+                                retired.code === 'connected_account_attempt_expired'
+                                || retired.code === 'connected_account_attempt_not_found'
+                            )) {
+                            await beginIntent(pendingIntent);
+                        }
                     }}
                 />
             ) : null}
@@ -2122,6 +2208,7 @@ const ConnectedAccountServiceController = React.memo(
                     configuredSecretFieldIds={
                         configuration.configuration.configuredSecretFieldIds
                     }
+                    allowInlineSecretRemoval={configuration.target.kind === 'account'}
                     secretRefs={configuration.target.kind === 'service'
                         ? configuration.configuration.secretRefs ?? {}
                         : undefined}
@@ -2131,6 +2218,10 @@ const ConnectedAccountServiceController = React.memo(
                     onCancel={panelCancel}
                     guide={clientGuide}
                     guideFieldId={clientGuide && activeMode?.kind === 'oauthAuthorizationCode' ? activeMode.clientConfiguration?.clientIdFieldId : undefined}
+                    saveNotice={configuration.target.kind === 'account' && !pendingIntent
+                        && activeMode.configuration.changeBehavior === 'reconnect'
+                        && activeMode.configuration.scopeSelectionFieldId === undefined
+                        ? t('connectedServices.account.configurationSignInAgain') : undefined}
                     onSubmit={saveConfiguration}
                 />
             ) : null}
@@ -2228,7 +2319,9 @@ const ConnectedAccountServiceController = React.memo(
             onPress: () => {
                 panelStartedRef.current = true;
                 panelRef.current?.onModeChange?.(startableMode.id);
-                void beginIntent({ kind: 'connect', service, modeId: startableMode.id });
+                void beginIntent(panelIntent.kind === 'reconnect' && !offersFreshOAuth
+                    ? { kind: 'reconnect', account: { service, accountId: panelIntent.accountId } }
+                    : { kind: 'connect', service, modeId: startableMode.id });
             },
         } : null;
         // A browser sign-in leads with where it goes (lab journey-deploy A2b): the service's mark and name, then what

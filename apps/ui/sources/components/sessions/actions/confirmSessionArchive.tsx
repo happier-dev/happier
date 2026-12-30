@@ -1,5 +1,5 @@
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
-import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
+import { readSessionLiveManagedSessionCountV1, readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import type { SessionArchiveActionResultV1 } from '@happier-dev/protocol/sessions/control/contract';
 import * as React from 'react';
 import { View } from 'react-native';
@@ -18,13 +18,15 @@ import { selectSessionReportSubtree } from '@/components/sessions/work/reportSub
 import { readSessionPresentationRecord, readSessionPresentationInputRelations, type SessionRelationRecord } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { t } from '@/text';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
+import type { SessionActionTarget } from './sessionActionTypes';
+import { describeSessionManagedEnds, needsSessionManagedArchiveConfirmation, readSessionManagedEnds } from './sessionManagedEndPresentation';
 
 /**
  * The archive scope choice for a Session (ORC R-04, §3.1 "Archiving a lead").
  *
  * A Session that leads others offers "Also archive N sub-sessions", off by default; archiving a lead
- * never archives its reports unless the person ticks it. A Session with no reports proceeds directly;
- * approval is owned by the Action policy. Both the header menu and the row menu use this choice.
+ * never archives its reports unless the person ticks it. A solo Session asks when Archive also
+ * deletes its computer. Approval is owned by the Action policy.
  */
 export type SessionArchiveConfirmation = Readonly<{ confirmed: boolean; alsoArchiveReports: boolean }>;
 
@@ -62,6 +64,8 @@ const stylesheet = StyleSheet.create((theme) => ({
 
 type SessionArchiveConfirmModalProps = CustomModalInjectedProps & Readonly<{
     reportCount: number;
+    leadConsequences: readonly string[];
+    cascadeConsequences: readonly string[];
     onResolve: (result: SessionArchiveConfirmation) => void;
 }>;
 
@@ -102,23 +106,28 @@ export function SessionArchiveConfirmModal(props: SessionArchiveConfirmModalProp
 
     return (
         <View style={styles.body}>
-            <Text style={styles.message}>{t('sessionInfo.archiveSessionConfirm')}</Text>
-            <View style={styles.option}>
-                <Text nativeID="session-archive-reports-label" style={styles.optionLabel}>
-                    {t('sessionWork.archive.alsoArchiveReports', { count: props.reportCount })}
-                </Text>
-                <Switch
-                    testID="session-archive-also-reports"
-                    accessibilityLabel={t('sessionWork.archive.alsoArchiveReports', { count: props.reportCount })}
-                    value={alsoArchiveReports}
-                    onValueChange={setAlsoArchiveReports}
-                />
-            </View>
+            <Text style={styles.message}>{[
+                t('sessionInfo.archiveSessionConfirm'),
+                ...(alsoArchiveReports ? props.cascadeConsequences : props.leadConsequences),
+            ].join('\n\n')}</Text>
+            {props.reportCount > 0 && (
+                <View style={styles.option}>
+                    <Text nativeID="session-archive-reports-label" style={styles.optionLabel}>
+                        {t('sessionWork.archive.alsoArchiveReports', { count: props.reportCount })}
+                    </Text>
+                    <Switch
+                        testID="session-archive-also-reports"
+                        accessibilityLabel={t('sessionWork.archive.alsoArchiveReports', { count: props.reportCount })}
+                        value={alsoArchiveReports}
+                        onValueChange={setAlsoArchiveReports}
+                    />
+                </View>
+            )}
         </View>
     );
 }
 
-type SessionArchiveLead = Readonly<{ leadSessionId: string; serverId: string | null }>;
+type SessionArchiveLead = Readonly<{ leadSessionId: string; serverId: string | null; lead?: SessionActionTarget['session'] }>;
 
 /**
  * A display-only estimate for the existing confirmation. The Action resolves current scope at execution;
@@ -133,14 +142,25 @@ function selectArchivableSessionReports(params: SessionArchiveLead): readonly Se
 }
 
 export async function confirmSessionArchive(params: SessionArchiveLead): Promise<SessionArchiveConfirmation> {
-    const reportCount = selectArchivableSessionReports(params).length;
-    if (reportCount <= 0) {
+    const reports = selectArchivableSessionReports(params).map(readSessionPresentationRecord);
+    const reportCount = params.lead?.managedSessions
+        ? readSessionLiveManagedSessionCountV1(params.lead.managedSessions)
+        : reports.length;
+    const ends = params.serverId ? await readSessionManagedEnds(
+        params.serverId, [params.leadSessionId, ...reports.map(session => session.id)], { lead: params.lead },
+    ) : [];
+    if (reportCount === 0 && !needsSessionManagedArchiveConfirmation(ends)) {
         return { confirmed: true, alsoArchiveReports: false };
     }
     return await new Promise<SessionArchiveConfirmation>((resolve) => {
         Modal.show({
             component: SessionArchiveConfirmModal,
-            props: { reportCount, onResolve: resolve },
+            props: {
+                reportCount,
+                leadConsequences: describeSessionManagedEnds(ends.filter(end => end.sessionId === params.leadSessionId)),
+                cascadeConsequences: describeSessionManagedEnds(ends),
+                onResolve: resolve,
+            },
         });
     });
 }

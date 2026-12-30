@@ -23,6 +23,7 @@ import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useExactHomeAccountSettings } from '@/activity/delivery/useExactHomeAccountSettings';
 import { useActivityPersonalSessionMembership } from '@/activity/source/activityPersonalSessionMembership';
+import { isSessionListQueryHomeCoverageComplete } from '@/sync/domains/session/listing/sessionListHomeObservation';
 import { useActivityBoundaryRefresh } from '@/activity/source/useActivityBoundaryRefresh';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeResolutions } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -265,6 +266,14 @@ function SupportedActivityBadgeRuntime({ changelogHasUnread }: Readonly<{ change
         serverSnapshotAllowed,
     ]);
 
+    const statesByServerId = personalSessionMembership.statesByServerId;
+    const everyHomeAnswered = badgeHomeServerIds.every((serverId) => {
+        const state = statesByServerId[serverId];
+        return state !== undefined && isSessionListQueryHomeCoverageComplete({
+            state, requestedQueryKey: state.requestedQueryKey, acceptFirstPage: true, acceptRetained: true,
+        });
+    });
+
     const badgeState = React.useMemo(() => {
         // Until one Home has answered with its own badge policy there is no truthful value to
         // write: clearing to 0 here would wipe a correct badge on every launch.
@@ -274,9 +283,10 @@ function SupportedActivityBadgeRuntime({ changelogHasUnread }: Readonly<{ change
         // bootstrap flag, the warm local source is whatever has landed so far, and the server
         // snapshot is fetched for the active Home alone. The badge the OS already shows was
         // written by whoever wrote last; replacing it with a number this app knows is short is
-        // worse than leaving it, so a corpus spanning several Homes waits for its coverage.
+        // worse than leaving it, so a corpus spanning several Homes waits until each has answered
+        // its first page, which carries the Sessions that wait however long the list behind it is.
         // One Home cannot be partial across Homes and never waits.
-        if (badgeHomeServerIds.length > 1 && !personalSessionMembership.coverageComplete) return null;
+        if (badgeHomeServerIds.length > 1 && !everyHomeAnswered) return null;
         if (localBadgeSnapshot.isDataReady || localBadgeSnapshot.hasLocalActivitySource) {
             return localBadgeSnapshot.localBadgeState;
         }
@@ -293,8 +303,8 @@ function SupportedActivityBadgeRuntime({ changelogHasUnread }: Readonly<{ change
         activeServer.generation,
         activeServer.serverId,
         badgeHomeServerIds,
+        everyHomeAnswered,
         localBadgeSnapshot,
-        personalSessionMembership.coverageComplete,
         serverBadgeSnapshot,
         serverSnapshotAllowed,
     ]);

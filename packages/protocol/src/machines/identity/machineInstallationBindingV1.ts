@@ -141,7 +141,7 @@ export function readOwnMachineExecutorKeyPinV1(input: Readonly<{
 
 /** The key that receives work for the Account's own Machine, Full or Restricted, only when the Account content root sealed exactly it. */
 export function readOwnMachineRecipientV1(input: Parameters<typeof readOwnMachineExecutorKeyPinV1>[0]):
-    Readonly<{ machineId: string; installationId: string; installationXWingPublicKey: string }> | null {
+    Readonly<{ machineId: string; installationId: string; installationPublicKey: string; installationXWingPublicKey: string }> | null {
     const { machine } = input;
     const xWing = MachineInstallationXWingPublicKeySchema.safeParse(machine.installationXWingPublicKey);
     if (!machine.installationId || typeof machine.installationPublicKey !== 'string' || !xWing.success) return null;
@@ -149,7 +149,10 @@ export function readOwnMachineRecipientV1(input: Parameters<typeof readOwnMachin
         expected: { homeId: input.homeId, accountId: input.accountId, machineId: machine.id, installationId: machine.installationId,
             installationPublicKey: decodeBase64(machine.installationPublicKey, 'base64'),
             installationXWingPublicKey: decodeBase64(xWing.data, 'base64url') } })
-        ? { machineId: machine.id, installationId: machine.installationId, installationXWingPublicKey: xWing.data } : null;
+        ? { machineId: machine.id, installationId: machine.installationId,
+            // Machine rows retain the incumbent padded-base64 spelling, while installation sealers use this canonical identity spelling.
+            installationPublicKey: encodeBase64(decodeBase64(machine.installationPublicKey, 'base64'), 'base64url'),
+            installationXWingPublicKey: xWing.data } : null;
 }
 
 /**

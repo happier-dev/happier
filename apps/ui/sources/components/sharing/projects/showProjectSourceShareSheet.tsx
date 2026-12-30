@@ -14,7 +14,8 @@ type ProjectSourceShareModalProps = CustomModalInjectedProps & Readonly<{ contro
 
 function ProjectSourceShareModal(props: ProjectSourceShareModalProps): React.ReactElement {
     const share = useProjectSourceShareController({ controller: props.controller, enabled: true });
-    const [adapter] = React.useState(createProjectSourceShareAdapter);
+    const reload = share.conflicted ? props.controller.acceptCurrentRevision : undefined;
+    const adapter = React.useMemo(() => createProjectSourceShareAdapter(reload), [reload]);
     return <ShareSheet host={SHARE_SHEET_HOST} model={share.model} actions={share.actions} adapter={adapter}
         presentation="full" onRequestClose={props.onClose} testID="project-source-share" />;
 }

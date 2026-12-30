@@ -1,6 +1,7 @@
 import * as React from 'react';
+import { createHash } from 'node:crypto';
 import { setTimeout as wait } from 'node:timers/promises';
-import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance, type Mock } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance, type Mock } from 'vitest';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { act } from 'react-test-renderer';
 import { AccountEncryptionMigrateRequestSchema, createAccountEncryptionMigrateRequestBindingDigestV1 } from '@happier-dev/protocol/account/encryptionMigrate';
@@ -219,6 +220,26 @@ describe('MtlsCallbackScreen', () => {
         expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
         expect(getActiveServerUrl()).toBe(home.serverUrl);
     });
+    it.each([true, false])('honors the plain Account choice on the browser return (%s)', async accepted => {
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(accepted);
+        const defaultRequest = request.getMockImplementation()!;
+        request.mockImplementation(async (input, init) => {
+            if (new URL(String(input)).pathname !== '/v1/auth/mtls/claim') return defaultRequest(input, init);
+            return JSON.parse(String(init?.body)).provisionPlain === true
+                ? json({ token }) : json({ error: 'keyed-authentication-required' }, 403);
+        });
+
+        await mountRoute();
+        await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith('/setup/wizard'));
+        expect(confirm).toHaveBeenCalledOnce();
+        expect(claimCalls().map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
+            { code: 'mtls-code', proof: 'client-held-attempt-proof' },
+            ...(accepted ? [{ code: 'mtls-code', proof: 'client-held-attempt-proof', provisionPlain: true }] : []),
+        ]);
+        if (accepted) expect(login).toHaveBeenCalledOnce();
+        else expect(login).not.toHaveBeenCalled();
+    });
+
     it('goes back to where the person started when they keep the key this certificate sign-in would replace', async () => {
         const stored = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'earlier-account' })).toString('base64url')}.sig`,
             secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') };
@@ -247,6 +268,32 @@ describe('MtlsCallbackScreen', () => {
         expect(asked.filter((url) => url.endsWith('/v1/auth/mtls/claim'))).toEqual([`${kept}/v1/auth/mtls/claim`]);
         expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual({ token });
         expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
+    });
+    it('reports an unconfirmed address when another Home answers for the saved certificate target', async () => {
+        const kept = 'http://kept-home.localhost:3033';
+        await adoptHomeProfile({
+            descriptor: { serverUrl: home.serverUrl, canonicalServerUrl: home.serverUrl, homeServerIdentityId: 'srv_home_a' },
+            source: 'manual',
+            addressSelection: { serverIdentityId: 'srv_home_a', enteredUrl: kept, canonicalServerUrl: home.serverUrl, useCanonical: false },
+        });
+        const pending = await seedPending();
+        const answer = request.getMockImplementation()!;
+        const keptPaths: string[] = [];
+        request.mockImplementation(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.origin !== kept) return await answer(input, init);
+            keptPaths.push(url.pathname);
+            return json(createRootLayoutFeaturesResponse({
+                capabilities: { serverIdentity: { serverIdentityId: 'srv_another_home' }, server: { canonicalServerUrl: home.serverUrl } },
+            }));
+        });
+
+        await mountRoute();
+        await assertRefused('/setup/wizard', pending);
+        expect(claimCalls()).toHaveLength(0);
+        expect([...new Set(keptPaths)]).toEqual(['/v1/features']);
+        expect(screen?.getTextContent()).toContain('welcome.homeSignInRefusedTitle');
+        expect(screen?.getTextContent()).toContain('errors.homeAddressNotConfirmed(home=Fathom Studio)');
     });
     it.each([
         { scenario: 'keeps the approved gateway', changedAddress: null },
@@ -393,6 +440,7 @@ describe('MtlsCallbackScreen', () => {
         [404, 'Not found', 'welcome.certificateOffTitle', 'welcome.certificateOffBody'],
         [403, 'e2ee-required', 'settingsAccount.requireE2eeNeedsEncryptionTitle', 'settingsAccount.encryptionRequiredByHome'],
         [403, 'terms_acceptance_required', 'settings.termsOfService', 'settingsAccount.nativePassword.cloudTermsRequired'],
+        [403, 'not-eligible', 'welcome.signInWithCertificate', 'welcome.certificateAccountNotEligibleBody'],
         [503, 'unavailable', 'welcome.homeUnreachableTitle(home=Fathom Studio)', 'connectedServices.errors.accountAuthenticationUnavailable'],
         [500, 'unexpected', 'settingsAccount.accountServiceOAuth.errors.notFinished.title', 'settingsAccount.accountServiceOAuth.errors.notFinished.body'],
     ])('presents the certificate claim outcome for HTTP %i %s', async (status, error, title, body) => {
@@ -432,6 +480,32 @@ describe('MtlsCallbackScreen', () => {
         expect(request.mock.calls.some(([url]) => new URL(String(url)).pathname === '/v1/auth/challenge')).toBe(false);
         expect(login).not.toHaveBeenCalled();
         expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
+    });
+
+    it('asks before enrolling a first key that would also join a Team', async () => {
+        const pending = await seedPending(true);
+        expect(await TokenStorage.setPendingExternalAuth({
+            ...pending, intent: 'signup', serverId: 'srv_home_a',
+            teamContinuation: { ...pending.teamContinuation!, homeServerIdentityId: 'srv_home_a' },
+        }, { serverId: 'srv_home_a', serverUrl: home.serverUrl })).toBe(true);
+        claimResponse = { success: true, pending: boundary.params.code, teamInvitation: true };
+        const confirm = vi.mocked(Modal.confirm);
+        const defaultConfirm = confirm.getMockImplementation();
+        confirm.mockResolvedValue(false);
+        try {
+            await mountRoute();
+
+            await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+            expect(confirm.mock.calls[0]?.[2]).toMatchObject({ confirmText: 'teams.join.createAccountAndJoin', signal: expect.any(AbortSignal) });
+            await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith('/teams/team-1/sign-in?target=srv_home_a'));
+            expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
+            expect(claimCalls()).toHaveLength(1);
+            expect(request.mock.calls.some(([url]) => new URL(String(url)).pathname === '/v1/auth/challenge')).toBe(false);
+            expect(login).not.toHaveBeenCalled();
+        } finally {
+            confirm.mockReset();
+            if (defaultConfirm) confirm.mockImplementation(defaultConfirm);
+        }
     });
 
     it.each(['direct sign-in', 'browser return'] as const)(
@@ -536,6 +610,155 @@ describe('MtlsCallbackScreen', () => {
         },
     );
 
+    it.each(['invitation write refused', 'attempt replaced', 'page left'] as const)(
+        'offers the confirmed encrypted Account key while its paid seat waits (%s)',
+        async (interruption) => {
+            const target = { serverId: 'srv_home_a', serverUrl: home.serverUrl };
+            const pending = await seedPending(true);
+            const signup = { ...pending, ...target, intent: 'signup' as const,
+                teamContinuation: { ...pending.teamContinuation!, homeServerIdentityId: target.serverId } };
+            expect(await TokenStorage.setPendingExternalAuth(signup, target)).toBe(true);
+            vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+            const committed = vi.fn();
+            const releaseAnswer = createDeferred<void>();
+            const invitation = { v: 1, kind: 'post_auth_invitation', reference: 'mtls_claim_mtls-admission-1', teamId: 'team-1' };
+            const respond = request.getMockImplementation()!;
+            const registered: Array<{ publicKey: string; contentPublicKey: string; contentPublicKeySig: string }> = [];
+            request.mockImplementation(async (input, init) => {
+                const { pathname } = new URL(String(input));
+                if (pathname === '/v1/auth/challenge') return json({
+                    challengeId: 'enrollment-challenge', nonce: 'nonce', audience: { origin: home.serverUrl, serverIdentityId: target.serverId },
+                    issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                });
+                if (pathname === '/v1/auth/mtls/claim') {
+                    const body = JSON.parse(String(init?.body));
+                    if (!body.challengeId) return json({ success: true, pending: body.code, teamInvitation: true });
+                    registered.push(body);
+                    committed();
+                    await releaseAnswer.promise;
+                    return json({ success: true, token, teamId: null, teamInvitationContinuation: invitation });
+                }
+                return await respond(input, init);
+            });
+            const write = browser.setItemMock.getMockImplementation()!;
+            const refusedWrite = vi.fn();
+            if (interruption === 'invitation write refused') {
+                browser.setItemMock.mockImplementation((key, raw) => {
+                    if (raw.includes('"postAuthInvitation"') && raw.includes(invitation.reference)) {
+                        refusedWrite();
+                        throw new Error('Browser invitation write failed');
+                    }
+                    write(key, raw);
+                });
+            }
+            const { SecretKeyBackupModal } = await import('@/components/account/SecretKeyBackupModal');
+            await mountRoute();
+            const replacement = { ...signup, proof: 'replacement-attempt-proof' };
+            try {
+                await vi.waitFor(() => expect(committed).toHaveBeenCalledOnce());
+                expect(Modal.show).not.toHaveBeenCalled();
+                if (interruption === 'attempt replaced') {
+                    expect(await TokenStorage.setPendingExternalAuth(replacement, target)).toBe(true);
+                }
+                if (interruption === 'page left') {
+                    await screen!.unmount();
+                    screen = undefined;
+                }
+            } finally {
+                await act(async () => { releaseAnswer.resolve(); });
+            }
+
+            if (interruption === 'invitation write refused') await vi.waitFor(() => expect(refusedWrite).toHaveBeenCalled());
+            await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledOnce());
+            const modal = vi.mocked(Modal.show).mock.calls[0]![0];
+            expect(modal.component).toBe(SecretKeyBackupModal);
+            const backup = modal.props as React.ComponentProps<typeof SecretKeyBackupModal>;
+            const secret = backup.secret as Uint8Array;
+            expect(registered).toHaveLength(1);
+            expect(registered[0]).toMatchObject({
+                publicKey: encodeBase64(deriveAccountSigningPublicKey(secret)),
+                ...await buildContentKeyBinding(secret),
+            });
+            await act(async () => { await backup.onSaved!(); });
+            expect(Modal.show).toHaveBeenCalledOnce();
+            expect(secret.every(byte => byte === 0)).toBe(true);
+            expect(login).not.toHaveBeenCalled();
+            expect(boundary.replace).not.toHaveBeenCalled();
+            expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, target)).toBeNull();
+            if (interruption === 'attempt replaced') {
+                expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toEqual(replacement);
+            }
+        },
+    );
+
+    it('returns to the known Team after recovering an Account with its new key', async () => {
+        const target = { serverId: 'srv_home_a', serverUrl: home.serverUrl };
+        const pending = await seedPending(true);
+        expect(await TokenStorage.setPendingExternalAuth({
+            ...pending, ...target, intent: 'signup',
+            teamContinuation: { ...pending.teamContinuation!, homeServerIdentityId: target.serverId },
+        }, target)).toBe(true);
+        vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+        const respond = request.getMockImplementation()!;
+        let enrolledPublicKey: string | undefined;
+        request.mockImplementation(async (input, init) => {
+            const { pathname } = new URL(String(input));
+            if (pathname === '/v1/auth/challenge') return json({
+                challengeId: 'enrollment-challenge', nonce: 'nonce', audience: { origin: home.serverUrl, serverIdentityId: target.serverId },
+                issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            });
+            if (pathname === '/v1/auth/mtls/claim') {
+                const body = JSON.parse(String(init?.body));
+                if (!body.challengeId) return json({ success: true, pending: body.code, teamInvitation: true });
+                enrolledPublicKey = body.publicKey;
+                throw new TypeError('Network request failed');
+            }
+            if (pathname === '/v1/auth') {
+                const { publicKey } = JSON.parse(String(init?.body));
+                return enrolledPublicKey && publicKey === enrolledPublicKey
+                    ? json({ success: true, token })
+                    : json({ error: 'account-not-found' }, 401);
+            }
+            return await respond(input, init);
+        });
+        const { SecretKeyBackupModal } = await import('@/components/account/SecretKeyBackupModal');
+
+        await mountRoute();
+        await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledOnce());
+        const modal = vi.mocked(Modal.show).mock.calls[0]![0];
+        expect(modal.component).toBe(SecretKeyBackupModal);
+        const backup = modal.props as React.ComponentProps<typeof SecretKeyBackupModal>;
+        await act(async () => { await backup.onSaved!(); });
+        await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith('/teams/team-1/sign-in?target=srv_home_a'));
+        expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, target)).toMatchObject({ token, secret: expect.any(String) });
+        expect(claimCalls()).toHaveLength(2);
+        expect(request.mock.calls.some(([url]) => new URL(String(url)).pathname.includes('/join'))).toBe(false);
+        expect(Modal.alert).not.toHaveBeenCalled();
+    });
+
+    it('returns to its starting page after declining hosted terms during certificate signup', async () => {
+        const { HAPPIER_CLOUD_ORIGIN } = await import('@happier-dev/cli-common/happierCloud');
+        home = await adoptHomeProfile({ descriptor: { serverUrl: HAPPIER_CLOUD_ORIGIN, canonicalServerUrl: HAPPIER_CLOUD_ORIGIN,
+            homeServerIdentityId: 'srv_cloud_terms' }, source: 'manual' });
+        homes.push(home);
+        const pending = await seedPending();
+        expect(await TokenStorage.setPendingExternalAuth({ ...pending, intent: 'signup' },
+            { serverId: home.id, serverUrl: home.serverUrl })).toBe(true);
+        claimResponse = { success: true, pending: boundary.params.code };
+        vi.mocked(Modal.show).mockImplementationOnce((modal) => {
+            modal.onRequestClose?.();
+            return 'hosted-terms-modal';
+        });
+
+        await mountRoute();
+        await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledOnce());
+        expect(claimCalls()).toHaveLength(1);
+        expect(request.mock.calls.some(([url]) => new URL(String(url)).pathname === '/v1/auth/challenge')).toBe(false);
+        expect(login).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith('/setup/wizard'));
+        expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
+    });
+
     it('checks a lost enrollment answer at the address the person kept without asking about the Home’s own address', async () => {
         const kept = 'https://kept.example.test';
         await adoptHomeProfile({ descriptor: { serverUrl: home.serverUrl, canonicalServerUrl: home.serverUrl, homeServerIdentityId: 'srv_home_a' },
@@ -569,7 +792,15 @@ describe('MtlsCallbackScreen', () => {
         await vi.waitFor(() => expect(screen?.findByTestId('mtls-callback-problem') ?? null).not.toBeNull());
     });
 
-    it('shows the named Home as unreachable when the Account Service cannot use its carrier', async () => {
+    it.each([
+        ['this device turned private connections off', 'standard_only', 'connectedServices.errors.accountAuthenticationUnavailable'],
+        ['a browser has no relay to it', 'automatic', 'connect.browserHomeUnreachable'],
+    ] as const)('shows the named Home as unreachable when %s', async (_name, homeApplicationCarrierEligibility, body) => {
+        // A browser carries private connections in a SharedWorker; the test runtime has none.
+        if (homeApplicationCarrierEligibility === 'automatic') {
+            Object.defineProperty(globalThis, 'SharedWorker', { configurable: true, value: function SharedWorkerStub() {} });
+            onTestFinished(() => { Reflect.deleteProperty(globalThis, 'SharedWorker'); });
+        }
         const fixture = createDirectoryHttpFixture();
         const homeIdentity = 'srv_home_a';
         await adoptHomeProfile({ descriptor: { ...fixture.home.connectionDescriptor,
@@ -577,7 +808,7 @@ describe('MtlsCallbackScreen', () => {
             revision: fixture.home.connectionDescriptor.revision + 1,
             endpoints: [{ kind: 'iroh', endpointId: 'a'.repeat(64) }],
         }, source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
-        storage.setState(state => ({ localSettings: { ...state.localSettings, homeApplicationCarrierEligibility: 'standard_only' } }));
+        storage.setState(state => ({ localSettings: { ...state.localSettings, homeApplicationCarrierEligibility } }));
         const target = { serverId: homeIdentity, serverUrl: home.serverUrl };
         expect(await TokenStorage.setPendingExternalAuth({ provider: 'mtls', ...target, returnTo: '/setup/wizard', proof: 'client-held-attempt-proof', accountContinuation: {
             endpoint: fixture.service.endpointUrl, canonicalServerUrl: fixture.service.endpointUrl,
@@ -588,6 +819,7 @@ describe('MtlsCallbackScreen', () => {
         await mountRoute();
         await vi.waitFor(() => expect(screen?.findByTestId('mtls-callback-problem') ?? null).not.toBeNull());
         expect(screen?.getTextContent()).toContain('welcome.homeUnreachableTitle(home=Fathom Studio)');
+        expect(screen?.getTextContent()).toContain(body);
         expect(claimCalls()).toHaveLength(0);
         expect(login).not.toHaveBeenCalled();
     });
@@ -630,6 +862,7 @@ describe('MtlsCallbackScreen', () => {
         ['not-eligible', 'homesJourneys.certificate.rejectedTitle', false],
         ['invalid-code', 'welcome.certificateLinkSpentTitle', false],
         ['method-off', 'welcome.certificateOffTitle', false],
+        ['different-home', 'errors.homeAddressNotConfirmed(home=Fathom Studio)', false],
         // A refusal carries no admission reference, and a Team sign-in must still hear why.
         ['mtls-required', 'homesJourneys.certificate.requiredTitle', true],
     ])('says why the Home sent the browser back with %s', async (error, title, team) => {
@@ -659,18 +892,242 @@ describe('MtlsCallbackScreen', () => {
         expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual({ token });
         expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
     });
-    it('keeps the Home sign-in when the matched invitation is waiting for a seat', async () => {
-        await seedPending(true);
-        claimResponse = { token, teamId: null };
-        await mountRoute();
-        await vi.waitFor(() => {
-            const problem = screen?.findByTestId('mtls-callback-problem') ?? null;
-            expect(problem !== null || boundary.replace.mock.calls.length > 0).toBe(true);
+
+    it.each(['a cancelled attempt', 'an Account changed before return', 'an Account changed during claim'] as const)(
+        'keeps the pending certificate connection after %s',
+        async scenario => {
+            const target = { serverId: home.id, serverUrl: home.serverUrl };
+            const original = { token };
+            const other = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'other-account' })).toString('base64url')}.sig` };
+            const replaceAccount = async () => {
+                expect(await TokenStorage.removeCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId })).toBe(true);
+                expect(await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId }, other)).toBe(true);
+            };
+            expect(await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId }, original)).toBe(true);
+            const saved = { kind: 'saved_profile', profileRef: home.id } as const;
+            const action = { id: 'connect', mode: 'keyed' } as const;
+            const method = {
+                method: { id: 'mtls', enabledActions: [action] }, action, execution: { kind: 'mtls' },
+                authority: { purpose: 'home', target: saved }, intendedHome: saved,
+            } satisfies WelcomeAuthenticationMethod;
+            const location = { origin: 'https://app.example.test', pathname: '/', search: '', assign: vi.fn() };
+            const previousLocation = Object.getOwnPropertyDescriptor(globalThis, 'location');
+            const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+            Object.defineProperty(globalThis, 'location', { configurable: true, value: location });
+            Object.defineProperty(globalThis, 'window', { configurable: true, value: { ...globalThis.window, location, localStorage: globalThis.localStorage } });
+            const respond = request.getMockImplementation()!;
+            const started: { proofHash: string; authorization: string | null }[] = [];
+            const releaseClaim = createDeferred<void>();
+            const delayedClaim = scenario === 'an Account changed during claim';
+            if (delayedClaim) {
+                claimGate = releaseClaim.promise;
+                claimStatus = 403;
+                claimResponse = { error: 'identity-unavailable' };
+                vi.mocked(Modal.show).mockReturnValueOnce('team-certificate-review');
+            }
+            request.mockImplementation(async (input, init) => {
+                const url = new URL(String(input));
+                const authorization = new Headers(init?.headers).get('authorization');
+                if (url.pathname === '/v1/auth/mtls/start') {
+                    const { proofHash } = JSON.parse(String(init?.body)) as { proofHash: string };
+                    started.push({ proofHash, authorization });
+                    return json({ startUrl: '/v1/auth/mtls/start?purpose=account_identity_connect&handoffReference=mtls-handoff' });
+                }
+                if (url.pathname === '/v1/auth/mtls') {
+                    const { code, proof } = JSON.parse(String(init?.body)) as { code: string; proof: string };
+                    const attempt = started[0];
+                    // The returned code belongs to the first browser attempt and to the Account that started it.
+                    if (code !== boundary.params.code || !attempt || attempt.authorization !== authorization
+                        || createHash('sha256').update(proof).digest('hex') !== attempt.proofHash) {
+                        return json({ error: 'invalid-code' }, 403);
+                    }
+                    return json({ success: true, pending: 'reviewed-code', intent: 'connect', identity: { displayName: 'Maya' } });
+                }
+                return await respond(input, init);
+            });
+            try {
+                const { executeHomeAuthentication } = await import('@/auth/flows/executeHomeAuthentication');
+                const start = () => executeHomeAuthentication({
+                    request: method, loginWithCredentials: vi.fn(), returnTo: teamReturn(),
+                    teamAdmission: { teamId: 'team-1', accountSelection: 'current' },
+                });
+                await expect(start()).resolves.toEqual({ kind: 'handled' });
+                const first = (await TokenStorage.readPendingExternalAuthContinuationState()).value;
+                if (!first) throw new Error('Expected the browser start to keep its pending certificate connection');
+                if (scenario === 'a cancelled attempt') {
+                    expect(await TokenStorage.clearPendingExternalAuth({ ...target, removeExact: first })).toBe(true);
+                    await expect(start()).resolves.toEqual({ kind: 'handled' });
+                    expect(started).toHaveLength(2);
+                    expect(started[0]!.proofHash === started[1]!.proofHash).toBe(false);
+                }
+                const kept = (await TokenStorage.readPendingExternalAuthContinuationState()).value;
+                expect(kept?.teamContinuation?.purpose).toBe('account_identity_connect');
+                if (scenario === 'an Account changed before return') await replaceAccount();
+
+                location.pathname = '/mtls';
+                location.search = '?code=' + boundary.params.code;
+                resetServerProfilesRuntimeForTests({ preserveGenerations: true });
+                await mountRoute();
+                if (delayedClaim) {
+                    await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledOnce());
+                    await act(async () => {
+                        const onAnswer = vi.mocked(Modal.show).mock.calls[0]?.[0].props?.onAnswer;
+                        if (typeof onAnswer !== 'function') throw new Error('Expected certificate connection review');
+                        onAnswer(true);
+                    });
+                    await vi.waitFor(() => expect(claimCalls()).toHaveLength(1));
+                    await replaceAccount();
+                    releaseClaim.resolve();
+                }
+                await vi.waitFor(() => expect(screen?.findByTestId('mtls-callback-problem') ?? null).not.toBeNull());
+                const remaining = (await TokenStorage.readPendingExternalAuthContinuationState()).value;
+                expect(remaining !== null && remaining.proof === kept?.proof).toBe(true);
+                expect(claimCalls()).toHaveLength(delayedClaim ? 1 : 0);
+                expect(login).not.toHaveBeenCalled();
+                const current = await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId });
+                expect(current?.token === (scenario === 'a cancelled attempt' ? original : other).token).toBe(true);
+            } finally {
+                releaseClaim.resolve();
+                if (previousLocation) Object.defineProperty(globalThis, 'location', previousLocation);
+                else Reflect.deleteProperty(globalThis, 'location');
+                if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
+                else Reflect.deleteProperty(globalThis, 'window');
+            }
+        },
+    );
+
+    it.each(['accepted', 'declined', 'refused', 'wrong-account', 'wrong-team'] as const)('returns to the selected Team after recovered certificate review is %s', async decision => {
+        const target = { serverId: home.id, serverUrl: home.serverUrl };
+        const teamDestination = '/teams/team-1/sign-in?target=srv_home_a';
+        const credentials = { token, secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') };
+        expect(await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId }, credentials)).toBe(true);
+        const saved = { kind: 'saved_profile', profileRef: home.id } as const;
+        const action = { id: 'connect', mode: 'keyed' } as const;
+        const method = {
+            method: { id: 'mtls', enabledActions: [action] }, action, execution: { kind: 'mtls' },
+            authority: { purpose: 'home', target: saved }, intendedHome: saved,
+        } satisfies WelcomeAuthenticationMethod;
+        const app = 'https://app.example.test';
+        const assign = vi.fn<(url: string) => void>();
+        const location = { origin: app, pathname: '/', search: '', assign };
+        const previousLocation = Object.getOwnPropertyDescriptor(globalThis, 'location');
+        const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+        Object.defineProperty(globalThis, 'location', { configurable: true, value: location });
+        Object.defineProperty(globalThis, 'window', { configurable: true, value: { ...globalThis.window, location, localStorage: globalThis.localStorage } });
+        const respond = request.getMockImplementation()!;
+        const replacement = token.replace(/[^.]*$/, 'replacement-signature');
+        const wrongAccountToken = `e30.${Buffer.from(JSON.stringify({ sub: 'other-account' })).toString('base64url')}.sig`;
+        const fails = decision === 'refused' || decision === 'wrong-account' || decision === 'wrong-team';
+        claimResponse = decision === 'refused' ? { error: 'identity-unavailable' } : {
+            success: true,
+            token: decision === 'wrong-account' ? wrongAccountToken : replacement,
+            teamId: decision === 'wrong-team' ? 'team-other' : 'team-1',
+        };
+        claimStatus = decision === 'refused' ? 403 : 200;
+        let previewProof: string | undefined;
+        // Hold the real review open until this person answers at the modal host.
+        vi.mocked(Modal.show).mockReturnValueOnce('team-certificate-review');
+        request.mockImplementation(async (input, init) => {
+            const url = new URL(String(input));
+            const readPost = () => {
+                expect(url.origin).toBe(home.serverUrl);
+                expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${credentials.token}`);
+                return JSON.parse(String(init?.body));
+            };
+            if (url.pathname === '/v1/auth/mtls/start') {
+                const body = readPost();
+                expect(body).toEqual({
+                    purpose: 'account_identity_connect', teamId: 'team-1', returnTo: app + '/mtls', proofHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+                });
+                return json({ startUrl: '/v1/auth/mtls/start?purpose=account_identity_connect&handoffReference=mtls-handoff' });
+            }
+            if (url.pathname === '/v1/auth/mtls') {
+                const body = readPost();
+                expect(body).toEqual({ purpose: 'account_identity_connect', code: 'mtls-code', proof: expect.any(String) });
+                previewProof = body.proof;
+                return json({ success: true, pending: 'reviewed-code', intent: 'connect', identity: { displayName: 'Maya' } });
+            }
+            return await respond(input, init);
         });
-        expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual({ token });
-        expect(boundary.replace).toHaveBeenCalledWith(teamReturn());
-        expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
+        try {
+            const { executeHomeAuthentication } = await import('@/auth/flows/executeHomeAuthentication');
+            await expect(executeHomeAuthentication({
+                request: method, loginWithCredentials: vi.fn(), returnTo: teamDestination,
+                teamAdmission: { teamId: 'team-1', accountSelection: 'current' },
+            })).resolves.toEqual({ kind: 'handled' });
+            expect(assign).toHaveBeenCalledOnce();
+            expect(new URL(assign.mock.calls[0]![0]).origin).toBe(home.serverUrl);
+            location.pathname = '/mtls';
+            location.search = '?code=' + boundary.params.code;
+            resetServerProfilesRuntimeForTests({ preserveGenerations: true });
+
+            await mountRoute();
+            await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledOnce());
+            const review = vi.mocked(Modal.show).mock.calls[0]?.[0];
+            expect(review?.props?.review).toEqual({ kind: 'account_certificate_identity', intent: 'connect', displayName: 'Maya' });
+            expect(claimCalls()).toHaveLength(0);
+            await act(async () => {
+                if (decision === 'declined') review?.onRequestClose?.();
+                else {
+                    const onAnswer = review?.props?.onAnswer;
+                    if (typeof onAnswer !== 'function') throw new Error('Expected certificate connection review');
+                    onAnswer(true);
+                }
+            });
+            if (fails) {
+                await vi.waitFor(() => expect(screen?.findByTestId('mtls-callback-problem')).toBeTruthy());
+                expect(login).not.toHaveBeenCalled();
+                await screen?.pressByTestIdAsync('mtls-callback-retry');
+            }
+            await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith(teamDestination));
+            if (decision === 'declined') expect(claimCalls()).toHaveLength(0);
+            else {
+                const [, claim] = claimCalls()[0]!;
+                expect(new Headers(claim?.headers).get('authorization')).toBe(`Bearer ${credentials.token}`);
+                expect(JSON.parse(String(claim?.body))).toEqual({
+                    code: 'reviewed-code', proof: previewProof, purpose: 'account_identity_connect',
+                });
+            }
+            expect(await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId }))
+                .toEqual(decision === 'accepted' ? { ...credentials, token: replacement } : credentials);
+            expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
+            expect(getActiveServerUrl()).toBe('https://other.example.test');
+        } finally {
+            if (previousLocation) Object.defineProperty(globalThis, 'location', previousLocation);
+            else Reflect.deleteProperty(globalThis, 'location');
+            if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
+            else Reflect.deleteProperty(globalThis, 'window');
+        }
     });
+    it('keeps the protected invitation when the matched Account is waiting for a seat', async () => {
+        const pending = await seedPending(true);
+        const invitation = { v: 1, kind: 'post_auth_invitation', reference: 'mtls_claim_mtls-admission-1', teamId: 'team-1' };
+        claimResponse = { token, teamId: null, teamInvitationContinuation: invitation };
+
+        await mountRoute();
+
+        await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith(teamReturn() + '&postAuthInvitation=1'));
+        expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual({ token });
+        expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toEqual({ ...pending, postAuthInvitation: invitation });
+    });
+
+    it('offers restore on the exact Home while keeping the returning encrypted Account’s protected invitation', async () => {
+        const pending = await seedPending(true);
+        const invitation = { v: 1, kind: 'post_auth_invitation', reference: 'mtls_claim_mtls-admission-1', teamId: 'team-1' };
+        claimStatus = 409;
+        claimResponse = { error: 'restore-required', teamInvitationContinuation: invitation };
+
+        await mountRoute();
+
+        await vi.waitFor(() => expect(screen?.findByTestId('mtls-callback-restore')).not.toBeNull());
+        expect(login).not.toHaveBeenCalled();
+        expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toEqual({ ...pending, postAuthInvitation: invitation });
+        await screen?.pressByTestIdAsync('mtls-callback-restore');
+        await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith('/restore?returnTo='
+            + encodeURIComponent(teamReturn() + '&postAuthInvitation=1')));
+        expect(getActiveServerUrl()).toBe(home.serverUrl);
+    });
+
     it('retains an existing-Account invitation continuation for the canonical explicit Join', async () => {
         const pending = await seedPending(true);
         const invitation = { v: 1, kind: 'post_auth_invitation', reference: 'mtls_claim_mtls-admission-1', teamId: 'team-1' };

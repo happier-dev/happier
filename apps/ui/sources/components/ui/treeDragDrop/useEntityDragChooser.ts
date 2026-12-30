@@ -20,16 +20,29 @@ export function isComposerEntityDropDestination(destination: EntityDropDestinati
         : destination.label === t('entityDragDrop.composer.mentionInComposer');
 }
 
+const EMPTY_OPTIONS: readonly EntityDropDestination[] = Object.freeze([]);
+
 /** Keep one staged carry through async admission and selection; dismiss never dispatches it. */
 export function useEntityDragChooser(runtime: EntityDragDropRuntime, sourceId: string, onApplied?: () => void, query?: EntityDropDestinationQuery) {
     const [open, setOpen] = useState(false);
     const state = useEntityDragSourceState(runtime, sourceId);
     const currentDestinations = useEntityDragDestinations(runtime, sourceId, open && state.phase === 'carrying', query);
     const destinations = useMemo(() => {
-        if (query || !open || state.phase !== 'carrying' || currentDestinations.some(isComposerEntityDropDestination)) return currentDestinations;
+        if (!currentDestinations || query || !open || state.phase !== 'carrying') return currentDestinations;
+        const composers = currentDestinations.filter(isComposerEntityDropDestination);
+        // A person can't open a composer that refuses this from here, so one that takes it leaves the others out.
+        if (composers.some(({ admission }) => admission.status === 'allowed')) {
+            return composers.every(({ admission }) => admission.status === 'allowed') ? currentDestinations
+                : currentDestinations.filter(entry => entry.admission.status === 'allowed' || !composers.includes(entry));
+        }
+        // A read-only composer or another workspace says what to change. The rest can only say "unavailable", once.
+        const mute = composers.filter(({ admission }) => admission.status === 'refused'
+            && (admission.reason.code === 'referenceUnavailable' || admission.reason.code === 'composerUnavailable'));
+        const telling = mute.length === 0 ? currentDestinations : currentDestinations.filter(entry => !mute.includes(entry));
+        if (composers.length > mute.length) return telling;
         const item = runtime.getSnapshot().item;
-        if (!item || !COMPOSER_MENTIONABLE_ENTITY_KINDS.has(item.kind)) return currentDestinations;
-        return [...currentDestinations, { targetId: 'unavailable-composer', label: t('entityDragDrop.composer.mentionInComposer'),
+        if (mute.length === 0 && (!item || !COMPOSER_MENTIONABLE_ENTITY_KINDS.has(item.kind))) return currentDestinations;
+        return [...telling, { targetId: 'unavailable-composer', label: t('entityDragDrop.composer.mentionInComposer'),
             admission: { status: 'refused' as const, reason: { code: 'composerUnavailable', message: t('entityDragDrop.composer.unavailable') } } }];
     }, [currentDestinations, open, query, runtime, state.phase]);
     const carry = useRef<EntityDragCarry | null>(null);
@@ -44,6 +57,9 @@ export function useEntityDragChooser(runtime: EntityDragDropRuntime, sourceId: s
             carry.current?.cancel('chooser-dismissed'); carry.current = null;
         }
     }, [runtime, sourceId]);
+    useEffect(() => {
+        if (open && state.phase === 'carrying' && destinations?.length === 0) onOpenChange(false);
+    }, [open, state.phase, destinations, onOpenChange]);
     useEffect(() => () => { carry.current?.cancel('chooser-unmounted'); carry.current = null; }, [runtime, sourceId]);
     const select = useCallback(async (destination: EntityDropDestination | undefined) => {
         const active = carry.current;
@@ -62,5 +78,10 @@ export function useEntityDragChooser(runtime: EntityDragDropRuntime, sourceId: s
         onOpenChange(true);
         return true;
     }, [onOpenChange]);
-    return { open: open && state.phase === 'carrying', destinations, onOpenChange, select, onMenuKeyDown };
+    return {
+        open: open && state.phase === 'carrying',
+        pending: state.phase === 'pending',
+        destinations: destinations ?? EMPTY_OPTIONS,
+        onOpenChange, select, onMenuKeyDown,
+    };
 }

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { BrowserHttpUrlV1Schema } from '@happier-dev/protocol/browser/url';
 
 import type { BrowserAnnotationController } from '@/components/browser/annotation/useBrowserAnnotationController';
 import type { BrowserRecordingControl } from '@/components/browser/recording';
@@ -12,6 +13,12 @@ import {
 } from '@/sync/domains/plugins/ui/i18n';
 import { t } from '@/text';
 
+import {
+    resolvePluginSurfaceDestinationIcon,
+    resolvePluginSurfaceDestinationLabel,
+} from '@/components/plugins/surfaces/pluginSurfaceDestinations';
+
+import type { BrowserPluginPanelToggle } from '../surfaces/BrowserPluginSurfacePlacements';
 import type { BrowserPluginActions } from '../useBrowserPluginActions';
 import type { BrowserToolbarOverflowItem } from './BrowserToolbarOverflowMenu';
 
@@ -48,6 +55,7 @@ export function useBrowserToolbarOverflowItems(input: Readonly<{
     onDiscardRecording?: () => void;
     /** Present when the active page has an address the user's own browser can open. */
     onOpenInYourBrowser?: (() => void) | null;
+    onTryApp?: (address: string) => void;
     engineSwitch?: Readonly<{ destination: BrowserOpenEngineOverride; onPress: () => unknown }> | null;
     openInYourBrowserDisabledReason?: string | null;
     /** Idle Diagnostics live here rather than as a bar under the page (lab Q). */
@@ -63,6 +71,7 @@ export function useBrowserToolbarOverflowItems(input: Readonly<{
     onOpenDesktopDevtools: () => void;
     plugins: BrowserPluginActions;
     pluginActionsEnabled: boolean;
+    pluginPanelToggles?: readonly BrowserPluginPanelToggle[];
     localizePluginText?: PluginLocalizedTextResolver;
 }>): readonly BrowserToolbarOverflowItem[] {
     const {
@@ -72,6 +81,7 @@ export function useBrowserToolbarOverflowItems(input: Readonly<{
         onStartRecording,
         onDiscardRecording,
         onOpenInYourBrowser,
+        onTryApp,
         engineSwitch,
         openInYourBrowserDisabledReason,
         onOpenDiagnostics,
@@ -82,6 +92,7 @@ export function useBrowserToolbarOverflowItems(input: Readonly<{
         desktopNativeDevtoolsAvailable,
         onOpenDesktopDevtools,
         pluginActionsEnabled,
+        pluginPanelToggles,
         localizePluginText,
         plugins,
     } = input;
@@ -153,6 +164,15 @@ export function useBrowserToolbarOverflowItems(input: Readonly<{
                 disabledReason: openInYourBrowserDisabledReason,
             });
         }
+        if (onTryApp) {
+            const page = BrowserHttpUrlV1Schema.safeParse(activeView?.currentUrl);
+            if (page.success) {
+                const url = new URL(page.data);
+                const address = `${url.origin}${url.pathname}`;
+                items.push({ id: 'try-this-app', iconName: 'shield-check', label: t('browserShell.toolbar.tryThisApp'),
+                    onPress: () => onTryApp(address) });
+            }
+        }
         if (onOpenDiagnostics) {
             items.push({
                 id: 'open-diagnostics',
@@ -191,6 +211,15 @@ export function useBrowserToolbarOverflowItems(input: Readonly<{
                 });
             }
         }
+        for (const { placement, isOpen, toggle } of pluginPanelToggles ?? []) {
+            items.push({
+                id: placement.id,
+                iconName: resolvePluginSurfaceDestinationIcon(placement),
+                label: resolvePluginSurfaceDestinationLabel(placement, localizePluginText),
+                onPress: toggle,
+                selected: isOpen,
+            });
+        }
         if (onOpenNewTab && onCloseTab) {
             items.push({ id: 'close-tab', iconName: 'x', label: t('browserShell.unavailable.closeTab'), onPress: onCloseTab });
         }
@@ -206,12 +235,14 @@ export function useBrowserToolbarOverflowItems(input: Readonly<{
         onStartRecording,
         onDiscardRecording,
         onOpenInYourBrowser,
+        onTryApp,
         engineSwitch,
         openInYourBrowserDisabledReason,
         onOpenDiagnostics,
         desktopNativeDevtoolsAvailable,
         onOpenDesktopDevtools,
         pluginActionsEnabled,
+        pluginPanelToggles,
         localizePluginText,
         plugins,
     ]);

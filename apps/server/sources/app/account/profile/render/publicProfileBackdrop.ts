@@ -1,6 +1,6 @@
+import { createHash } from 'node:crypto';
 import { backdropBandGrade, cropOf, pictureBackdropProps, releaseLook, renderBackdrop,
     type AtmospherePixels, type AtmosphereRgb, type AtmosphereTheme } from '@happier-dev/brand/atmosphere';
-import type { WallpaperHaze } from '@happier-dev/brand/atmosphere-haze';
 import type { PublicProfilePictureDescriptorV1 } from '@happier-dev/protocol/account/publicProfileAtmosphere';
 import * as privacyKit from 'privacy-kit';
 import { IMAGE_MAX_DECODE_PIXELS } from '@/storage/blob/processImage';
@@ -17,8 +17,6 @@ export interface PublicProfileBackdropInput {
     theme: AtmosphereTheme;
     page: AtmosphereRgb;
     horizonAt: number;
-    /** Resolve through Brand with picture.adaptiveHaze and the caller's actual content geometry. */
-    wallpaperHaze?: Readonly<{ composition: WallpaperHaze; at: Readonly<{ x: number; y: number }> }>;
 }
 
 export interface PublicProfileBackdrop {
@@ -27,6 +25,13 @@ export interface PublicProfileBackdrop {
     width: number;
     height: number;
 }
+
+// Each fixed hero/card/OG edition retains its latest paint. The request
+// must already have loaded the currently admitted picture to reuse it.
+const latestPaintByEdition = new Map<string, {
+    key: string;
+    paint: Promise<PublicProfileBackdrop>;
+}>();
 
 /**
  * Physical raster adapter only. The caller admits the current publication before
@@ -37,6 +42,23 @@ export async function renderPublicProfileBackdrop(input: PublicProfileBackdropIn
     if (!Number.isInteger(input.width) || input.width <= 0 || !Number.isInteger(input.height) || input.height <= 0) {
         throw new RangeError('Backdrop dimensions must be positive integer pixels');
     }
+    const { bytes, picture, layout, width, height, dpr, theme, page, horizonAt } = input;
+    const edition = JSON.stringify([width, height, dpr ?? 1, theme, horizonAt]);
+    const key = createHash('sha256').update(JSON.stringify([picture, layout, page])).update(bytes).digest('hex');
+    const latest = latestPaintByEdition.get(edition);
+    if (latest?.key === key) return latest.paint;
+
+    const paint = paintPublicProfileBackdrop(input);
+    latestPaintByEdition.set(edition, { key, paint });
+    try {
+        return await paint;
+    } catch (error) {
+        if (latestPaintByEdition.get(edition)?.paint === paint) latestPaintByEdition.delete(edition);
+        throw error;
+    }
+}
+
+async function paintPublicProfileBackdrop(input: PublicProfileBackdropInput): Promise<PublicProfileBackdrop> {
     const sharp = await loadSharp();
     const decoded = await sharp(input.bytes, { limitInputPixels: IMAGE_MAX_DECODE_PIXELS, autoOrient: true })
         .toColourspace('srgb').ensureAlpha().raw().toBuffer({ resolveWithObject: true });
@@ -46,58 +68,11 @@ export async function renderPublicProfileBackdrop(input: PublicProfileBackdropIn
     const source = { uri: `data:image/png;base64,${privacyKit.encodeBase64(png)}`, w: decoded.info.width, h: decoded.info.height };
     const props = pictureBackdropProps({ picture: input.picture, look: releaseLook(input.picture),
         layout: input.layout, theme: input.theme, page: input.page, horizonAt: input.horizonAt });
-    const render = async (width: number, height: number, dpr = input.dpr) => {
-        const crop = cropOf(source, width, height, props.focus, props.horizon);
-        const sampled = await sampleCrop(source, crop, width, height);
-        return renderBackdrop({ ...props, source: sampled, dpr,
-            grade: backdropBandGrade(props.grade, crop, props.horizon) });
-    };
-    let pixels: Buffer;
-    if (input.layout === 'wallpaper' && input.wallpaperHaze) {
-        const { composition, at } = input.wallpaperHaze;
-        const dpr = input.dpr ?? 1;
-        // WallpaperHaze renders a quarter CSS-size canvas at dpr=1, then scales
-        // that image by four CSS pixels. Keep its effect lattice and blur intact.
-        const quarter = { width: Math.max(2, Math.round(input.width / dpr / 4)), height: Math.max(2, Math.round(input.height / dpr / 4)) };
-        const [backdrop, small, veilFill] = await Promise.all([
-            render(input.width, input.height),
-            composition.layers.length > 0 ? render(quarter.width, quarter.height, 1) : Promise.resolve(null),
-            composition.veil
-                ? sharp({ create: { width: input.width, height: input.height, channels: 4, background: composition.veil.color } })
-                    .ensureAlpha().raw().toBuffer()
-                : Promise.resolve(null),
-        ]);
-        pixels = Buffer.from(backdrop.rgba);
-        const smallRaw = small ? Buffer.from(small.rgba) : null;
-        const layers = await Promise.all(
-            composition.layers.map(async (layer) => {
-                const blurred = await sharp(smallRaw!, { raw: { ...quarter, channels: 4 } })
-                    .blur(layer.blur / 4).raw().toBuffer();
-                // Match the UI's quarter-size layer scaled by four, then clipped to
-                // the viewport (including viewports not divisible by four).
-                const enlarged = await sharp(blurred, { raw: { ...quarter, channels: 4 } })
-                    .resize(Math.round(quarter.width * 4 * dpr), Math.round(quarter.height * 4 * dpr), { fit: 'fill' }).raw().toBuffer({ resolveWithObject: true });
-                const clipped = Buffer.alloc(input.width * input.height * 4);
-                for (let row = 0; row < Math.min(input.height, enlarged.info.height); row++) {
-                    enlarged.data.copy(clipped, row * input.width * 4, row * enlarged.info.width * 4,
-                        row * enlarged.info.width * 4 + Math.min(input.width, enlarged.info.width) * 4);
-                }
-                maskEllipse(clipped, input.width, input.height, at, layer);
-                return { input: clipped, raw: { width: input.width, height: input.height, channels: 4 as const } };
-            }),
-        );
-        if (composition.veil && veilFill) {
-            const veil = composition.veil;
-            maskEllipse(veilFill, input.width, input.height, veil.at, veil, veil.alpha);
-            layers.push({ input: veilFill, raw: { width: input.width, height: input.height, channels: 4 } });
-        }
-        if (layers.length > 0) pixels = await sharp(pixels, { raw: { width: input.width, height: input.height, channels: 4 } })
-            .composite(layers).raw().toBuffer();
-    } else {
-        const backdrop = await render(input.width, input.height);
-        pixels = Buffer.from(backdrop.rgba);
-    }
-    const bytes = await sharp(pixels, { raw: { width: input.width, height: input.height, channels: 4 } }).png().toBuffer();
+    const crop = cropOf(source, input.width, input.height, props.focus, props.horizon);
+    const sampled = await sampleCrop(source, crop, input.width, input.height);
+    const backdrop = renderBackdrop({ ...props, source: sampled, dpr: input.dpr,
+        grade: backdropBandGrade(props.grade, crop, props.horizon) });
+    const bytes = await sharp(Buffer.from(backdrop.rgba), { raw: { width: input.width, height: input.height, channels: 4 } }).png().toBuffer();
     return { bytes, mimeType: 'image/png', width: input.width, height: input.height };
 }
 
@@ -113,15 +88,4 @@ async function sampleCrop(source: Readonly<{ uri: string; w: number; h: number }
     const viewport = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><image href="${source.uri}" x="${-crop.sx * crop.s}" y="${-crop.sy * crop.s}" width="${source.w * crop.s}" height="${source.h * crop.s}" preserveAspectRatio="none"/></svg>`;
     const sampled = await sharp(Buffer.from(viewport)).ensureAlpha().raw().toBuffer();
     return { rgba: new Uint8ClampedArray(sampled), w: width, h: height };
-}
-
-/** Physical equivalent of the shared CSS radial-gradient mask, in straight alpha. */
-function maskEllipse(pixels: Buffer, width: number, height: number, at: Readonly<{ x: number; y: number }>,
-    shape: Readonly<{ rx: number; ry: number; solid: number }>, opacity = 1): void {
-    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
-        const radius = Math.hypot(((x + 0.5) / width - at.x) / shape.rx, ((y + 0.5) / height - at.y) / shape.ry);
-        const mask = radius <= shape.solid ? 1 : radius >= 1 ? 0 : (1 - radius) / (1 - shape.solid);
-        const i = (y * width + x) * 4 + 3;
-        pixels[i] = Math.round(pixels[i]! * mask * opacity);
-    }
 }

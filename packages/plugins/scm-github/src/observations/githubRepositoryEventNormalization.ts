@@ -9,7 +9,7 @@ import { readGithubPositiveDecimal, type GithubRepositorySourceConfigV1 } from '
 import { GithubRepositoryEventsHistoryGapError } from './githubRepositoryEventsPolling.js';
 import type { GithubRepositoryTimelineEntryV1 } from './githubRepositoryEventsCursor.js';
 import { normalizeGithubPullRequestLifecycle } from './githubWebhookNormalization.js';
-import { readGithubEventLabelName, readGithubWorkItemEventMetadata } from './githubWorkItemEventMetadata.js';
+import { readGithubEventAssigneeLogin, readGithubEventLabelName, readGithubWorkItemEventMetadata } from './githubWorkItemEventMetadata.js';
 
 type JsonRecord = Readonly<Record<string, unknown>>;
 
@@ -70,6 +70,7 @@ function parseRepositoryEventPayload(input: Readonly<{
   const accepts = (id: GithubAutomationEventLocalIdV1) => input.eventLocalIds === undefined || input.eventLocalIds.includes(id);
   if (input.raw.type === 'PushEvent' && !accepts(GITHUB_AUTOMATION_EVENT_LOCAL_IDS.push)) return null;
   if (input.raw.type === 'IssuesEvent' && !accepts(GITHUB_AUTOMATION_EVENT_LOCAL_IDS.issueOpened)
+    && !accepts(GITHUB_AUTOMATION_EVENT_LOCAL_IDS.issueAssigned)
     && !accepts(GITHUB_AUTOMATION_EVENT_LOCAL_IDS.issueLabeled)) return null;
   if (input.raw.type === 'PullRequestEvent' && !accepts(GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestOpened)
     && !accepts(GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestMerged)
@@ -112,7 +113,9 @@ function parseRepositoryEventPayload(input: Readonly<{
     }));
   }
   if (input.raw.type === 'IssuesEvent') {
-    const kind = rawPayload.action === 'opened' ? 'issueOpened' : rawPayload.action === 'labeled' ? 'issueLabeled' : null;
+    const kind = rawPayload.action === 'opened' ? 'issueOpened'
+      : rawPayload.action === 'labeled' ? 'issueLabeled'
+      : rawPayload.action === 'assigned' ? 'issueAssigned' : null;
     if (kind === null || !accepts(GITHUB_AUTOMATION_EVENT_LOCAL_IDS[kind])) return null;
     const rawIssue = isRecord(rawPayload.issue) ? rawPayload.issue : null;
     if (rawIssue === null) {
@@ -127,6 +130,10 @@ function parseRepositoryEventPayload(input: Readonly<{
       title: rawIssue.title,
       ...readGithubWorkItemEventMetadata(rawIssue, rawPayload),
     });
+    if (kind === 'issueAssigned') {
+      const assigneeLogin = readGithubEventAssigneeLogin(rawPayload.assignee);
+      return assigneeLogin === undefined ? null : normalizeGithubAutomationEvent({ kind, repository, issue, assigneeLogin });
+    }
     return normalizeGithubAutomationEvent(kind === 'issueOpened'
       ? { kind, repository, issue }
       : { kind, repository, issue, label: readGithubEventLabelName(rawPayload.label) });

@@ -11,6 +11,7 @@ import type {
   ActionCliPresentationContext,
 } from '@/cli/actions/commandPresentation';
 import { printJsonEnvelope } from '@/cli/output/jsonEnvelope';
+import { terminalText } from '@/cli/output/terminalText';
 import { formatDiscussionTriageEntry } from '@/discussions/formatDiscussionTriageEntry';
 
 function envelopeKind(context: ActionCliPresentationContext): string {
@@ -35,7 +36,7 @@ function successPresentation<T>(params: Readonly<{
 }
 
 function titleOf(discussion: DiscussionOpenedSummaryV1): string {
-  return discussion.title ?? '[title unavailable]';
+  return terminalText(discussion.title ?? '[title unavailable]');
 }
 
 function stateOf(discussion: DiscussionOpenedSummaryV1): string {
@@ -49,7 +50,7 @@ function stateOf(discussion: DiscussionOpenedSummaryV1): string {
 
 function renderSummary(discussion: DiscussionOpenedSummaryV1): string {
   return definitionList([
-    { label: titleOf(discussion), value: `${discussion.id} (${stateOf(discussion)})` },
+    { label: titleOf(discussion), value: `${terminalText(discussion.id)} (${stateOf(discussion)})` },
   ]);
 }
 
@@ -122,11 +123,11 @@ export function formatDiscussionMessageForHuman(
   message: DiscussionOpenedMessageV1,
   mentionLabels: ReadonlyMap<string, string> = new Map(),
 ): string {
-  const actor = renderAccountActor(message);
+  const actor = terminalText(renderAccountActor(message));
   const author = message.producerV1?.kind === 'agent' ? `${actor} · Via Agent` : actor;
   const content = message.content === null
     ? '[content unavailable]'
-    : renderContent(message.content, mentionLabels);
+    : renderContent(message.content, mentionLabels).split('\n').map(line => terminalText(line)).join('\n');
   return `${message.seq}. ${author}: ${content}`;
 }
 
@@ -156,7 +157,7 @@ export const DISCUSSION_LIST_PRESENTATION: ActionCliPresentation = successPresen
     }
     console.log(definitionList(result.discussions.map((discussion) => ({
       label: titleOf(discussion),
-      value: `${discussion.id} (${stateOf(discussion)})`,
+      value: `${terminalText(discussion.id)} (${stateOf(discussion)})`,
     }))));
     if (result.incomplete) console.log('Some discussion content is unavailable.');
   },
@@ -181,13 +182,13 @@ export const DISCUSSION_READ_PRESENTATION: ActionCliPresentation = successPresen
 export const DISCUSSION_CREATE_PRESENTATION: ActionCliPresentation = {
   ...successPresentation({
     parse: (payload) => DiscussionCreateResultV1Schema.parse(payload),
-    human: (result) => console.log(ok(`Discussion created: ${titleOf(result.discussion)} (${result.discussion.id}, ${result.discussion.encryptionMode === 'e2ee' ? 'encrypted' : 'plaintext'})`)),
+    human: (result) => console.log(ok(`Discussion created: ${titleOf(result.discussion)} (${terminalText(result.discussion.id)}, ${result.discussion.encryptionMode === 'e2ee' ? 'encrypted' : 'plaintext'})`)),
   }),
   failureFields: (_failure, context) => createFailureFields(context),
   describeFailure: (_failure, context) => {
     const fields = createFailureFields(context);
     return typeof fields.creationLocalId === 'string' && typeof fields.messageLocalId === 'string'
-      ? `Retry with --creation-local-id ${fields.creationLocalId} --message-local-id ${fields.messageLocalId}.`
+      ? `Retry with --creation-local-id ${terminalText(fields.creationLocalId)} --message-local-id ${terminalText(fields.messageLocalId)}.`
       : null;
   },
 };
@@ -197,7 +198,7 @@ export const DISCUSSION_POST_PRESENTATION: ActionCliPresentation = {
     parse: (payload) => DiscussionPostResultV1Schema.parse(payload),
     human: (result) => {
       const storage = result.encryptionMode ? result.encryptionMode === 'e2ee' ? ', encrypted' : ', plaintext' : '';
-      console.log(ok(`Message posted (sequence ${result.messageSeq}, local id ${result.message.localId ?? 'unavailable'}${storage})`));
+      console.log(ok(`Message posted (sequence ${result.messageSeq}, local id ${terminalText(result.message.localId ?? 'unavailable')}${storage})`));
     },
   }),
   failureFields: (_failure, context) => {
@@ -206,23 +207,23 @@ export const DISCUSSION_POST_PRESENTATION: ActionCliPresentation = {
   },
   describeFailure: (_failure, context) => {
     const localId = readInputString(context.input, 'localId');
-    return localId ? `Retry with --local-id ${localId}.` : null;
+    return localId ? `Retry with --local-id ${terminalText(localId)}.` : null;
   },
 };
 
 export const DISCUSSION_RENAME_PRESENTATION: ActionCliPresentation = successPresentation({
   parse: (payload) => DiscussionDetailsResultV1Schema.parse(payload),
-  human: (result) => console.log(ok(`Discussion renamed: ${titleOf(result.discussion)} (${result.discussion.id})`)),
+  human: (result) => console.log(ok(`Discussion renamed: ${titleOf(result.discussion)} (${terminalText(result.discussion.id)})`)),
 });
 
 export const DISCUSSION_ARCHIVE_PRESENTATION: ActionCliPresentation = successPresentation({
   parse: (payload) => DiscussionDetailsResultV1Schema.parse(payload),
-  human: (result) => console.log(ok(`Discussion archived: ${titleOf(result.discussion)} (${result.discussion.id})`)),
+  human: (result) => console.log(ok(`Discussion archived: ${titleOf(result.discussion)} (${terminalText(result.discussion.id)})`)),
 });
 
 export const DISCUSSION_RESTORE_PRESENTATION: ActionCliPresentation = successPresentation({
   parse: (payload) => DiscussionDetailsResultV1Schema.parse(payload),
-  human: (result) => console.log(ok(`Discussion restored: ${titleOf(result.discussion)} (${result.discussion.id})`)),
+  human: (result) => console.log(ok(`Discussion restored: ${titleOf(result.discussion)} (${terminalText(result.discussion.id)})`)),
 });
 
 export const DISCUSSION_READ_STATE_PRESENTATION: ActionCliPresentation = successPresentation({

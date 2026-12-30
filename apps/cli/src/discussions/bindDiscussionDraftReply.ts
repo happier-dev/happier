@@ -79,29 +79,27 @@ export async function bindDiscussionDraftReply(params: Readonly<{
   if (context.signal?.aborted) return unavailable();
   const addressedReply = parsed.data.replyTarget?.kind === 'message' && parsed.data.replyTarget.messageId === addressing.messageId;
   if (answerPolicy !== 'drafts_for_approval' && !addressedReply) return unchanged;
+  const credentials = params.credentials;
+  if (!credentials) return unavailable();
+  try {
+    const { readSessionMessageReply } = await import('@/session/services/sessionMessageReply');
+    const read = () => readSessionMessageReply({ credentials, sessionId: publisherSessionId,
+      localId: sourceInputId, ...(context.signal ? { signal: context.signal } : {}) });
+    const original = params.serverHttpBaseUrl ? await runWithServerHttpBaseUrl(params.serverHttpBaseUrl, read) : await read();
+    if (original.status === 'none') return unchanged;
+    if (original.status !== 'available' || context.signal?.aborted) return unavailable();
+    const progress = original.progress;
+    // The original input owns the reply obligation. An observing turn may
+    // post an ordinary reply under the participant's existing review policy.
+    if (progress.workflow || progress.mode !== 'return' || !progress.discussion || progress.disposition === 'observing') return unchanged;
+    if (progress.acceptedTurnId !== source.data.sourceTurnId
+      || progress.disposition !== 'return_pending' && progress.disposition !== 'returned'
+      || progress.discussion.participantSessionId !== publisherSessionId
+      || progress.discussion.discussionId !== addressing.discussionId
+      || progress.discussion.messageId !== addressing.messageId
+      || progress.discussion.throughSeq !== addressing.throughSeq) return unavailable();
+  } catch { return unavailable(); }
   if (!context.serverIdentityId) return unavailable();
-  if (addressedReply) {
-    const credentials = params.credentials;
-    if (!credentials) return unavailable();
-    try {
-      const { readSessionMessageReply } = await import('@/session/services/sessionMessageReply');
-      const read = () => readSessionMessageReply({ credentials, sessionId: publisherSessionId,
-        localId: sourceInputId, ...(context.signal ? { signal: context.signal } : {}) });
-      const original = params.serverHttpBaseUrl ? await runWithServerHttpBaseUrl(params.serverHttpBaseUrl, read) : await read();
-      if (original.status === 'none') return unchanged;
-      if (original.status !== 'available' || context.signal?.aborted) return unavailable();
-      const progress = original.progress;
-      // A policy change cannot turn an informational/watch input into an ask.
-      // Only the retained original return obligation owns this stable intent.
-      if (progress.mode !== 'return' || !progress.discussion || progress.workflow) return unchanged;
-      if (progress.acceptedTurnId !== source.data.sourceTurnId
-        || !['observing', 'return_pending'].includes(progress.disposition)
-        || progress.discussion.participantSessionId !== publisherSessionId
-        || progress.discussion.discussionId !== addressing.discussionId
-        || progress.discussion.messageId !== addressing.messageId
-        || progress.discussion.throughSeq !== addressing.throughSeq) return unavailable();
-    } catch { return unavailable(); }
-  }
   const localId = deriveSessionMessageReplyReturnLocalIdV1({ sessionId: publisherSessionId,
     localId: source.data.sourceInputId, acceptedTurnId: source.data.sourceTurnId });
   return { actionId: 'discussion.reply', input: { ...operands, discussionId: addressing.discussionId, localId,

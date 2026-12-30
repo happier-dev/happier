@@ -9,7 +9,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 
 import { applyPostgresMigrations } from "../../../scripts/prismaMigrations";
 import { auth } from "@/app/auth/auth";
-import { recordLiveActivityTargetFailure } from "@/app/activity/liveActivities/recordLiveActivityTargetFailure";
+import { recordLiveActivityTargetFailure } from "@/app/activity/liveActivities/recordLiveActivityTargetDelivery";
 import { liveActivityTargetsRoutes } from "@/app/api/routes/activity/liveActivityTargetsRoutes";
 import { createAppCloseTracker } from "@/app/api/testkit/appLifecycle";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
@@ -273,7 +273,10 @@ describe("W98A-1: AccountLiveActivityTarget session-delete cleanup, scoped GET, 
         expect(delRes.statusCode).toBe(200);
 
         await recordLiveActivityTargetFailure({
-            targetId: endedByApnsDropId,
+            target: await db.accountLiveActivityTarget.findUniqueOrThrow({
+                where: { id: endedByApnsDropId },
+                select: { id: true, rawTokenEncrypted: true },
+            }),
             now: new Date("2026-12-13T11:30:00.000Z"),
             code: "BadDeviceToken",
             classification: { action: "permanent_drop_target", reason: "bad_device_token" },

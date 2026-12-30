@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { DesignMenu } from './DesignMenu.js';
 import { DesignIcon } from './designIcons.js';
-import { designColorLabel, designTokenLabel } from './designWorkProjection.js';
+import { designColorLabel, designRgbColor, designTokenLabel } from './designWorkProjection.js';
 import { say } from '../designText.js';
 
 /** The Design-system token a value is bound to (`var(--sc-…)`), if any. */
@@ -21,12 +21,12 @@ export function swatchOf(
   return COLOR_LITERAL.exec(value)?.[0] ?? null;
 }
 
-/** `#rrggbb` for a native colour well: a written hex colour, or black for anything it cannot show. */
+/** `#rrggbb` for a native colour well: a written hex or RGB colour, or black for anything it cannot show. */
 function colourWellValue(colour: string | null): string {
   const hex =
     colour &&
     /^#([0-9a-f]{3}|[0-9a-f]{6})(?:[0-9a-f]{2}|[0-9a-f])?$/iu.exec(colour)?.[1];
-  if (!hex) return '#000000';
+  if (!hex) return designRgbColor(colour ?? '')?.hex.toLowerCase() ?? '#000000';
   return `#${hex.length === 3 ? [...hex].map((digit) => digit + digit).join('') : hex}`.toLowerCase();
 }
 

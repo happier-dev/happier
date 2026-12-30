@@ -1,5 +1,6 @@
 import { logger } from '@/ui/logger';
 import type { AgentState, Metadata, Update } from '../../../types';
+import type { LatestTurnStatusSnapshot } from '../../sessionTurnStatusSnapshot';
 import { handleSessionNewMessageUpdate } from '../../sessionNewMessageUpdate';
 import { handleSessionStateUpdate, type MetadataEnvelopeTupleInvalidation } from '../../sessionStateUpdateHandling';
 import { readPendingExecutionRunIds, type KnownPendingQueueState, type PendingQueueState } from '../../pendingQueueState';
@@ -57,6 +58,7 @@ export function createSessionClientUpdateRuntime(
         onRuntimeActivityProjectionFromServer?: (projection: PendingQueueRuntimeActivityProjection) => void;
         onArchivedAtFromServer?: (archivedAt: number | null) => void;
         onProjectKeyFromServer?: (projectKey: string | null) => void;
+        onTurnStatusFromServer?: (status: LatestTurnStatusSnapshot, observedAt?: number | null, turnId?: string | null) => void;
     }> & SessionStoredContentCryptoContext,
 ): SessionClientUpdateRuntime {
     const receivedMessageIds = new Set<string>();
@@ -72,11 +74,21 @@ export function createSessionClientUpdateRuntime(
     let pendingWakeSeq = 0;
     const latestExecutionRunPendingWakeVersion = new Map<string, number>();
     let evictedExecutionRunPendingWakeVersionFloor = -1;
+    let latestPendingWakeVersion = -1;
 
     return {
         handleUpdate(data, opts) {
             try {
-                logger.debugLargeJson(`[SOCKET] [UPDATE:${opts.source}] Received update:`, data);
+                const received = data.body;
+                // Kind and ids only: a plain Account's update carries readable content.
+                logger.debugLargeJson(`[SOCKET] [UPDATE:${opts.source}] Received update:`, {
+                    id: data.id,
+                    seq: data.seq,
+                    type: received?.t,
+                    ...(received?.t === 'new-message' || received?.t === 'message-updated'
+                        ? { sessionId: received.sid, messageId: received.message.id, messageSeq: received.message.seq }
+                        : {}),
+                });
 
                 if (!data.body) {
                     logger.debug('[SOCKET] [UPDATE] [ERROR] No body in update!');
@@ -124,7 +136,6 @@ export function createSessionClientUpdateRuntime(
                     consumeLocallyAuthoredTranscriptObservationLocalId: (localId) =>
                         deps.consumeLocallyAuthoredTranscriptObservationLocalId?.(localId) === true,
                     debug: (message, payload) => logger.debug(message, payload),
-                    debugLargeJson: (message, payload) => logger.debugLargeJson(message, payload),
                     observeMessage: (message, seq) => {
                         const extracted = extractAssistantTextSnapshotFromSessionContent(message);
                         if (!extracted) return;
@@ -156,8 +167,11 @@ export function createSessionClientUpdateRuntime(
                     return;
                 }
 
-                if (body.t === 'update-session' && body.id === deps.sessionId && body.projectKey !== undefined) {
-                    deps.onProjectKeyFromServer?.(body.projectKey);
+                if (body.t === 'update-session' && body.id === deps.sessionId) {
+                    if (body.projectKey !== undefined) deps.onProjectKeyFromServer?.(body.projectKey);
+                    if (body.latestTurnStatus !== undefined) {
+                        deps.onTurnStatusFromServer?.(body.latestTurnStatus, body.latestTurnStatusObservedAt, body.latestTurnId);
+                    }
                 }
 
                 let shouldEmitMetadataUpdated = false;
@@ -241,7 +255,12 @@ export function createSessionClientUpdateRuntime(
                                     observedPendingVersion,
                                 );
                             }
-                            if (!recipient.success) deps.onPendingChangedDrainTrigger?.(canonicalPendingQueueState);
+                            // The Session and the Account feed both push each version. Compare the pushed version:
+                            // a claim answer can already have moved the queue state to it.
+                            if (!recipient.success && observedPendingVersion > latestPendingWakeVersion) {
+                                latestPendingWakeVersion = observedPendingVersion;
+                                deps.onPendingChangedDrainTrigger?.(canonicalPendingQueueState);
+                            }
                         }
                     }
                     if (stateUpdateResult.runtimeActivityProjection) {

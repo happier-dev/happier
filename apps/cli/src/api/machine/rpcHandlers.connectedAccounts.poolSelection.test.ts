@@ -145,6 +145,53 @@ describe('connected-account pool selection RPC', () => {
     },
   );
 
+  it('returns the exhausted pool’s next retry in both selection reads', async () => {
+    const profile = QualifiedConnectedAccountProfileV4Schema.parse({
+      ref: { service: group.service, accountId: 'owned' }, status: 'connected', authenticationModeId: 'oauth',
+      revisionSemantics: 'revisioned', credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
+      configurationReady: true, configurationRevision: null, scopes: [],
+    });
+    const currentGroup = QualifiedConnectedAccountGroupV4Schema.parse({
+      v: 1, ref: group, incarnation: 'fixture-pool', displayName: null,
+      policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'least_limited' },
+      activeConnectedAccountId: 'owned', generation: 1, runtimeStateRevision: 0, state: {}, createdAt: 1, updatedAt: 1,
+      members: [{ v: 1, connectedAccountId: 'owned', enabled: true, priority: 1, state: {}, createdAt: 1, updatedAt: 1 }],
+    });
+    const store = createProviderAccountUsageStore();
+    const recordKey = { providerId: 'example', accountSubjectId: 'owned', subjectKind: 'subscription' as const, quotaScope: 'account' as const };
+    store.recordSnapshot({
+      v: 1, providerId: 'example', recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
+      accountSubject: { kind: 'providerSubject', id: 'owned' }, observedAtMs: 900, fetchedAtMs: 900, staleAfterMs: 500,
+      source: 'runtimeSignal', confidence: 'confirmed', state: 'loaded_data',
+      meters: [{ meterId: 'weekly', label: 'Weekly', used: null, limit: null, unit: 'unknown', utilizationPct: 100,
+        remainingPct: 0, resetsAt: 100_000, status: 'ok', details: { limitCategory: 'usage_limit' } }],
+    }, { sources: [{ serviceId: buildQualifiedPluginContributionKey(group.service), profileId: 'owned',
+      bindingKind: 'group_member', groupId: group.groupId, groupGeneration: 1 }] });
+    const unexpected = async () => { throw new Error('Pool selection cannot mutate the group'); };
+    const coordinator = createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator({
+      token: 'fixture', nowMs: () => 1_000, accountUsageStore: store,
+      api: { readGroup: async () => currentGroup, listAccounts: async () => ({ service: group.service, accounts: [profile] }),
+        setActiveAccount: unexpected, updateRuntimeState: unexpected },
+      applyGeneration: unexpected,
+    });
+    const read = async (request: ConnectedServicePoolSelectionGetRequestV1) => ({
+      group, ...await coordinator.readSelection({ serviceId: request.group.service, groupId: request.group.groupId }),
+    });
+    const expected = { selection: { selected: null, nextQuotaRetry: { profileId: 'owned', retryAtMs: 100_000 } } };
+    const sendPoolSelectionResult = vi.fn(async () => null);
+    const context = { signal: new AbortController().signal, sendPoolSelectionResult } satisfies RpcHandlerContext;
+    const groups = [{ group }, { group }];
+    const [single, batch] = await Promise.all([
+      register(read)({ machineId: 'machine', group }),
+      register(read, CONNECTED_SERVICE_POOL_SELECTION_BATCH_RPC_METHOD)({ machineId: 'machine', groups }, context),
+    ]);
+    expect(single).toMatchObject(expected);
+    expect(batch).toMatchObject({ result: expected });
+    expect(sendPoolSelectionResult).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      result: expect.objectContaining({ selection: expect.objectContaining(expected.selection) }),
+    }));
+  });
+
   it('returns the owner projection and refuses a different machine without reading it', async () => {
     const handler = register(async () => projection);
     const context = { signal: new AbortController().signal } satisfies RpcHandlerContext;

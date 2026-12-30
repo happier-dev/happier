@@ -50,7 +50,7 @@ export function useExecutionRunSourceLabel(
     const teamLabels = teamBindings.map(binding => {
         const resource = teamCatalog.resources.find(resource => resource.id === binding.resourceId);
         return presentConnectedAccountPurposeTeamResource({
-            teamResource: { teamId: resource?.teamId ?? '', selection: binding },
+            teamResource: { teamId: resource ? resource.teamId : '', selection: binding },
             teamResources: teamCatalog.resources,
             teamResourceDisplayNames: teamCatalog.displayNames,
             teamNameById: teamCatalog.teamNameById,

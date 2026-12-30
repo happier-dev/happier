@@ -1,3 +1,14 @@
+/**
+ * The Home's detail-read refusal for a Team's accepted sign-in. This settles
+ * the Session read without invalidating the Account's connection.
+ */
+const SESSION_TEAM_AUTHENTICATION_REFUSAL_CODES = ['team_authentication_required', 'team_authentication_unavailable'] as const;
+type SessionTeamAuthenticationRefusalCode = typeof SESSION_TEAM_AUTHENTICATION_REFUSAL_CODES[number];
+
+export function isSessionTeamAuthenticationRefusalCode(code: unknown): code is SessionTeamAuthenticationRefusalCode {
+    return (SESSION_TEAM_AUTHENTICATION_REFUSAL_CODES as readonly unknown[]).includes(code);
+}
+
 export type SessionRouteHydrationMissingCause =
     | 'not_found'
     | 'unauthorized'
@@ -5,8 +16,8 @@ export type SessionRouteHydrationMissingCause =
     | 'auth_unavailable'
     /** The by-ID owner settled that this tuple's metadata cannot be opened; retrying returns the same answer. */
     | 'metadata_unavailable'
-    /** The Team that shares this Session does not accept the current sign-in; `signInTeamId` names it. */
-    | 'team_authentication_required';
+    | SessionTeamAuthenticationRefusalCode
+    | 'client_e2ee_required';
 
 export type SessionRouteHydrationRetryCause =
     | 'network'
@@ -89,7 +100,8 @@ export function createAwaitingPushSessionRouteResult(sessionId: string, serverId
 
 export function readTerminalSessionRouteMissingCause(errorCode: string): SessionRouteHydrationMissingCause | null {
     return errorCode === 'not_found' || errorCode === 'unauthorized' || errorCode === 'forbidden'
-        || errorCode === 'metadata_unavailable' || errorCode === 'team_authentication_required' ? errorCode : null;
+        || errorCode === 'metadata_unavailable' || errorCode === 'client_e2ee_required'
+        || isSessionTeamAuthenticationRefusalCode(errorCode) ? errorCode : null;
 }
 
 export function readRetryableSessionRouteCause(errorCode: string): SessionRouteHydrationRetryCause {

@@ -705,13 +705,16 @@ export function UsageShipped(props: AgentsProps & Readonly<{ model: UsageShipped
         </Defs>
         {model.mode === 'count' ? (() => {
           const n = model.total, spine = Math.max(3, Math.min(9, (width - 4) / Math.max(1, n) - 2.5));
-          const perRow = Math.max(1, Math.floor((width - 4) / (spine + 2.5))), rows = Math.max(1, Math.ceil(n / perRow)), per = Math.ceil(n / rows), rowHeight = Math.min(46, (bottom - 4) / rows);
+          const perRow = Math.max(1, Math.floor((width - 4) / (spine + 2.5))), rows = Math.max(1, Math.ceil(n / perRow)), per = Math.ceil(n / rows);
+          const rowRoom = bottom - 4;
+          const rowGap = Math.min(6, rowRoom / rows / 2);
+          const rowHeight = Math.min(46, (rowRoom - (rows - 1) * rowGap) / rows);
           hits.push({ key: 'count', testID: props.testID ? `${props.testID}.count` : undefined,
             datum: { keyboard: false, placement: 'top', label: props.label, value: props.labels.countLine(model.total), color: spineInk },
             bounds: { x: 0, y: 0, width, height: bottom } });
           return [...Array.from({ length: n }, (_, index) => {
             const row = Math.floor(index / per), column = index % per, h = rowHeight * (0.72 + ((index * 7) % 5) * 0.06);
-            return <Rect key={index} x={r1(column * (spine + 2.5))} y={r1(bottom - row * (rowHeight + 6) - h)} width={r1(spine)} height={r1(h)} rx={1} fill={spineInk} />;
+            return <Rect key={index} x={r1(column * (spine + 2.5))} y={r1(bottom - row * (rowHeight + rowGap) - h)} width={r1(spine)} height={r1(h)} rx={1} fill={spineInk} />;
           }), <Path key="base" d={`M0,${bottom + 0.5}H${width}`} stroke={ink.base} strokeWidth={1} />,
           svgText.draw({ x: 0, y: height - 3, text: props.labels.countLine(n) }, 'count')];
         })() : (() => {

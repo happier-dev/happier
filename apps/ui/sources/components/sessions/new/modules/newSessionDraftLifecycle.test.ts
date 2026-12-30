@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     captureSessionDraftCurrentness,
     getSessionComposerDraftSnapshot,
+    getSessionDraftSnapshot,
+    getOrCreateSessionMessagingDraftMutationAttempt,
+    clearUndeliveredFirstMessage,
     readSessionDraftLaunchCurrentness,
     resetSessionDraftRepositoryForTests,
     writeNewSessionDraft,
@@ -61,6 +64,25 @@ describe('newSessionDraftLifecycle', () => {
             draftText: '  Keep this prompt editable  ' });
         expect(getSessionComposerDraftSnapshot(scope, { kind: 'session', sessionId: 'session-created' })?.composer.text.value)
             .toBe('Keep this prompt editable');
+    });
+
+    it('aaw-ao-c-retry keeps the undelivered first input under its original Send identity until delivery', async () => {
+        const sessionId = 'created-bot';
+        const destination = { kind: 'session' as const, sessionId };
+        preserveCreatedSessionDraftAfterUnacceptedFirstTurn({
+            scope, sessionId, draftText: 'The first thing I asked', messageLocalId: 'original-send-id',
+        });
+        expect(getSessionDraftSnapshot(scope, destination)?.localSupplement.undeliveredFirstMessage?.localId)
+            .toBe('original-send-id');
+        expect(getSessionComposerDraftSnapshot({ ...scope, accountId: 'other-account' }, destination)).toBeNull();
+        const currentness = captureSessionDraftCurrentness({ scope, address: destination });
+        const send = () => getOrCreateSessionMessagingDraftMutationAttempt({
+            scope, sessionId, currentness, intent: { kind: 'send', target: sessionId },
+        });
+        expect(send()?.localId).toBe('original-send-id');
+        expect(send()?.localId).toBe('original-send-id');
+        clearUndeliveredFirstMessage({ scope, sessionId, acceptedLocalId: 'original-send-id' });
+        expect(getSessionDraftSnapshot(scope, destination)?.localSupplement.undeliveredFirstMessage).toBeUndefined();
     });
 
     it('reads the captured first-turn text only while its mutation is still current', () => {

@@ -124,7 +124,9 @@ export function createRepositoryComposerDocumentOwner(input: Readonly<{
     isCurrent?: () => boolean;
     /** Accepted input can settle after its view closes, within the captured Account. */
     scopeLifetime?: ServerAccountScopeLifetime;
-}>): MutableComposerDocumentOwner {
+}>): MutableComposerDocumentOwner & Readonly<{
+    readAcceptedCurrentness(currentness: ComposerDraftFieldCurrentness): SessionDraftCurrentness | null;
+}> {
     const acceptedLifetime = input.scopeLifetime ? readServerAccountScopeOwnerLifetime(input.scopeLifetime) : null;
     const address = input.address ?? (input.ref.kind === 'session'
         ? { kind: 'session' as const, sessionId: input.ref.sessionId }
@@ -169,7 +171,13 @@ export function createRepositoryComposerDocumentOwner(input: Readonly<{
                 ? next.repositoryRevision
                 : observed.revision + (documentChanged ? 1 : 0);
         if (documentChanged || revision !== observed.revision) {
-            observed = { document: documentChanged ? next.document : observed.document, revision };
+            const document = documentChanged ? Object.freeze({
+                ...next.document,
+                composerAttachments: changes.composerAttachments
+                    ? next.document.composerAttachments
+                    : observed.document.composerAttachments,
+            }) : observed.document;
+            observed = { document, revision };
         }
         return { document: observed.document, revision: observed.revision };
     };
@@ -180,14 +188,17 @@ export function createRepositoryComposerDocumentOwner(input: Readonly<{
         read: () => input.isCurrent?.() === false
             ? { document: EMPTY_DOCUMENT, revision: observed.revision }
             : refresh(),
-        observe: (listener) => input.isCurrent?.() === false
-            ? () => undefined
-            : subscribeSessionDraft(input.scope, address, () => {
-            if (input.isCurrent?.() === false) return;
-            const previousRevision = observed.revision;
-            const next = refresh();
-            if (next.revision !== previousRevision) listener();
-        }),
+        observe: (listener) => {
+            if (input.isCurrent?.() === false) return () => undefined;
+            let deliveredRevision = refresh().revision;
+            return subscribeSessionDraft(input.scope, address, () => {
+                if (input.isCurrent?.() === false) return;
+                const { revision } = refresh();
+                if (revision === deliveredRevision) return;
+                deliveredRevision = revision;
+                listener();
+            });
+        },
         apply: (expectedRevision, mutation) => {
             if (input.isCurrent?.() === false) return { status: 'composerUnavailable' };
             const current = refresh();
@@ -356,5 +367,5 @@ export function createRepositoryComposerDocumentOwner(input: Readonly<{
             return result.status === 'applied' ? result.revision : current.revision;
         },
     };
-    return Object.freeze(owner);
+    return Object.freeze({ ...owner, readAcceptedCurrentness });
 }

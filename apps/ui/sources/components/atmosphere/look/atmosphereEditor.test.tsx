@@ -3,6 +3,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ATMOSPHERE_PICTURES, releaseLook } from '@happier-dev/brand/atmosphere';
+import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountOrganizationV1Schema, ProjectAccountRowMutationRequestV1Schema, ProjectAccountRowReadRequestV1Schema,
     ProjectAccountRowMutationResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -16,9 +17,12 @@ import { createSecretSettingsTestHarness } from '@/components/settings/secrets/s
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storage';
 import { readProjectAtmosphere } from '@/sync/store/domains/projectAccountRows';
+import { pushRuntimeFetchOverlay } from '@/utils/system/runtimeFetch';
 import { Modal } from '@/modal';
 import type { BackdropWorkerRequest, BackdropWorkerResponse } from '../backdropCanvas.types';
 import type { AtmosphereEditor } from './atmosphereEditor';
+
+const pictureAccountScope = { serverId: 'home-a', accountId: 'account-a' };
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -37,7 +41,7 @@ vi.mock('@/components/ui/popover', async importOriginal =>
 
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
-const { AtmosphereWhereItShows, AtmosphereMoments, useAtmosphereMomentsSummary } = await import('@/components/settings/appearance/AtmosphereAppearanceRows');
+const { AtmosphereAppearanceRows, AtmosphereWhereItShows, AtmosphereMoments, useAtmosphereMomentsSummary } = await import('@/components/settings/appearance/AtmosphereAppearanceRows');
 const { useHomeAtmosphereEditor } = await import('./atmosphereEditor');
 const { useProjectAtmosphereEditor } = await import('./useProjectAtmosphereEditor');
 const { AtmosphereShowOnPanel } = await import('./AtmosphereShowOnControl');
@@ -67,6 +71,61 @@ async function chooseShowOn(screen: Awaited<ReturnType<typeof renderScreen>>, mo
 }
 
 describe('Home Atmosphere editor through declared Settings Actions', () => {
+    it.each(['role', 'picture', 'outage', 'read'] as const)(
+        'rechecks an offline Home only for a person’s write (%s)',
+        async (operation) => {
+            const account = await createSecretSettingsTestHarness({ settings: settingsParse({
+                homeAtmosphere: { ...settingsParse({}).homeAtmosphere, source: 'none' },
+                actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'], 'roles.create': ['ui'] } },
+            }) });
+            const { apiSocket } = await import('@/sync/api/session/apiSocket');
+            const { roleActions } = await import('@/sync/ops/roles/roleActions');
+            const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+            const pictureScreen = operation === 'picture' ? await renderScreen(<AtmosphereAppearanceRows />) : null;
+            const role = { ...BUILT_IN_ROLES_V1.orchestrator, name: 'Recovered Home role' };
+            let homeState: 'refused' | 'online' | 'down' = 'refused';
+            const ping = vi.fn(async () => {
+                if (homeState === 'down') throw new TypeError('Failed to fetch');
+                return homeState === 'online'
+                    ? Response.json({ ok: true })
+                    : new Response('No required SSL certificate was sent', { status: 400 });
+            });
+            const restoreFetch = pushRuntimeFetchOverlay(next => (input, init) =>
+                new URL(String(input)).pathname === '/v1/auth/ping'
+                    ? ping() : next(input, init));
+            try {
+                await act(async () => {
+                    await expect(apiSocket.recheckHome()).rejects.toMatchObject({ status: 400 });
+                });
+                expect(storage.getState().endpointStatus).toBe('offline');
+                ping.mockClear();
+                account.request.mockClear();
+                homeState = operation === 'outage' ? 'down' : 'online';
+
+                if (pictureScreen) {
+                    await pictureScreen.pressByTestIdAsync('look-source:picture');
+                    await vi.waitFor(() => expect(account.persistedSettings.homeAtmosphere.source).toBe('picture'));
+                    expect(account.settingsWrites).toHaveLength(1);
+                } else if (operation === 'role') {
+                    expect(await roleActions.create(role)).toMatchObject({ ok: true });
+                    expect(account.artifacts.list()).toHaveLength(1);
+                } else if (operation === 'outage') {
+                    expect(await roleActions.create(role)).toMatchObject({ ok: false, errorCode: 'server_unreachable' });
+                    expect(account.request).not.toHaveBeenCalled();
+                } else {
+                    expect(await createFrontDoorActionExecute()('settings.get', { anchor: 'appearance.glassTint' }, { surface: 'ui' }))
+                        .toMatchObject({ ok: true });
+                    expect(account.request).not.toHaveBeenCalled();
+                }
+                expect(ping).toHaveBeenCalledTimes(operation === 'read' ? 0 : 1);
+            } finally {
+                restoreFetch();
+                standardCleanup();
+                await account.dispose();
+            }
+        },
+    );
+
     it('starts one shared thumbnail acquisition for a held picture before the Settings POST', async () => {
         const account = await createSecretSettingsTestHarness({ settings: settingsParse({
             homeAtmosphere: { ...settingsParse({}).homeAtmosphere, source: 'none' },
@@ -106,11 +165,55 @@ describe('Home Atmosphere editor through declared Settings Actions', () => {
             standardCleanup(); vi.unstubAllGlobals(); await account.dispose();
         }
     });
+    it('keeps the effect on the rotated New Session picture when Look reopens', async () => {
+        const first = ATMOSPHERE_PICTURES[2]!;
+        const rotated = ATMOSPHERE_PICTURES[3]!;
+        const effect = [releaseLook(first).effect, releaseLook(rotated).effect].includes('haze') ? 'mosaic' : 'haze';
+        const defaults = settingsParse({}).homeAtmosphere;
+        const account = await createSecretSettingsTestHarness({ settings: settingsParse({
+            homeAtmosphere: { ...defaults, source: 'picture', showOn: ['new-session'],
+                moments: { ...defaults.moments, idleResettle: true },
+                picture: { ...defaults.picture, ref: { kind: 'builtin', id: first.id } },
+            },
+            actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
+        }) });
+        const { LookChip } = await import('./LookChip');
+        const { atmosphereResettleFact } = await import('../atmosphereStage');
+        const { MOMENT_TRIGGER_WINDOWS_MS } = await import('@happier-dev/brand/planet-moments');
+        const now = vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+        try {
+            for (const picture of [first, rotated]) await pictureStore.put({ localId: `builtin:${picture.id}`,
+                kind: 'builtin', data: new Blob(['pixels']), source: picture.src });
+            const seen = await renderHook(() => useAtmosphere('new-session'));
+            await vi.waitFor(() => expect(seen.getCurrent().builtinPicture?.id).toBe(first.id));
+            now.mockReturnValue(1_800_000_000_000 + MOMENT_TRIGGER_WINDOWS_MS.resettle);
+            await act(async () => { atmosphereResettleFact.announce(`builtin:${rotated.id}`, true); });
+            await vi.waitFor(() => expect(seen.getCurrent().builtinPicture?.id).toBe(rotated.id));
+
+            const screen = await renderScreen(<LookChip target={{ surface: 'new-session' }} />);
+            await screen.pressByTestIdAsync('look-chip');
+            const tile = `look-effect:${effect}`;
+            await vi.waitFor(() => expect(screen.findHostByTestId(tile)).toBeTruthy());
+            await screen.pressByTestIdAsync(tile);
+            await vi.waitFor(() => expect(account.settingsWrites).toHaveLength(1));
+            expect(account.persistedSettings.homeAtmosphere.looks).toEqual({ [rotated.id]: { look: effect } });
+
+            await screen.pressByTestIdAsync('look-chip');
+            await screen.pressByTestIdAsync('look-chip');
+            await vi.waitFor(() => expect(screen.findHostByTestId(tile)?.props.accessibilityState?.checked).toBe(true));
+            await screen.unmount();
+        } finally {
+            standardCleanup(); atmosphereResettleFact.clear(); now.mockRestore();
+            for (const picture of [first, rotated]) await pictureStore.remove(`builtin:${picture.id}`);
+            await account.dispose();
+        }
+    });
+
     it('does not open the Home picture when Project Look already supplies its editor', async () => {
         const home = { ...settingsParse({}).homeAtmosphere, source: 'picture' as const,
             picture: { ref: { kind: 'user' as const, localId: 'unused-home-editor' }, layout: 'wallpaper' as const } };
         const account = await createSecretSettingsTestHarness({ settings: settingsParse({ homeAtmosphere: home }) });
-        await pictureStore.put({ localId: 'unused-home-editor', kind: 'user', data: new Blob(['pixels']) });
+        await pictureStore.put({ localId: 'unused-home-editor', kind: 'user', accountScope: pictureAccountScope, data: new Blob(['pixels']) });
         const { LookPopover } = await import('./LookChip');
         const project = { serverId: account.scope.serverId, projectKey: 'look-locality' };
         const editor: AtmosphereEditor = { value: { ...home, source: 'none' }, update() {} };
@@ -122,7 +225,7 @@ describe('Home Atmosphere editor through declared Settings Actions', () => {
             await screen.unmount();
             await renderHook(useHomeAtmosphereEditor);
             expect(gets.mock.calls.filter(([key]) => key === 'unused-home-editor')).toHaveLength(1);
-        } finally { gets.mockRestore(); standardCleanup(); await pictureStore.remove('unused-home-editor'); await account.dispose(); }
+        } finally { gets.mockRestore(); standardCleanup(); await pictureStore.remove('unused-home-editor', pictureAccountScope); await account.dispose(); }
     });
     it('holds Full then Digits off as one cumulative choice while the first acknowledgement is pending', async () => {
         const account = await createSecretSettingsTestHarness({ settings: settingsParse({
@@ -158,7 +261,7 @@ describe('Home Atmosphere editor through declared Settings Actions', () => {
         const home = { ...settingsParse({}).homeAtmosphere, source: 'picture' as const,
             picture: { ref: { kind: 'user' as const, localId: 'appearance-values-only' }, layout: 'wallpaper' as const } };
         const account = await createSecretSettingsTestHarness({ settings: settingsParse({ homeAtmosphere: home }) });
-        await pictureStore.put({ localId: 'appearance-values-only', kind: 'user', data: new Blob(['pixels']) });
+        await pictureStore.put({ localId: 'appearance-values-only', kind: 'user', accountScope: pictureAccountScope, data: new Blob(['pixels']) });
         function Summary() { return <>{useAtmosphereMomentsSummary()}</>; }
         const transactions = vi.spyOn(IDBDatabase.prototype, 'transaction');
         try {
@@ -166,7 +269,7 @@ describe('Home Atmosphere editor through declared Settings Actions', () => {
             expect(screen.findByTestId('atmosphere-moment:send')).not.toBeNull();
             expect(transactions.mock.calls.filter(([store]) => store === 'pictures')).toHaveLength(0);
             await screen.unmount();
-        } finally { transactions.mockRestore(); await pictureStore.remove('appearance-values-only'); await account.dispose(); }
+        } finally { transactions.mockRestore(); await pictureStore.remove('appearance-values-only', pictureAccountScope); await account.dispose(); }
     });
     it.each(['plain', 'e2ee'] as const)('commits a first Look field edit from an absent stored owner in a %s Account', async mode => {
         const account = await createSecretSettingsTestHarness({ mode, rawSettings: {
@@ -627,7 +730,7 @@ describe('Home Atmosphere editor through declared Settings Actions', () => {
             actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
         }) });
         const localId = 'atmosphere-editor-picture';
-        await pictureStore.put({ localId, kind: 'user', data: new Blob(['pixels'], { type: 'image/webp' }) });
+        await pictureStore.put({ localId, kind: 'user', accountScope: pictureAccountScope, data: new Blob(['pixels'], { type: 'image/webp' }) });
         try {
             const editor = await renderHook(() => useHomeAtmosphereEditor());
             const staleUpdate = editor.getCurrent().update;
@@ -661,6 +764,6 @@ describe('Home Atmosphere editor through declared Settings Actions', () => {
             }, { surface: 'ui', authority: 'present_user', serverId: account.scope.serverId }))
                 .toMatchObject({ ok: false, errorCode: 'invalid_setting_value' });
             expect(account.persistedSettings.homeAtmosphere).toEqual(before);
-        } finally { standardCleanup(); await pictureStore.remove(localId); await account.dispose(); }
+        } finally { standardCleanup(); await pictureStore.remove(localId, pictureAccountScope); await account.dispose(); }
     });
 });

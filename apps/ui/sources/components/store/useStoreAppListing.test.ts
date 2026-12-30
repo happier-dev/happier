@@ -99,8 +99,9 @@ async function createFixture(requiredDomain = false, withOtherSource = false, do
                         newProject: input.newProject,
                         owner: { kind: 'account', accountId: 'owner' } },
                     machine: { machineId: input.machineId, installationId: input.installationId }, template: app,
-                    creationDefaults: { values: { controllerMachineId: 'controller', buildMachineId: 'builder', retainPreviousDeployments: 1 },
-                        sources: { controllerMachineId: 'account', buildMachineId: 'account', retainPreviousDeployments: 'builtin' } },
+                    // The person's defaults also cover previews and backups, which installing an App doesn't take.
+                    creationDefaults: { values: { controllerMachineId: 'controller', buildMachineId: 'builder', retainPreviousDeployments: 1, previewDatabase: 'own' },
+                        sources: { controllerMachineId: 'account', buildMachineId: 'account', retainPreviousDeployments: 'builtin', previewDatabase: 'account' } },
                     ...(input.projectSourceId ? { creationDefaultsBasis: { projectSourceId: input.projectSourceId,
                         sourceRevision: input.sourceRevision, projectDefaultsRevision: 0, content: null } } : {}) });
                 return mode.value === 'refused' ? { ok: false, errorCode: 'machine_unavailable', error: 'machine_unavailable' }
@@ -435,7 +436,7 @@ it.each(['created', 'refused', 'approval', 'deployFailed'] as const)('creates on
             projectSourceId: 'source/with space', templateRef: prepared.templateRef, machineId: prepared.machine.machineId,
             target: { kind: 'new', installationId: prepared.machine.installationId }, destination: { kind: 'stored' }, bindings: [],
             deploy: { requestKey: expect.any(String) },
-            environment: { kind: 'create', ...prepared.creationDefaults.values, ...choices,
+            environment: { kind: 'create', controllerMachineId: 'controller', buildMachineId: 'builder', retainPreviousDeployments: 1, ...choices,
                 purpose: 'standard', requestKey: expect.any(String) } });
         expect(fixture.preparations).toHaveLength(1);
         expect(fixture.boundary.list()).toEqual([]);

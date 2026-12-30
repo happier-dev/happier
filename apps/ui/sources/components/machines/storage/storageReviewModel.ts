@@ -7,7 +7,11 @@ import type {
   StorageVolumeRefV1,
 } from '@happier-dev/protocol/storage/storageV1';
 
+import { resolveMachineDiskAttentionKindV1, type MachineVitalsAttentionInputV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsAttentionV1';
+
 import { storagePathContains } from './storagePileModel';
+import { selectStorageHeadlineVolume, type StorageSummary, type StorageVolume } from './storageViewModel';
+import type { MachineStoragePileRef } from '@/sync/domains/machines/storage/machineStorageStore';
 import { storageVerdictStartsTicked } from '@/sync/domains/machines/storage/storageVerdictSelection';
 
 /**
@@ -26,6 +30,7 @@ export type StorageReviewRow = Readonly<{
   reason: StorageReasonV1;
   /** What a confirmation names for a Keep item ("3 files with changes"). */
   loses: readonly StorageReasonV1[];
+  holdingSessionIds: readonly string[];
   /** What the item takes on its disk (the page's "in the pile"); `freesBytes` is what comes back. */
   allocatedBytes: number;
   freesBytes: number;
@@ -59,8 +64,6 @@ export type StorageReviewApplyItem = Readonly<{
 
 export type StorageReviewApply = Readonly<{
   items: readonly StorageReviewApplyItem[];
-  /** Ticked items a Trash move cannot take (their disk has no Happier Trash). */
-  withoutTrash: readonly string[];
   count: number;
   /** What the acted-on items take (the pile legend's quantity), as the page's pile reads it. */
   allocatedBytes: number;
@@ -75,13 +78,11 @@ export type StorageReviewApply = Readonly<{
   holders: readonly string[];
 }>;
 
-function holdingSessions(rows: readonly StorageReviewRow[]): string[] {
+function readHoldingSessionIds(reasons: readonly StorageReasonV1[]): string[] {
   const ids = new Set<string>();
-  for (const row of rows) {
-    for (const reason of [row.reason, ...row.loses]) {
-      const sessionId = reason.code === 'in_use' ? reason.detail?.sessionId : undefined;
-      if (typeof sessionId === 'string' && sessionId.length > 0) ids.add(sessionId);
-    }
+  for (const reason of reasons) {
+    const sessionId = reason.code === 'in_use' ? reason.detail?.sessionId : undefined;
+    if (typeof sessionId === 'string' && sessionId.length > 0) ids.add(sessionId);
   }
   return [...ids];
 }
@@ -122,12 +123,13 @@ export function buildStorageReview(
         verdict: check.verdict,
         reason: check.reason,
         loses: check.loses ?? [],
+        holdingSessionIds: readHoldingSessionIds([check.reason, ...(check.loses ?? [])]),
         allocatedBytes: check.size.allocatedBytes,
         freesBytes: check.size.freesBytes,
         volumeId,
         // A disk the review does not name keeps its Trash (the daemon names every disk without one).
         trashAvailable:
-          volumeId === null ? true : (trash.get(volumeId) ?? true),
+          check.trashAvailable !== false && (volumeId === null || (trash.get(volumeId) ?? true)),
       };
     })
     .sort((a, b) => b.freesBytes - a.freesBytes);
@@ -154,12 +156,14 @@ export function buildStorageReview(
 export function selectStorageReviewTicks(
   review: StorageReview,
   previous?: Readonly<{ review: StorageReview; selected: ReadonlySet<string> }>,
+  refs: readonly MachineStoragePileRef[] = [],
 ): ReadonlySet<string> {
   const before = new Map(previous?.review.going.map((row) => [row.itemId, row.verdict]));
+  const picked = new Set(refs.filter(ref => ref.explicitlyPicked).map(ref => ref.itemId));
   return new Set(review.going.filter((row) =>
     previous && before.get(row.itemId) === row.verdict
       ? previous.selected.has(row.itemId)
-      : storageVerdictStartsTicked(row.verdict),
+      : storageVerdictStartsTicked(row.verdict, picked.has(row.itemId)),
   ).map((row) => row.itemId));
 }
 
@@ -192,14 +196,35 @@ export function selectStorageReviewApply(
   });
   return {
     items,
-    withoutTrash:
-      mode === 'trash'
-        ? ticked.filter((row) => !row.trashAvailable).map((row) => row.itemId)
-        : [],
     count: items.length,
     ...sumOf(acting),
     onVolume: (volumeId) => sumOf(acting.filter((row) => row.volumeId === volumeId)),
-    holders: holdingSessions(acting),
+    holders: [...new Set(acting.flatMap((row) => row.holdingSessionIds))],
+  };
+}
+
+/** The reviewed disk takes priority so the bar shows the effect of this selection. */
+export function selectStorageReviewForecast(input: Readonly<{
+  summary: StorageSummary;
+  review: StorageReview | null;
+  selected: ReadonlySet<string>;
+  plan: StorageReviewApply | null;
+  nearlyFullThreshold: MachineVitalsAttentionInputV1['nearlyFull'];
+}>): Readonly<{ volume: StorageVolume | null; nearlyFull: boolean }> {
+  const { summary, review, selected, plan, nearlyFullThreshold } = input;
+  const reviewedVolumes = new Set(review?.going.filter(row => selected.has(row.itemId)).map(row => row.volumeId));
+  const lowSpaceVolume = summary.volumes.find(volume => reviewedVolumes.has(volume.volume.volumeId)
+    && resolveMachineDiskAttentionKindV1({ totalBytes: volume.totalBytes, availableBytes: volume.freeBytes }, nearlyFullThreshold) !== null) ?? null;
+  const machineVolume = selectStorageHeadlineVolume(summary);
+  const headline = lowSpaceVolume
+    ?? (machineVolume && reviewedVolumes.has(machineVolume.volume.volumeId) ? machineVolume
+      : summary.volumes.find(volume => reviewedVolumes.has(volume.volume.volumeId)) ?? machineVolume);
+  const onHeadline = headline ? plan?.onVolume(headline.volume.volumeId) : undefined;
+  return {
+    volume: headline && onHeadline
+      ? { ...headline, pileBytes: onHeadline.allocatedBytes, pileFreesBytes: onHeadline.freesBytes }
+      : headline,
+    nearlyFull: lowSpaceVolume !== null,
   };
 }
 

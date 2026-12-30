@@ -72,9 +72,10 @@ it('follows the issue count and last occurrence across own records and the admit
             accountScope: { serverId: 'home', accountId: 'reader' }, signal,
             services: { storage: { account: accountStorage }, actions: { async execute(action: unknown, input: { environmentId?: string; environmentIds?: readonly string[]; cursor?: string }) {
                 if (action === 'deployments.environments.list') return { ok: true, items: (input.environmentIds ?? []).map(id => ({
-                    id, serverId: 'home', telemetryMachineId: id === 'app' ? 'member-colocated-collector' : undefined,
+                    id, serverId: 'home', telemetryMachineId: id === 'empty' ? undefined : 'member-colocated-collector',
                 })), nextCursor: null };
                 expect(action).not.toBe('deployments.environments.get');
+                if (input.environmentId === 'offline') throw new PluginError({ code: 'telemetry_collector_unavailable' });
                 return collector(input.environmentId!, input.cursor);
             } } },
         };
@@ -87,7 +88,7 @@ it('follows the issue count and last occurrence across own records and the admit
             return { ok: true, result: await run(input, context) };
         }, context: {
             kind: 'surface', mountInstanceKey: 'services', launchInput: {
-                entity: 'service', serverId: 'home', environmentIds: ['app', 'empty'], includeTrend: false,
+                entity: 'service', serverId: 'home', environmentIds: ['app', 'empty', 'offline'], includeTrend: false,
             },
         } });
         const notify = vi.fn();
@@ -100,8 +101,10 @@ it('follows the issue count and last occurrence across own records and the admit
             source: { pluginId: 'happier.telemetry', localId: 'exceptions' },
             kindId: 'exception', collisionScope: 'environment:app', entryId: 'member',
         });
-        expect(snapshot.items[1]).toEqual({ environmentId: 'empty', value: null, facts: { 'last-issue-seen': { value: null } } });
-        const index = { index: 'by-environment', prefixes: [['app'], ['empty']], order: 'asc' };
+        expect(snapshot.items[1]).toEqual({ environmentId: 'empty', value: null,
+            facts: { 'open-issues': { value: 0 }, 'last-issue-seen': { value: null } } });
+        expect(snapshot.items[2]).toEqual({ environmentId: 'offline', value: null, facts: { 'last-issue-seen': { value: null } } });
+        const index = { index: 'by-environment', prefixes: [['app'], ['empty'], ['offline']], order: 'asc' };
         expect(own.mock.calls.map(([query]) => query)).toEqual([index, { ...index, cursor: 'own-next' }]);
         expect(shared).not.toHaveBeenCalled();
         expect(collector.mock.calls).toEqual([['app', undefined], ['app', 'collector-next']]);
@@ -322,6 +325,69 @@ describe('capture demanded Resource through real public Actions', () => {
                 await lease.runtime.clear('environment:app');
                 expect(invalidations).toBe(2);
             } finally { await observation.dispose(); await producer.dispose(); }
+        } finally { vi.useRealTimers(); lifetime.abort(); await host.dispose(); await lease.release(); fixture.close(); }
+    });
+
+    it('shows HTTP counts without latency from histograms with mixed units', async () => {
+        const fixture = createCaptureSqliteFixture();
+        for (const migration of captureMigrations) await migration.up(fixture.db);
+        const storage = { daemon: { database: async () => fixture.db } } as unknown as PluginServices['storage'];
+        const deploymentDatabases = { admitTelemetryRead: async ({ environmentId }: { environmentId: string }) => ({
+            environment: { serverId: 'home', environmentId, revision: 1 }, collectorMachineId: 'collector',
+            capabilities: { metrics: true },
+        }) } as unknown as PluginServices['deploymentDatabases'];
+        const lifetime = new AbortController();
+        const lease = await localCaptureBackground.acquireRuntime({ signal: lifetime.signal, services: { storage } });
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
+            services: { storage, deploymentDatabases } });
+        const since = 1000;
+        const until = since + database.TELEMETRY_REQUESTS_WINDOW_MS_V1;
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(until);
+        try {
+            const { normalizeOtlpEnvelope } = await import('./otlp/normalization.js');
+            for (const [environmentId, units] of [
+                ['matching', ['s', 's']], ['seconds-first', ['s', 'ms']], ['milliseconds-first', ['ms', 's']],
+            ] as const) {
+                const { metrics } = normalizeOtlpEnvelope('metrics', { resourceMetrics: units.map((unit, index) => ({
+                    resource: { attributes: [
+                        { key: 'service.name', value: { stringValue: 'api' } },
+                        { key: 'service.instance.id', value: { stringValue: `replica-${index}` } },
+                    ] },
+                    scopeMetrics: [{ metrics: [{ name: 'http.server.request.duration', unit,
+                        histogram: { aggregationTemporality: 1, dataPoints: [{
+                            startTimeUnixNano: String(BigInt(since) * 1_000_000n),
+                            timeUnixNano: String(BigInt(until) * 1_000_000n),
+                            count: '100', explicitBounds: [1], bucketCounts: ['100', '0'],
+                        }] } }] }],
+                })) }, unavailable);
+                await lease.runtime.store.write(metrics.map(metric => ({ worktree: `environment:${environmentId}`, kind: 'metric', metric })));
+            }
+            const resource = host.registration('resources', database.DATABASE_CAPTURE_RESOURCE_ID_V1);
+            if (!resource?.createProducer) throw new Error('Resource registration missing');
+            const options = createTestResourceInvocationContext({ signal: lifetime.signal, deploymentDatabases, daemonStorage: storage.daemon,
+                context: { kind: 'surface', mountInstanceKey: 'requests', launchInput: {
+                    entity: 'service', serverId: 'home', environmentIds: ['matching', 'seconds-first', 'milliseconds-first'],
+                } },
+            });
+            const producer = await resource.createProducer(options);
+            try {
+                const result = PluginServiceListFieldResourceResultV1Schema.parse(JSON.parse(String(await producer.read(options))));
+                expect(result.items).toMatchObject([
+                    { environmentId: 'matching', value: 200, facts: { 'http-p95': { value: 950 } } },
+                    { environmentId: 'seconds-first', value: 200, facts: { 'http-p95': { value: null } } },
+                    { environmentId: 'milliseconds-first', value: 200, facts: { 'http-p95': { value: null } } },
+                ]);
+                for (const environmentId of ['seconds-first', 'milliseconds-first']) {
+                    const latency = await host.invokeAction(databaseActionLocalIdV1(database.TELEMETRY_METRICS_READ_ACTION_ID_V1), {
+                        serverId: 'home', environmentId, since, until, measure: { kind: 'http', statistic: 'p95' },
+                    });
+                    expect(latency).toMatchObject({ result: { status: 'unknown',
+                        measurements: { reasons: ['incompatible_series'], completeness: 'unknown' } }, trend: [] });
+                    expect(latency).not.toHaveProperty('result.measurements.p50Ms');
+                    expect(latency).not.toHaveProperty('result.measurements.p95Ms');
+                }
+            } finally { await producer.dispose(); }
         } finally { vi.useRealTimers(); lifetime.abort(); await host.dispose(); await lease.release(); fixture.close(); }
     });
 

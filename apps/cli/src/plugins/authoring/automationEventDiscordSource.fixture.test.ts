@@ -100,7 +100,6 @@ function createUnrelatedActionExecutorDeps(): ActionExecutorDeps {
     sessionTargetTrackedSet: empty,
     sessionList: async () => ({ sessions: [] }),
     sessionActivityGet: empty,
-    sessionRecentMessagesGet: empty,
     daemonMemorySearch: async () => ({ v: 1, ok: true, hits: [] }),
     daemonMemoryGetWindow: async () => ({ v: 1, snippets: [], citations: [] }),
     daemonMemoryEnsureUpToDate: empty,
@@ -254,7 +253,7 @@ describe('Discord Channels as a first-class Automation Event source', () => {
           automation: expect.objectContaining({
             eligible: true,
             source: expect.objectContaining({
-              supportedObservationTransports: ['socket', 'durablePush'],
+              supportedObservationTransports: ['socket'],
               setupActionRef: { pluginId: PLUGIN_ID, localId: SETUP_ACTION_ID },
             }),
           }),

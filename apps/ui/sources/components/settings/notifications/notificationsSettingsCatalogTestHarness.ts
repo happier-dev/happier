@@ -29,6 +29,7 @@ type CatalogFixture = Readonly<{ status: 'present'; record: NotificationChannelC
 
 export type NotificationsSettingsCatalogTestHarness = {
     scope: ServerAccountScope;
+    credentials: Awaited<ReturnType<typeof restoreServerAccountForTest>>['credentials'];
     storage: typeof notificationStorage;
     policy: AccountSettings['attentionDeliveryPolicyV1'];
     pairedWrites: unknown[];
@@ -37,6 +38,7 @@ export type NotificationsSettingsCatalogTestHarness = {
     secretPromotions: ReturnType<typeof SharedSavedSecretPromoteInputV1Schema.parse>[];
     requests: Readonly<{ path: string; method: string }>[];
     artifacts: ArtifactStoreBoundary;
+    setCatalogReadAvailable(available: boolean): void;
     readRecord(): NotificationChannelCatalogRecordV1;
     readRaw(): Record<string, unknown>;
     refuseCatalogWrites(reason: 'conflict' | 'settings-conflict' | null): void;
@@ -66,6 +68,7 @@ export async function restoreNotificationsSettingsCatalog(params: Readonly<{
     catalog: CatalogFixture;
     features?: ReturnType<typeof createRootLayoutFeaturesResponse>;
 }>): Promise<NotificationsSettingsCatalogTestHarness> {
+    let catalogReadAvailable = true;
     let raw = { ...params.rawSettings };
     let record = NotificationChannelCatalogRecordV1Schema.parse(params.catalog.status === 'present' ? params.catalog.record : { v: 1, channels: [] });
     let authority: 'present' | 'deleted' | 'absent' = params.catalog.status;
@@ -191,9 +194,12 @@ export async function restoreNotificationsSettingsCatalog(params: Readonly<{
                 catalogWrites.push(mutation);
                 return Response.json({ status: 'updated', revision, cursor: revision, ...(paired ? { settingsVersion } : {}) });
             }
-            if (path === NOTIFICATION_CHANNELS_ROUTE_V1) return Response.json(authority === 'present'
-                ? { status: 'present', revision, content: { t: 'plain', v: record } }
-                : authority === 'deleted' ? { status: 'deleted', revision } : { status: 'absent' });
+            if (path === NOTIFICATION_CHANNELS_ROUTE_V1) {
+                if (!catalogReadAvailable) return Response.json({ error: 'unavailable' }, { status: 503 });
+                return Response.json(authority === 'present'
+                    ? { status: 'present', revision, content: { t: 'plain', v: record } }
+                    : authority === 'deleted' ? { status: 'deleted', revision } : { status: 'absent' });
+            }
             // Unrelated empty Account sources still complete real bootstrap;
             // a missing Session list otherwise marks this reachable Home unavailable.
             return createEmptyAccountBootstrapHttpResponse(`${path}${requestUrl.search}`, init)
@@ -214,7 +220,8 @@ export async function restoreNotificationsSettingsCatalog(params: Readonly<{
         const { localSettingsParse } = await import('@/sync/domains/settings/localSettings');
         storage.getState().applyLocalSettings(localSettingsParse(params.localSettings));
     }
-    return { scope, storage, policy: accountSettingsParse(raw).attentionDeliveryPolicyV1, pairedWrites, settingsWrites, catalogWrites, secretPromotions, requests, artifacts,
+    return { scope, credentials: home.credentials, storage, policy: accountSettingsParse(raw).attentionDeliveryPolicyV1, pairedWrites, settingsWrites, catalogWrites, secretPromotions, requests, artifacts,
+        setCatalogReadAvailable: available => { catalogReadAvailable = available; },
         readRecord: () => record, readRaw: () => raw,
         refuseCatalogWrites: (reason: typeof catalogRefusal) => { catalogRefusal = reason; },
         deferNextCatalogWrite: () => {

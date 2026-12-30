@@ -317,6 +317,25 @@ describe('current registry grants through operation-private Docker config custod
         } finally { await rm(root, { recursive: true, force: true }); }
     });
 
+    it('uses the first colon for a saved text credential and redacts both its saved and normalized forms', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-registry-text-auth-'));
+        const password = `${registryPassword}:component`;
+        const combined = `deployer:${password}`;
+        const value = `  deployer : ${password}  \n`;
+        const encoded = Buffer.from(combined).toString('base64');
+        try {
+            const material = await prepareEnvironmentSecretBindingsForLaunch(await launchInput(root, async () => {}, value));
+            try {
+                const config = JSON.parse(await readFile(join(material.env.DOCKER_CONFIG, 'config.json'), 'utf8'));
+                expect(config.auths['registry.example.test'].auth === encoded).toBe(true);
+                for (const protectedValue of [value, JSON.stringify(value).slice(1, -1), 'deployer', password, combined, encoded]) {
+                    expect(material.secretValues.includes(protectedValue)).toBe(true);
+                }
+            } finally { material.dispose(); }
+            expect(await readdir(root)).toEqual([]);
+        } finally { await rm(root, { recursive: true, force: true }); }
+    });
+
     it('retains native encoded-auth and token semantics without accepting a whole Docker configuration', async () => {
         const root = await mkdtemp(join(tmpdir(), 'happier-registry-auth-'));
         try {
@@ -442,11 +461,11 @@ describe('current registry grants through operation-private Docker config custod
                 await expect(prepareEnvironmentSecretBindingsForLaunch({ ...input, ...changed })).rejects.toMatchObject({ data: { code: 'secret_missing' } });
                 expect(await readdir(root)).toEqual([]);
             }
-            for (const value of [registryPassword, JSON.stringify({ auth: 'not-base64' }),
+            for (const value of [registryPassword, ` :${registryPassword}`, 'deployer:  ', '{"username": "unterminated', JSON.stringify({ auth: 'not-base64' }),
                 JSON.stringify({ username: 'deployer', password: registryPassword, credsStore: 'unsafe-helper' }),
                 JSON.stringify({ auths: { 'another.example.test': { identitytoken: registryPassword } } })]) {
                 await expect(prepareEnvironmentSecretBindingsForLaunch(await launchInput(root, async () => {}, value)))
-                    .rejects.toMatchObject({ data: { code: 'invalid_request' } });
+                    .rejects.toMatchObject({ data: { code: 'deployment_registry_secret_invalid' } });
                 expect(await readdir(root)).toEqual([]);
             }
         } finally { await rm(root, { recursive: true, force: true }); }

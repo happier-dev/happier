@@ -7,6 +7,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { selectEnvironmentScheduleAuthoring } from './environmentScheduleAuthoring';
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 import type { AutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
+import { AutomationTriggerReferenceV1Schema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -37,8 +38,7 @@ import { areExactTurnAutomationPrefillsEqual, type ExactTurnAutomationPrefill } 
 import type { SessionWorkflowSentenceOptions } from '@/components/workflows/authoring/workflowSentenceAuthoring';
 
 import { formatAutomationSourceStatusWarning, formatAutomationWebhookTerminationReason } from '@/components/automations/list/automationListFormatting';
-import type { AccountTriggerRow, TriggerSubject } from './accountTriggerRows';
-import { NewAccountTriggerPopover } from './AccountTriggersSection';
+import { readAccountTriggerWorkflowRef, type AccountTriggerRow, type TriggerSubject } from './accountTriggerRows';
 import { DeploymentPushTriggerSetup } from './DeploymentPushTriggerSetup';
 import type { DeploymentPushSetupConfig } from './deploymentPushSetup';
 import { ScheduledServiceJobSetup } from './ScheduledServiceJobSetup';
@@ -93,8 +93,6 @@ function describeAutomationsSection(kind: SubjectTriggersSectionProps['subject']
 
 type Opening =
   | Readonly<{ kind: 'scheduledJob' | 'deployOnPush'; anchor: React.RefObject<View | null> }>
-  /** Add a check: the New trigger editor opened at the subject's own health form (the bound health-setup seed). */
-  | Readonly<{ kind: 'check'; anchor: React.RefObject<View | null> }>
   /** Link workflow: an existing workflow, a When from this resource's starts, and the same-step share question (D8). */
   | Readonly<{ kind: 'link'; anchor: React.RefObject<View | null>; exactTurn?: ExactTurnWorkflowTrigger }>
   /** Automate… and the sentence starters: the builder, seeded with this resource's place and the starter's When (D10). */
@@ -145,6 +143,11 @@ export type SubjectTriggersSectionProps = Readonly<{
       deploymentSourceName?: string;
       sourceAudience?: readonly PrincipalRefV1[];
       controllerMachineId?: string;
+      /** The page's Machine is somebody else's: watching runs as its owner, so its folders and health checks are not offered. */
+      machineIsShared?: boolean;
+      onAddCheck?: (() => void) | null;
+      addCheckRefusal?: string | null;
+      addCheckDisabled?: boolean;
       pushSetup?: DeploymentPushSetupConfig;
       /** The page already says its subject is offline: starts it can't read then add no line and hold no Link place. */
       offlineStatedAbove?: boolean;
@@ -269,8 +272,13 @@ export const SubjectTriggersSectionContent = React.memo(
       setLinkOpenRef.current?.(next?.kind === 'link' && next.exactTurn === undefined);
     }, []);
     React.useEffect(() => () => setLinkOpenRef.current?.(false), []);
-    const starterAvailable = (starter: SubjectTriggerStarter) => starter === 'scheduledJob'
-      ? props.deploymentEnvironment !== undefined : starter !== 'deployOnPush' || props.pushSetup !== undefined;
+    const { onAddCheck, addCheckRefusal } = props;
+    const starterAvailable = (starter: SubjectTriggerStarter) => {
+      if (starter === 'addCheck') return Boolean(onAddCheck || addCheckRefusal);
+      if (starter === 'scheduledJob') return props.deploymentEnvironment !== undefined;
+      if (starter === 'folderWatch' || starter === 'healthFailed') return props.machineIsShared !== true;
+      return starter !== 'deployOnPush' || props.pushSetup !== undefined;
+    };
     const empty = rows.length === 0;
     const serverId = accountLifetime?.scope.serverId;
     const subjectKind = props.subject.kind;
@@ -284,7 +292,7 @@ export const SubjectTriggersSectionContent = React.memo(
       router.push({ pathname: '/workflows/[id]', params: { id: workflowId, ...(serverId ? { serverId } : {}) } } as never);
     }, [router, serverId]);
     const openReadOnly = React.useCallback((row: AccountTriggerRow, anchor: React.RefObject<View | null>) => {
-      const workflowId = row.attachment?.workflowDefinitionId;
+      const workflowId = readAccountTriggerWorkflowRef(row);
       const { triggerId } = row;
       if (workflowId && subjectKind === 'session' && accountLifetime && row.yours && row.attachment?.relation === 'context'
           && triggerId && findReviewHabitRow([row])) {
@@ -345,9 +353,14 @@ export const SubjectTriggersSectionContent = React.memo(
     }, [presented, props.exactTurnPrefill, session, openSentence]);
     const openStarter = React.useCallback((starter: SubjectTriggerStarter, anchor: React.RefObject<View | null>) => {
       if (starter === 'scheduledJob' || starter === 'deployOnPush') setOpening({ kind: starter, anchor });
-      else if (starter === 'addCheck') setOpening({ kind: 'check', anchor });
+      else if (starter === 'addCheck') onAddCheck?.();
       else openSentence(starter, anchor);
-    }, [openSentence, setOpening]);
+    }, [onAddCheck, openSentence, setOpening]);
+    const renderStarter = (starter: SubjectTriggerStarter) => (
+      <StarterRow key={starter} starter={starter} onOpen={openStarter}
+        refusal={starter === 'addCheck' ? addCheckRefusal ?? undefined : undefined}
+        disabled={starter === 'addCheck' && props.addCheckDisabled} />
+    );
     // Nothing known yet: the section keeps its place with its header and two placeholder rows, so the
     // page does not move when the rows land. With nothing retained, a failed read says so in place, with Retry.
     const held = !empty || props.hasRetainedContent === true;
@@ -358,15 +371,42 @@ export const SubjectTriggersSectionContent = React.memo(
       && (!scopedSession || !read.attachedPage?.nextCursor);
     const widget = props.presentation === 'widget';
     const description = scopedSession ? '' : describeAutomationsSection(props.subject.kind, empty && !unsettled);
-    const revealedRow = rows.find(row => !row.readOnly && row.automationId === props.revealAutomationId
-      && (props.revealTriggerId === undefined || row.triggerId === props.revealTriggerId));
+    const { revealAutomationId, revealTriggerId, revealTriggerIntent } = props;
+    const revealedRow = rows.find(row => !row.readOnly && row.automationId === revealAutomationId
+      && (revealTriggerId === undefined || row.triggerId === revealTriggerId));
+    const revealAddress = React.useMemo(() => ({ subjectContextKey, revealAutomationId, revealTriggerId, revealTriggerIntent }),
+      [subjectContextKey, revealAutomationId, revealTriggerId, revealTriggerIntent]);
+    const consumedReveal = React.useRef<typeof revealAddress | null>(null);
+    const openTrigger = editor.open;
+    const revealTrigger = React.useCallback((row: Pick<AccountTriggerRow, 'automationId' | 'triggerId'>, anchor: React.RefObject<View | null>) => {
+      if (!presented || consumedReveal.current === revealAddress) return;
+      consumedReveal.current = revealAddress;
+      void openTrigger(row, anchor, revealAddress.revealTriggerIntent ?? 'review');
+    }, [presented, revealAddress, openTrigger]);
+    const selectedRows = props.automations.selectedRows;
+    React.useEffect(() => {
+      if (!presented || status !== 'ready' || subjectKind !== 'session' || revealTriggerId === undefined
+        || consumedReveal.current === revealAddress) return;
+      const selectedRow = selectedRows.find(row => row.automationId === revealAutomationId && row.triggerId === revealTriggerId);
+      if (selectedRow) {
+        if (!selectedRow.readOnly) return;
+        if (revealTriggerIntent === 'history') {
+          revealTrigger(selectedRow, addAnchor);
+        } else {
+          consumedReveal.current = revealAddress;
+          openReadOnly(selectedRow, addAnchor);
+        }
+        return;
+      }
+      // The exact trigger may be outside the visible page.
+      const reference = AutomationTriggerReferenceV1Schema.safeParse({ automationId: revealAutomationId, triggerId: revealTriggerId });
+      if (reference.success) revealTrigger(reference.data, addAnchor);
+    }, [presented, status, subjectKind, selectedRows, revealAddress, revealTrigger, revealAutomationId, revealTriggerId, revealTriggerIntent, openReadOnly]);
     const openFailedRun = props.showFailedRunLinks && serverId ? openRun : undefined;
     const sectionRows = refusal ? <SurfaceStateCard testID="subject-triggers-read" size="line" kind="unavailable"
       title={t('workflows.triggers.section.automationsLoadFailed')} diagnosticCode={DEMO_UNAVAILABLE} />
       : unsettled ? undefined : empty
-      ? starters.filter(starterAvailable).map((starter) => (
-          <StarterRow key={starter} starter={starter} onOpen={openStarter} />
-        ))
+      ? starters.filter(starterAvailable).map(renderStarter)
       : rows.map((row) => row.readOnly ? (
           <ReadOnlyAutomationRow key={`${row.automationId}:${row.triggerId ?? 'manual'}`} row={row} onOpen={openReadOnly}
             {...(props.canManageEnvironment && row.attachment?.environmentScheduleAttachment === true
@@ -376,7 +416,7 @@ export const SubjectTriggersSectionContent = React.memo(
             key={`${row.automationId}:${row.triggerId ?? 'manual'}`}
             row={row}
             pending={editor.pending.has(row.automationId)}
-            reveal={row === revealedRow ? props.revealTriggerIntent ?? 'review' : undefined}
+            onReveal={row === revealedRow ? revealTrigger : undefined}
             onOpen={editor.open}
             onToggle={editor.toggle}
             onRemove={editor.remove}
@@ -398,9 +438,7 @@ export const SubjectTriggersSectionContent = React.memo(
           readState={unsettled && !refusal ? describeReadState({ status: status === 'failed' ? 'failed' : 'loading',
             onRetry: read.retryable === false ? undefined : read.retry }) : undefined}
           rows={sectionRows}
-          persistentStarters={empty ? null : persistentStarters.filter(starterAvailable).map((starter) => (
-            <StarterRow key={starter} starter={starter} onOpen={openStarter} />
-          ))}
+          persistentStarters={empty ? null : persistentStarters.filter(starterAvailable).map(renderStarter)}
           emptyTitle={nothingHere ? t('workflows.triggers.section.empty') : undefined}
           notSharedTitle={skippedNotSharedCount > 0 ? t('workflows.triggers.section.skippedNotShared', { count: skippedNotSharedCount }) : undefined}
           more={read.attachedPage?.nextCursor ? { label: t('workflows.triggers.section.showMore'), onPress: read.loadMore } : undefined}
@@ -425,16 +463,6 @@ export const SubjectTriggersSectionContent = React.memo(
             serverId={accountLifetime?.scope.serverId ?? props.serverId ?? null}
             machineId={machineId ?? null} accountLifetime={accountLifetime}
             onRequestClose={close} onLinked={close} />
-        ) : null}
-        {opening?.kind === 'check' ? (
-          <NewAccountTriggerPopover
-            anchorRef={opening.anchor}
-            onRequestClose={close}
-            {...(project ? { initialProject: project } : {})}
-            accountLifetime={accountLifetime}
-            deploymentEnvironment={props.deploymentEnvironment}
-            eventSeed={legacy ? subjectStarterEventSeed('addCheck', { subject: legacy, controllerMachineId: props.controllerMachineId }) : undefined}
-          />
         ) : null}
         {opening?.kind === 'sentence' ? (
           <WorkflowSentenceBuilder key={opening.key} anchorRef={opening.anchor} intent={opening.intent}
@@ -461,6 +489,8 @@ export const SubjectTriggersSectionContent = React.memo(
 const StarterRow = React.memo(function StarterRow(
   props: Readonly<{
     starter: SubjectTriggerStarter;
+    refusal?: string;
+    disabled?: boolean;
     onOpen: (starter: SubjectTriggerStarter, anchor: React.RefObject<View | null>) => void;
   }>,
 ) {
@@ -472,7 +502,7 @@ const StarterRow = React.memo(function StarterRow(
     <View ref={anchorRef} collapsable={false}>
       <Item
         testID={`subject-triggers-starter:${props.starter}`}
-        subtitle={t('workflows.triggers.guided.starterState')}
+        subtitle={props.refusal ?? t('workflows.triggers.guided.starterState')}
         title={props.starter === 'deployOnPush' ? t('workflows.examples.deployOnPush.title')
           : props.starter === 'scheduledJob' ? t('workflows.examples.runJobOnSchedule.title')
           : t(`workflows.triggers.guided.starter.${props.starter}`)}
@@ -482,7 +512,8 @@ const StarterRow = React.memo(function StarterRow(
             color={theme.colors.text.secondary}
           />
         }
-        onPress={handlePress}
+        disabled={props.disabled}
+        onPress={props.refusal === undefined ? handlePress : undefined}
       />
     </View>
   );
@@ -511,7 +542,7 @@ const ReadOnlyAutomationRow = React.memo(function ReadOnlyAutomationRow(props: R
   const anchorRef = React.useRef<View>(null);
   const { onOpen, onWithdraw, pending, row } = props;
   const handlePress = React.useCallback(() => onOpen(row, anchorRef), [onOpen, row]);
-  const canOpen = row.yours || Boolean(row.attachment?.workflowDefinitionId);
+  const canOpen = row.yours || Boolean(readAccountTriggerWorkflowRef(row));
   const author = row.yours ? null : t('workflows.triggers.section.setUpBy', {
     name: row.setUpBy?.displayName ?? resolveUnknownAccountActorName('sentence') });
   const attachment = row.attachment;
@@ -533,7 +564,9 @@ const ReadOnlyAutomationRow = React.memo(function ReadOnlyAutomationRow(props: R
   return (
     <View ref={anchorRef} collapsable={false}>
       <Item testID={`subject-triggers-read-only:${row.automationId}:${row.triggerId ?? 'manual'}`}
-        title={row.subtitlePending ? WORKFLOW_NAME_PENDING_TITLE : row.subtitle} subtitle={joinHappierFacts(row.off ? t('workflows.triggers.row.off') : null, row.title, author)} dimmed={row.off}
+        title={row.subtitlePending ? WORKFLOW_NAME_PENDING_TITLE : row.subtitle}
+        subtitle={joinHappierFacts(row.off ? t('workflows.triggers.row.off') : null, row.title, author, row.sourceWarning)}
+        dimmed={row.off}
         icon={<Icon name={row.glyph} color={theme.colors.text.secondary} />}
         onPress={canOpen ? handlePress : undefined} rightElementOutsidePressable rightElement={menu} />
     </View>
@@ -548,7 +581,7 @@ const SubjectTriggerRowView = React.memo(function SubjectTriggerRowView(
     row: AccountTriggerRow;
     pending: boolean;
     /** Deep-linked: the row opens its editor once it is shown. */
-    reveal?: TriggerEditorIntent;
+    onReveal?: (row: AccountTriggerRow, anchor: React.RefObject<View | null>) => void;
     onOpen: (row: AccountTriggerRow, anchor: React.RefObject<View | null>, intent?: TriggerEditorIntent) => unknown;
     onToggle: (row: AccountTriggerRow, next: boolean) => unknown;
     /** The editor's stable remover; the Action owns its confirmation. */
@@ -562,17 +595,13 @@ const SubjectTriggerRowView = React.memo(function SubjectTriggerRowView(
   const { onOpen, onOpenWorkflow, onRemove, onToggle, row } = props;
   const openRef = React.useRef(onOpen);
   openRef.current = onOpen;
-  const revealed = React.useRef<TriggerEditorIntent | undefined>(undefined);
-  React.useEffect(() => {
-    if (revealed.current === props.reveal) return;
-    revealed.current = props.reveal;
-    if (props.reveal) void openRef.current(row, anchorRef, props.reveal);
-  }, [props.reveal, row]);
+  const { onReveal } = props;
+  React.useEffect(() => { onReveal?.(row, anchorRef); }, [onReveal, row]);
   const handleToggle = React.useCallback((next: boolean) => { void onToggle(row, next); }, [onToggle, row]);
   const handlePress = React.useCallback(() => { void openRef.current(row, anchorRef); }, [row]);
   // 05 S5: Open workflow, Edit trigger, then the destructive one. A saved workflow's trigger here is a link (Unlink keeps
   // the workflow); an inline one is the trigger itself.
-  const workflowId = row.attachment?.workflowDefinitionId ?? null;
+  const workflowId = readAccountTriggerWorkflowRef(row) ?? null;
   const menuActions = React.useMemo(() => [
     ...(workflowId ? [{ id: 'open', title: t('workflows.triggers.row.openWorkflow'), icon: 'arrow-square-out' as const,
       onPress: () => onOpenWorkflow(workflowId) }] : []),
@@ -587,8 +616,8 @@ const SubjectTriggerRowView = React.memo(function SubjectTriggerRowView(
   const failedRunId = outcome?.failedRunId;
   // A watcher that cannot observe (its typed source status) is said on its row, where a stuck start is looked for;
   // pressing the row opens the trigger to fix it (DEPLOY-AUDIT-1123).
-  const sourceWarning = row.off ? null : formatAutomationWebhookTerminationReason(row.attachment?.webhookTerminationReason)
-    ?? formatAutomationSourceStatusWarning(row.attachment?.sourceStatus);
+  const sourceWarning = row.sourceWarning ?? (row.off ? null : formatAutomationWebhookTerminationReason(row.attachment?.webhookTerminationReason)
+    ?? formatAutomationSourceStatusWarning(row.attachment?.sourceStatus));
   // A failed last Run ends its outcome line with the way to it (lab session-orchestration-1126 A1).
   const { onOpenRun } = props;
   const outcomeAction = React.useMemo(() => failedRunId && onOpenRun ? {

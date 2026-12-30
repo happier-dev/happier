@@ -379,7 +379,7 @@ async function importFullReplay(
           type: 'tool-call',
           callId: toolCallId,
           name,
-          input: rawInput ?? {},
+          input: record.resolvedInput ?? rawInput,
           id: `import-${toolCallId}`,
         },
         localId,
@@ -398,6 +398,7 @@ async function importFullReplay(
       }
       const status = typeof record.status === 'string' ? record.status : '';
       const rawOutput = record.rawOutput ?? record.content ?? null;
+      const output = record.resolvedOutput !== undefined ? record.resolvedOutput : rawOutput;
       const localId = makeImportEventLocalId({
         agentId: params.provider,
         remoteSessionId: params.remoteSessionId,
@@ -411,7 +412,7 @@ async function importFullReplay(
         body: {
           type: 'tool-result',
           callId: toolCallId,
-          output: extractAcpMediaContentBlocks(rawOutput, { originSource: 'tool-output', toolCallId }).contentWithoutMedia,
+          output: extractAcpMediaContentBlocks(output, { originSource: 'tool-output', toolCallId }).contentWithoutMedia,
           id: `import-${toolCallId}-result`,
           isError,
         },
@@ -420,7 +421,7 @@ async function importFullReplay(
         provenanceSource: 'history',
       });
       await publishImportedSessionMedia({ ...params, localId: `${localId}:media`, role: 'agent', text: '',
-        content: record.content ?? rawOutput, toolCallId,
+        content: record.content ?? output, toolCallId,
         meta: { importedFrom: 'acp-history', remoteSessionId: params.remoteSessionId }, provenanceSource: 'history' });
     }
   }

@@ -8,6 +8,7 @@ import {
 } from '@happier-dev/protocol';
 
 import { partitionProviderSessionArgs } from '@/cli/providerSessionArgPartition';
+import { omitLaunchScopedSpawnOptions } from '@/daemon/spawn/omitLaunchScopedSpawnOptions';
 import type { NativeForkSource } from '@/session/shared/spawnSessionContract';
 import { buildHappySessionControlArgs } from './sessionSpawnArgs';
 
@@ -60,6 +61,20 @@ const sessionCreationCorrespondence: SessionCreationCorrespondenceV1 = {
 };
 
 describe('buildHappySessionControlArgs', () => {
+  it('resumes a forked Session using the child thread after the first launch', () => {
+    const firstLaunch = { directory: '/tmp/child-project', nativeForkSource };
+    expect(buildHappySessionControlArgs(firstLaunch)[0]).toBe('--native-fork-source-v1');
+
+    const replacement = {
+      ...omitLaunchScopedSpawnOptions(firstLaunch),
+      existingSessionId: 'child-session',
+      resume: 'child-thread',
+    };
+    expect(buildHappySessionControlArgs(replacement)).toEqual([
+      '--resume', 'child-thread', '--existing-session', 'child-session',
+    ]);
+  });
+
   it('carries the Team credential binding only through daemon-to-runner session control', () => {
     const teamCredentialBinding = {
       v: 1 as const,

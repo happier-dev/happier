@@ -17,15 +17,16 @@ import {
     listWorkflowTriggerSets,
     removeWorkflowTrigger,
     reviewWorkflowTriggerSet,
+    updateWorkflowTrigger,
     withdrawWorkflowEnvironmentSchedule,
     writeAccountTriggerEnabled,
 } from '@/sync/domains/workflows/workflowTriggerActions';
-import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
+import { readWorkflowTriggerWebhookRefusal, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { t } from '@/text';
 
-import { accountTriggerRemoval, type AccountTriggerRow } from './accountTriggerRows';
-import { isWorkflowTriggerSourceGone } from './sessionTriggerGroups';
-import { readWorkflowTriggerSetForm } from './sessionTriggerForm';
+import { accountTriggerRemoval, readRecurringDataViewDelivery, type AccountTriggerRow } from './accountTriggerRows';
+import { describeWorkflowTriggerUnavailableSource, isWorkflowTriggerSourceGone } from './sessionTriggerGroups';
+import { buildTriggerDefinition, readTriggerWhen, readWorkflowTriggerSetForm, type TriggerWhenValue } from './sessionTriggerForm';
 import { useTriggerThenOptions } from './useTriggerThenOptions';
 import { useOpenTriggerAsWorkflow } from './useOpenTriggerAsWorkflow';
 import type { useWorkflowTriggerSets } from './useWorkflowTriggerSets';
@@ -36,6 +37,8 @@ export type AccountWorkflowEditorOpenState = Readonly<{
     triggerId: AccountTriggerRow['triggerId'];
     anchor: React.RefObject<View | null>;
     refusal?: string;
+    /** The refusal is that its computer, folder or file can't be used now: it can still be turned off, on and removed. */
+    sourceUnavailable?: true;
     history?: boolean;
 }>;
 
@@ -161,12 +164,22 @@ export function useAccountWorkflowEditor(props: Readonly<{
         const lifetime = captureLifetime();
         let set: WorkflowTriggerSetV1;
         try {
-            set = sets.find(candidate => candidate.automationId === row.automationId) ?? await readSet(row.automationId);
+            set = await readSet(row.automationId);
         } catch (error) {
-            if (lifetime?.isCurrent()) void Modal.alert(t('workflows.triggers.section.saveFailed'), formatWorkflowProblemMessage(error));
+            if (!lifetime?.isCurrent()) return;
+            if (row.triggerId !== null && error instanceof WorkflowActionError
+                && (error.code === 'content_unavailable' || error.code === 'source_unavailable')) {
+                void Modal.alert(t('workflows.triggers.legacy.notAvailable'));
+            } else {
+                void Modal.alert(t('workflows.triggers.section.saveFailed'), formatWorkflowProblemMessage(error));
+            }
             return;
         }
         if (!lifetime?.isCurrent()) return;
+        if (row.triggerId !== null && !set.triggers.some(trigger => trigger.id === row.triggerId)) {
+            void Modal.alert(t('workflows.triggers.legacy.notAvailable'));
+            return;
+        }
         if (isWorkflowTriggerSourceGone(set)) {
             // A Broker may still start this one.
             if (set.turnOffPending && !set.contentLost) setOpen({ set, triggerId: row.triggerId, anchor, refusal: t('workflows.triggers.custody.turnOffPending.reason') });
@@ -174,8 +187,13 @@ export function useAccountWorkflowEditor(props: Readonly<{
             else void remove(row);
             return;
         }
-        if (intent === 'history' && set.triggers.some(trigger => trigger.id === row.triggerId)) {
+        if (intent === 'history' && row.triggerId !== null) {
             setOpen({ set, triggerId: row.triggerId, anchor, history: true });
+            return;
+        }
+        const unavailable = describeWorkflowTriggerUnavailableSource(set);
+        if (unavailable !== null) {
+            setOpen({ set, triggerId: row.triggerId, anchor, refusal: unavailable, sourceUnavailable: true });
             return;
         }
         if (set.legacy?.lockedReason === 'review_required') {
@@ -195,6 +213,10 @@ export function useAccountWorkflowEditor(props: Readonly<{
             } finally {
                 setPending((current) => { const next = new Set(current); next.delete(set.automationId); return next; });
             }
+            return;
+        }
+        if (readRecurringDataViewDelivery(set)?.id === row.triggerId) {
+            setOpen({ set, triggerId: row.triggerId, anchor });
             return;
         }
         if (readWorkflowTriggerSetForm(set, row.triggerId) === null) {
@@ -222,7 +244,11 @@ export function useAccountWorkflowEditor(props: Readonly<{
             setPending((current) => { const next = new Set(current); next.delete(row.automationId); return next; });
         }
     });
-    const toggle = useEventCallback(async (row: Pick<AccountTriggerRow, 'automationId' | 'triggerId'>, next: boolean) => {
+    const toggle = useEventCallback(async (
+        row: Pick<AccountTriggerRow, 'automationId' | 'triggerId'>,
+        next: boolean,
+        editWhen?: (when: TriggerWhenValue) => TriggerWhenValue | null,
+    ) => {
         if (pending.has(row.automationId)) return;
         setPending((current) => new Set(current).add(row.automationId));
         try {
@@ -251,9 +277,25 @@ export function useAccountWorkflowEditor(props: Readonly<{
                 }
                 return;
             }
-            const write = await writeAccountTriggerEnabled(set, row.triggerId, next, props.accountLifetime);
+            let write;
+            if (editWhen) {
+                const trigger = set.triggers.find(candidate => candidate.id === row.triggerId);
+                const when = trigger && readTriggerWhen(trigger);
+                const edited = when && editWhen(when);
+                const definition = edited && buildTriggerDefinition({ when: edited, enabled: next, sessionId: null });
+                if (!trigger || !definition) throw new WorkflowActionError({ message: 'source_unavailable', rawCode: 'source_unavailable' });
+                const { enabled, ...replacement } = definition;
+                write = edited === when
+                    ? await writeAccountTriggerEnabled(set, row.triggerId, next, props.accountLifetime)
+                    : await updateWorkflowTrigger({ automationId: set.automationId, triggerId: trigger.id, expectedRevision: set.revision,
+                        patch: { enabled, trigger: replacement } }, { accountLifetime: lifetime });
+            } else {
+                write = await writeAccountTriggerEnabled(set, row.triggerId, next, props.accountLifetime);
+            }
             reconcileWrite(write.set);
             publishWorkflowTriggerPostWriteFailure(write);
+            const refusal = readWorkflowTriggerWebhookRefusal(write);
+            if (refusal) throw refusal;
         } catch (error) {
             void Modal.alert(t('workflows.triggers.section.saveFailed'), formatWorkflowProblemMessage(error));
         } finally {

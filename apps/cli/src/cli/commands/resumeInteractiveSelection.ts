@@ -2,7 +2,7 @@ import type { AccountSettings } from '@happier-dev/protocol';
 import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 
 import {
-  buildCliSessionRowModel,
+  createCliSessionResumeRowReader,
   runsOnAnotherComputer,
   UNKNOWN_CLI_SESSION_AGENT_LABEL,
   type CliSessionRowModel,
@@ -16,6 +16,7 @@ import { compactHomePath } from '@/ui/format/styles';
 import type { SessionActionSelectorRow } from '@/ui/ink/SessionActionSelector';
 import { formatSessionListMetadataUpgradeNotice } from './session/sessionListPresentation';
 import { buildAttachSelectionModel, buildAttachSelectionModelFromSessions, formatAttachIneligibilityFooter } from './attachInteractiveSelection';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 type FetchSessionsPageFn = typeof fetchSessionsPage;
 
@@ -55,7 +56,7 @@ export async function buildContinueSelectionModel(params: ContinueSelectionParam
   const predecessorHistory = await readSessionRowsPredecessorHistory({ credentials: params.credentials,
     accountEncryptionMode: params.accountEncryptionMode, rows: sessions, history });
   const readHistory = predecessorHistory ? { predecessorHistory } : {};
-  const stopped = buildResumeSelectionModelFromSessions({
+  const stopped = await buildResumeSelectionModelFromSessions({
     ...model,
     ...readHistory,
     sessions: sessions.filter((session) => session.active !== true),
@@ -161,6 +162,7 @@ export async function buildResumeSelectionModel(params: Readonly<{
   accountEncryptionMode: 'plain' | 'e2ee';
   currentMachineId?: string | null;
   currentMachineHost?: string | null;
+  readResumeRow?: ReturnType<typeof createCliSessionResumeRowReader>;
   /** The command's recovery-history lease; read only when a row current custody cannot open is listed. */
   history?: ResourceDataKeyHistory;
 }>): Promise<ResumeSelectionModel> {
@@ -176,21 +178,22 @@ export async function buildResumeSelectionModel(params: Readonly<{
   });
 }
 
-function buildResumeSelectionModelFromSessions(params: Readonly<
+async function buildResumeSelectionModelFromSessions(params: Readonly<
   Omit<Parameters<typeof buildResumeSelectionModel>[0], 'fetchSessionsPageFn' | 'history'> & {
     sessions: readonly RawSessionListRow[];
     metadataUpgradeRequiredCount?: number;
     /** The recovery history this command already read for these rows. */
     predecessorHistory?: RecoverySelectedResealHistory;
   }
->): ResumeSelectionModel {
+>): Promise<ResumeSelectionModel> {
   const rows: SessionActionSelectorRow[] = [];
   let activeRunningCount = 0;
   let ineligibleCount = 0;
   let resumableCount = 0;
 
+  const readResumeRow = params.readResumeRow ?? createCliSessionResumeRowReader({ credentials: params.credentials });
   for (const rawSession of params.sessions) {
-    const rowModel = buildCliSessionRowModel({
+    const rowModel = await readResumeRow({
       credentials: params.credentials,
       accountEncryptionMode: params.accountEncryptionMode,
       rawSession,
@@ -248,7 +251,7 @@ export function formatResumeSelectionFooter(hint: ResumeSelectionFooterHint): st
   const metadataUpgradeNotice = formatSessionListMetadataUpgradeNotice(hint.metadataUpgradeRequiredCount);
   if (metadataUpgradeNotice) fragments.push(metadataUpgradeNotice);
   if (hint.activeRunningCount > 0) {
-    fragments.push(`${hint.activeRunningCount} ${sessionWord(hint.activeRunningCount)} running; use \`happier attach\` to attach a terminal.`);
+    fragments.push(`${hint.activeRunningCount} ${sessionWord(hint.activeRunningCount)} running; use \`${readCliToolName()} attach\` to attach a terminal.`);
   }
   if (hint.ineligibleCount > 0) {
     fragments.push(`${hint.ineligibleCount} ${sessionWord(hint.ineligibleCount)} cannot be resumed; see reasons above.`);

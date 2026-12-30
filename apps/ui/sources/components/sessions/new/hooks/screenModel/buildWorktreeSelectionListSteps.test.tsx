@@ -492,6 +492,45 @@ describe('buildWorktreeSelectionListSteps', () => {
         expect(onReuseExistingWorktreeForBranch).not.toHaveBeenCalled();
     });
 
+    describe('a branch no worktree has checked out', () => {
+        const buildNameStep = async (branch: { name: string; type: 'local' | 'remote' }, head = 'main') => {
+            const { buildWorktreeBranchOption } = await import('./buildWorktreeSelectionListSteps');
+            const onCreateWorktreeWithName = vi.fn();
+            const option = buildWorktreeBranchOption({
+                branch: { ...branch, upstream: null },
+                snapshot: makeSnapshot({ worktrees: [{ path: '/repo', branch: head, isCurrent: true, isMain: true }] }),
+                currentDirPath: '/repo',
+                rowIconColor: TEST_ROW_ICON_COLOR,
+                worktreeNameSuggestion: WORKTREE_NAME_SUGGESTION,
+                onCreateWorktreeWithName,
+                onReuseExistingWorktreeForBranch: vi.fn(),
+            });
+            const nameStep = requireNameStep(option);
+            const rows = nameStep.sections.flatMap((section) => (section.kind === 'static' ? section.options : []));
+            return { nameStep, onCreateWorktreeWithName, useBranchRow: rows.find((row) => row.id === 'worktree-use-branch') };
+        };
+        // "--" is a valid branch name that the sanitizer for new names would change.
+        const opensBranch = { baseRef: 'feature/my--branch', sourceKind: 'local', name: 'feature/my--branch', branchMode: 'existing' };
+
+        it('can be opened itself, by its row or by typing its exact name', async () => {
+            const { nameStep, onCreateWorktreeWithName, useBranchRow } = await buildNameStep({ name: 'feature/my--branch', type: 'local' });
+            useBranchRow?.onSelect?.();
+            nameStep.onCommitInputValue?.(' feature/my--branch ');
+            nameStep.buildInputRow?.('feature/my--branch')?.onSelect?.();
+            expect(onCreateWorktreeWithName.mock.calls).toEqual([[opensBranch], [opensBranch], [opensBranch]]);
+
+            nameStep.onCommitInputValue?.('another');
+            expect(onCreateWorktreeWithName).toHaveBeenLastCalledWith({ baseRef: 'feature/my--branch', sourceKind: 'local', name: 'another' });
+        });
+
+        it.each([
+            ['the checked-out branch', { name: 'main', type: 'local' as const }],
+            ['a remote branch', { name: 'origin/feature', type: 'remote' as const }],
+        ])('is not offered for %s', async (_case, branch) => {
+            expect((await buildNameStep(branch)).useBranchRow).toBeUndefined();
+        });
+    });
+
     it('flags a branch that has a worktree with a badge AND keeps the chevron (it navigates to reuse-or-create)', async () => {
         const { buildWorktreeBranchOption } = await import('./buildWorktreeSelectionListSteps');
         const option = buildWorktreeBranchOption({
@@ -664,6 +703,27 @@ describe('buildWorktreeSelectionListSteps', () => {
             sourceKind: 'local',
             name: 'My-Fix!!',
         });
+    });
+
+    it.each([
+        ['HEAD', WORKTREE_NAME_SUGGESTION],
+        ['feature/HEAD', 'feature/HEAD'],
+        ['refs/heads/HEAD', 'refs/heads/HEAD'],
+    ])('settles a worktree name of %s before starting the checkout', async (input, name) => {
+        const { buildWorktreeBranchOption } = await import('./buildWorktreeSelectionListSteps');
+        const onCreateWorktreeWithName = vi.fn();
+        const option = buildWorktreeBranchOption({
+            branch: { name: 'main', type: 'local', upstream: null },
+            snapshot: makeSnapshot({ worktrees: [{ path: '/repo', branch: 'main', isCurrent: true, isMain: true }] }),
+            currentDirPath: '/repo',
+            rowIconColor: TEST_ROW_ICON_COLOR,
+            worktreeNameSuggestion: WORKTREE_NAME_SUGGESTION,
+            onCreateWorktreeWithName,
+            onReuseExistingWorktreeForBranch: vi.fn(),
+        });
+
+        requireNameStep(option).onCommitInputValue?.(input);
+        expect(onCreateWorktreeWithName).toHaveBeenCalledWith({ baseRef: 'main', sourceKind: 'local', name });
     });
 
     it('resolves worktree status variants from changeCount and lastActivityAt', async () => {
@@ -1049,6 +1109,32 @@ describe('buildWorktreeSelectionListSteps', () => {
             branch: 'feature/login',
         });
         expect(onCreateWorktreeWithName).not.toHaveBeenCalled();
+    });
+
+    it('does not offer another branch\'s worktree to a local branch whose name starts like a remote', async () => {
+        const { buildWorktreeBranchOption } = await import('./buildWorktreeSelectionListSteps');
+        const onCreateWorktreeWithName = vi.fn();
+        const onReuseExistingWorktreeForBranch = vi.fn();
+
+        const option = buildWorktreeBranchOption({
+            branch: { name: 'origin/fix', type: 'local', isCurrent: false, upstream: null },
+            snapshot: makeSnapshot({
+                worktrees: [
+                    { path: '/repo', branch: 'main', isCurrent: true, isMain: true },
+                    { path: '/repo/.worktrees/fix', branch: 'fix', isCurrent: false },
+                ],
+                remotes: [
+                    { name: 'origin', fetchUrl: 'git@example.com:repo.git' },
+                ],
+            }),
+            currentDirPath: '/repo',
+            rowIconColor: TEST_ROW_ICON_COLOR,
+            worktreeNameSuggestion: WORKTREE_NAME_SUGGESTION,
+            onCreateWorktreeWithName,
+            onReuseExistingWorktreeForBranch,
+        });
+
+        expect(option.openStep).toMatchObject({ id: 'worktree-name' });
     });
 
     it('F5: remote row "origin/bar" with no matching local worktree routes to create (no false-positive reuse)', async () => {

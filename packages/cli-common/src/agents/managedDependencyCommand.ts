@@ -1,6 +1,8 @@
 import { accessSync, constants, existsSync } from 'node:fs';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
 
+import { resolveWindowsCommandOnPath } from '../process/windows/resolveWindowsCommandInvocation.js';
+
 export type ManagedDependencyLaunchDeclaration = Readonly<{
   overrideEnvironmentKey: string;
   configOverridesEnvironmentKey: string;
@@ -31,8 +33,10 @@ export function validateManagedDependencyCommand(
     }
   };
   if (spec.command === binaryName) {
-    const names = process.platform === 'win32' ? [`${binaryName}.cmd`, `${binaryName}.exe`, binaryName] : [binaryName];
-    return (env.PATH ?? '').split(delimiter).some((entry) => entry.trim() && names.some((name) => runnable(join(entry.trim(), name))))
+    const available = process.platform === 'win32'
+      ? resolveWindowsCommandOnPath(binaryName, env, runnable) !== null
+      : (env.PATH ?? '').split(delimiter).some((entry) => entry.trim() && runnable(join(entry.trim(), binaryName)));
+    return available
       ? { ok: true }
       : { ok: false, errorMessage: `${binaryName} is not available on PATH` };
   }

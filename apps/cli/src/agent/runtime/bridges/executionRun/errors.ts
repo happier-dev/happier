@@ -6,11 +6,13 @@ import type { ConnectedServiceRuntimeFailureClassification } from '@/daemon/conn
 import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { describeToolPermissionRefusalV1 } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
 import { AgentIdV1Schema } from '@happier-dev/protocol/agents/agentIdV1';
 import { EXECUTION_RUN_OWN_AGENT_UNAVAILABLE, EXECUTION_RUN_TOOL_REFUSED, ExecutionRunContextRefusalReasonSchema, ExecutionRunRefusedToolSchema, withExecutionRunStartFailureDetails, type ExecutionRunRefusedTool } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import { readAgentStartupFailureDetails, readSessionRuntimeFailureCause, sanitizeSessionRuntimeIssueV1, SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { ProviderErrorV1Schema, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { describeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { INPUT_REFUSED_PREVIEW } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
@@ -88,18 +90,30 @@ export class ExecutionRunTurnStoppedByPersonError extends Error {
   }
 }
 
-/** What a turn that ended on a refused tool failed with; the error below is made from it. */
-export function createExecutionRunRefusedToolDiagnostic(refusedTool: ExecutionRunRefusedTool): AgentRuntimeDiagnosticDataV1 {
+/** A refused tool can end the turn or accompany its answer. */
+export function createExecutionRunRefusedToolDiagnostic(refusedTool: ExecutionRunRefusedTool, completed = false): AgentRuntimeDiagnosticDataV1 {
   const { name, readOnly, reasonCode } = refusedTool;
   const refusal = readOnly
     ? `This Run is read-only, so ${name} was refused`
     : `${name} was refused`;
   const reason = reasonCode ? ` (${reasonCode})` : '';
+  const explanation = reasonCode === 'execution_run_interaction_unavailable' ? describeToolPermissionRefusalV1(reasonCode) : undefined;
   return {
-    code: EXECUTION_RUN_TOOL_REFUSED, severity: 'error',
-    message: `${refusal}${reason}. The Agent stopped there without an answer.`,
+    code: completed ? 'execution_run_interaction_unavailable' : EXECUTION_RUN_TOOL_REFUSED,
+    severity: completed ? 'warning' : 'error',
+    message: `${refusal}${explanation ? `. ${explanation}` : `${reason}.`}${completed ? '' : ' The Agent stopped there without an answer.'}`,
     details: { refusedTool: { name, readOnly, ...(reasonCode ? { reasonCode } : {}) } },
   };
+}
+
+/** Nobody can answer this Run's request, so it ends here and names the tool when the request was for one. */
+export function createExecutionRunInteractionUnavailableError(toolName?: string): Error {
+  const code = 'execution_run_interaction_unavailable';
+  if (!toolName) return createExecutionRunCodedError(code, 'Execution-run permission interaction target is unavailable');
+  return Object.assign(
+    createExecutionRunCodedError(code, `${toolName} was refused. ${describeToolPermissionRefusalV1(code)}`),
+    { refusedTool: { name: toolName, readOnly: false, reasonCode: code } satisfies ExecutionRunRefusedTool },
+  );
 }
 
 export function readExecutionRunRefusedTool(error: unknown): ExecutionRunRefusedTool | undefined {
@@ -116,13 +130,15 @@ export function createExecutionRunTimeoutError(params: Readonly<{
   timeoutMs: number;
   errorCode: string;
   livenessProbe: unknown;
+  occurredAt: number;
 }>): ExecutionRunTimeoutError {
-  const error = new Error(`Timed out after ${params.timeoutMs}ms`) as ExecutionRunTimeoutError;
-  Object.assign(error, {
+  const message = `Timed out after ${params.timeoutMs}ms`;
+  return Object.assign(createExecutionRunDiagnosticError({
+    code: params.errorCode, message, severity: 'error',
+  }, params.occurredAt), {
     executionRunErrorCode: params.errorCode,
     livenessProbe: params.livenessProbe,
   });
-  return error;
 }
 
 export function readExecutionRunErrorCode(error: unknown): string | null {
@@ -370,7 +386,10 @@ export function sanitizeExecutionRunError(
     safeUxDiagnostic ? { uxDiagnostic: safeUxDiagnostic, details: { ...details, uxDiagnostic: safeUxDiagnostic } } : {});
 }
 
-export function createExecutionRunProviderRefusal(error: ProviderErrorV1, message: string = error.code): Error & { code: string } {
+export function createExecutionRunProviderRefusal(
+    error: ProviderErrorV1,
+    message = error.code === 'provider_model_config_option_unsupported' ? describeProviderRefusalV1(error) : error.code,
+): Error & { code: string } {
   return Object.assign(new Error(message), { code: error.code, details: { providerError: error } });
 }
 

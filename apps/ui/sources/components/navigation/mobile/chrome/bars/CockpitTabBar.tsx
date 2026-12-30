@@ -5,6 +5,7 @@ import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
 import { tabBarLabelPaint } from '@/components/ui/navigation/tabBarPaint';
 import { Platform, View, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type StyleProp, type ViewStyle } from 'react-native';
+import { resolveHappierMinimumInteractiveTargetSize } from '@happier-dev/plugin-ui/environment';
 import { HappierPressable, HAPPIER_FOCUS_RING_DELEGATED_STYLE, useHappierTabSelection } from '@happier-dev/plugin-ui/presentation';
 import { ScrollView } from 'react-native-gesture-handler';
 import Animated from 'react-native-reanimated';
@@ -24,8 +25,10 @@ import { ChromeGlyph, useChromeGlyphInk } from '@/components/ui/icons/chromeGlyp
 import { useHorizontalScrollEdgeMask } from '@/components/ui/scroll/useHorizontalScrollEdgeMask';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { usePublishCockpitBarScrolls } from './cockpitBarScrollState';
+import { NAMED_TRACK_FADE_PX, resolveNamedTrackRevealX, useNamedTabFit, type NamedTabFit, type NamedTabMeasure } from './namedTabTrack';
 import { resolveCockpitTrackFadePx, resolveCockpitTrackRevealTarget, resolveCockpitTrackRevealX, resolveCockpitTrackViewportWidth } from './cockpitTrackReveal';
 import { CockpitBarFoldedContext } from '../pageBarChromeFold';
+import { PhoneMoreOpenProvider, PhoneMoreVeil, useReportPhoneMoreOpen } from './phoneMoreSheet';
 import { t } from '@/text';
 import { HeldKeyboardCommandHint } from '@/components/ui/keyboard/KeyHint';
 import type { KeyboardCommandId } from '@/keyboard/types';
@@ -47,7 +50,7 @@ const styles = StyleSheet.create((theme) => ({
         flexShrink: 1,
         zIndex: 1,
     },
-    // The leading tab stands outside the scrolling track: the track yields width, never this tab's own name.
+    // A tab outside the scrolling track, or one that says its name, keeps its width: the track yields it.
     tabFixed: {
         flexShrink: 0,
     },
@@ -58,6 +61,7 @@ const styles = StyleSheet.create((theme) => ({
     },
     label: {
         marginTop: theme.space.s4,
+        textAlign: 'center',
         ...Typography.variant('micro'),
     },
     labelActive: {
@@ -79,6 +83,17 @@ const styles = StyleSheet.create((theme) => ({
         flexGrow: 0,
         flexShrink: 1,
     },
+    // Beside names the hairlines stand on the track's edges and take no room: they come and go without moving a tab.
+    trackEdge: {
+        position: 'absolute',
+        top: 0,
+        bottom: 0,
+        width: StyleSheet.hairlineWidth,
+        justifyContent: 'center',
+    },
+    trackEdgeStart: { left: 0 },
+    trackEdgeEnd: { right: 0 },
+    trackEdgeLine: { height: 20, backgroundColor: theme.colors.border.default },
     trackContent: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -88,6 +103,14 @@ const styles = StyleSheet.create((theme) => ({
         alignItems: 'center',
     },
 }));
+
+/**
+ * A labelled tab is as wide as its whole name (owner 12-29), at least `tabMinWidth` and the platform's touch target.
+ * Icon tabs keep the width their bar gave them.
+ */
+function tabFloorWidth(metrics: TabBarMetrics): number {
+    return metrics.showLabels ? Math.max(metrics.tabMinWidth, resolveHappierMinimumInteractiveTargetSize(Platform.OS)) : metrics.tabMinWidth;
+}
 
 export type CockpitTabBadge =
     | Readonly<{ kind: 'count'; value: number }>
@@ -130,8 +153,11 @@ type CockpitTabBarProps<TSurface extends string> = Readonly<{
      * `scroll` when the tabs do not fit the capsule: the first tab stays fixed and the rest (with
      * `trailing`) scroll sideways under an edge fade. The bar's presentation decides this from its width
      * (`resolveDetailPhoneBarFit`, the main bar's own slot count); `fit` (the default) renders one row.
+     * With names on, the names' own widths decide instead (`useNamedTabFit`).
      */
     layout?: 'fit' | 'scroll';
+    /** What the bar's names measured, for a bar that holds in More what its names leave no room for. */
+    onNamesMeasure?: (measure: NamedTabMeasure) => void;
     /** A sibling capsule beside the bar, never a tab (the main bar's "+"; see `FloatingTabBarSurface`). */
     trailingAccessory?: React.ReactNode;
     /** The detail bars' opaque band; the main bar floats over the page without one. */
@@ -160,9 +186,11 @@ export function CockpitTabBar<TSurface extends string>(props: CockpitTabBarProps
     const settingsMetrics = resolveTabBarMetrics(useSetting('tabBarSize'), useSetting('tabBarShowLabels'));
     // One bottom chrome at a time (FIN N4): inside a page's own bottom bar only the bar's More stands.
     const folded = React.useContext(CockpitBarFoldedContext);
-    usePublishCockpitBarScrolls(!folded && cockpitTabBarScrolls(props));
+    const metrics = props.metrics ?? settingsMetrics;
+    const [namesOverflow, setNamesOverflow] = React.useState(false);
+    usePublishCockpitBarScrolls(!folded && (metrics.showLabels ? namesOverflow : cockpitTabBarScrolls(props)));
     if (folded) return <>{props.trailing}</>;
-    return <CockpitTabBarView {...props} bottomInset={insets.bottom} metrics={props.metrics ?? settingsMetrics} />;
+    return <CockpitTabBarView {...props} bottomInset={insets.bottom} metrics={metrics} onNamesOverflow={setNamesOverflow} />;
 }
 
 export { resolveCockpitTabBarHeight, useCockpitTabBarHeight } from './cockpitTabBarHeight';
@@ -175,6 +203,7 @@ function cockpitTabBarScrolls(props: Pick<CockpitTabBarProps<string>, 'layout' |
 export function CockpitTabBarView<TSurface extends string>(controlled: CockpitTabBarProps<TSurface> & Readonly<{
     bottomInset: number;
     metrics: TabBarMetrics;
+    onNamesOverflow?: (overflows: boolean) => void;
 }>) {
     // The pressed tab shows before its owner builds the surface (`useHappierTabSelection`).
     const [activeSurface, onSurfacePress] = useHappierTabSelection(controlled.activeSurface, controlled.onSurfacePress);
@@ -185,8 +214,19 @@ export function CockpitTabBarView<TSurface extends string>(controlled: CockpitTa
     // The phone bar is shell chrome too: the same quiet ink at rest, the primary ink for the open tab.
     const restInk = useChromeGlyphInk();
     const [anchors] = React.useState(() => new Map<string, unknown>());
+    // With names on, the tabs always stand in the track's row: it hugs them while they fit and slides when they don't,
+    // so what fits is the layout's own answer and nothing is swapped once it is known.
+    const named = metrics.showLabels && props.tabs.length > 1;
+    const peek = metrics.tabPaddingHorizontal + NAMED_TRACK_FADE_PX;
+    const names = useNamedTabFit({ enabled: named, ids: props.tabs.map(tab => tab.id), activeId: activeSurface, nodes: anchors, peek,
+        onMeasure: props.onNamesMeasure });
+    const onNamesOverflow = props.onNamesOverflow;
+    React.useEffect(() => { onNamesOverflow?.(names.fit.overflows); }, [names.fit.overflows, onNamesOverflow]);
+    // While More is open it is the marked control: the open tab rests, and is still announced as the selected one.
+    const [moreOpen, setMoreOpen] = React.useState(false);
     const renderTab = (tab: CockpitTabBarTabDefinition<TSurface>, fixedBesideTrack = false) => {
-        const active = tab.id === props.activeSurface;
+        const selected = tab.id === props.activeSurface;
+        const active = selected && !moreOpen;
         const surfaceState = resolveThemeSurfaceState('tab-bar', { disabled: tab.disabled, selected: active });
         const tintColor = active ? theme.colors.text.primary : restInk.color;
         const hold = props.onTabLongPress && !tab.disabled ? () => props.onTabLongPress?.(tab.id, anchors.get(tab.id) ?? null) : undefined;
@@ -206,8 +246,8 @@ export function CockpitTabBarView<TSurface extends string>(controlled: CockpitTa
                     hold();
                 }  } : {})}
                 disabled={tab.disabled}
-                style={(state) => [styles.tab, fixedBesideTrack ? styles.tabFixed : null, {
-                    minWidth: metrics.tabMinWidth,
+                style={(state) => [styles.tab, fixedBesideTrack || metrics.showLabels ? styles.tabFixed : null, {
+                    minWidth: tabFloorWidth(metrics),
                     paddingVertical: metrics.tabPaddingVertical,
                     paddingHorizontal: metrics.tabPaddingHorizontal,
                     borderRadius: metrics.activePillRadius,
@@ -217,13 +257,13 @@ export function CockpitTabBarView<TSurface extends string>(controlled: CockpitTa
                 accessibilityRole="tab"
                 accessibilityLabel={tab.accessibilityLabel ?? tab.label}
                 accessibilityHint={tab.unavailableReason}
-                selected={active}
+                selected={selected}
                 accessibilityActions={props.bandAccessibilityActions}
                 onAccessibilityAction={props.onBandAccessibilityAction
                     ? (event) => props.onBandAccessibilityAction?.(event.nativeEvent.actionName)
                     : undefined}
             >
-                {active ? <TabBarSelectionPill radius={metrics.activePillRadius} /> : null}
+                {active ? <TabBarSelectionPill radius={metrics.activePillRadius} named={metrics.showLabels} /> : null}
                 <View {...{ dataSet: themeSurfaceDataSet('tab-bar', 'icon', surfaceState) }}
                     style={[styles.iconContainer, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'tab-bar', part: 'icon', state: surfaceState } : undefined)]}>
                     <View style={active ? null : restInk.style}>
@@ -238,7 +278,7 @@ export function CockpitTabBarView<TSurface extends string>(controlled: CockpitTa
                 </View>
                 {/* Every bar reads the one tab-labels setting (owner 11-15, superseding 11-06's named selected detail tab). */}
                 {metrics.showLabels ? (
-                    <Text {...{ dataSet: themeSurfaceDataSet('tab-bar', 'label', surfaceState) }}
+                    <Text {...{ dataSet: themeSurfaceDataSet('tab-bar', 'label', surfaceState) }} numberOfLines={1}
                         style={[styles.label, active ? styles.labelActive : styles.labelInactive, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'tab-bar', part: 'label', state: surfaceState } : undefined)]}>
                         {tab.label}
                     </Text>
@@ -246,9 +286,12 @@ export function CockpitTabBarView<TSurface extends string>(controlled: CockpitTa
             </HappierPressable>
         );
     };
-    const scrolls = cockpitTabBarScrolls(props);
+    const scrolls = !named && cockpitTabBarScrolls(props);
+    const trackTabs = names.fit.leadFixed ? props.tabs.slice(1) : props.tabs;
 
     return (
+        <PhoneMoreOpenProvider onOpenChange={setMoreOpen}>
+        {moreOpen ? <PhoneMoreVeil /> : null}
         <FloatingTabBarSurface testID={props.barTestId} bottomInset={props.bottomInset} opaqueBand={props.opaqueBand ?? true}
             trailingAccessory={props.trailingAccessory}>
             {/* The phone bar is the app's navigation landmark, as the rail is on a wide window: tabs and More inside it. */}
@@ -257,7 +300,19 @@ export function CockpitTabBarView<TSurface extends string>(controlled: CockpitTa
                 style={[styles.innerContainer, { gap: metrics.rowGap }, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'tab-bar', part: 'root' } : undefined)]}>
                 {/* The tablist owns only the tabs; More and other trailing controls are buttons beside it (C77). */}
                 <View accessibilityRole="tablist" style={[styles.innerContainer, styles.tablist, { gap: metrics.rowGap }]}>
-                    {scrolls ? (
+                    {named && props.tabs[0] ? (
+                        <>
+                            {names.fit.leadFixed
+                                ? <View style={styles.tabFixed} onLayout={names.onLayout}>{renderTab(props.tabs[0])}</View> : null}
+                            <CockpitTabBarNamedTrack fit={names.fit} width={names.trackWidth} trackRef={names.trackRef} peek={peek}
+                                activeId={activeSurface} onPartLayout={names.onLayout}
+                                testID={`${props.barTestId}:track`} trailing={Boolean(props.trailing)}>
+                                {trackTabs.map(tab => (
+                                    <View key={tab.id} style={styles.tabFixed} onLayout={names.onLayout}>{renderTab(tab)}</View>
+                                ))}
+                            </CockpitTabBarNamedTrack>
+                        </>
+                    ) : scrolls ? (
                         <>
                             {props.tabs[0] ? renderTab(props.tabs[0], true) : null}
                             <View style={styles.trackDivider} />
@@ -273,8 +328,9 @@ export function CockpitTabBarView<TSurface extends string>(controlled: CockpitTa
                 {/* More stands outside the track (owner 11-10): no scroll position hides it. The track visibly ends before
                     it, with the divider the fixed first tab draws, so the peeking next tab reads as more track and never as
                     an icon under ⋯ (UI refinements 12:50Z). */}
-                {scrolls
-                    ? props.trailing ? (
+                {named
+                    ? <View ref={names.trailingRef} style={styles.trackTrailing} onLayout={names.onLayout}>{props.trailing}</View>
+                    : scrolls ? props.trailing ? (
                         <View style={styles.trackTrailing}>
                             <View testID={`${props.barTestId}:track-end`} style={styles.trackDivider} />
                             {props.trailing}
@@ -283,6 +339,7 @@ export function CockpitTabBarView<TSurface extends string>(controlled: CockpitTa
                     : props.trailing}
             </Animated.View>
         </FloatingTabBarSurface>
+        </PhoneMoreOpenProvider>
     );
 }
 
@@ -405,6 +462,73 @@ const CockpitTabBarTrack = React.memo(function CockpitTabBarTrack(props: Readonl
     );
 });
 
+/** The track of a bar with names: it hugs them while they fit, and slides under edge fades when they don't. */
+function CockpitTabBarNamedTrack(props: Readonly<{
+    children: React.ReactNode;
+    fit: NamedTabFit;
+    width: number | null;
+    trackRef: React.RefObject<View | null>;
+    peek: number;
+    activeId: string;
+    onPartLayout: () => void;
+    testID: string;
+    /** More follows the track. */
+    trailing: boolean;
+}>) {
+    const { fit, width, activeId, peek, onPartLayout } = props;
+    // A name fades out at any letter, so no item is measured for the icon bar's half-tab clip.
+    const mask = useHorizontalScrollEdgeMask({ fadePx: NAMED_TRACK_FADE_PX, keepNativeMaskMounted: true });
+    const scrollRef = React.useRef<React.ComponentRef<typeof ScrollView> | null>(null);
+    const offset = React.useRef(0);
+    const reveal = React.useCallback(() => {
+        if (width === null) return;
+        const x = resolveNamedTrackRevealX({ boxes: fit.boxes, activeId, offset: offset.current, viewport: width, peek });
+        if (x === null) return;
+        if (activeId === fit.boxes.at(-1)?.id) scrollRef.current?.scrollToEnd({ animated: false });
+        else scrollRef.current?.scrollTo({ x, animated: false });
+    }, [activeId, fit.boxes, peek, width]);
+    // Before the paint that shows the open tab; a person's own scroll is left alone until it changes.
+    React.useLayoutEffect(reveal, [reveal]);
+    const maskOnScroll = mask.onScroll;
+    const onScroll = React.useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+        offset.current = event.nativeEvent.contentOffset.x;
+        maskOnScroll(event);
+    }, [maskOnScroll]);
+    const maskOnViewportLayout = mask.onViewportLayout;
+    const onViewportLayout = React.useCallback((event: LayoutChangeEvent) => {
+        maskOnViewportLayout(event);
+        onPartLayout();
+    }, [maskOnViewportLayout, onPartLayout]);
+    const maskOnContentSizeChange = mask.onContentSizeChange;
+    const onContentSizeChange = React.useCallback((contentWidth: number, height: number) => {
+        maskOnContentSizeChange(contentWidth, height);
+        // A native scroller takes an offset only once its content is there.
+        reveal();
+    }, [maskOnContentSizeChange, reveal]);
+    return (
+        <View ref={props.trackRef} testID={props.testID} style={[styles.track, width === null ? null : { maxWidth: width }]} onLayout={onViewportLayout}>
+            {mask.wrapScroller(
+                <ScrollView
+                    ref={scrollRef}
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    style={mask.scrollerStyle}
+                    contentContainerStyle={styles.trackContent}
+                    onContentSizeChange={onContentSizeChange}
+                    onScroll={onScroll}
+                    scrollEventThrottle={32}
+                >
+                    {props.children}
+                </ScrollView>,
+            )}
+            {fit.overflows && fit.leadFixed
+                ? <View pointerEvents="none" style={[styles.trackEdge, styles.trackEdgeStart]}><View style={styles.trackEdgeLine} /></View> : null}
+            {fit.overflows && props.trailing
+                ? <View pointerEvents="none" testID={`${props.testID}-end`} style={[styles.trackEdge, styles.trackEdgeEnd]}><View style={styles.trackEdgeLine} /></View> : null}
+        </View>
+    );
+}
+
 type CockpitTabBarActionProps = Readonly<{
     testID: string;
     label: string;
@@ -426,6 +550,9 @@ CockpitTabBarAction.displayName = 'CockpitTabBarAction';
 export const CockpitTabBarActionView = React.forwardRef<View, CockpitTabBarActionProps & Readonly<{ metrics: TabBarMetrics }>>((props, ref) => {
     const { theme } = useUnistyles();
     const { metrics } = props;
+    useReportPhoneMoreOpen(props.expanded === true);
+    // An open menu marks its button as the open tab is marked; only the open item is the current page.
+    const active = props.selected === true || props.expanded === true;
     return (
         <HappierPressable
             controlRef={(node) => {
@@ -436,8 +563,8 @@ export const CockpitTabBarActionView = React.forwardRef<View, CockpitTabBarActio
             }}
             testID={props.testID}
             onPress={props.onPress}
-            style={(state) => [styles.tab, {
-                minWidth: metrics.tabMinWidth,
+            style={(state) => [styles.tab, metrics.showLabels ? styles.tabFixed : null, {
+                minWidth: tabFloorWidth(metrics),
                 paddingVertical: metrics.tabPaddingVertical,
                 paddingHorizontal: metrics.tabPaddingHorizontal,
                 borderRadius: metrics.activePillRadius,
@@ -451,12 +578,12 @@ export const CockpitTabBarActionView = React.forwardRef<View, CockpitTabBarActio
             expanded={props.expanded}
             {...(props.selected ? { current: 'page' as const } : {})}
         >
-            {props.selected ? <TabBarSelectionPill radius={metrics.activePillRadius} /> : null}
+            {active ? <TabBarSelectionPill radius={metrics.activePillRadius} named={metrics.showLabels} /> : null}
             <View style={styles.iconContainer}>
-                <ChromeGlyph name={props.icon} size={metrics.iconSize} active={props.selected === true} />
+                <ChromeGlyph name={props.icon} size={metrics.iconSize} active={active} />
             </View>
             {metrics.showLabels ? (
-                <Text style={[styles.label, props.selected ? styles.labelActive : styles.labelInactive]}>{props.visibleLabel ?? props.label}</Text>
+                <Text numberOfLines={1} style={[styles.label, active ? styles.labelActive : styles.labelInactive]}>{props.visibleLabel ?? props.label}</Text>
             ) : null}
         </HappierPressable>
     );

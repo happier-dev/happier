@@ -135,17 +135,12 @@ export function useNewSessionServerTargetState(params: Readonly<{
 
     const selectedServerTarget = React.useMemo(() => {
         if (explicitSettingsServerRejected) return null;
-        if (explicitServerTargetId) {
-            const target = serverTargets.find((candidate) => candidate.kind === 'server' && candidate.id === explicitServerTargetId);
-            if (target) return target;
-        }
         const resolvedTargetKey = `${resolvedSettingsTarget.activeTarget.kind}:${resolvedSettingsTarget.activeTarget.id}`;
         return serverTargets.find((target) => `${target.kind}:${target.id}` === resolvedTargetKey)
             ?? serverTargets.find((target) => target.kind === 'server')
             ?? null;
     }, [
         explicitSettingsServerRejected,
-        explicitServerTargetId,
         resolvedSettingsTarget.activeTarget.id,
         resolvedSettingsTarget.activeTarget.kind,
         serverTargets,

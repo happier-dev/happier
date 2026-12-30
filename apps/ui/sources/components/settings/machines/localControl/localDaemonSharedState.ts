@@ -10,7 +10,7 @@ import {
 import { retainIfEqual } from '@/sync/domains/state/structuralSharing';
 import { t } from '@/text';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, subscribeActiveServer } from '@/sync/domains/server/serverProfiles';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { buildUpdateItemId } from '@/updates/items/updateItem';
 import { recordUpdateCompleted } from '@/updates/updateCompletions';
@@ -25,8 +25,8 @@ import { throwIfAborted } from '@/utils/runtime/abortSignals';
  * S-10 — the state every surface describing this computer shares, per system-task runner: the
  * last status the CLI reported, and the ONE `cli.update.v1` run (Settings › This computer,
  * Settings › Updates and any other entry observe the same task id and the same in-flight guard,
- * so a second press anywhere starts nothing). Status reads still start where they always did
- * (each `useLocalDaemonControl` mount); their results land here so every mount agrees. Mutation
+ * so a second press anywhere starts nothing). Status reads coalesce for the same native address and
+ * the shared snapshot only exposes status for the focused Home. Mutation
  * exclusion across processes stays the install owner's (`cli_update_in_progress`).
  */
 export type LocalDaemonSharedState<TStatus> = Readonly<{
@@ -56,6 +56,9 @@ type InFlightLocalDaemonStatusRead = {
 
 type Store<TStatus> = {
     state: LocalDaemonSharedState<TStatus>;
+    pendingState: LocalDaemonSharedState<TStatus>;
+    statusKey: string | null;
+    unsubscribeHome: (() => void) | null;
     listeners: Set<() => void>;
     inFlightStatusReads: Map<string, InFlightLocalDaemonStatusRead>;
 };
@@ -65,9 +68,15 @@ const storesByRunner = new WeakMap<SystemTaskRunner, Store<unknown>>();
 function resolveStore<TStatus>(runner: SystemTaskRunner): Store<TStatus> {
     const existing = storesByRunner.get(runner);
     if (existing) return existing as Store<TStatus>;
+    const pendingState: LocalDaemonSharedState<unknown> = {
+        status: null, serviceStart: null, setup: { taskId: null, rereading: false, errorMessage: null, scope: null },
+        cliUpdate: { taskId: null, starting: false, errorMessage: null, rereading: false },
+    };
     const created: Store<unknown> = {
-        state: { status: null, serviceStart: null, setup: { taskId: null, rereading: false, errorMessage: null, scope: null },
-            cliUpdate: { taskId: null, starting: false, errorMessage: null, rereading: false } },
+        state: pendingState,
+        pendingState,
+        statusKey: null,
+        unsubscribeHome: null,
         listeners: new Set(),
         inFlightStatusReads: new Map(),
     };
@@ -83,6 +92,7 @@ export function startCoalescedLocalDaemonStatusRead(
     runner: SystemTaskRunner,
     scope?: LocalDaemonServiceScope,
 ): Readonly<{
+    key: string;
     taskIdPromise: Promise<string>;
     resultPromise: Promise<SystemTaskResult>;
     release: (aborted?: boolean) => Promise<void>;
@@ -108,6 +118,7 @@ export function startCoalescedLocalDaemonStatusRead(
     let released = false;
     const currentEntry = entry;
     return {
+        key,
         taskIdPromise: currentEntry.taskIdPromise,
         resultPromise: currentEntry.resultPromise,
         release: async (aborted = false) => {
@@ -130,25 +141,53 @@ function update<TStatus>(runner: SystemTaskRunner, next: (state: LocalDaemonShar
     const replaced = next(store.state);
     if (replaced === store.state) return;
     store.state = replaced;
+    store.pendingState = retainIfEqual(store.pendingState, { ...replaced, status: null });
     for (const listener of store.listeners) listener();
 }
 
 export function subscribeLocalDaemonSharedState(runner: SystemTaskRunner, listener: () => void): () => void {
     const store = resolveStore(runner);
+    if (!store.unsubscribeHome) {
+        store.unsubscribeHome = subscribeActiveServer(() => {
+            for (const notify of store.listeners) notify();
+        });
+    }
     store.listeners.add(listener);
     return () => {
         store.listeners.delete(listener);
+        if (store.listeners.size === 0) {
+            store.unsubscribeHome?.();
+            store.unsubscribeHome = null;
+        }
     };
 }
 
-export function readLocalDaemonSharedState<TStatus>(runner: SystemTaskRunner): LocalDaemonSharedState<TStatus> {
-    return resolveStore<TStatus>(runner).state;
+function readActiveStatusKey(): string {
+    return JSON.stringify(buildLocalDaemonServiceSystemTaskSpec('daemon.service.status.v1').params ?? null);
 }
 
-export function publishLocalDaemonStatus<TStatus>(runner: SystemTaskRunner, status: TStatus): void {
+/** Undefined means this Home has yet to finish a read; null means the read failed. */
+export function readPublishedLocalDaemonStatus<TStatus>(runner: SystemTaskRunner): TStatus | null | undefined {
+    const store = resolveStore<TStatus>(runner);
+    return store.statusKey === readActiveStatusKey() ? store.state.status : undefined;
+}
+
+export function readLocalDaemonSharedState<TStatus>(runner: SystemTaskRunner): LocalDaemonSharedState<TStatus> {
+    const store = resolveStore<TStatus>(runner);
+    if (store.state.status === null) return store.state;
+    return store.statusKey === readActiveStatusKey() ? store.state : store.pendingState;
+}
+
+/** Pass `readKey` for a read of whichever Home was focused. A caller that has checked its own Home and Account omits it. */
+export function publishLocalDaemonStatus<TStatus>(runner: SystemTaskRunner, status: TStatus | null, readKey?: string): void {
+    const activeKey = readActiveStatusKey();
+    if (readKey !== undefined && readKey !== activeKey) return;
+    const store = resolveStore<TStatus>(runner);
+    const sameScope = store.statusKey === activeKey;
+    store.statusKey = activeKey;
     update<TStatus>(runner, (state) => {
-        const retained = retainIfEqual(state.status, status);
-        return state.status === retained ? state : { ...state, status: retained };
+        const retained = sameScope && status === null ? state.status : retainIfEqual(state.status, status);
+        return sameScope && state.status === retained ? state : { ...state, status: retained };
     });
 }
 
@@ -209,7 +248,7 @@ export async function startLocalComputerSetup<TStatus>(
     spec: SystemTaskSpec,
     approval: SystemTaskAuthRequestApproval,
     parseStatus: (result: SystemTaskResult) => TStatus | null,
-): Promise<string | null> {
+): Promise<string> {
     try {
         const taskId = await runner.start(spec, createThisComputerSetupPromptContinuation(approval, spec));
         adoptLocalComputerSetup(runner, taskId, runner.getTaskSpec?.(taskId) ?? spec, approval, parseStatus);
@@ -222,7 +261,7 @@ export async function startLocalComputerSetup<TStatus>(
             errorMessage: isSystemTaskBridgeUnavailableError(error) ? t('settings.systemTaskBridgeUnavailable')
                 : (readSystemTaskStartErrorMessage(error) ?? t('settings.systemTaskStartFailed')),
         } }));
-        return null;
+        throw error;
     }
 }
 
@@ -287,9 +326,9 @@ export type CliUpdateStartContext = Readonly<{
     isCurrent?: () => boolean;
 }>;
 
-export async function startLocalCliUpdate<TStatus>(
+export async function startLocalCliUpdate(
     runner: SystemTaskRunner,
-    parseStatus: (result: SystemTaskResult) => TStatus | null,
+    parseStatus: (result: SystemTaskResult) => LocalDaemonStatusData | null,
     context?: CliUpdateStartContext,
 ): Promise<SystemTaskResult | null> {
     throwIfAborted(context?.signal);
@@ -298,8 +337,8 @@ export async function startLocalCliUpdate<TStatus>(
     const scope = context?.scope ?? getActiveServerAccountScope();
     const machineId = context ? context.machineId : readLocalDaemonSharedState<LocalDaemonStatusData>(runner).status?.machineId;
     const spec = context?.spec ?? buildLocalDaemonServiceSystemTaskSpec('cli.update.v1');
-    const setCli = (patch: Partial<LocalDaemonSharedState<TStatus>['cliUpdate']>) =>
-        update<TStatus>(runner, (state) => ({ ...state, cliUpdate: { ...state.cliUpdate, ...patch } }));
+    const setCli = (patch: Partial<LocalDaemonSharedState<LocalDaemonStatusData>['cliUpdate']>) =>
+        update<LocalDaemonStatusData>(runner, (state) => ({ ...state, cliUpdate: { ...state.cliUpdate, ...patch } }));
 
     setCli({ starting: true, errorMessage: null });
     let taskId: string;
@@ -332,9 +371,7 @@ export async function startLocalCliUpdate<TStatus>(
         return null;
     }
 
-    if (result.ok && scope) {
-        recordUpdateCompleted(scope, buildUpdateItemId(machineId ?? 'this-computer', { kind: 'happier-cli' }));
-    }
+    let refreshedMachineId: string | null = null;
     setCli({ rereading: true });
     try {
         throwIfAborted(context?.signal);
@@ -347,12 +384,16 @@ export async function startLocalCliUpdate<TStatus>(
         const status = parseStatus(statusResult);
         const activeScope = getActiveServerAccountScope();
         if (status && context?.isCurrent?.() !== false && (!scope || (activeScope?.serverId === scope.serverId && activeScope.accountId === scope.accountId))) {
-            publishLocalDaemonStatus(runner, status);
+            refreshedMachineId = status.machineId;
+            publishLocalDaemonStatus(runner, status, scope ? undefined : JSON.stringify(spec.params ?? null));
         }
     } catch (error) {
         if (context?.signal?.aborted) throw error;
         console.warn('Failed to re-read this computer after a CLI update:', error);
     } finally {
+        if (result.ok && scope) {
+            recordUpdateCompleted(scope, buildUpdateItemId(machineId ?? refreshedMachineId ?? 'this-computer', { kind: 'happier-cli' }));
+        }
         setCli({ rereading: false });
     }
     return result;

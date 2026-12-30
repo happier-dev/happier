@@ -71,14 +71,14 @@ describe('private Workspace Sync source network boundary', () => {
   it('refuses an unavailable requester carrier before allocating a source export', async () => {
     const boundary = await networkBoundary(false);
     await expect(boundary.network.prepareSourceSeed({ operationId: 'seed', sourceMachineId: 'source',
-      sourceWorkspaceRefId: 'source-ref', contentPolicy })).rejects.toMatchObject({ code: 'target_bootstrap_offline' });
+      sourceWorkspaceRefId: 'source-ref', seedRequestKey: 'a'.repeat(64), contentPolicy })).rejects.toMatchObject({ code: 'target_bootstrap_offline' });
     expect(boundary.calls).toEqual([]);
   });
 
   it('fetches the files for a copy the person’s other computer asked for with their own sign-in', async () => {
     const boundary = await networkBoundary(true, undefined, 'other_computer');
     const seed = await boundary.network.prepareSourceSeed({ operationId: 'seed', sourceMachineId: 'source',
-      sourceWorkspaceRefId: 'source-ref', contentPolicy });
+      sourceWorkspaceRefId: 'source-ref', seedRequestKey: 'a'.repeat(64), contentPolicy });
     expect(seed).toMatchObject({ transferId: 'seed', sizeBytes: 12 });
     await seed.dispose();
     expect(boundary.calls).toEqual([{ credentials, machineId: 'source', method: RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE },
@@ -88,7 +88,7 @@ describe('private Workspace Sync source network boundary', () => {
   it('exposes only the requester tunnel endpoint and releases both native transfer handles', async () => {
     const boundary = await networkBoundary(true);
     const seed = await boundary.network.prepareSourceSeed({ operationId: 'seed', sourceMachineId: 'source',
-      sourceWorkspaceRefId: 'source-ref', contentPolicy });
+      sourceWorkspaceRefId: 'source-ref', seedRequestKey: 'a'.repeat(64), contentPolicy });
     const payload = await seed.openPayload({ transferId: 'seed' });
     expect(new URL(payload.endpointCandidates[0]!.url).origin).toBe('http://127.0.0.1:43210');
     expect(payload.envelope).toEqual({ format: 'finite_manifest_v1', admission: seedAdmission });

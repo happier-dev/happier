@@ -28,6 +28,7 @@ import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testki
 import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createExternalMcpServer } from './createExternalMcpServer';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 describe('standalone MCP stdio startup', () => {
   afterEach(() => {
@@ -197,6 +198,7 @@ describe('standalone MCP stdio startup', () => {
       stopSession: async () => ({ status: 'not_found' }),
       spawnSession: async () => { throw new Error('Unexpected Session spawn'); },
       externalActionApi: {
+        receivingCustody: testAccountActionCustody,
         currentAccountId: accountId, currentServerId: configuration.activeServerId,
         verifyPat: async () => { throw new Error('Unexpected PAT verification'); },
         executor,

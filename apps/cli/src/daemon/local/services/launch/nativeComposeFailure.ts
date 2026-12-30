@@ -3,6 +3,8 @@ import { redactBugReportSensitiveText, trimBugReportTextToMaxBytes } from '@happ
 import type { ActionExecuteFailure, ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectDeploymentFailureRecoveryV1, type DeploymentNativeComposeFailureV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 
+import { readDeploymentImageRegistryHostV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
+
 import { MAX_BUFFERED_PLUGIN_PROCESS_OUTPUT_BYTES } from '@/plugins/runtime/exec/processSupervisor';
 
 export const NATIVE_COMPOSE_REGISTRY_INSPECT_PHASE = 'deployment.native.image.registry';
@@ -60,7 +62,7 @@ const nativeFailurePatterns = [
     ['deployment_port_in_use', /port is already allocated|address already in use|\bEADDRINUSE\b/iu],
     ['deployment_bind_address_unavailable', /bind(?: \S+)?: cannot assign requested address/iu],
     ['deployment_image_rate_limited', /toomanyrequests|You have reached your (?:unauthenticated )?pull rate limit/iu],
-    ['deployment_image_pull_denied', /pull access denied|repository does not exist or may require|unauthorized: authentication required|failed to fetch oauth token:[^\r\n]*\b401 Unauthorized\b/iu],
+    ['deployment_image_pull_denied', /pull access denied|repository does not exist or may require|unauthorized: authentication required|failed to fetch (?:anonymous|oauth) token:[^\r\n]*\b(?:401 Unauthorized|403 Forbidden|denied)\b|unexpected status from (?:HEAD|GET) request to \S+: 401 Unauthorized\b/iu],
     ['deployment_image_not_found', /manifest unknown|manifest for \S+ not found/iu],
     ['deployment_network_address_pool_exhausted', /all predefined address pools have been fully subnetted/iu],
     ['deployment_network_unavailable', /Could not resolve host|Temporary failure in name resolution|getaddrinfo (?:EAI_AGAIN|ENOTFOUND)|Network is unreachable|TLS handshake timeout/iu],
@@ -80,18 +82,11 @@ export function classifyNativeComposeFailure(output: string, registryReference?:
         ? 'deployment_image_not_found' : null;
 }
 
-export function readNativeComposeRegistryHost(reference: string): string {
-    const repository = reference.split('@', 1)[0]!;
-    const first = repository.split('/', 1)[0]!;
-    return repository.includes('/') && (first.includes('.') || first.includes(':') || first === 'localhost')
-        ? first : 'docker.io';
-}
-
 export function readNativeComposeRegistryRateLimit(reference: string, output: string): ActionFailureCauseV1 | undefined {
     // Buildx's manifest HEAD may preserve the HTTP status alone.
     const throttledStatus = /\b429 Too Many Requests\b/iu.test(output);
     if (!throttledStatus && classifyNativeComposeFailure(output) !== 'deployment_image_rate_limited') return undefined;
-    const registry = readNativeComposeRegistryHost(reference).toLowerCase();
+    const registry = readDeploymentImageRegistryHostV1(reference).toLowerCase();
     return {
         phase: `${NATIVE_COMPOSE_REGISTRY_INSPECT_PHASE}.deployment_image_rate_limited`,
         errorClass: 'Error',

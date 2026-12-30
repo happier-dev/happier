@@ -8,7 +8,7 @@ import type { SessionWatchEvent } from '@happier-dev/plugin-sdk/sessions';
 import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import { issueMessageActionReferenceV1 } from '@happier-dev/protocol/sessions/messages/messageActionReferenceV1';
+import { MessageActionReferenceV1Schema } from '@happier-dev/protocol/sessions/messages/messageActionReferenceV1';
 import { TransferSessionStore } from '@happier-dev/transfers/node';
 
 import { configuration } from '@/configuration';
@@ -415,13 +415,9 @@ describe('bound plugin message image reads', () => {
         resolveSessionAttachment: handle => store.getIssuedAttachment(handle),
         signal: new AbortController().signal,
       });
-      const reference = issueMessageActionReferenceV1({
-        sessionId, messageId: 'message-image', observedRevision: 'message-updated-at:10',
-        accessible: true, mountCurrent: true, actionEligible: true, state: 'available',
-        snapshot: { role: 'user', seq: 7, contentCategory: 'text', visibleText: 'Image fixture',
-          structuredPresentationSummary: null, provenanceCategory: 'owner' },
+      const reference = MessageActionReferenceV1Schema.parse({
+        v: 1, sessionId, messageId: 'message-image', observedRevision: 'message-updated-at:10',
       });
-      if (!reference) throw new Error('Expected the published message image reference');
       const message = { id: reference.messageId, seq: 7, createdAt: 10, updatedAt: 10, messageRole: 'user' as const,
         messageActionReference: reference, content: sealSessionMessageContent({ mode: 'e2ee',
           ctx: { encryptionKey: dataKey, encryptionVariant: 'dataKey' },

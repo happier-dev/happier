@@ -87,13 +87,11 @@ export const PluginPermissionSubjectV1Schema = lazyZodSchema(() => z.discriminat
 ]));
 export type PluginPermissionSubjectV1 = z.infer<typeof PluginPermissionSubjectV1Schema>;
 
-/** Compares the complete strict identity of two plugin permission subjects. */
+/** Compares the complete identity of two admitted plugin permission subjects. */
 export function pluginPermissionSubjectsEqualV1(
-  leftInput: PluginPermissionSubjectV1,
-  rightInput: PluginPermissionSubjectV1,
+  left: PluginPermissionSubjectV1,
+  right: PluginPermissionSubjectV1,
 ): boolean {
-  const left = PluginPermissionSubjectV1Schema.parse(leftInput);
-  const right = PluginPermissionSubjectV1Schema.parse(rightInput);
   if (left.kind !== right.kind) return false;
   if (left.kind === 'general' && right.kind === 'general') return true;
   if (left.kind !== 'credential_access_disclosure' || right.kind !== 'credential_access_disclosure') {

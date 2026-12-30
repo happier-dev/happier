@@ -1,6 +1,7 @@
+import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from './actionIdsBrowser.js';
 import { isArtifactPublicLinkReviewActionIdV1 } from '../artifacts/artifactActionIdsV1.js';
 import type { FeatureId } from '../features/catalog.js';
-import { ACTION_ID_FAMILIES_V1, WORKFLOW_ACTION_IDS_V1, REVIEW_IMPORT_ACTION_ID_V1, SIDE_QUESTION_START_ACTION_ID, isSessionAccessActionId } from './actionIds.js';
+import { ACTION_ID_FAMILIES_V1, WORKFLOW_ACTION_IDS_V1, REVIEW_IMPORT_ACTION_ID_V1, SIDE_QUESTION_START_ACTION_ID, isSessionAccessActionId, isWorkflowExistingRunAccessActionIdV1 } from './actionIds.js';
 import { isDiscussionActionIdV1 } from '../discussions/actionIds.js';
 import { TEAM_CREDENTIAL_ACTION_IDS_V1 } from '../teams/credentials/actionIdsV1.js';
 import { TEAM_ACTION_IDS_V1 } from '../teams/actionsV1.js';
@@ -11,6 +12,9 @@ import { isRemoteHostActionIdV1, isRemoteHostDeviceLocalActionIdV1 } from '../re
 import type { ActionExecutorContext } from './executor/types.js';
 import { isDeploymentAccountPageActionIdV1, isDeploymentActionIdV1, isDeploymentSuggestionActionIdV1 } from '../deployments/deploymentActionIdsV1.js';
 import { isBrowserNavigationActionId } from './actionIdsBrowser.js';
+import { readRecord } from '../inputs/inputRecords.js';
+import { readSessionBotV1 } from '../sessions/identity/sessionBotV1.js';
+import { writesSessionBotPauseV1 } from './sessionStateFieldActions.js';
 
 const browserAutomationActionIds: ReadonlySet<string> = new Set(ACTION_ID_FAMILIES_V1.browser_automation);
 
@@ -65,6 +69,7 @@ export function getActionNewWorkFeatureId(
     case 'scm.reviewWorkspace.materializePrepared': case 'scm.pullRequest.runStacked':
     case 'scm.repository.clone': case 'scm.repository.init': case 'scm.hostingRepository.publish':
       return 'scm.writeOperations';
+    case BROWSER_REQUEST_RULES_ACTION_IDS_V1.set: case BROWSER_REQUEST_RULES_ACTION_IDS_V1.read:
     case 'browser.view.open': case 'browser.workspace.open': case 'browser.profile.select':
       return 'browser';
     case 'devices.simulator.lease.acquire':
@@ -109,7 +114,9 @@ export function getActionRequiredServerFeatureId(
     }
   }
   if (actionId === 'session.bot.set') {
-    return input !== null && typeof input === 'object' && Reflect.get(input, 'bot') === null ? null : 'bots';
+    const { bot, expectedBot } = readRecord(input);
+    // The writer's expected marker makes a pause edit conditional on an existing Bot.
+    return writesSessionBotPauseV1(input) && (bot === null || readSessionBotV1(expectedBot)) ? null : 'bots';
   }
   if (actionId === 'session.bot.face.set') return 'bots';
   if (actionId === 'template.draft' || actionId === 'template.release'
@@ -131,7 +138,9 @@ export function getActionRequiredServerFeatureId(
     return 'sharing.public';
   }
   if (actionId === 'artifact.public_link.audit' || isArtifactPublicLinkReviewActionIdV1(actionId)) return 'sharing.public';
-  if (workflowActionIds.includes(actionId)) return 'workflows';
+  if (workflowActionIds.includes(actionId)) {
+    return presentHumanUi && isWorkflowExistingRunAccessActionIdV1(actionId, input) ? null : 'workflows';
+  }
   // Item Actions also serve transcript visuals; their operands decide layout
   // admission at execution. Only the layout-only Action is Board availability.
   if (actionId === 'session.board.layout.update') return 'sessions.board';

@@ -13,7 +13,7 @@ export type LumeSshHost = Omit<Extract<MachineProvisionerBootstrapCarrierV1, { k
 };
 export function lumeProcessSucceeded(result: PluginProcessResult) {
   return result.termination.observed.kind === 'exit' && result.termination.observed.exitCode === 0
-    && result.termination.requestedBy.kind === 'none' && !result.stdoutTruncated && !result.stderrTruncated;
+    && result.termination.requestedBy.kind === 'none';
 }
 
 export async function observeLumeSshGuest(input: Readonly<{

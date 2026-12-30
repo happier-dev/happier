@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { prepareBotTemplateSetupV1, projectBotTemplateSoftwareFactsV1 } from './templateSetupV1.js';
-import { bindBotTemplateMcpDefinitionV1 } from '../../mcp/servers/portableMcpDefinitionV1.js';
+import { McpServerCatalogEntryV1Schema } from '../../mcp/servers/settingsV1.js';
+import { resolveValueRefPlaintextV1 } from '../../valueRefs/valueRefV1.js';
+import { bindBotTemplateMcpDefinitionV1, projectBotTemplateMcpDefinitionV1 } from '../../mcp/servers/portableMcpDefinitionV1.js';
 import type { BotTemplateContentV1 } from './botTemplateV1.js';
 
 const recipe = { pluginId: 'test.tools', recipeId: 'git', revision: '1' };
@@ -49,6 +51,22 @@ describe('recipient template setup', () => {
       urlTemplate: { t: 'template', template: 'https://example.com/mcp?token={input0}', vars: { input0: { t: 'savedSecret', secretId: 'recipient-secret' } } } });
     expect(() => bindBotTemplateMcpDefinitionV1({ definition, inputs: { token: { t: 'literal', v: 'secret-value' } }, id: 'new-mcp', nowMs: 1 })).toThrow('invalid_request');
   });
+  it('binds the shared remote query names for a Bot without interpreting a plus as a space', () => {
+    const declaration = projectBotTemplateMcpDefinitionV1(McpServerCatalogEntryV1Schema.parse({
+      id: 'source', name: 'search', transport: 'http', env: {}, createdAt: 0, updatedAt: 0,
+      remote: { url: 'https://mcp.example.test/mcp?team%2Bregion=original&scope=original', headers: {} },
+    }));
+    const setup = prepareBotTemplateSetupV1({ software: [], connectedAccounts: [], mcpServers: [
+      { key: 'search', name: 'Search', requirement: 'required', purpose: '', skipConsequence: '', definition: declaration },
+    ] }, { software: [], accounts: [], mcpServers: [{ key: 'search', selection: { action: 'bind', inputs: {
+      'url:query:0': { t: 'savedSecret', secretId: 'region-ref' }, 'url:query:1': { t: 'savedSecret', secretId: 'scope-ref' },
+    } } }] });
+    const template = setup.mcp[0]?.entry.remote?.urlTemplate;
+    if (!template) throw new Error('Expected a recipient address template');
+    const address = resolveValueRefPlaintextV1(template, id => id === 'region-ref' ? 'west' : 'read');
+    expect([...new URL(address!).searchParams]).toEqual([['team+region', 'west'], ['scope', 'read']]);
+  });
+
   it('binds a recipient stdio folder through the existing path carrier', () => {
     expect(bindBotTemplateMcpDefinitionV1({ definition: { name: 'local', transport: 'stdio', env: {},
       stdio: { command: { kind: 'literal', value: 'mcp-tool' }, args: [], cwd: { kind: 'input', key: 'folder' } },

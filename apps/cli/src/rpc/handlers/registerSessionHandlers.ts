@@ -136,9 +136,11 @@ export function registerSessionHandlers(
     opts?: Readonly<{
         sessionId?: string | null;
         getSessionMetadata?: () => Metadata | null;
+        goalConditionWriter?: Parameters<typeof registerSessionControlHandlers>[1]['goalConditionWriter'];
         isUsageLimitRecoveryEnabled?: (() => Promise<boolean> | boolean) | null;
         checkRuntimeAuthUsageLimitRecovery?: import('@/session/usageLimitRecoveryControls/runtimeAuthUsageLimitRecoveryControl').CheckRuntimeAuthUsageLimitRecovery | null;
         forwardUsageLimitWaitToDaemon?: import('@/session/usageLimitRecoveryControls/runtimeAuthUsageLimitRecoveryControl').ForwardUsageLimitWaitToDaemon | null;
+        controlScopedRuntimeAuthUsageLimitWait?: Parameters<typeof registerSessionControlHandlers>[1]['controlScopedRuntimeAuthUsageLimitWait'];
         readCurrentUsageLimitRecoveryIssue?: import('@/session/usageLimitRecoveryControls/runtimeAuthUsageLimitRecoveryControl').ReadCurrentUsageLimitRecoveryIssue | null;
         enqueueSessionUserMessage?: ((request: {
             callerInputAuthorization?: import('@happier-dev/protocol').ExternalActionExecutionAuthorizationV1;
@@ -333,9 +335,11 @@ export function registerSessionHandlers(
     registerSessionControlHandlers(authorizedSessionRpcHandlerManager, {
         sessionId: opts?.sessionId ?? undefined,
         getSessionMetadata: opts?.getSessionMetadata ?? null,
+        goalConditionWriter: opts?.goalConditionWriter,
         isUsageLimitRecoveryEnabled: opts?.isUsageLimitRecoveryEnabled ?? null,
         checkRuntimeAuthUsageLimitRecovery: opts?.checkRuntimeAuthUsageLimitRecovery ?? null,
         forwardUsageLimitWaitToDaemon: opts?.forwardUsageLimitWaitToDaemon ?? null,
+        controlScopedRuntimeAuthUsageLimitWait: opts?.controlScopedRuntimeAuthUsageLimitWait,
         readCurrentUsageLimitRecoveryIssue: opts?.readCurrentUsageLimitRecoveryIssue ?? null,
         sessionRuntimeControls: opts?.sessionRuntimeControls ?? null,
         waitForSessionRuntimeControls: opts?.waitForSessionRuntimeControls,

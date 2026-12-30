@@ -1,4 +1,7 @@
 import type { Href, HrefObject } from 'expo-router';
+import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+
+import { createWorkflowDefinitionRoute, WORKFLOWS_ROUTE } from '@/sync/domains/workflows/workflowRunRoute';
 
 const CONTROL_CHARACTER_PATTERN = /[\u0000-\u001f\u007f]/;
 
@@ -35,6 +38,19 @@ export function admitOpaqueInternalReturnPath(raw: unknown): string | null {
     const path = raw.trim();
     if (!path.startsWith('/') || CONTROL_CHARACTER_PATTERN.test(path)) return null;
     const pathname = path.split(/[?#]/, 1)[0];
+    const workflowPrefix = `${WORKFLOWS_ROUTE}/`;
+    if (pathname.startsWith(workflowPrefix)) {
+        let workflowId: string;
+        try {
+            workflowId = decodeURIComponent(pathname.slice(workflowPrefix.length));
+        } catch {
+            return null;
+        }
+        const workflow = parseWorkflowDefinitionRefV1(workflowId);
+        if (workflow?.kind === 'builtin' || workflow?.kind === 'plugin') {
+            return createWorkflowDefinitionRoute(workflowId) + path.slice(pathname.length);
+        }
+    }
     const decoded = normalizeInternalReturnPath(pathname);
     if (decoded === null || decoded.split('/').some(segment => segment === '.' || segment === '..')) return null;
     // A second decode must not turn a path into a URL authority or a dot-segment traversal.
@@ -63,9 +79,10 @@ export function withInternalRouteQueryParams(
     destination: string,
     params: Readonly<Record<string, string>>,
 ): string {
-    admitInternalRouteHref(destination);
+    const path = admitOpaqueInternalReturnPath(destination);
+    if (path === null) throw new Error('Invalid internal route destination');
     // The fixed base is only a URL-parser requirement; admission above forbids external paths.
-    const route = new URL(destination.trim(), 'https://internal.invalid');
+    const route = new URL(path, 'https://internal.invalid');
     for (const [key, value] of Object.entries(params)) route.searchParams.set(key, value);
     return `${route.pathname}${route.search}${route.hash}`;
 }

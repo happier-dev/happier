@@ -18,6 +18,21 @@ describe('Usage longest-streak plurals', () => {
     });
 });
 
+// "Forgot 1 facts" (Memory Undo): one fact keeps its own sentence, more are counted.
+describe('Memory forgotten-fact plurals', () => {
+    it.each([['en', en], ['de', de], ['fr', fr], ['es', es], ['it', itLocale], ['pt', pt], ['ca', ca], ['pl', pl], ['ru', ru]] as const)('inflects the fact count in %s', (_name, locale) => {
+        const { forgot } = locale.memoryContext.memory;
+        expect(forgot({ count: 1 })).not.toBe(forgot({ count: 2 }).replace('2', '1'));
+        expect(forgot({ count: 12 })).toContain('12');
+    });
+    it('uses the few and many forms of Polish and Russian', () => {
+        expect([2, 5, 12, 22].map((count) => pl.memoryContext.memory.forgot({ count }))).toEqual([
+            'Zapomniano 2 fakty', 'Zapomniano 5 faktów', 'Zapomniano 12 faktów', 'Zapomniano 22 fakty']);
+        expect([1, 2, 5, 11, 21].map((count) => ru.memoryContext.memory.forgot({ count }))).toEqual([
+            'Забыт 1 факт', 'Забыто 2 факта', 'Забыто 5 фактов', 'Забыто 11 фактов', 'Забыт 21 факт']);
+    });
+});
+
 // "1 active days" (Usage lab fidelity D13): the recap's streak lines take the singular for one active day too.
 describe('Usage recap active-day plurals', () => {
     it.each([['en', en], ['de', de], ['fr', fr], ['es', es], ['it', itLocale], ['pt', pt], ['ca', ca], ['pl', pl], ['ru', ru]] as const)('inflects the active-day count in %s', (_name, locale) => {

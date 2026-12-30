@@ -12,6 +12,7 @@ export function realBoardActions(
     request: Parameters<typeof createSessionBoardActionAdapter>[0]['request'],
     approvalsCreate?: ActionExecutorDeps['approvalsCreate'],
     session: SessionAddress = { serverId: 'home-a', sessionId: 'session-one' },
+    confirmLayout?: ActionExecutorDeps['presentUserActionConfirmation'],
 ) {
     const scope = { serverId: session.serverId, accountId: 'alice' };
     const adapter = createSessionBoardActionAdapter({ ownsSession: true,
@@ -25,18 +26,20 @@ export function realBoardActions(
     });
     const settings = ActionsSettingsV1Schema.parse({
         v: 1,
-        actions: approvalsCreate ? { 'session.board.item.upsert': { approvalRequiredSurfaces: ['ui'] } } : {},
+        actions: approvalsCreate ? { 'session.board.item.upsert': { approvalRequiredSurfaces: ['ui'] } }
+            : confirmLayout ? { 'session.board.layout.update': { approvalRequiredSurfaces: ['ui'] } } : {},
         // Direct-save fixtures explicitly waive approval; approval fixtures retain it.
         ...(approvalsCreate ? {} : { approvalWaivedSurfaces: {
             'session.board.item.upsert': ['ui'],
-            'session.board.layout.update': ['ui'],
+            ...(confirmLayout ? {} : { 'session.board.layout.update': ['ui'] }),
             'session.board.item.remove': ['ui'],
         } }),
     });
-    const deps: Pick<ActionExecutorDeps, 'sessionBoardAction' | 'readActionsSettings' | 'approvalsCreate'> = {
+    const deps: Pick<ActionExecutorDeps, 'sessionBoardAction' | 'readActionsSettings' | 'approvalsCreate' | 'presentUserActionConfirmation'> = {
         sessionBoardAction: adapter,
         readActionsSettings: () => settings,
         ...(approvalsCreate ? { approvalsCreate } : {}),
+        ...(confirmLayout ? { presentUserActionConfirmation: confirmLayout } : {}),
     };
     const executor = createActionExecutor(createActionExecutorBoundaryFixture(deps));
     return createSessionBoardActionsPort({

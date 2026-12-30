@@ -133,7 +133,15 @@ describe('Preset capabilities at new Session admission', () => {
     }
   });
 
-  it.each([false, true])('refuses an unknown explicit Profile without Session birth or approval (inherited target=%s)', async inherited => {
+  it.each([{ inherited: false, disabled: false }, { inherited: true, disabled: false }, { inherited: false, disabled: true }])
+    ('refuses an unavailable explicit Preset without birth or approval ($inherited, $disabled)', async ({ inherited, disabled }) => {
+    const presetName = 'Release checklist';
+    const rows = disabled ? [{ revision: 1, record: ProfileRecordV1Schema.parse({
+      v: 1, id: 'unknown-profile', enabled: false, promptStack: [], secretBindings: {}, skillSeeds: [],
+      definition: { kind: 'inline', profile: {
+        v: SESSION_PRESET_BODY_VERSION, id: 'unknown-profile', name: presetName, createdAt: 1, updatedAt: 1,
+      } },
+    }) }] : [];
     let catalogReads = 0;
     let births = 0;
     let approvals = 0;
@@ -142,7 +150,7 @@ describe('Preset capabilities at new Session admission', () => {
       readCatalog: () => {
         catalogReads += 1;
         return { status: 'ready', source: 'destination', authority: 'inactive', control: null,
-          controlRevision: 'absent', records: [], diagnostics: [], referenceGuardRevision: 1 };
+          controlRevision: 'absent', records: rows, diagnostics: [], referenceGuardRevision: 1 };
       },
       writeRecord: async () => { throw new Error('Admission must not change the Profile'); },
       deleteRecord: async () => { throw new Error('Admission must not delete the Profile'); },
@@ -180,6 +188,8 @@ describe('Preset capabilities at new Session admission', () => {
         surface === 'agent' ? context : { surface, authority: 'present_user', serverId: 'home', actionCaller: { kind: 'host' } });
       expect(result, surface).toMatchObject({ ok: false, errorCode: 'target_unavailable',
         details: { code: 'target_unavailable', reason: 'profile_unavailable' } });
+      if (disabled) expect(result).toHaveProperty('details.name', presetName);
+      else expect(result).not.toHaveProperty('details.name');
       expect({ births, approvals }).toEqual({ births: 0, approvals: 0 });
     }
     expect(catalogReads).toBeGreaterThan(0);
@@ -473,9 +483,12 @@ describe('Preset capabilities at new Session admission', () => {
     expect(births).toMatchObject([{ admittedInput: { modelSelection: { ref: { modelId: 'preset-model' } } } }]);
   });
 
-  /** One waiting approval for an Agent's start; the Profile row can change before the person decides. */
-  function pendingStartFixture(actionId: 'session.spawn_new' | 'discussion.invite', options?: Readonly<{ secretRef?: string; initialCrew?: CrewArtifactV1 }>) {
-    const { initialCrew, secretRef } = options ?? {};
+  /** The saved launch inputs can change while an Agent's start awaits approval. */
+  function pendingStartFixture(
+    actionId: 'session.spawn_new' | 'discussion.invite',
+    options?: Readonly<{ secretRef?: string; initialCrew?: CrewArtifactV1; selectedCrewRowId?: string }>,
+  ) {
+    const { initialCrew, secretRef, selectedCrewRowId } = options ?? {};
     const crewId = 'delivery-crew';
     let crew = initialCrew;
     let crewBodyVersion = 1;
@@ -487,13 +500,14 @@ describe('Preset capabilities at new Session admission', () => {
       ...(crew ? { startsAs: { kind: 'crew', crewId } } : {}) };
     const row = { revision: 1, record: ProfileRecordV1Schema.parse({ v: 1, id: profile.id, definition: { kind: 'inline', profile },
       enabled: true, secretBindings: secretRef ? { TOKEN: secretRef } : {} }) };
+    let profilePresent = true;
     let catalogReads = 0;
     const profileActionExecute = createProfileActionExecuteV1({ operations: createProfileOperations({
       // Account catalog persistence is the boundary; Profile read/admission stays real.
       readCatalog: () => {
         catalogReads += 1;
         return { status: 'ready', source: 'destination', authority: 'inactive', control: null,
-          controlRevision: 'absent', records: [{ ...row }], diagnostics: [], referenceGuardRevision: 1 };
+          controlRevision: 'absent', records: profilePresent ? [{ ...row }] : [], diagnostics: [], referenceGuardRevision: 1 };
       },
       writeRecord: async () => { throw new Error('Admission must not change the Profile'); },
       deleteRecord: async () => { throw new Error('Admission must not delete the Profile'); },
@@ -571,9 +585,15 @@ describe('Preset capabilities at new Session admission', () => {
         actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } },
         ...(actionId === 'discussion.invite' ? { approvalWaivedSurfaces: { 'session.spawn_new': ['agent', 'ui'] } } : {}) }),
     });
+    const selectedMemberLaunch = selectedCrewRowId ? {
+      executionTarget: launch.executionTarget,
+      directory: launch.directory,
+      crewId,
+      crewRowId: selectedCrewRowId,
+    } : undefined;
     const ask = (explicit = false) => {
       const actionArgs = actionId === 'session.spawn_new'
-        ? { ...launch, creationKey: 'profile-approval-session' }
+        ? { ...(selectedMemberLaunch ?? launch), creationKey: 'profile-approval-session' }
         : { discussionId: 'discussion', participant: { kind: 'model', participantSlotId: 'reviewer-slot', launch } };
       return executor.execute(explicit ? 'approval.request.create' : actionId,
         explicit ? { actionId, actionArgs, createdBy: { surface: 'agent' }, summary: 'Start with the selected Profile' } : actionArgs,
@@ -604,7 +624,8 @@ describe('Preset capabilities at new Session admission', () => {
         profile: { ...profile, toolCalls: 'shown', capabilitySelection: { skills: { forceIncludeSkillIds: ['review', 'deploy'] } },
           extraEnvironmentVariables: [{ name: 'DEPLOY_TARGET', value: 'production' }] } } });
     };
-    return { approval, starts, ask, approve, editProfile, observe, replaceCrew, crewReads: () => crewReads,
+    const removeProfileFromAccount = () => { profilePresent = false; };
+    return { approval, starts, ask, approve, editProfile, removeProfileFromAccount, observe, replaceCrew, crewReads: () => crewReads,
       readCount: () => catalogReads, reservationCount: () => homeReservations };
   }
 
@@ -627,6 +648,24 @@ describe('Preset capabilities at new Session admission', () => {
     });
     expect(f.readCount()).toBe(1);
     expect(f.reservationCount()).toBe(actionId === 'discussion.invite' ? 1 : 0);
+  });
+
+  it('executes a waiting Session start Ask when its Preset has been removed from the Account', async () => {
+    const f = pendingStartFixture('session.spawn_new');
+    const proposed = await f.ask(true);
+    expect(proposed, JSON.stringify(proposed)).toMatchObject({ ok: true, result: { artifactId: 'profile-approval' } });
+    expect(f.starts).toHaveLength(0);
+    f.removeProfileFromAccount();
+
+    const decision = await f.approve();
+
+    expect(f.approval.stored, JSON.stringify(decision)).toMatchObject({ status: 'executed', execution: { ok: true } });
+    expect(f.starts).toHaveLength(1);
+    expect(f.starts[0]?.admittedInput).toMatchObject({
+      profileId: 'seed-profile', profileRevision: { record: 1 }, initialToolCalls: 'hidden',
+      capabilitySelection: { skills: { forceIncludeSkillIds: ['review'] } },
+    });
+    expect(f.readCount()).toBe(1);
   });
 
   it.each([
@@ -673,6 +712,44 @@ describe('Preset capabilities at new Session admission', () => {
     expect((await fixture.observe()).request).toMatchObject({ status: 'executed', actionId });
     expect(JSON.stringify(fixture.approval.stored)).not.toContain('Private lead instruction');
     expect(JSON.stringify(fixture.approval.stored)).not.toContain('Private review instruction');
+  });
+
+  it('names the saved Crew and member in an Agent Ask and replays the admitted member', async () => {
+    const targetKey = buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } });
+    const member = {
+      rowId: 'release-reviewer',
+      label: 'Release Reviewer',
+      as: 'session',
+      job: 'Private review job',
+      instructions: 'Private review instructions',
+      setup: { kind: 'custom', setup: { preferredAgentTargetKey: targetKey } },
+    } as const;
+    const sibling = { rowId: 'release-builder', label: 'Release Builder', as: 'session', job: 'Build the release' } as const;
+    const crew: CrewArtifactV1 = { name: 'Release Crew', members: [sibling, member] };
+    const fixture = pendingStartFixture('session.spawn_new', { initialCrew: crew, selectedCrewRowId: member.rowId });
+
+    const proposed = await fixture.ask();
+    expect(proposed, JSON.stringify(proposed)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(fixture.starts).toHaveLength(0);
+    const { request } = await fixture.observe();
+    expect(request).toMatchObject({ status: 'open', summary: expect.stringContaining(crew.name) });
+    expect(request.summary).toContain(member.label);
+    expect(JSON.stringify(request)).not.toContain(member.job);
+    expect(JSON.stringify(request)).not.toContain(member.instructions);
+
+    fixture.replaceCrew({ ...crew, members: [sibling, { ...member, label: 'Edited Reviewer', job: 'Edited job' }] });
+    const decision = await fixture.approve();
+
+    expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true });
+    expect((await fixture.observe()).request).toMatchObject({ status: 'executed' });
+    expect(fixture.starts).toHaveLength(1);
+    expect(fixture.starts[0]?.initialSessionRolesV1?.startedCrewRow).toEqual({
+      rowId: member.rowId, title: member.label, job: member.job, instructions: member.instructions, crewName: crew.name,
+    });
+    expect(fixture.starts[0]?.manager).toBeUndefined();
+    expect(fixture.starts[0]?.initialSessionRolesV1?.inheritedFrom).toBeUndefined();
+    expect(fixture.starts[0]?.initialSessionRolesV1?.crew).toBeUndefined();
+    expect(fixture.crewReads()).toBe(1);
   });
 
   it.each(['recorded', 'before recording'] as const)('starts only the Profile version a person approved when the Profile changes while the request is pending (%s)', async written => {

@@ -3,7 +3,58 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createDockerRootlessSteps } from './dockerRootless.js';
-import { runMachineSetupNativeCommand } from './nativeBackend.js';
+import { applyMachineSetupEffectPlan, checkMachineSetupEffectPlan } from './index.js';
+import { createMachineSetupNativeBackend, runMachineSetupNativeCommand } from './nativeBackend.js';
+
+it.skipIf(process.platform !== 'linux').each(['disabled', 'enabled-runtime'])('persistently enables an already running user Docker service (%s)', async initialState => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-rootless-enable-'));
+    try {
+        const bin = join(root, 'bin');
+        await mkdir(bin);
+        const executable = async (name: string, body: string) =>
+            writeFile(join(bin, name), `#!/bin/sh\nset -eu\n${body}\n`, { mode: 0o755 });
+        await writeFile(join(root, 'unit-state'), initialState);
+        await executable('id', 'case "$1" in -u) echo 1000;; *) echo root;; esac');
+        await executable('runuser', 'shift 3; exec "$@"');
+        await executable('cat', 'echo 0');
+        await executable('docker', 'case " $* " in *" info "*) echo name=rootless;; " context use rootless ") exit 0;; *) exit 88;; esac');
+        await executable('systemctl', `test "$1" = --user
+case "$2" in
+is-enabled)
+    test "$3" = docker.service
+    state=$(/bin/cat "$HOME/unit-state")
+    printf '%s\n' "$state"
+    test "$state" != disabled
+    ;;
+enable)
+    test "$3 $4" = "--now docker.service"
+    printf enabled > "$HOME/unit-state"
+    echo enabled >> "$HOME/effects"
+    ;;
+*) exit 89;;
+esac`);
+        await executable('curl', 'echo reinstall >> "$HOME/effects"; exit 91');
+        const declarations = createDockerRootlessSteps('happier');
+        const file = declarations.find(step => step.kind === 'file');
+        const install = declarations.find(step => step.kind === 'script');
+        if (!file || file.content.kind !== 'literal' || !install) throw new Error('Missing rootless launcher or step');
+        const launcher = join(root, 'launcher');
+        await writeFile(launcher, file.content.value, { mode: 0o755 });
+        const steps = [{ ...install, body: install.body.replaceAll(file.path, launcher),
+            check: { ...install.check, body: install.check.body.replaceAll(file.path, launcher) } }];
+        const backend = createMachineSetupNativeBackend({ platform: 'linux', readNativeInit: async () => 'systemd\n',
+            run: command => runMachineSetupNativeCommand({ ...command, env: { ...command.env, HOME: root, PATH: `${bin}:${process.env.PATH}` } }) });
+        const check = () => checkMachineSetupEffectPlan({ basis: { kind: 'setup', machineId: 'rootless', desiredRevision: 0 }, steps, backend });
+
+        const plan = await check();
+        expect(plan.nativeFacts).toMatchObject([{ status: 'drifted' }]);
+        expect(await applyMachineSetupEffectPlan({ plan, backend })).toMatchObject({ status: 'applied', completedStepIds: [install.id] });
+        const verified = await check();
+        expect(verified.nativeFacts).toMatchObject([{ status: 'satisfied' }]);
+        expect(await applyMachineSetupEffectPlan({ plan: verified, backend })).toMatchObject({ status: 'applied', completedStepIds: [] });
+        expect(await readFile(join(root, 'effects'), 'utf8')).toBe('enabled\n');
+    } finally { await rm(root, { recursive: true, force: true }); }
+});
 
 it.skipIf(process.platform !== 'linux').each([false, true])('finishes rootless setup with a distro tool whose Docker is colocated=%s', async colocated => {
     const root = await mkdtemp(join(tmpdir(), 'happier-rootless-layout-'));

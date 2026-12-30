@@ -37,6 +37,8 @@ export type EntityFlatReorderBinding = Readonly<{
     items: readonly Readonly<{ id: string; title: string }>[];
     getItem(id: string): EntityDragItemV1 | null;
     getSourceId(item: EntityDragItemV1): string | null;
+    /** The rendered sequence this source can move within, when it belongs to a group. */
+    moveIdsOf?(sourceId: string): readonly string[];
     /** Domains with layout policy project placement through their saved-layout owner. */
     projectMove?(sourceId: string, position: AnchoredListPositionV1): readonly string[] | null;
     resolve(sourceId: string, position: AnchoredListPositionV1): EntityDropAdmissionV1;
@@ -428,12 +430,12 @@ export function EntityFlatReorderList(props: Readonly<{
         readCachedRowBounds, writeCachedRowBounds, invalidateRowBounds,
         organizing, pointerInteraction, axis, registry, rowNodes, getBounds,
         readInternalScrollOffset: hasInternalViewport ? readInternalScrollOffset : null,
-        readViewportBounds: hasInternalViewport ? readViewportBounds : null,
+        readViewportBounds: hasInternalViewport || scrollRef ? readViewportBounds : null,
         measure, autoscroll, admittedMoves, landedItemId,
     }), [id, runtime, props.binding, itemsById, sourceIdToItemId, rowTargetIds, acceptedKinds,
         readCachedRowBounds, writeCachedRowBounds, invalidateRowBounds,
         organizing, pointerInteraction, axis, registry, rowNodes, getBounds,
-        hasInternalViewport, readInternalScrollOffset, readViewportBounds, measure, autoscroll, admittedMoves, landedItemId]);
+        hasInternalViewport, scrollRef, readInternalScrollOffset, readViewportBounds, measure, autoscroll, admittedMoves, landedItemId]);
     const subscribeCarried = React.useCallback(
         (listener: () => void) => (runtime.subscribePhase ?? runtime.subscribe)(listener),
         [runtime],
@@ -602,11 +604,17 @@ function FlatSemanticItem(props: Readonly<{ id: string; context: FlatContext; sc
                 return !viewport || (pointer.x >= viewport.x && pointer.x <= viewport.x + viewport.width
                     && pointer.y >= viewport.y && pointer.y <= viewport.y + viewport.height);
             },
-            listDestinations: () => (latest.current.binding.items.at(-1)?.id === id ? ['before', 'after'] as const : ['before'] as const).map(placement => {
-                const position = { anchorId: id, placement };
-                const targetTitle = latest.current.itemsById.get(id)?.title;
-                return { destination: position, label: entityReorderPreviewForTitle(position, targetTitle, latest.current.axis).verb };
-            }),
+            listDestinations: item => {
+                const { binding, itemsById, axis } = latest.current;
+                const source = binding.getSourceId(item);
+                const moveIds = source === null ? undefined : binding.moveIdsOf?.(source);
+                const lastId = moveIds ? moveIds.at(-1) : binding.items.at(-1)?.id;
+                const placements = lastId === id ? ['before', 'after'] as const : ['before'] as const;
+                return placements.map(placement => {
+                    const position = { anchorId: id, placement };
+                    return { destination: position, label: entityReorderPreviewForTitle(position, itemsById.get(id)?.title, axis).verb };
+                });
+            },
             resolve: ({ item, pointer, destination, hitBounds }) => {
                 const source = latest.current.binding.getSourceId(item);
                 if (!source || !entityDragScopesEqualV1(item.scope, stableScope)) return entityReorderRefused('reorder_scope_mismatch');
@@ -702,12 +710,19 @@ function MountedFlatRow(props: React.ComponentProps<typeof EntityFlatReorderRow>
             }
             void latest.current.measure().then(() => { activeAdapter.update(point); runtime.autoscroll(); });
         })
+        .onTouchesUp(event => {
+            // Web pan end uses the last move. The final touch-up carries the release position.
+            if (Platform.OS !== 'web' || event.numberOfTouches !== 0) return;
+            const touch = event.changedTouches[0];
+            if (touch) adapter.current?.update({ x: touch.absoluteX, y: touch.absoluteY });
+        })
         .onEnd((event, success) => {
             endStarted.current = true;
             const activeAdapter = adapter.current;
             if (!activeAdapter) return;
             if (!success) { void activeAdapter.end(false); return; }
-            void latest.current.measure().then(() => activeAdapter.end(true, { x: event.absoluteX, y: event.absoluteY }));
+            const point = Platform.OS === 'web' ? undefined : { x: event.absoluteX, y: event.absoluteY };
+            void latest.current.measure().then(() => activeAdapter.end(true, point));
         })
         .onFinalize(() => { if (!endStarted.current) adapter.current?.finalize(); }), [runtime, sourceId, reorderable]);
     const gesture = React.useMemo(() => createGesture(true), [createGesture]);
@@ -730,8 +745,12 @@ function MountedFlatRow(props: React.ComponentProps<typeof EntityFlatReorderRow>
         } else if (intent === 'drop') {
             void keyboardCarry.current?.release(); keyboardCarry.current = null;
         } else if (intent === 'previous' || intent === 'next') {
-            const ids = latest.current.binding.items.map(item => item.id);
-            const projected = staged.current ? projectMove(latest.current.binding, id, staged.current) : ids;
+            const { binding } = latest.current;
+            const moveIds = binding.moveIdsOf?.(id);
+            const ids = moveIds ?? binding.items.map(item => item.id);
+            const projected = staged.current && (moveIds
+                ? resolveAnchoredListMoveV1(moveIds, id, staged.current)
+                : projectMove(binding, id, staged.current));
             const position = entityFlatPositionAtIndex(ids, id, (projected ?? ids).indexOf(id) + (intent === 'previous' ? -1 : 1));
             if (!position) return true;
             staged.current = position;
@@ -741,7 +760,7 @@ function MountedFlatRow(props: React.ComponentProps<typeof EntityFlatReorderRow>
     };
     const rawDestinations = useEntityDragDestinations(runtime, sourceId, chooserOpen && reorderable);
     const destinations = React.useMemo(
-        () => chooserOpen && reorderable
+        () => chooserOpen && reorderable && rawDestinations
             ? rawDestinations.filter(destination => context.rowTargetIds.has(destination.targetId))
             : [],
         [chooserOpen, context.rowTargetIds, rawDestinations, reorderable],
@@ -757,7 +776,7 @@ function MountedFlatRow(props: React.ComponentProps<typeof EntityFlatReorderRow>
     );
     const handle = (testID?: string) => <EntityDragGripChooser open={chooserOpen} onOpenChange={setChooserOpen} sections={sections}
         onSelect={key => { const destination = destinations[Number(key)]; if (destination) void runtime.perform(sourceId, destination.targetId, destination.destination, 'chooser'); }}
-        trigger={({ toggle }) => <GestureDetector gesture={handleGesture}><EntityDragGripTrigger testID={testID}
+        trigger={({ toggle }) => <GestureDetector gesture={handleGesture}><EntityDragGripTrigger testID={testID} pointerGesture
             accessibilityLabel={t('entityDragDrop.organize.grip', { item: context.itemsById.get(id)?.title ?? '' })}
             accessibilityHint={t('entityDragDrop.keyboard.hintsA11y')}
             onPress={() => {
@@ -769,7 +788,8 @@ function MountedFlatRow(props: React.ComponentProps<typeof EntityFlatReorderRow>
             active={active.phase === 'carrying' || waiting} density={context.pointerInteraction ? 'pointer' : 'touch'} /></GestureDetector>} />;
     const moveBy = (delta: number) => {
         if (!reorderable) return Promise.resolve(null);
-        const ids = latest.current.binding.items.map(item => item.id);
+        const { binding } = latest.current;
+        const ids = binding.moveIdsOf?.(id) ?? binding.items.map(item => item.id);
         const position = entityFlatPositionAtIndex(ids, id, ids.indexOf(id) + delta);
         return position ? runtime.perform(sourceId, rowTargetId(context, position.anchorId ?? id), position, 'chooser') : Promise.resolve(null);
     };

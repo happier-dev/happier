@@ -1,3 +1,4 @@
+import * as childProcess from 'node:child_process';
 import * as fsPromises from 'node:fs/promises';
 import { chmod, link, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
@@ -19,6 +20,12 @@ vi.mock('node:fs/promises', async importOriginal => {
     const actual = await importOriginal<typeof import('node:fs/promises')>();
     return { ...actual, open: vi.fn(actual.open) };
 });
+vi.mock('node:child_process', async importOriginal => {
+    const actual = await importOriginal<typeof import('node:child_process')>();
+    return { ...actual, spawn: vi.fn(actual.spawn) };
+});
+
+const testExecutable = process.execPath;
 let disposeNative: (() => Promise<void>) | undefined;
 let scratch: string;
 describe('resident streamed disk index', () => {
@@ -757,6 +764,111 @@ describe('resident streamed disk index', () => {
             }
         } finally { await runner.dispose(); }
     });
+    it('keeps the previous scan readable when preparing the next scan fails', async () => {
+        const root = join(scratch, 'prepare-root');
+        const hint = join(root, 'hint');
+        await mkdir(root);
+        await writeFile(hint, '{}');
+        const index = createStorageScanIndex({ activeServerDir: join(scratch, 'prepare-state') });
+        const runner = createStorageScanRunner({ index, readVolumes: () => [{ id: 'data', mountPath: root, usedBytes: 1 }],
+            readEnabled: () => true, readScanHints: async () => { await readFile(hint); return {}; },
+            fullDiskAccess: () => ({ state: 'not_applicable', binary: { name: 'fixture', path: process.execPath } }) });
+        const target = { volumeId: 'data' };
+        try {
+            await runner.initialize();
+            const first = await runner.start({ target });
+            await runner.wait(first.scanId);
+            const previous = await runner.get();
+            expect(previous.state?.status).toBe('complete');
+
+            await rm(hint);
+            await expect(runner.start({ target })).rejects.toMatchObject({ code: 'ENOENT' });
+            expect((await runner.get()).state).toEqual(previous.state);
+            expect((await runner.get({ scanId: first.scanId })).root).toEqual(previous.root);
+
+            await writeFile(hint, '{}');
+            const retry = await runner.start({ target });
+            expect(retry.status).toBe('running');
+            expect((await runner.cancel(retry.scanId))?.status).toBe('cancelled');
+        } finally { await runner.dispose(); }
+    });
+
+    it.each([true, false])('reflects whether work remains after skipping a branch (%s)', async (hasSibling) => {
+        const root = join(scratch, `branch-root-${hasSibling}`);
+        const branch = join(root, 'branch');
+        const sibling = join(root, 'sibling');
+        await mkdir(root);
+        const index = createStorageScanIndex({ activeServerDir: join(scratch, `branch-state-${hasSibling}`) });
+        let markBranch!: () => void;
+        let markSibling!: () => void;
+        const branchStarted = new Promise<void>(resolve => { markBranch = resolve; });
+        const siblingStarted = new Promise<void>(resolve => { markSibling = resolve; });
+        const runner = createStorageScanRunner({ index, readVolumes: () => [{ id: 'data', mountPath: root, usedBytes: 1 }],
+            readEnabled: () => true,
+            onChange: () => {
+                const currentPath = index.state()?.progress.currentPath;
+                if (currentPath === branch) markBranch();
+                if (currentPath === sibling) markSibling();
+            },
+            fullDiskAccess: () => ({ state: 'not_applicable', binary: { name: 'fixture', path: process.execPath } }) });
+        const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+        const spawn = vi.mocked(childProcess.spawn).mockImplementation((command, args, options) => {
+            if (args?.[0] !== 'disk-scan') return actual.spawn(command, args, options);
+            // Drive the scan over its process pipes so Skip and Cancel use the real transport.
+            return actual.spawn(testExecutable, ['-e', `
+                const lines = require('node:readline').createInterface({ input: process.stdin });
+                const emit = record => process.stdout.write(JSON.stringify({ v: 1, ...record }) + '\\n');
+                lines.on('line', line => {
+                    const message = JSON.parse(line);
+                    if (message.type !== 'skip') {
+                        emit({ type: 'progress', sizedBytes: 0, items: 0,
+                            currentPath: message.resumeFrom ? ${JSON.stringify(sibling)} : ${JSON.stringify(branch)} });
+                        return;
+                    }
+                    emit({ type: 'summary', termination: 'interrupted', unreadable: [],
+                        unreadableCounts: { permission: 0, os_private: 0, timeout: 0, io: 0 },
+                        skipped: [{ path: message.path, reason: 'user' }], backendByDirCounts: {},
+                        allocatedBytes: 0, items: 0, pendingFrontier: ${JSON.stringify(hasSibling ? [sibling] : [])} });
+                    lines.close();
+                    process.stdin.destroy();
+                });
+            `], options);
+        });
+        try {
+            await runner.initialize();
+            const state = await runner.start({ target: { volumeId: 'data' } });
+            const settled = runner.wait(state.scanId);
+            expect(await Promise.race([branchStarted.then(() => 'branch'), settled.then(() => 'settled')])).toBe('branch');
+            runner.skip(state.scanId, branch);
+            if (hasSibling) {
+                expect(await Promise.race([siblingStarted.then(() => 'sibling'), settled.then(() => 'settled')])).toBe('sibling');
+                expect((await runner.get({ scanId: state.scanId })).state).toMatchObject({
+                    status: 'running', progress: { currentPath: sibling },
+                });
+                expect((await runner.cancel(state.scanId))?.status).toBe('cancelled');
+            } else {
+                expect((await settled)?.status).toBe('interrupted');
+            }
+        } finally { await runner.dispose(); spawn.mockImplementation(actual.spawn); }
+    });
+
+    it.skipIf(process.platform === 'win32')('continues a scheduled batch past a system mount', async () => {
+        const root = join(scratch, 'scheduled-data-root');
+        await mkdir(root);
+        const index = createStorageScanIndex({ activeServerDir: join(scratch, 'scheduled-data-state') });
+        const runner = createStorageScanRunner({ index, readVolumes: () => [
+            { id: 'boot', mountPath: '/boot/efi', usedBytes: 1 }, { id: 'data', mountPath: root, usedBytes: 1 },
+        ], readEnabled: () => true,
+            fullDiskAccess: () => ({ state: 'not_applicable', binary: { name: 'fixture', path: process.execPath } }) });
+        try {
+            await runner.initialize();
+            await expect(runner.start({ target: { volumeId: 'boot' } })).rejects.toMatchObject({ code: 'storage_system_partition' });
+            await runner.scheduleVolumes(['boot', 'data']);
+            await runner.waitScheduled();
+            expect((await runner.get()).state).toMatchObject({ target: { volumeId: 'data' }, status: 'complete' });
+        } finally { await runner.dispose(); }
+    });
+
     it('accepts scheduled work without waiting for scan completion and leaves the active invocation intact when pending work is cleared', async () => {
         const volume = join(scratch, 'scheduled'); await mkdir(volume); await writeFile(join(volume, 'first'), 'x');
         const index = createStorageScanIndex({ activeServerDir: join(scratch, 'scheduled-state') });
@@ -836,6 +948,51 @@ describe('resident streamed disk index', () => {
         expect(nodes.find(node => node.kind === 'hidden-space')).toMatchObject({ size: { allocatedBytes: 100_000 - 4096 - measured.totalAllocatedBytes }, flags: { protection: 'forbidden', atLeast: true } });
         expect(nodes.find(node => node.kind === 'reserved')?.size.allocatedBytes).toBe(4096);
         expect(index.lookupPath(`hidden-space:${volume}`)).toBeNull(); await runner.dispose();
+    });
+    it.each(['child', 'mount'] as const)('retains volume estimates after refreshing the %s as a folder', async scope => {
+        const volumeId = `estimate-refresh-${scope}`;
+        const volume = join(scratch, volumeId);
+        const child = join(volume, 'child');
+        await mkdir(child, { recursive: true });
+        await writeFile(join(child, 'data'), Buffer.alloc(8192));
+        const index = createStorageScanIndex({ activeServerDir: join(scratch, `${volumeId}-state`) });
+        let usedBytes = 1_000_000;
+        let reservedBytes = 4096;
+        const runner = createStorageScanRunner({ index,
+            readVolumes: () => [{ id: volumeId, mountPath: volume, usedBytes, reservedBytes }],
+            readEnabled: () => true,
+            fullDiskAccess: () => ({ state: 'not_applicable', binary: { name: 'fixture', path: process.execPath } }) });
+        const readVolume = () => runner.get({ view: { tab: 'folders', nodeId: volume, depth: 1 } });
+        const estimates = (nodes: Awaited<ReturnType<typeof readVolume>>['nodes']) => nodes
+            .filter(node => node.kind === 'hidden-space' || node.kind === 'reserved')
+            .map(node => ({ kind: node.kind, allocatedBytes: node.size.allocatedBytes }));
+        try {
+            await runner.initialize();
+            const first = await runner.start({ target: { volumeId } });
+            await runner.wait(first.scanId);
+            const before = await readVolume();
+            expect(before.state?.status).toBe('complete');
+            const original = estimates(before.nodes);
+            expect(original).toEqual([
+                { kind: 'hidden-space', allocatedBytes: expect.any(Number) },
+                { kind: 'reserved', allocatedBytes: 4096 },
+            ]);
+
+            usedBytes = 0;
+            reservedBytes = 0;
+            const refresh = await runner.start({ target: { folderPath: scope === 'child' ? child : volume } });
+            await runner.wait(refresh.scanId);
+            const after = await readVolume();
+            expect(after.state).toMatchObject({ scanId: refresh.scanId, status: 'complete' });
+            expect(after.state?.progress.usedBytes).toBeUndefined();
+            expect(estimates(after.nodes)).toEqual(original);
+
+            const next = await runner.start({ target: { volumeId } });
+            await runner.wait(next.scanId);
+            const rescanned = await readVolume();
+            expect(rescanned.state).toMatchObject({ scanId: next.scanId, status: 'complete' });
+            expect(estimates(rescanned.nodes)).toEqual([]);
+        } finally { await runner.dispose(); }
     });
     it('reconciles native physical components across separately resumed frontiers', async () => {
         const volume = join(scratch, 'frontier'); const left = join(volume, 'left'); const right = join(volume, 'right');

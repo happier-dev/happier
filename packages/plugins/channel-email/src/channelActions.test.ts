@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { deliverEmailMessage, pollEmailObservations, reconcileEmailDelivery,
   resolveEmailEndpoint, resolveEmailPrincipal, setupEmailChannels, setupEmailNotificationDestination, testEmailConnection,
-  fetchEmailAttachment } from './channelActions.js';
+  fetchEmailAttachment, inboundEmailContentOptions, readEmailConnectionConfig } from './channelActions.js';
+import { emailDeliveryMessageId } from './email/compose.js';
+import { parseEmail } from './email/parse.js';
 
 const config = {
   mailbox: 'wilson@example.com',
@@ -12,13 +14,29 @@ const config = {
   allowedDomains: ['example.com'],
 };
 const connection = {
-  v: 1, connectionId: 'mail-1', providerConnectionKey: 'email:wilson@example.com',
-  providerConfigVersion: 1, providerConfig: config, credentialRef: null,
+  v: 1 as const, connectionId: 'mail-1', providerConnectionKey: 'email:wilson@example.com',
+  providerConfigVersion: 1 as const, providerConfig: config, credentialRef: null,
 };
 const context = {
   surface: 'plugin', caller: { kind: 'plugin', pluginId: 'happier.channels' },
   signal: new AbortController().signal,
 } as PluginInvocationContext;
+
+describe('quoted text in mail to a mailbox linked with a Session', () => {
+  it.each([
+    ['its own mail', emailDeliveryMessageId('prompt', config.mailbox), '/allow approval-1'],
+    ['a mail of a colleague', '<discussion@example.com>', '/allow approval-1\n\nOn Monday, Bob wrote:\n> The discussion'],
+  ])('in a reply to %s', async (_name, inReplyTo, text) => {
+    const mailConfig = readEmailConnectionConfig(connection);
+    if ('kind' in mailConfig) throw new Error('Expected a usable mailbox');
+    const options = inboundEmailContentOptions(mailConfig, [{ bindingId: 'binding-1',
+      endpoint: { kind: 'direct', audience: 'direct', id: config.mailbox } }] as unknown as Parameters<typeof inboundEmailContentOptions>[1]);
+    const raw = Buffer.from(['From: alice@example.com', `To: ${config.mailbox}`, 'Message-ID: <answer@example.com>',
+      `In-Reply-To: ${inReplyTo}`, 'Subject: Re: Work', 'Content-Type: text/plain; charset=utf-8', '',
+      '/allow approval-1', '', 'On Monday, Bob wrote:', '> The discussion'].join('\r\n'));
+    expect((await parseEmail(raw, options)).text).toBe(text);
+  });
+});
 
 describe('email provider principal admission', () => {
   it('normalizes an owner-entered address and rejects addresses outside configured domains', async () => {

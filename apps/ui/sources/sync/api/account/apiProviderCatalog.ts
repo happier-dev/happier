@@ -19,7 +19,8 @@ import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsRowReadResponseV
 import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy, ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { applyAcknowledgedProviderCatalog, beginProviderCatalogLoad, getProviderCatalogSnapshot,
     type ProviderCatalogCryptoAdmission } from '@/sync/store/settings/providerCatalogSnapshot';
-import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { deriveAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
@@ -82,6 +83,7 @@ type ReadPublication = Readonly<{
 }>;
 export type ProviderCatalogImportOptions = Omit<ReadPublication, 'importConnection'> & Readonly<{ importConnection: ProviderConnectionImportIntentV1 }>;
 const PROVIDER_CONNECTIONS_CACHE_NAMESPACE = 'provider-connections-v1';
+const providerRowReads = createScopedResolutionSingleFlight<ProviderConnectionsCatalogRowReadResultV1>();
 
 function resolveProviderConnectionsConditionalScope(context: LazyActionAccountContext) {
     return resolveHttpConditionalScope({
@@ -91,51 +93,72 @@ function resolveProviderConnectionsConditionalScope(context: LazyActionAccountCo
         accountId: context.accountId,
         serverId: context.serverId,
         endpointUrl: context.endpointUrl,
-        request: context.request,
+        request: context.readTransport ?? context.request,
     });
 }
 
 /** Raw row census only; composite SavedSecret operations must not recursively start import maintenance. */
-export async function readProviderCatalogRowInContext(context: LazyActionAccountContext, signal?: AbortSignal): Promise<ProviderConnectionsCatalogRowReadResultV1> {
-    const scope = resolveProviderConnectionsConditionalScope(context);
-    const cacheKey = buildHttpConditionalCacheKey(scope, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1);
-    const row = await runCoalescedConditionalHttpRequest(cacheKey, async (sharedSignal, isRequestCurrent): Promise<ProviderConnectionsCatalogRowReadResultV1> => {
-        const cached = readConditionalHttpCache<ProviderConnectionsCatalogRowReadResultV1>(cacheKey);
-        const response = await context.request(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, {
-            method: 'GET',
-            ...(cached ? { headers: { 'If-None-Match': cached.etag } } : {}),
-            signal: sharedSignal,
-        }, { retry: 'none' });
-        if (response.status === 304) {
-            if (cached) {
-                const nextEtag = response.headers?.get?.('etag')?.trim() || cached.etag;
-                if (isRequestCurrent() && nextEtag !== cached.etag) {
-                    writeConditionalHttpCache(scope, cacheKey, { etag: nextEtag, value: cached.value });
+export function readProviderCatalogRowInContext(context: LazyActionAccountContext, signal?: AbortSignal): Promise<ProviderConnectionsCatalogRowReadResultV1> {
+    return withActionAccountRequestSignal(context, signal, async signal => {
+        context.assertCurrent();
+        throwIfAborted(signal);
+        const transport = context.readTransport;
+        const binding = transport?.key;
+        const path = PROVIDER_CONNECTIONS_ROWS_ROUTE_V1;
+        const scope = resolveProviderConnectionsConditionalScope(context);
+        const cacheKey = buildHttpConditionalCacheKey(scope, path);
+        const read = (
+            send: (init: RequestInit, consume: (response: Response) => Promise<ProviderConnectionsCatalogRowReadResultV1>) => Promise<ProviderConnectionsCatalogRowReadResultV1>,
+            signal?: AbortSignal,
+        ) => runCoalescedConditionalHttpRequest(cacheKey, async (sharedSignal, isRequestCurrent) => {
+            const cached = readConditionalHttpCache<ProviderConnectionsCatalogRowReadResultV1>(cacheKey);
+            return send({
+                method: 'GET',
+                ...(cached ? { headers: { 'If-None-Match': cached.etag } } : {}),
+                signal: sharedSignal,
+            }, async response => {
+                if (response.status === 304) {
+                    if (cached) {
+                        const nextEtag = response.headers?.get?.('etag')?.trim() || cached.etag;
+                        if (isRequestCurrent() && nextEtag !== cached.etag) {
+                            writeConditionalHttpCache(scope, cacheKey, { etag: nextEtag, value: cached.value });
+                        }
+                        return cached.value;
+                    }
+                    if (isRequestCurrent()) deleteConditionalHttpCacheEntry(cacheKey);
+                    return { status: 'unavailable', reason: 'unreachable' };
                 }
-                return cached.value;
-            }
-            deleteConditionalHttpCacheEntry(cacheKey);
-            return { status: 'unavailable', reason: 'unreachable' };
-        }
-        if (!response.ok) {
-            if (response.status === 401 || response.status === 403) {
-                invalidateConditionalHttpCacheForScope(scope);
-            } else if (isRequestCurrent() && response.status === 404) {
-                writeConditionalHttpCache(scope, cacheKey, null);
-            }
-            return { status: 'unavailable', reason: response.status === 401 ? 'unauthorized'
-                : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable' };
-        }
-        const parsed = ProviderConnectionsRowReadResponseV1Schema.safeParse(await response.json().catch(() => null));
-        if (!parsed.success) return { status: 'unavailable', reason: 'invalid-stored-content' };
-        if (isRequestCurrent()) {
-            const etag = response.headers?.get?.('etag')?.trim();
-            writeConditionalHttpCache(scope, cacheKey, etag ? { etag, value: parsed.data } : null);
-        }
-        return parsed.data;
-    }, signal);
-    context.assertCurrent();
-    return row;
+                if (!response.ok) {
+                    if (response.status === 401 || response.status === 403) {
+                        if (isRequestCurrent()) invalidateConditionalHttpCacheForScope(scope);
+                    } else if (isRequestCurrent() && response.status === 404) {
+                        writeConditionalHttpCache(scope, cacheKey, null);
+                    }
+                    return { status: 'unavailable', reason: response.status === 401 ? 'unauthorized'
+                        : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable' };
+                }
+                const parsed = ProviderConnectionsRowReadResponseV1Schema.safeParse(await response.json().catch(() => null));
+                if (!parsed.success) return { status: 'unavailable', reason: 'invalid-stored-content' };
+                if (isRequestCurrent()) {
+                    const etag = response.headers?.get?.('etag')?.trim();
+                    writeConditionalHttpCache(scope, cacheKey, etag ? { etag, value: parsed.data } : null);
+                }
+                return parsed.data;
+            });
+        }, signal);
+        const pending = transport && binding
+            ? providerRowReads.run(path, sharedSignal => read(
+                (init, consume) => transport.read(path, init, { retry: 'none' }, consume), sharedSignal,
+            ), { scope: transport.scope ? [transport.scope, binding] : binding, signal })
+            : read(async (init, consume) => consume(await context.request(path, init, { retry: 'none' })), signal);
+        const value = await pending.catch(error => {
+            if (signal?.aborted) context.assertCurrent();
+            throw error;
+        });
+        context.assertCurrent();
+        throwIfAborted(signal);
+        return value;
+    });
 }
 async function readProviderCatalogSource(context: LazyActionAccountContext, mode: 'plain' | 'e2ee',
     signal?: AbortSignal, current = false) {
@@ -333,12 +356,16 @@ export async function writeProviderCatalogInContext(context: LazyActionAccountCo
     const cacheScope = resolveProviderConnectionsConditionalScope(context);
     invalidateConditionalHttpCacheForScope(cacheScope);
     let response: Response;
+    let issued = false;
     try {
         response = await context.request(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(mutation), signal,
-        }, { retry: 'none' });
-    } catch (error) { throw new ProviderCatalogOperationError(classifyHttpMutationRequestFailure({ error, issued: true, signal }), error); }
-    finally { invalidateConditionalHttpCacheForScope(cacheScope); }
+        }, { retry: 'none', onIssued: () => { issued = true; } });
+    } catch (error) {
+        const disposition = classifyHttpMutationRequestFailure({ error, issued, signal });
+        if (disposition === 'not_dispatched') throw error;
+        throw new ProviderCatalogOperationError(disposition, error);
+    } finally { invalidateConditionalHttpCacheForScope(cacheScope); }
     const payload: unknown = await response.json().catch(() => null);
     if (response.status === 503 && payload && typeof payload === 'object'
         && 'error' in payload && (payload.error === 'database_transaction_conflict_exhausted'

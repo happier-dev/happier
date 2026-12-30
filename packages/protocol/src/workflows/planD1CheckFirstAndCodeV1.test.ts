@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { projectWorkflowResultFields } from './workflowResultFieldsV1.js';
 import {
   WorkflowDefinitionV1Schema,
   WorkflowBlockSchema,
@@ -142,9 +143,10 @@ describe('PLAN-D1 r2 Protocol Contracts (Check-First, Code, Skipped Reasons, Exi
     expect(findWorkflowBlockListRef(withBoth, finishBlock.id)).toEqual({ kind: 'root' });
   });
 
-  it('exports all 6 typed skipped reasons and accepts code/finish invocation block kinds', () => {
+  it('exports the typed skipped reasons and accepts code/finish invocation block kinds', () => {
     expect(WORKFLOW_SKIPPED_REASONS_V1).toEqual([
       'no_work',
+      'no_matching_tests',
       'unchanged',
       'overlap_coalesced',
       'stale',
@@ -168,8 +170,8 @@ describe('PLAN-D1 r2 Protocol Contracts (Check-First, Code, Skipped Reasons, Exi
       id: 'run-1',
       origin: { kind: 'direct' },
       state: 'skipped',
-      skippedReason: 'no_work',
-      skippedSummary: 'Nothing to do',
+      skippedReason: 'no_matching_tests',
+      skippedSummary: 'No matching tests',
       revision: 1,
       machineId: 'machine-1',
       workflowCustodyState: null,
@@ -186,7 +188,7 @@ describe('PLAN-D1 r2 Protocol Contracts (Check-First, Code, Skipped Reasons, Exi
       updatedAt: '2026-12-07T00:00:00.000Z',
       finishedAt: '2026-12-07T00:00:01.000Z',
     });
-    expect(summary.skippedReason).toBe('no_work');
+    expect(summary.skippedReason).toBe('no_matching_tests');
   });
 
   it('supports opt-in successExitCodes on machines.command.run and projects.script.run defaulting to [0]', () => {
@@ -248,6 +250,25 @@ describe('PLAN-D1 r2 Protocol Contracts (Check-First, Code, Skipped Reasons, Exi
     expect(AutomationScheduleTriggerSchema.safeParse({ kind: 'schedule',
       schedule: { kind: 'interval', scheduleExpr: null, everyMs: 300_000, timezone: null },
       preflightFilter: filter }).success).toBe(false);
+  });
+
+  it('opens the shipped Check first outputs as named fields', () => {
+    const starters = WORKFLOW_STARTER_EXAMPLES_V1.filter(example => example.key.startsWith('check-first-'));
+    expect(starters).toHaveLength(5);
+    for (const { key, definition } of starters) {
+      const check = definition.blocks.find(block => block.kind === 'code');
+      expect(check?.kind, key).toBe('code');
+      if (check?.kind !== 'code') continue;
+      expect(projectWorkflowResultFields(check.output), key).toMatchObject({
+        kind: 'fields',
+        closed: false,
+        fields: expect.arrayContaining([
+          expect.objectContaining({ name: 'outcome', type: 'choice', choices: ['no_work', 'continue'], required: true }),
+          expect.objectContaining({ name: 'fingerprint', type: 'text', required: true }),
+          expect.objectContaining({ name: 'summary', type: 'text', required: true }),
+        ]),
+      });
+    }
   });
 
   it('ships all 5 read-only-first check-first starter templates that validate cleanly and never auto-merge', () => {
@@ -479,18 +500,18 @@ describe('PLAN-D1 r2 Protocol Contracts (Check-First, Code, Skipped Reasons, Exi
       reason: PROJECT_READINESS_HEALTH_CHECKS_OBSERVED_REASON_V1 };
     const unhealthy = { ...healthy, status: 'actionNeeded', reason: 'probe_failed' };
     const backup = { kind: 'backups', owner: 'deploymentBackups', environmentId: 'env', status: 'actionNeeded', reason: 'no_verified_backup_yet' };
-    const healthyRun = await run([{ ...project, status: 'ready', facts: [healthy] }, []], {}, null);
+    const healthyRun = await run([{ ...project, status: 'ready', facts: [healthy] }, [], []], {}, null);
     expect(healthyRun).toMatchObject({ outcome: 'no_work', findings: '' });
-    const unhealthyRun = await run([{ ...project, status: 'actionNeeded', facts: [unhealthy] }, []], {}, null);
+    const unhealthyRun = await run([{ ...project, status: 'actionNeeded', facts: [unhealthy] }, [], []], {}, null);
     expect(unhealthyRun).toMatchObject({ outcome: 'continue', findings: JSON.stringify([unhealthy]) });
-    const unverifiedRun = await run([{ ...project, status: 'actionNeeded', facts: [healthy, backup] }, []], {}, null);
+    const unverifiedRun = await run([{ ...project, status: 'actionNeeded', facts: [healthy, backup] }, [], []], {}, null);
     expect(unverifiedRun).toMatchObject({ outcome: 'continue', findings: JSON.stringify([backup]) });
     expect(new Set([healthyRun.fingerprint, unhealthyRun.fingerprint, unverifiedRun.fingerprint]).size).toBe(3);
     await expect(run([], {}, { health: { status: 'healthy' } })).rejects.toMatchObject({ code: 'source_unavailable' });
     await expect(run([{ ...project, status: 'ready', facts: [{ ...healthy, reason: 'health_checks_configured',
       healthCoverage: { sourceRevision: 'current', observerMachineId: 'controller', checkCount: 1, domains: [] },
-    }] }, []], {}, null)).rejects.toMatchObject({ code: 'source_unavailable' });
-    await expect(run([{ ...project, status: 'unavailable', facts: [{ ...healthy, status: 'unavailable' }] }, []], {}, null))
+    }] }, [], []], {}, null)).rejects.toMatchObject({ code: 'source_unavailable' });
+    await expect(run([{ ...project, status: 'unavailable', facts: [{ ...healthy, status: 'unavailable' }] }, [], []], {}, null))
       .rejects.toMatchObject({ code: 'source_unavailable' });
   });
 
@@ -519,10 +540,11 @@ describe('PLAN-D1 r2 Protocol Contracts (Check-First, Code, Skipped Reasons, Exi
       { kind: 'backups', status: 'ready' }] };
     const occurrence = { triggerId: 'schedule', dueAt: 1_800_000_000_000, lastRunAt: null };
     const scheduleResult = (missedSchedules: unknown[]) => [{ index: 0, status: 'completed', results: {
+      other: { sets: [{ automationId: 'other-backup', health: 'available', missedSchedules: [occurrence] }] },
       [read.id]: { sets: [{ automationId: 'backup', health: 'available', missedSchedules }] },
     } }];
-    expect(await run([healthy, scheduleResult([])], {}, null)).toMatchObject({ outcome: 'no_work' });
-    const missed = await run([healthy, scheduleResult([occurrence])], {}, null);
+    expect(await run([healthy, scheduleResult([]), ['backup']], {}, null)).toMatchObject({ outcome: 'no_work' });
+    const missed = await run([healthy, scheduleResult([occurrence]), ['backup']], {}, null);
     expect(missed).toMatchObject({ outcome: 'continue' });
     expect(JSON.parse(String(missed.findings))).toContainEqual({ kind: 'backups', reason: 'backup_schedule_missed',
       automationId: 'backup', ...occurrence });
@@ -549,7 +571,9 @@ describe('PLAN-D1 r2 Protocol Contracts (Check-First, Code, Skipped Reasons, Exi
       await expect(runCheck(key === 'check-first-sentry-regression' ? [] : undefined, {}, null), `${key} missing source data`)
         .rejects.toMatchObject({ code: 'source_unavailable' });
       if (key === 'check-first-ci-failure') {
-        await expect(runCheck(['acme/widgets', 42, 'old', 'new', 'required', 'failed', true], {}, null))
+        await expect(runCheck(['acme/widgets', {
+          pullRequestNumber: 42, headSha: 'old', currentHeadSha: 'new', selection: 'required', state: 'failed', complete: true,
+        }], {}, null))
           .rejects.toMatchObject({ code: 'source_unavailable' });
       }
       if (key === 'check-first-sentry-regression') {

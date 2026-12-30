@@ -214,10 +214,12 @@ export function attachWebScrollReadingAnchor(
       // A relayout whose resize callback has not run yet (a synchronous layout read can clamp first).
       if (scroller.clientWidth !== width || scroller.scrollHeight !== observedHeight
         || scroller.clientHeight !== observedViewportHeight) return restore();
-      // If layout metrics already match, defer until the next frame. A completed deliberate
-      // scroll cancels this restoration and establishes the new reading position.
-      scheduleRestore();
-      return;
+      // The browser can still deliver a layout-induced scroll in the resize frame.
+      if (resizeFramePending) {
+        scheduleRestore();
+        return;
+      }
+      relayoutPending = false;
     }
     scrollOffset += readingScrollTop - scrollTop;
     readingScrollTop = scrollTop;

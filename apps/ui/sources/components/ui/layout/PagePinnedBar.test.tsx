@@ -43,6 +43,36 @@ async function bottomPadding(input: Readonly<{ chromeHeight: number; inModal?: b
 }
 
 describe('PagePinnedBar', () => {
+    it('keeps an embedded row above the deepest cover once, with its own inset in a modal', async () => {
+        function Cover() {
+            const report = useReportSessionCockpitPageFloatingCover(true);
+            React.useEffect(() => { report(84); }, [report]);
+            return null;
+        }
+        async function render(inModal: boolean) {
+            const bar = <PagePinnedBar appearance="embedded" testID="embedded" style={{ paddingVertical: 9 }}>
+                <PagePinnedBar testID="nested" />
+            </PagePinnedBar>;
+            const screen = await renderScreen(
+                <SessionCockpitChromeRegistryProvider>
+                    <Cover />
+                    <SessionCockpitBottomChromeHeightContext.Provider value={60}>
+                        <View testID="page">{inModal ? <ModalBoundaryProvider>{bar}</ModalBoundaryProvider> : bar}</View>
+                    </SessionCockpitBottomChromeHeightContext.Provider>
+                </SessionCockpitChromeRegistryProvider>,
+            );
+            let room = 0;
+            for (let node = screen.findHostByTestId('embedded'); node && node.props.testID !== 'page'; node = node.parent) {
+                if (typeof node.type !== 'string') continue;
+                const style = StyleSheet.flatten(node.props.style);
+                room += style?.paddingBottom ?? style?.paddingVertical ?? 0;
+            }
+            return { room, nestedRoom: StyleSheet.flatten(screen.findByTestId('nested')!.props.style).paddingBottom };
+        }
+        expect(await render(false)).toEqual({ room: 9 + 84, nestedRoom: 12 });
+        expect(await render(true)).toEqual({ room: 9, nestedRoom: 34 });
+    });
+
     it.each(['web', 'ios', 'android'])('keeps raw sticky-footer actions above measured cockpit chrome without doubling a nested page bar on %s', async platform => {
         boundary.platform = platform;
         const renderFooter = (pageBar: boolean, inModal = false) => {

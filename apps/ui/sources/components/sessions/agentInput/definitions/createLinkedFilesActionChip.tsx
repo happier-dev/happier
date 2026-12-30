@@ -6,6 +6,7 @@ import type { AgentInputPopoverContent } from '@/components/sessions/agentInput/
 import { AgentInputChipLabel } from '@/components/sessions/agentInput/components/AgentInputChipLabel';
 import { normalizeNodeForView } from '@/components/ui/rendering/normalizeNodeForView';
 import { t } from '@/text';
+import { resolvePathRelativeToRoot } from '@/utils/path/resolvePathRelativeToRoot';
 const LazyLinkFilePickerPopoverContent = React.lazy(() =>
     import('@/components/sessions/linkedFiles/projectPicker/LinkFilePickerPopoverContent').then((module) => ({
         default: module.LinkFilePickerPopoverContent,
@@ -17,39 +18,6 @@ import { getLinkedFilesActionChipPlacement } from './agentInputActionChipPlaceme
 import { AgentInputRailChip } from '@/components/sessions/agentInput/definitions/agentInputChipRowReach';
 
 const LINK_FILE_ICON: IconName = 'at';
-
-function normalizeAbsoluteDirectoryForPrefix(raw: string): { normalized: string; prefix: string; isWindows: boolean } | null {
-    const value = String(raw ?? '').trim();
-    if (!value) return null;
-
-    const isWindows = /^[A-Za-z]:[\\/]/.test(value) || value.includes('\\');
-    if (isWindows) {
-        const trimmed = value.replace(/[\\/]+$/g, '');
-        const driveRootMatch = /^([A-Za-z]:)$/.exec(trimmed);
-        const normalized = driveRootMatch ? `${driveRootMatch[1]}\\` : trimmed;
-        const prefix = normalized.endsWith('\\') || normalized.endsWith('/') ? normalized : `${normalized}\\`;
-        return { normalized, prefix, isWindows: true };
-    }
-
-    if (value === '/') {
-        return { normalized: '/', prefix: '/', isWindows: false };
-    }
-    const normalized = value.replace(/\/+$/g, '');
-    const prefix = normalized.endsWith('/') ? normalized : `${normalized}/`;
-    return { normalized, prefix, isWindows: false };
-}
-
-function resolveRelativePathUnderDirectory(rootDirectoryPath: string, absolutePath: string): string {
-    const root = normalizeAbsoluteDirectoryForPrefix(rootDirectoryPath);
-    if (!root) return absolutePath;
-
-    const candidate = String(absolutePath ?? '').trim();
-    if (!candidate) return candidate;
-    const candidateComparable = root.isWindows ? candidate.toLowerCase() : candidate;
-    const prefixComparable = root.isWindows ? root.prefix.toLowerCase() : root.prefix;
-    if (!candidateComparable.startsWith(prefixComparable)) return candidate;
-    return candidate.slice(root.prefix.length).replace(/^[\\/]+/g, '');
-}
 
 function createBaseLinkFileChip(params: Readonly<{
     key: string;
@@ -68,6 +36,7 @@ function createBaseLinkFileChip(params: Readonly<{
         collapsedContentPopover: {
             title: label,
             label,
+            disabled: params.disabled,
             icon: (tint: string) =>
                 normalizeNodeForView(<Icon name={LINK_FILE_ICON} size={AGENT_INPUT_MENU_ICON_SIZE_PX} color={tint} />),
             renderContent: params.popoverContent,
@@ -80,6 +49,7 @@ function createBaseLinkFileChip(params: Readonly<{
             <AgentInputRailChip
                 ref={chipAnchorRef}
                 testID={params.testID}
+                accessibilityLabel={label}
                 onPress={() => {
                     if (params.disabled) return;
                     toggleCollapsedPopover?.(params.key);
@@ -150,10 +120,9 @@ export function createNewSessionLinkedFilesActionChip(params: Readonly<{
                     serverId={params.serverId}
                     rootDirectoryPath={rootDirectoryPath}
                     maxHeight={maxHeight}
-                    onPickPath={(path) => {
-                        // Align with session repo-browser behavior: link files relative to the selected root.
-                        params.onPickPath(resolveRelativePathUnderDirectory(rootDirectoryPath, path));
-                    }}
+                    onPickPath={(path) => params.onPickPath(resolvePathRelativeToRoot({
+                        path, root: rootDirectoryPath, preservePathSpelling: true,
+                    }) ?? path)}
                     onRequestClose={requestClose}
                 />
             </React.Suspense>

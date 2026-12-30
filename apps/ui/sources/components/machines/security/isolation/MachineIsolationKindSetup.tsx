@@ -62,6 +62,7 @@ export function useMachineIsolationKindSetup(
     active: input.active && sourceBacked,
     online: null,
     canCheck: canManage,
+    resumeRetainedOperation: false,
   });
   const { prepare } = setup;
   const review = React.useCallback(() => {

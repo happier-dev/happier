@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       source_ref:
-        description: "Source ref — Source branch to build/publish (default: v0.3)"
+        description: "Source ref — v0.3, or a candidate/ branch cut from it"
         required: true
         default: v0.3
         type: string
@@ -106,6 +106,7 @@ jobs:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
@@ -176,7 +177,7 @@ jobs:
       resume_channel: alpha
       validation_profile: stable
       source_sha: ${{ needs.resolve_resume.outputs.source_sha }}
-      source_branch: v0.3
+      source_branch: ${{ inputs.source_ref }}
       ci_run_id: ${{ inputs.ci_run_id }}
       base_refs: main
       dry_run: false
@@ -302,6 +303,7 @@ jobs:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           CONTROL_SHA: ${{ job.workflow_sha }}
           SOURCE_SHA: ${{ needs.resolve_resume.outputs.source_sha }}
+          SOURCE_REF: ${{ inputs.source_ref }}
           SOURCE_CONTRACTS_RESULT: ${{ needs.verify_source_ci.outputs.source_contracts_production }}
           RESUME_RUN_ID: ${{ inputs.resume_run_id }}
           APPROVE_PUBLIC_SDK_RELEASE: ${{ inputs.approve_public_sdk_release }}

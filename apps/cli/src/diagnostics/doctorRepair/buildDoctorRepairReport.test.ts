@@ -159,38 +159,39 @@ describe('buildDoctorRepairReport — --server <id> scoping', async () => {
     expect(kinds).not.toContain('server_profile_missing');
   });
 
-  it('drops orthogonal stack/local-relay findings when scoped', async () => {
-    // Set up the conditions that would normally produce a channel_switch_recommended:
-    // CLI is dev but startup is on stable.
+  it('keeps target startup drift after scoping out an unrelated channel switch', async () => {
     const stableEntry = makeAutomaticStartupEntry({
       releaseChannel: 'stable',
       ringId: 'stable',
       running: false,
       runningCliVersion: null,
+      managedServerIds: ['target-id'],
+      relayUrl: 'https://preview.example.test',
     });
     const plan = makePlan({
-      actions: [{ kind: 'install-default-following-service', releaseChannel: 'publicdev', mode: 'user' }],
+      actions: [{ kind: 'install-default-following-service', releaseChannel: 'preview', mode: 'user' }],
     });
-    const report = await buildDoctorRepairReport({
-      currentCli: makeCurrentCli(),
+    const config = {
+      currentCli: makeCurrentCli({ releaseChannel: 'preview', ringId: 'preview' }),
       automaticStartup: [stableEntry],
       currentlyRunning: [],
       localRelays: [],
       plan,
       currentServerId: 'target-id',
-      preferredMode: 'user',
+      preferredMode: 'user' as const,
       latestRelayVersionForCurrentChannel: null,
-      activeServerUrl: null,
+      activeServerUrl: 'https://preview.example.test',
       authSignals: [],
       hasAnyServerProfile: true,
       platform: 'darwin' as NodeJS.Platform,
       uid: null,
-      targetServerId: 'target-id',
-      targetProfileExists: true,
-    });
+    };
+    const unscoped = await buildDoctorRepairReport(config);
+    expect(unscoped.findings.map((f) => f.kind)).toContain('channel_switch_recommended');
+    const report = await buildDoctorRepairReport({ ...config, targetServerId: 'target-id', targetProfileExists: true });
     const kinds = report.findings.map((f) => f.kind);
     expect(kinds).not.toContain('channel_switch_recommended');
-    expect(kinds).not.toContain('multi_stack_detected_informational');
+    expect(kinds).toContain('automatic_startup_lane_mismatch');
   });
 
   it('scopes visible report surfaces to the target server', async () => {

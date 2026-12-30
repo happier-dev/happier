@@ -55,7 +55,7 @@ describe('the web New Session profile secret prompt', () => {
                     router: { push: vi.fn() },
                     navigation: {},
                     routeBackendParams: {},
-                    routeContextParams: {},
+                    routeContextParams: { spawnServerId: 'launch-home' },
                     selectedProfileId,
                     selectedProfile: profile,
                     setSelectedProfileId,
@@ -85,6 +85,7 @@ describe('the web New Session profile secret prompt', () => {
             if (prompt?.type !== 'custom' || typeof prompt.props?.onResolve !== 'function') {
                 throw new Error('Expected the New Session secret prompt');
             }
+            expect(prompt.props).toMatchObject({ machineId: 'machine-1', machineServerId: 'launch-home' });
             const close = vi.fn();
             const screen = await renderScreen(<CustomModal
                 config={{ ...prompt, id: 'profile-secret-prompt', component: PromptContent, props: {} }}

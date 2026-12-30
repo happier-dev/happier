@@ -1,4 +1,5 @@
-import { CustodySchema, WorkspaceSyncManagedTargetCustodySchema, readRequesterCredentialCustodyRecord,
+import { CustodySchema, WorkspaceSyncManagedTargetCustodySchema, encodeRequesterCustodyForDisk, readRequesterCredentialCustodyRecord,
+  type RequesterCredentialCustodyRecord,
   type RequesterSessionCredentialBinding, type RequesterCredentialCustodyBinding, type ManagedWorkspaceSyncCredentialCustodyBinding,
   requesterSessionReviewKeyDirectory,
   requesterSessionCredentialPath, requesterSessionCredentialDirectory, isPublishedRequesterSessionCredentialFileName,
@@ -136,6 +137,7 @@ import type { ConnectedServiceRuntimeRegistry } from '../connectedServices/runti
 
 /** Exact live Session Account ports; owned by ordinary daemon Session lifecycle, never serialized. */
 export type RequesterSessionRuntimeContext = Readonly<{
+  resolveExactSessionEncryptionMaterial?: NonNullable<Parameters<typeof import('@/session/actions/createCliActionExecutorFromCredentials').createCliActionExecutorFromCredentials>[0]['resolveExactSessionEncryptionMaterial']>;
   bootstrap: AdmittedRequesterSessionBootstrap;
   /** One observation of admission, custody and retirement; signal cancels, never selects retry policy. */
   isCurrent(signal?: AbortSignal): Promise<boolean>;
@@ -145,7 +147,7 @@ export type RequesterSessionRuntimeContext = Readonly<{
   /** The incumbent daemon observer binds the exact destination's source wake. */
   bindSessionFollowSourceReconciliation(reconcile: (sourceSessionId: string | null) => Promise<void>, signal: AbortSignal): void;
   readAccountSettingsSnapshot(): ActiveAccountSettingsSnapshot;
-  readAccountLaunchProfiles(): Promise<Awaited<ReturnType<typeof import('@/settings/profiles/readProfilesFromAccountSettings').readAccountLaunchProfiles>>>;
+  readAccountLaunchProfiles(signal?: AbortSignal): Promise<Awaited<ReturnType<typeof import('@/settings/profiles/readProfilesFromAccountSettings').readAccountLaunchProfiles>>>;
   subscribeAccountSettingsSnapshot: SavedSecretOperationContextV1['subscribeAccountSettings'];
   qualifiedConnectedAccountApi: ConnectedServiceQualifiedAuthGroupApi;
   qualifiedConnectedAccountEstablishedRuntimeOwner: QualifiedConnectedAccountEstablishedRuntimeOwner;
@@ -259,10 +261,6 @@ export function createRequesterSessionRuntimeContextResolver(input: Readonly<{
       if (!input.getCreateRuntime() && input.whenRuntimeCreatable && !signal?.aborted) await input.whenRuntimeCreatable(signal);
       return signal?.aborted ? null : input.getCreateRuntime();
     };
-    if (!context && !await readCreateRuntime()) {
-      if (!signal?.aborted) recordRequesterCurrentnessRefusal('requester_session_custody_runtime_unavailable');
-      return null;
-    }
     let stamp = tracked?.requesterWorkAttributionV1 ?? tracked?.spawnOptions?.requesterWorkAttributionV1
       ?? context?.bootstrap.attribution ?? attribution;
     if (stamp && attribution && !isDeepStrictEqual(stamp, attribution)) {
@@ -278,9 +276,6 @@ export function createRequesterSessionRuntimeContextResolver(input: Readonly<{
         observeAuthorizedSessionSnapshot: snapshot => { observed.snapshot = snapshot; },
       } : {}),
       ...(onRecoveryRefused ? { onRecoveryRefused } : {}) });
-    const coldBootstrap = !context ? await recoverBootstrap() : null;
-    stamp ??= coldBootstrap?.attribution;
-    if (!stamp) return null;
     const stillTracked = () => tracked !== undefined && tracked.reportMarkerCustody?.retiring !== true
       && [...trackedSessionsByKey.values()].some(candidate => candidate === tracked && candidate.happySessionId === sessionId);
     // The runner picked above ended while this was being prepared: pick once more, now without it, for the same person.
@@ -302,7 +297,7 @@ export function createRequesterSessionRuntimeContextResolver(input: Readonly<{
       if (tracked) tracked.requesterWorkAttributionV1 = stamp;
       return warm;
     };
-    if (context) {
+    if (context && stamp) {
       const mismatch = readRequesterAttributionMismatch(context.bootstrap.attribution, stamp);
       if (mismatch || context.bootstrap.getBoundSessionId() !== sessionId) {
         recordRequesterCurrentnessRefusal(mismatch ?? 'requester_session_custody_session_mismatch');
@@ -318,12 +313,20 @@ export function createRequesterSessionRuntimeContextResolver(input: Readonly<{
       if (!signal?.aborted) recordRequesterCurrentnessRefusal('requester_session_custody_runtime_unavailable');
       return null;
     }
-    const bootstrap = context ? await recoverBootstrap() : coldBootstrap;
+    const bootstrap = await recoverBootstrap();
     if (!bootstrap) return null;
-    const recovered = await createRequesterRuntime(bootstrap, signal);
+    stamp ??= bootstrap.attribution;
+    let recovered: RequesterSessionRuntimeContext | null = null;
+    try {
+      if (!signal?.aborted) recovered = await createRequesterRuntime(bootstrap, signal);
+    } finally {
+      // Creation can be refused before the installed factory consumes the recovered sign-in.
+      if (!recovered) await bootstrap.dispose().catch(() => {
+        logger.warn('[DAEMON RUN] Recovered requester observation retirement failed', { sessionId });
+      });
+    }
     if (!recovered) {
       if (!signal?.aborted) recordRequesterCurrentnessRefusal('requester_session_custody_runtime_unavailable');
-      bootstrap.savedSecretOperationContext.withdrawCatalog();
       return null;
     }
     if (tracked) {
@@ -409,6 +412,10 @@ type RequesterSessionBirth = Readonly<{
 export type AdmittedRequesterSessionBootstrap = Readonly<{
   /** This installation holds no key to the requester's Settings; `accountSettingsContext` carries only the withheld policy. */
   settingsWithheld?: true;
+  /** Reuses the existing exact-Ask store for a Session that cannot open its Account's items. */
+  readOwnApprovalStore?: (
+    resolveServerFeaturesSnapshot: Parameters<typeof import('@/session/actions/approvals/artifactStore').createCliApprovalsArtifactStore>[0]['resolveServerFeaturesSnapshot'],
+  ) => Promise<ReturnType<typeof import('@/session/actions/approvals/artifactStore').createCliApprovalsArtifactStore>>;
   credentials: StoredCredentials;
   /** Host-verified Machine custodian identity; caller origin never grants native credentials. */
   allowNativeAccountCredentials: boolean;
@@ -723,13 +730,15 @@ async function prepareRequesterSessionBootstrapForAccount(
     const approvalProfilePublication = createRequesterApprovalProfilePublication({ observation: accountObservation,
       operationContext: savedSecretOperationContext, signal: lifetime.signal });
     const dispose = async () => {
+      if (!live) return;
       live = false;
-      lifetime.abort();
-      settingsPublication.dispose();
-      approvalProfilePublication.dispose();
-      savedSecretOperationContext.withdrawCatalog();
-      await savedSecretOperationContext.isCurrent();
-      await observation?.dispose();
+      try {
+        lifetime.abort();
+        settingsPublication.dispose();
+        approvalProfilePublication.dispose();
+        savedSecretOperationContext.withdrawCatalog();
+        await savedSecretOperationContext.isCurrent();
+      } finally { await observation?.dispose(); }
     };
     const persistVerifiedCustody = async (binding: Parameters<typeof verifyRequesterSessionCredentialBinding>[0],
       materializationKey: string | undefined, birth?: RequesterSessionBirth) => {
@@ -789,12 +798,22 @@ async function prepareRequesterSessionBootstrapForAccount(
         ...(invocation ? { invocation } : {}),
         ...(signal ? { signal } : {}),
       });
+    let ownApprovalStore: ReturnType<NonNullable<AdmittedRequesterSessionBootstrap['readOwnApprovalStore']>> | undefined;
+    const readOwnApprovalStore: AdmittedRequesterSessionBootstrap['readOwnApprovalStore'] = currentness.mode === 'e2ee' && !credentials.encryption
+      ? resolveServerFeaturesSnapshot => ownApprovalStore ??= import('@/session/actions/approvals/artifactStore').then(
+        ({ createCliApprovalsArtifactStore }) => createCliApprovalsArtifactStore({
+          credentials, serverId: attribution.serverId, ...(homeServerIdentityId ? { serverIdentityId: homeServerIdentityId } : {}),
+          serverHttpBaseUrl: input.boundary.serverHttpBaseUrl, operationContext: savedSecretOperationContext,
+          resolveServerFeaturesSnapshot,
+        }))
+      : undefined;
     admitted = true;
     return { admitted: Object.freeze({ credentials, ...(preparedSessionId ? { preparedSessionId } : {}),
       allowNativeAccountCredentials: ownMachine && machineAdmission?.actorAccountId === attribution.accountId,
       attribution, ...(homeServerIdentityId ? { homeServerIdentityId } : {}),
       serverHttpBaseUrl: input.boundary.serverHttpBaseUrl, accountEncryptionMode: currentness.mode, accountSettingsContext,
       ...(settingsWithheld ? { settingsWithheld: true as const } : {}),
+      ...(readOwnApprovalStore ? { readOwnApprovalStore } : {}),
       savedSecretOperationContext, readLaunchCatalogRevisions, isCurrent, dispose, getBoundSessionId: () => bound?.sessionId ?? null, bindSession, bindExistingSession,
       transferLaunchCleanup: () => { cleanup = null; },
       ensureAccountSettingsCurrent: async signal => await settingsPublication.ensureCurrent(signal)
@@ -1141,7 +1160,17 @@ export async function resolveRequesterSessionBootstrapFromCustody(input: Readonl
     if (!credentials) return null;
     const machineAdmission = await readRequesterSessionMachineAdmissionCurrent({ credentials, sessionId: input.sessionId,
       attribution, serverHttpBaseUrl: input.serverHttpBaseUrl, boundary, signal: input.signal });
-    if (!machineAdmission) return null;
+    if (!machineAdmission) {
+      const signal = input.signal && boundary.signal
+        ? AbortSignal.any([input.signal, boundary.signal]) : input.signal ?? boundary.signal;
+      if (machineAdmission === null && !signal?.aborted) {
+        try {
+          await input.onRecoveryRefused?.({ sessionId: input.sessionId, attribution, credentials,
+            serverHttpBaseUrl: input.serverHttpBaseUrl, ...(signal ? { signal } : {}) });
+        } catch (error) { rethrowRequesterHomeReadFailure(error); }
+      }
+      return null;
+    }
     const prepared = await prepareRequesterSessionBootstrap({ credentials, attribution, machineAdmission,
       ownRequestEvidence: { kind: 'request', proven: readProvenSessionRequesterRequestV1(opened) },
       homeServerIdentityId: target.homeId, readInstalledAccountCredentials: input.readInstalledAccountCredentials,
@@ -1535,7 +1564,7 @@ export async function createRequesterSessionCredentialCustody(input: RequesterSe
   armedWorkflow?: string;
 }>): Promise<Readonly<{ path: string; created: boolean; cleanup(): Promise<void> }>> {
   const heldRun = input.scope === 'workflow_trigger' && !input.automationId ? input.credentials.heldWorkflowRun : undefined;
-  const contents = JSON.stringify(CustodySchema.parse({ v: 1, sessionId: input.sessionId,
+  const record = CustodySchema.parse({ v: 1, sessionId: input.sessionId,
     ...(input.materializationKey ? { materializationKey: input.materializationKey } : {}),
     ...(input.workspaceSyncRows ? { workspaceSyncRows: input.workspaceSyncRows } : {}),
     ...(input.actionChoices ? { actionChoices: input.actionChoices } : {}),
@@ -1555,18 +1584,20 @@ export async function createRequesterSessionCredentialCustody(input: RequesterSe
       ...(input.machineAdmission.encryptionMode ? { encryptionMode: input.machineAdmission.encryptionMode } : {}) } } : {}),
     // Token and binding only: the in-memory carrier may also hold sealed requester context.
     ...(input.sourceAdmission ? { sourceAdmission: { authorization: { v: 1, token: input.sourceAdmission.authorization.token,
-      binding: input.sourceAdmission.authorization.binding }, routing: input.sourceAdmission.routing } } : {}) }));
-  return await writeRequesterCredentialCustody(input, contents);
+      binding: input.sourceAdmission.authorization.binding }, routing: input.sourceAdmission.routing } } : {}) });
+  return await writeRequesterCredentialCustody(input, record);
 }
 
 async function writeRequesterCredentialCustody(input: RequesterCredentialCustodyBinding & Readonly<{
   homeServerIdentityId?: string;
   executionIdentity?: Extract<HostRequesterExecutionIdentity, { kind: 'isolated' }>;
   sourceExecutionIdentity?: Extract<HostRequesterExecutionIdentity, { kind: 'isolated' }>;
-}>, contents: string): Promise<Readonly<{ path: string; created: boolean; cleanup(): Promise<void> }>> {
+}>, record: RequesterCredentialCustodyRecord): Promise<Readonly<{ path: string; created: boolean; cleanup(): Promise<void> }>> {
   const path = requesterSessionCredentialPath(input);
+  const encode = (value: RequesterCredentialCustodyRecord) => value.v === 1
+    ? encodeRequesterCustodyForDisk(value, input.happyHomeDir) : JSON.stringify(value);
   let created = true;
-  try { await writePrivateOwnerFile({ path, contents }); }
+  try { await writePrivateOwnerFile({ path, contents: await encode(record) }); }
   catch (error) {
     if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'EEXIST') throw error;
     // Rejoin may refresh this exact requester's sign-in; never adopt a file
@@ -1578,13 +1609,13 @@ async function writeRequesterCredentialCustody(input: RequesterCredentialCustody
     created = false;
     // A rejoin without them (recovery, adoption) keeps the Session's recorded Agent home, Action choices and the link's rows.
     // A schedule's Workflow isn't kept: only its person's save writes that record, and the save decides.
-    const merged = JSON.stringify({
+    const merged = {
       ...(existing.materializationKey ? { materializationKey: existing.materializationKey } : {}),
       ...(existing.workspaceSyncRows ? { workspaceSyncRows: existing.workspaceSyncRows } : {}),
       ...(existing.actionChoices ? { actionChoices: existing.actionChoices } : {}),
-      ...JSON.parse(contents) });
-    await replacePrivateBearerFile({ path, contents: existing.credentials.heldWorkflowRun
-      ? keepWorkflowRunBirth(existing, merged) : merged });
+      ...record };
+    await replacePrivateBearerFile({ path, contents: await encode(existing.credentials.heldWorkflowRun
+      ? keepWorkflowRunBirth(existing, merged) : merged) });
   }
   return { path, created, cleanup: async () => { if (created) await removePrivateBearerFile(path); } };
 }
@@ -1637,12 +1668,12 @@ export async function retainActionChoicesOfRequest(input: Readonly<{ happyHomeDi
 }
 
 /** The guest's device chose the Run key and named its Account's key once, in the sealed start. Neither changes later. */
-function keepWorkflowRunBirth(existing: Readonly<{ credentials: StoredCredentials }>, contents: string): string {
+function keepWorkflowRunBirth(existing: Readonly<{ credentials: StoredCredentials }>, record: RequesterCredentialCustodyRecord) {
   const birth = existing.credentials.heldWorkflowRun?.birth;
-  const next = CustodySchema.parse({ workflowRunBirth: birth, ...JSON.parse(contents) });
+  const next = CustodySchema.parse({ workflowRunBirth: birth, ...record });
   if (!isDeepStrictEqual(next.workflowRunBirth, { ...birth })
     || !isDeepStrictEqual(decodeStoredCredentials(next.credentials)?.accountXWingPublicKey, existing.credentials.accountXWingPublicKey)) throw new Error('requester_session_custody_mismatch');
-  return JSON.stringify(next);
+  return next;
 }
 
 /** The guest Session's Agent home lives exactly as long as the Session: kept at exit for resume. */
@@ -1823,14 +1854,14 @@ export async function createWorkspaceSyncManagedTargetCredentialCustody(input: W
   const binding: ManagedWorkspaceSyncCredentialCustodyBinding = { happyHomeDir: input.happyHomeDir,
     sessionId: input.relationshipId, attribution: input.attribution, workspace: input.workspace,
     scope: 'workspace_sync_relationship', endpointRole: 'managed_target' };
-  const contents = JSON.stringify(WorkspaceSyncManagedTargetCustodySchema.parse({ v: 2,
+  const record = WorkspaceSyncManagedTargetCustodySchema.parse({ v: 2,
     sessionId: binding.sessionId, attribution: binding.attribution, workspace: binding.workspace,
     scope: binding.scope, endpointRole: binding.endpointRole, credentials: await encodeRequesterCustodyCredentials(input.credentials,
       input.machineAdmission?.custodianAccountId === input.attribution.accountId),
     ...(input.homeServerIdentityId ? { homeServerIdentityId: input.homeServerIdentityId } : {}),
-    ...(input.sourceExecutionIdentity ? { sourceExecutionIdentity: input.sourceExecutionIdentity } : {}) }));
+    ...(input.sourceExecutionIdentity ? { sourceExecutionIdentity: input.sourceExecutionIdentity } : {}) });
   return await writeRequesterCredentialCustody({ ...binding,
-    homeServerIdentityId: input.homeServerIdentityId, sourceExecutionIdentity: input.sourceExecutionIdentity }, contents);
+    homeServerIdentityId: input.homeServerIdentityId, sourceExecutionIdentity: input.sourceExecutionIdentity }, record);
 }
 
 /** The relationship owner consumes current Account/Machine admission before reopening this native locator. */

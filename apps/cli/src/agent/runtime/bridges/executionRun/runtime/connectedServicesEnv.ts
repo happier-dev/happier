@@ -66,6 +66,7 @@ export class ExecutionRunConnectedServicesError extends Error {
     readonly executionRunErrorCode: string;
 
     readonly details?: Readonly<{ failureCause: NonNullable<SessionRuntimeIssueV1["failureCause"]> }>;
+    readonly failureCause?: NonNullable<SessionRuntimeIssueV1["failureCause"]>['actionCause'];
 
     constructor(message: string, errorCode?: string, readonly uxDiagnostic?: ConnectedServiceUxDiagnosticV1, failureCause?: SessionRuntimeIssueV1["failureCause"]) {
         super(message);
@@ -74,7 +75,10 @@ export class ExecutionRunConnectedServicesError extends Error {
         this.code = this.errorCode === CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.resumeUnavailable
             ? 'AGENT_RESUME_PROVIDER_STATE_MISSING' : 'execution_run_connected_services_failed';
         this.executionRunErrorCode = failureCause?.code ?? uxDiagnostic?.code ?? this.errorCode;
-        if (failureCause) this.details = { failureCause };
+        if (failureCause) {
+            this.details = { failureCause };
+            this.failureCause = failureCause.actionCause;
+        }
     }
 }
 
@@ -111,7 +115,7 @@ export type ResolvedExecutionRunConnectedServicesEnv = Readonly<{
     recoverRejectedStart: (classification: ConnectedServiceRuntimeFailureClassification) => Promise<boolean>;
     refreshRuntimeAuth: RuntimeAuthRefreshViaDaemon;
     recoverRuntimeFailure: (input: Parameters<NonNullable<CreateCliExecutionRunBackendParams['prepareRuntimeFailureRecovery']>>[0]) => ReturnType<typeof recoverExecutionRunConnectedServiceRuntimeFailure>;
-    rematerializeForRecovery: (nativeResumeId: string) => Promise<ResolvedExecutionRunConnectedServicesEnv>;
+    rematerializeForRecovery: (nativeResumeId: string | null) => Promise<ResolvedExecutionRunConnectedServicesEnv>;
     completeRuntimeTurn: () => Promise<void>;
 }>;
 
@@ -194,7 +198,14 @@ export async function resolveExecutionRunConnectedServicesSelection(params: Read
         });
     }
     const hadExplicit = Object.keys(explicitBindingsByServiceId).length > 0;
-    const defaultServiceIdsToResolve = (params.connectedServicesDefaultServiceIds ?? []).filter(
+    const namedDefaultServiceIds = params.connectedServicesDefaultServiceIds ?? [];
+    const missingNamedDefault = (serviceId: string) => new ExecutionRunConnectedServicesError(
+        `No stored connected-service default for '${serviceId}' on backend '${backendId}'`,
+    );
+    for (const serviceId of namedDefaultServiceIds) {
+        if (explicitBindingsByServiceId[serviceId]?.source === 'native') throw missingNamedDefault(serviceId);
+    }
+    const defaultServiceIdsToResolve = namedDefaultServiceIds.filter(
         (serviceId) => !Object.prototype.hasOwnProperty.call(explicitBindingsByServiceId, serviceId),
     );
 
@@ -250,9 +261,7 @@ export async function resolveExecutionRunConnectedServicesSelection(params: Read
     for (const serviceId of defaultServiceIdsToResolve) {
         const binding = resolvedDefaults?.connectedServices.bindingsByServiceId[serviceId];
         if (!binding || binding.source === 'native') {
-            throw new ExecutionRunConnectedServicesError(
-                `No stored connected-service default for '${serviceId}' on backend '${backendId}'`,
-            );
+            throw missingNamedDefault(serviceId);
         }
         merged[serviceId] = binding;
     }
@@ -280,11 +289,14 @@ export async function resolveExecutionRunConnectedServicesEnv(params: Readonly<{
      */
     connectedServicesDefaultServiceIds?: readonly string[];
     resolvedSelection?: ResolvedExecutionRunConnectedServicesSelection | null;
+    onTeamPoolSelection?: (selection: import('@/daemon/connectedServices/runs/materializeContract').ConnectedServiceRunTeamPoolSelection) => void;
     launchAuthority: import('../requesterScope').ExecutionRunLaunchAuthority;
     cwd: string;
     modelId?: string;
+    preferTeamPoolModel?: true;
     deps?: MaterializationDeps;
-    recovery?: Readonly<{ activationId: string; nativeResumeId: string }>;
+    requestMaterialization?: MaterializationDeps['requestMaterialization'];
+    recovery?: Readonly<{ activationId: string; nativeResumeId: string | null }>;
 }>): Promise<ResolvedExecutionRunConnectedServicesEnv | null> {
     params.signal?.throwIfAborted();
     const backendId = params.backendId.trim();
@@ -330,7 +342,7 @@ export async function resolveExecutionRunConnectedServicesEnv(params: Readonly<{
     }
 
     params.signal?.throwIfAborted();
-    const response = await deps.requestMaterialization({
+    const response = await (params.requestMaterialization ?? deps.requestMaterialization)({
         runId: params.runId,
         runnerPid: deps.runnerPid,
         ...(params.controllerOccurrenceId ? { controllerOccurrenceId: params.controllerOccurrenceId } : {}),
@@ -338,9 +350,14 @@ export async function resolveExecutionRunConnectedServicesEnv(params: Readonly<{
         connectedServices: selection.bindings,
         cwd: params.cwd,
         ...(params.modelId ? { modelId: params.modelId } : {}),
+        ...(params.preferTeamPoolModel ? { preferTeamPoolModel: true } : {}),
         ...(params.recovery ? { recovery: params.recovery } : {}),
     }, { signal: params.signal });
 
+    if (response && !response.ok && 'teamPoolSelection' in response && params.onTeamPoolSelection) {
+        params.onTeamPoolSelection(response.teamPoolSelection);
+        return null;
+    }
     if (!response || response.ok !== true || !('result' in response) || !response.result) {
         params.signal?.throwIfAborted();
         const errorMessage =
@@ -395,6 +412,14 @@ export async function resolveExecutionRunConnectedServicesEnv(params: Readonly<{
         await cleanup();
         params.signal.throwIfAborted();
     }
+    const teamPoolSelection = response.result.teamPoolSelection;
+    if (teamPoolSelection) {
+        if (!params.onTeamPoolSelection) {
+            await cleanup().catch(() => undefined);
+            throw new ExecutionRunConnectedServicesError('Team pool member requires the Team provider launch');
+        }
+        params.onTeamPoolSelection(teamPoolSelection);
+    }
     // Env key names and selected identity only; credentials stay private.
     logger.info('[EXECUTION RUN] connected services: materialized', {
         runId: params.runId,
@@ -424,13 +449,16 @@ export async function resolveExecutionRunConnectedServicesEnv(params: Readonly<{
                 nativeResumeId: providerSessionId,
                 interruptedOriginId,
                 diagnostic,
+                registration: response.result.registration,
             }, { signal, onRecoveryWaiting });
         },
         async rematerializeForRecovery(nativeResumeId) {
             const replaced = await resolveExecutionRunConnectedServicesEnv({
                 ...params,
                 // Retain the admitted selection; Account defaults cannot retarget recovery.
-                resolvedSelection: selection,
+                resolvedSelection: teamPoolSelection
+                    ? { ...selection, bindings: ConnectedServiceBindingsV2Schema.parse(response.result.connectedServicesBindings) }
+                    : selection,
                 recovery: { activationId: response.result.activationId, nativeResumeId },
             });
             if (!replaced) throw new ExecutionRunConnectedServicesError('Connected Account Run recovery lost its admitted selection');

@@ -216,6 +216,75 @@ describe('DiagnosisView', () => {
             .find((node) => node.props.title === 'Machine 2');
         expect(failedMachine?.props.detail).toBe('diagnosis.machineRuns.error');
     });
+    it.each(['failed request', 'offline push'] as const)('reports recovery for the only Machine after %s and clears it after recovery', async (cause) => {
+        const { getStorage } = await import('@/sync/domains/state/storage');
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { clearMachineRequestReachabilityForScope, recordMachineRequestFailed, recordMachineRequestSucceeded } =
+            await import('@/sync/domains/machines/reachability/machineReachability');
+        const { installBrowserClipboardBoundary } = await import('@/dev/testkit/harness/browserClipboardBoundary');
+        const copied = vi.fn(async (_text: string) => {});
+        installBrowserClipboardBoundary(copied);
+        const scope = { serverId, accountId: 'account-1' };
+        const machine = createMachineFixture({ id: 'machine-1', active: true, activeAt: Date.now(), presenceProtocolVersion: 1 });
+        const state = getStorage().getState();
+        state.applyMachines([machine], true, { sourceServerId: serverId });
+        const screen = await renderScreen(<DiagnosisView />);
+        const overview = () => screen.findAllByType(Item).find(node => node.props.title === 'diagnosis.overview.onlineMachines');
+        const finding = () => screen.findAllByType(Item).find(node => node.props.testID === 'diagnosis-finding-machine_none_online');
+        expect(overview()?.props.detail).toBe('1');
+        try {
+            await act(async () => {
+                if (cause === 'failed request') recordMachineRequestFailed({ ...scope, machineId: machine.id });
+                else state.applyMachineActivityUpdates([{ id: machine.id, active: false, activeAt: machine.activeAt + 1 }], { sourceServerId: serverId });
+            });
+            expect(overview()?.props.detail).toBe('0');
+            expect(getStorage().getState().machineListByServerId[serverId]?.[0]?.active).toBe(true);
+            machineRpc.mockResolvedValueOnce(null);
+            await runDiagnosis(screen);
+            expect(finding()).toBeDefined();
+            expect(screen.getTextContent()).toContain('diagnosis.findings.noOnlineMachines.steps.startDaemon');
+            expect(screen.getTextContent()).toContain('diagnosis.findings.noOnlineMachines.steps.checkNetwork');
+            await act(async () => { screen.pressByTestId('diagnosis-copy-button'); await settle(); });
+            expect(JSON.parse(copied.mock.calls[0]![0]).findings).toEqual(
+                expect.arrayContaining([expect.objectContaining({ code: 'machine.none_online' })]));
+
+            if (cause === 'offline push') await act(async () => {
+                state.applyMachineActivityUpdates([{ id: machine.id, active: true, activeAt: machine.activeAt + 2 }], { sourceServerId: serverId });
+            });
+            machineRpc.mockImplementationOnce(async () => {
+                recordMachineRequestSucceeded({ ...scope, machineId: machine.id, observedAtMs: Date.now() + 1 });
+                return createMachineDoctorReplyFixture(snapshotFor(machine.id));
+            });
+            await runDiagnosis(screen);
+            expect(overview()?.props.detail).toBe('1');
+            expect(finding()).toBeUndefined();
+        } finally {
+            clearMachineRequestReachabilityForScope(scope);
+        }
+    });
+
+    it('names the Machine whose last-known Doctor reply cannot complete a current diagnosis', async () => {
+        const screen = await renderScreen(<DiagnosisView />);
+        const status = () => screen.findByTestId('diagnosis-accessibility-status')?.props.children;
+        await runDiagnosis(screen);
+        expect(status()).toBe('diagnosis.findings.none');
+
+        machineRpc.mockImplementation(async ({ machineId }: { machineId: string }) =>
+            machineId === 'machine-2' ? null : createMachineDoctorReplyFixture(snapshotFor(machineId)));
+        await runDiagnosis(screen);
+        expect(status()).toContain('diagnosis.machineRuns.error');
+        expect(status()).not.toContain('diagnosis.findings.none');
+        expect(screen.findAllByType(Item).find(node => node.props.testID === 'diagnosis-machine-run-summary')?.props.subtitle)
+            .toContain('Machine 2');
+
+        machineRpc.mockImplementation(async ({ machineId }: { machineId: string }) =>
+            createMachineDoctorReplyFixture(snapshotFor(machineId)));
+        await runDiagnosis(screen);
+        expect(status()).toBe('diagnosis.findings.none');
+        expect(screen.findAllByType(Item).find(node => node.props.title === 'Machine 2')?.props.detail)
+            .toBe('diagnosis.machineRuns.ready');
+    });
+
     it('shows run results only once a run has started, and names the server probe outcome in words', async () => {
         const screen = await renderScreen(<DiagnosisView />);
         const probeRow = () => screen.findAllByType(Item)
@@ -246,7 +315,7 @@ describe('DiagnosisView', () => {
         const screen = await renderScreen(<DiagnosisView />);
         await runDiagnosis(screen);
         const group = screen.findAllByType(Item)
-            .find((node) => node.props.title === 'diagnosis.machine.invalidDoctorSnapshot');
+            .find((node) => node.props.title === 'diagnosis.machine.checkFailed');
         expect(group?.props.detail).toBe('4');
         // The machines are inside the closed group, not four loose "Error" rows.
         const looseErrors = screen.findAllByType(Item)

@@ -236,6 +236,62 @@ describe('workflow document CLI commands', () => {
     }
   });
 
+  it.each([
+    { flags: ['--definition-id', 'definition-1'], input: { definitionId: 'definition-1' } },
+    { flags: ['--workflow=builtin:review'], input: { workflow: 'builtin:review' } },
+    {
+      flags: ['--draft-json', JSON.stringify(DOCUMENT.definition), '--title', 'Review', '--description=Example'],
+      input: { draft: DOCUMENT.definition, title: 'Review', description: 'Example' },
+    },
+  ])('exports a named source to the literal output path after -- ($flags)', async ({ flags, input }) => {
+    const yaml = await serializeWorkflowDocumentYamlV1(DOCUMENT);
+    const harness = actionHarness(() => ({ document: DOCUMENT, json: JSON.stringify(DOCUMENT), yaml }));
+    const writeFileFn = vi.fn(async (_path: string, _content: string) => {});
+    const output = captureStdout();
+    try {
+      await tryHandleWorkflowDocumentCliCommand({
+        argv: ['workflow', 'definition', 'export', ...flags, '--format=yaml', '--', '--json'],
+        writeFileFn,
+        actionExecutionDeps: harness.deps as never,
+      });
+      expect(harness.execute).toHaveBeenCalledWith(
+        'workflow.definition.export', { ...input, format: 'yaml' }, expect.anything(),
+      );
+      expect(writeFileFn).toHaveBeenCalledWith(expect.stringMatching(/[/\\]--json$/u), yaml);
+      expect(output.text()).toBe('');
+    } finally {
+      output.restore();
+      process.exitCode = undefined;
+    }
+  });
+
+  it('leaves whole-input JSON on the direct Action route', async () => {
+    const harness = actionHarness(() => ({}));
+    expect(await tryHandleWorkflowDocumentCliCommand({
+      argv: ['workflow', 'definition', 'export', '--input-json', '{"definitionId":"definition-1"}', '--json'],
+      actionExecutionDeps: harness.deps as never,
+    })).toBe(false);
+    expect(harness.execute).not.toHaveBeenCalled();
+  });
+
+  it('reads an import path after -- as a literal filename', async () => {
+    const harness = actionHarness(() => ({ ok: true, classification: 'unsaved_definition', document: DOCUMENT }));
+    const readFileFn = vi.fn(async (_path: string) => JSON.stringify(DOCUMENT));
+    const output = captureStdoutJsonOutput();
+    try {
+      await tryHandleWorkflowDocumentCliCommand({
+        argv: ['workflow', 'definition', 'import', '--json', '--', '--help'],
+        readFileFn,
+        actionExecutionDeps: harness.deps as never,
+      });
+      expect(readFileFn).toHaveBeenCalledWith(expect.stringMatching(/[/\\]--help$/u));
+      expect(output.json()).toMatchObject({ ok: true, data: { document: DOCUMENT } });
+    } finally {
+      output.restore();
+      process.exitCode = undefined;
+    }
+  });
+
   it('exports the portable wrapper returned by the canonical export Action', async () => {
     const harness = actionHarness(() => ({
       definitionId: 'workflow-definition-1',

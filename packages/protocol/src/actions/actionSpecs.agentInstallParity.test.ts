@@ -6,18 +6,22 @@ import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
 
 describe('machine agent install Action parity', () => {
-  it('admits definition-qualified removal and enforces one confirmation for machine mutations', async () => {
+  it('admits definition-qualified removal and only asks again for removal', async () => {
     expect(ActionIdSchema.safeParse('machines.agents.uninstall').success).toBe(true);
     const uninstallId = ActionIdSchema.parse('machines.agents.uninstall');
     for (const id of ['machines.agents.install', uninstallId, 'agents.acp.backends.delete'] as const) {
       const spec = getActionSpec(id);
-      expect(resolveActionApprovalRouting({ actionId: id, spec, context: { surface: 'ui', authority: 'present_user' } }))
-        .toMatchObject({ uiConfirmationRequired: true });
+      expect(resolveActionApprovalRouting({ actionId: id, spec, context: { surface: 'ui', authority: 'present_user' } }).uiConfirmationRequired === true)
+        .toBe(id !== 'machines.agents.install');
       expect(resolveActionApprovalRouting({ actionId: id, spec, context: { surface: 'agent', authority: 'account_automation' } }).required).toBe(true);
     }
     const requests: unknown[] = [];
+    const confirmations: string[] = [];
     const executor = createActionExecutor({
-      presentUserActionConfirmation: async () => true,
+      presentUserActionConfirmation: async ({ actionId }: Parameters<NonNullable<ActionExecutorDeps['presentUserActionConfirmation']>>[0]) => {
+        confirmations.push(actionId);
+        return true;
+      },
       machineAgentInstallStart: async (args: Parameters<NonNullable<ActionExecutorDeps['machineAgentInstallStart']>>[0]) => {
         requests.push(args); return { ok: true, jobId: 'definition-job' };
       },
@@ -26,6 +30,7 @@ describe('machine agent install Action parity', () => {
     const target = { machineId: 'machine', agentId: 'custom-acp', definitionId: 'registry-agent' };
     expect(await executor.execute('machines.agents.install', { ...target, intent: 'install', consent: { vendorRecipe: false } }, context)).toMatchObject({ ok: true });
     expect(await executor.execute(uninstallId, target, context)).toMatchObject({ ok: true });
+    expect(confirmations).toEqual([uninstallId]);
     expect(requests).toMatchObject([
       { ...target, intent: 'install', consent: { vendorRecipe: false }, context, effectActionId: 'machines.agents.install' },
       { ...target, intent: 'uninstall', consent: { vendorRecipe: false }, context, effectActionId: 'machines.agents.uninstall' },

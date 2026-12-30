@@ -69,6 +69,7 @@ export type GithubFeedbackFindingV1 =
     truncated: boolean;
     /** GitHub says this viewer may edit it, and its whole body was read. */
     editable: boolean;
+    deletable: boolean;
   }>
   | Readonly<{
     resource: 'review';
@@ -300,6 +301,7 @@ function remarkFindings(
     webUrl: row.url,
     truncated: row.truncated === true,
     editable: row.editable === true && row.truncated !== true,
+    deletable: row.deletable === true && row.truncated !== true,
   }));
 }
 

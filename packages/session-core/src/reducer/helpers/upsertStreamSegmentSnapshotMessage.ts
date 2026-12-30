@@ -1,11 +1,10 @@
 import type { ReducerMessage, ReducerState } from "../reducer.js";
 import { normalizeTranscriptBlockIndex, normalizeTranscriptSeq } from "../../messages/transcriptOrdering.js";
 
-import { readStreamSegmentMetaV1 } from "./streamSegmentMeta.js";
+import { isOlderStreamSegmentSnapshot } from "./streamSegmentMeta.js";
 
 function shouldApplyStreamSegmentSnapshotUpdate(args: Readonly<{
     prev: ReducerMessage;
-    nextText: string;
     nextMeta: unknown;
     nextSeq: number | null;
 }>): boolean {
@@ -14,13 +13,7 @@ function shouldApplyStreamSegmentSnapshotUpdate(args: Readonly<{
         return false;
     }
 
-    const prevUpdatedAtMs = readStreamSegmentMetaV1(args.prev.meta)?.updatedAtMs ?? null;
-    const nextUpdatedAtMs = readStreamSegmentMetaV1(args.nextMeta)?.updatedAtMs ?? null;
-    if (prevUpdatedAtMs !== null && nextUpdatedAtMs !== null && nextUpdatedAtMs < prevUpdatedAtMs) {
-        return false;
-    }
-
-    return true;
+    return !isOlderStreamSegmentSnapshot(args.nextMeta, args.prev.meta);
 }
 
 export function upsertStreamSegmentSnapshotMessage(args: Readonly<{
@@ -48,33 +41,22 @@ export function upsertStreamSegmentSnapshotMessage(args: Readonly<{
         if (!prev || prev.role !== 'agent' || Boolean(prev.isThinking) !== args.isThinking) {
             return { messageId: null, didCreate: false, accepted: false };
         }
-        if (!shouldApplyStreamSegmentSnapshotUpdate({ prev, nextText, nextMeta: args.meta, nextSeq })) {
-            // Live text can overtake its stored row. The older text stays out, but only that row knows the place.
-            if (prev.seq === null && nextSeq !== null) {
-                prev.seq = nextSeq;
-                args.onPlaceChanged?.(prev);
-                args.markChanged(existingId);
-            }
-            return { messageId: existingId, didCreate: false, accepted: false };
-        }
-
-        const hasChanges = prev.text !== nextText || prev.meta !== args.meta;
-        const shouldApplyBlockIndex =
-            prev.transcriptBlockIndex == null
-            && nextBlockIndex !== null;
-        if (hasChanges || shouldApplyBlockIndex) {
-            prev.text = nextText;
-            if (nextSeq !== null && (prev.seq === null || nextSeq > prev.seq)) {
-                prev.seq = nextSeq;
-                args.onPlaceChanged?.(prev);
-            }
-            if (shouldApplyBlockIndex) {
-                prev.transcriptBlockIndex = nextBlockIndex;
-            }
-            prev.meta = args.meta as any;
+        const accepted = shouldApplyStreamSegmentSnapshotUpdate({ prev, nextMeta: args.meta, nextSeq });
+        // The first stored snapshot can supply identity even when live text has overtaken it.
+        if (nextSeq !== null && (prev.seq === null || (accepted && nextSeq > prev.seq))) {
+            prev.seq = nextSeq;
+            prev.realID = args.realID;
+            args.onPlaceChanged?.(prev);
             args.markChanged(existingId);
         }
-        return { messageId: existingId, didCreate: false, accepted: true };
+        if (accepted && (prev.text !== nextText || prev.meta !== args.meta ||
+            (prev.transcriptBlockIndex == null && nextBlockIndex !== null))) {
+            prev.text = nextText;
+            if (nextBlockIndex !== null) prev.transcriptBlockIndex ??= nextBlockIndex;
+            prev.meta = args.meta as typeof prev.meta;
+            args.markChanged(existingId);
+        }
+        return { messageId: existingId, didCreate: false, accepted };
     }
 
     const mid = args.allocateId();

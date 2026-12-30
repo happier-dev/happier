@@ -551,6 +551,67 @@ describe('the mounted PRs & Issues source settings page', () => {
     await expect(page.getByRole('checkbox', { name: 'Fourth team' })).resolves.toBeDefined();
     await expect(page.queryByRole('button', { name: 'Load more' })).resolves.toBeUndefined();
   });
+  it('retries the failed page of the current scope search', async () => {
+    const surface = createTriageSourceSettingsSurface({
+      pluginId: PLUGIN_ID, listInstancesLocalActionId: LIST_INSTANCES_LOCAL_ACTION_ID,
+      sourceLocalId: SOURCE_LOCAL_ID,
+      connectedAccountServiceLocalId: CONNECTED_ACCOUNT_SERVICE_LOCAL_ID,
+      connectedAccountPurpose: PURPOSE, sourceDisplayName: SOURCE_DISPLAY_NAME,
+      scopeSelection: {
+        unitLabel: 'teams', listScopeUnitsLocalActionId: 'author/list-units',
+        readSelection: () => ({ kind: 'all' }), writeSelection: draft => draft,
+      },
+    });
+    let failedNextPage = false;
+    let failedSearch = false;
+    const failure = { kind: 'failed', failure: { class: 'transient', code: 'provider-unreachable' } };
+    const harness = createHarness({
+      discovery: { kind: 'complete', candidates: [candidate('Workspace')], failures: [] },
+      scopeUnits: (input): JsonValue => {
+        const { query, cursor } = TriageListScopeUnitsInputV1Schema.parse(input);
+        if (query === undefined && cursor === undefined) {
+          return { kind: 'page', status: 'partial', selection: { kind: 'all' }, nextCursor: { v: 1, token: 'page-2' },
+            units: [{ id: 'unit-1', label: 'First team' }] };
+        }
+        if (query === undefined && cursor?.token === 'page-2' && !failedNextPage) {
+          failedNextPage = true;
+          return failure;
+        }
+        if (query === undefined && cursor?.token === 'page-2') {
+          return { kind: 'page', status: 'partial', selection: { kind: 'all' }, nextCursor: { v: 1, token: 'page-3' },
+            units: [{ id: 'unit-2', label: 'Second team' }] };
+        }
+        if (query !== 'design' || cursor !== undefined) {
+          return { kind: 'failed', failure: { class: 'unsupportedContract', code: 'continuation-changed' } };
+        }
+        if (!failedSearch) {
+          failedSearch = true;
+          return failure;
+        }
+        return { kind: 'page', status: 'complete', selection: { kind: 'all' },
+          units: [{ id: 'unit-3', label: 'Design team' }] };
+      },
+    });
+    const page = await mountSettings(harness, {}, surface);
+    await pressControl(page, 'Add Workspace to PRs & Issues');
+    await act(async () => { await page.press(await page.getByRole('radio', { name: 'Selected…' })); });
+    await pressControl(page, 'Load more');
+    await expect(page.getByRole('checkbox', { name: 'First team' })).resolves.toBeDefined();
+    await pressControl(page, 'Try again');
+    await expect(page.getByRole('checkbox', { name: 'Second team' })).resolves.toBeDefined();
+
+    const field = document.querySelector<HTMLInputElement>('input[placeholder="Search teams"]');
+    if (field === null) throw new Error('Expected the search field');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(field, 'design');
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await pressControl(page, 'Search');
+    await pressControl(page, 'Try again');
+    await expect(page.getByRole('checkbox', { name: 'Design team' })).resolves.toBeDefined();
+    await expect(page.queryByRole('button', { name: 'Load more' })).resolves.toBeUndefined();
+  });
+
   it('searches on Enter while the first list is still being read', async () => {
     const surface = createTriageSourceSettingsSurface({
       pluginId: PLUGIN_ID, listInstancesLocalActionId: LIST_INSTANCES_LOCAL_ACTION_ID,
@@ -681,6 +742,47 @@ describe('the mounted PRs & Issues source settings page', () => {
         source: { pluginId: PLUGIN_ID, localId: SOURCE_LOCAL_ID },
         draft: expect.objectContaining({ localInstanceKey: 'acme/api-configured' }),
       }),
+    ]);
+  });
+
+  it.each([
+    { successor: 'new to PRs & Issues', known: false, result: 'reconfigured' },
+    { successor: 'already in PRs & Issues', known: true, result: 'reused' },
+  ])('names the source a save moved to, $successor, on its own row and never removes it under the old name', async ({ known, result }) => {
+    const NEXT_ID = '22222222-2222-4222-8222-222222222222';
+    const next = (() => {
+      const record = configuredRecord('acme/next', 'active') as { configured: { instance: object } };
+      return { ...record, configured: { ...record.configured, instance: { ...record.configured.instance, sourceInstanceId: NEXT_ID } } } as JsonValue;
+    })();
+    const Editor = (props: TriageSourceSettingsDraftEditorPropsV1) => React.createElement(Button, {
+      title: 'Move to acme/next',
+      onPress: () => { void props.onSubmit(TriageSourceInstanceDraftV1Schema.parse(candidate('acme/next'))); },
+    });
+    const harness = createHarness({
+      discovery: { kind: 'complete', candidates: [candidate('acme/api')], failures: [] },
+      configured: { kind: 'read', status: 'complete', instances: [configuredRecord('acme/api', 'active'), ...(known ? [next] : [])] },
+      configuredAgain: { kind: 'read', status: 'complete', instances: [configuredRecord('acme/api', 'retired'), next] },
+      administration: [{ kind: result, sourceInstanceId: NEXT_ID }, { kind: 'removed', sourceInstanceId: NEXT_ID }],
+    });
+    const page = await mountSettings(harness, {}, createTriageSourceSettingsSurface({
+      pluginId: PLUGIN_ID,
+      sourceLocalId: SOURCE_LOCAL_ID,
+      listInstancesLocalActionId: LIST_INSTANCES_LOCAL_ACTION_ID,
+      connectedAccountServiceLocalId: CONNECTED_ACCOUNT_SERVICE_LOCAL_ID,
+      connectedAccountPurpose: PURPOSE,
+      sourceDisplayName: SOURCE_DISPLAY_NAME,
+      DraftEditor: Editor,
+    }));
+
+    await pressControl(page, 'Update acme/api from the provider');
+    await pressControl(page, 'Move to acme/next');
+
+    await expect(page.getByRole('button', { name: 'Restore acme/api to PRs & Issues' })).resolves.toBeDefined();
+    await expect(page.queryByRole('button', { name: 'More actions for acme/api' })).resolves.toBeUndefined();
+    await removeRow(page, 'acme/next');
+    expect(harness.administrations()).toEqual([
+      expect.objectContaining({ kind: 'reconfigure', sourceInstanceId: INSTANCE_ID }),
+      { v: 1, kind: 'remove', sourceInstanceId: NEXT_ID },
     ]);
   });
 

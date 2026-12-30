@@ -7,10 +7,10 @@ import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/enc
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { editItemShareV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { makeClassicalAccountResourceRecipient, makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
-import { ArtifactSharedFolderGrantSetInputV1Schema, type ArtifactSharedFolderGrantsV1, type ArtifactSharedFolderV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
+import { ArtifactSharedFolderGrantRemoveInputV1Schema, ArtifactSharedFolderGrantSetInputV1Schema, type ArtifactSharedFolderGrantsV1, type ArtifactSharedFolderV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 
 import { findAllHostTestInstances, renderScreen, standardCleanup } from '@/dev/testkit';
-import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
+import { act } from '@/dev/testkit/hooks/renderHook';
 import { createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
 import { namedArtifactHeadersResponse } from '@/dev/testkit/harness/artifactShareHome';
@@ -19,21 +19,22 @@ import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEnc
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { openItemShareRecord } from '@/sync/ops/teams/shareRecordTransport';
 import { t } from '@/text';
+import type { ConfirmModalPeople } from '@/modal/types';
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
 );
 const modal = vi.hoisted(() => ({ confirm: true, lastTitle: '', lastBody: '',
-  lastFacts: [] as readonly Readonly<{ label: string; value: string }>[] }));
+  lastPeople: [] as readonly ConfirmModalPeople[] }));
 vi.mock('@/modal', async () => {
   const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
   return createModalModuleMock({
     renderCustomModals: true,
     spies: {
-      confirm: async (title: string, body?: string, options?: Readonly<{ facts?: readonly Readonly<{ label: string; value: string }>[] }>) => {
+      confirm: async (title: string, body?: string, options?: Readonly<{ people?: readonly ConfirmModalPeople[] }>) => {
         modal.lastTitle = title;
-        modal.lastFacts = options?.facts ?? [];
-        modal.lastBody = [body ?? '', ...(options?.facts ?? []).map((fact) => `${fact.label}: ${fact.value}`)].join('\n');
+        modal.lastPeople = options?.people ?? [];
+        modal.lastBody = [body ?? '', ...modal.lastPeople.flatMap(group => [group.label, ...group.people.map(person => `${person.name} ${person.detail ?? ''}`)])].join('\n');
         return modal.confirm;
       },
     },
@@ -47,7 +48,7 @@ vi.mock('@legendapp/list/react-native', async () => {
 });
 
 const { useDocumentSharedFolderSections } = await import('./DocumentSharedFolderSection');
-const { useSharedFolderShareController } = await import('../folders/useSharedFolderShareController');
+const { SharedFolderShareSheet } = await import('../folders/showSharedFolderShareSheet');
 const { SelectionList } = await import('@/components/ui/selectionList');
 const { PresentationNoticeHost } = await import('@/components/sessions/presentation/PresentationNoticeHost');
 const { retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
@@ -55,12 +56,16 @@ const { Modal, ModalProvider } = await import('@/modal');
 
 /** The section as the share sheet draws it: rows of the sheet's own list. */
 function DocumentSharedFolderSection(props: Parameters<typeof useDocumentSharedFolderSections>[0]) {
-  const sections = useDocumentSharedFolderSections(props);
+  const { sections } = useDocumentSharedFolderSections(props);
   return <>
     <SelectionList rootStep={{ id: 'shared-folder', sections }} onSelect={() => {}} onRequestClose={() => {}} />
     <PresentationNoticeHost />
   </>;
 }
+
+/** Who the last question listed under a heading. */
+const namesUnder = (heading: Parameters<typeof t>[0]) =>
+  modal.lastPeople.find(group => group.label === t(heading))?.people.map(person => person.name);
 
 const accountId = 'account-owner';
 let served: Awaited<ReturnType<typeof serveActionHomes>> | null = null;
@@ -72,12 +77,39 @@ afterEach(async () => {
   modal.confirm = true;
   modal.lastTitle = '';
   modal.lastBody = '';
-  modal.lastFacts = [];
+  modal.lastPeople = [];
   retirePresentationNotice();
   await standardCleanup();
 });
 
 describe('DocumentSharedFolderSection', () => {
+  it('lets a viewer retry the first placement read and see the folder audience', async () => {
+    const viewer = 'view-only-account';
+    const folder = { id: 'planning', name: 'Planning', parentId: null, projectKey: null,
+      ownerAccountId: accountId, access: 'view' };
+    let reads = 0;
+    served = await serveActionHomes({
+      homes: [{ key: 'home', serverUrl: 'https://view-folder.test', accountId: viewer, currentAccount: true }],
+      route: request => {
+        if (request.method !== 'GET' || request.path !== '/v1/artifacts/art-1/folder') return undefined;
+        if (++reads === 1) return Response.json({}, { status: 503 });
+        return Response.json({ folder, inheritedAudience: [{ folderId: folder.id, folderName: folder.name, grants: [] }] });
+      },
+    });
+    const screen = await renderScreen(<DocumentSharedFolderSection
+      scope={{ serverId: served.homes.home!.id, accountId: viewer }} artifactId="art-1" editable={false} />);
+    try {
+      const retry = 'document-shared-folder.error-action';
+      await vi.waitFor(() => expect(screen.findByTestId(retry)).not.toBeNull());
+      expect(screen.findByTestId('document-shared-folder.via')).toBeNull();
+      await screen.pressByTestIdAsync(retry);
+      await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.via')).not.toBeNull());
+      expect(screen.getTextContent()).toContain('Planning');
+      expect(screen.findByTestId(retry)).toBeNull();
+      expect(screen.findByTestId('document-shared-folder.remove')).toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
   it('distinguishes empty, refused, and failed folder lists', async () => {
     served = await serveActionHomes({
       homes: [
@@ -114,6 +146,52 @@ describe('DocumentSharedFolderSection', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('retries the destination list in place and moves to the chosen Project folder', async () => {
+    const base = { parentId: null, ownerAccountId: accountId, access: 'owner' } as const;
+    const origin = { ...base, id: 'notes', name: 'Notes', projectKey: null };
+    const destination = { ...base, id: 'launch', name: 'Launch', projectKey: 'project-checkout' };
+    const other = { ...base, id: 'archive', name: 'Archive', projectKey: null };
+    let folderReads = 0;
+    let selectedFolderId = origin.id;
+    served = await serveActionHomes({
+      homes: [{ key: 'home', serverUrl: 'https://share-folders.test', accountId, currentAccount: true }],
+      route: request => {
+        if (request.path === '/v1/artifact-folders' && request.method === 'GET') {
+          return ++folderReads === 1 ? Response.json({}, { status: 503 })
+            : Response.json({ folders: [origin, other, destination] });
+        }
+        if (request.path === '/v1/artifacts/art-1/folder/preview' && request.method === 'POST') {
+          return Response.json({ currentFolderId: selectedFolderId, accessLost: [] });
+        }
+        if (request.path === '/v1/artifacts/art-1/folder') {
+          if (request.method === 'GET') return Response.json({ folder: origin });
+          if (request.method === 'PUT') {
+            selectedFolderId = (request.body as { folderId: string }).folderId;
+            return Response.json({ folder: [origin, other, destination].find(folder => folder.id === selectedFolderId), prepare: [] });
+          }
+        }
+        return undefined;
+      },
+    });
+    const screen = await renderScreen(<DocumentSharedFolderSection
+      scope={{ serverId: served.homes.home!.id, accountId }} artifactId="art-1" editable />);
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.error')).not.toBeNull());
+      expect(screen.findByTestId('document-shared-folder.current')).not.toBeNull();
+      const retry = 'document-shared-folder.error-action';
+      expect(screen.findByTestId(retry)).not.toBeNull();
+      await screen.pressByTestIdAsync(retry);
+      const option = `document-shared-folder.option.${destination.id}`;
+      await vi.waitFor(() => expect(screen.findByTestId(option)).not.toBeNull());
+      expect(screen.findByTestId('document-shared-folder.current')).not.toBeNull();
+      expect(screen.findByTestId(retry)).toBeNull();
+      await screen.pressByTestIdAsync(option);
+      await vi.waitFor(() => expect(selectedFolderId).toBe(destination.id));
+      await vi.waitFor(() => expect(screen.findByTestId(option)).toBeNull());
+      expect(screen.findByTestId(`document-shared-folder.option.${origin.id}`)).not.toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
   it('honors the shared-folder Action setting before a mounted move writes to Home', async () => {
     let writes = 0;
     const folder = { id: 'destination', name: 'Designs', parentId: null, projectKey: null,
@@ -145,7 +223,10 @@ describe('DocumentSharedFolderSection', () => {
   it('offers a Project folder every folder the person can use as its parent', async () => {
     const base = { parentId: null, ownerAccountId: accountId, access: 'owner' } as const;
     const inProject = { ...base, id: 'launch', name: 'Launch', projectKey: 'project-checkout' };
-    const plain = { ...base, id: 'designs', name: 'Designs', projectKey: null };
+    const studio = { ...base, id: 'studio', name: 'Studio', projectKey: null };
+    const field = { ...base, id: 'field', name: 'Field', projectKey: null };
+    const plain = { ...base, id: 'designs', name: 'Designs', parentId: studio.id, projectKey: null };
+    const other = { ...plain, id: 'designs-other', parentId: field.id };
     served = await serveActionHomes({
       homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true }],
       route: request => {
@@ -153,7 +234,7 @@ describe('DocumentSharedFolderSection', () => {
         if (request.path === '/v1/artifacts/art-1/folder') return Response.json({ folder: inProject });
         // The Home answers a Project query with that Project's folders only.
         if (request.path === '/v1/artifact-folders') return Response.json({ folders:
-          request.url.searchParams.has('projectKey') ? [inProject] : [inProject, plain] });
+          request.url.searchParams.has('projectKey') ? [inProject] : [inProject, plain, other, studio, field] });
         if (request.path === '/v1/artifact-folders/launch/access/grants') return Response.json({ folder: inProject, grants: [] });
         return undefined;
       },
@@ -162,12 +243,36 @@ describe('DocumentSharedFolderSection', () => {
       scope={{ serverId: served.homes.home!.id, accountId }} artifactId="art-1" editable /></ModalProvider>);
     try {
       await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.change-on-folder')).not.toBeNull());
-      await screen.pressByTestIdAsync('document-shared-folder.change-on-folder');
-      await vi.waitFor(() => expect(screen.findHostByTestId('shared-folder-share.parent.designs')).not.toBeNull());
+      await vi.waitFor(() => {
+        expect(screen.findHostByTestId('document-shared-folder.option.designs')).not.toBeNull();
+        expect(screen.findHostByTestId('document-shared-folder.option.designs-other')).not.toBeNull();
+      });
+      const documentPickerNames = screen.getTextContent();
+      const control = { getBoundingClientRect: () => ({ left: 900, top: 320, width: 80, height: 32 }) };
+      const manage = screen.tree.findAll(node => node.props?.testID === 'document-shared-folder.change-on-folder'
+        && typeof node.props.onPress === 'function')[0]!;
+      await act(async () => manage.props.onPress({ currentTarget: control }));
+      await vi.waitFor(() => {
+        expect(screen.findHostByTestId('shared-folder-share.parent.designs')).not.toBeNull();
+        expect(screen.findHostByTestId('shared-folder-share.parent.designs-other')).not.toBeNull();
+      });
+      const names = ['Studio / Designs', 'Field / Designs'];
+      for (const name of names) {
+        expect.soft(documentPickerNames).toContain(name);
+        expect.soft(screen.getTextContent()).toContain(name);
+      }
+      // The sheet hangs from the pressed control, as it does from a Project, and adds people as every share sheet does.
+      const chrome = vi.mocked(Modal.show).mock.lastCall?.[0].chrome;
+      expect(chrome?.kind === 'card' && chrome.anchor?.kind === 'view' ? chrome.anchor.ref.current : null).toBe(control);
+      expect(screen.findByTestId('shared-folder-share:shared-folder-share-invite')).not.toBeNull();
+      expect(screen.getTextContent()).toContain(t('shareSheet.folders.description'));
     } finally { await screen.unmount(); }
   });
 
-  it('preserves the folder owner refusal and presents its reason before any placement write', async () => {
+  it.each([
+    ['artifact_folder_access_forbidden', 'forbidden'],
+    ['artifact_folder_item_sharing_restricted', 'itemSharingRestricted'],
+  ] as const)('shows %s before any document placement write', async (error, messageKey) => {
     let writes = 0;
     const folder = { id: 'destination', name: 'Designs', parentId: null, projectKey: null,
       ownerAccountId: accountId, access: 'owner' };
@@ -177,7 +282,7 @@ describe('DocumentSharedFolderSection', () => {
         if (request.path === '/v1/artifacts/art-1/folder' && request.method === 'GET') return Response.json({ folder: null });
         if (request.path === '/v1/artifact-folders' && request.method === 'GET') return Response.json({ folders: [folder] });
         if (request.path.startsWith('/v1/artifacts/art-1/folder/preview')) {
-          return Response.json({ error: 'artifact_folder_access_forbidden' }, { status: 403 });
+          return Response.json({ error }, { status: 403 });
         }
         if (request.path === '/v1/artifacts/art-1/folder' && request.method === 'PUT') {
           writes += 1;
@@ -189,14 +294,14 @@ describe('DocumentSharedFolderSection', () => {
     const scope = { serverId: served.homes.home!.id, accountId };
     const { previewArtifactSharedFolderPlacement } = await import('@/sync/api/artifacts/apiArtifactSharedFolders');
     expect(await previewArtifactSharedFolderPlacement(scope, 'art-1', folder.id)).toMatchObject({
-      ok: false, code: 'artifact_folder_access_forbidden',
+      ok: false, code: error,
     });
     const screen = await renderScreen(<DocumentSharedFolderSection scope={scope} artifactId="art-1" editable />);
     try {
       await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.option.destination')).not.toBeNull());
       await screen.pressByTestIdAsync('document-shared-folder.option.destination');
       await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.error')).not.toBeNull());
-      expect(screen.getTextContent()).toContain(t('shareSheet.folders.errors.forbidden'));
+      expect(screen.getTextContent()).toContain(t(`shareSheet.folders.errors.${messageKey}`));
       expect(writes).toBe(0);
       expect(screen.findByTestId('current-session-presentation-notice-undo')).toBeNull();
     } finally {
@@ -241,7 +346,7 @@ describe('DocumentSharedFolderSection', () => {
     }
   });
 
-  it('confirms named access loss and offers Undo through the transient move notice', async () => {
+  it.each([null, false, true])('previews an item move when Undo confirmation is %s', async (undoConfirmation) => {
     const writes: ServedHomeRequest[] = [];
     let currentFolder: Record<string, unknown> | null = {
       id: 'folder-1',
@@ -273,7 +378,7 @@ describe('DocumentSharedFolderSection', () => {
           const body = request.body as { folderId: string | null };
           return Response.json({
             currentFolderId: currentFolder ? String(currentFolder.id) : null,
-            accessLost: body.folderId === 'folder-2' ? [{ accountId: 'acct-alice', displayName: 'Alice Chen' }] : [],
+            accessLost: body.folderId === 'folder-2' ? [{ accountId: 'acct-alice', displayName: 'Alice Chen' }] : undoConfirmation === null ? [] : [{ accountId: 'acct-new', displayName: 'New Reader' }],
             accessGained: body.folderId === 'folder-2' ? [{ accountId: 'acct-zoe', displayName: 'Zoe Lind' }] : [],
             accessRetained: body.folderId === 'folder-2' ? [{ accountId: 'acct-bob', displayName: 'Bob Rivera' }] : [],
             accessDowngraded:
@@ -315,9 +420,9 @@ describe('DocumentSharedFolderSection', () => {
       // Declining the server-owned access downgrade confirmation makes zero PUT writes.
       await screen.pressByTestIdAsync('document-shared-folder.option.folder-2');
       expect(modal.lastBody).toContain('Bob Rivera');
-      expect(modal.lastFacts.find(fact => fact.label === t('shareSheet.folders.moveOut.loses'))?.value).toContain('Alice Chen');
-      expect(modal.lastFacts.find(fact => fact.label === t('shareSheet.folders.moveOut.gains'))?.value).toBe('Zoe Lind');
-      expect(modal.lastFacts.find(fact => fact.label === t('shareSheet.folders.moveOut.retains'))?.value).toBe('Bob Rivera');
+      expect(namesUnder('shareSheet.folders.moveOut.loses')).toContain('Alice Chen');
+      expect(namesUnder('shareSheet.folders.moveOut.gains')).toEqual(['Zoe Lind']);
+      expect(namesUnder('shareSheet.folders.moveOut.retains')).toEqual(['Bob Rivera']);
       expect(modal.lastBody).toContain('Can edit');
       expect(modal.lastBody).toContain('Can view');
       expect(modal.lastTitle).toContain('Team Docs');
@@ -333,16 +438,108 @@ describe('DocumentSharedFolderSection', () => {
       );
       expect(screen.findByTestId('document-shared-folder.undo')).toBeNull();
 
-      // Pressing Undo moves back to folder-1.
+      // A new reader appears only in the reverse preview.
+      modal.lastBody = '';
+      modal.confirm = undoConfirmation !== false;
       await screen.pressByTestIdAsync('current-session-presentation-notice-undo');
+      if (undoConfirmation !== null) await vi.waitFor(() => expect(modal.lastBody).toContain('New Reader'));
+      if (undoConfirmation === false) {
+        expect(writes).toHaveLength(1);
+        expect(currentFolder?.id).toBe('folder-2');
+        return;
+      }
       await vi.waitFor(() => expect(writes).toHaveLength(2));
+      if (undoConfirmation === null) expect(modal.lastBody).toBe('');
       expect(writes[1]!.body).toEqual({ folderId: 'folder-1' });
     } finally {
       await screen.unmount();
     }
   });
 
-  it('retries E2EE key delivery without repeating a committed move or grant', async () => {
+  it.each([
+    ['POST', 'artifact_folder_item_sharing_restricted', 'An item’s sharing rules don’t allow this change.'],
+    ['PUT', 'artifact_folder_item_sharing_restricted', 'An item’s sharing rules don’t allow this change.'],
+    ['POST', 'artifact_folder_access_forbidden', 'Only the folder’s owner or an admin can change this.'],
+    ['POST', 'future_folder_refusal', 'Couldn’t update the folder. Try again.'],
+  ] as const)('shows the folder owner the %s refusal %s in the share sheet', async (refusedMethod, error, message) => {
+    const folder = { id: 'folder-1', name: 'Drafts', parentId: null, projectKey: null, ownerAccountId: accountId, access: 'owner' };
+    const parent = { ...folder, id: 'folder-2', name: 'Team files' };
+    const attempts: string[] = [];
+    served = await serveActionHomes({
+      homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true }],
+      route: request => {
+        if (request.path === '/v1/artifacts/art-1/folder') return Response.json({ folder });
+        if (request.path === '/v1/artifact-folders') return Response.json({ folders: [folder, parent] });
+        if (request.path === '/v1/artifact-folders/folder-1/access/grants') return Response.json({ folder, grants: [] });
+        if (request.path !== '/v1/artifact-folders/folder-1/parent') return undefined;
+        attempts.push(request.method);
+        if (request.method === refusedMethod) return Response.json({ error }, { status: 403 });
+        return Response.json({ currentFolderId: folder.parentId, losesAccess: false, accessLost: [] });
+      },
+    });
+    const scope = { serverId: served.homes.home!.id, accountId };
+    const screen = await renderScreen(<ModalProvider><DocumentSharedFolderSection scope={scope} artifactId="art-1" editable /></ModalProvider>);
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.change-on-folder')).not.toBeNull());
+      await screen.pressByTestIdAsync('document-shared-folder.change-on-folder');
+      const target = 'shared-folder-share.parent.folder-2';
+      await vi.waitFor(() => expect(screen.findHostByTestId(target)).not.toBeNull());
+      await screen.pressByTestIdAsync(target);
+      const issue = 'shared-folder-share.parent.error';
+      await vi.waitFor(() => expect(screen.findByTestId(issue)).not.toBeNull());
+      expect(screen.getTextContent(screen.findByTestId(issue)!)).toContain(message);
+      expect(attempts).toEqual(refusedMethod === 'POST' ? ['POST'] : ['POST', 'PUT']);
+      expect(screen.findByTestId('shared-folder-share:shared-folder-share-done')).not.toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
+  it.each([null, false, true])('previews a folder move when Undo confirmation is %s', async (undoConfirmation) => {
+    const folder = { id: 'folder-1', name: 'Drafts', parentId: null as string | null, projectKey: null, ownerAccountId: accountId, access: 'owner' };
+    const parent = { ...folder, id: 'folder-2', name: 'Team files' };
+    const writes: unknown[] = [];
+    served = await serveActionHomes({
+      homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true }],
+      route: request => {
+        if (request.path === '/v1/artifacts/art-1/folder') return Response.json({ folder });
+        if (request.path === '/v1/artifact-folders') return Response.json({ folders: [folder, parent] });
+        if (request.path === '/v1/artifact-folders/folder-1/access/grants') return Response.json({ folder, grants: [] });
+        if (request.path !== '/v1/artifact-folders/folder-1/parent') return undefined;
+        const { parentId } = request.body as { parentId: string | null };
+        if (request.method === 'POST') return Response.json({
+          currentFolderId: folder.parentId, losesAccess: parentId === null && undoConfirmation !== null,
+          accessLost: parentId === null && undoConfirmation !== null
+            ? [{ accountId: 'acct-new', displayName: 'New Reader' }] : [],
+        });
+        writes.push(parentId);
+        folder.parentId = parentId;
+        return Response.json({ folder, prepare: [] });
+      },
+    });
+    const scope = { serverId: served.homes.home!.id, accountId };
+    const screen = await renderScreen(<ModalProvider><DocumentSharedFolderSection scope={scope} artifactId="art-1" editable /></ModalProvider>);
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.change-on-folder')).not.toBeNull());
+      await screen.pressByTestIdAsync('document-shared-folder.change-on-folder');
+      const target = 'shared-folder-share.parent.folder-2';
+      await vi.waitFor(() => expect(screen.findHostByTestId(target)).not.toBeNull());
+      await screen.pressByTestIdAsync(target);
+      const undo = 'current-session-presentation-notice-undo';
+      await vi.waitFor(() => expect(screen.findByTestId(undo)).not.toBeNull());
+      expect(writes).toEqual(['folder-2']);
+      modal.confirm = undoConfirmation !== false;
+      await screen.pressByTestIdAsync(undo);
+      if (undoConfirmation !== null) await vi.waitFor(() => expect(modal.lastBody).toContain('New Reader'));
+      if (undoConfirmation === false) {
+        expect(writes).toEqual(['folder-2']);
+        expect(folder.parentId).toBe('folder-2');
+      } else {
+        await vi.waitFor(() => expect(writes).toEqual(['folder-2', null]));
+        if (undoConfirmation === null) expect(modal.lastBody).toBe('');
+      }
+    } finally { await screen.unmount(); }
+  });
+
+  it('retries E2EE key delivery after another grant changes without repeating a committed move or grant', async () => {
     const ownerSecret = new Uint8Array(32).fill(9);
     const ownerCredentials = {
       token: 'unused-override',
@@ -365,13 +562,20 @@ describe('DocumentSharedFolderSection', () => {
     const currentness = await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret: ownerSecret, homeId, accountId });
     let failKeyCommit = false;
     let placementWrites = 0;
-    let grantWrites = 0;
+    const grantWrites: ServedHomeRequest[] = [];
     let parentWrites = 0;
     const recipientReads: Record<string, number> = {};
     const committed: ServedHomeRequest[] = [];
     const recipient = { kind: 'account', accountId: 'acct-bob' } as const;
     const grant = { principal: recipient, accessLevel: 'view', createdByAccountId: accountId, createdAt: 1,
       display: { name: 'Bob', username: null } };
+    const lena = { kind: 'account', accountId: 'acct-lena' } as const;
+    let lenaGrant: ArtifactSharedFolderGrantsV1['grants'][number] = {
+      principal: lena, accessLevel: 'view', createdByAccountId: accountId, createdAt: 1,
+      display: { name: 'Lena Park', username: null },
+    };
+    let grantedToBob = false;
+    const folderGrants = () => grantedToBob ? [grant, lenaGrant] : [lenaGrant];
     let accessGained = [{ accountId: 'acct-bob', displayName: 'Bob Rivera' }];
     let accessLost: typeof accessGained = [];
     let insideOthersFolder: true | undefined = true;
@@ -437,15 +641,32 @@ describe('DocumentSharedFolderSection', () => {
             prepare: [{ artifactId: 'art-1', recipientAccountIds: ['acct-bob'] }], accessGained, insideOthersFolder,
           });
         }
+        if (request.path === '/v1/user/search' && request.home === 'home') {
+          return Response.json({ users: [{ id: 'acct-bob', firstName: 'Bob', lastName: null,
+            username: 'bob', avatar: null, bio: null, status: 'none', publicKey: null }], nextCursor: null });
+        }
         if (request.path === '/v1/artifact-folders/folder-2/access/grants') {
-          if (request.method === 'GET') return Response.json({ folder: folder2, grants: grantWrites ? [grant] : [] });
+          if (request.method === 'GET') return Response.json({ folder: folder2, grants: folderGrants() });
+          if (request.method === 'DELETE') {
+            const change = ArtifactSharedFolderGrantRemoveInputV1Schema.parse(request.body);
+            expect(change.principal).toEqual(recipient);
+            grantedToBob = false;
+            return Response.json({ folder: folder2, grants: folderGrants(), prepare: [] });
+          }
           if (request.method === 'PUT') {
-            grantWrites += 1;
-            return Response.json({ folder: folder2, grants: [grant],
-              prepare: grantWrites === 1 ? [
+            grantWrites.push(request);
+            const change = ArtifactSharedFolderGrantSetInputV1Schema.parse(request.body);
+            if (change.principal.kind === 'account' && change.principal.accountId === recipient.accountId && !grantedToBob) {
+              grantedToBob = true;
+              return Response.json({ folder: folder2, grants: folderGrants(), prepare: [
                 { artifactId: 'art-granted-ready', recipientAccountIds: ['acct-bob'] },
                 { artifactId: 'art-granted', recipientAccountIds: ['acct-bob'] },
-              ] : [] });
+              ] });
+            }
+            if (change.principal.kind === 'account' && change.principal.accountId === lena.accountId) {
+              lenaGrant = { ...lenaGrant, accessLevel: change.accessLevel };
+            }
+            return Response.json({ folder: folder2, grants: folderGrants(), prepare: [] });
           }
         }
         if (request.path === '/v1/artifact-folders/folder-3/access/grants' && request.method === 'GET') {
@@ -549,26 +770,38 @@ describe('DocumentSharedFolderSection', () => {
       await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.keys-pending-action')).toBeNull());
 
       failKeyCommit = true;
-      const share = await renderHook(() => useSharedFolderShareController({ scope, folderId: 'folder-2' }));
+      const share = await renderScreen(<ModalProvider><SharedFolderShareSheet scope={scope} folderId="folder-2" /></ModalProvider>);
       try {
-        await vi.waitFor(() => expect(share.getCurrent().model.editable).toBe(true));
-        await act(async () => share.getCurrent().actions.addPrincipal(recipient));
-        await vi.waitFor(() => expect(share.getCurrent().notice?.code).toBe('artifact_folder_keys_pending'));
-        expect(share.getCurrent().model.grants[0]?.grant).toEqual(recipient);
+        const lenaRole = 'shared-folder-share:shared-folder-share-level:account:acct-lena';
+        const bobRole = 'shared-folder-share:shared-folder-share-level:account:acct-bob';
+        await vi.waitFor(() => expect(share.findByTestId(lenaRole)).not.toBeNull());
+        await act(async () => share.changeTextByTestId('shared-folder-share:shared-folder-share-search', 'bob'));
+        const addBob = 'shared-folder-share:shared-folder-share-add:account:acct-bob';
+        await vi.waitFor(() => expect(share.findByTestId(addBob)).not.toBeNull());
+        await share.pressByTestIdAsync(addBob);
+        const grantRetry = 'shared-folder-share.notice-action';
+        await vi.waitFor(() => expect(share.findByTestId(grantRetry)).not.toBeNull());
+        expect(share.findByTestId(bobRole)).not.toBeNull();
         expect(committed).toHaveLength(3);
 
+        await share.pressByTestIdAsync(lenaRole);
+        await share.pressByTestIdAsync(`${lenaRole}:edit`);
+        await vi.waitFor(() => expect(share.findByTestId(lenaRole)?.props.accessibilityLabel).toContain('Can edit'));
+        expect(committed).toHaveLength(3);
+        expect(share.findByTestId(grantRetry)).not.toBeNull();
+
         failKeyCommit = false;
-        await act(async () => share.getCurrent().notice?.action?.onPress());
-        // Either the expected retry writes the envelope, or the regression replays the grant.
-        await vi.waitFor(() => expect(grantWrites + committed.length).toBe(5), { timeout: 5000 });
-        expect(grantWrites).toBe(1);
-        expect(committed).toHaveLength(4);
+        await share.pressByTestIdAsync(grantRetry);
+        await vi.waitFor(() => expect(committed).toHaveLength(4), { timeout: 5000 });
+        expect(grantWrites.map(request => request.body)).toEqual([
+          { principal: recipient, accessLevel: 'view' }, { principal: lena, accessLevel: 'edit' },
+        ]);
         expect(committed.map(request => [request.home, request.accountId])).toEqual([
           ['home', accountId], ['home', accountId], ['home', accountId], ['home', accountId],
         ]);
         expect(recipientReads['art-granted-ready']).toBe(1);
         expect(recipientReads['art-granted']).toBe(2);
-        await vi.waitFor(() => expect(share.getCurrent().notice).toBeUndefined(), { timeout: 5000 });
+        await vi.waitFor(() => expect(share.findByTestId(grantRetry)).toBeNull(), { timeout: 5000 });
         const retried = committed[3]!.body as typeof body;
         expect(retried.artifactId).toBe('art-granted');
         expect(retried.recipientKeyEnvelopes.map(row => row.recipientAccountId)).toEqual(['acct-bob']);
@@ -576,10 +809,26 @@ describe('DocumentSharedFolderSection', () => {
         expect(bob ? openEncryptedDataKeyEnvelopeV1({ envelope: sealed, purpose: 'artifact',
           recipient: await createXWingDraft11Recipient(bob.xWingSeed), kem: await loadXWingDraft11(),
         }) : openEncryptedDataKeyEnvelopeV1({ envelope: sealed, recipientSecretKeyOrSeed: bobKeys.secretKey })).toEqual(dataKey);
+
+        const removeBob = async () => {
+          await share.pressByTestIdAsync(bobRole);
+          await share.pressByTestIdAsync('shared-folder-share:shared-folder-share-remove:account:acct-bob');
+          await share.pressByTestIdAsync('shared-folder-share:shared-folder-share-remove-confirm:account:acct-bob');
+          await vi.waitFor(() => expect(share.findByTestId(bobRole)).toBeNull());
+        };
+        await removeBob();
+        failKeyCommit = true;
+        await act(async () => share.changeTextByTestId('shared-folder-share:shared-folder-share-search', 'bob'));
+        await vi.waitFor(() => expect(share.findByTestId(addBob)).not.toBeNull());
+        await share.pressByTestIdAsync(addBob);
+        await vi.waitFor(() => expect(share.findByTestId(grantRetry)).not.toBeNull());
+        await removeBob();
+        expect(share.findByTestId(grantRetry)).toBeNull();
       } finally {
         await share.unmount();
       }
 
+      const commitsBeforeParent = committed.length;
       failKeyCommit = true;
       await screen.pressByTestIdAsync('document-shared-folder.change-on-folder');
       const parentChoice = 'shared-folder-share.parent.folder-2';
@@ -589,14 +838,14 @@ describe('DocumentSharedFolderSection', () => {
       await vi.waitFor(() => expect(screen.findByTestId(parentRetry)).not.toBeNull());
       expect(folder3.parentId).toBe('folder-2');
       expect(screen.findByTestId('shared-folder-share.parent.gained')).not.toBeNull();
-      expect(committed).toHaveLength(4);
+      expect(committed).toHaveLength(commitsBeforeParent);
       failKeyCommit = false;
       await screen.pressByTestIdAsync(parentRetry);
-      await vi.waitFor(() => expect(committed).toHaveLength(5));
+      await vi.waitFor(() => expect(committed).toHaveLength(commitsBeforeParent + 1));
       await vi.waitFor(() => expect(screen.findByTestId(parentRetry)).toBeNull());
       expect(parentWrites).toBe(1);
       expect(recipientReads['art-reparented']).toBe(2);
-      expect(committed[4]).toMatchObject({ home: 'home', accountId, body: { artifactId: 'art-reparented' } });
+      expect(committed.at(-1)).toMatchObject({ home: 'home', accountId, body: { artifactId: 'art-reparented' } });
 
       // In the owner's own folder, somebody only the Home lists there is named as waiting: before the move when it asks, and after it.
       insideOthersFolder = undefined;
@@ -610,7 +859,7 @@ describe('DocumentSharedFolderSection', () => {
       await screen.pressByTestIdAsync('document-shared-folder.option.folder-2');
       await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.keys-pending')).not.toBeNull());
       expect(modal.lastBody).toContain(waiting);
-      expect(modal.lastFacts.map(fact => fact.label)).not.toContain(t('shareSheet.folders.moveOut.gains'));
+      expect(modal.lastPeople.map(group => group.label)).not.toContain(t('shareSheet.folders.moveOut.gains'));
       expect(screen.getTextContent()).not.toContain(t('shareSheet.folders.gained', { people: 'Dana Fox' }));
     } finally {
       await screen.unmount();
@@ -723,7 +972,7 @@ describe('DocumentSharedFolderSection', () => {
     }
   });
 
-  it('opens the folder share sheet from Change on folder, changes Comment access and moves the folder into another', async () => {
+  it('shows an existing folder Comment grant as View, changes access and moves the folder into another', async () => {
     const writes: ServedHomeRequest[] = [];
     const folder = { id: 'folder-1', name: 'Team Docs', parentId: null, projectKey: null, ownerAccountId: accountId, access: 'owner' };
     const parent = { id: 'folder-2', name: 'Launches', parentId: null, projectKey: null, ownerAccountId: accountId, access: 'owner' };
@@ -762,25 +1011,25 @@ describe('DocumentSharedFolderSection', () => {
     try {
       await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.change-on-folder')).not.toBeNull());
       await screen.pressByTestIdAsync('document-shared-folder.change-on-folder');
-      // The folder's own audience and Comment role, from the folder grant owner.
       await vi.waitFor(() => expect(screen.getTextContent()).toContain('Lena Park'));
       const roleControl = 'shared-folder-share:shared-folder-share-level:account:acct-lena';
-      expect(screen.findByTestId(roleControl)?.props.accessibilityLabel).toContain('Can comment');
+      expect(screen.findByTestId(roleControl)?.props.accessibilityLabel).toContain('Can view');
+      expect(writes).toHaveLength(0);
       expect(screen.findByTestId(`${roleControl}:lock`)).toBeNull();
       await screen.pressByTestIdAsync(roleControl);
-      expect(screen.findByTestId(`${roleControl}:comment`)).not.toBeNull();
+      expect(screen.findByTestId(`${roleControl}:comment`)).toBeNull();
       // Choosing a role applies it at once, so the open row says what each one allows.
-      for (const role of ['view', 'comment', 'edit', 'admin'] as const) {
+      for (const role of ['view', 'edit', 'admin'] as const) {
         expect(screen.getTextContent()).toContain(` — ${t(`shareSheet.folders.help.${role}`)}`);
       }
       await screen.pressByTestIdAsync(`${roleControl}:edit`);
       await vi.waitFor(() => expect(writes).toHaveLength(1));
       expect(writes[0]!.body).toEqual({ principal: grant.principal, accessLevel: 'edit' });
       await vi.waitFor(() => expect(screen.findByTestId(roleControl)?.props.accessibilityLabel).toContain('Can edit'));
-      await screen.pressByTestIdAsync(`${roleControl}:comment`);
+      await screen.pressByTestIdAsync(`${roleControl}:view`);
       await vi.waitFor(() => expect(writes).toHaveLength(2));
-      expect(writes[1]!.body).toEqual({ principal: grant.principal, accessLevel: 'comment' });
-      await vi.waitFor(() => expect(screen.findByTestId(roleControl)?.props.accessibilityLabel).toContain('Can comment'));
+      expect(writes[1]!.body).toEqual({ principal: grant.principal, accessLevel: 'view' });
+      await vi.waitFor(() => expect(screen.findByTestId(roleControl)?.props.accessibilityLabel).toContain('Can view'));
       const parentChoice = 'shared-folder-share.parent.folder-2';
       const done = 'shared-folder-share:shared-folder-share-done';
       await vi.waitFor(() => expect(screen.findHostByTestId(parentChoice)).not.toBeNull());

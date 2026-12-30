@@ -7,11 +7,13 @@ import type { WorkspaceAddressV1 } from '../workspaces/workspaceRefV1.js';
 import type { ArtifactRevisionV1 } from '../artifacts/artifactRevisionV1.js';
 import {
   isAbsoluteWorkspaceRootPathV1,
+  readWorkspacePathSpellingV1,
   resolveWorkspaceSubpathV1,
 } from '../workspaces/workspaceRefResolutionV1.js';
 
 export type SessionBoundActionToolContext = Readonly<{
   defaultSessionId?: string | null;
+  defaultSessionServerId?: string | null;
   defaultSessionMachineId?: string | null;
   defaultSessionRootPath?: string | null;
   defaultSessionWorkspace?: WorkspaceAddressV1 | null;
@@ -68,7 +70,8 @@ export function bindContextualActionToolInput(params: Readonly<{
     if (value) additions.sessionId = value;
   }
   if (defaults?.serverId === 'current_session_server' && !Object.prototype.hasOwnProperty.call(input, 'serverId')) {
-    const value = normalizeContextValue(params.context.defaultSessionWorkspace?.serverId);
+    const value = normalizeContextValue(params.context.defaultSessionServerId)
+      ?? normalizeContextValue(params.context.defaultSessionWorkspace?.serverId);
     if (value) additions.serverId = value;
   }
   if (defaults?.machineId === 'current_session_machine' && normalizeContextValue(input.machineId) === null) {
@@ -91,7 +94,7 @@ export function bindContextualActionToolInput(params: Readonly<{
       if (serverId && workspaceId) additions.workspace = { serverId, refId: workspaceId };
     } else if (defaults.workspace === 'current_session_workspace') {
       const machineId = normalizeContextValue(ws?.machineId);
-      const rootPath = normalizeContextValue(ws?.rootPath);
+      const rootPath = readWorkspacePathSpellingV1(ws?.rootPath);
       if (serverId && workspaceId && machineId && rootPath) {
         additions.workspace = { serverId, workspaceId, machineId, rootPath };
       }
@@ -99,7 +102,7 @@ export function bindContextualActionToolInput(params: Readonly<{
   }
   if (params.actionId === 'projects.compute.exec' && typeof input.cwd === 'string') {
     const effectiveWorkspace = (additions.workspace ?? input.workspace) as Readonly<{ rootPath?: unknown }> | undefined;
-    const workspaceRootPath = typeof effectiveWorkspace?.rootPath === 'string' ? effectiveWorkspace.rootPath.trim() : '';
+    const workspaceRootPath = readWorkspacePathSpellingV1(effectiveWorkspace?.rootPath);
     if (workspaceRootPath && isAbsoluteWorkspaceRootPathV1(workspaceRootPath)) {
       const resolvedCwd = resolveWorkspaceSubpathV1(workspaceRootPath, input.cwd);
       if (resolvedCwd.ok && resolvedCwd.path !== input.cwd) {

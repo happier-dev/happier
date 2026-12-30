@@ -2,10 +2,12 @@ import { randomUUID } from '@/platform/randomUUID';
 import { storage } from '@/sync/domains/state/storage';
 import { readStoredSessionMessages } from '@happier-dev/session-core/messages';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { INPUT_STOPPED_BEFORE_READ, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { VoiceAssistantAction } from '@happier-dev/protocol/voice/actions';
 import {
     attachVoiceAgentActionEffectId,
+    readVoiceAgentActionEffectId,
     type VoiceAgentHandle,
     type VoiceAgentSendTurnOptions,
 } from '@/voice/agent/types';
@@ -13,17 +15,19 @@ import {
     captureAssistantTextMessageBaseline,
     collectAssistantTextMessagesSinceBaseline,
 } from '@/voice/runtime/waitForNextAssistantTextMessage';
-import { isVoiceAgentNotFoundError, isVoiceAgentRpcMethodUnavailable } from '@/voice/agent/voiceAgentErrorGuards';
+import { isVoiceAgentRpcMethodUnavailable } from '@/voice/agent/voiceAgentErrorGuards';
 import { createAbortRacer } from '@/voice/agent/voiceAgentAbort';
 import { clearStaleDaemonRunState } from '@/voice/agent/voiceAgentRunState';
 import { streamVoiceAgentTurn } from '@/voice/agent/streamVoiceAgentTurn';
 import { buildVoiceAgentTurnPayload } from '@/voice/agent/buildVoiceAgentTurnPayload';
+import { parseVoiceToolResultsFollowUp } from '@happier-dev/protocol/voice/toolResultsChannel';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { resolveVoiceBindingBySessionId } from '@/voice/binding/resolveVoiceBindingBySessionId';
 import { readLocalConversationSettingsFromAccountSettings } from '@/voice/local/localVoiceSettings';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import { getGlobalVoiceVisualAttemptId, getRegisteredVoiceVisualFeature } from '@/voice/session/voiceSessionStore';
 import { createVoiceTextTurnRejectedBeforeEffectError } from '@/voice/session/types';
+import { readRefusedVoiceRunEnd } from './voiceRunStopReconciliation';
 
 export function createVoiceTurnStreaming(args: Readonly<{
     getVoiceAgentHandle: (sessionId: string) => Promise<VoiceAgentHandle>;
@@ -51,25 +55,24 @@ export function createVoiceTurnStreaming(args: Readonly<{
     ) => Promise<Readonly<{ assistantText: string; actions: VoiceAssistantAction[] }>>;
 }> {
     /**
-     * The eager stream carries a per-effect call identity, and the local tool runner refuses to
-     * execute a non-read-only effect without one. The non-eager client turn has no stream, so this
-     * seam - the one producer of both turn shapes - stamps the same process-local identity from the
-     * RPC session plus a monotonic turn ordinal. Identity is stable for every action of one turn
-     * response and distinct across turns, exactly matching the streamed guarantee.
+     * Keep the daemon effect identity on buffered streams too. An older client
+     * response without one still needs a stable, turn-local identity.
      */
     let clientTurnOrdinal = 0;
     const withClientTurnEffectIdentity = (
         handle: VoiceAgentHandle,
         actions: readonly VoiceAssistantAction[],
     ): VoiceAssistantAction[] => {
-        if (actions.length === 0) return [];
-        clientTurnOrdinal += 1;
-        const turnOrdinal = clientTurnOrdinal;
-        return actions.map((action, index) => attachVoiceAgentActionEffectId(
-            action,
-            `${handle.rpcSessionId}:client:${turnOrdinal}:${index}`,
-        ));
+        let turnOrdinal: number | undefined;
+        return actions.map((action, index) => {
+            if (readVoiceAgentActionEffectId(action)) return action;
+            turnOrdinal ??= ++clientTurnOrdinal;
+            return attachVoiceAgentActionEffectId(action, `${handle.rpcSessionId}:client:${turnOrdinal}:${index}`);
+        });
     };
+
+    /** What each Run last heard about the bound Session and the share, which can change while a tool runs. */
+    const toldLiveContextByHandle = new WeakMap<VoiceAgentHandle, readonly string[]>();
 
     const sendTurnImpl = async (
         sessionId: string,
@@ -77,52 +80,62 @@ export function createVoiceTurnStreaming(args: Readonly<{
         options?: VoiceAgentSendTurnOptions,
     ): Promise<Readonly<{ assistantText: string; actions: VoiceAssistantAction[] }>> => {
         let lastHandle: VoiceAgentHandle | null = null;
-        let preparedPayloadText: string | null = null;
+        let preparedPendingContext: readonly string[] | null = null;
+        let pictureUnavailableOnReplacement = false;
+        let turnAccepted = false;
+        const onUserTranscriptAccepted = () => {
+            turnAccepted = true;
+            return options?.onUserTranscriptAccepted?.();
+        };
         let preparedAttemptContext: readonly string[] = [];
         const preparePayloadText = async (handle: VoiceAgentHandle, pictureUnavailable: boolean): Promise<string> => {
-            if (preparedPayloadText !== null) return preparedPayloadText;
+            const buildPayloadText = (pendingContext: readonly string[]) => buildVoiceAgentTurnPayload({
+                sessionId, voiceAgentId: handle.voiceAgentId, userText, pendingContext: pictureUnavailable
+                    ? [...pendingContext, 'The shared picture for this turn is unavailable. Say that you could not see it. Do not describe it from earlier pictures.']
+                    : pendingContext,
+            }).payloadText;
+            if (preparedPendingContext !== null) return buildPayloadText(preparedPendingContext);
 
             const feature = sessionId === VOICE_AGENT_GLOBAL_SESSION_ID
                 ? await getRegisteredVoiceVisualFeature(getGlobalVoiceVisualAttemptId(handle.accountLifetime.scope))
                 : null;
             const sharedContext = feature?.available ? feature.readSharedContext('text_only') : '';
-            preparedAttemptContext = args.voiceAttemptExplicitContextBySessionId.get(sessionId) ?? [];
-            const deferredTargetSessionContext = args.deferredTargetSessionContextBySessionId.get(sessionId)?.();
-            const latestAutomaticUiContext = args.latestAutomaticUiContextBySessionId.get(sessionId);
             const binding = resolveVoiceBindingBySessionId({ sessionId });
             const boundTargetContext = binding?.targetSessionAddress
                 ? `A coding Session is already bound. To continue in it, use the Happier Session message tool (${getActionSpec(SESSION_MESSAGE_SEND_ACTION_ID_V1).bindings!.mcpToolName} in MCP) and omit sessionId. Use the creation tool (${getActionSpec(SESSION_SPAWN_NEW_ACTION_ID_V1).bindings!.mcpToolName} in MCP) only when the person requests a separate Session.`
                 : null;
+            const liveContext = [...(boundTargetContext ? [boundTargetContext] : []), ...(sharedContext ? [sharedContext] : [])];
+            const toldLiveContext = toldLiveContextByHandle.get(handle) ?? [];
+            toldLiveContextByHandle.set(handle, liveContext);
+            if (parseVoiceToolResultsFollowUp(userText) !== null) {
+                // Queued context waits for the person's next words. Nothing is
+                // consumed here, so a replacement Run gets its own full state.
+                return buildVoiceAgentTurnPayload({
+                    sessionId, userText, pendingContext: liveContext.filter(text => !toldLiveContext.includes(text)),
+                }).payloadText;
+            }
+            preparedAttemptContext = args.voiceAttemptExplicitContextBySessionId.get(sessionId) ?? [];
+            const deferredTargetSessionContext = args.deferredTargetSessionContextBySessionId.get(sessionId)?.();
+            const latestAutomaticUiContext = args.latestAutomaticUiContextBySessionId.get(sessionId);
             const automaticUiContext =
                 latestAutomaticUiContext
                 && readVoicePrivacySettings(storage.getState().settings).currentUiContextMode === 'automatic'
                     ? latestAutomaticUiContext
                     : null;
-            const pendingContext = [
+            preparedPendingContext = [
                 ...(options?.context ? [options.context] : []),
                 ...(deferredTargetSessionContext ? [deferredTargetSessionContext] : []),
                 ...preparedAttemptContext,
                 ...(automaticUiContext ? [automaticUiContext] : []),
-                ...(boundTargetContext ? [boundTargetContext] : []),
-                ...(sharedContext ? [sharedContext] : []),
-                ...(pictureUnavailable
-                    ? ['The shared picture for this turn is unavailable. Say that you could not see it. Do not describe it from earlier pictures.']
-                    : []),
+                ...liveContext,
             ];
-            const nextPayloadText = userText;
             if (deferredTargetSessionContext) {
                 args.deferredTargetSessionContextBySessionId.set(sessionId, null);
             }
             if (latestAutomaticUiContext) {
                 args.latestAutomaticUiContextBySessionId.delete(sessionId);
             }
-            const payload = buildVoiceAgentTurnPayload({
-                sessionId,
-                userText: nextPayloadText,
-                pendingContext,
-            });
-            preparedPayloadText = payload.payloadText;
-            return preparedPayloadText;
+            return buildPayloadText(preparedPendingContext);
         };
 
         const retireAcceptedAttemptContext = (): void => {
@@ -160,8 +173,11 @@ export function createVoiceTurnStreaming(args: Readonly<{
                     .catch(() => ({ status: 'refused', code: 'observation_unavailable' } as const))
                 : null;
             const picture = prepared?.status === 'sent' ? prepared.result : undefined;
-            const nextUserText = await preparePayloadText(handle,
-                prepared?.status === 'refused' && prepared.code === 'observation_unavailable');
+            const pictureUnavailable = firstDispatch
+                ? prepared?.status === 'refused' && prepared.code === 'observation_unavailable'
+                : pictureUnavailableOnReplacement;
+            if (firstDispatch) pictureUnavailableOnReplacement = pictureUnavailable || picture !== undefined;
+            const nextUserText = await preparePayloadText(handle, pictureUnavailable);
             const submittedUserLocalId = options?.userTranscript?.localId;
             const transcriptBaseline = submittedUserLocalId
                 ? captureAssistantTextMessageBaseline(handle.rpcSessionId)
@@ -176,7 +192,7 @@ export function createVoiceTurnStreaming(args: Readonly<{
                     userText: nextUserText,
                     displayUserText,
                     picture,
-                    options,
+                    options: { ...options, onUserTranscriptAccepted },
                 })
                 : await handle.client.sendTurn({
                     sessionId: handle.rpcSessionId,
@@ -186,16 +202,15 @@ export function createVoiceTurnStreaming(args: Readonly<{
                     ...(picture ? { picture } : {}),
                     ...(options?.signal ? { signal: options.signal } : {}),
                     ...(options?.userTranscript ? { userTranscript: options.userTranscript } : {}),
-                    ...(options?.onUserTranscriptAccepted
-                        ? { onUserTranscriptAccepted: options.onUserTranscriptAccepted }
-                        : {}),
+                    onUserTranscriptAccepted,
                     ...(options?.onPreparedInstructionsFor
                         ? { onPreparedInstructionsFor: options.onPreparedInstructionsFor }
                         : {}),
                 });
             const toolTurn = { turnOrigin: options?.turnOrigin,
                 ...(options?.personTurnSeq !== undefined ? { personTurnSeq: options.personTurnSeq } : {}),
-                ...(options?.playHostText ? { playHostText: options.playHostText } : {}) };
+                ...(options?.playHostText ? { playHostText: options.playHostText } : {}),
+                ...(options?.onNativeActionResult ? { onNativeActionResult: options.onNativeActionResult } : {}) };
             if (handle.toolTurnContext) handle.toolTurnContext.current = toolTurn;
             let response: Awaited<ReturnType<typeof send>>;
             try {
@@ -236,12 +251,19 @@ export function createVoiceTurnStreaming(args: Readonly<{
         try {
             return await sendWithHandle(userText);
         } catch (error) {
+            // An accepted turn may have acted already, and its words are stored: a new Run would hear them twice.
+            if (!lastHandle || turnAccepted) throw error;
             if (isVoiceAgentRpcMethodUnavailable(error)) {
-                await clearStaleDaemonRunState(sessionId, lastHandle).catch(() => {});
+                await clearStaleDaemonRunState(lastHandle).catch(() => {});
                 args.resetCachedHandle(sessionId);
                 return await sendWithHandle(userText);
             }
-            if (!isVoiceAgentNotFoundError(error)) throw error;
+            const end = await readRefusedVoiceRunEnd(error, lastHandle, options?.signal);
+            if (end === 'stopped') {
+                const stopped = Object.assign(new Error(INPUT_STOPPED_BEFORE_READ, { cause: error }), { rpcErrorCode: INPUT_STOPPED_BEFORE_READ });
+                throw createVoiceTextTurnRejectedBeforeEffectError(stopped, PROVIDER_REJECTED_BEFORE_ACCEPTANCE);
+            }
+            if (end !== 'gone') throw error;
             args.resetCachedHandle(sessionId);
             return await sendWithHandle(userText);
         }

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import * as privacyKit from 'privacy-kit';
 import { ATMOSPHERE_PICTURE_MAX_EDGE } from '@happier-dev/brand/atmosphere';
-import { PublicProfilePreparedAtmosphereV1Schema, type PublicProfileAtmosphereV1,
+import { type PublicProfileAtmosphereV1,
     type PublicProfilePreparedAtmosphereV1 } from '@happier-dev/protocol/account/publicProfileAtmosphere';
 import { db } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
@@ -9,7 +9,7 @@ import { readPrivateFile, writePrivateFile } from '@/storage/blob/files';
 import { tryProcessImage } from '@/storage/blob/processImage';
 import { normalizePrivateFileKey } from '@/storage/privateFiles/privateFileKeys';
 import { log } from '@/utils/logging/log';
-import { captureAccountPrivateFileUploadInTx, settleAccountPrivateFileUploadInTx, deleteAccountPrivateFileUpload,
+import { captureAccountPrivateFileUploadInTx, settleAccountPrivateFileUploadInTx, deleteAccountPrivateFileUpload, deleteUnrecordedPrivateFile,
     publicProfilePictureWritingReuseKey, publicProfilePictureRejectedReuseKey,
     publicProfilePictureAppliedReuseKey } from '@/storage/privateFiles/accountPrivateFileCustody';
 
@@ -17,17 +17,17 @@ export interface PreparedPublicProfilePicture {
     readonly accountId: string;
     readonly atmosphere: PublicProfileAtmosphereV1;
     readonly uploadId: string | null;
+    /** The exact file of `uploadId`, for a candidate whose Account and entry are already gone. */
+    readonly uploadPath: string | null;
 }
 
 /** Normalize the reviewed copy and capture private-file custody before any external write. */
 export async function preparePublicProfilePicture(input: Readonly<{ accountId: string; atmosphere: PublicProfilePreparedAtmosphereV1 }>): Promise<
     { ok: true; prepared: PreparedPublicProfilePicture } | { ok: false; reason: 'invalid_picture' | 'account_unavailable' | 'storage_unavailable' }
 > {
-    const parsed = PublicProfilePreparedAtmosphereV1Schema.safeParse(input.atmosphere);
-    if (!parsed.success) return { ok: false, reason: 'invalid_picture' };
-    const atmosphere = parsed.data;
+    const { atmosphere } = input;
     if (atmosphere.source !== 'picture') {
-        return { ok: true, prepared: { accountId: input.accountId, atmosphere, uploadId: null } };
+        return { ok: true, prepared: { accountId: input.accountId, atmosphere, uploadId: null, uploadPath: null } };
     }
     const { content, ...picture } = atmosphere.picture;
     const processed = await tryProcessImage(Buffer.from(privacyKit.decodeBase64(content.base64)), {
@@ -42,7 +42,7 @@ export async function preparePublicProfilePicture(input: Readonly<{ accountId: s
             storedSizeBytes: BigInt(processed.image.bytes.byteLength) },
     }));
     if (!custody) return { ok: false, reason: 'account_unavailable' };
-    const prepared: PreparedPublicProfilePicture = { accountId: input.accountId, uploadId: custody.id,
+    const prepared: PreparedPublicProfilePicture = { accountId: input.accountId, uploadId: custody.id, uploadPath: path,
         atmosphere: { source: 'picture', picture: { ...picture, ref: { kind: 'publication', id: custody.id } } } };
     try {
         // The reviewed copy is deliberate public plaintext in either Account
@@ -70,15 +70,15 @@ export async function completePublicProfilePictureInTx(tx: Tx, prepared: Prepare
 
 /** Rejected Apply cannot delete an already committed image, even if its discard arrives late. */
 export async function discardPublicProfilePicture(prepared: PreparedPublicProfilePicture): Promise<void> {
-    if (!prepared.uploadId) return;
+    if (!prepared.uploadId || !prepared.uploadPath) return;
     const identity = { id: prepared.uploadId, accountId: prepared.accountId };
     await db.uploadedFile.updateMany({ where: { ...identity, reuseKey: publicProfilePictureWritingReuseKey },
         data: { reuseKey: publicProfilePictureRejectedReuseKey } });
-    const row = await db.uploadedFile.findFirst({
-        where: { ...identity, reuseKey: publicProfilePictureRejectedReuseKey },
-        select: { path: true, reuseKey: true },
-    });
-    if (row) await deleteAccountPrivateFileUpload({ ...identity, path: row.path, reuseKey: row.reuseKey });
+    const row = await db.uploadedFile.findUnique({ where: { id: identity.id }, select: { path: true, reuseKey: true } });
+    if (!row) await deleteUnrecordedPrivateFile(prepared.uploadPath);
+    else if (row.reuseKey === publicProfilePictureRejectedReuseKey) {
+        await deleteAccountPrivateFileUpload({ ...identity, path: row.path, reuseKey: row.reuseKey });
+    }
 }
 
 /** Retire only the displaced binding, atomically with replacement/unpublish at the publication owner. */

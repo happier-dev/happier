@@ -3,15 +3,14 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
 import { upsertPlainAccountSettingsV2 } from '../../src/testkit/accountSettings';
-import { createTestAuthMtls } from '../../src/testkit/auth';
-import { registerMachineIdentity } from '../../src/testkit/machineIdentity';
+import { registerPlainMachine } from '../../src/testkit/machineIdentity';
 import { repoRootDir } from '../../src/testkit/paths';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { startForwardedHeaderProxy } from '../../src/testkit/uiE2e/forwardedHeaderProxy';
+import { createPlainAccountToken, openAppWithPlainAccount, PLAIN_ACCOUNT_SERVER_ENV } from '../../src/testkit/uiE2e/plainAccountBrowser';
+import { secretBearingBrowserCapturePolicy } from '../../src/testkit/uiE2e/secretBearingBrowserCapture';
 import { gotoDomContentLoadedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
-import { seedDismissedPendingSetupIntent } from '../../src/testkit/uiE2e/pendingSetupIntent';
 import {
   createPlainSession,
   readSessionFolderDragSettings,
@@ -27,17 +26,14 @@ import { waitForInitialAppUi } from '../../src/testkit/uiE2e/waitForInitialAppUi
 
 import { sessionListRowTestId } from '../../src/testkit/uiE2e/sessionListRowTestId';
 
+test.use(secretBearingBrowserCapturePolicy);
+
 let rowServerId: string;
 const rowTestId = (sessionId: string) => sessionListRowTestId(rowServerId, sessionId);
 
 const run = createRunDirs({ runLabel: 'ui-e2e-session-list-ordering-mode' });
 
 const SEEDED_MACHINE_ID = 'seeded-session-list-ordering-machine';
-const IDENTITY_HEADERS = {
-  email: `session-list-ordering-${run.runId}@example.com`,
-  issuer: 'happier-ui-e2e-session-list-ordering',
-  fingerprint: `session-list-ordering-${run.runId}`,
-} as const;
 
 const SESSION_CREATE_TIMESTAMP_SEPARATION_MS = 35;
 const STORAGE_SCOPE = `e2e-session-list-ordering-${run.runId}`;
@@ -46,11 +42,13 @@ async function pauseForDistinctCreatedAt(): Promise<void> {
   await new Promise((resolvePause) => setTimeout(resolvePause, SESSION_CREATE_TIMESTAMP_SEPARATION_MS));
 }
 
-async function selectOrderingMode(page: Page, mode: 'custom' | 'created' | 'updated'): Promise<void> {
-  await page.getByTestId('session-list-ordering-menu-trigger').first().click();
-  const option = page.getByTestId(`session-list-ordering-mode-${mode}`);
-  await expect(option).toHaveCount(1, { timeout: 60_000 });
+async function selectListLayout(page: Page, layout: 'projects' | 'recent_activity'): Promise<void> {
+  await page.getByTestId('session-list-view-options-trigger').filter({ visible: true }).click();
+  const option = page.getByTestId(`dropdown-option-layout_${layout}`);
+  await expect(option).toBeVisible({ timeout: 60_000 });
   await option.click();
+  await page.keyboard.press('Escape');
+  await expect(option).toHaveCount(0);
 }
 
 async function waitForVisibleSessionOrder(page: Page, sessionIds: readonly string[]): Promise<string[]> {
@@ -65,7 +63,7 @@ async function waitForVisibleSessionOrder(page: Page, sessionIds: readonly strin
 }
 
 async function readFirstProjectGroupKey(page: Page): Promise<string> {
-  const testId = await page.locator('[data-testid^="session-list-project-header:"]').first().getAttribute('data-testid');
+  const testId = await page.locator('[data-testid^="session-list-project-header:"]:not([data-testid$=":rollup"]):not([data-testid$=":highlight"])').first().getAttribute('data-testid');
   const prefix = 'session-list-project-header:';
   if (!testId?.startsWith(prefix)) throw new Error('missing session list project header testID');
   return testId.slice(prefix.length);
@@ -128,9 +126,7 @@ test.describe('ui e2e: session list ordering mode', () => {
   let server: StartedServer | null = null;
   let ui: StartedUiWeb | null = null;
   let uiBaseUrl: string | null = null;
-  let proxyStop: (() => Promise<void>) | null = null;
   let token: string | null = null;
-  let uiServerUrl: string | null = null;
 
   test.beforeAll(async () => {
     test.setTimeout(resolveUiWebBeforeAllTimeoutMs(process.env));
@@ -140,75 +136,28 @@ test.describe('ui e2e: session list ordering mode', () => {
     server = await startServerLight({
       testDir: suiteDir,
       dbProvider: 'sqlite',
-      extraEnv: {
-        HAPPIER_BUILD_FEATURES_DENY: 'sharing.contentKeys',
-        HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '0',
-        HAPPIER_FEATURE_SESSIONS_FOLDERS__ENABLED: '1',
-
-        HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '1',
-        HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
-        HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
-
-        HAPPIER_FEATURE_AUTH_MTLS__ENABLED: '1',
-        HAPPIER_FEATURE_AUTH_MTLS__MODE: 'forwarded',
-        HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: '1',
-        HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION: '1',
-        HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE: 'san_email',
-        HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_EMAIL_DOMAINS: 'example.com',
-        HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_ISSUERS: IDENTITY_HEADERS.issuer,
-        HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_EMAIL_HEADER: 'x-happier-client-cert-email',
-        HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_ISSUER_HEADER: 'x-happier-client-cert-issuer',
-        HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FINGERPRINT_HEADER: 'x-happier-client-cert-sha256',
-
-        HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_ENABLED: '1',
-        HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_PROVIDER_ID: 'mtls',
-      },
+      extraEnv: { ...PLAIN_ACCOUNT_SERVER_ENV, HAPPIER_FEATURE_SESSIONS_FOLDERS__ENABLED: '1' },
     });
 
-    const proxy = await startForwardedHeaderProxy({
-      targetBaseUrl: server.baseUrl,
-      identityHeaders: {
-        'x-happier-client-cert-email': IDENTITY_HEADERS.email,
-        'x-happier-client-cert-issuer': IDENTITY_HEADERS.issuer,
-        'x-happier-client-cert-sha256': IDENTITY_HEADERS.fingerprint,
-      },
-    });
-    proxyStop = proxy.stop;
-    uiServerUrl = proxy.baseUrl;
-
-    const auth = await createTestAuthMtls(server.baseUrl, {
-      email: IDENTITY_HEADERS.email,
-      issuer: IDENTITY_HEADERS.issuer,
-      fingerprint: IDENTITY_HEADERS.fingerprint,
-    });
-    token = auth.token;
+    token = await createPlainAccountToken(server.baseUrl);
     await upsertPlainAccountSettingsV2({
       baseUrl: server.baseUrl,
       token,
       settings: {
         experiments: true,
         featureToggles: { 'sessions.folders': true },
-        sessionFolderViewModeV1: 'tree',
-        sessionListActiveGroupingV1: 'project',
-        sessionListInactiveGroupingV1: 'project',
-        sessionListOrderingModeV1: 'custom',
       },
     });
-    await registerMachineIdentity({
-      baseUrl: server.baseUrl,
-      token,
-      machineId: SEEDED_MACHINE_ID,
-      metadata: 'session-list-ordering-machine',
-    });
+    await registerPlainMachine({ baseUrl: server.baseUrl, token, machineId: SEEDED_MACHINE_ID });
 
-    rowServerId = await resolveCanonicalServerIdForUi(proxy.baseUrl);
+    rowServerId = await resolveCanonicalServerIdForUi(server.baseUrl);
 
     ui = await startUiWeb({
       testDir: suiteDir,
       env: {
         ...process.env,
         EXPO_PUBLIC_DEBUG: '1',
-        EXPO_PUBLIC_HAPPY_SERVER_URL: proxy.baseUrl,
+        EXPO_PUBLIC_HAPPY_SERVER_URL: server.baseUrl,
         EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: STORAGE_SCOPE,
         HAPPIER_E2E_UI_WEB_MODE: 'export',
       },
@@ -220,13 +169,12 @@ test.describe('ui e2e: session list ordering mode', () => {
   test.afterAll(async () => {
     test.setTimeout(120_000);
     await ui?.stop().catch(() => {});
-    await proxyStop?.().catch(() => {});
     await server?.stop().catch(() => {});
   });
 
-  test('switches updated and custom modes without mutating dormant custom order', async ({ page }) => {
+  test('keeps the custom Project order while the list shows Recent activity', async ({ page }) => {
     test.setTimeout(720_000);
-    if (!server || !uiBaseUrl || !token || !uiServerUrl) throw new Error('missing server/ui fixtures');
+    if (!server || !uiBaseUrl || !token) throw new Error('missing server/ui fixtures');
 
     const rootPath = repoRootDir();
     const oldestSessionId = await createPlainSession({
@@ -257,9 +205,7 @@ test.describe('ui e2e: session list ordering mode', () => {
     });
 
     await page.setViewportSize({ width: 1440, height: 900 });
-    await seedDismissedPendingSetupIntent(page, STORAGE_SCOPE);
-    await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/?happier_hmr=0`, 300_000);
-    await waitForInitialAppUi({ page, timeoutMs: 180_000 });
+    await openAppWithPlainAccount(page, { uiBaseUrl, serverBaseUrl: server.baseUrl, serverId: rowServerId, storageScope: STORAGE_SCOPE, token });
 
     await expect(page.getByTestId(rowTestId(oldestSessionId))).toHaveCount(1, { timeout: 120_000 });
     await expect(page.getByTestId(rowTestId(middleSessionId))).toHaveCount(1, { timeout: 120_000 });
@@ -277,7 +223,7 @@ test.describe('ui e2e: session list ordering mode', () => {
     ];
 
     const projectGroupKey = await readFirstProjectGroupKey(page);
-    const serverId = await resolveCanonicalServerIdForUi(uiServerUrl);
+    const serverId = rowServerId;
     const customOrderMap = {
       [projectGroupKey]: customOrder.map((sessionId) => sessionOrderKey(serverId, sessionId)),
     };
@@ -305,11 +251,11 @@ test.describe('ui e2e: session list ordering mode', () => {
     const customOrderSnapshot = (await readSessionFolderDragSettings(organizationRouteParams)).sessionListGroupOrderV1;
     expect(Object.values(customOrderSnapshot).some((keys) => Array.isArray(keys) && keys.length >= 2)).toBe(true);
 
-    await selectOrderingMode(page, 'updated');
+    await selectListLayout(page, 'recent_activity');
     await expectVisibleSessionOrder(page, baselineDateOrder);
     expect((await readSessionFolderDragSettings(organizationRouteParams)).sessionListGroupOrderV1).toEqual(customOrderSnapshot);
 
-    await selectOrderingMode(page, 'custom');
+    await selectListLayout(page, 'projects');
     await expectVisibleSessionOrder(page, customOrder);
     expect((await readSessionFolderDragSettings(organizationRouteParams)).sessionListGroupOrderV1).toEqual(customOrderSnapshot);
   });

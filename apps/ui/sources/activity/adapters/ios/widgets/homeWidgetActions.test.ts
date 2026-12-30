@@ -108,7 +108,7 @@ it('marks this exact unseen Workflow failure through the Run read-state Action',
     });
 });
 
-it.each(['approve', 'retry', 'choices'] as const)('projects the Workflow %s case for cold-launch actions', async kind => {
+it.each(['approve', 'retry', 'choices', 'structured', 'plan'] as const)('projects the Workflow %s case for cold-launch actions', async kind => {
     const held = kind !== 'retry';
     const summary = createWorkflowRunSummaryFixture({
         id: 'run', state: held ? 'running' : 'failed', ownerAccountId: requester.accountId, revision: 9,
@@ -124,9 +124,13 @@ it.each(['approve', 'retry', 'choices'] as const)('projects the Workflow %s case
     const available = { kind: 'available' as const };
     const unavailable = { kind: 'unavailable' as const, reason: 'invocation_not_recoverable' as const };
     const detail = { index, parentRevision: 9, progress: { kind: 'happier.workflow-progress.v1',
-        blockKind: (held ? 'wait' : 'step') as 'wait' | 'step' | 'root', attempt: index.attempt, logicalInvocationRecordId: index.id,
-        invocationPath: { blockId: 'step', scope: [] },
-        ...(kind === 'choices' ? { wait: { choices: [{ id: 'ship', label: 'Ship' }] } } : {}) },
+        blockKind: (held && kind !== 'structured' && kind !== 'plan' ? 'wait' : 'step') as 'wait' | 'step' | 'root',
+        attempt: index.attempt, logicalInvocationRecordId: index.id, invocationPath: { blockId: 'step', scope: [] },
+        ...(kind === 'choices' ? { wait: { choices: [{ id: 'ship', label: 'Ship' }] } } : {}),
+        ...(kind === 'structured' || kind === 'plan' ? {
+            resultContract: { kind: 'json', schema: { type: 'object' } },
+            result: kind === 'structured' ? { document: 'Release notes', status: 'Verified on staging' } : { document: 'Release plan' },
+        } : {}) },
         recoveryAvailability: { retry: { ...available, causalInvocationIds: ['invocation'] },
             continueSameConversation: unavailable as typeof unavailable | typeof available,
             continueFreshAgent: available as typeof unavailable | typeof available,
@@ -146,11 +150,11 @@ it.each(['approve', 'retry', 'choices'] as const)('projects the Workflow %s case
     const execute = createFrontDoorActionExecute({ execute: read });
     const offered = await readHomeWidgetWorkflowAction(subject!, execute, new AbortController().signal);
     const actions = projectHomeWidgetSnapshot(offered, false).actions;
-    if (kind === 'choices') {
+    if (kind === 'choices' || kind === 'plan') {
         expect(actions?.find(action => action.kind === 'approve')).toBeUndefined();
         return;
     }
-    const target = actions?.find(action => action.kind === kind)?.target;
+    const target = actions?.find(action => action.kind === (held ? 'approve' : 'retry'))?.target;
     expect(target).toEqual(expect.any(String));
     const tap = (account = requester) => resolveActivityInteractionCommand({
         actionIdentifier: target!, surfaceName: 'HappierWidget.workflow', defaultActionIdentifier: '', data: {},

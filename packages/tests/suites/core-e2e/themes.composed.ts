@@ -335,8 +335,10 @@ async function firstKeep(name: string, draft = document(name)) {
 async function rejectSecondArtifactInsert() {
     // Accept the first face, then reject the second face and its automatic
     // write retries until the test releases the fault for an explicit retry.
+    const databaseUrl = server!.databaseUrl;
+    if (!databaseUrl) throw new Error('The Themes Home has no fixture database URL');
     const database = await (await import('../../../../apps/server/sources/storage/prismaClientConstruction'))
-        .createDbMaintenanceClient('postgres', process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL!);
+        .createDbMaintenanceClient('postgres', databaseUrl);
     const name = `themes_${randomUUID().replaceAll('-', '')}`;
     const close = async () => {
         try {

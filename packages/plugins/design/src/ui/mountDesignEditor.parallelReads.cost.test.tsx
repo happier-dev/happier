@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+// @vitest-environment-options {"resources":"usable"}
 import { act } from 'react';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { JsonValue } from '@happier-dev/plugin-sdk';

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { readVoicePrivacySettings } from './readVoicePrivacySettings';
+import { voicePrivacySettingsParse } from './voiceSettings';
 
 describe('readVoicePrivacySettings', () => {
     it('reads privacy without traversing unrelated provider configuration', () => {
@@ -29,8 +30,21 @@ describe('readVoicePrivacySettings', () => {
         expect(providerValueReads).toBe(0);
     });
 
-    it('fails every provider-bound share bit closed when privacy settings are absent or malformed', () => {
-        for (const settings of [null, { voice: { privacy: {} } }, { voice: { privacy: 'invalid' } }]) {
+    it('shares by the settings defaults while the person has made no choice', () => {
+        const defaults = voicePrivacySettingsParse(undefined);
+        expect(readVoicePrivacySettings({ voice: { privacy: {} } })).toMatchObject({
+            shareSessionSummary: defaults.shareSessionSummary,
+            shareRecentMessages: defaults.shareRecentMessages,
+            shareToolNames: false,
+            sharePermissionRequests: false,
+            shareDeviceInventory: false,
+            shareFilePaths: false,
+            shareToolArgs: false,
+        });
+    });
+
+    it('fails every provider-bound share bit closed when the settings cannot be read', () => {
+        for (const settings of [null, { voice: { privacy: null } }, { voice: { privacy: 'invalid' } }]) {
             expect(readVoicePrivacySettings(settings)).toMatchObject({
                 shareSessionSummary: false,
                 shareRecentMessages: false,
@@ -51,9 +65,9 @@ describe('readVoicePrivacySettings', () => {
         }).sharePermissionRequests).toBe(true);
     });
 
-    it('retains the independently parsed current UI context mode while provider-bound share bits fail closed', () => {
+    it('retains the independently parsed current UI context mode while malformed share bits fail closed', () => {
         const privacy = readVoicePrivacySettings({
-            voice: { privacy: { currentUiContextMode: 'automatic' } },
+            voice: { privacy: { currentUiContextMode: 'automatic', shareSessionSummary: 'true', shareRecentMessages: null } },
         });
 
         expect(privacy.currentUiContextMode).toBe('automatic');

@@ -101,6 +101,8 @@ could not be confirmed shows **Outcome unknown**. Check the session before
 trying again: it may already have resumed. Happier does not automatically retry
 that request or treat a Ready label as confirmation that its reply arrived.
 
+In 0.3 development builds, send from the composer or with `happier session send` to take an archived Session out of the archive and continue it in one step. The usual permission to unarchive the Session applies. If the Home refuses, the composer keeps your draft and shows the reason.
+
 ## CLI behavior
 
 Happier CLI exposes two main workflows for resume.
@@ -134,6 +136,8 @@ Use:
 - `--resumable` to show only sessions that can currently be resumed
 - `--plain` for the older one-line output format
 - `--json` for scripting
+
+In current development builds, the list and the resume picker both use the installed Agent plugin's declared resume support. To resume a stopped session, you also need its recorded native resume ID.
 
 ### Resume interactively
 
@@ -179,7 +183,7 @@ In development builds, use `--background` when the session should stay online af
 happier resume <session-id> --background
 ```
 
-Pass a full session ID or an unambiguous prefix. The session’s machine must have a reachable Happier daemon. Happier waits for the daemon to confirm the session is ready, then returns to your shell. If the daemon cannot resume the session, the command exits with an error.
+Pass a full session ID or an unambiguous prefix. The command returns when the resume request is accepted. Follow the link it prints to check the session in the app. If the request is refused, the command exits with an error.
 
 ## Resume a folderless session
 

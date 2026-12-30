@@ -148,6 +148,8 @@ export type QualifiedAccountDetailViewProps = Readonly<{
     signInFlow?: React.ReactNode;
     /** How the account signed in ("Signed in with a code") and when a session last used it. */
     authenticationModeTitle?: string | null;
+    /** Connecting only saved the key; until a use is known, the page doesn't call it connected. */
+    keyCheckedAtFirstUse?: boolean;
     /** Held authentication evidence; absence is unknown, including native imports. */
     authenticationProvenance?: QualifiedConnectedAccountProfileV4['authenticationProvenance'];
     /** The provenance Machine's name when this Home knows it; otherwise the row says when, not where. */
@@ -281,6 +283,9 @@ export const QualifiedAccountDetailView = React.memo(function QualifiedAccountDe
     const factSeparator = <Text style={stylesheet.factSeparator} accessibilityElementsHidden importantForAccessibility="no">·</Text>;
     const connectionTest = props.testConnection;
     const connectionTestTitle = t('connectedServicesSettings.testConnection');
+    const noConnectionTest = status === 'connected' && !connectionTest
+        ? t('connectedServicesSettings.detailNoConnectionTest')
+        : undefined;
     // A key has no sign-in (lab `muse-accounts` A1): Replace lives with the key and the page ends with "Remove key".
     const isKey = props.accessMode?.kind === 'apiKey';
     const disconnectTitle = isKey ? t('connectedServicesSettings.detailRemoveKey') : t('connectedServicesSettings.detailRemoveAccount');
@@ -411,7 +416,11 @@ export const QualifiedAccountDetailView = React.memo(function QualifiedAccountDe
                             ...(isKey && connectionTest ? [{ id: 'test-connection', title: connectionTestTitle,
                                 disabled: Boolean(connectionTest.disabledReason), loading: connectionTest.pending,
                                 subtitle: connectionTest.disabledReason ?? connectionTest.message,
+                                keepMenuOpen: true,
                                 onSelect: () => connectionTest.run() }] : []),
+                            ...(isKey && noConnectionTest ? [{
+                                id: 'test-connection-unavailable', title: noConnectionTest, disabled: true, onSelect: () => {},
+                            }] : []),
                             ...(share && compact ? [{ id: 'share', testID: `${testID}:share`, title: t('secretsSettings.share'), onSelect: (intent?: PageHeaderMenuIntent) => share(intent?.anchor) }] : []),
                             ...(onDisconnect ? [{
                                 id: 'disconnect', testID: `${testID}:menu:disconnect`, title: disconnectTitle,
@@ -454,7 +463,9 @@ export const QualifiedAccountDetailView = React.memo(function QualifiedAccountDe
                         subtitle={[
                             signedOut ? t('connectedServicesSettings.detailSignInNeeded') : null,
                             ...(signInFacts.length > 0 ? signInFacts : [lastUsedFact]),
-                        ].filter(Boolean).join(' · ') || (status && !signedOut ? resolveConnectedAccountCredentialStatusLabel(status) : undefined)}
+                        ].filter(Boolean).join(' · ') || (status === 'connected' && props.keyCheckedAtFirstUse
+                            ? t('connectedServicesSettings.keySavedCheckedAtFirstUse')
+                            : status && !signedOut ? resolveConnectedAccountCredentialStatusLabel(status) : undefined)}
                         mode="info"
                         showChevron={false}
                         // Signed out, the banner above owns Sign in again; a running sign-in owns this section.
@@ -490,6 +501,10 @@ export const QualifiedAccountDetailView = React.memo(function QualifiedAccountDe
                             onPress={() => { void connectionTest.run(); }}
                         />}
                         rightElementOutsidePressable
+                    /> : noConnectionTest ? <Item
+                        title={noConnectionTest}
+                        mode="info"
+                        showChevron={false}
                     /> : null}
                     {/* A fact, not a control: the key exists because the account connected; its value stays sealed. */}
                     {props.includedApiKey ? <Item

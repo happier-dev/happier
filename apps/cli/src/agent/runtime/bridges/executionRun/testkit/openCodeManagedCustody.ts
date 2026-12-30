@@ -35,6 +35,7 @@ export async function createOpenCodeManagedCustodyFixture(requester: RequesterWo
     const promptResponse = createDeferred();
     const exit = createDeferred<PluginProcessResult['termination']>();
     const observedExit = createDeferred();
+    const observedProcessReadFailure = createDeferred();
     const requestsAfterExit: string[] = [];
     let processExited = false;
     const eventStreams = new Set<ServerResponse>();
@@ -154,6 +155,9 @@ export async function createOpenCodeManagedCustodyFixture(requester: RequesterWo
                     processExited = true;
                     observedExit.resolve();
                 }
+                if (snapshot.diagnostics.some(diagnostic => diagnostic.code === 'plugin_managed_server_process_failed')) {
+                    observedProcessReadFailure.resolve();
+                }
             });
             return handle;
         } },
@@ -169,6 +173,10 @@ export async function createOpenCodeManagedCustodyFixture(requester: RequesterWo
         },
         releaseInventory: () => inventoryResponse.resolve(),
         promptReceived: promptReceived.promise,
+        async failProcessObservation() {
+            exit.reject(new Error('The OS process observation failed'));
+            await observedProcessReadFailure.promise;
+        },
         async exitProcess() {
             exit.resolve({ observed: { kind: 'exit', exitCode: 1 }, requestedBy: { kind: 'none' } });
             await observedExit.promise;

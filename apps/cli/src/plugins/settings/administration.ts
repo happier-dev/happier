@@ -27,6 +27,7 @@ import { createProductionPluginSettingsHostFactory } from '@/plugins/runtime/inv
 import { createStablePluginEventsBroker } from '@/plugins/runtime/invocation/services/events';
 import { resolveMergedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
+import { resolvePluginManifestSettingsContributions } from '@/plugins/settings/manifestSettings';
 import { resolveNotificationChannelSettingsContributions } from '@/plugins/settings/notificationChannelSettings';
 import { admitLocalSettingsDeclarations } from '@/plugins/settings/localSettingsContributions';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -550,8 +551,7 @@ async function accountSettingsService(params: Readonly<{
   const dependencies = accountStorageDependencies(account);
   const source = release ? {
     version: release.normalizedManifest.version,
-    settings: (release.normalizedManifest.contributes.settings ?? [])
-      .map(definition => ({ pluginId: params.pluginId, definition })),
+    settings: resolvePluginManifestSettingsContributions(release.normalizedManifest),
   } : await readLocalAccountSettingsDeclaration(params, dependencies);
   assertCurrent(params.signal);
   const admission = admitLocalSettingsDeclarations({ settings: source.settings, pluginId: params.pluginId });
@@ -1020,6 +1020,10 @@ async function executeSecretAction(params: Readonly<{
   if (declaration.custody === 'account') {
     if (params.input.canonicalOrigin !== undefined) {
       administrationError('invalid_arguments', 'Native origin routing does not apply to Account secret custody.');
+    }
+    if (params.actionId !== 'plugins.settings.secret.status'
+      && (params.input.secretDaemonTarget || params.input.target?.kind === 'daemon')) {
+      administrationError('invalid_arguments', 'This secret belongs to the Account, not to one computer. Leave the computer out to change it for the Account.');
     }
     const resolved = await accountSecretCustody({
       account: params.account,

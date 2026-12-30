@@ -21,6 +21,8 @@ vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
 installDisconnectedServerSocketBoundary();
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+const { Modal } = await import('@/modal');
 const { machineResourceStore } = await import('@/sync/domains/machines/resources/machineResourceStore');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const resourceRpc = vi.hoisted(() => vi.fn());
@@ -215,6 +217,25 @@ describe('SidebarMachinesPopoverContent', () => {
         standardCleanup();
         machineResourceStore.reset(); resourceRpc.mockReset();
         await connection.dispose();
+    });
+
+    it('counts work only on machines in the unsearched roster', async () => {
+        const sessions = [workingOn('other-work', 'other-machine')];
+        state.source = source(sessions);
+        state.managed = {}; state.pools = [];
+        state.groups = [{ serverId: HOME, accountScope: SCOPE, serverName: 'Home A', status: 'idle', machines: [machine('mine')] }];
+        await act(async () => {
+            storage.setState({ isDataReady: true });
+            storage.getState().applyServerScopedSessionListRows(HOME, sessions.map(session => buildSessionListRenderableFromSession(session)),
+                { source: 'ordinary', mode: 'append' });
+        });
+        const screen = await renderPopover();
+        expect(screen.findByTestId(`sidebar-machines-row.${HOME}.mine`)).not.toBeNull();
+        expect(screen.findByTestId('sidebar-machines-working')).toBeNull();
+        await screen.unmount();
+        state.groups = [{ ...state.groups[0]!, machines: [machine('mine'), machine('other-machine')] }];
+        const both = await renderPopover();
+        expect(both.findByTestId('sidebar-machines-working')?.props.children).toBe('machineDetailPage.work.working:1');
     });
 
     it('uses batched presence for rows and commits nothing on an unchanged presence tick', async () => {
@@ -592,6 +613,21 @@ describe('SidebarMachinesPopoverContent', () => {
         await act(async () => { screen.findByTestId('sidebar-machines-search-offline')!.props.onPress(); });
         expect(screen.findByTestId('sidebar-machines-search-header')).toBeNull();
         expect(screen.findByTestId(`sidebar-machines-offline.row.machine:${HOME}:nl-old`)).toBeTruthy();
+    });
+
+    it('opens the same offline machines counted by a hostname search', async () => {
+        const renamed = machine('renamed');
+        state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle', machines: [
+            machine('online'), { ...renamed, active: false, activeAt: 1,
+                metadata: { ...renamed.metadata!, host: 'older-hostname' } },
+        ] }];
+        state.managed = {};
+        state.pools = [];
+        const screen = await renderPopover();
+        await screen.pressByTestIdAsync('sidebar-machines-search');
+        await act(async () => { typing(screen, 'sidebar-machines-search-header')('older-hostname'); });
+        await screen.pressByTestIdAsync('sidebar-machines-search-offline');
+        expect(screen.findByTestId(`sidebar-machines-offline.row.machine:${HOME}:renamed`)).toBeTruthy();
     });
 
     it('counts each searched section against its own machines, not the whole fleet', async () => {
@@ -1059,6 +1095,76 @@ describe('SidebarMachinesPopoverContent', () => {
         } finally { instrument.mockRestore(); }
     });
 
+    it('keeps the next Guard receipt available while the previous Undo settles', async () => {
+        const guarded = (entryId: string) => machine('mine', { storageMode: 'plain', daemonState: { resources: {
+            v: 1, vitals: { state: 'reporting' },
+            host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 },
+            attention: { level: 'calm', reasons: [] },
+            lastAutomaticAction: { at: Date.now(), kind: 'stopped_session', entryId, undoable: true, facts: { rule: 'idle_sessions' } },
+        } } });
+        state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle',
+            machines: [guarded('first')] }];
+        state.source = source([]);
+        const firstReply = createDeferred<{ ok: true }>();
+        resourceRpc.mockImplementation(async ({ method, payload }) => {
+            if (method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_UNDO) {
+                return payload && typeof payload === 'object' && 'entryId' in payload && payload.entryId === 'first'
+                    ? firstReply.promise : { ok: true };
+            }
+            throw new Error(`Unexpected ${method}`);
+        });
+        const screen = await renderPopover();
+        const undo = `sidebar-machines-guard.${HOME}.mine.undo`;
+        try {
+            await screen.pressByTestIdAsync(undo);
+            await vi.waitFor(() => expect(resourceRpc).toHaveBeenCalledWith(expect.objectContaining({
+                method: RPC_METHODS.MACHINES_GUARD_ACTIVITY_UNDO, payload: expect.objectContaining({ entryId: 'first' }),
+            })));
+            const next = guarded('second');
+            state.groups = [{ ...state.groups[0]!, machines: [next] }];
+            await act(async () => {
+                await publishMachineInventoryForTest(SCOPE, [next]);
+                publishMachineActivityForTest([next]);
+            });
+            const { SidebarMachinesPopoverContent } = await import('./SidebarMachinesPopoverContent');
+            await screen.update(<SidebarMachinesPopoverContent close={() => {}} maxHeight={520} />);
+            await act(async () => { firstReply.resolve({ ok: true }); });
+            expect(screen.findByTestId(undo)).not.toBeNull();
+            expect(screen.findByTestId(undo)?.props.disabled).toBeFalsy();
+            await screen.pressByTestIdAsync(undo);
+            await vi.waitFor(() => expect(resourceRpc).toHaveBeenCalledWith(expect.objectContaining({
+                method: RPC_METHODS.MACHINES_GUARD_ACTIVITY_UNDO, payload: expect.objectContaining({ entryId: 'second' }),
+            })));
+        } finally { await screen.unmount(); }
+    });
+
+    it('explains a refused Guard Undo and leaves the receipt available', async () => {
+        const lastAutomaticAction = { at: Date.now(), kind: 'stopped_session' as const,
+            entryId: 'already-undone', undoable: true, facts: { rule: 'idle_sessions' as const } };
+        state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle',
+            machines: [machine('mine', { storageMode: 'plain', daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
+                host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 }, attention: { level: 'calm', reasons: [] }, lastAutomaticAction } } })] }];
+        state.source = source([]);
+        resourceRpc.mockImplementation(async ({ method }) => {
+            if (method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_UNDO) {
+                return { ok: false, errorCode: 'activity_entry_unavailable', error: 'activity_entry_unavailable' };
+            }
+            throw new Error(`Unexpected ${method}`);
+        });
+        vi.mocked(Modal.alert).mockClear();
+        const screen = await renderPopover();
+        const undo = `sidebar-machines-guard.${HOME}.mine.undo`;
+        await screen.pressByTestIdAsync(undo);
+        await vi.waitFor(() => expect(resourceRpc).toHaveBeenCalledWith(expect.objectContaining({
+            method: RPC_METHODS.MACHINES_GUARD_ACTIVITY_UNDO,
+            payload: expect.objectContaining({ machineId: 'mine', entryId: 'already-undone' }),
+        })));
+        await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith('machineGuard.activity.title', 'errors.actionTargetUnavailable'));
+        const button = screen.findByTestId(undo);
+        expect(button).not.toBeNull();
+        expect(button?.props.disabled).toBeFalsy();
+    });
+
     it('names the popover by what needs a look and lists that machine first under Needs you, not again below', async () => {
         const resources = { v: 1, vitals: { state: 'reporting' }, host: { logicalCores: 8, memoryTotalBytes: 2 ** 34, bootedAt: 1 },
             attention: { level: 'needs_you', reasons: [{ key: 'memory', level: 'needs_you', since: Date.now() - 60_000, metric: 'memory',
@@ -1281,6 +1387,19 @@ describe('SidebarMachinesPopoverContent', () => {
         expect(addPathDemand).toHaveBeenCalledTimes(0);
     });
 
+    it('keeps an existing memberless Pool accessible alongside the empty machine invitation', async () => {
+        state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle', machines: [] }];
+        state.managed = {};
+        state.pools = [{ pool: { ...pool.pool, members: [] },
+            availability: { state: 'known', connectedCount: 0, enabledCount: 0 } }];
+        const screen = await renderPopover();
+        expect(screen.findByTestId('sidebar-machines-add-this-computer')).toBeTruthy();
+        const poolRow = `settings.machinePools.row.${HOME}.${pool.pool.id}`;
+        expect(screen.findByTestId(poolRow)).toBeTruthy();
+        await screen.pressByTestIdAsync(poolRow);
+        expect(routerPush).toHaveBeenLastCalledWith(`/settings/machines/pools/${pool.pool.id}?serverId=${HOME}`);
+    });
+
     it('invites adding this computer when there is no machine', async () => {
         state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle', machines: [] }];
         state.managed = {};
@@ -1311,7 +1430,7 @@ describe('SidebarMachinesPopoverContent', () => {
         try {
             await act(async () => machineResourceStore.read({ ...SCOPE, expectedAccountId: SCOPE.accountId, machineId: 'mine', view: 'summary' }));
             const row = () => screen.findByTestId(`sidebar-machines-row.${HOME}.mine.summary`)!;
-            const meterValues = () => row().findAllByType(CapacityBar).map(meter => Math.round(meter.props.value * 100));
+            const meterValues = () => row().findAllByType(CapacityBar).map(meter => Math.round(meter.props.value! * 100));
             expect(meterValues()).toEqual([20, 20, 40]);
             expect(row().findAllByType(StackedSeriesChart)).toHaveLength(0);
             await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryStyle: 'sparklines' }));

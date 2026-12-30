@@ -300,6 +300,55 @@ describe('target composer attachment registry', () => {
     }
   });
 
+  it('resolves a Session turn through a V2-only attachment registration', async () => {
+    const resolveForDispatchV2 = vi.fn(async (
+      request: ComposerAttachmentResolveRequestV2,
+      context: PluginScopedInvocationContextV1,
+    ) => {
+      expect(request).toEqual({
+        scope: { kind: 'session', sessionId: resolveRequest.sessionId },
+        localId: resolveRequest.localId,
+        attachments: resolveRequest.attachments,
+      });
+      expect(context.scope).toEqual(request.scope);
+      return {
+        attachments: request.attachments.map(({ instanceId }) => ({
+          instanceId, status: 'ready' as const, context: 'Session context',
+        })),
+      };
+    });
+    const subject = fixture({ resolveForDispatch: undefined, resolveForDispatchV2 });
+
+    await expect(subject.registry.resolveForDispatch({
+      attachment: ATTACHMENT,
+      request: resolveRequest,
+      signal: new AbortController().signal,
+    })).resolves.toEqual({
+      attachments: resolveRequest.attachments.map(({ instanceId }) => ({
+        instanceId, status: 'ready', context: 'Session context',
+      })),
+    });
+  });
+
+  it('classifies a throwing Session attachment callback as a non-retryable plugin failure', async () => {
+    const subject = fixture({
+      resolveForDispatch: undefined,
+      resolveForDispatchV2: async () => {
+        throw new Error('plugin-internal fixture detail');
+      },
+    });
+
+    await expect(subject.registry.resolveForDispatch({
+      attachment: ATTACHMENT,
+      request: resolveRequest,
+      signal: new AbortController().signal,
+    })).rejects.toMatchObject({
+      code: 'composer_attachment_callback_failed',
+      retryable: false,
+      message: 'Composer attachment dispatch callback failed',
+    });
+  });
+
   it('uses only the V2 callback for detached execution and exposes no fabricated Session', async () => {
     const resolveForDispatchV2 = vi.fn(async (
       request: ComposerAttachmentResolveRequestV2,
@@ -337,7 +386,13 @@ describe('target composer attachment registry', () => {
       ],
     });
     expect(resolveForDispatchV2).toHaveBeenCalledOnce();
-    expect(subject.runtime.resolveForDispatch).toBeUndefined();
+    const legacy = fixture({ resolveForDispatchV2: undefined });
+    await expect(legacy.registry.resolveForDispatch({
+      attachment: ATTACHMENT,
+      request,
+      signal: new AbortController().signal,
+    })).rejects.toMatchObject({ code: 'composer_attachment_callback_unavailable' });
+    expect(legacy.runtime.resolveForDispatch).not.toHaveBeenCalled();
     expect(subject.createInvocationContext).toHaveBeenCalledWith(expect.objectContaining({
       scope: { kind: 'execution_run', executionRunId: 'run-1' },
     }));

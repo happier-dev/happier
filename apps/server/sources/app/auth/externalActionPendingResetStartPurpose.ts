@@ -4,6 +4,7 @@ import {
     PendingResetStartSetInputV1Schema,
     type PendingResetStartBindingV1,
 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { SESSION_PENDING_AUTOMATED_INPUT_FIELDS_V1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { projectExternalActionPendingResetStartReadPurposeDigestV1, type ExternalActionPendingResetStartAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { QualifiedConnectedServiceUsageSourceV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
@@ -22,15 +23,17 @@ export function readExternalActionPendingResetStartPurpose(input: Readonly<{
         const initial = /^\/v2\/sessions\/([^/?]+)\/pending$/u.exec(input.path);
         if (!initial || typeof input.body !== 'object' || input.body === null || Array.isArray(input.body)) return null;
         const body = input.body as Readonly<Record<string, unknown>>;
-        if (Object.keys(body).some(key => !['localId', 'content', 'ciphertext', 'messageRole', 'targetMachineId', 'requestedAction'].includes(key))
+        if (Object.keys(body).some(key => !['localId', 'content', 'ciphertext', 'messageRole', 'targetMachineId', 'requestedAction', 'usageTimingV1', 'automatedInput'].includes(key))
             || Object.hasOwn(body, 'content') === Object.hasOwn(body, 'ciphertext')
-            || body.messageRole !== undefined && body.messageRole !== 'user') return null;
+            || body.messageRole !== undefined && body.messageRole !== 'user'
+            || !SESSION_PENDING_AUTOMATED_INPUT_FIELDS_V1.automatedInput.safeParse(body.automatedInput).success) return null;
         const action = PendingRequestedActionV1Schema.safeParse(body.requestedAction);
         if (!action.success || action.data.kind !== 'reset_start') return null;
         try {
             const parsed = PendingResetStartSetInputV1Schema.safeParse({ sessionId: decodeURIComponent(initial[1]),
                 localId: body.localId, reset: action.data.reset, initialInput: {
                     content: Object.hasOwn(body, 'content') ? body.content : { t: 'encrypted', c: body.ciphertext },
+                    usageTimingV1: body.usageTimingV1,
                     ...(body.targetMachineId !== undefined ? { targetMachineId: body.targetMachineId } : {}),
                 } });
             return parsed.success ? { sessionId: parsed.data.sessionId, localId: parsed.data.localId, reset: parsed.data.reset } : null;

@@ -18,7 +18,7 @@ import {
 import { resourceGrantRelationsSelect, projectResourceGrantRows, resolveResourceGrantAudienceInTx,
     resolveResourceGrantAccessFromFacts, resolveResourceGrantAudienceFromFacts, projectResourceRecipientEnvelope,
     type ResourceGrantAccess, type ResourceGrantAccessDecision, type ResourceGrantAccessFacts,
-    type ResourceGrantStorageAdapter, type ResourceRecipientEnvelopeUse } from '@/app/teams/resourceGrantAccess';
+    type ResourceGrantStorageAdapter } from '@/app/teams/resourceGrantAccess';
 
 export const taskRowsWhere = { key: { startsWith: 'todo.', not: 'todo.index' }, value: { not: null } } as const;
 
@@ -154,7 +154,6 @@ export type TaskAnchorAdmission = TaskGrantRefusal | Readonly<{ ok: false; error
 type TaskAnchorQuery = TaskCredentialInput & Readonly<{
     includeAudience?: boolean;
     includeKey?: boolean;
-    recipientEnvelopeUse?: ResourceRecipientEnvelopeUse;
 }>;
 
 /** Resolve only exact anchor addresses, omitting body and key columns for access-only readers. */
@@ -219,7 +218,7 @@ export async function resolveTaskAnchorsInTx(
         if (encryptionMode === 'plain') result.set(ref, { ok: true, value: { ...value, key: { kind: 'plain' } } });
         else if (body.domain !== 'generic' && body.representation === 'current_resource_encrypted') {
             const envelope = row.keyEnvelopes[0];
-            const key = caller && envelope ? projectResourceRecipientEnvelope(caller, envelope, readiness, currentRecipient, input.recipientEnvelopeUse) : null;
+            const key = caller && envelope ? projectResourceRecipientEnvelope(caller, envelope, readiness, currentRecipient) : null;
             result.set(ref, { ok: true, value: { ...value, key: { kind: 'task', encryptedDataKey: key ? privacyKit.encodeBase64(key) : null } } });
         } else if (value.access.level === 'owner') {
             result.set(ref, { ok: true, value: { ...value, key: { kind: 'promotion_required' } } });

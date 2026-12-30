@@ -4,7 +4,7 @@ import {
   readManagedAgentCliInstallMetadata, removeAgentCliManagedInstallForRuntime,
   resolveAgentCliManagedInstallRootForRuntime, resolveManagedToolsRoot,
   managedAcpAccountNamespace, readManagedAcpInstallNamespace,
-  uninstallManagedUvAgent,
+  readManagedUvAgentMetadata, uninstallManagedUvAgent, type ManagedUvAgentSpec,
 } from '@happier-dev/cli-common/agents';
 import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { agentRoutingIdAddressesContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -45,10 +45,9 @@ export async function listManagedAcpInstalls(params: Readonly<{ env?: NodeJS.Pro
   const [archiveInstalls, providerInstalls] = await Promise.all([
     Promise.all(archiveCandidates.map(async (installId): Promise<ManagedAcpInstall | null> => {
       const metadata = await readPinnedArchiveManagedVersion({ installId, env: params.env });
-      const accountNamespace = metadata?.kind === 'archive' && installId.startsWith('dep.')
-        ? readManagedAcpInstallNamespace(installId.slice(4), metadata.definitionId, metadata.version) : null;
-      if (accountNamespace && metadata?.kind === 'archive') {
-        return { accountNamespace, installId, definitionId: metadata.definitionId, title: metadata.title, kind: 'archive', version: metadata.version, installRoot: join(tools, installId) };
+      if (metadata?.kind === 'archive' && metadata.accountNamespace) {
+        return { accountNamespace: metadata.accountNamespace, installId, definitionId: metadata.definitionId, title: metadata.title,
+          kind: 'archive', version: metadata.version, installRoot: join(tools, installId) };
       }
       return null;
     })),
@@ -95,8 +94,26 @@ export function isAgentInstallTargetInUse(target: Readonly<{ agentId: string; de
   return false;
 }
 
+async function removeManagedAcpProviderInstall(
+  runtimeSpec: Pick<ManagedUvAgentSpec, 'id'>, env: NodeJS.ProcessEnv | undefined, signal: AbortSignal | undefined, uninstallUv: boolean,
+) {
+  if (uninstallUv) await uninstallManagedUvAgent(runtimeSpec, env ?? process.env, signal, executeInstallCommand);
+  return await removeAgentCliManagedInstallForRuntime({ runtimeSpec, env, signal });
+}
+
+/** An interrupted uv install can leave its exact pin on disk before inventory can see it. */
+export async function removeManagedUvInstallForRepair(params: Readonly<{
+  runtimeSpec: ManagedUvAgentSpec; env: NodeJS.ProcessEnv; signal: AbortSignal; isTargetInUse: () => boolean;
+}>): Promise<Readonly<{ ok: true } | { ok: false; code: 'not_managed' | 'in_use' }>> {
+  const { runtimeSpec, env, signal, isTargetInUse } = params;
+  const receipt = await readManagedUvAgentMetadata(runtimeSpec, env);
+  signal.throwIfAborted();
+  if (isTargetInUse()) return { ok: false, code: 'in_use' };
+  return await removeManagedAcpProviderInstall(runtimeSpec, env, signal, receipt !== null);
+}
+
 export async function removeManagedAcpInstall(params: Readonly<{
-  accountId?: string; accountNamespace?: string; version?: string; installKind?: ManagedAcpInstall['kind'];
+  accountId?: string; accountNamespace?: string; installId?: string;
   definitionId: string; env?: NodeJS.ProcessEnv; signal?: AbortSignal;
   isDefinitionInUse?: (definitionId: string) => boolean | Promise<boolean>;
 }>): Promise<Readonly<{ ok: true } | { ok: false; code: 'not_managed' | 'in_use' }>> {
@@ -105,8 +122,7 @@ export async function removeManagedAcpInstall(params: Readonly<{
   const namespace = params.accountId ? managedAcpAccountNamespace(params.accountId) : params.accountNamespace;
   if (!namespace) return { ok: false, code: 'not_managed' };
   const installs = (await listManagedAcpInstalls({ env: params.env, accountNamespace: namespace })).filter(install =>
-    install.definitionId === params.definitionId && (params.version === undefined || install.version === params.version)
-    && (params.installKind === undefined || install.kind === params.installKind));
+    install.definitionId === params.definitionId && (params.installId === undefined || install.installId === params.installId));
   if (!installs.length) return { ok: false, code: 'not_managed' };
   for (const install of installs) {
     params.signal?.throwIfAborted();
@@ -114,9 +130,7 @@ export async function removeManagedAcpInstall(params: Readonly<{
     if (install.kind === 'archive') {
       await removePinnedArchiveManagedInstall({ installId: install.installId, env: params.env, signal: params.signal });
     } else {
-      if (install.kind === 'uv') await uninstallManagedUvAgent({ id: install.installId }, params.env ?? process.env, params.signal, executeInstallCommand);
-      await removeAgentCliManagedInstallForRuntime({ runtimeSpec: { id: install.installId },
-        env: params.env, signal: params.signal });
+      await removeManagedAcpProviderInstall({ id: install.installId }, params.env, params.signal, install.kind === 'uv');
     }
   }
   return { ok: true };

@@ -24,6 +24,7 @@ export const actionPicker = createActionPickerTranslations({
     unlisted: "未列於此",
     accountOff: "已在帳號設定中關閉",
     accountAsks: "帳號會先詢問你",
+    outsideLimit: "限定工作階段或電腦後無法使用",
     askCount: "{count} 個會先詢問",
     showOnly: "僅顯示",
     showAll: "全部",

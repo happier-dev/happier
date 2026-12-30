@@ -1,6 +1,5 @@
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
-import { createPluginSessionInfoSectionRendererIdV1 } from '@happier-dev/protocol/plugins/contributions/ui/sessionInfoSections';
 
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import {
@@ -141,7 +140,8 @@ export function resolveDeclarativeProjectionModels(params: Readonly<{
         if (!pluginId) continue;
         const occurrenceId = params.readPluginOccurrenceId(pluginId);
         if (!occurrenceId) continue;
-        const rendererId = createPluginSessionInfoSectionRendererIdV1(section.definition.id);
+        // Local ids are unique across a plugin's families, so the section names its own renderer.
+        const rendererId = section.definition.id;
         try {
             const permittedActions = (actionEntriesByPluginId.get(pluginId) ?? [])
                 .filter((entry) => section.definition.actions.includes(entry.identity.localId));
@@ -157,7 +157,8 @@ export function resolveDeclarativeProjectionModels(params: Readonly<{
                 renderer: {
                     id: rendererId,
                     kind: 'declarative',
-                    root: { kind: 'state', state: 'loading', title: 'Loading' },
+                    // The mounted document's host shows its own loading and unavailable states.
+                    root: { kind: 'stack', children: [] },
                     documentSource: { kind: 'resource', resourceId: section.definition.resourceId },
                 },
                 settings: [],

@@ -25,6 +25,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         sharing: ({ item }: { item: string }) => `Partage de ${item}…`,
         hidden: ({ item }: { item: string }) => `${item} est masqué sur ta page publique.`,
         shared: ({ item }: { item: string }) => `${item} est partagé sur ta page publique.`,
+        enabledWithoutContent: ({ item }: { item: string }) => `Le partage de ${item} est activé. Ajoute du contenu dans Détails et applique les modifications pour le rendre visible.`,
         failedHide: ({ item }: { item: string }) => `Impossible de masquer ${item}. Ta page publique n’a pas changé.`,
         failedShare: ({ item }: { item: string }) => `Impossible de partager ${item}. Ta page publique n’a pas changé.`,
         uncertain: ({ item }: { item: string }) => `Pas sûr que la modification de ${item} ait été enregistrée. Vérifie ta page avant de réessayer.`,
@@ -79,7 +80,6 @@ export const publicIdentity: PublicIdentityTranslations = {
       removeRepository: ({ name }: { name: string }) => `Retirer ${name}`,
       addRepository: "Ajouter un dépôt",
       repositoryPlaceholder: "propriétaire/dépôt ou son adresse",
-      repositoryPrivate: "Ce dépôt n’est pas public, il ne peut donc pas figurer sur votre page.",
       add: "Ajouter",
       pageTitle: "Votre page",
       periodDescription: "Tous les chiffres, le calendrier, les badges et la carte couvrent les mêmes jours.",
@@ -230,12 +230,12 @@ export const publicIdentity: PublicIdentityTranslations = {
       loadFailedBody: 'Rien n’a changé. Réessaie dans un instant.',
       retry: 'Réessayer',
       actionFailed: 'Cela n’a pas abouti. Rien n’a changé.',
-      actionUncertain: 'Le service n’a pas répondu. Ta page ci-dessous est ce qu’il affiche actuellement.',
+      actionUncertain: 'Impossible de confirmer la modification. Vérifie ton profil avant de réessayer.',
       reasons: {
         feature_disabled: 'Les profils publics sont désactivés sur ce service.',
         username_required: 'Choisis d’abord un nom d’utilisateur.',
         report_contact_unconfigured:
-          'Ce service n’a pas encore défini de contact pour les signalements, les pages ne peuvent donc pas être publiées. Demande à son opérateur.',
+          'Ce service n’a pas encore défini de contact pour les signalements, les pages ne peuvent donc pas être publiées. Un propriétaire peut l’ajouter dans les Réglages du Home : cherche « report ».',
         public_ingress_unconfigured:
           'Ce service n’a pas encore défini d’adresse publique, les pages ne peuvent donc pas être publiées. Demande à son opérateur.',
         not_published: 'Ta page n’est pas publiée.',
@@ -250,7 +250,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         invalid_snapshot: 'Ton usage n’a pas pu être préparé pour le partage. Réessaie.',
         usage_query_result_invalid: 'Ton usage est revenu incomplet. Réessaie.',
         project_visibility_unavailable:
-          'Impossible de confirmer qu’un projet est public. Il reste hors de ta page.',
+          'Impossible de confirmer qu’un projet est public. C’est l’une de tes machines qui le vérifie : connectes-en une qui a accès au service Git du projet (GitHub, par exemple) et réessaie, ou désactive Projets dans Données publiques.',
         preparation_unavailable: 'Cet appareil ne peut pas préparer ta page pour le moment.',
       },
     },

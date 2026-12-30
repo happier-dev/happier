@@ -1,6 +1,4 @@
-import { randomBytes } from 'node:crypto';
-
-import { deriveBoxPublicKeyFromEd25519PublicKey, sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
+import { sealGitHubRepositoryCredential } from '@/app/integrations/github/githubRepositoryCredentialDelivery';
 import { CONVERSATION_CORE_PLUGIN_ID_V1, CONVERSATION_MANAGEMENT_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/channelManagementActionIdsV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import {
@@ -59,7 +57,7 @@ export function registerGitHubChannelRepositoryCredentialRoute(app: Fastify, env
                     const action = parseQualifiedPluginActionId(actionId);
                     return action?.pluginId === CONVERSATION_CORE_PLUGIN_ID_V1 && channelEffects.has(action.localId);
                 },
-                onVerifiedInstallationPublicKey: (key) => { recipientPublicKey = deriveBoxPublicKeyFromEd25519PublicKey(key); },
+                onVerifiedInstallationXWingPublicKey: key => { recipientPublicKey = key; },
             });
             const caller = publisher && await authenticateCurrentPluginMaterializationCallerV1({
                 accountId: request.userId, caller: materialization, publisher,
@@ -75,13 +73,9 @@ export function registerGitHubChannelRepositoryCredentialRoute(app: Fastify, env
                 const status = issued.code === 'github_credential_unavailable' ? 503 : 403;
                 return reply.code(status).send(issued);
             }
-            const plaintext = Buffer.from(JSON.stringify(issued.credential));
-            try {
-                const bundle = sealBoxBundle({ plaintext, recipientPublicKey, randomBytes });
-                return reply.send({ ok: true, sealedCredential: Buffer.from(bundle).toString('base64') });
-            } finally {
-                plaintext.fill(0);
-            }
+            return reply.send(await sealGitHubRepositoryCredential({
+                credential: issued.credential, path, recipientPublicKey,
+            }));
         } catch (error) {
             if (abort.signal.aborted) return reply;
             if (error instanceof PluginInstallationPublisherProofError) {

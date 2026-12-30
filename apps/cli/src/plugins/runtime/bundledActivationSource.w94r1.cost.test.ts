@@ -155,6 +155,37 @@ describe('W94-R1 bundled manifest header-only parse & immutable packaged root ca
     }
   });
 
+  it('uses the exact admitted summary for packaged activation without opening it twice', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-w94r1-admitted-'));
+    tempDirs.push(root);
+    const { stagedLocators, stagedTargets, stagedMetadata } = await stageRealBundledManifests(root, ['happier.scm.backend.git']);
+    const locator = stagedLocators[0]!;
+    if (!('manifestRelativePath' in locator)) throw new Error('Expected a file-backed locator');
+    const raw = manifestFile.readBundledPluginManifest(locator, root);
+    const admission = manifestFile.ingestBundledPluginManifest(locator, raw);
+    if (!admission.ok) throw new Error('Fixture admission failed');
+    const bundledDeclarations = [{
+      ...locator, pluginRootPath: join(root, 'node_modules', stagedMetadata[0]!.packageName),
+      devDaemonEntryPath: null, manifest: admission.manifest,
+    }];
+    const opens = vi.spyOn(fileSystem, 'openSync');
+    try {
+      const options = {
+        runtimeRoot: root, locators: stagedLocators, activationTargets: stagedTargets, metadata: stagedMetadata,
+        packagedRuntime: { root, provenance: 'packaged-module',
+          packagedRuntime: { kind: 'cli_version_root', versionRootId: 'admitted-fixture' } },
+        bundledDeclarations,
+      } as const;
+      const paths = resolvePackagedBundledActivationPaths(options);
+      expect(paths.entryPathsByPackageName.get(stagedMetadata[0]!.packageName)).toBe(
+        resolve(bundledDeclarations[0]!.pluginRootPath, admission.manifest.entrypoints!.daemon!),
+      );
+      expect(opens.mock.calls.filter(([path]) => path === join(root, locator.manifestRelativePath))).toHaveLength(0);
+    } finally {
+      opens.mockRestore();
+    }
+  });
+
   it('re-reads source/dev and unattested roots from disk on every call (N -> N) and observes live manifest edits', async () => {
     const devRoot = await mkdtemp(join(tmpdir(), 'happier-w94r1-dev-root-'));
     tempDirs.push(devRoot);

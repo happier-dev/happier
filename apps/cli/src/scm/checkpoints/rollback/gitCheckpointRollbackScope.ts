@@ -37,7 +37,7 @@ export function validateGitCheckpointRollbackRequestScope(input: Readonly<{
     request: CheckpointCodeRollbackRequest;
     repoRoot: string;
 }>): readonly string[] {
-    if (!sameResolvedPath(input.context.cwd, input.request.cwd)) {
+    if (!sameResolvedPath(input.repoRoot, input.request.cwd)) {
         return ['checkpoint_rollback_worktree_mismatch'];
     }
     if (!input.context.detection.rootPath || !sameResolvedPath(input.repoRoot, input.context.detection.rootPath)) {

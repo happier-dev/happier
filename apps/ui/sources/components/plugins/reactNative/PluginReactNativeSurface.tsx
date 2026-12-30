@@ -600,9 +600,9 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
         retryCurrentMountLocalFailure();
     }, [retryCurrentMountLocalFailure, retrying]);
 
-    const handleCrash = React.useCallback((surfaceId: string, error: Error) => {
+    const handleCrash = React.useCallback((surfaceId: string, error: Error, presented = true) => {
         recordLocalFailure('render_error', error);
-        if (props.targetedFallback !== undefined) {
+        if (presented && props.targetedFallback !== undefined) {
             setTargetedFallbackMountAttemptId(mountAttemptId);
         }
         setRetrying(false);
@@ -626,8 +626,8 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
     }, [pendingModuleState, props.cacheKey]);
     const failPendingModule = React.useCallback((surfaceId: string, error: Error) => {
         setPendingModuleState(null);
-        handleCrash(surfaceId, error);
-    }, [handleCrash]);
+        handleCrash(surfaceId, error, retainedModule === null);
+    }, [handleCrash, retainedModule]);
 
     const canonicalRenderContextDiagnostic = readCanonicalPluginUiRenderContextDiagnostic(props.renderContext);
     const currentRenderContext = props.renderContext;
@@ -718,14 +718,14 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
     const canRetryCurrentArtifact = props.decision.state === 'load'
         && loadPolicy.canLoad
         && (Boolean(props.load) || isPluginReactNativeSurfaceModule(props.module));
-    const shouldOfferRetry = canRetryCurrentArtifact && !codeRefused
-        && (loadFailed || pendingQuarantine);
+    const artifactFailed = loadFailed || pendingQuarantine;
+    const shouldOfferRetry = canRetryCurrentArtifact && !codeRefused && artifactFailed;
     const previousInteractionEnabled = React.useRef(interactionEnabled);
     React.useEffect(() => {
         const reconnected = !previousInteractionEnabled.current && interactionEnabled;
         previousInteractionEnabled.current = interactionEnabled;
-        if (reconnected && shouldOfferRetry) handleRetry();
-    }, [handleRetry, interactionEnabled, shouldOfferRetry]);
+        if (reconnected && shouldOfferRetry && !(retainedModule && pendingQuarantine)) handleRetry();
+    }, [handleRetry, interactionEnabled, pendingQuarantine, retainedModule, shouldOfferRetry]);
     // Inside a widget card the first load draws the frame's rows (see the initial-load branch below).
     const widgetFrameBody = useIsWidgetFrameBody();
     const animationEnabled = props.renderContext.surface.reducedMotion !== true;
@@ -780,6 +780,7 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
     const replacementProbe = promotesInPlace ? null : candidateProbe;
 
     if (canonicalRenderContextDiagnostic) {
+        if (props.targetedFallback !== undefined) return <>{props.targetedFallback}</>;
         return (
             <PluginReactNativeUnavailable
                 statePresentation={props.statePresentation}
@@ -794,12 +795,19 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
         return <>{props.targetedFallback}</>;
     }
     if (codeRefused && isComposerRegionMount(props.renderContext.surface.mount)) return <></>;
+    const mount = props.renderContext.surface.mount;
+    const hasVisibleDetailFallback = mount.kind === 'embedded' && mount.role === 'detail'
+        && props.targetedFallback != null;
+    const showDetailLoadRecovery = hasVisibleDetailFallback && shouldOfferRetry
+        && (quarantinedFailure === 'load_error' || localFailure?.includes('load_error') === true);
     if (
         props.decision.state !== 'load'
-        || (loadFailed && !retainedModule)
+        || (artifactFailed && !retainedModule)
         || !loadPolicy.canLoad
-        || pendingQuarantine
     ) {
+        if (props.targetedFallback !== undefined && !showDetailLoadRecovery) {
+            return <>{props.targetedFallback}{candidateProbe}</>;
+        }
         return (
             <>
             <PluginReactNativeUnavailable
@@ -838,7 +846,7 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
                     && !isEphemeralInputMount(props.renderContext.surface.mount)
                     ? null
                     : <PluginSurfaceFallback testID="plugin-rn-ui-loading" state="loading" />
-            ) : (
+            ) : props.targetedFallback !== undefined && !(hasVisibleDetailFallback && retrying) ? props.targetedFallback : (
                 <PluginReactNativeUnavailable
                     statePresentation={props.statePresentation}
                     diagnostics={unavailableDiagnostics}
@@ -893,7 +901,7 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
             </PluginSurfaceInteractionBoundary>
         </PluginUiBoundary>
     );
-    if (!loadFailed || !retainedModule) return <>{surface}{replacementProbe}</>;
+    if (!artifactFailed || !retainedModule || props.targetedFallback === null) return <>{surface}{replacementProbe}</>;
 
     const retainedPresentation = resolvePluginSurfaceStatePresentation({
         state: 'failedRetry',
@@ -902,9 +910,7 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
     });
     const retainedNotice = retainedPresentation.contentNotice;
     // A caller that owns the chrome draws no status block, whose action is another button.
-    if (!retainedNotice) return surface;
-    if (props.statePresentation === 'control') return <PluginSurfaceFallback
-        testID="plugin-rn-ui-unavailable" reasonCode={unavailableDiagnostics[0]} statePresentation="control" />;
+    if (!retainedNotice || props.statePresentation === 'control') return surface;
     const retainedAction = resolvePluginSurfaceStateAction({
         recoveryAction: retainedPresentation.recoveryAction,
         onRetry: shouldOfferRetry ? handleRetry : undefined,

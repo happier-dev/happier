@@ -85,7 +85,7 @@ const CONNECTION = teamIdentityConnectionFixture({
     firstEnabledAt: 1,
     revision: 1,
     state: 'connected' as const,
-    allowedActions: [] as string[],
+    allowedActions: [],
     lastObservation: null,
     lastSuccessfulTest: null,
     createdAt: 1,
@@ -675,6 +675,19 @@ describe('TeamAuthenticationPolicySections', () => {
         expect(row?.props.accessibilityRole).toBe('checkbox');
         expect(row?.props.accessibilityChecked).toBe(false);
 
+        const committed = {
+            ...team,
+            policy: teamPolicyFixture({
+                authenticationPolicy: TeamRestrictedAuthenticationPolicyV1Schema.parse({
+                    v: 1, mode: 'restricted', accepted: [
+                        { kind: 'home_method', methodId },
+                        { kind: 'team_connection', connectionId: 'connection-okta' },
+                    ],
+                }),
+            }),
+        };
+        harness.answer(serverId, TEAM_POLICY_PATH, { body: committed });
+        harness.answer(serverId, TEAM_GET_PATH, { body: committed });
         await screen.pressByTestIdAsync(homeMethodTestId);
         await waitForTestId(screen, 'team-authentication-policy-save');
         await screen.pressByTestIdAsync('team-authentication-policy-save');
@@ -687,6 +700,8 @@ describe('TeamAuthenticationPolicySections', () => {
         // must not replace it.
         expect(written.authenticationPolicy)
             .toMatchObject({ accepted: expect.arrayContaining([{ kind: 'team_connection', connectionId: 'connection-okta' }]) });
+        await vi.waitFor(() => expect(collectRenderedTestIds(screen.tree.toJSON()))
+            .not.toContain('team-authentication-policy-cancel'));
     });
 
     it('retains a stale Home method disabled until its current entry projection recovers', async () => {

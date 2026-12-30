@@ -13,12 +13,11 @@ const EMPTY_SESSIONS_SCOPE = Object.freeze({ sessions: Object.freeze([]) });
  * back to a sentence without a name rather than printing an id. The name keeps its hyphens unbroken (the label
  * owner's sentence rule), so a line wraps before "NLDW4-5-40-40" rather than inside it.
  */
-export function useSessionMachineName(sessionId: string, serverId?: string | null): string | null {
+export function useSessionMachineName(sessionId: string, serverId?: string | null, readEnabled?: boolean): string | null {
     // The binding, not the reachable target: a machine keeps its name while it sleeps or is out of reach.
     const machineId = useSessionMachineDisplayTarget(sessionId, serverId)?.machineId ?? '';
-    const scopedMachine = useServerScopedMachine(serverId, serverId ? machineId : '');
+    const scopedName = useServerScopedMachine(serverId, serverId ? machineId : '', readDisplayedMachineName, readEnabled);
     const legacyMachine = useMachine(serverId ? '' : machineId);
-    const machine = serverId ? scopedMachine : legacyMachine;
     const sessionScope = React.useMemo(
         () => (sessionId ? { sessions: [sessionId] as const } : EMPTY_SESSIONS_SCOPE),
         [sessionId],
@@ -30,6 +29,6 @@ export function useSessionMachineName(sessionId: string, serverId?: string | nul
     }, sessionScope);
     // A record whose names are still loading, locked or unnamed has a placeholder title, not a name: copy that
     // says "on {machine}" keeps the name the Session recorded instead of printing "Loading…" or "Locked machine".
-    const name = readDisplayedMachineName(machine) ?? recordedName;
+    const name = (serverId ? scopedName : readDisplayedMachineName(legacyMachine)) ?? recordedName;
     return name === null ? null : keepHyphenatedNameTogether(name);
 }

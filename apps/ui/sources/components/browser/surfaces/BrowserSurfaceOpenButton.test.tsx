@@ -10,6 +10,7 @@ import { initializeTerminalRouteRuntimeForTests, installTerminalRouteCommonModul
 const featureState = vi.hoisted(() => ({
     browser: true,
     viewTargets: true,
+    addressedViewTargets: true,
 }));
 
 vi.mock('@expo/vector-icons', async () => {
@@ -30,6 +31,8 @@ vi.mock('react-native-unistyles', async () => {
 installTerminalRouteCommonModuleMocks();
 await initializeTerminalRouteRuntimeForTests();
 
+const addressedUrl = 'https://addressed-browser-home.test';
+
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 async function configureBrowserFeatures(browser: boolean, viewTargets: boolean) {
     featureState.browser = browser;
@@ -43,11 +46,15 @@ async function configureBrowserFeatures(browser: boolean, viewTargets: boolean) 
 beforeEach(async () => {
     featureState.browser = true;
     featureState.viewTargets = true;
-    connection = await restoreServerAccountForTest({ serverUrl: 'https://browser-open-home.example.test', request: async (input) => {
-        const path = new URL(String(input)).pathname;
+    featureState.addressedViewTargets = true;
+    connection = await restoreServerAccountForTest({ serverUrl: 'https://browser-open-home.example.test',
+        additionalRequestOrigins: [addressedUrl], request: async (input) => {
+        const address = new URL(String(input));
+        const addressed = address.origin === addressedUrl;
+        const path = address.pathname;
         if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
         if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({ features: {
-            browser: { enabled: featureState.browser, viewTargets: { enabled: featureState.viewTargets } },
+            browser: { enabled: addressed || featureState.browser, viewTargets: { enabled: addressed ? featureState.addressedViewTargets : featureState.viewTargets } },
         } }));
         return new Response('{}', { status: 404 });
     } });
@@ -59,6 +66,31 @@ afterEach(async () => {
 });
 
 describe('BrowserSurfaceOpenButton', () => {
+    it.each([true, false])('uses the addressed Home for launcher and pane when its view-target policy is %s', async (enabled) => {
+        const { upsertServerProfileOnly } = await import('@/sync/domains/server/serverRuntime');
+        const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { BrowserSurfaceOpenButton } = await import('./BrowserSurfaceOpenButton');
+        const { BrowserDetailsSurface } = await import('./browserDetailsSurfaceRenderer');
+        const destination = await upsertServerProfileOnly({ serverUrl: addressedUrl });
+        featureState.addressedViewTargets = enabled;
+        await configureBrowserFeatures(true, !enabled);
+        expect((await getServerFeaturesSnapshot({ serverId: destination.id, force: true })).status).toBe('ready');
+
+        const address = { serverId: destination.id };
+        const open = vi.fn();
+        const screen = await renderScreen(<>
+            <BrowserSurfaceOpenButton {...address} size={44} testID="browser-open" onPress={open} />
+            <BrowserDetailsSurface {...address} presentationSlotId="addressed-browser" resource={{ kind: 'browserSurface', mode: 'launchpad' }}
+                keepAliveAboveRouter={false} launchpadRows={[]} targetSwitcher={null} testID="addressed-browser" />
+        </>);
+        try {
+            expect(screen.findByTestId('browser-open')?.props.accessibilityState?.disabled).toBe(!enabled);
+            expect(screen.findByTestId(enabled ? 'addressed-browser-launchpad' : 'addressed-browser-unavailable-view_targets_disabled')).not.toBeNull();
+            await screen.pressByTestIdAsync('browser-open');
+            expect(open).toHaveBeenCalledTimes(enabled ? 1 : 0);
+        } finally { await screen.unmount(); }
+    });
+
     it('opens when browser surface features are enabled', async () => {
         const { BrowserSurfaceOpenButton } = await import('./BrowserSurfaceOpenButton');
         const onPress = vi.fn();

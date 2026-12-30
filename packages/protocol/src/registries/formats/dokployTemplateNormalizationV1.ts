@@ -2,6 +2,7 @@ import { parse as parseToml } from 'smol-toml';
 import { parseDocument, stringify } from 'yaml';
 import { DeploymentTemplateV1Schema, DeploymentTemplateSecretProfileV1Schema, type DeploymentTemplateSecretProfileV1 } from '../../plugins/contributions/deploymentTemplates.js';
 import { normalizeComposeTemplateV1, templateRecordV1, type NormalizedComposeTemplateV1, type TemplateDiagnosticV1 } from './composeTemplateNormalizationV1.js';
+import { replaceComposeInterpolationV1 } from '../../deployments/composeInterpolationV1.js';
 import { DeploymentComposePublicFilesV1Schema } from '../../deployments/storedAppInputV1.js';
 
 type Binding = { expression: string; profile?: DeploymentTemplateSecretProfileV1; default?: string; domain?: true };
@@ -120,8 +121,14 @@ export function normalizeDokployTemplateV1(input: Parameters<typeof normalizeCom
     else { bindings.set(key, { expression: reference(key), default: value }); replacements.set(key, reference(key)); }
   }
   const rewrite = (value: unknown): unknown => {
-    if (typeof value === 'string') return value.replace(/(?<!\$)\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
-      (whole: string, key: string) => replacements.get(key) ?? whole);
+    if (typeof value === 'string') return replaceComposeInterpolationV1(value, ({ name, operator }, text) => {
+      const replacement = replacements.get(name);
+      if (replacement === undefined) return text;
+      if (operator === undefined) return replacement;
+      // A longer expression keeps its operator and takes only the bound name.
+      const bound = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(replacement)?.[1];
+      return bound ? '${' + bound + operator : text;
+    });
     if (Array.isArray(value)) return value.map(rewrite);
     const record = templateRecordV1(value);
     if (record) for (const [key, entry] of Object.entries(record)) record[key] = rewrite(entry);

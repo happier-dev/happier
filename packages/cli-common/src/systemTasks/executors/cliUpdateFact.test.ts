@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -5,10 +6,15 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import { installVersionedPayload } from '../../firstPartyRuntime/index.js';
-import { CLI_UPDATE_CHECK_INTERVAL_MS, resolveCliUpdateCachePath, writeUpdateCache } from '../../update/index.js';
+import { CLI_UPDATE_CHECK_INTERVAL_MS, resolveCliUpdateCachePath, resolveCliUpdateCheckLockPath, writeUpdateCache } from '../../update/index.js';
 import { readLocalCliUpdateFact } from './cliUpdateFact.js';
 
-async function installManagedCli(homeDir: string, versionId: string): Promise<void> {
+vi.mock('node:child_process', async (importOriginal) => ({
+  ...await importOriginal<typeof import('node:child_process')>(),
+  spawn: () => { throw new Error('spawn unavailable'); },
+}));
+
+async function installManagedCli(homeDir: string, versionId: string, releaseRing: 'stable' | 'alpha' = 'stable'): Promise<void> {
   const payloadRoot = join(homeDir, `payload-${versionId}`);
   await mkdir(join(payloadRoot, 'package-dist'), { recursive: true });
   await writeFile(join(payloadRoot, process.platform === 'win32' ? 'happier.exe' : 'happier'), 'binary', 'utf8');
@@ -16,6 +22,7 @@ async function installManagedCli(homeDir: string, versionId: string): Promise<vo
   await installVersionedPayload({
     componentId: 'happier-cli',
     versionId,
+    releaseRing,
     payloadRoot,
     processEnv: { ...process.env, HAPPIER_HOME_DIR: homeDir },
   });
@@ -39,7 +46,7 @@ describe('readLocalCliUpdateFact', () => {
       });
       const refresh = vi.fn();
 
-      expect(readLocalCliUpdateFact({ processEnv: env, nowMs, refresh })).toEqual({
+      expect(await readLocalCliUpdateFact({ processEnv: env, nowMs, refresh })).toEqual({
         currentVersion: '0.3.0',
         latestVersion: '0.3.2',
         updateAvailable: true,
@@ -70,7 +77,7 @@ describe('readLocalCliUpdateFact', () => {
       }
       const refresh = vi.fn();
 
-      expect(readLocalCliUpdateFact({ processEnv: env, nowMs, refresh })).toEqual({
+      expect(await readLocalCliUpdateFact({ processEnv: env, nowMs, refresh })).toEqual({
         currentVersion: '0.3.1',
         latestVersion: cacheState === 'stale' ? '0.3.2' : null,
         updateAvailable: cacheState === 'stale',
@@ -79,6 +86,40 @@ describe('readLocalCliUpdateFact', () => {
       expect(refresh).toHaveBeenCalledWith(expect.objectContaining({ ring: 'stable', happierHomeDir: homeDir }));
     } finally {
       await rm(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['fresh', 'stale'] as const)('reads a %s alpha cache from the alpha Home and locks refresh there', async (cacheState) => {
+    const home = await mkdtemp(join(tmpdir(), 'happier-cli-update-fact-'));
+    const alphaHome = join(home, '.happier-alpha');
+    const env: NodeJS.ProcessEnv = { NODE_ENV: 'test', HOME: home, USERPROFILE: home, HAPPIER_STACK_REPO_DIR: home, PATH: process.env.PATH };
+    try {
+      await installManagedCli(alphaHome, '0.3.0-alpha.1', 'alpha');
+      const nowMs = 1_800_000_000_000;
+      writeUpdateCache(resolveCliUpdateCachePath({ happierHomeDir: alphaHome, channelLabel: 'alpha' }), {
+        checkedAt: nowMs - (cacheState === 'stale' ? CLI_UPDATE_CHECK_INTERVAL_MS + 1 : 1_000),
+        latest: '0.3.0-alpha.2',
+        current: '0.3.0-alpha.1',
+        runtimeVersion: null,
+        invokerVersion: null,
+        updateAvailable: true,
+        notifiedAt: null,
+      });
+
+      const fact = await readLocalCliUpdateFact({ processEnv: env, releaseRing: 'alpha', nowMs });
+      const alphaLock = resolveCliUpdateCheckLockPath({ happierHomeDir: alphaHome, channelLabel: 'alpha' });
+      const stableLock = resolveCliUpdateCheckLockPath({ happierHomeDir: join(home, '.happier'), channelLabel: 'alpha' });
+      expect({
+        latestVersion: fact?.latestVersion,
+        alphaLocked: existsSync(alphaLock),
+        stableLocked: existsSync(stableLock),
+      }).toEqual({
+        latestVersion: '0.3.0-alpha.2',
+        alphaLocked: cacheState === 'stale',
+        stableLocked: false,
+      });
+    } finally {
+      await rm(home, { recursive: true, force: true });
     }
   });
 
@@ -97,7 +138,7 @@ describe('readLocalCliUpdateFact', () => {
         updateAvailable: false,
         notifiedAt: null,
       });
-      expect(readLocalCliUpdateFact({ processEnv: env, nowMs: 1_800_000_000_000, refresh: vi.fn() })).toEqual({
+      expect(await readLocalCliUpdateFact({ processEnv: env, nowMs: 1_800_000_000_000, probeVersion: async () => '0.3.2' })).toEqual({
         currentVersion: '0.3.2',
         latestVersion: '0.3.2',
         updateAvailable: false,
@@ -126,7 +167,7 @@ describe('readLocalCliUpdateFact', () => {
         updateAvailable: true,
         notifiedAt: null,
       });
-      expect(readLocalCliUpdateFact({ processEnv: env, nowMs, refresh: vi.fn() })).toMatchObject({
+      expect(await readLocalCliUpdateFact({ processEnv: env, nowMs, refresh: vi.fn() })).toMatchObject({
         currentVersion: '0.3.0',
         latestVersion: null,
         updateAvailable: false,

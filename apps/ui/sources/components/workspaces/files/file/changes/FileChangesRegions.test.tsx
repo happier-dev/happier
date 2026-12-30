@@ -1,9 +1,16 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { buildScmReviewScopeId } from '@happier-dev/protocol/scm/comparisonOccurrences';
+import { ScmReviewedMarksRecordSchema } from '@happier-dev/protocol/scm/reviewedMarks';
+import { DiffHunkRow } from '@/components/ui/code/diff/hunks/DiffHunkRow';
+import { ReviewBar } from '@/components/workspaces/scm/review/hunkReview/ReviewBar';
+import { useHunkReviewController } from '@/components/workspaces/scm/review/hunkReview/useHunkReviewController';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { DiffHunkRowRegistryContext } from '@/components/ui/code/diff/hunks/diffHunkReadingLine';
+import { useDiffHunkTable } from '@/components/ui/code/diff/hunks/useDiffHunkTable';
 import type { FileChangesDiffSurface } from './FileChangesRegions';
 import type { FileChangesReview } from './useFileChangesReview';
 
@@ -141,6 +148,84 @@ describe('FileChangesBody on a phone (P5 RV1)', () => {
     } finally {
       await screen.unmount();
     }
+  });
+
+  it.each([null, 'Computer unavailable'])('uses the owner’s Keep availability on the phone bar (%s)', async (unavailableReason) => {
+    const patch = '@@ -1,5 +1,5 @@\n-one\n+ONE\n a\n-two\n+TWO\n b\n-three\n+THREE\n';
+    const filePath = 'a.ts';
+    const root = '/repo';
+    const top = [20, 320, 620];
+    let renderedHunks: ReturnType<typeof useDiffHunkTable>['hunks'] = [];
+    const record = ScmReviewedMarksRecordSchema.parse({
+      v: 1, scopeId: buildScmReviewScopeId({ source: { kind: 'workingTree' }, repositoryRootPath: root }), reviewedChangeKeys: [],
+    });
+    let surfaces: FileChangesDiffSurface | undefined;
+    let controller: ReturnType<typeof useHunkReviewController> | undefined;
+    function MountedChanges({ surface }: { surface: FileChangesDiffSurface }) {
+      const { hunks } = useDiffHunkTable({ mode: 'unified', filePath, unifiedDiff: surface.unifiedDiff,
+        hunks: surface.hunks, reviewUnits: surface.reviewUnits });
+      renderedHunks = hunks;
+      const numbering = surface.hunks?.numbering;
+      if (!numbering) throw new Error('Review numbering is unavailable');
+      const review = { ...surface.hunks, numbering };
+      return hunks.map(hunk => <DiffHunkRow key={hunk.key} hunk={hunk} review={review} />);
+    }
+    function Review() {
+      const [kept, setKept] = React.useState<readonly string[]>([]);
+      controller = useHunkReviewController({
+        source: { kind: 'live', root }, path: filePath, unifiedDiff: patch, host: null, serverId: null,
+        marks: { record: { ...record, reviewedChangeKeys: [...kept] }, pending: false, unavailableReason,
+          setReviewed: noop, clear: noop, setReviewedKeys: (keys, reviewed) => {
+            setKept(current => reviewed ? [...current, ...keys] : current.filter(key => !keys.includes(key)));
+          } },
+      });
+      const numbering = controller.hunks.numbering;
+      if (!numbering) throw new Error('Review numbering is unavailable');
+      const hunks = { ...controller.hunks, numbering };
+      return <FileChangesBody keyboardActive={false}
+        review={{ ...readyReview(), unifiedDiff: patch, controller, reviewUnits: controller.reviewUnits, hunks }}>
+        {surface => {
+          surfaces = surface;
+          return <MountedChanges surface={surface} />;
+        }}
+      </FileChangesBody>;
+    }
+    const screen = await renderScreen(<InjectedAuthProvider credentials={null}><Review /></InjectedAuthProvider>, {
+      createNodeMock: node => {
+        if (typeof node.props.onTouchStart === 'function') {
+          return { measureInWindow: (done: (x: number, y: number, width: number, height: number) => void) => done(0, 0, 390, 600) };
+        }
+        const match = /^diff-hunk-row-(\d+)$/.exec(String(node.props.testID ?? ''));
+        return match
+          ? { measureInWindow: (done: (x: number, y: number, width: number, height: number) => void) => done(0, top[Number(match[1])]!, 390, 40) }
+          : null;
+      },
+    });
+    try {
+      await screen.pressByTestIdAsync('review-bar-next');
+      expect(screen.findByType(ReviewBar).props.current).toBe(2);
+
+      // A geometry update and scroll from the reveal itself must leave Next's target in place.
+      top[1] = 120;
+      top[2] = 170;
+      await act(async () => surfaces!.onScroll!());
+      expect(screen.findByType(ReviewBar).props.current).toBe(2);
+
+      top[2] = 420;
+      const body = screen.tree.findAll(node => typeof node.type === 'string' && typeof node.props.onTouchStart === 'function')[0]!;
+      await act(async () => body.props.onTouchStart());
+      top[2] = 170;
+      await act(async () => surfaces!.onScroll!());
+      const shownChange = screen.findByType(ReviewBar).props.current;
+      if (unavailableReason) {
+        expect(hostsWith(screen, 'review-bar-keep').some(button => button.props.accessibilityState?.disabled)).toBe(true);
+        expect(renderedHunks.map(hunk => controller!.hunks.stateOf!(hunk))).toEqual(['open', 'open', 'open']);
+        return;
+      }
+      await screen.pressByTestIdAsync('review-bar-keep');
+      expect({ shownChange, marks: renderedHunks.map(hunk => controller!.hunks.stateOf!(hunk)) })
+        .toEqual({ shownChange: 3, marks: ['open', 'open', 'kept'] });
+    } finally { await screen.unmount(); }
   });
 
   it('a bitmap image change stays image-only', async () => {

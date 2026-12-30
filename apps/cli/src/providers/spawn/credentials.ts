@@ -26,7 +26,7 @@ export type ProviderCredentialReference =
     }>
   | Readonly<{
       kind: 'team_direct';
-      teamId: string;
+      teamId: string | null;
       resourceId: string;
       expectedResourceRevision: number;
       sourceMemberKey: string;
@@ -162,7 +162,7 @@ export async function resolveProviderCredentialPlaintextAsync(input: Readonly<{
   connectionId: ProviderConnectionId | string;
   machineId: string;
   openTeamDirect?: (input: Readonly<{
-    teamId: string;
+    teamId: string | null;
     resourceId: string;
     expectedResourceRevision: number;
     sourceMemberKey: string;

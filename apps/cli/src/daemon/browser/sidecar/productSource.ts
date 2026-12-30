@@ -1,19 +1,22 @@
+import { createBrowserRequestRulesOwner } from './requestRulesOwner';
 import { randomUUID } from 'node:crypto';
 import { readBrowserSurfaceSessionAccountIdV1 } from '@happier-dev/protocol/browser/session/surfaceId';
 import { BrowserHttpUrlV1Schema } from '@happier-dev/protocol/browser/url';
 
 import type {
     BrowserCommandV1,
+    BrowserCommandErrorCodeV1,
     BrowserCommandDispatchResultV1,
     BrowserEventV1,
     BrowserDaemonViewV1,
+    BrowserRequestRulesV1,
     BrowserSidecarErrorCodeV1,
 } from '@happier-dev/protocol';
 
 import { logger } from '@/ui/logger';
 import { invalidateProcessLaunchDiscovery } from '@/processes/launchNotification';
 import type { MachineResourcesPolicyReader } from '@/processes/toolIdleTimeouts';
-import { browserCommandDispatchFailure, isBrowserDaemonControlAdapterKind } from '../control/types';
+import { browserCommandDispatchFailure, isBrowserDaemonControlAdapterKind, managesBrowserMachine } from '../control/types';
 import type { BrowserExistingProfile } from '../control/types';
 import { deriveSessionBrowserProfileId, type BrowserProfileStore } from '../profiles/store';
 import { createConfiguredBrowserProfileStore } from '../profiles/configuredStore';
@@ -21,10 +24,12 @@ import { resolveProductBrowserSidecarBinary } from './binary';
 import type {
     BrowserSidecarControlAdapterFactory,
     BrowserSidecarControlAdapterFactoryResult,
+    BrowserSidecarCdpEventNotification,
     BrowserSidecarCdpEventSubscriber,
     BrowserSidecarViewLifecycleSubscriber,
     BrowserSidecarCdpPageHandle,
     BrowserSidecarCdpCommandScope,
+    BrowserSidecarContextCaptureSurface,
     BrowserSidecarExtensionViewInput,
 } from './controlAdapter';
 import {
@@ -35,10 +40,45 @@ import { resolveManagedBrowserSidecarCandidate } from './source';
 import type { BrowserSidecarInteractions } from './interactions';
 import { inspectLocalBrowserWindowHost, type LocalBrowserWindowHost } from './localWindow';
 import { renderFiniteDocuments, type FiniteRenderFrame, type FiniteRenderResult } from './finiteRender';
+import { captureFinitePagePicture, type CapturePagePicture } from './pagePicture';
+import { beginBrowserHarRecording } from './diagnostics/har';
 
 type CreateLaunchOwnerFactory = (
     input: BrowserSidecarLaunchOwnerControlAdapterFactoryInput,
 ) => BrowserSidecarControlAdapterFactory;
+
+// Network diagnostics retain slug-shaped paths. The Run recorder can first learn that
+// one is a credential in a later Browser. Expose only the origin of these service URLs
+// on the shared event stream; the recorder subscribes to the original CDP transport.
+function filterRecordedNetworkUrls(
+    notification: BrowserSidecarCdpEventNotification,
+    recordsAddress: (address: string) => boolean,
+): BrowserSidecarCdpEventNotification {
+    const { method, params } = notification;
+    if (!params || !method.startsWith('Network.')) return notification;
+
+    function filter(value: unknown): unknown {
+        if (Array.isArray(value)) return value.map(filter);
+        if (!value || typeof value !== 'object') return value;
+        const fields = value as Record<string, unknown>;
+        let output = fields;
+        for (const [key, field] of Object.entries(fields)) {
+            if (key === 'url' && typeof field === 'string' && recordsAddress(field)) {
+                if (output === fields) output = { ...fields };
+                output[key] = new URL(field).origin;
+            } else if (key === 'request' || key === 'response' || key === 'redirectResponse'
+                || key === 'initiator' || key === 'stack' || key === 'parent' || key === 'callFrames') {
+                const filtered = filter(field);
+                if (filtered === field) continue;
+                if (output === fields) output = { ...fields };
+                output[key] = filtered;
+            }
+        }
+        return output;
+    }
+
+    return { ...notification, params: filter(params) as Record<string, unknown> };
+}
 
 function unavailable(
     errorCode: BrowserSidecarErrorCodeV1,
@@ -89,10 +129,18 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
         type OpenViewCommand = NonNullable<BrowserDaemonViewV1['closedAfterRestart']>;
         type Launched = Extract<BrowserSidecarControlAdapterFactoryResult, { ok: true }>;
         type SessionLaunch = { promise?: Promise<BrowserSidecarControlAdapterFactoryResult>; result?: Launched;
+            har?: { owner?: string; recording: ReturnType<typeof beginBrowserHarRecording> };
             stop: () => Promise<void>; closing: boolean; pendingCommands: number;
-            terminalViews: readonly BrowserDaemonViewV1[]; retainedPage?: OpenViewCommand;
+            terminalViews: readonly BrowserDaemonViewV1[]; retainedPage?: OpenViewCommand; retainedPageWrite?: Promise<void>;
             profileId: string; extensionDirectories: readonly string[]; presentation: 'headless' | 'window' };
         const sessions = new Map<string, SessionLaunch>();
+        const requestRules = createBrowserRequestRulesOwner({
+            isOpen: browserSessionId => Boolean(sessions.get(browserSessionId)?.promise),
+            stop: async browserSessionId => {
+                try { await sessions.get(browserSessionId)?.stop(); }
+                catch { logger.warn('[browser] Prepared Browser cleanup failed after Run execution.'); }
+            },
+        });
         const retainedPages = await profileStore.readRetainedSessionPages();
         const profileIds = [...new Set(retainedPages.flatMap(command => command.profileId ? [command.profileId] : []))];
         const loadedProfiles = await Promise.allSettled(profileIds.map(profileId => profileStore.loadPersistentProfile(profileId)));
@@ -102,6 +150,11 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             if (command.profileId) {
                 const loaded = profilesById.get(profileId)!;
                 if (loaded.status === 'rejected') throw loaded.reason;
+                if (!loaded.value) {
+                    await profileStore.forgetSessionPage(command.browserSessionId)
+                        .catch(() => logger.warn('[browser] Restart recovery metadata for a removed profile could not be discarded.'));
+                    continue;
+                }
             }
             else profileStore.register({ profileId, storageMode: 'ephemeral',
                 owner: { kind: 'session', id: command.browserSessionId }, cleanupOnSessionClose: true });
@@ -110,7 +163,7 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
         }
         // A profile restart replaces a physical page, not the selected workspace view.
         // Keep that view discoverable until the finite replacement operation settles.
-        const profileReplacements = new Map<string, { view: BrowserDaemonViewV1; closedEvent?: BrowserEventV1 }>();
+        const profileReplacements = new Map<string, { command: OpenViewCommand; view: BrowserDaemonViewV1; closedEvent?: BrowserEventV1 }>();
         const eventListeners = new Set<BrowserSidecarCdpEventSubscriber>();
         const viewListeners = new Set<BrowserSidecarViewLifecycleSubscriber>();
         const browserEventListeners = new Set<(event: BrowserEventV1) => void>();
@@ -126,12 +179,12 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                     eventId: `restarted:${command.viewId}`, occurredAt, reasonCode: 'daemon_restarted' }] };
         }
         /** The Session's recoverable page at the address it shows now: the preferred view while it is open, else the last one. */
-        function readOpenPage(sessionId: string, commandId: string, preferredViewId?: string): OpenViewCommand | null {
+        function readOpenPage(sessionId: string, commandId: string, preferredViewId?: string, exactView = false): OpenViewCommand | null {
             const session = sessions.get(sessionId);
             const adapter = session?.result?.adapter;
             if (!session || !adapter) return null;
             const pages = adapter.listViews?.(sessionId).filter(view => !adapter.isCaptureView?.(view)) ?? [];
-            const page = pages.find(page => page.viewId === preferredViewId) ?? pages.at(-1);
+            const page = pages.find(page => page.viewId === preferredViewId) ?? (exactView ? undefined : pages.at(-1));
             if (!page) return null;
             const currentUrl = session.result?.contextCapture?.getNavigationState?.(page)?.currentUrl;
             const profile = profileStore.getProfile(session.profileId);
@@ -190,8 +243,7 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             const requester = scope?.requester;
             const shared = scope?.sessionBrowserAccess;
             if (shared && (shared.sessionId !== sessionId || !shared.effectiveAccess.capabilities.readTranscript)) return false;
-            if (!requester || requester.role === 'manage'
-                || requester.actorAccountId && requester.actorAccountId === requester.custodianAccountId) return true;
+            if (!requester || managesBrowserMachine(requester)) return true;
             // Mounted UI records belong to their adapter, outside the native profile store.
             if (existingProfile && !isBrowserDaemonControlAdapterKind(existingProfile.adapterKind)) return true;
             const ownerAccountId = params.readSessionAccountId?.(sessionId) ?? readBrowserSurfaceSessionAccountIdV1(sessionId);
@@ -228,12 +280,49 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             const currentIds = new Set([...(adapter.listViews?.(sessionId) ?? []), ...terminalViews].map(view => view.viewId));
             return [...session.terminalViews.filter(view => !currentIds.has(view.viewId)), ...terminalViews];
         }
+        function persistRetainedPage(sessionId: string, session: SessionLaunch): Promise<void> {
+            // Read the latest page at the head of the queue, after any in-flight save or forget.
+            const write = (session.retainedPageWrite ?? Promise.resolve()).catch(() => {}).then(() => {
+                const page = session.retainedPage;
+                return page ? profileStore.retainSessionPage(page) : profileStore.forgetSessionPage(sessionId);
+            });
+            session.retainedPageWrite = write;
+            return write;
+        }
+        async function retainOpenPage(sessionId: string, commandId: string, preferredViewId: string | undefined, forgetWhenEmpty: boolean) {
+            // The page can only reopen with the prepared answers, which belong to this launch.
+            const session = sessions.get(sessionId);
+            if (!session || requestRules.forBrowser(sessionId)) return;
+            try {
+                const page = readOpenPage(sessionId, commandId, preferredViewId);
+                if (!page && !forgetWhenEmpty) return;
+                session.retainedPage = page ?? undefined;
+                await persistRetainedPage(sessionId, session);
+            } catch {
+                logger.warn('[browser] Restart recovery metadata could not be saved.');
+            }
+        }
         async function stopEmptySession(sessionId: string, session: SessionLaunch, pendingCommands: number) {
             if (!session.closing && session.pendingCommands === pendingCommands
                 && session.result?.adapter.listViews?.(sessionId).length === 0) await session.stop();
         }
 
-        async function launchSession(sessionId: string, scope?: BrowserSidecarCdpCommandScope, requestedProfileId?: string, presentation: 'headless' | 'window' = 'headless', finite = false): Promise<BrowserSidecarControlAdapterFactoryResult> {
+        function occupiedProfileFailure(sessionId: string, profileId?: string) {
+            if (profileId && ([...sessions].some(([id, session]) => id !== sessionId && session.promise && session.profileId === profileId)
+                || [...profileReplacements].some(([id, replacement]) => id !== sessionId && replacement.command.profileId === profileId))) {
+                return unavailable('profile_policy_denied', 'This browser profile is already open in another Session.');
+            }
+            return undefined;
+        }
+
+        async function launchSession(
+            sessionId: string,
+            scope?: BrowserSidecarCdpCommandScope,
+            requestedProfileId?: string,
+            presentation: 'headless' | 'window' = 'headless',
+            finite = false,
+            profileAdmitted = false,
+        ): Promise<BrowserSidecarControlAdapterFactoryResult> {
             const existing = sessions.get(sessionId);
             if (existing?.promise) {
                 if (requestedProfileId && existing.profileId !== requestedProfileId) {
@@ -241,10 +330,10 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                 }
                 return existing.promise;
             }
+            const occupied = profileAdmitted ? undefined : occupiedProfileFailure(sessionId, requestedProfileId);
+            if (occupied) return occupied;
+            const preparedRequests = requestRules.forBrowser(sessionId);
             const profileId = requestedProfileId ?? deriveSessionBrowserProfileId(sessionId);
-            if (requestedProfileId && [...sessions.values()].some(current => current.promise && current.profileId === profileId)) {
-                return unavailable('profile_policy_denied', 'This browser profile is already open in another Session.');
-            }
             const previousProfile = profileStore.getProfile(profileId);
             if (!requestedProfileId && previousProfile && previousProfile.lifecycleState !== 'active') {
                 return unavailable('launch_failed', 'Browser session profile is purging or unusable after a failed purge.');
@@ -255,29 +344,45 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             if (scope?.signal?.aborted || (scope?.deadlineMs !== undefined && scope.deadlineMs <= Date.now())) cancelLaunch();
             else scope?.signal?.addEventListener('abort', cancelLaunch, { once: true });
             let stopping: Promise<void> | undefined;
-            let leftPage: OpenViewCommand | null = null;
-            const retire = () => {
-                // Preserve only the binding owner's final facts and profile custody until
-                // this Session ends. Release the native engine, transport and launch promise.
-                session.terminalViews = [...terminalViewsForSession(sessionId).filter(view => view.viewId !== leftPage?.viewId),
-                    ...(leftPage ? [reopenableView(leftPage)] : [])];
-                session.result = undefined;
-                session.promise = undefined;
-                session.extensionDirectories = [];
-                session.stop = async () => {};
-            };
+            let closeRecording: (() => Promise<void>) | undefined;
             const stop = (): Promise<void> => {
                 session.closing = true;
+                void session.har?.recording.then(recording => recording?.dispose());
+                session.har = undefined;
                 // Cancel an unfinished launch. Established engines finish orderly
                 // disposal before cancellation closes their native transport.
                 if (!session.result) cancellation.abort();
                 stopping ??= (async () => {
                     const result = await session.promise?.catch(() => undefined);
-                    // A link followed since the last command moved the page: keep where it is now.
-                    leftPage = session.retainedPage
-                        ? readOpenPage(sessionId, session.retainedPage.commandId, session.retainedPage.viewId) : null;
-                    if (leftPage) await profileStore.retainSessionPage(leftPage)
-                        .catch(() => logger.warn('[browser] Restart recovery metadata could not be saved.'));
+                    await closeRecording?.();
+                    const adapter = result?.ok ? result.adapter : undefined;
+                    const lostViews = adapter?.listTerminalViews?.(sessionId)
+                        .filter(view => view.events.some(event => event.kind === 'adapterUnavailable')) ?? [];
+                    const endingViews = [...(adapter?.listViews?.(sessionId) ?? []), ...lostViews];
+                    const retained = preparedRequests ? undefined : session.retainedPage;
+                    const headlessEngineExited = session.presentation === 'headless' && result?.ok && result.isProcessAlive?.() === false;
+                    const leftPage = retained && (readOpenPage(sessionId, retained.commandId, retained.viewId)
+                        ?? (headlessEngineExited || lostViews.some(view => view.viewId === retained.viewId) ? retained : null));
+                    const retire = () => {
+                        session.terminalViews = [...terminalViewsForSession(sessionId).filter(view => view.viewId !== leftPage?.viewId),
+                            ...(leftPage ? [reopenableView(leftPage)] : [])];
+                        session.result = undefined;
+                        session.promise = undefined;
+                        session.extensionDirectories = [];
+                        session.stop = async () => {};
+                        if (result?.ok && result.isProcessAlive?.() === false) {
+                            for (const { browserSessionId, viewId } of endingViews) {
+                                emit(viewListeners, { type: 'unbound', browserSessionId, viewId, sourceDestroyed: true });
+                            }
+                        }
+                    };
+                    if (leftPage) {
+                        session.retainedPage = leftPage;
+                        await persistRetainedPage(sessionId, session)
+                            .catch(() => logger.warn('[browser] Restart recovery metadata could not be saved.'));
+                    } else {
+                        await session.retainedPageWrite?.catch(() => {});
+                    }
                     try {
                         const disposal = result?.ok ? result.dispose?.() : undefined;
                         await disposal;
@@ -294,8 +399,9 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                 return stopping;
             };
             const beforePurge = async () => {
-                await sessions.get(sessionId)?.stop();
-                sessions.delete(sessionId);
+                if (sessions.get(sessionId) !== session) return;
+                await session.stop();
+                if (sessions.get(sessionId) === session) sessions.delete(sessionId);
             };
             const ephemeralProfile = requestedProfileId ? null : profileStore.register({
                 profileId, storageMode: 'ephemeral', owner: { kind: 'session', id: sessionId },
@@ -312,6 +418,10 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                     if (!extensions.ok) return unavailable('profile_policy_denied', `Browser profile extensions are unavailable: ${extensions.reason}.`);
                     profile = profileStore.register({ ...persistent, beforePurge });
                     session.extensionDirectories = extensions.extensions.filter(extension => extension.enabled).map(extension => extension.directory);
+                    if (preparedRequests && session.extensionDirectories.length) {
+                        return unavailable('browser_request_rules_unsupported',
+                            'This sign-in has an extension switched on. Turn off its extensions or choose another sign-in, then try again.');
+                    }
                 }
                 if (!profile) return unavailable('profile_policy_denied', 'Browser profile is unavailable.');
                 const remainingDeadlineMs = scope?.deadlineMs === undefined ? undefined : scope.deadlineMs - Date.now();
@@ -319,6 +429,7 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                 const result = await createLaunchOwner({
                     browserSessionId: sessionId,
                     sidecarId: profileId,
+                    preparedRequests,
                     profile,
                     profileDirectory: profileStore.resolveProfileDirectory(profileId),
                     extensionDirectories: session.extensionDirectories,
@@ -336,10 +447,34 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                     invalidateProcessLaunchDiscovery();
                     // Private render pages have no ordinary Browser diagnostics, views or history.
                     if (finite) return result;
-                    result.contextCapture?.subscribeCdpEvents?.((notification) => emit(eventListeners, {
-                        ...notification,
-                        ...(notification.sessionId ? { sessionId: JSON.stringify([sessionId, notification.sessionId]) } : {}),
-                    }));
+                    const recording = preparedRequests?.recording;
+                    const recordsAddress = preparedRequests && recording
+                        ? (address: string) => preparedRequests.recordsAddress(address, recording.serviceId)
+                        : undefined;
+                    if (recording && recordsAddress && result.contextCapture) {
+                        const close = await recording.har.attach({
+                            capture: result.contextCapture,
+                            matches: recordsAddress,
+                            resolveInputControl: view => factoryInput.resolveInputControl?.(view),
+                        });
+                        closeRecording = async () => {
+                            try {
+                                await close();
+                                await recording.browserClosed(recording.har.count());
+                            } catch {
+                                recording.har.dispose();
+                                logger.warn('[workflows] Browser recording could not close.');
+                            }
+                        };
+                    } else {
+                        recording?.har.dispose();
+                    }
+                    result.contextCapture?.subscribeCdpEvents?.((notification) => {
+                        emit(eventListeners, {
+                            ...(recordsAddress ? filterRecordedNetworkUrls(notification, recordsAddress) : notification),
+                            ...(notification.sessionId ? { sessionId: JSON.stringify([sessionId, notification.sessionId]) } : {}),
+                        });
+                    });
                     result.contextCapture?.subscribeViewLifecycle?.((event) => {
                         if (event.type === 'bound') session.terminalViews = session.terminalViews.filter(view => !view.closedAfterRestart);
                         emit(viewListeners, event);
@@ -354,13 +489,21 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                             replacement.closedEvent = event;
                             return;
                         }
-                        // A link moves the page without a command; an engine that dies can no longer say where it was.
-                        if (event.kind === 'navigationStateChanged' && session.retainedPage?.viewId === event.viewId) {
-                            session.retainedPage = readOpenPage(sessionId, session.retainedPage.commandId, event.viewId) ?? session.retainedPage;
+                        const retained = session.retainedPage;
+                        // Links commit without a Browser command, and shutdown may never reach disposal.
+                        if (!preparedRequests && !session.closing && event.kind === 'navigationStateChanged' && event.currentUrl
+                            && retained?.viewId === event.viewId && retained.target.kind === 'externalUrl'
+                            && retained.target.url !== event.currentUrl) {
+                            session.retainedPage = { ...retained, target: { ...retained.target, url: event.currentUrl } };
+                            void persistRetainedPage(sessionId, session)
+                                .catch(() => logger.warn('[browser] Restart recovery metadata could not be saved.'));
                         }
                         emit(browserEventListeners, event);
                     });
                     result.contextCapture?.interactions?.subscribe((view) => emit(interactionListeners, view));
+                    void result.waitForProcessExit?.().then(async () => {
+                        if (sessions.get(sessionId) === session && !session.closing) await session.stop();
+                    }).catch(() => logger.warn('[browser] Exited Browser engine could not be retired.'));
                 }
                 return result;
             }).finally(() => scope?.signal?.removeEventListener('abort', cancelLaunch));
@@ -370,7 +513,7 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             sessions.set(sessionId, session);
             return promise;
         }
-        function failed(command: Readonly<{ commandId: string }>, message: string, code: 'adapter_unavailable' | 'sandbox_unavailable' | 'profile_policy_denied' = 'adapter_unavailable') {
+        function failed(command: Readonly<{ commandId: string }>, message: string, code: BrowserCommandErrorCodeV1 = 'adapter_unavailable') {
             return browserCommandDispatchFailure({ commandId: command.commandId, adapterKind: 'chromiumSidecar', code, message });
         }
         const readResourceTargets = () => [...sessions.entries()].flatMap(([sessionId, session]) => {
@@ -389,7 +532,7 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             });
         async function retireExitedEngines() {
             for (const current of sessions.values()) {
-                if (!current.closing && current.result?.isProcessAlive?.() === false) await current.stop();
+                if (current.result?.isProcessAlive?.() === false) await current.stop();
             }
         }
         function engineCapacityFailure() {
@@ -406,8 +549,13 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             } as const;
             return undefined;
         }
-        async function renderFiniteBatch(frames: readonly FiniteRenderFrame[], scope?: BrowserSidecarCdpCommandScope): Promise<FiniteRenderResult> {
-            if (!frames.length) return { ok: true, observations: [] };
+        type FiniteBrowserFailure = Extract<FiniteRenderResult, { ok: false }>;
+        async function withFiniteBrowser<T extends { ok: boolean }>(
+            scope: BrowserSidecarCdpCommandScope | undefined,
+            run: (context: BrowserSidecarContextCaptureSurface,
+                openPage: NonNullable<BrowserSidecarContextCaptureSurface['transport']['openPage']>) => Promise<T>,
+            answers?: BrowserRequestRulesV1,
+        ): Promise<T | FiniteBrowserFailure> {
             await retireExitedEngines();
             if (scope?.signal?.aborted) return { ok: false, errorCode: 'cancelled' };
             if (disposal) return { ok: false, errorCode: 'adapter_unavailable' };
@@ -415,16 +563,24 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             if (denied) return { ok: false, errorCode: denied.code, message: denied.message };
 
             const batchId = randomUUID();
-            let result: FiniteRenderResult;
+            let result: T | FiniteBrowserFailure;
             try {
-                const launch = await launchSession(batchId, scope, undefined, 'headless', true);
-                if (!launch.ok) result = { ok: false, errorCode: launch.errorCode };
+                const prepared = answers && await requestRules.set(batchId, answers, {
+                    liveAnswers: true,
+                    signal: scope?.signal,
+                    readRecording: async () => { throw new Error('Finite pictures use live answers'); },
+                });
+                if (prepared?.ok === false) result = { ok: false, errorCode: prepared.errorCode ?? 'browser_request_rules_unsupported' };
                 else {
-                    const context = launch.contextCapture;
-                    const openPage = context?.transport.openPage;
-                    result = context && openPage
-                        ? await renderFiniteDocuments(context, openPage, frames, scope)
-                        : { ok: false, errorCode: 'cdp_unavailable' };
+                    const launch = await launchSession(batchId, scope, undefined, 'headless', true);
+                    if (!launch.ok) result = { ok: false, errorCode: launch.errorCode, message: launch.disabledReason };
+                    else {
+                        const context = launch.contextCapture;
+                        const openPage = context?.transport.openPage;
+                        result = context && openPage
+                            ? await run(context, openPage)
+                            : { ok: false, errorCode: 'cdp_unavailable' };
+                    }
                 }
             } catch {
                 // Private URLs and document bytes must never appear in a public failure.
@@ -435,9 +591,27 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                 if (purge.failedProfileIds.length) return { ...result, cleanupFailed: true };
             } catch {
                 return { ...result, cleanupFailed: true };
+            } finally {
+                if (answers) requestRules.remove(batchId);
             }
             return result;
         }
+        function renderFiniteBatch(frames: readonly FiniteRenderFrame[], scope?: BrowserSidecarCdpCommandScope): Promise<FiniteRenderResult> {
+            return frames.length ? withFiniteBrowser(scope, (context, openPage) => renderFiniteDocuments(context, openPage, frames, scope))
+                : Promise.resolve({ ok: true, observations: [] });
+        }
+        const capturePagePicture: CapturePagePicture = async (request, scope) => {
+            const result = await withFiniteBrowser(scope, context => captureFinitePagePicture(context, request, scope),
+                request.pageEditor?.kind === 'version' ? request.pageEditor.rules : undefined);
+            if (result.ok) return result;
+            let { errorCode } = result;
+            if (errorCode === 'launch_failed' && scope?.signal?.aborted) errorCode = 'cancelled';
+            if ((errorCode === 'launch_failed' || errorCode === 'cancelled')
+                && scope?.deadlineMs !== undefined && Date.now() >= scope.deadlineMs) {
+                errorCode = 'cdp_request_timeout';
+            }
+            return { ok: false, errorCode, ...(result.cleanupFailed ? { cleanupFailed: true } : {}) };
+        };
         async function dispatchSessionCommand(
             command: Pick<BrowserCommandV1, 'commandId' | 'browserSessionId'> & Readonly<{
                 kind: BrowserCommandV1['kind']; profileId?: string; viewId?: string; retireOnAbort?: true;
@@ -466,7 +640,8 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             // Reserve command use before awaiting launch too: a failed first page
             // must not retire the engine underneath a sibling still opening a view.
             const pendingResult = command.kind === 'openView'
-                ? launchSession(command.browserSessionId, scope, command.profileId, presentation)
+                ? launchSession(command.browserSessionId, scope, command.profileId, presentation, false,
+                    profileReplacements.get(command.browserSessionId)?.command === command)
                 : session?.promise;
             const commandSession = sessions.get(command.browserSessionId);
             if (commandSession) commandSession.pendingCommands++;
@@ -481,7 +656,7 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                 if (!result?.ok) {
                     if (result && !session?.promise) await commandSession?.stop();
                     return failed(command, result?.disabledReason ?? 'Browser session is unavailable.',
-                        result?.errorCode === 'sandbox_unavailable' || result?.errorCode === 'profile_policy_denied'
+                        result?.errorCode === 'browser_root_unsupported' || result?.errorCode === 'sandbox_unavailable' || result?.errorCode === 'profile_policy_denied' || result?.errorCode === 'browser_request_rules_unsupported'
                             ? result.errorCode : 'adapter_unavailable');
                 }
                 if (sessions.get(command.browserSessionId)?.closing || disposal) return failed(command, 'Browser session is closing.');
@@ -490,18 +665,7 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                     // Keep one recoverable page through the profile owner, including when a
                     // closed tab leaves another page alive. Never replace the native result
                     // with a metadata-write failure after the effect has already happened.
-                    try {
-                        const page = readOpenPage(command.browserSessionId, command.commandId, command.viewId);
-                        if (page) {
-                            if (commandSession) commandSession.retainedPage = page;
-                            await profileStore.retainSessionPage(page);
-                        } else if (command.kind === 'closeView') {
-                            if (commandSession) commandSession.retainedPage = undefined;
-                            await profileStore.forgetSessionPage(command.browserSessionId);
-                        }
-                    } catch {
-                        logger.warn('[browser] Restart recovery metadata could not be saved.');
-                    }
+                    await retainOpenPage(command.browserSessionId, command.commandId, command.viewId, command.kind === 'closeView');
                 }
                 if (commandSession) {
                     // Retire the engine after the final in-flight command drains,
@@ -519,8 +683,51 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
         return {
             ok: true,
             renderFiniteBatch,
+            capturePagePicture,
+            requestRules,
+            har: {
+                async start(browserSessionId, origins, owner) {
+                    const session = sessions.get(browserSessionId);
+                    const capture = session?.result?.contextCapture;
+                    if (!session || session.closing || !capture) return false;
+                    if (owner !== undefined && [...sessions.values()].some(other =>
+                        other !== session && other.har?.owner === owner)) return false;
+                    if (session.har) {
+                        const previous = session.har;
+                        if (previous.owner !== owner || !(await previous.recording)?.review()
+                            || session.har !== previous || session.closing) return false;
+                    }
+                    const adapter = session.result?.adapter;
+                    const views = adapter?.listViews?.(browserSessionId)
+                        .filter(view => !adapter.isCaptureView?.(view)) ?? [];
+                    const recording = beginBrowserHarRecording({
+                        origins, capture, views, resolveInputControl: view => factoryInput.resolveInputControl?.(view),
+                    });
+                    session.har = { owner, recording };
+                    const started = Boolean(await recording) && !session.closing;
+                    if (!started && session.har?.recording === recording) session.har = undefined;
+                    return started;
+                },
+                async stop(browserSessionId, owner) {
+                    const session = sessions.get(browserSessionId);
+                    if (!session?.har || session.closing || session.har.owner !== owner) return null;
+                    return await (await session.har.recording)?.stop() ?? null;
+                },
+                async review(browserSessionId, owner) {
+                    const session = sessions.get(browserSessionId);
+                    if (!session?.har || session.closing || session.har.owner !== owner) return null;
+                    return await (await session.har.recording)?.review() ?? null;
+                },
+                browserForOwner(owner) {
+                    return [...sessions].find(([, session]) => !session.closing && session.har?.owner === owner)?.[0];
+                },
+            },
             stopSession: async browserSessionId => {
-                await sessions.get(browserSessionId)?.stop();
+                try {
+                    await sessions.get(browserSessionId)?.stop();
+                } finally {
+                    requestRules.remove(browserSessionId);
+                }
                 sessions.delete(browserSessionId);
                 await profileStore.forgetSessionPage(browserSessionId);
             },
@@ -581,6 +788,17 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                 adapterKind: 'chromiumSidecar',
                 subscribeViewLifecycle: listener => { viewListeners.add(listener); return () => { viewListeners.delete(listener); }; },
                 getCommandAccessFailure,
+                async releaseView(view) {
+                    const session = sessions.get(view.browserSessionId);
+                    if (!session) return;
+                    const forgetRetained = session.retainedPage?.viewId === view.viewId
+                        || session.terminalViews.some(ended => ended.viewId === view.viewId && ended.closedAfterRestart);
+                    session.terminalViews = session.terminalViews.filter(ended => ended.viewId !== view.viewId);
+                    await session.result?.adapter.releaseView?.(view);
+                    if (forgetRetained) await retainOpenPage(view.browserSessionId, 'transfer-view', undefined, true);
+                    else await session.retainedPageWrite?.catch(() => {});
+                    await stopEmptySession(view.browserSessionId, session, 0);
+                },
                 listTerminalViews: (browserSessionId, scope) => {
                     if (!canAccessSessionProfile(browserSessionId, scope, undefined, {
                         adapterKind: 'chromiumSidecar', profileId: sessions.get(browserSessionId)?.profileId,
@@ -604,11 +822,17 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                 async replaceProfile(command, scope) {
                     const denied = getCommandAccessFailure(command, scope);
                     if (denied) return denied;
+                    await retireExitedEngines();
                     const views = sessions.get(command.browserSessionId)?.result?.adapter.listViews?.(command.browserSessionId, scope) ?? [];
                     const view = views.find(view => view.viewId === command.viewId);
-                    if (!view) return browserCommandDispatchFailure({ commandId: command.commandId, code: 'view_not_found',
+                    const page = view && readOpenPage(command.browserSessionId, command.commandId, command.viewId, true);
+                    if (!view || !page) return browserCommandDispatchFailure({ commandId: command.commandId, code: 'view_not_found',
                         message: 'The Browser page is no longer available.' });
-                    const replacement = { view, closedEvent: undefined as BrowserEventV1 | undefined };
+                    const occupied = occupiedProfileFailure(command.browserSessionId, command.profileId);
+                    if (occupied) return failed(command, occupied.disabledReason, 'profile_policy_denied');
+                    // While the old pages close, the admitted replacement holds the selected profile.
+                    command = { ...command, target: page.target };
+                    const replacement = { command, view, closedEvent: undefined as BrowserEventV1 | undefined };
                     profileReplacements.set(command.browserSessionId, replacement);
                     let replaced = false;
                     try {
@@ -626,9 +850,10 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                         return opened.status === 'dispatched' ? { ...opened, events: [...events, ...opened.events] } : opened;
                     } finally {
                         profileReplacements.delete(command.browserSessionId);
-                        if (!replaced && replacement.closedEvent) emit(browserEventListeners, replacement.closedEvent);
-                        emit(viewListeners, { type: resolvePageHandle(command) ? 'bound' : 'unbound',
-                            browserSessionId: command.browserSessionId, viewId: command.viewId });
+                        if (!replaced && replacement.closedEvent) {
+                            emit(browserEventListeners, replacement.closedEvent);
+                            emit(viewListeners, { type: 'unbound', browserSessionId: command.browserSessionId, viewId: command.viewId });
+                        }
                     }
                 },
                 supportsOpenView: (command) =>
@@ -653,6 +878,11 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                 getNavigationState: (view) => {
                     const session = sessions.get(view.browserSessionId);
                     return !session?.closing ? session?.result?.contextCapture?.getNavigationState?.(view) ?? null : null;
+                },
+                awaitInitialDocument: async (view) => {
+                    const session = sessions.get(view.browserSessionId);
+                    if (!session?.result || session.closing) return 'view_closed';
+                    return session.result.contextCapture?.awaitInitialDocument?.(view) ?? 'committed';
                 },
                 subscribeBrowserEvents: (listener) => { browserEventListeners.add(listener); return () => { browserEventListeners.delete(listener); }; },
                 resolveProfile: (view) => {

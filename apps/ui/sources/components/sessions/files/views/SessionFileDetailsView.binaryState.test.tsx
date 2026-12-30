@@ -10,6 +10,7 @@ installSessionFilesViewBoundaries({ confirmResult: true });
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>>;
 let transfer: ReturnType<typeof createSessionFileNativeTransferBoundary>;
 const filePath = 'bin.dat';
+const accountId = 'alice';
 
 // Load the real shared graph at collection, outside the File journey's operation budget.
 await prepareSessionFilesViewTestkit();
@@ -17,6 +18,7 @@ beforeEach(async () => {
     standardCleanup();
     transfer = createSessionFileNativeTransferBoundary({ bytes: new Uint8Array([0, 1, 0, 2]), name: filePath });
     fixture = await createSessionFilesViewFixture({
+        accountId,
         serverIdentityId: 'srv_binary_file_details',
         machineCarrierOrigin: transfer.origin,
         request: transfer.request,
@@ -38,6 +40,44 @@ function fileMenu(screen: { tree: { root: { findAll: (predicate: (node: any) => 
 }
 
 describe('SessionFileDetailsView (binary)', () => {
+    it.each(['shared.txt', 'shared.sqlite'])('shows denied file access to %s for a Session-only recipient', async filePath => {
+        const { t } = await import('@/text');
+        const { createSessionAccessFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        const { SessionFileDetailsView } = await import('./SessionFileDetailsView');
+        fixture.storage.getState().applySessions([{
+            ...fixture.session,
+            metadataLayoutVersion: 1,
+            metadata: null,
+            ownerMetadataView: null,
+            computerMachineBinding: null,
+            access: { ...createSessionAccessFixture('edit'), sources: [{ kind: 'direct', shareId: 'session-share' }] },
+        }]);
+        const screen = await fixture.render(<SessionFileDetailsView serverId={fixture.home.id} sessionId="s1"
+            scopeId="session:s1" filePath={filePath} />);
+        expect(screen.findByType(SurfaceStateCard).props).toMatchObject({
+            kind: 'denied', reason: t('errors.permissionDenied'),
+        });
+        expect(fixture.requests).toEqual([]);
+    });
+
+    it('keeps the daemon-unreachable state for the owner when the computer is offline', async () => {
+        const { t } = await import('@/text');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { installTransferProjection } = await import('../sessionFileTransferTestkit');
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        const { SessionFileDetailsView } = await import('./SessionFileDetailsView');
+        const machine = { ...fixture.storage.getState().machines[fixture.scope.machineId]!, active: false };
+        installTransferProjection({ serverId: fixture.scope.serverId, accountId, session: fixture.session, machine });
+        await publishMachineInventoryForTest({ serverId: fixture.scope.serverId, accountId }, [machine]);
+        const screen = await fixture.render(<SessionFileDetailsView serverId={fixture.home.id} sessionId="s1"
+            scopeId="session:s1" filePath={filePath} />);
+        expect(screen.findByType(SurfaceStateCard).props).toMatchObject({
+            kind: 'unavailable', reason: t('errors.daemonUnavailableBody'),
+        });
+        expect(fixture.requests).toEqual([]);
+    });
+
     it('keeps the download action available when the workspace scope is available', async () => {
         // A dormant Session still has an exact, reachable Workspace owner.
         fixture.storage.getState().applySessions([{ ...fixture.session, active: false }]);

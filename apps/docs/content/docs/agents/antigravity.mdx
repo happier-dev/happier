@@ -159,10 +159,11 @@ or reconnect it, use it in a pool session, or its last known limit resets. See
   each worker posts its final `[done]` update to the swarm board or is stopped;
   progress updates and questions keep it running. Antigravity streams
   only an `invoke_subagent` subagent's tool calls, not its messages and not a
-  `/swarm` worker's activity. When you reopen or resume a session, a subagent
-  Antigravity still records at work shows as running until Antigravity, which
-  stops subagents when it restarts, marks it cancelled. A subagent Happier cannot match to its launch keeps its
-  tool calls out of the main reply but does not appear under a card.
+  `/swarm` worker's activity. In development builds, after you reopen a session,
+  your next prompt restores cards for subagents Antigravity still recorded as
+  active when you reopened it. The cards then show any recorded result, including
+  cancellation. A subagent Happier cannot match to its launch keeps its tool calls
+  out of the main reply but does not appear under a card.
 - **Questions** from Antigravity's question tool appear as Happier questions with
   the offered choices and a free-text answer; your answer goes back to the agent.
 - **Images** attached to a message are sent with the prompt, because `agy`
@@ -201,16 +202,11 @@ still run.
 In development builds, if you send a message while Antigravity is still answering, the rest
 of its answer stays in the same reply and the answer to your new message starts below it.
 
-## Terminal and existing CLI conversations
+## Existing CLI conversations
 
-The terminal surface launches the interactive `agy` CLI on the selected machine.
-Happier also observes Antigravity CLI transcripts so existing conversations show
-up as external sessions you can read.
-
-ACP sessions and `agy` CLI conversations are **separate identities**. Opening the
-terminal from a Happier ACP session starts a fresh `agy` conversation rather than
-reattaching to the ACP one, and external CLI sessions are read-only — Happier
-does not claim writer safety or takeover for them.
+Happier shows existing Antigravity CLI conversations as read-only external
+sessions. Start and follow a managed Antigravity session in Happier to send
+messages from the app.
 
 Happier shows the models and context usage reported by the active ACP runtime.
 Usage is recorded against the model Antigravity's own transcript says ran each

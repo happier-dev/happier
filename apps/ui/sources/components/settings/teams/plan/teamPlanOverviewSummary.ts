@@ -29,11 +29,13 @@ export function teamSeatedCount(seats: TeamSeatsV1): number {
   return seats.activeMemberCount - seats.activeGuestCount;
 }
 
-/** Format the provider’s next bill or the forecast for a proposed membership change. */
+/** Format the next bill, or a proposed change to it, when the billing owner supplies a renewal count. */
 export function teamNextBill(seats: TeamSeatsV1, locale: string, forecastSeats?: number): string | null {
+  const { nextBillSeatCount } = seats;
+  if (nextBillSeatCount === undefined) return null;
   const price = shownTeamSeatPrice(seats);
-  const count = forecastSeats ?? seats.nextBillSeatCount;
-  return price && count !== undefined && !seats.billingActions?.cancellationScheduled
+  const count = forecastSeats ?? nextBillSeatCount;
+  return price && !seats.billingActions?.cancellationScheduled
     ? formatMinorAmount(price.amountMinor * Math.max(1, count), price.currency, locale) : null;
 }
 
@@ -78,6 +80,23 @@ export function teamUsageOverviewSummary(
 
 type TeamUsageMember = TeamUsageResponseV1['members'][number];
 
+/** Hours on the Team's own providers this month, most first. They are billed to the Team and use none of its plan. */
+export function teamProviderHoursByMember(usage: TeamUsageResponseV1): readonly Readonly<{ accountId: string; hours: number; estimatedCostUsd?: number }>[] {
+  return usage.members
+    .flatMap(({ accountId, teamProviderStandardHoursThisMonth: hours = 0, teamProviderEstimatedCostUsdThisMonth: estimatedCostUsd }) =>
+      hours > 0 ? [{ accountId, hours, ...(estimatedCostUsd === undefined ? {} : { estimatedCostUsd }) }] : [])
+    .sort((a, b) => b.hours - a.hours);
+}
+
+/** The members the plan counts: somebody who only used the Team's own providers has no row of zeros there. */
+export function teamPlanMembers(usage: TeamUsageResponseV1): readonly TeamUsageMember[] {
+  return usage.members.filter((member) => member.meters.length > 0 || !member.teamProviderStandardHoursThisMonth);
+}
+
+export function teamProviderHoursText(hours: number, locale: string): string {
+  return t('cloudComputers.hours', { hours: formatWithCachedNumberFormatter(hours, locale, { maximumFractionDigits: 1 }) });
+}
+
 /** What "By member" compares people on: the pooled meters, and the cloud computer hours each member has of their own. */
 export type TeamMemberMetric = PlanQuotaMetric | 'sandbox_credits';
 
@@ -118,5 +137,7 @@ export function teamMemberUsageLine(usage: TeamUsageResponseV1, accountId: strin
           : [];
       })
     : [];
+  const ownHours = member?.teamProviderStandardHoursThisMonth ?? 0;
+  if (ownHours > 0) parts.push(t('teams.billing.memberMeter', { label: t('teams.usage.providerTitle'), value: teamProviderHoursText(ownHours, locale) }));
   return parts.length > 0 ? parts.join(' · ') : t('teams.billing.memberUsageNone');
 }

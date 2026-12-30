@@ -15,13 +15,15 @@ import { isUpdateItemActionable } from './updateItem';
 import { buildUpdatesSummary, planUpdateAll } from './buildUpdatesSummary';
 import { projectMachineAgent } from '@/agents/machineAgents/machineAgentModel';
 import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
+import { describeUpdatesGroupRow, partitionUpdatesPageGroups } from '@/components/updates/describeUpdatesGroupRow';
+import type { UpdatesGroup } from '@/updates/useUpdatesContentModel';
 
 const IDLE_TASK = { running: false, step: null, errorMessage: null } as const;
 
 function machineAgent(overrides: Partial<MachineAgent> = {}): MachineAgent {
     return {
         ...projectMachineAgent({ agentId: 'claude', title: 'Claude Code', facts: null, checking: false, stale: false, connectedServices: [], job: null }),
-        installed: true, version: '2.1.3', latestVersion: '2.1.4', update: { supported: true, command: null },
+        installed: true, version: '2.1.3', latestVersion: '2.1.4', updateAvailable: true, update: { supported: true, command: null },
         ...overrides,
     };
 }
@@ -217,6 +219,45 @@ describe('another machine — Happier CLI row (K5)', () => {
 });
 
 describe('agent CLI rows (K6)', () => {
+    it('carries a stable release offer from Agent inventory to managed and manual Updates', () => {
+        const agentId = 'codex';
+        const title = 'Agent';
+        const project = (supported: boolean, latestVersion: string | null) => projectMachineAgent({
+            agentId, title, checking: false, stale: false, connectedServices: [], job: null,
+            facts: {
+                agentId, title, installed: true, version: '0.60.0-alpha.1', latestVersion,
+                update: { supported, command: supported ? null : 'agent update' },
+                signIn: { status: 'signedIn', loginSupport: 'login_terminal' },
+                platform: { supported: true },
+                install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null },
+                dependencies: [],
+            },
+        });
+        const build = (agent: MachineAgent) => buildAgentCliUpdateItem({ machineId: 'm1', online: true, task: IDLE_TASK, agent })!;
+        const managed = project(true, '0.60.0');
+        const managedItem = build(managed);
+        expect(managed.state).toBe('updateAvailable');
+        expect(managedItem).toMatchObject({ state: 'available', action: { kind: 'run', verb: 'update' } });
+        expect(buildUpdatesSummary([managedItem])).toMatchObject({ actionableCount: 1, phase: 'available' });
+
+        const manual = build(project(false, '0.60.0'));
+        expect(manual).toMatchObject({ state: 'available', action: { kind: 'manual', command: 'agent update' } });
+        expect(buildUpdatesSummary([manual])).toMatchObject({ actionableCount: 0, manualCount: 1 });
+        const group: UpdatesGroup = {
+            id: 'machine:m1', kind: 'machine', machineId: 'm1', machineName: 'Machine', online: true, lastSeenAt: null,
+            fleetPresence: { member: true, online: true, reachability: 'reachable' }, items: [manual],
+        };
+        expect(partitionUpdatesPageGroups([group]).sections).toEqual([group]);
+        expect(describeUpdatesGroupRow(group)).toMatchObject({ tone: 'info', action: null });
+
+        const unknown = build(project(false, null));
+        expect(unknown).toMatchObject({ state: 'unknown', action: { kind: 'manual', command: 'agent update' } });
+        expect(buildUpdatesSummary([unknown]).manualCount).toBe(0);
+        const prerelease = build(project(false, '0.60.0-beta.1'));
+        expect(prerelease.action).toEqual({ kind: 'none' });
+        expect(buildUpdatesSummary([prerelease]).manualCount).toBe(0);
+    });
+
     it('uses the canonical inventory installation fact rather than a legacy available flag', () => {
         const agent = projectMachineAgent({ agentId: 'claude', title: 'Claude Code', facts: null, checking: false, stale: false, connectedServices: [], job: null });
         expect(buildAgentCliUpdateItem({
@@ -313,10 +354,13 @@ describe('helper installable rows', () => {
 
 describe('an update the runtime found already current', () => {
     it('reads up to date even while the cached latest version still says otherwise', () => {
-        const row = buildAgentCliUpdateItem({
-            machineId: 'm1', online: true,
-            task: { running: false, step: null, errorMessage: null, alreadyCurrent: true },
-            agent: machineAgent({ version: '2.1.281', latestVersion: '2.1.283' }),
+        const row = buildInstallableUpdateItem({
+            machineId: 'm1', installableKey: 'gh', title: 'GitHub CLI', online: true,
+            task: { ...IDLE_TASK, alreadyCurrent: { currentVersion: '2.61.0', latestVersion: '2.62.0' } },
+            data: {
+                installed: true, installedVersion: '2.61.0', sourceKind: 'managed', lastInstallLogPath: null, lastBackgroundUpdateCheckAtMs: null,
+                latestVersionCheck: { ok: true, latestVersion: '2.62.0', label: null },
+            },
         });
         expect(row).toMatchObject({ state: 'upToDate', alreadyCurrent: true, action: { kind: 'none' } });
     });

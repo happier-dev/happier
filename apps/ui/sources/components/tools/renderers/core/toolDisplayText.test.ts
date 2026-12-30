@@ -1,8 +1,64 @@
 import { describe, expect, it } from 'vitest';
+import type { ExternalSessionTranscriptRawMessageV1 } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
+import { createReducer, reducer } from '@happier-dev/session-core/reducer';
+import type { ToolCallMessage } from '@happier-dev/session-core/messages';
+import { createTranscriptFindModel } from '@/components/sessions/transcript/find/useTranscriptFind';
 import { makeToolCall } from '@/dev/testkit';
+import { normalizeExternalSessionTranscriptMessages } from '@/sync/runtime/external/normalizeExternalSessionTranscriptMessages';
 import { projectToolFindText } from './toolDisplayText';
 
 describe('projectToolFindText', () => {
+    it('indexes a question and answer once, without the hidden shell subtitle or status', () => {
+        const question = 'Who gets the discount?';
+        const choice = 'New customers';
+        const tool = makeToolCall({ name: 'AskUserQuestion', state: 'completed', input: {
+            questions: [{ question, options: [{ label: choice, description: 'Existing customers keep their price.' }] }],
+        }, result: { answers: { [question]: choice } } });
+        const blocks = projectToolFindText(tool, { toolViewTimelineChromeMode: 'activity_feed' });
+        expect(blocks.filter(block => block.text === question).map(block => block.id)).toEqual(['tool-question-0-answer-label']);
+        expect(blocks.filter(block => block.text === choice).map(block => block.id)).toEqual(['tool-question-0-answer']);
+        expect(blocks.some(block => block.id === 'tool-status' || block.id === 'tool-subtitle')).toBe(false);
+    });
+
+    it.each(['running', 'completed'] as const)('matches the rendered Script child count while %s', async (state) => {
+        const child: ToolCallMessage = {
+            kind: 'tool-call', id: 'read', localId: null, createdAt: 1, children: [],
+            tool: makeToolCall({ name: 'Read', state: 'running' }),
+        };
+        const tool = makeToolCall({
+            name: 'Script', state, input: { code: 'return true' },
+            result: state === 'completed' ? {
+                calls: [{ tool: 'Read', status: 'completed' }, { tool: 'Grep', status: 'completed' }],
+            } : undefined,
+        });
+        const message: ToolCallMessage = {
+            kind: 'tool-call', id: 'script', localId: null, createdAt: 1, tool, children: [child],
+        };
+        const model = createTranscriptFindModel({
+            readCorpus: () => ({
+                messages: [message],
+                displayContexts: new Map([[message.id, { messages: message.children }]]),
+                history: { isLoaded: true, hasOlder: false, isLoadingOlder: false },
+            }),
+            loadPage: null,
+            jumpToTarget: async () => ({ status: 'not-found', reason: 'unsupported' }),
+            reveal: async () => {},
+        });
+        try {
+            model.setQuery('1 tool call');
+            await model.settled();
+            expect(model.rowStore.getSnapshot(message.id)?.ranges('tool-subtitle'))
+                .toEqual([expect.objectContaining({ start: 0, end: '1 tool call'.length })]);
+            if (state === 'completed') {
+                model.setQuery('2 tool calls');
+                await model.settled();
+                expect(model.rowStore.getSnapshot(message.id)).toBeNull();
+            }
+        } finally {
+            model.dispose();
+        }
+    });
+
     it('projects a turn recap rather than the hidden Diff header and code body', () => {
         const tool = makeToolCall({ name: 'Diff', state: 'completed', input: {
             _happier: {
@@ -30,6 +86,85 @@ describe('projectToolFindText', () => {
         expect(blocks.find((block) => block.id === 'tool-error-override')?.text).toBeTruthy();
         expect(blocks.filter((block) => block.kind === 'toolBody').map((block) => block.id)).toEqual(['tool-error-override']);
         expect(blocks.map((block) => block.text).join('\n')).not.toContain('hidden result');
+    });
+
+    it.each(['db_query', 'mcp__db__query'])('finds the complete unwrapped result of %s', (name) => {
+        const tool = makeToolCall({ name, state: 'completed', input: {}, result: { value: '3 rows', _acp: {} } });
+        const blocks = projectToolFindText(tool);
+        expect(blocks.find((block) => block.id === 'tool-output')?.text).toBe('3 rows');
+        expect(blocks.some((block) => block.text.includes('_acp'))).toBe(false);
+    });
+
+    it('finds the complete literal OpenCode output when its text looks like JSON', () => {
+        const value = '{"text":"3 rows","diagnostic":"schema drift"}';
+        const tool = makeToolCall({ name: 'db_query', state: 'completed', input: {}, result: {
+            value, _happier: { v: 2, protocol: 'acp', provider: 'opencode', rawToolName: 'db_query', canonicalToolName: 'db_query' },
+        } });
+        expect(projectToolFindText(tool).find((block) => block.id === 'tool-output')?.text).toBe(value);
+    });
+
+    it.each(['other', 'mcp__db__query'])('finds ACP text-only content without matching its metadata for %s', (name) => {
+        const tool = makeToolCall({ name, state: 'completed', input: {}, result: {
+            output: [
+                { type: 'content', content: { type: 'text', text: '3 rows' } },
+                { type: 'content', content: { type: 'text', text: 'query complete' } },
+            ],
+            _acp: { kind: 'other' },
+        } });
+        const blocks = projectToolFindText(tool);
+        expect(blocks.find((block) => block.id === 'tool-output')?.text).toBe('3 rows\nquery complete');
+        expect(blocks.some((block) => block.text.includes('_acp'))).toBe(false);
+    });
+
+    it.each([
+        { label: 'raw text', output: 'connection refused' },
+        { label: 'content', output: [{ type: 'content', content: { type: 'text', text: 'connection refused' } }] },
+    ])('finds the failed ACP output without matching its metadata ($label)', ({ output }) => {
+        const tool = makeToolCall({ name: 'other', state: 'error', input: {}, result: {
+            output, _acp: { kind: 'other' },
+        } });
+        const blocks = projectToolFindText(tool);
+        expect(blocks.find((block) => block.id === 'tool-error-append')?.text).toBe('connection refused');
+        expect(blocks.some((block) => block.text.includes('_acp'))).toBe(false);
+    });
+
+    it.each(['external page', 'imported Session'] as const)('finds text-only ACP replay output from an %s', (source) => {
+        const rows = [false, true].flatMap<ExternalSessionTranscriptRawMessageV1>((failed, index) => {
+            const callId = `query-${index}`;
+            const text = failed ? 'connection refused' : 'query complete';
+            const content = [{ type: 'content', content: { type: 'text', text } }];
+            const output = source === 'external page' ? content : {
+                value: content,
+                _happier: { v: 2, protocol: 'acp', provider: 'gemini', rawToolName: 'other', canonicalToolName: 'other' },
+            };
+            return [
+                { id: callId, raw: { role: 'agent', content: { type: 'acp', agentId: 'gemini', data: {
+                    type: 'tool-call', callId, name: 'other', input: {},
+                } } } },
+                { id: `${callId}-result`, raw: { role: 'agent', content: { type: 'acp', agentId: 'gemini', data: {
+                    type: 'tool-result', callId, output, isError: failed,
+                } } } },
+            ];
+        });
+        const messages = normalizeExternalSessionTranscriptMessages(rows);
+        const calls = reducer(createReducer(), messages).messages.filter((message) => message.kind === 'tool-call');
+        expect(calls.map(({ tool }) => projectToolFindText(tool)
+            .find((block) => block.id === (tool.state === 'error' ? 'tool-error-append' : 'tool-output'))?.text))
+            .toEqual(['query complete', 'connection refused']);
+    });
+
+    it('keeps structured ACP output alongside its text in Find', () => {
+        const result = {
+            output: [
+                { type: 'content', content: { type: 'text', text: 'here is the change' } },
+                { type: 'diff', path: '/workspace/config.txt', oldText: 'old', newText: 'new' },
+            ],
+            _acp: { kind: 'other' },
+        };
+        const tool = makeToolCall({ name: 'other', state: 'completed', input: {}, result });
+        const output = projectToolFindText(tool).find((block) => block.id === 'tool-output')?.text;
+        expect(output).toContain('here is the change');
+        expect(output).toContain('/workspace/config.txt');
     });
 
     it('includes the exact JSON error appended by the common shell', () => {

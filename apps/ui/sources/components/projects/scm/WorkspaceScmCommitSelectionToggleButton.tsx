@@ -63,7 +63,6 @@ export async function applyWorkspaceFileStageAction(input: Readonly<{
         }
 
         storage.getState().markWorkspaceScmCommitSelectionPaths(scope, [filePath]);
-        storage.getState().removeWorkspaceScmCommitSelectionPatch(scope, filePath);
         reportWorkspaceScmOperation({
             state: storage.getState(),
             scope,

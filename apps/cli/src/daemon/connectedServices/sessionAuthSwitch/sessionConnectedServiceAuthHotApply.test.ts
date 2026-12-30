@@ -9,7 +9,7 @@ import { createSessionConnectedServiceAuthHotApply } from './sessionConnectedSer
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 describe('createSessionConnectedServiceAuthHotApply', () => {
-  it.each(['profile', 'group'] as const)('keeps applied %s truth when a later Home currentness read fails', async (selection) => {
+  it.each(['profile', 'group'] as const)('keeps applied %s truth through native auth verification', async (selection) => {
     const serviceId = 'happier.agent.codex/openai-codex';
     const registry = new ConnectedServiceRuntimeRegistry();
     const previous = { v: 2 as const, bindingsByServiceId: {
@@ -41,14 +41,21 @@ describe('createSessionConnectedServiceAuthHotApply', () => {
     const fileEffect = new Promise<void>((resolve) => { completeFileEffect = resolve; });
     const sdkEntered = new Promise<void>((resolve) => { enteredSdkEffect = resolve; });
     const fileEntered = new Promise<void>((resolve) => { enteredFileEffect = resolve; });
-    let nativeFiles: Readonly<Record<string, Uint8Array>> = {};
-    let nativeApplied = false;
+    const credential = buildConnectedServiceCredentialRecord({
+      now: 1, serviceId: 'openai-codex', profileId: 'next', kind: 'oauth',
+      oauth: { accessToken: 'access-placeholder', refreshToken: 'refresh-placeholder', idToken: null,
+        scope: null, tokenType: 'Bearer', providerAccountId: 'account-next', providerEmail: null },
+    });
+    const nativeAuthCodec = createCodexConnectedAccountNativeAuthCodec();
+    const preparedFiles = nativeAuthCodec.materialize({ credential, selection: {}, files: {} }).files;
+    let nativeFiles: Readonly<Record<string, Uint8Array>> = selection === 'group' ? preparedFiles : {};
+    let liveAdopted = false;
     // Only the live SDK RPC, native filesystem, and Account-currentness IO are boundaries.
     const nativeHome = { readFiles: async () => nativeFiles, replaceFiles: async (files: Readonly<Record<string, Uint8Array>>) => {
-      enteredFileEffect(); await fileEffect; nativeFiles = files; nativeApplied = true;
+      enteredFileEffect(); await fileEffect; nativeFiles = files;
     } };
     const applyConnectedServiceAuthGeneration = async () => {
-      enteredSdkEffect(); await sdkEffect; return { ok: true };
+      enteredSdkEffect(); await sdkEffect; liveAdopted = true; return { ok: true };
     };
     const projected = projectAgentConnectedAccountLaunchCatalogEntry({
       pluginId: 'happier.agent.codex', agentId: 'codex', isCurrent: () => true,
@@ -58,20 +65,20 @@ describe('createSessionConnectedServiceAuthHotApply', () => {
           state: { supported: false, modes: [], entries: [], symlinkUnavailableDegradePolicy: 'block_continuity' },
           authIsolation: { mode: 'materialized_home', secretEntries: ['auth.json'] },
         },
-        continuity: { nativeAuthCodec: createCodexConnectedAccountNativeAuthCodec(),
+        continuity: { nativeAuthCodec,
           runtimeAuthAdapter: createCodexConnectedServiceRuntimeAuthAdapter() },
       },
     });
     const readHomeCurrentness = vi.fn(async () => {
       await admission;
-      if (nativeApplied) throw new Error('Home unavailable after native auth changed');
-      return true;
+      return liveAdopted
+        ? { current: false as const, reason: 'shared_generation_application_currentness_unavailable' as const }
+        : { current: true as const };
     });
     const dependencies = {
       runtimeRegistry: registry,
-      isSessionCurrent: readHomeCurrentness,
       resolveRuntimeAuthAdapter: async () => await projected.getConnectedServiceRuntimeAuthAdapter?.() ?? null,
-      validateGroupMutationCurrentness: async () => ({ current: true as const }),
+      validateGroupMutationCurrentness: readHomeCurrentness,
     };
     const apply = createSessionConnectedServiceAuthHotApply(dependencies);
     const transition = apply({
@@ -79,12 +86,9 @@ describe('createSessionConnectedServiceAuthHotApply', () => {
         spawnOptions: { directory: '/tmp/project', backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } } },
       normalizedBindings: next,
       runtimeAuthSelectionsByServiceId: new Map([[serviceId, {
-        serviceId, profileId: 'next', nativeHome, applyConnectedServiceAuthGeneration,
+        kind: selection, serviceId, profileId: 'next', nativeHome, applyConnectedServiceAuthGeneration, credential,
         ...(selection === 'group' ? { groupId: 'pool', activeProfileId: 'next', groupGeneration: 7,
           credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa' } : {}),
-        credential: buildConnectedServiceCredentialRecord({ now: 1, serviceId: 'openai-codex', profileId: 'next', kind: 'oauth',
-          oauth: { accessToken: 'access-placeholder', refreshToken: 'refresh-placeholder', idToken: null,
-            scope: null, tokenType: 'Bearer', providerAccountId: 'account-next', providerEmail: null } }),
       }]]),
     });
     const read = () => registry.readAppliedSessionBindings({ runnerPid: 123, sessionId: 'parent', agentId: 'codex' });
@@ -93,12 +97,15 @@ describe('createSessionConnectedServiceAuthHotApply', () => {
       admit(); await sdkEntered;
       expect(read()).toEqual({ status: 'unavailable', reason: 'validation_failed' });
       expect(registry.getRunTargetByRunKey('retained-child')).toEqual(retainedChild);
-      completeSdkEffect(); await fileEntered;
-      expect(read()).toEqual({ status: 'unavailable', reason: 'validation_failed' });
+      completeSdkEffect();
+      if (selection === 'profile') {
+        await fileEntered;
+        expect(read()).toEqual({ status: 'unavailable', reason: 'validation_failed' });
+      }
       completeFileEffect();
       const result = await transition;
       expect(result).toMatchObject({ ok: true });
-      expect(readHomeCurrentness).not.toHaveBeenCalled();
+      if (selection === 'group') expect(nativeFiles).toBe(preparedFiles);
       expect(read()).toEqual({ status: 'unavailable', reason: 'validation_failed' });
       // Only the existing authoritative success registration restores applied proof.
       registry.registerTarget({ pid: 123, sessionId: 'parent', agentId: 'codex', connectedServicesBindingsRaw: next },
@@ -116,6 +123,56 @@ describe('createSessionConnectedServiceAuthHotApply', () => {
       admit(); completeSdkEffect(); completeFileEffect(); await transition;
     }
   });
+  it('keeps the hosted parent selection available when another Session changes accounts', async () => {
+    const pid = 123;
+    const serviceId = 'happier.agent.codex/openai-codex';
+    const registry = new ConnectedServiceRuntimeRegistry();
+    const bindings = (profileId: string) => ({
+      v: 2 as const, bindingsByServiceId: {
+        [serviceId]: { source: 'connected' as const, selection: 'profile' as const, profileId },
+      },
+    });
+    registry.registerTarget({ pid, sessionId: 'parent', agentId: 'codex',
+      connectedServicesBindingsRaw: bindings('parent-profile') });
+    const trackingKey = legacyPidSessionTrackingKey(pid);
+    expect(registry.adoptSessionId({ pid, sessionId: 'native', spawnTrackingKey: trackingKey })).toBeNull();
+
+    const adapter = createCodexConnectedServiceRuntimeAuthAdapter();
+    let files: Readonly<Record<string, Uint8Array>> = {};
+    const projected = projectAgentConnectedAccountLaunchCatalogEntry({
+      pluginId: 'happier.agent.codex', agentId: 'codex', isCurrent: () => true,
+      connectedAccountLaunch: {
+        stateSharingDescriptor: {
+          providerSupportStatus: 'supported', config: { supported: false, modes: [], entries: [] },
+          state: { supported: false, modes: [], entries: [], symlinkUnavailableDegradePolicy: 'block_continuity' },
+          authIsolation: { mode: 'materialized_home', secretEntries: ['auth.json'] },
+        },
+        continuity: { runtimeAuthAdapter: adapter, nativeAuthCodec: createCodexConnectedAccountNativeAuthCodec() },
+      },
+    });
+    const apply = createSessionConnectedServiceAuthHotApply({
+      runtimeRegistry: registry,
+      resolveRuntimeAuthAdapter: async () => await projected.getConnectedServiceRuntimeAuthAdapter?.() ?? null,
+    });
+    await expect(apply({
+      tracked: { trackingKey, startedBy: 'daemon', happySessionId: 'native', pid,
+        spawnOptions: { directory: '/tmp/project', backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } } },
+      normalizedBindings: bindings('selected'),
+      runtimeAuthSelectionsByServiceId: new Map([[serviceId, {
+        serviceId, profileId: 'selected',
+        nativeHome: { readFiles: async () => files, replaceFiles: async (next: typeof files) => { files = next; } },
+        applyConnectedServiceAuthGeneration: async () => ({ ok: true }),
+        credential: buildConnectedServiceCredentialRecord({
+          now: 1, serviceId: 'openai-codex', profileId: 'selected', kind: 'oauth',
+          oauth: { accessToken: 'access-placeholder', refreshToken: 'refresh-placeholder', idToken: null,
+            scope: null, tokenType: 'Bearer', providerAccountId: 'selected-account', providerEmail: null },
+        }),
+      }]]),
+    })).resolves.toMatchObject({ ok: true });
+    expect(registry.readAppliedSessionBindings({ runnerPid: pid, sessionId: 'parent', agentId: 'codex' }))
+      .toEqual({ status: 'applied', connectedServices: bindings('parent-profile') });
+  });
+
   it('infers the provider from webhook metadata when startup-drained tracked sessions have no spawn options', async () => {
     const hotApply = vi.fn(async () => ({ applied: true }));
     const adapter = {

@@ -17,7 +17,7 @@ const {
   loggerDebugMock,
   handleSessionHostCliCommandMock,
   joinWindowsCustodyMock,
-  ensureWindowsUtf8CodePageMock,
+  execSyncMock,
 } = vi.hoisted(() => ({
   dispatchCliMock: vi.fn(async () => undefined),
   initToolTraceIfEnabledMock: vi.fn(),
@@ -29,7 +29,7 @@ const {
   loggerDebugMock: vi.fn(),
   handleSessionHostCliCommandMock: vi.fn(async () => undefined),
   joinWindowsCustodyMock: vi.fn(async () => null),
-  ensureWindowsUtf8CodePageMock: vi.fn(),
+  execSyncMock: vi.fn(),
 }));
 
 vi.mock('../configureZodLocale', () => {
@@ -82,12 +82,10 @@ vi.mock('@/subprocess/supervision/processCustody', () => {
   };
 });
 
-vi.mock('@/utils/platform/windows/ensureWindowsUtf8CodePage', () => {
-  loadedHeavyModules.add('ensureWindowsUtf8CodePage');
-  return {
-    ensureWindowsUtf8CodePage: ensureWindowsUtf8CodePageMock,
-  };
-});
+vi.mock('node:child_process', async (importOriginal) => ({
+  ...await importOriginal<typeof import('node:child_process')>(),
+  execSync: execSyncMock,
+}));
 
 vi.mock('@/cli/runtime/update/runtimeReexec', () => ({
   maybeReexecToRuntime: maybeReexecToRuntimeMock,
@@ -140,7 +138,7 @@ describe('CLI bootstrap fast-path import deferral', () => {
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
     joinWindowsCustodyMock.mockReset().mockResolvedValue(null);
-    ensureWindowsUtf8CodePageMock.mockReset();
+    execSyncMock.mockReset();
     vi.resetModules();
   });
 
@@ -201,8 +199,28 @@ describe('CLI bootstrap fast-path import deferral', () => {
     expect(loadedHeavyModules.has('parseArgs')).toBe(false);
     if (process.platform !== 'win32') {
       expect(loadedHeavyModules.has('processCustody')).toBe(false);
-      expect(loadedHeavyModules.has('ensureWindowsUtf8CodePage')).toBe(false);
     }
+  });
+
+  it('dispatches in a Windows terminal without launching a console shell command', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const isTTY = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
+    vi.stubEnv('HAPPIER_WINDOWS_UTF8_CODEPAGE', undefined);
+    process.argv = ['node', '/repo/apps/cli/dist/index.mjs', 'session', 'list'];
+
+    const { runCliBootstrap } = await import('./bootstrap');
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true });
+    try {
+      await runCliBootstrap(cliEntryUrl);
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+      if (isTTY) Object.defineProperty(process.stdout, 'isTTY', isTTY);
+      else Reflect.deleteProperty(process.stdout, 'isTTY');
+    }
+
+    expect(dispatchCliMock).toHaveBeenCalledOnce();
+    expect(execSyncMock).not.toHaveBeenCalled();
   });
 
   it('dynamically loads parseArgs when terminal runtime flags are present', async () => {

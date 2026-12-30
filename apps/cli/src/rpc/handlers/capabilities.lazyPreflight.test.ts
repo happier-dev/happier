@@ -383,6 +383,17 @@ describe('capability preflight with a cold Agent plugin', () => {
       expect(await service.invoke({ id, method: 'probeConfigOptions', params: { cwd: home } }))
         .toMatchObject({ ok: true, result: { source: 'dynamic', configOptions: [{ id: 'thinking', currentValue: true }] } });
 
+      fixture.modeId = 'review';
+      fixture.thinking = false;
+      const refreshedModes = await service.invoke({ id, method: 'probeModes', params: { cwd: home, bypassCache: true } });
+      const refreshedConfig = await service.invoke({ id, method: 'probeConfigOptions', params: { cwd: home, bypassCache: true } });
+      expect([refreshedModes, refreshedConfig]).toMatchObject([
+        { ok: true, result: { availableModes: [{ id: 'review', name: 'Plan' }] } },
+        { ok: true, result: { configOptions: [{ id: 'thinking', currentValue: false }] } },
+      ]);
+      fixture.modeId = 'plan';
+      fixture.thinking = true;
+
       fixture.onModels = async () => { throw new Error('fixture provider unavailable'); };
       expect(await invokeModels(join(home, 'failure'))).toMatchObject({ ok: true, result: { source: 'unavailable' } });
 

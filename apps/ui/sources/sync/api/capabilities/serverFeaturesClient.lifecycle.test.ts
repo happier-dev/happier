@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { MMKV } from 'react-native-mmkv';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 
 import { createDeferred, flushHookEffects, installTimerCensus, renderHook, waitForTestEvent } from '@/dev/testkit';
 import { PLUGIN_DATA_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
@@ -155,7 +156,7 @@ it.each([
     const home = await adoptHomeProfile({
         source: 'manual', descriptorAuthority: 'current_connection_observation',
         descriptor: { v: 1, homeServerIdentityId: 'srv_selected_transport', canonicalServerUrl: serverUrl, revision: 1,
-            endpoints: [endpoint] },
+            endpoints: [endpoint.kind === 'iroh' ? { ...endpoint, relayUrls: [...endpoint.relayUrls] } : endpoint] },
     });
     const requests: Array<readonly [string, string | null]> = [];
     boundary.fetch.mockImplementation(async (input, init) => {
@@ -299,6 +300,54 @@ it('settles an unreachable saved Home with one health request per observation an
         expect(savedHomeRequests()).toEqual(['/health', '/health', '/v1/features']);
     } finally {
         unsubscribe();
+    }
+});
+
+it('refreshes a restored secondary Home without hiding its last feature answer', async () => {
+    const secondary = await upsertAndActivateServer({ serverUrl: 'https://feature-restored-secondary.example.test' });
+    const primary = await upsertAndActivateServer({ serverUrl: 'https://feature-restored-primary.example.test' });
+    const refreshed = createDeferred<Response>();
+    let reloading = false;
+    const featuresRequests: string[] = [];
+    boundary.fetch.mockImplementation(async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname !== '/v1/features') return Response.json({ ok: true });
+        featuresRequests.push(url.origin);
+        if (reloading && url.origin === secondary.serverUrl) return refreshed.promise;
+        return Response.json(createRootLayoutFeaturesResponse({ features: { workflows: { enabled: false } } }));
+    });
+    const ready = await getServerFeaturesSnapshot({ serverId: secondary.id });
+    expect(ready.status).toBe('ready');
+    const storage = getPersistenceStorage();
+    const key = `server-features-snapshot-v1:${secondary.id}`;
+    const savedAnswer = storage.getString(key);
+    expect(savedAnswer).toBeDefined();
+    resetServerFeaturesClientForTests();
+    storage.set(key, savedAnswer!);
+    expect((await getServerFeaturesSnapshot({ serverId: primary.id })).status).toBe('ready');
+    expect(getActiveServerSnapshot().serverId).toBe(primary.id);
+    featuresRequests.length = 0;
+    reloading = true;
+
+    const hook = await renderHook(() => useServerFeaturesMainSelectionSnapshot([primary.id, secondary.id]));
+    try {
+        expect(hook.getCurrent()).toMatchObject({
+            status: 'ready',
+            snapshotsByServerId: { [secondary.id]: ready },
+        });
+        expect(featuresRequests).toEqual([secondary.serverUrl]);
+        await act(async () => {
+            refreshed.resolve(Response.json(createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true } } })));
+            await flushHookEffects();
+        });
+        expect(hook.getCurrent().snapshotsByServerId[secondary.id]).toMatchObject({
+            status: 'ready',
+            features: { features: { workflows: { enabled: true } } },
+        });
+        expect(featuresRequests).toEqual([secondary.serverUrl]);
+    } finally {
+        refreshed.resolve(Response.json(createRootLayoutFeaturesResponse()));
+        await hook.unmount();
     }
 });
 
@@ -474,6 +523,46 @@ it.each(['runtime', 'explicit'] as const)('releases the %s observer retry when i
         await hook.unmount();
     }
     expect(vi.getTimerCount()).toBe(0);
+});
+
+it('stops feature retries for the previous Home after switching and recovers the current Home', async () => {
+    const previous = await upsertAndActivateServer({ serverUrl: 'https://feature-retry-previous.example.test' });
+    const next = await upsertServerProfile({ serverUrl: 'https://feature-retry-current.example.test' });
+    const reads: string[] = [];
+    let currentReady = false;
+    boundary.fetch.mockImplementation(async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname !== '/v1/features') return Response.json({ ok: true });
+        reads.push(url.origin);
+        return url.origin === next.serverUrl && currentReady
+            ? Response.json(createRootLayoutFeaturesResponse({ features: { automations: { enabled: true } } }))
+            : new Response(null, { status: 503 });
+    });
+    vi.useFakeTimers();
+    const hook = await renderHook(useServerFeaturesRuntimeSnapshot, { flushOptions: { cycles: 1, turns: 0 } });
+    try {
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        expect(hook.getCurrent()).toMatchObject({ status: 'error', httpStatus: 503 });
+        await act(async () => {
+            await upsertAndActivateServer({ serverUrl: next.serverUrl });
+            await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(hook.getCurrent()).toMatchObject({ status: 'error', httpStatus: 503 });
+        expect(reads).toEqual([previous.serverUrl, next.serverUrl]);
+
+        currentReady = true;
+        await act(async () => { await vi.advanceTimersByTimeAsync(60_001); });
+        expect(hook.getCurrent()).toMatchObject({ status: 'ready', features: { features: { automations: { enabled: true } } } });
+        expect(reads).toEqual([previous.serverUrl, next.serverUrl, next.serverUrl]);
+
+        await act(async () => {
+            expireServerFeaturesSnapshotForReconnect({ serverId: previous.id });
+            await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(reads).toHaveLength(3);
+    } finally {
+        await hook.unmount();
+    }
 });
 
 it('keeps the main-selection snapshot and render count stable across an identical retry', async () => {

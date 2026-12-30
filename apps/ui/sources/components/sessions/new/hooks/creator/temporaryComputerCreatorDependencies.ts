@@ -4,7 +4,7 @@ import type {
     TeamCredentialProviderModelSelectionV1,
     TeamCredentialResourceCatalogEntryV1,
 } from '@happier-dev/protocol/teams';
-import { SessionInitialAccessMaterializedV1Schema } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
+import { readSessionInitialAccessVisibilityTeamIdsV1, SessionInitialAccessMaterializedV1Schema } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 import { PluginMarketplaceCapabilityDataV1Schema, type InstalledPluginCapabilityEntryV1 } from '@happier-dev/protocol/capabilities';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries';
 import type { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -52,7 +52,7 @@ export type TemporaryComputerCreatorComposition = Readonly<{
     readGaps: () => readonly TemporaryComputerCreatorProducerGap[];
 }>;
 
-function resourceKey(resource: Readonly<{ teamId: string; id: string }>): string {
+function resourceKey(resource: Readonly<{ teamId: string | null; id: string }>): string {
     return `${resource.teamId}:${resource.id}`;
 }
 
@@ -335,12 +335,9 @@ export function createTemporaryComputerCreatorDependencies(facts: Readonly<{
             const providerModel = submittedTeamCredentialModel
                 ? exactProviderModelFor(submittedTeamCredentialModel, submittedTeamCredentialModel.agentTargetKey)
                 : (note('team_credential_model_unselected'), null);
-            if (!providerModel) return null;
+            // A custom connection is only shared directly, so a brokered model always names its Provider.
+            if (!providerModel || 'kind' in providerModel.application) return null;
             const authoring = preparedAuthoring.authoring;
-            const teamVisibilityTeamIds = [...new Set((authoring.access?.grants ?? []).flatMap((grant) => {
-                const subject = grant.subject;
-                return subject.kind === 'team' || subject.kind === 'group' ? [subject.teamId] : [];
-            }))];
             const resolution = await client.resolveCredentialSelection(projection.activationId, {
                 v: 1,
                 selection: providerModel.selection,
@@ -348,7 +345,7 @@ export function createTemporaryComputerCreatorDependencies(facts: Readonly<{
                 sourceRevision: providerModel.sourceRevision,
                 plannedSession: {
                     primaryTeamId: authoring.primaryTeamId ?? null,
-                    teamVisibilityTeamIds,
+                    teamVisibilityTeamIds: readSessionInitialAccessVisibilityTeamIdsV1(authoring.access),
                 },
             }, signal);
             if (resolution.status !== 'resolved') {

@@ -191,8 +191,8 @@ const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
 const args = process.argv.slice(2);
 if (args.shift() !== '-n') process.exit(79);
-const parsed = spawnSync('/usr/bin/cvtsudoers', ['-f', 'json', process.env.HOST_BROWSER_POLICY], { encoding: 'utf8' });
-if (parsed.status !== 0) { process.stderr.write(parsed.stderr); process.exit(79); }
+const parsed = spawnSync('cvtsudoers', ['-f', 'json', process.env.HOST_BROWSER_POLICY], { encoding: 'utf8' });
+if (parsed.status !== 0) { console.error(parsed.stderr || parsed.error?.message); process.exit(79); }
 const lookup = spawnSync('/bin/sh', ['-c', 'command -v "$1"', '--', args[0]], { encoding: 'utf8' });
 const command = fs.realpathSync(lookup.stdout.trim());
 let allowed = false;

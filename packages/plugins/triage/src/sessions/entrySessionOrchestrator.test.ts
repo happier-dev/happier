@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
 import { deriveSessionLinkTag } from '../corpus/identity/tags.js';
@@ -6,6 +6,7 @@ import { createTestkitCorpusCollections } from '../corpus/testkit/corpusCollecti
 import { testkitEntryRef } from '../corpus/testkit/observations.test-support.js';
 import { CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../corpus/collections/ids.js';
 import { toCorpusStoredValue } from '../corpus/collections/rowCodec.js';
+import { linkEntryToSession } from './entrySessionLinks.js';
 import { createTriageSourceSessionRelations } from './sourceSessionRelations.js';
 import {
     resumeEntrySessionStart,
@@ -180,10 +181,26 @@ describe('startEntrySession', () => {
         expect(invoker.callsFor('session.spawn_new')).toHaveLength(0);
         expect(invoker.callsFor('session.message.send')).toHaveLength(1);
     });
-    it.each(['linked', 'failed', 'unknown'] as const)('uses the composed source-owned relationship before delivery when its write is %s', async (writeStatus) => {
+    it.each([
+        ['linked', null], ['failed', null], ['unknown', null], ['linked', 'read'], ['linked', 'delete'],
+    ] as const)('uses the committed source relationship before delivery (write: %s, cleanup failure: %s)', async (writeStatus, cleanupFailure) => {
         const fixture = createTestkitCorpusCollections();
         const invoker = createTestkitActionInvoker();
         const links: string[] = [];
+        using warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const entryRef = testkitEntryRef();
+        if (cleanupFailure !== null) {
+            expect(await linkEntryToSession({ collections: fixture.collections, entryRef, sessionId: 'session-a',
+                display: TESTKIT_LINK_DISPLAY, nowMs: NOW_MS })).toMatchObject({ status: 'linked' });
+        }
+        if (cleanupFailure === 'read') {
+            vi.spyOn(fixture.collections.sessionLinks, 'get').mockRejectedValueOnce(new PluginError({
+                code: 'account_storage_unavailable', retryable: true, details: { requestId: 'duplicate-read-1' },
+            }));
+        }
+        if (cleanupFailure === 'delete') {
+            vi.spyOn(fixture.collections.sessionLinks, 'delete').mockRejectedValueOnce(new PluginError({ code: 'plugin_collection_conflict' }));
+        }
         const configured = testkitConfiguredInstance();
         fixture.control.sourceInstances.seed(toCorpusStoredValue({
             instanceTag: `a${'0'.repeat(42)}`, lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active,
@@ -193,7 +210,7 @@ describe('startEntrySession', () => {
         const writeHandle = { role: 'linkSession' };
         // Only the admitted source-operation transport is scripted. The source
         // relation decision and corpus writer run unchanged.
-        const relations = createTriageSourceSessionRelations({ services: {
+        const relations = createTriageSourceSessionRelations({ signal: new AbortController().signal, services: {
             targetedContributions: { observeForSelf: () => ({ readCurrent: async () => ({ contributions: [{
                 ...source, descriptor: { ...source.descriptor, sessionRelations: { kindIds: ['pull-request'] } },
                 operations: { linkSession: writeHandle, readSessionLinks: { role: 'readSessionLinks' } },
@@ -224,8 +241,12 @@ describe('startEntrySession', () => {
         expect(links).toEqual(['session-a']);
         expect((await fixture.collections.sessionLinks.query({
             index: 'by-session', prefix: ['session-a'], order: 'asc',
-        })).rows).toHaveLength(0);
+        })).rows).toHaveLength(cleanupFailure === null ? 0 : 1);
         expect(invoker.callsFor('session.message.send')).toHaveLength(writeStatus === 'linked' ? 1 : 0);
+        if (cleanupFailure === null) expect(warn).not.toHaveBeenCalled();
+        else expect(warn).toHaveBeenCalledWith(expect.any(String), cleanupFailure === 'delete'
+            ? { status: 'conflict' }
+            : { status: 'failed', code: 'account_storage_unavailable', requestId: 'duplicate-read-1' });
     });
 
     it.each([
@@ -278,6 +299,35 @@ describe('startEntrySession', () => {
         expect(sent).toMatchObject({ message: prompt, attachments: [expect.objectContaining({ attachmentLocalId: 'entry' })] });
         const linkTag = await deriveSessionLinkTag(fixture.collections.sessionLinks, entryRef, 'session-a');
         expect((await fixture.collections.sessionLinks.get(linkTag))?.value.entryRef).toEqual(entryRef);
+    });
+
+    it('refuses Home orchestration before preparing the pull request workspace', async () => {
+        const fixture = createTestkitCorpusCollections();
+        const invoker = createTestkitActionInvoker();
+        const source = createTestkitPrepareReviewWorkspace({ results: [PREPARED_RESULT] });
+        const entryRef = REVIEW_WORKSPACE.request.entryRef;
+        const result = await startEntrySession(deps(fixture, invoker, source), {
+            entryRef, display: TESTKIT_LINK_DISPLAY, workspaceMode: 'pull_request', orchestrate: true,
+            delivery: TESTKIT_DELIVERY_REQUEST,
+            destination: {
+                kind: 'new', creationKey: 'home-orchestration', materialization: REVIEW_WORKSPACE,
+                spawn: {
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.cursor', localId: 'cursor' } },
+                    sessionPlacement: { kind: 'home' },
+                    directory: { kind: 'managed' },
+                    configuration: {
+                        mode: { value: null, updatedAtMs: 0 },
+                        model: { value: null, updatedAtMs: 0 },
+                        permissionIntent: { value: null, updatedAtMs: 0 },
+                        options: {},
+                        providerEnvironment: { selection: { savedEnvironmentId: 'review-environment' } },
+                    },
+                },
+            },
+        });
+        expect(result).toEqual({ type: 'rejected', reason: 'orchestrationRequiresComputer' });
+        expect(source.calls).toEqual([]);
+        expect(invoker.calls).toEqual([]);
     });
 
     it('rejoins pending orchestration with the same birth planning recipe before attaching the issue', async () => {

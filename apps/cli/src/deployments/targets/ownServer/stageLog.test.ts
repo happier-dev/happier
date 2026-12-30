@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -9,6 +9,8 @@ import { resolveOwnServerDeploymentEnvironmentInstanceIdForHost } from './paths'
 import { MANAGED_SERVICE_NATIVE_LOG_PAGE_BYTES } from '@/plugins/runtime/invocation/services/managedServiceNativeLogBudget';
 import { createStablePluginUiResourceWatchOwner } from '@/plugins/runtime/invocation/services/uiResourceWatch';
 import { DaemonPluginUiResourceReadRequestSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
+import { DeploymentStageLogsReadInputV1Schema } from '@happier-dev/protocol/deployments/deploymentReadsV1';
 import { createHash } from 'node:crypto';
 import { logger } from '@/ui/logger';
 
@@ -26,7 +28,69 @@ vi.mock('node:fs', async importOriginal => {
     } };
 });
 
+const pauseLogDirectoryRead = vi.hoisted(() => ({ gate: undefined as (() => Promise<void>) | undefined }));
+vi.mock('node:fs/promises', async importOriginal => {
+    const actual = await importOriginal<typeof import('node:fs/promises')>();
+    return { ...actual, async lstat(...args: Parameters<typeof actual.lstat>) {
+        const gate = pauseLogDirectoryRead.gate;
+        pauseLogDirectoryRead.gate = undefined;
+        await gate?.();
+        return Reflect.apply(actual.lstat, actual, args);
+    } };
+});
+
 describe('operation-owned deployment stage file', () => {
+    it.each(['alias', 'whole-log read'] as const)('keeps live invalidations attached through %s', async mode => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-stage-identity-'));
+        const deploymentRoot = join(root, 'physical', 'deployments');
+        const placement = { deploymentRoot, environmentInstanceId: resolveOwnServerDeploymentEnvironmentInstanceIdForHost('home', 'environment'),
+            deploymentId: 'deployment', machineId: 'runtime', installationId: 'installation' };
+        const releaseReader = Promise.withResolvers<void>();
+        const readerPaused = Promise.withResolvers<void>();
+        const lifetime = new AbortController();
+        let watch: { dispose(): Promise<void> } | undefined;
+        let reader: ReturnType<typeof readOwnServerDeploymentStageLogs> | undefined;
+        const file = await openOwnServerDeploymentStageLog(placement);
+        const distinct = await openOwnServerDeploymentStageLog({ ...placement, deploymentId: 'other' });
+        try {
+            await file.beginStep({ stepId: 'build' });
+            file.appendRedacted('stdout', Buffer.from('initial\n'));
+            const receipt = { deployment: { environmentId: 'environment', id: 'deployment' }, content: {
+                buildMachineId: 'runtime', machines: ['runtime'], ownServer: { stageLogs: [file.provenance] },
+            } };
+            const host = { deploymentRoot, serverId: 'home', machineId: 'runtime', installationId: 'installation' };
+            let watchRoot = deploymentRoot;
+            if (mode === 'alias') {
+                const alias = join(root, 'alias');
+                await symlink(join(root, 'physical'), alias, 'junction');
+                watchRoot = join(alias, 'deployments');
+            } else {
+                pauseLogDirectoryRead.gate = () => { readerPaused.resolve(); return releaseReader.promise; };
+                reader = readOwnServerDeploymentStageLogs(host, receipt);
+                await readerPaused.promise;
+            }
+            const invalidate = vi.fn();
+            expect(await readOwnServerDeploymentStageLogs({ ...host, deploymentRoot: watchRoot }, receipt, {
+                observation: { signal: lifetime.signal, invalidate, accept(value) { watch = value; } },
+            })).toMatchObject({ kind: 'page', page: { text: 'initial\n' } });
+            releaseReader.resolve();
+            if (reader) expect(await reader).toMatchObject({ kind: 'page', page: { text: 'initial\n' } });
+            distinct.appendRedacted('stdout', Buffer.from('other\n'));
+            expect(invalidate).not.toHaveBeenCalled();
+            file.appendRedacted('stdout', Buffer.from('next\n'));
+            expect(invalidate).toHaveBeenCalledOnce();
+        } finally {
+            pauseLogDirectoryRead.gate = undefined;
+            releaseReader.resolve();
+            await reader;
+            lifetime.abort();
+            await watch?.dispose();
+            await distinct.close();
+            await file.close();
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
     it('records a native stage-log write failure without rejecting diagnostic cleanup', async () => {
         const deploymentRoot = await mkdtemp(join(tmpdir(), 'happier-stage-write-failure-'));
         const logged = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
@@ -330,6 +394,47 @@ describe('operation-owned deployment stage file', () => {
                 .toMatchObject({ kind: 'page', page: { text: 'cleanup only\nafter restart\n' } });
         } finally { await rm(deploymentRoot, { recursive: true, force: true }); }
     });
+    it('saves a completed multipage step without rereading its end cursor', async () => {
+        const deploymentRoot = await mkdtemp(join(tmpdir(), 'happier-stage-save-'));
+        const reference = { serverId: 'home', environmentId: 'environment', deploymentId: 'deployment',
+            targetLinkId: 'target', machineId: 'runtime', installationId: 'installation', kind: 'build', ref: 'build' } as const;
+        const { environmentId, deploymentId, targetLinkId, machineId, installationId } = reference;
+        const expected = Buffer.from(`\uFEFF${'a'.repeat(MANAGED_SERVICE_NATIVE_LOG_PAGE_BYTES - 4)}猫 [REDACTED]\n`);
+        try {
+            const file = await openOwnServerDeploymentStageLog({ deploymentRoot, deploymentId, machineId, installationId,
+                environmentInstanceId: resolveOwnServerDeploymentEnvironmentInstanceIdForHost(reference.serverId, environmentId) });
+            try {
+                await file.beginStep({ stepId: 'build' });
+                file.appendRedacted('stdout', expected);
+                await file.beginStep({ stepId: 'cleanup' });
+                file.appendRedacted('stderr', Buffer.from('cleanup only\n'));
+                file.assertWritten();
+            } finally { await file.close(); }
+            const receipt = { deployment: { environmentId, id: deploymentId }, content: {
+                buildMachineId: machineId, ownServer: { stageLogs: [file.provenance] },
+            } };
+            let reads = 0;
+            const saved: Buffer[] = [];
+            const actions = createActionExecutor({
+                async deploymentAction(actionId, input) {
+                    expect(actionId).toBe('deployments.logs.read');
+                    // Fail deterministically if the export requests another page after the end read.
+                    expect(++reads).toBeLessThanOrEqual(3);
+                    const { cursor, ref, serverId } = DeploymentStageLogsReadInputV1Schema.parse(input);
+                    const logs = await readOwnServerDeploymentStageLogs({ deploymentRoot, serverId, machineId, installationId },
+                        receipt, { cursor, ref });
+                    return { ok: true, kind: 'build', environmentId, deploymentId, targetLinkId, machineId, installationId, logs };
+                },
+                async saveClientFile({ bytes }) { saved.push(Buffer.from(bytes)); return { status: 'saved' }; },
+            } as ActionExecutorDeps);
+            const result = await actions.execute('files.save', { fileName: 'build.log', source: { kind: 'deploymentLog', reference } },
+                { surface: 'ui', authority: 'present_user', runtimeAccountId: 'owner', serverId: reference.serverId,
+                    actionCaller: { kind: 'host' } });
+            expect(reads).toBe(3);
+            expect(result).toEqual({ ok: true, result: { status: 'saved' } });
+            expect(saved).toEqual([expected]);
+        } finally { await rm(deploymentRoot, { recursive: true, force: true }); }
+    });
     it('keeps raw stage-log bytes out of receipt provenance and serves them only from the access-controlled stage log', async () => {
         const deploymentRoot = await mkdtemp(join(tmpdir(), 'happier-stage-excerpt-'));
         try {
@@ -425,15 +530,15 @@ describe('operation-owned deployment stage file', () => {
         expect(JSON.stringify(captured)).not.toContain(legacySecret);
         expect(JSON.stringify(durable)).not.toContain(legacySecret);
     });
-    it('pages UTF-8 bytes including BOM, follows appends after reopen, and refuses rotation or cancellation', async () => {
+    it('pages UTF-8 bytes including BOM and a malformed byte, follows appends after reopen, and refuses rotation or cancellation', async () => {
         const deploymentRoot = await mkdtemp(join(tmpdir(), 'happier-stage-reader-'));
         try {
             const instance = resolveOwnServerDeploymentEnvironmentInstanceIdForHost('home', 'environment');
             const placement = { deploymentRoot, environmentInstanceId: instance, deploymentId: 'deployment',
                 machineId: 'runtime', installationId: 'installation', async assertCurrent() {} };
             const file = await openOwnServerDeploymentStageLog(placement);
-            const text = `\uFEFF${'a'.repeat(8188)}猫 after`;
-            file.appendRedacted('stdout', Buffer.from(text)); file.assertWritten();
+            const bytes = Buffer.concat([Buffer.from(`\uFEFF${'a'.repeat(8187)}`), Buffer.from([0xff]), Buffer.from('猫 after')]);
+            file.appendRedacted('stdout', bytes); file.assertWritten();
             const host = { deploymentRoot, serverId: 'home', machineId: placement.machineId, installationId: placement.installationId };
             const receipt = { deployment: { environmentId: 'environment', id: 'deployment' }, content: {
                 buildMachineId: 'historical-builder', machines: ['runtime'], ownServer: { stageLogs: [file.provenance] },
@@ -443,12 +548,14 @@ describe('operation-owned deployment stage file', () => {
                 .toMatchObject({ kind: 'unavailable' });
             expect(first.kind).toBe('page');
             if (first.kind !== 'page') throw new Error('Expected admitted stage page');
-            expect(first.page.text).toBe(`\uFEFF${'a'.repeat(8188)}`);
+            expect(first.page.text).toBe(`\uFEFF${'a'.repeat(8187)}�`);
             expect(first.page.truncated).toBe(true);
+            expect(first.page.nextCursor?.token).toBe('8191');
             const second = await readOwnServerDeploymentStageLogs(host, receipt, { cursor: first.page.nextCursor! });
             expect(second.kind).toBe('page');
             if (second.kind !== 'page') throw new Error('Expected UTF-8 continuation');
             expect(second.page.text).toBe('猫 after');
+            expect(second.page.nextCursor?.token).toBe(String(bytes.length));
             await file.close();
             const resumed = await openOwnServerDeploymentStageLog({ ...placement, expected: file.provenance });
             resumed.appendRedacted('stderr', Buffer.from(' PORT=3000 [REDACTED]\n')); await resumed.close();
@@ -457,7 +564,7 @@ describe('operation-owned deployment stage file', () => {
             const path = join(deploymentRoot, instance, 'releases', 'deployment', '.happier', 'deploy.log');
             if (process.platform !== 'win32') expect((await stat(path)).mode & 0o777).toBe(0o600);
             await rename(path, `${path}.retained`);
-            await writeFile(path, text, { mode: 0o600 });
+            await writeFile(path, bytes, { mode: 0o600 });
             // Retained placement authorizes this private stage file. Its
             // inode is a cursor-rotation fact, not another persisted authority.
             const rotated = await openOwnServerDeploymentStageLog({ ...placement, expected: file.provenance });
@@ -465,7 +572,7 @@ describe('operation-owned deployment stage file', () => {
             expect(await readOwnServerDeploymentStageLogs(host, receipt, { cursor: second.page.nextCursor! }))
                 .toMatchObject({ kind: 'source-changed' });
             expect(await readOwnServerDeploymentStageLogs(host, receipt))
-                .toMatchObject({ kind: 'page', page: { text: `\uFEFF${'a'.repeat(8188)}` } });
+                .toMatchObject({ kind: 'page', page: { text: `\uFEFF${'a'.repeat(8187)}�` } });
             const cancellation = new AbortController(); cancellation.abort();
             await expect(readOwnServerDeploymentStageLogs(host, receipt, { signal: cancellation.signal })).rejects.toThrow();
             expect(await readOwnServerDeploymentStageLogs({ ...host, installationId: 'replacement' }, receipt))

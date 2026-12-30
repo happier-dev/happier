@@ -6,9 +6,9 @@ import { isPolarOrderOfCustomer, provePolarCustomer, type PolarCustomerProof } f
 import { isPolarSettledOrderStatus, PolarRefundNotSubmittedError, PolarRequestError, type PolarOrder, type PolarRefundClient } from "./polarClient";
 
 export type PolarLastOrderRefundResult =
-    | Readonly<{ status: "submitted"; orderId: string; refundId: string; amountCents: number; providerStatus: "pending" | "succeeded" }>
+    | Readonly<{ status: "submitted"; orderId: string; refundId: string; amountCents: number; currency?: string; providerStatus: "pending" | "succeeded" }>
     | Readonly<{ status: "refused"; reason: "no_verified_order" | "already_refunded" | "provider_mismatch" | "attempt_already_started" | "provider_unavailable" }>
-    | Readonly<{ status: "refused"; reason: "provider_rejected"; providerStatus: number }>
+    | Readonly<{ status: "refused"; reason: "provider_rejected"; providerStatus?: number }>
     | Readonly<{ status: "outcome_unknown"; orderId: string }>;
 
 function belongsToSubscription(order: PolarOrder, customer: PolarCustomerProof, subscriptionId: string): boolean {
@@ -83,25 +83,28 @@ export async function refundLastVerifiedPolarOrder({ accountId, subscriptionId, 
         throw error;
     }
 
+    let refusal: Extract<PolarLastOrderRefundResult, { reason: "provider_rejected" }>;
     try {
         // Polar computes tax from the requested subtotal. The Home result includes that tax.
         const refund = await polar.createRefund({ orderId: order.id, amountCents: refundableNet });
         if (refund.order_id !== order.id || refund.amount !== refundableNet
-            || refund.currency.toLowerCase() !== currency
-            || (refund.status !== "pending" && refund.status !== "succeeded")) {
+            || refund.currency.toLowerCase() !== currency) {
             return { status: "outcome_unknown", orderId: order.id };
         }
-        return { status: "submitted", orderId: order.id, refundId: refund.id,
-            amountCents, providerStatus: refund.status };
-    } catch (error) {
-        if (error instanceof PolarRefundNotSubmittedError) {
-            await inTx(tx => tx.simpleCache.deleteMany({ where: { key: attemptKey } })).catch(() => {
-                log({ module: "billing", level: "warn" }, "Could not release a rejected Polar refund attempt");
-            });
-            return { status: "refused", reason: "provider_rejected", providerStatus: error.status };
+        if (refund.status === "pending" || refund.status === "succeeded") {
+            return { status: "submitted", orderId: order.id, refundId: refund.id,
+                amountCents, ...(/^[a-z]{3}$/.test(currency) ? { currency } : {}), providerStatus: refund.status };
         }
-        return { status: "outcome_unknown", orderId: order.id };
+        // A matched failed or canceled refund returned no money.
+        refusal = { status: "refused", reason: "provider_rejected" };
+    } catch (error) {
+        if (!(error instanceof PolarRefundNotSubmittedError)) return { status: "outcome_unknown", orderId: order.id };
+        refusal = { status: "refused", reason: "provider_rejected", providerStatus: error.status };
     }
+    await inTx(tx => tx.simpleCache.deleteMany({ where: { key: attemptKey } })).catch(() => {
+        log({ module: "billing", level: "warn" }, "Could not release a rejected Polar refund attempt");
+    });
+    return refusal;
 }
 
 function refundPreflightRefusal(error: unknown): PolarLastOrderRefundResult {

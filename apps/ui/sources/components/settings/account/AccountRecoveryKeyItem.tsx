@@ -8,6 +8,7 @@ import { SECRET_VALUE_MASK, SecretValueControls, SecretValueText } from '@/compo
 import { Icon } from '@/components/ui/icons/Icon';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
+import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { Text } from '@/components/ui/text/Text';
 import type { FocusReturnTarget } from '@/keyboard/focusReturn';
 import { Modal } from '@/modal';
@@ -41,6 +42,7 @@ export const AccountRecoveryKeyItem = React.memo(function AccountRecoveryKeyItem
 }>) {
     const { theme } = useUnistyles();
     const auth = useAuth();
+    const presentation = useLayoutPresentationSignal();
     const triggerRef = React.useRef<FocusReturnTarget>(null);
     const { canDisclose, withRecoveryKey } = useRecoveryKeyDisclosure(props.recoveryEmail, triggerRef, props.source);
     const [revealed, setRevealed] = React.useState<string | null>(null);
@@ -50,14 +52,20 @@ export const AccountRecoveryKeyItem = React.memo(function AccountRecoveryKeyItem
 
     // A different Account (or none) never inherits a key revealed for the previous one.
     React.useEffect(() => { setRevealed(null); }, [auth.credentials, props.scopeKey]);
+    React.useEffect(() => followSignal(presentation, shown => {
+        if (!shown) setRevealed(null);
+    }), [presentation]);
 
     const toggleReveal = React.useCallback(() => {
         if (revealed) {
             setRevealed(null);
             return;
         }
-        withRecoveryKey((secret) => { setRevealed(takeDisplayForm(secret)); });
-    }, [revealed, withRecoveryKey]);
+        withRecoveryKey((secret) => {
+            const formatted = takeDisplayForm(secret);
+            if (presentation.get()) setRevealed(formatted);
+        });
+    }, [presentation, revealed, withRecoveryKey]);
 
     const copy = React.useCallback(() => {
         withRecoveryKey(async (secret) => {

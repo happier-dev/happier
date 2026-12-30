@@ -42,6 +42,7 @@ function VirtualizedItemListInner<T>(props: VirtualizedItemListProps<T>, ref: Re
         style,
         contentContainerStyle,
         onScroll,
+        onScrollBeginDrag,
         onLayout,
         onContentSizeChange,
         onWheel,
@@ -60,6 +61,7 @@ function VirtualizedItemListInner<T>(props: VirtualizedItemListProps<T>, ref: Re
         horizontal,
         scrollRef,
         onScroll,
+        onScrollBeginDrag,
         onLayout: onLayout as Parameters<typeof usePageScroller>[0]['onLayout'],
         onContentSizeChange,
         onWheel,
@@ -99,6 +101,7 @@ function VirtualizedItemListInner<T>(props: VirtualizedItemListProps<T>, ref: Re
             style={listStyle}
             contentContainerStyle={mergedContentContainerStyle}
             onScroll={handlers.onScroll}
+            onScrollBeginDrag={handlers.onScrollBeginDrag}
             onLayout={handlers.onLayout as VirtualizedListProps<T>['onLayout']}
             onContentSizeChange={handlers.onContentSizeChange}
             scrollEventThrottle={handlers.scrollEventThrottle}

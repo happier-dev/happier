@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useRouter } from 'expo-router';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -11,6 +12,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { t } from '@/text';
 
+import { WORKFLOWS_RUN_SETTINGS_ROUTE } from '../workflowsRoutes';
 import type { RowDetailChoice } from './workflowLibraryCells';
 import { WorkflowListExtensionDemand } from './WorkflowListExtensionDemand';
 
@@ -180,6 +182,18 @@ export function WorkflowsViewGroupBy(props: Readonly<{
     }))} />;
 }
 
+export function WorkflowsViewRunSettings(props: Readonly<{ testID: string; phone?: boolean; closeMenu: () => void }>): React.ReactElement {
+    const router = useRouter();
+    const { theme } = useUnistyles();
+    const label = t('workflows.destination.runSettings');
+    const onPress = () => { props.closeMenu(); router.push(WORKFLOWS_RUN_SETTINGS_ROUTE as never); };
+    const icon = <Icon name="gear" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />;
+    if (props.phone) return <ItemGroup>
+        <Item testID={props.testID} title={label} icon={icon} showChevron onPress={onPress} />
+    </ItemGroup>;
+    return <ActionListSection actions={[{ id: 'settings', testID: props.testID, label, icon, onPress }]} />;
+}
+
 /**
  * A phone's View sheet (scene 8 `lists-view-390`, UI refinements ruling 18:23Z fix 6): the settings anatomy, not a menu.
  * Filters first, then Group by and Lines, then one switch per Row detail, then New section. The same display owner the
@@ -199,6 +213,7 @@ export function WorkflowsViewSheetBody<Group extends string>(props: Readonly<{
         onNewSection?: () => void;
     }>;
     testIDPrefix: string;
+    children?: React.ReactNode;
 }>): React.ReactElement {
     const { rows } = props;
     const lineTabs = React.useMemo(() => LINES.map(lines => ({ id: String(lines), label: String(lines) })), []);
@@ -226,5 +241,6 @@ export function WorkflowsViewSheetBody<Group extends string>(props: Readonly<{
         {rows?.onNewSection ? <ItemGroup>
             <Item testID={`${props.testIDPrefix}:new-section`} title={t('sessionsList.newSection')} onPress={rows.onNewSection} />
         </ItemGroup> : null}
+        {props.children}
     </ItemList>;
 }

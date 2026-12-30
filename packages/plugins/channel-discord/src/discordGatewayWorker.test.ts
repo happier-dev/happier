@@ -96,7 +96,7 @@ function sentGatewayOpcodeCount(
 }
 
 describe('Discord Gateway worker', () => {
-  it.each([2, 15, 'deleted'] as const)('refuses only a message in channel kind %s and keeps the gateway admitting later messages', async channelKind => {
+  it.each([2, 15, 'deleted', 'forbidden', 'unauthorized'] as const)('handles a %s channel lookup without losing other messages unless the credential fails', async channelKind => {
     vi.useFakeTimers();
     try {
       const message = (id: string, channelId: string, event: 'MESSAGE_CREATE' | 'MESSAGE_UPDATE') => ({
@@ -113,11 +113,16 @@ describe('Discord Gateway worker', () => {
       let channelReads = 0;
       const request = vi.fn(async ({ url }: Readonly<{ url: string }>) => {
         const unavailable = url.endsWith('/channels/channel-1') && ++channelReads <= 2;
-        const value = url.endsWith('/gateway/bot') ? { url: 'wss://gateway.discord.gg',
+        const failureStatus = unavailable
+          ? channelKind === 'deleted' ? 404 : channelKind === 'forbidden' ? 403 : channelKind === 'unauthorized' ? 401 : null
+          : null;
+        const value = failureStatus === 403 ? { code: 50001, message: 'Missing Access' }
+          : failureStatus === 401 ? { code: 0, message: '401: Unauthorized' }
+          : url.endsWith('/gateway/bot') ? { url: 'wss://gateway.discord.gg',
           session_start_limit: { total: 1000, remaining: 1000, reset_after: 86400000, max_concurrency: 1 } }
           : unavailable ? { id: 'channel-1', type: channelKind, guild_id: 'guild-1', permission_overwrites: [] }
           : { id: url.endsWith('/channel-1') ? 'channel-1' : 'channel-2', type: 1 };
-        return { status: unavailable && channelKind === 'deleted' ? 404 : 200, finalUrl: url,
+        return { status: failureStatus ?? 200, finalUrl: url,
           headers: { 'content-type': 'application/json' }, body: new TextEncoder().encode(JSON.stringify(value)) };
       });
       const admitObservation = vi.fn(async () => undefined);
@@ -131,10 +136,19 @@ describe('Discord Gateway worker', () => {
       });
       try {
         await vi.advanceTimersByTimeAsync(0);
+        if (channelKind === 'unauthorized') {
+          await expect(worker.result).resolves.toMatchObject({
+            kind: 'notReady',
+            failure: { reason: 'credentialInvalid', diagnostic: '401: Unauthorized' },
+          });
+          expect(admitObservation).not.toHaveBeenCalled();
+          return;
+        }
         expect(admitObservation.mock.calls).toHaveLength(2);
         expect(socket.close).not.toHaveBeenCalled();
         expect(sentGatewayOpcodeCount(socket, 2)).toBe(1);
-        expect(logger.info.mock.calls.filter(([, facts]) => facts?.resultKind === 'notReady' && facts?.reason === 'unsupported')).toHaveLength(2);
+        const reason = channelKind === 'forbidden' ? 'permissionMissing' : 'unsupported';
+        expect(logger.info.mock.calls.filter(([, facts]) => facts?.phase === 'messageRefused' && facts?.reason === reason)).toHaveLength(2);
       } finally { worker.stop(); }
       await expect(worker.result).resolves.toEqual({ kind: 'stopped', unprovenContinuity: true });
     } finally { vi.useRealTimers(); }
@@ -680,7 +694,9 @@ describe('Discord Gateway worker', () => {
     expect(reportConnectionStatus).toHaveBeenNthCalledWith(3, 'ready');
   });
 
-  it('settles an incumbent admission before a resumed socket can admit later product data', async () => {
+  it('acknowledges Gateway heartbeats while blocking resumed product admissions behind their incumbent', async () => {
+    vi.useFakeTimers();
+    const heartbeatJitter = vi.spyOn(Math, 'random').mockReturnValue(0.25);
     const immediateClock = {
       now: () => Date.now(),
       setTimeout: (callback: () => void, delayMs: number) => globalThis.setTimeout(callback, delayMs),
@@ -734,6 +750,22 @@ describe('Discord Gateway worker', () => {
           embeds: [],
         },
       },
+      {
+        op: 0,
+        s: 5,
+        t: 'MESSAGE_CREATE',
+        d: {
+          id: 'message-later-c',
+          channel_id: 'channel-later-c',
+          timestamp: '2024-01-01T00:00:02.000Z',
+          type: 0,
+          content: 'C',
+          author: { id: 'human-c', bot: false },
+          mentions: [{ id: 'bot-1' }],
+        },
+      },
+      { op: 1, d: null },
+      { op: 11, d: null },
     ]);
     const openWebSocket = vi.fn(async () => (
       openWebSocket.mock.calls.length === 1 ? firstSocket : secondSocket
@@ -742,16 +774,8 @@ describe('Discord Gateway worker', () => {
     const incumbentAdmissionStarted = new Promise<void>((resolve) => { markIncumbentAdmissionStarted = resolve; });
     let rejectIncumbentAdmission!: (reason: Error) => void;
     const incumbentAdmission = new Promise<void>((_resolve, reject) => { rejectIncumbentAdmission = reject; });
-    let releaseLaterChannelLookup!: () => void;
-    const laterChannelLookup = new Promise<void>((resolve) => { releaseLaterChannelLookup = resolve; });
-    let laterChannelLookupStarted = false;
-    const getChannel = vi.fn(async ({ channelId }: Readonly<{ channelId: string }>) => {
-      if (channelId === 'channel-later-b') {
-        laterChannelLookupStarted = true;
-        await laterChannelLookup;
-      }
-      return { channelId, kind: 'direct' as const };
-    });
+    const getChannel = vi.fn(async ({ channelId }: Readonly<{ channelId: string }>) =>
+      ({ channelId, kind: 'direct' as const }));
     const admitObservation = vi.fn(async (input: unknown) => {
       const admission = ConversationProviderObservationIngestInputV1Schema.parse(input);
       const occurrenceId = admission.entry.observation.kind === 'fullText'
@@ -779,22 +803,71 @@ describe('Discord Gateway worker', () => {
       clock: immediateClock,
     });
 
-    await incumbentAdmissionStarted;
-    await vi.waitFor(() => expect(firstSocket.receive).toHaveBeenCalledTimes(4));
-    firstSocket.close({ code: 4_000, reason: 'force reconnect with A unsettled' });
-    await vi.waitFor(() => expect(openWebSocket).toHaveBeenCalledTimes(2));
-    await new Promise<void>((resolve) => globalThis.setTimeout(resolve, 0));
-    expect(laterChannelLookupStarted).toBe(false);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      await incumbentAdmissionStarted;
+      expect(firstSocket.receive).toHaveBeenCalledTimes(4);
+      firstSocket.close({ code: 4_000, reason: 'force reconnect with A unsettled' });
 
-    releaseLaterChannelLookup();
-    rejectIncumbentAdmission(new Error('A could not be admitted.'));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(openWebSocket).toHaveBeenCalledTimes(2);
+      expect.soft(sentGatewayOpcodeCount(secondSocket, 1)).toBe(2);
+      expect(secondSocket.close).not.toHaveBeenCalled();
+      expect(getChannel.mock.calls.map(([request]) => request.channelId)).toEqual(['channel-incumbent-a']);
 
-    await expect(worker.result).resolves.toEqual({ kind: 'historyGap', reason: 'applicationAdmissionLost' });
-    expect(admitObservation).toHaveBeenCalledTimes(1);
-    expect(getChannel).not.toHaveBeenCalledWith(
-      { channelId: 'channel-later-b' },
-      expect.objectContaining({ signal: expect.any(AbortSignal) }),
-    );
+      rejectIncumbentAdmission(new Error('A could not be admitted.'));
+
+      await expect(worker.result).resolves.toEqual({ kind: 'historyGap', reason: 'applicationAdmissionLost' });
+      expect(admitObservation).toHaveBeenCalledTimes(1);
+      expect(getChannel.mock.calls.map(([request]) => request.channelId)).toEqual(['channel-incumbent-a']);
+    } finally {
+      rejectIncumbentAdmission(new Error('The fixture has stopped.'));
+      worker.stop();
+      await worker.result;
+      heartbeatJitter.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('admits a message tagging the bot and a role without a member lookup', async () => {
+    vi.useFakeTimers();
+    const socket = socketUntilClosed([
+      { op: 10, d: { heartbeat_interval: 60_000 } },
+      { op: 0, s: 1, t: 'READY', d: { session_id: 'mixed-mention', resume_gateway_url: 'wss://gateway.discord.gg' } },
+      { op: 0, s: 2, t: 'MESSAGE_CREATE', d: {
+        id: 'mixed-message', channel_id: 'channel-1', guild_id: 'guild-1',
+        timestamp: '2024-01-01T00:00:00.000Z', type: 0, content: 'hello',
+        author: { id: 'human-1', bot: false }, mentions: [{ id: 'bot-1' }], mention_roles: ['role-1'],
+      } },
+    ]);
+    const getGuildMember = vi.fn(async () => { throw new Error('The member endpoint is unavailable'); });
+    const admitObservation = vi.fn(async () => undefined);
+    const worker = startDiscordGatewayWorker({
+      connection: { connectionId: 'mixed-mention', authorityEpoch: 8, applicationId: 'application-1', botUserId: 'bot-1',
+        token: 'bot-token', runtime: { requiresFullSharedMessageContent: false },
+        applicationMessageContentIntentPermission: { kind: 'disabled', source: 'flags' } },
+      api: {
+        getGatewayBot: async () => gatewayBot(),
+        getChannel: async () => ({ channelId: 'channel-1', kind: 'shared' }),
+        getGuildMember,
+      },
+      webSockets: { openWebSocket: async () => socket },
+      admitObservation,
+      signal: new AbortController().signal,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(admitObservation).toHaveBeenCalledWith(expect.objectContaining({
+        entry: expect.objectContaining({ observation: expect.objectContaining({
+          observation: expect.objectContaining({ message: expect.objectContaining({ id: 'mixed-message' }) }),
+        }) }),
+      }), expect.anything());
+      expect(getGuildMember).not.toHaveBeenCalled();
+    } finally {
+      worker.stop();
+      await worker.result;
+      vi.useRealTimers();
+    }
   });
 
   it('does not admit resumed product data after an incumbent current role read fails', async () => {
@@ -904,157 +977,73 @@ describe('Discord Gateway worker', () => {
     expect(laterChannelLookupStarted).toBe(false);
   });
 
-  it('returns each current role-lookup failure without treating it as an absent bot role set', async () => {
-    const failures = [
-      {
-        name: 'rate limit without a provider retry hint',
-        failure: {
-          kind: 'notReady' as const,
-          reason: 'rateLimited' as const,
-          diagnostic: 'You are being rate limited.',
-        },
-      },
-      {
-        name: 'permission refusal',
-        failure: {
-          kind: 'notReady' as const,
-          reason: 'permissionMissing' as const,
-          diagnostic: 'Missing Access',
-        },
-      },
-      {
-        name: 'network failure',
-        failure: {
-          kind: 'notReady' as const,
-          reason: 'network' as const,
-        },
-      },
-    ] as const;
-
-    for (const { name, failure } of failures) {
-      const socket = socketWithFrames([
-        { op: 10, d: { heartbeat_interval: 60_000 } },
-        {
-          op: 0,
-          s: 1,
-          t: 'READY',
-          d: {
-            session_id: `session-role-failure-${failure.reason}`,
-            resume_gateway_url: 'wss://gateway.discord.gg/?v=10&encoding=json',
-          },
-        },
-        {
-          op: 0,
-          s: 2,
-          t: 'MESSAGE_CREATE',
-          d: {
-            id: `message-role-failure-${failure.reason}`,
-            channel_id: `channel-role-failure-${failure.reason}`,
-            guild_id: 'guild-role-failure',
-            timestamp: '2024-01-01T00:00:00.000Z',
-            type: 0,
-            content: 'a role mention must not become false none',
-            author: { id: 'human-role-failure', bot: false },
-            mention_roles: ['role-1'],
-            attachments: [],
-            embeds: [],
-          },
-        },
-      ]);
-      const admitObservation = vi.fn(async () => undefined);
-      const worker = startDiscordGatewayWorker({
-        connection: {
-          connectionId: `connection-role-failure-${failure.reason}`,
-          authorityEpoch: 8,
-          applicationId: 'application-1',
-          botUserId: 'bot-1',
-          token: 'bot-token',
-          runtime: { requiresFullSharedMessageContent: false },
-          applicationMessageContentIntentPermission: { kind: 'disabled', source: 'flags' },
-        },
-        api: {
-          getGatewayBot: vi.fn(async () => gatewayBot()),
-          getChannel: vi.fn(async () => ({
-            channelId: `channel-role-failure-${failure.reason}`,
-            kind: 'shared' as const,
-          })),
-          getGuildMember: vi.fn(async () => failure),
-        },
-        webSockets: { openWebSocket: vi.fn(async () => socket) },
-        admitObservation,
-        signal: new AbortController().signal,
-      });
-
-      await expect(worker.result, name).resolves.toEqual({
-        kind: 'notReady',
-        failure,
-        transportFact: { kind: 'historyGap', reason: 'applicationAdmissionLost' },
-      });
-      expect(admitObservation, name).not.toHaveBeenCalled();
-    }
-  });
-
-  it('treats an authoritative absent bot member as lost current role evidence', async () => {
-    const socket = socketWithFrames([
+  it.each([
+    { status: 403, reason: 'permissionMissing', diagnostic: 'Missing Access' },
+    { status: 404, reason: 'permissionMissing' },
+    { status: 401, reason: 'credentialInvalid', diagnostic: 'Unauthorized' },
+    { status: 429, reason: 'rateLimited', diagnostic: 'You are being rate limited.' },
+    { status: null, reason: 'network' },
+  ] as const)('handles a $reason role lookup (HTTP $status)', async ({ status, reason, ...failureFacts }) => {
+    vi.useFakeTimers();
+    const message = (s: number, guildId: string, mentions: Record<string, unknown>) => ({
+      op: 0, s, t: 'MESSAGE_CREATE',
+      d: { id: `message-${s}`, channel_id: `channel-${guildId}`, guild_id: guildId,
+        timestamp: '2024-01-01T00:00:00.000Z', type: 0, content: 'hello',
+        author: { id: 'human-1', bot: false }, ...mentions },
+    });
+    const socket = socketUntilClosed([
       { op: 10, d: { heartbeat_interval: 60_000 } },
-      {
-        op: 0,
-        s: 1,
-        t: 'READY',
-        d: {
-          session_id: 'session-role-member-absent',
-          resume_gateway_url: 'wss://gateway.discord.gg/?v=10&encoding=json',
-        },
-      },
-      {
-        op: 0,
-        s: 2,
-        t: 'MESSAGE_CREATE',
-        d: {
-          id: 'message-role-member-absent',
-          channel_id: 'channel-role-member-absent',
-          guild_id: 'guild-role-member-absent',
-          timestamp: '2024-01-01T00:00:00.000Z',
-          type: 0,
-          content: 'an absent bot member is not an empty role set',
-          author: { id: 'human-role-member-absent', bot: false },
-          mention_roles: ['role-1'],
-          attachments: [],
-          embeds: [],
-        },
-      },
+      { op: 0, s: 1, t: 'READY', d: { session_id: 'role-lookup', resume_gateway_url: 'wss://gateway.discord.gg' } },
+      message(2, 'guild-1', { mention_roles: ['role-1'] }),
+      message(3, 'guild-2', { mentions: [{ id: 'bot-1' }] }),
     ]);
+    const request = vi.fn(async ({ url }: Readonly<{ url: string }>) => {
+      const member = url.endsWith('/guilds/guild-1/members/bot-1');
+      if (member && status === null) throw new Error('Discord is unreachable');
+      const value = member
+        ? { message: 'diagnostic' in failureFacts ? failureFacts.diagnostic : 'Unknown Member' }
+        : url.endsWith('/gateway/bot') ? { url: 'wss://gateway.discord.gg',
+          session_start_limit: { total: 1000, remaining: 1000, reset_after: 86400000, max_concurrency: 1 } }
+        : { id: url.split('/').at(-1), type: 0 };
+      return { status: member ? status ?? 200 : 200, finalUrl: url,
+        headers: { 'content-type': 'application/json' }, body: new TextEncoder().encode(JSON.stringify(value)) };
+    });
     const admitObservation = vi.fn(async () => undefined);
+    const logger = { info: vi.fn() };
     const worker = startDiscordGatewayWorker({
-      connection: {
-        connectionId: 'connection-role-member-absent',
-        authorityEpoch: 8,
-        applicationId: 'application-1',
-        botUserId: 'bot-1',
-        token: 'bot-token',
-        runtime: { requiresFullSharedMessageContent: false },
-        applicationMessageContentIntentPermission: { kind: 'disabled', source: 'flags' },
-      },
-      api: {
-        getGatewayBot: vi.fn(async () => gatewayBot()),
-        getChannel: vi.fn(async () => ({ channelId: 'channel-role-member-absent', kind: 'shared' as const })),
-        getGuildMember: vi.fn(async () => null),
-      },
-      webSockets: { openWebSocket: vi.fn(async () => socket) },
-      admitObservation,
-      signal: new AbortController().signal,
+      connection: { connectionId: 'role-lookup', authorityEpoch: 8, applicationId: 'application-1', botUserId: 'bot-1',
+        token: 'bot-token', runtime: { requiresFullSharedMessageContent: false },
+        applicationMessageContentIntentPermission: { kind: 'disabled', source: 'flags' } },
+      api: createDiscordBotApi({ token: 'bot-token', http: { request } }),
+      webSockets: { openWebSocket: async () => socket }, admitObservation, logger, signal: new AbortController().signal,
     });
-
-    await expect(worker.result).resolves.toEqual({
-      kind: 'notReady',
-      failure: {
-        kind: 'notReady',
-        reason: 'permissionMissing',
-        diagnostic: 'Discord did not confirm the current bot as a member of the guild for role mention evidence.',
-      },
-      transportFact: { kind: 'historyGap', reason: 'applicationAdmissionLost' },
-    });
-    expect(admitObservation).not.toHaveBeenCalled();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      if (reason !== 'permissionMissing') {
+        await expect(worker.result).resolves.toEqual({
+          kind: 'notReady',
+          failure: { kind: 'notReady', reason, ...failureFacts },
+          transportFact: { kind: 'historyGap', reason: 'applicationAdmissionLost' },
+        });
+        return;
+      }
+      expect(socket.close).not.toHaveBeenCalled();
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.any(String), expect.objectContaining({ phase: 'messageRefused', reason }),
+      );
+      expect(admitObservation).toHaveBeenCalledTimes(1);
+      expect(admitObservation).toHaveBeenCalledWith(expect.objectContaining({
+        entry: expect.objectContaining({
+          observation: expect.objectContaining({
+            observation: expect.objectContaining({ message: expect.objectContaining({ id: 'message-3' }) }),
+          }),
+        }),
+      }), expect.anything());
+    } finally {
+      worker.stop();
+      await worker.result;
+      vi.useRealTimers();
+    }
   });
 
   it('submits an authenticated bodyless edit refusal to the core Action without inventing a checkpoint', async () => {

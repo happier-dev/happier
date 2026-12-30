@@ -32,6 +32,7 @@ export function createServerActionChip(params: Readonly<{
         render: ({ chipStyle, iconColor, showLabel, textStyle, chipAnchorRef, toggleCollapsedPopover }) => (
             <AgentInputRailChip
                 ref={chipAnchorRef}
+                accessibilityLabel={params.label}
                 onPress={() => toggleCollapsedPopover?.('new-session-target-server')}
                 style={chipStyle}
             >

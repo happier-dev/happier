@@ -446,6 +446,43 @@ describe('buildActionSettingsEntries', () => {
         });
     });
 
+    it('offers one App switch for the Create task command and keeps the separate Fork Session placement', async () => {
+        const { PLUGIN_MANIFEST: manifest } = await import('@happier-dev/plugins-triage/manifest');
+        const { TRIAGE_TASKS_OPEN_CREATE_ACTION_LOCAL_ID_V1 } =
+            await import('../../../../../../packages/plugins/triage/src/actions/tasksProtocol');
+        const { adaptDaemonContributionRegistryProjectionToMergedProjectionInputs } =
+            await import('@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters');
+        const { setActionAudiencePolicy } = await import('@happier-dev/protocol/actions/actionAudiencePolicy');
+        const localId = TRIAGE_TASKS_OPEN_CREATE_ACTION_LOCAL_ID_V1;
+        const declaration = manifest.contributes.actions?.find(action => action.id === localId);
+        if (!declaration) throw new Error('Missing Create task Action');
+        const { hostAccess, connectedAccountPurposeBindings, inputSchema, resultSchema, ...projectedDeclaration } = declaration;
+        const actionId = `${manifest.id}/actions/${localId}` as const;
+        const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+            installedPackagesById: { [manifest.id]: { id: manifest.id, displayName: 'Triage', enabled: true,
+                source: { kind: 'bundled', locator: '@happier-dev/plugin-triage' } } },
+            actionsById: { [`${manifest.id}/${localId}`]: {
+                ...projectedDeclaration, pluginId: manifest.id, occurrenceId: 'triage-occurrence',
+            } },
+        });
+        const contributedActions = buildActionSettingsContributedActions(
+            adaptDaemonContributionRegistryProjectionToMergedProjectionInputs(projection).pluginProjectionById,
+        );
+        const availability = { executionRunsEnabled: true, memorySearchEnabled: true, voiceEnabled: true,
+            sessionHandoffEnabled: true, voiceShareDeviceInventory: true };
+        const read = (settings: typeof DEFAULT_ACTIONS_SETTINGS_V1) => buildActionSettingsEntries({
+            query: '', settings, contributedActions, availability,
+        });
+        const entries = read(DEFAULT_ACTIONS_SETTINGS_V1);
+        expect(entries.find(entry => entry.actionId === actionId)?.targets.filter(target => target.category === 'app'))
+            .toMatchObject([{ id: 'contextual_ui', state: 'on', definition: { kind: 'surface', surface: 'ui' } }]);
+        expect(contributedActions[0]?.placementBindings).toEqual(['composer.slash', 'commandPalette', 'message.menu']);
+        const off = setActionAudiencePolicy(DEFAULT_ACTIONS_SETTINGS_V1, actionId, 'ui', 'off');
+        expect(read(off).find(entry => entry.actionId === actionId)?.targets.find(target => target.id === 'contextual_ui')?.state).toBe('off');
+        expect(entries.find(entry => entry.actionId === 'session.fork')?.targets.find(target => target.id === 'slash_command')?.definition.kind)
+            .toBe('placement');
+    });
+
     it('keeps an Inspector-shaped contributed action visible with API and trusted-plugin controls', async () => {
         const { buildActionSettingsEntries } = await import('./buildActionSettingsEntries');
 

@@ -36,7 +36,8 @@ export type McpOAuthConsentChoice =
 export type McpOAuthConsentProblem =
     | Readonly<{ kind: 'framed' | 'other_home' | 'invalid_redirect' | 'invalid_response' }>
     | Readonly<{ kind: 'home_unreachable'; reason?: ReturnType<typeof readHomeTransportFailure> }>
-    | (Readonly<{ kind: 'oauth' }> & McpOAuthWebConsentRefusalV1);
+    /** `clientName`: the app's own name, once Home has given it. */
+    | (Readonly<{ kind: 'oauth'; clientName?: string }> & McpOAuthWebConsentRefusalV1);
 
 export type McpOAuthConsentState =
     | Readonly<{ kind: 'idle' | 'sign_in' | 'loading' }>
@@ -50,11 +51,14 @@ export type McpOAuthConsentState =
         readProfileEligibility: (signal: AbortSignal) => Promise<McpOAuthApprovalProfileEligibilityReplyV1 | null>;
     }>;
 
-function readHomeOrigin(value: string): string | undefined {
+function readHomeAuthorizeEndpoint(value: string): string | undefined {
     try {
         const url = new URL(value);
         const isHttp = url.protocol === 'https:' || url.protocol === 'http:';
-        if (isHttp && !url.username && !url.password) return url.origin;
+        if (isHttp && !url.username && !url.password && !url.search && !url.hash) {
+            url.pathname = `${url.pathname.replace(/\/+$/u, '')}${MCP_OAUTH_AUTHORIZE_PATH}`;
+            return url.href;
+        }
     } catch {
         return;
     }
@@ -96,17 +100,18 @@ export function useMcpOAuthConsent(params: Readonly<{
     const href = destination?.href;
     const framed = !!href && window.top !== window.self;
     const runtimeOrigin = resolveServerRuntimeOrigin(home);
-    const homeOrigin = readHomeOrigin(serverUrl);
-    const transportOrigin = readHomeOrigin(runtimeOrigin);
-    const belongsToHome = destination?.origin === homeOrigin || destination?.origin === transportOrigin;
-    const reachable = !!serverId && !!transportOrigin && carrier !== 'iroh' && isServerRuntimeTransportPublished(home);
+    const homeEndpoint = readHomeAuthorizeEndpoint(serverUrl);
+    const transportEndpoint = readHomeAuthorizeEndpoint(runtimeOrigin);
+    const destinationEndpoint = destination ? `${destination.origin}${destination.pathname}` : undefined;
+    const belongsToHome = !!destinationEndpoint && (destinationEndpoint === homeEndpoint || destinationEndpoint === transportEndpoint);
+    const reachable = !!serverId && !!transportEndpoint && carrier !== 'iroh' && isServerRuntimeTransportPublished(home);
     const [attempt, setAttempt] = useState(0);
     const [loaded, setLoaded] = useState<Readonly<{ key: string; state: McpOAuthConsentState }>>();
     const key = JSON.stringify([href, serverId, serverUrl, generation, accountId, runtimeOrigin, attempt]);
     const retry = () => setAttempt((current) => current + 1);
 
     useEffect(() => {
-        if (!href || framed || !belongsToHome || !reachable || !accountId || !transportOrigin) return;
+        if (!href || framed || !belongsToHome || !reachable || !accountId || !transportEndpoint) return;
         const activeLifetime = captureActiveServerAccountScopeLifetime();
         if (!activeLifetime || activeLifetime.scope.accountId !== accountId || !areServerProfileIdentifiersEquivalent(activeLifetime.scope.serverId, serverId)) return;
         const lifetime = activeLifetime;
@@ -130,8 +135,8 @@ export function useMcpOAuthConsent(params: Readonly<{
             showProblem(reason ? { kind: 'home_unreachable', reason } : { kind: 'home_unreachable' });
         };
         const original = new URL(href);
-        const endpoint = new URL(MCP_OAUTH_AUTHORIZE_PATH, transportOrigin);
-        const resume = new URL(endpoint);
+        const authorizeEndpoint = transportEndpoint;
+        const resume = new URL(authorizeEndpoint);
         resume.search = original.search;
         resume.searchParams.set('resume', '1');
         const request = createServerFetchAtEndpoint({
@@ -176,7 +181,7 @@ export function useMcpOAuthConsent(params: Readonly<{
                 if (settled || !isCurrent()) return null;
                 try {
                     const reply = await request(
-                        new URL(MCP_OAUTH_APPROVAL_PROFILE_ELIGIBILITY_PATH, transportOrigin).href,
+                        MCP_OAUTH_APPROVAL_PROFILE_ELIGIBILITY_PATH,
                         { method: 'GET', headers: { accept: 'application/json' }, redirect: 'error', signal },
                         { retry: 'none' },
                         readReply,
@@ -227,7 +232,7 @@ export function useMcpOAuthConsent(params: Readonly<{
                     }
                     if (!isCurrent()) return;
                     const decision = await request(
-                        endpoint.href,
+                        authorizeEndpoint,
                         {
                             method: 'POST',
                             headers: { accept: 'application/json', 'content-type': 'application/json' },
@@ -250,7 +255,7 @@ export function useMcpOAuthConsent(params: Readonly<{
                     }
                     settled = true;
                     if (decision.kind === 'refusal') {
-                        showProblem({ kind: 'oauth', ...decision.refusal });
+                        showProblem({ kind: 'oauth', ...decision.refusal, clientName: info.clientName });
                         return;
                     }
                     const result = McpOAuthWebConsentRedirectV1Schema.safeParse(decision.kind === 'ok' ? decision.body : undefined);
@@ -278,7 +283,7 @@ export function useMcpOAuthConsent(params: Readonly<{
             retirement.dispose();
             controller.abort();
         };
-    }, [accountId, belongsToHome, framed, generation, href, key, reachable, runtimeOrigin, serverId, serverUrl, transportOrigin]);
+    }, [accountId, belongsToHome, framed, generation, href, key, reachable, runtimeOrigin, serverId, serverUrl, transportEndpoint]);
 
     if (!href) return { kind: 'idle' };
     if (framed) return { kind: 'problem', cause: { kind: 'framed' }, retry };

@@ -84,7 +84,10 @@ it('checks and applies recipes in the bound guest interpreter, retries unsatisfi
     expect(states.at(-1)).toBe('running');
 });
 
-it.skipIf(process.platform === 'win32')('materializes selected requester secrets only into the admitted guest script environment', async () => {
+it.skipIf(process.platform === 'win32').each([
+    { publication: 'succeeds', publicationError: undefined },
+    { publication: 'fails before commit', publicationError: new Error('Setup publication unavailable') },
+])('materializes selected requester secrets only into the guest script when success publication $publication', async ({ publicationError }) => {
     const home = await mkdtemp(join(tmpdir(), 'bound-secret-'));
     onTestFinished(() => rm(home, { recursive: true, force: true }));
     const token = 'requester-account-token', resourceId = 'setup-secret';
@@ -114,7 +117,10 @@ it.skipIf(process.platform === 'win32')('materializes selected requester secrets
         binaryPath: '/guest/happier', platform: { os: 'linux' as const, arch: 'x64' as const, home }, recipes: [], signal,
         savedSecrets: { credentials: context.credentials, serverHttpBaseUrl: context.serverHttpBaseUrl, operationContext: context },
         operation: { actionRequestId: 'secret-setup', signal, operationProgress: { update() {} }, operationOwnerUpdate: { update() {} } },
-        report: async (...args: unknown[]) => { reports.push(args); },
+        report: async (...args: unknown[]) => {
+            reports.push(args);
+            if (args[0] === 'succeeded' && publicationError) throw publicationError;
+        },
         transport: { putFile: async () => { throw new Error('No guest configuration'); }, exec: async (request: { command: string; input?: string; signal?: AbortSignal }) => {
             commands.push(request.command);
             inputs.push(request.input ?? '');
@@ -125,12 +131,17 @@ it.skipIf(process.platform === 'win32')('materializes selected requester secrets
             return { status: 0, stdout: result.stdout, stderr: result.stderr };
         } },
     };
-    await expect(runBoundSessionSetup(input)).resolves.toBeUndefined();
+    const result = runBoundSessionSetup(input);
+    if (publicationError) await expect(result).rejects.toBe(publicationError);
+    else await expect(result).resolves.toBeUndefined();
     expect(commands).toHaveLength(1);
     expect(commands[0]).not.toContain('ephemeral-guest-value');
     expect(inputs[0]).toContain('ephemeral-guest-value');
     expect(JSON.stringify(reports)).not.toContain('ephemeral-guest-value');
-    expect(reports.at(-1)).toEqual(['succeeded', expect.any(Object), undefined]);
+    expect(reports).toEqual([
+        ['running', expect.any(Object)],
+        ['succeeded', expect.any(Object), undefined],
+    ]);
 });
 
 it('retains an unconfirmed guest process outcome instead of reporting failed Setup', async () => {

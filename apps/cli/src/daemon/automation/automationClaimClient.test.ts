@@ -230,6 +230,31 @@ describe('createAutomationClaimClient', () => {
     } finally { log.mockRestore(); vi.useRealTimers(); }
   });
 
+  it.each([
+    ['automation_run_not_found_or_not_claimed', 'automation_run_not_found_or_not_claimed'],
+    ['not_found', 'not_found'],
+    ['private response text', undefined],
+  ])('logs only the typed Home refusal code for a failed renewal (%s)', async (error, responseError) => {
+    const log = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+    const failure = new axios.AxiosError('private request details', 'ERR_BAD_REQUEST', undefined, undefined, {
+      status: 404, statusText: 'Not Found', headers: {}, config: { headers: new axios.AxiosHeaders() },
+      data: { error, message: 'private response details' },
+    });
+    axiosPost.mockRejectedValueOnce(failure);
+    const client = createAutomationClaimClient({ token: 'token', createPublisherHeader: async () => null });
+    try {
+      await expect(client.heartbeatRun({ protocol: 'v3', runId: 'refused-run', machineId: 'machine-1',
+        attempt: 1, leaseDurationMs: 30_000, renewalDeadlineAtMs: Date.now() + 15_000,
+        signal: new AbortController().signal })).rejects.toBe(failure);
+      expect(log).toHaveBeenCalledExactlyOnceWith('[DAEMON AUTOMATION] Lease renewal transport',
+        expect.objectContaining({ status: 404 }));
+      const diagnostic = log.mock.calls[0]?.[1];
+      if (responseError) expect(diagnostic).toHaveProperty('responseError', responseError);
+      else expect(diagnostic).not.toHaveProperty('responseError');
+      expect(JSON.stringify(log.mock.calls)).not.toMatch(/ERR_BAD_REQUEST|private (request|response)/);
+    } finally { log.mockRestore(); }
+  });
+
   it.each(['proof_failure', 'http_failure', 'renewed'] as const)('isolates throwing phase/log observers from %s', async outcome => {
     const failure = Object.assign(new Error('private boundary failure'), { code: 'ECONNABORTED' });
     const log = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => { throw new Error('log failed'); });

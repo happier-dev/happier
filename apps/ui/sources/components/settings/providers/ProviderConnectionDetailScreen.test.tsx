@@ -4,12 +4,17 @@ import { StyleSheet } from 'react-native';
 import { act } from 'react-test-renderer';
 import { NavigationContext, useNavigation } from 'expo-router/build/react-navigation/native/index';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { createProviderErrorV1, providerErrorFromRpcFailure } from '@happier-dev/protocol/providers/errors';
+import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { ProviderProbeObservationIdentityV1Schema } from '@happier-dev/protocol/providers/fingerprints';
+import { SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretCreateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpc/errors';
 import { DaemonProviderConnectionViewV1Schema, DaemonProviderUsageRefreshResponseV1Schema, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import type { SavedSecretSlotBindingsV1 } from '@happier-dev/protocol/providers/settings/v1';
+import { resolveSavedSecretSlotBindingIdV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
 import { ProviderConnectionV1Schema } from '@happier-dev/protocol/providers/connections/v1';
 import { serializeModelVisibilityRefV1 } from '@happier-dev/protocol/providers/model-selection';
 import { createAccountProviderActionExecuteV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
@@ -282,7 +287,7 @@ const { ProviderConnectionDetailScreen } = await import('./ProviderConnectionDet
 
 /** Populate the genuine Account HTTP leaf for tests that write saved configuration. */
 function installDetailCatalog(input: { serverId?: string; saved?: ReturnType<typeof ProviderConnectionV1Schema.parse>; machineGrants?: ReturnType<typeof ProviderConnectionsCatalogV1Schema.parse>['machineGrants'];
-    catalogSource?: 'manual' | 'probe'; accountApiKeyRef?: string;
+    catalogSource?: 'manual' | 'probe'; secretBindings?: SavedSecretSlotBindingsV1;
     siblingId?: string; writeReceipt?: PromiseLike<void> } = {}) {
     const view = state.connection!;
     const saved = input.saved ?? ProviderConnectionV1Schema.parse({ v: 1,
@@ -305,8 +310,27 @@ function installDetailCatalog(input: { serverId?: string; saved?: ReturnType<typ
         } } : {}),
         catalog: ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections,
             machineGrants: input.machineGrants ?? [],
-            ...(input.accountApiKeyRef ? { secretBindingsByConnectionId: { [saved.id]: { account: { apiKey: input.accountApiKeyRef } } } } : {}),
+            ...(input.secretBindings ? { secretBindingsByConnectionId: { [saved.id]: input.secretBindings } } : {}),
         }) });
+}
+
+async function renderProviderKeySheet() {
+    const { Modal } = await import('@/modal');
+    const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+    const { ConnectSheetContent } = await import('../connectedServices/setup/ConnectSheetContent');
+    const modal = vi.mocked(Modal.show<typeof ConnectSheetContent>).mock.calls.at(-1)?.[0];
+    if (!modal?.props) throw new Error('Expected the Provider key sheet');
+    return renderScreen(<InjectedAuthProvider credentials={null}>
+        <ConnectSheetContent {...modal.props} onClose={() => modal.onRequestClose?.()} />
+    </InjectedAuthProvider>);
+}
+
+async function selectProviderSavedKey(ref: string) {
+    const sheet = await renderProviderKeySheet();
+    const row = `connect-key-sheet:saved:${ref}`;
+    await waitForHomeGovernance(() => expect(sheet.findByTestId(row)).not.toBeNull());
+    await sheet.pressByTestIdAsync(row);
+    await sheet.pressByTestIdAsync('connect-key-sheet:use');
 }
 
 function accountCatalogWrites() {
@@ -412,7 +436,7 @@ describe('ProviderConnectionDetailScreen', () => {
         await account.restore({ serverIdentityId: 'srv_provider_detail', machines, waivedActions: [
             'providers.connections.update', 'providers.connections.enabled.set', 'providers.connections.delete',
             'providers.connections.duplicate', 'providers.connections.start_local',
-            'providers.probe', 'providers.usage.refresh',
+            'providers.probe', 'providers.usage.refresh', 'secrets.create',
         ] });
         await account.selectMachine(account.serverId, 'machine-a');
         foreignServerId = await account.addHome({ name: 'Other Provider Account', serverUrl: 'https://provider-detail-foreign.test',
@@ -629,7 +653,8 @@ describe('ProviderConnectionDetailScreen', () => {
         try {
             const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId="pc_a" />);
             await act(async () => {});
-            expect(subscribe).toHaveBeenCalledTimes(3);
+            // The connection and its model count observe the catalog. Picker visibility shares the connection read.
+            expect(subscribe).toHaveBeenCalledTimes(2);
             await screen.unmount();
         } finally {
             subscribe.mockRestore();
@@ -880,6 +905,72 @@ describe('ProviderConnectionDetailScreen', () => {
         }
     });
 
+    it.each([
+        { offline: 'machine-a', hubOnline: true },
+        { offline: 'machine-b', hubOnline: false },
+    ])('follows saved gateway placement for Test when $offline is offline', async ({ offline, hubOnline }) => {
+        installBundledProviderDeclarationsRpcBoundary(providerHarness);
+        const saved = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_gateway',
+            source: { kind: 'contribution', contributionKey: 'happier.provider.cliproxyapi/cliproxyapi' },
+            role: 'named', displayName: 'Subscriptions', displayNameMode: 'custom',
+            deployment: { kind: 'managedLocal' }, gatewayPlacement: { kind: 'machine', machineId: 'machine-b' },
+            revision: 3, createdAt: 1, updatedAt: 1 });
+        let catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [saved] });
+        const { readAccountProviderDeclarations } = await import('@/providers/catalog/accountProviderDeclarations');
+        expect(await createAccountProviderActionExecuteV1({ assertCurrent() {}, now: () => 10,
+            readCatalog: async () => ({ status: 'ready', revision: 1, catalog }),
+            readDefinitions: async () => readAccountProviderDeclarations({ kind: 'account' }),
+            writeCatalog: async (input) => { catalog = input.catalog; return { status: 'updated' }; },
+        })(parseProviderActionRequestV1('providers.connections.enabled.set', {
+            action: 'setEnabled', connectionId: saved.id, scope: 'account', enabled: true,
+        }), {})).toMatchObject({ ok: true });
+        await account.restore({
+            accountId: `account-gateway-test-${offline}`, catalog, waivedActions: ['providers.probe'],
+            machines: machines.map(machine => machine.id === offline
+                ? { ...machine, presenceProtocolVersion: 1 as const, active: false, activeAt: 1 }
+                : machine),
+        });
+        await account.home.selectHomes([account.serverId]);
+        await account.selectMachine(account.serverId, 'machine-a');
+        const view = createProviderConnectionViewFixture({
+            connectionId: saved.id,
+            contributionKey: 'happier.provider.cliproxyapi/cliproxyapi',
+            revision: saved.revision,
+            displayName: saved.displayName,
+            displayNameMode: saved.displayNameMode,
+            role: saved.role,
+            deployment: { kind: 'managedLocal', targetMachineId: 'machine-b', effects: null },
+            gatewayPlacement: saved.gatewayPlacement,
+            probeCapability: 'availability',
+            probeObservationIdentity: ProviderProbeObservationIdentityV1Schema.parse('probe-observation:v1:gateway-test'),
+            grants: { accountEnabled: true, accountState: 'valid' },
+            runtime: { health: 'not_checked', checkedAt: null },
+        });
+        state.connection = view;
+
+        const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId={saved.id} />);
+        const testButton = () => findComposite(screen, 'provider-connection-test', 'disabled');
+        const probes = () => providerHarness.state.requests
+            .filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_PROBE)
+            .map(request => request.machineId);
+        if (hubOnline) {
+            await waitForHomeGovernance(() => expect(testButton()?.props.disabled).toBe(false));
+            probeProviderConnection.mockImplementationOnce(async () => {
+                state.connection = { ...view, runtime: { ...view.runtime, health: 'available', checkedAt: 2 } };
+                return { status: 'success', models: [], requestFingerprint: 'probe-request:v1:detail' };
+            });
+            await pressAndFlush(findTestRow(screen));
+            expect(probes()).toEqual(['machine-b']);
+            await waitForHomeGovernance(() => expect(screen.getTextContent())
+                .toContain('connectedServicesCollection.checkedAt'));
+        } else {
+            await waitForHomeGovernance(() => expect(findComposite(screen, 'provider-gateway-offline', 'title')?.props.title)
+                .toBe('settingsProvidersCollection.gateway.offlineTitle(machine=Linux box)'));
+            expect(testButton()?.props.disabled).toBe(true);
+            expect(probes()).toEqual([]);
+        }
+    });
+
     it.each(['account', 'machine'] as const)('restores only the %s gateway grant when all grants are off', async scope => {
         installBundledProviderDeclarationsRpcBoundary(providerHarness);
         const saved = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_gateway',
@@ -1093,7 +1184,8 @@ describe('ProviderConnectionDetailScreen', () => {
         }
         const turnOff = async () => { await act(async () => { screen.findByTestId('provider-connection-enabled')?.props.onValueChange(false); }); };
 
-        if (accountOn) {
+        const removesComputerGrants = accountOn && onMachines.length > 0;
+        if (removesComputerGrants) {
             confirm.mockResolvedValueOnce(false);
             await turnOff();
             expect(confirm).toHaveBeenCalledExactlyOnceWith('settingsProvidersCollection.turnOffAccountScope(count=' + onMachines.length + ')', undefined,
@@ -1111,7 +1203,7 @@ describe('ProviderConnectionDetailScreen', () => {
         expect(stored.catalog.accountGrants).toEqual([]);
         expect(stored.catalog.machineGrants).toEqual(!accountOn
             ? catalog.machineGrants.filter(grant => grant.machineId !== selectedMachineId) : []);
-        expect(confirm).toHaveBeenCalledTimes(accountOn ? 1 : 0);
+        expect(confirm).toHaveBeenCalledTimes(removesComputerGrants ? 1 : 0);
 
         await waitForHomeGovernance(() => expect(screen.findByTestId('provider-connection-enabled')?.props).toMatchObject({ value: false, disabled: false }));
         await waitForHomeGovernance(() => expect(status() === 'settingsProvidersCollection.gateway.statusOff').toBe(left.length === 0));
@@ -1156,6 +1248,43 @@ describe('ProviderConnectionDetailScreen', () => {
         expect(screen.findAll(node => node.props.diagnosticCode === 'provider_own_machine_required')[0]?.props)
             .toMatchObject({ reason });
         expect(screen.findByTestId('provider-error-action:provider_own_machine_required')).toBeNull();
+    });
+
+    it('shows the shared-machine refusal on a saved gateway even when its Account grant is on', async () => {
+        installBundledProviderDeclarationsRpcBoundary(providerHarness);
+        const saved = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_gateway',
+            source: { kind: 'contribution', contributionKey: 'happier.provider.cliproxyapi/cliproxyapi' },
+            role: 'named', displayName: 'Subscriptions', displayNameMode: 'custom',
+            deployment: { kind: 'managedLocal' }, revision: 3, createdAt: 1, updatedAt: 1 });
+        state.connection = createProviderConnectionViewFixture({ connectionId: saved.id,
+            contributionKey: 'happier.provider.cliproxyapi/cliproxyapi', revision: saved.revision, displayName: saved.displayName,
+            displayNameMode: saved.displayNameMode, role: saved.role,
+            deployment: { kind: 'managedLocal', targetMachineId: 'machine-a', effects: null } });
+        let catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [saved] });
+        const { readAccountProviderDeclarations } = await import('@/providers/catalog/accountProviderDeclarations');
+        expect(await createAccountProviderActionExecuteV1({ assertCurrent() {}, now: () => 10,
+            readCatalog: async () => ({ status: 'ready', revision: 1, catalog }),
+            readDefinitions: async () => readAccountProviderDeclarations({ kind: 'account' }),
+            writeCatalog: async (input) => { catalog = input.catalog; return { status: 'updated' }; },
+        })(parseProviderActionRequestV1('providers.connections.enabled.set', { action: 'setEnabled', connectionId: saved.id,
+            scope: 'account', enabled: true }), {})).toMatchObject({ ok: true });
+        await account.restore({ accountId: 'account-gateway-withheld', catalog, machines });
+        await account.home.selectHomes([account.serverId]);
+        await account.selectMachine(account.serverId, 'machine-a');
+        providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE, async () => ({
+            status: 'error',
+            error: providerErrorFromRpcFailure({
+                ok: false, errorCode: 'requester_account_material_unavailable', error: 'requester_account_material_unavailable',
+                details: { requirement: 'requester_account_settings' },
+                failureCause: { phase: 'requester.settings', errorCode: 'requester_account_material_unavailable',
+                    errorClass: 'Error', httpStatus: null, nativeErrorReason: REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 },
+            }, { connectionId: saved.id, machineId: 'machine-a' }),
+        }));
+        const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId={saved.id} />);
+        await waitForHomeGovernance(() => {
+            const notice = screen.findAll(node => node.props.diagnosticCode === 'requester_account_material_unavailable')[0];
+            expect(notice?.props.reason).toBe('settingsProviders.errors.encryptedProviderOnSharedMachine');
+        });
     });
 
     it('explains why a Restricted Machine cannot check the saved connection', async () => {
@@ -1829,8 +1958,9 @@ describe('ProviderConnectionDetailScreen', () => {
         expect(probeProviderConnection).not.toHaveBeenCalled();
     });
 
-    it('moves Get API key into the menu once a key is saved (P2-6)', async () => {
+    it('opens both projected links beside a saved API key', async () => {
         state.connection = connection({
+            websiteUrl: 'https://provider.example.test',
             credential: {
                 required: true,
                 accountBound: true,
@@ -1840,12 +1970,16 @@ describe('ProviderConnectionDetailScreen', () => {
         });
         const { ProviderConnectionDetailScreen } = await import('./ProviderConnectionDetailScreen');
         const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId="pc_a" />);
-        const getKeyRow = screen.findAllByType(Item)
-            .find((item) => item.props.accessibilityLabel === 'settingsProviders.links.getApiKey');
-
-        expect(getKeyRow).toBeUndefined();
-        await pressAndFlush(findMenuAction(screen, 'getApiKey'));
-        expect(openUrl).toHaveBeenCalledWith('https://provider.example.test/keys');
+        const getKey = findProviderExternalLink(screen, 'settingsProviders.links.getApiKey');
+        const website = findProviderExternalLink(screen, 'settingsProviders.links.providerWebsite');
+        expect(getKey).toBeDefined();
+        expect(website).toBeDefined();
+        await pressAndFlush(getKey);
+        await pressAndFlush(website);
+        expect(openUrl.mock.calls).toEqual([
+            ['https://provider.example.test/keys'],
+            ['https://provider.example.test'],
+        ]);
         expect(run).not.toHaveBeenCalled();
     });
 
@@ -1915,7 +2049,7 @@ describe('ProviderConnectionDetailScreen', () => {
         expect(findTestRow(screen)).toBeDefined();
     });
 
-    it('tests a saved external Provider through Account execution with no Machine', async () => {
+    it('shows an Account-only HTTP 429 and clears it after a successful retry', async () => {
         await account.publishMachines(account.serverId, []);
         await account.selectMachine(account.serverId, null);
         state.connection = connection({ probeCapability: 'catalog' });
@@ -1927,6 +2061,7 @@ describe('ProviderConnectionDetailScreen', () => {
             const url = new URL(input instanceof Request ? input.url : String(input));
             if (url.origin !== 'https://acme.test') return next(input, init);
             requestedPaths.push(url.pathname);
+            if (requestedPaths.length === 1) return new Response(null, { status: 429 });
             return Response.json({ object: 'list', data: [{ id: 'fixture-external-model' }] });
         });
         try {
@@ -1934,9 +2069,17 @@ describe('ProviderConnectionDetailScreen', () => {
             expect(findTestRow(screen)).toBeDefined();
             await pressAndFlush(findTestRow(screen));
             await waitForHomeGovernance(() => {
-                expect(findTestRow(screen)?.props.subtitle).toContain('settingsProviders.detail.testSucceeded');
+                const result = findComposite(screen, 'provider-connection-probe-result', 'text');
+                expect(result?.props.text).toBe('settingsProviders.errors.rateLimitedDescription');
+                expect(result?.props.failed).toBe(true);
             });
-            expect(requestedPaths).toEqual(['/v1/models']);
+            await pressAndFlush(findTestRow(screen));
+            await waitForHomeGovernance(() => {
+                const result = findComposite(screen, 'provider-connection-probe-result', 'text');
+                expect(result?.props.text).toBe('settingsProviders.detail.testSucceeded');
+                expect(result?.props.failed).toBe(false);
+            });
+            expect(requestedPaths).toEqual(['/v1/models', '/v1/models']);
             expect(probeProviderConnection).not.toHaveBeenCalled();
         } finally { removeFetchOverlay(); }
     });
@@ -1991,7 +2134,37 @@ describe('ProviderConnectionDetailScreen', () => {
         expect(screen.findByTestId(recoveryId)).toBeNull();
     });
 
-    it('reports a failed probe beside the header Test action', async () => {
+    it('shows the Models catalog failure with Retry and reports a missing connection after a successful read', async () => {
+        const saved = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_models',
+            source: { kind: 'contribution', contributionKey: 'happier.provider.cliproxyapi/cliproxyapi' },
+            role: 'named', displayName: 'Models source', displayNameMode: 'custom',
+            deployment: { kind: 'managedLocal' }, revision: 1, createdAt: 1, updatedAt: 1 });
+        const catalog = ProviderConnectionsCatalogV1Schema.parse({
+            ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [saved],
+        });
+        await account.restore({ accountId: 'account-models-recovery', catalog, machines: [] });
+        await account.home.selectHomes([account.serverId]);
+        await account.selectMachine(account.serverId, null);
+        const rowRead = `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`;
+        account.home.answer(account.serverId, rowRead, { body: { error: 'forbidden' }, status: 403 });
+        const { ProviderConnectionModelsScreen } = await import('./models/ProviderConnectionModelsScreen');
+        const screen = await renderScreen(<ProviderConnectionModelsScreen connectionId={saved.id} />);
+        const retry = 'provider-error-action:provider_catalog_unavailable';
+        await waitForHomeGovernance(() => expect(screen.findByTestId(retry)).not.toBeNull());
+        expect(screen.getTextContent()).not.toContain('settingsProviders.detail.notFoundTitle');
+        expect(findComposite(screen, 'provider-error:provider_catalog_unavailable', 'diagnosticCode')?.props.diagnosticCode)
+            .toBe('forbidden');
+        account.home.answer(account.serverId, rowRead, { body: { status: 'present', revision: 1, content: { t: 'plain', v: catalog } } });
+        await screen.pressByTestIdAsync(retry);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('provider-connection-models-header')).not.toBeNull());
+        expect(screen.findByTestId(retry)).toBeNull();
+
+        const missing = await renderScreen(<ProviderConnectionModelsScreen connectionId="pc_missing" />);
+        await waitForHomeGovernance(() => expect(missing.getTextContent()).toContain('settingsProviders.detail.notFoundTitle'));
+        expect(missing.findByTestId(retry)).toBeNull();
+    });
+
+    it('reports a reflected Machine probe failure once beside the header Test action', async () => {
         state.connection = connection({ probeCapability: 'catalog',
             probeObservationIdentity: 'probe-observation:v1:failed-test',
             authorized: true, grants: { accountEnabled: true, enabledMachineIds: [],
@@ -2017,13 +2190,14 @@ describe('ProviderConnectionDetailScreen', () => {
             const probeResult = findComposite(screen, 'provider-connection-probe-result', 'text')?.props.text;
             expect(probeResult).toContain('settingsProviders.errors.unreachableDescription');
             expect(probeResult).toContain('connectedServicesCollection.checkedAt');
+            expect(screen.getTextContent().split('settingsProviders.errors.unreachableDescription')).toHaveLength(2);
             const meta = findComposite(screen, 'provider-connection-header', 'meta')?.props.meta as
                 Array<{ key: string; text: string }> | undefined;
             expect(meta?.find(fact => fact.key === 'status')?.text).toBe('settingsProviders.status.unreachable');
         });
     });
 
-    it.each([503, 403] as const)('reads the canonical %s Test result when the prior description has no observation identity', async status => {
+    it.each([503, 403, 402] as const)('reads the canonical %s Test result when the prior description has no observation identity', async status => {
         state.connection = connection({ probeCapability: 'catalog', probeObservationIdentity: 'probe-observation:v1:checked',
             authorized: true, grants: { accountEnabled: true, enabledMachineIds: [],
                 accountState: 'valid', machineState: 'absent', effectiveState: 'valid' },
@@ -2038,16 +2212,19 @@ describe('ProviderConnectionDetailScreen', () => {
         providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_MODELS, async () => ({
             status: 'error', error: createProviderErrorV1('provider_endpoint_unreachable'),
         }));
-        const errorCode = status === 503 ? 'provider_endpoint_unavailable' : 'provider_endpoint_unauthorized';
+        const errorCode = status === 503 ? 'provider_endpoint_unavailable'
+            : status === 403 ? 'provider_endpoint_unauthorized' : 'provider_probe_response_invalid';
+        const failureCause = { phase: 'providers.probe.request', errorClass: 'HttpStatusError', errorCode, httpStatus: status } as const;
         probeProviderConnection.mockImplementationOnce(async () => {
             checked = true;
             state.connection = connection({ ...state.connection, probeObservationIdentity: 'probe-observation:v1:checked',
                 runtime: { health: 'needs_attention', modelCount: 466, checkedAt: 200, endpoints: [{
-                    endpointTemplateId: 'openai-chat', status: status === 503 ? 'temporarily_unavailable' : 'unauthorized',
-                    activity: 'idle', observedAt: 200, errorCode, retryAt: null,
+                    endpointTemplateId: 'openai-chat',
+                    status: status === 503 ? 'temporarily_unavailable' : status === 403 ? 'unauthorized' : 'invalid_response',
+                    activity: 'idle', observedAt: 200, errorCode, retryAt: null, failureCause,
                 }] },
             });
-            return { status: 'error', error: createProviderErrorV1(errorCode) };
+            return { status: 'error', error: createProviderErrorV1(errorCode, { failureCause }) };
         });
         const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId="pc_a" />);
         await waitForHomeGovernance(() => {
@@ -2068,6 +2245,7 @@ describe('ProviderConnectionDetailScreen', () => {
             expect(meta?.find(fact => fact.key === 'status')?.text).toBe('settingsProviders.status.needsAttention');
             expect(findTestRow(screen)?.props.subtitle).toContain('connectedServicesCollection.checkedAt');
             if (status === 403) expect(findTestRow(screen)?.props.subtitle).toContain('settingsProviders.errors.unauthorizedDescription');
+            if (status === 402) expect(findTestRow(screen)?.props.subtitle).toContain('session.runtimeFailure.providerCreditRequired');
         });
     });
 
@@ -2986,6 +3164,25 @@ describe('ProviderConnectionDetailScreen', () => {
         expect(codex?.props.subtitle).toBe('settingsProviders.compatibility.reasons.evidenceMissing');
     });
 
+    it.each(['own', 'shared'] as const)('shows the saved connection compatibility reason on the %s computer', async scope => {
+        if (scope === 'shared') {
+            const shared = createMachineFixture({ ...machines.find(entry => entry.id === 'machine-a')!,
+                isShared: true, access: { custodian: { accountId: 'other-person', displayName: 'Machine owner' },
+                    role: 'use', resourceMode: 'plain', accessState: 'ready' } });
+            await account.restore({ serverIdentityId: 'srv_provider_detail', machines: [shared] });
+            await account.selectMachine(account.serverId, shared.id);
+        }
+        // The socket only reports operational status. Compatibility comes from
+        // the connection read over the Account boundary.
+        installDetailCatalog();
+        const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId="pc_a" />);
+        const disclosure = 'provider-connection-compatibility-incompatible.header';
+        await waitForHomeGovernance(() => expect(screen.findByTestId(disclosure)).not.toBeNull());
+        await screen.pressByTestIdAsync(disclosure);
+        expect(screen.findAllByType(Item).map(item => item.props.subtitle))
+            .toContain('settingsProviders.compatibility.reasons.noCompatibleProtocol');
+    });
+
     it('keeps unknown compatibility fallback coverage at the presentation boundary', () => {
         expect(presentProviderCompatibilityReasons(['future_reason_from_newer_daemon']))
             .toEqual([{ descriptionKey: 'settingsProviders.compatibility.reasons.unknown', known: false }]);
@@ -3027,24 +3224,36 @@ describe('ProviderConnectionDetailScreen', () => {
         });
     });
 
-    it('distinguishes adopted local service ownership and offers managed start when installed', async () => {
-        state.discoveryCandidates = [{
+    it.each(['external', 'managedLocal'] as const)('shows local runtime actions for a %s connection', async (kind) => {
+        state.connection = connection({
+            deployment: kind === 'external' ? { kind } : { kind, targetMachineId: 'machine-a', effects: null },
+            managedLocalOption: { targetMachineId: 'machine-a', connectedAccountPurposes: [] },
+        });
+        state.discoveryCandidates = kind === 'external' ? [{
             v: 1, machineId: 'machine-a', contributionKey: 'acme.plugin/acme',
             providerName: 'Acme', endpointTemplateId: 'native', normalizedEndpointUrl: 'http://127.0.0.1:11434/',
             evidence: { kind: 'attributed_listener' }, ownership: 'adopted',
             connection: { status: 'matched', connectionId: 'pc_a' },
-        }];
+        }] : [];
         state.localInstallations = [{
             v: 1, machineId: 'machine-a', contributionKey: 'acme.plugin/acme',
             providerName: 'Acme', status: 'installed_not_running', managedStartAvailable: true,
         }];
         const { ProviderConnectionDetailScreen } = await import('./ProviderConnectionDetailScreen');
         const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId="pc_a" />);
-        // One "Local runtime" row on this computer: who runs the server, and Start where Happier can.
         expect(screen.findAllByType(Item).map((item) => item.props.subtitle))
-            .toContain('settingsProviders.local.runningOutsideHappier');
-        expect(screen.findByTestId('provider-connection-local-start-managed')).not.toBeNull();
-        await screen.pressByTestIdAsync('provider-connection-local-start-managed');
+            .toContain(kind === 'external'
+                ? 'settingsProviders.local.runningOutsideHappier'
+                : 'settingsProviders.local.installedNotRunning');
+        if (kind === 'external') {
+            expect(screen.findByTestId('provider-connection-managed-configure')).not.toBeNull();
+            expect(screen.findByTestId('provider-connection-local-start-managed')).toBeNull();
+            return;
+        }
+        const startButton = screen.findAllByType(Item)
+            .find((item) => item.props.testID === 'provider-connection-local-runtime')?.props.rightElement;
+        expect(startButton?.props.testID).toBe('provider-connection-local-start-managed');
+        await pressAndFlush(startButton);
         await waitForHomeGovernance(() => expect(run).toHaveBeenCalledWith(expect.objectContaining({
             action: 'startLocal', machineId: 'machine-a', connectionId: 'pc_a',
             contributionKey: 'acme.plugin/acme',
@@ -3977,10 +4186,18 @@ describe('ProviderConnectionDetailScreen', () => {
         expect(run).not.toHaveBeenCalled();
     });
 
-    it('turns the whole connection off from the header with one connection-scope disable', async () => {
+    it.each([
+        { hasMachineGrant: false, savedAsk: false },
+        { hasMachineGrant: true, savedAsk: false },
+        { hasMachineGrant: false, savedAsk: true },
+    ])('turns the whole connection off from the header (computer grant: $hasMachineGrant, saved Ask: $savedAsk)', async ({ hasMachineGrant, savedAsk }) => {
+        if (savedAsk) {
+            await account.home.requireUiApproval(account.serverId, 'providers.connections.enabled.set');
+            confirm.mockResolvedValueOnce(false);
+        }
         state.connection = connection({
             authorized: true,
-            grants: { accountEnabled: true, enabledMachineIds: ['machine-a'], effectiveState: 'valid' },
+            grants: { accountEnabled: true, enabledMachineIds: hasMachineGrant ? ['machine-a'] : [], effectiveState: 'valid' },
         });
         const saved = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_a',
             source: { kind: 'contribution', contributionKey: 'acme.plugin/acme' }, role: 'default',
@@ -3991,7 +4208,7 @@ describe('ProviderConnectionDetailScreen', () => {
                 connections: [saved], accountGrants: [{ v: 1, connectionId: 'pc_a',
                     connectionSecurityFingerprint: 'retained-account-security', confirmedAt: 1 }],
                 machineGrants: [{ v: 1, connectionId: 'pc_a', machineId: 'machine-a',
-                    endpointSetFingerprint: 'retained-endpoints', connectionSecurityFingerprint: 'retained-machine-security', confirmedAt: 1 }],
+                    endpointSetFingerprint: 'retained-endpoints', connectionSecurityFingerprint: 'retained-machine-security', confirmedAt: 1 }].filter(() => hasMachineGrant),
             }) });
         const { ProviderConnectionDetailScreen } = await import('./ProviderConnectionDetailScreen');
         const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId="pc_a" />);
@@ -4000,10 +4217,16 @@ describe('ProviderConnectionDetailScreen', () => {
 
         await act(async () => { await enabled?.props.onValueChange(false); });
 
-        await waitForHomeGovernance(() => expect(stored.writes).toBe(1));
-        expect(stored.writes).toBe(1);
-        expect(stored.catalog.accountGrants).toEqual([]);
-        expect(stored.catalog.machineGrants).toEqual([]);
+        if (savedAsk) {
+            await waitForHomeGovernance(() => expect(confirm).toHaveBeenCalledOnce());
+            expect(stored.writes).toBe(0);
+            expect(stored.catalog.accountGrants).toHaveLength(1);
+        } else {
+            await waitForHomeGovernance(() => expect(stored.writes).toBe(1));
+            expect(stored.catalog.accountGrants).toEqual([]);
+            expect(stored.catalog.machineGrants).toEqual([]);
+            expect(confirm).toHaveBeenCalledTimes(hasMachineGrant ? 1 : 0);
+        }
         expect(run).not.toHaveBeenCalled();
     });
 
@@ -4048,16 +4271,119 @@ describe('ProviderConnectionDetailScreen', () => {
             button?.props.onPress({ currentTarget: trigger });
         });
         const sheet = vi.mocked(Modal.show).mock.calls.at(-1)?.[0].props;
-        if (!sheet || typeof sheet !== 'object' || !('request' in sheet) || !('onResult' in sheet) || typeof sheet.onResult !== 'function')
-            throw new Error('Expected Provider Connect presentation');
-        // A suggested name lets a pasted key be saved without typing one.
-        expect(sheet.request).toMatchObject({ service: { kind: 'key', keyKind: 'apiKey', suggestedName: 'OpenRouter' },
-            bindingTarget: { kind: 'provider', contributionKey, slot: 'apiKey' } });
-        const onResult = sheet.onResult;
-        await act(async () => { onResult({ kind: 'selected', secretRef: ref }); });
+        expect(sheet).toMatchObject({ request: { service: { kind: 'key', keyKind: 'apiKey', suggestedName: 'OpenRouter' },
+            bindingTarget: { kind: 'provider', contributionKey, slot: 'apiKey' } } });
+        await selectProviderSavedKey(ref);
         await waitForHomeGovernance(() => expect(stored.catalog.secretBindingsByConnectionId[stored.catalog.connections[0]!.id]?.account?.apiKey).toBe(ref));
         expect(stored.writes).toBe(1);
         expect(stored.catalog.secretBindingsByConnectionId[stored.catalog.connections[0]!.id]?.byMachineId ?? {}).toEqual({});
+    });
+
+    it('waits for the replacement binding and retries it with the secret already created', async () => {
+        const { Modal } = await import('@/modal');
+        const receipt = createDeferred<void>();
+        const oldResourceId = 'previous-credential';
+        const oldRef = formatSharedSavedSecretRefV1(oldResourceId);
+        const ownerAccountId = 'provider-replacement-fixture';
+        const oldResource = {
+            resourceId: oldResourceId, encryptionMode: 'plain', recipientEnvelope: null,
+            storedContent: { t: 'plain', v: { v: 1, name: 'Previous key', kind: 'apiKey', value: 'previous-fixture' } },
+            entry: SavedSecretCatalogEntryV1Schema.parse({
+                ref: oldRef, source: 'shared_resource', relationship: 'owner', ownerAccountId, name: 'Previous key', kind: 'apiKey',
+                revision: 1, materialStatus: 'ready',
+                capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+            }),
+        } as const;
+        installSavedSecretCatalogHttpBoundary({ home: account.home, serverId: account.serverId, resources: [oldResource] });
+        const createPath = SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create'];
+        account.home.answer(account.serverId, `POST ${createPath}`, {
+            select: input => {
+                const created = SharedSavedSecretCreateInputV1Schema.parse(input);
+                const replacementResource = {
+                    resourceId: created.resourceId, encryptionMode: created.encryptionMode, recipientEnvelope: null,
+                    storedContent: created.storedContent,
+                    entry: SavedSecretCatalogEntryV1Schema.parse({
+                        ref: formatSharedSavedSecretRefV1(created.resourceId), source: 'shared_resource', relationship: 'owner',
+                        ownerAccountId, name: created.displayName, kind: created.kind, revision: 1, materialStatus: 'ready',
+                        capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+                    }),
+                };
+                installSavedSecretCatalogHttpBoundary({
+                    home: account.home, serverId: account.serverId, resources: [oldResource, replacementResource],
+                });
+                return { body: { resourceId: created.resourceId, revision: 1 } };
+            },
+        });
+        state.connection = connection({ credential: { required: true, accountBound: true, boundMachineIds: [] } });
+        const saved = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_a',
+            source: { kind: 'custom', template: buildCustomProviderTemplate({
+                ...createCustomProviderDraft('openai-responses'), name: 'Gateway', baseUrl: 'https://gateway.test/v1',
+                requiresApiKey: true, catalog: 'manual',
+            }) }, role: 'named', displayName: 'Gateway', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 });
+        const stored = installProviderConnectionsCatalogHttpBoundary({
+            home: account.home, serverId: account.serverId,
+            catalog: ProviderConnectionsCatalogV1Schema.parse({
+                ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+                connections: [saved],
+                secretBindingsByConnectionId: { [saved.id]: { account: { apiKey: oldRef } } },
+                manualModelsByConnectionId: { [saved.id]: [{ id: 'gpt-5', addedAt: 1 }] },
+            }),
+        });
+        await enableDetailAccountConnection(stored);
+        const initialRevision = stored.revision;
+        const beforeReplace = accountCatalogWrites().length;
+        const replacementWrites = () => accountCatalogWrites().slice(beforeReplace);
+        let replacementBindingRef: string | undefined;
+        account.home.answer(account.serverId, `POST ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
+            select: value => {
+                if (replacementWrites().length === 1) {
+                    return { respondAfter: receipt.promise, status: 503, body: { error: 'database_transaction_timeout' } };
+                }
+                const mutation = ProviderConnectionsRowMutationV1Schema.parse(value);
+                if (mutation.content?.t !== 'plain') throw new Error('Expected the Account catalog write');
+                expect(mutation.expectedRevision).toBe(initialRevision);
+                const revision = initialRevision + 1;
+                replacementBindingRef = mutation.content.v.secretBindingsByConnectionId[saved.id]?.account?.apiKey;
+                return { body: { status: 'updated', revision, cursor: revision } };
+            },
+        });
+        vi.mocked(Modal.hide).mockClear();
+        const detail = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId={saved.id} />);
+        const replace = 'provider-connection-account-api-key.choose';
+        await waitForHomeGovernance(() => expect(findComposite(detail, replace, 'disabled')?.props.disabled).toBe(false));
+        await act(async () => findComposite(detail, replace, 'onPress')?.props.onPress({
+            currentTarget: { measureInWindow: () => undefined },
+        }));
+        const sheet = await renderProviderKeySheet();
+        await waitForHomeGovernance(() => expect(sheet.findByTestId('connect-key-sheet:mode:new')).not.toBeNull());
+        await sheet.pressByTestIdAsync('connect-key-sheet:mode:new');
+        await act(async () => {
+            sheet.changeTextByTestId('saved-secret-create-name', 'Gateway replacement');
+            sheet.changeTextByTestId('saved-secret-create-value', 'gateway-replacement-fixture');
+        });
+        await sheet.pressByTestIdAsync('saved-secret-create-submit');
+        try {
+            await waitForHomeGovernance(() => expect(replacementWrites()).toHaveLength(1));
+            expect(Modal.hide).not.toHaveBeenCalled();
+        } finally {
+            receipt.resolve();
+        }
+        await waitForHomeGovernance(() => expect(sheet.getTextContent()).toContain('settingsProviders.errors.saveFailedDescription'));
+        expect(Modal.hide).not.toHaveBeenCalled();
+        const rejectedWrite = ProviderConnectionsRowMutationV1Schema.parse(replacementWrites()[0]?.input);
+        if (rejectedWrite.content?.t !== 'plain') throw new Error('Expected the Account catalog write');
+        const actualRef = rejectedWrite.content.v.secretBindingsByConnectionId[saved.id]?.account?.apiKey;
+        const creations = () => account.home.requests.filter(request => request.path === createPath && request.method === 'POST');
+        const originalSecret = SharedSavedSecretCreateInputV1Schema.parse(creations()[0]?.input);
+        expect(actualRef).toBe(formatSharedSavedSecretRefV1(originalSecret.resourceId));
+        expect(actualRef).not.toBe(oldRef);
+        expect(stored.catalog.secretBindingsByConnectionId[saved.id]?.account?.apiKey).toBe(oldRef);
+
+        await sheet.pressByTestIdAsync('connect-key-sheet:bind-retry');
+        await waitForHomeGovernance(() => expect(Modal.hide).toHaveBeenCalledOnce());
+        expect(replacementBindingRef).toBe(actualRef);
+        expect(replacementWrites()).toHaveLength(2);
+        expect(creations()).toHaveLength(1);
     });
 
     it('offers separate same-source and custom duplication actions', async () => {
@@ -4117,6 +4443,54 @@ describe('ProviderConnectionDetailScreen', () => {
         expect(run).not.toHaveBeenCalled();
         expect(prompt).not.toHaveBeenCalled();
     });
+    it.each(['account', 'machine'] as const)('retries an unchanged %s header after declining the edit', async (scope) => {
+        await account.home.requireUiApproval(account.serverId, 'providers.connections.endpoint.set');
+        const template = buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-chat'),
+            name: 'Acme', baseUrl: 'https://acme.test/v1', requiresApiKey: false, catalog: 'manual' });
+        const endpointId = template.endpointTemplates[0]!.id;
+        state.connection = connection({ revision: 3, endpoints: [{
+            endpointTemplateId: endpointId, protocol: 'openai-chat', baseUrl: 'https://acme.test/v1',
+            defaultBaseUrl: 'https://acme.test/v1', accountOverrideBaseUrl: null,
+            machineOverrideBaseUrl: null, effectiveSource: 'template', defaultPublicHeaders: { 'x-request-policy': 'low' },
+        }] });
+        const stored = installDetailCatalog({ saved: ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_a',
+            source: { kind: 'custom', template }, role: 'named', displayName: 'Acme', displayNameMode: 'custom',
+            revision: 3, createdAt: 1, updatedAt: 1 }) });
+        const decision = createDeferred<boolean>();
+        confirm.mockImplementationOnce(() => decision.promise).mockResolvedValueOnce(true);
+        const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId="pc_a" />);
+        await openAdvanced(screen);
+        const editorId = `provider-connection-endpoint.${endpointId}.${scope}`;
+        await screen.pressByTestIdAsync(`${editorId}.headers.header`);
+        const fieldId = `${editorId}.header.x-request-policy`;
+        const field = () => screen.findAllByTestId(fieldId).find((node) =>
+            typeof node.props.onChangeText === 'function' && typeof node.props.onSubmitEditing === 'function');
+        expect(field()?.props.value).toBe('low');
+        await act(async () => { field()!.props.onChangeText('high'); });
+        await act(async () => { field()!.props.onSubmitEditing(); });
+        await waitForHomeGovernance(() => expect(confirm).toHaveBeenCalledOnce());
+        await act(async () => { decision.resolve(false); });
+        expect(stored.writes).toBe(0);
+        expect(run).not.toHaveBeenCalled();
+        expect(field()?.props.value).toBe('high');
+
+        await act(async () => { field()!.props.onSubmitEditing(); });
+        await waitForHomeGovernance(() => expect(confirm).toHaveBeenCalledTimes(2));
+        const edit = { endpointTemplateId: endpointId, publicHeaders: { 'x-request-policy': 'high' } };
+        if (scope === 'account') {
+            await waitForHomeGovernance(() => expect(stored.writes).toBe(1));
+            expect(stored.catalog.connections[0]?.endpointOverrides).toEqual([edit]);
+            expect(run).not.toHaveBeenCalled();
+        } else {
+            await waitForHomeGovernance(() => expect(run).toHaveBeenCalledOnce());
+            expect(run).toHaveBeenCalledWith(expect.objectContaining({
+                ...edit, action: 'setEndpointOverride', connectionId: 'pc_a', scope: 'machine', machineId: 'machine-a',
+                expectedRevision: 3,
+            }), `endpoint:machine:${endpointId}`);
+            expect(stored.writes).toBe(0);
+        }
+    });
+
     it('renames the connection through its update write, with the owner validation inline', async () => {
         state.connection = connection({ displayName: 'Acme', revision: 3 });
         const stored = installDetailCatalog();
@@ -4311,7 +4685,7 @@ describe('ProviderConnectionDetailScreen', () => {
                     destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } } },
         ];
         const usd = { unit: 'usd', utilizationPct: null, resetsAt: null, status: 'ok', source: 'provider_api', confidence: 'exact', details: {} };
-        function installUsageConnection(billingSlotId = 'managementKey', accountApiKeyRef?: string) {
+        function installUsageConnection(billingSlotId = 'managementKey', secretBindings?: SavedSecretSlotBindingsV1) {
             installBundledProviderDeclarationsRpcBoundary(providerHarness, { [OPENROUTER]: { usageSources: usageSources.map(source =>
                 source.billingCredential ? { ...source, billingCredential: { ...source.billingCredential, slotId: billingSlotId } } : source) } });
             return installDetailCatalog({ saved: ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_a',
@@ -4319,12 +4693,73 @@ describe('ProviderConnectionDetailScreen', () => {
                 // These cases exercise Machine demand and responses. A loopback endpoint
                 // is reachable only through the Machine that owns the connection.
                 endpointOverrides: [{ endpointTemplateId: 'openrouter-openai-chat', baseUrl: 'http://127.0.0.1:8080/api/v1' }],
-                role: 'default', displayName: 'OpenRouter', displayNameMode: 'automatic', revision: 0, createdAt: 1, updatedAt: 1 }), accountApiKeyRef });
+                role: 'default', displayName: 'OpenRouter', displayNameMode: 'automatic', revision: 0, createdAt: 1, updatedAt: 1 }), secretBindings });
         }
         const usageRequests = () => providerHarness.state.requests.filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_USAGE_REFRESH);
 
+        it.each([
+            { scope: 'machine', slotId: 'apiKey', sourceId: 'key-usage' },
+            { scope: 'machine', slotId: 'managementKey', sourceId: 'account-credits' },
+            { scope: 'account', slotId: 'apiKey', sourceId: 'key-usage' },
+        ] as const)('replaces the rejected $scope $slotId from Usage', async ({ scope, slotId, sourceId }) => {
+            const accountRef = 'happier:shared-secret:v1:account-key';
+            const machineRef = 'happier:shared-secret:v1:machine-key';
+            const replacement = 'happier:shared-secret:v1:replacement-key';
+            const rejected = scope === 'machine' ? machineRef : accountRef;
+            const machineId = 'machine-a';
+            state.connection = connection({ credential: { required: true, accountBound: true,
+                boundMachineIds: scope === 'machine' && slotId === 'apiKey' ? [machineId] : [] } });
+            const stored = installUsageConnection('managementKey', {
+                account: { [slotId]: accountRef },
+                ...(scope === 'machine' ? { byMachineId: { [machineId]: { [slotId]: machineRef } } } : {}),
+            });
+            const connectionId = stored.catalog.connections[0]!.id;
+            installSavedSecretCatalogHttpBoundary({ home: account.home, serverId: account.serverId,
+                resources: ['account-key', 'machine-key', 'replacement-key'].map(resourceId => ({
+                    resourceId, encryptionMode: 'plain', recipientEnvelope: null,
+                    storedContent: { t: 'plain', v: { v: 1, name: resourceId, kind: 'apiKey', value: resourceId } },
+                    entry: SavedSecretCatalogEntryV1Schema.parse({ ref: `happier:shared-secret:v1:${resourceId}`,
+                        source: 'shared_resource', relationship: 'owner', name: resourceId, kind: 'apiKey',
+                        revision: 1, materialStatus: 'ready',
+                        capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } }),
+                })),
+            });
+            providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_USAGE_REFRESH, request => {
+                const selected = resolveSavedSecretSlotBindingIdV1(stored.catalog.secretBindingsByConnectionId[connectionId], request.machineId, slotId);
+                return DaemonProviderUsageRefreshResponseV1Schema.parse({ status: 'success', sources: [
+                    selected === rejected
+                        ? { sourceId, status: 'error', error: createProviderErrorV1('provider_endpoint_unauthorized', {}) }
+                        : { sourceId, status: 'not_configured' },
+                ] });
+            });
+
+            const { Modal } = await import('@/modal');
+            const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId={connectionId} />);
+            const action = `provider-connection-usage:error:${sourceId}:action`;
+            await waitForHomeGovernance(() => expect(screen.findByTestId(action)).not.toBeNull());
+            expect(usageRequests()[0]?.payload).toEqual({ connectionId, machineId });
+            await screen.pressByTestIdAsync(action);
+            const sheet = vi.mocked(Modal.show).mock.calls.at(-1)?.[0].props;
+            expect(sheet).toMatchObject({ request: { current: rejected } });
+            await selectProviderSavedKey(replacement);
+
+            const machineBinds = () => providerHarness.state.requests.filter(request =>
+                request.method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTION_MUTATE
+                && (request.payload as { action?: string }).action === 'bindSecret');
+            await waitForHomeGovernance(() => expect(machineBinds().length + stored.writes).toBe(1));
+            expect(stored.catalog.secretBindingsByConnectionId[connectionId]?.account?.[slotId])
+                .toBe(scope === 'machine' ? accountRef : replacement);
+            if (scope === 'machine') {
+                expect(machineBinds()[0]?.payload).toEqual({
+                    action: 'bindSecret', connectionId, machineId,
+                    scope, credentialSlotId: slotId, savedSecretId: replacement,
+                });
+            }
+            expect(confirm).not.toHaveBeenCalled();
+        });
+
         it('offers to add an inherited-name billing slot without preselecting a nonexistent key', async () => {
-            installUsageConnection('valueOf', 'happier:shared-secret:v1:inference-key');
+            installUsageConnection('valueOf', { account: { apiKey: 'happier:shared-secret:v1:inference-key' } });
             const { Modal } = await import('@/modal');
             const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId="pc_a" />);
             const billingRow = 'provider-connection-usage:billing-key:valueOf';
@@ -4392,8 +4827,8 @@ describe('ProviderConnectionDetailScreen', () => {
             const ref = 'happier:shared-secret:v1:billing-key';
             installSavedSecretCatalogHttpBoundary({ home: account.home, serverId: account.serverId, resources: [{
                 resourceId: 'billing-key', encryptionMode: 'plain', recipientEnvelope: null,
-                storedContent: { t: 'plain', v: { v: 1, name: 'OpenRouter management', kind: 'token', value: 'private-key' } },
-                entry: SavedSecretCatalogEntryV1Schema.parse({ ref, source: 'shared_resource', relationship: 'owner', name: 'OpenRouter management', kind: 'token',
+                storedContent: { t: 'plain', v: { v: 1, name: 'OpenRouter management', kind: 'apiKey', value: 'private-key' } },
+                entry: SavedSecretCatalogEntryV1Schema.parse({ ref, source: 'shared_resource', relationship: 'owner', name: 'OpenRouter management', kind: 'apiKey',
                     revision: 1, materialStatus: 'ready',
                     capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } }),
             }] });
@@ -4413,13 +4848,7 @@ describe('ProviderConnectionDetailScreen', () => {
 
             await screen.pressByTestIdAsync('provider-connection-usage:billing-key:managementKey.choose');
             expect(vi.mocked(Modal.show)).toHaveBeenCalled();
-            const picker = vi.mocked(Modal.show).mock.calls.at(-1)?.[0] as { props?: { onResult?: (result: { kind: 'selected'; secretRef: string }) => void } } | undefined;
-            const [{ refreshSavedSecretCatalog }, { storage }] = await Promise.all([
-                import('@/sync/engine/settings/savedSecretCatalogEngine'), import('@/sync/domains/state/storage')]);
-            const settingsScope = storage.getState().settingsScope;
-            if (!settingsScope) throw new Error('Expected the restored Account settings scope');
-            await act(async () => { await refreshSavedSecretCatalog(settingsScope); });
-            await act(async () => { picker?.props?.onResult?.({ kind: 'selected', secretRef: ref }); });
+            await selectProviderSavedKey(ref);
             const binds = () => providerHarness.state.requests.filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTION_MUTATE
                 && (request.payload as { action?: string }).action === 'bindSecret');
             const bound = () => [...binds().map(request => request.payload),
@@ -4480,8 +4909,8 @@ describe('ProviderConnectionDetailScreen', () => {
             const ref = 'happier:shared-secret:v1:api-key';
             installSavedSecretCatalogHttpBoundary({ home: account.home, serverId: account.serverId, resources: [{
                 resourceId: 'api-key', encryptionMode: 'plain', recipientEnvelope: null,
-                storedContent: { t: 'plain', v: { v: 1, name: 'OpenRouter key', kind: 'token', value: 'private-key' } },
-                entry: SavedSecretCatalogEntryV1Schema.parse({ ref, source: 'shared_resource', relationship: 'owner', name: 'OpenRouter key', kind: 'token',
+                storedContent: { t: 'plain', v: { v: 1, name: 'OpenRouter key', kind: 'apiKey', value: 'private-key' } },
+                entry: SavedSecretCatalogEntryV1Schema.parse({ ref, source: 'shared_resource', relationship: 'owner', name: 'OpenRouter key', kind: 'apiKey',
                     revision: 1, materialStatus: 'ready',
                     capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } }),
             }] });
@@ -4505,13 +4934,7 @@ describe('ProviderConnectionDetailScreen', () => {
             await screen.pressByTestIdAsync('provider-connection-usage:error:key-usage:action');
             expect(vi.mocked(Modal.show)).toHaveBeenCalledOnce();
             expect(usageRequests()).toHaveLength(2);
-            const picker = vi.mocked(Modal.show).mock.calls.at(-1)?.[0] as { props?: { onResult?: (result: { kind: 'selected'; secretRef: string }) => void } } | undefined;
-            const [{ refreshSavedSecretCatalog }, { storage }] = await Promise.all([
-                import('@/sync/engine/settings/savedSecretCatalogEngine'), import('@/sync/domains/state/storage')]);
-            const settingsScope = storage.getState().settingsScope;
-            if (!settingsScope) throw new Error('Expected the restored Account settings scope');
-            await act(async () => { await refreshSavedSecretCatalog(settingsScope); });
-            await act(async () => { picker?.props?.onResult?.({ kind: 'selected', secretRef: ref }); });
+            await selectProviderSavedKey(ref);
             const binds = () => providerHarness.state.requests.filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTION_MUTATE
                 && (request.payload as { action?: string }).action === 'bindSecret');
             const bound = () => [...binds().map(request => request.payload),

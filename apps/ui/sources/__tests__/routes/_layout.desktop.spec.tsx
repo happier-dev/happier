@@ -4,7 +4,7 @@ import { installRootLayoutFixture } from './_layout.init.fixture';
 
 describe('app/_layout desktop windows', () => {
     const fixture = installRootLayoutFixture();
-    const { options, bootCredentialsState, desktopOverlayWindowState, desktopWindowBridgeState, shellChromeState } = fixture;
+    const { options, bootCredentialsState, desktopHostInvoke, desktopOverlayWindowState, desktopWindowBridgeState, shellChromeState } = fixture;
 
     it('skips sync restore inside the dedicated desktop activity overlay window', async () => {
         options.mockedPlatformOS = 'web';
@@ -14,8 +14,7 @@ describe('app/_layout desktop windows', () => {
         await fixture.prepareRootFixture();
         await fixture.homes.switchAccount(fixture.homeId, 'root-layout-account');
         // Observe only boot: fixture credential seeding has already finished.
-        const { invokeDesktopHost } = await import('@/utils/platform/desktopHost');
-        vi.mocked(invokeDesktopHost).mockClear();
+        desktopHostInvoke.mockClear();
         const [connection, syncRuntime, credentials] = await Promise.all([
             import('@/sync/runtime/orchestration/connectionManager'),
             import('@/sync/sync'),
@@ -33,7 +32,7 @@ describe('app/_layout desktop windows', () => {
         expect(screen.findAllByType(fixture.components.CurrentUiContextProvider)).toHaveLength(0);
         expect(screen.findAllByType(fixture.components.SidebarNavigator)).toHaveLength(0);
         expect(screen.findAllByType(fixture.components.ClientActionReverseRuntime)).toHaveLength(0);
-        expect(vi.mocked(invokeDesktopHost).mock.calls.filter(([command]) => command === 'desktop_secure_storage_read')).toHaveLength(0);
+        expect(desktopHostInvoke.mock.calls.filter(([command]) => command === 'desktop_secure_storage_read')).toHaveLength(0);
         expect(restoreConnection).not.toHaveBeenCalled();
         expect(restoreSync).not.toHaveBeenCalled();
         expect(resolveCredentials).not.toHaveBeenCalled();
@@ -54,12 +53,11 @@ describe('app/_layout desktop windows', () => {
             visible: true, inputLocked: false, monitorId: null,
             logicalPosition: { x: 0, y: 0 }, logicalSize: { width: 200, height: 200 },
             scaleFactor: 1, lastPlacementRecoveryCode: null,
-            activity: { state: 'working', sessionId: null, trayItems: [] },
+            activity: { state: 'working', sessionId: null, address: null, trayItems: [] },
         } satisfies import('@/components/pets/desktop/bridge/desktopPetOverlayBridge').DesktopPetOverlayWindowStatePayload;
-        const { invokeDesktopHost, listenDesktopHostEvent } = await import('@/utils/platform/desktopHost');
-        const invoke = vi.mocked(invokeDesktopHost);
-        const originalInvoke = invoke.getMockImplementation()!;
-        invoke.mockImplementation(async (command, args) => {
+        const { listenDesktopHostEvent } = await import('@/utils/platform/desktopHost');
+        const originalInvoke = desktopHostInvoke.getMockImplementation()!;
+        desktopHostInvoke.mockImplementation(async (command, args) => {
             if (command === 'desktop_host_get_availability') return {
                 activity: { kind: 'available' }, pet: { kind: 'available' }, windows: { kind: 'available' },
             };
@@ -75,7 +73,7 @@ describe('app/_layout desktop windows', () => {
         // Tauri's native invoke/event SDK is the presenter state transport.
         const previousInternals = Object.getOwnPropertyDescriptor(globalThis, '__TAURI_INTERNALS__');
         const { createDesktopHostInternals } = await import('@/dev/testkit/harness/desktopHttpHost');
-        const { internals } = createDesktopHostInternals(({ command, args }) => invoke(command, args));
+        const { internals } = createDesktopHostInternals(({ command, args }) => desktopHostInvoke(command, args));
         Object.defineProperty(window, '__TAURI_EVENT_PLUGIN_INTERNALS__', {
             configurable: true, value: { unregisterListener() {} },
         });
@@ -96,7 +94,7 @@ describe('app/_layout desktop windows', () => {
             expect(screen.findAllByType(fixture.components.SidebarNavigator)).toHaveLength(0);
             expect(fixture.homes.requestsFor('/v1/account/profile')).toHaveLength(0);
         } finally {
-            invoke.mockImplementation(originalInvoke);
+            desktopHostInvoke.mockImplementation(originalInvoke);
             vi.mocked(listenDesktopHostEvent).mockImplementation(originalListen);
             if (previousInternals) Object.defineProperty(globalThis, '__TAURI_INTERNALS__', previousInternals);
             else Reflect.deleteProperty(globalThis, '__TAURI_INTERNALS__');
@@ -176,6 +174,38 @@ describe('app/_layout desktop windows', () => {
         expect(screen.findAllByTestId('desktop-narrow-shell-chrome')).toHaveLength(0);
         expect(screen.findByType(fixture.components.DesktopMainContentDragSurface).props.enabled).toBe(false);
         expect(screen.findAllByType(fixture.components.SidebarNavigator)).toHaveLength(1);
+    });
+
+    it('moves narrow desktop chrome with inline sign-in and sign-out', async () => {
+        options.mockedPathname = '/';
+        shellChromeState.isDesktopHost = true;
+        shellChromeState.isTablet = false;
+        desktopWindowBridgeState.getDesktopWindowChromePolicy.mockResolvedValue({ strategy: 'native-macos-traffic-lights' });
+        await fixture.prepareRootFixture();
+        const { useAuth } = await import('@/auth/context/AuthContext');
+        const { createRenewableSignIn } = await import('@/dev/testkit/fixtures/accountToken');
+        let auth: ReturnType<typeof useAuth> | undefined;
+        options.shellRouteProbe = function InlineAuth() {
+            auth = useAuth();
+            return null;
+        };
+        const screen = await fixture.renderSettledRootLayout();
+        await vi.waitFor(() => expect(auth?.isAuthenticated).toBe(false));
+        expect(screen.findAllHostsByTestId('desktop-narrow-shell-chrome')).toHaveLength(0);
+        expect(screen.findAllByType(fixture.components.UpdatesEntry)).toHaveLength(0);
+
+        await React.act(async () => {
+            await auth!.loginWithCredentials(createRenewableSignIn('root-layout-account'));
+        });
+        await vi.waitFor(() => expect(screen.findByType(fixture.components.UpdatesSummaryProvider)?.props.enabled).toBe(true));
+        expect(screen.findAllHostsByTestId('desktop-narrow-shell-chrome')).toHaveLength(1);
+        await vi.waitFor(() => expect(screen.findAllHostsByTestId('desktop-window-controls-slot')).toHaveLength(1));
+        expect(screen.findAllByType(fixture.components.UpdatesEntry)).toHaveLength(1);
+
+        await React.act(async () => { await auth!.logout(); });
+        await vi.waitFor(() => expect(screen.findByType(fixture.components.UpdatesSummaryProvider)?.props.enabled).toBe(false));
+        expect(screen.findAllHostsByTestId('desktop-narrow-shell-chrome')).toHaveLength(0);
+        expect(screen.findAllByType(fixture.components.UpdatesEntry)).toHaveLength(0);
     });
 
     it('renders an explicit narrow-desktop fallback host instead of folding it into focus-mode fallback', async () => {

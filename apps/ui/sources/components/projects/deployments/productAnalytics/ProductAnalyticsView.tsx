@@ -11,11 +11,10 @@ import {
 } from '@happier-dev/plugin-ui/components';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 
-import { IconButton } from '@/components/ui/buttons/IconButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
-import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
-import { SelectionListFilterChip } from '@/components/ui/selectionList/SelectionListFilterChips';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { SelectionList, SelectionListFilterChip } from '@/components/ui/selectionList';
 import { HorizontalScrollableRow } from '@/components/ui/scroll/HorizontalScrollableRow';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -29,23 +28,27 @@ import { getAppFormattingLocale, formatWithCachedDateTimeFormatter } from '@/uti
 import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 
 import { TelemetryCard } from '../TelemetryCard';
+import { TelemetryMenu } from '../TelemetryMenu';
 import { telemetryCaptureFailure, telemetryCompareRecoveryReason } from '../telemetryCaptureReads';
 import {
   PRODUCT_BREAKDOWN_CARDS,
   ProductBreakdownCard,
+  type LoadedProductBreakdown,
   type ProductBreakdownSegment,
   type ReadProductBreakdown,
 } from './ProductBreakdownCard';
-import type { ProductViewBreakdown, ProductViewChoice, ReadProductPropertyChoices } from './productAnalyticsReads';
+import type { ProductViewBreakdown, ProductViewChoice, ReadProductChoicePage, ReadProductPropertyChoices } from './productAnalyticsReads';
 import { formatProductWindow } from './productAnalyticsFormat';
 import {
   readProductPropertySelection,
   removeProductFilter,
   setProductFilter,
   type ProductAnalyticsData,
+  type ProductBreakdownList,
   type ProductDeployImpact,
   type ProductDeployMarker,
   type ProductFilter,
+  type ProductFilterDimension,
   type ProductFunnelEdit,
   type ProductImpactDimension,
   type ProductMetricId,
@@ -55,21 +58,24 @@ import { ProductFunnelCard, type ProductFunnelStatus } from './ProductFunnelCard
 import { ProductKpiStrip } from './ProductKpiStrip';
 import { ProductLiveNowButton } from './ProductLiveNow';
 import { ProductOnboarding } from './ProductOnboarding';
-import { ProductPropertyPicker } from './ProductPropertyPicker';
+import { ProductChoicePageAction, ProductPropertyPicker, useProductChoicePages } from './ProductPropertyPicker';
 import { ProductRetentionCard } from './ProductRetentionCard';
 import type { ProductEventsEndpoint } from './ProductEventsSnippet';
 import {
   applyProductConditionEdit,
   buildProductConditionModel,
+  type ProductTestFields,
   PRODUCT_STATED_FILTER_DIMENSIONS,
 } from './productFilters';
 import { ProductTrendChart, type ProductChartForm } from './ProductTrendChart';
+import { useProductAnalyticsRead } from './useProductAnalyticsRead';
 
 /** Below this page width the tab recomposes for a phone (BRIEF §10). */
 export const PRODUCT_PHONE_BELOW_PX = 600;
 /** At this width the four breakdown cards stand two by two: the Telemetry tab's content column (~820 px) holds two. */
 const TWO_UP_FROM_PX = 760;
 const ALL_RELEASES = '';
+const NO_LOADED_BREAKDOWNS: Partial<Record<ProductImpactDimension, LoadedProductBreakdown>> = Object.freeze({});
 const NO_FUNNELS: NonNullable<ProductAnalyticsData['funnels']> = Object.freeze([]);
 
 const CLOSED_IMPACT = Object.freeze({ kind: 'closed' } as const);
@@ -79,7 +85,22 @@ type ImpactState = typeof CLOSED_IMPACT | (Readonly<{ marker: ProductDeployMarke
   | Readonly<{ kind: 'failed'; code: string }>
 ));
 
+/** The time range the host owns, drawn in the page's one line of controls. */
+export type ProductAnalyticsRange = Readonly<{
+  testID: string;
+  selectedId: string;
+  options: readonly Readonly<{ id: string; label: string }>[];
+  onSelect: (id: string) => void;
+}>;
+/** The host's own moves for the page's one "…". */
+export type ProductAnalyticsMenu = Readonly<Pick<React.ComponentProps<typeof TelemetryMenu>,
+  'onOpenSettings' | 'onAddTelemetry' | 'openingSetup'> & {
+  onClear?: (() => Promise<void>) | null;
+}>;
+
 export type ProductAnalyticsViewProps = Readonly<{
+  range?: ProductAnalyticsRange;
+  menu?: ProductAnalyticsMenu;
   /** Null while the first read is in flight. */
   data: ProductAnalyticsData | null;
   refreshing?: boolean;
@@ -92,23 +113,27 @@ export type ProductAnalyticsViewProps = Readonly<{
   /** The time the page reads ages against; the host advances it on its pushes, never on a timer here. */
   now: number;
   filters: readonly ProductFilter[];
+  /** The A/B tests of this Environment and the versions of the chosen one. */
+  testFields?: ProductTestFields;
   onFiltersChange: (filters: readonly ProductFilter[]) => void;
   onCreateView?: (choice: ProductViewChoice) => Promise<'saved' | 'approval' | undefined>;
   readBreakdown?: ReadProductBreakdown;
   /** `telemetry.events.names.list`, read on demand only when the Funnel editor opens. */
   readEventNames?: (signal: AbortSignal) => Promise<readonly string[]>;
-  readReleaseNames?: (signal: AbortSignal) => Promise<readonly string[]>;
+  readReleaseChoices?: ReadProductChoicePage;
   readPropertyChoices?: ReadProductPropertyChoices;
+  selection?: object;
   onLiveOpenChange?: (open: boolean) => void;
   liveFailure?: string | null;
   onLiveRetry?: () => void;
   receiptFailure?: string | null;
   /** `telemetry.regressions.compare` for the live release; absent where the reader cannot compare. */
   readImpact:
-    | ((marker: ProductDeployMarker) => Promise<ProductDeployImpact>)
+    | ((marker: ProductDeployMarker, signal: AbortSignal) => Promise<ProductDeployImpact>)
     | null;
   /** Identity of the inputs used by the comparison reader. */
   impactScope?: object;
+  impactRefreshKey?: number | null;
   /** The checkout for an exact release pair, mounted under the chart on demand. */
   renderCommitDiff?: (
     impact: Extract<ProductDeployImpact, { kind: 'compared' }>,
@@ -152,15 +177,25 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
   const twoUp = width !== null && width >= TWO_UP_FROM_PX;
   const [metric, setMetric] = React.useState<ProductMetricId>('visitors');
   const [breakdownSegments, setBreakdownSegments] = React.useState<Partial<Record<ProductImpactDimension, ProductBreakdownSegment>>>({});
+  const { selection, readBreakdown } = props;
+  const [loadedBreakdowns, setLoadedBreakdowns] = React.useState<{
+    selection?: object;
+    cards: Partial<Record<ProductImpactDimension, LoadedProductBreakdown>>;
+  } | null>(null);
+  const loadedCards = loadedBreakdowns && loadedBreakdowns.selection === selection
+    ? loadedBreakdowns.cards : NO_LOADED_BREAKDOWNS;
+  const onBreakdownLoaded = React.useCallback((id: ProductImpactDimension, result: LoadedProductBreakdown) => {
+    setLoadedBreakdowns(current => ({
+      selection,
+      cards: { ...(current?.selection === selection ? current?.cards : undefined), [id]: result },
+    }));
+  }, [selection]);
   const [form, setForm] = React.useState<ProductChartForm>('line');
   const [vsPrevious, setVsPrevious] = React.useState(true);
   const [compared, setImpactState] = React.useState<ImpactState>(CLOSED_IMPACT);
   const { impactScope } = props;
   const impactState = compared.kind !== 'closed' && compared.scope === impactScope ? compared : CLOSED_IMPACT;
   const [diffOpen, setDiffOpen] = React.useState(false);
-  const impactRead = React.useRef<symbol | null>(null);
-  const moreAnchorRef = React.useRef<View | null>(null);
-  const [moreOpen, setMoreOpen] = React.useState(false);
   const [actionBusy, setActionBusy] = React.useState(false);
   const actionBusyRef = React.useRef(false);
   const { readImpact, onFiltersChange, filters, onOpenRelease, onExportEvents, onDeleteActor, onCreateView } = props;
@@ -195,7 +230,6 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
   );
   const onSelectMoreAction = React.useCallback(
     async (id: string) => {
-      setMoreOpen(false);
       if (actionBusyRef.current) return;
       if (id === 'create-view' && viewMetric) {
         await createView({ kind: 'metric', metric: viewMetric });
@@ -268,67 +302,83 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
       {props.refreshing ? <ActivitySpinner size={14} testID={`${testID}.refreshing`} /> : null}
     </View>
   );
-  const moreMenu = hasMoreActions ? (
-    <View ref={moreAnchorRef} collapsable={false}>
-      <IconButton
-        testID={`${testID}.more`}
-        iconName="dots-three"
-        variant="plain"
-        accessibilityLabel={t('deploymentTelemetry.product.actions.more')}
-        disabled={actionBusy}
-        onPress={() => setMoreOpen((open) => !open)}
-      />
-      {moreOpen ? (
-        <DropdownMenu
-          open
-          onOpenChange={setMoreOpen}
-          items={[
-            ...(onCreateView && viewMetric
-              ? [{
-                  id: 'create-view',
-                  testID: `${testID}.more.createView`,
-                  title: t('deploymentTelemetry.product.actions.createView'),
-                } satisfies DropdownMenuItem]
-              : []),
-            ...(onExportEvents
-              ? [
-                  {
-                    id: 'export',
-                    testID: `${testID}.more.export`,
-                    title: t('deploymentTelemetry.product.actions.exportEvents'),
-                    icon: <Icon name="download" size={16} color={theme.colors.text.secondary} />,
-                  } satisfies DropdownMenuItem,
-                ]
-              : []),
-            ...(onDeleteActor
-              ? [
-                  {
-                    id: 'delete-actor',
-                    testID: `${testID}.more.deleteActor`,
-                    title: t('deploymentTelemetry.product.actions.deleteActor'),
-                    destructive: true,
-                    icon: <Icon name="trash" size={16} color={theme.colors.state.danger.foreground} />,
-                  } satisfies DropdownMenuItem,
-                ]
-              : []),
-          ]}
-          onSelect={(id) => { void onSelectMoreAction(id); }}
-          trigger={null}
-          popoverAnchorRef={moreAnchorRef}
-          placement="bottom"
-          popoverAnchorAlign="end"
-          variant="slim"
-          matchTriggerWidth={false}
-          maxWidthCap={240}
-          showCategoryTitles={false}
-          popoverPortalWebTarget="body"
-        />
-      ) : null}
-    </View>
+  const moreMenu = hasMoreActions || props.menu ? (
+    <TelemetryMenu
+      testID={`${testID}.more`}
+      onOpenSettings={props.menu?.onOpenSettings}
+      onAddTelemetry={props.menu?.onAddTelemetry}
+      openingSetup={props.menu?.openingSetup}
+      onClear={props.menu?.onClear ?? null}
+      disabled={actionBusy}
+      moves={[
+        ...(onCreateView && viewMetric ? [{
+          id: 'createView',
+          title: t('deploymentTelemetry.product.actions.createView'),
+          onPress: () => { void onSelectMoreAction('create-view'); },
+        }] : []),
+        ...(onExportEvents ? [{
+          id: 'export',
+          title: t('deploymentTelemetry.product.actions.exportEvents'),
+          icon: <Icon name="download" size={16} color={theme.colors.text.secondary} />,
+          onPress: () => { void onSelectMoreAction('export'); },
+        }] : []),
+        ...(onDeleteActor ? [{
+          id: 'deleteActor',
+          title: t('deploymentTelemetry.product.actions.deleteActor'),
+          destructive: true,
+          icon: <Icon name="trash" size={16} color={theme.colors.state.danger.foreground} />,
+          onPress: () => { void onSelectMoreAction('delete-actor'); },
+        }] : []),
+      ]}
+    />
   ) : null;
+  // The range stands open while the line has room. On a phone, and beside filters, it is one chip.
+  const rangeOf = (folded: boolean) => !props.range ? null : folded ? (
+    <SelectionListFilterChip
+      filter={{
+        id: props.range.testID,
+        testID: props.range.testID,
+        label: t('deploymentTelemetry.window.label'),
+        selectedId: props.range.selectedId,
+        options: props.range.options,
+        onChange: props.range.onSelect,
+      }}
+    />
+  ) : (
+    <SegmentedTabBar
+      role="radiogroup"
+      accessibilityLabel={t('deploymentTelemetry.window.label')}
+      testIDPrefix={props.range.testID}
+      segmentSizing="content"
+      activeTabId={props.range.selectedId}
+      tabs={props.range.options}
+      onSelectTab={props.range.onSelect}
+    />
+  );
 
+  const impactMarker = impactState.kind === 'closed' ? null : impactState.marker;
+  useProductAnalyticsRead(
+    impactMarker && readImpact ? props.impactRefreshKey ?? null : undefined,
+    undefined,
+    React.useCallback(async (_lastEventAt, signal) => {
+      if (!impactMarker || !readImpact) return;
+      const settle = (result: ImpactState, keepOpen = false) => {
+        if (signal.aborted) return;
+        setImpactState(current => current.kind !== 'closed' && current.marker === impactMarker && current.scope === impactScope
+          && !(keepOpen && current.kind === 'open') ? result : current);
+      };
+      try {
+        const impact = await readImpact(impactMarker, signal);
+        settle({ kind: 'open', marker: impactMarker, impact, scope: impactScope });
+      } catch (error) {
+        const code = typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
+          ? error.code : 'unknown_error';
+        // A failed refresh keeps the comparison on screen. The next update reads again.
+        settle({ kind: 'failed', marker: impactMarker, code, scope: impactScope }, true);
+      }
+    }, [impactMarker, impactScope, readImpact]),
+  );
   const closeImpact = React.useCallback(() => {
-    impactRead.current = null;
     setImpactState(CLOSED_IMPACT);
     setDiffOpen(false);
   }, []);
@@ -338,33 +388,14 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
         onOpenRelease?.(marker);
         return;
       }
-      if (impactState.kind !== 'closed' && impactState.marker.id === marker.id) {
+      if (impactMarker?.id === marker.id) {
         closeImpact();
         return;
       }
-      const read = Symbol('impact');
-      impactRead.current = read;
       setDiffOpen(false);
       setImpactState({ kind: 'reading', marker, scope: impactScope });
-      readImpact(marker).then(
-        (impact) => {
-          if (impactRead.current === read)
-            setImpactState({ kind: 'open', marker, impact, scope: impactScope });
-        },
-        (error: unknown) => {
-          if (impactRead.current !== read) return;
-          const code =
-            typeof error === 'object' &&
-            error !== null &&
-            'code' in error &&
-            typeof error.code === 'string'
-              ? error.code
-              : 'unknown_error';
-          setImpactState({ kind: 'failed', marker, code, scope: impactScope });
-        },
-      );
     },
-    [readImpact, onOpenRelease, impactState, impactScope, closeImpact],
+    [readImpact, onOpenRelease, impactMarker, impactScope, closeImpact],
   );
   useEscapeLayer({
     priority: ESCAPE_LAYER_PRIORITIES.overlay,
@@ -395,29 +426,30 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
   const labels = useCollectionConditionEditorLabels();
   // The filter model reads only the page's filter facts, so a Live now tick or a funnel switch never rebuilds it.
   const breakdowns = props.data?.breakdowns;
-  const { readPropertyChoices, readReleaseNames } = props;
+  const { readPropertyChoices, readReleaseChoices, testFields } = props;
   const [releaseMenuOpen, setReleaseMenuOpen] = React.useState(false);
-  const [releaseCatalog, setReleaseCatalog] = React.useState<Readonly<{
-    read: NonNullable<typeof readReleaseNames>;
-    names: readonly string[];
-    failed: boolean;
-  }> | null>(null);
-  React.useEffect(() => {
-    if (!releaseMenuOpen || !readReleaseNames) return;
-    const controller = new AbortController();
-    readReleaseNames(controller.signal).then(
-      names => { if (!controller.signal.aborted) setReleaseCatalog({ read: readReleaseNames, names, failed: false }); },
-      () => { if (!controller.signal.aborted) setReleaseCatalog({ read: readReleaseNames, names: [], failed: true }); },
-    );
-    return () => controller.abort();
-  }, [releaseMenuOpen, readReleaseNames]);
-  const catalog = releaseCatalog?.read === readReleaseNames ? releaseCatalog : null;
-  const releases = catalog?.names ?? props.data?.releases;
-  const surfaces = props.data?.surfaces;
-  const model = React.useMemo(
-    () => buildProductConditionModel(breakdowns && releases ? { breakdowns, releases, surfaces } : null, filters),
-    [breakdowns, releases, surfaces, filters],
+  const releasePages = useProductChoicePages(releaseMenuOpen ? readReleaseChoices : undefined, selection);
+  const releaseChoices = releasePages.choices;
+  const releases = React.useMemo(
+    () => releaseChoices ? releaseChoices.map(choice => choice.id) : props.data?.releases,
+    [releaseChoices, props.data?.releases],
   );
+  const surfaces = props.data?.surfaces;
+  const shownCards = React.useMemo(() => PRODUCT_BREAKDOWN_CARDS.map(card => {
+    const segment = breakdownSegments[card.id] ?? card.segments[0]!;
+    const loaded = readBreakdown ? loadedCards[card.id] : undefined;
+    return { card, segment, loaded: loaded?.segment === segment ? loaded : undefined };
+  }), [breakdownSegments, loadedCards, readBreakdown]);
+  const model = React.useMemo(() => {
+    const shown: Partial<Record<ProductFilterDimension, ProductBreakdownList>> = {};
+    if (breakdowns) {
+      for (const { card, segment, loaded } of shownCards) {
+        const dimension = card.dimension(segment);
+        if (dimension && loaded) shown[dimension] = loaded.list;
+      }
+    }
+    return buildProductConditionModel(breakdowns && releases ? { breakdowns, releases, surfaces } : null, filters, shown, testFields);
+  }, [breakdowns, releases, surfaces, filters, shownCards, testFields]);
   const onConditionChange = React.useCallback(
     (edit: CollectionConditionEdit) => {
       onFiltersChange(applyProductConditionEdit(filters, edit));
@@ -428,6 +460,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
     ({ field, values, onChange, close, maxHeight }) => field.id === 'property' && readPropertyChoices ? (
       <ProductPropertyPicker
         read={readPropertyChoices}
+        selection={selection}
         active={readProductPropertySelection(values[0])}
         label={t('deploymentTelemetry.product.cards.columns.property')}
         labels={labels}
@@ -437,7 +470,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
         testID={`${testID}.property-picker`}
       />
     ) : null,
-    [labels, readPropertyChoices, testID],
+    [labels, readPropertyChoices, selection, testID],
   );
   const filter = React.useMemo<CollectionFilter>(
     () => ({
@@ -496,8 +529,11 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
         }
       >
         {/* Stored events can still be exported and erased after the plan has lapsed. */}
-        {!data && props.failure?.code === 'hosted_analytics_not_included' && moreMenu ? (
-          <View style={[styles.pageInset, styles.topLine, styles.topLineEnd]}>{moreMenu}</View>
+        {props.range || (props.failure?.code === 'hosted_analytics_not_included' && moreMenu) ? (
+          <View style={[styles.pageInset, styles.topLine, props.range ? null : styles.topLineEnd]}>
+            {rangeOf(phone)}
+            {moreMenu}
+          </View>
         ) : null}
         {body}
       </View>
@@ -522,6 +558,60 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
     filters.flatMap((entry) => (entry.dimension === 'release' ? [entry] : []))[0] ?? null;
   const filteredEmpty = filters.length > 0 && ready.totalEvents === 0;
   const allReleases = t('deploymentTelemetry.product.filter.allReleases');
+  const releaseTestID = `${testID}.release`;
+  const releaseOptions = () => [
+    { id: ALL_RELEASES, label: allReleases },
+    ...[...new Set([...(releases ?? []), ...(release ? [release.value] : [])])].map(version => ({
+      id: version,
+      label: version,
+    })),
+  ];
+  const selectRelease = (id: string) => onFiltersChange(
+    id === ALL_RELEASES
+      ? removeProductFilter(filters, 'release')
+      : setProductFilter(filters, { dimension: 'release', operator: 'is', value: id }),
+  );
+  const filterRail = filters.length > 0 ? (
+    <>
+      <HorizontalScrollableRow
+        testID={`${testID}.filter-rail`}
+        containerStyle={styles.tokens}
+        fadeColor={theme.colors.surface.base}
+        indicatorColor={theme.colors.text.secondary}
+      >
+        <CollectionConditionTokens filter={filter} testIDPrefix={`${testID}.token`} singleLine />
+      </HorizontalScrollableRow>
+      <View style={styles.keep}>
+        <TextLinkButton
+          testID={`${testID}.clear-all`}
+          label={t('deploymentTelemetry.product.filter.clearAll')}
+          tone="quiet"
+          size="meta"
+          onPress={() => onFiltersChange([])}
+        />
+      </View>
+    </>
+  ) : null;
+  const liveSign = ready.live || props.onLiveOpenChange ? (
+    <ProductLiveNowButton
+      live={ready.live}
+      lastEventAt={ready.lastEventAt}
+      onOpenChange={props.onLiveOpenChange}
+      failure={props.liveFailure}
+      onRetry={props.onLiveRetry}
+      now={props.now}
+      scopeName={props.environmentName}
+      locale={locale}
+      phone={phone}
+      testID={`${testID}.live`}
+    />
+  ) : ready.lastEventAt !== null ? (
+    <Text variant="meta" style={styles.quiet} numberOfLines={1}>
+      {t('deploymentTelemetry.product.live.lastEvent', {
+        age: formatRelativeTimeShort(ready.lastEventAt, props.now),
+      })}
+    </Text>
+  ) : null;
   const filterLine = impact ? (
     <View style={styles.filterLine} testID={`${testID}.impact-line`}>
       {/* The versions and the way back keep their width; only the explanation gives way on a narrow line. */}
@@ -551,116 +641,76 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
         activeCount={filters.length}
         testID={`${testID}.filter-menu`}
       />
-      {readReleaseNames || release || (releases?.length ?? 0) > 0 ? (
+      {readReleaseChoices || release || (releases?.length ?? 0) > 0 ? (
         <SelectionListFilterChip
           filter={{
-            id: `${testID}.release`,
-            testID: `${testID}.release`,
+            id: releaseTestID,
+            testID: releaseTestID,
             label: t('deploymentTelemetry.product.filter.release'),
             valueLabel: release
               ? `${release.operator === 'is_not' ? `${labels.operators.is_not} ` : ''}${release.value}`
               : allReleases,
             selectedId: release?.value ?? ALL_RELEASES,
+            open: releaseMenuOpen,
             onOpenChange: setReleaseMenuOpen,
-            ...(catalog?.failed ? { resultHint: t('deploymentTelemetry.product.unavailable') } : {}),
-            options: [
-              { id: ALL_RELEASES, label: allReleases },
-              ...[...new Set([...(releases ?? []), ...(release ? [release.value] : [])])].map((version) => ({
-                id: version,
-                label: version,
-              })),
-            ],
-            onChange: (id: string) =>
-              onFiltersChange(
-                id === ALL_RELEASES
-                  ? removeProductFilter(filters, 'release')
-                  : setProductFilter(filters, {
-                      dimension: 'release',
-                      operator: 'is',
-                      value: id,
-                    }),
+            ...(readReleaseChoices ? {
+              renderPopoverContent: ({ close, maxHeight }) => (
+                <SelectionList
+                  rootStep={{
+                    id: `filter:${releaseTestID}`,
+                    sections: [{
+                      kind: 'static',
+                      id: `filter:${releaseTestID}:options`,
+                      options: releaseOptions().map(option => ({ ...option, testID: `${releaseTestID}:${option.id}` })),
+                    }],
+                  }}
+                  selectedOptionId={release?.value ?? ALL_RELEASES}
+                  onSelect={(id) => { close(); selectRelease(id); }}
+                  onRequestClose={close}
+                  listAccessibilityLabel={t('deploymentTelemetry.product.filter.release')}
+                  maxHeight={maxHeight}
+                  pinnedRow={releasePages.failure || releasePages.loadMore
+                    ? <ProductChoicePageAction {...releasePages} /> : undefined}
+                  currentUiContextForegroundOverlay
+                  testID={`${releaseTestID}.list`}
+                  disableTransitions
+                />
               ),
+            } : { options: releaseOptions(), onChange: selectRelease }),
           }}
         />
       ) : null}
-      {filters.length > 0 ? (
-        <HorizontalScrollableRow
-          testID={`${testID}.filter-rail`}
-          containerStyle={styles.tokens}
-          fadeColor={theme.colors.surface.base}
-          indicatorColor={theme.colors.text.secondary}
-        >
-          <CollectionConditionTokens filter={filter} testIDPrefix={`${testID}.token`} singleLine />
-        </HorizontalScrollableRow>
-      ) : null}
-      {filters.length > 0 ? (
-        <View style={styles.keep}>
-          <TextLinkButton
-            testID={`${testID}.clear-all`}
-            label={t('deploymentTelemetry.product.filter.clearAll')}
-            tone="quiet"
-            size="meta"
-            onPress={() => onFiltersChange([])}
-          />
-        </View>
-      ) : null}
+      {phone ? null : filterRail}
     </View>
   );
+  // Two by two, the cards with nothing measured stand together below the others: a one-sentence card beside a full one
+  // leaves a hole. Read from each card's first list, so choosing another tab never moves the card under the pointer.
+  const measured = ({ card }: typeof shownCards[number]) =>
+    card.list(ready.breakdowns, card.segments[0]!).rows.length > 0;
+  const gridCards = !twoUp || impact ? shownCards
+    : [...shownCards.filter(measured), ...shownCards.filter(entry => !measured(entry))];
   return (
     <View
       style={styles.page}
       testID={testID}
       onLayout={(event) => setWidth(Math.round(event.nativeEvent.layout.width))}
     >
-      <View style={[styles.pageInset, styles.topLine, phone ? styles.topLinePhone : null]}>
-        {phone && (ready.live || props.onLiveOpenChange || moreMenu) ? (
-          <View style={styles.topActions}>
-            {refreshSign}
-            {ready.live || props.onLiveOpenChange ? (
-              <ProductLiveNowButton
-                live={ready.live}
-                lastEventAt={ready.lastEventAt}
-                onOpenChange={props.onLiveOpenChange}
-                failure={props.liveFailure}
-                onRetry={props.onLiveRetry}
-                now={props.now}
-                scopeName={props.environmentName}
-                locale={locale}
-                phone
-                testID={`${testID}.live`}
-              />
-            ) : null}
-            {moreMenu}
-          </View>
-        ) : null}
+      {/* One line picks what the numbers are about. On a phone, who is there and the filters set stand under it. */}
+      <View style={[styles.pageInset, styles.topLine]}>
         {filterLine}
-        {!phone && (ready.live || props.onLiveOpenChange || ready.lastEventAt !== null || moreMenu) ? (
-          <View style={styles.topActions}>
-            {refreshSign}
-            {ready.live || props.onLiveOpenChange ? (
-              <ProductLiveNowButton
-                live={ready.live}
-                lastEventAt={ready.lastEventAt}
-                onOpenChange={props.onLiveOpenChange}
-                failure={props.liveFailure}
-                onRetry={props.onLiveRetry}
-                now={props.now}
-                scopeName={props.environmentName}
-                locale={locale}
-                phone={false}
-                testID={`${testID}.live`}
-              />
-            ) : ready.lastEventAt !== null ? (
-              <Text variant="meta" style={styles.quiet}>
-                {t('deploymentTelemetry.product.live.lastEvent', {
-                  age: formatRelativeTimeShort(ready.lastEventAt, props.now),
-                })}
-              </Text>
-            ) : null}
-            {moreMenu}
-          </View>
-        ) : null}
+        <View style={styles.topActions}>
+          {phone ? null : refreshSign}
+          {phone ? null : liveSign}
+          {phone && impact ? null : rangeOf(phone || filters.length > 0 || impact !== null)}
+          {moreMenu}
+        </View>
       </View>
+      {phone && !impact && (liveSign || filterRail) ? (
+        <View style={[styles.pageInset, styles.underLine]}>
+          {liveSign ? <View style={styles.keep}>{liveSign}</View> : null}
+          {filterRail ?? refreshSign}
+        </View>
+      ) : null}
       {ready.offlineSince !== null ? (
         <View style={styles.pageInset}>
           <Text variant="meta" style={styles.quiet} testID={`${testID}.offline`}>
@@ -792,15 +842,17 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
         </View>
       </TelemetryCard>
       <View style={[styles.cards, twoUp ? styles.cardsTwoUp : null]}>
-        {PRODUCT_BREAKDOWN_CARDS.map((card) => (
+        {gridCards.map(({ card, segment, loaded }) => (
           <View key={card.id} style={twoUp ? styles.half : null}>
             <TelemetryCard testID={`${testID}.card.${card.id}`} title={null} inGrid>
               <ProductBreakdownCard
                 card={card}
                 breakdowns={ready.breakdowns}
-                segment={impact ? card.segments[0]! : breakdownSegments[card.id] ?? card.segments[0]!}
+                segment={impact ? card.segments[0]! : segment}
                 onSelectSegment={(segment) => setBreakdownSegments((current) => ({ ...current, [card.id]: segment }))}
-                readBreakdown={props.readBreakdown}
+                readBreakdown={readBreakdown}
+                loaded={impact ? undefined : loaded}
+                onLoad={onBreakdownLoaded}
                 onCreateView={onCreateView && impactState.kind === 'closed' && ready.actorsAvailable ? createBreakdownView : undefined}
                 createViewBusy={actionBusy}
                 filters={filters}
@@ -846,7 +898,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
       <TelemetryCard testID={`${testID}.card.retention`} title={null}>
         <ProductRetentionCard
           retention={props.retention}
-          actorsAvailable={ready.actorsAvailable}
+          overviewActorsAvailable={ready.actorsAvailable}
           locale={locale}
           phone={phone}
           onRetry={props.onRetentionRetry}
@@ -864,10 +916,10 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: theme.space.s12,
+    gap: theme.space.s8,
   },
   topLineEnd: { justifyContent: 'flex-end' },
-  topLinePhone: { flexDirection: 'column', alignItems: 'stretch' },
+  underLine: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, minHeight: 28 },
   topActions: {
     flexDirection: 'row',
     alignItems: 'center',

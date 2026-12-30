@@ -229,7 +229,27 @@ export function describeBuiltinWidgetInstance(candidate: WidgetCandidate, instan
     return title === null || title === candidate.title ? candidate : Object.freeze({ ...candidate, title });
 }
 
+type WidgetInstallationInventory = Readonly<{
+    pluginUiProjection: PluginUiProjectionModel | null;
+    phase: import('@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness').PluginUiProjectionPhase;
+    hasEstablishingMembers?: boolean;
+    accountCensusPending?: boolean;
+    unavailableReasonCode?: string;
+}>;
+
+/** An empty inventory is evidence of absence only after the Account's installation sources settle. */
+export function readWidgetPluginAbsence(
+    definition: WidgetDefinitionRefV1, inventory: WidgetInstallationInventory | undefined,
+): 'plugin_not_installed' | undefined {
+    if (definition.kind !== 'installed' || inventory?.phase !== 'current' || inventory.unavailableReasonCode
+        || inventory.accountCensusPending || inventory.hasEstablishingMembers) return;
+    const projection = inventory.pluginUiProjection;
+    if (projection && projection.generation !== null
+        && !Object.hasOwn(projection.installedPackagesById, definition.surface.pluginId)) return 'plugin_not_installed';
+}
+
 type WidgetInstanceTitleContext = Readonly<{
+    installationInventory?: WidgetInstallationInventory;
     definitionState?: 'loading' | 'available' | 'unavailable';
     pluginUiProjection?: PluginUiProjectionModel | null;
     projectionPending?: boolean;
@@ -260,6 +280,7 @@ export function resolveWidgetInstanceTitle(instance: NamedWidgetInstance | null 
     if (name !== undefined) return name;
     if (context?.fallbackTitle !== undefined) return context.fallbackTitle;
     if (definition?.kind === 'installed') {
+        if (readWidgetPluginAbsence(definition, context?.installationInventory)) return t('projects.widgets.pluginNotSetUp');
         const pluginName = resolveInstalledPluginText(definition.surface.pluginId, 'displayName',
             context?.pluginUiProjection?.installedPackagesById[definition.surface.pluginId]?.displayName.trim());
         if (pluginName) return pluginName;

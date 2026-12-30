@@ -15,11 +15,17 @@ async function sha256(path) {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
-test('install.sh installs via atomic swap when cp to target would hit ETXTBSY', async (t) => {
+for (const [channel, title] of [
+  ['stable', 'install.sh swaps a stable launcher atomically when the target is busy'],
+  ['alpha', 'install.sh promotes alpha into its own home and leaves stable automatic startup alone'],
+]) test(title, async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'happier-installer-etxtbsy-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const binDir = join(root, 'bin');
-  const installDir = join(root, 'install');
+  const homeDir = join(root, 'home');
+  const stateHomeDir = join(root, 'state');
+  const installDir = channel === 'alpha' ? join(homeDir, '.happier-alpha') : join(root, 'install');
+  const shimName = channel === 'alpha' ? 'halpha' : 'happier';
   const outBinDir = join(root, 'out-bin');
   const fixtureDir = join(root, 'fixture');
   await mkdir(binDir, { recursive: true });
@@ -53,19 +59,44 @@ echo Linux
   await chmod(minisignStubPath, 0o755);
 
   // Build a minimal CLI tarball.
-  const version = '9.9.9';
+  const version = channel === 'alpha' ? '9.9.9-alpha.1' : '9.9.9';
   const artifactStem = `happier-v${version}-linux-arm64`;
   const artifactName = `${artifactStem}.tar.gz`;
   const artifactDir = join(fixtureDir, artifactStem);
   await mkdir(artifactDir, { recursive: true });
   const happierBin = join(artifactDir, 'happier');
-  // The legacy CLI rejects payload promotion, so the real shell-owned binary swap runs.
+  // Stable exercises the legacy shell-owned swap. Alpha invokes the source
+  // versioned-payload owner when the installer hands off the archive.
+  const promote = channel === 'alpha'
+    ? `exec ${JSON.stringify(process.execPath)} --conditions=happier-source --import ${JSON.stringify(join(repoRoot, 'packages/cli-common/registerSourceRuntime.mjs'))} --input-type=module -e '
+      import { installVersionedPayload } from "${join(repoRoot, 'packages/cli-common/src/firstPartyRuntime/installVersionedPayload.ts')}";
+      const flags = new Map(Array.from({ length: 4 }, (_, i) => process.argv.slice(1 + i * 2, 3 + i * 2)));
+      await installVersionedPayload({
+        componentId: flags.get("--component"), channel: flags.get("--channel"),
+        payloadRoot: flags.get("--payload-root"), versionId: flags.get("--version"),
+        processEnv: process.env, payloadRootAlreadyFiltered: true, selectAsDefaultReleaseChannel: true,
+      });
+    ' -- "\${@:3}"`
+    : 'echo "Error: Unknown self subcommand: __install-payload" >&2; exit 1';
+  const serviceInstallLog = join(root, 'service-install.log');
+  const existingStableService = JSON.stringify({
+    existingServices: [{ mode: 'user', targetMode: 'default-following', releaseChannel: 'stable' }],
+    actions: [],
+  });
+  const serviceCommands = channel === 'alpha' ? `
+if [[ "$*" = "doctor repair --json" ]]; then
+  printf '%s' '${existingStableService}'
+fi
+if [[ "$*" = "service install --yes" ]]; then
+  printf '%s\n' "\${HAPPIER_DAEMON_SERVICE_CHANNEL}" >> ${JSON.stringify(serviceInstallLog)}
+fi
+` : '';
   await writeFile(happierBin, `#!/usr/bin/env bash
 set -euo pipefail
 if [[ "\${1:-}" = "self" && "\${2:-}" = "__install-payload" ]]; then
-  echo "Error: Unknown self subcommand: __install-payload" >&2
-  exit 1
+  ${promote}
 fi
+${serviceCommands}
 exit 0
 `, 'utf8');
   await chmod(happierBin, 0o755);
@@ -84,6 +115,7 @@ exit 0
   await writeFile(sigPath, 'minisign-stub\n', 'utf8');
 
   // Stub curl: return release JSON (no -o), or copy fixture files to -o destinations.
+  const releaseRequestLog = join(root, 'release-request.log');
   const curlStubPath = join(binDir, 'curl');
   const releaseJson = `{
   "assets": [
@@ -136,6 +168,7 @@ if [[ -n "$out" ]]; then
   esac
   exit 0
 fi
+printf '%s' "$url" > ${JSON.stringify(releaseRequestLog)}
 printf '%s' '${releaseJson}'
 `,
     'utf8',
@@ -147,7 +180,7 @@ printf '%s' '${releaseJson}'
 
   // Stub cp: fail with ETXTBSY-like message if the installer tries to copy directly onto the target binary path.
   const cpStubPath = join(binDir, 'cp');
-  const targetBinaryPath = join(installDir, 'bin', 'happier');
+  const targetBinaryPath = join(installDir, 'bin', shimName);
   await mkdir(dirname(targetBinaryPath), { recursive: true });
   await writeFile(targetBinaryPath, '#!/usr/bin/env bash\nexit 19\n', { mode: 0o755 });
   await writeFile(
@@ -171,7 +204,10 @@ exec ${JSON.stringify(realCp)} "$@"
     ...process.env,
     PATH: `${binDir}:/usr/bin:/bin:/usr/sbin:/sbin`,
     HAPPIER_PRODUCT: 'cli',
-    HAPPIER_INSTALL_DIR: installDir,
+    HOME: homeDir,
+    HAPPIER_HOME_DIR: stateHomeDir,
+    HAPPIER_INSTALL_DIR: channel === 'alpha' ? '' : installDir,
+    HAPPIER_CHANNEL: 'stable',
     HAPPIER_BIN_DIR: outBinDir,
     HAPPIER_NO_PATH_UPDATE: '1',
     HAPPIER_NONINTERACTIVE: '1',
@@ -179,12 +215,24 @@ exec ${JSON.stringify(realCp)} "$@"
     GITHUB_TOKEN: '',
   };
 
-  const res = spawnSync('bash', [installerPath, '--without-daemon'], { env, encoding: 'utf8' });
+  const args = [installerPath, '--channel', channel];
+  if (channel === 'stable') args.push('--without-daemon');
+  const res = spawnSync('bash', args, { env, encoding: 'utf8' });
   const stdout = String(res.stdout ?? '');
   const stderr = String(res.stderr ?? '');
   assert.equal(res.status, 0, `installer failed:\n--- stdout ---\n${stdout}\n--- stderr ---\n${stderr}\n`);
+  if (channel === 'alpha') {
+    await assert.rejects(readFile(serviceInstallLog), { code: 'ENOENT' });
+    const withDaemon = spawnSync('bash', [...args, '--with-daemon'], { env, encoding: 'utf8' });
+    assert.equal(withDaemon.status, 0, withDaemon.stderr);
+    assert.equal(await readFile(serviceInstallLog, 'utf8'), 'alpha\n');
+    assert.match(await readFile(releaseRequestLog, 'utf8'), /cli-alpha/);
+    assert.deepEqual(await readFile(join(installDir, 'cli-alpha', 'current', 'happier')), await readFile(happierBin));
+  }
   assert.deepEqual(await readFile(targetBinaryPath), await readFile(happierBin));
-  const installed = spawnSync(join(outBinDir, 'happier'), [], { env, encoding: 'utf8' });
+  // The downloaded launcher and packaging handoff have finished. Exercise the
+  // command the user would reach through the PATH shim.
+  const installed = spawnSync(join(outBinDir, shimName), [], { env, encoding: 'utf8' });
   assert.equal(installed.status, 0, String(installed.stderr ?? ''));
 
 });

@@ -8,7 +8,10 @@ import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } f
 import { resolveDetachedRunTargetMachineId, resolveSessionIdFromInput } from '../sessionScope.js';
 import { readReviewRunActionPayload } from '../executionRuns.js';
 import { readActionFailureEnvelope } from '../actionFailureEnvelope.js';
-import type { ReviewRoundComparisonCaptureV1, ReviewRoundStartV1 } from '../../../reviews/reviewArtifactV1.js';
+import { ARTIFACT_GET_ACTION_ID_V1 } from '../../../artifacts/artifactActionIdsV1.js';
+import { ArtifactActionOutputSchemasV1 } from '../../../artifacts/artifactActionsV1.js';
+import { materializeReviewDocumentEditionV1, type ReviewDocumentEditionRequestV1 } from '../../../reviews/reviewKindsV1.js';
+import { readLatestReviewRoundForWorkflowV1, type ReviewArtifactV1, type ReviewRoundBindingV1, type ReviewRoundComparisonCaptureV1, type ReviewRoundStartV1 } from '../../../reviews/reviewArtifactV1.js';
 import type { ReviewCommentListActionRequestV1 } from '../../../reviews/comments/actions.js';
 import { PROJECT_SOURCE_READ_ACTION_ID_V1 } from '../../specs/projectSourcesActionIdsV1.js';
 import { ProjectSourcesReadOutputV1Schema } from '../../../projects/sources/projectSourceV1.js';
@@ -17,13 +20,14 @@ import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '../../../automatio
 import { utf8ByteLength } from '../../../bugs/reports/utf8.js';
 import { RpcError } from '../../../rpc/errors.js';
 import { invokeHostReviewedChildV1 } from '../deploymentRoleChild.js';
-import { resolveReviewCostConsentDefaultV1 } from '../../../reviews/reviewEngines.js';
 import { reviewReviewerIdentitiesForStartV1 } from '../../../reviews/reviewStart.js';
+import { readCapturedReviewSelectedPathsV1 } from '../../../reviews/scope.js';
 import { readReviewReviewerIdentitiesV1 } from './readReviewerIdentities.js';
 import { StrictJsonValueSchema, type JsonObject } from '../../../json/strictJsonValue.js';
 import { readRecord } from '../../../inputs/inputRecords.js';
 import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1 } from '../../actionExecutionResult.js';
 import { WorkspaceRefV1Schema } from '../../../workspaces/workspaceRefV1.js';
+import { deriveReviewContinuationRunIdV1 } from '../../../workflows/workflowInvocationIdentityV1.js';
 import { resolveSessionProjectKeyV1 } from '../../../workspaces/workspaceRefResolutionV1.js';
 import { resolveSessionProjectContextSourceV1, type ProjectContextSourceResolutionV1 } from '../../../projects/projectListProjectionV1.js';
 
@@ -103,9 +107,21 @@ export async function resolveReviewComparisonTargetV1(deps: ActionExecutorDeps, 
 }
 
 const acceptedReviewReplayPlacement = Symbol('acceptedReviewReplayPlacement');
+type ReviewComparisonPlacement = Readonly<{
+  target: ReviewRoundComparisonCaptureV1['target'];
+  input: Pick<ScmComparisonCaptureInput, 'cwd' | 'sessionId'>;
+}>;
 type ReviewReplayPlacementContext = ActionExecutorContext & {
-  [acceptedReviewReplayPlacement]?: ReviewRoundComparisonCaptureV1;
+  [acceptedReviewReplayPlacement]?: ReviewComparisonPlacement;
 };
+
+/** Improve's Workflow execution context comes from its admitted Project and origin Session. */
+export function readAdmittedImprovePlacementV1(context: ActionExecutorContext): ReviewComparisonPlacement | undefined {
+  const workspace = context.agentStartContext?.baseline;
+  const sessionId = context.defaultSessionId;
+  if (context.actionCaller?.kind !== 'workflowRun' || !workspace || !sessionId) return undefined;
+  return { target: { kind: 'machine', machineId: workspace.machineId }, input: { cwd: workspace.directory, sessionId } };
+}
 
 export function readAcceptedReviewReplayScmTargetV1(
   context: ReviewReplayPlacementContext, sessionId: string, cwd: unknown,
@@ -122,6 +138,22 @@ type RoundActionInvocation = Readonly<{
   data: unknown;
   executeHostChild: (actionId: ActionId, input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>;
 }>;
+
+/** Open the saved operand as the admitted requester, through the Artifact revision owner. */
+export async function readReviewDocumentEditionV1(subject: ReviewDocumentEditionRequestV1, ctx: ActionExecutorContext,
+  executeHostChild: (actionId: typeof ARTIFACT_GET_ACTION_ID_V1, input: Readonly<{ artifactId: string; revision?: { bodyVersion: number } }>,
+    context: ActionExecutorContext) => Promise<ActionExecuteResult>) {
+  const loaded = await executeHostChild(ARTIFACT_GET_ACTION_ID_V1, {
+    artifactId: subject.artifactId,
+    ...(subject.bodyVersion === undefined ? {} : { revision: { bodyVersion: subject.bodyVersion } }),
+  }, ctx);
+  if (!loaded.ok) return loaded;
+  const { artifact } = ArtifactActionOutputSchemasV1[ARTIFACT_GET_ACTION_ID_V1].parse(loaded.result);
+  return materializeReviewDocumentEditionV1(subject, artifact ? { ...artifact, id: artifact.artifactId } : null, {
+    serverId: ctx.serverIdentityId ?? ctx.externalActionExecutionAuthorization?.binding.serverIdentityId,
+    signal: ctx.signal,
+  });
+}
 
 async function readReviewCapture(inv: Pick<RoundActionInvocation, 'executeHostChild'>, request: ScmComparisonCaptureActionInput,
   context: ActionExecutorContext) {
@@ -151,8 +183,23 @@ async function readReviewPullRequestHead(inv: Pick<RoundActionInvocation, 'execu
 }
 
 export async function captureReviewComparisonV1(inv: Pick<RoundActionInvocation, 'ctx' | 'executeHostChild'>,
-  request: ScmComparisonCaptureInput, context = inv.ctx): Promise<ScmComparison> {
-  return projectPreparedReviewComparisonV1(await readReviewComparisonPage(inv, { ...request, projection: { kind: 'index' } }, context));
+  request: ScmComparisonCaptureInput, context = inv.ctx,
+  reviewInput?: Readonly<Record<string, unknown>>): Promise<ScmComparison> {
+  const captured = await readReviewComparisonPage(inv, { ...request, projection: { kind: 'index' } }, context);
+  const comparison = projectPreparedReviewComparisonV1(captured);
+  if (!reviewInput || !captured.page?.nextCursor) return comparison;
+  const paths = readCapturedReviewSelectedPathsV1(comparison, reviewInput);
+  if (!paths?.length) return comparison;
+  const files = new Map(comparison.inventory.files.map(file => [file.path, file]));
+  for (const path of paths) {
+    if (files.has(path)) continue;
+    const retained = await readReviewComparisonPage(inv, { cwd: request.cwd, sessionId: request.sessionId,
+      comparisonId: comparison.id, projection: { kind: 'index', path } }, context);
+    if (retained.comparison.id !== comparison.id) throw new RpcError('invalid_action_output', 'invalid_action_output');
+    const file = retained.comparison.inventory.files.find(entry => entry.path === path);
+    if (file) files.set(path, file);
+  }
+  return { ...comparison, inventory: { ...comparison.inventory, files: [...files.values()] } };
 }
 
 async function captureReviewRange(inv: Pick<RoundActionInvocation, 'executeHostChild'>, request: ScmComparisonCaptureInput,
@@ -183,9 +230,9 @@ async function captureReviewRange(inv: Pick<RoundActionInvocation, 'executeHostC
  * reviewer's input stays deferred, and a failed read leaves the index as it was.
  */
 async function includeReviewChanges(inv: RoundActionInvocation, comparison: ScmComparison, selectedPaths: readonly string[],
-  input: ReviewPrepareRoundInputV1, replay?: ReviewRoundComparisonCaptureV1): Promise<ScmComparison> {
-  const sessionId = replay?.input.sessionId ?? input.comparisonCapture?.sessionId ?? input.reviewInput.sessionId;
-  const response = await inv.executeHostChild('scm.diffSummary.capture', { cwd: replay?.input.cwd ?? comparison.repository.rootPath,
+  input: ReviewPrepareRoundInputV1, placement?: ReviewComparisonPlacement): Promise<ScmComparison> {
+  const sessionId = placement?.input.sessionId ?? input.comparisonCapture?.sessionId ?? input.reviewInput.sessionId;
+  const response = await inv.executeHostChild('scm.diffSummary.capture', { cwd: placement?.input.cwd ?? comparison.repository.rootPath,
     source: comparison.source, comparisonId: comparison.id, ...(sessionId ? { sessionId } : {}) }, inv.ctx);
   const captured = response.ok ? ScmComparisonCaptureActionOutputSchema.safeParse(response.result) : null;
   if (!captured?.success || !captured.data.success || 'observation' in captured.data
@@ -216,27 +263,93 @@ async function readRoundHistory(inv: RoundActionInvocation, input: ScmLogListReq
   return ScmLogListResponseSchema.parse(response.result);
 }
 
+function readSettledImproveSourceRoundV1(review: ReviewArtifactV1 | null | undefined, caller: ActionExecutorContext['actionCaller']) {
+  const source = caller?.kind === 'workflowRun' ? caller.reviewImproveSource : undefined;
+  if (!source || review?.reviewId !== source.reviewId) return undefined;
+  const round = readLatestReviewRoundForWorkflowV1(review, source.runId);
+  return round && round.finishedAt !== null ? round : undefined;
+}
+
+/** An Improve correction uses its own Review round or the exact settled source accepted for its continuation. */
+export function readImproveCorrectionRoundV1(review: ReviewArtifactV1 | null | undefined,
+  binding: ReviewRoundBindingV1, caller: ActionExecutorContext['actionCaller']) {
+  if (caller?.kind !== 'workflowRun' || review?.reviewId !== binding.reviewId) return undefined;
+  const currentRound = review.rounds.find(round => round.ordinal === binding.roundOrdinal
+    && round.runs.some(run => run.kind === 'workflow' && run.runId === caller.runId));
+  if (currentRound) return currentRound;
+  const settledSource = readSettledImproveSourceRoundV1(review, caller);
+  return settledSource?.ordinal === binding.roundOrdinal ? settledSource : undefined;
+}
+
 export async function dispatchReviewRoundAction(inv: RoundActionInvocation): Promise<ActionExecuteResult | null> {
   if (inv.actionId === REVIEW_PREPARE_ROUND_ACTION_ID_V1) {
     const input = ReviewPrepareRoundInputV1Schema.parse(inv.data);
     const records = inv.deps.reviewRecords?.(inv.ctx);
     if (!records) return { ok: false, errorCode: 'review_record_unavailable', error: 'review_record_unavailable' };
+    const caller = inv.ctx.actionCaller;
+    const improve = input.reviewInput.then === 'improve';
+    const improvePlacement = improve ? readAdmittedImprovePlacementV1(inv.ctx) : undefined;
+    if (!input.afterCorrection && !input.previousCorrection && caller?.kind === 'workflowRun' && caller.reviewImproveSource
+      && improve) {
+      const reviewId = input.reviewRound.reviewId;
+      const review = await records.read(reviewId, inv.ctx.signal);
+      const round = readSettledImproveSourceRoundV1(review, caller);
+      if (!round?.comparisonId || !improvePlacement) return { ok: false, errorCode: 'workspace_unavailable', error: 'workspace_unavailable' };
+      return { ok: true, result: { reviewRound: { reviewId, roundOrdinal: round.ordinal } } };
+    }
+    if (input.afterCorrection || input.previousCorrection) {
+      if (caller?.kind !== 'workflowRun' || !improve) {
+        return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+      }
+      const previous = input.previousCorrection ?? input.reviewRound;
+      const review = await records.read(previous.reviewId, inv.ctx.signal);
+      const round = readImproveCorrectionRoundV1(review, previous, caller);
+      if (!round?.comparisonId || !improvePlacement) return { ok: false, errorCode: 'workspace_unavailable', error: 'workspace_unavailable' };
+      const context: ReviewReplayPlacementContext = { ...inv.ctx, externalActionTarget: improvePlacement.target,
+        [acceptedReviewReplayPlacement]: improvePlacement };
+      const before = await captureReviewComparisonV1(inv, { ...improvePlacement.input, comparisonId: round.comparisonId }, context, input.reviewInput);
+      if (!before.endpoints.before || !before.endpoints.after) {
+        return { ok: false, errorCode: 'scm_status_unavailable', error: 'scm_status_unavailable' };
+      }
+      const nextInput = {
+        ...improvePlacement.input,
+        source: { kind: 'workingTree', area: 'both', baseOid: before.endpoints.before },
+      } satisfies ScmComparisonCaptureInput;
+      const after = await captureReviewComparisonV1(inv, nextInput, context, input.reviewInput);
+      if (!after.endpoints.after || after.inventory.state === 'unavailable') {
+        return { ok: false, errorCode: 'scm_status_unavailable', error: 'scm_status_unavailable' };
+      }
+      if (after.endpoints.after === before.endpoints.after) {
+        return { ok: true, result: { reviewRound: previous, unchanged: true } };
+      }
+      const prepared = await prepareReviewRoundV1({
+        ...input, afterCorrection: true, reviewRound: previous, comparison: after, comparisonCapture: nextInput, previousRoundContext: {},
+      }, {
+        reviewRecords: records, comparisonTarget: improvePlacement.target, workflowRunId: caller.runId, startedAt: Date.now(),
+        signal: inv.ctx.signal, captureComparison: request => captureReviewComparisonV1(inv, request, context, input.reviewInput),
+        listComments: request => listReviewComments(inv, request),
+      });
+      return { ok: true, result: { ...prepared, comparison: await includeReviewChanges({ ...inv, ctx: context },
+        after, prepared.scmReviewScope?.selectedPaths ?? [], input, improvePlacement) } };
+    }
     const sourceSessionId = resolveSessionIdFromInput(input.reviewInput, inv.ctx);
     const previousRunId = readRecord(input.previousRoundContext).runId;
-    const replaysComparison = typeof previousRunId === 'string' && input.reviewInput.scope !== 'repository';
+    const replaysComparison = !improve && typeof previousRunId === 'string' && input.reviewInput.scope !== 'repository';
     const previousReview = replaysComparison ? await records.read?.(input.reviewRound.reviewId, inv.ctx.signal) : undefined;
     // The accepted Review already knows which computer captured its Session's comparison.
-    const previousCapture = previousReview?.rounds.find(round => round.runs
-      .some(run => run.kind === 'workflow' && run.runId === previousRunId))?.comparisonCapture;
+    const previousCapture = typeof previousRunId === 'string'
+      ? readLatestReviewRoundForWorkflowV1(previousReview, previousRunId)?.comparisonCapture : undefined;
     const replay = (previousCapture?.input.sessionId ?? null) === sourceSessionId ? previousCapture : undefined;
-    const comparisonTarget = input.previousRoundContext && input.reviewInput.scope !== 'repository'
-      ? replay?.target ?? await resolveReviewComparisonTargetV1(inv.deps, inv.ctx, sourceSessionId, inv.actionId, inv.executeHostChild)
-      : undefined;
+    const placement = improvePlacement ?? replay;
+    const comparisonTarget = placement?.target ?? (input.previousRoundContext && input.reviewInput.scope !== 'repository'
+      ? await resolveReviewComparisonTargetV1(inv.deps, inv.ctx, sourceSessionId, inv.actionId, inv.executeHostChild)
+      : undefined);
     const historyContext = comparisonTarget ? { ...inv.ctx, externalActionTarget: comparisonTarget } : inv.ctx;
-    const captureContext: ReviewReplayPlacementContext = replay
-      ? { ...historyContext, [acceptedReviewReplayPlacement]: replay } : inv.ctx;
-    const replayInput = replay ? { ...input, comparisonCapture: { ...replay.input, ...input.comparisonCapture,
-      cwd: replay.input.cwd, sessionId: replay.input.sessionId } } : input;
+    const captureContext: ReviewReplayPlacementContext = placement
+      ? { ...historyContext, [acceptedReviewReplayPlacement]: placement } : inv.ctx;
+    const comparisonCapture = replay ? { ...replay.input, ...input.comparisonCapture, ...placement?.input }
+      : input.comparisonCapture && placement ? { ...input.comparisonCapture, ...placement.input } : input.comparisonCapture;
+    const replayInput = comparisonCapture ? { ...input, comparisonCapture } : input;
     const prepared = await prepareReviewRoundV1(replayInput, {
       reviewRecords: records, cwd: inv.ctx.agentStartContext?.baseline.directory,
       workflowRunId: inv.ctx.actionCaller?.kind === 'workflowRun' ? inv.ctx.actionCaller.runId : undefined,
@@ -246,14 +359,14 @@ export async function dispatchReviewRoundAction(inv: RoundActionInvocation): Pro
       // Names are copy: a Session that can't be read any more never stops a round.
       readReviewerIdentities: reviewInput => readReviewReviewerIdentitiesV1(reviewInput, inv.ctx, inv.executeHostChild)
         .catch(() => reviewReviewerIdentitiesForStartV1(reviewInput)),
-      captureComparison: request => captureReviewComparisonV1(inv, request, captureContext),
+      captureComparison: request => captureReviewComparisonV1(inv, request, captureContext, replayInput.reviewInput),
       captureRange: request => captureReviewRange(inv, request, captureContext),
       readPullRequestHead: request => readReviewPullRequestHead(inv, request, captureContext),
       readHistory: request => readRoundHistory(inv, replay ? { ...request, cwd: replay.input.cwd } : request, historyContext),
       listComments: request => listReviewComments(inv, request),
     });
     return { ok: true, result: prepared.comparison ? { ...prepared, comparison: await includeReviewChanges({ ...inv, ctx: captureContext }, prepared.comparison,
-      prepared.scmReviewScope?.selectedPaths ?? [], input, replay) } : prepared };
+      prepared.scmReviewScope?.selectedPaths ?? [], input, placement) } : prepared };
   }
   if (inv.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1) {
     const input = ReviewNewRoundInputV1Schema.parse(inv.data);
@@ -264,6 +377,7 @@ export async function dispatchReviewRoundAction(inv: RoundActionInvocation): Pro
       if (!review) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
       return { ok: true, result: await prepareReviewHumanRoundV1(review, {
         reviewRecords: records, startedAt: Date.now(), signal: inv.ctx.signal, scope: input.scope,
+        subject: input.subject, readDocumentEdition: subject => readReviewDocumentEditionV1(subject, inv.ctx, inv.executeHostChild),
         workflowRunId: inv.ctx.actionCaller?.kind === 'workflowRun' ? inv.ctx.actionCaller.runId : undefined,
         captureComparison: (request, target) => captureReviewComparisonV1(inv, request, { ...inv.ctx, externalActionTarget: target }),
         captureRange: (request, target) => captureReviewRange(inv, request, { ...inv.ctx, externalActionTarget: target }),
@@ -275,25 +389,28 @@ export async function dispatchReviewRoundAction(inv: RoundActionInvocation): Pro
       const detached = 'target' in input;
       const sessionId = detached ? null : resolveSessionIdFromInput(input, inv.ctx);
       if (!detached && !sessionId) return { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected' };
-      const context = detached ? { ...inv.ctx, executionRunTargetMachineId: resolveDetachedRunTargetMachineId(inv.ctx) } : inv.ctx;
-      // The person's choice about paid work goes along: the computer the Review runs on may not know it.
-      const costConsent = input.costConsent
-        ?? (inv.ctx.authority === 'present_user' && resolveReviewCostConsentDefaultV1(undefined, inv.ctx.paidAutomaticWorkV1) ? true : undefined);
+      const context = {
+        ...inv.ctx,
+        ...(detached ? {
+          executionRunTargetMachineId: resolveDetachedRunTargetMachineId(inv.ctx),
+          reviewNewRoundChoicesReceipt: input.reviewChoicesReceipt,
+        } : {}),
+      };
       const response = await inv.executeHostChild('execution.run.action', { sessionId, runId: input.runId,
         actionId: REVIEW_NEW_ROUND_ACTION_ID_V1, input: { ...(input.fresh === undefined ? {} : { fresh: input.fresh }),
           ...(input.reviewer === undefined ? {} : { reviewer: input.reviewer }),
-          ...(costConsent === undefined ? {} : { costConsent }),
           ...(input.scope === undefined ? {} : { scope: input.scope }),
+          ...(input.subject === undefined ? {} : { subject: input.subject }),
           ...(input.continuedReviewId === undefined ? {} : { continuedReviewId: input.continuedReviewId }) } }, context);
       if (!response.ok) return response;
       const result = readReviewRunActionPayload(response.result);
       return readActionFailureEnvelope(result) ?? { ok: true, result };
     }
     const workflowInput = {
-      runId: globalThis.crypto.randomUUID(),
+      runId: input.reviewerIds ? globalThis.crypto.randomUUID() : deriveReviewContinuationRunIdV1(input.runId, input.subject?.bodyVersion),
       // Replay admission opens the accepted program and inputs once at their owner.
       source: { kind: 'inline', definition: { blocks: ['replay'] }, replay: { runId: input.runId, intent: 'another_round',
-        ...(input.costConsent === undefined ? {} : { costConsent: input.costConsent }),
+        ...(input.subject ? { subject: input.subject } : {}),
         ...(input.scope === undefined ? {} : { scope: input.scope }),
         ...(input.reviewerIds ? { reviewerIds: input.reviewerIds } : {}),
         ...(input.reviewers ? { reviewers: input.reviewers } : {}) } },

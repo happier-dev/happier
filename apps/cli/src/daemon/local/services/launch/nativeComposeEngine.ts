@@ -13,14 +13,16 @@ import { machineNativeEffectAdmission } from './machineNativeEffectAdmission';
 import { readObservedDockerEngineIds } from './dockerEngineObservation';
 import { readNativeDockerSocketAccessFailure } from './nativeComposeFailure';
 
+export const NATIVE_COMPOSE_BINDING_LOOKUP = '__HAPPIER_BINDING__';
+
 /** Read exact project membership in a single engine observation even when the receipt history is long. */
 export async function readNativeComposeProjectContainers(input: Readonly<{
     projects: ReadonlySet<string>;
     run: (args: readonly string[]) => Promise<Readonly<{ exitCode: number | null; stdout: string }>>;
-    exitedOnly?: true;
+    stoppedOnly?: true;
 }>): Promise<Map<string, string[]> | null> {
     const listed = await input.run(['ps', '--all', '--no-trunc',
-        ...(input.exitedOnly ? ['--filter', 'status=exited'] : []),
+        ...(input.stoppedOnly ? ['--filter', 'status=exited', '--filter', 'status=created'] : []),
         '--filter', 'label=com.docker.compose.project', '--format', '{{.ID}} {{.Label "com.docker.compose.project"}}']);
     if (listed.exitCode !== 0) return null;
     const containers = new Map<string, string[]>();
@@ -56,7 +58,11 @@ export async function prepareNativeComposeNormalizationProfileForHost(input: Nor
     /** Native key discovery receives constants only, never binding values. */
     discoveryLookup?: true;
     platform?: NodeJS.Platform;
-}>): Promise<NormalizationProfile & Readonly<{ addedArguments: readonly string[]; addedComposeArguments: readonly string[] }>> {
+}>): Promise<NormalizationProfile & Readonly<{
+    addedArguments: readonly string[];
+    addedComposeArguments: readonly string[];
+    discoveryPlaceholders: Readonly<Record<string, string>>;
+}>> {
     const platform = input.platform ?? process.platform;
     const canonical = (name: string) => platform === 'win32' ? name.toUpperCase() : name;
     const applicationNames = new Set(input.applicationEnvironmentNames.map(canonical));
@@ -198,15 +204,16 @@ export async function prepareNativeComposeNormalizationProfileForHost(input: Nor
         if (applicationNames.has(key)) continue;
         env[name] = selected;
     }
+    const discoveryPlaceholders: Record<string, string> = Object.create(null);
     if (input.discoveryLookup) {
-        for (const name of input.applicationEnvironmentNames) env[name] = '__HAPPIER_BINDING__';
         const ownedNames = new Set([...Object.values(flags).flatMap(flag => flag.environment ?? []),
             ...Object.values(composeControls).map(control => control.environment)].map(canonical));
-        for (const name of Object.keys(env)) {
-            if (applicationNames.has(canonical(name)) && ownedNames.has(canonical(name))) delete env[name];
+        for (const name of input.applicationEnvironmentNames) {
+            const lookup = ownedNames.has(canonical(name)) ? discoveryPlaceholders : env;
+            lookup[name] = NATIVE_COMPOSE_BINDING_LOOKUP;
         }
     }
-    return { command: input.command, cwd: input.cwd, prefix, env, addedArguments, addedComposeArguments };
+    return { command: input.command, cwd: input.cwd, prefix, env, addedArguments, addedComposeArguments, discoveryPlaceholders };
 }
 
 

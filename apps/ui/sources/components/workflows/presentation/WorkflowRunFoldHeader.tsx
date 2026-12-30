@@ -38,9 +38,12 @@ export function WorkflowRunFoldHeader(props: Readonly<{
     space: theme.space,
     borderRadius: theme.borderRadius,
   }), [theme]);
-  const { icon, runState } = props.presentation;
+  const { icon, runState, details } = props.presentation;
+  // Session folds can put turns before the lifecycle or show a recorded outcome in its place.
+  const statusDetailIndex = runState === null ? -1 : details.lastIndexOf(runState.label);
+  const presentation = statusDetailIndex < 0 ? props.presentation : { ...props.presentation, statusDetailIndex };
   // A failed run leads with the shared failed-state mark, the one place its colour speaks; the state word stays ink.
-  return <HappierWorkflowRunFoldHeader {...props} theme={foldTheme} host={HOST}
+  return <HappierWorkflowRunFoldHeader {...props} presentation={presentation} theme={foldTheme} host={HOST}
     openLabel={t('workflows.run.open')}
     leading={runState?.variant === 'danger'
       ? <WorkflowRunStateMark presentation={runState} size={ICON_SIZE.xs} />

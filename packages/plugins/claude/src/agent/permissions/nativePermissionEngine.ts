@@ -9,8 +9,8 @@ import type {
 
 import type { PermissionResult } from '../sdk/types.js';
 import { isAskUserQuestionToolName } from './askUserQuestion.js';
-import { resolveClaudePermissionResult, type ClaudePermissionEngine, type ClaudePermissionDecision } from './createClaudePermissionEngine.js';
-import { buildClaudePermissionChoices, isClaudeExternalMcpTool } from './permissionChoices.js';
+import { completeClaudePlanModeBestEffort, isExitPlanModeToolName, resolveClaudePermissionResult, type ClaudePermissionContext, type ClaudePermissionEngine, type ClaudePermissionDecision } from './createClaudePermissionEngine.js';
+import { buildClaudePermissionChoices, isClaudeExternalMcpTool, readClaudePermissionSuggestions } from './permissionChoices.js';
 
 type QuestionRecord = Readonly<{
   id: string;
@@ -158,8 +158,7 @@ async function answerClaudeQuestions(
 
 export function allowsClaudeNativeSessionPersistence(toolName: string): boolean {
   // Explicit next-mode operations last for the Session; ordinary native tool grants remain once-only.
-  return toolName === 'ExitPlanMode' || toolName === 'exit_plan_mode'
-    || isClaudeExternalMcpTool(toolName);
+  return isExitPlanModeToolName(toolName) || isClaudeExternalMcpTool(toolName);
 }
 
 export async function requestClaudeNativePermissionDecision(
@@ -173,13 +172,20 @@ export async function requestClaudeNativePermissionDecision(
   const toolCallId = readString(options.toolUseId) ?? readString(options.requestId);
   const requirementId = toolCallId ?? randomUUID();
   const requireExplicitApproval = options.requireExplicitApproval === true;
-  const allowSessionPersistence = !requireExplicitApproval && allowsClaudeNativeSessionPersistence(toolName);
-  let nativeChoices = buildClaudePermissionChoices({
-    requestId: requirementId, toolName, toolInput: input, allowSessionPersistence,
-  });
+  const nativeSuggestions = options.useNativePermissionSuggestions
+    ? readClaudePermissionSuggestions(toolName, requireExplicitApproval ? [] : options.permissionSuggestions ?? [])
+    : undefined;
+  // Claude always requires an answer to a plan. That answer still chooses the next Mode.
+  const allowSessionEditGrant = options.allowSessionEditGrant !== false && (nativeSuggestions?.editGrant ?? true);
+  const allowSessionPersistence = isExitPlanModeToolName(toolName)
+    || (!requireExplicitApproval && (nativeSuggestions
+      ? (nativeSuggestions.editGrant && allowSessionEditGrant) || nativeSuggestions.rules.length > 0
+      : allowsClaudeNativeSessionPersistence(toolName)));
+  const choiceInput = { requestId: requirementId, toolName, toolInput: input, allowSessionPersistence,
+    allowSessionEditGrant, ...(nativeSuggestions ? { nativeRules: nativeSuggestions.rules } : {}) };
+  let nativeChoices = buildClaudePermissionChoices(choiceInput);
   const buildNativeChoices: NonNullable<ApprovalInteractionOptions['buildNativeChoices']> = ({ mcpTool }) => {
-    nativeChoices = buildClaudePermissionChoices({ requestId: requirementId, toolName, toolInput: input,
-      allowSessionPersistence, mcpTool });
+    nativeChoices = buildClaudePermissionChoices({ ...choiceInput, mcpTool });
     return nativeChoices;
   };
   if (options.preToolUse) buildNativeChoices.acceptsListedToolApproval = true;
@@ -192,6 +198,7 @@ export async function requestClaudeNativePermissionDecision(
     ...(allowSessionPersistence ? { allowSessionPersistence: true } : {}),
   }, { ...(options.signal ? { signal: options.signal } : {}),
     ...(requireExplicitApproval ? { requireExplicitApproval: true } : {}),
+    ...(options.nativeSubagentInheritsPlan ? { nativeSubagentInheritsPlan: true } : {}),
     buildNativeChoices,
   });
   const selected = result.nativeChoice
@@ -200,17 +207,25 @@ export async function requestClaudeNativePermissionDecision(
     ? { ...selected.response, decision: selected.decision, nativeChoice: result.nativeChoice }
     : { decision: result.status === 'approved' ? 'approved' : result.status === 'userCancelled' ? 'abort' : 'denied',
         ...(result.nativeChoice ? { nativeChoice: result.nativeChoice } : {}) };
-  return result.status === 'declined' && result.reasonCode
-    ? { ...decision, reasonCode: result.reasonCode }
-    : decision;
+  if (result.status !== 'declined') return decision;
+  return { ...decision,
+    ...(result.reasonCode ? { reasonCode: result.reasonCode } : {}),
+    ...(result.rationale ? { rationale: result.rationale } : {}),
+  };
 }
 
-export function createClaudeNativePermissionEngine(context: AgentRuntimeContext): ClaudePermissionEngine {
+export function createClaudeNativePermissionEngine(
+  context: AgentRuntimeContext,
+  sessionModes?: NonNullable<ClaudePermissionContext['agentRuntime']>['modes'],
+): ClaudePermissionEngine {
   return Object.freeze({
     async canCallTool(toolName, input, options = {}) {
       if (isAskUserQuestionToolName(toolName)) return await answerClaudeQuestions(context, input, options);
-      return resolveClaudePermissionResult(toolName, input,
-        await requestClaudeNativePermissionDecision(context, toolName, input, options));
+      const result = await requestClaudeNativePermissionDecision(context, toolName, input, options);
+      if (sessionModes && result.decision === 'approved') {
+        await completeClaudePlanModeBestEffort({ agentRuntime: { modes: sessionModes }, logger: context.services.logger }, toolName);
+      }
+      return resolveClaudePermissionResult(toolName, input, result, options.onPermissionAbort);
     },
   });
 }

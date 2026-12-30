@@ -26,7 +26,8 @@ vi.mock('@/session/transport/http/sessionsHttp', async (load) => ({
 vi.mock('@/session/transport/http/sessionLegacyStateHttp', () => ({
     fetchOwnedSessionLegacyStateIds: home.peek,
 }));
-vi.mock('@/api/client/accountKvJsonTransport', () => ({
+vi.mock('@/api/client/accountKvJsonTransport', async (load) => ({
+    ...await load<typeof import('@/api/client/accountKvJsonTransport')>(),
     createCliAccountKvJsonTransport: ({ key }: { key: string }) => ({
         read: async () => home.read(key),
         compareAndSet: async (value: unknown) => {

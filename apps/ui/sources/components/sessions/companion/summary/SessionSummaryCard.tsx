@@ -291,7 +291,7 @@ const DetailRow = React.memo(function DetailRow(props: Readonly<{
                 <Text style={stylesheet.rowValueAction}>{t('sessionBoard.companion.summary.review')}</Text>
             ) : null}
             {props.onPress ? (
-                <Icon name="caret-right" size={14} color={theme.colors.text.tertiary} mirrored={I18nManager.isRTL} />
+                <Icon name={I18nManager.isRTL ? 'caret-left' : 'caret-right'} size={14} color={theme.colors.text.tertiary} />
             ) : null}
         </>
     );
@@ -315,6 +315,54 @@ const DetailRow = React.memo(function DetailRow(props: Readonly<{
     );
 });
 
+/** The Session's own question or permission, answered where it stands. */
+export function SessionSummaryAsk(props: Readonly<{
+    ask: NonNullable<SessionSummaryCardModel['needsYou']>;
+    session: Session;
+    serverId: string | null;
+    readOnly: boolean;
+    testID: string;
+}>) {
+    const { ask, session, testID } = props;
+    const serverId = props.serverId ?? session.serverId ?? null;
+    const prompts = React.useMemo(() => (ask.request.kind === 'permission'
+        ? { permissions: [ask.request], userActions: NO_PROMPTS }
+        : { permissions: NO_PROMPTS, userActions: [ask.request] }), [ask]);
+    return (
+        <SummaryPromptSource sessionId={session.id} serverId={serverId} readOnly={props.readOnly}>
+            <View style={stylesheet.rows}>
+                <SessionPendingPromptCards
+                    testID={`${testID}-ask`}
+                    sessionId={session.id}
+                    serverId={serverId ?? undefined}
+                    session={session}
+                    permissions={prompts.permissions}
+                    userActions={prompts.userActions}
+                />
+                {ask.moreCount > 0 ? (
+                    <Text testID={`${testID}-ask-more-waiting`} style={[stylesheet.quietLink, stylesheet.moreWaiting]}>
+                        {t('sessionCompanion.ask.moreWaiting', { count: ask.moreCount })}
+                    </Text>
+                ) : null}
+            </View>
+        </SummaryPromptSource>
+    );
+}
+
+/** Approvals this Session waits for; the row opens where they are decided. */
+export function SessionSummaryApprovals(props: Readonly<{
+    model: SessionSummaryCardModel;
+    destinations?: SessionSummaryDestinationHandlers;
+    testID: string;
+}>) {
+    const reducedMotion = useReducedMotionPreference();
+    const row = props.model.rows.find(entry => entry.kind === 'approvals');
+    return row ? (
+        <DetailRow row={row} approvalEmphasisSignal={0} reducedMotion={reducedMotion}
+            testID={`${props.testID}-row-approvals`} onPress={props.destinations?.[row.destination]} />
+    ) : null;
+}
+
 export const SessionSummaryCard = React.memo(function SessionSummaryCard(props: Readonly<{
     model: SessionSummaryCardModel;
     /** Exact Session context for canonical question and Action-confirmation controls. */
@@ -337,6 +385,8 @@ export const SessionSummaryCard = React.memo(function SessionSummaryCard(props: 
      * sections carry those facts).
      */
     statusInFrame?: boolean;
+    /** The host draws what waits for the person above this card (the full Overview's Needs you). */
+    needsYouAbove?: boolean;
     testID?: string;
 }>) {
     const styles = stylesheet;
@@ -356,6 +406,7 @@ export const SessionSummaryCard = React.memo(function SessionSummaryCard(props: 
         ),
         [props.density, model, props.onOpenFullSurface, props.presentation, widgetPresentation?.footprint.height],
     );
+    const detailRows = props.needsYouAbove ? visible.rows.filter(row => row.kind !== 'approvals') : visible.rows;
     const approvalCount = React.useMemo(() => (
         model.rows.find((row) => row.kind === 'approvals')?.count ?? 0
     ), [model.rows]);
@@ -378,9 +429,6 @@ export const SessionSummaryCard = React.memo(function SessionSummaryCard(props: 
             ? resolveSessionAwarenessContentLabel(model.encryption, model.contentReadFailure) ?? t('status.encryptedUnavailable')
             : null;
     const ask = model.needsYou;
-    const prompts = React.useMemo(() => (ask === null ? null : ask.request.kind === 'permission'
-        ? { permissions: [ask.request], userActions: NO_PROMPTS }
-        : { permissions: NO_PROMPTS, userActions: [ask.request] }), [ask]);
     // A host that frames the status itself (the Companion's widget frame) draws the freshness line and
     // the status words in its own header; the card then draws only the ask and its rows.
     const ownsStatus = props.statusInFrame !== true;
@@ -400,30 +448,9 @@ export const SessionSummaryCard = React.memo(function SessionSummaryCard(props: 
                 </View>
             ) : null}
 
-            {exact && ask && prompts && props.session ? (
-                <SummaryPromptSource sessionId={props.session.id} serverId={props.serverId ?? props.session.serverId ?? null}
-                    readOnly={props.readOnly === true}>
-                    <View style={styles.rows}>
-                        <SessionPendingPromptCards
-                            testID={`${testID}-ask`}
-                            sessionId={props.session.id}
-                            serverId={props.serverId ?? props.session.serverId}
-                            session={props.session}
-                            permissions={prompts.permissions}
-                            userActions={prompts.userActions}
-                        />
-                        {ask.moreCount > 0 && props.destinations?.approvals && props.readOnly !== true ? (
-                            <HappierPressable testID={`${testID}-ask-more-waiting`} accessibilityRole="link"
-                                onPress={props.destinations.approvals} style={styles.moreWaiting}>
-                                <Text style={styles.quietLink}>{t('sessionCompanion.ask.moreWaiting', { count: ask.moreCount })}</Text>
-                            </HappierPressable>
-                        ) : ask.moreCount > 0 ? (
-                            <Text testID={`${testID}-ask-more-waiting`} style={[styles.quietLink, styles.moreWaiting]}>
-                                {t('sessionCompanion.ask.moreWaiting', { count: ask.moreCount })}
-                            </Text>
-                        ) : null}
-                    </View>
-                </SummaryPromptSource>
+            {exact && ask && props.session && !props.needsYouAbove ? (
+                <SessionSummaryAsk ask={ask} session={props.session} serverId={props.serverId ?? null}
+                    readOnly={props.readOnly === true} testID={testID} />
             ) : null}
 
             {exact && ownsStatus && model.facts.length > 0 ? (
@@ -439,9 +466,9 @@ export const SessionSummaryCard = React.memo(function SessionSummaryCard(props: 
                 </View>
             ) : null}
 
-            {exact && visible.rows.length > 0 ? (
+            {exact && detailRows.length > 0 ? (
                 <View style={styles.rows}>
-                    {visible.rows.map((row) => (
+                    {detailRows.map((row) => (
                         <DetailRow
                             key={row.kind}
                             row={row}
@@ -464,7 +491,7 @@ export const SessionSummaryCard = React.memo(function SessionSummaryCard(props: 
                     style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
                 >
                     <Text style={styles.footerLabel}>{t('sessionBoard.companion.summary.moreDetails')}</Text>
-                    <Icon name="caret-right" size={14} color={theme.colors.text.link} mirrored={I18nManager.isRTL} />
+                    <Icon name={I18nManager.isRTL ? 'caret-left' : 'caret-right'} size={14} color={theme.colors.text.link} />
                 </HappierPressable>
             ) : null}
 

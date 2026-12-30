@@ -50,14 +50,17 @@ export async function readCurrentTriageConfiguredSourceInstanceV1(input: Readonl
   if (!parsed.success || parsed.data.kind !== 'read' || parsed.data.status !== 'complete') {
     return Object.freeze({ kind: 'unavailable' as const });
   }
-  const matches = parsed.data.instances.filter((record) => (
-    record.configured.instance.sourceInstanceId === input.sourceInstanceId
-    && deriveTriageConfiguredSourceInstanceDigestV1(record.configured) === input.instanceDigest
-  ));
+  const matches = parsed.data.instances.filter(record => record.configured.instance.sourceInstanceId === input.sourceInstanceId);
   const active = matches.filter(record => record.lifecycle === 'active');
-  if (active.length === 1) return Object.freeze({ kind: 'current', instance: active[0]!.configured });
-  if (input.instance !== undefined && matches.length === 1 && matches[0]?.lifecycle === 'retired') {
+  if (active.length === 1) {
+    const instance = active[0]!.configured;
+    return deriveTriageConfiguredSourceInstanceDigestV1(instance) === input.instanceDigest
+      ? Object.freeze({ kind: 'current', instance })
+      : Object.freeze({ kind: 'changed' });
+  }
+  const retired = matches.length === 1 && matches[0]?.lifecycle === 'retired' ? matches[0] : undefined;
+  if (input.instance !== undefined && retired && deriveTriageConfiguredSourceInstanceDigestV1(retired.configured) === input.instanceDigest) {
     return Object.freeze({ kind: 'retired' });
   }
-  return Object.freeze({ kind: 'changed' });
+  return Object.freeze({ kind: 'unavailable' });
 }

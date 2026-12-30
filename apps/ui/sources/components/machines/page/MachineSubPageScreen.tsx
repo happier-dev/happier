@@ -9,6 +9,7 @@ import { MachineOwnWorkflowRunsSection } from '@/components/machines/runs/Machin
 import { MachineRunsSection } from '@/components/machines/runs/MachineRunsSection';
 import { MachineSharedWorkflowRunsSection } from '@/components/machines/runs/MachineSharedWorkflowRunsSection';
 import { MachineRecentSessionsSection } from '@/components/machines/sessions/MachineRecentSessionsSection';
+import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { MachineAgentsSection } from '@/components/machines/agents/MachineAgentsSection';
@@ -16,6 +17,7 @@ import { MachineDetailsSection } from '@/components/machines/details/MachineDeta
 import { MachineDoctorPageBody } from '@/components/machines/doctorSnapshot/MachineDoctorPageBody';
 import { MachineTerminalPageBody } from '@/components/machines/terminal/MachineTerminalPageBody';
 import { MachineComputerUseSection } from '@/components/machines/computer/MachineComputerUseSection';
+import { BrowserTabGroupsBody } from '@/components/browser/tabGroups/BrowserTabGroupsPage';
 import { MachineComputerScreen } from '@/components/computer/MachineComputerScreen';
 import { MachineAlertsPage } from '@/components/machines/vitals/MachineAlertsPage';
 import { MachineDirectConnectionSection } from '@/components/settings/connections/DirectConnectionSettings';
@@ -91,7 +93,7 @@ export function MachineSubPageScreen() {
         [handleRefresh, isRefreshing],
     );
     if (!isMachineSubPageId(page)) {
-        // A page that moved into a tab (Security, Network, Sharing, Tools) opens its place there; anything else opens the machine.
+        // A page that moved into a tab (Security, Network, Sharing, Isolation, Tools) opens its place there; anything else opens the machine.
         const movedTo = machineSubPageMovedToTab(page);
         const href = movedTo && target.machineId
             ? machinePageHref({ door, target: { machineId: target.machineId, serverId: target.serverId || undefined }, tab: movedTo })
@@ -110,7 +112,8 @@ export function MachineSubPageScreen() {
                 title={t(MACHINE_SUB_PAGE_TITLE_KEYS[page])}
                 back={!pageHref ? null : { label: backLabel, onPress: goBack, testID: `machine-sub-page-back-${page}` }}
                 description={page === 'agents' ? t('machineAgents.sectionDescription')
-                    : target.machine && page === 'computer' ? t('computerUse.providers.pageDescription', { machine: target.machineSentenceName }) : null}
+                    : target.machine && page === 'computer' ? t('computerUse.providers.pageDescription', { machine: target.machineSentenceName })
+                    : target.machine && page === 'browser' ? t('browserPresence.tabGroups.pageDescription', { machine: target.machineSentenceName }) : null}
             />
             {target.machine ? (
                 <MachineSubPageBody page={page} target={target} machine={target.machine} refreshKey={refreshKey} />
@@ -156,6 +159,8 @@ function MachineSubPageBody(props: Readonly<{
                     voiceTargetKind={voiceSummon === 'window' || voiceSummon === 'display' ? voiceSummon : undefined} />
                 <MachineComputerUseSection serverId={serverId} machineId={machine.id} machineName={target.machineSentenceName} online={target.online === true} />
             </>;
+        case 'browser':
+            return <BrowserTabGroupsBody underPageHead serverId={serverId} machineId={machine.id} machineName={target.machineSentenceName} />;
         case 'connection':
             return <MachineDirectConnectionSection serverId={serverId} machineId={machine.id} machineName={target.machineSentenceName} />;
         case 'doctor':
@@ -183,8 +188,9 @@ function MachineWorkRunsBody(props: Readonly<{ machine: Machine; serverId: strin
             <MachineOwnWorkflowRunsSection machineId={props.machine.id} serverId={props.serverId} lifetime={lifetime} />
             <MachineRunsSection machine={props.machine} serverId={props.serverId} online={props.online}
                 isServerSwitching={props.isServerSwitching} refreshKey={props.refreshKey} />
-            {canManage ? (
-                <MachineSharedWorkflowRunsSection machineId={props.machine.id} lifetime={lifetime} refreshKey={props.refreshKey} />
+            {canManage && lifetime ? (
+                <MachineSharedWorkflowRunsSection key={JSON.stringify([serverAccountScopeKeySuffix(lifetime.scope), props.machine.id])}
+                    machineId={props.machine.id} lifetime={lifetime} refreshKey={props.refreshKey} />
             ) : null}
         </>
     );

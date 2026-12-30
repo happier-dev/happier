@@ -12,6 +12,7 @@ import {
     type NotificationsSettingsV1} from '@happier-dev/protocol/account/settings/accountSettings';
 import { DEFAULT_ATTENTION_DEVICE_OVERRIDES_V1 } from '@/sync/domains/settings/attentionDeviceOverridesV1';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
+import { renderWithBoundAccountSettings } from '@/dev/testkit/harness/renderWithBoundAccountSettings';
 import { renderSettingsView } from '@/dev/testkit/harness/settingsViewHarness';
 import { installBrowserNotificationApiStub } from '@/dev/testkit/mocks/browserNotification';
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
@@ -22,7 +23,8 @@ import { prepareLegacyNotificationChannelCatalogV1 } from '@happier-dev/protocol
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { DEFAULT_NOTIFICATION_CHANNEL_TOPICS_V1 } from '@happier-dev/protocol/account/settings/notificationChannels';
 import { loadNotificationsSettingsActionExecutorForTests, restoreNotificationsSettingsCatalog } from './notificationsSettingsCatalogTestHarness';
-import { clearActiveUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
+import { clearActiveUnsavedChangesGuard, runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
+import type { AlertButton } from '@/modal/types';
 import type { LiveActivityRemoteUpdateCapabilityDiagnostics } from '@happier-dev/protocol/activity/live/remoteUpdateCapabilities';
 
 const nativePickerInstalled = vi.hoisted(() => ({ value: false }));
@@ -269,7 +271,23 @@ Object.assign(notificationsNativeBoundary.UIManager, {
 vi.mock('@/utils/platform/desktopHost', async importOriginal => ({
     ...(await importOriginal<typeof import('@/utils/platform/desktopHost')>()),
     isDesktopHost: () => tauriDesktopState.value,
+    desktopHostKind: () => tauriDesktopState.value ? 'tauri' : null,
 }));
+
+vi.mock('@tauri-apps/api/core', async importOriginal => {
+    const actual = await importOriginal<typeof import('@tauri-apps/api/core')>();
+    const nativeValues = new Map<string, string>();
+    return {
+        ...actual,
+        invoke: async (command: string, args: { key: string; value?: string }) => {
+            if (command === 'desktop_secure_storage_read') return nativeValues.get(args.key) ?? null;
+            if (command === 'desktop_secure_storage_write' && args.value !== undefined) nativeValues.set(args.key, args.value);
+            else if (command === 'desktop_secure_storage_remove') nativeValues.delete(args.key);
+            else throw new Error(`Unexpected Tauri command: ${command}`);
+            return null;
+        },
+    };
+});
 
 vi.mock('expo-notifications', async importOriginal => ({
     ...(await importOriginal<Record<string, unknown>>()),
@@ -293,9 +311,10 @@ vi.mock('@/activity/notifications/sounds/notificationSoundLibrary', async import
     return { ...actual, BUNDLED_NOTIFICATION_SOUND_ASSETS: assets };
 });
 
-vi.mock('@/activity/notifications/channels/tauriNotificationPlugin', () => ({
+vi.mock('@tauri-apps/plugin-notification', () => ({
     isPermissionGranted: tauriIsPermissionGrantedMock,
     requestPermission: tauriRequestPermissionMock,
+    sendNotification: vi.fn(),
 }));
 
 // The page renders through the real list rows, segmented controls and switches.
@@ -397,7 +416,7 @@ async function openNotificationsScreen(entry: 'settings' | 'personalize' = 'sett
         storage.getState().applyReady();
         content = <><PushNotificationPermissionPrimingRuntime />{content}</>;
     }
-    const screen = await renderSettingsView(content);
+    const screen = await renderWithBoundAccountSettings(renderSettingsView, content, fixture);
     disposeScreen = screen.unmount;
     const { refreshNotificationChannelCatalog } = await import('@/sync/engine/settings/notificationChannelCatalogEngine');
     await act(async () => { await refreshNotificationChannelCatalog(fixture!.scope); });
@@ -789,7 +808,7 @@ describe('NotificationsSettingsView', () => {
         const screen = await openNotificationsScreen();
         await selectFromMenu(screen, 'settings-notifications-sounds-event-task_failed-menu', 'chime');
         await vi.waitFor(() => expect(playNotificationAudioMock).toHaveBeenCalledTimes(1));
-        expect(playNotificationAudioMock).toHaveBeenCalledWith(BUNDLED_NOTIFICATION_SOUND_ASSETS.chime(), 0.4);
+        expect(playNotificationAudioMock).toHaveBeenCalledWith(BUNDLED_NOTIFICATION_SOUND_ASSETS.chime(), 0.4, expect.any(AbortSignal));
         await selectFromMenu(screen, 'settings-notifications-sounds-event-task_failed-menu', 'none');
         expect(readPolicy().sounds.eventSoundIds.task_failed).toBe('none');
         expect(playNotificationAudioMock).toHaveBeenCalledTimes(1);
@@ -1313,6 +1332,24 @@ describe('NotificationsSettingsView', () => {
         expect(modalAlertMock).not.toHaveBeenCalled();
     });
 
+    it('keeps the zone this device already chose when its schedule becomes Nightly', async () => {
+        localSettingsState.attentionDeviceOverridesV1 = {
+            ...localSettingsState.attentionDeviceOverridesV1,
+            quietHoursOverride: { mode: 'custom', timezone: 'UTC', windows: [{ startLocalTime: '12:00', endLocalTime: '13:00' }] },
+        };
+        settingsState.attentionDeliveryPolicyV1 = {
+            ...settingsState.attentionDeliveryPolicyV1,
+            quietHours: { enabled: true, timezone: 'Europe/Amsterdam', windows: [{ startLocalTime: '23:00', endLocalTime: '05:00' }] },
+        };
+        const screen = await openNotificationsScreen();
+        await act(async () => {
+            screen.pressRow('settings-notifications-quiet-hours-device:nightly');
+        });
+        await vi.waitFor(() => expect(storage.getState().localSettings.attentionDeviceOverridesV1.quietHoursOverride).toEqual({
+            mode: 'custom', timezone: 'UTC', windows: [{ startLocalTime: '22:00', endLocalTime: '07:00' }],
+        }));
+    });
+
     it('writes custom device quiet-hours overrides through canonical local settings', async () => {
 
         const screen = await openNotificationsScreen();
@@ -1389,6 +1426,60 @@ describe('NotificationsSettingsView', () => {
         await act(async () => screen.pressRow('settings-notifications-quiet-hours-account-edit'));
         expect(screen.findByTestId(prefix + '-window-0-start')?.props.value).toBe('23:00');
         expect(screen.findByTestId(prefix + '-timezone')?.props.value).toBe('UTC');
+    });
+
+    it('shows an invalid quiet-hours time zone on blur before Save', async () => {
+        settingsState.attentionDeliveryPolicyV1 = {
+            ...settingsState.attentionDeliveryPolicyV1,
+            quietHours: { enabled: true, timezone: 'UTC', windows: [{ startLocalTime: '23:00', endLocalTime: '05:00' }] },
+        };
+        const screen = await openNotificationsScreen();
+        await act(async () => screen.pressRow('settings-notifications-quiet-hours-account-edit'));
+        const id = 'settings-notifications-quiet-hours-account-editor-timezone';
+        await act(async () => screen.changeTextByTestId(id, 'QA/Invalid'));
+        expect(screen.findByTestId(id + '.error')).toBeNull();
+        await act(async () => screen.findByTestId(id)!.props.onBlur?.());
+        expect(screen.findByTestId(id + '.error')).not.toBeNull();
+        expect(screen.findByTestId(id)?.props.value).toBe('QA/Invalid');
+        await act(async () => screen.changeTextByTestId(id, 'Europe/Amsterdam'));
+        await act(async () => screen.findByTestId(id)!.props.onBlur?.());
+        expect(screen.findByTestId(id + '.error')).toBeNull();
+        expect(fixture!.settingsWrites).toEqual(settingsWritesBeforeControl);
+    });
+
+    it('guards Back for a changed quiet-hours draft and leaves a clean draft unprompted', async () => {
+        settingsState.attentionDeliveryPolicyV1 = {
+            ...settingsState.attentionDeliveryPolicyV1,
+            quietHours: { enabled: true, timezone: 'UTC', windows: [{ startLocalTime: '23:00', endLocalTime: '05:00' }] },
+        };
+        const screen = await openNotificationsScreen();
+        await act(async () => screen.pressRow('settings-notifications-quiet-hours-account-edit'));
+        const back = vi.fn<() => void>();
+        expect(await runGuardedNavigation(back, 'history')).toBe(true);
+        expect(back).toHaveBeenCalledOnce();
+        expect(modalAlertMock).not.toHaveBeenCalled();
+        back.mockClear();
+
+        const id = 'settings-notifications-quiet-hours-account-editor-timezone';
+        await act(async () => screen.changeTextByTestId(id, 'QA/Invalid'));
+        let leaving: true | Promise<boolean> | undefined;
+        await act(async () => { leaving = runGuardedNavigation(back, 'history'); });
+        expect(modalAlertMock).toHaveBeenCalledOnce();
+        expect(back).not.toHaveBeenCalled();
+        const buttons: AlertButton[] = modalAlertMock.mock.lastCall?.[2];
+        await act(async () => { buttons.find(button => button.style === 'cancel')!.onPress!(); });
+        expect(await leaving).toBe(false);
+        expect(screen.findByTestId(id)?.props.value).toBe('QA/Invalid');
+        expect(back).not.toHaveBeenCalled();
+
+        await act(async () => { leaving = runGuardedNavigation(back, 'history'); });
+        const discardButtons: AlertButton[] = modalAlertMock.mock.lastCall?.[2];
+        await act(async () => { discardButtons.find(button => button.style === 'destructive')!.onPress!(); });
+        expect(await leaving).toBe(true);
+        expect(back).toHaveBeenCalledOnce();
+        expect(fixture!.settingsWrites).toEqual(settingsWritesBeforeControl);
+        await act(async () => screen.pressRow('settings-notifications-quiet-hours-account-edit'));
+        expect(screen.findByTestId(id)?.props.value).toBe('UTC');
     });
 
     it('clears a device schedule weekday restriction through the shared Every day choice', async () => {
@@ -1630,9 +1721,9 @@ describe('NotificationsSettingsView', () => {
         expect(fixture!.readRecord().channels[0]?.enabled).toBe(false);
     });
 
-    it('requests native permission from Enable through the admitted permission owner', async () => {
+    it('requests native permission from Enable without a question of its own', async () => {
         disableRemotePush();
-        modalConfirmMock.mockResolvedValue(true);
+        modalConfirmMock.mockResolvedValue(false);
         const screen = await openNotificationsScreen();
         await act(async () => {
             await requireRow(screen, 'settings-notifications-push-enabled').props.rightElement.props.onValueChange(true);
@@ -1651,7 +1742,7 @@ describe('NotificationsSettingsView', () => {
         expect(screen.findByTestId('personalize-notifications-preview')).toBeTruthy();
         expect(screen.findByTestId('personalize-notifications-allow')).toBeTruthy();
         getPushPermissionsMock.mockResolvedValue({ status: 'denied', granted: false, canAskAgain: true });
-        modalConfirmMock.mockResolvedValue(true);
+        modalConfirmMock.mockResolvedValue(false);
         await act(async () => { screen.pressRow('personalize-notifications-allow'); });
         await vi.waitFor(() => expect(requestPushPermissionsMock).toHaveBeenCalledOnce());
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('personalize.notificationsAllowed'));

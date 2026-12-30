@@ -75,6 +75,52 @@ describe('Team artifact reference review', () => {
         expect(role.instructions[0]).toMatchObject({ ref: { serverId: 'other-home' } });
     });
 
+    it.each([
+        'agent:happier.agent.custom-acp/custom-acp:definition:private-agent',
+        'backend:private-agent:configured:local',
+    ])('starts a copied Role with the recipient defaults after leaving out %s', async (agentTargetKey) => {
+        const { RoleArtifactV1Schema } = await import('../prompts/roles/roleArtifactV1.js');
+        const { buildBackendTargetKeyV2 } = await import('../backends/targets/backendTargetRefV2.js');
+        const { resolveSessionStartV1 } = await import('../sessions/creation/resolveSessionStartV1.js');
+        const role = RoleArtifactV1Schema.parse({
+            name: 'Release reviewer', runsAs: { kind: 'session' }, workspaceWrites: 'allow', secondOpinion: 'off', enabled: true,
+            instructions: [], engine: { agentTargetKey, modelId: 'private-model', providerConnectionId: 'private-connection' },
+        });
+        const references = await reviewTeamArtifactReferencesV1({
+            teamId: 'team-release', references: collectRoleTeamReferencesV1(role, 'team-release'),
+            list: async () => ({ items: [] }),
+        });
+        expect(references.map(({ what }) => what)).toEqual(['agent', 'model']);
+        const copy = RoleArtifactV1Schema.parse(applyTeamArtifactReferenceChoicesV1(role, references, [null, null], rowTitles));
+        expect(copy.engine).toBeUndefined();
+        expect(role.engine?.agentTargetKey).toBe(agentTargetKey);
+
+        const target = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+        const routing = { target, key: buildBackendTargetKeyV2(target) };
+        const started = resolveSessionStartV1({
+            composer: {}, managed: {}, account: { target: routing },
+            role: { ok: true, selection: { ...copy, roleId: 'team-reviewer' } },
+            routingFor: key => key === routing.key ? routing : undefined,
+        });
+        expect(started).toMatchObject({ ok: true, provenance: { target: 'account' }, fields: { agentTarget: target } });
+    });
+
+    it('keeps the Role Agent and native model when only a private connection is left out', async () => {
+        const { RoleArtifactV1Schema } = await import('../prompts/roles/roleArtifactV1.js');
+        const agentTargetKey = 'agent:happier.agent.codex/codex';
+        const role = RoleArtifactV1Schema.parse({
+            name: 'Release reviewer', runsAs: { kind: 'session' }, workspaceWrites: 'allow', secondOpinion: 'off', enabled: true,
+            instructions: [], engine: { agentTargetKey, modelId: 'review-model', providerConnectionId: 'private-connection' },
+        });
+        const references = await reviewTeamArtifactReferencesV1({
+            teamId: 'team-release', references: collectRoleTeamReferencesV1(role, 'team-release'),
+            list: async () => ({ items: [] }),
+        });
+        expect(references.map(({ what }) => what)).toEqual(['model']);
+        const copy = RoleArtifactV1Schema.parse(applyTeamArtifactReferenceChoicesV1(role, references, [null], rowTitles));
+        expect(copy.engine).toEqual({ agentTargetKey, modelId: 'review-model' });
+    });
+
     it('keeps no name of a Role left out of a Crew', async () => {
         const { CrewArtifactV1Schema } = await import('../sessions/crews/crewArtifactV1.js');
         const crew = CrewArtifactV1Schema.parse({ name: 'Release crew', members: [
@@ -148,6 +194,45 @@ describe('Team artifact reference review', () => {
         expect(copy.extraEnvironmentVariables).toEqual([]);
         expect(copy.envVarRequirements).toEqual(preset.envVarRequirements);
         expect(preset.extraEnvironmentVariables).toHaveLength(1);
+    });
+
+    it('offers only startable Crews when replacing what a Preset starts as', async () => {
+        const { LaunchProfileV2Schema } = await import('../profiles/v2/schema.js');
+        const { buildCrewArtifactHeaderV1, CrewArtifactV1Schema } = await import('../sessions/crews/crewArtifactV1.js');
+        const { openCrewStartDocumentsV1 } = await import('../sessions/crews/openCrewStartDocumentsV1.js');
+        const preset = LaunchProfileV2Schema.parse({
+            v: 3, id: 'release', name: 'Release', createdAt: 0, updatedAt: 0,
+            startsAs: { kind: 'crew', crewId: 'private-crew' },
+        });
+        const draft = CrewArtifactV1Schema.parse({ name: 'Draft crew', members: [] });
+        const ready = CrewArtifactV1Schema.parse({
+            name: 'Release crew', lead: { rowId: 'release-lead', label: 'Lead', as: 'session', job: '' }, members: [],
+        });
+        const list = async () => ({ items: [
+            { artifactId: 'draft', header: buildCrewArtifactHeaderV1(draft), sharedWithTeamScope: 'team' as const },
+            { artifactId: 'ready', header: buildCrewArtifactHeaderV1(ready), sharedWithTeamScope: 'team' as const },
+        ] });
+        const review = await reviewTeamArtifactReferencesV1({
+            teamId: 'team-release', references: collectPresetTeamReferencesV1(preset, 'team-release'), list,
+        });
+        expect(review.map(({ replacements }) => replacements)).toEqual([[{ id: 'ready', title: 'Release crew' }]]);
+        const copy = LaunchProfileV2Schema.parse(applyTeamArtifactReferenceChoicesV1(preset, review, [review[0]!.replacements[0]!], rowTitles));
+        expect(copy.startsAs).toEqual({ kind: 'crew', crewId: 'ready' });
+        await expect(openCrewStartDocumentsV1({
+            kind: 'session', crewId: copy.startsAs?.kind === 'crew' ? copy.startsAs.crewId : undefined,
+        }, {
+            roles: {},
+            openCrew: async crewId => ({ ok: true, crew: crewId === 'ready' ? ready : draft, revision: { headerVersion: 1, bodyVersion: 1 } }),
+            openPreset: async () => { throw new Error('Unexpected nested Preset'); },
+        })).resolves.toMatchObject({ ok: true, startedCrewRow: { rowId: 'release-lead' } });
+
+        const editedCrew = CrewArtifactV1Schema.parse({ ...draft, members: [{
+            rowId: 'member', label: 'Member', as: 'session', job: '', setup: { kind: 'crew', crewId: 'private-crew', crewName: 'Private crew' },
+        }] });
+        const editReview = await reviewTeamArtifactReferencesV1({
+            teamId: 'team-release', references: collectCrewTeamReferencesV1(editedCrew, 'team-release'), list,
+        });
+        expect(editReview.map(({ replacements }) => replacements.map(({ id }) => id))).toEqual([['ready']]);
     });
 
     it('opens no catalog when a draft has no references', async () => {

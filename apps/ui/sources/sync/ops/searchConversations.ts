@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { isMemorySessionSearchHitV1, type MemorySearchQueryV1 } from '@happier-dev/protocol/memory/memorySearch';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
@@ -5,7 +6,7 @@ import { resolveExternalSessionsSourceKeyForDeclaration } from '@happier-dev/pro
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { storage } from '@/sync/domains/state/storage';
 import { readAccountSettingsForScope } from '@/sync/domains/state/accountSettingsPersistence';
-import { fetchMachineRows } from '@/sync/engine/machines/syncMachines';
+import { fetchMachineRows, isMachineRowOwnedBy } from '@/sync/engine/machines/syncMachines';
 import { isMachineVisibleForSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { ensureSessionMetadataInventoryForServerAccountScope } from '@/sync/domains/session/fetchSessionMetadataInventoryForServerAccountScope';
 import { readSessionListRowsForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
@@ -60,7 +61,7 @@ export async function readConversationSearchSources(input: Readonly<{
                     sourceKey: resolveExternalSessionsSourceKeyForDeclaration(declaration, option.source),
                     contentSearch: resolveExternalSessionBrowseContentSearchSupported({ providerId: agentId, source: option.source, projection }) }] : [];
             }));
-    } finally { await authority?.release(); }
+    } finally { await releaseCompletedServerRequest(authority); }
 }
 
 /** One exact Account-bound operation shared by the palette, History hooks and mounted Actions. */
@@ -88,7 +89,7 @@ export async function searchConversationsForAccount(input: Readonly<{
     let authority: Awaited<ReturnType<typeof captureMemorySearchSessionReadAuthority>> | null = null;
     try {
         controller.signal.throwIfAborted();
-        let inventory: readonly Readonly<{ id: string; active: boolean; activeAt?: number }>[] =
+        let inventory: readonly Readonly<{ id: string; active: boolean; activeAt?: number; isShared?: boolean }>[] =
             resolveVisibleMachinesForActiveServerFromState(storage.getState(), { serverId });
         if (inventory.length === 0 && input.machineIds?.length !== 0 && input.query.query.trim()
             && (input.providers.daemonEnabled || input.mode === 'standard' || input.mode === 'auto')) {
@@ -99,24 +100,25 @@ export async function searchConversationsForAccount(input: Readonly<{
             inventory = (await fetchMachineRows({ credentials, daemonStateScope: 'active',
                 readTransport: authority.readTransport, signal: controller.signal,
                 request: (path, init) => authority!.request(path, { ...init, signal: controller.signal }),
-            })).filter(isMachineVisibleForSelection);
+            })).filter(row => isMachineVisibleForSelection(row) && isMachineRowOwnedBy(row, accountId));
             controller.signal.throwIfAborted();
         }
-        const machines = input.machineIds === undefined ? inventory : [...new Set(input.machineIds)]
-            .map(id => inventory.find(machine => machine.id === id) ?? { id, active: false });
-        let query = input.query;
-        const homeSessions = input.providers.homeSessions && input.machineIds?.length !== 0;
-        if (homeSessions && input.machineIds && query.query.trim() && (!query.corpora || query.corpora.includes('sessions'))) {
+        // Memory and other conversations of a shared Machine are its owner's: there is nothing to ask there.
+        const machines = (input.machineIds === undefined ? inventory : [...new Set(input.machineIds)]
+            .map(id => inventory.find(machine => machine.id === id) ?? { id, active: false, isShared: undefined }))
+            .filter(machine => machine.isShared !== true);
+        const { query, machineIds } = input;
+        const homeSessions = input.providers.homeSessions && machineIds?.length !== 0;
+        const readHomeEligibleSessionIds = machineIds ? async () => {
             await ensureSessionMetadataInventoryForServerAccountScope({ scope: input.accountLifetime.scope,
                 accountLifetime: input.accountLifetime, signal: controller.signal });
             controller.signal.throwIfAborted();
-            const ids = new Set(input.machineIds);
-            const eligibleSessionIds = Object.values(readSessionListRowsForServerId(storage.getState().sessionListRowsByServerId, serverId) ?? {})
+            const ids = new Set(machineIds);
+            return Object.values(readSessionListRowsForServerId(storage.getState().sessionListRowsByServerId, serverId) ?? {})
                 .filter(row => typeof row.metadata?.machineId === 'string' && ids.has(row.metadata.machineId))
                 .map(row => row.id).filter(id => !query.eligibleSessionIds || query.eligibleSessionIds.includes(id));
-            query = { ...query, eligibleSessionIds };
-        }
-        const result = await searchConversations({ serverId, accountId, query,
+        } : undefined;
+        const result = await searchConversations({ serverId, accountId, query, readHomeEligibleSessionIds,
             machines: machines.map(machine => ({ id: machine.id, online: isMachineReachable(input.accountLifetime.scope, machine) })),
             retryUnreachableMachines: input.retryUnreachableMachines,
             // Temporary (rpc-lost-ack-1028): restores the pre-perf-r337 Machine cap so search
@@ -152,6 +154,6 @@ export async function searchConversationsForAccount(input: Readonly<{
     } finally {
         retirement.dispose();
         input.signal?.removeEventListener('abort', abort);
-        await authority?.release();
+        await releaseCompletedServerRequest(authority);
     }
 }

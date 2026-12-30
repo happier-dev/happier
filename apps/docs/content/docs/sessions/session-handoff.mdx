@@ -114,8 +114,9 @@ isn't possible is refused before anything stops.
 
 In 0.3 development builds, the Happier app moves a hosted session from or to somebody
 else's machine using a recap when your account is encrypted, or when your account is plain
-and your access to that machine is **Can use**. For a plain account with **Can manage**,
-the native handoff can transfer the Agent's own conversation.
+and your access to that machine is **Can use** or **Restricted**. For a plain account with
+**Can manage** and full access, the native handoff can transfer the Agent's own conversation.
+From the CLI, a native move to a Restricted machine is refused while the session still runs.
 
 The app shows when it will use a recap before you confirm. The Agent's own conversation
 stays on the first machine, and all your messages stay in the session. The recap comes
@@ -124,7 +125,7 @@ Encrypted starts use the same size setting. Your waiting messages, the model, th
 mode and the AI account you chose go along. The Agent starts with your next message, or right
 away if one is waiting.
 
-- Files aren't copied. The project must already be on the other machine.
+- When moving an encrypted hosted session from your own computer to someone else's, you can copy files once or keep the folders in sync if you have **Can manage** and full access on the other computer. To leave files where they are, choose the recap without files.
 - If the session began as a fork, the messages from before the fork aren't in the recap.
 - You can move the session back. If your own machine still has the agent's conversation, the
   agent goes on there and reads only what was said since.
@@ -262,8 +263,10 @@ in front of you:
 Advanced is also where workspace content selection and ignored-file handling live.
 
 If a sync relationship already exists between these two folders, it appears in the same menu
-by name and endpoints, showing the mode it was actually created with. Pick it to continue
-that relationship instead of creating a second one.
+by name and endpoints, showing the mode it was actually created with. When it is the only
+direct link to the computer you choose, Happier fills in its folder and uses it. This also
+works when the link belongs to a folder that contains the session's Project. With several
+links, pick the folder yourself.
 
 On the 0.3 development line, an existing linked destination can also appear as **Use linked
 workspace · via** the hub machine. For example, a session on C can move to B through its
@@ -279,10 +282,14 @@ that preparation.
 ### A folder on another person's computer
 
 On the 0.3 development line, you can also move files to a computer that belongs to somebody
-else. You need **Can manage** on that computer. If the files come from a computer that isn't
-yours either, you need **Can manage** there too. The folder you name doesn't have to be one of
-the owner's Projects, and their Projects stay as they are. This doesn't apply to an encrypted
-account: its session moves with a recap and without files, as described above.
+else. You need **Can manage** and full access on that computer. If the files come from a computer that isn't
+yours either, you need **Can manage** there too. The folder you choose can be outside the
+owner's Projects, and their Projects stay as they are. The owner can read the files you send
+and see what the Agent does on their computer. If your account is encrypted, a hosted session
+from your own computer moves by recap. You can copy files once, keep the folders in sync, or
+leave the files where they are. When you return to your own computer, an existing two-way
+link can keep the folders in sync during the move. A return without that link, or a recap between
+two other people's computers, leaves the files where they are.
 
 If your access to that computer ends, a sync link you made there stops and both sides keep
 their files. If one of the computers runs an older version, Happier can ask you to update it

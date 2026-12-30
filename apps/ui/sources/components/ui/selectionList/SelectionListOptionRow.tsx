@@ -30,6 +30,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { resolveHappierCollectionTreeChildIndentPx, useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 
 import { Item } from '@/components/ui/lists/Item';
+import { buildActionRowAccessibilityLabel } from '@/components/ui/lists/actionRowAccessibility';
 import { ListOptionPressable } from '@/components/ui/lists/listOptionSetPosition';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
@@ -299,11 +300,6 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
   const rowSurfaceDataSet = rowSurface ? { ...rowSurface, state: rowSurface.state ?? 'default' } : undefined;
   const labelSurfaceDataSet = labelSurface ? { ...labelSurface, state: labelSurface.state ?? 'default' } : undefined;
   const labelContent = renderSelectionListAccessory(props.option.labelContent);
-  const optionAccessibilityLabel =
-    props.measureMode === true
-      ? undefined
-      : (props.option.renderAccessibilityLabel?.() ??
-        props.option.accessibilityLabel);
   const subtitleContent = renderSelectionListAccessory(
     props.option.subtitleContent,
   );
@@ -349,6 +345,10 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
     : undefined;
   const displayedSubtitle = expandedVisual != null && props.option.hideSubtitleWhenExpanded === true
     ? undefined : subtitleContent ?? props.option.subtitle;
+  const optionAccessibilityLabel = props.measureMode === true
+    ? undefined
+    : props.option.renderAccessibilityLabel?.() ?? props.option.accessibilityLabel
+      ?? (labelContent != null ? buildActionRowAccessibilityLabel([optionLabel, displayedSubtitle]) : undefined);
   // A row drawn by Item takes its disclosure as its own bottom content, on the title edge (one inset owner).
   const expandedUnderTitle = expandedVisual != null && props.option.expandedContentInset === 'text'
     && props.option.content === undefined;

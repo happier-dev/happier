@@ -35,6 +35,11 @@ installSettingsViewCommonModuleMocks({
     },
 });
 
+// The test tools already load the shared creation words; the words are replaced before that.
+vi.mock('@/text', async () => {
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    return createTextModuleMock();
+});
 vi.mock('@/utils/files/nativePickImages', () => ({ nativePickImages: pickImages }));
 vi.mock('expo-file-system', () => ({
     File: class {
@@ -123,7 +128,12 @@ describe('TeamCreateScreen', () => {
         harness.answer(home, ELIGIBILITY_PATH, { body: { teamsEnabled: true, createTeam: true, createTeamForChosenAccount: false } });
         await harness.requireUiApproval(home, 'teams.create');
         const { Modal } = await import('@/modal');
-        vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
+        // Creating a Team is asked with its details, not as one bare question.
+        const declined = vi.fn();
+        vi.mocked(Modal.show).mockImplementationOnce((config) => {
+            queueMicrotask(() => { declined(); (config.props as { onAnswer: (confirmed: boolean) => void }).onAnswer(false); });
+            return 'creation-review';
+        });
         const screen = await renderCreate();
         await vi.waitFor(() => expect(screen.findByTestId('teams-create-name')).not.toBeNull());
         act(() => {
@@ -131,9 +141,10 @@ describe('TeamCreateScreen', () => {
             screen.changeTextByTestId('teams-create-description', 'Shared dev boxes');
         });
         await screen.pressByTestIdAsync('teams-create-submit');
+        await vi.waitFor(() => expect(declined).toHaveBeenCalledOnce());
+        await vi.waitFor(() => expect(screen.findByTestId('teams-create-submit')?.props.disabled).toBe(false));
         expect(screen.findByTestId('teams-create-name')?.props.value).toBe('Platform');
         expect(screen.findByTestId('teams-create-description')?.props.value).toBe('Shared dev boxes');
-        expect(screen.findByTestId('teams-create-submit')?.props.disabled).toBe(false);
         expect(screen.getTextContent()).not.toContain('teams.errors.forbidden');
         expect(screen.getTextContent()).not.toContain('teams.errors.generic');
         expect(screen.getTextContent()).not.toContain('voiceSurface.actionCanceled');

@@ -4,9 +4,12 @@ import type { ThreeWayTextChoiceV1, ThreeWayTextComparisonV1 } from './threeWayT
 export * from './threeWayTextSchemas.js';
 
 export function resolveThreeWayTextV1(comparison: ThreeWayTextComparisonV1, choices: Readonly<Record<string, ThreeWayTextChoiceV1>> = {}): string {
+  // Two unterminated last lines stay two lines, in the text's own line-end style.
+  const both = (mine: string, theirs: string): string => mine && theirs && !mine.endsWith('\n')
+    ? mine + (comparison.segments.some(segment => /\r\n/u.test(segment.base + segment.mine + segment.theirs)) ? '\r\n' : '\n') + theirs : mine + theirs;
   return comparison.segments.map(segment => segment.kind === 'theirs' ? segment.theirs
     : segment.kind !== 'conflict' || choices[segment.index] === undefined || choices[segment.index] === 'mine' ? segment.mine
-      : choices[segment.index] === 'both' ? segment.mine + segment.theirs : segment.theirs).join('');
+      : choices[segment.index] === 'both' ? both(segment.mine, segment.theirs) : segment.theirs).join('');
 }
 export function compareThreeWayTextV1(base: string, mine: string, theirs: string): ThreeWayTextComparisonV1 {
   // Tokens include their terminator: CRLF, trailing LF and an absent final LF remain content.
@@ -31,7 +34,10 @@ export function compareThreeWayTextV1(base: string, mine: string, theirs: string
     if (pending) result.push(pending);
     return result;
   };
-  const overlaps = (a: Edit, b: Edit): boolean => a.start === a.end
+  // An insertion belongs to the replacement before it when that one no longer ends its line.
+  const joins = (insertion: Edit, replacement: Edit): boolean => insertion.start === insertion.end && insertion.start === replacement.end
+    && replacement.start < replacement.end && replacement.replacement.at(-1)?.endsWith('\n') === false;
+  const overlaps = (a: Edit, b: Edit): boolean => joins(a, b) || joins(b, a) ? true : a.start === a.end
     ? b.start === b.end ? a.start === b.start : b.start < a.start && a.start < b.end
     : b.start === b.end ? a.start < b.start && b.start < a.end : a.start < b.end && b.start < a.end;
   const groups: Edit[][] = [];

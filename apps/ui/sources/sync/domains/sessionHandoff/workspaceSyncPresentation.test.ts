@@ -18,6 +18,17 @@ function failure(message: string, code: string) {
 }
 
 describe('workspaceSyncPresentation', () => {
+    it.each([
+        ['workspace_sync_topology_invalid', 'workspaceSync.error.topologyInvalid'],
+        ['endpoint_unavailable', 'workspaceSync.error.machineCarrierUnavailable'],
+        ['grant_endpoint_mismatch', 'workspaceSync.error.machineCarrierUnavailable'],
+        ['grant_unknown_key', 'workspaceSync.error.machineCarrierUnavailable'],
+        ['home_binding_missing', 'workspaceSync.error.machineCarrierUnavailable'],
+        ['machines_unreachable_no_relay', 'workspaceSync.error.machinesUnreachableNoRelay'],
+    ] as const)('shows existing handoff copy for %s and puts its code in Details', (code, key) => {
+        expect(presentWorkspaceSyncFailure({ ok: false, errorCode: code })).toMatchObject(failure(t(key), code));
+    });
+
     it('keeps the redacted originating create message under Technical details', () => {
         const error = { code: 'workspace_sync_unavailable', error: 'Native create failed: no space left on device; token=fixture-sync-secret',
             requestId: 'private-request-reference', failureCause: { phase: 'dispatch', errorClass: 'Error',
@@ -28,6 +39,21 @@ describe('workspaceSyncPresentation', () => {
         expect(JSON.stringify(presented)).not.toContain('fixture-sync-secret');
         expect(presented?.message).not.toContain('private-request-reference');
         expect(presented?.technicalDetails).toContainEqual(expect.objectContaining({ key: 'requestId', value: 'private-request-reference' }));
+    });
+
+    it('shows how to repair a computer whose endpoint proof could not be verified', () => {
+        const code = 'machine_endpoint_proof_required';
+        expect(presentWorkspaceSyncFailure({ ok: false, errorCode: code })).toMatchObject(failure(
+            expect.stringMatching(/update Happier.*add.*again/iu), code,
+        ));
+    });
+
+    it('names the refused nested repository in the copy failure', () => {
+        const code = 'workspace_file_unsupported';
+        const message = 'packages/inner is a separate Git repository inside this folder. Copy it separately.';
+        for (const error of [new RpcError(message, code), { ok: false, errorCode: code, error: message }]) {
+            expect(presentWorkspaceSyncFailure(error)).toMatchObject(failure(message, code));
+        }
     });
 
     it('says that earlier files wait beside the folder and names it under Technical details', () => {
@@ -119,12 +145,13 @@ describe('workspaceSyncPresentation', () => {
         expect(resolveWorkspaceSyncErrorTranslationKey('target_bootstrap_required')).toBe('workspaceSync.error.destinationNeedsPreparation');
         expect(resolveWorkspaceSyncErrorTranslationKey('git_selection_unavailable')).toBe('workspaceSync.error.gitPreparationFailed');
         expect(resolveWorkspaceSyncErrorTranslationKey('root_changed')).toBe('workspaceSync.error.rootNoLongerAuthorized');
+        expect(resolveWorkspaceSyncErrorTranslationKey('workspace_root_unsafe')).toBe('workspaceSync.error.rootUnusable');
         expect(resolveWorkspaceSyncErrorTranslationKey('workspace_sync_update_required')).toBe('workspaceSync.error.updateRequired');
         expect(resolveWorkspaceSyncErrorTranslationKey('workspace_sync_partial_route_blocked')).toBe('sessionHandoff.failure.partialLinked');
         expect(resolveWorkspaceSyncErrorTranslationKey('engine_problems')).toBe('workspaceSync.error.needsAttention');
         // A pause or resume refused while the controller is still settling the link (observed live on nl3).
         expect(resolveWorkspaceSyncErrorTranslationKey('relationship_not_ready')).toBe('workspaceSync.error.needsAttention');
-        expect(resolveWorkspaceSyncErrorTranslationKey('workspace_root_in_use')).toBe('workspaceSync.error.needsAttention');
+        expect(resolveWorkspaceSyncErrorTranslationKey('workspace_root_in_use')).toBe('workspaceSync.error.rootInUse');
         expect(resolveWorkspaceSyncErrorTranslationKey('peer_unavailable')).toBe('workspaceSync.error.machineOffline');
         expect(resolveWorkspaceSyncErrorTranslationKey('future-error')).toBeNull();
         expect(resolveWorkspaceSyncErrorTranslationKey(null)).toBeNull();

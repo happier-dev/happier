@@ -31,14 +31,17 @@ export type AdmittedManagedEnrollment = Readonly<{
     enrolledMachineId: string;
 }>;
 
-type EnrollmentNameReader = (enrollment: AdmittedManagedEnrollment) => string | undefined;
+type ManagedNameTarget = Pick<AdmittedManagedEnrollment, 'scope' | 'homeId' | 'managedId'>
+    & Partial<Pick<AdmittedManagedEnrollment, 'enrolledMachineId'>>;
+
+type EnrollmentNameReader = (enrollment: ManagedNameTarget) => string | undefined;
 let readEnrollmentName: EnrollmentNameReader | undefined;
 
 export function registerAdmittedManagedEnrollmentNameReader(read: EnrollmentNameReader): void {
     readEnrollmentName = read;
 }
 
-export function readAdmittedManagedEnrollmentName(enrollment: AdmittedManagedEnrollment): string | undefined {
+export function readAdmittedManagedEnrollmentName(enrollment: ManagedNameTarget): string | undefined {
     return readEnrollmentName?.(enrollment);
 }
 
@@ -48,7 +51,7 @@ function nameScopeKey(scope: ServerAccountScope, homeId: string): string {
     return JSON.stringify([scope.serverId, scope.accountId, homeId]);
 }
 
-export function subscribeAdmittedManagedEnrollmentName(enrollment: AdmittedManagedEnrollment, listener: () => void): () => void {
+export function subscribeAdmittedManagedEnrollmentName(enrollment: ManagedNameTarget, listener: () => void): () => void {
     const key = nameScopeKey(enrollment.scope, enrollment.homeId);
     const rows = nameObservers.get(key) ?? new Map<string, Set<() => void>>();
     const listeners = rows.get(enrollment.managedId) ?? new Set<() => void>();

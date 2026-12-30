@@ -41,6 +41,7 @@ export type TerminalJumpModelInput = Readonly<{
     tabs: readonly SessionTerminalTabDescriptor[];
     workspaceTabs: readonly SessionTerminalTabV1[];
     activeTabId: string | null;
+    canOpenNewShell?: boolean;
     sessionId: string;
     /** What this session's tabs already show, so a listed PTY that is a tab is not offered twice. */
     shownTerminals: ReadonlySet<string>;
@@ -166,18 +167,20 @@ export function buildTerminalJumpModel(input: TerminalJumpModelInput, query: str
         });
     }
 
-    activations.set('new:shell', { actionId: 'session.terminals.open', input: { target: { kind: 'workspace_shell' } } });
-    sections.push({
-        kind: 'static',
-        id: 'terminal-jump:new',
-        title: t('terminalWorkspace.jump.newGroup'),
-        options: [{
-            id: 'new:shell',
-            testID: 'terminal-jump:new:shell',
-            label: t('terminalWorkspace.newMenu.shellIn', { folder: terminalFolderName(input.basePath) ?? t('terminalWorkspace.shell') }),
-            icon: <Icon name="plus" size={16} />,
-        }],
-    });
+    if (input.canOpenNewShell !== false) {
+        activations.set('new:shell', { actionId: 'session.terminals.open', input: { target: { kind: 'workspace_shell' } } });
+        sections.push({
+            kind: 'static',
+            id: 'terminal-jump:new',
+            title: t('terminalWorkspace.jump.newGroup'),
+            options: [{
+                id: 'new:shell',
+                testID: 'terminal-jump:new:shell',
+                label: t('terminalWorkspace.newMenu.shellIn', { folder: terminalFolderName(input.basePath) ?? t('terminalWorkspace.shell') }),
+                icon: <Icon name="plus" size={16} />,
+            }],
+        });
+    }
 
     const scripts = query.trim().length > 0
         ? input.scripts.filter((script) => script.source === 'package_script' && script.sourceClass?.kind === 'package_script')

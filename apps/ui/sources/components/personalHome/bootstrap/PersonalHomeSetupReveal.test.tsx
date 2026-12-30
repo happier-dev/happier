@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
 
-import { PersonalHomeBootstrapContent, PersonalHomeBootstrapGate, usePersonalHomeBootReadiness } from './PersonalHomeBootstrapGate';
+import { PersonalHomeBootstrapContent, PersonalHomeBootstrapGate, PersonalHomeBootstrapGateRuntime, usePersonalHomeBootReadiness } from './PersonalHomeBootstrapGate';
 import { PersonalHomeBootstrapAdmission } from './PersonalHomeBootstrapAdmission';
 import { useFirstRunPersonalHome, useRequestPersonalHomeBootstrap } from './personalHomeBootstrapRequest';
 import type { PersonalHomeFacts } from './personalHomeBootstrapTypes';
@@ -121,11 +121,9 @@ describe('Personal Home shell reveal', () => {
             'ensure-home-ready': async () => { facts = { ...homeReadyFacts, daemon: null }; },
             'prepare-computer': prepareComputer,
         };
-        const Runtime: React.ComponentProps<typeof PersonalHomeBootstrapAdmission>['runtime'] = ({ children, onSettled, requested }) => (
-            <PersonalHomeBootstrapGate isDesktopHost isDesktopMainWindow readFacts={readFacts} operations={operations}
-                onReady={requested ? onSettled : undefined}>
-                {children}
-            </PersonalHomeBootstrapGate>
+        const Runtime: React.ComponentProps<typeof PersonalHomeBootstrapAdmission>['runtime'] = ({ onSettled, requested }) => (
+            <PersonalHomeBootstrapGateRuntime isDesktopHost isDesktopMainWindow readFacts={readFacts} operations={operations}
+                onReady={requested ? onSettled : undefined} />
         );
         function Welcome() {
             const request = useRequestPersonalHomeBootstrap();

@@ -73,7 +73,7 @@ it('prepares a start on somebody else\'s computer with the pool\'s current accou
             spawnInput: { modelSelection: { v: 2, updatedAt: 1, ref }, connectedServices: { v: 2, bindingsByServiceId: {
                 'happier.agent.muse/muse-account': { source: 'connected', selection: 'group', groupId: 'pool' } } } },
             readAgentDefinition: async () => null, readLaunchProfile: async () => null, readSavedSecretRevisions: async () => new Map(),
-            readSavedSecretValues: async () => new Map(), readPoolAccount: async () => 'second', readAgentSignInDefault: async () => null,
+            readSavedSecretValues: async () => new Map(), readPoolMember: async () => ({ kind: 'personal', accountId: 'second' }), readAgentSignInDefault: async () => null,
             readStartProject: async () => ({ project: { rows: { workspaceRefs: [] } }, missingSecrets: [] }),
             readGitIdentity: async () => null, readSkillArtifact: async () => null, readSkillRules: async () => null,
             readAccountPrompts: async () => [], readProjectPrompts: async () => ({ entries: [], designPrompt: null }), renderPrompts: async () => ({ blocks: [], admittedEntries: [] }),

@@ -48,7 +48,7 @@ export const POLICIES_SERVER_CONFIG = defineServerConfigRegistry({
         editable: 'home',
         section: 'policies',
         group: 'offboarding',
-        description: 'Re-checks provider allowlist eligibility of signed-in accounts. When unset: on whenever a GitHub organization or OIDC allowlist is configured.',
+        description: 'Re-checks provider allowlist eligibility of signed-in accounts. When unset: on whenever a GitHub organization or OIDC allowlist is configured. When off: a change to the GitHub App does not ask people already checked again; a change to the allowed organizations or the match rule does.',
         docs: 'self-hosting/env#global-auth-policy',
     },
     AUTH_OFFBOARDING_STRICT: {
@@ -181,7 +181,7 @@ export const POLICIES_SERVER_CONFIG = defineServerConfigRegistry({
         editable: 'home',
         section: 'policies',
         group: 'diagnostics',
-        description: 'Account ids treated as server owners for owner-only server diagnostics (comma-separated).',
+        description: 'Account ids allowed to read owner-only server diagnostics (comma-separated or one per line).',
         docs: 'self-hosting/env#server-diagnostics-snapshot-controls',
     },
     HAPPIER_HOME_DEVICE_APPROVAL_REQUIRED: {

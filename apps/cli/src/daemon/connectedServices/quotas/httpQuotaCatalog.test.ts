@@ -25,6 +25,14 @@ import { createPluginHttpService } from '@/plugins/runtime/fetch/service';
 import { createPluginInvocationServiceBinding } from '@/plugins/runtime/invocation/services/factory';
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import { activate, manifest } from '../../../../../../packages/plugin-sdk/examples/http-quota-source/index';
+import {
+  CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, ConnectedAccountControlCommandRequestSchema,
+} from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
+import { QualifiedConnectedAccountConfigurationPatchV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { executeConnectedServiceConfigurationActionV1 } from '@happier-dev/protocol/connect/executeConfigurationActionV1';
+import { registerMachineConnectedAccountRpcHandlers } from '@/api/machine/rpcHandlers.connectedAccounts';
+import { createConnectedAccountDaemonRuntime } from '../ConnectedAccountDaemonRuntime';
+import { createQualifiedConnectedAccountDaemonPersistence } from '../qualifiedConnectedAccountDaemonPersistence';
 import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '../qualifiedConnectedAccountEstablishedRuntimeOwner';
 import { buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota, ConnectedServiceQuotasCoordinator } from './ConnectedServiceQuotasCoordinator';
 import { invokeQuota } from './invokeQuota';
@@ -54,14 +62,19 @@ async function listen(handler: (request: IncomingMessage, response: ServerRespon
   return `http://127.0.0.1:${address.port}`;
 }
 
-async function fixture(endpoint: string, { storageMode = 'e2ee', bearerToken = token, useSavedSecret = false }: {
-  storageMode?: 'plain' | 'e2ee'; bearerToken?: string | null; useSavedSecret?: boolean;
+async function fixture(endpoint: string, { storageMode = 'e2ee', bearerToken = token, useSavedSecret = false, requiredBearerToken = false }: {
+  storageMode?: 'plain' | 'e2ee'; bearerToken?: string | null; useSavedSecret?: boolean; requiredBearerToken?: boolean;
 } = {}) {
   const plugin = await createPluginTestkit({ manifest, module: { activate } });
   onTestFinished(() => plugin.dispose());
   const runtime = plugin.registration('connectedAccountDescriptors', account.service.localId);
   if (!runtime) throw new Error('Expected a registered Connected Account runtime');
   const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse(manifest.contributes.connectedAccountDescriptors?.[0]);
+  if (requiredBearerToken) {
+    const field = descriptor.authentication.modes[0]?.configuration?.fields.find(field => field.id === 'bearerToken');
+    if (!field) throw new Error('Expected the declared Bearer token');
+    Object.assign(field, { required: true });
+  }
   const lease = {
     ref: account.service, descriptor, runtime, isCurrent: () => true,
     occurrenceId: createPluginRuntimeOccurrenceId(manifest.id),
@@ -76,8 +89,15 @@ async function fixture(endpoint: string, { storageMode = 'e2ee', bearerToken = t
     createServices: () => ({ http }) as PluginInvocationContext['services'],
     registerRawForRedaction() {},
   });
-  const registry = { resolveConnectedAccountRuntime: async () => lease, connectedAccountRuntimeInvoker: invoker };
   const encryption = { type: 'legacy' as const, secret: new Uint8Array(32).fill(17) };
+  const registry = {
+    resolveConnectedAccountRuntime: async () => lease, connectedAccountRuntimeInvoker: invoker,
+    connectedAccountContributions: { describe: () => lease, list: () => [lease] },
+  };
+  const registryLease = () => ({ registry, source: 'active' as const, release: async () => {} });
+  const reloadController = { acquireRuntimeRegistry: async () => registryLease(), tryAcquireRuntimeRegistry: registryLease, isRuntimeRegistryCurrent: () => true };
+  const credentials = { token: 'home-bearer', encryption: storageMode === 'e2ee' ? encryption : null };
+  const getAccountEncryptionMode = async () => storageMode;
   const seal = (kind: 'credential' | 'configuration', payload: unknown) =>
     sealQualifiedConnectedAccountContentEnvelope({
       kind, payload, randomBytes: (length) => new Uint8Array(length).fill(42),
@@ -93,22 +113,22 @@ async function fixture(endpoint: string, { storageMode = 'e2ee', bearerToken = t
     values: { endpoint }, secretRefs: useSavedSecret ? { bearerToken: savedSecretRef } : {},
     ...(bearerToken === null || useSavedSecret ? {} : { secretValues: { bearerToken } }),
   });
-  const configuration = QualifiedConnectedAccountConfigurationSnapshotV4Schema.parse({
+  let configuration = QualifiedConnectedAccountConfigurationSnapshotV4Schema.parse({
     target: { kind: 'account', ref: account }, authenticationModeId: 'endpoint',
     revisionSemantics: 'revisioned', credentialRevision, configurationRevision, configurationContent,
   });
   let configurationMalformed = false;
   const malformedConfigurationRevision = 'configuration-malformed';
   const malformedConfigurationContent = seal('configuration', { values: { endpoint }, secretValues: { bearerToken } });
-  const owner = createQualifiedConnectedAccountEstablishedRuntimeOwner({
-    reloadController: { acquireRuntimeRegistry: async () => ({ registry, release: async () => {} }), isRuntimeRegistryCurrent: () => true },
-    credentials: { token: 'home-bearer', encryption: storageMode === 'e2ee' ? encryption : null },
-    getAccountEncryptionMode: async () => storageMode,
-    readCredential: async ({ ref }) => ref.accountId !== account.accountId ? null : configurationMalformed
-      ? { ...credential, configurationRevision: malformedConfigurationRevision } : credential,
-    readConfiguration: async ({ target }) => target.ref.accountId !== account.accountId ? null : configurationMalformed
+  const readCredential: NonNullable<Parameters<typeof createQualifiedConnectedAccountDaemonPersistence>[0]['readCredential']> =
+    async ({ ref }) => ref.accountId !== account.accountId ? null
+      : { ...credential, configurationRevision: configurationMalformed ? malformedConfigurationRevision : configuration.configurationRevision };
+  const readConfiguration: NonNullable<Parameters<typeof createQualifiedConnectedAccountDaemonPersistence>[0]['readConfiguration']> =
+    async ({ target }) => target.ref.accountId !== account.accountId ? null : configurationMalformed
       ? { ...configuration, configurationRevision: malformedConfigurationRevision, configurationContent: malformedConfigurationContent }
-      : configuration,
+      : configuration;
+  const owner = createQualifiedConnectedAccountEstablishedRuntimeOwner({
+    reloadController, credentials, getAccountEncryptionMode, readCredential, readConfiguration,
     configuration: { read: async () => null, secrets: {
       admit: async references => {
         if (!useSavedSecret || !references.includes(savedSecretRef)) return;
@@ -122,12 +142,63 @@ async function fixture(endpoint: string, { storageMode = 'e2ee', bearerToken = t
     revisionSemantics: 'revisioned', credentialRevision, configurationReady: true, configurationRevision, scopes: [], status: 'connected', kind: 'token' });
   const recover = vi.fn(async () => false);
   return {
+    openControl: () => {
+      let revision = 1;
+      const persistence = createQualifiedConnectedAccountDaemonPersistence({
+        credentials, getAccountEncryptionMode, readCredential, readConfiguration,
+        secrets: { admit: async () => undefined, has: async () => false, read: async () => null },
+        mutateConfiguration: async ({ patch: input }) => {
+          const patch = QualifiedConnectedAccountConfigurationPatchV4Schema.parse(input);
+          expect(patch.expectedConfigurationRevision).toBe(configuration.configurationRevision);
+          expect(patch.expectedCredentialRevision).toBe(credentialRevision);
+          configuration = QualifiedConnectedAccountConfigurationSnapshotV4Schema.parse({
+            ...configuration,
+            configurationRevision: `configuration-${++revision}`,
+            configurationContent: patch.replacementContentEnvelope,
+          });
+          return { success: true, credentialRevision, configurationRevision: configuration.configurationRevision };
+        },
+      });
+      const daemon = createConnectedAccountDaemonRuntime({
+        reloadController: reloadController as unknown as Parameters<typeof createConnectedAccountDaemonRuntime>[0]['reloadController'],
+        persistence, configurationConsequences: { assertAvailable: async () => {}, apply: async () => {} },
+        revocation: {
+          token: credentials.token, establishedRuntimeOwner: owner,
+          deleteCredential: vi.fn(), resolveV4Support: () => 'advertised', resolveRemovalReviewSupport: () => 'absent',
+          cleanupAccountHomes: vi.fn(),
+        },
+      });
+      onTestFinished(() => daemon.dispose());
+      const rpcHandlers = new Map<string, (request: unknown) => unknown>();
+      const machineId = 'quota-machine';
+      registerMachineConnectedAccountRpcHandlers({
+        rpcHandlerManager: { registerHandler: (method, handler) => {
+          rpcHandlers.set(method, request => handler(request as never));
+        } },
+        machineId, getRuntime: () => daemon,
+      });
+      const controlCommand = rpcHandlers.get(CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD);
+      if (!controlCommand) throw new Error('Expected the computer RPC handler');
+      const target = { kind: 'account', account } as const;
+      const call = (action: 'connectedServices.configuration.get' | 'connectedServices.configuration.replace', operands = {}) =>
+        executeConnectedServiceConfigurationActionV1({
+          assertCurrent() {}, request: vi.fn(), mutatePurposeBindings: vi.fn(), resolveAgent: vi.fn(), resetQuota: vi.fn(),
+          controlCommand: async (targetMachineId, command) => controlCommand(
+            ConnectedAccountControlCommandRequestSchema.parse({ v: 1, machineId: targetMachineId, command }),
+          ),
+        }, action, { machineId, target, ...operands });
+      return {
+        replace: (expectedRevision: string | null, endpoint: string, secretValues: Record<string, string | null>) =>
+          call('connectedServices.configuration.replace', { expectedRevision, values: { endpoint }, secretValues }),
+        read: () => call('connectedServices.configuration.get'),
+      };
+    },
     profile, recover, configurationContent, owner, encryption,
     setConfigurationMalformed: (malformed: boolean) => {
       configurationMalformed = malformed;
       return malformed ? { ...profile, configurationRevision: malformedConfigurationRevision } : profile;
     },
-    invoke: (requested = profile) => invokeQuota({ runtime: owner, profile: requested, fetchTimeoutMs: null,
+    invoke: (requested: typeof profile = { ...profile, configurationRevision: configuration.configurationRevision }) => invokeQuota({ runtime: owner, profile: requested, fetchTimeoutMs: null,
       now: () => observedAtMs, beforeInvoke: () => 'basis-unchanged', assertProviderCallAllowed() {},
       recoverUnauthorized: recover, onTimeout() {},
     }),
@@ -156,6 +227,67 @@ describe('configured HTTP quota through the qualified operation', () => {
       meterId: 'five-hour', label: 'Five hours', unit: 'requests', used: 40, limit: 100,
       remaining: 60, utilizationPct: 40, resetAtMs: sample.windows[0]!.resetsAtMs, windowDurationMs: 18_000_000,
     }] });
+  });
+
+  it.each(['plain', 'e2ee'] as const)('removes a saved optional Bearer token through the computer and reopened configuration (%s)', async storageMode => {
+    const requests: { path: string | undefined; authorization: string | undefined }[] = [];
+    const origin = await listen((request, response) => {
+      requests.push({ path: request.url, authorization: request.headers.authorization });
+      response.end(JSON.stringify(sample));
+    });
+    const first = `${origin}/quota`;
+    const second = `${origin}/quota-edited`;
+    const source = await fixture(first, { storageMode, bearerToken: null });
+    if (storageMode === 'e2ee') {
+      const accountCurrentness = createAccountEncryptionCurrentnessRequestFixture({ token: 'home-bearer', encryption: source.encryption });
+      const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+        if (new URL(String(url)).pathname === '/v1/account/encryption/currentness') return accountCurrentness();
+        throw new Error('Unexpected Home request');
+      });
+      onTestFinished(() => { get.mockRestore(); });
+    }
+    const control = await runWithServerHttpBaseUrl(origin, async () => source.openControl());
+    const read = async () => {
+      const result = await control.read();
+      expect(result).toHaveProperty('configuration');
+      return (result as { configuration: { revision: string; configuredSecretFieldIds: string[] } }).configuration;
+    };
+
+    await expect(control.replace(configurationRevision, first, { bearerToken: token })).resolves.toMatchObject({ applied: true });
+    const saved = await read();
+    expect(saved.configuredSecretFieldIds).toEqual(['bearerToken']);
+    await expect(source.invoke()).resolves.toMatchObject({ result: { observedAtMs } });
+
+    await expect(control.replace(saved.revision, second, {})).resolves.toMatchObject({ applied: true });
+    const edited = await read();
+    expect(edited.configuredSecretFieldIds).toEqual(['bearerToken']);
+    await expect(source.invoke()).resolves.toMatchObject({ result: { observedAtMs } });
+
+    await expect(control.replace(edited.revision, second, { bearerToken: null })).resolves.toMatchObject({ applied: true });
+    expect((await read()).configuredSecretFieldIds).toEqual([]);
+    await expect(control.replace(edited.revision, second, { bearerToken: token })).resolves.toMatchObject({
+      ok: false, errorCode: 'connected_account_configuration_changed',
+    });
+    await expect(source.invoke()).resolves.toMatchObject({ result: { observedAtMs } });
+    expect(requests).toEqual([
+      { path: '/quota', authorization: `Bearer ${token}` },
+      { path: '/quota-edited', authorization: `Bearer ${token}` },
+      { path: '/quota-edited', authorization: undefined },
+    ]);
+  });
+
+  it('refuses to remove an inline secret required by the descriptor', async () => {
+    const origin = await listen((_request, response) => response.end(JSON.stringify(sample)));
+    const endpoint = `${origin}/quota`;
+    const source = await fixture(endpoint, { storageMode: 'plain', requiredBearerToken: true });
+    const control = await runWithServerHttpBaseUrl(origin, async () => source.openControl());
+
+    await expect(control.replace(configurationRevision, endpoint, { bearerToken: null })).resolves.toMatchObject({
+      ok: false, errorCode: 'connected_account_configuration_invalid',
+    });
+    await expect(control.read()).resolves.toMatchObject({
+      configuration: { revision: configurationRevision, configuredSecretFieldIds: ['bearerToken'] },
+    });
   });
 
   it('can read a source that does not require credentials', async () => {

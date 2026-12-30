@@ -115,6 +115,9 @@ vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock({
         translate: (key: string, params?: Record<string, unknown>) => {
+            if (key === 'systemStatus.sections.machinesOtherServer' && params) {
+                return `${key}:${String(params.server)}`;
+            }
             if (key === 'machine.runtimeSummary' && params) {
                 return `summary:${String(params.cliVersion ?? '')}:${String(params.daemonVersion ?? '')}:${String(params.daemonRing ?? '')}:${String(params.installationCount ?? '')}:${String(params.serviceCount ?? '')}:${String(params.warningCount ?? '')}`;
             }
@@ -359,6 +362,20 @@ describe('SystemStatusView runtime inventory', () => {
         expect(text).toContain('MULTIPLE_HAPPIER_INSTALLATIONS_ON_PATH');
     });
 
+    it('shows the reason the Doctor snapshot could not be read', async () => {
+        machineCollectBugReportDiagnosticsMock.mockResolvedValue({
+            capturedAt: '2026-02-23T00:00:00.000Z',
+            daemon: null,
+            backgroundService: null,
+            doctorSnapshot: { invalid: true },
+        });
+        const screen = await renderStatus();
+
+        await checkDaemons(screen);
+
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('errors.invalidFormat'));
+    });
+
     it('lists online machines and keeps the offline ones behind one quiet row, without speaking for machines nobody checked', async () => {
         const online = state.createMachine('Studio');
         const retired = { ...state.createMachine('Retired devbox'), id: 'machine-2', activeAt: 1 };
@@ -399,6 +416,19 @@ describe('SystemStatusView runtime inventory', () => {
         expect(sections.some((node) => node.props.title !== 'systemStatus.sections.machinesActiveServer' && !String(node.props.title).includes('machinesActiveServer'))).toBe(false);
     });
 
+    it('shows a second Home only once when its inventory uses the portable identity', async () => {
+        const profileId = await home.addHome({ name: 'Studio Home', serverUrl: 'https://studio.example',
+            serverIdentityId: 'srv_studio', active: false });
+        expect(profileId).not.toBe('srv_studio');
+        state.machineListByServerId.srv_studio = [{ ...state.createMachine('Studio Machine'), id: 'studio' }];
+
+        const screen = await renderStatus();
+        const text = screen.getTextContent();
+        expect(text).toContain('systemStatus.sections.machinesOtherServer:Studio Home');
+        expect(text.match(/systemStatus\.sections\.machinesOtherServer/g)).toHaveLength(1);
+        expect(text.match(/Studio Machine/g)).toHaveLength(1);
+    });
+
     it('names same-named machines apart with the canonical machine-name owner and hides an idle voice row', async () => {
         const first = state.createMachine('Studio');
         const second = { ...state.createMachine('Studio'), id: 'machine-2' };
@@ -435,6 +465,65 @@ describe('SystemStatusView runtime inventory', () => {
         expect(text).not.toContain('Calm A');
         const fold = screen.findAll((node) => node.props?.title === 'systemStatus.machines.calmOnline');
         expect(fold.some((node) => node.props?.detail === '2')).toBe(true);
+    });
+
+    it.each(['acct_1', 'acct_2'])('checks secondary Home machines against that Home and its Account (%s)', async (accountId) => {
+        const serverUrl = 'https://other-status.test';
+        await home.addHome({ name: 'Other Home', serverUrl,
+            serverIdentityId: 'srv_2', accountId, currentAccount: true, active: false });
+        const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+        const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
+        const serverId = getServerProfileById('srv_2')!.id;
+        const scope = await renderHook(() => useServerCredentialAccountScopeBinding('srv_2'));
+        await waitForHomeGovernance(() => expect(scope.getCurrent().binding?.scope.accountId).toBe(accountId));
+        const machines = ['Healthy A', 'Healthy B', 'Wrong Home', 'Wrong Account'].map((name, index) => ({
+            ...state.createMachine(name), id: `secondary-${index}`,
+        }));
+        state.machineListByServerId = { [serverId]: machines };
+        const baseline = machineCollectBugReportDiagnosticsMock.getMockImplementation();
+        for (const machine of machines) clearCachedMachineDoctorSnapshot({ serverId, machineId: machine.id });
+        machineCollectBugReportDiagnosticsMock.mockImplementation(async (request: { machineId: string; serverId: string }) => {
+            const reply = await baseline?.(request);
+            if (!reply?.doctorSnapshot || request.serverId !== serverId) return reply;
+            const snapshot = reply.doctorSnapshot;
+            return createMachineDoctorReplyFixture({
+                ...snapshot,
+                server: { ...snapshot.server, serverUrl: request.machineId === machines[2]!.id
+                    ? state.activeServerSnapshot.serverUrl : serverUrl },
+                accountId: request.machineId === machines[3]!.id ? 'wrong-account' : accountId,
+            });
+        });
+        const screen = await renderStatus();
+        const fold = () => screen.find(node =>
+            node.props?.title === 'systemStatus.machines.calmOnline' && typeof node.props?.onPress === 'function');
+        try {
+            await pressTestInstanceAsync(fold(), 'open secondary Home online machines');
+            for (const machine of machines) {
+                const row = screen.find(node => node.props?.title === machine.metadata?.displayName
+                    && typeof node.props?.onLongPress === 'function');
+                await act(async () => invokeTestInstanceHandler(row, 'onLongPress', undefined, 'check secondary Home machine'));
+                await waitForHomeGovernance(() => expect(readCachedMachineDoctorSnapshot({
+                    serverId, machineId: machine.id,
+                })?.snapshot.accountId).toBe(machine === machines[3] ? 'wrong-account' : accountId));
+                if (machine === machines[0]) expect(fold().props.detail).toBe('4');
+            }
+            expect(screen.getTextContent().split('systemStatus.mismatch').length - 1).toBe(2);
+            expect(fold().props.detail).toBe('2');
+            await pressTestInstanceAsync(fold(), 'close secondary Home online machines');
+            expect(fold().props.accessibilityState?.expanded).toBe(false);
+            expect(screen.findAll(node => node.props?.accessibilityElementsHidden === true)
+                .some(node => node.findAll(row => row.props?.title === 'Healthy A' || row.props?.title === 'Healthy B').length >= 2))
+                .toBe(true);
+            for (const title of ['Wrong Home', 'Wrong Account']) {
+                const row = screen.find(node => node.props?.title === title && typeof node.props?.onLongPress === 'function');
+                for (let parent = row.parent; parent; parent = parent.parent) {
+                    expect(parent.props.accessibilityElementsHidden).not.toBe(true);
+                }
+            }
+        } finally {
+            await scope.unmount();
+            for (const machine of machines) clearCachedMachineDoctorSnapshot({ serverId, machineId: machine.id });
+        }
     });
 
     it('hides the username row when the account has no name instead of showing a placeholder', async () => {
@@ -514,6 +603,26 @@ describe('SystemStatusView runtime inventory', () => {
             signal: expect.any(AbortSignal),
             serverId: 'srv_1',
         }));
+    });
+
+    it('reports a failed check while continuing to show the last daemon snapshot and its age', async () => {
+        const { invokeDiagnosticAction } = await import('../diagnosis/diagnosticsActionRuntime');
+        const screen = await renderStatus();
+        const check = () => invokeDiagnosticAction('diagnostics.daemons.check', {
+            context: { serverId: 'srv_1', runtimeAccountId: 'acct_1' },
+            request: home.request,
+            assertCurrent: () => {},
+        });
+        await act(async () => {
+            expect(await check()).toEqual({ status: 'completed', machines: [{ machineId: 'machine-1', status: 'ready' }] });
+        });
+        expect(screen.getTextContent()).toContain('systemStatus.machine.daemonAttributionAge');
+
+        machineCollectBugReportDiagnosticsMock.mockRejectedValue(new Error('Daemon disconnected'));
+        await act(async () => {
+            expect(await check()).toEqual({ status: 'completed', machines: [{ machineId: 'machine-1', status: 'error' }] });
+        });
+        expect(screen.getTextContent()).toContain('systemStatus.machine.daemonAttributionAge');
     });
 
     it('does not flag daemon attribution mismatch for loopback-equivalent Relay URLs', async () => {

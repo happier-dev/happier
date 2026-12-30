@@ -131,7 +131,8 @@ const AutomationSessionLifecycleRunCauseSchema = lazyZodSchema(() => z.strictObj
       sourceSessionId: IDENTIFIER_SCHEMA,
       sourceTurnId: zMini.optional(IDENTIFIER_SCHEMA),
       policy: AutomationSessionLifecyclePolicySnapshotSchema,
-    }),
+    }).check(z.refine(value => value.event !== 'turnCommitted' || value.sourceTurnId !== undefined,
+      { path: ['sourceTurnId'], message: 'A commit Run requires a source turn' })),
   ]),
 }));
 
@@ -251,6 +252,13 @@ export type AutomationRunAdmissionCause = Readonly<
 /** Immutable Run provenance, including scheduled occurrences kept during migration. */
 export type AutomationRunCause = AutomationRunAdmissionCause | Readonly<z.infer<typeof AutomationRetainedScheduleRunCauseSchema>>;
 
+export function readSessionAttentionRunCauseV1(cause: AutomationRunCause | undefined) {
+  if (cause?.kind === 'trigger' && cause.triggerKind === 'sessionLifecycle' && cause.evidence.event === 'userActionRequired') {
+    return { evidence: cause.evidence, occurredAt: cause.occurredAt };
+  }
+  return undefined;
+}
+
 /**
  * The single declaration-neutral projection of `AutomationRunCause`. Public SDK
  * surfaces alias this name, so it is spelled without Protocol's identity brands
@@ -341,6 +349,7 @@ export type AutomationRunCauseDeclarationV1 = Readonly<
         | 'sessionIdle'
         | 'costThresholdReached'
         | 'sessionPrUpdated'
+        | 'turnCommitted'
         | 'turnTestsFailed'
         | 'planProposed';
       sourceSessionId: string;

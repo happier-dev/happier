@@ -127,6 +127,23 @@ describe('Automation definition display reader V1', () => {
     expect(predecessorHistory.predecessorContentRoots).toEqual([new Uint8Array(32)]);
   });
 
+  it('keeps healthy and unreadable private displays in page order', async () => {
+    const healthy = {
+      id: 'healthy', name: 'Automation', description: null, triggers: [],
+      executionRecipe: { v: 2, workflow: { t: 'plain', v: workflow } },
+    };
+    const unreadable = { ...healthy, id: 'unreadable', executionRecipe: { v: 2,
+      workflow: { t: 'plain', v: {} } } };
+    const encryption = { kind: 'available' as const,
+      witness: { mode: 'plain' as const, version: 1, contentKeyFingerprint: null } };
+    await expect(materializeAutomationDefinitionDisplaysV1([unreadable, healthy], encryption))
+      .resolves.toMatchObject([
+        { id: 'unreadable', displayUnavailable: 'contentInvalid' },
+        { id: 'healthy', ...workflow.display },
+      ]);
+    await expect(materializeAutomationDefinitionDisplaysV1([], encryption)).resolves.toEqual([]);
+  });
+
   it('retains a released raw row label only when the V2 display field is absent', () => {
     expect(readAutomationDefinitionDisplayV1({
       definition: {

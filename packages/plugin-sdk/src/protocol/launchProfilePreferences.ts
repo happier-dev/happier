@@ -4,6 +4,7 @@ import {
     resolveLaunchProfilePlacementDirectoryIntentV1,
     SESSION_PRESET_BODY_VERSION,
 } from '@happier-dev/protocol/profiles/v2/schema';
+export { readSessionStartCheckoutChoiceV1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
 import type { PluginActionInputById } from '../actions/actionTypeMap.generated.js';
 import type { ProtocolComposableSchema } from './protocolFacade.js';
 

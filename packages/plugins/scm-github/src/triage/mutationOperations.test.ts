@@ -95,13 +95,13 @@ import {
  */
 
 describe('GitHub preview-status registered Action', () => {
-  async function invoke(input: unknown, stub: StubGithubTransport) {
+  async function invoke(input: unknown, stub: StubGithubTransport, requestId?: string) {
     const actionId = 'github/pull-request/preview-status';
     const declaration = PLUGIN_MANIFEST.contributes.actions?.find(action => action.id === actionId);
     expect(declaration, 'own-server preview status must have one canonical Forge Action').toBeDefined();
     const testkit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: stub.context.services });
     try {
-      return await testkit.invokeAction(actionId, defineProtocolJsonValue().parse(input));
+      return await testkit.invokeAction(actionId, defineProtocolJsonValue().parse(input), { requestId });
     } finally {
       await testkit.dispose();
     }
@@ -264,10 +264,12 @@ describe('GitHub preview-status registered Action', () => {
       templateEnvironmentId: 'preview-template',
       sourceConfig: { v: 1, credentialRef: CONFIGURED_ACCOUNT, repository: { v: 1, repositoryId: '4210',
         owner: GITHUB_FIXTURE_OWNER, name: GITHUB_FIXTURE_REPOSITORY, nameWithOwner: REPOSITORY_KEY } },
-    }, stub);
+    }, stub, 'preview-publication-receipt');
     await expect(publication).rejects.toBeInstanceOf(PluginError);
     await expect(publication).rejects.toMatchObject({
-      code, details: { kind, ...(kind === 'failed' ? { failure: { code } } : {}) },
+      code, details: { kind, failure: kind === 'failed' ? { code } : {
+        code: 'github_request_failed', requestId: 'preview-publication-receipt',
+      } },
     });
     expect(stub.requests.filter(request => request.method === 'POST')).toHaveLength(attempts);
     expect(stub.completedPublication()).toBeNull();
@@ -364,6 +366,16 @@ describe('GitHub preview-status registered Action', () => {
     } finally { await testkit.dispose(); }
   });
 
+  it('keeps a serving preview visible without offering publication retry after closure', async () => {
+    const stub = previewStatusTransport({ operation: 'deploy', pullRequestState: 'closed', domainState: 'active' });
+    const result = await invokeRegisteredGithubMutation('github/pull-request/preview', {
+      ...stateInput(), serverId: 'srv_preview', environmentIds: ['preview-child'],
+    }, stub);
+    expect(result).toMatchObject({ kind: 'preview', previews: [{ state: 'ready', targetUrl: 'https://pr-1284.example.test/' }] });
+    const preview = GithubPreviewResultV1Schema.parse(result);
+    expect(preview.kind === 'preview' && preview.previews[0]).not.toHaveProperty('publication.input');
+  });
+
   it.each([false, true])('publishes the retained successful teardown after tombstoning only for its own child (foreign=%s)', async foreignReceipt => {
     const stub = previewStatusTransport({ tombstoned: true, foreignReceipt });
     expect(await invoke(previewStatusInput(), stub)).toMatchObject(foreignReceipt
@@ -405,6 +417,32 @@ describe('GitHub preview-status registered Action', () => {
     expect(readRecordedJsonBody(sent[0]!)).toMatchObject({ state, description, target_url: null });
   });
 
+  it('publishes the address failure and recovery on the same successful preview receipt', async () => {
+    const stub = previewStatusTransport({ operation: 'deploy', pullRequestState: 'open', domainState: 'pending' });
+    const input = {
+      v: 1, serverId: 'srv_preview', environmentId: 'preview-child', deploymentId: 'preview-teardown',
+      templateEnvironmentId: 'preview-template',
+      sourceConfig: { v: 1, credentialRef: CONFIGURED_ACCOUNT, repository: { v: 1, repositoryId: '4210',
+        owner: GITHUB_FIXTURE_OWNER, name: GITHUB_FIXTURE_REPOSITORY, nameWithOwner: REPOSITORY_KEY } },
+    };
+    const publish = () => invokeRegisteredGithubMutation('github/pull-request/preview-status', input, stub);
+    await publish();
+    expect(stub.completedPublication()).toMatchObject({ state: 'pending', description: 'Preview deployment pending', target_url: null });
+    stub.setDomainState('failed');
+    await publish();
+    expect.soft(stub.completedPublication()).toMatchObject({ state: 'failure', description: 'Preview address failed', target_url: null });
+    expect(await invokeRegisteredGithubMutation('github/pull-request/preview', {
+      ...stateInput(), serverId: 'srv_preview',
+    }, stub)).toMatchObject({ kind: 'preview', previews: [{ publication: { kind: 'current' } }] });
+    await expect(invoke({ ...previewStatusInput(), status: 'failed' }, stub))
+      .resolves.toMatchObject({ kind: 'applied', publication: { status: 'failed' } });
+    stub.setDomainState('active');
+    await publish();
+    expect.soft(stub.completedPublication()).toMatchObject({ state: 'success', description: 'Preview ready', target_url: 'https://pr-1284.example.test/' });
+    const writes = stub.requests.filter(request => request.method === 'POST');
+    expect(writes.map(request => new URL(request.url).pathname)).toEqual(Array(3).fill(`${REPOSITORY_PATH}/statuses/${OBSERVED_HEAD}`));
+  });
+
   it('refuses a pending status when the settled successful receipt already has its serving Domain', async () => {
     const stub = previewStatusTransport({ operation: 'deploy', pullRequestState: 'open', domainState: 'active' });
     expect(await invoke({ ...previewStatusInput(), status: 'pending' }, stub)).toMatchObject({ kind: 'refused', reason: 'preview_context_changed' });
@@ -435,7 +473,9 @@ describe('GitHub preview-status registered Action', () => {
 
   it('keeps an unobserved send uncertain without reposting', async () => {
     const stub = previewStatusTransport({ loseResponse: true, publicationNotObserved: true });
-    expect(await invoke(previewStatusInput(), stub)).toMatchObject({ kind: 'uncertain' });
+    expect(await invoke(previewStatusInput(), stub, 'preview-publication-details')).toMatchObject({ kind: 'uncertain', failure: {
+      class: 'transient', code: 'github_request_failed', requestId: 'preview-publication-details',
+    } });
     expect(stub.requests.filter(request => request.method === 'POST')).toHaveLength(1);
   });
 
@@ -514,9 +554,9 @@ function mergeInput(overrides: Readonly<Record<string, unknown>> = {}) {
   };
 }
 
-async function invokeRegisteredGithubMutation(id: string, input: unknown, stub: StubGithubTransport) {
+async function invokeRegisteredGithubMutation(id: string, input: unknown, stub: StubGithubTransport, requestId?: string) {
   const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: stub.context.services });
-  try { return await kit.invokeAction(id, defineProtocolJsonValue().parse(input)); }
+  try { return await kit.invokeAction(id, defineProtocolJsonValue().parse(input), { requestId }); }
   finally { await kit.dispose(); }
 }
 
@@ -723,6 +763,19 @@ describe('registered GitHub entry metadata parity', () => {
       expect(pluginActionRequiresPresentUserIntent({ ...declaration, approvalRequiredByActionSettings: false }, 'agent', issueInput(change.fields))).toBe(false);
     });
   }
+  it.each(['renamed', 'transferred'] as const)('uses the verified metadata route for a %s issue', async (location) => {
+    const { stub, targetPath, targetRoute } = relocatedIssueTransport(location);
+    const result = await invokeRegisteredGithubMutation('github/entry/milestone-set', issueInput({ milestone: 8 }), stub);
+    if (location === 'transferred') {
+      expect(result).toMatchObject({ kind: 'failed', failure: { code: 'github_entry_not_observed' } });
+      expect(writes(stub)).toHaveLength(0);
+      return;
+    }
+    expect(result).toMatchObject({ kind: 'applied', observation: { locator: { routingToken: targetRoute } } });
+    expect(writes(stub).map(request => `${request.method} ${new URL(request.url).pathname}`)).toEqual([`PATCH ${targetPath}`]);
+    expect(stub.requests.filter(request => new URL(request.url).pathname === ISSUE_PATH)).toHaveLength(1);
+  });
+
   it('does not treat GitHub silently ignoring an issue-type write as success', async () => {
     const stub = metadataTransport('issue', { type: null }, { type: null });
     expect(await invokeRegisteredGithubMutation('github/issue/type-set', issueInput({ issueType: 'Bug' }), stub)).toMatchObject({ kind: 'uncertain' });
@@ -758,6 +811,22 @@ describe('registered GitHub entry metadata parity', () => {
   }
 });
 
+const RENAMED_REPOSITORY_NAME = 'renamed-app';
+const RENAMED_REPOSITORY_KEY = `${GITHUB_FIXTURE_OWNER}/${RENAMED_REPOSITORY_NAME}`;
+const RENAMED_PULL_REQUEST_PATH = `/repos/${RENAMED_REPOSITORY_KEY}/pulls/${PULL_REQUEST_REF.entryId}`;
+
+function renamedPullRequest(before: Readonly<Record<string, unknown>>) {
+  return {
+    ...before,
+    html_url: `https://github.com/${RENAMED_REPOSITORY_KEY}/pull/${PULL_REQUEST_REF.entryId}`,
+    url: `https://api.github.com${RENAMED_PULL_REQUEST_PATH}`,
+    base: {
+      ...(before.base as Readonly<Record<string, unknown>>),
+      repo: { ...GITHUB_REPOSITORY_RESPONSE, name: RENAMED_REPOSITORY_NAME, full_name: RENAMED_REPOSITORY_KEY },
+    },
+  };
+}
+
 describe('registered GitHub pending review parity', () => {
   it('exposes the native review commit through the registered feedback reader', async () => {
     const stub = createStubGithubTransport({ respond: request => {
@@ -783,20 +852,28 @@ describe('registered GitHub pending review parity', () => {
       mutation: 'dismissPullRequestReview', variables: { reviewId, message: 'Superseded' }, state: 'DISMISSED' },
   ] as const;
   function reviewTransport(operation: typeof operations[number], options: Readonly<{
-    foreign?: boolean; lost?: boolean; forbidden?: boolean; advanced?: boolean;
+    foreign?: boolean; lost?: boolean; forbidden?: boolean; advanced?: boolean; renamed?: boolean;
     signal?: AbortSignal;
     holdWrite?: (response: StubHttpResponse, signal: AbortSignal | undefined) => Promise<StubHttpResponse>;
   }> = {}) {
     return createStubGithubTransport({ ...(options.signal === undefined ? {} : { signal: options.signal }), respond: (request, http) => {
       const path = new URL(request.url).pathname;
       if (request.method === 'GET' && path === REPOSITORY_PATH) return json(GITHUB_REPOSITORY_RESPONSE);
-      if (request.method === 'GET' && path === PULL_REQUEST_PATH) return json(pullRequestBody());
+      if (request.method === 'GET' && path === PULL_REQUEST_PATH) {
+        return options.renamed
+          ? { status: 301, headers: { Location: `https://api.github.com${RENAMED_PULL_REQUEST_PATH}` } }
+          : json(pullRequestBody());
+      }
+      if (request.method === 'GET' && options.renamed && path === RENAMED_PULL_REQUEST_PATH) {
+        return json(renamedPullRequest(pullRequestBody()));
+      }
       if (request.method === 'POST' && path === '/graphql') {
         const payload = readRecordedJsonBody(request) as { query: string };
         if (payload.query.startsWith('query')) return json({ data: { node: {
           __typename: 'PullRequestReview', id: reviewId, state: 'PENDING', body: 'Draft review', commit: { oid: OBSERVED_HEAD },
           pullRequest: { number: options.foreign ? 999 : 1284, headRefOid: options.advanced ? 'e'.repeat(40) : OBSERVED_HEAD,
-            repository: { databaseId: 4210, name: GITHUB_FIXTURE_REPOSITORY, owner: { login: GITHUB_FIXTURE_OWNER } } },
+            repository: { databaseId: 4210, name: options.renamed ? RENAMED_REPOSITORY_NAME : GITHUB_FIXTURE_REPOSITORY,
+              owner: { login: GITHUB_FIXTURE_OWNER } } },
         } } });
         if (options.lost) throw new Error('response lost');
         if (options.forbidden) return json({ data: null, errors: [{ type: 'FORBIDDEN', message: 'Forbidden' }] });
@@ -826,6 +903,13 @@ describe('registered GitHub pending review parity', () => {
       expect(request.query).toContain(operation.mutation);
       expect(request.variables).toEqual(operation.variables);
       expect(stub.materializeCount()).toBe(1);
+    });
+    it(`${operation.id} writes the same review after a repository rename`, async () => {
+      const stub = reviewTransport(operation, { renamed: true });
+      expect(await invokeRegisteredGithubMutation(operation.id, stateInput(operation.fields), stub))
+        .toMatchObject({ kind: 'applied', review: { id: reviewId, state: operation.state } });
+      expect(sentMutations(stub)).toHaveLength(1);
+      expect(readRecordedJsonBody(sentMutations(stub)[0]!)).toMatchObject({ variables: operation.variables });
     });
     it(`${operation.id} stays uncertain on response loss without repeating the mutation`, async () => {
       const stub = reviewTransport(operation, { lost: true });
@@ -1059,6 +1143,31 @@ describe('registered GitHub PR head branch parity', () => {
       expect(pluginActionRequiresPresentUserIntent({ ...action, approvalRequiredByActionSettings: false }, 'agent', stateInput())).toBe(false);
     });
   }
+  it.each([
+    { action: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestHeadBranchRestore, method: 'POST', tail: '', exists: true },
+    { action: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestHeadBranchDelete, method: 'DELETE', tail: '/heads/topic/line', exists: false },
+  ])('$action uses the fork branch after the base repository is renamed', async ({ action, method, tail, exists }) => {
+    const fork = '/repos/fork-owner/fork-repo/git';
+    const before = pullRequestBody({ state: 'closed', merged: true });
+    const stub = transportFor({ reads: [], respond: request => {
+      const path = new URL(request.url).pathname;
+      if (request.method === 'GET' && path === PULL_REQUEST_PATH) {
+        return { status: 301, headers: { Location: `https://api.github.com${RENAMED_PULL_REQUEST_PATH}` } };
+      }
+      if (request.method === 'GET' && path === RENAMED_PULL_REQUEST_PATH) return json(renamedPullRequest({
+        ...before, head: { ...(before.head as Readonly<Record<string, unknown>>), ref: branch,
+          repo: { id: 999, owner: { login: 'fork-owner' }, name: 'fork-repo', clone_url: 'https://github.com/fork-owner/fork-repo.git' } },
+      }));
+      if (request.method === 'GET' && path === `${fork}/ref/heads/${branch}`) return json({ ref, object: { sha: OBSERVED_HEAD } });
+      if (request.method === method && path === `${fork}/refs${tail}`) {
+        return exists ? json({ ref, object: { sha: OBSERVED_HEAD } }, 201) : json(null, 204);
+      }
+      return undefined;
+    } });
+    expect(await invokeRegisteredGithubMutation(action, stateInput({ headRevision: OBSERVED_HEAD }), stub))
+      .toMatchObject({ kind: 'applied', entry: { branch: { name: branch, exists } } });
+    expect(writes(stub).map(request => [request.method, new URL(request.url).pathname])).toEqual([[method, `${fork}/refs${tail}`]]);
+  });
   it('refuses a changed head instead of restoring a commit the caller did not select', async () => {
     const stub = transportFor({ reads: [pullRequestBody()] });
     expect(await invokeRegisteredGithubMutation('github/pull-request/head-branch-restore', stateInput({ headRevision: 'e'.repeat(40) }), stub))
@@ -1185,6 +1294,7 @@ function transportFor(input: Readonly<{
   branchRules?: StubHttpResponse;
   mergeStatusResponse?: StubHttpResponse;
   mergeMessageDefaults?: StubHttpResponse;
+  respond?: (request: RecordedGithubRequest) => StubHttpResponse | undefined;
   beforeResponse?: (request: RecordedGithubRequest) => Promise<void>;
   beforeSettlement?: () => Promise<void>;
 }>) {
@@ -1243,6 +1353,8 @@ function transportFor(input: Readonly<{
     },
     respond: async (request: RecordedGithubRequest): Promise<StubHttpResponse | undefined> => {
       await input.beforeResponse?.(request);
+      const override = input.respond?.(request);
+      if (override !== undefined) return override;
       const path = new URL(request.url).pathname;
       if (request.method === 'GET' && path === PULL_REQUEST_PATH) {
         if (input.readStatus !== undefined && read > 0) {
@@ -1253,7 +1365,7 @@ function transportFor(input: Readonly<{
         read += 1;
         return json(body);
       }
-      if (request.method === 'GET' && path === REPOSITORY_PATH) {
+      if (request.method === 'GET' && (path === REPOSITORY_PATH || path === `/repositories/${GITHUB_FIXTURE_REPOSITORY_ID}`)) {
         return json(input.repository ?? GITHUB_REPOSITORY_RESPONSE);
       }
       if (request.method === 'GET' && path.startsWith(`${REPOSITORY_PATH}/rules/branches/`)) {
@@ -1532,9 +1644,13 @@ describe('fresh merge requirement admission', () => {
     expect(stub.requests.filter((request) => new URL(request.url).pathname === GRAPHQL_PATH)).toHaveLength(1);
   });
 
-  it('admits an eligible native BLOCKED check and review only with their complete exact acknowledgement', async () => {
+  it.each(['FAILURE', 'CANCELLED', 'STALE'])('requires acknowledgement of a required %s check alongside the review', async (conclusion) => {
     const setup = { reads: [pullRequestBody({ mergeableState: 'blocked' }), pullRequestBody({ merged: true, state: 'closed' })],
-      mergeStatus: { mergeStateStatus: 'BLOCKED', reviewDecision: 'REVIEW_REQUIRED', ...withChecks([failedRequiredCheck()]) },
+      mergeStatus: { mergeStateStatus: 'BLOCKED', reviewDecision: 'REVIEW_REQUIRED', ...withChecks([
+        { ...failedRequiredCheck(), conclusion },
+        { ...failedRequiredCheck('Skipped check'), id: 'skipped-check', conclusion: 'SKIPPED' },
+        { ...failedRequiredCheck('Neutral check'), id: 'neutral-check', conclusion: 'NEUTRAL' },
+      ]) },
       branchRules: json([{ type: 'required_status_checks', ruleset_id: 42 }, {
         type: 'pull_request', ruleset_id: 42, parameters: { required_review_thread_resolution: false },
       }]) };
@@ -1549,7 +1665,7 @@ describe('fresh merge requirement admission', () => {
 
     const partial = transportFor(setup);
     expect(await mergeGithubPullRequestAction(mergeInput({ intent: 'withoutWaiting',
-      skippedRequirements: expectedRequirements.slice(0, 1) }), partial.context))
+      skippedRequirements: expectedRequirements.slice(1) }), partial.context))
       .toMatchObject({ kind: 'refused', reason: 'requirements_changed', outcome: { unmetRequirements: expectedRequirements } });
     expect(writes(partial)).toHaveLength(0);
 
@@ -1887,7 +2003,7 @@ describe('GitHub pull-request review publication', () => {
       try {
         await vi.waitFor(() => {
           expect(entryReads(stub)).toHaveLength(1);
-          expect(collectionReads(stub, REPOSITORY_PATH)).toHaveLength(1);
+          expect(collectionReads(stub, `/repositories/${GITHUB_FIXTURE_REPOSITORY_ID}`)).toHaveLength(1);
           if (kind === 'reply') expect(stub.requests.some(request => new URL(request.url).pathname === GRAPHQL_PATH
             && String((readRecordedJsonBody(request) as { query: string }).query).includes('GithubReviewThread('))).toBe(true);
         });
@@ -2241,6 +2357,90 @@ describe('GitHub pull-request review publication', () => {
     const sent = (stub: ReturnType<typeof transportFor>) => writes(stub).map(request =>
       [new URL(request.url).pathname, readRecordedJsonBody(request)] as const);
 
+    it.each(['canonical body', 'named redirect', 'numeric redirect', 'different repository ID'] as const)(
+      'uses the verified route for a review on a relocated PR (%s)', async (location) => {
+        const targetRoute = `${GITHUB_FIXTURE_OWNER}/updated-app`;
+        const repositoryPath = `/repos/${targetRoute}`;
+        const targetPath = `${repositoryPath}/pulls/${PULL_REQUEST_REF.entryId}`;
+        const repositoryByIdPath = `/repositories/${GITHUB_FIXTURE_REPOSITORY_ID}`;
+        const redirectPath = location === 'numeric redirect'
+          ? `${repositoryByIdPath}/pulls/${PULL_REQUEST_REF.entryId}`
+          : targetPath;
+        const repository = { ...GITHUB_REPOSITORY_RESPONSE, name: 'updated-app', full_name: targetRoute };
+        const pullRequest = pullRequestBody();
+        const targetBody = {
+          ...pullRequest,
+          url: `https://api.github.com${targetPath}`,
+          html_url: `https://github.com/${targetRoute}/pull/${PULL_REQUEST_REF.entryId}`,
+          base: {
+            ...(pullRequest.base as Readonly<Record<string, unknown>>),
+            repo: { ...repository, id: location === 'different repository ID' ? 4310 : repository.id },
+          },
+        };
+        let persistedReview: ReturnType<typeof reviewRecord> | undefined;
+        let persistedReply: ReturnType<typeof commentRecord> | undefined;
+        let inlineComments: ReturnType<typeof commentRecord>[] = [];
+        const stub = transportFor({ reads: [pullRequest], respond: request => {
+          const path = new URL(request.url).pathname;
+          if (request.method === 'GET' && path === PULL_REQUEST_PATH) {
+            return location === 'canonical body' ? json(targetBody)
+              : { status: 301, headers: { Location: `https://api.github.com${redirectPath}` } };
+          }
+          if (request.method === 'GET' && path === REPOSITORY_PATH && location !== 'canonical body') {
+            return { status: 301, headers: { Location: `https://api.github.com${repositoryPath}` } };
+          }
+          if (request.method === 'GET' && path === repositoryByIdPath) return json(repository);
+          if (request.method === 'GET' && (path === redirectPath || path === targetPath)) return json(targetBody);
+          if (path === `${targetPath}/reviews`) {
+            if (request.method === 'GET') return json(persistedReview === undefined ? [] : [persistedReview]);
+            expect(request.method).toBe('POST');
+            const written = readRecordedJsonBody(request) as { body: string; comments: { body: string }[] };
+            persistedReview = reviewRecord(written.body);
+            inlineComments = written.comments.map(comment => commentRecord(comment.body));
+            return json({}, 201);
+          }
+          if (request.method === 'POST' && path === `${targetPath}/comments/700/replies`) {
+            persistedReply = commentRecord((readRecordedJsonBody(request) as { body: string }).body, 701);
+            return json({}, 201);
+          }
+          if (request.method === 'GET' && path === `${targetPath}/comments`) {
+            return json([thread, ...inlineComments, ...(persistedReply === undefined ? [] : [persistedReply])]);
+          }
+          if (path.startsWith(`${PULL_REQUEST_PATH}/`)) return json({}, 404);
+          return undefined;
+        } });
+        const result = await publishGithubPullRequestReviewAction(publicationInput({ publicationPlan: plan }), stub.context);
+
+        if (location === 'different repository ID') {
+          expect(result).toMatchObject({
+            kind: 'rejected', reason: 'admission_failed', failure: { code: 'route-body-mismatch' },
+          });
+          expect(stub.requests.some(request => request.method === 'GET' && new URL(request.url).pathname === targetPath)).toBe(true);
+          expect(stub.claimedPlans).toHaveLength(0);
+          expect(writes(stub)).toHaveLength(0);
+          return;
+        }
+        expect(result).toMatchObject({
+          kind: 'settled',
+          publication: {
+            entries: [
+              { outcome: { kind: 'published', externalRef: '992' } },
+              { outcome: { kind: 'published', externalRef: '701' } },
+            ],
+            verdict: { outcome: { kind: 'published', externalRef: '991' } },
+          },
+          observation: { locator: { routingToken: targetRoute } },
+        });
+        expect(sent(stub).map(([path]) => path)).toEqual([
+          `${targetPath}/reviews`, `${targetPath}/comments/700/replies`,
+        ]);
+        expect(stub.requests.filter(request => new URL(request.url).pathname.startsWith(PULL_REQUEST_PATH)))
+          .toEqual(entryReads(stub));
+        expect(entryReads(stub)).toHaveLength(1);
+        expect(stub.requests.filter(request => request.method === 'GET'
+          && new URL(request.url).pathname === targetPath)).toHaveLength(location === 'named redirect' ? 2 : 1);
+      });
+
     it('is answered in the thread it already has, and a new finding gets its own', async () => {
       const stub = transportFor({ reads: [pullRequestBody()], reviewCommentPublicationReads: [[thread],
         [thread, commentRecord(`New\n\n${marker('B')}`, 992), commentRecord(`Again\n\n${marker('C')}`, 701)]] });
@@ -2312,8 +2512,18 @@ describe('GitHub pull-request review publication', () => {
       entries: [publicationEntry, retryEntry],
       verdict: { kind: 'comment', body: 'Review these comments.' },
     });
+    const reviews = [reviewRecord('Review these comments.', 991)];
+    const comments: ReturnType<typeof commentRecord>[] = [];
     const stub = transportFor({
       reads: [pullRequestBody(), pullRequestBody()],
+      reviewPublicationReads: [reviews],
+      reviewCommentPublicationReads: [comments],
+      beforeResponse: async (request) => {
+        if (request.method !== 'POST' || new URL(request.url).pathname !== REVIEWS_PATH) return;
+        const body = readRecordedJsonBody(request) as { body: string; comments: { body: string }[] };
+        reviews.push(reviewRecord(body.body, 992));
+        comments.push(...body.comments.map((comment) => commentRecord(comment.body, 993)));
+      },
       claimInstructions: { entries: ['confirmed', 'dispatch'], verdict: 'confirmed' },
       priorPublicationResult: {
         publicationPlanId: 'C'.repeat(43),
@@ -2334,10 +2544,6 @@ describe('GitHub pull-request review publication', () => {
           outcome: { kind: 'published', externalRef: 'native-verdict' },
         },
       },
-      reviewCommentPublicationReads: [[commentRecord(
-        `Retry\n\n<!-- happier-review-comment:v1:${'C'.repeat(43)} -->`,
-        993,
-      )]],
     });
 
     const result = GithubPullRequestReviewPublicationResultV1Schema.parse(
@@ -2350,12 +2556,11 @@ describe('GitHub pull-request review publication', () => {
       { kind: 'published', externalRef: 'native-first' },
       { kind: 'published', externalRef: '993' },
     ]);
+    expect(writes(stub)).toHaveLength(1);
+    expect(result.publication.verdict).toMatchObject({ outcome: { kind: 'published', externalRef: 'native-verdict' } });
     expect(readRecordedJsonBody(writes(stub)[0] as RecordedGithubRequest)).toMatchObject({
       event: 'COMMENT',
-      // A suffix retry still creates a native review body. Its own dispatched
-      // entry marker suppresses loop intake without duplicating the already
-      // confirmed verdict marker (which would make response-loss matching ambiguous).
-      body: `Review these comments.\n\n<!-- happier-review-comment:v1:${'C'.repeat(43)} -->`,
+      body: `<!-- happier-review-verdict:v1:${'C'.repeat(43)} -->`,
       comments: [{
         path: 'src/index.ts',
         line: 14,
@@ -2401,7 +2606,7 @@ describe('GitHub pull-request review publication', () => {
     });
     expect(stub.claimedPlans).toHaveLength(0);
     expect(writes(stub)).toHaveLength(0);
-    expect(stub.requests.some((request) => new URL(request.url).pathname === REPOSITORY_PATH))
+    expect(stub.requests.some((request) => new URL(request.url).pathname === `/repositories/${GITHUB_FIXTURE_REPOSITORY_ID}`))
       .toBe(true);
   });
 
@@ -3030,6 +3235,132 @@ describe('GitHub pull-request review publication', () => {
       }),
     });
   }
+
+  describe.each(['canonical body', 'named redirect', 'numeric redirect', 'different repository ID'] as const)(
+    'renamed pull-request writes (%s)', location => {
+      const ids = GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1;
+      const title = 'Updated after repository rename';
+      const actions = [
+        { action: ids.pullRequestThreadReply, input: threadReplyInput, writePath: GRAPHQL_PATH },
+        { action: ids.pullRequestMerge, input: mergeInput, suffix: '/merge',
+          after: pullRequestBody({ state: 'closed', merged: true }) },
+        { action: ids.pullRequestEdit, input: () => stateInput({ title }), suffix: '',
+          after: { ...pullRequestBody(), title } },
+        { action: ids.pullRequestUpdateBranch, input: () => stateInput({ headRevision: OBSERVED_HEAD }),
+          suffix: '/update-branch', before: pullRequestBody({ mergeableState: 'behind' }),
+          after: pullRequestBody({ headSha: ADVANCED_HEAD }) },
+        { action: ids.pullRequestReviewCommentCreate, input: standaloneInput, suffix: '/comments' },
+        { action: ids.pullRequestClose, input: stateInput, suffix: '', after: pullRequestBody({ state: 'closed' }) },
+        { action: ids.pullRequestConvertToDraft, input: stateInput, writePath: GRAPHQL_PATH,
+          after: pullRequestBody({ draft: true }) },
+        { action: ids.pullRequestEnqueue, input: () => stateInput({ expectedHeadSha: OBSERVED_HEAD }), writePath: GRAPHQL_PATH },
+      ] as const;
+
+      it.each(actions)('$action dispatches and confirms only against the verified target', async spec => {
+        const name = 'renamed-app';
+        const target = `${GITHUB_FIXTURE_OWNER}/${name}`;
+        const repositoryPath = `/repos/${target}`;
+        const targetPath = `${repositoryPath}/pulls/${PULL_REQUEST_REF.entryId}`;
+        const numericRepositoryPath = `/repositories/${GITHUB_FIXTURE_REPOSITORY_ID}`;
+        const numericPath = `${numericRepositoryPath}/pulls/${PULL_REQUEST_REF.entryId}`;
+        const writePath = 'suffix' in spec ? `${targetPath}${spec.suffix}` : spec.writePath;
+        const before = 'before' in spec ? spec.before : pullRequestBody();
+        const after = 'after' in spec ? spec.after : before;
+        const foreign = location === 'different repository ID';
+        const repository = { ...GITHUB_REPOSITORY_RESPONSE, name, full_name: target };
+        let persisted = false;
+        let replyBody = '';
+        let commentBody = '';
+        const observed = (body: Readonly<Record<string, unknown>>) => ({
+          ...body,
+          url: `https://api.github.com${targetPath}`,
+          html_url: `https://github.com/${target}/pull/${PULL_REQUEST_REF.entryId}`,
+          base: {
+            ...(body.base as Readonly<Record<string, unknown>>),
+            repo: { ...repository, id: foreign ? 4310 : repository.id },
+          },
+        });
+        const redirect = (path: string) => ({ status: 301, headers: { Location: `https://api.github.com${path}` } });
+        const stub = transportFor({
+          reads: [before],
+          mergeStatuses: [{ mergeQueueEntry: null }, { mergeQueueEntry: { id: 'queue-entry', state: 'QUEUED', position: 2 } }],
+          respond: request => {
+            const path = new URL(request.url).pathname;
+            if (request.method === 'GET') {
+              if (path === PULL_REQUEST_PATH) {
+                if (location === 'canonical body' || foreign) return json(observed(persisted ? after : before));
+                return redirect(location === 'numeric redirect' ? numericPath : targetPath);
+              }
+              if (path === numericPath || path === targetPath) return json(observed(persisted ? after : before));
+              if (path === REPOSITORY_PATH) return redirect(repositoryPath);
+              if (path === repositoryPath || path === numericRepositoryPath) return json(repository);
+              if (path === `${targetPath}/comments`) return json(persisted ? [commentRecord(commentBody)] : []);
+            }
+            if (path === GRAPHQL_PATH && request.method === 'POST') {
+              const { query, variables } = readRecordedJsonBody(request) as {
+                query: string; variables: { body?: string; threadId?: string };
+              };
+              if (query.includes('GithubReviewThread(') || query.includes('GithubReviewThreadPublicationComments')) {
+                return json({ data: { node: {
+                  __typename: 'PullRequestReviewThread', id: REVIEW_THREAD_ID, isResolved: false,
+                  pullRequest: { number: Number(PULL_REQUEST_REF.entryId), repository: {
+                    databaseId: Number(GITHUB_FIXTURE_REPOSITORY_ID), name, owner: { login: GITHUB_FIXTURE_OWNER },
+                  } },
+                  comments: {
+                    nodes: persisted ? [{ id: 'relocated-reply', body: replyBody }] : [],
+                    pageInfo: { hasPreviousPage: false },
+                  },
+                } } });
+              }
+              if (/^\s*mutation\b/u.test(query)) {
+                persisted = true;
+                if (query.includes('GithubReplyToReviewThread')) {
+                  expect(variables.threadId).toBe(REVIEW_THREAD_ID);
+                  replyBody = variables.body ?? '';
+                  return json({ data: { addPullRequestReviewThreadReply: { comment: null } } });
+                }
+              }
+              return undefined;
+            }
+            if (request.method !== 'GET' && path.startsWith(PULL_REQUEST_PATH)) return redirect(writePath);
+            if (request.method === 'GET' || path !== writePath) return undefined;
+            persisted = true;
+            if (path.endsWith('/merge')) return json({ merged: true, sha: OBSERVED_HEAD });
+            if (path.endsWith('/update-branch')) return json({}, 202);
+            if (path.endsWith('/comments')) {
+              commentBody = (readRecordedJsonBody(request) as { body: string }).body;
+              return json({}, 201);
+            }
+            return json(observed(after));
+          },
+        });
+        const result = await invokeRegisteredGithubMutation(spec.action, spec.input(), stub);
+        const publication = spec.action === ids.pullRequestThreadReply || spec.action === ids.pullRequestReviewCommentCreate;
+        if (foreign) {
+          expect(result).toMatchObject({
+            kind: publication ? 'rejected' : 'failed', failure: { code: 'route-body-mismatch' },
+          });
+          expect(writes(stub)).toHaveLength(0);
+          expect(stub.claimedPlans).toHaveLength(0);
+          return;
+        }
+        expect(result).toMatchObject({
+          ...(publication ? { kind: 'settled', publication: { entries: [{ outcome: {
+            kind: 'published', externalRef: spec.action === ids.pullRequestThreadReply ? 'relocated-reply' : '992',
+          } }] } } : { kind: 'applied', effect: 'changed' }),
+          observation: { locator: { routingToken: target } },
+        });
+        expect(writes(stub).map(request => new URL(request.url).pathname)).toEqual([writePath]);
+        expect(entryReads(stub)).toHaveLength(1);
+        expect(stub.requests.some(request => request.method === 'GET' && new URL(request.url).pathname === targetPath)).toBe(true);
+        for (const request of stub.requests) {
+          if (new URL(request.url).pathname !== GRAPHQL_PATH) continue;
+          const body = readRecordedJsonBody(request) as { query: string };
+          if (body.query.includes('query Checks(')) expect(body).toMatchObject({ variables: { name } });
+        }
+      });
+    },
+  );
 
   it('publishes and reconciles one reply inside the exact GraphQL review thread', async () => {
     const stub = transportFor({
@@ -3939,6 +4270,24 @@ describe('GitHub pull-request update branch', () => {
 /* ------------------------------------------------------------- add reviewers */
 
 describe('GitHub pull-request reviewer requests', () => {
+  it.each([
+    { action: addGithubPullRequestReviewersAction, method: 'POST', users: ['octocat'] },
+    { action: removeGithubPullRequestReviewersAction, method: 'DELETE', users: [] },
+  ])('uses the renamed reviewer collection for $method and confirmation', async ({ action, method, users }) => {
+    const path = `${RENAMED_PULL_REQUEST_PATH}/requested_reviewers`;
+    let written = false;
+    const stub = transportFor({ reads: [renamedPullRequest(pullRequestBody())], respond: request => {
+      if (new URL(request.url).pathname !== path) return undefined;
+      if (request.method === 'GET') return json(reviewerCollection({ users: written ? users : method === 'POST' ? [] : ['octocat'] }));
+      if (request.method !== method) return undefined;
+      written = true;
+      return json({}, method === 'POST' ? 201 : 200);
+    } });
+    expect(await action(stateInput({ users: ['octocat'] }), stub.context))
+      .toMatchObject({ kind: 'applied', effect: 'changed', requestedReviewers: { users } });
+    expect(writes(stub).map(request => [request.method, new URL(request.url).pathname])).toEqual([[method, path]]);
+  });
+
   it('requests exactly the named users and teams and confirms each named addition', async () => {
     const stub = transportFor({
       reads: [pullRequestBody()],
@@ -4342,6 +4691,9 @@ function issueBody(shape: IssueShape = {}): Readonly<Record<string, unknown>> {
   const state = shape.state ?? 'open';
   return Object.freeze({
     ...GITHUB_ISSUE_RESPONSE,
+    url: `https://api.github.com${ISSUE_PATH}`,
+    repository_url: `https://api.github.com/repos/${GITHUB_FIXTURE_OWNER}/${GITHUB_FIXTURE_REPOSITORY}`,
+    html_url: `https://github.com/${GITHUB_FIXTURE_OWNER}/${GITHUB_FIXTURE_REPOSITORY}/issues/7`,
     number: 7,
     state,
     state_reason: shape.stateReason ?? null,
@@ -4359,6 +4711,7 @@ function issueTransportFor(input: Readonly<{
   commentReads?: readonly unknown[][];
   claimError?: Error;
   settlementError?: Error;
+  respond?: (request: RecordedGithubRequest) => StubHttpResponse | undefined;
 }>) {
   let read = 0;
   let commentRead = 0;
@@ -4391,13 +4744,15 @@ function issueTransportFor(input: Readonly<{
       };
     },
     respond: (request: RecordedGithubRequest): StubHttpResponse | undefined => {
+      const response = input.respond?.(request);
+      if (response !== undefined) return response;
       const path = new URL(request.url).pathname;
       if (request.method === 'GET' && path === ISSUE_PATH) {
         const body = input.reads[Math.min(read, input.reads.length - 1)];
         read += 1;
         return json(body);
       }
-      if (request.method === 'GET' && path === REPOSITORY_PATH) {
+      if (request.method === 'GET' && (path === REPOSITORY_PATH || path === `/repositories/${GITHUB_FIXTURE_REPOSITORY_ID}`)) {
         return json(input.repository ?? GITHUB_REPOSITORY_RESPONSE);
       }
       if (request.method === 'GET' && path === `${ISSUE_PATH}/comments`) {
@@ -4414,6 +4769,47 @@ function issueTransportFor(input: Readonly<{
     },
   });
   return Object.freeze({ ...stub, claimedPlans });
+}
+
+function relocatedIssueTransport(location: 'renamed' | 'transferred', comment?: { id: number; body: string }) {
+  const targetRoute = `${GITHUB_FIXTURE_OWNER}/updated-app`;
+  const targetRepositoryPath = `/repos/${targetRoute}`;
+  const targetNumber = location === 'renamed' ? 7 : 42;
+  const targetPath = `${targetRepositoryPath}/issues/${targetNumber}`;
+  let milestone: { number: number; title: string } | null = null;
+  let posted = false;
+  const repository = { ...GITHUB_REPOSITORY_RESPONSE, name: 'updated-app', full_name: targetRoute };
+  const stub = issueTransportFor({ reads: [issueBody()], respond: (request) => {
+    const path = new URL(request.url).pathname;
+    if (request.method === 'GET' && path === ISSUE_PATH) {
+      return { status: 301, headers: { Location: `https://api.github.com${targetPath}` } };
+    }
+    if (request.method === 'GET' && path === targetPath) {
+      return json({ ...issueBody(), number: targetNumber, milestone,
+        repository_url: `https://api.github.com${targetRepositoryPath}`,
+        url: `https://api.github.com${targetPath}`,
+        html_url: `https://github.com/${targetRoute}/issues/${targetNumber}` });
+    }
+    if (request.method === 'GET' && path === REPOSITORY_PATH) {
+      return { status: 301, headers: { Location: `https://api.github.com${targetRepositoryPath}` } };
+    }
+    if (request.method === 'GET' && (path === targetRepositoryPath || path === `/repositories/${GITHUB_FIXTURE_REPOSITORY_ID}`)) {
+      return json(repository);
+    }
+    if (request.method === 'PATCH' && path === targetPath) {
+      expect(readRecordedJsonBody(request)).toEqual({ milestone: 8 });
+      milestone = { number: 8, title: 'Release' };
+      return json({});
+    }
+    if (request.method === 'POST' && path === `${targetPath}/comments`) {
+      posted = true;
+      return json({}, 201);
+    }
+    if (request.method === 'GET' && path === `${targetPath}/comments`) return json(posted ? [comment] : []);
+    if (path.startsWith(ISSUE_PATH)) return json({}, 404);
+    return undefined;
+  } });
+  return { stub, targetPath, targetRoute };
 }
 
 function issuePublicationInput(planOverrides: Readonly<Record<string, unknown>> = {}) {
@@ -4451,6 +4847,29 @@ function issuePublicationInput(planOverrides: Readonly<Record<string, unknown>> 
 }
 
 describe('GitHub issue comment publication', () => {
+  it.each(['renamed', 'transferred'] as const)('uses the verified comment route for a %s issue', async (location) => {
+    const { stub, targetPath, targetRoute } = relocatedIssueTransport(location, {
+      id: 701,
+      body: `Landed\n\n<!-- happier-review-comment:v1:${COMMENT_CORRELATION_ID} -->`,
+    });
+    const result = await createGithubIssueCommentAction(issuePublicationInput(), stub.context);
+    if (location === 'transferred') {
+      expect(result).toMatchObject({ kind: 'rejected', failure: { code: 'github_entry_not_observed' } });
+      expect(stub.claimedPlans).toHaveLength(0);
+      expect(writes(stub)).toHaveLength(0);
+      return;
+    }
+    expect(result).toMatchObject({
+      kind: 'settled',
+      publication: { entries: [{ outcome: { kind: 'published', externalRef: '701' } }] },
+      observation: { locator: { routingToken: targetRoute } },
+    });
+    expect(stub.requests.filter(request => new URL(request.url).pathname.endsWith('/comments')).map(request =>
+      `${request.method} ${new URL(request.url).pathname}`,
+    )).toEqual([`POST ${targetPath}/comments`, `GET ${targetPath}/comments`]);
+    expect(stub.requests.filter(request => new URL(request.url).pathname === ISSUE_PATH)).toHaveLength(1);
+  });
+
   it('publishes one canonical proposal and confirms its exact issue marker', async () => {
     const stub = issueTransportFor({
       reads: [issueBody(), issueBody()],
@@ -4972,6 +5391,17 @@ function threadMutations(stub: ReturnType<typeof threadTransportFor>): readonly 
 }
 
 describe('GitHub review-thread resolution', () => {
+  it.each([true, false])('sets resolution to %s on a renamed repository', async resolved => {
+    const stub = threadTransportFor({ reads: [
+      threadNode({ repository: RENAMED_REPOSITORY_NAME, isResolved: !resolved }),
+      threadNode({ repository: RENAMED_REPOSITORY_NAME, isResolved: resolved }),
+    ] });
+    expect(await setGithubPullRequestThreadResolutionAction(threadInput({ resolved }), stub.context))
+      .toMatchObject({ kind: 'applied', effect: 'changed', thread: { id: THREAD_ID, isResolved: resolved } });
+    expect(threadMutations(stub)).toHaveLength(1);
+    expect(threadMutations(stub)[0]).toContain(resolved ? 'GithubResolveReviewThread' : 'GithubUnresolveReviewThread');
+  });
+
   it('resolves a thread on this pull request and claims it only after the confirming read', async () => {
     const stub = threadTransportFor({
       reads: [threadNode({ isResolved: false }), threadNode({ isResolved: true })],
@@ -5203,7 +5633,7 @@ function commentEditInput(overrides: Readonly<Record<string, unknown>> = {}) {
 }
 
 function commentNode(shape: Readonly<{
-  typename?: string; number?: number; repositoryId?: number; owner?: string;
+  typename?: string; number?: number; repositoryId?: number; owner?: string; repository?: string; onIssue?: true;
 }> = {}) {
   const typename = shape.typename ?? 'IssueComment';
   const entry = { number: shape.number ?? 1284 };
@@ -5212,10 +5642,11 @@ function commentNode(shape: Readonly<{
       node: {
         __typename: typename,
         id: ISSUE_COMMENT_ID,
-        ...(typename === 'IssueComment' ? { issue: entry } : { pullRequest: entry }),
+        ...(typename === 'IssueComment' ? { issue: entry } : {}),
+        pullRequest: shape.onIssue === true ? null : entry,
         repository: {
           databaseId: shape.repositoryId ?? 4210,
-          name: GITHUB_FIXTURE_REPOSITORY.toUpperCase(),
+          name: shape.repository ?? GITHUB_FIXTURE_REPOSITORY.toUpperCase(),
           owner: { login: shape.owner ?? GITHUB_FIXTURE_OWNER.toUpperCase() },
         },
       },
@@ -5246,6 +5677,18 @@ function sentDocuments(stub: ReturnType<typeof commentEditTransport>) {
 }
 
 describe('GitHub comment edit', () => {
+  it.each([
+    { kind: 'issue-comment', typename: 'IssueComment', mutation: 'updateIssueComment' },
+    { kind: 'review', typename: 'PullRequestReview', mutation: 'updatePullRequestReview' },
+    { kind: 'review-comment', typename: 'PullRequestReviewComment', mutation: 'updatePullRequestReviewComment' },
+  ])('edits a $kind on the same entry after a repository rename', async ({ kind, typename, mutation }) => {
+    const stub = commentEditTransport({ read: commentNode({ typename, repository: RENAMED_REPOSITORY_NAME }) });
+    const input = commentEditInput({ target: { kind, id: ISSUE_COMMENT_ID } });
+    expect(await editGithubCommentAction(input, stub.context))
+      .toMatchObject({ kind: 'applied', comment: { id: ISSUE_COMMENT_ID, body: input.body } });
+    expect(sentDocuments(stub)[1]?.query).toContain(`${mutation}(`);
+  });
+
   it('edits a conversation comment on this pull request with one identity read and one update', async () => {
     const stub = commentEditTransport({ read: commentNode() });
 
@@ -5318,6 +5761,57 @@ describe('GitHub comment edit', () => {
   });
 });
 
+describe('GitHub comment deletion', () => {
+  const request = (kind = 'issue-comment') => ({
+    v: 1, instance: configuredInstance(), localRef: PULL_REQUEST_REF, routingToken: REPOSITORY_KEY,
+    target: { kind, id: ISSUE_COMMENT_ID },
+  });
+
+  it.each([
+    { kindId: 'issue', kind: 'issue-comment', typename: 'IssueComment', mutation: 'deleteIssueComment' },
+    { kindId: 'pull-request', kind: 'issue-comment', typename: 'IssueComment', mutation: 'deleteIssueComment' },
+    { kindId: 'pull-request', kind: 'review-comment', typename: 'PullRequestReviewComment', mutation: 'deletePullRequestReviewComment' },
+  ] as const)('deletes an own $kind on the admitted $kindId', async ({ kindId, kind, typename, mutation }) => {
+    const { deleteGithubCommentAction } = await import('./mutationOperations.js');
+    const read = commentNode({ typename, ...(kindId === 'issue' ? { onIssue: true } : {}) });
+    Object.assign(read.data.node, { viewerDidAuthor: true, viewerCanDelete: true });
+    const stub = commentEditTransport({ read, write: json({ data: { [mutation]: { clientMutationId: null } } }) });
+    expect(await deleteGithubCommentAction({ ...request(kind), localRef: { ...PULL_REQUEST_REF, kindId } }, stub.context))
+      .toEqual({ kind: 'applied', effect: 'changed' });
+    expect(sentDocuments(stub)[1]).toMatchObject({ query: expect.stringContaining(mutation + '('), variables: { id: ISSUE_COMMENT_ID } });
+    expect(sentDocuments(stub)).toHaveLength(2);
+  });
+
+  it('refuses a pull request comment addressed as an issue with the same number', async () => {
+    const { deleteGithubCommentAction } = await import('./mutationOperations.js');
+    const read = commentNode();
+    Object.assign(read.data.node, { viewerDidAuthor: true, viewerCanDelete: true });
+    const stub = commentEditTransport({ read });
+    expect(await deleteGithubCommentAction({
+      ...request(), localRef: { ...PULL_REQUEST_REF, kindId: 'issue' },
+    }, stub.context)).toMatchObject({ kind: 'failed', failure: { code: 'github_comment_not_on_entry' } });
+    expect(sentDocuments(stub)).toHaveLength(1);
+  });
+
+  it('refuses another author’s comment even when GitHub grants moderation rights', async () => {
+    const { deleteGithubCommentAction } = await import('./mutationOperations.js');
+    const read = commentNode();
+    Object.assign(read.data.node, { viewerDidAuthor: false, viewerCanDelete: true });
+    const stub = commentEditTransport({ read });
+    expect(await deleteGithubCommentAction(request(), stub.context)).toEqual({
+      kind: 'failed', failure: { class: 'permission', code: 'github_forbidden' },
+    });
+    expect(sentDocuments(stub)).toHaveLength(1);
+  });
+
+  it('settles an already absent comment without another delete', async () => {
+    const { deleteGithubCommentAction } = await import('./mutationOperations.js');
+    const stub = commentEditTransport({ read: { data: { node: null } } });
+    expect(await deleteGithubCommentAction(request(), stub.context)).toEqual({ kind: 'applied', effect: 'alreadySatisfied' });
+    expect(sentDocuments(stub)).toHaveLength(1);
+  });
+});
+
 /* --------------------------------------------------------------- comment create */
 
 describe('GitHub conversation comment', () => {
@@ -5338,6 +5832,7 @@ describe('GitHub conversation comment', () => {
         return input.write ?? json({ data: { addComment: { commentEdge: { node: {
           id: 'IC_new', body: sent.variables.body, createdAt: '2026-10-31T12:00:00Z',
           url: 'https://github.com/o/r/pull/1284#issuecomment-9', author: { login: 'me' },
+          viewerDidAuthor: true, viewerCanDelete: true,
         } } } } });
       },
     });
@@ -5353,6 +5848,7 @@ describe('GitHub conversation comment', () => {
     expect(result).toEqual({ kind: 'applied', effect: 'changed', comment: {
       id: 'IC_new', body: 'Thanks, merging after CI.', author: 'me',
       createdAtMs: Date.parse('2026-10-31T12:00:00Z'), url: 'https://github.com/o/r/pull/1284#issuecomment-9',
+      deletable: true,
     } });
     const sent = sentDocuments(stub);
     expect(sent).toHaveLength(2);

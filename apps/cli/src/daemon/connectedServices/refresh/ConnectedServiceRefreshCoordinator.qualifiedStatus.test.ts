@@ -59,6 +59,7 @@ afterEach(async () => {
 async function createHarness(input: Readonly<{
   github?: boolean;
   muse?: boolean;
+  railwayExpiryAt?: number;
   accountMode?: 'plain' | 'e2ee';
   credentialSecretRef?: string;
   clock?: () => number;
@@ -78,9 +79,19 @@ async function createHarness(input: Readonly<{
   isAccountRuntimeCurrent?: () => Promise<boolean>;
   onCredentialHealthNotification?: ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]['onCredentialHealthNotification'];
 }>) {
-  const service = input.muse ? { pluginId: 'happier.agent.muse', localId: 'muse-account' }
+  const railwayExpiryAt = input.railwayExpiryAt;
+  const service = railwayExpiryAt !== undefined ? { pluginId: 'happier.machine.railway', localId: 'railway-account' }
+    : input.muse ? { pluginId: 'happier.agent.muse', localId: 'muse-account' }
     : input.github ? { pluginId: 'happier.scm.forge.github', localId: 'github-account' } : openAiService;
-  const authenticationModeId = input.muse ? 'device' : input.github ? 'fine-grained-pat' : 'api-key';
+  const authenticationModeId = railwayExpiryAt !== undefined ? 'oauth'
+    : input.muse ? 'device' : input.github ? 'fine-grained-pat' : 'api-key';
+  const configurationRevision = railwayExpiryAt === undefined ? null : 'configuration-1';
+  const configurationContent = configurationRevision ? sealQualifiedConnectedAccountContentEnvelope({
+    kind: 'configuration',
+    accountMode: 'plain',
+    payload: { values: { workspaceId: 'fixture-workspace', projectId: 'fixture-project', environmentId: 'fixture-environment' }, secretRefs: {} },
+    randomBytes: length => new Uint8Array(length),
+  }) : null;
   const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-qualified-status-'));
   createdDirectories.push(happyHomeDir);
   const admitted = await createAdmittedPluginRuntimeFixture({
@@ -105,7 +116,10 @@ async function createHarness(input: Readonly<{
     accountMode: 'plain',
     payload: {
       v: 1,
-      values: input.muse ? {
+      values: railwayExpiryAt !== undefined ? {
+        token: 'fixture-access', refreshToken: 'fixture-refresh', oauthClientId: 'fixture-client',
+        subject: 'fixture-railway-user', displayName: 'Railway user', expiresAtMs: String(railwayExpiryAt),
+      } : input.muse ? {
         credentialMode: 'native', nativeMechanism: '"oauth"', nativeApiBaseUrl: 'https://api.meta.ai/v1',
         accountToken: 'fixture-muse-account-token', inferenceKey: 'fixture-muse-inference-key',
       } : { token: 'sk-qualified-current' },
@@ -114,7 +128,9 @@ async function createHarness(input: Readonly<{
   });
   let persistedHealth = input.health;
   let persistedRevision = credentialRevision;
-  let persistedMetadata: QualifiedConnectedAccountCredentialSnapshotV4['metadata'] = { scopes: [] };
+  let persistedMetadata: QualifiedConnectedAccountCredentialSnapshotV4['metadata'] = railwayExpiryAt !== undefined
+    ? { scopes: [], providerIdentity: { accountId: 'fixture-railway-user', organizationId: 'fixture-workspace', email: null } }
+    : { scopes: [] };
   let writtenCredential: QualifiedConnectedAccountCredentialSnapshotV4['content'] | undefined;
   const readQualifiedCredential = vi.fn(async () => {
     input.onCredentialRead?.();
@@ -132,7 +148,7 @@ async function createHarness(input: Readonly<{
           authenticationModeId,
           revisionSemantics: 'revisioned' as const,
           credentialRevision: persistedRevision,
-          configurationRevision: null,
+          configurationRevision,
           content: input.github ? sealQualifiedConnectedAccountContentEnvelope({
             kind: 'credential',
             ...(input.accountMode === 'e2ee'
@@ -142,7 +158,7 @@ async function createHarness(input: Readonly<{
               ? { v: 1, values: {}, secretRefs: { token: input.credentialSecretRef } }
               : { v: 1, values: { token: `fixture-${currentRevision}` } },
             randomBytes: length => new Uint8Array(length),
-          }) : credentialContent,
+          }) : writtenCredential ?? credentialContent,
           metadata: persistedMetadata,
           ...(persistedHealth ? { health: persistedHealth } : {}),
         };
@@ -153,7 +169,14 @@ async function createHarness(input: Readonly<{
       credentials,
       getAccountEncryptionMode: vi.fn(async () => input.accountMode ?? 'plain'),
       readCredential: readQualifiedCredential,
-      readConfiguration: vi.fn(async () => null),
+      readConfiguration: vi.fn(async () => configurationRevision && configurationContent ? {
+        target: { kind: 'account' as const, ref: { service, accountId: 'work' } },
+        authenticationModeId,
+        revisionSemantics: 'revisioned' as const,
+        credentialRevision: persistedRevision,
+        configurationRevision,
+        configurationContent,
+      } : null),
       mutateCredentialHealth: input.muse ? async params => mutateCredentialHealth(params) : undefined,
       configuration: {
         read: vi.fn(async () => null),
@@ -179,7 +202,7 @@ async function createHarness(input: Readonly<{
     return {
       success: true as const,
       credentialRevision: persistedRevision,
-      configurationRevision: null,
+      configurationRevision,
     };
   });
   const listScheduledAccounts = vi.fn(async (): Promise<readonly QualifiedConnectedAccountProfileV4[]> =>
@@ -189,8 +212,8 @@ async function createHarness(input: Readonly<{
       authenticationModeId,
       revisionSemantics: 'revisioned',
       credentialRevision,
-      configurationReady: false,
-      configurationRevision: null,
+      configurationReady: configurationContent !== null,
+      configurationRevision,
       kind: 'token',
       expiresAt: null,
       displayName: 'work',
@@ -225,21 +248,18 @@ async function createHarness(input: Readonly<{
             readCredential: readQualifiedCredential,
             listScheduledAccounts,
             acquireRefreshLease: vi.fn(async () => ({
-              acquired: false,
-              leaseUntil: 0,
-              ownerId: 'unused',
-              credentialRevision,
+              acquired: railwayExpiryAt !== undefined,
+              leaseUntil: railwayExpiryAt === undefined ? 0 : Date.now() + 30_000,
+              ownerId: 'machine-1',
+              credentialRevision: persistedRevision,
             })),
             mutateCredential: vi.fn(async ({ mutation }) => {
               persistedMetadata = mutation.metadata;
               writtenCredential = mutation.content;
               persistedRevision = 'csr_cdefghijklmnopqrstuvwx';
               input.onCredentialMutation?.(persistedRevision);
-              return ({
-              success: true as const,
-              credentialRevision: persistedRevision,
-              configurationRevision: null,
-            }); }),
+              return { success: true as const, credentialRevision: persistedRevision, configurationRevision };
+            }),
           },
         }),
   };
@@ -585,6 +605,59 @@ describe('ConnectedServiceRefreshCoordinator qualified status integration', () =
     clock += 299_999;
     expect(await harness.coordinator.tickOnce()).toEqual({ nextAutomaticRunAfterMs: 1 });
     expect(harness.mutateCredentialHealth).not.toHaveBeenCalled();
+  });
+
+  it('renews OAuth promptly when a successful status response crosses the refresh window', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(now);
+      const expiresAt = now + 60_001;
+      let profileExpiryAt = expiresAt;
+      let revision = credentialRevision;
+      const observe = vi.fn(() => {
+        if (Date.now() === now) vi.setSystemTime(now + 2);
+        return Response.json({ sub: 'fixture-railway-user', name: 'Railway user' });
+      });
+      const exchange = vi.fn(() => Response.json({
+        token_type: 'bearer', access_token: 'fixture-renewed-access', expires_in: 3_600,
+      }));
+      vi.stubGlobal('fetch', vi.fn(async (request: string | URL | Request) => {
+        const path = new URL(request instanceof Request ? request.url : request).pathname;
+        if (path === '/oauth/me') return observe();
+        if (path === '/oauth/token') return exchange();
+        throw new Error(`Unexpected Railway request: ${path}`);
+      }));
+      const harness = await createHarness({
+        railwayExpiryAt: expiresAt, clock: Date.now,
+        profile: () => ({ kind: 'oauth', expiresAt: profileExpiryAt, credentialRevision: revision }),
+        onCredentialMutation: next => {
+          revision = next;
+          profileExpiryAt = Date.now() + 3_600_000;
+        },
+      });
+
+      const schedule = await harness.coordinator.tickOnce();
+      expect(observe).toHaveBeenCalledOnce();
+      expect(exchange).not.toHaveBeenCalled();
+      expect(schedule).toEqual({ nextAutomaticRunAfterMs: 1 });
+      vi.setSystemTime(now + 3);
+      await harness.coordinator.tickOnce();
+      expect(exchange).toHaveBeenCalledOnce();
+      const renewed = harness.writtenCredential();
+      if (!renewed) throw new Error('Renewal did not write the credential');
+      expect(openQualifiedConnectedAccountContentEnvelope({
+        kind: 'credential', accountMode: 'plain', envelope: renewed,
+      })).toMatchObject({ values: { token: 'fixture-renewed-access' } });
+
+      // Take the published credential revision into the schedule once, then verify idle wakes do not poll.
+      await harness.coordinator.tickOnce();
+      const observations = observe.mock.calls.length;
+      await harness.coordinator.tickOnce();
+      expect(observe).toHaveBeenCalledTimes(observations);
+      expect(exchange).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('returns the existing OAuth recovery deadline when a null-expiry account is unavailable', async () => {

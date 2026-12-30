@@ -1,20 +1,23 @@
 import * as React from 'react';
-import { Animated, Image, PixelRatio, Platform, View, type LayoutChangeEvent } from 'react-native';
+import { Animated, Image, PixelRatio, Platform, View, type LayoutChangeEvent, type PointerEvent } from 'react-native';
+import Reanimated, { FadeIn, ReduceMotion } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { MachineLiveStreamControlSidebandV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/controlV1';
 import type { BrowserEventBatchV1 } from '@happier-dev/protocol/browser/events/v1';
 import { BrowserInputModifierV1Schema, type BrowserInputEventV1, type BrowserInteractionStateV1 } from '@happier-dev/protocol/browser/input/v1';
 
 import { RemoteViewerStage, remoteViewerFillTransform, useRemoteViewerFillsPane, type RemoteViewerStageControls, type RemoteViewerHostActions } from '@/components/stream/RemoteViewerStage';
+import { useHappierPrecisePrimaryPointer } from '@happier-dev/plugin-ui/environment';
 import { useRemoteViewerActions, type RemoteViewerKeyboard } from '@happier-dev/plugin-ui/presentation';
 import { RemoteViewerControlBar } from '@/components/stream/RemoteViewerControlBar';
 import type { RemoteViewerClipboardShortcut } from '@happier-dev/plugin-ui/presentation';
 import { LiveStreamInputLayer } from '@/components/stream/LiveStreamInputLayer';
-import { LiveStreamPlayer, type LiveStreamPlayerDisplayState } from '@/components/stream/LiveStreamPlayer';
-import type { LiveStreamInputGesture } from '@/sync/domains/machines/peer/mediation/stream/inputGesture';
+import { LiveStreamPlayer, useDisplayedFrameSize, type LiveStreamPlayerDisplayState } from '@/components/stream/LiveStreamPlayer';
+import type { LiveStreamInputGesture, LiveStreamPoint } from '@/sync/domains/machines/peer/mediation/stream/inputGesture';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
+import { AnchoredTooltipBubble } from '@/components/ui/overlays/AnchoredTooltip';
 import { TextInput } from '@/components/ui/text/Text';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
@@ -22,6 +25,7 @@ import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { showActionFailureDetails } from '@/utils/errors/alertActionFailure';
 import { t } from '@/text';
+import { resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import type { BrowserDaemonControlDispatchClientResult } from '@/sync/domains/browser/control/machineRpc';
 import { Icon } from '@/components/ui/icons/Icon';
 import type { ChromeTabEnd } from '@/sync/domains/browser/control/chromeTabEnd';
@@ -34,6 +38,7 @@ import { BrowserSoftKeyboardButton } from '../streamed/BrowserSoftKeyboardButton
 import { useBrowserSoftKeyboard } from '../streamed/useBrowserSoftKeyboard';
 import { useBrowserViewerViewport } from '../streamed/useBrowserViewerViewport';
 import { buildBrowserStreamSidebandControl, buildBrowserViewerInput } from './browserStreamSidebandControl';
+import type { PageEditorPress } from '@/sync/domains/browser/pageEdits/types';
 import { mapLiveStreamPointToContent } from '@/sync/domains/machines/peer/mediation/stream/inputGesture';
 
 const stylesheet = StyleSheet.create((theme) => ({
@@ -53,6 +58,12 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     pictureFrame: {
         position: 'absolute',
+    },
+    hoveredLink: {
+        position: 'absolute',
+        left: 0,
+        bottom: 0,
+        maxWidth: '100%',
     },
     inputOverlay: {
         ...StyleSheet.absoluteFill,
@@ -110,9 +121,9 @@ export type BrowserStreamedSurfaceRuntime = Readonly<{
     /**
      * Where the agent's first open stands before its page can be streamed, read from the typed Machine
      * Action operation and the discovery owner: `preparing` (the Machine is downloading Chromium),
-     * `opening` (the open went through; the page is on its way), `installFailed`, `sandboxUnavailable`.
+     * `opening` (the open went through; the page is on its way), `installFailed`, `sandboxUnavailable`, `rootUnsupported`.
      */
-    firstUse?: 'preparing' | 'opening' | 'installFailed' | 'sandboxUnavailable';
+    firstUse?: 'preparing' | 'opening' | 'installFailed' | 'sandboxUnavailable' | 'rootUnsupported';
     /** The page the agent asked for while its browser is preparing or opening: the chrome's address shows it. */
     firstUseTargetUrl?: string;
     firstUseFailure?: ActionExecuteFailure;
@@ -128,6 +139,7 @@ export type BrowserStreamedSurfaceRuntime = Readonly<{
         viewport?: BrowserEventBatchV1['viewport'] | null;
         viewerInput?: BrowserEventBatchV1['viewerInput'] | null;
         editableTarget?: BrowserEventBatchV1['editableTarget'] | null;
+        hoveredLink?: BrowserEventBatchV1['hoveredLink'];
         /** The page's open dialog, file request and downloads, as the daemon last projected them. */
         interaction?: BrowserInteractionStateV1 | null;
         /** Answers the page as this viewer at the admitted control epoch; absent until one is known. */
@@ -237,6 +249,8 @@ export function BrowserStreamedConnecting(props: Readonly<{ testID: string; titl
     );
 }
 
+const hoverLabelEntering = FadeIn.duration(motionTokens.guardMoment.wordCrossFadeMs).reduceMotion(ReduceMotion.System);
+
 function StreamedPicture(props: Readonly<{
     standing: PictureStanding;
     /** Where the page is drawn once its shape is known; the player then fills exactly that rect. */
@@ -287,12 +301,14 @@ function BrowserStreamInput(props: Readonly<{
     content: BrowserStreamedPageRect;
     /** On a phone a tap also asks whether it landed in a field, so the keyboard can follow it. */
     probeEditable: boolean;
+    onPagePress?: PageEditorPress;
     controls: RemoteViewerStageControls;
     keyboard?: RemoteViewerKeyboard;
     onRemoteActionsChange?: (actions: RemoteViewerHostActions | null) => void;
     testID: string;
 }>): React.ReactElement {
-    const { viewport, content, probeEditable } = props;
+    const { viewport, content, probeEditable, onPagePress } = props;
+    const picking = onPagePress !== undefined;
     const { send, sendInput, sourceId, streamId } = props.input;
     const sendGesture = React.useCallback((gesture: Readonly<{ eventId: string; action: LiveStreamInputGesture }>) => {
         const browserInput = buildBrowserViewerInput(gesture.action);
@@ -316,11 +332,20 @@ function BrowserStreamInput(props: Readonly<{
     const actions = useRemoteViewerActions({enabled: controlling, sendGesture: sendAction, clipboardShortcut: props.input.clipboardShortcut,
         keyboard: props.keyboard, supportedModifiers: BrowserInputModifierV1Schema.options});
     const onGesture = React.useCallback((gesture: Readonly<{eventId: string; action: LiveStreamInputGesture}>) => {
-        const action = !controlling || (gesture.action.kind === 'pointer' && gesture.action.phase === 'cancel') ? gesture.action : actions.prepareGesture(gesture.action);
+        const input = gesture.action;
+        if (onPagePress && input.kind === 'tap') {
+            const point = mapLiveStreamPointToContent(input);
+            const size = content.pageSize ?? props.input.viewport;
+            if (point && size) onPagePress({ x: point.x * size.width, y: point.y * size.height });
+            return;
+        }
+        const action = !controlling || (input.kind === 'pointer' && input.phase === 'cancel') ? input : actions.prepareGesture(input);
         if (action) sendGesture({...gesture, action});
-    }, [actions.prepareGesture, controlling, sendGesture]);
+    }, [actions.prepareGesture, content.pageSize, controlling, onPagePress, props.input.viewport, sendGesture]);
     const supports = React.useCallback((kind: LiveStreamInputGesture['kind']) => kind === 'move' ? controlling
-        : kind === 'pointer' ? controlling && Boolean(sendInput) : supportsBrowserInput(kind), [controlling, sendInput]);
+        : onPagePress ? (kind === 'tap' || kind === 'wheel' || kind === 'swipe'
+            || (onPagePress.writing === true && (kind === 'keyboard_key' || kind === 'keyboard_text'))) && supportsBrowserInput(kind)
+            : kind === 'pointer' ? controlling && Boolean(sendInput) : supportsBrowserInput(kind), [controlling, onPagePress, sendInput]);
     const published = React.useMemo(() => ({...actions, inputMode: {value: props.controls.mode, setMode: props.controls.setMode},
         resetZoom: props.controls.resetZoom}), [actions, props.controls.mode, props.controls.setMode, props.controls.resetZoom]);
     const publishActions = React.useRef(props.onRemoteActionsChange);
@@ -329,6 +354,8 @@ function BrowserStreamInput(props: Readonly<{
     return (
         <View style={stylesheet.inputOverlay}>
             <LiveStreamInputLayer
+                // Clear a buffered click and release any captured browser button when changing press owners.
+                key={picking ? 'pagePress' : 'browserInput'}
                 inputAccepted
                 supports={supports}
                 mode={props.controls.mode}
@@ -343,8 +370,8 @@ function BrowserStreamInput(props: Readonly<{
                 viewport={viewport}
                 content={content}
                 onGesture={onGesture}
-                onClipboardShortcut={props.input.clipboardShortcut}
-                onFileDrop={onFileDrop}
+                onClipboardShortcut={picking ? undefined : props.input.clipboardShortcut}
+                onFileDrop={picking ? undefined : onFileDrop}
                 accessibilityLabel={t('browserPresence.stream.inputA11y')}
                 testID={props.testID}
             />
@@ -417,6 +444,8 @@ export function BrowserStreamedTarget(props: Readonly<{
      * `contain`, so the agent cursor and viewer input both map through this one rect.
      */
     onPageRectChange?: (rect: BrowserStreamedPageRect | null) => void;
+    /** Takes presses in picture pixels while the page editor is picking. */
+    onPagePress?: PageEditorPress;
     /** The page's host for the page's own dialogs ("localhost:5173 says"). */
     pageHost?: string | null;
     /** A person is driving the page; when that is not this viewer, another viewer answers the page. */
@@ -438,16 +467,19 @@ export function BrowserStreamedTarget(props: Readonly<{
     }, []);
     // The page's natural size is read only when something maps through it (viewer input, the cursor).
     const wantsPageRect = Boolean(props.runtime?.input) || Boolean(props.onPageRectChange);
-    const frameSize = useFirstFrameSize(pictureUp && wantsPageRect ? playerState?.lastFrameUrl : null, playerState?.phase);
+    const { frameSize, onImageSize } = useDisplayedFrameSize();
     const input = props.runtime?.input ?? null;
-    // The daemon's applied page size is the page's shape once it is known (the controlling viewer may
-    // have resized it since the first frame); the first frame stands in until then.
-    const pageShape = input?.viewport ?? frameSize;
-    // A page someone else sized reads like a page: across the pane, from the top. Below it the inset stays;
-    // the page itself scrolls through the forwarded wheel and swipe, so the pane needs no scroller of its own.
-    // Never larger than the page itself: its own CSS size once the daemon reports it, else one frame pixel per
-    // device pixel (as the Computer viewer holds a window). A smaller page sits whole in the middle, sharp.
-    const pageCap = input?.viewport ? 1 : 1 / PixelRatio.get();
+    // The loaded frame owns the painted aspect ratio. The applied viewport still
+    // caps its CSS size as the encoder lowers or raises its capture resolution.
+    const remoteViewport = input?.viewport;
+    const pageShape = React.useMemo(() => {
+        if (!frameSize || !remoteViewport) return frameSize ?? remoteViewport ?? null;
+        const scale = Math.min(remoteViewport.width / frameSize.width, remoteViewport.height / frameSize.height);
+        return { width: frameSize.width * scale, height: frameSize.height * scale };
+    }, [frameSize, remoteViewport]);
+    // The page fits from the top unless it is held at its own size. Without the applied
+    // viewport, keep one image pixel per device pixel.
+    const pageCap = remoteViewport ? 1 : 1 / PixelRatio.get();
     const controlling = input?.viewerInput?.controlling === true;
     // The page has the whole stage: a finger's control bar floats over its foot, and the stage lets that foot be
     // lifted clear of the bar. A controlling viewer sizes the remote page to the whole stage.
@@ -460,6 +492,16 @@ export function BrowserStreamedTarget(props: Readonly<{
         sendViewport: next => sendInput?.({ kind: 'viewport', ...next }),
     });
     const phone = useSurfaceStateSize() === 'phone';
+    const precisePrimaryPointer = useHappierPrecisePrimaryPointer(Platform.OS);
+    const [mouseInPage, setMouseInPage] = React.useState(false);
+    const pagePointer = props.onPagePress?.pointer;
+    const onPointerEnter = React.useCallback((event: PointerEvent) => {
+        setMouseInPage(event.nativeEvent.pointerType === 'mouse');
+        pagePointer?.(true);
+    }, [pagePointer]);
+    const onPointerLeave = React.useCallback(() => { setMouseInPage(false); pagePointer?.(false); }, [pagePointer]);
+    const canShowHoveredLink = !phone && precisePrimaryPointer && surfaceState === 'live';
+    const hoveredLink = canShowHoveredLink && controlling && pageRect && pageShape && mouseInPage ? input?.hoveredLink : null;
     const viewerActions = React.useRef<RemoteViewerHostActions | null>(null);
     const onRemoteActionsChange = React.useCallback((actions: RemoteViewerHostActions | null) => {
         viewerActions.current = actions;
@@ -553,7 +595,8 @@ export function BrowserStreamedTarget(props: Readonly<{
     const discoveryPresentation = discoveryFailure ? presentActionExecutionFailure(discoveryFailure,
         t('browserPresence.stream.unavailableBody', { agent: props.agentName }), { closedCodesOnly: true }) : null;
     return (
-        <View testID={`${props.testID}-${surfaceState}`} style={stylesheet.root} onLayout={onLayout}>
+        <View testID={`${props.testID}-${surfaceState}`} style={stylesheet.root} onLayout={onLayout}
+            onPointerEnter={canShowHoveredLink ? onPointerEnter : undefined} onPointerLeave={onPointerLeave}>
             {discoveryFailure && discoveryPresentation ? <SurfaceFreshnessLine testID={`${props.testID}-discovery-failure`} tone="warning"
                 reason={discoveryPresentation.reason} action={{ label: t('common.details'), onPress: () => showActionFailureDetails({
                     code: discoveryFailure.errorCode,
@@ -564,18 +607,24 @@ export function BrowserStreamedTarget(props: Readonly<{
                 enabled={Boolean(input && viewport && pageRect && surfaceState === 'live')}
                 testID={props.testID} renderInput={controls => input && viewport && pageRect && surfaceState === 'live' ? (
                     <BrowserStreamInput input={input} viewport={viewport} content={pageRect} controls={controls} keyboard={keyboardActions}
-                        onRemoteActionsChange={onRemoteActionsChange} probeEditable={phone} testID={`${props.testID}-input`} />
+                        onRemoteActionsChange={onRemoteActionsChange} onPagePress={props.onPagePress} probeEditable={phone} testID={`${props.testID}-input`} />
                 ) : null}>
             <StreamedPicture standing={surfaceState === 'stalled' ? 'stalled' : surfaceState === 'lastPicture' ? 'ended' : 'live'}
                 frame={pageRect && pageShape ? { left: pageRect.x, top: pageRect.y, width: pageRect.width, height: pageRect.height } : null}>
                 <LiveStreamPlayer
                     testID={`${props.testID}-player`}
                     state={playerState}
+                    onImageSize={wantsPageRect ? onImageSize : undefined}
                     statusOwnedByHost
                     avcc={playerState.avccChunks && playerState.avccChunks.length > 0
                         ? { chunks: playerState.avccChunks }
                         : undefined}
                 />
+                {hoveredLink ? (
+                    <Reanimated.View style={stylesheet.hoveredLink} pointerEvents="none" entering={hoverLabelEntering}>
+                        <AnchoredTooltipBubble label={hoveredLink} singleLine testID={`${props.testID}-hovered-link`} />
+                    </Reanimated.View>
+                ) : null}
             </StreamedPicture>
             {letterboxed && pageRect ? <View style={[stylesheet.letterboxEdge, {left: pageRect.x, top: pageRect.y, width: pageRect.width, height: pageRect.height}]}
                 testID={`${props.testID}-letterbox`} /> : null}
@@ -606,8 +655,12 @@ export function BrowserStreamedTarget(props: Readonly<{
             <BrowserFrameStatusCapsule
                 visible={surfaceState === 'stalled'}
                 testID={`${props.testID}-stalled`}
-                text={t('browserPresence.stream.stalled')}
-                busy
+                text={playerState.phase === 'error'
+                    ? resolveReasonCopy({ kind: 'streamPlayer', reasonCode: playerState.diagnostic?.reasonCode }).body
+                    : t('browserPresence.stream.stalled')}
+                busy={playerState.phase === 'reconnecting'}
+                action={playerState.phase === 'error' && props.runtime?.onRetry
+                    ? { label: t('browserPresence.stream.tryAgain'), onPress: props.runtime.onRetry } : undefined}
             />
             {chromeTabEnd && playerState.lastFrameAtMs !== undefined ? (
                 <ChromeTabEndCapsule end={chromeTabEnd.end} lastFrameAtMs={playerState.lastFrameAtMs} phone={phone}

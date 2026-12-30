@@ -16,47 +16,57 @@ const STREAM_WEBVIEW_STYLE = Object.freeze({ flex: 1, backgroundColor: 'transpar
 const MemoizedWebView = React.memo(WebView);
 
 function Decoder(props: AvccWebCodecsRendererProps & { onProcessLost: () => void }): React.ReactElement {
-    const pending = React.useRef<Array<readonly Uint8Array[]>>([]);
+    const pending = React.useRef<Array<{ chunks: readonly Uint8Array[]; onConsumed?: () => void }>>([]);
     const previous = React.useRef<readonly Uint8Array[]>([]);
     const propsRef = React.useRef(props);
     propsRef.current = props;
     const messenger = useWebViewBridgeMessenger({
-        onReady: () => {
-            for (const chunks of pending.current) sendFrames(chunks);
-            pending.current.length = 0;
-        },
+        onReady: () => sendPending(),
         onEnvelope: (event) => {
             const latest = propsRef.current;
             if (event.type === 'decoded') latest.onDecoded?.();
-            if (event.type === 'diagnostic') {
+            if (event.type === 'consumed' && pending.current[0]?.onConsumed) {
+                const completed = pending.current.shift();
+                sendPending();
+                completed?.onConsumed?.();
+            }
+            if (event.type === 'diagnostic' || event.type === 'failure') {
                 const payload = event.payload as { reasonCode?: unknown } | null;
                 if (typeof payload?.reasonCode === 'string') {
                     const diagnostic = createLiveStreamPlayerDiagnostic({ reasonCode: payload.reasonCode });
-                    latest.onDiagnostic?.(diagnostic);
-                    latest.onFailure?.(diagnostic);
+                    if (event.type === 'diagnostic') latest.onDiagnostic?.(diagnostic);
+                    else latest.onFailure?.(diagnostic);
                 }
             }
             if (event.type === 'reconfigured') latest.onReconfigured?.(event.payload as LiveStreamPlayerRenderEvent);
         },
     });
-    function sendFrames(chunks: readonly Uint8Array[]) {
+    function sendPending() {
         const frameAccessibilityLabel = propsRef.current.frameAccessibilityLabel;
-        messenger.postEnvelope({
-            v: 1,
-            type: 'frames',
-            payload: {
-                chunks: chunks.map((chunk) => encodeBase64(chunk)),
-                ...(frameAccessibilityLabel ? { frameAccessibilityLabel } : {}),
-            },
-        });
+        while (pending.current.length > 0) {
+            const batch = pending.current[0]!;
+            messenger.postEnvelope({
+                v: 1,
+                type: 'frames',
+                payload: {
+                    chunks: batch.chunks.map((chunk) => encodeBase64(chunk)),
+                    ...(batch.onConsumed ? { reportConsumption: true } : {}),
+                    ...(frameAccessibilityLabel ? { frameAccessibilityLabel } : {}),
+                },
+            });
+            if (batch.onConsumed) return;
+            pending.current.shift();
+        }
     }
     React.useEffect(() => {
         const added = addedAvccChunks(previous.current, props.chunks);
         previous.current = props.chunks;
         if (!added.length) return;
-        if (messenger.isReady()) sendFrames(added);
-        else pending.current.push(added);
-    }, [props.chunks, messenger]);
+        const { chunks, onConsumed } = props;
+        const wasEmpty = pending.current.length === 0;
+        pending.current.push({ chunks: added, ...(onConsumed ? { onConsumed: () => onConsumed(chunks) } : {}) });
+        if (wasEmpty && messenger.isReady()) sendPending();
+    }, [props.chunks, props.onConsumed, messenger]);
     const attach = React.useCallback((node: WebView | null) => {
         // Ref detachment precedes passive cleanup; close while the bridge still exists.
         if (!node) messenger.postEnvelope({ v: 1, type: 'stop', payload: {} });

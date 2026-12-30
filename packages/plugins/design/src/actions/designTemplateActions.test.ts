@@ -120,6 +120,73 @@ it('declares parameters on an existing Work and creates validated copies for a S
     } finally { await kit.dispose(); }
 });
 
+it('keeps a Design openable when an edit names a default image or mode it does not have', async () => {
+    const accountScope = { serverId: 'home', accountId: 'requester' };
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const ref = { serverId: 'home', artifactId: 'template' };
+    const text = { kind: 'text', key: 'headline', label: 'Headline' };
+    const image = { kind: 'image', key: 'hero', label: 'Hero', required: true };
+    const mode = { kind: 'mode', key: 'appearance', label: 'Appearance' };
+    const work = {
+        v: 1, kind: 'design_work.v1', roots: ['card'], nodes: { card: { kind: 'frame', title: 'Card', children: [] } },
+        frames: { card: { frameId: 'card', frameRevision: 1, layerTree: importDesignHtml('<h1>Before</h1>'), stylesheet: '', styles: {} } },
+        assets: [], themeModes: [{ id: 'dark', kind: 'dark', name: 'Dark', tokens: {} }], viewports: [],
+    };
+    let body = JSON.stringify(work);
+    // The testkit runs the real plugin Account Action. Only the Home Artifact transport is replaced.
+    const actions = {
+        async execute(id: string, value: unknown) {
+            if (id === 'artifact.get') {
+                return { artifact: { artifactId: ref.artifactId, revision: { ...revision }, body, header: { kind: 'design_work.v1', title: 'Template' } } };
+            }
+            if (id === 'artifact.update') {
+                const input = ArtifactActionInputSchemasV1[id].parse(value);
+                if (typeof input.body !== 'string') throw new Error('Expected an inline Design');
+                body = input.body;
+                revision.bodyVersion++;
+                return { artifactId: ref.artifactId, revision: { ...revision } };
+            }
+            throw new Error(`Unexpected Home Action ${id}`);
+        },
+    } as ActionsService;
+    const storage = { account: { kv: { async get() { return { value: {} }; } } } } as unknown as import('@happier-dev/plugin-sdk/storage').StorageService;
+    const kit = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions, storage } });
+    try {
+        const context = { surface: 'agent', sessionId: 'design-session', accountScope } as const;
+        const frameRevision = () => JSON.parse(body).frames.card.frameRevision as number;
+        const edit = (parameters: unknown[]) => kit.invokeAction(ids.edit, { ref, frameId: 'card', expectedRevision: { ...revision },
+            expectedFrameRevision: frameRevision(), mutationId: 'one-frame', operations: [{ op: 'set_parameters', parameters }] }, context);
+        const editMany = (parameters: unknown[]) => kit.invokeAction(ids.edit, { ref, expectedRevision: { ...revision },
+            mutationId: 'many-frames', edits: [{ frameId: 'card', operations: [{ op: 'set_parameters', parameters }] }] }, context);
+        const open = () => kit.invokeAction(ids.read, { ref }, context);
+
+        const before = body;
+        for (const missing of [{ ...image, defaultAssetId: 'missing' }, { ...mode, defaultModeId: 'missing' }]) {
+            await expect(edit([text, missing])).rejects.toMatchObject({ code: 'design_invalid_edit' });
+            await expect(editMany([text, missing])).rejects.toMatchObject({ code: 'design_invalid_edit' });
+            await expect(kit.invokeAction(ids.edit, { ref, frameId: 'card', expectedRevision: { ...revision }, expectedFrameRevision: 1,
+                mutationId: 'insert', operations: [{ op: 'insert_layers', parentId: null, index: 1,
+                    layerTree: importDesignHtml('<p>Copied</p>'), copiedParameters: [missing] }] }, context))
+                .rejects.toMatchObject({ code: 'design_invalid_edit' });
+        }
+        expect(body).toBe(before);
+        await expect(edit([text, { ...mode, defaultModeId: 'dark' }])).resolves.toMatchObject({ verdict: 'committed' });
+        await expect(open()).resolves.toMatchObject({ work: { parameters: [text, { ...mode, defaultModeId: 'dark' }] } });
+
+        // A Design saved before this was refused opens without the default it never had, and the next save keeps it that way.
+        body = JSON.stringify({ ...work, parameters: [text, { ...image, defaultAssetId: 'missing' }, { ...mode, defaultModeId: 'missing' }] });
+        await expect(open()).resolves.toMatchObject({ work: { parameters: [text, image, mode] } });
+        await expect(kit.invokeAction(ids.edit, { ref, frameId: 'card', expectedRevision: { ...revision }, expectedFrameRevision: 1,
+            mutationId: 'after-reopening', operations: [{ op: 'set_stylesheet', stylesheet: 'h1{color:red}' }] }, context))
+            .resolves.toMatchObject({ verdict: 'committed' });
+        expect(JSON.parse(body).parameters).toEqual([text, image, mode]);
+
+        // Any other broken reference still refuses to open.
+        body = JSON.stringify({ ...work, roots: ['card', 'gone'], parameters: [{ ...mode, defaultModeId: 'missing' }] });
+        await expect(open()).rejects.toMatchObject({ code: 'design_invalid_snapshot' });
+    } finally { await kit.dispose(); }
+});
+
 it('creates per-row template copies concurrently while preserving row order and overlaps independent read/restore IO', async () => {
     const accountScope = { serverId: 'home', accountId: 'requester' };
     const revision = { headerVersion: 1, bodyVersion: 2 };

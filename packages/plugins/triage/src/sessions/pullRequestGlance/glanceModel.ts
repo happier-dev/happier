@@ -1,4 +1,4 @@
-import type { SessionPullRequestVisitorTextV1, SessionPullRequestWatchModeV1 } from '@happier-dev/channels-protocol/v1';
+import { resolveSessionPullRequestFixAllowanceV1, type SessionPullRequestVisitorTextV1, type SessionPullRequestWatchModeV1 } from '@happier-dev/channels-protocol/v1';
 import type {
   TriageConfigureSourceOfferV1,
   TriagePullRequestStatusV1,
@@ -155,7 +155,7 @@ function projectReview(review: Status['review']): PullRequestGlanceReviewV1 {
   if (by('changesRequested').length > 0) return { kind: 'changesRequested', people: by('changesRequested') };
   if (by('approved').length > 0) return { kind: 'approved', people: by('approved') };
   if (by('pending').length > 0) return { kind: 'reviewRequired', people: by('pending') };
-  return { kind: 'none' };
+  return { kind: review.incomplete ? 'unknown' : 'none' };
 }
 
 function projectMerge(
@@ -211,7 +211,7 @@ function projectWatch(
     return {
       kind: 'exhausted',
       mode,
-      rounds: watch.fixAttemptLimit ?? watch.roundsStarted,
+      rounds: watch.roundsStarted,
     };
   if (watch.reason === 'credentials') return { kind: 'credentials', mode };
   if (watch.reason === 'paused')
@@ -226,7 +226,7 @@ function projectWatch(
       kind: 'fixing',
       mode,
       round: Math.max(1, watch.roundsStarted),
-      limit: watch.fixAttemptLimit,
+      limit: resolveSessionPullRequestFixAllowanceV1(watch.fixAttemptLimit, watch.progress),
     };
   return { kind: 'watching', mode };
 }

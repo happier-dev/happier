@@ -8,7 +8,7 @@ import {
     wasSessionRetiredSinceFence,
 } from '@/sync/store/domains/sessions';
 import { isSessionEncryptionModeAllowedByClientRequirement, type ClientEncryptionRequirement } from '@happier-dev/protocol/encryption/clientEncryptionRequirement';
-import { admitReportedSessionMode } from '@happier-dev/sync-client';
+import { admitReportedSessionMode, isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import type { V2SessionListResponse, V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
@@ -155,6 +155,9 @@ type HydratedSession = Omit<Session, 'presence'> & {
 
 function admitOpenedSessionDocuments(row: V2SessionRecord, scope: SessionListDocumentAdmissionScopes, session: HydratedSession,
     previous?: SessionListDocumentAdmission): SessionListDocumentAdmission {
+    if (hasSessionListModeConflict(row, session.encryptionMode === 'e2ee')) {
+        return documentAdmission({ ...row, encryptionMode: 'e2ee', dataEncryptionKey: null }, scope);
+    }
     const metadataAdmission = admitOpenedSessionListDisplayMetadata(documentAdmission(row, scope), session);
     const opened = session[SESSION_AGENT_STATE_OPEN_RESULT]?.status === 'available'
         ? admitOpenedSessionListAgentState(metadataAdmission, row.agentStateVersion ?? 0) : metadataAdmission;
@@ -297,7 +300,8 @@ function readSessionListRowOwnerMetadata(params: Readonly<{
     return readSessionLayout1OwnerMetadata({
         access: normalizeSessionAccessProjection(params.row, { allowLegacy: true }),
         accountMode: params.accountCurrentness?.mode,
-        session: params.row,
+        session: params.row.ownerMetadata?.t === 'encrypted' && params.row.encryptionMode === 'plain'
+            ? { ...params.row, encryptionMode: undefined } : params.row,
         accountCurrentness: params.accountCurrentness,
         ownerMetadataAdmission: 'stored',
         ownerMetadataEnvelope: params.row.ownerMetadata,
@@ -354,6 +358,20 @@ function buildListOwnerMetadataUnavailableShell(
     return shell;
 }
 
+function hasSessionListModeConflict(row: SessionListRow, admittedE2ee: boolean, ownerRead?: SessionLayout1OwnerMetadataRead | null): boolean {
+    if (row.encryptionMode !== 'plain') return false;
+    try {
+        admitReportedSessionMode({ reported: row.encryptionMode, dataEncryptionKey: row.dataEncryptionKey, admittedE2ee,
+            openedOwnerRecord: ownerRead?.kind === 'owner' && ownerRead.ownerMetadataEnvelope.t === 'encrypted'
+                ? { sessionId: row.id, metadata: ownerRead.ownerMetadata } : null,
+        });
+        return false;
+    } catch (error) {
+        if (!isAccountModeDowngradeUnverifiedError(error)) throw error;
+        return true;
+    }
+}
+
 export function buildRenderableFromRowAndCache(
     row: SessionListRow,
     credentials: AuthCredentials,
@@ -365,7 +383,13 @@ export function buildRenderableFromRowAndCache(
     ownerContentReader?: ReturnType<typeof createSessionListOwnerContentReader>,
     precomputedAdmission?: SessionListDocumentAdmission,
 ): SessionListRenderableSession {
+    const admittedE2ee = row.encryptionMode === 'plain'
+        && (currentRenderable?.encryptionMode === 'e2ee' || existingSession?.encryptionMode === 'e2ee');
     if (isCompactSessionListRow(row)) {
+        if (hasSessionListModeConflict(row, admittedE2ee)) {
+            return buildRenderableFromRowAndCache({ ...row, encryptionMode: 'e2ee', dataEncryptionKey: null, displayProjectionV1: undefined },
+                credentials, accountCurrentness, undefined, existingSession, currentRenderable, admissionScope, ownerContentReader);
+        }
         const admission = precomputedAdmission ?? documentAdmission(row, admissionScope ?? resolveDocumentAdmissionScope(
             currentRenderable?.serverId ?? existingSession?.serverId, credentials, accountCurrentness));
         const existingAdmission = (existingSession as HydratedSession | undefined)?.[SESSION_LIST_DOCUMENT_ADMISSION];
@@ -426,6 +450,11 @@ export function buildRenderableFromRowAndCache(
             ?? existingSession?.[SESSION_OWNER_METADATA_PROJECTION],
         ownerContentReader,
     });
+    if (hasSessionListModeConflict(row, admittedE2ee, ownerMetadataRead)) {
+        return buildSessionListRenderableFromSession(
+            buildLockedHydratedSessionFromRow(row, 'e2ee', undefined, currentRenderable?.serverId ?? existingSession?.serverId, 'encrypted_content_unavailable'),
+        );
+    }
     if (ownerMetadataRead?.kind === 'unavailable') {
         const lockedSession = buildSessionOwnerMetadataUnavailableShell(buildLockedHydratedSessionFromRow(
             row,
@@ -1013,6 +1042,7 @@ async function decryptSessionRow(
     previousProjection?: Session[typeof SESSION_OWNER_METADATA_PROJECTION],
     options?: Readonly<{
         includeAgentState?: boolean;
+        admittedE2ee?: boolean;
         ownerContentReader?: ReturnType<typeof createSessionListOwnerContentReader>;
     }>,
 ): Promise<HydratedSession | null> {
@@ -1024,17 +1054,6 @@ async function decryptSessionRow(
             plain: row.encryptionMode === 'plain' ? 1 : 0,
         },
         async () => {
-            let encryptionMode: 'e2ee' | 'plain';
-            try {
-                encryptionMode = admitReportedSessionMode({ reported: row.encryptionMode === 'plain' ? 'plain' : 'e2ee',
-                    dataEncryptionKey: row.dataEncryptionKey,
-                    // Only a reported `plain` can be refused; an E2EE row needs no reader lookup.
-                    admittedE2ee: row.encryptionMode === 'plain' && (cachedEntry?.encryptionMode === 'e2ee'
-                        || Boolean(encryption?.getSessionEncryption(row.id))) });
-            } catch {
-                // A refused downgrade stays a locked E2EE Session: nothing is written in plaintext.
-                return buildLockedHydratedSessionFromRow(row, 'e2ee', cachedEntry, serverId, 'encrypted_content_unavailable');
-            }
             const contentAvailability = deriveSessionContentAvailability({
                 hydrationState,
                 recipientReadiness,
@@ -1049,6 +1068,12 @@ async function decryptSessionRow(
                 previousProjection,
                 ownerContentReader: options?.ownerContentReader,
             });
+            const admittedE2ee = row.encryptionMode === 'plain'
+                && (options?.admittedE2ee === true || encryption?.getSessionEncryption(row.id) != null);
+            if (hasSessionListModeConflict(row, admittedE2ee, ownerMetadataRead)) {
+                return buildLockedHydratedSessionFromRow(row, 'e2ee', undefined, serverId, 'encrypted_content_unavailable');
+            }
+            const encryptionMode = row.encryptionMode === 'plain' ? 'plain' : 'e2ee';
             if (!isSessionContentReadable(contentAvailability)) {
                 return buildLockedHydratedSessionFromRow(
                     row,
@@ -1922,8 +1947,16 @@ async function fetchAndApplySessionsWithOwnerContent(
     // synchronous, so no later retirement can slip between this check and the store.
     for (let index = sessions.length - 1; index >= 0; index -= 1) {
         const row = sessions[index];
-        if (row && !isSessionCurrent(row.id)) {
+        if (!row) continue;
+        if (!isSessionCurrent(row.id)) {
             sessions.splice(index, 1);
+            continue;
+        }
+        // The released list and its ordinary page leave out whom a Session is shared with.
+        // That is no answer, so the one this App already has stays.
+        if (row.effectiveAccess && row.effectiveAccess.audienceContext === undefined) {
+            const known = (params.getCurrentSessionListRenderable?.(row.id) ?? params.getExistingSession?.(row.id))?.access?.audienceContext;
+            if (known !== undefined) sessions[index] = { ...row, effectiveAccess: { ...row.effectiveAccess, audienceContext: known } };
         }
     }
     if (!isQuerySource) {
@@ -2076,7 +2109,10 @@ async function fetchAndApplySessionsWithOwnerContent(
             admissionScope, precomputedAdmission: readRowAdmission(row) });
     const displayCandidates = sessions.flatMap(row => {
         if (!shouldApplyRenderables || !isCompactSessionListRow(row) || !isSessionCurrent(row.id)
-            || row.displayProjectionV1 == null || !needsDisplayHydration(row, readInlineDisplayBase(row))) return [];
+            || row.displayProjectionV1 == null) return [];
+        const base = readInlineDisplayBase(row);
+        if (hasSessionListModeConflict(row, base?.encryptionMode === 'e2ee')
+            || !needsDisplayHydration(row, base)) return [];
         const admitted = validateSessionDisplayProjectionV1({ projection: row.displayProjectionV1,
             metadataVersion: row.metadataVersion, metadataLayoutVersion: row.metadataLayoutVersion,
             sessionMode: row.encryptionMode === 'plain' ? 'plain' : 'e2ee', accountMode: accountCurrentness?.mode });
@@ -2209,10 +2245,11 @@ async function fetchAndApplySessionsWithOwnerContent(
         for (const row of sessions) {
             if (!isCompactSessionListRow(row) || !isSessionCurrent(row.id)) continue;
             const current = readCurrentDisplay(row.id);
+            if (hasSessionListModeConflict(row, current?.encryptionMode === 'e2ee')) continue;
             if (hasDisplayDemand(row.id)) {
                 if (needsDisplayHydration(row, current)) displayDemand.push(row);
             } else if (row.metadataLayoutVersion === 1
-                && row.metadataAudience === 'owner' && row.displayProjectionV1 == null
+                && row.metadataAudience === 'owner' && row.displayProjectionV1?.owner == null
                 && (current?.metadataVersion !== row.metadataVersion
                     || current[SESSION_OWNER_METADATA_PROJECTION]?.kind !== 'owner')
                 && needsDisplayHydration(row, current)) {
@@ -2293,11 +2330,11 @@ async function fetchAndApplySessionsWithOwnerContent(
         if (!visibilityRow || !isSessionCurrent(row.id) || !shouldContinue()) continue;
         const previous = readCurrentDisplay(row.id);
         if (previous && !classifySessionTupleApplyCurrentness(previous, visibilityRow).metadataCurrent) continue;
-        const opened = {
-            ...buildRenderableFromRowAndCache(visibilityRow, credentials, accountCurrentness,
-                cachedSessionListEntries[row.id], params.getExistingSession?.(row.id), previous, admissionScope, ownerContentReader),
-            [SESSION_LIST_DOCUMENT_ADMISSION]: documentAdmission(row, admissionScope),
-        };
+        const opened = buildRenderableFromRowAndCache(visibilityRow, credentials, accountCurrentness,
+            cachedSessionListEntries[row.id], params.getExistingSession?.(row.id), previous, admissionScope, ownerContentReader);
+        opened[SESSION_LIST_DOCUMENT_ADMISSION] = hasSessionListModeConflict(row, opened.encryptionMode === 'e2ee')
+            ? documentAdmission({ ...row, encryptionMode: 'e2ee', dataEncryptionKey: null }, admissionScope)
+            : documentAdmission(row, admissionScope);
         // The narrow projection omits viewer and other page-owned state.
         openedDisplayRows.set(row.id, previous && ownerVisibilityRows.has(row.id)
             ? applySessionListRenderablePatch(previous, {
@@ -2339,7 +2376,7 @@ async function fetchAndApplySessionsWithOwnerContent(
     const canPublish = (id: string) => isSessionCurrent(id) && (!inlineIds || inlineIds.has(id));
     // Choose demand from the full page before removing already hydrated rows.
     // Otherwise each refresh promotes another eager slice of historical Sessions.
-    const ownSessionIds = new Set(rows.filter(row => readSessionAccessRole(row, { allowLegacy: true }) === 'owner').map(row => row.id));
+    const accessById = new Map(rows.map(row => [row.id, readRowAccess(row)]));
     const dataKeyHydrationPlan = createSessionDataKeyHydrationPlan({
         // Retaining a previously opened key is not current consumer demand.
         // Reconcile changed envelopes when the row is demanded again.
@@ -2347,7 +2384,7 @@ async function fetchAndApplySessionsWithOwnerContent(
             id: session.id,
             encryptionMode: session.encryptionMode,
             dataEncryptionKey: session.dataEncryptionKey,
-            viewerRole: ownSessionIds.has(session.id) ? 'owner' : 'recipient',
+            viewerRole: accessById.get(session.id)?.role === 'owner' ? 'owner' : 'recipient',
         })),
         credentialKind: readSessionDataKeyCredentialKind(credentials),
         sessionDataKeys: stagedKeys,
@@ -2394,7 +2431,11 @@ async function fetchAndApplySessionsWithOwnerContent(
                     signal: dataKeyHydrationSignal,
                     shouldContinue: isDataKeyHydrationCurrent,
                     isSessionCurrent,
-                    mayRefreshOwnKey: id => ownSessionIds.has(id),
+                    mayRefreshOwnKey: id => accessById.get(id)?.role === 'owner',
+                    mayWriteHistoricalRecipientKey: id => {
+                        const access = accessById.get(id);
+                        return access?.role === 'recipient' && access.capabilities.submitAgentInput;
+                    },
                 }),
             );
             if (initializedScope) capturedEncryptionGeneration = initializedScope;
@@ -2477,7 +2518,9 @@ async function fetchAndApplySessionsWithOwnerContent(
                 || (row.pendingUserActionRequestCount ?? 0) > 0);
             const opened = await decryptSessionRow(fullRow, credentials, accountCurrentness, encryption,
                 params.serverId, undefined, hydrationStates.get(row.id), recipientReadiness,
-                previous?.[SESSION_OWNER_METADATA_PROJECTION], { includeAgentState: needsRequestDetails, ownerContentReader });
+                previous?.[SESSION_OWNER_METADATA_PROJECTION], { includeAgentState: needsRequestDetails, ownerContentReader,
+                    admittedE2ee: fullRow.encryptionMode === 'plain' && (previous?.encryptionMode === 'e2ee'
+                        || params.getExistingSession?.(row.id)?.encryptionMode === 'e2ee') });
             if (!opened || !shouldContinue() || !isSessionCurrent(row.id)) return null;
             // The list descriptor observes remote Agent-state revision; only an opened state
             // or a privacy tombstone can advance the display's request-document revision.
@@ -2750,7 +2793,9 @@ async function fetchAndApplySessionsWithOwnerContent(
                                             recipientReadiness,
                                             params.getCurrentSessionListRenderable?.(row.id)?.[SESSION_OWNER_METADATA_PROJECTION]
                                                 ?? params.getExistingSession?.(row.id)?.[SESSION_OWNER_METADATA_PROJECTION],
-                                            { ownerContentReader },
+                                            { ownerContentReader, admittedE2ee: fullRow.encryptionMode === 'plain'
+                                                && (params.getCurrentSessionListRenderable?.(row.id)?.encryptionMode === 'e2ee'
+                                                    || params.getExistingSession?.(row.id)?.encryptionMode === 'e2ee') },
                                         ) : null;
                                         if (decryptedSession) decryptedSession[SESSION_LIST_DOCUMENT_ADMISSION] = admitOpenedSessionDocuments(fullRow!, admissionScope, decryptedSession,
                                             params.getExistingSession?.(row.id)?.[SESSION_LIST_DOCUMENT_ADMISSION]);
@@ -3011,7 +3056,9 @@ async function fetchAndApplySessionsWithOwnerContent(
                     recipientReadiness,
                     params.getCurrentSessionListRenderable?.(row.id)?.[SESSION_OWNER_METADATA_PROJECTION]
                         ?? params.getExistingSession?.(row.id)?.[SESSION_OWNER_METADATA_PROJECTION],
-                    { ownerContentReader },
+                    { ownerContentReader, admittedE2ee: fullRow.encryptionMode === 'plain'
+                        && (params.getCurrentSessionListRenderable?.(row.id)?.encryptionMode === 'e2ee'
+                            || params.getExistingSession?.(row.id)?.encryptionMode === 'e2ee') },
                     );
                     if (session) session[SESSION_LIST_DOCUMENT_ADMISSION] = admitOpenedSessionDocuments(fullRow, admissionScope, session,
                         params.getExistingSession?.(row.id)?.[SESSION_LIST_DOCUMENT_ADMISSION]);

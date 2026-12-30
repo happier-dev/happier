@@ -1,4 +1,5 @@
 import './sources/boot/configureZodLocale';
+import { showLoadFailure } from './sources/boot/launchShellLoadFailure.web';
 import './sources/boot/installDemoStorageAtEntry';
 import '@expo/metro-runtime';
 import { installAbortSignalThrowIfAborted } from './sources/boot/installAbortSignalThrowIfAborted';
@@ -156,11 +157,11 @@ function mountRouter() {
 }
 
 if (demoBoot) {
-    void demoBoot.then(mountRouter);
+    void demoBoot.then(mountRouter, showLoadFailure);
 } else if (webRuntimeBoot && desktopStartupRoute) {
-    void Promise.all([webRuntimeBoot, desktopStartupRoute.catch(() => undefined)]).then(mountRouter);
+    void Promise.all([webRuntimeBoot, desktopStartupRoute.catch(() => undefined)]).then(mountRouter, showLoadFailure);
 } else if (webRuntimeBoot) {
-    void webRuntimeBoot.then(mountRouter);
+    void webRuntimeBoot.then(mountRouter, showLoadFailure);
 } else if (desktopStartupRoute) {
     void desktopStartupRoute.then(mountRouter, mountRouter);
 } else {

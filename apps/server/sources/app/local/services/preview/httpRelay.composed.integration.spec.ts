@@ -117,6 +117,7 @@ describe('preview HTTP and public WebSocket through the server relay and daemon 
         expect(registerLocalServicePreview(previewRegistry, preview, { isCurrent: () => fixture.listening }).ok).toBe(true);
         const daemon = registerMachinePeerTcpTunnelRelayRuntime({
             accountId: 'user_1', machineId: 'machine_1', nowMs: Date.now,
+            resolveRelayAuthorizationTrustRoots: () => roots.map(root => ({ keyId: root.keyId, publicKey: root.publicKeyBase64Url })),
             resolvePreviewApplication: binding => resolveLocalServicePreviewApplication(previewRegistry, binding),
             serverFeatures: FeaturesResponseSchema.parse({
                 features: { machines: { enabled: true, tunnel: { enabled: true, serverRouted: { enabled: true } } } },

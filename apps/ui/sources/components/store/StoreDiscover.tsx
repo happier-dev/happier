@@ -8,7 +8,6 @@ import { readProjectAccountWorkspaceRefs, useProjectAccountRows } from '@/sync/d
 import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
 import type { StoreDemand } from './catalog/storeKinds';
 import { useAdmittedStoreProject } from '@/components/settings/plugins/model/useStoreProjectScope';
-import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { REGISTRY_SOURCE_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
@@ -22,25 +21,29 @@ export const STORE_DISCOVER_SECTIONS = [
     'resourcesById',
 ] as const;
 
-/** Discover's single catalog acquisition and held-fact binding; S40-UI owns visual slots. */
-export function StoreDiscover(props: Readonly<{
+type StoreDiscoverInput = Readonly<{
     demand: StoreDemand;
     sourceIds?: readonly string[];
     sections?: readonly string[];
     lifetime?: ServerAccountScopeLifetime;
     project: QualifiedProjectKeyV1 | null;
-    children: (state: Readonly<{ curation: RegistryCuration;
-        suggestions: readonly RegistryProjectSuggestion[];
-        /** The read owner's presentation decision also owns demand for the displayed choices' summaries. */
-        presented: boolean;
-        /** Every admitted catalog read settled without a failure: the one completeness decision Store pages read. */
-        complete: boolean }>) => React.ReactNode;
-}>): React.ReactNode {
+}>;
+
+type StoreDiscoverState = Readonly<{
+    curation: RegistryCuration;
+    suggestions: readonly RegistryProjectSuggestion[];
+    /** The read owner's presentation decision also owns demand for the displayed choices' summaries. */
+    presented: boolean;
+    /** Every admitted catalog read settled without a failure: the one completeness decision Store pages read. */
+    complete: boolean;
+}>;
+
+/** Discover's single catalog acquisition and held-fact binding. */
+export function useStoreDiscover(props: StoreDiscoverInput) {
     const activeLifetime = useActiveServerAccountScopeLifetime();
     const lifetime = props.lifetime ?? activeLifetime;
-    const focused = useIsFocused();
     const visible = useLayoutPresentationActive();
-    const presented = props.demand.presented && focused && visible && !!lifetime?.isCurrent();
+    const presented = props.demand.presented && visible && !!lifetime?.isCurrent();
     const { project } = useAdmittedStoreProject(presented ? props.project : null);
     const curation = useRegistryCuration({ sourceIds: props.sourceIds, scope: props.lifetime?.scope }, presented);
     const mappings = curation.curation.some(page => (page.discovery.suggestions?.length ?? 0) > 0);
@@ -55,9 +58,14 @@ export function StoreDiscover(props: Readonly<{
         project, refs, workspaceRefResolutionContextV1()));
     React.useEffect(() => { retained.current = suggestions; });
     const complete = !curation.loading && !curation.error && curation.sourceFailures.length === 0;
-    return <>
-        <PluginSurfaceProjectionDemand accountScope={lifetime?.scope ?? null} enabled={presented} presents="allInstallations"
-            sections={props.sections ?? STORE_DISCOVER_SECTIONS} />
-        {props.children({ curation, suggestions, complete, presented })}
-    </>;
+    const projectionDemand = <PluginSurfaceProjectionDemand accountScope={lifetime?.scope ?? null} enabled={presented}
+        presents="allInstallations" sections={props.sections ?? STORE_DISCOVER_SECTIONS} />;
+    return { curation, suggestions, complete, presented, projectionDemand };
+}
+
+export function StoreDiscover(props: StoreDiscoverInput & Readonly<{
+    children: (state: StoreDiscoverState) => React.ReactNode;
+}>): React.ReactNode {
+    const { projectionDemand, ...state } = useStoreDiscover(props);
+    return <>{projectionDemand}{props.children(state)}</>;
 }

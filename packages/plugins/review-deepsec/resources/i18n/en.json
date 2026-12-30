@@ -1,0 +1,20 @@
+{
+  "deepSec.options.limit.title": "First N files",
+  "deepSec.options.limit.description": "Review at most this many files from the scan.",
+  "deepSec.options.limit.unset": "All files",
+  "deepSec.options.folder.unset": "Whole repository",
+  "deepSec.options.concurrency.description": "Set how many batches DeepSec can investigate at once.",
+  "deepSec.options.concurrency.unset": "5 batches",
+  "deepSec.options.thinkingLevel.description": "Set how much reasoning the model uses during the review.",
+  "deepSec.options.thinkingLevel.unset": "xhigh (DeepSec default)",
+  "deepSec.options.count.title": "Count files",
+  "deepSec.options.count.description": "Count files before applying the file limit or starting a paid investigation.",
+  "deepSec.options.changedOnly.title": "Only files changed since the last audit",
+  "deepSec.options.changedOnly.description": "Reuse completed files from the last audit with this runner and model. DeepSec still reviews new files and files it could not finish.",
+  "deepSec.options.openAiAccess.title": "OpenAI security access",
+  "deepSec.options.openAiAccess.description": "Choose a program only if OpenAI has enrolled your ChatGPT account in it. It does not work with an API key.",
+  "deepSec.options.openAiAccess.unset": "Codex default",
+  "deepSec.options.openAiAccess.standard": "Standard",
+  "deepSec.options.openAiAccess.daybreakBlue": "Daybreak Blue",
+  "deepSec.options.openAiAccess.daybreakRed": "Daybreak Red"
+}

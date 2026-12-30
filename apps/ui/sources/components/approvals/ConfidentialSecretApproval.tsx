@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierApprovalFirstFactContext, joinHappierFacts, useHappierApprovalFactsReveal, type HappierApprovalPromptChromeProps } from '@happier-dev/plugin-ui/presentation';
 import { PrivateActionInputContinuationV1Schema, PrivateSecretContinuationV1Schema, type PrivateSecretChoiceV1 } from '@happier-dev/protocol/approvals/privateSecretContinuationV1';
 
-import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { FieldInlineIconActions, FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -135,6 +135,7 @@ function CredentialEntry(props: Readonly<{ input: ConfidentialActionInput; draft
     onEditingChange?: (editing: boolean) => void;
     onChange: (next: Draft) => void }>) {
     const { draft, onChange, testIDSuffix: x } = props;
+    const [revealed, setRevealed] = React.useState(false);
     return <>
         {draft.mode === 'saved' ? props.prepared ? <SavedChoicePicker account={props.prepared.account} selected={draft.saved?.choice ?? null}
             disabled={props.disabled} referenceOnly={props.typeOnly} custodianAccountId={props.custodianAccountId}
@@ -143,7 +144,7 @@ function CredentialEntry(props: Readonly<{ input: ConfidentialActionInput; draft
         <AskedField><Item title={t('secrets.fields.value')} mode="info" showChevron={false} accessoryLayout="stacked"
             rightElement={<FieldTextInput testID={`approvals.secret-value${x}`} value={draft.value} accessibilityLabel={props.input.label}
                 onChangeText={next => onChange({ ...draft, value: next, saved: next.length > 0 ? null : draft.saved })}
-                secureTextEntry autoCapitalize="none" autoComplete={props.typeOnly ? 'off' : undefined}
+                secureTextEntry={!revealed} autoCapitalize="none" autoComplete={props.typeOnly ? 'off' : undefined}
                 contextMenuHidden={props.typeOnly} onSubmitEditing={props.onSubmit}
                 onFocus={props.onEditingChange ? () => props.onEditingChange?.(true) : undefined}
                 onBlur={props.onEditingChange ? () => props.onEditingChange?.(false) : undefined}
@@ -158,6 +159,11 @@ function CredentialEntry(props: Readonly<{ input: ConfidentialActionInput; draft
                     }
                 } : undefined}
                 textContentType={props.typeOnly ? 'none' : Platform.OS === 'ios' ? 'password' : undefined}
+                trailing={<FieldInlineIconActions actions={[{
+                    testID: `approvals.secret-value${x}.reveal`, iconName: revealed ? 'eye-slash' : 'eye', disabled: props.disabled,
+                    accessibilityLabel: t(revealed ? 'connectedServicesSettings.keyHide' : 'connectedServicesSettings.keyReveal'),
+                    onPress: () => setRevealed(current => !current),
+                }]} />}
                 editable={!props.disabled && props.prepared !== null} />} /></AskedField>
         <Item title={t('approvals.confidential.remember')} showChevron={false}
             rightElement={<Switch testID={`approvals.secret-remember${x}`} value={draft.remember} disabled={props.disabled}

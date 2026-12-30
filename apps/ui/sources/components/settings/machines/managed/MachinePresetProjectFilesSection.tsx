@@ -23,6 +23,8 @@ import { ManagedFieldRow } from './MachinePresetDetail';
 import { presetGitHostingProviders, selectPresetGitHostingProvider, withPresetGitAccount } from './presetGitAccount';
 import { holdsConnectedAccountForService } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { useStorage } from '@/sync/domains/state/storageStore';
+import { useScopedConnectedAccounts } from '@/hooks/server/connectedServices/useScopedConnectedAccounts';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { SCM_HOSTING_CONNECTED_ACCOUNT_PURPOSE_ID } from '@happier-dev/protocol/plugins/contributions/scmHostingProviders';
 import { useDaemonScmContributionCatalog } from '@/scm/registry/useDaemonScmContributionCatalog';
 import { useFirstConnection } from '@/components/projects/deployments/useFirstConnection';
@@ -40,6 +42,7 @@ export function MachinePresetProjectFilesSection(
   props: Readonly<{
     value: SessionProjectFilesV1 | undefined;
     serverId: string;
+    lifetime: ServerAccountScopeLifetime | null;
     /** The managing Machine, whose SCM hosting providers name the Git account a clone uses. */
     machineId: string | null;
     /** Absent for a viewer who cannot manage the preset: the rows stay legible, their controls dimmed. */
@@ -134,7 +137,7 @@ export function MachinePresetProjectFilesSection(
               mode="info"
               showChevron={false}
             />
-            <PresetGitAccountRow serverId={props.serverId} machineId={props.machineId} value={value}
+            <PresetGitAccountRow serverId={props.serverId} lifetime={props.lifetime} machineId={props.machineId} value={value}
               onChange={onChange} testID={`${props.testID}.git-account`} />
           </>
         ) : (
@@ -164,21 +167,29 @@ export function MachinePresetProjectFilesSection(
  */
 function PresetGitAccountRow(props: Readonly<{
   serverId: string;
+  lifetime: ServerAccountScopeLifetime | null;
   machineId: string | null;
   value: Extract<SessionProjectFilesV1, { kind: 'git_clone' }>;
   onChange?: (next: SessionProjectFilesV1) => void;
   testID: string;
 }>) {
-  const { value, onChange } = props;
+  const { value, onChange, lifetime } = props;
   const catalog = useDaemonScmContributionCatalog({ machineId: props.machineId, serverId: props.serverId });
-  const accounts = useStorage((state) => state.profile.connectedAccountsV4, GIT_ACCOUNT_INVENTORY_KEYS);
+  const scope = lifetime?.scope ?? null;
+  const focusedAccounts = useStorage(state => scope && areServerAccountScopesEqual(state.profileScope, scope)
+    && state.profile.id === scope.accountId ? state.profile.connectedAccountsV4 : undefined, GIT_ACCOUNT_INVENTORY_KEYS);
+  const readScoped = scope !== null && focusedAccounts === undefined;
+  const scoped = useScopedConnectedAccounts(scope, readScoped);
+  const { retry } = scoped;
+  const accounts = focusedAccounts ?? (scoped.status === 'ready' ? scoped.accounts : undefined);
   // The host the row chose while no account is stored yet; a stored account names its own host.
   const [chosenHostId, setChosenHostId] = React.useState<string | null>(null);
   const hosts = presetGitHostingProviders(catalog.hostingProviders);
   const provider = selectPresetGitHostingProvider(catalog.hostingProviders, value.gitAccount, chosenHostId,
     service => holdsConnectedAccountForService(accounts ?? [], service));
-  const firstConnection = useFirstConnection(null, provider?.authService ?? null,
-    account => onChange?.(withPresetGitAccount(value, account)));
+  const firstConnection = useFirstConnection(lifetime, provider?.authService ?? null,
+    account => onChange?.(withPresetGitAccount(value, account)), undefined, undefined,
+    readScoped ? { accounts, retry } : undefined);
   if (!provider) return null;
   // Several hosts: the row chooses which one this clone signs in to (owner 09:24Z); changing it drops the old account.
   const hostRow = hosts.length > 1 ? (
@@ -223,6 +234,8 @@ function PresetGitAccountRow(props: Readonly<{
       description={t('machineDetailPage.projectFiles.gitAccountCustody')}
       value={value.gitAccount ? { kind: 'account', account: value.gitAccount } : null}
       accountsOnly
+      addressedAccounts={{ lifetime, accounts }}
+      onReload={readScoped ? retry : undefined}
       disabled={!onChange}
       onChange={next => onChange?.(withPresetGitAccount(value, next?.kind === 'account' ? next.account : null))}
     />
@@ -230,4 +243,4 @@ function PresetGitAccountRow(props: Readonly<{
 }
 
 /** The profile's connected accounts, read through the key-scoped subscription (as the shared Connect owner does). */
-const GIT_ACCOUNT_INVENTORY_KEYS = { profile: ['connectedAccountsV4'], profileScope: true } as const;
+const GIT_ACCOUNT_INVENTORY_KEYS = { profile: ['id', 'connectedAccountsV4'], profileScope: true } as const;

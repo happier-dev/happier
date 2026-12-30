@@ -1,14 +1,19 @@
 import { buildLocalVoiceAgentSystemPrompt } from '@happier-dev/agents/voice';
 import { buildPromptPlanV1, renderPromptPlanV1 } from '@happier-dev/protocol/prompts/promptPlanV1';
+import { getVoiceActionFunctionTools, VOICE_ACTION_FUNCTION_NAME } from '@happier-dev/protocol/voice/actions';
 import type { PromptBlockV1 } from '@happier-dev/protocol';
+import { COMPUTER_NORMALIZED_COORDINATE_SPACE_V1 } from '@happier-dev/protocol/computer/v1';
+import type { ExecutionRunVoiceTurnImage } from '@happier-dev/protocol/execution/runs/streaming';
+import { NORMALIZED_IMAGE_SIZE_V1, resizeImageMark } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 
 import { listDisabledActionIdsForSurface } from '../../../settings/actionsSettings';
 import type { VoiceAgentTurn, VoiceAgentStartParams } from './voiceAgentTypes';
 
 function renderConversationHistory(history: readonly VoiceAgentTurn[]): string {
+  const labels = { context: 'Context', user: 'User', assistant: 'Voice agent', tool: 'Tool result' };
   return [
     'Conversation (reference context only; do not repeat previous requests, actions, or tool effects):',
-    ...history.map((turn) => `${turn.role === 'context' ? 'Context' : turn.role === 'user' ? 'User' : 'Voice agent'}: ${turn.text}`),
+    ...history.map((turn) => `${labels[turn.role]}: ${turn.text}`),
   ].join('\n');
 }
 
@@ -96,13 +101,16 @@ export function buildVoiceAgentBootstrapPrompt(params: Readonly<{
   return renderPromptPlanV1(buildPromptPlanV1({ modality: 'voice', blocks }));
 }
 
-export function buildVoiceAgentUserTurnPrompt(params: Readonly<{ userText: string }>): string {
+export function buildVoiceAgentUserTurnPrompt(params: Readonly<{ userText: string; personInput?: true }>): string {
   const userText = String(params.userText ?? '').trim();
-  return `User: ${userText}\nVoice agent:`;
+  const reminder = params.personInput
+    ? '\nFor coding work that names no Session, continue in the open Session if there is one. If this asks for an effect, call its Action now, even if it already ran.'
+    : '';
+  return `User: ${userText}${reminder}\nVoice agent:`;
 }
 
 export function buildVoiceAgentSeededUserTurnPrompt(params: Readonly<{
-  actionTransport?: 'native' | 'mcp';
+  actionTransport?: 'native' | 'mcp' | 'direct';
   verbosity: 'short' | 'balanced';
   initialContext: string;
   userText: string;
@@ -121,7 +129,10 @@ export function buildVoiceAgentSeededUserTurnPrompt(params: Readonly<{
         id: 'voice.seeded.system',
         scope: 'session',
         text: buildLocalVoiceAgentSystemPrompt({
-          actionTransport: params.actionTransport ?? 'native',
+          actionTransport: params.actionTransport === 'mcp' ? 'mcp' : 'native',
+          ...(params.actionTransport === 'direct' ? {
+            directActionToolNames: getVoiceActionFunctionTools().flatMap(({ name }) => name === VOICE_ACTION_FUNCTION_NAME ? [] : [name]),
+          } : {}),
           ...params.voicePolicy,
           ...(params.welcomeAlreadyDelivered && params.voicePolicy ? {
             welcome: { ...params.voicePolicy.welcome, enabled: false },
@@ -154,7 +165,8 @@ export function buildVoiceAgentCommitPrompt(params: Readonly<{
   history: readonly VoiceAgentTurn[];
   maxChars?: number;
 }>): string {
-  const conversationText = params.history.length > 0 ? renderConversationHistory(params.history) : '';
+  const conversation = params.history.filter(turn => turn.role !== 'tool');
+  const conversationText = conversation.length > 0 ? renderConversationHistory(conversation) : '';
 
   return renderPromptPlanV1(buildPromptPlanV1({
     modality: 'voice',
@@ -188,4 +200,19 @@ export function buildVoiceAgentCommitPrompt(params: Readonly<{
       },
     ],
   }));
+}
+
+export function formatVoiceTurnImageAnnotation(
+  { captureId, marks, voiceMarks, guidance }: NonNullable<ExecutionRunVoiceTurnImage['annotation']>,
+): string {
+  const context = [`Capture ID: ${captureId}`];
+  if (marks || voiceMarks) {
+    const normalized = (document: typeof marks) =>
+      document?.marks.map(mark => resizeImageMark(mark, document.image, NORMALIZED_IMAGE_SIZE_V1));
+    context.push(`[Marks on image]\n${JSON.stringify({
+      coordinateSpace: COMPUTER_NORMALIZED_COORDINATE_SPACE_V1,
+      person: normalized(marks), voice: normalized(voiceMarks),
+    })}`);
+  }
+  return [...context, guidance].join('\n');
 }

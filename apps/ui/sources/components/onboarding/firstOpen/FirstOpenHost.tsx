@@ -16,7 +16,7 @@ import type { OpeningContinuation } from './openingTimeline';
 import type { FirstOpenAdmission } from './useFirstOpenBoot';
 import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
-type Phase = 'preparing' | 'still' | 'settled' | { epoch: number; destinationPose: WelcomePlanetState; continueFrom?: OpeningContinuation };
+type Phase = 'preparing' | 'still' | 'settled' | { epoch: number; destinationPose: WelcomePlanetState; minLimb?: number; continueFrom?: OpeningContinuation };
 type OverlayHost =
     | { kind: 'overlay'; epoch: number }
     | { kind: 'settled'; outcome: 'completed' | 'fallback' | 'interrupted' };
@@ -145,7 +145,7 @@ export function FirstOpenHost({ opening, children, bootPending = false }: Readon
         };
     }, [fadeToRest, publishWelcome, settle, waitingForReplica]);
 
-    const onFirstLayout = useCallback((event: LayoutChangeEvent, destinationPose: WelcomePlanetState = 'welcome') => {
+    const onFirstLayout = useCallback((event: LayoutChangeEvent, destinationPose: WelcomePlanetState = 'welcome', minLimb?: number) => {
         if (!recordLayout(event)) return;
         if (acknowledgeContent) {
             transmitted.current = welcome.current;
@@ -162,7 +162,7 @@ export function FirstOpenHost({ opening, children, bootPending = false }: Readon
             // leaves at once instead of fading over it.
             const curtain = takeLaunchCurtainMark();
             const continueFrom = curtain ? { sinceS: Math.max(0, (epoch - curtain.startMs) / 1_000), origin: curtain.origin, decodesIn: curtain.decodesIn } : undefined;
-            setPhase({ epoch, destinationPose, continueFrom });
+            setPhase({ epoch, destinationPose, minLimb, continueFrom });
             void scene.buildFirstOpenDestination(epoch, { interactive: true }).then(outcome => {
                 if (!activePlay.current) return;
                 if (outcome !== 'settled') fadeToRest();
@@ -235,6 +235,7 @@ export function FirstOpenHost({ opening, children, bootPending = false }: Readon
             {Scene && decision === 'in-app' && (phase === 'preparing' || typeof phase === 'object')
                 ? <Scene epoch={typeof phase === 'object' ? phase.epoch : null}
                     destinationPose={typeof phase === 'object' ? phase.destinationPose : undefined}
+                    minLimb={typeof phase === 'object' ? phase.minLimb : undefined}
                     continueFrom={typeof phase === 'object' ? phase.continueFrom : undefined}
                     onReady={updateReady} warmup={opening.warmup} />
                 : null}

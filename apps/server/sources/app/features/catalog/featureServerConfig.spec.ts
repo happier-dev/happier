@@ -12,6 +12,14 @@ describe('FEATURE_SERVER_CONFIG', () => {
     expect(FEATURE_SERVER_CONFIG.map((entry) => entry.key).sort()).toEqual(Object.values(FEATURE_ENV_KEYS).sort());
   });
 
+  it('omits the retired live-stream direct switch from Home settings even when stored', () => {
+    const key = 'HAPPIER_FEATURE_MACHINES_LIVE_STREAM_DIRECT_PEER__ENABLED';
+    const projection = projectHomeSettings({ env: {}, persisted: { [key]: true }, persistedSecretKeys: [] });
+    expect(projection.some((entry) => entry.key === key)).toBe(false);
+    expect(projection.find((entry) => entry.key === FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedEnabled))
+      .toMatchObject({ editable: 'home', value: true });
+  });
+
   it('admits whole-certificate format values through the settings registry', () => {
     const key = 'HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FORMAT';
     const projection = projectHomeSettings({ env: {}, persisted: {}, persistedSecretKeys: [] });

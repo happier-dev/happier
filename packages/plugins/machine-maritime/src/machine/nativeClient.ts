@@ -17,6 +17,7 @@ export function isMaritimeAccountLimits(value: unknown): value is Readonly<{ pla
 }
 const open = { policy: 'additive-open/drop' } as const;
 const text = defineProtocolString({ minLength: 1 });
+const createdId = defineProtocolObject({ id: text }, open);
 const identitySchema = defineProtocolObject({ id: text, status: text, externalId: text.nullable().optional(),
   externalUserId: text.nullable().optional(), os: text.optional() }, open);
 const executionSchema = defineProtocolObject({ executionId: text.optional(), status: text.optional(),
@@ -27,7 +28,7 @@ const resizeSchema = defineProtocolObject({ ok: boolean, alwaysOn: boolean }, op
 type Acquisition = ReturnType<typeof RECONCILIATION.result.parse>;
 type Destruction = ReturnType<typeof RECONCILIATION.destroyResult.parse>;
 const invalid = () => new MaritimeNativeError({ code: 'maritime_invalid_response' });
-const pathOf = (resource: MaritimeResource) => (resource.kind === 'agent-box' ? '/api/agents/' : '/api/v1/computers/') + encodeURIComponent(resource.machineId);
+const pathOf = (resource: Pick<MaritimeResource, 'kind' | 'machineId'>) => (resource.kind === 'agent-box' ? '/api/agents/' : '/api/v1/computers/') + encodeURIComponent(resource.machineId);
 const safeCode = (error: unknown) => error instanceof Error && error.message === 'credential_unavailable' ? 'credential_unavailable' : 'provider_unavailable';
 const pending = (operation: MaritimeOperation): Acquisition => ({ kind: 'pending', nativeOperationRef: reference(operation) });
 const unknown = (operation: MaritimeOperation): Acquisition => ({ kind: 'unknown', recovery: {
@@ -62,17 +63,15 @@ export function createMaritimeNativeClient(request: typeof fetch, signal: AbortS
       || kind === 'linux-computer' && decoded.os !== 'linux') throw invalid();
     return decoded;
   }
-  function bound(value: unknown, operation: MaritimeOperation): Acquisition {
-    const native = identity(value, operation.launch.kind, operation.managedId);
+  function bound(native: ReturnType<typeof identity>, operation: MaritimeOperation) {
     return { kind: 'bound', resource: { ...reference({ machineId: native.id, managedId: operation.managedId,
-      kind: operation.launch.kind, ...(operation.launch.kind === 'agent-box' ? { alwaysOn: operation.launch.alwaysOn } : {}) }), origin: 'created' as const } };
+      kind: operation.launch.kind, ...(operation.launch.kind === 'agent-box' ? { alwaysOn: operation.launch.alwaysOn } : {}) }), origin: 'created' as const } } as const;
   }
-  function acquired(value: unknown, operation: MaritimeOperation): Acquisition {
-    const native = identity(value, operation.launch.kind, operation.managedId);
+  function acquired(native: ReturnType<typeof identity>, operation: MaritimeOperation): Acquisition {
     // Creation/deployment is asynchronous. The existing acquisition owner
     // schedules reconciliation; bootstrap must not run against a creating VM.
     const powerState = nativePower(native.status);
-    if (powerState === 'unknown') return pending(operation);
+    if (powerState === 'unknown') return pending({ ...operation, machineId: native.id });
     if (powerState === 'running') confirmedRunning.add(`${operation.launch.kind}:${native.id}`);
     return bound(native, operation);
   }
@@ -85,11 +84,24 @@ export function createMaritimeNativeClient(request: typeof fetch, signal: AbortS
     // Filtered lists are the SDK's documented external-identity lookup, not a name guess.
     return entries.map(entry => identity(entry, kind, managedId));
   }
+  async function locate(operation: MaritimeOperation) {
+    const { launch, managedId, machineId } = operation;
+    if (machineId) {
+      const native = identity(await json(await http(pathOf({ kind: launch.kind, machineId }))), launch.kind, managedId);
+      if (native.id !== machineId) throw invalid();
+      return native;
+    }
+    const entries = await matches(launch.kind, managedId);
+    return entries.length === 1 ? entries[0] : undefined;
+  }
   async function recover(operation: MaritimeOperation): Promise<Acquisition> {
     try {
-      const entries = await matches(operation.launch.kind, operation.managedId);
-      return entries.length === 1 ? acquired(entries[0], operation) : unknown(operation);
-    } catch (error) { signal.throwIfAborted(); return projectMaritimeNativeFailure(error, () => unknown(operation)); }
+      const native = await locate(operation);
+      return native ? acquired(native, operation) : unknown(operation);
+    } catch (error) {
+      signal.throwIfAborted();
+      return projectMaritimeNativeFailure(error, () => operation.machineId ? pending(operation) : unknown(operation));
+    }
   }
   async function read(resource: MaritimeResource) {
     const response = await http(pathOf(resource));
@@ -222,10 +234,9 @@ export function createMaritimeNativeClient(request: typeof fetch, signal: AbortS
   }
   async function destroy(input: ReturnType<typeof RECONCILIATION.destroyInput.parse>): Promise<Destruction> {
     if ('nativeOperation' in input) {
-      const { launch, managedId } = input.nativeOperation;
-      const entries = await matches(launch.kind, managedId);
-      const recovered = entries.length === 1 ? bound(entries[0], input.nativeOperation) : unknown(input.nativeOperation);
-      if (recovered.kind !== 'bound') return { kind: 'unknown', code: 'maritime_acquisition_unconfirmed' };
+      const native = await locate(input.nativeOperation);
+      if (!native) return { kind: 'unknown', code: 'maritime_acquisition_unconfirmed' };
+      const recovered = bound(native, input.nativeOperation);
       return destroy({ resource: recovered.resource.value });
     }
     confirmedRunning.delete(resourceKey(input.resource));
@@ -243,7 +254,7 @@ export function createMaritimeNativeClient(request: typeof fetch, signal: AbortS
       } catch (error) { signal.throwIfAborted(); return projectMaritimeNativeFailure(error, () => ({ available: false, code: safeCode(error), status: 'Maritime unavailable' })); }
     },
     async acquire(launch: MaritimeLaunch, managedId: string): Promise<Acquisition> {
-      const operation: MaritimeOperation = { kind: 'acquire', managedId, launch };
+      let operation: MaritimeOperation = { kind: 'acquire', managedId, launch };
       if (launch.kind === 'linux-computer' && (launch.memMb !== 4096 || launch.diskGb !== 5 || launch.alwaysOn)) return { kind: 'rejected', code: 'invalid_request' };
       try {
         if (launch.kind === 'agent-box') {
@@ -256,9 +267,16 @@ export function createMaritimeNativeClient(request: typeof fetch, signal: AbortS
           : { name: managedId, externalUserId: managedId, os: 'linux' });
         const credentialRefusal = readMachineProvisionerCredentialRefusal(response.status);
         if (credentialRefusal) return { kind: 'rejected', code: credentialRefusal };
-        if (isMachineProvisionerCreateRefusal(response.status, [409])) return { kind: 'rejected', code: 'provider_unavailable' };
-        return acquired(await json(response), operation);
-      } catch (error) { signal.throwIfAborted(); return projectMaritimeNativeFailure(error, () => safeCode(error) === 'credential_unavailable' ? { kind: 'rejected', code: 'credential_unavailable' } : pending(operation)); }
+        if (isMachineProvisionerCreateRefusal(response.status, [409, 429])) return { kind: 'rejected', code: 'provider_unavailable' };
+        const value = await json(response);
+        const id = createdId.safeParse(value);
+        if (id.success) operation = { ...operation, machineId: id.data.id };
+        return acquired(identity(value, launch.kind, managedId), operation);
+      } catch (error) {
+        signal.throwIfAborted();
+        return projectMaritimeNativeFailure(error, () => error instanceof MaritimeNativeError && safeCode(error) === 'credential_unavailable'
+          ? { kind: 'rejected', code: 'credential_unavailable' } : pending(operation));
+      }
     },
     recover, inspect, power, destroy, exec,
     async bootstrap(resource: MaritimeResource): Promise<MachineProvisionerBootstrapCarrierV1> {

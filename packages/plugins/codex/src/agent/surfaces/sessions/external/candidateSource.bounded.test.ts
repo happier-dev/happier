@@ -147,6 +147,45 @@ describe('Codex rollout candidate paging bounds', () => {
     return codexHome;
   }
 
+  it('reads titles once when a metadata search filters and continues by activity', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-codex-candidate-title-search-'));
+    try {
+      const codexHome = join(root, 'codex-home');
+      const dayDir = join(codexHome, 'sessions', '2026', '07', '23');
+      await mkdir(dayDir, { recursive: true });
+      const titles = ['kept prompt older', 'unrelated title', 'kept prompt newer'];
+      const files = [];
+      for (const [index, title] of titles.entries()) {
+        const id = `00000000-0000-0000-0000-${String(index).padStart(12, '0')}`;
+        const minute = `0${index}`;
+        const path = join(dayDir, `rollout-2026-07-23T08-${minute}-00-${id}.jsonl`);
+        const timestamp = `2026-07-23T08:${minute}:00.000Z`;
+        const contents = sessionMetaLine(id, timestamp) + JSON.stringify({
+          timestamp, type: 'response_item', payload: {
+            type: 'message', role: 'user', content: [{ type: 'input_text', text: title }],
+          },
+        }) + '\n';
+        await writeFile(path, contents);
+        await utimes(path, new Date(timestamp), new Date(timestamp));
+        files.push({ id, path, title, size: Buffer.byteLength(contents) });
+      }
+      const request = {
+        source: { kind: 'codexHome' as const, home: 'user' as const },
+        activeServerDir: join(root, 'active-server'), env: { CODEX_HOME: codexHome }, exec: fastModeExec,
+        searchTerm: 'kept prompt', searchMode: 'full' as const, searchTarget: 'metadata' as const, limit: 2,
+      };
+      const first = await listCodexSessionCandidates(request);
+      expect(first.candidates.map(c => [c.remoteSessionId, c.title])).toEqual([[files[2]?.id, files[2]?.title]]);
+      if (!first.nextCursor) throw new Error('Missing metadata search continuation');
+      const second = await listCodexSessionCandidates({ ...request, cursor: first.nextCursor });
+      expect(second.candidates.map(c => [c.remoteSessionId, c.title])).toEqual([[files[0]?.id, files[0]?.title]]);
+      expect(second.nextCursor).toBeNull();
+      for (const { path, size } of files) expect(fsProbe.bytesReadByPath.get(path)).toBeLessThanOrEqual(2 * size);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('stops parallel candidate metadata reads after an early read aborts the invocation', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-codex-candidate-read-abort-'));
     try {

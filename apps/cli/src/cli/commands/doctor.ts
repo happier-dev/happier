@@ -2,6 +2,7 @@ import { printDoctorHelp } from './doctorHelp';
 
 import type { CommandContext } from '@/cli/commandRegistry';
 import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 
 
@@ -24,20 +25,17 @@ export async function handleDoctorCliCommand(context: CommandContext): Promise<v
 
   if (args[1] === 'clean') {
     const [
-      { readDaemonProcessesForDoctor, stopStaleDaemonForDoctor },
+      { readDaemonProcessesForDoctor },
       { inspectDaemonRunningStateAndCleanupStaleState, requestDaemonSignedRootActionExecution },
     ] = await Promise.all([
       import('@/daemon/doctor'),
       import('@/daemon/controlClient'),
     ]);
-    const result = await stopStaleDaemonForDoctor();
-    if (result.stopped) console.log(`Stopped ${result.stopped} stale daemon`);
-    if (result.errors.length > 0) {
-      console.error('Stale daemon stop failed:', result.errors);
-      process.exitCode = 1;
+    const inspection = await inspectDaemonRunningStateAndCleanupStaleState();
+    if (inspection.status === 'starting') {
+      console.log('The daemon is starting. Run doctor clean again once it is ready.');
       return;
     }
-    const inspection = await inspectDaemonRunningStateAndCleanupStaleState();
     if (inspection.status !== 'running') {
       console.log('Process ownership is unavailable until the daemon answers. Start the daemon to review left-behind processes.');
       return;
@@ -56,7 +54,7 @@ export async function handleDoctorCliCommand(context: CommandContext): Promise<v
     for (const row of processes.answer.leftBehind) console.log(`PID ${row.pid}: ${row.name}`);
     const { isInteractiveTerminal } = await import('@/terminal/prompts/promptInput');
     if (!isInteractiveTerminal()) {
-      console.log('Use an interactive terminal to review this cleanup, or invoke happier machines processes clean-up with the confirmed refs.');
+      console.log(`Use an interactive terminal to review this cleanup, or invoke ${readCliToolName()} machines processes clean-up with the confirmed refs.`);
       return;
     }
     const { promptConfirmYesNo } = await import('@/terminal/prompts/promptConfirmYesNo');

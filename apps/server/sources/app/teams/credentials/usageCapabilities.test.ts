@@ -98,6 +98,12 @@ describe('resolveTeamCredentialUsageCapabilities', () => {
                 exactPrice: false,
                 personalUseOnly: false,
             },
+            {
+                id: 'brokered_action',
+                tokenObservation: 'not_applicable',
+                exactPrice: false,
+                personalUseOnly: false,
+            },
         ]);
         expect(CURRENT_TEAM_CREDENTIAL_USAGE_CAPABILITIES).toEqual({
             inferenceRequests: 'available',

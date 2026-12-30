@@ -76,6 +76,18 @@ export const SessionListQueryResponseV1Schema = lazyZodSchema(() => z.strictObje
 
 export type SessionListQueryResponseV1 = Readonly<z.infer<typeof SessionListQueryResponseV1Schema>>;
 
+/**
+ * Filtered page for an Embed parent. Titles and keys come from the existing
+ * exact-Session read, so this page carries only IDs and its continuations.
+ */
+export const SessionEmbedFilteredListResponseV1Schema = lazyZodSchema(() => z.strictObject({
+  ...z.pick(SessionListQueryResponseV1Schema, {
+    nextCursor: true, hasNext: true,
+  }).shape,
+  sessionIds: z.array(V2SessionListRowSchema.shape.id),
+}));
+export type SessionEmbedFilteredListResponseV1 = Readonly<z.infer<typeof SessionEmbedFilteredListResponseV1Schema>>;
+
 /** The same query envelope for a proved runtime subtree, without Account-private projections. */
 export const SessionRuntimeManagedSubtreeListResponseV1Schema = lazyZodSchema(() => z.strictObject({
   ...SessionListQueryResponseV1Schema.shape,

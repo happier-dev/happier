@@ -1,11 +1,14 @@
 import { createHash } from 'node:crypto';
 
+import { AccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client/account/accountEncryptionCurrentnessObservation';
+
 import type { MemorySettingsV1, SessionOwnerMetadataV1 } from '@happier-dev/protocol';
 
 import type { RawSessionListRow } from '@/session/transport/http/sessionsHttp';
 import type { StoredCredentials } from '@/persistence';
-import { openSessionForRead, readSessionOwnerLocality, readSessionOwnerMetadataWithHistory, tryDecryptSessionOwnerMetadata, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { openSessionForRead, readSessionOwnerLocality, readSessionOwnerMetadataWithHistory, resolveSessionStoredContentEncryptionMode, tryDecryptSessionOwnerMetadata, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { readSessionRollbackRangesV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 
 import { selectSessionsForBackfill } from './selectSessionsForBackfill';
@@ -71,16 +74,35 @@ function readCurrentMemorySessionLocality(params: MemoryLocalityInput): boolean 
 }
 
 export async function readMemorySessionLocality(params: MemoryLocalityInput): Promise<boolean | null> {
-  if (readSessionAccessProjectionRoleV1(params.session) !== 'owner') return false;
+  return (await readMemorySessionOwnerFacts(params))?.local ?? null;
+}
+
+export async function readMemorySessionOwnerFacts(params: MemoryLocalityInput) {
+  if (readSessionAccessProjectionRoleV1(params.session) !== 'owner') return { local: false } as const;
   if (params.session.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1) {
     const owner = await readSessionOwnerMetadataWithHistory({ credentials: params.credentials,
       accountEncryptionMode: params.accountEncryptionMode, rawSession: params.session });
-    return owner ? isLocalOwner(owner, params.machineId) : null;
+    if (!owner) return null;
+    if (!isLocalOwner(owner, params.machineId)) return { local: false } as const;
+    const rollbackRanges = owner.history?.sessionRollbackRangesV1?.ranges ?? [];
+    try {
+      const mode = resolveSessionStoredContentEncryptionMode(params.session, false, {
+        credentials: params.credentials,
+        openedSealedOwnerMetadata: params.session.ownerMetadata?.t === 'encrypted' ? owner : undefined,
+      });
+      return { local: true, mode, rollbackRanges } as const;
+    } catch (error) {
+      if (error instanceof AccountModeDowngradeUnverifiedError) return { local: true, mode: null, rollbackRanges } as const;
+      throw error;
+    }
   }
-  const { ownerMetadata: metadata } = await openSessionForRead({ credentials: params.credentials,
+  const { ownerMetadata: metadata, crypto } = await openSessionForRead({ credentials: params.credentials,
     accountEncryptionMode: params.accountEncryptionMode, rawSession: params.session });
   const machineId = readSessionOwnerLocality({ metadata, rawSession: params.session })?.machineId;
-  return machineId == null && metadata === null ? null : machineId === params.machineId;
+  if (machineId == null && metadata === null) return null;
+  return machineId === params.machineId
+    ? { local: true, mode: crypto?.mode ?? null, rollbackRanges: readSessionRollbackRangesV1FromMetadata(metadata)?.ranges ?? [] } as const
+    : { local: false } as const;
 }
 
 export function createMemorySessionLocalityReader(params: Readonly<{
@@ -369,10 +391,8 @@ export async function refreshMemoryInventoryOnce(params: Readonly<{
         });
         scopeSignal.throwIfAborted();
         await collectEligible(page.sessions);
-        // The first active page may prepend pinned rows ahead of its
-        // meaningful-activity ordering. Its final row still belongs to the
-        // ordered page used to derive nextCursor, so only that row can prove
-        // this inventory has crossed the enablement boundary.
+        // Only the end of the activity-ordered page proves the inventory has
+        // crossed the enablement boundary.
         const finalOrderedRow = page.sessions.at(-1);
         const crossedEnablementBoundary = enabledAtMs > 0
           && finalOrderedRow !== undefined

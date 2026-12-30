@@ -26,8 +26,10 @@ import { isUsageLimitedRuntimeIssue, presentExecutionRunFailureSummary } from '@
 import { describeAgentReadinessCause } from '@/components/sessions/model/sessionReadinessPresentation';
 import { useDeploymentSuggestionRunner } from '@/components/settings/deployments/DeploySuggestionRunnerSetting';
 import { acknowledgeActionOperationSettlementPresented } from '@/sync/domains/actionOperations/acknowledgeActionOperationPresented';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, getActiveServerId, getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { useProjectSource } from '@/components/projects/sources/useProjectSources';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import { buildQualifiedConnectedAccountLocalSubjectId } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
@@ -38,6 +40,11 @@ import type {
   NewAppAutoView,
 } from './NewAppAutoStep';
 import { deploySuggestionCardId, deploySuggestionCardIndex, presentDeploySuggestionCard, useDeclaredTargetPlans } from './DeploySuggestionCards';
+
+type SuggestionFollowUp = Readonly<{
+  answers?: Readonly<Record<string, InteractionTransientQuestionAnswerV1>>;
+  note?: string;
+}>;
 
 type Runner = Extract<DeploySuggestionProgress, { kind: 'runner' }>;
 type Phase =
@@ -92,13 +99,23 @@ export function useNewAppAutoSuggestions(
   const [chosenCardId, setChosenCardId] = React.useState<string | null>(params.initial ? deploySuggestionCardId(0) : null);
   const abort = React.useRef<AbortController | null>(null);
   const round = React.useRef<Readonly<{
-    serverId: string;
-    catalog: DeploySuggestionCatalogV1;
-    answers: Readonly<Record<string, InteractionTransientQuestionAnswerV1>>;
-    /** The Account's connections when this snapshot was read; a connect or reconnect since then makes it stale (PLAN §3). */
-    connections: string;
+    scope: ServerAccountScope;
+    description: string;
+    followUp: SuggestionFollowUp | undefined;
+    snapshot: Readonly<{ catalog: DeploySuggestionCatalogV1; connections: string; connectionChange: number }> | undefined;
   }> | null>(null);
-  const connections = useStorage((state) => connectionsKey(state.profile.connectedAccountsV4), connectionKeys);
+  const connections = useStorage((state) => params.serverId && areServerProfileIdentifiersEquivalent(getActiveServerId(), params.serverId)
+    ? connectionsKey(state.profile.connectedAccountsV4) : '', connectionKeys);
+  const connectionChange = React.useRef(0);
+  const observesConnections = phase.kind !== 'describe';
+  React.useEffect(() => {
+    if (!params.serverId || !observesConnections) return;
+    return subscribeHomeAccountChange(event => {
+      if (event.connectedAccountProfileAffects && !areServerProfileIdentifiersEquivalent(getActiveServerId(), event.serverId)) {
+        connectionChange.current++;
+      }
+    }, { serverIds: [params.serverId] });
+  }, [params.serverId, observesConnections]);
   const runStop = React.useRef<LlmTaskRunStop | null>(null);
   const lastRecommendations = React.useRef<Extract<DeploySuggestionOutcome, { kind: 'recommendations' }> | null>(null);
 
@@ -117,6 +134,7 @@ export function useNewAppAutoSuggestions(
     void requestStop().then((result) => {
       if (!result || abort.current !== controller) return;
       if (result.ok) {
+        if (result.outcome === 'already_finished') return;
         abort.current = null;
         runStop.current = null;
         controller.abort();
@@ -150,14 +168,18 @@ export function useNewAppAutoSuggestions(
   const changeRetryChoice = React.useCallback((choice: LlmTaskRunnerChoiceV1) => setPhase(current =>
     current.kind === 'settled' && current.outcome.kind === 'failed' ? { ...current, retryChoice: choice } : current), []);
 
-  const runSuggestion = React.useCallback((followUp?: Readonly<{
-    answers?: Readonly<Record<string, InteractionTransientQuestionAnswerV1>>;
-    note?: string;
-  }>) => {
+  const runSuggestion = React.useCallback((request?: SuggestionFollowUp | 'retry') => {
     if (!params.serverId || !description.trim() || runnerChoice === undefined || !binding?.isCurrent()) return;
-    const serverId = binding.scope.serverId;
-    const previous = followUp && round.current?.serverId === serverId ? round.current : null;
-    const answers = previous ? { ...previous.answers, ...followUp?.answers } : followUp?.answers;
+    const { scope } = binding;
+    const { serverId } = scope;
+    const previous = round.current?.description === description && areServerAccountScopesEqual(round.current.scope, scope)
+      ? round.current : null;
+    const followUp = request === 'retry' ? previous?.followUp : request && {
+      answers: request.answers ? { ...previous?.followUp?.answers, ...request.answers } : previous?.followUp?.answers,
+      note: request.note ?? previous?.followUp?.note,
+    };
+    const snapshot = followUp ? previous?.snapshot : undefined;
+    const startingConnectionChange = connectionChange.current;
     if (!followUp) { round.current = null; lastRecommendations.current = null; }
     abort.current?.abort();
     const controller = new AbortController();
@@ -179,8 +201,9 @@ export function useNewAppAutoSuggestions(
         description,
         ...(projectContext ? { projectContext } : {}),
         // A connect since the snapshot changes catalog facts: the follow-up reads the catalog once more.
-        ...(previous && previous.connections === connections ? { catalog: previous.catalog } : {}),
-        ...(answers ? { answers } : {}),
+        ...(snapshot?.connections === connections && snapshot.connectionChange === startingConnectionChange
+          ? { catalog: snapshot.catalog } : {}),
+        ...(followUp?.answers ? { answers: followUp.answers } : {}),
         ...(followUp?.note === undefined ? {} : { note: followUp.note }),
         choice: retryChoice ?? runnerChoice,
         operationTitle: t('newApp.auto.suggest'),
@@ -217,7 +240,10 @@ export function useNewAppAutoSuggestions(
         setPhase({ kind: 'describe' });
         return;
       }
-      if ('catalog' in outcome) round.current = { serverId, catalog: outcome.catalog, answers: answers ?? {}, connections };
+      round.current = {
+        scope, description, followUp,
+        snapshot: 'catalog' in outcome ? { catalog: outcome.catalog, connections, connectionChange: startingConnectionChange } : snapshot,
+      };
       if (outcome.kind === 'recommendations') { lastRecommendations.current = outcome; setChosenCardId(cardId(0)); }
       const settledRunId = (outcome.kind === 'failed' && outcome.stage === 'run' ? outcome.runId : undefined) ?? runId;
       setPhase({ kind: 'settled', outcome, runner, ...(settledRunId ? { runId: settledRunId } : {}) });
@@ -225,6 +251,7 @@ export function useNewAppAutoSuggestions(
   }, [binding, connections, description, params.projectSourceId, params.serverId, resolveSource, retryChoice, runnerChoice]);
 
   const suggest = React.useCallback(() => runSuggestion(), [runSuggestion]);
+  const retry = React.useCallback(() => runSuggestion('retry'), [runSuggestion]);
   const answerQuestions = React.useCallback((answers: Readonly<Record<string, InteractionTransientQuestionAnswerV1>>) =>
     runSuggestion({ answers }), [runSuggestion]);
   const suggestAgain = React.useCallback((note: string) => runSuggestion({ note }), [runSuggestion]);
@@ -256,7 +283,7 @@ export function useNewAppAutoSuggestions(
   const pendingQuestions = phase.kind === 'settled' && !phase.skippedQuestions ? recommendations?.questions : null;
   // The cards ask for the Account's declared plans only while their step is visible.
   const shown = params.active && !pendingQuestions ? recommendations : null;
-  const declaredPlans = useDeclaredTargetPlans(shown?.recommendations ?? null, shown?.catalog ?? null);
+  const declaredPlans = useDeclaredTargetPlans(shown?.recommendations ?? null, shown?.catalog ?? null, binding);
   const view = React.useMemo((): NewAppAutoView => {
     if (phase.kind === 'describe') return { kind: 'describe' };
     if (phase.kind === 'working')
@@ -347,6 +374,7 @@ export function useNewAppAutoSuggestions(
     setDescription,
     view,
     suggest,
+    retry,
     questions,
     answerQuestions,
     skipQuestions,

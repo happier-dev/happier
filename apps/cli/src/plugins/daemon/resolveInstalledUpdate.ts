@@ -2,6 +2,7 @@ import semver from 'semver';
 
 import type { PluginUpdatePolicyV1 } from '@happier-dev/protocol';
 
+import type { NormalizeNpmArtifactRequestInput } from '@/plugins/distribution/npm/types';
 import type { PluginStateRecord } from '@/plugins/store/state';
 
 import type { PluginChangeRequest } from './changeContract';
@@ -14,12 +15,30 @@ type InstallPathRequest = Extract<PluginChangeRequest, { kind: 'installPath' }>;
 export type ResolvedInstalledPluginUpdate =
   | Readonly<{
       kind: 'npm';
-      request: InstallNpmRequest;
+      request: InstallNpmRequest & Readonly<{ registryOrigin: string }>;
       updatePolicy: Exclude<PluginUpdatePolicyV1, 'pinned'>;
     }>
   | Readonly<{ kind: 'archive'; request: InstallArchiveRequest }>
   | Readonly<{ kind: 'path'; request: InstallPathRequest }>
   | Readonly<{ kind: 'git'; request: Extract<PluginChangeRequest, { kind: 'installGit' }> }>;
+
+export function projectNpmArtifactRequest(
+  request: InstallNpmRequest,
+  exactOrigin?: string,
+): Omit<NormalizeNpmArtifactRequestInput, 'profiles'> {
+  const profileId = request.registryProfileId;
+  const registryOrigin = request.expectedMarketplaceListing?.registryOrigin ?? request.registryOrigin;
+  // An installed update keeps its admitted profile. A listing without one stays anonymous.
+  const origin = exactOrigin ?? (profileId ? undefined : request.expectedMarketplaceListing?.registryOrigin);
+  return {
+    packageName: request.packageName,
+    ...(request.selector ? { selector: request.selector } : {}),
+    ...(origin ? { exactRegistry: { origin, ...(profileId ? { profileId } : {}) } } : {
+      ...(registryOrigin ? { registryOrigin } : {}),
+      ...(profileId ? { explicitProfileId: profileId } : {}),
+    }),
+  };
+}
 
 function installedNpmUpdateSelector(version: string): string {
   const canonicalVersion = semver.valid(version);

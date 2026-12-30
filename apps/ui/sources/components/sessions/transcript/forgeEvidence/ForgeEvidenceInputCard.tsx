@@ -12,6 +12,8 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { useOpenResource } from '@/utils/url/openResource';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { StructuredFindText, useStructuredFindState, type StructuredFindTextBlock } from '../structured/structuredFindText';
+import { useTranscriptRowLayoutMutation } from '../measurement/TranscriptRowLayoutMutationContext';
 
 type Item = SessionInputForgeEvidenceV1['items'][number];
 type SourceKind = Item['source']['kind'];
@@ -59,24 +61,44 @@ function authorLabel(author: Item['author']): string {
   }
 }
 
-/** Machine-shaped evidence (a JSON record) is shown as code behind a disclosure, never as prose. */
-function isStructuredText(text: string): boolean {
-  const trimmed = text.trimStart();
-  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return false;
-  try {
-    JSON.parse(trimmed);
-    return true;
-  } catch {
-    return false;
-  }
+function projectEvidenceHeader(evidence: SessionInputForgeEvidenceV1) {
+  const { source } = evidence.items[0]!;
+  const sourceCount = new Set(evidence.items.map((item) => `${item.source.kind}:${item.source.label}`)).size;
+  return {
+    kind: { id: 'forge-kind', text: sourceKindLabel(source.kind) },
+    source: { id: 'forge-source', text: source.label },
+    more: sourceCount > 1 ? { id: 'forge-more-sources', text: t('message.forgeEvidence.moreSources', { count: sourceCount - 1 }) } : null,
+  };
 }
 
-function prettyJson(text: string): string {
-  try {
-    return JSON.stringify(JSON.parse(text), null, 2);
-  } catch {
-    return text;
+function projectEvidenceItem(item: Item, index: number) {
+  const author = { id: `forge-author:${index}`, text: authorLabel(item.author) };
+  // Machine-shaped evidence is shown as code behind the existing disclosure.
+  const text = item.text.trimStart();
+  if (text.startsWith('{') || text.startsWith('[')) {
+    try {
+      const json = JSON.stringify(JSON.parse(text), null, 2);
+      return { author, body: { id: `forge-body:${index}`, text: `\`\`\`json
+${json}
+\`\`\``, format: 'markdown' as const } };
+    } catch {
+      // Invalid JSON is displayed as ordinary prose.
+    }
   }
+  const [firstLine, ...rest] = item.text.split('\n');
+  return {
+    author,
+    headline: { id: `forge-headline:${index}`, text: firstLine },
+    body: { id: `forge-body:${index}`, text: rest.join('\n').trim(), format: 'plain' as const },
+  };
+}
+
+export function projectForgeEvidenceFindText(evidence: SessionInputForgeEvidenceV1): readonly StructuredFindTextBlock[] {
+  const { kind, source, more } = projectEvidenceHeader(evidence);
+  return [kind, source, ...(more ? [more] : []), ...evidence.items.flatMap((item, index) => {
+    const { author, headline, body } = projectEvidenceItem(item, index);
+    return [author, ...(headline ? [headline] : []), ...(body.text ? [body] : [])];
+  })];
 }
 
 const EvidenceItem = React.memo(function EvidenceItem(
@@ -84,25 +106,20 @@ const EvidenceItem = React.memo(function EvidenceItem(
 ) {
   const { theme } = useUnistyles();
   const [open, setOpen] = React.useState(false);
-  const { item } = props;
-  const structured = isStructuredText(item.text);
-  const [firstLine, ...rest] = structured ? [''] : item.text.split('\n');
-  const remainder = rest.join('\n').trim();
+  const { author, headline, body } = projectEvidenceItem(props.item, props.index);
+  const find = useStructuredFindState();
+  const mutateLayout = useTranscriptRowLayoutMutation();
+  const structured = body.format === 'markdown';
+  React.useLayoutEffect(() => {
+    if (!structured || find.revealBlockId !== body.id) return;
+    mutateLayout({ reason: 'expand', sourceId: body.id });
+    setOpen(true);
+  }, [body.id, find.revealBlockId, find.revealRequestId, mutateLayout, structured]);
   return (
     <View style={styles.item} testID={`${props.testID}.item.${props.index}`}>
-      <Text style={styles.author} numberOfLines={1}>
-        {authorLabel(item.author)}
-      </Text>
-      {structured ? null : (
-        <Text selectable style={styles.headline}>
-          {firstLine}
-        </Text>
-      )}
-      {!structured && remainder.length > 0 ? (
-        <Text selectable style={styles.body}>
-          {remainder}
-        </Text>
-      ) : null}
+      <StructuredFindText blockId={author.id} text={author.text} style={styles.author} numberOfLines={1} />
+      {headline ? <StructuredFindText blockId={headline.id} text={headline.text} selectable style={styles.headline} /> : null}
+      {!structured && body.text ? <StructuredFindText blockId={body.id} text={body.text} selectable style={styles.body} /> : null}
       {structured ? (
         <>
           <HappierPressable
@@ -121,7 +138,9 @@ const EvidenceItem = React.memo(function EvidenceItem(
           </HappierPressable>
           {open ? (
             <MarkdownView
-              markdown={`\`\`\`json\n${prettyJson(item.text)}\n\`\`\``}
+              markdown={body.text}
+              findSourceRanges={find.ranges(body.id)}
+              findActive={find.findActive}
               selectable
               profile="transcript"
             />
@@ -132,6 +151,13 @@ const EvidenceItem = React.memo(function EvidenceItem(
   );
 });
 
+type ForgeEvidenceProps = Readonly<{
+  evidence: SessionInputForgeEvidenceV1;
+  testID: string;
+  sessionId?: string;
+  serverId?: string | null;
+}>;
+
 /**
  * An input that delivered outside evidence to the agent (lab forge-ci c3: a PR update, a CI failure): what it is,
  * where it came from, who wrote it and the evidence itself, as data. It reads only the structured
@@ -139,32 +165,32 @@ const EvidenceItem = React.memo(function EvidenceItem(
  * evidence grants nothing.
  */
 export const ForgeEvidenceInputCard = React.memo(
-  function ForgeEvidenceInputCard(
-    props: Readonly<{
-      evidence: SessionInputForgeEvidenceV1;
-      testID: string;
-      sessionId?: string;
-      serverId?: string | null;
-    }>,
-  ) {
+  function ForgeEvidenceInputCard(props: ForgeEvidenceProps) {
+    return (
+      <SurfaceCard padding="sm" testID={props.testID}>
+        <ForgeEvidenceContent {...props} />
+      </SurfaceCard>
+    );
+  },
+);
+
+/** The evidence without a frame, for a surface that already has its own (the composer's attachment preview). */
+export const ForgeEvidenceContent = React.memo(
+  function ForgeEvidenceContent(props: ForgeEvidenceProps) {
     const { theme } = useUnistyles();
     const { openResourceUrl } = useOpenResource({ sessionId: props.sessionId, serverId: props.serverId ?? undefined });
     const first = props.evidence.items[0]!;
-    const sources = new Set(
-      props.evidence.items.map(
-        (item) => `${item.source.kind}:${item.source.label}`,
-      ),
-    );
+    const { kind, source, more } = projectEvidenceHeader(props.evidence);
     const url = first.source.url;
     return (
-      <SurfaceCard padding="sm" testID={props.testID}>
+      <>
         <View style={styles.header}>
           <Icon
             name={SOURCE_GLYPH[first.source.kind]}
             size={16}
             color={theme.colors.text.secondary}
           />
-          <Text style={styles.kind}>{sourceKindLabel(first.source.kind)}</Text>
+          <StructuredFindText blockId={kind.id} text={kind.text} style={styles.kind} />
           {url ? (
             <HappierPressable
               accessibilityRole="link"
@@ -173,22 +199,12 @@ export const ForgeEvidenceInputCard = React.memo(
               }}
               style={styles.sourcePress}
             >
-              <Text style={styles.sourceLink} numberOfLines={1}>
-                {first.source.label}
-              </Text>
+              <StructuredFindText blockId={source.id} text={source.text} style={styles.sourceLink} numberOfLines={1} />
             </HappierPressable>
           ) : (
-            <Text style={styles.source} numberOfLines={1}>
-              {first.source.label}
-            </Text>
+            <StructuredFindText blockId={source.id} text={source.text} style={styles.source} numberOfLines={1} />
           )}
-          {sources.size > 1 ? (
-            <Text style={styles.source}>
-              {t('message.forgeEvidence.moreSources', {
-                count: sources.size - 1,
-              })}
-            </Text>
-          ) : null}
+          {more ? <StructuredFindText blockId={more.id} text={more.text} style={styles.source} /> : null}
         </View>
         <View style={styles.items}>
           {props.evidence.items.map((item, index) => (
@@ -200,7 +216,7 @@ export const ForgeEvidenceInputCard = React.memo(
             />
           ))}
         </View>
-      </SurfaceCard>
+      </>
     );
   },
 );

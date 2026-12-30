@@ -14,6 +14,7 @@ import {
   type ConnectedAccountAuthenticationModeRuntime,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
+import { parseClaudeQuotaResets } from '../agent/auth/services/quota/resets.js';
 import { resolveClaudeCodeUsageUserAgent } from '../agent/auth/services/quota/userAgent.js';
 import {
   createClaudeSubscriptionHttpClient,
@@ -24,6 +25,7 @@ import {
   CLAUDE_CODE_RECOMMENDED_OAUTH_SCOPES,
   CLAUDE_CODE_SETUP_TOKEN_SCOPES,
   findMissingClaudeCodeCredentialScopes,
+  parseClaudeCodeCredentialScopes,
 } from '../agent/auth/services/native/scopes.js';
 import type { readClaudeCodeNativeCredential } from '../agent/auth/services/native/readCredential.js';
 import { CLAUDE_SUBSCRIPTION_OAUTH_PROFILE } from './claudeSubscriptionProfile.js';
@@ -400,13 +402,7 @@ async function readScopes(
   credentials: ConnectedAccountCredentialReader,
   options?: Readonly<{ signal?: AbortSignal }>,
 ): Promise<readonly string[]> {
-  const raw = await readCredential(credentials, SCOPES_KEY, options);
-  if (!raw) return [];
-  try {
-    return parseScopes(JSON.parse(raw) as unknown);
-  } catch {
-    return [];
-  }
+  return parseClaudeCodeCredentialScopes(await readCredential(credentials, SCOPES_KEY, options));
 }
 
 function modeId(context: Pick<ConnectedAccountPortableReadContext, 'configuration'>): string {
@@ -513,8 +509,10 @@ function createClaudeQuotaReader<Context extends ConnectedAccountPortableReadCon
       readCredential(context.credentials, ORGANIZATION_UUID_KEY, options),
     ]);
     const planLabel = resolveClaudeSubscriptionPlanLabelFromMetadata(planMetadata);
-    return { observedAtMs: Date.now(), limits, ...(planLabel ? { planLabel } : {}),
-      ...(providerOrganizationId ? { providerOrganizationId } : {}) };
+    const observedAtMs = Date.now();
+    return { observedAtMs, limits, ...(planLabel ? { planLabel } : {}),
+      ...(providerOrganizationId ? { providerOrganizationId } : {}),
+      readRecoveryCredits: () => projectClaudeRecoveryCredits(parseClaudeQuotaResets(payload, observedAtMs), observedAtMs) };
   };
 }
 
@@ -528,17 +526,21 @@ function createClaudeRecoveryCreditReader<Context extends ConnectedAccountPortab
     if (!accessToken) throw unavailableCredentials('OAuth');
     const { inventory } = await (await createClient(context, options?.signal ?? context.signal)).readResets({ accessToken, now: observedAtMs,
       signal: options?.signal ?? context.signal, providerLimitIds: options?.providerLimitIds });
-    if (!inventory) {
-      throw new PluginError({
-        code: 'plugin_connected_account_claude_reset_inventory_unavailable',
-        message: 'Claude reset eligibility was not evaluated.',
-      });
-    }
-    return { observedAtMs, availableCount: inventory.recoveryCredits.availableCount,
-      credits: inventory.recoveryCredits.credits.flatMap(({ id, ...credit }) => id
-        ? [{ ...credit, providerCreditId: id }] : []),
-      recoveryCreditDetails: inventory.recoveryCreditDetails };
+    return projectClaudeRecoveryCredits(inventory, observedAtMs);
   };
+}
+
+function projectClaudeRecoveryCredits(inventory: ReturnType<typeof parseClaudeQuotaResets>, observedAtMs: number) {
+  if (!inventory) {
+    throw new PluginError({
+      code: 'plugin_connected_account_claude_reset_inventory_unavailable',
+      message: 'Claude reset eligibility was not evaluated.',
+    });
+  }
+  return { observedAtMs, availableCount: inventory.recoveryCredits.availableCount,
+    credits: inventory.recoveryCredits.credits.flatMap(({ id, ...credit }) => id
+      ? [{ ...credit, providerCreditId: id }] : []),
+    recoveryCreditDetails: inventory.recoveryCreditDetails };
 }
 
 export function createClaudeSubscriptionConnectedAccountRuntime(
@@ -751,11 +753,10 @@ export function createClaudeSubscriptionConnectedAccountRuntime(
         readCredential(context.credentials, PROVIDER_ACCOUNT_ID_KEY, options),
         readCredential(context.credentials, ORGANIZATION_UUID_KEY, options),
       ]);
-      const status = await quotaClient.consume({ ...request, accessToken, now: Date.now(),
+      return await quotaClient.consume({ ...request, accessToken, now: Date.now(),
         signal,
         expectedProviderAccountId: providerAccountId || null,
         expectedProviderOrganizationId: organizationUuid || null });
-      return { status };
     },
   },
   async materialize(request, context, options) {

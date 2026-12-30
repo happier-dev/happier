@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import type { ManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 
 const probe = vi.hoisted(() => ({ width: 390 }));
@@ -16,6 +18,7 @@ vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createT
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 const { MachinePresetsPage } = await import('./MachinePresetsIndex');
 const { machinePresetCollectionRowKey } = await import('../collection/machineCollectionModel');
+const { buildManagedConfigurationReceipt } = await import('../managed/managedConfigurationPresentation');
 
 afterEach(() => { standardCleanup(); });
 
@@ -50,6 +53,45 @@ it('a failed read says so and never claims there are no presets', async () => {
     const screen = await mount(1440, { loading: false, value: null, error: 'unavailable' });
     expect(screen.findByTestId('machine-presets.error.home-a')).not.toBeNull();
     expect(screen.findByTestId('machine-presets.empty')).toBeNull();
+});
+
+it.each([1440, 390])('shows the configured Docker image in the Presets list at %i px', async (width) => {
+    probe.width = width;
+    const image = 'node:24-bookworm-slim';
+    const launch = { provider: { pluginId: 'happier.devcontainer', localId: 'devcontainer' }, schemaVersion: 1,
+        name: 'Docker container', choices: { configuration: { kind: 'image', image } } };
+    const { opened } = createPlainManagedMachinePresetFixture({ id: 'docker', homeId: 'home', revision: 1, name: 'Docker',
+        owner: { kind: 'account', accountId: 'owner' }, launch });
+    const reviewedFacts = {
+        launch, optionStatus: 'current', prerequisites: [],
+        billing: { location: 'local', stoppedBilling: 'not-billed' },
+        retentionCapabilities: { supportedIntents: ['delete'] }, retention: { kind: 'until-delete' },
+        wakeOnAcceptedMessage: false, prices: [],
+        nativeFacts: { image: { id: image, title: image } },
+    } satisfies ManagedConfigurationFactsV1;
+    const row = { serverId: 'home-a', presetId: 'docker', title: 'Docker', audience: 'Yours',
+        preset: { ...opened, reviewedFacts } };
+    const screen = await renderScreen(<MachinePresetsPage grouped={false} activeServerId="home-a"
+        sections={[{ ...section, rows: [row] } as never]} states={{ 'home-a': { loading: false, value: [] } as never }} />);
+    onTestFinished(() => screen.unmount());
+    const fromReceipt = buildManagedConfigurationReceipt({ launch, reviewedFacts, providerTitle: 'Docker' })
+        .facts.find(fact => fact.id === 'image')?.value;
+    expect(fromReceipt).toBe(image);
+    const stage = screen.findByTestId('machine-presets.table:stage');
+    if (!stage) throw new Error('Missing Presets table stage');
+    await act(async () => {
+        stage.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width, height: 844 } } });
+    });
+
+    const rowKey = machinePresetCollectionRowKey(row);
+    const cell = screen.findByTestId(`preset-table.image.${rowKey}`);
+    if (width === 1440) {
+        expect(cell?.findAll(node => node.children.includes(image)).length).toBeGreaterThan(0);
+    } else {
+        expect(cell).toBeNull();
+    }
+    expect.soft(screen.getTextContent().split(image)).toHaveLength(2);
+    expect(screen.findByTestId(`preset-table.row.${rowKey}`)?.props.accessibilityLabel).toBe(`Docker, ${image}`);
 });
 
 it.each([[390, 'account', 'settingsPlugins.surfaces.setupNeedsAccount'], [1440, 'account', 'settingsPlugins.surfaces.setupNeedsAccount'],

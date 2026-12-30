@@ -65,7 +65,7 @@ describe.each(['encrypted', 'plain'] as const)('workspace Document export on a %
     const ownerHome = join(testDir, 'owner-cli');
     const cliEnv = { ...process.env, NODE_OPTIONS: home.sourceOptions };
     cliLaunchSpec = { ...await resolveCliTestLaunchSpec({ testDir, env: cliEnv }, {
-      preferSourceEntrypoint: true, skipSharedDepsBuild: true,
+      preferSourceEntrypoint: true,
     }), cwd: terminalDir };
     const signedIn = await runCliJson({
       testDir, cliHomeDir: ownerHome, serverUrl: home.actionServerApiUrl, webappUrl: home.server.baseUrl,

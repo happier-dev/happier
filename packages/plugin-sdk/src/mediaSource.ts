@@ -13,6 +13,12 @@ import {
 import type { ProtocolComposableSchema } from './protocol/protocolFacade.js';
 import { projectProtocolValue } from './protocol/projectProtocolValue.js';
 
+export {
+  UnsplashPhotoCreditV1Schema,
+  UnsplashPhotoImageUrlV1Schema,
+  type UnsplashPhotoCreditV1,
+} from '@happier-dev/protocol/plugins/contributions/media-source';
+
 export type {
   PluginMediaKindV1,
   PluginMediaSourceContributionV1,

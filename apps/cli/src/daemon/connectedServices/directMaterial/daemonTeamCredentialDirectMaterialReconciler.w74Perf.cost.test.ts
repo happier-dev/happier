@@ -138,6 +138,7 @@ describe('daemonTeamCredentialDirectMaterialReconciler concurrency cost contract
                 currentness: {
                     sourceMember: { kind: 'provider_credential_slot', connectionId: source.connectionId, credentialSlotId: source.credentialSlotId },
                     sourceVersion: 'source-v1',
+                    readCurrentness: async () => 'current',
                     isCurrent: async () => true,
                 },
                 material: {

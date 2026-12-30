@@ -22,6 +22,15 @@ export function useFeatureDecision(featureId: FeatureId | null, scope?: FeatureD
     return featureId === null ? null : decisions[featureId] ?? null;
 }
 
+export function useBotNewWorkEnabled(applicable = true): boolean {
+    return useFeatureDecision(applicable ? 'bots' : null)?.state === 'enabled';
+}
+
+/** New deployment work is decided on the Home that will admit it. */
+export function useDeploymentNewWorkEnabled(serverId?: string | null): boolean {
+    return useFeatureDecision('deployments', serverId ? { scopeKind: 'spawn', serverId } : { scopeKind: 'runtime' })?.state === 'enabled';
+}
+
 export function useFeatureDecisions(
     featureIds: readonly FeatureId[],
     scope?: FeatureDecisionScopeParams,

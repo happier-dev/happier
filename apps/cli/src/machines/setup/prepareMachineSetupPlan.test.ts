@@ -1,3 +1,6 @@
+import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { installContainerRuntime, runtimeRepairSources } from '../../../../../packages/plugins/devcontainer/src/machine/runtimeRepair';
+import { dockerSandboxesInstallSources, installDockerSandboxes } from '../../../../../packages/plugins/machine-docker-sandboxes/src/machine/installRuntime';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
@@ -23,11 +26,10 @@ import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGran
 import { createNativeSoftwareInstallFixture } from '@/testkit/machines/nativeSoftwareInstall';
 import type { ActionOperationOwnerUpdate } from '@/daemon/actionOperations/actionOperationTypes';
 
-function recipeCatalog(recipeId = 'fonts') {
-  const pluginId = 'com.example.machine-tools';
+function recipeCatalog(recipeId = 'fonts', pluginId = 'com.example.machine-tools', revision = '3', repair = false) {
   const manifest = normalizePluginManifestV2({ schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: 'Tools',
-    runtime: { apiVersion: 1 }, contributes: { machineRecipes: [{ id: recipeId, revision: '3', title: 'Fonts', software: true,
-      inputSchema: { type: 'object', properties: { family: { type: 'string', enum: ['dejavu'] } }, required: ['family'], additionalProperties: false },
+    runtime: { apiVersion: 1 }, contributes: { machineRecipes: [{ id: recipeId, revision, title: 'Fonts', software: true,
+      inputSchema: repair ? { type: 'object', additionalProperties: false, properties: { mode: { type: 'string' }, daemonConfig: { type: 'object', additionalProperties: false, properties: {} } } } : { type: 'object', properties: { family: { type: 'string', enum: ['dejavu'] } }, required: ['family'], additionalProperties: false },
       steps: [{ id: 'fonts', kind: 'package', manager: 'apt', packages: [{ name: 'fonts-dejavu-core' }] }],
     }] } });
   return createResolvedContributionRegistry({ ...projectLoadedPluginContributes({ provenance: 'external', loadResult: {
@@ -138,9 +140,7 @@ describe('Machine setup current-copy plan entry', () => {
       ] });
     expect(await prepareMachineSetupPlanV1({ current, input: { homeId: 'home', machineId: 'guest', sources: [
       { kind: 'direct', setup: { items: [catalog('dashboard', '2'), catalog('dashboard', '3')] } },
-    ] } })).toMatchObject({ appOrigins: [
-      { sourceIndex: 0, itemIndex: 0, kind: 'unknown' }, { sourceIndex: 0, itemIndex: 1, kind: 'unknown' },
-    ] });
+    ] } })).toMatchObject({ ok: false, errorCode: 'machine_setup_conflict' });
   });
   it('plans ready B and C after a positively classified offline A without inferring offline from a target refusal', async () => {
     const snapshotReads: string[] = [];
@@ -193,7 +193,12 @@ describe('Machine setup current-copy plan entry', () => {
     } });
     native.set('a', refused);
     expect(await executor.execute('machines.setup.plan', { homeId: 'home', machineId: 'b', targets }, { surface: 'cli', authority: 'present_user' }))
-      .toMatchObject({ ok: false, errorCode: 'target_mismatch' });
+      .toMatchObject({ ok: true, result: { targets: [
+        { homeId: 'home', machineId: 'a', status: 'unavailable', reason: 'refused',
+          errorCode: 'target_mismatch', failure: { ok: false, errorCode: 'target_mismatch' } },
+        { homeId: 'home', machineId: 'b', plan: { desiredRevision: 0 } },
+        { homeId: 'home', machineId: 'c', plan: { desiredRevision: 0 } },
+      ], review: { machineId: 'b' } } });
     expect(snapshotReads).toEqual(['b', 'c', 'b', 'c']);
   });
   it('retains target-owned sibling facts through Plan without copying them into managed creation input', async () => {
@@ -508,6 +513,42 @@ describe('Machine setup current-copy plan entry', () => {
     });
     expect(valid).toMatchObject({ support: [{ status: 'satisfied' }], recipePlans: [{ plan: { steps: [] } }] });
     expect(nativeReads).toBe(0);
+  });
+
+  it.each([
+    { name: 'Devcontainer', sources: runtimeRepairSources(), install: installContainerRuntime },
+    { name: 'Docker Sandboxes', sources: dockerSandboxesInstallSources(), install: installDockerSandboxes },
+  ])('passes the reviewed retained $name recipe to the Apply boundary', async ({ sources, install }) => {
+    const { selection } = sources[0]!.setup.items[0]!;
+    const { pluginId, recipeId, revision } = selection.ref;
+    const registry = recipeCatalog(recipeId, pluginId, revision, true);
+    const recipes = Object.values(buildPluginProjectionFamilyV2({ registry, generation: 1 }, machineRecipesProjectionFamily).entriesById);
+    const current = await getMachineSetupDesiredV1({
+      read: async () => ({ status: 'ready', metadata: { setup: { ...createEmptyMachineSetupDesiredV1(), sources } }, metadataVersion: 1 }),
+      compareAndSwap: async () => { throw new Error('Review cannot change the saved copy'); },
+    });
+    const receipt = { operationId: 'repair' };
+    const execute = async (action: string, input: unknown) => {
+      if (action === 'machines.setup.plan') {
+        return prepareMachineSetupPlanV1({ current, input: MachineSetupLocalPlanInputV1Schema.parse(input),
+          readRecipes: async () => recipes, runNative: async ({ executable }) => executable === 'dpkg-query'
+            ? { code: 1, stdout: '', stderr: 'not installed' } : { code: 0, stdout: 'amd64\n', stderr: '' } });
+      }
+      if (action === 'machines.setup.apply') {
+        const applied = MachineSetupApplyInputV1Schema.parse(input);
+        expect(applied.targets[0]?.recipePlans).toMatchObject([{ plan: { basis: { kind: 'setup', selection } } }]);
+        return receipt;
+      }
+      if (action === 'action.operations.get') return { kind: 'found', operation: { version: 1, ...receipt,
+        revision: 1, actionId: 'machines.setup.apply', state: 'succeeded', scope: { accountId: 'account', machineId: 'guest' },
+        title: 'Repair', createdAt: 1, startedAt: 1, settledAt: 2, cancellation: 'unsupported' } };
+      throw new Error(`Unexpected tool action ${action}`);
+    };
+    const context = { signal: new AbortController().signal, services: { actions: {
+      getCurrentExecutionRouting: async () => ({ serverIdentityId: 'home', machineId: 'guest', pluginId }),
+      execute,
+    } } } as unknown as PluginInvocationContext;
+    await expect(install(context)).resolves.toEqual(receipt);
   });
 
   it('keeps retained-copy reads inert but prepares exact effects when explicitly requested', async () => {
@@ -876,7 +917,7 @@ describe('Machine setup current-copy plan entry', () => {
     expect(await plan(request)).toMatchObject({ ok: false, errorCode: 'machine_setup_content_invalid' });
   });
 
-  it('evaluates optional candidateCheckRecipes in a single pass when absent from saved setup and skips them when already saved', async () => {
+  it('evaluates optional candidateCheckRecipes once and reuses a saved Account preset observation', async () => {
     const registry = recipeCatalog('docker-engine');
     const recipes = Object.values(buildPluginProjectionFamilyV2({ registry, generation: 1 }, machineRecipesProjectionFamily).entriesById);
     const ref = { pluginId: 'com.example.machine-tools', recipeId: 'docker-engine', revision: '3' } as const;
@@ -918,7 +959,8 @@ describe('Machine setup current-copy plan entry', () => {
         metadata: {
           setup: {
             ...createEmptyMachineSetupDesiredV1(),
-            sources: [{ kind: 'direct', setup: { items: [{ kind: 'softwareRecipe', selection: candidateSelection }] } }],
+            sources: [{ kind: 'accountPreset', presetId: 'preset', presetRevision: 1, contentEncryptionMode: 'plain',
+              setup: { items: [{ kind: 'softwareRecipe', selection: { ref, inputs: {} } }] } }, { kind: 'direct', setup: {} }],
           },
         },
         metadataVersion: 2,
@@ -942,7 +984,7 @@ describe('Machine setup current-copy plan entry', () => {
       desiredRevision: 0,
       support: [{ sourceIndex: 0, itemIndex: 0, status: 'satisfied' }],
     });
-    expect(presentResult).not.toHaveProperty('candidateCheckSupport');
+    expect(presentResult).toHaveProperty('candidateCheckSupport', [{ ref, status: 'satisfied' }]);
     expect(savedRecipeReads).toBe(0);
     expect(savedNativeCalls).toBe(0);
   });

@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { execFile } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { promisify } from 'node:util';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { registerTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { mkdir } from 'node:fs/promises';
 import { withTempDir, withTempDirSync } from '@/testkit/fs/tempDir';
@@ -39,6 +42,41 @@ afterEach(() => {
 });
 
 describe('ToolTraceWriter', () => {
+  it('starts the CLI and prints MCP usage when opening the trace file fails', async () => {
+    const repo = resolve(import.meta.dirname, '../../../../../..');
+    await withTempDir('happier-cli-unwritable-trace-', async (home) => {
+      const { stdout, stderr } = await promisify(execFile)(process.execPath, [
+        '--conditions=happier-source', '--import', resolve(repo, 'packages/cli-common/registerSourceRuntime.mjs'),
+        resolve(repo, 'apps/cli/src/index.ts'), 'mcp',
+      ], { cwd: repo, env: {
+        ...process.env, HAPPIER_HOME_DIR: home, HAPPIER_CLI_RUNTIME_DISABLE: '1',
+        HAPPIER_SERVER_URL: 'http://127.0.0.1:1', HAPPIER_CLI_UPDATE_CHECK: '0',
+        HAPPIER_STACK_TOOL_TRACE: '1', HAPPIER_STACK_TOOL_TRACE_FILE: home,
+      } });
+      expect(stdout).toContain('happier mcp serve [--session <session-id>]');
+      expect(stderr).toBe('');
+    });
+  }, 30_000);
+
+  it('keeps initialization and recording best-effort when the trace path is a directory', () => {
+    withToolTraceDir('happier-unwritable-trace-', (dir) => {
+      const env = createEnvKeyScope(['HAPPIER_STACK_TOOL_TRACE_FILE']);
+      env.patch({ HAPPIER_STACK_TOOL_TRACE_FILE: dir });
+      try {
+        expect.soft(() => initToolTraceIfEnabled()).not.toThrow();
+        expect.soft(() => recordToolTraceEvent({
+          direction: 'outbound',
+          sessionId: 'session',
+          source: { protocol: 'acp', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+          kind: 'tool-call',
+          payload: {},
+        })).not.toThrow();
+      } finally {
+        env.restore();
+      }
+    });
+  });
+
   it('writes JSONL events', () => {
     withTempDirSync('happy-tool-trace-', (dir) => {
       const filePath = join(dir, 'trace.jsonl');
@@ -129,6 +167,29 @@ describe('ToolTraceWriter', () => {
 });
 
 describe('recordToolTraceEvent', () => {
+  it('writes no registered secret, in an ordinary payload or in one that cannot be written', async () => {
+    await withToolTraceFile('happy-tool-trace-secret-', (filePath) => {
+      const secret = 'quoted"secret-value-123';
+      const unregister = registerTranscriptSecret(secret);
+      try {
+        const input: Record<string, unknown> = { command: `login ${secret}` };
+        input.self = input;
+        const broken = { get input(): never { throw new Error(`cannot read ${secret}`); } };
+        for (const payload of [{ name: 'Bash', input }, broken]) {
+          recordToolTraceEvent({ direction: 'outbound', sessionId: 'session-1', kind: 'tool-call', payload,
+            source: { protocol: 'native', agent: { pluginId: 'acme.muse', localId: 'muse' } } });
+        }
+        const [ordinary, unwritable] = readFileSync(filePath, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+        expect(ordinary).toMatchObject({ sessionId: 'session-1', payload: { name: 'Bash' } });
+        expect(ordinary.payload.input.command).toMatch(/^login /);
+        expect(unwritable.payload).toContain('unserializable payload: cannot read');
+        expect(JSON.stringify([ordinary, unwritable])).not.toContain('secret-value-123');
+      } finally {
+        unregister();
+      }
+    });
+  });
+
   it('records qualified native provenance without a vendor protocol', async () => {
     await withToolTraceFile('happy-tool-trace-native-', (filePath) => {
       const source = { protocol: 'native' as const, agent: { pluginId: 'acme.muse', localId: 'muse' } };

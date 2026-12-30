@@ -1,12 +1,15 @@
 import {
   getReleaseRingPublicLabel,
   normalizePublicReleaseRingLabel,
+  normalizeReleaseRingId,
+  resolvePublicReleaseRingIdForLabel,
   resolveCliInvokerNameForPublicRing,
   type PublicReleaseRingId,
   type PublicReleaseRingLabel,
 } from '@happier-dev/release-runtime/releaseRings';
 
 import { basename, dirname, join } from 'node:path';
+import { sanitizeBugReportUrl } from '@happier-dev/protocol/bugs/reports';
 
 import { configuration } from '@/configuration';
 import { resolveInvokerName } from '@/cli/runtime/resolveInvokerName';
@@ -15,7 +18,7 @@ import type { BackgroundServiceRepairPlan } from '@/diagnostics/backgroundServic
 import { resolveBackgroundServiceRepairPlanForCurrentRuntime } from '@/diagnostics/backgroundServiceRepair/resolveBackgroundServiceRepairPlanForCurrentRuntime';
 import type { DaemonServiceMode } from '@/daemon/service/plan';
 import type { DaemonServiceInventoryEntry } from '@/daemon/service/cli';
-import { resolveDaemonServiceCliRuntimeFromEnv, resolveDaemonServiceInventoryEntries } from '@/daemon/service/cli';
+import { resolveDaemonServiceCliRuntimeFromEnv, resolveDaemonServiceInventoryEntries, resolveDaemonServiceOwnerLabels } from '@/daemon/service/cli';
 import { readDoctorRuntimeInventory, type DoctorRuntimeInventory } from '@/doctor/inv/runtime';
 import {
   buildDoctorSnapshotFromInventory,
@@ -53,9 +56,11 @@ export async function resolveDoctorRepairReport(params: Readonly<{
    */
   targetServerId?: string | null;
   inventory?: DoctorRuntimeInventory;
+  serviceEntries?: DoctorRuntimeInventory['serviceEntries'];
 }>): Promise<Readonly<{
   report: DoctorRepairReport;
   plan: BackgroundServiceRepairPlan;
+  planMatchesTarget: boolean;
   snapshot: DoctorSnapshot | null;
   runtime: ReturnType<typeof resolveDaemonServiceCliRuntimeFromEnv>;
   serviceInventory: readonly DaemonServiceInventoryEntry[];
@@ -65,28 +70,25 @@ export async function resolveDoctorRepairReport(params: Readonly<{
     systemUser: params.systemUser,
   });
 
-  const { runtime, plan } = await resolveBackgroundServiceRepairPlanForCurrentRuntime({
+  const { runtime, plan: activePlan } = await resolveBackgroundServiceRepairPlanForCurrentRuntime({
     preferredMode: params.preferredMode,
     includeAllModes: runtimePreview.platform === 'linux',
     systemUser: params.systemUser,
+    ...(params.serviceEntries ? { services: params.serviceEntries.repair } : {}),
   });
 
   const inventory = params.inventory ?? await readDoctorRuntimeInventory().catch(() => null);
-  const runtimeSnapshot = inventory
-    ? buildDoctorSnapshotFromInventory({
-        inventory,
-        doctorRepairReport: null,
-      })
-    : null;
-  const serviceInventory = await resolveDaemonServiceInventoryEntries({
+  const serviceInventory = params.serviceEntries?.inventory ?? await resolveDaemonServiceInventoryEntries({
     runtime,
     includeAllModes: runtime.platform === 'linux',
     systemUser: params.systemUser,
   }).catch(() => []);
 
   const targetServerId = params.targetServerId?.trim() || null;
+  const planMatchesTarget = targetServerId === null || targetServerId === runtime.instanceId;
+  const plan = planMatchesTarget ? activePlan : { ...activePlan, actions: [] };
 
-  const currentCli = buildCurrentCliInfo(runtime, runtimeSnapshot, inventory?.daemonStatus);
+  const currentCli = buildCurrentCliInfo(runtime, inventory?.daemonStatus);
   const automaticStartup = buildAutomaticStartupEntries({
     inventory: serviceInventory,
     currentHappierHomeDir: runtime.happierHomeDir,
@@ -98,7 +100,7 @@ export async function resolveDoctorRepairReport(params: Readonly<{
     currentCliReleaseChannel: currentCli.releaseChannel,
     currentCliVersion: currentCli.version,
   });
-  const localRelays = buildLocalRelayEntries(runtimeSnapshot);
+  const localRelays = buildLocalRelayEntries(inventory?.localRelays.relays ?? []);
 
   // Doctor repair is the explicit "check everything now" moment — force a
   // live refresh for both CLI and relay latest-version lookups rather than
@@ -145,24 +147,20 @@ export async function resolveDoctorRepairReport(params: Readonly<{
       })
     : null;
 
-  return { report, plan, snapshot, runtime, serviceInventory };
+  return { report, plan, planMatchesTarget, snapshot, runtime, serviceInventory };
 }
 
 // ─────────────────────────────────────────────────────────────
 
 function buildCurrentCliInfo(
   runtime: ReturnType<typeof resolveDaemonServiceCliRuntimeFromEnv>,
-  snapshot: DoctorSnapshot | null,
   rawDaemonStatus?: DoctorRuntimeInventory['daemonStatus'],
 ): CurrentCliInfo {
   const ringId = (runtime.channel ?? configuration.publicReleaseRing ?? 'stable') as PublicReleaseRingId;
   const releaseChannel = getReleaseRingPublicLabel(ringId);
-  // best-effort: pull binary path from snapshot if present
-  const snapshotDaemon = snapshot?.daemonStatus?.daemon ?? null;
   const rawDaemon = rawDaemonStatus?.daemon ?? null;
   const binaryPath = runtime.entryPath
     || (rawDaemon as { binaryPath?: string } | null)?.binaryPath
-    || (snapshotDaemon as { binaryPath?: string } | null)?.binaryPath
     || null;
   // Prefer the version from the INSTALLED CLI's package.json (the binary
   // launchd will actually run) over the bundled `configuration.currentCliVersion`.
@@ -304,6 +302,7 @@ function buildAutomaticStartupEntries(params: Readonly<{
     return {
       serverId: e.serverId,
       name: e.name,
+      serviceOwnerLabels: resolveDaemonServiceOwnerLabels({ ...e, releaseChannel: ringId }),
       releaseChannel,
       ringId,
       mode: (e.mode ?? 'user'),
@@ -322,26 +321,17 @@ function buildAutomaticStartupEntries(params: Readonly<{
   });
 }
 
-/**
- * Infer the public release channel from a version string when the daemon
- * didn't record `startedWithPublicReleaseChannel` explicitly. Looks at the
- * semver prerelease tag:
- *   0.2.1-preview.4227 → 'preview'
- *   0.2.5-dev.14.1     → 'dev'
- *   0.2.5              → 'stable'
- *   (empty)            → null
- */
 function inferReleaseChannelFromVersion(version: string | null | undefined): PublicReleaseRingLabel | null {
-  const v = String(version ?? '').trim().toLowerCase();
-  if (!v) return null;
-  if (/-(?:dev|publicdev|internaldev)(?:[.\-]|$)/.test(v)) return 'dev';
-  if (/-(?:preview|internalpreview|canary)(?:[.\-]|$)/.test(v)) return 'preview';
-  if (/^\d+\.\d+\.\d+(?:\+[\w.]+)?$/.test(v)) return 'stable';
-  return null;
+  const value = version?.trim() ?? '';
+  const prerelease = /^\d+\.\d+\.\d+-([a-z]+)(?:[.+-]|$)/i.exec(value)?.[1];
+  if (prerelease) {
+    const ring = normalizeReleaseRingId(prerelease);
+    return ring ? getReleaseRingPublicLabel(ring) : null;
+  }
+  return /^\d+\.\d+\.\d+(?:\+[\w.]+)?$/.test(value) ? getReleaseRingPublicLabel('stable') : null;
 }
 
 function buildCurrentlyRunningEntries(params: Readonly<{
-  /** Recorded facts, not the wire snapshot: the wire has no alpha channel. */
   daemonStatus: DoctorRuntimeInventory['daemonStatus'];
   currentCliReleaseChannel: PublicReleaseRingLabel;
   currentCliVersion: string;
@@ -372,6 +362,7 @@ function buildCurrentlyRunningEntries(params: Readonly<{
     pid: daemon.pid ?? 0,
     httpPort: (daemon as { httpPort?: number }).httpPort ?? null,
     startedBy,
+    serviceLabel: daemon.serviceLabel,
     startedWithReleaseChannel: normalized,
     startedWithCliVersion: daemon.startedWithCliVersion ?? null,
     matchesCurrentCli: matches,
@@ -386,54 +377,21 @@ function relayUrlFromLoopbackServerId(serverId: string): string | null {
   return `http://127.0.0.1:${match[1]}`;
 }
 
-function buildLocalRelayEntries(snapshot: DoctorSnapshot | null): readonly LocalRelayEntry[] {
-  const localRelays = snapshot?.localRelays?.relays ?? [];
-  const legacyRelays = (snapshot as { relays?: { happier?: { relays?: readonly Readonly<{
-    ring?: unknown;
-    scope?: unknown;
-    installed?: unknown;
-    version?: unknown;
-    serviceActive?: unknown;
-    serviceEnabled?: unknown;
-    healthy?: unknown;
-    relayUrl?: unknown;
-  }>[] } } } | null)?.relays?.happier?.relays ?? [];
-  const out: LocalRelayEntry[] = [];
-  for (const r of localRelays) {
-    if (r.installed !== true) continue;
-    const channel = r.releaseChannel as PublicReleaseRingLabel;
-    if (channel !== 'stable' && channel !== 'preview' && channel !== 'dev') continue;
-    const ringId: PublicReleaseRingId = channel === 'stable' ? 'stable' : channel === 'preview' ? 'preview' : 'publicdev';
-    out.push({
+function buildLocalRelayEntries(relays: DoctorRuntimeInventory['localRelays']['relays']): readonly LocalRelayEntry[] {
+  return relays.flatMap((relay) => {
+    if (!relay.installed) return [];
+    const channel = relay.releaseChannel;
+    return [{
       releaseChannel: channel,
-      ringId,
-      mode: r.id === `${channel}:system` ? 'system' : 'user',
-      version: r.version ?? null,
-      serviceActive: typeof r.running === 'boolean' ? r.running : null,
-      serviceEnabled: typeof r.serviceEnabled === 'boolean' ? r.serviceEnabled : null,
-      healthy: typeof r.healthy === 'boolean' ? r.healthy : null,
-      relayUrl: r.relayUrl ?? null,
-      port: typeof r.port === 'number' ? r.port : null,
-      installRoot: r.installRoot ?? null,
-    });
-  }
-  for (const r of legacyRelays) {
-    if (r.installed !== true) continue;
-    const channel = r.ring as PublicReleaseRingLabel;
-    if (channel !== 'stable' && channel !== 'preview' && channel !== 'dev') continue;
-    const ringId: PublicReleaseRingId = channel === 'stable' ? 'stable' : channel === 'preview' ? 'preview' : 'publicdev';
-    out.push({
-      releaseChannel: channel,
-      ringId,
-      mode: r.scope === 'system' ? 'system' : 'user',
-      version: typeof r.version === 'string' ? r.version : null,
-      serviceActive: typeof r.serviceActive === 'boolean' ? r.serviceActive : null,
-      serviceEnabled: typeof r.serviceEnabled === 'boolean' ? r.serviceEnabled : null,
-      healthy: typeof r.healthy === 'boolean' ? r.healthy : null,
-      relayUrl: typeof r.relayUrl === 'string' ? r.relayUrl : null,
-      port: null,
-      installRoot: null,
-    });
-  }
-  return out;
+      ringId: resolvePublicReleaseRingIdForLabel(channel),
+      mode: relay.id.endsWith(':system') ? 'system' : 'user',
+      version: relay.version,
+      serviceActive: relay.running,
+      serviceEnabled: relay.serviceEnabled ?? null,
+      healthy: relay.healthy,
+      relayUrl: sanitizeBugReportUrl(relay.relayUrl)?.replace(/\/+$/, '') ?? null,
+      port: relay.port ?? null,
+      installRoot: relay.installRoot ?? null,
+    }];
+  });
 }

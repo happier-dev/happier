@@ -45,9 +45,10 @@ Expo inlines `EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON`. The CLI-common bu
 its staged runtime output. Missing configuration produces an empty profile; malformed present
 configuration throws `BuildDefaultProfileError` with a field path and issue code, without raw values.
 Official EAS, desktop, CLI/npm and Docker workflows supply the Cloud Account service and Home,
-the Cloud web client, and `personalHome.value:'offer'`. In 0.3 alpha, the release profile points
-both Account service and Home at `https://api-alpha.happier.dev` and the web client at
-`https://alpha.happier.dev`. Expo builds receive the release channel through
+the Cloud web client, and `personalHome.value:'offer'`. In 0.3 alpha, Happier Cloud
+(`https://api-alpha.happier.dev`) takes no new Accounts yet, so the release profile names neither
+an Account service nor a Home: the App and the CLI start with a Home of the person's own. The
+hosted alpha App at `https://alpha.happier.dev` is no Home itself. Expo builds receive the release channel through
 `EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL`. The CLI uses its resolved release ring. A Docker
 `HAPPIER_WEBAPP_SERVER_URL` still takes precedence for Home selection. Unconfigured source
 builds supply no Cloud defaults.
@@ -137,7 +138,8 @@ publishing, linking and new execution consume the `deployments` decision. Bot
 creation, template drafting, release, instantiation and update admission consume
 `bots`. The Action family mapping lives in `actionRequiredServerFeature.ts` and
 server admission uses `serverFeatureGate`. Reads, receipts, cancellation,
-delete/unlink and teardown remain reachable. Signed
+delete/unlink and teardown remain reachable. Existing Bots can be demoted or have
+their pause changed with the expected Bot marker. Signed
 continuations use their existing admitted execution authority rather than
 re-evaluating the feature decision.
 
@@ -338,8 +340,8 @@ Clients treat missing or malformed values as disabled.
 
 ### Workflows feature id
 
-`workflows` is the single availability decision for Workflow definitions, automatic triggers,
-execution, inspection, storage, and Action/MCP surfaces. It is server-represented and fail-closed.
+`workflows` is the single availability decision for Workflow definitions, new Runs, and
+discovery in Action/MCP surfaces. It is server-represented and fail-closed.
 The released `automations` id is a compatibility alias resolved to `workflows` by the Protocol
 feature owner, not a second gate or dependency. Dependencies are enforced centrally.
 
@@ -349,22 +351,34 @@ The released `HAPPIER_FEATURE_AUTOMATIONS__ENABLED` variable is a fallback alias
 canonical variable takes precedence. Current servers publish the legacy `features.automations.enabled`
 bit from the same final decision, including build-policy denial, for supported older clients.
 This default means a current Home explicitly advertises support; it does not make absence truthy.
-Current clients and daemons treat a missing or malformed `features.workflows.enabled` bit as
-disabled, so they safely degrade against an older Home. Older clients drop the additive unknown
-field and retain their representable one-shot Automation behavior.
+Current clients and daemons require an explicit `true` for new Workflows work. In the App,
+an explicit `false` means the Home has switched Workflows off. A missing or malformed bit
+leaves Workflows unavailable. Older clients drop the additive unknown field and retain
+their representable one-shot Automation behavior.
 
-Workflow and automatic-trigger server routes use `createServerFeatureGatedRouteApp` with `workflows`. Runtime
+Workflow definition and trigger configuration routes use `createServerFeatureGatedRouteApp`
+with `workflows`. Run admission checks the same Home decision for both direct and automatic Runs,
+after resolving an exact replay. Server operations on an existing Run, including claim, reclaim,
+worker assignment catch-up, lease renewal, progress, result, reads and Stop, use their
+existing Account or claim authorization. The Inbox still lists admitted Runs that need an
+answer when the Home switches Workflows off. Runtime
 registration, UI routes, and Action/MCP availability consume the same catalog decision through
 their existing feature-policy owners. A legacy-only response is not proof of Workflow support,
 and capabilities, Action presence, route probing, or local environment checks must not replace the
 canonical decision. The gate controls availability only; existing authorization, Account mode,
 machine assignment, definition validation, runtime currentness, and permission checks still apply.
 
+When a Home explicitly advertises Workflows as off, the App can still open an addressed Run.
+The person's existing Run access governs reading its result, answering a waiting step, and stopping
+the Run. Discovery, authoring, and starting Runs still require Workflows to be enabled.
+
 Workflow Actions keep a failed feature observation distinct from unreadable saved content.
 A transient failed or missing live observation refuses execution with `storage_unavailable`.
 In 0.3 development, the CLI's Workflow Action cause identifies `workflow.feature.availability`
 and carries the observation reason and HTTP status, when available. Permanent probe refusals and
 settled disabled/unsupported decisions still fail closed without a storage-retry claim.
+An explicit Home switch refusal reaches Workflow Actions and Agent tools as `feature_disabled`.
+Automatic occurrences retain that reason when the Home refuses a new Run.
 
 `workflows.hostedEscrow` (depends on `workflows`) says whether this Home can hold an encrypted
 Workflow for an Account while its computers are offline. `resolveWorkflowsFeature` publishes it on

@@ -1,0 +1,69 @@
+// The barbecue. Everybody gets what they like (one gateway, every model on it), and one person holds the tongs. Before he picks something up they
+// click twice, as they always do. The front of the grill keeps count of who had what; Sam has ten a day. Ask him for the tongs, and he says no.
+import { STILL, clamp, ease, hash, timeline } from '../scene.js';
+import { actor, isAgent, keys, line, logo, n1, on, put, quote, rig, say, stage, text } from './parts.js';
+
+const H = 486, LAWN = 470, TOP = 344, COOK = { hair: 'swoop', tint: 3, skin: 0, cloth: '#e9e3d6', extra: 'beard' };
+/** What is on the grill: [whose model, what it looks like, where]. */
+const FOOD = [['claude', 'dog', -176, 352], ['openai', 'burger', -104, 336], ['gemini', 'corn', -34, 354], ['grok', 'skewer', 36, 337], ['deepseek', 'fish', 104, 353], ['kimi', 'pepper', 174, 338]];
+const INK = { claude: '#d9683f', openai: '#17161a', gemini: '#3b7be0', grok: '#17161a', deepseek: '#4b6bfb', kimi: '#17161a' }, MODEL = { claude: 'Claude', openai: 'GPT', gemini: 'Gemini', grok: 'Grok', deepseek: 'DeepSeek', kimi: 'Kimi' };
+const ART = {
+  dog: '<path d="M-26 0q0-13 13-13h26q13 0 13 13t-13 13h-26q-13 0-13-13z" fill="#b5482d"/><path d="M-14-6l6 11M-2-6l6 11M10-6l6 11" stroke="#7d2a18" stroke-width="3.500" stroke-linecap="round"/>',
+  burger: '<ellipse cx="0" cy="0" rx="25" ry="13" fill="#6d3f28"/><path d="M-17-3l34 6M-14 4l26 5" stroke="#4a2817" stroke-width="3.500" stroke-linecap="round"/>',
+  corn: '<rect x="-28" y="-11" width="52" height="22" rx="11" fill="#f7c93c"/><path d="M-18-11v22M-8-11v22M2-11v22M12-11v22M-28 0h52" stroke="#d99f20" stroke-width="2"/><path d="M22-9q16 2 18 9-2 7-18 9z" fill="#7bb04f"/>',
+  skewer: '<path d="M-36 0h72" stroke="#d9b98a" stroke-width="4" stroke-linecap="round"/><rect x="-24" y="-11" width="15" height="22" rx="4" fill="#d8443a"/><rect x="-7" y="-11" width="14" height="22" rx="4" fill="#6fae4b"/><rect x="9" y="-11" width="15" height="22" rx="4" fill="#c9803f"/>',
+  fish: '<path d="M-28 0q18-19 44-3l14-11v28L16 3q-26 16-44-3z" fill="#86a9b8"/><circle cx="-16" cy="-2" r="2.600" fill="#1d2a30"/><path d="M-6-6v12M3-7v14" stroke="#5e8290" stroke-width="3"/>',
+  pepper: '<path d="M-22-4q0-13 15-12 7-3 15 0 16-1 15 13-2 16-22 17t-23-18z" fill="#e2543f"/><path d="M0-15v-9" stroke="#4d8a3b" stroke-width="5" stroke-linecap="round"/>',
+};
+const food = (i) => `<g class="gr-f" data-i="${i}" transform="translate(${FOOD[i][2]} ${FOOD[i][3]})">${ART[FOOD[i][1]]}<path d="M0-6v-48" stroke="#e9d7b4" stroke-width="3"/><path d="M1-78h40v28H1z" fill="#fffaf0"/>${logo(FOOD[i][0], 21, -64, 20, INK[FOOD[i][0]])}</g>`;
+/** Who eats: [who, x, size, how many so far]. */
+const GUESTS = [['jules', -478, 0.94, 3], ['ana', 470, 0.94, 2], ['codex', -330, 1.02, 6], ['sam', 332, 0.98, 9]], NAME = { jules: 'Jules', ana: 'Ana', codex: 'Codex', sam: 'Sam' }, SAM = 3, MOST = 10;
+const PLATE = '<ellipse cx="0" cy="4" rx="34" ry="9" fill="#fff"/><ellipse cx="0" cy="2" rx="24" ry="5" fill="#dfe3ea"/>';
+const strokes = (n) => Array.from({ length: n }, (_, i) => { const g = Math.floor(i / 5), k = i % 5, x = g * 38; return k === 4 ? `<path d="M${x - 4} 11L${x + 26} -9"/>` : `<path d="M${x + k * 7} -10v22"/>`; }).join('');
+const COLS = [-118, -14, 78, 174].map((x, i) => [x, [0, 1, 2, 3][i]]);
+const GRILL = `<path d="M-168 440L-206 526M168 440l38 86M-150 450v64M150 450v64" stroke="#1b1c21" stroke-width="13" stroke-linecap="round"/><circle cx="-206" cy="526" r="13" fill="#1b1c21"/><circle cx="206" cy="526" r="13" fill="#1b1c21"/><ellipse cx="0" cy="${TOP}" rx="242" ry="32" fill="#1b1c21"/><ellipse cx="0" cy="${TOP}" rx="228" ry="25" fill="var(--ember, #ff7a3c)"/><path d="${Array.from({ length: 19 }, (_, i) => { const x = -216 + i * 24, h = 25 * Math.sqrt(1 - (x / 228) ** 2); return `M${x} ${n1(TOP - h)}V${n1(TOP + h)}`; }).join('')}" stroke="#2a2c33" stroke-width="6"/>`;
+const FRONT = `<path d="M-242 ${TOP}q242 62 484 0l-26 88q-8 26-36 26h-360q-28 0-36-26z" fill="#2b2e36"/><path d="M-242 ${TOP}q242 62 484 0l-4 13q-238 60-476 0z" fill="#3a3e48"/>${logo('vercel', -196, 416, 21, '#fff')}<g fill="#fff" font-family="Inter, sans-serif" font-size="15" font-weight="600">${COLS.map(([x, g]) => `<text x="${x - 5}" y="412">${NAME[GUESTS[g][0]]}</text>`).join('')}</g><g class="gr-n" stroke="#ffe3a0" stroke-width="3" stroke-linecap="round">${COLS.map(([x, g]) => `<g transform="translate(${x} 431) scale(.86)" data-g="${g}">${strokes(GUESTS[g][3])}</g>`).join('')}</g>`;
+const TONGS = '<g class="gr-t"><path class="gr-t1" d="M0-14Q-15 34-3 88" fill="none" stroke="#dfe4ec" stroke-width="6.500" stroke-linecap="round"/><path class="gr-t2" d="M0-14Q15 34 3 88" fill="none" stroke="#aeb7c4" stroke-width="6.500" stroke-linecap="round"/><circle cx="0" cy="-14" r="6" fill="#e2543f"/></g>';
+const HAT = '<path d="M-30-186q-24-30 4-42 6-24 26-18 24-10 32 12 26 6 8 34l-4 18h-64z" fill="#fff"/><path d="M-30-184h66v13h-66z" fill="#e4ded2"/>', APRON = '<path d="M-24-126h48v18q10 8 10 22v58h-68v-58q0-14 10-22z" fill="#c23a45"/><path d="M-16-78h32v22q-16 10-32 0z" fill="#a32d38"/>';
+const BULBS = Array.from({ length: 27 }, (_, i) => { const x = -1300 + i * 100, u = ((x + 1300) % 650) / 650, y = 82 + Math.sin(u * Math.PI) * 50; return `<path d="M${x} ${n1(y)}v9" stroke="#0f2a20" stroke-width="5"/><circle class="gr-b" style="--i:${i}" cx="${x}" cy="${n1(y + 18)}" r="10" fill="${['#ffd66b', '#ffb04d', '#ffe9a8'][i % 3]}"/>`; }).join('');
+const GARDEN = `<path d="M-1300 82${'q325 100 650 0'.repeat(4)}" fill="none" stroke="#0f2a20" stroke-width="3"/>${BULBS}<g fill="var(--hedge-2)">${Array.from({ length: 30 }, (_, i) => `<circle cx="${-1290 + i * 90}" cy="${n1(352 + hash(i) * 26)}" r="${n1(66 + hash(i, 2) * 26)}"/>`).join('')}</g><g fill="var(--hedge)">${Array.from({ length: 34 }, (_, i) => `<circle cx="${-1300 + i * 80}" cy="${n1(410 + hash(i, 3) * 20)}" r="${n1(52 + hash(i, 4) * 22)}"/>`).join('')}</g><path d="M-1300 440h2600v140h-2600z" fill="var(--lawn)"/><path d="M-1300 506q660-22 1300 0t1300-6v70h-2600z" fill="var(--lawn-2)"/>
+  <g transform="translate(-900 0)"><path d="M-130 452h260v14h-260z" fill="#a8703f"/><path d="M-96 466l-26 62M96 466l26 62M-150 494h300" stroke="#8a5a30" stroke-width="12" stroke-linecap="round"/><path d="M-60 452v-44h22v44zM-54 408v-14h10v14z" fill="#f0f3f7"/><path d="M-10 452c-6-34 64-34 58 0z" fill="#7bb04f"/><rect x="66" y="416" width="26" height="36" rx="4" fill="#d8443a"/></g><g transform="translate(860 0)"><path d="M0 500V300" stroke="#8a5a30" stroke-width="10"/><path d="M-130 316Q0 190 130 316q-64-16-130 0-66-16-130 0z" fill="#e9b949"/><path d="M-44 300Q0 200 44 300q-22-8-44 0z" fill="#fff4d6"/></g>`;
+const SAYS = { tongs: '<b>Nobody gets the tongs.</b> The key stays on the computer that holds it, and that one fetches what everybody asks&nbsp;for.', full: '<b>That was Sam’s tenth.</b> The next one waits until tomorrow. Everybody else eats&nbsp;on.', start: '<b>One gateway, every model.</b> Everybody gets what you allow them, and each one is counted for whoever had&nbsp;it.' };
+const WANT = { claude: 'One Claude, please.', openai: 'A GPT for me!', gemini: 'Gemini!', grok: 'Grok, well done.', deepseek: 'The DeepSeek one.', kimi: 'Kimi, please.' };
+
+export const html = `<div class="gr">${stage(H, `${GARDEN}<g class="gr-smoke">${[0, 1, 2, 3].map(() => '<path d="M0 0q-18-22 0-44t0-44"/>').join('')}</g>${actor(COOK, { x: 0, y: 414, k: 1.08, legs: false, cls: 'gr-c', wear: APRON + HAT, held: TONGS, r: [70, -150], l: [-58, -86] })}${[['ben', -640, 0.9], ['claude', 640, 1.2], ['priya', -770, 0.86], ['kimi', 790, 1.12]].map(([id, x, k], i) => `<g class="gr-p" style="--i:${i}">${actor(id, { x, y: 502, k, r: i % 2 ? undefined : [44, isAgent(id) ? -92 : -150] })}</g>`).join('')}${GRILL}${FOOD.map((_, i) => food(i)).join('')}${FRONT}
+    ${GUESTS.map(([id, x, k], i) => actor(id, { x, y: 536, k, cls: `gr-g gr-g--${i}`, r: x < 0 ? [54, isAgent(id) ? -58 : -96] : undefined, l: x < 0 ? undefined : [-54, isAgent(id) ? -58 : -96], [x < 0 ? 'held' : 'lheld']: PLATE })).join('')}<g class="gr-fly"></g>`,
+  `${GUESTS.map(([id, x], i) => quote(`gr-q gr-q--${i}`, x, isAgent(id) ? 352 : 314, 'Gemini!')).join('')}${quote('gr-no', 30, 176, 'No.', 'r')}`, { top: 76 })}
+  ${keys('At the barbecue', ['One for Ana', 'One more for Sam', 'Can I have the tongs?'])}${line(SAYS.start, [SAYS.tongs, SAYS.full])}</div>`;
+
+/** What happens at the grill by itself: [guest, model], or 'tongs'. */
+const PLAY = [[1, 2], [SAM, 0], [0, 1], 'tongs', [2, 1], [SAM, 0], [1, 5], [0, 3], 'tongs', [2, 4]], DUR = 1.75, ASK = 2.6;
+export function mount(host) {
+  const el = host.querySelector('.gr'), $ = (s) => el.querySelector(s), cook = rig($('.gr-c'), COOK), tongs = [$('.gr-t1'), $('.gr-t2'), $('.gr-t')], pieces = [...el.querySelectorAll('.gr-f')], fly = $('.gr-fly'), guests = GUESTS.map(([id], i) => rig($(`.gr-g--${i}`), id)), quotes = GUESTS.map((_, i) => $(`.gr-q--${i}`)), no = $('.gr-no'), smoke = [...$('.gr-smoke').children], text_ = $('.sa-say > span'), marks = COLS.map(([, g]) => [g, $(`.gr-n [data-g="${g}"]`)]), buttons = [...el.querySelectorAll('.sa-k button')];
+  const had = GUESTS.map((g) => g[3]), flying = pieces.map((p) => { const c = p.cloneNode(true); c.style.visibility = 'hidden'; fly.append(c); return c; });
+  let turn = 0, job = PLAY[0], v = STILL ? 9 : 0, done = false, back = pieces.map(() => 9);
+  const count = (g) => { const node = marks.find((m) => m[0] === g)[1]; node.innerHTML = strokes(had[g]); };
+  const begin = (what) => { job = what; v = 0; done = false; if (what !== 'tongs') quotes[what[0]].textContent = WANT[FOOD[what[1]][0]]; else quotes[SAM].textContent = 'Can I have the tongs?'; };
+  const full = () => job !== 'tongs' && job[0] === SAM && had[SAM] >= MOST;
+  const settle = () => { if (job === 'tongs') say(text_, SAYS.tongs); else if (full()) say(text_, SAYS.full); else { had[job[0]] = had[job[0]] >= 14 ? 3 : had[job[0]] + 1; count(job[0]); say(text_, SAYS.start); } };
+  const act = (what) => { begin(what); if (STILL) { settle(); v = 1; done = true; frame(0, 0); on(quotes[what === 'tongs' ? SAM : what[0]], 'data-on', true); } };
+  buttons[0].onclick = () => act([1, [2, 5, 0][turn++ % 3]]); buttons[1].onclick = () => act([SAM, 0]); buttons[2].onclick = () => act('tongs');
+  function frame(t, dt) {
+    if (!STILL) v += dt; const asks = job === 'tongs', who = asks ? SAM : job[0];
+    if (!STILL && v > (asks ? ASK : DUR)) { turn += 1; if (turn % PLAY.length === 0 && had[SAM] >= MOST) { had[SAM] = 8; count(SAM); } begin(PLAY[turn % PLAY.length]); frame(t, 0); return; }
+    const refuse = full() && !done, item = asks ? 0 : job[1], [, , fx, fy] = FOOD[item], [gid, gx, gk] = GUESTS[who], plate = [gx + (gx < 0 ? 54 : -54) * gk, 536 + (isAgent(gid) ? -58 : -96) * gk - 8];
+    // click, click; reach; and over to the plate
+    const click = v < 0.42 ? Math.abs(Math.sin(v * 15)) : 0, reach = asks || refuse ? 0 : ease((v - 0.42) / 0.26) * (1 - ease((v - 1.12) / 0.4)), grip = !asks && !refuse && v > 0.7, go = grip ? ease((v - 0.74) / 0.42) : 0;
+    const hug = asks ? ease((v - 0.5) / 0.2) * (1 - ease((v - 2.25) / 0.3)) : 0, hx = 70 + (fx - 8 - 70) * reach * (1 - go) + (gx < 0 ? -150 : 150) * go * reach - 24 * hug, hy = -150 + (fy - 420 - 84 + 150) * reach * (1 - go * 0.8) - 58 * hug;
+    cook.pose({ y: 414, k: 1.08, x: fx * 0.2 * reach + (asks && v > 0.5 ? Math.sin(v * 30) * 2 * hug : 0), turn: Math.sin(t * 2) * 1.2 + fx * 0.02 * reach, r: [clamp(hx - fx * 0.2 * reach, -74, 104), clamp(hy, -206, -66)], l: hug > 0.1 ? [-74, -150] : [-58, -86 + Math.sin(t * 3) * 3] });
+    const open = grip && go < 1 ? 1 : 5 + click * 15; tongs[0].setAttribute('transform', `rotate(${n1(open)} 0 -14)`); tongs[1].setAttribute('transform', `rotate(${n1(-open)} 0 -14)`); tongs[2].setAttribute('transform', `rotate(${n1((reach ? 0 : -160) - 14 * hug + (gx < 0 ? 40 : -40) * go * reach)})`);
+    pieces.forEach((p, i) => { back[i] += dt; const taken = !asks && !refuse && i === item && v > 0.74; if (taken) back[i] = -0.5; const s = STILL ? 1 : clamp((back[i]) * 4); p.style.visibility = s <= 0 ? 'hidden' : ''; put(p, `translate(${FOOD[i][2]} ${n1(FOOD[i][3] - Math.sin(clamp(s) * Math.PI) * 14)}) scale(${n1(0.4 + 0.6 * s)}) rotate(${n1(Math.sin(t * 3 + i * 2) * 1.5)})`); });
+    flying.forEach((p, i) => { const show = !asks && !refuse && i === item && v > 0.74 && v < 1.62; p.style.visibility = show ? '' : 'hidden'; if (show) put(p, `translate(${n1(fx + (plate[0] - fx) * go)} ${n1(fy + (plate[1] - fy) * go - Math.sin(go * Math.PI) * 96)}) rotate(${n1(go * (gx < 0 ? -360 : 360))}) scale(${n1(1 - 0.25 * go)})`); });
+    guests.forEach((g, i) => { const [, x, k] = GUESTS[i], mine = i === who, joy = mine && !asks && !refuse && v > 1.14 ? Math.abs(Math.sin((v - 1.14) * 11)) * 15 * (1 - clamp((v - 1.14) / 0.55)) : 0, look = asks && !mine && v > 0.3 && v < 2.2 ? (x < 332 ? 6 : -6) : 0; g.pose({ x: x + (mine && asks ? -26 * ease(v / 0.3) * (1 - ease((v - 2.2) / 0.3)) : 0), y: 536 - joy, k, turn: Math.sin(t * 1.7 + i * 2) * 1.4 + look }); });
+    smoke.forEach((p, i) => { const u = (t * 0.42 + i / 4) % 1; p.style.opacity = n1(Math.sin(u * Math.PI) * 0.35); put(p, `translate(${[-150, -40, 66, 160][i] + n1(Math.sin(u * 5 + i) * 10) * 1} ${n1(TOP - 40 - u * 190)}) scale(${n1(0.8 + u * 0.7)})`); });
+    if (!done && v > (asks ? 0.6 : 1.16)) { const wasFull = full(); settle(); done = !wasFull; if (wasFull) done = false; }
+    quotes.forEach((q, i) => on(q, 'data-on', i === who && v > 0.04 && v < (asks ? 1.9 : 1.05))); set(no, asks ? 'No.' : 'Tomorrow, Sam.'); on(no, 'data-on', (asks && v > 0.62 && v < 2.3) || (refuse && v > 0.6 && v < 1.6));
+  }
+  const set = (node, s) => { if (node.textContent !== s) node.textContent = s; };
+  begin(PLAY[0]); v = STILL ? 9 : 0.5; done = STILL; frame(0, 0); timeline({ el, frame });
+}

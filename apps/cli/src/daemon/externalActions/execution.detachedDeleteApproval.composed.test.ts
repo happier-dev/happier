@@ -25,7 +25,8 @@ it('opens an approval for the first signed delete of exact detached Run history'
 }, 120_000);
 
 it('takes the first signed delete through its CLI approval decision', async () => {
-  const h = await createHarness('session.delete', 'default');
+  const h = await createHarness('session.delete', 'default', false, 'srv_n2', undefined, false, false,
+    { authentication: 'account' });
   try {
     await retainExecutionRunState({
       runId: input.runId, sessionId: null, callId: 'call', sidechainId: 'sidechain', depth: 0, intent: 'delegate',
@@ -40,8 +41,9 @@ it('takes the first signed delete through its CLI approval decision', async () =
     expect(beforeApproval).toHaveBeenCalled();
     const approval = await h.approval();
     const diagnostic = approval.execution?.ok === false ? approval.execution.errorCode : undefined;
-    expect({ output: result, state: approval.status, diagnostic }, JSON.stringify(h.rpcOutcomes.filter(outcome =>
-      outcome && typeof outcome === 'object' && 'errorCode' in outcome).map(outcome => outcome.errorCode)))
+    const rpcErrorCodes = h.rpcOutcomes.flatMap(outcome =>
+      outcome && typeof outcome === 'object' && 'errorCode' in outcome ? [outcome.errorCode] : []);
+    expect({ output: result, state: approval.status, diagnostic }, JSON.stringify(rpcErrorCodes))
       .toMatchObject({ output: { ok: true, data: { success: true } }, state: 'executed' });
     expect(await readRetainedExecutionRunRecord(input.runId)).toBeNull();
   } finally { await h.close(); }

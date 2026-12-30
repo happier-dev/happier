@@ -1,7 +1,9 @@
 import * as React from 'react';
 
+import { resolveWebSandboxPageUrl } from '@/utils/web/resolveWebDeploymentBaseUrl';
+
 import type { McpAppFramePresentation } from './mcpAppFramePresentation';
-import { connectMcpAppSandbox, resolveMcpAppSandboxUrl } from './mcpAppSandbox.web';
+import { connectMcpAppSandbox } from './mcpAppSandbox.web';
 
 const style: React.CSSProperties = {
     border: 0,
@@ -11,32 +13,34 @@ const style: React.CSSProperties = {
     colorScheme: 'light dark',
 };
 
-/** The outer trusted proxy owns the opaque child; only its exact WindowProxy reaches the host channel. */
+/** The App's own opaque sandbox page owns the guest; only its exact WindowProxy reaches the host channel. */
 export function McpAppSandboxFrame(props: Readonly<{
     title: string;
     testID: string;
     presentation: McpAppFramePresentation;
-    onUnavailable?: () => void;
     onError?: () => void;
     onRetired?: () => void;
-}>): React.ReactElement | null {
-    const { presentation, onUnavailable, onRetired } = props;
+}>): React.ReactElement {
+    const { presentation, onRetired } = props;
     const iframe = React.useRef<HTMLIFrameElement | null>(null);
     const bound = React.useRef<ReturnType<typeof connectMcpAppSandbox> | null>(null);
     const loaded = React.useRef(false);
-    const source = typeof window === 'undefined' ? null
-        : resolveMcpAppSandboxUrl(process.env.EXPO_PUBLIC_MCP_APPS_SANDBOX_URL, window.location.origin);
+    const connectedFrame = React.useRef<HTMLIFrameElement | null>(null);
+    const [documentRevision, setDocumentRevision] = React.useState(0);
     React.useLayoutEffect(() => {
-        if (source === null) {
-            onUnavailable?.();
+        // Hiding the screen ends the connection, and a sandbox page takes its document only once:
+        // back on the same frame, or with another document for it, start a fresh one.
+        if (iframe.current && connectedFrame.current === iframe.current) {
+            setDocumentRevision(current => current + 1);
             return;
         }
-        const proxyOrigin = new URL(source).origin;
+        connectedFrame.current = iframe.current;
+        loaded.current = false;
         const receive = (event: MessageEvent) => {
             const proxy = iframe.current?.contentWindow;
-            if (!proxy || event.source !== proxy || event.origin !== proxyOrigin) return;
+            if (!proxy || event.source !== proxy) return;
             bound.current ??= connectMcpAppSandbox({
-                proxy, proxyOrigin, html: presentation.html, csp: presentation.csp,
+                proxy, html: presentation.html, csp: presentation.csp,
                 channel: presentation.channel, onRetired,
             });
             bound.current.receive(event);
@@ -48,11 +52,10 @@ export function McpAppSandboxFrame(props: Readonly<{
             bound.current?.dispose();
             bound.current = null;
         };
-    }, [onRetired, onUnavailable, presentation, source]);
-    if (source === null) return null;
+    }, [documentRevision, onRetired, presentation]);
     return (
-        <iframe ref={iframe} src={source} title={props.title} data-testid={props.testID}
-            sandbox="allow-scripts allow-same-origin" referrerPolicy="no-referrer" style={style}
+        <iframe key={documentRevision} ref={iframe} src={resolveWebSandboxPageUrl(window.location.origin)} title={props.title} data-testid={props.testID}
+            sandbox="allow-scripts" referrerPolicy="no-referrer" style={style}
             onError={props.onError}
             onLoad={() => {
                 if (loaded.current) {

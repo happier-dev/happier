@@ -3,8 +3,7 @@ import { spawn } from 'node:child_process';
 import { resolvePublicReleaseRingLabelForId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 
 import { resolveHappyHomeDirFromEnvironment } from '../../agents/resolveHappyHomeDir.js';
-import { resolveFirstPartyInstallLayout } from '../../firstPartyRuntime/installLayout.js';
-import { readInstalledVersionMarkersSync } from '../../firstPartyRuntime/versionMarkers.js';
+import { resolveHappierCliSearchPath } from '../../firstPartyRuntime/ensureHappierCliPathExposure.js';
 import { resolveWindowsCommandInvocation } from '../../process/windows/resolveWindowsCommandInvocation.js';
 import {
   acquireSingleFlightLock,
@@ -17,6 +16,7 @@ import {
 } from '../../update/index.js';
 import {
   DEFAULT_HAPPIER_CLI_ENV_VAR_NAMES,
+  readCommandVersion,
   resolveExplicitOrInstalledLocalFirstPartyCommand,
 } from './happierJsonExecutor.js';
 import { applyPublicReleaseRingScopeToEnv } from './releaseRingScopedEnv.js';
@@ -34,6 +34,15 @@ export type LocalCliUpdateFact = Readonly<{
   /** Where a CLI Happier did not install resolves from (its command path); only when not managed. */
   origin?: string;
 }>;
+
+/** Reads the version reported by the selected CLI, including npm and Homebrew installs. */
+export async function readLocalHappierCliVersion(params: Readonly<{ command: string; processEnv: NodeJS.ProcessEnv }>): Promise<string | null> {
+  const { command, processEnv } = params;
+  const searchPath = resolveHappierCliSearchPath(processEnv);
+  const env = searchPath === (processEnv.PATH ?? '') ? processEnv : { ...processEnv, PATH: searchPath };
+  const version = await readCommandVersion(command, env);
+  return version && /^v?\d+\.\d+\.\d+/u.test(version) ? version : null;
+}
 
 function channelArgs(ring: PublicReleaseRingId): string[] {
   if (ring === 'preview') return ['--preview'];
@@ -81,20 +90,21 @@ function refreshInBackground(params: Readonly<{
 }
 
 /**
- * Reads the cached update fact for this channel's CLI without a network round trip. A stale cache
- * triggers the existing background refresh (see `refreshInBackground`). `null` when no CLI version
- * is known for this channel.
+ * Compares the selected CLI's installed version with this channel's cached latest release.
+ * Managed installs supply the marker version. Other commands need a successful local version probe.
+ * A stale managed cache triggers the existing background refresh.
  */
-export function readLocalCliUpdateFact(params: Readonly<{
+export async function readLocalCliUpdateFact(params: Readonly<{
   releaseRing?: PublicReleaseRingId;
   processEnv?: NodeJS.ProcessEnv;
   nowMs?: number;
   refresh?: (params: Parameters<typeof refreshInBackground>[0]) => void;
-}> = {}): LocalCliUpdateFact | null {
+  probeVersion?: (params: Readonly<{ command: string; processEnv: NodeJS.ProcessEnv }>) => Promise<string | null>;
+}> = {}): Promise<LocalCliUpdateFact | null> {
   const processEnv = params.processEnv ?? process.env;
   const ring = params.releaseRing ?? 'stable';
   const nowMs = params.nowMs ?? Date.now();
-  const happierHomeDir = resolveHappyHomeDirFromEnvironment(processEnv);
+  const happierHomeDir = resolveHappyHomeDirFromEnvironment(processEnv, ring);
   const resolved = resolveExplicitOrInstalledLocalFirstPartyCommand({
     componentId: 'happier-cli',
     processEnv,
@@ -106,14 +116,9 @@ export function readLocalCliUpdateFact(params: Readonly<{
     happierHomeDir,
     channelLabel: resolvePublicReleaseRingLabelForId(ring),
   }));
-  const installedVersion = managed
-    ? readInstalledVersionMarkersSync(resolveFirstPartyInstallLayout({
-        componentId: 'happier-cli',
-        processEnv,
-        releaseRing: ring,
-      })).currentVersionId
-    : null;
-  const currentVersion = installedVersion ?? (typeof cache?.current === 'string' && cache.current.trim() ? cache.current.trim() : null);
+  const currentVersion = managed
+    ? resolved.versionId
+    : resolved && await params.probeVersion?.({ command: resolved.command, processEnv });
 
   const checkedAt = typeof cache?.checkedAt === 'number' ? cache.checkedAt : 0;
   // Only the managed CLI can be updated here, so only its check is refreshed; the CLI's own

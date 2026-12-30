@@ -205,7 +205,14 @@ function HealthCheckSetupForm(props: Readonly<{ subject: HealthCheckSubjectV1; e
     const [loadingKinds, setLoadingKinds] = useState(false);
     const [gatusHowOpen, setGatusHowOpen] = useState(false);
     const [kindsUnavailable, setKindsUnavailable] = useState(false);
-    const nativeDomain = props.sourceOptions.domain !== undefined && !draft.contributedKind && !isMonitorKind(draft.kind);
+    const matchesSavedKind = restoredDraft && (draft.contributedKind
+        ? draft.contributedKind === restoredDraft.contributedKind
+        : !restoredDraft.contributedKind && draft.kind === restoredDraft.kind);
+    const addingDomainChecks = domain !== undefined && props.selectedCheckId === undefined && selectedCheckId === null
+        && !draft.contributedKind && !isMonitorKind(draft.kind);
+    const editingDomainProbe = matchesSavedKind && selectedCheck !== undefined && selectedCheck.binding.kind !== 'healthCheck'
+        && !draft.contributedKind && (draft.kind === 'http' || draft.kind === 'certificate');
+    const domainProbe = addingDomainChecks || editingDomainProbe;
     const edit = (update: (current: Draft) => Draft) => {
         setEditedDraft(current => update(current ?? draft));
         setRefusedSave(null);
@@ -241,7 +248,7 @@ function HealthCheckSetupForm(props: Readonly<{ subject: HealthCheckSubjectV1; e
     const candidate = buildHealthCheckSetupInput(props.subject, existing, draft, { ...props.sourceOptions,
         ...(alerts === undefined ? {} : { alerts }),
         investigation: { mode: 'inbox' } });
-    const loopback = props.observerMachineId === undefined || draft.contributedKind || nativeDomain ? null : {
+    const loopback = props.observerMachineId === undefined || draft.contributedKind || domainProbe ? null : {
         refused: isHealthCheckLoopbackRefusedV1({ subject: props.subject, observerMachineId: props.observerMachineId,
             kindLocalId: draft.kind, config: configFor(draft) }),
         sameMachine: props.subject.kind === 'machineService' && props.observerMachineId === props.subject.machineId,
@@ -254,9 +261,6 @@ function HealthCheckSetupForm(props: Readonly<{ subject: HealthCheckSubjectV1; e
         && isValidPluginJsonSchemaValue(draft.contributedValidator, configFor(draft)));
     const monitorKind = !draft.contributedKind && isMonitorKind(draft.kind) ? draft.kind : null;
     const monitorValid = !monitorKind || monitorDefinitions[monitorKind].configSchema.safeParse(configFor(draft)).success;
-    const matchesSavedKind = restoredDraft && (draft.contributedKind
-        ? draft.contributedKind === restoredDraft.contributedKind
-        : !restoredDraft.contributedKind && draft.kind === restoredDraft.kind);
     const editedCheck = editedDraft !== null && matchesSavedKind ? selectedCheck : undefined;
     const savedEditValid = !editedCheck || (contributedValid && monitorValid && loopback?.refused !== true);
     const savedChecks = editedCheck ? existing.map(check => {
@@ -266,13 +270,20 @@ function HealthCheckSetupForm(props: Readonly<{ subject: HealthCheckSubjectV1; e
         return {
             ...rest,
             ...(customName ? { name: customName } : {}),
-            config: nativeDomain ? check.config : configFor(draft, check.config),
+            config: editingDomainProbe ? check.config : configFor(draft, check.config),
             periodMs: monitorKind ? check.periodMs : draft.periodMs,
             consecutiveFailuresBeforeAlerting: draft.consecutiveFailuresBeforeAlerting,
         };
     }) : existing;
     const savedCandidate = HealthCheckSetupInputV1ProtocolSchema.safeParse({ v: 1, subject: props.subject, checks: savedChecks,
         alerts, investigation: { mode: 'inbox' } });
+    const addressCandidate = matchesSavedKind && selectedCheck ? savedCandidate : candidate;
+    const addressCheckIndex = matchesSavedKind && selectedCheck ? existing.indexOf(selectedCheck) : existing.length;
+    const endpointIssue = draft.kind === 'certificate' && !draft.contributedKind && !addressCandidate.success
+        && addressCandidate.error.issues.some(({ path }) => path.length === 4 && path[0] === 'checks'
+            && path[1] === addressCheckIndex && path[2] === 'config' && path[3] === 'endpoint')
+        ? t(`${K}.endpoint.certificateHttps`, 'A certificate check needs an https:// address.')
+        : undefined;
     const validAddition = candidate.success && contributedValid && monitorValid && loopback?.refused !== true;
     const canAdd = alerts !== undefined && validAddition && !saving;
     const defaultsPending = alerts === undefined && (previewRefusal === null || previewRefusal.status === 'pending');
@@ -291,11 +302,11 @@ function HealthCheckSetupForm(props: Readonly<{ subject: HealthCheckSubjectV1; e
     const parts = checkFieldParts({ draft, set, t, theme, kinds: kindOptions, editingCheck, moreOpen, setMoreOpen,
         httpTitle: props.sourceOptions.domain ? t(`${K}.kind.httpAndCertificate`, 'HTTP and certificate') : undefined });
     const { cadence, kindField, editNameField, moreNameFields, more } = parts;
-    const fields = nativeDomain ? [
+    const fields = domainProbe ? [
         editNameField,
         kindField,
-        h(Text, { key: 'domain-about', tone: 'secondary', value: t(`${K}.domain.about`,
-            'Check this Domain’s saved route and certificate. Choose how often to check and when to alert, then enable the checks.') }),
+        addingDomainChecks ? h(Text, { key: 'domain-about', tone: 'secondary', value: t(`${K}.domain.about`,
+            'Check this Domain’s saved route and certificate. Choose how often to check and when to alert, then enable the checks.') }) : null,
         columns('cadence', 2, ...cadence),
         ...(moreNameFields.length > 0 ? [more(...moreNameFields)] : []),
     ] : draft.contributedKind ? [
@@ -331,16 +342,16 @@ function HealthCheckSetupForm(props: Readonly<{ subject: HealthCheckSubjectV1; e
         ]),
         cadence[1]!,
         ...(moreNameFields.length > 0 ? [more(...moreNameFields)] : []),
-    ] : draft.kind === 'heartbeat' ? heartbeatFields({ ...parts, draft, set, t }) : probeFields({ ...parts, draft, set, t, hostHint, refusal });
+    ] : draft.kind === 'heartbeat' ? heartbeatFields({ ...parts, draft, set, t }) : probeFields({ ...parts, draft, set, t, hostHint, refusal, endpointIssue });
 
     // One primary, in the card's footer beside Cancel (PAGE-ACCEPT-176 R10-D1, R11-D1, R11-D3):
     // - a saved check opened to edit (the check's own sheet) saves changes, and its kind stays fixed;
     // - a new check reads "Add check" from the start; only alerts changed with no check entered save as changes;
     // - a Domain's default checks are enabled;
     // - a source opened for editing with no check chosen keeps both, since it may edit its check or add another.
-    const editingSaved = editingCheck || selectedCheckId !== null;
-    const savesChanges = !nativeDomain && (editingSaved || (addingNew && editedDraft === null && alertsEdited));
-    const offersBoth = !nativeDomain && !editingSaved && !addingNew;
+    const editingSaved = editingCheck || selectedCheckId !== null || editingDomainProbe;
+    const savesChanges = !addingDomainChecks && (editingSaved || (addingNew && editedDraft === null && alertsEdited));
+    const offersBoth = !addingDomainChecks && !editingSaved && !addingNew;
     const submit = async (input: HealthCheckSetupInputV1) => {
         setSaving(true);
         try {
@@ -364,7 +375,7 @@ function HealthCheckSetupForm(props: Readonly<{ subject: HealthCheckSubjectV1; e
             && loopback?.refused !== true ? t(`${K}.requiredFields`, 'Fill in the required fields to add this check.')
         : null;
     const primary = savesChanges ? saveChanges('primary')
-        : h(Button, { title: nativeDomain ? t(`${K}.enable`, 'Enable checks') : t(`${K}.add`, 'Add check'), variant: 'primary',
+        : h(Button, { title: addingDomainChecks ? t(`${K}.enable`, 'Enable checks') : t(`${K}.add`, 'Add check'), variant: 'primary',
             disabled: !canAdd, busy: saving, testID: 'health-setup-add',
             onPress: async () => { if (candidate.success) await submit(candidate.data); } });
 
@@ -397,7 +408,7 @@ function HealthCheckSetupForm(props: Readonly<{ subject: HealthCheckSubjectV1; e
         })) : null,
         catalog?.length === 0 ? h(Text, { tone: 'secondary', value: t(`${K}.none`, 'No additional check kinds are installed.') }) : null,
         kindsUnavailable ? h(Text, { tone: 'secondary', value: t(`${K}.kindsUnavailable`, 'Check kinds could not be loaded. Try again.') }) : null,
-        props.sourceOptions.domain && !nativeDomain ? h(Field, { label: t(`${K}.domain.condition`, 'Domain alert') }, h(Select, {
+        props.sourceOptions.domain && !domainProbe ? h(Field, { label: t(`${K}.domain.condition`, 'Domain alert') }, h(Select, {
             label: t(`${K}.domain.condition`, 'Domain alert'), presentation: 'field', value: draft.domainCondition ?? 'domain_probe_failed',
             options: domainConditions,
             onChange: value => { const condition = domainConditions.find(item => item.value === value);

@@ -10,6 +10,7 @@ import {
   createPluginUiTestkit,
   createSurfaceContextFixture,
   type PluginUiTestkit,
+  type PluginUiTestkitHostHandlers,
 } from '@happier-dev/plugin-sdk/testing';
 import type { JsonValue, PluginContributionRef } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -30,6 +31,7 @@ import { formatForgeCiDurationV1 } from './format.js';
 import { ForgeCiRunDetailView } from './ForgeCiRunDetailView.js';
 import { ForgeCiRailPanel } from './ForgeCiRailPanel.js';
 import { ForgeCiStateNotice } from './ForgeCiStateNotice.js';
+import { ForgeCiRunWorkflowForm } from './ForgeCiRunWorkflowForm.js';
 import { createForgeCiMountedViewV1 } from '../mountedCiIntent.js';
 
 (
@@ -62,15 +64,20 @@ function boundary(
     run?: Partial<ForgeCiRunV1>;
     job?: Partial<ForgeCiJobV1>;
     cancel?: 'accepted' | 'lost';
+    paged?: boolean;
+    failFirstTriggerRead?: boolean;
+    rejectSelectedRef?: string;
+    logText?: string;
+    rerunToAttempt?: NonNullable<ForgeCiRunV1['currentAttempt']>;
     declined?: 'forceCancelRun' | 'approveForkRun';
   }> = {},
 ) {
   const native = createForgeCiConformanceVectorsV1().github;
-  const run = {
+  let run: ForgeCiRunV1 = {
     ...native.run,
     title: 'feat(protocol): project source schema',
     ...options.run,
-  } as ForgeCiRunV1;
+  };
   const job = {
     ...native.job,
     state: run.state.phase === 'completed' ? native.job.state : run.state,
@@ -92,14 +99,52 @@ function boundary(
       if (operation === options.declined) throw new PluginError({ code: 'denied', diagnostics: [
         { severity: 'error', code: 'plugin_action_current_intent_rejected' },
       ] });
+      if (operation === 'readTrigger' && options.failFirstTriggerRead) {
+        const { workflowId, ref } = ForgeCiActionInputSchemasV1.readTrigger.parse(input);
+        if (calls.filter(call => call === 'readTrigger').length === 1) {
+          return { kind: 'unavailable', failure: { class: 'transient', code: 'definition_unavailable' } };
+        }
+        return { kind: 'value', value: { workflowId, ref, revision: 'abc123', dispatchable: true, inputs: [{ name: 'count', type: 'number' }] } };
+      }
+      if (operation === 'readTrigger' && options.rejectSelectedRef) {
+        const { workflowId, ref } = ForgeCiActionInputSchemasV1.readTrigger.parse(input);
+        return ref === options.rejectSelectedRef
+          ? { kind: 'unavailable', failure: { class: 'unknown', code: 'ci_workflow_not_at_ref' } }
+          : { kind: 'value', value: { workflowId, ref, revision: 'abc123', dispatchable: true, inputs: [] } };
+      }
+      if (operation === 'dispatchWorkflow' && options.rejectSelectedRef) return { kind: 'accepted', affected: { repository: run.ref.repository } };
+      if (operation === 'readJob' && options.logText) return { kind: 'value', value: job };
+      if (operation === 'readJobLog' && options.logText) return { kind: 'value', value: {
+        kind: 'available', job: job.ref, logId: 'two-steps', text: options.logText, startLine: 1, startByte: 0, complete: true, continuation: null,
+      } };
       if (operation === 'approveForkRun') return { kind: 'accepted', affected: { repository: run.ref.repository, run: run.ref } };
       if (operation === 'cancelRun') {
         if (options.cancel === 'lost')
           throw new Error('transport closed before the answer');
         return {
           kind: 'accepted',
-          affected: { repository: run.ref.repository, run: run.ref },
+          affected: { repository: run.ref.repository, run: run.ref,
+            ...(run.currentAttempt ? { selection: { kind: 'attempt', attempt: run.currentAttempt } } : {}) },
         };
+      }
+      if (operation === 'rerunAll' && options.rerunToAttempt) {
+        run = { ...run, currentAttempt: options.rerunToAttempt, attemptCount: 2, state: RUNNING };
+        return { kind: 'accepted', affected: { repository: run.ref.repository, run: run.ref } };
+      }
+      if (options.paged && ['listJobs', 'listAnnotations', 'listArtifacts', 'readJobLog'].includes(operation)) {
+        const second = typeof input === 'object' && input !== null && 'cursor' in input;
+        const continuation = second ? null : `${operation}-next`;
+        const requestedJob = operation === 'readJobLog' ? ForgeCiActionInputSchemasV1.readJobLog.parse(input) : null;
+        const jobRef = { ...job.ref, jobId: requestedJob?.jobId ?? 'later-job' };
+        const value = operation === 'readJobLog'
+          ? { kind: 'available', job: jobRef, logId: jobRef.jobId, text: second ? 'later output\n' : 'first output\n',
+              startLine: second ? 2 : 1, startByte: second ? 13 : 0, complete: second, continuation }
+          : { rows: operation === 'listJobs' ? [second ? { ...job, name: 'Later job', ref: jobRef } : job]
+              : operation === 'listArtifacts'
+                ? [{ id: second ? 'later-artifact' : 'first-artifact', run: run.ref, name: second ? 'Later artifact' : 'First artifact', availability: 'available' }]
+                : [{ id: second ? 'later-note' : 'first-note', job: jobRef, checkRunId: job.checkRunId, level: 'error', message: second ? 'Later annotation' : 'First annotation' }],
+              omittedRowCount: 0, projectionTruncated: false, continuation, incomplete: null };
+        return { kind: 'value', value };
       }
       const value =
         operation === 'readRun'
@@ -142,7 +187,7 @@ function boundary(
   return { run, job, calls, inputs, reads, ci, controls, hostOperations };
 }
 
-async function mount(element: React.ReactElement, navigation?: Array<PluginUiPageNavigationV1 | null>, offeredControls?: ReturnType<typeof createPluginUiActionControlTestHost>) {
+async function mount(element: React.ReactElement, navigation?: Array<PluginUiPageNavigationV1 | null>, offeredControls?: ReturnType<typeof createPluginUiActionControlTestHost>, handlers?: PluginUiTestkitHostHandlers) {
   const ci = (element.props as { ci?: ForgeCiBindingV1 }).ci;
   const controls = offeredControls ?? (ci ? boundControls.get(ci) : undefined);
   let fixture!: PluginUiTestkit;
@@ -154,7 +199,7 @@ async function mount(element: React.ReactElement, navigation?: Array<PluginUiPag
       surfaceContext: createSurfaceContextFixture(),
       adapter: createPluginUiRnwSemanticSurfaceAdapter({}),
       launchInput: null,
-      handlers: { ...(controls ? { actionControl: controls.handler } : {}), ...(navigation ? { setPageNavigation: ({ navigation: value }: { navigation: PluginUiPageNavigationV1 | null }) => { navigation.push(value); } } : {}) },
+      handlers: { ...handlers, ...(controls ? { actionControl: controls.handler } : {}), ...(navigation ? { setPageNavigation: ({ navigation: value }: { navigation: PluginUiPageNavigationV1 | null }) => { navigation.push(value); } } : {}) },
     });
   });
   mounted.push(fixture);
@@ -301,7 +346,156 @@ describe('rate-limit read recovery', () => {
   });
 });
 
+describe('ForgeCiRunWorkflowForm', () => {
+  it('shows a ref read failure and retry beside an earlier accepted dispatch', async () => {
+    const b = boundary({ rejectSelectedRef: 'release/missing' });
+    try {
+      const fixture = await mount(<ForgeCiRunWorkflowForm ci={b.ci} repository={b.run.ref.repository}
+        workflowId="42" initialRef="release/current" onStarted={() => undefined} />);
+      const receipt = 'GitHub accepted the run on release/current. It appears in the runs list when GitHub starts it.';
+      await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Run workflow' })); });
+      await fixture.getByText(receipt);
+      const ref = document.querySelector<HTMLInputElement>('input[aria-label="Use workflow from"]')!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(ref, 'release/missing');
+        ref.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await fixture.getByText(receipt);
+      expect((await fixture.getByRole('button', { name: 'Run workflow' })).state?.disabled).toBe(true);
+      await fixture.getByText('This workflow isn’t on the branch or tag you chose. Choose one that has it.');
+      await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Retry' })); });
+      expect(b.inputs.filter(input => ForgeCiActionInputSchemasV1.readTrigger.safeParse(input).data?.ref === 'release/missing')).toHaveLength(2);
+    } finally { b.reads.retire(); }
+  });
+
+  it('retries the first failed definition on the same ref without reopening', async () => {
+    const b = boundary({ failFirstTriggerRead: true });
+    const repository = b.run.ref.repository;
+    try {
+      const fixture = await mount(<ForgeCiRunWorkflowForm ci={b.ci} repository={repository}
+        workflowId="42" initialRef="release/current" onStarted={() => undefined} />);
+      await fixture.getByRole('textbox', { label: 'Use workflow from', value: 'release/current' });
+      expect(await fixture.queryByRole('textbox', { label: 'count' })).toBeUndefined();
+      await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Try again' })); });
+      expect((await fixture.getByRole('textbox', { label: 'count' })).state?.disabled).not.toBe(true);
+      expect(b.calls).toEqual(['readTrigger', 'readTrigger']);
+      expect(b.inputs).toEqual(Array(2).fill({ repository, workflowId: '42', ref: 'release/current' }));
+    } finally { b.reads.retire(); }
+  });
+});
+
 describe('ForgeCiRunDetailView', () => {
+  it('shows why an artifact download failed and clears the failure after cancellation', async () => {
+    const b = boundary({ paged: true });
+    const view = createForgeCiMountedViewV1({ mountId: 'artifact-download-failure', phone: false });
+    const reason = 'A file already exists at the selected destination';
+    const downloadFile = vi.fn<NonNullable<PluginUiTestkitHostHandlers['downloadFile']>>()
+      .mockResolvedValueOnce({ success: false, status: 'failed', error: reason, errorCode: 'destination_exists' })
+      .mockResolvedValueOnce({ success: false, status: 'cancelled' });
+    try {
+      const fixture = await mount(<ForgeCiRunDetailView ci={b.ci} selection={b.job.ref.selection} view={view}
+        presentation="pane" selectedJobId={null} onOpenJob={() => undefined} onOpenSummary={() => undefined} />,
+      undefined, b.controls, { downloadFile });
+      await fixture.getByText('First artifact');
+      const pressDownload = async () => {
+        await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Download' })); });
+      };
+      await pressDownload();
+      expect(await fixture.queryByText(reason)).toBeDefined();
+      await pressDownload();
+      expect(await fixture.queryByText(reason)).toBeUndefined();
+      expect(downloadFile).toHaveBeenCalledTimes(2);
+    } finally { b.reads.retire(); }
+  });
+
+  it.each(['page', 'pane'] as const)('loads additional CI detail pages in the %s on demand', async presentation => {
+    const b = boundary({ paged: true, job: { annotationsCount: 2, checkRunId: 'check-202' } });
+    const view = createForgeCiMountedViewV1({ mountId: 'paged-ci-details', phone: false });
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1200);
+    const clipboard: string[] = [];
+    const downloads: unknown[] = [];
+    function PagedRun() {
+      const [jobId, selectJob] = React.useState<string | null>(presentation === 'page' ? b.job.ref.jobId : null);
+      return <ForgeCiRunDetailView ci={b.ci} selection={b.job.ref.selection} view={view}
+        {...(presentation === 'page' ? { presentation, pageKind: { pluginId: 'fixture.forge', localId: 'ci-run' } } : { presentation })}
+        selectedJobId={jobId} onOpenJob={job => selectJob(job.jobId)} onOpenSummary={() => selectJob(null)} />;
+    }
+    try {
+      const fixture = await mount(<PagedRun />, undefined, b.controls, {
+        writeClipboard: ({ value }) => { clipboard.push(value); },
+        downloadFile: ({ request }) => { downloads.push(request.input); return { success: false, status: 'cancelled' }; },
+      });
+      const press = async (label: string) => {
+        const button = await fixture.queryByRole('button', { name: label });
+        if (!button) throw new Error(`Missing ${label}. Buttons: ${(await fixture.queryAllByRole('button')).map(button => button.name).join(', ')}`);
+        await act(async () => { await fixture.press(button); });
+      };
+      const paginate = async (label: string, operation: string) => {
+        const before = b.calls.length;
+        await press(label);
+        expect(b.calls.slice(before)).toEqual([operation]);
+        expect(b.inputs.at(-1)).toMatchObject({ cursor: `${operation}-next` });
+      };
+      if (presentation === 'pane') {
+        await fixture.getByText('First artifact');
+        await paginate('Load more artifacts', 'listArtifacts');
+        await fixture.getByText('Later artifact');
+        const download = (await fixture.getAllByRole('button', { name: 'Download' })).at(-1)!;
+        await act(async () => { await fixture.press(download); });
+        expect(downloads).toEqual([expect.objectContaining({ artifactId: 'later-artifact' })]);
+        const jobs = (await fixture.getAllByRole('tab')).find(tab => tab.name?.startsWith('Jobs'))!;
+        await act(async () => { await fixture.press(jobs); });
+      }
+      await paginate('Load more jobs', 'listJobs');
+      const later = (await fixture.queryAllByRole('button')).find(button => button.name?.includes('Later job'));
+      expect(later).toBeDefined();
+      await act(async () => { await fixture.press(later!); });
+      await press('Annotations 2');
+      await paginate('Load more annotations', 'listAnnotations');
+      await fixture.getByText('Later annotation');
+      await fixture.getByRole('button', { name: 'Copy loaded log' });
+      await paginate('Load more log', 'readJobLog');
+      await press('Jump to the end');
+      await press('Find in this job’s log');
+      await fixture.getByRole('textbox', { name: 'Find in this job’s log' });
+      const findInput = document.querySelector<HTMLInputElement>('input[aria-label="Find in this job’s log"]')!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(findInput, 'later output');
+        findInput.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await fixture.getByRole('button', { name: '“later output” · 1 of 1' });
+      await press('Copy log');
+      expect(clipboard).toEqual(['first output\nlater output']);
+    } finally { width.mockRestore(); await act(async () => { view.dispose(); b.reads.retire(); }); }
+  });
+  it.each([{ query: 'passing needle', filter: 'all' }, { query: 'failing needle', filter: 'failed' }] as const)(
+    'reveals $query in Find when only failed steps are shown', async ({ query, filter }) => {
+      const start = Date.parse('2026-03-08T12:00:00Z');
+      const b = boundary({ job: { steps: { kind: 'available', values: [
+        { id: '1', name: 'Compile', state: PASSED, startedAtMs: start, completedAtMs: start + 5000 },
+        { id: '2', name: 'Test', state: { phase: 'completed', outcome: 'failure', nativeLabel: 'failure', outcomeBucket: 'failed' },
+          startedAtMs: start + 5000, completedAtMs: start + 10000 },
+      ] } }, logText: '2026-03-08T12:00:01.000Z passing needle\n2026-03-08T12:00:06.000Z failing needle\n' });
+      const view = createForgeCiMountedViewV1({ mountId: 'find-failed-log', phone: false });
+      try {
+        const fixture = await mount(<ForgeCiRunDetailView ci={b.ci} view={view} selection={b.job.ref.selection}
+          presentation="pane" selectedJobId={b.job.ref.jobId} onOpenJob={() => undefined} />);
+        const press = async (target: Parameters<typeof fixture.press>[0]) => { await act(async () => { await fixture.press(target); }); };
+        await press(await fixture.getByRole('tab', { name: 'Failed only' }));
+        expect(view.getSnapshot()?.logFilter).toBe('failed');
+        expect(await fixture.queryByText('passing needle')).toBeUndefined();
+        await press(await fixture.getByRole('button', { name: 'Find in this job’s log' }));
+        const input = document.querySelector<HTMLInputElement>('input[aria-label="Find in this job’s log"]')!;
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, query);
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        expect(view.getSnapshot()?.logFilter).toBe(filter);
+        await fixture.getByText(query);
+      } finally { await act(async () => { view.dispose(); b.reads.retire(); }); }
+    },
+  );
+
   it.each([
     { running: true, operation: 'cancelRun', title: 'Cancel run' },
     { running: false, operation: 'rerunFailed', title: 'Re-run failed jobs' },
@@ -439,6 +633,32 @@ describe('ForgeCiRunDetailView', () => {
         reads.retire();
       });
     }
+  });
+
+  it('restores Cancel when the same run starts a new attempt', async () => {
+    const { run } = createForgeCiConformanceVectorsV1().github;
+    const first = { run: run.ref, attemptId: '1', number: 1 };
+    const next = { run: run.ref, attemptId: '2', number: 2 };
+    const b = boundary({ run: { state: RUNNING, currentAttempt: first }, cancel: 'accepted', rerunToAttempt: next, declined: 'forceCancelRun' });
+    try {
+      const fixture = await mount(<ForgeCiRunDetailView ci={b.ci} selection={{ kind: 'run', run: run.ref }}
+        presentation="embedded" onOpenJob={() => undefined} />);
+      await fixture.getByText(b.run.title ?? '');
+      await act(async () => { await b.controls.press('Cancel run'); });
+      expect(b.controls.presentation('Force-cancel…')).toBeDefined();
+      await act(async () => {
+        b.run.state = PASSED;
+        b.reads.invalidate('readRun');
+      });
+      // The forge changes the current attempt in the rerun Action response/readback.
+      await act(async () => { await b.controls.press('Re-run'); });
+      await fixture.getByText('Attempt 2 of 2');
+      expect(b.controls.presentation('Cancel run')?.disabled).toBe(false);
+      expect(b.controls.presentation('Force-cancel…')).toBeUndefined();
+      await act(async () => { await b.controls.press('Cancel run'); });
+      await act(async () => { await b.controls.press('Force-cancel…'); });
+      expect(b.inputs.at(-1)).toMatchObject({ runId: run.ref.runId, attempt: '2' });
+    } finally { await act(async () => { b.reads.retire(); }); }
   });
 
   it.each(['forceCancelRun', 'approveForkRun'] as const)('shows a declined %s as not done with its cause and no reread', async operation => {

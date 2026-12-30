@@ -14,6 +14,8 @@ const { trackingMock, analyticsRuntimeState } = vi.hoisted(() => ({
         identify: vi.fn(),
         group: vi.fn(),
         flush: vi.fn(() => Promise.resolve()),
+        isConsentAllowed: () => true,
+        subscribeConsent: () => () => {},
     },
     analyticsRuntimeState: {
         settings: null as Settings | null,
@@ -47,6 +49,7 @@ vi.mock('@/sync/domains/features/featureDecisionRuntime', async (importOriginal)
 });
 
 vi.mock('@/track', () => ({
+    tracking: null,
     getTrackingAnonymousUserId: () => trackingAnonymousUserId,
     subscribeTrackingAnonymousUserId: (listener: () => void) => {
         trackingIdentityListeners.add(listener);

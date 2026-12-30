@@ -6,10 +6,9 @@ import { readRequestOrigin, REQUEST_ORIGIN_HEADER } from '@happier-dev/protocol/
 import { WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 
 import { startFinJourneyFixture } from '../../src/testkit/finJourney';
-import { encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
 import { postEncryptedSessionMessage } from '../../src/testkit/memoryRpc';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { createSessionWithCiphertexts } from '../../src/testkit/sessions';
+import { prepareRetainedEncryptedSession } from '../../src/testkit/retainedEncryptedSession';
 import { waitFor } from '../../src/testkit/timing';
 
 const dirs = createRunDirs({ runLabel: 'workflow-empty-session-transcript-cost' });
@@ -26,19 +25,18 @@ it('does not probe empty Session transcripts during daemon enrollment and a manu
     await fixture.claimHomeOwner(account);
     const baseUrl = fixture.actionServerApiUrl;
     const { token, accountSigningSeed: secret } = account.auth;
-    const createRetainedSession = () => createSessionWithCiphertexts({
-      baseUrl, token,
-      metadataCiphertextBase64: encryptLegacyBase64({ path: '/retained', host: 'fixture' }, secret),
-    });
+    const seedSession = await prepareRetainedEncryptedSession(baseUrl, account.credentials);
+    const createRetainedSession = () => seedSession({ path: '/retained', host: 'fixture' });
     const emptyPaths = new Set<string>();
     for (let index = 0; index < 38; index += 1) {
       const { sessionId } = await createRetainedSession();
       emptyPaths.add(`/v1/sessions/${sessionId}/messages`);
     }
     // The later change is a positive control for the same daemon consumer.
-    const { sessionId: controlId } = await createRetainedSession();
+    const { sessionId: controlId, dataKey: controlKey } = await createRetainedSession();
     await postEncryptedSessionMessage({
-      baseUrl, token, sessionId: controlId, secret, localId: 'control-event', messageRole: 'event',
+      baseUrl, token, sessionId: controlId, secret: controlKey, encryptionVariant: 'dataKey',
+      localId: 'control-event', messageRole: 'event',
       payload: { role: 'agent', content: { type: 'text', text: 'Control event' } },
     });
 

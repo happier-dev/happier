@@ -5,6 +5,7 @@ import { createCliSettingsDeclarationActionFixture as createCliSettingsDeclarati
 import { AccountSettingsV2UpdateRequestSchema, API_TOKEN_FULL_GRANT_V1, createActionExecutor, ExternalActionExecutionAuthorizationV1Schema,
     type AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol';
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
+import { readLegacyVoiceTranscriptEpoch } from '@happier-dev/protocol/voice/settings/voiceSettingsPersistence';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { createCliSettingsActionDeps } from './cliActionDeps/settings';
@@ -84,6 +85,18 @@ describe('headless settings conditional writes', () => {
             await expect(executor.execute('settings.set', voiceSetting, cli))
                 .resolves.toMatchObject({ ok: true, result: voiceSetting });
         }
+
+        for (const apiKey of ['unreadable-inline-key', { t: 'encrypted', v: false }]) {
+            content = { t: 'plain', v: { voice: { providerId: 'local_conversation', adapters: { local_conversation: {
+                agent: { transcript: { persistenceMode: 'persistent', epoch: 4 } },
+                stt: { provider: 'openai_compat', openaiCompat: { apiKey } },
+            } } } } };
+            const setting = { anchor: 'voicePrivacy.shareRecentMessages', value: true } as const;
+            await expect(executor.execute('settings.set', setting, {
+                surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+            })).resolves.toMatchObject({ ok: true, result: setting });
+            expect(readLegacyVoiceTranscriptEpoch(content.t === 'plain' ? content.v : null)).toBe(4);
+        }
     });
 
     it('saves Account settings only for their owner or once the owner approved the change', async () => {
@@ -117,7 +130,8 @@ describe('headless settings conditional writes', () => {
                 surface: 'agent', authority: 'account_automation', serverId, defaultSessionId: sessionId, runtimeAccountId, actionCaller,
                 actionRequestAttributionV1: ActionRequestAttributionV1Schema.parse({ requestRef: 'admitted-turn',
                     requester: { serverId, accountId: requester }, persona: { serverId, sessionId }, origin: null }),
-                bypassApprovals: true, approvedActionReplay: { artifactId: 'approval', origin: { surface: 'agent', caller: agentCaller } },
+                bypassApprovals: true, approvedActionReplay: { artifactId: 'approval',
+                    origin: { surface: 'agent', authority: 'account_automation', caller: agentCaller } },
                 presentUserApproval: { artifactId: 'approval', actionId, requestId: 'request', inputDigest: 'digest',
                     requestSurface: 'agent', decidingAccountId: approver },
             });

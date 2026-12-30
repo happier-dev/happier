@@ -47,6 +47,36 @@ function setup(respond: (args: string[], input: string) => unknown = nativeRespo
 afterEach(() => { vi.restoreAllMocks(); });
 
 describe('agent-desktop native driver', () => {
+  it('dispatches the fresh Computer press after refusing a late picture from before Hand Back', async () => {
+    const oldEntered = Promise.withResolvers<void>();
+    const oldReply = Promise.withResolvers<unknown>();
+    let reads = 0;
+    setup(async args => {
+      if (args.includes('screenshot') && reads++ === 0) {
+        oldEntered.resolve();
+        return await oldReply.promise;
+      }
+      return nativeResponse(args);
+    });
+    const source = createComputerCaptureSource({ sessionId: 'agent-desktop-late-picture', target, provider: 'agent-desktop',
+      executablePath: '/managed/agent-desktop' });
+    try {
+      const late = source.observe().catch((error: unknown) => error);
+      await oldEntered.promise;
+      await source.interrupt();
+      expect(source.handBack()).toBe(true);
+      const fresh = await source.observe();
+      oldReply.resolve(nativeResponse(['screenshot']));
+      expect.soft(await late).toMatchObject({ code: 'stale_capture' });
+      expect(await source.input(fresh.captureId, { kind: 'press', key: 'Tab' }, 'agent'))
+        .toMatchObject({ status: 'dispatched' });
+      expect(boundary.calls.filter(args => args[0] === 'press')).toEqual([['press', 'Tab', '--window-id', target.windowId]]);
+    } finally {
+      oldReply.resolve(nativeResponse(['screenshot']));
+      await source.close();
+    }
+  });
+
   it('reads clipboard text from the Agent Desktop 1.4.1 JSON response', async () => {
     setup(() => ({
       version: '2.7', ok: true, command: 'clipboard-get', data: { text: 'SOL18 native canary', type: 'text' },

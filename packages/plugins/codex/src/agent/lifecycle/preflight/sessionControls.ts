@@ -1,10 +1,12 @@
 import type { AgentPassiveRealtimeSetupResultV1 } from '@happier-dev/plugin-sdk/agents';
 import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import type {
+  AgentPreflightJsonRpcRequestClientV1,
   AgentPreflightSessionControlsContributionV1,
   AgentPreflightSessionControlsProbeContextV1,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
+import { selectCodexApiKeyAuthMethodId } from '../../cli/auth/environment.js';
 import { isCodexAuthenticationError } from '../../auth/services/runtime/auth/failure.js';
 import {
   buildCodexAppServerBaseArgs,
@@ -16,8 +18,8 @@ import {
   waitForCodexOperationOrAbort,
 } from '../../runtime/appServer/realtimeFeatureInspection.js';
 import {
-  readCodexAppServerSessionControls,
-  type CodexAppServerSessionControlsSnapshot,
+  readCodexAppServerModels,
+  readCodexAppServerModes,
 } from '../../runtime/appServer/state/controls.js';
 import { listCodexAppServerSkills } from '../../runtime/appServer/catalog/index.js';
 import { resolveCodexSessionBackendMode } from '../backendMode.js';
@@ -76,35 +78,18 @@ function passiveRealtimeResult(
   return { v: 1, status, ...(failureCause ? { failureCause } : {}) };
 }
 
-function usesCodexAppServer(context: Pick<AgentPreflightSessionControlsProbeContextV1, 'accountSettings' | 'runtimeDescriptorV1' | 'runtimeKindOverride'>): boolean {
-  const backendMode = resolveCodexSessionBackendMode({
-    accountSettings: context.accountSettings,
-    runtimeDescriptorV1: context.runtimeDescriptorV1,
-    runtimeKindOverride: context.runtimeKindOverride,
-  }) ?? 'appServer';
-  return backendMode === 'appServer';
-}
-
-function readCodexPreflightAuthMethod(
-  context: AgentPreflightSessionControlsProbeContextV1,
-): 'api_key_env' | null {
-  return context.environment.OPENAI_API_KEY === true || context.environment.CODEX_API_KEY === true
-    ? 'api_key_env'
-    : null;
+function usesCodexAppServer(context: Parameters<typeof resolveCodexSessionBackendMode>[0]): boolean {
+  return resolveCodexSessionBackendMode(context) !== 'acp';
 }
 
 async function readCodexAcpPreflightSessionControls(context: AgentPreflightSessionControlsProbeContextV1) {
-  const authenticationMethodId = context.nonblankEnvironment?.OPENAI_API_KEY === true
-    ? 'openai-api-key' : context.nonblankEnvironment?.CODEX_API_KEY === true ? 'codex-api-key' : undefined;
-  return await context.probeDeclaredAcpSessionControls?.({ ...CODEX_PREFLIGHT_ACP_COMMAND,
-    ...(authenticationMethodId ? { authenticationMethodId } : {}) }) ?? null;
+  return await context.probeDeclaredAcpSessionControls?.(CODEX_PREFLIGHT_ACP_COMMAND) ?? null;
 }
 
-async function readCodexPreflightSessionControls(
+async function withInitializedCodexPreflightClient<TResult>(
   context: AgentPreflightSessionControlsProbeContextV1,
-  configuredModelCwd?: string,
-): Promise<CodexAppServerSessionControlsSnapshot | null> {
-  if (!usesCodexAppServer(context)) return null;
+  read: (client: AgentPreflightJsonRpcRequestClientV1) => Promise<TResult>,
+): Promise<TResult | null> {
   return await context.withDeclaredJsonRpcClient(
     CODEX_PREFLIGHT_JSON_RPC_COMMAND,
     async (client, signal) => {
@@ -113,11 +98,7 @@ async function readCodexPreflightSessionControls(
         signal,
       );
       if (initialized === CODEX_OPERATION_ABORTED) return null;
-      return await readCodexAppServerSessionControls({
-        client,
-        authMethod: readCodexPreflightAuthMethod(context),
-        configuredModelCwd,
-      });
+      return await read(client);
     },
   );
 }
@@ -180,17 +161,21 @@ async function probeCodexPassiveRealtimeSetup(
 }
 
 export const CODEX_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
+  catalogs: {
+    kind: 'acp',
+    command: CODEX_PREFLIGHT_ACP_COMMAND,
+    selectAuthentication: ({ probe }) => {
+      const methodId = selectCodexApiKeyAuthMethodId(probe.nonblankEnvironment);
+      return methodId ? { methodId } : null;
+    },
+  },
   prepareLaunchEnvironment: prepareCodexConnectedAccountKeyPreflight,
   resolveMaxInputUnicodeCharacters: input => usesCodexAppServer(input) ? CODEX_MAX_INPUT_UNICODE_CHARACTERS : null,
   jsonRpcCommands: Object.freeze([
     CODEX_PREFLIGHT_JSON_RPC_COMMAND,
     CODEX_REALTIME_PREFLIGHT_JSON_RPC_COMMAND,
-    CODEX_PREFLIGHT_ACP_COMMAND,
   ]),
-  resolveProbeVariant: ({ accountSettings, runtimeDescriptorV1, runtimeKindOverride }) => {
-    const backendMode = resolveCodexSessionBackendMode({ accountSettings, runtimeDescriptorV1, runtimeKindOverride }) ?? 'appServer';
-    return `codex:${backendMode}`;
-  },
+  resolveProbeVariant: input => `codex:${resolveCodexSessionBackendMode(input) ?? 'appServer'}`,
   observesConfiguredDefaultModel: true,
   probeModels: async (context) => {
     if (!usesCodexAppServer(context)) {
@@ -202,8 +187,10 @@ export const CODEX_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
           ...(controls.failureCause ? { failureCause: controls.failureCause } : {}) }
         : controls?.models ?? null;
     }
-    const controls = await readCodexPreflightSessionControls(context,
-      context.includeConfiguredDefaultModel ? context.cwd : undefined);
+    const controls = await withInitializedCodexPreflightClient(context, client => readCodexAppServerModels({
+      client,
+      configuredModelCwd: context.includeConfiguredDefaultModel ? context.cwd : undefined,
+    }));
     if (!controls?.modelsObserved) return controls?.modelFailureCause
       ? { availableModels: [], source: 'unavailable', refreshError: true, failureCause: controls.modelFailureCause }
       : null;
@@ -214,22 +201,15 @@ export const CODEX_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
       : availableModels;
   },
   probeModes: async (context) => usesCodexAppServer(context)
-    ? (await readCodexPreflightSessionControls(context))?.availableModes ?? null
+    ? await withInitializedCodexPreflightClient(context, readCodexAppServerModes)
     : (await readCodexAcpPreflightSessionControls(context))?.modes ?? null,
-  // Codex app-server controls always report an empty configOptions list (state/controls.ts);
-  // avoid spawning a dedicated app-server subprocess and executing model/mode RPCs only to return [].
+  // Native Codex options are scoped to each model and come from model/list.
   probeConfigOptions: async (context) => usesCodexAppServer(context)
     ? []
     : await readCodexAcpPreflightSessionControls(context),
   probeCatalogs: async (context) => {
     if (!usesCodexAppServer(context)) {
-      const authenticationMethodId = context.nonblankEnvironment?.OPENAI_API_KEY === true
-        ? 'openai-api-key'
-        : context.nonblankEnvironment?.CODEX_API_KEY === true ? 'codex-api-key' : undefined;
-      return await context.probeDeclaredAcpCatalogs({
-        ...CODEX_PREFLIGHT_ACP_COMMAND,
-        ...(authenticationMethodId ? { authenticationMethodId } : {}),
-      });
+      return await context.probeDeclaredAcpCatalogs(CODEX_PREFLIGHT_ACP_COMMAND);
     }
     return await context.withDeclaredJsonRpcClient(
       CODEX_PREFLIGHT_JSON_RPC_COMMAND,

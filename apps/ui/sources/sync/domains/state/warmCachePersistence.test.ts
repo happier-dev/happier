@@ -62,7 +62,7 @@ import { buildSessionListRenderableFromSession } from '@/sync/domains/session/li
 import { SESSION_LIST_DOCUMENT_ADMISSION, admitOpenedSessionListDisplayProjection,
     hasCurrentSessionListDisplayMetadata } from '@/sync/domains/session/sessionDocumentAdmission';
 import { SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
-import { buildSessionListCacheEntryFromRenderable, readSessionListWarmCacheDisplay } from './warmCacheAdapters';
+import { buildSessionListCacheEntryFromRenderable, buildSessionListRenderableFromCacheEntry, readSessionListWarmCacheDisplay } from './warmCacheAdapters';
 import { buildLinkedExternalSessionMetadataV1, buildLinkedExternalSessionQualifiedIdentityV1 } from '@happier-dev/protocol/sessions/external/linkedSessionMetadata';
 import { areSessionListRenderableExternalSessionIdentitiesEqual } from '@/sync/domains/session/listing/sessionListRenderableMetadataComparison';
 
@@ -75,6 +75,27 @@ describe('warmCachePersistence', () => {
         set.mockClear();
         deleteKey.mockClear();
         clearWarmCacheAccountScope();
+    });
+
+    it('restores a paused Bot and clears the pause after a resumed row is saved', () => {
+        const paused = buildSessionListRenderableFromSession(createSessionFixture({
+            id: 'bot', botPausedAt: 123, metadata: { path: '/repo', host: 'dev', bot: { kind: 'bot' } },
+        }));
+        const serverId = 'bot-home';
+        const accountId = 'bot-account';
+        const key = `session-list-warm-cache-v1:${serverId}:${accountId}`;
+        const reload = () => {
+            // Different bytes force a cold parse instead of the unchanged-byte memory shortcut.
+            store.set(key, store.get(key)! + ' ');
+            return buildSessionListRenderableFromCacheEntry(loadSessionListWarmCacheEntries(serverId, accountId).bot!);
+        };
+        const entry = buildSessionListCacheEntryFromRenderable(paused);
+        saveSessionListWarmCacheEntries(serverId, accountId, { bot: entry });
+        expect(reload().botPausedAt).toBe(123);
+
+        const resumed = buildSessionListCacheEntryFromRenderable({ ...paused, botPausedAt: null }, entry);
+        saveSessionListWarmCacheEntries(serverId, accountId, { bot: resumed });
+        expect(reload().botPausedAt).toBeNull();
     });
 
     it.each(['recovery', 'retained fork'] as const)('reloads proved sidecar %s display without full-document authority', (leaf) => {

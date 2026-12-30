@@ -1,6 +1,6 @@
 import type { BackendTargetRefV2} from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
-import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { isConfiguredBackendTargetV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readBackendTargetEnabled } from '@/agents/backendCatalog/backendTargetEnablement';
 import { formatBackendTargetKeyV2, readBackendTargetKeyV2, resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { resolveOperationalBackendTargetForAgentSelection } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
@@ -146,10 +146,9 @@ export function projectVoiceConfiguredAgentTarget(params: Readonly<{
         }
     }
 
-    // The exact target key is the primary fact; the identity is the recovery
-    // path when the key cannot be honored (malformed, or the projection
-    // re-keyed the Agent while keeping its identity).
-    const match = matchByKey ?? matchByIdentity;
+    // A definition-qualified key names one saved command. Its Agent identity
+    // is shared by the other definitions, so it cannot recover a missing one.
+    const match = matchByKey ?? (selectionTargetKey && isConfiguredBackendTargetV2(selectionTargetKey) ? null : matchByIdentity);
     if (!match) {
         return {
             ok: false,

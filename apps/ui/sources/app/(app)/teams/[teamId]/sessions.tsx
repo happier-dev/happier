@@ -2,13 +2,12 @@ import * as React from 'react';
 import { Redirect, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { useIsFocused } from 'expo-router/build/react-navigation/native/index';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { Icon } from '@/components/ui/icons/Icon';
 import { SessionsList } from '@/components/sessions/shell/SessionsList';
-import { resolveFocusedSessionListSurfaceOwnership } from '@/components/sessions/shell/surface/sessionListSurfaceOwnership';
+import { useRouteSessionListSurfaceOwnership } from '@/components/sessions/shell/surface/sessionListSurfaceOwnership';
 import {
     resolveTeamSessionsHomeSelection,
     resolveTeamSessionsSurfaceState,
@@ -52,11 +51,7 @@ function TeamSessionsSurface(props: Readonly<{ team: TeamAddress }>) {
     const selection = useSessionListSelectionState();
     const { theme } = useUnistyles();
     const styles = stylesheet;
-    const isFocused = useIsFocused();
-    // A retained navigation stack keeps this screen mounted behind whatever the
-    // person opened next. Off focus it stops taking interaction and stops being a
-    // data-active list, so two Team surfaces never run two query lifetimes.
-    const surfaceOwnership = resolveFocusedSessionListSurfaceOwnership(isFocused);
+    const surfaceOwnership = useRouteSessionListSurfaceOwnership();
 
     // The exact Home's own decision — never the aggregate over the selection, and
     // never a second evaluator inside the mount helper.

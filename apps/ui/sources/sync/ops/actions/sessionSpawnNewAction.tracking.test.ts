@@ -140,6 +140,24 @@ function observeCommittedTerminal(action: ActionExecuteResult): ActionExecuteRes
 }
 
 describe('executeSessionSpawnNewAction tracking', () => {
+    it('opens the Crew member by following the resolved Machine receipt on the bound Home', async () => {
+        const receiptTarget = { serverId: 'daemon-home', machineId: result.executionTarget.machineId };
+        const address = { ...receiptTarget, operationId: 'commit-operation' };
+        const context = { surface: 'ui' as const, serverId: 'crew-home', expectedAccountId: 'account-1' };
+        const selector = { creationKey: input.creationKey, crewRowId: 'review', manager: { sessionId: 'lead' } };
+        frontDoorExecute.mockResolvedValueOnce({ ok: true, result: { type: 'pending', outcome: 'accepted',
+            retryWithSameCreationKey: true, operation: address } })
+            .mockResolvedValueOnce(observeCommittedTerminal({ ok: true,
+                result: projectSessionSpawnNewActionResultV1({ ...result, executionTarget: receiptTarget }) }));
+
+        await expect(executeSessionSpawnNewActionImpl(selector, context, { execute: frontDoorExecute })).resolves.toEqual({
+            ok: true, result: { ...result, executionTarget: { ...receiptTarget, serverId: context.serverId } },
+        });
+        expect(frontDoorExecute).toHaveBeenLastCalledWith('action.operations.get', {
+            ...address, serverId: context.serverId, waitForTerminal: true,
+        }, context);
+    });
+
     it.each(['typed', 'team'] as const)('preserves the terminal operation failure through presentation (%s)', async kind => {
         const failureCause = { phase: 'session.start', errorClass: 'Error', errorCode: 'action_failed',
             nativeErrorReason: 'client_start_failed', httpStatus: null } as const;
@@ -673,11 +691,11 @@ describe('executeSessionSpawnNewAction tracking', () => {
                 createdSessionId: 'session-created',
             },
         });
-        expect(frontDoorExecute).toHaveBeenCalledWith('session.spawn_new', projectSessionSpawnNewActionAuthoringInputV2(manualInput), {
+        expect(frontDoorExecute).toHaveBeenCalledWith('session.spawn_new', projectSessionSpawnNewActionAuthoringInputV2(manualInput), expect.objectContaining({
             surface: 'ui',
             actionRequestId: userAttemptId,
             expectedAccountId: 'account-1',
-        });
+        }));
 
         if (first.status !== 'executed') throw new Error('expected executed manual action');
         await expect(completeManualSessionSpawnNewActionCustody(first.custody)).resolves.toBe(true);

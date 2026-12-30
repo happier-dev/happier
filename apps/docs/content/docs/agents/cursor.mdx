@@ -82,9 +82,18 @@ The full matrix is on [Agent capabilities](/agents/capabilities).
 Connect a Cursor **API key** in [Connected Accounts](/accounts/connected-services).
 Use a key that can start a Cloud Agent in the saved Cursor environment you plan
 to use. In **New Session**, select Cursor, choose **In Cursor Cloud** under
-**Where**, and enter the **Saved environment ID**. With a plaintext Account you
-can start through Home without a paired Machine. Allow Home to use the saved
-Cursor credential for Cloud Sessions. Cursor runs in the selected environment.
+**Where**, and enter the **Saved environment ID**. Cursor runs in the selected
+environment. You can start through Home without a paired computer, even if your
+Happier Account uses end-to-end encryption. Your Home must allow
+unencrypted Sessions.
+
+If Happier asks to use your saved Cursor key, choose **Allow and start**.
+This permission applies to that Connected Account. With an encrypted Account,
+this lets your Home read the key and the Sessions it starts with that key. Your
+Home can also use the key for workflows it runs for you. Cursor can read what
+you send. The Session header shows **Not end-to-end encrypted**. If your own
+computer is available, choose **Use my computer** to keep the Session encrypted
+on your Home.
 
 You can choose a model available to your Cursor API key before sending your
 first text message. Choose **Plan** in the mode picker to ask Cursor to draft

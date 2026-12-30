@@ -1,7 +1,7 @@
 import { z } from 'zod/mini';
 
 import {
-    createPersistentUiState, UiStatePersistenceError, usePersistentUiStateValue,
+    createPersistentUiState, usePersistentUiStateValue,
 } from '@/sync/domains/state/persistentUiState';
 
 const ShapeSchema = z.enum(['list', 'map', 'rings']);
@@ -52,11 +52,7 @@ export function writeMachineStorageViewSetting(key: string, change: MachineStora
 }
 
 function removeMachineStorageView(key: string): void {
-    try { viewState.remove(key); }
-    catch (error) {
-        if (!(error instanceof UiStatePersistenceError)) throw error;
-        console.warn('[ui-state] Retired Machine storage view could not be removed.');
-    }
+    viewState.remove(key);
 }
 
 export function retireMachineStorageView(serverId: string, machineId: string): void {
@@ -79,7 +75,7 @@ export function migrateMachineStorageViewFromSettings(input: unknown): unknown {
         for (const [key, value] of Object.entries(legacy.data)) {
             const deviceKey = encodeDeviceKey(key);
             if (MachineStorageViewSettingKeySchema.safeParse(key).success
-                && viewState.readStrict(deviceKey, MachineStorageViewSchema.parse) === undefined) viewState.set(deviceKey, value);
+                && viewState.readStrict(deviceKey, MachineStorageViewSchema.parse) === undefined) viewState.setStrict(deviceKey, value);
         }
     }
     return remaining;

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { Icon } from '@/components/ui/icons/Icon';
 
@@ -64,6 +65,7 @@ export const MemorySettingsView = React.memo(function MemorySettingsView() {
         memoryStatusRequestState,
         fetchSettings,
         writeSettings,
+        action: { approval },
     } = useMachineMemorySettings({ enabled: memorySearchEnabled });
 
     const indexModeOptions = React.useMemo(() => [
@@ -153,6 +155,12 @@ export const MemorySettingsView = React.memo(function MemorySettingsView() {
     return (
         <ItemList>
             <SettingsPageHeader description={t('memorySearchSettings.pagePurpose')} actions={machineChip} actionsPlacement="page" />
+            {approval.approvalPending ? (
+                <ActionApprovalPendingNotice
+                    message={t('secrets.catalog.approvalPending')}
+                    onOpenApproval={approval.openApproval}
+                />
+            ) : null}
             <SettingSection section={MEMORY_SETTINGS.sectionRefs.localIndex} answersFor={access === 'ready' ? undefined : MEMORY_SECTIONS_AFTER_READY}>
                 <ItemGroup
                     title={t('memorySearchSettings.enabled.sectionTitle')}
@@ -167,7 +175,7 @@ export const MemorySettingsView = React.memo(function MemorySettingsView() {
                             <Switch
                                 value={settings.enabled}
                                 onValueChange={(value) => {
-                                    void writeSettings({ ...settings, enabled: Boolean(value) });
+                                    void writeSettings(current => ({ ...current, enabled: Boolean(value) }));
                                 }}
                             />
                         ) : pending ? (
@@ -247,11 +255,11 @@ export const MemorySettingsView = React.memo(function MemorySettingsView() {
                                 options={indexModeOptions}
                                 value={settings.indexMode}
                                 onChange={(mode) => {
-                                    void writeSettings({
-                                        ...settings,
+                                    void writeSettings(current => ({
+                                        ...current,
                                         indexMode: mode,
-                                        hints: mode === 'hints' ? { ...settings.hints, enabled: true } : settings.hints,
-                                    });
+                                        ...(mode === 'hints' ? { hints: { ...current.hints, enabled: true } } : {}),
+                                    }));
                                 }}
                                 testIDPrefix="memory-settings-index-mode"
                             />
@@ -262,14 +270,13 @@ export const MemorySettingsView = React.memo(function MemorySettingsView() {
                                 options={backfillOptions}
                                 value={settings.backfillPolicy}
                                 onChange={(policy) => {
-                                    void writeSettings({ ...settings, backfillPolicy: policy });
+                                    void writeSettings(current => ({ ...current, backfillPolicy: policy }));
                                 }}
                                 testIDPrefix="memory-settings-backfill"
                             />
                         </SettingAnchor>
                         <MemorySettingsCoverageRow settings={settings} writeSettings={writeSettings} />
                         <MemorySettingsArchivedRow
-                            settings={settings}
                             status={memoryStatus}
                             statusRequestState={memoryStatusRequestState}
                             writeSettings={writeSettings}

@@ -1,3 +1,8 @@
+import { scmComparisonSourceSupportsCommitPlan } from '@happier-dev/protocol/scm/comparison';
+import type { ScmComparisonCaptureInput } from '@happier-dev/protocol/scm/diffSummary';
+import { addCommitSelectionRenameSources, isAtomicCommitStrategy, normalizeCommitSelectionPaths, type ScmCommitStrategy } from '@/scm/settings/commitStrategy';
+import type { ScmCommitSelectionPatch, ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
+
 import {
     getPreferredChangedFilesViewMode,
     isChangedFilesViewModeAvailable,
@@ -32,7 +37,8 @@ export function resolveFilesComparisonPresentation(
     if (!comparison) return { kind: 'changedFiles', mode: getPreferredChangedFilesViewMode(availability) };
     if (comparison.comparisonId) return { kind: 'captured' };
     switch (comparison.kind) {
-        case 'workingTree': return { kind: 'changedFiles', mode: 'repository' };
+        case 'workingTree': return comparison.area && comparison.area !== 'both'
+            ? { kind: 'captured' } : { kind: 'changedFiles', mode: 'repository' };
         case 'session': return { kind: 'captured' };
         case 'turnCheckpoint':
             return comparison.turnId || comparison.checkpointReceiptId ? { kind: 'captured' } : { kind: 'unsupported' };
@@ -45,14 +51,34 @@ export function resolveFilesComparisonPresentation(
 }
 
 /** A data mode named as the comparison it shows (a link without a comparison still shows one). */
+export type SelectedCommitReview = Readonly<{
+    kind: 'workingTree';
+    area: 'included';
+    commitSelection?: ScmComparisonCaptureInput['commitSelection'];
+}>;
+
+/** The visible Selected list and the commit publisher use the same path and partial-file operands. */
+export function describeSelectedCommitReview(
+    strategy: ScmCommitStrategy,
+    paths: readonly string[],
+    patches: readonly ScmCommitSelectionPatch[],
+    snapshot: ScmWorkingSnapshot | null,
+): SelectedCommitReview {
+    return { kind: 'workingTree', area: 'included',
+        ...(isAtomicCommitStrategy(strategy) ? {
+            commitSelection: { paths: normalizeCommitSelectionPaths(addCommitSelectionRenameSources(paths, patches, snapshot)), patches: [...patches] },
+        } : {}) };
+}
+
 export function describeChangedFilesModeAsComparison(
     mode: ChangedFilesViewMode,
     latestTurnId: string | null,
 ): SessionScmReviewComparison | null {
     switch (mode) {
         case 'repository':
-        case 'selected':
             return { kind: 'workingTree' };
+        case 'selected':
+            return { kind: 'workingTree', area: 'included' };
         case 'session':
             return { kind: 'session' };
         case 'turn':
@@ -67,6 +93,7 @@ export function describeChangedFilesModeAsComparison(
 function sourceKey(comparison: SessionScmReviewComparison): string {
     switch (comparison.kind) {
         case 'workingTree':
+            return comparison.area && comparison.area !== 'both' ? `workingTree:${comparison.area}` : comparison.kind;
         case 'session':
             return comparison.kind;
         case 'turnCheckpoint':
@@ -125,21 +152,25 @@ export function listFilesComparisonScopeOptions(
         if (offer('turn_agent_reported')) comparisons.push({ kind: 'turnCheckpoint', turnId: latestTurnId, evidence: 'agent_reported' });
         if (offer('turn_checkpoint')) comparisons.push({ kind: 'turnCheckpoint', turnId: latestTurnId, evidence: 'checkpoint' });
     }
+    const savedPending = current && scmComparisonSourceSupportsCommitPlan(current) && Boolean(current.comparisonId);
     if (current) {
         // The picker has one slot per turn/evidence kind; retain that slot's exact saved receipt.
         const currentIndex = comparisons.findIndex(candidate => candidate.kind === 'turnCheckpoint' && current.kind === 'turnCheckpoint'
             ? candidate.turnId === current.turnId && candidate.evidence === current.evidence
             : sourceKey(candidate) === sourceKey(current));
-        if (currentIndex >= 0) comparisons[currentIndex] = current;
+        // Saved pending changes stand beside the live ones, which keep changing.
+        if (savedPending) comparisons.splice(1, 0, current);
+        else if (currentIndex >= 0) comparisons[currentIndex] = current;
         else comparisons.push(current);
     }
     const options: FilesComparisonScopeOption[] = comparisons.map((comparison) => {
+        const saved = savedPending && comparison === current;
         const fileCount = current && scmComparisonKey(comparison) === scmComparisonKey(current) && counts.currentFileCount !== undefined
             ? counts.currentFileCount
-            : comparison.kind === 'workingTree' ? counts.pendingFileCount ?? null
+            : saved ? null : comparison.kind === 'workingTree' ? counts.pendingFileCount ?? null
                 : comparison.kind === 'session' ? counts.sessionFileCount ?? null
                     : comparison.kind === 'turnCheckpoint' && comparison.turnId === latestTurnId && !comparison.evidence ? counts.latestTurnFileCount ?? null : null;
-        const description = comparison.kind === 'workingTree' ? t('scmComparison.scopePicker.pendingDescription')
+        const description = saved ? t('scmComparison.scopePicker.savedPendingDescription') : comparison.kind === 'workingTree' ? t('scmComparison.scopePicker.pendingDescription')
             : comparison.kind === 'session' ? t('scmComparison.scopePicker.sessionDescription')
                 : comparison.kind === 'turnCheckpoint' ? t('scmComparison.scopePicker.turnDescription')
                     : comparison.kind === 'branch' || comparison.kind === 'revisionRange' ? t('scmComparison.scopePicker.branchDescription')
@@ -148,8 +179,8 @@ export function listFilesComparisonScopeOptions(
         return {
             comparison,
             sourceKind: comparison.kind,
-            group: comparison.kind === 'workingTree' ? 'explainAndCommit' as const : 'explainOnly' as const,
-            label: resolveFilesComparisonLabel(comparison, latestTurnId),
+            group: scmComparisonSourceSupportsCommitPlan(comparison) ? 'explainAndCommit' as const : 'explainOnly' as const,
+            label: saved ? t('scmComparison.scopePicker.savedPending') : resolveFilesComparisonLabel(comparison, latestTurnId),
             subtitle: fileCount === null ? description : `${description} · ${t('scmComparison.fileCount', { count: fileCount })}`,
             fileCount,
         };

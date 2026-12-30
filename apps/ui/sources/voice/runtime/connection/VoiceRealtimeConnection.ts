@@ -2,7 +2,9 @@ import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValu
 import { isHostedVoiceConversationStopCause } from '@happier-dev/protocol/voice/hostedVoice';
 import type { VoiceRealtimeJsonValue } from '@happier-dev/protocol/voice/realtime/events';
 import type {
+  VoiceConnectionMediaHost,
   VoiceRealtimeConnection,
+  VoiceSdkHandleConnectionDriver,
   VoiceOutputFocusApplication,
   VoiceOutputFocusState,
 } from '@happier-dev/plugin-sdk/voice/client';
@@ -11,6 +13,32 @@ import type {
   VoicePlaybackInterruptionResolution,
 } from '@/voice/runtime/playback/VoicePlaybackController';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { readPrivateEntryMediaSignal } from '@/components/ui/forms/privateEntry';
+
+type InboundControl = Readonly<{
+  privacy: AbortSignal;
+  onReceived?: (control: VoiceRealtimeJsonValue) => void;
+}>;
+
+// Keep the provider's JSON unchanged and carry the form lifetime of its arrival
+// across the queue to the conversation that admits the control.
+const inboundControls = new WeakMap<object, InboundControl>();
+
+function captureInboundControl(
+  control: VoiceRealtimeJsonValue,
+  observer: Pick<InboundControl, 'onReceived'>,
+): void {
+  if (control !== null && typeof control === 'object') {
+    inboundControls.set(control, {
+      privacy: readPrivateEntryMediaSignal(),
+      onReceived: observer.onReceived,
+    });
+  }
+}
+
+export function readInboundVoiceControl(control: VoiceRealtimeJsonValue): InboundControl | undefined {
+  return control !== null && typeof control === 'object' ? inboundControls.get(control) : undefined;
+}
 
 type AsyncIterableValue<Value> = Value extends AsyncIterable<infer Item> ? Item : never;
 
@@ -26,31 +54,17 @@ export type VoiceConnectionDriver = Readonly<{
     signal: AbortSignal;
     onControl(event: unknown): void;
     onTransport(event: VoiceRealtimeTransportEvent): void;
-    onRemoteClose(reason: string): void;
+    onRemoteClose: Parameters<VoiceSdkHandleConnectionDriver['open']>[0]['onRemoteClose'];
   }>): Promise<void>;
   sendControl(event: VoiceRealtimeJsonValue): Promise<void>;
+  onReceived?: InboundControl['onReceived'];
   beginOutputInterruptionCandidate?(): VoicePlaybackInterruptionMode;
   resolveOutputInterruptionCandidate?(resolution: VoicePlaybackInterruptionResolution): void;
   setOutputFocusState?(state: VoiceOutputFocusState): void;
   close(reason: VoiceConnectionCloseReason): Promise<void>;
 }>;
 
-export type VoiceNegotiatedWebRtcInput = Readonly<{
-  signaling: Readonly<{
-    exchangeOffer(input: Readonly<{
-      offerSdp: string;
-      signal: AbortSignal;
-    }>): Promise<Readonly<{
-      answerSdp: string;
-    }>>;
-  }>;
-  control: Readonly<{
-    label: string;
-    onOpen(input: Readonly<{
-      sendJson(value: VoiceRealtimeJsonValue): Promise<void>;
-    }>): void | Promise<void>;
-  }>;
-}>;
+export type VoiceNegotiatedWebRtcInput = Parameters<VoiceConnectionMediaHost['createWebRtcConnection']>[0];
 
 export type VoiceHostNegotiatedWebRtcInput = VoiceNegotiatedWebRtcInput & Readonly<{
   micStream: MediaStream;
@@ -279,12 +293,13 @@ function createConnection(input: Readonly<{
   // operation is in flight.
   const isClosed = (): boolean => currentState === 'closed';
 
-  const close = async (reason: VoiceConnectionCloseReason): Promise<void> => {
+  const close = async (reason: VoiceConnectionCloseReason, failure?: Error): Promise<void> => {
     if (closePromise) return await closePromise;
     const hostedStop = reason.code === 'remote_close' && isHostedVoiceConversationStopCause(reason.detail)
       ? connectionError(reason.detail)
       : undefined;
-    terminalSendFailure ??= hostedStop ?? (reason.code === 'error' && reason.detail
+    const terminalFailure = failure ?? hostedStop;
+    terminalSendFailure ??= terminalFailure ?? (reason.code === 'error' && reason.detail
       ? connectionError(reason.detail)
       : reason.code === 'aborted'
         ? abortError()
@@ -292,7 +307,7 @@ function createConnection(input: Readonly<{
     currentState = 'closed';
     lifecycleController.abort();
     // Close discards queued control frames, including a terminal error frame.
-    controlQueue.finish(hostedStop);
+    controlQueue.finish(terminalFailure);
     transportQueue.finish();
     closePromise = (async () => {
       pcmTerminalSubscription?.remove();
@@ -327,6 +342,7 @@ function createConnection(input: Readonly<{
     if (currentState === 'closed') return;
     const parsed = StrictJsonValueSchema.safeParse(raw);
     if (!parsed.success) return;
+    captureInboundControl(parsed.data, input.driver);
     controlQueue.publish(parsed.data);
   };
 
@@ -365,8 +381,7 @@ function createConnection(input: Readonly<{
       }
       currentState = 'connecting';
       pcmTerminalSubscription = input.pcm?.subscribeTerminal?.((error) => {
-        terminalSendFailure ??= error;
-        fireAndForget(close({ code: 'error', detail: error.message }), { tag: 'VoiceConnection.close' });
+        fireAndForget(close({ code: 'error', detail: error.message }, error), { tag: 'VoiceConnection.close' });
       }) ?? null;
       const abortLifecycle = (): void => lifecycleController.abort();
       signal.addEventListener('abort', abortLifecycle, { once: true });
@@ -374,19 +389,20 @@ function createConnection(input: Readonly<{
         if (outputFocusState !== 'active' && setOutputFocusState(outputFocusState) === 'unsupported') {
           throw connectionError('voice_output_focus_unsupported');
         }
-        const openDriver = input.driver.open({
-          signal: lifecycleController.signal,
+        const signal = lifecycleController.signal;
+        // A realtime driver can receive greeting audio as soon as the socket opens.
+        if (input.pcm) {
+          await raceWithAbort(input.pcm.start(signal), signal);
+          if (signal.aborted) throw abortError();
+        }
+        await raceWithAbort(input.driver.open({
+          signal,
           onControl: publishControl,
           onTransport: publishTransport,
-          onRemoteClose: (reason) => {
-            fireAndForget(close({ code: 'remote_close', detail: reason }), { tag: 'VoiceConnection.close' });
+          onRemoteClose: (reason, failure) => {
+            fireAndForget(close({ code: 'remote_close', detail: reason }, failure), { tag: 'VoiceConnection.close' });
           },
-        });
-        const startPcm = input.pcm?.start(lifecycleController.signal) ?? Promise.resolve();
-        await raceWithAbort(
-          Promise.all([openDriver, startPcm]).then(() => undefined),
-          lifecycleController.signal,
-        );
+        }), signal);
         if (lifecycleController.signal.aborted || isClosed()) throw abortError();
         currentState = 'open';
       } catch (error) {
@@ -892,6 +908,7 @@ export function createWebRtcConnection(input: Readonly<{
             fail('voice_webrtc_control_invalid_json');
             return;
           }
+          captureInboundControl(parsed.data, input.control);
           controlQueue.publish(parsed.data);
         });
 
@@ -993,6 +1010,7 @@ export function createWebRtcConnection(input: Readonly<{
     },
     async sendControl(event: VoiceRealtimeJsonValue): Promise<void> {
       await enqueueSend(event, false);
+      input.control.onSent?.(event);
     },
     controlEvents: controlQueue.events,
     transportEvents: transportQueue.events,

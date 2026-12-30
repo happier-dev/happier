@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { useKeyboardShortcutHandlers } from '@/keyboard/KeyboardShortcutProvider';
 import type { KeyboardShortcutDisposition, KeyboardShortcutHandlers } from '@/keyboard/runtime';
-import { ESCAPE_LAYER_PRIORITIES, getMaxEscapeKeyBlockerPriority, useEscapeLayer } from '@/keyboard/escape';
+import { ESCAPE_LAYER_PRIORITIES, getMaxEscapeKeyBlockerPriority } from '@/keyboard/escape';
 import { resolveInboxItemPageRoute } from '@/components/inbox/inboxItemFocus';
 import type { InboxItemFocus } from '@/components/inbox/inboxItemFocus';
 import { findInboxItemForFocus, moveInboxItem,
@@ -32,21 +32,20 @@ export function useInboxItemNavigation(options: Readonly<{
         // eslint-disable-next-line react-hooks/exhaustive-deps -- the selection is identified by its key, not its object.
         [options.items, focusKey]);
     const openedSelection = React.useRef<string | null>(null);
-    // Selection is a real read intent only in the two informational views. Answering remains at the request owner.
+    // Selecting an unread item delegates acknowledgement to the item's owner.
     React.useEffect(() => {
         const intent = focusKey ? JSON.stringify([options.view, focusKey]) : null;
         if (intent === null) openedSelection.current = null;
         if (!options.enabled || !selected || selected.view !== options.view || openedSelection.current === intent) return;
         openedSelection.current = intent;
-        if (selected.view !== 'needs_you' && !selected.read) void options.markOpened(selected);
+        if (!selected.read && (selected.view !== 'needs_you' || selected.producer === 'notice')) void options.markOpened(selected);
     }, [focusKey, options.enabled, options.markOpened, options.view, selected]);
 
     const navigate = React.useCallback((direction: -1 | 1): KeyboardShortcutDisposition => {
         const active = current.current;
         if (!active.enabled || getMaxEscapeKeyBlockerPriority() > ESCAPE_LAYER_PRIORITIES.pane) return 'pass';
         const items = selectInboxItemsForView(active.items, active.view);
-        const focused = findInboxItemForFocus(items, active.focus);
-        const next = moveInboxItem(items, focused?.key ?? null, direction);
+        const next = moveInboxItem(items, active.focus, direction);
         if (!next) return 'pass';
         active.select(next.focus);
         return 'handled';
@@ -66,12 +65,12 @@ export function useInboxItemNavigation(options: Readonly<{
         const items = selectInboxItemsForView(active.items, active.view);
         const focused = findInboxItemForFocus(items, active.focus);
         if (!focused || !action) return 'pass';
-        const next = items[items.indexOf(focused) + 1];
+        const next = moveInboxItem(items, focused.focus, 1);
         void action(focused).then(applied => {
             const latest = current.current;
             if (!applied || verb === 'read.toggle' || !latest.enabled || latest.view !== active.view
                 || selectionKey(latest.focus) !== selectionKey(focused.focus)) return;
-            const survivor = next && findInboxItemForFocus(selectInboxItemsForView(latest.items, latest.view), next.focus);
+            const survivor = next && next !== focused && findInboxItemForFocus(selectInboxItemsForView(latest.items, latest.view), next.focus);
             if (survivor) latest.select(survivor.focus);
             else latest.close();
         });
@@ -95,6 +94,4 @@ export function useInboxItemNavigation(options: Readonly<{
         ...(canArchive ? { 'inbox.item.archive': () => triage('archive') } : {}),
     } : {}, [canArchive, canSettle, canSnooze, canToggleRead, navigate, open, options.enabled, triage]);
     useKeyboardShortcutHandlers(handlers);
-    useEscapeLayer({ priority: ESCAPE_LAYER_PRIORITIES.pane, enabled: options.enabled && options.focus !== null,
-        onEscape: () => { current.current.close(); } });
 }

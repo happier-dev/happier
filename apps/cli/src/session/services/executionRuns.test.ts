@@ -8,6 +8,8 @@ import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/pr
 import { readFanoutStartError } from '@happier-dev/protocol/actions/executor/executionRuns';
 import { projectExecutionRunChildChoiceV1, ExecutionRunStartFailureDetailsV1Schema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
+import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 import { createSessionClientExecutionRunService } from '@/api/session/client/executionRuns/createSessionClientExecutionRunService';
 
 it('preserves attention selection through the Session client service used by bound MCP', async () => {
@@ -54,6 +56,7 @@ import {
     executeExecutionRunAction,
     listExecutionRuns,
     normalizeExecutionRunRpcPayload,
+    listRetainedAttachedExecutionRuns,
     readRetainedAttachedExecutionRun,
     sendExecutionRunMessage,
     startExecutionRun,
@@ -238,29 +241,34 @@ describe('listExecutionRuns', () => {
         });
     });
 
-    it('applies canonical startedAt ordering before limit on rpc-backed execution run lists', async () => {
-        callSessionRpc.mockResolvedValueOnce({
-            runs: [
-                createRun({ runId: 'run-later', status: 'running', startedAtMs: 30 }),
-                createRun({ runId: 'run-earlier', status: 'running', startedAtMs: 10 }),
-            ],
-        });
-        listExecutionRunMarkers.mockResolvedValueOnce([]);
-
-        const result = await listExecutionRuns({
-            token: 'token',
-            sessionId: 'sess-1',
-            mode: 'e2ee',
-            ctx: { encryptionKey: new Uint8Array([1, 2, 3, 4]), encryptionVariant: 'legacy' },
-            request: { limit: 1 },
-        });
-
-        expect(result).toEqual({
-            ok: true,
-            data: {
-                runs: [createRun({ runId: 'run-earlier', status: 'running', startedAtMs: 10 })],
-            },
-        });
+    it('selects the same newest runs before limiting live and retained lists', async () => {
+        const sessionId = 'sess-1';
+        const bridge = new ExecutionRunHostBridge({ parentProvider: 'claude', cwd: '/', sendAcp: async () => {} });
+        const liveRuns = Reflect.get(bridge, 'runs') as Map<string, ExecutionRunState>;
+        const rows = [
+            { runId: 'earlier', startedAtMs: 10, sessionId },
+            { runId: 'later', startedAtMs: 20, sessionId },
+            { runId: 'other-session', startedAtMs: 30, sessionId: 'sess-2' },
+        ];
+        for (const row of rows) {
+            liveRuns.set(row.runId, {
+                ...createRun({ ...row, status: 'succeeded' }), intent: 'plan',
+                backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+                sessionId: row.sessionId, depth: 0, backendId: 'claude', instructions: 'Plan the work.',
+            });
+        }
+        listExecutionRunMarkers.mockResolvedValue(rows.map(row => ({
+            ...createMarker({ ...row, status: 'succeeded' }), happySessionId: row.sessionId,
+        })));
+        readRawSessionHistoryRows.mockResolvedValue([]);
+        for (const limit of [1, 2]) {
+            const request = { limit };
+            callSessionRpc.mockImplementationOnce(async () => ({ runs: bridge.listPublicForRequest(request, sessionId, undefined, undefined, undefined)?.runs }));
+            const options = { token: 'token', sessionId, mode: 'plain' as const, ctx: null, request };
+            const expected = { ok: true, data: { runs: ['later', 'earlier'].slice(0, limit).map(runId => expect.objectContaining({ runId })) } };
+            expect.soft(await listExecutionRuns(options)).toMatchObject(expected);
+            expect.soft(await listExecutionRuns({ ...options, skipLiveRpc: true })).toMatchObject(expected);
+        }
     });
 
     it('answers a live list from the Run owner alone, without reading local Run markers', async () => {
@@ -268,7 +276,6 @@ describe('listExecutionRuns', () => {
         // writes the markers itself; markers are the unavailable-owner fallback.
         callSessionRpc.mockResolvedValueOnce({
             runs: [
-                createRun({ runId: 'run-primary-succeeded', status: 'succeeded', startedAtMs: 10 }),
                 createRun({ runId: 'run-primary-running', status: 'running', startedAtMs: 20 }),
             ],
         });
@@ -350,7 +357,7 @@ describe('listExecutionRuns', () => {
         };
 
         expect(await list('other-requester')).toEqual([]);
-        expect(await list('run-requester')).toEqual(['run-list-retained', 'run-list-marker']);
+        expect(await list('run-requester')).toEqual(['run-list-marker', 'run-list-retained']);
         expect(await list('machine-owner')).toEqual(['run-list-owner']);
         expect(await get('run-requester', 'run-list-owner')).not.toBe('run-list-owner');
         expect(await get('run-requester', 'run-list-marker')).toBe('run-list-marker');
@@ -408,6 +415,46 @@ describe('listExecutionRuns', () => {
         expect(await get('run-requester', runId)).toMatchObject({
             ok: true, data: { run: { runId, lifecycle: { state: 'recoverable' } }, startEnvironmentReceipt: receipt },
         });
+    });
+
+    it("reads a guest's idle Run and kept choices only after its Session host is gone", async () => {
+        const { retainExecutionRunState } = await vi.importActual<typeof import('@/daemon/executionRunRegistry')>('@/daemon/executionRunRegistry');
+        const sessionId = 'sess-idle-after-restart';
+        const runId = 'run-idle-after-restart';
+        const backendTarget = readBackendTargetRefV2({ kind: 'builtInAgent', agentId: 'codex' });
+        const receipt = Buffer.from('guest-kept-choices').toString('base64');
+        const last = { turnId: 'first-turn', inputIds: ['first-input'], state: 'completed' } as const;
+        const latestToolResult = { summary: 'The first reply' };
+        await retainExecutionRunState({
+            runId, callId: 'call', sidechainId: 'side', sessionId, depth: 0, intent: 'agent', backendId: 'codex',
+            backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, instructions: 'Work', permissionMode: 'read_only',
+            retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', status: 'running', startedAtMs: 1,
+            turnInFlight: false, inputTurns: { occurrenceId: 'first-host', last: { ...last, inputIds: [...last.inputIds] } },
+            latestToolResult, resumeHandle: { kind: 'provider_session.v1', backendTarget, providerSessionId: 'guest-provider-session' },
+            launch: { cwd: '/workspace', startEnvironment: { receipt, names: ['PRESET_CHOICE'] } },
+        }, undefined, { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'installation' });
+        const get = (requesterAccountId: string) => readRetainedAttachedExecutionRun({
+            sessionId, requesterAccountId, request: { runId },
+        });
+        const list = (requesterAccountId: string) => listRetainedAttachedExecutionRuns({ sessionId, requesterAccountId, request: {} });
+        expect(await get('guest')).toMatchObject({ ok: false, code: 'execution_run_target_unavailable' });
+        expect(await list('guest')).toEqual({ ok: true, data: { runs: [] } });
+        const kill = process.kill.bind(process);
+        const probe = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+            if (pid === process.pid && signal === 0) throw Object.assign(new Error('Host exited'), { code: 'ESRCH' });
+            return kill(pid, signal);
+        });
+        try {
+            expect(await get('machine-owner')).toMatchObject({ ok: false, code: 'execution_run_not_found' });
+            expect(await list('machine-owner')).toEqual({ ok: true, data: { runs: [] } });
+            const run = { runId, status: 'running', lifecycle: { state: 'recoverable' }, turnInFlight: false };
+            expect.soft(await get('guest')).toMatchObject({
+                ok: true, data: { run, latestToolResult, startEnvironmentReceipt: receipt },
+            });
+            expect.soft(await list('guest')).toMatchObject({ ok: true, data: { runs: [run] } });
+        } finally {
+            probe.mockRestore();
+        }
     });
 
     it("keeps another person's follow-up out of a guest's Review after the Session stopped", async () => {
@@ -740,6 +787,26 @@ describe('listExecutionRuns', () => {
         });
     });
 
+    it.each(['skipped', 'refused', 'thrown'] as const)('returns an empty list when recovered Runs miss the filter and live RPC is %s', async (rpc) => {
+        if (rpc === 'refused') callSessionRpc.mockResolvedValueOnce({
+            ok: false, errorCode: 'execution_run_target_unavailable', error: 'Session runner unavailable',
+        });
+        if (rpc === 'thrown') callSessionRpc.mockRejectedValueOnce(new Error('RPC method not available'));
+        listExecutionRunMarkers.mockResolvedValueOnce([]);
+        readRawSessionHistoryRows.mockResolvedValueOnce(createTranscriptRows({
+            runId: 'run_hist_1', callId: 'call_hist_1', status: 'succeeded', startedAtMs: 10,
+        }));
+
+        await expect(listExecutionRuns({
+            token: 'token',
+            sessionId: 'sess-1',
+            mode: 'e2ee',
+            ctx: { encryptionKey: new Uint8Array([1, 2, 3, 4]), encryptionVariant: 'legacy' },
+            request: { status: 'running' },
+            skipLiveRpc: rpc === 'skipped',
+        })).resolves.toEqual({ ok: true, data: { runs: [] } });
+    });
+
     it('reports target unavailable when the rpc method is unavailable and bounded recovery finds no runs', async () => {
         callSessionRpc.mockRejectedValueOnce(new Error('RPC method not available'));
         listExecutionRunMarkers.mockResolvedValueOnce([]);
@@ -830,6 +897,7 @@ describe('listExecutionRuns', () => {
             ok: true,
             data: {
                 runs: [
+                    createRun({ runId: 'run-marker-running', status: 'running', startedAtMs: 20 }),
                     {
                         runId: 'run-transcript-succeeded',
                         callId: 'call_hist_merged',
@@ -844,7 +912,6 @@ describe('listExecutionRuns', () => {
                         startedAtMs: 10,
                         finishedAtMs: 20,
                     },
-                    createRun({ runId: 'run-marker-running', status: 'running', startedAtMs: 20 }),
                 ],
             },
         });
@@ -874,6 +941,7 @@ describe('listExecutionRuns', () => {
             ok: true,
             data: {
                 runs: [
+                    createRun({ runId: 'run-marker-running', status: 'running', startedAtMs: 20 }),
                     {
                         runId: 'run-transcript-succeeded',
                         callId: 'call_hist_transport',
@@ -888,7 +956,6 @@ describe('listExecutionRuns', () => {
                         startedAtMs: 10,
                         finishedAtMs: 20,
                     },
-                    createRun({ runId: 'run-marker-running', status: 'running', startedAtMs: 20 }),
                 ],
             },
         });

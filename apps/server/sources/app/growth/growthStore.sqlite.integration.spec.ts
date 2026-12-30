@@ -139,6 +139,37 @@ it.each(['settle', 'settle staged', 'repair'] as const)('publishes the Social Ho
     expect(await changes()).toEqual(signaled);
 });
 
+it('signals the Social Account after a post is linked and after its campaign changes', async () => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
+    const store = createHostedGrowthStore(owner.id);
+    const siteId = randomUUID();
+    await store.createPlacement(siteId, { kind: 'cloud' });
+    const post = { id: randomUUID(), siteId, automationId: null, outcome: null,
+        account: { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'provider-account' },
+        parts: [{ text: 'Queued copy' }], scheduledAt: Date.now(),
+        cloudCredential: { resourceId: randomUUID(), revision: 1 } };
+    expect(await store.createScheduledSocialPost(post)).toEqual({ ok: true, revision: 1 });
+    const entityId = buildPluginDomainAccountChangeEntityId({ pluginDomain: 'dataKv', pluginId: 'happier.social', full: true });
+    const notice = () => db.accountChange.findFirst({ where: { entityId, accountId: owner.id }, select: { cursor: true, hint: true } });
+    const before = await notice();
+    const linked = { ...post, automationId: randomUUID() };
+    expect(await store.putAuthoringScheduledSocialPost(linked, 1)).toEqual({ ok: true, revision: 2 });
+    const link = await notice();
+    expect.soft(link?.cursor ?? 0).toBeGreaterThan(before?.cursor ?? 0);
+    const tagged = { ...linked, campaign: 'Winter launch' };
+    expect(await store.putAuthoringScheduledSocialPost(tagged, 2)).toEqual({ ok: true, revision: 3 });
+    expect((await store.readScheduledSocialPost(post.id))?.value.campaign).toBe('Winter launch');
+    const campaign = await notice();
+    expect.soft(campaign?.cursor ?? 0).toBeGreaterThan(link?.cursor ?? 0);
+    expect.soft(campaign?.hint).toMatchObject({ pluginDomain: 'dataKv', pluginId: 'happier.social', full: true });
+    expect(await store.putAuthoringScheduledSocialPost(tagged, 3)).toEqual({ ok: true, revision: 3 });
+    expect(await notice()).toEqual(campaign);
+    // The other device received no new cursor, so its open editor still holds revision 3.
+    const revised = { ...tagged, campaign: 'Spring launch' };
+    expect(await store.putAuthoringScheduledSocialPost(revised, 3)).toEqual({ ok: true, revision: 4 });
+    expect((await store.readScheduledSocialPost(post.id))?.value.campaign).toBe('Spring launch');
+});
+
 it('writes and signals only changed GSC snapshots with bounded SQL statements', async () => {
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
     const store = createHostedGrowthStore(owner.id);
@@ -244,7 +275,8 @@ it('cuts over only after an idempotent import at the current placement revision'
     const stranger = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
     const store = createHostedGrowthStore(owner.id);
     const siteId = randomUUID();
-    const machine = { kind: 'machine', machineId: 'original' } as const;
+    const machine = { kind: 'machine', machineId: randomUUID() } as const;
+    await db.machine.create({ data: { id: machine.machineId, accountId: owner.id, metadata: 'test' } });
     const cloud = { kind: 'cloud' } as const;
     expect(await store.createPlacement(siteId, machine)).toMatchObject({ ok: true, revision: 1 });
     expect(await store.beginMove(siteId, 0, cloud)).toMatchObject({ ok: false, error: 'placement_conflict' });
@@ -266,7 +298,8 @@ it('upserts observations only for the current Cloud placement and pages site his
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
     const store = createHostedGrowthStore(owner.id);
     const siteId = randomUUID();
-    await store.createPlacement(siteId, { kind: 'machine', machineId: 'original' });
+    const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: 'test' } });
+    await store.createPlacement(siteId, { kind: 'machine', machineId: machine.id });
     const first = { kind: 'gscDay', id: '2026-11-01', value: { clicks: 4 } } as const;
     const second = { kind: 'gscDay', id: '2026-11-02', value: { clicks: 6 } } as const;
     expect(await store.writeSiteRows(siteId, 1, [first])).toEqual({ ok: false, error: 'placement_conflict' });
@@ -286,7 +319,8 @@ it('resumes a Cloud export with the same move revision after the Machine import 
     const store = createHostedGrowthStore(owner.id);
     const siteId = randomUUID();
     const cloud = { kind: 'cloud' } as const;
-    const machine = { kind: 'machine', machineId: 'target' } as const;
+    const machine = { kind: 'machine', machineId: randomUUID() } as const;
+    await db.machine.create({ data: { id: machine.machineId, accountId: owner.id, metadata: 'test' } });
     await store.createPlacement(siteId, cloud);
     const history = { kind: 'finding', id: 'audit-1', value: { code: 'missing_title' } } as const;
     await store.writeSiteRows(siteId, 1, [history]);
@@ -319,7 +353,8 @@ it('retains Cloud history until Machine import is acknowledged, then erases only
     const store = createHostedGrowthStore(owner.id);
     const siteId = randomUUID();
     const otherSiteId = randomUUID();
-    const machine = { kind: 'machine', machineId: 'target' } as const;
+    const machine = { kind: 'machine', machineId: randomUUID() } as const;
+    await db.machine.create({ data: { id: machine.machineId, accountId: owner.id, metadata: 'test' } });
     const row = { kind: 'gscDay', id: '2026-12-01', value: { clicks: 4 } } as const;
     await store.createPlacement(siteId, { kind: 'cloud' });
     await store.createPlacement(otherSiteId, { kind: 'cloud' });
@@ -347,9 +382,10 @@ it('imports a moved site in retryable pages before Cloud cutover', async () => {
     const siteId = randomUUID();
     await store.createPlacement(siteId, { kind: 'cloud' });
     await store.writeSiteRows(siteId, 1, [{ kind: 'finding', id: 'stale', value: { title: 'old Cloud copy' } }]);
-    await store.beginMove(siteId, 1, { kind: 'machine', machineId: 'source' });
+    const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: 'test' } });
+    await store.beginMove(siteId, 1, { kind: 'machine', machineId: machine.id });
     await store.moveSitePlacement({ siteId, revision: 1,
-        destination: { kind: 'machine', machineId: 'source' },
+        destination: { kind: 'machine', machineId: machine.id },
         transfer: { kind: 'machine', revision: 2 } });
 
     const moving = await store.beginMove(siteId, 3, { kind: 'cloud' });
@@ -390,22 +426,62 @@ it.each(['queued', 'running'] as const)('keeps Cloud history in place while a ho
         scheduledAt: dueAt, dueAt,
     } });
 
-    expect(await store.beginMove(siteId, 1, { kind: 'machine', machineId: 'source' }))
+    const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: 'test' } });
+    expect(await store.beginMove(siteId, 1, { kind: 'machine', machineId: machine.id }))
         .toMatchObject({ ok: false, error: 'growth_site_busy' });
     expect(await store.readPlacement(siteId)).toMatchObject({ revision: 1, placement: { kind: 'cloud' } });
 
     await db.automationRun.update({ where: { id: run.id }, data: { state: 'succeeded' } });
-    expect(await store.beginMove(siteId, 1, { kind: 'machine', machineId: 'source' }))
+    expect(await store.beginMove(siteId, 1, { kind: 'machine', machineId: machine.id }))
         .toMatchObject({ ok: true, revision: 2, placement: { kind: 'moving' } });
 });
 
+it.each([false, true])('withdraws replaced transferred Search Console observations (replacement has rows: %s)', async hasRows => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const siteId = randomUUID();
+    const property = 'https://example.test/' + 'directory/'.repeat(15);
+    const otherProperty = 'https://other.example.test/';
+    const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: 'test' } });
+    const store = createHostedGrowthStore(owner.id);
+    await store.createPlacement(siteId, { kind: 'machine', machineId: machine.id });
+    await expect(store.beginMove(siteId, 1, { kind: 'cloud' })).resolves.toMatchObject({ ok: true, revision: 2 });
+    const current = { windowStart: '2026-10-11', windowEnd: '2026-11-07' };
+    const next = { windowStart: '2026-11-08', windowEnd: '2026-12-05' };
+    const prior = { windowStart: '2026-10-10', windowEnd: '2026-11-06' };
+    const transferred = (property: string, window: typeof current, key: string, source = 'gsc', dimension = 'query') => ({
+        kind: 'seoHistory' as const, id: seoHistoryRowId('search_dimensions', siteId, source, property,
+            dimension, key, window.windowStart, window.windowEnd),
+        value: { table: 'search_dimensions', row: { site_id: siteId, source, property, dimension,
+            key, window_start: window.windowStart, window_end: window.windowEnd,
+            synced_at: 100, clicks: 1, impressions: 10, ctr: 0.1, position: 11, incomplete: 0 } },
+    });
+    const kept = [transferred(property, prior, 'prior'), transferred(otherProperty, current, 'other'),
+        transferred(property, current, 'different source', 'bing'),
+        transferred(property, current, 'joint', 'gsc', 'query_page')];
+    await expect(store.importCloudPage(siteId, 2, [...kept,
+        transferred(property, current, 'superseded'), transferred('', current, 'legacy superseded'),
+    ])).resolves.toEqual({ ok: true });
+    await expect(store.finishCloudImport(siteId, 2)).resolves.toMatchObject({ ok: true });
+    await expect(store.finishMove(siteId, 2)).resolves.toMatchObject({ ok: true, revision: 3 });
+    for (const window of [current, next]) {
+        await expect(inTx(tx => store.writeGscSnapshotInTx(tx, siteId, 3, {
+            property, window, latestFinalDate: window.windowEnd, syncedAt: 200, daily: [],
+            dimensions: window === next || hasRows ? [{ dimension: 'query', key: window === next ? 'superseded' : 'different term',
+                clicks: 2, impressions: 10, ctr: 0.2, position: 4 }] : [],
+        }))).resolves.toEqual({ ok: true });
+    }
+    const reopened = createHostedGrowthStore(owner.id);
+    expect((await reopened.listSiteRows(siteId, 'seoHistory', { take: 10 })).map(row => row.id).sort())
+        .toEqual(kept.map(row => row.id).sort());
+});
 
 it('resumes scheduled Search Console sync from the last final day moved from a Machine', async () => {
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
     const siteId = randomUUID();
     const property = 'https://example.test/';
     const store = createHostedGrowthStore(owner.id);
-    await store.createPlacement(siteId, { kind: 'machine', machineId: 'source' });
+    const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: 'test' } });
+    await store.createPlacement(siteId, { kind: 'machine', machineId: machine.id });
     await expect(store.beginMove(siteId, 1, { kind: 'cloud' })).resolves.toMatchObject({ ok: true, revision: 2 });
     const day = (property: string, date: string) => ({
         kind: 'seoHistory' as const, id: seoHistoryRowId('search_daily', siteId, 'gsc', property, date),
@@ -421,10 +497,10 @@ it('resumes scheduled Search Console sync from the last final day moved from a M
     const basis = await readHostedGscSyncBasis({ listSiteRows: store.listSiteRows }, siteId, property, Date.now(), signal);
     const dateRequests: string[] = [];
     const observation = await fetchHostedGscSync({ gscProperty: property, accessToken: 'fixture', signal, ...basis,
-        http: { async request(input) {
-            const request = JSON.parse(Buffer.from(input.body ?? '').toString());
+        http: { async request({ body, url }) {
+            const request = JSON.parse(Buffer.from(body ?? '').toString());
             if (request.dimensions[0] === 'date') dateRequests.push(request.startDate);
-            return { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ rows: [] })) };
+            return { status: 200, finalUrl: url, headers: {}, body: Buffer.from(JSON.stringify({ rows: [] })) };
         } },
     });
     expect(dateRequests).toEqual(['2026-10-12']);
@@ -450,8 +526,8 @@ it('backfills final page evidence when Home first sees a deploy after the daily 
     const secondDay = pacificDay(second);
     const beforeDay = pacificDay(dayAt(-23));
     const requested: string[] = [];
-    const http = { async request(input: { body?: Uint8Array | string | null }) {
-        const { dimensions: [dimension], startDate, endDate } = JSON.parse(Buffer.from(input.body ?? '').toString());
+    const http: Parameters<typeof fetchHostedGscSync>[0]['http'] = { async request({ body, url }) {
+        const { dimensions: [dimension], startDate, endDate } = JSON.parse(Buffer.from(body ?? '').toString());
         const dates = Array.from({ length: 28 }, (_, index) => pacificDay(dayAt(index - 30)))
             .filter(date => date !== pacificDay(dayAt(-18)));
         if (dimension === 'page' && Date.parse(endDate) - Date.parse(startDate) === 6 * 86_400_000) {
@@ -461,7 +537,7 @@ it('backfills final page evidence when Home first sees a deploy after the daily 
             ? dates.filter(date => date >= startDate && date <= endDate).map(date => ({ keys: [date], ...metrics(100) }))
             : dimension === 'page' && (startDate === beforeDay || startDate === firstDay)
                 ? [{ keys: [pageUrl], ...metrics(startDate === beforeDay ? 100 : 40) }] : [];
-        return { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ rows })) };
+        return { status: 200, finalUrl: url, headers: {}, body: Buffer.from(JSON.stringify({ rows })) };
     } };
     const sync = async () => {
         const basis = await readHostedGscSyncBasis({ listSiteRows: store.listSiteRows }, siteId, property, +now, signal);

@@ -486,7 +486,6 @@ describe("W89-SERVER-SCALE-WS-FANOUT-P7 Unit Cost Contracts (W1, W2, W3, W5, W9)
             closed: {
                 status: "closed",
                 activeAt: new Date("2026-12-11T16:00:00.000Z"),
-                badgeAttentionChanged: false,
                 recipientCursors,
             },
         });

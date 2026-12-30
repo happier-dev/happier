@@ -7,7 +7,7 @@ import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import type { AgentInputChoiceMark } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 
 /** A + menu row; `opensPicker`: activating it opens a picker beside the menu (a submenu) instead of acting. */
-export type AgentInputActionMenuRow = ActionListItem & Readonly<{ opensPicker?: boolean }>;
+export type AgentInputActionMenuRow = ActionListItem & Readonly<{ opensPicker?: boolean; openOnHover?: false }>;
 
 /** Each row carries its control's declared + menu group; the menu draws a hairline between groups. */
 export type AgentInputActionMenuAction = AgentInputActionMenuRow & Readonly<{ section: AgentInputControlMenuGroup }>;

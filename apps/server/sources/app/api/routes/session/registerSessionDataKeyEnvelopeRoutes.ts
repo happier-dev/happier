@@ -2,7 +2,7 @@ import { z } from "zod/mini";
 
 import {
     decodeSessionDataKeyEnvelopeCursorV1, PatchSessionDataKeyEnvelopesResultV1Schema, PatchSessionDataKeyEnvelopeRequestV1Schema,
-    SESSION_DATA_KEY_ENVELOPE_DUE_PATH_V1, SessionDataKeyEnvelopeDuePageV1Schema, SessionDataKeyEnvelopeDueQueryV1Schema,
+    SESSION_DATA_KEY_ENVELOPE_DUE_PATH_V1, SESSION_TEAM_HISTORY_DUE_MEDIA_TYPE_V1, SessionDataKeyEnvelopeDuePageV1Schema, SessionDataKeyEnvelopeDueQueryV1Schema,
     SessionDataKeyEnvelopePageQueryV1Schema, SessionDataKeyEnvelopePageV1Schema,
 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 
@@ -102,6 +102,7 @@ export function registerSessionDataKeyEnvelopeRoutes(app: Fastify) {
         return reply.send(await readSessionDataKeyEnvelopeDuePage({
             actorAccountId: request.userId,
             query: request.query,
+            includeTeamHistory: request.headers.accept === SESSION_TEAM_HISTORY_DUE_MEDIA_TYPE_V1,
             authentication: readSessionAccessAuthenticationFromRequest(request),
             ...(resolveCurrentSessionMachines ? { resolveCurrentSessionMachines } : {}),
         }));

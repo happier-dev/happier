@@ -100,22 +100,28 @@ export function useSettingsSelector<T>(
   return useStoreWithEqualityFn(source, select, isEqual);
 }
 
+type AccountSettingsValues<K extends string> =
+  Readonly<Pick<Settings, K & keyof Settings>> & Readonly<Record<string, unknown>>;
+
+function selectAccountSettingsValues<K extends string>(settings: Settings, keys: readonly K[]): AccountSettingsValues<K> {
+  const values: Readonly<Record<string, unknown>> = settings;
+  return Object.fromEntries(keys.map(key => [key, values[key]])) as AccountSettingsValues<K>;
+}
+
 /** A consumed-key view, including opaque released plugin-owned Account carriers. */
-export function useSettingsValues<K extends string>(keys: readonly K[]): Readonly<Pick<Settings, Extract<K, keyof Settings>>> & Readonly<Record<string, unknown>> {
+export function useSettingsValues<K extends string>(keys: readonly K[]): AccountSettingsValues<K> {
   const stableKeys = useShallow((value: readonly K[]) => value)(keys);
-  const select = React.useCallback((settings: Settings) => Object.fromEntries(
-    stableKeys.map(key => [key, (settings as Readonly<Record<string, unknown>>)[key]]),
-  ) as Readonly<Pick<Settings, Extract<K, keyof Settings>>> & Readonly<Record<string, unknown>>, [stableKeys]);
+  const select = React.useCallback((settings: Settings) => selectAccountSettingsValues(settings, stableKeys), [stableKeys]);
   return useSettingsSelector(select, stableKeys);
 }
 
-function createPersistedAccountSettingsSource<K extends keyof Settings>(
+function createPersistedAccountSettingsSource<K extends string>(
   scope: AccountSettingsScope | null,
   keys: readonly K[],
   requireAccepted: boolean,
 ) {
   let token: string | null | undefined;
-  let selected: Readonly<Pick<Settings, K>> | null | undefined;
+  let selected: AccountSettingsValues<K> | null | undefined;
   return {
     subscribe(listener: () => void) {
       return scope ? subscribeAccountSettingsPersistenceMutations(listener, { scope, keys }) : () => {};
@@ -128,7 +134,7 @@ function createPersistedAccountSettingsSource<K extends keyof Settings>(
         if (settings === null) {
           selected = null;
         } else {
-          const next = Object.fromEntries(keys.map(key => [key, settings[key]])) as Pick<Settings, K>;
+          const next = selectAccountSettingsValues(settings, keys);
           selected = retainDeep(selected ?? undefined, next);
         }
         token = nextToken;
@@ -139,11 +145,11 @@ function createPersistedAccountSettingsSource<K extends keyof Settings>(
 }
 
 /** Exact-Home preference reads from the persisted copy when that Home is in the background. */
-export function usePersistedAccountSettingsValues<K extends keyof Settings>(
+export function usePersistedAccountSettingsValues<K extends string>(
   scope: AccountSettingsScope | null,
   keys: readonly K[],
   options?: Readonly<{ requireAccepted?: boolean }>,
-): Readonly<Pick<Settings, K>> | null {
+): AccountSettingsValues<K> | null {
   const requireAccepted = options?.requireAccepted === true;
   const stableScope = useShallow((value: AccountSettingsScope | null) => value)(scope);
   const stableKeys = useShallow((value: readonly K[]) => value)(keys);
@@ -160,15 +166,17 @@ function usesFocusedAccountSettings(
 }
 
 /** A bound reader consumes only its Account. Omit the scope to follow the focused Account. */
-export function useScopedAccountSettingsValues<K extends keyof Settings>(
+export function useScopedAccountSettingsValues<K extends string>(
   scope: AccountSettingsScope | null | undefined,
   keys: readonly K[],
   options?: Readonly<{ requireAccepted?: boolean }>,
 ) {
   const focusedScope = useAccountSettingsScope(scope != null);
   const usesFocusedSettings = usesFocusedAccountSettings(scope, focusedScope);
+  const focusedReady = useStorage(usesFocusedSettings && options?.requireAccepted ? selectSettingsReady : selectAlwaysReady);
   const focused = useSettingsValues(usesFocusedSettings ? keys : []);
   const retained = usePersistedAccountSettingsValues(usesFocusedSettings ? null : scope ?? null, keys, options);
+  if (usesFocusedSettings && !focusedReady) return { usesFocusedSettings, settings: null };
   return { usesFocusedSettings, settings: usesFocusedSettings ? focused : retained };
 }
 
@@ -179,7 +187,7 @@ export function createScopedAccountSettingSource<K extends keyof Settings>(
 ): Readonly<{ read(): Settings[K]; subscribe(listener: () => void): () => void }> {
   const storage = getStorage();
   const keys = [name];
-  const persisted = createPersistedAccountSettingsSource(scope ?? null, keys, false);
+  const persisted = createPersistedAccountSettingsSource<keyof Settings>(scope ?? null, keys, false);
   const read = () => {
     if (scope === null) return settingsDefaults[name];
     if (usesFocusedAccountSettings(scope, storage.getState().settingsScope)) return readSettingWithPreview(name);
@@ -220,9 +228,12 @@ export function useSettingsVersion(): number | null {
   return useStorage((state) => state.settingsVersion);
 }
 
+const selectSettingsReady = (state: StorageState) => state.settingsVersion !== null;
+const selectAlwaysReady = () => true;
+
 /** Readiness consumers do not need every accepted Account settings revision. */
 export function useSettingsReady(): boolean {
-  return useStorage((state) => state.settingsVersion !== null);
+  return useStorage(selectSettingsReady);
 }
 
 const selectSettingsScope = (state: StorageState) => state.settingsScope;

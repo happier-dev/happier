@@ -2,7 +2,7 @@ import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
-import { MachineGuardActivityFilterV1Schema, MachineGuardActivityListV1Schema, MachineGuardActivityRangeV1Schema } from '../../machines/guard/activityV1.js';
+import { MachineGuardActivityDayStartV1Schema, MachineGuardActivityFilterV1Schema, MachineGuardActivityListV1Schema, MachineGuardActivityRangeV1Schema } from '../../machines/guard/activityV1.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 import { actionInputServerId } from './definition.js';
 
@@ -13,6 +13,7 @@ export const MachineGuardActivityActionIdSchema = lazyZodSchema(() => z.enum(MAC
 const routing = { serverId: z.optional(z.string().check(z.trim(), z.minLength(1))), machineId: z.string().check(z.trim(), z.minLength(1)) };
 export const MachineGuardActivityListInputV1Schema = lazyZodSchema(() => z.strictObject({ ...routing,
   range: MachineGuardActivityRangeV1Schema, filter: z.optional(MachineGuardActivityFilterV1Schema),
+  dayStartMs: z.optional(MachineGuardActivityDayStartV1Schema),
 }));
 export const MachineGuardActivityUndoInputV1Schema = lazyZodSchema(() => z.strictObject({ ...routing, entryId: z.string().check(z.trim(), z.minLength(1)) }));
 export const MACHINE_GUARD_ACTIVITY_INPUT_SCHEMAS = {

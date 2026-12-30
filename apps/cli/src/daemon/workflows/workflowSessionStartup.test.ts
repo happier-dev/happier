@@ -1,8 +1,10 @@
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ACTION_OPERATION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/operations/v1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ConnectedAccountCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { SessionCreationTargetPreparationRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 import {
@@ -24,8 +26,11 @@ import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
+import { createWorkflowInvocationRecoveryObserver } from './invocationRecoveryObserver';
 import { createProductionFreshWorkflowSessionConversation } from './sessionStepExecutor';
 import { runAdmittedObservedWorkflowSessionStartup } from './workflowSessionStartup.testkit';
+import { createWorkflowRunMachineTransport } from './workflowMachineTransport';
+import { WORKFLOW_CANCEL_REQUESTED_ABORT_REASON } from './coordinator';
 
 function makeToken(accountId: string): string {
   return `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
@@ -221,6 +226,61 @@ function installFreshStartupSuccessBoundaries(credentials: persistence.StoredCre
 }
 
 describe('workflowSessionStartup observation and pre-spawn concurrency contracts', () => {
+  it.each(['stop', 'disconnect'] as const)('settles an admitted startup when the Workflow claim ends by %s', async reason => {
+    const accountId = 'starting-reviewer-account';
+    const credentials = { token: makeToken(accountId), encryption: null };
+    installFreshStartupSuccessBoundaries(credentials);
+    const machineId = 'machine-1';
+    const serverId = 'server-1';
+    const installationId = 'installation-1';
+    const custodianAccountId = 'machine-custodian';
+    const scope = { accountId, machineId };
+    const machineAdmission = { actorAccountId: accountId, custodianAccountId, machineId, installationId,
+      role: 'use' as const, encryptionMode: 'plain' as const };
+    const operations = createHostActionOperationRuntime({ machineId, serverId, custodyBinding: { serverId, installationId },
+      resolveAccountId: async () => custodianAccountId, generateOperationId: () => 'starting-reviewer',
+      supportsCoreCancellation: () => true });
+    const claim = new AbortController();
+    const atProcess = createDeferred<void>();
+    const processEnds = createDeferred<void>();
+    const requesterTransport = createWorkflowRunMachineTransport({ runId: 'workflow-test', credentials, machineAdmission,
+      requesterWorkAttributionV1: { accountId, machineId, serverId, installationId }, signal: claim.signal,
+      isCurrent: async () => !claim.signal.aborted,
+      boundary: { serverId, serverHttpBaseUrl: 'http://home', happyHomeDir: process.cwd(), getObservedServerIdentityId: () => null },
+      transport: { machineId, invoke: async (_method, input, options) => operations.handlers.cancel(input, options?.rpcContext) } });
+    const requestId = 'workflow:reviewer-start';
+    try {
+      const startup = runAdmittedObservedWorkflowSessionStartup({ creationKey: requestId, request: {
+        credentials, serverId, machineId, directory: process.cwd(), spawnNonce: requestId, signal: claim.signal,
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' }, machineAdmissionTransport: vi.fn(),
+      } }, {
+        serverId, machineId, observeExecution: operations.observeExecution, rpcContext: { machineAdmission },
+        transport: () => ({ spawn: async () => {
+          atProcess.resolve();
+          await processEnds.promise;
+          return { type: 'error', errorCode: 'CHILD_EXITED_BEFORE_WEBHOOK', errorMessage: 'The Agent process ended' };
+        }, resolveSpawnSessionByNonce: async () => { throw new Error('No nonce fallback expected'); } }),
+        observeOperation: (target, options) => operations.handlers.getV2({ operationId: target.operationId,
+          ...(options.waitForTerminal ? { waitForTerminal: true } : {}),
+          ...(options.includeSetupReview ? { includeSetupReview: true } : {}) },
+        { machineAdmission, signal: options.signal }),
+        cancelOperation: target => requesterTransport.transport.invoke(ACTION_OPERATION_RPC_METHODS_V1.cancel,
+          { operationId: target.operationId }),
+        cleanupOnFailure: async () => {},
+      });
+      void startup.catch(() => {});
+      await Promise.race([atProcess.promise, startup]);
+      const terminal = operations.runner.waitForCompletion(scope, 'starting-reviewer');
+      claim.abort(reason === 'stop' ? WORKFLOW_CANCEL_REQUESTED_ABORT_REASON : new Error('Machine disconnected'));
+      processEnds.resolve();
+      expect(await terminal).toMatchObject({ state: reason === 'stop' ? 'cancelled' : 'failed' });
+    } finally {
+      processEnds.resolve();
+      await requesterTransport.dispose();
+    }
+  });
+
   it('skips duplicate initial action.operation.get RPC and redundant succeeded onObservation on fresh startup success', async () => {
     const credentials: persistence.StoredCredentials = { token: makeToken('account-opt-2-ok'), encryption: null };
     installFreshStartupSuccessBoundaries(credentials);
@@ -287,6 +347,132 @@ describe('workflowSessionStartup observation and pre-spawn concurrency contracts
     // Exactly 1 onObservation call (initial retention before launch);
     // 0 duplicate initial observation and 0 redundant terminal 'succeeded' observation.
     expect(observations.map(entry => entry.state)).toEqual(['running']);
+  });
+
+  it('retains the startup refusal after an approval hold so a replacement daemon can recover it', async () => {
+    const scope = { accountId: 'account-held-startup', machineId: 'machine-1' };
+    const credentials: persistence.StoredCredentials = { token: makeToken(scope.accountId), encryption: null };
+    installFreshStartupSuccessBoundaries(credentials);
+
+    const serverId = 'server-1';
+    const operationId = 'op-held-startup';
+    const runId = 'run-1';
+    const invocationId = 'step-1';
+    const creationKey = `workflow:${runId}:${invocationId}`;
+    const launchErrorCode = 'agent_cli_not_runnable';
+    const observedHold = createDeferred<void>();
+    const observations: ActionOperationSnapshotV1[] = [];
+    const operations = createHostActionOperationRuntime({
+      machineId: scope.machineId,
+      resolveAccountId: async () => scope.accountId,
+      generateOperationId: () => operationId,
+      supportsCoreCancellation: () => true,
+    });
+
+    let launchResponse: ReturnType<typeof operations.observeExecution> | undefined;
+
+    await expect(runAdmittedObservedWorkflowSessionStartup({
+      creationKey,
+      request: {
+        credentials,
+        serverId,
+        machineId: scope.machineId,
+        directory: process.cwd(),
+        spawnNonce: creationKey,
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+        machineAdmissionTransport: vi.fn(),
+      },
+      onObservation: async operation => {
+        observations.push(operation);
+        if (operation.state === 'running' && operation.progress?.kind === 'phase' && operation.progress.phase === 'waiting_for_approval') {
+          observedHold.resolve();
+        }
+      },
+    }, {
+      serverId,
+      machineId: scope.machineId,
+      observeExecution: request => {
+        launchResponse = operations.observeExecution(request);
+        return launchResponse;
+      },
+      rpcContext: {},
+      transport: operation => ({
+        spawn: async () => {
+          operation.operationProgress.update({
+            phase: 'waiting_for_approval',
+            label: 'Waiting for approval',
+            approval: { kind: 'approval_request_created', artifactId: 'approval-1', actionId: 'machines.agents.install' },
+          });
+          await observedHold.promise;
+          operation.operationProgress.update({ label: 'Continuing' });
+          return {
+            type: 'error',
+            errorCode: 'SPAWN_FAILED',
+            errorMessage: 'The Agent could not start',
+            errorDetail: { kind: 'launch_error', code: launchErrorCode, message: 'The Agent could not start' },
+          };
+        },
+        resolveSpawnSessionByNonce: async () => { throw new Error('No nonce fallback expected'); },
+      }),
+      observeOperation: async (target, options) => {
+        // The launch reply can arrive before the terminal-only observation.
+        if (options.waitForTerminal && !options.includeSetupReview) await launchResponse;
+        return operations.handlers.getV2({
+          operationId: target.operationId,
+          ...(options.waitForTerminal ? { waitForTerminal: true } : {}),
+          ...(options.includeSetupReview ? { includeSetupReview: true } : {}),
+        }, options.signal ? { signal: options.signal } : undefined);
+      },
+      cancelOperation: async target => operations.runner.cancel(scope, target.operationId),
+      cleanupOnFailure: async () => {},
+    })).rejects.toMatchObject({ code: launchErrorCode });
+    await expect(launchResponse).resolves.toMatchObject({
+      ok: true, result: { type: 'error', launchError: { code: launchErrorCode } },
+    });
+    expect(observations.filter(operation => operation.state === 'running'
+      && operation.progress?.kind === 'phase' && operation.progress.phase === 'waiting_for_approval')).toHaveLength(1);
+
+    const replacement = createHostActionOperationRuntime({
+      machineId: scope.machineId,
+      resolveAccountId: async () => scope.accountId,
+      supportsCoreCancellation: () => true,
+    });
+    const target = { key: 'startup', serverId, machineId: scope.machineId, operationId };
+    const recover = createWorkflowInvocationRecoveryObserver({
+      credentials,
+      machineId: scope.machineId,
+      actionExecutor: { execute: async () => { throw new Error('Startup recovery does not launch another Action'); } },
+      nativeActionOperations: {
+        get: target => replacement.handlers.getV2({ operationId: target.operationId }),
+        findSession: async () => null,
+        cancel: async () => { throw new Error('Startup recovery does not cancel the original operation'); },
+        wait: target => replacement.handlers.getV2({ operationId: target.operationId, waitForTerminal: true }),
+      },
+    });
+    await expect(recover({
+      progress: {
+        kind: 'happier.workflow-progress.v1',
+        blockKind: 'step',
+        invocationPath: { blockId: 'step', scope: [] },
+        attempt: '0',
+        logicalInvocationRecordId: invocationId,
+        execution: {
+          kind: 'action',
+          actionId: 'session.spawn_new',
+          actionRequestId: creationKey,
+          localInputId: creationKey,
+          input: { creationKey },
+          output: projectNativeJsonValueForTransport({ operation: observations.at(-1) }),
+          awaitedOperations: [target],
+        },
+      },
+      run: { id: runId, state: 'interrupted' },
+      index: { id: invocationId, lifecycle: 'admitting' },
+      terminalParent: false,
+      cancellationRequested: false,
+    })).resolves.toMatchObject({ kind: 'failed', code: launchErrorCode });
+    expect(observations.filter(operation => operation.state === 'failed')).toHaveLength(1);
   });
 
   it.each([

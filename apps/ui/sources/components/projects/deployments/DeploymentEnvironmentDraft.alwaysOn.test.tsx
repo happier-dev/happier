@@ -60,7 +60,8 @@ afterEach(() => {
   resetAccountPlanResourceForTests();
 });
 
-async function openSetup(state: 'free' | 'proAtLimit', events: string[]) {
+async function openSetup(state: 'free' | 'proAtLimit', events: string[], withWatcher = false) {
+  const creates: ReturnType<typeof DeploymentEnvironmentCreateIntentInputV1Schema.parse>[] = [];
   const serverId = await homes.addHome({
     name: `Deploy Always-On ${state}`, serverUrl: `https://deploy-always-on-${state.toLowerCase()}.example`, accountId: 'alice',
     serverIdentityId: `srv_${'e'.repeat(32)}`, currentAccount: true,
@@ -91,8 +92,10 @@ async function openSetup(state: 'free' | 'proAtLimit', events: string[]) {
     machineId: 'runtime', installationId: 'runtime-installation', actionId: 'deployments.environments.create', tokenEpoch: 0,
     execute: (input) => {
       events.push('create');
-      const { mode: _mode, name: _name, definition: _definition, firstTargetLink: _link, ...selectors } =
-        DeploymentEnvironmentCreateIntentInputV1Schema.parse(input);
+      const authored = DeploymentEnvironmentCreateIntentInputV1Schema.parse(input);
+      creates.push(authored);
+      const { mode: _mode, name: _name, definition: _definition, firstTargetLink: _link,
+        healthObserverMachineId: _watcher, ...selectors } = authored;
       return DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: { ...selectors, controllerMachineId: 'runtime',
         contentArtifactId: 'reviewed-content', contentHeaderVersion: 1, contentBodyVersion: 1 }, review: { creationDefaults: {
           values: { controllerMachineId: 'runtime', buildMachineId: 'runtime', retainPreviousDeployments: 1 },
@@ -101,6 +104,7 @@ async function openSetup(state: 'free' | 'proAtLimit', events: string[]) {
   });
   await publishMachineInventoryForTest(account.accountLifetime.scope, [
     createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() }),
+    ...(withWatcher ? [createMachineFixture({ id: 'watcher', installationId: 'watcher-installation', activeAt: Date.now() })] : []),
   ]);
   const frames: DeploymentDraftFrame[] = [];
   const actions = createDeploymentActions(account.accountLifetime);
@@ -131,7 +135,7 @@ async function openSetup(state: 'free' | 'proAtLimit', events: string[]) {
     standardCleanup();
     account.dispose();
   };
-  return { screen, frame, settle, field, has, unmount };
+  return { screen, frame, settle, field, has, unmount, creates };
 }
 
 describe('Deploy Setup "Looked after by" (lab f-d3/f-d5)', () => {
@@ -159,6 +163,24 @@ describe('Deploy Setup "Looked after by" (lab f-d3/f-d5)', () => {
       await screen.unmount();
       standardCleanup();
       account.dispose();
+      storage.setState(previous);
+    }
+  });
+
+  it('sends an explicitly chosen watcher to Create with the original runtime target', async () => {
+    const previous = storage.getState();
+    const events: string[] = [];
+    const view = await openSetup('free', events, true);
+    try {
+      await act(async () => view.field()!.props.onSelect(lookedAfterByChoiceId({ kind: 'machine', machineId: 'watcher' })));
+      await view.settle(() => expect(view.frame().primary.disabled).toBe(false));
+      await act(async () => view.frame().press());
+      await view.settle(() => expect(view.creates.find(input => input.mode === 'preview')).toMatchObject({
+        firstTargetLink: { machines: [{ machineId: 'runtime', installationId: 'runtime-installation' }] },
+        healthObserverMachineId: 'watcher',
+      }));
+    } finally {
+      await view.unmount();
       storage.setState(previous);
     }
   });

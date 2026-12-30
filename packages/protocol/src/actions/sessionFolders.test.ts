@@ -3,6 +3,8 @@ import { getActionSpec } from './actionSpecs.js';
 import { executeSessionSectionActionV1, isSessionStopChildV1, readSessionSectionActionHttpPurposeV1, type SessionSectionActionPortV1, type SessionSectionFolderV1 } from './sessionFolders.js';
 import { SessionOrganizationFolderSchema, compareSessionSectionOrderV1, projectSessionSectionV1 } from '../sessions/organization/folders.js';
 import { openSessionOrganizationDisplayEnvelopeV1 } from '../sessions/organization/content.js';
+import { SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS } from '../sessions/organization/constants.js';
+import { SessionOrganizationSnapshotRequestSchema } from '../sessions/organization/snapshot.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 
 describe('Session section Actions', () => {
@@ -35,6 +37,10 @@ describe('Session section Actions', () => {
     };
     expect.soft(await executeSessionSectionActionV1('session.folders.create', { name: 'New folder', project }, port))
       .toMatchObject({ folder: { folderId: 'new-folder', sortKey: 'a8' } });
+    expect(port.upsertFolder).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      folderId: 'new-folder', folderKey: 'new-folder', sortKey: 'a8',
+      display: { t: 'plain', v: { name: 'New folder', icon: null, workspace: project } },
+    }));
     expect.soft(await executeSessionSectionActionV1('session.folders.reorder', { folderId: 'new-folder', beforeFolderId: 'imported' }, port))
       .toMatchObject({ folderId: 'new-folder', sortKey: expect.any(String) });
     expect.soft(folders.find(folder => folder.folderId === 'new-folder')!.sortKey! < 'a7').toBe(true);
@@ -212,15 +218,20 @@ describe('Session section Actions', () => {
     expect(sectionResult.parse({ results: [{ sessionId: 's', ok: true, folderId: 'launch', previousFolderId: null }] }))
       .toEqual({ results: [{ sessionId: 's', ok: true, folderId: 'launch', previousFolderId: null }] });
     let mode: 'matched' | 'mismatched' | 'unknown' = 'matched';
-    const stored = new Map([['s', 'captured'], ['t', 'other']]);
+    const ids = ['s', ...Array.from({ length: SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS - 2 }, (_, index) => `extra-${index}`), 'gone', 't'];
+    const stored = new Map(ids.filter(sessionId => sessionId !== 'gone')
+      .map(sessionId => [sessionId, sessionId === 't' ? 'other' : 'captured']));
     const writes: Array<readonly string[]> = [];
     const port: SessionSectionActionPortV1 = {
       assertCurrent: () => {}, allocateFolderId: () => 'unused',
-      readSnapshot: async request => ({ folders: request.includeFolders ? [{ folderId: 'launch', folderKey: 'launch',
+      readSnapshot: async input => {
+        const request = SessionOrganizationSnapshotRequestSchema.parse(input);
+        return { folders: request.includeFolders ? [{ folderId: 'launch', folderKey: 'launch',
         parentFolderId: null, parentFolderKey: null, sortKey: 'a0', display: { t: 'plain', v: { name: 'Launch' } },
         displayState: { status: 'available', value: { name: 'Launch' } }, archivedAt: null, createdAt: 1, updatedAt: 1 }] : [],
         folderAssignments: (request.assignmentSessionIds ?? [])
-        .filter(sessionId => stored.has(sessionId)).map(sessionId => ({ sessionId, folderId: stored.get(sessionId)! })) }),
+        .filter(sessionId => stored.has(sessionId)).map(sessionId => ({ sessionId, folderId: stored.get(sessionId)! })) };
+      },
       upsertFolder: async () => { throw new Error('unexpected_definition_write'); },
       deleteFolder: async () => { throw new Error('unexpected_delete'); },
       setAssignments: async (sessionIds, folderId) => {
@@ -233,14 +244,11 @@ describe('Session section Actions', () => {
           : { sessionId, ok: true as const, result: { sessionId: mode === 'matched' ? sessionId : 'different', folderId } }) };
       },
     };
-    expect(await executeSessionSectionActionV1('session.folder.set', { sessionIds: ['s', 't', 'gone'], folderId: 'launch' }, port))
-      .toEqual({ results: [
-        { sessionId: 's', ok: true, folderId: 'launch', previousFolderId: 'captured' },
-        { sessionId: 't', ok: true, folderId: 'launch', previousFolderId: 'other' },
-        { sessionId: 'gone', ok: false, error: 'session-not-found' },
-      ] });
-    // One write names every Session.
-    expect(writes).toEqual([['s', 't', 'gone']]);
+    expect(await executeSessionSectionActionV1('session.folder.set', { sessionIds: ids, folderId: 'launch' }, port))
+      .toEqual({ results: ids.map(sessionId => sessionId === 'gone'
+        ? { sessionId, ok: false, error: 'session-not-found' }
+        : { sessionId, ok: true, folderId: 'launch', previousFolderId: stored.get(sessionId) }) });
+    expect(writes).toEqual([ids]);
     mode = 'mismatched';
     expect(await executeSessionSectionActionV1('session.folder.set', { sessionIds: ['s'], folderId: 'launch' }, port))
       .toEqual({ results: [{ sessionId: 's', ok: false, error: 'outcome_unknown' }] });

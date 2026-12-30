@@ -1,3 +1,5 @@
+import { DEPLOYMENT_VERSION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import type { ProjectSourceVersionMovePortsV1 } from '@happier-dev/protocol/projects/sources/projectSourceAttachmentAdmissionV1';
 import type { ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import type {
   ActionExecutorContext,
@@ -46,9 +48,17 @@ export function createUiDeploymentContentRecipientPorts(
 
 /** Source owner/audience edits made in the app deliver the Source's deployment content to the committed audience. */
 export function createUiProjectSourceRecipientDelivery(account: LazyActionAccountContext,
-    deploymentAction: NonNullable<ActionExecutorDeps['deploymentAction']>) {
+    deploymentAction: NonNullable<ActionExecutorDeps['deploymentAction']>,
+    homeDomainAction: ActionExecutorDeps['homeDomainAction']) {
     const portsFor = createUiDeploymentContentRecipientPorts(account, deploymentAction);
     return {
+        versionMove(context?: ActionExecutorContext): ProjectSourceVersionMovePortsV1 | undefined {
+            if (!context || !homeDomainAction || !portsFor(context)) return undefined;
+            return {
+                list: input => homeDomainAction({ actionId: DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, input, context, signal: context.signal }),
+                open: (artifactId, options) => account.readArtifactContent(artifactId, { ...options, fresh: true }),
+            };
+        },
         async prepareDeploymentRecipients({ shares, ...input }: Readonly<{ serverId: string; projectSourceId: string; shares?: ItemSharesV1 }>, context?: ActionExecutorContext) {
             const ports = context ? portsFor(context, shares) : null;
             return ports && context ? prepareProjectSourceDeploymentRecipientsV1(ports, input, context) : null;

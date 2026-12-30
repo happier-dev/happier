@@ -4,6 +4,7 @@ import { resolveUsageTokenCategories } from '@happier-dev/plugin-sdk/agents/runt
 import type { DatabaseCaptureCostMetadataV1 } from '@happier-dev/database-protocol';
 import { DATABASE_EXECUTION_ID_ATTRIBUTE, readDatabaseExecutionId } from '../analysis/executionIdentity.js';
 import { classifyHttpUserAgent } from '../analytics/uaAndPrivacy.js';
+import { httpMetricRouteDimensions } from './types.js';
 import type { MetricDimensions, MetricTemporality, NormalizeDatabaseStatement, NormalizedException, NormalizedLog, NormalizedMetricPoint, NormalizedResourceIdentity, NormalizedSpan, NormalizedTelemetryBatch, ObservedDatabaseEndpoint, OtlpSignal, TelemetryValue } from './types.js';
 
 export class OtlpDecodeError extends Error {}
@@ -317,7 +318,8 @@ function metricAttributeIdentity(value: TelemetryValue): string {
     return createHash('sha256').update(JSON.stringify(canonicalizeTelemetryValue(value))).digest('hex');
 }
 const METRIC_DIMENSION_KEYS = [
-    'http.route', 'http.request.method', 'http.response.status_code', 'http.method', 'http.status_code',
+    httpMetricRouteDimensions.route, httpMetricRouteDimensions.method, httpMetricRouteDimensions.legacyMethod,
+    'http.response.status_code', 'http.status_code',
     'v8js.gc.type', 'v8js.heap.space.name', 'nodejs.gc.type', 'jvm.gc.name', 'jvm.gc.action',
     'jvm.memory.type', 'jvm.memory.pool.name', 'dotnet.gc.heap.generation', 'go.memory.type',
 ] as const;
@@ -330,9 +332,10 @@ function metricDimensions(values: Record<string, TelemetryValue>): MetricDimensi
         if (typeof value === 'string') selected[key] = redactBugReportSensitiveText(value);
         else if (typeof value === 'boolean' || typeof value === 'number') selected[key] = value;
     }
-    if (selected['http.request.method'] === undefined && selected['http.method'] !== undefined) selected['http.request.method'] = selected['http.method']!;
+    const { method, legacyMethod } = httpMetricRouteDimensions;
+    if (selected[method] === undefined && selected[legacyMethod] !== undefined) selected[method] = selected[legacyMethod];
     if (selected['http.response.status_code'] === undefined && selected['http.status_code'] !== undefined) selected['http.response.status_code'] = selected['http.status_code']!;
-    delete selected['http.method'];
+    delete selected[legacyMethod];
     delete selected['http.status_code'];
     return selected;
 }
@@ -380,7 +383,8 @@ function metricPoint(value: unknown, metadata: Omit<NormalizedMetricPoint, 'metr
 function normalizeMetricsEnvelope(input: Record<string, unknown>): NormalizedTelemetryBatch {
     const metrics: NormalizedMetricPoint[] = [];
     const unsupportedTypes = new Set<string>();
-    let rejectedRecords = 0;
+    let invalidRecords = 0;
+    let unsupportedMetricPoints = 0;
     for (const rawResource of list(input.resourceMetrics)) {
         const resource = record(rawResource);
         const resourceAttributes = resource.resource === undefined ? undefined : record(resource.resource).attributes;
@@ -400,8 +404,11 @@ function normalizeMetricsEnvelope(input: Record<string, unknown>): NormalizedTel
                 const supported = ['gauge', 'sum', 'histogram'].filter(key => metric[key] !== undefined);
                 const unsupported = ['exponentialHistogram', 'summary'].filter(key => metric[key] !== undefined);
                 if (supported.length !== 1 || unsupported.length) {
-                    for (const key of unsupported) unsupportedTypes.add(key);
-                    for (const key of [...supported, ...unsupported]) rejectedRecords += list(record(metric[key]).dataPoints).length;
+                    for (const key of unsupported) {
+                        unsupportedTypes.add(key);
+                        unsupportedMetricPoints += list(record(metric[key]).dataPoints).length;
+                    }
+                    for (const key of supported) invalidRecords += list(record(metric[key]).dataPoints).length;
                     continue;
                 }
                 const metricType = supported[0] as 'gauge' | 'sum' | 'histogram';
@@ -410,7 +417,7 @@ function normalizeMetricsEnvelope(input: Record<string, unknown>): NormalizedTel
                 if (dataPoints.length === 0) continue;
                 const name = text(metric.name);
                 if (!name || (data.isMonotonic !== undefined && typeof data.isMonotonic !== 'boolean')) {
-                    rejectedRecords += dataPoints.length;
+                    invalidRecords += dataPoints.length;
                     continue;
                 }
                 let temporality: NormalizedMetricPoint['temporality'];
@@ -418,7 +425,7 @@ function normalizeMetricsEnvelope(input: Record<string, unknown>): NormalizedTel
                     temporality = metricType === 'gauge' ? 'unspecified' : metricTemporality(data.aggregationTemporality);
                 } catch (error) {
                     if (!(error instanceof OtlpDecodeError)) throw error;
-                    rejectedRecords += dataPoints.length;
+                    invalidRecords += dataPoints.length;
                     continue;
                 }
                 const metricBase = {
@@ -435,12 +442,12 @@ function normalizeMetricsEnvelope(input: Record<string, unknown>): NormalizedTel
                 for (const point of dataPoints) {
                     try {
                         metrics.push(metricPoint(point, metricBase, metricType, isMonotonic));
-                    } catch (error) { if (!(error instanceof OtlpDecodeError)) throw error; rejectedRecords += 1; }
+                    } catch (error) { if (!(error instanceof OtlpDecodeError)) throw error; invalidRecords += 1; }
                 }
             }
         }
     }
-    return { signal: 'metrics', spans: [], logs: [], metrics, rejectedRecords,
+    return { signal: 'metrics', spans: [], logs: [], metrics, invalidRecords, unsupportedMetricPoints,
         ...(unsupportedTypes.size ? { rejectionMessage: `Unsupported OTLP metric types: ${[...unsupportedTypes].join(', ')}` } : {}) };
 }
 
@@ -449,7 +456,7 @@ export function normalizeOtlpEnvelope(signal: OtlpSignal, envelope: unknown, nor
     if (signal === 'metrics') return normalizeMetricsEnvelope(input);
     const spans: NormalizedSpan[] = [];
     const logs: NormalizedLog[] = [];
-    let rejectedRecords = 0;
+    let invalidRecords = 0;
     for (const resourceValue of list(input[signal === 'traces' ? 'resourceSpans' : 'resourceLogs'])) {
         const resource = record(resourceValue);
         const resourceAttributes = resource.resource === undefined ? {} : attributes(record(resource.resource).attributes);
@@ -463,10 +470,10 @@ export function normalizeOtlpEnvelope(signal: OtlpSignal, envelope: unknown, nor
                     else logs.push(log(item, identity, scopeName));
                 } catch (error) {
                     if (!(error instanceof OtlpDecodeError)) throw error;
-                    rejectedRecords += 1;
+                    invalidRecords += 1;
                 }
             }
         }
     }
-    return { signal, spans, logs, rejectedRecords };
+    return { signal, spans, logs, invalidRecords };
 }

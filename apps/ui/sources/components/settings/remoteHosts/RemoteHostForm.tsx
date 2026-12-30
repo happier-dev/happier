@@ -7,6 +7,7 @@ import { Switch } from '@/components/ui/forms/Switch';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { t } from '@/text';
 import { randomUUID } from '@/platform/randomUUID';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { parseSshTarget, buildSshTarget } from '@happier-dev/protocol/ssh/sshTarget';
 
 import { SshCredentialsFields, type SshCredentialsDraft } from '@/components/ssh/SshCredentialsFields';
@@ -17,6 +18,7 @@ import { useConfiguredSshHostSuggestions } from '@/components/ssh/useConfiguredS
 import type { SystemTaskRunner } from '@/components/systemTasks/types';
 
 import type { RemoteHost, RemoteHostAuthMode } from '@/sync/domains/remoteHosts/remoteHostModel';
+import { canPublishCatalogReceipt } from '@/sync/store/settings/wholeCatalogReceiptOrdering';
 import type { RemoteHostLocalOverrides } from '@/sync/domains/remoteHosts/remoteHostLocalOverrides';
 
 function toSshDraft(remoteHost: RemoteHost | null, overrides: RemoteHostLocalOverrides | null): SshCredentialsDraft {
@@ -66,7 +68,7 @@ export type RemoteHostCredentialChanges = Readonly<{
     identityPrivateKey?: RemoteHostCredentialChange;
 }>;
 export type RemoteHostSavePayload = Readonly<{ remoteHost: RemoteHost; localOverrides: RemoteHostLocalOverrides | null;
-    credentialChanges?: RemoteHostCredentialChanges }>;
+    expectedRevision: number | 'absent' | null; credentialChanges?: RemoteHostCredentialChanges }>;
 
 /**
  * The one editor of a remote host, for a new host (draft) and a saved one: its name, how to reach it
@@ -75,12 +77,13 @@ export type RemoteHostSavePayload = Readonly<{ remoteHost: RemoteHost; localOver
  */
 export function useRemoteHostEditor(props: Readonly<{
     remoteHost: RemoteHost | null;
+    catalogRevision: number | 'absent' | null;
     localOverrides: RemoteHostLocalOverrides | null;
     secretMaterialAllowed: boolean;
 }>) {
     const [state, setState] = React.useState<RemoteHostDraftState>(() => initialDraftState(props.remoteHost, props.localOverrides));
-    const [baseline, setBaseline] = React.useState(() => ({ draft: state, remoteHost: props.remoteHost }));
-    const existing = props.remoteHost ?? baseline.remoteHost;
+    const [baseline, setBaseline] = React.useState(() => ({ draft: state, remoteHost: props.remoteHost, revision: props.catalogRevision }));
+    const existing = baseline.remoteHost;
     const draftIdentityRef = React.useRef<{ existingId: string | null; id: string | null }>({ existingId: existing?.id ?? null, id: null });
     if (draftIdentityRef.current.existingId !== (existing?.id ?? null)) {
         draftIdentityRef.current = { existingId: existing?.id ?? null, id: null };
@@ -92,6 +95,21 @@ export function useRemoteHostEditor(props: Readonly<{
     const localDirty = state.sshConfigFilePath !== baseline.draft.sshConfigFilePath
         || state.sshDraft.identityFilePath !== baseline.draft.sshDraft.identityFilePath;
     const dirty = accountDirty || localDirty;
+    if (props.catalogRevision !== null && props.catalogRevision !== baseline.revision
+        && canPublishCatalogReceipt({ current: true, revision: props.catalogRevision, retainedRevision: baseline.revision ?? undefined })) {
+        if (!dirty) {
+            const draft = initialDraftState(props.remoteHost, {
+                identityFilePath: baseline.draft.sshDraft.identityFilePath,
+                sshConfigFilePath: baseline.draft.sshConfigFilePath,
+            });
+            setBaseline({ draft, remoteHost: props.remoteHost, revision: props.catalogRevision });
+            setState(draft);
+        } else if (baseline.remoteHost?.name === props.remoteHost?.name
+            && sameStrictJsonValue(baseline.remoteHost?.ssh, props.remoteHost?.ssh, { omitUndefinedObjectMembers: true })) {
+            // Keep the draft and carry forward metadata written by other host operations.
+            setBaseline({ ...baseline, remoteHost: props.remoteHost, revision: props.catalogRevision });
+        }
+    }
     const valid = state.name.trim().length > 0 && isSshCredentialsDraftReady(state.sshDraft);
 
     const buildSavePayload = React.useCallback((): RemoteHostSavePayload | null => {
@@ -102,7 +120,7 @@ export function useRemoteHostEditor(props: Readonly<{
         const existingIdentityPrivateKeyRef = existing?.ssh.identityPrivateKeySecretRef ?? null;
         const sshAuthMode = normalizeRemoteHostAuthMode(state.sshDraft.authMode);
         const target = buildSshTarget({ username: state.sshDraft.username.trim(), host: state.sshDraft.host.trim() });
-        const passwordRaw = String(state.sshDraft.password ?? '').trim();
+        const passwordRaw = state.sshDraft.password;
         const privateKeyRaw = String(state.privateKeyMaterialDraft ?? '').trim();
         const credentialChanges: RemoteHostCredentialChanges = effectiveSecretMaterialAllowed ? {
             ...(state.savePassword
@@ -137,11 +155,14 @@ export function useRemoteHostEditor(props: Readonly<{
                 ...(identityFilePath ? { identityFilePath } : {}),
             }
             : null;
-        return { remoteHost, localOverrides, ...(Object.keys(credentialChanges).length ? { credentialChanges } : {}) };
-    }, [draftIdentity, existing, props.secretMaterialAllowed, state, valid]);
+        return { remoteHost, localOverrides, expectedRevision: baseline.revision, ...(Object.keys(credentialChanges).length ? { credentialChanges } : {}) };
+    }, [baseline.revision, draftIdentity, existing, props.secretMaterialAllowed, state, valid]);
 
     /** Marks the acknowledged draft saved and removes transient credential material. */
-    const markSaved = React.useCallback((options: Readonly<{ localOverridesSaved?: boolean; remoteHost?: RemoteHost }> = {}) => {
+    const markSaved = React.useCallback((options: Readonly<{
+        localOverridesSaved: boolean;
+        account?: Readonly<{ host: RemoteHost; revision: number }>;
+    }>) => {
         const acknowledged = {
             ...state,
             privateKeyMaterialDraft: '',
@@ -161,8 +182,12 @@ export function useRemoteHostEditor(props: Readonly<{
         }));
         // The committed host, including its actual SavedSecret references,
         // belongs to this submitted baseline even while a new page stays open.
-        setBaseline({ draft: acknowledged, remoteHost: options.remoteHost ?? existing });
-    }, [baseline, existing, state]);
+        setBaseline({
+            draft: acknowledged,
+            remoteHost: options.account?.host ?? baseline.remoteHost,
+            revision: options.account?.revision ?? baseline.revision,
+        });
+    }, [baseline, state]);
     const discard = React.useCallback(() => setState(baseline.draft), [baseline]);
 
     return { state, setState, dirty, accountDirty, localDirty, valid, buildSavePayload, markSaved, discard } as const;
@@ -191,7 +216,8 @@ export const RemoteHostEditorSections = React.memo(function RemoteHostEditorSect
         setState((current) => ({
             ...current,
             sshDraft: applyConfiguredSshHostSuggestionToDraft(current.sshDraft, suggestion),
-            ...(suggestion.source === 'ssh-config' && suggestion.sourcePath ? { sshConfigFilePath: suggestion.sourcePath } : {}),
+            // Earlier versions saved the file an alias stands in. That skips the rest of the person's SSH config.
+            ...(suggestion.source === 'ssh-config' && suggestion.sourcePath === current.sshConfigFilePath ? { sshConfigFilePath: '' } : {}),
         }));
     }, [setState]);
 

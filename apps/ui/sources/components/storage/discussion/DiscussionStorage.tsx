@@ -7,6 +7,7 @@ import { useLocalSearchParams, useRouter, type Href } from '@/components/appShel
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useStorageInventoryRead, type ArtifactActionFailure, type StorageInventoryRead } from '@/components/artifacts/artifactActionsClient';
 import { buildDiscussionRouteHref, buildDiscussionsRouteHref } from '@/components/discussions/discussionRoutes';
+import { UnavailableDestinationPage } from '@/components/navigation/UnavailableDestinationPage';
 import { presentStorageFootprint } from '@/components/storage/storageFootprint';
 import { useRemoveDiscussionFile } from '@/components/storage/useRemoveDiscussionFile';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -17,7 +18,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { decodeBase64 } from '@/encryption/base64';
 import { Modal } from '@/modal';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { readRegisteredDiscussionRepository } from '@/sync/ops/discussions/discussionRepositoryRegistry';
 import type { DiscussionRepository } from '@/sync/ops/discussions/discussionRepository';
@@ -225,8 +226,6 @@ function storageParentHref(serverId: string | null, discussionId: string | null)
         : buildDiscussionsRouteHref({ serverId })) as Href;
 }
 
-const NO_SERVER_IDS: readonly string[] = [];
-
 /**
  * The phone's Storage page for one Discussion (lab scene 5 A, phone), pushed from the Discussion's "…" or its Details
  * surface: the same view, scoped by the route's Home and Discussion, one scoped read per page.
@@ -250,12 +249,15 @@ export function DiscussionStorageRoute(): React.ReactElement {
 function DiscussionStorageRouteBody({ serverId, discussionId, navigationTitle }: Readonly<{
     serverId: string | null; discussionId: string | null; navigationTitle?: string;
 }>) {
-    const serverIds = React.useMemo(() => serverId ? [serverId] : NO_SERVER_IDS, [serverId]);
-    const bindings = useServerCredentialAccountScopeBindings(serverIds);
-    const scope = [...bindings.values()][0]?.scope ?? null;
-    if (!scope || !discussionId) {
+    const { binding, resolution } = useServerCredentialAccountScopeBinding(serverId);
+    if (discussionId && resolution.kind === 'resolving') {
         return <DiscussionStorageView presentation="page" navigationTitle={navigationTitle} totalBytes={null} accountTotalBytes={null} files={[]} onRemove={noop} />;
     }
+    if (!binding || !discussionId) {
+        return <UnavailableDestinationPage testID="discussion-storage-unavailable" title={t('common.unavailable')}
+            fallbackHref={storageParentHref(binding?.scope.serverId ?? null, null)} />;
+    }
+    const { scope } = binding;
     const repository = readRegisteredDiscussionRepository(scope, { serverId: scope.serverId });
     return repository
         ? <DiscussionStorageLoadedPage scope={scope} discussionId={discussionId} repository={repository} navigationTitle={navigationTitle} />

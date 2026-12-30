@@ -44,6 +44,16 @@ it('shows a verified Community listing in Discover and both exact listing views'
     const ordinary: RegistryItemSummaryV1 = { ...verified, itemId: 'moonrise', title: 'Moonrise', publisher: { name: 'Another author' } };
     const listingUrl = new URL(communityIndexListingUrlV1(catalogUrl, verified.itemId));
     listingUrl.searchParams.set('creatorProfile', '1');
+    listingUrl.searchParams.set('workflowPreview', '1');
+    const avatarUrl = 'https://profiles.example.test/release-author.png';
+    const expectAvatarFallback = (surface: string) => {
+        const byline = document.querySelector(`${surface} .store-byline`);
+        const avatar = byline?.querySelector('img');
+        expect(avatar?.getAttribute('src')).toBe(avatarUrl);
+        avatar?.dispatchEvent(new Event('error'));
+        expect(byline?.querySelector('img')).toBeNull();
+        expect(byline?.querySelector('[aria-hidden="true"]')?.textContent).toBe('RA');
+    };
     const exactVersion = communityIndexVersionUrlV1(catalogUrl, verified.itemId, verified.version);
     const payload = freezeRegistryWorkflowV1({
         version: verified.version,
@@ -55,14 +65,14 @@ it('shows a verified Community listing in Discover and both exact listing views'
     expect(payload).not.toBeNull();
     vi.stubGlobal('fetch', async (url: string) => {
         if (url === '/r11/data/store/index.json') {
-            return Response.json({ kinds: {}, sources: {}, items: [], total: 0, featured: [], jobs: [], discoveryCopy: {} });
+            return Response.json({ kinds: {}, sources: {}, items: [], total: 0, pageSize: 1, featured: [], jobs: [], discoveryCopy: {} });
         }
         if (url === catalogUrl) {
             return Response.json({ v: 1, kind: 'happier-catalog', items: [{ summary: verified }, { summary: ordinary }] });
         }
         if (url === listingUrl.href) {
             return Response.json({ status: 'live', summary: verified, markdownDescription: '', galleryKeys: [], cover: null,
-                creatorAccountId: null, versions: [{ version: verified.version, changelog: null, createdAt: 1 }] });
+                creatorAccountId: 'publisher', creatorProfile: { profileUrl: 'https://profiles.example.test/@release_author', avatarUrl }, versions: [{ version: verified.version, changelog: null, createdAt: 1 }] });
         }
         if (url === exactVersion) return Response.json({ summary: verified, payload, fetchedAt: 1 });
         throw new Error(`Unexpected Store request ${url}`);
@@ -78,11 +88,36 @@ it('shows a verified Community listing in Discover and both exact listing views'
     await vi.waitFor(() => expect(row('starlight')?.textContent).toContain('Starlight'));
     expect(row('starlight')?.querySelector('.v')?.textContent).toBe('Verified');
     expect(row('moonrise')?.querySelector('.v')).toBeNull();
+    const filter = Array.from(document.querySelectorAll('button')).find(button => button.textContent === 'Verified creators');
+    expect(filter).toBeDefined();
+    filter!.click();
+    expect(filter?.getAttribute('aria-pressed')).toBe('true');
+    expect(row('starlight')).not.toBeNull();
+    expect(row('moonrise')).toBeNull();
+
+    document.querySelector<HTMLButtonElement>('[data-kinds] [data-kind="workflow"]')!.click();
+    await vi.waitFor(() => expect(document.querySelector('[data-more]')).not.toBeNull());
+    document.querySelector<HTMLButtonElement>('[data-more]')!.click();
+    await vi.waitFor(() => expect(document.querySelector('[data-more]')).toBeNull());
+    expect(row('starlight')).not.toBeNull();
+    expect(row('moonrise')).toBeNull();
+    document.querySelector<HTMLButtonElement>('[data-kinds] [data-kind="all"]')!.click();
+
+    const input = document.querySelector<HTMLInputElement>('#q')!;
+    input.value = 'Moonrise';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(document.querySelector('[data-view] .row')).toBeNull();
+    filter!.click();
+    expect(document.querySelector('[data-view] .row')?.textContent).toContain('Moonrise');
+    input.value = '';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
 
     open('#item-community-starlight');
     await vi.waitFor(() => expect(document.querySelector('[data-sheet] .id__meta .v')?.textContent).toBe('Verified'));
+    expectAvatarFallback('[data-sheet]');
     const pageLink = document.querySelector<HTMLAnchorElement>('[data-sheet] [data-open-page]');
     expect(pageLink?.hash).toBe('#page-community-starlight');
     open(pageLink!.hash);
     await vi.waitFor(() => expect(document.querySelector('[data-page] .lp__sub .v')?.textContent).toBe('Verified'));
+    expectAvatarFallback('[data-page]');
 });

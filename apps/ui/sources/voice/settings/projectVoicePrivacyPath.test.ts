@@ -94,6 +94,15 @@ describe('projectVoicePrivacyPath', () => {
     expect(projectVoiceStackPrivacy(buildLocalVoiceConversationSteps(sameDevice, MACHINE))).toEqual({ kind: 'device_speech' });
   });
 
+  it.each([
+    { hear: 'happier.voice.google/gemini-stt', speak: 'device', service: 'Gemini' },
+    { hear: 'device', speak: 'happier.voice.google/google-cloud-tts', service: 'Google Cloud' },
+  ])('summarizes both speech policies with $service and Device speech', ({ hear, speak, service }) => {
+    const voice = localVoice({ provider: hear }, { provider: speak });
+    const steps = buildLocalVoiceConversationSteps(voice, MACHINE);
+    expect(projectVoiceStackPrivacy(steps)).toEqual({ kind: 'device_speech', cloudService: expect.stringContaining(service) });
+  });
+
   it('summarizes Your own stack as hybrid while audio stays on your machines, naming where it stays', () => {
     const base = readLocalConversationVoiceSettings(voiceSettingsDefaults);
     const onMachine = localVoice(

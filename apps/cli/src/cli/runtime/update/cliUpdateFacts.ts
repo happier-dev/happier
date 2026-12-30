@@ -9,7 +9,7 @@ import {
   resolveManagedCliToolNameForRing,
 } from '@happier-dev/cli-common/firstPartyRuntime';
 import { readCachedCliUpdateState, resolveNpmPackageNameOverride } from '@happier-dev/cli-common/update';
-import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import { getReleaseRingPublicLabel, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 
 import { configuration } from '@/configuration';
 
@@ -41,7 +41,7 @@ function resolveRunningCliInstallSource(params: Readonly<{
   })) {
     return { installSource: 'managed', installedVersion: currentVersionId };
   }
-  const origin = resolveRunningCliPackageManagerOrigin(params);
+  const origin = resolveRunningCliPackageManagerOrigin(params, params.publicReleaseRing);
   return origin
     ? { installSource: origin.kind, packageManagerCommand: origin.updateCommand }
     : { installSource: 'other', packageManagerCommand: null };
@@ -62,9 +62,9 @@ export function resolveRunningCliPackageManagerOrigin(params: Readonly<{
   invokedPath: string;
   execPath: string;
   npmPackageName: string;
-}>): Extract<HappierCliOrigin, { kind: 'npm' | 'brew' }> | null {
+}>, publicReleaseRing: PublicReleaseRingId = 'stable'): Extract<HappierCliOrigin, { kind: 'npm' | 'brew' }> | null {
   for (const candidate of [params.invokedPath, params.execPath]) {
-    const origin = describeHappierCliOrigin(candidate);
+    const origin = describeHappierCliOrigin(candidate, publicReleaseRing);
     // An origin counts only when it is this CLI's own: its npm package, or a keg of its formula
     // (not whatever launched it, e.g. Homebrew's Node at `Cellar/node/<version>/bin/node`).
     if (
@@ -87,7 +87,7 @@ export function resolveRunningCliPackageManagerOrigin(params: Readonly<{
  */
 export function readCliUpdateFacts(params: Readonly<{
   homeDir: string;
-  publicReleaseRing: Exclude<PublicReleaseRingId, 'alpha'>;
+  publicReleaseRing: PublicReleaseRingId;
   currentVersion: string;
   execPath: string;
   invokedPath: string;
@@ -111,7 +111,7 @@ export function readCliUpdateFacts(params: Readonly<{
   return {
     currentVersion: params.currentVersion,
     latestVersion: cached?.latestVersion ?? null,
-    channel: params.publicReleaseRing === 'publicdev' ? 'dev' : params.publicReleaseRing,
+    channel: getReleaseRingPublicLabel(params.publicReleaseRing),
     installSource: installation.installSource,
     updateCommand: managed ? `${resolveManagedCliToolNameForRing(params.publicReleaseRing)} self update` : installation.packageManagerCommand,
     canUpdateRemotely: managed,
@@ -131,8 +131,6 @@ export function resolveThisCliNpmPackageName(): string {
 /** The running CLI's own K5 facts. */
 export function readCliUpdateFactsForThisCli(): CliUpdateFacts | undefined {
   const ring = configuration.publicReleaseRing;
-  // The shared K5 wire schema has no alpha value. Local CLI updates use the release catalog.
-  if (ring === 'alpha') return undefined;
   return readCliUpdateFacts({
     homeDir: configuration.happyHomeDir,
     publicReleaseRing: ring,

@@ -4,7 +4,7 @@ import { ApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/approva
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import * as admission from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 
-import { createAccountNoticeArtifactFixture, createUsageNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
+import { createAccountNoticeArtifactFixture, createUsageNoticeArtifactFixture, usageNoticeFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { createStore } from 'zustand/vanilla';
 import { createArtifactsDomain, type ArtifactsDomain } from '@/sync/store/domains/artifacts';
@@ -46,6 +46,33 @@ const signInNotice = (signInId: string, readAt?: number) => ({ type: 'update' as
     source: { kind: 'host' as const, topic: 'account_sign_in' as const }, ...(readAt ? { readAt } : {}) });
 
 describe('admitted Inbox Artifact projection', () => {
+    it('isolates an unknown Account notice source even when it has a readable header title', () => {
+        const known = createAccountNoticeArtifactFixture({ id: 'existing-notice' });
+        const unknown = createAccountNoticeArtifactFixture({ id: 'newer-home' });
+        const source = { kind: 'host', topic: 'not_yet_known_to_this_app' };
+        const rawHeader = { ...unknown.header, source, title: 'A title from a newer Home' };
+        const body = JSON.stringify({ v: 1, type: 'update', resolved: false, source });
+        const store = createStore<ArtifactsDomain>((set, get) => createArtifactsDomain({ set, get }));
+        store.getState().applyArtifacts([known, { ...unknown, rawHeader, body, title: rawHeader.title }]);
+
+        const inbox = projectInboxArtifactItems(store.getState().artifactInboxOrder, 'account-a');
+        expect(inbox.openAccountNotices.map(entry => entry.artifact.id)).toEqual([known.id]);
+        expect(inbox.count).toBe(1);
+    });
+
+    it('keeps recipient reminders on the allowance notices shown in Updates', () => {
+        const remindAt = 10_000;
+        const artifact = createAccountNoticeArtifactFixture({ header: {
+            source: { kind: 'host', topic: 'connected_service_usage' },
+            page: undefined, notice: usageNoticeFixture, remindAt,
+        } });
+        const store = createStore<ArtifactsDomain>((set, get) => createArtifactsDomain({ set, get }));
+        store.getState().applyArtifacts([artifact]);
+
+        expect(projectInboxArtifactItems(store.getState().artifactInboxOrder, 'account-a').openUsageNotices)
+            .toMatchObject([{ artifact: { id: artifact.id }, header: { notice: usageNoticeFixture, remindAt } }]);
+    });
+
     it('separates Needs-you notices from unread Updates and follows reminder and notice changes', () => {
         const now = 10_000;
         const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
@@ -151,7 +178,7 @@ describe('admitted Inbox Artifact projection', () => {
         const store = createStore<ArtifactsDomain>((set, get) => createArtifactsDomain({ set, get }));
         store.getState().addArtifact(open);
         const select = () => projectInboxArtifactItems(store.getState().artifactInboxOrder, 'account-a').count;
-        const admit = vi.spyOn(admission, 'approvalArtifactBodyMatchesHeaderV1');
+        const admit = vi.spyOn(admission, 'readApprovalArtifactAdmissionV1');
         try {
             expect(select()).toBe(1);
             const entries = store.getState().artifactInboxEntries;

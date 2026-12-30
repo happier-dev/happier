@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { readUsageLimitIssueFailureIdentity, SessionUsageLimitRecoveryResumePromptModeV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { readUsageLimitIssueFailureIdentity, SessionSharedUsageLimitWaitV1Schema, SessionUsageLimitRecoveryResumePromptModeV1Schema, type SessionSharedUsageLimitWaitV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { sameProviderAccountUsageResetClock } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
 import type { SessionUsageLimitRecoveryResumePromptModeV1 } from '@happier-dev/protocol';
 
@@ -15,6 +15,7 @@ import {
 import {
   normalizeConnectedServiceRuntimeAuthRecoveryProjection,
   type ConnectedServiceRuntimeAuthRecoveryProjection,
+  type ConnectedServiceRuntimeAuthRecoveryTranscriptEventV1,
 } from './projection/connectedServiceRuntimeAuthRecoveryProjection';
 import { sanitizeConnectedServiceRuntimeFailureClassification } from './sanitizeConnectedServiceRuntimeFailureClassification';
 import type { ConnectedServiceRuntimeFailureClassification } from './types';
@@ -26,12 +27,16 @@ type RuntimeAuthFailureNotifyBody = Readonly<{
   switchesThisTurn?: number;
   resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
   classification: unknown;
+  modelSourceFailure?: Readonly<{ runtimeIssueFingerprint: string; turnId: string }>;
   requestedSwitch?: true;
   usageLimitContinuation?: true;
+  inputLocalId?: string;
 }>;
 
 type RuntimeAuthFailureNotifyOptions = Readonly<{
   timeoutMs?: number | null;
+  signal?: AbortSignal;
+  onJsonLine?: (value: unknown) => void;
 }>;
 
 type RuntimeAuthFailureNotify = (
@@ -141,8 +146,13 @@ export async function reportConnectedServiceRuntimeAuthFailureToDaemon(input: Re
   switchesThisTurn?: number;
   resumePromptMode?: unknown;
   classification: unknown;
+  modelSourceFailure?: Readonly<{ runtimeIssueFingerprint: string; turnId: string }>;
   requestedSwitch?: true;
   usageLimitContinuation?: true;
+  inputLocalId?: string;
+  signal?: AbortSignal;
+  onScopedWaitScheduled?: (event: ConnectedServiceRuntimeAuthRecoveryTranscriptEventV1, attemptId: string) => void;
+  onScopedWaitPresentation?: (wait: SessionSharedUsageLimitWaitV1 | null, attemptId: string) => void;
   notify?: RuntimeAuthFailureNotify;
   logger?: RuntimeAuthFailureLogger;
   logPrefix?: string;
@@ -163,22 +173,45 @@ export async function reportConnectedServiceRuntimeAuthFailureToDaemon(input: Re
       ...(resumePromptMode ? { resumePromptMode } : {}),
     };
   }
+  const reportedServiceId = sanitizedClassification.serviceId;
   const reportBody: RuntimeAuthFailureNotifyBody = {
     reportId: input.createReportId?.() ?? `runtime-auth-report:${randomUUID()}`,
     sessionId: input.sessionId,
     switchesThisTurn: input.switchesThisTurn ?? 0,
     ...(resumePromptMode ? { resumePromptMode } : {}),
     classification: sanitizedClassification,
+    ...(input.modelSourceFailure ? { modelSourceFailure: input.modelSourceFailure } : {}),
     ...(input.requestedSwitch ? { requestedSwitch: true as const } : {}),
     ...(input.usageLimitContinuation ? { usageLimitContinuation: true as const } : {}),
+    ...(input.inputLocalId ? { inputLocalId: input.inputLocalId } : {}),
   };
 
   async function performReport(): Promise<ConnectedServiceRuntimeAuthFailureDaemonReport> {
     try {
       const report = await notify(reportBody, {
         timeoutMs: CONNECTED_SERVICE_RUNTIME_AUTH_FAILURE_REPORT_TIMEOUT_MS,
+        ...(input.signal ? { signal: input.signal } : {}),
+        ...(input.onScopedWaitScheduled || input.onScopedWaitPresentation ? { onJsonLine(value: unknown) {
+          const frame = readRecord(value);
+          const receipt = readRuntimeAuthRecoveryReceipt(frame?.recoveryReceipt);
+          if (receipt?.reportId !== reportBody.reportId) return;
+          if (input.onScopedWaitPresentation && frame?.ok === true) {
+            const wait = SessionSharedUsageLimitWaitV1Schema.safeParse(frame.scopedWaitPresentation);
+            if (wait.success && wait.data.runtimeAuthRecoveryAttemptId === receipt.attemptId) {
+              input.onScopedWaitPresentation(wait.data, receipt.attemptId);
+            } else if (frame.scopedWaitPresentation === null) {
+              input.onScopedWaitPresentation(null, receipt.attemptId);
+            }
+          }
+          if (input.onScopedWaitScheduled) {
+            const projection = normalizeConnectedServiceRuntimeAuthRecoveryProjection({ report: value, statusNote: null });
+            if (projection.transcriptEvent?.status === 'retry_scheduled') {
+              input.onScopedWaitScheduled(projection.transcriptEvent, receipt.attemptId);
+            }
+          }
+        } } : {}),
       });
-      const statusNote = resolveConnectedServiceRuntimeAuthFailureStatusMessage(report);
+      const statusNote = resolveConnectedServiceRuntimeAuthFailureStatusMessage(report, reportedServiceId);
       const projection = normalizeConnectedServiceRuntimeAuthRecoveryProjection({
         report,
         statusNote,

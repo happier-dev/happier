@@ -430,6 +430,11 @@ export function createIngressSupervisor(
                 const unchanged = current !== undefined && (schedule.durablePush
                   ? current.desiredKey === schedule.desiredKey
                   : current.revision === schedule.revision);
+                if (unchanged) {
+                  // The active poll retains this object to publish its deadline.
+                  Object.assign(current, schedule);
+                  continue;
+                }
                 const input: WatchedPollInput = current?.input ?? {};
                 const observation = current?.observation ?? collection.watch({
                   ...POLL_INPUT_INDEX, prefixes: pollInputPrefixes(connectionId),
@@ -445,8 +450,7 @@ export function createIngressSupervisor(
                   input.pending = notice;
                   wake.wake();
                 });
-                const next = unchanged ? { ...current, ...schedule } : { ...schedule, input, observation, deadline: 0 };
-                pollDeadlines.set(connectionId, next);
+                pollDeadlines.set(connectionId, { ...schedule, input, observation, deadline: 0 });
               }
             }
             const pollInputs = new Map<string, {

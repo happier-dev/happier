@@ -1,14 +1,13 @@
 import { EventEmitter } from 'node:events';
+import { join } from 'node:path';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { projectPath } from '@/projectPath';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 
-const spawnMock = vi.fn((..._args: any[]) => ({ unref() {} }));
-const resolveDaemonLaunchSpecMock = vi.fn(async (..._args: any[]) => ({
-  filePath: '/usr/bin/node',
-  args: ['--no-warnings', '--no-deprecation', '/opt/happier/package-dist/index.mjs', 'daemon', 'start-sync'],
-}));
+const spawnMock = vi.fn((..._args: any[]) => ({ pid: 123, unref() {} }));
+const installedEntrypoint = '/opt/happier/package-dist/index.mjs';
 const systemdScopeMocks = vi.hoisted(() => ({
   execFileWithDeadline: vi.fn(async () => ({ stdout: '', stderr: '' })),
   selfCgroup: '0::/user.slice/user-501.slice/session-3.scope\n',
@@ -29,23 +28,30 @@ vi.mock('child_process', () => ({
   spawn: (...args: any[]) => spawnMock(...args),
 }));
 
-vi.mock('./resolveDaemonLaunchSpec', () => ({
-  resolveDaemonLaunchSpec: (...args: any[]) => resolveDaemonLaunchSpecMock(...args),
-}));
-
 vi.mock('@happier-dev/cli-common/process', async (importOriginal) => ({
   ...await importOriginal<typeof import('@happier-dev/cli-common/process')>(),
   execFileWithDeadline: systemdScopeMocks.execFileWithDeadline,
 }));
 
 describe('spawnDetachedDaemonStartSync', () => {
-  const envScope = createEnvKeyScope(['HAPPIER_RELEASE_RING', 'HAPPIER_PUBLIC_RELEASE_CHANNEL', 'HAPPIER_HOME_DIR', 'HAPPIER_DAEMON_SERVICE_MANAGED_BY', 'HAPPIER_DAEMON_SERVICE_BUNDLE_ID', 'HAPPIER_DAEMON_SERVICE_AUTOSTART']);
+  const envScope = createEnvKeyScope(['HAPPIER_RELEASE_RING', 'HAPPIER_PUBLIC_RELEASE_CHANNEL', 'HAPPIER_HOME_DIR', 'HAPPIER_DAEMON_SERVICE_MANAGED_BY', 'HAPPIER_DAEMON_SERVICE_BUNDLE_ID', 'HAPPIER_DAEMON_SERVICE_AUTOSTART', 'HAPPIER_CLI_SUBPROCESS_PREFER_TSX', 'HAPPIER_STACK_RUNTIME_STATE_PATH', 'HAPPIER_CLI_SUBPROCESS_DAEMON_DIST_CLOSURE_FINGERPRINT']);
   const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+  const originalArgv = process.argv;
+
+  beforeEach(() => {
+    // The caller is an installed CLI, so the daemon runs from the same entrypoint.
+    process.argv = [process.execPath, installedEntrypoint, 'daemon', 'start'];
+    envScope.patch({
+      HAPPIER_CLI_SUBPROCESS_PREFER_TSX: '0',
+      HAPPIER_STACK_RUNTIME_STATE_PATH: undefined,
+      HAPPIER_CLI_SUBPROCESS_DAEMON_DIST_CLOSURE_FINGERPRINT: undefined,
+    });
+  });
 
   afterEach(() => {
     envScope.restore();
+    process.argv = originalArgv;
     spawnMock.mockClear();
-    resolveDaemonLaunchSpecMock.mockClear();
     systemdScopeMocks.execFileWithDeadline.mockReset();
     systemdScopeMocks.execFileWithDeadline.mockResolvedValue({ stdout: '', stderr: '' });
     systemdScopeMocks.selfCgroup = '0::/user.slice/user-501.slice/session-3.scope\n';
@@ -59,16 +65,16 @@ describe('spawnDetachedDaemonStartSync', () => {
     Object.defineProperty(process, 'platform', { ...originalPlatformDescriptor, value: 'linux' });
     const successorEnv: NodeJS.ProcessEnv = {
       ...process.env,
-      HAPPIER_CLI_SUBPROCESS_DAEMON_DIST_CLOSURE_FINGERPRINT: 'abcdef1234567890',
+      HAPPIER_CLI_SUBPROCESS_PREFER_TSX: '1',
+      HAPPIER_CLI_SUBPROCESS_ENTRYPOINT: undefined,
     };
 
     const mod = await import('./spawnDetachedDaemonStartSync');
     await mod.spawnDetachedDaemonStartSync({ env: successorEnv });
 
-    expect(resolveDaemonLaunchSpecMock).toHaveBeenCalledWith(
-      ['daemon', 'start-sync'],
-      successorEnv,
-    );
+    const [, args] = spawnMock.mock.calls[0] as any[];
+    expect(args).toContain(join(projectPath(), 'src', 'index.ts'));
+    expect(args).not.toContain(installedEntrypoint);
   });
 
   it('launches the Linux daemon in the critical slice before MemoryLow is provisioned', async () => {
@@ -95,10 +101,8 @@ describe('spawnDetachedDaemonStartSync', () => {
       '--quiet',
       '--slice=happier-critical.slice',
       '--',
-      '/usr/bin/node',
-      '--no-warnings',
-      '--no-deprecation',
-      '/opt/happier/package-dist/index.mjs',
+      process.execPath,
+      installedEntrypoint,
       'daemon',
       'start-sync',
     ]);
@@ -175,10 +179,7 @@ describe('spawnDetachedDaemonStartSync', () => {
       });
       return launcherChild as any;
     });
-    resolveDaemonLaunchSpecMock.mockImplementationOnce(async () => ({
-      filePath: 'C:\\hq\\windetachedfix-001\\happier-v0.2.4-windows-x64\\happier.exe',
-      args: ['daemon', 'start-sync'],
-    }));
+    process.argv = [process.execPath, "C:\\Happier Tests\\owner's CLI\\package-dist\\index.mjs", 'daemon', 'start'];
 
     const mod = await import('./spawnDetachedDaemonStartSync');
     let child: Awaited<ReturnType<typeof mod.spawnDetachedDaemonStartSync>> | undefined;
@@ -202,7 +203,9 @@ describe('spawnDetachedDaemonStartSync', () => {
     const script = args[commandIndex + 1] ?? '';
     expect(script).toContain('Start-Process');
     expect(script).toContain('-FilePath');
-    expect(script).toContain('-ArgumentList');
+    expect(script).toContain(
+      `-ArgumentList '"C:\\Happier Tests\\owner''s CLI\\package-dist\\index.mjs" daemon start-sync' -WorkingDirectory`,
+    );
     expect(script).toContain('-WorkingDirectory');
     expect(script).toContain('-WindowStyle Hidden');
     expect(script).toContain('-PassThru');

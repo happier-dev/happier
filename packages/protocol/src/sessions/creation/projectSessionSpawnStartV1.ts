@@ -2,11 +2,11 @@ import type { BackendTargetKeyV2, PersistedBackendTargetRefV2 } from '../../back
 import { buildBackendTargetKeyV2, parseBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 import type { AiLaunchProfile } from '../../profiles/read.js';
 import type { ResolvedRoleV1 } from '../../prompts/roles/rolesV1.js';
-import type { ManagedSessionDefaultsContext } from '../../teams/managedDefaults.js';
+import { isManagedSessionStartChoiceSourceV1, type LeveledSettingNearerLayerV1, type ManagedSessionDefaultsContext } from '../../teams/managedDefaults.js';
 import { getProfileDefaultBackendTarget } from '../../profiles/profileCompatibility.js';
 import { prepareSessionStartV1, projectSessionStartPresetV1, type SessionStartRoutingV1, type SessionStartRowV1 } from './resolveSessionStartV1.js';
 import { resolveSessionModelSelectionInputRefV1 } from '../../providers/selection/v1.js';
-import type { SessionSetupConnectedAccountsV1, SessionStartConnectedServiceFactsV1 } from './sessionStartConnectedServicesV1.js';
+import { readSessionStartConnectedAccountLayersV1, type SessionSetupConnectedAccountsV1, type SessionStartConnectedServiceFactsV1 } from './sessionStartConnectedServicesV1.js';
 import { mergeSessionTeamCredentialBindingIntents } from '../../teams/credentials/sessionBindingIntentV1.js';
 import type { SessionModelSelection } from '../../providers/selection/v2.js';
 import type { SessionExecutionTargetV1 } from './sessionExecutionTargetV1.js';
@@ -17,6 +17,7 @@ import { readAgentSessionCloudLaunchV1, readRetainedProviderSessionIdV1 } from '
 
 export type SessionStartDocumentsV1 = Readonly<{
   preset?: AiLaunchProfile;
+  presetSource?: 'project' | 'personal-project';
   row?: SessionStartRowV1;
   role?: ResolvedRoleV1;
   crewId?: string;
@@ -27,10 +28,10 @@ export function readSessionStartSetupConnectedAccountsV1(
   documents: SessionStartDocumentsV1 | undefined,
 ) {
   const profile = documents?.preset;
-  if (input.connectedServices === null || input.connectedServicesAuthIntent && input.connectedServicesAuthIntent.kind !== 'default') return undefined;
-  const choices = (profile && 'connectedAccounts' in profile ? profile.connectedAccounts : undefined)
-    ?? documents?.row?.connectedAccounts;
-  return input.useOwnAccountForPurpose && choices === undefined ? [] : choices;
+  return readSessionStartConnectedAccountLayersV1(
+    profile && 'connectedAccounts' in profile ? profile.connectedAccounts : undefined,
+    documents?.row?.connectedAccounts, input,
+  );
 }
 
 /**
@@ -76,8 +77,10 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
   documents?: SessionStartDocumentsV1;
   routingFor: ReadSessionStartRoutingV1;
   managed: ManagedSessionDefaultsContext;
+  nearerSettings?: readonly LeveledSettingNearerLayerV1[];
   accountTarget?: SessionStartRoutingV1;
   deferredRouting?: boolean;
+  composerSources?: import('./sessionStartProvenanceV1.js').SessionStartComposerSourcesV1;
   setupConnectedServiceFacts?: SessionStartConnectedServiceFactsV1;
 }>) {
   const { preset: opened, row, role, crewId, parent } = facts.documents ?? {};
@@ -94,6 +97,7 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
     return { ok: false as const, refusal: { code: 'target_unavailable' as const, reason: 'selection_unavailable' as const } };
   }
   const preset = opened && projectSessionStartPresetV1(opened);
+  const place = input.discussionPlacementFallback;
   const prepared = prepareSessionStartV1({
     composer: {
       target: authoredTarget,
@@ -111,11 +115,17 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
       checkout: input.checkoutCreationDraft === undefined ? undefined : input.checkoutCreationDraft ? 'create_worktree' : 'reuse_workspace',
     },
     preset,
+    presetSource: facts.documents?.presetSource,
+    composerSources: facts.composerSources,
     row,
     role: role && { ok: true, selection: role },
     parent: parent && { target: parent.agentTarget && routeTarget(parent.agentTarget), modelSelection: parent.modelSelection, executionTarget: parent.executionTarget, directory: parent.directory },
     managed: facts.managed,
-    account: { target: facts.accountTarget },
+    nearerSettings: facts.nearerSettings,
+    account: {
+      target: facts.accountTarget,
+      ...(place ? { executionTarget: { serverId: place.serverId, machineId: place.machineId }, directory: place.directory } : {}),
+    },
     routingFor: facts.routingFor,
     deferredRouting: facts.deferredRouting,
     initialTriggers: input.initialTriggers,
@@ -123,7 +133,7 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
     projectContext: input.projectContext,
     secretReferences: input.secretReferenceOverlay,
     connectedServiceOverrides: input,
-    useSetupConnectedServices: readSessionStartSetupConnectedAccountsV1(input, facts.documents) !== undefined,
+    setupConnectedAccounts: readSessionStartSetupConnectedAccountsV1(input, facts.documents),
   });
   if (!prepared.ok) return prepared;
   return { ...prepared, complete: (completion: NonNullable<Parameters<typeof prepared.complete>[0]> = {}) => {
@@ -138,7 +148,8 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
       : {}) });
     if (!decision.ok) return decision;
     const { fields, connected } = decision;
-    const { modelSelectionInput: _modelSelectionInput, useOwnAccountForPurpose: _ownAccount, ...authored } = input;
+    const { modelSelectionInput: _modelSelectionInput, useOwnAccountForPurpose: _ownAccount,
+      discussionPlacementFallback: _discussionPlacementFallback, ...authored } = input;
     const automatic = model && modelSelectionRef === null && fields.modelSelection === null;
     const configuration = automatic ? {
       ...fields.configuration,
@@ -155,7 +166,7 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
       configuration: configuration ?? undefined,
       permissionMode: fields.permissionMode,
       // An inherited profile stays with its source: a Team's may only tighten the member's own approvals.
-      approvalProfileId: decision.managed.approvalProfileId.source === 'explicit' ? fields.approvalProfileId : undefined,
+      approvalProfileId: isManagedSessionStartChoiceSourceV1(decision.managed.approvalProfileId.source) ? fields.approvalProfileId : undefined,
       capabilitySelection: fields.capabilitySelection ?? undefined,
       transcriptStorage: fields.transcriptStorage,
       directory: fields.directory,

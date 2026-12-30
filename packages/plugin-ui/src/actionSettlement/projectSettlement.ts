@@ -5,6 +5,7 @@ import { isPluginError, readPluginErrorRequestIdV1 } from '@happier-dev/plugin-s
 import type { PluginUiActionControlExecution } from '@happier-dev/plugin-sdk/ui';
 
 import type { PluginTranslate } from '../environment/translation.js';
+import { isPluginUiAccessDeniedCode } from './accessDenied.js';
 
 type PluginActionFailureAuthorPayloadV1 = ReturnType<typeof readPluginActionFailureAuthorPayload>;
 const StrictJsonValueSchema = defineProtocolJsonValue();
@@ -63,11 +64,11 @@ function readErrorCode(error: unknown): string {
  */
 const REFUSAL_SENTENCES: Readonly<Record<string, readonly [key: string, fallback: string]>> = {
   unavailable: ['happier.plugin-ui.action.error.unavailable', 'This isn\u2019t available right now. Try again in a moment.'],
-  denied: ['happier.plugin-ui.action.error.denied', 'This isn\u2019t allowed here.'],
   expired_resource: ['happier.plugin-ui.action.error.stale', 'This page is out of date. Reopen it and try again.'],
   timeout: ['happier.plugin-ui.action.error.noAnswer', 'No answer came back in time, so it may still finish.'],
   aborted: ['happier.plugin-ui.action.error.noAnswer', 'No answer came back in time, so it may still finish.'],
 };
+const DENIED_SENTENCE = ['happier.plugin-ui.action.error.denied', 'This isn\u2019t allowed here.'] as const;
 const FAILED_SENTENCE = ['happier.plugin-ui.state.error', 'Something went wrong'] as const;
 
 function readAuthoredMessage(message: unknown, code: string): string | undefined {
@@ -77,6 +78,7 @@ function readAuthoredMessage(message: unknown, code: string): string | undefined
 }
 
 function translateRefusal(code: string, translate: PluginTranslate): string {
+  if (isPluginUiAccessDeniedCode(code)) return translate(...DENIED_SENTENCE);
   const [key, fallback] = Object.hasOwn(REFUSAL_SENTENCES, code) ? REFUSAL_SENTENCES[code]! : FAILED_SENTENCE;
   return translate(key, fallback);
 }
@@ -96,11 +98,14 @@ export function projectPluginActionRejectionV1<Result>(error: unknown, translate
       : diagnostic !== null && typeof diagnostic === 'object'
         && Reflect.get(diagnostic, 'code') === CONFIRMATION_DECLINED_CODE);
   const details = (error as { details?: unknown } | null)?.details;
-  const requestId = readPluginErrorRequestIdV1(error);
+  const actionRequestId = (error as { requestId?: unknown } | null)?.requestId;
+  const requestId = typeof actionRequestId === 'string' ? actionRequestId : readPluginErrorRequestIdV1(error);
   const pluginError = isPluginError(error) ? error : undefined;
   const authoredMessage = readAuthoredMessage(pluginError?.data.message ?? (error as { message?: unknown } | null)?.message, code);
   const message = authoredMessage ?? translateRefusal(code, translate);
-  const authored = pluginError ? { success: true as const, data: pluginError.data } : StrictJsonValueSchema.safeParse(error);
+  // A thrown Action failure carries its public payload on the Error's own enumerable fields.
+  const authored = pluginError ? { success: true as const, data: pluginError.data }
+    : StrictJsonValueSchema.safeParse(error && typeof error === 'object' && !Array.isArray(error) ? { ...error } : error);
   const { details: carriedDetails, ...author } = readPluginActionFailureAuthorPayload(authored.success ? authored.data : undefined);
   // Immediate contributed failures carry PluginError data where recorded failures can carry the author details directly.
   const authorPayload = isPluginErrorData(carriedDetails) && carriedDetails.code === code
@@ -137,7 +142,5 @@ export function projectPluginActionControlExecutionV1(
   translate: PluginTranslate,
 ): PluginActionExecution {
   if (execution.ok) return { status: 'success', result: execution.result };
-  const projected = projectPluginActionRejectionV1({ ...execution, code: execution.errorCode, message: execution.error }, translate);
-  if (execution.requestId === undefined || (projected.status !== 'error' && projected.status !== 'outcomeUnknown')) return projected;
-  return { ...projected, requestId: execution.requestId };
+  return projectPluginActionRejectionV1({ ...execution, code: execution.errorCode, message: execution.error }, translate);
 }

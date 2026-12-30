@@ -76,7 +76,7 @@ function StateStage(props: React.PropsWithChildren<Readonly<{ testID?: string }>
 
 export function SimulatorStreamView(props: Readonly<{
     resource: SimulatorDeviceResourceV1;
-    playerState: LiveStreamPlayerDisplayState & Pick<SimulatorPreviewStreamState, 'connectionFailure' | 'avccChunks' | 'onFrameDecoded' | 'onDecoderRecoveryRequired' | 'onDecoderFailure'>;
+    playerState: LiveStreamPlayerDisplayState & Pick<SimulatorPreviewStreamState, 'connectionFailure' | 'avccChunks' | 'onFrameDecoded' | 'onAvccConsumed' | 'onDecoderRecoveryRequired' | 'onDecoderFailure'>;
     controls: SimulatorStreamViewControls;
     /** Reopen the stream; offered on a failed or stopped stream, never on a capture setup problem. */
     onRetry?: () => void;
@@ -87,6 +87,7 @@ export function SimulatorStreamView(props: Readonly<{
     pictureStyle?: StyleProp<ViewStyle>;
     /** The device picture's own size, from the video as it is decoded. */
     onPictureSize?: (size: Readonly<{ width: number; height: number }>) => void;
+    onImageSize?: (width: number, height: number) => void;
     testID: string;
 }>): React.ReactElement {
     const { onPictureSize } = props;
@@ -180,9 +181,10 @@ export function SimulatorStreamView(props: Readonly<{
                     // the decoder and discards the previous device's held frame.
                     key={props.resource.simulatorId}
                     avcc={props.playerState.avccChunks && props.playerState.avccChunks.length > 0
-                        ? { chunks: props.playerState.avccChunks, onDecoded: props.playerState.onFrameDecoded, onRecoveryRequired: props.playerState.onDecoderRecoveryRequired, onFailure: props.playerState.onDecoderFailure, onReconfigured }
+                        ? { chunks: props.playerState.avccChunks, onDecoded: props.playerState.onFrameDecoded, onConsumed: props.playerState.onAvccConsumed, onRecoveryRequired: props.playerState.onDecoderRecoveryRequired, onFailure: props.playerState.onDecoderFailure, onReconfigured }
                         : undefined}
                     state={props.playerState}
+                    onImageSize={props.onImageSize}
                     statusOwnedByHost
                     testID={`${props.testID}-player`}
                 />

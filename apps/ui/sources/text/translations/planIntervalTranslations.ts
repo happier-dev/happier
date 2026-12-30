@@ -35,6 +35,7 @@ const en = {
   billingLine: ({ by }: { by: string }) => `Billed yearly by ${by} · Cancel any time`,
   creditLeft: ({ amount }: { amount: string }) => `${amount} you already paid stays as credit.`,
   effectUnavailable: 'Couldn’t work out what you’d pay. Nothing has changed.',
+  planChanged: 'Your plan changed. Review your current plan before trying again.',
 };
 
 type Copy = { [K in keyof typeof en]: (typeof en)[K] extends (params: infer P) => string ? (params: P) => string : string };
@@ -70,6 +71,7 @@ export const planIntervalTranslations = {
     billingLine: ({ by }: { by: string }) => `Facturat cada any per ${by} · Cancel·la quan vulguis`,
     creditLeft: ({ amount }: { amount: string }) => `${amount} que ja has pagat queden com a crèdit.`,
     effectUnavailable: 'No s’ha pogut calcular què pagaries. No ha canviat res.',
+    planChanged: 'El teu pla ha canviat. Revisa el pla actual abans de tornar-ho a provar.',
   },
   de: {
     title: 'Abrechnungszeitraum',
@@ -100,6 +102,7 @@ export const planIntervalTranslations = {
     billingLine: ({ by }: { by: string }) => `Jährlich über ${by} · Jederzeit kündbar`,
     creditLeft: ({ amount }: { amount: string }) => `${amount}, die du schon bezahlt hast, bleiben als Guthaben.`,
     effectUnavailable: 'Der Betrag ließ sich nicht berechnen. Es hat sich nichts geändert.',
+    planChanged: 'Dein Tarif hat sich geändert. Prüfe deinen aktuellen Tarif, bevor du es erneut versuchst.',
   },
   es: {
     title: 'Periodo de facturación',
@@ -130,6 +133,7 @@ export const planIntervalTranslations = {
     billingLine: ({ by }: { by: string }) => `Facturado cada año por ${by} · Cancela cuando quieras`,
     creditLeft: ({ amount }: { amount: string }) => `${amount} que ya pagaste quedan como saldo.`,
     effectUnavailable: 'No se pudo calcular lo que pagarías. No ha cambiado nada.',
+    planChanged: 'Tu plan ha cambiado. Revisa tu plan actual antes de volver a intentarlo.',
   },
   fr: {
     title: 'Période de facturation',
@@ -160,6 +164,7 @@ export const planIntervalTranslations = {
     billingLine: ({ by }: { by: string }) => `Facturé chaque année par ${by} · Résiliable à tout moment`,
     creditLeft: ({ amount }: { amount: string }) => `${amount} déjà payés restent en crédit.`,
     effectUnavailable: 'Impossible de calculer ce que vous paieriez. Rien n’a changé.',
+    planChanged: 'Ton forfait a changé. Vérifie ton forfait actuel avant de réessayer.',
   },
   it: {
     title: 'Periodo di fatturazione',
@@ -190,6 +195,7 @@ export const planIntervalTranslations = {
     billingLine: ({ by }: { by: string }) => `Fatturato ogni anno da ${by} · Annulla quando vuoi`,
     creditLeft: ({ amount }: { amount: string }) => `${amount} già pagati restano come credito.`,
     effectUnavailable: 'Impossibile calcolare quanto pagheresti. Non è cambiato nulla.',
+    planChanged: 'Il tuo piano è cambiato. Controlla il piano attuale prima di riprovare.',
   },
   ja: {
     title: '請求期間',
@@ -220,6 +226,7 @@ export const planIntervalTranslations = {
     billingLine: ({ by }: { by: string }) => `${by} が毎年請求 · いつでもキャンセル可能`,
     creditLeft: ({ amount }: { amount: string }) => `お支払い済みの ${amount} はクレジットとして残ります。`,
     effectUnavailable: 'お支払い額を計算できませんでした。変更はありません。',
+    planChanged: 'プランが変更されました。現在のプランを確認してから、もう一度お試しください。',
   },
   pl: {
     title: 'Okres rozliczeniowy',
@@ -250,6 +257,7 @@ export const planIntervalTranslations = {
     billingLine: ({ by }: { by: string }) => `Płatność co rok przez ${by} · Anuluj w każdej chwili`,
     creditLeft: ({ amount }: { amount: string }) => `${amount} z dokonanej płatności zostaje jako środki.`,
     effectUnavailable: 'Nie udało się obliczyć kwoty. Nic się nie zmieniło.',
+    planChanged: 'Twój plan się zmienił. Sprawdź aktualny plan przed ponowną próbą.',
   },
   pt: {
     title: 'Período de cobrança',
@@ -280,6 +288,7 @@ export const planIntervalTranslations = {
     billingLine: ({ by }: { by: string }) => `Cobrado por ano pela ${by} · Cancele quando quiser`,
     creditLeft: ({ amount }: { amount: string }) => `${amount} que você já pagou ficam como crédito.`,
     effectUnavailable: 'Não foi possível calcular o valor. Nada mudou.',
+    planChanged: 'O teu plano mudou. Verifica o plano atual antes de tentares novamente.',
   },
   ru: {
     title: 'Период оплаты',
@@ -310,6 +319,7 @@ export const planIntervalTranslations = {
     billingLine: ({ by }: { by: string }) => `Оплата раз в год через ${by} · Отмена в любой момент`,
     creditLeft: ({ amount }: { amount: string }) => `Уже оплаченные ${amount} останутся на балансе.`,
     effectUnavailable: 'Не удалось рассчитать сумму. Ничего не изменилось.',
+    planChanged: 'Ваш тариф изменился. Проверьте текущий тариф и повторите попытку.',
   },
   'zh-Hans': {
     title: '计费周期',
@@ -340,6 +350,7 @@ export const planIntervalTranslations = {
     billingLine: ({ by }: { by: string }) => `由 ${by} 每年扣款 · 可随时取消`,
     creditLeft: ({ amount }: { amount: string }) => `已付的 ${amount} 会留作余额。`,
     effectUnavailable: '无法计算应付金额。没有任何更改。',
+    planChanged: '你的套餐已更改。请先查看当前套餐，然后重试。',
   },
   'zh-Hant': {
     title: '計費週期',
@@ -370,5 +381,6 @@ export const planIntervalTranslations = {
     billingLine: ({ by }: { by: string }) => `由 ${by} 每年扣款 · 可隨時取消`,
     creditLeft: ({ amount }: { amount: string }) => `已付的 ${amount} 會留作餘額。`,
     effectUnavailable: '無法計算應付金額。沒有任何變更。',
+    planChanged: '你的方案已變更。請先查看目前的方案，然後再試一次。',
   },
 } satisfies Record<string, Copy>;

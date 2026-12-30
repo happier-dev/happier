@@ -72,12 +72,12 @@ describe('happier session send, a note that does not wake the Agent', () => {
     (await import('@/configuration')).reloadConfiguration();
   });
 
-  async function send(...flags: string[]) {
+  async function sendWithArgs(args: string[]) {
     const { handleSessionCommand } = await import('./index');
     const previousExitCode = process.exitCode;
     const output = captureConsoleJsonOutput();
     try {
-      await handleSessionCommand(['send', SESSION_ID, 'CI failed\nSee the build log.', ...flags, '--json'],
+      await handleSessionCommand(['send', ...args, '--json'],
         { readCredentialsFn: async () => credentials() });
       return output.json();
     } finally {
@@ -85,6 +85,23 @@ describe('happier session send, a note that does not wake the Agent', () => {
       process.exitCode = previousExitCode;
     }
   }
+
+  function send(...flags: string[]) {
+    return sendWithArgs([SESSION_ID, 'CI failed\nSee the build log.', ...flags]);
+  }
+
+  it('retries a JSON note with the same local ID without contacting an Agent', async () => {
+    const args = ['--input-json', JSON.stringify({ sessionId: SESSION_ID, message: 'CI failed', kind: 'notice' }),
+      '--local-id', 'note-1'];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(await sendWithArgs(args)).toMatchObject({ ok: true, kind: 'session_send',
+        data: { sessionId: SESSION_ID, localId: 'note-1', waited: false } });
+    }
+    const messagePath = `/v2/sessions/${SESSION_ID}/messages`;
+    expect(writes.map(write => write.path)).toEqual([messagePath, messagePath]);
+    expect(writes[0]!.body).toMatchObject({ localId: 'note-1', messageRole: 'event' });
+    expect(writes[1]).toEqual(writes[0]);
+  });
 
   it.each([
     { stored: 'plain', flags: ['--kind', 'notice', '--from', 'hub'], text: 'hub: CI failed\nSee the build log.' },

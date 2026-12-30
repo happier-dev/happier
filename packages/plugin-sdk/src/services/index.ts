@@ -1,10 +1,11 @@
+import type { ArtifactDesignBuildsService } from './artifactDesignBuilds.js';
 import type { LocalInferenceService } from './localInference.js';
 export type { LocalInferenceModel, LocalInferenceProgress, LocalInferenceRequest, LocalInferenceResult, LocalInferenceService, LocalInferenceStatus } from './localInference.js';
-import type { DatabaseTargetsListResultV1, DatabaseWorktreeTargetV1 } from '../database/index.js';
+import type { DatabaseTargetsListResultV1, DatabaseWorktreeTargetV1 } from '../database/projections.js';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import type { PluginMediaSourceSearchInputV1, PluginMediaSourceSearchResultV1,
     PluginMediaSourceAcquireInputV1, PluginMediaSourceAcquireResultV1 } from '@happier-dev/protocol/plugins/contributions/media-source';
-import type { GrowthPlacementDestination, GrowthPlacementRecord, GrowthPlacementResult,
+import type { GrowthBingObservation, GrowthPlacementDestination, GrowthPlacementRecord, GrowthPlacementResult,
     GrowthPlacementTransfer, GrowthPlacementWriteResult, GrowthRow,
     GrowthIndexNowResult, GrowthIndexNowRetryInput, GrowthSeoCrawlResponse, GrowthSiteEraseResult,
     GrowthSiteRowsSelection, GrowthSpeedInput, GrowthSpeedResult } from '@happier-dev/protocol/growth/growthPlacementV1';
@@ -382,7 +383,8 @@ export type PluginServiceId =
     | 'interactions'
     | 'composerContent'
     | 'growthPlacement'
-    | 'homeMedia';
+    | 'homeMedia'
+    | 'designBuilds';
 
 /** Private, requester-bound Project input on the executing daemon. Values must stay in-process. */
 export type WorktreeEnvironmentServiceV1 = Readonly<{
@@ -419,9 +421,11 @@ export type WorktreeEnvironmentServiceV1 = Readonly<{
         openReadTransfer?(input: Readonly<{ paths: readonly string[] }>): Promise<Readonly<{ id: string }>>;
         /** Metadata for the immediate entries of one checkout-relative directory. Use `.` for the root. */
         listDirectory(path: string): Promise<readonly Readonly<{ name: string; kind: 'file' | 'directory' }>[] | undefined>;
-        /** Only available for write admission. Related hashes are checked at the same publication boundary. */
+        /** Only available for write admission. Related hashes are checked at the same publication boundary.
+         * With confirmOnError, a started write can finish after cancellation and a thrown write gets
+         * one exact digest check in the same checkout before its native custody is released. */
         replaceFile?(input: Readonly<{ path: string; bytes: Uint8Array; expectedHash: string | null;
-            expectedOperandHashes?: Readonly<Record<string, string | null>> }>): Promise<
+            expectedOperandHashes?: Readonly<Record<string, string | null>>; confirmOnError?: true }>): Promise<
             Readonly<{ success: true; hash: string }> | Readonly<{ success: false; errorCode: string; error: string }>>;
     }> | undefined>;
 }>;
@@ -447,9 +451,11 @@ export type GrowthPlacementService = Readonly<{
         options?: Readonly<{ signal?: AbortSignal; termsAcceptance?: HostedTermsAcceptance }>): Promise<GrowthPlacementResult>;
     importCloudPage(siteId: string, revision: number, rows: readonly GrowthRow[],
         options?: Readonly<{ signal?: AbortSignal }>): Promise<GrowthPlacementWriteResult>;
+    writeBingObservation?(siteId: string, revision: number, observation: GrowthBingObservation,
+        options?: Readonly<{ signal?: AbortSignal }>): Promise<GrowthPlacementWriteResult>;
     finishCloudImport(siteId: string, revision: number,
         options?: Readonly<{ signal?: AbortSignal }>): Promise<GrowthPlacementWriteResult>;
-    runSeoCrawl?(siteId: string, input: Readonly<{ baseUrl: string; maxPages: number; noSitemapPageLimit?: number; displayName: string }>,
+    runSeoCrawl?(siteId: string, input: Readonly<{ baseUrl: string; maxPages?: number; noSitemapPageLimit?: number; displayName: string }>,
         options: Readonly<{ idempotencyKey: string; signal?: AbortSignal }>): Promise<GrowthSeoCrawlResponse>;
     measureSpeed?(siteId: string, input: GrowthSpeedInput,
         options?: Readonly<{ signal?: AbortSignal }>): Promise<GrowthSpeedResult>;
@@ -471,6 +477,8 @@ export type HomeMediaService = Readonly<{
 export interface PluginServices {
     /** Requester-bound built-in media admission and Home credential fallback. */
     readonly homeMedia?: HomeMediaService;
+    /** Bound by the keyholding host for Account Actions that access saved Design builds. */
+    readonly designBuilds?: ArtifactDesignBuildsService;
     availability(serviceId: PluginServiceId): PluginOperationAvailability;
     /** Present only for a controller invocation with its captured connector sink. @realm cli */
     readonly machineConnectorSecrets?: MachineConnectorSecretsService;

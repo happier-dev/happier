@@ -6,10 +6,6 @@ import {
 } from '../sessionModes.js';
 import { CANONICAL_AGENT_MODEL_CONFIG } from '../models.js';
 import { CANONICAL_AGENT_LOCAL_CLI_CONFIG } from '../localCli.js';
-import {
-  getAgentCliSetupRecommendedIds,
-  getAgentCliSetupSupportedIds,
-} from '../cli/runtime.js';
 import { BUNDLED_AGENT_DEFINITIONS_BY_ID } from '../generated/bundledAgentDefinitions.js';
 import type { AgentCatalogDefinition, AgentDefinitionContractV1 } from './types.js';
 import { resolveOwnedBackendIdsForAgent } from './resolveBackendOwnership.js';
@@ -71,8 +67,6 @@ export type AgentArtifacts = Readonly<{
   agentDefinitionsById: ReadonlyMap<AgentId, AgentCatalogDefinition>;
   agentDefinitionContracts: readonly AgentDefinitionContractV1[];
   agentDefinitionContractsById: ReadonlyMap<string, AgentDefinitionContractV1>;
-  agentCliSetupSupportedIds: readonly AgentId[];
-  agentCliSetupRecommendedIds: readonly AgentId[];
   agentsCore: typeof CANONICAL_AGENTS_CORE;
   sessionModeDescriptors: typeof CANONICAL_AGENT_SESSION_MODE_DESCRIPTORS;
   sessionModes: typeof CANONICAL_AGENT_SESSION_MODES;
@@ -88,8 +82,6 @@ export function buildAgentArtifacts(): AgentArtifacts {
     agentDefinitionsById: AGENT_CATALOG_DEFINITIONS_BY_ID,
     agentDefinitionContracts: AGENT_DEFINITION_CONTRACTS,
     agentDefinitionContractsById: AGENT_DEFINITION_CONTRACTS_BY_ID,
-    agentCliSetupSupportedIds: getAgentCliSetupSupportedIds(),
-    agentCliSetupRecommendedIds: getAgentCliSetupRecommendedIds(),
     agentsCore: CANONICAL_AGENTS_CORE,
     sessionModeDescriptors: CANONICAL_AGENT_SESSION_MODE_DESCRIPTORS,
     sessionModes: CANONICAL_AGENT_SESSION_MODES,

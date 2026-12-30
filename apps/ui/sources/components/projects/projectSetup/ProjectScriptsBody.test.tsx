@@ -8,6 +8,7 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readProjectManifestDocument } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestDocument';
 import { resolveProjectDefinitionV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectDefinitionCompositionV1';
 import { reviewProjectSharedSetupChangeV1 } from '@happier-dev/protocol/projects/projectSetupChangeV1';
+import { readPresentationNotice, readPresentationNotices, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import type { ProjectManifestV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
@@ -34,7 +35,10 @@ import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/cont
 import { countReadBorrowers } from '@/dev/testkit';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { createMachineReadBatchResponseFixture, createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import {
+  createMachineFixture, createMachineMetadataFixture, createMachineReadBatchResponseFixture,
+  createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture,
+} from '@/dev/testkit/fixtures/machineFixtures';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
   ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
@@ -92,6 +96,12 @@ vi.mock('expo-router', async () => {
   return createExpoRouterMock({ router: { push: shared.navigate } }).module;
 });
 
+// The test renderer supplies the worker picker's native viewport and overlay.
+vi.mock('@legendapp/list/react-native', async () =>
+  (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
+vi.mock('@/components/ui/popover', async (importOriginal) =>
+  (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
+
 // The person accepts the platform confirmation; Action policy and approval custody stay real.
 vi.mock('@/modal', async () => {
   const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
@@ -140,6 +150,7 @@ vi.mock('@/text', async () => {
       || key === 'projects.scripts.layers.shared'
       || key === 'projects.scripts.sharedUpdate.env'
       || key === 'projects.scripts.sharedUpdate.sharedBy'
+      || key === 'projectWorkers.scriptsRowOn'
       ? parameterized.t(key, params) : key,
   });
 });
@@ -263,7 +274,7 @@ function presentDefinition(
 const declared = {
   version: 1,
   scripts: { test: { source: nativeRef('test') } },
-};
+} satisfies ProjectManifestV1;
 
 describe('Project task Saved Secret bindings (owner decision 2026-11-05)', () => {
   it('offers Project-scoped Secret selection after a refused Run without replaying it', async () => {
@@ -406,16 +417,24 @@ async function render(
     onOpenServices?: () => void;
     workspaceRefs?: readonly WorkspaceRefV1[];
     worker?: ExternalActionAccountHttpBoundary;
+    savedWorkerPreference?: boolean | 'enabled';
+    refuseOrganizationWrite?: boolean;
     onCommit?: React.ProfilerOnRenderCallback;
+    /** Another surface over the same project scripts. */
+    surface?: React.ReactElement;
   }> = {},
 ) {
   const workspaceRefs = host.workspaceRefs ?? [{ id: workspace.workspaceId, serverId: workspace.serverId,
     machineId: workspace.machineId, rootPath: workspace.rootPath, createdAtMs: 1, projectKey: workspace.workspaceId }];
   const authoredMetadata = createSessionMetadataHttpBoundary(() => storage.getState().sessions);
   // This Home serves embedded terminals; each case chooses whether its host mounts one.
-  const fixtureSettings = { actionsSettingsV1: { v: 1 as const, actions: shared.actionSettings },
+  const fixtureSettings = { actionsSettingsV1: { v: 1 as const, actions: shared.actionSettings,
+    ...(host.savedWorkerPreference && { approvalWaivedSurfaces: { 'projects.worker.preferences.set': ['ui'] } }) },
     featureToggles: { 'terminal.embeddedPty': true } };
   let authoredSeeded = false;
+  let workerRevision = 1;
+  let workerPreference: unknown = { enabled: host.savedWorkerPreference === 'enabled', unavailable: 'ask', allowAdHoc: false,
+    scriptOverrides: {}, services: {}, destination: { kind: 'machine', machineId: 'm2' } };
   connection ??= await restoreServerAccountForTest({
     serverUrl: workspaceServerUrl,
     serverIdentityId: workspace.serverId,
@@ -435,12 +454,26 @@ async function render(
         }));
       }
       if (path === '/v1/machines') return Response.json([
-        createPlainMachineRowFixture({ id: 'm1', accountId: 'account-1' }), ...(host.worker ? [host.worker.machine] : []),
+        createPlainMachineRowFixture({ id: 'm1', accountId: 'account-1' }),
+        ...(host.worker ? [host.worker.machine] : host.savedWorkerPreference
+          ? ['m2', 'm3'].map(id => createPlainMachineRowFixture({ id, accountId: 'account-1',
+            machine: createMachineFixture({ id, activeAt: Date.now(), metadata: createMachineMetadataFixture({ host: id }) }),
+          })) : []),
       ]);
       const workerResponse = await host.worker?.handle(requestUrl, init);
       if (workerResponse) return workerResponse;
       const machineRead = createPlainMachineReadHttpResponseFixture(path, init, 'account-1');
       if (machineRead) return machineRead;
+      if (host.savedWorkerPreference && path === `${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/read`) return Response.json({
+        status: 'present', revision: workerRevision, content: { t: 'plain', v: workerPreference },
+      });
+      if (host.savedWorkerPreference && path === `${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/mutate`) {
+        const mutation = JSON.parse(String(init?.body));
+        expect(mutation.expectedRevision).toBe(workerRevision);
+        workerPreference = mutation.content.v;
+        workerRevision += 1;
+        return Response.json({ status: 'updated', revision: workerRevision, cursor: workerRevision });
+      }
       if (path === `${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/read`) return Response.json(host.worker
         ? { status: 'present', revision: 1, content: { t: 'plain', v: { enabled: true, unavailable: 'fail',
           allowAdHoc: false, scriptOverrides: {}, services: {}, destination: { kind: 'machine', machineId: host.worker.machine.id } } } }
@@ -479,6 +512,7 @@ async function render(
         if (isRequesterOperationActionIdV1(actionId) && root.success
           && root.data.envelope.v === 2 && root.data.envelope.requesterOperationRead) {
           const { envelope, executionAuthorization, machineId } = root.data;
+          if (!executionAuthorization) throw new Error('Expected installed requester operation authorization');
           const material = openManagedControllerActionCodecV1({ authorization: executionAuthorization,
             machineId, installationId: 'test-installation', serverIdentityId: workspace.serverId,
             installationXWing: installationXWingFixture(installationKeys.secretKey) });
@@ -571,6 +605,7 @@ async function render(
         expect(mutation.expectedRevision).toBe(current?.revision ?? 'absent');
         if (mutation.key.kind !== 'project-organization' || mutation.content?.t !== 'plain'
           || !('value' in mutation.content.v)) throw new Error('Expected plain organization mutation');
+        if (host.refuseOrganizationWrite) return Response.json({ error: 'write_failed' }, { status: 500 });
         const value = ProjectAccountOrganizationV1Schema.parse(mutation.content.v.value);
         const revision = (current?.revision ?? -1) + 1;
         shared.organizations = [{ key: mutation.key, value, revision }];
@@ -606,7 +641,7 @@ async function render(
       } } : {}),
     },
   });
-  const scripts = (
+  const scripts = host.surface ?? (
     <ProjectScriptsBody
       workspace={workspace}
       presentation={presentation}
@@ -627,7 +662,7 @@ async function render(
   const renderedBody = host.bottomPresentation ? (
       <AppPaneScopeLayoutProvider
         value={{
-          arrangement: 'session', mainHidden: false, mainDrawerOpen: false, effectiveDetailsOpen: false, detailsAvailable: true,
+          arrangement: 'session', mainHidden: false, mainCanHide: false, mainDrawerOpen: false, effectiveDetailsOpen: false, detailsAvailable: true,
           containerWidthPx: 1440,
           containerHeightPx: 600,
           mainRegionWidthPx: 1440,
@@ -677,6 +712,64 @@ function textOf(
   return collect(node?.props.children);
 }
 
+describe('a Goal condition that reads its number from a project script', () => {
+  it('offers only reporting scripts, reads one and keeps what it measures, and says why a later read failed', async () => {
+    isolateManifestDrafts();
+    const { SessionGoalScriptConditions } = await import('@/components/sessions/workState/SessionGoalScriptConditions');
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+    shared.inspection = { definition: presentDefinition({ version: 1, scripts: { ...declared.scripts,
+      bench: { source: nativeRef('bench'), report: { kind: 'reading' } } } }), detection, importCandidates: [] };
+    const run = (revision: number, end?: Partial<ActionOperationSnapshotV1>): ActionOperationSnapshotV1 => ({
+      ...operation(end ? end.error ? 'failed' : 'succeeded' : 'accepted', revision), ...end,
+      domainRef: { kind: 'projectCommand', purpose: 'script', serverId: workspace.serverId, machineId: 'm1', workspaceRefId: 'w1', cwd: '/repo',
+        sourceWorkspace: workspace, script: { name: 'bench', source: nativeRef('bench') } } });
+    shared.responses['projects.script.run'] = { operation: run(1) };
+    let drafts: React.ComponentProps<typeof SessionGoalScriptConditions>['drafts'] = [{ id: 'fast', name: '', target: '', proof: 'self' }];
+    function Goal() {
+      const [value, setValue] = React.useState(drafts);
+      drafts = value;
+      return <SessionGoalScriptConditions sessionId="goal-session" serverId={workspace.serverId} drafts={value} onChange={setValue} />;
+    }
+    storage.setState({ sessions: { 'goal-session': createSessionFixture({ id: 'goal-session', serverId: workspace.serverId,
+      metadata: { machineId: 'm1', path: '/repo', host: 'h' } }) } });
+    const screen = await render('rail', 'session-goal-conditions-editor', { surface: <Goal /> });
+    const choice = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'session-goal-condition-edit-fast-proof-menu')!;
+    await vi.waitFor(() => expect(choice().props.items.map((item: { id: string }) => item.id)).toEqual(['self', 'person', 'script:bench']));
+
+    await act(async () => { choice().props.onSelect('script:bench'); });
+    await vi.waitFor(() => expect(screen.findByTestId('session-goal-script-read')?.props.disabled).toBeFalsy());
+    await screen.pressByTestIdAsync('session-goal-script-read');
+    await vi.waitFor(() => expect(shared.calls.filter(call => call.actionId === 'projects.script.run').map(call => call.input.selection))
+      .toEqual([{ kind: 'named', name: 'bench' }]));
+
+    const report = (reading: object) => ({ reading, revision: 'abc', environment: 'linux', runner: 'm1' });
+    await act(async () => actionOperationStore.mergeSnapshots({ serverId: workspace.serverId, snapshots: [run(2, { result: { kind: 'success',
+      report: report({ kind: 'value', measure: 'duration', subject: 'checkout', unit: 's', period: { from: 1, to: 2 }, value: 3.4, coverage: 'complete' }) } })] }));
+    await vi.waitFor(() => expect(drafts[0]).toMatchObject({ name: 'duration', source: { unit: 's', measures: { measure: 'duration', subject: 'checkout' } } }));
+    expect(screen.getTextContent()).toContain('goalControl.conditions.lastRead');
+
+    await act(async () => actionOperationStore.mergeSnapshots({ serverId: workspace.serverId, snapshots: [run(3, { result: { kind: 'success',
+      report: report({ kind: 'unavailable', reason: 'missing_report' }) } })] }));
+    await vi.waitFor(() => expect(screen.findByTestId('session-goal-script-open')).toBeTruthy());
+    expect(drafts[0]?.source).toMatchObject({ unit: 's', measures: { measure: 'duration', subject: 'checkout' } });
+
+    // A number written in another unit isn't taken over: the line says which unit the script uses.
+    await act(async () => { screen.findByTestId('session-goal-condition-edit-fast-unit')!.props.onChangeText('ms'); });
+    await act(async () => actionOperationStore.mergeSnapshots({ serverId: workspace.serverId, snapshots: [run(4, { result: { kind: 'success',
+      report: report({ kind: 'value', measure: 'duration', subject: 'checkout', unit: 's', period: { from: 3, to: 4 }, value: 3.1, coverage: 'complete' }) } })] }));
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('(s)'));
+    expect(drafts[0]?.source?.unit).toBe('ms');
+    await screen.unmount();
+
+    // Saved before it was read: a later reading is shown, and the condition stays as it was saved.
+    const saved = { ...drafts[0]!, source: { from: drafts[0]!.source!.from, comparator: 'lte' as const, unit: 's', measures: null } };
+    drafts = [saved];
+    const reopened = await render('rail', 'session-goal-conditions-editor', { surface: <Goal /> });
+    await vi.waitFor(() => expect(reopened.getTextContent()).toContain('goalControl.conditions.lastRead'));
+    expect(drafts).toEqual([saved]);
+  });
+});
+
 describe('ProjectScriptsBody setup affordance', () => {
   it('keeps the full picker available when this checkout has no previous Script run', async () => {
     isolateManifestDrafts();
@@ -711,6 +804,46 @@ describe('ProjectScriptsBody setup affordance', () => {
       expect(screen.findByTestId('scripts.inspection-header')).toBeNull();
     } finally {
       reply.resolve(shared.inspection);
+    }
+  });
+
+  it('keeps the Overview preview visible while Scripts loads the full list and offers Retry on failure', async () => {
+    isolateManifestDrafts();
+    const entries = Array.from({ length: 400 }, (_, index) => ({
+      source: nativeRef(`task-${index + 1}`), usage: 'script',
+    }));
+    const inspection = {
+      definition: { basis: { kind: 'absent' }, document: null },
+      detection: { ...detection, entries },
+      detectionSummary: { total: 400, scripts: 400, services: 0,
+        files: [{ file: 'package.json', total: 400, scripts: 400, services: 0 }] },
+      importCandidates: [],
+    };
+    shared.inspection = { ...inspection, detection: { ...inspection.detection, entries: entries.slice(0, 3) } };
+    await render('widget', 'scripts.found');
+
+    const reply = createDeferred<unknown>();
+    shared.inspectionPending = reply.promise;
+    shared.failures['projects.inspect'] = { ok: false, errorCode: 'project_definition_inspection_failed', error: 'project_definition_inspection_failed' };
+    try {
+      const page = await render('page', 'scripts.detected:2');
+      expect(page.findByTestId('scripts.detected:3')).toBeNull();
+      expect(page.findByTestId('scripts.detected.loading')).toBeTruthy();
+      expect(page.findByTestId('scripts.detected.showMore')).toBeNull();
+
+      await act(async () => reply.resolve(inspection));
+      await vi.waitFor(() => expect(page.findByTestId('scripts.inspection-action')).toBeTruthy());
+      expect(page.findByTestId('scripts.detected:2')).toBeTruthy();
+      expect(page.findByTestId('scripts.detected.loading')).toBeNull();
+
+      delete shared.failures['projects.inspect'];
+      await page.pressByTestIdAsync('scripts.inspection-action');
+      await vi.waitFor(() => expect(page.findByTestId('scripts.detected.showMore')).toBeTruthy());
+      expect(page.findByTestId('scripts.detected:3')).toBeTruthy();
+      expect(page.findByTestId('scripts.detected.loading')).toBeNull();
+      expect(page.findByTestId('scripts.inspection-action')).toBeNull();
+    } finally {
+      reply.resolve(inspection);
     }
   });
 
@@ -792,7 +925,7 @@ describe('ProjectScriptsBody setup affordance', () => {
     expect(shared.calls.filter(call => call.actionId === 'projects.inspect').map(call => call.input.read.kind)).toEqual(['scripts', read]);
   });
 
-  it('pays for whole-project preselection only after explicit Create', async () => {
+  it('preselects scripts on Create and returns to Scripts when the new file is discarded', async () => {
     isolateManifestDrafts();
     shared.inspection = { definition: { basis: { kind: 'absent' }, document: null }, detection,
       importCandidates: [{ source: nativeRef('test'), usage: 'script', availability: 'available', preselected: true }] };
@@ -801,6 +934,37 @@ describe('ProjectScriptsBody setup affordance', () => {
     await screen.pressByTestIdAsync('scripts.create');
     await vi.waitFor(() => expect(screen.findByTestId('project-manifest-editor.script:test')).toBeTruthy());
     expect(shared.calls.filter(call => call.actionId === 'projects.inspect').map(call => call.input.read.kind)).toEqual(['scripts', 'create']);
+
+    await screen.pressByTestIdAsync('project-manifest-editor.discard');
+    expect(screen.findByTestId('scripts.noProjectFile')).toBeTruthy();
+    expect(screen.findByTestId('project-manifest-editor')).toBeNull();
+    expect(shared.calls.find(call => call.actionId === 'projects.manifest.update')).toBeUndefined();
+
+    await screen.pressByTestIdAsync('scripts.create');
+    await vi.waitFor(() => expect(screen.findByTestId('project-manifest-editor.script:test')).toBeTruthy());
+  });
+
+  it('saves a reopened new project file without restoring a removed preselected script', async () => {
+    isolateManifestDrafts();
+    shared.inspection = { definition: { basis: { kind: 'absent' }, document: null }, detection,
+      importCandidates: [{ source: nativeRef('test'), usage: 'script', availability: 'available', preselected: true }] };
+    const screen = await render('page', 'scripts.create');
+    const script = 'project-manifest-editor.script:test';
+    await screen.pressByTestIdAsync('scripts.create');
+    await vi.waitFor(() => expect(screen.findByTestId(script)).toBeTruthy());
+    await screen.pressByTestIdAsync(script);
+    await screen.pressByTestIdAsync(`${script}.remove`);
+    expect(screen.findByTestId(script)).toBeNull();
+
+    await screen.pressByTestIdAsync('project-manifest-editor.back');
+    await screen.pressByTestIdAsync('scripts.create');
+    const save = 'project-manifest-editor.save';
+    await vi.waitFor(() => expect(screen.findByTestId(save)?.props.disabled).toBe(false));
+    shared.responses['projects.manifest.update'] = { status: 'saved', ...presentDefinition({ version: 1, scripts: {} }) };
+    await screen.pressByTestIdAsync(save);
+    const update = shared.calls.find(call => call.actionId === 'projects.manifest.update');
+    expect(update?.input.expectedBasis).toEqual({ kind: 'absent' });
+    expect(JSON.parse(update?.input.bytes).scripts ?? {}).toEqual({});
   });
 
   it('opens the author document without native discovery and reads compact imports only on disclosure', async () => {
@@ -893,15 +1057,20 @@ describe('ProjectScriptsBody setup affordance', () => {
     }
   });
 
-  it('edits a setup just for you and imports .env.example names into it, never writing the repository file (A U2)', async () => {
+  it.each(['valid', 'invalid'] as const)('saves and reopens personal setup with a %s repository file', async (repository) => {
     isolateManifestDrafts();
     shared.organizations = [{ key: { kind: 'project-organization', serverId: workspace.serverId, projectKey: 'w1' },
       revision: 4, value: { pinned: true } }];
-    shared.inspection = { definition: presentDefinition(declared), detection, importCandidates: [],
+    retirePresentationNotice();
+    onTestFinished(() => retirePresentationNotice());
+    const invalid = repository === 'invalid';
+    shared.inspection = { definition: invalid ? { basis: { kind: 'present', hash }, document: readProjectManifestDocument('{') }
+      : presentDefinition(declared), detection, importCandidates: [],
       environmentImport: { kind: 'environment', file: '.env.example', diagnostics: [],
         requirements: [{ name: 'STRIPE_TEST_KEY', kind: 'config', required: false }] } };
-    const screen = await render('page', 'scripts.edit');
-    await screen.pressByTestIdAsync('scripts.edit');
+    const openEditor = invalid ? 'scripts.openEditor' : 'scripts.edit';
+    const screen = await render('page', openEditor);
+    await screen.pressByTestIdAsync(openEditor);
     await vi.waitFor(() => expect(screen.findByTestId('project-manifest-editor.target:personal')).toBeTruthy());
     await screen.pressByTestIdAsync('project-manifest-editor.target:personal');
     await vi.waitFor(() => expect(screen.findByTestId('project-manifest-editor.environment.import')).toBeTruthy());
@@ -914,6 +1083,14 @@ describe('ProjectScriptsBody setup affordance', () => {
     // Stored plain content is base64 envelope bytes; the imported name is in the saved setup, never a value.
     expect(artifacts.list().map(artifact => Buffer.from(String(artifact.body), 'base64').toString()).join('\n')).toContain('STRIPE_TEST_KEY');
     expect(shared.calls.filter(call => call.actionId === 'projects.manifest.update')).toHaveLength(0);
+    if (invalid) {
+      await vi.waitFor(() => expect(readPresentationNotice()).toMatchObject({ severity: 'warning', code: 'invalid_manifest' }));
+    } else {
+      expect(readPresentationNotice()).toBeNull();
+    }
+    await screen.pressByTestIdAsync('project-manifest-editor.target:repository');
+    await screen.pressByTestIdAsync('project-manifest-editor.target:personal');
+    await vi.waitFor(() => expect(screen.findByTestId('project-manifest-editor.environment:STRIPE_TEST_KEY')).toBeTruthy());
   });
 
   it.each(['available', 'missing'] as const)('reserves cold authoring provenance and reads only its exact Session once per mount, with no idle reads (%s)', async availability => {
@@ -1709,22 +1886,77 @@ describe('ProjectScriptsBody runs', () => {
     expect(shared.calls.some((call) => call.actionId === 'projects.script.run')).toBe(false);
   });
 
-  it('reads what agents are told only once its disclosure is opened', async () => {
-    shared.inspection = {
-      definition: presentDefinition({ version: 1, scripts: { test: { source: nativeRef('test'), execution: 'portable' } } }),
-      detection,
-      importCandidates: [],
+  it('reads composed scripts and services on demand and updates the open guide after a shared setup changes', async () => {
+    const source = { kind: 'command', command: 'echo shared' } as const;
+    const definition = { basis: { kind: 'absent' }, document: null };
+    const inspection = (revision: number, script: string, service: string) => {
+      const manifest: ProjectManifestV1 = { version: 1, scripts: { [script]: { source } }, services: { [service]: { source } } };
+      return { revision: `setup-${revision}`, definition, detection, importCandidates: [],
+        effectiveDefinition: resolveProjectDefinitionV1({ repositoryManifest: null, acceptedSharedSetup: {
+          sourceId: 'shared-guide', contentRevision: { headerVersion: 1, bodyVersion: revision }, digest: hash, manifest,
+        } }) };
     };
-    const screen = await render('page', 'scripts.script:test');
-    await vi.waitFor(() => expect(screen.findAllByTestId('scripts.agents.guide').length).toBeGreaterThan(0));
-    expect(screen.findByTestId('scripts.agents.guide.state')).toBeNull();
+    shared.inspection = inspection(1, 'sharedCheckBefore', 'sharedServiceBefore');
+    const screen = await render('page', 'scripts.script:sharedCheckBefore');
+    const guidanceReads = () => shared.calls.filter(call => call.actionId === 'projects.inspect' && call.input.read.kind === 'guidance');
+    expect(guidanceReads()).toHaveLength(0);
     expect(screen.findByTestId('scripts.agents.guide.text')).toBeNull();
     await act(async () => {
-      screen.findAllByTestId('scripts.agents.guide').find((node) => typeof node.props.onExpandedChange === 'function')?.props.onExpandedChange(true);
+      screen.findAllByTestId('scripts.agents.guide').find(node => typeof node.props.onExpandedChange === 'function')
+        ?.props.onExpandedChange(true);
     });
-    await vi.waitFor(() =>
-      expect(screen.findByTestId('scripts.agents.guide.state') ?? screen.findByTestId('scripts.agents.guide.text')).toBeTruthy(),
-    );
+    const { CodeBlockView } = await import('@/components/ui/code/blocks/CodeBlockView');
+    const guide = () => screen.findAllByType(CodeBlockView)[0]?.props.code ?? '';
+    await vi.waitFor(() => {
+      expect(guide()).toContain('sharedCheckBefore');
+      expect(guide()).toContain('sharedServiceBefore');
+    });
+
+    shared.inspection = inspection(2, 'sharedCheckAfter', 'sharedServiceAfter');
+    await act(async () => actionOperationStore.mergeSnapshots({ serverId: workspace.serverId,
+      snapshots: [{ ...operation('succeeded', 2), operationId: 'guide-refresh' }] }));
+    await vi.waitFor(() => expect(screen.findByTestId('scripts.script:sharedCheckAfter')).not.toBeNull());
+    await vi.waitFor(() => {
+      expect(guide()).toContain('sharedCheckAfter');
+      expect(guide()).toContain('sharedServiceAfter');
+    });
+    expect(guide()).not.toContain('sharedCheckBefore');
+    expect(guide()).not.toContain('sharedServiceBefore');
+    expect(guidanceReads()).toHaveLength(2);
+  });
+
+  it.each([false, true])('adds a found script with Shared setup and no valid repository file (invalid=%s)', async (invalid) => {
+    const inspection = {
+      definition: { basis: { kind: 'absent' }, document: null },
+      detection: { ...detection, entries: [{ source: nativeRef('lint'), usage: 'script' }] },
+      importCandidates: [],
+      effectiveDefinition: resolveProjectDefinitionV1({
+        repositoryManifest: null,
+        acceptedSharedSetup: {
+          sourceId: 'src-acme-web', contentRevision: { headerVersion: 1, bodyVersion: 3 },
+          digest: hash, manifest: declared,
+        },
+      }),
+    };
+    shared.inspection = inspection;
+    shared.responses['projects.manifest.update'] = {
+      status: 'conflict', current: { basis: { kind: 'absent' }, document: null },
+    };
+    const screen = await render('page', 'scripts.found.header');
+    await act(async () => { await screen.pressByTestIdAsync('scripts.found.header'); });
+    await vi.waitFor(() => expect(screen.findByTestId('scripts.detected:0.add')).toBeTruthy());
+    if (invalid) shared.inspection = {
+      ...inspection, definition: { basis: { kind: 'present', hash }, document: readProjectManifestDocument('{') },
+    };
+    await act(async () => { await screen.pressByTestIdAsync('scripts.detected:0.add'); });
+    const updates = shared.calls.filter(call => call.actionId === 'projects.manifest.update');
+    if (invalid) {
+      expect(updates).toEqual([]);
+    } else {
+      expect(updates).toHaveLength(1);
+      expect(updates[0]?.input.expectedBasis).toEqual({ kind: 'absent' });
+      expect(JSON.parse(updates[0]?.input.bytes)).toEqual({ version: 1, scripts: { lint: { source: nativeRef('lint') } } });
+    }
   });
 
   it('adds a found script to the project file with one guarded write of its reference', async () => {
@@ -2203,6 +2435,56 @@ describe('ProjectScriptsBody setup row', () => {
       .toMatchObject({ operationId: 'setup-1' }));
   });
 
+  it('offers Run again when the computer ended setup without confirming its result', async () => {
+    // Captured from the daemon's setup execution test with an unwritable checkpoint.
+    const published = ActionOperationSnapshotV1Schema.parse({
+      version: 1,
+      operationId: 'setup',
+      revision: 9,
+      actionId: 'projects.prepare',
+      state: 'failed',
+      scope: { accountId: 'requester-account', machineId: 'machine' },
+      title: 'Set up a project',
+      requestId: 'setup-request',
+      createdAt: 1000,
+      cancellation: 'unsupported',
+      domainRef: {
+        kind: 'projectCommand',
+        purpose: 'setup',
+        serverId: 'home',
+        machineId: 'machine',
+        workspaceRefId: 'workspace',
+        cwd: '/repo',
+        terminalId: 'setup-output',
+        sourceWorkspace: { serverId: 'home', workspaceId: 'workspace', machineId: 'machine', rootPath: '/repo' },
+        steps: [{ index: 0, source: { kind: 'command', command: 'echo effect' }, state: 'succeeded', terminalId: 'setup-output', exitCode: 0 }],
+        exitCode: 0,
+      },
+      startedAt: 1100,
+      progress: { kind: 'determinate', current: 1, total: 1, label: 'Running project command' },
+      settledAt: 1200,
+      error: { errorCode: 'project_setup_success_unavailable', error: 'project_setup_success_unavailable' },
+    });
+    shared.inspection = { definition: presentDefinition(withSetup), detection, importCandidates: [],
+      setupReadiness: { kind: 'unknown', code: 'project_setup_success_unavailable' } };
+    const screen = await render('widget', 'scripts.setup');
+    const { domainRef } = published;
+    if (domainRef?.kind !== 'projectCommand') throw new Error('Expected the setup attachment');
+    await act(async () => {
+      actionOperationStore.mergeSnapshots({ serverId: workspace.serverId, snapshots: [{
+        ...published,
+        scope: { accountId: 'account-1', machineId: workspace.machineId },
+        domainRef: { ...domainRef, serverId: workspace.serverId, machineId: workspace.machineId,
+          workspaceRefId: workspace.workspaceId, sourceWorkspace: workspace },
+      }] });
+    });
+    expect(screen.findByTestId('scripts.setup.stop')).toBeNull();
+    expect(textOf(screen, 'scripts.setup.run')).toContain('projects.scripts.setup.runAgain');
+    expect(textOf(screen, 'scripts.setup')).toContain('usage.board.howYouWork.ended');
+    expect(textOf(screen, 'scripts.setup')).toContain('inbox.actionOperations.status.outcomeUncertain');
+    expect(shared.calls.some(call => call.actionId === 'projects.prepare')).toBe(false);
+  });
+
   it('keeps Stop on a compact setup row that is running when its disclosure is opened', async () => {
     shared.inspection = { definition: presentDefinition(withSetup), detection, importCandidates: [] };
     const screen = await render('widget', 'scripts.setup');
@@ -2226,6 +2508,42 @@ describe('ProjectScriptsBody setup row', () => {
     await act(async () => { await screen.pressByTestIdAsync('scripts.setup.run'); });
     await vi.waitFor(() => expect(shared.calls.some((call) => call.actionId === 'projects.prepare')).toBe(true));
     expect(showModal.mock.calls.filter(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal')).toHaveLength(1);
+  });
+
+  it('explains why the computer asks for another review after setup changes during confirmation', async () => {
+    shared.actionSettings = { 'projects.prepare': { approvalRequiredSurfaces: ['ui'] } };
+    shared.inspection = { definition: presentDefinition(withSetup), detection, importCandidates: [],
+      setupReadiness: { kind: 'unprepared', reviewedEffectDigest: 'a'.repeat(64) } };
+    // The computer returned this refusal after its manifest changed while confirmation was open.
+    const changedCommand = { kind: 'command', command: 'echo changed', cwd: '.', os: 'linux' };
+    shared.failures['projects.prepare'] = {
+      ok: false,
+      errorCode: 'project_setup_effect_changed',
+      error: 'project_setup_effect_changed',
+      requestId: 'reviewed-setup',
+      details: {
+        kind: 'pendingApproval',
+        code: 'project_setup_effect_changed',
+        reviewedEffect: {
+          v: 1,
+          purpose: 'setup',
+          commands: [changedCommand],
+          lifecycle: { setup: [changedCommand], teardown: [] },
+          toolchain: { selection: { kind: 'host' } },
+          files: [], setupInputs: [], bindings: [], configEnvironment: {},
+          presentation: { bindings: [], provenance: { kind: 'unavailable', file: '.happier/project.json', fileState: 'unknown' } },
+        },
+        reviewedEffectDigest: 'b6ae7a13003547b2418d6cef416c00038630ef5de85fe4d0b4ba2d54a96e9f5f',
+        consentScope: 'thisTime',
+      },
+    };
+    const screen = await render('page', 'scripts.setup.run');
+    await act(async () => { await screen.pressByTestIdAsync('scripts.setup.run'); });
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('echo changed'));
+    expect(screen.findByTestId('scripts.setup.review.run')).toBeTruthy();
+    expect(shared.calls.filter(call => call.actionId === 'projects.prepare')).toHaveLength(1);
+    expect(screen.findByTestId('scripts.inspection-action')).toBeNull();
+    expect(screen.getTextContent()).toContain('projects.authoring.effectChanged');
   });
 
   it.each(['default', 'Ask'])('uses saved consent on the closed Setup row until the commands change (%s)', async (mode) => {
@@ -2320,6 +2638,32 @@ describe('ProjectScriptsBody setup row', () => {
       await act(async () => { await screen.pressByTestIdAsync('scripts.setup.review.run'); });
       await vi.waitFor(() => expect(textOf(screen, 'scripts.setup.refused')).toContain('projects.scripts.run.refused'));
     } finally { delete shared.failures['projects.prepare']; }
+  });
+
+  it('lets current setup readiness supersede a historical package-manager refusal on the card', async () => {
+    const inspection = { definition: presentDefinition(withSetup), detection, importCandidates: [] };
+    const packageManagerVersion = { tool: 'yarn', requestedVersion: '4.0.0', installedVersion: '1.22.22' };
+    shared.inspection = inspection;
+    const screen = await render('widget', 'scripts.setup');
+    await act(async () => { await screen.pressByTestIdAsync('scripts.setup'); });
+    shared.failures['projects.prepare'] = {
+      ok: false, errorCode: 'native_tool_version_mismatch', error: 'native_tool_version_mismatch',
+      details: { packageManagerVersion },
+    };
+    await act(async () => { await screen.pressByTestIdAsync('scripts.setup.review.run'); });
+    await vi.waitFor(() => expect(textOf(screen, 'scripts.setup')).toContain('projects.packageManager.mismatch'));
+    expect(screen.findByTestId('scripts.setup.review.run')).not.toBeNull();
+
+    shared.inspection = { ...inspection, setupReadiness: { kind: 'needsReview', code: 'native_tool_version_mismatch', packageManagerVersion } };
+    await act(async () => actionOperationStore.setMachineObservation({ serverId: workspace.serverId, machineId: workspace.machineId }, 'unavailable'));
+    await vi.waitFor(() => expect(screen.findByTestId('scripts.setup.review.run')).toBeNull());
+    expect(textOf(screen, 'scripts.setup')).toContain('projects.packageManager.remedy');
+    expect(screen.findByTestId('scripts.setup.run')).toBeNull();
+
+    shared.inspection = { ...inspection, setupReadiness: { kind: 'unprepared', reviewedEffectDigest: 'a'.repeat(64) } };
+    await act(async () => actionOperationStore.setMachineObservation({ serverId: workspace.serverId, machineId: workspace.machineId }, 'available'));
+    await vi.waitFor(() => expect(screen.findByTestId('scripts.setup.review.run')).not.toBeNull());
+    expect(textOf(screen, 'scripts.setup')).not.toContain('projects.packageManager');
   });
 
   it('says the Setup row waits for the person once its review is open, in the needs-you tone', async () => {
@@ -2572,16 +2916,22 @@ describe('ProjectScriptsBody setup review on a phone', () => {
     setupReview: { kind: 'pendingApproval' as const, code: 'project_setup_consent_required',
       reviewedEffectDigest: hash, reviewedEffect: { commands: [{ source: literal }] } },
   });
-  const present = () => {
+  const present = (hasProjectFile = true) => {
     shared.device = 'phone';
-    shared.inspection = {
-      definition: presentDefinition({ version: 1, toolchain: devenv, scripts: { verify: { source: literal } } }),
+    const manifest: ProjectManifestV1 = { version: 1, toolchain: devenv, scripts: { verify: { source: literal } } };
+    const inspection = {
+      definition: hasProjectFile ? presentDefinition(manifest) : { basis: { kind: 'absent' }, document: null },
+      ...(!hasProjectFile && {
+        effectiveDefinition: resolveProjectDefinitionV1({ repositoryManifest: null, setupOverrides: manifest }),
+      }),
       detection,
       importCandidates: [],
     };
+    shared.inspection = inspection;
     const pending = hold();
     publishActionOperationObservation({ serverId: workspace.serverId, machineId: pending.scope.machineId,
       observation: 'available', snapshots: [pending] });
+    return inspection;
   };
 
   it('lets an agent open the file shown in the mounted Setup review', async () => {
@@ -2605,8 +2955,8 @@ describe('ProjectScriptsBody setup review on a phone', () => {
     expect(screen.findByTestId('scripts.setup.reviewPage')).toBeNull();
   });
 
-  it('keeps the Setup card to the waiting state and pushes the review as its own page with a pinned footer', async () => {
-    present();
+  it.each([true, false])('opens the held Setup review with a pinned footer (project file=%s)', async (hasProjectFile) => {
+    present(hasProjectFile);
     let back: (() => void) | null = null;
     const screen = await render('page', 'scripts.setup.reviewEntry', { registerPageBack: (next) => { back = next; } });
     expect(textOf(screen, 'scripts.setup')).toContain('projects.scripts.toolchain.pending');
@@ -2617,6 +2967,7 @@ describe('ProjectScriptsBody setup review on a phone', () => {
     await vi.waitFor(() => expect(screen.findByTestId('scripts.setup.reviewPage')).toBeTruthy());
     expect(textOf(screen, 'scripts.setup.reviewPage.title')).toContain('projects.scripts.setup.review');
     expect(screen.findByTestId('scripts.setup.reviewPage.effect:step:0')).toBeTruthy();
+    expect(Boolean(screen.findByTestId('scripts.setup.reviewPage.viewFile'))).toBe(hasProjectFile);
     const footer = screen.findByTestId('scripts.setup.reviewPage.actions');
     expect(footer?.findAllByProps({ testID: 'scripts.setup.reviewPage.run' }).length).toBeGreaterThan(0);
     expect(footer?.findAllByProps({ testID: 'scripts.setup.reviewPage.notNow' }).length).toBeGreaterThan(0);
@@ -2629,6 +2980,102 @@ describe('ProjectScriptsBody setup review on a phone', () => {
     expect(screen.findByTestId('scripts.setup.reviewEntry')).toBeTruthy();
     await act(async () => { await screen.pressByTestIdAsync('scripts.setup.reviewEntry'); });
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('projects.scripts.setup.consequenceUntilChanged'));
+  });
+
+  it.each([true, false])('closes and can reopen a held review after Not now (phone=%s)', async (phone) => {
+    present();
+    shared.device = phone ? 'phone' : null;
+    const review = phone ? 'scripts.setup.reviewPage' : 'scripts.setup.review';
+    const entry = phone ? 'scripts.setup.reviewEntry' : 'scripts.setup';
+    const screen = await render('page', phone ? entry : review);
+    if (phone) await act(async () => { await screen.pressByTestIdAsync(entry); });
+    await vi.waitFor(() => expect(screen.findByTestId(`${review}.notNow`)).toBeTruthy());
+
+    await act(async () => { await screen.pressByTestIdAsync(`${review}.notNow`); });
+    if (phone) {
+      expect(screen.findByTestId(review)).toBeNull();
+    } else {
+      expect(screen.findByTestId(entry)?.props.accessibilityState?.expanded).toBe(false);
+    }
+    expect(shared.trustMutations).toHaveLength(0);
+
+    await act(async () => { await screen.pressByTestIdAsync(entry); });
+    if (phone) {
+      expect(screen.findByTestId(review)).toBeTruthy();
+    } else {
+      expect(screen.findByTestId(entry)?.props.accessibilityState?.expanded).toBe(true);
+    }
+    await vi.waitFor(() => expect(screen.findByTestId(`${review}.notNow`)).toBeTruthy());
+  });
+
+  it.each(['cleanup', 'autostart'] as const)('lets a phone approve the same held Script with only %s', async (effect) => {
+    shared.device = 'phone';
+    const source = { kind: 'command', command: 'echo verify' } as const;
+    const step = { kind: 'command', command: `echo ${effect}` } as const;
+    const command = { ...step, cwd: '.', os: 'linux' };
+    const cleanup = effect === 'cleanup';
+    const manifest: ProjectManifestV1 = { version: 1, scripts: { verify: { source } },
+      ...(cleanup ? { workspace: { teardown: [step] } } : { services: { web: { source: step, runtime: { autostart: true } } } }),
+    };
+    const reviewedEffect = { v: 1, purpose: 'setup', commands: [], toolchain: { selection: { kind: 'host' } },
+      lifecycle: { setup: [], teardown: cleanup ? [command] : [] },
+      ...(cleanup ? {} : { autostart: [{ name: 'web', commands: [command] }] }),
+    };
+    shared.inspection = { definition: { basis: { kind: 'absent' }, document: null }, detection, importCandidates: [],
+      setupReadiness: { kind: 'needsReview', code: 'project_setup_effect_changed' },
+      effectiveDefinition: resolveProjectDefinitionV1({ repositoryManifest: null, acceptedSharedSetup: {
+        sourceId: 'shared-lifecycle', contentRevision: { headerVersion: 1, bodyVersion: 1 }, digest: hash, manifest,
+      } }) };
+    const held = { ...hold(),
+      domainRef: { kind: 'projectCommand' as const, purpose: 'script' as const, serverId: workspace.serverId, machineId: 'm1',
+        workspaceRefId: 'w1', cwd: '/repo', sourceWorkspace: workspace, script: { name: 'verify', source } },
+      setupReview: { kind: 'pendingApproval' as const, code: 'project_setup_consent_required', reviewedEffectDigest: hash, reviewedEffect },
+    };
+    shared.responses['projects.script.run'] = { operation: held };
+    shared.responses['projects.prepare'] = { operation: { ...held, revision: 3, state: 'running', startedAt: 1_100, setupReview: undefined } };
+    const screen = await render('page', 'scripts.script:verify');
+    await screen.pressByTestIdAsync('scripts.script:verify.run');
+    await vi.waitFor(() => expect(screen.findByTestId('scripts.setup.reviewEntry')).not.toBeNull());
+    await screen.pressByTestIdAsync('scripts.setup.reviewEntry');
+    await vi.waitFor(() => expect(screen.findByTestId('scripts.setup.reviewPage.run')).not.toBeNull());
+    expect(screen.getTextContent()).toContain(step.command);
+    expect(screen.findByTestId('scripts.setup.reviewPage.viewFile')).toBeNull();
+    await screen.pressByTestIdAsync('scripts.setup.reviewPage.run');
+    await vi.waitFor(() => expect(shared.calls.filter(call => call.actionId === 'projects.prepare').map(call => call.input)).toEqual([
+      expect.objectContaining({ heldOperationId: held.operationId, expectedEffectDigest: hash }),
+    ]));
+    await vi.waitFor(() => expect(Boolean(screen.findByTestId('scripts.setup.reviewPage'))).toBe(false));
+    expect(shared.calls.filter(call => call.actionId === 'projects.script.run')).toHaveLength(1);
+  });
+
+  it('updates the open phone review when setup readiness changes after a package-manager refusal', async () => {
+    const inspection = present();
+    const facts = { tool: 'bun', requestedVersion: '1.1.0' };
+    const failed = ActionOperationSnapshotV1Schema.parse({
+      version: 1, operationId: 'earlier-setup', revision: 1, actionId: 'projects.prepare', state: 'failed',
+      scope: hold().scope, title: 'Set up the project', createdAt: 1, startedAt: 1, settledAt: 2, cancellation: 'unsupported',
+      domainRef: { kind: 'projectCommand', purpose: 'setup', serverId: workspace.serverId, machineId: workspace.machineId,
+        workspaceRefId: 'w1', cwd: '/repo', sourceWorkspace: workspace },
+      error: { errorCode: 'native_tool_version_unresolved', error: 'native_tool_version_unresolved',
+        details: { packageManagerVersion: facts } },
+    });
+    actionOperationStore.mergeSnapshots({ serverId: workspace.serverId, snapshots: [failed] });
+    const screen = await render('page', 'scripts.setup.reviewEntry');
+    await act(async () => { await screen.pressByTestIdAsync('scripts.setup.reviewEntry'); });
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('projects.packageManager.unreadable'));
+    expect(screen.findByTestId('scripts.setup.reviewPage.run')).not.toBeNull();
+
+    shared.inspection = { ...inspection, setupReadiness: {
+      kind: 'needsReview', code: 'native_tool_version_unresolved', packageManagerVersion: facts,
+    } };
+    await act(async () => actionOperationStore.setMachineObservation({ serverId: workspace.serverId, machineId: workspace.machineId }, 'unavailable'));
+    await vi.waitFor(() => expect(screen.findByTestId('scripts.setup.reviewPage.run')).toBeNull());
+    expect(screen.getTextContent()).toContain('projects.packageManager.unreadable');
+
+    shared.inspection = { ...inspection, setupReadiness: { kind: 'unprepared', reviewedEffectDigest: 'a'.repeat(64) } };
+    await act(async () => actionOperationStore.setMachineObservation({ serverId: workspace.serverId, machineId: workspace.machineId }, 'available'));
+    await vi.waitFor(() => expect(screen.findByTestId('scripts.setup.reviewPage.run')).not.toBeNull());
+    expect(screen.getTextContent()).not.toContain('projects.packageManager');
   });
 
   it('shows the refused decision on the phone and retries the same held review', async () => {
@@ -2922,7 +3369,8 @@ describe('Share setup from the Scripts header (plan A U3, lab L6 share)', () => 
     { canManage: false, items: ['useSharedLink'] },
   ])('offers Share setup from the header only when this person manages the checkout Source (canManage $canManage)', async ({ canManage, items }) => {
     isolateManifestDrafts();
-    let source = { id: 'src-own', name: 'acme/web', revision: 4, audience: [], createdByAccountId: 'account-1',
+    let source = { id: 'src-own', name: 'acme/web', revision: 4, createdByAccountId: 'account-1',
+      audience: [] as { principal: { kind: 'team'; teamId: string }; level: 'view' }[],
       owner: { kind: 'account' as const, accountId: 'account-1' } };
     const sourceRequests: Array<{ method: string; path: string; body: unknown }> = [];
     shared.projectSources = (method, path, body) => {
@@ -2961,10 +3409,18 @@ describe('Share setup from the Scripts header (plan A U3, lab L6 share)', () => 
     expect(scriptRows.find(node => node.props.testID === 'project-setup-share.row:scripts:personal')?.props.selected).toBe(true);
     expect(scriptRows.find(node => node.props.testID === 'project-setup-share.row:scripts:repository')?.props.selected).toBe(false);
     expect(sheet.findByTestId('project-setup-share.repository')).not.toBeNull();
+    const { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } = await import('@happier-dev/protocol/projects/sources/projectSourceV1');
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const audience = () => sheet.findAllByType(Item).find(node => node.props.testID === 'project-setup-share.audience.row')?.props.detail;
+    expect(audience()).toBe('projects.sources.onlyMe');
+    // Somebody shares the Source with a Team while the sheet is open: the setup now goes to that Team too.
+    source = { ...source, revision: 5, audience: [{ principal: { kind: 'team', teamId: 'release' }, level: 'view' }] };
+    await act(async () => { publishHomeAccountChange(workspace.serverId, [PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1]); });
+    await vi.waitFor(() => expect(audience()).toBe('projects.sources.audienceCount'));
     await act(async () => { await sheet.pressByTestIdAsync('project-setup-share.share'); });
     await vi.waitFor(() => expect(onClose).toHaveBeenCalled(), { timeout: 5000 });
     expect(sourceRequests.find(request => request.method === 'PATCH')?.body).toMatchObject({
-      sourceId: 'src-own', expectedRevision: 4,
+      sourceId: 'src-own', expectedRevision: 5,
       patch: { attachment: { kind: 'attach', attachment: { purpose: 'setup' } } },
     });
   });
@@ -3007,6 +3463,56 @@ describe('ProjectScriptsBody with thousands of found scripts', () => {
   const mountedRows = (screen: Awaited<ReturnType<typeof render>>, prefix: string) => new Set(screen
     .findAll(node => typeof node.props?.testID === 'string' && new RegExp(`^${prefix}:\\d+$`).test(node.props.testID))
     .map(node => node.props.testID as string)).size;
+
+  it('names and imports a later Found candidate after Show more', async () => {
+    const lateIndex = 127;
+    const found = scaled(lateIndex + 1, 3);
+    const late = found.sources[lateIndex]!;
+    const original = { source: { kind: 'command' as const, command: 'echo original' } };
+    shared.inspection = {
+      definition: presentDefinition({ version: 1, scripts: { [late.target]: original } }),
+      detection: found.detection, importCandidates: found.importCandidates,
+    };
+    const screen = await render('page', 'scripts.edit');
+    const prefix = 'project-manifest-editor.found';
+    await screen.pressByTestIdAsync('scripts.edit');
+    await vi.waitFor(() => expect(screen.findByTestId(`${prefix}.open`)).toBeTruthy());
+    await screen.pressByTestIdAsync(`${prefix}.open`);
+    await vi.waitFor(() => expect(screen.findByTestId(`${prefix}:0`)).toBeTruthy());
+    const lateRow = `${prefix}:${lateIndex}`;
+    expect(screen.findByTestId(lateRow)).toBeNull();
+
+    await screen.pressByTestIdAsync(`${prefix}.showMore`);
+    expect(screen.findByTestId(`${prefix}.showMore`)).toBeNull();
+    await screen.pressByTestIdAsync(lateRow);
+    await act(async () => { screen.changeTextByTestId(`${lateRow}.name`, 'native-later'); });
+    await screen.pressByTestIdAsync(`${lateRow}.save`);
+    expect(shared.calls.filter(call => call.actionId === 'projects.inspect' && call.input.read.kind === 'imports')).toHaveLength(1);
+
+    shared.responses['projects.manifest.update'] = { status: 'refused', code: 'write_failed' };
+    await screen.pressByTestIdAsync('project-manifest-editor.save');
+    const saved = JSON.parse(shared.calls.find(call => call.actionId === 'projects.manifest.update')?.input.bytes);
+    expect(saved.scripts[late.target]).toEqual(original);
+    expect(saved.scripts['native-later']).toEqual({ source: late });
+  });
+
+  it.each([['phone', 'section:scripts', 'section:scripts'], ['desktop', 'script', 'scripts']] as const)('opens a project file with many scripts a page at a time (%s)', async (device, row, list) => {
+    const names = Array.from({ length: 128 }, (_, index) => `task-${index}`);
+    shared.device = device === 'phone' ? device : null;
+    shared.inspection = {
+      definition: presentDefinition({ version: 1, scripts: Object.fromEntries(names.map(name => [name, { source: { kind: 'command', command: name } }])) }),
+      detection, importCandidates: [],
+    };
+    const screen = await render('page', 'scripts.edit');
+    await screen.pressByTestIdAsync('scripts.edit');
+    const id = 'project-manifest-editor';
+    await vi.waitFor(() => expect(screen.findByTestId(`${id}.${row}:task-0`)).toBeTruthy());
+    expect(screen.findByTestId(`${id}.${row}:task-127`)).toBeNull();
+
+    await screen.pressByTestIdAsync(`${id}.${list}.showMore`);
+    expect(screen.findByTestId(`${id}.${row}:task-127`)).toBeTruthy();
+    expect(screen.findByTestId(`${id}.${list}.showMore`)).toBeNull();
+  });
 
   it('opens the no-project-file page with a bounded set of mounted rows and every script one Show more away', async () => {
     const found = scaled(6_230, 300);
@@ -3187,6 +3693,53 @@ describe('Project setup layers on the Scripts page (plan A L6)', () => {
     },
   );
 
+  it('says that a shared setup waits for its key, in the words of every other shared item, and shows it after Retry', async () => {
+    isolateManifestDrafts();
+    const { Modal } = await import('@/modal');
+    const show = vi.mocked(Modal.show);
+    show.mockClear();
+    const inspection = { definition: presentDefinition(declared), detection, importCandidates: [],
+      effectiveDefinition: { effectiveManifest: declared, origins: [{ path: ['scripts', 'test'], layer: 'repository', overridden: false }] } };
+    const unavailable = (code: string, nativeErrorReason?: string) => ({ ...inspection, sharedSetupChange: { kind: 'upstreamUnavailable', code,
+      failureCause: { phase: 'artifacts.read', errorClass: 'Error', errorCode: code, httpStatus: 409, ...(nativeErrorReason ? { nativeErrorReason } : {}) } } });
+    const source = { sourceId: 'src-acme-web', contentRevision: { headerVersion: 1, bodyVersion: 3 }, digest: hash };
+    shared.organizations = [{ key: { kind: 'project-organization', serverId: workspace.serverId, projectKey: 'w1' },
+      revision: 1, value: { hidden: false, setupSelection: source } }];
+    shared.inspection = { ...inspection, effectiveDefinition: { ...inspection.effectiveDefinition, sharedBasis: source } };
+    const screen = await render('page', 'scripts.more', { workspaceRefs: [{
+      id: workspace.workspaceId, serverId: workspace.serverId, machineId: workspace.machineId, rootPath: workspace.rootPath, createdAtMs: 1,
+    }] });
+    await act(async () => { await screen.pressByTestIdAsync('scripts.more'); });
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+    const menu = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'scripts.more:menu')!;
+    shared.inspection = unavailable('artifact_encryption_material_unavailable', 'key_not_held');
+    await act(async () => { menu.props.onSelect('checkShared'); });
+    const [dialog] = show.mock.lastCall!;
+    const review = await renderScreen(<dialog.component {...dialog.props} onClose={() => {}} />);
+    const waitForText = (key: string) => vi.waitFor(() => expect(review.getTextContent()).toContain(key));
+    const retry = async () => {
+      const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
+      const banner = review.findAllByType(AttentionBanner).find(node => node.props.testID === 'project-shared-setup-update.unreadable')!;
+      await act(async () => { banner.props.action.onPress(); });
+    };
+    await waitForText('artifacts.browser.locked.title');
+    expect(review.getTextContent()).toContain('artifacts.browser.locked.body');
+    expect(review.getTextContent()).not.toContain('projects.scripts.sharedUpdate.unreadable');
+
+    shared.inspection = unavailable('recipient_key_unavailable');
+    await retry();
+    await waitForText('artifacts.browser.locked.plainTitle');
+
+    shared.inspection = unavailable('project_setup_review_unavailable');
+    await retry();
+    await waitForText('projects.scripts.sharedUpdate.unreadable');
+    expect(review.getTextContent()).not.toContain('artifacts.browser.locked');
+
+    shared.inspection = { ...inspection, sharedSetupChange: { kind: 'current', selection: source } };
+    await retry();
+    await vi.waitFor(() => expect(review.findByTestId('project-shared-setup-update.current')).not.toBeNull());
+  });
+
   it('shows the admitted publication byline on first-use and update review', async () => {
     const { ProjectSharedSetupUpdateView } = await import('./ProjectSharedSetupUpdateSheet');
     const selection = { sourceId: 'src-acme-web', contentRevision: { headerVersion: 1, bodyVersion: 4 }, digest: hash };
@@ -3203,6 +3756,128 @@ describe('Project setup layers on the Scripts page (plan A L6)', () => {
         onDecide={() => {}} onClose={() => {}} />);
       expect(textOf(screen, 'project-shared-setup-update.byline')).toContain('Mara Lind');
     }
+  });
+
+  it('offers the effective portable scripts in Workers, including a repository override', async () => {
+    const portable = { source: nativeRef('test'), execution: 'portable' as const };
+    shared.inspection = { definition: presentDefinition(declared), detection, importCandidates: [],
+      effectiveDefinition: { effectiveManifest: { version: 1, scripts: {
+        test: portable, seed: portable, lint: portable,
+      } },
+        sharedBasis: { sourceId: 'src-acme-web', contentRevision: { headerVersion: 1, bodyVersion: 3 }, digest: hash },
+        origins: [
+          { path: ['scripts', 'test'], layer: 'shared', overridden: true },
+          { path: ['scripts', 'seed'], layer: 'shared', overridden: false },
+          { path: ['scripts', 'lint'], layer: 'personal', overridden: false },
+        ] } };
+    const screen = await render('page', 'scripts.workers', { savedWorkerPreference: true });
+    await screen.pressByTestIdAsync('scripts.workers');
+    await vi.waitFor(() => expect(screen.findByTestId('scripts.workers.adHoc.switch')).not.toBeNull());
+    for (const name of ['test', 'seed', 'lint']) {
+      expect(screen.findByTestId(`scripts.workers.script:${name}:workers`)).not.toBeNull();
+    }
+    const workerChoice = (name: string) => `scripts.workers.script:${name}:workers`;
+    const isWorkerSelected = (name: string) => screen.findByTestId(workerChoice(name))?.props.accessibilityState?.checked;
+    for (const name of ['test', 'seed']) {
+      await screen.pressByTestIdAsync(workerChoice(name));
+      await vi.waitFor(() => expect(isWorkerSelected(name)).toBe(true));
+    }
+    await screen.pressByTestIdAsync('scripts.workers.back');
+    await screen.pressByTestIdAsync('scripts.workers');
+    expect(isWorkerSelected('test')).toBe(true);
+    expect(isWorkerSelected('seed')).toBe(true);
+    expect(isWorkerSelected('lint')).toBe(false);
+  });
+
+  it('keeps effective script Run on choices through an inspection refresh and drops a removed script choice', async () => {
+    const portable = { source: nativeRef('test'), execution: 'portable' as const };
+    const effectiveRead = (revision: string, seed: boolean) => ({
+      revision, definition: presentDefinition(declared), detection, importCandidates: [],
+      effectiveDefinition: {
+        effectiveManifest: { version: 1, scripts: { ...(seed && { seed: portable }), lint: portable } },
+        sharedBasis: { sourceId: 'src-acme-web', contentRevision: { headerVersion: 1, bodyVersion: 3 }, digest: hash },
+        origins: [
+          ...(seed ? [{ path: ['scripts', 'seed'], layer: 'shared', overridden: false }] : []),
+          { path: ['scripts', 'lint'], layer: 'personal', overridden: false },
+        ],
+      },
+    });
+    shared.inspection = effectiveRead('r1', true);
+    const screen = await render('page', 'scripts.script:seed.run.target', { savedWorkerPreference: 'enabled' });
+    const caret = (name: string) => `scripts.script:${name}.run.target`;
+    const option = (name: string) => `${caret(name)}.list-option:primary`;
+    for (const name of ['seed', 'lint']) {
+      await screen.pressByTestIdAsync(caret(name));
+      await vi.waitFor(() => expect(screen.findByTestId(option(name))).not.toBeNull());
+      await screen.pressByTestIdAsync(option(name));
+    }
+
+    const readCount = () => shared.calls.filter(call => call.actionId === 'projects.inspect' && call.input.read.kind === 'scripts').length;
+    const publish = async (revision: number) => {
+      const previousReads = readCount();
+      await act(async () => actionOperationStore.mergeSnapshots({ serverId: workspace.serverId,
+        snapshots: [{ ...operation('succeeded', revision), operationId: `op-refresh-${revision}` }] }));
+      await vi.waitFor(() => expect(readCount()).toBeGreaterThan(previousReads));
+    };
+    const reply = createDeferred<unknown>();
+    shared.inspectionPending = reply.promise;
+    try {
+      await publish(2);
+      shared.inspection = effectiveRead('r2', true);
+      await act(async () => reply.resolve(shared.inspection));
+    } finally {
+      reply.resolve(shared.inspection);
+      shared.inspectionPending = null;
+    }
+    const checkSelection = async (name: string, selected: boolean) => {
+      await screen.pressByTestIdAsync(caret(name));
+      await vi.waitFor(() => expect(screen.findByTestId(option(name))?.props.accessibilityState?.selected).toBe(selected));
+      await screen.pressByTestIdAsync(caret(name));
+    };
+    await checkSelection('seed', true);
+    await checkSelection('lint', true);
+
+    shared.inspection = effectiveRead('r3', false);
+    await publish(3);
+    await vi.waitFor(() => expect(screen.findByTestId(caret('seed'))).toBeNull());
+    shared.inspection = effectiveRead('r4', true);
+    await publish(4);
+    await vi.waitFor(() => expect(screen.findByTestId(caret('seed'))).not.toBeNull());
+    await checkSelection('seed', false);
+    await checkSelection('lint', true);
+  });
+
+  it('shows the saved worker switch and destination in Scripts immediately after Back', async () => {
+    shared.inspection = { definition: presentDefinition({ ...declared, scripts: {
+      test: { source: nativeRef('test'), execution: 'portable' },
+    } }), detection, importCandidates: [] };
+    const worker = await createExternalActionAccountHttpBoundary({
+      serverUrl: workspaceServerUrl, serverIdentityId: workspace.serverId, accountId: 'account-1',
+      actionId: 'projects.worker.status', machineId: 'm3', tokenEpoch: 0, requesterInvocation: 'credentials',
+      machine: { metadata: createMachineMetadataFixture({ host: 'm3' }) },
+      execute: () => ({ eligible: true, candidate: { serverId: workspace.serverId, machineId: 'm3' },
+        load: { kind: 'unknown' }, explanation: 'load_unknown' }),
+    });
+    const screen = await render('page', 'scripts.workers', { savedWorkerPreference: true, worker });
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('projectWorkers.scriptsRowOff'));
+    await screen.pressByTestIdAsync('scripts.workers');
+    await vi.waitFor(() => expect(screen.findByTestId('scripts.workers.enabled.switch')).not.toBeNull());
+    await act(async () => screen.findByTestId('scripts.workers.adHoc.switch')!.props.onValueChange(true));
+    await vi.waitFor(() => expect(screen.findByTestId('scripts.workers.adHoc.switch')?.props.value).toBe(true));
+    await act(async () => screen.findByTestId('scripts.workers.enabled.switch')!.props.onValueChange(true));
+    await vi.waitFor(() => expect(screen.findByTestId('scripts.workers.enabled.switch')?.props.value).toBe(true));
+    await screen.pressByTestIdAsync('scripts.workers.destination');
+    await vi.waitFor(() => expect(screen.findByTestId('scripts.workers.picker-option:m3')?.props.disabled, screen.getTextContent()).toBe(false));
+    await screen.pressByTestIdAsync('scripts.workers.picker-option:m3');
+    await vi.waitFor(() => {
+      expect(screen.findByTestId('scripts.workers.picker-option:m3')).toBeNull();
+      expect(screen.getTextContent()).toContain('m3');
+    });
+    await screen.pressByTestIdAsync('scripts.workers.back');
+    expect(textOf(screen, 'scripts.workers')).toContain('projectWorkers.scriptsRowOn');
+    expect(textOf(screen, 'scripts.workers')).toContain('m3');
+    await screen.pressByTestIdAsync('scripts.script:test.run.target');
+    await vi.waitFor(() => expect(screen.findByTestId('scripts.script:test.run.target.list-option:m3')?.props.accessibilityState?.selected).toBe(true));
   });
 
   it('lists the scripts that run from every layer and names where each non-repository one comes from', async () => {
@@ -3335,6 +4010,76 @@ describe('Project setup layers on the Scripts page (plan A L6)', () => {
     expect(reads).toEqual(Array.from({ length: 3 }, () => `GET /v1/projects/sources/${sourceId}`));
   });
 
+  it.each([
+    { failedStep: 'preparation', refuseOrganizationWrite: false },
+    { failedStep: 'acceptance', refuseOrganizationWrite: true },
+  ])('reports a shared setup update refusal at $failedStep', async ({ refuseOrganizationWrite }) => {
+    isolateManifestDrafts();
+    retirePresentationNotice();
+    onTestFinished(() => { retirePresentationNotice(); shared.projectSources = null; });
+    const { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
+    const { PROJECT_SETUP_ARTIFACT_KIND_V1, projectSharedSetupDigestV1 } = await import('@happier-dev/protocol/projects/projectSetupV1');
+    const sourceId = 'shared-update';
+    const setup = (command: string): ProjectManifestV1 => ({ version: 1, workspace: { setup: [{ kind: 'command', command }] } });
+    const oldManifest = setup('echo before');
+    const manifest = setup('echo after');
+    const oldSelection = { sourceId, contentRevision: { headerVersion: 1, bodyVersion: 1 }, digest: projectSharedSetupDigestV1(oldManifest) };
+    const selection = { sourceId, contentRevision: { headerVersion: 1, bodyVersion: 2 }, digest: projectSharedSetupDigestV1(manifest) };
+    const acceptedSharedSetup = { ...oldSelection, manifest: oldManifest };
+    const acceptedId = '11111111-1111-4111-8111-111111111111';
+    const publishedId = '22222222-2222-4222-8222-222222222222';
+    const seed = (id: string, revision: typeof selection.contentRevision, content: object) => artifacts.replaceStoredRow({
+      id, ...revision, access: 'admin', encryptionMode: 'plain', ownerAccountId: 'account-1',
+      header: encodePlainArtifactStoredContent({ kind: PROJECT_SETUP_ARTIFACT_KIND_V1 }),
+      body: encodePlainArtifactStoredContent({ body: JSON.stringify({ kind: PROJECT_SETUP_ARTIFACT_KIND_V1, ...content }) }),
+      dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, seq: 1, createdAt: 1, updatedAt: 2,
+    });
+    seed(acceptedId, oldSelection.contentRevision, { acceptedSharedSetup });
+    seed(publishedId, selection.contentRevision, { manifest });
+    shared.projectSources = () => ({ ok: true, canManage: true,
+      source: { id: sourceId, name: 'Shared setup', revision: 2, owner: { kind: 'account', accountId: 'account-1' },
+        createdByAccountId: 'account-1', audience: [], attachments: [{ purpose: 'setup', ref: { kind: 'doc', artifactId: publishedId },
+          contentRevision: selection.contentRevision }] },
+    });
+    shared.organizations = [{ key: { kind: 'project-organization', serverId: workspace.serverId, projectKey: 'w1' },
+      revision: 1, value: { setupSelection: oldSelection, setupContent: { artifactId: acceptedId, ...oldSelection.contentRevision } } }];
+    const change = reviewProjectSharedSetupChangeV1({ repositoryManifest: null,
+      acceptedSetup: { kind: 'ready', acceptedSharedSetup }, publication: { ...selection, manifest } });
+    if (change.kind !== 'changed') throw new Error('Expected a new shared setup version');
+    shared.inspection = { definition: { basis: { kind: 'absent' }, document: null }, detection, importCandidates: [],
+      effectiveDefinition: change.before, sharedSetupChange: { ...change, setupReview: createProjectSetupReviewFixture(['echo after'], hash),
+        setupReadiness: { kind: 'needsReview', code: 'project_setup_effect_changed' } } };
+    const code = 'native_tool_unavailable';
+    shared.failures['projects.prepare'] = { ok: false, errorCode: code, error: code };
+    const screen = await render('page', 'scripts.more', { refuseOrganizationWrite });
+    await screen.pressByTestIdAsync('scripts.more');
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+    const menu = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'scripts.more:menu');
+    await act(async () => menu?.props.onSelect('checkShared'));
+    const [dialog] = showModal.mock.lastCall!;
+    const onClose = vi.fn();
+    const review = await renderScreen(<dialog.component {...dialog.props} onClose={onClose} />);
+    const use = 'project-shared-setup-update.use';
+    await vi.waitFor(() => expect(review.findByTestId(use)).not.toBeNull());
+    expect(review.getTextContent()).toContain('echo after');
+    await review.pressByTestIdAsync(use);
+    const preparationCalls = () => shared.calls.filter(call => call.actionId === 'projects.prepare');
+    if (refuseOrganizationWrite) {
+      await vi.waitFor(() => expect(Boolean(review.findByTestId('project-shared-setup-update.failure'))).toBe(true));
+      expect(onClose).not.toHaveBeenCalled();
+      expect(review.findByTestId(use)?.props.disabled).toBeFalsy();
+      expect(shared.organizations[0]?.value.setupSelection).toEqual(oldSelection);
+      expect(preparationCalls()).toHaveLength(0);
+      expect(readPresentationNotice()).toBeNull();
+      return;
+    }
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(shared.organizationWrites).toHaveLength(1);
+    expect(shared.organizations[0]?.value.setupSelection).toEqual(selection);
+    expect(preparationCalls()).toHaveLength(1);
+    expect(readPresentationNotices()).toEqual([expect.objectContaining({ severity: 'warning', code })]);
+  });
+
   it('offers a shared setup this checkout has not taken as a Setup row whose Review opens it for first use (lab L6 hint)', async () => {
     const { Modal } = await import('@/modal');
     const show = vi.spyOn(Modal, 'show').mockImplementation(() => 'shared-setup-pending');
@@ -3404,6 +4149,36 @@ describe('Project setup layers on the Scripts page (plan A L6)', () => {
       value: { environmentBindings: { v: 1, bindings: { ACME_TOKEN: { ref: reference, revision: 2 } } } },
     }));
     expect(shared.calls.some(call => call.actionId === 'projects.setup.set' || call.actionId === 'projects.prepare')).toBe(false);
+  });
+  it('shows both memory amounts in the review of a memory-only Source publication', async () => {
+    isolateManifestDrafts();
+    const selection = { sourceId: 'src-acme-web', contentRevision: { headerVersion: 1, bodyVersion: 3 }, digest: hash };
+    const repositoryManifest: ProjectManifestV1 = { version: 1,
+      workspace: { memoryDemand: { bytes: 2 ** 30, basis: { kind: 'declared' } } },
+    };
+    const manifest: ProjectManifestV1 = { version: 1,
+      workspace: { memoryDemand: { bytes: 2 ** 31, basis: { kind: 'declared' } } },
+    };
+    const change = reviewProjectSharedSetupChangeV1({ repositoryManifest, acceptedSetup: { kind: 'ready' },
+      publication: { ...selection, manifest } });
+    if (change.kind !== 'changed') throw new Error('The fixture needs an unaccepted shared setup');
+    shared.inspection = { definition: presentDefinition(repositoryManifest), detection, importCandidates: [],
+      effectiveDefinition: resolveProjectDefinitionV1({ repositoryManifest, pendingSharedSetup: {
+        source: { id: selection.sourceId, name: 'Acme web' }, setup: selection, manifest,
+      } }),
+      sharedSetupChange: { ...change, setupReadiness: { kind: 'notRequired', reviewedEffectDigest: hash } },
+    };
+    const screen = await render('page', 'scripts.pendingShared');
+    expect(textOf(screen, 'scripts.pendingShared')).toContain('projects.scripts.pendingShared.line');
+    await act(async () => { await screen.pressByTestIdAsync('scripts.pendingShared.review'); });
+    const [dialog] = showModal.mock.lastCall!;
+    const review = await renderScreen(<dialog.component {...dialog.props} onClose={() => {}} />);
+    const row = 'project-shared-setup-update.change:memory:memoryDemand';
+    await vi.waitFor(() => {
+      expect(textOf(review, row)).toContain('1\u00A0GiB');
+      expect(textOf(review, row)).toContain('2\u00A0GiB');
+    });
+    expect(review.findByTestId('project-shared-setup-update.unchangedHere')).toBeNull();
   });
   it('keeps a pending shared setup review actionable when personal setup masks its effective edits', async () => {
     isolateManifestDrafts();

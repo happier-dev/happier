@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { MACHINE_HOST_FACTS_HTTP_PROJECTION } from "@/app/machines/machineSerialization";
 import { isMachineCliSignIn } from '@/app/auth/accountSignIns';
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod/mini";
@@ -15,6 +16,7 @@ import { ACCOUNT_DIRECTORY_ERROR_CODES_V1 } from '@happier-dev/protocol/auth/acc
 import { TEAM_LEGACY_CREDENTIAL_REFUSAL_DETAILS_V1 } from '@happier-dev/protocol/teams';
 import { parseAccountApiTokenBearerV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { type AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
+import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { DEPLOYMENT_PREVIEW_ARTIFACT_READ_HEADER_V1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { APPROVED_ASK_REPLAY_VERIFY_HEADER_V1, EXTERNAL_ACTION_WORKFLOW_RUN_HEADER_V1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -24,6 +26,7 @@ import {
     isLegacyHomeCredentialDeniedForRoute,
     isRestrictedAuthTokenDeniedForRoute,
     admitRestrictedMachineActionRoute,
+    resolvePressedFullMachineRunAdmission,
     resolveRestrictedMachineRunAdmission,
     readRestrictedMachineSessionRoute,
     readRestrictedMachineSessionSignedRequest,
@@ -56,7 +59,7 @@ import {
     decodeDeploymentChildExecutionV1,
     decodeReviewedActionChildHttpProofV1,
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { narrowCredentialAuthority } from "@/app/auth/effectiveCredentialAuthority";
+import { narrowCredentialAuthority } from "@happier-dev/protocol/actions/invocationAuthority";
 import { ExternalActionAuthorizationRefusalPhaseSchema, projectExternalActionHttpError, type ExternalActionAuthorizationRefusalPhase } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
@@ -354,8 +357,13 @@ export function enableAuthentication(app: Fastify) {
                 && (requesterVerification.principal.kind === 'restricted_machine' || (restrictedMachineSessionRoute
                     && isMachineCliSignIn({ authTokenKind: requesterVerification.principal.kind,
                         authMachineId: requesterVerification.principal.signIn?.machineId }))) ? requesterVerification.principal : undefined;
+            const makesOtherComputerSignIn = request.routeOptions?.url === ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1;
+            const publisherSignIn = makesOtherComputerSignIn && requesterVerification?.status === 'verified'
+                ? requesterVerification.principal : undefined;
+            const otherComputerSignIn = publisherSignIn?.otherComputer
+                ? { accountId: publisherSignIn.accountId, machineId: publisherSignIn.otherComputer.machineId } : undefined;
             if (
-                (authHeader !== undefined && !installedPrincipal)
+                (makesOtherComputerSignIn ? !otherComputerSignIn : authHeader !== undefined && !installedPrincipal)
                 || !executionAuthorization
                 || !machineSignature
                 || !effectActionId
@@ -394,6 +402,8 @@ export function enableAuthentication(app: Fastify) {
                 effectActionId,
                 encodedTarget,
                 ...signed,
+                ...(request.headers.accept === MACHINE_HOST_FACTS_HTTP_PROJECTION ? { machineHostFacts: true as const } : {}),
+                ...(otherComputerSignIn ? { otherComputerSignIn } : {}),
                 deploymentPreviewArtifactAdmission: readScalarHeader(request.headers[DEPLOYMENT_PREVIEW_ARTIFACT_READ_HEADER_V1]) ?? undefined,
                 ...(readScalarHeader(request.headers[APPROVED_ASK_REPLAY_VERIFY_HEADER_V1]) === '1' ? { approvedAskReplay: true as const } : {}),
                 workflowRunId: readScalarHeader(request.headers[EXTERNAL_ACTION_WORKFLOW_RUN_HEADER_V1]) ?? undefined,
@@ -444,7 +454,8 @@ export function enableAuthentication(app: Fastify) {
                     code: verified.machineNpmProfileAdmission.code, requiredRole: 'manage' });
             }
             // A Restricted computer's call was admitted as exactly this route above; its signed start names no route Action.
-            if (restrictedAdmission === true && !isExternalActionSessionRoutePurposeAllowed(request, verified.effectActionId, verified.binding.approvalDecisionAdmission)) {
+            if (restrictedAdmission === true && !verified.artifactPublicShare
+                && !isExternalActionSessionRoutePurposeAllowed(request, verified.effectActionId, verified.binding.approvalDecisionAdmission)) {
                 return sendAuthenticationForbidden(reply, { error: 'credential_scope_denied' });
             }
             if ('authentication' in verified.principal) {
@@ -457,23 +468,30 @@ export function enableAuthentication(app: Fastify) {
                 stampApiTokenPrincipal(request, verified.principal);
             }
             request.authRestrictedMachine = installedPrincipal?.restrictedMachine;
+            if (otherComputerSignIn && publisherSignIn) {
+                request.authOtherComputer = publisherSignIn.otherComputer;
+                request.authTokenAuthenticationEvidence = publisherSignIn.authenticationEvidence;
+            }
             request.authAuthority = narrowCredentialAuthority(verified.effectiveAuthority,
-                installedPrincipal ? "account_automation" : request.headers[AUTHORITY_CEILING_HEADER_V1]);
+                installedPrincipal || otherComputerSignIn ? "account_automation" : request.headers[AUTHORITY_CEILING_HEADER_V1]);
             if (await isApiTokenRequestOriginDenied(request)) {
                 return sendAuthenticationForbidden(reply, { error: "credential_origin_denied" });
             }
             request.externalActionExecutionAuthorized = true;
+            request.externalActionKeylessSessionStatusAdmitted = verified.keylessSessionStatusAdmitted;
             // A step on another person's computer reaches no more than the sign-in that computer holds for the Run.
-            if (proof.workflowRunId !== undefined && verified.binding.accountId !== verified.binding.custodianAccountId) {
+            if (!otherComputerSignIn && proof.workflowRunId !== undefined && verified.binding.accountId !== verified.binding.custodianAccountId) {
                 request.authOtherComputer = { v: 1, machineId: verified.binding.machineId };
             }
             request.externalActionCurrentnessResponse = verified.currentnessResponse;
+            request.externalActionReviewFindingsInstallation = verified.reviewFindingsInstallation;
             if (verified.sessionCollectorSource) {
                 request.externalActionSessionCollectorAdmission = { source: verified.sessionCollectorSource, principal: verified.principal };
             }
             request.externalActionOwnedPrivateCredentialPromotionAdmitted = verified.ownedPrivateCredentialPromotionAdmitted;
             if (proof.sessionRouteTarget || verified.sessionSnapshotBatchAdmitted) request.externalActionSessionAccessAdmitted = true;
             request.externalActionExecutionAuthorizationBinding = verified.binding;
+            request.externalActionManagedPersonStartDigest = verified.managedPersonStartDigest;
             request.externalActionManagedGuestActivity = verified.managedGuestActivity;
             request.externalActionBoundMachineSignInId = verified.boundMachineSignInId;
             request.externalActionDeploymentChildMachineRead = verified.deploymentChildMachineRead;
@@ -482,6 +500,8 @@ export function enableAuthentication(app: Fastify) {
             request.externalActionDeploymentTargetRetentionAdmission = verified.deploymentTargetRetentionAdmission;
             request.externalActionDeploymentChildArtifactRead = verified.deploymentChildArtifactRead;
             request.externalActionApprovalArtifactAuthorized = verified.approvalArtifactAuthorized;
+            request.externalActionHandoffDestinationHostFacts = verified.handoffDestinationHostFacts;
+            request.externalActionArtifactPublicShare = verified.artifactPublicShare;
             request.externalActionAcceptedDeploymentRead = verified.acceptedDeploymentReceipt?.read;
             request.externalActionPlatformMaterialAdmission = verified.acceptedDeploymentReceipt?.platformMaterial;
             request.externalActionActionMaterialAdmission = verified.actionMaterialAdmission;
@@ -622,6 +642,18 @@ export function enableAuthentication(app: Fastify) {
         }
         if (tokenKind === "restricted_machine") {
             request.restrictedMachineRunAdmission = await resolveRestrictedMachineRunAdmission(request);
+        } else if (tokenKind === "account" || tokenKind === "terminal") {
+            request.restrictedMachineRunAdmission = await resolvePressedFullMachineRunAdmission(request);
+        }
+        const pressedRun = request.restrictedMachineRunAdmission?.pressedRun;
+        if (pressedRun) {
+            request.userId = pressedRun.binding.accountId;
+            if (pressedRun.kind === 'kept_start') {
+                request.authAuthority = 'account_automation';
+                request.authTokenEpoch = pressedRun.binding.tokenEpoch;
+                request.authTokenLegacy = false;
+                request.authTokenAuthenticationEvidence = undefined;
+            }
         }
         if (isRestrictedAuthTokenDeniedForRoute(request)) {
             const error = request.routeOptions?.config?.allowAccountDirectoryToken === true
@@ -643,20 +675,21 @@ export function enableAuthentication(app: Fastify) {
                 }
                 for (const sessionId of sessionIds) {
                     const grantInput = { principal: apiTokenPrincipal, sessionId, actionId: sessionAction };
-                    if (isApiTokenSessionRouteGranted(grantInput)) continue;
-                    // Only a Machine grant can make placement relevant after the
-                    // exact Session operand has failed the grant check on its own.
-                    if (!apiTokenPrincipal.grant.targets?.machines.length
-                        || !isApiTokenSessionRouteGranted({
-                            // A stopped Session still belongs to its Machine: a read needs no Runner, and a message waits for the next one.
-                            ...grantInput, targetMachineId: await (sessionAction === 'session.message.send'
-                                || getActionSpec(sessionAction).sideEffectClass === 'read'
-                                ? resolveCommittedExternalActionInputMachine : app.resolveCurrentSessionMachine)?.({
-                                accountId: apiTokenPrincipal.accountId, sessionId,
-                            }),
-                        })) {
-                        return sendAuthenticationForbidden(reply, { error: "credential_scope_denied" });
+                    let targetMachineId: string | null | undefined;
+                    if (!isApiTokenSessionRouteGranted(grantInput)) {
+                        if (!apiTokenPrincipal.grant.targets?.machines.length) {
+                            return sendAuthenticationForbidden(reply, { error: "credential_scope_denied" });
+                        }
+                        // A stopped Session still belongs to its Machine: a read needs no Runner, and a message waits for the next one.
+                        const resolveMachine = sessionAction === 'session.message.send'
+                            || getActionSpec(sessionAction).sideEffectClass === 'read'
+                            ? resolveCommittedExternalActionInputMachine : app.resolveCurrentSessionMachine;
+                        targetMachineId = await resolveMachine?.({ accountId: apiTokenPrincipal.accountId, sessionId });
+                        if (!isApiTokenSessionRouteGranted({ ...grantInput, targetMachineId })) {
+                            return sendAuthenticationForbidden(reply, { error: "credential_scope_denied" });
+                        }
                     }
+                    (request.apiTokenSessionActions ??= new Map()).set(sessionId, { actionId: sessionAction, targetMachineId });
                 }
             }
         }

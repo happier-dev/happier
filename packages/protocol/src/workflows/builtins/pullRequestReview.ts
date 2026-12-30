@@ -71,12 +71,11 @@ export const REVIEW_PULL_REQUEST_WORKFLOW_V1: WorkflowDefinitionV1 = {
   blocks: [
     { kind: 'action', id: 'resolve-pr', name: 'Find the pull request in PRs & Issues', actionId: triage.resolve,
       input: { v: literal(1), kind: literal('pullRequestForSession'), reference: input('pullRequest'), sessionId: manualReviewSession } },
-    { kind: 'action', id: 'read-pr-source', name: 'Read the connected source', actionId: triage.detail, input: exactManualEntry },
     { kind: 'action', id: 'observe-pr', name: 'Read the pull request head', actionId: triage.reobserve,
       input: { ...exactManualEntry, lastKnownLocator: result('resolve-pr', ['locator']), includeComparisonSource: literal(true) } },
     ...reviewSteps('quick', {
       v: literal(1), kind: literal('resolvedPullRequestForSession'), sessionId: manualReviewSession,
-      instance: result('read-pr-source', ['instance']), entryRef: result('observe-pr', ['entryRef']),
+      instance: result('observe-pr', ['instance']), entryRef: result('observe-pr', ['entryRef']),
       observation: result('observe-pr', ['observation']), comparisonSource: result('observe-pr', ['comparisonSource']),
     }, manualReviewSession),
   ],

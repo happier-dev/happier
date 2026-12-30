@@ -4,8 +4,9 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { connectedEntitySubjectKeyV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import type { ConnectedAccountServiceKey } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { PluginProjectedAgentConnectedAccountPurposeV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import type { Profile } from '@/sync/domains/profiles/profile';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { profileDefaults, type Profile } from '@/sync/domains/profiles/profile';
+import { loadAccountProfile } from '@/sync/domains/state/accountProfilePersistence';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import type { StorageState } from '@/sync/store/types';
 import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
@@ -34,10 +35,11 @@ const EMPTY_SELECTED_BINDINGS: readonly SelectionBindings[] = [];
 /** The same option classification serves launch summaries and the mounted inventory. */
 export function useNewSessionConnectedServiceOptions(
     input: NewSessionConnectedServiceOptionsInput | null,
-    /** Omitted only in the mounted picker. Closed callers project their selected targets. */
+    /** Omitted only in the mounted picker. Closed callers normally project their selected targets. */
     selectedTargets?: readonly SelectionBindings[],
+    includeSignInOptions = false,
 ) {
-    const selectedBindings = input ? selectedTargets : EMPTY_SELECTED_BINDINGS;
+    const selectedBindings = !input ? EMPTY_SELECTED_BINDINGS : includeSignInOptions ? undefined : selectedTargets;
     const supportedServiceIds = input?.supportedServiceIds ?? EMPTY_SUPPORTED_SERVICE_IDS;
     const connectedAccounts = input?.connectedAccounts ?? EMPTY_CONNECTED_ACCOUNTS;
     const resolveServiceTitle = input?.resolveServiceTitle;
@@ -58,25 +60,31 @@ export function useNewSessionConnectedServiceOptions(
         }
         return keys;
     }, [selections]);
+    const scope = input?.scope;
+    const retainedProfile = React.useMemo(() => scope && requestedServiceIds.size > 0 ? loadAccountProfile(scope) : null,
+        [scope?.serverId, scope?.accountId, requestedServiceIds.size > 0]);
     const rows = useStorage(useShallow(React.useCallback((state: StorageState) => {
         const result: Record<string, Account | Group | Revision> = {};
         if (requestedServiceIds.size === 0) return result;
-        for (const account of state.profile.connectedAccountsV4) {
+        const profile = scope === undefined || areServerAccountScopesEqual(scope, state.profileScope)
+            ? state.profile : retainedProfile ?? profileDefaults;
+        for (const account of profile.connectedAccountsV4) {
             const serviceId = buildQualifiedPluginContributionKey(account.ref.service);
             if (requestedServiceIds.has(serviceId)) result[connectedEntitySubjectKeyV1({ kind: 'account', account: account.ref })] = account;
         }
-        for (const group of state.profile.connectedAccountGroupsV4) {
+        for (const group of profile.connectedAccountGroupsV4) {
             const serviceId = buildQualifiedPluginContributionKey(group.ref.service);
             if (requestedServiceIds.has(serviceId) && (!selectedGroupKeys || selectedGroupKeys.has(`${serviceId}\0${group.ref.groupId}`))) {
                 result[connectedEntitySubjectKeyV1({ kind: 'group', ...group.ref })] = group;
             }
         }
-        for (const revision of state.profile.connectedServiceCredentialRevisionsV1) {
+        for (const revision of profile.connectedServiceCredentialRevisionsV1) {
             const serviceId = resolveQualifiedConnectedAccountServiceKey(revision.serviceId);
             if (serviceId && requestedServiceIds.has(serviceId)) result[`revision:${JSON.stringify([serviceId, revision.profileId])}`] = revision;
         }
         return result;
-    }, [requestedServiceIds, selectedGroupKeys])), { profile: requestedServiceIds.size === 0 ? []
+    }, [requestedServiceIds, selectedGroupKeys, scope, retainedProfile])), { profileScope: requestedServiceIds.size > 0 && scope !== undefined ? true : [],
+        profile: requestedServiceIds.size === 0 ? []
         : ['connectedAccountsV4', 'connectedAccountGroupsV4', 'connectedServiceCredentialRevisionsV1'] });
     const source = React.useMemo(() => {
         const values = Object.values(rows);
@@ -140,7 +148,7 @@ export function useNewSessionConnectedServiceOptions(
     const labelsByKey = useConnectedMetadataCatalog(
         input ? input.scope : null,
         selectLabels,
-        { enabled: input !== null && selectedBindings === undefined && hasConnectedEntities },
+        { enabled: input !== null && selectedTargets === undefined && hasConnectedEntities },
     );
     const { present } = useConnectedAccountIdentityPrivacy();
     const profileOptionsByServiceId = React.useMemo(() => applyProjectedCredentialKindRestrictions({

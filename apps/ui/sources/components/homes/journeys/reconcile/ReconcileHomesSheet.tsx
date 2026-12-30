@@ -14,6 +14,7 @@ import { HomeMark } from '@/components/homes/HomeMark';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
@@ -74,6 +75,7 @@ export function ReconcileHomesContent(props: Readonly<{
     const [runInId, setRunInId] = React.useState<string | null>(null);
     const [menuOpen, setMenuOpen] = React.useState(false);
     const [busy, setBusy] = React.useState(false);
+    const [failedHomeId, setFailedHomeId] = React.useState<string | null>(null);
     const emptyChoice = useEmptyPersonalHomeChoice(personal);
     const selectedId = runInId ?? (found[0] ? resolveServerProfileScopeId(found[0]) : null);
     const selected = selectedId ? profileById(choices, selectedId) : null;
@@ -97,13 +99,22 @@ export function ReconcileHomesContent(props: Readonly<{
     const useSelected = React.useCallback(async () => {
         if (!selected || busy) return;
         setBusy(true);
+        setFailedHomeId(null);
         try {
-            settle();
-            const switched = await setActiveServerAndSwitch({ serverId: selected.id, scope: resolveRoutineServerSelectionScope(Platform.OS, isDesktopHost()) });
-            onClose();
+            let switched;
+            try {
+                switched = await setActiveServerAndSwitch({ serverId: selected.id, scope: resolveRoutineServerSelectionScope(Platform.OS, isDesktopHost()) });
+            } catch (error) {
+                setFailedHomeId(selected.id);
+                throw error;
+            }
+            try {
+                if (switched !== 'blocked') await emptyChoice.commit();
+            } finally {
+                settle();
+                onClose();
+            }
             if (switched === 'blocked') return;
-            // Only once this computer has left it: the empty Personal Home, when chosen, goes.
-            await emptyChoice.commit();
             const navigation = runGuardedNavigation(() => router.push(buildMachineAddHref({ path: 'thisComputer' }) as never));
             if (navigation !== true) fireAndForget(navigation, { tag: 'ReconcileHomesSheet.setupThisComputer' });
         } finally {
@@ -162,6 +173,10 @@ export function ReconcileHomesContent(props: Readonly<{
                 />
             </ItemGroup>
             <EmptyPersonalHomeOption choice={emptyChoice} detail={t('homesJourneys.removeEmptyPersonalHomeDescription')} />
+            {selected && failedHomeId === selected.id ? (
+                <SurfaceStateCard kind="error" title={resolveHomeDisplayLabel(selected, selected.id)}
+                    reason={t('connect.homeSavedOpenFailedBody')} accessibilitySemantics="alert" />
+            ) : null}
             <View style={styles.footer}>
                 <Text style={styles.footerNote}>{t('homesJourneys.changeLater')}</Text>
                 <View style={styles.footerActions}>
@@ -170,6 +185,7 @@ export function ReconcileHomesContent(props: Readonly<{
                         size="small"
                         display="secondary"
                         title={t('homesJourneys.keepBoth')}
+                        disabled={busy}
                         onPress={keepBoth}
                     />
                     {selected && !selectedIsPersonal ? (
@@ -178,7 +194,7 @@ export function ReconcileHomesContent(props: Readonly<{
                             size="small"
                             title={t('homesJourneys.useHome', { home: resolveHomeDisplayLabel(selected, selected.id) })}
                             loading={busy}
-                            onPress={() => { void useSelected(); }}
+                            onPress={() => fireAndForget(useSelected(), { tag: 'ReconcileHomesSheet.useSelected' })}
                         />
                     ) : null}
                 </View>

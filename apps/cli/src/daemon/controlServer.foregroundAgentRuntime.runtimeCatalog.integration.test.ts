@@ -88,7 +88,7 @@ describe('daemon control server: foreground Agent runtime admission', () => {
     expect(admit).toHaveBeenCalledWith({
       ...admissionPayload,
       machineId: 'machine-1',
-    });
+    }, expect.any(AbortSignal));
 
     const claimPayload = {
       v: 1,

@@ -40,6 +40,14 @@ describe('a scrolling phone bar keeps its selected tab in view', () => {
         const shown = tab / 2 - (tab - glyph) / 2;
         expect(resolveCockpitTrackFadePx({ glyph })).toBeLessThan(shown);
     });
+    it('keeps the whole selected middle tab visible in a narrow track', () => {
+        const x = 50;
+        const width = 50;
+        const viewport = 75;
+        const revealedAt = resolveCockpitTrackRevealX({ x, width, offset: 75, viewport, fade: 6, content: 150 });
+        expect(revealedAt).toBeGreaterThanOrEqual(x + width - viewport);
+        expect(revealedAt).toBeLessThanOrEqual(x);
+    });
     it('leaves a fully visible tab where it is', () => {
         expect(resolveCockpitTrackRevealX({ x: 100, width: 50, offset: 0, viewport, fade })).toBeNull();
     });

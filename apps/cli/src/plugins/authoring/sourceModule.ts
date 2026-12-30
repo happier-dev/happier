@@ -88,6 +88,7 @@ function invalidManifestMessage(
 
 export function projectPluginAuthorModule(
   namespace: Readonly<Record<string, unknown>>,
+  options: Readonly<{ mode?: 'author' }> = {},
 ): ProjectedPluginAuthorModule {
   const activation = resolveActivationExport(namespace);
   if (!Object.prototype.hasOwnProperty.call(namespace, 'manifest')
@@ -98,7 +99,7 @@ export function projectPluginAuthorModule(
       'Plugin author module must expose named manifest and activate exports',
     );
   }
-  const manifestResult = ingestPluginManifestV2(namespace.manifest);
+  const manifestResult = ingestPluginManifestV2(namespace.manifest, options);
   if (!manifestResult.ok) {
     throw new PluginAuthorSourceError(
       'plugin_author_manifest_invalid',
@@ -170,7 +171,7 @@ export async function evaluatePluginAuthorSource(input: Readonly<{
   return Object.freeze({
     entry,
     actionContracts: namespace.actionContracts,
-    ...projectPluginAuthorModule(namespace),
+    ...projectPluginAuthorModule(namespace, { mode: 'author' }),
   });
 }
 

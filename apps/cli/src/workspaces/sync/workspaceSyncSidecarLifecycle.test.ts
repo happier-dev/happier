@@ -848,9 +848,7 @@ describe('WorkspaceSyncSidecarLifecycle', () => {
 
       expect(spawn).toHaveBeenCalledTimes(2);
       let waitingStartSettled = false;
-      const waitingStart = lifecycle.command({ t: 'create', requestId: 'create-during-reconciliation',
-        session: { name: 'new-copy', alpha: 'external://alpha', beta: 'external://beta',
-          mode: 'one-way-safe', labels: {}, contentPolicy: { selection: 'all_files', extraIgnorePatterns: [], extraIncludePatterns: [] } } });
+      const waitingStart = lifecycle.start();
       void waitingStart.then(
         () => { waitingStartSettled = true; },
         () => { waitingStartSettled = true; },

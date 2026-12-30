@@ -19,7 +19,7 @@ export type TailscaleSecureAccessProviderId = 'tailscaleServe' | 'tailscaleFunne
 export function isTailscaleSecureAccessProviderId(value: unknown): value is TailscaleSecureAccessProviderId {
   return value === 'tailscaleServe' || value === 'tailscaleFunnel';
 }
-export type TailscaleSecureAccessSshConnectionConfig = SystemTaskJsonObject & Readonly<{
+type TailscaleSecureAccessSshConnectionInput = Readonly<{
   target: string;
   auth: 'agent' | 'keyfile' | 'password';
   port?: number;
@@ -29,6 +29,12 @@ export type TailscaleSecureAccessSshConnectionConfig = SystemTaskJsonObject & Re
   knownHostsPath?: string;
   trustedHostKey?: string;
 }>;
+export type TailscaleSecureAccessSshConnectionConfig = SystemTaskJsonObject & TailscaleSecureAccessSshConnectionInput;
+
+type TailscaleSecureAccessTaskTargetInput =
+  | Readonly<{ kind: 'local' }>
+  | Readonly<{ kind: 'ssh'; ssh: TailscaleSecureAccessSshConnectionInput }>;
+
 export type TailscaleSecureAccessTaskTarget =
   | (SystemTaskJsonObject & Readonly<{ kind: 'local' }>)
   | (SystemTaskJsonObject & Readonly<{
@@ -43,7 +49,7 @@ export type TailscaleSecureAccessTaskParams = Readonly<{
   installPolicy?: TailscaleSecureAccessInstallPolicy;
   loginPolicy?: TailscaleSecureAccessLoginPolicy;
   mode?: TailscaleSecureAccessMode;
-  target?: TailscaleSecureAccessTaskTarget;
+  target?: TailscaleSecureAccessTaskTargetInput;
 }>;
 
 export type TailscaleSecureAccessTaskSpec = Readonly<{
@@ -87,8 +93,8 @@ export function createTailscaleSecureAccessTaskSpec(
   };
 }
 
-function normalizeTailscaleSecureAccessTaskTarget(
-  target: TailscaleSecureAccessTaskTarget | undefined,
+export function normalizeTailscaleSecureAccessTaskTarget(
+  target: TailscaleSecureAccessTaskTargetInput | undefined,
 ): TailscaleSecureAccessTaskTarget {
   if (target?.kind !== 'ssh') {
     return { kind: 'local' };

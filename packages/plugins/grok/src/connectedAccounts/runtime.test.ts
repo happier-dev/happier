@@ -126,7 +126,8 @@ describe('xAI OAuth discovery and refresh', () => {
     // A native import whose kind was never recorded is lent access-only too, never as stored.
     const imported = { xaiCredential: JSON.stringify({ mode: 'subscription', accessToken: 'fake-import', refreshToken: 'fake-import-refresh' }),
       accessToken: 'fake-import', refreshToken: 'fake-import-refresh' };
-    expect(lend('native-import', undefined, imported)).toEqual({ ok: false, code: 'access_only_expiry_unavailable' });
+    expect(lend('native-import', undefined, imported)).toEqual({ ok: true,
+      credential: { v: 1, values: { accessToken: 'fake-import' } } });
     expect(lend('native-import', 'oauth', { ...imported, expiresAtMs: '9000' })).toEqual({ ok: true,
       credential: { v: 1, values: { accessToken: 'fake-import', expiresAtMs: '9000' } } });
   });
@@ -243,12 +244,37 @@ describe('xAI explicit native import and access-only materialization', () => {
       expect(f.request).not.toHaveBeenCalled();
     } finally { await rm(root, { recursive: true, force: true }); }
   });
-  it('imports one selected fake native file and emits access-only selected home bytes', async () => {
+  it('lends a native API-key import as a static credential', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'xai-import-key-'));
+    try {
+      const file = join(root, 'auth.json');
+      await writeFile(file, JSON.stringify({ 'xai::api_key': { key: 'fake-native-api-key',
+        auth_mode: 'api_key', user_id: '', create_time: '2026-11-09T00:00:00Z' } }));
+      vi.stubEnv('GROK_AUTH_PATH', file);
+      const f = fixture('native-import');
+      const mode = createXaiConnectedAccountRuntime().authentication.modes['native-import'];
+      if (mode.kind !== 'manual') throw new Error('Expected explicit native import');
+      const connected = await mode.complete({ fields: { source: 'native' } }, f.context);
+      expect(connected).toMatchObject({ status: 'connected', credentialKind: 'token' });
+      if (connected.status !== 'connected') throw new Error('Expected native API-key import');
+      const declared = PLUGIN_MANIFEST.contributes.connectedAccountDescriptors?.find(entry => entry.id === 'xai')
+        ?.authentication?.modes.find(candidate => candidate.id === 'native-import');
+      if (!declared) throw new Error('Expected native import declaration');
+      const values = Object.fromEntries(f.saved);
+      expect(values.apiKey).toBe('fake-native-api-key');
+      expect(projectConnectedAccountLendableMaterialV1({
+        ...resolveConnectedAccountExportDeclarationV1(declared, connected.credentialKind),
+        credential: { v: 1, values }, nowMs: 2000,
+      })).toEqual({ ok: true, credential: { v: 1, values } });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it.each(['oauth', undefined] as const)('lends a native subscription access-only with kind %s', async credentialKind => {
     const root = await mkdtemp(join(tmpdir(), 'xai-import-fixture-'));
     try {
       const file = join(root, 'auth.json');
       const scope = 'https://auth.x.ai::b1a00492-073a-47ea-816f-4c329264a828';
-      await writeFile(file, JSON.stringify({ [scope]: { key: 'fake-native-access', refresh_token: 'fake-native-refresh', auth_mode: 'oidc', create_time: '2026-11-09T00:00:00Z', user_id: 'fake-native-user', oidc_issuer: 'https://auth.x.ai', oidc_client_id: 'b1a00492-073a-47ea-816f-4c329264a828' } }));
+      await writeFile(file, JSON.stringify({ [scope]: { key: 'fake-native-access', refresh_token: 'fake-native-refresh', auth_mode: 'oidc', create_time: '2026-11-09T00:00:00Z', expires_at: '2026-11-09T01:00:00Z', user_id: 'fake-native-user', oidc_issuer: 'https://auth.x.ai', oidc_client_id: 'b1a00492-073a-47ea-816f-4c329264a828' } }));
       vi.stubEnv('GROK_AUTH_PATH', file);
       const f = fixture('native-import'); const runtime = createXaiConnectedAccountRuntime();
       const mode = runtime.authentication.modes['native-import'];
@@ -256,6 +282,17 @@ describe('xAI explicit native import and access-only materialization', () => {
       const connected = await mode.complete({ fields: { source: 'native' } }, f.context);
       expect(connected).toMatchObject({ status: 'connected', credentialKind: 'oauth', providerIdentity: { accountId: 'fake-native-user' } });
       expect(connected).not.toHaveProperty('accountId');
+      const declared = PLUGIN_MANIFEST.contributes.connectedAccountDescriptors?.find(entry => entry.id === 'xai')
+        ?.authentication?.modes.find(candidate => candidate.id === 'native-import');
+      if (!declared) throw new Error('Expected native import declaration');
+      expect(projectConnectedAccountLendableMaterialV1({
+        ...resolveConnectedAccountExportDeclarationV1(declared, credentialKind),
+        credential: { v: 1, values: Object.fromEntries(f.saved) },
+        nowMs: Date.parse('2026-11-09T00:30:00Z'),
+      })).toEqual({ ok: true, credential: { v: 1, values: {
+        accessToken: 'fake-native-access', expiresAtMs: String(Date.parse('2026-11-09T01:00:00Z')),
+        issuer: 'https://auth.x.ai', clientId: 'b1a00492-073a-47ea-816f-4c329264a828',
+      } } });
       const material = await runtime.materialize({ kind: 'files', fileIds: ['auth.json'] }, f.read);
       if (material.kind !== 'files') throw new Error('Expected selected native file');
       const content = new TextDecoder().decode(material.files['auth.json']);

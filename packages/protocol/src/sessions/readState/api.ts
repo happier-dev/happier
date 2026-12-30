@@ -13,6 +13,7 @@ import { SessionViewerProjectionV1Schema } from '../personal/viewer.js';
  */
 export const SESSION_READ_STATE_HTTP_PATHS_V1 = Object.freeze({
   set: '/v2/sessions/:sessionId/read-state',
+  markReadBatch: '/v2/sessions/read-state',
 });
 
 export const SESSION_READ_STATE_HTTP_METHOD_V1 = 'POST' as const;
@@ -64,6 +65,22 @@ export const SessionReadStateRouteNotFoundResponseV1Schema = lazyZodSchema(() =>
 export const SessionReadStateRouteFailureResponseV1Schema = lazyZodSchema(() => z.strictObject({
   error: z.literal('Failed to update session read state'),
 }));
+
+export const SessionMarkReadBatchRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  sessionIds: z.array(z.string().check(z.minLength(1))),
+  shownSessionSeqs: z.optional(z.record(z.string().check(z.minLength(1)), z.int().check(z.nonnegative()))),
+}));
+
+export const SessionMarkReadBatchResponseV1Schema = lazyZodSchema(() => z.strictObject({
+  results: z.array(z.union([
+    z.extend(SessionReadStateRouteSuccessResponseV1Schema, { sessionId: z.string() }),
+    z.strictObject({
+      sessionId: z.string(),
+      error: z.enum(['Forbidden', 'session_not_tracked', 'Failed to update session read state']),
+    }),
+  ])),
+}));
+export type SessionMarkReadBatchResponseV1 = z.infer<typeof SessionMarkReadBatchResponseV1Schema>;
 
 export const SESSION_READ_STATE_ACTION_ERROR_CODES_V1 = Object.freeze([
   'invalid_parameters',

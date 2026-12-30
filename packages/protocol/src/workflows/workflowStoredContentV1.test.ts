@@ -28,6 +28,7 @@ import {
   sealWorkflowCheckpointStoredEnvelopeV1,
   sealWorkflowFinalResultStoredEnvelopeV1,
   sealWorkflowProgressStoredEnvelopeV1,
+  createWorkflowStoredEnvelopeBatchValidatorV1,
   validateWorkflowStoredEnvelopeOuterForModeV1,
   parseWorkflowStoredContentEnvelopeV1,
   serializeWorkflowStoredContentEnvelopeV1,
@@ -694,5 +695,14 @@ describe('Workflow stored Account content', () => {
       binding: acceptedBinding,
       serializedEnvelope: serialized.replace('"machineId":"machine-1"', '"machineId":123'),
     })).toEqual({ kind: 'payloadInvalid' });
+    const validate = createWorkflowStoredEnvelopeBatchValidatorV1();
+    const nextBinding = { ...acceptedBinding, runId: 'run-2' };
+    const next = serialized.replace('"runId":"run-1"', '"runId":"run-2"');
+    expect(validate({ mode: 'plain', binding: acceptedBinding, serializedEnvelope: serialized }).kind).toBe('available');
+    expect(validate({ mode: 'plain', binding: nextBinding, serializedEnvelope: next }).kind).toBe('available');
+    expect(validate({ mode: 'plain', binding: nextBinding, serializedEnvelope: serialized })).toEqual({ kind: 'bindingMismatch' });
+    expect(validate({ mode: 'plain', binding: nextBinding, serializedEnvelope: next.replace('"machineId":"machine-1"', '"machineId":123') }))
+      .toEqual({ kind: 'payloadInvalid' });
+    expect(validate({ mode: 'e2ee', binding: nextBinding, serializedEnvelope: next })).toEqual({ kind: 'modeMismatch' });
   });
 });

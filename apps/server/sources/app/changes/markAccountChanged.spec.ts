@@ -190,8 +190,9 @@ describe("markAccountChanged", () => {
         expect(hint).toEqual({ v: 1, discussions: true, changes: { readState: true, resource: true } });
     });
 
-    it.each([{ settingsVersion: 7 }, { username: true }])('replaces retained legacy connected service hints on ordinary self writes (%j)', async next => {
+    it('replaces retained legacy connected service hints on a broad self write', async () => {
         process.env.HAPPIER_DB_PROVIDER = 'sqlite';
+        const next = { username: true };
         let hint: unknown = { connectedServices: true };
         let seq = 0;
         const tx = {

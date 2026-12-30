@@ -1,4 +1,5 @@
 import { createApprovalProfilePageTranslations } from '../approvalProfilePageTranslations.shared';
+import { fillCount } from '../fillTranslation';
 export const approvalProfilePage = createApprovalProfilePageTranslations({
     sectionDescription: "Un profilo stabilisce cosa possono fare le sessioni che lo usano.",
     offDescription: "Possono essere eseguite solo le azioni elencate qui. Tutto il resto è disattivato.",
@@ -16,7 +17,7 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     emptyExceptionsBody: "{name} funziona come le impostazioni del tuo account finché non aggiungi azioni.",
     defaultTitle: "Predefinito per le altre azioni",
     defaultOff: "Disattivate (solo ciò che aggiungo)",
-    defaultOffDescription: "Tutto ciò che non è in elenco è disattivato, comprese le azioni aggiunte in seguito.",
+    defaultOffDescription: fillCount('it', { other: "Tutto ciò che non è in elenco ({count}) è disattivato, comprese le azioni aggiunte in seguito." }),
     defaultInherit: "Eredita le impostazioni del mio account",
     defaultInheritDescription: "Tutto ciò che non è in elenco segue le impostazioni del tuo account.",
     remove: "Rimuovi da questo profilo",
@@ -34,6 +35,8 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     conflictTitle: "Questo profilo è cambiato altrove",
     conflictBody: "Le tue modifiche non possono sovrascriverlo. Annullale per vedere il profilo attuale, poi rifalle.",
     widenTitle: "Consentire di più?",
+    widenTitleCount: fillCount('it', { one: "Consentire {count} azione in più?", other: "Consentire {count} azioni in più?" }),
+    widenConnectionsNamed: "Usano questo profilo: {names}. Per queste connessioni valgono ancora le impostazioni del tuo account e i limiti di ogni chiave.",
     widenBody: "{names}: potrà fare di più ovunque si usi {profile}, anche dove le impostazioni del tuo account ti chiedono prima.",
     widenNamesMore: "{names} e altre {count}",
     widenDefault: "Le azioni non in elenco seguiranno le impostazioni del tuo account invece di essere disattivate.",
@@ -54,6 +57,9 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     copyFrom: "Copia da",
     affects: "connessioni interessate: {count}",
     stopsEmbeds: "Le chiavi di incorporamento create da {names} smettono di funzionare quando salvi ({count}). Creane di nuove dopo in Incorporamenti. Le connessioni restano.",
+    stopsEmbedsTitle: fillCount('it', { one: "Salvando, {count} chiave di incorporamento creata da {names} smette di funzionare.", other: "Salvando, {count} chiavi di incorporamento create da {names} smettono di funzionare." }),
+    stopsEmbedsAfter: "Creane di nuove dopo in Incorporamenti.",
+    staysConnected: fillCount('it', { one: "{names} resta connesso.", other: "{names} restano connessi." }),
     stopsEmbedsUnknown: "Non è stato possibile leggere le tue connessioni. Le chiavi di incorporamento di quelle che usano questo profilo smettono di funzionare quando salvi; creane di nuove dopo in Incorporamenti.",
     widenConnections: "Per le connessioni valgono ancora le impostazioni del tuo account e i limiti di ogni chiave.",
     saveAsTitle: "Salva come profilo",

@@ -35,11 +35,17 @@ export function SessionIsolationOutcomeLine(
     testID?: string;
   }>,
 ): React.ReactElement | null {
-  const content = props.outcome.speaks ? <SessionIsolationOutcomeContent {...props} outcome={props.outcome} /> : null;
-  // A remote workspace's line can carry the Agent choice, so every one of its outcomes keeps that control's height:
-  // switching in place, copy or offline never moves a bottom-anchored composer.
-  const remote = props.outcome.speaks && (props.outcome.kind === 'remote'
-    || ((props.outcome.kind === 'offline' || props.outcome.kind === 'absent') && props.outcome.inRemoteWorkspace === true));
+  const { outcome } = props;
+  const content = outcome.speaks ? (
+    <>
+      <SessionIsolationOutcomeContent {...props} outcome={outcome} />
+      {outcome.copy ? <OutcomeRow testID={`${props.testID ?? 'session-isolation-outcome'}.copy`}
+        glyph={outcome.copy.glyph} text={outcome.copy.text} link={null} /> : null}
+    </>
+  ) : null;
+  // Keep the Agent choice's clearance reserved for remote workspaces.
+  const remote = outcome.speaks && (outcome.copy || outcome.kind === 'remote'
+    || ((outcome.kind === 'offline' || outcome.kind === 'absent') && outcome.inRemoteWorkspace === true));
   return props.reserveSpace
     ? <View testID="session-isolation-outcome-slot" style={[styles.slot, remote ? styles.slotWithControl : null]}>{content}</View>
     : content;
@@ -99,7 +105,8 @@ function SessionIsolationOutcomeContent(props: Omit<React.ComponentProps<typeof 
       return <OutcomeRow testID={testID} glyph="cloud" link={null} text={outcome.text} />;
     case 'newMachine':
       return sandboxRow(props.projectFiles, (both) => t(both || props.projectFiles && !bringsFiles ? 'machineDetailPage.projectFiles.withNew'
-        : 'machineDetailPage.projectFiles.intoNew', { name: preset?.name ?? outcome.name }), null);
+        // Made in a Workflow's review, a preset carries the Workflow's name, not a kind of machine.
+        : 'machineDetailPage.projectFiles.intoNew', { name: preset?.workflowRunEndEffect ? undefined : preset?.name ?? outcome.name }), null);
     case 'offline':
       return <OutcomeRow testID={testID} glyph="cloud-slash" text={outcome.text} link={null} />;
     case 'refused':
@@ -127,7 +134,7 @@ function SessionIsolationOutcomeContent(props: Omit<React.ComponentProps<typeof 
   }
   const { fresh, machine } = outcome;
   // On the person's own Machine the folder field names where the work runs, so a start that copies nothing only says where.
-  const projectFiles = bringsFiles || props.projectFiles?.override?.kind === 'none' ? props.projectFiles : undefined;
+  const projectFiles = !outcome.copy && (bringsFiles || props.projectFiles?.override?.kind === 'none') ? props.projectFiles : undefined;
   return sandboxRow(projectFiles, (both) => projectFiles
     ? t(fresh ? (both ? 'machineDetailPage.projectFiles.withFresh' : 'machineDetailPage.projectFiles.intoFresh')
       : (both ? 'machineDetailPage.projectFiles.withKept' : 'machineDetailPage.projectFiles.intoKept'), { name, machine })

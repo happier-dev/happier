@@ -67,6 +67,15 @@ describe('What Happier recognized (Prepare)', () => {
     );
   });
 
+  it('names the computer, not the Home, when the checkout\'s computer does not answer', async () => {
+    const screen = await renderScreen(
+      <DeploymentPreparationRecognized read={{ status: 'failed', code: 'target_unavailable' }} />,
+    );
+    const text = screen.getTextContent();
+    expect(text).toContain(t('errors.machineNotAnswering'));
+    expect(text).not.toContain(t('projects.deployments.unavailableTitle'));
+  });
+
   it('collapses a read that recognized nothing it could read into its one explaining line', async () => {
     const screen = await renderScreen(
       <DeploymentPreparationRecognized

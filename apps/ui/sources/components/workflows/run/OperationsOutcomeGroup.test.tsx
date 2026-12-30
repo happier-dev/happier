@@ -16,6 +16,7 @@ import { usePublishCurrentUiContext } from '@/components/appShell/currentUiConte
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { CurrentUiContextSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui/currentUiContext';
+import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 
 import { OperationsOutcomeGroup } from './OperationsOutcomeGroup';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -121,6 +122,31 @@ describe('OperationsOutcomeGroup', () => {
     ));
   });
 
+  it('shows acceptance on reopening with only the operation address, then shows the actual receipt', async () => {
+    const pending = {
+      subject: { kind: 'deploymentEnvironment', serverId: 'srv', environmentId: 'env' },
+      finding: { kind: 'workflow', runId: 'workflow-run', result: null },
+      produced: { approvals: [], pullRequests: [], operations: [], receipts: [],
+        pendingOperations: [{ serverId: 'srv', machineId: 'machine', operationId: 'accepted-operation' }] },
+    } satisfies OperationsRunOutcomeInput;
+    const show = vi.spyOn(Modal, 'show').mockImplementation(() => 'modal');
+    const renderOutcome = (outcome: OperationsRunOutcomeInput) => <InjectedAuthProvider credentials={null}>
+      <OperationsOutcomeGroup input={outcome} testID="accepted" />
+    </InjectedAuthProvider>;
+    const screen = await renderScreen(renderOutcome(pending));
+    try {
+      expect(screen.findAllByType(Item).find(node => node.props.testID === 'accepted.applied')?.props.detail).toBe('workflows.triggers.guided.outcome.accepted');
+      await screen.pressByTestIdAsync('accepted.applied');
+      expect(show).toHaveBeenLastCalledWith(expect.objectContaining({
+        props: expect.objectContaining({ serverId: 'srv', operationId: 'accepted-operation' }),
+      }));
+      await screen.update(renderOutcome({ ...pending, produced: {
+        ...pending.produced, receipts: [{ serverId: 'srv', environmentId: 'env', deploymentId: 'receipt', state: 'succeeded' }],
+      } }));
+      expect(screen.findAllByType(Item).find(node => node.props.testID === 'accepted.applied')?.props.detail).toBe('projects.deployments.stateSucceeded');
+    } finally { await screen.unmount(); }
+  });
+
   it('publishes exactly its approval navigation and withdraws hidden outcome addresses', async () => {
     const home = await createPlainArtifactHomeFixture('https://workflow-approval-navigation.test');
     try {
@@ -183,6 +209,39 @@ describe('OperationsOutcomeGroup', () => {
 
     await screen.pressByTestIdAsync('o.applied');
     expect(onOpenReceipt).toHaveBeenCalledWith('env', 'new');
+  });
+
+  it('shows a failed operation on the applied row and gives a deployment receipt priority', async () => {
+    const show = vi.spyOn(Modal, 'show').mockImplementation(() => 'modal');
+    const open = vi.fn();
+    const operationId = 'repair-1';
+    const operation = { serverId: 'srv', snapshot: ActionOperationSnapshotV1Schema.parse({
+      version: 1, operationId, actionId: 'machines.setup.apply',
+      scope: { accountId: 'owner', machineId: 'm-1' }, state: 'failed',
+      title: 'Apply repair', revision: 1, createdAt: 1, startedAt: 1, settledAt: 2, cancellation: 'unsupported',
+      error: { errorCode: 'install_failed', error: 'Installation failed' },
+    }) };
+    const effect: OperationsRunOutcomeInput = {
+      subject: { kind: 'deploymentEnvironment', serverId: 'srv', environmentId: 'env' },
+      finding: { kind: 'investigate', session, result: null },
+      produced: { pullRequests: [], approvals: [], operations: [operation], pendingOperations: [], receipts: [] },
+    };
+    const render = (input: OperationsRunOutcomeInput) => <InjectedAuthProvider credentials={null}>
+      <OperationsOutcomeGroup input={input} testID="repair" openReceipt={{ serverId: 'srv', open }} />
+    </InjectedAuthProvider>;
+    const screen = await renderScreen(render(effect));
+    const applied = () => screen.findAllByType(Item).find(node => node.props.testID === 'repair.applied')!;
+    expect(applied().props.rightElement?.props.children).toBe('inbox.actionOperations.status.failed');
+    await screen.pressByTestIdAsync('repair.applied');
+    expect(show.mock.calls[0]?.[0]).toMatchObject({ props: { serverId: 'srv', operationId } });
+
+    await screen.update(render({ ...effect, produced: { ...effect.produced!,
+      receipts: [{ serverId: 'srv', environmentId: 'env', deploymentId: 'new', state: 'succeeded' }],
+    } }));
+    expect(applied().props.detail).toBe('projects.deployments.stateSucceeded');
+    expect(applied().props.rightElement).toBeUndefined();
+    await screen.pressByTestIdAsync('repair.applied');
+    expect(open).toHaveBeenCalledWith('env', 'new');
   });
 
   it('opens the pull request the proposal row names only when its Action is allowed', async () => {

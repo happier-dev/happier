@@ -626,9 +626,10 @@ async function prepareWritableContractsInTx(input: Readonly<{
     const quotaIncompatibility = findPluginCollectionActivationQuotaIncompatibility({
         deployment: readPluginsFeatureEnv(process.env).collectionLimits,
         usage,
-        collections: materializedContracts.map(({ contract }) => ({
+        collections: materializedContracts.map(({ id, contract }) => ({
             pluginId: contract.pluginId,
             collectionId: contract.collectionId,
+            contractId: id,
             quota: contract.quota,
         })),
         prefixUsage,

@@ -1,5 +1,7 @@
 import type { IBufferCell, ITerminalAddon, Terminal as XtermTerminal } from '@xterm/headless';
 
+import { readCommonJsExport } from '@/utils/commonJsExport';
+
 /**
  * The PTY terminal host's one screen model: `@xterm/headless` (the parser the app's terminal
  * pane uses), read through the same `capture()` shape the classifiers consume. Plain `text` is
@@ -29,17 +31,11 @@ type XtermModule = { Terminal: typeof XtermTerminal; UnicodeGraphemesAddon: new 
 
 let loading: Promise<XtermModule> | undefined;
 
-/** CommonJS packages: the named export, or the same object behind `default`. */
-function exported<T extends object>(module: unknown, name: keyof T): T {
-  const value = module as T & { default?: T };
-  return (value[name] ? value : value.default!) as T;
-}
-
 /** Loaded once per process, by the first PTY host Session (never by processes that use a multiplexer). */
 export function loadTerminalScreenModel(): Promise<XtermModule> {
   loading ??= Promise.all([import('@xterm/headless'), import('@xterm/addon-unicode-graphemes')]).then(([terminal, graphemes]) => ({
-    Terminal: exported<{ Terminal: typeof XtermTerminal }>(terminal, 'Terminal').Terminal,
-    UnicodeGraphemesAddon: exported<{ UnicodeGraphemesAddon: new () => ITerminalAddon }>(graphemes, 'UnicodeGraphemesAddon').UnicodeGraphemesAddon,
+    Terminal: readCommonJsExport<{ Terminal: typeof XtermTerminal }>(terminal, 'Terminal').Terminal,
+    UnicodeGraphemesAddon: readCommonJsExport<{ UnicodeGraphemesAddon: new () => ITerminalAddon }>(graphemes, 'UnicodeGraphemesAddon').UnicodeGraphemesAddon,
   }));
   return loading;
 }

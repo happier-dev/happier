@@ -547,6 +547,32 @@ describe('stable plugin managed dependencies host', () => {
         expect(removeManagedSource).toHaveBeenCalledOnce();
     });
 
+    it.each([false, true])('reserves linked sources in code-unit order (reversed: %s)', (reversed) => {
+        const lower = { kind: 'development', registeredRootId: '/work/a-tools' } as const;
+        const upper = { kind: 'development', registeredRootId: '/work/Z-tools' } as const;
+        const sources = [['acme.lower', lower], ['acme.upper', upper]] as const;
+        const ordered = reversed ? [...sources].reverse() : sources;
+        const host = v2Host({
+            contributions: ordered.map(([pluginId]) => v2Contribution(pluginId, 'tool', [
+                { kind: 'system', executableNames: ['tool'] },
+            ])),
+            resolveSourceAdapter: async () => adapter('tool'),
+            sourceCustodiesByPluginId: new Map<string, typeof lower | typeof upper>(ordered),
+        });
+        const retained = retainedRunnerInputs({
+            pluginId: 'acme.agent',
+            immutableGenerationId: 'immutable-agent-g',
+            executableIds: ordered.map(([pluginId]) => ({ pluginId, localId: 'tool' })),
+        });
+        const reservation = host.reserveRunnerRetention(retained.binding, retained.hostAccessRequests);
+        try {
+            expect(reservation.retention).toMatchObject({
+                sourceCustodies: [upper, lower],
+                qualifiedDependencyIds: ['acme.lower/tool', 'acme.upper/tool'],
+            });
+        } finally { reservation.release(); }
+    });
+
     it('reserves runner retention before durable marker publication can race destructive work', async () => {
         const removeManagedSource = vi.fn(async () => {});
         const host = v2Host({

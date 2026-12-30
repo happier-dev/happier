@@ -38,7 +38,7 @@ function tool(id: string, actionId: string, result: unknown): Message {
 it('carries a linked repair journey through proposal, command evidence, redeploy and independent health', async () => {
     const { runTriageConfiguredHandoffV1 } = await import('../../../../../packages/plugins/triage/src/sessions/configuredActionRun');
     const { TriageRunConfiguredActionInputV1Schema } = await import('../../../../../packages/plugins/triage/src/actions/configuredActionRunProtocol');
-    const { TriageLinkEntryToSessionInputV1Schema } = await import('../../../../../packages/plugins/triage/src/actions/sessionLinksProtocol');
+    const { TriageLinkExistingSessionInputV1Schema } = await import('../../../../../packages/plugins/triage/src/actions/sessionLinksProtocol');
     const { createTestkitCorpusCollections } = await import('../../../../../packages/plugins/triage/src/corpus/testkit/corpusCollections.test-support');
     const { createTestkitEmptyInternalTaskSource } = await import('../../../../../packages/plugins/triage/src/corpus/testkit/internalTaskSource.test-support');
     const { createTestkitSourceSessionRelations, readTestkitSourceSessionLinks, createTestkitActionInvoker,
@@ -70,7 +70,7 @@ it('carries a linked repair journey through proposal, command evidence, redeploy
                     seededFallbackInstruction: 'Investigate the exact failure. Read its masked logs, health and code; report uncertainty and the next useful action.', delivery: 'send' },
             }] };
             if (localId === 'sessions/link-entry-v1') {
-                const link = TriageLinkEntryToSessionInputV1Schema.parse(input);
+                const link = TriageLinkExistingSessionInputV1Schema.parse(input);
                 // The Action's one-Session target is resolved by the host before the plugin writes the relation.
                 const { sessionId } = link;
                 if (typeof sessionId !== 'string') throw new Error('Expected one resolved Session target');
@@ -135,6 +135,7 @@ it('carries a linked repair journey through proposal, command evidence, redeploy
             performed.push(request);
             return { operation: acceptedOperation };
         },
+        sessionOpen: async () => ({ ok: true }),
         sessionSendMessage: async request => {
             delivered.push(request);
             return { status: 'accepted', localId: request.localId };

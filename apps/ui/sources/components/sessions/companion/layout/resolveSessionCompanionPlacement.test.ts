@@ -24,7 +24,7 @@ const shown: SessionCompanionPreferenceV1 = {
 
 function paneLayout(overrides: Partial<AppPaneScopeLayoutState> = {}): AppPaneScopeLayoutState {
     return {
-        arrangement: 'session', mainHidden: false, mainDrawerOpen: false, effectiveDetailsOpen: false, detailsAvailable: true,
+        arrangement: 'session', mainHidden: false, mainCanHide: false, mainDrawerOpen: false, effectiveDetailsOpen: false, detailsAvailable: true,
         containerWidthPx: 1440,
         containerHeightPx: 900,
         mainRegionHeightPx: 900,
@@ -117,10 +117,10 @@ describe('resolveSessionCompanionPlacement', () => {
             .toEqual({ kind: 'hidden' });
     });
 
-    it('draws no rail while the docked side panel already presents the Companion', () => {
+    it('uses the docked side panel as the visible Companion placement', () => {
         const docked = paneLayout({ layout: { main: 'docked', kind: 'twoPane', right: 'docked', details: 'hidden' } });
         expect(placement({ paneLayout: docked }).kind).toBe('reserved_rail');
-        expect(placement({ paneLayout: docked, presentedInSidePanel: true })).toEqual({ kind: 'hidden' });
+        expect(placement({ paneLayout: docked, presentedInSidePanel: true })).toEqual({ kind: 'side_panel' });
     });
     it('keeps a rail beside a docked pane', () => {
         expect(placement({

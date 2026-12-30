@@ -13,6 +13,12 @@ import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
 import { AGENT_IDS, getAgentToolsCapability } from '@happier-dev/agents';
 import { agentReceivesUserMcpServersV1 } from '@happier-dev/protocol/plugins/contributions/v2';
+import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { machineAgentInventoryStore } from '@/agents/machineAgents/machineAgentInventoryStore';
+import { createDraftAcpBackend } from '@/components/settings/acpCatalog/createDraftAcpBackend';
+import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
+import { storage } from '@/sync/domains/state/storageStore';
+import { applyAcknowledgedAcpCatalog, resetAcpCatalogSnapshotsForTests } from '@/sync/store/settings/acpCatalogSnapshot';
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 
 (
@@ -90,6 +96,7 @@ async function renderControl(
     valueAvailable?: boolean;
     defaultEnabled?: boolean;
     agentIds?: readonly string[];
+    machines?: readonly (typeof MACHINES)[number][];
     agentTakes?: React.ComponentProps<typeof WhereItsOnControl>['agentTakes'];
   }>,
 ) {
@@ -109,7 +116,7 @@ async function renderControl(
       defaultEnabled={input.defaultEnabled}
       {...(input.agentTakes ? { agentTakes: input.agentTakes } : {})}
       projection={input.projection ?? projectionFor(input.rules, input.projectKey ?? null)}
-      places={{ agentIds: input.agentIds ?? AGENTS, machines: MACHINES, projects: PROJECTS }}
+      places={{ agentIds: input.agentIds ?? AGENTS, machines: input.machines ?? MACHINES, projects: PROJECTS }}
       onChange={async (change) => {
         const result = await onChange(change);
         if (input.onChange) changes.push(change);
@@ -169,6 +176,81 @@ const ruleKey = (target: ReachRuleV1['target'], agentId?: string) =>
   `where:rule:${reachRuleKeyV1({ target, ...(agentId ? { agentId } : {}) })}`;
 
 describe('WhereItsOnControl', () => {
+  it('names configured MCP agents only from the machines that supply availability', async () => {
+    const scope = { serverId: 'reach-home', accountId: 'reach-account' };
+    const previousScope = storage.getState().settingsScope;
+    const machines = [
+      { machineId: 'laptop', name: 'Laptop', online: true },
+      { machineId: 'desktop', name: 'Desktop', online: false },
+    ];
+    const definitions = [
+      { ...createDraftAcpBackend(1), id: 'laptop', name: 'laptop', title: 'Laptop Agent' },
+      { ...createDraftAcpBackend(1), id: 'desktop', name: 'desktop', title: 'Desktop Agent' },
+    ];
+    const agentId = buildConfiguredAcpAgentSelectionV1(definitions[0]!.id).agentId;
+    storage.setState({ settingsScope: scope });
+    applyAcknowledgedAcpCatalog(scope, { v: 1, definitions }, 1, true);
+    for (const definition of definitions) {
+      machineAgentInventoryStore.publish(serverAccountScopedResourceKey(scope, 'machine-agents', definition.id), {
+        status: 'ready',
+        items: [{
+          agentId, definitionId: definition.id, title: definition.title, installed: true, version: null,
+          latestVersion: null, update: { supported: false, command: null },
+          signIn: { status: 'signedIn', loginSupport: 'status_only' }, platform: { supported: true },
+          install: { available: false, mode: 'manual', sizeBytes: null, guideUrl: null }, dependencies: [],
+        }],
+        lastCheckedAt: 1,
+      });
+    }
+    const rules = [everywhere(true)];
+    const control = await renderControl({
+      rules, machines, kind: 'mcp_server', agentIds: [agentId], agentTakes: () => 'full',
+      projection: projectReachForMachinesV1(rules, {
+        machines: machines.map(({ machineId }) => ({ machineId, platform: 'posix', agentIds: [agentId] })),
+      }),
+    });
+    try {
+      expect(control.text()).toContain('Laptop Agent');
+      expect(control.text()).not.toContain('Desktop Agent');
+    } finally {
+      await control.screen.unmount();
+      resetAcpCatalogSnapshotsForTests();
+      storage.setState({ settingsScope: previousScope });
+    }
+  });
+
+  it('keeps the exclusion note for agents with no enabled rule when another agent is enabled on one machine', async () => {
+    const target = { t: 'project', projectKey: 'happier' } as const;
+    const machineTarget = { t: 'machine', machineId: MACHINES[1]!.machineId } as const;
+    const agentIds = ['gemini', 'claude'];
+    const rules = [
+      rule({ target: { t: 'allMachines' }, agentId: 'gemini', enabled: false }),
+      rule({ target: { t: 'allMachines' }, agentId: 'claude', enabled: false }),
+      rule({ target: machineTarget, enabled: true }),
+      rule({ target, enabled: true }),
+      rule({ target: { t: 'machine', machineId: MACHINES[0]!.machineId }, agentId: 'gemini', enabled: true }),
+    ];
+    const control = await renderControl({ rules, agentIds, projection: projectReachForMachinesV1(rules, {
+      projectKey: target.projectKey,
+      machines: MACHINES.map(({ machineId }) => ({ machineId, platform: 'posix', agentIds })),
+    }) });
+    await control.open();
+    expect(control.byTestId(ruleKey(target)).length).toBeGreaterThan(0);
+    expect(control.text()).toContain(t('capabilities.where.effect.projectOn'));
+    const consequence = control.byTestId('where:consequence').find(node => typeof node.type === 'string')!;
+    const text = consequence.findAll(node => typeof node.type === 'string')
+      .flatMap(node => node.children.filter((child): child is string => typeof child === 'string')).join(' ');
+    expect(text).toContain(resolveAgentCatalogProjection('gemini', { enabledAgentIds: ['gemini'] }).title);
+    expect(text).toContain(MACHINES[0]!.name);
+    expect(text).not.toContain(MACHINES[1]!.name);
+    const claude = resolveAgentCatalogProjection('claude', { enabledAgentIds: agentIds }).title;
+    for (const place of [target, machineTarget]) {
+      const note = control.byTestId(`${ruleKey(place)}:staysOff`).find(node => typeof node.type === 'string');
+      expect(note?.children.join('')).toBe(t('capabilities.control.staysOff', { agents: claude }));
+    }
+    await control.screen.unmount();
+  });
+
   it('keeps four unsupported MCP agent names behind the existing reach disclosure', async () => {
     const unsupported = AGENT_IDS.filter(id => !agentReceivesUserMcpServersV1(getAgentToolsCapability(id)?.delivery)).slice(0, 4);
     expect(unsupported).toHaveLength(4);

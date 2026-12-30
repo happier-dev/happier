@@ -6,7 +6,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { AccountProfileResponseSchema } from '@happier-dev/protocol/account/profile';
 import {
-    USAGE_NATIVE_EVENT_INGEST_BATCH_PATH, UsageNativeEventIngestBatchRequestSchema, type UsageEventIngestRequest,
+    USAGE_NATIVE_EVENT_INGEST_BATCH_PATH, UsageEventIngestRequestSchema, UsageNativeEventIngestBatchRequestSchema, type UsageEventIngestRequest,
 } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { resolveExternalSessionsSourceKey } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { resolveExternalSessionIdentityTag } from '@/api/session/external/linking/externalSessionTagLookupCandidates';
@@ -48,7 +48,7 @@ vi.mock('@/api/client/connectedServiceCredentialApi', () => ({
         mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
     }),
 }));
-vi.mock('@/api/client/accountKvJsonTransport', () => {
+vi.mock('@/api/client/accountKvJsonTransport', async load => {
     const read = async (key: string) => home.kv.get(key) ?? { value: null, version: -1 };
     const write = (key: string, value: unknown) => {
         const version = (home.kv.get(key)?.version ?? -1) + 1;
@@ -56,6 +56,7 @@ vi.mock('@/api/client/accountKvJsonTransport', () => {
         return { key, version };
     };
     return {
+        ...await load<typeof import('@/api/client/accountKvJsonTransport')>(),
         createCliAccountKvJsonTransport: ({ key }: { key: string }) => ({
             read: async () => await read(key),
             compareAndSet: async (value: unknown) => ({ success: true, version: write(key, value).version }),
@@ -119,7 +120,7 @@ it('sends a computer’s history while some older Sessions have no matching conv
             }
             if (path !== USAGE_NATIVE_EVENT_INGEST_BATCH_PATH) return { status: 404, data: {} };
             const { events } = UsageNativeEventIngestBatchRequestSchema.parse(body);
-            published.push(...events);
+            published.push(...events.map(event => UsageEventIngestRequestSchema.parse(event)));
             return { status: 200, data: { acknowledgedCount: events.length } };
         });
         const features = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(FeaturesResponseSchema.parse({ features: {},

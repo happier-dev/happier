@@ -2,6 +2,7 @@ import { Readable } from 'node:stream';
 import { rm } from 'node:fs/promises';
 import { z } from 'zod/mini';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
+import { ARTIFACT_VIEW_ONLY_V1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { type ArtifactBlobUploadInitV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1, decodeArtifactUploadMetadataV1, readBinaryUploadFrameV1, BinaryUploadFrameErrorV1 } from '@happier-dev/transfers';
 import { TransferSessionStore, createTransferSessionLifecycle, readFiniteTransferConfig } from '@happier-dev/transfers/node';
@@ -18,6 +19,7 @@ import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeat
 import { isPresentUserAuthTokenKind, PRESENT_USER_REQUIRED_ERROR } from '@/app/api/utils/requirePresentUser';
 import { decideArtifactEditProposalHttp } from './artifactEditProposalRoutes';
 import type { Fastify } from '../../types';
+import { registerArtifactDesignBuildUpload } from './registerArtifactDesignBuildUpload';
 import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 
 type ArtifactUploadHttpResult = Readonly<{ statusCode: number; body: unknown }>;
@@ -39,7 +41,9 @@ async function admitDestination(accountId: string, metadata: ArtifactBlobUploadI
         }
         const access = await resolveArtifactAccessInTx(tx, { actorAccountId: accountId, artifactId: metadata.artifactId, authentication });
         if (!access || !hasResourceAccessLevelV1(access.level, 'edit') || (metadata.kind === 'encryption-conversion' && access.level !== 'owner')) {
-            return { statusCode: 404, body: { error: 'Artifact not found' } };
+            return access && metadata.kind === 'update'
+                ? { statusCode: 403, body: { error: ARTIFACT_VIEW_ONLY_V1 } }
+                : { statusCode: 404, body: { error: 'Artifact not found' } };
         }
         if (access.encryptionMode === null) return { statusCode: 503, body: { error: 'artifact_content_unavailable' } };
         const matches = (access.encryptionMode === 'plain') === (metadata.t === 'plain');
@@ -57,19 +61,23 @@ export function registerArtifactUploadRoutes(app: Fastify): void {
         const lifecycle = createTransferSessionLifecycle({ store, chunkSizeBytes: config.chunkSizeBytes });
         scoped.addHook('onClose', async () => { await store.dispose(); });
         scoped.addContentTypeParser(ARTIFACT_UPLOAD_CONTENT_TYPE_V1, (_request, payload, done) => done(null, payload));
+        registerArtifactDesignBuildUpload(scoped, { config, store, lifecycle });
         scoped.post(ARTIFACT_UPLOAD_PATH_V1, { preHandler: scoped.authenticate }, async (request, reply) => {
             let uploadId: string | null = null;
             let releaseUpload: (() => void) | undefined;
             let stageId: string | null = null;
             let canceled = request.raw.aborted;
             const cancelStage = async () => {
-                if (stageId) await cancelArtifactBlobAccountEncryptionConversion({ accountId: request.userId, uploadId: stageId });
+                if (!stageId) return;
+                await cancelArtifactBlobAccountEncryptionConversion({ accountId: request.userId, uploadId: stageId })
+                    .catch(error => log({ module: 'artifact-upload', level: 'warn',
+                        failureCause: projectActionFailureCauseV1(error, 'artifact.upload') }, 'Artifact stage cancellation failed'));
             };
             const onAbort = () => { canceled = true; };
             const onResponseClose = () => {
                 if (reply.raw.writableFinished) return;
                 canceled = true;
-                void cancelStage().catch(error => log({ module: 'api', level: 'error' }, `Artifact stage cancellation failed: ${error}`));
+                void cancelStage();
             };
             request.raw.once('aborted', onAbort);
             reply.raw.once('close', onResponseClose);
@@ -142,7 +150,14 @@ export function registerArtifactUploadRoutes(app: Fastify): void {
                                                 authentication, undefined, request.authTokenKind);
                                     }
                                     return { success: true, path: destination.artifactId, sizeBytes, result };
-                                } finally { await rm(tempPath, { force: true }); }
+                                } catch (error) {
+                                    const refusal = readArtifactPrivateStorageHttpRefusal(error);
+                                    if (!refusal) throw error;
+                                    return { success: true, path: destination.artifactId, sizeBytes, result: refusal };
+                                } finally {
+                                    await rm(tempPath, { force: true }).catch(error => log({ module: 'artifact-upload', level: 'warn',
+                                        failureCause: projectActionFailureCauseV1(error, 'artifact.upload') }, 'Artifact scratch cleanup failed'));
+                                }
                             },
                         } });
                         uploadId = session.uploadId;

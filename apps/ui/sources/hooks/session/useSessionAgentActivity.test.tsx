@@ -12,6 +12,7 @@ import { t } from '@/text';
 
 const sessionState = vi.hoisted(() => ({ current: null as any }));
 const scopedRenderableState = vi.hoisted(() => ({ current: {} as Record<string, any> }));
+const runListAnsweredState = vi.hoisted(() => ({ current: false }));
 const runningRunsState = vi.hoisted(() => ({ current: [] as readonly any[] }));
 const sourceMessagesState = vi.hoisted(() => ({ current: [] as readonly any[] }));
 const transcriptState = vi.hoisted(() => ({ current: [] as readonly any[] }));
@@ -48,6 +49,8 @@ vi.mock('@/hooks/server/useFeatureEnabled', () => ({
 vi.mock('@/hooks/session/useSessionRunningExecutionRuns', () => ({
     useSessionRunningExecutionRuns: () => runningRunsState.current,
     useSessionFinishedExecutionRuns: () => [],
+    useSessionRunListUnanswered: () => false,
+    useSessionRunListAnswered: () => runListAnsweredState.current,
 }));
 
 vi.mock('@/components/sessions/model/useExternalSessionRuntime', () => ({
@@ -120,6 +123,7 @@ beforeEach(() => {
     sessionState.current = null;
     scopedRenderableState.current = {};
     runningRunsState.current = [];
+    runListAnsweredState.current = false;
     actionOperationStore.reset();
     sourceMessagesState.current = [];
     transcriptState.current = [];
@@ -255,7 +259,7 @@ describe('useSessionAgentActivity — the narrow width', () => {
         expect(hook.getCurrent().readExecutionRunEntry('missing')).toBeNull();
     });
 
-    it('shows a helper as ended when its Run is absent after reopening', async () => {
+    it('shows a helper as ended after the reopened Run list answers without its Run', async () => {
         sessionState.current = sessionWithHeadline(4_000);
         sessionState.current.metadata!.sessionAgentActivityHeadlineV1!.activeEntries.push({
             entryId: 'subagent:expired-run:helper',
@@ -269,7 +273,12 @@ describe('useSessionAgentActivity — the narrow width', () => {
 
         const hook = await renderHook(() => useSessionAgentActivityRoster({ sessionId: 's1' }));
 
-        const entry = hook.getCurrent().entries.find(row => row.id === 'subagent:expired-run:helper');
+        const readHelper = () => hook.getCurrent().entries.find(row => row.id === 'subagent:expired-run:helper');
+        expect(readHelper()).toMatchObject({ title: 'Search', status: 'running' });
+
+        runListAnsweredState.current = true;
+        await hook.rerender();
+        const entry = readHelper();
         expect(entry).toMatchObject({ title: 'Search', status: 'unknown', isActive: false });
         expect(resolveSessionAgentActivityPresentation({ entry: entry! }).statusLabel).toBe(t('usage.board.howYouWork.ended'));
         expect(hook.getCurrent().readSubagentForEntry('subagent:expired-run:helper')).toMatchObject({

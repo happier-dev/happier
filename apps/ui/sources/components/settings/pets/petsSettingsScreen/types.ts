@@ -33,7 +33,7 @@ export type LocalDevicePetRow = Readonly<{
 
 export type PetSelectedPetOverride = PetDeviceOverrideV1;
 
-export type CodexDetectionState = 'idle' | 'loading' | 'success' | 'empty' | 'error' | 'noTarget' | 'daemonMismatch';
+export type CodexDetectionState = 'idle' | 'loading' | 'success' | 'empty' | 'partial' | 'error' | 'noTarget' | 'daemonMismatch';
 
 export type LocalPetImportDiagnostic = Readonly<{
     code: string;

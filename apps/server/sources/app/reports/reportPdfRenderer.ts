@@ -1,13 +1,14 @@
+/// <reference path="../../types/bidi-js.d.ts" />
 import { parseFragment, type DefaultTreeAdapterMap } from 'parse5';
-import { publicProfileFontRuns, readPublicProfileFont, type PublicProfileFontFace } from '../account/profile/render/publicProfileFonts';
+import { publicProfileFontRuns, reportFontRuns, readPublicProfileFont, REPORT_FONT_SCRIPT, REPORT_RTL_SCRIPT, type PublicProfileFontFace } from '../account/profile/render/publicProfileFonts';
 import { REPORT_CHART_LAYOUT } from './reportChartLayout';
 
 type Node = DefaultTreeAdapterMap['childNode'];
 type Element = DefaultTreeAdapterMap['element'];
 type Style = Readonly<{ size: number; color: string; face: 'regular' | 'semiBold' }>;
 type Run = Style & Readonly<{ text: string }>;
-type Piece = Readonly<{ text: string; face: PublicProfileFontFace; size: number; color: string; width: number }>;
-type Line = { pieces: Piece[]; width: number };
+type Piece = Readonly<{ shaped?: true; text: string; face: PublicProfileFontFace; size: number; color: string; width: number }>;
+type Line = { pieces: Piece[]; width: number; actual?: string; rtl?: boolean };
 
 const INK = '#1c1b1f';
 const QUIET = '#5f5d64';
@@ -49,16 +50,29 @@ const EVEN_DIGITS = { features: ['tnum' as const] };
 /** Only for text with a digit: pdfkit remembers the layout of a word only when it is asked for no feature. */
 const digits = (text: string) => /\d/u.test(text) ? EVEN_DIGITS : {};
 
+// An explicit feature list keeps PDFKit from passing separate words to Fontkit.
+const SHAPED = { features: [] };
+const shapedFeatures = (text: string) => /\d/u.test(text) ? EVEN_DIGITS : SHAPED;
+
 const words = new Intl.Segmenter('en', { granularity: 'word' });
 const graphemes = new Intl.Segmenter('en', { granularity: 'grapheme' });
 
 /** The report's own document, laid out on pages: same words, numbers and pictures as the mail. */
 export async function renderReportPdf(input: Readonly<{ markup: string; chartSvg?: string; asOf: string }>): Promise<Readonly<{ title: string; bytes: Uint8Array }>> {
     const document = parseFragment(input.markup);
+    const charts = input.chartSvg ? descendants(parseFragment(input.chartSvg), 'svg').slice(0, 1).flatMap(elements) : [];
+    const documentText = allText(document);
+    const axisText = charts.flatMap(chart => elements(chart))
+        .filter(mark => mark.tagName === 'text' && attribute(mark, 'text-anchor') === 'end').map(allText).join(' ');
+    const hasScript = REPORT_FONT_SCRIPT.test(documentText) || REPORT_FONT_SCRIPT.test(axisText);
+    const bidi = hasScript && (REPORT_RTL_SCRIPT.test(documentText) || REPORT_RTL_SCRIPT.test(axisText))
+        ? (await import('bidi-js')).default() : undefined;
+    const fontRuns = hasScript ? reportFontRuns : publicProfileFontRuns;
     const title = allText(descendants(document, 'h1')[0] ?? document);
     const { default: PDFDocument } = await import('pdfkit');
     const wide = descendants(document, 'tr').some(row => row.childNodes.length > PORTRAIT_COLUMNS);
     const doc = new PDFDocument({ size: 'A4', layout: wide ? 'landscape' : 'portrait', margin: MARGIN, bufferPages: true,
+        ...(hasScript ? { pdfVersion: '1.5' as const } : {}), // Span replacement text requires PDF 1.5.
         // No first font: pdfkit would look for its own on disk, where a compiled Home has none, and one of ours
         // opened here under another name than below is read again for every piece of text.
         font: '', lang: 'en', displayTitle: true,
@@ -72,19 +86,80 @@ export async function renderReportPdf(input: Readonly<{ markup: string; chartSvg
     let y = MARGIN;
 
     const registered = new Set<PublicProfileFontFace>();
+    const loadFace = async (face: PublicProfileFontFace) => {
+        registered.add(face);
+        doc.registerFont(face, (await readPublicProfileFont(face)).bytes);
+    };
     const loadFaces = async (text: string) => {
-        for (const primary of ['regular', 'semiBold'] as const) for (const { face } of publicProfileFontRuns(text, primary)) {
-            if (registered.has(face)) continue;
-            registered.add(face);
-            doc.registerFont(face, (await readPublicProfileFont(face)).bytes);
+        for (const primary of ['regular', 'semiBold'] as const) for (const { face } of fontRuns(text, primary)) {
+            if (!registered.has(face)) await loadFace(face);
         }
     };
-    await loadFaces(allText(document));
+    await loadFaces(documentText);
+    if (hasScript && !registered.has('regular')) await loadFace('regular'); // Page numbers and numeric chart axes.
+    if (REPORT_FONT_SCRIPT.test(axisText)) await loadFaces(axisText);
 
-    const measure = (text: string, style: Style): Piece[] => publicProfileFontRuns(text, style.face).map(run => ({
+    const measure = (text: string, style: Style): Piece[] => fontRuns(text, style.face).map(run => ({
         text: run.text, face: run.face, size: style.size, color: style.color,
-        width: doc.font(run.face).fontSize(style.size).widthOfString(run.text, digits(run.text)),
+        width: doc.font(run.face).fontSize(style.size).widthOfString(run.text, hasScript && REPORT_FONT_SCRIPT.test(run.text) ? shapedFeatures(run.text) : digits(run.text)),
     }));
+    const sum = (pieces: readonly Piece[]) => pieces.reduce((total, piece) => total + piece.width, 0);
+    const arrangeScriptLines = (lines: Line[], text: string) => {
+        const embedding = bidi?.getEmbeddingLevels(text);
+        const mirrors = embedding && bidi?.getMirroredCharactersMap(text, embedding.levels);
+        let cursor = 0;
+        for (const line of lines) {
+            const actual = line.pieces.map(piece => piece.text).join('');
+            if (actual.length === 0) continue;
+            const start = text.indexOf(actual, cursor);
+            cursor = start + actual.length;
+            // Readers already restore a single RTL direction from the painted glyphs.
+            // Mixed lines still need replacement text to preserve the order of their runs.
+            if (!bidi || !REPORT_RTL_SCRIPT.test(actual) || Array.from(actual).some(char => {
+                const type = bidi.getBidiCharTypeName(char);
+                return type === 'L' || type === 'EN' || type === 'AN';
+            })) line.actual = actual;
+            line.rtl = embedding?.paragraphs.some(paragraph => paragraph.start <= start && start <= paragraph.end && paragraph.level === 1);
+            // Split by embedding level as well as face. Fontkit shapes each piece in logical
+            // order, and produces right-to-left glyphs for a right-to-left script on its own.
+            const logical: { piece: Piece; level: number }[] = [];
+            const slots: number[] = [];
+            let offset = start;
+            for (const piece of line.pieces) {
+                let previous: (typeof logical)[number] | undefined;
+                for (const { segment } of graphemes.segment(piece.text)) {
+                    const level = embedding?.levels[offset] ?? 0;
+                    let painted = '';
+                    for (let index = 0; index < segment.length; index += 1) {
+                        painted += mirrors?.get(offset + index) ?? segment[index];
+                    }
+                    if (previous?.level === level) previous.piece = { ...previous.piece, text: previous.piece.text + painted };
+                    else {
+                        previous = { level, piece: { ...piece, text: painted } };
+                        logical.push(previous);
+                    }
+                    for (let index = 0; index < segment.length; index += 1) slots.push(logical.length - 1);
+                    offset += segment.length;
+                }
+            }
+            if (embedding && bidi) for (const [first, last] of bidi.getReorderSegments(text, embedding, start, cursor - 1)) {
+                for (let firstSlot = first - start, lastSlot = last - start; firstSlot < lastSlot; firstSlot += 1, lastSlot -= 1) {
+                    [slots[firstSlot], slots[lastSlot]] = [slots[lastSlot]!, slots[firstSlot]!];
+                }
+            }
+            line.pieces = [...new Set(slots)].flatMap(index => {
+                const { piece, level } = logical[index]!;
+                let content = piece.text.replace(/\p{Bidi_Control}/gu, '');
+                if (!content) return [];
+                if (Boolean(level % 2) !== REPORT_RTL_SCRIPT.test(content)) {
+                    content = Array.from(graphemes.segment(content), part => part.segment).reverse().join('');
+                }
+                return [{ ...piece, shaped: true, text: content,
+                    width: doc.font(piece.face).fontSize(piece.size).widthOfString(content, shapedFeatures(content)) } as const];
+            });
+            line.width = sum(line.pieces);
+        }
+    };
     const breakLines = (runs: readonly Run[], available: number): Line[] => {
         const lines: Line[] = [{ pieces: [], width: 0 }];
         const push = (pieces: readonly Piece[]) => {
@@ -97,7 +172,6 @@ export async function renderReportPdf(input: Readonly<{ markup: string; chartSvg
                 line.width += piece.width;
             }
         };
-        const sum = (pieces: readonly Piece[]) => pieces.reduce((total, piece) => total + piece.width, 0);
         for (const run of runs) for (const [index, paragraph] of run.text.split(/\r\n|\n|\r/u).entries()) {
             if (index > 0) lines.push({ pieces: [], width: 0 });
             // Closing punctuation stays with the word before it, so no line starts with a comma or 。
@@ -120,15 +194,21 @@ export async function renderReportPdf(input: Readonly<{ markup: string; chartSvg
                 }
             }
         }
+        if (hasScript) {
+            const text = runs.map(run => run.text).join('');
+            if (REPORT_FONT_SCRIPT.test(text)) arrangeScriptLines(lines, text);
+        }
         return lines;
     };
     const lineHeight = (runs: readonly Run[]) => Math.max(...runs.map(run => run.size), 1) * LINE_HEIGHT;
     const drawLine = (line: Line, x: number, top: number, height: number) => {
+        if (line.actual) doc.markContent('Span', { actual: line.actual });
         for (const piece of line.pieces) {
             doc.font(piece.face).fontSize(piece.size).fillColor(piece.color)
-                .text(piece.text, x, top + height * 0.75, { ...digits(piece.text), lineBreak: false, baseline: 'alphabetic' });
+                .text(piece.text, x, top + height * 0.75, { ...(piece.shaped ? shapedFeatures(piece.text) : digits(piece.text)), lineBreak: false, baseline: 'alphabetic' });
             x += piece.width;
         }
+        if (line.actual) doc.endMarkedContent();
     };
     const ensure = (height: number) => { if (y + height > bottom && y > MARGIN) { doc.addPage(); y = MARGIN; } };
     const paragraph = (runs: readonly Run[], before: number, after: number, keepWithNext = 0) => {
@@ -137,7 +217,7 @@ export async function renderReportPdf(input: Readonly<{ markup: string; chartSvg
         const lines = breakLines(runs, width);
         ensure(before + height + keepWithNext);
         y += y > MARGIN ? before : 0;
-        for (const line of lines) { ensure(height); drawLine(line, left, y, height); y += height; }
+        for (const line of lines) { ensure(height); drawLine(line, line.rtl ? left + width - line.width : left, y, height); y += height; }
         y += after;
     };
 
@@ -182,7 +262,7 @@ export async function renderReportPdf(input: Readonly<{ markup: string; chartSvg
                 let x = left;
                 for (const [column, cell] of lines.entries()) {
                     const line = cell[index];
-                    if (line) drawLine(line, numeric[column] ? x + widths[column]! - pad - line.width : x + pad, y, height);
+                    if (line) drawLine(line, numeric[column] || line.rtl ? x + widths[column]! - pad - line.width : x + pad, y, height);
                     x += widths[column]!;
                 }
                 y += height;
@@ -218,7 +298,6 @@ export async function renderReportPdf(input: Readonly<{ markup: string; chartSvg
         y += 8;
     };
 
-    const charts = input.chartSvg ? descendants(parseFragment(input.chartSvg), 'svg').slice(0, 1).flatMap(elements) : [];
     let nextChart = 0;
     const chartScale = Math.min(1, width / REPORT_CHART_LAYOUT.width);
     const drawChart = (chart: Element, index: number) => {
@@ -232,8 +311,14 @@ export async function renderReportPdf(input: Readonly<{ markup: string; chartSvg
                 // The page already says the chart's name above it; what is left are the values that end at the axis.
                 if (attribute(mark, 'text-anchor') !== 'end') continue;
                 const value = allText(mark);
-                doc.font('regular').fontSize(number(mark, 'font-size')).fillColor(fill ?? QUIET)
-                    .text(value, number(mark, 'x') - doc.widthOfString(value, EVEN_DIGITS), number(mark, 'y'), { ...EVEN_DIGITS, lineBreak: false, baseline: 'alphabetic' });
+                if (hasScript && REPORT_FONT_SCRIPT.test(value)) {
+                    const size = number(mark, 'font-size');
+                    const line = breakLines([{ text: value, size, face: 'regular', color: fill ?? QUIET }], Infinity)[0]!;
+                    drawLine(line, number(mark, 'x') - line.width, number(mark, 'y'), 0);
+                } else {
+                    doc.font('regular').fontSize(number(mark, 'font-size')).fillColor(fill ?? QUIET)
+                        .text(value, number(mark, 'x') - doc.widthOfString(value, EVEN_DIGITS), number(mark, 'y'), { ...EVEN_DIGITS, lineBreak: false, baseline: 'alphabetic' });
+                }
                 continue;
             }
             const stroke = attribute(mark, 'stroke');
@@ -294,6 +379,21 @@ export async function renderReportPdf(input: Readonly<{ markup: string; chartSvg
         const numberWidth = measure(number, footer).reduce((total, piece) => total + piece.width, 0);
         drawLine(breakLines([{ ...footer, text: title }], width - numberWidth - 24)[0]!, left, doc.page.height - MARGIN + 4, 12);
         drawLine(breakLines([{ ...footer, text: number }], width)[0]!, left + width - numberWidth, doc.page.height - MARGIN + 4, 12);
+    }
+    if (bidi) {
+        // PDFKit 0.20 writes the subset's glyph mappings at end(). Fontkit gives the
+        // source letter to the base glyph and none to its separately positioned dots.
+        // Map the dots to a zero-width space so readers don't fall back to a raw glyph id.
+        const { _fontFamilies } = doc as PDFKit.PDFDocument & {
+            readonly _fontFamilies: Partial<Record<PublicProfileFontFace, { unicode: number[][] }>>;
+        };
+        for (const face of ['arabic', 'arabicSemiBold'] as const) {
+            const unicode = _fontFamilies[face]?.unicode;
+            if (!unicode) continue;
+            for (const [cid, codePoints] of unicode.entries()) {
+                if (codePoints.length === 0) unicode[cid] = [0x200b];
+            }
+        }
     }
     doc.end();
     await finished;

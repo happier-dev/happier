@@ -2,7 +2,6 @@ import * as React from 'react';
 
 import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 import type { DaemonVoiceInferenceModelStatus } from '@happier-dev/protocol/daemon/voiceInference';
-import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { LOCAL_MODELS_SETTINGS } from '@/components/settings/localModels/localModelsSettings';
@@ -19,10 +18,6 @@ import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useVoiceExecutionMachineId } from '@/voice/credentials/useExecutionMachinePresentation';
-import {
-    getMachineContributionRegistryProjectionRevision,
-    subscribeMachineContributionRegistryProjectionInvalidation,
-} from '@/sync/ops/machineContributionRegistryProjectionRevision';
 import { createVoiceModelCancellationCommand } from '@/voice/settings/voiceModelCancellation';
 import { useCurrentUiContextMountedCommand } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { resolveVoiceExecutionMachineId } from '@/voice/settings/executionMachine';
@@ -33,13 +28,14 @@ import {
     type DaemonVoiceInferenceModelMachineScope,
 } from '@/voice/runtime/daemonInference/DaemonVoiceInferenceClient';
 import {
-    createDaemonVoiceModelCatalogObservation,
-    getDaemonVoiceModelCatalogObservation,
+    useDaemonVoiceModelCatalogObservation,
     readDaemonVoiceModelCatalogFailure,
     readDaemonVoiceModelCatalogActionFailure,
     type DaemonVoiceModelCatalogObservationState,
     type DaemonVoiceModelCatalogErrorCode,
 } from './daemonVoiceModelCatalogObservation';
+import { useModelCatalogActionError, type ModelCatalogActionError } from './useModelCatalogActionError';
+
 export type { DaemonVoiceModelCatalogErrorCode } from './daemonVoiceModelCatalogObservation';
 
 export type DaemonVoiceModelCatalogState = Readonly<{
@@ -53,19 +49,11 @@ export type DaemonVoiceModelCatalogState = Readonly<{
     /** Pack id of an in-flight install/remove action, or null when idle. */
     actionPackId: string | null;
     /** Last failed mutation, scoped to its pack so healthy rows stay usable. */
-    actionError: Readonly<{
-        packId: string;
-        operation: 'install' | 'remove';
-        errorCode: ActionExecuteFailure['errorCode'];
-        message?: string;
-        failureCause?: DaemonVoiceModelCatalogObservationState['failureCause'];
-    }> | null;
+    actionError: ModelCatalogActionError | null;
 }>;
 
 type DaemonVoiceModelCatalogClient = Pick<DaemonVoiceInferenceClient, 'getModelsStatus'>
     & Partial<Pick<DaemonVoiceInferenceClient, 'followModelInventory'>>;
-
-type CatalogActionState = Pick<DaemonVoiceModelCatalogState, 'actionPackId' | 'actionError'>;
 
 /**
  * Merge the effective selected-host discovery list with explicit status for
@@ -114,25 +102,15 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
     );
     const followsInventory = isLocalModels && client.followModelInventory !== undefined;
     const serverId = scope?.serverId ?? null;
-    const subscribeRevision = React.useCallback((listener: () => void) => machineId
-        ? subscribeMachineContributionRegistryProjectionInvalidation({ machineId, serverId }, listener)
-        : () => {}, [machineId, serverId]);
-    const readRevision = React.useCallback(() => machineId
-        ? getMachineContributionRegistryProjectionRevision({ machineId, serverId }) : 0, [machineId, serverId]);
-    const revision = React.useSyncExternalStore(subscribeRevision, readRevision, readRevision);
-    const observation = React.useMemo(() => account && machineId && !providedClient
-        ? getDaemonVoiceModelCatalogObservation(account, machineId, revision)
-        : createDaemonVoiceModelCatalogObservation({ account, machineId, revision }),
-    [account, machineId, revision, providedClient]);
-    const observed = React.useSyncExternalStore(observation.subscribe, observation.getSnapshot, observation.getSnapshot);
+    const { observation, observed } = useDaemonVoiceModelCatalogObservation(account, machineId, serverId, providedClient !== undefined);
     const machineScope = React.useMemo<DaemonVoiceInferenceModelMachineScope | undefined>(() => {
         return machineId ? { machineId } : undefined;
     }, [machineId]);
-    const [actionState, setActionState] = React.useState<CatalogActionState>({ actionPackId: null, actionError: null });
+    const [actionPackId, setActionPackId] = React.useState<string | null>(null);
+    const { actionError, beginAction, clearFailure } = useModelCatalogActionError(observed.statuses, observed.errorCode === null);
     const state = React.useMemo<DaemonVoiceModelCatalogState>(() => ({
-        ...observed, ...actionState,
-    }), [observed, actionState]);
-    const refreshSequenceRef = React.useRef(0);
+        ...observed, actionPackId, actionError,
+    }), [observed, actionPackId, actionError]);
     const nextActionTokenRef = React.useRef(0);
     const activeActionTokenRef = React.useRef<number | null>(null);
     const activeActionAbortControllerRef = React.useRef<AbortController | null>(null);
@@ -145,22 +123,9 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
     const refreshCatalog = React.useCallback(async (requireNewObservation = false) => {
         const signal = readLifetimeRef.current?.signal;
         if (!signal || signal.aborted || (followsInventory && !requireNewObservation)) return;
-        const sequence = ++refreshSequenceRef.current;
         try {
-            const statuses = followsInventory ? await observation.refreshInventory()
-                : await observation.read({ client, requireNewObservation, signal });
-            if (!statuses || signal.aborted || refreshSequenceRef.current !== sequence) return;
-            setActionState((current) => {
-                const failedStatus = current.actionError
-                    ? statuses.find((status) => status.packId === current.actionError?.packId)
-                    : null;
-                const actionNowSucceeded = current.actionError?.operation === 'install'
-                    ? failedStatus?.installState === 'installed'
-                    : current.actionError?.operation === 'remove'
-                        ? failedStatus?.installState === 'not_installed'
-                        : false;
-                return actionNowSucceeded ? { ...current, actionError: null } : current;
-            });
+            if (followsInventory) await observation.refreshInventory();
+            else await observation.read({ client, requireNewObservation, signal });
         } catch {
             // The shared observation retains the typed read failure.
         }
@@ -186,13 +151,13 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
         // abandoned while sharing the current tree's ref objects.
         enabledRef.current = enabled;
         setCancellationCommand(null);
+        setActionPackId(null);
+        clearFailure();
         if (enabled) {
             // Observation identity already isolates Account/Machine/revision.
             // Mutation custody stays local to the committed controller.
-            setActionState({ actionPackId: null, actionError: null });
             return () => {
                 enabledRef.current = false;
-                refreshSequenceRef.current += 1;
                 // The action promise can outlive this hook owner. Invalidate
                 // it so a late mutation cannot update state or start a new
                 // daemon RPC after unmount or after this scope is replaced.
@@ -202,16 +167,14 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
                 activeActionAbortControllerRef.current = null;
             };
         }
-        setActionState({ actionPackId: null, actionError: null });
         actionScopeGenerationRef.current += 1;
         activeActionTokenRef.current = null;
         activeActionAbortControllerRef.current?.abort();
         activeActionAbortControllerRef.current = null;
         return () => {
             enabledRef.current = false;
-            refreshSequenceRef.current += 1;
         };
-    }, [enabled, params?.refreshKey, refreshCatalog]);
+    }, [clearFailure, enabled, params?.refreshKey, refreshCatalog]);
 
     const refreshOnPresentation = useEventCallback(() => {
         // A displayed inventory needs to clear a cached policy refusal before
@@ -246,7 +209,8 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
     const runAction = React.useCallback(async (
         packId: string,
         operation: 'install' | 'remove',
-        action: (id: string, isCurrent: () => boolean, signal: AbortSignal) => Promise<void>,
+        action: (id: string, isCurrent: () => boolean, signal: AbortSignal,
+            recordFailure: ReturnType<typeof beginAction>) => Promise<void>,
     ) => {
         if (!enabledRef.current) {
             return;
@@ -272,28 +236,21 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
             cancel: () => actionAbortController.abort() });
         setCancellationCommand(command);
         observation.publish({ ...observation.getSnapshot(), errorCode: null, message: undefined, failureCause: undefined });
-        setActionState((current) => ({
-            ...current,
-            actionPackId: packId,
-            actionError: null,
-        }));
+        setActionPackId(packId);
+        const recordFailure = beginAction(packId, operation);
         let reconcileFailure = false;
         try {
-            await action(packId, () => actionStillOwnsState() && actionAccount.isCurrent(), actionAbortController.signal);
+            await action(packId, () => actionStillOwnsState() && actionAccount.isCurrent(), actionAbortController.signal, recordFailure);
         } catch (error) {
             if (!actionStillOwnsState()) return;
             if (actionAbortController.signal.aborted) return;
             reconcileFailure = true;
-            const failure = readDaemonVoiceModelCatalogFailure(error);
-            setActionState((current) => ({
-                ...current,
-                actionError: { packId, operation, ...failure },
-            }));
+            recordFailure(readDaemonVoiceModelCatalogFailure(error));
         } finally {
             retirement.dispose();
             if (!actionStillOwnsState()) return;
             setCancellationCommand(current => current === command ? null : current);
-            setActionState((current) => ({ ...current, actionPackId: null }));
+            setActionPackId(null);
             activeActionTokenRef.current = null;
             if (activeActionAbortControllerRef.current === actionAbortController) {
                 activeActionAbortControllerRef.current = null;
@@ -301,10 +258,10 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
             // A thrown mutation may still have changed the Machine's inventory.
             if (reconcileFailure && actionAccount.isCurrent()) void refreshCatalog();
         }
-    }, [account, enabled, machineScope, refreshCatalog, observation]);
+    }, [account, beginAction, enabled, machineScope, refreshCatalog, observation]);
 
     const mutate = React.useCallback((packId: string, operation: 'install' | 'remove', confirmation?: VoiceModelPackConfirmationPresentation) =>
-        runAction(packId, operation, async (id, isCurrent, signal) => {
+        runAction(packId, operation, async (id, isCurrent, signal, recordFailure) => {
             if (!isCurrent()) return;
             if (isLocalModels && !machineScope) return;
             const setting = isLocalModels
@@ -320,7 +277,7 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
             if ('error' in failure) throw failure.error;
             const refusal = readDaemonVoiceModelCatalogActionFailure(outcome);
             if (isCurrent() && refusal) {
-                setActionState(current => ({ ...current, actionError: { packId: id, operation, ...refusal } }));
+                recordFailure(refusal);
             }
         }), [actions.execute, machineScope, isLocalModels, runAction]);
     const install = React.useCallback((packId: string, confirmation?: VoiceModelPackConfirmationPresentation) => mutate(packId, 'install', confirmation), [mutate]);

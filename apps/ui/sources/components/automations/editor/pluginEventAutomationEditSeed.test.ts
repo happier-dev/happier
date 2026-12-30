@@ -93,7 +93,7 @@ function eventDefinition(
 }
 
 describe('pluginEventAutomationEditSeed', () => {
-    it('reads a check in both placements, with the source it can go back to', () => {
+    it('reads a check in both placements, with the source it can go back to', async () => {
         const subject = { kind: 'environment', environmentId: 'environment-1' } as const;
         const check = {
             checkId: 'ready',
@@ -130,15 +130,50 @@ describe('pluginEventAutomationEditSeed', () => {
         const home = homeOf('11111111-1111-4111-8111-111111111111');
         expect(readHealthCheckMonitorPlacementEditSeed(home, homeTriggerId, { mode: 'plain' })).toEqual({
             automationId: machine.id, triggerId: homeTriggerId, expectedRevision: 5, enabled: true,
-            placement: 'home', definition: request.definition, state: {}, machineSource: { ...seed.source, cameFrom: true },
+            placement: 'home', definition: request.definition, state: {}, machineSource: { ...seed.source, originalCheckId: undefined,
+                waitingCheckId: 'ready', waitsForThisCheck: true },
         });
         // A source that is off and gave the Home another check is no place to put this one.
         const elsewhere = readHealthCheckMonitorPlacementEditSeed(homeOf('22222222-2222-4222-8222-222222222222'), homeTriggerId, { mode: 'plain' });
         expect(elsewhere).toMatchObject({ placement: 'home' });
         expect(elsewhere).not.toHaveProperty('machineSource');
         expect(readHealthCheckMonitorPlacementEditSeed(home, triggerId, { mode: 'plain' })).toMatchObject({
-            homeChecks: [{ triggerId: homeTriggerId, definition: request.definition }] });
+            homeChecks: [] });
         expect(readPluginEventAutomationEditSeed(home, homeTriggerId, { mode: 'plain' })).toBeNull();
+
+        const original = readPluginEventAutomationPrivateDetail(machine, triggerId, { mode: 'plain' });
+        const [machineTrigger] = detail.triggers;
+        if (!original || machineTrigger.kind !== 'pluginEvent' || home.detail.kind !== 'available') throw new Error('Expected both check definitions');
+        const predecessorRoot = new Uint8Array(32).fill(17);
+        const envelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({
+            mode: 'e2ee', material: { type: 'contentRoot', contentRoot: predecessorRoot },
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+            randomBytes: length => new Uint8Array(length).fill(31),
+            binding: { v: 1, automationId: machine.id, triggerId, triggerRevision: machineTrigger.revision,
+                triggerKind: 'pluginEvent', eventRef: machineTrigger.eventRef,
+                sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse(machineTrigger.sourceSelectorId) },
+            definition: original.storedDefinition,
+        });
+        const rotated = createAutomationDefinitionFromDetail({ ...home.detail.value, triggers: [
+            { ...machineTrigger, triggerDefinitionEnvelope: JSON.stringify(envelope) }, home.detail.value.triggers[1]!,
+        ] });
+        const access = {
+            mode: 'e2ee' as const,
+            material: { type: 'contentRoot' as const, contentRoot: new Uint8Array(32).fill(18) },
+            readPredecessorHistory: async () => ({ legacyContentKey: new Uint8Array(32), predecessorContentRoots: [predecessorRoot.slice()] }),
+        };
+        const reader = createPluginEventAutomationPrivateDetailReader(access);
+        try {
+            expect(await reader.readEditAndPlacementSeed(rotated, triggerId)).toMatchObject({
+                editSeed: { triggerId },
+                placementSeed: { placement: 'machine', sealed: true, source: seed.source },
+            });
+            expect(await reader.readPlacementSeed(rotated, homeTriggerId)).toMatchObject({
+                placement: 'home', machineSource: { ...seed.source, waitingCheckId: 'ready', waitsForThisCheck: true },
+            });
+        } finally {
+            reader.dispose();
+        }
     });
 
     it('retains observation-only intent when reopening a definition without an execution recipe', () => {

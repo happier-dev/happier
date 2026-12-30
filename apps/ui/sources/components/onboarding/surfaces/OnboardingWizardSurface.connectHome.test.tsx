@@ -14,10 +14,14 @@ import {
     configureConnectedServerSocketBoundaryWithoutInitialCurrentness,
     installDisconnectedServerSocketBoundary,
 } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createdSshHomeDescriptor, createPersonalHomeOverSshHost } from '@/dev/testkit/harness/personalHomeOverSshHost';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { encodeBase64 } from '@/encryption/base64';
 import { Modal, ModalProvider } from '@/modal';
 
+// One setup runner serves the whole file; it talks to the simulated desktop.
+vi.hoisted(() => { process.env.EXPO_PUBLIC_SYSTEM_TASKS_RUNNER_MODE = 'tauri'; });
+vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => {} }));
 vi.mock('@/utils/web/reactDomCjs', async () =>
     (await import('@/dev/testkit/mocks/reactDomCjs')).createReactDomCjsRendererMock());
 installDisconnectedServerSocketBoundary();
@@ -172,45 +176,47 @@ describe('first-run custom Home address connection', () => {
         }
     });
 
-    it('signs in at the reached address of the Home just made, not at the port it names', async () => {
-        const { entered, suggested } = protectedHome;
-        const serverIdentityId = 'srv_onboarding_certificate_home';
-        const features = createRootLayoutFeaturesResponse({ capabilities: {
-            server: { canonicalServerUrl: suggested }, serverIdentity: { serverIdentityId },
-        } });
-        runtimeFetchMock.mockImplementation(async (input) => {
-            const url = new URL(String(input));
-            if (url.pathname === '/health') return Response.json({ status: 'ok' });
-            if (url.pathname === '/v1/features' && [entered, suggested, 'http://127.0.0.1:49151'].includes(url.origin)) {
-                return Response.json(features);
-            }
-            return new Response(null, { status: 404 });
-        });
+    it.each(['onboarding-wizard-primary', 'onboarding-wizard-skip'])('opens the welcome of the Home made over SSH after phone reach (%s)', async (leave) => {
+        omitDefaultHome();
+        const host = createPersonalHomeOverSshHost();
+        vi.stubGlobal('isTauri', true);
+        vi.stubGlobal('__TAURI_INTERNALS__', host.internals);
         const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
-        const { RemoteSshChecklistStep } = await import('../checklists/remoteSsh/RemoteSshChecklistStep');
-        const { listServerProfiles } = await import('@/sync/domains/server/serverProfiles');
+        const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+        const { adoptHomeProfile, listServerProfiles } = await import('@/sync/domains/server/serverProfiles');
+        const focused = await adoptHomeProfile({ descriptor: { serverUrl: 'https://focused-home.example.test' }, source: 'manual' });
+        const { setActiveServerAndSwitch } = await import('@/sync/domains/server/activeServerSwitch');
+        await setActiveServerAndSwitch({ serverId: focused.id, scope: 'device' });
         const { AuthProvider } = await import('@/auth/context/AuthContext');
         const screen = await renderScreen(<AuthProvider initialCredentials={null}><ModalProvider><OnboardingWizardSurface
             layout="portrait" isDesktopShell initialStepId="relay_select" authEntryOptions={authEntryOptions} />
         </ModalProvider></AuthProvider>);
         try {
+            const field = (name: string) => screen.findAllByTestId(`onboarding-wizard-server-home.ssh-ssh-${name}`)
+                .find((node) => typeof node.props.onChangeText === 'function');
             await screen.pressByTestIdAsync('onboarding-wizard-relay:remoteComputer');
             await screen.pressByTestIdAsync('onboarding-wizard-primary');
-            const remote = screen.findByType(RemoteSshChecklistStep as never)?.props as React.ComponentProps<typeof RemoteSshChecklistStep>;
-            await act(async () => remote.onCompleted?.({
-                machineId: 'mach-remote', relayRuntimeUrl: entered,
-                relayAccessTarget: { kind: 'ssh', ssh: { target: 'root@remote.example.test', auth: 'agent' } },
-                mode: 'remoteRelayHost',
-            }));
-            await act(async () => remote.onRequestAdvance?.());
-            // Back at the Welcome, signing in opens the Home just made, which is not saved yet.
-            while (!screen.findByTestId('welcome-scan-existing-home')) await screen.pressByTestIdAsync('onboarding-wizard-back');
-            await act(async () => { screen.pressByTestId('welcome-scan-existing-home'); });
-            await vi.waitFor(() => expect(listServerProfiles().find(profile => profile.serverIdentityId === serverIdentityId))
-                .toMatchObject({ addressSelection: { enteredUrl: entered, canonicalServerUrl: suggested, useCanonical: false } }));
-            expect(runtimeFetchMock.mock.calls.filter(([input]) => new URL(String(input)).origin === suggested)).toEqual([]);
-            // The sign-in the person asked for follows.
-            await vi.waitFor(() => expect(screen.findByTestId('restore-open-manual')).not.toBeNull());
+            await vi.waitFor(() => expect(field('sshHostInput')).toBeTruthy());
+            await act(async () => { field('sshUsernameInput')!.props.onChangeText('dev'); });
+            await act(async () => { field('sshHostInput')!.props.onChangeText('devbox'); });
+            await screen.pressByTestIdAsync('onboarding-wizard-primary');
+            await screen.pressByTestIdAsync('onboarding-wizard-primary');
+            await vi.waitFor(() => expect(screen.findByTestId('onboarding-wizard-server-home.ssh-complete-checklist')).not.toBeNull());
+            const made = listServerProfiles().find((home) => home.serverIdentityId === createdSshHomeDescriptor.homeServerIdentityId);
+            expect(made).toMatchObject({ name: 'devbox', homeConnectionDescriptor: createdSshHomeDescriptor });
+
+            await screen.pressByTestIdAsync('onboarding-wizard-primary');
+            await vi.waitFor(() => expect(screen.findAllByTestId('settings.server.relayAccess.choice:localOnly').length).toBeGreaterThan(0));
+            expect(getActiveServerSnapshot().serverId).toBe(focused.id);
+            if (leave.endsWith('primary')) {
+                await vi.waitFor(() => expect(screen.findAllByTestId('settings.server.relayAccess.choice:localOnly').at(-1)?.props.disabled).toBe(false));
+                await screen.pressByTestIdAsync('settings.server.relayAccess.choice:localOnly');
+            }
+            await screen.pressByTestIdAsync(leave);
+
+            await vi.waitFor(() => expect(getActiveServerSnapshot().serverId).toBe(createdSshHomeDescriptor.homeServerIdentityId));
+            await vi.waitFor(() => expect(screen.findByTestId('onboarding-wizard-lost-access')).not.toBeNull());
+            expect(screen.findByTestId('already-use-happier.home-address')).toBeNull();
         } finally {
             await act(async () => { Modal.hideAll(); });
             await screen.unmount();

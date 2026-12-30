@@ -70,16 +70,27 @@ export async function sealUiAccountKvJsonValue(credentials: AuthCredentials, con
     });
 }
 
-/** Domain owners supply record parsing and reconciliation; this owner handles only opaque JSON/CAS. */
-export function createAccountKvJsonTransport(params: Readonly<{
-    credentials: AuthCredentials;
-    key: string;
+type AccountKvJsonReadOptions = Readonly<{
     request: ServerFetch;
     readTransport?: CapturedServerReadTransport;
-    shouldContinue: () => boolean;
     encryption?: AccountStorageContext['encryption'];
-    /** Share the containing read's identity; CAS never uses it. */
     readIdentity?: () => Promise<AccountEncryptionIdentity>;
+}>;
+
+/** Key and prefix reads use the same Account KV codec and content root. */
+export function resolveUiAccountKvJsonReadContext(credentials: AuthCredentials, options: AccountKvJsonReadOptions) {
+    return resolveAccountStorageContext(credentials, {
+        ...options,
+        usage: 'identity',
+        acceptsRotatedContentRoot: true,
+    });
+}
+
+/** Domain owners supply record parsing and reconciliation; this owner handles only opaque JSON/CAS. */
+export function createAccountKvJsonTransport(params: AccountKvJsonReadOptions & Readonly<{
+    credentials: AuthCredentials;
+    key: string;
+    shouldContinue: () => boolean;
 }>): AccountKvJsonTransport {
     const checkCurrent = () => {
         if (!params.shouldContinue()) throw new AccountKvScopeRetiredError();
@@ -95,11 +106,7 @@ export function createAccountKvJsonTransport(params: Readonly<{
     return {
         async read() {
             checkCurrent();
-            const context = await whileCurrent(() => resolveAccountStorageContext(params.credentials, { request: params.request,
-                readTransport: params.readTransport, usage: 'identity',
-                acceptsRotatedContentRoot: true,
-                ...(params.readIdentity ? { readIdentity: params.readIdentity } : {}),
-                ...(params.encryption !== undefined ? { encryption: params.encryption } : {}) }));
+            const context = await whileCurrent(() => resolveUiAccountKvJsonReadContext(params.credentials, params));
             checkCurrent();
             const item = await whileCurrent(() => kvGet(params.credentials, params.key, requestOptions)).catch((error: unknown) => {
                 if ((error instanceof RetryableServerResponseError && error.status >= 500 && error.status < 600)
@@ -115,7 +122,7 @@ export function createAccountKvJsonTransport(params: Readonly<{
         async compareAndSet(value, version) {
             checkCurrent();
             const resolveContext = (usage: 'identity' | 'fresh-authority') => whileCurrent(() => resolveAccountStorageContext(params.credentials, {
-                request: params.request, usage, acceptsRotatedContentRoot: true,
+                request: params.request, readTransport: params.readTransport, usage, acceptsRotatedContentRoot: true,
                 ...(params.encryption !== undefined ? { encryption: params.encryption } : {}) }));
             // A held encrypted identity seals without asking again: once the mode or key changed, the Home refuses the row.
             // Readable content cannot be taken back, so without that held identity the Home is asked before it leaves.

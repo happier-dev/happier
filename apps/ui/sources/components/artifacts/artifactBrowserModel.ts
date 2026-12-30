@@ -5,7 +5,8 @@ import { deriveArtifactExcerptV1 } from '@happier-dev/protocol/artifacts/artifac
 import { artifactKindIsTextDocumentV1, getArtifactKindPolicyV1, getArtifactUseTargetV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { WIDGET_SURFACE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets';
-import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, REVIEW_ARTIFACT_KIND_V1, readArtifactKindFromHintV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ASSET_PACK_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, REVIEW_ARTIFACT_KIND_V1, readArtifactKindFromHintV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { readArtifactReturnedV1, readReturnedBodyVersionV1, readReturnedSessionIdV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import type { ArtifactWorkspaceSourceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { WorkflowDefinitionArtifactBodyV1ReadSchema, WorkflowDefinitionArtifactHeaderV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { workflowDefinitionPreviewStepsV1 } from '@happier-dev/protocol/workflows';
@@ -28,6 +29,7 @@ import { promptCollectionItemHref } from '@/components/settings/prompts/collecti
 import { profileRoute } from '@/components/settings/profiles/profileCollectionRoutes';
 import { buildApprovalProfileSettingsRoute } from '@/components/settings/actions/approvalProfileSettingsRoute';
 import { roleRoute } from '@/components/settings/roles/roleCollectionRoutes';
+import { crewRoute } from '@/components/settings/crews/crewCollectionRoutes';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { createWorkflowDefinitionRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { createInboxItemRoute } from '@/components/inbox/inboxItemFocus';
@@ -36,7 +38,8 @@ import { buildBotTemplateRecipientRoute } from '@/components/sessions/bots/templ
 import { buildBotTemplateDraftAddress } from '@/components/sessions/bots/templates/botTemplateEditorDestination';
 import { BOT_TEMPLATE_ARTIFACT_KIND_V1, resolveBotTemplateArtifactReleaseSourceV2 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { artifactViewRoute, reviewViewRoute } from './artifactViewRoute';
-import { resolveArtifactCodeLanguage } from './artifactCodeLanguage';
+import { readArtifactTable } from './artifactTable';
+import { isArtifactTableDocument, resolveArtifactCodeLanguage } from './artifactCodeLanguage';
 export { artifactViewRoute } from './artifactViewRoute';
 
 /**
@@ -52,7 +55,7 @@ export const ARTIFACT_BROWSER_KINDS: readonly ArtifactBrowserKind[] = ['document
 
 const USE_TARGET_TO_BROWSER_KIND = {
     open: 'document', prompt_doc: 'prompt', prompt_bundle: 'prompt', memory: 'memory', board: 'board', widget: 'widget',
-    workflow: 'workflow', role: 'role', launch_profile: 'launchProfile', approval: 'document', bot_template: 'document', approval_profile: null, review: null,
+    workflow: 'workflow', role: 'role', crew: 'document', launch_profile: 'launchProfile', approval: 'document', bot_template: 'document', approval_profile: null, review: null,
 } as const satisfies Readonly<Record<ReturnType<typeof getArtifactUseTargetV1>['kind'], ArtifactBrowserKind | null>>;
 
 /** The browser kind, or `null` for a row the browser does not list. Unresolved locked rows remain visible. */
@@ -88,7 +91,7 @@ export function classifyArtifactBrowserKind(artifact: ArtifactBrowserArtifact): 
 }
 
 /** What the Artifact view names an artifact: its browser kind, or a more exact name the browser does not group by. */
-export type ArtifactViewKind = ArtifactBrowserKind | 'dashboard' | 'review' | 'design' | 'designSystem';
+export type ArtifactViewKind = ArtifactBrowserKind | 'page' | 'table' | 'dashboard' | 'review' | 'design' | 'designSystem' | 'assetPack';
 
 /** Kinds with a name of their own the browser does not group by, by header kind. */
 const VIEW_ONLY_KINDS: ReadonlyMap<unknown, Exclude<ArtifactViewKind, ArtifactBrowserKind>> = new Map([
@@ -96,12 +99,14 @@ const VIEW_ONLY_KINDS: ReadonlyMap<unknown, Exclude<ArtifactViewKind, ArtifactBr
     [REVIEW_ARTIFACT_KIND_V1, 'review'],
     [DESIGN_WORK_ARTIFACT_KIND_V1, 'design'],
     [DESIGN_SYSTEM_ARTIFACT_KIND_V1, 'designSystem'],
+    [ASSET_PACK_ARTIFACT_KIND_V1, 'assetPack'],
 ]);
 
-export function classifyArtifactViewKind(artifact: ArtifactBrowserArtifact): ArtifactViewKind {
-    return VIEW_ONLY_KINDS.get((artifact.rawHeader ?? artifact.header)?.kind)
-        ?? classifyArtifactBrowserKind(artifact)
-        ?? 'document';
+export function classifyArtifactViewKind(artifact: ArtifactBrowserArtifact & Partial<Pick<DecryptedArtifact, 'provenance'>>): ArtifactViewKind {
+    const header = artifact.rawHeader ?? artifact.header;
+    const kind = VIEW_ONLY_KINDS.get(header?.kind) ?? classifyArtifactBrowserKind(artifact) ?? 'document';
+    if (kind !== 'document') return kind;
+    return isArtifactHtmlHeaderV1(header) ? 'page' : isArtifactTable(artifact) ? 'table' : kind;
 }
 
 /** Where opening an artifact goes: its kind's own page, else the Artifacts view. */
@@ -119,7 +124,7 @@ export function resolveArtifactOpenRoute(artifact: Pick<ArtifactBrowserArtifact,
     // These destination owners accept and open their own explicit Home. Other
     // kinds remain in the exact Artifact reader until their owner can use it.
     if (addressedServerId !== undefined && target.kind !== 'prompt_doc' && target.kind !== 'bot_template'
-        && target.kind !== 'workflow' && target.kind !== 'approval' && target.kind !== 'review') {
+        && target.kind !== 'workflow' && target.kind !== 'crew' && target.kind !== 'approval' && target.kind !== 'review') {
         return artifactViewRoute(artifact.id, { serverId: addressedServerId });
     }
     const serverId = addressedServerId ?? artifact.sourceServerId;
@@ -142,6 +147,7 @@ export function resolveArtifactOpenRoute(artifact: Pick<ArtifactBrowserArtifact,
         case 'board': return readBoardArtifactRoute(artifact) ?? artifactViewRoute(artifact.id);
         case 'workflow': return createWorkflowDefinitionRoute(artifact.id, addressedServerId);
         case 'role': return roleRoute(artifact.id);
+        case 'crew': return serverId ? `${crewRoute(artifact.id)}?${new URLSearchParams({ serverId })}` : crewRoute(artifact.id);
         // A Review opens under Reviews; its page reads the named Home as the Artifact view does.
         case 'review': return reviewViewRoute(artifact.id, addressedServerId === undefined ? undefined : { serverId: addressedServerId });
         case 'approval_profile': return buildApprovalProfileSettingsRoute(artifact.id);
@@ -159,6 +165,16 @@ export function resolveArtifactOpenRoute(artifact: Pick<ArtifactBrowserArtifact,
  */
 export function isArtifactTextDocument(artifact: Pick<ArtifactBrowserArtifact, 'header' | 'rawHeader' | 'title' | 'body'>): boolean {
     return readArtifactBinaryKind(artifact) === null && artifactKindIsTextDocumentV1((artifact.rawHeader ?? artifact.header)?.kind);
+}
+
+/** Whether this text document is a table of values (.csv, .tsv), and is read as one. */
+export function isArtifactTable(artifact: Pick<ArtifactBrowserArtifact, 'header' | 'rawHeader' | 'title'> & Partial<Pick<DecryptedArtifact, 'provenance'>>): boolean {
+    return isArtifactTableDocument({ mime: artifact.rawHeader?.mime ?? artifact.header?.mime, path: artifact.provenance?.source?.path, title: artifact.title });
+}
+
+/** Whether everyone who reads this document can comment on its passages: prose, not a page, a table or a code file. */
+export function isArtifactProseDocument(artifact: Parameters<typeof isArtifactTextDocument>[0] & Parameters<typeof readArtifactCodeLanguage>[0]): boolean {
+    return !isArtifactHtmlHeaderV1(artifact.rawHeader ?? artifact.header) && !readArtifactCodeLanguage(artifact) && !isArtifactTable(artifact) && isArtifactTextDocument(artifact);
 }
 
 /**
@@ -206,11 +222,28 @@ export function readArtifactProvenance(artifact: Pick<DecryptedArtifact, 'proven
     return artifact.provenance?.source ?? null;
 }
 
+type ArtifactEdition = Pick<DecryptedArtifact, 'bodyVersion' | 'header' | 'rawHeader' | 'provenance'>;
+
+/** The conversation exactly this version came from. */
+export function readArtifactEditionSessionId(artifact: ArtifactEdition): string | undefined {
+    const returned = readArtifactReturnedV1(artifact.rawHeader ?? artifact.header ?? {});
+    if (returned && readReturnedBodyVersionV1(returned) === artifact.bodyVersion) return readReturnedSessionIdV1(returned);
+    const source = readArtifactProvenance(artifact);
+    return source && 'sessionId' in source ? source.sessionId : undefined;
+}
+
+/** The conversation whose Agent made it, also once somebody saved a version after it was given back. */
+export function readArtifactMakerSessionId(artifact: ArtifactEdition): string | null {
+    const returned = readArtifactReturnedV1(artifact.rawHeader ?? artifact.header ?? {});
+    const savedBy = artifact.provenance?.savedBy;
+    return readArtifactEditionSessionId(artifact) ?? (savedBy?.kind === 'agent' ? savedBy.sessionId : null) ?? (returned ? readReturnedSessionIdV1(returned) : null) ?? null;
+}
+
 /** What a card previews: the body when it is loaded, else the header's excerpt; never a request. */
 export type ArtifactPreview = HappierArtifactPreview;
 
 /** The artifact's content language for a code document (from its source path or title), else `null`. */
-export function readArtifactCodeLanguage(artifact: Pick<DecryptedArtifact, 'header' | 'title' | 'provenance'>): string | null {
+export function readArtifactCodeLanguage(artifact: Pick<ArtifactBrowserArtifact, 'header' | 'title'> & Pick<DecryptedArtifact, 'provenance'>): string | null {
     return resolveArtifactCodeLanguage({ mime: artifact.header?.mime, path: readArtifactProvenance(artifact)?.path, title: artifact.title });
 }
 
@@ -254,6 +287,25 @@ function decodeSkillBase64(contentBase64: string): string {
     return new TextDecoder('utf-8', { fatal: false }).decode(decodeBase64(contentBase64, 'base64'));
 }
 
+/** Find the active index in a JSON prefix, skipping strings and fields nested in other values. */
+function readClippedMemoryIndex(stored: string): string {
+    let depth = 0;
+    let start = -1;
+    for (const token of stored.matchAll(/("index"\s*:\s*\[)|"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|[{}\[\]]/g)) {
+        const value = token[0];
+        if (token[1] || value === '[') {
+            if (token[1] && depth === 1) start = token.index + value.length;
+            depth++;
+        } else if (value === ']' || value === '}') {
+            depth--;
+            if (start >= 0 && depth === 1) return stored.slice(start, token.index);
+        } else if (value === '{') {
+            depth++;
+        }
+    }
+    return start < 0 ? '' : stored.slice(start);
+}
+
 /** The authored text inside a kind's stored envelope; a list read only has the excerpt, so a long one arrives clipped. */
 function readClippedEnvelopeText(kind: string, stored: string): string | undefined {
     switch (kind) {
@@ -266,7 +318,7 @@ function readClippedEnvelopeText(kind: string, stored: string): string | undefin
             return entries === undefined ? undefined
                 : readRoleInlineInstructionsV1(readClippedEnvelopeStrings(entries, 'text').flatMap(roleInstructionsFromTextV1));
         }
-        case 'memory_doc.v1': return readFactLines(readClippedEnvelopeStrings(stored, 'text'));
+        case 'memory_doc.v1': return readFactLines(readClippedEnvelopeStrings(readClippedMemoryIndex(stored), 'text'));
         case 'prompt_bundle.v2': {
             const entry = stored.indexOf('"path":"SKILL.md"');
             const content = entry < 0 ? undefined : readClippedEnvelopeStrings(stored.slice(entry), 'contentBase64')[0];
@@ -394,6 +446,8 @@ export function readArtifactPreview(artifact: Pick<DecryptedArtifact, 'id' | 'he
     if (!text) return { kind: 'none' };
     const clipped = deriveArtifactExcerptV1(text);
     if (clipped === undefined) return { kind: 'none' };
+    const table = isArtifactTable(artifact) ? readArtifactTable(clipped, true) : null;
+    if (table) return { kind: 'table', ...table };
     const language = readArtifactCodeLanguage(artifact);
     if (language) return { kind: 'code', text: clipped, language };
     if (EMPTY_JSON_TEXT.test(clipped)) return { kind: 'none' };
@@ -606,7 +660,7 @@ export function projectArtifactBrowserTreeFromClassifiedRows<T extends ArtifactB
     const append = (parentId: string | null, depth: number) => {
         const parentKey = parentId === null ? null : `folder:${parentId}`;
         for (const folder of children.get(parentId) ?? []) {
-            const expanded = !organization.collapsedFolderIds?.has(folder.id);
+            const expanded = searching || !organization.collapsedFolderIds?.has(folder.id);
             nodes.push({ key: `folder:${folder.id}`, parentKey, depth, kind: 'branch', expanded, title: folder.name, folder });
             if (expanded) append(folder.id, depth + 1);
         }

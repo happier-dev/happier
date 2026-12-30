@@ -4,6 +4,8 @@ vi.mock('@/text', () => ({
     t: (key: string) => `t:${key}`,
 }));
 
+import { buildSessionRunnerUnavailableRefusal } from '@happier-dev/protocol/rpcErrors';
+
 import { resolveSessionGoalFailurePresentation } from './sessionGoalOperationFailure';
 
 describe('resolveSessionGoalFailurePresentation', () => {
@@ -18,6 +20,24 @@ describe('resolveSessionGoalFailurePresentation', () => {
         });
     });
 
+    it('tells the person to update the Machine when its Goal conditions method is unavailable', () => {
+        expect(resolveSessionGoalFailurePresentation({
+            ok: false, error: 'RPC method not available', errorCode: 'RPC_METHOD_NOT_AVAILABLE',
+        }, { conditionEdit: true })).toEqual({
+            title: 't:session.workState.unsupportedTitle',
+            message: 't:session.staleRunner.banner.updateDaemonBody',
+        });
+    });
+
+    it('shows a retiring runner is temporarily unavailable when saving conditions', () => {
+        expect(resolveSessionGoalFailurePresentation({
+            ok: false, ...buildSessionRunnerUnavailableRefusal(),
+        }, { conditionEdit: true })).toEqual({
+            title: 't:session.workState.notReadyTitle',
+            message: 't:errors.sessionRunnerUnavailable',
+        });
+    });
+
     it.each([
         { error: 'session_goal_control_remote_unavailable', errorCode: 'session_goal_control_remote_unavailable' },
         { error: 'unsupported_session_runtime_method:session.goal.clear', errorCode: 'unsupported_session_runtime_method' },
@@ -26,6 +46,12 @@ describe('resolveSessionGoalFailurePresentation', () => {
             title: 't:session.workState.notReadyTitle',
             message: 't:session.workState.notReadyMessage',
         });
+    });
+
+    it('says how to go on when the Agent takes a Goal only in an open Session', () => {
+        expect(resolveSessionGoalFailurePresentation({
+            ok: false, error: 'inactive_agent_control_unsupported', errorCode: 'inactive_agent_control_unsupported',
+        })).toEqual({ title: 't:session.workState.notChangedTitle', message: 't:goalControl.standing.resumeFirst' });
     });
 
     it('puts a typed Action refusal in words instead of showing its code', () => {
@@ -72,6 +98,12 @@ describe('resolveSessionGoalFailurePresentation', () => {
     ] as const)('says the Goal was not changed for a definite refusal ($errorCode)', ({ message, ...failure }) => {
         expect(resolveSessionGoalFailurePresentation({ ok: false, error: failure.errorCode, ...failure }))
             .toEqual({ title: 't:session.workState.notChangedTitle', message: `t:${message}` });
+    });
+
+    it('says it could not confirm a Goal change the computer could not confirm', () => {
+        expect(resolveSessionGoalFailurePresentation({
+            ok: false, error: 'session_goal_completion_unconfirmed', errorCode: 'session_goal_completion_unconfirmed',
+        }, { conditionEdit: true })).toEqual({ title: 't:session.workState.notConfirmedTitle', message: 't:session.workState.notConfirmedMessage' });
     });
 
     it('claims no outcome for an unrecognised code', () => {

@@ -110,9 +110,9 @@ const runtime = installSessionPaneRuntimeTestHarness({
 const { ProjectRightPanel } = await import('./ProjectRightPanel');
 const { ProjectTerminalSurface } = await import('./surfaces/ProjectTerminalSurface');
 
-function createProjection(pluginId = PLUGIN_ID, destinationId = DESTINATION_ID) {
+function createProjection(pluginId = PLUGIN_ID, destinationId = DESTINATION_ID, targetKind: 'app' | 'project' = 'project') {
     const binding = normalizePluginUiDestinationBindingV1({
-        pluginId, destinationId, rendererId: 'project-panel-renderer', container: 'rightSidebarTab', target: { kind: 'project' },
+        pluginId, destinationId, rendererId: 'project-panel-renderer', container: 'rightSidebarTab', target: { kind: targetKind },
     });
     if (!binding) throw new Error('Expected canonical Project sidebar destination');
     return PluginProjectionV2Schema.parse({
@@ -388,6 +388,73 @@ describe('ProjectRightPanel right-sidebar registry tabs', () => {
         expect(runtime.pane.scopeState?.right.selectedDestination).toMatchObject({
             kind: 'plugin', destination: { pluginId: PLUGIN_ID, localId: DESTINATION_ID },
         });
+    });
+    it('delivers successive App launches beside a Project and clears them on manual return', async () => {
+        const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+        const { useAppPaneContext } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { createPluginSurfaceDestinationNavigationBinding, PluginSurfaceDestinationNavigationBindingProvider,
+            PluginSurfacePaneLaunchScope, useRegisterPluginSurfaceDestinationNavigationOwner } =
+            await import('@/components/plugins/surfaces/pluginSurfaceDestinationNavigation');
+        const { useAppScopeRightSidebarDestinationHandler } = await import('@/components/appShell/rightSidebar/appScopeRightSidebarNavigation');
+        const { normalizePluginUiProjection, isPluginUiDestinationSurfacePlacementProjection } = await import('@/sync/domains/plugins/ui/projection');
+        const { readPluginUiProjectionEntryExecutionOrigin, unionPluginUiProjections } = await import('@/sync/domains/plugins/ui/projectionUnion');
+        const { PluginSurfacePlacementHost } = await import('@/components/plugins/surfaces');
+        const screen = await renderScreen(<runtime.Wrapper />);
+        try {
+            const accountLifetime = captureActiveServerAccountScopeLifetime();
+            const destination = { pluginId: 'acme.project-neighbor', localId: 'app-review' };
+            const model = normalizePluginUiProjection(createProjection(destination.pluginId, destination.localId, 'app'));
+            const [source] = Object.values(model.surfacePlacementsById);
+            const origin = readPluginUiProjectionEntryExecutionOrigin(source);
+            if (!origin) throw new Error('Expected the App panel producer');
+            const union = unionPluginUiProjections([{ machineId: 'm1', serverId: runtime.serverId, projection: model,
+                phase: 'current', interactionEnabled: true }], new Map([[destination.pluginId, origin]]));
+            const binding = createPluginSurfaceDestinationNavigationBinding({ targetKind: 'app', accountLifetime,
+                placements: Object.values(union.pluginUiProjection?.surfacePlacementsById ?? {}).filter(isPluginUiDestinationSurfacePlacementProjection) });
+            const props = panelProps();
+            function AppSidebarOwner() {
+                const { dispatch, registerDriver } = useAppPaneContext(value => ({ dispatch: value.dispatch, registerDriver: value.registerDriver }));
+                React.useEffect(() => {
+                    dispatch({ type: 'activateScope', scopeId: props.scopeId });
+                    return registerDriver({ scopeId: props.scopeId, rightSidebarAdapter: { supportsAppTabs: true, render: () => null } });
+                }, [dispatch, registerDriver]);
+                const handler = useAppScopeRightSidebarDestinationHandler();
+                useRegisterPluginSurfaceDestinationNavigationOwner(React.useMemo(() => ({ container: 'rightSidebarTab' as const, handler }), [handler]), binding);
+                return null;
+            }
+            await act(async () => runtime.pane.selectRightDestination(PLUGIN_DESTINATION));
+            await screen.update(<runtime.Wrapper>
+                <AppShellPluginUiProjectionValueProvider value={{ ...union, pluginBrowserProjection: null,
+                    machineId: 'm1', serverId: runtime.serverId, accountLifetime, phase: 'current', interactionEnabled: true,
+                    platform: 'web', clientExecutableActivation: { status: 'ready' },
+                    reloadConnectedAccountProjection() {}, reloadClientExecutables() {} }}>
+                    <PluginSurfacePaneLaunchScope accountLifetime={accountLifetime}>
+                        <PluginSurfaceDestinationNavigationBindingProvider binding={binding}>
+                            <AppSidebarOwner />
+                            <PluginSurfacePaneLaunchScope accountLifetime={accountLifetime}>
+                                <ProjectRightPanel {...props} />
+                            </PluginSurfacePaneLaunchScope>
+                        </PluginSurfaceDestinationNavigationBindingProvider>
+                    </PluginSurfacePaneLaunchScope>
+                </AppShellPluginUiProjectionValueProvider>
+            </runtime.Wrapper>);
+            const host = (kind: 'app' | 'project') => screen.tree.findAllByType(PluginSurfacePlacementHost)
+                .find(node => node.props.placement.binding.targetKind === kind);
+            await vi.waitFor(() => expect(host('project')?.props.binding?.openSurface).toBeTypeOf('function'));
+            const caller = host('project')?.props.binding;
+            for (const itemId of ['first', 'second']) {
+                await act(async () => {
+                    await expect(caller?.openSurface({ destination, input: { itemId } })).resolves.toEqual({ ok: true });
+                });
+                expect(host('app')?.props).toMatchObject({ launchInput: { itemId } });
+            }
+            await screen.pressByTestIdAsync(`project-rightpanel-tab:${TAB_ID}`);
+            await screen.pressByTestIdAsync(`project-rightpanel-tab:plugin:${destination.pluginId}:${destination.localId}`);
+            expect(host('app')?.props.placement.binding.destination).toEqual(destination);
+            expect(host('app')?.props.launchInput).toBeUndefined();
+        } finally {
+            await screen.unmount();
+        }
     });
     it('retains a restored qualified selection while the real describe is establishing', async () => {
         deferred = createDeferred();

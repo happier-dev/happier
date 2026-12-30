@@ -62,6 +62,7 @@ let github: Awaited<ReturnType<typeof startConnectedAccountTlsRecordingProxy>> |
 let auth: Awaited<ReturnType<typeof createTestAuth>>;
 let daemonParams: Parameters<typeof startTestDaemon>[0];
 let machineId: string;
+let linkTargets: { live: string; removed: string; decoy: string };
 let wrongNativeRepository = false;
 
 beforeAll(async () => {
@@ -93,6 +94,10 @@ beforeAll(async () => {
   if (!server.databaseUrl) throw new Error('Links fixture requires its isolated PostgreSQL URL');
   database = await createServerLightDatabaseClient('postgres', server.databaseUrl);
   auth = await createTestAuth(server.baseUrl);
+  // The links only need existing Sessions. This keyless creation is for a fresh Account:
+  // once the App has set up the Account's keys, the Home refuses it.
+  const target = async () => (await createSession(server!.baseUrl, auth.token)).sessionId;
+  linkTargets = { live: await target(), removed: await target(), decoy: await target() };
   const homeDir = join(testDir, 'daemon-home');
   ({ machineId } = await seedCliAuthForTestAccount({ cliHome: homeDir, serverUrl: server.baseUrl, auth, mode: 'dataKey' }));
   daemonParams = { testDir, happyHomeDir: homeDir, requireMachineControlReady: true, env: {
@@ -175,9 +180,7 @@ it('reads exact Session relations and selected native/manual/Session fix candida
     return configured.configured;
   };
   await readConfigured();
-  const live = (await createSession(server.baseUrl, auth.token)).sessionId;
-  const removed = (await createSession(server.baseUrl, auth.token)).sessionId;
-  const decoy = (await createSession(server.baseUrl, auth.token)).sessionId;
+  const { live, removed, decoy } = linkTargets;
   const link = async (entryRef: TriageEntryRefV1, sessionId: string) => {
     expect(TriageLinkEntryToSessionActionResultV1Schema.parse(await invoke(TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1,
       { v: 1, entryRef, sessionId, ...(entryRef.source.pluginId === GITHUB_PLUGIN_ID ? { sourceInstanceId } : {}),
@@ -208,7 +211,9 @@ it('reads exact Session relations and selected native/manual/Session fix candida
   expect(sessionLinks.links.some(row => row.sessionId !== live || row.entryRef.entryId === otherIssue.entryId)).toBe(false);
   const detail = TriageReadEntryDetailResultV1Schema.parse(await invoke(TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1,
     { v: 1, entryRef: issue, sourceInstanceId }));
-  expect(detail).toMatchObject({ kind: 'read', linkedSessions: expect.arrayContaining([{ sessionId: live }, { sessionId: removed }]) });
+  expect(detail).toMatchObject({ kind: 'read', linkedSessions: expect.arrayContaining([
+    { sessionId: live, updatedAtMs: expect.any(Number) }, { sessionId: removed, updatedAtMs: expect.any(Number) },
+  ]) });
   const derived = await fix(issue);
   expect(derived.candidates).toEqual([expect.objectContaining({ entryRef: pullRequest, origins: ['session'], status: 'unknown' })]);
   expect(derived.primary?.entryRef).toEqual(pullRequest);

@@ -5,15 +5,17 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import { usePluginExecutionOriginProjectionDemand } from '@/sync/domains/machines/administration/usePluginExecutionOriginProjectionDemand';
-import { PLUGIN_UI_SECTIONS, pluginUiSections, REGISTRY_SOURCE_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
+import { PLUGIN_EXECUTION_ORIGIN_CANDIDATE_SECTIONS, PLUGIN_UI_SECTIONS, pluginUiSections, REGISTRY_SOURCE_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
+import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import type { AppShellPluginProjectionTarget } from '@/components/appShell/plugins/appShellPluginUiProjectionPublication';
 
-const NO_TARGETS: readonly AppShellPluginProjectionTarget[] = Object.freeze([]);
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { normalizeCredentialScopeServerId, useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { usePluginSurfaceExecutionOrigin } from './pluginSurfaceExecutionOrigin';
+import { usePluginSurfaceExecutionOrigin, useSharedPluginExecutionOriginMachineIds } from './pluginSurfaceExecutionOrigin';
 import type { PluginExecutionOriginContextualTarget } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
+
+const NO_TARGETS: readonly AppShellPluginProjectionTarget[] = Object.freeze([]);
 
 /**
  * An opened Machine-backed surface needs discovery before Administration can
@@ -74,6 +76,16 @@ export function PluginSurfaceProjectionDemand(props: Readonly<{
     }, [installed, owingRegistrySources, presented, props.accountScope?.serverId, props.pluginId, props.presents, readsRegistrySources, selectedOrigin]);
     const sections = props.sections ?? (props.pluginId !== undefined ? pluginUiSections(props.pluginId) : PLUGIN_UI_SECTIONS);
     const hosted = useHostedDemands(targets, `presentation:${JSON.stringify(sections)}`);
+    // The Account's installations leave out other people's Machines. Before one is chosen, each shared Machine is
+    // asked only what it has installed, so Administration can offer or select it.
+    const asksSharedMachines = selectedOrigin && presented && props.contextualTarget === undefined;
+    const sharedMachineIds = useSharedPluginExecutionOriginMachineIds(asksSharedMachines);
+    const sharedTargets = React.useMemo(() => {
+        const serverIdentityId = props.accountScope ? resolvePortableServerIdentityForRoutingId(props.accountScope.serverId) : null;
+        return serverIdentityId ? sharedMachineIds.map(machineId =>
+            [JSON.stringify([serverIdentityId, machineId]), { serverIdentityId, machineId }] as const) : [];
+    }, [props.accountScope?.serverId, sharedMachineIds]);
+    const hostedShared = useHostedDemands(sharedTargets, `presentation:${JSON.stringify(PLUGIN_EXECUTION_ORIGIN_CANDIDATE_SECTIONS)}`);
     // Share a selection demand only between surfaces that asked for the same context.
     const decides = selectedOrigin && presented;
     const selection = React.useMemo(() => decides && props.pluginId !== undefined
@@ -82,13 +94,17 @@ export function PluginSurfaceProjectionDemand(props: Readonly<{
     const hostedSelection = useHostedDemands(selection, 'selectedOrigin');
     // One credential read per surface: Machine demands borrow their Home's lifetime (null until it binds), so
     // N Machines do not each read the same credential and wake separately when it answers.
-    const homeIds = React.useMemo(() => hosted.map(([, target]) => target.serverIdentityId), [hosted]);
+    const homeIds = React.useMemo(() => [...hosted, ...hostedShared].map(([, target]) => target.serverIdentityId), [hosted, hostedShared]);
     const bindings = useServerCredentialAccountScopeBindings(homeIds);
     // A surface render (an Availability publication) does not redraw its unchanged Machine demands.
     const sourceDemands = React.useMemo(() => hosted.map(([key, target]) => <SourceDemand key={key} target={target} sections={sections}
         accountLifetime={bindings.get(normalizeCredentialScopeServerId(target.serverIdentityId)) ?? null} />), [bindings, hosted, sections]);
+    const sharedDemands = React.useMemo(() => hostedShared.map(([key, target]) => <SourceDemand key={key} target={target}
+        sections={PLUGIN_EXECUTION_ORIGIN_CANDIDATE_SECTIONS}
+        accountLifetime={bindings.get(normalizeCredentialScopeServerId(target.serverIdentityId)) ?? null} />), [bindings, hostedShared]);
     return <>
         {sourceDemands}
+        {sharedDemands}
         {hostedSelection.map(([key, pluginId]) => <SelectedOriginDemand key={key} pluginId={pluginId}
             contextualTarget={props.contextualTarget} sections={sections} />)}
     </>;

@@ -574,6 +574,35 @@ describe('registerHappierMcpBuiltInTools', () => {
       expect(await handler({ actionId: 'browser.context.captureScreenshot', input: {} })).toMatchObject({
         isError: false, content: expect.arrayContaining([{ type: 'image', data: bytes.toString('base64'), mimeType: 'image/png' }]),
       });
+      // The receipt of a clear names the discarded picture; it does not hand it over again.
+      expect(await handler({ actionId: 'browser.context.clear', input: {} })).toMatchObject({
+        isError: false, content: [{ type: 'text', text: expect.stringContaining('screenshot') }],
+      });
+      // The cached tool-call path of a running Session gives the same answers.
+      const { createHappierMcpServer } = await import('../createHappierMcpServer');
+      const { mcp } = createHappierMcpServer({
+        sessionId: 'sess-1', getServerBinding: () => ({ serverId: 'home', serverUrl: 'https://home.test' }),
+        rpcHandlerManager: { registerHandler: () => undefined } as never, updateMetadata: () => undefined,
+        getCurrentSessionLocation: () => ({ path: cwd }),
+      }, {
+        happierToolsEnabled: true, toolCallOnly: true,
+        toolInventory: prepareHappierMcpToolInventory({ sessionId: 'sess-1',
+          inventory: createHappierToolInventory({ surface: 'agent' }) }),
+        toolExecutor: {
+          executeTool: async () => ({ ok: true, result: { media } }),
+          callWatch: async () => { throw new Error('Watch is not exercised by this test'); },
+        },
+      });
+      const client = new Client({ name: 'cached-path', version: '1' });
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      try {
+        await mcp.connect(serverTransport);
+        await client.connect(clientTransport);
+        const call = async (actionId: string) => (await client.callTool({ name: 'action_execute', arguments: { actionId, input: {} } })).content;
+        expect(await call('browser.context.captureScreenshot')).toEqual(expect.arrayContaining([
+          { type: 'image', data: bytes.toString('base64'), mimeType: 'image/png' }]));
+        expect(await call('browser.context.clear')).toEqual([{ type: 'text', text: expect.stringContaining('screenshot') }]);
+      } finally { await client.close(); await mcp.close(); }
       await rm(join(cwd, mediaPath));
       expect(await handler({ actionId: 'browser.context.captureScreenshot', input: {} })).toMatchObject({ isError: true });
     } finally {

@@ -29,8 +29,9 @@ export function readTurnChangesFromDiffTool(tool: Readonly<{ name?: string; inpu
     const anchorsByPath = new Map<string, ReviewCommentAnchor>();
     for (const evidence of extractCanonicalDiffFiles(tool.input, metadata)) {
         const diff = deriveFileChangeDiff(evidence);
-        byPath.set(evidence.filePath, buildScmFileStatusFromChangeEvidence(evidence, diff));
-        const firstHunk = diff ? parseUnifiedDiffHunks(diff)[0] : undefined;
+        const hunks = diff ? parseUnifiedDiffHunks(diff) : [];
+        byPath.set(evidence.filePath, buildScmFileStatusFromChangeEvidence(evidence, diff, hunks));
+        const firstHunk = hunks[0];
         const range = firstHunk ? describeHunkRange(firstHunk) : null;
         if (range && range.startLine > 0) {
             anchorsByPath.set(evidence.filePath, { kind: 'diffLine', startLine: range.startLine,
@@ -39,10 +40,11 @@ export function readTurnChangesFromDiffTool(tool: Readonly<{ name?: string; inpu
                 oldLine: range.side === 'old' ? range.startLine : null });
         } else anchorsByPath.delete(evidence.filePath);
     }
+    const filesDestination = metadata.repositoryCheckpoint?.unavailableReason === 'not_repo' ? 'workspace' : 'turn';
     return {
         turnId: metadata.turnId,
-        filesDestination: metadata.repositoryCheckpoint?.unavailableReason === 'not_repo' ? 'workspace' : 'turn',
-        repositoryRelative: metadata.repositoryCheckpoint !== undefined,
+        filesDestination,
+        repositoryRelative: filesDestination === 'turn' && metadata.repositoryCheckpoint !== undefined,
         ...(metadata.repositoryCheckpoint ? { repositoryCheckpoint: metadata.repositoryCheckpoint } : {}),
         files: Array.from(byPath.values()),
         firstHunkAnchors: Object.fromEntries(anchorsByPath),

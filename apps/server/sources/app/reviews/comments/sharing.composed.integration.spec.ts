@@ -8,6 +8,7 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import type { ReviewCommentPublicationPlanV1 } from '@happier-dev/protocol/reviews/comments/actions';
 import { computeCanonicalDomainSeparatedKeyedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import type { ReviewCommentResourceCryptoV1 } from '@happier-dev/protocol/reviews/comments/content';
+import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -120,6 +121,81 @@ describe('Review comment audience through authenticated HTTP', () => {
         }, { authentication: 'real' });
     });
 
+    function resourceCrypto(reviewId: string, mode: 'plain' | 'e2ee'): ReviewCommentResourceCryptoV1 {
+        const resourceKey = randomBytes(32);
+        return { reviewId, mode,
+            seal: async value => {
+                if (mode === 'plain') return { t: 'plain', v: value };
+                const nonce = randomBytes(12);
+                const cipher = createCipheriv('aes-256-gcm', resourceKey, nonce);
+                const bytes = Buffer.concat([cipher.update(JSON.stringify(value)), cipher.final()]);
+                return { t: 'encrypted', c: Buffer.concat([nonce, cipher.getAuthTag(), bytes]).toString('base64') };
+            },
+            open: async envelope => {
+                if (mode === 'plain' && envelope.t === 'plain') return envelope.v;
+                if (mode !== 'e2ee' || envelope.t !== 'encrypted') throw new Error('Resource mode mismatch');
+                const bytes = Buffer.from(envelope.c, 'base64');
+                const decipher = createDecipheriv('aes-256-gcm', resourceKey, bytes.subarray(0, 12));
+                decipher.setAuthTag(bytes.subarray(12, 28));
+                return JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString()) as unknown;
+            },
+            commitment: (purpose, input) => computeCanonicalDomainSeparatedKeyedDigest(resourceKey,
+                'happier:review-comment-resource-commitment:v1', [reviewId, purpose, input]),
+        };
+    }
+
+    it.each(['plain', 'e2ee'] as const)('saves an editor\'s suggestion for a finding of a Project by its Review alone (%s)', async mode => {
+        const owner = await db.account.create({ data: { encryptionMode: mode, ...(mode === 'e2ee' ? createSignedAccountContentBinding() : {}) } });
+        const editor = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await makeShareEligibleForTest(owner.id, [editor.id]);
+        const reviewId = randomUUID();
+        await db.artifact.create({ data: { id: reviewId, accountId: owner.id, kind: 'v1:other:review.v1',
+            header: mode === 'plain' ? privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'review.v1' })) : randomBytes(40),
+            body: mode === 'plain' ? privacyKit.decodeBase64(encodePlainArtifactStoredContent({})) : randomBytes(40),
+            dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) : randomBytes(80) } });
+        await db.reviewMetadata.create({ data: { artifactId: reviewId, subjectKind: 'comparison', sourceKind: 'direct',
+            state: 'completed', currentRoundOrdinal: 1, startedAt: new Date(1), finishedAt: new Date(2) } });
+        expect(await inTx(tx => setArtifactAccessGrantInTx(tx, { actorAccountId: owner.id, artifactId: reviewId,
+            principal: { kind: 'account', accountId: editor.id }, accessLevel: 'edit' }))).toMatchObject({ ok: true });
+        const resource = resourceCrypto(reviewId, mode);
+        const workspace = { machineId: 'owner-machine', path: '/owner/repo' };
+        await withAuthenticatedTestApp(registerReviewCommentRoutes, async app => {
+            const run = async (accountId: string, actionId: 'reviews.comments.create' | 'reviews.comments.setDisposition' | 'reviews.comments.get', input: Record<string, unknown>) => {
+                const headers = { authorization: `Bearer ${await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user' })}` };
+                const result = await executeReviewCommentTransportV1({ actionId, input, randomBytes, actor: { kind: 'user', userId: accountId },
+                    context: { accountId, mode, material: null, resource }, request: async request => {
+                        const response = await app.inject({ method: request.method.toUpperCase() as 'GET' | 'POST',
+                            url: request.path, headers, payload: request.body, query: request.query });
+                        expect(response.statusCode, response.body).toBe(200);
+                        return response.json() as unknown;
+                    } });
+                return (result as { comment: ReviewCommentV1 }).comment;
+            };
+            const finding = await run(owner.id, 'reviews.comments.create', { reviewId, projectId: 'owner-project', workspace, roundOrdinal: 1,
+                body: 'Finding', anchor: { kind: 'file', filePath: 'a.ts' }, snapshot: { kind: 'none', capturedAt: 1 },
+                authorIntent: 'open', clientMutationId: randomUUID() });
+            // The editor's computer knows neither the owner's Project nor its folder.
+            const suggestion = { reviewId, commentId: finding.id, disposition: 'suggest_fix', reason: 'The guard is missing',
+                expectedServerRevision: 1 };
+            await run(editor.id, 'reviews.comments.setDisposition', { ...suggestion, clientMutationId: randomUUID() });
+            expect(await run(editor.id, 'reviews.comments.get', { reviewId, commentId: finding.id })).toMatchObject({
+                projectId: 'owner-project', workspace, serverRevision: 2, dispositions: { [`user:${editor.id}`]: 'suggest_fix' } });
+            // The record of who suggested it must open again, too.
+            const event = await db.reviewCommentEvent.findFirstOrThrow({ where: { commentId: finding.id, eventKind: 'disposition_set' } });
+            const stored = JSON.parse(event.eventEnvelopeJson);
+            expect(await resource.open(stored.sensitive)).toMatchObject({ binding: stored.binding, requestBinding: stored.binding.requestBinding,
+                details: { reason: 'The guard is missing' } });
+            // A caller without the Review's key material sends the same request plainly.
+            if (mode === 'e2ee') return;
+            const { commentId, ...request } = suggestion;
+            const payload = { ...request, disposition: 'suggest_ignore', expectedServerRevision: 2, clientMutationId: randomUUID() };
+            const direct = await app.inject({ method: 'POST', url: `/v1/reviews/comments/${commentId}/disposition`, payload,
+                headers: { authorization: `Bearer ${await createAccountTokenForTests(editor.id, { kind: 'account', authority: 'present_user' })}` } });
+            expect(direct.statusCode, direct.body).toBe(200);
+            expect(direct.json()).toMatchObject({ comment: { projectId: 'owner-project', serverRevision: 3 } });
+        }, { authentication: 'real' });
+    });
+
     it.each([
         { mode: 'plain', recipientMode: 'plain' },
         { mode: 'e2ee', recipientMode: 'plain' },
@@ -139,26 +215,7 @@ describe('Review comment audience through authenticated HTTP', () => {
             state: 'completed', currentRoundOrdinal: 1, startedAt: new Date(1), finishedAt: new Date(2) } });
         expect(await inTx(tx => setArtifactAccessGrantInTx(tx, { actorAccountId: owner.id, artifactId: reviewId,
             principal: { kind: 'account', accountId: recipient.id }, accessLevel: 'view' }))).toMatchObject({ ok: true });
-        const resourceKey = randomBytes(32);
-        const resource: ReviewCommentResourceCryptoV1 = { reviewId, mode,
-            seal: async value => {
-                if (mode === 'plain') return { t: 'plain', v: value };
-                const nonce = randomBytes(12);
-                const cipher = createCipheriv('aes-256-gcm', resourceKey, nonce);
-                const bytes = Buffer.concat([cipher.update(JSON.stringify(value)), cipher.final()]);
-                return { t: 'encrypted', c: Buffer.concat([nonce, cipher.getAuthTag(), bytes]).toString('base64') };
-            },
-            open: async envelope => {
-                if (mode === 'plain' && envelope.t === 'plain') return envelope.v;
-                if (mode !== 'e2ee' || envelope.t !== 'encrypted') throw new Error('Resource mode mismatch');
-                const bytes = Buffer.from(envelope.c, 'base64');
-                const decipher = createDecipheriv('aes-256-gcm', resourceKey, bytes.subarray(0, 12));
-                decipher.setAuthTag(bytes.subarray(12, 28));
-                return JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString()) as unknown;
-            },
-            commitment: (purpose, input) => computeCanonicalDomainSeparatedKeyedDigest(resourceKey,
-                'happier:review-comment-resource-commitment:v1', [reviewId, purpose, input]),
-        };
+        const resource = resourceCrypto(reviewId, mode);
         const headers = { authorization: `Bearer ${await createAccountTokenForTests(recipient.id, { kind: 'account', authority: 'present_user' })}` };
         await withAuthenticatedTestApp(registerReviewCommentRoutes, async app => {
             // Replay the Q19 captured prepare wire, substituting only the disposable Review id.

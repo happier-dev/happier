@@ -261,6 +261,7 @@ describe("W87 CLI Parallel I/O P5 cost contracts", () => {
             currentness: Object.freeze({
                 sourceMember,
                 sourceVersion: "source-v2",
+                readCurrentness: async () => 'current' as const,
                 isCurrent: async () => true,
             }),
             material: Object.freeze({

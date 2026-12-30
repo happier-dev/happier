@@ -8,6 +8,8 @@ import {
 import { resolveSessionFileStoreLaunchEnvironment } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { PI_SESSION_FILE_STORE_DESCRIPTOR_V1 } from './sessionFileStoreDescriptor.js';
 
+export const PI_NATIVE_TERMINAL_ENV = 'HAPPIER_PI_NATIVE_TERMINAL';
+export const PI_NATIVE_TERMINAL_LANGUAGE_ENV = 'HAPPIER_PI_NATIVE_TERMINAL_LANGUAGE';
 export const PI_PROVIDER_SECRET_ENV_KEY = 'HAPPIER_PI_PROVIDER_API_KEY';
 export const PI_CONNECTED_ACCOUNT_MODEL_ENV = 'HAPPIER_PI_CONNECTED_ACCOUNT_MODEL';
 
@@ -17,9 +19,13 @@ export const PI_DIRECT_AUTH_ENV_KEYS = Object.freeze([...new Set([
   ...PI_NATIVE_PROVIDER_AUTH_ENV_KEYS,
 ])]);
 
-// A project, place or address belongs to a sign-in but signs nobody in alone.
-const PI_SIGN_IN_SETTING_ENV_KEYS: readonly string[] = [KIMI_CODE_API_BASE_ENV,
-  GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1.projectEnvironmentKey, GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1.locationEnvironmentKey];
+// Provider settings are passed to Pi separately from the evidence of a sign-in.
+const PI_SIGN_IN_SETTING_ENV_KEYS: readonly string[] = [
+  KIMI_CODE_API_BASE_ENV,
+  GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1.vertexEnvironmentKey,
+  GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1.projectEnvironmentKey,
+  GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1.locationEnvironmentKey,
+];
 export const PI_CREDENTIAL_ENV_KEYS = Object.freeze(PI_DIRECT_AUTH_ENV_KEYS.filter(name => !PI_SIGN_IN_SETTING_ENV_KEYS.includes(name)));
 
 const PI_INTERNAL_LAUNCH_ENV_KEYS = Object.freeze([
@@ -40,7 +46,7 @@ const PI_ISOLATED_HOME_ENV_KEYS = Object.freeze([
 ] as const);
 
 const PI_MATERIALIZED_ENV_KEYS = Object.freeze([
-  'PI_CODING_AGENT_DIR',
+  PI_SESSION_FILE_STORE_DESCRIPTOR_V1.agentDirEnvVar,
 ] as const);
 
 export const PI_LAUNCH_ENV_KEYS = Object.freeze([

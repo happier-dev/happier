@@ -25,8 +25,8 @@ import { logger } from '@/ui/logger';
 import { projectSetupExportV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectSetupExportV1';
 import { selectProjectDefinitionRead } from '@/workspaces/projectSetup/projectDefinitionRead';
 import { inspectProjectEnvironmentImport } from '@/workspaces/projectSetup/projectDotenv';
-import type { ProjectEffectiveDefinitionV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectDefinitionCompositionV1';
-import type { ProjectManifestInspectionSnapshot, ProjectDefinitionInspectOutput } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
+import type { ProjectSetupDefinitionObservation } from '@/workspaces/projectSetup/projectSetupReadiness';
+import type { ProjectManifestInspectionSnapshot } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 
 type NativeInspectionRuntimeLease = Readonly<{
   registry: Pick<ResolvedExecutablePluginRuntimeRegistry, 'contributes' | 'resolveProjectNativeAdapter'>
@@ -93,11 +93,10 @@ export function createProjectDefinitionAction(params: Readonly<{
   getTerminalSessions?: () => TerminalPtySessionManager | null;
   readActiveProjectCommands?: () => ReturnType<import('@/daemon/actionOperations/actionOperationStore').ActionOperationStore['readActiveProjectCommands']> | null;
   readEffectiveDefinition?: (input: Readonly<{ workspace: ProjectDefinitionWorkspace; context: ActionExecutorContext;
-    repositorySnapshot: ProjectManifestInspectionSnapshot; reviewSharedSetup?: Readonly<{ sourceId: string }> }>) => Promise<Readonly<{
-      effectiveDefinition: ProjectEffectiveDefinitionV1; sharedSetupChange?: ProjectDefinitionInspectOutput['sharedSetupChange'];
-    }>>;
+    repositorySnapshot: ProjectManifestInspectionSnapshot; reviewSharedSetup?: Readonly<{ sourceId: string }> }>) => Promise<ProjectSetupDefinitionObservation>;
   /** Captured requester/private-review boundary; the host owns its native lifetime and uses inspectProjectSetupReadiness. */
   inspectSetup?: (input: Readonly<{ workspace: ProjectDefinitionWorkspace; root: string; context: ActionExecutorContext;
+    repositorySnapshot: ProjectManifestInspectionSnapshot; observation?: ProjectSetupDefinitionObservation;
     reviewSetupConsent?: true }>) => Promise<ProjectSetupInspection>;
 }>): NonNullable<ActionExecutorDeps['projectDefinitionAction']> {
   return async ({ actionId, input, context }) => {
@@ -185,20 +184,17 @@ export function createProjectDefinitionAction(params: Readonly<{
     context.signal?.throwIfAborted();
     if (needsDiscovery && params.acquirePluginRuntime) await phase('native_adapters', () => inspectNativeAdapters(root, detection, params.acquirePluginRuntime!, context.signal));
     context.signal?.throwIfAborted();
-    let effectiveDefinition: ProjectEffectiveDefinitionV1 | undefined;
-    let sharedSetupChange: ProjectDefinitionInspectOutput['sharedSetupChange'];
+    let observation: ProjectSetupDefinitionObservation | undefined;
     const repositoryOnly = request.read?.kind === 'editor' && request.read.target === 'repository';
     if (params.readEffectiveDefinition && !repositoryOnly && definition.document?.status !== 'invalid') {
       try {
-        const observation = await params.readEffectiveDefinition({ workspace, context, repositorySnapshot: definition,
+        observation = await params.readEffectiveDefinition({ workspace, context, repositorySnapshot: definition,
           ...(request.reviewSharedSetup ? { reviewSharedSetup: request.reviewSharedSetup } : {}) });
-        effectiveDefinition = observation.effectiveDefinition;
-        sharedSetupChange = observation.sharedSetupChange;
       }
       catch (error) { return failure(error instanceof Error && 'code' in error && typeof error.code === 'string'
         ? error.code : 'project_setup_review_unavailable'); }
     }
-    const selection = selectProjectDefinitionRead(definition, detection, request.read, effectiveDefinition);
+    const selection = selectProjectDefinitionRead(root, definition, detection, request.read, observation?.effectiveDefinition);
     const facts = selection.candidateEntries.length > 0 || selection.commandManifest || selection.includeTools || selection.includeExecutionInputs
       ? await phase('execution_facts', () => inspectProjectDefinitionExecutionFacts({ root,
       detection: { ...selection.detection, entries: request.read?.kind === 'detail' ? selection.entries : detection.entries },
@@ -211,7 +207,7 @@ export function createProjectDefinitionAction(params: Readonly<{
     context.signal?.throwIfAborted();
     let setup: ProjectSetupInspection = { setupReadiness: { kind: 'unknown', code: 'project_setup_requester_review_unavailable' } };
     if (params.inspectSetup && (selection.includeSetup || request.reviewSetupConsent)) {
-      try { setup = await phase('setup_readiness', () => params.inspectSetup!({ workspace, root, context,
+      try { setup = await phase('setup_readiness', () => params.inspectSetup!({ workspace, root, context, repositorySnapshot: definition, observation,
         ...('reviewSetupConsent' in parsed.data && parsed.data.reviewSetupConsent ? { reviewSetupConsent: true as const } : {}) })); }
       catch (error) { setup = projectSetupInspectionFailure(error, context.signal); }
     }
@@ -229,7 +225,7 @@ export function createProjectDefinitionAction(params: Readonly<{
     const output = { definition: selection.definition,
       ...(setupExport ? { setupExport } : {}),
       ...(!repositoryOnly ? { effectiveDefinition: selection.effectiveDefinition } : {}),
-      ...(sharedSetupChange ? { sharedSetupChange } : {}),
+      ...(observation?.sharedSetupChange ? { sharedSetupChange: observation.sharedSetupChange } : {}),
       ...(selection.definitionScope ? { definitionScope: selection.definitionScope } : {}), detection: selection.detection,
       ...(environmentImport ? { environmentImport } : {}),
       ...(selection.read.kind === 'scripts' || selection.read.kind === 'guidance'

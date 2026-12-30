@@ -5,6 +5,7 @@ import type { VoiceSpeechOperationContext } from '@happier-dev/plugin-sdk/voice/
 import {
   createOpenAiCompatSttRuntime,
   createOpenAiCompatTtsRuntime,
+  OPENAI_COMPAT_STT_DIRECT_SPEECH,
 } from './speech.js';
 import {
   OPENAI_COMPAT_STT_CREDENTIAL_ENVIRONMENT_KEY,
@@ -82,6 +83,23 @@ const TTS_REQUEST = Object.freeze({
 });
 
 describe('OpenAI-compatible public batch speech runtimes', () => {
+  it('accepts empty and whitespace transcripts on the direct path while rejecting invalid text', async () => {
+    const transcribe = (text: unknown) => OPENAI_COMPAT_STT_DIRECT_SPEECH.transcribe(STT_REQUEST, {
+      settings: { baseUrl: 'https://stt.example.test/v1' },
+      signal: new AbortController().signal,
+      readApiKey: async () => null,
+      http: { request: async () => response({
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text }),
+      }) },
+    });
+
+    await expect(transcribe(' ')).resolves.toEqual({ requestId: STT_REQUEST.requestId, text: ' ' });
+    await expect(transcribe('')).resolves.toEqual({ requestId: STT_REQUEST.requestId, text: '' });
+    await expect(transcribe(42)).rejects.toMatchObject({ code: 'provider_response_invalid' });
+    await expect(transcribe('x'.repeat(1_000_001))).rejects.toMatchObject({ code: 'provider_response_invalid' });
+  });
+
   it.each(['transcribe', 'synthesize'] as const)('keeps pending %s under caller cancellation without a guessed deadline', async operation => {
     vi.useFakeTimers();
     const controller = new AbortController();

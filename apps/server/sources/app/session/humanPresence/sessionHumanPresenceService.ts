@@ -59,6 +59,21 @@ function socketAccessDedupeKey(accountId: string, authentication: SessionAccessA
     ]);
 }
 
+function captureSocketAccessCredentials(sockets: readonly Pick<Socket, "id" | "data">[]) {
+    const uniqueCredentials = new Map<string, Readonly<{ accountId: string; authentication: SessionAccessAuthentication }>>();
+    const credentialKeyBySocketId = new Map<string, string>();
+    for (const socket of sockets) {
+        const accountId = socket.data.userId!;
+        const authentication = readSessionAccessAuthenticationFromSocket(socket);
+        const credentialKey = socketAccessDedupeKey(accountId, authentication);
+        credentialKeyBySocketId.set(socket.id, credentialKey);
+        if (!uniqueCredentials.has(credentialKey)) {
+            uniqueCredentials.set(credentialKey, { accountId, authentication });
+        }
+    }
+    return { uniqueCredentials, credentialKeyBySocketId };
+}
+
 function sameLocation(left: PresenceLocation, right: PresenceLocation): boolean {
     return left.sessionId === right.sessionId && left.discussionId === right.discussionId && left.artifactId === right.artifactId;
 }
@@ -164,6 +179,7 @@ export function createSessionHumanPresenceService(input: Readonly<{
             : await io.in(room).fetchSockets();
         const fetchedSocketIds = new Set(roomSockets.map(socket => socket.id));
         const sockets = roomSockets.filter(socket => mayWatchArtifact(socket) && socket.data.userId);
+        const { uniqueCredentials, credentialKeyBySocketId } = captureSocketAccessCredentials(sockets);
         const accountIds = [...new Set(sockets.map(socket => socket.data.userId!))];
         const profileChunks: string[][] = [];
         for (let offset = 0; offset < accountIds.length; offset += QUERY_BATCH_SIZE) {
@@ -174,7 +190,7 @@ export function createSessionHumanPresenceService(input: Readonly<{
                 where: { id: { in: chunk } },
                 select: ACCOUNT_DISPLAY_PROFILE_SELECT,
             }))),
-            readArtifactPresenceViewersInTx(db, { artifactId, accountIds }),
+            readArtifactPresenceViewersInTx(db, { artifactId, credentials: uniqueCredentials }),
         ]);
         const supporterEnabled = profilePages.some((rows) => rows.some((row) => row.supporterRing === true))
             && await isServerFeatureEnabledForHome("supporter");
@@ -183,7 +199,8 @@ export function createSessionHumanPresenceService(input: Readonly<{
             for (const row of rows) profiles.set(row.id, { kind: 'account', accountId: row.id, ...projectAccountDisplayProfileV1(row, supporterEnabled) });
         }
         if (closed || pendingRooms.has(room)) return;
-        const viewers = [...profiles.values()].filter(account => admitted.has(account.accountId))
+        const admittedAccountIds = new Set([...uniqueCredentials].flatMap(([key, { accountId }]) => admitted.has(key) ? [accountId] : []));
+        const viewers = [...profiles.values()].filter(account => admittedAccountIds.has(account.accountId))
             .sort((left, right) => left.accountId.localeCompare(right.accountId))
             .map(account => ({ account, typing: false }));
         const observedAt = Date.now();
@@ -192,7 +209,8 @@ export function createSessionHumanPresenceService(input: Readonly<{
         for (const socketId of [...(io.sockets.adapter.rooms.get(room) ?? [])]) {
             const socket = io.sockets.sockets.get(socketId);
             if (!socket) continue;
-            if (!mayWatchArtifact(socket) || !admitted.has(socket.data.userId!) || !profiles.has(socket.data.userId!)) {
+            const credentialKey = credentialKeyBySocketId.get(socketId);
+            if (credentialKey === undefined || !admitted.has(credentialKey) || !profiles.has(socket.data.userId!)) {
                 // A socket joining during the room read belongs to the next
                 // projection. It has not consumed this observation.
                 if (!fetchedSocketIds.has(socketId)) continue;
@@ -264,17 +282,7 @@ export function createSessionHumanPresenceService(input: Readonly<{
                 select: ACCOUNT_DISPLAY_PROFILE_SELECT,
             }))),
         ]);
-        const uniqueCredentials = new Map<string, Readonly<{ accountId: string; authentication: SessionAccessAuthentication }>>();
-        const credentialKeyBySocketId = new Map<string, string>();
-        for (const socket of sockets) {
-            const accountId = socket.data.userId!;
-            const authentication = readSessionAccessAuthenticationFromSocket(socket);
-            const credentialKey = socketAccessDedupeKey(accountId, authentication);
-            credentialKeyBySocketId.set(socket.id, credentialKey);
-            if (!uniqueCredentials.has(credentialKey)) {
-                uniqueCredentials.set(credentialKey, { accountId, authentication });
-            }
-        }
+        const { uniqueCredentials, credentialKeyBySocketId } = captureSocketAccessCredentials(sockets);
         const accessByCredentialKey = new Map<string, Readonly<{ canRead: boolean; canType: boolean }>>(
             await Promise.all([...uniqueCredentials.entries()].map(async ([credentialKey, { accountId, authentication }]) => {
                 if (discussionId !== undefined) {
@@ -454,7 +462,7 @@ export function createSessionHumanPresenceService(input: Readonly<{
             admittedArtifactLocations: [],
         } : await inReadSnapshot(async tx => {
             const authentication = readSessionAccessAuthenticationFromSocket(socket);
-            const where = await buildSessionAccessWhere({
+            const where = requestedSessionIds.length === 0 ? {} : await buildSessionAccessWhere({
                 tx,
                 accountId,
                 capability: "readTranscript",
@@ -519,13 +527,15 @@ export function createSessionHumanPresenceService(input: Readonly<{
             }
             const admittedArtifactLocations: ArtifactHumanPresenceLocationV1[] = [];
             if (mayWatchArtifact(socket)) {
+                const credentialKey = socketAccessDedupeKey(accountId, authentication);
+                const credentials = new Map([[credentialKey, { accountId, authentication }]]);
                 // The request is the complete visible set, so existing room
                 // members need no admission again until a real transition.
                 for (const location of requestedArtifactLocations ?? []) {
                     if (socket.rooms.has(sessionHumanPresenceLocationRoom(location))
                         || (await readArtifactPresenceViewersInTx(tx, {
-                            artifactId: location.artifactId, accountIds: [accountId],
-                        })).has(accountId)) admittedArtifactLocations.push(location);
+                            artifactId: location.artifactId, credentials,
+                        })).has(credentialKey)) admittedArtifactLocations.push(location);
                 }
             }
             return { admittedSessionIds, admittedLocations, admittedPendingMessageEdits, admittedArtifactLocations };

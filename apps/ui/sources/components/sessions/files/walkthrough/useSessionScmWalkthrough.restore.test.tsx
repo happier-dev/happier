@@ -11,6 +11,7 @@ installHomeGovernanceBoundaries(homes);
 const boundary = vi.hoisted(() => ({ inventory: null as unknown, results: {} as Record<string, unknown>, reads: [] as string[], methods: [] as string[], listInputs: [] as unknown[],
     runs: {} as Record<string, unknown>, runReads: [] as string[],
     draft: null as (() => Promise<unknown>) | null, stopped: [] as string[], stopResult: { ok: true } as unknown,
+    savedCwd: null as string | null,
     undo: null as ((input: unknown) => unknown) | null,
     projection: null as (() => Promise<unknown>) | null }));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -29,7 +30,8 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
         if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_LIST) { boundary.listInputs.push(request.payload); return boundary.inventory; }
         if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_UNDO && boundary.undo) return boundary.undo(request.payload);
         if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_READ) {
-            const id = (request.payload as { resultId: string }).resultId;
+            const { cwd, resultId: id } = request.payload as { cwd: string; resultId: string };
+            if (boundary.savedCwd && cwd !== boundary.savedCwd) return { success: false, errorCode: 'result_not_found' };
             boundary.reads.push(id);
             return boundary.results[id];
         }
@@ -71,6 +73,12 @@ const { useMachinePresenceSummary } = await import('@/components/sessions/model/
 const { createScmRunActionHttpBoundary } = await import('@/dev/testkit/harness/scmActionTransport');
 const { retireScmDiffSummaryScope, getScmDiffSummaryState } = await import('@/sync/ops/scmDiffSummary/generate');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+const prSnapshot = { repo: { rootPath: '/repo/exact' }, branch: { head: 'feature', detached: false } };
+function usePrDescription(params: Omit<Parameters<typeof useGitPullRequestBodyDraft>[0], 'scmDraft'>) {
+    const scmDraft = useSessionScmDraft({ sessionId: params.sessionId, serverId: params.serverId, snapshot: prSnapshot });
+    return useGitPullRequestBodyDraft({ ...params, scmDraft });
+}
+
 let serverId: string;
 let capturedScope: ServerAccountScope;
 let restorePrDraftSettings: (() => void) | undefined;
@@ -104,6 +112,7 @@ beforeEach(async () => {
     boundary.draft = null;
     boundary.stopped = [];
     boundary.stopResult = { ok: true };
+    boundary.savedCwd = null;
     boundary.undo = null;
     boundary.projection = null;
     installHomeGovernanceBoundaries(homes);
@@ -188,12 +197,12 @@ describe('saved output restoration', () => {
     it('does no retained-result selection walks for unrelated hosts while delivering selected result changes', async () => {
         const { loadSavedScmDiffSummaryResult, applySavedScmDiffSummaryResult, subscribeScmDiffSummaryState } = await import('@/sync/ops/scmDiffSummary/generate');
         const selected = saved('selected-reading', { walkthrough: reading }, ['walkthrough']);
-        const selectedKey = loadSavedScmDiffSummaryResult({ sessionId, scope: capturedScope, result: selected })!;
+        const selectedKey = loadSavedScmDiffSummaryResult({ cwd: '/repo/exact', sessionId, scope: capturedScope, result: selected })!;
         let unrelatedKey = '';
         let unrelated = selected;
         for (let index = 0; index < 999; index += 1) {
             unrelated = saved(`unrelated-reading-${index}`, { walkthrough: reading }, ['walkthrough']);
-            unrelatedKey = loadSavedScmDiffSummaryResult({ sessionId: `unrelated-session-${index}`, scope: capturedScope, result: unrelated })!;
+            unrelatedKey = loadSavedScmDiffSummaryResult({ cwd: '/repo/exact', sessionId: `unrelated-session-${index}`, scope: capturedScope, result: unrelated })!;
         }
         const mounted = await renderHook(() => useScmWalkthroughStates({ sessionId }, [
             { comparison: { kind: 'workingTree' }, output: 'walkthrough' },
@@ -279,14 +288,15 @@ describe('saved output restoration', () => {
                 state: 'complete', value: { ...reading.value, title: 'Before the update' },
             } } }, updateNotice: { kind: 'undo', revision: 2, affectedStopIds: [] } });
         boundary.results[original.resultId] = { success: true, result: original };
+        boundary.savedCwd = '/repo/exact/packages/ui';
         boundary.undo = input => {
-            expect(input).toEqual({ cwd: '/repo/exact', resultId: original.resultId, expectedRevision: original.revision });
+            expect(input).toEqual({ cwd: '/repo/exact/packages/ui', resultId: original.resultId, expectedRevision: original.revision });
             // The exact read must already have entered the real result store before CAS Undo.
             expect(Object.values(getScmDiffSummaryState().entriesByKey).map(entry => entry.savedResult)).toEqual([original]);
             return { success: true, result: undone };
         };
         const receipt = readScmDiffSummaryPublicationReceipt(original.output,
-            { status: 'published', canUndo: true, outputs: [{ kind: 'walkthrough', change: 'updated' }] });
+            { status: 'published', canUndo: true, outputs: [{ kind: 'walkthrough', change: 'updated' }] }, '/repo/exact/packages/ui');
         if (!receipt) throw new Error('Publication receipt is unavailable');
         const mounted = await renderHook(() => {
             const { binding } = useServerCredentialAccountScopeBinding(serverId);
@@ -310,7 +320,7 @@ describe('saved output restoration', () => {
         const { loadSavedScmDiffSummaryResult, applySavedScmDiffSummaryResult } = await import('@/sync/ops/scmDiffSummary/generate');
         const original = { ...saved('receipt-reading', { walkthrough: reading }, ['walkthrough']), canUndo: true };
         const scope = capturedScope;
-        const key = loadSavedScmDiffSummaryResult({ sessionId, scope, result: original });
+        const key = loadSavedScmDiffSummaryResult({ cwd: '/repo/exact', sessionId, scope, result: original });
         if (!key) throw new Error('Saved reading is unavailable');
         const receipt = readScmDiffSummaryPublicationReceipt(original.output,
             { status: 'published', canUndo: true, outputs: [{ kind: 'walkthrough', change: 'updated' }] });
@@ -353,7 +363,7 @@ describe('saved output restoration', () => {
     it.each(['revision_conflict', 'application_locked', 'nothing_to_undo'] as const)('forwards a warm receipt Undo refusal from the Action without a preflight read: %s', async errorCode => {
         const { loadSavedScmDiffSummaryResult } = await import('@/sync/ops/scmDiffSummary/generate');
         const original = { ...saved(`warm-refusal-${errorCode}`, { walkthrough: reading }, ['walkthrough']), canUndo: true };
-        const key = loadSavedScmDiffSummaryResult({ sessionId, scope: capturedScope, result: original });
+        const key = loadSavedScmDiffSummaryResult({ cwd: '/repo/exact', sessionId, scope: capturedScope, result: original });
         if (!key) throw new Error('Saved reading is unavailable');
         const receipt = readScmDiffSummaryPublicationReceipt(original.output,
             { status: 'published', canUndo: true, outputs: [{ kind: 'walkthrough', change: 'updated' }] });
@@ -480,7 +490,7 @@ describe('saved output restoration', () => {
     it('exposes a failed PR saved-result read with Retry instead of a machine/model prerequisite', async () => {
         await (await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage')).prepareSessionDraftPersistenceStorage();
         boundary.inventory = { success: false, errorCode: 'BACKEND_UNAVAILABLE', error: 'Read unavailable' };
-        const form = await renderHook(() => useGitPullRequestBodyDraft({ sessionId, serverId, head: 'feature', base: 'main', body: '', setBody: () => {} }));
+        const form = await renderHook(() => usePrDescription({ sessionId, serverId, head: 'feature', base: 'main', body: '', setBody: () => {} }));
         await vi.waitFor(() => expect(form.getCurrent().restoreFailed).toBe(true));
         expect(form.getCurrent()).toMatchObject({ canDraft: false, prerequisite: null });
         inventory([]);
@@ -502,11 +512,11 @@ describe('saved output restoration', () => {
     }
     async function mountPendingDraft(resultId: string | null) {
         await (await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage')).prepareSessionDraftPersistenceStorage();
-        const owner = await renderHook(() => useSessionScmDraft({ sessionId, serverId }));
+        const owner = await renderHook(() => useSessionScmDraft({ sessionId, serverId, snapshot: prSnapshot }));
         const key = JSON.stringify(['restore-machine', '/repo/exact', 'feature', 'main']);
         await act(async () => owner.getCurrent().setPullRequest({ title: 'Changes', body: '', draft: false, base: 'main',
             bodyDraft: { key, attempt: resultId ? { bodyAtRequest: '', baselineResultId: null, baselineRevision: null, started: true, resultId } : null, candidate: null } }));
-        const form = await renderHook(() => useGitPullRequestBodyDraft({ sessionId, serverId, head: 'feature', base: 'main', body: '', setBody: () => {} }));
+        const form = await renderHook(() => usePrDescription({ sessionId, serverId, head: 'feature', base: 'main', body: '', setBody: () => {} }));
         return { owner, form };
     }
     async function offerPrDraftModel() {
@@ -526,6 +536,31 @@ describe('saved output restoration', () => {
             [SCM_DIFF_SUMMARY_SETTING_KEYS.runner]: { v: 1, modelSelection: { agentTargetKey: profile.modelSelector!.backendTargetKey!,
                 providerConnectionId: null, modelId: profile.modelSelector!.modelId! } } } });
     }
+    it('allows a new PR description request after reopening a saved form with no start receipt', async () => {
+        inventory([draftResult('previous-description', true)]);
+        await offerPrDraftModel();
+        getStorage().setState({ settings: { ...getStorage().getState().settings, experiments: true, featureToggles: { 'execution.runs': true } } });
+        const { owner, form } = await mountPendingDraft(null);
+        await form.unmount();
+        // This is the saved form a new App process receives before any local Start.
+        await act(async () => owner.getCurrent().setPullRequest(current => current?.bodyDraft ? {
+            ...current, body: 'My description',
+            bodyDraft: { ...current.bodyDraft, attempt: { bodyAtRequest: '', baselineResultId: null, baselineRevision: null, started: null } },
+        } : current));
+        const reopened = await renderHook(() => usePrDescription({ sessionId, serverId, head: 'feature', base: 'main',
+            body: 'My description', setBody: () => {} }));
+        await vi.waitFor(() => expect(reopened.getCurrent().canDraft).toBe(true));
+        expect(reopened.getCurrent()).toMatchObject({ drafting: false, candidate: null });
+        expect(owner.getCurrent().draft.pullRequest?.body).toBe('My description');
+
+        const admitted = draftResult('new-description', false, true);
+        boundary.results[admitted.resultId] = { success: true, result: admitted };
+        boundary.draft = async () => admitted.output;
+        await act(async () => { await reopened.getCurrent().draft(); });
+        expect(owner.getCurrent().draft.pullRequest?.bodyDraft?.attempt).toMatchObject({ resultId: admitted.resultId });
+        expect(owner.getCurrent().draft.pullRequest?.body).toBe('My description');
+    });
+
     it('keeps an unknown PR draft pending and rereads its exact receipt to apply once without another Start', async () => {
         const uncertain = draftResult('draft-uncertain', false, true);
         inventory([draftResult('before-draft', true)]);
@@ -540,7 +575,8 @@ describe('saved output restoration', () => {
         await act(async () => { pending = mounted.form.getCurrent().draft(); });
         await vi.waitFor(() => expect(boundary.methods).toContain(RPC_METHODS.SCM_DIFF_SUMMARY_DRAFT_PULL_REQUEST));
         await mounted.form.unmount();
-        const form = await renderHook(() => useGitPullRequestBodyDraft({ sessionId, serverId, head: 'feature', base: 'main', body: '', setBody: () => {} }));
+        const form = await renderHook(() => usePrDescription({ sessionId, serverId, head: 'feature', base: 'main', body: '', setBody: () => {} }));
+        expect(form.getCurrent()).toMatchObject({ drafting: true, canDraft: false });
         boundary.results[uncertain.resultId] = { success: true, result: uncertain };
         await act(async () => { response.resolve(uncertain.output); await pending; });
         expect(owner.getCurrent().draft.pullRequest?.bodyDraft?.attempt).toMatchObject({ resultId: uncertain.resultId });

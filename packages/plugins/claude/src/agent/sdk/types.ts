@@ -98,6 +98,9 @@ export interface CanCallToolCallback {
         agentId?: string;
         signal: AbortSignal;
         requireExplicitApproval?: true;
+        allowSessionEditGrant?: false;
+        permissionSuggestions?: readonly unknown[];
+        onPermissionAbort?: () => void;
     }): Promise<PermissionResult>;
 }
 
@@ -138,6 +141,7 @@ export interface QueryOptions extends ClaudeRemoteAdvancedOptions {
     strictMcpConfig?: boolean;
     settingSources?: readonly ClaudeSettingSourceV2[];
     canCallTool?: CanCallToolCallback;
+    onPermissionAbort?: (agentId: string | null) => void;
     onMcpElicitation?: McpElicitationCallback;
     getOAuthToken?: GetOAuthTokenCallback;
     /** Await the admitted host Turn witness at native UserPromptSubmit, before generation. */

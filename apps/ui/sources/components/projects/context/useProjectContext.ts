@@ -7,8 +7,10 @@ import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspac
 import * as React from 'react';
 
 import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
-import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
-import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
+import { retryServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { storage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { readCurrentProjectAccountRows, useProjectAccountRows, type ProjectAccountRowsSnapshot } from '@/sync/domains/workspaces/projectAccountRows';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 
 import { readSourceTeamId } from '../sources/projectSourceGroups';
@@ -16,6 +18,7 @@ import { useProjectSources } from '../sources/useProjectSources';
 
 const NO_ACCOUNT_SCOPE = { serverId: '', accountId: '' } as const;
 const NO_ENTRIES: readonly PromptStackEntryV1[] = Object.freeze([]);
+const selectProjectRows = (rows: ProjectAccountRowsSnapshot | null) => rows;
 
 export type ProjectContextOutcome = 'applied' | 'pending' | 'conflict' | 'refused';
 export type ProjectContextSharedStatus = 'none' | 'loading' | 'ready' | 'unavailable';
@@ -63,20 +66,23 @@ export function useProjectContext(workspaceRef: WorkspaceRefV1): ProjectContextM
     const serverId = workspaceRef.serverId;
     const scope = useActiveServerAccountScope(serverId);
     const project = React.useMemo(() => projectWorkspaceRefV1(workspaceRef), [workspaceRef]);
-    const rows = useProjectAccountRows();
+    const rows = useProjectAccountRows(selectProjectRows, scope !== null);
     const organizations = rows?.organizations;
     const row = React.useMemo(
         () => organizations?.find((candidate) => candidate.key.serverId === project.serverId && candidate.key.projectKey === project.projectKey) ?? null,
         [organizations, project.projectKey, project.serverId],
     );
     const sourceId = workspaceRef.source?.sourceId ?? null;
-    const sources = useProjectSources(scope ?? NO_ACCOUNT_SCOPE, { enabled: sourceId !== null && scope !== null });
+    const { binding, resolution } = useServerCredentialAccountScopeBinding(sourceId ? serverId : null);
+    const sources = useProjectSources(binding?.scope ?? NO_ACCOUNT_SCOPE, {
+        enabled: sourceId !== null && binding !== null, lifetime: binding, catalog: false,
+    });
     const controller = sources.controller;
     React.useEffect(() => {
-        if (sourceId && scope) void controller.select(sourceId);
-    }, [controller, scope, sourceId]);
+        if (sourceId && binding?.isCurrent()) void controller.select(sourceId);
+    }, [binding, controller, sourceId]);
     const state = sources.state;
-    const source = sourceId && state.current?.id === sourceId ? state.current : null;
+    const source = binding?.isCurrent() && sourceId && state.current?.id === sourceId ? state.current : null;
     const teamId = source ? readSourceTeamId(source) : null;
     const teamServerIds = React.useMemo(() => [serverId], [serverId]);
     const teams = useTeamsDirectory({ serverIds: teamServerIds, enabled: teamId !== null });
@@ -92,26 +98,32 @@ export function useProjectContext(workspaceRef: WorkspaceRefV1): ProjectContextM
         if (result.ok) return 'applied';
         return result.error === 'source_conflict' ? 'conflict' : 'refused';
     }, [controller]);
-    const retryShared = React.useCallback(() => { void controller.refresh({ detailOnly: true }); }, [controller]);
+    const retryShared = React.useCallback(() => {
+        if (binding?.isCurrent()) void controller.refresh({ detailOnly: true });
+        else retryServerCredentialAccountScope(serverId);
+    }, [binding, controller, serverId]);
 
-    const revision = row?.revision ?? 'absent';
     const accountId = scope?.accountId ?? null;
     const personalStatus = !scope ? 'unavailable'
         : rows?.status === 'error' || rows?.status === 'locked' || rows?.status === 'refused' ? 'unavailable'
             : rows?.status === 'ready' && (row !== null || rows.coverage === 'complete') ? 'ready' : 'loading';
     const updatePersonal = React.useCallback(async (intent: ProjectContextIntentV1): Promise<ProjectContextOutcome> => {
         if (!accountId || personalStatus !== 'ready') return 'refused';
+        // Read at the call: an Undo makes two changes in a row, and the second one starts from the first one's revision.
+        const current = readCurrentProjectAccountRows(storage.getState())?.organizations
+            .find(({ key }) => key.serverId === project.serverId && key.projectKey === project.projectKey);
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         return readPersonalOutcome(await createDefaultActionExecutor().execute('projects.context.update', {
             target: { serverId: project.serverId, projectKey: project.projectKey },
-            expectedRevision: revision,
+            expectedRevision: current?.revision ?? 'absent',
             intent,
         }, { surface: 'ui', authority: 'present_user', serverId: project.serverId, expectedAccountId: accountId }));
-    }, [accountId, personalStatus, project.projectKey, project.serverId, revision]);
+    }, [accountId, personalStatus, project.projectKey, project.serverId]);
 
     const sharedStatus: ProjectContextSharedStatus = !sourceId ? 'none'
         : source ? 'ready'
-            : state.detailStatus === 'offline' || state.detailStatus === 'refused' ? 'unavailable' : 'loading';
+            : !binding ? resolution.kind === 'resolving' ? 'loading' : 'unavailable'
+                : state.detailStatus === 'offline' || state.detailStatus === 'refused' ? 'unavailable' : 'loading';
     const personalEntries = row?.value.promptStack ?? NO_ENTRIES;
     return React.useMemo((): ProjectContextModel => ({
         serverId,

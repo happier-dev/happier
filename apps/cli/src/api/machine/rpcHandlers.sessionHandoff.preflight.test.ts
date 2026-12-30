@@ -24,9 +24,11 @@ import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol
 import { buildActionExecutorContextForRpc, type RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { prepareRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { createRequesterEncryptionResolver, requesterActionContext, type RequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createTrackedSessionHandoffCoordinator } from '@/daemon/actionOperations/createTrackedSessionHandoffCoordinator';
 import { createWorkspaceSyncHandoffAdapter } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
-import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture, createEncryptedSessionContentFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { logger } from '@/ui/logger';
 
 const filesystem = vi.hoisted(() => ({ root: '' }));
@@ -117,6 +119,7 @@ describe('installed source handoff preflight', () => {
     ['target', 'prepare'],
     ['target', 'resumed-during-stop'],
     ['target', 'native-refusal'],
+    ['target', 'signed-owner'],
     ['target', 'requester-refusal'],
     ['target', 'peer-refusal'],
     ['source', 'unsupported-peer'],
@@ -128,16 +131,25 @@ describe('installed source handoff preflight', () => {
     await mkdir(sourcePath);
     const sessionId = `c${'e'.repeat(24)}`;
     const metadata = { machineId: 'source', path: sourcePath, transcriptStorage: 'persisted' };
+    const signedOwner = outcome === 'signed-owner';
+    const encryptedCredentials = { token: 'requester-token', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(9) } };
+    const machineKey = deriveAccountMachineKeyFromRecoverySecret(encryptedCredentials.encryption.secret);
+    const content = signedOwner ? createEncryptedSessionContentFixture({ sessionId,
+      metadata: createTestMetadata({ flavor: 'opencode', machineId: 'source', path: sourcePath }), machineKey,
+      contentRoot: encryptedCredentials.encryption.secret, keyMadeByAccount: false })
+      : { encryptionMode: 'plain' as const, dataEncryptionKey: null, share: null, metadata: JSON.stringify(metadata) };
+    const encryptionMode = content.encryptionMode;
     const requesterBoundary = { serverId: 'home', serverHttpBaseUrl: 'https://home.invalid', happyHomeDir: filesystem.root,
       getObservedServerIdentityId: () => 'srv_requester' };
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
-      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
-      if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: encryptionMode, updatedAt: 0 } };
+      if (path === '/v1/account/encryption/currentness') return signedOwner
+        ? await createAccountEncryptionCurrentnessRequestFixture(encryptedCredentials)() : { status: 200, data: createAccountEncryptionCurrentnessFixture() };
       if (path === '/v1/account/profile') return { status: 200, data: { id: 'bob' } };
       if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
       if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: createSessionRecordFixture({
-        id: sessionId, encryptionMode: 'plain', dataEncryptionKey: null, share: null, metadata: JSON.stringify(metadata),
+        id: sessionId, ...content,
       }) } };
       throw new Error(`Unexpected Home read ${path}`);
     });
@@ -151,25 +163,34 @@ describe('installed source handoff preflight', () => {
     const readCredentials = vi.fn(async () => ({ token: 'installed-token', encryption: null }));
     let requesterContext: RpcHandlerContext | undefined;
     let handoffAuthorization: Parameters<typeof createSessionHandoffPreflightMachineRpc>[0]['authorization'];
-    if (outcome === 'requester-refusal') {
-      const machineAdmission = { actorAccountId: 'bob', custodianAccountId: 'alice', machineId: 'source',
-        installationId: 'source-installation', role: 'manage' as const, encryptionMode: 'plain' as const };
+    if (outcome === 'requester-refusal' || signedOwner) {
+      const machineAdmission = { actorAccountId: 'bob', custodianAccountId: signedOwner ? 'bob' : 'alice', machineId: 'source',
+        installationId: 'source-installation', role: 'manage' as const, encryptionMode };
       const verifyMachineAdmissionCurrent = async () => true;
       const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'accepted-root', binding: {
-        accountId: 'bob', accountEncryptionMode: 'plain',
+        accountId: 'bob', accountEncryptionMode: encryptionMode,
         authentication: { kind: 'account', tokenEpoch: 7 }, serverIdentityId: 'srv_requester',
-        machineId: 'source', custodianAccountId: 'alice', installationId: 'source-installation', actionId: 'session.handoff',
+        machineId: 'source', custodianAccountId: machineAdmission.custodianAccountId, installationId: 'source-installation', actionId: 'session.handoff',
         requestId: 'tracked-existing', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'source' },
         handoffAdmission: { sessionId, sourceMachineId: 'source', targetMachineId: 'target',
           sourceInstallationId: 'source-installation', targetInstallationId: 'target-installation' },
       } });
-      const requester = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: { token: 'requester-token', encryption: null },
-        attribution: { serverId: 'home', accountId: 'bob', machineId: 'source', installationId: 'source-installation' },
-        boundary: requesterBoundary, machineAdmission, verifyMachineAdmissionCurrent, boundSessionId: sessionId });
-      if (!requester) throw new Error('Requester custody was not admitted');
-      onTestFinished(() => requester.cleanupOnFailure());
       requesterContext = { signal: controller.signal, callerAuthority: 'present_user', machineAdmission,
-        requesterSessionBootstrap: requester.admitted, verifyMachineAdmissionCurrent, callerInputAuthorization: root };
+        verifyMachineAdmissionCurrent, callerInputAuthorization: root };
+      if (signedOwner) {
+        // The authenticated Account ingress lends its private transport context, with no bound Session.
+        const transport: RequesterAccountActionTransportContext = { authorization: root, credentials: encryptedCredentials,
+          serverHttpBaseUrl: requesterBoundary.serverHttpBaseUrl, isCurrent: verifyMachineAdmissionCurrent,
+          resolveEncryption: createRequesterEncryptionResolver(encryptedCredentials, 'srv_requester', verifyMachineAdmissionCurrent) };
+        Object.defineProperty(root, 'requesterAccountProjection', { value: { [requesterActionContext]: transport } });
+      } else {
+        const requester = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: { token: 'requester-token', encryption: null },
+          attribution: { serverId: 'home', accountId: 'bob', machineId: 'source', installationId: 'source-installation' },
+          boundary: requesterBoundary, machineAdmission, verifyMachineAdmissionCurrent, boundSessionId: sessionId });
+        if (!requester) throw new Error('Requester custody was not admitted');
+        onTestFinished(() => requester.cleanupOnFailure());
+        requesterContext = { ...requesterContext, requesterSessionBootstrap: requester.admitted };
+      }
       const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(21));
       handoffAuthorization = { serverHttpBaseUrl: requesterBoundary.serverHttpBaseUrl,
         readSourceInstallation: () => ({ machineId: 'source', installationId: 'source-installation', privateKey: keys.secretKey }) };
@@ -189,7 +210,7 @@ describe('installed source handoff preflight', () => {
       });
     }
     const callMachine: NonNullable<Parameters<typeof createTrackedSessionHandoffCoordinator>[0]['callMachine']> = async input => {
-      if (outcome === 'requester-refusal') {
+      if (outcome === 'requester-refusal' || signedOwner) {
         expect(input.credentials.token).toBe('requester-token');
         expect(input.externalAction?.context.externalActionExecutionAuthorization?.binding.handoffPreflight)
           .toMatchObject({ rootRequestId: 'tracked-existing' });
@@ -204,13 +225,13 @@ describe('installed source handoff preflight', () => {
         events.push(`native:${input.machineId}`);
         const carrier = SessionRequesterHandoffPreflightBootstrapRpcRequestV1Schema.parse(input.request);
         expect(carrier.input.targetPath).toBe(sourcePath);
-        if (outcome === 'requester-refusal') expect(carrier.requesterBootstrap).toMatchObject({
+        if (outcome === 'requester-refusal' || signedOwner) expect(carrier.requesterBootstrap).toMatchObject({
           disposition: 'ordinary_requester', credentials: { token: 'requester-token' },
         });
         visitedModes.push(carrier.input.targetSessionStorageMode);
         if (outcome === 'cancelled') controller.abort();
         if (outcome === 'missing-target-method') throw createRpcCallError({ error: 'Method not found', errorCode: 'RPC_METHOD_NOT_FOUND' });
-        return outcome === 'native-refusal' || outcome === 'requester-refusal'
+        return outcome === 'native-refusal' || outcome === 'requester-refusal' || signedOwner
           ? { ok: false, errorCode: 'existing_session_state_unavailable' } : { ok: true };
       }
       if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3) {
@@ -224,10 +245,13 @@ describe('installed source handoff preflight', () => {
       if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_ABORT_V3) return { ok: true };
       throw new Error(`Unexpected Machine RPC ${input.method}`);
     };
-    const manager = new RpcHandlerManager({ scopePrefix: 'source', localMachineId: 'source', encryptionMode: 'plain',
+    const manager = new RpcHandlerManager({ scopePrefix: 'source', localMachineId: 'source',
+      ...(signedOwner
+        ? { encryptionMode: 'e2ee' as const, encryptionKey: machineKey, encryptionVariant: 'dataKey' as const }
+        : { encryptionMode: 'plain' as const }),
       authorizeRequest: async () => ({ ok: true }), logger: () => undefined });
     const coordinate = createTrackedSessionHandoffCoordinator({ expectedAccountServerId: 'home',
-      readCredentials, callMachine,
+      readCredentials: signedOwner ? async () => encryptedCredentials : readCredentials, callMachine,
       ...(handoffAuthorization ? { handoffAuthorization: { ...handoffAuthorization,
         sourceExportStore: createSessionHandoffSourceExportStore({ activeServerDir: filesystem.root }) } } : {}),
       workspaceSyncAdapter: createWorkspaceSyncHandoffAdapter({ sync: {} as never,
@@ -247,7 +271,7 @@ describe('installed source handoff preflight', () => {
       } });
 
     const result = await coordinate({ operationId: 'tracked-existing',
-      actionInput: { sessionId, targetMachineId, stateTransfer: 'existing', targetSessionStorageMode: 'direct' },
+      actionInput: { sessionId, targetMachineId, stateTransfer: 'existing', ...(signedOwner ? {} : { targetSessionStorageMode: 'direct' }) },
       start: async privateInput => {
         const started = await manager.invokeLocal(RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3, privateInput, {
           signal: controller.signal, ...(requesterContext ? { rpcContext: requesterContext } : {}),
@@ -263,6 +287,7 @@ describe('installed source handoff preflight', () => {
       prepare: 'target_state_disappeared_after_stop',
       'resumed-during-stop': 'source_stop_failed',
       'native-refusal': 'existing_session_state_unavailable',
+      'signed-owner': 'existing_session_state_unavailable',
       'requester-refusal': 'existing_session_state_unavailable',
       'peer-refusal': 'source_peer_refused',
       'unsupported-peer': 'handoff_existing_state_update_required',
@@ -278,7 +303,7 @@ describe('installed source handoff preflight', () => {
     expect(events).toEqual(['capability:source', `native:${targetMachineId}`,
       ...(outcome === 'prepare' ? ['stop', 'prepare'] : []),
     ]);
-    expect(visitedModes).toEqual(['direct']);
+    if (!signedOwner) expect(visitedModes).toEqual(['direct']);
     if (requesterContext) expect(readCredentials).not.toHaveBeenCalled();
   });
 

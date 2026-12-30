@@ -23,40 +23,6 @@ describe("registerAccountEncryptionRoutes (keyless accounts) (integration)", () 
         await harness.close();
     });
 
-    it("rejects switching to e2ee when the account is keyless (publicKey is null)", async () => {
-        harness.resetEnv({
-            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
-            HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
-        });
-
-        const account = await db.account.create({
-            data: { publicKey: null, encryptionMode: "plain" },
-            select: { id: true },
-        });
-
-        const app = createAuthenticatedTestApp();
-        registerAccountEncryptionRoutes(app);
-        await app.ready();
-
-        const res = await app.inject({
-            method: "PATCH",
-            url: "/v1/account/encryption",
-            headers: { "content-type": "application/json", "x-test-user-id": account.id },
-            payload: { mode: "e2ee" },
-        });
-
-        expect(res.statusCode).toBe(400);
-        expect(res.json()).toEqual({ error: "migration-required" });
-
-        const stored = await db.account.findUnique({
-            where: { id: account.id },
-            select: { encryptionMode: true },
-        });
-        expect(stored?.encryptionMode).toBe("plain");
-
-        await app.close();
-    });
-
     it("asks for migration instead of reporting plain when an e2ee Account lost its signing material", async () => {
         const account = await db.account.create({
             data: { publicKey: null, encryptionMode: "e2ee" },

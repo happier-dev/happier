@@ -149,7 +149,8 @@ export async function buildOwnServerDeploymentReceipt(host: OwnServerDeploymentT
         const buildsForAnotherAccount = !!initial.basis.buildServices?.length && requester.kind === 'another_account';
         if (buildsForAnotherAccount) {
             const machineOwnerId = request.context.machineAdmission?.custodianAccountId ?? requester.authorization?.binding.custodianAccountId;
-            if (initial.link.createdByAccountId !== machineOwnerId || initial.content.sourceIntent.kind !== 'repository') {
+            if (!initial.link.createdByAccountId || initial.link.createdByAccountId !== machineOwnerId
+                || initial.content.sourceIntent.kind !== 'repository') {
                 refuse('deployment_build_requires_machine_owner');
             }
             // A promotion carries its source release's build selection; here it must also be the saved one.

@@ -13,7 +13,7 @@ import { beginMachinePageTabIntent } from '@/components/machines/page/machinePag
 import { InboxDismissRowMenu } from '../InboxRowMenu';
 import { Icon } from '@/components/ui/icons/Icon';
 import { alertInboxNoticeDismissalFailure } from '../noticeDismissalFailure';
-import type { OpenUsageNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
+import type { AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
 import { useServerScopedMachine } from '@/sync/store/hooks';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
@@ -29,10 +29,10 @@ import { machineDiskName } from '@/components/machines/storage/storageViewModel'
 
 /** The machine notice an open notice Artifact carries, when it is one (the same private notice union as usage). */
 export function readMachineVitalsNotice(
-  entry: OpenUsageNoticeArtifact,
+  entry: AccountNoticeArtifact,
 ): MachineVitalsNotificationV1 | null {
   const notice = entry.header.notice;
-  return notice.topic === 'resource_limit' ? notice : null;
+  return notice?.topic === 'resource_limit' ? notice : null;
 }
 
 /** The notice's title and its one line of evidence, as the lab's Inbox · Machines lines say them. */
@@ -125,10 +125,11 @@ export function describeMachineVitalsNotice(
 export const MachineVitalsNoticeInboxRow = React.memo(
   function MachineVitalsNoticeInboxRow(
     props: Readonly<{
-      entry: OpenUsageNoticeArtifact;
+      entry: AccountNoticeArtifact;
       notice: MachineVitalsNotificationV1;
       navigate: (route: string) => void;
-      onDismiss: (entry: OpenUsageNoticeArtifact) => Promise<void>;
+      onDismiss: (entry: AccountNoticeArtifact) => Promise<void>;
+      onSetReminder: (entry: AccountNoticeArtifact, remindAt: number | null, signal?: AbortSignal) => Promise<void>;
       /** A phone row gives the title the row's width (see `InboxWorkRow`). */
       narrow?: boolean;
     }>,
@@ -192,7 +193,11 @@ export const MachineVitalsNoticeInboxRow = React.memo(
         onPress={open}
         narrow={props.narrow}
         trailingAccessory={
-          <InboxDismissRowMenu testID={`inbox.machine-notice.dismiss.${entry.artifact.id}`} onDismiss={dismiss} />
+          <InboxDismissRowMenu
+            testID={`inbox.machine-notice.dismiss.${entry.artifact.id}`}
+            onDismiss={dismiss}
+            reminder={{ entry, onSetReminder: (remindAt, signal) => props.onSetReminder(entry, remindAt, signal) }}
+          />
         }
       />
     );

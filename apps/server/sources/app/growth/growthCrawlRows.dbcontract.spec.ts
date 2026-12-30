@@ -6,7 +6,7 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { seoHistoryRowId, transferPrefix } from '../../../../../packages/plugins/seo/src/crawlRepository';
-import { hostedIndexNowReceiptRow } from '../../../../../packages/plugins/seo/src/indexNow';
+import { hostedIndexNowReceiptRow } from '../../../../../packages/plugins/seo/src/indexNowHistory';
 import { createHostedGrowthStore, type GrowthRow } from './growthStore';
 
 let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
@@ -19,6 +19,9 @@ async function site(destination: { kind: 'cloud' } | { kind: 'machine'; machineI
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
     const store = createHostedGrowthStore(owner.id);
     const siteId = randomUUID();
+    if (destination.kind === 'machine') {
+        await db.machine.create({ data: { id: destination.machineId, accountId: owner.id, metadata: 'test' } });
+    }
     await expect(store.createPlacement(siteId, destination)).resolves.toMatchObject({ ok: true, revision: 1 });
     return { store, siteId };
 }

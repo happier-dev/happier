@@ -20,6 +20,7 @@ export const english = {
         confirm: 'Erase data',
         completedTitle: 'Account plugin data erased',
         completedChanged: 'Retained plugin data has been removed from the current Account.',
+        savedSecretKept: 'A secret saved for it could not be deleted. You can delete it under Saved Secrets.',
         completedEmpty: 'No retained plugin data was found for this plugin in the current Account.',
         partialTitle: 'Some plugin data remains',
         partialBody: 'Some retained data could not be erased. Nothing will retry automatically; retry to erase the remaining data.',

@@ -1,17 +1,33 @@
+import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
+import { ConnectedServiceCredentialRevisionV1Schema } from '../connect/connectedServiceSchemas.js';
+import { WorkflowRunSavedSourceV1Schema } from '../workflows/workflowRunSourcesV1.js';
+import { WorkflowRunProviderSignInsV1Schema } from '../workflows/workflowRunSignInsV1.js';
+import { ActionsSettingsV1Schema } from './actionSettings.js';
+import { ManagedSessionDefaultsContextV1Schema } from '../teams/managedDefaults.js';
+import { SessionApprovalProfilePolicyV1Schema } from './approvalProfileActionRowV1.js';
+import { SignedBrokerPressV1Schema } from '../broker/brokerJobV1.js';
+import { isWorkflowMachineVitalsReadActionIdV1 } from './specs/machineVitalsActionIdsV1.js';
 import { ExternalActionActionIdV1Schema, type ExternalActionActionIdV1 } from './externalActionRequestId.js';
 import { isOriginalAccountSessionSpawnCustodyV1, isOriginalSessionInputExternalActionCustody } from './externalActionBindingAuthority.js';
-import { AutomationScheduledSocialPostIdSchema } from '../automations/automationApiV3.js';
-import { EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID, isBackgroundRunRequestV1, isKeptRunContinuationActionIdV1 } from './actionIds.js';
+import { AutomationRunNowSocialTargetSchema } from '../automations/automationApiV3.js';
+import { EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, isBackgroundRunRequestV1, isKeptRunContinuationActionIdV1 } from './actionIds.js';
 import { PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1 } from '../providers/providerActionIdsV1.js';
 import { isExternalSessionCloudReadActionIdV1 } from './actionIds.js';
 import { requestsExternalSessionCloudAccountV1 } from '../sessions/external/sourceCatalog.js';
 import { AdmittedSessionBrowserPolicyV1Schema } from '../sessions/access/sessionBrowserAccessV1.js';
 import { CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1 } from '../connect/configurationActionIdsV1.js';
+import { TeamCredentialProviderModelSelectionV1Schema } from '../teams/credentials/providerModelSelectionV1.js';
 import { TeamCredentialResourceRefV1Schema } from '../teams/credentials/resourceRefV1.js';
+import { TeamCredentialConnectedServiceDirectMaterialUseV1Schema } from '../teams/credentials/directMaterialUseV1.js';
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1 } from './actionIdsDatabaseV1.js';
-import { formatQualifiedPluginActionId, QualifiedPluginActionIdSchema } from '../plugins/actions/qualifiedActionId.js';
+import { formatQualifiedPluginActionId, parseQualifiedPluginActionId, QualifiedPluginActionIdSchema } from '../plugins/actions/qualifiedActionId.js';
+import { FORGE_REVIEW_PUBLICATION_ACTIONS_V1, ReviewCommentPublicationPlanV1Schema } from '../reviews/comments/actions.js';
+import { CanvasDesignIdV1Schema } from '../artifacts/artifactCollaborationV1.js';
+import { DESIGN_BUILD_SAVE_ACTION_REF_V1 } from '../artifacts/artifactDesignBuildActionIdsV1.js';
+import { digestReviewCommentPublicationSelectionV1 } from '../reviews/comments/publicationTransport.js';
+import { publishesReviewDecisionV1 } from '../reviews/comments/v1.js';
 import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
-import { ResourceCurrentAccountRecipientV1Schema, ResourceTeamShareScopeV1Schema } from '../teams/resourceGrantAccessV1.js';
+import { ResourceTeamShareScopeV1Schema } from '../teams/resourceGrantAccessV1.js';
 import { ManagedAdmissionPresetContentV1Schema } from '../machines/managed/managedMachinePresetContentCarrierV1.js';
 import { ManagedMachinePresetV1BaseSchema } from '../machines/managed/managedMachinePresetStructureV1.js';
 import { SessionPresetControllerAcquisitionV1Schema, SessionPresetHomeAcquisitionV1Schema } from '../auth/apiTokenGrantSchemaV1.js';
@@ -21,7 +37,9 @@ import { ExternalActionRequestIdV1Schema, ExternalActionPreOpenFailureCodeSchema
 import { ExternalActionWorkflowSessionLeafV1Schema } from './workflowSessionChildV1.js';
 export { ExternalActionWorkflowSessionLeafV1Schema, projectExternalActionWorkflowSessionLeafContextV1, type ExternalActionWorkflowSessionLeafV1,
   type InstalledWorkflowSessionLeafAdmission } from './workflowSessionChildV1.js';
-import { ACTION_INVOKE_ACTION_ID_V1, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WorkflowActionIdV1Schema, isProjectSessionDefaultsPreparationReadActionIdV1, isSessionSpawnHomeDefaultsReadEffectV1, readSessionActionOriginalTargetFramingV1 } from './actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WorkflowActionIdV1Schema, isProjectSessionDefaultsPreparationReadActionIdV1, isSessionSpawnHomeDefaultsReadEffectV1, readSessionActionOriginalTargetFramingV1 } from './actionIds.js';
+import { SETTINGS_GET_ACTION_ID_V1 } from './settingsDeclarationActionIdsV1.js';
+import { HELPER_QUIET_REPORT_SETTING_ANCHOR, SettingsDeclarationGetInputV1Schema } from './settingsDeclarationGetInputV1.js';
 import { isRequesterOperationActionIdV1 } from './operations/actionIdsV1.js';
 import { ProjectSessionDefaultsAdmissionV1Schema, ProjectSessionDefaultsContextSelectionV1Schema, ProjectSessionDefaultsGetInputV1Schema, type ProjectSessionDefaultsAdmissionV1 } from '../projects/projectSessionDefaultsSelectionV1.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../bots/templates/botTemplateActionIdsV1.js';
@@ -30,13 +48,14 @@ export * from './externalActionHttpError.js';
 import { maxCodeUnits } from '../strings/maxCodeUnits.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { SESSION_ORGANIZATION_BATCH_OP_ACTION_IDS_V1 } from '../sessions/organization/batchActionIdsV1.js';
-import { readSessionOrganizationWorkflowFilingV1, SessionSectionSetInputV1Schema } from '../sessions/organization/batch.js';
+import { readSessionOrganizationWorkflowFilingV1, SessionSectionSetInputV1Schema } from '../sessions/organization/sectionAssignmentV1.js';
 import type { RequesterWorkAttributionV1 } from '../machines/requesterWorkAttributionV1.js';
 import { MachineServiceLogsResourceContinuationV1Schema, MachineServiceLogsGenerationV1Schema } from '../daemon/machineServiceLogsResource.js';
 import { AccessibleMachineAccessV1Schema, MachineAccessClassV1Schema, MachineCustodianV1Schema, MachineAccessRoleV1Schema, SocketRpcMachineAdmissionContextV1Schema } from '../machines/machineAccessV1.js';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { MachineInstallationIdentifierSchema, MachineInstallationProofV1Schema, MachineInstallationPublicIdentityV1Schema, MachineInstallationPublicKeySchema, MachineInstallationRecipientPublicationV1Schema, MachineInstallationXWingKeySignatureV1Schema, MachineInstallationXWingPublicKeySchema } from '../machines/identity/installationKeySchemas.js';
 import { WorkflowDirectRunAdmissionIdV1Schema } from '../workflows/workflowIdsV1.js';
+import { WorkflowRunStartRequestV1Schema, readWorkflowFullReplayRequestV1 } from '../workflows/actionsV1.js';
 import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from './workflowTriggerActionIds.js';
 export { MachineNpmProfileAdmissionResponseV1Schema as ExternalActionMachineNpmProfileAdmissionResponseV1Schema } from '../machines/machineAccessV1.js';
 import { ManagedMachineRefReadV1Schema } from '../machines/managed/managedMachineV1.js';
@@ -45,6 +64,7 @@ import { isProjectWorkspaceSyncOpenActionV1, isProjectWorkspaceSyncPreparationAc
 export { WorkspaceSyncAdmissionV1Schema, projectWorkspaceSyncAdmissionInputV1, deriveWorkspaceSyncRelationshipId,
   readWorkspaceSyncSourceAdmissionV1,
   type WorkspaceSyncAdmissionV1, type WorkspaceSyncAdmissionInputV1 } from '../workspaces/workspaceSyncAdmissionV1.js';
+import { DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { RestrictedSpawnBeforeActionSelectionV1Schema } from '../automations/automationActionOccurrenceV1.js';
 import { RegistryAppUpdateAdmissionV1Schema, projectRegistryAppUpdateAdmissionV1,
@@ -103,7 +123,9 @@ export { DeploymentNativeAdmissionV1Schema, DeploymentEnvironmentUpdateNativeAdm
 import { DeploymentChildExecutionProofV1Schema } from '../deployments/deploymentChildExecutionProofV1.js';
 import { AuthTokenAuthenticationEvidenceSnapshotV1Schema } from '../auth/authToken.js';
 import { ActionRequiredAuthoritySchema } from './metadata.js';
-import { ManagedAcquireInputV1Schema, ManagedAdmissionComputeInputV1Schema, ManagedResourceTargetV1Schema, ManagedExecInputV1Schema, ManagedInspectInputV1Schema, ManagedMutationInputV1Schema, ManagedBootstrapRetryInputV1Schema, ManagedCredentialInstallInputV1Schema, ManagedPowerInputV1Schema, ManagedDeleteInputV1Schema, ManagedResizeInputV1Schema } from '../machines/managed/actionsV1.js';
+import { ManagedAcquireInputV1Schema, ManagedAdmissionComputeInputV1Schema, ManagedResourceTargetV1Schema, ManagedExecInputV1Schema, ManagedInspectInputV1Schema, ManagedMutationInputV1Schema, ManagedBootstrapRetryInputV1Schema, ManagedCredentialInstallInputV1Schema, ManagedPowerInputV1Schema, ManagedDeleteInputV1Schema, ManagedResizeInputV1Schema, isManagedInventoryDeleteInputV1 } from '../machines/managed/actionsV1.js';
+import { BrokerRentalWorkflowRunV1Schema } from '../broker/brokerRentalStartV1.js';
+import { readWorkflowStartRunIdV1 } from '../workflows/workflowInvocationIdentityV1.js';
 import { MANAGED_EXEC_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
 import { isManagedControlAdmissionActionIdV1, isManagedCreationMutationActionIdV1, MANAGED_CREATION_MUTATION_ACTION_IDS_V1,
   MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
@@ -113,14 +135,16 @@ import { ActionOperationListActionInputV1Schema, ActionOperationGetActionInputV1
 import { AccountEncryptionModeSchema, type AccountEncryptionMode } from '../features/payload/capabilities/encryptionCapabilities.js';
 import { readDeferredDeclarationDescriptor } from '../plugins/contributions/deferredDeclarationFields.js';
 import { WorkflowProjectTargetV1Schema } from '../workflows/workflowWorkspaceV1.js';
+import { ReviewRoundBindingV1Schema } from '../reviews/reviewRoundAddressV1.js';
 import { ExternalActionTargetIdV1Schema, ExternalActionTargetV1Schema, type ExternalActionTargetV1 } from './externalActionTargetV1.js';
+import { ExternalActionInstallationRecipientV1Schema } from './externalActionInstallationRecipientV1.js';
+export { ExternalActionInstallationRecipientV1Schema };
 export { ExternalActionTargetV1Schema, type ExternalActionTargetV1 } from './externalActionTargetV1.js';
 import type { ProjectAccountRowCipherV1, ProjectAccountRowReaderV1 } from '../projects/projectAccountRowCipherV1.js';
 import type { ProjectAccountWorkspaceRefV1, ProjectRequestRowsV1 } from '../projects/projectAccountRowsV1.js';
 import type { SourceArtifactRefV1 } from '../projects/sources/projectSourceAttachmentAdmissionV1.js';
 import { SessionActionRpcOriginV1Schema } from '../rpc/socket.js';
-import { SessionInputSourceSessionV1Schema } from '../sessions/messages/sessionInputAdmission.js';
-import { MachineInstallationBindingV2Schema, MachineInstallationStoredBindingSchema } from '../machines/identity/machineInstallationBindingV1.js';
+import { SessionInputMachineTargetV1Schema, SessionInputSourceSessionV1Schema } from '../sessions/messages/sessionInputAdmission.js';
 import { EnrolledWorkflowRunStepV1Schema, startsWithoutRequesterAccountKeyV1 } from '../sessions/creation/enrolledWorkflowRunStepV1.js';
 import { ManagedWakeTargetV1Schema } from '../machines/managed/managedIntentV1.js';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from './projectActionIdsV1.js';
@@ -140,6 +164,7 @@ import { MachineKindFromLegacyProjectionSchema } from '../machines/machineKind.j
 import { PendingResetStartSetInputV1Schema } from '../sessions/pending/pendingRequestedActionV1.js';
 import { DaemonPluginMountedInvocationV1Schema, DaemonPluginStructuredMessageActionMountedBindingSchema } from '../plugins/actions/daemonInvocationV1.js';
 import { WorkflowAcceptedAuthorizationV1Schema } from '../workflows/workflowDefinitionV1.js';
+import { SelectedProviderConnectionWithoutCredentialsV1Schema } from '../providers/connections/selectedConnectionV1.js';
 import { ReadableRestrictedSessionStartValuesV1Schema } from '../sessions/creation/restrictedSessionStartValuesV1.js';
 import { isRoleActionIdV1 } from '../prompts/roles/roleActionIdsV1.js';
 import { ManagedMachineActionIdV1Schema } from '../machines/managed/actionsV1.js';
@@ -156,6 +181,8 @@ import {
   readActionAutomationNoticesV1,
   type ActionExecuteResult,
 } from './actionExecutionResult.js';
+import { ReviewDocumentSubjectV1Schema } from '../reviews/reviewKindsV1.js';
+import { ReviewNewRoundInputV1Schema } from '../reviews/reviewRoundActionsV1.js';
 import { StrictJsonValueSchema, sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import {
@@ -825,6 +852,8 @@ export type ExternalActionManagedAdmissionV1 = z.infer<typeof ExternalActionMana
 /** Managed recovery exposes only the exact resource/revision needed for Home admission. */
 export function projectExternalActionManagedAdmissionV1(actionId: string, input: unknown): ExternalActionManagedAdmissionV1 | undefined {
   if (isManagedControlAdmissionActionIdV1(actionId)) {
+    // Inventory Delete is a present-user Home effect with no retained control to admit.
+    if (actionId === 'machines.managed.delete' && isManagedInventoryDeleteInputV1(input)) return undefined;
     return ExternalActionManagedControlAdmissionV1Schema.parse({ actionId, input });
   }
   if (actionId === 'machines.managed.credentials.install') return { actionId, input: ManagedCredentialInstallInputV1Schema.parse(input) };
@@ -871,6 +900,7 @@ export const ExternalActionHandoffAdmissionV1Schema = lazyZodSchema(() => z.stri
   sessionId: ExternalActionTargetIdV1Schema,
   sourceMachineId: ExternalActionTargetIdV1Schema,
   targetMachineId: ExternalActionTargetIdV1Schema,
+  recap: z.optional(z.literal(true)),
 }));
 export type ExternalActionHandoffAdmissionV1 = z.infer<typeof ExternalActionHandoffAdmissionV1Schema>;
 /**
@@ -909,11 +939,22 @@ export type ExternalActionHandoffWorkspaceTargetAdmissionV1 = z.infer<typeof Ext
 /** Both installations are issuer-observed, not inferred from a caller's Machine id. */
 export const ExternalActionHandoffBindingV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ExternalActionHandoffAdmissionV1Schema, {
   sourceInstallationId: ExternalActionTargetIdV1Schema,
+  /** Home assigns this only when the requester owns the destination of a recap. */
+  controllerMachineId: z.optional(ExternalActionTargetIdV1Schema),
+  sourceCustodianAccountId: z.optional(ExternalActionTargetIdV1Schema),
   targetInstallationId: ExternalActionTargetIdV1Schema,
+  /** Custody bound at root admission, before the receiver requests the export. */
+  targetCustodianAccountId: z.optional(ExternalActionTargetIdV1Schema),
   /** The requester's role on the TARGET, as Home admitted it once at this root. Later phases keep it. */
   targetMachineRole: z.optional(MachineAccessRoleV1Schema),
   targetMachineTeamIds: z.optional(z.array(ExternalActionTargetIdV1Schema)),
 })));
+export function readExternalActionHandoffControllerV1(handoff: z.infer<typeof ExternalActionHandoffBindingV1Schema>) {
+  return handoff.controllerMachineId
+    ? { machineId: handoff.controllerMachineId, installationId: handoff.targetInstallationId }
+    : { machineId: handoff.sourceMachineId, installationId: handoff.sourceInstallationId };
+}
+
 export const ExternalActionHandoffContinuationV1Schema = lazyZodSchema(() => z.strictObject({
   rootRequestId: ExternalActionRequestIdV1Schema,
   rootRequestEnvelopeDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
@@ -956,6 +997,7 @@ export function readExternalActionPatAdmissionSurfaceV1(
 }
 
 export const ExternalActionRequestEnvelopeV1Schema: z.ZodMiniObject<{
+    brokerPress: z.ZodMiniOptional<typeof SignedBrokerPressV1Schema>;
     v: z.ZodMiniLiteral<1>;
     surface: z.ZodMiniOptional<typeof ExternalActionPatSurfaceV1Schema>;
     requestId: z.ZodMiniOptional<typeof ExternalActionRequestIdV1Schema>;
@@ -967,6 +1009,11 @@ export const ExternalActionRequestEnvelopeV1Schema: z.ZodMiniObject<{
     machineServiceLogsGeneration: z.ZodMiniOptional<typeof MachineServiceLogsGenerationV1Schema>;
     registryThemeContent: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
     startValues: z.ZodMiniOptional<typeof ReadableRestrictedSessionStartValuesV1Schema>;
+    workflowRunSources: z.ZodMiniOptional<z.ZodMiniArray<typeof WorkflowRunSavedSourceV1Schema>>;
+    workflowRunActionChoices: z.ZodMiniOptional<typeof ActionsSettingsV1Schema>;
+    runManagedDefaults: z.ZodMiniOptional<typeof ManagedSessionDefaultsContextV1Schema>;
+    workflowRunApprovalProfiles: z.ZodMiniOptional<z.ZodMiniArray<typeof SessionApprovalProfilePolicyV1Schema>>;
+    workflowRunProviderSignIns: z.ZodMiniOptional<typeof WorkflowRunProviderSignInsV1Schema>;
     selectedActionInputDigest: z.ZodMiniOptional<z.ZodMiniString<string>>;
     pluginInvocation: z.ZodMiniOptional<typeof DaemonPluginMountedInvocationV1Schema>;
     managedAdmission: z.ZodMiniOptional<typeof ExternalActionManagedAdmissionV1Schema>;
@@ -980,6 +1027,7 @@ export const ExternalActionRequestEnvelopeV1Schema: z.ZodMiniObject<{
   idempotencyKey: z.optional(AutomationManualIdempotencyKeyV1Schema),
   target: z.optional(ExternalActionTargetV1Schema),
   input: StrictJsonValueSchema,
+  brokerPress: z.optional(SignedBrokerPressV1Schema),
   workflowPreparation: z.optional(ExternalActionWorkflowPreparationV1Schema),
   resourceContinuation: z.optional(MachineServiceLogsResourceContinuationV1Schema),
   machineServiceLogsGeneration: z.optional(MachineServiceLogsGenerationV1Schema),
@@ -987,6 +1035,12 @@ export const ExternalActionRequestEnvelopeV1Schema: z.ZodMiniObject<{
   registryThemeContent: z.optional(z.literal(true)),
   /** The requester's start values when a scoped Session starts from a plain Account. */
   startValues: z.optional(ReadableRestrictedSessionStartValuesV1Schema),
+  /** Named sources read by a plain requester starting on a Restricted installation. */
+  workflowRunSources: z.optional(z.array(WorkflowRunSavedSourceV1Schema)),
+  workflowRunActionChoices: z.optional(ActionsSettingsV1Schema),
+  runManagedDefaults: z.optional(ManagedSessionDefaultsContextV1Schema),
+  workflowRunApprovalProfiles: z.optional(z.array(SessionApprovalProfilePolicyV1Schema)),
+  workflowRunProviderSignIns: z.optional(WorkflowRunProviderSignInsV1Schema),
   /** Commitment only. The selected input opens from the installation-sealed requester context. */
   selectedActionInputDigest: z.optional(z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u))),
   pluginInvocation: z.optional(DaemonPluginMountedInvocationV1Schema),
@@ -1074,6 +1128,35 @@ export function projectExternalActionApprovalDecisionAdmissionV1(input: unknown)
   return { artifactId: fields.artifactId, decision: fields.decision };
 }
 
+const ExternalActionReviewCommentPublicationSelectionV1Schema = lazyZodSchema(() =>
+  z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)));
+
+function isForgeReviewPublicationAction(action: PluginContributionIdentityV1 | null | undefined): boolean {
+  return Boolean(action && Object.values(FORGE_REVIEW_PUBLICATION_ACTIONS_V1).some(forge =>
+    forge.pluginId === action.pluginId && Object.values(forge.ids).some(localId => localId === action.localId)));
+}
+
+/** The verdict and provider content stay private. A formal decision never opens this child transport. */
+export function projectExternalActionReviewCommentPublicationSelectionV1(actionId: string, input: unknown): string | undefined {
+  const action = actionId === ACTION_INVOKE_ACTION_ID_V1
+    ? projectExternalActionContributedActionV1(actionId, input) : parseQualifiedPluginActionId(actionId);
+  if (!isForgeReviewPublicationAction(action)) return undefined;
+  const args = actionId === ACTION_INVOKE_ACTION_ID_V1 && input && typeof input === 'object' ? Reflect.get(input, 'input') : input;
+  const plan = ReviewCommentPublicationPlanV1Schema.safeParse(args && typeof args === 'object' ? Reflect.get(args, 'publicationPlan') : undefined);
+  return plan.success && plan.data.entries.length > 0 && !publishesReviewDecisionV1(plan.data)
+    ? digestReviewCommentPublicationSelectionV1(plan.data) : undefined;
+}
+
+export function projectExternalActionReviewCommentPublicationEnvelopeSelectionV1(input: Readonly<{
+  actionId: string; envelope: ExternalActionRequestEnvelope;
+}>): string | undefined {
+  return input.envelope.v === 1
+    ? projectExternalActionReviewCommentPublicationSelectionV1(input.actionId, input.envelope.input)
+    : isForgeReviewPublicationAction(input.actionId === ACTION_INVOKE_ACTION_ID_V1
+      ? input.envelope.contributedAction : parseQualifiedPluginActionId(input.actionId))
+      ? input.envelope.reviewCommentPublicationSelection : undefined;
+}
+
 /** V2 is closed at every routing and encryption boundary; content is opaque. */
 const DeploymentStopReceiptV1Schema = lazyZodSchema(() => z.strictObject({
   deploymentId: DeploymentIdentifierV1Schema,
@@ -1093,6 +1176,8 @@ export const ExternalActionRequestEnvelopeV2Schema = lazyZodSchema(() => z.stric
   /** Declaration-derived pre-effect runtime demand; private operands remain sealed. */
   machineRuntimeDemand: z.optional(z.literal('required')),
   idempotencyKey: z.optional(AutomationManualIdempotencyKeyV1Schema),
+  /** Direct Team routing operand for the owner's Session grant publication. */
+  sessionDirectTeamModel: z.optional(TeamCredentialProviderModelSelectionV1Schema),
   /** Exact share named in a quota Action; Home uses it to scope the delegated read. */
   teamCredentialResourceId: z.optional(TeamCredentialResourceRefV1Schema.shape.resourceId),
   /** Exact non-content Discussion root needed by Home-owned recipient repair. */
@@ -1107,6 +1192,9 @@ export const ExternalActionRequestEnvelopeV2Schema = lazyZodSchema(() => z.stric
   target: z.optional(ExternalActionTargetV1Schema),
   pluginInvocation: z.optional(DaemonPluginMountedInvocationV1Schema),
   contributedAction: z.optional(asProtocolZod(PluginContributionIdentityV1Schema)),
+  /** Public destination of Save Build. The opener checks it against the sealed Action input. */
+  designBuildArtifactId: z.optional(CanvasDesignIdV1Schema),
+  reviewCommentPublicationSelection: z.optional(ExternalActionReviewCommentPublicationSelectionV1Schema),
   payload: z.strictObject({ t: z.literal('encrypted'), c: z.string().check(z.minLength(1), maxCodeUnits(EXTERNAL_ACTION_HTTP_BODY_LIMIT_BYTES_V2)) }),
   managedCreationCodec: z.optional(SessionRequesterInstallationSealedBootstrapV1Schema),
   managedAdmission: z.optional(ExternalActionManagedAdmissionV1Schema),
@@ -1132,8 +1220,10 @@ export const ExternalActionRequestEnvelopeV2Schema = lazyZodSchema(() => z.stric
   deploymentNativeAdmission: z.optional(DeploymentNativeAdmissionV1Schema),
   registryAppUpdateAdmission: z.optional(RegistryAppUpdateAdmissionV1Schema),
   projectSessionDefaultsAdmission: z.optional(ProjectSessionDefaultsAdmissionV1Schema),
+  quietReportHomeRead: z.optional(QuietReportHomeReadAdmissionV1Schema),
   projectSourceCheckoutId: z.optional(ProjectAccountWorkspaceRefKeyV1Schema.shape.id),
   projectSourceSetupRead: z.optional(ProjectSourcesReadInputV1Schema),
+  reviewDocumentSubject: z.optional(ReviewDocumentSubjectV1Schema),
   /** Opaque row selector for an encrypted PAT spawn. The Workspace address stays sealed. */
   inPlaceWorkspaceId: z.optional(ProjectAccountWorkspaceRefKeyV1Schema.shape.id),
   gitHubAppCloneSelection: z.optional(GitHubAppCloneSelectionV1Schema),
@@ -1273,6 +1363,18 @@ export function projectExternalActionTeamQuotaEnvelopeResourceIdV1(input: Readon
     throw new TypeError('Unexpected share selector');
   }
   return resourceId;
+}
+
+export function projectExternalActionSessionDirectTeamModelV1(actionId: string, input: unknown) {
+  if (actionId !== SESSION_MODEL_SET_ACTION_ID_V1 || input === null || typeof input !== 'object') return undefined;
+  const selection = TeamCredentialProviderModelSelectionV1Schema.safeParse(Reflect.get(input, 'teamCredentialModel'));
+  return selection.success && selection.data.deliveryMode === 'direct' ? selection.data : undefined;
+}
+
+export function readExternalActionSessionDirectTeamModelV1(actionId: string, envelope: ExternalActionRequestEnvelope) {
+  if (envelope.v === 1) return projectExternalActionSessionDirectTeamModelV1(actionId, envelope.input);
+  const model = envelope.sessionDirectTeamModel;
+  return actionId === SESSION_MODEL_SET_ACTION_ID_V1 && model?.deliveryMode === 'direct' ? model : undefined;
 }
 
 /** Only routing identities are visible to Home. Authored content stays sealed. */
@@ -1416,6 +1518,59 @@ export function projectExternalActionContributedActionEnvelopeV1(input: Readonly
   }
   return contributed;
 }
+
+const ExternalActionDesignBuildDestinationV1Schema = lazyZodSchema(() => z.looseObject({
+  input: z.looseObject({ designArtifactRef: z.looseObject({ artifactId: CanvasDesignIdV1Schema }) }),
+}));
+
+function isDesignBuildSaveAction(action: PluginContributionIdentityV1 | undefined): boolean {
+  return action !== undefined
+    && formatQualifiedPluginActionId(action) === formatQualifiedPluginActionId(DESIGN_BUILD_SAVE_ACTION_REF_V1);
+}
+
+export function projectExternalActionDesignBuildArtifactIdV1(
+  action: PluginContributionIdentityV1 | undefined, invocationInput: unknown,
+): string | undefined {
+  return isDesignBuildSaveAction(action)
+    ? ExternalActionDesignBuildDestinationV1Schema.parse(invocationInput).input.designArtifactRef.artifactId : undefined;
+}
+
+/** Plain requests supply the actual Action input. Sealed requests carry its public destination. */
+export function projectExternalActionDesignBuildEnvelopeArtifactIdV1(input: Readonly<{
+  actionId: string;
+  envelope: ExternalActionRequestEnvelope;
+}>): string | undefined {
+  const action = projectExternalActionContributedActionEnvelopeV1(input);
+  if (input.envelope.v === 1) return projectExternalActionDesignBuildArtifactIdV1(action, input.envelope.input);
+  if (isDesignBuildSaveAction(action)) return CanvasDesignIdV1Schema.parse(input.envelope.designBuildArtifactId);
+  if (input.envelope.designBuildArtifactId !== undefined) throw new TypeError('Unexpected Save Build destination');
+  return undefined;
+}
+
+const QuietReportHomeReadAdmissionV1Schema = lazyZodSchema(() => z.strictObject({
+  serverId: ExternalActionTargetIdV1Schema,
+}));
+type QuietReportHomeReadAdmissionV1 = z.infer<typeof QuietReportHomeReadAdmissionV1Schema>;
+
+/** The public projection binds only an exact Quiet Report read to its selected Home. */
+export function projectExternalActionQuietReportHomeReadV1(actionId: string, input: unknown): QuietReportHomeReadAdmissionV1 | undefined {
+  if (actionId !== SETTINGS_GET_ACTION_ID_V1) return undefined;
+  const parsed = SettingsDeclarationGetInputV1Schema.safeParse(input);
+  if (!parsed.success || parsed.data.anchor !== HELPER_QUIET_REPORT_SETTING_ANCHOR
+    || parsed.data.key !== undefined || parsed.data.target?.kind !== 'home') return undefined;
+  return { serverId: parsed.data.target.serverId };
+}
+
+export function projectExternalActionQuietReportHomeReadEnvelopeV1(input: Readonly<{
+  actionId: string; envelope: ExternalActionRequestEnvelope;
+}>): QuietReportHomeReadAdmissionV1 | undefined {
+  if (input.envelope.v === 1) return projectExternalActionQuietReportHomeReadV1(input.actionId, input.envelope.input);
+  if (input.envelope.quietReportHomeRead && input.actionId !== SETTINGS_GET_ACTION_ID_V1) {
+    throw new TypeError('Unexpected Quiet Report Home read admission');
+  }
+  return input.envelope.quietReportHomeRead;
+}
+
 /** One selection projection for editable defaults and creation preparation. */
 export function projectExternalActionProjectSessionDefaultsAdmissionV1(actionId: string, input: unknown): ProjectSessionDefaultsAdmissionV1 | undefined {
   if (actionId === PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1) return ProjectSessionDefaultsGetInputV1Schema.parse(input);
@@ -1448,6 +1603,40 @@ export function projectExternalActionProjectSessionDefaultsEnvelopeAdmissionV1(i
   return input.envelope.projectSessionDefaultsAdmission === undefined ? undefined
     : (input.actionId === PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1 ? ProjectSessionDefaultsGetInputV1Schema
       : ProjectSessionDefaultsAdmissionV1Schema).parse(input.envelope.projectSessionDefaultsAdmission);
+}
+
+export function isReviewDocumentEditionRootActionIdV1(actionId: string): boolean {
+  return actionId === REVIEW_START_ACTION_ID_V1 || actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
+    || actionId === WORKFLOW_RUN_START_ACTION_ID_V1;
+}
+
+/** Sign the exact saved edition, keeping its Document content in Artifact storage. */
+export function projectExternalActionReviewDocumentSubjectV1(actionId: string, input: unknown) {
+  if (actionId === WORKFLOW_RUN_START_ACTION_ID_V1) {
+    const source = readRecord(readRecord(input)?.source);
+    if (readRecord(source?.replay)?.subject === undefined) return undefined;
+    const start = WorkflowRunStartRequestV1Schema.safeParse(input);
+    const replay = start.success ? readWorkflowFullReplayRequestV1(start.data.source) : undefined;
+    return replay?.intent === 'another_round' ? replay.subject : undefined;
+  }
+  if (actionId === REVIEW_NEW_ROUND_ACTION_ID_V1) {
+    const round = ReviewNewRoundInputV1Schema.safeParse(input);
+    return round.success ? round.data.subject : undefined;
+  }
+  if (actionId !== REVIEW_START_ACTION_ID_V1 || input === null || typeof input !== 'object') return undefined;
+  const subject = Reflect.get(input, 'subject');
+  return subject === undefined ? undefined : ReviewDocumentSubjectV1Schema.parse(subject);
+}
+
+export function readExternalActionReviewDocumentSubjectEnvelopeV1(input: Readonly<{
+  actionId: string; envelope: ExternalActionRequestEnvelope;
+}>) {
+  if (input.envelope.v === 1) return projectExternalActionReviewDocumentSubjectV1(input.actionId, input.envelope.input);
+  const subject = input.envelope.reviewDocumentSubject;
+  if (subject !== undefined && !isReviewDocumentEditionRootActionIdV1(input.actionId)) {
+    throw new TypeError('The Document edition belongs to a Review start or New round');
+  }
+  return subject;
 }
 
 /** A signed Setup read carries only the selected Home and server-visible Source identity. */
@@ -1559,7 +1748,7 @@ export function projectExternalActionDeploymentNativeEnvelopeAdmissionV1(input: 
 }>) {
   const native = input.actionId === 'deployments.deploy' || input.actionId === 'deployments.rollback'
     || input.actionId === 'deployments.promote' || input.actionId === 'deployments.teardown'
-    || input.actionId === 'deployments.restart' || input.actionId === 'deployments.backups.restore' || isDeploymentBackupActionIdV1(input.actionId)
+    || input.actionId === DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 || input.actionId === 'deployments.restart' || input.actionId === 'deployments.backups.restore' || isDeploymentBackupActionIdV1(input.actionId)
     || input.actionId === DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1
     || input.actionId === DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1
     || isDeploymentDomainChildActionIdV1(input.actionId) || input.actionId === 'deployments.environments.update';
@@ -1577,6 +1766,9 @@ export function projectExternalActionDeploymentNativeEnvelopeAdmissionV1(input: 
     : isDeploymentDomainChildActionIdV1(input.actionId)
       ? !isDeploymentDomainNativeAdmissionV1(admission) || admission.actionId !== input.actionId
       : isDeploymentDomainNativeAdmissionV1(admission)) throw new TypeError('Native deployment admission mismatch');
+  if ((input.actionId === DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1) !== Boolean(admission && 'kind' in admission && admission.kind === 'serviceCopies')) {
+    throw new TypeError('Native deployment copies admission mismatch');
+  }
   if ((input.actionId === 'deployments.restart') !== (admission !== undefined && 'kind' in admission && admission.kind === 'restart')) {
     throw new TypeError('Native deployment restart admission mismatch');
   }
@@ -1762,6 +1954,7 @@ export function isExternalActionDeploymentWorkflowActionIdV1(actionId: string): 
 export function isExternalActionWorkflowActionIdV1(actionId: string): boolean {
   return WorkflowActionIdV1Schema.safeParse(actionId).success
     || isExternalActionMachineWorkflowActionIdV1(actionId)
+    || isWorkflowMachineVitalsReadActionIdV1(actionId)
     || actionId.startsWith('session.') && isRoleActionIdV1(actionId);
 }
 export const ExternalActionWorkflowAccountServerPrincipalV1Schema = lazyZodSchema(() => z.strictObject({
@@ -1826,7 +2019,9 @@ export type DeploymentReviewedChildPlanEntryV1 = z.infer<typeof DeploymentReview
 /** Home-authenticated invocation facts. The selected daemon owns plaintext transformation. */
 const WorkflowRequesterConfirmationV1Schema = lazyZodSchema(() => z.strictObject({
   runId: WorkflowDirectRunAdmissionIdV1Schema,
+  brokerRental: z.optional(BrokerRentalWorkflowRunV1Schema),
   inputDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
+  stepActionIds: z.optional(z.array(ExternalActionActionIdV1Schema)),
   requesterDisclosure: z.strictObject({
     custodianAccountId: ExternalActionTargetIdV1Schema,
     effectiveAccessClass: MachineAccessClassV1Schema,
@@ -1834,10 +2029,11 @@ const WorkflowRequesterConfirmationV1Schema = lazyZodSchema(() => z.strictObject
 }));
 
 function requiresWorkflowRequesterConfirmationV1(binding: Readonly<{
-  actionId: string; accountId: string; custodianAccountId: string;
-  sessionActionOrigin?: unknown; workflowActionOrigin?: unknown; managedContinuation?: unknown;
-}>): boolean {
-  return binding.actionId === 'workflow.run.start' && binding.accountId !== binding.custodianAccountId
+  actionId: string; accountId: string; custodianAccountId: string; serverIdentityId: string; requestId: string;
+  sessionActionOrigin?: unknown; workflowActionOrigin?: unknown; managedContinuation?: unknown; restrictedWorkflowStart?: true;
+}>, runId: string): boolean {
+  return readWorkflowStartRunIdV1(binding, runId) === runId
+    && (binding.restrictedWorkflowStart === true || binding.accountId !== binding.custodianAccountId)
     && !binding.sessionActionOrigin && !binding.workflowActionOrigin && !binding.managedContinuation;
 }
 
@@ -1846,13 +2042,24 @@ export function startsEncryptedForeignRunV1(binding: Readonly<{ actionId: string
   return binding.fullRequesterStart === true && binding.accountEncryptionMode === 'e2ee' && isBackgroundRunRequestV1(binding.actionId);
 }
 
-/** Home stamps `restrictedTarget` when the requester's effective Machine access class is restricted or the installation is Restricted, so it names the custody class, not the requester's grant. */
+export { isRestrictedWorkflowStartBindingV1, isScopedDetachedRunBindingV1, isScopedReviewStartBindingV1 } from '../auth/restrictedMachineCredentialScope.js';
+
+/** Home stamps `restrictedTarget` for Restricted access or a Restricted installation. */
 export function readAdmittedRequesterAccessClassV1(binding: Readonly<{ restrictedTarget?: true }>): 'full' | 'restricted' {
   return binding.restrictedTarget ? 'restricted' : 'full';
 }
 
+export const RequesterRunTeamCredentialSelectionV1Schema = lazyZodSchema(() => z.strictObject({
+  teamId: TeamCredentialResourceRefV1Schema.shape.teamId,
+  resourceRevision: z.number().check(z.int(), z.nonnegative()),
+  use: TeamCredentialConnectedServiceDirectMaterialUseV1Schema,
+  parentSessionId: z.optional(ExternalActionTargetIdV1Schema),
+}));
+export type RequesterRunTeamCredentialSelectionV1 = z.infer<typeof RequesterRunTeamCredentialSelectionV1Schema>;
+
 const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     browserSessionPolicy: z.optional(AdmittedSessionBrowserPolicyV1Schema),
+    reviewNewRound: z.optional(ReviewRoundBindingV1Schema),
     serverIdentityId: ExternalActionServerPrincipalIdV1Schema,
     machineId: ExternalActionTargetIdV1Schema,
     /** Requester identity remains accountId; custody is bound independently. */
@@ -1865,6 +2072,10 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     actionId: ExternalActionActionIdV1Schema,
     /** Home-derived admitted contributed Action identity when `actionId === 'action.invoke'`. */
     contributedActionId: z.optional(QualifiedPluginActionIdSchema),
+    /** Home-bound destination of the admitted Save Build Action. */
+    designBuildArtifactId: z.optional(CanvasDesignIdV1Schema),
+    /** Non-content commitment to the forge invocation's selected Review comment revisions. */
+    reviewCommentPublicationSelection: z.optional(ExternalActionReviewCommentPublicationSelectionV1Schema),
     /** Home-bound immediate Account plugin caller of a Session-origin contributed child (its envelope's clientPluginAction). */
     sessionPluginChild: z.optional(DaemonPluginStructuredMessageActionMountedBindingSchema),
     /** Stamped by the authenticated Home MCP front door, outside the Action envelope. */
@@ -1875,8 +2086,12 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     requestEnvelopeDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
     /** Exact run-now operand, stamped from the admitted plaintext request. */
     automationId: z.optional(ExternalActionTargetIdV1Schema),
-    scheduledSocialPostId: z.optional(AutomationScheduledSocialPostIdSchema),
+    scheduledSocialPostId: z.optional(AutomationRunNowSocialTargetSchema.shape.scheduledSocialPostId),
+    scheduledSocialDraftRevision: AutomationRunNowSocialTargetSchema.shape.scheduledSocialDraftRevision,
     teamCredentialResourceId: z.optional(TeamCredentialResourceRefV1Schema.shape.resourceId),
+    sessionDirectTeamModel: z.optional(TeamCredentialProviderModelSelectionV1Schema),
+    sessionDirectTeamModelNeedsGrant: z.optional(z.literal(true)),
+    sessionStopAdmission: z.optional(SessionInputMachineTargetV1Schema),
     /** Exact non-content Discussion root admitted by the encrypted or plaintext request. */
     discussionId: z.optional(DiscussionIdSchema),
     /** Exact sorted Session set admitted by a Session-list Action request; its one HTTP effect must name exactly this set. */
@@ -1912,6 +2127,8 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     telemetryCollectorCodec: z.optional(z.literal(true)),
     /** The receiving installation must not hold the requester's Account credentials. */
     restrictedTarget: z.optional(z.literal(true)),
+    /** Home admitted a pressed Workflow to run without the requester's Account credentials. */
+    restrictedWorkflowStart: z.optional(z.literal(true)),
     /** Home-stamped display label of `custodianAccountId`, for a daemon-built Approval that names a foreign custodian. */
     custodianDisplayName: z.optional(z.string().check(z.minLength(1))),
     /** Home admitted a foreign E2EE birth sealed to this exact installation. */
@@ -1922,6 +2139,12 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     fullRequesterStart: z.optional(z.literal(true)),
     /** Home started this for the person's own API key, on somebody else's Machine. It only says who started the Session. */
     startedByApiTokenId: z.optional(z.string().check(z.minLength(1))),
+    /** The saved Provider Home admitted. Its keys travel only as Session grants. */
+    startProvider: z.optional(SelectedProviderConnectionWithoutCredentialsV1Schema),
+    /** The connected accounts that Home admitted at their exact credential revisions. */
+    startConnectedAccounts: z.optional(z.array(z.strictObject({
+      ref: asProtocolZod(QualifiedConnectedAccountRefSchema), credentialRevision: ConnectedServiceCredentialRevisionV1Schema,
+    })).check(z.minLength(1))),
     /** The saved secrets that start names. No device of the person follows it, so Home seals exactly these to the Machine. */
     startSavedSecrets: z.optional(z.array(z.strictObject({ resourceId: DeploymentIdentifierV1Schema,
       resourceRevision: z.number().check(z.int(), z.positive()) })).check(z.minLength(1))),
@@ -1935,9 +2158,10 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
       fromInstallationId: ExternalActionTargetIdV1Schema,
       /** The Session's last message at this moment. A later one of the Agent was written after the move. */
       atSeq: z.number().check(z.int(), z.nonnegative()),
+      recapHandoff: z.optional(z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u))),
     })),
-    /** Home admitted this step Session for the Run its same-Account cold computer was enrolled for. */
-    enrolledWorkflowRunStep: z.optional(EnrolledWorkflowRunStepV1Schema),
+    /** Home admitted this effect for the Run assigned to this installation. */
+    enrolledWorkflowRunStep: z.optional(z.strictObject({ ...EnrolledWorkflowRunStepV1Schema.shape, pressed: z.optional(z.literal(true)) })),
     /** Home-issued lineage for the exact collector read of an admitted scoped Usage root. */
     usageCollectorParent: z.optional(z.strictObject({
       requestId: ExternalActionRequestIdV1Schema,
@@ -1952,6 +2176,10 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     deploymentReadAdmission: z.optional(DeploymentReadAdmissionV1Schema),
     /** Home authenticated a present person for this original Session input. */
     verifiedPresentSessionInput: z.optional(z.literal(true)),
+    requesterRunTeamCredential: z.optional(z.strictObject({
+      selection: RequesterRunTeamCredentialSelectionV1Schema,
+      expiresAt: z.number().check(z.int(), z.positive()),
+    })),
     /** Home authenticated a present person for the first input of this exact Start, or their API key (`startedByApiTokenId`). */
     verifiedPresentSessionSpawnCreationTag: z.optional(SessionCreationTagV1Schema),
     /** Home saw the person themself at their own terminal: for their exact database admission, or to open a Session. */
@@ -1980,10 +2208,14 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     deploymentNativeAdmission: z.optional(DeploymentNativeAdmissionV1Schema),
     /** Home-derived Account owner of the admitted backup/restore Environment; omitted for Team-owned Environments. */
     deploymentEnvironmentOwnerAccountId: z.optional(z.string().check(z.minLength(1))),
+    /** Home's projection decision for a finite backup history read. */
+    deploymentBackupHistoryAudience: z.optional(z.enum(['reader', 'operator'])),
     registryAppUpdateAdmission: z.optional(RegistryAppUpdateAdmissionV1Schema),
     projectSessionDefaultsAdmission: z.optional(ProjectSessionDefaultsAdmissionV1Schema),
+    quietReportHomeRead: z.optional(QuietReportHomeReadAdmissionV1Schema),
     projectSourceCheckoutId: z.optional(ProjectAccountWorkspaceRefKeyV1Schema.shape.id),
     projectSourceSetupRead: z.optional(ProjectSourcesReadInputV1Schema),
+    reviewDocumentSubject: z.optional(ReviewDocumentSubjectV1Schema),
     inPlaceWorkspaceId: z.optional(ProjectAccountWorkspaceRefKeyV1Schema.shape.id),
     gitHubAppCloneSelection: z.optional(GitHubAppCloneSelectionV1Schema),
     /** Home admitted this foreign terminal session once; later pages re-present this root. */
@@ -1994,8 +2226,21 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(ExternalActionAccountServerPrincipalV1Schema, { authority: true }), externalActionExecutionAuthorizationRoutingShapeV1())),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(ExternalActionTerminalServerPrincipalV1Schema, { authority: true }), externalActionExecutionAuthorizationRoutingShapeV1())),
 ]).check(z.superRefine((value, context) => {
+  if (value.requesterRunTeamCredential && (value.custodianAccountId === value.accountId
+    || value.actionId !== EXECUTION_RUN_START_ACTION_ID_V1
+    || !('authentication' in value) || value.sessionActionOrigin || value.sessionActionSource || value.workflowActionOrigin
+    || (value.target.kind !== 'machine' && value.target.kind !== 'session')
+    || (value.target.kind === 'machine' && value.target.machineId !== value.machineId)
+    || (value.target.kind === 'session' && value.requesterRunTeamCredential.selection.parentSessionId !== undefined
+      && value.requesterRunTeamCredential.selection.parentSessionId !== value.target.sessionId))) {
+    context.addIssue({ code: 'custom', path: ['requesterRunTeamCredential'], message: 'A Team account choice requires an original Run start' });
+  }
   if (value.sealsRequesterSignIn && !value.restrictedSessionSpawnCodec) {
     context.addIssue({ code: 'custom', path: ['sealsRequesterSignIn'], message: 'Only a sealed foreign Session start carries a sign-in' });
+  }
+  if (value.movesSession?.recapHandoff && (!value.restrictedSessionSpawnCodec || value.sealsRequesterSignIn
+    || value.movesSession.fromMachineId === value.machineId)) {
+    context.addIssue({ code: 'custom', path: ['movesSession', 'recapHandoff'], message: 'A recap handoff Start uses only the scoped Session key' });
   }
   if (value.restrictedSpawnBeforeActionSelection !== undefined && !value.restrictedSessionSpawnCodec) {
     context.addIssue({ code: 'custom', path: ['restrictedSpawnBeforeActionSelection'], message: 'Before-Action selection requires a Restricted E2EE spawn' });
@@ -2008,25 +2253,38 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
       && !value.sessionActionOrigin && !value.sessionActionSource && !value.workflowActionOrigin
       && !value.managedAdmission && !value.managedContinuation && !value.sessionPresetAcquisition
       && !value.nativeCredentialSpawnChild && !value.handoffAdmission && !value.handoffContinuation && !value.handoffPreflight;
-    if ((!value.restrictedSessionSpawnCodec && !plainScopedMove) || value.movesSession.fromMachineId === value.machineId) {
+    const movedToOldInstallation = value.movesSession.fromMachineId === value.machineId
+      && value.movesSession.fromInstallationId !== value.installationId;
+    if ((!value.restrictedSessionSpawnCodec && !plainScopedMove) || movedToOldInstallation) {
       context.addIssue({ code: 'custom', path: ['movesSession'], message: 'Only a scoped Session start moves a Session' });
     }
   }
-  // A Session is started sealed; every other Action of the Run is a plain request of this computer to itself.
-  if (value.enrolledWorkflowRunStep && ((value.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1) !== (value.restrictedSessionSpawnCodec === true)
-    || !value.restrictedTarget || value.accountEncryptionMode !== 'e2ee' || value.target.kind !== 'machine' || value.target.machineId !== value.machineId
+  const step = value.enrolledWorkflowRunStep;
+  if (step && ((value.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && value.accountEncryptionMode === 'e2ee')
+      !== (value.restrictedSessionSpawnCodec === true)
+    || !value.restrictedTarget || !value.accountEncryptionMode || value.target.kind !== 'machine' || value.target.machineId !== value.machineId
     || value.sessionActionOrigin || value.workflowActionOrigin || value.managedAdmission || value.managedContinuation || value.handoffAdmission
-    || value.accountId !== value.custodianAccountId || value.enrolledWorkflowRunStep.creationKey !== value.requestId)) {
-    context.addIssue({ code: 'custom', path: ['enrolledWorkflowRunStep'], message: 'A Run step binds its own sealed start on the same Account\'s Restricted Machine' });
+    || !step.pressed && (value.accountEncryptionMode !== 'e2ee' || value.accountId !== value.custodianAccountId)
+    || step.creationKey !== value.requestId)) {
+    context.addIssue({ code: 'custom', path: ['enrolledWorkflowRunStep'], message: 'A Run step binds its effect on the assigned Restricted installation' });
+  }
+  if (value.restrictedWorkflowStart && (!('authentication' in value)
+    || value.actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 || !value.accountEncryptionMode || !value.restrictedTarget
+    || !value.workflowRequesterConfirmation || value.target.kind !== 'machine' || value.target.machineId !== value.machineId
+    || value.fullRequesterStart || value.enrolledWorkflowRunStep || value.sessionActionSource
+    || value.managedAdmission || value.sessionPresetAcquisition || value.nativeCredentialSpawnChild
+    || value.handoffAdmission || value.handoffContinuation || value.handoffPreflight)) {
+    context.addIssue({ code: 'custom', path: ['restrictedWorkflowStart'], message: 'A pressed Workflow binds one requester, Run and Restricted installation' });
   }
   const placesFullForeignRun = startsEncryptedForeignRunV1(value)
-    || value.fullRequesterStart && value.accountEncryptionMode === 'plain' && isKeptRunContinuationActionIdV1(value.actionId);
+    || value.fullRequesterStart && value.accountEncryptionMode === 'plain'
+      && (value.requesterRunTeamCredential !== undefined || isKeptRunContinuationActionIdV1(value.actionId));
   if ((value.restrictedSessionSpawnCodec || value.fullRequesterStart) && (!('authentication' in value)
     // The Home signs a sealed Session start for a person, or for their work on that computer (`terminal`).
     || value.fullRequesterStart && !placesFullForeignRun && value.authentication.kind !== 'account'
     || value.restrictedSessionSpawnCodec && (value.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1 || value.accountEncryptionMode !== 'e2ee')
     || value.fullRequesterStart && (value.restrictedTarget || value.restrictedSessionSpawnCodec
-      || !placesFullForeignRun && (value.actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 || !value.workflowRequesterConfirmation))
+      || !placesFullForeignRun && !value.workflowRequesterConfirmation)
     || !startsWithoutRequesterAccountKeyV1(value) || value.target.kind !== 'machine'
     || value.target.machineId !== value.machineId || value.sessionActionOrigin || value.sessionActionSource
     || value.workflowActionOrigin || value.managedAdmission || value.managedContinuation
@@ -2041,23 +2299,34 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     || value.target.machineId !== value.machineId)) {
     context.addIssue({ code: 'custom', path: ['startedByApiTokenId'], message: 'Only a Session start without the person\'s sign-in names the API key behind it.' });
   }
-  if (value.startSavedSecrets !== undefined && value.startedByApiTokenId === undefined) {
-    context.addIssue({ code: 'custom', path: ['startSavedSecrets'], message: 'Only a Session start by API key names the saved secrets Home seals.' });
+  if ((value.startSavedSecrets !== undefined || value.startConnectedAccounts !== undefined || value.startProvider !== undefined)
+    && value.startedByApiTokenId === undefined) {
+    context.addIssue({ code: 'custom', path: ['startedByApiTokenId'], message: 'Only a Session start by API key names Home-admitted credentials.' });
+  }
+  if (value.startProvider && value.startProvider.machineId !== value.machineId) {
+    context.addIssue({ code: 'custom', path: ['startProvider'], message: 'The Provider must be addressed to the admitted Machine.' });
   }
   if (value.restrictedReviewStartCodec && (!('authentication' in value)
     || value.actionId !== 'review.start' || value.accountEncryptionMode !== 'e2ee'
-    || value.accountId === value.custodianAccountId || value.target.kind !== 'machine'
+    || value.accountId === value.custodianAccountId && !value.restrictedTarget || value.target.kind !== 'machine'
     || value.target.machineId !== value.machineId || value.restrictedSessionSpawnCodec
     || value.workflowActionOrigin
     || value.managedAdmission || value.managedContinuation || value.sessionPresetAcquisition
     || value.nativeCredentialSpawnChild || value.handoffAdmission || value.handoffContinuation
     || value.handoffPreflight)) {
-    context.addIssue({ code: 'custom', path: ['restrictedReviewStartCodec'], message: 'Restricted Review start requires an exact foreign E2EE Account review.start' });
+    context.addIssue({ code: 'custom', path: ['restrictedReviewStartCodec'], message: 'Restricted Review start requires exact E2EE requester and installation custody' });
   }
-  if (value.workflowRequesterConfirmation && (!requiresWorkflowRequesterConfirmationV1(value)
-    || !('authentication' in value) || value.authentication.kind !== 'account'
-    || value.workflowRequesterConfirmation.requesterDisclosure.custodianAccountId !== value.custodianAccountId)) {
-    context.addIssue({ code: 'custom', path: ['workflowRequesterConfirmation'], message: 'Requester confirmation binds only the disclosed foreign Workflow Start.' });
+  const rental = value.workflowRequesterConfirmation?.brokerRental;
+  if (rental && (!value.restrictedWorkflowStart || rental.operationId !== value.workflowRequesterConfirmation?.runId)) {
+    context.addIssue({ code: 'custom', path: ['workflowRequesterConfirmation', 'brokerRental'],
+      message: 'A rented installation accepts only its exact Restricted Workflow start' });
+  }
+  if (value.workflowRequesterConfirmation && (!requiresWorkflowRequesterConfirmationV1(value, value.workflowRequesterConfirmation.runId)
+    || !('authentication' in value) || !value.restrictedWorkflowStart && value.authentication.kind !== 'account'
+    || value.workflowRequesterConfirmation.requesterDisclosure.custodianAccountId !== value.custodianAccountId
+    || value.actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 && (!value.fullRequesterStart || value.accountEncryptionMode !== 'e2ee'
+      || value.workflowRequesterConfirmation.requesterDisclosure.effectiveAccessClass !== 'full'))) {
+    context.addIssue({ code: 'custom', path: ['workflowRequesterConfirmation'], message: 'Requester confirmation binds only the disclosed Workflow Start.' });
   }
   if (value.teamCredentialResourceId !== undefined && value.actionId !== CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1) {
     context.addIssue({ code: 'custom', path: ['teamCredentialResourceId'], message: 'A share selector binds only a quota read' });
@@ -2092,6 +2361,19 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     : value.actionId === PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1) {
     context.addIssue({ code: 'custom', path: ['projectSessionDefaultsAdmission'], message: 'Project defaults bind their exact selected Home operands.' });
   }
+  if (value.quietReportHomeRead && (value.actionId !== SETTINGS_GET_ACTION_ID_V1
+    || value.quietReportHomeRead.serverId !== value.serverIdentityId)) {
+    context.addIssue({ code: 'custom', path: ['quietReportHomeRead'], message: 'A Quiet Report read binds its selected Home.' });
+  }
+  if (value.reviewDocumentSubject !== undefined && !isReviewDocumentEditionRootActionIdV1(value.actionId)) {
+    context.addIssue({ code: 'custom', path: ['reviewDocumentSubject'], message: 'The Document edition belongs to a Review start or New round.' });
+  }
+  if (value.reviewDocumentSubject !== undefined && value.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
+    && (!('authentication' in value) || value.authentication.kind !== 'account'
+      || value.accountId !== value.custodianAccountId)) {
+    context.addIssue({ code: 'custom', path: ['reviewDocumentSubject'],
+      message: 'A Review Workflow New round opens its selected edition on the requester’s own Machine.' });
+  }
   const setupRead = value.projectSourceSetupRead;
   if (setupRead ? value.actionId !== PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1
     || setupRead.serverId !== value.serverIdentityId : value.actionId === PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1) {
@@ -2113,9 +2395,13 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     context.addIssue({ code: 'custom', path: ['workspaceSyncAdmission'], message: 'Sync source facts belong to their admitted requester.' });
   }
   const native = value.deploymentNativeAdmission;
+  const serviceCopies = native && 'kind' in native && native.kind === 'serviceCopies' ? native : undefined;
   if (native && 'kind' in native && native.kind === 'promote'
     ? !isDeploymentPromoteActionIdV1(value.actionId) || native.environmentId !== value.environmentId
       || value.target.kind !== 'machine' || value.target.machineId !== value.machineId
+    : value.actionId === DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 || serviceCopies
+    ? !serviceCopies || value.actionId !== serviceCopies.actionId
+      || serviceCopies.environmentId !== value.environmentId || value.target.kind !== 'machine' || value.target.machineId !== value.machineId
     : value.actionId === DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1 || isDeploymentTelemetryNativeAdmissionV1(native)
     ? !isDeploymentTelemetryNativeAdmissionV1(native) || value.actionId !== native.actionId
       || native.environmentId !== value.environmentId || value.target.kind !== 'machine' || value.target.machineId !== value.machineId
@@ -2263,6 +2549,7 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     && !isDeploymentMetadataEnvironmentActionIdV1(value.actionId)
     && !(qualifiedManagedQueryRead && value.deploymentReadAdmission && 'telemetryComparison' in value.deploymentReadAdmission)
     && value.actionId !== DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1
+    && value.actionId !== DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1
     && value.actionId !== DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1
     && !(native && 'kind' in native && (native.kind === 'backup' || native.kind === 'restore')
       && ('authentication' in value || value.accountId === value.custodianAccountId))
@@ -2304,6 +2591,16 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     || value.machineId !== value.handoffAdmission.targetMachineId
     || value.installationId !== value.handoffAdmission.targetInstallationId)) {
     context.addIssue({ code: 'custom', path: ['handoffContinuation'], message: 'A held handoff continuation names the exact target installation' });
+  }
+  const controller = value.handoffAdmission?.controllerMachineId;
+  if (controller && value.handoffAdmission && (!value.handoffAdmission.recap
+    || controller !== value.handoffAdmission.targetMachineId || controller === value.handoffAdmission.sourceMachineId
+    || value.handoffAdmission.targetCustodianAccountId !== undefined && value.handoffAdmission.targetCustodianAccountId !== value.accountId
+    || !value.handoffContinuation && !value.handoffPreflight && (value.actionId !== 'session.handoff'
+      || value.machineId !== controller || value.installationId !== value.handoffAdmission.targetInstallationId
+      || value.custodianAccountId !== value.accountId || value.accountEncryptionMode !== 'e2ee' || value.sessionActionOrigin))) {
+    context.addIssue({ code: 'custom', path: ['handoffAdmission', 'controllerMachineId'],
+      message: 'A recap controller is the requester’s admitted target installation' });
   }
   if (value.handoffPreflight && (!value.handoffAdmission || value.managedContinuation || value.handoffContinuation
     || value.actionId !== 'session.handoff' || value.handoffPreflight.rootRequestId !== value.requestId
@@ -2434,15 +2731,7 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
     requesterAccountContext: z.ZodMiniOptional<typeof SessionRequesterInstallationSealedBootstrapV1Schema>;
     providerDescribeCodec: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
     invocationTransportKey: z.ZodMiniOptional<typeof SessionRequesterInstallationSealedBootstrapV1Schema>;
-    installationRecipient: z.ZodMiniOptional<z.ZodMiniObject<{
-        installationId: typeof ExternalActionTargetIdV1Schema;
-        installationPublicKey: typeof MachineInstallationPublicKeySchema;
-        installationXWingPublicKey: typeof MachineInstallationXWingPublicKeySchema;
-        installationXWingKeySignature: z.ZodMiniOptional<typeof MachineInstallationXWingKeySignatureV1Schema>;
-        accessClass: z.ZodMiniOptional<typeof MachineAccessClassV1Schema>;
-        installationBinding: z.ZodMiniOptional<z.ZodMiniUnion<readonly [typeof MachineInstallationStoredBindingSchema, typeof MachineInstallationBindingV2Schema]>>;
-        custodianRecipient: z.ZodMiniOptional<typeof ResourceCurrentAccountRecipientV1Schema>;
-    }, z.core.$strict>>;
+    installationRecipient: z.ZodMiniOptional<typeof ExternalActionInstallationRecipientV1Schema>;
     managedFiniteWake: z.ZodMiniOptional<z.ZodMiniObject<{
         target: typeof ManagedWakeTargetV1Schema;
         installationPublicKey: typeof MachineInstallationPublicKeySchema;
@@ -2467,17 +2756,7 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
   /** Credential-free key for reopening this exact envelope on its signed installation. */
   invocationTransportKey: z.optional(SessionRequesterInstallationSealedBootstrapV1Schema),
   /** The installation this work is sealed to. The sender takes it out before it passes the authorization on. */
-  installationRecipient: z.optional(z.strictObject({
-    installationId: ExternalActionTargetIdV1Schema,
-    installationPublicKey: MachineInstallationPublicKeySchema,
-    installationXWingPublicKey: MachineInstallationXWingPublicKeySchema,
-    installationXWingKeySignature: z.optional(MachineInstallationXWingKeySignatureV1Schema),
-    /** The installation's own class, not the requester's: only a Full one may lack the signed binding. */
-    accessClass: z.optional(MachineAccessClassV1Schema),
-    /** Signed binding of these keys, or a cold computer's from the arm that enrolled it; the sealer verifies it before sealing. */
-    installationBinding: z.optional(z.union([MachineInstallationStoredBindingSchema, MachineInstallationBindingV2Schema])),
-    custodianRecipient: z.optional(ResourceCurrentAccountRecipientV1Schema),
-  })),
+  installationRecipient: z.optional(ExternalActionInstallationRecipientV1Schema),
   /** Home-proved finite placement hint and private custody; neither retargets the root. */
   managedFiniteWake: z.optional(z.strictObject({
     target: ManagedWakeTargetV1Schema,
@@ -2543,6 +2822,7 @@ export type ExternalActionRequesterAccountProjectionV1 = Readonly<{
     executorKeyPin?: InstallationKeyPinV1 | null;
     /** Who owns a destination other than the root's own installation, when the Home named them. */
     destinationCustodianAccountId?: string;
+    signOtherComputerSignIn?(body: Readonly<{ machineId: string }>): Readonly<Record<string, string>>;
   }>): Promise<ExternalActionExecutionAuthorizationV1 | null>;
   resolveMachineContentEncryptionContext?(row: MachinePublishedRowV1):
     ExternalActionMachineContentEncryptionContext | Promise<ExternalActionMachineContentEncryptionContext>;
@@ -2677,8 +2957,10 @@ type ExternalActionExecutionAuthorizationRequestShapeV1 = {
   v: z.ZodMiniLiteral<1>;
   machineId: typeof ExternalActionTargetIdV1Schema;
   envelope: typeof ExternalActionRequestEnvelopeSchema;
+  reviewNewRoundId: z.ZodMiniOptional<typeof ExternalActionTargetIdV1Schema>;
   executionAuthorization: z.ZodMiniOptional<typeof ExternalActionExecutionAuthorizationV1Schema>;
   restrictedSpawnBeforeActionSelection: z.ZodMiniOptional<typeof RestrictedSpawnBeforeActionSelectionV1Schema>;
+  requesterRunTeamCredential: z.ZodMiniOptional<typeof RequesterRunTeamCredentialSelectionV1Schema>;
   movesSessionId: z.ZodMiniOptional<typeof ExternalActionTargetIdV1Schema>;
   enrolledWorkflowRunStep: z.ZodMiniOptional<typeof EnrolledWorkflowRunStepV1Schema>;
   armedActionKey: z.ZodMiniOptional<typeof ArmedActionKeyV1Schema>;
@@ -2711,8 +2993,10 @@ const DeploymentReviewReentryV1Schema = lazyZodSchema(() => z.strictObject({
 function externalActionExecutionAuthorizationRequestSchemaV1(sessionTarget?: ReturnType<typeof readSessionActionOriginalTargetFramingV1>): z.ZodMiniObject<ExternalActionExecutionAuthorizationRequestShapeV1, z.core.$strict> {
   return z.strictObject({
   v: z.literal(1), machineId: ExternalActionTargetIdV1Schema, envelope: ExternalActionRequestEnvelopeSchema,
+  reviewNewRoundId: z.optional(ExternalActionTargetIdV1Schema),
   executionAuthorization: z.optional(ExternalActionExecutionAuthorizationV1Schema),
   restrictedSpawnBeforeActionSelection: z.optional(RestrictedSpawnBeforeActionSelectionV1Schema),
+  requesterRunTeamCredential: z.optional(RequesterRunTeamCredentialSelectionV1Schema),
   /** The person's own Session this encrypted start moves to that Machine. */
   movesSessionId: z.optional(ExternalActionTargetIdV1Schema),
   enrolledWorkflowRunStep: z.optional(EnrolledWorkflowRunStepV1Schema),
@@ -2811,7 +3095,8 @@ function externalActionExecutionAuthorizationRequestSchemaV1(sessionTarget?: Ret
     if (root.actionId !== 'session.handoff' || !root.handoffAdmission || root.handoffContinuation || root.handoffPreflight
       || value.managedContinuation || value.handoffContinuation || value.envelope.requestId !== root.requestId
       || value.sessionActionOrigin || value.sessionActionSource || value.installationProof
-      || root.machineId !== root.handoffAdmission.sourceMachineId || root.installationId !== root.handoffAdmission.sourceInstallationId
+      || root.machineId !== readExternalActionHandoffControllerV1(root.handoffAdmission).machineId
+      || root.installationId !== readExternalActionHandoffControllerV1(root.handoffAdmission).installationId
       || !handoff || handoff.sessionId !== root.handoffAdmission.sessionId
       || handoff.sourceMachineId !== root.handoffAdmission.sourceMachineId || handoff.targetMachineId !== root.handoffAdmission.targetMachineId
       || value.envelope.target?.kind !== 'machine' || value.envelope.target.machineId !== value.machineId

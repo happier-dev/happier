@@ -136,9 +136,9 @@ describe('Machine administrator access native observation', () => {
     expect(await observeMachineAdminAccess(dependencies)).toMatchObject({ daemonUsername: null, managedDropIn: 'unknown' });
   });
 
-  it('flags the withdrawn 94fbd95a4b Ask root grant as dropInInvalid without repairing it', async () => {
+  it('flags an Ask file with an extra passwordless root grant as dropInInvalid without repairing it', async () => {
     const boundary = nativeBoundary();
-    const content = 'Defaults:happier targetpw, timestamp_timeout=0\n'
+    const content = 'Defaults>qa133admin targetpw, timestamp_timeout=0\n'
       + 'happier ALL=(qa133admin) PASSWD: ALL\n'
       + 'qa133admin ALL=(root) NOPASSWD: ALL\n';
     const observation = await observeMachineAdminAccess({ ...boundary.dependencies,

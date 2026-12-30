@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -231,7 +232,7 @@ export function createActivePluginAccountHostedArtifactBrowserFrameIssuer(
             if (!output.success) return unavailable('response_invalid');
             return Object.freeze({ kind: 'available', value: output.data });
         } finally {
-            await authority?.release?.();
+            await releaseCompletedServerRequest(authority);
             input.signal?.removeEventListener('abort', abort);
             retirement.dispose();
         }

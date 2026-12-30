@@ -1,11 +1,14 @@
-import { canonicalizeServerUrl } from './url/serverUrlCanonical';
+import { isHomeApplicationTransportDowngrade } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 
-/** Deliberate device-local routing choice, never a replacement for Home identity. */
+import { canonicalizeServerUrl, createServerUrlComparableKey } from './url/serverUrlCanonical';
+
+/** Device-local routing selection, bound to the Home identity that answered. */
 export type HomeAddressSelection = Readonly<{
     serverIdentityId: string;
     enteredUrl: string;
     canonicalServerUrl: string;
     useCanonical: boolean;
+    selectedBy?: 'person' | 'automatic';
 }>;
 
 type AddressableHome = Readonly<{
@@ -22,7 +25,11 @@ export function parseHomeAddressSelection(value: unknown): HomeAddressSelection 
     const canonicalServerUrl = typeof record.canonicalServerUrl === 'string' ? canonicalizeServerUrl(record.canonicalServerUrl) : '';
     if (typeof record.serverIdentityId !== 'string' || !record.serverIdentityId.trim()
         || !enteredUrl || !canonicalServerUrl || typeof record.useCanonical !== 'boolean') return undefined;
-    return { serverIdentityId: record.serverIdentityId.trim(), enteredUrl, canonicalServerUrl, useCanonical: record.useCanonical };
+    const { selectedBy } = record;
+    return {
+        serverIdentityId: record.serverIdentityId.trim(), enteredUrl, canonicalServerUrl, useCanonical: record.useCanonical,
+        ...(selectedBy === 'person' || selectedBy === 'automatic' ? { selectedBy } : {}),
+    };
 }
 
 export function readHomeAddressSelection(
@@ -39,6 +46,19 @@ export function readHomeAddressSelection(
 export function resolveHomeConnectionAddress(profile: AddressableHome): string {
     const selection = readHomeAddressSelection(profile);
     return selection && !selection.useCanonical ? selection.enteredUrl : profile.serverUrl;
+}
+
+export function isSelectedHomeConnectionAddress(profile: AddressableHome, address: string): boolean {
+    return createServerUrlComparableKey(resolveHomeConnectionAddress(profile)) === createServerUrlComparableKey(address);
+}
+
+/** A supplied address cannot replace a known HTTPS route. The device's chosen route is already authorized. */
+export function resolveHttpsHomeAddressForUnselectedHttp(profile: AddressableHome, offeredAddress: string): string | null {
+    if (isSelectedHomeConnectionAddress(profile, offeredAddress)) return null;
+    const canonicalAddress = profile.canonicalServerUrl ?? profile.serverUrl;
+    if (isHomeApplicationTransportDowngrade(canonicalAddress, offeredAddress)) return canonicalAddress;
+    const currentAddress = resolveHomeConnectionAddress(profile);
+    return isHomeApplicationTransportDowngrade(currentAddress, offeredAddress) ? currentAddress : null;
 }
 
 /** The entered address remains a local reference even after the canonical choice. */

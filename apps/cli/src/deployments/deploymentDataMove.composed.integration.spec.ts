@@ -8,6 +8,7 @@ import { DeploymentDeployIntentInputV1Schema } from '@happier-dev/protocol/deplo
 import { DeploymentTeardownRequestInputV1Schema } from '@happier-dev/protocol/deployments/deploymentTeardownRequestV1';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { createDeploymentDataMoveWorkflowV1, readCompletedDeploymentDataMoveTargetV1, type StatefulDeploymentMoveWorkflowInputV1 } from '@happier-dev/protocol/workflows/builtins/deploymentMoveV1';
+import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createTestWorkflowCoordinator, createInMemoryWorkflowCoordinatorStore } from '@/daemon/workflows/workflowCoordinator.testkit';
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
@@ -42,12 +43,17 @@ type FailurePhase = 'copyRestoreSeal' | 'quiesce' | 'stopped' | 'backup' | 'veri
     | 'destinationServices' | 'destinationHealth' | 'cutover' | 'deploy' | 'appServices' | 'appHealth' | 'teardown';
 type Options = { failAt?: FailurePhase; throwAt?: FailurePhase; acceptedButRunning?: boolean; nativeStillRunning?: boolean;
     rolledBackRestore?: boolean; unhealthyDestination?: boolean; unhealthyApp?: boolean; teardown?: boolean; missingSelectedSource?: boolean;
-    resumeButStopped?: boolean; sameMachine?: boolean; missingNativeStop?: boolean; missingDestinationDeployment?: boolean };
+    resumeButStopped?: boolean; sameMachine?: boolean; missingNativeStop?: boolean; missingDestinationDeployment?: boolean;
+    catalogStarter?: boolean; omitDestination?: boolean };
 
 /** Only native/server transports and invocation persistence are substituted. Admission,
  * Action result contracts, references, branches and persisted continuation stay real. */
 function fixture(options: Options = {}) {
+    const { destination: _destination, ...restoreWithoutDestination } = restoreTarget;
     const dataMove: StatefulDeploymentMoveWorkflowInputV1 = { ...reviewed,
+        ...(options.catalogStarter ? { writers: reviewed.writers.slice(0, 1) } : {}),
+        ...(options.omitDestination ? { restoreTarget: { ...restoreWithoutDestination, environmentId: backupTarget.environmentId,
+            targetLinkId: backupTarget.targetLinkId, machineId: backupTarget.machineId, installationId: backupTarget.installationId } } : {}),
         // The same Machine and installation as the backup target opens the source's own seal; no copy seal is written.
         ...(options.sameMachine ? { restoreTarget: { ...restoreTarget, machineId: backupTarget.machineId,
             installationId: backupTarget.installationId } } : {}),
@@ -57,7 +63,7 @@ function fixture(options: Options = {}) {
             reason: 'move', machines: ['source'], volumes: [],
         }) } : {}) };
     const calls: { phase: FailurePhase; id: string; input: Record<string, unknown> }[] = [];
-    const serving = new Set(reviewed.writers.map(writer => writer.serviceId));
+    const serving = new Set(dataMove.writers.map(writer => writer.serviceId));
     const store = createInMemoryWorkflowCoordinatorStore();
     let failureInjected = false;
     const failed = (phase: FailurePhase) => {
@@ -165,7 +171,9 @@ function fixture(options: Options = {}) {
             return output(actionId, { kind: 'snapshot', services: [service] });
         },
     });
-    const input = { runId: 'data-move', definition: createDeploymentDataMoveWorkflowV1(dataMove),
+    const input = { runId: 'data-move', definition: options.catalogStarter
+        ? WORKFLOW_STARTER_EXAMPLES_V1.find(starter => starter.key === 'deployment-data-move')!.definition
+        : createDeploymentDataMoveWorkflowV1(dataMove),
         authorization: { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const },
         executionTarget: { kind: 'detached_run' as const }, inputs: { dataMove: StrictJsonValueSchema.parse(dataMove) } };
     const coordinator = () => createTestWorkflowCoordinator({ store,
@@ -193,12 +201,32 @@ function fixture(options: Options = {}) {
         completeReview: async () => {
             const hold = store.list().find(row => row.blockKind === 'wait' && row.lifecycle === 'waiting_for_review');
             if (!hold) throw new Error('Recovery review missing');
-            await store.commitFact({ key: hold.key, lifecycle: 'completed', result: { reviewed: true } });
+            const revision = hold.contentRevision;
+            if (revision === undefined) throw new Error('Recovery review revision missing');
+            await store.commitFact({ key: hold.key, lifecycle: 'completed',
+                review: { decision: { kind: 'use_result', requestedFromContentRevision: revision } } });
             return coordinator().run(input);
         } };
 }
 
 describe('Data Move through the existing Workflow and Action owners', () => {
+    it.each([{ omitDestination: false }, { omitDestination: true }])(
+        'carries the catalog starter destination into both restore phases and resumes after refusal ($omitDestination omitted)', async ({ omitDestination }) => {
+            const f = fixture({ catalogStarter: true, omitDestination, teardown: true, failAt: 'restore' });
+            expect((await f.run()).state, f.diagnostics()).toBe('waiting_for_review');
+            const restoreCalls = f.calls.filter(call => call.phase === 'prepareRestore' || call.phase === 'restore');
+            expect(restoreCalls.map(call => call.input.mode)).toEqual(['prepare', 'confirm']);
+            for (const { input } of restoreCalls) {
+                if (omitDestination) expect(input).not.toHaveProperty('destination');
+                else expect(input.destination).toEqual(restoreTarget.destination);
+            }
+            expect(f.store.list().find(row => row.blockId === 'restore')).toMatchObject({ lifecycle: 'failed', reason: 'backup_failed' });
+            expect(f.serving.size).toBe(0);
+            expect(await f.completeReview(), f.diagnostics()).toMatchObject({ state: 'succeeded', completedWithFailures: true });
+            expect(f.serving).toEqual(new Set([reviewed.writers[0]!.serviceId]));
+            expect(f.calls.some(call => call.phase === 'cutover' || call.phase === 'deploy' || call.phase === 'teardown')).toBe(false);
+        });
+
     it('quiesces every reviewed writer, restores only the selected final snapshot, then cuts over and checks the app', async () => {
         const f = fixture();
         const outcome = await f.run();
@@ -232,12 +260,11 @@ describe('Data Move through the existing Workflow and Action owners', () => {
 
     it('holds a refused copy seal before any writer is stopped, with nothing to resume', async () => {
         const f = fixture({ failAt: 'copyRestoreSeal' });
-        // The current Move asks for a decision while retaining the seal refusal on its child.
         expect(await f.run(), f.diagnostics()).toMatchObject({ state: 'waiting_for_review' });
         expect(f.calls.map(call => call.phase)).toEqual(['copyRestoreSeal']);
         expect([...f.serving]).toEqual(reviewed.writers.map(writer => writer.serviceId));
         expect(f.store.list().find(row => row.blockId === 'copyRestoreSeal')).toMatchObject({ lifecycle: 'failed', reason: 'native_failed' });
-        expect(f.store.list().find(row => row.lifecycle === 'waiting_for_review')?.blockId).toBe('operationRecovery');
+        expect(f.store.list().find(row => row.lifecycle === 'waiting_for_review')?.blockId).toBe('copyRestoreSealRefused');
         expect(await f.run(), f.diagnostics()).toMatchObject({ state: 'waiting_for_review' });
         expect(f.calls.map(call => call.phase)).toEqual(['copyRestoreSeal']);
     });

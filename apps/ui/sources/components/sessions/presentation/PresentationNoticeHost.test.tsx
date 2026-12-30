@@ -27,6 +27,22 @@ describe('PresentationNoticeHost', () => {
         expect(readPresentationNotice()).toBeNull();
     });
 
+    it('offers to open what was just made beside undoing it, and either one ends the notice', async () => {
+        const undo = vi.fn();
+        const open = vi.fn();
+        const notice = { key: 'made', message: 'Made a task', severity: 'info',
+            undo: { label: 'Undo', run: undo }, action: { label: 'Open', run: open } } as const;
+        publishPresentationNotice(notice);
+        const screen = await renderScreen(<PresentationNoticeHost />);
+        await screen.pressByTestIdAsync('current-session-presentation-notice-action');
+        expect([undo.mock.calls.length, open.mock.calls.length]).toEqual([0, 1]);
+        expect(readPresentationNotice()).toBeNull();
+        await React.act(async () => { publishPresentationNotice({ ...notice, key: 'made-again' }); });
+        await screen.pressByTestIdAsync('current-session-presentation-notice-undo');
+        expect([undo.mock.calls.length, open.mock.calls.length]).toEqual([1, 1]);
+        expect(readPresentationNotice()).toBeNull();
+    });
+
     it('keeps a sticky inverse until exact retirement or replacement, then resumes transient expiry', async () => {
         vi.useFakeTimers();
         try {
@@ -64,6 +80,33 @@ describe('PresentationNoticeHost', () => {
 
             await React.act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
             expect(screen.findAllByTestId('current-session-presentation-notice')).toHaveLength(0);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('retains the action until both keyboard focus and pointer hover leave', async () => {
+        vi.useFakeTimers();
+        try {
+            publishPresentationNotice({ key: 'saved', message: 'Saved', severity: 'info',
+                undo: { label: 'Undo', run: () => {} } });
+            const screen = await renderScreen(<PresentationNoticeHost />);
+            const control = screen.findAllByTestId('current-session-presentation-notice-undo')
+                .find(node => typeof node.props.onHoverIn === 'function' && typeof node.props.onFocus === 'function');
+            if (!control) throw new Error('Expected the notice action to receive focus and hover events');
+
+            await React.act(async () => { control.props.onFocus({}); });
+            await React.act(async () => { control.props.onHoverIn({}); });
+            await React.act(async () => { control.props.onHoverOut(); });
+            await React.act(async () => { await vi.advanceTimersByTimeAsync(9_000); });
+            expect(readPresentationNotice()?.key).toBe('saved');
+
+            // Taking something back stays offered for longer than a plain notice stands.
+            await React.act(async () => { control.props.onBlur(); });
+            await React.act(async () => { await vi.advanceTimersByTimeAsync(8_000); });
+            expect(readPresentationNotice()?.key).toBe('saved');
+            await React.act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+            expect(readPresentationNotice()).toBeNull();
         } finally {
             vi.useRealTimers();
         }

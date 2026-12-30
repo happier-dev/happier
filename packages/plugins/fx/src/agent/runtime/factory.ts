@@ -1,4 +1,4 @@
-import { createAcpConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
+import { compareVersions, createAcpConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { buildQualifiedPluginContributionKey, isRecord, PluginError } from '@happier-dev/plugin-sdk';
 import type { AgentAcpRuntimeOptions, AgentExecutionRunOpenRequest, AgentExecutionRunRuntimeContextV1, AgentRuntimeFactory, AgentSessionOpenRequest, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 
@@ -8,10 +8,12 @@ import { FX_SESSION_UPDATES, projectFxOutputDiagnostic } from '../acp/sessionUpd
 import { FX_PROMPT_USAGE } from '../acp/usage.js';
 import { FX_AUTH_STATUS_COMMAND, parseFxStatusCommand } from '../auth/status.js';
 import { FX_ACP_COMMAND } from '../preflight.js';
-import { FX_TERMINAL_CONTRIBUTION } from '../terminal/contribution.js';
 import { FX_NATIVE_KEY_PURPOSES, prepareFxConnectedAccount, hasFxConnectedAccount } from '../auth/connectedAccount.js';
 import { prepareOpenedFxTranscriptSource } from '../externalSessions/source.js';
 export { fxExternalSessionsContribution } from '../externalSessions/contribution.js';
+
+/** The first FX whose `acp` takes a permission mode. */
+const FX_MINIMUM_VERSION = '0.0.17';
 
 const options = {
   transport: { kind: 'stdio', executable: { kind: 'systemTool', id: FX_ACP_COMMAND.toolId }, args: [...FX_ACP_COMMAND.args] },
@@ -73,11 +75,23 @@ async function verifyProviderBinding(
   // idle or after native provider changes (configOptions owns the live route).
   // Exec owns launch refusal and cancellation. Preserve its typed cause rather
   // than relabeling an unavailable executable or working directory as auth.
-  const result = await context.services.exec.run({ executable: { kind: 'systemTool', id: FX_ACP_COMMAND.toolId },
-    args: FX_AUTH_STATUS_COMMAND.args, cwd: request.cwd }, { signal: context.signal, nativeLaunch });
+  const runFx = (args: readonly string[]) => context.services.exec.run({ executable: { kind: 'systemTool', id: FX_ACP_COMMAND.toolId },
+    args, cwd: request.cwd }, { signal: context.signal, nativeLaunch });
+  const result = await runFx(FX_AUTH_STATUS_COMMAND.args);
   const observed = result.termination.observed;
   if (observed.kind !== 'exit') throw refuse('native_status_failed');
-  if (observed.exitCode !== 0) throw refuse('native_status_exit_failed', `FX status exited with code ${observed.exitCode}`);
+  if (observed.exitCode !== 0) {
+    // An FX below our minimum can't read these settings; its status names no version.
+    const version = new TextDecoder().decode((await runFx(['--version'])).stdout).match(/\d+\.\d+\.\d+/u)?.[0];
+    if (version && compareVersions(version, FX_MINIMUM_VERSION) < 0) {
+      const code = 'agent_cli_update_required';
+      const message = `Happier needs FX ${FX_MINIMUM_VERSION} or newer. Run fx upgrade on this computer, then try again.`;
+      throw new PluginError({ code, message, retryable: false, details: { failureCause: {
+        phase: 'client_start', code, failureReason: 'unknown', providerErrorMessage: message,
+      } } });
+    }
+    throw refuse('native_status_exit_failed', `FX status exited with code ${observed.exitCode}`);
+  }
   if (result.stdoutTruncated) throw refuse('native_status_truncated');
   const facts = parseFxStatusCommand({ ok: true, exitCode: observed.exitCode,
     stdout: new TextDecoder().decode(result.stdout), stderr: '' });
@@ -101,7 +115,7 @@ function readFxLaunchPermissionMode(configuration: AgentSessionOpenRequest['conf
     message: 'FX cannot keep to this tool list. Use Ask with WebFetch in the list, or choose another Agent.' });
 }
 
-export const createFxAgentRuntime = ((_context: Parameters<AgentRuntimeFactory>[0]) => ({ surfaces: { terminal: FX_TERMINAL_CONTRIBUTION }, sessions: {
+export const createFxAgentRuntime = ((_context: Parameters<AgentRuntimeFactory>[0]) => ({ sessions: {
   open: createAcpConversationOpener(async (request, context) => {
     const permissionMode = readFxLaunchPermissionMode(request.configuration);
     await verifyProviderBinding(request, context);

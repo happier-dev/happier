@@ -101,11 +101,13 @@ export function PublicProfileEditor(
       action={{ testID: 'public-profile-editor-retry', label: t('publicIdentity.profile.retry'), onPress: props.unavailable.onRetry }}
     />
   ) : null;
-  const notice = props.notice ? (
+  const noticeMatchesUnavailable = props.notice === props.unavailable?.reason && props.noticeTone !== 'success'
+    && !props.noticeDetail && !props.noticeAction && !props.noticeSecondaryAction;
+  const notice = props.notice && !noticeMatchesUnavailable ? (
     <PublishRiseLine moment={props.noticeMoment ?? null} onEntered={props.onNoticeEntered}>
     <SurfaceStateCard
       testID="public-profile-editor-notice"
-      kind={props.noticeAction || props.noticeTone === 'success' ? 'success' : 'warning'}
+      kind={props.noticeTone === 'success' ? 'success' : 'warning'}
       layout="inline"
       size="line"
       title={props.notice}

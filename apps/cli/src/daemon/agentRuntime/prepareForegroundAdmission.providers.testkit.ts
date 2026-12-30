@@ -1,3 +1,4 @@
+import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import {
   CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1,
@@ -7,8 +8,8 @@ import {
 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import fastify from 'fastify';
 import tweetnacl from 'tweetnacl';
-import { mkdir, readdir, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, readdir, realpath, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { vi } from 'vitest';
 
 import {
@@ -30,6 +31,9 @@ import { resolveReleaseRingScopedBasename } from '@/cli/runtime/publicReleaseCha
 import { writeCredentialsLegacy, type Credentials } from '@/persistence';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createDaemonPluginDevelopmentRootsOwner } from '@/plugins/daemon/developmentRoots';
+import { approveSourceInPlacePluginFixture } from '@/plugins/store/registry/currentState.testkit';
+import { PLUGIN_MANIFEST_RELATIVE_PATH } from '@/plugins/store/paths';
 import { createMergedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { resolveBuiltInContributions } from '@/plugins/projection/registry/resolveBuiltInContributions';
 import { resolvePluginContributes } from '@/plugins/projection/registry/resolvePluginContributions';
@@ -83,17 +87,22 @@ type SettingsOptions = Readonly<{
 }>;
 type SharedFailure = 'reference_forbidden' | 'reference_deleted' | 'reference_mode_incompatible'
   | 'reference_repair_required' | 'reference_corrupt';
+type LinkedDependency = Readonly<{ pluginId: string; directory: string }>;
 type FixtureOptions = Readonly<{
   projectManifest?: ProjectManifestV1;
   providersFeatureEnabled?: boolean;
   configFileAgent?: boolean;
+  linkedDependencies?: readonly LinkedDependency[];
   additionalProviderConnection?: boolean;
+  additionalProviderInitiallyDisabled?: boolean;
+  addressOnlyClaude?: boolean;
   agentId?: 'codex' | 'claude' | 'copilot' | 'gemini' | 'pi' | 'fx';
   runtimeOptions?: NonNullable<Parameters<typeof createAuthoredAdmittedPluginRuntimeFixture>[0]>['runtimeOptions'];
   settings?: SettingsOptions;
   /** The Account's saved settings of one plugin, by plugin id. */
   accountPluginSettings?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   sharedSecretRevision?: number;
+  profileSecretValue?: string;
   sharedSecretFailure?: SharedFailure;
   sharedSecretHttpStatus?: number;
   providerSecretMode?: 'plain' | 'e2ee';
@@ -131,9 +140,16 @@ function providerPlugin(agentTargetKey: string, claude: boolean) {
     files: { 'daemon.mjs': 'export function activate() {}' } };
 }
 
-function configFileAgentPlugin() {
+function configFileAgentPlugin(linkedDependencies: readonly LinkedDependency[]) {
   return {
-    manifest: createPluginManifestV2Fixture({ id: externalAgentPluginId, contributes: { agents: [{
+    manifest: createPluginManifestV2Fixture({ id: externalAgentPluginId,
+      ...(linkedDependencies.length ? { hostAccess: { required: [{
+        id: 'runner-tools', capability: 'process', reason: 'Retain the Agent tools',
+        scope: { executables: linkedDependencies.map(({ pluginId }) => ({
+          kind: 'managedDependency', id: { pluginId, localId: 'tool' },
+        })) },
+      }] } } : {}),
+      contributes: { agents: [{
       id: 'fixture', title: 'Config-file foreground Agent', runtime: { kind: 'custom' }, primary: 'sessions',
       capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
       providerRequirements: {
@@ -200,7 +216,7 @@ function sharedMaterial(options: FixtureOptions, settings: SettingsOptions, acco
       kind: 'apiKey', ownerAccountId: 'owner-account', revision: 1, materialStatus: 'ready',
       capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } },
     storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'resource-profile', mode: 'plain', content: { v: 1,
-      name: 'Profile secret', kind: 'apiKey', value: 'profile-plaintext' } }),
+      name: 'Profile secret', kind: 'apiKey', value: options.profileSecretValue ?? 'profile-plaintext' } }),
   }, {
     resourceId: 'resource-provider', encryptionMode: providerSecretMode, recipientEnvelope,
     entry: { ref: providerSecretReference, source: 'shared_resource', relationship: 'recipient', name: 'Provider secret',
@@ -223,6 +239,8 @@ type ProviderContext = BaseContext & Readonly<{
   agentPluginId: string;
   agentTargetKey: string;
   scopeKey: string;
+  publishOtherProviderEnabled(enabled: boolean): void;
+  readProviderCatalogRequests(): number;
   publishSettings(options: SettingsOptions): Promise<void>;
   publishProfileRecord(record: ProfileRecordV1, revision: number): void;
   publishSharedSecretFailure(failure: SharedFailure): void;
@@ -231,22 +249,71 @@ type ProviderContext = BaseContext & Readonly<{
 }>;
 
 /** Physical plugins plus actual settings/secret codecs; only Home HTTP is replaced. */
+async function registerLinkedDependencyFixtures(home: string, dependencies: readonly LinkedDependency[]) {
+  const sources = new Map<string, ReturnType<typeof createPluginManifestV2Fixture>>();
+  const roots = createDaemonPluginDevelopmentRootsOwner({
+    happyHomeDir: home,
+    async submitObservation({ request }) {
+      const manifest = sources.get(request.projectRoot);
+      if (!manifest || typeof manifest.id !== 'string') throw new Error('Unexpected dependency source observation');
+      await approveSourceInPlacePluginFixture({
+        happyHomeDir: home, pluginRoot: request.projectRoot,
+        manifestPath: join(request.projectRoot, PLUGIN_MANIFEST_RELATIVE_PATH), manifest,
+      });
+      return { kind: 'committed', pluginId: manifest.id };
+    },
+  });
+  try {
+    for (const { pluginId, directory } of dependencies) {
+      const root = join(home, directory);
+      const manifest = createPluginManifestV2Fixture({
+        id: pluginId, entrypoints: { daemon: './daemon.mjs', development: './daemon.mjs' },
+        contributes: { managedDependencies: [{
+          id: 'tool', title: 'Linked tool', executable: 'tool',
+          sources: [{ kind: 'system', executableNames: ['tool'] }],
+        }] },
+      });
+      const manifestPath = join(root, PLUGIN_MANIFEST_RELATIVE_PATH);
+      await mkdir(dirname(manifestPath), { recursive: true });
+      await writeFile(manifestPath, JSON.stringify(manifest));
+      await writeFile(join(root, 'package.json'), JSON.stringify({ name: pluginId, version: '1.0.0' }));
+      await writeFile(join(root, 'daemon.mjs'), 'export function activate() {}');
+      sources.set(await realpath(root), manifest);
+      const registration = await roots.control({ kind: 'registerExplicit', rootPath: root });
+      if (registration.kind !== 'status') throw new Error(JSON.stringify(registration));
+    }
+    return roots;
+  } catch (error) {
+    await roots.stop();
+    throw error;
+  }
+}
+
 export async function withForegroundProviderFixture<T>(options: FixtureOptions, run: (context: ProviderContext) => Promise<T>): Promise<T> {
   const agentId = options.configFileAgent ? externalAgentId : options.agentId ?? 'codex';
   const agentPluginId = options.configFileAgent ? externalAgentPluginId : `happier.agent.${agentId}`;
   const agentTargetKey = buildBackendTargetKeyV2({ kind: 'backend', backendId: agentId });
-  const plugins = [providerPlugin(agentTargetKey, agentId === 'claude'), ...(options.configFileAgent ? [configFileAgentPlugin()] : [])];
+  const linkedDependencies = options.linkedDependencies ?? [];
+  const plugins = [providerPlugin(agentTargetKey, agentId === 'claude'), ...(options.configFileAgent ? [configFileAgentPlugin(linkedDependencies)] : [])];
   return await withRealForegroundAdmissionFixture({
-    createRuntime: ({ home, controller }) => createAuthoredAdmittedPluginRuntimeFixture({
-      plugins, happyHomeDir: home, controller, coldStart: true, runtimeOptions: options.runtimeOptions,
-      async resolveContributes(happyHomeDir) {
-        const builtIn = options.configFileAgent ? { agents: [] } : resolveBuiltInContributions();
-        const external = await resolvePluginContributes({
-          happyHomeDir, existingAgentIds: new Set(builtIn.agents.map(agent => agent.id)),
+    async createRuntime({ home, controller }) {
+      const developmentRoots = linkedDependencies.length ? await registerLinkedDependencyFixtures(home, linkedDependencies) : undefined;
+      try {
+        return await createAuthoredAdmittedPluginRuntimeFixture({
+          plugins, happyHomeDir: home, controller, coldStart: true, runtimeOptions: options.runtimeOptions, developmentRoots,
+          async resolveContributes(happyHomeDir) {
+            const builtIn = options.configFileAgent ? { agents: [] } : resolveBuiltInContributions();
+            const external = await resolvePluginContributes({
+              happyHomeDir, existingAgentIds: new Set(builtIn.agents.map(agent => agent.id)),
+            });
+            return createMergedContributionRegistry(external, builtIn);
+          },
         });
-        return createMergedContributionRegistry(external, builtIn);
-      },
-    }),
+      } catch (error) {
+        await developmentRoots?.stop();
+        throw error;
+      }
+    },
   }, async (base) => {
     const app = fastify();
     let restoreAxios: (() => void) | null = null;
@@ -367,7 +434,12 @@ export async function withForegroundProviderFixture<T>(options: FixtureOptions, 
     app.get('/v1/account/entity-rows/profiles/transfer', async () => profileTransfer);
     app.get('/v1/account/entity-rows/profiles', async () => ({ status: 'listed', rows: profileRow ? [profileRow] : [],
       nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: profileRow?.revision ?? 'absent', transferControl: profileTransfer }));
-    app.get(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, async () => providerRow);
+    let providerCatalogRequests = 0;
+    app.get(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, async (request, reply) => {
+      if (request.headers.authorization !== `Bearer ${credentials.token}`) return reply.code(403).send({ error: 'access_denied' });
+      providerCatalogRequests += 1;
+      return providerRow;
+    });
     let sharedSecretFailure = options.sharedSecretFailure;
     app.get('/v1/account/saved-secrets/resources/materials', async (_request, reply) => {
       if (options.sharedSecretHttpStatus) return reply.code(options.sharedSecretHttpStatus).send({ error: 'access_removed' });
@@ -387,9 +459,16 @@ export async function withForegroundProviderFixture<T>(options: FixtureOptions, 
         return new Response(response.body, { status: response.statusCode, headers: { 'content-type': 'application/json' } });
       });
       await writeCredentialsLegacy({ token: credentials.token, secret: accountSecret });
-      const initialProviderSettings = ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1, connections: [{
-        v: 1, id: connectionId, source: { kind: 'contribution', contributionKey }, role: 'default', displayName: 'Gateway',
-        displayNameMode: 'automatic', revision: 1, createdAt: 1, updatedAt: 1,
+      const addressOnlyTemplate = options.addressOnlyClaude ? normalizeCustomProviderTemplateV1({
+        name: 'Gateway', protocol: 'anthropic', baseUrl: 'https://1.1.1.1/v1', catalog: 'manual',
+      }) : null;
+      const initialProviderSettings = ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1,
+        ...(addressOnlyTemplate ? { manualModelsByConnectionId: { [connectionId]: [{ id: 'model-a', addedAt: 1 }] } } : {}),
+        connections: [{
+        v: 1, id: connectionId,
+        source: addressOnlyTemplate ? { kind: 'custom', template: addressOnlyTemplate } : { kind: 'contribution', contributionKey },
+        role: addressOnlyTemplate ? 'named' : 'default', displayName: 'Gateway',
+        displayNameMode: addressOnlyTemplate ? 'custom' : 'automatic', revision: 1, createdAt: 1, updatedAt: 1,
       }, ...(options.additionalProviderConnection ? [{
         v: 1, id: additionalConnectionId, source: { kind: 'contribution', contributionKey }, role: 'named',
         displayName: 'Other Gateway', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1,
@@ -411,9 +490,22 @@ export async function withForegroundProviderFixture<T>(options: FixtureOptions, 
         secretBindingsByConnectionId: options.agentId === 'claude' ? {} : Object.fromEntries(accountGrants.map(({ connectionId }) =>
           [connectionId, { account: { apiKey: providerSecretReference } }])),
       });
-      providerRow = ProviderConnectionsRowReadResponseV1Schema.parse({ status: 'present', revision: 1,
-        content: sealProviderConnectionsContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material, catalog: splitProviderSettingsV1(providerSettings).catalog }),
-      });
+      const publishOtherProviderEnabled = (enabled: boolean) => {
+        providerRow = ProviderConnectionsRowReadResponseV1Schema.parse({
+          status: 'present',
+          revision: providerRow.status === 'present' ? providerRow.revision + 1 : 1,
+          content: sealProviderConnectionsContentV1({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+            mode: 'e2ee',
+            material,
+            catalog: splitProviderSettingsV1({
+              ...providerSettings,
+              accountGrants: providerSettings.accountGrants.filter(grant => grant.connectionId !== additionalConnectionId || enabled),
+            }).catalog,
+          }),
+        });
+      };
+      publishOtherProviderEnabled(!options.additionalProviderInitiallyDisabled);
       let scopeKey = '';
       let currentVersion = options.settings?.version ?? 1;
       const publishSettings = async (params: SettingsOptions) => {
@@ -501,7 +593,8 @@ export async function withForegroundProviderFixture<T>(options: FixtureOptions, 
         });
       };
       return await run({ ...base, connectionId, additionalConnectionId, contributionKey, sharedReference, ownProfileSecretReference, agentId, agentPluginId, agentTargetKey,
-        get scopeKey() { return scopeKey; }, request, publishSettings,
+        get scopeKey() { return scopeKey; }, request, publishSettings, publishOtherProviderEnabled,
+        readProviderCatalogRequests: () => providerCatalogRequests,
         publishProfileRecord(record, revision) {
           profileRow = { id: record.id, revision, content: sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material, record }) };
           if (profileTransfer.status === 'absent') profileTransfer = transfer();

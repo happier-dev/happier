@@ -243,7 +243,7 @@ const AtmospherePicture = React.memo(function AtmospherePicture(
     rendered.current.picture = pixels;
     publish();
   }, [publish]);
-  const onHazeRendered = React.useCallback((pixels: AtmospherePixels) => {
+  const onHazeRendered = React.useCallback((pixels: AtmospherePixels | undefined) => {
     rendered.current.haze = pixels;
     publish();
   }, [publish]);
@@ -279,14 +279,17 @@ const AtmospherePicture = React.memo(function AtmospherePicture(
     : null;
   const picture = atmosphere.builtinPicture;
   const look = effectivePictureLook(atmosphere, pictures);
-  const job = pictureBackdropProps({
-    picture,
-    look,
-    theme: theme.dark ? 'dark' : 'light',
-    page,
-    layout,
-    horizonAt: geometry.horizonAt,
-  });
+  const job = {
+    ...pictureBackdropProps({
+      picture,
+      look,
+      theme: theme.dark ? 'dark' : 'light',
+      page,
+      layout,
+      horizonAt: geometry.horizonAt,
+    }),
+    resettlePaused,
+  };
   const onDissolved = () => {
     if (leaving) atmosphereStageStore.finishSendDissolve();
     onLeft?.();
@@ -311,7 +314,6 @@ const AtmospherePicture = React.memo(function AtmospherePicture(
           width: frame.width, height: frame.height }}
       >
         <PictureCanvas
-          resettlePaused={resettlePaused}
           source={record}
           size={size}
           span={span}
@@ -341,7 +343,6 @@ const AtmospherePicture = React.memo(function AtmospherePicture(
             >
               <View style={{ width: pane.rect.width, height: bands[index].height, overflow: 'hidden' }}>
                 <PictureCanvas
-                  resettlePaused={resettlePaused}
                   source={record}
                   size={{ width: bandScene.width, height: bandScene.height }}
                   span={bandSpan}

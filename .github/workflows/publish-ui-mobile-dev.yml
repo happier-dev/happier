@@ -327,6 +327,7 @@ jobs:
         with:
           ref: ${{ inputs.source_ref || (inputs.environment == 'alpha' && 'v0.3' || 'dev') }}
           fetch-depth: 0
+          filter: blob:none
           token: ${{ steps.app_token.outputs.token }}
           persist-credentials: false
 
@@ -350,7 +351,7 @@ jobs:
       - name: Generate release notes manifest
         run: |
           set -euo pipefail
-          pnpm --dir apps/ui exec tsx sources/scripts/parseReleaseNotes.ts
+          pnpm --dir apps/ui exec tsx --conditions=happier-source sources/scripts/parseReleaseNotes.ts
 
       - name: Android APK + rolling GitHub release
         if: inputs.publish_android_apk && inputs.eas_builder == 'eas_cloud'
@@ -412,6 +413,7 @@ jobs:
         with:
           ref: ${{ inputs.source_ref || (inputs.environment == 'alpha' && 'v0.3' || 'dev') }}
           fetch-depth: 0
+          filter: blob:none
           token: ${{ steps.app_token.outputs.token }}
           persist-credentials: false
 

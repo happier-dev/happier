@@ -21,6 +21,7 @@ import {
   EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
   bindExternalActionExecutionAuthorizationHttpPathV1,
+  EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1,
   encodeExternalActionResolvedTargetV1,
   signExternalActionMachineRequestV1,
   signExternalActionMachineRpcRequestV1,
@@ -237,6 +238,41 @@ it.each([
           .toMatchObject({ ok: true, source: { id: sourceId } });
       }
     } finally { await sourceApp.close(); }
+  } finally { await app.close(); }
+});
+
+it.each([
+  { description: 'public values', secretValues: {} },
+  { description: 'public values and a secret', secretValues: { password: 'fixture-secret' } },
+])('binds account configuration replacement with $description to the exact original Action', async ({ secretValues }) => {
+  const { app, machine, mint, verify } = await createFixture();
+  const actionId = 'connectedServices.configuration.replace';
+  const account = { service: { pluginId: 'happier.channel.email', localId: 'email-imap-smtp' }, accountId: 'mailbox' };
+  const target = { kind: 'account', account };
+  const replacement = { expectedRevision: 'existing', values: { sentFolder: 'Sent' }, secretValues };
+  const input = { machineId: machine.id, target, ...replacement };
+  try {
+    const root = await mint(actionId, input);
+    if (typeof root === 'string') throw new Error('Home did not mint configuration replacement');
+    expect(root.binding.admittedMachineRole).toBe('manage');
+
+    const path = `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${actionId}`;
+    const envelope = { v: 1, requestId: root.binding.requestId, target: root.binding.target, input };
+    const relay = { v: 1, machineId: machine.id, envelope, executionAuthorization: root };
+    expect(await verify(root, actionId, 'POST', path, relay)).toEqual({ admitted: true });
+    for (const otherAccount of [
+      { ...account, accountId: 'other-mailbox' },
+      { ...account, service: { ...account.service, localId: 'other-service' } },
+    ]) {
+      expect(await verify(root, actionId, 'POST', path, {
+        ...relay, envelope: { ...envelope, input: { ...input, target: { kind: 'account', account: otherAccount } } },
+      })).toMatchObject({ admitted: false });
+    }
+    expect(await verify(root, actionId, 'PATCH', '/v4/connect/qualified/configuration', {
+      target, ...replacement,
+    })).toEqual({ admitted: false, phase: 'verification_purpose' });
+    expect(await verify(root, actionId, 'GET', `/v1/machines/${machine.id}`, undefined))
+      .toEqual({ admitted: false, phase: 'verification_purpose' });
   } finally { await app.close(); }
 });
 

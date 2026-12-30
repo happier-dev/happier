@@ -1,13 +1,21 @@
 import * as React from 'react';
 import { z } from 'zod/mini';
+import { AnalyticsViewSeriesInputV1Schema } from '@happier-dev/database-protocol/v1';
+import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
 import { WorkflowDraftRoleV1Schema } from '@happier-dev/protocol/prompts/roles/rolesV1';
-import { WorkflowInputDefinitionSchema } from '@happier-dev/protocol/workflows/workflowV1';
+import { TeamPrincipalRefV1Schema } from '@happier-dev/protocol/teams/principal';
+import { WorkflowDefaultsV1Schema, WorkflowInputDefinitionSchema } from '@happier-dev/protocol/workflows/workflowV1';
+import { WorkflowRunsOnTargetV1Schema } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { WorkflowDraftSettingsV1Schema } from '@happier-dev/protocol/actions/workflowAuthoringAction';
+import { getWorkflowDraftBlockIndex, updateWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { matchesConfidentialInputPath, readActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
-import { WorkflowArtifactRevisionV1Schema, WorkflowDefinitionCaptureProvenanceV1Schema, WorkflowDefinitionMetadataV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { WorkflowArtifactRevisionV1Schema, WorkflowDefinitionMetadataV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { WorkflowDefinitionEditabilityV1Schema } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
-import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, WorkflowDraftBlockSchema, WorkflowDefinitionBaseSchema } from '@happier-dev/protocol/workflows/workflowV1';
+import { WorkflowStoreAdoptInputV1Schema, WorkflowStoreApplyInputV1Schema, WorkflowStoreSetupV1Schema } from '@happier-dev/protocol/workflows/workflowStoreActionsV1';
+import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, WorkflowDraftBlockSchema, WorkflowDefinitionBaseSchema, type WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { readServerAccountScopeOwnerLifetime, serverAccountScopeKeySuffix, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
@@ -25,21 +33,45 @@ export type WorkflowEditorSnapshot = Readonly<Omit<z.infer<typeof WorkflowDraftS
 const draftSchema = z.extend(z.omit(WorkflowDefinitionBaseSchema, { version: true, blocks: true, onRunFailure: true, alwaysAtEnd: true }), {
     draftId: z.string(),
     name: z.string(),
-    inputs: z._default(z.array(z.safeExtend(WorkflowInputDefinitionSchema, { name: z.string() })), []),
+    inputs: z._default(z.array(z.safeExtend(WorkflowInputDefinitionSchema, {
+        name: z.string(),
+        unresolvedDefaultText: z.optional(z.string()),
+    })), []),
     roles: z.optional(z.array(WorkflowDraftRoleV1Schema)),
     blocks: z.array(WorkflowDraftBlockSchema),
     onRunFailure: z.optional(z.array(WorkflowDraftBlockSchema)),
     alwaysAtEnd: z.optional(z.array(WorkflowDraftBlockSchema)),
     editability: z.optional(WorkflowDefinitionEditabilityV1Schema),
-    captureProvenance: z.optional(WorkflowDefinitionCaptureProvenanceV1Schema),
+    captureProvenance: WorkflowDefinitionMetadataV1Schema.shape.captureProvenance,
+    sessionCaptureProvenance: WorkflowDefinitionMetadataV1Schema.shape.sessionCaptureProvenance,
     storeCopy: WorkflowDefinitionMetadataV1Schema.shape.storeCopy,
+    storeBundle: z.optional(z.object({
+        source: WorkflowStoreAdoptInputV1Schema.shape.source,
+        memberIds: WorkflowStoreSetupV1Schema.shape.memberIds,
+        promptIds: WorkflowStoreSetupV1Schema.shape.promptIds,
+        update: z.optional(z.omit(WorkflowStoreApplyInputV1Schema, { setup: true })),
+    })),
 });
+
+const omittedActionInputSchema = z.object({
+    blockId: z.string(),
+    actionId: z.string(),
+    // Older drafts only knew that some values were omitted.
+    fields: z.nullable(z.array(z.string())),
+});
+type OmittedActionInput = z.infer<typeof omittedActionInputSchema>;
+type ActionBlock = Extract<WorkflowBlock, { kind: 'action' }>;
 
 const recordSchema = z.object({
     version: z.literal(1),
     baseRevision: z.nullable(WorkflowArtifactRevisionV1Schema),
+    // Absent keeps the New route's default. Null is an explicit choice of Yours.
+    createOwnerTeamId: z.optional(z.nullable(TeamPrincipalRefV1Schema.shape.teamId)),
     // Absent if the person did not edit the trigger set. Its current rows stay server-owned.
     triggerBaseRevision: z.optional(z.nullable(z.number())),
+    pendingComputerRunId: z.optional(z.string()),
+    pendingComputerRunPlace: z.optional(WorkflowRunsOnTargetV1Schema),
+    pendingComputerRunDefaults: z.optional(WorkflowDefaultsV1Schema),
     snapshot: z.extend(WorkflowDraftSettingsV1Schema, {
         draft: draftSchema,
         incompleteTriggers: z.object({
@@ -48,16 +80,27 @@ const recordSchema = z.object({
         }),
     }),
     omittedPrivateValues: z.boolean(),
+    omittedOtherPrivateValues: z.optional(z.boolean()),
+    omittedActionInputs: z.optional(z.array(omittedActionInputSchema)),
 });
 
 export type WorkflowDeviceDraft = Readonly<{
     baseRevision: z.infer<typeof WorkflowArtifactRevisionV1Schema> | null;
+    createOwnerTeamId?: string | null;
     triggerBaseRevision?: number | null;
+    pendingComputerRunId?: string;
+    pendingComputerRunPlace?: z.infer<typeof WorkflowRunsOnTargetV1Schema>;
+    pendingComputerRunDefaults?: WorkflowEditorDraft['defaults'];
     snapshot: WorkflowEditorSnapshot;
+    omittedActionInputs?: readonly OmittedActionInput[];
+    omittedOtherPrivateValues?: boolean;
 }>;
 type StoredDraft = WorkflowDeviceDraft & Readonly<{ omittedPrivateValues: boolean }>;
 
 export const WORKFLOW_DEVICE_DRAFT_PREFIX = 'workflow-device-draft:';
+
+const seriesActionId = formatQualifiedPluginActionId(WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1);
+const seriesViewRefSchema = AnalyticsViewSeriesInputV1Schema.jsonSchema.properties?.viewRef;
 
 function decode(raw: string | undefined): StoredDraft | null {
     if (raw === undefined) return null;
@@ -73,44 +116,141 @@ function decode(raw: string | undefined): StoredDraft | null {
     };
 }
 
+function readActionInputRetention(actionId: string) {
+    const spec = findActionSpec(actionId);
+    const confidential = spec ? readActionSecretInputPaths(spec, {}, { includeInactive: true }).map(path => path.split('.')) : [];
+    const protectsAllLiterals = spec === undefined || spec.approvalInputCustody === 'live_only';
+    const keep = (field: string, binding: ActionBlock['input'][string]): boolean =>
+        isWorkflowActionReferenceBinding(binding)
+        // Plugin discovery does not expose every confidential path. The bundled series
+        // contract declares this closed, pinned resource reference.
+        || (actionId === seriesActionId && field === 'viewRef' && binding.kind === 'literal'
+            && seriesViewRefSchema !== undefined
+            && validateExecutionRunProfileResult(binding.value, { kind: 'json', schema: seriesViewRefSchema }).ok)
+        || (!protectsAllLiterals
+            && !confidential.some(path => matchesConfidentialInputPath(path.slice(0, 1), [field])));
+    return { keep, protectsAllLiterals };
+}
+
+function readSameAction(block: WorkflowBlock | undefined, actionId: string): ActionBlock | undefined {
+    return block?.kind === 'action' && block.actionId === actionId ? block : undefined;
+}
+
+function readMissingActionInputs(draft: WorkflowEditorDraft, omissions: readonly OmittedActionInput[]) {
+    if (omissions.length === 0) return [];
+    const { blocksById } = getWorkflowDraftBlockIndex(draft);
+    return omissions.flatMap(omitted => {
+        const block = readSameAction(blocksById.get(omitted.blockId), omitted.actionId);
+        if (!block) return [];
+        const fields = omitted.fields?.filter(field => !Object.hasOwn(block.input, field)) ?? null;
+        return fields?.length === 0 ? [] : [{ ...omitted, fields }];
+    });
+}
+
+export function hasMissingRecoveredActionInputs(draft: WorkflowEditorDraft, basis: WorkflowDeviceDraft): boolean {
+    return readMissingActionInputs(draft, basis.omittedActionInputs ?? []).length > 0;
+}
+
+/** Reads omitted bindings only from the Home revision this device draft was based on. */
+export function restoreDeviceDraftActionInputs(recovered: StoredDraft, saved: WorkflowEditorDraft | null, sameRevision: boolean): StoredDraft {
+    if (!recovered.omittedPrivateValues) return recovered;
+    let { draft } = recovered.snapshot;
+    const savedBlocks = saved === null ? undefined : getWorkflowDraftBlockIndex(saved).blocksById;
+    const omissions = recovered.omittedActionInputs ?? walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(draft)).flatMap<OmittedActionInput>(block => {
+        if (block.kind !== 'action') return [];
+        const savedBlock = readSameAction(savedBlocks?.get(block.id), block.actionId);
+        const { keep, protectsAllLiterals } = readActionInputRetention(block.actionId);
+        if (!savedBlock || !sameRevision) {
+            // A legacy record has no field names for unsaved inputs. An Action whose
+            // literal inputs could all be omitted must be replaced or discarded.
+            return protectsAllLiterals ? [{ blockId: block.id, actionId: block.actionId, fields: null }] : [];
+        }
+        const fields = Object.entries(savedBlock.input).filter(([field, binding]) => !keep(field, binding)).map(([field]) => field);
+        return [{ blockId: block.id, actionId: block.actionId, fields }];
+    });
+
+    for (const omitted of readMissingActionInputs(draft, omissions)) {
+        const savedBlock = sameRevision ? readSameAction(savedBlocks?.get(omitted.blockId), omitted.actionId) : undefined;
+        if (!savedBlock || omitted.fields === null) continue;
+        const restored = Object.fromEntries(omitted.fields
+            .filter(field => Object.hasOwn(savedBlock.input, field))
+            .map(field => [field, savedBlock.input[field]]));
+        if (Object.keys(restored).length === 0) continue;
+        draft = updateWorkflowBlock(draft, omitted.blockId, block => {
+            const action = readSameAction(block, omitted.actionId);
+            return action ? { ...action, input: { ...action.input, ...restored } } : block;
+        });
+    }
+    const omittedActionInputs = readMissingActionInputs(draft, omissions);
+    // Older records cannot distinguish other omissions from Action inputs.
+    const omittedOtherPrivateValues = recovered.omittedOtherPrivateValues ?? recovered.omittedPrivateValues;
+    return {
+        ...recovered,
+        omittedActionInputs,
+        omittedOtherPrivateValues,
+        omittedPrivateValues: omittedActionInputs.length > 0 || omittedOtherPrivateValues,
+        snapshot: { ...recovered.snapshot, draft },
+    };
+}
+
 function encode(draft: WorkflowDeviceDraft): string {
     const { draft: definition, triggers, incompleteTriggers } = draft.snapshot;
-    let omittedPrivateValues = false;
+    const omittedActionInputs = new Map(readMissingActionInputs(definition, draft.omittedActionInputs ?? [])
+        .map(omitted => [omitted.blockId, omitted]));
+    let omittedOtherPrivateValues = draft.omittedOtherPrivateValues ?? false;
     // Mark the typed holders only. A JSON default or binding can have the same keys and shape.
     const replacements = new WeakMap<object, { key: string; value: unknown }>();
-    const omitField = (holder: object, key: string, original: object | undefined, value: unknown) => {
+    const omitField = (holder: object, key: string, original: unknown, value: unknown) => {
         if (original === undefined) return;
-        if (Object.keys(original).length > 0) omittedPrivateValues = true;
+        if (original !== null && (typeof original !== 'object' || Object.keys(original).length > 0)) omittedOtherPrivateValues = true;
         replacements.set(holder, { key, value });
     };
 
     omitField(definition.defaults, 'environmentVariables', definition.defaults.environmentVariables, undefined);
+    const pendingDefaults = draft.pendingComputerRunDefaults;
+    if (pendingDefaults) omitField(pendingDefaults, 'environmentVariables', pendingDefaults.environmentVariables, undefined);
     for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))) {
         if ('execution' in block && block.execution !== undefined) {
             omitField(block.execution, 'environmentVariables', block.execution.environmentVariables, undefined);
         }
         if (block.kind === 'action') {
-            const spec = findActionSpec(block.actionId);
-            const confidential = spec ? readActionSecretInputPaths(spec, {}, { includeInactive: true }).map(path => path.split('.')) : [];
-            const input = Object.fromEntries(Object.entries(block.input).filter(([field, binding]) => {
-                // Plugin discovery does not expose every declared confidential path. Preserve
-                // reference bindings, and require raw values to be supplied again.
-                const keep = isWorkflowActionReferenceBinding(binding)
-                    || (spec !== undefined && spec.approvalInputCustody !== 'live_only'
-                        && !confidential.some(path => matchesConfidentialInputPath(path.slice(0, 1), [field])));
-                if (!keep) omittedPrivateValues = true;
-                return keep;
-            }));
-            replacements.set(block, { key: 'input', value: input });
+            const { keep } = readActionInputRetention(block.actionId);
+            const retained = [];
+            const omitted = omittedActionInputs.get(block.id);
+            const fields = new Set(omitted?.fields ?? []);
+            for (const [field, binding] of Object.entries(block.input)) {
+                if (keep(field, binding)) retained.push([field, binding] as const);
+                else fields.add(field);
+            }
+            if (fields.size > 0 || omitted?.fields === null) {
+                omittedActionInputs.set(block.id, {
+                    blockId: block.id, actionId: block.actionId, fields: omitted?.fields === null ? null : [...fields],
+                });
+            }
+            replacements.set(block, { key: 'input', value: Object.fromEntries(retained) });
         }
     }
 
-    for (const row of triggers.rows) {
-        // Restore a saved row's definition from the Home. A new private row requires setup again.
-        if (row.trigger?.kind === 'pluginEvent' && Object.keys(row.trigger.sourceConfig).length > 0) {
-            omitField(row, 'trigger', row.trigger.sourceConfig, null);
+    const eventsRequiringSetup: WorkflowTriggerIncomplete['pending'][number][] = [];
+    const rows = triggers.rows.filter(row => {
+        const trigger = row.trigger;
+        if (trigger?.kind !== 'pluginEvent' || !('sourceConfig' in trigger)
+            || !trigger.sourceConfig || Object.keys(trigger.sourceConfig).length === 0) return true;
+        if (row.identity.triggerId !== undefined) {
+            // Recover a saved row's private setup from the Home.
+            omitField(row, 'trigger', trigger.sourceConfig, null);
+            return true;
         }
-    }
+        // A new private Event has no saved setup to recover. Keep it as a pending row.
+        const { pluginId, localId } = trigger.eventRef;
+        eventsRequiringSetup.push({
+            clientId: row.identity.clientId,
+            enabled: row.enabled,
+            when: { kind: 'pluginEvent', value: null, eventRef: { pluginId, localId } },
+        });
+        omittedOtherPrivateValues = true;
+        return false;
+    });
     const omitWhenSetup = (when: TriggerWhenValue) => {
         if (when.kind === 'pluginEvent' && when.value) {
             omitField(when.value, 'sourceConfig', when.value.sourceConfig, {});
@@ -126,7 +266,14 @@ function encode(draft: WorkflowDeviceDraft): string {
     }
     for (const when of Object.values(incompleteTriggers.edits)) omitWhenSetup(when);
 
-    return JSON.stringify({ version: 1, ...draft, omittedPrivateValues }, function (this: object, key, value: unknown) {
+    const snapshot = eventsRequiringSetup.length === 0 ? draft.snapshot : {
+        ...draft.snapshot,
+        triggers: { ...triggers, rows },
+        incompleteTriggers: { ...incompleteTriggers, pending: [...incompleteTriggers.pending, ...eventsRequiringSetup] },
+    };
+    const omittedPrivateValues = omittedActionInputs.size > 0 || omittedOtherPrivateValues;
+    const record = { version: 1, ...draft, snapshot, omittedPrivateValues, omittedOtherPrivateValues, omittedActionInputs: [...omittedActionInputs.values()] };
+    return JSON.stringify(record, function (this: object, key, value: unknown) {
         const replacement = replacements.get(this);
         return replacement?.key === key ? replacement.value : value;
     });
@@ -198,9 +345,19 @@ export function useWorkflowDeviceDraft(lifetime: ServerAccountScopeLifetime | nu
         }
         return next;
     }, [account, destination, key]);
+    const canRestore = React.useCallback((draft: WorkflowDeviceDraft): boolean => {
+        if (key === null || !account?.isCurrent()) return false;
+        try {
+            const stored = getPersistenceStorage().getString(key);
+            return stored === encode(draft) && decode(stored)?.omittedPrivateValues === false;
+        } catch {
+            return false;
+        }
+    }, [account, key]);
     return {
         key,
         moveTo,
+        canRestore,
         recovered: read.draft === discardedRecovery ? null : read.draft,
         failed: read.failed || (key !== null && writeFailedKey === key),
         write,

@@ -35,3 +35,16 @@ export async function isWorkflowRunHeldForGuestInTx(tx: Tx, params: Readonly<{
         && (await readActiveMachineAdmissionInTx(tx, { actorAccountId: params.accountId, machineId }))?.installationId === installationId
         && await hasOtherComputerSignIn(tx, params.accountId, machineId, run.createdAt);
 }
+
+/** A placed guest Run needs the current grant before pickup. A begun Run keeps its placement. */
+export async function readPressedWorkflowPickupRefusalInTx(tx: Tx, params: Readonly<{
+    accountId: string; custodianAccountId: string; machineId: string; installationId: string;
+    checkpointEnvelope: string | null;
+}>): Promise<'target_unavailable' | null> {
+    if (params.accountId === params.custodianAccountId || params.checkpointEnvelope !== null) return null;
+    const admission = await readActiveMachineAdmissionInTx(tx, {
+        actorAccountId: params.accountId, machineId: params.machineId,
+    });
+    return admission?.installationId === params.installationId && admission.custodianAccountId === params.custodianAccountId
+        ? null : 'target_unavailable';
+}

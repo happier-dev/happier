@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderHook, flushHookEffects } from '@/dev/testkit';
 import { DaemonMcpServersPreviewRequestSchema } from '@happier-dev/protocol/mcp/servers/previewV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { createSessionOwnerMetadataV1, createPlainSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -12,14 +13,19 @@ import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessio
 import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import type { SessionCapabilitySelectionV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
-import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
-import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1, sealPromptLibraryContentV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogV1Schema, sealMcpServerCatalogContentV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { SpawnCapabilitiesPreviewOutputV1Schema } from '@happier-dev/protocol/actions/specs/sessionCapabilities';
 import { EPHEMERAL_RUNNER_UNMATERIALIZED_MACHINE_ID_V1 } from '@happier-dev/protocol/ephemeralRunner/runnerMcpMaterial';
+
+import type { AccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createE2eeAccountScopedStorageFixture, createSealingLegacyAccountEncryptionCurrentnessFixture,
+    PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 
 const homes = createHomeGovernanceHarness();
 const httpBoundary = { ...homes, request: createSessionReadBatchFetchBoundary(homes.request) };
@@ -52,7 +58,7 @@ describe('useNewSessionCapabilities', () => {
         transport.mockReset();
         transport.mockResolvedValue(previewResponse);
     });
-    async function seedPortableCatalogs(enabled = true) {
+    async function seedPortableCatalogs(enabled = true, storage: AccountScopedStorageContext = PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE) {
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
         const account = await captureLazyActionAccountContext(serverId);
         let skillId: string;
@@ -65,11 +71,14 @@ describe('useNewSessionCapabilities', () => {
         const rules = createPromptLibraryCatalogBoundary({ records: [{ key: 'skill-rules', value: { v: 1, rules: [{
             id: 'review-everywhere', skillId, target: { t: 'allMachines' }, enabled, createdAt: 1, updatedAt: 1,
         }] } }] });
-        homes.answer(serverId, PROMPT_LIBRARY_ROWS_ROUTE_V1, { select: async () => ({ body: await (await rules.handle(PROMPT_LIBRARY_ROWS_ROUTE_V1))!.json() }) });
+        const record = rules.read('skill-rules');
+        homes.answer(serverId, PROMPT_LIBRARY_ROWS_ROUTE_V1, { body: { status: 'listed', rows: [
+            { key: record.key, revision: 1, content: sealPromptLibraryContentV1({ ...storage, record }) },
+        ] } });
         const catalog = McpServerCatalogV1Schema.parse({ v: 1, servers: [{ id: 'server-portable', name: 'portable',
             transport: 'stdio', stdio: { command: 'portable-mcp', args: [] }, env: {}, createdAt: 1, updatedAt: 1 }],
-            bindings: [{ id: 'portable-everywhere', serverId: 'server-portable', target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 1 }] });
-        homes.answer(serverId, MCP_SERVER_CATALOG_ROWS_ROUTE_V1, { body: { status: 'present', revision: 1, content: { t: 'plain', v: catalog } } });
+            bindings: [{ id: 'portable-everywhere', serverId: 'server-portable', target: { t: 'allMachines' }, enabled, createdAt: 1, updatedAt: 1 }] });
+        homes.answer(serverId, MCP_SERVER_CATALOG_ROWS_ROUTE_V1, { body: { status: 'present', revision: 1, content: sealMcpServerCatalogContentV1({ ...storage, catalog }) } });
         transport.mockClear();
         return skillId;
     }
@@ -90,6 +99,73 @@ describe('useNewSessionCapabilities', () => {
                 plan: { plan: 'none', items: [], nativeDisables: [], diagnostics: [] } },
             applyTiming: { mcp: { t: 'session_not_running' }, skills: { t: 'session_not_running' } } });
         expect(transport.mock.calls.some(([input]) => isPreviewRequest(input))).toBe(false);
+    });
+
+    it.each([
+        { machineId: null, agentId: 'codex' },
+        { machineId: 'shared-machine', agentId: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1.localId },
+    ])('offers an encrypted Account’s own draft selections with Machine $machineId and Agent $agentId', async ({ machineId, agentId }) => {
+        const accountId = 'workflow-author';
+        const homeId = 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z';
+        const secret = new Uint8Array(32).fill(17);
+        const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+            secret: encodeBase64(secret, 'base64url') };
+        serverId = await homes.addHome({ name: 'Author Home', serverUrl: 'https://encrypted-author.test',
+            serverIdentityId: homeId, accountId, currentAccount: true, accountEncryptionMode: 'e2ee', credentials });
+        homes.answer(serverId, '/v1/account/encryption/currentness', {
+            body: await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId, accountId }),
+        });
+        const skillId = await seedPortableCatalogs(false, createE2eeAccountScopedStorageFixture(credentials));
+        transport.mockImplementation(async request => {
+            if (!isPreviewRequest(request)) throw Error('Unexpected Machine request');
+            expect(DaemonMcpServersPreviewRequestSchema.parse(request.payload)).toMatchObject({ machineId: 'shared-machine', agentId });
+            // Serialized Machine handler refusal from the custodian-only preview endpoint.
+            return { error: 'MCP execution cannot use the current requester transport', errorCode: 'agent_isolation_unavailable' };
+        });
+
+        const { useNewSessionCapabilitiesPopover } = await import('@/components/sessions/capabilities/useSessionCapabilitiesPopover');
+        const renderDraft = (portableOnly: boolean) => renderHook(() => {
+            const [selection, setSelection] = React.useState<SessionCapabilitySelectionV1>({});
+            return { selection, ...useNewSessionCapabilitiesPopover({
+                machineId, directory: machineId ? '/repo' : '', agentId, targetServerId: serverId,
+                portableOnly, selection, setSelection,
+            }, { rules: () => [], mcpStatus: () => [], skillStatus: () => [],
+                names: { machineName: id => id, projectName: key => key, agentName: id => id,
+                    agentNames: ids => ids, folderLabel: (_machineId, root) => root } }) };
+        });
+        const expected = expect.arrayContaining([
+            expect.objectContaining({ kind: 'skill', id: skillId, readOnlyReason: null }),
+            expect.objectContaining({ kind: 'mcp_server', id: 'server-portable', readOnlyReason: null }),
+        ]);
+
+        // The known-good Account preview proves these encrypted source rows can be opened.
+        const portable = await renderDraft(true);
+        await act(async () => portable.getCurrent().demandPreview());
+        await vi.waitFor(() => expect(portable.getCurrent().model.addItems, portable.getCurrent().error ?? '').toEqual(expected));
+        await portable.unmount();
+        transport.mockClear();
+
+        const hook = await renderDraft(false);
+        await act(async () => hook.getCurrent().demandPreview());
+        await vi.waitFor(() => {
+            expect(hook.getCurrent().model.state).toBe(machineId ? 'error' : 'ready');
+            expect(hook.getCurrent().error).toBe(machineId ? 'agent_isolation_unavailable' : null);
+            expect(hook.getCurrent().model.addItems).toEqual(expected);
+            expect(hook.getCurrent().model.accountPreview).toMatchObject({
+                machineError: machineId ? 'agent_isolation_unavailable' : null,
+                machineSelected: machineId !== null,
+            });
+            expect(hook.getCurrent().model.groups.find(group => group.kind === 'skills')?.nativeRow).toBeNull();
+        });
+        expect(transport.mock.calls.some(([request]) => isPreviewRequest(request))).toBe(machineId !== null);
+        await act(async () => {
+            hook.getCurrent().setItem('skill', skillId, 'on');
+            hook.getCurrent().setItem('mcp_server', 'server-portable', 'on');
+        });
+        expect(hook.getCurrent().selection).toMatchObject({
+            skills: { forceIncludeSkillIds: [skillId] }, mcp: { forceIncludeServerIds: ['server-portable'] },
+        });
+        await hook.unmount();
     });
 
     it('demands a full temporary-computer draft preview and refreshes skill overrides through the same Action', async () => {

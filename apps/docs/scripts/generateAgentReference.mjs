@@ -18,13 +18,8 @@
  * a reader comparing this table against what they see should find the same
  * vocabulary, not a paraphrase of it.
  *
- * One field is deliberately absent. `supportsPlanMode` is derived in
- * `advancedModes.ts` as `semantics === 'agent-modes'`, so it reads `false` for
- * Codex — but Codex does have a plan mode, reached through ACP policy presets
- * discovered at runtime. The flag means "Happier surfaces its own plan-mode
- * control", not "this agent has no plan mode", and rendering it as a capability
- * states the opposite of the truth. The mode columns below describe where an
- * agent's modes come from instead, which is the fact the flag was standing in for.
+ * The mode columns describe where each Agent's modes come from.
+ * Codex exposes Plan mode through ACP policy presets discovered at runtime.
  *
  * Regenerate with `pnpm --dir apps/docs run generate:reference`.
  */

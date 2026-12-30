@@ -26,10 +26,8 @@ import {
   TELEMETRY_WIDGET_RANGE_MS,
   formatTelemetryMetric,
   formatTelemetryRoute,
-  intervalMetricValue,
-  readMetricValue,
+  readTelemetryWidgetFigure,
   readTelemetryWidgetInputs,
-  readTelemetryWidgetSeries,
   telemetryWidgetComparedMeasure,
   telemetryWidgetMeasure,
   type TelemetryWidgetRangeV1,
@@ -47,7 +45,7 @@ import {
   TelemetryWidgetStale,
   TelemetryWidgetState,
 } from './telemetryWidgetParts.js';
-import { telemetryComparisonReasons } from '../comparisonReasons.js';
+import { translatedTelemetryComparisonReasons } from '../comparisonReasons.js';
 import { funnelConversionRate } from '../../analytics/funnels.js';
 
 const TEST_ID = 'telemetry.metric';
@@ -65,6 +63,7 @@ function rangeLabel(range: TelemetryWidgetRangeV1, text: Translate): string {
 type MetricRead = Readonly<{
   value: number | null;
   series: HappierSeries | null;
+  latestMeasuredInterval?: boolean;
   compare: Promise<TelemetryWidgetComparison> | null;
 }>;
 
@@ -159,6 +158,7 @@ function TelemetryFiniteMetric({ inputs, metric }: Readonly<{ inputs: WidgetInpu
     windowMs: TELEMETRY_WIDGET_RANGE_MS[range],
     surface,
     readKey: JSON.stringify([metric.value, route]),
+    requiresMetrics: metric.source === 'capture',
     read: async (reader) => {
       if (metric.source === 'funnel') {
         const funnel = await reader.funnel();
@@ -170,11 +170,7 @@ function TelemetryFiniteMetric({ inputs, metric }: Readonly<{ inputs: WidgetInpu
       const compared = telemetryWidgetComparedMeasure(metric.value, route);
       // Keep the comparison on the same aborted read, with an independent settlement.
       const compare = compared === null ? null : reader.compare(service, compared);
-      return {
-        value: readMetricValue(metric.value, read),
-        series: readTelemetryWidgetSeries(read, metric.value, intervalMetricValue(metric.value)),
-        compare,
-      };
+      return { ...readTelemetryWidgetFigure(metric.value, read), compare };
     },
   });
   return <TelemetryMetricContent inputs={inputs} state={state} caption={caption} retry={retry} />;
@@ -200,6 +196,7 @@ function TelemetryMetricContent({ inputs, state, caption, retry }: Readonly<{
     const room = Math.max(LINE_HEIGHT, Math.floor(event.nativeEvent.layout.height));
     setLineHeight((previous) => (previous === room ? previous : room));
   }, []);
+  const series = state.kind === 'ready' && show !== 'number' ? state.data.series : null;
   const compare = state.kind === 'ready' ? state.data.compare : null;
   const [settled, setSettled] = React.useState<{
     read: Promise<TelemetryWidgetComparison>;
@@ -216,7 +213,9 @@ function TelemetryMetricContent({ inputs, state, caption, retry }: Readonly<{
   const comparisonState = settled?.read === compare ? settled.comparison : null;
   const comparisonResult = comparisonState?.kind === 'ready' ? comparisonState.result : null;
   const before = comparisonResult?.status === 'comparable' ? comparisonResult.before?.measurements?.value ?? null : null;
-  const comparison = before === null ? null
+  const figureCaption = state.kind === 'ready' && state.data.latestMeasuredInterval
+    ? text('plugins.telemetry.widgets.latestMeasuredInterval', 'Latest measured interval')
+    : before === null ? null
     : text('plugins.telemetry.widgets.metric.beforeDeploy', 'was {value} before the last deploy')
       .replace('{value}', formatTelemetryMetric(metric.value, before, locale));
   return (
@@ -228,24 +227,24 @@ function TelemetryMetricContent({ inputs, state, caption, retry }: Readonly<{
         line={[rangeLabel(range, text)]}
       />
       {state.kind !== 'ready' ? (
-        <TelemetryWidgetState state={state} retry={retry} testID={TEST_ID} />
+        <TelemetryWidgetState state={state} retry={retry} testID={TEST_ID} heap={metric.value === 'heap'} />
       ) : (
         <>
           <TelemetryWidgetStale state={state} retry={retry} testID={TEST_ID} />
-          {show === 'chart' ? null : (
+          {show === 'chart' && series !== null ? null : (
             <HappierDataMetric
               theme={theme}
               size="stat"
               label={label}
               testID={`${TEST_ID}.value`}
               value={formatTelemetryMetric(metric.value, state.data.value, locale)}
-              {...(comparison === null ? {} : { caption: comparison })}
+              {...(figureCaption === null ? {} : { caption: figureCaption })}
             />
           )}
           {comparisonResult?.status === 'inconclusive' ? (
             <Stack gap="none" testID={`${TEST_ID}.comparison.inconclusive`}>
               <Text tone="secondary" value={text('plugins.telemetry.comparison.inconclusive', 'Deployment comparison inconclusive')} />
-              {telemetryComparisonReasons(comparisonResult.reasons, (key, fallback) => text(`plugins.telemetry.comparison.${key}`, fallback))
+              {translatedTelemetryComparisonReasons(comparisonResult.reasons, text)
                 .map(reason => <Text key={reason} tone="secondary" value={reason} />)}
             </Stack>
           ) : null}
@@ -255,18 +254,14 @@ function TelemetryMetricContent({ inputs, state, caption, retry }: Readonly<{
               description={comparisonState.failure.message} details={comparisonState.failure.code} onRetry={retry} />
           ) : null}
           {/* The line takes the room under the figure, as the Machine metric's chart fills its card (lab p7Surfaces home). */}
-          {metric.source === 'funnel' && show === 'chart' ? (
-            <Text tone="secondary" value={text(
-              'plugins.telemetry.widgets.metric.funnelNoTrend',
-              'Funnel conversion is available as a number.',
-            )} />
-          ) : show === 'number' || metric.source === 'funnel' ? null : (
+          {series === null ? null : (
             <Stack grow justify="flex-end" gap="none" onLayout={onLineRoomLayout}>
               <TelemetryWidgetLine
-                series={state.data.series}
+                series={series}
                 variant="area"
                 height={lineHeight}
                 testID={`${TEST_ID}.line`}
+                reading={show === 'chart' ? { label, formatValue: value => formatTelemetryMetric(metric.value, value, locale) } : undefined}
               />
             </Stack>
           )}

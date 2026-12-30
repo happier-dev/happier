@@ -3,6 +3,7 @@ import { ShowTurnStepsContext } from '../messageActions/useCommittedMessageActio
 import { Platform } from 'react-native';
 import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
+import { readDocumentFocusReturnTarget, type FocusReturnTarget } from '@/keyboard/focusReturn';
 import { TranscriptOriginSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import type { ExternalSessionOperationSharedPresentationV1 } from '@happier-dev/protocol/sessions/external/operationV1';
 
@@ -26,6 +27,7 @@ import {
     ToolCallsGroupUnitRowFrame,
 } from '@/components/sessions/transcript/toolCalls/units/toolCallsGroupChrome';
 import { PendingMessagesTranscriptBlock } from '@/components/sessions/pending/PendingMessagesTranscriptBlock';
+import { PendingUserActionColumn } from './PendingUserActionColumn';
 import { UserActionPromptCard } from '@/components/tools/shell/userActions/UserActionPromptCard';
 import { ToolCallsGroupRowWithSessionCommon } from '@/components/sessions/transcript/toolCalls/ToolCallsGroupRow';
 import { ToolCallsGroupUnitHeaderRowWithSessionCommon } from '@/components/sessions/transcript/toolCalls/units/ToolCallsGroupUnitHeaderRow';
@@ -100,7 +102,7 @@ export type TranscriptItemRendererDeps = Readonly<{
     props: ChatListInternalProps;
     /** The space after a run row, decided from its neighbour; `null` for a row that draws its own band. */
     resolveRunRowTrailingGapPx: (itemId: string) => number | null;
-    /** The row sits in an open plan step's body (`buildTranscriptFoldBodyRowIds`). */
+    /** The row sits in an open plan step's body (`buildTranscriptFoldBodyHeaders`). */
     resolveRowInFoldBody?: (itemId: string) => boolean;
     resolveThinkingExpanded: (messageId: string) => boolean;
     /** Stable, mounted transcript viewport target for operation cards that retire themselves. */
@@ -206,15 +208,18 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
     const pendingExternalSessionOperationFocusTransitionRef = React.useRef<Readonly<{
         itemId: string;
         kind: ExternalSessionOperationFocusTransitionKind;
+        origin: FocusReturnTarget;
         sessionId: string;
     }> | null>(null);
     const armExternalSessionOperationFocusTransition = React.useCallback((
         itemId: string,
         kind: ExternalSessionOperationFocusTransitionKind,
+        origin?: FocusReturnTarget,
     ) => {
         pendingExternalSessionOperationFocusTransitionRef.current = {
             itemId,
             kind,
+            origin,
             sessionId,
         };
     }, [sessionId]);
@@ -236,17 +241,20 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
         }
         const currentItem = listData.find((item) => item.id === transition.itemId) ?? null;
         const cardRetired = currentItem === null || currentItem.kind !== 'external-session-operation';
-        const cardReplaced = transition.kind !== 'dismiss'
+        const cardTransitioned = transition.kind !== 'dismiss'
             && currentItem?.kind === 'external-session-operation'
             && (
                 transition.kind === 'check_again'
-                    ? currentItem.progress !== null
+                    ? currentItem.progress !== null || onCheckAgainExternalSessionOperation === null
                     : currentItem.progress === null
             );
-        if (!cardRetired && !cardReplaced) return;
+        if (!cardRetired && !cardTransitioned) return;
         pendingExternalSessionOperationFocusTransitionRef.current = null;
+        const activeTarget = typeof document === 'undefined' ? null : readDocumentFocusReturnTarget(document);
+        // A virtualized cell can still hold its retiring control when the row model commits.
+        if (activeTarget !== null && activeTarget !== transition.origin) return;
         returnFocusToTranscriptViewport();
-    }, [listData, returnFocusToTranscriptViewport, sessionId]);
+    }, [listData, onCheckAgainExternalSessionOperation, returnFocusToTranscriptViewport, sessionId]);
     const operationMachineId =
         externalSessionOperationOwnerTarget?.machineId ?? null;
     const operationServerId =
@@ -286,15 +294,16 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
         checkAgain: () => Promise<boolean>,
     ) => {
         // The row host owns the armed focus transition for this activation: the
-        // card only reports the press. A settled attempt that neither retired
-        // nor replaced the control must disarm, or a later unrelated revision
-        // would move focus the reader's action never caused. A successful read
-        // keeps the arm: the layout effect above fires it on the exact card
-        // replacement before this finally runs.
+        // card only reports the press. A settled attempt that leaves its
+        // control in place must disarm, or a later unrelated revision would
+        // move focus the reader's action never caused. A successful read keeps
+        // the arm for the layout effect above to consume when the card hydrates
+        // or its Check Again control disappears.
+        let checkAgainSucceeded = false;
         try {
-            await checkAgain();
+            checkAgainSucceeded = await checkAgain();
         } finally {
-            clearExternalSessionOperationFocusTransition(itemId, 'check_again');
+            if (!checkAgainSucceeded) clearExternalSessionOperationFocusTransition(itemId, 'check_again');
         }
     }, [clearExternalSessionOperationFocusTransition]);
     const invokeExternalSessionOperationAction = React.useCallback(async (
@@ -506,21 +515,23 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
         if (item.kind === 'pending-user-action') {
             return wrapTranscriptItemForAnchor(item, (
                 <TranscriptEnterWrapper id={item.id} createdAt={item.createdAt}>
-                    <UserActionPromptCard
-                        chrome="card"
-                        questionPresentation="transcript"
-                        request={item.request}
-                        location={null}
-                        sessionId={sessionId}
-                        serverId={sessionServerId ?? undefined}
-                        metadata={metadata}
-                        canApprovePermissions={transcriptInteraction.permissionDisabledReason === 'inactive'
-                            ? true
-                            : transcriptInteraction.canApprovePermissions}
-                        disabledReason={transcriptInteraction.permissionDisabledReason === 'inactive'
-                            ? undefined
-                            : transcriptInteraction.permissionDisabledReason}
-                    />
+                    <PendingUserActionColumn>
+                        <UserActionPromptCard
+                            chrome="card"
+                            questionPresentation="transcript"
+                            request={item.request}
+                            location={null}
+                            sessionId={sessionId}
+                            serverId={sessionServerId ?? undefined}
+                            metadata={metadata}
+                            canApprovePermissions={transcriptInteraction.permissionDisabledReason === 'inactive'
+                                ? true
+                                : transcriptInteraction.canApprovePermissions}
+                            disabledReason={transcriptInteraction.permissionDisabledReason === 'inactive'
+                                ? undefined
+                                : transcriptInteraction.permissionDisabledReason}
+                        />
+                    </PendingUserActionColumn>
                 </TranscriptEnterWrapper>
             ));
         }
@@ -574,8 +585,8 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                             sessionId={sessionId}
                             presentation={item.presentation}
                             onDismiss={onDismissExternalSessionOperation}
-                            onTranscriptOperationActionTransition={(kind) =>
-                                armExternalSessionOperationFocusTransition(item.id, kind)}
+                            onTranscriptOperationActionTransition={(kind, origin) =>
+                                armExternalSessionOperationFocusTransition(item.id, kind, origin)}
                             {...(onCheckAgainExternalSessionOperation
                                 ? {
                                     onCheckAgain: () =>
@@ -933,6 +944,8 @@ export type TranscriptItemsEdgeSlotsDeps = Readonly<{
     olderPaginationIsLoadingOlder: boolean;
     olderPaginationLoadFailed: boolean;
     olderPaginationCanContinue: boolean;
+    /** Nothing older exists: the first row is the conversation's first message. */
+    historyStartReached: boolean;
     onContinuationHeightChange?: (height: number) => void;
     onRetryOlderPagination: () => void;
     onContinueOlderPagination: () => void;
@@ -954,6 +967,7 @@ export function useTranscriptItemsEdgeSlots(deps: TranscriptItemsEdgeSlotsDeps) 
         olderPaginationIsLoadingOlder,
         olderPaginationLoadFailed,
         olderPaginationCanContinue,
+        historyStartReached,
         onContinuationHeightChange,
         onRetryOlderPagination,
         onContinueOlderPagination,
@@ -965,16 +979,18 @@ export function useTranscriptItemsEdgeSlots(deps: TranscriptItemsEdgeSlotsDeps) 
     } = deps;
     const loading = olderPaginationIsLoadingOlder || isLoadingOlder;
     const showHistory = !showFirstPaintPlaceholder && !loading;
+    const startOf = React.useMemo(() => showHistory && historyStartReached ? { sessionId, serverId: serverId ?? null } : null,
+        [historyStartReached, serverId, sessionId, showHistory]);
     const listHeaderNode = React.useMemo(() => (
         <>
-            <ListHeader />
+            <ListHeader startOf={startOf} />
             {showHistory && (olderPaginationLoadFailed
                 ? <OlderLoadRetryOverlay onRetry={onRetryOlderPagination} />
                 : olderPaginationCanContinue
                     ? <OlderLoadContinuationOverlay onContinue={onContinueOlderPagination} onHeightChange={onContinuationHeightChange} />
                     : null)}
         </>
-    ), [showHistory, olderPaginationLoadFailed, olderPaginationCanContinue, onRetryOlderPagination, onContinueOlderPagination, onContinuationHeightChange]);
+    ), [showHistory, startOf, olderPaginationLoadFailed, olderPaginationCanContinue, onRetryOlderPagination, onContinueOlderPagination, onContinuationHeightChange]);
     const listFooterNode = React.useMemo(() => (
         <ChatListFooterWithKeyboardInset
             serverId={serverId}

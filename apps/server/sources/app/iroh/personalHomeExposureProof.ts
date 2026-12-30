@@ -1,3 +1,4 @@
+import type { ServerConfigEnv } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { isAnonymousSignupExplicitlyDisabled } from '@/app/auth/authPolicy';
 import type { BoundServerListener } from '@/app/runtime/startupReceipt';
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
@@ -10,7 +11,7 @@ import { resolveConfiguredCanonicalServerUrl, resolveConfiguredPublicServerUrl }
  * signup policy. No synthetic signup request may create an Account during startup.
  */
 export function verifyPersonalHomeExposureProof(params: Readonly<{
-    env: NodeJS.ProcessEnv;
+    env: ServerConfigEnv;
     listener: BoundServerListener | null;
 }>): boolean {
     const { listener, env } = params;

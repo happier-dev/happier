@@ -51,7 +51,6 @@ export type ActionSettingsContributedAction = Readonly<{
     icon: string | null;
     surfaces: readonly string[];
     placementBindings?: readonly string[];
-    slash?: unknown;
     contributedAction?: ActionSettingsTargetSource['contributedAction'];
     resource?: true;
 }>;
@@ -270,7 +269,7 @@ export function contributionTargetSource(action: ActionSettingsContributedAction
         if (SUPPORTED_UI_PLACEMENTS.has(placement)) placements.push(placement as ActionUiPlacement);
     }
 
-    return { surfaces, placements, slash: action.slash, contributedAction: action.contributedAction };
+    return { surfaces, placements, contributedAction: action.contributedAction };
 }
 
 /** Declaration sections used for the selected Machine’s Action and Resource rows. */
@@ -296,7 +295,6 @@ export function buildActionSettingsContributedActions(
             icon: action.icon,
             surfaces: action.surfaces,
             placementBindings: action.placementBindings,
-            slash: action.slash,
             contributedAction: {
                 dangerLevel: action.dangerLevel,
                 ...(action.readOnly === undefined ? {} : { readOnly: action.readOnly }),

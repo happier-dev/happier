@@ -131,6 +131,34 @@ describe('buildWalkthroughReading', () => {
         expect(evidenceReads).toBe(0);
     });
 
+    it('keeps deferred file totals visible without assigning them to individual stops', () => {
+        const path = 'src/a.ts';
+        const shared = Array.from({ length: 10 }, (_, index) => `same ${index}`);
+        const patch = createTwoFilesPatch(path, path, ['old one', 'old two', ...shared, 'old end', ''].join('\n'),
+            [...Array.from({ length: 5 }, (_, index) => `new start ${index}`), ...shared,
+                ...Array.from({ length: 13 }, (_, index) => `new end ${index}`), ''].join('\n'));
+        const occurrences = parsePatch(patch)[0]!.hunks.map((hunk, position) => ({
+            id: `part-${position}`, alias: `c${position}`, path, position,
+            before: range(hunk.oldStart, hunk.oldLines), after: range(hunk.newStart, hunk.newLines),
+        }));
+        const file = { ...COMPARISON.inventory.files[0]!, occurrences };
+        const value = { ...WALKTHROUGH, stops: [{ ...WALKTHROUGH.stops[0]!, changeRefs: [occurrences[0]!.id] }],
+            otherChangeRefs: [occurrences[1]!.id] };
+        const read = (file: ScmComparison['inventory']['files'][number]) => buildWalkthroughReading(input({
+            comparison: { ...COMPARISON, inventory: { ...COMPARISON.inventory, files: [file] } },
+            walkthrough: { state: 'complete', value },
+        }));
+
+        const cold = read({ ...file, linesAdded: 18, linesRemoved: 3, evidence: { state: 'deferred', reason: 'Captured patch is read on demand.' } });
+        expect(cold.source).toMatchObject({ added: 18, removed: 3, linesKnown: true, unavailableCount: 0 });
+        expect(cold.inventory[0]).toMatchObject({ added: 18, removed: 3 });
+        expect(cold.others[0]).toMatchObject({ added: 18, removed: 3, deferred: true, unavailableReason: null });
+        expect(cold.stops[0]!.files[0]).toMatchObject({ added: 0, removed: 0, deferred: true, unavailableReason: null });
+        const warm = read({ ...file, evidence: { state: 'available', unifiedDiff: patch } });
+        expect(warm.source).toEqual(cold.source);
+        expect(warm.stops[0]!.files[0]).toMatchObject({ added: 5, removed: 2, unavailableReason: null });
+    });
+
     it.each(['stops', 'otherChanges'] as const)('keeps malformed captured evidence unavailable and out of complete totals in %s', (placement) => {
         const unifiedDiff = A_DIFF.replace('@@ -1,3 +1,4 @@', '@@ -1,30 +1,40 @@');
         const file = { ...COMPARISON.inventory.files[0]!, evidence: { state: 'available' as const, unifiedDiff } };

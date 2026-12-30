@@ -1,7 +1,7 @@
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import * as React from 'react';
 import { Pressable, View } from 'react-native';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
 import { ChartInteractionProvider, UsageCrew } from '@happier-dev/plugin-ui/presentation';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
@@ -11,14 +11,25 @@ import {
   type UsageQueryResultSlice,
 } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { renderScreen } from '@/dev/testkit';
+import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { renderMountedCurrentUiContext } from '@/dev/testkit/harness/mountedCurrentUiContext';
+import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { createNativePressEvent } from '@/dev/testkit/fixtures/nativeEventFixtures';
-import { UsageChartPending, UsageCrewBody, UsageDaylightStyleBody, UsageDayStyleBody, UsagePlanetBody, UsageScoreBody, UsageSkyStyleBody, UsageWeekTideStyleBody } from './UsageChartStyleBodies';
+import { UsageChartPending, UsageConstellationBody, UsageCrewBody, UsageDaylightStyleBody, UsageDayStyleBody, UsagePlanetBody, UsageRecordsStyleBody, UsageRiverStyleBody, UsageScoreBody, UsageSkyStyleBody, UsageWeekTideStyleBody } from './UsageChartStyleBodies';
+import { UsageAtmosphereBody } from './UsagePlanetFamilyBodies';
 import { usageQaAccountingFixture } from '@/dev/testkit/fixtures/usageQaAccountingFixture';
+import { createUsageBestWeekHarnessQuota } from '@/dev/usage/usageBestWeekHarnessQuota';
 import { UsagePageDependencyNoticeContext } from './usageBodyKit';
 import { WidgetFrameBodyCaptionContext, WidgetFrameBodyIdentityContext, type WidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { UsageAnalyticsContributionSchema, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { usageChartClock, usageChartMetricName } from './usageChartHost';
+import { UsageRecapWidget } from './UsageRecapWidget';
+import { formatUsageCost } from '@/utils/format/usageNumbers';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { aggregateUsageContributionCosts } from '@happier-dev/protocol/usage/usageAggregation';
+import { serializeUsageCostBasis } from '@happier-dev/protocol/usage/usageCostFacts';
 import { usageCrewLabels } from './usageChartLabels';
 import { formatUsageDurationExact } from './usageHowYouWorkPresentation';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -34,6 +45,173 @@ vi.mock('react-native-unistyles', async () =>
 
 it('names a chart\'s measure without how its tokens were added up (80B M2)', () => {
   expect(usageChartMetricName('tokens')).toBe(t('usage.board.charts.metric_tokens'));
+});
+
+function chartAccounting(currencies: readonly string[], metric: 'cost' | 'tokens') {
+  const startMs = Date.UTC(2026, 8, 7);
+  const week = 7 * 86_400_000;
+  const endMs = startMs + 2 * week;
+  const query = normalizeUsageQuery({ period: { startMs, endMs }, metric, timeZoneOffsetMinutes: 0,
+    includeActivity: true, includeSessionEvidence: true });
+  const contributions = currencies.map((currency, index) => UsageAnalyticsContributionSchema.parse({
+    id: String(index), agentId: 'codex', source: 'runtime', sourceContext: { path: 'runtime', execution: 'happier' },
+    machineId: 'machine', sessionId: String(index), turnId: null, modelId: null, projectKey: null, workspaceId: null,
+    observedAtMs: startMs + index * week + 3_600_000, eventCount: 1,
+    tokens: { input: 5, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 5 },
+    cost: { reportedUsd: 5, estimatedUsd: null, currency, costSource: 'provider_reported' },
+  }));
+  const value: UsageAnalyticsQueryResponse = { v: 1, contributions,
+    totals: { eventCount: contributions.length, tokens: { ...contributions[0]!.tokens, input: 10, total: 10 },
+      cost: serializeUsageCostBasis(aggregateUsageContributionCosts(contributions, 'auto'), 'auto') },
+    coverage: { status: 'complete', reasons: [], missingDimensions: [], ranked: [],
+      range: { startMs, endMs, complete: true }, sources: [] } };
+  return { query, endMs, value };
+}
+
+it.each([['EUR', 'EUR', 390], ['USD', 'USD', 720], ['EUR', 'USD', 720]] as const)(
+  'shows comparable %s/%s cost in the calendar charts and records at %s px', async (first, second, width) => {
+  const { query, endMs, value } = chartAccounting([first, second], 'cost');
+  const slice = resolveUsagePageAggregation({ queries: [query], accounting: [{ query, status: 'available', value }],
+    howYouWork: [{ query, asOfMs: endMs, detail: { status: 'available', facts: [] } }],
+  }, bundledUsageModelPriceCatalog).results[0]!;
+  const props = { query, slice, serverId: 'home', model: { refresh: async () => {} }, id: 'usage_rhythm' as const };
+  for (const [suffix, Body] of [['skyChart', UsageSkyStyleBody], ['tideChart', UsageWeekTideStyleBody],
+    ['daylightChart', UsageDaylightStyleBody], ['riverChart', UsageRiverStyleBody]] as const) {
+    const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'wide',
+      footprint: { columns: 1, columnSpan: 1, rowSpan: 2, width: 'full', height: 'regular' },
+      geometry: { width, height: 300 } }}>
+      <ChartInteractionProvider renderDatum={(datum, visual, testID) =>
+        <View testID={testID} accessibilityLabel={[datum.value, datum.subtitle].filter(Boolean).join(' · ')}>{visual}</View>}>
+        <Body {...props} testID="cost" />
+      </ChartInteractionProvider>
+    </WidgetPresentationProvider>);
+    const chart = `cost.${suffix}`;
+    if (first === second) {
+      const reading = formatUsageCost(suffix === 'daylightChart' || suffix === 'tideChart' ? 10 : 5, first);
+      const column = screen.findHostByTestId(chart)!;
+      await React.act(async () => column.props.onLayout({ nativeEvent: { layout: { width, height: 300 } } }));
+      const plot = screen.findAllByTestId(`${chart}.plot`).find(node => typeof node.props.hitAt === 'function')!;
+      // Locate a recorded mark in the rendered geometry instead of coupling to one layout.
+      let point: { x: number; y: number } | undefined;
+      for (let x = 1; x < plot.props.width && !point; x += 2) {
+        for (let y = 1; y < plot.props.height; y += 2) {
+          const datum = plot.props.hitAt(x, y)?.datum;
+          if (datum?.value === reading || datum?.subtitle?.endsWith(reading)) {
+            point = { x, y };
+            break;
+          }
+        }
+      }
+      expect(point, suffix).toBeDefined();
+      await React.act(async () => plot.findByType(Pressable).props.onPress!(
+        createNativePressEvent({ locationX: point!.x, locationY: point!.y }),
+      ));
+      expect.soft(screen.findByTestId(chart)!.findAll(node =>
+        typeof node.props.accessibilityLabel === 'string' && node.props.accessibilityLabel.includes(reading)).length, suffix).toBeGreaterThan(0);
+      await screen.pressByTestIdAsync(`${chart}-values-toggle`);
+      expect.soft(screen.getTextContent(), suffix).toContain(reading);
+    } else {
+      expect.soft(screen.findByTestId(chart), suffix).toBeNull();
+    }
+    await screen.unmount();
+  }
+  for (const Body of [UsageRecordsStyleBody, UsageRecapWidget]) {
+    const screen = await renderScreen(<Body {...props} id="usage_recap" testID="record" />);
+    if (first === second) expect.soft(screen.getTextContent(), Body.name).toContain(formatUsageCost(5, first));
+    else expect.soft(screen.getTextContent(), Body.name).not.toContain(formatUsageCost(5, first));
+    await screen.unmount();
+  }
+});
+
+it('shows the witnessed allowance week only in Personal records', async () => {
+  const query = normalizeUsageQuery({ period: { startMs: Date.UTC(2026, 11, 1), endMs: Date.UTC(2026, 11, 23) },
+    timeZoneOffsetMinutes: 0 });
+  const slice = resolveUsagePageAggregation({ queries: [query], accounting: [] }, bundledUsageModelPriceCatalog).results[0]!;
+  const quota = createUsageBestWeekHarnessQuota(Date.UTC(2026, 11, 15));
+  const props = { id: 'usage_recap', query, serverId: 'home', testID: 'record', model: { refresh: async () => {} } } as const;
+  const personal = await renderScreen(<UsageRecordsStyleBody {...props} slice={{ ...slice, quota }} />);
+  expect.soft(personal.getTextContent()).toContain('94%');
+  expect.soft(personal.getTextContent()).toContain('Weekly requests');
+  expect.soft(personal.getTextContent()).toContain('Studio');
+  await personal.unmount();
+  const empty = await renderScreen(<UsageRecordsStyleBody {...props} slice={slice} />);
+  expect.soft(empty.getTextContent()).not.toContain('Weekly requests');
+  await empty.unmount();
+  const recap = await renderScreen(<UsageRecapWidget {...props} slice={{ ...slice, quota }} />);
+  expect(recap.getTextContent()).not.toContain('Weekly requests');
+});
+
+it('keeps gaps in the private Atmosphere ring and exact values', async () => {
+  const width = 390;
+  const startMs = Date.UTC(2026, 8, 2, 21); // Thursday locally, partway through the first week.
+  const endMs = Date.UTC(2026, 8, 22, 21, 30);
+  const query = normalizeUsageQuery({ period: { startMs, endMs }, timeZoneOffsetMinutes: 330,
+    includeActivity: true, includeSessionEvidence: true });
+  const hour = 3_600_000;
+  const secondWeek = Date.UTC(2026, 8, 6, 18, 30);
+  const fourthWeek = Date.UTC(2026, 8, 20, 18, 30);
+  const slice = resolveUsagePageAggregation({ queries: [query], howYouWork: [{ query, asOfMs: endMs,
+    detail: { status: 'partial', facts: [
+      { kind: 'busy', workId: 'one', evidenceId: 'one', agentId: 'codex',
+        machineId: null, startMs: secondWeek + hour, endMs: secondWeek + 3 * hour },
+      { kind: 'busy', workId: 'two', evidenceId: 'two', agentId: 'claude',
+        machineId: null, startMs: secondWeek + 2 * hour, endMs: secondWeek + 3 * hour },
+      { kind: 'busy', workId: 'three', evidenceId: 'three', agentId: 'codex',
+        machineId: null, startMs: fourthWeek + hour, endMs: fourthWeek + 2 * hour },
+    ] },
+  }] }, bundledUsageModelPriceCatalog).results[0]!;
+  const chartId = 'atmosphere.atmosphereChart';
+  const screen = await renderScreen(<UsageAtmosphereBody id="usage_atmosphere" query={query} slice={slice}
+    serverId="home" testID="atmosphere" model={{ refresh: async () => {} }} />);
+  try {
+    await React.act(async () => screen.findHostByTestId(chartId)!.props.onLayout({ nativeEvent: { layout: { width } } }));
+    await screen.pressByTestIdAsync(`${chartId}-values-toggle`);
+    const unknown = t('usage.board.charts.notRecorded');
+    const chart = screen.findByTestId(chartId)!;
+    const rows = chart.findAll(node => node.props.role === 'row' && typeof node.props.accessibilityLabel === 'string');
+    expect(rows.map(row => row.props.accessibilityLabel)).toEqual([
+      expect.stringMatching(/\b(?:Sep 3|3 Sep)\b/),
+      expect.stringMatching(/\b(?:Sep 7|7 Sep)\b/),
+      expect.stringMatching(/\b(?:Sep 14|14 Sep)\b/),
+      expect.stringMatching(/\b(?:Sep 21|21 Sep)\b/),
+    ]);
+    expect(rows.map(row => row.props.accessibilityLabel.split(`, ${t('usage.board.charts.peakColumn')}: `).at(-1))).toEqual([
+      unknown,
+      `${t('usage.board.charts.atOnceCount', { count: 2 })} · ${t('usage.board.charts.coveragePartialShort')}`,
+      unknown,
+      `${t('usage.board.charts.atOnceCount', { count: 1 })} · ${t('usage.board.charts.coveragePartialShort')}`,
+    ]);
+    const plot = screen.findAllByTestId(`${chartId}.plot`).find(node => typeof node.props.hitAt === 'function')!;
+    const { height, hitAt } = plot.props;
+    const diagonal = (Math.round(height * 0.24) + 4) * Math.SQRT1_2;
+    expect(hitAt(width / 2 + diagonal, height / 2 - diagonal)?.datum.value).toBe(unknown);
+    expect(hitAt(width / 2 - diagonal, height / 2 + diagonal)?.datum.value).toBe(unknown);
+  } finally { await screen.unmount(); }
+});
+
+it('lets Constellation retry an activity failure with accounting nodes before showing a successful empty summary', async () => {
+  const { query, endMs, value } = chartAccounting(['USD', 'USD'], 'tokens');
+  const slice = (failed: boolean) => resolveUsagePageAggregation({ queries: [query],
+    accounting: [{ query, status: 'available', value }], howYouWork: [{ query, asOfMs: endMs,
+      ...(failed ? { errorCode: 'usage_query_failed' } : { detail: { status: 'available', collaboration: [] } }),
+    }] }, bundledUsageModelPriceCatalog).results[0]!;
+  const home = await serveActionHomes({ homes: [{ key: 'activity', serverUrl: 'https://usage-activity.test', accountId: 'activity-account' }],
+    route: request => request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined });
+  onTestFinished(async () => { retireActiveServerAccountScopeLifetime(); await home.dispose(); });
+  const server = home.homes.activity!;
+  publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+  function Card() {
+    const [failed, setFailed] = React.useState(true);
+    return <UsageConstellationBody id="usage_constellation" query={query} slice={slice(failed)} serverId={server.id}
+      testID="constellation" model={{ refresh: async () => setFailed(false) }} />;
+  }
+  const screen = await renderMountedCurrentUiContext(<Card />);
+  expect(screen.findByTestId('constellation.empty')).toBeNull();
+  const error = screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'constellation.unavailable');
+  expect(error?.props.action?.label).toBe(t('common.retry'));
+  await React.act(async () => error!.props.action!.onPress());
+  await vi.waitFor(() => expect(screen.findByTestId('constellation.unavailable')).toBeNull());
+  expect(screen.getTextContent()).toContain(t('usage.board.charts.nodesOnly'));
 });
 
 it.each([720, 390])('distinguishes known idle and unrecorded hours in Score exact values at %s px', async width => {

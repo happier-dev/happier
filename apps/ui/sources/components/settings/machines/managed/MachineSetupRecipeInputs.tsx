@@ -31,23 +31,31 @@ export function MachineSetupRecipeInputs(props: Readonly<{
     testID: string;
     scope?: ServerAccountScope | null;
     suppliedInputKeys?: readonly string[];
+    requiredInputKeys?: readonly string[];
     action?: React.ReactNode;
     /**
      * The review before a Plan asks only what is still unanswered once each recipe starts from its defaults: required
-     * fields left blank, under the recipe's own description. Editing a Machine's setup shows every field.
+     * fields left blank and values the recipe refuses, under the recipe's own description. A question once asked stays
+     * while it applies, so it can be typed and corrected. Editing a Machine's setup shows every field.
      */
     unansweredOnly?: boolean;
 }>) {
     const localize = usePluginLocalizedTextResolver({ projection: props.projection });
-    const state = readMachineSetupRecipeInputState(props.setup, props.projection, { suppliedInputKeys: props.suppliedInputKeys });
+    const state = readMachineSetupRecipeInputState(props.setup, props.projection, {
+        suppliedInputKeys: props.suppliedInputKeys, requiredInputKeys: props.requiredInputKeys,
+    });
     const pickerContext = React.useMemo(() => props.scope ? { serverId: props.scope.serverId } : undefined, [props.scope?.serverId]);
+    const asked = React.useRef(new Set<string>()).current;
     const rows = state.rows.map(row => {
         if (!props.unansweredOnly) return row;
-        if (row.valid) return { ...row, fields: [] };
-        const unanswered = row.fields.filter(field =>
-            field.required && omitBlankSoftwareInputs(readHappierActionInputPath(row.input, field.path)) === undefined);
-        // A value the recipe refuses (not a blank) keeps the whole recipe on screen so it can be corrected.
-        return { ...row, fields: unanswered.length > 0 ? unanswered : row.fields };
+        const key = (path: string) => `${row.index}:${path}`;
+        if (!row.valid) {
+            const needed = row.fields.filter(field => row.refused.includes(field)
+                || field.required && omitBlankSoftwareInputs(readHappierActionInputPath(row.input, field.path)) === undefined);
+            // A refusal no single field explains keeps the whole recipe on screen so it can be corrected.
+            for (const field of needed.length > 0 ? needed : row.fields) asked.add(key(field.path));
+        }
+        return { ...row, fields: row.fields.filter(field => asked.has(key(field.path))) };
     });
     return <>{rows.filter(row => row.fields.length > 0).map(row => <ItemGroup key={row.index}
         title={localize(row.recipe.pluginId, row.recipe.definition.title)} action={props.action}

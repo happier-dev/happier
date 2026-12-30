@@ -30,6 +30,7 @@ function projectMenu(menu: MenuProjectionInput, canCommitActions: boolean, theme
         title: item.label,
         ...(item.identifier ? { identifier: true } : {}),
         subtitle: item.subtitle,
+        disabledReason: item.disabledReason,
         disabled: item.disabled || Boolean(item.action && !canCommitActions),
         destructive: item.destructive,
         treeDepth: item.treeDepth,

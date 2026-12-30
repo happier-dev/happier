@@ -146,7 +146,7 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
         const scope = { serverId: 'server-1', accountId: 'account-1' };
         const summary = createWorkflowRunSummaryFixture({
             id: 'private-run', state: 'waiting_for_review', attentionRequired: true, invocationAttentionRequired: true,
-            heldStep: { invocationId: '018f9427-ce27-4182-8f02-941f590b88ef', label: 'Private step' },
+            heldStep: { invocationId: '018f9427-ce27-4182-8f02-941f590b88ef', attempt: '0', label: 'Private step' },
         });
         const source = { ...createOverlaySource({ sessions: [] }), nonSession: { scope,
             workflowRuns: [{ id: summary.id, updatedAt: 950, metadata: null, summary }] } };
@@ -157,6 +157,10 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
             snapshot: buildDesktopActivityOverlaySnapshot({ source, sourceOverview: overview, activityPolicy: policy, desktopPolicy }) });
         const widget = buildActivitySurfaceSnapshot({ sessions: [], overview, policy });
 
+        expect(overview.items?.[0]).toMatchObject({ scope, openTarget: {
+            kind: 'workflow_run', serverId: scope.serverId, id: summary.id,
+            invocationId: summary.heldStep?.invocationId, invocationAttempt: '0',
+        } });
         expect(notch.visible).toBe(true);
         // The notch only adds where each item reads among its Session rows (none here: after every row).
         expect(notch.expanded.items).toEqual(widget.items?.map(item => ({ ...item, beforeRowKey: null })));
@@ -166,7 +170,7 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
         expect(JSON.stringify(widget.items)).not.toContain('Private step');
 
         const nextSummary = createWorkflowRunSummaryFixture({ ...summary,
-            heldStep: { invocationId: '018f9427-ce27-4182-8f02-941f590b88ee', label: 'Another step' },
+            heldStep: { invocationId: '018f9427-ce27-4182-8f02-941f590b88ee', attempt: '1', label: 'Another step' },
         });
         const nextOverview = buildActivityOverviewFromSource({ source: { ...source, nonSession: { scope,
             workflowRuns: [{ id: nextSummary.id, updatedAt: 960, metadata: null, summary: nextSummary }] } }, nowMs: 1_010 });
@@ -258,6 +262,10 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
         const actions = resolveDesktopActivityOverlayRequestCardActions(card);
         expect(actions.map(action => action.id)).toEqual(flavor === 'codex'
             ? ['allow', 'always_allow', 'deny', 'stop'] : ['allow', 'allow_all_edits', 'deny', 'stop']);
+        expect(actions.find(action => action.id === 'allow')?.label).toBe('Allow once');
+        if (flavor === 'claude') {
+            expect(actions.find(action => action.id === 'allow_all_edits')?.label).toBe(t('claude.permissions.yesAllowAllEdits'));
+        }
         const actionSchema = getActionSpec('session.permission.respond').inputSchema;
         const allow = actionSchema.parse(actions.find(action => action.id === 'allow')?.data);
         expect(buildSessionPermissionRespondRpcParamsV1({ id: allow.requestId ?? '', decision: allow.decision }))
@@ -376,7 +384,7 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
         const buildFor = (
             session: ReturnType<typeof createSessionFixture> | readonly ReturnType<typeof createSessionFixture>[],
             machines: Record<string, Readonly<{ id: string; metadata: Readonly<{ displayName?: string; host?: string }> }>>,
-            privacyMode?: 'status_only',
+            privacyMode?: 'status_only' | 'title_only' | 'include_preview',
         ) => buildDesktopActivityOverlaySnapshot({
             source: {
                 ...createOverlaySource({ sessions: Array.isArray(session) ? [...session] : [session as ReturnType<typeof createSessionFixture>] }),
@@ -386,18 +394,29 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
                 } },
             },
             machineDisplaysByServerId: { 'server-1': machines },
-            activityPolicy: resolveActivitySurfacePolicy({}),
+            activityPolicy: resolveActivitySurfacePolicy({ activitySurfacePrivacyMode: 'include_preview' }),
             desktopPolicy: createDesktopPolicy(),
             nowMs: 1_000,
             ...(privacyMode ? { resolveCandidatePrivacyMode: () => privacyMode } : {}),
         });
         const devbox = { 'machine-1': { id: 'machine-1', metadata: { displayName: 'devbox', host: 'devbox.local' } } };
 
-        it('names the project and Machine while it asks, at the default privacy', () => {
+        it('names the project and Machine while it asks with previews enabled', () => {
             const snapshot = buildFor(askingSession(), devbox);
 
             expect(snapshot.permissionRequests).toHaveLength(1);
             expect(snapshot.primary?.subtitle).toBe('happier · devbox');
+        });
+
+        it('keeps the ask openable without revealing its workspace or Machine in Title only', () => {
+            const session = askingSession();
+            const preview = buildFor(session, devbox, 'include_preview');
+            const title = buildFor(session, devbox, 'title_only');
+
+            expect(preview.primary?.subtitle).toBe('happier · devbox');
+            expect(title.permissionRequests[0]?.openActionIdentifier).toBe(preview.permissionRequests[0]?.openActionIdentifier);
+            expect(title.permissionRequests).toHaveLength(1);
+            expect(title.primary?.subtitle ?? '').not.toMatch(/happier|devbox/);
         });
 
         it('tells two same-named Machines apart', () => {
@@ -866,8 +885,14 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
                                     questions: [
                                         {
                                             question: 'Which deployment target?',
+                                            picture: { artifactId: 'private-question-image', bodyVersion: 4, description: 'Confidential deployment diagram' },
+                                            page: { artifactId: 'private-question-page', bodyVersion: 1, description: 'Confidential deployment controls' },
                                             options: [
-                                                { label: 'Production', description: 'Deploy to production' },
+                                                {
+                                                    label: 'Production',
+                                                    description: 'Deploy to production',
+                                                    picture: { artifactId: 'private-choice-image', bodyVersion: 1, description: 'Confidential production screenshot' },
+                                                },
                                                 { label: 'Staging', description: 'Deploy to staging' },
                                             ],
                                             multiSelect: false,
@@ -938,6 +963,52 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
             }),
         ]);
         expect(snapshot.defaultTarget).toBe('open-session:session-permission?serverId=server-1');
+        const preview = JSON.stringify(snapshot);
+        expect(preview).not.toContain('private-question-image');
+        expect(preview).not.toContain('private-question-page');
+        expect(preview).not.toContain('private-choice-image');
+        expect(preview).not.toContain('Confidential deployment diagram');
+        expect(preview).not.toContain('Confidential deployment controls');
+        expect(preview).not.toContain('Confidential production screenshot');
+    });
+
+    it.each([
+        { selection: 'multiple', minSelections: 2 },
+        { multiSelect: true },
+        { selection: 'single' },
+    ])('offers inline answers only for single choices (%j)', (selection) => {
+        const session = createSessionFixture({
+            id: 'asking-session', encryptionMode: 'plain', active: true, presence: 'online',
+            pendingUserActionRequestCount: 1,
+            agentState: { requests: { question: {
+                tool: 'AskUserQuestion', kind: 'user_action', createdAt: 950,
+                arguments: { questions: [{
+                    question: 'Which regions?',
+                    options: [{ label: 'East' }, { label: 'West' }],
+                    ...selection,
+                }] },
+            } } },
+        });
+        const snapshot = buildDesktopActivityOverlaySnapshot({
+            source: createOverlaySource({ sessions: [session] }),
+            activityPolicy: resolveActivitySurfacePolicy({}),
+            desktopPolicy: createDesktopPolicy(),
+            nowMs: 1_000,
+        });
+        const card = buildDesktopActivityOverlayModel({
+            snapshot, policy: createDesktopPolicy(), sharedActivity: EMPTY_SHARED_ACTIVITY,
+        }).expanded.cards?.find(card => card.kind === 'user_question');
+
+        expect(card?.actions?.at(-1)?.actionIdentifier).toBe(snapshot.userQuestions[0]?.openActionIdentifier);
+        if ('selection' in selection && selection.selection === 'single') {
+            expect(card?.actions?.filter(action => action.actionIdentifier === 'session.user_action.answer'))
+                .toEqual(expect.arrayContaining([
+                    expect.objectContaining({ label: 'East', data: expect.objectContaining({ answers: [{ question: 'Which regions?', answer: 'East' }] }) }),
+                    expect.objectContaining({ label: 'West', data: expect.objectContaining({ answers: [{ question: 'Which regions?', answer: 'West' }] }) }),
+                ]));
+        } else {
+            expect(card?.actions).toHaveLength(1);
+        }
     });
 
     it('preserves canonical permission identity when a newer unread renderable supplies attention', () => {
@@ -1070,7 +1141,7 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
         expect(snapshot.userQuestions).toEqual([]);
     });
 
-    it('retains risk as presentation metadata without narrowing the Session choices', () => {
+    it('keeps shell and edit summaries and Session choices without projecting risk', () => {
         const snapshot = buildDesktopActivityOverlaySnapshot({
             source: createOverlaySource({
                 sessions: [
@@ -1129,14 +1200,16 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
         expect(snapshot.permissionRequests).toEqual(expect.arrayContaining([
             expect.objectContaining({
                 requestId: 'perm-edit',
-                risk: 'high',
             }),
             expect.objectContaining({
                 requestId: 'perm-bash',
-                risk: 'low',
             }),
         ]));
 
+        expect(snapshot.permissionRequests).toHaveLength(2);
+        for (const request of snapshot.permissionRequests) {
+            expect(request).not.toHaveProperty('risk');
+        }
         const cards = model.expanded.cards ?? [];
         const editCard = cards.find((card) => card.id === activityInstanceKey(
             { serverId: 'server-1', sessionId: 'session-edit' },
@@ -1147,9 +1220,15 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
             JSON.stringify(['permission_request', 'perm-bash']),
         ));
 
+        if (editCard?.kind !== 'permission_request' || bashCard?.kind !== 'permission_request') {
+            throw new Error('Expected permission request cards');
+        }
+        expect(editCard.subject).toMatchObject({ kind: 'edit', text: 'src/auth/middleware.ts' });
+        expect(bashCard.subject).toMatchObject({ kind: 'command', text: 'git status --short' });
+        expect(editCard).not.toHaveProperty('risk');
+        expect(bashCard).not.toHaveProperty('risk');
         expect(editCard).toEqual(expect.objectContaining({
             kind: 'permission_request',
-            risk: 'high',
             actions: expect.arrayContaining([
                 expect.objectContaining({ id: 'allow' }),
                 expect.objectContaining({ id: 'allow_all_edits' }),
@@ -1164,7 +1243,6 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
         }));
         expect(bashCard).toEqual(expect.objectContaining({
             kind: 'permission_request',
-            risk: 'low',
             actions: expect.arrayContaining([
                 expect.objectContaining({ id: 'always_allow' }),
                 expect.objectContaining({ id: 'allow' }),
@@ -1246,6 +1324,7 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
         expect(snapshot.completionStates).toEqual([
             expect.objectContaining({
                 sessionId: 'session-ready',
+                completedAtMs: 990,
                 serverId: 'server-1',
                 title: 'Ready session',
                 summary: expect.any(String),

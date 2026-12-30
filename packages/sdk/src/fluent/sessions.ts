@@ -23,7 +23,7 @@ type SessionSpawnSuccessWithInitialInputFailure = SessionSpawnSuccessResult & Re
   initialInput: SessionSpawnInitialInputFailure;
 }>;
 type AgentBackendInventoryItem = PublicActionResultById['agents.backends.list']['items'][number];
-type AgentIdentity = NonNullable<SessionSpawnActionInput['agentTarget']>['identity'];
+type AgentTarget = NonNullable<SessionSpawnActionInput['agentTarget']>;
 
 /**
  * Author-facing Session creation input for a client already bound to a
@@ -50,6 +50,23 @@ export type HappierSessionSpawnOptions = ActionExecutionOptions;
 export type HappierSessionListInput = Readonly<Partial<Pick<SessionListQueryV1,
   'folderIds' | 'storage' | 'includeInactive' | 'cursor' | 'limit'
 >> & { tagIds?: SessionListQueryV1['tagIds']['include'] }>;
+
+export function buildFluentSessionListQuery(input: HappierSessionListInput): NonNullable<PublicActionInputById['session.list']['query']> {
+  const { folderIds, tagIds, cursor, limit, storage, includeInactive, ...query } = input;
+  return {
+    v: 1,
+    storage: storage === undefined ? 'active' : storage,
+    includeInactive: includeInactive === undefined ? true : includeInactive,
+    scope: 'all_accessible',
+    attention: 'any',
+    audiences: { include: [], exclude: [] },
+    ...query,
+    tagIds: { include: [...(tagIds ?? [])], exclude: [] },
+    ...(folderIds === undefined ? {} : { folderIds: [...folderIds] }),
+    ...(cursor === undefined ? {} : { cursor }),
+    ...(limit === undefined ? {} : { limit }),
+  };
+}
 
 type HappierMachineSessionOptions = Readonly<Omit<ActionExecutionOptions, 'target'>>;
 
@@ -155,11 +172,20 @@ export class HappierSessionInitialInputError<TOptions extends ActionExecutionOpt
   }
 }
 
+/** A fluent Session list, including any named grant sources that could not answer. */
+export type HappierSessionListResult = PublicActionResultById['session.list'] & Readonly<{
+  unavailableSources?: readonly Readonly<{
+    kind: 'session';
+    id: string;
+    cause: HappierActionError | HappierTransportError;
+  }>[];
+}>;
+
 export type HappierSessions<TOptions extends ActionExecutionOptions = ActionExecutionOptions> = Readonly<{
   list: (
     input?: HappierSessionListInput,
     options?: TOptions,
-  ) => Promise<PublicActionResultById['session.list']>;
+  ) => Promise<HappierSessionListResult>;
   spawn: (
     input: HappierSessionSpawnInput,
     options?: TOptions,
@@ -177,6 +203,7 @@ export type HappierMachineSessions = HappierSessions<HappierMachineSessionOption
 type SessionCollectionParams = Readonly<{
   execute: ActionExecute;
   sessionTarget?: (sessionId: string) => ActionTarget;
+  readNamedSessionListGrant?: (signal?: AbortSignal) => Promise<readonly string[] | undefined>;
   spawn: (
     input: SessionSpawnActionInput,
     options?: ActionExecutionOptions,
@@ -189,17 +216,17 @@ type SessionCollectionParams = Readonly<{
   live: (sessionId: string, options?: HappierSessionLiveOptions) => Promise<HappierSessionController>;
 }>;
 
-function resolveAgentIdentity(
+function resolveAgentTarget(
   items: readonly AgentBackendInventoryItem[],
   agentId: string,
-): AgentIdentity {
+): AgentTarget {
   const candidate = items.find((item) => item.agentId === agentId);
   if (candidate === undefined) throw new HappierAgentUnavailableError(agentId, 'not_installed');
   if (!candidate.enabled) throw new HappierAgentUnavailableError(agentId, 'disabled');
   if (candidate.identity === undefined) {
     throw new HappierAgentUnavailableError(agentId, 'identity_unavailable');
   }
-  return candidate.identity;
+  return { kind: 'agent', identity: candidate.identity };
 }
 
 /**
@@ -208,13 +235,13 @@ function resolveAgentIdentity(
  * installed Agent's `<plugin>/<agent>` name. The spawn owner checks whether
  * the Agent can be used on this Machine.
  */
-async function resolveAgentIdentityWithoutInventory(agentId: string, refusal: unknown): Promise<AgentIdentity> {
+async function resolveAgentTargetWithoutInventory(agentId: string, refusal: unknown): Promise<AgentTarget> {
   if (!(refusal instanceof HappierActionError || refusal instanceof HappierTransportError)
     || refusal.code !== 'credential_scope_denied') throw refusal;
   const { normalizeBackendTargetKeyV2Input, parseBackendTargetKeyV2 } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');
   const key = normalizeBackendTargetKeyV2Input(`backend:${agentId}`);
   const target = typeof key === 'string' && key.startsWith('agent:') ? parseBackendTargetKeyV2(key) : null;
-  if (target?.kind === 'agent' && target.definitionId === undefined) return target.identity;
+  if (target?.kind === 'agent' && target.definitionId === undefined) return target;
   const error = new HappierActionError(
     refusal.code,
     `This token is not allowed to look up Agent names, so ${JSON.stringify(agentId)} cannot be resolved. Use the Agent's full target key (agent:<plugin>/<agent>), or allow agents.backends.list for the token.`,
@@ -284,51 +311,81 @@ export function createSessions<TOptions extends ActionExecutionOptions = ActionE
 
   return Object.freeze({
     list: async (input: HappierSessionListInput = {}, options?: TOptions) => {
-      const { folderIds, tagIds, cursor, limit, storage, includeInactive, ...query } = input;
-      return await params.execute(
-        'session.list',
-        await bindPublicActionInput('session.list', { query: {
-          v: 1,
-          storage: storage === undefined ? 'active' : storage,
-          includeInactive: includeInactive === undefined ? true : includeInactive,
-          scope: 'all_accessible',
-          attention: 'any',
-          audiences: { include: [], exclude: [] },
-          ...query,
-          tagIds: { include: [...(tagIds ?? [])], exclude: [] },
-          ...(folderIds === undefined ? {} : { folderIds: [...folderIds] }),
-          ...(cursor === undefined ? {} : { cursor }),
-          ...(limit === undefined ? {} : { limit }),
-        } }, options?.requestId),
-        options,
-      );
+      const { limit } = input;
+      const actionInput = await bindPublicActionInput('session.list', {
+        query: buildFluentSessionListQuery(input),
+      }, options?.requestId);
+      const granted = options?.target === undefined
+        ? await params.readNamedSessionListGrant?.(options?.signal) : undefined;
+      if (!granted) return await params.execute('session.list', actionInput, options);
+
+      // Each request carries its own proof and correlation id.
+      const results = await Promise.allSettled(granted.map(sessionId => params.execute('session.list', actionInput, {
+        signal: options?.signal,
+        surface: options?.surface,
+        ...(granted.length === 1 ? { requestId: options?.requestId } : {}),
+        target: { kind: 'session', sessionId },
+      })));
+      options?.signal?.throwIfAborted();
+      const answered = results.filter(result => result.status === 'fulfilled');
+      const failures = results.flatMap((result, index) => {
+        if (result.status === 'fulfilled') return [];
+        const cause: unknown = result.reason;
+        const typed = cause instanceof HappierActionError || cause instanceof HappierTransportError;
+        if (typed && cause.code === 'session_not_found') return [];
+        return [{
+          kind: 'session' as const,
+          id: granted[index]!,
+          original: cause,
+          cause: typed ? cause : new HappierTransportError('Session lookup failed.'),
+        }];
+      });
+      if (answered.length === 0 && failures.length > 0) throw failures[0]!.original;
+      const [{ markSessionListQueryResultV1 }, { SessionListResultSchema }] = await Promise.all([
+        import('@happier-dev/protocol/sessions/awareness/action'),
+        import('@happier-dev/protocol/sessions/control/listResult'),
+      ]);
+      const pages = answered.map(({ value }) => SessionListResultSchema.parse(value));
+      const sessions = pages.flatMap(page => page.sessions)
+        .sort((a, b) => b.activeAt - a.activeAt || b.id.localeCompare(a.id));
+      return markSessionListQueryResultV1({
+        sessions: sessions.slice(0, limit),
+        nextCursor: null,
+        hasNext: (limit !== undefined && sessions.length > limit)
+          || pages.some(page => page.hasNext === true || page.nextCursor != null),
+        attentionNextCursor: null,
+        attentionHasNext: false,
+        ...(failures.length === 0 ? {} : {
+          unavailableSources: failures.map(({ kind, id, cause }) => ({ kind, id, cause })),
+        }),
+      });
     },
     async spawn(input: HappierSessionSpawnInput, options?: TOptions) {
       const { agent, initialMessage, ...actionInput } = input;
       // Overlap cold ActionSpec family loading with backend-target resolution.
       void loadSdkActionSpec('session.spawn_new').catch(() => undefined);
-      let identity: AgentIdentity;
+      let agentTarget: AgentTarget;
       if (agent.startsWith('agent:')) {
         const { parseBackendTargetKeyV2 } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');
         const target = parseBackendTargetKeyV2(agent);
         if (target.kind !== 'agent') throw new HappierAgentUnavailableError(agent, 'identity_unavailable');
         // A create-only grant need not admit catalog discovery. The canonical
         // spawn owner checks this qualified Agent's current availability.
-        identity = target.identity;
+        agentTarget = target;
       } else {
-        identity = await params.execute(
+        agentTarget = await params.execute(
           'agents.backends.list',
           { includeDisabled: true },
           correspondenceOptions(options),
         ).then(
-          (inventory) => resolveAgentIdentity(inventory.items, agent),
-          (refusal: unknown) => resolveAgentIdentityWithoutInventory(agent, refusal),
+          (inventory) => resolveAgentTarget(inventory.items, agent),
+          (refusal: unknown) => resolveAgentTargetWithoutInventory(agent, refusal),
         );
       }
       const { result, requestId } = await params.spawn(await bindPublicActionInput('session.spawn_new', {
         ...actionInput,
         ...(initialMessage === undefined ? {} : { initialInput: { text: initialMessage } }),
-        agentTarget: { kind: 'agent', identity },
+        agentTarget,
       }, options?.requestId), options);
       if (result.type !== 'success') throw new HappierSessionSpawnError(result, requestId);
       const session = Object.freeze({ ...get(result.sessionId), requestId });

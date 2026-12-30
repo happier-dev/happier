@@ -6,10 +6,9 @@ import type { PromptDocArtifactRefV1 } from '@happier-dev/protocol/prompts/libra
 import { MEMORY_ARCHIVE_TOPIC_TITLE_V1 } from '@happier-dev/protocol/prompts/library/memoryDocV1';
 import { selectMemoryTargetV1 } from '@happier-dev/protocol/prompts/library/memoryDocV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import type { SessionContextIntentV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import type { MemoryScopeTargetV1 } from '@happier-dev/protocol/actions/executor/types';
 import type { CoordinationMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
-import { MemoryMutationResultV1Schema, MemoryDuplicateChoiceRequiredV1Schema,
+import { MemoryMutationResultV1Schema, MemoryDocReadResultV1Schema, MemoryDuplicateChoiceRequiredV1Schema,
   type MemoryDuplicateChoiceV1, type MemoryAttachmentFailureV1 } from '@happier-dev/protocol/prompts/library/memoryActionsV1';
 
 export type MemoryCreationReceipt = Readonly<{
@@ -85,12 +84,11 @@ export function readMemoryDuplicateReview(result: ActionExecuteResult) {
 
 async function execute(
   actionId:
+    | 'memory.read'
     | 'memory.remember'
     | 'memory.decision.save'
     | 'memory.update'
-    | 'memory.forget'
-    | 'session.memory.set'
-    | 'session.context.update',
+    | 'memory.forget',
   input: Readonly<Record<string, unknown>>,
   serverId: string,
   signal?: AbortSignal,
@@ -266,6 +264,23 @@ export const memoryDocumentActions = {
       signal,
       target.accountId,
     ),
+  /**
+   * Undo with the document's page closed: nobody is there to compare versions or similar facts, so the exact
+   * archived fact returns to the current version beside whatever was saved since.
+   */
+  restoreToCurrent: async (
+    target: MemoryDocumentTarget,
+    factId: string,
+    restoreTopic?: string,
+  ): Promise<ActionExecuteResult> => {
+    const read = await execute('memory.read', {
+      ref: documentInput(target).ref, topic: MEMORY_ARCHIVE_TOPIC_TITLE_V1,
+    }, target.serverId, undefined, target.accountId);
+    if (!read.ok) return read;
+    const { revision: expectedRevision } = MemoryDocReadResultV1Schema.parse(read.result);
+    return memoryDocumentActions.restore({ ...target, expectedRevision }, factId, restoreTopic, undefined,
+      { kind: 'keep_both', expectedRevision });
+  },
   forget: (
     target: MemoryDocumentTarget,
     factId: string,
@@ -277,27 +292,5 @@ export const memoryDocumentActions = {
       target.serverId,
       signal,
       target.accountId,
-    ),
-  setSessionMemory: (
-    target: MemorySessionTarget,
-    enabled: boolean,
-    signal?: AbortSignal,
-  ) =>
-    execute(
-      'session.memory.set',
-      { ...target, enabled },
-      target.serverId,
-      signal,
-    ),
-  updateSessionContext: (
-    target: MemorySessionTarget,
-    intent: SessionContextIntentV1,
-    signal?: AbortSignal,
-  ) =>
-    execute(
-      'session.context.update',
-      { ...target, intent },
-      target.serverId,
-      signal,
     ),
 };

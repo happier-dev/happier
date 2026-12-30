@@ -49,6 +49,7 @@ function readProviderRetryAttempt(record: Readonly<Record<string, unknown>>): nu
 
 export function readClaudeAgentSdkRuntimeRetry(message: unknown): Readonly<{
     attempt: number | null;
+    retryAfterMs: number | null;
     reason: 'rate_limited' | 'server_error' | 'unknown';
 }> | null {
     if (!isRecord(message) || !readProviderWillRetry(message)) return null;
@@ -58,20 +59,41 @@ export function readClaudeAgentSdkRuntimeRetry(message: unknown): Readonly<{
     const status = readFiniteNumber(message.error_status ?? message.apiErrorStatus);
     return {
         attempt: attempt ?? null,
+        retryAfterMs: readFailureRetryAfterMs(message),
         reason: status === 429 ? 'rate_limited'
             : status !== null && status >= 500 && status <= 599 ? 'server_error' : 'unknown',
     };
 }
 
-/**
- * Claude Code can back off after a bound Provider rejects the credential.
- * Its first foreground 401 already establishes the failure.
- */
-export function readClaudeAgentSdkBoundProviderRetryAuthFailure(message: SDKMessage) {
-    if (message.type !== 'system' || message.subtype !== 'api_retry'
+const personalCredentialRefusal = {
+    // Claude reports the same source when settings override a key from the process environment.
+    personal_environment: 'Claude refused your API key. Check ANTHROPIC_API_KEY in your environment and any override in Claude settings.',
+    personal_settings: 'Claude refused your API key. Check ANTHROPIC_API_KEY in Claude settings or the environment Claude inherits.',
+    personal_environment_token: 'Claude refused your API key. Check ANTHROPIC_AUTH_TOKEN in your environment and any override in Claude settings.',
+    personal_settings_token: 'Claude refused your bearer token. Check ANTHROPIC_AUTH_TOKEN in Claude settings.',
+    personal_settings_helper: 'Claude refused your API key. Check apiKeyHelper in Claude settings.',
+} as const;
+
+/** A rejected Provider credential or personal credential cannot recover through Claude's backoff. */
+export function readClaudeAgentSdkRetryAuthFailure(
+    message: SDKMessage, credential: 'bound_provider' | 'connected_anthropic' | keyof typeof personalCredentialRefusal | null,
+) {
+    if (!credential || message.type !== 'system' || message.subtype !== 'api_retry'
         || !isClaudePrimaryNativeActivity(message)) return undefined;
     const failure = readClaudeSignInFailure(message, true);
-    return failure?.failureCause.httpStatus === 401 ? failure : undefined;
+    if (failure?.failureCause.httpStatus !== 401) return undefined;
+    if (credential === 'bound_provider') return failure;
+    const messageText = credential === 'connected_anthropic'
+        ? 'Claude refused the API key for your connected Anthropic account.'
+        : personalCredentialRefusal[credential];
+    return {
+        ...failure, source: 'agent_session_error' as const, sanitizedPreview: messageText,
+        failureCause: {
+            ...failure.failureCause,
+            ...(credential === 'connected_anthropic' ? {} : { phase: 'turn' as const }),
+            providerErrorMessage: messageText,
+        },
+    };
 }
 
 function readFailureRetryAfterMs(record: Readonly<Record<string, unknown>>): number | null {

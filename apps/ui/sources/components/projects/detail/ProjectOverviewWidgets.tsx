@@ -7,7 +7,9 @@ import { ProjectOverviewLayout, PROJECT_OVERVIEW_AREA_GAP_PX, type ProjectOvervi
 import { ProjectDashboardIdentityLine } from '@/components/projects/overview/ProjectDashboardIdentityLine';
 import { useProjectDashboardOwner } from '@/components/projects/overview/useProjectDashboardOwner';
 import { ProjectDashboardHeader } from '@/components/projects/overview/ProjectDashboardHeader';
-import { WidgetArea } from '@/components/widgets/area/WidgetArea';
+import { WidgetArea, useWidgetAreaScopeCurrent } from '@/components/widgets/area/WidgetArea';
+import { useIsPresented } from '@/components/appShell/workspace/destinationRoute';
+import { useWidgetMovementAdmission } from '@/components/widgets/surface/useWidgetMovementAdmission';
 import { ProjectAsideWidgets, useProjectWidgetAreaBinding } from '@/components/widgets/area/ProjectWidgetArea';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
@@ -16,8 +18,7 @@ import { WidgetAreaPresetLine } from '@/components/widgets/area/WidgetAreaPreset
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { WidgetSurfaceContext } from '@/components/widgets/surface/widgetSurfaceSetup';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { useActiveServerAccountScope, useWorkspaceRefs } from '@/sync/domains/state/storage';
-import { resolveProjectCheckoutWorkspaceRef } from '@/sync/domains/workspaces/workspaceRefs';
+import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 
@@ -39,10 +40,8 @@ export function ProjectOverviewWidgets(props: Readonly<{
     bar?: React.ReactNode;
 }>): React.ReactElement {
     const projectName = props.projectName ?? resolveWorkspaceRefDisplayName(props.workspaceRef);
-    const refs = useWorkspaceRefs();
-    const activeCheckout = React.useMemo(() => resolveProjectCheckoutWorkspaceRef(refs, props.workspaceRef, props.activeRootPath) ?? undefined,
-        [props.activeRootPath, props.workspaceRef, refs]);
-    const binding = useProjectWidgetAreaBinding({ serverId: props.workspaceRef.serverId, projectName, projectRef: props.workspaceRef, activeCheckout,
+    const binding = useProjectWidgetAreaBinding({ serverId: props.workspaceRef.serverId, projectName, projectRef: props.workspaceRef,
+        activeRootPath: props.activeRootPath,
         layoutId: props.layoutId, artifactId: props.artifactId, ownerAccountId: props.ownerAccountId, attachedDashboard: props.attachedDashboard,
         onSelectLayout: props.onSelectDashboard });
     // The bar is the Overview's own dashboard header unless a host supplies another (a Team Source view).
@@ -71,13 +70,10 @@ export function ProjectWidgetsPane(props: Readonly<{
     activeRootPath: string;
     testID: string;
 }>): React.ReactElement {
-    const refs = useWorkspaceRefs();
-    const activeCheckout = React.useMemo(() => resolveProjectCheckoutWorkspaceRef(refs, props.workspaceRef, props.activeRootPath) ?? undefined,
-        [props.activeRootPath, props.workspaceRef, refs]);
     return (
         <ItemList testID={props.testID} containerStyle={PANE_COLUMN}>
             <ProjectAsideWidgets serverId={props.workspaceRef.serverId} projectName={resolveWorkspaceRefDisplayName(props.workspaceRef)}
-                projectRef={props.workspaceRef} activeCheckout={activeCheckout} testID={`${props.testID}.area`} />
+                projectRef={props.workspaceRef} activeRootPath={props.activeRootPath} testID={`${props.testID}.area`} />
         </ItemList>
     );
 }
@@ -116,8 +112,13 @@ function ProjectOverviewDocumentContents(props: Parameters<typeof ProjectOvervie
         collapsedByInstanceId: disclosures.scope === disclosureScope ? disclosures.values : {}, onCollapsedChange,
     }), [disclosureScope, disclosures, onCollapsedChange]);
     const projections = useProjectOverviewAreaLayouts(layout);
+    const ready = layout.state.status === 'ready' ? layout.state : null;
+    const scopeCurrent = useWidgetAreaScopeCurrent(ready, props.port.accountLifetime);
+    const visible = useIsPresented();
+    const admission = useWidgetMovementAdmission(visible && scopeCurrent ? ready?.surface ?? null : null,
+        ready?.placements, props.port.movement);
     const shared = { port: props.port, context: props.context, geometry: 'column' as const, title: props.projectName,
-        surfaceName: props.projectName, disclosure, organize };
+        surfaceName: props.projectName, disclosure, organize, sharedMovement: { scopeCurrent, admission } };
     const dashboard = (area: 'main' | 'aside') => projectOverviewAreaDashboard(layout, area);
     // An empty dashboard says so once, in the main area; the side area keeps only its Add line.
     const { emptyTitle: _saidInMain, ...asideDashboard } = dashboard('aside');
@@ -144,9 +145,17 @@ function ProjectOverviewDocumentContents(props: Parameters<typeof ProjectOvervie
     // read as one column, so it ends with one "Add widget" (lab HOMEp) whose gallery offers both areas
     // (plan 12 §§2,5: each area stays directly reachable), starting with the main area.
     const stacked = phone || arrangement !== 'columns';
-    const areaChoice = (['main', 'aside'] as const).map((area) => ({ area, title: dashboard(area).addTitle,
-        label: t(area === 'main' ? 'projects.widgets.mainAreaChoice' : 'projects.widgets.sideAreaChoice') }));
-    const trailingAdd = <WidgetArea {...shared} layout={projections.main} area="main" display="add"
+    const areaChoice = (['main', 'aside'] as const).flatMap((area) => {
+        const { state } = projections[area];
+        if (state.status !== 'ready') return [];
+        return [{
+            area,
+            title: dashboard(area).addTitle,
+            label: t(area === 'main' ? 'projects.widgets.mainAreaChoice' : 'projects.widgets.sideAreaChoice'),
+            placements: state.placements,
+        }];
+    });
+    const trailingAdd = <WidgetArea {...shared} layout={projections.phone} area="main" display="add"
         dashboard={{ ...dashboard('main'), areaChoice }} testID="project-overview-main" />;
     return <ProjectOverviewLayout bar={props.bar ?? null} identity={identity} onArrangementChange={setArrangement}
         // While the document first reads, the body is reserved under the bar with nothing that leaves on

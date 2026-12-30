@@ -1,16 +1,16 @@
+import { isSimulatorQualityScalarRuntimeActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { describe, expect, it } from 'vitest';
 
 import {
-    isSimulatorQualityScalarRuntimeActionId,
     translateSimulatorQualityScalarRuntimeAction,
 } from './qualityScalarTranslator';
 
 describe('simulator quality scalar translator (X3 fps/scale → set_quality fold)', () => {
     it('recognizes only the fps.set / scale.set scalar runtime actions', () => {
-        expect(isSimulatorQualityScalarRuntimeActionId('devices.simulator.stream.fps.set')).toBe(true);
-        expect(isSimulatorQualityScalarRuntimeActionId('devices.simulator.stream.scale.set')).toBe(true);
-        expect(isSimulatorQualityScalarRuntimeActionId('devices.simulator.stream.quality.set')).toBe(false);
-        expect(isSimulatorQualityScalarRuntimeActionId('devices.simulator.stream.keyframe')).toBe(false);
+        expect(isSimulatorQualityScalarRuntimeActionIdV1('devices.simulator.stream.fps.set')).toBe(true);
+        expect(isSimulatorQualityScalarRuntimeActionIdV1('devices.simulator.stream.scale.set')).toBe(true);
+        expect(isSimulatorQualityScalarRuntimeActionIdV1('devices.simulator.stream.quality.set')).toBe(false);
+        expect(isSimulatorQualityScalarRuntimeActionIdV1('devices.simulator.stream.keyframe')).toBe(false);
     });
 
     it('folds an fps scalar into a single set_quality sideband carrying maxFramesPerSecond', () => {

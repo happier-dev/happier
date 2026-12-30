@@ -4,7 +4,7 @@ import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
 import { resolveTranscriptPaint } from '@/components/sessions/transcript/transcriptPaint';
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
 import type { StyleProp, TextStyle } from 'react-native';
-import { Pressable, View, Platform } from 'react-native';
+import { View, Platform } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { Text } from '../ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -15,7 +15,7 @@ import { parseMarkdownSpans } from './parseMarkdownSpans';
 import { MarkdownCodeBlock } from './MarkdownCodeBlock';
 import type { StreamingTextRevealPreset } from './streaming/streamingTextRevealConfig';
 import { CopiedPill } from '@/components/ui/copy/CopiedPill';
-import { useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
+import { HappierPressable, useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
 import { EnrichedMarkdownTextAdapter } from './enriched/EnrichedMarkdownTextAdapter';
 import type { MarkdownRenderingProfile } from './rendering/MarkdownRenderingProfile';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
@@ -121,7 +121,7 @@ export const MarkdownBlockView = React.memo((props: MarkdownBlockViewProps) => {
         return <RenderOptionsBlock items={block.items} first={props.first} last={props.last} selectable={props.selectable} onOptionPress={props.onOptionPress} onOptionLongPress={props.onOptionLongPress} textStyle={props.textStyle} findRanges={props.findOptionRanges} />;
     } else if (block.type === 'image') {
         if (!props.images || !props.imageDocument || props.imageSourceStart === undefined) return null;
-        return <MarkdownImageBlock sourceStart={props.imageSourceStart} destination={block.destination} document={props.imageDocument} images={props.images} scope={props.imageScope} />;
+        return <MarkdownImageBlock sourceStart={props.imageSourceStart} destination={block.destination} document={props.imageDocument} images={props.images} scope={props.imageScope} selectable={props.selectable} findRanges={props.findRanges} />;
     } else if (block.type === 'table') {
         return <RenderTableBlock headers={block.headers} rows={block.rows} alignments={block.alignments} first={props.first} last={props.last} selectable={props.selectable} onLinkPress={props.onLinkPress} textStyle={props.textStyle} variant={props.variant} profile={props.profile} streamingReveal={props.streamingReveal} streamingRevealPreset={props.streamingRevealPreset} agentTexMath={props.agentTexMath} findRanges={props.findTableRanges} />;
     }
@@ -303,20 +303,13 @@ function MarkdownOptionButton(props: {
 }) {
     const feedback = useHappierCopyFeedback();
     const feedbackKey = String(props.index);
-    const longPressConsumedRef = React.useRef(false);
     const option = React.useMemo<Option>(() => ({ title: props.item }), [props.item]);
     const handlePress = React.useCallback(() => {
-        if (longPressConsumedRef.current) {
-            longPressConsumedRef.current = false;
-            return;
-        }
-
         props.onOptionPress(option);
     }, [option, props.onOptionPress]);
     const handleLongPress = React.useCallback(() => {
         if (!props.onOptionLongPress) return;
 
-        longPressConsumedRef.current = true;
         void Promise.resolve(props.onOptionLongPress(option)).then((copied) => {
             if (copied === true) {
                 feedback.markCopied(feedbackKey);
@@ -325,11 +318,11 @@ function MarkdownOptionButton(props: {
     }, [feedback, feedbackKey, option, props.onOptionLongPress]);
 
     return (
-        <Pressable
+        <HappierPressable
             style={(state) => [
                 style.optionItem,
                 style.optionItemPressable,
-                'hovered' in state && state.hovered === true && style.optionItemHovered,
+                state.hovered && style.optionItemHovered,
                 state.pressed && style.optionItemPressed,
             ]}
             onPress={handlePress}
@@ -341,7 +334,7 @@ function MarkdownOptionButton(props: {
                 testID={`markdown-option-copy-feedback:${props.index}`}
                 style={style.optionCopyFeedback}
             />
-        </Pressable>
+        </HappierPressable>
     );
 }
 

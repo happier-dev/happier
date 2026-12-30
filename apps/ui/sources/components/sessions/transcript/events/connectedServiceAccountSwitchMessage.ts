@@ -15,6 +15,7 @@ type ConnectedServiceAccountSwitchEvent = Readonly<{
     /** Canonical qualified key on current writers; released bundled scalar ids retain legacy display. */
     serviceId: string;
     groupId: string | null;
+    fromGroupId?: string;
     fromProfileId: string | null;
     toProfileId: string | null;
 }>;
@@ -89,10 +90,23 @@ export function buildConnectedServiceAccountSwitchMessage(params: Readonly<{
     const from = fromName.inlineLabel ?? fromName.primaryLabel;
     const to = toName.inlineLabel ?? toName.primaryLabel;
     const groupId = readDisplayLabel(params.event.groupId);
-    const pool = service && groupId ? params.groups?.find(group => group.ref.groupId === groupId
-        && group.ref.service.pluginId === service.pluginId && group.ref.service.localId === service.localId) : undefined;
-    // A name stored in an earlier notice is never shown: everyone the Session is shared with reads it.
-    const group = pool ? resolveQualifiedConnectedAccountGroupLabel({ group: pool.ref, labelsByKey }) ?? readDisplayLabel(pool.displayName) : null;
+    // Everyone the Session is shared with reads this event. Names come from the reading Account.
+    const groupName = (id: string, useSavedLabel: boolean): string | null => {
+        if (!service) return null;
+        const pool = params.groups?.find(group => group.ref.groupId === id
+            && group.ref.service.pluginId === service.pluginId && group.ref.service.localId === service.localId);
+        return (pool || useSavedLabel ? resolveQualifiedConnectedAccountGroupLabel({ group: { service, groupId: id }, labelsByKey }) : null)
+            ?? readDisplayLabel(pool?.displayName);
+    };
+    const fromGroupId = readDisplayLabel(params.event.fromGroupId);
+    if (fromGroupId) {
+        const previous = groupName(fromGroupId, true);
+        const destination = (groupId && groupId !== fromGroupId ? groupName(groupId, true) : null) ?? to;
+        return previous
+            ? t('message.connectedServiceAccountSwitch', { provider, from: previous, to: destination })
+            : t('message.connectedServiceAccountSwitchTo', { provider, to: destination });
+    }
+    const group = groupId ? groupName(groupId, false) : null;
     if (group !== null) {
         return t('message.connectedServiceGroupAccountSwitch', {
             provider,

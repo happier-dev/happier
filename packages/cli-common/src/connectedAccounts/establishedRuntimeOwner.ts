@@ -1,4 +1,5 @@
 import { readConnectedAccountAccessOnlyExpiryMsV1, resolveConnectedAccountDirectExportContractV1, resolveConnectedAccountExportDeclarationV1, type ConnectedAccountDirectExportProjectionV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { canonicalMcpOAuthResourceUrlV1 } from '@happier-dev/protocol/mcp/oauth/mcpOAuthResourceV1';
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -16,6 +17,7 @@ import { projectConnectedAccountConfiguredEndpoints, type ConnectedAccountConfig
   type ConnectedAccountConfiguredOriginAssertion } from './configuredOrigins.js';
 import type { ConnectedAccountRuntimeEstablishedInvocation, ConnectedAccountRuntimeEstablishedOperation, ConnectedAccountRuntimeEstablishedResult, ConnectedAccountRuntimeQuotaBase, ConnectedAccountEstablishedRuntimeInvoker } from './establishedRuntimeTypes.js';
 import { QualifiedConnectedAccountMaterialError } from './materialError.js';
+import { ConnectedAccountSourceReconnectRequiredError } from './purposeBinding.js';
 import { readConnectedServiceCredentialKindRefusal, type ConnectedServiceCredentialKind } from '@happier-dev/protocol/connect/connectedServiceCredentialKind';
 import { assertNotAborted, type ConnectedAccountEstablishedReadScope, type ConnectedAccountEstablishedPhaseObserver } from './establishedReadScope.js';
 import { createConnectedAccountCredentialRedaction } from './credentialRedaction.js';
@@ -67,6 +69,8 @@ type RevisionedQualifiedConnectedAccountConfigurationSnapshotV4 = Extract<
   { revisionSemantics: 'revisioned' }
 >;
 
+export type ConnectedAccountMaterialCurrentness = 'current' | 'changed' | 'unavailable';
+
 export type QualifiedConnectedAccountMaterialSnapshot = Readonly<{
   accessOnlyExport?: import('@happier-dev/protocol').PluginConnectedAccountAccessOnlyExportV1;
   directExportFailure?: ConnectedAccountDirectExportProjectionV1['directExportFailure'];
@@ -83,6 +87,7 @@ export type QualifiedConnectedAccountMaterialSnapshot = Readonly<{
   /** Present when credential keys are Saved Secret held; changes when one of those records rotates. */
   credentialSecretFingerprint?: string;
   contributionContractVersion: string;
+  readCurrentness(): Promise<ConnectedAccountMaterialCurrentness>;
   isCurrent(): Promise<boolean>;
 }>;
 
@@ -132,6 +137,7 @@ export type QualifiedConnectedAccountEstablishedRuntimeOwner<TQuota extends Conn
    */
   readCredentialRevision(input: Readonly<{
     account: QualifiedConnectedAccountRef;
+    requireLocalCredential?: true;
     signal?: AbortSignal;
   }>): Promise<ConnectedServiceCredentialRevisionV1>;
   /**
@@ -144,6 +150,11 @@ export type QualifiedConnectedAccountEstablishedRuntimeOwner<TQuota extends Conn
     account: QualifiedConnectedAccountRef;
     signal?: AbortSignal;
   }>): Promise<readonly ConnectedAccountConfiguredEndpoint[]>;
+  /** Current host grant resource and credential revision from the same configuration snapshot. */
+  readMcpOAuthGrantBinding(input: Readonly<{
+    account: QualifiedConnectedAccountRef;
+    signal?: AbortSignal;
+  }>): Promise<Readonly<{ resource: string; credentialRevision: ConnectedServiceCredentialRevisionV1 }> | null>;
   /** Reads one exact source-owned credential/configuration snapshot for direct delivery. */
   readMaterialSnapshot(input: Readonly<{
     account: QualifiedConnectedAccountRef;
@@ -441,7 +452,7 @@ export function createConnectedAccountEstablishedRuntimeOwner<
     expectedCredentialRevision: ConnectedServiceCredentialRevisionV1;
     signal?: AbortSignal;
   }>): Promise<Readonly<{
-    status: 'enriched' | 'unchanged' | 'unavailable';
+    status: 'enriched' | 'unchanged' | 'reconnect_required' | 'unavailable';
     diagnostic?: Readonly<{ code: string; message?: string }>;
   }>>;
   /** Opens selected content, awaiting recovery history when needed. */
@@ -564,6 +575,7 @@ export function createConnectedAccountEstablishedRuntimeOwner<
 
   async function readCredentialRevision(input: Readonly<{
     account: QualifiedConnectedAccountRef;
+    requireLocalCredential?: true;
     signal?: AbortSignal;
   }>): Promise<ConnectedServiceCredentialRevisionV1> {
     assertNotAborted(input.signal);
@@ -578,7 +590,40 @@ export function createConnectedAccountEstablishedRuntimeOwner<
     }
     assertCredentialSnapshotIdentity(credential, input.account);
     requireRevisionedCredentialSnapshot(credential);
+    if (input.requireLocalCredential && credential.metadata.secretLocation === 'broker') {
+      throw new QualifiedConnectedAccountCredentialSecretUnavailableError();
+    }
     return credential.credentialRevision;
+  }
+
+  async function readMcpOAuthGrantBinding(input: Readonly<{
+    account: QualifiedConnectedAccountRef;
+    signal?: AbortSignal;
+  }>) {
+    assertNotAborted(input.signal);
+    if (!sameService(input.account.service, HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1)) return null;
+    const accountMode = await runCurrentAccountRead(() => params.getAccountEncryptionMode(input.signal), input.signal);
+    if (accountMode === 'unknown') {
+      throw new QualifiedConnectedAccountMaterialError('account_encryption_mode_unavailable', 'Connected-account account encryption mode is unavailable');
+    }
+    const snapshot = await readConfiguration({
+      target: accountTarget(input.account),
+      requestPurpose: 'connected-accounts:purpose-binding',
+      signal: input.signal,
+    });
+    assertNotAborted(input.signal);
+    if (!snapshot) return null;
+    assertConfigurationSnapshotIdentity(snapshot, input.account);
+    requireRevisionedConfigurationSnapshot(snapshot);
+    const configuration = parseConnectedAccountConfigurationRecordContent(await params.openContent({
+      kind: 'configuration', accountMode, envelope: snapshot.configurationContent, signal: input.signal,
+    }), snapshot.configurationRevision, 'account');
+    assertNotAborted(input.signal);
+    if (configuration.values.serverId !== input.account.accountId || typeof configuration.values.resource !== 'string') return null;
+    return {
+      resource: canonicalMcpOAuthResourceUrlV1(configuration.values.resource),
+      credentialRevision: snapshot.credentialRevision,
+    };
   }
 
   async function readCredentialConfigurationRevision(input: Readonly<{
@@ -644,30 +689,37 @@ export function createConnectedAccountEstablishedRuntimeOwner<
     const directExportContract = resolveConnectedAccountDirectExportContractV1(mode, snapshots.credential.metadata.kind);
     const exportDeclaration = resolveConnectedAccountExportDeclarationV1(mode, snapshots.credential.metadata.kind);
     const { accessOnlyExport } = exportDeclaration;
-    const expiryUnavailable = () => accessOnlyExport !== undefined
-      && readConnectedAccountAccessOnlyExpiryMsV1(accessOnlyExport, credential) === null;
+    const readExpiry = () => accessOnlyExport
+      ? readConnectedAccountAccessOnlyExpiryMsV1(accessOnlyExport, credential)
+      : undefined;
     let enrichmentDiagnostic: Readonly<{ code: string; message?: string }> | undefined;
-    if (prepareDirectExport && expiryUnavailable() && params.enrichCredentialContext) {
-      const enrichment = await params.enrichCredentialContext({ account: input.account,
-        expectedCredentialRevision: snapshots.credential.credentialRevision, signal: input.signal });
-      enrichmentDiagnostic = enrichment.diagnostic;
-      if (enrichment.status === 'enriched') {
-        const enrichedSnapshots = await readExactSnapshots(input.account, input.signal);
-        requireCredentialAuthenticationMode(enrichedSnapshots.credential);
-        if (enrichedSnapshots.credential.authenticationModeId !== authenticationModeId) {
-          throw new Error('Connected-account authentication mode changed during context enrichment');
+    if (prepareDirectExport && params.enrichCredentialContext) {
+      const expiry = readExpiry();
+      if (expiry === null || (expiry === Infinity && !accessOnlyExport?.expiryOptional)) {
+        const enrichment = await params.enrichCredentialContext({ account: input.account,
+          expectedCredentialRevision: snapshots.credential.credentialRevision, signal: input.signal });
+        if (enrichment.status === 'reconnect_required') {
+          throw new ConnectedAccountSourceReconnectRequiredError(input.account, snapshots.credential.credentialRevision);
         }
-        snapshots = enrichedSnapshots;
-        storedCredential = await openCredential(enrichedSnapshots.credential);
-        resolvedCredential = await resolveCredentialSecrets(storedCredential, params.configuration.secrets, input.signal);
-        credential = resolvedCredential.credential;
+        enrichmentDiagnostic = enrichment.diagnostic;
+        if (enrichment.status === 'enriched') {
+          const enrichedSnapshots = await readExactSnapshots(input.account, input.signal);
+          requireCredentialAuthenticationMode(enrichedSnapshots.credential);
+          if (enrichedSnapshots.credential.authenticationModeId !== authenticationModeId) {
+            throw new Error('Connected-account authentication mode changed during context enrichment');
+          }
+          snapshots = enrichedSnapshots;
+          storedCredential = await openCredential(enrichedSnapshots.credential);
+          resolvedCredential = await resolveCredentialSecrets(storedCredential, params.configuration.secrets, input.signal);
+          credential = resolvedCredential.credential;
+        }
       }
     }
     const previousDirectExportFailure = snapshots.credential.exportProjection?.directExportContract === directExportContract
       ? snapshots.credential.exportProjection.directExportFailure : undefined;
     const failureMessage = enrichmentDiagnostic?.code === 'access_only_expiry_unavailable'
       ? enrichmentDiagnostic.message : previousDirectExportFailure?.message;
-    const directExportFailure = prepareDirectExport && expiryUnavailable()
+    const directExportFailure = prepareDirectExport && readExpiry() === null
       ? { code: 'access_only_expiry_unavailable' as const,
         ...(failureMessage ? { message: failureMessage } : {}) }
       : !prepareDirectExport ? previousDirectExportFailure : undefined;
@@ -744,6 +796,48 @@ export function createConnectedAccountEstablishedRuntimeOwner<
       );
     }
     assertNotAborted(input.signal);
+    async function readCurrentness(): Promise<ConnectedAccountMaterialCurrentness> {
+      if (input.signal?.aborted) return 'unavailable';
+      try {
+        return await runMaterialization(async () => {
+          const latest = await readExactSnapshots(input.account, input.signal);
+          if (
+            latest.credential.credentialRevision
+              !== snapshots.credential.credentialRevision
+            || latest.credential.configurationRevision
+              !== snapshots.credential.configurationRevision
+            || latest.credential.authenticationModeId !== authenticationModeId
+          ) {
+            return 'changed';
+          }
+          const latestConfiguration = await resolveConfiguration(latest);
+          if (JSON.stringify(latestConfiguration) !== JSON.stringify(resolvedConfiguration)) {
+            return 'changed';
+          }
+          if (resolvedCredential.fingerprints.length > 0) {
+            const latestCredential = await resolveCredentialSecrets(storedCredential, params.configuration.secrets, input.signal);
+            if (JSON.stringify(latestCredential.fingerprints) !== JSON.stringify(resolvedCredential.fingerprints)) return 'changed';
+          }
+          const latestRegistryLease = await params.reloadController.acquireRuntimeRegistry();
+          try {
+            const latestContribution = latestRegistryLease.registry.connectedAccountContributions?.describe(
+              input.account.service,
+            );
+            return latestContribution
+              && latestContribution.occurrenceId === contributionOccurrenceId
+              && latestContribution.isCurrent()
+              && params.reloadController.isRuntimeRegistryCurrent(latestRegistryLease.registry)
+              ? 'current' : 'changed';
+          } finally {
+            await latestRegistryLease.release();
+          }
+        }, input.signal);
+      } catch (error) {
+        // The exact credential reader returns absence only for a missing row.
+        return error instanceof QualifiedConnectedAccountMaterialError && error.code === 'credential_snapshot_unavailable'
+          ? 'changed' : 'unavailable';
+      }
+    }
     return Object.freeze({
       credential,
       configuration,
@@ -760,46 +854,9 @@ export function createConnectedAccountEstablishedRuntimeOwner<
           'happier.connected-account-credential-secret-records.v1', [...resolvedCredential.fingerprints]),
       } : {}),
       contributionContractVersion,
-      async isCurrent(): Promise<boolean> {
-        if (input.signal?.aborted) return false;
-        try {
-          return await runMaterialization(async () => {
-            const latest = await readExactSnapshots(input.account, input.signal);
-            if (
-              latest.credential.credentialRevision
-                !== snapshots.credential.credentialRevision
-              || latest.credential.configurationRevision
-                !== snapshots.credential.configurationRevision
-              || latest.credential.authenticationModeId !== authenticationModeId
-            ) {
-              return false;
-            }
-            const latestConfiguration = await resolveConfiguration(latest);
-            if (JSON.stringify(latestConfiguration) !== JSON.stringify(resolvedConfiguration)) {
-              return false;
-            }
-            if (resolvedCredential.fingerprints.length > 0) {
-              const latestCredential = await resolveCredentialSecrets(storedCredential, params.configuration.secrets, input.signal);
-              if (JSON.stringify(latestCredential.fingerprints) !== JSON.stringify(resolvedCredential.fingerprints)) return false;
-            }
-            const latestRegistryLease = await params.reloadController.acquireRuntimeRegistry();
-            try {
-              const latestContribution = latestRegistryLease.registry.connectedAccountContributions?.describe(
-                input.account.service,
-              );
-              return Boolean(
-                latestContribution
-                && latestContribution.occurrenceId === contributionOccurrenceId
-                && latestContribution.isCurrent()
-                && params.reloadController.isRuntimeRegistryCurrent(latestRegistryLease.registry),
-              );
-            } finally {
-              await latestRegistryLease.release();
-            }
-          }, input.signal);
-        } catch {
-          return false;
-        }
+      readCurrentness,
+      async isCurrent() {
+        return await readCurrentness() === 'current';
       },
     });
   }
@@ -1430,6 +1487,7 @@ export function createConnectedAccountEstablishedRuntimeOwner<
       requireRevisionedCredentialSnapshot(snapshot);
       await refreshColdExportProjection(snapshot, input.signal);
     }, input.signal),
+    readMcpOAuthGrantBinding: input => runIndependentAccountRead(() => readMcpOAuthGrantBinding(input), input.signal),
     readCredentialRevision: (input) => runIndependentAccountRead(() => readCredentialRevision(input), input.signal),
     // Direct delivery and MCP resource checks prepare one snapshot through the
     // same entry/publication fences as runtime materialization. Public reentry

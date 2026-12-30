@@ -11,6 +11,8 @@ export type ParsedStatusEntry = {
     from: string | null;
     index: string;
     workingDir: string;
+    dirtySubmodule?: true;
+    unmerged?: true;
 };
 
 export type ParsedGitStatusV2Z = {
@@ -57,6 +59,11 @@ function parsePorcelainEntryWithFixedFields(
     };
 }
 
+function readDirtySubmoduleFlag(field: string | undefined): true | undefined {
+    // S<C><M><U>: a different checked-out commit, tracked edits, or untracked work.
+    return field?.startsWith('S') && field !== 'S...' ? true : undefined;
+}
+
 export function parseGitStatusPorcelainV2Z(statusOutput: string): ParsedGitStatusV2Z {
     const tokens = statusOutput.split('\0').filter((token) => token.length > 0);
     const parsed: ParsedGitStatusV2Z = {
@@ -97,11 +104,13 @@ export function parseGitStatusPorcelainV2Z(statusOutput: string): ParsedGitStatu
         if (token.startsWith('1 ')) {
             const parsedEntry = parsePorcelainEntryWithFixedFields(token, '1 ', 7);
             if (parsedEntry) {
+                const dirtySubmodule = readDirtySubmoduleFlag(parsedEntry.fields[1]);
                 const status = parsedEntry.fields[0] || '  ';
                 parsed.files.push({
                     path: parsedEntry.path,
                     from: null,
                     index: status[0] || ' ',
+                    ...(dirtySubmodule ? { dirtySubmodule } : {}),
                     workingDir: status[1] || ' ',
                 });
             }
@@ -110,6 +119,7 @@ export function parseGitStatusPorcelainV2Z(statusOutput: string): ParsedGitStatu
         if (token.startsWith('2 ')) {
             const parsedEntry = parsePorcelainEntryWithFixedFields(token, '2 ', 8);
             if (parsedEntry) {
+                const dirtySubmodule = readDirtySubmoduleFlag(parsedEntry.fields[1]);
                 const status = parsedEntry.fields[0] || '  ';
                 const path = parsedEntry.path;
                 const from = tokens[i + 1] || '';
@@ -117,6 +127,7 @@ export function parseGitStatusPorcelainV2Z(statusOutput: string): ParsedGitStatu
                     path,
                     from: from || null,
                     index: status[0] || ' ',
+                    ...(dirtySubmodule ? { dirtySubmodule } : {}),
                     workingDir: status[1] || ' ',
                 });
                 i += 1;
@@ -126,12 +137,15 @@ export function parseGitStatusPorcelainV2Z(statusOutput: string): ParsedGitStatu
         if (token.startsWith('u ')) {
             const parsedEntry = parsePorcelainEntryWithFixedFields(token, 'u ', 9);
             if (parsedEntry) {
+                const dirtySubmodule = readDirtySubmoduleFlag(parsedEntry.fields[1]);
                 const status = parsedEntry.fields[0] || 'UU';
                 parsed.files.push({
                     path: parsedEntry.path,
                     from: null,
                     index: status[0] || 'U',
+                    ...(dirtySubmodule ? { dirtySubmodule } : {}),
                     workingDir: status[1] || 'U',
+                    unmerged: true,
                 });
             }
             continue;

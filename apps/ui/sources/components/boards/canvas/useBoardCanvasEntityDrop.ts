@@ -27,7 +27,7 @@ function hasSyncWindowBounds(node: unknown): boolean {
 }
 
 /** XY is a shape strategy over keys and points; it does not branch on the card's content kind. */
-export function useBoardCanvasEntityDrop(binding: WorkBoardEntityBinding, measured: React.RefObject<Map<string, BoardCanvasRect>>, snap: boolean) {
+export function useBoardCanvasEntityDrop(binding: WorkBoardEntityBinding, measured: React.RefObject<Map<string, BoardCanvasRect>>, snap: boolean, readOnly = false) {
     const { runtime } = binding;
     const targetId = `work-board-canvas:${React.useId()}`;
     const content = React.useRef<View | null>(null);
@@ -126,7 +126,7 @@ export function useBoardCanvasEntityDrop(binding: WorkBoardEntityBinding, measur
     const setGrab = React.useCallback((key: string, pointer: WindowPointer) => {
         cachedContentBounds.current = null;
         const bounds = contentBounds();
-        const position = latest.current.binding.getContext().board.positionsByItemRef[key] ?? measured.current.get(key);
+        const position = measured.current.get(key) ?? latest.current.binding.getContext().board.positionsByItemRef[key];
         grab.current = bounds && position ? { key, offset: {
             x: pointer.x - bounds.x - BOARD_CANVAS_METRICS.paddingPx - position.x,
             y: pointer.y - bounds.y - BOARD_CANVAS_METRICS.paddingPx - position.y,
@@ -144,6 +144,7 @@ export function useBoardCanvasEntityDrop(binding: WorkBoardEntityBinding, measur
     const scopeServerId = binding.scope.serverId;
     const scopeAccountId = binding.scope.accountId;
     React.useEffect(() => {
+        if (readOnly) return;
         const stableScope = { serverId: scopeServerId, accountId: scopeAccountId };
         return runtime.registerTarget({
             id: targetId, scope: stableScope, acceptedKinds: BOARD_CANVAS_ACCEPTED_KINDS,
@@ -165,10 +166,10 @@ export function useBoardCanvasEntityDrop(binding: WorkBoardEntityBinding, measur
             resolve: ({ item, pointer, destination }) => {
                 const context = { ...latest.current.binding.getContext(), measuredPositions: measured.current };
                 let point: unknown = destination;
-                const key = workBoardCanvasKey(item, context.board);
+                const key = workBoardCanvasKey(item, context);
                 if (key && destination && !Array.isArray(destination) && typeof destination === 'object'
                     && 'kind' in destination && destination.kind === 'grid-step' && 'direction' in destination) {
-                    const origin = context.board.positionsByItemRef[key] ?? measured.current.get(key);
+                    const origin = context.measuredPositions.get(key) ?? context.board.positionsByItemRef[key];
                     const direction = destination.direction;
                     if (origin && (direction === 'up' || direction === 'down' || direction === 'left' || direction === 'right')) {
                         point = moveBoardCardByKeyboard(origin, direction);
@@ -185,8 +186,8 @@ export function useBoardCanvasEntityDrop(binding: WorkBoardEntityBinding, measur
             },
             execute: effect => latest.current.binding.execute(effect),
         });
-    }, [getBounds, measured, readCarryPoint, readSnapping, runtime, scopeAccountId, scopeServerId, targetId]);
-    const dropDom = useEntityDropDomBinding(runtime);
+    }, [getBounds, measured, readCarryPoint, readOnly, readSnapping, runtime, scopeAccountId, scopeServerId, targetId]);
+    const dropDom = useEntityDropDomBinding(readOnly ? undefined : runtime);
     const contentRef = React.useCallback((node: View | null) => { content.current = node; cachedContentBounds.current = null; }, []);
     const readContentNode = React.useCallback(() => content.current, []);
     const viewportRef = React.useCallback((node: unknown) => { viewport.current = node; cachedViewportBounds.current = null; dropDom(node); }, [dropDom]);

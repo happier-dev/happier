@@ -15,7 +15,7 @@ function deferDeploymentDatabasesService(input: DeploymentDatabasesHostInput): D
         captureConnectionEndpoint: async target => (await load()).captureConnectionEndpoint(target),
         attachReadAccess: async request => (await load()).attachReadAccess(request),
         createReadAccess: async request => (await load()).createReadAccess(request),
-        admitTelemetryRead: async request => (await load()).admitTelemetryRead(request),
+        admitTelemetryRead: async (request, requiredCapability) => (await load()).admitTelemetryRead(request, requiredCapability),
         admitTelemetryClear: async request => (await load()).admitTelemetryClear(request),
         publishDeploymentComparison: async request => (await load()).publishDeploymentComparison(request),
         listTargets: async request => (await load()).listTargets(request),

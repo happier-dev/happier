@@ -9,10 +9,7 @@ import { CURSOR_CLOUD_SESSION_PURPOSE } from '../cloudIdentity.js';
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-export function cursorCloudRequestBinding(method: 'GET' | 'POST') {
-  return { kind: 'connectedAccountPurpose', purpose: CURSOR_CLOUD_SESSION_PURPOSE.purpose,
-    origin: CURSOR_CLOUD_ORIGIN, method, headerNames: ['authorization'] } as const;
-}
+type CredentialSource = { namedAccount?: true; authorization(signal: AbortSignal): Promise<string> };
 
 function readRefusalPayload(response: HttpResponse): unknown {
   try {
@@ -59,10 +56,20 @@ function readRefusal(
   });
 }
 
-export function createCursorCloudHttp(http: Pick<HttpService, 'request'>) {
-  function request(method: 'GET' | 'POST', path: string, signal: AbortSignal, body?: Readonly<Record<string, unknown>>) {
-    const input: HttpRequest = { url: CURSOR_CLOUD_ORIGIN + path, method, redirect: 'error', credentialBinding: cursorCloudRequestBinding(method),
-      headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
+export function createCursorCloudHttp(http: Pick<HttpService, 'request'>, credentials?: CredentialSource) {
+  async function authentication(method: 'GET' | 'POST', signal: AbortSignal) {
+    if (credentials) {
+      return { headers: { authorization: await credentials.authorization(signal) } };
+    }
+    return { credentialBinding: { kind: 'connectedAccountPurpose', purpose: CURSOR_CLOUD_SESSION_PURPOSE.purpose,
+      origin: CURSOR_CLOUD_ORIGIN, method, headerNames: ['authorization'] } as const };
+  }
+
+  async function request(method: 'GET' | 'POST', path: string, signal: AbortSignal, body?: Readonly<Record<string, unknown>>) {
+    const auth = await authentication(method, signal);
+    const input: HttpRequest = { url: CURSOR_CLOUD_ORIGIN + path, method, redirect: 'error',
+      ...auth,
+      headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}), ...auth.headers },
       ...(body ? { body: encoder.encode(JSON.stringify(body)) } : {}) };
     return http.request(input, { signal });
   }
@@ -72,6 +79,10 @@ export function createCursorCloudHttp(http: Pick<HttpService, 'request'>) {
     method: 'GET' | 'POST',
     fallbackCode: 'cursor_cloud_http_failed' | 'cursor_cloud_environment_http_failed' = 'cursor_cloud_http_failed',
   ) {
+    if (response.status === 401 && credentials?.namedAccount) {
+      throw new PluginError({ code: 'credential_unavailable', message: 'Sign in again, then retry.',
+        details: { httpStatus: 401 }, effectAttempted: false });
+    }
     if (response.status < 200 || response.status >= 300) {
       throw readRefusal(response, method, fallbackCode);
     }
@@ -83,5 +94,5 @@ export function createCursorCloudHttp(http: Pick<HttpService, 'request'>) {
     return readJson(response, method);
   }
 
-  return { request, readJson, json };
+  return { authentication, request, readJson, json };
 }

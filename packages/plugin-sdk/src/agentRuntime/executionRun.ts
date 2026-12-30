@@ -133,6 +133,15 @@ export interface AgentExecutionRunRuntime extends Disposable {
 }
 
 export interface AgentExecutionRunRuntimeFactory {
+  /** Open finite Runs in the admitted Linux member process when required by Machine policy. */
+  readonly memberProcess?: true | Readonly<{
+    /** Decide whether this open consumes the host’s saved Review work. */
+    needsSavedReviewWork(
+      request: Extract<AgentExecutionRunOpenRequest, { kind: 'create' }>,
+      agentId: string,
+      signal: AbortSignal,
+    ): boolean;
+  }>;
   /** Decode one saved native Review without launching a reviewer. */
   readSavedReview?(document: string): Readonly<{
     summary: ReviewFindingsV2['summary'];
@@ -217,7 +226,7 @@ type AgentExecutionRunEventInput = AgentExecutionRunEvent extends infer Event
   : never;
 
 export type AgentFiniteExecutionRunProgressEvent =
-  | Readonly<{ kind: 'run-progress' }>
+  | Extract<AgentExecutionRunEventInput, { kind: 'run-progress' }>
   | Readonly<{
       kind: 'output-delta';
       channel: 'assistant' | 'reasoning';

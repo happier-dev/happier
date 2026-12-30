@@ -32,6 +32,8 @@ const BoundedIdSchema = z.string().check(z.trim(), z.minLength(1), z.maxLength(2
 
 export const FOREGROUND_AGENT_RUNTIME_ADMISSION_PATH =
   '/agent-runtime/foreground/admit';
+export const FOREGROUND_AGENT_RUNTIME_COMMIT_BIRTH_PATH =
+  '/agent-runtime/foreground/commit-birth';
 export const FOREGROUND_AGENT_RUNTIME_CLAIM_PATH =
   '/agent-runtime/foreground/claim';
 export const FOREGROUND_AGENT_RUNTIME_RELEASE_PATH =
@@ -70,6 +72,7 @@ export const ForegroundAgentRuntimeAdmissionRequestV1Schema = z.strictObject({
   existingSessionId: z.optional(BoundedIdSchema),
   sessionBirth: z.optional(z.strictObject({
     sessionCreationTag: z.optional(SessionCreationTagV1Schema),
+    requireCommittedBirth: z.optional(z.literal(true)),
     sessionCreationCorrespondence: z.optional(SessionCreationCorrespondenceV1Schema),
     placementOrigin: z.optional(MachinePoolSelectionOriginV1Schema),
     initialTitle: z.optional(z.string().check(z.trim(), z.minLength(1))),
@@ -165,6 +168,16 @@ export const ForegroundProjectAgentLaunchRefusalV1Schema = z.strictObject({
 export type ForegroundProjectAgentLaunchRefusalV1 =
   z.infer<typeof ForegroundProjectAgentLaunchRefusalV1Schema>;
 
+const ForegroundSessionCreationSchema = z.strictObject({
+  sessionId: BoundedIdSchema,
+  attachFilePath: z.string().check(z.minLength(1), z.maxLength(32_768)),
+});
+
+const PendingForegroundBirthSchema = z.strictObject({
+  kind: z.literal('pending'),
+  sessionCreationTag: SessionCreationTagV1Schema,
+});
+
 export const ForegroundAgentRuntimeAdmissionResponseV1Schema =
   z.discriminatedUnion('ok', [
     z.strictObject({
@@ -176,10 +189,8 @@ export const ForegroundAgentRuntimeAdmissionResponseV1Schema =
         authorityFilePath: z.string().check(z.minLength(1), z.maxLength(32_768)),
         descriptor: AgentRuntimeDaemonSessionDescriptorV1Schema,
       }),
-      sessionCreation: z.optional(z.strictObject({
-        sessionId: BoundedIdSchema,
-        attachFilePath: z.string().check(z.minLength(1), z.maxLength(32_768)),
-      })),
+      sessionCreation: z.optional(ForegroundSessionCreationSchema),
+      birth: z.optional(PendingForegroundBirthSchema),
       launchPolicy: z.strictObject({
         modelSelection: z.optional(z.nullable(SessionModelSelectionSchema)),
         permissionMode: z.optional(z.enum(SESSION_PERMISSION_MODES)),
@@ -187,7 +198,7 @@ export const ForegroundAgentRuntimeAdmissionResponseV1Schema =
         reservedEnvironmentVariableNames: z.array(BoundedIdSchema).check(z.maxLength(256)),
         profileSecretRequirementNamesMissingBinding:
           z.array(BoundedIdSchema).check(z.maxLength(256)),
-        nativeHomeSourceEnvironmentKey: z.optional(BoundedIdSchema),
+        nativeHomeSourceEnvironmentKey: z.optional(z.union([BoundedIdSchema, z.array(BoundedIdSchema).check(z.minLength(1))])),
         /** Another person's Session: the terminal keeps its own exports out of it. */
         withholdsHostEnvironment: z.optional(z.literal(true)),
       }),
@@ -198,10 +209,35 @@ export const ForegroundAgentRuntimeAdmissionResponseV1Schema =
       /** New terminal starts on a policy Machine use the canonical spawn Action. */
       sessionSpawnRequired: z.optional(z.strictObject({ machineId: BoundedIdSchema })),
     }),
-  ]);
+  ]).check(z.refine(answer => !answer.ok || !answer.birth || answer.sessionCreation !== undefined, {
+    message: 'A pending birth requires an attach file for the admitted Session',
+  }));
 
 export type ForegroundAgentRuntimeAdmissionResponseV1 =
   z.infer<typeof ForegroundAgentRuntimeAdmissionResponseV1Schema>;
+
+type Admitted = Extract<ForegroundAgentRuntimeAdmissionResponseV1, { ok: true }>;
+
+export type BirthPending = Omit<Admitted, 'birth' | 'sessionCreation'> & Readonly<{
+  birth: z.infer<typeof PendingForegroundBirthSchema>;
+  sessionCreation: NonNullable<Admitted['sessionCreation']>;
+}>;
+
+export const ForegroundPendingBirthRequestV1Schema = z.strictObject({
+  attemptId: BoundedIdSchema,
+  capability: z.string().check(z.minLength(1), z.maxLength(4_096)),
+  waitForHome: z.optional(z.literal(true)),
+});
+
+export type ForegroundPendingBirthRequestV1 = z.infer<typeof ForegroundPendingBirthRequestV1Schema>;
+
+export const ForegroundPendingBirthResultV1Schema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('waiting_for_home') }),
+  z.strictObject({ kind: z.literal('committed'), sessionCreation: ForegroundSessionCreationSchema }),
+  z.strictObject({ kind: z.literal('refused'), error: SessionSpawnLaunchErrorV1Schema }),
+]);
+
+export type BirthResult = Readonly<z.infer<typeof ForegroundPendingBirthResultV1Schema>>;
 
 export const ForegroundAgentRuntimeClaimRequestV1Schema = z.strictObject({
   v: z.literal(1),
@@ -228,6 +264,7 @@ export const ForegroundAgentRuntimeClaimResponseV1Schema =
     z.strictObject({
       ok: z.literal(true),
       environment: z.record(z.string(), z.string()),
+      ordinaryNativeHome: z.optional(z.string().check(z.minLength(1))),
       sessionConnectedAccounts: z.optional(AgentSessionConnectedAccountsV1Schema),
       unsetEnvironmentVariableNames: z.array(BoundedIdSchema).check(z.maxLength(256)),
       sensitiveEnvironmentVariableNames: z.array(BoundedIdSchema).check(z.maxLength(256)),
@@ -277,7 +314,7 @@ export const ForegroundAgentRuntimeSessionOptionsResponseV1Schema = z.discrimina
   }),
   z.strictObject({
     ok: z.literal(false),
-    error: ProviderErrorV1Schema,
+    error: z.union([ProviderErrorV1Schema, SessionSpawnLaunchErrorV1Schema]),
   }),
 ]);
 

@@ -45,10 +45,13 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Workflow live m
 
     function costs() {
         const selects = queries.filter(event => /^SELECT\b/.test(event.query.trimStart()));
+        const runs = selects.filter(event => /FROM\s+"public"\."AutomationRun"(?:\s|$)/.test(event.query));
         return {
             membership: selects.filter(event => /FROM\s+"public"\."TeamMembership"(?:\s|$)/.test(event.query)).length,
             effectiveness: selects.filter(event => /FROM\s+"public"\."(?:TeamMembership|Team|Account)"(?:\s|$)/.test(event.query)).length,
-            runs: selects.filter(event => /FROM\s+"public"\."AutomationRun"(?:\s|$)/.test(event.query)).length,
+            pages: runs.filter(event => /\bORDER BY\b/.test(event.query)).length,
+            // One set read says which completed Runs of the page had failed steps.
+            failedSteps: runs.filter(event => !/\bORDER BY\b/.test(event.query)).length,
         };
     }
 
@@ -110,7 +113,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Workflow live m
                 };
                 const initial = await read();
                 expect(initial.ids).toEqual([...f.runIds].sort());
-                expect(initial.costs.runs).toBe(1);
+                expect(initial.costs).toMatchObject({ pages: 1, failedSteps: 1 });
                 measurements.push({ teamCount, ...initial.costs });
                 const scopes = await inTx(tx => resolveWorkflowRunVisibilityScopesInTx(tx, {
                     actorAccountId: f.actor.id, sourceArtifactIds: [f.artifact.id],
@@ -158,9 +161,9 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Workflow live m
                 expect(response.statusCode).toBe(200);
                 const page: { runs: { id: string }[]; nextCursor?: string } = response.json();
                 expect(page.nextCursor).toBeUndefined();
-                expect(queries.filter(event => /^SELECT\b.*\bFROM\s+"public"\."AutomationRun"(?:\s|$)/s.test(event.query.trimStart())))
-                    .toHaveLength(1);
-                return { ids: page.runs.map(run => run.id).sort(), costs: costs() };
+                const measured = costs();
+                expect(measured).toMatchObject({ pages: 1, failedSteps: 1 });
+                return { ids: page.runs.map(run => run.id).sort(), costs: measured };
             };
             const single = await read([first.artifact.id]);
             expect(single.ids).toEqual([...first.runIds].sort());

@@ -31,6 +31,7 @@ import {
     readSessionNextPromptPermissionModeFromDraft,
     readSessionMessagingFromDraft,
     readSessionScmDraftFromDraft,
+    sessionScmPullRequestDraftFieldPath,
     type SessionDraftRepositoryCipher,
     type SessionDraftRepositoryTransport,
     type NewSessionDraftPatch,
@@ -42,6 +43,7 @@ import { HappyError } from '@/utils/errors/errors';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 
 const scope = { serverId: 'server-a', accountId: 'account-a' } as const;
+const prKey = 'repo:feature';
 const targetScope = { serverId: 'server-b', accountId: 'account-b' } as const;
 const sessionAddress = { kind: 'session', sessionId: 'session-a' } as const;
 type ExistingSessionDraftDocument = SessionDraftDocumentV1 & {
@@ -93,6 +95,35 @@ describe('a sent message until its handover', () => {
     };
     const sent = { text: `ask ${token}`, mentions: [mention(4)], attachments: [attachment('sent')] };
 
+    it('keeps the first turn’s structured content on its retry draft', () => {
+        const repository = createSessionDraftRepository({
+            storage: createMemoryStorage(), cipher: plainCipher(), syncEnabled: false,
+        });
+        expect(repository.retainUndeliveredFirstMessage({
+            scope, sessionId: sessionAddress.sessionId, ...sent, localId: 'first-turn', attachmentSourceIds: [],
+        })).toBe(true);
+        expect(read(repository)).toEqual(sent);
+    });
+
+    it('clears the first-turn warning when an edited main message is accepted', () => {
+        const repository = createSessionDraftRepository({
+            storage: createMemoryStorage(), cipher: plainCipher(), syncEnabled: false,
+        });
+        const sessionId = sessionAddress.sessionId;
+        repository.retainUndeliveredFirstMessage({
+            scope, sessionId, text: 'First', localId: 'first-turn', attachmentSourceIds: [],
+        });
+        repository.writeExistingSessionDraft({ scope, sessionId, patch: { text: 'First edit' } });
+        const attempt = repository.getOrCreateSessionMessagingDraftMutationAttempt({
+            scope, sessionId, currentness: repository.captureSessionDraftCurrentness({ scope, address: sessionAddress }),
+            intent: { kind: 'send', target: sessionId },
+        });
+        if (!attempt) throw new Error('Expected the edited send to have a durable identity');
+        expect(attempt.localId).not.toBe('first-turn');
+        repository.clearUndeliveredFirstMessage({ scope, sessionId, acceptedLocalId: attempt.localId });
+        expect(repository.getSessionDraftSnapshot(scope, sessionAddress)?.localSupplement.undeliveredFirstMessage).toBeUndefined();
+    });
+
     it('leaves the box, and a page closed before the handover finds it again with its own identity', () => {
         const storage = createMemoryStorage();
         const repository = createSessionDraftRepository({ storage, cipher: plainCipher(), syncEnabled: false });
@@ -134,6 +165,49 @@ describe('a sent message until its handover', () => {
 
         expect(repository.restoreSubmittedComposerDraft({ scope, address: sessionAddress, currentness })).toBe(true);
         expect(read(repository)).toEqual(both);
+    });
+
+    it('merges refusals in submission order when the later Send settles first', () => {
+        const repository = createSessionDraftRepository({ storage: createMemoryStorage(), cipher: plainCipher(), syncEnabled: false });
+        const draft = { scope, address: sessionAddress };
+        repository.writeExistingSessionDraft({ scope, sessionId: 'session-a', patch: sent });
+        const first = repository.captureSessionDraftCurrentness(draft);
+        repository.holdSubmittedComposerDraft({ ...draft, currentness: first, localId: 'sent-1' });
+        const later = { text: `${token} again`, mentions: [mention(0)], attachments: [attachment('later')] };
+        repository.writeExistingSessionDraft({ scope, sessionId: 'session-a', patch: later });
+        const second = repository.captureSessionDraftCurrentness(draft);
+        repository.holdSubmittedComposerDraft({ ...draft, currentness: second, localId: 'sent-2' });
+
+        repository.restoreSubmittedComposerDraft({ ...draft, currentness: second });
+        expect(read(repository)).toEqual(later);
+        repository.restoreSubmittedComposerDraft({ ...draft, currentness: first });
+        expect(read(repository)).toEqual({
+            text: `ask ${token}\n\n${token} again`,
+            mentions: [mention(4), mention(6 + token.length)],
+            attachments: [attachment('sent'), attachment('later')],
+        });
+    });
+
+    it('returns a previously refused Send after reopening when the later Send is accepted', async () => {
+        const storage = createMemoryStorage();
+        const repository = createSessionDraftRepository({ storage, cipher: plainCipher(), syncEnabled: false });
+        const draft = { scope, address: sessionAddress };
+        repository.writeExistingSessionDraft({ scope, sessionId: 'session-a', patch: sent });
+        const first = repository.captureSessionDraftCurrentness(draft);
+        repository.holdSubmittedComposerDraft({ ...draft, currentness: first, localId: 'sent-1' });
+        repository.writeExistingSessionDraft({ scope, sessionId: 'session-a', patch: { text: 'Send this later message' } });
+        const second = repository.captureSessionDraftCurrentness(draft);
+        repository.holdSubmittedComposerDraft({ ...draft, currentness: second, localId: 'sent-2' });
+        repository.restoreSubmittedComposerDraft({ ...draft, currentness: first });
+        repository.writeExistingSessionDraft({ scope, sessionId: 'session-a', patch: { text: 'Keep my unsent text' } });
+        await repository.flushSessionDraftLocally({ scope });
+
+        const reopened = createSessionDraftRepository({ storage, cipher: plainCipher(), syncEnabled: false });
+        const abandoned = reopened.takeAbandonedSubmittedComposerDrafts(draft);
+        expect(abandoned.map(({ localId }) => localId)).toEqual(['sent-2']);
+        reopened.clearSessionDraftCurrentnessLocal({ ...draft, currentness: abandoned[0].currentness });
+
+        expect(read(reopened)).toEqual({ ...sent, text: sent.text + '\n\nKeep my unsent text' });
     });
 
     it('keeps the Home copy until the handover, then removes it', async () => {
@@ -507,17 +581,17 @@ describe('sessionDraftRepository', () => {
         const storage = createMemoryStorage();
         const repository = createSessionDraftRepository({ storage, cipher: plainCipher(), syncEnabled: false, randomUUID: () => uuid(990) });
         const pullRequest = { title: 'Keep draft', body: 'Review', draft: true, base: null };
-        repository.writeExistingSessionDraft({ scope, sessionId: 'session-a', patch: { scmPullRequestV1: pullRequest } });
+        repository.writeExistingSessionDraft({ scope, sessionId: 'session-a', patch: { scmPullRequestV1: { key: prKey, value: pullRequest } } });
         const [key, raw] = [...storage.values.entries()][0]!;
-        const replica = JSON.parse(raw) as { localRawDocument: { extensions: { happier: { scmPullRequestV1: { value: Record<string, unknown> } } } } };
-        replica.localRawDocument.extensions.happier.scmPullRequestV1.value.retired = true;
+        const replica = JSON.parse(raw) as { localRawDocument: { extensions: { happier: Record<string, { value: Record<string, unknown> }> } } };
+        replica.localRawDocument.extensions.happier[sessionScmPullRequestDraftFieldPath(prKey).fieldId].value.retired = true;
         storage.values.set(key, JSON.stringify(replica));
         const restored = createSessionDraftRepository({ storage, cipher: plainCipher(), syncEnabled: false });
-        expect(readSessionScmDraftFromDraft(restored.getSessionDraftSnapshot(scope, sessionAddress)?.document).pullRequest)
+        expect(readSessionScmDraftFromDraft(restored.getSessionDraftSnapshot(scope, sessionAddress)?.document, prKey).pullRequest)
             .toEqual(pullRequest);
         const newPullRequestWithRetiredField = { ...pullRequest, retired: true };
         expect(() => restored.writeExistingSessionDraft({ scope, sessionId: 'session-a',
-            patch: { scmPullRequestV1: newPullRequestWithRetiredField } })).toThrow();
+            patch: { scmPullRequestV1: { key: prKey, value: newPullRequestWithRetiredField } } })).toThrow();
     });
     it('preserves unreadable retained Open custody instead of seeding over it', () => {
         const storage = createMemoryStorage();
@@ -900,11 +974,12 @@ describe('sessionDraftRepository', () => {
             sessionId: 'session-a',
             patch: {
                 scmCommitMessageV1: 'Key the settings modal by route',
-                scmPullRequestV1: { title: 'Key the settings modal by route', body: 'Fixes the remount.', draft: true, base: 'dev' },
+                scmPullRequestV1: { key: prKey, value: { title: 'Key the settings modal by route', body: 'Fixes the remount.', draft: true, base: 'dev' } },
             },
         });
         const read = () => readSessionScmDraftFromDraft(
             repository.getSessionDraftSnapshot(scope, { kind: 'session', sessionId: 'session-a' })?.document,
+            prKey,
         );
         expect(read()).toEqual({
             commitMessage: 'Key the settings modal by route',
@@ -924,7 +999,7 @@ describe('sessionDraftRepository', () => {
         });
         expect(read().commitMessage).toBe('Key the settings modal by route');
 
-        repository.writeExistingSessionDraft({ scope, sessionId: 'session-a', patch: { scmCommitMessageV1: null, scmPullRequestV1: null } });
+        repository.writeExistingSessionDraft({ scope, sessionId: 'session-a', patch: { scmCommitMessageV1: null, scmPullRequestV1: { key: prKey, value: null } } });
         expect(read()).toEqual({ commitMessage: '', pullRequest: null });
     });
 
@@ -934,18 +1009,18 @@ describe('sessionDraftRepository', () => {
         const bodyDraft = { key: JSON.stringify(['/repo', 'feature', 'dev']),
             attempt: { bodyAtRequest: '', baselineResultId: 'earlier-result', baselineRevision: 3, started: null }, candidate: null };
         const pullRequest = { title: 'Describe the changes', body: '', draft: true, base: 'dev', bodyDraft };
-        repository.writeExistingSessionDraft({ scope, sessionId: 'session-a', patch: { scmPullRequestV1: pullRequest } });
-        const read = () => readSessionScmDraftFromDraft(repository.getSessionDraftSnapshot(scope, sessionAddress)?.document).pullRequest;
+        repository.writeExistingSessionDraft({ scope, sessionId: 'session-a', patch: { scmPullRequestV1: { key: prKey, value: pullRequest } } });
+        const read = () => readSessionScmDraftFromDraft(repository.getSessionDraftSnapshot(scope, sessionAddress)?.document, prKey).pullRequest;
         expect(read()).toEqual(pullRequest);
         repository.writeExistingSessionDraft({ scope, sessionId: 'session-a',
-            patch: { scmPullRequestV1: { ...read()!, body: 'My notes' } } });
+            patch: { scmPullRequestV1: { key: prKey, value: { ...read()!, body: 'My notes' } } } });
         const restored = createSessionDraftRepository({ storage: persisted, cipher: plainCipher(), syncEnabled: false });
-        const remounted = readSessionScmDraftFromDraft(restored.getSessionDraftSnapshot(scope, sessionAddress)?.document).pullRequest;
+        const remounted = readSessionScmDraftFromDraft(restored.getSessionDraftSnapshot(scope, sessionAddress)?.document, prKey).pullRequest;
         expect(remounted).toEqual({ ...pullRequest, body: 'My notes' });
         const arrived = { ...remounted!, bodyDraft: { ...bodyDraft, attempt: null, candidate: 'Generated description' } };
-        restored.writeExistingSessionDraft({ scope, sessionId: 'session-a', patch: { scmPullRequestV1: arrived } });
+        restored.writeExistingSessionDraft({ scope, sessionId: 'session-a', patch: { scmPullRequestV1: { key: prKey, value: arrived } } });
         const movedBack = createSessionDraftRepository({ storage: persisted, cipher: plainCipher(), syncEnabled: false });
-        expect(readSessionScmDraftFromDraft(movedBack.getSessionDraftSnapshot(scope, sessionAddress)?.document).pullRequest).toEqual(arrived);
+        expect(readSessionScmDraftFromDraft(movedBack.getSessionDraftSnapshot(scope, sessionAddress)?.document, prKey).pullRequest).toEqual(arrived);
         expect(movedBack.getSessionDraftSnapshot(targetScope, sessionAddress)).toBeNull();
     });
 
@@ -1318,8 +1393,10 @@ describe('sessionDraftRepository', () => {
         expect(SessionDraftPrivatePayloadV1Schema.safeParse(content.v).success).toBe(false);
     });
 
-    it('upgrades a released V1 new-session draft when the current writer adds a V2-only field', async () => {
+    it('upgrades a V1 new-session draft without erasing opaque template choices', async () => {
         const address = { kind: 'newSession', draftId: uuid(316) } as const;
+        const template = { mutationId: uuid(326), value: { source: { kind: 'artifact', serverId: 'home-a', artifactId: 'template' },
+            version: '1.0.0', instructions: 'Draft a plan', setup: { pet: false } } };
         const released = SessionDraftDocumentV1Schema.parse({
             v: 1,
             composer: {
@@ -1335,7 +1412,7 @@ describe('sessionDraftRepository', () => {
                     directory: { mutationId: uuid(322), value: '/workspace' },
                 },
             },
-            extensions: {},
+            extensions: { happier: { botTemplateV1: template } },
         });
         const remote = createRemote({
             revision: 1,
@@ -1391,7 +1468,9 @@ describe('sessionDraftRepository', () => {
         if (snapshot?.document.target.kind !== 'newSession') throw new Error('expected new-session snapshot');
         expect(snapshot.document.target.authoring).not.toHaveProperty('machineId');
         expect(snapshot.document.target.authoring).not.toHaveProperty('serverId');
-        expect(remote.readCurrent()?.content).toMatchObject({ t: 'plain', v: { v: 2 } });
+        expect(remote.readCurrent()?.content).toMatchObject({
+            t: 'plain', v: { v: 2, document: { extensions: { happier: { botTemplateV1: template } } } },
+        });
     });
 
     it('does not record a mutation or revision when an authoring value is rejected by the canonical schema', async () => {
@@ -2122,6 +2201,85 @@ describe('sessionDraftRepository', () => {
             await here.resolveSessionDraftConflict({ scope, address: sessionAddress, fieldId: 'composer.text', action });
             const composer = requireComposerDraftDocument(here.getSessionDraftSnapshot(scope, sessionAddress)!.document).composer;
             expect({ text: composer.text.value, mentions: composer.mentions.value }).toEqual(action === 'keepDevice' ? mine : theirs);
+        });
+    });
+
+    describe('concurrent composer attachments', () => {
+        const attachment = (instanceId: string, label = instanceId) => ({
+            v: 1, instanceId, attachment: { pluginId: 'happier.core', localId: 'current-ui-context' },
+            key: instanceId, value: {}, presentation: { label, typeLabel: 'Current page' },
+        });
+        const removed = attachment('removed');
+        const kept = attachment('kept');
+        const addedHere = attachment('here');
+        const addedThere = attachment('there');
+
+        async function start(attachments: ReturnType<typeof attachment>[]) {
+            const remote = createRemote();
+            let next = 8000;
+            const device = () => createSessionDraftRepository({
+                storage: createMemoryStorage(), transport: remote.transport, cipher: plainCipher(),
+                syncEnabled: true, randomUUID: () => uuid(next += 1), now: () => next,
+            });
+            const here = device();
+            const there = device();
+            const write = (repository: typeof here, attachments: ReturnType<typeof attachment>[]) =>
+                repository.writeExistingSessionDraft({ scope, sessionId: sessionAddress.sessionId, patch: { attachments } });
+            const flush = (repository: typeof here) => repository.flushSessionDraft({ scope, address: sessionAddress });
+            const read = (repository: typeof here) => repository.getSessionDraftSnapshot(scope, sessionAddress);
+            there.writeExistingSessionDraft({ scope, sessionId: sessionAddress.sessionId, patch: { text: 'Unsent text', attachments } });
+            expect(await flush(there)).toEqual({ status: 'clean' });
+            return { here, there, remote, write, flush, read };
+        }
+
+        it('adds a record before the destination draft has been read, after the other device removed its record', async () => {
+            const { here, there, remote, write, flush, read } = await start([removed]);
+            write(there, []);
+            expect(await flush(there)).toEqual({ status: 'clean' });
+            expect(read(here)).toBeNull();
+            write(here, [addedHere]);
+            expect(remote.transport.read).not.toHaveBeenCalled();
+            expect(await flush(here)).toEqual({ status: 'clean' });
+            expect(read(here)).toMatchObject({
+                conflict: null, document: { composer: { text: { value: 'Unsent text' }, attachments: { value: [addedHere] } } },
+            });
+            await there.materializeExact(scope, sessionAddress);
+            expect(read(there)?.document).toEqual(read(here)?.document);
+        });
+
+        it('keeps synced additions and removals when this device only appends to its known list', async () => {
+            const { here, there, write, flush, read } = await start([removed, kept]);
+            await here.materializeExact(scope, sessionAddress);
+            write(there, [kept, addedThere]);
+            expect(await flush(there)).toEqual({ status: 'clean' });
+            write(here, [removed, kept, addedHere]);
+            expect(await flush(here)).toEqual({ status: 'clean' });
+            expect(read(here)).toMatchObject({
+                conflict: null, document: { composer: { attachments: { value: [kept, addedThere, addedHere] } } },
+            });
+            await there.materializeExact(scope, sessionAddress);
+            expect(read(there)?.document).toEqual(read(here)?.document);
+        });
+
+        it('asks about competing edits to the same attachment and clears the question when the lists agree', async () => {
+            const { here, there, write, flush, read } = await start([removed]);
+            await here.materializeExact(scope, sessionAddress);
+            const mine = attachment(removed.instanceId, 'My edit');
+            const synced = attachment(removed.instanceId, 'Synced edit');
+            write(there, [synced]);
+            expect(await flush(there)).toEqual({ status: 'clean' });
+            write(here, [mine]);
+            expect(await flush(here)).toEqual({ status: 'conflict' });
+            expect(read(here)?.conflict?.fields).toMatchObject([
+                { fieldId: 'composer.attachments', mine: [mine], synced: [synced] },
+            ]);
+            write(there, []);
+            expect(await flush(there)).toEqual({ status: 'clean' });
+            await here.materializeExact(scope, sessionAddress);
+            expect(read(here)?.conflict?.fields).toMatchObject([{ fieldId: 'composer.attachments', mine: [mine], synced: [] }]);
+            write(here, []);
+            expect(read(here)).toMatchObject({ status: 'clean', conflict: null, document: { composer: { attachments: { value: [] } } } });
+            expect(await flush(here)).toEqual({ status: 'clean' });
         });
     });
 

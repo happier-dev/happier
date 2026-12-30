@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { getActionSpec, type ActionId } from '@happier-dev/protocol';
+import { projectProjectListV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
 
 import {
     TRIAGE_PROMPT_INVOCATION_RESOLVE_ACTION_ID_V1,
@@ -14,6 +15,7 @@ import {
     resolveTriageActionReferencesV1,
     type TriageActionResolutionHostV1,
 } from './actionResolution.js';
+import { triagePromptInvocationEditorOptionsV1 } from '../ui/actions/editorModel.js';
 import type { TriageActionV1 } from '../settings/actions.js';
 
 /**
@@ -67,6 +69,28 @@ const PROFILES = {
 };
 
 describe('entry placement project reads', () => {
+    it('can place into the only reachable checkout when the registry also contains a managed checkout', async () => {
+        const forge = { kind: 'github', deployment: 'https://github.com', repository: 'example/target' } as const;
+        const projection = projectProjectListV1({ serverId: 'home', workspaceRefs: [
+            { id: 'target', serverId: 'home', machineId: 'machine', rootPath: '/work/target', createdAtMs: 1 },
+            { v: 2, kind: 'managed', id: 'managed', serverId: 'home', managedId: 'guest',
+                controller: { machineId: 'machine', installationId: 'controller' }, rootPath: '/work/managed', createdAtMs: 1 },
+        ] });
+        const items = projection.items.map(({ ref, ...item }) => ({
+            ...item, reachable: item.machineId === undefined ? null : true,
+            worktrees: null, ...(ref.id === 'target' ? { forge } : {}),
+        }));
+        const action = { workspaceMode: 'repository' } as const;
+        const place = (rows: unknown[]) => readTriageActionPlacementV1(createHost({
+            'projects.list': { items: rows, truncated: projection.truncated, coverage: projection.coverage },
+        }).host, action, undefined, forge);
+
+        await expect(place(items)).resolves.toMatchObject({ kind: 'launch', candidate: { rootPath: '/work/target' } });
+        const malformed = items.map((item) => item.machineId === undefined
+            ? { ...item, workspaceAddress: { kind: 'managed' } } : item);
+        await expect(place(malformed)).resolves.toMatchObject({ kind: 'prefill', reason: 'incompleteRegistry' });
+    });
+
     it.each([19, 200])('skips all %i unrelated projects for an entry without repository identity', async (count) => {
         const forge = { kind: 'github', deployment: 'https://github.com', repository: 'example/target' } as const;
         const unrelated = Array.from({ length: count }, (_, index) => ({
@@ -408,25 +432,36 @@ describe('a profile absent from a bounded answer', () => {
 });
 
 describe('readTriagePromptInvocationsV1', () => {
-    it('carries complete inventory coverage to the editor', async () => {
+    it('says which offered shortcut works only in a Session', async () => {
         const { host } = createHost({
             [TRIAGE_PROMPT_INVOCATIONS_LIST_ACTION_ID_V1]: {
-                items: [{ id: 'prompt-1', token: '/review', title: 'Review', allowArgs: true }],
+                items: [
+                    { id: 'global', token: '/review', title: 'Review', allowArgs: true, availableIn: 'global' },
+                    { id: 'session', token: '/follow-up', title: 'Follow up', allowArgs: false, availableIn: 'session_only' },
+                ],
                 coverage: 'complete',
             },
         });
+        const read = await readTriagePromptInvocationsV1(host);
+        if (read.status !== 'read') throw new Error('Expected prompt inventory');
+        const options = {
+            ...read,
+            noPromptLabel: 'No prompt',
+            missingPromptLabel: 'Prompt no longer in your library',
+            sessionOnlyPromptLabel: 'Requires an existing Session',
+        };
 
-        expect(await readTriagePromptInvocationsV1(host)).toEqual({
-            status: 'read',
-            coverage: 'complete',
-            invocations: [{ id: 'prompt-1', token: '/review', title: 'Review', allowArgs: true }],
-        });
+        expect(triagePromptInvocationEditorOptionsV1({ ...options, heldInvocationId: null })).toEqual([
+            { value: '', label: 'No prompt' },
+            { value: 'global', label: '/review — Review' },
+            { value: 'session', label: '/follow-up — Follow up (Requires an existing Session)' },
+        ]);
     });
 
     it('keeps absence inconclusive when the inventory is truncated', async () => {
         const { host } = createHost({
             [TRIAGE_PROMPT_INVOCATIONS_LIST_ACTION_ID_V1]: {
-                items: [{ id: 'prompt-1', token: '/review', title: 'Review' }],
+                items: [{ id: 'prompt-1', token: '/review', title: 'Review', allowArgs: false, availableIn: 'global' }],
                 coverage: 'truncated',
             },
         });

@@ -1,6 +1,32 @@
+import { isSessionShellTargetV1 } from './specs/machineTerminalActionIdsV1.js';
 import { readRetainedSessionActionRpcMethodV1 } from '../rpc/socketSessionAuthorization.js';
-import { ACTION_SPEC_GET_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, ACTION_SPEC_GET_ACTION_ID_V1, EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID, EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STATUS_GET_ACTION_ID_V1, SESSION_TRANSCRIPT_GET_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
+import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
+import { isOwnSessionReviewCountActionV1 } from './contributedActionMachineAdmissionV1.js';
+import { isApiTokenGrantTargetMemberV1, type ApiTokenGrantV1 } from '../auth/apiTokenGrantSchemaV1.js';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from './externalActionApi.js';
+import { readApiTokenKeylessSessionStatusTargetV1 } from '../auth/apiTokenGrant.js';
+
+export function isRetainedSessionTranscriptActionIdV1(actionId: string): actionId is
+    typeof EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID | typeof EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID {
+  return actionId === EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID || actionId === EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID;
+}
+
+export function readForeignRetainedSessionTranscriptTargetV1(binding: ExternalActionExecutionAuthorizationBindingV1) {
+  if (binding.target.kind === 'session' && binding.accountId !== binding.custodianAccountId
+    && isRetainedSessionTranscriptActionIdV1(binding.actionId)
+    && 'authentication' in binding && binding.authentication.kind === 'account'
+    && binding.restrictedTarget !== true && !binding.handoffAdmission
+    && isOriginalExternalActionCustody(binding) && !binding.nativeCredentialSpawnChild) return binding.target;
+}
+
+/** Home's signed proof that an OAuth call uses its own Account's computer. */
+export function isOwnHomeMcpSessionBindingV1(
+  binding: ExternalActionExecutionAuthorizationBindingV1 | undefined,
+): boolean {
+  return binding?.homeMcp === true && 'grant' in binding && binding.grant.oauth !== undefined
+    && binding.accountId === binding.custodianAccountId;
+}
 
 export type ExternalActionBindingAuthorityV1 = 'account_automation' | 'present_user';
 
@@ -32,6 +58,27 @@ function hasExternalActionContinuation(binding: OriginalExternalActionCustody): 
 /** The signed root was made from outside: no Session, Workflow or continuation caused it. */
 export function isOriginalExternalActionCustody(binding: OriginalExternalActionCustody): boolean {
   return !binding.sessionActionOrigin && !binding.sessionActionSource && !hasExternalActionContinuation(binding);
+}
+
+/** A signed original request for the Restricted guest's exact Session Shell. */
+export function readRestrictedSessionShellTargetV1(binding: ExternalActionExecutionAuthorizationBindingV1): Extract<ExternalActionExecutionAuthorizationBindingV1['target'], { kind: 'session' }> | undefined {
+  if (binding.restrictedTarget === true && binding.accountId !== binding.custodianAccountId
+    && 'authentication' in binding && binding.authentication.kind === 'account'
+    && isOriginalExternalActionCustody(binding) && !binding.nativeCredentialSpawnChild
+    && isSessionShellTargetV1(binding.actionId, binding.target)) return binding.target;
+}
+
+export function readForeignOwnSessionReviewCountTargetV1(binding: ExternalActionExecutionAuthorizationBindingV1) {
+  if (binding.actionId !== ACTION_INVOKE_ACTION_ID_V1 || binding.target.kind !== 'session'
+    || binding.accountId === binding.custodianAccountId || !binding.admittedMachineRole
+    || !('authentication' in binding) || binding.authentication.kind !== 'account'
+    || !isOriginalExternalActionCustody(binding) || binding.nativeCredentialSpawnChild) return undefined;
+  const action = parseQualifiedPluginActionId(binding.contributedActionId);
+  return action && isOwnSessionReviewCountActionV1(action) ? binding.target : undefined;
+}
+
+export function readSessionTargetForInstalledControllerCodecV1(binding: ExternalActionExecutionAuthorizationBindingV1) {
+  return readRestrictedSessionShellTargetV1(binding) ?? readForeignOwnSessionReviewCountTargetV1(binding);
 }
 
 /** An original input may reuse only the custody admitted for its exact Session. */
@@ -69,15 +116,19 @@ export function isOriginalAccountSessionSpawnCustodyV1(binding: OriginalExternal
     && !binding.handoffAdmission && !binding.managedAdmission && !binding.sessionPresetAcquisition;
 }
 
-const API_TOKEN_SESSION_INPUT_ACTION_IDS_V1: readonly string[] = [SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1];
+const API_TOKEN_SESSION_INPUT_ACTION_IDS_V1: readonly string[] = [
+  SESSION_MESSAGE_SEND_ACTION_ID_V1,
+  SESSION_INPUT_RESULT_GET_ACTION_ID_V1,
+  SESSION_USER_ACTION_ANSWER_ACTION_ID_V1,
+];
 
 /**
  * The Actions a foreign token's exact-Session custody covers: Send, its result read,
- * and the discovery of those two (the SDK's mixed-version `reply` support check).
+ * Answer a question, Status, and discovery for the SDK's mixed-version `reply` support check.
  */
 export function isApiTokenSessionInputTargetV1(actionId: string, target: Readonly<{ kind: string }>): boolean {
   return target.kind === 'session' && (API_TOKEN_SESSION_INPUT_ACTION_IDS_V1.includes(actionId)
-    || actionId === ACTION_SPEC_GET_ACTION_ID_V1);
+    || actionId === SESSION_STATUS_GET_ACTION_ID_V1 || actionId === ACTION_SPEC_GET_ACTION_ID_V1);
 }
 
 /**
@@ -93,16 +144,44 @@ export function isApiTokenSessionInputInvocationCoveredV1(
   return typeof describedId === 'string' && API_TOKEN_SESSION_INPUT_ACTION_IDS_V1.includes(describedId);
 }
 
-/** Original foreign token Send and its result read can reuse the exact Session's requester custody. */
+/** Original foreign token Actions can reuse the exact Session's requester custody. */
 export function isOriginalSessionInputAccountActionCustody(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
   if ('credentialId' in binding) {
     return !!binding.custodianAccountId && binding.accountId !== binding.custodianAccountId
-      && (binding.accountEncryptionMode === 'plain' || (binding.accountEncryptionMode === 'e2ee' && !binding.homeMcp))
+      && (binding.accountEncryptionMode === 'plain' ? binding.actionId !== SESSION_STATUS_GET_ACTION_ID_V1
+        : binding.accountEncryptionMode === 'e2ee' && !binding.homeMcp)
       && isApiTokenSessionInputTargetV1(binding.actionId, binding.target) && isOriginalExternalActionCustody(binding);
   }
   return 'authentication' in binding
     && (binding.authentication.kind === 'account' || binding.authentication.kind === 'terminal')
     && isOriginalSessionInputExternalActionCustody(binding);
+}
+
+/** A foreign encrypted Status root spends only its addressed Session's read purpose. */
+export function readProtectedForeignApiTokenSessionStatusTargetV1(binding: ExternalActionExecutionAuthorizationBindingV1) {
+  if (binding.actionId === SESSION_STATUS_GET_ACTION_ID_V1 && binding.target.kind === 'session'
+    && 'credentialId' in binding
+    && isOriginalSessionInputAccountActionCustody(binding)) return binding.target;
+}
+
+/** Only this caller's own installation can answer the original sealed Status root without a Session key. */
+export function readOwnApiTokenKeylessSessionStatusTargetV1(binding: ExternalActionExecutionAuthorizationBindingV1) {
+  if ('credentialId' in binding && binding.accountEncryptionMode === 'e2ee' && binding.accountId === binding.custodianAccountId
+    && !binding.homeMcp && isOriginalExternalActionCustody(binding)) return readApiTokenKeylessSessionStatusTargetV1(binding);
+}
+
+/** Select stored reads on a Session named in the token's grant. */
+export function isExactApiTokenSessionSnapshotV1(actionId: string,
+  target: ExternalActionExecutionAuthorizationBindingV1['target'], grant: ApiTokenGrantV1): boolean {
+  return target.kind === 'session' && grant.targets !== null && isApiTokenGrantTargetMemberV1(grant, target)
+    && (actionId === SESSION_STATUS_GET_ACTION_ID_V1 || actionId === SESSION_TRANSCRIPT_GET_ACTION_ID_V1);
+}
+
+export function readPlainForeignApiTokenSessionSnapshotTargetV1(binding: ExternalActionExecutionAuthorizationBindingV1) {
+  if ('credentialId' in binding && binding.target.kind === 'session' && binding.accountEncryptionMode === 'plain'
+    && binding.accountId !== binding.custodianAccountId && binding.restrictedTarget !== true && !binding.homeMcp
+    && isOriginalExternalActionCustody(binding)
+    && isExactApiTokenSessionSnapshotV1(binding.actionId, binding.target, binding.grant)) return binding.target;
 }
 
 /** Somebody else's computer cannot read this person's Automation index, so the Home answers for the one signed Session. */

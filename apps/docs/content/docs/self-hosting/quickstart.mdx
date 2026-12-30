@@ -10,6 +10,7 @@ Configure and start a generic self-hosted Happier server (also called a **relay*
 - A host or container runtime that can run the Happier server on port `3005` (or another port set via `PORT`).
 - An HTTPS ingress option: **Tailscale Serve** (recommended for private deployments) or a reverse proxy such as Caddy, Nginx, or Traefik that supports WebSocket upgrades.
 - Persistent storage for the database and uploaded files (local disk for single-node setups, or Postgres/MySQL plus S3 for shared deployments).
+- 4 GB of memory if your agents run on the same computer as the Home. With 2 GB, the system can stop the Home while an agent works.
 
 ## 1. Set stable identity and reachable ingress
 
@@ -18,7 +19,7 @@ Set `HAPPIER_CANONICAL_SERVER_URL` to the stable identity and authentication aud
 Recommended options:
 
 - **Tailscale Serve (recommended for most self-hosts):** gives you an `https://*.ts.net` URL without opening inbound ports.
-  - **Leave public ingress unset** when `tailscale serve` runs on the same host as the server: the server can best-effort infer the `https://*.ts.net` ingress URL at boot. Still set a stable `HAPPIER_CANONICAL_SERVER_URL`; inference never chooses authentication identity.
+  - **Leave public ingress unset** when `tailscale serve` runs on the same host as the server: the server can best-effort infer the `https://*.ts.net` ingress URL at boot, including a mount path such as `/home`. Still set a stable `HAPPIER_CANONICAL_SERVER_URL`; inference never chooses authentication identity.
   - **Set both explicitly** (`HAPPIER_CANONICAL_SERVER_URL=https://<machine>.<tailnet>.ts.net` and `HAPPIER_PUBLIC_SERVER_URL=https://<machine>.<tailnet>.ts.net`) when Tailscale Serve is managed on another machine or the `tailscale` CLI is not available inside the server runtime.
 - **Your own domain (reverse proxy):** terminate TLS on Caddy, Nginx, or Traefik and proxy to the server.
   - Set `HAPPIER_CANONICAL_SERVER_URL=https://api.example.com` and `HAPPIER_PUBLIC_SERVER_URL=https://api.example.com`.
@@ -80,7 +81,7 @@ curl --fail http://127.0.0.1:3005/ready
 
 ## 5. Optional: Tailscale Serve inference
 
-If you use `tailscale serve` and leave `HAPPIER_PUBLIC_SERVER_URL` unset, the server best-effort infers the `https://*.ts.net` URL at boot. This inferred value is public ingress metadata only and does not replace `HAPPIER_CANONICAL_SERVER_URL`.
+If you use `tailscale serve` and leave `HAPPIER_PUBLIC_SERVER_URL` unset, the server best-effort infers the `https://*.ts.net` URL at boot, including the path of the mount that proxies to the server. This inferred value is public ingress metadata only and does not replace `HAPPIER_CANONICAL_SERVER_URL`.
 
 - Set `HAPPIER_TAILSCALE_INFER_PUBLIC_URL=0` to disable inference (enabled by default).
 

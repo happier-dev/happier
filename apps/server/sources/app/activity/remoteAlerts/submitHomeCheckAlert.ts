@@ -30,8 +30,9 @@ async function environmentKeepsQuiet(automationId: string): Promise<boolean> {
 /**
  * Tells a person that a check this Home runs for them began to fail and nothing took it on. The check is their own ask.
  */
-export async function submitHomeCheckAlert(check: Readonly<{ accountId: string; automationId: string; triggerId: string }>): Promise<void> {
-    await submitHomeAlert({ accountId: check.accountId, event: 'service_health', body: 'A check your Home runs is failing.', logModule: 'home-check-alerts',
+export async function submitHomeCheckAlert(check: Readonly<{ accountId: string; automationId: string; triggerId: string }>, reason?: string): Promise<void> {
+    await submitHomeAlert({ accountId: check.accountId, event: 'service_health',
+        body: `A check your Home runs is failing.${reason ? ` ${reason}` : ''}`, logModule: 'home-check-alerts',
         keepsQuiet: () => environmentKeepsQuiet(check.automationId),
         readData: async () => HomeCheckPushDataV1Schema.parse({ v: 1, topic: 'home_check', serverId: await getOrCreateServerIdentityId(process.env), ...check }) });
 }

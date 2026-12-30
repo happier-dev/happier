@@ -1,4 +1,7 @@
-/** Exact official installer retrieved 2026-11-04 from https://dokploy.com/install.sh. */
+/**
+ * Adapted from https://dokploy.com/install.sh (2026-11-04).
+ * The proxy runs as its own recipe step so it can recover without reinstalling Swarm.
+ */
 export const DOKPLOY_INSTALL_SCRIPT = `#!/bin/bash
 
 # Docker version to install and maintain
@@ -273,7 +276,7 @@ install_dokploy() {
 
     mkdir -p /etc/dokploy
 
-    chmod 777 /etc/dokploy
+    chmod 755 /etc/dokploy
 
     # Generate secure random password for Postgres
     POSTGRES_PASSWORD=$(generate_random_password)
@@ -339,62 +342,6 @@ install_dokploy() {
       $DOCKER_IMAGE
 
     sleep 4
-
-    docker run -d \\
-        --name dokploy-traefik \\
-        --restart always \\
-        --network dokploy-network \\
-        -v /etc/dokploy/traefik/traefik.yml:/etc/traefik/traefik.yml \\
-        -v /etc/dokploy/traefik/dynamic:/etc/dokploy/traefik/dynamic \\
-        -v /var/run/docker.sock:/var/run/docker.sock:ro \\
-        -p 80:80/tcp \\
-        -p 443:443/tcp \\
-        -p 443:443/udp \\
-        traefik:v3.6.25
-
-
-    # Optional: Use docker service create instead of docker run
-    #   docker service create \\
-    #     --name dokploy-traefik \\
-    #     --constraint 'node.role==manager' \\
-    #     --network dokploy-network \\
-    #     --mount type=bind,source=/etc/dokploy/traefik/traefik.yml,target=/etc/traefik/traefik.yml \\
-    #     --mount type=bind,source=/etc/dokploy/traefik/dynamic,target=/etc/dokploy/traefik/dynamic \\
-    #     --mount type=bind,source=/var/run/docker.sock,target=/var/run/docker.sock \\
-    #     --publish mode=host,published=443,target=443 \\
-    #     --publish mode=host,published=80,target=80 \\
-    #     --publish mode=host,published=443,target=443,protocol=udp \\
-    #     traefik:v3.6.25
-
-    GREEN="\\033[0;32m"
-    YELLOW="\\033[1;33m"
-    BLUE="\\033[0;34m"
-    NC="\\033[0m" # No Color
-
-    format_ip_for_url() {
-        local ip="$1"
-        if echo "$ip" | grep -q ':'; then
-            # IPv6
-            echo "[\${ip}]"
-        else
-            # IPv4
-            echo "\${ip}"
-        fi
-    }
-
-    public_ip="\${ADVERTISE_ADDR:-$(get_ip)}"
-    private_ip=$(get_private_ip)
-    formatted_addr=$(format_ip_for_url "$public_ip")
-    echo ""
-    printf "\${GREEN}Congratulations, Dokploy is installed!\${NC}\\n"
-    printf "\${BLUE}Wait 15 seconds for the server to start\${NC}\\n"
-    printf "\${YELLOW}Please go to http://\${formatted_addr}:3000\${NC}\\n"
-    # Home servers and local VMs are often not reachable on their public IP
-    # (no port forwarding), so also print the private IP when there is one.
-    if [ -n "$private_ip" ] && [ "$private_ip" != "$public_ip" ]; then
-        printf "\${YELLOW}If you are on the same local network, use http://\${private_ip}:3000\${NC}\\n"
-    fi
-    printf "\\n"
 }
 
 update_dokploy() {
@@ -419,3 +366,31 @@ if [ "$1" = "update" ]; then
 else
     install_dokploy
 fi`;
+
+// A stopped container can remain after a failed docker run. Reuse it on retry.
+const DOKPLOY_PROXY_STATE = `containers=$(docker container ls --all --filter name=dokploy-traefik --format '{{.Names}} {{.State}}') || exit 2
+proxy_state=$(printf '%s\\n' "$containers" | awk '$1 == "dokploy-traefik" { print $2 }')
+`;
+
+export const DOKPLOY_PROXY_CHECK = `[ "$(uname -s)" = Linux ] || exit 2
+command -v docker >/dev/null 2>&1 || exit 1
+${DOKPLOY_PROXY_STATE}[ "$proxy_state" = running ]
+`;
+
+export const DOKPLOY_PROXY_START = `${DOKPLOY_PROXY_STATE}case "$proxy_state" in
+  running) exit 0 ;;
+  '') ;;
+  *) exec docker start dokploy-traefik ;;
+esac
+exec docker run -d \\
+  --name dokploy-traefik \\
+  --restart always \\
+  --network dokploy-network \\
+  -v /etc/dokploy/traefik/traefik.yml:/etc/traefik/traefik.yml \\
+  -v /etc/dokploy/traefik/dynamic:/etc/dokploy/traefik/dynamic \\
+  -v /var/run/docker.sock:/var/run/docker.sock:ro \\
+  -p 80:80/tcp \\
+  -p 443:443/tcp \\
+  -p 443:443/udp \\
+  traefik:v3.6.25
+`;

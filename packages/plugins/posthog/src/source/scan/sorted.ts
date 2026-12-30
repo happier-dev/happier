@@ -66,7 +66,7 @@ export async function scanSortedPosthogPage(input: Readonly<{
     client: PosthogApiClient;
     origin: PosthogApiOrigin;
     environments: readonly PosthogConfiguredEnvironment[];
-    sourceInstanceDigest: string;
+    scope: string;
     sort: PosthogFieldSort;
     page: Readonly<{
         kind: 'initial';
@@ -85,6 +85,10 @@ export async function scanSortedPosthogPage(input: Readonly<{
     failure?: PosthogFailure;
 }> | Readonly<{
     ok: true;
+    overflow: Readonly<{ window: PosthogResolvedWindow; nativeLimit: number }>;
+}> | Readonly<{
+    ok: true;
+    overflow?: never;
     observations: readonly Readonly<{
         observation: PosthogIssueObservation;
         environment: PosthogConfiguredEnvironment;
@@ -95,7 +99,7 @@ export async function scanSortedPosthogPage(input: Readonly<{
     nonAdvancing: boolean;
 }>> {
     const environmentsByTeamUuid = new Map(input.environments.map((entry) => [entry.teamUuid, entry]));
-    const scope = JSON.stringify([input.sourceInstanceDigest, input.sort.field, input.sort.direction]);
+    const { scope } = input;
     const frontier = input.page.kind === 'initial'
         ? { v: 1 as const, scope, limit: input.page.limit, window: input.window, malformed: input.incomplete, nonAdvancing: false,
             lanes: input.environments.map((environment) => ({ teamUuid: environment.teamUuid, offset: 0, ended: false, rows: [] as PosthogIssueRow[], head: 0 })) }
@@ -176,5 +180,6 @@ export async function scanSortedPosthogPage(input: Readonly<{
             rows: (head === 0 ? rows : rows.slice(head)).map(wireRow),
         })),
     }) : null;
+    if (open && token === null) return { ok: true, overflow: { window: frontier.window, nativeLimit } };
     return { ok: true, observations: output, token, open, malformed: frontier.malformed, nonAdvancing: frontier.nonAdvancing };
 }

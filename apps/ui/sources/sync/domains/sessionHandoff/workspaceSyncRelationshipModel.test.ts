@@ -10,7 +10,8 @@ import {
     projectWorkspaceSyncSetAttentionByWorkspaceRefId,
     selectWorkspaceSyncRelationshipSummariesForHandoff,
     isWorkspaceSyncHandoffAgainstOneWayLink,
-    selectWorkspaceSyncLinkedHandoffChoice,
+    projectWorkspaceSyncLinkedHandoffChoice,
+    resolveWorkspaceSyncHandoffChoice,
     selectWorkspaceSyncAddMachineHub,
 } from './workspaceSyncRelationshipModel';
 
@@ -118,10 +119,13 @@ describe('projectWorkspaceSyncRelationships', () => {
             statuses: [],
             machineNamesById: { 'machine-a': 'Mac Studio' },
         });
-        const choice = selectWorkspaceSyncLinkedHandoffChoice(summaries, {
-            source: { serverId: 'server-1', machineId: 'machine-c', rootPath: '/source/packages/app' },
-            target: { serverId: 'server-1', machineId: 'machine-b', rootPath: '/target' },
-        });
+        const choice = projectWorkspaceSyncLinkedHandoffChoice(summaries, resolveWorkspaceSyncHandoffChoice(summaries, {
+            serverId: 'server-1',
+            sourceMachineId: 'machine-c',
+            sourceSessionPath: '/source/packages/app',
+            targetMachineId: 'machine-b',
+            targetRootPath: '/target',
+        }));
         expect(choice).toMatchObject({
             sourceWorkspaceRefId: 'source', targetWorkspaceRefId: 'target',
             hubMachineName: 'Mac Studio', relationshipIds: ['a-c', 'a-b'],
@@ -130,10 +134,13 @@ describe('projectWorkspaceSyncRelationships', () => {
             relationships: projectWorkspaceSyncRelationships([{ ...sourceLink, mode: 'keep_synced' }, targetLink]),
             workspaceRefs: refs, statuses: [],
         });
-        expect(selectWorkspaceSyncLinkedHandoffChoice(receiveOnlySource, {
-            source: { serverId: 'server-1', machineId: 'machine-c', rootPath: '/source/packages/app' },
-            target: { serverId: 'server-1', machineId: 'machine-b', rootPath: '/target' },
-        })).toBeNull();
+        expect(projectWorkspaceSyncLinkedHandoffChoice(receiveOnlySource, resolveWorkspaceSyncHandoffChoice(receiveOnlySource, {
+            serverId: 'server-1',
+            sourceMachineId: 'machine-c',
+            sourceSessionPath: '/source/packages/app',
+            targetMachineId: 'machine-b',
+            targetRootPath: '/target',
+        }))).toBeNull();
     });
 
     it('keeps one strict enabled relationship model and reports malformed entries without defaulting them', () => {
@@ -412,16 +419,15 @@ describe('projectWorkspaceSyncRelationships', () => {
             source: { serverId: 'server-1', machineId: 'machine-source', rootPath: '/Users/tester/repo' },
             target: { serverId: 'server-1', machineId: 'machine-target', rootPath: 'c:/repos/target' },
         }).map((summary) => summary.relationshipId)).toEqual(['forward-one-way', 'reverse-two-way']);
-        for (const scopes of [
-            {
-                source: { serverId: 'server-1', machineId: 'machine-source', rootPath: '/Users/tester/repo/packages/app' },
-                target: { serverId: 'server-1', machineId: 'machine-target', rootPath: 'c:/repos/target' },
-            },
-            {
-                source: { serverId: 'server-1', machineId: 'machine-target', rootPath: 'C:\\Repos\\Target\\packages\\app' },
-                target: { serverId: 'server-1', machineId: 'machine-source', rootPath: '/Users/tester/repo' },
-            },
-        ]) {
+        expect(selectWorkspaceSyncRelationshipSummariesForHandoff(allFilesSummaries, {
+            source: { serverId: 'server-1', machineId: 'machine-source', rootPath: '/Users/tester/repo/packages/app' },
+            target: { serverId: 'server-1', machineId: 'machine-target', rootPath: 'c:/repos/target' },
+        }).map((summary) => summary.relationshipId)).toEqual(['forward-one-way', 'reverse-two-way']);
+        expect(selectWorkspaceSyncRelationshipSummariesForHandoff(allFilesSummaries, {
+            source: { serverId: 'server-1', machineId: 'machine-target', rootPath: 'C:\\Repos\\Target\\packages\\app' },
+            target: { serverId: 'server-1', machineId: 'machine-source', rootPath: '/Users/tester/repo' },
+        }).map((summary) => summary.relationshipId)).toEqual(['reverse-one-way', 'reverse-two-way']);
+        for (const scopes of nonMatchingScopes) {
             expect(selectWorkspaceSyncRelationshipSummariesForHandoff(allFilesSummaries, scopes)).toEqual([]);
         }
     });

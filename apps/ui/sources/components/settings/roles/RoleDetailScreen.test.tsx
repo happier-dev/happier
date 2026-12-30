@@ -1,13 +1,16 @@
 import * as React from 'react';
 import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { DEFAULT_SESSION_PRESET_ID } from '@happier-dev/protocol/profiles/visibilityV1';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { isApprovalArtifactKindV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { ArtifactOwnerV1Schema } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { renderSessionRoleBlockV1 } from '@happier-dev/protocol/prompts/roles/renderSessionRoleBlockV1';
 import { RoleArtifactV1Schema, type RoleArtifactV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
-import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { readRoleInlineInstructionsV1, roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { SessionInitialTriggerV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { ROLE_ACTION_IDS_V1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { RoleOverrideRecordV1Schema } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
@@ -88,6 +91,8 @@ let roleId: string;
 let initialState = storage.getState();
 let disposeExecutor: (() => void) | undefined;
 let roleListReads = 0;
+let beforeRoleList: Promise<void> | undefined;
+let beforeRoleWrite: (() => Promise<void>) | undefined;
 let lockedRole: ReturnType<typeof createLockedArtifactHttpHandler> | null = null;
 const teamOwner = { kind: 'team', teamId: 'release-team' } as const;
 
@@ -159,14 +164,24 @@ async function restoreRoleHome(accountId = 'account-a') {
         }),
         handleRequest: async (path, init) => {
             const url = new URL(path, 'https://role-fixture.test');
+            if (init?.method === 'POST' && url.pathname === `/v1/artifacts/${roleId}`) {
+                await beforeRoleWrite?.();
+            }
             const waiting = lockedRole?.handle(url.pathname, init);
             if (waiting) return waiting;
             if (lockedRole && url.pathname === '/v1/artifacts' && (init?.method ?? 'GET') === 'GET') return createArtifactListHttpResponse(url, []);
             if (url.pathname === '/v1/artifacts' && (init?.method ?? 'GET') === 'GET') {
                 roleListReads += 1;
+                await beforeRoleList;
                 if (url.searchParams.get('sharedWithTeamId') === teamOwner.teamId) {
                     return createArtifactListHttpResponse(url, []);
                 }
+            }
+            if (url.pathname === ACP_CATALOG_ROWS_ROUTE_V1) {
+                return Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: {
+                    v: 1, definitions: [{ id: 'custom-backend', name: 'custom-backend', title: 'Custom Backend',
+                        launch: { kind: 'command', command: 'custom-acp', args: [] }, env: {}, createdAt: 1, updatedAt: 1 }],
+                } } });
             }
             if (url.pathname === '/v1/teams/list') return Response.json({ items: [
                 teamSummaryFixture({ id: teamOwner.teamId, name: 'Release Team', capabilities: teamCapabilitiesFixture({ manageSettings: true }) }),
@@ -199,6 +214,7 @@ beforeEach(async () => {
     initialState = storage.getState();
     roleListReads = 0;
     lockedRole = null;
+    beforeRoleWrite = undefined;
     clearActiveUnsavedChangesGuard();
     await act(async () => {
         await restoreRoleHome();
@@ -221,6 +237,28 @@ afterEach(async () => {
 });
 
 describe('Settings › Roles detail', () => {
+    it('resolves a remote Role in the Session header and then reports a genuinely absent Role', async () => {
+        const { SessionHeaderRoleChip } = await import('@/components/roles/session/SessionHeaderRoleChip');
+        const remote = home.artifacts.read(roleId)!;
+        await act(async () => { await home.dispose(); await restoreRoleHome('account-b'); });
+        const release = createDeferred<void>();
+        beforeRoleList = release.promise;
+        const chip = (id: string) => <SessionHeaderRoleChip sessionId="session" serverId={home.scope.serverId} roleId={id} />;
+        try {
+            home.artifacts.replaceStoredRow({ ...remote, ownerAccountId: home.scope.accountId });
+            const screen = await renderScreen(chip(roleId));
+            expect(screen.getTextContent()).toContain('common.loading');
+            expect(screen.getTextContent()).not.toContain('roles.session.refusal.roleUnavailableTitle');
+            release.resolve();
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(ownRole.name));
+            await screen.update(chip('f0000000-0000-4000-8000-000000000001'));
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('roles.session.refusal.roleUnavailableTitle'));
+        } finally {
+            release.resolve();
+            beforeRoleList = undefined;
+        }
+    });
+
     it('opens a Team role and filters the already loaded collection by Team owner', async () => {
         const teamRole = await sharedRole('view');
         const { ownerAccountId: _ownerAccountId, ...stored } = home.artifacts.read(teamRole)!;
@@ -233,6 +271,10 @@ describe('Settings › Roles detail', () => {
         }[]).find(group => group.data.some(entry => entry.roleId === teamRole));
         await vi.waitFor(() => expect(groupForRole()).toBeDefined());
         expect(groupForRole()?.key).toBe(`team:${teamOwner.teamId}`);
+        const rowId = `settings.roles.row.${teamRole}`;
+        const caption = screen.findAllByType(List.Item).find(row => row.props.testID === rowId)?.props.subtitle;
+        expect(typeof caption).toBe('string');
+        expect(caption).not.toContain('Release Team');
         const reads = roleListReads;
         await screen.pressByTestIdAsync('settings.roles.ownerFilter');
         await screen.pressByTestIdAsync(`settings.roles.ownerFilter:team:${teamOwner.teamId}`);
@@ -250,7 +292,7 @@ describe('Settings › Roles detail', () => {
         const screen = await renderScreen(<RoleDetailScreen target={{ kind: 'role', roleId: teamRole }} />);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('artifacts.browser.locked.plainTitle'));
         expect(screen.getTextContent()).toContain('artifacts.browser.locked.plainBody');
-        expect(screen.getTextContent()).not.toContain('roles.settings.emptyDetailTitle');
+        expect(screen.getTextContent()).not.toContain('artifacts.browser.locked.goneTitle');
 
         lockedRole = null;
         await act(async () => { publishHomeAccountChange(home.scope.serverId, [teamRole], { changeKinds: ['artifact'] }); });
@@ -390,6 +432,27 @@ describe('Settings › Roles detail', () => {
         expect(reopened.tree.findByTestId('new-session-trigger-popover-prompt')?.props.value).toBe(prompt);
     });
 
+    it('adds an Automation to the shared Role while preserving the original list and the reader override', async () => {
+        const id = await sharedRole('edit');
+        const shared = SessionInitialTriggerV1Schema.parse({
+            target: { kind: 'workflow', ref: 'builtin:review-and-converge' },
+            trigger: { kind: 'sessionLifecycle', enabled: true, events: ['parentTurnCompleted'], policy: { kind: 'firstMatch' } },
+            onComplete: { kind: 'originating_session' },
+        });
+        const personal = { ...shared, trigger: { ...shared.trigger, enabled: false } };
+        await saveRole({ automations: [shared] }, id);
+        await act(async () => { await setOverride({ roleId: id, automations: [personal] }); });
+        const screen = await renderRole(id);
+        await screen.pressByTestIdAsync('settings.roles.detail.automations.open');
+        await screen.pressByTestIdAsync('new-session-triggers-add');
+        await act(async () => { screen.tree.changeTextByTestId('new-session-automation-then', 'Summarize what changed'); });
+        await screen.pressByTestIdAsync('new-session-automation-add');
+        await vi.waitFor(() => expect(storedRole(id).automations).toEqual([
+            shared, expect.objectContaining({ target: expect.objectContaining({ kind: 'inline' }) }),
+        ]));
+        expect(overrides()[id]?.automations).toEqual([personal]);
+    });
+
     it('sets up an Automation on the computer the Role chooses its Agents from', async () => {
         const { TriggerPopover } = await import('@/components/workflows/triggers/TriggerPopover');
         const machine = createMachineFixture({ activeAt: Date.now(), access: createPlainMachineRowFixture({
@@ -453,7 +516,8 @@ describe('Settings › Roles detail', () => {
         const screen = await renderRole();
         await act(async () => { await home.dispose(); await restoreRoleHome('account-b'); });
         await vi.waitFor(() => expect(screen.findByTestId(`settings.roles.detail.${roleId}`)).toBeNull());
-        await vi.waitFor(() => expect(screen.findByTestId('settings.roles.detail.unavailable')).toBeTruthy());
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('artifacts.browser.locked.goneTitle'));
+        expect(screen.findByTestId('settings.roles.detail.unavailable')).toBeTruthy();
     });
     it('retains detail for equal refreshes and unrelated role edits, then shows a selected edit', async () => {
         const another = await createRole({ ...ownRole, name: 'Another role' });
@@ -503,12 +567,36 @@ describe('Settings › Roles detail', () => {
         await act(async () => { await Promise.resolve(); await Promise.resolve(); });
         expect(roleListReads).toBe(readsBeforeOverride);
     });
-    it('renames the reader role through its title, while built-ins retain their platform name', async () => {
+    it.each(['blur', 'Enter', 'Done'] as const)('renames the role once through its title on %s', async gesture => {
         const screen = await renderRole();
-        expect(screen.findByTestId('settings.roles.detail.name')).toBeNull();
-        await act(async () => { screen.findByTestId('settings.roles.detail.title')!.props.onChangeText('Interface builder'); });
-        await act(async () => { screen.findByTestId('settings.roles.detail.title')!.props.onBlur(); });
+        const field = () => screen.findByTestId('settings.roles.detail.title')!.props;
+        const held = createDeferred<void>();
+        const write = vi.fn(() => held.promise);
+        beforeRoleWrite = write;
+        try {
+            expect(screen.findByTestId('settings.roles.detail.name')).toBeNull();
+            await act(async () => { field().onFocus(); });
+            await act(async () => { field().onChangeText('Interface builder'); });
+            await act(async () => {
+                if (gesture === 'Enter') {
+                    const preventDefault = vi.fn();
+                    field().onKeyPress({ nativeEvent: { key: 'Enter' }, preventDefault });
+                    expect(preventDefault).toHaveBeenCalledOnce();
+                }
+                if (gesture === 'Done') {
+                    expect(field().submitBehavior).toBe('blurAndSubmit');
+                    field().onSubmitEditing?.();
+                }
+                // The input platform emits blur when editing ends.
+                field().onBlur();
+            });
+            await vi.waitFor(() => expect(write).toHaveBeenCalled());
+            expect(write).toHaveBeenCalledOnce();
+        } finally {
+            await act(async () => { held.resolve(); });
+        }
         await vi.waitFor(() => expect(storedRole().name).toBe('Interface builder'));
+        expect(write).toHaveBeenCalledOnce();
         expect((await renderRole('orchestrator')).findByTestId('settings.roles.detail.title')).toBeNull();
     });
     it('writes the own role against its read revision and preserves other fields', async () => {
@@ -528,9 +616,125 @@ describe('Settings › Roles detail', () => {
         await act(async () => { screen.findByTestId('settings.roles.detail.instructions')!.props.onBlur(); });
         await vi.waitFor(() => expect(access === 'view' ? overrides()[id]?.instructionsOverride : storedRole(id).instructions).toEqual(roleInstructionsFromTextV1('Reader instructions')));
         if (access === 'view') expect(storedRole(id).instructions).toEqual(ownRole.instructions);
-        else expect(storedRole(id).secondOpinion).toBe('encouraged');
+        expect(storedRole(id).secondOpinion).toBe(ownRole.secondOpinion);
+        expect(overrides()[id]?.secondOpinion).toBe('encouraged');
         await screen.pressByTestIdAsync('settings.roles.detail.instructions.reset');
         await vi.waitFor(() => expect(overrides()[id]).toBeUndefined());
+        expect(storedRole(id).secondOpinion).toBe(ownRole.secondOpinion);
+        if (access === 'edit') {
+            const saved = home.artifacts.read(id)!;
+            await screen.unmount();
+            await act(async () => {
+                await home.dispose();
+                await restoreRoleHome('account-b');
+                home.artifacts.replaceStoredRow(saved);
+                home.artifacts.seedAccountGrant(id, home.scope.accountId, 'view');
+            });
+            const secondReader = await renderRole(id);
+            expect(secondReader.getTextContent()).toContain('Reader instructions');
+            expect(secondReader.findAll(node => node.props?.testIDPrefix === 'settings.roles.detail.secondOpinion')[0]?.props.value)
+                .toBe(ownRole.secondOpinion);
+        }
+    });
+    it.each(['title', 'instructions'] as const)('protects typed Role %s and saves on reconnect', async field => {
+        const setConnectivity = (status: 'online' | 'offline') => act(async () => {
+            storage.getState().setEndpointConnectivity({
+                status, reason: null, attempt: 0, nextRetryAt: null, lastConnectedAt: null,
+                lastDisconnectedAt: null, lastErrorMessage: null,
+            });
+        });
+        await setConnectivity('online');
+        const browser = new EventTarget();
+        vi.stubGlobal('window', browser);
+        const warned = () => {
+            const event = new Event('beforeunload', { cancelable: true });
+            Object.defineProperty(event, 'returnValue', { writable: true });
+            return !browser.dispatchEvent(event);
+        };
+        const before = home.artifacts.read(roleId)!.bodyVersion!;
+        const screen = await renderRole();
+        const testID = `settings.roles.detail.${field}`;
+        if (field === 'instructions') await screen.pressByTestIdAsync(`${testID}.read`);
+        const text = 'Remember the next rollout.';
+        expect(warned()).toBe(false);
+        await act(async () => {
+            screen.findByTestId(testID)!.props.onChangeText(text);
+            expect.soft(warned()).toBe(true);
+        });
+
+        await setConnectivity('offline');
+        const input = screen.findByTestId(testID);
+        expect.soft(input?.props.value === text || screen.getTextContent().includes(text)).toBe(true);
+        expect.soft(input == null || input.props.editable === false).toBe(true);
+        expect.soft(home.artifacts.read(roleId)?.bodyVersion).toBe(before);
+        expect.soft(warned()).toBe(true);
+
+        await setConnectivity('online');
+        await vi.waitFor(() => expect(home.artifacts.read(roleId)?.bodyVersion).toBe(before + 1));
+        await vi.waitFor(() => expect(warned()).toBe(false));
+        await screen.unmount();
+        const reopened = await renderRole();
+        expect(reopened.findByTestId(testID)?.props.value ?? reopened.getTextContent()).toContain(text);
+        expect(home.artifacts.read(roleId)?.bodyVersion).toBe(before + 1);
+    });
+
+    it('keeps a shared instructions draft when newer instructions arrive before blur', async () => {
+        const alert = vi.spyOn(Modal, 'alertAsync').mockResolvedValue(undefined);
+        const id = await sharedRole('edit');
+        const screen = await renderRole(id);
+        const field = () => screen.findByTestId('settings.roles.detail.instructions');
+        const draft = 'My instructions';
+        const newer = roleInstructionsFromTextV1('Newer shared instructions');
+        await screen.pressByTestIdAsync('settings.roles.detail.instructions.read');
+        await act(async () => { field()!.props.onChangeText(draft); });
+
+        await act(async () => { await saveRole({ name: 'Updated shared role', instructions: newer }, id); });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Updated shared role'));
+        const revision = home.artifacts.read(id)!.bodyVersion;
+
+        await act(async () => { field()!.props.onBlur(); });
+        expect(storedRole(id).instructions).toEqual(newer);
+        expect(alert).toHaveBeenCalledWith('roles.settings.saveFailed', 'artifacts.browser.conflict.title');
+        expect(field()?.props.value).toBe(draft);
+
+        await act(async () => { field()!.props.onBlur(); });
+        expect(home.artifacts.read(id)!.bodyVersion).toBe(revision);
+        expect(field()?.props.value).toBe(draft);
+    });
+    it('replaces shared instruction text while preserving the original references and the reader override', async () => {
+        const id = await sharedRole('edit');
+        const reference = { kind: 'reference', scope: 'user_prompt', id: 'checklist-entry', enabled: true,
+            ref: { kind: 'doc', artifactId: 'shared-checklist' } } as const;
+        await saveRole({ instructions: [...ownRole.instructions, reference] }, id);
+        const personal = [...roleInstructionsFromTextV1('Personal instructions'),
+            { ...reference, ref: { kind: 'doc' as const, artifactId: 'personal-checklist' } }];
+        await act(async () => { await setOverride({ roleId: id, instructionsOverride: personal }); });
+        const screen = await renderRole(id);
+        await screen.pressByTestIdAsync('settings.roles.detail.instructions.read');
+        expect(screen.findByTestId('settings.roles.detail.instructions')!.props.value).toBe(readRoleInlineInstructionsV1(ownRole.instructions));
+        await act(async () => { screen.findByTestId('settings.roles.detail.instructions')!.props.onChangeText('Updated shared instructions'); });
+        await act(async () => { screen.findByTestId('settings.roles.detail.instructions')!.props.onBlur(); });
+        await vi.waitFor(() => expect(storedRole(id).instructions).toEqual([
+            ...roleInstructionsFromTextV1('Updated shared instructions'), reference,
+        ]));
+        expect(overrides()[id]?.instructionsOverride).toEqual(personal);
+        await screen.pressByTestIdAsync('settings.roles.detail.instructions.reset');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Updated shared instructions'));
+    });
+    it('sets a Workflow Role pin without copying the reader’s personal run intent', async () => {
+        const { WorkflowRolesEditor } = await import('@/components/workflows/editor/WorkflowRolesEditor');
+        const { createWorkflowEditorDraft } = await import('@/sync/domains/workflows/workflowEditorDraft');
+        const id = await sharedRole('view');
+        await act(async () => { await setOverride({ roleId: id, runsAs: { kind: 'background_run', intent: 'review' } }); });
+        const onEdit = vi.fn();
+        const draft = { ...createWorkflowEditorDraft({ draftId: 'role-workflow', name: 'Release' }), roles: [{ roleId: id }] };
+        const screen = await renderScreen(<WorkflowRolesEditor draft={draft} prefix="workflow" onEdit={onEdit} />);
+        const target = `workflow-role-${id}-target:background_run`;
+        await vi.waitFor(() => expect(screen.findHostByTestId(target)).toBeTruthy());
+        await screen.pressByTestIdAsync(target);
+        expect(onEdit).toHaveBeenLastCalledWith([{ kind: 'upsert_role', role: {
+            roleId: id, runsAs: { kind: 'background_run', intent: 'task' },
+        } }]);
     });
     it('edits a daemon-contributed plugin role only through the reader override', async () => {
         const machine = createMachineFixture({ activeAt: Date.now(), access: createPlainMachineRowFixture({
@@ -589,8 +793,10 @@ describe('Settings › Roles detail', () => {
         expect(sheet.chrome.subtitle).toContain('roles.settings.runsAsSession');
         expect(home.artifacts.list()).toEqual(before);
     });
-    it('exports a copy as the portable role document through the browser download boundary', async () => {
-        const screen = await renderRole();
+    it('exports the original shared role through the file download boundary', async () => {
+        const id = await sharedRole('view');
+        await act(async () => { await setOverride({ roleId: id, secondOpinion: 'encouraged' }); });
+        const screen = await renderRole(id);
         await act(async () => { await shareButton(screen)!.props.onPress(); });
         const blobs: Blob[] = [];
         const downloaded: string[] = [];
@@ -606,6 +812,32 @@ describe('Settings › Roles detail', () => {
         expect(downloaded).toEqual(['UI-builder.role.json']);
         expect(JSON.parse(await blobs[0]!.text())).toEqual(ownRole);
     });
+
+    it('names the custom ACP Agent on a saved Role in Start as, its preview and Settings', async () => {
+        const { ProfilesList } = await import('@/components/profiles/ProfilesList');
+        const { StartAsDetailsBody } = await import('@/components/sessions/new/startAs/StartAsDetails');
+        const { useStartAsPresetSource } = await import('@/components/sessions/new/startAs/useStartAsPresetSource');
+        const { projectAiLaunchProfileForLegacyUi } = await import('@/sync/domains/profiles/aiLaunchProfileCollection');
+        const { createEmptyCustomProfile } = await import('@/sync/domains/profiles/profileMutations');
+        const agentTargetKey = 'agent:happier.agent.custom-acp/custom-acp:definition:custom-backend';
+        const id = await createRole({ ...ownRole, engine: { agentTargetKey } });
+        expect(storedRole(id).engine?.agentTargetKey).toBe(agentTargetKey);
+        const profile = projectAiLaunchProfileForLegacyUi({ ...createEmptyCustomProfile(),
+            name: 'Role Preset', compatibilityByTargetKey: { [agentTargetKey]: true }, startsAs: { kind: 'role', roleId: id } });
+        const profiles = [profile];
+        const serverId = home.scope.serverId;
+        const startAs = await renderHook(() => useStartAsPresetSource({
+            profiles, favoriteProfileIds: [], machineId: null, serverId, defaultPresetId: DEFAULT_SESSION_PRESET_ID,
+        }));
+        const row = () => startAs.getCurrent().source.rows?.find(item => item.id === profile.id);
+        await vi.waitFor(() => expect(row()?.summary).toBe('Custom Backend'));
+        const preview = await renderScreen(<StartAsDetailsBody row={row()!} composerFacts={[]} />);
+        expect(preview.getTextContent()).toContain('Custom Backend');
+        const settings = await renderScreen(<ProfilesList presentation="page" customProfiles={profiles} favoriteProfileIds={[]}
+            onFavoriteProfileIdsChange={() => {}} selectedProfileId={null} includeDisabledProfiles machineId={null} serverId={serverId} />);
+        await vi.waitFor(() => expect(settings.getTextContent()).toContain('Custom Backend'));
+    });
+
     it('opens the newly created role rather than the previously visited role', async () => {
         const screen = await renderScreen(<RoleDetailScreen target={{ kind: 'draft' }} />);
         await act(async () => { screen.findByTestId('settings.roles.draft.name')!.props.onChangeText('Payments reviewer'); });
@@ -614,6 +846,45 @@ describe('Settings › Roles detail', () => {
         const created = home.artifacts.list().find(row => row.id !== roleId)!;
         await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(`/settings/roles/${created.id}`));
         expect(storedRole(created.id).name).toBe('Payments reviewer');
+    });
+    it('names the unreachable Home and keeps the instructions draft when a write loses its connection', async () => {
+        const alert = vi.spyOn(Modal, 'alertAsync').mockResolvedValue(undefined);
+        const screen = await renderRole();
+        await screen.pressByTestIdAsync('settings.roles.detail.instructions.read');
+        const field = () => screen.findByTestId('settings.roles.detail.instructions')!.props;
+        const write = vi.fn(async () => { throw new TypeError('Failed to fetch'); });
+        beforeRoleWrite = write;
+        await act(async () => { field().onChangeText('Instructions edited offline'); });
+        await act(async () => { field().onBlur(); });
+        await vi.waitFor(() => expect(alert).toHaveBeenCalled());
+        expect(write).toHaveBeenCalled();
+        expect(alert).toHaveBeenCalledWith('roles.settings.saveFailed', 'settingsPlugins.targetSelection.unreachableThisHome');
+        expect(storedRole().instructions).toEqual(ownRole.instructions);
+        expect(screen.findByTestId('settings.roles.detail.instructions')?.props.value).toBe('Instructions edited offline');
+    });
+    it('says the Home cannot be reached when a new role is not saved, and keeps the draft', async () => {
+        const { apiSocket } = await import('@/sync/api/session/apiSocket');
+        const { pushRuntimeFetchOverlay } = await import('@/utils/system/runtimeFetch');
+        const { presentActionExecutionFailure } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+        const alert = vi.spyOn(Modal, 'alertAsync').mockResolvedValue(undefined);
+        const screen = await renderScreen(<RoleDetailScreen target={{ kind: 'draft' }} />);
+        await act(async () => { screen.findByTestId('settings.roles.draft.name')!.props.onChangeText('Payments reviewer'); });
+        const restoreFetch = pushRuntimeFetchOverlay(next => async (input, init) => {
+            if (new URL(String(input)).pathname === '/v1/auth/ping') return new Response('Home unavailable', { status: 400 });
+            return next(input, init);
+        });
+        try {
+            await act(async () => { await expect(apiSocket.recheckHome()).rejects.toBeTruthy(); });
+            await screen.pressByTestIdAsync('settings.roles.draft.create');
+            await vi.waitFor(() => expect(alert).toHaveBeenCalled());
+            const message = alert.mock.calls[0]![1];
+            expect(message).toBe(presentActionExecutionFailure({ ok: false, errorCode: 'server_unreachable', error: 'server_unreachable' }).reason);
+            expect(message).not.toBe('server_unreachable');
+            expect(screen.findByTestId('settings.roles.draft.name')!.props.value).toBe('Payments reviewer');
+            expect(home.artifacts.list()).toHaveLength(1);
+        } finally {
+            restoreFetch();
+        }
     });
     it('creates a new role under the selected Team', async () => {
         const screen = await renderScreen(<RoleDetailScreen target={{ kind: 'draft' }} />);
@@ -637,27 +908,41 @@ describe('Settings › Roles detail', () => {
     it('prefills the owner and returns to the Team list when New starts there', async () => {
         const { NewRoleRoute } = await import('@/app/(app)/settings/roles/new');
         const { teamSharedKindPath } = await import('@/components/settings/teams/teamsRoutes');
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
         const address = { serverId: home.scope.serverId, teamId: teamOwner.teamId };
-        router.setParams(address);
-        try {
-            const screen = await renderScreen(<NewRoleRoute />);
-            await vi.waitFor(() => expect(screen.findHostByTestId('settings.roles.draft.owner.trigger')?.props.accessibilityLabel)
-                .toContain('Release Team'));
-            await screen.pressByTestIdAsync('settings.roles.draft.create');
-            await vi.waitFor(() => expect(home.artifacts.list().find(row => row.id !== roleId)?.owner).toEqual(teamOwner));
-            await vi.waitFor(() => expect(router.replace).toHaveBeenLastCalledWith(teamSharedKindPath(address, 'roles')));
-        } finally {
-            router.setParams({ serverId: undefined, teamId: undefined });
-        }
+        const navigation = { push: router.push, replace: router.replace, back: router.back };
+        // The window's address can already belong to another tab.
+        const screen = await renderScreen(<DestinationInstanceHost tabId="new-role" ref={{ kind: 'settings', params: address }}
+            pathname="/settings/roles/new" focused visible navigation={navigation}><NewRoleRoute /></DestinationInstanceHost>);
+        await vi.waitFor(() => expect(screen.findHostByTestId('settings.roles.draft.owner.trigger')?.props.accessibilityLabel)
+            .toContain('Release Team'));
+        await screen.pressByTestIdAsync('settings.roles.draft.create');
+        await vi.waitFor(() => expect(home.artifacts.list().find(row => row.id !== roleId)?.owner).toEqual(teamOwner));
+        await vi.waitFor(() => expect(vi.mocked(router.replace).mock.lastCall?.[0]).toBe(teamSharedKindPath(address, 'roles')));
     });
 
     it('copies a saved role to a Team and back to Yours without editing either source', async () => {
-        const original = home.artifacts.read(roleId);
-        const source = storedRole();
-        async function copyRole(sourceId: string, ownerId: string) {
+        const sourceId = await sharedRole('view');
+        await act(async () => { await setOverride({ roleId: sourceId, secondOpinion: 'encouraged' }); });
+        const original = home.artifacts.read(sourceId);
+        const source = storedRole(sourceId);
+        async function copyRole(sourceId: string, ownerId: string, fromRail = false) {
             const before = home.artifacts.list();
-            const screen = await renderRole(sourceId);
-            await act(async () => { await menuActions(screen).find(action => action.id === 'copyTo')?.onSelect(); });
+            if (fromRail) {
+                invalidateRoleCatalog();
+                const screen = await renderInCollectionLayout(<RoleCollectionRail />, 'split');
+                const menu = await vi.waitFor(() => {
+                    const row = screen.findAll(node => node.props.testID === `settings.roles.row.${sourceId}`
+                        && Array.isArray(node.props.secondaryActions))[0];
+                    expect(row).toBeDefined();
+                    return row!;
+                });
+                expect(menu.props.secondaryActions).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'copyTo' })]));
+                await act(async () => { menu.props.onSecondaryAction('copyTo'); });
+            } else {
+                const screen = await renderRole(sourceId);
+                await act(async () => { await menuActions(screen).find(action => action.id === 'copyTo')?.onSelect(); });
+            }
             const sheet = vi.mocked(Modal.show).mock.lastCall?.[0];
             expect(sheet?.chrome?.testID).toBe('artifact-copy-destination');
             if (!sheet?.component) throw new Error('Copy to must open the destination sheet');
@@ -672,17 +957,17 @@ describe('Settings › Roles detail', () => {
                 expect(list).toHaveLength(before.length + 1);
                 return list.find(item => !before.some(row => row.id === item.id))!;
             });
-            await vi.waitFor(() => expect(router.replace).toHaveBeenLastCalledWith(`/settings/roles/${created.id}`));
+            await vi.waitFor(() => expect(fromRail ? router.push : router.replace).toHaveBeenLastCalledWith(`/settings/roles/${created.id}`));
             return created;
         }
-        const teamCopy = await copyRole(roleId, teamOwner.teamId);
+        const teamCopy = await copyRole(sourceId, teamOwner.teamId, true);
         expect(teamCopy.owner).toEqual(teamOwner);
-        expect(storedRole(teamCopy.id).instructions).toEqual(source.instructions);
+        expect(storedRole(teamCopy.id)).toEqual({ ...source, name: 'roles.settings.duplicateName' });
         const personalCopy = await copyRole(teamCopy.id, 'yours');
         expect(personalCopy.ownerAccountId).toBe(home.scope.accountId);
         expect(storedRole(personalCopy.id).instructions).toEqual(source.instructions);
         expect(home.artifacts.read(teamCopy.id)).toEqual(teamCopy);
-        expect(home.artifacts.read(roleId)).toEqual(original);
+        expect(home.artifacts.read(sourceId)).toEqual(original);
     });
 
     it('asks the maker before omitting a private reference from a Team copy', async () => {

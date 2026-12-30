@@ -4,5 +4,8 @@
   "settingsAgents.plugins.pi.fields.piAgentDir.subtitle": "Optionales Stammverzeichnis für Pi-Daten. Leer lassen, um ~/.pi/agent zu verwenden.",
   "settingsAgents.plugins.pi.sections.storage.title": "Speicher",
   "settingsAgents.plugins.pi.sections.storage.footer": "Dieses Verzeichnis wird nur für Pi-Sessions verwendet, die von Happier gestartet oder erkannt wurden.",
+  "settingsAgents.plugins.pi.fields.piNativeTerminalEnabled.title": "Das native Terminal von Pi verwenden",
+  "settingsAgents.plugins.pi.fields.piNativeTerminalEnabled.subtitle": "Öffne die Oberfläche von Pi, wenn du eine Sitzung im Terminal startest.",
+  "settingsAgents.plugins.pi.sections.terminal.title": "Terminal",
   "plugins.pi.text.piCodingAgentCli": "CLI des Pi-Coding-Agenten"
 }

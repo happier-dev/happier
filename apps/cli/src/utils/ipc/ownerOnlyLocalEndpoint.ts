@@ -1,5 +1,5 @@
 import { chmodSync, lstatSync, mkdirSync } from 'node:fs';
-import { chmod, rm } from 'node:fs/promises';
+import { chmod, rm, unlink } from 'node:fs/promises';
 import { connect as netConnect, type Server, type Socket } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -30,12 +30,48 @@ export interface OwnerOnlyLocalEndpoint {
   peerPid(socket: Socket): number | undefined;
 }
 
+function listenOnUnixSocket(server: Server, path: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const onError = (error: Error) => {
+      server.off('listening', onListening);
+      reject(error);
+    };
+    const onListening = () => {
+      server.off('error', onError);
+      resolve();
+    };
+    server.once('error', onError);
+    server.once('listening', onListening);
+    server.listen(path);
+  });
+}
+
+async function reclaimStoppedUnixListener(path: string): Promise<boolean> {
+  const entry = lstatSync(path, { throwIfNoEntry: false });
+  if (!entry) return true;
+  if (!entry.isSocket() || entry.uid !== process.getuid?.()) return false;
+  const refused = await new Promise<boolean>(resolve => {
+    const socket = netConnect(path);
+    socket.once('connect', () => {
+      socket.destroy();
+      resolve(false);
+    });
+    socket.once('error', (error: NodeJS.ErrnoException) => resolve(error.code === 'ECONNREFUSED'));
+  });
+  if (!refused) return false;
+  await unlink(path);
+  return true;
+}
+
 export function createOwnerOnlyLocalEndpoint(input: Readonly<{
   endpointPath: string;
   /** Named-pipe prefix the native secure relay admits; a non-pipe path is mapped under it on Windows. */
   windowsPipePrefix: OwnerOnlyLocalPipePrefix;
   platform?: NodeJS.Platform;
   startWindowsRelay?: ProcessCustodySecurePipeRelayStart;
+  windowsWaitForPeerExit?: true;
+  /** A replacement owner rebinding an issued address after its predecessor stopped. */
+  reclaimStaleUnixSocket?: true;
 }>): OwnerOnlyLocalEndpoint {
   const isWindows = (input.platform ?? process.platform) === 'win32';
   const startWindowsRelay = input.startWindowsRelay ?? startProcessCustodySecurePipeRelay;
@@ -53,6 +89,7 @@ export function createOwnerOnlyLocalEndpoint(input: Readonly<{
         if (windowsRelay) throw new Error('owner-only named-pipe relay is already listening');
         windowsRelay = await startWindowsRelay({
           pipeName: path,
+          ...(input.windowsWaitForPeerExit ? { waitForPeerExit: true } : {}),
           onConnection: (socket, peerPid) => {
             peerPids.set(socket, peerPid);
             server.emit('connection', socket);
@@ -60,19 +97,13 @@ export function createOwnerOnlyLocalEndpoint(input: Readonly<{
         });
         return;
       }
-      await new Promise<void>((resolve, reject) => {
-        const onError = (error: Error) => {
-          server.off('listening', onListening);
-          reject(error);
-        };
-        const onListening = () => {
-          server.off('error', onError);
-          resolve();
-        };
-        server.once('error', onError);
-        server.once('listening', onListening);
-        server.listen(path);
-      });
+      try {
+        await listenOnUnixSocket(server, path);
+      } catch (error) {
+        if (!input.reclaimStaleUnixSocket || (error as NodeJS.ErrnoException).code !== 'EADDRINUSE'
+            || !await reclaimStoppedUnixListener(path)) throw error;
+        await listenOnUnixSocket(server, path);
+      }
     },
     secure: async (path = endpointPath) => {
       if (!isWindows) await chmod(path, 0o600);

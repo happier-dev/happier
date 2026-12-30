@@ -104,7 +104,7 @@ export type HappierCollectionActions = Readonly<{
     from: string;
     /** Viewport position resolved by the active presentation's virtualizer. */
     pageTargetKey?: string;
-    presentation: 'table' | 'list' | 'board' | 'grid';
+    presentation: HappierCollectionPresentation;
     /** This rendered row offers the table's Space peek. */
     peek?: boolean;
     columns?: number;

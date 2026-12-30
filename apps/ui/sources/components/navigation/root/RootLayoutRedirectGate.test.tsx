@@ -186,6 +186,29 @@ describe('RootLayoutRedirectGate', () => {
         }
     });
 
+    it.each([
+        { path: '/settings/machines/add', segments: ['settings', 'machines', 'add'], param: 'path', value: 'ssh' },
+        { path: '/settings/machines/add', segments: ['settings', 'machines', 'add'], param: 'path', value: 'thisComputer' },
+        { path: '/artifacts/doc-a', segments: ['artifacts', '[id]'], param: 'thread', value: 'passage-a' },
+        { path: '/reviews/review-a', segments: ['reviews', '[id]'], param: 'thread', value: 'finding-a' },
+    ])('resumes $path at the requested $value after sign-in', async ({ path, segments, param, value }) => {
+        authState.isAuthenticated = false;
+        setNav(path, ['(app)', ...segments], { [param]: value, offer: 'unexpected' });
+        const shell = <RootLayoutRedirectGate><></></RootLayoutRedirectGate>;
+        const screen = await renderGateScreen(shell);
+        try {
+            const redirect = new URL(screen.findByType('Redirect').props.href, 'https://cloud.happier.dev');
+            const destination = redirect.searchParams.get('onboardingDestination');
+            expect(destination).not.toBeNull();
+            authState.isAuthenticated = true;
+            setNav('/', ['index'], { onboardingDestination: destination! });
+            await screen.update(<InjectedAuthProvider credentials={{ token: 'e30.eyJzdWIiOiJhY2NvdW50LWEifQ.signature' }}>{shell}</InjectedAuthProvider>);
+            await vi.waitFor(() => expect(replaceSpy).toHaveBeenCalledWith(`${path}?${param}=${value}`));
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('hands a Workflow from a public page through sign-in, without writing it into an address', async () => {
         const document = '{"kind":"happier.workflow"}';
         const link = new URL(buildWorkflowImportLink('https://app.example.test', document));
@@ -356,7 +379,7 @@ describe('RootLayoutRedirectGate', () => {
         ['settings', 'server', 'add'],
         ['settings', 'server', '[homeId]'],
         ['settings', 'server', 'device'],
-        ['settings', 'server', 'groups', 'new'],
+        ['settings', 'server', 'groups', 'draft', 'new'],
         ['settings', 'server', 'groups', '[groupId]'],
         ['terminal'],
         ['terminal', 'connect'],

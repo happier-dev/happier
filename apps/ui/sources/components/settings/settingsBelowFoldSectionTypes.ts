@@ -5,7 +5,6 @@ type SettingsBelowFoldSectionsRouter = ReturnType<typeof useRouter>;
 export type SettingsBelowFoldSectionsProps = Readonly<{
     appVersion: string;
     automationsNeedLocalEnablement: boolean;
-    devModeEnabled: boolean;
     handleGitHub: () => void | Promise<void>;
     handleReportIssue: () => void | Promise<void>;
     handleVersionClick: () => void;

@@ -174,6 +174,31 @@ describe('ConnectedAccountConfigurationForm', () => {
         expect(guideIn(folded.tree.findAll((node) => node.props.testID === 'connected-account-advanced')[0]!)).toBe(true);
     });
 
+    it('shows pending removal of a stored optional inline secret and lets typing supersede it', async () => {
+        const { ConnectedAccountConfigurationForm } = await import('./ConnectedAccountConfigurationForm');
+        const optionalSecret = { ...fields[3]!, id: 'bearerToken', required: false };
+        const submitted = vi.fn(async () => {});
+        const screen = await renderScreen(
+            <ConnectedAccountConfigurationForm title="Configuration" fields={[optionalSecret, fields[3]!]} values={{}}
+                configuredSecretFieldIds={['bearerToken', 'clientSecret']} allowInlineSecretRemoval
+                saving={false} onSubmit={submitted} />,
+        );
+        const input = () => screen.tree.find(node => node.type === ('TextInput' as never)
+            && node.props.testID === 'connected-account-configuration:bearerToken');
+        expect(screen.findByTestId('connected-account-configuration:clientSecret:clear')).toBeNull();
+        await pressTestInstanceAsync(screen.findByTestId('connected-account-configuration:bearerToken:clear'));
+        expect(input().props.placeholder).toBe('common.notProvided');
+        const save = () => pressTestInstanceAsync(screen.findByTestId('connected-account-configuration:save'));
+        await save();
+        expect(submitted).toHaveBeenLastCalledWith({ values: {}, secretValues: { bearerToken: null } });
+
+        const pendingInput = input();
+        await act(async () => { pendingInput.props.onChangeText('replacement'); });
+        expect(input()).toBe(pendingInput);
+        await save();
+        expect(submitted).toHaveBeenLastCalledWith({ values: {}, secretValues: { bearerToken: 'replacement' } });
+    });
+
     it('submits descriptor-derived values and only explicit secret replacements', async () => {
         const onSubmit = vi.fn(async () => {});
         const { ConnectedAccountConfigurationForm } = await import('./ConnectedAccountConfigurationForm');

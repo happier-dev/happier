@@ -1,3 +1,4 @@
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ConnectedAccountRef, ConnectedAccountMaterialization } from '@happier-dev/plugin-sdk/connected-accounts';
 import { TriageListInstancesResultV1Schema, TriageSourceAdministrationActionInputV1Schema } from '@happier-dev/triage-protocol/v1';
 import { describe, expect, it } from 'vitest';
@@ -91,7 +92,7 @@ describe('GitHub Triage discovery', () => {
     const nativeToken = 'native-token-must-stay-in-daemon';
     const stub = transport({
       binding: null,
-      listing: () => { throw Object.assign(new Error('resource not selected'), { code: 'plugin_host_access_resource_not_selected' }); },
+      listing: () => { throw new PluginError({ code: 'plugin_connected_account_binding_unavailable', details: { reasonCode: 'unselected' } }); },
       nativeMaterialization: { kind: 'httpHeaders', headers: { Authorization: `Bearer ${nativeToken}` } },
     });
 
@@ -126,21 +127,21 @@ describe('GitHub Triage discovery', () => {
     expect(JSON.stringify(create)).not.toContain(nativeToken);
   });
 
-  it('does not replace a failed explicit selection with the machine login after the listing becomes unbound', async () => {
+  it('omits the machine login when native materialization refuses after an unselected listing', async () => {
     const stub = transport({
       binding: null,
-      listing: () => { throw Object.assign(new Error('resource not selected'), { code: 'plugin_host_access_resource_not_selected' }); },
+      listing: () => { throw new PluginError({ code: 'plugin_connected_account_binding_unavailable', details: { reasonCode: 'unselected' } }); },
       nativeMaterialization: () => { throw Object.assign(new Error('Selected account unavailable'), { code: 'plugin_connected_account_unavailable' }); },
     });
     expect(await listGithubTriageInstances(stub.context)).toEqual({ kind: 'complete', candidates: [], failures: [] });
     expect(stub.requests).toEqual([]);
-    expect(stub.bindingReads).toEqual([GITHUB_CONNECTED_ACCOUNT_PURPOSE, GITHUB_CONNECTED_ACCOUNT_PURPOSE]);
+    expect(stub.bindingReads).toEqual([GITHUB_CONNECTED_ACCOUNT_PURPOSE]);
   });
 
   it('reports the native sign-in remedy for an unbound purpose when the machine login is unavailable', async () => {
     const stub = transport({
       binding: null,
-      listing: () => { throw Object.assign(new Error('resource not selected'), { code: 'plugin_host_access_resource_not_selected' }); },
+      listing: () => { throw new PluginError({ code: 'plugin_connected_account_binding_unavailable', details: { reasonCode: 'unselected' } }); },
       nativeMaterialization: () => { throw Object.assign(new Error('Sign in with gh'), { code: 'plugin_connected_account_native_unavailable' }); },
     });
 
@@ -164,6 +165,7 @@ describe('GitHub Triage discovery', () => {
     const stub = createStubGithubTransport({
       signal: controller.signal,
       binding: null,
+      listing: () => { throw new PluginError({ code: 'plugin_connected_account_binding_unavailable', details: { reasonCode: 'unselected' } }); },
       nativeMaterialization: () => {
         controller.abort(cancelled);
         throw Object.assign(new Error('Sign in with gh'), { code: 'plugin_connected_account_native_unavailable' });
@@ -276,7 +278,7 @@ describe('GitHub Triage discovery', () => {
       kind: 'failed',
       failure: { class: 'transient', code: 'github_request_failed' },
     });
-    expect(bound.bindingReads).toEqual([GITHUB_CONNECTED_ACCOUNT_PURPOSE]);
+    expect(bound.bindingReads).toEqual([]);
   });
 
   it('preserves an account-listing deadline without re-asking it as binding absence', async () => {

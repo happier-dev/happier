@@ -8,8 +8,7 @@ import {
   VoiceRealtimeToolResultV1Schema,
   type VoiceRealtimeJsonValue,
 } from '@happier-dev/plugin-sdk/voice/client';
-import type { VoiceRealtimeToolDelivery } from '@happier-dev/protocol/voice/realtime/events';
-import type { VoiceMediaImagePart } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
+import type { VoiceMediaImagePart, VoiceRealtimeToolDelivery } from '@happier-dev/plugin-sdk/voice/client';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import {
   createVoiceRecordSchema,
@@ -316,6 +315,7 @@ export function createOpenAiRealtimeProtocolAdapter(input: Readonly<{
   refreshAuth?: (signal: AbortSignal) => Promise<boolean>;
   releasePrepared?: RealtimeVoiceProviderProtocol['releasePrepared'];
   usesPcm?: () => boolean;
+  observeHostTextPlayback?: (event: VoiceRealtimeJsonValue) => boolean;
   /** The provider took a spoken turn into the conversation. */
   onInputCommitted?: () => void;
 }>): RealtimeVoiceProviderProtocol {
@@ -381,6 +381,7 @@ export function createOpenAiRealtimeProtocolAdapter(input: Readonly<{
       const candidate = record(raw);
       const eventId = candidate?.event_id;
       if (!candidate || typeof candidate.type !== 'string' || typeof eventId !== 'string' || !eventId) return [];
+      const hostPlaybackFailed = input.observeHostTextPlayback?.(raw);
       if (candidate.type === 'input_audio_buffer.committed') input.onInputCommitted?.();
       if (candidate.type === 'error' && record(candidate.error)?.event_id === OPENAI_SESSION_UPDATE_EVENT_ID) {
         // The call has no usable configuration (for example no tools): end it with a typed cause.
@@ -390,12 +391,15 @@ export function createOpenAiRealtimeProtocolAdapter(input: Readonly<{
       }
       const turnEvents = turn.decodeControl(candidate, eventId);
       if (turnEvents) {
+        // Exact playback already reported this response to the caller, which owns its fallback.
+        if (hostPlaybackFailed) return Object.freeze(turnEvents.filter(event => event.type !== 'provider_error'));
         const outputEdge = turnEvents[0];
         if (outputEdge?.type === 'assistant_output_stopped'
           && (!outputEdge.responseId || !activeOutputResponseId || outputEdge.responseId === activeOutputResponseId)) {
           clearOutputIdentity();
         }
-        if (candidate.type !== 'response.done' || !turnEvents.some(event => event.type === 'response_finished')) {
+        if (candidate.type !== 'response.done' || !turnEvents.some(event => event.type === 'response_finished')
+          || turnEvents.some(event => event.type === 'provider_error')) {
           return Object.freeze(turnEvents);
         }
         const response = record(candidate.response);

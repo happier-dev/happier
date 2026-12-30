@@ -58,7 +58,7 @@ export function createMachineFirewallTransitionObservationStepV1(intent: Pick<Ma
 
 export type MachineFirewallTransitionMaterializationV1 =
   | Readonly<{ status: 'ready'; steps: readonly [Firewall, Firewall] }>
-  | Readonly<{ status: 'review_required'; reason: 'required_fact_unavailable' | 'plan_changed'; requiredFact?: string }>;
+  | Readonly<{ status: 'review_required'; reason: 'required_fact_unavailable' | 'plan_changed' | 'ssh_open_port_conflict'; requiredFact?: string }>;
 
 /** Sole pure lowering at P20, used by root CHECK and preauthorized Inspect.
  * No writer, admission, approval, native verifier or recovery state lives here.
@@ -135,11 +135,12 @@ export function materializeMachineFirewallTransitionV1(intent: MachineFirewallTr
   const sshScopes = publicSsh.kind === 'open' ? final : retained;
   if (bindings.some(binding => binding.exposure.protocol === 'tcp' && sshScopes.some(endpoint =>
     binding.exposure.hostPort === endpoint.port && (!binding.interfaces || binding.interfaces.includes(endpoint.interfaceName))
-      && overlapsAddress(binding.exposure.hostAddress, endpoint.hostAddress)))
-    || intent.kind === 'retainSsh' && native.openedPorts
-      && renderMachineFirewallOpenPortPermitsV1(native.openedPorts).tcpPermits.some(permit => sshScopes.some(endpoint =>
-        permit.port === endpoint.port && overlapsAddress(permit.hostAddress, endpoint.hostAddress))))
+      && overlapsAddress(binding.exposure.hostAddress, endpoint.hostAddress))))
     return { status: 'review_required', reason: 'plan_changed' };
+  if (intent.kind === 'retainSsh' && native.openedPorts
+    && renderMachineFirewallOpenPortPermitsV1(native.openedPorts).tcpPermits.some(permit => sshScopes.some(endpoint =>
+      permit.port === endpoint.port && overlapsAddress(permit.hostAddress, endpoint.hostAddress))))
+    return { status: 'review_required', reason: 'ssh_open_port_conflict' };
   return { status: 'ready', steps: ([[retained, native.keptPorts], [final, finalKept]] as const).map(([endpoints, kept]) =>
     renderNativeFirewallTransitionStep(intent.caddy, workloads, endpoints, native.openedPorts, kept)) as [Firewall, Firewall] };
 }

@@ -90,6 +90,71 @@ describe('browser recording stream-frame adapter', () => {
     expect(Buffer.concat(encodedFrames).toString()).toBe('safe-frame');
   });
 
+  it.each([
+    { viewerStart: 1, sourceEnds: true },
+    { viewerStart: 1, sourceEnds: false },
+    { viewerStart: 500_000, sourceEnds: true },
+    { viewerStart: 500_000, sourceEnds: false },
+  ])('encodes daemon capture time with viewer clock $viewerStart and source stop $sourceEnds', async ({ viewerStart, sourceEnds }) => {
+    const { createBrowserRecordingDaemonService } = await import('../service');
+    const { createMachineLiveStreamCaptureRegistry } = await import('../../../peer/mediation/stream/captureRegistry');
+    const { createBrowserRecordingStreamFrameCaptureAdapter } = await import('../../../recording/stream');
+    const registry = createMachineLiveStreamCaptureRegistry();
+    let nowMs = 1_000;
+    registry.register({
+      sourceId: 'source_1',
+      streamFamily: 'simulator.preview',
+      capabilities: { v: 1, sourceId: 'source_1', sourceKind: 'simulator', supportedCodecs: ['image.mjpeg'],
+        maxFramesPerSecond: 30, inputMode: 'none', sidebands: [], health: { status: 'available' } },
+      adapter: {
+        async start(input) {
+          input.offerFrame(frame(1, Buffer.from('initial-frame'), 1_000));
+          return { ok: true, session: { stop: async () => {} } };
+        },
+      },
+    });
+    const output = { kind: 'local-file', path: '/tmp/clip.webm', mimeType: 'video/webm', fileNameHint: 'clip.webm' } as const;
+    const finish = vi.fn(async () => ({ source: output, byteSize: 13 }));
+    const adapter = createBrowserRecordingStreamFrameCaptureAdapter<BrowserRecordingSessionV1>({
+      captureRegistry: registry,
+      nowMs: () => nowMs,
+      encoderFactory: async () => ({ appendFrame: () => {}, finish, discard: async () => {} }),
+    });
+    const service = createBrowserRecordingDaemonService({
+      now: () => nowMs,
+      captureAdapters: [adapter],
+      mediaWriter: {
+        persistRecording: async () => ({ refKind: 'sessionMedia', mediaKind: 'video', mediaId: 'clip', mimeType: 'video/webm', sizeBytes: 13 }),
+        discardRecording: async () => {},
+      },
+    });
+    const started = await service.startRecording({
+      ...createRecording(),
+      targetKind: 'simulatorPreview',
+      adapterKind: 'simulatorPreview',
+      browserRecordingEnabled: true,
+      recordingCapabilities: {
+        enabled: true, available: true, attachmentsEnabled: true, supportedCaptureKinds: ['streamFrameCapture'],
+        supportedAdapterKinds: ['simulatorPreview'], supportedMimeTypes: ['video/webm'], maxFps: 12,
+        audioSupported: false, cursorOverlaySupported: false, actionTimelineChaptersSupported: false,
+        supportedRetentionClasses: ['preSend'], disabledReasons: [], policyDeniedReasons: [],
+      },
+      startedAtMs: viewerStart,
+      navigationGeneration: 3,
+      captureSource: { kind: 'machineLiveStream', streamFamily: 'simulator.preview', sourceId: 'source_1' },
+    });
+    expect(started).toMatchObject({ status: 'started' });
+    nowMs = 3_000;
+    if (sourceEnds) await service.endRecordingWithSource('recording_1');
+    else await service.stopRecording({ recordingId: 'recording_1' });
+
+    expect(service.getRecordingStatus('recording_1')).toMatchObject({
+      status: 'finalized', startedAtMs: 1_000, stoppedAtMs: 3_000, durationMs: 2_000,
+      outcomeReason: sourceEnds ? 'session_closed' : 'user_stopped',
+    });
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ durationMs: 2_000, frameCount: 1 }));
+  });
+
   it.each([3_000, 168_000])(
     'stores stream evidence until Stop at %s', async stoppedAtMs => {
     const [

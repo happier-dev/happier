@@ -5,6 +5,8 @@ import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
 import { randomUUID } from '@/platform/randomUUID';
 import { resolveMachineForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
 
+import { getVoiceSessionPresentedBinding } from '@/voice/session/voiceSessionStore';
+
 type DiagnosticDirection = 'stt_input' | 'tts_output';
 
 // Per-session opt-outs are intentionally process-local and never enter session
@@ -39,13 +41,18 @@ export function isVoiceDiagnosticsSessionCaptureAllowed(sessionId: string | null
   return Boolean(sessionId) && !disabledSessionIds.has(sessionId!);
 }
 
+export function resolveVoiceDiagnosticsSessionId(sessionId: string | null | undefined): string | null {
+  const binding = getVoiceSessionPresentedBinding();
+  return binding && binding.controlSessionId === sessionId ? binding.conversationSessionAddress.sessionId : sessionId ?? null;
+}
+
 export function resolveVoiceDiagnosticsCaptureContextFromSettings(input: Readonly<{
   settings: unknown;
   sessionId: string | null | undefined;
   direction: DiagnosticDirection;
   durationMs: number | null;
 }>): VoiceSpeechDiagnosticsCaptureContextV1 | undefined {
-  const sessionId = input.sessionId;
+  const sessionId = resolveVoiceDiagnosticsSessionId(input.sessionId);
   if (!isVoiceDiagnosticsSessionCaptureAllowed(sessionId) || !sessionId) return undefined;
   const rawSettings = input.settings && typeof input.settings === 'object'
     ? (input.settings as { voice?: unknown }).voice

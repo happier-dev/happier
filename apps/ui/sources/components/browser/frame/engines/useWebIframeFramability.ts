@@ -11,16 +11,10 @@ import * as React from 'react';
  * - `slow`: still no signal after {@link WEB_IFRAME_SLOW_HINT_MS}. NOT a refusal: plenty of real
  *   pages take longer than that (a cold dev server, a big bundle). The caller keeps the page and
  *   offers a quiet "Open in your browser" hint; a late `onLoad` still recovers to `framable`.
- * - `framable`: `onLoad` fired and no `onError` — keep the site inline.
- * - `nonFramable`: a positive refusal signal. The iframe's own `onError` is one; the other is the
- *   refusal probe below. The caller renders the non-framable fallback and fulfils the
- *   open-in-system-browser escape hatch.
- *
- * Chromium fires the iframe `load` even for a frame it blocks (`X-Frame-Options`, CSP
- * `frame-ancestors`) and paints its broken-frame page, so an iframe load proves nothing (RU2 J1,
- * github.com). An `<object>` loading the same URL reports `error` for exactly that refusal and `load`
- * for an embeddable page (measured on Chromium 155). The caller renders the hidden {@link
- * WebIframeFramabilityController.probe} while it is set; its refusal wins over an earlier iframe load.
+ * - `framable`: the iframe fired `load` without reporting an error. Browsers can also fire
+ *   `load` for a refused page, so this signal keeps the frame inline and the browser menu
+ *   continues to offer the external escape.
+ * - `nonFramable`: the iframe itself reported an error. Offer the external escape in its place.
  *
  * A timer used to flip every page slower than 4 s to "This site refuses to be embedded" (H-UX F-15,
  * E-OE F07): a false negative from a timer standing in for a signal. The timer now only decides when
@@ -41,24 +35,7 @@ export type WebIframeFramabilityController = Readonly<{
     onLoad: () => void;
     /** Wire to the iframe `onError`. Concludes the site is non-framable. */
     onError: () => void;
-    /**
-     * The refusal probe to render as a hidden `<object data={url}>` until it answers, or null. Only
-     * for a cross-origin http(s) page: an unsandboxed same-origin `<object>` could read the app.
-     */
-    probe: Readonly<{ url: string; onLoad: () => void; onError: () => void }> | null;
 }>;
-
-function isRefusalProbeEligible(url: string | null): url is string {
-    const appOrigin = (globalThis as { location?: { origin?: string } }).location?.origin;
-    if (!url || !appOrigin) return false;
-    try {
-        const parsed = new URL(url);
-        return (parsed.protocol === 'https:' || parsed.protocol === 'http:')
-            && parsed.origin !== appOrigin;
-    } catch {
-        return false;
-    }
-}
 
 /**
  * Track one iframe URL's framability. Resets whenever the URL or `navigationKey` changes so each
@@ -73,12 +50,10 @@ export function useWebIframeFramability(params: Readonly<{
     const resetKey = `${params.url ?? ''}:${params.navigationKey ?? ''}`;
     const [verdict, setVerdict] = React.useState<WebIframeFramabilityVerdict>('pending');
     const settledRef = React.useRef(false);
-    const [probeAnswered, setProbeAnswered] = React.useState(false);
 
     React.useEffect(() => {
         settledRef.current = false;
         setVerdict('pending');
-        setProbeAnswered(false);
         if (!params.url) {
             return undefined;
         }
@@ -112,23 +87,5 @@ export function useWebIframeFramability(params: Readonly<{
         setVerdict('nonFramable');
     }, []);
 
-    const onProbeLoad = React.useCallback(() => {
-        setProbeAnswered(true);
-    }, []);
-
-    // A refusal is a positive signal: it overrides an iframe `load` that may have been the browser's
-    // own broken-frame page.
-    const onProbeError = React.useCallback(() => {
-        settledRef.current = true;
-        setProbeAnswered(true);
-        setVerdict('nonFramable');
-    }, []);
-
-    const probeUrl = !probeAnswered && verdict !== 'nonFramable' && isRefusalProbeEligible(params.url) ? params.url : null;
-    const probe = React.useMemo(
-        () => (probeUrl ? { url: probeUrl, onLoad: onProbeLoad, onError: onProbeError } : null),
-        [probeUrl, onProbeLoad, onProbeError],
-    );
-
-    return { verdict, onLoad, onError, probe };
+    return { verdict, onLoad, onError };
 }

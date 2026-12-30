@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { Dimensions } from 'react-native';
 
 import { createCapturingLegendListMock, renderScreen } from '@/dev/testkit';
 import { measureMountedCollections } from '@/dev/testkit/render/renderInCollectionLayout';
@@ -413,6 +414,40 @@ describe('ExternalSessionBrowseCandidatesList SelectionList shell', () => {
     expect(screen.getTextContent()).toContain('externalSessions.browseContentPartial');
     expect(screen.getTextContent()).not.toContain('common.done');
     expect(screen.findByTestId('direct-session-candidates-content-partial')).toBeNull();
+  });
+
+  it.each(['metadata', 'content'] as const)('shows each folder once in Browse and Resume %s results', async (searchTarget) => {
+    accessibilityPlatform.os = 'ios';
+    const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+    onTestFinished(() => { dimensions.mockRestore(); accessibilityPlatform.os = 'web'; });
+    const rows = ['storefront', 'billing'].map(folder => ({
+      ...candidate, remoteSessionId: folder, title: 'Release notes',
+      details: { path: `/home/maya/code/${folder}` },
+      ...(searchTarget === 'content' ? { match: { snippet: 'updated the changelog', sourceItemId: folder } } : {}),
+    }));
+    const props = { ...defaultProps(), candidates: rows, machineHomeDir: '/home/maya',
+      searchTarget, contentSearchSupported: true, contentSearchSubmitted: searchTarget === 'content',
+      contentCoverage: 'complete' as const, searchQuery: searchTarget === 'content' ? 'changelog' : 'Release notes', nextCursor: null };
+    const browse = await renderScreen(<ExternalSessionBrowseCandidatesList {...props} interaction="openSession" />);
+    await measureMountedCollections(browse, { width: 390 });
+    for (const { remoteSessionId } of rows) {
+      const row = browse.findByTestId(`direct-session-candidate:${remoteSessionId}`);
+      expect(row?.findAll(node => typeof node.props.children === 'string'
+        && node.props.children.includes(`~/code/${remoteSessionId}`)).length).toBeGreaterThan(0);
+    }
+    await browse.unmount();
+
+    const resume = await renderScreen(<ExternalSessionBrowseCandidatesList {...props} />);
+    for (const { remoteSessionId, details } of rows) {
+      const header = resume.findByTestId(`direct-session-candidates:section:project:${details.path}:header`);
+      expect(header?.findAll(node => typeof node.props.children === 'string'
+        && node.props.children === `~/code/${remoteSessionId}`).length).toBeGreaterThan(0);
+      const row = resume.findByTestId(`direct-session-candidate:${remoteSessionId}`);
+      expect(row).not.toBeNull();
+      expect(row?.findAll(node => typeof node.props.children === 'string'
+        && node.props.children.includes(`~/code/${remoteSessionId}`))).toHaveLength(0);
+    }
+    await resume.unmount();
   });
 
   it('ends a fully covered conversation search without a marker', async () => {

@@ -1,3 +1,4 @@
+import { fakeDockerLogResponse } from './dockerLogBoundary.testkit';
 import { installationRecipientFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { beforeEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
@@ -28,6 +29,7 @@ import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/te
 import { DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -36,7 +38,8 @@ it('does not prescribe redeploy while original masking waits for generation proo
     try {
         await expect(readNativeComposeLogsForHost({ containerIds: ['a'.repeat(64)], environment: true,
             redactionLease: lease, redactionComplete: false,
-            async run() { throw new Error('Incomplete proof must refuse before log I/O'); },
+            async run() { throw new Error('Incomplete proof must refuse before Docker inspect'); },
+            async open() { throw new Error('Incomplete proof must refuse before log I/O'); },
         }, { kind: 'read', maxBytes: 8192 })).rejects.toMatchObject({
             code: 'secret_redaction_unavailable', details: undefined,
         });
@@ -81,13 +84,11 @@ it.each([
         // supervision, redaction and Action dispatch use their real owners.
         const native = createNativeComposeLifecycle({ args: ['compose', '--project-name', 'restored'], engineId: 'restored-engine',
             environment: { composeService: 'web', containerIds: [id] }, io: {
+            openDockerStream: fakeDockerLogResponse(() => {
+                nativeLogReads++;
+                return [['stdout', 'synthetic-private-log-value\n']];
+            }),
             async events() { return { async dispose() {} }; }, async run(request) {
-                if (request.args.includes('logs')) {
-                    nativeLogReads++;
-                    const text = 'synthetic-private-log-value\n';
-                    request.output?.onChunk('stdout', Buffer.from(request.output.redaction.redact(text)));
-                    return { exitCode: 0, stdout: request.output ? '' : text };
-                }
                 if (request.args.includes('info')) return { exitCode: 0, stdout: JSON.stringify({ ID: 'restored-engine' }) };
                 return { exitCode: 0, stdout: request.args.includes('ps') ? id
                     : JSON.stringify([{ Id: id, State: { Status: 'running' }, Config: { Labels: {
@@ -167,7 +168,7 @@ it.each([
                 randomBytes: tweetnacl.randomBytes });
             // Home's verifier is the network boundary. The public receiver must
             // validate the envelope and produce its own retained requester proof.
-            const received = await executeExternalAction({ actionId, envelope,
+            const received = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope,
                 principal: { accountId, authentication, authority: 'present_user' }, surface: 'ui',
                 currentMachineId: target.machineId, currentServerId: target.serverId, currentInstallationId: 'installation',
                 externalActionMachineRequestPrivateKey: installation.secretKey,

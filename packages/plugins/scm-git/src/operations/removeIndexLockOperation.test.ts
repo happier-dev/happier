@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 
 import {
   SCM_OPERATION_ERROR_CODES,
@@ -12,6 +12,7 @@ import {
 import { runWithBackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
 import { describe, expect, it } from 'vitest';
 
+import { mapHolderWorkspacePath } from '../../../../../apps/cli/src/workspaces/source/holderWorkspaceCommand';
 import { createGitBackend } from '../backend.js';
 import { createRealGitScmBackendRuntimeServices, runWithRealGitScmRuntime } from '../testkit/scmRuntime.test-support.js';
 import type { ScmBackend, ScmBackendContext } from '../types.js';
@@ -76,11 +77,12 @@ function confirmedRequest(cwd: string): ScmRepositoryRemoveIndexLockRequest {
 }
 
 async function withFakeGitPath<T>(
-    fakeGitPathOutput: string,
+    lockPath: string,
     gitDir: string,
     commonDir: string,
     run: () => Promise<T>,
 ): Promise<T> {
+    const indexPath = lockPath.slice(0, -'.lock'.length);
     const originalPath = process.env.PATH;
     const fakeBin = mkdtempSync(join(tmpdir(), 'happier-fake-git-'));
     const fakeGit = join(fakeBin, 'git');
@@ -89,7 +91,7 @@ async function withFakeGitPath<T>(
         [
             '#!/bin/sh',
             'if [ "$1" = "rev-parse" ] && [ "$2" = "--git-path" ]; then',
-            `  printf '%s\\n' '${fakeGitPathOutput.replace(/'/g, "'\\''")}'`,
+            `  printf '%s\\n' '${indexPath.replace(/'/g, "'\\''")}'`,
             '  exit 0',
             'fi',
             'if [ "$1" = "rev-parse" ] && [ "$2" = "--absolute-git-dir" ]; then',
@@ -136,6 +138,60 @@ describe('git remove index-lock operation', () => {
         expect(readFileSync(join(workspace, '.git', 'config'), 'utf8')).toBe(configBefore);
         expect(response.success ? response.lockPath : null).toBe(lockPath);
         expect(response.success ? response.snapshot?.repo.isRepo : false).toBe(true);
+    });
+
+    it('removes a confirmed stale index lock from a nested directory so staging can resume', async () => {
+        const workspace = createRepository();
+        const cwd = join(workspace, 'nested');
+        await mkdir(cwd);
+        await writeFile(join(cwd, 'file.txt'), 'content');
+        const lockPath = join(workspace, '.git', 'index.lock');
+        await writeFile(lockPath, 'stale lock');
+
+        const response = await removeIndexLockWithRuntime(getRemoveIndexLockOperation(), {
+            context: makeContext(cwd),
+            request: confirmedRequest(cwd),
+        });
+
+        expect(response).toMatchObject({ success: true, removed: true, lockPath });
+        expect(existsSync(lockPath)).toBe(false);
+        runGit(cwd, ['add', 'file.txt']);
+        expect(runGit(workspace, ['diff', '--cached', '--name-only'])).toBe('nested/file.txt');
+    });
+
+    it('removes a linked checkout index lock when Git and the workspace use different paths', async () => {
+        const workspace = await realpath(createRepository());
+        runGit(workspace, ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', 'Initial']);
+        const linked = join(workspace, 'linked');
+        runGit(workspace, ['worktree', 'add', '-b', 'linked', linked]);
+        const lockPath = `${runGit(linked, ['rev-parse', '--git-path', 'index'])}.lock`;
+        await writeFile(lockPath, 'stale lock');
+
+        const addressedRoot = `${workspace}-addressed`;
+        const commandPaths = {
+            fromCommandPath: (path: string) => mapHolderWorkspacePath(workspace, addressedRoot, path),
+            toCommandPath: (path: string) => mapHolderWorkspacePath(addressedRoot, workspace, path),
+        };
+        const runtime = createRealGitScmBackendRuntimeServices();
+        const files = runtime.repositoryFileSystem!;
+        const context = makeContext(linked);
+        const cwd = commandPaths.fromCommandPath(linked);
+        const response = await runWithBackendRuntimeServices({
+            ...runtime,
+            runCommand: command => runtime.runCommand!({ ...command, cwd: commandPaths.toCommandPath(command.cwd) }),
+            repositoryFileSystem: {
+                ...files, commandPaths,
+                realpath: async path => commandPaths.fromCommandPath(await files.realpath(commandPaths.toCommandPath(path))),
+                lstat: path => files.lstat(commandPaths.toCommandPath(path)),
+                unlink: path => files.unlink(commandPaths.toCommandPath(path)),
+            },
+        }, () => getRemoveIndexLockOperation()({
+            context: { ...context, cwd, detection: { ...context.detection, rootPath: cwd } },
+            request: confirmedRequest(cwd),
+        }));
+
+        expect(response).toMatchObject({ success: true, removed: true });
+        expect(existsSync(lockPath)).toBe(false);
     });
 
     it('allows a resolved index.lock under a dot-dot-prefixed Git directory child', async () => {
@@ -201,7 +257,7 @@ describe('git remove index-lock operation', () => {
         expect(existsSync(outside)).toBe(true);
     });
 
-    it('denies traversal output from Git path resolution', async () => {
+    it('denies a relative index path resolving outside Git directories', async () => {
         const workspace = createRepository();
         const outsideDir = mkdtempSync(join(tmpdir(), 'happier-git-index-lock-traversal-'));
         const outsideLock = join(outsideDir, 'index.lock');
@@ -210,7 +266,7 @@ describe('git remove index-lock operation', () => {
         const context = makeContext(workspace);
         const removeIndexLock = getRemoveIndexLockOperation();
 
-        const response = await withFakeGitPath('../index.lock', gitDir, '.git', () =>
+        const response = await withFakeGitPath(relative(workspace, outsideLock), gitDir, '.git', () =>
             removeIndexLockWithRuntime(removeIndexLock, {
                 context,
                 request: confirmedRequest(workspace),

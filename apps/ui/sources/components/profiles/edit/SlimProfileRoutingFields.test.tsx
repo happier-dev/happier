@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getAgentStaticModels } from '@happier-dev/agents';
+import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import {
     createProviderErrorV1} from '@happier-dev/protocol/providers/errors';
 import {
@@ -69,18 +70,22 @@ vi.mock('@/hooks/server/useFeatureEnabled', () => ({
 
 vi.mock('@/providers/hooks/useProviderModelProjection', async importOriginal => ({
     ...await importOriginal<typeof import('@/providers/hooks/useProviderModelProjection')>(),
-    useProviderModelProjection: () => ({
-        data: {
+    useProviderModelProjection: () => {
+        const data = {
             status: 'success',
             agentTargetKey: 'agent:happier.agent.claude/claude',
             groups: providerProjectionGroups,
             currentSelectionRecovery: providerCurrentSelectionRecovery,
-        },
-        error: null,
-        loading: false,
-        status: 'success',
-        refresh: providerProjectionRefresh,
-    }),
+        };
+        return {
+            data,
+            shownData: data,
+            error: null,
+            loading: false,
+            status: 'success',
+            refresh: providerProjectionRefresh,
+        };
+    },
 }));
 
 vi.mock('@/components/sessions/pickers/OptionPickerOverlay', () => ({
@@ -439,6 +444,67 @@ describe('SlimProfileAgentDefaultsFields per-agent defaults', () => {
             summaryOf(screen)?.props.onPress?.();
         });
         expect(agentTriggers(screen)).toHaveLength(2);
+    });
+
+    it.each(['slim', 'legacy'] as const)('saves a configured ACP permission from the %s defaults', async (editor) => {
+        const { getResolvedBackendCatalogEntries } = await import('@/agents/backendCatalog/getResolvedBackendCatalogEntries');
+        const { AgentExecutionTargetV1Schema } = await import('@happier-dev/protocol/agents/executionTargetV1');
+        const { BackendTargetKeyV2Schema } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');
+        const { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } = await import('@happier-dev/protocol/profiles/v2/schema');
+        const { projectSessionStartPresetV1, resolveSessionStartV1 } = await import('@happier-dev/protocol/sessions/creation/resolveSessionStartV1');
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const { SlimProfileAgentDefaultsFields } = await import('./SlimProfileRoutingFields');
+        const { LegacyProfileDefaultsSections } = await import('./legacy/LegacyProfileDefaultsSections');
+        const entry = getResolvedBackendCatalogEntries({
+            enabledAgentIds: [],
+            acpCatalogSnapshot: { status: 'ready', revision: 1, record: AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{
+                id: 'custom-backend', name: 'custom-backend', title: 'Custom Backend',
+                launch: { kind: 'command', command: 'custom-acp', args: [] }, env: {}, createdAt: 1, updatedAt: 1,
+            }] }) },
+        }).find((candidate) => candidate.kind === 'configuredBackend')!;
+        const key = resolveProfileBackendTargetKeyForEntry(entry);
+        const save = vi.fn();
+
+        if (editor === 'slim') {
+            const screen = await renderScreen(<SlimProfileAgentDefaultsFields
+                entries={[entry]} permissionCeiling="read-only"
+                defaultPermissionModeByTargetKey={{}} defaultPersistenceModeByTargetKey={{}}
+                onPermissionDefaultsChange={save} onPersistenceDefaultsChange={vi.fn()}
+            />);
+            const section = screen.findAll((node) => node.props.testID === 'profile-routing.permissions.header'
+                && typeof node.props.onPress === 'function').at(0);
+            expect(section).toBeDefined();
+            await act(async () => { section?.props.onPress(); });
+            const menu = screen.findByType<typeof DropdownMenu>(DropdownMenu);
+            expect(menu.props.items?.map((item) => item.id)).toEqual(['__account__', 'read-only']);
+            await act(async () => { menu.props.onSelect?.('read-only'); });
+        } else {
+            const screen = await renderScreen(<LegacyProfileDefaultsSections
+                resolvedBackendEntries={[entry]} supportedDirectBackendEntries={[]} compatibilityByTargetKey={{ [key]: true }}
+                defaultPermissionModesByTargetKey={{}} sessionDefaultPermissionModeByTargetKey={{}} accountDefaultPermissionModes={{}}
+                defaultTranscriptStorageModesByTargetKey={{}} accountTranscriptStorageDefaults={{ byTargetKey: {}, globalDefault: 'persisted' }}
+                externalSessionsEnabled={false} openPermissionTargetKey={key} setOpenPermissionTargetKey={vi.fn()}
+                openStorageTargetKey={null} setOpenStorageTargetKey={vi.fn()} popoverBoundaryRef={{ current: null }}
+                getPermissionAgentId={(candidate) => candidate.agentId} getDisplayAgentIconName={() => 'terminal'}
+                getPermissionIconName={() => 'shield'} setDefaultPermissionMode={(targetKey, mode) => save({ [targetKey]: mode })}
+                setDefaultTranscriptStorageMode={vi.fn()}
+            />);
+            const menu = screen.findByType<typeof DropdownMenu>(DropdownMenu);
+            expect(menu.props.items?.map((item) => item.id)).toContain('read-only');
+            await act(async () => { menu.props.onSelect?.('read-only'); });
+        }
+
+        expect(save).toHaveBeenCalledWith({ [key]: 'read-only' });
+        const preset = projectSessionStartPresetV1(LaunchProfileV2Schema.parse({
+            v: SESSION_PRESET_BODY_VERSION, id: 'preset', name: 'Preset', createdAt: 1, updatedAt: 1,
+            defaultPermissionModeByTargetKey: save.mock.lastCall?.[0],
+        }));
+        const routing = { target: AgentExecutionTargetV1Schema.parse(entry.backendTarget), key: BackendTargetKeyV2Schema.parse(key) };
+        const start = resolveSessionStartV1({
+            composer: { target: routing }, account: {}, managed: {}, preset,
+            routingFor: (targetKey) => targetKey === routing.key ? routing : undefined,
+        });
+        expect(start).toMatchObject({ ok: true, fields: { permissionMode: 'read-only' } });
     });
 
     it('leaves the chosen Agent out: its permission is the Permission row', async () => {

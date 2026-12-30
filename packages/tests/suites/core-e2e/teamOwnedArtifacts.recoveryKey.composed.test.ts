@@ -1,8 +1,8 @@
-// @happier-test-preparation host-native
 import { randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
 
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { homeDomainActionTransportV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { ArtifactAccessRecipientCensusResponseV1Schema, ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { formatRecoveryKey, parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
@@ -27,10 +27,15 @@ async function invoke(account: Account, actionId: ActionId, input: unknown) {
     return reply.result;
 }
 
-it('opens Team-owned and directly shared Documents in the CLI after the recipient replaces their recovery key', async () => {
+it.each([
+    { holder: 'reader', dbProvider: 'sqlite' },
+    { holder: 'sole manager', dbProvider: 'sqlite' },
+    { holder: 'one of two managers', dbProvider: 'postgres' },
+] as const)('opens Documents after a $holder replaces their key on $dbProvider', async ({ holder, dbProvider }) => {
+    const testDir = (label: string) => run.testDir(`${dbProvider}-${holder.replaceAll(' ', '-')}-${label}`);
     const fixture = await startTeamSetupFFixture({
-        testDir: run.testDir('home'),
-        dbProvider: 'sqlite',
+        testDir: testDir('home'),
+        dbProvider,
         daemonAuthentication: 'existing-terminal',
         serverEnv: { HAPPIER_API_RATE_LIMITS_ENABLED: '0' },
     });
@@ -45,10 +50,12 @@ it('opens Team-owned and directly shared Documents in the CLI after the recipien
         const { id: teamId } = TeamSummaryV1Schema.parse(await invoke(owner, 'teams.create', {
             v: 1, name: 'Release collaborators', requestKey: randomUUID(), initialOwnerAccountId: ownerId,
         }));
-        const membership = TeamMemberMutationResultV1Schema.parse(await invoke(owner, 'teams.members.add', {
-            v: 1, teamId, accountId, role: 'member', historyAccess: 'all_existing',
-        }));
-        expect('id' in membership).toBe(true);
+        if (holder !== 'sole manager') {
+            const membership = TeamMemberMutationResultV1Schema.parse(await invoke(owner, 'teams.members.add', {
+                v: 1, teamId, accountId, role: holder === 'reader' ? 'member' : 'admin', historyAccess: 'all_existing',
+            }));
+            expect('id' in membership).toBe(true);
+        }
 
         async function create(markdown: string, teamOwned: boolean) {
             const body = JSON.stringify({ v: 1, markdown, createdAtMs: 1, updatedAtMs: 2 });
@@ -61,11 +68,14 @@ it('opens Team-owned and directly shared Documents in the CLI after the recipien
         }
 
         const team = await create('Team checklist', true);
-        const direct = await create('Personal checklist', false);
-        await invoke(owner, 'artifact.access.grants.set', {
-            artifactId: direct.artifactId, principal: { kind: 'account', accountId }, accessLevel: 'view',
-        });
-        const documents = [{ label: 'team', ...team }, { label: 'direct', ...direct }];
+        const documents = [{ label: 'team', ...team }];
+        if (holder === 'reader') {
+            const direct = await create('Personal checklist', false);
+            await invoke(owner, 'artifact.access.grants.set', {
+                artifactId: direct.artifactId, principal: { kind: 'account', accountId }, accessLevel: 'view',
+            });
+            documents.push({ label: 'direct', ...direct });
+        }
 
         const request = (token: string, path: string, init?: RequestInit) => {
             const headers = new Headers(init?.headers);
@@ -85,7 +95,7 @@ it('opens Team-owned and directly shared Documents in the CLI after the recipien
 
         function cli(profile: string, label: string, args: string[], stdin?: string) {
             return runCliJson({
-                testDir: run.testDir(label), cliHomeDir: run.testDir(profile),
+                testDir: testDir(label), cliHomeDir: testDir(profile),
                 serverUrl: baseUrl, webappUrl: baseUrl, label, args: [...args, '--json'], stdin,
                 env: { ...process.env, NODE_OPTIONS: fixture.sourceOptions },
                 acceptedExitCodes: [1],
@@ -115,33 +125,64 @@ it('opens Team-owned and directly shared Documents in the CLI after the recipien
             expect.soft(artifact?.body, `CLI Document body: ${label}`).toBe(document.body);
         }
 
-        const currentBackup = formatRecoveryKey(recipient.auth.accountSigningSeed);
+        const rotating = holder === 'reader' ? recipient : owner;
+        const rotatingId = holder === 'reader' ? accountId : ownerId;
+        if (holder === 'one of two managers') {
+            await signIn('second-manager', formatRecoveryKey(recipient.auth.accountSigningSeed));
+            await expectCliDocument('second-manager', documents[0]!);
+        }
+        const currentBackup = formatRecoveryKey(rotating.auth.accountSigningSeed);
         await signIn('original', currentBackup);
         const before = await Promise.all(documents.map(async document => {
-            const envelope = await readHomeEnvelope(recipient.auth.token, document.artifactId, `Home original ${document.label}`);
+            const envelope = await readHomeEnvelope(rotating.auth.token, document.artifactId, `Home original ${document.label}`);
             await expectCliDocument('original', document);
             return { ...document, envelope };
         }));
 
         const rotation = await prepareAccountRecoveryKeyRotation({
-            request: (path: string, init?: RequestInit) => request(recipient.auth.token, path, init),
-            accountId, homeId: serverId, homeOrigin: baseUrl, currentBackup, password: null,
+            request: (path: string, init?: RequestInit) => request(rotating.auth.token, path, init),
+            accountId: rotatingId, homeId: serverId, homeOrigin: baseUrl, currentBackup, password: null,
         });
         expect(await rotation.commit()).toBe(true);
-        expect((await request(recipient.auth.token, '/v1/account/profile')).status).toBe(401);
+        expect((await request(rotating.auth.token, '/v1/account/profile')).status).toBe(401);
 
         const backup = parseRecoveryKey(rotation.backup);
         if (!backup.ok || !backup.locator) throw new Error('Expected a replacement recovery key with a locator');
         const { token } = await authGetTokenAtEndpoint({
             endpointUrl: baseUrl, serverId, serverIdentityId: serverId,
-            secret: backup.bytes, locator: backup.locator, expectedAccountId: accountId,
+            secret: backup.bytes, locator: backup.locator, expectedAccountId: rotatingId,
         });
         await signIn('replacement', rotation.backup);
         await Promise.all(before.map(async document => {
             const envelope = await readHomeEnvelope(token, document.artifactId, `Home replacement ${document.label}`);
             expect.soft(envelope !== null && envelope === document.envelope, `Home retained envelope: ${document.label}`).toBe(true);
-            await expectCliDocument('replacement', document);
+            if (holder === 'reader') await expectCliDocument('replacement', document);
         }));
+
+        if (holder !== 'reader') {
+            const retainedCensusResponse = await request(token, `/v1/artifacts/${team.artifactId}/access/recipients`);
+            expect(retainedCensusResponse.status).toBe(200);
+            const retainedCensus = ArtifactAccessRecipientCensusResponseV1Schema.parse(await retainedCensusResponse.json());
+            expect(retainedCensus.callerDataEncryptionKey).toBe(before[0]?.envelope);
+            expect(retainedCensus.recipients.find(row => row.recipientAccountId === rotatingId)?.encryptedDataKey).toBeNull();
+
+            const successor = holder === 'sole manager' ? recipient : await fixture.createAccount('successor');
+            const { path, method } = homeDomainActionTransportV1('teams.members.add');
+            const membership = await request(token, path, {
+                method,
+                body: JSON.stringify({
+                    v: 1, teamId, accountId: readAccountIdFromToken(successor.auth.token), role: 'admin', historyAccess: 'all_existing',
+                }),
+            });
+            expect(membership.status).toBe(200);
+            expect('id' in TeamMemberMutationResultV1Schema.parse(await membership.json())).toBe(true);
+            expect((await request(successor.auth.token, `/v1/artifacts/${team.artifactId}`)).status).toBe(409);
+            await expectCliDocument('replacement', documents[0]!);
+            await signIn('successor', formatRecoveryKey(successor.auth.accountSigningSeed));
+            await expectCliDocument('successor', documents[0]!);
+            if (holder === 'one of two managers') await expectCliDocument('second-manager', documents[0]!);
+            return;
+        }
 
         const censusResponse = await request(owner.auth.token, `/v1/artifacts/${team.artifactId}/access/recipients`);
         expect(censusResponse.status).toBe(200);

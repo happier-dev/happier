@@ -51,7 +51,9 @@ export type TranscriptBottomFollowHostDeps = Readonly<{
     commitScrollPinState(next: TranscriptScrollPinState): void;
     currentBottomFollowModeStateRef: MutableRef<TranscriptBottomFollowModeState>;
     executeViewportCommand(command: TranscriptViewportCommand): boolean;
+    autoFollowWhenPinned: boolean;
     followBottomIntentKey: string | number | null | undefined;
+    waitingPlanEntry?: object | null;
     invalidateViewportAnchorCapture(): void;
     isPinnedRef: MutableRef<boolean>;
     latestCommittedActivityKey: string | null | undefined;
@@ -91,7 +93,9 @@ export function useTranscriptBottomFollowHost(deps: TranscriptBottomFollowHostDe
         commitScrollPinState,
         currentBottomFollowModeStateRef,
         executeViewportCommand,
+        autoFollowWhenPinned,
         followBottomIntentKey,
+        waitingPlanEntry,
         invalidateViewportAnchorCapture,
         isPinnedRef,
         latestCommittedActivityKey,
@@ -175,7 +179,7 @@ export function useTranscriptBottomFollowHost(deps: TranscriptBottomFollowHostDe
         // THE single choke point for every automatic bottom-follow write, blank recovery included:
         // native top-edge overscroll reads as an invalid offset, and a fault response must not
         // throw a reader who scrolled up into history back to the live tail.
-        if (isReaderParkedAwayFromLiveTail()) return false;
+        if (!autoFollowWhenPinned || isReaderParkedAwayFromLiveTail()) return false;
         return executeViewportCommand(resolveViewportCommand({
             type: 'pin-bottom',
             sessionId,
@@ -185,6 +189,7 @@ export function useTranscriptBottomFollowHost(deps: TranscriptBottomFollowHostDe
             animated: false,
         }));
     }, [
+        autoFollowWhenPinned,
         executeViewportCommand,
         isReaderParkedAwayFromLiveTail,
         resolveViewportCommand,
@@ -242,11 +247,16 @@ export function useTranscriptBottomFollowHost(deps: TranscriptBottomFollowHostDe
     }, [applyBottomFollowWriteSchedulerEffects, sessionId]);
 
     const lastFollowBottomIntentKeyRef = React.useRef<string | number | null>(followBottomIntentKey ?? null);
+    // A cold entry chooses the initial renderer position. A retained viewport
+    // or a late request uses the existing mounted takeover when its entry resolves.
+    const lastWaitingPlanEntryRef = React.useRef(waitingPlanEntry);
     React.useLayoutEffect(() => {
+        const newWaitingPlanEntry = waitingPlanEntry != null && waitingPlanEntry !== lastWaitingPlanEntryRef.current;
+        if (newWaitingPlanEntry) lastWaitingPlanEntryRef.current = waitingPlanEntry;
         const nextFollowBottomIntentKey = followBottomIntentKey ?? null;
-        if (nextFollowBottomIntentKey == null) return;
-        if (lastFollowBottomIntentKeyRef.current === nextFollowBottomIntentKey) return;
-        lastFollowBottomIntentKeyRef.current = nextFollowBottomIntentKey;
+        const newSend = nextFollowBottomIntentKey !== null && nextFollowBottomIntentKey !== lastFollowBottomIntentKeyRef.current;
+        if (!newWaitingPlanEntry && !newSend) return;
+        if (newSend) lastFollowBottomIntentKeyRef.current = nextFollowBottomIntentKey;
         invalidateViewportAnchorCapture();
         const plan = lifecycleHost.planFollowBottomIntentTakeover({ sessionId });
         commitBottomFollowModeState(plan.state.bottomFollowState);
@@ -262,6 +272,7 @@ export function useTranscriptBottomFollowHost(deps: TranscriptBottomFollowHostDe
         lifecycleHost,
         pinToBottom,
         sessionId,
+        waitingPlanEntry,
     ]);
 
     React.useLayoutEffect(() => {

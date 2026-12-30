@@ -306,8 +306,10 @@ const commonMaterializationShape = {
   additionalRedactionValues: z.optional(SupplementalRedactionValuesV1Schema),
 };
 
+const NativeSignInStandInEnvKeysV1Schema = z.optional(z.array(SessionEnvOverlayEntryV1Schema.shape.name));
+
 const AgentProviderBindingMaterializationDataV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({ ...commonMaterializationShape, kind: z.literal('spawnEnv') }),
+  z.strictObject({ ...commonMaterializationShape, kind: z.literal('spawnEnv'), nativeSignInStandInEnvKeys: NativeSignInStandInEnvKeysV1Schema }),
   z.strictObject({
     ...commonMaterializationShape,
     kind: z.literal('engineConfig'),
@@ -344,7 +346,7 @@ const ProviderBindingLaunchRelativePathsV1Schema = z.pipe(dataArrayPreflight('Pr
   })));
 
 const AgentProviderBindingLaunchMaterializationDataV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({ v: z.literal(1), kind: z.literal('spawnEnv') }),
+  z.strictObject({ v: z.literal(1), kind: z.literal('spawnEnv'), nativeSignInStandInEnvKeys: NativeSignInStandInEnvKeysV1Schema }),
   z.strictObject({
     v: z.literal(1),
     kind: z.literal('engineConfig'),
@@ -360,7 +362,7 @@ const AgentProviderBindingLaunchMaterializationDataV1Schema = lazyZodSchema(() =
   }),
 ]));
 export type AgentProviderBindingLaunchMaterialization =
-  | Readonly<{ v: 1; kind: 'spawnEnv' }>
+  | Readonly<{ v: 1; kind: 'spawnEnv'; nativeSignInStandInEnvKeys?: readonly string[] }>
   | Readonly<{
       v: 1;
       kind: 'engineConfig';

@@ -22,7 +22,7 @@ type ProviderCredentialTransport = NonNullable<
 
 export const CLAUDE_PROVIDER_BINDING_ADAPTER_VERSION_V1 = 4;
 
-/** Not a secret. Claude asks for a sign-in without any credential, even when the endpoint needs none. */
+/** A non-secret startup token for endpoints that need no credential. */
 const KEYLESS_AUTH_TOKEN = 'no-key-required';
 
 export const CLAUDE_PROVIDER_OWNED_ENV_KEYS = Object.freeze([
@@ -206,6 +206,11 @@ async function materializeClaudeProviderBindingV1(
     throw new Error('Claude provider binding supports only the Anthropic protocol');
   }
   const credential = resolveCredential(input);
+  // Address-only connections can still include the Anthropic protocol version.
+  const isAddressOnlyCustomConnection = input.credential.kind === 'none'
+    && 'connectionId' in input.binding.selection
+    && input.binding.contributionKey === null
+    && Object.keys(credential.headers).every(name => name === 'anthropic-version');
   const nativeBaseUrl = new URL(input.binding.endpoint.normalizedUrl);
   nativeBaseUrl.pathname = projectAnthropicNativeBasePath(nativeBaseUrl.pathname);
   return {
@@ -219,6 +224,7 @@ async function materializeClaudeProviderBindingV1(
       helperModels: input.binding.roleModels,
       sessionModelId: input.binding.selection.model.id,
     }),
+    ...(isAddressOnlyCustomConnection ? { nativeSignInStandInEnvKeys: ['ANTHROPIC_AUTH_TOKEN'] } : {}),
     ...(credential.redactionValues.length ? { additionalRedactionValues: credential.redactionValues } : {}),
   };
 }

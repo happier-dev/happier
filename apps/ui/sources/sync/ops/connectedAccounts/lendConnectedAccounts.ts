@@ -1,23 +1,26 @@
 import { readKeptWorkflowStartContentProbesV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
-import { prepareUiWorkflowStartContentOmissions } from '@/sync/ops/actions/readUiStartContentOmissions';
+import { prepareUiWorkflowStartContent } from '@/sync/ops/actions/readUiStartContentOmissions';
 import { readQualifiedConnectedAccountConfigurationMaterial, readQualifiedConnectedAccountCredentialMaterial } from '@happier-dev/cli-common/connectedAccounts';
 import type { ReadKeptWorkflowSignInsV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { t } from '@/text';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
-import { resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED, resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { readBackgroundRunAgentTargetV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { projectConnectedServiceSessionGrantContentV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { createOwnAgentVersionSourceV1, readKeptAccountVersionV1, type OwnAgentVersionSourceV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import { prepareKeptOwnAgentsV1, prepareRunOwnAgentsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
-import { lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
+import { assertRunProviderPlacementV1, lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
 import { readArmedWorkflowSignInNeedsV1, type readWorkflowRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, readWorkflowRunPoolAccountsV1, withRunOwnAgentsV1, type WorkflowRunSignInsV1, type WorkflowSignInNeeds } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { readDetachedStartProviderConnectionIdsV1, readInitialReviewEngineRunSelectionV1, readReviewEngineRunSelectionV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
+import type { ReviewEngineReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 
 import { readConnectedAccountCatalogForMutationInContext } from '@/sync/api/account/apiConnectedAccountCatalog';
-import { getQualifiedConnectedAccountGroupV4 } from '@/sync/api/account/apiQualifiedConnectedAccountsV4';
 import { readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
 import { readProviderCatalogInContext } from '@/sync/api/account/apiProviderCatalog';
 import { readAcpCatalogInContext } from '@/sync/api/account/apiAcpCatalog';
@@ -27,16 +30,16 @@ import { selectAgentConnectedAccountPurposesForSessionSource } from '@happier-de
 import { resolveAgentConnectedServicesDefaultBindings } from '@/sync/domains/connectedServices/resolveAgentConnectedServicesDefaultBindings';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import { HappyError } from '@/utils/errors/errors';
 
 import { createUiConnectedAccountCredentialPersistence } from './connectedAccountCredentialPersistence';
+import { createStartPoolReads } from './prepareForeignStartPools';
 
 type LentAccount = Readonly<{ account: QualifiedConnectedAccountRef; credentialRevision: string | null;
     result: ReturnType<typeof projectConnectedServiceSessionGrantContentV1> }>;
 
 /** Each account read once as this person and cut to what its mode may lend, before anything starts on the other Machine. */
 export async function lendConnectedAccountsInContext(account: LazyActionAccountContext,
-    accounts: readonly QualifiedConnectedAccountRef[], signal?: AbortSignal): Promise<LentAccount[]> {
+    accounts: readonly QualifiedConnectedAccountRef[], signal?: AbortSignal, ownMachine = false): Promise<LentAccount[]> {
     if (accounts.length === 0) return [];
     const persistence = createUiConnectedAccountCredentialPersistence(account, signal);
     // The app lists a bundled plugin before it loads its declaration, which says what a sign-in may lend.
@@ -64,7 +67,7 @@ export async function lendConnectedAccountsInContext(account: LazyActionAccountC
         lent.push({ account: { service, accountId }, credentialRevision: readKeptAccountVersionV1(material?.snapshot), result: material && mode
             ? projectConnectedServiceSessionGrantContentV1({ ...resolveConnectedAccountExportDeclarationV1(mode, material.snapshot.metadata.kind),
                 authenticationModeId: material.snapshot.authenticationModeId, credentialRevision: material.snapshot.credentialRevision,
-                credential: material.credential, nowMs: Date.now(),
+                credential: material.credential, nowMs: Date.now(), ownMachine,
                 // Settings such as the region decide where the account's key is good.
                 configuration: await readQualifiedConnectedAccountConfigurationMaterial({ material, readConfiguration: persistence.readConfiguration,
                     openConfigurationContent: (accountMode, envelope) => persistence.content.open('configuration', accountMode, envelope) }) })
@@ -73,26 +76,25 @@ export async function lendConnectedAccountsInContext(account: LazyActionAccountC
     return lent;
 }
 
-/** The account a Pool of this person uses now, or null when it has none or no longer exists. */
-async function readPoolAccountInContext(account: LazyActionAccountContext,
-    group: Parameters<typeof getQualifiedConnectedAccountGroupV4>[1]['group'], signal?: AbortSignal): Promise<string | null> {
-    try {
-        return (await getQualifiedConnectedAccountGroupV4(account.credentials, { group, request: account.request, signal, retry: 'none' }))
-            .group.activeConnectedAccountId ?? null;
-    } catch (error) {
-        if (error instanceof HappyError && error.status === 404) return null;
-        throw error;
-    }
+/** The lead and helpers of one start share the same saved purpose choices. */
+export function createSessionStartAgentDefaultsReaderInContext(account: LazyActionAccountContext, machineId: string, signal?: AbortSignal) {
+    let purposes: ReturnType<typeof readConnectedAccountCatalogForMutationInContext> | undefined;
+    const readPurposes = () => purposes ??= readConnectedAccountCatalogForMutationInContext(account, 'purposes', signal);
+    return (targets: Iterable<AgentExecutionTargetV1>, source: 'local' | 'cloud' = 'local') =>
+        readAgentSignInDefaultsInContext(account, targets, machineId, signal, source, undefined, readPurposes);
 }
 
 /** This person's default accounts for each Agent, by its target key. */
 export async function readAgentSignInDefaultsInContext(account: LazyActionAccountContext, agentTargets: Iterable<AgentExecutionTargetV1>,
-    machineId: string, signal?: AbortSignal, sessionSource: 'local' | 'cloud' = 'local'): Promise<Record<string, ConnectedServiceBindingsV2>> {
+    machineId: string, signal?: AbortSignal, sessionSource: 'local' | 'cloud' = 'local',
+    defaultServiceIdsByAgentTargetKey?: WorkflowSignInNeeds['defaultServiceIdsByAgentTargetKey'],
+    readPurposes = () => readConnectedAccountCatalogForMutationInContext(account, 'purposes', signal),
+): Promise<Record<string, ConnectedServiceBindingsV2>> {
     const defaultsByAgentTargetKey: Record<string, ConnectedServiceBindingsV2> = {};
     const [{ resolveSpawnConnectedServicesSelectionInContext }, { resolveBundledAgentIdFromContributionIdentity }] = await Promise.all([
         import('@/sync/ops/actions/agentInventoryActionDeps'), import('@/agents/catalog/catalog')]);
     // A person who never chose a default has no saved row yet; this reader creates it instead of refusing the start.
-    const catalog = await readConnectedAccountCatalogForMutationInContext(account, 'purposes', signal);
+    const catalog = await readPurposes();
     if (catalog.status !== 'ready' || catalog.record.key !== 'purposes') throw createActionExecuteFailureError({
         ok: false, errorCode: 'connected_services_default_unavailable', error: 'connected_services_default_unavailable', effectAttempted: false });
     const purposeBindings = catalog.record.value;
@@ -106,23 +108,26 @@ export async function readAgentSignInDefaultsInContext(account: LazyActionAccoun
             agentId: resolveBundledAgentIdFromContributionIdentity(target.identity) ?? undefined,
             backendTargetKey: key, machineId, serverId: account.serverId, signal });
         if (!agent) continue;
+        const named = defaultServiceIdsByAgentTargetKey?.get(key);
+        const declarations = selectAgentConnectedAccountPurposesForSessionSource(agent.projectedConnectedAccounts, sessionSource);
         const { v, bindingsByServiceId } = resolveAgentConnectedServicesDefaultBindings({ consumer: target.identity,
-            declarations: selectAgentConnectedAccountPurposesForSessionSource(agent.projectedConnectedAccounts, sessionSource), purposeBindings });
+            declarations: named ? declarations.filter(entry => named.has(buildQualifiedPluginContributionKey(entry.service))) : declarations, purposeBindings });
         if (Object.keys(bindingsByServiceId).length > 0) defaultsByAgentTargetKey[key] = { v, bindingsByServiceId };
     }
     return defaultsByAgentTargetKey;
 }
 
-type SignInChoiceNeeds = Pick<WorkflowSignInNeeds, 'agentTargets' | 'connectedServices' | 'providerConnectionIds'>;
+type SignInChoiceNeeds = Pick<WorkflowSignInNeeds, 'agentTargets' | 'connectedServices' | 'providerConnectionIds' | 'defaultServiceIdsByAgentTargetKey'>;
 
 /** Which accounts a Run uses, by name: those it names, and this person's default for each Agent it names. */
 export async function readSignInChoicesInContext(account: LazyActionAccountContext,
-    { agentTargets, connectedServices }: Pick<SignInChoiceNeeds, 'agentTargets' | 'connectedServices'>, machineId: string, signal?: AbortSignal) {
+    { agentTargets, connectedServices, defaultServiceIdsByAgentTargetKey }: Pick<SignInChoiceNeeds, 'agentTargets' | 'connectedServices' | 'defaultServiceIdsByAgentTargetKey'>, machineId: string, signal?: AbortSignal,
+    readPoolMember = createStartPoolReads(account, signal).readPoolMember) {
     if (agentTargets.size === 0 && connectedServices.length === 0) return undefined;
     const defaultsByAgentTargetKey = agentTargets.size > 0
-        ? await readAgentSignInDefaultsInContext(account, agentTargets.values(), machineId, signal) : {};
+        ? await readAgentSignInDefaultsInContext(account, agentTargets.values(), machineId, signal, 'local', defaultServiceIdsByAgentTargetKey) : {};
     const choices = [...connectedServices, ...Object.values(defaultsByAgentTargetKey)];
-    const pools = await readWorkflowRunPoolAccountsV1(choices, pool => readPoolAccountInContext(account, pool, signal));
+    const pools = await readWorkflowRunPoolAccountsV1(choices, readPoolMember);
     return { signIns: { defaultsByAgentTargetKey, ...(pools.length > 0 ? { pools } : {}) }, accounts: listWorkflowRunLentAccountsV1(choices, pools) };
 }
 
@@ -131,20 +136,31 @@ type OtherComputer = Readonly<{ machineId: string; custodianAccountId: string }>
 
 /** What one Run on another person's Machine needs: those accounts and the Provider connections its steps name, read now. */
 async function readSignInsInContext(account: LazyActionAccountContext,
-    needs: SignInChoiceNeeds, { machineId, custodianAccountId }: OtherComputer, signal?: AbortSignal):
-    ReturnType<ReadKeptWorkflowSignInsV1> {
-    const chosen = await readSignInChoicesInContext(account, needs, machineId, signal);
-    const { providerConnectionIds } = needs;
-    const providers = providerConnectionIds.size > 0 ? readRunProvidersV1(providerConnectionIds,
-        { snapshot: await readProviderCatalogInContext(account, signal),
-            definitions: readAccountProviderDeclarations({ kind: 'account' }), computer: { kind: 'machine', machineId } }) : undefined;
-    const lentProviders = providers ? { providers, providerKeys: await lendRunProviderKeysV1(listRunProviderKeyRefsV1(providers, { machineId, own: false }),
-        refs => readSavedSecretValuesInContext(account, refs, createSavedSecretComputerInContext(account, custodianAccountId, signal), signal)) } : {};
-    if (!chosen) return { accounts: [], ...(providers ? { signIns: { defaultsByAgentTargetKey: {}, accounts: [], ...lentProviders } } : {}) };
-    const lent = await lendConnectedAccountsInContext(account, chosen.accounts, signal);
+    needs: SignInChoiceNeeds, computer: OtherComputer, signal?: AbortSignal,
+    readPoolMember?: ReturnType<typeof createStartPoolReads>['readPoolMember']): ReturnType<ReadKeptWorkflowSignInsV1> {
+    const chosen = await readSignInChoicesInContext(account, needs, computer.machineId, signal, readPoolMember);
+    const lentProviders = await lendProvidersInContext(account, needs.providerConnectionIds, computer, signal);
+    if (!chosen) return { accounts: [], ...(lentProviders.providers ? { signIns: { defaultsByAgentTargetKey: {}, accounts: [], ...lentProviders } } : {}) };
+    const lent = await lendConnectedAccountsInContext(account, chosen.accounts, signal, computer.custodianAccountId === account.accountId);
     return { accounts: lent.map(({ account, credentialRevision }) => ({ account, credentialRevision })),
         signIns: { ...chosen.signIns, accounts: lent.map(entry => ({ account: entry.account,
             content: entry.result.ok ? entry.result.content : { refusal: entry.result.code } })), ...lentProviders } };
+}
+
+async function lendProvidersInContext(account: LazyActionAccountContext, providerConnectionIds: WorkflowSignInNeeds['providerConnectionIds'],
+    { machineId, custodianAccountId }: OtherComputer, signal?: AbortSignal): Promise<Pick<WorkflowRunSignInsV1, 'providers' | 'providerKeys'>> {
+    const providers = providerConnectionIds.size > 0 ? readRunProvidersV1(providerConnectionIds,
+        { snapshot: await readProviderCatalogInContext(account, signal),
+            definitions: readAccountProviderDeclarations({ kind: 'account' }), computer: { kind: 'machine', machineId } }) : undefined;
+    return providers ? { providers, providerKeys: await lendRunProviderKeysV1(listRunProviderKeyRefsV1(providers, { machineId, own: false }),
+        refs => readSavedSecretValuesInContext(account, refs, createSavedSecretComputerInContext(account, custodianAccountId, signal), signal)) } : {};
+}
+
+export async function readPlainDetachedStartProviderSignInsInContext(account: LazyActionAccountContext,
+    actionId: string, input: unknown, computer: OtherComputer, signal?: AbortSignal) {
+    const signIns = await lendProvidersInContext(account, readDetachedStartProviderConnectionIdsV1(actionId, input), computer, signal);
+    assertRunProviderPlacementV1(signIns);
+    return signIns.providers?.length ? signIns : undefined;
 }
 
 /**
@@ -180,17 +196,19 @@ export async function readOwnAgentVersionSourceInContext(account: LazyActionAcco
 
 /** The accounts and own Agents themselves, for a saved start that another person's computer keeps, and which version of each that is. */
 export async function readKeptWorkflowSignInsInContext(account: LazyActionAccountContext,
-    start: Parameters<ReadKeptWorkflowSignInsV1>[0] & Pick<Parameters<typeof readArmedWorkflowSignInNeedsV1>[0], 'launchProfiles'>, computer: OtherComputer, signal?: AbortSignal): ReturnType<ReadKeptWorkflowSignInsV1> {
+    start: Parameters<ReadKeptWorkflowSignInsV1>[0] & Pick<Parameters<typeof readArmedWorkflowSignInNeedsV1>[0], 'launchProfiles'>, computer: OtherComputer, renewal: boolean, signal?: AbortSignal, keepStartContent = false): ReturnType<ReadKeptWorkflowSignInsV1> {
     const needs = readArmedWorkflowSignInNeedsV1(start);
     const { signIns, accounts } = await readSignInsInContext(account, needs, computer, signal);
     const own = await prepareKeptOwnAgentsV1(needs.startAgentTargets.values(), {
+        requiredDefinitionIds: renewal ? undefined : needs.stepAgentDefinitionIds,
         readOwnAgentVersionSource: () => readOwnAgentVersionSourceInContext(account, signal),
         readSavedSecretValues: refs => readSavedSecretValuesInContext(account, refs,
             createSavedSecretComputerInContext(account, computer.custodianAccountId, signal), signal) });
     if (!own.ok) throw createActionExecuteFailureError(own);
-    const startContentOmissions = await prepareUiWorkflowStartContentOmissions(account, computer.machineId,
-        readKeptWorkflowStartContentProbesV1(start, needs.startAgentTargets.values()), signal);
-    const birthSignIns = startContentOmissions ? { defaultsByAgentTargetKey: {}, accounts: [], ...signIns, startContentOmissions } : signIns;
+    const startContent = await prepareUiWorkflowStartContent(account, computer,
+        readKeptWorkflowStartContentProbesV1(start, needs.startAgentTargets.values()), signal, undefined, keepStartContent);
+    const birthSignIns = startContent.startContent || startContent.startContentOmissions
+        ? { defaultsByAgentTargetKey: {}, accounts: [], ...signIns, ...startContent } : signIns;
     return { signIns: withRunOwnAgentsV1(birthSignIns, own.ownAgents), accounts, ownAgents: own.versions };
 }
 
@@ -210,15 +228,57 @@ async function withOwnAgentsInContext(account: LazyActionAccountContext, signIns
 }
 
 export async function readWorkflowRunSignInsInContext(account: LazyActionAccountContext,
-    needs: ReturnType<typeof readWorkflowRunSignInNeedsV1>, computer: OtherComputer, signal?: AbortSignal): Promise<WorkflowRunSignInsV1 | undefined> {
+    needs: ReturnType<typeof readWorkflowRunSignInNeedsV1>, computer: OtherComputer, signal?: AbortSignal,
+    access: 'full' | 'restricted' = 'full'): Promise<WorkflowRunSignInsV1 | undefined> {
+    if (access !== 'full') {
+        const chosen = await readSignInChoicesInContext(account, needs, computer.machineId, signal);
+        if (chosen?.accounts.length) throw createActionExecuteFailureError({ ok: false,
+            errorCode: 'hosted_worker_use_not_allowed', error: 'Choose your own computer with Full access to use this sign-in.',
+            details: { service: chosen.accounts[0].service }, effectAttempted: false });
+        const signIns = await lendProvidersInContext(account, needs.providerConnectionIds, computer, signal);
+        assertRunProviderPlacementV1(signIns);
+        return signIns.providers ? { defaultsByAgentTargetKey: {}, accounts: [], ...signIns } : undefined;
+    }
     return await withOwnAgentsInContext(account, (await readSignInsInContext(account, needs, computer, signal)).signIns, needs.startAgentTargets.values(), false, computer, signal);
 }
 
 /** The same for one background Run. An account that can't be lent stops the start here, by its reason. */
 export async function readBackgroundRunSignInsInContext(account: LazyActionAccountContext,
-    input: unknown, computer: OtherComputer, signal?: AbortSignal): Promise<WorkflowRunSignInsV1 | undefined> {
-    const { signIns } = await readSignInsInContext(account, readBackgroundRunSignInNeedsV1(input), computer, signal);
+    input: unknown, computer: OtherComputer, signal?: AbortSignal,
+    readPoolMember?: ReturnType<typeof createStartPoolReads>['readPoolMember']): Promise<WorkflowRunSignInsV1 | undefined> {
+    const { signIns } = await readSignInsInContext(account, readBackgroundRunSignInNeedsV1(input), computer, signal, readPoolMember);
     const refusal = readBackgroundRunSignInRefusalV1(input, signIns);
-    if (refusal) throw createActionExecuteFailureError({ ok: false, errorCode: refusal, error: refusal, effectAttempted: false });
+    if (refusal) throw createActionExecuteFailureError({ ok: false, errorCode: refusal,
+        error: refusal === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED ? t('session.startFailure.cause.connected_account_own_machine_required') : refusal, effectAttempted: false });
+    assertRunProviderPlacementV1(signIns);
     return await withOwnAgentsInContext(account, signIns, listBackgroundRunOwnAgentTargetsV1(input), true, computer, signal);
+}
+
+export async function readInitialReviewRunSignInsInContext(account: LazyActionAccountContext, input: unknown,
+    computer: OtherComputer, signal?: AbortSignal, allowAttached = false): Promise<{ reviewer: ReviewEngineReviewerSelectionV1; signIns: WorkflowRunSignInsV1;
+      selection: NonNullable<ReturnType<typeof readInitialReviewEngineRunSelectionV1>>['selection'] } | undefined> {
+    const choice = readInitialReviewEngineRunSelectionV1(input, { allowAttached });
+    if (!choice) return undefined;
+    const signIns = allowAttached
+        ? await readBackgroundRunSignInsInContext(account, choice.selection, computer, signal) ?? { defaultsByAgentTargetKey: {}, accounts: [] }
+        : await readReviewRunSignIns(account, choice.selection, computer, signal);
+    return { reviewer: choice.reviewer, selection: choice.selection, signIns };
+}
+
+export async function readReviewRunnerSignInsInContext(account: LazyActionAccountContext, reviewer: ReviewEngineReviewerSelectionV1,
+    computer: OtherComputer, signal?: AbortSignal): Promise<WorkflowRunSignInsV1 | undefined> {
+    const selection = readReviewEngineRunSelectionV1(reviewer.engineId, reviewer);
+    return selection ? await readReviewRunSignIns(account, selection, computer, signal) : undefined;
+}
+
+async function readReviewRunSignIns(account: LazyActionAccountContext, selection: NonNullable<ReturnType<typeof readReviewEngineRunSelectionV1>>,
+    computer: OtherComputer, signal?: AbortSignal): Promise<WorkflowRunSignInsV1> {
+    const directAgentProvider = readBackgroundRunAgentTargetV1(selection)
+        && readBackgroundRunSignInNeedsV1(selection).providerConnectionIds.size > 0;
+    if (!selection.runnerAgentTarget && !directAgentProvider) throw createActionExecuteFailureError({
+        ok: false, errorCode: 'requester_agent_credential_isolation_unavailable',
+        error: t('reviewWalkthrough.start.chooseOwnAgentSignIn'), effectAttempted: false,
+    });
+    return await readBackgroundRunSignInsInContext(account, selection, computer, signal)
+        ?? { defaultsByAgentTargetKey: {}, accounts: [] };
 }

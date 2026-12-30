@@ -11,8 +11,9 @@ import {
     type HomeMonitorPlacementSetInputV1,
     HomeMonitorPlacementSetResultV1Schema,
 } from '@happier-dev/protocol/automations/automationApiV3';
+import type { HealthCheckSubjectV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
 import type { HealthCheckDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
-import { AlwaysOnAddOnSetResultV1Schema, AlwaysOnServerEnrollmentSetResultV1Schema, BillingCheckoutOpenResultV1Schema, resolveAccountPlanStandingV1, type AlwaysOnAddOnV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import { AlwaysOnAddOnSetResultV1Schema, AlwaysOnServerEnrollmentSetResultV1Schema, BillingCheckoutOpenResultV1Schema, billingPlanChangeSourceV1, resolveAccountPlanStandingV1, type AlwaysOnAddOnV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { resolveCloudCheckUsage, resolveManagedServerBilling, type AlwaysOnOffer } from '@happier-dev/plugin-ui/components';
 
 import { showPlanUpgradeSheet } from '@/components/plans/offer/PlanUpgradeSheet';
@@ -69,6 +70,14 @@ export function isMachineLookedAfterByHome(offer: AlwaysOnOffer, machineId: stri
     return offer.kind !== 'unavailable' && (offer.enrolledMachines ?? []).some(entry => entry.machineId === machineId);
 }
 
+export function resolveNewHomeCheckBilling(offer: AlwaysOnOffer, subject?: HealthCheckSubjectV1): 'none' | 'plan' | 'addOn' {
+    if (offer.kind !== 'hosted') return 'none';
+    if (offer.status === 'available' && offer.serverMonitorCapacity === 0) return 'plan';
+    if (subject?.kind === 'machineService' && isMachineLookedAfterByHome(offer, subject.machineId)) return 'none';
+    if (!resolveCloudCheckUsage(offer)?.full) return 'none';
+    return offer.status === 'available' ? 'plan' : 'addOn';
+}
+
 function alwaysOnPlanDefinition(offer: AlwaysOnOffer) {
     return offer.kind === 'hosted' && offer.planId !== null
         ? getAccountPlanEntry().data?.offers?.plans.find(entry => entry.id === offer.planId) : undefined;
@@ -109,9 +118,12 @@ async function openAlwaysOnPlanCheckout(scope: ServerAccountScope, offer: Always
     if (!data?.offers) return refused(null);
     const standing = resolveAccountPlanStandingV1(data.plan);
     const currentPlan = standing.state === 'current' ? standing.plan : null;
+    const payer = hosted ? data.personalSubscriptions?.find(plan => plan.source === 'polar')
+        ?? (currentPlan?.source === 'polar' ? currentPlan : null) : null;
+    const reviewedSource = payer ? billingPlanChangeSourceV1({ ...payer, planId: payer.id }) : undefined;
     const ladder = buildPlanLadder({
-        baseLimits: data.offers.baseLimits, plans: data.offers.plans, currentPlanId: currentPlan?.id ?? null,
-        canChangeSubscription: hosted,
+        baseLimits: data.offers.baseLimits, plans: data.offers.plans,
+        currentPlanId: (hosted ? payer?.id : currentPlan?.id) ?? null, canChangeSubscription: hosted,
     });
     const target = ladder.find(column => column.id === definition.id);
     if (!target?.price) return refused(null);
@@ -122,12 +134,16 @@ async function openAlwaysOnPlanCheckout(scope: ServerAccountScope, offer: Always
         return await new Promise<AlwaysOnLookAfterOutcome>(resolve => {
             const cancel = () => resolve({ kind: 'cancelled' });
             modalId = showPlanUpgradeSheet({
+                intent: hosted ? 'change' : 'purchase',
                 current: ladder.find(column => column.current) ?? null,
                 target: { ...target, yearlyPrice: null },
                 interval: 'month',
-                billedInterval: currentPlan?.interval ?? 'month',
-                ending: currentPlan?.renews === false,
+                billedInterval: payer?.interval ?? 'month',
+                ending: payer?.renews === false,
                 billedBy: hosted ? HOSTED_CHECKOUT_SELLER : billedByLabel(readNativePurchaseStore() === 'play_store' ? 'play' : 'app_store'),
+                ...(reviewedSource ? {
+                    reviewedChange: { scope: active, subscriptionId: reviewedSource.subscriptionId },
+                } : {}),
                 ...(hosted ? {
                     requireSwitchEstimate: true,
                     estimateScope: active,
@@ -135,12 +151,22 @@ async function openAlwaysOnPlanCheckout(scope: ServerAccountScope, offer: Always
                 } : {
                     loadStorePrice: (period, signal) => readNativePlanPrice(definition.id, period, active, signal),
                 }),
-                onConfirm: async (_period, expectedStorePrice) => {
+                onConfirm: async (_period, expectedStorePrice, renewalShown) => {
                     if (!active.isCurrent()) return 'unavailable';
+                    if (hosted && !reviewedSource) {
+                        cancel();
+                        return 'plan_changed';
+                    }
                     const result = hosted
-                        ? await execute.confirmed(BILLING_PLAN_CHANGE_ACTION_ID_V1, { offerId: definition.id }, context)
+                        ? await execute.confirmed(BILLING_PLAN_CHANGE_ACTION_ID_V1, {
+                            offerId: definition.id, ...(renewalShown ? { renewalShown } : {}), reviewedSource,
+                            ...(payer?.id === definition.id && payer.interval === 'year' ? { intervalChange: 'reviewed' } : {}),
+                        }, context)
                         : await execute.confirmed(BILLING_CHECKOUT_OPEN_ACTION_ID_V1, { ...checkoutInput, expectedStorePrice }, context);
-                    if (!result.ok) return planCheckoutReviewFailure(result.errorCode, result.details);
+                    if (!result.ok) {
+                        if (result.errorCode === 'plan_ending' || result.errorCode === 'plan_changed') cancel();
+                        return planCheckoutReviewFailure(result.errorCode, result.details);
+                    }
                     if (hosted) {
                         resolve({ kind: 'planChangePending' });
                     } else {
@@ -196,7 +222,7 @@ export async function buyServerMonitorPack(params: Readonly<{
         if (isTeamActionApprovalPendingError(error)) return APPROVAL_PENDING;
         throw error;
     } finally {
-        void refreshAccountPlan();
+        void refreshAccountPlan({ serverId: scope.serverId });
     }
 }
 
@@ -253,7 +279,7 @@ export async function setMachineLookedAfterByHome(params: Readonly<{
 }
 
 /** A check the Home does not run yet. `create` saves what its failure starts, once the Home has room for one more. */
-export type NewHomeHealthCheck = Readonly<Pick<HealthCheckMonitorPlacementInputV1, 'sourceSelectorId' | 'previousStatus' | 'startsNothing' | 'subject'> & {
+export type NewHomeHealthCheck = Readonly<Pick<HealthCheckMonitorPlacementInputV1, 'sourceSelectorId' | 'previousStatus' | 'startsNothing' | 'subject' | 'movedFrom'> & {
     placement: 'new';
     automationId: string;
     triggerId: string;
@@ -295,18 +321,19 @@ export async function setHealthCheckMonitorPlacement(params: Readonly<{
     const { lifetime, offer, seed } = params;
     const { scope } = lifetime;
     if (offer.kind === 'unavailable') return refused(null);
-    if (offer.kind === 'hosted' && offer.status === 'available') return await openAlwaysOnPlanCheckout(scope, offer);
     const { automationId, triggerId, check } = seed;
     const input = buildHealthCheckMonitorPlacementInputV1({ automationId, triggerId, check,
-        ...(seed.placement === 'edited' ? { expectedRevision: seed.expectedRevision } : { expectedRevision: null,
+        ...(seed.placement === 'edited' ? { expectedRevision: seed.expectedRevision, preserveEnabled: true } : { expectedRevision: null,
             ...(seed.sourceSelectorId !== undefined && { sourceSelectorId: seed.sourceSelectorId }),
+            ...(seed.movedFrom && { movedFrom: seed.movedFrom }),
             ...(seed.previousStatus && { previousStatus: seed.previousStatus }),
             ...(seed.startsNothing && { startsNothing: seed.startsNothing }),
             ...(seed.subject && { subject: seed.subject }) }) });
     if (!input) return HOME_UNSUPPORTED;
+    const billing = seed.placement === 'new' ? resolveNewHomeCheckBilling(offer, seed.subject) : 'none';
+    if (billing === 'plan') return await openAlwaysOnPlanCheckout(scope, offer);
     try {
-        // Every cloud check in use: one more pack first, as the press named it.
-        if (seed.placement === 'new' && resolveCloudCheckUsage(offer)?.full) {
+        if (billing === 'addOn') {
             const added = await buyServerMonitorPack({ scope, offer });
             if (added.kind !== 'done') return added;
         }
@@ -319,6 +346,6 @@ export async function setHealthCheckMonitorPlacement(params: Readonly<{
         if (isTeamActionApprovalPendingError(error)) return APPROVAL_PENDING;
         throw error;
     } finally {
-        void refreshAccountPlan();
+        void refreshAccountPlan({ serverId: scope.serverId });
     }
 }

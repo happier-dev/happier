@@ -1,7 +1,7 @@
 import type { ConversationProviderFailureV1, ConversationProviderObservationIngestInputV1 } from '@happier-dev/channels-protocol/v1';
 import type { HttpService, PluginWebSocketConnection } from '@happier-dev/plugin-sdk/http';
 import type { createSlackApi, SlackIdentity } from './slackApi.js';
-import { createSlackAutomationEventCandidate, mapSlackEventToIngress } from './slackObservation.js';
+import { createSlackAutomationEventCandidate, mapSlackMessageCallbackToIngress, readSlackMessageCallback } from './slackObservation.js';
 import { readSlackPrincipalId } from './slackPluginConstants.js';
 
 export type SlackSocketWorkerResult =
@@ -85,18 +85,18 @@ export function startSlackSocketWorker(input: SlackSocketWorkerInput): SlackSock
         if (!isRecord(payload) || payload.team_id !== input.connection.identity.teamId || payload.api_app_id !== input.connection.identity.appId) {
           return { kind: 'notReady', failure: invalidConfiguration() };
         }
-        if (isRecord(payload.event) && typeof payload.event.channel === 'string'
-          && (payload.event.type === 'message' || payload.event.type === 'app_mention')) {
+        const callback = readSlackMessageCallback(payload, input.connection.identity);
+        if (callback !== null) {
           admissionPending = true;
-          let channel = await input.api.getChannel(payload.event.channel, { signal });
+          let channel = await input.api.getChannel(callback.channelId, { signal });
           // Retry-After belongs to this retained provider frame, not a new queue.
           while ('kind' in channel && channel.reason === 'rateLimited' && channel.retryAfterMs !== undefined) {
             await sleep(channel.retryAfterMs, signal);
-            channel = await input.api.getChannel(payload.event.channel, { signal });
+            channel = await input.api.getChannel(callback.channelId, { signal });
           }
           if ('kind' in channel) return { kind: 'notReady', failure: channel,
             transportFact: { kind: 'historyGap', reason: 'applicationAdmissionLost' } };
-          let observation = mapSlackEventToIngress({ payload, identity: input.connection.identity, channel });
+          let observation = mapSlackMessageCallbackToIngress({ callback, identity: input.connection.identity, channel, transport: 'socket' });
           if (observation?.kind === 'fullText') {
             const actor = observation.observation.actor;
             const sender = actor.principalId === null ? null : readSlackPrincipalId(actor.principalId);
@@ -115,7 +115,7 @@ export function startSlackSocketWorker(input: SlackSocketWorkerInput): SlackSock
           if (observation) await input.admitObservation({ connectionId: input.connection.connectionId,
             authorityEpoch: input.connection.authorityEpoch, entry: { observation,
               eventCandidate: createSlackAutomationEventCandidate({ identity: input.connection.identity, observation,
-                ...(typeof payload.event.text === 'string' ? { originalText: payload.event.text } : {}) }) } }, { signal });
+                ...(typeof callback.event.text === 'string' ? { originalText: callback.event.text } : {}) }) } }, { signal });
           admissionPending = false;
         }
         signal.throwIfAborted();

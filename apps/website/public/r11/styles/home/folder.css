@@ -1,0 +1,27 @@
+/* Home, a folder goes online: a meadow on a summer evening. */
+.sc--folder { --sky: #3a2a55; --hill: #2f5a4c; --grass: #23483c; --leaf: #35705a; --trunk: #4a3527; color: #fbf3ff; background: linear-gradient(var(--sky) 70%, var(--grass) 70%); }
+:root[data-theme="light"] .sc--folder { --sky: #f7cfd8; --hill: #a9d79a; --grass: #8cc87c; --leaf: #5fa562; --trunk: #7d5b3f; color: #35182a; }
+.scenes .sc--folder :is(.sc__h p, .sc__more, .sc__more a:hover) { color: inherit; }
+.sc--folder .crw { --u: max(1px, 100vw / 2000); position: relative; height: calc(var(--h) * var(--u)); margin-top: -28px; overflow-x: clip; }
+.sc--folder .crw__d { position: absolute; left: 50%; top: 0; width: calc(2000 * var(--u)); height: 100%; margin-left: calc(-1000 * var(--u)); overflow: visible; }
+.sc--folder .crw text { font-size: 15px; font-weight: 600; line-height: 1; text-anchor: middle; fill: #fff; }
+.sc--folder .crw .nft__h { font-size: 23px; letter-spacing: -.02em; fill: #241a12; } .sc--folder .crw .nft__l { font-size: 15px; font-weight: 500; fill: #4d3f30; }
+.sc--folder .crw .nft__at { font-size: 17px; }
+.sc--folder .nft__say { position: absolute; z-index: 2; left: calc(50% + var(--x) * var(--u)); top: calc(var(--y) * var(--u)); translate: -50% -100%; margin: 0; padding: 10px 16px 11px; border-radius: 17px; background: #fffaf0; color: #1c1a17; font-size: 17px; font-weight: 600; line-height: 1.3; white-space: nowrap; opacity: 0; transform: translateY(8px) scale(.92); transform-origin: 50% 100%; transition: opacity .12s, transform .24s cubic-bezier(.3, 1.7, .5, 1); }
+.sc--folder .nft__say.is-on { opacity: 1; transform: none; }
+.sc--folder .nft__say::after { content: ""; position: absolute; left: 50%; top: calc(100% - 1px); width: 18px; height: 11px; margin-left: -9px; background: inherit; clip-path: polygon(0 0, 100% 0, 50% 100%); }
+.sc--folder .nft__do { position: relative; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px 22px; padding: 0 20px 34px; text-align: center; background: var(--grass); color: #f2fbf3; }
+:root[data-theme="light"] .sc--folder .nft__do { color: #12301a; }
+.sc--folder .nft__do p { order: 2; margin: 0; font-size: 17px; font-weight: 500; line-height: 1.4; font-variant-numeric: tabular-nums; }
+.sc--folder .nft__do button { min-width: 206px; height: 46px; padding: 0 22px; border-radius: 23px; background: #17130b; color: #fff; font-size: 16px; font-weight: 600; transition: transform .12s; }
+:root[data-theme="dark"] .sc--folder .nft__do button { background: #fffaf0; color: #17130b; }
+.sc--folder .nft__do button:active { transform: scale(.96); }
+@media (max-width: 819px) {
+  .sc--folder .crw { --u: .6px; height: 340px; margin-top: -8px; }
+  .sc--folder .nft__her { translate: 148px 0; } .sc--folder .nft__him { translate: -196px 0; }
+  .sc--folder .nft__say { left: auto; right: 8px; translate: 0 calc(-100% - 34px); transform-origin: 80% 100%; } .sc--folder .nft__say::after { left: auto; right: 34px; }
+  .sc--folder .nft__say--m { left: 8px; right: auto; translate: 0 -100%; transform-origin: 30% 100%; } .sc--folder .nft__say--m::after { left: 40px; right: auto; }
+  .sc--folder .nft__tent:not([data-i="0"]) .nft__pill { display: none; }
+  .sc--folder .nft__do p { order: 0; flex-basis: 100%; min-height: 48px; text-wrap: balance; }
+  .sc--folder .nft__say { font-size: 15px; padding: 8px 12px 9px; }
+}

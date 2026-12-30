@@ -1,9 +1,12 @@
+import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
+import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { registerTeamGroupRoutes } from "./registerTeamGroupRoutes";
 import { plainPrivateLabel, storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { db } from "@/storage/db";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
-import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { observePrismaReads } from "@/testkit/observePrismaReads";
 import { setTeamMemberRoleForActorInTx } from "../memberships/memberAdministration";
 import { admitTeamMemberInTx } from "../memberships/membershipService";
@@ -24,11 +27,12 @@ import {
 } from "./groupService";
 
 describe("Team Groups (SQLite integration)", () => {
-    let harness: LightSqliteHarness;
+    let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({
+        harness = await createDatabaseIntegrationHarness({
             tempDirPrefix: "happier-team-groups-",
             initAuth: false,
+            env: { HAPPIER_FEATURE_TEAMS__ENABLED: "1" },
         });
     }, 180_000);
     afterAll(async () => { if (harness) await harness.close(); });
@@ -97,7 +101,8 @@ describe("Team Groups (SQLite integration)", () => {
         expect(await readSequence() - before).toBe(1);
     });
 
-    it("avoids a second consecutive publication-audience read when changing Group and Team membership", async () => {
+    // This exact audience read count is measured on SQLite.
+    it.skipIf(process.env.HAPPIER_DB_CONTRACT_CONTAINER_ID !== undefined)("avoids a second consecutive publication-audience read when changing Group and Team membership", async () => {
         const { team, ownerAccountId } = await teamWithOwner("Membership publication cost");
         const member = await memberOf(team.id);
         const group = await createGroup(team.id, ownerAccountId, "Group");
@@ -207,7 +212,7 @@ describe("Team Groups (SQLite integration)", () => {
                 teamId: input.teamId,
                 kind: "workos_directory",
                 displayName: input.displayName,
-                externalSourceKey: `workos:${input.teamId}:${crypto.randomUUID()}`,
+                externalSourceKey: `workos:${crypto.randomUUID()}`,
                 bindingConfig: { v: 1, kind: "workos_directory" },
                 teamIdentityConnectionId: connection.id,
             },
@@ -255,6 +260,34 @@ describe("Team Groups (SQLite integration)", () => {
         expect(replay.ok).toBe(true);
         if (!replay.ok) return;
         expect(replay.value.id).toBe(created.value.id);
+    });
+
+    it("replays the exact Group ID with a maximum-length request key through HTTP", async () => {
+        const { team, ownerAccountId } = await teamWithOwner("Group create route");
+        const app = createAuthenticatedTestApp();
+        registerTeamGroupRoutes(app);
+        try {
+            const create = (groupId: string, requestKey: string) => app.inject({
+                method: "POST",
+                url: homeDomainActionPathForMethod("teams.groups.create", "POST"),
+                headers: { "x-test-user-id": ownerAccountId },
+                payload: { v: 1, teamId: team.id, groupId, requestKey, name: plainPrivateLabel(groupId) },
+            });
+            const nearMatch = await create("ops", "ops");
+            expect(nearMatch.statusCode, nearMatch.body).toBe(200);
+            const requestKey = "k".repeat(128);
+            const first = await create("ops:platform", requestKey);
+            expect(first.statusCode, first.body).toBe(200);
+            expect(first.json()).toMatchObject({ id: "ops:platform" });
+            const replay = await create("ops:platform", requestKey);
+            expect(replay.statusCode, replay.body).toBe(200);
+            expect(replay.json()).toEqual(first.json());
+            const conflict = await create("ops:other", requestKey);
+            expect(conflict.statusCode).toBe(409);
+            expect(conflict.json()).toEqual({ error: "team_conflict" });
+        } finally {
+            await app.close();
+        }
     });
 
     it("keeps Group-create replay live when the process clock is behind the database clock", async () => {

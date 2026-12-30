@@ -1,12 +1,12 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
-import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { DeploymentBackupConfigurationV1Schema } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
 import { DeploymentBackupVerifyResultV1Schema, type DeploymentBackupVerifyInputV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import type { DeploymentBackupHistoryResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupHistoryV1';
+import { HappyError } from '@/utils/errors/errors';
 import { createDeploymentActions } from './deploymentActions';
 import { useDeploymentBackupOperations } from './DeploymentBackupControls';
 
@@ -16,7 +16,7 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 
 afterEach(() => standardCleanup());
 
-it('dispatches multi-snapshot verifyBackup checks concurrently rather than sequentially', async () => {
+it('checks every copy of a backup one after another, because its computer admits one check of an app at a time', async () => {
   const base = createDeploymentEnvironmentDetailV1();
   const runtimeTargetLink = createDeploymentTargetLinkHeaderV1({
     id: 'target-link-1',
@@ -45,9 +45,7 @@ it('dispatches multi-snapshot verifyBackup checks concurrently rather than seque
     retention: { kind: 'keepEverything' },
   });
 
-  const deferreds = new Map<string, ReturnType<typeof createDeferred<void>>>();
   let inFlight = 0;
-  let maxInFlight = 0;
   const actions = {
     ...createDeploymentActions({
       scope: { serverId: detail.environment.serverId, accountId: 'account-owner' },
@@ -55,11 +53,10 @@ it('dispatches multi-snapshot verifyBackup checks concurrently rather than seque
       onRetire: () => ({ dispose() {} }),
     }),
     verifyBackup: vi.fn(async (input: Omit<DeploymentBackupVerifyInputV1, 'serverId'>) => {
+      // The computer's own rule: a second check of the same app is refused while one runs.
+      if (inFlight > 0) throw new HappyError('effect_in_progress', false, { code: 'effect_in_progress' });
       inFlight++;
-      maxInFlight = Math.max(maxInFlight, inFlight);
-      const gate = createDeferred<void>();
-      deferreds.set(input.snapshotId, gate);
-      await gate.promise;
+      await Promise.resolve();
       inFlight--;
       return DeploymentBackupVerifyResultV1Schema.parse({
         kind: 'verified',
@@ -80,6 +77,7 @@ it('dispatches multi-snapshot verifyBackup checks concurrently rather than seque
     detail,
     configuration,
     actions,
+    lifetime: null,
     review: null,
     onSettled,
   }));
@@ -97,20 +95,10 @@ it('dispatches multi-snapshot verifyBackup checks concurrently rather than seque
     const verify = hook.getCurrent().verify;
     expect(verify).not.toBeNull();
 
-    let verifyPromise!: Promise<unknown>;
-    await act(async () => {
-      verifyPromise = verify!(entry, 'manifestReadBack');
-      await Promise.resolve();
-    });
+    await act(async () => { await verify!(entry, 'manifestReadBack'); });
 
-    // All 3 snapshots must be in-flight concurrently, not waiting sequentially one by one.
-    expect(actions.verifyBackup).toHaveBeenCalledTimes(3);
-    expect(maxInFlight).toBe(3);
-
-    await act(async () => {
-      for (const gate of deferreds.values()) gate.resolve();
-      await verifyPromise;
-    });
+    expect(actions.verifyBackup.mock.calls.map(([input]) => input.snapshotId)).toEqual(entry.snapshotIds);
+    expect(hook.getCurrent().change.outcome).toBeNull();
     expect(hook.getCurrent().result).toBeTruthy();
     expect(onSettled).toHaveBeenCalledTimes(1);
   } finally {

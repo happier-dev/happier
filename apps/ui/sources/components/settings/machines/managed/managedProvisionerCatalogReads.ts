@@ -10,7 +10,12 @@ import { createManagedProvisionerClient, type ManagedProvisionerReadResult } fro
 
 type Result = ManagedProvisionerReadResult<MachineProvisionersListResultV1>;
 type ApprovalHandler = (approval: ActionApprovalRegistration) => void;
-type Read = { promise: Promise<Result>; approval?: ActionApprovalRegistration };
+type Read = {
+    promise: Promise<Result>;
+    abort: AbortController;
+    accountKey?: string;
+    approval?: ActionApprovalRegistration;
+};
 
 export function isAccountProvisionerAvailabilityPending(result: Result): boolean {
     return result.kind === 'failed' && result.code === 'account_availability_not_loaded';
@@ -21,12 +26,10 @@ function createCatalogReads(owner: ServerAccountScopeLifetime, homeId: string) {
     const consumers = new Map<() => void, ApprovalHandler | undefined>();
     const reads = new Map<'selected' | 'account', Read>();
     let revision = 0;
-    let controller: AbortController | null = null;
     let retirement: ReturnType<ServerAccountScopeLifetime['onRetire']> | undefined;
     let stopCredentialChanges: (() => void) | undefined;
     const clear = () => {
-        controller?.abort();
-        controller = null;
+        for (const read of reads.values()) read.abort.abort();
         reads.clear();
     };
     const refresh = () => {
@@ -64,12 +67,19 @@ function createCatalogReads(owner: ServerAccountScopeLifetime, homeId: string) {
             };
         },
         refresh,
-        read(kind: 'selected' | 'account', namedController?: ManagedControllerV1, contribution?: PluginContributionIdentityV1): Promise<Result> {
+        clearAccountRead() {
+            reads.get('account')?.abort.abort();
+            reads.delete('account');
+        },
+        read(kind: 'selected' | 'account', namedController?: ManagedControllerV1, contribution?: PluginContributionIdentityV1,
+            accountKey?: string): Promise<Result> {
             if (!owner.isCurrent()) return Promise.resolve({ kind: 'failed', code: 'aborted' });
             const existing = reads.get(kind);
-            if (existing) return existing.promise;
-            const { signal } = controller ??= new AbortController();
-            const read: Read = { promise: client.read('machines.provisioners.list', {
+            if (existing && existing.accountKey === accountKey) return existing.promise;
+            existing?.abort.abort();
+            const abort = new AbortController();
+            const { signal } = abort;
+            const read: Read = { accountKey, abort, promise: client.read('machines.provisioners.list', {
                 homeId, ...(namedController ? { controller: namedController } : {}), ...(contribution ? { contribution } : {}),
             }, { signal, onApprovalPending: approval => {
                 if (signal.aborted) return;

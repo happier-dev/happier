@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 
+import { readTeamSeatPurchaseTermsV1 } from "@happier-dev/protocol/teams";
+
 import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { acquireTeamMutationAccountAdmissionInTx, hasAdmittedTeamSessionAccessScopeInTx, withTeamSessionAccessEffectsInTx, type TeamMutationAdmissionScope, type TeamSessionAccessImpacts } from "./sessionAccessEffects";
@@ -9,13 +11,13 @@ import {
     type TeamMembershipStatus,
     type TeamRole,
 } from "@/storage/enums.generated";
-import { endTeamPlanForMemberInTx } from "@/app/plans/accountPlanEntitlement";
+import { endTeamPlanForMemberInTx, endTeamPlanForMembersInTx } from "@/app/plans/accountPlanEntitlement";
 import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 import { isServerFeatureEnabledForHome, readHomeEffectiveEnv, type HomeConfigSource } from "@/app/features/catalog/serverFeatureGate";
 import { assertTeamCanGrowInTx, type TeamGrowthRefusal } from "./teamGrowth";
 import { hasActiveTeamPlan } from "./teamGrowth";
-import { scheduleNextTeamSeatConfirmationInTx, scheduleTeamSeatSyncInTx } from "@/app/billing/teamSeats";
-import { isSeatedTeamRole } from "./effectiveMembership";
+import { scheduleNextTeamSeatConfirmationInTx, scheduleTeamSeatSyncInTx, writeTeamSeatApprovalSubscription } from "@/app/billing/teamSeats";
+import { isSeatedTeamRole, SEATED_TEAM_ROLE_WHERE } from "./effectiveMembership";
 import { acquireTeamMutationLockInTx } from "../actorContext";
 import { applyReadyDirectorySourceFactsForAccountInTx } from "../directory/directoryProjectionRepository";
 import { publishTeamChangedInTx } from "../teamChanges";
@@ -55,6 +57,24 @@ export type TeamSeatRequestContext = Readonly<{
 export type TeamMemberSeatPending = Readonly<{ ok: true; outcome: "seat_pending"; requestId: string; seatApproved: boolean }>;
 export type TeamSeatRequestConflict = Readonly<{ ok: false; error: "team_seat_request_conflict" }>;
 
+type TeamSeatRequestTarget = Readonly<{
+    teamId: string;
+    accountId: string;
+    requestedRole: TeamRole;
+    historyAccess: SessionHistoryAccess;
+}>;
+
+function teamSeatRequestData(target: TeamSeatRequestTarget, approved: boolean, context?: TeamSeatRequestContext) {
+    return {
+        teamId: target.teamId, accountId: target.accountId, requestedRole: target.requestedRole,
+        historyAccess: target.historyAccess,
+        status: approved ? "pending_confirmation" as const : "pending_approval" as const,
+        invitationId: context?.invitationId,
+        provisionedIdentityId: context?.provisionedIdentityId,
+        teamIdentityConnectionId: context?.teamIdentityConnectionId,
+    };
+}
+
 type TeamMemberAdmissionParams = Readonly<{
     teamId: string;
     accountId: string;
@@ -65,10 +85,36 @@ type TeamMemberAdmissionParams = Readonly<{
     /** An owner already agreed to the seat's charge; the caller confirms it with Polar after this transaction. */
     seatApproved?: boolean;
     /** An owner agreed when they made the invitation; the seat is confirmed in the background, like an automatic one. */
-    seatApprovedEarlier?: boolean;
+    invitationSeatApproval?: Readonly<{ purchaseShown: string | null }>;
     publishSeatRequestChange?: boolean;
     env?: NodeJS.ProcessEnv;
 }>;
+
+/** Start confirmation on the admitted plan. Billing verifies the quote before saving consent to buy. */
+export async function approveWaitingTeamSeatRequestInTx(tx: Tx, input: Readonly<{
+    teamId: string;
+    requestId: string;
+    status: "pending_approval" | "pending_confirmation";
+    planSubscriptionId: string | null | undefined;
+    publishChange?: boolean;
+}>,
+): Promise<boolean> {
+    const where = { id: input.requestId, teamId: input.teamId, status: input.status };
+    // A retry leaves the verified quote in place until billing can act on the new answer.
+    if (input.status === "pending_confirmation") return await tx.teamSeatRequest.count({ where }) > 0;
+    const approved = await tx.teamSeatRequest.updateMany({
+        where,
+        data: {
+            status: "pending_confirmation", purchaseAgreed: false,
+            purchaseShown: writeTeamSeatApprovalSubscription(input.planSubscriptionId),
+        },
+    });
+    if (approved.count === 0) return false;
+    if (input.publishChange !== false) {
+        await publishTeamChangedInTx(tx, { teamId: input.teamId, discussions: "unchanged" });
+    }
+    return true;
+}
 
 /**
  * Record one pending paid-seat intent without granting the requested role. While it waits for an owner, an
@@ -76,12 +122,9 @@ type TeamMemberAdmissionParams = Readonly<{
  */
 export async function queueTeamSeatRequestInTx(
     tx: Tx,
-    input: Readonly<{
-        teamId: string;
-        accountId: string;
-        requestedRole: TeamRole;
-        historyAccess: SessionHistoryAccess;
-        autoApproveSeats: boolean;
+    input: TeamSeatRequestTarget & Readonly<{
+        team: Readonly<{ autoApproveSeats: boolean; planSubscriptionId?: string | null }>;
+        invitationSeatApproval?: TeamMemberAdmissionParams["invitationSeatApproval"];
         seatApproved?: boolean;
         context?: TeamSeatRequestContext;
         publishChange?: boolean;
@@ -102,9 +145,12 @@ export async function queueTeamSeatRequestInTx(
         if (!sameSource) return { ok: false, error: "team_seat_request_conflict" };
         if (context !== undefined
             || (previous.requestedRole === input.requestedRole && previous.historyAccess === input.historyAccess)) {
-            if (seatApproved) await tx.teamSeatRequest.updateMany({
-                where: { id: previous.id, status: "pending_approval" }, data: { status: "pending_confirmation" },
-            });
+            if (seatApproved) {
+                await approveWaitingTeamSeatRequestInTx(tx, {
+                    teamId: input.teamId, requestId: previous.id, status: previous.status,
+                    planSubscriptionId: input.team.planSubscriptionId, publishChange: input.publishChange,
+                });
+            }
             return { ok: true, outcome: "seat_pending", requestId: previous.id, seatApproved };
         }
         // Billing is already adding the seat as it was asked for.
@@ -120,18 +166,27 @@ export async function queueTeamSeatRequestInTx(
         const replaced = await tx.teamSeatRequest.deleteMany({ where: { id: previous.id, status: previous.status } });
         if (replaced.count === 0) return { ok: false, error: "team_seat_request_conflict" };
     }
+    const confirmInBackground = !seatApproved && (input.team.autoApproveSeats || input.invitationSeatApproval !== undefined);
+    const approved = seatApproved || confirmInBackground;
+    const automatic = confirmInBackground && input.team.autoApproveSeats;
+    let purchaseShown = approved ? writeTeamSeatApprovalSubscription(input.team.planSubscriptionId) : null;
+    let purchaseAgreed = automatic && purchaseShown !== null;
+    const invitationPurchase = input.invitationSeatApproval?.purchaseShown;
+    // An older invitation can fill a spare on first acceptance without carrying over the price it showed.
+    if (confirmInBackground && !automatic && invitationPurchase
+        && (!input.team.planSubscriptionId || readTeamSeatPurchaseTermsV1(invitationPurchase)?.subscriptionId === input.team.planSubscriptionId)) {
+        purchaseShown = invitationPurchase;
+        purchaseAgreed = true;
+    }
     const request = await tx.teamSeatRequest.create({
         data: {
-            teamId: input.teamId, accountId: input.accountId, requestedRole: input.requestedRole,
-            historyAccess: input.historyAccess,
-            status: seatApproved || input.autoApproveSeats ? "pending_confirmation" : "pending_approval",
-            invitationId: context?.invitationId,
-            provisionedIdentityId: context?.provisionedIdentityId,
-            teamIdentityConnectionId: context?.teamIdentityConnectionId,
+            ...teamSeatRequestData(input, approved, context),
+            purchaseAgreed,
+            purchaseShown,
         },
         select: { id: true },
     });
-    if (input.autoApproveSeats && !seatApproved) await scheduleNextTeamSeatConfirmationInTx(tx, input.teamId);
+    if (confirmInBackground) await scheduleNextTeamSeatConfirmationInTx(tx, input.teamId);
     if (input.publishChange !== false) await publishTeamChangedInTx(tx, { teamId: input.teamId });
     return { ok: true, outcome: "seat_pending", requestId: request.id, seatApproved };
 }
@@ -238,7 +293,7 @@ async function admitTeamMemberWithConfirmedRequestInTx(
     }
     const team = await tx.team.findUnique({
         where: { id: params.teamId },
-        select: { id: true, archivedAt: true, paidSeats: true, planEndsAt: true, autoApproveSeats: true },
+        select: { id: true, archivedAt: true, paidSeats: true, planEndsAt: true, autoApproveSeats: true, planSubscriptionId: true },
     });
     if (!team) return { ok: false, error: "team_not_found" };
     // An archived Team accepts no new members; its retained rows exist for restoration.
@@ -274,7 +329,7 @@ async function admitTeamMemberWithConfirmedRequestInTx(
             return await queueTeamSeatRequestInTx(tx, {
                 teamId: params.teamId, accountId: params.accountId, requestedRole: params.role,
                 historyAccess: params.historyAccess,
-                autoApproveSeats: team.autoApproveSeats || params.seatApprovedEarlier === true,
+                team, invitationSeatApproval: params.invitationSeatApproval,
                 context: params.seatRequestContext, seatApproved: params.seatApproved,
                 publishChange: params.publishSeatRequestChange,
             });
@@ -405,6 +460,60 @@ export async function setTeamMembershipStatusInTx(
     });
 }
 
+/** Apply a role change after admission, including access effects and any departing seat's plan grace. */
+export async function writeTeamMembershipRolesInTx(
+    tx: Tx,
+    input: Readonly<{
+        teamId: string;
+        members: readonly Readonly<{ id: string; accountId: string; role: TeamRole; status: TeamMembershipStatus }>[];
+        role: TeamRole;
+    }>,
+): Promise<void> {
+    await withTeamSessionAccessEffectsInTx(tx, {
+        teamId: input.teamId, accountIds: input.members.map(member => member.accountId),
+        change: { kind: "teamRole", teamId: input.teamId },
+    }, async () => {
+        if (input.role === "guest") {
+            const leaving = input.members.filter(member => member.status === "active" && isSeatedTeamRole(member.role));
+            await endTeamPlanForMembersInTx(tx, leaving.map(member => member.accountId), input.teamId);
+        }
+        for (const ids of portableQueryChunks({ values: input.members.map(member => member.id), bindingsPerValue: 1, fixedBindings: 1 })) {
+            await tx.teamMembership.updateMany({ where: { id: { in: [...ids] } }, data: { role: input.role } });
+        }
+    });
+}
+
+/** Fit the free roster to the purchased seats before the Team publishes its paid plan. */
+export async function fitTeamMembershipsToPurchasedSeatsInTx(
+    tx: Tx, input: Readonly<{ teamId: string; purchasedSeats: number }>,
+): Promise<void> {
+    const seated = await tx.teamMembership.findMany({
+        where: { teamId: input.teamId, status: "active", ...SEATED_TEAM_ROLE_WHERE },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        select: { id: true, accountId: true, role: true, status: true, sessionAccessStartsAt: true },
+    });
+    if (seated.length <= input.purchasedSeats) return;
+    // Reserve one seat for the earliest owner, then fit everyone else in join order.
+    const survivingOwner = seated.find(member => member.role === "owner");
+    const overflow = survivingOwner
+        ? seated.filter(member => member !== survivingOwner).slice(input.purchasedSeats - 1)
+        : seated.slice(input.purchasedSeats);
+    await writeTeamMembershipRolesInTx(tx, { teamId: input.teamId, members: overflow, role: "guest" });
+    // A previous plan's request cannot authorize a charge on this purchase.
+    for (const members of portableQueryChunks({ values: overflow, bindingsPerValue: 1, fixedBindings: 1 })) {
+        await tx.teamSeatRequest.deleteMany({
+            where: { teamId: input.teamId, accountId: { in: members.map(member => member.accountId) } },
+        });
+    }
+    const requests = overflow.map(member => teamSeatRequestData({
+        teamId: input.teamId, accountId: member.accountId, requestedRole: member.role,
+        historyAccess: sessionHistoryAccessOf(member.sessionAccessStartsAt),
+    }, false));
+    for (const rows of portableQueryChunks({ values: requests, bindingsPerValue: 9 })) {
+        await tx.teamSeatRequest.createMany({ data: [...rows] });
+    }
+}
+
 async function readCurrentMembershipInTx(
     tx: Tx,
     params: Readonly<{ teamId: string; accountId: string }>,
@@ -533,11 +642,9 @@ export async function finalizeConfirmedTeamSeatRequestInTx(
     let membershipId: string;
     if (existing) {
         if (existing.joins) {
-            await withTeamSessionAccessEffectsInTx(tx, {
-                teamId: input.teamId, accountIds: [input.accountId],
-                change: { kind: "teamRole", teamId: input.teamId },
-            }, async () => {
-                await tx.teamMembership.update({ where: { id: existing.id }, data: { role: input.requestedRole }, select: { id: true } });
+            await writeTeamMembershipRolesInTx(tx, {
+                teamId: input.teamId, role: input.requestedRole,
+                members: [{ id: existing.id, accountId: input.accountId, role: "guest", status: "active" }],
             });
         } else {
             await setTeamMembershipStatusInTx(tx, {

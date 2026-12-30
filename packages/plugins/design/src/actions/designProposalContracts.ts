@@ -2,21 +2,30 @@ import { CanvasEditProposeInputV1Schema, DiscussionCreateResultV1Schema, Discuss
 import { z } from 'zod/v4';
 import { z as mini } from 'zod/mini';
 
-const proposalPresentationFields = { designName: mini.optional(mini.string()) };
+import { DesignImprovementRoundIdentitySchema } from '../ui/designDisplayedRevision.js';
 
-/** The published Design command can include its display title. The shared proposal has no presentation fields. */
+const proposalPresentationFields = { designName: mini.optional(mini.string()), round: mini.optional(DesignImprovementRoundIdentitySchema) };
+
+/** The published Design command can carry its display title and the round its review opens. */
 export const DesignProposalCreateInputSchema: ReturnType<
     typeof mini.safeExtend<typeof CanvasEditProposeInputV1Schema, typeof proposalPresentationFields>
 > = mini.safeExtend(CanvasEditProposeInputV1Schema, proposalPresentationFields);
 
-const proposalFacts = { designName: z.string().min(1), changeCount: z.number().int().positive() };
+const proposalFacts = {
+    designName: z.string().min(1), changeCount: z.number().int().positive(), round: DesignImprovementRoundIdentitySchema.optional(),
+};
 
-export const DesignProposalCreateResultSchema = z.union([
+export const DesignProposalCreateResultSchema: z.ZodUnion<[
+    z.ZodObject<typeof DiscussionCreateResultV1Schema.shape & typeof proposalFacts, z.core.$strict>,
+    z.ZodObject<typeof DiscussionPostResultV1Schema.shape & typeof proposalFacts, z.core.$strict>,
+]> = z.union([
     z.strictObject({ ...DiscussionCreateResultV1Schema.shape, ...proposalFacts }),
     z.strictObject({ ...DiscussionPostResultV1Schema.shape, ...proposalFacts }),
 ]);
 
 /** Mix returns its native Discussion receipt, and the published proposal Action adds transcript facts. */
-export const DesignProposalDiscussionReceiptSchema = z.union([
+export const DesignProposalDiscussionReceiptSchema: z.ZodUnion<[
+    typeof DesignProposalCreateResultSchema, typeof DiscussionCreateResultV1Schema, typeof DiscussionPostResultV1Schema,
+]> = z.union([
     DesignProposalCreateResultSchema, DiscussionCreateResultV1Schema, DiscussionPostResultV1Schema,
 ]);

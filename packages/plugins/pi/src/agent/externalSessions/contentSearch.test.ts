@@ -55,6 +55,15 @@ async function fixture() {
 }
 
 describe('pi direct conversation content search', () => {
+  it.each([1, 10])('finds a prompt-derived title with page size %i', async (maxItems) => {
+    const { contribution, request } = await fixture();
+    await expect(contribution.listCandidates({
+      ...request, maxItems, searchTarget: 'metadata', searchTerm: 'ordinary title',
+    })).resolves.toMatchObject({ ok: true, value: {
+      candidates: [{ remoteSessionId: 'session', title: 'ordinary title' }],
+    } });
+  });
+
   it('closes directory resources for abandoned, superseded and cancelled pages', async () => {
     const { contribution, request } = await fixture();
     await writeFile(join(request.source.agentDir, 'sessions', '-repo', 'second.jsonl'), [

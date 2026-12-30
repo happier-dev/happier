@@ -1,12 +1,14 @@
 import { ACTIVITY_REMOTE_ALERT_POLICY_EVENT_V1, ActivityRemoteAlertV2Schema, resolveActivityRemoteAlertEventForPersonalEventV2, type ActivityRemoteAlertCommittedMessageV2, type ActivityRemoteAlertEventV2 } from '@happier-dev/protocol/push/activityRemoteAlert';
 import { SESSION_CHANGED_WAKE_TYPE, SessionChangedWakeV1Schema, type SessionChangedWakeV1 } from '@happier-dev/protocol/push/sessionChangedWake';
-import { resolveAccountRemoteAlertPolicyCurrentness, resolveRemoteAlertPolicyDecision } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
+import { resolveAccountRemoteAlertPolicyCurrentness, resolveRemoteAlertPolicyDecision, restrictAttentionPreviewBehavior } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
 import { resolveExpoNotificationSoundName, resolvePushNotificationAndroidChannelId, resolvePushNotificationAndroidChannelKind } from '@happier-dev/protocol/push/pushNotificationActions';
+import type { AttentionPreviewBehavior } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicy';
 import { resolveAttentionPushSoundId, shouldMuteMobileAlertsForComputerFocus } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicyDecision';
 import { resolveSessionPersonalFollowEventV1, type SessionPersonalEventKindV1 } from '@happier-dev/protocol/sessions/personal/eventEligibility';
 import type { PersonalFollowOnceOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { resolveFollowDeliveryV1, type FollowEventV1, type ResolveFollowDeliveryV1Params } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 
+import { computeAccountActivityBadgeCounts } from "@/app/activity/accountActivityBadge";
 import { listSessionPersonalEventRecipients } from "@/app/session/personal/eventEligibility";
 import { acceptAccountSessionFollowOnceDelivery } from '@/app/session/follow/accountFollowService';
 import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
@@ -79,6 +81,7 @@ export function resolveSessionActivityRemoteAlertDisposition(
     committedMessage?: ActivityRemoteAlertCommittedMessageV2,
     committedTurnId?: string,
     committedRequestId?: string,
+    committedRequestCreatedAt?: number,
 ): SessionActivityRemoteAlertDisposition {
     if (event === "directly_shared") return PERSONAL_ONLY_DISPOSITION;
     const alertEvent = resolveActivityRemoteAlertEventForPersonalEventV2(
@@ -86,6 +89,7 @@ export function resolveSessionActivityRemoteAlertDisposition(
         committedMessage,
         committedTurnId,
         committedRequestId,
+        committedRequestCreatedAt,
     );
     return alertEvent ? { kind: "alert", event: alertEvent } : NO_ALERT_EVENT_DISPOSITION;
 }
@@ -95,6 +99,8 @@ export type SubmitSessionActivityRemoteAlertsParams = Readonly<{
     event: SessionPersonalEventKindV1;
     /** Required for sequence-backed events: the committed sequence and its canonical owner. */
     committedMessage?: ActivityRemoteAlertCommittedMessageV2;
+    /** Further restricts the preview for this occurrence. */
+    previewCeiling?: AttentionPreviewBehavior;
     /** Captured source turn for a committed request or terminal turn event. */
     committedTurnId?: string;
     /**
@@ -103,6 +109,7 @@ export type SubmitSessionActivityRemoteAlertsParams = Readonly<{
      * exactly one alert for one request, whichever leg observed it first.
      */
     committedRequestId?: string;
+    committedRequestCreatedAt?: number;
     /** Exact committed source witness; never dated from a later Session snapshot. */
     onceOccurrence?: PersonalFollowOnceOccurrenceV1;
     /** Terminal success supplements the existing ready producer only for an armed one-shot. */
@@ -158,6 +165,7 @@ export async function submitSessionActivityRemoteAlerts(
         params.committedMessage,
         params.committedTurnId,
         params.committedRequestId,
+        params.committedRequestCreatedAt,
     );
     // The exact source-backed Inbox effect does not require an OS-alert
     // transcript pointer. A successful turn may legitimately have no message.
@@ -166,6 +174,7 @@ export async function submitSessionActivityRemoteAlerts(
         ? { ...disposition.event, stalledOccurrence: params.stalledOccurrence } : disposition.event : null;
 
     const acceptedOnceAccountIds = new Set(params.acceptedOnceAccountIds ?? []);
+    const targets = new Set([...(params.targetAccountIds ?? []), ...acceptedOnceAccountIds]);
 
     const readDevices = async (accountIds: readonly string[]) => {
         const uniqueIds = [...new Set(accountIds)];
@@ -189,8 +198,10 @@ export async function submitSessionActivityRemoteAlerts(
         onceOccurrence: params.onceOccurrence,
         followEvent: params.followEvent,
         settledFinished: params.settledFinished,
-        targetAccountIds: [...new Set([...(params.targetAccountIds ?? []), ...acceptedOnceAccountIds])],
-    }, alertEvent !== null && !params.finishedOccurrence && !params.onceOccurrence && acceptedOnceAccountIds.size === 0 ? {
+        targetAccountIds: [...targets],
+    }, params.onceOnly && params.targetAccountIds ? {
+        narrowCandidates: async accountIds => accountIds.filter(accountId => targets.has(accountId)),
+    } : alertEvent !== null && !params.finishedOccurrence && !params.onceOccurrence && acceptedOnceAccountIds.size === 0 ? {
         narrowCandidates: async accountIds => {
             const eligibleAccountIds = params.sourceAccountId !== undefined || excluded.size > 0
                 ? accountIds.filter(accountId => accountId !== params.sourceAccountId && !excluded.has(accountId))
@@ -284,6 +295,7 @@ export async function submitSessionActivityRemoteAlerts(
     ]);
 
     const deliveries: AccountPushDelivery[] = [];
+    const badgeDeliveriesByAccount = new Map<string, AccountPushDelivery[]>();
     const alerted = new Set<string>();
     const alertedTokens = new Set<string>();
     const mutedTokens = new Set<string>();
@@ -330,6 +342,9 @@ export async function submitSessionActivityRemoteAlerts(
                 inboxItemType,
             });
             if (!decision || decision.delivery === "suppress") continue;
+            const previewBehavior = params.previewCeiling === undefined
+                ? decision.previewBehavior
+                : restrictAttentionPreviewBehavior(decision.previewBehavior, params.previewCeiling);
             const soundId = resolveAttentionPushSoundId(decision);
             const sound = resolveExpoNotificationSoundName(soundId);
             let data: ReturnType<typeof ActivityRemoteAlertV2Schema.parse>;
@@ -341,18 +356,18 @@ export async function submitSessionActivityRemoteAlerts(
                     sessionId: validatedAlertTemplate.sessionId,
                     accountId: trimmedAccountId,
                     event: validatedAlertTemplate.event,
-                    previewBehavior: decision.previewBehavior,
+                    previewBehavior,
                 };
             } else {
                 data = ActivityRemoteAlertV2Schema.parse({
                     type: "activity_alert", v: 2,
                     serverId, sessionId: params.sessionId, accountId: account.id,
                     event: alertEvent,
-                    previewBehavior: decision.previewBehavior,
+                    previewBehavior,
                 });
                 validatedAlertTemplate = data;
             }
-            deliveries.push({
+            const delivery: AccountPushDelivery = {
                 accountId: account.id,
                 token: token.token,
                 message: {
@@ -368,7 +383,13 @@ export async function submitSessionActivityRemoteAlerts(
                     mutableContent: true,
                     data,
                 },
-            });
+            };
+            deliveries.push(delivery);
+            if (decision.badgeEnabled) {
+                const accountDeliveries = badgeDeliveriesByAccount.get(account.id);
+                if (accountDeliveries) accountDeliveries.push(delivery);
+                else badgeDeliveriesByAccount.set(account.id, [delivery]);
+            }
             alerted.add(account.id);
             alertedTokens.add(token.token);
         }
@@ -407,6 +428,18 @@ export async function submitSessionActivityRemoteAlerts(
     }
 
     if (deliveries.length === 0) return [];
+    if (badgeDeliveriesByAccount.size > 0) {
+        try {
+            const counts = await computeAccountActivityBadgeCounts([...badgeDeliveriesByAccount.keys()]);
+            for (const [accountId, accountDeliveries] of badgeDeliveriesByAccount) {
+                const count = counts.get(accountId);
+                if (count === undefined) continue;
+                for (const delivery of accountDeliveries) delivery.message.badge = count;
+            }
+        } catch (error) {
+            log({ module: 'activity-remote-alerts', level: 'warn' }, 'failed to compute badge counts for alert delivery', error);
+        }
+    }
     // All asynchronous recipient/policy/device preparation precedes this final
     // original-source check. Recovery/replacement/archive withdraws the effect.
     if (params.stalledOccurrence && !await isSessionPersonalStalledOccurrenceCurrent(params)) return [];

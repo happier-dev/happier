@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
-import { getScmComparisonDiscardRestriction, type ScmWorkingEntry, type ScmComparisonDiscardReason } from '@happier-dev/protocol/scm';
+import { classifyScmCapturedDiscard, getScmComparisonDiscardRestriction, type ScmWorkingEntry, type ScmComparisonDiscardReason } from '@happier-dev/protocol/scm';
 import type { ScmComparison, ScmComparisonFile } from '@happier-dev/protocol/scm/comparison';
 import { buildReviewUnits, buildScmFileReviewUnits, buildScmReviewScopeId, type ReviewUnit } from '@happier-dev/protocol/scm/comparisonOccurrences';
 import { formatHunk } from '@happier-dev/protocol/diff/hunks';
@@ -9,7 +9,7 @@ import { useCapturedFileByPath, type CapturedFileByPath } from '@/components/ses
 import { useScmFileViewed, useScmFileViewedFile, useScmFileViewedStatus } from '@/components/sessions/files/comparison/useScmFileViewed';
 import type { ScmFileViewedSource } from '@/sync/domains/scm/fileViewed';
 import type { DiffHunkAction, DiffHunkInfo, DiffHunkNumbering, DiffHunkReviewState, DiffViewerHunks } from '@/components/ui/code/diff/diffViewerTypes';
-import type { ScmDiffSummaryHost } from '@/sync/ops/scmDiffSummary/results';
+import type { ScmComparisonReadHost } from '@/sync/ops/scmDiffSummary/generate';
 import { getLiveReviewBase, buildHunkReviewNavigation, buildHunkReviewSummary, moveHunkReviewCursor, resolveHunkReviewUnit, type HunkReviewCursor, type HunkReviewFile } from './hunkReviewModel';
 import { buildChangedFilesReviewFileIndex, type ChangedFilesReviewFileOrder } from '../changedFilesReviewFileIndex';
 import { t } from '@/text';
@@ -60,7 +60,7 @@ export type HunkReviewControllerParams = Readonly<{
     /** Reuse the reading surface's captured lookup rather than indexing the same inventory twice. */
     capturedFileByPath?: CapturedFileByPath | null;
     contentHash?: string | null;
-    host: ScmDiffSummaryHost | null;
+    host: ScmComparisonReadHost | null;
     serverId: string | null;
     writeUnavailableReason?: string | null;
     /** A parent comparison reuses its one Account observer across rendered files. */
@@ -74,6 +74,7 @@ export type HunkReviewControllerParams = Readonly<{
     /** Actual working-snapshot facts, not a kind inferred from a path or diff header. */
     liveEntries?: readonly Pick<ScmWorkingEntry, 'path' | 'kind' | 'hasIncludedDelta'>[];
     onNavigate?: (cursor: HunkReviewCursor) => void;
+    loadNextFile?: () => Promise<string | null>;
     onDiscard?: (target: HunkReviewActionTarget) => void | Promise<void>;
     onAsk?: (target: HunkReviewActionTarget) => void | Promise<void>;
     onOutOfDate?: () => void;
@@ -320,7 +321,18 @@ export function useHunkReviewController(params: HunkReviewControllerParams) {
     const currentIndex = currentKey ? units.findIndex(unit => unit.key === currentKey) : -1;
     const revealKey = revealed === 'reading' ? null
         : revealed?.path === params.path && units.some(unit => unit.key === revealed.key) ? revealed.key : units[0]?.key ?? null;
-    const nextFile = moveHunkReviewCursor(navigation, cursor, 1, true);
+    const nextFile = moveHunkReviewCursor(navigation, cursor, 1, true, !params.loadNextFile);
+    const loadNextFile = active && !nextFile ? params.loadNextFile : undefined;
+    const nextFileAction = () => {
+        if (nextFile) { moveTo(nextFile); return; }
+        if (!loadNextFile) return;
+        void loadNextFile().then(path => {
+            const current = latest.current;
+            if (path && current.params.active !== false && current.scopeId === scopeId && current.params.path === params.path) {
+                current.params.onNavigate?.({ path, key: null });
+            }
+        });
+    };
     const stateOfKey = (key: string): DiffHunkReviewState => discardingKey === key ? 'discarding' : marked.has(key) ? 'kept' : 'open';
     const disabledReason = (action: DiffHunkAction, key = currentKey, path = params.path) => {
         if (action === 'keep') return writeUnavailableReason ? getErrorMessage(writeUnavailableReason) : null;
@@ -367,9 +379,20 @@ export function useHunkReviewController(params: HunkReviewControllerParams) {
             if (current) return current.hunks;
             const open = path === params.path;
             const pathUnits = unitsByPath.get(path) ?? EMPTY_UNITS;
-            const facts = [...authority, open, open ? currentIndex : null, open ? displayedHash : null,
-                offersDiscard(pathUnits[0]?.key ?? null, path),
-                pathUnits.map(unit => `${unit.key}\u0000${stateOfKey(unit.key)}\u0000${restrictionFor(unit.key, path)?.reason ?? ''}`).join('\u0001')];
+            const file = params.onDiscard && pathUnits.length > 0 ? capturedFileByPath?.get(path) : undefined;
+            const capturedRestrictions = file ? classifyScmCapturedDiscard(file) : null;
+            const liveReason = params.onDiscard && !captured ? getScmComparisonDiscardRestriction({
+                kind: 'live', entry: liveEntryByPath?.get(path), hunks: true,
+            })?.reason : undefined;
+            const reasonsByKey = new Map<string, ScmComparisonDiscardReason>();
+            const rowFacts = pathUnits.map(unit => {
+                const reason = capturedRestrictions?.forHunk(unit.hunkIndex)?.reason ?? liveReason;
+                if (reason) reasonsByKey.set(unit.key, reason);
+                return `${unit.key}\u0000${stateOfKey(unit.key)}\u0000${reason ?? ''}`;
+            }).join('\u0001');
+            const canOfferDiscard = Boolean(params.onDiscard)
+                && (pathUnits[0] ? reasonsByKey.get(pathUnits[0].key) : liveReason) !== 'added_file';
+            const facts = [...authority, open, open ? currentIndex : null, open ? displayedHash : null, canOfferDiscard, rowFacts];
             const prior = previous.get(path);
             if (prior && prior.facts.length === facts.length && prior.facts.every((fact, index) => Object.is(fact, facts[index]))) {
                 published.set(path, prior);
@@ -379,17 +402,21 @@ export function useHunkReviewController(params: HunkReviewControllerParams) {
                 ...(open ? { onHunks } : {}),
                 currentIndex: open && currentIndex >= 0 ? currentIndex : null, numbering: numbering.forPath(path),
                 stateOf: hunk => stateOfKey(hunk.key),
-                disabledReason: (hunk, action) => disabledReason(action, hunk.key, path),
+                disabledReason: (hunk, action) => {
+                    if (action !== 'discard') return disabledReason(action);
+                    const reason = reasonsByKey.get(hunk.key);
+                    return reason ? describeDiscardRestriction(reason) : params.discardDisabledReason ?? null;
+                },
                 // A captured comparison's change can only be marked, never kept against a discard: it reads "Mark reviewed".
                 keepVerb: captured ? 'markReviewed' : 'keep',
                 actions: { keep: hunk => keep(hunk.key, path), copy: hunk => copy(hunk.key, path),
-                    ...(offersDiscard(pathUnits[0]?.key ?? null, path) ? { discard: (hunk: DiffHunkInfo) => { void discard(hunk.key, path); } } : {}),
+                    ...(canOfferDiscard ? { discard: (hunk: DiffHunkInfo) => { void discard(hunk.key, path); } } : {}),
                     ...(params.onAsk ? { ask: (hunk: DiffHunkInfo) => ask(hunk.key, path) } : {}) },
             };
             published.set(path, { facts, hunks: next });
             return next;
         };
-    }, [captured, liveRoot, scopeId, params.path, displayedHash, params.liveEntries,
+    }, [captured, capturedFileByPath, liveEntryByPath, liveRoot, scopeId, params.path, displayedHash,
         params.discardDisabledReason, writeUnavailableReason, marked, discardingKey,
         currentIndex, unitsByPath, marks.setReviewedKeys, numbering,
         onHunks, params.onOutOfDate, params.onReviewAction, params.onDiscard, params.onAsk, writeClipboard]);
@@ -417,9 +444,11 @@ export function useHunkReviewController(params: HunkReviewControllerParams) {
             fileCountsKnown: !fileViewed || fileViewedStatus.headOid !== null,
             filesLeft: (fileViewed ? navigation.all.files.length : navigation.changes.files.length) - reviewedPaths.size,
             canKeepAll: !fileViewed && !writeUnavailableReason && units.some(unit => !marked.has(unit.key)),
+            canResetReview: !fileViewed && !writeUnavailableReason && marked.size > 0,
             nextFile: nextFile?.path !== params.path ? nextFile?.path ?? null : null,
+            canLoadNextFile: loadNextFile !== undefined,
             fileComplete: fileViewed ? fileViewedState.state === 'viewed' : units.length > 0 && units.every(unit => marked.has(unit.key)) },
-        next: () => navigate(1), previous: () => navigate(-1), nextFile: () => navigate(1, true), previousFile: () => navigate(-1, true),
+        next: () => navigate(1), previous: () => navigate(-1), nextFile: nextFileAction, previousFile: () => navigate(-1, true),
         keepCurrent: () => { if (currentKey) keep(currentKey); },
         /** The phone bar's Keep: mark the current change, then glide to the next open change in this file. */
         keepCurrentAndAdvance: () => {
@@ -433,6 +462,7 @@ export function useHunkReviewController(params: HunkReviewControllerParams) {
         },
         discardCurrent: offersDiscard(currentKey) ? () => { if (currentKey) void discard(currentKey); } : undefined,
         discardUnavailableReason: restrictionFor(currentKey)?.reason ?? null,
+        keepDisabledReason: disabledReason('keep'),
         discardDisabledReason: disabledReason('discard'),
         askCurrent: params.onAsk ? () => { if (currentKey) ask(currentKey); } : undefined,
         keepAll: () => { if (!fileViewed && !writeUnavailableReason && units.length > 0) {

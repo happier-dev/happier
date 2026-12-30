@@ -31,7 +31,8 @@ function setup(acknowledgeCreation = true, initialPreference?: ThemePreference) 
         save: async (value, expectedRevision) => {
             writes++;
             const previous = records.get(value.profile.id);
-            if (previous && previous.revision !== expectedRevision) throw new Error('version_mismatch');
+            if (previous && (previous.revision !== expectedRevision?.bodyVersion
+                || previous.headerVersion !== expectedRevision.headerVersion)) throw new Error('version_mismatch');
             const row = { document: value, revision: (previous?.revision ?? 0) + 1, headerVersion: (previous?.headerVersion ?? 0) + 1 };
             records.set(value.profile.id, row);
             return { id: value.profile.id, revision: row.revision, headerVersion: row.headerVersion, document: row.document, ...(acknowledgeCreation ? { created: !previous } : {}) };
@@ -285,7 +286,8 @@ describe('theme profile library', () => {
         await state.library.save({ document: imported });
         expect(state.records.get(ids.first)?.document.profile.updatedAt).toBe(imported.profile.updatedAt);
         const writes = state.counts().writes;
-        await expect(state.library.keep({ document: document(ids.first, { name: 'Changed in preview' }), mode: 'dark' })).rejects.toThrow();
+        await expect(state.library.keep({ document: document(ids.first, { name: 'Changed in preview' }), mode: 'dark' }))
+            .rejects.toMatchObject({ errorCode: 'theme_already_saved' });
         expect(state.counts().writes).toBe(writes);
         expect(state.records.get(ids.first)?.document.profile.name).toBe(imported.profile.name);
         expect(state.selection.dark).toBeNull();

@@ -34,6 +34,7 @@ export type SharedServiceCheckRow = Readonly<{
   scope: ServerAccountScope;
   automationId: string;
   triggerId: string;
+  checkId: string;
   native: Readonly<{ name: string; enabled: boolean }>;
   definitionFacts: ConfiguredCheckDefinitionFacts;
   lastResults: ConfiguredHealthResultsState;
@@ -45,14 +46,14 @@ export type SharedServiceCheckRow = Readonly<{
 export type ServiceCheckRow = ManagedConfiguredCheckRow | SharedServiceCheckRow;
 
 /** Where a Check opens as its page: a colleague's is read through the Environment it belongs to. */
-export function serviceCheckRowHref(row: ServiceCheckRow, checkId = row.kind === 'configuredCheck' ? row.checkId : undefined): string {
-  return buildServiceCheckHref({ automationId: row.automationId, triggerId: row.triggerId,
-    ...(checkId === undefined ? {} : { checkId }),
+export function serviceCheckRowHref(row: ServiceCheckRow): string {
+  return buildServiceCheckHref({ serverId: row.scope.serverId, automationId: row.automationId, triggerId: row.triggerId,
+    checkId: row.checkId,
     ...(row.kind === 'sharedCheck' ? { environmentId: row.environment.id } : {}) });
 }
 
 /** The row with one of its checks alone (a link that names a check); null when the source no longer has it. */
-export function serviceCheckRowForCheck<Row extends ServiceCheckRow>(row: Row, checkId: string): Row | null {
+export function serviceCheckRowForCheck<Row extends ManagedConfiguredCheckRow>(row: Row, checkId: string): Row | null {
   const { definitionFacts, lastResults } = row;
   const definition = definitionFacts.kind === 'available' ? definitionFacts.checks.find((check) => check.checkId === checkId) : undefined;
   if (definitionFacts.kind !== 'available' || !definition) return null;
@@ -81,26 +82,18 @@ const NO_ISSUES: readonly SharedServiceCheckIssue[] = Object.freeze([]);
 const NO_AUTHORS: ReadonlyMap<string, string> = new Map();
 const NO_SCOPE: ServerAccountScope = Object.freeze({ serverId: '', accountId: '' });
 
-/** One row per saved check source, as the owner's list has it, with each of its checks' results. */
 function projectSharedRows(scope: ServerAccountScope, items: readonly SharedItem[], environmentNames: ReadonlyMap<string, string>,
   authors: ReadonlyMap<string, string>): readonly SharedServiceCheckRow[] {
-  const sources = new Map<string, SharedItem[]>();
-  for (const item of items) {
-    const source = sources.get(item.triggerId);
-    if (source) source.push(item);
-    else sources.set(item.triggerId, [item]);
-  }
-  return [...sources.values()].map((checks): SharedServiceCheckRow => {
-    const { automationId, triggerId, enabled, environmentId, machineId, authorAccountId } = checks[0]!;
-    const observed = checks.flatMap(({ checkId, retained }) => retained ? [{ ...retained, checkId }] : []);
+  return items.map((item): SharedServiceCheckRow => {
+    const { automationId, triggerId, checkId, enabled, environmentId, machineId, authorAccountId, retained } = item;
     return {
       kind: 'sharedCheck',
-      key: serverAccountScopedResourceKey(scope, 'shared-check', automationId, triggerId),
-      scope, automationId, triggerId, environment: { id: environmentId, title: environmentNames.get(environmentId) ?? null },
-      native: { name: checks[0]!.name ?? '', enabled },
+      key: serverAccountScopedResourceKey(scope, 'shared-check', automationId, triggerId, checkId),
+      scope, automationId, triggerId, checkId, environment: { id: environmentId, title: environmentNames.get(environmentId) ?? null },
+      native: { name: item.name ?? '', enabled },
       definitionFacts: { kind: 'available', observerMachineId: machineId, environmentNames,
-        checks: checks.map((check) => projectSharedServiceCheckDefinition(check, environmentId)) },
-      lastResults: observed.length === 0 ? { kind: 'neverObserved' } : { kind: 'available', checks: observed },
+        checks: [projectSharedServiceCheckDefinition(item, environmentId)] },
+      lastResults: retained ? { kind: 'available', checks: [{ ...retained, checkId }] } : { kind: 'neverObserved' },
       setUpBy: authors.get(authorAccountId) ?? null,
     };
   });

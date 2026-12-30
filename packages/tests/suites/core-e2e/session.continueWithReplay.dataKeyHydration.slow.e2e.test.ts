@@ -13,20 +13,21 @@ import {
   SessionContinueWithReplayRpcResultSchema,
 } from '@happier-dev/protocol';
 
+import { decodeStoredCredentials } from '../../../../apps/cli/src/persistence';
+import { tryDecryptSessionOwnerMetadata } from '../../../../apps/cli/src/session/transport/encryption/sessionEncryptionContext';
+
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createTestAuth } from '../../src/testkit/auth';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
-import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
+import { buildTestAccountCliAuthCredentials, seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { createTestAccountMachineRpcClient } from '../../src/testkit/syntheticAgent/rpcClient';
 import { encryptDataKeyBase64, decryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
 import { fetchJson } from '../../src/testkit/http';
 import { waitFor } from '../../src/testkit/timing';
-import { createSessionWithCiphertexts, fetchAllMessages } from '../../src/testkit/sessions';
+import { createSessionWithCiphertexts, fetchAllMessages, fetchSessionV2 } from '../../src/testkit/sessions';
 import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
-import { decryptLegacyBase64 } from '../../src/testkit/messageCrypto';
-import { unwrapSerializedJsonValue } from '../../src/testkit/unwrapSerializedJsonValue';
 
 const run = createRunDirs({ runLabel: 'core' });
 
@@ -34,7 +35,6 @@ type SessionsV2GetResponse = {
   session?: {
     id?: unknown;
     dataEncryptionKey?: unknown;
-    metadata?: unknown;
   };
 };
 
@@ -58,52 +58,6 @@ async function fetchSessionDataEncryptionKeyBase64(params: {
     throw new Error('Missing session.dataEncryptionKey');
   }
   return dek;
-}
-
-async function fetchSessionMetadataCiphertextBase64(params: {
-  baseUrl: string;
-  token: string;
-  sessionId: string;
-}): Promise<string> {
-  const res = await fetchJson<SessionsV2GetResponse>(`${params.baseUrl}/v2/sessions/${params.sessionId}`, {
-    headers: {
-      Authorization: `Bearer ${params.token}`,
-      ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
-    },
-    timeoutMs: 20_000,
-  });
-  if (res.status !== 200) {
-    throw new Error(`Failed to fetch /v2/sessions/${params.sessionId} (status=${res.status})`);
-  }
-  const metadata = (res.data as any)?.session?.metadata;
-  if (typeof metadata !== 'string' || metadata.length === 0) {
-    throw new Error('Missing session.metadata');
-  }
-  return metadata;
-}
-
-function tryParseSessionMetadata(ciphertextBase64: string, machineKey: Uint8Array): any | null {
-  const trimmed = ciphertextBase64.trim();
-  if (trimmed.startsWith('{')) {
-    try {
-      return unwrapSerializedJsonValue(JSON.parse(trimmed));
-    } catch {
-      // Fall through to encrypted payload handling.
-    }
-  }
-
-  // Most sessions store metadata encrypted-at-rest. In dataKey mode this uses the same AES-256-GCM
-  // bundle format as encrypted messages, keyed by the opened DEK (or machineKey fallback).
-  try {
-    const maybeDataKey = decryptDataKeyBase64(trimmed, machineKey);
-    const unwrapped = unwrapSerializedJsonValue(maybeDataKey);
-    if (unwrapped && typeof unwrapped === 'object') return unwrapped;
-  } catch {
-    // Ignore and fall through to legacy.
-  }
-
-  const legacy = unwrapSerializedJsonValue(decryptLegacyBase64(trimmed, machineKey));
-  return legacy && typeof legacy === 'object' ? legacy : null;
 }
 
 async function postEncryptedMessage(params: {
@@ -266,16 +220,10 @@ describe('core e2e: machine RPC session.continueWithReplay hydrates transcript i
     expect(typeof parsed.data.sessionId).toBe('string');
     expect(parsed.data.sessionId.length).toBeGreaterThan(0);
 
-    const childMetadataCiphertext = await fetchSessionMetadataCiphertextBase64({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      sessionId: parsed.data.sessionId,
-    });
-    const childEncryptedDekBase64 = await fetchSessionDataEncryptionKeyBase64({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      sessionId: parsed.data.sessionId,
-    });
+    const childSession = await fetchSessionV2(server.baseUrl, auth.token, parsed.data.sessionId);
+    expect(childSession.metadataLayoutVersion).toBe(1);
+    const childEncryptedDekBase64 = childSession.dataEncryptionKey;
+    if (typeof childEncryptedDekBase64 !== 'string') throw new Error('Missing child session dataEncryptionKey');
     const childDek = openEncryptedDataKeyEnvelopeV1({
       envelope: new Uint8Array(Buffer.from(childEncryptedDekBase64, 'base64')),
       recipientSecretKeyOrSeed: auth.accountMachineKey,
@@ -284,11 +232,21 @@ describe('core e2e: machine RPC session.continueWithReplay hydrates transcript i
       throw new Error('Failed to open child session dataEncryptionKey');
     }
 
-    const childMetadata =
-      tryParseSessionMetadata(childMetadataCiphertext, childDek) ??
-      tryParseSessionMetadata(childMetadataCiphertext, auth.accountMachineKey);
-    expect(childMetadata && typeof childMetadata === 'object').toBe(true);
-    expect((childMetadata as any)?.replaySeedV1?.seedText).toContain(userText);
-    expect((childMetadata as any)?.forkV1?.parentSessionId).toBe(previousSessionId);
+    const credentials = decodeStoredCredentials(buildTestAccountCliAuthCredentials({
+      auth: { ...auth, token: seeded.token },
+      mode: 'dataKey',
+    }));
+    if (!credentials) throw new Error('Expected the daemon fixture credentials');
+    const childMetadata = tryDecryptSessionOwnerMetadata({
+      accountEncryptionMode: 'e2ee',
+      rawSession: {
+        encryptionMode: childSession.encryptionMode,
+        metadataLayoutVersion: childSession.metadataLayoutVersion,
+        ownerMetadata: childSession.ownerMetadata,
+      },
+      credentials,
+    });
+    expect(childMetadata?.history?.replaySeedV1?.seedText).toContain(userText);
+    expect(childMetadata?.history?.forkV1?.parentSessionId).toBe(previousSessionId);
   }, 240_000);
 });

@@ -3,20 +3,29 @@ import { McpServerCatalogEntryV1Schema, type McpServerCatalogEntryV1 } from '../
 import { resolveValueRefPlaintextV1, type ValueRefV1 } from '../../../valueRefs/valueRefV1.js';
 
 export type McpRegistryMissingValueV1 = Readonly<{ serverName: string; key: string; target: 'env' | 'header' | 'url-variable' | 'argument' }>;
-/** The catalogue Add flow offers sign-in when its first remote asks for no required credential. */
+function preferredRemote(server: McpRegistryServerV1, transport?: McpServerCatalogEntryV1['transport']) {
+  return server.remotes.find(item => item.transport === (transport === 'sse' ? 'sse' : 'streamable-http')) ?? server.remotes[0];
+}
+
+/** The catalogue Add flow offers sign-in when its preferred remote asks for no required credential. */
 export function selectMcpRegistryServerAddTransportV1(server: McpRegistryServerV1) {
-  const remote = server.remotes[0];
-  const oauth = remote !== undefined && remote.inputs.every(input => !input.required);
-  return { selected: selectMcpRegistryServerTransportV1(server, { oauth }), oauth };
+  const remote = preferredRemote(server);
+  const oauth = remote !== undefined && remote.inputs.every(input => !input.required
+    && (input.value === undefined || !Object.values(input.variables ?? {}).some(variable => variable.required)));
+  return { selected: selectTransport(server, { oauth }, remote), oauth };
 }
 
 /** Registry wire data declares no OAuth fact. The existing auth choice supplies it. */
 export function selectMcpRegistryServerTransportV1(server: McpRegistryServerV1, options: Readonly<{ oauth?: boolean; previous?: McpServerCatalogEntryV1 }> = {}) {
+  return selectTransport(server, options, preferredRemote(server, options.previous?.transport));
+}
+
+function selectTransport(server: McpRegistryServerV1, options: Readonly<{ oauth?: boolean; previous?: McpServerCatalogEntryV1 }>,
+  remote: ReturnType<typeof preferredRemote>) {
   const commandKind = options.previous?.stdio?.command === 'uvx' ? 'pypi' : options.previous?.stdio?.command === 'docker' ? 'oci' : 'npm';
   const packages = server.packages.filter(pkg => pkg.transport === 'stdio' && ['npm', 'pypi', 'oci'].includes(pkg.ecosystem));
   const pkg = options.previous?.transport === 'stdio' ? packages.find(pkg => pkg.ecosystem === commandKind) ?? packages[0]
     : ['npm', 'pypi', 'oci'].flatMap(kind => packages.filter(pkg => pkg.ecosystem === kind))[0];
-  const remote = server.remotes.find(item => item.transport === (options.previous?.transport === 'sse' ? 'sse' : 'streamable-http')) ?? server.remotes[0];
   if (remote && (options.oauth || options.previous && options.previous.transport !== 'stdio' || !pkg)) {
     return { transport: remote.transport === 'sse' ? 'sse' as const : 'http' as const, remote: { url: remote.url }, inputs: remote.inputs,
       arguments: [] as readonly McpRegistryArgumentV1[] };

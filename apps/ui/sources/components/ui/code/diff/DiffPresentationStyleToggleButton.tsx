@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import { useSettingMutable } from '@/sync/domains/state/storage';
+import { usePierreAllowed } from './pierre/usePierreAllowed';
 import { normalizeDiffPresentationPreference, useDiffSplitFits } from './diffPresentationStyle';
 import { t } from '@/text';
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -20,6 +21,7 @@ export const DiffPresentationStyleToggleButton = React.memo<DiffPresentationStyl
     // The container's split rule (`DIFF_SPLIT_MIN_WIDTH_PX`): where split cannot be drawn the diff is
     // unified, so the toggle shows unified and says why instead of offering a choice that does nothing.
     const splitFits = useDiffSplitFits();
+    const splitSupported = usePierreAllowed();
     const splitTooNarrow = splitFits === false;
     const effectiveStyle = splitTooNarrow ? 'unified' : normalizeDiffPresentationPreference(styleSetting);
     const disabled = props.disabled === true || splitTooNarrow;
@@ -35,6 +37,8 @@ export const DiffPresentationStyleToggleButton = React.memo<DiffPresentationStyl
         if (disabled) return;
         setStyleSetting(effectiveStyle === 'unified' ? 'split' : 'unified');
     }, [disabled, effectiveStyle, setStyleSetting]);
+
+    if (!splitSupported) return null;
 
     if (props.presentation === 'segmented') {
         return (

@@ -203,7 +203,7 @@ describe('Environment open render budget', () => {
             // 1) Unrelated sibling status update in parent ProjectDeploymentsView collection -> 0 extra renders of DeploymentEnvironmentDetail!
             siblingState = 'failed';
             await act(async () => {
-                controller.invalidate([{ kind: 'environment', environmentId: 'env-sibling' }]);
+                controller.invalidate([{ environmentId: 'env-sibling' }]);
                 await new Promise((resolve) => setTimeout(resolve, 25));
             });
             expect(renderCounts.detail).toBe(detailAfterOpen);
@@ -211,7 +211,7 @@ describe('Environment open render budget', () => {
             // 2) Unrelated domains update on DeploymentEnvironmentDetail while on Telemetry tab -> 0 extra renders of DeploymentTelemetryPanel!
             domainCount = 1;
             await act(async () => {
-                controller.invalidate([{ kind: 'domains', environmentId: baseDetail.environment.id }]);
+                controller.invalidate([{ environmentId: baseDetail.environment.id }]);
                 await new Promise((resolve) => setTimeout(resolve, 25));
             });
             expect(listDomainsCalls).toBeGreaterThan(domainsCallsBeforeUpdate);
@@ -224,7 +224,7 @@ describe('Environment open render budget', () => {
                 content: { ...baseDetail.content, name: 'Production Renamed' },
             };
             await act(async () => {
-                controller.invalidate([{ kind: 'environment', environmentId: baseDetail.environment.id }]);
+                controller.invalidate([{ environmentId: baseDetail.environment.id }]);
                 await Promise.resolve();
             });
             await vi.waitFor(() => {

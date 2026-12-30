@@ -26,6 +26,7 @@ export type Labels = Readonly<{
   /** A kind section with nothing from the Machines that answered, and its way to browse that kind. */
   sectionNone: string;
   browserProfileEmpty: string;
+  backupConfigured: string;
   browseKind: string;
   sectionUnavailable: string;
   sectionPartial: string;
@@ -84,6 +85,7 @@ export const storeInstalledTranslations = {
     fewer: 'Fewer',
     sectionNone: 'Nothing yet.',
     browserProfileEmpty: 'Browser profile with no extensions yet',
+    backupConfigured: 'Backup configured',
     browseKind: 'Browse',
     sectionUnavailable: 'Couldn’t load these right now.',
     sectionPartial: 'Some of these haven’t loaded yet.',

@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -28,6 +28,15 @@ import { resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/pee
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { MachineGuardActivityListV1Schema, type MachineGuardActivityEntryV1 } from '@happier-dev/protocol/machines/guard/activityV1';
 import { createActivityLog } from '@/daemon/guard/activityLog';
+import { createGuardLeftBehindFixture, guardLeftBehindOwner } from '@/daemon/guard/actuators/leftBehind.testkit';
+import { readLeftBehindRestoration } from '@/daemon/guard/actuators/leftBehind';
+import { createProcessActionExecutor } from '@/daemon/processes/actions/processActionExecutor';
+import { createProcessActionOwnerAdapters } from '@/daemon/processes/actions/processActionOwnerAdapters';
+import type { BrowserDaemonControlAdapter } from '@/daemon/browser/control/types';
+import { createTrashStore, resolveTrashOsUserId } from '@/storage/trash/trashStore';
+import { createProcessCustodyFixture } from '@/testkit/processCustodyFixture';
+import { MachineProcessesStartAgainInputV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
+import { MachineStorageTrashRestoreInputV1Schema } from '@happier-dev/protocol/storage/storageV1';
 import { createGuardRuntime } from '@/daemon/guard/guardRuntime';
 import type { GuardOwnership } from '@/daemon/guard/guardPlanner';
 import { createGuardWatch } from '@/daemon/guard/view/guardWatch';
@@ -56,6 +65,7 @@ import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorizatio
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/socketRpc';
 import { registerMachineTerminalRpcHandlers } from '@/api/machine/rpcHandlers.terminal';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const identity = { serverId: 'home', machineId: 'machine', installationId: 'install', custodianAccountId: 'owner' };
 const now = Date.UTC(2026, 9, 10, 12);
@@ -76,9 +86,13 @@ function entry(id: string, patch: Partial<MachineGuardActivityEntryV1> = {}): Ma
     wayBack: [{ label: 'review_processes', actionId: 'machines.guard.get', input: { machineId: 'machine' } },
       { label: 'resume', actionId: 'session.open', input: { sessionId: id } }], ...patch };
 }
+type RestorationActions = Pick<ActionExecutorDeps, 'machineStorageAction' | 'machineProcessesAction'>;
+type RestorationFixture = (input: { directory: string; activity: Awaited<ReturnType<typeof createActivityLog>>;
+  browserAdapter: BrowserDaemonControlAdapter }) => RestorationActions | Promise<RestorationActions>;
+
 async function setup(useDefaultApiOwner = false, withCeilingOwner = false,
   machineTerminalAction?: ActionExecutorDeps['machineTerminalAction'], initialTarget = identity, ceilingAccountId = 'owner',
-  terminalState?: Parameters<typeof createGuardWatch>[0]['terminalState']) {
+  terminalState?: Parameters<typeof createGuardWatch>[0]['terminalState'], restoration?: RestorationFixture) {
   const directory = await mkdtemp(join(tmpdir(), 'happier-guard-rpc-'));
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
   // Native reader and Account metadata transport are system boundaries; all owners beneath them are real.
@@ -111,7 +125,7 @@ async function setup(useDefaultApiOwner = false, withCeilingOwner = false,
     readLeftBehind: () => ({ count: 0, footprintBytes: 0 }), subscribe: runtime.subscribe, nowMs: () => now });
   cleanup.push(() => guard.dispose());
   let output: unknown = { opened: true };
-  let onSessionOpen: (() => void) | undefined;
+  let onSessionOpen: (() => void | Promise<void>) | undefined;
   const opened: string[] = [];
   const serverSnapshot = { status: 'ready' as const, features: FeaturesResponseSchema.parse({ features: {
     browser: { enabled: true, viewTargets: { enabled: true }, internal: { enabled: true }, sidecar: { enabled: true } },
@@ -123,10 +137,11 @@ async function setup(useDefaultApiOwner = false, withCeilingOwner = false,
   const broker = createBrowserDaemonControlBroker();
   // The native adapter is the OS boundary; broker, routes, runtime and Action owners remain real.
   let browserFailed = true;
-  broker.registerAdapter({ adapterKind: 'chromiumSidecar', ownsView: () => true, supportsOpenView: () => true,
+  const browserAdapter: BrowserDaemonControlAdapter = { adapterKind: 'chromiumSidecar', ownsView: () => true, supportsOpenView: () => true,
     dispatchCommand: command => browserFailed
       ? { v: 1, commandId: command.commandId, status: 'failed', error: { code: 'adapter_unavailable', message: 'Native launch failed' } }
-      : { v: 1, commandId: command.commandId, status: 'dispatched', adapterKind: 'chromiumSidecar', events: [] } });
+      : { v: 1, commandId: command.commandId, status: 'dispatched', adapterKind: 'chromiumSidecar', events: [] } };
+  broker.registerAdapter(browserAdapter);
   let clockFailed = false;
   const feed = createLocalServiceLauncherFeed({ machineId: 'machine', inventoryRegistry: createLocalServiceInventoryRegistry(),
     previewRegistry: createLocalServicePreviewRegistry(), now: () => { if (clockFailed) throw new Error('Clock unavailable'); return now; } });
@@ -135,13 +150,15 @@ async function setup(useDefaultApiOwner = false, withCeilingOwner = false,
   const browser = createBrowserDaemonRuntimeActionExecutor({ featureGate: browserGate, control: createBrowserDaemonControlRoutes({ broker }), fallback: services });
   const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: { 'session.open': { approvalRequiredSurfaces: ['agent'] },
     'browser.view.open': { approvalRequiredSurfaces: [] }, 'localServices.launcher.start': { approvalRequiredSurfaces: [] } },
-    approvalWaivedSurfaces: { 'localServices.launcher.start': ['ui'] } });
+    approvalWaivedSurfaces: { 'localServices.launcher.start': ['ui'],
+      ...(restoration ? { 'machines.processes.startAgain': ['ui'], 'machines.storage.trash.restore': ['ui'] } : {}) } });
   let guardLocalAction: NonNullable<ActionExecutorDeps['machineGuardAction']>;
   const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
     actionAutomations: createActionAutomationPortV1({ accountId: initialTarget.custodianAccountId,
       seed: async () => ({ v: 1, rows: [] }), settle: async () => {} }),
     ...(machineTerminalAction ? { machineTerminalAction } : {}),
-    sessionOpen: async request => { opened.push(request.sessionId); onSessionOpen?.(); return output; },
+    ...await restoration?.({ directory, activity, browserAdapter }),
+    sessionOpen: async request => { opened.push(request.sessionId); await onSessionOpen?.(); return output; },
     // Session metadata RPC is the system boundary; the permission/grant admission below is real.
     sessionPermissionModeSet: async () => { opened.push('permission-change'); return { applied: true }; },
     machineGuardAction: args => guardLocalAction(args),
@@ -188,7 +205,7 @@ async function setup(useDefaultApiOwner = false, withCeilingOwner = false,
       daemonState: null, daemonStateVersion: 0 });
     cleanup.push(() => api.shutdown());
     // Install the real host executor as production composition does. No internal owner behavior is replaced.
-    Reflect.set(api, 'externalActionIngressOwner', { currentServerId: 'home', executor,
+    Reflect.set(api, 'externalActionIngressOwner', { receivingCustody: testAccountActionCustody, currentServerId: 'home', executor,
       resolveTarget: async () => null } satisfies ExternalActionIngressOwner);
     api.registerMachineGuardRoutes({ ...routes, dispatchUndoAction: undefined });
     const deps = createCliActionDeps({ token, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null,
@@ -205,8 +222,8 @@ async function setup(useDefaultApiOwner = false, withCeilingOwner = false,
     call: async request => handlers.get(request.method)!(request.input, { ...context('owner', 'manage', initialTarget),
       localActionContext: { surface: args.context.surface, authority: args.context.authority } }),
   }) });
-  return { activity, routes, handlers, opened, client, executor, settings, ceilingWrites, setOutput: (value: unknown) => { output = value; },
-    onSessionOpen: (effect: () => void) => { onSessionOpen = effect; },
+  return { directory, activity, routes, handlers, opened, client, executor, settings, ceilingWrites, setOutput: (value: unknown) => { output = value; },
+    onSessionOpen: (effect: () => void | Promise<void>) => { onSessionOpen = effect; },
     setActivityNow: (value: number) => { activityNow = value; },
     beforeNativeRead: (read: () => void) => { beforeNativeRead = read; },
     setCredentialCurrent: (value: boolean) => { credentialCurrent = value; },
@@ -716,16 +733,107 @@ describe('Machine guard current admission and original Action restoration', () =
     expect(await undo({ machineId: 'machine', entryId: 'browser' }, viewer)).toMatchObject({ status: 'dispatched' });
     expect((await f.activity.read('browser'))?.undoneAt).toBe(now);
   });
-  it.each(['denied', 'failed'] as const)('preserves a real service start %s result without claiming restoration', async status => {
+  it.each(['denied', 'failed'] as const)('reports a service start %s as a failed Undo and leaves the receipt outstanding', async status => {
     const f = await setup();
-    const viewer = { ...context(), localActionContext: { surface: 'ui' as const, authority: 'present_user' as const } };
-    const undo = f.handlers.get(RPC_METHODS.MACHINES_GUARD_ACTIVITY_UNDO)!;
     f.setClockFailed(status === 'failed');
     await f.activity.append(entry('service', { kind: 'stopped_service', subject: { kind: 'service', label: 'Service' },
       wayBack: [{ label: 'start_again', actionId: 'localServices.launcher.start', input: { machineId: 'machine', targetId: 'missing' } }] }));
-    expect(await undo({ machineId: 'machine', entryId: 'service' }, viewer)).toMatchObject({ status,
-      reasonCode: status === 'denied' ? 'launcher_target_unknown' : 'launcher_snapshot_unavailable' });
+    const errorCode = status === 'denied' ? 'launcher_target_unknown' : 'launcher_snapshot_unavailable';
+    const result = await f.client.execute('machines.guard.activity.undo', { machineId: 'machine', entryId: 'service' },
+      { surface: 'ui', authority: 'present_user', serverId: 'home' });
+    expect(result).toMatchObject({ ok: false, errorCode, details: { status, reasonCode: errorCode } });
     expect((await f.activity.read('service'))?.undoneAt).toBeUndefined();
+  });
+  it('keeps Guard restoration open when Trash refuses an occupied destination, then restores on retry', async () => {
+    // Vitest's threaded process facade can inherit execPath. The native fixture preserves its own descriptor.
+    if (!Object.hasOwn(process, 'execPath')) {
+      Object.defineProperty(process, 'execPath', { configurable: true, writable: true, value: process.execPath });
+      cleanup.push(() => { Reflect.deleteProperty(process, 'execPath'); });
+    }
+    cleanup.push(await createProcessCustodyFixture());
+    let source!: string;
+    let entryId!: string;
+    const f = await setup(false, false, undefined, identity, 'owner', undefined, async ({ directory, activity }) => {
+      const mount = await realpath(directory);
+      const home = join(mount, 'trash-home');
+      source = join(mount, 'cache');
+      await mkdir(home);
+      await writeFile(source, 'original');
+      const trash = createTrashStore({ happyHomeDir: home, osUserId: await resolveTrashOsUserId(),
+        target: { machineId: identity.machineId, serverId: identity.serverId },
+        readVolumes: () => [{ id: 'fixture', mount }], activityLog: activity, nowMs: () => now,
+        attributionFor: accountId => ({ serverId: identity.serverId, accountId, machineId: identity.machineId, installationId: identity.installationId }), classifyRestorePath: async () => null,
+        readEmptyAfterDays: () => 7 });
+      const prepared = await trash.prepare({ path: source, batchId: 'cache', title: 'Cache',
+        size: { allocatedBytes: 0, freesBytes: 0, sharedBytes: 0, sharedExtentsUnmeasured: false, atLeast: false },
+        movedBy: { kind: 'person', accountId: 'owner' } });
+      entryId = (await prepared.commit()).entryId;
+      return { machineStorageAction: ({ input }) => trash.restore(MachineStorageTrashRestoreInputV1Schema.parse(input),
+        { actorAccountId: 'owner' }) };
+    });
+    const undo = () => f.client.execute('machines.guard.activity.undo', { machineId: 'machine', entryId: `${entryId}-trash_moved` },
+      { surface: 'ui', authority: 'present_user', serverId: 'home' });
+    await writeFile(source, 'occupied', { flag: 'wx' });
+    const refused = await undo();
+    expect({ refused, undoneAt: (await f.activity.read(`${entryId}-trash_moved`))?.undoneAt }).toMatchObject({
+      refused: { ok: false, errorCode: 'destination_occupied', details: { reason: { code: 'destination_occupied' } } },
+      undoneAt: undefined,
+    });
+    expect(await readFile(source, 'utf8')).toBe('occupied');
+    await rm(source);
+    expect(await undo()).toMatchObject({ ok: true, result: { outcomes: [{ entryId, status: 'restored' }] } });
+    expect(await readFile(source, 'utf8')).toBe('original');
+    expect((await f.activity.read(`${entryId}-trash_moved`))?.undoneAt).toBe(now);
+  });
+  it('keeps Guard restoration open when the native process launch refuses, then starts on retry', async () => {
+    const proc = createGuardLeftBehindFixture();
+    const browserOwner = { kind: 'browser_sidecar' } as const;
+    const f = await setup(false, false, undefined, identity, 'owner', undefined, ({ browserAdapter }) => {
+      const adapters = createProcessActionOwnerAdapters({ getBrowserAdapter: () => browserAdapter });
+      proc.roots.push(adapters.captureBrowserRoot({ root: { ...proc.root, owner: browserOwner, pid: 201 },
+        ownerRef: 'browser', idle: true, label: 'Browser', wayBack: [
+          { label: 'reopen', actionId: 'browser.view.open', input: { commandId: 'reopen', browserSessionId: 'browser-session',
+            viewId: 'view', kind: 'openView', platform: 'desktop',
+            target: { kind: 'externalUrl', targetId: 'page', url: 'https://example.test/' } } },
+        ] }));
+      const processes = createProcessActionExecutor({ ...adapters, ownership: proc.ownership, leftBehind: proc.tracker,
+        allProcessesVisible: () => false, requesterForOwner: () => null });
+      return { machineProcessesAction: ({ input, signal }) => processes.startAgain(MachineProcessesStartAgainInputV1Schema.parse(input),
+        { accountId: 'owner', isCustodian: true }, { signal }) };
+    });
+    const restoration = readLeftBehindRestoration({ owner: browserOwner, endedRoots: proc.roots, machineId: 'machine' });
+    if (!restoration) throw new Error('Expected a browser restoration');
+    await f.activity.append(entry('left-behind-browser', {
+      ...restoration, wayBack: [...restoration.wayBack], kind: 'closed_browser', subject: { kind: 'browser' },
+    }));
+    const undo = () => f.client.execute('machines.guard.activity.undo', { machineId: 'machine', entryId: 'left-behind-browser' },
+      { surface: 'ui', authority: 'present_user', serverId: 'home' });
+    const refused = await undo();
+    expect({ refused, undoneAt: (await f.activity.read('left-behind-browser'))?.undoneAt }).toMatchObject({
+      refused: { ok: false, errorCode: 'adapter_unavailable', details: { status: 'refused', reasonCode: 'adapter_unavailable' } },
+      undoneAt: undefined,
+    });
+    f.setBrowserFailed(false);
+    expect(await undo()).toMatchObject({ ok: true, result: { status: 'started' } });
+    expect((await f.activity.read('left-behind-browser'))?.undoneAt).toBe(now);
+  });
+  it('keeps Guard restoration distinct when a Session already wakes on the next message', async () => {
+    const proc = createGuardLeftBehindFixture();
+    const f = await setup(false, false, undefined, identity, 'owner', undefined, () => {
+      const processes = createProcessActionExecutor({ ownership: proc.ownership, leftBehind: proc.tracker,
+        allProcessesVisible: () => false, requesterForOwner: () => null });
+      return { machineProcessesAction: ({ input, signal }) => processes.startAgain(MachineProcessesStartAgainInputV1Schema.parse(input),
+        { accountId: 'owner', isCustodian: true }, { signal }) };
+    });
+    const restoration = readLeftBehindRestoration({ owner: guardLeftBehindOwner, endedRoots: proc.roots, machineId: 'machine' });
+    if (!restoration) throw new Error('Expected a Session restoration');
+    await f.activity.append(entry('left-behind-session', { ...restoration, wayBack: [...restoration.wayBack] }));
+    const result = await f.client.execute('machines.guard.activity.undo', { machineId: 'machine', entryId: 'left-behind-session' },
+      { surface: 'ui', authority: 'present_user', serverId: 'home' });
+    expect({ result, undoneAt: (await f.activity.read('left-behind-session'))?.undoneAt }).toMatchObject({
+      result: { ok: true, result: { status: 'already_wakes_on_next_message' } },
+      undoneAt: undefined,
+    });
   });
   it('uses the first restorative Action, preserves its approval, and commits undo only after a valid owner result', async () => {
     const f = await setup(); await f.activity.append(entry('resume'));
@@ -752,6 +860,16 @@ describe('Machine guard current admission and original Action restoration', () =
     await f.activity.append(entry('invalid-input', { wayBack: [{ label: 'resume', actionId: 'session.open', input: { sessionId: '' } }] }));
     expect(await undo({ machineId: 'machine', entryId: 'invalid-input' }, context())).toMatchObject({ errorCode: 'invalid_action_input' });
     expect((await f.activity.read('invalid-input'))?.undoneAt).toBeUndefined();
+  });
+  it('reports a finished restoration as done when Activity cannot save it, and keeps the entry open', async () => {
+    const f = await setup(); await f.activity.append(entry('resume'));
+    const journal = join(f.directory, 'machine-guard'); const aside = join(f.directory, 'machine-guard-aside');
+    f.onSessionOpen(async () => { await rename(journal, aside); await writeFile(journal, ''); });
+    expect(await f.handlers.get(RPC_METHODS.MACHINES_GUARD_ACTIVITY_UNDO)!({ machineId: 'machine', entryId: 'resume' }, context()))
+      .toEqual({ opened: true });
+    expect(f.opened).toEqual(['resume']);
+    await rm(journal); await rename(aside, journal);
+    expect((await f.activity.read('resume'))?.undoneAt).toBeUndefined();
   });
   it('retains the real guard owner across transport replacement and rejects identity changes across awaited reads', async () => {
     const f = await setup(); await f.activity.append(entry('retained'));

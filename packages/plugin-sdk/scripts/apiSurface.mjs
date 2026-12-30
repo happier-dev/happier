@@ -35,10 +35,17 @@ const SYMBOL_KINDS = new Set(['type', 'value']);
  * every symbol is the barrel's exact implementation.
  */
 const LEAF_ENTRY_BARRELS = new Map([
+  ['./actions/design-build-identity', './actions'],
   ['./actions/external-action-limits', './actions'],
   ['./actions/input-hints', './actions'],
+  ['./agents/claude-argv', './agents'],
+  ['./database/operation-results', './database'],
+  ['./database/statement-table', './database'],
   ['./database/value-draft', './database'],
+  ['./scm/remote-identity', './scm'],
+  ['./sessions/file-stores/identity', './sessions/file-stores'],
   ['./ui/icon-tokens', './ui'],
+  ['./ui/media', './ui'],
   ['./ui/theme-surfaces', './ui'],
 ]);
 /**
@@ -48,6 +55,8 @@ const LEAF_ENTRY_BARRELS = new Map([
 const SHARED_NAME_ENTRIES = new Map([
   ['PluginError', ['.', './errors']],
   ['isPluginError', ['.', './errors']],
+  ['DeploymentTargetCreateInputV1', ['.', './deployment-targets']],
+  ['HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1', ['.', './managed-services']],
   ['DeploymentTargetPreparationBaseV1ProtocolSchema', ['.', './protocol']],
   ['computeCanonicalDomainSeparatedDigest', ['.', './protocol']],
   ['computeSha256HexDigest', ['.', './protocol']],
@@ -439,6 +448,15 @@ export function apiSurfaceEntrypointPublicationSourceModule(specifier) {
 export function apiSurfaceEntrypointBrowserSourceModule(specifier) {
   return `src/${entrypointOutputBase(specifier)}.browser.ts`;
 }
+
+// These SDK entrypoints have a browser barrel even when it needs to be regenerated from scratch.
+export const SDK_BROWSER_SPLIT_SPECIFIERS = Object.freeze([
+  '.',
+  './contributions',
+  './events',
+  './protocol',
+  './scm/hosting',
+]);
 
 /** `./dist` browser condition target for a realm-split browser entry. */
 export function apiSurfaceEntrypointBrowserRuntimeTarget(specifier) {

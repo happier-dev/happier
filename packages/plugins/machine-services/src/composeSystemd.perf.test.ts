@@ -1,3 +1,4 @@
+import { dockerLogDial, dockerLogFrame } from './dockerLogStream.testkit.js';
 import { describe, expect, it } from 'vitest';
 import { composeRuntime } from './compose.js';
 import { systemdRuntime } from './systemd.js';
@@ -119,16 +120,20 @@ describe('compose & systemd performance (W3-9)', () => {
                         if (args[0] === 'info') return okExec(JSON.stringify({ ID: ENGINE_ID }));
                         if (args[0] === 'ps') return okExec(`${ID_A}\n${ID_B}\n`);
                         if (args[0] === 'inspect') return okExec(composeInspectJson);
-                        if (args[0] === 'logs') {
-                            const id = args[args.length - 1]!;
+                        throw new Error(`Unexpected docker command: ${args.join(' ')}`);
+                    },
+                    async spawn() {
+                        return dockerLogDial((id, send, end) => {
                             startedLogs.push(id);
                             if (startedLogs.length === 2) {
                                 logGates.get(ID_A)!.resolve(okExec('line-a'));
                                 logGates.get(ID_B)!.resolve(okExec('line-b'));
                             }
-                            return logGates.get(id)!.promise;
-                        }
-                        throw new Error(`Unexpected docker command: ${args.join(' ')}`);
+                            void logGates.get(id)!.promise.then(result => {
+                                send(dockerLogFrame('stdout', result.stdout));
+                                end();
+                            });
+                        });
                     },
                 },
             },

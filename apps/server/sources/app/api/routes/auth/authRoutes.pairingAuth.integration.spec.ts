@@ -1015,7 +1015,7 @@ describe("authRoutes (pairing auth) (integration)", () => {
         await app.close();
     });
 
-    it("carries a requester-displayed pairing through the existing routes with a direction-bound proof", async () => {
+    it.each(["pending", "rejected before binding"] as const)("carries a %s requester-displayed pairing through the existing routes with a direction-bound proof", async (decision) => {
         const account = await db.account.create({ data: { publicKey: `pk-${Date.now()}-reverse-e2e` }, select: { id: true } });
         const token = await createPresentUserToken(account.id);
         const app = createTestApp();
@@ -1053,6 +1053,16 @@ describe("authRoutes (pairing auth) (integration)", () => {
         expect(start.statusCode).toBe(200);
         expect(start.json().pairId).toBe(reverse.invite.pairId);
 
+        if (decision === "rejected before binding") {
+            const rejected = await app.inject({
+                method: "POST",
+                url: "/v1/auth/pairing/consume",
+                headers: { authorization: `Bearer ${token}` },
+                payload: { pairId: reverse.invite.pairId, intent: "reject" },
+            });
+            expect(rejected.statusCode, rejected.body).toBe(200);
+        }
+
         // The requester itself holds the QR secret and installs its own bound
         // tuple through the existing unauthenticated request route.
         const requestRes = await app.inject({
@@ -1076,6 +1086,18 @@ describe("authRoutes (pairing auth) (integration)", () => {
         });
         expect(requestRes.statusCode).toBe(200);
         expect(requestRes.json()).toEqual({ state: "requested" });
+
+        const poll = await app.inject({
+            method: "POST",
+            url: "/v2/auth/account/request",
+            payload: {
+                publicKey: privacyKit.encodeBase64(requesterPublicKey),
+                pairId: reverse.invite.pairId,
+                homeServerIdentityId: localHomeServerIdentityId,
+            },
+        });
+        expect(poll.statusCode, poll.body).toBe(200);
+        expect(poll.json()).toEqual({ state: decision === "pending" ? "requested" : "rejected" });
 
         // The scanner polls the existing status route and verifies the stored
         // proof only against the requester-displayed direction.

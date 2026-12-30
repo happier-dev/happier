@@ -177,12 +177,17 @@ export async function reorderSessionPins(params: Readonly<{
     return await inTx(async (tx) => await reorderSessionPinsInTx(tx, params), { isolationLevel: "ReadCommitted" });
 }
 
-export async function reorderSessionOrganizationInTx(tx: SessionOrganizationTx, params: Readonly<{
+type SessionOrganizationOrderWrite = Readonly<{
     accountId: string;
     request: ReorderSessionOrganizationRequest;
     authentication: SessionAccessAuthentication;
-}>) {
-    await acquireSessionOrganizationMutationAdmissionInTx(tx, params.accountId);
+}>;
+
+async function writeSessionOrganizationOrderInTx(
+    tx: SessionOrganizationTx,
+    params: SessionOrganizationOrderWrite,
+    mode: "replace" | "insert-missing",
+) {
     const valid = await validateSessionOrganizationOrderRequest({
         accountId: params.accountId,
         request: params.request,
@@ -199,7 +204,8 @@ export async function reorderSessionOrganizationInTx(tx: SessionOrganizationTx, 
     // Sequential upserts used the last sort key for repeated items. Preserve that order contract.
     const replacement = new Map(entries.map(({ itemKind, itemKey, sortKey }) => {
         const itemHash = hashSessionOrganizationKey(itemKey);
-        return [`${itemKind}\u0000${itemHash}`, { ...where, scopeKey, itemKind, itemKey, itemHash, sortKey }] as const;
+        const key: string = `${itemKind}\u0000${itemHash}`;
+        return [key, { ...where, scopeKey, itemKind, itemKey, itemHash, sortKey }] as const;
     }));
     const rows = await tx.sessionOrganizationOrderEntry.findMany({
         where,
@@ -213,21 +219,26 @@ export async function reorderSessionOrganizationInTx(tx: SessionOrganizationTx, 
         return { error: "invalid-session-organization-order" };
     }
 
-    // The existing Account mutation fence owns the complete replacement. Row IDs
-    // are internal and readers address entries by the scope and item keys.
-    await tx.sessionOrganizationOrderEntry.deleteMany({ where });
-    const replacementValues = [...replacement.values()];
-    if (replacementValues.length > 0) {
-        for (const batch of portableQueryChunks({
-            values: replacementValues,
-            bindingsPerValue: 11,
-            fixedBindings: 1,
-        })) {
-            await tx.sessionOrganizationOrderEntry.createMany({ data: [...batch] });
+    if (mode === "replace") {
+        // Explicit reorder owns the complete scope.
+        await tx.sessionOrganizationOrderEntry.deleteMany({ where });
+    } else {
+        for (const row of rows) {
+            replacement.delete(`${row.itemKind}\u0000${row.itemHash}`);
         }
+        if (replacement.size === 0) return { orderEntries: [] };
     }
 
-    const orderEntries = replacementValues.sort((left, right) =>
+    const writtenRows = [...replacement.values()];
+    for (const batch of portableQueryChunks({
+        values: writtenRows,
+        bindingsPerValue: 11,
+        fixedBindings: 1,
+    })) {
+        await tx.sessionOrganizationOrderEntry.createMany({ data: [...batch] });
+    }
+
+    const orderEntries = writtenRows.sort((left, right) =>
         left.sortKey < right.sortKey ? -1 : left.sortKey > right.sortKey ? 1 : 0,
     );
 
@@ -238,6 +249,16 @@ export async function reorderSessionOrganizationInTx(tx: SessionOrganizationTx, 
     });
 
     return { orderEntries: orderEntries.map(mapSessionOrganizationOrderEntry) };
+}
+
+/** Import is already inside the Account's mutation admission. */
+export async function insertMissingSessionOrganizationOrderInTx(tx: SessionOrganizationTx, params: SessionOrganizationOrderWrite) {
+    return await writeSessionOrganizationOrderInTx(tx, params, "insert-missing");
+}
+
+export async function reorderSessionOrganizationInTx(tx: SessionOrganizationTx, params: SessionOrganizationOrderWrite) {
+    await acquireSessionOrganizationMutationAdmissionInTx(tx, params.accountId);
+    return await writeSessionOrganizationOrderInTx(tx, params, "replace");
 }
 
 export async function reorderSessionOrganization(params: Readonly<{

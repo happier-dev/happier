@@ -25,9 +25,16 @@ import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributi
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { mcpServerRoute } from '@/components/settings/mcpServers/collection/mcpServerCollectionModel';
+import { skillHref } from '@/components/settings/skills/skillsCollectionModel';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 
 const homes = createHomeGovernanceHarness();
+const pushRoute = vi.hoisted(() => vi.fn());
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
+  router: { push: pushRoute },
+}).module);
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 const httpBoundary = { ...homes, request: createSessionReadBatchFetchBoundary(homes.request) };
@@ -104,6 +111,7 @@ const preview = {
 };
 let serverId: string;
 beforeEach(async () => {
+  pushRoute.mockClear();
   await homes.reset();
   installHomeGovernanceBoundaries(httpBoundary);
   await loadSyncSingletonForTests();
@@ -146,7 +154,7 @@ it('keeps the joined Project in capability approval context and refuses conflict
   expect(hook.getCurrent().detail.context).toBeUndefined();
 });
 
-it('keeps the MCP baseline for a running Session when the Home only knows the configured loading mode', async () => {
+it('omits unknown running On-demand cost and previews zero for a draft', async () => {
   const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
   const features = createRootLayoutFeaturesResponse({ features: { sessions: { codeMode: { enabled: true } } } });
   homes.answer(serverId, '/v1/features', { body: features });
@@ -161,14 +169,17 @@ it('keeps the MCP baseline for a running Session when the Home only knows the co
     toolsSnapshot: { checkedAt: 1, machineId: 'machine', tools: [{ name: 'search', tokens: 1400 }] },
   }] });
   applyMcpServerCatalogSnapshot(scope, { status: 'ready', revision: 1, catalog, authority: 'active', diagnostics: [] }, true);
-  const hook = await renderHook(() => useSessionCapabilitiesDetail(serverId, true, () => {},
-    { sessionId, metadata: { path: '/repo', host: 'MacBook', machineId: 'machine', flavor: 'codex' } },
-    { view: null, selection: {}, state: 'ready', readOnly: false }, 'MacBook'));
+  const hook = await renderHook(({ draft }: { draft: boolean }) => useSessionCapabilitiesDetail(serverId, true, () => {},
+    draft ? { draft: { machineId: 'machine', directory: '/repo', agentId: 'codex' } }
+      : { sessionId, metadata: { path: '/repo', host: 'MacBook', machineId: 'machine', flavor: 'codex' } },
+    { view: null, selection: {}, state: 'ready', readOnly: false }, 'MacBook'), { initialProps: { draft: false } });
   try {
     const cost = () => hook.getCurrent().detail.cost?.('mcp_server', 'linear');
     await vi.waitFor(() => expect(cost()?.toolCount).toBe(1));
-    expect(cost()?.tokensPerTurn).toBe(1400);
+    expect(cost()?.tokensPerTurn).toBeUndefined();
     expect(cost()?.onDemand).toBeUndefined();
+    await hook.rerender({ draft: true });
+    expect(cost()).toMatchObject({ toolCount: 1, tokensPerTurn: 0, onDemand: true });
   } finally { await hook.unmount(); }
 });
 
@@ -352,7 +363,7 @@ it('demands one preview for Session Skills and keeps opening its picker on that 
   expect(screen.findByType(SessionCapabilitiesContent)?.props.skillDetails('review').onPress).toBeTypeOf('function');
 });
 
-it('mounts one Session owner for the chip and the apply line, and adds nothing until intent', async () => {
+it('loads one Session capability sheet on intent and opens settings for that Session’s Home', async () => {
   const sessionId = 'c123456789012345678901234';
   const home = await adoptHomeProfile({ source: 'manual', descriptor: { v: 1, homeServerIdentityId: 'srv_chip_capabilities',
     canonicalServerUrl: 'https://chip-capabilities.test', revision: 1,
@@ -492,13 +503,50 @@ it('mounts one Session owner for the chip and the apply line, and adds nothing u
   expect(reopened.findByType(SessionCapabilitiesContent)?.props.model.groups[0].nativeRow.rows.map((row: { id: string }) => row.id)).toEqual(['native-review']);
   const notice = normalizeRawMessage('capability-failure', null, 2, { role: 'agent', content: { type: 'event', id: 'capability-failure', data: {
     type: 'message', message: 'Optional server failed', capabilityNoticeV1: { v: 1,
-      items: [{ kind: 'mcp_server', itemId: 'linear', name: 'linear', code: 'spawn_failed' }] },
+      items: [
+        { kind: 'mcp_server', itemId: 'linear', name: 'linear', code: 'spawn_failed' },
+        { kind: 'skill', itemId: 'review', name: 'review', code: 'delivery_failed' },
+      ] },
   } } });
   if (!notice) throw new Error('Expected a normalized capability notice');
   await act(async () => { getStorage().getState().applyMessages(sessionId, [notice]); });
   const failedRow = reopened.findByType(SessionCapabilitiesContent)?.props.model.groups[1].rows.find((row: { id: string }) => row.id === 'linear');
   expect(failedRow).toMatchObject({ line2: { kind: 'status', status: { kind: 'error' } } });
   expect(failedRow.line2.status.detail).toBeUndefined();
+
+  const otherHomeId = await homes.addHome({
+    name: 'Other Home', serverUrl: 'https://other-capabilities.test', accountId: 'other-owner', active: false,
+  });
+  const otherScope = { serverId: otherHomeId, accountId: 'other-owner' };
+  const otherCatalog = McpServerCatalogV1Schema.parse({
+    ...catalog, servers: catalog.servers.map(server => ({ ...server, name: 'other-linear' })),
+  });
+  await act(async () => {
+    applyMcpServerCatalogSnapshot(otherScope, { status: 'ready', revision: 1, catalog: otherCatalog, authority: 'active', diagnostics: [] }, true);
+    getStorage().setState({ settingsScope: otherScope });
+  });
+  const links = [
+    ['open:skills', SETTINGS_ROUTES.skills],
+    ['open:mcp', SETTINGS_ROUTES.mcp],
+  ] as const;
+  const repairs = [
+    ['row:skill:review:fix', skillHref('review')],
+    ['row:mcp_server:linear:fix', mcpServerRoute('linear')],
+  ] as const;
+  for (const [id] of links) {
+    expect.soft(reopened.findByTestId(`session-capabilities:${id}`)?.props.disabled, id).toBe(true);
+  }
+  for (const [id] of repairs) {
+    expect.soft(Boolean(reopened.findByTestId(`session-capabilities:${id}`)), id).toBe(false);
+  }
+  expect(pushRoute).not.toHaveBeenCalled();
+
+  await act(async () => getStorage().setState({ settingsScope: scope }));
+  for (const [id, href] of [...links, ...repairs]) {
+    expect(reopened.findByTestId(`session-capabilities:${id}`)?.props.disabled, id).not.toBe(true);
+    await reopened.pressByTestIdAsync(`session-capabilities:${id}`);
+    expect(pushRoute).toHaveBeenLastCalledWith(href);
+  }
   const callsAfterFacts = transport.mock.calls.length;
   await act(async () => { hook.getCurrent().chip.onIntent?.(); });
   expect(transport.mock.calls).toHaveLength(callsAfterFacts);

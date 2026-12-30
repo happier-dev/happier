@@ -3,11 +3,15 @@ import { prepareAccountSettingsForDaemonSpawnIfNeeded } from '@/sync/ops/account
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import { ConnectedServiceBindingsV2IngressSchema, type ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
+import type { Metadata } from '@happier-dev/session-core/state';
 import {
     SessionConnectedServiceAuthSwitchReceiptSchema,
     type SessionConnectedServiceAuthSwitchReceipt,
     type SessionConnectedServiceAuthSwitchRpcParams,
 } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
+import { getActiveServerAccountScope, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 
 export const SESSION_CONNECTED_SERVICE_AUTH_SWITCH_MACHINE_RPC_METHOD =
@@ -29,6 +33,39 @@ export function readSessionConnectedServiceAuthSwitchActionResult(result: Action
     return SessionConnectedServiceAuthSwitchReceiptSchema.parse(result.result);
 }
 
+/** A shared computer applies the choice. The guest still owns the Session record. */
+export async function settleGuestSessionConnectedServiceAuthSwitch(result: ActionExecuteResult, input: Readonly<{
+    bindings: ConnectedServiceBindingsV2;
+    writeOwnerMetadata: (update: (metadata: Metadata) => Metadata) => Promise<void>;
+}>): Promise<SessionConnectedServiceAuthSwitchReceipt> {
+    const receipt = readSessionConnectedServiceAuthSwitchActionResult(result);
+    if (!receipt.ok) return receipt;
+
+    try {
+        await input.writeOwnerMetadata(metadata => {
+            const current = ConnectedServiceBindingsV2IngressSchema.safeParse(metadata.connectedServices);
+            const previousUpdatedAt = metadata.connectedServicesUpdatedAt;
+            const connectedServicesUpdatedAt = typeof previousUpdatedAt === 'number' && Number.isFinite(previousUpdatedAt)
+                ? Math.max(Date.now(), previousUpdatedAt + 1)
+                : Date.now();
+            return {
+                ...metadata,
+                connectedServices: { v: 2, bindingsByServiceId: {
+                    ...(current.success ? current.data.bindingsByServiceId : {}),
+                    ...input.bindings.bindingsByServiceId,
+                } },
+                connectedServicesUpdatedAt,
+                deferredGuestConnectedAccountSelectionV1: receipt.deferredGuestSelectionUpdatedAt === undefined
+                    ? undefined
+                    : { selectionUpdatedAt: receipt.deferredGuestSelectionUpdatedAt, bindingsUpdatedAt: connectedServicesUpdatedAt },
+            };
+        });
+    } catch {
+        return { ok: false, errorCode: 'partial_applied_pending_reconciliation', diagnostics: { failurePhase: 'metadata' } };
+    }
+    return receipt;
+}
+
 export async function readSessionConnectedServiceAuthOptions(
     params: Readonly<{ sessionId: string; machineId: string; serverId?: string | null; accountId?: string; includeManualPinnedLegs?: true }>,
     context: ActionExecutorContext,
@@ -48,14 +85,21 @@ export async function readSessionConnectedServiceAuthOptions(
 export async function setSessionConnectedServiceAuthBinding({ machineId, serverId, ...params }: Readonly<SessionConnectedServiceAuthSwitchRpcParams & {
     machineId: string;
     serverId?: string | null;
-}>): Promise<SessionConnectedServiceAuthSwitchReceipt> {
-    const accountSettingsPreparation = await prepareAccountSettingsForDaemonSpawnIfNeeded(params.accountSettingsVersionHint);
+}>, accountScope?: ServerAccountScope): Promise<SessionConnectedServiceAuthSwitchReceipt> {
+    const activeScope = getActiveServerAccountScope();
+    const canPrepareFocusedSettings = accountScope
+        ? areServerAccountScopesEqual(accountScope, activeScope)
+        : !serverId || selectActiveServerAccountScopeForServer(activeScope, serverId) !== null;
+    const accountSettingsPreparation = canPrepareFocusedSettings
+        ? await prepareAccountSettingsForDaemonSpawnIfNeeded(params.accountSettingsVersionHint)
+        : undefined;
     const accountSettingsVersionHint = typeof params.accountSettingsVersionHint === 'number'
         ? params.accountSettingsVersionHint
-        : accountSettingsPreparation.accountSettingsVersionHint;
+        : accountSettingsPreparation?.accountSettingsVersionHint;
     return await machineRpcWithServerScope<SessionConnectedServiceAuthSwitchReceipt, SessionConnectedServiceAuthSwitchRpcParams>({
         machineId,
-        serverId: serverId ?? null,
+        serverId: serverId ?? accountScope?.serverId ?? null,
+        ...(accountScope ? { accountId: accountScope.accountId } : {}),
         method: SESSION_CONNECTED_SERVICE_AUTH_SWITCH_MACHINE_RPC_METHOD,
         authorization: { kind: 'session.write', sessionId: params.sessionId },
         // This is a non-idempotent session mutation. Once emitted, the scoped

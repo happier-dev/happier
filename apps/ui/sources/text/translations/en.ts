@@ -1,4 +1,9 @@
+import { reviewOneByOne } from './features/reviewOneByOne.en';
+import { reviewImprove } from './features/reviewImprove.en';
+import { EXTERNAL_ACTION_ADMISSION_UNAVAILABLE_MESSAGE } from '@happier-dev/protocol/actions/externalActionHttpError';
+import { HEALTH_CHECK_FAILURE_COPY } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
+import { SESSION_INPUT_STEER_ACCESS_REQUIRED_MESSAGE } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { AGENT_STOPPED_WITH_ERROR_MESSAGE } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { REGISTRY_KIND_WORDS_EN } from '@happier-dev/protocol/registries/registryKindCopy';
 import { enCrews } from './feature_crewsTranslations';
@@ -6,9 +11,13 @@ import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL } f
 import { HAPPIER_CLOUD_TERMS_REQUIRED_MESSAGE } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
+import { experiments } from './features/experiments.en';
+import { leveledSettingsTranslations } from './leveledSettingsTranslations';
 import { planLimitTranslations } from './planLimitTranslations';
 import { planIntervalTranslations } from './planIntervalTranslations';
 import { cloudComputersTranslations } from './cloudComputersTranslations';
+import { stayInChargeTranslations } from './stayInChargeTranslations';
+import { stepInTranslations } from './stepInTranslations';
 import { machineMaintenanceTranslations } from './machineMaintenanceTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
 import { keyboardEngineTranslations } from './keyboardEngineTranslations';
@@ -24,6 +33,7 @@ import type { SessionTeamCredentialBindingRejectionV1 } from '@happier-dev/proto
 import type { AgentIsolationLaunchMaterialFailureCode, AgentStartupFailureCode, RequesterSessionRuntimeRefusalCode, SESSION_PREPARATION_FAILURE_PREVIEWS } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { SessionUsageLimitRecoveryOperationResultErrorStatusV1 } from '@happier-dev/protocol/sessions/control/sessionUsageLimitRecoveryOperationResultV1';
 import { projectReadinessTranslations } from './projectReadinessTranslations';
+import { projectPackageManagerTranslations } from './projectPackageManagerTranslations';
 import { newSessionActionDefaultTranslations } from './newSessionActionDefaultTranslations';
 import { chatLinksTranslations } from './chatLinksTranslations';
 import { deploymentDefaultsTranslations } from './deploymentDefaultsTranslations';
@@ -75,6 +85,15 @@ import { machineResourceUiTranslations } from './machineResourceUiTranslations.s
 import { machineSharing } from './features/machineSharing.en';
 import { approvalProfileConnections } from './features/approvalProfileConnections.en';
 import { sideQuestion } from './features/sideQuestion.en';
+import { askSomebody } from './features/askSomebody.en';
+import { answerTogether } from './features/answerTogether.en';
+import { investigation } from './features/investigation.en';
+import { taskDeletion } from './features/taskDeletion.en';
+import { workflowSuites } from './features/workflowSuites.en';
+import { workflowLocatorRepair } from './features/workflowLocatorRepair.en';
+import { reviewTests } from './features/reviewTests.en';
+import { viewChecks } from './features/viewChecks.en';
+import { repeatResult } from './features/repeatResult.en';
 import { bundledContentEn } from './bundledContent/en';
 import { sessionHooks } from './features/sessionHooks.en';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.en';
@@ -86,6 +105,9 @@ import { deploymentRecovery } from './features/deploymentRecovery.en';
 import { approvalProfilePage } from './features/approvalProfilePage.en';
 import { apiTokenRecord } from './features/apiTokenRecord.en';
 import { apiTokenActions } from './features/apiTokenActions.en';
+import { visitorVersions } from './features/visitorVersions.en';
+import { pageChanges } from './features/pageChanges.en';
+import { pageEditor } from './features/pageEditor.en';
 import { publicIdentity } from './features/publicIdentity.en';
 import { connectAssistant } from './features/connectAssistant.en';
 import { themeSurfaces } from './features/themeSurfaces.en';
@@ -268,6 +290,7 @@ import { sessionDraftTranslations as feature_sessionDraftTranslations } from './
 
 import { sessionDirectoryRecoveryTranslations as feature_sessionDirectoryRecoveryTranslations } from './features/en';
 
+import { keptPagesTranslations as feature_keptPagesTranslations } from './features/en';
 import { accountServiceOAuthTranslations as feature_accountServiceOAuthTranslations } from './features/en';
 
 import { personalHomeSettingsTranslations as feature_personalHomeSettingsTranslations } from './features/en';
@@ -389,10 +412,13 @@ const enSideChat = {
   togglePlacement: "Dock or float Side Chat",
   findSessionOrBot: "Find a Session or Bot",
   screenNotShared: "Screen not shared",
+  followsScreen: "Follows screen",
   onlyYourTurns: "Only your turns read it",
   notOnScreen: "not on screen",
   contextUnavailable: "Context unavailable",
   agentEdit: {
+    changed: "Changed",
+    stepsChanged: ({ count }: { count: number }) => `${count} ${plural({ count, singular: 'step', plural: 'steps' })} changed`,
     linesChanged: ({ count }: { count: number }) => `${count} ${plural({ count, singular: 'line', plural: 'lines' })} changed`,
     readDraft: "Read draft",
     inYourDraft: "In your draft · Save when you’re happy",
@@ -410,6 +436,7 @@ const enSideChat = {
   agentHistory: ({ count }: { count: number }) => `Agent history · ${count}`,
   new: "New Side Chat",
   unavailable: "This Session can’t be opened in Side Chat.",
+  onlySessions: "Only Sessions can be opened in Side Chat.",
 };
 
 const { promptPickerTranslations } = feature_promptPickerTranslations;
@@ -1386,6 +1413,8 @@ const enTransferRecovery = {
   title: 'Finish staged upload',
   message:
     'The upload reached the machine, but the final save needs attention. Retry only the final save step, or discard the staged upload.',
+  workspaceMessage: ({ path }: { path: string }) => `Saving the upload to ${path} needs attention. Retry the final save or discard the staged upload.`,
+  attachmentMessage: ({ name }: { name: string }) => `Saving the attachment ${name} needs attention. Retry the final save or discard the staged upload.`,
   retryFinalization: 'Retry finalization',
   discardStagedUpload: 'Discard staged upload',
   discarded: 'The staged upload was discarded.',
@@ -1422,6 +1451,12 @@ const enSessionRemotePermissionGrants =
   sessionRemotePermissionGrantTranslations.en;
 
 const enPluginSurfaces = {
+  wordCopyConfirmation: {
+    title: "Send a copy to this computer?",
+    message: ({ computer, session }: { computer: string; session: string }) => `This document goes to ${computer} and is added to "${session}". The owner of this computer and everybody in that Session can read it.`,
+    messageOwner: ({ computer, owner, session }: { computer: string; owner: string; session: string }) => `This document goes to ${computer} of ${owner} and is added to "${session}". ${owner} and everybody in that Session can read it.`,
+    confirm: "Send copy",
+  },
   openRefusal: {
     plugin_surface_open_destination_unknown: "This plugin destination is no longer available.",
     plugin_surface_open_destination_ambiguous: "More than one plugin destination matches this request.",
@@ -1472,7 +1507,7 @@ const enPluginSurfaces = {
       reason:
         'Showing the last available content in read-only mode until reconnection.',
       reasonUsable:
-        'Showing the last available content. Anything that runs on this machine waits until it reconnects.',
+        'Anything that runs on this machine waits until it reconnects.',
       titleNothingLoaded: 'This machine is offline',
       nothingCached: 'Offline · nothing cached yet',
       reasonNothingLoaded:
@@ -1770,7 +1805,7 @@ const enInbox = {
     selected: ({ count }: { count: number }) => `${count} selected`,
     read: 'Mark read',
     dismiss: 'Dismiss',
-    readUnavailable: 'No unread sessions selected.',
+    readUnavailable: 'Nothing unread',
   },
   pluginDisabled: ({ name }: { name: string }) => `${name} is turned off. Its items stay; their pages open again when it’s back.`,
   pluginEnableFailed: 'Couldn’t turn it on. Try again.',
@@ -1783,6 +1818,7 @@ const enInbox = {
   openSession: ({ session }: { session: string }) => `Open session: ${session}`,
   stoppedResumeToAnswer: 'Stopped — resume to answer',
   messageWaitingResume: 'Message waiting — resume to deliver',
+  messageMaybeNotArrived: 'A message may not have arrived',
   readySessionAccessibilityLabel: ({ session }: { session: string }) =>
     `Ready for review: ${session}`,
   // Inbox screen
@@ -1886,6 +1922,8 @@ const enApprovals = {
   review: 'Review',
   loadError: 'Failed to load approval.',
   decisionError: 'Failed to update approval.',
+  resumeSessionToAnswer: 'If the Session has stopped, resume it and answer the Ask again.',
+  askAgentToRequestAgain: 'Ask the Agent to make the request again.',
   decisionAuthorityError:
     'This sign-in cannot approve requests. Sign in to this Home with your account recovery key, or approve from another device with an account sign-in.',
   staleFailure: "Its target changed after this was asked, so nothing was run.",
@@ -1896,6 +1934,8 @@ const enApprovals = {
   requestNotSupported: "You can’t ask for approval here. Request approval from a Happier app signed in to your Account.",
   continuationNotSupported: "You can’t continue the approval here. Open Happier to continue.",
   conflictFailure: "It changed after this was reviewed, so nothing was applied. Review the current version and try again.",
+  databaseConflictFailure: "The data changed after this was reviewed. Check the current data and try again.",
+  databaseAgentReadOnly: "Agents can only read this database, so nothing was changed. A person can allow changes with the database’s Agents setting.",
   transientFailureTitle: 'Server busy',
   transientFailure: "The server was busy, so nothing was changed. Try again.",
   trayPosition: ({ index, total }: { index: number; total: number }) => `Request ${index} of ${total}`,
@@ -1956,7 +1996,7 @@ const enApprovals = {
   linkRemoved: 'This link no longer exists',
   usageReview: {
     deletesAll: "Everything collected from this source. Days whose files the Agent has already removed can't be read again.",
-    deletesDates: "Only usage from these dates. Days whose files the Agent has already removed can't be read again.",
+    deletesDates: "This deletes usage in the selected range. At either end, it can also delete a full 15-minute total that includes usage outside the range. Days whose files the Agent has already removed can't be read again.",
     collectionStops: "Stops until you allow it again",
     allowTitle: "Allow usage collection",
     readsHistory: "Usage records already there that Happier hasn’t read yet, and new ones as they appear",
@@ -1997,8 +2037,9 @@ const enApprovals = {
     resetNotListed: "This reset isn’t listed in the account’s usage, so its limits can’t be shown",
   },
   unsafeDetailsTitle: 'These details cannot be shown safely',
-  referenceNameUnavailable: "Its name can’t be shown. It may have been removed, or it isn’t shared with you.",
+  referenceNameUnavailable: "Its name can’t be shown. It may have been removed, or your account can’t open it.",
   permissionNotSpecified: "Not specified",
+  connectedAccountsNone: "None",
   unsafeDetailsBody:
     'Happier could not display this request exactly as it was sent, so it cannot be approved. Deny it, or ask for it to be sent again.',
   approveUnavailableHint:
@@ -2008,16 +2049,20 @@ const enApprovals = {
   cannotRunTitle: "Can't be approved",
   cannotRunNoMachine: "This request has no machine recorded to run it on, so it can't be approved. Deny it, or ask for it again from the session that needs it.",
   irreversibleNote: 'This can’t be undone.',
+  deletePublicLinkConsequence: 'Its public link stops working.',
   irreversibleFact: "Can't be undone",
   dismiss: "Dismiss",
   dismissHint: "Cancels the request without approving or denying it. The Action doesn’t run.",
   cancelRequest: "Cancel request",
   deliveryAskingSessionUnavailable: "Couldn’t reach the Session that asked. It may be archived or deleted.",
+  deliveryAgentSignedOut: "The Agent isn’t signed in on its computer. Sign it in there, then send again.",
   approvedNotStarted: "It was approved but hasn’t started yet.",
   executorComputerDeleted: 'The computer for this request was deleted, so it can’t run.',
   answerUnsure: "Not sure the agent got the answer",
   answerUnsureHint: "It may have arrived. Check the conversation before you send again.",
   runsInApprovingApp: "This runs in the app that approved it. If that app was closed, no result will show here, but the action may have taken effect.",
+  readResultDestination: ({ sessionName, machineName }: { sessionName: string; machineName: string }) => `What it reads goes to ${sessionName} on ${machineName}.`,
+  sendReplyDestination: ({ sessionName, machineName }: { sessionName: string; machineName: string }) => `The answer goes to ${sessionName} on ${machineName}.`,
   deliveryRequesterAccountUnavailable: "The daemon couldn’t access the Account material needed to send the result. You can tell the Agent the decision in the asking Session.",
   includedStepsTitle: "Steps it includes",
   includedStepsDescription: "Approving also does these, without asking you again.",
@@ -2096,6 +2141,7 @@ const enMemoryContext = {
     sheetSaveReplace: 'Replace decision',
     sheetConflict: 'This memory changed while you were saving. Nothing was saved; what you typed is still here.',
     sheetRefused: 'Couldn’t save this decision. What you typed is still here.',
+    sheetSessionMemoryOff: 'This session’s memory is off. Choose another place below, or turn it on in the session’s Memory settings.',
     sheetTargetPerson: 'Saves to your memory',
     sheetSaveTo: 'Save to',
     sheetSaveToOnlyMe: 'Only me',
@@ -2179,7 +2225,7 @@ const enMemoryContext = {
     rememberPlaceholder: 'A fact worth keeping',
     topicPlaceholder: 'Topic (optional)',
     forget: 'Forget',
-    forgot: 'Forgot 1 fact',
+    forgot: ({ count }: { count: number }) => `Forgot ${count} ${plural({ count, singular: 'fact', plural: 'facts' })}`,
     undo: 'Undo',
     openSource: 'Open the session it came from',
     empty: 'Nothing remembered yet.',
@@ -2312,7 +2358,7 @@ const enContextPages = {
     fromTeamDescription: "Added to every session you start here.",
     fromTeamEmpty: "The team project adds no documents.",
     onlyYoursTitle: "Only yours",
-    onlyYoursDescription: ({ project }: { project: string }) => `Documents only your sessions in ${project} read.`,
+    onlyYoursDescription: 'You can still open these documents. Sessions in this Project skip them.',
     onlyYoursEmpty: "Nothing of your own here yet.",
     onlyYoursNote: ({ document, team }: { document: string; team: string }) => `${document} is only yours, so ${team}’s sessions here skip it.`,
     shareWith: ({ team }: { team: string }) => `Share with ${team}`,
@@ -2321,6 +2367,7 @@ const enContextPages = {
     ownerPrivate: "Only the owner’s. Your sessions here skip it.",
     unreadable: "Can’t be read right now. Sessions here skip it.",
     removeTitle: ({ document }: { document: string }) => `Remove ${document}?`,
+    removed: ({ document }: { document: string }) => `${document} removed`,
     removeBody: "Sessions here stop reading it. The document stays in your library.",
     conflict: "This project’s context changed somewhere else. Try again.",
     refused: "Couldn’t change this project’s context. Nothing was lost.",
@@ -2630,13 +2677,15 @@ const enRuns = {
   runDetails: {
     failedToLoad: 'Failed to load run',
     failedWithoutCause: "This run stopped with an error.",
-    hostLost: "The service stopped or was updated. Output may be partial. Use Resume if it’s available.",
+    openForDetails: "Open the run for details.",
+    hostLost: "The service stopped or was updated. Output may be partial.",
     agentInactive: "The Agent stopped responding. Try again.",
     budgetExceeded: "This run used up its budget. Start a new run.",
     outputLimitExceeded: "This run reached its output limit. Start a new run and ask for a shorter answer.",
     savedConversationMissing: "The saved conversation is missing. Start a new run.",
     toolRefused: "A tool was refused, and the Agent stopped there without an answer.",
     toolRefusedNamed: ({ tool, readOnly }: { tool: string; readOnly: boolean }) => `${readOnly ? `This run is read-only, so ${tool} was refused.` : `${tool} was refused.`} The Agent stopped there without an answer.`,
+    toolApprovalUnavailableNamed: ({ tool }: { tool: string }) => `${tool} was refused. Nobody could be asked to approve it.`,
     ownAgentUnavailable: ({ agent }: { agent: string | null }) => `${agent ? `${agent} is an Agent you set up yourself, and this computer can’t read its settings.` : 'This computer can’t read the settings of an Agent you set up yourself.'} Start a new run, or choose another Agent.`,
     httpStatus: ({ status }: { status: number }) => `HTTP ${status}`,
     latestToolResultTitle: 'Latest tool result',
@@ -2668,6 +2717,7 @@ const enRuns = {
     sendLabel: 'Send',
     sendingLabel: 'Sending…',
     failedToSend: 'Failed to send',
+    commandUnavailable: ({ command }: { command: string }) => `${command} isn't available in a Run.`,
   },
   delivery: {
     title: 'Delivery',
@@ -2754,6 +2804,7 @@ const enAutomations = {
       sessionIdle: 'Session stopped responding',
       costThresholdReached: 'Cost threshold reached',
       sessionPrUpdated: 'Session pull request updated',
+      turnCommitted: 'Agent committed during the turn',
       turnTestsFailed: 'Turn tests failed',
       planProposed: 'Plan proposed',
     },
@@ -2956,15 +3007,16 @@ const enAutomations = {
       noEventSourcesOnMachine: ({ machine }: { machine: string }) => `No plugin on ${machine} offers events.`,
       addFromStore: 'Add from Store',
       watcherCannotObserve: 'This installation can’t watch this Event.',
+      watcherNotOwned: 'Only your own machines can watch for you.',
       fixUnavailableWatchers: 'Fix unavailable watchers',
       observationTransport: 'How events arrive',
       observationCheckpointedPull: 'Poll for changes',
       observationSocket: 'Live connection',
       observationDurablePush: 'Webhook',
-      webhookEndpointTitle: 'Add this webhook in GitHub',
+      webhookEndpointTitle: ({ service }: { service: string }) => `Add this webhook in ${service}`,
       webhookEndpointInstructions:
-        'Open your repository settings, add a webhook with this payload URL and secret, choose "application/json", and select the events you want. Happier only receives deliveries after you save it there.',
-      webhookEndpointUrl: 'Payload URL',
+        'Open the settings there, add a webhook with this URL and secret, and select the events you want. If you can choose a content type, choose "application/json". Happier only receives deliveries after you save it there.',
+      webhookEndpointUrl: 'Webhook URL',
       webhookEndpointSecret: 'Secret (shown once)',
       webhookEndpointSecretLost:
         'This endpoint already exists and its secret was shown once. Rotate the credential from the webhook settings to get a new one.',
@@ -3470,6 +3522,7 @@ const enUi = {
     reviewPublication: {
       title: 'Publish review',
       lead: ({ forge }: { forge: string }) => `Nothing is posted to ${forge} until you press Publish.`,
+      leadAs: ({ forge, account }: { forge: string; account: string }) => `Posts on ${forge} as ${account}. Nothing is posted until you press Publish.`,
       reviewType: 'Review type',
       summary: 'Summary',
       findings: 'Findings',
@@ -3498,6 +3551,7 @@ const enUi = {
       blockedRevisionUnknown: ({ forge }: { forge: string }) => `Publishing waits until ${forge} reports the latest commit.`,
       blockedReviewMoved: 'The pull request has new commits. Review the current commit before publishing this verdict.',
       blockedReviewHeadUnknown: 'Publishing waits until the review’s commit can be verified.',
+      blockedReviewRoundUnavailable: 'This review round is not ready to publish.',
       blockedSelectionUnavailable: 'A checked finding is no longer open for publishing. Check the findings again.',
       blockedNothingToPublish: 'Choose a review type or check a finding to publish.',
       blockedNoFindingChecked: 'Check at least one finding to publish.',
@@ -3515,6 +3569,7 @@ const enUi = {
     actionDenied: "This isn't allowed here.",
     actionStale: "This page is out of date. Reopen it and try again.",
     actionNoAnswer: "No answer came back in time, so it may still finish.",
+    actionReadFailed: 'The data could not be read.',
     agentActionOptions: ({ action }: { action: string }) => `${action} options`,
     valueChangeChanged: ({ label, before, after }: { label: string; before: string; after: string }) => `${label} changed from ${before} to ${after}`,
     valueChangeSet: ({ label, after }: { label: string; after: string }) => `${label} set to ${after}`,
@@ -3590,7 +3645,9 @@ encryptedUnavailable: 'Encrypted details unavailable',
   lastTurnFailedBecause: ({ reason }: { reason: string }) => `Last turn failed: ${reason}`,
   updatedAtTime: ({ time }: { time: string }) => `Updated ${time}`,
   tryingAgain: 'Trying again',
+  tryingAgainIn: ({ time }: { time: string }) => `Trying again in ${time}`,
   cantReachAgent: ({ agent }: { agent: string }) => `Can’t reach ${agent}`,
+  waitingForMcpServers: ({ names }: { names: string }) => `Waiting for tool servers: ${names}`,
   waitingForStartupLock: 'Waiting for another session to finish starting on this Machine…',
   queuedInput: 'Queued input',
   unread: 'Unread',
@@ -3618,6 +3675,8 @@ encryptedUnavailable: 'Encrypted details unavailable',
   actionRequired: 'Action required',
   waitingForYourResponse: 'Waiting for your response',
   waitingForOwner: 'Waiting for the owner',
+  approvalOwnerOnlyNamed: ({ name }: { name: string }) => `Only ${name} can see and answer this request.`,
+  approvalOwnerOnly: 'Only the owner can see and answer this request.',
   permissionRequired: 'Permission required',
   activeNow: 'Active now',
   unknown: 'Status unknown',
@@ -3786,7 +3845,7 @@ const enConnect = {
   requesterDeviceRequestInvalidBody:
     'This request cannot be approved. Ask the new device to start a new request.',
   requestingDeviceLabel: 'New device',
-  addRequesterDeviceTitle: ({ device }: { device: string }) => `Add ${device}?`,
+  addRequesterDeviceTitle: ({ device }: { device: string }) => `Add the device that says it’s ${device}?`,
   addRequesterDeviceUnnamedTitle: "Add the new device?",
   addRequesterDeviceLead: ({ home }: { home: string }) => `It signs in to your Account on ${home}. Then you can follow and answer your Sessions from it.`,
   addRequesterDevice: "Add phone",
@@ -3813,6 +3872,7 @@ const enConnect = {
   thisDevice: 'This device',
   startAgain: 'Start again',
   pairingApproverRelinkRequiredBody: 'The CLI approving this request hasn’t finished the security upgrade. Open the Happier app to complete it, or sign this CLI in with the recovery key.',
+  requesterPairingRejectedBody: "The other device didn’t add this one. You can try again.",
   pairingRejectedBody:
     'A trusted device rejected this request. Start a new request when you are ready.',
   wrongHomeBody:
@@ -3820,6 +3880,7 @@ const enConnect = {
   unsupportedEnrollmentResponseBody:
     'This Home returned a response this version of Happier cannot use. Update Happier or scan another Home.',
   updateRequiredTitle: 'Update required',
+  browserHomeUnreachable: "This browser can’t reach this Home. An HTTPS address for this Home can help.",
   pairingExpiredTitle: "This code expired",
   pairingWrongHomeTitle: "This code is for a different Home",
   pairingUsedTitle: "Already used on another device",
@@ -3866,8 +3927,9 @@ const enConnect = {
     `Continue with ${provider}`,
   lostAccessConfirmTitle: 'Reset account?',
   lostAccessConfirmBody:
-    'This will create a new account and re-link your provider identity. Your old encrypted history cannot be recovered.',
+    "This creates a new account and links your sign-in provider to it. Your old encrypted items, including items you shared, won’t move to the new account. People who still have access to those items can open them if they have their keys.",
   lostAccessConfirmButton: 'Reset and continue',
+  lostAccessTeamItemsWarning: ({ count }: { count: number }) => `Encrypted Team items that will become unreadable: ${count}.`,
   secretKeyPlaceholder: 'XXXXX-XXXXX-XXXXX...',
   secretKeyInputLabel: 'Recovery key',
   pasteFromClipboard: "Paste from clipboard",
@@ -4079,17 +4141,13 @@ const enBugReports = {
     },
     consent: {
       title: "Before sending",
-      understandTitle: "Share this report and the selected diagnostics",
       understandSubtitle: "Report text is public. Diagnostic attachments are sent privately to Happier maintainers. Session logs can include conversation excerpts.",
     },
     validation: {
       titleTooShort: ({ min }: { min: number }) => `Title must be at least ${min} characters.`,
       summaryTooShort: ({ min }: { min: number }) => `Summary must be at least ${min} characters.`,
-      privacyRequired: 'Privacy consent is required when including diagnostics.',
       missingTitle: 'Missing title',
       incompleteReport: 'Incomplete report',
-      privacyRequiredTitle: 'Privacy consent required',
-      privacyRequiredMessage: 'Please confirm the privacy notice to include diagnostics and logs.',
     },
     submit: {
       requiredFieldsHint: 'Complete the required fields to enable submission.',
@@ -4483,6 +4541,8 @@ const enSettings = {
   permissionsSubtitle: 'Permission mode and approval behavior',
   filesSourceControl: 'Files & source control',
   filesSourceControlSubtitle: 'Editor, diffs, and source control integration',
+  reviews: 'Reviews',
+  reviewsSubtitle: 'How AI explains changes to you, and how reviews are scored.',
   workspaces: 'Workspaces',
   workspacesSubtitle: 'Manage linked workspaces, locations, and checkouts',
 
@@ -4769,6 +4829,7 @@ const enSettings = {
       tokenLabel: 'Token',
     },
     missingHostname: 'Enter a hostname to continue.',
+    missingUpstreamUrl: 'Enter an Upstream URL to continue.',
   },
   systemTaskStepPrepare: 'Prepare task',
   systemTaskStepInstallRuntime: 'Install runtime',
@@ -4812,9 +4873,11 @@ const enSettings = {
   whatsNewSubtitle: 'See the latest updates and improvements',
   takeTour: 'Take the tour',
   takeTourSubtitle: 'What Happier can do, in a few cards',
+  takeTourFailed: 'The tour couldn’t load',
   reportIssue: 'Report an issue',
   privacyPolicy: 'Privacy policy',
   termsOfService: 'Terms of service',
+  cloudStatus: 'Happier Cloud status',
   rateUs: 'Rate Happier',
   rateUsSubtitle: 'If you enjoy the app, a quick rating helps us a lot',
   eula: 'EULA',
@@ -4875,6 +4938,7 @@ const enSettings = {
   mcpServersBindingTargetMachineTitle: 'Machine',
   mcpServersValidationFailed: 'MCP server settings are invalid.',
   mcpServersServerNotFound: 'Server not found.',
+  mcpServersOtherHome: 'This MCP server belongs to another Home. Switch to that Home to see its tools and settings.',
   mcpServersAddBinding: 'Add binding',
   mcpServersAddBindingSubtitle: 'Enable this server for machines or workspaces',
   mcpServersSaveDisabledSubtitle: 'No changes to save.',
@@ -5095,7 +5159,7 @@ const enDiagnosis = {
     error: ({ error }: { error: string }) => `${error}`,
   },
   machine: {
-    invalidDoctorSnapshot: 'Machine returned an invalid doctor snapshot',
+    checkFailed: "Couldn’t check right now",
   },
   machineRuns: {
     none: 'No online machines available',
@@ -5275,6 +5339,7 @@ const enConnectedServices = {
         'The session could not save the new authentication selection. Try again after the session finishes syncing.',
       restartFailed:
         'The session could not be restarted with the new authentication selection. Stop the session and try again.',
+      newSessionRequired: 'Start a new Session to change the connected account on this computer.',
       restartDisallowedByExecutionPolicy:
         'This Session runs in your terminal and still uses the previous account. Exit it there, then resume it to use the new one.',
       hotApplyFailed:
@@ -5333,6 +5398,7 @@ const enConnectedServices = {
       'This action needs a fresh account pool version. Refresh the account list and try again.',
     groupNotFound:
       'This account pool no longer exists. Refresh the account list and try again.',
+    groupMemberAccountRequired: 'Only an account can be added to a pool.',
     groupMemberNotFound:
       'This account is no longer a member of the pool. Refresh the account list and try again.',
     profileNotFound:
@@ -5360,6 +5426,8 @@ const enConnectedServices = {
     httpQuotaUnauthorized: "The quota endpoint refused access. Check this account’s bearer token or Saved Secret.",
     httpQuotaTemporarilyUnavailable: "The quota endpoint is temporarily unavailable.",
     httpQuotaHttpFailure: "The quota endpoint returned an HTTP error.",
+    neonNoOrganization: "This key reaches no Neon organization. Create the key in the organization you want to use.",
+    neonOrganizationSelectionRequired: ({ organizations }: { organizations: string }) => `This key reaches several Neon organizations: ${organizations}. Enter the ID of the one to use.`,
     quotaOwnershipUnproven: ({ accounts }: { accounts?: string }) => accounts ? `Couldn't confirm ownership of ${accounts}, so their limits and switching order are held back.` : 'Couldn’t confirm account ownership, so limits and the switching order are held back.',
     quotaRefreshRetryAt: ({ error, time }: { error: string; time: string }) => `${error} Try again after ${time}.`,
     requestFailedWithStatus: ({ status }: { status: number }) =>
@@ -5408,6 +5476,8 @@ const enConnectedServices = {
     catalogDefaultsUnavailable: "Happier couldn’t load the default Connected Accounts. Refresh Connected Accounts, then try this action again.",
     accountSaveUnavailable:
       'Happier could not save or read the account state. Check the Home connection, then refresh this page and review the account before continuing.',
+    signInDeviceUnavailable: "This device can't complete this sign-in for this Home.",
+    signInNeedsEncryption: "On Happier Cloud, this sign-in needs end-to-end encryption. Turn it on in your Account settings, then try again.",
     signInLoadFailed: ({ service }: { service: string }) => `Couldn’t load ${service}’s sign-in. Try again.`,
   },
   diagnostics: {
@@ -5603,6 +5673,7 @@ const enConnectedServices = {
   account: {
     configurationTitle: 'Account settings',
     configurationUpdatedTitle: 'Account settings updated',
+    configurationSignInAgain: 'After saving, sign in to this account again. It can’t be used until then.',
     configurationInvalid:
       'Check what you entered. An address starts with https:// and contains no path or password.',
     configurationRefreshApplied:
@@ -6070,6 +6141,7 @@ const enConnectedServices = {
     nativeAuthTitle: 'Its own sign-in',
     requesterAccountTitle: 'Each person’s own account',
     requesterAccountSubtitle: 'The one they connected, or the agent’s own sign-in',
+    automaticTitle: 'Automatic',
     nativeAuthSubtitle: 'Use the sign-in already on this machine',
     groupSubtitle: 'Use a connected account pool',
     groupReadySubtitle: 'Use the active member, with fallback available',
@@ -6092,6 +6164,9 @@ const enAttachments = {
     noClipboardImageBody: 'Copy an image, then paste it as an attachment.',
     sourceMissingBody: 'The source file is missing. Remove this attachment and re-attach the file.',
     uploadGoneBody: 'The uploaded file is no longer on that computer. Send again to upload it once more.',
+    homePictureInvalid: 'This picture could not be uploaded. Check its file type and size.',
+    homePictureUploadUnavailable: 'Picture upload is unavailable. Try again or send without the picture.',
+    homePictureEncryptionMismatch: 'An end-to-end encrypted Session cannot receive pictures for Cursor on this Home.',
     recoveryFailedBody: 'Draft attachments could not be restored. Your saved data has been kept. Re-open the draft when storage is available.',
   },
   upload: {
@@ -6313,6 +6388,9 @@ const enSettingsSourceControl = {
       referenceLinks:
         'Editing as raw text because this file contains reference-style links.',
       footnotes: 'Editing as raw text because this file contains footnotes.',
+      pipeTables: 'Editing as raw text because this file contains a Markdown table.',
+      images: 'Editing as raw text because this file contains a Markdown image.',
+      unsupportedFormatting: 'Editing as raw text because the Rich editor would change some formatting.',
       htmlOrJsx: 'Editing as raw text because this file contains HTML or JSX.',
     },
   },
@@ -6611,7 +6689,6 @@ const enSettingsPets = {
     makeCompanion: "Make it my companion",
     couldntAdd: ({ name, reason, source }: { name: string; reason: string; source: string }) => `Happier couldn't add ${name}: ${reason}. ${name} stays on ${source}.`,
     checkFailed: "its sheet failed the pet check",
-    libraryFull: ({ name, limit }: { name: string; limit: number }) => `Your account holds ${limit} pets, the most it can. Remove one to add ${name}.`,
     openSettingsPets: "Open Settings › Pets",
     syncOff: "Adding pets needs pet sync. Turn it on in Settings › Features.",
     openFeatures: "Open Settings › Features",
@@ -6682,6 +6759,7 @@ const enSettingsPets = {
   detectCodexPetsSubtitle: 'Look for compatible pets in local Codex homes.',
   detectedCodexPetsTileSubtitle:
     'Found in Codex and ready to join this device.',
+  detectedCodexPetsPartialTitle: 'Codex pet scan incomplete. Run detection again to retry.',
   detectedCodexPetsEmptyTitle: 'No Codex pets found',
   detectedCodexPetsEmptySubtitle:
     'Create one in Codex, then run detection again.',
@@ -6955,8 +7033,8 @@ const enSettingsNotifications = {
   pushTroubleshooting: {
     remoteTest: {
       title: "Send a remote test",
-      subtitle: "Send a real push through this Home. This checks delivery plumbing, not alert, mute, quiet-hour or enrollment settings.",
-      notRegistered: "Register this phone’s token, then try again.",
+      subtitle: "Sends a real notification to this phone.",
+      notRegistered: "Set up this phone first, then try again.",
       accepted: "The push service accepted the test. This does not confirm that your phone received or displayed it. Check your notifications.",
       rejected: "The push service did not confirm acceptance. Check your notifications and registration before trying again.",
       invalidCredentials: "The push provider rejected this app’s credentials. Check APNs or FCM configuration.",
@@ -7470,8 +7548,7 @@ const enSettingsProviders = {
     preview: 'Review changes',
     previewDescription: 'Validate this exact mapping without changing settings',
     confirm: 'Create provider connection',
-    confirmDescription:
-      'Apply the reviewed mapping atomically and keep the remaining launch preferences',
+    confirmDescription: 'Use these choices and keep the rest.',
     reviewAction: 'Review provider migration',
     reviewActionDescription:
       'Move legacy endpoint and model settings into a provider connection',
@@ -7565,6 +7642,7 @@ const enSettingsProviders = {
     deleteTitle: 'Remove provider',
     deleteDescription:
       'Existing sessions keep their history, but cannot resume with this provider.',
+    deleteKeyStays: 'Its key stays in your Secrets.',
     advancedTitle: 'Advanced',
     endpointDefault: 'Default endpoint',
     endpointMachine: 'Endpoint on this machine',
@@ -7584,6 +7662,7 @@ const enSettingsProviders = {
     advancedSetup: 'Advanced setup',
     advancedSetupEnabled:
       'Configure multiple API styles, headers, and safe model-list probes',
+    advancedSetupRequired: 'Simple setup needs one endpoint and allows at most one model list path and no extra headers.',
     advancedSetupDisabled: 'Use one common compatible endpoint',
     endpointEnabled: 'Use this API style',
     endpointEnabledDescription: 'Expose this endpoint to compatible agents',
@@ -7629,6 +7708,7 @@ const enSettingsProviders = {
     namePlaceholder: 'Company gateway',
     baseUrl: 'Base URL',
     baseUrlPlaceholder: 'https://gateway.example.com/v1',
+    baseUrlInvalid: 'Enter a full address, starting with https:// or http://.',
     modelsPath: 'Models path',
     modelsPathPlaceholder: '/v1/models',
     credentialsTitle: 'Credentials',
@@ -7636,7 +7716,7 @@ const enSettingsProviders = {
       'Paste the key below; it is kept as a Saved Secret. Never put an API key in the URL or headers.',
     requiresApiKey: 'Requires an API key',
     requiresApiKeyYes: 'Use a Saved Secret for requests',
-    requiresApiKeyNo: 'Connect without credentials',
+    requiresApiKeyNo: 'Connect without credentials', claudeSignInWithAddress: 'Claude needs an existing Claude sign-in to use this address without an API key.',
     apiKey: 'API key',
     apiKeyDescription: 'Choose or create a Saved Secret',
     apiKeyOptionalDescription:
@@ -7664,6 +7744,7 @@ const enSettingsProviders = {
     enableAfterSaving: 'Enable this provider',
     enableOnCurrentMachine: 'Enable only on this machine after saving',
     enableAccountWide: 'Enable after saving',
+    endpointSaved: 'Endpoint saved',
     localAddressTitle: 'Local address',
     localAddressDescription: ({
       machine,
@@ -7684,6 +7765,9 @@ const enSettingsProviders = {
       'Discard this provider draft? Keys you saved stay in Secrets.',
   },
   errors: {
+    gatewayMachineOfflineTitle: "The gateway's computer is offline",
+    gatewayMachineOfflineDescription: "This gateway runs on another computer, and that one is offline. Start it, or choose another computer in the gateway's settings.",
+    secretNotSharedDescription: "This Saved Secret is no longer shared with you. Ask its owner to share it again, or choose another Saved Secret.",
     secretMissingTitle: 'API key needed',
     machineOfflineTitle: 'This machine is offline',
     machineOfflineDescription: 'Providers are checked on a machine. Choose another machine or start it, then try again.',
@@ -7693,7 +7777,7 @@ const enSettingsProviders = {
     runCredentialRequiredDescription: 'This Run cannot inherit the Session’s direct credential. Select a Team credential for the Run.',
     pluginRuntimeUnavailableTitle: "Machine plugin runtime unavailable",
     pluginRuntimeUnavailableDescription: "Check the Happier daemon log on the selected machine, then try again.",
-    saveFailedTitle: "The server couldn’t save this provider", saveFailedDescription: "Your changes are kept. Try saving again.", restrictedMachineSavedConnectionDescription: "A Restricted Machine can’t use your Account sign-in to check this saved connection, so choose a Machine with Full access.", ownComputerNeededDescription: "The models of your AI accounts are listed by one of your own computers. Turn one on, then try again.", ownMachineRequiredDescription: "This Provider’s sign-in isn’t sent to a computer that has Restricted access or belongs to somebody else. Choose one of your own computers with Full access.", hostNotFoundDescription: "The address's host name can't be found. Check the Base URL.", secretMissingDescription:
+    saveFailedTitle: "The server couldn’t save this provider", saveFailedDescription: "Your changes are kept. Try saving again.", restrictedMachineSavedConnectionDescription: "A Restricted Machine can’t use your Account sign-in to check this saved connection, so choose a Machine with Full access.", encryptedProviderOnSharedMachine: "An encrypted Account can’t use this Provider on someone else’s machine.", ownComputerNeededDescription: "The models of your AI accounts are listed by one of your own computers. Turn one on, then try again.", ownMachineRequiredDescription: "This Provider’s sign-in isn’t sent to a computer that has Restricted access or belongs to somebody else. Choose one of your own computers with Full access.", hostNotFoundDescription: "The address's host name can't be found. Check the Base URL.", secretMissingDescription:
       'Choose a Saved Secret before enabling this provider.',
     notEnabledOnMachineTitle: 'Not enabled on this machine',
     notEnabledOnMachineDescription:
@@ -7717,7 +7801,7 @@ const enSettingsProviders = {
       'This change may have been applied, but Happier could not confirm the result. Review the current settings before changing it again.',
     notFoundTitle: 'Provider not found',
     notFoundDescription:
-      'This provider was removed. Choose another provider or model.',
+      "This provider connection isn't available to your Account. It may be private to another Account. Choose another provider or model.",
     connectionChangedTitle: 'Provider connection changed',
     connectionChangedDescription:
       'Reload the current provider settings, then try again.',
@@ -7846,6 +7930,11 @@ const enSettingsProviders = {
     generationHelp: ({ model }: { model: string }) => `Settings that apply only to ${model}.`,
     contextWindow: 'Context window',
     reasoningEffortModelDescription: 'The levels this model supports. Leave all off if you are not sure.',
+    imageInput: 'Image input',
+    imageInputDescription: 'Set this to Supported only if this model can receive pictures at this address.',
+    imageInputUnknown: 'Unknown',
+    imageInputSupported: 'Supported',
+    imageInputUnsupported: 'Unsupported',
     contextWindowDescription: 'How many tokens the model can read at once. Some agents, like Kimi, need it.',
     outputAllowance: 'Output allowance',
     outputAllowancePlaceholder: 'Tokens',
@@ -9178,8 +9267,6 @@ const enSettingsFeatures = {
   pickerSearchSubtitle: 'Show a search field in machine and path pickers',
   machinePickerSearch: 'Machine search',
   machinePickerSearchSubtitle: 'Show a search field in machine pickers',
-  pathPickerSearch: 'Path search',
-  pathPickerSearchSubtitle: 'Show a search field in path pickers',
 };
 
 const enErrors = {
@@ -9195,8 +9282,9 @@ const enErrors = {
   requesterCredentialDisclosureRequired: "Setting up a Sync to, or moving a Service to, a machine that belongs to another person isn’t available yet. Nothing was sent.",
   requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `What you saved in your Account can't be opened on ${machine}. Try it on your own computer.`,
   requesterReadmissionRequired: "Request approval again from your device to refresh your Account credentials.",
-  dataViewQueryFailed: "The database couldn’t run the query. Check the saved query and its columns.",
+  dataViewQueryFailed: "The database refused the query. Check the saved query, its columns and what the saved login may read.",
   heartbeatPluginWebhooksDisabled: "Plugin webhooks are off on this Home. A Home owner can turn them on in Home settings, under Features.",
+  unsplashNotConfigured: "Unsplash isn’t configured on this Home.",
   /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */
   envelopeRefusal: {
       authorization: "This machine couldn’t confirm that your Home approved this request, so nothing ran.",
@@ -9207,26 +9295,34 @@ const enErrors = {
   sessionHeldByManager: "The Session that manages this one stopped it. The message waits until that Session resumes it.",
   custodianOnly: "Only this machine’s owner can do this here.",
   actionTargetUnavailable: 'The selected target is unavailable.',
+  actionClientSurfaceUnavailable: 'No Happier window was available to carry out this action.',
   sessionNotSelected: 'Choose a Session first.',
+  sessionNotRunning: 'This Session isn’t running. Resume it to continue.',
   sessionRunnerUnavailable: 'This Session isn’t ready right now, so nothing was changed. Try again in a moment.',
   unreadableReply: 'Happier couldn’t read the reply it got back. Try again.',
   workspaceUnavailableOnMachine: 'The project’s folder isn’t available on that Machine. Check that the folder is still there, then try again.',
   serverError: "The Home couldn’t do this just now. Try again in a moment.",
   unknownError: 'An unknown error occurred',
   connectionTimeout: 'Connection timed out',
+  recoveryKeyDoesNotOpenAccount: "This recovery key doesn't open this Account. If you made a new one, use the newest.",
   authenticationFailed: 'Authentication failed',
   permissionDenied: 'Permission denied',
+  planWriteRefused: "Refused by Plan",
+  readOnlyWriteRefused: "Refused by Read only",
+  planWriteRefusedDetails: "Plan refused this write. Exit Plan in the Mode picker to allow writes.",
+  readOnlyWriteRefusedDetails: "Read only refused this write. Change Permissions to allow writes.",
   clientRequired: 'Open this action on a signed-in device, then retry.',
   workflowAuthorshipRequired: "Happier can't confirm that you saved this Workflow. Copy it (Copy to → Yours) and use the copy.",
   workflowTriggerTargetSaveRequired: "Open the Trigger and save it.",
   workflowPreviewSaveRequired: "Open the Environment and change a Previews setting, for example turn Previews off and on.",
   environmentAuthorshipRequired: "Happier can't confirm that you saved this Environment. Create it again.",
+  domainAuthorshipRequired: "Happier can't confirm that you saved this Domain. Add it again from Domains.",
   presetAuthorshipRequired: "Happier can't confirm that you saved this Preset. Open it and save it once.",
   pluginArchiveAuthorshipRequired: "Happier can't confirm that you published this plugin archive. Publish it again from your updated device.",
   savedContentAuthorshipUpdateFirst: ({ recovery }: { recovery: string }) => `Finish updating this device first. ${recovery}`,
   apiTokenEncryptedContentRefusal: API_TOKEN_ENCRYPTED_CONTENT_REFUSAL,
   accountUpgradeRequired: "Finish upgrading your Account’s encryption before starting on another person’s Machine.",
-  teamPresetEncryptedAccount: "This Team’s cloud computers can’t be started from an encrypted account yet. Choose one of your own computers, or a computer someone shared with you.",
+  teamPresetEncryptedAccount: "This preset uses a computer managed by another account. For an encrypted session, choose your own computer or one shared with you.",
   presetNeedsManagingComputer: "No computer manages this preset, so it can’t be started from here. Choose one of your own computers to manage it.",
   teamPresetWithoutOwnComputer: "This preset runs on a computer that isn’t shared with you. Choose a preset with its own cloud computer, or ask for access to that computer.",
   presetCloudAccountMissing: "This preset has no cloud account connected, so it can’t create a computer. Connect one in the preset, or ask whoever manages it.",
@@ -9237,23 +9333,30 @@ const enErrors = {
   machineKeyPending: "Access is waiting for this Machine’s encryption key. The owner’s Happier can deliver it when they’re online.",
   machineShareSyncPending: "This computer is still receiving its share. Try again in a moment.",
   machineOwnerShareRequired: ({ owner }: { owner: string | null }) => owner ? `${owner} has to share this computer with you first.` : "The owner has to share this computer with you first.",
-  machineOwnerShareWriteIncomplete: "Not finished, press Share again",
+  machineOwnerShareWriteIncomplete: "Not finished, try again",
   machineOwnerShareAgain: "Share again",
   sessionOnOthersMachineUnavailable: "Not available: this computer doesn’t have your sign-in",
   stoppedSessionOnOthersMachine: "This session runs without your sign-in. If it has stopped, send a message to continue.",
   apiTokenPresentUserRefusal: API_TOKEN_PRESENT_USER_REFUSAL,
+  thinkingLevelNotOffered: "This model doesn’t offer that Thinking level. Choose another one.",
   secretSaveClientRequired: 'Open this action on a signed-in device with this account’s encryption keys, then retry saving the secret.',
   workspaceSyncClientRequired: 'Start this Sync from the Happier app or your own computer.',
   secretUseClientRequired: 'Open this action on a signed-in device with this account’s encryption keys, then retry using the secret.',
   rolePolicyUnenforceable: "This Agent can’t be limited to reading files. Choose another Agent.",
   machineAdminAccessRequired: 'Set up administrator access for this machine, then try adding the domain again.',
   machineNetworkReviewRequired: "Review this machine’s Network settings, then try adding the domain again.",
+  machineChangeInProgress: "Another change is still running on this Machine or waiting for its administrator password. Finish or stop it in Activity, then try again.",
   machineManagedCliUnavailable: "Install or update Happier on this machine, then try adding the domain again.",
   machineNativeProtocolInvalid: "This machine’s elevated helper returned an invalid or missing response. Update or repair its managed Happier CLI, then retry.",
   machineNativeCheckUnavailable: "A native prerequisite could not be checked. Review this machine’s setup diagnostics, resolve the unavailable prerequisite, then retry.",
   machineComposeDockerToolUnavailable: "To list Compose services, install Docker on this Machine and make it available on the Happier daemon’s PATH.",
   machineSystemdToolUnavailable: "If this Machine uses systemd, make systemctl available on the Happier daemon’s PATH.",
   machineNativeCheckUnsupported: "A native prerequisite is unsupported on this machine. Review its setup diagnostics and choose a supported setup before retrying.",
+  nativePluginStartFailed: "A plugin couldn’t start.",
+  nativePluginUnavailable: "A plugin is unavailable on this machine.",
+  nativePluginUnsupported: "A plugin doesn’t support this operation.",
+  nativePluginRetired: "A plugin is no longer available. Try again.",
+  nativePluginResponseMismatch: "A plugin returned information that didn’t match the request.",
   machineNativeEffectFailed: "The elevated native operation failed. Review this machine’s setup diagnostics, resolve the reported failure, then retry.",
   permissionDeniedReadOnlyMode:
     'Denied by Read Only mode (write actions are denied).',
@@ -9267,14 +9370,18 @@ const enErrors = {
   machineOperationUnsupported: "The selected machine doesn’t support this action. Choose another machine.",
   restrictedMachineOperationUnsupportedNamed: ({ machine }: { machine: string }) => `Not available on a Restricted Machine. ${machine} doesn't get your Account key, which this needs.`,
   restrictedMachineOperationUnsupported: "Not available on this Machine. It's Restricted.",
-  signupDisabled:
-    'This Home has new account sign-ups disabled. Sign in with an existing account, or ask the Home admin to enable sign-ups.',
+  signupDisabled: "New Accounts aren’t open on this Home. Sign in with an Account you have, ask its owner for an invitation, or run your own Home.",
+  signupNotOpenYet: "New Accounts aren’t open here yet. You can run your own Home today.",
   accountDisabled: ({ home }: { home: string }) =>
     `This account is disabled on ${home}, or it is being deleted. If it is disabled, a Home administrator can re-enable it.`,
   recoveryKeyAccountNotFound: ({ home }: { home: string }) => `No Account on ${home} uses this recovery key. Check the key, or that this is the right Home.`,
   homeIdentityMismatch: ({ home }: { home: string }) =>
     `${home} answered as a different Home than the one saved here. Nothing was signed in. Check the address, or add that Home as a new one.`,
+  privateHomeHttpNotice: "This address isn't encrypted. Others in this network could read along, including your sign-in.",
+  homeUseSavedHttpsAddress: ({ address }: { address: string }) => `Use this Home’s saved HTTPS address, ${address}.`,
   homeAddressMismatchTitle: 'Is this the right Home?',
+  homeMainAddressChangedBody: ({ saved, reached, claimed }: { saved: string; reached: string; claimed: string }) =>
+    `This Home was saved at ${saved}. You reached it at ${reached}, and it now says its main address is ${claimed}. Continue only if you recognize these addresses as the same Home.`,
   homeAddressMismatchBody: ({
     claimed,
     reached,
@@ -9283,6 +9390,8 @@ const enErrors = {
     reached: string;
   }) =>
     `You reached this Home at ${reached}, but it says its address is ${claimed}. Continue only if you recognise both addresses as the same Home.`,
+  homeFirstContactAddressBody: ({ claimed, reached }: { claimed: string; reached: string }) =>
+      `You opened this Home at ${reached}. It gives its address as ${claimed}. Continue only if both lead to the Home you want to sign in to.`,
   homeAddressNotConfirmed: ({ home }: { home: string }) =>
     `Sign-in to ${home} stopped because its address was not confirmed.`,
   failedToForkSession: 'Failed to fork session',
@@ -9299,10 +9408,15 @@ const enErrors = {
   pluginCodeUnreadableOpenSecurity: "Plugin code isn’t available to your separate user. Open this Machine’s Security page and run separate-user setup, then restart Happier on the Machine and try again.",
   requesterSessionCustodyUnavailable: "This session’s requester access could not be restored. Reopen it from the original Account or ask a Machine manager to check access.",
   reviewedFormChanged: 'Nothing was sent, because the form changed after you were asked. The Agent has to ask again.',
+  browserSelectorAmbiguous: 'More than one visible element matches. Which one did you mean?',
+  browserFieldValueRejected: 'The page didn’t accept what was entered in that field.',
+  browserPageBusy: 'The page is still busy with something else. Try again in a moment.',
   personHadControl: 'A person had control, so the Agent stopped. Hand control back, then ask it to try again.',
+  agentMustLookAgain: 'The Agent has to look at the page again before it can act there. Ask it to try again.',
   agentIsolationUnavailable:
     'Agent isolation isn’t ready on this machine. Ask the machine owner to check its setup, then try again.',
   tryAgain: 'Please try again',
+  questionAnswerMismatch: 'The answer doesn’t match the question or its choices, so it wasn’t sent.',
   permissionAnswerUnconfirmed: 'Answer sent, but we couldn’t confirm it arrived. This clears once the agent settles the request.',
   permissionCheckAgain: 'Check again',
   permissionCheckAgainFailed: 'We couldn’t check just now, so the answer is still unconfirmed. Try again in a moment.',
@@ -9372,6 +9486,14 @@ const enErrors = {
   failedToRemoveFriend: 'Failed to remove friend',
   searchFailed: 'Search failed. Please try again.',
   scmNothingToCommit: "Nothing to commit.",
+  scmSshHostUnknownNamed: ({ host }: { host: string }) => `This Machine doesn’t recognize the SSH host ${host}.`,
+  scmSshHostUnknown: 'This Machine doesn’t recognize the SSH host.',
+  scmSshHostUnknownCommand: ({ command }: { command: string }) => `In Happier’s Terminal on that Machine, run ${command} once and verify the host’s fingerprint before confirming it, or use the HTTPS address.`,
+  scmSshHostUnknownHint: 'Connect once from Happier’s Terminal on that Machine and verify the host’s fingerprint before confirming it, or use the HTTPS address.',
+  scmSshHostChangedNamed: ({ host }: { host: string }) => `The SSH host key for ${host} differs from the saved key.`,
+  scmSshHostChanged: 'The SSH host key differs from the saved key.',
+  scmSshHostChangedHint: 'Verify the host’s fingerprint with its administrator or published documentation before reconnecting.',
+  scmSshKeyRejected: 'Check that an SSH key with access to this repository is available to Git on that Machine, then try again.',
   scmCommitIdentityRequired: 'Git doesn’t know who you are on this Machine. Set user.name and user.email for this repository or on this Machine, then commit again.',
   scmOutcomeUnknown: 'Happier couldn’t confirm whether this finished. Refresh and check before trying again.',
   scmMessageOutcomeUnknown: 'Happier couldn’t confirm your message was sent. Your draft is kept. Check the conversation before sending it again.',
@@ -9532,6 +9654,28 @@ const enNewSession = {
     recent: 'Recent',
     noMatches: 'No matches',
     fromComposer: 'From your composer',
+    startsWith: 'It starts with',
+    startedWith: 'Started with',
+    startedWithHint: 'These counted when it started. A change in the project counts from the next start.',
+    source: {
+      yours: 'Your choice',
+      yourDefault: 'Your default',
+      yourUsual: 'Your usual choice',
+      named: ({ name }: { name: string }) => `From ${name}`,
+      preset: 'From the preset',
+      project: 'From the project',
+      team: 'From the team',
+      group: 'From the group',
+      machine: 'From the machine',
+      home: 'From the Home',
+      policy: 'Set by the organization',
+      role: 'From the role',
+      crew: 'From the crew',
+      parent: 'From the session that started it',
+      workflow: 'From the workflow',
+      automation: 'From the automation',
+      bot: 'From the bot',
+    },
     sets: 'Sets',
     editAll: 'Edit presets, crews and roles',
     default: 'Default',
@@ -9632,6 +9776,7 @@ const enNewSession = {
     accountRequired: "No account is chosen for this Agent in the cloud.",
     unavailable: 'Starting a new Cloud Session is unavailable for this Agent.',
     vendorControl: 'Manage this turn in the Agent’s Cloud service.',
+    stopInProvider: ({ agent }: { agent: string }) => `Happier can’t stop this turn, but you can stop it in ${agent}.`,
   },
   codexCloud: {
     provider: 'Codex Cloud',
@@ -9719,8 +9864,11 @@ const enNewSession = {
   title: 'Start New Session',
   crewStart: {
     search: "Search presets, roles and crews",
+    leadStarts: ({ lead, names }: { lead: string; names: string }) => `${lead} starts ${names}`,
+    leadWith: ({ lead, names }: { lead: string; names: string }) => `${lead} with ${names}`,
+    talkToLead: ({ lead }: { lead: string }) => `You talk to ${lead}. It starts the others when it needs them.`,
     keepRunningAsBot: "Keep running as a Bot",
-    wholeHomeFolder: ({ name, count }: { name: string; count: number }) => `${name}: ${count} agents will work in your whole home folder.`,
+    wholeHomeFolder: ({ count }: { count: number }) => `${count} agents will work in your whole home folder.`,
     botDescription: "The lead stays on with a name and a face",
     useCrew: "Use crew",
     project: "This project",
@@ -9740,7 +9888,7 @@ const enNewSession = {
   },
   selectAiProfileTitle: 'Choose a preset',
   selectAiProfileDescription:
-    'A preset applies environment variables and defaults to this session.',
+    'Choose a preset, a crew or a role. It sets how this session works.',
   changeProfile: 'Change Preset',
   aiBackendSelectedByProfile:
     'Your preset sets the agent. To change it, choose a different preset.',
@@ -9759,6 +9907,8 @@ const enNewSession = {
   selectWorkingDirectoryTitle: 'Choose a folder',
   /** An empty composer opened from an item names it. */
   seededInputPlaceholder: ({ subject }: { subject: string }) => `Ask about “${subject}”, or say what to do…`,
+  taskInstructionsDefault: 'Do this and show me what came out.',
+  taskInputPlaceholder: ({ agent }: { agent: string }) => `What should ${agent} do with this task?`,
   recipeComposerTitle: "Where should it run?",
   recipeComposerMachineNotReady: "Offline or not set up for sessions right now. The recipe keeps this Machine.",
   recipeComposerNoEligibleAgents: "No eligible agents can run on this Machine.",
@@ -9857,6 +10007,9 @@ const enNewSession = {
   startSecretLinkedToVault: ({ name }: { name: string }) => `${name} is linked to a vault, which can’t be read on this computer. Save the value itself in Secrets, or start on another computer of your own.`,
   startSecretNotShareable: ({ name }: { name: string }) => `The saved secret for ${name} can’t be sent to this computer. In Secrets, save a secret you own as Shared, then select it.`,
   startSecretUnavailable: ({ name }: { name: string }) => `The saved secret for ${name} isn’t available. Choose another one and start again.`,
+  startPresetProgramMissing: ({ presetName, path }: { presetName: string; path?: string }) =>
+    path ? `The program path ${path} in Preset “${presetName}” doesn’t exist.` : `The program path in Preset “${presetName}” doesn’t exist.`,
+  startPresetSecretMissing: ({ presetName, requirementName }: { presetName: string; requirementName: string }) => `Select a saved secret for ${requirementName} in the “${presetName}” preset, then start again.`,
   startPresetAccountsConflict: 'This Preset names two accounts for an Agent that uses one at a time. Keep one of them in the Preset.',
   startRoleUnavailable: 'This Role is no longer available. Choose another one in Start as.',
   startNewSessionInFolder: 'New session here',
@@ -10063,6 +10216,7 @@ const enNewSession = {
     // matters for screen-reader correctness.
     openFolderLabel: 'Show folder contents',
     emptyNewFolder: 'No matching folder. Press ↵ to use the path as typed.',
+    emptyNewFolderTouch: 'No matching folder. You can use the path as typed.',
     typedPathOnly: "Uses the path as typed.",
     favoriteAdd: 'Add to favorites',
     favoriteRemove: 'Remove from favorites',
@@ -10136,6 +10290,7 @@ const enNewSession = {
       useSuggested: ({ name }: { name: string }) =>
         `Use suggested name: ${name}`,
       createNamed: ({ name }: { name: string }) => `Create worktree: ${name}`,
+      useBranch: ({ branch }: { branch: string }) => `Use existing branch: ${branch}`,
       customHint: 'Or type a name above for a custom worktree',
     },
     reuseOrCreate: {
@@ -10240,7 +10395,10 @@ const enSessionHistory = {
 
 const enSessionHandoff = {
   sheetSubtitle: ({ session, machine }: { session: string; machine: string }) => `${session} · now on ${machine}`,
-  goesOnFromRecap: ({ machine }: { machine: string }) => `The agent goes on from a recap on ${machine}. All messages stay in this session; files aren’t copied.`,
+  goesOnFromRecap: ({ machine }: { machine: string }) => `The agent goes on from a recap on ${machine}. All messages stay in this session. Your files and changes stay in their original folder.`,
+  goesOnFromRecapWithFiles: ({ machine }: { machine: string }) => `The agent goes on from a recap on ${machine}. All messages stay in this session.`,
+  keepOpenForFileMove: "Keep Happier open until the move is done.",
+  keepOpenForCopyOnce: "Keep Happier open until the move is done, and remember that Copy once can leave last-second file changes behind.",
   route: ({ session, source, machine }: { session: string; source: string; machine: string }) => `${session} · ${source} → ${machine}`,
   routeToNewMachine: ({ session, source, machine }: { session: string; source: string; machine: string }) => `${session} · ${source} → new ${machine}`,
   managedTarget: {
@@ -10252,7 +10410,7 @@ const enSessionHandoff = {
     subtitle: "Copies this session's conversation history to the other machine. Turn off if it's already there.",
     checking: "Checking both machines for support…",
     updateRequired: "Update Happier on both machines to turn this off.",
-    sessionMissing: "This session's conversation history isn't on the target machine. Turn on “Transfer session data” and try again.",
+    resumeWithTransfer: "Turn on “Transfer session data” and try again.",
     workspaceRequiresTransfer: "Turn on “Transfer session data” to copy or sync workspace files.",
     alwaysOnForNewMachine: "Always on for a new machine: it has nothing to resume from.",
   },
@@ -10260,8 +10418,9 @@ const enSessionHandoff = {
     'Checking the destination before starting. Your choices are saved here.',
   targetApproval: {
     title: 'What happens at the destination',
-    sourceLabel: 'Moving from',
-    destinationLabel: 'Moving to',
+    sourceLabel: 'Source',
+    destinationLabel: 'Destination',
+    destinationMachineLabel: 'Destination machine',
     modeLabel: 'Sync mode',
     replaceTarget: ({ machine, path }: { machine: string; path: string }) =>
       `Files already in ${path} on ${machine} will be replaced by this workspace.`,
@@ -10309,6 +10468,7 @@ const enSessionHandoff = {
     message: 'The handoff could not be completed. You can retry the transfer.',
     targetRequiresSandboxPreset: 'This machine runs new sessions in a sandbox. Hand off to a sandbox preset.',
     targetAgentVersion: "The agent on this machine has another version that can't open this conversation. Use the same version on both machines.",
+    transferStartedBeforeUpdate: 'This transfer was started before the update. Start it again from the original Session.',
     accountEncryptionModeMismatch: "This session uses a different encryption mode from your account. Start a new session on the other computer to continue with your account’s current encryption setting.",
     guestAgent: "This agent's sessions can only be moved from and to your own machine.",
     nothingMoved: "Nothing moved. Your session is still running where it was.",
@@ -10322,12 +10482,16 @@ const enSessionHandoff = {
       'Some files synchronized, but the next linked workspace needs attention. The session did not resume on the target. Open details to see the blocked link.',
   },
   cancelled: {
+    cleanupUnconfirmed: "The handoff was cancelled. Some files may still be on the other computer.",
+    tooLate: "The session is starting on the other computer. The handoff can no longer be stopped.",
     title: 'Session handoff cancelled',
     message:
       'The handoff was cancelled before it completed. Nothing else is being transferred.',
   },
   recovery: {
     title: 'Session stopped here before handoff completed',
+    messageAfterSourceExportFailure:
+      "Happier couldn’t export this session. It’s stopped and still on this machine. Continue it here, then try the move again.",
     messageAfterSourceStop:
       'Happier already stopped this session on this machine, but could not finish starting it on the target machine. Restart it here, or keep it stopped while you recover the target machine.',
     restartOnSource: 'Restart on source',
@@ -10408,8 +10572,11 @@ const enSession = {
     newDividerA11y: "New messages",
     workedFor: ({ duration }: { duration: string }) => `Worked for ${duration}`,
     stoppedAfter: ({ duration }: { duration: string }) => `Stopped after ${duration}`,
+    failedAfter: ({ duration }: { duration: string }) => `Failed after ${duration}`,
     cutOff: "This answer was cut off because the session stopped unexpectedly.",
-    cloudDisconnected: ({ agent }: { agent?: string }) => `Happier only disconnected. This turn goes on at ${agent ?? "the cloud vendor"}. Open this Session again to see the answer when it’s available.`,
+    cloudDisconnected: ({ agent }: { agent?: string }) => `Happier disconnected, but ${agent ?? "the cloud vendor"} may still be working on this turn. Open this Session again to see the answer when it’s available.`,
+    cloudAnswerSaveFailed: ({ agent }: { agent?: string }) => `Happier couldn't save this answer when it arrived. ${agent ?? "The cloud vendor"} still has it. After this Session stops, reopening it can load the answer if you haven't sent anything newer.`,
+    outcomeUnknown: ({ agent }: { agent?: string }) => `The turn’s outcome is unknown. Check in ${agent ?? "the cloud service"}, where you can stop it if it’s still running.`,
   },
   transcriptLines: {
     screenChanged: "Screen changed",
@@ -10528,6 +10695,7 @@ const enSession = {
     noApprovalsSoFar: 'No approvals in the turns loaded so far.',
     noErrors: 'No failed steps in this session.',
     noErrorsSoFar: 'No failed steps in the turns loaded so far.',
+    noQuestions: 'No questions in this Session.',
     machineOffline: ({ machine }: { machine: string }) =>
       `${machine} is offline`,
     sessionOffline: 'This session is offline',
@@ -10577,8 +10745,7 @@ const enSession = {
       set: 'Set goal',
       setTitle: 'Set a goal',
       setSubtitle: 'Give this session a focus so the agent stays on track.',
-      setSubtitleStarts: 'The agent starts on it as soon as you set it.',
-      addBudget: '+ Add a budget limit (optional)',
+      addBudget: 'Add a budget limit (optional)',
       removeBudget: 'Remove budget',
       noUsageYet: 'No usage yet',
       tokensSuffix: ({ count }: { count: string }) => `${count} tokens`,
@@ -10678,7 +10845,7 @@ const enSession = {
       body: 'Happier can wait for the limit to reset and resume this session automatically.',
       waitingTitle: 'Waiting for usage limit reset',
       waitingBody:
-        'Happier will check again when the provider is expected to accept requests.',
+        'Happier will continue automatically when the limit resets.',
       readyTitle: 'Usage limit reset',
       readyBody: 'You can resume this session now.',
       noWaitBody: 'You can resume this session after the limit resets.',
@@ -10727,6 +10894,7 @@ const enSession = {
     },
   },
   pendingActivation: {
+    messageWaitingForResume: 'A message is waiting. Open the session and press Resume.',
     held: { title: "Stopped", body: "A person stopped this session. Your message stays queued until someone resumes it.", managerBody: "The Session that manages this one stopped it. Your message stays queued until that Session resumes it." },
     held_offline: {
       title: ({ machine }: { machine: string }) => `Stopped · resume once ${machine} is back`,
@@ -10748,6 +10916,8 @@ const enSession = {
       title: 'Message queued',
       body: 'It sends when you resume this session.',
     },
+    // Before a message to a colleague's Session is sent. `owner` is null until a name is known.
+    beforeSend: { running: 'Running', wakes: 'Not running. Your message wakes it', wakesUnlessStopped: 'Not running. Your message wakes it, unless someone stopped it', waitsForOwner: ({ owner }: { owner: string | null }) => owner ? `Not running. Your message waits until ${owner} resumes it` : 'Not running. Your message waits until its owner resumes it', wakesIfComputerOn: 'Not running. Your message wakes it if its computer is on and nobody stopped it', held: ({ owner }: { owner: string | null }) => owner ? `Stopped. Your message waits until ${owner} resumes it` : 'Stopped. Your message waits until its owner resumes it', paidByTeam: 'Paid by the Team connection' },
     // A guest's message in a closed Session only its owner may start. `owner` is null until a name is known.
     waiting_for_owner: {
       title: ({ owner }: { owner: string | null }) => owner ? `Waits until ${owner} resumes this session` : 'Waits until its owner resumes this session',
@@ -10819,20 +10989,30 @@ const enSession = {
     unauthorized: "The provider rejected the credential. Update it before sending again.",
   },
   runtimeFailure: {
+    composerAttachmentUnreadable: "Couldn’t read the attachment. Check that you can open it, then try again.",
+    composerAttachmentPluginUnavailable: "Couldn’t read the attachment. Check or update its plugin on the session computer, then try again.",
+    retryAttachment: "Try again",
     outputLimit: 'The agent stopped at its output limit.',
     cursorPaymentMethodRequired: 'Cursor requires a payment method.',
     cursorProviderConnectionReset: 'Cursor lost its connection before finishing the answer. Try again.',
     providerCreditRequired: "The provider refused this for billing. Add credit there, or choose another model.",
     providerCreditExhausted: "This account has used up its credit.",
+    cloudModelUnavailable: ({ agent }: { agent: string }) => `${agent} doesn't offer this model for your account. Choose another one.`,
     providerCreditRecovery: "Add credit, then Resume, or use another account.",
+    openCodeRouteUnavailable: "OpenCode couldn’t use this model or reasoning level. Choose a different model or reasoning level, or check OpenCode’s provider settings.",
     providerPlanEnded: "Check whether your provider plan has ended or a payment is overdue.",
     freeModelsLimit: ({ agent }: { agent: string }) => `The free models have reached their limit. To go on, sign in or add a key for ${agent} in Settings → Agents, or choose another model.`,
     providerRefused: "The provider refused this request. Check what your plan and region allow there, or choose another model.",
+    providerRefusedStatus: ({ status }: { status: number }) => `The provider refused this request (HTTP ${status}). Try another model, or check the provider\u2019s settings.`,
     contentFlagged: "The provider flagged this message as a possible cybersecurity risk.",
-    inputRejected: "This message was not accepted. Change it, then send again.",
+    inputRejected: "This message was not accepted.",
     inputStopped: "Not sent: the turn was stopped",
   },
   startFailure: {
+    mcpStartupTimeout: ({ agent, names }: { agent: string; names: string }) =>
+      `${agent} didn’t start in time while connecting to its tool servers: ${names}. Turn off the one that doesn’t answer, or try again.`,
+    codexRequiredMcpUnavailable: ({ server }: { server: string | null }) =>
+      `Codex couldn't connect to ${server === "happier" ? "Happier's tools" : server ? `the ${server} tool server` : "a required tool server"}, so it didn't start. Try again.`,
     editAndResend: 'Edit and resend',
     continueWithHistory: "Continue with history",
     sendAgain: 'Send again',
@@ -10846,6 +11026,7 @@ const enSession = {
     title: 'Couldn’t start this session',
     modelSelectionRequired: "This session needs a model before it can start.",
     modelUnavailable: "This model isn't available.",
+    namedModelUnavailable: ({ modelId }: { modelId: string }) => `Model ${modelId} isn't available.`,
     cause: {
         workspace_path_invalid: "The folder path is invalid. Choose another folder.",
         workspace_not_directory: "A file occupies this folder path. Choose another folder.",
@@ -10856,6 +11037,7 @@ const enSession = {
         workspace_create_failed: "The folder could not be created. Check its location and retry.",
         workspace_managed_missing: "The private session folder is missing. Confirm creation of a new folder to resume.",
         workspace_seed_source_missing: "The source session folder is missing. Its files could not be copied.",
+      connected_service_auth_group_authority_group_missing: "The pool this Session used was deleted. Choose another account.",
       agent_startup_rpc_rejected: 'Agent startup was rejected by its native API.',
       agent_startup_transport_failed: 'Agent startup transport failed.',
       agent_startup_invalid_state: 'Agent startup encountered invalid local runtime state.',
@@ -10873,6 +11055,7 @@ const enSession = {
       connected_account_not_lent: 'Runs in this session can only use your own AI accounts that you chose when you started it, not a Team credential or an account pool. Choose one of those accounts, or start a new session with another one.',
       lent_accounts_session_restart_required: 'Happier restarted on this computer. Stop this session and send a message to continue it. Then its runs work again.',
       context_source_unavailable: "The new session couldn’t start because the lead session’s context was unavailable.",
+      mention_reference_unresolved: "Something this message mentions isn’t available. Change or remove the mention, then try again.",
       database_transaction_timeout: "The server timed out while creating this session. Try starting it again.",
       home_refused_session_request: "Your Home didn’t accept the request to create this session. Happier on your Home and on this machine may be different versions. Update both, then try again.",
       SOURCE_RUNTIME_RELOAD_REQUIRED: 'This machine needs a Happier reload before the step can start',
@@ -10893,6 +11076,8 @@ const enSession = {
       cloud_message_refused: "The Cloud vendor refused the message.",
       cursor_workspace_trust_required: "Cursor needs you to trust this folder first. On the machine, run cursor-agent in the folder and choose “Trust this workspace”, then start the session again.",
       gemini_workspace_trust_required: "Gemini can’t approve edits by itself in a folder you haven’t trusted. On the machine, run gemini in the folder and choose “Trust folder”, then start the session again. Or choose a permission mode that asks first.",
+      gemini_acp_credentials_unavailable: "Add a Gemini API key to finish setting up Gemini.",
+      gemini_acp_vertex_configuration_incomplete: "Set the Google Cloud project and location for Gemini’s Vertex AI setup.",
       codex_refresh_free_auth_unsupported: "Codex couldn’t sign in with your connected account. Check it in Codex settings, then start the session again.",
       codex_refresh_bridge_unavailable: "Agent sign-in is unavailable on this machine. Reconnect or update Happier on the machine.",
       codex_experimental_api_unavailable: "This Agent version does not support the required sign-in API. Update the Agent on the machine.",
@@ -10903,6 +11088,7 @@ const enSession = {
       mcp_tool_catalog_unavailable: "An MCP tool catalog could not be read before Agent startup. Check the selected MCP servers, then retry the session.",
       mcp_catalog_unavailable: "Your MCP servers changed while this session was starting. Retry starting the session.",
       project_association_unavailable: "Couldn’t read this session’s Project. Check your Home connection and Account encryption access, then try again.",
+      project_setup_effect_changed: "Project setup changed before the Agent could start. Send another message to review the current steps.",
       project_source_unavailable: "Couldn’t read the selected Project Source. Check your access to the Source, then try again.",
       project_prompt_entry_unavailable: "A required Project prompt couldn’t be read. Check the Project prompt library, then try the session again.",
       project_environment_binding_unavailable: 'Required Project environment bindings are unavailable. Review the Project variables and selected preset, then retry the session.',
@@ -10924,7 +11110,7 @@ const enSession = {
       connected_account_purpose_catalog_unavailable: "Default Connected Accounts are temporarily unavailable. Retry starting the session.",
       connected_services_default_settings_invalid: "Default Connected Account settings are invalid. Review Connected Accounts, then retry starting the session.",
       permission_denied: "Access to this operation is not allowed. Check your permissions.",
-      admission_unavailable: "The request could not be authorized. Check access before retrying.",
+      admission_unavailable: EXTERNAL_ACTION_ADMISSION_UNAVAILABLE_MESSAGE,
       machine_revoked_or_replaced: "This Machine was removed or replaced. Choose another Machine, then try again.",
       installation_mismatch: "Happier on this Machine was reinstalled after you picked it. Pick the Machine again, then try again.",
       setup_manage_required: "Setting up this Machine needs Manage access. Ask its owner for Manage access, then try again.",
@@ -10948,7 +11134,10 @@ const enSession = {
       controller_pairing_required: "The Machine that creates your cloud computers can’t approve this one. Pair it again from a device where you signed in with your recovery key, then try again.",
       terms_acceptance_required: HAPPIER_CLOUD_TERMS_REQUIRED_MESSAGE,
       insufficient_credits: "There are no hours left for this cloud computer this month. New hours come at the start of next month.",
-      spend_limit_reached: "This Home has reached its limit for cloud computers. Try again later or ask its admin.",
+      spend_limit_reached: "This Home or your Team has reached its limit for cloud computers. Try again later or ask an admin.",
+      concurrent_computer_limit_reached: "You’ve reached the limit for cloud computers running at the same time. Stop one and try again.",
+      home_compute_policy_excluded: "This Home doesn’t allow new cloud computers of this size. Choose another size, or ask an owner of the Home.",
+      team_compute_policy_excluded: "This Team doesn’t allow new cloud computers of this size. Choose another size, or ask a Team admin.",
       plan_lapsed: "The plan that pays for this cloud computer has ended. Renew it, then try again.",
       provider_bill_unpaid: "The account at the cloud provider has no credit left or an unpaid bill. Check the billing there, then try again.",
       lease_unavailable: "The time reserved for this cloud computer ended before it was ready. Try again.",
@@ -10959,14 +11148,16 @@ const enSession = {
       broker_unavailable: "The machine this Team credential runs through couldn’t be reached for this start. Try again shortly or ask the credential’s owner for help.",
       provider_incompatible_with_agent: "This Agent can’t use the account or Provider chosen for this model. Choose another one, use your own login, or choose an Agent that works with it.",
       teamCredential: 'The shared Team credential refused the request.',
+      teamModelUnavailable: "This session couldn’t start with its model. Choose another one, such as one of the Agent’s own, and send a message.",
       connected_account_not_lendable: 'This sign-in can’t be lent to another person’s Machine. Pick an API key for this start, or start it on your own Machine.',
+      connected_account_own_machine_required: 'This subscription can’t be used on someone else’s computer. Use an API key, choose another Agent, or start on your own computer.',
       access_only_expired: 'The sign-in you picked has expired. Reconnect it in Connected Accounts, then start again.',
       access_only_expiry_unavailable: 'This sign-in doesn’t record when it ends, so it can’t be lent to another person’s Machine. Reconnect it in Connected Accounts, then start again.',
       // Isolation causes share errors.agentIsolationUnavailable in the presentation owner, a read-only Role errors.rolePolicyUnenforceable,
-      // an unreachable conversation workflows.problem.conversationUnavailable.
+      // an unreachable conversation workflows.problem.conversationUnavailable, unread Project rows workflows.readState.storageBody.
     } satisfies Record<Exclude<AgentStartupFailureCode, 'role_policy_unenforceable' | 'codex_continuation_unreachable'> | RequesterSessionRuntimeRefusalCode
       | Exclude<keyof typeof SESSION_PREPARATION_FAILURE_PREVIEWS,
-        'agent_isolation_unavailable' | 'filesystem_identity_custody_unavailable' | AgentIsolationLaunchMaterialFailureCode>, string> & Record<string, string>,
+        'connected_service_credential_reconnect_required' | 'agent_isolation_unavailable' | 'filesystem_identity_custody_unavailable' | 'project_account_rows_unavailable' | AgentIsolationLaunchMaterialFailureCode>, string> & Record<string, string>,
     cloudAccountRequired: ({ connect }: Readonly<{ connect: string }>) => `No account is chosen for this Agent in the cloud, and one chosen for your computer isn’t used there. In Settings, open the Agent and use “${connect}” in its cloud row. You can take the same account.`,
     /** Why a Team credential binding was refused, by its closed reason; the reused reasons keep the start-failure cause. */
     teamReasoningEffortRefused: ({ allowed, runnable }: { allowed: string; runnable: string }) =>
@@ -10994,14 +11185,14 @@ const enSession = {
       authentication_unavailable: "This Team’s sign-in policy couldn’t be checked. Try again in a moment.",
       team_seat_required: "This Team model needs a Team seat. Ask a Team admin for one, or choose another model.",
       presetSeatRequired: "This Team preset needs a Team seat. Ask a Team admin for one, or choose another preset.",
-    } satisfies Record<Exclude<SessionTeamCredentialBindingRejectionV1, 'connected_service_credential_reconnect_required' | 'broker_unavailable' | 'resource_corrupt' | 'update_required'>, string>
+    } satisfies Record<Exclude<SessionTeamCredentialBindingRejectionV1, 'connected_service_credential_reconnect_required' | 'broker_unavailable' | 'resource_corrupt' | 'update_required' | 'model_not_allowed'>, string>
       // The Run wording of team_context_required / team_visibility_required (presentRunTeamCredentialRejection).
       & Record<'ownStartRequired' | 'runTeamContextRequired' | 'runTeamVisibilityRequired' | 'presetSeatRequired', string>,
   },
   agentAuthRequired: {
     /** What failed, before the step that fixes it, on the transcript's failure line. */
     title: ({ agent }: { agent: string }) => `${agent} isn’t signed in`,
-    message: ({ agent }: { agent: string }) => `Sign in to ${agent} or choose a ${agent} account.`,
+    message: ({ agent }: { agent: string }) => `Sign in to ${agent} or choose an account for ${agent}.`,
     action: 'Sign in or choose account',
   },
   staleRunner: {
@@ -11128,23 +11319,23 @@ const enSession = {
         'Rebuilt now from this Session’s transcript, not stored at the time — so it can differ from what was sent. What the previous Agent was tracking, and its own log, can’t be rebuilt, so they are left out.',
       loading: 'Rebuilding…',
       empty:
-        'Nothing was carried over. There was no earlier conversation to replay.',
+        'The transcript holds no earlier conversation to show here.',
       unavailableOperation:
         'Update or reconnect the CLI on this machine to rebuild this.',
-      notRebuildable:
-        'Context was carried over here, but this Session’s transcript no longer holds it — so it can’t be rebuilt.',
       unavailableSource:
         'Happier couldn’t read this Session’s transcript, so this can’t be rebuilt.',
       unreachable:
         'Happier couldn’t reach the machine that hosts this Session.',
       retryAction: 'Try again',
       jumpAction: 'Go to the last message included',
+      jumpBoundaryAction: 'The new Agent starts here',
     },
     checking: 'Checking availability…',
     unavailable: {
       unsupportedSession: ({ agent }: { agent: string }) =>
         `This Session can’t continue with ${agent}.`,
       updateCli: 'Update the CLI on this machine to switch Agents.',
+      startNewSessionForAnotherAgent: "Start a new Session to use another Agent.",
       updateOrReconnect: "Agent switching could not be checked. Close and reopen the picker to retry.",
       targetNoSessions: ({ agent }: { agent: string }) =>
         `${agent} can’t run a Session.`,
@@ -11240,6 +11431,8 @@ const enSession = {
         nativeAgent: 'This agent cannot branch its own conversation.',
         nativeFromMessage:
           'This agent can branch the whole conversation, but not from an earlier message.',
+        nativePoint: "The agent can't branch from this point. Use Replay fork, or fork from a later message.",
+        nativePointWithoutReplay: "The agent can't branch from this point. Fork from a later message.",
         nativeProviderBound:
           'A session bound to a provider account cannot be branched by the agent.',
         replayOff: 'Session replay is turned off in Settings.',
@@ -11415,6 +11608,7 @@ const enSession = {
     broadcast: ({ teamId }: { teamId: string }) => `Broadcast: ${teamId}`,
     executionRun: ({ runId }: { runId: string }) => `Run ${runId}`,
     cardTo: ({ label }: { label: string }) => `To: ${label}`,
+    teamForwarding: 'Claude is asked to forward this message.',
     unsupportedAttachmentsOrReviewComments:
       'Sending to a recipient currently doesn’t support attachments or review comments.',
     talk: {
@@ -11500,17 +11694,21 @@ const enSession = {
     noAnswerYet: 'No answer yet',
     sent: 'Sent',
     waitsForResume: 'Waits for a resume',
+    answerWaitingForComputer: 'The answer will appear here when one of your computers is online.',
     notSent: 'Not sent',
     notAnswered: 'Couldn’t answer',
     unsure: 'Not sure it was sent',
     unavailable: 'Couldn’t check',
     selectorFallback: 'Sessions',
     retryHint: 'Send again from the composer to retry only the ones that didn’t go through.',
+    retryOneHint: 'Send it again from the composer.',
     unsureHint: 'It may have arrived. Check that session before you send again.',
     summaryAnswered: ({ count }: { count: number }) => `${count} answered`,
     summaryPassed: ({ count }: { count: number }) => `${count} passed`,
     summaryFailed: ({ count }: { count: number }) => `${count} not sent`,
     summaryNotAnswered: ({ count }: { count: number }) => `${count} couldn’t answer`,
+    summaryNoAnswer: ({ count }: { count: number }) => `${count} didn’t answer`,
+    summaryCancelled: ({ count }: { count: number }) => `${count} cancelled`,
     summaryUnsure: ({ count }: { count: number }) => `${count} not sure`,
     summarySent: ({ count }: { count: number }) => `${count} sent`,
     summaryWaiting: ({ count }: { count: number }) => `${count} waiting`,
@@ -11581,7 +11779,7 @@ const enSession = {
     },
     details: {
       unavailable: 'This agent transcript is not available anymore.',
-      empty: 'No messages from this agent to show. They may have expired, or none were saved.',
+      empty: 'No messages from this agent to show. They may have been cleared after the time set for keeping history, or none were saved.',
     },
     kind: {
       execution_run: 'Subagent',
@@ -11606,6 +11804,10 @@ const enSession = {
       noRoute: 'No route to another machine right now',
       peerUnavailable: 'Its machine isn’t accepting handoffs right now',
     },
+    changeProject: 'Change project',
+    projectRequiresEncryptedSession: "This Session isn't encrypted, so a Project can't be brought into it",
+    currentProject: ({ name }: { name: string }) => `Current project: ${name}`,
+    removeFromProject: 'Remove from project',
     compactUnsupported: ({ agent }: { agent: string }) => `${agent} can’t compact a session yet`,
     compactChecking: ({ agent }: { agent: string }) => `Checking whether ${agent} can compact`,
     /** Group labels of a session's ⋯ menu; the first group (what opens) has none. */
@@ -11639,10 +11841,105 @@ const enSession = {
   },
 
   planOutput: {
+    thisChat: 'This chat',
+    chosenAtStart: 'Chosen at start',
+    stepDetails: 'Details',
+    version: ({ version }: { version: number }) => `Version ${version}`,
+    leads: ({ name }: { name: string }) => `${name} leads`,
+    leadsWithHelpers: ({ name, count }: { name: string; count: number }) => count === 1 ? `${name} leads, 1 agent helps` : `${name} leads, ${count} agents help`,
+    youStarted: 'Started',
+    changeWithoutFiles: 'A change to the plan is words only. Remove the files and send it again.',
+    changeNotTaken: 'This agent takes no changes while its plan waits. Choose “Don’t do this”, then write to it.',
+    changed: 'Changed',
+    startedByYou: 'you started it',
+    changedBelow: 'changed below',
+    taskTaken: 'Somebody else is already working on one of these tasks. Nothing has started.',
+    tasksUnavailable: 'These tasks can’t be reached right now. Nothing has started. Try again.',
+    howWeKnow: 'How we’ll know it worked',
+    options: 'Options',
+    optionAgents: 'Who works on it',
+    optionWhere: 'Where',
+    optionApprovals: 'What it asks you first',
+    optionLimit: 'Limit',
+    nothingStarted: 'Nothing has started',
+    nothingStartedSentence: 'Nothing has started.',
+    starting: 'Starting…',
+    startQueued: 'Starts as soon as the computer is back',
+    closed: 'This plan was not started',
+    overtaken: 'There is a newer version of this plan',
+    openCurrent: 'Show the new version',
+    startWork: 'Start work',
+    saveAndStart: 'Save and start',
+    saveTasks: 'Save tasks',
+    tasksPreview: ({ names }: { names: readonly string[] }) => `${names.length === 1 ? 'As 1 task: ' : `As ${names.length} tasks: `}${names.join(', ')}`,
+    savingTasks: ({ count }: { count: number }) => count === 1 ? 'Saving 1 task…' : `Saving ${count} tasks…`,
+    tasksSaved: ({ count }: { count: number }) => count === 1 ? '1 task saved' : `${count} tasks saved`,
+    tasksSavedSentence: ({ count }: { count: number }) => count === 1 ? '1 task saved.' : `${count} tasks saved.`,
+    saveUnsure: 'Save not confirmed',
+    saveUnsureDetail: 'The tasks may already be saved. Check before you save again.',
+    checkingSave: 'Checking…',
+    notSaved: 'No saved tasks found',
+    notSavedDetail: 'You can save them now.',
+    nothingAdded: 'Nothing was added',
+    savedPlanChanged: 'This plan changed since you saved it',
+    savedJobDeleted: 'The job saved from this plan was deleted',
+    saveWorkAsTasks: 'Save as tasks',
+    workGoesOn: 'What is under way goes on. Then you can pause new work',
+    workAlreadySaved: 'All of this is saved as tasks already. Nothing was added.',
+    workSaved: ({ count, needsYou, review, working, open }: { count: number; needsYou: number; review: number; working: number; open: number }) => {
+        const stands = [needsYou > 0 && (needsYou === 1 ? `${needsYou} needs you` : `${needsYou} need you`), review > 0 && `${review} ready for review`, working > 0 && `${working} being made`, open > 0 && `${open} open`].filter(Boolean).join(', ');
+        return `Saved as ${count === 1 ? '1 task' : `${count} tasks, each`} as it stands: ${stands}. Nothing starts again. Now you can pause new work.`;
+    },
+    savedWorkJobDeleted: 'The job saved from this work was deleted',
+    checkSave: 'Check save',
+    saveAsNewTasks: 'Save as new tasks',
+    openSavedTasks: 'Open tasks',
+    savedFromEarlier: 'From the earlier version of this plan. Nothing has started.',
+    seeChanges: 'See what changes',
+    comparingVersions: 'Comparing…',
+    changesUnavailable: 'What changes can’t be shown right now. Your saved tasks are untouched.',
+    versionNew: ({ count }: { count: number }) => count === 1 ? '1 is new' : `${count} are new`,
+    versionGone: ({ count }: { count: number }) => count === 1 ? '1 falls away' : `${count} fall away`,
+    versionStays: ({ count }: { count: number }) => count === 1 ? '1 goes on as it is' : `${count} go on as they are`,
+    versionRearranged: ({ count }: { count: number }) => count === 1 ? '1 task gets another place or order.' : `${count} tasks get another place or order.`,
+    versionPhase: ({ name }: { name: string }) => `Phase “${name}”`,
+    versionAllIn: ({ name }: { name: string }) => `All in ${name}`,
+    versionNotBegun: 'None of them had begun',
+    versionKept: 'Somebody works on them, and none of them changes',
+    versionPage: 'A change',
+    versionTasksPage: 'Tasks',
+    versionTitle: 'A change to the job',
+    versionUnchanged: 'Nothing was changed yet',
+    versionMarkNew: 'New',
+    versionMarkGone: 'Falls away',
+    versionPicture: 'The job with this change',
+    quotedTask: ({ name }: { name: string }) => `“${name}”`,
+    versionSuggested: ({ agent, job }: { agent: string; job: string }) => `${agent} suggests this change to ${job}.`,
+    versionSuggestedAlone: ({ agent }: { agent: string }) => `${agent} suggests this change.`,
+    versionBegan: ({ names, began, count, before }: { names: string; began: number; count: number; before: number }) => `${names} began while you were looking. ${began === 1 ? 'It goes' : 'They go'} on, so ${count === 0 ? 'nothing falls' : count === 1 ? '1 task falls' : `${count} tasks fall`} away, not ${before}. If that’s right, press “Change the job” again.`,
+    versionKeeps: ({ name }: { name: string }) => `“${name}” stays, because there is a discussion about it.`,
+    versionReadAgain: 'The job changed in the meantime. This is how it stands now.',
+    versionMore: ({ count }: { count: number }) => count === 1 ? '1 more' : `${count} more`,
+    useNewPlan: 'Change the job',
+    leaveAsIs: 'Leave it as it is',
+    saveTooMany: 'This plan has too many steps to save at once.',
+    saveConflict: 'Something else changed these tasks at the same time. Try again.',
+    saveRefused: 'The tasks could not be saved. Try again.',
+    decline: 'Don’t do this',
+    hide: 'Hide the plan',
+    addStep: 'Add a step',
+    addCheck: 'Add another',
+    step: ({ number }: { number: number }) => `Step ${number}`,
+    checkName: 'What we look at',
+    checkMeasure: 'What it should be',
+    remove: ({ name }: { name: string }) => `Remove ${name}`,
     title: 'Plan',
     recommendedBackend: 'Recommended backend',
     risks: 'Risks',
     milestones: 'Milestones',
+    startPlanMessage: 'Start work on this plan.',
+    planTasksMessage: 'These are the tasks for this plan. Tick each one off when it’s done.',
+    tasksNotSent: 'The agent doesn’t have these tasks yet',
     adoptPlan: 'Adopt plan',
     sending: 'Sending…',
     failedToAdopt: 'Failed to adopt plan',
@@ -11670,9 +11967,9 @@ const enSession = {
     }) => `[${status}] [${severity}/${category}] ${title}`,
     status: {
       untriaged: 'Pending',
-      accept: 'Implement fix',
-      reject: 'Ignore',
-      defer: 'Decide later',
+      accept: 'Fix it',
+      reject: 'Leave it',
+      defer: 'Later',
       needsRefinement: 'Ask for clarification',
     },
     refinementPlaceholder: 'What needs clarification?',
@@ -11693,16 +11990,28 @@ const enSession = {
   abortFailed: {
     title: 'Couldn’t stop this turn',
     unreachable: 'The agent can’t be reached right now.',
+    homeUnreachable: 'This Home can\u2019t be reached, so nothing was stopped. Press Stop again once it\u2019s back.',
+    unconfirmed: 'Happier couldn\u2019t confirm the stop. If the agent keeps working, press Stop again.',
     stopInstead: ({ reason }: { reason: string }) => `${reason} You can stop the whole session instead.`,
   },
 
   pendingMessages: {
+    deliveryAlreadyUnderway: {
+      title: 'The agent was not interrupted',
+      body: 'This message was already on its way to the agent. Stop whatever the agent is working on now?',
+    },
     queueSupportUnknown: 'Happier couldn’t confirm the message queue for this session. Your message is still in the composer.',
     title: 'Pending messages',
     indicator: ({ count }: { count: number }) => `${count} queued`,
     badgeLabel: ({ count }: { count: number }) =>
       count > 0 ? `Queued (+${count})` : 'Queued',
     updatesWaiting: ({ count }: { count: number }) => count === 1 ? '1 update waiting for the next turn' : `${count} updates waiting for the next turn`,
+    answerWaitsForComputer: 'The agent gets this once its computer is on',
+    answerNoLongerAwaited: 'Not sent. The agent stopped waiting for this answer.',
+    answerWaitsForResume: 'The agent gets this once the Session is resumed',
+    answerComputerAsleep: 'The agent’s computer is asleep.',
+    answerWakesComputer: 'Your answer wakes it.',
+    answerWaitsForSleepingComputer: 'Your answer waits until it’s on.',
     deliveryStatus: {
       blocked: 'Blocked',
       held: 'Held',
@@ -11725,18 +12034,21 @@ const enSession = {
     deliveryBlockedReasons: {
       terminalComposerDraft: 'Not sent yet: there’s unsent text in the terminal. Send or clear it there.',
       captureStyleUnavailable: 'Not sent yet: Happier can’t tell if the terminal’s input is empty. Check the terminal before trying again.',
+      runTerminalHostUnavailable: 'Not sent. The terminal host is unavailable. Try again when it’s back.',
+      runConnectedAccountChanged: 'Not sent. The connected account’s credentials changed. Try sending again.',
       providerUnavailableBeforeAcceptance:
         'Not sent: the provider is unavailable. Try again when it’s back.',
       ambiguousTerminalDelivery: 'This may already have reached the agent. Check the terminal before sending it again.',
       terminalHostUnreachable: 'Not sent: the terminal can’t be reached. Check that it’s running before trying again.',
       runtimeDisposedBeforeDelivery: 'The session stopped before delivery was confirmed. Check whether the agent received it.',
-      hostRetiredBeforeDispatch: 'Not sent: the session stopped. Resume the session to continue.',
+      hostRetiredBeforeDispatch: 'Not sent yet: the session isn’t running. Resume it if it doesn’t restart by itself.',
       targetUnavailable:
         'Not sent: the agent conversation isn’t available. If the session has stopped, resume it.',
       startNotPossible: 'Not sent: this session can’t be started on that computer any more. Copy your message and start a new session.',
       savedSecretUnavailable: 'Not sent: a saved secret this session uses changed or was deleted. Copy your message and start a new session.',
       authorMustResend: 'Not sent after an update. The person who wrote it can send it again, or the session owner can remove it.',
       runtimeConfigBlocked: 'Not sent: the session’s settings prevented delivery. Check the settings before trying again.',
+      sessionNotStarted: 'Not sent: the session couldn’t start. Try sending it again.',
       invalidPromptText: 'Not sent: the agent can’t take this text. Revise it before sending again.',
       manualUserHandled: 'Marked handled. Check the conversation if you’re unsure what happened.',
       attemptExpiredBeforeWrite: 'Not sent: the attempt expired before sending. Try sending again.',
@@ -11757,7 +12069,7 @@ const enSession = {
       invalid: 'The message could not be accepted as written.',
       archived: 'This session is archived and no longer accepts input.',
       unauthorized: 'You don’t have permission to send to this session.',
-      steerAccessRequired: 'You can’t send messages here. Ask the session owner for Can steer.',
+      steerAccessRequired: SESSION_INPUT_STEER_ACCESS_REQUIRED_MESSAGE,
       modelNotGranted: 'The selected model is not allowed.',
       modelImageInputUnsupported: 'This model doesn’t accept images.',
       permissionModeNotGranted: 'Message not sent. This session runs in a permission mode you can’t use here. Choose another mode if one is offered, or ask the session owner.',
@@ -11825,9 +12137,10 @@ const enSession = {
     editPrompt: {
       title: 'Edit pending message',
     },
+    removed: 'Message removed',
     removeConfirm: {
       title: 'Remove pending message?',
-      body: 'This will delete the pending message.',
+      body: 'You can’t get it back.',
     },
     discardConfirm: {
       title: 'Discard this message?',
@@ -11853,7 +12166,7 @@ const enSession = {
       failedTitle: 'Not sent',
       removeConfirm: {
         title: 'Remove discarded message?',
-        body: 'This will delete the discarded message.',
+        body: 'You can’t get it back.',
       },
     },
     errors: {
@@ -12154,6 +12467,7 @@ const enVoiceAssistant = {
       'The dictated text is too long for the composer. Try a shorter dictation.',
     transcriptionCredentialsRequired:
       'Dictation needs credentials for the selected speech provider. Review its setup, then try again.',
+    speechEndpointUnreachable: "This phone or browser can’t reach the speech server. Connect to its Wi-Fi or VPN.",
     transcriptionMachineUnavailable:
       'The Dictation machine or local speech model is unavailable. Reconnect or review the selected model, then try again.',
     transcriptionTransferFailed:
@@ -12171,15 +12485,23 @@ const enVoiceAssistant = {
 };
 
 const enVoiceSurface = {
+  earlierConversationUnavailable: ({ service }: { service: string }) => `${service} doesn’t know what was said before.`,
   sessionCreated: 'Session created.',
   sessionStartUnsure: 'The start isn’t confirmed yet. Check your sessions before you start another.',
   approvalTapRequired: 'Nothing has happened yet. This request needs a tap in Happier. Open it to approve or reject.',
-  sessionReplyAwaited: 'I’m passing that to the session. I’ll tell you when it answers.',
+  sessionReplyAwaited: ({ title }: { title?: string }) => `I’ll tell you when ${title ? `“${title}”` : 'the session'} answers.`,
+  sessionReplyBlocked: 'An earlier message there needs your attention first.',
+  sessionSendQueued: ({ title }: { title?: string }) => title ? `Queued for ${title}` : 'Message queued',
+  sessionSendAlreadyQueued: ({ title }: { title?: string }) => title ? `Already queued for ${title}` : 'Message already queued',
+  sessionSendBatchRecipient: ({ number }: { number: number }) => `Session ${number}`,
+  sessionSendBehindBlockedMessage: 'This message is waiting behind one that needs your attention.',
   followAfterCallFinished: 'I’ll notify you when it finishes.',
   followAfterCallNeedsYou: 'I’ll notify you when it needs you.',
   followAfterCallAlreadyFinished: 'It’s already finished.',
   followAfterCallOff: 'Notifications are off for this work. You can turn them on in Settings → Notifications or unmute it.',
   followAfterCallNoDevice: 'No device can receive this alert. Allow Happier notifications on a phone in its system settings.',
+  followInCall: 'I’ll stay on the call and tell you when it finishes.',
+  returnWithoutSession: 'There is no Session here to receive the answer later. I can wait for the answer in this call.',
   followAfterCallUnavailable: 'I couldn’t confirm notification delivery. Check Settings → Notifications.',
   approvalAnswerRequired: 'Yes or no?',
   approvalDetailsOnScreen: 'More details are on the screen.',
@@ -12336,9 +12658,9 @@ const enServer = {
       `Sign in again to use ${name}`,
     signInAgainDescription:
       'This device is signed out of this Home, so its sessions and machines can’t load here.',
+    signInAgainKeyHint: "Use your saved recovery key, or copy it from a device that’s still signed in: Settings → Account.",
     accountModeDowngradeUnverifiedTitle: 'This account isn’t encrypted on this Home',
-    accountModeDowngradeUnverifiedDescription: 'This device still has encryption keys for it. If that’s expected, continue: older prompts, Skills and to-dos become readable on this Home, and the keys stay here for older encrypted history. If you expected encryption, stop here.',
-    unencryptedAccountSignInDescription: 'Whoever runs this Home can read what you do here, including your Sessions. If you expected encryption, stop here.',
+    accountModeDowngradeUnverifiedDescription: 'Your Account on this Home isn\'t encrypted. If you never turned encryption on, just continue. If you did, stop here and ask whoever runs this Home.',
     unavailableTitle: ({ name }: { name: string }) => `Can’t reach ${name}`,
     unavailableDescription:
       'This Home didn’t answer. Check that it’s running and reachable from this device.',
@@ -12437,11 +12759,11 @@ const enServer = {
       `inactive sessions after ${count} ${plural({ count, singular: 'day', plural: 'days' })}`,
     inactiveSessionCloudCopies: 'cloud copies of inactive sessions',
     deleteInactiveSessionsDays: ({ count }: { count: number }) =>
-      `Deletes inactive sessions after ${count} ${plural({ count, singular: 'day', plural: 'days' })}.`,
+      `Deletes inactive sessions after ${count} ${plural({ count, singular: 'day', plural: 'days' })}. A computer made for a session then follows its own Stop or Delete setting.`,
     deleteOlderThanDays: ({ count }: { count: number }) =>
       `Deletes data after ${count} ${plural({ count, singular: 'day', plural: 'days' })}.`,
     sessionNotice: ({ count }: { count: number }) =>
-      `This Home deletes inactive sessions after ${count} ${plural({ count, singular: 'day', plural: 'days' })} of inactivity.`,
+      `This Home deletes inactive sessions after ${count} ${plural({ count, singular: 'day', plural: 'days' })} of inactivity. A computer made for a session then follows its own Stop or Delete setting.`,
     sessions: 'Sessions',
     reviews: 'Reviews',
     sidechainMessages: 'Subagent transcripts',
@@ -12612,6 +12934,8 @@ const enSessionsList = {
   sectionMembersOutsideView: ({ count }: { count: number }) => `${count} ${count === 1 ? "session outside this view" : "sessions outside this view"}`,
   sectionMovedTo: ({ section }: { section: string }) => `Moved this session to ${section}`,
   sectionMovedBack: "Moved this session back to its project",
+  sessionMovedToSection: ({ session, section }: { session: string; section: string }) => `Moved “${session}” to ${section}`,
+  sessionMovedBack: ({ session }: { session: string }) => `Moved “${session}” back to its project`,
   sectionMoveUndo: "Undo",
   sectionMoveUndone: "Undone",
   sectionMoveChangedSince: "This session has moved since. Nothing was changed.",
@@ -12845,6 +13169,7 @@ const enSessionInfo = {
   stopSessionHoldFailedTitle: 'Stop wasn’t saved',
   stopSessionHoldFailed: 'The agent may start again with your next message. Open the Session if needed. Choose Keep stopped above its message box.',
   stopSessionHoldFailedInSession: 'The agent may start again with your next message. Choose Keep stopped above the message box.',
+  temporaryComputerAccessWithdrawn: 'Access to the temporary computer was withdrawn, and we couldn’t confirm whether the program ended.',
   inactiveNextMessageCanRestart: 'Stopped · Next message can restart it',
   keepSessionStopped: 'Keep stopped',
   stopSessionControlUnavailable:
@@ -12853,6 +13178,11 @@ const enSessionInfo = {
   archive: 'Archive',
   archiveSession: 'Archive Session',
   archiveSessionConfirm: 'Are you sure you want to archive this session?',
+  endsComputerDelete: ({ name }: { name: string }) => `The computer ${name} and the files on it are deleted once the computer has been idle long enough.`,
+  endsComputersDelete: ({ name }: { name: string }) => `The computers ${name} and their files are deleted once each computer has been idle long enough.`,
+  endsComputerStop: ({ name }: { name: string }) => `The computer ${name} stops once it has been idle long enough.`,
+  endsComputersStop: ({ name }: { name: string }) => `The computers ${name} stop once each computer has been idle long enough.`,
+  computerEndSetting: 'If a computer was made for this session, it follows the setting you chose for it.',
   workspaceTitle: 'Workspace',
   workspaceLabel: 'Workspace',
   linkWorkspaceTitle: 'Link this workspace',
@@ -12949,6 +13279,7 @@ const enSessionInfo = {
   unarchiveSessionConfirm: 'Are you sure you want to unarchive this session?',
   unarchiveSessionSubtitle: 'Move this session back to Inactive',
   failedToUnarchiveSession: 'Failed to unarchive session',
+  managedTargetBusy: 'The shared sandbox already has a Session',
   metadata: 'Metadata',
   host: 'Host',
   path: 'Path',
@@ -13087,6 +13418,7 @@ const enAgentInput = {
         title: "Send options",
         sendAndStartAnother: "Send and start another",
         sendAndOpen: "Send and open session",
+        steeringUnsupported: "This agent can’t take a message while it’s answering.",
         queue: "Queue",
         hint: "Hold to choose how to send",
     },
@@ -13126,6 +13458,7 @@ const enAgentInput = {
     cancel: 'Cancel the current operation',
   },
   stopCodingTurn: 'Stop coding turn',
+  sendAlreadyInProgress: 'Still sending the previous message. Try again when Send is ready.',
   pressAgainToStop: 'Press again to stop',
   nonSteerableSend: {
     title: 'Agent is busy',
@@ -13189,7 +13522,7 @@ const enAgentInput = {
   },
   permissionMode: {
     nativeModeOverrides: ({ mode }: { mode: string }) => `Agent Mode ${mode} overrides the approval preset. Clear the Mode override to use the permission setting.`,
-    agentDefaultPermissions: ({ agent }: { agent: string }) => `Default uses the approval settings for ${agent}.`,
+    agentDefaultPermissions: ({ agent }: { agent: string }) => `Uses the approval settings for ${agent}.`,
     vendorModeReadOnly: ({ agent, mode }: { agent: string; mode: string }) => `${agent} permission mode is ${mode} (read-only). ${agent} doesn’t expose named rules to Happier.`,
     nativeSandbox: "Native sandbox",
     nativeSandboxOn: "Native sandbox on. Approval permissions still apply.",
@@ -13214,6 +13547,8 @@ const enAgentInput = {
     badgeBypassAllPermissions: 'Bypass all permissions',
     badgePlanMode: 'Plan mode',
     defaultDescription: 'Asks before editing files or running commands',
+    ownDefaultDescription: ({ agent }: { agent: string }) => `Uses ${agent}’s own default, which may be Auto`,
+    ownDefaultWithAskFirstDescription: ({ agent, mode }: { agent: string; mode: string }) => `Uses ${agent}’s own default, which may be Auto. To be asked, choose ${mode} under Mode.`,
     readOnlyDescription: 'For reading and planning. Some agents can still make edits.',
     safeYoloDescription: 'Edits files without asking. Some agents also run riskier commands without asking.',
     yoloDescription: 'Edits files and runs commands without asking. Questions already open still need your answer.',
@@ -13367,9 +13702,12 @@ const enAgentInput = {
     useDefaultModeHint: 'Use the default mode for this agent.',
     startIn: ({ name }: { name: string }) => `Start in: ${name}`,
     build: 'Build',
+    codexPlanActive: ({ name }: { name: string }) => `Plan mode is on until you choose ${name}.`,
     buildDescription: 'Default behavior',
     plan: 'Plan',
     planDescription: 'Think first',
+
+    askFirstDescription: 'Asks for permission before acting',
   },
   acp: {
     modeSectionTitle: 'Mode',
@@ -13419,6 +13757,8 @@ const enSidebar = {
 
 const enToolView = {
   open: 'Open details',
+  backgroundCommandRestarted: 'This command ended when OpenCode was restarted.',
+  turnEndedWithoutResult: 'The turn ended before a tool result was received. The operation may have taken effect.',
   expand: 'Expand/collapse',
   input: 'Input',
   output: 'Output',
@@ -13427,6 +13767,7 @@ const enToolView = {
   partShown: ({ shown, total }: { shown: string; total: string }) => `First ${shown} of ${total} characters`,
   showNextPart: "Show more",
   outcome: {
+    nativeHelperStopUnconfirmed: "Stopped here. The subagent may still be working.",
     completed: "Completed",
     running: "Running",
     waiting: "Waiting for approval",
@@ -13453,6 +13794,7 @@ const enToolView = {
     cause: {
       outsideAgentSessions: 'Not one of this Agent’s sessions',
       unverifiedAgentAccess: 'Couldn’t confirm this Agent’s access',
+      beyondAgentMode: 'This Agent may not do this right now',
       authorizationRefused: 'Authorization was refused',
       machineManageRequired: 'This Action needs Manage on this Machine.',
       toolPolicyUnsupportedAuth: 'Codex cannot apply this run’s tool permissions with the selected sign-in method.',
@@ -13681,10 +14023,21 @@ const enTools = {
     multipleQuestions: ({ count }: { count: number }) => `${count} questions`,
     other: 'Other',
     otherDescription: 'Type your own answer',
+    otherInMessageField: 'In the message field below',
+    writeAnswer: 'Write an answer',
     otherPlaceholder: 'Type your answer…',
+    secretPlaceholder: 'Hidden as you type',
+    secretGiven: 'A secret was given.',
+    answerHidden: 'Hidden',
     notePlaceholder: 'Add a note (optional)',
-    notBlocking: 'Not blocking',
-    handledBy: ({ name }: { name: string }) => `${name} is handling this`,
+    yourAnswer: 'Your answer',
+    pageMade: 'A page made for this question',
+    pageMadeBy: ({ agent }: { agent: string }) => `A page ${agent} made for this question`,
+    pageNotePlaceholder: 'Anything to add?',
+    pageReset: 'As it was',
+    pageUnavailable: 'The page can’t be shown here. Answer below instead.',
+    pageShowsNow: ({ answer }: { answer: string }) => `You changed the answer yourself. The page now shows: ${answer}`,
+    pageTake: 'Use this instead',
     handlerOffline: ({ name }: { name: string }) => `${name} is offline · waiting for you`,
     handlerStopped: ({ name }: { name: string }) => `${name} is stopped · waiting for you`,
     hintNextStep: 'It picks up your answer at its next step',
@@ -13696,11 +14049,21 @@ const enTools = {
     rememberThis: 'Remember this',
     remembered: 'Saved',
     answeringBelow: 'Answering below',
-    askedLead: 'Asked',
     offlineRetry: 'No connection to this Home. Retry to send your answer.',
+    composerOfflineRetry: 'Your answer didn\'t go out. Send it again.',
+    sendAnswer: 'Send answer',
+    anotherAnswerFirst: 'Another answer came first',
     replyInOwnWords: 'Or reply in your own words…',
-    trayAsks: ({ name }: { name: string }) => `${name} asks · waiting for your answer`,
+    trayAsks: ({ name }: { name: string }) => `${name} is waiting for your answer`,
     trayWaits: 'Waiting for your answer',
+    tellLeadAsk: ({ name }: { name: string }) => `Should ${name} know this too?`,
+    tellLeadAction: 'Tell the lead',
+    tellLeadNoteLabel: 'Your note to the lead',
+    tellLeadNote: ({ question, answer }: { question: string; answer: string }) => `I answered “${question}”: ${answer}.`,
+    tellLeadSend: ({ name }: { name: string }) => `Send to ${name}`,
+    tellLeadSent: ({ name }: { name: string }) => `Sent to ${name}`,
+    tellLeadUnconfirmed: ({ name }: { name: string }) => `Not confirmed. Look in ${name} before you send it again.`,
+    tellLeadNotNow: 'Not now',
     suggested: 'Suggested',
   },
   exitPlanMode: {
@@ -13769,6 +14132,7 @@ const enFiles = {
       uncommittedBody: "Not committed yet. No turn of this session wrote these lines as they are now.",
       uncommittedNoSession: "Not committed yet.",
       newFileByTurn: ({ agent, turn }: { agent: string; turn: string }) => `Not committed yet. Every line is new; ${agent} wrote it in ${turn}.`,
+      newFileByTurns: ({ agent, count }: { agent: string; count: number }) => `Not committed yet. Every line is new; ${agent} wrote them in ${count} turns.`,
       noHistory: "No history yet. This file isn’t committed.",
       failed: "Couldn’t read this file’s history.",
       previousRun: "Previous run",
@@ -13779,6 +14143,10 @@ const enFiles = {
   viewer: fileViewerTranslations.en.viewer,
   kind: fileViewerTranslations.en.kind,
   agentWritingThisFile: ({ agent }: { agent: string }) => `${agent} is writing this file`,
+  agentChangingOfficePlace: ({ agent, place }: { agent: string; place: string }) => `${agent} is changing ${place}`,
+  officeResultChanged: 'Changed',
+  officeResultChangedJustNow: 'Changed just now',
+  officeResultChangedAt: ({ time }: { time: string }) => `Changed ${time}`,
   revealInFiles: 'Reveal in Files',
   openChanges: 'Open Changes',
   searchPlaceholder: 'Search files...',
@@ -13918,6 +14286,7 @@ const enFiles = {
       pruneSubtitle: 'Clean up stale worktree metadata for this repository.',
       createFailed: 'Failed to create worktree.',
       removeFailed: 'Failed to remove worktree.',
+      checkoutRowCleanupFailed: 'The worktree was removed, but it’s still saved in Projects.',
       pruneFailed: 'Failed to prune worktrees.',
     },
     pullRequests: {
@@ -14248,7 +14617,6 @@ const enFiles = {
   markdown: 'Markdown',
   diffModes: {
     pending: 'Pending',
-    included: 'Included',
     combined: 'Combined',
   },
   fileActions: {
@@ -14328,6 +14696,8 @@ const enFiles = {
         updateRequired: ({ machine }: { machine: string }) => `${machine} needs a Happier update`,
         executionUnavailable: ({ machine }: { machine: string }) => `${machine} can’t take files from you here · ask its owner`,
         tooLarge: "Too large to upload",
+        tooLargeToDownload: "Too large to download at once. Download its folders from Files, or push it.",
+        downloadFailed: "The download didn’t work.",
         tooLargeWithLimit: ({ limit }: { limit: string }) => `File is too large (limit ${limit})`,
         sourceUnavailable: "Can’t read this attachment · choose it again",
         sessionUnavailable: "This Session’s upload connection is unavailable · reopen the Session and retry",
@@ -14735,7 +15105,6 @@ const enLocalServices = {
     startedBy: ({ name }: { name: string }) => `Started by ${name}`,
     startedByOn: ({ name, machine }: { name: string; machine: string }) => `Started by ${name} on ${machine}`,
     waitingAddress: 'Started. Waiting for an address.',
-    portWhenStarts: 'Gets its port when it starts',
     noAddress: 'No address',
     reviewOutput: 'Review output',
     integrationUnavailable: ({ integration }: { integration: string }) => `Optional integration ${integration} is unavailable.`,
@@ -14746,6 +15115,9 @@ const enLocalServices = {
     addressOpensHere: 'Opens on this phone through Local services',
   },
   runningPrograms: {
+    unlistedPrograms: 'Some programs are running and the computer’s owner can see and stop them.',
+    guestPreviewCount: ({ count }: { count: number }) => `${count} ${count === 1 ? 'preview' : 'previews'}`,
+    guestSomethingRunning: 'Something is running',
     subtitle: 'Started by this session',
     subtitleOnMachine: ({ machine }: { machine: string }) => `Started by this session on ${machine}`,
     offlineTitle: ({ machine }: { machine: string }) => `${machine} is offline`,
@@ -15006,8 +15378,10 @@ const enLocalServices = {
       browserNotOpenHere: "This Browser isn’t open on this device. Open it here, then try again.",
       previewUnavailableTitle: 'Preview unavailable',
       startFailedTitle: "Service couldn’t start",
+      stoppedTitle: "Service stopped",
       startFailed: "The service stopped before it was ready.",
-      namedStartFailed: ({ service }: { service: string }): string => `${service} stopped before it was ready.`,
+      namedStartFailed: ({ service, exitCode }: { service: string; exitCode?: number }): string =>
+        `${service} stopped before it was ready${exitCode === undefined ? '' : ` (exit code ${exitCode})`}.`,
       previewFailed: ({ servicesActionOffered = false }: { servicesActionOffered?: boolean } = {}): string => servicesActionOffered
         ? "The preview could not be opened."
         : 'The preview could not be opened; check Services and try again.',
@@ -15022,6 +15396,7 @@ const enLocalServices = {
       portInUseSameProject: ({ port }: { port: number }) => `Port ${port} is already in use by this project. Use the running service or choose another port.`,
       programLeftInBackground: 'The command ended and left its program running in the background, so Happier stopped it. Run the program in the foreground, without “&”.',
       processExit: ({ code }: { code: string }) => `The service exited with code ${code}. Check Details before trying again.`,
+      processSignal: ({ signal }: { signal: string }) => `The service was stopped by signal ${signal}.`,
       portsUnavailable: 'Happier couldn’t assign ports for this workspace. Try again, or choose new ports.',
       openRunning: ({ service }: { service: string }) => `Open running ${service}`,
       exitCode: ({ code }: { code: string }) => `Exit code ${code}`,
@@ -15113,7 +15488,7 @@ const enBrowserRecording = {
     turnedOff: 'Recording is turned off.',
     notAllowed: 'Recording isn’t allowed here.',
     stoppedForPrivacy: 'Stopped for privacy',
-    endedWithSource: 'Ended when the page or window closed',
+    endedWithSource: 'Ended automatically',
   },
 };
 
@@ -15155,12 +15530,16 @@ const enBrowserSurface = {
       'Uses your signed-in tabs inside a coloured happier tab group.',
     managedTitle: 'Managed browser',
     captureOnly: "Capture works here, but agents need a Chromium browser to use tabs.",
+    captureOnlyUnavailable: "You can capture here. Agents can’t control tabs.",
+    tabClosed: "That tab is no longer open.",
     zeroHostPermissionsFooter:
       'Happier only sees tabs inside its group or tabs you explicitly send.',
     extensionDisconnected: 'Extension disconnected',
     menuTitle: 'Where the agent browses',
-    installHostTitle: 'Install native host',
-    installHostConsequence: 'Connect your signed-in browser extension to this Machine.',
+    installHostTitle: 'Connect your browser',
+    installHostConsequence: 'Adds a small helper to this machine so the Happier extension can reach it.',
+    installHostAgain: 'Set up again',
+    installHostAgainConsequence: 'For a browser you added later, or one that won’t connect.',
   },
 };
 
@@ -15190,6 +15569,7 @@ const enBrowserLaunchpad = {
   guidance: {
     title: 'Nothing running yet',
     body: 'When a dev server starts in this workspace, its pages appear here. You can also type any address above.',
+    restartDevServer: 'If the page doesn’t load, start your dev server again.',
   },
   urlEntry: {
     label: 'Open an address',
@@ -15228,6 +15608,7 @@ const enBrowserShell = {
     reload: 'Reload',
     stop: 'Stop',
     openNativeDevtools: 'Open native developer tools',
+    tryThisApp: 'Try this app',
     reloadAfterCrash: 'Reload page',
     historyUncontrollable: 'This site doesn’t let Happier control its history.',
     stopUncontrollable: 'This site doesn’t let Happier stop the page loading.',
@@ -15303,24 +15684,22 @@ deleteWarning: "This deletes the profile’s saved sign-ins and site data, and c
   loginImport: {
     menu: "Import sign-ins…",
     title: "Import sign-ins",
-    purpose: "Bring cookies or passkeys into this browser so pages open already signed in.",
+    purpose: "Pages open already signed in",
     kindTitle: "Import",
     kindCookies: "Cookies",
     kindPasskeys: "Passkeys",
     fromTitle: "From",
-    fromDescription: "A browser profile on one of your Machines. Only the sites you list are read.",
     unnamedMachine: "Unnamed Machine",
     sourcesLoading: "Looking for browsers…",
     sourcesFailed: "Couldn't list the browsers on this Machine.",
     sourcesEmpty: "No supported browser profiles on this Machine.",
     sitesTitle: "Sites",
-    sitesDescription: "Only cookies for these sites are copied.",
+    sitesDescription: "Only cookies for these sites are copied",
     siteLabel: ({ position }: { position: number }) => `Site ${position}`,
     siteRemove: ({ position }: { position: number }) => `Remove site ${position}`,
     siteAdd: "Add site",
     siteInvalid: "Enter a site address, like github.com.",
     passkeysTitle: "Saved passkeys",
-    passkeysDescription: "Choose which passkeys this profile can sign in with.",
     passkeysEmpty: "No saved passkeys yet.",
     intoTitle: "Into",
     intoValue: ({ profile, machine }: { profile: string; machine: string }) => `${profile} on ${machine}`,
@@ -15420,6 +15799,8 @@ deleteWarning: "This deletes the profile’s saved sign-ins and site data, and c
     managedPackageMissing: 'Chromium isn’t installed on this machine yet. It downloads once, the first time a page is opened, and the page then appears here.',
     provisioningFailed: 'Check this machine’s internet connection and free disk space, then try opening the page again.',
     sandboxUnavailable: 'This machine’s security settings keep Chromium’s sandbox from starting. Allow it once and the browser can open.',
+    rootUnsupportedTitle: "The Browser can't start",
+    rootUnsupported: 'Happier runs as root on this computer. Run it as an ordinary user, then try again.',
     sidecarRuntimeUnavailable: 'The browser runtime is unavailable right now.',
     streamedBrowserUnavailable:
       'The streamed browser is unavailable right now.',
@@ -15446,6 +15827,53 @@ deleteWarning: "This deletes the profile’s saved sign-ins and site data, and c
     expand: 'Expand diagnostics',
     close: 'Hide diagnostics',
     open: 'Show diagnostics',
+    automation: {
+      title: 'Automation',
+      status: {
+        succeeded: 'Succeeded',
+        failed: 'Failed',
+        interrupted: 'Interrupted',
+        canceled: 'Canceled',
+        timed_out: 'Timed out',
+        stale: 'Stale',
+        policy_denied: 'Denied by policy',
+        unsupported: 'Unsupported',
+      },
+      action: {
+        getStatus: 'Read status',
+        snapshot: 'Take snapshot',
+        semanticSnapshot: 'Take semantic snapshot',
+        queryElements: 'Find elements',
+        getDiagnosticsSummary: 'Read diagnostics summary',
+        getActionTimeline: 'Read automation timeline',
+        waitFor: 'Wait',
+        check: 'Check the page',
+        clipboardRead: 'Read clipboard',
+        download: 'Download',
+        getInteractionState: 'Read interaction state',
+        navigate: 'Navigate',
+        reload: 'Reload',
+        goBack: 'Go back',
+        goForward: 'Go forward',
+        click: 'Click',
+        tap: 'Tap',
+        type: 'Type',
+        press: 'Press key',
+        scroll: 'Scroll',
+        hover: 'Hover',
+        focus: 'Focus',
+        select: 'Select',
+        setValue: 'Set value',
+        upload: 'Upload',
+        clipboardWrite: 'Write clipboard',
+        clipboardCut: 'Cut to clipboard',
+        answerDialog: 'Answer dialog',
+        drag: 'Drag',
+        evaluate: 'Run script',
+        startElementPicker: 'Start element picker',
+        cancelElementPicker: 'Stop element picker',
+      },
+    },
     section: {
       console: 'Console',
       pageErrors: 'Page errors',
@@ -15935,6 +16363,7 @@ const enSettingsActions = {
   invalidActionTitle: 'Action not found',
   invalidActionSubtitle: 'This action is no longer available in this build.',
   configureActionAccessibilityLabel: 'Configure action',
+  approvalDecisionHelpBody: '"Ask first" keeps every request waiting for you. "Allowed" lets that surface answer requests without you, but never its own.',
   approvalHelpBody:
     '"Ask first" shows a confirmation before this action runs from that surface. "Allowed" lets the action run from that surface without an approval prompt.',
   sourceControlAsks: ({ setting }: { setting: string }) =>
@@ -16416,6 +16845,8 @@ const enWorkspaceSync = {
       'One of these folders isn’t a Git repository, so its version-controlled files can’t sync. Choose All files, then try again.',
     authorizationExpired:
       'Workspace authorization expired. Start the operation again.',
+    rootInUse: 'This folder is in use. Close the other app or stop the other link using it, then retry.',
+    rootUnusable: 'This folder can’t be used. Check that its path is a real folder, not a file or a link, or choose another one.',
     rootNoLongerAuthorized:
       'The workspace folder changed and is no longer authorized. Review the link before retrying.',
     conflictRecoveryNeeded: 'Sync is paused until conflict recovery finishes.',
@@ -16434,6 +16865,7 @@ const enWorkspaceSync = {
     projectWorkspaceChanged:
       "That folder belongs to another Project. Pick a new folder, or use the Project it already belongs to.",
     requesterLinkUnavailable: "To bring a copy along, open the project on your own machine first. Or hand off without a copy.",
+    topologyInvalid: "These folders are already linked in another way and can’t be kept in sync too. Copy the files once, or pick the folder they came from.",
     seedFromSharedMachineRefused: "The server refused to copy the workspace using someone else’s machine.",
     dependenciesUnavailable: "The other machine couldn’t be checked for work that uses this copy. Try again, or ask that machine’s owner.",
     provenanceConflict:
@@ -16481,6 +16913,7 @@ const enWorkspaceSync = {
   },
   terminate: {
     title: 'Remove workspace sync?',
+    stoppedWithUncheckedMachine: 'Sync stopped here, but cleanup on the other machine could not be confirmed.',
     body: 'Sync will stop and the link between these folders will be removed. Files in both workspaces stay in place.',
   },
   resolve: {
@@ -16496,7 +16929,9 @@ const enWorkspaceSync = {
       source || targets
         ? `The version from ${source ?? 'the other machine'} replaces the one on ${targets ?? 'the other machine'}.`
         : 'The version from one linked folder replaces the one in the other.',
-    approvalKeepsOther: 'The replaced version is kept as a separate file.',
+    approvalRemoval: ({ targets }: { targets: string | null }) =>
+      targets ? `The file on ${targets} will be removed.` : 'The file will be removed from the selected destination folders.',
+    approvalKeepsOther: 'The other version is kept as a separate file.',
     unverifiedFile:
       'A version without a current file fingerprint cannot be removed safely. Refresh the conflict and try again.',
     unsupported:
@@ -16591,7 +17026,7 @@ const enWorkspaceSync = {
 const enSettingsSession = {
   pageDescription:
     'How new sessions start, what Happier remembers, and how the session list is organized.',
-  newSessionAfterSend: { title: "After sending", footer: "Choose what happens when you send from the new session composer. Hold Send to choose the other way for one message.", openTitle: "Open the session", openSubtitle: "Go to the session as soon as it starts.", startAnotherTitle: "Stay and start another", startAnotherSubtitle: "Keep it starting in the background and open a fresh draft." },
+  newSessionAfterSend: { defaultSubtitle: "Open the session from Home and other composers. Stay and start another from the dock.", title: "After sending", footer: "Choose what happens when you send from the new session composer. Hold Send to choose the other way for one message.", openTitle: "Open the session", openSubtitle: "Go to the session as soon as it starts.", startAnotherTitle: "Stay and start another", startAnotherSubtitle: "Keep it starting in the background and open a fresh draft." },
   newSessionDraftEntry: {
     title: 'New session drafts',
     footer:
@@ -16902,16 +17337,12 @@ const enSettingsSession = {
       waitForTurnSubtitle: 'Keep the message in Pending, where you can edit or reorder it, and send it when the turn finishes.',
       interruptSubtitle: 'Stop what the agent is doing and send the message right away.',
     },
-    pendingDrainModeTitle: 'Pending queue processing',
-    pendingDrainModeFooter:
-      'Choose whether the agent takes one queued message per ready boundary or batches the whole pending queue.',
+    pendingDrainModeTitle: "Several waiting messages",
     pendingDrainMode: {
-      oneAtATimeTitle: 'One message at a time',
-      oneAtATimeSubtitle:
-        'Process only the next pending message each time the agent becomes ready.',
-      drainAllTitle: 'Drain all pending messages',
-      drainAllSubtitle:
-        'Process all queued messages together at the next ready boundary (legacy behavior).',
+      oneAtATimeTitle: "One at a time",
+      oneAtATimeSubtitle: "The Agent answers each message before the next one goes in.",
+      drainAllTitle: "Together",
+      drainAllSubtitle: "Messages from the same person go into one turn when model and permissions match. If the Agent can't take them while it works, they go in one at a time.",
     },
     pendingDeliveryTimingTitle: 'Pending queue timing',
     pendingDeliveryTimingFooter:
@@ -17640,19 +18071,19 @@ const enSettingsVoice = {
     see: "See only",
     use: "See and use",
     auto: "Automatic",
-    turn_snapshot: "One picture per turn",
     live_watch: "Live Watch",
     wholeDisplayNote: "Everything on that display, including notifications, becomes visible when you share it. Choose the display in Computer Control.",
     frontWindowNote: "Choose the window in Computer Control.",
     seeNote: "Happier can read a browser tab or look at a window or screen. If you ask it to click or type, it offers to switch to See and use.",
     useNote: "Happier can also click and type. Take control back any time.",
-    autoNote: "Reads the page where it can, takes a picture when it must",
-    liveWatchNote: "Continuous visual observation is unavailable. You can still share a picture.",
-    sharingDescription: "What Happier sees when you summon it. Pictures go to the service that runs your conversation, outside end-to-end encryption unless it runs on your machines.",
+    autoNote: "While you share, a picture goes with each thing you say. It also reads the page where it can.",
+    liveWatchNote: "What you say goes without a picture. Mark an area and choose Watch region, and Happier tells you when it changes.",
+    pointOnScreen: "Point with the cursor",
+    pointOnScreenDescription: "When Voice marks something on this Mac, the marks appear on the window itself, and you can point or draw there. Off: they stay on the picture in Happier.",
+    sharingDescription: "What Happier sees when you summon it from this device with this account. Pictures go to the service that runs your conversation, outside end-to-end encryption unless it runs on your machines.",
     observationDescription: "Automatic suits most people.",
     noneNote: "It sees nothing until you pick a tab, a window or a display.",
     activeBrowserTabNote: "The tab you have open in Happier’s Browser. Happier reads the page itself.",
-    turnSnapshotNote: "One picture goes with each thing you say.",
   },
   intents: {
     dictation: {
@@ -18326,13 +18757,11 @@ const enSettingsVoice = {
     apiKeyNotSet: 'Not set',
     voiceCredential: {
       setOnAccount: 'Saved to your account',
-      notSetOnAccount: 'Not saved to your account',
       setOnMachineOverride: ({ machine }: { machine: string }) =>
         `Your account key · on ${machine}`,
       notSetWithFallback: ({ machine }: { machine: string }) =>
         `Not set for ${machine}; an account credential will be used when available`,
-      deleteAccountBody:
-        'Remove this saved API key? Other bindings that reference the same saved secret will keep it.',
+      deleteAccountBody: 'Removes this Voice binding. The key stays in Saved Secrets.',
       machineUnavailableBody:
         'Choose an online voice execution machine before storing or using this credential.',
       statusUnavailable: ({ machine }: { machine: string }) =>
@@ -18364,8 +18793,6 @@ const enSettingsVoice = {
       deleteTitle: 'Remove API key?',
       deleteBody: ({ machine }: { machine: string }) =>
         `Remove this API key from ${machine}? The legacy cross-device value, if any, is not changed.`,
-      operationFailed:
-        'The selected machine could not update this credential. Check that it is online and try again.',
       newCredentialRequired: ({ machine }: { machine: string }) =>
         `A new machine credential is required on ${machine}`,
     },
@@ -18963,7 +19390,7 @@ const enSettingsVoice = {
     deviceTtsDetail: 'Device',
     daemonInference: {
       execution: {
-        title: 'Local neural execution',
+        title: "Where it runs",
         subtitle:
           "Choose whether local neural voice runs on this device or on your machine.",
         options: {
@@ -19032,7 +19459,7 @@ const enSettingsVoice = {
       downloadSize: ({ size }: { size: string }) => `${size} download`,
       downloadSizeUnknown: "Download size unknown",
       inUse: "In use",
-      dictationOnly: "Dictation only",
+      withoutHandsFree: "Dictation, or conversations without hands-free",
       download: "Download",
       removeConfirmTitle: 'Remove model pack',
       removeConfirmBody: ({ name }: { name: string }) =>
@@ -19068,11 +19495,11 @@ const enSettingsVoice = {
       authentication_required: 'Connect the selected agent to use Voice.',
       agent_signed_out: ({ agent }: { agent: string; machine: string }) => `Connect an account for ${agent}, or sign in on the computer running Voice.`,
       target_session_inactive: "The selected session has ended. Open it and resume it before starting Voice.",
-      target_session_offline: "The selected session is offline. Reconnect it before starting Voice.",
       session_unavailable:
         'The selected session is no longer available for Voice.',
       unsupported_runtime: 'Install the selected agent runtime to use Voice.',
       update_required: 'Update the selected agent runtime to use Voice.',
+      codex_realtime_shared_account_unavailable: "Codex Realtime Voice is unavailable with this shared account, and you can still use Codex in chat or choose another Voice service.",
       feature_unavailable:
         'Voice is unavailable for the selected agent runtime.',
       mic_unavailable: 'No microphone found. Connect one and try again.',
@@ -19223,7 +19650,7 @@ const enSettingsAccount = {
   paidAutomaticWork: {
     section: 'Automatic work',
     title: 'Paid work that runs automatically',
-    description: 'Choose when scheduled work can incur provider charges.',
+    description: 'For scheduled work that quotes a price before it runs.',
     unlimited: 'Run it, no limit',
     bounded: 'Run it up to a limit',
     manual: 'Never automatically',
@@ -19442,7 +19869,7 @@ const enSettingsAccount = {
       confirmTitle: ({name}: { name: string }) => `Sign out ${name}?`,
       consequence: "The device loses access to your account the next time it connects. It keeps anything it already downloaded, and your recovery key stays the same. Its notifications and Live Activities stop now. If your account is encrypted, the device also keeps its encryption key, so replace your recovery key too if the device is lost.",
       otherComputerConsequence: "Sessions, Workflows and wakes you started there will stop the next time that computer contacts your Home.",
-      logoutConsequence: "This device will be signed out of your account. It keeps anything it already downloaded, and your recovery key stays the same. Its notifications and Live Activities stop now.",
+      logoutConsequence: "This device will be signed out of your account. Drafts and unsent messages wait here for you, and your recovery key stays the same. Its notifications and Live Activities stop now.",
       logoutRemovesRecoveryKey: "This also removes your encryption key from this device, so make sure you’ve saved your recovery key.",
       logoutRemovesDeviceKey: "This also removes the encryption key from this device. To read your encrypted content here again, approve the sign-in on another device or enter your recovery key.",
       logoutRemovesDeviceKeyPassword: "This also removes the encryption key from this device. To read your encrypted content here again, sign in with your email and password, approve the sign-in on another device or enter your recovery key.",
@@ -19671,7 +20098,7 @@ const enSettingsAccount = {
   currentHome: 'Current Home',
   logoutHome: ({ home }: { home: string }) => `Sign out of ${home}`,
   logoutHomeSubtitle: ({ home }: { home: string }) =>
-    `Sign out of ${home} on this device. Other saved Homes and your sign-in service stay signed in.`,
+    `Sign out of ${home} on this device. Other saved Homes and your sign-in service stay signed in. Settings, drafts and unsent messages stay on this device.`,
   forgetAllCredentials: 'Sign out everywhere on this device',
   forgetAllCredentialsSubtitle:
     'Sign out of every Home and sign-in service, and delete what this device keeps for them, including drafts and unsent messages',
@@ -19709,6 +20136,7 @@ const enSettingsAccount = {
   deleteAccountDeletedTitle: 'Account deleted',
   storedDataKeptTitle: "Some data is still on this device",
   storedDataKeptBody: "Happier couldn’t delete everything it kept here. Drafts, unsent messages and saved lists can still be on this device.",
+  savedListsKeptBody: "Happier couldn’t remove the saved lists from this device.",
   deleteAccountCleanupFailedTitle: 'Account deleted',
   deleteAccountOauthRevokeUnconfirmed: 'Happier deleted your account, but could not confirm that every connected OAuth provider revoked access. Open each provider’s account settings and revoke Happier there.',
   deleteAccountCleanupFailed:
@@ -19716,20 +20144,38 @@ const enSettingsAccount = {
   encryptionUpdateFailed: 'Failed to update encryption setting',
   encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier couldn’t open the encryption key for ${name}. Pair this Machine again or remove it from Machines, then try again.`,
   encryptionSessionOwnerUnavailable: ({ name }: { name: string }) => `Open Session “${name}” on a device that can read it, then try changing encryption again.`,
-  encryptionPluginDataBlocks: "This Account has plugin data that cannot move between encryption modes yet. Nothing was changed. Keep using the current encryption mode until plugin data conversion is supported.",
-  encryptionCloudComputersBlock: "Delete the cloud computers this Home pays for before you change the encryption of your Account. A Home can’t look after an encrypted one.",
+  encryptionRequestTooLarge: "This Home couldn’t switch encryption within the size or time limits for a single request.",
+  encryptionConfirmInApp: "Open your Account settings in the App and switch encryption there.",
+  encryptionRetainedFinishedRunsPlain: ({ count }: { count: number }) => count === 1 ? "One older finished Run will stay unencrypted and this Home can still read it." : `${count} older finished Runs will stay unencrypted and this Home can still read them.`,
+  encryptionRetainedFinishedRunsEncrypted: ({ count }: { count: number }) => count === 1 ? "One older finished Run will stay encrypted and only devices with the key can open it." : `${count} older finished Runs will stay encrypted and only devices with the key can open them.`,
+  encryptionPetBlocks: "This Account has a saved pet. Pet libraries can’t be converted between encryption modes yet. Delete it first, then switch.",
+  encryptionNamedLinksBlock: ({ names }: { names: string }) => `These items still have sharing links: ${names}.`,
+  encryptionPluginWebhooksPending: "Wait for the queued plugin webhooks to finish, then try switching encryption again.",
+  encryptionCloudComputersBlock: "Delete the cloud computers this Home pays for before turning on encryption for your Account.",
+  encryptionPresetComputerBlocks: ({ name }: { name: string }) => `To turn on encryption, delete the computer created from “${name}” first, then try again.`,
   encryptionCloudDeleteTitle: "Delete your cloud computers?",
-  encryptionCloudDeleteMessage: "This Home can’t look after a cloud computer for an encrypted Account. These are deleted with all files on them. After that, your Account is encrypted.",
+  encryptionCloudDeleteMessage: "Turning on encryption deletes these cloud computers with all their files and installed tools, and ends work running on them. Push or download what you need first.",
+  encryptionCloudFilesHint: ({ folders }: { folders: string }) => `Downloads are ZIP files without ${folders} or symbolic links. Push commits you want to keep.`,
+  encryptionCloudNoWorkspace: "Happier doesn’t know of a workspace on it. Any files there will be deleted.",
+  encryptionCloudFilesOff: "Can’t be reached now",
+  encryptionCloudFilesOffHint: "You can download its files once it runs. That uses cloud hours.",
+  encryptionCloudDownloadPreparing: "Preparing the download…",
+  encryptionCloudDownloaded: ({ name }: { name: string }) => `Downloaded ${name}`,
+  encryptionCloudDownloadCheck: ({ name }: { name: string }) => `Check that ${name} was saved before you delete.`,
+  encryptionCloudDownloadRunning: "Wait for your download to finish, or cancel it.",
+  encryptionCloudDownloadHolds: "A download failed. Try again, or skip it.",
   encryptionCloudRunsStop: "Scheduled runs on cloud machines stop until you allow them again.",
   encryptionCloudRunsStopped: ({ presets }: { presets: string }) => `Cloud runs on ${presets} have stopped. Allow them again on the preset, then save its schedules again.`,
   encryptionCloudDeleteConfirm: "Delete them and switch",
-  encryptionCloudDeletingTitle: "Your Account is encrypted once these cloud computers are deleted",
-  encryptionCloudDeletingHint: "Stay on this page. If you leave before that, turn encryption on again.",
+  encryptionCloudDeletingTitle: "Deleting your cloud computers",
+  encryptionCloudDeletingHint: "Encryption starts after deletion. Stay here until it’s on.",
   encryptionCloudProblemTitle: "Your Account is still not encrypted",
-  encryptionCloudProblemHint: "Turn encryption on to try again.",
+  encryptionCloudProblemHint: "Turn encryption on again to continue.",
   encryptionCloudDeleteFailed: "Couldn’t be deleted.",
   encryptionCloudDeleteChanged: "Work started on it in the meantime.",
-  encryptionPluginDataBlocksTitle: "Can’t switch encryption yet",
+  encryptionSwitchBlockedTitle: "Can’t switch encryption yet",
+  encryptionStaysOnTitle: "Encryption stays on",
+  encryptionCloudItemsBlock: "Happier Cloud can’t keep some of your saved secrets or connected accounts without encryption. Nothing changed, and your Account is still encrypted. To turn encryption off, first delete those secrets and disconnect those accounts.",
   encryptionInventoryChanged: "Account data no longer matches this conversion. Refresh and try again.",
   encryptionRequiredByHome: "This Home requires end-to-end encryption.",
   encryptionPlainOnlyHome: "This Home does not allow end-to-end encryption.",
@@ -20165,7 +20611,7 @@ const enTerminal = {
   linkGone: 'This link no longer works',
   connectDeclined: 'Connection declined',
   connectDeclinedBody: "The computer wasn’t connected, and this link no longer works. To connect it after all, run the command there again.",
-  connectDeclinedLinkOpen: "The computer wasn’t connected, but its Home couldn’t be told. This link still works until it expires, so don’t pass it on.",
+  connectDeclinedLinkOpen: "The computer wasn’t connected. This link still works until it expires, so don’t pass it on.",
   scanCode: 'Scan the code',
   goToHome: 'Go to Home',
   howItWorks: 'How it works',
@@ -20350,12 +20796,14 @@ const enWelcome = {
     'This Home supports both encrypted and non-encrypted accounts. Choose how you want to store your account data.',
   chooseEncryptionEncrypted: 'Continue with end-to-end encryption',
   chooseEncryptionPlain: 'Continue without encryption',
+  certificateCreatePlain: 'New here? This makes an Account without end-to-end encryption.',
   signUpWithProvider: ({ provider }: { provider: string }) =>
     `Continue with ${provider}`,
   signInWithCertificate: 'Sign in with certificate',
   continueWithCertificate: 'Continue with certificate',
   certificateUnlockTitle: 'Unlock your account',
   certificateUnlockBody: 'Your certificate was recognized. Your account is end-to-end encrypted, so approve this device from another one or use your recovery key.',
+  certificateAccountNotEligibleBody: "This Home doesn’t allow this account to sign in with that certificate.",
   signingInWithCertificate: "Signing in with your certificate…",
   linkOrRestoreAccount: 'Link or restore account',
   loginWithMobileApp: 'Login with mobile app',
@@ -20367,10 +20815,10 @@ const enWelcome = {
     `We can’t connect to ${serverUrl}. Check your connection and that the Home is running, then try again.`,
   serverIncompatibleTitle: 'Home not supported',
   serverIncompatibleBody: ({ serverUrl }: { serverUrl: string }) =>
-    `${serverUrl} returned an unexpected response. Update that Home or choose a different Home to continue.`,
+    `This version of Happier can’t read the answer from ${serverUrl}. Update Happier or that Home, or choose a different Home to continue.`,
   homeUnreachableTitle: ({ home }: { home: string }) => `Can’t reach ${home}`,
   homeIncompatibleTitle: ({ home }: { home: string }) => `${home} isn’t supported`,
-  homeIncompatibleReason: "It returned an unexpected response. Update that Home, then retry.",
+  homeIncompatibleReason: "This version of Happier can’t read that Home’s answer. Update Happier or that Home, then retry.",
   chooseAnotherHome: "Choose another Home",
   startDifferently: "Or start differently:",
 
@@ -20452,7 +20900,6 @@ const enWelcome = {
   newHereServiceSubtitle: ({ service }: { service: string }) =>
     `Create an account with ${service}, then find or add your Home.`,
 
-  continueWithKey: 'Use a key',
   chooseSignInService: 'Choose sign-in service',
   accountKeyDescription: ({ service }: { service: string }) =>
     `Enter the secure key for ${service}.`,
@@ -20474,7 +20921,7 @@ const enWelcome = {
   signInOptionsLoadingSource: ({ name }: { name: string }) => `From ${name}.`,
   signInOptionsPartialTitle: 'Some sign-in options couldn’t be loaded',
   signInServiceUnsupportedBody:
-    'This address is a Home, or it does not offer account sign-in. Choose another sign-in service.',
+    'Choose another sign-in service or sign in directly if this is your Home.',
   chooseAnotherSignInService: "Choose another service",
   useDifferentHome: 'Use a different Home',
   keyEntryDescription: "Paste your recovery key.",
@@ -20485,6 +20932,7 @@ const enWelcome = {
   certificateLinkSpentTitle: "This link has expired or was already used",
   certificateOffTitle: "Certificate sign-in is off",
   certificateOffBody: "This Home doesn’t accept certificates right now. Go back and sign in another way.",
+  certificateDestinationMissingBody: "This Home has no approved HTTPS address for certificate sign-in.",
   emailSignInDescription: 'Sign in with the email you used before.',
   emailCreateDescription: 'Create an account with your email address.',
   emailConnectDescription: 'Add them to the account you already use.',
@@ -20537,8 +20985,10 @@ const enWelcome = {
 
   // Welcome step footer links
   welcomeRunYourOwnHome: "Run your own Home",
+  runYourOwnHomeSubtitle: "New here? Use your own computer or server.",
   welcomeTrustLine: "End-to-end encrypted · Open source · Self-hostable",
   welcomeTrustLinePlain: "Open source · Self-hostable",
+  plainSignUpNote: ({ providers }: { providers: string }) => `New accounts made with ${providers} aren’t end‑to‑end encrypted, so this Home can read their content.`,
   welcomeFooterDocsAction: 'Docs',
   welcomeFooterGithub: "GitHub",
   welcomeFooterDiscord: "Discord",
@@ -20926,6 +21376,10 @@ const enSetupOnboarding = {
   },
   remoteSshChecklist: {
     remoteCliUpdateRequired: 'Update Happier CLI on the remote machine to connect it to this Home, then retry setup.',
+    localApprovalAccountRequired: 'Sign in to the Happier CLI on this computer with the same Account as the desktop App, then retry.',
+    localApprovalCliUpdateRequired: 'Update the Happier CLI on this computer and retry SSH setup.',
+    guestCliLibatomicMissing: 'Install libatomic.so.1 on the remote computer and then run this command again.',
+    guestCliLibatomicInstall: ({ command }: { command: string }) => `Happier needs libatomic.so.1, so run ${command} on the remote computer and then run this command again.`,
     planTitle: 'Review the setup plan',
     planSubtitleMachine:
       'This plan installs the remote CLI, connects it to the selected Home, and installs the background service.',
@@ -20956,6 +21410,8 @@ const enSetupOnboarding = {
       'The background service keeps the remote machine connected and ready for future sessions.',
     startFailed: 'Unable to start remote SSH setup.',
     continueFailed: 'Unable to continue remote SSH setup.',
+    savedHostNotUpdated: ({ host }: { host: string }) => `Only the saved SSH host ${host} wasn’t updated. Check it in Settings under Remote hosts.`,
+    hostNotSaved: 'Only the SSH host wasn’t saved. You can add it in Settings under Remote hosts.',
   },
 };
 
@@ -21040,6 +21496,7 @@ const enMachine = {
     undo: 'Undo replacement',
     undoSubtitle: ({ machine }: { machine: string }) =>
       `This machine is currently replaced by ${machine}.`,
+    undoReconnectRequired: 'You need to connect this computer again.',
     undoConfirmTitle: 'Undo machine replacement?',
     undoConfirmBody:
       'This machine will appear as a launch target again if it is otherwise available.',
@@ -21087,6 +21544,8 @@ const enMachine = {
     unpublished: "Details not published by its owner yet",
     custodianOnly: "Owner only; Can manage isn't enough",
     upgradeRequired: "Owner must update Happier",
+    accountNotEncrypted: "Your account isn't encrypted",
+    accountNotEncryptedHelp: "This machine is end-to-end encrypted. Turn on encryption for your account to open it, or ask for a machine that isn't encrypted.",
   },
   unknownPath: 'unknown path',
   previousSessionsTitle: 'Previous Sessions (up to 5 most recent)',
@@ -21196,6 +21655,7 @@ const enMessage = {
   ...sessionMessageAccountActorTranslations['en'],
   sessionReferenceUnavailable: 'Unavailable session',
   sessionReferenceOpen: ({ name }: { name: string }) => `Open session ${name}`,
+  savedModelFallback: ({ requested, active }: { requested: string; active: string }) => `${requested} is no longer available. Using ${active}.`,
   switchedToMode: ({ mode }: { mode: string }) => `Switched to ${mode} mode`,
   discarded: 'Discarded',
   recoveredHistory: 'Recovered history',
@@ -21273,6 +21733,7 @@ const enMessage = {
     from: string;
     to: string;
   }) => `Switched ${provider} account from ${from} to ${to}`,
+  connectedServiceAccountSwitchTo: ({ provider, to }: { provider: string; to: string }) => `Switched ${provider} to ${to}`,
   connectedServiceGroupAccountSwitch: ({
     provider,
     group,
@@ -21286,10 +21747,10 @@ const enMessage = {
   }) => `Switched ${provider} pool ${group} from ${from} to ${to}`,
   connectedServiceSwitchProfileSelection: ({ profile }: { profile: string }) =>
     `profile ${profile}`,
-  connectedServiceSwitchDeferred: 'Account switch deferred until turn boundary',
+  connectedServiceSwitchDeferred: 'The account changes after this answer',
   connectedServiceSwitchDeferredIdle:
     'Account switch deferred until session is idle',
-  connectedServiceSwitchDeferralCompleted: 'Account switch ready',
+  connectedServiceSwitchDeferralCompleted: 'The new account is ready',
   connectedServiceSwitchDeferralCancelled: 'Account switch cancelled',
   connectedServiceSwitchDeferralSuperseded:
     'Account switch replaced by a newer switch',
@@ -21304,8 +21765,8 @@ const enMessage = {
   connectedServiceRuntimeAuthRecoveryUsageLimitWaitOver: "The wait for the usage limit is over, continuing",
   connectedServiceRuntimeAuthRecoveryWorkingAgain: "The Agent is working again",
   connectedServiceRuntimeAuthRecoveryStopped: 'Provider recovery stopped; it will not retry automatically',
-  connectedServiceRuntimeAuthRecoveryLentSignInExpired: 'The sign-in lent to this session expired. Stop the session, then send a message in the App.',
-  connectedServiceRuntimeAuthRecoveryLentSignInWithdrawn: 'The provider ended the sign-in lent to this session. Reconnect in Connected Accounts, then stop the session and send a message in the App.',
+  connectedServiceRuntimeAuthRecoveryLentSignInExpired: 'The sign-in lent to this session expired. Reconnect in Connected Accounts, then send a message in the App.',
+  connectedServiceRuntimeAuthRecoveryLentSignInWithdrawn: 'The provider ended the sign-in lent to this session. In Connected Accounts, choose or allow the account again, then send a message in the App.',
   connectedServiceRuntimeAuthRecoveryPoolUsedUp: "Every account in this pool is used up. Once one has credit again, send your message again.",
   connectedServiceRuntimeAuthRecoveryPoolUsedUpUntil: ({ time }: { time: string }) => `Every account in this pool is used up. The first can be used again from ${time}.`,
   eventActionOpenLink: 'Open link',
@@ -21572,7 +22033,6 @@ const enArtifacts = {
   createError: 'Failed to create artifact. Please try again.',
   save: 'Save',
   saving: 'Saving...',
-  error: 'Failed to load artifact',
 };
 
 const enFriends = {
@@ -21793,6 +22253,9 @@ const enUsage = {
       noUsageTitle: "No usage in this period",
       noUsageReason: "Sessions you run on any machine show up here.",
       noAppCallsReason: "Model calls your app makes show up here.",
+      chartExcludesAmounts: ({ amounts }: { amounts: string }) => `Chart excludes ${amounts}`,
+      noDailyCost: "No daily costs measured",
+      noDailyTokens: "No daily token counts measured",
       dailyCost: "Daily cost",
       hourlyCost: "Hourly cost",
       weeklyCost: "Weekly cost",
@@ -21921,6 +22384,7 @@ const enUsage = {
       clearFiltersLabel: "Clear filters",
       filterCount: ({ count }: { count: string | number }) => `${count} selected`,
       filterAllOf: ({ what }: { what: string | number }) => `All ${what}`,
+      agentFilterHint: "Select an agent to filter",
       drillFilterTo: ({ name }: { name: string | number }) => `Show only ${name}`,
       drillRemove: ({ name }: { name: string | number }) => `Show everything, not only ${name}`,
       askAgent: "Ask an agent about this",
@@ -22381,7 +22845,6 @@ const enUsage = {
       phasesElapsedCaption: "Time since the Session started.",
       phasesCaption: "Solid is working, hatched is waiting.",
       phaseWorked: ({ duration }: { duration: string }) => `worked ${duration}`,
-      phaseWaited: ({ duration }: { duration: string }) => `waited ${duration}`,
       linkedOutcome: "Linked outcome",
     },
     coach: {
@@ -22416,6 +22879,8 @@ const enUsage = {
       hiddenFindings: ({ count }: { count: string | number }) => `Hidden findings (${count})`,
       summary_comparable_completed_request_cost_difference: "The same completed request had different model costs",
       configure: "Configure checks",
+      accountScope: "Applies to all Sessions in this Account.",
+      accountScopeHome: ({ home }: { home: string }) => `Applies to all Sessions in this Account on ${home}.`,
       checksDescription: "Only enabled checks are evaluated. Dismissed and snoozed findings keep their existing state.",
       modelMode_off: "Off",
       modelMode_suggest_with_estimates: "Suggest with estimates (default)",
@@ -22483,6 +22948,7 @@ const enUsage = {
       metric_observed_cost_difference: "observed difference",
       metric_cache_write_tokens: "cache writes",
       metric_permission_wait: "waited",
+      allowanceForecast: ({ percent, time }: { percent: string; time: string }) => `At this pace, ${percent} will go unused when the plan resets in ${time}.`,
       metric_unused_allowance_share: "unused at reset, at this pace",
       metric_permission_requests: ({ count }: { count: number }) => (count === 1 ? "approval request" : "approval requests"),
       metric_unused_schema_bytes: "of unused tool schemas",
@@ -22512,6 +22978,9 @@ const enUsage = {
       firstUseReason: "The Coach reads your sessions. Its checks start once agents have done some work in this period.",
       workedReason: "There's work in this period, but not enough yet for the Coach's checks to say anything.",
       firstUseAction: "Start a session",
+      sessionGoalOpen: "Goal not reached",
+      sessionStepsOpen: ({ open, total }: { open: number; total: number }) => `${open} of ${total} steps open`,
+      pickerUnusedAllowance: ({ share, day }: { share: string; day: string }) => `${share} would go unused by ${day}`,
       clearCount: ({ count }: { count: string | number }) => `${count} clear`,
       emptyTitle: "Nothing needs you right now",
       emptyReason: "Every check ran on this period's evidence.",
@@ -22640,6 +23109,7 @@ const enUsage = {
       recordsA11y: "Personal records: the bests within the period shown",
       recordsCaption: "Bests within the period shown.",
       recordStreak: "Longest streak",
+      recordBestUsedWeek: "Best-used week",
       activeBasis_usage: "Days with usage",
       activeBasis_tokens: "Days with tokens",
       activeBasis_cost: "Days with spend",
@@ -22682,11 +23152,12 @@ const enUsage = {
       started: "Started",
       ended: "Ended",
       notRecorded: "Not recorded",
+      unplottedIntervals: ({ count }: { count: string | number }) => `Intervals without a recorded end are omitted (${count}).`,
       unknownEnds: ({ count }: { count: string | number }) => `Runs with no recorded end: ${count}`,
       unknownEndsReason: "Only their start is drawn; they are not counted as busy after it.",
-      waitChild: "waiting on a sub-agent",
-      waitApproval: "waiting for your approval",
-      waitReply: "waiting for your reply",
+      completedWaitChild: ({ duration }: { duration: string }) => `Waited ${duration} for a sub-agent`,
+      completedWaitApproval: ({ duration }: { duration: string }) => `Waited ${duration} for your approval`,
+      completedWaitReply: ({ duration }: { duration: string }) => `Waited ${duration} for your reply`,
       durationSeconds: ({ seconds }: { seconds: string | number }) => `${seconds} s`,
       durationMinutes: ({ minutes }: { minutes: string | number }) => `${minutes} min`,
       durationHours: ({ hours, minutes }: { hours: string | number; minutes: string | number }) => `${hours} h ${minutes} min`,
@@ -22900,6 +23371,7 @@ const enUsage = {
       triedAgain: ({ time }: { time: string | number }) => `Tried again ${time}`,
       formatUnsupported: "This version of Happier can’t read the source format",
       importHomeUnavailable: "Home could not accept usage from this source",
+      importHomeUpdateRequired: "Update this Home to import usage from this computer.",
       recordsNotCounted: ({ count, records }: { count: string; records: number }) => `${count} ${plural({ count: records, singular: 'record', plural: 'records' })} not counted yet`,
       importCancelled: "Import stopped",
       machineReadFailed: "Couldn't refresh these sources. Showing the last list.",
@@ -22991,7 +23463,7 @@ const enUsage = {
   exportCsv: 'Download CSV',
   efficiency: {
     cacheHitRate: 'Cache hit rate',
-    cacheHitCaption: 'Share of input tokens served from cache',
+    cacheHitCaption: 'Share of measured input tokens served from cache',
     costPerMtok: 'Cost per Mtok',
     costPerMtokCaption: 'Effective blended rate per million tokens',
   },
@@ -23070,7 +23542,7 @@ const enFeed = {
 
 const enSecrets = {
   catalog: {
-    unavailableName: 'Shared secret',
+    unavailableName: 'Saved secret',
     goneTitle: 'Secret not found',
     goneReason: 'It may have been deleted, or it isn’t shared with you.',
     operationFailed:
@@ -23234,7 +23706,7 @@ const enProfiles = {
   },
   // Profile management feature
   title: 'Session presets',
-  subtitle: 'Manage environment variable presets for sessions',
+  subtitle: 'Saved ways to start a session',
   sessionUses: ({ profile }: { profile: string }) =>
     `This session uses: ${profile}`,
   profilesFixedPerSession:
@@ -23486,6 +23958,7 @@ const enProfiles = {
   environmentVariables: {
     title: 'Environment variables',
     addVariable: 'Add variable',
+    saveOrCancelVariableFirst: 'Save or cancel the variable you are adding first.',
     namePlaceholder: 'Variable name (e.g., MY_CUSTOM_VAR)',
     valuePlaceholder: 'Value (e.g., my-value or ${MY_VAR})',
     validation: {
@@ -23574,6 +24047,7 @@ const enProfiles = {
 const enProjects = {
   title: "Projects",
         readiness: projectReadinessTranslations['en'],
+        packageManager: projectPackageManagerTranslations['en'],
   authoring: {
     fromPage: ({ project, page }: { project: string; page: string }) => `From ${project} · ${page}`,
     scriptsCount: ({ count }: { count: number }) => (count === 1 ? `1 script` : `${count} scripts`),
@@ -23638,7 +24112,7 @@ const enProjects = {
       noAgent: "Opening prepares files. No agent starts until you start a session.",
       setupDisclosure: "Setup commands wait for your approval.",
       githubRateLimitedUntil: ({ time }: { time: string }) => `GitHub is limiting requests right now. Try again after ${time}.`,
-      githubRateLimited: "GitHub is limiting requests right now. Try again in a few minutes.",
+      githubRateLimited: "The code host, such as GitHub, is limiting requests right now. Try again in a few minutes.",
       githubConnectHint: "Connect a GitHub account to use its request allowance.",
       online: "Online",
       checkoutsHere: ({ count, source }: { count: number; source: string }) => (count === 1 ? `1 checkout of ${source} here` : `${count} checkouts of ${source} here`),
@@ -23655,6 +24129,7 @@ const enProjects = {
       subfolderMissingHint: ({ subfolder }: { subfolder: string }) => `${subfolder} wasn't found after cloning. The clone is kept: open the right folder in it with “A folder on a machine…”.`,
       destinationExists: 'A folder with that name is already there',
       destinationExistsHint: 'Nothing was cloned. Choose another folder name, or open that folder as it is with “A folder on a machine…”.',
+      copyDestinationOccupied: 'This folder isn’t empty, so nothing was copied. To copy once, choose an empty folder.',
       privateDestinationTitle: 'Your copy needs its own folder',
       privateDestinationReview: ({ folder }: { folder: string }) => `This machine keeps each person’s work separate, so your copy goes in ${folder}. Use this folder, then confirm with Open project.`,
       privateDestinationUse: 'Use this folder',
@@ -23679,6 +24154,7 @@ const enProjects = {
       unsupported: "This machine cannot prepare this project.",
       cloneUnsupported: "This machine cannot clone repositories.",
       hostingProviderUnavailable: "This Source’s hosting provider is unavailable on this machine.",
+      repositoryNotFound: "The repository wasn’t found. Check the address and whether the Git account on this machine has access.",
       gitDeniedHint: "Connect a Git account that can read it, then open again.",
       githubAccountNeeded: "Connect a GitHub account that can read this repository.",
       githubPrivateByName: "Type a private repository’s full name to find it, like owner/name.",
@@ -23800,6 +24276,7 @@ const enProjects = {
       devcontainer: "Dev container",
       env: ({ name }: { name: string }) => `Environment · ${name}`,
       ports: "Worktree ports",
+      workspaceMemory: "Workspace memory requirement",
       script: ({ name }: { name: string }) => `Script · ${name}`,
       service: ({ name }: { name: string }) => `Service · ${name}`,
       changedDetail: "Changed",
@@ -23829,6 +24306,7 @@ const enProjects = {
         workspaceSetup: ({ count }: { count: number }) => (count === 1 ? `1 setup step` : `${count} setup steps`),
         workspaceTeardown: ({ count }: { count: number }) => (count === 1 ? `1 cleanup step` : `${count} cleanup steps`),
         workspaceInputs: ({ count }: { count: number }) => (count === 1 ? `1 setup input` : `${count} setup inputs`),
+        workspaceMemory: (_: { count: number }) => `a workspace memory requirement`,
         scripts: ({ count }: { count: number }) => (count === 1 ? `1 script` : `${count} scripts`),
         services: ({ count }: { count: number }) => (count === 1 ? `1 service` : `${count} services`),
       },
@@ -23891,6 +24369,7 @@ const enProjects = {
     },
     definition: {
       inspecting: "Finding project commands…",
+      compositionUnavailable: "Combined setup is unavailable.",
       partial: "Some definitions could not be read",
       invalid: "Project file needs fixing",
       conflict: "This file changed outside the editor",
@@ -23985,6 +24464,7 @@ const enProjects = {
       lineError: ({ line, message }: { line: number; message: string }) => `Line ${line}: ${message}`,
       unknownKeys: "Some fields aren’t recognized",
       unknownKeysBody: ({ keys }: { keys: string }) => `Happier ignores ${keys} and keeps them in the file.`,
+      unknownKeysPersonalBody: ({ keys }: { keys: string }) => `Remove ${keys} in JSON before saving your personal setup.`,
       target: { title: "Save changes to", repository: "This repository", repositoryBody: "Everyone who opens .happier/project.json gets them", personal: "Just for you", personalBody: "Layered over the repository and shared setup", personalUnavailable: "This checkout isn’t in a Project yet", personalNote: "Just for you · never shared", personalFailed: "Couldn’t open your personal setup" },
       environment: { title: "Environment names", body: "Names this setup needs. Values stay on this computer.", action: "Import variable names", empty: "No names yet", none: "No .env.example in this checkout", secret: "Secret", value: "Value", failed: "Couldn’t read .env.example", skippedTitle: "Some lines of .env.example were skipped", exampleUnreadable: "The example file couldn’t be read", markSecret: "Treat as a secret", markValue: "Treat as a plain value", markRequired: "Make required", markOptional: "Make optional", remove: "Remove", skippedLine: ({ line }: { line: number }) => `Line ${line} isn’t NAME=value`, moreA11y: ({ name }: { name: string }) => `Options for ${name}` },
       toolchain: "Tools",
@@ -24063,6 +24543,8 @@ const enProjects = {
       sessionsEmpty: "No sessions in this project yet.",
       sessionsMore: "Show more sessions",
       localChanges: "Local changes",
+      sinceYouWereHere: "Since you were here",
+      sinceYouWereHerePartly: "Not everything could be read",
       scriptsEmpty: "No scripts found",
       scriptsPartial: "Some script definitions could not be inspected",
       scriptsUnavailable: "Couldn’t read scripts",
@@ -24077,6 +24559,7 @@ const enProjects = {
       emptyArea: "No widgets here yet.",
       layoutUnavailable: "Widget layout couldn’t be loaded. Your layout hasn’t been replaced.",
       pluginUnavailable: "This widget’s plugin is unavailable.",
+      pluginNotSetUp: "Not set up",
       definitionUnavailable: "This widget isn’t available to you.",
       definitionUnavailableOwner: ({ owner }: { owner: string }) => `${owner} made this widget. Only they can see how it’s built.`,
       definitionUnavailableReason: "Only the person who made it can see how it’s built.",
@@ -24170,6 +24653,8 @@ const enProjects = {
       noAttachedCrews: "No crews attached",
       notShared: "Not shared with you",
       referenceUnavailable: "Unavailable",
+      chosenProjectCrew: "The Crew chosen for this Project",
+      projectCrewRecovery: "Ask the owner to share it with the Team, or choose another Crew in Project settings.",
       sourceConflict: "Someone else changed this project’s defaults",
       scopeMe: "For me",
       scopeTeam: ({ team }: { team: string }) => `For ${team}`,
@@ -24186,6 +24671,7 @@ const enProjects = {
       inheritedFrom: ({ source }: { source: string }) => `From ${source}. Choose another to override it.`,
       notSharedRefuses: "Not shared with you, so new sessions here refuse to start",
       notFromTeam: ({ team }: { team: string }) => `Not from ${team}: sessions won't start for people who can't open it.`,
+      sharedAudienceWarning: 'People who can’t open this choice won’t be able to start sessions here.',
       copyToTeam: ({ team }: { team: string }) => `Copy to ${team}`,
       subagentsSet: ({ project }: { project: string }) => `Instead of each person’s own in ${project}`,
       subagentsSetMe: "Instead of your own here",
@@ -24244,7 +24730,7 @@ const enProjects = {
         databases: "Databases",
         domains: "Domains",
         noDatabases: "No app databases here yet",
-        noDatabasesBody: "Databases your apps declare appear here, with their size. A database linked to an environment shows on that environment’s page.",
+        noDatabasesBody: ({ apps, add }: { apps: string; add: string }) => `Databases your apps declare appear here, with their size. To add or link one, open an environment under ${apps} and choose “${add}”. A linked database shows on that environment’s page.`,
         noDomains: "No domains yet",
         noDomainsBody: "Addresses you give your apps appear here, with their state.",
         openEnvironment: "Open environment",
@@ -24252,7 +24738,7 @@ const enProjects = {
         sizeAfterDeploy: "Size appears after a deploy",
         sizeAfterReadAccess: "Size appears after read-only access is set up",
         sizeUnavailable: "Size couldn’t be read",
-        sizeCellUnsupported: "Not read for this engine",
+        sizeCellUnsupported: "Not measured",
         sizeCellAfterDeploy: "Appears after a deploy",
         sizeCellAfterReadAccess: "Needs read-only access",
         sizeCellUnavailable: "Couldn’t be read",
@@ -24333,7 +24819,7 @@ const enProjects = {
         checkMissingTitle: "This check isn’t here",
         checkMissingBody: "It may have been removed, or it belongs to another Account.",
         causeAddressRemoved: "This address was removed, so it can’t be checked",
-        causeKeywordMissing: "The expected text isn’t in the page",
+        causeKeywordMissing: HEALTH_CHECK_FAILURE_COPY.en.causeKeywordMissing,
         causeFromOutside: "checked from outside",
         causeFromSameMachine: "checked from the Machine it runs on",
         failingFor: "Failing for",
@@ -24343,7 +24829,7 @@ const enProjects = {
         checkNow: "Check now",
         checkNowFailed: "The check couldn’t run. Try again when its Machine is available.",
         checkNowRunning: "Checking from its Machine…",
-        causeAnswered: ({ status, expected }: { status: string; expected: string }) => `Answers ${status}, expected ${expected}`,
+        causeAnswered: HEALTH_CHECK_FAILURE_COPY.en.causeAnswered,
         failureStreak: ({ count }: { count: number }) =>
           `${count} ${plural({ count, singular: 'check', plural: 'checks' })} in a row`,
         editCheck: "Edit check",
@@ -24430,8 +24916,9 @@ const enProjects = {
       domainFieldPath: "Path",
       domainPathHint: "e.g. /docs sends only that path",
       domainFieldCheck: "Outside check",
-      domainCheckHint: "The page Happier opens from outside, the way your users reach it. Left empty, Happier checks / and accepts any answer below 500.",
+      domainCheckHint: ({ path }: { path: string }) => `The page Happier opens from outside, the way your users reach it. Left empty, Happier checks ${path} and accepts any answer below 500.`,
       domainFieldCheckStatus: "Expected HTTP status",
+      domainCheckPrivateAuthHint: "With an expected status set, a GET to this check path from your private network can reach the app without the password.",
       domainRoutedOn: ({ machines }: { machines: string }) => `on ${machines}`,
       domainExists: "This address is already on this environment",
       domainCheckAgain: "Check again",
@@ -24448,6 +24935,8 @@ const enProjects = {
       domainDnsElsewhereBody: ({ machine }: { machine: string }) => `It resolves, but ${machine} didn’t receive the check. The record may point elsewhere, or a proxy or firewall answers for it.`,
       domainDnsReady: ({ host, machine }: { host: string; machine: string }) => `${host} reaches ${machine}`,
       domainDnsUnavailable: ({ host }: { host: string }) => `Couldn’t check DNS for ${host}`,
+      domainDnsResolves: ({ host, records }: { host: string; records: string }) => `${host} points to ${records}`,
+      domainDnsResolvesBody: ({ machine }: { machine: string }) => `That should be the public address of ${machine}; if it isn’t, change the record at your DNS provider. Happier tests the connection once the address is added.`,
       domainDnsRowMissing: "No DNS record yet",
       domainDnsRowElsewhere: "DNS points elsewhere",
       addPortsTitle: "Ports",
@@ -24475,22 +24964,23 @@ const enProjects = {
       variablesConflictTitle: "Someone changed these variables",
       variablesConflictBody: "Your edits are kept here but weren’t saved. Discard them to see the current variables.",
       variablesReviewBody: "Nothing changes until this is approved. Changes apply on the next deploy.",
-      providerVariablesColumn: "At provider",
+      providerVariablesColumn: "Platform",
       providerVariablesUnavailable: "Couldn’t read provider variables",
       providerVariablesPartial: "Some variables need attention",
+      providerVariablesNotSent: "Some saved variables aren’t on the platform yet",
+      providerVariablesSend: "Send variables",
+      sendingVariables: "Linked. Sending your variables…",
+      providerBuildVariablesUnsupported: "This platform doesn’t accept Build variables from Happier. Set them in the platform’s own build settings.",
       providerVariablesUnpersisted: "Provider changes weren’t saved",
       providerVariablesUnpersistedBody: "Provider changes may already be applied. Your draft is still here. Refresh and review before saving again.",
-      providerVariablesPresent: "Present",
-      providerVariablesMissing: "Missing",
-      providerVariablesSecret: "Secret (masked)",
-      providerVariablesPlain: "Value",
-      providerVariablesOwned: "Managed by Happier",
-      providerVariablesExternal: "Managed elsewhere",
-      providerVariablesChanged: "Changed at provider",
-      providerVariablesUnknown: "Comparison unavailable",
+      providerVariablesPresent: "On the platform",
+      providerVariablesMissing: "Not there yet",
+      providerVariablesExternal: "The platform has its own value",
+      providerVariablesOnlyThere: "Only on the platform",
+      providerVariablesChanged: "Changed on the platform",
       providerVariablesUseOurs: "Use ours",
       providerVariablesKeepTheirs: "Keep theirs",
-      providerVariablesChoiceBody: "Use ours replaces the provider value. Keep theirs removes this binding from Happier.",
+      providerVariablesChoiceBody: "Use ours replaces the platform’s value when you save. Keep theirs removes the variable from Happier.",
       variablesSaveFailedTitle: "Couldn’t save the variables",
       secretsSealed: ({ count, machine }: { count: number; machine: string }) => `${count} ${plural({ count, singular: 'secret', plural: 'secrets' })} sealed to ${machine} for this environment. Only its daemon can open them, and only while starting a release.`,
       sourceSavedSecret: "Saved secret",
@@ -24521,7 +25011,7 @@ const enProjects = {
       menuEdit: "Edit environment",
       menuDeployProduction: "Deploy to Production",
       whoMayDeploy: "Who may deploy",
-      whoMayDeployDescription: "People who may deploy, roll back and approve requests here. Everyone in the project can see it.",
+      whoMayDeployDescription: "People who may deploy, roll back and approve requests here. Only they see its A/B tests and feature flags; everyone in the project sees the rest.",
       deployers: "Deployers",
       deployersManagers: "Project managers",
       deployersMembers: "Everyone in the project",
@@ -24562,6 +25052,7 @@ const enProjects = {
       settingsSections: deploymentSettingsTranslations['en'],
       platformLink: deploymentPlatformLinkTranslations['en'],
       targetLinkShareDescription: "Guests can see this environment’s database and deploy receipts, even after it moves. They can’t change anything.",
+      linkGuestScope: "You can see the links shared with you. To see services too, ask the owner to share the project.",
       promotion: deploymentPromotionTranslations['en'],
       healthTitle: "Health",
       healthUp: "Passing",
@@ -24586,7 +25077,7 @@ const enProjects = {
       addSaved: "Use a saved secret…",
       addSavedHint: "Bind one you already saved",
       addSavedTitle: "Use a saved secret",
-      addSavedBound: ({ name }: { name: string }) => `Binds “${name}” from Settings → Secrets`,
+      addSavedBound: ({ name }: { name: string }) => `“${name}” · On your own server, save the linked variable again to read a changed vault value, then deploy.`,
       variablesEmptyBody: "Add a secret or a plain value, or paste a .env file.",
       linkMachine: "Link a machine",
       linkTitle: ({ name }: { name: string }) => `Choose where ${name} runs`,
@@ -24733,6 +25224,7 @@ const enProjects = {
       backupSources: "Backs up",
       backupDestination: "Backup destination",
       backupRun: "Back up now",
+      backupBeforeMigrationStep: "Back up data",
       backupNeedsDeployment: "Deploy this Environment before backing up its data.",
       backupCompleted: ({ count }: { count: number }) => (count === 1 ? 'Backup complete · 1 snapshot saved' : `Backup complete · ${count} snapshots saved`),
       backupExcludedSchemas: ({ schemas }: { schemas: string }) => `Provider-managed schemas excluded from this backup · ${schemas}`,
@@ -24767,8 +25259,8 @@ const enProjects = {
       backupStatusUnavailable: "Past backup runs aren’t available here.",
       restoreTitle: "Restore a backup",
       restoreLead: ({ name }: { name: string }) => `Replace ${name}’s data with this backup. Happier checks it and saves the current data first; nothing is replaced until you confirm.`,
-      restoreReadyLead: ({ name }: { name: string }) => `The backup checks out and the current data is saved. To undo this later, restore the safety backup of ${name}.`,
-      restoreReadyLeadManaged: "Pause apps that write to this database. Happier takes a safety backup before replacing its data.",
+      restoreReadyLeadOnReplace: ({ name }: { name: string }) => `The backup checks out. When you replace the data, Happier stops the app, saves the current data, then restores the backup. The app is offline until that is done. To undo this later, restore the safety backup of ${name}. Happier doesn't stop apps in other Environments that use this data, so pause them first: what they write during the restore can be lost.`,
+      restoreReadyLeadManaged: "Pause apps that write to this database: what they write during the restore can be lost. Happier takes a safety backup before replacing its data.",
       restoreReadyLeadEmpty: ({ name }: { name: string }) => `The backup checks out. ${name}’s database holds no data yet, so there was nothing to save first.`,
       restoreBackup: "Backup",
       restoreBackupBefore: ({ version, time }: { version: string; time: string }) => `Before ${version} · ${time}`,
@@ -24778,13 +25270,12 @@ const enProjects = {
       restoreDatabase: "Replaces",
       restoreDatabaseValue: ({ service, database }: { service: string; database: string }) => `${database} on ${service}`,
       restoreSafety: "Safety backup",
-      restoreSafetySaved: ({ time }: { time: string }) => `Current data saved ${time}`,
-      restoreSafetySavedNow: "Current data saved",
+      restoreSafetyOnReplace: "Saved once the app has stopped",
       restoreSafetyNotNeeded: "Not needed: the database is empty",
       restoreCheck: "Check backup",
       restoreConfirm: "Replace data",
       restoreRestored: ({ name }: { name: string }) => `${name}’s data is restored`,
-      restoreRolledBack: "The restore didn’t finish, so the data was put back as it was",
+      restoreRolledBack: "The restore didn’t finish. The app uses its data from before the restore.",
       restoreUnknown: "Happier couldn’t confirm whether the data was replaced",
       restoreNotActivated: "Restore failed. Your data is unchanged.",
       restoreCheckWriters: "Check that the services that write to your data are running.",
@@ -24793,6 +25284,8 @@ const enProjects = {
       restoreCodeUnchanged: "The running code is unchanged.",
       restoreIntegrityUnavailable: "Your data is restored. PostgreSQL’s optional extra check, amcheck, wasn’t run because this database doesn’t include it. The running code is unchanged.",
       restoreReplacedKept: "The replaced data stays on the server until the next restore.",
+      restoreNotStarted: ({ services }: { services: string }) => `Data restored. Not running steadily yet: ${services}`,
+      restoreUndoneKept: "The restored data stays on the server too, with anything the app saved to it.",
       restoreEarlierKept: "Data from earlier restores is still there too.",
       restoreEarlierRemoved: ({ count, times }: { count: number; times: string }) => count === 1 ? `The copy kept by the restore of ${times} is removed once the app runs again. It holds what the app saved up to that restore.`
         : `The copies kept by the restores of ${times} are removed once the app runs again. Each holds what the app saved up to that restore.`,
@@ -24929,6 +25422,8 @@ const enProjects = {
       databaseHistoryCancelled: ({ action }: { action: string }) => `${action} cancelled`,
       databaseHistorySnapshots: ({ count }: { count: number }) => `${count === 1 ? "1 snapshot" : `${count} snapshots`}`,
       databaseHistoryEmpty: "No backups recorded yet",
+      databaseBackupsLeftBehind: "Earlier backups aren't in this destination. If you changed it, change it back to restore them.",
+      databaseHistoryEarlierSettings: "Made with earlier backup settings",
       databaseHistoryUnavailable: "Backup history isn’t available right now",
       databaseRestoreNone: "Nothing to restore yet. A deploy keeps a backup before each migration.",
       databaseMissedTitle: "A scheduled backup didn’t run",
@@ -24968,6 +25463,8 @@ const enProjects = {
         providerReference: ({ provider }: { provider: string }) => `${provider} database`,
         providerReferenceHint: ({ provider }: { provider: string }) => `Use a database in this ${provider} environment`,
         providerReferenceChoose: "Choose a database service",
+        connectToCopy: "Connect it to the copy",
+        copyDatabaseUnconnected: ({ name }: { name: string }) => `${name} was created and is not connected`,
         providerReferenceMismatch: ({ provider }: { provider: string }) => `Choose a database in the same ${provider} project and environment as the app.`,
         title: "Add a managed database",
         empty: "No managed database provider is installed",
@@ -25082,6 +25579,7 @@ const enProjects = {
       failureActivate: "The new version didn’t start",
       failureMigration: "The migration failed",
       failureKeptServing: ({ sha }: { sha: string }) => `${sha} kept serving.`,
+      failureMigrationKeepsChanges: "What the migration had already changed in the database stays changed.",
       failureObserve: "The new version didn’t pass its health check",
       failureRestore: "Putting the previous version back failed",
       failureCleanup: "Cleaning up after the deploy failed",
@@ -25256,9 +25754,9 @@ const enProjects = {
         rollbackDataKept: "Keep current data",
         rollbackDataRestored: "Replace current data with the selected backup",
         rollbackKeepsData: ({ machine }: { machine: string | null }) => machine
-          ? `Runs the selected version on ${machine} and keeps your current data.` : 'Your current data stays in place.',
+          ? `Runs the selected version on ${machine} with your current variables and keeps your current data.` : 'Your current data stays in place.',
         rollbackRestoresBackup: ({ machine }: { machine: string | null }) => machine
-          ? `Runs the selected version on ${machine} and replaces your current data with the selected backup.`
+          ? `Runs the selected version on ${machine} with your current variables and replaces your current data with the selected backup.`
           : 'The selected backup replaces your current data.',
         replacesNote: ({ revision }: { revision: string }) => `Replaces ${revision}`,
         buildPlatforms: "Build platforms",
@@ -25277,9 +25775,11 @@ const enProjects = {
         folderNoneExcluded: "None",
         folderUnsupportedFile: "Unsupported file type",
         folderEnvExcluded: ".env files are off",
+        folderDependenciesExcluded: "Dependency folder",
+        folderProviderCredentialsExcluded: "Local provider credentials",
         folderSymlinkExcluded: "Link target is outside the folder or unsupported",
 
-        folderContents: ({ count, size }: { count: number; size: string }) => `${count} files · ${size}`,
+        folderContents: ({ count, size }: { count: number; size: string }) => `${count} ${plural({ count, singular: 'file', plural: 'files' })} · ${size}`,
 
         replaces: "Replaces",
         replacesNothing: "Nothing is serving yet",
@@ -25297,6 +25797,7 @@ const enProjects = {
         servicesTitle: "What starts",
         servicesOn: ({ machine }: { machine: string }) => `What starts on ${machine}`,
         copies: ({ count }: { count: number }) => `${count} copies`,
+        copiesFromEnvironment: ({ count }: { count: number }) => `Copies: ${count} (set by the Environment)`,
         port: ({ port }: { port: string }) => `Port ${port}`,
         portLocal: ({ port }: { port: string }) => `Port ${port}, this Machine only`,
         noHealthCheck: "No health check",
@@ -25324,6 +25825,7 @@ const enProjects = {
         },
         writableSource: ({ service, target }: { service: string; target: string }) => `${service} can write to ${target}, which is part of the release`,
         concurrentWriters: ({ service, target, count }: { service: string; target: string; count: number }) => `${count} copies of ${service} write to ${target} together`,
+        automaticRecoveryUnavailable: "If this deploy fails, the present version can't be put back automatically.",
         rolloutTitle: "How it rolls out",
         promotion: "Promotion",
         promotionImages: "Promotes the images already built for the source environment.",
@@ -25454,6 +25956,7 @@ const enProjects = {
     addressResolving: ({ machine }: { machine: string }) => `Checking the address on ${machine}…`,
     addressCheckFailed: ({ machine }: { machine: string }) => `Couldn’t check this address on ${machine}.`,
     addressUnknown: "Happier couldn’t tell which Git host this is. Check the address.",
+    addressNeedsRepositoryAccount: ({ host }: { host: string }) => `Choose which account Happier uses for repositories on ${host}.`,
     addressUnsupported: "This Git host isn’t supported yet.",
     addressNoMachine: "Connect a Machine on this Home to check the address.",
     saveNeedsAddress: "Save needs an address Happier has checked.",
@@ -25503,7 +26006,8 @@ const enProjects = {
     },
     moveIncomplete: "The move didn’t finish. Some changes were saved.",
     moveComputersUnavailable: "The Team needs access to the computers this app uses.",
-    moveDocumentsUnavailable: "The Team couldn’t open the documents this app needs.",
+    moveDocumentsUnavailable: "The Team couldn’t open the documents this app needs. If somebody has only just joined or signed in, wait a few minutes, then move it again.",
+    moveDocumentsAwaitingSignIn: ({ names }: { names: string }) => `${names} can open the deployment documents after signing in.`,
     moveSecretsUnavailable: "The Team couldn’t use the saved secrets this app needs.",
     moveFailed: "Couldn’t move this source.",
     addedByYou: 'Added by you',
@@ -25555,6 +26059,7 @@ const enProjects = {
     changedBody: 'Your edits are kept. Reload shows the current version.',
     reload: 'Reload',
     saveFailed: 'Couldn’t save this source. Your edits are kept.',
+    readFailed: "Couldn’t read the Project Sources.",
     backendUnavailable: 'This repository source is not supported here yet.',
     delete: 'Delete source',
     deleteConsequence:
@@ -25678,6 +26183,7 @@ const enSettingsPlugins = {
     revoked: 'Access revoked. Choose another machine.',
     selectionRequired: 'Choose where this plugin runs.',
     noMachine: 'Add or connect a machine to use this here.',
+    noMachineWithPlugin: 'Add or connect a machine that has this plugin to enable it.',
     differentVersions: 'Different versions. Choose the release to run.',
     pluginMismatch:
       'This selection belongs to a different plugin. Clear it to choose again.',
@@ -26481,6 +26987,7 @@ const enPluginRuntime = {
   actionStale: "This action is no longer current. Open it again to continue.",
   actionNotLoaded: "This action hasn’t been loaded yet.",
   actionOpenFailed: "This action could not finish. Check its result before trying again.",
+  secretMissing: "This plugin still needs a saved secret. Choose one in its settings, then try again.",
   collectionConflict: "This plugin’s data format conflicts with the stored collection. Open plugin settings to repair or update it.",
   resourceAdmissionUnavailable: "This plugin could not make its data available. Open plugin settings to inspect and repair it.",
   hostAccessMismatch: "This plugin requested access that it has not declared. Review its access in plugin settings.",
@@ -26489,6 +26996,7 @@ const enPluginRuntime = {
   transportUnavailable: "Happier could not reach the source for this plugin view. Check the connection and try again.",
   sourceUnavailable: "The selected plugin view’s files are unavailable. Try loading it again.",
   viewNotCurrent: "This plugin’s selected view is no longer current. Reopen the page, update the plugin on its machine, or choose another machine.",
+  telegramChatMismatch: "This bot is linked to a different Telegram chat, or to a single topic. Use the chat it’s linked to, or connect another bot.",
   unavailableGeneric: 'It may still be starting.',
   crashLoop: 'The plugin was stopped after repeated crashes.',
   homeUnreachableTitle: "Can’t reach this Home right now",
@@ -26678,7 +27186,7 @@ const enOrganizationPolicy = {
     lockedExplanation: "This choice is set by your organization. Contact your administrator to change it.",
     pluginBlocked: "Blocked by your organization",
     teamDoorTitle: ({ organization }: { organization: string }) => `Continue with ${organization}`,
-    teamDoorSubtitle: "Sign in and join your company’s Team",
+    teamDoorSubtitle: "Sign in to your company’s Team",
     support: "Contact support",
     invalidTitle: "Organization policy needs attention",
     invalidBody: "Changing the account service or Home, and setting up a new Home, is unavailable until your administrator fixes the policy.",
@@ -26734,7 +27242,7 @@ const enKeepOrLetGo = {
             settingsRowDetail: "Stored by Happier 0.2",
             foot: ({ home }: { home: string }) => `Your direct sessions stay on your computer. Messages from them are also stored on ${home}.`,
             title: ({ home }: { home: string }) => `Delete the copies on ${home}?`,
-            subtitle: "You can delete a copy when the conversation is also on its computer.",
+            subtitle: "You can delete a copy when everything you wrote is also on its computer, with an answer. Happier doesn’t compare the words of the answers.",
             effects: "Without the copy, you can read a conversation only while its computer is on and as long as the agent keeps it there. People you shared it with lose it, its public link stops working, schedules in the session are removed, and your Usage totals lose what it used.",
             checking: ({ machine }: { machine: string }) => `Checking ${machine}…`,
             found: ({ machine }: { machine: string }) => `The conversation is on ${machine}.`,
@@ -26774,7 +27282,6 @@ const enTranscriptExport = {
         zippedHint: 'One file per session, zipped.',
         subagents: 'Subagent transcripts',
         subagentsHint: 'Kept under the tool call that started them',
-        privacyLine: 'Decrypted and written on this device. The server only sends encrypted messages, as it does when you scroll.',
         privacyLinePlain: 'Written as a file on this device.',
         export: 'Export',
         readingSession: 'Reading the transcript…',
@@ -26790,8 +27297,8 @@ const enTranscriptExport = {
         progressFailed: ({ count }: { count: number }) => `${count} couldn’t be read`,
         progressA11y: 'Export progress',
         readyTitle: 'Your export is ready',
-        readySubtitle: 'Made on this device. The server never saw it unencrypted.',
         failedSummary: ({ count }: { count: number }) => (count === 1 ? '1 session couldn’t be exported.' : `${count} sessions couldn’t be exported.`),
+        externalLeftOut: ({ count }: { count: number }) => (count === 1 ? '1 external Session isn’t included: its messages stay on its computer.' : `${count} external Sessions aren’t included: their messages stay on their computers.`),
         errorLine: ({ message }: { message: string }) => `The export stopped: ${message}`,
     };
 
@@ -26801,6 +27308,7 @@ const enSupporterAsk = {
         supportTitle: "Support Happier's development",
         supportBody: "Happier is an open-source app, built independently. If it's useful to you, becoming a Supporter helps keep it going.",
         supportAction: "Support Happier",
+        costsCovered: ({ month, percent }: { month: string; percent: string }) => `${month}: ${percent} of costs covered`,
         notNow: "Not now",
         star: "Star",
         starring: "Starring…",
@@ -26808,7 +27316,6 @@ const enSupporterAsk = {
         openGithub: "Open GitHub",
         starringAs: ({ login }: { login: string }) => `as @${login} · GitHub CLI`,
         starringAsConnected: ({ login }: { login: string }) => `as @${login} · GitHub`,
-        starWithCount: ({ count }: { count: string }) => `Star · ${count}`,
         starOnGitHub: "Star Happier on GitHub",
         starredOnGitHub: "Starred on GitHub. Thank you!",
     };
@@ -26876,6 +27383,7 @@ const enPlanSurface = {
         currentPlan: "Current plan",
         resubscribe: "Resubscribe",
         upgradeToPlan: ({ plan }: { plan: string }) => `Upgrade to ${plan}`,
+        choosePlan: ({ plan }: { plan: string }) => `Choose ${plan}`,
         moveToPlan: ({ plan }: { plan: string }) => `Move to ${plan}`,
         setUpTeam: "Set up a Team",
         compareAll: "Compare all features",
@@ -26899,6 +27407,7 @@ const enPlanSurface = {
         addOnSponsorsBody: "Logo on README and supporters page",
         fromAmountShort: ({ amount }: { amount: string }) => `from ${amount}`,
         upgradeLead: "Here is what changes on your account.",
+        upgradeLeadPro: "Bots, triggers and servers keep running 24/7, even with your laptop closed.",
         whatChanges: "What changes",
         nowColumn: ({ plan }: { plan: string }) => `Now · ${plan}`,
         withColumn: ({ plan }: { plan: string }) => `With ${plan}`,
@@ -26907,12 +27416,41 @@ const enPlanSurface = {
         estimatedBeforeTax: "Due today, before tax",
         differenceToday: "The difference for the rest of this period is charged today.",
         renewsAgain: "Your plan is set to end. After this change it renews again.",
+        vaultSheet: {
+            title: "Off-site backups",
+            lead: "An encrypted copy of your Environments’ data, away from the Machine they run on. You turn it on in an Environment’s backup settings.",
+            ownTitle: "Your own storage",
+            ownBody: "Your bucket, your keys.",
+            vaultBody: "No bucket to set up.",
+            storage: "storage",
+            encryption: "encryption",
+            encryptionValue: "restic, on your Machine",
+            setup: "setup",
+            setupValue: "bucket + keys",
+            unreadableValue: "can’t read it",
+            restore: "restore",
+            restoreValue: "in the app",
+            afterCancel: "after you cancel",
+            afterCancelValue: "30 days to restore",
+            size: "Size",
+            confirming: "Confirming your payment",
+            confirmingLead: "Your Vault appears here as soon as the payment is confirmed.",
+            used: "Used",
+            get: ({ price }: { price: string }) => `Get Backup Vault · ${price}`,
+            changeTo: ({ size, price }: { size: string; price: string }) => `Change to ${size} · ${price}`,
+            renew: ({ price }: { price: string }) => `Renew · ${price}`,
+        },
         vaultChangeNote: "More space is charged today for the rest of this period. Less space starts with the next one. A subscription set to end renews again.",
+        vaultChangeChanged: "Your Backup Vault now has the size you chose.",
+        vaultChangeUnchanged: "Nothing changed. You already have this size.",
+        vaultChangeResumed: "Your Backup Vault renews again.",
+        vaultChangeScheduled: "The smaller size starts with the next period.",
         checkoutPendingTitle: "Finish in your browser",
         checkoutPendingLead: ({ plan }: { plan: string }) => `Checkout is open in a new tab. ${plan} starts the moment it completes.`,
         checkoutPendingNote: "This sheet updates when it’s done",
         thenMonthly: "Then every month",
         thenEveryMonth: ({ price }: { price: string }) => `Then ${price} every month.`,
+        proratedThenEveryMonth: ({ date, price }: { date: string; price: string }) => `Prorated to ${date}, then ${price} every month.`,
         upgradeCta: ({ price }: { price: string }) => `Upgrade · ${price}/mo`,
         notNow: "Not now",
         billingLine: ({ by }: { by: string }) => `Billed monthly by ${by} · Cancel any time`,
@@ -26928,11 +27466,15 @@ const enPlanSurface = {
         perkValuePass: ({ count }: { count: number }) => `${count} styles · PNG, SVG`,
         perkKeyRing: "avatar ring",
         perkValueRing: "gold",
+        perkKeyIcons: "app icons",
+        perkValueIcons: "alternate icons",
+        perkValueCreditsPhone: "page + app",
         perkKeyPage: "supporters page",
         perkValuePage: "your name, opt-in",
         perkKeyCredits: "credits",
         perkValueCredits: "in the app",
         claimGitHubSponsor: "Sponsored or contributed on GitHub?",
+        githubClaimNoMatch: "No sponsorship or merged pull request found for this GitHub account.",
         restorePurchases: "Restore purchases",
         restoreUnavailable: "The store couldn’t restore purchases on this device. Try again in a moment.",
         restoreNothingFound: "No active purchase was found to restore for this account.",
@@ -26940,6 +27482,7 @@ const enPlanSurface = {
         planFullRefusal: "This plan is full for new subscriptions. Your current plan and billing stay as they are.",
         paymentFailed: "The payment didn’t go through, so your plan hasn’t changed. Check your card in “Manage billing”.",
         planChangeUnconfirmed: "We couldn’t confirm your change yet. If it went through, it shows here in a minute. Check before you try again.",
+        planEnding: "Your plan is now set to end. Choose again to renew it.",
         titlePlans: "Plans",
         titleSupport: 'Support Happier',
         rowSubtitlePlans: 'Your plan, add-ons and the Supporter pack',
@@ -27037,6 +27580,7 @@ const enPlanSurface = {
         storeSubscriptionActive: 'Manage your active subscription in the App Store or Google Play.',
         webSubscriptionActive: 'Manage your active subscription in Happier web billing.',
         checkoutOpenFailed: 'Couldn’t open the checkout page.',
+        checkoutPaymentIncomplete: 'The payment wasn’t completed. You can try again.',
         manageOpenFailed: 'Couldn’t open the billing page.',
         manageNoBillingPage: 'This account has no billing page here, so invoices aren’t available.',
         cancelPlanTitle: ({ plan }: { plan: string }) => `Cancel Happier ${plan}?`,
@@ -27044,7 +27588,7 @@ const enPlanSurface = {
         cancelPlan: "Cancel plan",
         keepPlan: "Keep plan",
         cancelPlanFailed: "Couldn’t cancel your plan. Try again in a moment.",
-        cancelPlanUnavailable: "This Account has no plan to cancel.",
+        cancelPlanUnavailable: "That plan has already ended, so nothing was cancelled. Check which plan you have now.",
         cancelPlanNeedsSupport: "This plan can’t be cancelled here. Contact Happier support to cancel it.",
         checkFailed: 'Couldn’t check right now. Try again in a moment.',
         passA11y: ({ edition, number, name, since }: { edition: string; number: string; name: string; since: string }) =>
@@ -27182,7 +27726,7 @@ const enPlanSurface = {
             agents: 'Agents working at once',
             agentsSub: 'Agent turns running now',
             workflows: 'Workflow runs at once',
-            workflowsSub: 'Automation runs',
+            workflowsSub: 'Workflow runs',
             voiceAtOnce: 'Voice at once',
             voiceAtOnceSub: 'Live voice conversations',
             backupVault: 'Backup Vault',
@@ -27346,9 +27890,13 @@ const enLocalModels = {
 
 export const en: TranslationStructure = {
     alwaysOnLookAfter: alwaysOnLookAfterTranslations['en'],
+    experiments,
+    leveledSettings: leveledSettingsTranslations['en'],
     planLimit: planLimitTranslations['en'],
     planInterval: planIntervalTranslations['en'],
     cloudComputers: cloudComputersTranslations['en'],
+    stayInCharge: stayInChargeTranslations['en'],
+    stepIn: stepInTranslations['en'],
     machineMaintenance: machineMaintenanceTranslations['en'],
     localModels: enLocalModels,
     sessionRowLayout: enSessionRowLayout,
@@ -27523,6 +28071,15 @@ export const en: TranslationStructure = {
   ...machineSharing,
   ...approvalProfileConnections,
   ...sideQuestion,
+  ...askSomebody,
+  ...answerTogether,
+  ...investigation,
+  ...taskDeletion,
+  ...workflowSuites,
+  ...workflowLocatorRepair,
+  ...reviewTests,
+  ...viewChecks,
+  ...repeatResult,
   ...bundledContentEn,
   sessionHooks,
   ...mcpOAuthConsent,
@@ -27537,6 +28094,9 @@ export const en: TranslationStructure = {
   ...approvalProfilePage,
   ...apiTokenRecord,
   ...apiTokenActions,
+  ...visitorVersions,
+  ...pageChanges,
+  ...pageEditor,
   ...publicIdentity,
   ...connectAssistant,
   ...themeSurfaces,
@@ -27585,6 +28145,7 @@ export const en: TranslationStructure = {
   transferRecovery: enTransferRecovery,
   voice: enVoice,
   pluginPermissions: enPluginPermissions,
+  keptPages: feature_keptPagesTranslations.keptPagesTranslations.en,
   sessionBoard: enSessionBoard,
   sessionAgentActivity: enSessionAgentActivity,
   sessionWork: enSessionWork,
@@ -27603,6 +28164,8 @@ export const en: TranslationStructure = {
   ...walkthroughTranslations.en,
   ...walkthroughSettingsTranslations.en,
   ...walkthroughStartTranslations.en,
+  ...reviewOneByOne,
+  ...reviewImprove,
   ...reviewWalkthroughTranslations.en,
   ...commitProposalTranslations.en,
   sessionRemotePermissionGrants: enSessionRemotePermissionGrants,
@@ -27753,6 +28316,7 @@ export const en: TranslationStructure = {
     unpin: 'Unpin from rail',
     new: 'New bot',
     empty: { title: 'Give a session an ongoing job', body: 'Create a bot, or make an existing session a bot.' },
+    off: { title: 'Bots are off', body: 'Turn them on to create one.' },
     loading: 'Loading your bots…',
     partial: "Some bots couldn't be loaded.",
     unreadable: "Some sessions can't be read on this device, so a bot may be missing.",
@@ -28075,6 +28639,7 @@ type EnglishNamespaces0 = {
     readonly unpin: 'Unpin from rail';
     readonly new: string;
     readonly empty: { readonly title: string; readonly body: string };
+    readonly off: { readonly title: string; readonly body: string };
     readonly loading: string;
     readonly partial: string;
     readonly unreadable: string;
@@ -28211,7 +28776,7 @@ type EnglishNamespaces7 = TranslationOverlay<
 
 type EnglishNamespaces8 = TranslationOverlay<
   EnglishNamespaces7,
-  typeof reviewWalkthroughTranslations.en
+  typeof reviewWalkthroughTranslations.en & typeof reviewOneByOne
 >;
 
 type EnglishNamespaces9 = TranslationOverlay<
@@ -28638,7 +29203,7 @@ type EnglishNamespaces28 = TranslationOverlay<
 
 type EnglishNamespaces29 = TranslationOverlay<
   EnglishNamespaces28,
-  typeof projectWorkers & typeof actionPicker & typeof pluginUiFramework & typeof deploymentRecovery & typeof approvalProfileConnections & typeof approvalProfilePage & typeof apiTokenRecord & typeof apiTokenActions
+  typeof projectWorkers & typeof actionPicker & typeof pluginUiFramework & typeof deploymentRecovery & typeof approvalProfileConnections & typeof approvalProfilePage & typeof apiTokenRecord & typeof apiTokenActions & typeof visitorVersions & typeof pageChanges & typeof pageEditor
 >;
 
 type EnglishNamespaces30 = TranslationOverlay<
@@ -28650,19 +29215,23 @@ type EnglishNamespaces31 = TranslationOverlay<EnglishNamespaces30, typeof themeS
 
 type EnglishNamespaces32 = TranslationOverlay<
   EnglishNamespaces31,
-  typeof sideQuestion & { sideChat: typeof enSideChat; sessionHooks: typeof sessionHooks }
+  typeof sideQuestion & typeof askSomebody & typeof answerTogether & typeof investigation & typeof workflowSuites & typeof workflowLocatorRepair & typeof reviewTests & typeof viewChecks & typeof repeatResult & { sideChat: typeof enSideChat; sessionHooks: typeof sessionHooks }
 >;
 
 type EnglishNamespaces33 = TranslationOverlay<EnglishNamespaces32, typeof mcpOAuthConsent & typeof bundledContentEn>;
 
 export type TranslationsEn = EnglishNamespaces33 & Readonly<{
   alwaysOnLookAfter: typeof alwaysOnLookAfterTranslations.en;
+  experiments: typeof experiments;
+  leveledSettings: typeof leveledSettingsTranslations.en;
   planLimit: typeof planLimitTranslations.en;
   planInterval: typeof planIntervalTranslations.en;
   cloudComputers: typeof cloudComputersTranslations.en;
+  stayInCharge: typeof stayInChargeTranslations.en;
+  stepIn: typeof stepInTranslations.en;
   machineMaintenance: typeof machineMaintenanceTranslations.en;
   localModels: typeof enLocalModels;
-}> & Readonly<{ settingsBackgroundTasks: typeof backgroundTasksTranslations.en; transcriptExport: typeof enTranscriptExport; supporterAsk: typeof enSupporterAsk; planSurface: typeof enPlanSurface; botTemplates: typeof botTemplateTranslations.en; botTemplateRecipient: typeof botTemplateRecipientTranslations.en; petShare: typeof petShareTranslations.en; projectStarters: { staticWebsite: { title: string; summary: string } }; fileReviewNote: typeof fileReviewNoteTranslations.en; hunkReview: typeof hunkReviewTranslations.en; storeInstalled: typeof storeInstalledTranslations.en; newApp: typeof newAppTranslations.en; deploymentTelemetry: typeof deploymentTelemetryTranslations.en; composerReferences: typeof composerReferenceTranslations.en; screenCapture: typeof screenCaptureCopy.en }> & Readonly<{ keepOrLetGo: typeof enKeepOrLetGo }>;
+}> & Readonly<{ settingsBackgroundTasks: typeof backgroundTasksTranslations.en; transcriptExport: typeof enTranscriptExport; supporterAsk: typeof enSupporterAsk; planSurface: typeof enPlanSurface; botTemplates: typeof botTemplateTranslations.en; botTemplateRecipient: typeof botTemplateRecipientTranslations.en; petShare: typeof petShareTranslations.en; projectStarters: { staticWebsite: { title: string; summary: string } }; fileReviewNote: typeof fileReviewNoteTranslations.en; hunkReview: typeof hunkReviewTranslations.en; storeInstalled: typeof storeInstalledTranslations.en; newApp: typeof newAppTranslations.en; deploymentTelemetry: typeof deploymentTelemetryTranslations.en; composerReferences: typeof composerReferenceTranslations.en; screenCapture: typeof screenCaptureCopy.en }> & Readonly<{ keepOrLetGo: typeof enKeepOrLetGo }> & Readonly<{ keptPages: typeof feature_keptPagesTranslations.keptPagesTranslations.en }> & typeof taskDeletion;
 
 // Shape contract for all locales: enforce identical key structure without requiring English literal
 // string values. Keep function parameters and widen string results for localization.

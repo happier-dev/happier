@@ -11,7 +11,7 @@ import { resolveWorkspaceSyncNativeRuntime } from '@/workspaces/sync/workspaceSy
 import { measureSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 import type { MaterializedProjectCheckout } from './materializeProjectCheckout';
 import type { createWorkspaceEffectScmRegistry, WorkspaceCheckoutEffect, WorkspaceCheckoutEffectContext } from './workspaceEffect';
-import { privateProjectCheckoutRefusal, resolvePrivateProjectCheckoutRoot } from './privateProjectCheckout';
+import { isPrivateProjectCheckoutRoot, privateProjectCheckoutRefusal } from './privateProjectCheckout';
 import type { WorkspaceSyncSourceRootLoan } from '@/workspaces/sync/workspaceSyncTypes';
 import type { WorkspaceSyncNativeCopyOwner } from '@/workspaces/sync/workspaceSyncFinalReadyFact';
 import type { ScmWorkspaceIntegrationWorkspaceTransferMetadata } from '@/scm/workspace/workspaceTransfer';
@@ -81,7 +81,7 @@ export type PrivateProjectSyncEffectConfiguration = Readonly<{
 }>;
 
 export type PrivateProjectSyncNetwork = Pick<WorkspaceSyncTargetAuthorityDependencies,
-  'refreshProjectSnapshot' | 'readChildMachineFacts' | 'callWorkspaceTargetPhase' | 'callMachineRpc' | 'assertConflictResolutionAuthorized' | 'requestResolutionExport' | 'assertTargetReplacementAuthorized'> & Readonly<{
+  'refreshProjectSnapshot' | 'readChildMachineFacts' | 'readExpectedMachineEndpoint' | 'callWorkspaceTargetPhase' | 'callMachineRpc' | 'assertConflictResolutionAuthorized' | 'requestResolutionExport' | 'assertTargetReplacementAuthorized'> & Readonly<{
   /** Location facts come from the controller's SCM owner over the admitted target transport. */
   inspectNativeWorkspaceLocation?(input: Readonly<{ signal?: AbortSignal }>): ReturnType<typeof inspectWorkspaceLocationWithScmWorkspace>;
   /** The admitted controller owns SCM integration over its exact target transport. */
@@ -98,7 +98,7 @@ export type PrivateProjectSyncNetwork = Pick<WorkspaceSyncTargetAuthorityDepende
   }>>;
   /** Parent owns requester/transport authority; the member owns every file write. */
   prepareSourceSeed(input: Readonly<{ operationId: string; sourceMachineId: string;
-    sourceWorkspaceRefId: string; contentPolicy: WorkspaceContentPolicyV1; exclusionCandidates?: readonly string[]; signal?: AbortSignal }>): Promise<Readonly<{
+    sourceWorkspaceRefId: string; seedRequestKey: string; contentPolicy: WorkspaceContentPolicyV1; exclusionCandidates?: readonly string[]; signal?: AbortSignal }>): Promise<Readonly<{
     transferId: string;
     sizeBytes: number;
     manifestHash: string;
@@ -152,11 +152,13 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
     })).agentPath;
   const managedTarget = configuration.localManagedTarget && configuration.snapshot.workspaceRefs.find(ref => ref.id === checkout.workspaceRefId
     && isWorkspaceSyncLocalNamespace(ref, configuration.serverId, configuration.machineId, configuration.localManagedTarget));
-  const targetRoot = configuration.localManagedTarget ? managedTarget?.rootPath : join(checkout.workspaceRoot, checkout.workspaceRefId);
-  if (!targetRoot || configuration.localManagedTarget && (dirname(targetRoot) !== checkout.workspaceRoot || checkout.existingRootPath !== targetRoot)) {
-    throw privateProjectCheckoutRefusal();
-  }
-  if (checkout.request.materialization.kind !== 'sync' || checkout.request.materialization.targetPath !== targetRoot) {
+  const materialization = checkout.request.materialization;
+  if (materialization.kind !== 'sync') throw privateProjectCheckoutRefusal();
+  const targetRoot = materialization.targetPath;
+  const validTarget = configuration.localManagedTarget
+    ? managedTarget?.rootPath === targetRoot && dirname(targetRoot) === checkout.workspaceRoot && checkout.existingRootPath === targetRoot
+    : isPrivateProjectCheckoutRoot(checkout.workspaceRoot, targetRoot);
+  if (!validTarget) {
     throw privateProjectCheckoutRefusal();
   }
   let snapshot: ActiveProjectAccountRowsSnapshot | null = configuration.snapshot;
@@ -165,7 +167,7 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
     ? snapshot.workspaceRefs.find(ref => ref.id === sourceDescriptor.workspaceId && ref.serverId === configuration.serverId) : undefined;
   const isLocalWorkspace = (ref: import('@happier-dev/protocol').WorkspaceRefV1) => isWorkspaceSyncLocalNamespace(ref, configuration.serverId, configuration.machineId, configuration.localManagedTarget);
   const localSource = source && isLocalWorkspace(source) ? source : undefined;
-  if (localSource && !configuration.localManagedTarget && localSource.rootPath !== resolvePrivateProjectCheckoutRoot(checkout.workspaceRoot, localSource.id)) throw privateProjectCheckoutRefusal();
+  if (localSource && !configuration.localManagedTarget && !isPrivateProjectCheckoutRoot(checkout.workspaceRoot, localSource.rootPath)) throw privateProjectCheckoutRefusal();
   const localRoots = new Map<string, { rootPath: string; ownership?: WorkspaceRootOwnershipHandle }>([
     [checkout.workspaceRefId, { rootPath: targetRoot }], ...(localSource ? [[localSource.id, { rootPath: localSource.rootPath }] as const] : []),
   ]);
@@ -225,6 +227,7 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
       return next;
     } } : {}),
     ...(network.readChildMachineFacts ? { readChildMachineFacts: network.readChildMachineFacts } : {}),
+    ...(network.readExpectedMachineEndpoint ? { readExpectedMachineEndpoint: network.readExpectedMachineEndpoint } : {}),
     ...(network.callWorkspaceTargetPhase ? { callWorkspaceTargetPhase: network.callWorkspaceTargetPhase } : {}),
     callMachineRpc: network.callMachineRpc,
     resolutionMaterialDirectory: join(stateDirectory, 'resolution'),
@@ -294,7 +297,7 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
               // The envelope is requested once before any blob. Its signal also
               // stops controller-side reads and carrier staging for this seed.
               const seed = prepared ??= await network.prepareSourceSeed({ operationId: input.operationId, sourceMachineId: input.sourceMachineId,
-                sourceWorkspaceRefId: input.sourceWorkspaceRefId, contentPolicy: input.contentPolicy,
+                sourceWorkspaceRefId: input.sourceWorkspaceRefId, seedRequestKey: input.seedRequestKey, contentPolicy: input.contentPolicy,
                 ...(input.exclusionCandidates ? { exclusionCandidates: input.exclusionCandidates } : {}), signal: request.signal });
               const payloadRequest = request.transferId === input.operationId
                 ? { ...request, expectedSizeBytes: seed.sizeBytes, expectedManifestHash: seed.manifestHash }

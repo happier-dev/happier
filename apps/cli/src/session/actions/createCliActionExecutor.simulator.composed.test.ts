@@ -7,9 +7,16 @@ import {
   FeaturesResponseSchema,
   type ActionExecutorContext,
 } from '@happier-dev/protocol';
+import { RuntimeActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { ExternalActionMachineBootstrapV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import {
+  ExternalActionMachineBootstrapV1Schema,
+  ExternalActionRequestEnvelopeSchema,
+  prepareExternalActionResponseEnvelopeV1,
+} from '@happier-dev/protocol/actions/externalActionApi';
+import type { RuntimeActionExecute } from '@happier-dev/protocol/actions/executor/types';
 import type {
+  SimulatorDeviceResourceV1,
   SimulatorPreviewActionResultV1,
   SimulatorPreviewActionV1,
   SimulatorPreviewSnapshotV1,
@@ -37,7 +44,11 @@ const { io } = vi.hoisted(() => ({ io: vi.fn() }));
 vi.mock('socket.io-client', () => ({ io }));
 
 const owner = {
-  token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`,
+  token: `header.${Buffer.from(JSON.stringify({
+    sub: 'owner',
+    tokenEpoch: 0,
+    provenance: { v: 1, kind: 'account', authority: 'present_user' },
+  })).toString('base64url')}.signature`,
   encryption: null,
 };
 const features = FeaturesResponseSchema.parse({
@@ -46,15 +57,39 @@ const features = FeaturesResponseSchema.parse({
     machines: { enabled: true, liveStream: { enabled: true } },
     browser: { enabled: true, viewTargets: { enabled: true } },
   },
-  capabilities: {},
+  capabilities: { serverIdentity: { serverIdentityId: 'srv_simulator_home' } },
 });
 
-/** Home HTTP is a network boundary: Account mode and Machine bootstrap rows only. */
-async function startHome(): Promise<
+/** Home HTTP is a network boundary: Account mode, Machine bootstrap, and Machine Action delivery. */
+async function startHome(machineActions?: ReadonlyMap<string, RuntimeActionExecute>): Promise<
   Readonly<{ url: string; server: Server; paths: string[] }>
 > {
   const paths: string[] = [];
-  const server = createServer((request, response) => {
+  const server = createServer(async (request, response) => {
+    const actionPath = /^\/v1\/actions\/([^/?]+)$/u.exec(request.url ?? '')?.[1];
+    if (request.method === 'POST' && actionPath && machineActions) {
+      try {
+        const actionId = RuntimeActionIdV1Schema.parse(actionPath);
+        const chunks = [];
+        for await (const chunk of request) chunks.push(Buffer.from(chunk));
+        const envelope = ExternalActionRequestEnvelopeSchema.parse(JSON.parse(Buffer.concat(chunks).toString()));
+        if (envelope.v !== 1 || envelope.target.kind !== 'machine') throw new Error('Expected a plain Machine Action');
+        const execute = machineActions.get(envelope.target.machineId);
+        if (!execute) throw new Error('Unexpected Machine');
+        const result = await execute({ actionId, input: envelope.input, context: {
+          externalActionTarget: envelope.target,
+          actionRequestId: envelope.requestId,
+        } });
+        response.setHeader('content-type', 'application/json');
+        response.end(JSON.stringify(prepareExternalActionResponseEnvelopeV1({
+          v: 1, actionId, requestId: envelope.requestId, execution: { ok: true, result },
+        }).response));
+      } catch {
+        response.statusCode = 500;
+        response.end('{}');
+      }
+      return;
+    }
     request.resume();
     paths.push(request.url ?? '');
     response.setHeader('content-type', 'application/json');
@@ -90,6 +125,7 @@ async function startHome(): Promise<
               replacedByMachineId: null,
             }),
             storageMode: 'plain',
+            access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
           },
         }),
       );
@@ -281,6 +317,55 @@ describe('simulator Actions outside the app reach the addressed Machine daemon',
       .toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
     expect(daemon.calls).toEqual([`foreign-machine:${RPC_METHODS.DAEMON_SIMULATOR_PREVIEW_SNAPSHOT}`]);
     expect(daemon.snapshots).toEqual([]);
+  });
+
+  const qualityTarget = { simulatorId: 'sim-1', streamId: 'stream-1', sourceId: 'source-1' };
+  const qualityResult = { v: 1, eventType: 'simulator.quality.set', status: 'accepted', diagnostics: [] };
+
+  it.each([
+    { actionId: 'devices.simulator.stream.fps.set', value: 24, expected: { maxFramesPerSecond: 24 } },
+    { actionId: 'devices.simulator.stream.scale.set', value: 720, expected: { maxWidth: 720, maxHeight: 720 } },
+  ])('delivers $actionId through MCP to the remote Machine encoder', async ({ actionId, value, expected }) => {
+    const simulator: SimulatorDeviceResourceV1 = {
+      v: 1, simulatorId: qualityTarget.simulatorId, platform: 'android', deviceId: 'emulator-5554', displayName: 'Pixel',
+      capture: {
+        status: 'available', sourceId: qualityTarget.sourceId, supportedCodecs: ['h264.avcc'], inputMode: 'exclusive',
+        supportedInputKinds: ['tap'], streamControls: {
+          requestKeyframe: true, snapshot: true, setQuality: true, setFps: true, setScale: true,
+        },
+      },
+    };
+    const events: SimulatorPreviewActionV1[] = [];
+    const featureGate = createSimulatorDaemonFeatureGate({ env: {}, resolveServerFeaturesSnapshot: () => ({ status: 'ready', features }) });
+    await featureGate.refresh();
+    const execute = createSimulatorDaemonRuntimeActionExecutor({ featureGate, routes: {
+      getSnapshot: async () => ({ v: 1, machineId: 'machine-b', generatedAt: 1, refreshState: 'idle',
+        resources: [simulator], diagnostics: [] }),
+      dispatchAction: async (event) => {
+        events.push(event);
+        return { v: 1, eventType: event.type, status: 'accepted', diagnostics: [] };
+      },
+    } });
+    const home = await startHome(new Map([['machine-b', execute]]));
+    servers.push(home.server);
+    const preview = relayToDaemons(new Set(['machine-a', 'machine-b']));
+    expect(await callExternalMcp(home.url, 'machine-b', actionId, { ...qualityTarget, value })).toMatchObject(qualityResult);
+    expect(events).toEqual([expect.objectContaining({
+      ...qualityTarget, type: 'simulator.quality.set', control: expect.objectContaining({ kind: 'set_quality', ...expected }),
+    })]);
+    expect(preview.events).toEqual([]);
+  });
+
+  it('keeps the viewer quality event on the preview RPC path', async () => {
+    const home = await startHome();
+    servers.push(home.server);
+    const preview = relayToDaemons(new Set(['machine-b']));
+    const event = { type: 'simulator.quality.set', ...qualityTarget, control: {
+      v: 1, streamId: qualityTarget.streamId, sourceId: qualityTarget.sourceId, eventId: 'quality-1',
+      kind: 'set_quality', maxFramesPerSecond: 30,
+    } };
+    expect(await callExternalMcp(home.url, 'machine-b', 'devices.simulator.stream.quality.set', event)).toMatchObject(qualityResult);
+    expect(preview.events).toEqual([event]);
   });
 
   it.each(['agent', 'mcp', 'cli'] as const)(

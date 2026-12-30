@@ -2,6 +2,14 @@ import {
   resolveTranscriptBodySessionMessageRole,
   type TranscriptBodySessionMessageProtocol,
 } from './sessionMessageRole.js';
+import { readTranscriptPeerSenderV1, type TranscriptPeerSenderV1 } from './transcriptPeerSenderV1.js';
+
+export const TRANSCRIPT_SECRET_REDACTED = '[redacted]';
+
+/** Whether a stored string contains the transcript secret mask. */
+export function containsTranscriptSecretMask(text: string): boolean {
+  return text.includes(TRANSCRIPT_SECRET_REDACTED);
+}
 
 export type TranscriptBodySemanticRole = 'user' | 'assistant' | 'tool' | 'event' | 'reasoning';
 
@@ -12,12 +20,20 @@ export type TranscriptBodySemanticProjection = Readonly<{
   summary?: string;
   provider?: string;
   sidechainId?: string;
+  peer?: TranscriptPeerSenderV1;
   toolName?: string;
   callId?: string;
   /** Actual codec evidence, not rendered summary text or inferred execution. */
   toolCalls?: readonly Readonly<{ callId: string; name: string; input: unknown }>[];
   toolResults?: readonly Readonly<{ callId: string; output: unknown; isError: boolean }>[];
 }>;
+
+/** Peer deliveries are readable transcript text and do not answer an input. */
+export function isTranscriptAssistantReply(
+  projection: TranscriptBodySemanticProjection | null,
+): projection is TranscriptBodySemanticProjection & Readonly<{ semanticRole: 'assistant'; text: string; peer?: undefined }> {
+  return projection?.semanticRole === 'assistant' && !!projection.text && !projection.peer;
+}
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -118,15 +134,17 @@ function projectAcpLikeData(params: Readonly<{
       protocol: params.protocol,
       body: params.data,
     });
+    if (!text) return null;
     const semanticRole = messageRole === 'user' ? 'user' : 'assistant';
-    return text
-      ? {
-          semanticRole,
-          kind: semanticRole === 'user' ? 'user_message' : 'assistant_message',
-          text,
-          ...commonFields,
-        }
-      : null;
+    const peer = semanticRole === 'assistant' && params.data.peer !== undefined
+      ? readTranscriptPeerSenderV1(params.data.peer) : null;
+    return {
+      semanticRole,
+      kind: semanticRole === 'user' ? 'user_message' : 'assistant_message',
+      text,
+      ...commonFields,
+      ...(peer ? { peer } : {}),
+    };
   }
   if (type === 'thinking' || type === 'reasoning' || type === 'agent_reasoning') {
     const text = readFirstNonEmptyString(params.data, ['text', 'message']);

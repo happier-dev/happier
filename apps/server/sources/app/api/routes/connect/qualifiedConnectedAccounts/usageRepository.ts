@@ -918,7 +918,7 @@ async function upsertQualifiedSourceInTx(
         });
     }
     if (obsolete) await tx.connectedServiceUsageSource.deleteMany({ where: obsoleteWhere });
-    return existing !== null && linkChanged;
+    return linkChanged || obsolete !== null;
 }
 
 type QualifiedProviderAccountUsageWriteResult = Readonly<{
@@ -993,8 +993,7 @@ async function writeQualifiedProviderAccountUsageRecordInTx(
         if (!(error instanceof ConnectedServiceUsageSourceOwnershipError) || error.kind !== "unproven") {
             throw error;
         }
-        await beforeWrite();
-        if (await rememberQualifiedUsageOwnershipRefusal(tx, refusalKey(binding))) {
+        if (await rememberQualifiedUsageOwnershipRefusal(tx, refusalKey(binding), beforeWrite)) {
             await markAccountChanged(tx, {
                 accountId: params.accountId,
                 ...buildConnectedServicesAccountChangeV1(source.ref.service),
@@ -1004,14 +1003,14 @@ async function writeQualifiedProviderAccountUsageRecordInTx(
         return { sourceOutcome: { status: "skipped", reason: "ownership_unproven" } };
     }
     if (!binding) throw new Error("Provider Account usage write did not admit its source");
-    const sourceReplaced = await upsertQualifiedSourceInTx(tx, {
+    const sourceChanged = await upsertQualifiedSourceInTx(tx, {
         accountId: params.accountId,
         providerAccountUsageRecordId: params.recordId,
         binding,
         beforeWrite,
     });
     const refusalCleared = await clearQualifiedUsageOwnershipRefusal(tx, refusalKey(binding));
-    if (sourceReplaced || refusalCleared) {
+    if (sourceChanged || refusalCleared) {
         await markAccountChanged(tx, {
             accountId: params.accountId,
             ...buildConnectedServicesAccountChangeV1(source.ref.service),

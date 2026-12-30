@@ -75,10 +75,17 @@ describe('daemon control server quiescing producer routes', () => {
       machineId: 'machine-local',
       admissionDrain,
       verifyRunMaterializeToken: (token) => token === 'run-token',
-      handleConnectedServiceTurnLifecycle: async (request) => ({ status: 'continue' as const,
-        turnCustody: await applyTrackedSessionTurnLifecycle({ trackedSessions: [tracked], ...request,
-          // Marker persistence is the filesystem boundary; turn custody stays real.
-          updateSessionMarkerActiveTurn: async () => true }) }),
+      handleConnectedServiceTurnLifecycle: async (request) => {
+        if (request.event === 'admit_recovery_continuation' || request.event === 'foreground_stop_requested') {
+          throw new Error(`Unexpected turn lifecycle event: ${request.event}`);
+        }
+        return {
+          status: 'continue',
+          turnCustody: await applyTrackedSessionTurnLifecycle({ trackedSessions: [tracked], ...request, event: request.event,
+            // Marker persistence is the filesystem boundary; turn custody stays real.
+            updateSessionMarkerActiveTurn: async () => true }),
+        };
+      },
     });
     const spawnReachedControl = createDeferred();
     app.addHook('preHandler', async (request) => {
@@ -170,6 +177,10 @@ describe('daemon control server quiescing producer routes', () => {
       },
     }));
     const localServicesInventory = {
+      listenerInventory: {
+        read: async () => null,
+        observe: () => () => {},
+      },
       readCurrentSnapshot: vi.fn(() => ({
         v: 1 as const,
         machineId: 'machine_local',

@@ -103,6 +103,38 @@ describe('sessionHandoffPrepareTargetJobStore', () => {
     }
   });
 
+  it('wakes an attached observer when restart recovery advances its pending job', async () => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'handoff-job-recovery-wait-'));
+    const observer = createSessionHandoffPrepareTargetJobStore({ activeServerDir });
+    const status = { handoffId: 'handoff', jobId: 'prepare_handoff', status: 'pending' as const,
+      phase: 'staging_target' as const, recoveryActions: [] };
+    const controller = new AbortController();
+    let pending: Promise<void> | undefined;
+    try {
+      await observer.write({ handoffId: status.handoffId, jobId: status.jobId, createdAtMs: 1, updatedAtMs: 1, status });
+      let settled = false;
+      pending = observer.waitForChange({ jobId: status.jobId, observedStatus: status, signal: controller.signal })
+        .then(() => { settled = true; });
+      const leaseDirectory = join(activeServerDir, 'session-handoff', 'prepare-target-jobs-staging', status.jobId, 'lease');
+      await mkdir(leaseDirectory, { recursive: true });
+      const lease = JSON.stringify({ ownerId: `cli-daemon:${process.pid}:runner`, acquiredAtMs: 1, renewedAtMs: 2, expiresAtMs: 100 });
+      await writeFile(join(leaseDirectory, 'lease.json'), lease);
+      await writeFile(join(leaseDirectory, 'runner.json'), lease);
+      await expect(recoverSessionHandoffPrepareTargetJobsAfterRestart({ activeServerDir, nowMs: 3 }))
+        .resolves.toEqual({ deferredByLiveRunnerLease: true });
+      expect(settled).toBe(false);
+      await rm(leaseDirectory, { recursive: true });
+      await expect(recoverSessionHandoffPrepareTargetJobsAfterRestart({ activeServerDir, nowMs: 4 }))
+        .resolves.toEqual({ deferredByLiveRunnerLease: false });
+      await expect(observer.read(status.jobId)).resolves.toMatchObject({ status: { status: 'reconciliation_required' } });
+      expect(settled).toBe(true);
+    } finally {
+      controller.abort();
+      await pending?.catch(() => undefined);
+      await rm(activeServerDir, { recursive: true, force: true });
+    }
+  });
+
   it('cancels an unchanged local job waiter and can observe a later write', async () => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'handoff-job-status-cancel-'));
     const store = createSessionHandoffPrepareTargetJobStore({ activeServerDir });
@@ -400,6 +432,21 @@ describe('sessionHandoffPrepareTargetJobStore', () => {
       });
     } finally {
       await rm(activeServerDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  });
+
+  it('looks up retained jobs by their recorded handoff ID', async () => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-handoff-prepare-retained-'));
+    try {
+      const store = createSessionHandoffPrepareTargetJobStore({ activeServerDir });
+      const handoffId = 'retained-handoff';
+      const jobId = 'retained-job';
+      const status = { handoffId, jobId, status: 'completed' as const, phase: 'finalizing' as const, recoveryActions: [] };
+      await store.write({ jobId, handoffId, createdAtMs: 1, updatedAtMs: 1, status });
+
+      await expect(store.findByHandoffId(handoffId)).resolves.toMatchObject({ jobId, status });
+    } finally {
+      await rm(activeServerDir, { recursive: true, force: true });
     }
   });
 

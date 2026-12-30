@@ -6,7 +6,8 @@ import { Item } from '@/components/ui/lists/Item';
 import { FieldValueItem } from '@/components/ui/forms/FieldValueItem';
 import { Item as PublicItem, TextField as PublicTextField } from '@happier-dev/plugin-ui';
 import { DaemonProviderConnectionEndpointViewV1Schema } from '@happier-dev/protocol/rpc/providers';
-import { resolveEffectiveProviderEndpointV1 } from '@happier-dev/protocol/providers/connections/v1';
+import type { ProviderEndpointTemplateV1 } from '@happier-dev/protocol/providers/contributions';
+import { patchProviderEndpointOverrideV1, resolveEffectiveProviderEndpointV1 } from '@happier-dev/protocol/providers/connections/v1';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
 
@@ -63,7 +64,7 @@ describe('ProviderCompatibilitySection', () => {
             requiresEndpointOverride: true, effectiveSource: 'template',
         });
         const screen = await renderScreen(<ProviderEndpointOverridesSection
-            endpoints={[endpoint]} machineSelected onSetOverride={async () => true} onSetHeaders={() => {}}
+            endpoints={[endpoint]} machineSelected onSetOverride={async () => true} onSetHeaders={async () => true}
             localizeText={(value) => String(value)}
         />);
         expect(screen.findAllByType(FieldValueItem).map(field => field.props.value)).toEqual(['', '']);
@@ -77,7 +78,7 @@ describe('ProviderCompatibilitySection', () => {
         const onSetOverride = vi.fn(async () => true);
         for (const keySaved of [true, false]) {
             const screen = await renderScreen(<ProviderEndpointOverridesSection
-                endpoints={[endpoint]} machineSelected keySaved={keySaved} onSetOverride={onSetOverride} onSetHeaders={() => {}}
+                endpoints={[endpoint]} machineSelected keySaved={keySaved} onSetOverride={onSetOverride} onSetHeaders={async () => true}
                 localizeText={(value) => String(value)}
             />);
             for (const scope of ['account', 'machine'] as const) {
@@ -135,6 +136,43 @@ describe('ProviderCompatibilitySection', () => {
         expect(onSetHeaders).toHaveBeenLastCalledWith({ endpointTemplateId: 'messages', scope: 'machine', publicHeaders: null });
     });
 
+    it('keeps hint-only headers optional on both layers after reopening a saved header', async () => {
+        const { ProviderEndpointOverridesSection } = await import('./ProviderConnectionDetailSections');
+        const template = {
+            id: 'chat', protocol: 'openai-chat', baseUrl: 'https://api.example.test/v1',
+            publicHeaderHints: { 'x-cache': 'Enable response caching.', 'x-cache-ttl': 'Cache lifetime in seconds.' },
+        } as const;
+        const endpoint = projectEndpoint(template, {});
+        const onSetHeaders = vi.fn<React.ComponentProps<typeof ProviderEndpointOverridesSection>['onSetHeaders']>();
+        const open = (current: typeof endpoint) => renderScreen(<ProviderEndpointOverridesSection
+            endpoints={[current]} machineSelected onSetOverride={async () => true} onSetHeaders={onSetHeaders}
+            localizeText={(value) => String(value)}
+        />);
+        const screen = await open(endpoint);
+        const account = 'provider-connection-endpoint.chat.account';
+        const machine = 'provider-connection-endpoint.chat.machine';
+        const row = (view: typeof screen, id: string) => view.findAllByType(PublicItem).find(item => item.props.testID === id);
+        const field = (view: typeof screen, id: string) => view.findAllByType(PublicTextField).find(item => item.props.testID === id);
+        expect(row(screen, account + '.headers.header')?.props.subtitle).toBe('settingsProvidersCollection.headersFromProvider');
+        await screen.pressByTestIdAsync(account + '.headers.header');
+        expect(row(screen, account + '.header.x-cache-ttl.row')?.props.subtitle).toBe('Cache lifetime in seconds.');
+        const cache = field(screen, account + '.header.x-cache');
+        expect(cache?.props.value).toBe('');
+        await act(async () => { cache?.props.onCommit('true'); });
+        expect(onSetHeaders).toHaveBeenLastCalledWith({ endpointTemplateId: 'chat', scope: 'account', publicHeaders: { 'x-cache': 'true' } });
+        const endpointOverrides = patchProviderEndpointOverrideV1(undefined, onSetHeaders.mock.lastCall![0]);
+        await screen.unmount();
+
+        const reopened = await open(projectEndpoint(template, { endpointOverrides }));
+        expect(row(reopened, account + '.headers.header')?.props.subtitle).toContain('settingsProvidersCollection.headersSetAccount');
+        expect(field(reopened, account + '.header.x-cache')?.props.value).toBe('true');
+        expect(row(reopened, account + '.header.x-cache-ttl.row')?.props.subtitle).toBe('Cache lifetime in seconds.');
+        expect(row(reopened, machine + '.headers.header')?.props.subtitle).toBe('settingsProvidersCollection.headersFromAccount');
+        await reopened.pressByTestIdAsync(machine + '.headers.header');
+        expect(field(reopened, machine + '.header.x-cache')?.props.value).toBe('true');
+        expect(row(reopened, machine + '.header.x-cache-ttl.row')?.props.subtitle).toBe('Cache lifetime in seconds.');
+    });
+
     it('asks for a required header the provider leaves unset and says an unset endpoint blocks only its own agents', async () => {
         const { ProviderEndpointOverridesSection } = await import('./ProviderConnectionDetailSections');
         const endpoint = DaemonProviderConnectionEndpointViewV1Schema.parse({
@@ -157,13 +195,13 @@ describe('ProviderCompatibilitySection', () => {
 
     // The view the daemon sends is the protocol owner's projection of one template for one chosen machine.
     const projectEndpoint = (
-        template: Parameters<typeof resolveEffectiveProviderEndpointV1>[0]['template'],
+        template: Parameters<typeof resolveEffectiveProviderEndpointV1>[0]['template'] & Pick<ProviderEndpointTemplateV1, 'publicHeaderHints'>,
         connection: Parameters<typeof resolveEffectiveProviderEndpointV1>[0]['connection'],
     ) => {
         const { ready: _ready, reason: _reason, ...effective } = resolveEffectiveProviderEndpointV1({ connection, template, machineId: 'machine-1' });
         return DaemonProviderConnectionEndpointViewV1Schema.parse({
             endpointTemplateId: template.id, protocol: template.protocol,
-            requiresEndpointOverride: template.requiresEndpointOverride, ...effective,
+            requiresEndpointOverride: template.requiresEndpointOverride, publicHeaderHints: template.publicHeaderHints, ...effective,
         });
     };
 
@@ -175,7 +213,7 @@ describe('ProviderCompatibilitySection', () => {
             { endpointOverridesByMachineId: { 'machine-1': [{ endpointTemplateId: 'messages', baseUrl: url }] } },
         );
         const screen = await renderScreen(<ProviderEndpointOverridesSection
-            endpoints={[endpoint]} machineSelected onSetOverride={async () => true} onSetHeaders={() => {}}
+            endpoints={[endpoint]} machineSelected onSetOverride={async () => true} onSetHeaders={async () => true}
             localizeText={(value) => String(value)}
         />);
         const field = (id: string) => screen.findAllByType(FieldValueItem).find((row) => row.props.fieldTestID === id);
@@ -195,7 +233,7 @@ describe('ProviderCompatibilitySection', () => {
         const resetSubtitle = async (template: Parameters<typeof projectEndpoint>[0]) => {
             const screen = await renderScreen(<ProviderEndpointOverridesSection
                 endpoints={[projectEndpoint(template, override)]} machineSelected={false} onSetOverride={async () => true}
-                onSetHeaders={() => {}} localizeText={(value) => String(value)}
+                onSetHeaders={async () => true} localizeText={(value) => String(value)}
             />);
             return screen.findAllByType(Item).find((row) => row.props.title === 'settingsProviders.detail.resetEndpoint')?.props.subtitle;
         };

@@ -33,6 +33,7 @@ describe("W85 server automation terminal schedule cursor batching cost contract"
             causeTriggerRevision: 1,
             causeOccurredAt: scheduledFor,
             causeScheduledFor: scheduledFor,
+            causeScheduleTimezone: null,
             causeSourceSessionId: null,
             causeSourceTurnId: null,
             causeSessionLifecycleEvent: null,

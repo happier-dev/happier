@@ -114,6 +114,7 @@ describe("Team invitation lifecycle (SQLite integration)", () => {
         }))).toBe("unchanged");
 
         expect(await inTx(async (tx) => reissueTeamInvitationInTx(tx, {
+            planActive: false,
             teamId: t.id,
             invitationId: row.id,
             recipientEmailNormalized: null,
@@ -275,6 +276,7 @@ describe("Team invitation lifecycle (SQLite integration)", () => {
         const replacementToken = mintTeamInvitationToken();
         const reissuedAt = new Date(now.getTime() + 60_000);
         const result = await inTx(async (tx) => reissueTeamInvitationInTx(tx, {
+            planActive: false,
             teamId: t.id,
             invitationId: original.row.id,
             recipientEmailNormalized: "person@example.test",
@@ -310,6 +312,7 @@ describe("Team invitation lifecycle (SQLite integration)", () => {
 
         const before = await db.teamInvitation.count({ where: { teamId: t.id } });
         expect(await inTx(async (tx) => reissueTeamInvitationInTx(tx, {
+            planActive: false,
             teamId: t.id,
             invitationId: row.id,
             recipientEmailNormalized: null,
@@ -329,6 +332,7 @@ describe("Team invitation lifecycle (SQLite integration)", () => {
         const now = new Date("2026-09-06T00:00:00.000Z");
         const original = await invite({ teamId: t.id, recipientEmailNormalized: "person@example.test", now });
         const result = await inTx(async (tx) => reissueTeamInvitationInTx(tx, {
+            planActive: false,
             teamId: t.id,
             invitationId: original.row.id,
             recipientEmailNormalized: "person@example.test",

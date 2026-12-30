@@ -88,6 +88,7 @@ import { uploadDaemonWorkspaceFileFromReader, downloadDaemonWorkspaceFileToDesti
 import { callFilesystemTransferAction } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/filesystemTransferActionClient';
 import { createSessionAttachmentTransferRouting, uploadDaemonSessionAttachmentFromReader } from '@/sync/domains/transfers/runtime/transferRuntime/families/sessionAttachmentTransfers';
 import { sessionRpcWithServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc';
+import { testAccountActionCustody } from '../../../../cli/src/rpc/handlers/externalAction.testkit';
 
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -252,7 +253,7 @@ describe('recipient directory through real Home, socket and daemon filesystem ow
         const verifyRoot: Parameters<typeof registerExternalActionRpcHandler>[1]['verifyExecutionAuthorization'] = input =>
             verifyExternalActionExecutionAuthorizationCurrent({ ...input, privateKey: installationPrivateKey,
                 installationId, serverHttpBaseUrl: endpoint });
-        registerExternalActionRpcHandler(manager, { machineId: machine.id, currentServerId: serverIdentityId,
+        registerExternalActionRpcHandler(manager, { receivingCustody: testAccountActionCustody, machineId: machine.id, currentServerId: serverIdentityId,
             currentServerHttpBaseUrl: endpoint, resolveAccountId: async () => owner.id,
             resolveInstallationId: () => installationId, externalActionMachineRequestPrivateKey: installationPrivateKey,
             verifyExecutionAuthorization: verifyRoot,

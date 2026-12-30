@@ -1,5 +1,6 @@
 import type {
   ConnectedServiceQuotaMeterV1,
+  PluginConnectedAccountDescriptorContributionV2,
   ProviderAccountUsageSnapshotV1,
   ProviderAccountSubscriptionV1,
 } from '@happier-dev/protocol';
@@ -59,16 +60,9 @@ export function normalizeConnectedServiceAuthGroupQuotaMeter(
   });
 }
 
-function readProviderResetsAtMs(snapshot: Readonly<{ meters: readonly ConnectedServiceQuotaMeterV1[] }>): number | null {
-  const resetValues = snapshot.meters
-    .map((meter) => meter.resetAtMs ?? meter.resetsAt)
-    .filter((value): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0);
-  return resetValues.length > 0 ? Math.min(...resetValues) : null;
-}
-
-
 export function projectProviderAccountUsageSnapshotToAuthGroupRuntimeState(
   snapshot: ProviderAccountUsageSnapshotV1,
+  serviceMetadata?: PluginConnectedAccountDescriptorContributionV2['metadata'],
 ): ConnectedServiceAuthGroupMemberRuntimeState | null {
   if (snapshot.state !== 'loaded_data' || snapshot.meters.length === 0) return null;
   return buildConnectedServiceAuthGroupRuntimeStateFromMeters({
@@ -76,6 +70,7 @@ export function projectProviderAccountUsageSnapshotToAuthGroupRuntimeState(
     staleAfterMs: snapshot.staleAfterMs,
     meters: snapshot.meters,
     subscription: snapshot.subscription,
+    serviceMetadata,
   });
 }
 
@@ -84,6 +79,7 @@ export function buildConnectedServiceAuthGroupRuntimeStateFromMeters(input: Read
   staleAfterMs: number;
   meters: readonly ConnectedServiceQuotaMeterV1[];
   subscription?: ProviderAccountSubscriptionV1;
+  serviceMetadata?: PluginConnectedAccountDescriptorContributionV2['metadata'];
 }>): ConnectedServiceAuthGroupMemberRuntimeState {
   // Credits are not an allowance: they never set the effective meter or its reset, and only
   // decide whether a spent account still serves work.
@@ -92,13 +88,17 @@ export function buildConnectedServiceAuthGroupRuntimeStateFromMeters(input: Read
   const normalizedMeters = allowanceMeters.map(normalizeConnectedServiceAuthGroupQuotaMeter);
   const effectiveMeter = selectEffectiveQuotaMeter(normalizedMeters);
   const quotaSnapshot = {
+    ...(input.serviceMetadata === undefined ? {} : { serviceMetadata: input.serviceMetadata }),
     capturedAtMs: input.capturedAtMs,
     staleAfterMs: input.staleAfterMs,
     effectiveMeterId: effectiveMeter?.meterId ?? null,
     effectiveRemainingPercent: effectiveMeter?.remainingPct ?? null,
     meters: normalizedMeters.map((meter, index) => ({
       meterId: meter.meterId,
-      ...(allowanceMeters[index]?.modelId ? { modelId: allowanceMeters[index]?.modelId } : {}),
+      modelId: allowanceMeters[index]?.modelId,
+      modelFamilies: allowanceMeters[index]?.modelFamilies,
+      scope: allowanceMeters[index]?.scope,
+      limitScope: allowanceMeters[index]?.limitScope,
       limitCategory: meter.limitCategory,
       remainingPct: meter.remainingPct,
       remaining: meter.remaining,
@@ -112,7 +112,6 @@ export function buildConnectedServiceAuthGroupRuntimeStateFromMeters(input: Read
   };
   return {
     subscription: input.subscription,
-    providerResetsAtMs: effectiveMeter?.resetAtMs ?? readProviderResetsAtMs({ meters: allowanceMeters }),
     quotaSnapshot: {
       ...quotaSnapshot,
       exhausted: isConnectedServiceAuthGroupQuotaSnapshotExhausted(quotaSnapshot),

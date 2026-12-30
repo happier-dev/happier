@@ -5,8 +5,11 @@ import {
     buildTranscriptNavigationRemoteMessages,
     createTranscriptNavigationLoadedMessagesCache,
     deriveTranscriptNavigationEntriesWithLoadedMessageCache,
+    nameTranscriptNavigationFollowRows,
+    readTranscriptNavigationFollowSources,
     resolveTranscriptNavigationRemoteHistoryBeforeSeq,
 } from '@/components/sessions/transcript/navigation/buildTranscriptNavigationLoadedMessages';
+import type { TranscriptNavigationNamedRows } from '@/components/sessions/transcript/navigation/buildTranscriptNavigationLoadedMessages';
 import type { TranscriptNavigationEntry } from '@/components/sessions/transcript/navigation/transcriptNavigationTypes';
 import { useTranscriptRootMessages } from '@/components/sessions/transcript/items/useTranscriptRootMessages';
 import { useUserMessageHistoryRemoteEntries } from '@/hooks/session/useUserMessageHistory';
@@ -20,10 +23,11 @@ import {
     type PersistedSessionMessagePinV1,
 } from "@happier-dev/session-core/pins";
 import type { Message } from "@happier-dev/session-core/messages";
-import { useActiveServerAccountScope } from '@/sync/store/hooks';
+import { useActiveServerAccountScope, useSessionDisplayNameProjections } from '@/sync/store/hooks';
+import { projectSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
-import { projectTranscriptTurnEnds, type TranscriptTurnEndFact } from '../markers/transcriptMarkers';
+import type { TranscriptTurnEndFact } from '../markers/transcriptMarkers';
 import type { ForkAwareMessageDescriptors } from '../forkContext/buildForkAwareMessageDescriptors';
 
 export type TranscriptNavigationServerAccountScope = Readonly<{
@@ -35,8 +39,9 @@ export type SessionTranscriptNavigationEntriesState = Readonly<{
     sessionMessagePins: readonly PersistedSessionMessagePinV1[];
     togglePersistedSessionMessagePin: (pin: PersistedSessionMessagePinV1) => void;
     transcriptNavigationEntries: readonly TranscriptNavigationEntry[];
-    /** The remote history reached the session's start: no earlier turn exists that is not listed. */
+    /** The outline has reached the start of the displayed transcript. */
     historyComplete: boolean;
+    hasEarlierTranscript: boolean;
     /** Asks the history owner for its next earlier page (the reader's "Load earlier turns"). */
     requestEarlierHistory: () => void;
 }>;
@@ -147,11 +152,12 @@ export function useSessionTranscriptNavigationEntriesFromMessages(params: Readon
     // Every session owns its own seq range, forked or not, so its own prior turns are always
     // pageable — a fork that stood down entirely left the trail holding only whatever turns the
     // window happened to have materialized (observed live: 3 markers, and 0 on a sibling, where
-    // the rail needs 2 to appear at all). Ancestor segments stay unpaged: they are read-only
-    // context rendered above the fork divider, not turns of this session.
+    // the rail needs 2 to appear at all). The turn projection covers only this session.
+    // The transcript pager supplies ancestor context above the fork divider.
     const transcriptNavigationRemoteHistory = useUserMessageHistoryRemoteEntries({
         initialBeforeSeq: transcriptNavigationRemoteBeforeSeq,
         sessionId,
+        turnProjection: true,
     });
     const transcriptNavigationRemoteMessages = React.useMemo(() => (
         buildTranscriptNavigationRemoteMessages({
@@ -213,23 +219,41 @@ export function useSessionTranscriptNavigationEntriesFromMessages(params: Readon
         transcriptHistory.hasOlder,
     ]);
 
+    // A followed update reads as its report card does, so its mark needs the name of the Session it came from.
+    const followSources = React.useMemo(
+        () => readTranscriptNavigationFollowSources(transcriptNavigationLoadedMessages, transcriptNavigationRemoteMessages),
+        [transcriptNavigationLoadedMessages, transcriptNavigationRemoteMessages],
+    );
+    const followTitles = useSessionDisplayNameProjections(
+        followSources.map(id => ({ sessionId: id, serverId: transcriptSource.serverId })), projectSessionDisplayTitle);
+    const namedRowsRef = React.useRef<TranscriptNavigationNamedRows>(new WeakMap());
+    const [namedLoadedMessages, namedRemoteMessages] = React.useMemo(() => {
+        const titles = new Map(followSources.map((id, index) => [id, followTitles[index] ?? null] as const));
+        const name = (rows: Parameters<typeof nameTranscriptNavigationFollowRows>[0]) =>
+            nameTranscriptNavigationFollowRows(rows, titles, namedRowsRef.current);
+        return [name(transcriptNavigationLoadedMessages), name(transcriptNavigationRemoteMessages)] as const;
+    }, [followSources, followTitles, transcriptNavigationLoadedMessages, transcriptNavigationRemoteMessages]);
+
     const transcriptNavigationEntries = React.useMemo<TranscriptNavigationEntry[]>(() => {
         return deriveTranscriptNavigationEntriesWithLoadedMessageCache({
             cache: transcriptNavigationLoadedMessagesCache,
             sessionId,
             mode: 'all',
-            loadedMessages: transcriptNavigationLoadedMessages,
-            remoteMessages: transcriptNavigationRemoteMessages,
+            loadedMessages: namedLoadedMessages,
+            remoteMessages: namedRemoteMessages,
             pins: sessionMessagePins,
             turnEnds,
         });
-    }, [sessionId, sessionMessagePins, transcriptNavigationLoadedMessages, transcriptNavigationLoadedMessagesCache, transcriptNavigationRemoteMessages, turnEnds]);
+    }, [namedLoadedMessages, namedRemoteMessages, sessionId, sessionMessagePins, transcriptNavigationLoadedMessagesCache, turnEnds]);
 
     return {
         sessionMessagePins,
         togglePersistedSessionMessagePin,
         transcriptNavigationEntries,
-        historyComplete: transcriptHistory.isLoaded && (!transcriptHistory.hasOlder || !remoteHistoryHasMore),
+        // A fork can still have inherited turns after its own turn projection is exhausted.
+        historyComplete: transcriptHistory.isLoaded
+            && (!transcriptHistory.hasOlder || (!forkedTranscriptEnabled && !remoteHistoryHasMore)),
+        hasEarlierTranscript: transcriptHistory.isLoaded && transcriptHistory.hasOlder,
         requestEarlierHistory: requestRemoteHistoryNextPage,
     };
 }
@@ -247,16 +271,16 @@ const useNoSessionTurns = () => null;
  * itself is not mounted (the mobile right-panel route) or is frozen behind it.
  */
 export function useSessionTranscriptNavigationEntries(sessionId: string): SessionTranscriptNavigationEntriesResult {
+    const useSessionTurns = useSessionTranscriptSource().useSessionTurns ?? useNoSessionTurns;
+    const turns = useSessionTurns();
     const {
         forkAwareMessageDescriptors,
         forkedTranscriptEnabled,
         isLoaded,
+        turnEnds,
         messageIdsOldestFirst,
         messagesById,
-    } = useTranscriptRootMessages(sessionId, { liveText: true });
-    const useSessionTurns = useSessionTranscriptSource().useSessionTurns ?? useNoSessionTurns;
-    const turns = useSessionTurns();
-    const turnEnds = React.useMemo(() => projectTranscriptTurnEnds(turns), [turns]);
+    } = useTranscriptRootMessages(sessionId, { liveText: true, turns });
     const activeServerAccountScope = useActiveServerAccountScope();
     const state = useSessionTranscriptNavigationEntriesFromMessages({
         activeServerAccountScope,

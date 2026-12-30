@@ -102,12 +102,10 @@ export async function getSaplingHead(cwd: string): Promise<string | null> {
 
 function parseSaplingResolveList(rawOutput: string): Set<string> {
     const unresolved = new Set<string>();
-    for (const rawLine of rawOutput.split(/\r?\n/g)) {
-        const line = rawLine.trimEnd();
-        if (!line.startsWith('U ')) continue;
-        const path = line.slice(2);
-        if (!path) continue;
-        unresolved.add(path);
+    for (const line of rawOutput.split(/\r?\n/g)) {
+        if (line[0] !== 'U') continue;
+        const entry = parseSaplingStatusLine(line);
+        if (entry) unresolved.add(entry.path);
     }
     return unresolved;
 }

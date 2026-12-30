@@ -585,6 +585,10 @@ describe('composer presentation targets', () => {
         const admission = resolveComposerEntityDrop({ kind: 'repository-file', scope, machineId: workspace.machineId, path: '/repo/src/a.ts' },
             { scope, ref, snapshot: document.readCurrent(), sessions: [], workspace, preview: { verb: 'Mention', target: 'Composer' }, reason: code => code });
         if (admission.status !== 'allowed') throw new Error('Expected a file reference');
+        // "notes" and "notes " can lie side by side: the reference names the one that was dragged.
+        const spaced = resolveComposerEntityDrop({ kind: 'repository-file', scope, machineId: workspace.machineId, path: '/repo/notes ' },
+            { scope, ref, snapshot: document.readCurrent(), sessions: [], workspace, preview: { verb: 'Mention', target: 'Composer' }, reason: code => code });
+        expect(JSON.stringify(spaced)).toContain('"ref":"file:notes%20"');
         expect(await execute(admission.effect.input)).toMatchObject({ ok: true, result: { status: 'applied' } });
         expect(readRecentComposerReferenceInsertions(scope, workspace)[0]?.reference).toMatchObject({ ref: 'file:src/a.ts' });
         expect(readRecentComposerReferenceInsertions(scope, { ...workspace, rootPath: '/another-repo' })
@@ -1272,9 +1276,9 @@ describe('composer presentation targets', () => {
         if (admission.status !== 'allowed') return;
         expect(applyComposerPresentationTransaction(admission.effect.input as Parameters<typeof applyComposerPresentationTransaction>[0]).status).toBe('applied');
         expect(target.readCurrent()).toMatchObject({ selection: { start: 1, end: 2 }, references: [{
-            kind: 'happier.composerReference', ref: 'composerReference:pr:42', composerReference: { pluginId: 'acme.issues', localId: 'pull-requests' },
+            kind: 'happier.composerReference', ref: 'composerReferenceQualified:acme.issues/pull-requests:pr:42', composerReference: { pluginId: 'acme.issues', localId: 'pull-requests' },
         }] });
-        expect(target.readCurrent().text).toBe('R [PR 42](happier-ref:composerReference:pr:42) iew');
+        expect(target.readCurrent().text).toBe('R [PR 42](happier-ref:composerReferenceQualified:acme.issues/pull-requests:pr:42) iew');
         expect(resolveComposerEntityDrop(item, { ...context, referenceHost: { ...context.referenceHost!, isCurrent: () => false } }).status).toBe('refused');
         expect(resolveComposerEntityDrop(item, { ...context, referenceHost: { ...context.referenceHost!, projection: { ...projection, contributionIntrospection: undefined } } }).status).toBe('refused');
         expect(resolveComposerEntityDrop({ ...item, reference: { actionId: 'session.send', input: { text: 'transport' } } }, context).status).toBe('refused');

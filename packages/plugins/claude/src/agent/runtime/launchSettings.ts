@@ -1,4 +1,5 @@
 import { formatMcpToolWireNameV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { expandHomePath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 import { projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
 import { CLAUDE_CLOUD_SWITCH_NAME, readClaudeSettingSourcesV2 } from '@happier-dev/plugin-sdk/agents';
 import type { ClaudeSettingSourceV2 } from '../../protocol/remoteSettings.js';
@@ -28,6 +29,7 @@ import { readClaudePoolNativeWaitingPreferenceFromEnv } from '../auth/services/r
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import { CLAUDE_CODE_MODE_TOOL } from './codeModeEligibility.js';
+import { CLAUDE_PROJECT_ID_MAX_LENGTH, resolveClaudeProjectScope, sanitizeClaudeProjectId } from '../projectScope.js';
 
 type ClaudeProviderSettingsEnvKey = typeof CLAUDE_PROVIDER_OWNED_ENV_KEYS[number] | typeof CLAUDE_PROVIDER_HELPER_ENV_KEYS[number];
 export type ClaudeProviderSettingsEnv = Readonly<Partial<Record<ClaudeProviderSettingsEnvKey, string>> & { [cloudSwitch: `CLAUDE_CODE_USE_${string}`]: string }>;
@@ -41,6 +43,8 @@ const CLAUDE_LOCAL_AUTH_USER_ENV_KEY = 'USER';
 const CLAUDE_EXTERNAL_SANDBOX_ENV_KEY = 'IS_SANDBOX';
 const CLAUDE_NATIVE_INHERITED_ENV_KEYS = [
   ...CLAUDE_CONFIG_DIR_ENV_KEYS,
+  'HOME',
+  'USERPROFILE',
   CLAUDE_LOCAL_AUTH_USER_ENV_KEY,
   CLAUDE_EXTERNAL_SANDBOX_ENV_KEY,
   CLAUDE_MCP_DIRECT_HTTP_ENV_KEY,
@@ -140,20 +144,27 @@ function readHomeCleanupPeriodDays(home: string): Readonly<{ days: number | unde
   }
 }
 
-function resolveSharedNativeTranscriptRetention(
-  env: Readonly<Record<string, string | undefined>> | undefined,
-  proposedDays: number | undefined,
-): number | undefined {
+type SharedNativeProjects = Readonly<{ nativeHome: string; activeHome: string; path: string }>;
+
+function resolveSharedNativeProjects(env: ClaudeLaunchSettingsOverlayInput['launchEnv']): SharedNativeProjects | null {
   const nativeHome = env?.[CLAUDE_NATIVE_CONFIG_DIR_ENV_KEY]?.trim();
-  if (!nativeHome || !env) return undefined;
+  if (!nativeHome || !env) return null;
   const activeHome = resolveClaudeConfigDir(env);
   try {
-    if (realpathSync(activeHome) === realpathSync(nativeHome)) return undefined;
-    if (realpathSync(join(activeHome, 'projects')) !== realpathSync(join(nativeHome, 'projects'))) return undefined;
+    if (realpathSync(activeHome) === realpathSync(nativeHome)) return null;
+    const path = realpathSync(join(nativeHome, 'projects'));
+    return realpathSync(join(activeHome, 'projects')) === path ? { nativeHome, activeHome, path } : null;
   } catch {
-    // Without a proven shared store, the active home's retention remains authoritative.
-    return undefined;
+    return null;
   }
+}
+
+function resolveSharedNativeTranscriptRetention(
+  shared: SharedNativeProjects | null,
+  proposedDays: number | undefined,
+): number | undefined {
+  if (!shared) return undefined;
+  const { nativeHome, activeHome } = shared;
   try {
     if (realpathSync(join(activeHome, 'settings.json')) === realpathSync(join(nativeHome, 'settings.json'))) return undefined;
   } catch {
@@ -167,7 +178,7 @@ function resolveSharedNativeTranscriptRetention(
   return sharedRetentionDays > launchRetentionDays ? sharedRetentionDays : undefined;
 }
 
-export function resolveClaudeLaunchSettingsOverlayArgs(input: Readonly<{
+type ClaudeLaunchSettingsOverlayInput = Readonly<{
   args: readonly string[];
   cwd?: string;
   interactionKind: 'interactive_terminal' | 'noninteractive_sdk';
@@ -180,7 +191,61 @@ export function resolveClaudeLaunchSettingsOverlayArgs(input: Readonly<{
   mcpToolPolicy?: Readonly<Record<string, AgentSessionMcpToolPolicy>>;
   workspaceWrites?: 'allow' | 'deny';
   nativeSandbox?: 'on' | 'off';
-}> & ClaudeNativeToolPolicy): readonly string[] {
+}> & ClaudeNativeToolPolicy;
+
+const CLAUDE_MEMORY_LOCATION_ENV_KEYS = [
+  'CLAUDE_COWORK_MEMORY_PATH_OVERRIDE', 'CLAUDE_CODE_REMOTE_MEMORY_DIR', 'CLAUDE_CODE_PROJECT_DIR_NAME',
+];
+
+async function resolveSharedNativeMemoryDirectory(
+  shared: SharedNativeProjects,
+  cwd: string,
+  env: ClaudeLaunchSettingsOverlayInput['launchEnv'],
+  warn?: (message: string) => void,
+): Promise<string | undefined> {
+  if (CLAUDE_MEMORY_LOCATION_ENV_KEYS.some(key => env?.[key])) return undefined;
+  try {
+    const { workspaceRoot, settingsRoot, memoryRoot } = await resolveClaudeProjectScope(cwd);
+    const { user, project } = resolveClaudeSettingsFiles({
+      configDir: shared.activeHome,
+      projectDirectories: [...new Set([cwd, workspaceRoot, settingsRoot])],
+      env: env ?? {},
+    });
+    for (const path of [user, ...project]) {
+      const settings = await readClaudeJsonFile(path);
+      if (settings && 'autoMemoryDirectory' in settings) return undefined;
+    }
+    const projectId = sanitizeClaudeProjectId(memoryRoot ?? settingsRoot);
+    if (projectId.length <= CLAUDE_PROJECT_ID_MAX_LENGTH) return join(shared.path, projectId, 'memory');
+    warn?.('Claude memory folder name is too long to infer safely; keeping Claude’s default.');
+  } catch {
+    warn?.('Could not confirm the shared Claude memory folder; keeping Claude’s default.');
+  }
+  return undefined;
+}
+
+export function resolveClaudeLaunchSettingsOverlayArgs(input: ClaudeLaunchSettingsOverlayInput): readonly string[] {
+  return buildClaudeLaunchSettingsOverlayArgs(input, resolveSharedNativeProjects(input.launchEnv));
+}
+
+/** Real sessions can resolve memory asynchronously. Catalog and other preparation stay on the base overlay. */
+export async function resolveClaudeSessionLaunchSettingsOverlayArgs(
+  input: ClaudeLaunchSettingsOverlayInput,
+  warn?: (message: string) => void,
+): Promise<readonly string[]> {
+  const shared = resolveSharedNativeProjects(input.launchEnv);
+  const memory = shared && input.cwd && input.launchSettings.autoMemoryDirectory === undefined
+    && input.workspaceWrites !== 'deny' && input.unlistedTools !== 'deny'
+    ? await resolveSharedNativeMemoryDirectory(shared, input.cwd, input.launchEnv, warn)
+    : undefined;
+  return buildClaudeLaunchSettingsOverlayArgs(input, shared, memory);
+}
+
+function buildClaudeLaunchSettingsOverlayArgs(
+  input: ClaudeLaunchSettingsOverlayInput,
+  shared: SharedNativeProjects | null,
+  memoryDirectory?: string,
+): readonly string[] {
   const args = resolveClaudeNativeToolPolicyArgs(input.args, input);
   const poolNativeWaiting = readClaudePoolNativeWaitingPreferenceFromEnv(input.launchEnv);
   const mcpPolicies = Object.entries(input.mcpToolPolicy ?? {}).filter(([server]) => server !== 'happier');
@@ -222,6 +287,7 @@ export function resolveClaudeLaunchSettingsOverlayArgs(input: Readonly<{
   }
 
   let baseSettings: Record<string, unknown> = {};
+  let existingSettingsIsFile = false;
   if (existingSettingsValue !== null) {
     try {
       const inline = JSON.parse(existingSettingsValue) as unknown;
@@ -231,6 +297,7 @@ export function resolveClaudeLaunchSettingsOverlayArgs(input: Readonly<{
         throw new Error('Claude inline settings are not an object');
       }
     } catch {
+      existingSettingsIsFile = true;
       try {
         const fromFile = JSON.parse(readFileSync(resolve(input.cwd ?? '.', existingSettingsValue), 'utf8')) as unknown;
         if (!fromFile || typeof fromFile !== 'object' || Array.isArray(fromFile)) {
@@ -245,7 +312,10 @@ export function resolveClaudeLaunchSettingsOverlayArgs(input: Readonly<{
     }
   }
 
-  const mergedSettings: Record<string, unknown> = { ...baseSettings, ...launchSettings };
+  const mergedSettings: Record<string, unknown> = { ...baseSettings, ...launchSettings,
+    // Command questions in plan mode come to Happier. The mode can change while Claude runs,
+    // so every start with a chosen mode carries this.
+    ...(input.permissionMode === null ? {} : { useAutoModeDuringPlan: false }) };
   if (input.nativeSandbox !== undefined) {
     const sandbox = mergedSettings.sandbox;
     mergedSettings.sandbox = {
@@ -254,18 +324,22 @@ export function resolveClaudeLaunchSettingsOverlayArgs(input: Readonly<{
     };
   }
   const sharedNativeRetention = resolveSharedNativeTranscriptRetention(
-    input.launchEnv, readClaudeCleanupPeriodDays(mergedSettings.cleanupPeriodDays),
+    shared, readClaudeCleanupPeriodDays(mergedSettings.cleanupPeriodDays),
   );
-  if (input.interactionKind !== 'interactive_terminal' && input.workspaceWrites !== 'deny'
+  // Memory inference alone must never convert the user's explicit settings file to inline JSON.
+  const sharedNativeMemory = !existingSettingsIsFile && mergedSettings.autoMemoryDirectory === undefined
+    ? memoryDirectory : undefined;
+  if (input.interactionKind !== 'interactive_terminal' && input.permissionMode === null && input.workspaceWrites !== 'deny'
     && input.nativeSandbox === undefined
     && input.providerSettingsEnv === undefined && input.unlistedTools !== 'deny'
     && Object.keys(input.skillOverrides ?? {}).length === 0 && mcpPolicies.length === 0
-    && poolNativeWaiting === undefined && sharedNativeRetention === undefined) {
+    && poolNativeWaiting === undefined && sharedNativeRetention === undefined && sharedNativeMemory === undefined) {
     if (existingSettingsValue === null) return args;
     argsWithoutSettings.splice(firstSettingsIndex ?? argsWithoutSettings.length, 0, '--settings', existingSettingsValue);
     return argsWithoutSettings;
   }
   if (sharedNativeRetention !== undefined) mergedSettings.cleanupPeriodDays = sharedNativeRetention;
+  if (sharedNativeMemory !== undefined) mergedSettings.autoMemoryDirectory = sharedNativeMemory;
   const readSkillOverrides = (value: unknown): Record<string, unknown> =>
     value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
   if (baseSettings.skillOverrides !== undefined || launchSettings.skillOverrides !== undefined || Object.keys(input.skillOverrides ?? {}).length > 0) {
@@ -351,7 +425,9 @@ export function resolveClaudeNativeBaseLaunchEnvironment(input: Readonly<{
       [nativeConfigKey]: processEnv[nativeConfigKey],
       [happierConfigKey]: unset.includes(happierConfigKey) ? undefined : processEnv[happierConfigKey],
     });
-    if (configDir) values[nativeConfigKey] = configDir;
+    if (configDir) {
+      values[nativeConfigKey] = expandHomePath(configDir, resolveHomeDirFromEnvironment({ ...processEnv, ...values }));
+    }
   }
   if (
     values[CLAUDE_LOCAL_AUTH_USER_ENV_KEY] === undefined
@@ -493,6 +569,7 @@ export async function resolveClaudeNativeLaunchSettings(input: Readonly<{
 }>): Promise<Readonly<{
   launchEnv: Readonly<Record<string, string>>;
   advancedOptions: ClaudeRemoteAdvancedOptions;
+  localPermissionBridgeTimeoutSeconds?: number;
   settingSources: readonly ClaudeSettingSourceV2[];
   providerSettingsEnv?: ClaudeProviderSettingsEnv;
 }>> {
@@ -502,6 +579,14 @@ export async function resolveClaudeNativeLaunchSettings(input: Readonly<{
   const advancedOptionsJson = input.includeAdvancedOptions
     ? settingsSnapshot.values[CLAUDE_ADVANCED_OPTIONS_SETTING_KEY]
     : null;
+  const maxThinkingTokens = input.includeAdvancedOptions
+    ? settingsSnapshot.values.claudeRemoteMaxThinkingTokens
+    : undefined;
+  const localPermissionSeconds = settingsSnapshot.values.claudeLocalPermissionBridgeTimeoutSeconds;
+  const localPermissionBridgeTimeoutSeconds = settingsSnapshot.values.claudeLocalPermissionBridgeWaitIndefinitely === false
+    ? typeof localPermissionSeconds === 'number' ? localPermissionSeconds
+      : CLAUDE_REMOTE_AGENT_SETTINGS_DEFAULTS.claudeLocalPermissionBridgeTimeoutSeconds
+    : undefined;
   const includeInNativeHistory = typeof nativeHistorySetting === 'boolean'
     ? nativeHistorySetting
     : CLAUDE_REMOTE_AGENT_SETTINGS_DEFAULTS[CLAUDE_NATIVE_HISTORY_SETTING_KEY];
@@ -513,6 +598,7 @@ export async function resolveClaudeNativeLaunchSettings(input: Readonly<{
   );
   return {
     ...(provider ? { providerSettingsEnv: provider.providerSettingsEnv } : {}),
+    ...(localPermissionBridgeTimeoutSeconds === undefined ? {} : { localPermissionBridgeTimeoutSeconds }),
     launchEnv: {
       ...input.launchEnv,
       ...(provider && usesManagedGateway ? { ...provider.gatewayNetworkEnv,
@@ -522,6 +608,9 @@ export async function resolveClaudeNativeLaunchSettings(input: Readonly<{
         CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS: String(input.idleCompaction.minContextTokens),
       }),
       ...(agentTeamsEnabled === true ? { [CLAUDE_AGENT_TEAMS_ENV_KEY]: '1' } : {}),
+      // Claude Code honors this budget on fixed-thinking models and keeps adaptive thinking on supported models.
+      ...(typeof maxThinkingTokens === 'number' && Number.isInteger(maxThinkingTokens) && maxThinkingTokens > 0
+        ? { MAX_THINKING_TOKENS: String(maxThinkingTokens) } : {}),
       // Claude Code 2.1.283/2.1.296 rewrite cli to sdk-cli; happier remains distinct.
       ...(includeInNativeHistory ? { CLAUDE_CODE_ENTRYPOINT: 'happier' } : {}),
     },

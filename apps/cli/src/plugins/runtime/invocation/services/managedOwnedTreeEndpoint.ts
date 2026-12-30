@@ -13,6 +13,7 @@ export type ManagedEndpointConfidence = 'high' | 'medium' | 'low';
 export type ManagedInventoryCandidate = Readonly<{
     id: string;
     port: number;
+    address?: Readonly<{ family: 'ipv4' | 'ipv6' | 'unknown' }>;
     confidence: ManagedEndpointConfidence;
     processOwnershipConfidence: ManagedEndpointConfidence;
     provenance?: Readonly<{
@@ -40,19 +41,12 @@ function isCorrelatedProcess(entry: ManagedInventoryCandidate, managedPid: numbe
         || process.lineagePids?.includes(managedPid) === true;
 }
 
-/**
- * Returns the single candidate owned by `managedPid` (directly, as its parent, or through
- * process lineage) that clears `minimumConfidence`. An exact pid match is treated as `high`
- * regardless of the scanner's ownership grade. Returns `null` when nothing matches **or when
- * more than one does** — ambiguity must never be resolved by picking arbitrarily, because the
- * result becomes a managed service's advertised endpoint.
- */
-export function selectManagedOwnedTreeEndpoint(input: Readonly<{
+export function readManagedOwnedTreeEndpointCandidates(input: Readonly<{
     entries: readonly ManagedInventoryCandidate[];
     managedPid: number;
     minimumConfidence: ManagedEndpointConfidence;
-}>): ManagedInventoryCandidate | null {
-    const matches = input.entries.filter((entry) => (
+}>): ManagedInventoryCandidate[] {
+    return input.entries.filter((entry) => (
         isCorrelatedProcess(entry, input.managedPid)
         && confidenceRank(
             entry.provenance?.process?.pid === input.managedPid
@@ -61,5 +55,25 @@ export function selectManagedOwnedTreeEndpoint(input: Readonly<{
         )
             >= confidenceRank(input.minimumConfidence)
     ));
-    return matches.length === 1 ? matches[0]! : null;
+}
+
+/**
+ * Returns the single endpoint owned by `managedPid` (directly, as its parent, or through
+ * process lineage) that clears `minimumConfidence`. An exact pid match is treated as `high`
+ * regardless of the scanner's ownership grade. Returns `null` when nothing matches **or when
+ * several ports do** — ambiguity must never be resolved by picking arbitrarily, because the
+ * result becomes a managed service's advertised endpoint. The declared port settles it, and one port
+ * bound on both loopback families is one endpoint, addressed over IPv4.
+ */
+export function selectManagedOwnedTreeEndpoint(input: Readonly<{
+    entries: readonly ManagedInventoryCandidate[];
+    managedPid: number;
+    minimumConfidence: ManagedEndpointConfidence;
+    declaredPort?: number;
+}>): ManagedInventoryCandidate | null {
+    const matches = readManagedOwnedTreeEndpointCandidates(input);
+    const declared = matches.filter(entry => entry.port === input.declaredPort);
+    const candidates = declared.length > 0 ? declared : matches;
+    if (new Set(candidates.map(entry => entry.port)).size !== 1) return null;
+    return candidates.find(entry => entry.address?.family !== 'ipv6') ?? candidates[0]!;
 }

@@ -26,10 +26,13 @@ const configuredTarget = {
     sourceKind: 'configured',
 } as const;
 let authoringHttp: ReturnType<typeof createAuthoringMemoryHttpBoundary>;
+type RecentPath = { machineId: string; path: string };
+let pathsFromOtherDevice: RecentPath[][];
 const httpRequests: Array<{ path: string; method: string; body: unknown }> = [];
 const rpcRequests: Array<{ method: string; params: unknown }> = [];
 beforeEach(() => {
     authoringHttp = createAuthoringMemoryHttpBoundary();
+    pathsFromOtherDevice = [];
     httpRequests.length = 0;
     rpcRequests.length = 0;
 });
@@ -41,6 +44,17 @@ const runtime = installSessionPaneRuntimeTestHarness({
         const path = new URL(String(input)).pathname;
         httpRequests.push({ path, method: init?.method ?? 'GET', body: init?.body ? JSON.parse(String(init.body)) : null });
         if (path === '/v1/machines/m1') return Response.json({ machine: { id: 'm1', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } });
+        if (path === '/v1/account/authoring-memory/recentMachinePaths' && pathsFromOtherDevice.length) {
+            const current = await (await authoringHttp.handle(input, { headers: init?.headers }))!.json();
+            const updated = await authoringHttp.handle(input, {
+                method: 'POST', headers: init?.headers,
+                body: JSON.stringify({
+                    expectedRevision: current.revision ?? 'absent',
+                    content: { t: 'plain', v: pathsFromOtherDevice.shift() },
+                }),
+            });
+            expect(updated?.ok).toBe(true);
+        }
         return await authoringHttp.handle(input, init);
     },
     rpc: async (method, params, machineId) => {
@@ -70,7 +84,6 @@ async function mount(overrides: Partial<CreateParams> = {}) {
         setIsResumeSupportChecking: vi.fn(),
         selectedProfileId: null,
         profileMap: new Map(),
-        recentMachinePaths: [],
         agentType: 'customAcp',
         backendTarget: configuredTarget,
         permissionMode: 'default',
@@ -144,17 +157,16 @@ describe('useCreateNewSession configured ACP backend spawning', () => {
         expect(httpRequests.filter((request) => request.path === '/v2/account/settings' && request.method === 'POST')).toEqual([]);
     });
 
-    it('retains recent-path selection while fail-closing an unrepresentable configured backend target', async () => {
-        const harness = await mount({
-            recentMachinePaths: [
-                { machineId: 'm1', path: '/old/a' }, { machineId: 'm1', path: '/tmp' },
-                { machineId: 'm2', path: '/other' },
-            ],
-        });
+    it('keeps folders from another device when remembering a recent selection across a conflict', async () => {
+        const old = [{ machineId: 'm1', path: '/old/a' }, { machineId: 'm1', path: '/tmp' }];
+        const other = { machineId: 'm2', path: '/other' };
+        const latest = { machineId: 'm3', path: '/latest' };
+        const harness = await mount();
+        harness.storage.getState().applyAuthoringMemory({ recentMachinePaths: old });
+        pathsFromOtherDevice = [[other, ...old], [latest, other, ...old]];
         await harness.create();
         await vi.waitFor(() => expect(harness.storage.getState().authoringMemory.recentMachinePaths).toEqual([
-            { machineId: 'm1', path: '/tmp' }, { machineId: 'm1', path: '/old/a' },
-            { machineId: 'm2', path: '/other' },
+            { machineId: 'm1', path: '/tmp' }, latest, other, old[0],
         ]));
         expect(readLastUsedBackendSelection(harness.storage.getState().settingsScope).lastUsedBackendTarget).toEqual(writePersistedBackendTargetRefV2(configuredTarget));
         expectNoSpawn();
@@ -167,7 +179,6 @@ describe('useCreateNewSession configured ACP backend spawning', () => {
         } as const;
         const recentMachinePaths = [{ machineId: 'm1', path: '/old/a' }];
         const harness = await mount({
-            recentMachinePaths,
             authoringDraft: {
                 ...buildNewSessionAuthoringDraftFromTempData({ prompt: '' }),
                 sessionPlacement: mode === 'in_place' ? { kind: 'in_place', workspace } : {

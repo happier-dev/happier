@@ -6,9 +6,9 @@ import { warn } from "@/utils/logging/log";
 import { readRequestHomeFlag } from '@/app/home/settings/requestHomeEnv';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { encodeRootedUrlPath } from '@happier-dev/protocol/server/urls';
-import { createReadStream, existsSync } from "node:fs";
+import { createReadStream, existsSync, readdirSync } from "node:fs";
 import { isServerApiPathname } from "./serverApiPath";
-import { buildWebAppContentSecurityPolicy, WEB_APP_SANDBOX_PATH } from "@happier-dev/protocol/webAppCsp";
+import { buildWebAppContentSecurityPolicy, WEB_APP_STANDALONE_DOCUMENT_PATHS } from "@happier-dev/protocol/webAppCsp";
 
 type AnyFastifyInstance = FastifyInstance<any, any, any, any, any>;
 type UiEncoding = 'br' | 'gzip';
@@ -52,6 +52,10 @@ function setUiFramingHeaders(reply: FastifyReply, request: FastifyRequest, html:
     const policy = buildWebAppContentSecurityPolicy({ html, pathname, documentPathname });
     reply.header('content-security-policy', policy.enforced);
     if (policy.reportOnly) reply.header('content-security-policy-report-only', policy.reportOnly);
+}
+
+function isExportEntryDocument(path: string): boolean {
+    return /^index\.html(?:\.(?:br|gz))?$/u.test(path);
 }
 
 async function statFile(path: string) {
@@ -244,8 +248,10 @@ export function enableServeUi(app: AnyFastifyInstance, ui: UiConfig) {
         return reply.send({ deploymentId: ui.deploymentId });
     });
 
-    // The guest host is origin-relative even when the app is mounted at /ui.
-    app.get(WEB_APP_SANDBOX_PATH, async (request, reply) => await sendUiFile(WEB_APP_SANDBOX_PATH.slice(1), request, reply));
+    // Standalone documents are origin-relative even when the App is mounted at /ui.
+    for (const pathname of WEB_APP_STANDALONE_DOCUMENT_PATHS) {
+        app.get(pathname, async (request, reply) => await sendUiFile(pathname.slice(1), request, reply));
+    }
 
     if (ui.mountRoot) {
         app.get('/', async (request, reply) => await sendIndexHtml(reply, request));
@@ -321,7 +327,7 @@ export function enableServeUi(app: AnyFastifyInstance, ui: UiConfig) {
                 const raw = (request.params as { '*': string | undefined })['*'] || '';
                 const decoded = decodeURIComponent(raw);
                 const rel = decoded.replace(/^\/+/, '');
-                if (`/${rel}` === WEB_APP_SANDBOX_PATH) return await sendUiFile(rel, request, reply);
+                if (WEB_APP_STANDALONE_DOCUMENT_PATHS.includes(`/${rel}`)) return await sendUiFile(rel, request, reply);
 
                 const candidate = resolve(root, rel || 'index.html');
                 if (!isWithinRoot(root, candidate)) {
@@ -347,10 +353,33 @@ export function enableServeUi(app: AnyFastifyInstance, ui: UiConfig) {
                 return reply.code(404).send({ error: 'Not found' });
             }
         });
+
+        // Root builds retain their asset URLs when mounted under a server-selected UI prefix.
+        const publicEntries = new Set<string>();
+        try {
+            for (const entry of readdirSync(root, { withFileTypes: true })) {
+                if (!isExportEntryDocument(entry.name) && (entry.isFile() || entry.isDirectory())) {
+                    publicEntries.add(entry.name);
+                }
+            }
+        } catch (err) {
+            warn({ err, root }, 'Could not list the UI export for root asset routes');
+        }
+        app.get<{ Params: { '*': string } }>('/*', async (request, reply) => {
+            const asset = request.params['*'];
+            if (isServerApiPathname(`/${asset}`) || !publicEntries.has(asset.split('/', 1)[0]!)) {
+                return reply.callNotFound();
+            }
+            try {
+                return await sendUiFile(asset, request, reply);
+            } catch {
+                return reply.code(404).send({ error: 'Not found' });
+            }
+        });
+        return;
     }
 
-    // Expo export (metro) emits absolute URLs like `/_expo/...` and `/favicon.ico` even when served from a subpath.
-    // To keep `/ui` working without rewriting builds, also serve these static assets from the root.
+    // Keep root-mounted SPA routing for these legacy static paths, including missing assets.
     app.get('/_expo/*', async (request, reply) => {
         try {
             const raw = (request.params as { '*': string | undefined })['*'] || '';

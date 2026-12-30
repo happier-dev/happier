@@ -1,6 +1,8 @@
 import { dispatchEscapeToLayerStack, ESCAPE_LAYER_PRIORITIES, registerEscapeLayer } from '@/keyboard/escape';
 import type { EntityDragDropRuntime } from './entityDragDropTypes';
 
+export const ENTITY_POINTER_DRAG_GRIP_ATTRIBUTE = 'data-entity-pointer-drag-grip';
+
 /** One realm-owned event boundary, installed by the shared feedback host. */
 export function installEntityDragCancellation(runtime: EntityDragDropRuntime, events: EventTarget): () => void {
     // A threshold-crossing pointer carry has already consumed this press. Keep that fact
@@ -31,10 +33,28 @@ export function installEntityDragCancellation(runtime: EntityDragDropRuntime, ev
     // A pointer carry is held by a pointer already down, and the press that starts one lands before the carry
     // exists. So a press while one is on screen means its release never arrived: it ends there too.
     const pointerCarried = () => runtime.getSnapshot().phase === 'carrying' && runtime.getPointer() !== null;
-    const pointerDown = () => {
-        suppressPointerActivation = false;
-        if (returning() || pointerCarried()) runtime.cancel('pointerdown');
+    const pointerGrip = (target: EventTarget | null) => (target as Element | null)?.closest?.(`[${ENTITY_POINTER_DRAG_GRIP_ATTRIBUTE}]`);
+    // Every lifted finger releases its capture and leaves the window, just before its tap's click. That ends a carry a
+    // pointer holds; a staged one (the Move to sheet, a keyboard move) has none, and the tap is the person choosing.
+    const staged = () => {
+        const input = runtime.getCarryInput();
+        return input !== null && input !== 'pointer';
     };
+    let pressedPointerGrip = false;
+    const pointerDown = (event: Event) => {
+        const target = event.target as Element | null;
+        pressedPointerGrip = Boolean(pointerGrip(target));
+        const pointer = event as PointerEvent;
+        // The web pan skips capture on button-role controls. Keep the mouse release in the grip's event path.
+        if (pressedPointerGrip && pointer.pointerType === 'mouse' && pointer.button === 0) {
+            target?.setPointerCapture?.(pointer.pointerId);
+        }
+        suppressPointerActivation = false;
+        if (returning() || pointerCarried() || (pointer.pointerType === 'touch' && !pointer.isPrimary && staged())) {
+            runtime.cancel('pointerdown');
+        }
+    };
+    const clearPressedGrip = () => { pressedPointerGrip = false; };
     const click = (event: Event) => {
         if (!suppressPointerActivation || !('detail' in event) || event.detail === 0) return;
         suppressPointerActivation = false;
@@ -42,20 +62,28 @@ export function installEntityDragCancellation(runtime: EntityDragDropRuntime, ev
         event.stopImmediatePropagation();
     };
     events.addEventListener('pointerdown', pointerDown, true);
+    events.addEventListener('pointerup', clearPressedGrip, true);
+    events.addEventListener('pointercancel', clearPressedGrip, true);
     events.addEventListener('click', click, true);
     // HTML drag delivery retires the pointer stream after dragstart. Its carry lives until
     // drop/dragend, Escape or blur; pointercancel/lostcapture are not gesture cancellation.
     let htmlDragStart: Event | null = null;
-    const startDrag = (event: Event) => { htmlDragStart = event; };
-    const finishDrag = () => { htmlDragStart = null; };
-    // Every lifted finger releases its capture and leaves the window, just before its tap's click. That ends a carry a
-    // pointer holds; a staged one (the Move to sheet, a keyboard move) has none, and the tap is the person choosing.
-    const staged = () => {
-        const input = runtime.getCarryInput();
-        return input !== null && input !== 'pointer';
+    const startDrag = (event: Event) => {
+        // The browser targets its draggable ancestor. The press still belongs to the grip's pan.
+        if (pressedPointerGrip) {
+            event.preventDefault();
+            event.stopPropagation();
+            return;
+        }
+        htmlDragStart = event;
     };
+    const finishDrag = () => { htmlDragStart = null; };
     const cancel = (event: Event) => {
-        if ((event.type === 'pointercancel' || event.type === 'lostpointercapture') && staged()) return;
+        if (event.type === 'blur') clearPressedGrip();
+        // Implicit capture loss after release must leave time for the pan's final target measurement.
+        if (event.type === 'lostpointercapture' && !pressedPointerGrip && pointerGrip(event.target)) return;
+        if (staged() && (event.type === 'lostpointercapture'
+            || (event.type === 'pointercancel' && (event as PointerEvent).pointerType !== 'touch'))) return;
         if (htmlDragStart && !htmlDragStart.defaultPrevented
             && (event.type === 'pointercancel' || event.type === 'lostpointercapture')) return;
         finishDrag();
@@ -101,6 +129,8 @@ export function installEntityDragCancellation(runtime: EntityDragDropRuntime, ev
         releaseEscape?.();
         releaseEscape = null;
         events.removeEventListener('pointerdown', pointerDown, true);
+        events.removeEventListener('pointerup', clearPressedGrip, true);
+        events.removeEventListener('pointercancel', clearPressedGrip, true);
         events.removeEventListener('click', click, true);
         for (const name of cancellationEvents) events.removeEventListener(name, cancel);
         events.removeEventListener('dragstart', startDrag, true);

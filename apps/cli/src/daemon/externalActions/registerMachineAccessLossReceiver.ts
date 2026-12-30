@@ -39,6 +39,7 @@ export function registerMachineAccessLossReceiver(rpc: RpcHandlerRegistrar, opti
   resolveInstallationId: () => string | null;
   /** Where this Machine keeps other people's sign-ins; theirs end with their access, or when it becomes Restricted. */
   happyHomeDir?: string;
+  readHomeServerIdentityId?: () => Promise<string | null>;
   cleanupRequesterMachineTerminals?: CleanupRequesterMachineTerminals;
   /** Computer selections hold this Machine's display open-endedly, like a terminal;
    * they end with the access that admitted them (full loss or Manage narrowed to Use). */
@@ -78,6 +79,9 @@ export function registerMachineAccessLossReceiver(rpc: RpcHandlerRegistrar, opti
       };
       if ('kind' in request.data) {
         if (!options.readLiveWorkInventory) return { kind: 'incomplete' as const };
+        const listStoredSignIns = async (happyHomeDir: string) => await listStoredRequesterSignIns({ happyHomeDir,
+          serverId: options.serverId, machineId: custody.machineId, installationId: custody.installationId,
+          homeServerIdentityId: await options.readHomeServerIdentityId?.() ?? null });
         // Capture the retained target before either read can yield. An admitted
         // census completes on that pin; replacement refuses the next request.
         const [retained, inventory, triggers, stored] = await Promise.all([
@@ -85,8 +89,7 @@ export function registerMachineAccessLossReceiver(rpc: RpcHandlerRegistrar, opti
           options.readLiveWorkInventory(),
           options.happyHomeDir ? listWorkflowRequesterCredentialScopes({ happyHomeDir: options.happyHomeDir, serverId: options.serverId,
             machineId: custody.machineId, installationId: custody.installationId }) : null,
-          options.happyHomeDir ? listStoredRequesterSignIns({ happyHomeDir: options.happyHomeDir, serverId: options.serverId,
-            machineId: custody.machineId, installationId: custody.installationId }) : null,
+          options.happyHomeDir ? listStoredSignIns(options.happyHomeDir) : null,
         ]);
         const accountIds = new Set(options.readRequesterMachineResourceAccountIds?.() ?? []);
         let coverage = inventory.coverage;

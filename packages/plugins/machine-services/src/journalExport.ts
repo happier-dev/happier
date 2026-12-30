@@ -2,7 +2,8 @@
  * field ordering guarantee. Retain only the requested decoded MESSAGE slice;
  * even a single native field may exceed the host's entire captured-output budget.
  * https://systemd.io/JOURNAL_EXPORT_FORMATS/ */
-export function createJournalExportPage(maxBytes: number, resume?: Readonly<{ cursor: string; offset: number; after: boolean }>) {
+export function createJournalExportPage(maxBytes: number, resume?: Readonly<{ cursor: string; offset: number; after: boolean }>,
+    newestFirst = false) {
     let mode: 'name' | 'text' | 'size' | 'binary' | 'separator' = 'name';
     let name = '';
     let field = '';
@@ -16,6 +17,7 @@ export function createJournalExportPage(maxBytes: number, resume?: Readonly<{ cu
     let entryBytes = 0;
     let pageBytes = 0;
     let text = '';
+    let later = '';
     let first = true;
     let next: Readonly<{ cursor: string; offset: number; after: boolean }> | null = resume ?? null;
     let full = false;
@@ -101,6 +103,11 @@ export function createJournalExportPage(maxBytes: number, resume?: Readonly<{ cu
         next = full ? { cursor, offset: skip + retainedInEntry, after: false } : { cursor, offset: 0, after: true };
         if (consumed > retainedInEntry) full = true;
         if (pageBytes === maxBytes) full = true;
+        if (newestFirst) {
+            // Read newest to oldest, shown oldest to newest. An older message cut by the budget is left out.
+            later = full && consumed > retainedInEntry && later ? later : text + later;
+            text = '';
+        }
         entryBytes = 0; retainedInEntry = 0; cursor = ''; first = false;
     };
     return {
@@ -140,7 +147,7 @@ export function createJournalExportPage(maxBytes: number, resume?: Readonly<{ cu
         get done() { return full && !cursor && entryBytes === 0; },
         result() {
             if (invalid || mode !== 'name' || name || cursor || entryBytes) return null;
-            return { text, next, truncated: full };
+            return { text: text + later, next, truncated: full };
         },
     };
 }

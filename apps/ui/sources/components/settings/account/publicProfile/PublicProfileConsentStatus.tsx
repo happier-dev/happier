@@ -1,5 +1,4 @@
 import * as React from 'react';
-import type { PublicProfileField } from '@happier-dev/protocol/account/publicProfile';
 
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
@@ -16,7 +15,7 @@ export function PublicProfileConsentStatus(
   props: Readonly<{
     state: PublicProfileConsentState;
     onUndo: () => void;
-    onRetry: (field: PublicProfileField, shown: boolean) => void;
+    onRetry: () => void;
     onCheck: () => void;
   }>,
 ): React.ReactElement | null {
@@ -49,7 +48,8 @@ export function PublicProfileConsentStatus(
       const shownNow = !state.previousShown;
       const title = !shownNow
         ? t('publicIdentity.publicData.consent.hidden', { item })
-        : t('publicIdentity.publicData.consent.shared', { item });
+        : state.hasContent ? t('publicIdentity.publicData.consent.shared', { item })
+          : t('publicIdentity.publicData.consent.enabledWithoutContent', { item });
       return line('success', title, {
         label: t('publicIdentity.publicData.consent.undo'),
         onPress: props.onUndo,
@@ -68,12 +68,12 @@ export function PublicProfileConsentStatus(
       }
       return line(
         'error',
-        state.shown
+        state.notice ?? (state.shown
           ? t('publicIdentity.publicData.consent.failedShare', { item })
-          : t('publicIdentity.publicData.consent.failedHide', { item }),
+          : t('publicIdentity.publicData.consent.failedHide', { item })),
         {
           label: t('publicIdentity.publicData.consent.retry'),
-          onPress: () => props.onRetry(state.field, state.shown),
+          onPress: props.onRetry,
         },
       );
   }

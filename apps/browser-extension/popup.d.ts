@@ -4,6 +4,7 @@ import type { BrowserTabGroupStatus } from './tabGroupStatus.js';
 type PopupTabGroup = {
   key: string;
   sessionId: string | null;
+  sessionServerId?: string;
   label: string;
   count: number;
   color: string;
@@ -24,6 +25,7 @@ type PopupNotice = {
 type PopupViewModel = {
   mode: 'offline' | 'capture_only' | 'empty' | 'groups';
   connected: boolean;
+  connecting: boolean;
   supportsCdpAutomation: boolean;
   connectionText: string;
   captureDisabled: boolean;

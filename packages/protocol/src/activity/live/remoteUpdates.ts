@@ -50,8 +50,13 @@ export const HAPPIER_FOCUS_LIVE_ACTIVITY_LABELS = {
 
 export const LIVE_ACTIVITY_ASK_TARGET_PREFIX = 'live-activity-ask:';
 
-export function createLiveActivityAskTarget(sessionTarget: string, requestId: string, choiceId: string | null): string {
-  return LIVE_ACTIVITY_ASK_TARGET_PREFIX + encodeURIComponent(JSON.stringify([sessionTarget, requestId, choiceId]));
+export function createLiveActivityAskTarget(
+  sessionTarget: string, requestId: string, choiceId: string | null, requestCreatedAt?: number,
+): string {
+  const target = requestCreatedAt === undefined
+    ? [sessionTarget, requestId, choiceId]
+    : [sessionTarget, requestId, choiceId, requestCreatedAt];
+  return LIVE_ACTIVITY_ASK_TARGET_PREFIX + encodeURIComponent(JSON.stringify(target));
 }
 
 const LiveActivityAskSchema = lazyZodSchema(() => z.strictObject({
@@ -115,7 +120,7 @@ export function projectLiveActivityAsk(input: Readonly<{
         kind: deny ? 'deny' : 'approve',
         labelKey: deny ? 'liveActivity.deny' : 'liveActivity.allowOnce',
         primary,
-        target: createLiveActivityAskTarget(sessionTarget, requestId, choice.id),
+        target: createLiveActivityAskTarget(sessionTarget, requestId, choice.id, sinceMs ?? undefined),
       });
     }
     // Transcript choices and raw offers may arrive ordered differently.
@@ -292,6 +297,7 @@ export function projectWorkflowActivityForm(
   let heldStepIndex: number | undefined;
   let failedStepIndex: number | undefined;
   for (const destination of progress.destinations ?? []) {
+    if (destination.sourceKey !== '$root') continue;
     const name = destination.name?.trim() || undefined;
     const ordinal = destination.ordinal;
     const index = ordinal !== undefined && ordinal <= progress.total ? ordinal - 1 : undefined;
@@ -544,6 +550,7 @@ export type LiveActivityInterruptiveAlertV1 =
 const LiveActivityRemoteUpdateRequestUpdateV1Schema =
   lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(LiveActivityRemoteUpdateRequestBaseV1Schema, {
     event: z.literal('update'),
+    requestCleared: z.optional(z.literal(true)),
     contentState: HappierFocusLiveActivityContentStateV1Schema,
     interruptiveAlert: z.optional(LiveActivityInterruptiveAlertV1Schema),
     /** The full state, sealed for the app's wake handler while `contentState` stays status-only. */
@@ -556,6 +563,18 @@ const LiveActivityRemoteUpdateRequestEndV1Schema =
     contentState: z.optional(HappierFocusLiveActivityContentStateV1Schema),
     dismissalAt: z.optional(TimestampMsSchema),
   })));
+
+export const LiveActivityRemoteUpdateResponseV1Schema = lazyZodSchema(() => z.object({
+  success: z.literal(true),
+  deliveries: z.array(z.looseObject({
+    targetId: z.string(),
+    status: z.enum(['sent', 'sent_best_effort', 'coalesced', 'throttled', 'failed']),
+    code: z.optional(z.string()),
+    reason: z.optional(z.string()),
+    classification: z.optional(z.object({ action: z.string(), reason: z.optional(z.string()) })),
+  })),
+}));
+export type LiveActivityRemoteUpdateResponseV1 = z.infer<typeof LiveActivityRemoteUpdateResponseV1Schema>;
 
 export const LiveActivityRemoteUpdateRequestV1Schema = lazyZodSchema(() => z
   .discriminatedUnion('event', [

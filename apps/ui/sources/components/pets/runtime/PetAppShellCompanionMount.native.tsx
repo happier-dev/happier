@@ -41,9 +41,9 @@ import {
 import {
     PET_COMPANION_POSITION_DEFAULT_MARGIN_PT,
     PET_COMPANION_POSITION_DEFAULT,
-    createStoredPetCompanionPosition,
     denormalizePetCompanionPosition,
     petCompanionPositionState,
+    savePetCompanionPosition,
     resolvePetCompanionPositionBounds,
     type PetCompanionPoint,
     type PetCompanionViewportMetrics,
@@ -185,12 +185,7 @@ function NativePetCompanionLayer({
         onDragRelease: ({ target }) => reportPetRect({ ...target, width: measuredWidth, height: measuredHeight }),
         resolveDragState: resolvePetNativeDragAnimationState,
         onPositionChange: ({ point }) => {
-            petCompanionPositionState.set('mobile-app-shell', createStoredPetCompanionPosition({
-                surface: 'mobile-app-shell',
-                point,
-                bounds,
-                viewport,
-            }));
+            savePetCompanionPosition({ surface: 'mobile-app-shell', point, bounds, viewport });
         },
     });
     const effectiveState = reactionState ?? pan.dragState ?? petActivityPose[activity.state];
@@ -206,8 +201,8 @@ function NativePetCompanionLayer({
     }, [actionExecutor]);
     const handleQuickReply = React.useCallback(async (item: PetCompanionTrayItem, message: string) => {
         const trimmedMessage = message.trim();
-        if (!trimmedMessage) return;
-        await actionExecutor.execute(
+        if (!trimmedMessage) return null;
+        return actionExecutor.execute(
             'session.message.send',
             { sessionId: item.address.sessionId, message: trimmedMessage },
             {

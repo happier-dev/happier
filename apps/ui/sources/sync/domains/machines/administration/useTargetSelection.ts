@@ -32,6 +32,7 @@ import { readMachineAdministrationTargetObservation,
 import {
     areMachineAdministrationInventoriesKnown,
     isMachineAdministrationCandidateExplicitlySelectable,
+    machineAdministrationTargetsEqual,
     resolveMachineAdministrationTargetState,
     type MachineAdministrationExplicitSelectionPolicy,
     type MachineAdministrationCandidateV1,
@@ -128,6 +129,7 @@ export type MachineAdministrationTargetSelectionV1 = Readonly<{
         accountScope?: ServerAccountScope;
         explicitSelection?: MachineAdministrationExplicitSelectionPolicy;
         allowSoleCandidate?: boolean;
+        machines?: MachineAdministrationTargetSelectionOptions['machines'];
         initialTarget?: MachineAdministrationTargetV1 | null;
         onTargetCommitted?: () => void;
     }>;
@@ -154,6 +156,8 @@ export type MachineAdministrationTargetSelectionOptions = Readonly<{
      * initialization still takes only live online candidates.
      */
     explicitSelection?: MachineAdministrationExplicitSelectionPolicy;
+    /** Limit selection to Machines owned by the Account. Defaults to all accessible Machines. */
+    machines?: 'own';
     /**
      * Which inventory rows this consumer reads (default `selected`). Once a target is stored, a
      * `selected` reader observes only that Machine's labels and eligibility, so the rest of the
@@ -163,16 +167,29 @@ export type MachineAdministrationTargetSelectionOptions = Readonly<{
     rows?: 'choices' | 'selected';
 }>;
 
-function useStoredMachineAdministrationTarget(scope: AccountSettingsScope | null, selectionKey: string): MachineAdministrationTargetV1 | null {
+function useMachineAdministrationAutomaticTargetEligibility(selectionKey: string, serverId: string | undefined) {
+    // A Provider's automatic Machine choice must keep the Account that owns its draft.
+    return React.useCallback((target: MachineAdministrationTargetV1) =>
+        selectionKey !== MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.providers
+        || doesMachineAdministrationTargetMatchActiveAccount({ target, activeAccountServerId: serverId }),
+    [selectionKey, serverId]);
+}
+
+function useStoredMachineAdministrationTarget(
+    scope: AccountSettingsScope | null,
+    selectionKey: string,
+    canAutomaticallySelect: (target: MachineAdministrationTargetV1) => boolean,
+): MachineAdministrationTargetV1 | null {
     const explicit = useMachineAdministrationTargetPreferenceFromDevice(scope, selectionKey);
     const observed = useMachineAdministrationTargetObservation(scope, selectionKey);
-    return readSelectedMachineAdministrationTarget(explicit, observed);
+    return readSelectedMachineAdministrationTarget(explicit, observed, canAutomaticallySelect);
 }
 
 /** Consume the existing choice without mounting a picker or demanding its inventory. */
 export function useMachineAdministrationSelectedTarget(selectionKey: string): MachineAdministrationTargetV1 | null {
     const scope = useAccountSettingsScope();
-    return useStoredMachineAdministrationTarget(scope, selectionKey);
+    const canAutomaticallySelect = useMachineAdministrationAutomaticTargetEligibility(selectionKey, scope?.serverId);
+    return useStoredMachineAdministrationTarget(scope, selectionKey, canAutomaticallySelect);
 }
 
 /**
@@ -245,6 +262,16 @@ function useMachineAdministrationInventoryRows(snapshots: readonly ServerMachine
     }, [snapshots, entries, machinesByEnrolledMachineIdByServerId]);
 }
 
+function isOwnMachine(machine: Pick<MachineDisplayRenderable, 'isShared'>): boolean {
+    return machine.isShared !== true;
+}
+
+const OWN_MACHINE_AUTOMATIC_CHOICE_DEMAND: typeof MACHINE_ADMINISTRATION_AUTOMATIC_CHOICE_DEMAND = {
+    ...MACHINE_ADMINISTRATION_AUTOMATIC_CHOICE_DEMAND,
+    select: (machine, ...args) => isOwnMachine(machine)
+        ? MACHINE_ADMINISTRATION_AUTOMATIC_CHOICE_DEMAND.select(machine, ...args) : [],
+};
+
 /**
  * Administration's device-local exact target controller. It consumes the raw
  * all-profile machine producer plus its presentation-only warm fallback; it
@@ -256,9 +283,14 @@ export function useMachineAdministrationTargetSelection(
 ): MachineAdministrationTargetSelectionV1 {
     const enabled = options.enabled !== false;
     const explicitSelection = options.explicitSelection ?? 'live';
+    const ownMachinesOnly = options.machines === 'own';
     const expectedSettingsScope = useAccountSettingsScope();
     const writeSetting = useSettingActionWriter();
-    const selectedTarget = useStoredMachineAdministrationTarget(expectedSettingsScope, selectionKey);
+    const canAutomaticallySelect = useMachineAdministrationAutomaticTargetEligibility(
+        selectionKey,
+        options.accountScope?.serverId ?? expectedSettingsScope?.serverId,
+    );
+    const selectedTarget = useStoredMachineAdministrationTarget(expectedSettingsScope, selectionKey, canAutomaticallySelect);
     const activeAccountScope = useActiveServerAccountScope();
     const requestedInitialTarget = options.initialTarget ?? null;
     const initialTargetKey = options.initialTarget === undefined ? undefined : JSON.stringify(requestedInitialTarget);
@@ -280,32 +312,28 @@ export function useMachineAdministrationTargetSelection(
         setInitialTargetIntentState(released);
     }, [initialTargetKey]);
     const initialTargetPending = initialTargetKey !== undefined && !initialTargetIntent.current.applied;
-    const activeInitialTarget = initialTargetPending ? initialTarget : null;
-    const storedTarget = initialTargetPending ? initialTarget : selectedTarget;
+    const requestedTarget = initialTargetPending ? initialTarget : selectedTarget;
     const selectionRevisionRef = React.useRef<MachineAdministrationSelectionRevisionState>({
         selectionKey,
-        target: storedTarget,
+        target: requestedTarget,
         revision: 0,
     });
     selectionRevisionRef.current = advanceMachineAdministrationSelectionRevision(
         selectionRevisionRef.current,
         selectionKey,
-        storedTarget,
+        requestedTarget,
     );
-    const selectedTargetServerMatchesActiveAccount = doesMachineAdministrationTargetMatchActiveAccount({
-        target: storedTarget,
-        activeAccountServerId: activeAccountScope?.serverId,
-    });
     const accountScope = options.accountScope;
     const rowsMode = options.rows ?? 'selected';
     // A selected-row reader reads its stored Machine's row; until one is stored, only every candidate's eligibility to initialize one.
-    const selectedRow = rowsMode === 'selected' ? storedTarget : null;
+    const selectedRow = rowsMode === 'selected' ? requestedTarget : null;
     const inventorySelection = React.useMemo(() => selectedRow
         ? { scope: { serverId: selectedRow.serverIdentityId }, machineId: selectedRow.machineId }
         : accountScope ? { scope: accountScope, machineId: null } : undefined,
     [selectedRow?.serverIdentityId, selectedRow?.machineId, accountScope?.serverId, accountScope?.accountId]);
     const inventorySnapshots = useAllProfileMachineInventorySnapshots(enabled, inventorySelection,
-        rowsMode === 'selected' && !storedTarget ? MACHINE_ADMINISTRATION_AUTOMATIC_CHOICE_DEMAND
+        rowsMode === 'selected' && !requestedTarget
+            ? (ownMachinesOnly ? OWN_MACHINE_AUTOMATIC_CHOICE_DEMAND : MACHINE_ADMINISTRATION_AUTOMATIC_CHOICE_DEMAND)
             : selectionKey === MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.providers || rowsMode === 'selected'
                 ? readMachineAdministrationTargetFacts : undefined);
     // The inventory hook subscribes to saved profiles as well as Machine rows; the status is the Home the candidates come from.
@@ -321,23 +349,36 @@ export function useMachineAdministrationTargetSelection(
             && target && areServerProfileIdentifiersEquivalent(value.serverId, target.serverIdentityId)
             && (!accountScope || value.scope.accountId === accountScope.accountId
                 && areServerProfileIdentifiersEquivalent(value.scope.serverId, accountScope.serverId)));
-        return resolveFreshMachineAdministrationExecutionTarget(target, { ...options, accountScope: binding?.scope ?? null });
-    }, [bindings, accountScope?.serverId, accountScope?.accountId]);
-    const inventoryRows = useMachineAdministrationInventoryRows(snapshots, enabled && rowsMode !== 'selected', enabled ? selectedRow?.machineId : undefined);
+        const resolved = resolveFreshMachineAdministrationExecutionTarget(target, { ...options, accountScope: binding?.scope ?? null });
+        return resolved && ownMachinesOnly && !isOwnMachine(resolved.machine) ? null : resolved;
+    }, [bindings, accountScope?.serverId, accountScope?.accountId, ownMachinesOnly]);
+    const accessibleRows = useMachineAdministrationInventoryRows(snapshots, enabled && rowsMode !== 'selected', enabled ? selectedRow?.machineId : undefined);
+    const inventoryRows = React.useMemo(() => ownMachinesOnly ? accessibleRows.filter(row => isOwnMachine(row.machine)) : accessibleRows,
+        [accessibleRows, ownMachinesOnly]);
+    // Only a Machine known to be somebody else's reads as no choice; one still loading keeps its place.
+    const storedTarget = requestedTarget && ownMachinesOnly && accessibleRows.some(row => !isOwnMachine(row.machine)
+        && machineAdministrationTargetsEqual(row.candidate.target, requestedTarget)) ? null : requestedTarget;
+    const activeInitialTarget = initialTargetPending ? storedTarget : null;
+    const selectedTargetServerMatchesActiveAccount = doesMachineAdministrationTargetMatchActiveAccount({
+        target: storedTarget,
+        activeAccountServerId: activeAccountScope?.serverId,
+    });
     const pickerRows = React.useMemo(() => buildMachineAdministrationTargetPickerRows(inventoryRows), [inventoryRows]);
     const candidates = React.useMemo(
         () => Object.freeze(inventoryRows.map((row) => row.candidate)),
         [inventoryRows],
     );
     const allowSoleCandidate = enabled && areMachineAdministrationInventoriesKnown(snapshots)
-        && options.allowSoleCandidate !== false && !initialTargetPending;
+        && options.allowSoleCandidate !== false && !initialTargetPending
+        && requestedTarget === null;
     const targetInventoryStatus = storedTarget ? readMachineInventoryStatus(snapshots, storedTarget.serverIdentityId) : undefined;
     const targetState = React.useMemo(() => resolveMachineAdministrationTargetState({
         storedTarget,
         candidates,
         allowSoleCandidate,
+        canAutomaticallySelect,
         readInventoryStatus: () => targetInventoryStatus,
-    }), [allowSoleCandidate, candidates, storedTarget, targetInventoryStatus]);
+    }), [allowSoleCandidate, canAutomaticallySelect, candidates, storedTarget, targetInventoryStatus]);
     React.useEffect(() => {
         if (storedTarget || !allowSoleCandidate || targetState.kind !== 'online') return;
         const current = storage.getState();
@@ -381,7 +422,8 @@ export function useMachineAdministrationTargetSelection(
         const target = initialTargetKey !== undefined && !initialTargetIntent.current.applied
             ? initialTarget : readSelectedMachineAdministrationTarget(
                 readMachineAdministrationTargetPreferenceFromDevice(expectedSettingsScope, selectionKey),
-                readMachineAdministrationTargetObservation(expectedSettingsScope, selectionKey));
+                readMachineAdministrationTargetObservation(expectedSettingsScope, selectionKey),
+                canAutomaticallySelect);
         selectionRevisionRef.current = advanceMachineAdministrationSelectionRevision(
             selectionRevisionRef.current,
             selectionKey,
@@ -394,7 +436,7 @@ export function useMachineAdministrationTargetSelection(
                 ...resolved,
                 selectionRevision: selectionRevisionRef.current.revision,
             });
-    }, [enabled, expectedSettingsScope, initialTarget, initialTargetKey, selectionKey, resolveScopedTarget]);
+    }, [canAutomaticallySelect, enabled, expectedSettingsScope, initialTarget, initialTargetKey, selectionKey, resolveScopedTarget]);
 
     const choicesSource = React.useMemo(() => (
         rowsMode === 'selected'
@@ -403,6 +445,7 @@ export function useMachineAdministrationTargetSelection(
                 accountScope,
                 explicitSelection,
                 allowSoleCandidate: options.allowSoleCandidate,
+                machines: options.machines,
                 initialTarget: options.initialTarget,
                 onTargetCommitted: commitTarget,
             })
@@ -413,6 +456,7 @@ export function useMachineAdministrationTargetSelection(
         explicitSelection,
         options.allowSoleCandidate,
         options.initialTarget,
+        options.machines,
         rowsMode,
         selectionKey,
     ]);
@@ -465,6 +509,7 @@ export function useOpenTargetSelectionChoices(
         ...(source?.explicitSelection !== undefined ? { explicitSelection: source.explicitSelection } : {}),
         ...(source?.allowSoleCandidate !== undefined ? { allowSoleCandidate: source.allowSoleCandidate } : {}),
         ...(source?.initialTarget !== undefined ? { initialTarget: source.initialTarget } : {}),
+        machines: source?.machines,
         onTargetCommitted: source?.onTargetCommitted,
     });
     return source === undefined ? selection : opened;

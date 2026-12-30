@@ -6,10 +6,13 @@
 
 With the Account owner's consent, a Home Cloud Session is the exception that
 lets an encrypted Account start a plain Session with plain owner metadata on a
-Home whose policy allows it. Withdrawing consent, replacing the Connected
-Account credential or its held Saved Secret, disconnecting the Connected
-Account, or turning off Account encryption erases the Home's credential copy
-and blocks new key acquisitions.
+Home whose policy allows it. The App checks consent for the selected Connected
+Account before sending the draft to Home. When the Broker holds the vendor
+credential, the grant covers the readable draft and transcript and the
+credential stays at the Broker. For credentials copied to Home, withdrawing
+consent, replacing the Connected Account credential or its held Saved Secret,
+disconnecting the Connected Account, or turning off Account encryption erases
+the Home's copy and blocks new key acquisitions.
 
 ## Restore receipt identity (unreleased 0.3)
 
@@ -222,7 +225,10 @@ material omits that entry, so faces keep their seeded fallback. A plaintext crea
 Account, a sealed create for a Plain Account and an inconsistent E2EE binding are
 refused with `account_encryption_mode_mismatch` before any bytes are written, and
 the persistence transaction re-decides mode against the persisted Account. The
-Account-mode transition still requires an empty pet library.
+Account-mode transition still requires an empty pet library. Before the
+password prompt, the app reads the Home’s blocker summary and opens the linked
+Doc headers locally to display their names. The commit owners still decide
+whether the transaction may proceed.
 
 ## Shared internal Tasks (0.3 development integration)
 
@@ -280,10 +286,13 @@ their existing Task recipient envelope, then use the Task key to unwrap the
 Discussion key. New Team members receive the Task envelope through the existing
 owed-key delivery. The thread adds no startup owed-key read.
 
-After recovery-key replacement, ordinary Task and Discussion reads return the
-stored recipient envelope for the Account that still has access. The client
-uses its authenticated Account recovery history to open retained content.
-Edits, grants and recipient repair still require current recipient custody.
+After recovery-key replacement, an Account that still has access to a shared
+item receives its stored recipient envelope. A client with active encrypted
+custody can use its Account recovery history to keep editing or posting when
+the grant permits it, even while the owner is offline. The recipient still
+needs an updated copy, and any newly sealed copy uses the recipient's current
+key. The Inbox uses the same read rules for unread comments and reports
+incomplete results if a required envelope is missing.
 
 Account-mode conversion inventories a Task-linked Discussion against its owning
 Task, including unshared Plain Tasks with comments. The client uses the Task
@@ -291,11 +300,13 @@ conversion's keys to open the source Discussion key or wrap a new one under the
 target Task key. The existing signed Account transaction commits the Task,
 Discussion content, and staged attachments together.
 
-Deleting an internal Task atomically deletes its Task-anchored Discussion
-thread in the same Task-deletion transaction, retiring the thread, its
-messages, and any attachments alongside the Task's grants and key envelopes so
-no orphaned unreadable threads remain and no separate key-retention machinery
-is needed.
+Deleting an internal Task removes its Discussion, messages and attachment
+rows in the same transaction as the Task's grants and key envelopes. Before
+those rows are removed, the attachment service records the exact private file
+paths under the Task owner's existing upload custody. It deletes the files
+after commit. If storage is unavailable, the deletion still succeeds, the
+server logs the cleanup failure, and Account erasure can remove the retained
+files.
 
 ## Shared Collection items (0.3 development integration)
 
@@ -316,16 +327,17 @@ repair require the current recipient wrap. The existing
 Account encryption transition carries recipient wraps when converting shared rows
 to E2EE and removes them when converting to Plain. Recipient key readiness uses
 the same signed Account content-key binding as other shared resources. An E2EE
-item remains unavailable to a keyless Plain recipient. A member who becomes
-eligible later, for example by joining a granted Team, gets an envelope the next
-time the owner reads it through the sharing client (`get` or `sharedWithMe`), if
-the owner's own record names them
-([The owner's record of shared items](encryption-sharing.md#the-owners-record-of-shared-items-03-development-contract)).
-Somebody who may edit the row hands out no keys. An addressed `get` reads the row's census.
-`sharedWithMe` includes only the censuses with work owed for that page in a
-separate best-effort snapshot, and only for the reader's own rows. The client uses
-`commit-keys` to seal only what the census owes to people in the record, so
-outsiders and removed members get nothing new. Everybody but the owner skips this step.
+item remains unavailable to a keyless Plain recipient. In 0.3 development, the
+existing Team change wakes the owner's App to ask Home which of their rows owe
+a recipient key.
+When an owed row's sealed share record names the recipient or their qualifying
+Team or Group, the App opens the row to verify the current key and uses
+`commit-keys` to deliver the recipient's copy. A row that cannot be repaired
+stays owed for the next wake or owner read. Only the owner hands out keys. See
+[the owner's record of shared items](encryption-sharing.md#the-owners-record-of-shared-items-03-development-contract).
+The sharing client can also deliver on an owner's addressed `get`, which reads
+the row's census, or `sharedWithMe`, which includes owed censuses only for the
+reader's own rows on that page.
 
 Grantees receive the complete logical item, including its declared server-readable
 projection. Those declared fields were already plaintext and indexable to the
@@ -393,16 +405,22 @@ Until a key arrives, Home lists the item for that reader with `availability`
 content. Opening it answers 409 `artifact_content_unavailable`. Someone without
 access gets 404 and no list row. When a reader replaces their recovery key, Home
 keeps their existing copy for ordinary reads so the client can open it with
-verified recovery history. The recipient census still owes that reader a copy
-sealed to their current key.
+verified recovery history. A manager can also use their retained copy to hand
+over an item. The recipient census still owes each reader a copy sealed to
+their current key.
 
 **Last managing keyholder.** `readTeamArtifactCustodyLossInTx` decides whether a
 change would leave an encrypted item with no active Team manager who holds a
-usable key. Leaving, removal, suspension within the Team, demotion, Account
-erasure, Account replacement, and an Account key or mode change are refused with
+usable key. Replacing a recovery key preserves the manager's copy, even when
+they are the only holder. Leaving, removal, suspension within the Team,
+demotion, Account erasure, and a mode change are refused with
 `artifact_key_handoff_required` in that case. The person first opens the item
 while another manager is in the Team, so that manager receives a key, or deletes
 the item, and then tries again. The refusal names the affected items.
+When a recovery key is lost, the person can reset it after proving their identity
+with a linked provider. The reset confirmation names how many encrypted Team items
+will lose their last managing keyholder. Resetting leaves those items in the Team,
+where they appear locked to people without a usable key.
 Erasing an Account does not wait for a Team that has no other active person: nobody
 is left to receive a key. That Team's items stay stored; only somebody who already has
 their own key can still open them (a suspended member who is restored, a direct share).
@@ -469,13 +487,12 @@ Team keeps `view` on the records that already exist. Those records keep updating
 until the owner revokes the grants with the existing sharing Actions; this is an
 accepted, visible glitch. New records follow the current owner.
 
-Lifecycle authority is separate from the grant (D34). Resolve, Reopen, Ignore
-and Refresh are Actions admitted per request by the Environment's R16 telemetry
-read admission, and the single writer executes them. Anyone who can read the
-Environment's telemetry can therefore change an issue's lifecycle, and the
-Action results show its status, count and last-seen, but not its title.
-Revoking a record's grant withdraws reading the record, not lifecycle edits.
-Grantees never write the row, and a readable issue grants no collector access.
+Home admits each Resolve, Reopen, and Ignore request for Environment members
+and anyone allowed to deploy that Environment. Guests of the shared running app
+can only read its issues. The collector executes admitted
+requests and writes the issue record. The Action results show its status,
+count and last-seen. A Collection grant gives the recipient read access to the
+record. Revoking that grant withdraws record access.
 The collector looks up an opened exception stack and source excerpt by
 Environment, issue fingerprint, and occurrence ID. If the occurrence has
 expired, the stack and excerpt are unavailable even while the issue remains.
@@ -593,7 +610,13 @@ The Happier Vault recovery phrase uses the same confidential path
 Machine's own Account, and is not an Action, so no agent can call it. `status`
 says whether a key exists and whether its person saved the phrase; `show` returns
 the phrase, but only after that key opened the Account's real Vault, as the
-terminal's `vault-recovery export` does; `saved` records that they kept it. The first backup makes the key and
+terminal's `vault-recovery export` does; `saved` records that they kept it.
+On encrypted Machine RPC, `show` and `saved` require the existing Account
+key proof bound to the request and its destination Machine. Older Apps can
+still read `status` and receive the existing unavailable response for
+`show` and `saved`. Apps sending proof need a daemon that accepts the proof
+field. Plain Accounts continue to use verified loopback or the local CLI.
+The first backup makes the key and
 never waits for the export. None of the three makes a key, so a new Machine whose
 Vault already holds backups still refuses to back up until the phrase is imported.
 
@@ -1120,7 +1143,8 @@ Team names remain server-readable because the Home renders invitation email
 subjects/bodies and creates the named external WorkOS organization. Other Team
 name projections do not independently justify plaintext. Pairing's requested
 device label remains the owner-approved pre-key exception: its unpaired author
-has no Account key; the server stores and returns it for approval/status.
+has no Account key; the server stores and returns it for approval/status. The
+Home also stores device names shown in the Devices list for signed-in Apps.
 
 Machine Secret Grant environment-variable names are opened by the daemon that
 injects the variable. Home uses opaque grant references for admission and routing,
@@ -1151,10 +1175,20 @@ saves can omit an unenrolled peer. Home still requires each ready recipient
 and the required author, Account owner and controller custodian for the
 applicable preset audience.
 
-In the 0.3 alpha, Happier Cloud requires a Plain preset to launch a Machine.
+When you turn on encryption, a personal preset managed from another Account's
+computer has its **Managed from** selection cleared.
+
+In the 0.3 alpha, a launch that the Home manages by itself needs a Plain preset.
 Hosted admission returns `hosted_launch_requires_plain_preset` for an E2EE
-preset. A person's own Machine can launch the encrypted preset as its keyholding
-controller.
+preset. An E2EE preset launches in one of these ways:
+
+- **Happier-funded computer, started from the app.** The Home rents the computer.
+  The app opens the preset, confirms the computer's key and, when the Session
+  starts, seals the selected saved sign-in to that computer.
+- **Prepared Workflow.** A Workflow the person prepared and approved can start a
+  computer on schedule with their devices off, through a private Broker or a
+  prepared copy of that exact preset revision.
+- **The person's own Machine.** It opens the preset as its keyholding controller.
 
 An agent reads the E2EE presets its person can open in the UI, including Team
 presets. For `machines.presets.get` and `machines.presets.list`, Home admits the
@@ -2249,7 +2283,9 @@ why, for example after a lost connection.
 
 Anchors, snapshots, bodies, edit history, evidence, reasons, sensitive finding fingerprints, links,
 fixes and metadata remain inside the sensitive envelope. New structural records
-retain the anchor kind, not raw path or message-hash indexes. Typed finding
+retain the anchor kind without the source-file path or message-hash indexes.
+The Review workspace scope retains the machine identifier and project folder
+path in server-readable form. Typed finding
 content also retains its category, explanation, evidence and patch
 there; its mutable comment reference is omitted. Body redaction removes that
 finding content together with the body. Host-signed current
@@ -2290,8 +2326,7 @@ containing transport contracts still apply.
 Account-mode conversion reads the complete Review Comment and event inventory
 and checks exact source envelopes and currentness before rewriting it in the
 Account transition transaction. Comment and event counts have no separate
-ceiling; the containing Account transition retains its existing
-8,000,000-byte UTF-8 request boundary.
+ceiling. The containing Account transition uses the Home’s HTTP request body limit.
 
 ## Account-scoped ciphertext in 0.3 development
 
@@ -2597,9 +2632,7 @@ acknowledgement, withdrawal of a Machine or sign-in (one device, the legacy
 sign-in group, or every sign-in at once), or reversible replacement of an
 eligible reader. Undo keeps the Account policy committed. The replacement
 transaction takes the Account admission fence before changing the reader set.
-Its write activation
-stays disabled in this development slice. The Account write rollout requires
-composed reader admission and current writer evidence.
+The completion owner records write activation in `accountScopedWriteV2At`.
 When an L-only predecessor is restored after the switch, legacy registration
 requires a new Machine sign-in. An installation with an exact durable
 acknowledgement can still reconnect with its existing custody.
@@ -2670,8 +2703,7 @@ existing reserved-row CAS, transaction, replay check and final Account mode
 writer remain authoritative. Progress-only writes preserve the public rule
 authoring version; physical KV revisions remain internal CAS state for live rows. A mode
 conversion advances the public version once and preserves source progress;
-reserved null tombstones are not resealed. The legacy empty-only mode update
-also refuses nonempty rule state. The UI captures the same Home/Account
+reserved null tombstones are not resealed. The UI captures the same Home/Account
 lifetime for census, opening, resealing and exact returned-result admission.
 
 The authenticated Account can still read or remove its private definition after
@@ -2743,6 +2775,13 @@ rearms pending messages by their durable Session addresses and retries locally r
 writes independently. An exact editor prepares its own draft without waiting for the collection.
 Unavailable context fails closed without publishing a locked Session shell.
 
+The daemon's Guard and Worktree checks use `GET /v2/sessions/:sessionId/draft-presence`.
+A signed-in Account with Session read access receives `{ present, updatedAt }` for its
+private Session and Run drafts in either encryption mode. The timestamp includes clears
+and is null when no draft row is retained. A restricted runtime receives only
+`{ present }` for its admitted Session. A daemon that cannot get a timestamp-aware
+answer treats draft state as unknown.
+
 Session recipient-envelope preparation uses that same context-only exact reader
 and its admitted opened Session key; it does not fetch unused turns or open the
 same transferable envelope a second time. The singular reader retains its
@@ -2795,9 +2834,38 @@ decrypts client E2EE. A corrupt or mixed-mode row fails closed with a typed refu
 before conversion commits. Client-side history restore continues through its
 existing classification and canonical Settings writer. Exact lost-response replay
 verifies the complete converted history without writes. History uses the existing
-migration paging and 8,000,000-byte whole-request budget, with no extra snapshot
-count limit. The empty-only legacy PATCH still refuses populated history, and
-declarative plugin Settings remain a separate unmigrated participant.
+migration paging and the Home’s HTTP request body limit, with no extra snapshot
+count limit.
+
+Plugin declarative Settings, Account KV and Collections participate in the same
+mode change. The client uses their existing content envelopes and writers. The
+Home checks every live Settings and KV revision and every replaced Collection
+row revision, including relocated tombstones, in the same transaction. The
+client relocates marked row IDs and projections from the switching Account’s
+inventory. A whole string in a private Collection payload follows only if it
+matches a marked ID or projection in that inventory. Inbound shared references
+keep their source Account’s address. Settings keep Saved Secret references. Plain Accounts hold Saved Secret payloads separately in Home-sealed
+storage. A pending plugin webhook delivery with a retained payload blocks the
+switch until the queue drains.
+
+Account mode changes go through `POST /v1/account/encryption/migrate`.
+The Account encryption PATCH accepts only key enrollment operations.
+In 0.3 development, the Artifact conversion advances the header and body
+versions so existing readers refresh and pre-switch edits conflict. The same
+transaction retains the former head with the converted body, the original
+writer and timestamp, and provenance sealed for that version. This adds a
+history entry and charges its body and provenance bytes to the existing storage
+budget. Both versions use the same converted blob. A switch keeps all available
+versions even at the configured retention count. An ordinary save or trim
+applies the existing retention policy. The mode-switch App producer and Home
+schema ship together so the request includes the former head’s provenance when
+present.
+A mode switch uses the existing pending Deploy cancellation in the same
+transaction for Environments owned by the Account. A waiting intent uses the
+Environment's Artifact content mode, so a new Deploy captures the intent again
+after the switch. Team Environments keep their own custody. The switch also
+withdraws the Account's hosted Workflow arms through the existing withdrawal
+owner.
 
 Account mode and Session transcript mode are separate: an Account transition does not
 re-encrypt Session messages or change a Session's persisted `encryptionMode`.
@@ -2813,22 +2881,17 @@ Active links and retained Cloud Design publications keep their conversion
 refusal.
 
 The development whole-Account erasure integration checks initial authority and ownership
-before cancelling an active Account-mode transition through the existing transition coordinator.
-Its bounded staging cleanup finishes before the
-Account is retired or any external object is deleted. If cleanup remains, both the
-Home-administration and self-erasure routes return HTTP 409 with
-`account_erasure_transition_cleanup_pending`; this step leaves the
-Account's status and credentials unchanged, and the caller retries the same authenticated
-request. Once cleanup is ready, erasure uses the existing disable/revoke, idempotent object
-deletion, and then row deletion in committed steps. Retirement itself ends other
+before it uses the existing disable/revoke, idempotent object deletion, and then row
+deletion in committed steps. Retirement itself ends other
 people's access, including Session, Artifact, shared-folder, Discussion, Machine and saved-secret grants
-and public links, so it stays ended when object deletion has to be retried. The [deployment erasure owner](deployment.md#account-erasure-03-development)
+and public links, so it stays ended when object deletion has to be retried. Grants for
+content that qualifies to pass to a continuing Deployment Team survive that transfer.
+The [deployment erasure owner](deployment.md#account-erasure-03-development)
 also checks retirement and dependency closure before retirement, then purges its
 private graph in the first row-deletion step, after blob deletion and before Artifacts and Machines.
 Public-profile withdrawal commits with terminal disable before external object deletion.
 Pending physical cleanup retains object locators while the public edition is already
-withdrawn. An earlier transition-cleanup refusal leaves that edition unchanged alongside
-status and credentials. Self-erasure records the admitted intent at retirement so the
+withdrawn. Self-erasure records the admitted intent at retirement so the
 existing retention sweep can resume the same erasure owner after interruption. The Home
 deletes stored envelopes and objects by their server-owned locators without opening
 encrypted content. An administrator erasing an Account still passes initial administrative
@@ -2838,8 +2901,7 @@ Every active Account-owned new-Session, development Project Open, Discussion or
 new-Discussion draft participates in the incumbent atomic Account mode-transition
 request. Existing-Session drafts do not participate: their envelope remains bound to the owning
 Session. A missing or incomplete draft census, a revision mismatch, or a wrong target envelope
-aborts the Account transition without partially changing the mode. The partially adopted staged
-transition is not a second draft owner and has no draft-specific staging table.
+aborts the Account transition without partially changing the mode.
 
 Development Account authoring memory participates in that same atomic request through
 `authoringMemory: { items }`. The client reads the complete active reserved-row inventory
@@ -2860,7 +2922,7 @@ purpose. Plain Accounts require no encryption material. Source mode, complete co
 target mode, and row revisions are checked before commit; malformed or mixed source content
 refuses the whole switch. Row CAS advances storage revisions while preserving semantic ids,
 relationships, Project organization, and tombstones. Exact replay validates committed rows
-without writing. The older empty-only PATCH ingress refuses populated Project rows.
+without writing.
 
 The development draft V2 contract includes new-Session authoring and agent-free Project Open
 documents that released strict V1 cannot generally preserve. Such Account transitions select `sessionDrafts: { v: 2, items }` and receive
@@ -2915,10 +2977,9 @@ the exact target owner leaf on replay; malformed target envelopes or incompatibl
 target Account modes are refused. This is development source, not live release
 certification.
 
-The Session directive has no separate item-count ceiling. The existing canonical
-8 MiB Account-migration request boundary limits the real transport payload, while
-the server compares the complete owner inventory and commits all Session rewrites
-inside the same Account-mode transaction.
+The Session directive has no separate item-count ceiling. The Home’s HTTP request
+body limit bounds the transport payload. The server compares the complete owner
+inventory and commits all Session rewrites inside the same Account-mode transaction.
 
 For a truly keyless Account, `.7` requires fresh GitHub/OIDC/OAuth/mTLS
 reauthentication through the existing external-auth challenge and identity-proof

@@ -102,7 +102,8 @@ describe('workspace file native download actions through the prepared carrier', 
             await expect(pending).resolves.toEqual({ ok: true });
         });
         expect(handoffState).toMatchObject({ status: 'downloading', cancelable: false });
-        expect(transfers.api().downloadState.status).toBe('done');
+        // Android says when a save ended, but nothing about the app that was chosen, or that none was.
+        expect(transfers.api().downloadState).toMatchObject({ status: 'done', completion: action === 'save' ? 'confirmed' : 'unobservable' });
         if (action === 'save') expect((await fs).files.size).toBe(0);
         else expect([...((await fs).files.values())]).toEqual([[1, 2, 3]]);
     });
@@ -152,6 +153,16 @@ describe('workspace file native download actions through the prepared carrier', 
         expect(transfers.api().downloadState.status).toBe('done');
     });
 
+    it('keeps the successful save receipt when Android cache removal fails', async () => {
+        (await fs).deleteFile.mockImplementationOnce(() => { throw new Error('Cache deletion failed'); });
+        const transfers = await renderTransfers();
+        await act(async () => {
+            await expect(transfers.api().startDownload({ path: 'recording.mp4', asZip: false })).resolves.toEqual({ ok: true });
+        });
+        expect(actions.saveFile).toHaveBeenCalledOnce();
+        expect(transfers.api().downloadState).toMatchObject({ status: 'done', completion: 'confirmed' });
+    });
+
     it.each(['open', 'share'] as const)('offers %s through the native action and retains the readable granted cache file', async action => {
         const transfers = await renderTransfers();
         await act(async () => { expect(await transfers.api().startDownload({ path: 'recording.mp4', asZip: false, action })).toEqual({ ok: true }); });
@@ -174,9 +185,9 @@ describe('workspace file native download actions through the prepared carrier', 
         (await fs).deleteFile.mockImplementationOnce(() => { throw new Error('Cache deletion failed'); });
         const transfers = await renderTransfers();
         await act(async () => {
-            await expect(transfers.api().startDownload({ path: 'recording.mp4', asZip: false })).resolves.toMatchObject({ ok: false, error: expect.stringContaining('Cache deletion failed') });
+            await expect(transfers.api().startDownload({ path: 'recording.mp4', asZip: false })).resolves.toMatchObject({ ok: false, canceled: true });
         });
-        expect(transfers.api().downloadState).toEqual({ status: 'error', error: expect.stringContaining('Cache deletion failed') });
+        expect(transfers.api().downloadState).toEqual({ status: 'canceled' });
         await act(async () => {
             expect(await transfers.api().startDownload({ path: 'recording.mp4', asZip: false })).toEqual({ ok: true });
         });
@@ -253,7 +264,7 @@ describe('workspace file native download actions through the prepared carrier', 
         actions.saveFile.mockRejectedValue(new Error('Document write failed'));
         const transfers = await renderTransfers();
         await act(async () => { expect(await transfers.api().startDownload({ path: 'recording.mp4', asZip: false })).toEqual({ ok: false, error: 'Document write failed' }); });
-        expect(transfers.api().downloadState).toEqual({ status: 'error', error: 'Document write failed' });
+        expect(transfers.api().downloadState).toEqual({ status: 'error', error: 'Document write failed', reason: 'other' });
         expect((await fs).files.size).toBe(0);
     });
 
@@ -262,6 +273,7 @@ describe('workspace file native download actions through the prepared carrier', 
         const transfers = await renderTransfers();
         await act(async () => { expect(await transfers.api().startDownload({ path: 'recording.mp4', asZip: false })).toEqual({ ok: true }); });
         expect(actions.iosShare).toHaveBeenCalledWith(expect.stringMatching(/\.mp4$/));
+        expect(transfers.api().downloadState).toMatchObject({ status: 'done', completion: 'confirmed' });
         expect(actions.saveFile).not.toHaveBeenCalled();
         expect((await fs).files.size).toBe(0);
     });

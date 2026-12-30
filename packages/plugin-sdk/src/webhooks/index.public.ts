@@ -23,3 +23,17 @@ export type { PluginWebhookVerifier } from '../webhooks.js';
 export { computePluginWebhookPairingCodeDigestV1 } from '../webhooks.js';
 export { decodePluginWebhookActionRawBody } from '../webhooks.js';
 export { definePluginWebhookTestFixture } from '../webhooks.js';
+export {
+  HOME_CHANNEL_APP_BROKER_OAUTH_MODE_V1,
+  PluginWebhookDiscordBrokerInstallationV1Schema,
+  PluginWebhookDiscordInstallationTargetV1Schema,
+  PluginWebhookDiscordInstallationScopeV1Schema,
+  PluginWebhookEndpointBindingV1Schema,
+  PluginWebhookEndpointDiscordRequestInputV1Schema,
+} from '../webhooks.js';
+export type {
+  PluginWebhookDiscordInstallationScopeV1,
+  PluginWebhookEndpointDiscordRequestInputV1,
+  PluginWebhookEndpointDiscordRequestResultV1,
+} from '../webhooks.js';
+export { discordProviderInstallationIdV1 } from '../webhooks.js';

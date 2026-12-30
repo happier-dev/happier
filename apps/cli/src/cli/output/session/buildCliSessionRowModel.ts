@@ -1,10 +1,10 @@
 import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
-import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
+import { resolveAgentExecutionTargetFromSessionMetadata, resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { evaluateVendorResumeEligibility, isLinkedVendorResumeIdentityCurrent, resolveVendorResumeIdFromSessionMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
 import type { VendorResumeEligibility } from '@happier-dev/agents';
 import { isBackendTargetDisabledByAccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
-import { readAcpConfiguredBackendV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
-import { readLegacyConfiguredAcpBackendId } from '@happier-dev/protocol/backends/targets/compat/customAcp';
+import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
+import { isCustomAcpAgentContributionIdentityV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import { readSystemSessionMetadataFromMetadata } from '@happier-dev/protocol/sessions/control/contract';
 import type { AccountSettings, AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
@@ -17,6 +17,10 @@ import type { ResolvedContributionRegistry } from '@/plugins/projection/registry
 import { currentCustodyOpensSessionKey, tryDecryptSessionPresentationMetadataView, type openSessionForRead } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { RawSessionListRow, RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { resolveEngineRuntimeContribution } from '@/agent/runtime/registry/engineRegistry/contributions';
+import { resolveConfiguredAcpBackendFromAccountSettings } from '@/agent/acp/catalog/configured/resolveBackend';
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createRequesterAgentReads } from '@/session/creation/requesterAgentReads';
+import { supportsConfiguredAcpSessionResume } from '@/session/runtime/resumeSupport';
 
 /**
  * What the CLI shows for a Session whose metadata declares no Agent. An
@@ -43,6 +47,7 @@ export type CliSessionRowModel = Readonly<{
   isSystem: boolean;
   systemPurpose: string | null;
   vendorResume: CliSessionResumeEligibility;
+  configuredAcpBackendId?: string;
   encryptionMode: 'plain' | 'e2ee';
 }>;
 
@@ -72,11 +77,6 @@ function readOptionalNonEmptyString(record: Record<string, unknown>, key: string
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   return value as Record<string, unknown>;
-}
-
-function resolveConfiguredAcpBackendId(metadata: Record<string, unknown>): string | null {
-  return readAcpConfiguredBackendV1FromMetadata(metadata)?.backendId
-    ?? readLegacyConfiguredAcpBackendId(metadata.flavor);
 }
 
 function normalizeVendorResumeSupportLevel(value: unknown): 'supported' | 'experimental' | 'unsupported' {
@@ -109,7 +109,8 @@ function evaluatePluginVendorResumeEligibility(params: Readonly<{
   const contributionRegistry = params.contributionRegistry;
   if (!metadata || !contributionRegistry) return null;
 
-  const configuredBackendId = resolveConfiguredAcpBackendId(metadata);
+  const target = resolveBackendTargetFromSessionMetadata(metadata);
+  const configuredBackendId = target?.sourceKind === 'configured' ? target.backendId : null;
   const providerIdFromConfiguredBackend = configuredBackendId
     ? resolveEngineRuntimeContribution(contributionRegistry, configuredBackendId)?.agentId ?? null
     : null;
@@ -187,7 +188,7 @@ export function runsOnAnotherComputer(row: Pick<CliSessionRowModel, 'machineId' 
     && !compareMachineHosts(row.host, current.currentMachineHost);
 }
 
-export function buildCliSessionRowModel(params: Readonly<{
+type CliSessionRowParams = Readonly<{
   rawSession: RawSessionListRow | RawSessionRecord;
   accountSettings?: AccountSettings | null;
   contributionRegistry?: ResumeContributionRegistry | null;
@@ -201,15 +202,9 @@ export function buildCliSessionRowModel(params: Readonly<{
   predecessorHistory?: RecoverySelectedResealHistory;
   /** The presentation metadata the caller already opened for this row (null when it could not be opened). */
   presentationMetadata?: Record<string, unknown> | null;
-}>)): CliSessionRowModel {
-  const raw = params.rawSession;
-  const id = raw.id.trim();
-  const createdAt = raw.createdAt;
-  const updatedAt = raw.updatedAt;
-  const active = raw.active;
-  const activeAt = raw.activeAt;
-  const archivedAt = resolveArchivedAtValue(raw);
+}>);
 
+function openRowPresentation(params: CliSessionRowParams): Record<string, unknown> | null {
   const metadata = params.opened
     ? params.opened.presentation.metadata
     : params.presentationMetadata !== undefined
@@ -217,12 +212,70 @@ export function buildCliSessionRowModel(params: Readonly<{
       : tryDecryptSessionPresentationMetadataView({
           credentials: params.credentials,
           accountEncryptionMode: params.accountEncryptionMode,
-          rawSession: raw,
+          rawSession: params.rawSession,
           ...(params.predecessorHistory ? { predecessorHistory: params.predecessorHistory } : {}),
         });
-  const metaRecord = metadata && typeof metadata === 'object' && !Array.isArray(metadata)
-    ? (metadata as Record<string, unknown>)
-    : null;
+  return asRecord(metadata);
+}
+
+/** One requester catalog read for the configured Sessions this invocation actually presents or reopens. */
+export function createCliSessionResumeRowReader({ credentials, signal }: Readonly<{
+  credentials: StoredCredentials;
+  signal?: AbortSignal;
+}>) {
+  const { readAcpCatalog } = createRequesterAgentReads({
+    credentials, serverHttpBaseUrl: resolveServerHttpBaseUrl(), signal, isCurrent: async () => !signal?.aborted,
+  });
+  let catalogRead: ReturnType<typeof readAcpCatalog> | undefined;
+  return async (params: CliSessionRowParams): Promise<CliSessionRowModel> => {
+    const metadata = openRowPresentation(params);
+    const target = resolveAgentExecutionTargetFromSessionMetadata(metadata);
+    const definitionId = target?.definitionId;
+    if (!metadata || !target || !definitionId || !isCustomAcpAgentContributionIdentityV1(target.identity) || !isOwnServedSession(params.rawSession)) {
+      return projectCliSessionRow(params, metadata);
+    }
+
+    const settings = params.accountSettings ?? null;
+    const vendorResume = await (async (): Promise<VendorResumeEligibility> => {
+      if (isConfiguredBackendDisabledByAccountSettings({ configuredBackendId: definitionId, accountSettings: settings })) {
+        return { eligible: false, reasonCode: 'backend_disabled_by_account_settings' };
+      }
+
+      const catalog = await (catalogRead ??= readAcpCatalog());
+      signal?.throwIfAborted();
+      const backend = catalog.status === 'ready'
+        ? resolveConfiguredAcpBackendFromAccountSettings(settings ?? {}, definitionId, catalog)
+        : null;
+      if (!supportsConfiguredAcpSessionResume(backend)) return { eligible: false, reasonCode: 'agent_unsupported' };
+
+      const agentId = resolveAgentIdFromSessionMetadata(metadata);
+      const vendorResumeId = agentId && resolveVendorResumeIdFromSessionMetadata(agentId, metadata);
+      if (!agentId || !vendorResumeId) return { eligible: false, reasonCode: 'vendor_resume_id_missing' };
+      if (!isLinkedVendorResumeIdentityCurrent({ agentId, metadata, vendorResumeIdField: null })) {
+        return { eligible: false, reasonCode: 'linked_session_identity_unverified' };
+      }
+      return { eligible: true, vendorResumeId };
+    })();
+    return projectCliSessionRow(params, metadata, { definitionId, vendorResume });
+  };
+}
+
+export function buildCliSessionRowModel(params: CliSessionRowParams): CliSessionRowModel {
+  return projectCliSessionRow(params, openRowPresentation(params));
+}
+
+function projectCliSessionRow(
+  params: CliSessionRowParams,
+  metaRecord: Record<string, unknown> | null,
+  configured?: Readonly<{ definitionId: string; vendorResume: VendorResumeEligibility }>,
+): CliSessionRowModel {
+  const raw = params.rawSession;
+  const id = raw.id.trim();
+  const createdAt = raw.createdAt;
+  const updatedAt = raw.updatedAt;
+  const active = raw.active;
+  const activeAt = raw.activeAt;
+  const archivedAt = resolveArchivedAtValue(raw);
 
   const agentPresentation = asRecord(metaRecord?.agentPresentation);
   const agentId = (agentPresentation
@@ -240,25 +293,21 @@ export function buildCliSessionRowModel(params: Readonly<{
   const systemPurpose = system?.key ?? null;
 
   const accountSettingsRecord = asRecord(params.accountSettings) ?? null;
-  const pluginVendorResume = evaluatePluginVendorResumeEligibility({
-    metadata: metaRecord,
-    accountSettings: accountSettingsRecord,
-    contributionRegistry: params.contributionRegistry ?? null,
-  });
-  const vendorResumeInput = {
-    agentId,
-    metadata: metaRecord,
-    accountSettings: accountSettingsRecord,
-    linkedSessionCurrentAgent: resolveLinkedSessionCurrentAgent(
-      agentId,
-      params.contributionRegistry ?? null,
-    ),
-  };
-  const builtInVendorResume: VendorResumeEligibility = agentId
-    ? evaluateVendorResumeEligibility({ ...vendorResumeInput, agentId })
-    : { eligible: false, reasonCode: 'agent_unsupported' };
+  const nativeResume: VendorResumeEligibility = configured?.vendorResume
+    ?? evaluatePluginVendorResumeEligibility({
+      metadata: metaRecord,
+      accountSettings: accountSettingsRecord,
+      contributionRegistry: params.contributionRegistry ?? null,
+    })
+    ?? (agentId
+      ? evaluateVendorResumeEligibility({
+        agentId,
+        metadata: metaRecord,
+        accountSettings: accountSettingsRecord,
+        linkedSessionCurrentAgent: resolveLinkedSessionCurrentAgent(agentId, params.contributionRegistry ?? null),
+      })
+      : { eligible: false, reasonCode: 'agent_unsupported' });
   const encryptionMode: 'plain' | 'e2ee' = raw.encryptionMode === 'plain' ? 'plain' : 'e2ee';
-  const nativeResume = pluginVendorResume ?? builtInVendorResume;
   // A legacy null-DEK has no separate key to refresh. Only the owner can refresh a wrapped Session key.
   const needsPredecessorKey = nativeResume.eligible && (params.opened
     ? params.opened.keyCustody === 'predecessor'
@@ -283,6 +332,7 @@ export function buildCliSessionRowModel(params: Readonly<{
     isSystem,
     systemPurpose,
     vendorResume,
+    ...(configured ? { configuredAcpBackendId: configured.definitionId } : {}),
     encryptionMode,
   };
 }

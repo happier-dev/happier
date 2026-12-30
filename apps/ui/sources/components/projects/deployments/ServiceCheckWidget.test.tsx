@@ -126,6 +126,65 @@ it('leads one Check with the card summary: its value, what it measures and the t
   expect(loading.findByTestId('l.readings')).not.toBeNull();
 });
 
+it('shows a pinned check’s runs as history while paused or offline', async () => {
+  const { act } = await import('@/dev/testkit');
+  const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+  const { WidgetSummary } = await import('@/components/widgets/frame/WidgetSummary');
+  const { ServiceCheckBars } = await import('./ServiceCheckBars');
+  const { ReadingDots } = await import('@happier-dev/plugin-ui/presentation');
+  const { formatShortRelativeTime } = await import('@/utils/time/formatShortRelativeTime');
+  const now = Date.now();
+  const observer = createMachineFixture({ id: 'collector', active: true, activeAt: now, presenceProtocolVersion: 1, storageMode: 'plain' });
+  const scope = await account.restore({ machines: [observer] });
+  const row = { ...createServiceCheckRowFixture({ key: 'checkout', keyFlow: checkout, state: 'failing',
+    failingValue: 1420, nowMs: now - 3 * 60 * 60 * 1000 }), scope };
+  let setEnabled: React.Dispatch<React.SetStateAction<boolean>> = () => {};
+  function PinnedCheck() {
+    const [enabled, updateEnabled] = React.useState(true);
+    setEnabled = updateEnabled;
+    return <ServiceCheckWidgetView row={enabled ? row : { ...row, native: { ...row.native, enabled } }}
+      environmentName="Production" testID="w" />;
+  }
+  const { element, lent } = framed(<PinnedCheck />);
+  const screen = await renderScreen(element);
+  const meta = await renderScreen(<>{lent.meta}</>);
+  const runHistory = () => screen.findAllByType(ServiceCheckBars)[0]?.props;
+  const summary = () => screen.findAllByType(WidgetSummary)[0]?.props;
+  const updatePresence = async (active: boolean, activeAt: number) => {
+    await act(async () => storage.getState().applyMachineActivityUpdates([{ id: observer.id, active, activeAt }],
+      { sourceServerId: scope.serverId, sourceAccountId: scope.accountId }));
+    await meta.update(<>{lent.meta}</>);
+  };
+  try {
+    expect(meta.getTextContent()).toBe('Failing');
+    expect(summary()?.tone).toBe('warning');
+    const cells = runHistory()?.cells;
+    const dots = () => screen.findAllByType(ReadingDots)[0]?.props;
+    const until = dots()?.until;
+    if (typeof until !== 'number') throw new Error('Expected the plot to end at its latest observation');
+    const historicalLabel = formatShortRelativeTime(until);
+    expect(dots()?.endLabel).toBe('Now');
+    await updatePresence(false, now + 1);
+    expect(meta.getTextContent()).toContain('Not checked since');
+    expect(summary()).toMatchObject({ figure: formatServiceCheckLatency(1420) });
+    expect(summary()?.tone).toBeUndefined();
+    expect(runHistory()).toMatchObject({ cells, stale: true });
+    expect(dots()).toMatchObject({ until, endLabel: historicalLabel });
+    await act(async () => setEnabled(false));
+    await meta.update(<>{lent.meta}</>);
+    expect(meta.getTextContent()).toBe('Paused');
+    expect(dots()).toMatchObject({ until, endLabel: historicalLabel });
+    await act(async () => setEnabled(true));
+    await updatePresence(true, now + 2);
+    expect(meta.getTextContent()).toBe('Failing');
+    expect(summary()?.tone).toBe('warning');
+    expect(runHistory()?.stale).toBe(false);
+  } finally {
+    await meta.unmount();
+    await screen.unmount();
+  }
+});
+
 it('draws one Check’s last runs as dots by their value, the ones past its limit flagged, under the limit as a labelled rule', async () => {
   const { ReadingDots } = await import('@happier-dev/plugin-ui/presentation');
   const row = createServiceCheckRowFixture({ key: 'checkout', keyFlow: checkout, state: 'failing', failingValue: 1420, nowMs: NOW });
@@ -294,6 +353,47 @@ it.each(['available', 'retry'] as const)('settles the unbound Checks widget acro
   } finally { await screen.unmount(); }
 });
 
+it('restores a pinned Check when its incomplete read succeeds on retry', async () => {
+  const { AutomationDefinitionDetailSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+  const { HOME_MONITOR_EVENT_REFS_V1 } = await import('@happier-dev/protocol/deployments/healthCheckV1');
+  const triggerId = '33333333-3333-4333-8333-333333333341';
+  const saved = AutomationDefinitionDetailSchema.parse({
+    id: 'pinned-check', name: 'Checkout', description: null, enabled: true, existingSessionId: null,
+    templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1, scheduleOccurrences: [],
+    scopeSessionId: null, workflowDefinitionId: null, targetType: null, assignments: [],
+    observationOnly: { kind: 'observationOnly', templateVersion: 1 },
+    triggers: [{ id: triggerId, kind: 'pluginEvent', revision: 1, enabled: true, createdAt: 1, updatedAt: 1,
+      sourceSelectorId: '00000000-0000-4000-8000-000000000001', sourceStatus: null, sourceCatalogStatus: null,
+      eventRef: HOME_MONITOR_EVENT_REFS_V1.monitor, sourceContractVersion: 1,
+      observation: { kind: 'checkpointedPull', watcher: null },
+      triggerDefinitionEnvelope: JSON.stringify({ v: 1, consecutiveFailures: 0, definition: {
+        kind: 'http', target: { endpoint: 'https://checkout.test/health', expectStatus: 200 },
+        intervalSeconds: 60, timeoutMs: 30_000, consecutiveFailuresBeforeAlerting: 1,
+      } }),
+    }],
+  });
+  let readable = false;
+  await account.restore({ serverIdentityId: 'srv_check_widget_retry', machines: [], httpAnswers: {
+    'GET /v3/automations/pinned-check': { select: () => readable
+      ? { body: saved } : { status: 503, body: { error: 'database_connection_unavailable' } } },
+  } });
+  const scope = storage.getState().settingsScope!;
+  const { element, lent } = framed(
+    <ServiceCheckWidgetBody input={{ check: { serverId: scope.serverId, automationId: 'pinned-check', triggerId } }}
+      serverId={scope.serverId} testID="w" />,
+  );
+  const screen = await renderScreen(element);
+  try {
+    await vi.waitFor(() => expect(screen.findByTestId('w.coverage-action')).not.toBeNull());
+    expect(screen.findByTestId('w.missing')).toBeNull();
+    readable = true;
+    await screen.pressByTestIdAsync('w.coverage-action');
+    await vi.waitFor(() => expect(lent.identity?.mark).toBe('pulse'));
+    expect(screen.findByTestId('w.missing')).toBeNull();
+    expect(screen.findByTestId('w.coverage-action')).toBeNull();
+  } finally { await screen.unmount(); }
+});
+
 it('opens only the saved Check by its address and leaves the Inbox closed', async () => {
   await account.restore({ serverIdentityId: 'srv_check_widget_scoped', machines: [], httpAnswers: {
     'GET /v3/automations/removed-check': { status: 404, body: { error: 'automation_not_found' } },
@@ -340,7 +440,7 @@ it('names a Small card’s Checks in one strip under the summary, the failing on
     expect(screen.findByTestId('w.strip.billing')?.props.accessibilityLabel).toMatch(/^Billing, ./);
     expect(screen.findByTestId('w.strip.site')?.props.accessibilityLabel).toBe('Site');
     await screen.pressByTestIdAsync('w.strip.billing');
-    expect(router.push).toHaveBeenLastCalledWith(buildServiceCheckHref(rows[2]!));
+    expect(router.push).toHaveBeenLastCalledWith(buildServiceCheckHref({ ...rows[2]!, serverId: rows[2]!.scope.serverId }));
   } finally { await screen.unmount(); }
   const narrow = await renderScreen(allChecks('small', 120).element);
   try { expect(narrow.findByTestId('w.more')).not.toBeNull(); } finally { await narrow.unmount(); }

@@ -44,6 +44,7 @@ export type RegisterPeerTcpTunnelLoopbackRoutesOptions = Omit<OpenPeerTcpTunnelI
     voiceBinaryAppendConsumer?: PeerTcpTunnelVoiceBinaryAppendConsumer;
     voiceBinaryTerminalConsumer?: PeerTcpTunnelVoiceBinaryTerminalConsumer;
     onServiceExportTunnelsReady?: (owner: ServiceExportTunnelOwner) => void;
+    isDaemonShuttingDown?: () => boolean;
 }>;
 
 type ActivePeerTcpTunnel = (OpenPeerTcpTunnelResult & { ok: true }) & Readonly<{
@@ -311,7 +312,8 @@ export function registerPeerTcpTunnelLoopbackRoutes(
                                 closeSocket(socket);
                                 return;
                             }
-                            await entry.substreamMux?.acceptBinaryFrame(binaryPayload);
+                            // The mux owns work and receive credit per TCP connection.
+                            void entry.substreamMux?.acceptBinaryFrame(binaryPayload).catch(() => closeSocket(socket));
                             return;
                         }
                         if (
@@ -475,8 +477,10 @@ export function registerPeerTcpTunnelLoopbackRoutes(
         }
         const retirementSignal = result.previewApplication?.signal ?? result.serviceExport?.retirementSignal;
         if (retirementSignal && activeTunnels.get(result.response.tunnelId) === activeTunnel) {
+            // Final shutdown retires local observations of services that can outlive the daemon.
+            // A transport close preserves the forward for fresh admission by the successor.
             const onRetired = () => releaseTunnel(result.response.tunnelId, 'flow.aborted',
-                result.serviceExport ? 'service_export_unavailable' : undefined);
+                result.serviceExport && !options.isDaemonShuttingDown?.() ? 'service_export_unavailable' : undefined);
             activeTunnel.detachLifetime = () => retirementSignal.removeEventListener('abort', onRetired);
             retirementSignal.addEventListener('abort', onRetired, { once: true });
             if (retirementSignal.aborted) onRetired();

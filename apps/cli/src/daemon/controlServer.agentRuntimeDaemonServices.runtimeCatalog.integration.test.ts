@@ -19,6 +19,10 @@ import {
 import {
   createAgentSessionRunnerFactoryBinding,
 } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
+import { RunnerAgentDaemonFacetOperationV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonFacetProtocol';
+import { createRunnerAgentDaemonFacets } from '@/agent/runtime/session/process/runnerAgentDaemonFacets';
+import { createExternalSessionHostOperationOwner } from '@/session/external/hostOperationOwner';
+import { createRunnerAgentDaemonFacetService } from './agentRuntime/runnerAgentDaemonFacetService';
 import { createDaemonControlApp, type AgentRuntimeDaemonServiceRoutes } from './controlServer';
 import {
   createAgentRuntimeDaemonServiceAuthorityPath,
@@ -103,6 +107,232 @@ function createRetainedAgent() {
 }
 
 describe('daemon control server: runner-scoped Agent runtime services', () => {
+  it.each([
+    'daemon shutdown', 'early control publication after native completion',
+    'early control publication during the native turn',
+    'late follow installation after native completion',
+    'late follow installation during the native turn',
+    'late follow installation interrupted by shutdown', 'Session end', 'owner dispose',
+  ] as const)(
+    'follows a retained transcript through %s',
+    async ending => {
+      const sessionId = `session-follow-${randomUUID()}`;
+      const root = await mkdtemp(join(tmpdir(), 'happier-replacement-follow-'));
+      const place = { happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing };
+      const authorityPath = await createAgentRuntimeDaemonServiceAuthorityPath(place);
+      const retainedAgent = createRetainedAgent();
+      const runner = { pid: 2243, processStartTimeMs: 1_717_171_717_700,
+        processCommandHash: 'b'.repeat(64), snapshotIdentity: 'snapshot:replacement-follow' };
+      const trackingKey = legacyPidSessionTrackingKey(runner.pid);
+      const previousStateFile = configuration.daemonStateFile;
+      const daemonStateFile = join(root, 'daemon.state.json');
+      Object.assign(configuration, { daemonStateFile });
+
+      // The external provider owns this transcript independently of the daemon.
+      const transcript = ['before-shutdown'];
+      const opens: Array<{ daemon: string; cursor: string | undefined }> = [];
+      const publishControl = (httpPort: number, machineControlReady: boolean) => {
+        writeJsonAtomicSync(daemonStateFile, {
+          pid: process.pid, httpPort, startedAt: Date.now(), startedWithCliVersion: 'fixture', machineControlReady,
+        });
+      };
+      const followOpenOutcomes: unknown[] = [];
+      const startDaemon = async (daemon: string, capability: string, earlyControl = false, lateFollow = false) => {
+        const acknowledged = createDeferred<void>();
+        const pollReturned = createDeferred<number>();
+        const openReturned = createDeferred<number>();
+        const followClosed = createDeferred<void>();
+        const controls = createDeferred<{ replay(): Promise<void>; end(): Promise<void> }>();
+        let replayStarted = false;
+        const owner = createExternalSessionHostOperationOwner();
+        const installFollow = async () => await owner.install({
+          followOperation: {
+            async execute({ options, listener }) {
+              const cursor = options.cursor ?? '0';
+              let index = Number(cursor);
+              controls.resolve({
+                async replay() {
+                  for (; index < transcript.length; index += 1) {
+                    const id = transcript[index]!;
+                    await listener({
+                      kind: 'data',
+                      items: [{ id, kind: 'agent', data: {
+                        role: 'agent', content: { type: 'codex', data: { type: 'message', message: id } },
+                      } }],
+                      fromCursor: String(index),
+                      nextCursor: String(index + 1),
+                    });
+                  }
+                  acknowledged.resolve();
+                },
+                async end() {
+                  await listener({ kind: 'terminated', reason: 'disposed', cursor: String(transcript.length) });
+                },
+              });
+              return { status: 'following', startingCursor: cursor, subscription: { dispose: async () => {} } };
+            },
+          },
+        });
+        if (!lateFollow) await installFollow();
+        const admissionDrain = createDaemonAdmissionDrain();
+        const service = createRunnerAgentDaemonFacetService({
+          externalSessionHostOperationOwner: owner, machineId: 'machine',
+          authorizeCurrent: async () => true, authorizeActiveTurn: async () => false,
+          snapshotVoiceAuthority: async () => ({ agentSourceCustody: retainedAgent.sourceCustody, providers: [] }),
+          waitVoiceAuthorityRetired: async () => {},
+        });
+        const children: TrackedSession[] = [];
+        const app = createDaemonControlApp({
+          getChildren: () => children, machineId: 'machine', admissionDrain, controlToken: 'control-token',
+          stopSession: async () => ({ status: 'not_found' }),
+          spawnSession: async () => ({ type: 'success', sessionId }),
+          requestShutdown() {}, onHappySessionWebhook() {},
+          agentRuntimeDaemonServices: {
+            dispatch: async (request, subject) => {
+              const operation = RunnerAgentDaemonFacetOperationV1Schema.parse(request.operation);
+              if (operation.kind === 'external_session.follow.open') opens.push({ daemon, cursor: operation.cursor });
+              const result = service.dispatch({ ...subject, operation });
+              if (operation.kind === 'external_session.follow.next' && !replayStarted) {
+                replayStarted = true;
+                void controls.promise.then(control => control.replay()).catch(error => acknowledged.reject(error));
+              }
+              const reply = await result;
+              if (daemon === 'successor' && reply.kind === 'external_session.follow.open') {
+                followOpenOutcomes.push(reply.result);
+              }
+              return { ok: true, result: reply };
+            },
+          },
+        });
+        app.addHook('onResponse', async (request, reply) => {
+          const parsed = AgentRuntimeDaemonServiceRequestV1Schema.safeParse(request.body);
+          if (!parsed.success) return;
+          const operation = parsed.data.operation;
+          if (operation.kind === 'external_session.follow.open') openReturned.resolve(reply.statusCode);
+          if (operation.kind === 'external_session.follow.next' && operation.acknowledgeEventId) {
+            pollReturned.resolve(reply.statusCode);
+          }
+          if (operation.kind === 'external_session.follow.close' && reply.statusCode === 200) followClosed.resolve();
+        });
+        const httpPort = Number(new URL(await app.listen({ port: 0, host: '127.0.0.1' })).port);
+        let authority: Awaited<ReturnType<typeof publishAgentRuntimeDaemonServiceAuthority>> | undefined;
+        const attach = async () => {
+          authority = await publishAgentRuntimeDaemonServiceAuthority({
+            ...place, path: authorityPath, sessionId, runner, retainedAgent, httpPort, capability,
+            readPluginHardRevocationRevision: async () => 0,
+          });
+          children.push({
+            trackingKey, startedBy: 'daemon', pid: runner.pid, sessionRunnerPid: runner.pid, happySessionId: sessionId,
+            processStartTimeMs: runner.processStartTimeMs, processCommandHash: runner.processCommandHash,
+            agentRuntimeDaemonServiceAuthorityFilePath: authorityPath,
+            agentRuntimeDaemonServiceCapabilityHash: authority.capabilityDigest,
+            runnerAgentSourceCustodyV1: retainedAgent.sourceCustody,
+            runnerAgentInvocationContext: { cwd: '/workspace', environment: {}, providerBindingActive: false },
+          });
+          publishControl(httpPort, !earlyControl);
+        };
+        if (earlyControl) publishControl(httpPort, false);
+        else await attach();
+        return { app, admissionDrain, service, owner, get authority() { return authority; }, attach, installFollow,
+          controls, acknowledged, pollReturned, openReturned, followClosed };
+      };
+      await writeSessionMarker({
+        trackingKey, pid: runner.pid, happySessionId: sessionId, startedBy: 'daemon', cwd: '/workspace',
+      });
+      const incumbent = await startDaemon('incumbent', capabilityA);
+      let successor: Awaited<ReturnType<typeof startDaemon>> | undefined;
+      const facets = await createRunnerAgentDaemonFacets({
+        authority: { ...place, path: authorityPath, sessionId, runner, retainedAgent },
+      });
+      try {
+        const observed: string[] = [];
+        const follow = await facets.externalSessionHostOperations.bindSession(sessionId).executeFollow({
+          ref: { agentId: retainedAgent.agentId, sourceId: 'default', remoteSessionId: 'native-session' },
+          source: { kind: 'syntheticSource', value: 'test' },
+          options: { cursor: '0' },
+          listener: async event => {
+            if (event.kind === 'data') observed.push(...event.items.map(item => item.id));
+            if (event.kind === 'terminated') observed.push(event.reason);
+          },
+        });
+        if (follow.status !== 'following') throw new Error(`Follow unavailable: ${follow.code}`);
+        // The incumbent has acknowledged the first answer and is waiting for the next row.
+        await incumbent.acknowledged.promise;
+        expect(observed).toEqual(['before-shutdown']);
+
+        if (ending !== 'Session end' && ending !== 'owner dispose') {
+          const earlyControl = ending.startsWith('early control publication');
+          const lateFollow = ending.startsWith('late follow installation');
+          const nativeTurnStillRunning = ending.endsWith('during the native turn');
+          incumbent.admissionDrain.beginShutdown();
+          await incumbent.service.dispose();
+          const gracefulReply = await incumbent.pollReturned.promise;
+          await incumbent.app.close();
+          if (!nativeTurnStillRunning) transcript.push('during-shutdown');
+          expect(opens).toEqual([{ daemon: 'incumbent', cursor: '0' }]);
+          successor = await startDaemon('successor', capabilityB, earlyControl, lateFollow);
+          if (earlyControl) {
+            // Keep the new control publication visible before retained Session custody is installed.
+            await new Promise(resolve => setTimeout(resolve, 150));
+            expect(observed).toEqual(['before-shutdown']);
+            expect(opens).toEqual([{ daemon: 'incumbent', cursor: '0' }]);
+            await successor.attach();
+          }
+          if (lateFollow) {
+            // The new port and retained runner authority are already published.
+            // Machine bootstrap has yet to install its External Session operations.
+            await vi.waitFor(() => expect(opens).toContainEqual({ daemon: 'successor', cursor: '1' }));
+            if (ending === 'late follow installation interrupted by shutdown') {
+              successor.admissionDrain.beginShutdown();
+              expect(await successor.openReturned.promise).toBe(503);
+              expect(observed).toEqual(['before-shutdown']);
+              return;
+            }
+            if (nativeTurnStillRunning) transcript.push('during-shutdown');
+            await successor.installFollow();
+            await vi.waitFor(() => expect(observed, JSON.stringify(followOpenOutcomes))
+              .toEqual(['before-shutdown', 'during-shutdown']));
+          }
+          await successor.acknowledged.promise;
+          if (nativeTurnStillRunning && !lateFollow) {
+            transcript.push('during-shutdown');
+            await (await successor.controls.promise).replay();
+          }
+          await vi.waitFor(() => expect(observed).toEqual(['before-shutdown', 'during-shutdown']));
+          expect(opens).toEqual([{ daemon: 'incumbent', cursor: '0' }, { daemon: 'successor', cursor: '1' }]);
+          expect(gracefulReply).toBe(503);
+        } else {
+          if (ending === 'Session end') {
+            await (await incumbent.controls.promise).end().catch(error => {
+              // The runner's acknowledgement disposes the provider subscription.
+              expect(error).toMatchObject({ message: 'plugin_operation_aborted' });
+            });
+          } else {
+            await follow.subscription.dispose();
+          }
+          await incumbent.followClosed.promise;
+          expect(opens).toEqual([{ daemon: 'incumbent', cursor: '0' }]);
+          expect(observed).toEqual(ending === 'Session end' ? ['before-shutdown', 'disposed'] : ['before-shutdown']);
+        }
+      } finally {
+        try {
+          await facets.dispose();
+        } finally {
+          await Promise.all([
+            incumbent.app.close(), successor?.app.close(), incumbent.service.dispose(), successor?.service.dispose(),
+            incumbent.owner.retire(), successor?.owner.retire(),
+          ]);
+          Object.assign(configuration, { daemonStateFile: previousStateFile });
+          await removeSessionMarker(trackingKey);
+          await removeAgentRuntimeDaemonServiceAuthorityIfOwned({
+            ...place, path: authorityPath, capabilityDigest: (successor?.authority ?? incumbent.authority)!.capabilityDigest,
+          });
+          await rm(root, { force: true, recursive: true });
+        }
+      }
+    },
+  );
+
   // The runner authority is read once at admission; later currentness checks read tracked state.
   // A disconnect is retired at each remaining asynchronous phase.
   it.each(['drain wait', 'dispatch', 'admission record'] as const)(

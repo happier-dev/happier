@@ -7,6 +7,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 
 import {
     describeLinkedIds,
+    listEligibleTeamIdentityProvidersInTx,
     listProviderDescriptors,
     resolveIdentityRuntimeById,
     resolveOAuthRuntimeById,
@@ -71,6 +72,30 @@ afterEach(async () => {
 });
 
 describe("managed identity-provider catalog source", () => {
+    it.each([
+        { label: "missing", publicUrl: undefined, configured: false },
+        { label: "invalid", publicUrl: "not-a-url", configured: false },
+        { label: "configured", publicUrl: "https://home.example.test", configured: true },
+    ])("projects Team provider setup choices with a $label public URL", async ({ publicUrl, configured }) => {
+        const team = await db.team.create({ data: { name: "Provider setup Team" } });
+        const providers = await inTx(tx => listEligibleTeamIdentityProvidersInTx(tx, {
+            env: {
+                HAPPIER_PUBLIC_SERVER_URL: publicUrl,
+                WORKOS_API_KEY: "sk_test_catalog",
+                WORKOS_CLIENT_ID: "client_catalog",
+            },
+            teamId: team.id,
+            connectedProviderInstanceIds: new Set(),
+        }));
+        const available = { status: "available", setupChoice: { kind: "create_managed" } };
+        const unavailable = { status: "unavailable", code: "provider_setup_unavailable" };
+        expect(providers).toMatchObject([
+            { providerKind: "oidc", availability: configured ? available : unavailable },
+            { providerKind: "workos_sso", availability: available },
+            { providerKind: "github_app_identity", availability: configured ? available : unavailable },
+        ]);
+    });
+
     it("keeps batched currentness identical to scalar owner, purpose, platform, network and revision decisions", async () => {
         const team = await db.team.create({ data: { name: "Currentness Team" } });
         const actor = await db.account.create({ data: { encryptionMode: "plain" } });
@@ -721,6 +746,26 @@ describe("managed identity-provider catalog source", () => {
         });
         const runtime = await resolveOAuthRuntimeById(env, provider.id, HOME_PROVIDER_CONTEXT);
         expect(runtime?.reference).toEqual(listed?.reference);
+
+        const team = await db.team.create({ data: { name: "Team with Home GitHub sign-in" } });
+        const catalog = (publicEnvironment: NodeJS.ProcessEnv) => inTx(tx => listEligibleTeamIdentityProvidersInTx(tx, {
+            env: publicEnvironment,
+            teamId: team.id,
+            connectedProviderInstanceIds: new Set(),
+        }));
+        expect((await catalog(env)).find(row => row.providerId === provider.id))
+            .toMatchObject({ owner: "home", availability: { status: "available" } });
+
+        await db.gitHubAppInstallation.update({ where: { id: installation.id }, data: { state: "suspended" } });
+        const withReach = (await catalog(env)).filter(row => row.providerKind === "github_app_identity");
+        expect(withReach).toEqual(expect.arrayContaining([
+            expect.objectContaining({ providerId: provider.id, owner: "home",
+                availability: { status: "unavailable", code: "provider_setup_unavailable" } }),
+            expect.objectContaining({ providerId: null, availability: expect.objectContaining({ status: "available" }) }),
+        ]));
+        expect((await catalog({})).find(row => row.providerId === null && row.providerKind === "github_app_identity"))
+            .toMatchObject({ availability: { status: "unavailable", code: "provider_setup_unavailable" } });
+        await db.gitHubAppInstallation.update({ where: { id: installation.id }, data: { state: "verified" } });
 
         await db.gitHubAppRegistration.update({
             where: { id: registration.id },

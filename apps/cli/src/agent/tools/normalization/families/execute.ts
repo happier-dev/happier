@@ -3,9 +3,7 @@ import { parseHappierToolsShellBridgeCommand } from '@happier-dev/protocol/tools
 
 type UnknownRecord = Record<string, unknown>;
 
-const RETURN_CODE_TAG_RE = /<return-code>\s*([0-9]+)\s*<\/return-code>/i;
-const OUTPUT_TAG_RE = /<output>\s*([\s\S]*?)\s*<\/output>/i;
-const LEADING_NEWLINES_RE = /^(?:\r?\n)+/;
+const LEGACY_COMMAND_RESULT_RE = /^\s*<return-code>\s*([0-9]+)\s*<\/return-code>\s*<output>\s*([\s\S]*?)\s*<\/output>\s*$/i;
 
 function asRecord(value: unknown): UnknownRecord | null {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -62,27 +60,12 @@ function stripShellWrapper(argv: string[]): string | null {
     return null;
 }
 
-function extractTaggedReturnCodeOutput(value: string): { stdout?: string; exit_code?: number } | null {
-    // Both tagged forms require a closing tag (`</return-code>` or `</output>`).
-    if (value.indexOf('</') === -1) return null;
-
-    const returnCodeMatch = RETURN_CODE_TAG_RE.exec(value);
-    const outputMatch = OUTPUT_TAG_RE.exec(value);
-
-    const exitCode =
-        returnCodeMatch && returnCodeMatch[1]
-            ? Number.parseInt(returnCodeMatch[1], 10)
-            : null;
-    const stdout =
-        outputMatch && typeof outputMatch[1] === 'string'
-            ? outputMatch[1]
-            : null;
-
-    if (exitCode == null && stdout == null) return null;
-    return {
-        stdout: stdout != null ? stdout.replace(LEADING_NEWLINES_RE, '') : undefined,
-        exit_code: Number.isFinite(exitCode as number) ? (exitCode as number) : undefined,
-    };
+function extractTaggedReturnCodeOutput(value: string): { stdout: string; exit_code?: number } | null {
+    // Decode the entire legacy carrier. Partial tags can occur in ordinary stdout.
+    const match = LEGACY_COMMAND_RESULT_RE.exec(value);
+    if (!match) return null;
+    const exitCode = Number.parseInt(match[1], 10);
+    return { stdout: match[2], ...(Number.isFinite(exitCode) ? { exit_code: exitCode } : {}) };
 }
 
 export function normalizeBashInput(rawInput: unknown): { command?: string; timeout?: number } & UnknownRecord {
@@ -128,7 +111,7 @@ export function normalizeBashResult(rawOutput: unknown): UnknownRecord {
 
     if (typeof rawOutput === 'string') {
         const extracted = extractTaggedReturnCodeOutput(rawOutput);
-        if (extracted) return { ...extracted };
+        if (extracted) return { ...extracted, output: rawOutput };
         return { stdout: rawOutput };
     }
 
@@ -139,32 +122,19 @@ export function normalizeBashResult(rawOutput: unknown): UnknownRecord {
 
     const out: UnknownRecord = { ...record };
 
+    const structured = asRecord(out.structuredContent);
     if (typeof out.stdout !== 'string') {
         const outputBlocks = extractTextFromContentBlocks(out.output);
         const contentBlocks = typeof out.content === 'string' ? out.content : extractTextFromContentBlocks(out.content);
         const metadata = asRecord(out.metadata);
-        const candidate =
-            typeof out.output === 'string'
-                ? out.output
-                : outputBlocks != null
-                    ? outputBlocks
-                    : contentBlocks != null
-                        ? contentBlocks
-                    : typeof metadata?.output === 'string'
-                    ? metadata.output
-                    : typeof out.formatted_output === 'string'
-                ? out.formatted_output
-                : typeof out.aggregated_output === 'string'
-                    ? out.aggregated_output
-                    : null;
-        if (candidate != null) out.stdout = candidate;
-    }
-
-    if (typeof out.stdout === 'string') {
-        const extracted = extractTaggedReturnCodeOutput(out.stdout);
-        if (extracted) {
-            if (typeof extracted.stdout === 'string') out.stdout = extracted.stdout;
-            if (typeof extracted.exit_code === 'number' && typeof out.exit_code !== 'number') out.exit_code = extracted.exit_code;
+        const candidate = [
+            out.output, outputBlocks, contentBlocks, structured?.output, metadata?.output,
+            out.formatted_output, out.aggregated_output,
+        ].find((value): value is string => typeof value === 'string');
+        if (candidate != null) {
+            const extracted = extractTaggedReturnCodeOutput(candidate);
+            out.stdout = extracted?.stdout ?? candidate;
+            if (typeof extracted?.exit_code === 'number' && typeof out.exit_code !== 'number') out.exit_code = extracted.exit_code;
         }
     }
 
@@ -174,14 +144,8 @@ export function normalizeBashResult(rawOutput: unknown): UnknownRecord {
         }
     }
 
-    const exitCode =
-        typeof out.exit_code === 'number'
-            ? out.exit_code
-            : typeof out.exitCode === 'number'
-                ? out.exitCode
-                : typeof (asRecord(out.metadata)?.exit) === 'number'
-                    ? (asRecord(out.metadata)?.exit as number)
-                : null;
+    const exitCode = [out.exit_code, out.exitCode, structured?.exit_code, asRecord(out.metadata)?.exit]
+        .find((value): value is number => typeof value === 'number' && Number.isFinite(value));
     if (exitCode != null) out.exit_code = exitCode;
 
     return out;

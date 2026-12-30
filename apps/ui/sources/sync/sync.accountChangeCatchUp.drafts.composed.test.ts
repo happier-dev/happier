@@ -1,7 +1,7 @@
 import { createSessionDraftAccountStorageFixture } from '@/dev/testkit/fixtures/sessionDraftFixtures';
 // Load the Account fixture before modules that depend on its platform boundaries.
 import { ACCOUNT_ID, ACCOUNT_TOKEN, type SyncAccountChangeWakeSchedulingHarness, accountChangeWake, changesResponse, domainHttp, jsonResponse, kvStore, restoreTestAccount, sockets } from './accountChangeCatchUpTestFixture';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { projectLegacySessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { SESSION_DRAFT_V2_ROUTE_LIST } from '@happier-dev/protocol/drafts/sessionDraftsV2';
@@ -14,6 +14,64 @@ describe('sync AccountChange catch-up projection · Session drafts', () => {
             await clearBrowserRecords();
             kvStore.clear();
         });
+    });
+
+    it('applies a contiguous pushed draft page during Retry-After and paces the next HTTP read', async () => {
+        const draftId = '00000000-0000-4000-8000-000000000001';
+        const address = { kind: 'newSession' as const, draftId };
+        const entityId = `session-draft:new-session/${draftId}`;
+        const reads: { after: number; at: number }[] = [];
+        let armed = false;
+        await restoreTestAccount({
+            connectedSocket: true, draftsEnabled: true,
+            runtimeRequest: path => path === '/v2/account/session-drafts/read'
+                ? jsonResponse({ status: 'deleted', record: { address, revision: 2, content: null, createdAt: 1, updatedAt: 2 } })
+                : undefined,
+            physicalRequest: input => {
+                const url = new URL(input);
+                if (!armed || url.pathname !== '/v2/changes') return undefined;
+                reads.push({ after: Number(url.searchParams.get('after')), at: Date.now() });
+                return Promise.resolve(reads.length === 1
+                    ? new Response(null, { status: 429, headers: { 'Retry-After': '2' } })
+                    : jsonResponse({ changes: [], nextCursor: 2 }));
+            },
+        });
+        const { sync } = await import('./syncEngine');
+        const harness = sync as unknown as SyncAccountChangeWakeSchedulingHarness;
+        const { loadChangesCursor } = await import('./domains/state/persistence');
+        const wake = (id: string, seq: number) => harness.handleUpdate({ ...accountChangeWake(id), seq });
+        const join = () => harness.resumeInFlight?.catch(() => undefined);
+        await join();
+        expect(harness.changesCursor).toBe('0');
+        armed = true;
+        await wake('refused-feed-read', 1);
+        await vi.waitFor(() => expect(reads).toHaveLength(1));
+        await join();
+
+        await wake('paced-feed-read', 1);
+        // Let the active resume enter its durable-page read before the push.
+        await new Promise<void>(resolve => setImmediate(resolve));
+        await harness.handleUpdate({
+            ...accountChangeWake('contiguous-draft-during-retry'), seq: 1,
+            body: { t: 'account-change', changeKinds: ['account'], entityIds: [entityId],
+                rows: { v: 1, after: 0, page: { changes: [{
+                    cursor: 1, kind: 'account', entityId, changedAt: 2,
+                    hint: { v: 2, sessionDraftV2: true, address, revision: 2, status: 'deleted' },
+                }], nextCursor: 1 } },
+            },
+        });
+        let appliedWithinPause = true;
+        try {
+            await vi.waitFor(() => expect(loadChangesCursor(harness.getChangesCursorScope())).toBe('1'), { timeout: 750 });
+        } catch { appliedWithinPause = false; }
+        expect.soft(appliedWithinPause, 'the pushed page checkpoints during Retry-After').toBe(true);
+        expect.soft(reads).toHaveLength(1);
+
+        await wake('next-feed-read', 2);
+        await vi.waitFor(() => expect(reads).toHaveLength(2), { timeout: 3_000 });
+        await join();
+        expect(reads.map(read => read.after)).toEqual([0, 1]);
+        expect(reads[1]!.at - reads[0]!.at).toBeGreaterThanOrEqual(2_000);
     });
 
     it('recovers draft changes and persists the cursor across Account-change wakes without rereading 188 held drafts', async () => {
@@ -182,6 +240,160 @@ describe('sync AccountChange catch-up projection · Session drafts', () => {
             expect(drafts.listNewSessionDraftProjections(scope)).toHaveLength(187);
         } finally {
             vi.useRealTimers();
+        }
+    });
+
+    it.each([
+        { scenario: 'cold address', kind: 'design' },
+        { scenario: 'lost wake on reconnect', kind: 'workflow' },
+        { scenario: 'receiver text pending', kind: 'design' },
+        { scenario: 'older first read with newer and duplicate hints', kind: 'workflow' },
+        { scenario: 'one failed read shared by the durable and live wakes', kind: 'design' },
+    ] as const)('shows the carried $kind reference in the Session composer ($scenario)', async ({ scenario, kind }) => {
+        const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+        const { createRepositoryComposerDocumentOwner } = await import('@/components/sessions/composer/repositoryComposerDocumentOwner');
+        const { ComposerAttachmentDraftV1Schema } = await import('@happier-dev/protocol/runtime/input/composerAttachmentV1');
+        const { CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1 } = await import('@happier-dev/protocol/plugins/ui/currentUiContext');
+        const { StrictJsonValueSchema } = await import('@happier-dev/protocol/json/strictJsonValue');
+        const { SESSION_DRAFT_V2_ROUTE_READ } = await import('@happier-dev/protocol/drafts/sessionDraftsV2');
+        const { captureActiveServerAccountScopeLifetime } = await import('./domains/scope/activeServerAccountScope');
+        const { createSessionDraftCipher } = await import('./encryption/sessionDraftEncryption');
+        const drafts = await import('./ops/sessionDrafts/sessionDraftRepository');
+        const { sync } = await import('./syncEngine');
+
+        await restoreTestAccount({ connectedSocket: true, draftsEnabled: true });
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the receiver Account');
+        const { scope } = lifetime;
+        const address = { kind: 'session' as const, sessionId: 'carried-record' };
+        const session = createPlainSessionCurrentProjectionRecordFixture({ id: address.sessionId });
+        const socket = sockets.at(-1);
+        if (!socket) throw new Error('Expected the receiver socket');
+        const attachment = ComposerAttachmentDraftV1Schema.parse({
+            v: 1, instanceId: 'carried-record', attachment: CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1,
+            key: kind, value: {
+                navigation: { area: 'hub', screen: kind === 'design' ? 'designs' : 'workflows' },
+                recordRef: { kind, id: '00000000-0000-4000-8000-000000000005' }, commands: [],
+            },
+            presentation: { label: 'Release checklist', typeLabel: kind === 'design' ? 'Design' : 'Workflow' },
+        });
+        const cipher = createSessionDraftCipher({
+            accountStorage: createSessionDraftAccountStorageFixture('plain'),
+            getSessionContext: () => ({ mode: 'plain' }),
+            randomBytes: length => new Uint8Array(length),
+        });
+        const values = new Map<string, string>();
+        const author = drafts.createSessionDraftRepository({
+            syncEnabled: false, cipher,
+            storage: {
+                getString: key => values.get(key), getAllKeys: () => [...values.keys()],
+                set: (key, value) => values.set(key, value), delete: key => values.delete(key),
+            },
+        });
+        author.writeExistingSessionDraft({
+            scope, sessionId: address.sessionId, patch: { attachments: [StrictJsonValueSchema.parse(attachment)] },
+        });
+        const current = {
+            status: 'present', record: {
+                address, revision: 1, createdAt: 1, updatedAt: 1,
+                content: await cipher.seal(address, author.getSessionDraftSnapshot(scope, address)!.document),
+            },
+        };
+        let read = () => Promise.resolve(jsonResponse({ status: 'absent' }));
+        domainHttp.mockImplementation(async ({ url }) => {
+            const path = new URL(url).pathname;
+            if (path === SESSION_DRAFT_V2_ROUTE_READ) return read();
+            if (path === `/v2/sessions/${address.sessionId}`) return jsonResponse({ session });
+            return Response.json({}, { status: 404 });
+        });
+        const hint = { v: 2 as const, sessionDraftV2: true as const, address, revision: 1, status: 'present' as const };
+        const wake = () => {
+            for (const listener of socket.listenersAny()) listener('ephemeral', { type: 'session-draft-v2-updated', ...hint });
+        };
+        const change = { cursor: 1, kind: 'account', entityId: `session-draft:session/${address.sessionId}`, changedAt: 1, hint };
+        const harness = sync as unknown as SyncAccountChangeWakeSchedulingHarness;
+        const owner = createRepositoryComposerDocumentOwner({ scope, ref: address, scopeLifetime: lifetime });
+        const observed = vi.fn(() => owner.read().document);
+        const observe = () => onTestFinished(owner.observe(observed));
+        if (scenario !== 'cold address') {
+            observe();
+            expect(owner.read().document.composerAttachments).toEqual([]);
+        }
+        if (scenario === 'older first read with newer and duplicate hints') {
+            const entered = createDeferred<void>();
+            const first = createDeferred<Response>();
+            onTestFinished(() => first.resolve(jsonResponse(current)));
+            let reads = 0;
+            read = () => {
+                if (++reads !== 1) return Promise.resolve(jsonResponse(current));
+                entered.resolve();
+                return first.promise;
+            };
+            const opening = sync.materializeExistingSessionDraft(address.sessionId, lifetime);
+            await entered.promise;
+            wake();
+            wake();
+            first.resolve(jsonResponse({ status: 'absent' }));
+            await opening;
+            await vi.waitFor(() => expect(observed).toHaveLastReturnedWith(expect.objectContaining({ composerAttachments: [attachment] })));
+            expect(reads).toBe(2);
+            return;
+        }
+
+        if (scenario === 'receiver text pending' || scenario === 'one failed read shared by the durable and live wakes') {
+            await sync.materializeExistingSessionDraft(address.sessionId, lifetime);
+        }
+        const receiverText = 'My unsent text';
+        if (scenario === 'receiver text pending') {
+            drafts.writeExistingSessionDraft({ scope, sessionId: address.sessionId, patch: { text: receiverText } });
+        }
+        read = () => Promise.resolve(jsonResponse(current));
+        if (scenario === 'lost wake on reconnect') {
+            changesResponse.mockResolvedValue({ changes: [change], nextCursor: '1' });
+            socket.connected = false;
+            for (const listener of socket.listeners('disconnect')) listener('transport close');
+            socket.connected = true;
+            for (const listener of socket.listeners('connect')) listener();
+            await sync.resumeSync('socket-reconnect');
+            expect(harness.changesCursor).toBe('1');
+        } else if (scenario === 'one failed read shared by the durable and live wakes') {
+            changesResponse.mockResolvedValue({ changes: [change], nextCursor: '1' });
+            const entered = createDeferred<void>();
+            const failed = createDeferred<Response>();
+            onTestFinished(() => failed.resolve(jsonResponse(current)));
+            let reads = 0;
+            read = () => {
+                if (++reads !== 1) return Promise.resolve(jsonResponse(current));
+                entered.resolve();
+                return failed.promise;
+            };
+            await harness.handleUpdate({
+                ...accountChangeWake('carried-record'), seq: 1,
+                body: {
+                    t: 'account-change', changeKinds: ['account'], entityIds: [change.entityId],
+                    rows: { v: 1, after: 0, page: { changes: [change], nextCursor: 1 } },
+                },
+            });
+            await entered.promise;
+            wake();
+            failed.resolve(jsonResponse({ status: 'unavailable' }));
+            await harness.resumeInFlight;
+            await vi.waitFor(() => {
+                expect(observed).toHaveLastReturnedWith(expect.objectContaining({ composerAttachments: [attachment] }));
+                expect(harness.changesCursor).toBe('1');
+            });
+            expect(reads).toBe(2);
+        } else {
+            wake();
+        }
+        if (scenario === 'cold address') {
+            await vi.waitFor(() => expect(drafts.getSessionDraftSnapshot(scope, address)?.status).toBe('clean'));
+            expect(owner.read().document.composerAttachments).toEqual([attachment]);
+        } else {
+            await vi.waitFor(() => expect(observed).toHaveLastReturnedWith(expect.objectContaining({
+                composerAttachments: [attachment],
+                text: scenario === 'receiver text pending' ? receiverText : '',
+            })));
         }
     });
 

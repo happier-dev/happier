@@ -5,6 +5,8 @@ import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { reportAccountConnectionProviderBrokerOpenFailure, withAccountConnectionProviderBrokerFailureDiagnostic, type OpenAccountConnectionProviderBrokerAccess } from '@/providers/broker/accountConnectionClient';
 import { logger } from '@/ui/logger';
 import { resolveCliIrohNative } from '@/packagedRuntime/installables/resolveCliIrohNative';
+import { resolveInstalledOptionalRuntime } from '@/packagedRuntime/installables/optionalRuntimes';
+import { INSTALLABLE_KEYS } from '@happier-dev/protocol/installables/keys';
 
 export function createNativeRuntimeAbsentProviderBrokerError(request: Parameters<OpenAccountConnectionProviderBrokerAccess>[0]) {
   const diagnostic = { reason: 'native_runtime_absent' } as const;
@@ -14,18 +16,29 @@ export function createNativeRuntimeAbsentProviderBrokerError(request: Parameters
   }), diagnostic);
 }
 
+type HomeRoutes = Pick<HomeConnectionDescriptorV1, 'endpoints'>;
+
+function isIrohTheOnlyRoute(homeDescriptor: HomeRoutes | undefined): boolean {
+  return homeDescriptor !== undefined && resolveDescriptorApplicationOrigin(homeDescriptor) === null;
+}
+
+/** Why a daemon that has already exited couldn't start: its Home has no route but Iroh, and Iroh isn't installed. */
+export async function readMissingIrohForHome(homeDescriptor: HomeRoutes | undefined): Promise<'native_unavailable' | undefined> {
+  if (!isIrohTheOnlyRoute(homeDescriptor)) return undefined;
+  return await resolveInstalledOptionalRuntime(INSTALLABLE_KEYS.IROH_NATIVE) ? undefined : 'native_unavailable';
+}
+
 /** The daemon startup policy; Home transport selection remains independent. */
 export async function prepareDaemonMachineIrohRuntime(input: Readonly<{
   applicationCarrierEligibility: HomeApplicationCarrierEligibility;
-  homeDescriptor?: Pick<HomeConnectionDescriptorV1, 'endpoints'>;
+  homeDescriptor?: HomeRoutes;
   readRuntimeOptions(): Parameters<typeof createDaemonMachineIrohRuntime>[0];
 }>) {
   const options = input.applicationCarrierEligibility === 'standard_only' ? null : input.readRuntimeOptions();
   // Startup stops when it can't reach such a Home, so the first start of an npm install waits for its download.
-  const irohIsTheOnlyRoute = input.homeDescriptor !== undefined && resolveDescriptorApplicationOrigin(input.homeDescriptor) === null;
   const runtime = options && await createDaemonMachineIrohRuntime({
     ...options,
-    ...(options.native ? {} : { nativeLoad: options.nativeLoad ?? await resolveCliIrohNative(irohIsTheOnlyRoute ? 'wait' : 'dont-wait') }),
+    ...(options.native ? {} : { nativeLoad: options.nativeLoad ?? await resolveCliIrohNative(isIrohTheOnlyRoute(input.homeDescriptor) ? 'wait' : 'dont-wait') }),
   });
   const decision = runtime?.available
     ? { status: 'created', reason: input.applicationCarrierEligibility } as const

@@ -58,6 +58,12 @@ describe('commit result survives refresh failure', () => {
         });
         expect(refreshScmData).toHaveBeenCalledTimes(refreshAttempts);
         expect(result.ok).toBe(true);
+        expect(rpc).toHaveBeenCalledWith(expect.objectContaining({
+            payload: expect.objectContaining({
+                scope: { kind: 'paths', include: ['a.txt'] },
+                patches: [{ path: 'b.txt', patch: 'patch' }],
+            }),
+        }));
         expect(storage.getState().getSessionProjectScmCommitSelectionPaths('s1', harness.serverId)).toEqual([]);
         expect(storage.getState().getSessionProjectScmCommitSelectionPatches('s1', harness.serverId)).toEqual([]);
         const log = storage.getState().getSessionProjectScmOperationLog('s1', harness.serverId);

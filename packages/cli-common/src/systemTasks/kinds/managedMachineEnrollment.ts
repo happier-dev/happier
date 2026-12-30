@@ -1,7 +1,7 @@
 import type { ManagedBootstrapRegistrationSource } from '../../machines/managed/reconcile.js';
 import type { ResolvedHomeTarget } from '../../homeTarget/homeTarget.js';
 import type { GuestCliIdentityV1 } from '@happier-dev/protocol/features';
-import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
+import { resolvePublicReleaseRingLabelForId, type PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 import type { ManagedEnrollmentCorrelationV1, ManagedEnrollmentFullCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { ManagedMachineFullV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { DeploymentAppEnrollmentCorrelationV1Schema, type DeploymentAppEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/enrollmentV1';
@@ -24,7 +24,7 @@ import { ManagedBootstrapCarrierV1Schema } from '@happier-dev/protocol/machines/
 import { ManagedMachineBootstrapPromptV1Schema, type ManagedMachineBootstrapPromptV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { parseSshTrustPromptData } from '@happier-dev/protocol/system/tasks/promptPayloadContracts';
 import { buildRemoteHappierInvocationCommand, buildDedicatedDaemonInvocationCommand } from '../ssh/remoteBootstrapCommandBuilder.js';
-import type { RemoteFirstPartyPromotionMetadata } from '../ssh/remoteFirstPartyInstallPath.js';
+import { normalizeRemoteFirstPartyHomeDir, type RemoteFirstPartyPromotionMetadata } from '../ssh/remoteFirstPartyInstallPath.js';
 import { installRemoteCli as installSharedRemoteCli } from '../ssh/installRemoteCli.js';
 import { prepareDedicatedDaemonBootstrap } from '../ssh/dedicatedDaemonBootstrap.js';
 import { createHappierJsonExecutorFromTextRunner } from '../executors/happierJsonExecutorFromTextRunner.js';
@@ -125,7 +125,7 @@ export type ManagedMachineEnrollmentDependencies = Readonly<{
   deliverAuthApproval?: NativeTaskOptions['deliverAuthApproval'];
   createPairingDelivery?(enrollmentAccountId: string): NativeTaskOptions['deliverAuthApproval'];
   runSshTask?(input: Readonly<{
-    configuration: NativeTaskOptions['configuration'];
+    configuration: NativeTaskOptions['configuration'] & Pick<ManagedMachineEnrollmentInput, 'channel'>;
     reviewedChild?: HostReviewedChildPortV1;
     carrier: Extract<import('@happier-dev/protocol/machines/managed/providerFactsV1').ManagedBootstrapCarrierV1, { kind: 'ssh' }>;
     trustedHostKey?: string;
@@ -187,14 +187,16 @@ export async function runManagedMachineEnrollment(input: ManagedMachineEnrollmen
   const assertCurrent = async () => { input.signal?.throwIfAborted(); };
   const enrollmentAccountId = readManagedMachineRequesterEnrollmentAccountIdV1(row);
   const requesterEnrollment = enrollmentAccountId !== undefined;
-  const deliverAuthApproval = input.bootstrapRegistration ? undefined : requesterEnrollment
+  const deliverAuthApproval = input.bootstrapRegistration || deps.approveAdmittedEnrollmentRequest ? undefined : requesterEnrollment
     ? deps.createPairingDelivery?.(enrollmentAccountId) ?? deps.deliverAuthApproval
     : deps.deliverAuthApproval;
-  if (!input.bootstrapRegistration && requesterEnrollment && (!row.enrolledMachineId || input.signInAgain) && !deliverAuthApproval) {
+  if (!input.bootstrapRegistration && requesterEnrollment && (!row.enrolledMachineId || input.signInAgain)
+    && !deliverAuthApproval && !deps.approveAdmittedEnrollmentRequest) {
     throw new SystemTaskExecutionError('admission_unavailable', 'Requester enrollment requires its owning Account pairing delivery.');
   }
   const dedicatedIdentity = row.enrollmentIdentity?.kind === 'dedicatedDaemonUser' ? row.enrollmentIdentity : undefined;
   const guestCli = input.replacePayload ? input.guestCli : row.guestCli;
+  const alphaChannel = guestCli?.channel === 'alpha' ? guestCli.channel : undefined;
   const preparedCliPath = input.replacePayload || row.enrolledMachineId ? undefined : input.preparedCliPath;
   if (input.replacePayload && row.guestCli?.payloads && !guestCli) {
     throw new SystemTaskExecutionError('guest_payload_missing', 'Update requires the Home payload captured by its admission.');
@@ -215,7 +217,9 @@ export async function runManagedMachineEnrollment(input: ManagedMachineEnrollmen
     machineDisplayName: row.launch.name, initialMachineMetadata,
     enrollmentIdentity: row.enrollmentIdentity,
     requireLocalApproval: true,
-    channel: input.channel,
+    channel: guestCli && (alphaChannel || input.channel === 'alpha')
+      ? resolvePublicReleaseRingLabelForId(guestCli.channel)
+      : input.channel,
     ...(guestCli ? { guestCli } : {}),
     serviceMode: nativeProcess ? 'none' as const : 'user' as const,
   };
@@ -244,7 +248,7 @@ export async function runManagedMachineEnrollment(input: ManagedMachineEnrollmen
   }
   const native = deps.native;
   const { home: nativeGuestHome, platform: nativePlatform } = dedicatedIdentity ? {}
-    : await resolveManagedNativeGuestStartup(carrier, request => native.exec(request), input.signal);
+    : await resolveManagedNativeGuestStartup(carrier, request => native.exec(request), input.signal, alphaChannel);
   const wrapNativeCommand = (command: string) => buildManagedNativeGuestCommand(command, nativeGuestHome);
   const exec: ManagedNativeBootstrapIO['exec'] = async (request) => {
     input.signal?.throwIfAborted();
@@ -258,12 +262,12 @@ export async function runManagedMachineEnrollment(input: ManagedMachineEnrollmen
     return await native.putFile({ ...request, signal: request.signal ?? input.signal });
   };
   const payloadExec: ManagedNativeBootstrapIO['exec'] = request => exec({ ...request,
-    command: dedicatedIdentity ? buildDedicatedDaemonInvocationCommand(request.command) : request.command });
+    command: dedicatedIdentity ? buildDedicatedDaemonInvocationCommand(request.command, configuration.channel) : request.command });
   const configureNativeBoot = async (installedBinaryPath?: string, options?: Readonly<{ signal?: AbortSignal; timeoutMs?: number }>) => {
     if (!nativeGuestHome) return;
     await startManagedNativeGuestDaemon({ native,
       ...(installedBinaryPath ? { installed: { binaryPath: installedBinaryPath, channel: configuration.channel } } : {}),
-      guestHome: nativeGuestHome, signal: options?.signal ?? input.signal, timeoutMs: options?.timeoutMs });
+      channel: alphaChannel, guestHome: nativeGuestHome, signal: options?.signal ?? input.signal, timeoutMs: options?.timeoutMs });
   };
   // Registration may commit before the native config update is confirmed.
   // Retry the retained installation's boot config, not installation/pairing.
@@ -334,7 +338,8 @@ export async function runManagedMachineEnrollment(input: ManagedMachineEnrollmen
       : ['daemon', 'service', step, ...(dedicatedIdentity ? ['--mode=user'] : []), '--json'];
     const invocation = {
       binaryPath, args, channel: configuration.channel,
-      ...(!dedicatedIdentity && !nativeGuestHome && !process ? { firstPartyInstallHome: '$HOME/.happier' } : {}),
+      ...(!dedicatedIdentity && !nativeGuestHome && !process
+        ? { firstPartyInstallHome: normalizeRemoteFirstPartyHomeDir(undefined, alphaChannel) } : {}),
     };
     const updated = await payloadExec({
       command: process && nativeGuestHome ? buildManagedNativeGuestDaemonCommand(invocation) : buildRemoteHappierInvocationCommand(invocation),

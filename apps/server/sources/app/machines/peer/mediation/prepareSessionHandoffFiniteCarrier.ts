@@ -1,6 +1,7 @@
 import { HANDOFF_FINITE_EXPORT_SERVER_ORIGIN, HandoffFiniteExportPreparedV1Schema,
     type HandoffFiniteExportPrepareV1 } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { MACHINE_ENDPOINT_PROOF_REQUIRED } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 
 import { readVerifiedMachineSocketInstallationIdFromSocketData } from '@/app/api/socket/machineSocketInstallationProof';
@@ -31,6 +32,7 @@ export async function prepareSessionHandoffFiniteCarrier(input: Readonly<{
         && target.data.userId === exporter.custodianAccountId && target.data.machineId === exporter.machineId
         && readVerifiedMachineSocketInstallationIdFromSocketData(target.data) === exporter.installationId;
     const response = await eventRouter.forwardServerOwnedRpc({
+        scope: 'machine',
         method: `${exporter.machineId}:${RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE}`,
         targetUserId: exporter.custodianAccountId, callParams: request, machineAdmission: exporter,
         authorization: HANDOFF_FINITE_EXPORT_SERVER_ORIGIN,
@@ -46,9 +48,10 @@ export async function prepareSessionHandoffFiniteCarrier(input: Readonly<{
     if (!response?.ok) {
         return response && 'errorCode' in response && response.errorCode === 'RPC_FORBIDDEN' ? { kind: 'refused' as const } : unavailable;
     }
-    if (response.result && typeof response.result === 'object'
-        && 'errorCode' in response.result && response.result.errorCode === 'handoff_export_forbidden') {
-        return { kind: 'refused' as const };
+    if (response.result && typeof response.result === 'object' && 'errorCode' in response.result) {
+        if (response.result.errorCode === 'transport_unavailable') return unavailable;
+        if (response.result.errorCode === 'handoff_export_forbidden') return { kind: 'refused' as const };
+        if (response.result.errorCode === MACHINE_ENDPOINT_PROOF_REQUIRED) return { kind: MACHINE_ENDPOINT_PROOF_REQUIRED };
     }
     const prepared = HandoffFiniteExportPreparedV1Schema.safeParse(response.result);
     return prepared.success ? { kind: 'ready' as const, carrier, prepared: prepared.data, allowServerRelay }

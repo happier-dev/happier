@@ -10,6 +10,8 @@ import type { ActionId } from '../actionIds.js';
 import type { AdmittedActionInputById } from '../actionSpecs.js';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from './types.js';
 
+import { isDeferredApprovalResult } from './resultProjection.js';
+
 const machineRows = z.looseObject({ items: z.array(z.looseObject({ machineId: z.string(), label: z.string(),
     active: z.optional(z.boolean()), named: z.optional(z.boolean()), presence: z.optional(z.enum(['online', 'offline', 'unknown'])), homeDir: z.optional(z.string()) })) });
 type Section = NonNullable<DeploySuggestionCatalogV1['issues']>[number]['section'];
@@ -23,6 +25,10 @@ export async function readDeploySuggestionCatalogV1(context: ActionExecutorConte
     async function read(id: ActionId, input: unknown, section: Section, sectionIssues = issues) {
         const answer = await execute(id, input);
         if (!answer.ok) { sectionIssues.push({ section, code: answer.errorCode }); return null; }
+        if (isDeferredApprovalResult(answer)) {
+            sectionIssues.push({ section, code: 'approval_request_created' });
+            return null;
+        }
         return answer.result;
     }
     async function list(kind: 'starter' | 'app', cursor?: string, sourceId?: string): Promise<RegistryListPageV1[]> {
@@ -90,8 +96,10 @@ export async function readDeploySuggestionCatalogV1(context: ActionExecutorConte
                 if (plan.success) readiness = readDeployHostReadiness(plan.data, machine.machineId);
             }
         }
-        // `named: false` is the Machine owner saying its label is a placeholder (name still loading), not a name.
-        return { machineId: machine.machineId, ...(machine.named === false ? {} : { label: machine.label }), online, readiness,
+        // Older Machines.list producers use the id as their display fallback, without a named flag.
+        const label = machine.label.trim();
+        const named = machine.named ?? label !== machine.machineId;
+        return { machineId: machine.machineId, ...(named && label ? { label } : {}), online, readiness,
             ...(machine.homeDir ? { homeDir: machine.homeDir } : {}) };
     }));
     const [, , readyMachines] = await Promise.all([

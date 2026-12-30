@@ -4,6 +4,7 @@ import { createCrawlRecord, persistMachineCrawl } from './crawlRepository.js';
 import type { crawlSite } from './crawler.js';
 import { openSeoDatabase } from './database.js';
 import { notifyCriticalRegression } from './history.js';
+import english from './i18n/en.json' with { type: 'json' };
 import { cloudCrawlLimits, integer, readHistoryPlacement, readSite, text, writeSiteHistory } from './sites.js';
 
 export const crawlInput = defineProtocolObject({ siteId: text, deploymentId: text.optional(),
@@ -15,20 +16,34 @@ type CrawlResult = {
     usageSettlementError?: 'usage_settlement_failed';
 };
 
+const failureWords: Readonly<Record<string, string>> = english;
+
+function rejectFailedCrawl({ state, failureCode, crawlId }: Pick<CrawlResult, 'state' | 'failureCode' | 'crawlId'>) {
+    if (state !== 'failed') return;
+    const code = failureCode ?? 'growth_execution_failed';
+    throw new PluginError({
+        code, message: failureWords[`plugins.seo.failure.${code}`] ?? english['plugins.seo.ui.crawlFailed'],
+        details: { crawlId }, effectAttempted: true,
+    });
+}
+
 export async function runCrawl(
     input: ReturnType<typeof crawlInput.parse>, context: PluginInvocationContext, publish: (siteId: string) => void,
 ): Promise<CrawlResult> {
     const { value: site } = await readSite(input.siteId, context);
-    const { service, placement } = await readHistoryPlacement(site.id, context);
-    if (placement?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
+    const { service, placement } = await readHistoryPlacement(site.id, context, input.deploymentId ? 'machineWrite' : 'write');
     if (placement?.placement.kind === 'cloud') {
         if (input.deploymentId || !service.runSeoCrawl) throw new PluginError({ code: 'seo_cloud_crawl_unavailable' });
         const result = await service.runSeoCrawl(site.id, {
             baseUrl: site.baseUrl, ...cloudCrawlLimits(site), displayName: site.displayName,
         }, { idempotencyKey: context.invocationId ?? globalThis.crypto.randomUUID(), signal: context.signal });
-        if (!result.ok) throw new PluginError({ code: result.error });
+        if (!result.ok) throw new PluginError({
+            code: result.error,
+            message: result.error === 'bucket_limit_exceeded' ? english['plugins.seo.ui.crawlStoppedAtThePage'] : undefined,
+        });
         const { ok: _ok, ...crawl } = result;
         publish(site.id);
+        rejectFailedCrawl(crawl);
         return { ...crawl, commitSha: null, notification: null };
     }
     if (context.chosenMachine?.machineId !== site.homeMachineId) {
@@ -48,8 +63,8 @@ export async function runCrawl(
         }, { signal });
         if ('ok' in receipt && receipt.ok) {
             deploymentObservedAt ??= receipt.deployment?.settledAtMs ?? null;
-            const source = receipt.investigation?.source;
-            if (source?.kind === 'repository') commitSha = source.sha;
+            const built = receipt.investigation?.sourceLabel;
+            if (built?.kind === 'repository') commitSha = built.sha;
         }
     }
     const header = {
@@ -63,7 +78,8 @@ export async function runCrawl(
     await writeSiteHistory(site.id, context, () => persistMachineCrawl(db, site.id,
         createCrawlRecord(crawlId, { ...header, finishedAt: Date.now() }, result), signal));
     publish(site.id);
-    const notification = header.deploymentId && result.state === 'succeeded'
+    rejectFailedCrawl({ state: result.state, failureCode: result.failureCode, crawlId });
+    const notification = header.deploymentId
         ? await notifyCriticalRegression(site.id, crawlId, header.deploymentId, db, context) : null;
     return { crawlId, state: result.state, failureCode: result.failureCode, pagesTotal: result.pages.length,
         commitSha: header.commitSha, notification };

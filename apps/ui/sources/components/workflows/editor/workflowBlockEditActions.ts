@@ -14,12 +14,14 @@ import {
 } from '@/sync/domains/workflows/workflowEditorDraft';
 import { t } from '@/text';
 
+import type { WorkflowStructuralEdit } from '../accessibility/workflowAnnouncementSelection';
+
 import type { WorkflowBlockAction } from './WorkflowBlockActionsMenu';
 
 /** What a view of the draft hands its block actions: the List's rows and the Canvas's cards share them. */
 export type WorkflowBlockEditActionContext = Readonly<{
   readDraft: () => WorkflowEditorDraft;
-  onChange: (next: WorkflowEditorDraft, label?: string) => void;
+  onChange: (next: WorkflowEditorDraft, label?: string, committed?: boolean, edit?: WorkflowStructuralEdit) => void;
   onSelect: (blockId: string | null) => void;
   requestPromptFocus?: (blockId: string) => void;
   /** The page's in-place Undo for a removal (the List's `onBlockRemoved`). */
@@ -98,13 +100,12 @@ export function removeWorkflowBlockAction(
       context.onSelect(survivor);
       if (survivor !== null) context.requestPromptFocus?.(survivor);
       const removal = removeWorkflowBlock(context.readDraft(), block.id);
-      context.onChange(
-        removal.draft,
-        t('workflows.editor.removedBlock', {
-          block: workflowBlockReferenceLabel(block),
-        }),
-      );
-      if (removal.removal !== null) context.onBlockRemoved?.(removal.removal);
+      if (removal.removal === null) return;
+      const label = workflowBlockReferenceLabel(removal.removal.block);
+      context.onChange(removal.draft, t('workflows.editor.removedBlock', { block: label }), undefined, {
+        kind: 'removed', blockId: block.id, label,
+      });
+      context.onBlockRemoved?.(removal.removal);
     },
   };
 }

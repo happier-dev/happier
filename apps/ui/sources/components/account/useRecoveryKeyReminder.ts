@@ -2,12 +2,17 @@ import * as React from 'react';
 
 import { useAuth } from '@/auth/context/AuthContext';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
+import { getActiveServerSnapshot, type ActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { TokenStorage, isLegacyAuthCredentials, type RecoveryKeyReminderTarget } from '@/auth/storage/tokenStorage';
 import { getCachedReadyServerFeatures, getReadyServerFeatures } from '@/sync/api/capabilities/getReadyServerFeatures';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
+type ReminderHome = Pick<ActiveServerSnapshot, 'serverId' | 'serverUrl'>;
+
 type ReminderState = Readonly<{
+    home: ReminderHome;
     /** `null` until the device's stored answer is read. */
     dismissed: boolean | null;
     /** `null` until the server says whether it wants the reminder. */
@@ -28,11 +33,14 @@ let loadStarted = false;
 const listeners = new Set<() => void>();
 
 function readState(): ReminderState {
-    if (!state) {
+    const { serverId, serverUrl } = getActiveServerSnapshot();
+    if (!state || state.home.serverId !== serverId || state.home.serverUrl !== serverUrl) {
+        loadStarted = false;
         state = {
+            home: { serverId, serverUrl },
             dismissed: TokenStorage.getCachedRecoveryKeyReminderDismissed(),
-            enabled: readEnabled(getCachedReadyServerFeatures()),
-            hubTiles: 0,
+            enabled: readEnabled(getCachedReadyServerFeatures({ serverId })),
+            hubTiles: state?.hubTiles ?? 0,
         };
     }
     return state;
@@ -50,15 +58,15 @@ function subscribe(listener: () => void): () => void {
     };
 }
 
-function ensureLoaded() {
-    if (loadStarted) return;
+function ensureLoaded(home: ReminderHome) {
+    if (readState().home !== home || loadStarted) return;
     loadStarted = true;
     fireAndForget((async () => {
         const [dismissed, features] = await Promise.all([
-            TokenStorage.getRecoveryKeyReminderDismissed().catch(() => true),
-            getReadyServerFeatures().catch(() => null),
+            TokenStorage.getRecoveryKeyReminderDismissed(home).catch(() => true),
+            getReadyServerFeatures({ serverId: home.serverId }).catch(() => null),
         ]);
-        publish({ dismissed, enabled: readEnabled(features) });
+        if (readState().home === home) publish({ dismissed, enabled: readEnabled(features) });
     })(), { tag: 'useRecoveryKeyReminder.load' });
 }
 
@@ -101,15 +109,17 @@ export type RecoveryKeyReminder = Readonly<{
 /**
  * Whether this device's sign-in key still needs saving, for the banner and the hubs' setup step.
  * Saved or dismissed both count as done; the device remembers it. It reads the device flag and the
- * server's feature answer once per launch (no machine calls).
+ * server's feature answer for the Home in front.
  */
 export function useRecoveryKeyReminder(options?: Readonly<{ surface?: RecoveryKeyReminderSurface }>): RecoveryKeyReminder {
     const surface = options?.surface ?? 'status';
     const auth = useAuth();
+    useActiveServerSnapshot();
     const current = React.useSyncExternalStore(subscribe, readState, readState);
+    const { home } = current;
     React.useEffect(() => {
-        ensureLoaded();
-    }, []);
+        ensureLoaded(home);
+    }, [home]);
     React.useEffect(() => {
         if (surface !== 'hubTile') return;
         publish({ hubTiles: readState().hubTiles + 1 });
@@ -130,10 +140,6 @@ export function useRecoveryKeyReminder(options?: Readonly<{ surface?: RecoveryKe
                 .then(({ openHomeRecoveryKey }) => openHomeRecoveryKey(credentials)).catch(() => false);
         if (!opened) router.push(SETTINGS_ROUTES.accountSecurity);
     }, [credentials, router]);
-    return React.useMemo(() => ({
-        needed,
-        step,
-        save,
-        dismiss: recordRecoveryKeyHandled,
-    }), [needed, save, step]);
+    const dismiss = React.useCallback(() => recordRecoveryKeyHandled(home), [home]);
+    return React.useMemo(() => ({ needed, step, save, dismiss }), [dismiss, needed, save, step]);
 }

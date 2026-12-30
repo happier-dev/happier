@@ -1,4 +1,4 @@
-import type { RpcHandlerRegistrar } from '@/api/rpc/types';
+import { EXECUTION_RUN_PENDING_INPUT_ADMISSION, SESSION_PENDING_INPUT_ADMISSION, type RpcHandlerRegistrar } from '@/api/rpc/types';
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { randomUUID } from 'node:crypto';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -12,7 +12,7 @@ import { SessionInputLiveWorkSchema } from './sessionInputLiveWorkSchema';
 export { SessionInputLiveWorkSchema };
 import { registerSessionGuardNoticeRpc, type SessionGuardNoticeOwner } from './sessionGuardNoticeRpc';
 import { readSessionRunnerRestartAdmissionCurrent, SessionRunnerRestartAdmissionIdentitySchema,
-  type SessionRunnerRestartAdmissionAttempt, type SessionRunnerRestartAdmissionIdentity } from '@/daemon/plannedRunnerRestart/sessionRunnerRestartAdmission';
+  type SessionRunnerRestartAdmissionAttempt, type SessionRunnerRestartAdmissionRead } from '@/daemon/plannedRunnerRestart/sessionRunnerRestartAdmission';
 
 // Load actionSpecs only on the first planned restart hold so Session startup
 // never pays for the full Action catalog module graph or normalization cost.
@@ -25,13 +25,14 @@ function readRunCreationMethods(): Promise<readonly string[]> {
     }),
   );
 }
+const restartAdmissionActionSchema = z.enum(['restart_hold', 'restart_prepare', 'restart_hold_at_boundary', 'restart_prepare_at_boundary']);
 const restartAdmissionRequestSchema = z.strictObject({
-  action: z.enum(['restart_hold', 'restart_prepare']),
+  action: restartAdmissionActionSchema,
   ...SessionRunnerRestartAdmissionIdentitySchema.shape,
 });
 type RestartAdmissionRequest = z.infer<typeof restartAdmissionRequestSchema>;
 const restartAdmissionResponseSchema = z.strictObject({
-  status: z.enum(['ready', 'released', 'unavailable', 'unsupported']),
+  status: z.enum(['ready', 'busy', 'foreground_settled', 'released', 'unavailable', 'unsupported']),
 });
 
 export class SessionRunnerRestartAdmissionUnsupportedError extends Error {
@@ -39,6 +40,10 @@ export class SessionRunnerRestartAdmissionUnsupportedError extends Error {
 }
 
 export type SessionRunnerRestartAdmissionRelease = (() => Promise<void>) & Readonly<{ signal: AbortSignal }>;
+
+export class SessionRunnerRestartAdmissionBusyError extends Error {
+  constructor(readonly waitForBoundary: Promise<boolean>) { super('turn_in_progress'); }
+}
 
 async function untilAborted(signal: AbortSignal): Promise<void> {
   if (signal.aborted) return;
@@ -58,12 +63,15 @@ async function waitForPreparation<T>(ready: Promise<T>, signal: AbortSignal): Pr
 
 /** The receiving RPC owner closes admission before draining; the daemon owns physical replacement. */
 export function createSessionRunnerRestartAdmission(readRpc: () => RpcHandlerManager, options: Readonly<{
-  readHoldCurrent?: (request: SessionRunnerRestartAdmissionIdentity, signal: AbortSignal) => Promise<boolean | null>;
-}> = {}):
-  (raw: unknown, signal?: AbortSignal) => Promise<z.infer<typeof restartAdmissionResponseSchema>> {
-  let held: { requestId: string; attached: boolean; ready: Promise<void>; resolve: () => void; reject: (error: unknown) => void;
-    revalidate?: (signal: AbortSignal) => Promise<void> } | null = null;
-  return async (raw: unknown, signal?: AbortSignal) => {
+  observeForegroundInputBoundary?: SessionProviderInputConsumer<unknown, unknown>['observeForegroundInputBoundary'];
+  readHoldCurrent?: (request: SessionRunnerRestartAdmissionRead, signal: AbortSignal) => Promise<boolean | null>;
+}> = {}) {
+  const readHoldCurrent = options.readHoldCurrent ?? ((request, signal) =>
+    readSessionRunnerRestartAdmissionCurrent(request, { signal }));
+  let held: { requestId: string; attached: boolean; ready: Promise<'ready' | 'busy'>; resolve: (status: 'ready' | 'busy') => void; reject: (error: unknown) => void;
+    boundaryReady?: Promise<'ready' | 'released'>;
+    revalidate?: (signal: AbortSignal) => Promise<void>; signal?: AbortSignal } | null = null;
+  const handle = async (raw: unknown, signal?: AbortSignal) => {
     const request = restartAdmissionRequestSchema.parse(raw);
     if (request.expectedPid !== process.pid || !signal || signal.aborted) return { status: 'unavailable' as const };
     if (held && held.requestId !== request.requestId) {
@@ -71,18 +79,24 @@ export function createSessionRunnerRestartAdmission(readRpc: () => RpcHandlerMan
       if (signal.aborted) return { status: 'unavailable' as const };
       if (held && held.requestId !== request.requestId) return { status: 'unavailable' as const };
     }
+    if (request.action === 'restart_prepare_at_boundary') {
+      const preparing = held;
+      if (!preparing?.boundaryReady) return { status: 'unavailable' as const };
+      const status = await waitForPreparation(preparing.boundaryReady, signal);
+      return { status: held === preparing ? status : 'unavailable' as const };
+    }
     if (!held) {
-      let resolve!: () => void;
+      let resolve!: (status: 'ready' | 'busy') => void;
       let reject!: (error: unknown) => void;
-      const ready = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
+      const ready = new Promise<'ready' | 'busy'>((yes, no) => { resolve = yes; reject = no; });
       void ready.catch(() => undefined);
       held = { requestId: request.requestId, attached: false, ready, resolve, reject };
     }
     const preparing = held;
     if (request.action === 'restart_prepare') {
       try {
-        await waitForPreparation(preparing.ready, signal);
-        return { status: held === preparing ? 'ready' as const : 'unavailable' as const };
+        const status = await waitForPreparation(preparing.ready, signal);
+        return { status: held === preparing ? status : 'unavailable' as const };
       } finally {
         if (held === preparing && !preparing.attached) held = null;
       }
@@ -91,17 +105,13 @@ export function createSessionRunnerRestartAdmission(readRpc: () => RpcHandlerMan
     preparing.attached = true;
     const retirement = new AbortController();
     const holdSignal = AbortSignal.any([signal, retirement.signal]);
-    let resolveReleased!: () => void;
-    const released = new Promise<void>(resolve => { resolveReleased = resolve; });
     let release = () => {};
-    preparing.revalidate = async callerSignal => {
+    const revalidate = async (callerSignal: AbortSignal) => {
       const signal = AbortSignal.any([callerSignal, holdSignal]);
       try {
         signal.throwIfAborted();
         const identity = { requestId: request.requestId, expectedPid: request.expectedPid };
-        const current = await waitForPreparation(options.readHoldCurrent
-          ? options.readHoldCurrent(identity, signal)
-          : readSessionRunnerRestartAdmissionCurrent(identity, { signal }), signal);
+        const current = await waitForPreparation(readHoldCurrent(identity, signal), signal);
         if (!signal.aborted && current === false && held === preparing) {
           release();
           held = null;
@@ -109,23 +119,56 @@ export function createSessionRunnerRestartAdmission(readRpc: () => RpcHandlerMan
         }
       } catch { /* An unanswered read cannot release a live hold. */ }
     };
+    preparing.revalidate = revalidate;
     try {
       const rpc = readRpc();
-      const methods = await readRunCreationMethods();
+      const methods = [...await readRunCreationMethods(), EXECUTION_RUN_PENDING_INPUT_ADMISSION, SESSION_PENDING_INPUT_ADMISSION];
       if (holdSignal.aborted || held !== preparing) return { status: 'unavailable' as const };
-      release = rpc.pauseRequestAdmission(methods, {
-        details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated'),
-        revalidate: preparing.revalidate,
-        wait: async callerSignal => {
-          await preparing.revalidate?.(callerSignal);
-          if (held === preparing && !callerSignal.aborted) {
-            await waitForPreparation(released, callerSignal);
-          }
-        },
-      });
+      const closeAdmission = () => {
+        const pause = new AbortController();
+        const pauseSignal = AbortSignal.any([holdSignal, pause.signal]);
+        preparing.signal = pauseSignal;
+        const released = Promise.withResolvers<void>();
+        const revalidatePause = (callerSignal: AbortSignal) =>
+          revalidate(AbortSignal.any([callerSignal, pauseSignal]));
+        const open = rpc.pauseRequestAdmission(methods, {
+          details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated'),
+          revalidate: revalidatePause,
+          wait: async callerSignal => {
+            await revalidatePause(callerSignal);
+            await waitForPreparation(released.promise, callerSignal);
+          },
+        });
+        release = () => {
+          pause.abort();
+          open();
+          released.resolve();
+        };
+      };
+      closeAdmission();
       await rpc.waitForIdle(holdSignal, methods);
       holdSignal.throwIfAborted();
-      preparing.resolve();
+      const holdAtBoundary = request.action === 'restart_hold_at_boundary';
+      // Take admission in the boundary notification itself, before the next
+      // queue pass can claim a message. The same daemon request still owns it.
+      const foregroundBoundary = options.observeForegroundInputBoundary?.(holdSignal, holdAtBoundary ? closeAdmission : undefined);
+      if (foregroundBoundary) {
+        // A read started by paused work no longer owns this attempt once admission reopens.
+        release();
+        if (holdAtBoundary) {
+          preparing.boundaryReady = foregroundBoundary.then(async (settled): Promise<'ready' | 'released'> => {
+            if (!settled || holdSignal.aborted) return 'released';
+            await rpc.waitForIdle(holdSignal, methods);
+            return 'ready';
+          }).catch(() => 'released');
+        }
+        preparing.resolve('busy');
+        if (!holdAtBoundary) {
+          return { status: await foregroundBoundary ? 'foreground_settled' as const : 'released' as const };
+        }
+      } else {
+        preparing.resolve('ready');
+      }
       // This request remains in flight after readiness. Existing RPC cancellation
       // and transport retirement normally release it. Cluster room broadcasts can
       // lose CANCEL without disconnecting either socket; closed-gate demand then
@@ -133,26 +176,47 @@ export function createSessionRunnerRestartAdmission(readRpc: () => RpcHandlerMan
       await untilAborted(holdSignal);
       return { status: 'released' as const };
     } finally {
+      retirement.abort();
       preparing.reject(holdSignal.reason ?? new Error('Restart preparation retired'));
       release();
       if (held === preparing) held = null;
-      resolveReleased();
     }
   };
+  return Object.assign(handle, {
+    async readConnectedServiceReplacement(callerSignal?: AbortSignal, reason?: SessionRunnerRestartAdmissionRead['reason']): Promise<boolean> {
+      const current = held;
+      if (!current?.signal) return false;
+      const signal = callerSignal ? AbortSignal.any([callerSignal, current.signal]) : current.signal;
+      if (signal.aborted) return false;
+      const admitted = await readHoldCurrent({
+        requestId: current.requestId, expectedPid: process.pid, retirement: 'connected_service_switch', ...(reason ? { reason } : {}),
+      }, signal).catch(() => null);
+      return admitted === true && held === current && !signal.aborted;
+    },
+  });
 }
 
 /** Readiness observes the same still-live hold request; no remote release message is needed. */
 export async function prepareSessionRunnerRestartAdmission(params: Readonly<{
   expectedPid: number;
   signal: AbortSignal;
+  /** Existing outer deferrals can observe the boundary after a busy attempt gives up its hold. */
+  boundarySignal?: AbortSignal;
+  /** A deferred switch keeps the same attempt, and acknowledges the old turn while it can still run. */
+  acknowledgeForegroundWait?: () => void;
   onHold?: (attempt: SessionRunnerRestartAdmissionAttempt) => void;
   callRpc: (request: RestartAdmissionRequest, signal?: AbortSignal) => Promise<unknown>;
 }>): Promise<SessionRunnerRestartAdmissionRelease | null> {
   const requestId = randomUUID();
   const lifetime = new AbortController();
-  const signal = AbortSignal.any([params.signal, lifetime.signal]);
+  const admission = new AbortController();
+  const cancel = () => lifetime.abort(params.signal.reason);
+  params.signal.addEventListener('abort', cancel, { once: true });
+  if (params.signal.aborted) cancel();
+  const signal = lifetime.signal;
   const request = { requestId, expectedPid: params.expectedPid };
-  params.onHold?.({ ...request, signal });
+  const admissionSignal = AbortSignal.any([signal, admission.signal]);
+  params.onHold?.({ ...request, signal: admissionSignal });
   const parseResponse = (raw: unknown) => {
     const code = readRpcErrorCode(raw) ?? (raw && typeof raw === 'object' && 'errorCode' in raw ? raw.errorCode : undefined);
     if (code === RPC_ERROR_CODES.METHOD_NOT_FOUND || code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE) {
@@ -169,18 +233,46 @@ export async function prepareSessionRunnerRestartAdmission(params: Readonly<{
     if (response.status === 'unsupported') throw new SessionRunnerRestartAdmissionUnsupportedError();
     return response;
   };
-  const hold = params.callRpc({ ...request, action: 'restart_hold' }, signal).then(parseResponse);
+  const acknowledgeForegroundWait = params.acknowledgeForegroundWait;
+  const hold = params.callRpc({ ...request, action: acknowledgeForegroundWait ? 'restart_hold_at_boundary' : 'restart_hold' }, signal)
+    .then(parseResponse);
   // Losing the hold's observation also revokes readiness before the daemon signals.
-  void hold.then(() => lifetime.abort(), () => lifetime.abort());
+  const finishHold = () => {
+    lifetime.abort();
+    params.signal.removeEventListener('abort', cancel);
+    params.boundarySignal?.removeEventListener('abort', cancelBoundary);
+  };
+  const cancelBoundary = () => lifetime.abort(params.boundarySignal?.reason);
+  void hold.then(finishHold, finishHold);
   const release = async () => {
     lifetime.abort();
     await hold.catch(() => undefined);
   };
   try {
-    const result = await Promise.race([hold,
+    let result = await Promise.race([hold,
       params.callRpc({ ...request, action: 'restart_prepare' }, signal).then(parseResponse)]);
-    if (result.status === 'ready' && !signal.aborted) return Object.assign(release, { signal });
+    if (result.status === 'busy' && acknowledgeForegroundWait) {
+      acknowledgeForegroundWait();
+      result = await Promise.race([hold,
+        params.callRpc({ ...request, action: 'restart_prepare_at_boundary' }, signal).then(parseResponse)]);
+    }
+    if (result.status === 'ready' && !signal.aborted) return Object.assign(release, { signal: admissionSignal });
+    if (result.status === 'busy' || result.status === 'foreground_settled') {
+      admission.abort();
+      params.signal.removeEventListener('abort', cancel);
+      const waitForBoundary = params.boundarySignal
+        ? hold.then(response => response.status === 'foreground_settled', () => false)
+        : Promise.resolve(false);
+      if (params.boundarySignal) {
+        if (params.boundarySignal.aborted) cancelBoundary();
+        else if (!signal.aborted) params.boundarySignal.addEventListener('abort', cancelBoundary, { once: true });
+      } else {
+        await release();
+      }
+      throw new SessionRunnerRestartAdmissionBusyError(waitForBoundary);
+    }
   } catch (error) {
+    if (error instanceof SessionRunnerRestartAdmissionBusyError) throw error;
     await release();
     if (error instanceof SessionRunnerRestartAdmissionUnsupportedError) throw error;
     if (readRpcErrorCode(error) === RPC_ERROR_CODES.METHOD_NOT_FOUND || readRpcErrorCode(error) === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE) {
@@ -245,7 +337,7 @@ export function registerSessionProviderInputAdmissionRpc<Mode, Message>(params: 
     SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION,
     async (raw: unknown, context) => {
       if (raw && typeof raw === 'object' && ('action' in raw)
-        && (raw.action === 'restart_prepare' || raw.action === 'restart_hold')) {
+        && restartAdmissionActionSchema.safeParse(raw.action).success) {
         return params.runnerRestartAdmission ? await params.runnerRestartAdmission(raw, context?.signal)
           : { status: 'unsupported' as const };
       }

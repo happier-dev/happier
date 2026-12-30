@@ -15,6 +15,60 @@ function context(value: unknown = ACP_REGISTRY_V1_FIXTURE) {
   return { host, http };
 }
 describe('ACP Registry through the registered host reader', () => {
+  it.each([{ state: 'rate_limited', retryAt: 12345 }, { state: 'auth_failed' }] as const)(
+    'preserves $state when Add rechecks a detected ACP source',
+    async status => {
+      const url = 'https://acp.test/registry.json';
+      let available = true;
+      const unused = async (): Promise<never> => { throw new Error('Unexpected transport'); };
+      const host = createRegistryHostV1({ host: 'web', readSources: async () => [],
+        http: {
+          getJson: async target => {
+            if (target !== url) return { ok: false, status: { state: 'invalid_source' } };
+            return available ? { ok: true, value: ACP_REGISTRY_V1_FIXTURE, fetchedAt: 10 } : { ok: false, status };
+          },
+          getText: unused, getBytes: unused,
+        },
+        mutateSources: async () => ({ status: 'updated', revision: 1 }),
+      });
+      await expect(host.execute('registries.sources.detect', { url })).resolves.toMatchObject({
+        detected: { format: 'acp-registry', kinds: ['agent'] },
+      });
+
+      available = false;
+      await expect(host.execute('registries.sources.create', { url, kinds: ['agent'] })).rejects.toMatchObject({ status });
+
+      available = true;
+      await expect(host.execute('registries.sources.create', { url, kinds: ['agent'] })).resolves.toMatchObject({
+        source: { url, format: 'acp-registry' },
+      });
+    },
+  );
+
+  it.each([{ state: 'rate_limited', retryAt: 12345 }, { state: 'auth_failed' }] as const)(
+    'adds a readable MCP registry when the entered URL returns $state',
+    async status => {
+      const url = 'https://mcp.test/catalog';
+      const unused = async (): Promise<never> => { throw new Error('Unexpected transport'); };
+      const host = createRegistryHostV1({ host: 'web', readSources: async () => [],
+        http: {
+          getJson: async target => {
+            if (target === url) return { ok: false, status };
+            if (target === `${url}/v0.1/servers?limit=1`) {
+              return { ok: true, value: { servers: [], metadata: { count: 0 } }, fetchedAt: 10 };
+            }
+            return { ok: false, status: { state: 'invalid_source' } };
+          },
+          getText: unused, getBytes: unused,
+        },
+        mutateSources: async () => ({ status: 'updated', revision: 1 }),
+      });
+      await expect(host.execute('registries.sources.create', { url })).resolves.toMatchObject({
+        source: { url, format: 'mcp-registry', kinds: ['mcpServer'] },
+      });
+    },
+  );
+
   it('publishes minimal platform facts from the captured registry through strict list summaries', async () => {
     const response = await context().host.execute('registries.items.list', { kind: 'agent', sourceIds: ['builtin:acp-registry'] });
     if (!('pages' in response)) throw new Error('Missing list');
@@ -129,6 +183,6 @@ describe('ACP Registry through the registered host reader', () => {
       ['goose', { kind: 'version', version: '1.54.0' }], ['removed', 'removed'],
     ]));
     const corrupt = context({ version: '1.0.0', agents: [{ ...ACP_REGISTRY_V1_FIXTURE.agents[2], version: null }] });
-    await expect(acpRegistryAdapterV1.latest({ http: corrupt.http }, [provenance('goose')])).rejects.toMatchObject({ status: { state: 'invalid_source' } });
+    expect((await acpRegistryAdapterV1.latest({ http: corrupt.http }, [provenance('goose')])).get('goose')).toMatchObject({ status: { state: 'invalid_source' } });
   });
 });

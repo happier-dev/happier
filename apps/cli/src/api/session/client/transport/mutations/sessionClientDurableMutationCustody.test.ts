@@ -183,7 +183,7 @@ describe('session client durable mutation custody', () => {
         }
     });
 
-    it('admits exact-turn settlement, usage-limit recovery, and canonical transcript rows at the daemon parsed seam', () => {
+    it('admits exact-turn settlement with the start it ends, usage-limit recovery, and canonical transcript rows at the daemon parsed seam', () => {
         const exactTurnEnd = queued({
             v: 1,
             sessionId: 's1',
@@ -199,11 +199,19 @@ describe('session client durable mutation custody', () => {
             action: 'end_session',
             observedAt: 1,
         });
-        const ordinaryTurn = queued({
+        const turnBegin = queued({
             v: 1,
             sessionId: 's1',
             mutationId: 'begin',
             action: 'begin',
+            turnId: 'turn-1',
+            observedAt: 1,
+        });
+        const ordinaryTurn = queued({
+            v: 1,
+            sessionId: 's1',
+            mutationId: 'complete',
+            action: 'complete',
             turnId: 'turn-1',
             observedAt: 1,
         });
@@ -243,6 +251,7 @@ describe('session client durable mutation custody', () => {
         }, 'transcript_message_append');
 
         expect(parseDaemonSessionClientDurableMutation(exactTurnEnd, 's1').mutations).toHaveLength(1);
+        expect(parseDaemonSessionClientDurableMutation(turnBegin, 's1').mutations).toHaveLength(1);
         expect(parseDaemonSessionClientDurableMutation(queued(usageMutation as unknown as Record<string, unknown>, 'registered_session_state_field'), 's1').mutations).toHaveLength(1);
         expect(parseDaemonSessionClientDurableMutation(queued(workStateMutation as unknown as Record<string, unknown>, 'registered_session_state_field'), 's1').mutations).toHaveLength(1);
         expect(parseDaemonSessionClientDurableMutation(transcript, 's1').mutations).toHaveLength(1);

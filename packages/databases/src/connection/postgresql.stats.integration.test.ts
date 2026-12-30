@@ -316,7 +316,7 @@ it('preserves user statement counts and Activity while excluding Workbench metad
             completeness: { complete: false, continuation: { kind: 'stats', offset: 2 } },
         } });
 
-        // External DDL leaves the opened demand's setup facts intact until Refresh.
+        // A missing statistics relation invalidates the discovery result for the held session.
         const admin = new Client({ host: directory, user: 'fixture', database: 'postgres' });
         try {
             await admin.connect();
@@ -331,26 +331,14 @@ it('preserves user statement counts and Activity while excluding Workbench metad
             expect(await setupQueries()).toBe(setupAtOpen);
             expect(await read('SELECT 1')).toMatchObject({ ok: true });
 
-            const absent = await openPostgresqlConnection(
-                `postgresql://happier_ro@localhost/postgres?host=${encodeURIComponent(directory)}`, undefined, { access: 'read' });
-            opened.push(absent);
-            expect(await absent.execute(statementRequest)).toMatchObject(missing);
-            expect(await setupQueries()).toBe(setupAtOpen + 1);
-            expect(await absent.execute(statementRequest)).toMatchObject(missing);
-            expect(await absent.execute({ operation: 'stats.read', target, request: {
-                kind: 'stats.read', group: 'indexAdvice', selection: { statementKey: '1' },
-            } })).toMatchObject({ ok: true, operation: 'stats.read', observation: {
-                status: 'unavailable', reason: 'hypopg_missing',
-            } });
+            expect(await connection.execute(statementRequest)).toMatchObject(missing);
             expect(await setupQueries()).toBe(setupAtOpen + 1);
             await admin.query('CREATE EXTENSION pg_stat_statements');
-            expect(await absent.execute(statementRequest)).toMatchObject(missing);
-            const refreshed = await openPostgresqlConnection(
-                `postgresql://happier_ro@localhost/postgres?host=${encodeURIComponent(directory)}`, undefined, { access: 'read' });
-            opened.push(refreshed);
-            expect(await refreshed.execute(statementRequest)).toMatchObject({
-                ok: true, observation: { status: 'available', group: 'statements' },
-            });
+            for (let read = 0; read < 2; read++) {
+                expect(await connection.execute(statementRequest)).toMatchObject({
+                    ok: true, observation: { status: 'available', group: 'statements' },
+                });
+            }
             expect(await setupQueries()).toBe(setupAtOpen + 2);
         } finally { await admin.end(); }
     } finally {

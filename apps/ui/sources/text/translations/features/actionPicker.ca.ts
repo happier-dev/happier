@@ -24,6 +24,7 @@ export const actionPicker = createActionPickerTranslations({
     unlisted: "No surten aquí",
     accountOff: "Desactivada a la configuració del compte",
     accountAsks: "El compte et pregunta abans",
+    outsideLimit: "No amb sessions o ordinadors triats",
     askCount: "{count} pregunten abans",
     showOnly: "Mostra només",
     showAll: "Tot",

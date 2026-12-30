@@ -154,4 +154,21 @@ describe('source Runner publication', () => {
         // Nothing the build cannot verify is served either.
         expect((await serve(server, archiveName)).response.statusCode).toBe(404);
     });
+
+    it('keeps the rolling publication visible while the next build is waiting for a signature', async () => {
+        const buildChecksums = 'checksums-happier-runner-v0.3.1.txt';
+        await writeFile(join(publicationDir, buildChecksums), '');
+        try {
+            const server = await buildServer('unsigned-next-build', {
+                __HAPPIER_SOURCE_RUNNER_PUBLIC_KEY__: JSON.stringify(operator.publicKeyFile),
+                __HAPPIER_SOURCE_RUNNER_PUBLICATION_DIR__: JSON.stringify(publicationDir),
+            });
+            const source = { fetchImpl: githubAbsent().fetchImpl, sourcePublicationBaseUrl: BASE_URL };
+            await expect(server.availability.readPublishedRunnerArtifacts(source)).resolves.toMatchObject([{ identity }]);
+            await expect(server.availability.resolveRunnerArtifactAvailability({ ...identity, version: '0.3.1' }, source))
+                .resolves.toEqual({ ok: false, reason: 'not_published' });
+        } finally {
+            await rm(join(publicationDir, buildChecksums));
+        }
+    });
 });

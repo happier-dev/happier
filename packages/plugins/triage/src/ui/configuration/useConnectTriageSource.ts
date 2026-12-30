@@ -12,7 +12,7 @@ import type { TriageMountedConfiguredSourcesV1 } from './useTriageConfiguredSour
  * With no account of the source's plugin yet, the press opens the connect sheet; the account it returns is
  * added with everything the source reaches, and the person stays where they pressed. The source's own page
  * takes every other case: an account is already there, so the choice is which account and what to include, or
- * the new account needs something only that page can say (it reaches nothing, or could not be read).
+ * the new account reaches nothing or discovery did not complete.
  */
 export function useConnectTriageSource(input: Readonly<{
   add: TriageMountedConfiguredSourcesV1['add'];
@@ -48,7 +48,8 @@ export function useConnectTriageSource(input: Readonly<{
         });
         if (connected?.kind !== 'connected' && connected?.kind !== 'selected') return 'settled';
         const listed = TriageListInstancesResultV1Schema.parse(await hostApi.executeAction(connection.listInstances, { v: 1 }));
-        const drafts = listed.kind === 'failed' ? [] : listed.candidates.filter(({ binding }) => (
+        if (listed.kind !== 'complete') return 'settings';
+        const drafts = listed.candidates.filter(({ binding }) => (
           'account' in binding && pluginJsonValuesEqual(binding.account, connected.account)));
         if (drafts.length === 0 || !await add(connection.source, connection.purpose, drafts)) return 'settings';
         onAdded();

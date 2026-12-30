@@ -1,4 +1,5 @@
 import { createApprovalProfilePageTranslations } from '../approvalProfilePageTranslations.shared';
+import { fillCount } from '../fillTranslation';
 export const approvalProfilePage = createApprovalProfilePageTranslations({
     sectionDescription: "Ein Profil legt fest, was die Sessions tun können, die es verwenden.",
     offDescription: "Nur die hier aufgeführten Aktionen können laufen. Alles andere ist aus.",
@@ -16,7 +17,7 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     emptyExceptionsBody: "{name} verhält sich wie deine Konto-Einstellungen, bis du Aktionen hinzufügst.",
     defaultTitle: "Standard für andere Aktionen",
     defaultOff: "Aus (nur was ich hinzufüge)",
-    defaultOffDescription: "Alles nicht Aufgeführte ist aus, auch später hinzugefügte Aktionen.",
+    defaultOffDescription: fillCount('de', { other: "Alles nicht Aufgeführte ({count}) ist aus, auch später hinzugefügte Aktionen." }),
     defaultInherit: "Meine Konto-Einstellungen übernehmen",
     defaultInheritDescription: "Alles nicht Aufgeführte folgt deinen Konto-Einstellungen.",
     remove: "Aus diesem Profil entfernen",
@@ -34,6 +35,8 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     conflictTitle: "Dieses Profil wurde anderswo geändert",
     conflictBody: "Deine Änderungen können es nicht überschreiben. Verwirf sie, um das aktuelle Profil zu sehen, und nimm sie dann erneut vor.",
     widenTitle: "Mehr erlauben?",
+    widenTitleCount: fillCount('de', { one: "{count} weitere Aktion erlauben?", other: "{count} weitere Aktionen erlauben?" }),
+    widenConnectionsNamed: "Dieses Profil verwenden: {names}. Für sie gelten weiterhin deine Konto-Einstellungen und die Grenzen des jeweiligen Schlüssels.",
     widenBody: "{names}: darf überall mehr, wo {profile} verwendet wird, auch wo deine Konto-Einstellungen erst nachfragen.",
     widenNamesMore: "{names} und {count} weitere",
     widenDefault: "Nicht aufgeführte Aktionen folgen deinen Konto-Einstellungen, statt aus zu sein.",
@@ -54,6 +57,9 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     copyFrom: "Kopieren von",
     affects: "betroffene Verbindungen: {count}",
     stopsEmbeds: "Aus {names} erstellte Embed-Schlüssel funktionieren nach dem Speichern nicht mehr ({count}). Erstelle danach neue unter Einbettungen. Die Verbindungen selbst bleiben.",
+    stopsEmbedsTitle: fillCount('de', { one: "Beim Speichern wird {count} aus {names} erstellter Embed-Schlüssel ungültig.", other: "Beim Speichern werden {count} aus {names} erstellte Embed-Schlüssel ungültig." }),
+    stopsEmbedsAfter: "Erstelle danach neue unter Einbettungen.",
+    staysConnected: fillCount('de', { one: "{names} bleibt verbunden.", other: "{names} bleiben verbunden." }),
     stopsEmbedsUnknown: "Deine Verbindungen konnten nicht gelesen werden. Embed-Schlüssel aus Verbindungen mit diesem Profil funktionieren nach dem Speichern nicht mehr; erstelle danach neue unter Einbettungen.",
     widenConnections: "Für Verbindungen gelten weiterhin deine Konto-Einstellungen und die Grenzen des jeweiligen Schlüssels.",
     saveAsTitle: "Als Profil speichern",

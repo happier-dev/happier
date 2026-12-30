@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createMachineFixture, standardCleanup } from '@/dev/testkit';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -12,6 +12,9 @@ import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/
 import { Modal } from '@/modal';
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { WorkflowRunComposer, type WorkflowRunComposerProps } from './WorkflowRunComposer';
+import { readWorkflowCatalogEntry } from './useWorkflowCatalogStart';
+import { getBuiltinWorkflowCatalogV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
+import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings } from '@/text/i18n';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -31,9 +34,15 @@ vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
     return createUnistylesMock();
 });
-vi.mock('@/text', async () => {
+vi.mock('@/text', async (importOriginal) => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock({ translate: (key: string) => key });
+    const actual = await importOriginal<typeof import('@/text')>();
+    return {
+        ...createTextModuleMock({ translate: (key: string) => key }),
+        t: (key: string, params?: unknown) => actual.getPreferredLanguage() === 'de'
+            ? Reflect.apply(actual.t, undefined, [key, params]) : key,
+        getTranslationValue: actual.getTranslationValue,
+    };
 });
 
 function mount(values: WorkflowRunComposerProps['values'] = {}) {
@@ -41,7 +50,33 @@ function mount(values: WorkflowRunComposerProps['values'] = {}) {
         values={values} onChangeValues={() => {}} onRun={() => {}} onCancel={() => {}} />);
 }
 
+// The Review picker loads on its first press; loading its modules is not part of what that press proves.
+beforeAll(async () => { await import('@/components/sessions/runs/launcher/reviewExecutionRunLaunchSelection'); }, 600_000);
 describe('workflow composer accessibility', () => {
+    it('names the required reviewers on the German built-in launch form', async () => {
+        await preloadTranslations('de');
+        const priorLanguage = getPreferredLanguage();
+        setPreferredLanguageFromSettings('de');
+        try {
+            const builtin = getBuiltinWorkflowCatalogV1().find(entry => entry.id === 'builtin:review-and-converge')!;
+            const { definition } = readWorkflowCatalogEntry(builtin);
+            const screen = await renderScreen(<WorkflowRunComposer inputs={definition.inputs}
+                values={{ reviewSession: { serverId: 'server-a', sessionId: 'origin-session' } }}
+                onChangeValues={() => {}} onRun={() => {}} onCancel={() => {}} />);
+            try {
+                expect(screen.findByTestId('workflow-run-inputs-inputs-chip')?.props.accessibilityLabel)
+                    .toContain('Prüfende Agenten fehlt');
+                await screen.pressByTestIdAsync('workflow-run-inputs-inputs-chip');
+                expect(screen.getTextContent()).toContain('Prüfende Agenten');
+                expect(screen.getTextContent()).not.toContain('Reviewers');
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            setPreferredLanguageFromSettings(priorLanguage);
+        }
+    });
+
     afterEach(async () => {
         await standardCleanup();
         vi.restoreAllMocks();
@@ -75,6 +110,33 @@ describe('workflow composer accessibility', () => {
         expect(onChange).not.toHaveBeenCalled();
         expect(onRun).not.toHaveBeenCalled();
     });
+    it('says in German that each model will work in its own worktree while choosing it', async () => {
+        await preloadTranslations('de');
+        const priorLanguage = getPreferredLanguage();
+        setPreferredLanguageFromSettings('de');
+        try {
+            const builtin = getBuiltinWorkflowCatalogV1().find(entry => entry.id === 'builtin:parallel-implementations')!;
+            const { definition } = readWorkflowCatalogEntry(builtin);
+            const screen = await renderScreen(<WorkflowRunComposer inputs={definition.inputs} values={{}}
+                onChangeValues={() => {}} onRun={() => {}} onCancel={() => {}} />);
+            try {
+                const help = 'Wähle ein Modell. Es arbeitet in einem eigenen Worktree.';
+                for (const model of ['first', 'second', 'third']) {
+                    const chip = `workflow-run-inputs-${model}-chip`;
+                    await screen.pressByTestIdAsync(chip);
+                    expect(screen.getTextContent()).toContain('Zum Starten erforderlich');
+                    expect(screen.getTextContent()).toContain(help);
+                    await screen.pressByTestIdAsync(chip);
+                    expect(screen.getTextContent()).not.toContain(help);
+                }
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            setPreferredLanguageFromSettings(priorLanguage);
+        }
+    });
+
     it('preserves runner, model and Account when composing a repository Hunt through the shared picker', async () => {
         const { definition } = resolveBuiltinWorkflowDefinitionV1('repository-review')!;
         const input = ReviewStartInputSchema.parse({ target: { kind: 'detached' }, scope: 'repository', cwd: '/tmp/u9-adapters-eval-pmjign5d/fixture',

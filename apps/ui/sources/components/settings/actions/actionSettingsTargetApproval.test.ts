@@ -5,7 +5,6 @@ import { type ActionId } from '@happier-dev/protocol/actions/actionIds';
 
 import {
     getActionTargetApprovalRequired,
-    isActionSettingsApprovalAction,
     resolveActionSettingsApprovalSurface,
 } from './actionSettingsTargetApproval';
 import { normalizeActionsSettings } from './normalizeActionsSettings';
@@ -31,11 +30,6 @@ describe('actionSettingsTargetApproval', () => {
         expect(resolveActionSettingsApprovalSurface(actionId, targetId)).toBeNull();
     });
 
-    it('identifies approval actions so their targets can stay simple switches', () => {
-        expect(isActionSettingsApprovalAction('approval.request.create' as ActionId)).toBe(true);
-        expect(isActionSettingsApprovalAction('approval.request.decide' as ActionId)).toBe(true);
-        expect(isActionSettingsApprovalAction('review.start' as ActionId)).toBe(false);
-    });
 });
 
 /**

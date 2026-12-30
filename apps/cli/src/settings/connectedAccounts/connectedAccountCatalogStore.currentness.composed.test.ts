@@ -82,6 +82,60 @@ it.each([
   }
 });
 
+it('receives the purpose row while Home is still answering the opening mode question', async () => {
+  const openingMode = deferred();
+  const rowDelivery = deferred();
+  const requests: string[] = [];
+  const modePath = '/v1/account/encryption/currentness';
+  const purposePath = '/v1/account/entity-rows/connected-accounts/purposes';
+  let modeReads = 0;
+  let revoked = false;
+  const credentials = { token: 'purpose-opening-account', encryption: null };
+  const server = createServer(async (request, response) => {
+    const path = request.url ?? '';
+    requests.push(path);
+    response.setHeader('content-type', 'application/json');
+    if (path === modePath) {
+      if (++modeReads === 1) await openingMode.promise;
+      response.statusCode = revoked && modeReads > 1 ? 401 : 200;
+      response.end(JSON.stringify(response.statusCode === 401 ? { error: 'unauthorized' }
+        : { mode: 'plain', version: 1, settingsVersion: 7, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
+    } else if (path === purposePath) {
+      await rowDelivery.promise;
+      response.end(JSON.stringify({ status: 'present', revision: 3,
+        content: { t: 'plain', v: emptyConnectedAccountCatalogRecordV1('purposes') } }));
+    } else {
+      response.statusCode = 404;
+      response.end(JSON.stringify({ error: 'unknown_route' }));
+    }
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    await runWithServerHttpBaseUrl(base, async () => {
+      setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: resolveAccountSettingsScopeKey(credentials),
+        settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 7, loadedAtMs: 1, settingsSecretsReadKeys: [] });
+      const read = createCliConnectedAccountCatalogStore({ credentials }).readAdmittedCatalog('purposes');
+      const settled = read.then(value => ({ value }), error => ({ error }));
+      try {
+        await vi.waitFor(() => expect(requests.slice().sort()).toEqual([modePath, purposePath]));
+        openingMode.resolve();
+        revoked = true;
+        rowDelivery.resolve();
+        expect(await settled).toMatchObject({ error: { code: 'account_encryption_currentness_unavailable' } });
+        expect(requests.slice(2)).toEqual([modePath]);
+      } finally {
+        openingMode.resolve();
+        rowDelivery.resolve();
+        await settled;
+      }
+    });
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+});
+
 function deferred() {
   let resolve!: () => void;
   const promise = new Promise<void>(done => { resolve = done; });
@@ -176,7 +230,10 @@ it.each([
     else expect(f.channel.clients.every(client => client.connected)).toBe(true);
     f.releaseRow.resolve();
     const result = await settled;
-    if (lost) return expect(result).toMatchObject({ error: { code: 'account_encryption_currentness_unavailable' } });
+    if (lost) {
+      expect(result).toEqual({ value: { status: 'unavailable', reason: 'unreachable' } });
+      return;
+    }
     // The row was read and opened under the mode admitted when the read began.
     expect(result).toMatchObject({ value: { status: 'ready', record: f.record } });
 

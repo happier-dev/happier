@@ -57,7 +57,7 @@ describe('simulator device operations', () => {
         });
         const operations = createSimulatorDeviceOperations({ platform: 'darwin', run });
         expect(await operations.execute({ platform: 'ios', deviceId: 'udid', operation: 'screenshot', sessionId: 'session' })).toEqual({ ok: true, png });
-        expect(await operations.execute({ platform: 'ios', deviceId: 'udid', operation: 'app_launch', appId: 'com.example.app' })).toMatchObject({ ok: false, errorCode: 'simulator_tool_failed', step: 'app_launch', exitCode: 14, cause: 'Application is not installed' });
+        expect(await operations.execute({ platform: 'ios', deviceId: 'udid', operation: 'app_launch', appId: 'com.example.app' })).toMatchObject({ ok: false, errorCode: 'simulator_tool_failed', step: 'app_launch', exitCode: 14, nativeErrorText: 'Application is not installed' });
     });
 
     it('uses platform-backed commands and keeps deep-link content literal through the Android shell', async () => {
@@ -106,19 +106,29 @@ describe('simulator device operations', () => {
     });
 
     it('returns a bootable AVD identity after Android power-off and retains native identity failures before killing', async () => {
-        const run = vi.fn<SimulatorOperationRunner>(async ({ args }) => args.includes('name') ? result('Phone_AVD\nOK\n') : result());
+        const disconnected = Promise.withResolvers<void>();
+        const run = vi.fn<SimulatorOperationRunner>(async ({ args }) => {
+            if (args.includes('wait-for-disconnect')) await disconnected.promise;
+            return args.includes('name') ? result('Phone_AVD\nOK\n') : result();
+        });
         const operations = createSimulatorDeviceOperations({ platform: 'linux', run,
             resolveAdb: async () => ({ ok: true, command: 'adb', source: 'path' }) });
-        expect(await operations.execute({ operation: 'power_off', platform: 'android', deviceId: 'emulator-5680' })).toMatchObject({
+        const answered = vi.fn();
+        const poweringOff = operations.execute({ operation: 'power_off', platform: 'android', deviceId: 'emulator-5680' }).then(value => { answered(); return value; });
+        await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(3));
+        expect(answered).not.toHaveBeenCalled();
+        disconnected.resolve();
+        expect(await poweringOff).toMatchObject({
             ok: true, device: { deviceId: 'avd:Phone_AVD', avdName: 'Phone_AVD', state: 'stopped', supportedDeviceOperations: ['boot'] },
         });
         expect(run.mock.calls.map(([input]) => input.args)).toEqual([
             ['-s', 'emulator-5680', 'emu', 'avd', 'name'], ['-s', 'emulator-5680', 'emu', 'kill'],
+            ['-s', 'emulator-5680', 'wait-for-disconnect'],
         ]);
         run.mockClear();
         run.mockResolvedValue({ ...result('', 1), stderr: 'Emulator identity unavailable' });
         expect(await operations.execute({ operation: 'power_off', platform: 'android', deviceId: 'emulator-5680' })).toMatchObject({
-            ok: false, errorCode: 'simulator_tool_failed', step: 'power_off.identity', exitCode: 1, cause: 'Emulator identity unavailable',
+            ok: false, errorCode: 'simulator_tool_failed', step: 'power_off.identity', exitCode: 1, nativeErrorText: 'Emulator identity unavailable',
         });
         expect(run.mock.calls.map(([input]) => input.args)).toEqual([['-s', 'emulator-5680', 'emu', 'avd', 'name']]);
     });

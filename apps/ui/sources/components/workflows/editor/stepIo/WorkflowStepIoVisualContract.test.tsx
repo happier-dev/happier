@@ -3,10 +3,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { buildWorkflowResultFieldsContract } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { createWorkflowEditorReadable } from '../workflowEditorDraftStore';
+import type { WorkflowBlockAction } from '../WorkflowBlockActionsMenu';
 import type { WorkflowRunInvocationHistoryRead } from '@/components/workflows/run/useWorkflowRunInvocationHistory';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { View } from 'react-native';
+import { WORKFLOW_STEP_IO_COLUMNS_MIN_PX } from './workflowStepIoLayout';
+import { rememberWorkflowStepIoPaneWidth } from './workflowStepIoPaneWidths';
+import { act } from 'react-test-renderer';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 
@@ -43,6 +48,7 @@ vi.mock('../useWorkflowTestRunPresentation', async (importOriginal) => {
 const { WorkflowStepIoInputPane } = await import('./WorkflowStepIoInputPane');
 const { WorkflowStepIoOutputPane } = await import('./WorkflowStepIoOutputPane');
 const { WorkflowStepIoFrame, WorkflowStepIoOverlay } = await import('./WorkflowStepIoOverlay');
+const { WorkflowBlockActionsMenu } = await import('../WorkflowBlockActionsMenu');
 const { WorkflowLoopOptions } = await import('../WorkflowLoopEditor');
 
 const twoStepDefinition: WorkflowDefinitionV1 = {
@@ -79,7 +85,6 @@ const twoStepDefinition: WorkflowDefinitionV1 = {
 };
 
 const emptyHistory: WorkflowRunInvocationHistoryRead = {
-  invocations: [],
   pending: false,
   failure: null,
   attempt: 1,
@@ -94,7 +99,7 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
   });
 
   it('uses content-sized compact SegmentedTabBar for Schema | Values in Input pane so Schema never truncates at 260px', async () => {
-    const draftStore = createWorkflowEditorReadable({ name: 'Weekly triage', ...twoStepDefinition });
+    const draftStore = createWorkflowEditorReadable<WorkflowEditorDraft>({ draftId: 'step-io', name: 'Weekly triage', ...twoStepDefinition });
     const screen = await renderScreen(
       <WorkflowStepIoInputPane
         draftStore={draftStore}
@@ -124,7 +129,7 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
         progress: { result: { ok: true } },
       },
     };
-    const draftStore = createWorkflowEditorReadable({ name: 'Weekly triage', ...twoStepDefinition });
+    const draftStore = createWorkflowEditorReadable<WorkflowEditorDraft>({ draftId: 'step-io', name: 'Weekly triage', ...twoStepDefinition });
     const screen = await renderScreen(
       <WorkflowStepIoOutputPane
         format="preview" onSelectFormat={vi.fn()}
@@ -152,13 +157,13 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
   });
 
   it('uses content-sized compact SegmentedTabBar for Step | Settings in Step I/O overlay', async () => {
-    const draftStore = createWorkflowEditorReadable({ name: 'Weekly triage', ...twoStepDefinition });
+    const draftStore = createWorkflowEditorReadable<WorkflowEditorDraft>({ draftId: 'step-io', name: 'Weekly triage', ...twoStepDefinition });
     const screen = await renderScreen(
       <WorkflowStepIoOverlay
         draftStore={draftStore}
         blockId="step-2"
         initialTab="step"
-        onChange={vi.fn()}
+        onChange={vi.fn()} onInsertPromptValue={vi.fn()}
         editable
         compact={false}
         anchorRef={{ current: null }}
@@ -185,6 +190,45 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
     expect(centreBar?.props.segmentSizing).toBe('content');
   });
 
+  it('offers the open step its own edits: a copy opens here and a deleted step closes the overlay', async () => {
+    const draftStore = createWorkflowEditorReadable<WorkflowEditorDraft>({ draftId: 'step-io', name: 'Weekly triage', ...twoStepDefinition,
+      blocks: twoStepDefinition.blocks.map(block => block.id === 'step-2' && block.kind === 'step' ? { ...block, retry: { maxAttempts: 3 } } : block) });
+    const blockEdits = { readDraft: draftStore.get, onChange: vi.fn((next: WorkflowEditorDraft) => draftStore.set(next)), onSelect: vi.fn(), onBlockRemoved: vi.fn() };
+    const onClose = vi.fn(); const onOpenBlock = vi.fn(); const onCopyBlockYaml = vi.fn();
+    const overlay = (editable: boolean) => (
+      <WorkflowStepIoOverlay draftStore={draftStore} blockId="step-2" initialTab="settings"
+        onChange={vi.fn()} onInsertPromptValue={vi.fn()} editable={editable} compact={false} anchorRef={{ current: null }}
+        renderStepTab={null} settings={null} runId={null} runChoices={[]} onSelectRun={vi.fn()}
+        runDefinition={null} runHistory={emptyHistory} runLifetime={null} debugCut={null} canSeedRun={false}
+        pinScope={null} onClose={onClose} onOpenBlock={onOpenBlock} blockEdits={blockEdits} onCopyBlockYaml={onCopyBlockYaml} testIDPrefix="wf" />
+    );
+    const screen = await renderScreen(overlay(true));
+    const actions = () => screen.findAllByType(WorkflowBlockActionsMenu)[0]!.props.actions as readonly WorkflowBlockAction[];
+    const choose = (id: string) => act(async () => { actions().find(action => action.id === id)!.onSelect(); });
+    expect(screen.getTextContent()).toContain('workflows.canvas.retryCount');
+    expect(actions().map(({ id }) => id)).toEqual(['rename', 'duplicate', 'copyYaml', 'remove']);
+
+    await choose('copyYaml');
+    expect(onCopyBlockYaml.mock.calls[0]?.[0]).toMatchObject({ id: 'step-2' });
+
+    await choose('duplicate');
+    const copy = draftStore.get().blocks[2]!;
+    expect(copy).toMatchObject({ kind: 'step', name: 'Extract cards' });
+    expect(onOpenBlock).toHaveBeenCalledExactlyOnceWith(copy.id);
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Somebody who can only read it can still take it along.
+    await screen.update(overlay(false));
+    expect(actions().map(({ id }) => id)).toEqual(['copyYaml']);
+    await screen.update(overlay(true));
+
+    await choose('remove');
+    expect(draftStore.get().blocks.map(({ id }) => id)).toEqual(['step-1', copy.id, 'loop-1']);
+    expect(blockEdits.onBlockRemoved).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(onOpenBlock).toHaveBeenCalledOnce();
+  });
+
   it('shows the configured Agent mark and the Repeat source and concurrency in Step headers', async () => {
     const repeatDefinition: WorkflowDefinitionV1 = {
       ...twoStepDefinition,
@@ -198,7 +242,7 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
           execution: 'parallel', failurePolicy: 'fail_stop', maxConcurrent: 2 },
       } : block),
     };
-    const draftStore = createWorkflowEditorReadable({ name: 'Weekly triage', ...repeatDefinition });
+    const draftStore = createWorkflowEditorReadable<WorkflowEditorDraft>({ draftId: 'step-io', name: 'Weekly triage', ...repeatDefinition });
     const renderOverlay = (blockId: string) => (
       <WorkflowStepIoOverlay draftStore={draftStore} blockId={blockId} initialTab="settings"
         onChange={vi.fn()} onInsertPromptValue={vi.fn()} editable compact={false} anchorRef={{ current: null }}
@@ -246,6 +290,59 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
     expect(screen.findHostByTestId('step-io-centre-tabs:step')?.props['aria-selected']).toBe(true);
   });
 
+  it('keeps the released divider and its neighbour where they were drawn in compressed columns', async () => {
+    const screen = await renderScreen(<WorkflowStepIoFrame
+      testID="resize-step" label="Measure" initialTab="step" compact={false}
+      anchorRef={{ current: null }} onClose={() => {}}
+      inputPane={<View />} outputPane={<View />} settings={<View />}
+      expansion={{ expanded: true, onChange: () => {} }} />);
+    try {
+      const host = screen.findHostByTestId('resize-step')!;
+      await act(async () => host.props.onLayout({ nativeEvent: { layout: { width: WORKFLOW_STEP_IO_COLUMNS_MIN_PX + 48 } } }));
+      const width = (side: 'input' | 'output') => screen.findHostByTestId('resize-step-' + side + '-pane')!.props.style.width;
+      const before = { input: width('input'), output: width('output') };
+      const divider = screen.findHostByTestId('resize-step-input-pane-resize-right')!;
+      await act(async () => divider.props.onKeyDown({ key: 'ArrowLeft', preventDefault() {}, stopPropagation() {} }));
+      expect({ input: width('input'), output: width('output') }).toEqual({ input: before.input - 8, output: before.output });
+    } finally {
+      await screen.unmount();
+      rememberWorkflowStepIoPaneWidth('input', null);
+      rememberWorkflowStepIoPaneWidth('output', null);
+    }
+  });
+
+  it('settles at a 950 px host across repeated measurements and expansion', async () => {
+    const frame = (compact: boolean, expanded: boolean) => <WorkflowStepIoFrame
+      testID="step-io" label="Measure" initialTab="step" compact={compact}
+      anchorRef={{ current: null }} onClose={() => {}}
+      inputPane={<View testID="input-panel" />} outputPane={<View testID="output-panel" />}
+      renderStepTab={() => <View />} settings={<View />}
+      expansion={{ expanded, onChange: () => {} }} />;
+    const screen = await renderScreen(frame(false, false));
+    const mode = () => screen.findHostByTestId('step-io-tabs:step') ? 'tabs' : 'columns';
+    const measure = async (expanded = false) => {
+      const host = screen.findHostByTestId('step-io')!;
+      const measured = typeof host.props.onLayout === 'function' ? host :
+        host.findAll(node => typeof node.type === 'string' && node.props.accessibilityViewIsModal === true &&
+          typeof node.props.onLayout === 'function')[0]!;
+      // The host is 950 px. An unexpanded column frame takes 24 px off each side.
+      const width = measured !== host && !expanded && mode() === 'columns' ? 950 - 2 * 24 : 950;
+      await act(async () => measured.props.onLayout({ nativeEvent: { layout: { width } } }));
+    };
+    const unexpanded: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      await measure();
+      unexpanded.push(mode());
+    }
+    expect(unexpanded).toEqual(['tabs', 'tabs', 'tabs']);
+    await screen.update(frame(false, true));
+    await measure(true);
+    expect(mode()).toBe('columns');
+    await screen.update(frame(true, true));
+    await measure(true);
+    expect(mode()).toBe('tabs');
+  });
+
   it('keeps a trigger’s side-pane selection across layouts and always shows its Settings in the centre', async () => {
     const renderFrame = (compact: boolean) => (
       <WorkflowStepIoFrame
@@ -277,7 +374,8 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
   });
 
   it('navigates the numbered root end cards in the same order as the Workflow', async () => {
-    const draftStore = createWorkflowEditorReadable({
+    const draftStore = createWorkflowEditorReadable<WorkflowEditorDraft>({
+      draftId: 'step-io',
       name: 'Weekly triage',
       ...twoStepDefinition,
       onRunFailure: [{ kind: 'wait', id: 'notify', document: { text: 'Notify', references: [], attachments: [] } }],
@@ -289,7 +387,7 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
         draftStore={draftStore}
         blockId={blockId}
         initialTab="step"
-        onChange={vi.fn()}
+        onChange={vi.fn()} onInsertPromptValue={vi.fn()}
         editable
         compact={false}
         anchorRef={{ current: null }}
@@ -324,15 +422,34 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
     expect(number()).toBe(3);
   });
 
+  it('gives a phone header to the re-run while a Run is debugged, without the step count', async () => {
+    const draftStore = createWorkflowEditorReadable<WorkflowEditorDraft>({ draftId: 'step-io', name: 'Weekly triage', ...twoStepDefinition });
+    const blockId = twoStepDefinition.blocks[0]!.id;
+    const render = (compact: boolean) => renderScreen(<WorkflowStepIoOverlay
+      draftStore={draftStore} blockId={blockId} initialTab="step" onChange={vi.fn()} onInsertPromptValue={vi.fn()} editable compact={compact}
+      anchorRef={{ current: null }} renderStepTab={() => null} settings={null} runId={null} runChoices={[]} onSelectRun={vi.fn()}
+      runDefinition={null} runHistory={emptyHistory} runLifetime={null} canSeedRun={false} pinScope={null} onClose={vi.fn()} onOpenBlock={vi.fn()}
+      onTestStep={vi.fn()} debugCut={{ sourceAttemptId: 'attempt-1', fromOccurrencePath: { blockId, scope: [] } }}
+      debugRerun={{ stepNumber: '1', pending: false, onPress: vi.fn() }} testIDPrefix="wf" />);
+    const wide = await render(false);
+    expect(wide.findByTestId('wf-step-io-position')).not.toBeNull();
+    await wide.unmount();
+    const phone = await render(true);
+    expect(phone.findByTestId('wf-step-io-position')).toBeNull();
+    expect(phone.findByTestId('wf-step-io-debug-rerun')).not.toBeNull();
+    expect(phone.findByTestId('wf-step-io-test-step')?.props.accessibilityLabel).toBe('workflows.run.stepIo.testStep');
+    expect(phone.getTextContent()).not.toContain('workflows.run.stepIo.testStep');
+  });
+
   it('opens under the tool band and heads the step with its mark, its kind and its place among the numbered steps', async () => {
-    const draftStore = createWorkflowEditorReadable({ name: 'Weekly triage', ...twoStepDefinition });
+    const draftStore = createWorkflowEditorReadable<WorkflowEditorDraft>({ draftId: 'step-io', name: 'Weekly triage', ...twoStepDefinition });
     const onOpenBlock = vi.fn();
     const screen = await renderScreen(
       <WorkflowStepIoOverlay
         draftStore={draftStore}
         blockId="step-2"
         initialTab="step"
-        onChange={vi.fn()}
+        onChange={vi.fn()} onInsertPromptValue={vi.fn()}
         editable
         compact={false}
         anchorRef={{ current: null }}
@@ -369,7 +486,7 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
     // Each earlier step's result is named by its step, so two results never read alike.
     const { Item } = await import('@/components/ui/lists/Item');
     const inputs = screen.findAllByType(Item).filter((node) => String(node.props.testID).startsWith('wf-step-io-input-option-'))
-      .map((node) => node.props.title as string);
+      .map((node) => node.props.accessibilityLabel as string);
     expect(inputs).toContain('Fetch release board');
   });
 
@@ -378,12 +495,12 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
     // With no name of its own, the head already names the Action: the kind stands alone.
     [undefined, 'workflows.page.blocks.menuAction'],
   ])('says what an Action named %s runs after its kind (lab io-blocks-errstep)', async (name, kindLine) => {
-    const draftStore = createWorkflowEditorReadable({ name: 'Weekly triage', version: 1, defaults: {}, inputs: [], blocks: [
+    const draftStore = createWorkflowEditorReadable<WorkflowEditorDraft>({ draftId: 'step-io', name: 'Weekly triage', defaults: {}, inputs: [], blocks: [
       { kind: 'action', id: 'tell-me', ...(name === undefined ? {} : { name }), actionId: 'notifications.notify_me', input: {} },
-    ] } satisfies WorkflowDefinitionV1 & { name: string });
+    ] });
     const screen = await renderScreen(
       <WorkflowStepIoOverlay
-        draftStore={draftStore} blockId="tell-me" initialTab="step" onChange={vi.fn()} editable compact={false}
+        draftStore={draftStore} blockId="tell-me" initialTab="step" onChange={vi.fn()} onInsertPromptValue={vi.fn()} editable compact={false}
         anchorRef={{ current: null }} renderStepTab={() => null} settings={null} runId={null} runChoices={[]} onSelectRun={vi.fn()}
         runDefinition={null} runHistory={emptyHistory} runLifetime={null} debugCut={null} canSeedRun={false} pinScope={null}
         onClose={vi.fn()} testIDPrefix="wf"
@@ -393,7 +510,7 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
   });
 
   it('does not duplicate the Repeat group title above the Repeat mode control in WorkflowLoopOptions', async () => {
-    const draft = { name: 'Weekly triage', ...twoStepDefinition };
+    const draft: WorkflowEditorDraft = { draftId: 'step-io', name: 'Weekly triage', ...twoStepDefinition };
     const loopBlock = twoStepDefinition.blocks[2];
     if (!loopBlock || loopBlock.kind !== 'loop') throw new Error('Expected loop block');
 

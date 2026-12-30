@@ -193,7 +193,9 @@ function areSessionListCacheEntriesEqual(
         && nextEntry.flavor === previousEntry.flavor
         && areExternalSessionCacheEntriesEqual(nextEntry.externalSessionV1, previousEntry.externalSessionV1)
         && nextEntry.hiddenSystemSession === previousEntry.hiddenSystemSession
+        && nextEntry.systemSessionKind === previousEntry.systemSessionKind
         && nextEntry.bot === previousEntry.bot
+        && (nextEntry.botPausedAt ?? null) === (previousEntry.botPausedAt ?? null)
         && nextEntry.managedSessionDirectory === previousEntry.managedSessionDirectory
         && nextEntry.keepVisibleWhenInactive === previousEntry.keepVisibleWhenInactive
         && nextEntry.hasPendingPermissionRequests === previousEntry.hasPendingPermissionRequests
@@ -244,6 +246,7 @@ export function buildSessionListRenderableFromCacheEntry(entry: SessionListCache
         active: entry.active,
         activeAt: entry.activeAt,
         archivedAt: entry.archivedAt,
+        botPausedAt: entry.botPausedAt ?? null,
         pendingCount: entry.pendingCount,
         pendingBlockedCount: entry.pendingBlockedCount,
         pendingFromOthersCount: entry.pendingFromOthersCount,
@@ -280,6 +283,7 @@ export function buildSessionListRenderableFromCacheEntry(entry: SessionListCache
             flavor: entry.flavor ?? null,
             externalSessionV1: entry.externalSessionV1 ?? null,
             hiddenSystemSession: entry.hiddenSystemSession === true,
+            ...(entry.systemSessionKind ? { systemSessionKind: entry.systemSessionKind } : {}),
             ...(entry.bot === true ? { bot: { kind: 'bot' as const } } : {}),
             sessionDirectoryV1: entry.managedSessionDirectory === true ? MANAGED_SESSION_DIRECTORY_MARKER : null,
         } : null,
@@ -425,6 +429,7 @@ export function buildSessionListCacheEntryFromRenderable(
         active: session.active,
         activeAt: session.activeAt,
         archivedAt: session.archivedAt ?? null,
+        botPausedAt: session.botPausedAt ?? null,
         lastViewedSessionSeq: preserveReadState
             ? previousEntry.lastViewedSessionSeq ?? null
             : normalizeNonNegativeInteger(session.lastViewedSessionSeq),
@@ -508,6 +513,7 @@ export function buildSessionListCacheEntryFromRenderable(
         hiddenSystemSession: preserveMetadata
             ? previousEntry.hiddenSystemSession === true
             : projectedMetadata?.hiddenSystemSession === true,
+        ...(displayMetadata?.systemSessionKind ? { systemSessionKind: displayMetadata.systemSessionKind } : {}),
         managedSessionDirectory: preserveMetadata
             ? previousEntry.managedSessionDirectory === true
             : readSessionDirectoryKind(projectedMetadata) === 'managed',

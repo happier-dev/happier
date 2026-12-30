@@ -191,6 +191,15 @@ function expectNoSessionTransport() {
 }
 
 describe('WorkflowInvocationDetail canonical request cards', () => {
+    it('shows the declined tool beside the answer of a completed step', async () => {
+        const message = 'Bash was refused. Nobody could be asked to approve this Run’s tool request.';
+        const screen = await renderDetail({ lifecycle: 'completed', progress: {
+            ...progressWith({}),
+            result: 'I checked the file without changing it.',
+            reason: { code: 'execution_run_interaction_unavailable', message },
+        } });
+        expect(screen.getTextContent()).toContain(message);
+    });
     it('shows the investigation catalog refusal on a failed Run without offering a launch', async () => {
         const screen = await renderDetail({ progress: null, lifecycle: 'failed',
             investigationSubject: { kind: 'workflowRun', serverId, runId: 'failed-run' } });
@@ -226,6 +235,12 @@ describe('WorkflowInvocationDetail canonical request cards', () => {
             wrapper: ({ children }) => <AppSessionTranscriptSourceProvider sessionId={session.id} serverId={serverId}>
                 {children}
             </AppSessionTranscriptSourceProvider>,
+        });
+        // It takes an answer once the Session's queue was read.
+        await waitForHomeGovernance(() => {
+            const allow = positive.findHostByTestId('permission-footer.allow');
+            expect(allow).not.toBeNull();
+            expect(allow?.props.disabled).not.toBe(true);
         });
         await positive.pressByTestIdAsync('permission-footer.allow');
         expect(sessionRequests).toEqual([expect.objectContaining({
@@ -407,6 +422,16 @@ describe('WorkflowInvocationDetail canonical request cards', () => {
         expect(unanswered.getTextContent()).toContain('Does #1482 fix the crash?');
         expect(unanswered.findByTestId('workflow-run-invocation-unanswered')).not.toBeNull();
     });
+    it('says once, in the App’s own words, that an answer came too late', async () => {
+        const recorded = 'Session attention request already resolved before automation ran';
+        const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'action',
+            invocationPath: { blockId: 'answer', scope: [] }, attempt: '0', logicalInvocationRecordId: 'answer',
+            execution: { kind: 'action', actionId: 'session.user_action.answer', localInputId: 'answer-input', actionRequestId: 'answer-request', input: {} },
+            reason: { code: 'stale', message: recorded } };
+        const screen = await renderDetail({ progress, lifecycle: 'skipped', cause: 'workflows.recovery.answerCameTooLate' });
+        expect(screen.getTextContent()).toContain('workflows.recovery.answerCameTooLate');
+        expect(screen.getTextContent()).not.toContain(recorded);
+    });
     it('shows what a Review step used', async () => {
         const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'action',
             invocationPath: { blockId: 'review', scope: [] }, attempt: '0', logicalInvocationRecordId: 'review',
@@ -414,6 +439,34 @@ describe('WorkflowInvocationDetail canonical request cards', () => {
         const screen = await renderDetail({ progress, lifecycle: 'completed' });
         expect(screen.findByTestId('workflow-run-invocation-usage')).not.toBeNull();
         expect(screen.getTextContent()).toContain('0.50');
+    });
+    it.each([['failed', false], ['completed', true]] as const)('leads a %s check with what was expected and what the page showed', async (lifecycle, met) => {
+        const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'action',
+            invocationPath: { blockId: 'check', scope: [] }, attempt: '0', logicalInvocationRecordId: 'check',
+            execution: { kind: 'action', actionId: 'browser.automation.check', localInputId: 'check-input', actionRequestId: 'request-1', input: { v: 1, automationRequestId: 'request-1',
+                browserSessionId: 'browser-1', viewId: 'view-1', navigationGeneration: 0, requestedBy: 'system', actionKind: 'check',
+                payload: { locator: '#total', expect: { kind: 'text', match: 'equals', value: 'Paid in full' } } } },
+            result: { v: 1, status: 'succeeded', durationMs: 3500, adapterKind: 'chromiumSidecar', fidelity: 'cdp',
+                check: { met, expected: 'text equals Paid in full', observed: 'Still open' } } };
+        const screen = await renderDetail({ progress, lifecycle });
+        expect(screen.getTextContent(screen.findHostByTestId('workflow-run-check-expected')!)).toContain('workflowSuites.check.textIs');
+        expect(screen.getTextContent(screen.findHostByTestId('workflow-run-check-shown')!)).toContain('Still open');
+        for (const raw of ['invocation-result', 'invocation-input', 'recovery-what-went-wrong']) expect(screen.findByTestId(`workflow-run-${raw}`)).toBeNull();
+        expect(screen.getTextContent()).not.toContain('chromiumSidecar');
+        expect(screen.findByTestId('workflow-run-invocation-technical')).not.toBeNull();
+    });
+    it('leads with the number a step reports, and says why there is none', async () => {
+        const reported = (reading: NonNullable<WorkflowProgressEnvelopeV1['reading']>['reading']) => renderDetail({ lifecycle: 'completed', progress: {
+            kind: 'happier.workflow-progress.v1', blockKind: 'action', invocationPath: { blockId: 'measure', scope: [] }, attempt: '0', logicalInvocationRecordId: 'measure',
+            timing: { startedAt: '2026-10-12T10:00:00.000Z', finishedAt: '2026-10-12T10:01:00.000Z' }, result: { exitCode: 0, stdout: '', stderr: '' },
+            reading: { reading, source: { revision: '2c6a5cb', environment: 'local', runner: 'computer',
+                invocation: { runId: 'run', invocationRecordId: 'measure', invocationAttempt: '0' } } },
+        } });
+        const measured = await reported({ kind: 'value', measure: 'Ready after', subject: 'Sign-up page', unit: 's', value: 3.8, coverage: 'complete', period: { from: 1, to: 2 } });
+        expect(measured.findByTestId('workflow-run-invocation-reading')).not.toBeNull();
+        expect(measured.getTextContent()).toMatch(/3[.]8 s.*Ready after · Sign-up page/);
+        const none = await reported({ kind: 'unavailable', reason: 'missing_report' });
+        expect(none.getTextContent()).toContain('experiments.readingProblems.missing');
     });
     it('puts a structured result\'s Copy in the Result region\'s header, never as a row inside the value (FIN-DESIGN-ACCEPT-2 F6)', async () => {
         const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'action',
@@ -541,10 +594,11 @@ describe('WorkflowInvocationDetail canonical request cards', () => {
         const group = screen.get('ask-user-question.question:0');
         expect(group.props.role).toBe('group');
         expect(group.props.accessibilityLabel).toBe('Branch: Which branch should the fix land on?');
-        expect(screen.get('ask-user-question.freeform:0').props.accessibilityLabel)
-            .toBe('Branch: Which branch should the fix land on?');
 
         await act(async () => { screen.get('ask-user-question.option:0:1').props.onPress(); });
+        await act(async () => { screen.get('ask-user-question.option:0:other').props.onPress(); });
+        expect(screen.get('ask-user-question.freeform:0').props.accessibilityLabel)
+            .toBe('Branch: Which branch should the fix land on?');
         await act(async () => { screen.get('ask-user-question.freeform:0').props.onChangeText('release'); });
         await act(async () => { screen.get('ask-user-question.submit').props.onPress(); });
 

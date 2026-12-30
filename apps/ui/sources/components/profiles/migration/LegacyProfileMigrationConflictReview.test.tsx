@@ -43,6 +43,7 @@ async function pressRecovery(screen: RenderScreenResult) {
     await waitForHomeGovernance(() => expect(screen.findAllByType(Item).some(item => item.props.loading)).toBe(false));
 }
 
+const authoritativeFingerprint = `legacy-profile-migration-conflict:v1:${'b'.repeat(43)}`;
 const fingerprint = `legacy-profile-migration-conflict:v1:${'a'.repeat(43)}`;
 const conflict = ProviderSettingsMigrationPendingConflictV1Schema.parse({
     v: 1,
@@ -71,8 +72,12 @@ describe('LegacyProfileMigrationConflictReview', () => {
     beforeEach(async () => {
         confirm.mockReset();
         rpc.reset();
+        rpc.intercept(RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_PREVIEW, () => ({
+            status: 'success', sourceProfileId: conflict.sourceProfileId,
+            conflict: { ...conflict, candidateFingerprint: authoritativeFingerprint },
+        }));
         rpc.intercept(RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_CONFLICT_CONFIRM, request => confirm(request));
-        serverId = (await account.restore({ waivedActions: ['launch_profiles.legacy.resolve_conflict'] })).serverId;
+        serverId = (await account.restore({ waivedActions: ['launch_profiles.legacy.preview'] })).serverId;
     });
 
     it('requires and submits an exact redacted model outcome when keeping the existing connection', async () => {
@@ -110,7 +115,7 @@ describe('LegacyProfileMigrationConflictReview', () => {
             payload: {
                 machineId: 'machine-a',
                 sourceProfileId: 'deepseek',
-                expectedCandidateFingerprint: fingerprint,
+                expectedCandidateFingerprint: authoritativeFingerprint,
                 decision: {
                     kind: 'keep_existing',
                     existingConnectionId: 'pc_existing',
@@ -166,6 +171,7 @@ describe('LegacyProfileMigrationConflictReview', () => {
         await pressRow(screen, 'settingsProviders.migration.createNamed');
         expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
             payload: expect.objectContaining({
+                expectedCandidateFingerprint: authoritativeFingerprint,
                 decision: expect.objectContaining({
                     kind: 'create_named',
                     connectionId: expect.stringMatching(/^pc_/u),

@@ -964,6 +964,53 @@ it('resolves installed Board Count choices and input admission on the consumer S
     }
 });
 
+it('reads a saved widget definition when its Home placements are unavailable', async () => {
+    const { buildWidgetDefinitionArtifactHeaderV1, WIDGET_DEFINITION_ARTIFACT_KIND_V1, WidgetDefinitionV1Schema } =
+        await import('@happier-dev/protocol/widgets');
+    const { createHomeHubArtifactPortV1 } = await import('@happier-dev/protocol/home/homeHubArtifactV1');
+    const { createWidgetDefinitionActionDepsV1 } = await import('./widgetDefinitionActionDeps');
+    const artifactId = 'c9631a66-49b3-4f90-b042-d448cf6ff2bd';
+    const accountId = 'widget-owner';
+    const definition: WidgetDefinitionV1 = { v: 1, id: artifactId, name: 'Public widget',
+        sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' }, inputs: { fields: [] },
+        inputSchema: { type: 'object', additionalProperties: false },
+        body: { kind: 'declarative', document: { version: 1, root: { kind: 'text', text: 'Public content' } } },
+        provenance: { source: { kind: 'authored' }, authorAccountId: accountId } };
+    const saved = createLayoutArtifactHttpBoundary(accountId, { artifactId, kind: WIDGET_DEFINITION_ARTIFACT_KIND_V1,
+        defaultLayout: definition, parseLayout: WidgetDefinitionV1Schema.parse, buildHeader: buildWidgetDefinitionArtifactHeaderV1 });
+    saved.seed(definition);
+    const home = createHomeHubArtifactHttpBoundary(accountId);
+    home.seed({ v: 1, order: [], hidden: [], items: [] });
+    home.setCallerAccess(null);
+    const reads: string[] = [];
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://widget-placement-read.test', accountId,
+        request: (input, init) => {
+            const path = new URL(String(input)).pathname;
+            const batchIds: string[] = path === '/v1/artifacts/read' ? JSON.parse(String(init?.body)).artifactIds : [];
+            if (path.startsWith('/v1/artifacts/')) reads.push([path, ...batchIds].join(' '));
+            const requestedDefinition = path.startsWith(`/v1/artifacts/${artifactId}`) || batchIds.includes(artifactId);
+            return requestedDefinition ? saved.request(input, init) : home.request(input, init);
+        } });
+    const account = await captureLazyActionAccountContext(connection.home.id);
+    try {
+        const base = createActionExecutorBoundaryFixture({
+            widgetAccountScope: () => ({ serverId: account.serverId, accountId }),
+            homeHubArtifacts: createHomeHubArtifactPortV1(account.homeHubArtifactTransport, {
+                accountId, shouldContinue: account.accountLifetime.isCurrent,
+            }),
+        });
+        const executor = createActionExecutor({ ...base, ...createWidgetDefinitionActionDepsV1(account, base) });
+        const read = (id: string) => executor.execute('widgets.definition.get', { artifactId: id, account: { serverId: account.serverId, accountId } },
+            { surface: 'ui', serverId: account.serverId });
+        const outcome = await read(artifactId);
+        expect(outcome, JSON.stringify({ outcome, reads })).toMatchObject({ ok: true, result: { definition,
+            placementSummary: { placements: [], unavailableScopes: expect.arrayContaining(['home']) } } });
+        expect(await read('60cb5354-e4ca-4636-8ca1-f354da6cbcef')).toMatchObject({ ok: false, errorCode: 'widget_definition_not_found' });
+    } finally {
+        account.dispose(); await connection.dispose();
+    }
+});
+
 it('reads one retained public declaration without reading saved layouts or Account Artifact inventories', async () => {
     const http = createHomeHubArtifactHttpBoundary('viewer');
     const contentReads: string[] = [];
@@ -1328,8 +1375,13 @@ it('admits and refreshes a B-only stored widget using current B inputs and Resou
             { path: 'mode', title: 'Mode', widget: 'select' as const, required: true, options: [{ value: choice, label: choice }] },
         ] } });
         const installed = { [surface.pluginId]: { ...widgetInstalledPackage(surface.pluginId, 'Binding'), occurrenceId: 'binding-occurrence', source: { kind: 'local', locator: `/plugins/${surface.pluginId}` } } };
-        const resources = (choice: string) => ({ [buildQualifiedPluginContributionKey({ pluginId: surface.pluginId, localId: `${choice}-state` })]: { id: `${choice}-state`, pluginId: surface.pluginId, resourceKind: 'config' as const,
-            contentType: 'application/json', scope: 'session' as const } });
+        const globalResource = { pluginId: surface.pluginId, localId: 'global-state' };
+        const resources = (choice: string) => ({
+            [buildQualifiedPluginContributionKey({ pluginId: surface.pluginId, localId: `${choice}-state` })]: { id: `${choice}-state`, pluginId: surface.pluginId, resourceKind: 'config' as const,
+                contentType: 'application/json', scope: 'session' as const },
+            [buildQualifiedPluginContributionKey(globalResource)]: { id: globalResource.localId, pluginId: surface.pluginId,
+                resourceKind: 'config' as const, contentType: 'application/json', scope: 'global' as const },
+        });
         const projection = (choice?: string) => PluginProjectionV2Schema.parse({ v: 2, generation: 1, installedPackagesById: installed, actionsById: {},
             resourcesById: choice ? resources(choice) : {},
             familiesById: { pluginUi: { family: 'pluginUi', entriesById: choice ? { widget: widgetProjectionEntry(entry(choice)) } : {} } } });
@@ -1362,6 +1414,24 @@ it('admits and refreshes a B-only stored widget using current B inputs and Resou
         boardItem = { v: 1, title: 'Bound B', frame: 'card', height: { mode: 'auto', fallback: 'regular' }, source: { kind: 'widget', instance } };
         expect(await inputs.resolve(request)).toEqual({ status: 'ready', input: { session: { serverId: scope.serverId, sessionId: b.id }, mode: 'current-b' } });
         expect(await inputs.readSizeDeclaration(request)).toEqual({ sizes: ['medium', 'full', 'tall'], defaultSize: 'tall' });
+        // A saved widget names its Session itself: the Board's own computer A has nothing to add and is not asked.
+        const saved = (mode: string) => ({ ...request, instance: { ...instance, bindings: { ...instance.bindings, mode: { kind: 'value' as const, value: mode } },
+            definition: { kind: 'inline' as const, definition: { v: 1 as const, id: 'saved-status', name: 'Saved status', inputSchema,
+                sizeDeclaration: entry('current-b').sizeDeclaration, inputs: entry('current-b').inputs, sessionInputPath: 'session',
+                provenance: { source: { kind: 'authored' as const } }, body: definition } } } });
+        daemon.projections.delete('machine-a');
+        clearDaemonMergedProjectionCacheForTests();
+        daemon.projectionDescribe.mockClear();
+        expect(await inputs.readSizeDeclaration(saved('current-b'))).toEqual({ sizes: ['medium', 'full', 'tall'], defaultSize: 'tall' });
+        expect(await inputs.resolve(saved('current-b'))).toMatchObject({ status: 'ready', input: { mode: 'current-b' } });
+        expect(new Set(daemon.projectionDescribe.mock.calls.map(([machineId]) => machineId))).toEqual(new Set(['machine-b']));
+        // Without B's current declaration there is still nothing to admit it against.
+        daemon.projections.set('machine-b', projection());
+        clearDaemonMergedProjectionCacheForTests();
+        expect(await inputs.readSizeDeclaration(saved('current-b'))).toBeNull();
+        daemon.projections.set('machine-a', projection());
+        daemon.projections.set('machine-b', projection('current-b'));
+        clearDaemonMergedProjectionCacheForTests();
         expect(await inputs.resolve({ ...request, instance: { ...instance, bindings: { ...instance.bindings, mode: { kind: 'value', value: 'metadata-only' } } } }))
             .toMatchObject({ status: 'invalid', fields: [{ path: 'mode', reasonCode: 'widget_input_option_unavailable' }] });
         daemon.resourceRead.mockReset();
@@ -1495,22 +1565,38 @@ it('admits and refreshes a B-only stored widget using current B inputs and Resou
             expect(await pending).toEqual({ ok: true, result: { ref: request.ref, status: 'refreshed' } });
             expect(daemon.resourceRead).toHaveBeenCalledTimes(2);
         } finally { releaseMount(); mount.dispose(); }
+        const metric = (resource: typeof globalResource, label: string) => ({
+            kind: 'metric' as const, label, data: { kind: 'resource' as const, resource,
+                inputSchema, outputSchema: { type: 'number' as const } }, value: { path: [], type: 'number' as const },
+        });
         const copiedDefinition = { v: 1 as const, id: 'copied-declarative', name: 'Copied checks', inputSchema, sizeDeclaration: entry('current-b').sizeDeclaration,
             inputs: entry('current-b').inputs, sessionInputPath: 'session', provenance: { source: { kind: 'authored' as const } },
-            body: { kind: 'declarative' as const, document: { version: 1 as const, root: { kind: 'metric' as const, label: 'Checks',
-                data: { kind: 'resource' as const, resource: { pluginId: surface.pluginId, localId: 'current-b-state' },
-                    inputSchema, outputSchema: { type: 'number' as const } }, value: { path: [], type: 'number' as const } } } } };
-        const copiedInstance = { ...instance, definition: { kind: 'inline' as const, definition: copiedDefinition } };
-        itemVersion += 1;
-        boardItem = { v: 1, title: 'Copied checks', frame: 'card', height: { mode: 'auto', fallback: 'regular' },
-            source: { kind: 'widget', instance: copiedInstance } };
+            body: { kind: 'declarative' as const, document: { version: 1 as const, root: {
+                kind: 'stack' as const, children: [metric(globalResource, 'Checks'), metric(globalResource, 'Total')],
+            } } } };
+        const refreshDeclarative = async (definition: typeof copiedDefinition) => {
+            itemVersion += 1;
+            boardItem = { v: 1, title: 'Copied checks', frame: 'card', height: { mode: 'auto', fallback: 'regular' },
+                source: { kind: 'widget', instance: { ...instance, definition: { kind: 'inline', definition } } } };
+            daemon.resourceRead.mockClear();
+            expect(await executor.execute('widgets.item.refresh', { ref: request.ref }, context))
+                .toEqual({ ok: true, result: { ref: request.ref, status: 'refreshed' } });
+        };
         daemon.resourceRead.mockResolvedValue(resourceResult);
-        expect(await executor.execute('widgets.item.refresh', { ref: request.ref }, context))
-            .toEqual({ ok: true, result: { ref: request.ref, status: 'refreshed' } });
-        expect(daemon.resourceRead.mock.calls.at(-1)?.slice(0, 2)).toEqual(['machine-b', expect.objectContaining({
-            resource: { pluginId: surface.pluginId, localId: 'current-b-state' }, context: { kind: 'session', sessionId: b.id },
-            expectedCallerOccurrenceId: 'binding-occurrence',
-        })]);
+        await refreshDeclarative(copiedDefinition);
+        expect(daemon.resourceRead).toHaveBeenCalledTimes(1);
+        expect(daemon.resourceRead.mock.calls[0]?.[1]).toMatchObject({ resource: globalResource, context: { kind: 'global' } });
+
+        const sessionResource = { pluginId: surface.pluginId, localId: 'current-b-state' };
+        await refreshDeclarative({ ...copiedDefinition, body: { ...copiedDefinition.body, document: { version: 1, root: {
+            kind: 'stack', children: [metric(globalResource, 'Total'), metric(sessionResource, 'Session checks')],
+        } } } });
+        expect(daemon.resourceRead).toHaveBeenCalledTimes(2);
+        expect(daemon.resourceRead.mock.calls.map(([machineId, request]) => [machineId, request])).toEqual(expect.arrayContaining([
+            ['machine-b', expect.objectContaining({ resource: globalResource, context: { kind: 'global' } })],
+            ['machine-b', expect.objectContaining({ resource: sessionResource, context: { kind: 'session', sessionId: b.id },
+                expectedCallerOccurrenceId: 'binding-occurrence' })],
+        ]));
         const htmlDefinition = { ...copiedDefinition, body: { kind: 'html' as const,
             source: artifactHtmlBundleFromBodyV1('<main>Viewer resource</main>'),
             requestedCapabilities: { hostMethods: ['readResource' as const], resources: [{ pluginId: surface.pluginId, localId: 'current-b-state' }] } } };

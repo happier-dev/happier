@@ -57,6 +57,18 @@ describe('mounted area operations through the canonical Action/Artifact/binder o
         expect(spec.sideEffectClass).toBe('write');
         expect(spec.safety).toBe('safe');
     });
+    it('reports a selected named layout with exactly the surface the page now shows, and its owner refusal unchanged', async () => {
+        const named = { ...scope, owner: { kind: 'pluginArea' as const, pluginId: 'example', pageId: 'overview', area: 'pinned', layoutId: 'mine' } };
+        let settled: Awaited<ReturnType<NonNullable<ActionExecutorDeps['widgetAreaLayoutSelect']>>> = { ok: true, result: { surface: named } };
+        const executor = createActionExecutor({ widgetAccountScope: () => scope, widgetAreaLayoutSelect: async () => settled });
+        const port = createPluginWidgetAreaHostPortV1({ scope, pluginId: 'example', pageId: 'overview', declarations, isCurrent: () => true,
+            execute: (id, input, context) => executor.execute(id, input, { ...context, surface: 'ui', bypassApprovals: true }) });
+        const select = () => port.execute({ area: 'pinned', context: { count: 1 }, operation: { actionId: 'widgets.area.layout.select', layoutId: 'mine' } });
+        expect(await select()).toEqual(settled);
+        settled = { ok: false, errorCode: 'widget_area_layout_owner_unavailable', error: 'widget_area_layout_owner_unavailable' };
+        expect(await select()).toEqual(settled);
+        expect(PluginUiWidgetAreaResultV1Schema.safeParse({ ok: true, result: { surface: named, extra: true } }).success).toBe(false);
+    });
     it('carries named-layout operations inside the declared page area and refuses nested foreign identity', async () => {
         const observed: { id: string; input: unknown }[] = [];
         const revision = { headerVersion: 2, bodyVersion: 2 };

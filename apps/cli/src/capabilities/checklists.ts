@@ -66,36 +66,3 @@ export function createCapabilityChecklists(
 
     return mergeChecklistContributions(baseChecklists, agentRegistrySnapshot);
 }
-
-/**
- * Built fresh on every access from the current merged contribution registry, so
- * an Agent contributed by a plugin that activated after the first read must still
- * appear here; memoizing this table froze the checklist set to whichever catalog
- * happened to exist first.
- */
-function resolveChecklists(): Record<ChecklistId, CapabilityDetectRequest[]> {
-    return createCapabilityChecklists();
-}
-
-export const checklists: Record<ChecklistId, CapabilityDetectRequest[]> = new Proxy(
-    {} as Record<ChecklistId, CapabilityDetectRequest[]>,
-    {
-        get(_target, property, receiver) {
-            return Reflect.get(resolveChecklists(), property, receiver);
-        },
-        has(_target, property) {
-            return Reflect.has(resolveChecklists(), property);
-        },
-        ownKeys() {
-            return Reflect.ownKeys(resolveChecklists());
-        },
-        getOwnPropertyDescriptor(_target, property) {
-            const descriptor = Reflect.getOwnPropertyDescriptor(resolveChecklists(), property);
-            if (!descriptor) return undefined;
-            return {
-                ...descriptor,
-                configurable: true,
-            };
-        },
-    },
-);

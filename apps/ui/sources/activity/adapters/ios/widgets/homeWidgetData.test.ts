@@ -16,13 +16,21 @@ const figure: HomeWidgetSubject = {
 
 describe('Home Screen widget data', () => {
     it('reports all fleet presence classes without treating unknown machines as offline', () => {
-        expect(projectHomeWidgetFleetData({ online: 3, offline: 1, unknown: 2 }, {
+        const data = projectHomeWidgetFleetData({ online: 3, offline: 1, unknown: 2 }, {
             online: 'Online', offline: 'Offline', unknown: 'Unknown',
-        })).toEqual({ template: 'list', count: { exact: 6 }, rows: [
+        });
+        expect(data).toMatchObject({ rows: [
             { state: 'ok', title: '3 Online', since: 0 },
             { state: 'unknown', title: '1 Offline', since: 0 },
             { state: 'unknown', title: '2 Unknown', since: 0 },
         ] });
+        expect(projectHomeWidgetSnapshot({ ...figure, kind: 'status', data }, false).data).toEqual({
+            template: 'list', count: { exact: 6 }, reachable: 3, rows: [
+                { state: 'ok', title: '', since: 0 },
+                { state: 'unknown', title: '', since: 0 },
+                { state: 'unknown', title: '', since: 0 },
+            ],
+        });
     });
 
     it('keeps a paged Review queue count at least the loaded count and carries owner attention', () => {

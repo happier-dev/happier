@@ -82,12 +82,12 @@ export function createLogFindControllerV1<Index extends LogIndexV1>(input: Reado
     try { input.view.invoke(operation); }
     finally { applying = false; }
   }
-  function firstLineAt(offset: number): number {
+  function firstLineAt(offset: number, lines = index.lines): number {
     let low = 0;
-    let high = index.lines.length;
+    let high = lines.length;
     while (low < high) {
       const middle = (low + high) >>> 1;
-      if (index.lines[middle]!.plainOffset <= offset) low = middle + 1;
+      if (lines[middle]!.plainOffset <= offset) low = middle + 1;
       else high = middle;
     }
     return Math.max(0, low - 1);
@@ -97,7 +97,12 @@ export function createLogFindControllerV1<Index extends LogIndexV1>(input: Reado
       start: range.start, end: range.end, current: range.match === current,
     })));
   }
-  function search() {
+  function search(previousIndex?: Index): boolean {
+    const previous = previousIndex && current !== null ? matches[current] : undefined;
+    const previousEnd = previous && previousIndex
+      ? previousIndex.lines[firstLineAt(Math.max(previous.start, previous.end - 1), previousIndex.lines)]
+      : undefined;
+    let retained: number | null = null;
     const result = matchFindText(index.plainText, query, options);
     invalid = 'invalidPattern' in result;
     const next: ForgeCiLogFindMatchV1[] = [];
@@ -114,6 +119,12 @@ export function createLogFindControllerV1<Index extends LogIndexV1>(input: Reado
       }
       if (crossesUnloadedRange) continue;
       const match = next.length;
+      const endLine = index.lines[last]!;
+      if (previous && previousEnd && line.id === previous.line.id && endLine.id === previousEnd.id
+        && start - line.plainOffset === previous.start - previous.line.plainOffset
+        && end - endLine.plainOffset === previous.end - previousEnd.plainOffset) {
+        retained = match;
+      }
       next.push({ start, end, line });
       const ids: string[] = [];
       for (let i = first; i < index.lines.length; i++) {
@@ -131,11 +142,12 @@ export function createLogFindControllerV1<Index extends LogIndexV1>(input: Reado
       byMatch.push(ids);
     }
     matches = next;
-    current = next.length > 0 ? 0 : null;
+    current = retained ?? (next.length > 0 ? 0 : null);
     lineMatches = byLine;
     lineIdsByMatch = byMatch;
     ranges = new Map();
     updateRanges(byLine.keys());
+    return retained !== null;
   }
   function reveal(line: ForgeCiLogLineV1) {
     const mounted = input.view.getSnapshot();
@@ -230,11 +242,17 @@ export function createLogFindControllerV1<Index extends LogIndexV1>(input: Reado
     setIndex(next, coverage) {
       const failed = coverage?.partialErrors === true;
       if (next === index && failed === partialErrors) return;
-      const changedLines = next.lines !== index.lines || next.plainText !== index.plainText;
-      if (next.logId !== index.logId || next.sourceKey !== index.sourceKey || next.positionBasis !== index.positionBasis) refold();
+      const previous = index;
+      const changedLines = next.lines !== previous.lines || next.plainText !== previous.plainText;
+      const sameSource = next.logId === previous.logId && next.sourceKey === previous.sourceKey
+        && next.positionBasis === previous.positionBasis;
+      if (!sameSource) refold();
       index = next;
       partialErrors = failed;
-      if (changedLines) { linesByNumber = new Map(index.lines.map(line => [line.number, line])); search(); revealCurrent(); }
+      if (changedLines || !sameSource) {
+        linesByNumber = new Map(index.lines.map(line => [line.number, line]));
+        if (!search(sameSource ? previous : undefined)) revealCurrent();
+      }
       publish();
     },
     getLineRanges: lineId => ranges.get(lineId) ?? EMPTY_RANGES,

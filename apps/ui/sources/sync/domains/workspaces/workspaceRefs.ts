@@ -93,6 +93,31 @@ export function selectSourceCheckoutWorkspaceRefs(
         && (target !== 'machine' || !isManagedWorkspaceRefV2(ref)));
 }
 
+/** The person's most recently opened checkout of a Source on its Home. */
+export function selectMostRecentSourceCheckout(
+    workspaceRefs: readonly WorkspaceRefV1[],
+    sourceId: string,
+    serverId: string,
+    target: 'machine',
+): MachineWorkspaceRefV1 | null;
+export function selectMostRecentSourceCheckout(
+    workspaceRefs: readonly WorkspaceRefV1[],
+    sourceId: string,
+    serverId: string,
+    target?: 'machine',
+): WorkspaceRefV1 | null;
+export function selectMostRecentSourceCheckout(
+    workspaceRefs: readonly WorkspaceRefV1[],
+    sourceId: string,
+    serverId: string,
+    target?: 'machine',
+): WorkspaceRefV1 | null {
+    return selectSourceCheckoutWorkspaceRefs(workspaceRefs, sourceId, serverId, target).reduce<WorkspaceRefV1 | null>(
+        (latest, ref) => latest === null || (ref.lastOpenedAtMs ?? 0) > (latest.lastOpenedAtMs ?? 0) ? ref : latest,
+        null,
+    );
+}
+
 export function resolveWorkspaceRefById(workspaceRefs: readonly WorkspaceRefV1[], id: string, serverId?: string) {
     return resolveWorkspaceRefV1(workspaceRefs, { id, ...(serverId !== undefined ? { serverId } : {}) }, workspaceRefResolutionContextV1());
 }

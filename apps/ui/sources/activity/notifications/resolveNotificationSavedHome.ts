@@ -1,4 +1,4 @@
-import { getServerProfileById, resolveUniqueServerProfileByUrl } from '@/sync/domains/server/serverProfiles';
+import { getServerProfileById, resolveServerProfileForPortableIdentity, resolveUniqueServerProfileByUrl } from '@/sync/domains/server/serverProfiles';
 
 /**
  * The one rule for naming the saved Home a notification belongs to.
@@ -10,8 +10,13 @@ import { getServerProfileById, resolveUniqueServerProfileByUrl } from '@/sync/do
  */
 export function resolveNotificationSavedHome(params: Readonly<{
     serverId: string | null | undefined;
+    homeServerIdentityId?: string;
     serverUrl: string;
 }>): { id: string; serverUrl: string } | null {
+    if (params.homeServerIdentityId !== undefined) {
+        const resolution = resolveServerProfileForPortableIdentity(params.homeServerIdentityId);
+        return resolution.kind === 'resolved' ? resolution.profile : null;
+    }
     const serverId = String(params.serverId ?? '').trim();
     if (serverId) {
         const profile = getServerProfileById(serverId);

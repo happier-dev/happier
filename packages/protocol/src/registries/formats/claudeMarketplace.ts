@@ -1,10 +1,10 @@
 import { z } from '../../zodRuntimePolicy.js';
-import { createGitHubRegistryOperationV1, githubRegistryAdapterV1, readGitHubRepositoryV1, registryRelativePathV1 } from './github.js';
-import type { RegistryDetectedSourceV1, RegistryFetchContextV1, RegistryFormatAdapterV1, RegistryHttpResultV1, RegistrySkillFormatAdapterV1 } from './registryFormatAdapterV1.js';
+import { createGitHubRegistryOperationV1, githubRegistryAdapterV1, readGitHubRepositoryV1, readRegistryGitHubRepositoryV1, registryRelativePathV1 } from './github.js';
+import type { RegistryDetectedSourceV1, RegistryFetchContextV1, RegistryFormatAdapterV1, RegistryHttpResultV1, RegistryLatestRefV1, RegistrySkillFormatAdapterV1 } from './registryFormatAdapterV1.js';
 import { REGISTRY_FORMAT_KINDS_V1, type RegistrySourceV1 } from '../registrySourcesV1.js';
 import { RegistryVendorPluginSummaryV1Schema } from '../registryItemsV1.js';
-import type { RegistryContentRefV1, RegistryItemSummaryV1, RegistryRemoteProvenanceV1, RegistrySkillItemV1, RegistryVendorPluginSummaryV1 } from '../registryItemsV1.js';
-import { RegistryFetchErrorV1, type RegistrySourceStatusV1 } from '../registryListV1.js';
+import type { RegistryItemSummaryV1, RegistryRemoteProvenanceV1, RegistrySkillItemV1, RegistryVendorPluginSummaryV1 } from '../registryItemsV1.js';
+import { RegistryFetchErrorV1, settleRegistryEntryV1, type RegistrySourceStatusV1 } from '../registryListV1.js';
 import { normalizePluginGitRepositoryUrl, PluginGitCatalogSourceV1Schema, PluginGitCommitV1Schema } from '../../plugins/sourceSpecV1.js';
 import { PluginWorkflowContributionV1Schema } from '../../plugins/contributions/workflowDeclarationV1.js';
 
@@ -88,15 +88,8 @@ async function readMarketplaceIndex(
   source: Pick<RegistrySourceV1, 'url' | 'path' | 'ref'>,
   credentials?: RegistrySourceV1,
 ) {
-  const url = new URL(source.url);
   const github = readGitHubRepositoryV1(source.url);
-  const raw = url.hostname === 'raw.githubusercontent.com' && endsWithPath(url.pathname, marketplaceFilename)
-    ? /^\/([^/]+)\/([^/]+)\/([^/]+)\/(.+)$/.exec(url.pathname)
-    : null;
-  const repo = raw ? {
-    owner: raw[1]!, repo: raw[2]!, url: `https://github.com/${raw[1]}/${raw[2]}`,
-    ref: decodeURIComponent(raw[3]!), path: decodeURIComponent(raw[4]!),
-  } : github;
+  const repo = readRegistryGitHubRepositoryV1({ ...source, format: marketplaceFormat });
   const repoPath = repo?.path ?? '';
   const explicitIndex = endsWithPath(repoPath, marketplaceFilename);
   const indexSuffix = marketplaceIndexPaths.find(indexPath => endsWithPath(repoPath, indexPath)) ?? marketplaceFilename;
@@ -158,8 +151,25 @@ function pluginSource(source:RegistrySourceV1,plugin:z.infer<typeof pluginSchema
   const url = locator && normalizePluginGitRepositoryUrl(locator);
   const ref = relative !== undefined ? source.ref : typeof entry === 'object' ? entry.sha ?? entry.ref : undefined;
   if (!url || !PluginGitCatalogSourceV1Schema.safeParse({ locator: url, subdirectory: path || undefined, ref }).success) return null;
-  return { ...source, format: 'git', url, path: path || undefined, ref };
+  const { token: _token, ...catalog } = source;
+  return { ...catalog, format: 'git', url, path: path || undefined, ref };
 }
+/** Keep the opened source's access only when reading its own repository. */
+export function marketplaceRepositoryAccessV1(source: RegistrySourceV1, repository: RegistrySourceV1): RegistrySourceV1 {
+  const github = readGitHubRepositoryV1(repository.url);
+  return github && readRegistryGitHubRepositoryV1(source)?.url === github.url ? source : repository;
+}
+
+function marketplaceRepositoryContext(ctx: RegistryFetchContextV1, catalog: RegistrySourceV1, repository: RegistrySourceV1): RegistryFetchContextV1 {
+  const source = marketplaceRepositoryAccessV1(catalog, repository);
+  const options = { source, ...(source === repository ? { marketplaceChild: true as const } : {}) };
+  return { ...ctx, http: {
+    getJson: url => ctx.http.getJson(url, options),
+    getText: url => ctx.http.getText(url, options),
+    getBytes: url => ctx.http.getBytes(url, options),
+  } };
+}
+
 function count(value: unknown): number { return declaredCount(value) ?? (value ? 1 : 0); }
 type ClaudeMarketplaceAdapterV1 = RegistryFormatAdapterV1 & Readonly<{
   detect: typeof detectMarketplace;
@@ -192,10 +202,11 @@ export function createClaudeMarketplaceRegistryAdapterV1(operationGithub?: Regis
     const plugin=catalog.items.find(item=>item.name === req.itemId.slice(0,slash));
     const source=plugin && pluginSource(catalog.source,plugin,catalog.repo);
     if(!plugin || !source) throw new RegistryFetchErrorV1({state:'invalid_source'});
-    const item=await github.read(ctx,{source,kind:'skill',itemId:req.itemId.slice(slash+1),version:req.version});
+    const repositoryCtx = marketplaceRepositoryContext(ctx, req.source, source);
+    const item=await github.read(repositoryCtx,{source,kind:'skill',itemId:req.itemId.slice(slash+1),version:req.version});
     if (item.payload.skill.ref.kind !== 'gitTree') throw new RegistryFetchErrorV1({ state: 'invalid_source' });
     const repo=readGitHubRepositoryV1(source.url);
-    const manifest=repo ? await ctx.http.getJson(`https://raw.githubusercontent.com/${repo.owner}/${repo.repo}/${item.payload.skill.ref.commit}/${source.path?source.path+'/':''}.claude-plugin/plugin.json`,{source:req.source}) : null;
+    const manifest=repo ? await repositoryCtx.http.getJson(`https://raw.githubusercontent.com/${repo.owner}/${repo.repo}/${item.payload.skill.ref.commit}/${source.path?source.path+'/':''}.claude-plugin/plugin.json`,{source}) : null;
     // The skill was just read from this repository, so a manifest GitHub doesn't show is one the plugin doesn't have.
     if(manifest&&!manifest.ok&&!mayBeMissingFile(manifest.status))throw new RegistryFetchErrorV1(manifest.status);
     const metadata=manifest?.ok&&manifest.value&&typeof manifest.value==='object'&&!Array.isArray(manifest.value)?manifest.value as Record<string,unknown>:{};
@@ -221,7 +232,7 @@ return {
       const source=pluginSource(catalog.source,plugin,catalog.repo);
       if (!source) {items.push({sourceId:req.source.id,kind:'skill' as const,itemId:plugin.name+'/',title:plugin.name,problem:{code:'unsupported_entry' as const,reason:'distribution' as const}});continue;}
       const reader = source.url === catalog.repo?.url && source.ref === catalog.source.ref ? marketplaceGithub : github;
-      const page=await reader.list(ctx,{source,kind:'skill',query:req.query});
+      const page=await reader.list(marketplaceRepositoryContext(ctx, req.source, source),{source,kind:'skill',query:req.query});
       if(page.status.state !== 'ok') return {...page,sourceId:req.source.id};
       items.push(...page.items.map(item=>({...item,itemId:`${plugin.name}/${item.itemId}`})));
     }
@@ -229,34 +240,30 @@ return {
   },
   read,
   async latest(ctx,items,options){
-    const result=new Map<string,RegistryContentRefV1|'removed'>();
+    const result=new Map<string,RegistryLatestRefV1>();
     if(!items.length)return result;
     const source:RegistrySourceV1=options?.source??{id:items[0]!.sourceId,title:items[0]!.sourceUrl,format:'claude-marketplace',kinds:['skill'],url:items[0]!.sourceUrl,enabled:true,addedAt:0};
     const catalog=await plugins(ctx,source);
     const groups=new Map<string,{source:RegistrySourceV1;items:{original:string;provenance:RegistryRemoteProvenanceV1}[]}>();
     for(const item of items){
-      const slash=item.itemId.indexOf('/'),name=item.itemId.slice(0,slash);
-      if(slash<1)throw new RegistryFetchErrorV1({state:'invalid_source'});
-      const plugin=catalog.items.find(plugin=>plugin.name===name);
-      if(!plugin){
-        if(catalog.declaredNames.has(name))throw new RegistryFetchErrorV1({state:'invalid_source'});
-        result.set(item.itemId,'removed');continue;
-      }
-      const target=pluginSource(catalog.source,plugin,catalog.repo);
-      if(!target||item.ref.kind!=='gitTree')throw new RegistryFetchErrorV1({state:'invalid_source'});
+      const selected=await settleRegistryEntryV1(()=>{
+        const slash=item.itemId.indexOf('/'),name=item.itemId.slice(0,slash);
+        const plugin=slash<1?undefined:catalog.items.find(plugin=>plugin.name===name);
+        if(slash>0&&!plugin&&!catalog.declaredNames.has(name))return 'removed' as const;
+        const target=plugin&&pluginSource(catalog.source,plugin,catalog.repo);
+        if(!target||item.ref.kind!=='gitTree')throw new RegistryFetchErrorV1({state:'invalid_source'});
+        return {target,path:registryRelativePathV1([target.path,item.itemId.slice(slash+1)].filter(Boolean).join('/'))};
+      });
+      if(selected==='removed'||selected instanceof RegistryFetchErrorV1){result.set(item.itemId,selected);continue;}
+      const {target,path}=selected;
       const key=JSON.stringify([target.url,target.ref??'']);
       const group=groups.get(key)??{source:{...target,path:''},items:[]};
-      const path=registryRelativePathV1([target.path,item.itemId.slice(slash+1)].filter(Boolean).join('/'));
       group.items.push({original:item.itemId,provenance:{...item,sourceUrl:target.url,itemId:path}});groups.set(key,group);
     }
-    // The resolved plugin may be hosted elsewhere; its URL never becomes the
-    // authority for the catalog's credential receiver.
-    const scoped:RegistryFetchContextV1={...ctx,http:{
-      getJson:url=>ctx.http.getJson(url,{source}),getText:url=>ctx.http.getText(url,{source}),getBytes:url=>ctx.http.getBytes(url,{source}),
-    }};
     for(const group of groups.values()){
-      const latest=await github.latest(scoped,group.items.map(item=>item.provenance),{source:group.source});
-      for(const item of group.items){const ref=latest.get(item.provenance.itemId);if(ref!==undefined)result.set(item.original,ref);}
+      // Each group is one plugin repository: its refusal says nothing about the others.
+      const latest=await settleRegistryEntryV1(()=>github.latest(marketplaceRepositoryContext(ctx, source, group.source),group.items.map(item=>item.provenance),{source:group.source}));
+      for(const item of group.items){const ref=latest instanceof RegistryFetchErrorV1?latest:latest.get(item.provenance.itemId);if(ref!==undefined)result.set(item.original,ref);}
     }
     return result;
   },

@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { buildManagedSudoersSteps } from './managedSudoers.js';
+import { buildManagedSudoersSteps, recognizeManagedSudoersDropIn } from './managedSudoers.js';
 
 // Native validators are genuine OS boundaries. CI/developer hosts may provide
 // either implementation; explicit paths also support an unpacked upstream binary.
@@ -42,14 +42,35 @@ describe('Ask policy privilege boundary', () => {
         if (step?.content?.kind !== 'literal') throw new Error('Expected the managed sudoers file');
         expect(step.content.value).not.toContain('NOPASSWD:');
         expect(step.content.value).not.toContain('operator ALL=');
-        expect(step.content.value).toContain('alice ALL=(operator) PASSWD: ALL');
+        expect(step.content.value).toBe('Defaults>operator targetpw, timestamp_timeout=0\nalice ALL=(operator) PASSWD: ALL\n');
+        expect(recognizeManagedSudoersDropIn(step.content.value, 'alice')).toBe('valid');
+        expect(recognizeManagedSudoersDropIn(step.content.value.replace('Defaults>operator', 'Defaults>other'), 'alice')).toBe('invalid');
+    });
+
+    it('refuses root as the Ask administrator', () => {
+        expect(() => buildManagedSudoersSteps({ daemonUsername: 'alice', previousPolicy: { version: 1, mode: 'none' },
+            policy: { version: 1, mode: 'ask', administratorUsername: 'root' } })).toThrow();
+        expect(recognizeManagedSudoersDropIn('Defaults>root targetpw, timestamp_timeout=0\nalice ALL=(root) PASSWD: ALL\n', 'alice')).toBe('invalid');
+    });
+
+    it.each(['ALL', 'OPS_ADMINS'])('refuses %s as an Ask target because sudoers treats it as an alias', administratorUsername => {
+        expect(() => buildManagedSudoersSteps({ daemonUsername: 'alice', previousPolicy: { version: 1, mode: 'none' },
+            policy: { version: 1, mode: 'ask', administratorUsername } })).toThrowError(expect.objectContaining({
+                reasonCode: 'required_fact_unavailable',
+                failure: expect.objectContaining({ kind: 'native_check_unavailable', requiredFact: 'distinctAdministrator',
+                    remedy: expect.stringContaining(administratorUsername) }),
+            }));
+        const content = `Defaults>${administratorUsername} targetpw, timestamp_timeout=0\nalice ALL=(${administratorUsername}) PASSWD: ALL\n`;
+        expect(recognizeManagedSudoersDropIn(content, 'alice')).toBe('invalid');
     });
 
     it('refuses an Ask administrator that is the daemon account with a typed recovery', () => {
         expect(() => buildManagedSudoersSteps({ daemonUsername: 'alice', previousPolicy: { version: 1, mode: 'none' },
             policy: { version: 1, mode: 'ask', administratorUsername: 'alice' } })).toThrowError(expect.objectContaining({
                 reasonCode: 'required_fact_unavailable',
-                failure: expect.objectContaining({ kind: 'native_check_unavailable', requiredFact: 'distinctAdministrator' }),
+                failure: expect.objectContaining({ kind: 'native_check_unavailable', requiredFact: 'distinctAdministrator',
+                    // Names the account and both ways out; only the account name is dynamic.
+                    remedy: expect.stringMatching(/\balice\b.*\bsudo\b.*\bPreauthorized\b/) }),
             }));
     });
 });

@@ -10,13 +10,15 @@ import { PLUGIN_MANIFEST as CHANNELS_MANIFEST, collectionMigrations as channelsC
 import { CHANNEL_STATE_FIELD, CHANNEL_STATE_INDEX_ID } from '../../../../../../../../packages/plugins/channels/src/collections';
 import { createPluginCollectionSharingClientV1 } from '@happier-dev/protocol/plugins/data/collectionSharingClientV1';
 import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/protocol/plugins/data/collectionQueryWireV1';
-import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
+import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1, PluginCollectionSharingListResponseV1Schema,
+    PluginCollectionSharingResourceV1Schema } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import { PluginCollectionMutationResultV1Schema, PluginCollectionRowV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { PluginCollectionPresenceResultV1Schema } from '@happier-dev/protocol/plugins/data/collectionPresenceV1';
 import tweetnacl from "tweetnacl";
-import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { openEncryptedDataKeyEnvelopeV1, sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1, deriveDataKeySelfWrappingKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 
@@ -591,10 +593,17 @@ async function enrollCollectionAccount(accountId: string) {
     await db.account.update({ where: { id: accountId },
         data: createSignedAccountContentBinding(undefined, tweetnacl.sign.keyPair.fromSeed(recoverySecret)) });
     await enrollE2eeFixtureAccount(accountId, recoverySecret);
-    const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(recoverySecret)));
+    const contentRoot = deriveAccountContentRootV2(recoverySecret);
+    const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
     const kem = await loadXWingDraft11();
-    return { publicKey: recipient.publicKey,
-        open: (envelope: Uint8Array) => openEncryptedDataKeyEnvelopeV1({ envelope, purpose: "collection", recipient, kem }) };
+    const selfWrappingKey = deriveDataKeySelfWrappingKeyV1(contentRoot, 'collection');
+    return { publicKey: recipient.publicKey, contentRoot,
+        open: async (encoded: string) => {
+            const envelope = decodeBase64(encoded);
+            const self = envelope[0] === ENCRYPTED_DATA_KEY_SELF_TAG;
+            const dataKey = await openEncryptedDataKeyEnvelopeV1({ envelope, purpose: 'collection', recipient, kem, selfWrappingKey });
+            return dataKey ? { dataKey, ...(self ? { authoredBy: 'account' as const } : {}) } : null;
+        } };
 }
 
 async function createAccount(params: Readonly<{
@@ -1218,12 +1227,12 @@ async function seedReadyRelationCollectionAccount(accountId: string, manifest: u
     return { projectRef, taskRef };
 }
 
-async function seedReadyNullifyRelationCollectionAccount(accountId: string) {
+async function seedReadyNullifyRelationCollectionAccount(accountId: string, manifest: unknown = NULLIFY_RELATION_COLLECTION_MANIFEST) {
     await createAccount({ id: accountId, mode: "plain", seq: 0 });
     const refs = await inTx(async (tx) => (
         await materializePluginCollectionContractsFromManifestTx({
             tx,
-            manifest: NULLIFY_RELATION_COLLECTION_MANIFEST,
+            manifest,
         })
     ));
     const refsByCollectionId = new Map(refs.map((ref) => [ref.collectionId, ref]));
@@ -1233,7 +1242,7 @@ async function seedReadyNullifyRelationCollectionAccount(accountId: string) {
     await db.accountPluginIntent.create({
         data: {
             accountId,
-            pluginId: NULLIFY_RELATION_COLLECTION_MANIFEST.id,
+            pluginId: taskRef.pluginId,
             desiredVersion: "1.0.0",
             enabled: true,
             offlineUiHosting: "disabled",
@@ -1241,7 +1250,7 @@ async function seedReadyNullifyRelationCollectionAccount(accountId: string) {
             revision: BigInt(1),
         },
     });
-    await retainCollectionRelease({ accountId, manifest: NULLIFY_RELATION_COLLECTION_MANIFEST, refs });
+    await retainCollectionRelease({ accountId, manifest, refs });
     const taskContract = await db.pluginCollectionContract.findFirstOrThrow({
         where: {
             pluginId: taskRef.pluginId,
@@ -1698,6 +1707,60 @@ describe("plugin collection UI query route", () => {
         });
     });
 
+    it("pages a Team's declared Collection index without fetching unrelated grant row IDs", async () => {
+        const owner = "collection-index-team-owner", member = "collection-index-team-member", outsider = "collection-index-team-outsider";
+        const rows = [
+            { rowId: "team-row", revision: 1, status: "open", title: "Team" },
+            { rowId: "group-row", revision: 1, status: "open", title: "Group" },
+        ] as const;
+        const { ref } = await seedCurrentCollectionAccount({ accountId: owner, rows });
+        const other = await seedCurrentCollectionAccount({ accountId: "collection-index-other-owner",
+            manifest: { ...COLLECTION_MANIFEST, id: "example.other-collection" }, rows });
+        for (const id of [member, outsider]) await createAccount({ id, mode: "plain", seq: 1 });
+        const team = await db.team.create({ data: { name: "Collection index Team" } });
+        const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: member, role: "member" } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel("Index group") } });
+        await db.teamGroupMembership.create({ data: { teamId: team.id, teamGroupId: group.id, teamMembershipId: membership.id, nativeContribution: true } });
+        const unrelatedRowIds = new Set<string>();
+        for (const target of [ref, other.ref]) {
+            const stored = await db.pluginCollectionRow.findMany({ where: { pluginId: target.pluginId }, select: { id: true, rowId: true } });
+            for (const row of stored) {
+                if (target === other.ref) unrelatedRowIds.add(row.id);
+                await db.pluginCollectionGrant.create({ data: { rowDbId: row.id, createdByAccountId: owner, accessLevel: "view",
+                    ...(row.rowId === "team-row" ? { principalKind: 'team', teamId: team.id }
+                        : { principalKind: 'group', teamGroupId: group.id }) } });
+            }
+        }
+
+        await withPluginDataApp(async app => {
+            const list = async (accountId: string, cursor?: string) => {
+                const response = await app.inject({ method: "POST", url: PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.sharedWithMe,
+                    headers: { ...V3_HEADERS, "x-test-user-id": accountId }, payload: { pluginId: ref.pluginId,
+                        collectionId: ref.collectionId, readerContext: ref, sharedWithTeamId: team.id,
+                        query: { index: "by-status", prefix: ["open"], order: "asc", limit: 1, ...(cursor ? { cursor } : {}) } } });
+                expect(response.statusCode).toBe(200);
+                return response.json<{ resources: { rowId: string }[]; nextCursor: string | null }>();
+            };
+            let unrelatedReads = 0;
+            const restore = observeSqliteRequests({ after: ({ model, action }, result) => {
+                if (model !== "PluginCollectionGrant" || action !== "findMany" || !Array.isArray(result)) return;
+                for (const grant of result) {
+                    if (grant && unrelatedRowIds.has(grant.rowDbId)) unrelatedReads += 1;
+                }
+            } });
+            try {
+                const first = await list(member);
+                expect(first.resources).toHaveLength(1);
+                expect(first.nextCursor).toEqual(expect.any(String));
+                const last = await list(member, first.nextCursor!);
+                expect([...first.resources, ...last.resources].map(row => row.rowId).sort()).toEqual(["group-row", "team-row"]);
+                expect(last.nextCursor).toBeNull();
+                expect(await list(outsider)).toEqual({ resources: [], nextCursor: null });
+                expect(unrelatedReads).toBe(0);
+            } finally { restore(); }
+        });
+    });
+
     it("refuses editor relation changes identically for private and missing targets while preserving owner writes", async () => {
         const owner = "collection-relation-owner", recipient = "collection-relation-editor";
         const { projectRef, taskRef } = await seedReadyRelationCollectionAccount(owner);
@@ -1738,6 +1801,19 @@ describe("plugin collection UI query route", () => {
                 .rejects.toMatchObject({ code: "collection_relation_unavailable" });
             expect((await put("private-free", 3)).statusCode).toBe(200);
         });
+    });
+
+    it("refuses a schema-required field on an optional nullifying relation at writer admission", async () => {
+        const [project, task] = NULLIFY_RELATION_COLLECTION_MANIFEST.contributes.accountCollections;
+        const manifest = {
+            ...NULLIFY_RELATION_COLLECTION_MANIFEST,
+            contributes: { accountCollections: [project, {
+                ...task,
+                schema: { ...task.schema, required: [...task.schema.required, "project-id"] },
+            }] },
+        };
+        await expect(inTx(tx => materializePluginCollectionContractsFromManifestTx({ tx, manifest })))
+            .rejects.toMatchObject({ code: "collection_contract_invalid" });
     });
 
     it("refuses editor host relation probes while allowing content edits with an unchanged host reference", async () => {
@@ -1825,12 +1901,12 @@ describe("plugin collection UI query route", () => {
                 openShareRecord: async () => shareRecords.get(accountId)!,
                 parseStoredLogicalValue: (value: unknown) => valid(value) ? value : null, requireCurrent: () => {},
                 readHomeId: async () => await getOrCreateServerIdentityId(),
-                crypto: { accountMaterial: accountId === owner ? material : null,
+                crypto: { accountMaterial: accountId === owner ? { ...material, contentRoot: keysByAccount.get(owner)!.contentRoot } : null,
                     readWritePolicy: async () => writePolicy, randomBytes,
-                    openKey: async (envelope: string) => {
-                        const dataKey = keysByAccount.get(accountId)!.open(decodeBase64(envelope));
-                        return dataKey ? { dataKey } : null;
-                    },
+                    sealOwnDataKey: (dataKey: Uint8Array) => encodeBase64(sealOwnResourceDataKeyEnvelopeV1({
+                        purpose: 'collection', dataKey, contentRoot: keysByAccount.get(accountId)!.contentRoot, randomBytes,
+                    })),
+                    openKey: (envelope: string) => keysByAccount.get(accountId)!.open(envelope),
                     readOwnXWingPublicKey: async () => keysByAccount.get(accountId)!.publicKey },
                 request: async (path: string, body: unknown) => {
                     const response = await app.inject({ method: "POST", url: path,
@@ -1920,12 +1996,12 @@ describe("plugin collection UI query route", () => {
                 openShareRecord: async () => shareRecords.get(accountId)!,
                 parseStoredLogicalValue: (value: unknown) => valid(value) ? value : null, requireCurrent: () => {},
                 readHomeId: async () => await getOrCreateServerIdentityId(),
-                crypto: { accountMaterial: accountId === owner ? material : null,
+                crypto: { accountMaterial: accountId === owner ? { ...material, contentRoot: keysByAccount.get(owner)!.contentRoot } : null,
                     readWritePolicy: async () => admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }), randomBytes,
-                    openKey: async (envelope: string) => {
-                        const dataKey = keysByAccount.get(accountId)!.open(decodeBase64(envelope));
-                        return dataKey ? { dataKey } : null;
-                    },
+                    sealOwnDataKey: dataKey => encodeBase64(sealOwnResourceDataKeyEnvelopeV1({
+                        purpose: 'collection', dataKey, contentRoot: keysByAccount.get(accountId)!.contentRoot, randomBytes,
+                    })),
+                    openKey: envelope => keysByAccount.get(accountId)!.open(envelope),
                     readOwnXWingPublicKey: async () => keysByAccount.get(accountId)!.publicKey },
                 request: async (path: string, body: unknown) => {
                     const response = await app.inject({ method: "POST", url: path,
@@ -2586,6 +2662,14 @@ describe("plugin collection UI query route", () => {
                     ...COLLECTION_MANIFEST.contributes.accountCollections[0],
                     schemaVersion: 2,
                     readableSchemaVersions: [1],
+                    schema: {
+                        ...COLLECTION_MANIFEST.contributes.accountCollections[0].schema,
+                        properties: {
+                            ...COLLECTION_MANIFEST.contributes.accountCollections[0].schema.properties,
+                            summary: { type: "string", maxLength: 256 },
+                        },
+                    },
+                    serverReadable: [...COLLECTION_MANIFEST.contributes.accountCollections[0].serverReadable, "summary"],
                     migrations: [{
                         id: "tasks-v1-to-v2",
                         fromSchemaVersion: 1,
@@ -2673,6 +2757,19 @@ describe("plugin collection UI query route", () => {
             })),
         ]);
 
+        const recipient = "account-collection-compatible-grantee";
+        await createAccount({ id: recipient, mode: "plain", seq: 0 });
+        const row = await db.pluginCollectionRow.findFirstOrThrow({ where: { accountId, rowId: "retained-task" } });
+        await db.pluginCollectionProjection.create({
+            data: {
+                rowDbId: row.id, accountId, pluginId: PLUGIN_ID, collectionId: COLLECTION_ID, rowId: row.rowId,
+                fieldId: "summary", typedEncodedValue: JSON.stringify("Writer projection"), rowRevision: row.revision,
+            },
+        });
+        await db.pluginCollectionGrant.create({
+            data: { rowDbId: row.id, principalKind: "account", accountId: recipient, accessLevel: "view", createdByAccountId: accountId },
+        });
+
         await withAuthenticatedTestApp((app) => {
             enableMonitoring(app);
             app.addHook("onSend", async (request: { id: string }, reply: { header(name: string, value: string): unknown }) => {
@@ -2736,6 +2833,26 @@ describe("plugin collection UI query route", () => {
                 row: { rowId: "retained-task", projection: { status: "open", title: "Retained" } },
             });
 
+            const sharedBodyHeaders = { ...headers, "x-test-user-id": recipient };
+            const listRequest = { pluginId: PLUGIN_ID, collectionId: COLLECTION_ID, readerContext: retainedReaderRef };
+            const sharedGet = await app.inject({
+                method: "POST", url: PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.get, headers: sharedBodyHeaders,
+                payload: { ...listRequest, ownerAccountId: accountId, rowId: "retained-task" },
+            });
+            const sharedList = await app.inject({
+                method: "POST", url: PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.sharedWithMe, headers: sharedBodyHeaders,
+                payload: listRequest,
+            });
+            expect.soft({ statusCode: sharedGet.statusCode, body: sharedGet.json() }).toMatchObject({ statusCode: 200 });
+            expect.soft({ statusCode: sharedList.statusCode, body: sharedList.json() }).toMatchObject({ statusCode: 200 });
+            if (sharedGet.statusCode === 200 && sharedList.statusCode === 200) {
+                const expected = { status: "open", title: "Retained" };
+                expect(PluginCollectionSharingResourceV1Schema.parse(sharedGet.json()).row.projection).toEqual(expected);
+                expect(PluginCollectionSharingListResponseV1Schema.parse(sharedList.json()).resources.map(
+                    resource => resource.row.projection,
+                )).toEqual([expected]);
+            }
+
             const staleMutation = await app.inject({
                 method: "POST",
                 url: "/v1/plugins/data/mutate",
@@ -2753,6 +2870,16 @@ describe("plugin collection UI query route", () => {
             expect(staleMutation.statusCode).toBe(409);
             expect(staleMutation.json()).toEqual({ error: "collection_writer_contract_unavailable" });
 
+            const staticUiQuery = {
+                pluginId: PLUGIN_ID, collectionId: COLLECTION_ID, uiQueryId: QUERY_ID, parameters: { status: "open" },
+            };
+            const supportedUiQuery = await app.inject({
+                method: "POST", url: "/v1/plugins/data/ui-query", headers,
+                payload: { ...staticUiQuery, readerContext: retainedReaderRef },
+            });
+            expect(supportedUiQuery.statusCode).toBe(200);
+            expect(PluginCollectionUiQueryTransportResultV1Schema.parse(supportedUiQuery.json()).rows).toHaveLength(1);
+
             // The logging sink is the external boundary; contract admission,
             // storage and the HTTP route remain real.
             const warnings = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
@@ -2767,6 +2894,7 @@ describe("plugin collection UI query route", () => {
                         readerContext: incompatibleRef, rowId: "retained-task" }],
                     ["/v1/plugins/data/query", { pluginId: PLUGIN_ID, collectionId: COLLECTION_ID,
                         readerContext: incompatibleRef, indexId: "by-status", order: "asc" }],
+                    ["/v1/plugins/data/ui-query", { ...staticUiQuery, readerContext: incompatibleRef }],
                 ] as const) {
                     warnings.mockClear();
                     const incompatible = await app.inject({ method: "POST", url, headers, payload });
@@ -2854,6 +2982,17 @@ describe("plugin collection UI query route", () => {
                 where: { accountId_pluginId: { accountId, pluginId: PLUGIN_ID } },
                 select: { writableCollections: true },
             })).toEqual({ writableCollections: [incompatibleRef] });
+
+            await db.accountPluginIntent.update({
+                where: { accountId_pluginId: { accountId, pluginId: PLUGIN_ID } },
+                data: { writableCollections: toPrismaJson([]) },
+            });
+            const missingWriter = await app.inject({
+                method: "POST", url: "/v1/plugins/data/ui-query", headers,
+                payload: { ...staticUiQuery, readerContext: retainedReaderRef },
+            });
+            expect(missingWriter.statusCode).toBe(404);
+            expect(missingWriter.json()).toEqual({ error: "collection_unavailable" });
         });
     });
 
@@ -7373,9 +7512,28 @@ describe("plugin collection UI query route", () => {
         });
     });
 
-    it("nullifies an optional same-plugin relation through the dependent projection before deleting its target", async () => {
+    it.each(["no Machine", "retained Machine", "mismatched Machine"] as const)("nullifies an optional same-plugin relation on delete with %s", async (machineCase) => {
         const accountId = "account-collection-nullify-relation";
-        const { projectRef, taskRef, taskIndexState } = await seedReadyNullifyRelationCollectionAccount(accountId);
+        const withMachine = machineCase !== "no Machine";
+        const [project, task] = NULLIFY_RELATION_COLLECTION_MANIFEST.contributes.accountCollections;
+        const machine = HOST_MACHINE_RELATION_COLLECTION_MANIFEST.contributes.accountCollections[0].relations[0];
+        const manifest = withMachine ? {
+            ...NULLIFY_RELATION_COLLECTION_MANIFEST,
+            contributes: { accountCollections: [project, {
+                ...task,
+                schema: {
+                    ...task.schema,
+                    properties: { ...task.schema.properties, "machine-id": { type: "string", maxLength: 256 } },
+                    required: [...task.schema.required, "machine-id"],
+                },
+                serverReadable: [...task.serverReadable, "machine-id"],
+                relations: [...task.relations, machine],
+            }] },
+        } as const : NULLIFY_RELATION_COLLECTION_MANIFEST;
+        const { projectRef, taskRef, taskIndexState } = await seedReadyNullifyRelationCollectionAccount(accountId, manifest);
+        if (withMachine) {
+            await db.machine.create({ data: { id: "task-machine", accountId, metadata: "{}" } });
+        }
 
         await withPluginDataApp(async (app) => {
             const headers = {
@@ -7421,11 +7579,23 @@ describe("plugin collection UI query route", () => {
                         expectedRevision: "absent",
                         expectedAbsenceEpoch: 0,
                         content: { t: "plain", v: {} },
-                        projection: { id: "task-a", title: "Task A", "project-id": "project-a" },
+                        projection: {
+                            id: "task-a",
+                            title: "Task A",
+                            "project-id": "project-a",
+                            ...(withMachine ? { "machine-id": "task-machine" } : {}),
+                        },
                     }],
                 },
             })).resolves.toMatchObject({ statusCode: 200 });
 
+            if (machineCase === "mismatched Machine") {
+                // A stored projection whose Machine differs from its admitted edge must not create a new edge.
+                await db.pluginCollectionRelation.updateMany({
+                    where: { accountId, sourceRowId: "task-a", relationId: "machine", deletedAt: null },
+                    data: { targetRowId: "other-machine" },
+                });
+            }
             const deleted = await app.inject({
                 method: "POST",
                 url: "/v1/plugins/data/mutate",
@@ -7444,13 +7614,25 @@ describe("plugin collection UI query route", () => {
                     }],
                 },
             });
-            expect(deleted.statusCode).toBe(200);
+            if (machineCase === "mismatched Machine") {
+                expect(deleted.statusCode).toBe(409);
+                expect(deleted.json()).toEqual({ error: "collection_relation_unavailable" });
+                return;
+            }
+            expect({ statusCode: deleted.statusCode, body: deleted.json() }).toMatchObject({ statusCode: 200 });
             expect(deleted.json()).toEqual({
                 status: "updated",
                 results: [{ rowId: "project-a", revision: 2, deleted: true }],
                 changeCursor: 4,
             });
         });
+
+        if (machineCase === "mismatched Machine") {
+            await expect(db.pluginCollectionRow.count({
+                where: { accountId, rowId: { in: ["project-a", "task-a"] }, revision: 1, deletedAt: null },
+            })).resolves.toBe(2);
+            return;
+        }
 
         await expect(db.pluginCollectionRow.findUniqueOrThrow({
             where: {
@@ -7472,18 +7654,24 @@ describe("plugin collection UI query route", () => {
             revision: 2,
             projections: [
                 { typedEncodedValue: "\"task-a\"", rowRevision: 2 },
+                ...(withMachine ? [{ typedEncodedValue: '"task-machine"', rowRevision: 2 }] : []),
                 { typedEncodedValue: "null", rowRevision: 2 },
                 { typedEncodedValue: "\"Task A\"", rowRevision: 2 },
             ],
         });
-        await expect(db.pluginCollectionRelation.count({
+        await expect(db.pluginCollectionRelation.findMany({
             where: {
                 accountId,
                 sourceCollectionId: "tasks",
                 sourceRowId: "task-a",
                 deletedAt: null,
             },
-        })).resolves.toBe(0);
+            select: { relationId: true, targetRowId: true, sourceRevision: true },
+        })).resolves.toEqual(withMachine ? [{
+            relationId: "machine",
+            targetRowId: "task-machine",
+            sourceRevision: 2,
+        }] : []);
         await expect(db.pluginCollectionIndexEntry.findMany({
             where: { indexStateId: taskIndexState.id },
             select: { encodedSortKey: true, rowId: true, rowRevision: true },

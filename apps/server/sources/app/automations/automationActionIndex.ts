@@ -8,7 +8,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { afterTx, type Tx } from '@/storage/inTx';
 import { emitAutomationUpsert } from './automationChangePublisher';
 
-/** The seed and pushed replacements include shared content only after Workflow read admission. */
+/** The seed includes shared content only after Workflow read admission. A push to another Account leaves it out. */
 export const automationActionIndexSelect = {
     id: true, accountId: true, workflowDefinitionId: true, scopeSessionId: true,
     templateVersion: true, enabled: true, deletedAt: true, updatedAt: true,
@@ -81,7 +81,7 @@ export function projectAutomationActionIndexRows(row: AutomationActionIndexDefin
         if (workflowRevision === undefined) return [];
         if (shared && !canProjectSharedAutomationTriggerSummary(row, configuration)) return [];
         const needsSharedEnvelope = configuration.reachesOthers && row.workflowDefinitionId !== null;
-        const needsOwnEnvelope = !shared && !configuration.reachesOthers;
+        const needsOwnEnvelope = !shared && !needsSharedEnvelope;
         const envelope = (needsSharedEnvelope || needsOwnEnvelope)
             ? readDefinitionEnvelope(trigger.definitionEnvelope) : undefined;
         const sharedDefinitionEnvelope = needsSharedEnvelope

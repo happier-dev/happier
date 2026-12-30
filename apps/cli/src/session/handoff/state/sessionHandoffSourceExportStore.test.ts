@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { createTransferManifestHash } from '@happier-dev/transfers/node';
 import { createBufferTransferPayloadSource } from '@/machines/transfer/transferPayloadSource';
+import { logger } from '@/ui/logger';
 
 import type { SessionHandoffAgentBundle } from '../types';
 import { readSessionHandoffAgentBundleFile } from '../agentBundle/file';
@@ -15,6 +16,51 @@ import { buildStartPendingStatus, invalidRequest, readPersistedPrepareJob } from
 import { createRequesterSessionCredentialCustody, requesterSessionCredentialPath } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 
 describe('sessionHandoffSourceExportStore', () => {
+  it('settles workspace writers and preserves the write failure when cleanup fails', async () => {
+    const activeServerDir = await mkdtemp(join(os.tmpdir(), 'happier-handoff-seed-cleanup-'));
+    const warn = vi.spyOn(logger, 'warnLocalFile');
+    try {
+      const writeFailure = Object.assign(new Error('Workspace file read failed'), { code: 'EIO' });
+      const failedBlobCleaned = Promise.withResolvers<void>();
+      const survivingBlob = Buffer.from('retained workspace bytes');
+      const releases: string[] = [];
+      const store = createSessionHandoffSourceExportStore({ activeServerDir });
+      const result = store.writeWorkspaceSeedFiles({ handoffId: 'failed-seed', transferId: 'envelope', seed: {
+        blobTransferIds: ['failed', 'surviving'],
+        emptyAfterUnreadableSkips: false,
+        payloadSource: { ...createBufferTransferPayloadSource(Buffer.from('{}')), dispose: async () => {
+          releases.push('envelope');
+          throw new Error('Seed staging cleanup failed');
+        } },
+        onDemandScope: {
+          allowTransferId: () => true,
+          maxResolvedTransfers: 2,
+          resolvePayloadSourceOnOpen: async ({ transferId }) => ({
+            kind: 'native', sizeBytes: survivingBlob.length, manifestHash: createTransferManifestHash(survivingBlob),
+            readChunk: async ({ offset, length }) => {
+              if (transferId === 'failed') throw writeFailure;
+              await failedBlobCleaned.promise;
+              return survivingBlob.subarray(offset, offset + length);
+            },
+            dispose: async () => {
+              releases.push(transferId);
+              if (transferId === 'failed') {
+                failedBlobCleaned.resolve();
+                throw new Error('Blob staging cleanup failed');
+              }
+            },
+          }),
+        },
+      } });
+      await expect(result).rejects.toBe(writeFailure);
+      expect(releases).toEqual(['failed', 'surviving', 'envelope']);
+      expect(warn).toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
+      await rm(activeServerDir, { recursive: true, force: true });
+    }
+  });
+
   it('writes a workspace seed whose file bytes are read from another process', async () => {
     const activeServerDir = await mkdtemp(join(os.tmpdir(), 'happier-handoff-native-seed-'));
     try {
@@ -23,6 +69,7 @@ describe('sessionHandoffSourceExportStore', () => {
       const digest = createTransferManifestHash(blob);
       const { files } = await store.writeWorkspaceSeedFiles({ handoffId: 'native-seed', transferId: 'envelope', seed: {
         blobTransferIds: ['blob'],
+        emptyAfterUnreadableSkips: false,
         payloadSource: createBufferTransferPayloadSource(Buffer.from('{}')),
         onDemandScope: {
           allowTransferId: transferId => transferId === 'blob',

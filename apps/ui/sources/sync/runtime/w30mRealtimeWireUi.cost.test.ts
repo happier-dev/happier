@@ -72,9 +72,6 @@ describe('W30-M UI realtime WebSocket / KV dispatch / ApiSocket / coalescer cost
                     credentials,
                     cursor: i,
                     shouldContinue: () => true,
-                    applyTodoSocketUpdates: async () => {},
-                    invalidateTodosSync: () => {},
-                    log: { log: () => {} },
                 });
             }
         } finally {
@@ -121,15 +118,16 @@ describe('W30-M UI realtime WebSocket / KV dispatch / ApiSocket / coalescer cost
     it('U3: SessionMessageApplyCoalescer evaluates shouldContinue once per message on flush and once per batch on immediate apply', () => {
         const applied: NormalizedMessage[][] = [];
         const durableApplied: NormalizedMessage[][] = [];
-        let scheduled: (() => void) | null = null;
+        const scheduled: { current: (() => void) | null } = { current: null };
         const coalescer = createSessionMessageApplyCoalescer({
             getConfig: () => ({ enabled: true, windowMs: 16, maxBatchSize: 100 }),
             applyBatch: (_sid, msgs) => { applied.push(msgs); },
             frame: {
                 schedule: (cb) => {
-                    scheduled = cb;
-                    return () => { scheduled = null; };
+                    scheduled.current = cb;
+                    return () => { scheduled.current = null; };
                 },
+                flushNow: () => { scheduled.current?.(); },
             },
         });
 
@@ -159,8 +157,8 @@ describe('W30-M UI realtime WebSocket / KV dispatch / ApiSocket / coalescer cost
         durableApplied.length = 0;
 
         coalescer.enqueue('sess-1', messages, { shouldContinue, callbacks });
-        expect(scheduled).not.toBeNull();
-        scheduled?.();
+        expect(scheduled.current).not.toBeNull();
+        scheduled.current?.();
 
         expect(applied).toHaveLength(1);
         expect(applied[0]).toHaveLength(50);

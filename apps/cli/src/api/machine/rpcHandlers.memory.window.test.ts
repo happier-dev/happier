@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { MemoryWindowV1Schema } from '@happier-dev/protocol/memory/memoryWindow';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import type { StoredCredentials } from '@/persistence';
 import type { MemoryWorkerHandle } from '@/daemon/memory/memoryWorker';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
-import type { RpcHandlerManager } from '../rpc/RpcHandlerManager';
+import type { AgentExternalSessionsTranscriptPage } from '@happier-dev/plugin-sdk/sessions/external';
+import { RpcHandlerManager } from '../rpc/RpcHandlerManager';
 
 const readStoredCredentialsMock = vi.fn<() => Promise<StoredCredentials | null>>();
 const fetchSessionByIdMock = vi.fn();
@@ -38,47 +40,8 @@ describe('rpcHandlers.memory (window retrieval)', () => {
     vi.clearAllMocks();
   });
 
-  it('passes the configured content policy into citation windows', async () => {
-    readStoredCredentialsMock.mockResolvedValue({
-      token: 'token-memory-window',
-      encryption: null,
-    });
-    fetchSessionByIdMock.mockResolvedValue(
-      createSessionRecordFixture({
-        id: 'sess-memory-window',
-        active: true,
-        activeAt: 1,
-        metadata: '{}',
-        encryptionMode: 'plain',
-      }),
-    );
-    fetchEncryptedTranscriptMessagesPageMock.mockResolvedValue({
-      hasMore: false,
-      nextBeforeSeq: null,
-      nextAfterSeq: null,
-      messages: [
-        {
-          seq: 1,
-          createdAt: 1000,
-          messageRole: 'agent',
-          content: {
-            t: 'plain' as const,
-            v: {
-              role: 'agent',
-              content: { type: 'codex', data: { type: 'reasoning', message: 'handler reasoning sentinel' } },
-            },
-          },
-        },
-      ],
-    });
-
-    const handlers = new Map<string, (raw: unknown, context?: Readonly<{ signal: AbortSignal }>) => Promise<unknown>>();
-    const rpcHandlerManager = {
-      registerHandler: (method: string, handler: (params: unknown, context?: Readonly<{ signal: AbortSignal }>) => Promise<unknown>) => {
-        handlers.set(method, handler);
-      },
-    } as unknown as RpcHandlerManager; // Test boundary: this registration helper only reads registerHandler.
-    const memoryWorker: MemoryWorkerHandle = {
+  function createMemoryWorker(): MemoryWorkerHandle {
+    return {
       stop: () => {},
       waitForReady: async () => {},
       reloadSettings: async () => {},
@@ -181,8 +144,50 @@ describe('rpcHandlers.memory (window retrieval)', () => {
       getTier1DbPath: () => null,
       getDeepDbPath: () => null,
     };
+  }
 
-    registerMachineMemoryRpcHandlers({ rpcHandlerManager, memoryWorker });
+  it('passes the configured content policy into citation windows', async () => {
+    readStoredCredentialsMock.mockResolvedValue({
+      token: 'token-memory-window',
+      encryption: null,
+    });
+    fetchSessionByIdMock.mockResolvedValue(
+      createSessionRecordFixture({
+        id: 'sess-memory-window',
+        active: true,
+        activeAt: 1,
+        metadata: '{}',
+        encryptionMode: 'plain',
+      }),
+    );
+    fetchEncryptedTranscriptMessagesPageMock.mockResolvedValue({
+      hasMore: false,
+      nextBeforeSeq: null,
+      nextAfterSeq: null,
+      messages: [
+        {
+          seq: 1,
+          createdAt: 1000,
+          messageRole: 'agent',
+          content: {
+            t: 'plain' as const,
+            v: {
+              role: 'agent',
+              content: { type: 'codex', data: { type: 'reasoning', message: 'handler reasoning sentinel' } },
+            },
+          },
+        },
+      ],
+    });
+
+    const handlers = new Map<string, (raw: unknown, context?: Readonly<{ signal: AbortSignal }>) => Promise<unknown>>();
+    const rpcHandlerManager = {
+      registerHandler: (method: string, handler: (params: unknown, context?: Readonly<{ signal: AbortSignal }>) => Promise<unknown>) => {
+        handlers.set(method, handler);
+      },
+    } as unknown as RpcHandlerManager; // Test boundary: this registration helper only reads registerHandler.
+
+    registerMachineMemoryRpcHandlers({ rpcHandlerManager, memoryWorker: createMemoryWorker() });
 
     const handler = handlers.get(RPC_METHODS.DAEMON_MEMORY_GET_WINDOW);
     expect(handler).toBeTruthy();
@@ -199,5 +204,101 @@ describe('rpcHandlers.memory (window retrieval)', () => {
     expect(window.snippets).toHaveLength(1);
     expect(window.snippets[0]!.text).toContain('handler reasoning sentinel');
     expect(fetchSessionByIdMock).toHaveBeenCalledWith(expect.objectContaining({ signal: controller.signal }));
+  });
+
+  it('uses the Deep tool-output setting for Session citation windows', async () => {
+    const sessionId = 'sess-deep-citation';
+    const output = 'distinctive inline result';
+    readStoredCredentialsMock.mockResolvedValue({ token: 'token-memory-window', encryption: null });
+    fetchSessionByIdMock.mockResolvedValue(createSessionRecordFixture({
+      id: sessionId, active: true, activeAt: 1, metadata: '{}', encryptionMode: 'plain',
+    }));
+    fetchEncryptedTranscriptMessagesPageMock.mockResolvedValue({
+      hasMore: false,
+      nextBeforeSeq: null,
+      nextAfterSeq: null,
+      messages: [
+        {
+          seq: 1, createdAt: 1_000, messageRole: 'user',
+          content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'ordinary context' } } },
+        },
+        {
+          seq: 2, createdAt: 2_000, messageRole: 'agent',
+          content: { t: 'plain', v: {
+            role: 'agent',
+            content: { type: 'acp', agentId: 'codex', data: { type: 'tool-result', callId: 'call-1', output } },
+          } },
+        },
+      ],
+    });
+
+    const worker = createMemoryWorker();
+    const settings = worker.getSettings();
+    let indexMode: 'hints' | 'deep' = 'hints';
+    const manager = new RpcHandlerManager({ scopePrefix: 'machine_1', encryptionMode: 'plain', logger: () => {} });
+    registerMachineMemoryRpcHandlers({
+      rpcHandlerManager: manager,
+      memoryWorker: {
+        ...worker,
+        getSettings: () => ({
+          ...settings, indexMode, deep: { ...settings.deep, includeToolOutput: true },
+        }),
+      },
+    });
+    const readWindow = async () => MemoryWindowV1Schema.parse(await manager.handleRequest({
+      method: `machine_1:${RPC_METHODS.DAEMON_MEMORY_GET_WINDOW}`,
+      params: { v: 1, sessionId, seqFrom: 1, seqTo: 2 },
+    })).snippets[0]?.text;
+
+    const hints = await readWindow();
+    expect(hints).toContain('ordinary context');
+    expect(hints).not.toContain(output);
+
+    indexMode = 'deep';
+    const deep = await readWindow();
+    expect(deep).toContain(output);
+  });
+
+  it.each(['implicit', 'explicit'] as const)('retains newer messages across short native pages when the open is %s', async (opening) => {
+    const source = { type: 'external_transcript', agentId: 'pi', sourceKey: 'local', nativeSessionId: 'native' } as const;
+    const item = (createdAtMs: number) => ({
+      id: String(createdAtMs),
+      createdAtMs,
+      raw: { role: 'user', content: { type: 'text', text: `Message ${createdAtMs}` } },
+    } as const);
+    // The native reader returns each page oldest-first and pages toward older history.
+    const pages = new Map<string | undefined, AgentExternalSessionsTranscriptPage>([
+      [undefined, { items: [item(6), item(7)], nextCursor: 'sidechain', hasMore: true }],
+      ['sidechain', { items: [{ ...item(5), id: 'hidden', sidechainId: 'side-thread' }], nextCursor: 'middle', hasMore: true }],
+      ['middle', { items: [item(4), item(5)], nextCursor: 'target', hasMore: true }],
+      ['target', { items: [item(1), item(2), item(3)], nextCursor: null, hasMore: false }],
+    ]);
+    const worker = createMemoryWorker();
+    const settings = worker.getSettings();
+    const manager = new RpcHandlerManager({ scopePrefix: 'machine_1', encryptionMode: 'plain', logger: () => {} });
+    registerMachineMemoryRpcHandlers({
+      rpcHandlerManager: manager,
+      memoryWorker: {
+        ...worker,
+        getSettings: () => ({
+          ...settings,
+          conversationSearch: {
+            ...settings.conversationSearch,
+            indexExternal: { ...settings.conversationSearch.indexExternal, enabled: true, agents: [source.agentId] },
+          },
+          hints: { ...settings.hints, paddingMessagesOnVerify: 4 },
+        }),
+        readExternalTranscriptPage: async ({ cursor }) => pages.get(cursor) ?? null,
+      },
+    });
+
+    const window = MemoryWindowV1Schema.parse(await manager.handleRequest({
+      method: `machine_1:${RPC_METHODS.DAEMON_MEMORY_GET_WINDOW}`,
+      params: { v: 1, source, sourceItemId: '2', ...(opening === 'explicit' ? { cursor: 'target' } : {}) },
+    }));
+
+    expect(window.externalSnippets?.map(({ sourceItemId, text }) => [sourceItemId, text])).toEqual(
+      [1, 2, 3, 4, 5, 6].map((id) => [String(id), `User: Message ${id}`]),
+    );
   });
 });

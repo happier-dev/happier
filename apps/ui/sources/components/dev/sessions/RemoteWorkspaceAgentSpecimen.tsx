@@ -1,24 +1,34 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { AgentInput } from '@/components/sessions/agentInput/AgentInput';
 import { SessionIsolationOutcomeLine } from '@/components/sessions/new/placement/SessionIsolationOutcomeLine';
 import { formatSessionPlaceChipLabel, SessionPlaceChipView } from '@/components/sessions/shell/view/SessionHeaderSandboxChip';
 import type { RemoteWorkspaceOutcomeProps } from '@/components/sessions/new/placement/remoteWorkspacePlacementPresentation';
+import { describeAgentPlaceRefusal, resolveSessionTargetPlace } from '@/components/sessions/new/placement/sessionTargetPlace';
+import { proposeMachineIsolationOutcome } from '@/sync/domains/machines/machineIsolationPolicy';
 import { describeSessionIsolationOutcome } from '@/components/sessions/new/placement/sessionIsolationOutcome';
 import { resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { t } from '@/text';
 
 export type RemoteWorkspaceAgentSpecimenScene =
-    | 'workspace' | 'controller' | 'ssh' | 'offline' | 'refusal' | 'long' | 'unavailable' | 'chip';
+    | 'workspace' | 'controller' | 'ssh' | 'offline' | 'refusal' | 'long' | 'unavailable' | 'chip' | 'copy-sandbox' | 'copy-shared';
 
 const noop = () => {};
 const noSuggestions = async () => [];
 const noKinds = [] as const;
 const UNSET = { status: 'ready', source: 'default', metadataVersion: 1, policy: { configuredSandboxes: {}, workKinds: {
     sessions: { kind: 'directly' }, botsChannels: { kind: 'directly' }, automationsWorkflows: { kind: 'directly' } } } } as const;
+const SANDBOX = {
+    ...UNSET, source: 'stored', policy: {
+        configuredSandboxes: {
+            node: { provisioner: { pluginId: 'happier.machine.docker-sandboxes', localId: 'docker-sandboxes' }, presetId: 'node-22' },
+        },
+        workKinds: { ...UNSET.policy.workKinds, sessions: { kind: 'sandbox', configuredSandboxId: 'node', lifecycle: 'fresh' } },
+    },
+} as const;
 const CODER: Omit<RemoteWorkspaceOutcomeProps, 'agent' | 'onSelectAgent'> = {
     workspaceName: 'api-dev', controllerName: 'nl3', rootPath: '/home/coder/api', providerTitle: 'Coder',
     providerPluginId: 'happier.machine.coder', isSsh: false, providerGlyph: 'terminal', placement: 'in_place', copyOptionId: null,
@@ -31,14 +41,22 @@ const SSH: typeof CODER = { ...CODER, workspaceName: 'gpu-box', rootPath: '~/tra
 
 /** Real composer, outcome line and refusal presenter for #890's "Run the agent" (lab remote-ws-agent-1209). No RPC. */
 export function RemoteWorkspaceAgentSpecimen({ scene }: Readonly<{ scene: RemoteWorkspaceAgentSpecimenScene }>) {
+    const { theme } = useUnistyles();
     const [agent, setAgent] = React.useState<'workspace' | 'controller'>(
         scene === 'workspace' || scene === 'unavailable' ? 'workspace' : 'controller');
     const remoteWorkspace = React.useMemo<RemoteWorkspaceOutcomeProps>(() => ({
         ...(scene === 'ssh' ? SSH : scene === 'long' ? LONG : CODER),
+        ...(scene === 'copy-sandbox' || scene === 'copy-shared' ? { placement: 'copy', copyOptionId: 'copy_once' } : {}),
         agent, controllerAgent: scene === 'unavailable' ? 'unavailable' : 'available', onSelectAgent: setAgent,
     }), [agent, scene]);
-    const outcome = describeSessionIsolationOutcome({ machineName: 'nl3', snapshot: UNSET, remoteWorkspace,
-        offline: scene === 'offline' });
+    const snapshot = scene === 'copy-sandbox' ? SANDBOX : UNSET;
+    const isolation = proposeMachineIsolationOutcome(snapshot, 'sessions');
+    const outcome = describeSessionIsolationOutcome({ machineName: 'nl3', snapshot, outcome: isolation, remoteWorkspace,
+        offline: scene === 'offline', sharedMachine: scene === 'copy-shared' ? { owner: 'Sam', machine: 'nl3' } : undefined });
+    const refusal = scene === 'copy-sandbox' ? describeAgentPlaceRefusal(
+        { title: 'Local Agent', runsInSessionTarget: false },
+        resolveSessionTargetPlace({ startsElsewhere: false, isolation, remoteWorkspace }),
+    ) : null;
     const send = React.useCallback(() => {
         const result = { type: 'error', code: 'spawn_failed', retryable: false, launchError: { kind: 'launch_error',
             code: 'controller_workspace_agent_unavailable', message: 'Controller Agent workspace tools are unavailable' } } as const;
@@ -49,7 +67,9 @@ export function RemoteWorkspaceAgentSpecimen({ scene }: Readonly<{ scene: Remote
     return <View style={styles.root}><View style={styles.composer}>
         <AgentInput autocompleteKinds={noKinds} autocompleteSuggestions={noSuggestions} voiceAffordance="none" engineControls="none"
             value="Fix the flaky token refresh test in internal/auth" placeholder={t('newSession.title')} onChangeText={noop}
-            onSend={send} submitAccessibilityLabel={t('common.start')} />
+            onSend={send} submitAccessibilityLabel={t('common.start')} disabled={Boolean(refusal)}
+            connectionStatus={refusal ? { text: refusal, color: theme.colors.text.secondary,
+                dotColor: theme.colors.text.secondary, wrapText: true } : undefined} />
         <SessionIsolationOutcomeLine serverId={null} outcome={outcome} reserveSpace />
     </View></View>;
 }

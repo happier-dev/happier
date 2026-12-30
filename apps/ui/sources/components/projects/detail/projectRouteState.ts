@@ -30,12 +30,14 @@ import {
 } from '@/components/workspaceCockpit/project/projectCockpitState';
 import { buildPluginProjectPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
 
-export type ProjectFileRouteTarget = Extract<SessionPaneUrlDetailsTarget, { kind: 'file' }>;
-type ProjectInitialResource = Extract<SessionPaneUrlDetailsTarget, { kind: 'file' | 'commit' | 'terminal' }>;
+export const PROJECT_FILE_BACK_TO_ROUTE_PARAM = '__projectFileBackTo';
 
-export function readProjectTerminalRouteTarget(params: Readonly<Record<string, unknown>>) {
+export type ProjectFileRouteTarget = Extract<SessionPaneUrlDetailsTarget, { kind: 'file' }>;
+type ProjectInitialResource = Extract<SessionPaneUrlDetailsTarget, { kind: 'file' | 'commit' | 'terminal' | 'scmStash' }>;
+
+export function readProjectPaneRouteTarget(params: Readonly<Record<string, unknown>>) {
     const details = parseSessionPaneUrlState(params)?.details;
-    return details?.kind === 'terminal' ? details : null;
+    return details?.kind === 'terminal' || details?.kind === 'scmStash' ? details : null;
 }
 export type ProjectRouteHref = ReturnType<typeof resolveProjectRoutePathForSurface>
     | `/projects/${string}/plugins/${string}/${string}`;
@@ -55,6 +57,10 @@ export function readProjectRouteCompanion(params: Readonly<Record<string, string
         try { value = JSON.parse(readProjectRouteStringParam(params.rightDestination) ?? 'null'); }
         catch { return null; }
     }
+    return parseProjectRouteCompanion(value);
+}
+
+function parseProjectRouteCompanion(value: unknown): PluginUiNewSessionSeedOriginV1['companion'] | null {
     const parsed = PluginUiNewSessionSeedOriginV1Schema.shape.companion.safeParse(value);
     return parsed.success ? parsed.data ?? null : null;
 }
@@ -262,17 +268,19 @@ export function normalizeProjectDetailsSourceSurface(value: unknown): ProjectDet
 export function serializeProjectInitialResource(resource: ProjectInitialResource | null,
     previousResource?: ProjectInitialResource | null): Record<string, string | undefined> {
     const params: Record<string, string | undefined> = { initialFile: undefined, initialCommit: undefined,
-        fileView: undefined, fileViewer: undefined, blame: undefined, fileOpenAs: undefined };
+        rootPath: undefined, fileView: undefined, fileViewer: undefined, filePosition: undefined, blame: undefined, fileOpenAs: undefined };
     for (const key of FILE_TARGET_ANCHOR_PARAM_KEYS) params[key] = undefined;
     // A standalone comparisonId is Project context. Only a parsed file comparison owns
     // these selector fields; let its canonical serializer name what must be withdrawn.
     if (previousResource?.kind === 'file' && previousResource.changes) {
         for (const key of Object.keys(serializeScmReviewTarget({ comparison: previousResource.changes }))) params[key] = undefined;
     }
-    if (previousResource?.kind === 'terminal') {
+    if (previousResource?.kind === 'terminal' || previousResource?.kind === 'scmStash') {
         for (const key of Object.keys(serializeSessionPaneUrlState({ details: previousResource }))) params[key] = undefined;
     }
-    if (resource?.kind === 'terminal') Object.assign(params, serializeSessionPaneUrlState({ details: resource }));
+    if (resource?.kind === 'terminal' || resource?.kind === 'scmStash') {
+        Object.assign(params, serializeSessionPaneUrlState({ details: resource }));
+    }
     if (resource?.kind === 'commit') params.initialCommit = resource.sha;
     if (resource?.kind === 'file') {
         params.initialFile = resource.path;
@@ -339,7 +347,7 @@ export function buildProjectRouteHref(input: Readonly<{
         Object.assign(resourceParams, serializeSessionPaneUrlState(input.details ? { details: input.details } : {}));
     }
     if (input.initialResource !== undefined && input.details === undefined) {
-        for (const [key, value] of Object.entries(serializeProjectInitialResource(input.initialResource, readProjectTerminalRouteTarget(input.routeParams ?? {}) ?? readProjectFileRouteTarget(input.routeParams ?? {})))) {
+        for (const [key, value] of Object.entries(serializeProjectInitialResource(input.initialResource, readProjectPaneRouteTarget(input.routeParams ?? {}) ?? readProjectFileRouteTarget(input.routeParams ?? {})))) {
             if (value === undefined) delete routeParams[key];
             else resourceParams[key] = value;
         }
@@ -432,7 +440,7 @@ export function buildProjectNewSessionOrigin(input: Readonly<{
     const resource = input.resource === undefined
         ? readProjectFileRouteTarget(routeParams) ?? (initialCommit ? { kind: 'commit' as const, sha: initialCommit } : null)
         : input.resource;
-    const companion = input.companion === undefined ? readProjectRouteCompanion(routeParams) : input.companion;
+    const companion = input.companion === undefined ? readProjectRouteCompanion(routeParams) : parseProjectRouteCompanion(input.companion);
     const parsed = PluginUiNewSessionSeedOriginV1Schema.safeParse({
         kind: 'project', purpose: 'session', accountId: input.scope.accountId, workspace: input.workspace, page: input.page,
         ...(surface ? { surface } : {}), ...(codeLocation ? { codeLocation } : {}),

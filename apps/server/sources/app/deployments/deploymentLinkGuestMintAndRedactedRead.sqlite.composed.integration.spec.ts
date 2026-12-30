@@ -1,3 +1,9 @@
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -7,6 +13,7 @@ import tweetnacl from 'tweetnacl';
 import {
     CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
     ExternalActionExecutionAuthorizationV1Schema,
+    computeContentPublicKeyFingerprint,
     computeExternalActionRequestEnvelopeDigestV1,
     openEncryptedDataKeyEnvelopeV1,
     sealEncryptedDataKeyEnvelopeV1,
@@ -28,6 +35,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { auth } from '@/app/auth/auth';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
@@ -112,6 +120,192 @@ describe('Q020 Link-only Guest mint carrier key & redacted Environment reads (re
             ref: { contentArtifactId: artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 },
         };
     }
+
+    it('keeps the active runtime Link reference on the owner’s sealed metadata revision', async () => {
+        const owner = await e2eeAccount();
+        const team = await db.team.create({ data: { name: 'Collector pin' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
+        const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+            serverId, requestKey: crypto.randomUUID(), name: 'Telemetry test',
+        }));
+        if (!source.ok) throw new Error(source.error);
+        const environmentContent = await createDeploymentArtifact(owner, team.id, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
+            DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, 'Environment');
+        const installationId = crypto.randomUUID();
+        const collector = await db.machine.create({ data: {
+            id: crypto.randomUUID(), accountId: owner.id, metadata: 'meta', installationId,
+        } });
+        const environment = await db.deploymentEnvironment.create({ data: {
+            projectSourceId: source.source.id, createdByAccountId: owner.id, protection: 'nonProduction', purpose: 'standard',
+            deployerMode: 'managers', telemetryMachineId: collector.id, ...environmentContent.ref,
+        } });
+        const content = await createDeploymentArtifact(owner, team.id, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
+            DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, 'Runtime');
+        const link = await db.deploymentTargetLink.create({ data: {
+            environmentId: environment.id, createdByAccountId: owner.id, role: 'runtime', sourceKind: 'host',
+            hostTargetId: 'own-server', targetKind: 'ownServer', state: 'deployed', ...content.ref,
+            machines: { create: { machineId: collector.id, installationId, position: 0, state: 'active' } },
+        } });
+        await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: link.id } });
+        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        await withAuthenticatedTestApp(app => {
+            artifactsRoutes(app);
+            registerDeploymentRoutes(app);
+        }, async app => {
+            const headers = { ...protocolHeaders, authorization: `Bearer ${token}` };
+            const url = `/v1/artifacts/${content.id}`;
+            const original = await app.inject({ method: 'GET', url, headers });
+            expect(original.statusCode, original.body).toBe(200);
+            const dataKey = openEncryptedDataKeyEnvelopeV1({
+                envelope: privacyKit.decodeBase64(original.json().dataEncryptionKey), recipientSecretKeyOrSeed: owner.secretKey,
+            });
+            if (!dataKey) throw new Error('The Link owner could not open the Artifact key');
+            const sealedHeader = await sealSessionDataKeyBundleV0({
+                v: 1, kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Runtime',
+            }, dataKey);
+            const saved = await app.inject({ method: 'POST', url, headers, payload: {
+                kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, header: privacyKit.encodeBase64(sealedHeader),
+                expectedMetadataRevision: { headerVersion: 1, bodyVersion: 1 },
+            } });
+            expect(saved.statusCode, saved.body).toBe(200);
+            expect(saved.json()).toMatchObject({ success: true, headerVersion: 2, bodyVersion: 1 });
+            const active = await db.deploymentEnvironment.findUniqueOrThrow({
+                where: { id: environment.id }, include: { runtimeTargetLink: true },
+            });
+            expect(active.runtimeTargetLink).toMatchObject({ id: link.id, contentHeaderVersion: 2, contentBodyVersion: 1 });
+            const readEnvironment = await app.inject({ method: 'GET', headers,
+                url: `/v1/deployments/environments/${environment.id}?serverId=${serverId}&includeArtifacts=true`,
+            });
+            expect(readEnvironment.statusCode, readEnvironment.body).toBe(200);
+            expect(readEnvironment.json()).toMatchObject({ ok: true, artifacts: expect.arrayContaining([
+                expect.objectContaining({ id: content.id, headerVersion: 2, bodyVersion: 1 }),
+            ]) });
+        }, { authentication: 'real' });
+    });
+
+    it.each(['plain', 'e2ee'] as const)('mints exact issue reads for guests of the %s Runtime Link and enforces stored Artifact access', async ownerMode => {
+        const plainAccount = async () => {
+            const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+            return { id: account.id, tokenEpoch: account.tokenEpoch };
+        };
+        const encryptedOwner = ownerMode === 'e2ee' ? await e2eeAccount() : null;
+        const owner = encryptedOwner ?? await plainAccount();
+        const plainGuest = await plainAccount();
+        const encryptedGuest = await e2eeAccount();
+        const stranger = await plainAccount();
+        const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+            serverId, requestKey: crypto.randomUUID(), name: 'Checkout',
+        }));
+        if (!source.ok) throw new Error(source.error);
+        const machineId = crypto.randomUUID();
+        const installationId = crypto.randomUUID();
+        const machineKey = tweetnacl.sign.keyPair().publicKey;
+        await db.machine.create({ data: {
+            id: machineId, accountId: owner.id, metadata: 'meta', installationId, active: true,
+            installationPublicKey: machineKey, installationXWingPublicKey: installationXWingPublicKeyFixture(machineKey),
+        } });
+        const linkKey = tweetnacl.randomBytes(32);
+        const createContent = async (kind: string, storedKind: string) => {
+            const header = { v: 1, kind, title: 'Checkout' };
+            const body = { v: 1, body: '{}' };
+            const encoded = async (record: typeof header | typeof body) => encryptedOwner
+                ? new Uint8Array(await sealSessionDataKeyBundleV0(record, linkKey))
+                : Buffer.from(encodePlainArtifactStoredContent(record), 'base64');
+            const artifact = await db.artifact.create({ data: {
+                id: crypto.randomUUID(), accountId: owner.id, kind: storedKind, header: await encoded(header), body: await encoded(body),
+                dataEncryptionKey: encryptedOwner ? new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+                    purpose: 'artifact', suite: 'legacy', dataKey: linkKey, recipientPublicKey: encryptedOwner.publicKey,
+                    randomBytes: tweetnacl.randomBytes,
+                })) : Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64'),
+                headerVersion: 1, bodyVersion: 1,
+            } });
+            return { contentArtifactId: artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+        };
+        const environmentContent = await createContent(DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1);
+        const environment = await db.deploymentEnvironment.create({ data: {
+            projectSourceId: source.source.id, createdByAccountId: owner.id, protection: 'nonProduction', purpose: 'standard',
+            deployerMode: 'managers', telemetryMachineId: machineId, telemetryExceptionsEnabled: true, ...environmentContent,
+        } });
+        const linkContent = await createContent(DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1);
+        const link = await db.deploymentTargetLink.create({ data: {
+            environmentId: environment.id, createdByAccountId: owner.id, role: 'runtime', sourceKind: 'host',
+            hostTargetId: 'checkout-host', targetKind: 'ownServer', state: 'deployed', ...linkContent,
+            machines: { create: { machineId, installationId, position: 0, state: 'active' } },
+        } });
+        await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: link.id } });
+        const actor = async (account: { id: string; tokenEpoch: number }) => ({
+            ...account, headers: { ...protocolHeaders, authorization: `Bearer ${await auth.createToken(account.id, undefined,
+                { kind: 'account', authority: 'present_user', signIn: 'new' })}` },
+        });
+        const [ownerActor, plain, encrypted, outsider] = await Promise.all([owner, plainGuest, encryptedGuest, stranger].map(actor));
+        await withAuthenticatedTestApp(app => {
+            artifactsRoutes(app);
+            registerExternalActionRoutes(app);
+        }, async app => {
+            const artifactUrl = `/v1/artifacts/${linkContent.contentArtifactId}`;
+            const readLink = (headers: typeof ownerActor.headers) => app.inject({ method: 'GET', url: artifactUrl, headers });
+            const mint = (guest: typeof plain) => {
+                const input = {
+                    action: parseQualifiedPluginActionId(TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1)!,
+                    input: { serverId, environmentId: environment.id, selection: 'exact', issueId: 'issue-1' },
+                };
+                const envelope = sealExternalActionRequestV2({
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                    projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                    binding: { serverIdentityId: serverId, accountId: guest.id,
+                        authentication: { kind: 'account', tokenEpoch: guest.tokenEpoch },
+                        actionId: ACTION_INVOKE_ACTION_ID_V1, requestId: crypto.randomUUID(), target: { kind: 'machine', machineId } },
+                    material: { type: 'dataKey', machineKey: tweetnacl.randomBytes(32) }, input, randomBytes: tweetnacl.randomBytes,
+                });
+                return app.inject({ method: 'POST', url: `/v1/actions/${ACTION_INVOKE_ACTION_ID_V1}/execution-authorization`,
+                    headers: guest.headers, payload: { v: 1, machineId, envelope: { ...envelope, telemetryCollectorCodec: true,
+                        deploymentReadAdmission: projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1, input) } } });
+            };
+            for (const guest of [plain, encrypted]) {
+                await makeShareEligibleForTest(owner.id, guest.id);
+                const grant = await app.inject({ method: 'PUT', url: `${artifactUrl}/access/grants`, headers: ownerActor.headers,
+                    payload: { artifactId: linkContent.contentArtifactId, principal: { kind: 'account', accountId: guest.id }, accessLevel: 'view' } });
+                expect(grant.statusCode, grant.body).toBe(200);
+                const authorization = await mint(guest);
+                expect(authorization.statusCode).toBe(200);
+                expect(ExternalActionExecutionAuthorizationV1Schema.parse(authorization.json()).binding)
+                    .toMatchObject({ accountId: guest.id, custodianAccountId: owner.id, installationId });
+            }
+            expect((await readLink(outsider.headers)).statusCode).toBe(404);
+            expect((await mint(outsider)).statusCode).toBe(403);
+            if (ownerMode === 'e2ee') {
+                const plainRefusal = await readLink(plain.headers);
+                expect(plainRefusal.statusCode).toBe(409);
+                expect(plainRefusal.json()).toMatchObject({ error: 'recipient_key_unavailable', reason: 'plain_account' });
+                const encryptedRefusal = await readLink(encrypted.headers);
+                expect(encryptedRefusal.statusCode).toBe(409);
+                expect(encryptedRefusal.json()).toMatchObject({ error: 'artifact_content_unavailable', reason: 'key_not_held' });
+                // A recipient key that was already delivered is part of the stored Artifact.
+                await db.artifactKeyEnvelope.create({ data: {
+                    artifactId: linkContent.contentArtifactId,
+                    recipientAccountId: encryptedGuest.id,
+                    recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(encryptedGuest.publicKey),
+                    encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+                        purpose: 'artifact', suite: 'legacy', dataKey: linkKey, recipientPublicKey: encryptedGuest.publicKey,
+                        randomBytes: tweetnacl.randomBytes,
+                    })),
+                } });
+            }
+            for (const guest of ownerMode === 'plain' ? [plain, encrypted] : [encrypted]) {
+                const response = await readLink(guest.headers);
+                expect(response.statusCode).toBe(200);
+                const artifact = ArtifactHttpReadV1Schema.parse(response.json());
+                expect(artifact.encryptionMode).toBe(ownerMode);
+                if (ownerMode === 'plain') {
+                    expect(decodePlainArtifactStoredContent(artifact.body)).toMatchObject({ body: '{}' });
+                } else {
+                    expect(openEncryptedDataKeyEnvelopeV1({ envelope: privacyKit.decodeBase64(artifact.dataEncryptionKey),
+                        recipientSecretKeyOrSeed: encryptedGuest.secretKey })).toEqual(linkKey);
+                    expect(decodePlainArtifactStoredContent(artifact.body)).toBeNull();
+                }
+            }
+        }, { authentication: 'real' });
+    });
 
     it('returns the keys of the computer at mint for a Link-only Guest, refuses unauthorized callers opaquely, and marks redacted Environments', async () => {
         const owner = await e2eeAccount();

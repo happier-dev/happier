@@ -43,6 +43,7 @@ export const DatabaseConnectionRefV1Schema = z.strictObject({ ownerAccountId: id
 export const DatabaseConnectionTargetV1Schema = z.extend(DatabaseConnectionRefV1Schema, { kind: z.literal('connection') });
 /** A structural owner reference, never a credential URL or an independent database record. */
 export const DatabaseTargetV1Schema = z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('session_file'), sessionId: id, path: id }),
     DatabaseWorktreeTargetV1Schema, DatabaseDeploymentServiceTargetV1Schema,
     DatabaseManagedDeploymentTargetV1Schema, DatabaseConnectionTargetV1Schema,
 ]);

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -151,5 +151,34 @@ describe('handleImportAccountPetPackage', () => {
       account: { ok: true, pet: { accountPetId: 'pet_account_1' } },
     });
     expect(requests).toHaveLength(1);
+  });
+
+  it('does not add a pet that changed after it was shown for confirmation', async () => {
+    const root = tempRoot();
+    const packagePath = join(root, 'blink');
+    await writePetPackage(packagePath);
+    const { createPetPackageDiscoveryCache } = await import('../discovery/petPackageDiscoveryCache');
+    const { handleValidatePetPackage } = await import('./handleValidatePetPackage');
+    const { handleImportAccountPetPackage } = await import('./handleImportPetPackage');
+    const names: string[] = [];
+    const deps = {
+      discoveryCache: createPetPackageDiscoveryCache(),
+      resolvePetsSyncDecision: async () => petsSyncDecision('enabled'),
+      createAccountPet: async (request: { manifest: { displayName: string } }) => {
+        names.push(request.manifest.displayName);
+        return { ok: false, errorCode: 'internal_error', error: 'The Home is not part of this test' } as const;
+      },
+    };
+    const shown = await handleValidatePetPackage({ packagePath }, deps);
+    if (!shown.ok || !shown.previewHandle) throw new Error('expected a preview');
+    const { sourceKey } = shown.previewHandle;
+    const manifestPath = join(packagePath, 'pet.json');
+    const manifest = await readFile(manifestPath, 'utf8');
+    await writeFile(manifestPath, manifest.replace('"Blink"', '"Another pet"'));
+    await expect(handleImportAccountPetPackage({ sourceKey }, deps)).resolves.toMatchObject({ ok: false, errorCode: 'validation_failed' });
+    expect(names).toEqual([]);
+    await writeFile(manifestPath, manifest);
+    await handleImportAccountPetPackage({ sourceKey }, deps);
+    expect(names).toEqual(['Blink']);
   });
 });

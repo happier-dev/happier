@@ -10,6 +10,7 @@ import {
     type AgentCliRuntimeDescriptor,
 } from '@happier-dev/cli-common/agents';
 
+import type { LatestVersionCheck } from '@/capabilities/deps/managedBinary';
 import { configuration } from '@/configuration';
 import type { RuntimeInstallableAdapter, RuntimeInstallableLaunchCommandResolution } from '../registry';
 
@@ -24,7 +25,7 @@ export function getManagedJavaScriptPackageRuntimeInstallableAdapter(
     // A general installable is another ingress; use the same closed package grammar as plugin declarations.
     if (!PluginManagedDependencyContributionV2Schema.safeParse({ id: 'package', title: descriptor.display.name,
         executable: binaryName, sources: [{ kind: 'managedJavaScriptPackage', installId: descriptor.capabilityId,
-            packageName: source.packageName, version: source.version }] }).success) return null;
+            packageName: source.packageName, version: source.version, dependencyPins: source.dependencyPins }] }).success) return null;
     const packageName = source.packageName;
     const version = source.version;
     const followsStable = version === 'latest';
@@ -33,7 +34,7 @@ export function getManagedJavaScriptPackageRuntimeInstallableAdapter(
     const runtimeSpec: AgentCliRuntimeDescriptor = {
         id: descriptor.key, title: descriptor.display.name, binaryName, sourcePreferenceDefault: 'managed-first',
         managedInstall: { kind: 'managed_package', packageName: followsStable ? packageName : `${packageName}@${version}`, binaryName,
-            packageBinarySetup: { kind: 'npm_package_bin', packageName, version, bin: binaryName } },
+            packageBinarySetup: { kind: 'npm_package_bin', packageName, version, bin: binaryName, dependencyPins: source.dependencyPins } },
         manualInstallKind: 'none', manualInstallRecipes: {}, acceptsJavaScriptFileOverride: false,
     };
     const environment = (env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv => env ?? { ...process.env, HAPPIER_HOME_DIR: configuration.happyHomeDir };
@@ -47,7 +48,7 @@ export function getManagedJavaScriptPackageRuntimeInstallableAdapter(
         if (!command || !isAbsolute(command)) return null;
         const launcher = resolveAgentCliManagedCommandPathForRuntime(runtimeSpec, { processEnv });
         const executable = resolveManagedPackageJavaScriptEntry({
-            workspaceDir: join(dirname(dirname(launcher)), 'workspace'), packageName, version, bin: binaryName,
+            workspaceDir: join(dirname(dirname(launcher)), 'workspace'), packageName, version, bin: binaryName, dependencyPins: source.dependencyPins,
         });
         return executable ? { command, ...executable } : null;
     };
@@ -60,16 +61,23 @@ export function getManagedJavaScriptPackageRuntimeInstallableAdapter(
         async detectCapabilityStatus(params = {}) {
             const installedVersion = resolve(params.env)?.version ?? null;
             const installed = installedVersion !== null;
-            const latest = followsStable && params.includeLatestVersion && (installed || !params.onlyIfInstalled)
-                ? (await fetchAgentCliLatestVersion({
+            let latestVersionCheck: LatestVersionCheck | undefined;
+            if (followsStable && params.includeLatestVersion && (installed || !params.onlyIfInstalled)) {
+                const release = await fetchAgentCliLatestVersion({
                     runtimeSpec, installSource: 'managed', env: environment(params.env),
-                }).catch(() => null))?.latestVersion
-                : undefined;
+                }).catch(() => null);
+                latestVersionCheck = release?.latestVersion
+                    ? { ok: true, latestVersion: release.latestVersion, label: version }
+                    : { ok: false, errorMessage: 'Could not read the latest version from npm.' };
+            }
             // One producer serves managed-dependency readiness and the capability/Tools reader.
-            const availableVersion = followsStable ? latest : installedVersion;
+            const availableVersion = followsStable
+                ? (latestVersionCheck?.ok ? latestVersionCheck.latestVersion : null)
+                : installedVersion;
             return { installed, installedVersion, sourceKind: 'managed_package',
                 ...(installedVersion ? { version: installedVersion } : {}),
-                ...(availableVersion ? { availableVersion } : {}) };
+                ...(availableVersion ? { availableVersion } : {}),
+                ...(latestVersionCheck ? { latestVersionCheck } : {}) };
         },
         async detectLaunchResolution(params = {}) {
             const launch = resolveLaunch(params.env);

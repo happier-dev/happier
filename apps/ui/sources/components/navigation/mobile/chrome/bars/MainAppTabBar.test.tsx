@@ -230,6 +230,8 @@ describe('MainAppTabBar', () => {
     // Owner 11-06: the person puts each destination on the bar or in More; a bar item never moves to
     // More on its own. When the bar holds more than fits, it scrolls sideways, Sessions fixed.
     it('keeps every pinned destination on a bar wider than the phone, reachable by swiping it', async () => {
+        // Icon bar: with names on, only the measured names say what fits (phoneBarLabels.webLayout.real).
+        badgeSettingsState.showLabels = false;
         const { MainAppTabBar } = await import('./MainAppTabBar');
         const pinned = ['search', 'bots', 'friends', 'artifacts'];
         const pressed: string[] = [];

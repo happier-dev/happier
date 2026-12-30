@@ -39,18 +39,21 @@ import {
     type HomeTeamProviderPolicyV1,
     type TeamCreationPolicyV1,
 } from '@happier-dev/protocol/home/governance';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ManagedSessionDefaultsV1 } from '@happier-dev/protocol/teams';
 import type { ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 
 import type { HomeActionFailure as HomeDomainFailure } from '@/sync/ops/home/homeActionOutcome';
+import { editWorkosBrokerPlatform } from '@/sync/ops/workos/workosBrokerAdministration';
 import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import { awaitActionApprovalResult, createActionApprovalContinuation, type ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { invalidateHomeGovernance } from '@/sync/engine/home/governance/homeGovernanceEngine';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { markServerRetentionPolicyChanged } from '@/sync/api/capabilities/serverRetentionPolicyClient';
 import { type HomeActionOutcome } from './homeActionOutcome';
-import { executeHomeGovernanceAction as executeHomeAction, queryHomeGovernanceAction as query, type HomeGovernanceQueryOutcome } from './homeGovernanceActionExecution';
+import { executeHomeGovernanceAction as executeHomeAction, queryHomeGovernanceAction as query, type HomeGovernanceQueryOutcome, type HomeOperatorActionId } from './homeGovernanceActionExecution';
 export type { HomeGovernanceQueryOutcome } from './homeGovernanceActionExecution';
 
 export { classifyHomeActionOutcome as classifyHomeGovernanceActionOutcome } from './homeActionOutcome';
@@ -192,13 +195,16 @@ export async function deleteHomeAccount(params: Readonly<{
     scope: ServerAccountScope;
     accountId: string;
     managedResourceDispositions?: readonly ManagedResourceDispositionV1[];
+    reviewedTeamArtifactIds?: readonly string[];
     signal?: AbortSignal;
     onApprovalPending?: (approval: ActionApprovalRegistration) => void;
 }>): Promise<HomeGovernanceMutationOutcome> {
     const input = { accountId: params.accountId,
+        ...(params.reviewedTeamArtifactIds?.length ? { reviewedTeamArtifactIds: params.reviewedTeamArtifactIds } : {}),
         ...(params.managedResourceDispositions ? { managedResourceDispositions: params.managedResourceDispositions } : {}),
     };
     const execute = () => executeHomeAction({ scope: params.scope, actionId: 'home.accounts.delete', input,
+        ...(params.reviewedTeamArtifactIds?.length ? { approval: 'surface_confirmed' } : {}),
         ...(params.signal ? { signal: params.signal } : {}),
     });
     const outcome = params.onApprovalPending
@@ -449,7 +455,7 @@ export function searchHomeAccounts(params: Readonly<{
  */
 export async function mutateHomeGovernanceForValue<TValue>(params: Readonly<{
     scope: ServerAccountScope;
-    actionId: HomeGovernanceActionIdV1;
+    actionId: HomeOperatorActionId;
     input: unknown;
     parse: (value: unknown) => { success: true; data: TValue } | { success: false };
     /** The asking surface is the confirmation (a flow sheet whose primary names the effect). */
@@ -500,6 +506,7 @@ export function getHomeEmptiness(params: Readonly<{
 export async function setHomeSettings(params: Readonly<{
     scope: ServerAccountScope;
     expectedRevision: number;
+    currentSettings?: HomeSettingsProjectionV1;
     values: Readonly<Record<string, unknown>>;
     secrets?: Readonly<Record<string, HomeSettingSecretWriteV1>>;
     mtlsMappingConfirmation?: string;
@@ -507,15 +514,66 @@ export async function setHomeSettings(params: Readonly<{
     /** Discard: the Home returns every pending restart value to what its server started with. */
     discardPendingRestart?: true;
 }>): Promise<HomeGovernanceValueMutationOutcome<HomeSettingsProjectionV1>> {
-    const outcome = await mutateHomeGovernanceForValue({
+    let { values, secrets, expectedRevision } = params;
+    const workosKey = secrets?.WORKOS_API_KEY;
+    let activated: HomeSettingsProjectionV1 | undefined;
+    if (secrets && workosKey) {
+        let handled: boolean;
+        let settingsFailure: Extract<HomeGovernanceQueryOutcome<HomeSettingsProjectionV1>, { kind: 'failed' }> | undefined;
+        try {
+            handled = await editWorkosBrokerPlatform({
+                scope: params.scope,
+                async readEdit() {
+                    let settings = params.currentSettings;
+                    if (!settings) {
+                        const current = await getHomeSettings({ scope: params.scope });
+                        if (current.kind === 'failed') {
+                            settingsFailure = current;
+                            throw new Error('Home settings unavailable');
+                        }
+                        settings = current.value;
+                    }
+                    const clientId = Object.hasOwn(values, 'WORKOS_CLIENT_ID')
+                        ? values.WORKOS_CLIENT_ID : settings.entries.find(entry => entry.key === 'WORKOS_CLIENT_ID')?.value;
+                    return {
+                        platform: settings.workosBroker,
+                        edit: 'replace' in workosKey
+                            ? { kind: 'save', clientId, apiKey: workosKey.replace }
+                            : { kind: 'remove' },
+                    };
+                },
+            });
+        } catch (error) {
+            if (settingsFailure) return settingsFailure;
+            const failure = parseActionExecuteFailure(error);
+            if (!failure) throw error;
+            return { kind: 'failed', failure: homeDomainFailureFromActionFailure(failure) };
+        }
+        if (handled) {
+            const reread = await getHomeSettings({ scope: params.scope });
+            if (reread.kind === 'failed') return reread;
+            activated = reread.value;
+            expectedRevision = activated.revision;
+            const { WORKOS_CLIENT_ID: _workosClient, ...remainingValues } = values;
+            const { WORKOS_API_KEY: _workosKey, ...remainingSecrets } = secrets;
+            values = remainingValues;
+            secrets = remainingSecrets;
+        }
+    }
+
+    const noRemainingSettings = Object.keys(values).length === 0 && !Object.keys(secrets ?? {}).length
+        && !params.mtlsMappingConfirmation && !params.mtlsMappingCursor && !params.discardPendingRestart;
+    const outcome = activated && noRemainingSettings
+        ? { kind: 'succeeded' as const, value: activated }
+        : await mutateHomeGovernanceForValue({
         scope: params.scope,
         actionId: 'home.settings.set',
         input: {
-            expectedRevision: params.expectedRevision,
-            values: params.values,
+            expectedRevision,
+            values,
             ...(params.mtlsMappingConfirmation === undefined ? {} : { mtlsMappingConfirmation: params.mtlsMappingConfirmation }),
             ...(params.mtlsMappingCursor === undefined ? {} : { mtlsMappingCursor: params.mtlsMappingCursor }),
-            ...(params.secrets && Object.keys(params.secrets).length > 0 ? { secrets: params.secrets } : {}),
+            ...(secrets && Object.keys(secrets).length > 0 ? { secrets } : {}),
             ...(params.discardPendingRestart ? { discardPendingRestart: true as const } : {}),
         },
         parse: (value) => HomeSettingsProjectionV1Schema.safeParse(value),
@@ -526,6 +584,7 @@ export async function setHomeSettings(params: Readonly<{
         fireAndForget(getServerFeaturesSnapshot({ serverId: params.scope.serverId, force: true }), {
             tag: 'homeGovernanceOperations.refreshSettingsFeatures',
         });
+        markServerRetentionPolicyChanged(params.scope.serverId);
     }
     return outcome;
 }
@@ -549,12 +608,14 @@ export function testHomeMtls(params: Readonly<{
     });
 }
 
-/** The key and reason of a `home_settings_invalid` refusal, or `null` for any other failure. */
+/** What a `home_settings_invalid` refusal says, with the Home's own words when it gives any; `null` for any other failure. */
 export function readHomeSettingsInvalidFailure(
     failure: HomeDomainFailure,
-): Readonly<{ key: string; reason: HomeSettingsInvalidReasonV1 }> | null {
+): Readonly<{ key: string; reason: HomeSettingsInvalidReasonV1; message?: string }> | null {
     const parsed = HomeSettingsInvalidErrorV1Schema.safeParse(failure.details);
-    return parsed.success ? Object.freeze({ key: parsed.data.key, reason: parsed.data.reason }) : null;
+    if (!parsed.success) return null;
+    const { error: _error, ...refusal } = parsed.data;
+    return Object.freeze(refusal);
 }
 
 /** Whether this Home can send mail: a configured transport and a link a mail can carry. */

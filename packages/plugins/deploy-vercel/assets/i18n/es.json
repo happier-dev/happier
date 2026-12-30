@@ -40,7 +40,7 @@
   "plugins.deployVercel.text.linkThisVercelProjectQuestion": "¿Vincular este proyecto de Vercel?",
   "plugins.deployVercel.text.readTheSelectedVercelRuntimeLogs": "Leer los registros de ejecución seleccionados de Vercel",
   "plugins.deployVercel.text.uploadTheReviewedVercelSource": "Subir el código fuente revisado a Vercel",
-  "plugins.deployVercel.text.uploadThisReviewedCommitToVercelQuestion": "¿Subir esta confirmación revisada a Vercel?",
+  "plugins.deployVercel.text.uploadThisReviewedCommitToVercelQuestion": "¿Subir este código fuente revisado a Vercel?",
   "plugins.deployVercel.text.readVercelVariableMetadata": "Leer metadatos de variables de Vercel",
   "plugins.deployVercel.text.synchronizeTheReviewedVercelVariables": "Sincronizar las variables revisadas de Vercel",
   "plugins.deployVercel.text.saveTheseVariablesToVercelQuestion": "¿Guardar estas variables en Vercel?",

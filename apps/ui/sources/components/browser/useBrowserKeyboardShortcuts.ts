@@ -27,15 +27,15 @@ export type BrowserKeyboardShortcutLabels = Partial<Record<BrowserKeyboardComman
  * matching guest chord returns to the same dispatcher, including from a guest field; unrelated
  * keys remain with the guest. There is no independent guest shortcut registry.
  *
- * A shortcut is registered ONLY while the active engine can actually fulfil it (the same
- * capability truth the toolbar buttons use). An engine with no history producer never claims
+ * The shell offers address focus when its field is mounted and editable. Engine shortcuts
+ * use the same capability facts as the toolbar. An engine with no history producer never claims
  * Back/Forward, so the key falls through to whatever else wants it instead of dead-ending.
  */
 export function useBrowserKeyboardShortcuts(input: Readonly<{
     model: BrowserToolbarModel;
     /** Whether a key event came from inside this Browser (its page or chrome): only then does Escape stop a load. */
     containsTarget: (target: unknown) => boolean;
-    onFocusAddress: () => void;
+    onFocusAddress?: () => void;
     onBack: () => void;
     onForward: () => void;
     onReload: () => void;
@@ -50,11 +50,10 @@ export function useBrowserKeyboardShortcuts(input: Readonly<{
 
     const handlers = React.useMemo<KeyboardShortcutHandlers>(() => {
         const next: KeyboardShortcutHandlers = {};
-        if (model.canNavigate) next['browser.address.focus'] = onFocusAddress;
+        if (onFocusAddress) next['browser.address.focus'] = onFocusAddress;
         if (model.canReload) next['browser.reload'] = onReload;
         return next;
     }, [
-        model.canNavigate,
         model.canReload,
         onFocusAddress,
         onReload,

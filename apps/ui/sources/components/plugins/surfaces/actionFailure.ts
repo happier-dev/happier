@@ -1,7 +1,8 @@
+import { PERSONAL_ACCOUNT_SHARE_NOT_RETAINABLE } from '@happier-dev/protocol/plugins/actions/v2';
 import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { isPluginError, PluginError, readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
 import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
-import { parseActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteResult, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteResult, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
     PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE,
     PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE,
@@ -147,17 +148,29 @@ export function actionDeclinedFailure(code: string, author?: FailureMetadata): F
         ? createPluginSurfaceActionFailure('denied', code, author) : null;
 }
 
-/** Unknown mutations retain indeterminate effects; declared reads allow manual retry. */
+/** A lost reply leaves writes unsettled and a declared read safely retryable. */
 export function actionOutcomeUnknownFailure(
     code: string,
     declaration: ActionEffectDeclaration | boolean,
     input: unknown,
     author?: FailureMetadata,
 ): Failure | null {
-    return code === PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE
-        ? createPluginSurfaceActionFailure('timeout', 'plugin_ui_action_outcome_unknown',
-            { ...author, layer: 'transport', phase: 'settlement', retryable: typeof declaration === 'boolean' ? declaration
-                : pluginActionDeclarationIsReadOnlyForInput(declaration.accountActionDeclaration ?? declaration, input) }) : null;
+    if (!isActionOutcomeUnknownErrorCodeV1(code)) return null;
+    const readOnly = typeof declaration === 'boolean' ? declaration
+        : pluginActionDeclarationIsReadOnlyForInput(declaration.accountActionDeclaration ?? declaration, input);
+    if (readOnly) {
+        const failedRead = 'plugin_ui_action_read_failed';
+        return createPluginSurfaceActionFailure(failedRead, failedRead, {
+            message: t('ui.pluginUi.actionReadFailed'),
+            retryable: true,
+            requestId: author?.requestId,
+            failureCause: author?.failureCause,
+            automationNotices: author?.automationNotices,
+        });
+    }
+    if (author?.failureCause || code !== PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE) return null;
+    return createPluginSurfaceActionFailure('timeout', 'plugin_ui_action_outcome_unknown',
+        { ...author, layer: 'transport', phase: 'settlement', retryable: false });
 }
 
 const PLUGIN_SURFACE_CONTRIBUTED_ACTION_UNAVAILABLE_CODE = 'plugin_surface_contributed_action_unavailable';
@@ -225,13 +238,15 @@ export function projectClientActionInvocationFailure(
     declaration: ActionEffectDeclaration | boolean,
     input: unknown,
 ): Failure {
-    if (result.status === 'invalid') return projectPluginActionFailure({ code: result.code });
+    if (result.status === 'invalid') {
+        const issue = result.issues?.find(issue => issue.code === PERSONAL_ACCOUNT_SHARE_NOT_RETAINABLE);
+        return projectPluginActionFailure({ code: result.code, ...(issue ? { message: issue.message } : {}) });
+    }
     const metadata = projectPluginActionFailure(result.status === 'unavailable' && result.message === result.code
         ? { ...result, message: undefined }
         : result);
-    if (metadata.failureCause) return metadata;
     return actionOutcomeUnknownFailure(result.code, declaration, input, metadata)
-        ?? (result.status === 'unavailable' ? clientActionFailure(result.code, metadata) : metadata);
+        ?? (result.status === 'unavailable' && !metadata.failureCause ? clientActionFailure(result.code, metadata) : metadata);
 }
 
 /** Retain the schema owner's public field paths and the Machine that supplied that schema. */
@@ -241,7 +256,8 @@ export function projectDaemonActionPreparationFailure(
     input: unknown,
     binding: Readonly<{ machineId: string; serverId?: string | null }>,
 ): Failure {
-    if (result.status !== 'invalid' || !result.issues?.length) {
+    if (result.status !== 'invalid' || !result.issues?.length
+        || result.issues.some(issue => issue.code === PERSONAL_ACCOUNT_SHARE_NOT_RETAINABLE)) {
         return projectClientActionInvocationFailure(result, declaration, input);
     }
     const { machineId, serverId } = binding;

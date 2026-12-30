@@ -1,4 +1,5 @@
 import { FeaturesResponseSchema, type BrowserCommandV1, type BrowserCommandDispatchResultV1, type BrowserEventV1, type BrowserDaemonViewV1 } from '@happier-dev/protocol';
+import { BrowserCommandV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
@@ -120,8 +121,8 @@ function createRuntime() {
             openPage: async () => ({ targetId: 'target_browser_control', sessionId: 'cdp_browser_control' }),
             dispatchPageCommand: async ({ method, params }) => {
                 pageCommands.push(method);
-                if (method === 'Page.navigate') notify?.({ method: 'Page.frameNavigated', sessionId: 'cdp_browser_control',
-                    params: { frame: { id: 'frame', loaderId: 'document_next', url: params?.url } } });
+                if (method === 'Page.navigate' || method === 'Page.reload') notify?.({ method: 'Page.frameNavigated', sessionId: 'cdp_browser_control',
+                    params: { frame: { id: 'frame', loaderId: `document_${pageCommands.length}`, url: params?.url ?? 'https://browser.example.test/' } } });
                 return method === 'Page.getFrameTree'
                     ? { frameTree: { frame: { id: 'frame', loaderId: 'document', url: 'https://browser.example.test/' } } }
                     : {};
@@ -275,9 +276,16 @@ describe('daemon Browser control UI seam', () => {
                     adapterKind: 'chromiumSidecar', events: expect.arrayContaining([expect.objectContaining({
                         currentUrl: 'https://browser.example.test/next',
                     })]) }] });
-            expect(await send({ kind: 'reload', commandId: 'reload', browserSessionId: BROWSER_SESSION_ID, viewId: VIEW_ID }))
-                .toMatchObject({ ok: true, result: { commandId: 'reload', status: 'dispatched' } });
-            expect(runtime.pageCommands).toContain('Page.reload');
+            // The RPC has already validated the nested command before it reaches control routes.
+            const parseCommandAgain = vi.spyOn(BrowserCommandV1Schema, 'safeParse');
+            try {
+                expect(await send({ kind: 'reload', commandId: 'reload', browserSessionId: BROWSER_SESSION_ID, viewId: VIEW_ID }))
+                    .toMatchObject({ ok: true, result: { commandId: 'reload', status: 'dispatched' } });
+                expect(runtime.pageCommands.filter(method => method === 'Page.reload')).toEqual(['Page.reload']);
+                expect(parseCommandAgain).not.toHaveBeenCalled();
+            } finally {
+                parseCommandAgain.mockRestore();
+            }
             expect(await send({ kind: 'stop', commandId: 'stop', browserSessionId: BROWSER_SESSION_ID, viewId: 'unowned' }))
                 .toMatchObject({ ok: true, result: { status: 'failed', error: { code: 'view_not_found' } } });
         } finally {
@@ -302,11 +310,16 @@ describe('daemon Browser control UI seam', () => {
         } finally { runtime.adapter.dispose(); }
     });
 
-    it('rejects malformed RPC commands without touching Chromium and reports an unwired runtime', async () => {
+    it('rejects malformed RPC and Action commands without touching Chromium and reports an unwired runtime', async () => {
         const runtime = createRuntime();
         try {
             await expect(runtime.rpc.invokeLocal(RPC_METHODS.DAEMON_BROWSER_CONTROL_DISPATCH,
                 { machineId: MACHINE_ID, command: { kind: 'reload' } })).rejects.toThrow();
+            await runtime.featureGate.refresh();
+            await expect(runtime.execute({
+                actionId: 'browser.view.focus', input: { kind: 'focusView', browserSessionId: BROWSER_SESSION_ID },
+                context: { defaultSessionId: BROWSER_SESSION_ID, surface: 'ui', authority: 'present_user' },
+            })).resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
             expect(runtime.pageCommands).toEqual([]);
             const unavailable = new RpcHandlerManager({ scopePrefix: MACHINE_ID, encryptionMode: 'plain', logger: () => {} });
             registerDaemonBrowserControlHandler(unavailable, { browserControl: null });

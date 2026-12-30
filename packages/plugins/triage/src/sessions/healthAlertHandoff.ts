@@ -20,7 +20,11 @@ type InvestigationRead = null | (UnresolvedPlacement | {
     kind: 'ready'; machine: Machine; workspace?: Workspace; registry?: TriageProjectRegistryReadV1;
 }) & {
     evidence: SessionInputForgeEvidenceV1['items'][number];
+    /** What the notice says to the person, beside the reference that identifies it. */
+    noticeWords?: SessionInputForgeEvidenceV1['items'][number];
     explicitMachineChoice?: true;
+    /** The placement's Machine checks the failing service itself, rather than only controlling its Environment. */
+    checksSubject?: true;
 };
 
 /** Re-read the exact private Artifact and derive placement from its owner.
@@ -57,6 +61,8 @@ export async function readTriageHealthAlertHandoffV1(
             ...(notice.environmentHealth ? { affectedMachineIds: notice.environmentHealth.affectedMachineIds } : {}),
             read: { actionId: 'artifact.get', input: { artifactId: context.notice.artifactId } } }),
     };
+    const noticeWords = { source: evidence.source, author: evidence.author,
+        text: [notice.title, 'body' in notice ? notice.body : undefined].filter(Boolean).join('\n') };
     const selected = context.machine ?? (context.workspace ? {
         serverId: context.workspace.serverId, machineId: context.workspace.machineId,
     } : undefined);
@@ -71,7 +77,7 @@ export async function readTriageHealthAlertHandoffV1(
             || !('machineId' in payload) || payload.machineId !== context.target.machine.machineId) return null;
         const machine = selected ?? context.target.machine;
         if (signal.aborted) return null;
-        return { kind: 'ready' as const, machine, workspace: context.workspace, evidence };
+        return { kind: 'ready' as const, machine, workspace: context.workspace, evidence, noticeWords };
     }
     const source = ProtocolServiceHealthNoticeSourceV1Schema.safeParse(notice.source);
     const page = ProtocolServiceHealthNoticePageV1Schema.safeParse(notice.page);
@@ -100,14 +106,15 @@ export async function readTriageHealthAlertHandoffV1(
         placement = await resolveInvestigationPlacement(host, scope.serverId, machine, context.workspace,
             sourceId, signal, explicitMachineChoice, affectedMachineIds);
         if (!placement) return null;
-        if (placement.kind !== 'ready') return { ...placement, ...choice, evidence };
+        if (placement.kind !== 'ready') return { ...placement, ...choice, evidence, noticeWords };
         machine = placement.machine;
     } else {
         machine ??= page.data.machine;
     }
     if (signal.aborted) return null;
     return { kind: 'ready' as const, machine: machine!, workspace: placement?.kind === 'ready' ? placement.workspace : context.workspace,
-        ...(placement?.kind === 'ready' ? { registry: placement.registry } : {}), ...choice, evidence };
+        ...(placement?.kind === 'ready' ? { registry: placement.registry } : {}),
+        ...choice, ...(page.data.page === 'machine_service' ? { checksSubject: true as const } : {}), evidence, noticeWords };
 }
 
 /** The configured handoff owns placement for notices and native failure records alike. */
@@ -241,6 +248,7 @@ async function readFailureSubject(
         selected ? undefined : projectSourceId, signal);
     if (!placement) return null;
     return { ...placement,
+        ...(subject.kind === 'service' && subject.target.page === 'machine_service' ? { checksSubject: true as const } : {}),
         evidence: { source: { kind: 'alert' as const, label: evidenceLabel }, author: { kind: 'process' as const },
             text: JSON.stringify({ subject, ...(receiptFailure ? {
                 failureCause: receiptFailure.failureCause,

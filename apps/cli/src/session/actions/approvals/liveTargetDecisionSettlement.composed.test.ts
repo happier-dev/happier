@@ -172,8 +172,12 @@ it.each([
     message: 'violates check constraint "orders_status_check"', statementIndex: 0 } },
     execution: { ok: false, errorCode: 'database_engine_error', error: 'violates check constraint "orders_status_check"',
       details: { databaseChange: 'not_applied' } }, status: 'failed' },
-  { name: 'row conflict', value: { ok: false, status: 'conflict', code: 'database_edit_conflict', changeIndex: 0, reason: 'row_changed' },
-    execution: { ok: false, errorCode: 'database_edit_conflict', details: { databaseChange: 'not_applied' } }, status: 'failed' },
+  // A MySQL trigger's writes to a table without transactions survive the rollback, so a conflict proves nothing.
+  { name: 'row conflict', value: { ok: false, status: 'conflict', code: 'database_edit_conflict', changeIndex: 1, reason: 'row_changed' },
+    execution: { ok: false, errorCode: 'database_edit_conflict' }, status: 'failed' },
+  { name: 'MySQL refusal', value: { ok: false, status: 'failed', code: 'database_engine_error', cause: { source: 'engine',
+    code: 'ER_BAD_NULL_ERROR', message: 'Column cannot be null', statementIndex: 1 } },
+    execution: { ok: false, errorCode: 'database_engine_error', error: 'Column cannot be null' }, status: 'failed' },
   { name: 'refusal quoting a private value', value: { ok: false, status: 'failed', code: 'database_engine_error', cause: { source: 'engine',
     code: '22P02', message: 'invalid input: "private-value"' } },
     execution: { ok: false, errorCode: 'database_engine_error', details: { databaseChange: 'not_applied' } }, status: 'failed' },
@@ -214,7 +218,7 @@ it.each([
   expect(receipts).toHaveLength(1);
   expect(stored).toMatchObject({ status, execution });
   expect(JSON.stringify(stored)).not.toContain('private-value');
-  if (status === 'outcome_unknown') expect(stored.execution).not.toHaveProperty('details');
+  if (!('details' in execution)) expect(stored.execution).not.toHaveProperty('details');
 });
 
 it('retains a contributed refusal cause and effect evidence through settlement and public receipt reads', async () => {

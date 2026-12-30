@@ -84,9 +84,10 @@ function refusalCode(error: unknown) {
   return typeof record(error).code === 'string' ? String(record(error).code) : 'provider_unavailable';
 }
 
-function nativeFailure(error: unknown) {
-  return error instanceof LimaNativeCommandError ? { nativeCause: error.nativeCause }
-    : projectMachineProvisionerActionFailure(error, () => ({}));
+function nativeFailure(error: unknown): { nativeCause?: LimaNativeCommandError['nativeCause'] } {
+  if (error instanceof LimaNativeCommandError) return { nativeCause: error.nativeCause };
+  projectMachineProvisionerActionFailure(error, () => undefined);
+  return {};
 }
 
 function nativeSize(instance: LimaInstance) {
@@ -192,9 +193,10 @@ export function createLimaProvider<TResult extends LimaCommandResult, TChannel =
       args: ['template', 'yq', selector, '.images | to_json'] });
     return expanded.exitCode === 0 ? templateImage(JSON.parse(expanded.out ?? ''), arch) : undefined;
   }
-  async function requireQemu(arch: 'aarch64' | 'x86_64') {
-    const dependencyIds = [LIMA_QEMU_DEPENDENCY_IDS[arch], 'qemu-img'];
-    const readiness = await Promise.all(dependencyIds.map(async (dependencyId) => await qemuAvailable?.(dependencyId) === true));
+  async function requireQemu(arch: 'aarch64' | 'x86_64', readDiskTool = () => qemuAvailable?.('qemu-img')) {
+    const emulatorId = LIMA_QEMU_DEPENDENCY_IDS[arch];
+    const dependencyIds = [emulatorId, 'qemu-img'];
+    const readiness = await Promise.all([qemuAvailable?.(emulatorId), readDiskTool()]);
     const available = readiness.every(Boolean);
     return { available, prerequisites: dependencyIds.map((dependencyId, index) => ({ requirement: { kind: 'managedDependency' as const,
       id: { pluginId: LIMA_PLUGIN_ID, localId: dependencyId } }, status: readiness[index] ? 'available' as const : 'unavailable' as const })),
@@ -203,12 +205,12 @@ export function createLimaProvider<TResult extends LimaCommandResult, TChannel =
   async function launchAvailability(
     launch: Pick<LimaLaunch, 'arch' | 'vmType'>,
     observedInfo?: Awaited<ReturnType<typeof nativeInfo>>,
-    observedQemu?: Promise<Awaited<ReturnType<typeof requireQemu>>>,
+    readQemu = () => requireQemu(launch.arch),
   ) {
     if (observedInfo === undefined && launch.vmType === 'qemu') {
       const [infoResult, qemuResult] = await Promise.allSettled([
         nativeInfo(),
-        observedQemu ?? requireQemu(launch.arch),
+        readQemu(),
       ]);
       if (infoResult.status === 'rejected') throw infoResult.reason;
       const info = infoResult.value;
@@ -225,7 +227,7 @@ export function createLimaProvider<TResult extends LimaCommandResult, TChannel =
       || (launch.vmType === 'vz' && (info.hostOS !== 'darwin' || launch.arch !== info.hostArch))) {
       return { available: false, code: 'lima_driver_unavailable' };
     }
-    return launch.vmType === 'qemu' ? await (observedQemu ?? requireQemu(launch.arch)) : { available: true };
+    return launch.vmType === 'qemu' ? await readQemu() : { available: true };
   }
   function requireGuestResource(rawResource: LimaResource) {
     const resource = LimaResourceSchema.parse(rawResource);
@@ -250,11 +252,21 @@ export function createLimaProvider<TResult extends LimaCommandResult, TChannel =
         }
         if (infoResult.status === 'rejected') throw infoResult.reason;
         const info = infoResult.value;
-        if (info.hostOS === 'linux') {
-          if (!info.vmTypes.includes('qemu')) return { available: false, code: 'qemu_driver_unavailable' };
-          return requireQemu(info.hostArch === 'aarch64' ? 'aarch64' : 'x86_64');
+        const hostArch = info.hostArch === 'aarch64' ? 'aarch64' : 'x86_64';
+        const vz = await launchAvailability({ arch: hostArch, vmType: 'vz' }, info);
+        if (vz.available) return vz;
+        let diskTool: Promise<boolean> | undefined;
+        const readDiskTool = () => diskTool ??= qemuAvailable?.('qemu-img') ?? Promise.resolve(false);
+        const checkQemu = (arch: 'aarch64' | 'x86_64') =>
+          launchAvailability({ arch, vmType: 'qemu' }, info, () => requireQemu(arch, readDiskTool));
+        const nativeQemu = await checkQemu(hostArch);
+        if (nativeQemu.available) return nativeQemu;
+        if ('code' in nativeQemu && nativeQemu.code === 'lima_driver_unavailable') {
+          return { available: false, code: info.hostOS === 'linux' ? 'qemu_driver_unavailable' : 'vz_driver_unavailable' };
         }
-        return info.vmTypes.includes('vz') ? { available: true } : { available: false, code: 'vz_driver_unavailable' };
+        if (!await readDiskTool()) return nativeQemu;
+        const emulatedQemu = await checkQemu(hostArch === 'aarch64' ? 'x86_64' : 'aarch64');
+        return emulatedQemu.available ? emulatedQemu : nativeQemu;
       } catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ available: false, code: 'lima_unavailable' })); }
     },
     async options(rawQuery: unknown): Promise<MachineProvisionerOptionsResultV1> {
@@ -332,11 +344,12 @@ export function createLimaProvider<TResult extends LimaCommandResult, TChannel =
       if (!parsed.success) return { dimensions: emptyDimensions };
       const launch = parsed.data;
       if (launch.store !== undefined) validateLimaStore(launch.store);
+      const observedQemu = prefetchedQemuArch === launch.arch ? prefetchedQemu : undefined;
       const availability = launch.arch !== undefined && launch.vmType !== undefined
         ? await launchAvailability(
             { arch: launch.arch, vmType: launch.vmType },
             info,
-            launch.vmType === 'qemu' && prefetchedQemuArch === launch.arch ? prefetchedQemu : undefined,
+            observedQemu ? () => observedQemu : undefined,
           ) : { available: false };
       const size = launch.cpus !== undefined && launch.memoryGiB !== undefined && launch.diskGiB !== undefined
         ? { id: `${launch.cpus}/${launch.memoryGiB}/${launch.diskGiB}`,
@@ -356,6 +369,7 @@ export function createLimaProvider<TResult extends LimaCommandResult, TChannel =
         nativeFacts: { ...(image ? { image } : {}), ...(launch.arch ? { preparationGuest: {
           target: { os: 'linux', arch: launch.arch === 'aarch64' ? 'arm64' : 'x64' }, remoteHomeDir: '/opt/happier',
         } } : {}) },
+        ...('prerequisites' in availability ? { prerequisites: availability.prerequisites } : {}),
         ...(unavailableReason ? { unavailableReason } : {}) }, dimensions: { ...emptyDimensions,
         size: size ? [{ id: size.id, title: size.title, nativeFacts: { size }, assignments: [{ path: 'cpus', value: size.cpuCores },
           { path: 'memoryGiB', value: size.memoryBytes / gib }, { path: 'diskGiB', value: size.diskBytes / gib }] }] : [],

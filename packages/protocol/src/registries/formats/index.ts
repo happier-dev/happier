@@ -28,6 +28,6 @@ export const REGISTRY_FORMAT_ADAPTERS_V1 = {
 } satisfies Record<string,RegistryFormatAdapterV1>;
 export * from './registryFormatAdapterV1.js';
 export { readIconifyJsonV1 } from './iconifyJsonV1.js';
-export { isGitHubRegistryRepositoryRequestV1, readGitHubRepositoryV1 } from './github.js';
+export { isGitHubRegistryRepositoryRequestV1, readGitHubRepositoryV1, readRegistryGitHubRepositoryV1 } from './github.js';
 export { acpRegistryAdapterV1 } from './acpRegistry.js';
 export { registryMarketplaceSourceV1, registryPluginSummaryV1, registryPluginListingSummaryV1 } from './registryPluginListingV1.js';

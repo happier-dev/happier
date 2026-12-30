@@ -33,9 +33,10 @@ import { SERVICES_ROUTE } from './deploymentNavigation';
 import { formatServiceCheckMoment } from './formatServiceCheckMoment';
 import { ServiceCheckBars, type ServiceCheckBarCell } from './ServiceCheckBars';
 import { ServiceCheckList } from './ServiceCheckList';
-import { serviceCheckRowHref, type ServiceCheckRow } from './sharedServiceChecks';
+import { serviceCheckRowForCheck, serviceCheckRowHref, type ServiceCheckRow } from './sharedServiceChecks';
 import {
   SERVICE_CHECK_ROW_BARS,
+  checkStaleStateLabel,
   readServiceCheckFacts,
   serviceCheckListFacts,
   serviceCheckMonitorSummary,
@@ -47,9 +48,10 @@ import {
   type ServiceCheckListFacts,
   serviceCheckEnabled,
 } from './serviceCheckPresentation';
-import { useServiceCheckOfflineObservers } from './useServiceCheckOfflineObservers';
+import { useServiceCheckIdleObservers } from './useServiceCheckOfflineObservers';
 
 const m = 'projects.deployments.monitoring' as const;
+const NO_CHECKS: readonly ManagedConfiguredCheckRow[] = [];
 const NO_READINGS: ServiceCheckListFacts['readings'] = [];
 const GLANCE_MIN_PLOT_PX = 40;
 const GLANCE_OUTCOMES_HEIGHT_PX = resolveHappierDataGridGeometry({ variant: 'heatmap', layout: 'bars', size: 'inline',
@@ -69,14 +71,18 @@ export function ServiceCheckWidgetBody(props: Readonly<{ input: Readonly<Record<
   const lifetime = useActiveServerAccountScopeLifetime();
   const scope = lifetime && areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, props.serverId) ? lifetime.scope : null;
   const checks = useAccountConfiguredChecks(scope, presented && (!selected || address !== null), address ?? undefined, !selected);
-  const row = selected ? checks.rows[0] : undefined;
+  const source = selected ? checks.rows[0] : undefined;
+  const checkId = address?.checkId;
+  const row = React.useMemo(() => source?.definitionFacts.kind === 'available' && checkId !== undefined
+    ? serviceCheckRowForCheck(source, checkId) : source, [source, checkId]);
   const head = row ? serviceCheckShownDefinition(row.definitionFacts, null) : null;
   const environment = presented && head?.kind === 'available' ? head.definition.keyFlowEnvironmentName ?? null : null;
   if (!selected) return <AllChecksWidget checks={checks} scope={scope} testID={props.testID} />;
   if (!address) return <ServiceCheckWidgetState text={t(`${m}.widgetChooseCheck`)} testID={`${props.testID}.choose`} />;
   if (row) return <ServiceCheckWidgetView row={row} environmentName={environment} testID={props.testID} />;
   return checks.coverage === 'loading' ? <ServiceCheckWidgetLoading testID={`${props.testID}.loading`} />
-    : <ServiceCheckWidgetState text={t(`${m}.widgetCheckMissing`)} testID={`${props.testID}.missing`} />;
+    : checks.coverage === 'available' ? <ServiceCheckWidgetState text={t(`${m}.widgetCheckMissing`)} testID={`${props.testID}.missing`} />
+    : <ServiceCheckWidgetCoverage count={0} continuation={checks.continuation} testID={`${props.testID}.coverage`} />;
 }
 
 function AllChecksWidget({ checks, scope, testID }: Readonly<{
@@ -84,7 +90,7 @@ function AllChecksWidget({ checks, scope, testID }: Readonly<{
   scope: Parameters<typeof useAccountConfiguredChecks>[0];
   testID: string;
 }>) {
-  const offline = useServiceCheckOfflineObservers(checks.rows, scope);
+  const offline = useServiceCheckIdleObservers(checks.rows, scope);
   return <AllChecksWidgetView rows={checks.rows} coverage={checks.coverage} continuation={checks.continuation}
     scope={scope} offline={offline} testID={testID} />;
 }
@@ -171,11 +177,18 @@ export function AllChecksWidgetView({ rows, coverage, continuation, scope, offli
       onOpenAll={openDeployments} />
     : shown.length > 0 ? <ServiceCheckList rows={shown} {...(lead?.causeText ? { causeStatedFor: ordered[0]!.key } : {})} scope={scope} offlineObservers={offline} selection={selection}
       testID={testID} accessibilityLabel={title} /> : null}
-    {complete ? null : <SurfaceStateCard kind="unavailable" size="line" testID={`${testID}.coverage`}
-      // Some checks read: how many at least; none read: that the saved checks could not be read.
-      title={rows.length > 0 ? t(`${m}.checksAtLeast`, { count: rows.length }) : t(`${m}.widgetChecksUnread`)}
-      {...(continuation ? { action: { label: t('common.retry'), onPress: continuation } } : {})} />}
+    {complete ? null : <ServiceCheckWidgetCoverage count={rows.length} continuation={continuation} testID={`${testID}.coverage`} />}
   </>;
+}
+
+function ServiceCheckWidgetCoverage({ count, continuation, testID }: Readonly<{
+  count: number;
+  continuation: (() => void) | undefined;
+  testID: string;
+}>) {
+  return <SurfaceStateCard kind="unavailable" size="line" testID={testID}
+    title={count > 0 ? t(`${m}.checksAtLeast`, { count }) : t(`${m}.widgetChecksUnread`)}
+    {...(continuation ? { action: { label: t('common.retry'), onPress: continuation } } : {})} />;
 }
 
 function ServiceCheckWidgetState(props: Readonly<{ text: string; testID: string }>) {
@@ -194,9 +207,15 @@ export function ServiceCheckWidgetView(props: Readonly<{ row: ManagedConfiguredC
   const identity = React.useMemo(() => loading ? NO_MARK_TITLE : { title: facts.title, mark: 'pulse' as const }, [facts.title, loading]);
   useWidgetFrameBodyIdentity(identity);
   useWidgetFrameBodyCaption([facts.kind, props.environmentName].filter(Boolean).join(' · ') || null);
-  const tone = serviceCheckEnabled(props.row) ? serviceCheckStatusTone(facts.status) : null;
-  const stateWord = !serviceCheckEnabled(props.row) ? t('projects.deployments.services.paused')
-    : tone !== null || facts.status === 'unknown' || facts.status === 'notChecked' ? serviceCheckStatusWord(facts.status) : null;
+  const presented = useLayoutPresentationActive();
+  const watched = React.useMemo(() => presented ? [props.row] : NO_CHECKS, [presented, props.row]);
+  const offline = useServiceCheckIdleObservers(watched, props.row.scope);
+  const stale = serviceCheckStale(props.row, offline);
+  const enabled = serviceCheckEnabled(props.row);
+  const tone = enabled && !stale ? serviceCheckStatusTone(facts.status) : null;
+  const stateWord = !enabled ? t('projects.deployments.services.paused')
+    : stale ? checkStaleStateLabel(facts)
+      : tone !== null || facts.status === 'unknown' || facts.status === 'notChecked' ? serviceCheckStatusWord(facts.status) : null;
   const meta = React.useMemo(() => stateWord === null ? null : tone
     ? <CorePluginUiPresentationScope><Status tone={tone} label={stateWord} presentation="inline" /></CorePluginUiPresentationScope>
     : <Text style={{ ...Typography.variant('meta'), color: theme.colors.text.secondary }} numberOfLines={1}>{stateWord}</Text>,
@@ -213,7 +232,7 @@ export function ServiceCheckWidgetView(props: Readonly<{ row: ManagedConfiguredC
   return (
     <ServiceCheckGlance testID={props.testID} cells={facts.status === 'loading' ? 'loading' : cells} partialLead={facts.recent.partialLead}
       readings={facts.status === 'loading' ? 'loading' : facts.readings} limit={facts.limit}
-      until={facts.recent.bars.at(-1)?.observedAt ?? null}
+      until={facts.recent.bars.at(-1)?.observedAt ?? null} stale={stale} historical={!enabled || stale}
       metric={{ value: facts.valueText ?? '—', ...(facts.valueLabel ? { unit: facts.valueLabel } : {}),
         ...(caption ? { caption } : {}), ...(tone && caption ? { tone } : {}) }} />
   );
@@ -239,6 +258,8 @@ function ServiceCheckGlance(props: Readonly<{
   /** The latest run: the dots' axis ends there, so runs without a value leave the end empty instead of shifting it. */
   until: number | null;
   partialLead: boolean;
+  stale?: boolean;
+  historical?: boolean;
 }>) {
   const { theme } = useUnistyles();
   const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
@@ -271,7 +292,7 @@ function ServiceCheckGlance(props: Readonly<{
     <WidgetSummary testID={`${props.testID}.value`} hairline={false} figure={t('common.loading')} pending />
   );
   const outcomes = <ServiceCheckBars testID={`${props.testID}.bars`} cells={props.cells} slots={SERVICE_CHECK_ROW_BARS}
-    size="inline" label={t(`${m}.columnRecent`, { count: SERVICE_CHECK_ROW_BARS })} partialLead={props.partialLead} decorative={false} />;
+    size="inline" label={t(`${m}.columnRecent`, { count: SERVICE_CHECK_ROW_BARS })} partialLead={props.partialLead} stale={props.stale} decorative={false} />;
   const dots = dotted ? (
       <CorePluginUiPresentationScope>
         <ReadingDots theme={pluginTheme} testID={`${props.testID}.readings`}
@@ -279,7 +300,9 @@ function ServiceCheckGlance(props: Readonly<{
           {...(plotHeight === undefined ? {} : { plotHeight })}
           {...(props.until === null ? {} : { until: props.until })}
           startLabel={readings[0] ? formatShortRelativeTime(readings[0].at) : ''}
-          endLabel={readings.length > 0 ? t('homeWidgets.latestRunsNow') : ''} />
+          endLabel={readings.length === 0 ? '' : props.historical
+            ? (props.until === null ? '' : formatShortRelativeTime(props.until))
+            : t('homeWidgets.latestRunsNow')} />
       </CorePluginUiPresentationScope>
   ) : null;
   return (

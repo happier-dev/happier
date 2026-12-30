@@ -1,7 +1,10 @@
+import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { RENEWED_ACCESS_TOKEN_AUTH_GENERATION } from '@/session/runtime/control/credentialRenewal';
 import { ProtectedSessionLiveSettingsSchema, type SessionHostRequesterSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 import type { FeaturesResponse } from '@happier-dev/protocol';
 import { SessionGuardNoticeRequestV1Schema, type SessionGuardNoticeRequestV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
+import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isAdmittedReviewStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { isReviewNewRoundRunActionV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
@@ -29,6 +32,8 @@ import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import type { SocketRpcSocket } from '@happier-dev/sync-client';
 import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
+import { decodeBase64, encodeBase64 } from '@/api/encryption';
+import type { SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { logger } from '@/ui/logger';
 import { createOwnerOnlyLocalEndpoint, isOwnerOnlyPath, resolveOwnerOnlySocketRoot, type OwnerOnlyLocalEndpoint } from '@/utils/ipc/ownerOnlyLocalEndpoint';
 import { observeLocalIpcPeerIdentity, resolveProcessCustodyPeerIdentityExecutable,
@@ -69,6 +74,12 @@ const TRANSCRIPT_SECRETS_PATH = '/v1/session-rpc/transcript-secrets';
 const CAPABILITY_NOTICE_PATH = '/v1/session-rpc/capability-notice';
 /** The daemon reads the live work a Session's own runner already reports to it, without any sign-in for that Session. */
 const LIVE_WORK_PATH = '/v1/session-rpc/live-work';
+const RUNNER_RESTART_ADMISSION_PATH = '/v1/session-rpc/runner-restart-admission';
+const CONTENT_CONTEXT_PATH = '/v1/session-rpc/content-context';
+const LocalSessionContentContextSchema = z.discriminatedUnion('mode', [
+  z.strictObject({ mode: z.literal('plain') }),
+  z.strictObject({ mode: z.literal('e2ee'), key: z.string(), variant: z.enum(['legacy', 'dataKey']) }),
+]);
 /** Why the daemon is about to stop this Session's own runner process: a signal can't carry it. */
 const STOP_REASON_PATH = '/v1/session-rpc/stop-reason';
 const IDLE_SESSION_STOP_NOTICE_PATH = '/v1/session-rpc/idle-stop-notice';
@@ -84,7 +95,62 @@ export type LocalSessionRpcActionContext = Readonly<Pick<RpcLocalActionContext,
   'surface' | 'authority' | 'actionCaller' | 'actionRequestId' | 'actionRequestAttributionV1' | 'callerPermissionMode' | 'causalPermissionAuthority'
   | 'agentStartContext' | 'startedCrewRunRow' | 'startedCrewRunRole' | 'agentStartWorkDepth' | 'agentStartWorkspaceWrites' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'sessionAgentSpawnPolicyV1'
   | 'executionRunWorkflowRunId' | 'executionRunWorkflowScope' | 'requesterWorkAttributionV1' | 'authenticatedLocalRootCustody' | 'bypassApprovals'
-  | 'admittedSessionRunStarter'>>;
+  | 'admittedWorkflowRunNativeRequester' | 'reviewedQuestionAnswerDigest'
+  | 'admittedSessionRunStarter' | 'executionRunLaunchOrigin'>> & Readonly<{
+    admittedReview?: Readonly<{
+      authorization: Pick<ExternalActionExecutionAuthorizationV1, 'v' | 'token' | 'binding' | 'requesterAccountContext'>;
+      serverId: string;
+      serverHttpBaseUrl: string;
+    }>;
+  }>;
+
+/** Scoped Review calls use the Session of the person Home admitted. */
+function isAdmittedReviewCall(method: string, request: unknown, sessionId: string, accountId: string,
+  context: LocalSessionRpcActionContext | undefined): boolean {
+  const binding = context?.admittedReview?.authorization?.binding;
+  const starter = context?.admittedSessionRunStarter;
+  if (!binding || starter?.sessionId !== sessionId || starter.accountId !== accountId || binding.accountId !== accountId) return false;
+  return method === SESSION_RPC_METHODS.EXECUTION_RUN_START && readRecord(request).intent === 'review'
+    && isAdmittedReviewStartBindingV1(binding);
+}
+
+function allowsAdmittedStart(registration: Pick<LocalSessionRpcDescriptorV1, 'admittedStarts' | 'accountId'>,
+  method: string, request: unknown, sessionId: string, context: LocalSessionRpcActionContext | undefined,
+  admittedRunLaunchOrWait: boolean): boolean {
+  return registration.admittedStarts === 'review'
+    ? isAdmittedReviewCall(method, request, sessionId, registration.accountId, context)
+    : registration.admittedStarts === true && admittedRunLaunchOrWait;
+}
+
+async function restoreAdmittedReview(
+  carrier: NonNullable<LocalSessionRpcActionContext['admittedReview']>, sessionId: string,
+): Promise<ExternalActionExecutionAuthorizationV1 | null> {
+  const parsed = ExternalActionExecutionAuthorizationV1Schema.safeParse(carrier.authorization);
+  if (!parsed.success) return null;
+  const { binding } = parsed.data;
+  const { readInstallationIdentityIfExists } = await import('@/daemon/identity/store');
+  const installation = await readInstallationIdentityIfExists();
+  if (!installation || binding.installationId !== installation.installationId) return null;
+  const { projectExternalActionRequesterHttpAuthorization } = await import('@/api/externalActionExecutionAuthorization');
+  const privateKey = decodeBase64(installation.privateKey, 'base64url');
+  const authorization = await projectExternalActionRequesterHttpAuthorization({
+    authorization: parsed.data, serverId: carrier.serverId, serverIdentityId: binding.serverIdentityId,
+    serverHttpBaseUrl: carrier.serverHttpBaseUrl, target: { kind: 'session', sessionId },
+    installationId: installation.installationId, privateKey, rootAdmitted: true, resolvedTargetAdmitted: true,
+  });
+  if (!authorization || !binding.restrictedReviewStartCodec) return authorization;
+  const { openInstalledControllerCodec } = await import('@/daemon/externalActions/openInstalledControllerCodec');
+  const opened = await openInstalledControllerCodec({
+    authorization, machineId: binding.machineId, installationId: installation.installationId,
+    serverIdentityId: binding.serverIdentityId, installationPrivateKey: privateKey,
+  });
+  // Only a Restricted Session needs its reviewers' sign-ins brought along. A Full one holds the guest's own.
+  if (!opened?.restrictedReviewBirth || binding.restrictedTarget && !opened.runSignIns) return null;
+  const { projectRequesterReviewKey, retainRequesterReviewKey } = await import('@/daemon/sessionEncryption/requesterAccountActionContext');
+  retainRequesterReviewKey(authorization, { ...projectRequesterReviewKey(opened.restrictedReviewBirth),
+    runSignIns: opened.runSignIns, reviewRoles: opened.reviewRoles });
+  return authorization;
+}
 const LOCAL_ROUTE_CREDENTIAL_KINDS: ReadonlySet<AuthTokenKind> = new Set(['account', 'account_directory', 'terminal']);
 
 type LocalSessionRpcDescriptorV1 = Readonly<{
@@ -99,7 +165,7 @@ type LocalSessionRpcDescriptorV1 = Readonly<{
   /** Published only for transcript registration: Session RPC keeps the server path. */
   rpcCalls?: false;
   /** Beside `rpcCalls: false`: a Run start the daemon admitted for `accountId` is still served here. */
-  admittedStarts?: true;
+  admittedStarts?: true | 'review';
 }>;
 
 export type LocalSessionRpcTarget = Readonly<{
@@ -124,6 +190,8 @@ export type LocalSessionRpcTarget = Readonly<{
   publishCapabilityNotice?: (notice: SessionCapabilityNoticeV1) => Promise<boolean>;
   /** This Session's current live work: the same non-content facts its runner pushes to the daemon. */
   readLiveWork?: () => Promise<SessionInputLiveWork | null>;
+  runnerRestartAdmission?: (request: unknown, signal: AbortSignal) => Promise<unknown>;
+  readContentContext?: () => SessionStoredContentCryptoContext | null;
   /** Keeps why the daemon's following signal ends this Session; it starts nothing. */
   keepStopReason?: (reason: SessionLifecycleStateReason | null, stoppedByPerson: boolean) => void;
   publishIdleStopNotice?: (request: SessionGuardNoticeRequestV1) => Promise<boolean>;
@@ -134,10 +202,10 @@ export type LocalSessionRpcTarget = Readonly<{
    */
   rpcCalls?: false;
   /**
-   * With `rpcCalls: false`: this process runs for the person of `credentialToken` on somebody else's
-   * computer, and only that computer's daemon can bring it the Run start it admitted for them.
+   * With `rpcCalls: false`, the daemon can bring a Run start already admitted for this Session.
+   * A host running for a principal without that principal's sign-in accepts Review starts alone.
    */
-  admittedStarts?: true;
+  admittedStarts?: true | Readonly<{ reviewAccountId: string }>;
 }>;
 
 type RegisteredTarget = Readonly<{
@@ -145,7 +213,7 @@ type RegisteredTarget = Readonly<{
   /** Whether this target serves Session RPC locally; otherwise it only takes transcript registration. */
   rpcCalls: boolean;
   /** Whether it serves an admitted Run start, and nothing else, without `rpcCalls`. */
-  admittedStarts: boolean;
+  admittedStarts: LocalSessionRpcDescriptorV1['admittedStarts'];
   accountId: string;
   authority: LocalCallerAuthority;
   descriptorPath: string;
@@ -297,8 +365,17 @@ function isAdmittedRunLaunch(method: string, request: unknown, localActionContex
       && (!localActionContext.actionCaller || localActionContext.actionCaller.kind === 'host'));
 }
 
+function isAdmittedRunStartWait(method: string, sessionId: string, accountId: string,
+  localActionContext: LocalSessionRpcActionContext | undefined): boolean {
+  const starter = localActionContext?.admittedSessionRunStarter;
+  return method === SESSION_RPC_METHODS.EXECUTION_RUN_WAIT
+    && starter?.sessionId === sessionId && starter.accountId === accountId;
+}
+
 /** Admit one local packet into the exact shape the server forwards to a Session for its own Account. */
-function admitLocalPacket(current: Ingress, body: unknown): Readonly<{ registered: RegisteredTarget; request: SocketRpcRequestPayload }>
+function admitLocalPacket(current: Ingress, body: unknown): Readonly<{
+  registered: RegisteredTarget; request: SocketRpcRequestPayload; admittedRunStartWait: boolean;
+}>
   | Readonly<{ status: number; error: string; errorCode: string }> {
   const forbidden = { status: 403, error: 'Forbidden', errorCode: 'RPC_FORBIDDEN' } as const;
   if (!body || typeof body !== 'object' || Array.isArray(body)) return forbidden;
@@ -316,7 +393,10 @@ function admitLocalPacket(current: Ingress, body: unknown): Readonly<{ registere
   const registered = current.targets.get(sessionId);
   const unscopedMethod = method.slice(separator + 1);
   const admittedRunLaunch = isAdmittedRunLaunch(unscopedMethod, fields.params, localActionContext);
-  if (!registered || !registered.rpcCalls && !(registered.admittedStarts && admittedRunLaunch)) {
+  const admittedRunStartWait = registered !== undefined
+    && isAdmittedRunStartWait(unscopedMethod, sessionId, registered.accountId, localActionContext);
+  if (!registered || !registered.rpcCalls && !allowsAdmittedStart(registered, unscopedMethod, fields.params, sessionId,
+    localActionContext, admittedRunLaunch || admittedRunStartWait)) {
     return { status: 404, error: 'Session is not hosted on this local channel', errorCode: 'local_session_unavailable' };
   }
   const authorization = isAdmittedAutomationPermissionLocalContext(unscopedMethod, localActionContext)
@@ -339,7 +419,7 @@ function admitLocalPacket(current: Ingress, body: unknown): Readonly<{ registere
     ...(fields.waitForResultOnCancel === true ? { waitForResultOnCancel: true } : {}),
     ...(fields.transportResponseEnvelopeVersion === 1 ? { transportResponseEnvelopeVersion: 1 as const } : {}),
   };
-  return { registered, request };
+  return { registered, request, admittedRunStartWait };
 }
 
 async function handleIngressRequest(current: Ingress, request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -347,13 +427,14 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
     || request.url === HOST_HANDOVER_PATH || request.url === HOST_HOLD_PATH || request.url === HOST_LIVE_WORK_PATH
     || request.url === HOST_ACCOUNT_CURRENTNESS_PATH
     || request.url === HOST_HOME_FEATURES_PATH
-    || request.url === HOST_IDLE_PATH || request.url === HOST_STOP_IF_IDLE_PATH)) {
+    || request.url === HOST_IDLE_PATH || request.url === HOST_STOP_IF_IDLE_PATH || request.url === HOST_LEND_PATH)) {
     await handleSessionHostRequest(current, request, response);
     return;
   }
   if (request.method !== 'POST' || (request.url !== CALL_PATH && request.url !== CANCEL_PATH
     && request.url !== TRANSCRIPT_SECRETS_PATH && request.url !== CAPABILITY_NOTICE_PATH && request.url !== LIVE_WORK_PATH
-    && request.url !== STOP_REASON_PATH && request.url !== IDLE_SESSION_STOP_NOTICE_PATH)) {
+    && request.url !== RUNNER_RESTART_ADMISSION_PATH
+    && request.url !== CONTENT_CONTEXT_PATH && request.url !== STOP_REASON_PATH && request.url !== IDLE_SESSION_STOP_NOTICE_PATH)) {
     reply(response, 404, { error: 'Not found', errorCode: 'local_session_unavailable' });
     return;
   }
@@ -419,6 +500,52 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
     reply(response, 200, { liveWork: await registered.target.readLiveWork().catch(() => null) });
     return;
   }
+  if (request.url === RUNNER_RESTART_ADMISSION_PATH) {
+    const { sessionId, request: admission } = readRecord(body);
+    const target = typeof sessionId === 'string' ? current.targets.get(sessionId)?.target : undefined;
+    if (!target?.runnerRestartAdmission) {
+      reply(response, 404, { error: 'Session is not hosted on this local channel', errorCode: 'local_session_unavailable' });
+      return;
+    }
+    if (!await isTrustedCaller(target, request)) {
+      reply(response, 403, { error: 'Only the daemon of this host may call it', errorCode: LOCAL_SESSION_PEER_REFUSED });
+      return;
+    }
+    if (response.destroyed) return;
+    const connection = new AbortController();
+    const retire = () => connection.abort();
+    response.once('close', retire);
+    try {
+      const result = await target.runnerRestartAdmission(admission, connection.signal);
+      if (!response.destroyed) reply(response, 200, result);
+    } catch {
+      if (!response.destroyed) reply(response, 200, { status: 'unavailable' });
+    } finally {
+      response.removeListener('close', retire);
+    }
+    return;
+  }
+  if (request.url === CONTENT_CONTEXT_PATH) {
+    const { sessionId, accountId } = readRecord(body);
+    const registered = typeof sessionId === 'string' ? current.targets.get(sessionId) : undefined;
+    if (!registered?.target.readContentContext || !registered.accountId || registered.accountId !== accountId) {
+      reply(response, 404, { error: 'Session is not hosted on this local channel', errorCode: 'local_session_unavailable' });
+      return;
+    }
+    if (!await isTrustedCaller(registered.target, request)) {
+      reply(response, 403, { error: 'Only the daemon of this host may call it', errorCode: LOCAL_SESSION_PEER_REFUSED });
+      return;
+    }
+    const content = registered.target.readContentContext();
+    if (!content) {
+      reply(response, 404, { error: 'Session is not hosted on this local channel', errorCode: 'local_session_unavailable' });
+      return;
+    }
+    reply(response, 200, content.mode === 'plain' ? { mode: 'plain' } : {
+      mode: 'e2ee', key: encodeBase64(content.ctx.encryptionKey), variant: content.ctx.encryptionVariant,
+    });
+    return;
+  }
   if (request.url === STOP_REASON_PATH) {
     const { sessionId, reason, stoppedByPerson } = (body && typeof body === 'object' ? body : {}) as {
       sessionId?: unknown; reason?: unknown; stoppedByPerson?: unknown };
@@ -472,7 +599,7 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
     reply(response, admitted.status, { error: admitted.error, errorCode: admitted.errorCode });
     return;
   }
-  const { registered, request: packet } = admitted;
+  const { registered, request: packet, admittedRunStartWait } = admitted;
   if (!await isTrustedCaller(registered.target, request)) {
     reply(response, 403, { error: 'Only the daemon of this host may call it', errorCode: LOCAL_SESSION_PEER_REFUSED });
     return;
@@ -481,13 +608,22 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
   const admittedContext = (body as { localActionContext?: unknown }).localActionContext;
   const unscopedPacketMethod = packet.method.slice(registered.target.sessionId.length + 1);
   if (admittedContext !== undefined && (!admittedContext || typeof admittedContext !== 'object' || Array.isArray(admittedContext)
-    || (unscopedPacketMethod !== SESSION_RPC_METHODS.EXECUTION_RUN_START && !isExecutionRunTurnSessionRpc(unscopedPacketMethod)
+    || (!admittedRunStartWait && unscopedPacketMethod !== SESSION_RPC_METHODS.EXECUTION_RUN_START && !isExecutionRunTurnSessionRpc(unscopedPacketMethod)
       && !isAdmittedAutomationPermissionLocalContext(unscopedPacketMethod, admittedContext as LocalSessionRpcActionContext)))) {
     reply(response, 403, { error: 'Invalid local Action context', errorCode: 'RPC_FORBIDDEN' });
     return;
   }
+  const carrier = (admittedContext as LocalSessionRpcActionContext | undefined)?.admittedReview;
+  const review = carrier && registered.accountId && isAdmittedReviewCall(unscopedPacketMethod, packet.params,
+    registered.target.sessionId, registered.accountId, admittedContext as LocalSessionRpcActionContext)
+    ? await restoreAdmittedReview(carrier, registered.target.sessionId) : undefined;
+  if (carrier && !review) {
+    reply(response, 403, { error: 'Review admission does not match this Session', errorCode: 'RPC_FORBIDDEN' });
+    return;
+  }
   const localActionContext = admittedContext === undefined ? undefined : {
     ...admittedContext as LocalSessionRpcActionContext,
+    ...(review ? { externalActionExecutionAuthorization: review } : {}),
     authority: minAuthority(packet.callerAuthority === 'present_user' ? 'present_user' : 'account_automation',
       (admittedContext as LocalSessionRpcActionContext).authority === 'present_user' ? 'present_user' : 'account_automation'),
   };
@@ -575,16 +711,16 @@ async function writeDescriptor(path: string, descriptor: LocalSessionRpcDescript
  * retirement that removes the descriptor and, after the last Session, closes the endpoint.
  */
 export async function registerLocalSessionRpcTarget(target: LocalSessionRpcTarget): Promise<() => Promise<void>> {
-  // Only a host holding a full Account/terminal credential of the Session owner serves Session RPC
-  // locally; a restricted host (ephemeral runner, API token) or another person's runtime keeps every
-  // call on the server's admission. Any runtime that writes the transcript still takes the daemon's
-  // transcript registration here (register-then-serve).
+  // Full Session RPC requires the owner's Account/terminal credential. A host without the
+  // principal's sign-in can accept Review starts already admitted by its daemon.
+  // Transcript registration still comes from the daemon before serving.
   const hostKind = readCredentialKind(target.credentialToken);
   const localKind = hostKind !== null && LOCAL_ROUTE_CREDENTIAL_KINDS.has(hostKind);
-  const rpcCalls = target.rpcCalls !== false && localKind;
-  const admittedStarts = !rpcCalls && target.admittedStarts === true && localKind;
+  const reviewAccountId = typeof target.admittedStarts === 'object' ? target.admittedStarts.reviewAccountId : undefined;
+  const rpcCalls = target.rpcCalls !== false && reviewAccountId === undefined && localKind;
+  const admittedStarts = reviewAccountId !== undefined ? 'review' : !rpcCalls && target.admittedStarts === true && localKind ? true : undefined;
   if (!rpcCalls && !admittedStarts && !target.registerTranscriptSecrets) return async () => {};
-  const accountId = readAccountIdFromToken(target.credentialToken);
+  const accountId = reviewAccountId ?? readAccountIdFromToken(target.credentialToken);
   if ((rpcCalls || admittedStarts) && !accountId) throw new Error('Local Session RPC requires the Session Account credential');
   ingress ??= startIngress().catch(error => { ingress = null; throw error; });
   const current = await ingress;
@@ -601,7 +737,7 @@ export async function registerLocalSessionRpcTarget(target: LocalSessionRpcTarge
       admittedStartContextVersion: 1,
       admittedRunTurnContextVersion: 1,
       ...(rpcCalls ? {} : { rpcCalls: false as const }),
-      ...(admittedStarts ? { admittedStarts: true as const } : {}),
+      ...(admittedStarts ? { admittedStarts } : {}),
       endpoint: { kind: current.endpoint.kind, path: current.endpoint.endpointPath }, pid: process.pid,
     });
   } catch (error) {
@@ -867,6 +1003,40 @@ export async function readLocalSessionLiveWork(input: Readonly<{
   return response?.status === 200 && parsed.success ? parsed.data : null;
 }
 
+/** Take or observe the existing restart hold through the exact runner's daemon-only channel. */
+export async function callLocalSessionRunnerRestartAdmission(input: Readonly<{
+  sessionId: string;
+  expectedHostPid: number;
+  request: unknown;
+  signal?: AbortSignal;
+}>): Promise<unknown> {
+  const descriptor = readDescriptor(input.sessionId);
+  if (!descriptor || descriptor.pid !== input.expectedHostPid) return { status: 'unavailable' };
+  const response = await postJson(descriptor, RUNNER_RESTART_ADMISSION_PATH,
+    { sessionId: input.sessionId, request: input.request }, input.signal);
+  return response.status === 200 ? response.body : { status: 'unavailable' };
+}
+
+/** Ask the adopted runner for its codec over the same Account's owner-only daemon channel. */
+export async function readLocalSessionContentContext(input: Readonly<{
+  sessionId: string;
+  accountId: string;
+  expectedHostPid: number;
+  signal?: AbortSignal;
+}>): Promise<SessionStoredContentCryptoContext | null> {
+  const descriptor = readDescriptor(input.sessionId);
+  if (!descriptor || descriptor.accountId !== input.accountId || descriptor.pid !== input.expectedHostPid) return null;
+  const response = await postJson(descriptor, CONTENT_CONTEXT_PATH, { sessionId: input.sessionId, accountId: input.accountId },
+    input.signal).catch(() => null);
+  if (response?.status !== 200) return null;
+  const parsed = LocalSessionContentContextSchema.safeParse(response.body);
+  if (!parsed.success) return null;
+  if (parsed.data.mode === 'plain') return { mode: 'plain', ctx: null };
+  const encryptionKey = decodeBase64(parsed.data.key);
+  return encryptionKey.length === ENCRYPTED_DATA_KEY_V1_BYTES
+    ? { mode: 'e2ee', ctx: { encryptionKey, encryptionVariant: parsed.data.variant } } : null;
+}
+
 /** Tell a Session's own runner process why it is about to be stopped; false when that runner didn't take it. */
 export async function handOverLocalSessionStopReason(input: Readonly<{
   sessionId: string;
@@ -899,7 +1069,7 @@ export function enableLocalSessionRpcCalls(): void {
   localSessionRpcCallerEnabled = true;
 }
 
-export type LocalSessionRpcRoute = Readonly<{ socket: SocketRpcSocket }>;
+export type LocalSessionRpcRoute = Readonly<{ socket: SocketRpcSocket; hostPid: number }>;
 
 /**
  * The router's local decision for one Session RPC: a published same-user host for this sessionId,
@@ -921,15 +1091,21 @@ export function resolveLocalSessionRpcRoute(input: Readonly<{
   const admittedRunLaunch = isAdmittedRunLaunch(input.method, input.request, input.localActionContext);
   if (!admittedAutomationPermission && !resolveSocketRpcSameAccountSessionAuthorizationV1(input.method, input.sessionId,
     { admittedAgentStart: input.method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE ? admittedRunLaunch : Boolean(input.localActionContext) })) return null;
-  // Only credentials whose server admission is exactly "Account + Session access" go local. Restricted
-  // kinds (ephemeral Session runners, API tokens) keep the server's extra principal checks.
   const credentialKind = readCredentialKind(input.token);
-  if (!credentialKind || !LOCAL_ROUTE_CREDENTIAL_KINDS.has(credentialKind)) return null;
+  if (!credentialKind || (!LOCAL_ROUTE_CREDENTIAL_KINDS.has(credentialKind) && credentialKind !== 'restricted_machine')) return null;
   const descriptor = readDescriptor(input.sessionId);
-  if (!descriptor || descriptor.rpcCalls === false && !(descriptor.admittedStarts && admittedRunLaunch)
-    || descriptor.accountId !== readAccountIdFromToken(input.token)) return null;
+  if (!descriptor) return null;
+  const admittedReview = descriptor.accountId && isAdmittedReviewCall(input.method, input.request, input.sessionId,
+    descriptor.accountId, input.localActionContext);
+  if (credentialKind === 'restricted_machine'
+    && !(descriptor.admittedStarts === 'review' && admittedReview
+      && input.localActionContext?.admittedReview?.authorization.binding.restrictedTarget === true)) return null;
+  if (!admittedReview && descriptor.accountId !== readAccountIdFromToken(input.token)) return null;
+  const admittedRunStartWait = isAdmittedRunStartWait(input.method, input.sessionId, descriptor.accountId, input.localActionContext);
+  if (descriptor.rpcCalls === false && !allowsAdmittedStart(descriptor, input.method, input.request, input.sessionId,
+    input.localActionContext, admittedRunLaunch || admittedRunStartWait)) return null;
   if (input.localActionContext && (descriptor.admittedStartContextVersion !== 1
-    || (input.method !== SESSION_RPC_METHODS.EXECUTION_RUN_START && !admittedAutomationPermission
+    || (input.method !== SESSION_RPC_METHODS.EXECUTION_RUN_START && !admittedAutomationPermission && !admittedRunStartWait
       && !(descriptor.admittedRunTurnContextVersion === 1 && isExecutionRunTurnSessionRpc(input.method))))) return null;
   const callerAuthority = resolveSocketRpcCallerAuthority({ credentialKind,
     otherComputer: readOtherComputerSignIn(decodeJwtPayload(input.token)), authorityCeiling: input.authorityCeiling });
@@ -951,7 +1127,7 @@ export function resolveLocalSessionRpcRoute(input: Readonly<{
       return response.body;
     },
   };
-  return { socket };
+  return { socket, hostPid: descriptor.pid };
 }
 
 // Session host admission. One session host process per daemon runs many daemon-started Sessions;
@@ -961,6 +1137,7 @@ const HOST_ADD_PATH = '/v1/session-host/add';
 const HOST_END_PATH = '/v1/session-host/end';
 const HOST_IDLE_PATH = '/v1/session-host/idle';
 const HOST_STOP_IF_IDLE_PATH = '/v1/session-host/stop-if-idle';
+const HOST_LEND_PATH = '/v1/session-host/lend';
 /** A restarted daemon re-observes a running Session's end (the add request's body, re-attached). */
 const HOST_WATCH_PATH = '/v1/session-host/watch';
 /** A newer daemon moves this host's Sessions to a current host: the host hands over and exits. */
@@ -1004,6 +1181,7 @@ const SessionHostAccountObservationSchema = z.union([
   z.nullable(AccountEncryptionCurrentnessResponseSchema), SessionHostDeliveryPresenceFrameSchema, SessionHostRequesterSettingsFrameSchema,
 ]);
 type AccountCurrentnessListener = (observation: z.infer<typeof SessionHostAccountObservationSchema>) => void;
+export const SESSION_HOST_INVALID_REQUEST = 'RPC_FORBIDDEN';
 const SESSION_HOST_CLOSING = 'session_host_closing';
 const SESSION_NOT_HOSTED = 'session_not_hosted';
 /**
@@ -1119,12 +1297,18 @@ export type LocalSessionHostAdmission = Readonly<{
   /** Retire only if the host still has no Session or hold. */
   stopIfIdle(): boolean;
   /**
+   * Give this process, if it still has no Session or hold, to a command typed in a terminal. The host has
+   * stopped admitting when this settles; the command starts with the returned call. Null when the host is in
+   * use or the command needs a process of its own: it goes on hosting.
+   */
+  lendIfIdle?(socketPath: string): Promise<(() => void) | null>;
+  /**
    * Keep the host alive until the returned release is called. `warmth` (a host waiting unused) also
    * preloads the runner; `intent` (a person is about to start a Session) preloads all a Session starts
    * with, which a host at rest leaves out for its memory. Throws `SessionHostClosingError` when the host
    * no longer admits.
    */
-  hold(kind: 'add' | 'intent' | 'spawn' | 'warmth'): () => void;
+  hold(kind: 'add' | 'intent' | 'spawn' | 'warmth' | 'terminal'): () => void;
   /** The daemon that launched this host (or adopted it after a restart): the only caller admitted. */
   readTrustedCaller(): Promise<ProcessBirthWitness | null>;
 }>;
@@ -1265,7 +1449,7 @@ async function handleSessionHostRequest(current: Ingress, request: IncomingMessa
   }
   let body: unknown;
   try { body = JSON.parse(await readBody(request)); } catch {
-    reply(response, 400, { error: 'Invalid session host request', errorCode: 'RPC_FORBIDDEN' });
+    reply(response, 400, { error: 'Invalid session host request', errorCode: SESSION_HOST_INVALID_REQUEST });
     return;
   }
   if (!await isTrustedCaller(host, request)) {
@@ -1290,6 +1474,14 @@ async function handleSessionHostRequest(current: Ingress, request: IncomingMessa
     reply(response, 200, { stopping: host.stopIfIdle() });
     return;
   }
+  if (request.url === HOST_LEND_PATH) {
+    const socketPath = (body as { socketPath?: unknown } | null)?.socketPath;
+    const start = typeof socketPath === 'string' ? await host.lendIfIdle?.(socketPath) : null;
+    // The endpoint closes with this process's time as a host: the daemon has its answer first.
+    if (start) response.once('close', start);
+    reply(response, 200, { lent: Boolean(start) });
+    return;
+  }
   if (request.url === HOST_HANDOVER_PATH) {
     reply(response, 200, { handingOver: host.handOver() });
     return;
@@ -1304,7 +1496,7 @@ async function handleSessionHostRequest(current: Ingress, request: IncomingMessa
     const requested = (body as { kind?: unknown } | null)?.kind;
     let release: () => void;
     try {
-      release = host.hold(requested === 'spawn' || requested === 'warmth' ? requested : 'intent');
+      release = host.hold(requested === 'spawn' || requested === 'warmth' || requested === 'terminal' ? requested : 'intent');
     } catch (error) {
       if (!(error instanceof SessionHostClosingError)) throw error;
       reply(response, 503, { error: error.message, errorCode: SESSION_HOST_CLOSING });
@@ -1332,7 +1524,7 @@ async function handleSessionHostRequest(current: Ingress, request: IncomingMessa
   } else {
     const add = await parseSessionHostAddRequest(body);
     if (!add) {
-      reply(response, 400, { error: 'Invalid session host request', errorCode: 'RPC_FORBIDDEN' });
+      reply(response, 400, { error: 'Invalid session host request', errorCode: SESSION_HOST_INVALID_REQUEST });
       return;
     }
     try {
@@ -1593,7 +1785,7 @@ function openLocalSessionHostSession(input: Readonly<{ hostPid: number; path: st
  * Hold the session host `hostPid`. `held` is true once the host admitted the hold; it lasts until
  * `release()` (or this process ends) closes the connection. `closed` settles when the connection is gone.
  */
-export function holdLocalSessionHost(input: Readonly<{ hostPid: number; kind?: 'intent' | 'spawn' | 'warmth' }>): Readonly<{
+export function holdLocalSessionHost(input: Readonly<{ hostPid: number; kind?: 'intent' | 'spawn' | 'warmth' | 'terminal' }>): Readonly<{
   held: Promise<boolean>;
   closed: Promise<void>;
   release(): void;
@@ -1636,6 +1828,11 @@ export async function stopIdleLocalSessionHost(hostPid: number): Promise<'stoppi
   const result = await callLocalSessionHost(hostPid, HOST_STOP_IF_IDLE_PATH, {});
   if (result?.errorCode === LOCAL_SESSION_PEER_REFUSED) return LOCAL_SESSION_PEER_REFUSED;
   return result?.stopping === true ? 'stopping' : 'not_stopping';
+}
+
+/** Ask the peer-checked host to become the typed command that listens on `socketPath`, if it is unused. */
+export async function lendIdleLocalSessionHost(input: Readonly<{ hostPid: number; socketPath: string }>): Promise<boolean> {
+  return (await callLocalSessionHost(input.hostPid, HOST_LEND_PATH, { socketPath: input.socketPath }))?.lent === true;
 }
 
 /**

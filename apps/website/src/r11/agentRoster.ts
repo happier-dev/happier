@@ -134,7 +134,7 @@ export const AGENT_ROSTER: ReadonlyArray<RosterAgent> = [
       vendor: 'Factory',
       command: 'happier droid',
       standfirst:
-        'Use Factory Droid over ACP on your own machine and follow the session from any device. In 0.3 development, send work to a saved Factory environment or browse sessions from your connected Factory account.',
+        'Use Factory Droid over ACP on your own machine and follow the session from any device. Send work to a saved Factory environment or browse sessions from your connected Factory account.',
       tags: ['mcp'],
       chips: ['Native MCP', 'ACP'],
     },
@@ -196,7 +196,7 @@ export const AGENT_ROSTER: ReadonlyArray<RosterAgent> = [
     headline: 'Oh My Pi',
     card: {
       vendor: 'can1357',
-      command: 'happier ohMyPi',
+      command: 'happier ohmypi',
       standfirst:
         'The standalone omp coding CLI with its own release line. Run it on your machine with connected accounts and live session sync.',
       tags: ['pool'],
@@ -259,7 +259,7 @@ export const AGENT_ROSTER: ReadonlyArray<RosterAgent> = [
       vendor: 'Any ACP CLI',
       command: 'happier custom-acp',
       standfirst:
-        'Wire in any CLI that speaks the Agent Client Protocol (ACP) as a first-class backend without waiting for a release.',
+        'Wire in any CLI that speaks the Agent Client Protocol (ACP) as a first-class backend without waiting for a release. goose comes from the ACP Registry this way, and sessions you started with it in an older Happier go on.',
       tags: ['mcp'],
       chips: ['Native MCP', 'Custom ACP'],
     },
@@ -277,7 +277,7 @@ export const REVIEW_ENGINES: ReadonlyArray<
     hint: 'Automated code review',
     card: {
       vendor: 'CodeRabbit',
-      command: 'happier coderabbit',
+      command: 'happier session review start',
       standfirst:
         'Automated code review: run CodeRabbit reviews directly inside your Happier workspace.',
       tags: [],
@@ -291,7 +291,7 @@ export const REVIEW_ENGINES: ReadonlyArray<
     hint: 'Security review',
     card: {
       vendor: 'DeepSec',
-      command: 'happier deepsec',
+      command: 'happier session review start',
       standfirst:
         'Security review: run DeepSec checks on your repository alongside your coding sessions.',
       tags: [],
@@ -305,7 +305,7 @@ export const REVIEW_ENGINES: ReadonlyArray<
     hint: 'Review panels',
     card: {
       vendor: 'roborev',
-      command: 'happier roborev',
+      command: 'happier session review start',
       standfirst:
         'Multi-agent review panels: run roborev reviews across diffs and pull requests.',
       tags: [],
@@ -319,7 +319,7 @@ export const REVIEW_ENGINES: ReadonlyArray<
     hint: 'Whole-repository review',
     card: {
       vendor: 'clawpatch',
-      command: 'happier clawpatch',
+      command: 'happier session review start',
       standfirst:
         'Whole-repository review: scan an entire codebase for issues and candidate patches inside Happier.',
       tags: [],

@@ -1,0 +1,22 @@
+/* Home, a hundred tasks: a river between two green banks. */
+.sc--tasks { --bank: #1f4a3a; --water: #1d5f7d; --foam: rgba(255, 255, 255, .28); --reed: #3f7a57; padding-bottom: 0; background: linear-gradient(var(--bg) 60%, var(--bank) 60%); }
+:root[data-theme="light"] .sc--tasks { --bank: #a9d68c; --water: #62b8dc; --foam: rgba(255, 255, 255, .7); --reed: #5f9f58; }
+.sc--tasks .nlj { --u: max(1px, 100vw / 2000); position: relative; height: calc(470 * var(--u)); margin-top: 14px; overflow-x: clip; }
+.sc--tasks .nlj > svg { position: absolute; left: 50%; top: 0; width: calc(2000 * var(--u)); height: calc(560 * var(--u)); margin-left: calc(-1000 * var(--u)); overflow: visible; }
+.sc--tasks .nlj__sign text { font-size: 27px; font-weight: 600; line-height: 1; text-anchor: middle; fill: #2c1c0f; }
+.sc--tasks .nlj__ask { position: absolute; left: calc(50% - 10 * var(--u)); top: calc(86 * var(--u)); margin: 0; padding: 11px 18px 12px; border-radius: 18px; background: #2c1c0f; color: #fff; font-size: 18px; font-weight: 600; line-height: 1.3; white-space: nowrap; transform: translate(-50%, -100%); transition: opacity .12s; opacity: 0; }
+.sc--tasks .nlj__ask::after { content: ""; position: absolute; left: 50%; top: 100%; border: solid transparent; border-width: 0 9px; border-top: 12px solid #2c1c0f; margin-left: -4px; margin-top: -1px; }
+:root[data-theme="dark"] .sc--tasks .nlj__ask { background: #fffaf0; color: #1c1a17; } :root[data-theme="dark"] .sc--tasks .nlj__ask::after { border-top-color: #fffaf0; }
+.sc--tasks .nlj__say { position: relative; z-index: 2; display: grid; justify-items: center; gap: 14px; padding: 0 20px 40px; text-align: center; background: var(--bank); color: #f3f7ee; }
+:root[data-theme="light"] .sc--tasks .nlj__say { color: #14301d; }
+.sc--tasks .nlj__say p { margin: 0; min-height: 26px; font-size: 18px; font-weight: 500; line-height: 1.4; font-variant-numeric: tabular-nums; }
+.sc--tasks .nlj__say b { font-weight: 600; }
+.sc--tasks .nlj__say div { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.sc--tasks .nlj__say button { height: 44px; padding: 0 20px; border-radius: 12px; background: #fffaf0; color: #2c1c0f; font-size: 16px; font-weight: 600; box-shadow: 0 3px 0 rgba(0, 0, 0, .22); transition: transform .1s, box-shadow .1s; }
+.sc--tasks .nlj__say button:is([aria-pressed="true"], :active) { background: #ffd257; transform: translateY(3px); box-shadow: none; }
+@media (max-width: 819px) {
+  .sc--tasks .nlj { --u: .74px; height: 350px; margin-top: 24px; }
+  .sc--tasks .nlj__ask { margin-left: 44px; }
+  .sc--tasks .nlj__say button { padding: 0 14px; font-size: 15px; }
+  .sc--tasks .nlj__ask { font-size: 16px; }
+}

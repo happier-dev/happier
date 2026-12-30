@@ -2,8 +2,9 @@ import { describe, expect, it, onTestFinished } from 'vitest';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import { pluginActionRequiresPresentUserIntent } from '../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
+import { pluginActionRequiresPresentUserIntent } from '@happier-dev/protocol/plugins/actions/invocation';
 import { SOCIAL_ACTIONS } from './actionIds.js';
+import { collectionMigrations } from './collectionMigrationArtifact.js';
 import { socialDrafts } from './drafts.js';
 import * as social from './manifest.js';
 
@@ -38,6 +39,12 @@ describe('Social drafts', () => {
         await expect(desktop(SOCIAL_ACTIONS.draftsList)).resolves.toEqual({ items: [{ draft: tagged, revision }, { draft, revision }] });
         await expect(desktop(SOCIAL_ACTIONS.draftsList, { draftId: draft.id })).resolves.toEqual({ items: [{ draft, revision }] });
         await expect(desktop(SOCIAL_ACTIONS.draftsList, { draftId: 'gone' })).resolves.toEqual({ items: [] });
+    });
+
+    it('preserves a version 1 draft and its network copy when the next version opens it', () => {
+        const migration = collectionMigrations().drafts?.[0];
+        expect(migration).toBeDefined();
+        expect(socialDrafts.schema.parse(migration!.migrate(draft))).toEqual(draft);
     });
 
     it('keeps both texts when two devices edited one draft, and goes on in the copy', async () => {

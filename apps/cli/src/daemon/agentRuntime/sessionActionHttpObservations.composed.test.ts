@@ -1,4 +1,4 @@
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationXWingFixture, installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { beforeEach, afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { projectRequesterAgentStartPolicyV1 } from '@/daemon/sessionEncryption/requesterAgentStartPolicy';
@@ -20,12 +20,16 @@ import { createCliProjectAdmission } from '@/session/actions/cliActionDeps/proje
 import { SessionReadBatchRequestV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import {
   accountSettingsParse, normalizeActionsSettingsV1, SessionListQueryV1Schema,
   FeaturesResponseSchema, type ActionsSettingsV1,
 } from '@happier-dev/protocol';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions';
-import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionActionIdV1Schema, ExternalActionRequestEnvelopeSchema, projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
+import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionActionIdV1Schema, ExternalActionRequestEnvelopeSchema, projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
 import { FILESYSTEM_BROWSER_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { UiActionDispatchRequestV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { createClientActionReverseDispatcher, type ClientActionMachineRpc } from '@/session/actions/clientActionReverseDispatch';
@@ -54,6 +58,11 @@ import { readCurrentSessionActionRpcSourceBinding } from '../../../../server/sou
 import { createAuthenticatedTestApp } from '../../../../server/sources/app/api/testkit/sqliteFastify';
 import { installedSessionExternalActionStorage as storage } from '../../../../server/sources/app/api/testkit/installedSessionExternalActionStorage';
 import { registerExternalActionRoutes } from '../../../../server/sources/app/api/routes/actions/registerExternalActionRoutes';
+import type { ExternalActionDaemonDispatcher } from '../../../../server/sources/app/api/socket/externalActionDispatcher';
+import { openManagedControllerActionCodecV1, sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { Fastify } from '../../../../server/sources/app/api/types';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { stubUndiciFetch } from '@/testkit/http/stubUndiciFetch';
@@ -180,6 +189,7 @@ import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemon
 import * as processIdentity from '@/daemon/processIdentity';
 import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -189,6 +199,12 @@ vi.mock('../../../../server/sources/storage/db', async importOriginal => ({
   ...await importOriginal<typeof import('../../../../server/sources/storage/db')>(),
   db: (await import('../../../../server/sources/app/api/testkit/installedSessionExternalActionStorage')).installedSessionExternalActionStorage.db,
 }));
+
+// The database double uses the default Prisma sentinel without opening a connection.
+vi.mock('../../../../server/sources/storage/prisma', async importOriginal => {
+  const prisma = await importOriginal<typeof import('../../../../server/sources/storage/prisma')>();
+  return { ...prisma, getActivePrismaRuntime: () => prisma.prismaRuntime };
+});
 
 const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
 const sessionId = 'c123456789012345678901230';
@@ -230,6 +246,84 @@ async function admittedClientActionFixture(callConnectedClientRpc?: ClientAction
   } });
   return { runtime, action: { pluginId: triageManifest.id, localId: 'tasks/open-create-v1' }, effects: () => effects };
 }
+
+it('waits from the Agent shell for the same operation the Session can get', async () => {
+  const { openSessionMcpBoundary } = await import('@/cli/commands/sessionMcpBoundary.testkit');
+  const { resolveAdmittedActionCliCommand } = await import('@/cli/commandRegistry');
+  const { runCompiledActionCliCommand } = await import('@/cli/actions/executeCommand');
+  const { captureStdoutJsonOutput } = await import('@/testkit/logger/captureOutput');
+  const { createExternalActionMachineRpcExecution } = await import('@/api/externalActionExecutionAuthorization');
+  const { ACTION_OPERATION_RPC_METHODS_V2 } = await import('@happier-dev/protocol/actions/operations/v1');
+  const { createActionOperationStore } = await import('@/daemon/actionOperations/actionOperationStore');
+  const { createActionOperationRpcHandlers } = await import('@/daemon/actionOperations/actionOperationRpcHandlers');
+  const { RpcError } = await import('@happier-dev/protocol/rpcErrors');
+  const f = await fixture();
+  const machineId = storage.state.machineId;
+  const ownedId = 'c3ca80e1-109e-44d0-a9c8-773a4484f2d8';
+  const foreignId = 'c3ca80e1-109e-44d0-a9c8-773a4484f2d9';
+  const store = createActionOperationStore({ now: () => 3 });
+  for (const [operationId, accountId] of [[ownedId, storage.account.id], [foreignId, storage.otherAccount.id]]) {
+    store.project({ version: 1, operationId, revision: 1, actionId: 'projects.script.run', state: 'succeeded',
+      scope: { accountId, machineId, sessionId }, title: 'Run a Project script', createdAt: 1, startedAt: 1,
+      settledAt: 2, cancellation: 'supported' });
+  }
+  const handlers = createActionOperationRpcHandlers({ store, machineId, resolveAccountId: async () => storage.account.id,
+    runner: { requestCancellation: async () => { throw new Error('A read cannot cancel the operation'); } } });
+  const { witness } = f.operation('wait', null);
+  const daemon = await createSessionDaemonAuthorityFixture({ sessionId, execute: (operation, signal) =>
+    f.execute(operation, { sessionId, isCurrent: async () => true, signal }) });
+  const host = createHappierMcpServer({ sessionId, getServerBinding: () => ({ serverId, serverUrl: serverHttpBaseUrl }),
+    rpcHandlerManager: new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain' }),
+    updateMetadata() {}, getActiveTurnAdmissionWitness: () => witness,
+  }, { authorityScope: 'session', actionsSettingsProvider: f.actionsSettingsProvider });
+  const shell = await openSessionMcpBoundary(false, { execute: async (actionId, input) =>
+    await host.executeTool({ toolName: 'action_execute', args: { actionId, input } }) });
+  const deliver = async (request: Parameters<typeof machineRpc.callExactMachineRpc>[0]) => {
+    expect(request.method).toBe(ACTION_OPERATION_RPC_METHODS_V2.get);
+    const method = `${request.machineId}:${request.method}`;
+    const execution = request.externalAction && createExternalActionMachineRpcExecution({ ...request.externalAction,
+      method, requestId: request.requestId, params: request.request });
+    expect(execution).toBeTruthy();
+    if (!execution) throw new Error('Expected the Session Machine proof');
+    let phase: string | undefined;
+    const verified = await verifyExternalActionMachineRpcExecution(execution, { method, params: request.request,
+      requestId: request.requestId, resolveCurrentSessionMachine: async () => machineId,
+      onRefusal: refusal => { phase = refusal; } });
+    if (!verified) throw Object.assign(new RpcError('Action forbidden', 'action_forbidden'), {
+      ok: false, error: 'Action forbidden', errorCode: 'action_forbidden',
+      failureCause: { phase, errorClass: 'HttpStatusError', errorCode: 'action_forbidden', httpStatus: 401 },
+    });
+    return await handlers.getV2(request.request, { signal: request.signal });
+  };
+  const exact = vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(deliver);
+  const routed = vi.spyOn(machineRpc, 'callMachineRpc').mockImplementation(deliver);
+  const wait = async (operationId: string) => {
+    const input = { target: { kind: 'action_operation', serverId, machineId, operationId }, condition: { kind: 'terminal' } };
+    const argv = ['wait', '--json', '--input-json', JSON.stringify(input)];
+    const command = await resolveAdmittedActionCliCommand(argv);
+    if (!command) throw new Error('Expected the compiled Wait command');
+    const output = captureStdoutJsonOutput();
+    const previousExitCode = process.exitCode;
+    try { await runCompiledActionCliCommand({ command, argv }); return output.json(); }
+    finally { output.restore(); process.exitCode = previousExitCode; }
+  };
+  try {
+    const get = (operationId: string) => host.executeTool({ toolName: 'action_execute',
+      args: { actionId: 'action.operations.get', input: { serverId, machineId, operationId } } });
+    expect(await get(ownedId)).toMatchObject({ ok: true, result: { kind: 'found', operation: { operationId: ownedId } } });
+    expect(await get(foreignId)).toMatchObject({ ok: true, result: { kind: 'not_found' } });
+    expect(await wait(ownedId)).toMatchObject({ ok: true, data: { disposition: 'matched',
+      snapshot: { operationId: ownedId, state: 'succeeded' } } });
+    expect(await wait(foreignId)).toMatchObject({ ok: true, data: { disposition: 'target_unavailable' } });
+  } finally {
+    exact.mockRestore();
+    routed.mockRestore();
+    await shell.close();
+    await host.mcp.close();
+    await daemon.close();
+    await f.close();
+  }
+});
 
 it('FX217 keeps wire-only Project discovery separate from private Account projection', async () => {
   const f = await fixture();
@@ -436,7 +530,8 @@ async function fixture(metadataLayout: 0 | 1 = 1, observeSubtreeQuery?: () => Pr
     }
   });
   app.decorate('resolveCurrentSessionMachine', async () => storage.state.bound ? storage.state.machineId : null);
-  registerExternalActionRoutes(app, { dispatch: async () => { throw new Error('Unexpected external dispatch'); } });
+  let dispatchExternalAction: ExternalActionDaemonDispatcher = async () => { throw new Error('Unexpected external dispatch'); };
+  registerExternalActionRoutes(app, { dispatch: (...args) => dispatchExternalAction(...args) });
   const observations: { method: string; path: string; status: number; code?: string; signed: boolean; bearer: boolean; sessionIds?: string[] }[] = [];
   app.addHook('onSend', async (request, reply, payload) => {
     let code: string | undefined;
@@ -667,6 +762,7 @@ async function fixture(metadataLayout: 0 | 1 = 1, observeSubtreeQuery?: () => Pr
       agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } } });
   return { credentials, app, observations, members, prepare, prepareResult, execute, operation, actionsSettingsProvider, lifecycleEffects, authoredAccount,
     setServerFeatureReader: (read: NonNullable<typeof resolveServerFeaturesSnapshot>) => { resolveServerFeaturesSnapshot = read; },
+    setExternalActionDispatcher: (dispatch: ExternalActionDaemonDispatcher) => { dispatchExternalAction = dispatch; },
     setSessionActionRpcTransport: (transport: SessionActionRpcTransport) => { sessionActionRpcTransport = transport; },
     failAuthorization: (status?: 401 | 403 | 409 | 503, onMint?: () => void, body?: unknown) => {
       authorizationStatus = status;
@@ -750,7 +846,7 @@ it('admits an owner cross-Session Review apply and replays its admitted Session 
       isSessionCallerCurrent: async () => true, isRuntimeCurrent: () => true, readTrackedSessionAttribution: () => undefined });
     const channel = await createRequesterCurrentnessSocketHarness();
     const currentOrigin = async () => ({ serverIdentityId: storage.state.homeId, machineId: storage.state.machineId });
-    const prepareReplay = createDaemonApprovalExecutionAuthorizationPreparer({ machineId: storage.state.machineId,
+    const prepareReplay = createDaemonApprovalExecutionAuthorizationPreparer({ receivingCustody: testAccountActionCustody, machineId: storage.state.machineId,
       serverId, serverBaseUrl: serverHttpBaseUrl, daemonWorkSignal: new AbortController().signal,
       resolveCurrentMachineExecutionOriginContext: currentOrigin,
       prepareRequesterAccountContext: request => prepareInstalledRequesterAccountActionContext({ ...request,
@@ -1479,7 +1575,7 @@ it.each(['bound', 'restricted', 'stopped-at-raise', 'foreign-witness', 'wrong-ha
     metadataPermissionMode: 'default',
     agentState: { requests: {}, completedRequests: {} },
     overrides: { readQuestionSessionSnapshot: async id => ({ sessionId: id, accountId: storage.account.id,
-      managerSessionId: id === childId ? sessionId : null, managerPolicy: { preset: 'important' },
+      managerSessionId: id === childId ? sessionId : null, managerPolicy: { preset: 'everything' },
       available: id !== sessionId || managerAvailable, answersWorkerQuestions: true }) },
   });
   class QuestionHandler extends BasePermissionHandler { protected getLogPrefix() { return '[C7 answer]'; } }
@@ -2926,6 +3022,15 @@ it.each(['installed Account', 'independently admitted requester'] as const)(
       if (!reply.isError && content?.type === 'text') {
         expect.soft(parseSessionListQueryActionResultV1(JSON.parse(content.text))?.sessions.map(item => item.id)).toEqual([childId]);
       }
+      const refusal = CallToolResultSchema.parse(await agentClient.callTool({ name: 'action_execute',
+        arguments: { actionId: 'session.archive', input: { sessionId: foreignId } } }));
+      expect.soft(refusal.isError).toBe(true);
+      const refusalContent = refusal.content[0];
+      expect.soft(refusalContent?.type === 'text' ? JSON.parse(refusalContent.text) : refusalContent).toMatchObject({
+        errorCode: 'access_denied',
+        error: 'Permission denied',
+        failureCause: { httpStatus: 403, errorCode: 'access_denied' },
+      });
     } finally {
       await agentClient.close();
       await host.mcp.close();
@@ -2936,7 +3041,6 @@ it.each(['installed Account', 'independently admitted requester'] as const)(
       f.execute(f.operation(action, { sessionId: target }), authority);
     expect.soft(await mutate('session.stop', sessionId)).toMatchObject({ ok: false, error: 'self_stop_forbidden' });
     expect.soft(await mutate('session.stop', foreignId)).toMatchObject({ ok: false });
-    expect.soft(await mutate('session.archive', foreignId)).toMatchObject({ ok: false });
     expect.soft(stop).not.toHaveBeenCalled();
     expect.soft(f.lifecycleEffects).toEqual([]);
     const stopped = await mutate('session.stop', childId);
@@ -2957,14 +3061,26 @@ it.each(['installed Account', 'independently admitted requester'] as const)(
   }
 });
 
-it('preserves the encryption refusal for an Agent Session start on a Full shared computer', async () => {
+it('keeps the generic refusal and admits an Agent Session origin for a requester-sealed start on a shared computer', async () => {
   const f = await fixture();
   const source = await storage.db.machine.findUnique({ where: { id: storage.state.machineId } });
   if (!source) throw new Error('Missing source installation fixture');
   const guest = { ...storage.account, encryptionMode: 'e2ee', accountScopedWriteV2At: new Date(1) };
   const machineId = 'owners-computer';
+  let shared = true;
+  let publishedStartKey = false;
+  const destinationSigning = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
+  const destinationKey = destinationSigning.publicKey;
   const destination = { ...source, id: machineId, accountId: storage.otherAccount.id, account: storage.otherAccount,
     installationId: 'owner-installation', accessClass: 'full',
+    installationBinding: null, installationXWingKeySignature: null,
+    installationPublicKey: destinationKey,
+    installationXWingPublicKey: installationXWingPublicKeyFixture(destinationKey),
+    operationProtocolCapabilities: MachineOperationProtocolCapabilitiesV1Schema.parse({
+      sessionSpawn: { protocolVersions: [1, 2, 3, 4] }, requesterExecutionIsolation: { protocolVersions: [1] },
+      externalActionExecutionAuthorization: { protocolVersions: [1] },
+    }),
+    operationProtocolCapabilitiesRevision: 1,
     metadata: encodePlainMachineStoredContent({ host: 'Owner’s computer', platform: 'linux', happyCliVersion: 'test',
       homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier' }),
     grants: [{ id: 'guest-share', principalKind: 'account', accountId: guest.id, accessLevel: 'admin' as const,
@@ -2979,8 +3095,14 @@ it('preserves the encryption refusal for an Agent Session start on a Full shared
   });
   const readMachines = storage.db.machine.findMany;
   vi.spyOn(storage.db.machine, 'findMany').mockImplementation(async args => [
-    ...await readMachines(args), ...(args.where.id.in.includes(machineId) ? [destination] : []),
+    ...await readMachines(args), ...(args.where.id.in.includes(machineId)
+      ? [{ ...destination, grants: shared ? destination.grants : [] }] : []),
   ]);
+  const readInstalledMachine = storage.db.machine.findFirst;
+  vi.spyOn(storage.db.machine, 'findFirst').mockImplementation(args =>
+    args.where.id === machineId && args.where.accountId === destination.accountId
+      ? Promise.resolve({ ...destination, installationXWingPublicKey: publishedStartKey ? destination.installationXWingPublicKey : null })
+      : readInstalledMachine(args));
   try {
     const op = f.operation('session.spawn_new', { executionTarget: { serverId, machineId },
       directory: { kind: 'path', path: '/work' } });
@@ -3002,6 +3124,94 @@ it('preserves the encryption refusal for an Agent Session start on a Full shared
       details: { reason: 'pq_account_foreign_machine', phase: 'session.authorization.mint' },
     });
     expect(failure.details).not.toHaveProperty('remedy');
+
+    const origin = { v: 1 as const, caller: op.witness.agentStartCaller, sourceTurnId: 'turn',
+      callerPermissionMode: null, requestId: op.requestId };
+    const sourceToken = await auth.createToken(guest.id, undefined,
+      { kind: 'terminal', authority: 'account_automation', signIn: { none: 'readiness' } });
+    const authorizationHeaders = { authorization: `Bearer ${sourceToken}`, [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' };
+    const contentRoot = nacl.randomBytes(32);
+    const material = { type: 'dataKey' as const, machineKey: nacl.randomBytes(32) };
+    const envelopeBinding = { serverIdentityId: storage.state.homeId, accountId: guest.id,
+      authentication: { kind: 'terminal' as const, tokenEpoch: 1 }, actionId: op.actionId,
+      requestId: op.requestId, target: { kind: 'machine' as const, machineId } };
+    const seal = (input: unknown, binding = envelopeBinding) => sealExternalActionRequestV2({
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+      binding, input, material, writePolicy: 'invocation', randomBytes: nacl.randomBytes,
+    });
+    const envelope = seal(op.input);
+    const from = { machineId: storage.state.machineId, installationId: storage.state.installationId };
+    const payload = { v: 1, machineId, envelope, startsWithoutSignIn: true, restrictedSpawnBeforeActionSelection: [],
+      sessionActionOrigin: origin, sessionActionSource: from,
+      installationProof: signMachineInstallationProof({ privateKey: installation.secretKey,
+        payload: { version: 1, accountId: guest.id, ...from, externalActionOrigin: {
+          homeId: storage.state.homeId, actionId: op.actionId, requestId: op.requestId,
+          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin,
+        } } }) };
+    const mintScoped = () => f.app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(op.actionId),
+      headers: authorizationHeaders, payload });
+
+    // A valid source with a share reaches recipient verification. This receiver
+    // has yet to publish its X-Wing key, so nothing can be sealed to it.
+    const unavailable = await mintScoped();
+    expect(unavailable.json(), unavailable.body).toMatchObject({ code: 'target_unavailable',
+      failureCause: { errorCode: 'daemon_upgrade_required' } });
+
+    publishedStartKey = true;
+    const scoped = await mintScoped();
+    expect(scoped.statusCode, scoped.body).toBe(200);
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(scoped.json());
+    expect(authorization.binding).toMatchObject({ accountId: guest.id, custodianAccountId: destination.accountId,
+      machineId, installationId: destination.installationId, restrictedSessionSpawnCodec: true,
+      restrictedSpawnBeforeActionSelection: [] });
+    expect(authorization.binding).not.toHaveProperty('sessionActionOrigin');
+    expect(authorization.binding).not.toHaveProperty('sessionActionSource');
+    expect(authorization.binding).not.toHaveProperty('sealsRequesterSignIn');
+
+    const withoutBox = await f.app.inject({ method: 'POST', url: EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1 + op.actionId,
+      headers: authorizationHeaders,
+      payload: { v: 1, machineId, envelope, executionAuthorization: authorization } });
+    expect(withoutBox.statusCode, withoutBox.body).toBe(403);
+    expect(withoutBox.json()).toMatchObject({ error: 'credential_scope_denied' });
+
+    const sessionDataKey = nacl.randomBytes(32);
+    const birth = { sessionId: 'launch-for-guest', sessionDataKey: encodeBase64(sessionDataKey),
+      dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'session', contentRoot,
+        dataKey: sessionDataKey, randomBytes: nacl.randomBytes })),
+      ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'contentRoot', contentRoot }, randomBytes: nacl.randomBytes,
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), ownerMetadata: { v: 1 } }) };
+    const launch = sealManagedControllerActionCodecV1({ ...installationRecipientFixture(destinationSigning, destination.installationId),
+      authorization, material, restrictedSessionBirth: birth, randomBytes: nacl.randomBytes });
+    const dispatch = vi.fn<ExternalActionDaemonDispatcher>().mockImplementation(async request => {
+      expect(request.principal.accountId).toBe(guest.id);
+      expect(request.executionAuthorization?.binding).toMatchObject({
+        authentication: { kind: 'terminal' }, custodianAccountId: destination.accountId,
+      });
+      const opened = openManagedControllerActionCodecV1({ authorization: request.executionAuthorization!,
+        machineId, installationId: destination.installationId, serverIdentityId: storage.state.homeId,
+        installationXWing: installationXWingFixture(destinationSigning.secretKey), includeInvocation: true });
+      expect(opened?.restrictedSessionBirth).toEqual(birth);
+      return { kind: 'placement_error', code: 'target_unavailable' };
+    });
+    f.setExternalActionDispatcher(dispatch);
+    const relay = (asked: typeof envelope, machine = machineId) => f.app.inject({
+      method: 'POST', url: EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1 + op.actionId,
+      headers: authorizationHeaders, payload: { v: 1, machineId: machine, envelope: asked, executionAuthorization: launch },
+    });
+    const retargeted = await relay(seal(op.input, { ...envelopeBinding,
+      target: { kind: 'machine', machineId: 'another-computer' } }), 'another-computer');
+    expect(retargeted.statusCode, retargeted.body).toBe(403);
+    const changedPrompt = await relay(seal({ executionTarget: { serverId, machineId }, directory: { kind: 'path', path: '/work' }, initialInput: { text: 'Changed after admission' } }));
+    expect(changedPrompt.statusCode, changedPrompt.body).toBe(403);
+    expect(dispatch).not.toHaveBeenCalled();
+    const relayed = await relay(envelope);
+    expect(relayed.json(), relayed.body).toMatchObject({ error: 'invalid_request', code: 'target_unavailable' });
+    expect(dispatch).toHaveBeenCalledTimes(1);
+
+    shared = false;
+    const unshared = await mintScoped();
+    expect(unshared.json(), unshared.body).toMatchObject({ code: 'target_unavailable' });
+    expect(unshared.json()).not.toHaveProperty('failureCause.errorCode', 'daemon_upgrade_required');
   } finally { await f.close(); }
 });
 

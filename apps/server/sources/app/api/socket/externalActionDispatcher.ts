@@ -1,5 +1,6 @@
+import { isExactApiTokenSessionSnapshotV1, readForeignRetainedSessionTranscriptTargetV1, readRestrictedSessionShellTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { randomUUID } from "node:crypto";
-import { ActionExecuteFailureSchema, ClientActionRpcFailureCodeV1Schema, ActionFailureCauseV1Schema, projectActionFailureCauseV1, readActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, ClientActionRpcFailureCodeV1Schema, ActionFailureCauseV1Schema, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ExternalActionPreOpenFailureCodeSchema, type ExternalActionPreOpenFailureCode } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc/errors';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
@@ -8,21 +9,24 @@ import { MACHINE_MANAGE_REQUIRED, MACHINE_OWNER_SHARE_REQUIRED, MACHINE_SHARE_SY
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, parseExternalActionDaemonDispatchResult, type ExternalActionActionIdV1, type ExternalActionCredentialScopeDiagnosticV1, type ExternalActionDaemonDispatchRequest, type ParsedExternalActionDaemonDispatchResult, type ExternalActionDaemonPlacementV1, type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1, type ExternalActionRequestEnvelope, type ExternalActionServerPrincipalV1, prepareExternalActionResponseEnvelopeV1, isExternalActionRequestVersionAllowedForAccountModeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { evaluateApiTokenGrantV1, isApiTokenPlacementWithinTargetsV1, type ApiTokenGrantDenialReasonV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { ACTION_SPEC_GET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, isSessionUsageLimitDaemonControlActionIdV1, SESSION_GOAL_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_SPEC_GET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, SESSION_STATUS_GET_ACTION_ID_V1, SESSION_HANDOFF_ACTION_ID_V1, isHomeMcpRequesterMachineSessionActionIdV1, isSessionUsageLimitDaemonControlActionIdV1, SESSION_GOAL_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { findActionSpec, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { supportsMachineOperationProtocolCapabilityV1, supportsMachineSessionInputAdmissionProtocolVersion } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { resolveManagedAcquireReviewV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { type SocketRpcContinuationReturnV1, ACTION_API_SERVER_ORIGIN, SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { projectExternalActionPendingResetStartEnvelopeAdmissionV1, projectExternalActionApprovalDecisionEnvelopeAdmissionV1,
+import { projectExternalActionHandoffAdmissionV1, projectExternalActionPendingResetStartEnvelopeAdmissionV1, projectExternalActionApprovalDecisionEnvelopeAdmissionV1,
     projectExternalActionPresetPreparationEnvelopeAdmissionV1,
     projectExternalActionDeploymentPreparationEnvelopeAdmissionV1, projectExternalActionDeploymentNativeEnvelopeAdmissionV1,
     projectExternalActionDeploymentLinkEnvelopeEnvironmentIdV1, projectExternalActionDeploymentLinkEnvelopeReplacementV1,
     projectExternalActionDeploymentMetadataEnvelopeEnvironmentIdV1, projectExternalActionDeploymentMetadataEnvelopeReceiptIdV1,
     projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1,
+    projectExternalActionProjectSessionDefaultsEnvelopeAdmissionV1, projectExternalActionProjectSourceCheckoutEnvelopeIdV1,
+    readExternalActionProjectSourceSetupEnvelopeV1, readExternalActionReviewDocumentSubjectEnvelopeV1, projectExternalActionGitHubAppCloneEnvelopeSelectionV1,
     projectExternalActionContributedActionEnvelopeV1, projectExternalActionTeamQuotaEnvelopeResourceIdV1,
-    projectExternalActionDeploymentReadEnvelopeAdmissionV1, projectExternalActionDiscussionEnvelopeOperandsV1, projectExternalActionSessionBatchEnvelopeOperandsV1 } from '@happier-dev/protocol/actions/externalActionApi';
+    projectExternalActionDeploymentReadEnvelopeAdmissionV1, projectExternalActionDiscussionEnvelopeOperandsV1,
+    projectExternalActionSessionBatchEnvelopeOperandsV1, readExternalSessionCloudActionScopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SOCKET_RPC_EVENTS } from "@happier-dev/protocol/socketRpc";
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { SessionStopInputSchema } from '@happier-dev/protocol/actions/specs/session/control';
@@ -30,7 +34,7 @@ import { projectSessionStopOutcomeV1, type SessionStopResult } from '@happier-de
 import { StopSessionResultSchema } from '@happier-dev/protocol/sessionStop';
 import type { Server } from "socket.io";
 
-import { classifyMachineAvailabilityState, MACHINE_OPERATION_CAPABILITY_UNCONFIRMED_DIAGNOSTIC } from "@/app/machines/machineStateGuards";
+import { classifyMachineAvailabilityState, findOwnOnlineExternalActionMachineId, MACHINE_OFFLINE_AVAILABILITY_DIAGNOSTIC, MACHINE_OPERATION_CAPABILITY_UNCONFIRMED_DIAGNOSTIC } from "@/app/machines/machineStateGuards";
 import { auth, ApiTokenOperationError, type ExternalActionGrantEvaluationContext, type ExternalActionExecutionAuthorizationMintInput } from "@/app/auth/auth";
 import { admitManagedAcquire, ExternalActionAdmissionUnexpectedError } from '@/app/machines/managed/managedAcquire';
 import { cancelManagedCreation } from '@/app/machines/managed/managedRead';
@@ -41,6 +45,7 @@ import { verifyCurrentExternalActionPrincipal, hasCurrentExternalActionSessionSo
     resolveExternalActionExecutionMachineAdmissionInTx, readAdmittedFiniteOperationPrincipal,
     projectExternalActionMachineAdmissionRefusalCause,
     projectExternalActionMintInput, type WorkflowExternalActionAdmission } from '@/app/auth/externalActionExecutionAuthorization';
+import { resolveEffectiveSessionAccess } from '@/app/session/access/sessionAccess';
 import { readCurrentCommittedSessionInputMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
 import { isOriginalSessionInputAccountActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import {
@@ -51,7 +56,7 @@ import {
 import { db } from "@/storage/db";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { resolveMachineAdmission, type MachineAdmissionInput } from "@/app/machines/machineAccess";
-import { readApiTokenGuestRulesRefusal, readApiTokenGuestStartRefusal } from "./apiTokenGuestStart";
+import { readApiTokenGuestRulesRefusal, admitApiTokenGuestStart, type ApiTokenStartChoices } from "./apiTokenGuestStart";
 import { ADMITTED_EXTERNAL_ACTION_MACHINE_SELECT, projectAdmittedExternalActionHandoffMachineFromRow,
     projectAdmittedExternalActionMachineFromRow } from '@/app/auth/externalActionHandoffAdmission';
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
@@ -60,7 +65,7 @@ import { getAccountSessionSocketRoom } from "@/app/api/socketRooms";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { readExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { isExternalActionManagedWakeRootV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { prepareManagedFiniteActionWake } from '@/app/machines/managed/managedWake';
+import { prepareManagedFiniteActionWake, projectManagedFiniteWakeFailureCause } from '@/app/machines/managed/managedWake';
 import { readManagedGuestActivityPublicationRowInTx } from '@/app/machines/managed/managedGuestActivity';
 import { log } from '@/utils/logging/log';
 import { isExternalActionManagedResourceAction, readExternalActionManagedAcquireAdmission,
@@ -115,6 +120,8 @@ export type ExternalActionDaemonDispatcher = (
         principal: ExternalActionServerPrincipalV1;
         /** The authenticated Home MCP front door selects its own Action policy surface. */
         homeMcp?: true;
+        /** The verified sign-in read at Home MCP ingress, for placement before mint. */
+        homeMcpAuthenticationEvidence?: readonly import('@happier-dev/protocol/auth/authToken').AuthTokenAuthenticationEvidenceV1[];
         /** Proof of the fresh Account credential at Home's HTTP ingress. */
         verifiedPresentAccountCredential?: true;
         /** The Account front door's receiver hint for a linked Session. */
@@ -134,6 +141,7 @@ export type ExternalActionDaemonDispatcher = (
     options?: Readonly<{
         signal?: AbortSignal;
         continuation?: Readonly<{
+            action?: true;
             returnTo: SocketRpcContinuationReturnV1;
             cancellation: NonNullable<Parameters<typeof forwardRpcCall>[0]['cancellation']>;
         }>;
@@ -163,6 +171,7 @@ type ResolveMachine = (params: Readonly<{
     capturedMachineAdmission?: SocketRpcMachineAdmissionContextV1;
     envelope?: ExternalActionRequestEnvelope;
     requesterStart?: Extract<MachineAdmissionInput['requesterStart'], { kind: 'session' }>;
+    exactTokenSessionReadPlacement?: true;
     requiredExternalActionExecutionAuthorization?: true;
     requiredSessionInputAdmissionProtocolVersion?: 2;
     /** Delivery of a root this dispatch already admitted and minted: prove only its exact installation. */
@@ -466,6 +475,7 @@ async function resolveMachineFromServer(params: Parameters<ResolveMachine>[0]): 
                     capturedMachineAdmission: params.capturedMachineAdmission,
                     envelope: params.envelope,
                     requesterStart: params.requesterStart,
+                    exactTokenSessionReadPlacement: params.exactTokenSessionReadPlacement,
                     requireOnline: false,
                 })
                 : await resolveMachineAdmission({ actorAccountId: params.accountId,
@@ -517,7 +527,7 @@ async function isAccountActionTransportCiphertextAllowed(
     }
     if (isPlainDeploymentReadInvocationTransportV1(authorization.binding)) {
         return authorization.invocationTransportKey?.installationId === authorization.binding.installationId
-            && isExternalActionInvocationTransportFrameV2(ciphertext, 'current');
+            && isExternalActionInvocationTransportFrameV2(ciphertext);
     }
     return await inTx(async tx => {
         const { binding, requesterAccountContext, invocationTransportKey } = authorization;
@@ -540,6 +550,11 @@ async function isAccountActionTransportCiphertextAllowed(
         if (fence.status !== 'ready') return false;
         const { currentness: { encryptionMode: mode } } = fence.account;
         if (mode !== 'e2ee') return false;
+        // A retained guest transcript uses the Session's invocation frame.
+        if (!requesterAccountContext && !invocationTransportKey && !readExternalSessionCloudActionScopeV1(binding.actionId, envelope)
+            && readForeignRetainedSessionTranscriptTargetV1(binding)) {
+            return isExternalActionInvocationTransportFrameV2(ciphertext);
+        }
         // The validated saved Describe carries the invocation key in its single installation codec.
         if (authorization.providerDescribeCodec || usesRecipientSealedExternalActionTransportV2({
             foreignCustodian: foreignRequester, accountEncryptionMode: mode })) {
@@ -781,6 +796,11 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
         let presetPreparationAdmission: ExternalActionExecutionAuthorizationV1['binding']['presetPreparationAdmission'];
         let deploymentReadAdmission: ExternalActionExecutionAuthorizationV1['binding']['deploymentReadAdmission'];
         let registryAppUpdateAdmission: ExternalActionExecutionAuthorizationV1['binding']['registryAppUpdateAdmission'];
+        let projectSessionDefaultsAdmission: ExternalActionExecutionAuthorizationV1['binding']['projectSessionDefaultsAdmission'];
+        let projectSourceCheckoutId: ExternalActionExecutionAuthorizationV1['binding']['projectSourceCheckoutId'];
+        let projectSourceSetupRead: ExternalActionExecutionAuthorizationV1['binding']['projectSourceSetupRead'];
+        let reviewDocumentSubject: ExternalActionExecutionAuthorizationV1['binding']['reviewDocumentSubject'];
+        let gitHubAppCloneSelection: ExternalActionExecutionAuthorizationV1['binding']['gitHubAppCloneSelection'];
         let discussionOperands: ReturnType<typeof projectExternalActionDiscussionEnvelopeOperandsV1>;
         let sessionBatchOperands: ReturnType<typeof projectExternalActionSessionBatchEnvelopeOperandsV1> = {};
         let teamCredentialResourceId: string | undefined;
@@ -804,6 +824,11 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 deploymentPreparationAdmission = projectExternalActionDeploymentPreparationEnvelopeAdmissionV1({ actionId: request.actionId, envelope: request.envelope });
                 deploymentReadAdmission = projectExternalActionDeploymentReadEnvelopeAdmissionV1({ actionId: request.actionId, envelope: request.envelope });
                 registryAppUpdateAdmission = projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1({ actionId: request.actionId, envelope: request.envelope });
+                projectSessionDefaultsAdmission = projectExternalActionProjectSessionDefaultsEnvelopeAdmissionV1({ actionId: request.actionId, envelope: request.envelope });
+                projectSourceCheckoutId = projectExternalActionProjectSourceCheckoutEnvelopeIdV1({ actionId: request.actionId, envelope: request.envelope });
+                projectSourceSetupRead = readExternalActionProjectSourceSetupEnvelopeV1({ actionId: request.actionId, envelope: request.envelope });
+                reviewDocumentSubject = readExternalActionReviewDocumentSubjectEnvelopeV1({ actionId: request.actionId, envelope: request.envelope });
+                gitHubAppCloneSelection = projectExternalActionGitHubAppCloneEnvelopeSelectionV1({ actionId: request.actionId, envelope: request.envelope });
                 discussionOperands = projectExternalActionDiscussionEnvelopeOperandsV1({ actionId: request.actionId, envelope: request.envelope });
                 sessionBatchOperands = projectExternalActionSessionBatchEnvelopeOperandsV1({ actionId: request.actionId, envelope: request.envelope });
                 teamCredentialResourceId = projectExternalActionTeamQuotaEnvelopeResourceIdV1({ actionId: request.actionId, envelope: request.envelope });
@@ -815,33 +840,60 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
         }
         let machineId: string;
         let sessionId: string | undefined;
+        const signed = request.executionAuthorization?.binding;
+        const admittedSessionShell = signed && readRestrictedSessionShellTargetV1(signed);
         if (target.kind === "machine") {
             machineId = target.machineId;
+        } else if (signed && admittedSessionShell?.sessionId === target.sessionId) {
+            sessionId = target.sessionId;
+            machineId = signed.machineId;
         } else if (request.linkedSessionMachineId) {
             sessionId = target.sessionId;
             machineId = request.linkedSessionMachineId;
         } else {
             sessionId = target.sessionId;
-            const resolved = await runDispatchPhase('session_machine_resolution', undefined, () => (
-                resolveTargetSessionMachine({
-                    accountId: request.principal.accountId,
+            const resolved = await runDispatchPhase('session_machine_resolution', undefined, async () => {
+                const principal = request.principal;
+                const committedMachine = await resolveTargetSessionMachine({
+                    accountId: principal.accountId,
                     sessionId: target.sessionId,
                     ...(admittedSessionControl ? { admittedWork: true as const } : {}),
-                })
-            ), request.envelope.requestId);
+                });
+                if (committedMachine) return { machineId: committedMachine };
+                if (!request.homeMcp || !isHomeMcpRequesterMachineSessionActionIdV1(request.actionId)
+                    || !('grant' in principal) || !principal.grant.oauth) return null;
+
+                // A recipient's own installation prepares the call using the recipient's Session access.
+                const access = await resolveEffectiveSessionAccess(db, {
+                    accountId: principal.accountId,
+                    sessionId: target.sessionId,
+                    authentication: { env: process.env, authority: principal.authority,
+                        authenticationEvidence: request.homeMcpAuthenticationEvidence, apiTokenGrant: principal.grant },
+                });
+                if (!access || access.level === 'owner') return null;
+                return { machineId: await findOwnOnlineExternalActionMachineId({
+                    accountId: principal.accountId,
+                    ...(principal.grant.targets?.machines ? { withinMachineIds: principal.grant.targets.machines } : {}),
+                }) };
+            }, request.envelope.requestId);
             if (resolved.kind === 'failed') {
                 return createPlacementError({ code: projectDispatchPhaseFailureCode(resolved), refusalBranch: 'phase_exception',
                     requestId: request.envelope.requestId, phaseFailure: resolved });
             }
-            if (!resolved.value) {
+            if (!resolved.value?.machineId) {
+                const sharedStatus = resolved.value && request.actionId === SESSION_STATUS_GET_ACTION_ID_V1;
                 return createPlacementError({ code: 'target_unavailable', refusalBranch: 'session_machine_unresolved',
-                    requestId: request.envelope.requestId });
+                    requestId: request.envelope.requestId,
+                    ...(sharedStatus ? { machineAvailabilityDiagnostic: MACHINE_OFFLINE_AVAILABILITY_DIAGNOSTIC } : {}) });
             }
-            machineId = resolved.value;
+            machineId = resolved.value.machineId;
         }
 
         let executionAuthorization = request.executionAuthorization;
         let capturedMachineAdmission = request.admittedMachine;
+        let apiTokenStartChoices: ApiTokenStartChoices | undefined;
+        let authorizationRequestId = request.envelope.requestId;
+        const readAuthorizationRequestId = () => (authorizationRequestId ??= randomUUID());
         if (capturedMachineAdmission && machineId !== capturedMachineAdmission.machineId) {
             return createPlacementError({ code: 'target_unavailable', refusalBranch: 'session_machine_unresolved',
                 requestId: request.envelope.requestId, machineId });
@@ -857,10 +909,16 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
             kind: 'invalid_request', errorCode: 'invalid_encrypted_envelope', requestId: request.envelope.requestId,
         });
         const mint = async (): Promise<ExternalActionExecutionAuthorizationV1> => {
-            const handoffAdmission = request.envelope.handoffAdmission && isOriginalAccountHandoffAction(request.actionId)
+            const connectedHandoff = request.homeMcp && request.actionId === SESSION_HANDOFF_ACTION_ID_V1
+                && request.envelope.v === 1 && 'grant' in request.principal && request.principal.grant.oauth;
+            const handoff = connectedHandoff
+                ? projectExternalActionHandoffAdmissionV1({ actionId: request.actionId, input: request.envelope.input, sourceMachineId: machineId })
+                : request.envelope.handoffAdmission;
+            const handoffAdmission = handoff && isOriginalAccountHandoffAction(request.actionId)
                 ? await readCurrentExternalActionHandoffBindingInTx(db, { accountId: request.principal.accountId,
-                    handoffAdmission: request.envelope.handoffAdmission, requireSourceOnline: true, ...requesterContext }) : null;
-            if (request.envelope.handoffAdmission && !handoffAdmission) throw new Error('handoff_admission_unavailable');
+                    handoffAdmission: handoff, requireSourceOnline: true,
+                    ...(connectedHandoff ? { admitSessionHandoff: true as const } : {}), ...requesterContext }) : null;
+            if ((connectedHandoff || handoff) && !handoffAdmission) throw new Error('handoff_admission_unavailable');
             const managedAdmission = readExternalActionManagedControlAdmission(request.actionId, request.envelope)
                 ?? readExternalActionManagedRecoveryAdmission(request.actionId, request.envelope);
             // A managed creation child mints before machine resolution; its Home
@@ -872,7 +930,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 ...(capturedMachineAdmission?.admittedTeamIds ? { admittedMachineTeamIds: capturedMachineAdmission.admittedTeamIds } : {}),
                 ...(capturedMachineAdmission?.sessionPresetAcquisition
                     ? { sessionPresetAcquisition: capturedMachineAdmission.sessionPresetAcquisition } : {}),
-                actionId: request.actionId, requestId: request.envelope.requestId ?? randomUUID(),
+                actionId: request.actionId, requestId: readAuthorizationRequestId(),
                 ...(request.homeMcp ? { homeMcp: true as const } : {}),
                 ...(machineRuntimeDemand ? { machineRuntimeDemand } : {}),
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope), target,
@@ -883,6 +941,11 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 ...(presetPreparationAdmission ? { presetPreparationAdmission } : {}),
                 ...(deploymentReadAdmission ? { deploymentReadAdmission } : {}),
                 ...(registryAppUpdateAdmission ? { registryAppUpdateAdmission } : {}),
+                ...(projectSessionDefaultsAdmission ? { projectSessionDefaultsAdmission } : {}),
+                ...(projectSourceCheckoutId === undefined ? {} : { projectSourceCheckoutId }),
+                ...(projectSourceSetupRead === undefined ? {} : { projectSourceSetupRead }),
+                ...(reviewDocumentSubject === undefined ? {} : { reviewDocumentSubject }),
+                ...(gitHubAppCloneSelection === undefined ? {} : { gitHubAppCloneSelection }),
                 ...discussionOperands,
                 ...sessionBatchOperands,
                 ...(teamCredentialResourceId === undefined ? {} : { teamCredentialResourceId }),
@@ -895,6 +958,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 ...(request.managedCreationAdmission ? { managedCreationAdmission: request.managedCreationAdmission } : {}),
                 ...(capturedMachineAdmission?.managedCreationRecovery ? { managedCreationRecovery: true as const } : {}),
                 managedMachineAdmission: capturedMachineAdmission,
+                apiTokenStartChoices,
                 requestEnvelope: request.envelope,
                 verifiedPresentAccountCredential: request.verifiedPresentAccountCredential,
                 input: projectExternalActionMintInput({
@@ -974,13 +1038,18 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 const controllerOwnsPresetAdmission = executionAuthorization.binding.managedAcquireDelegation
                     && capturedMachineAdmission?.encryptionMode === 'e2ee';
                 if (!attaching && !homeMade && !controllerOwnsPresetAdmission
-                    && review.retention !== undefined && review.wakeOnAcceptedMessage !== undefined) managedAdmission = await admitManagedAcquire({ custodianAccountId: executionAuthorization.binding.custodianAccountId,
-                    requesterAccountId: request.principal.accountId,
-                    managedAcquireDelegation: executionAuthorization.binding.managedAcquireDelegation,
-                    authentication: { authenticationAuthority: principal.authority,
-                        authenticationEvidence: principal.authenticationEvidence },
-                    requestEnvelopeDigest: executionAuthorization.binding.requestEnvelopeDigest,
-                    input: { input: projected.input, continuationPresent: projected.continuationPresent, requestId: request.envelope.requestId } });
+                    && review.retention !== undefined && review.wakeOnAcceptedMessage !== undefined) {
+                    const claims = request.verifiedPresentAccountCredential || request.executionAuthorization
+                        ? await auth.verifyExternalActionExecutionAuthorizationClaims(executionAuthorization.token) : undefined;
+                    managedAdmission = await admitManagedAcquire({ custodianAccountId: executionAuthorization.binding.custodianAccountId,
+                        requesterAccountId: request.principal.accountId,
+                        personStartDigest: claims?.managedPersonStartDigest,
+                        managedAcquireDelegation: executionAuthorization.binding.managedAcquireDelegation,
+                        authentication: { authenticationAuthority: principal.authority,
+                            authenticationEvidence: principal.authenticationEvidence },
+                        requestEnvelopeDigest: executionAuthorization.binding.requestEnvelopeDigest,
+                        input: { input: projected.input, continuationPresent: projected.continuationPresent, requestId: request.envelope.requestId } });
+                }
             } catch (error) {
                 const cause = error instanceof ExternalActionAdmissionUnexpectedError ? error.cause : error;
                 if (cause instanceof ApiTokenOperationError) return createPlacementError({
@@ -1038,6 +1107,10 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                     : { onAdmission: (admission: ExternalActionDispatchMachineAdmission) => { capturedMachineAdmission = admission; } }),
                 onRunnerAdmission: () => { runnerAdmission = true; },
                 ...(apiTokenStart ? { requesterStart: { kind: 'session' as const, signIn: 'api_token' as const } } : {}),
+                ...(request.envelope.v === 1 && !request.homeMcp && !executionAuthorization
+                    && !request.workflowAdmission && !request.sessionActionSource && 'grant' in request.principal
+                    && isExactApiTokenSessionSnapshotV1(request.actionId, target, request.principal.grant)
+                    ? { exactTokenSessionReadPlacement: true as const } : {}),
                 actionId: request.actionId,
                 ...requesterContext,
                 ...(request.workflowAdmission ? { workflowAdmission: request.workflowAdmission } : {}),
@@ -1046,7 +1119,8 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 ...(executionAuthorization && capturedMachineAdmission
                     ? { admittedDelivery: true as const } : {}),
                 ...(!request.executionAuthorization ? { envelope: request.envelope } : {}),
-                ...((executionAuthorization?.binding.handoffAdmission ?? request.envelope.handoffAdmission)
+                ...(!executionAuthorization?.binding.movesSession?.recapHandoff
+                    && (executionAuthorization?.binding.handoffAdmission ?? request.envelope.handoffAdmission)
                     ? { handoffAdmission: executionAuthorization?.binding.handoffAdmission ?? request.envelope.handoffAdmission } : {}),
                 requiredExternalActionExecutionAuthorization: true,
                 ...(requiredSessionInputAdmissionProtocolVersion === undefined
@@ -1102,12 +1176,13 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
 
         if (apiTokenStart && 'grant' in request.principal && capturedMachineAdmission?.requesterStart?.placement === 'scoped') {
             const { principal } = request;
-            const refusal = await runDispatchPhase('execution_authorization', machineId, () => readApiTokenGuestStartRefusal({
-                principal, actionInput: apiTokenStart.input }), request.envelope.requestId);
-            if (refusal.kind === 'failed') return createPlacementError({ code: projectDispatchPhaseFailureCode(refusal),
-                refusalBranch: 'phase_exception', requestId: request.envelope.requestId, machineId, phaseFailure: refusal });
-            if (refusal.value) return { kind: 'response', prepared: prepareExternalActionResponseEnvelopeV1({ v: 1,
-                actionId: request.actionId, requestId: request.envelope.requestId, execution: refusal.value }) };
+            const admitted = await runDispatchPhase('execution_authorization', machineId, () => admitApiTokenGuestStart({
+                principal, actionInput: apiTokenStart.input, machineId, requestId: readAuthorizationRequestId() }), request.envelope.requestId);
+            if (admitted.kind === 'failed') return createPlacementError({ code: projectDispatchPhaseFailureCode(admitted),
+                refusalBranch: 'phase_exception', requestId: request.envelope.requestId, machineId, phaseFailure: admitted });
+            if (!admitted.value.ok) return { kind: 'response', prepared: prepareExternalActionResponseEnvelopeV1({ v: 1,
+                actionId: request.actionId, requestId: request.envelope.requestId, execution: admitted.value }) };
+            apiTokenStartChoices = admitted.value.choices;
         }
         // A person's own API key stops their Session on somebody else's Machine: Home sends the Stop their app would send.
         const stopInput = request.actionId === SESSION_STOP_ACTION_ID_V1 && 'grant' in request.principal
@@ -1130,27 +1205,6 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
             if (refusal.value) return { kind: 'response', prepared: prepareExternalActionResponseEnvelopeV1({ v: 1,
                 actionId: request.actionId, requestId: request.envelope.requestId, execution: refusal.value }) };
         }
-        if (managedWakeRoot) {
-            const wake = await runDispatchPhase('managed_finite_wake', machineId, async () => {
-                executionAuthorization ??= await mint();
-                const originalAuthorization = executionAuthorization;
-                if (!await isCurrentRequest(originalAuthorization)) return null;
-                return await prepareManagedFiniteActionWake({ io: params.io, actionOrigin: originalAuthorization,
-                    signal: finiteSignal, forwardRpc,
-                    isOriginalSourceCurrent: () => hasCurrentExternalActionSessionSource(originalAuthorization.binding) });
-            }, request.envelope.requestId);
-            if (wake.kind === 'failed') return createPlacementError({ code: projectDispatchPhaseFailureCode(wake),
-                refusalBranch: 'phase_exception', requestId: request.envelope.requestId, machineId, phaseFailure: wake });
-            if (!wake.value) return invalidEncryptedRequest();
-            finiteWake = wake.value;
-            if (finiteWake.kind === 'submitted-unknown') return { kind: 'submitted_unknown', cause: { reason: 'managed_wake_unconfirmed' } };
-            if (finiteWake.kind === 'unavailable') return createPlacementError({ code: 'target_unavailable',
-                refusalBranch: 'finite_wake_unavailable', requestId: request.envelope.requestId, machineId,
-                failureCause: finiteWake.failureCause ?? ((finiteWake.reason ?? finiteWake.controllerErrorCode) === undefined
-                    ? undefined : readActionFailureCauseV1({ phase: 'machines.managed.wake', errorClass: 'Error', errorCode: 'target_unavailable',
-                        nativeErrorReason: finiteWake.reason ?? finiteWake.controllerErrorCode, httpStatus: null })),
-            });
-        }
         const authorization = await runDispatchPhase('execution_authorization', machineId, async () => (
             executionAuthorization ?? await mint()
         ), request.envelope.requestId);
@@ -1169,6 +1223,23 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 requestId: request.envelope.requestId, machineId, phaseFailure: authorization });
         }
         const currentAuthorization = authorization.value;
+        if (managedWakeRoot) {
+            const wake = await runDispatchPhase('managed_finite_wake', machineId, async () => {
+                if (!await isCurrentRequest(currentAuthorization)) return null;
+                return await prepareManagedFiniteActionWake({ io: params.io, actionOrigin: currentAuthorization,
+                    signal: finiteSignal, forwardRpc,
+                    isOriginalSourceCurrent: () => hasCurrentExternalActionSessionSource(currentAuthorization.binding) });
+            }, request.envelope.requestId);
+            if (wake.kind === 'failed') return createPlacementError({ code: projectDispatchPhaseFailureCode(wake),
+                refusalBranch: 'phase_exception', requestId: request.envelope.requestId, machineId, phaseFailure: wake });
+            if (!wake.value) return invalidEncryptedRequest();
+            finiteWake = wake.value;
+            if (finiteWake.kind === 'submitted-unknown') return { kind: 'submitted_unknown', cause: { reason: 'managed_wake_unconfirmed' } };
+            if (finiteWake.kind === 'unavailable') return createPlacementError({ code: 'target_unavailable',
+                refusalBranch: 'finite_wake_unavailable', requestId: request.envelope.requestId, machineId,
+                failureCause: projectManagedFiniteWakeFailureCause(finiteWake),
+            });
+        }
         const accountTransportOwner = readAccountActionTransportOwner(currentAuthorization, request.envelope, runnerAdmission);
         if (accountTransportOwner !== null && request.envelope.v === 2) {
             const { envelope } = request;
@@ -1268,10 +1339,12 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
         // The Session no longer runs on this Machine: there is nothing to send.
         if (apiTokenStop && capturedStop?.status === 'rejected') return answerApiTokenStop(apiTokenStop.params, { status: 'not_found' });
         const relay = {
+            scope: apiTokenStop ? 'session' : 'machine',
             io: params.io,
             targetUserId: currentAuthorization.binding.custodianAccountId,
             method: `${machineId}:${apiTokenStop ? RPC_METHODS.STOP_SESSION
-                : options.continuation ? RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW : EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`,
+                : options.continuation && !options.continuation.action && !currentAuthorization.binding.handoffAdmission?.recap
+                    ? RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW : EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`,
             timeoutMs: null,
             authorization: apiTokenStop ? { kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_WRITE,
                 sessionId: apiTokenStop.params.sessionId, authority: 'sessionOwner' as const } : ACTION_API_SERVER_ORIGIN,
@@ -1293,7 +1366,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 onSubmittedUnknown: () => {
                     submittedUnknown = true;
                 },
-                ...(finiteWake?.kind === 'ready' ? { callerLifetime: { signal: finiteSignal, isCurrent: finiteWake.isCurrent } } : {}),
+                ...(finiteWake?.kind === 'ready' ? { callerLifetime: { ...finiteWake, signal: finiteSignal } } : {}),
                 ...(cancellation ? { cancellation } : {}),
                 ...(options.continuation ? { continuationReturn: options.continuation.returnTo } : {}),
             }), request.envelope.requestId);
@@ -1352,7 +1425,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
 
         if (apiTokenStop && capturedStop) {
             await settleExplicitMachineStop({ presence: apiTokenStop, captured: capturedStop, sessionId: apiTokenStop.params.sessionId,
-                acknowledgement: forwarded.value.transportAcknowledgement });
+                acknowledgement: forwarded.value.transportAcknowledgement, computerAnswered: true });
             return answerApiTokenStop(apiTokenStop.params, forwarded.value.result);
         }
         const result = parseDaemonResponse(forwarded.value.result, {

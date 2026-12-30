@@ -9,6 +9,9 @@ import { createActionExecutor } from './actionExecutor.js';
 import { ReviewNewRoundResultV1Schema } from '../reviews/reviewRoundActionsV1.js';
 import { getActionSpec } from './actionSpecs.js';
 import { prepareActionCompletionV1 } from './actionCompletion.js';
+import { ArtifactActionInputSchemasV1 } from '../artifacts/artifactActionsV1.js';
+import { PROMPT_DOC_ARTIFACT_KIND_V2 } from '../artifacts/artifactKindV1.js';
+import { ARTIFACT_GET_ACTION_ID_V1 } from '../artifacts/artifactActionIdsV1.js';
 
 describe('person-only Review admission', () => {
   it.each([{ comparison: false, unfinished: false }, { comparison: true, unfinished: false },
@@ -30,7 +33,8 @@ describe('person-only Review admission', () => {
         expect(request.input).not.toHaveProperty('comparisonId');
         if (captureUnavailable) return { success: false, errorCode: 'DIFF_UNAVAILABLE', error: 'Source unavailable' };
         return { success: true, comparison: { id: newComparison, source, repository: { rootPath: '/source/repo' },
-          endpoints: {}, inventory: { state: 'complete', files: [], reasons: [] } }, metadata: { source, sourceKey: newComparison } };
+          endpoints: {}, inventory: { state: 'complete', files: [{ path: 'a.ts', changeKind: 'modified', binary: false, generated: false,
+            lockfile: false, evidence: { state: 'available', unifiedDiff: '' }, occurrences: [] }], reasons: [] } }, metadata: { source, sourceKey: newComparison } };
       },
       workflowAction: async () => { throw new Error('People-only rounds have no Workflow'); },
       executionRunStart: async () => { throw new Error('People-only rounds have no native Run'); },
@@ -102,4 +106,46 @@ describe('person-only Review admission', () => {
       actorKind: 'person', accountId: 'd71dfd69-e2d9-4f92-8453-d4fd74f8f2b1',
     } });
   });
+});
+
+it('opens the selected and current Document editions in distinct person-only rounds', async () => {
+  const records = createInMemoryReviewRecordPortV1();
+  const first = { kind: 'document' as const, artifactId: 'notes', bodyVersion: 1 };
+  const selected = { ...first, bodyVersion: 2 };
+  const latest = { ...first, bodyVersion: 3 };
+  const { reviewRound } = await records.start({
+    reviewId: 'saved-document-review', title: 'Release notes', subjectKind: 'document', subject: first,
+    sourceKind: 'direct', reviewerIds: [], startedAt: 1, initialState: 'completed',
+  });
+  const executor = createActionExecutor({
+    reviewRecords: () => records,
+    artifactAction: async ({ actionId, input }) => {
+      expect(actionId).toBe(ARTIFACT_GET_ACTION_ID_V1);
+      const request = ArtifactActionInputSchemasV1[ARTIFACT_GET_ACTION_ID_V1].parse(input);
+      const bodyVersion = request.revision?.bodyVersion ?? latest.bodyVersion;
+      if (request.artifactId !== selected.artifactId || (bodyVersion !== selected.bodyVersion && bodyVersion !== latest.bodyVersion)) return { artifact: null };
+      return { artifact: {
+        artifactId: selected.artifactId, ownerAccountId: 'editor', access: 'owner', publicAudience: 'none',
+        header: { v: 1, title: 'Release notes', kind: PROMPT_DOC_ARTIFACT_KIND_V2 },
+        body: JSON.stringify({ v: 1, markdown: 'Selected edition.', createdAtMs: 1, updatedAtMs: 2 }),
+        revision: { headerVersion: 1, bodyVersion }, seq: 1, createdAt: 1, updatedAt: 2,
+      } };
+    },
+  });
+  const context = { surface: 'ui', authority: 'present_user' } as const;
+  const start = (subject?: typeof selected) => executor.execute('review.new_round', {
+    reviewId: reviewRound.reviewId, ...(subject ? { subject } : {}),
+  }, context);
+  const started = await start(selected);
+  if (!started.ok) throw new Error(`Document new round refused: ${JSON.stringify(started)}`);
+  expect(started).toMatchObject({
+    ok: true, result: { reviewRound: { reviewId: reviewRound.reviewId, roundOrdinal: 2 } },
+  });
+  expect(await start({ ...selected, artifactId: 'unrelated' })).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+  expect(await start({ ...selected, bodyVersion: 4 })).toMatchObject({ ok: false });
+  expect(await start()).toMatchObject({ ok: true, result: { reviewRound: { roundOrdinal: 3 } } });
+  const reopened = await records.read(reviewRound.reviewId);
+  expect(reopened?.rounds).toMatchObject([
+    { ordinal: 1, subject: first }, { ordinal: 2, subject: selected }, { ordinal: 3, subject: latest },
+  ]);
 });

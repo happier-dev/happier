@@ -68,7 +68,7 @@ In Happier 0.3 development, choose **Plan** to prepare a plan, **Ask** to ask a 
 
 ## Questions, permissions, and tools
 
-- Grok structured questions use Happier's native question UI. Zero-option questions accept freeform text; additional freeform text is translated to Grok's `Other` answer and notes annotation without flattening commas or newlines.
+- Grok structured questions use Happier's native question UI. Questions with no choices accept freeform text. When the form offers a write-in, Happier sends it as Grok's `Other` answer with a note that preserves commas and newlines. In Happier 0.3 development, a question that allows multiple selections and already lists **Other** offers only the listed choices.
 - Permissions use Happier's shared permission flow. If your own Grok settings approve
   everything, that counts under **Default** and when you choose **Plan** under **Mode**, but
   not under **Read only** and not for a run or preset with a tool list.

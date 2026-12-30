@@ -55,6 +55,26 @@ describe('AnsiText', () => {
     ).toBe('<b>');
     mount.unmount();
   });
+  it.each(['neutral', 'danger'] as const)('reverses default and explicit inks on a %s log line', (tone) => {
+    const context = createSurfaceContext();
+    const colors = context.theme.colors;
+    const mount = mountThroughReactNativeWeb(
+      <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+        <AnsiText testID="reverse" tone={tone}
+          text={'\u001b[7mDefault\u001b[0m \u001b[97;7mBright\u001b[0m \u001b[31;44;7mPair\u001b[0m'} />
+      </PluginUiProvider>,
+    );
+    try {
+      const root = mount.container.querySelector('[data-testid="reverse"]')!;
+      const colorsOf = (word: string) => {
+        const run = [...root.querySelectorAll<HTMLElement>('span, div')].find(node => node.textContent === word)!;
+        return [run.style.color, run.style.backgroundColor];
+      };
+      expect(colorsOf('Default')).toEqual([rgb(colors.surface), rgb(tone === 'danger' ? context.theme.statusText?.danger ?? colors.danger : colors.text)]);
+      expect(colorsOf('Bright')).toEqual([rgb(colors.surface), rgb(colors.text)]);
+      expect(colorsOf('Pair')).toEqual([rgb(colors.info), rgb(colors.danger)]);
+    } finally { mount.unmount(); }
+  });
 });
 
 describe('CheckStatusGlyph', () => {

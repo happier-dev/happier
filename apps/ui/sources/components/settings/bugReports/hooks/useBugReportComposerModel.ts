@@ -1,5 +1,8 @@
 import React from 'react';
 
+import { useNavigation } from '@/components/appShell/workspace/destinationRoute';
+import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
+
 import {
   BUG_REPORT_DEFAULT_ISSUE_OWNER,
   BUG_REPORT_DEFAULT_ISSUE_REPO,
@@ -77,8 +80,6 @@ export function useBugReportComposerModel(input: Readonly<{
   setDiagnosticsKinds: (value: string[]) => void;
   pastedCliDoctorSnapshotJson: string;
   setPastedCliDoctorSnapshotJson: (value: string) => void;
-  acceptedPrivacyNotice: boolean;
-  setAcceptedPrivacyNotice: (value: boolean) => void;
   submitting: boolean;
   existingIssueNumber: number | null;
   setExistingIssueNumber: (value: number | null) => void;
@@ -98,7 +99,7 @@ export function useBugReportComposerModel(input: Readonly<{
     profile: input.profile,
     serverUrlDefault: input.serverUrlDefault,
   });
-  const { buildDraftInput, ...draftFields } = draft;
+  const { buildDraftInput, hasEditedText, ...draftFields } = draft;
 
   const {
     logSelection, setLogSelection,
@@ -109,6 +110,12 @@ export function useBugReportComposerModel(input: Readonly<{
   } = useBugReportDiagnosticsSelection(input.feature);
 
   const [pastedCliDoctorSnapshotJson, setPastedCliDoctorSnapshotJson] = React.useState<string>('');
+  const navigation = useNavigation();
+  const { allowSavedNavigation } = useUnsavedDraftNavigationGuard({
+    navigation,
+    isDirty: hasEditedText || pastedCliDoctorSnapshotJson !== '',
+    tag: 'BugReportComposer.leave',
+  });
 
   const [existingIssueNumber, setExistingIssueNumber] = React.useState<number | null>(null);
 
@@ -123,14 +130,13 @@ export function useBugReportComposerModel(input: Readonly<{
     whatChangedRecently: draftFields.whatChangedRecently,
     frequency: draftFields.frequency,
     severity: draftFields.severity,
-    includeDiagnostics,
   });
 
   const { collectDiagnosticsArtifacts, collectionStatuses } = usePreparedBugReportDiagnostics({
     machines: input.machines, includeDiagnostics, acceptedKinds: diagnosticsKinds,
     maxArtifactBytes: input.feature.maxArtifactBytes, contextWindowMs: input.feature.contextWindowMs,
     pastedCliDoctorSnapshotJson, sessionTarget: input.sessionTarget, logSelection,
-  });
+  }, draft.crashReportStatus === 'discarded');
 
   const { submitting, handleSubmit } = useBugReportComposerSubmit({
     feature: input.feature,
@@ -144,6 +150,7 @@ export function useBugReportComposerModel(input: Readonly<{
     collectDiagnosticsArtifacts,
     sessionTarget: input.sessionTarget,
     reportServerId: input.reportServerId,
+    onSubmitted: allowSavedNavigation,
     buildDraftInput,
   });
 

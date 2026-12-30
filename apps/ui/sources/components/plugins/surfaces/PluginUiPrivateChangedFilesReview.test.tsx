@@ -46,7 +46,7 @@ async function mountPluginReview(files: readonly Readonly<Record<string, unknown
 describe('plugin-ui ChangedFilesReview renders through the Session review owner', () => {
   afterEach(standardCleanup);
 
-  it('lists every file in the review index and reads diffs only for files Review asks for', async () => {
+  it('lists every file in the review index and reads diffs only once Review is presented', async () => {
     const { PluginUiPresentationHostProviderInternal } =
       await import('../../../../../../packages/plugin-ui/src/presentationHost/context');
     const { ChangedFilesReview } = await import('@happier-dev/plugin-ui');
@@ -73,16 +73,18 @@ describe('plugin-ui ChangedFilesReview renders through the Session review owner'
       };
     };
     const host = createPluginUiPrivatePresentationHost(undefined);
-    const screen = await renderScreen(
+    const render = (active: boolean) => (
       <PluginUiPresentationHostProviderInternal host={host}>
         <ChangedFilesReview
           identity="pr:1@head"
           label="Files this pull request changes"
           files={files}
           loadDiff={loadDiff}
+          active={active}
         />
-      </PluginUiPresentationHostProviderInternal>,
+      </PluginUiPresentationHostProviderInternal>
     );
+    const screen = await renderScreen(render(false));
     try {
       for (
         let i = 0;
@@ -108,6 +110,9 @@ describe('plugin-ui ChangedFilesReview renders through the Session review owner'
       const review = screen.tree.root.findByType(HostChangedFilesReview);
       expect(review.props.allRepositoryChangedFiles.map((file: { fullPath: string }) => file.fullPath),
         'every listed file reaches the Session review owner').toEqual(files.map((file) => file.path));
+      await flushHookEffects();
+      expect(reads, 'an expanded review fetches nothing before it is presented').toEqual([]);
+      await screen.update(render(true));
       await vi.waitFor(async () => {
         await flushHookEffects();
         expect(reads.length, 'reads follow the review window').toBeGreaterThan(0);

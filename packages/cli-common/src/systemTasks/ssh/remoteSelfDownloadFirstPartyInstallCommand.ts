@@ -3,6 +3,8 @@ import { normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier
 import { lookupSha256 } from '@happier-dev/release-runtime/checksums';
 import { DEFAULT_MINISIGN_PUBLIC_KEY, verifyMinisign } from '@happier-dev/release-runtime/minisign';
 import { fetchGitHubReleaseByTag, GitHubReleaseRateLimitError } from '@happier-dev/release-runtime/github';
+import { formatGuestCliLibatomicFailure, GUEST_CLI_LIBATOMIC_INSTALL_COMMANDS, GUEST_CLI_LIBATOMIC_MISSING,
+  readGuestCliLibatomicInstallCommand } from '@happier-dev/protocol/ssh/commandFailure';
 import { SystemTaskExecutionError } from '../runSystemTask.js';
 
 import {
@@ -10,6 +12,8 @@ import {
   resolveFirstPartyComponentPublicReleaseVariant,
   type FirstPartyComponentId,
 } from '../../firstPartyRuntime/componentCatalog.js';
+import { resolveFirstPartyReleaseArtifactSource } from '../../firstPartyRuntime/releaseArtifactSource.js';
+import { warnFirstPartyRetentionAfterInstallFailed } from '../../firstPartyRuntime/retentionWarning.js';
 import { quoteRemotePathWithHomeExpansion, safeBashSingleQuote } from '../../ssh/shellQuote.js';
 import { REMOTE_SHA256_FILE_FUNCTION } from '../../ssh/shellSha256.js';
 import { buildLinuxGuestCliLibrarySetupCommand } from './remoteBootstrapCommandBuilder.js';
@@ -17,8 +21,8 @@ import { buildRemoteFirstPartyStagingCleanupCommand } from './remoteFirstPartySt
 import {
   buildRemoteFirstPartyPromotionCommand,
   buildRemoteManagedGuestCliStagingCommand,
-  normalizeRemoteFirstPartyHomeDir,
   pruneRemoteFirstPartyVersions,
+  readReusableRemoteFirstPartyVersion,
   readRemoteFirstPartyPromotionMetadata,
   resolveRemoteFirstPartyInstallLayout,
   resolveRemoteInstalledFirstPartyBinaryPath,
@@ -43,38 +47,51 @@ export async function executeRemoteSelfDownloadFirstPartyInstallPlan(params: Rea
   channel?: string;
   remoteHomeDir?: string;
   plan: RemoteSelfDownloadFirstPartyInstallPlan;
-  runRemoteText: (command: string) => Promise<Readonly<{ status: number; stdout: string; stderr: string }>>;
+  keepNewer?: boolean;
+  runRemoteText: (command: string, timeoutMs?: number | null) => Promise<Readonly<{ status: number; stdout: string; stderr: string }>>;
   onPromotionBranch?(metadata: RemoteFirstPartyPromotionMetadata): void;
   /** Caller already verified in the staging command that versionsDir is absent and not a symlink. */
   versionsDirKnownAbsent?: boolean;
-}>): Promise<Readonly<{ status: number; stdout: string; stderr: string }>> {
+}>): Promise<Readonly<{ status: number; stdout: string; stderr: string; keptVersion?: string }>> {
   const layout = resolveRemoteFirstPartyInstallLayout({ ...params, versionId: params.plan.versionId });
+  if (params.keepNewer && !params.versionsDirKnownAbsent) {
+    const keptVersion = await readReusableRemoteFirstPartyVersion({
+      layout, candidateVersion: params.plan.versionId, reuseSameVersion: params.componentId === 'happier-cli',
+      runRemoteText: params.runRemoteText,
+    });
+    if (keptVersion) return { status: 0, stdout: '', stderr: '', keptVersion };
+  }
   const prune = () => pruneRemoteFirstPartyVersions({ layout, runRemoteText: params.runRemoteText });
   const preRetainedVersionCount = params.versionsDirKnownAbsent ? 0 : (await prune()).retainedVersionCount;
-  const result = await params.runRemoteText(params.plan.command);
+  const result = await params.runRemoteText(params.plan.command, null);
+  throwIfGuestCliLibatomicMissing(result);
   if (params.onPromotionBranch) {
     const metadata = readRemoteFirstPartyPromotionMetadata(result.stdout);
     if (metadata) params.onPromotionBranch(metadata);
   }
   // Installing 1 version onto <= 1 retained version leaves at most current + previous, both always retained.
-  if (result.status === 0 && preRetainedVersionCount > 1) await prune();
+  if (result.status === 0 && preRetainedVersionCount > 1) await prune().catch(() => warnFirstPartyRetentionAfterInstallFailed());
   return result;
 }
 
-type FetchImpl = typeof fetch;
+/** Rebuild the refusal from the installer's fixed messages. Never pass guest stderr through. */
+export function throwIfGuestCliLibatomicMissing(result: Readonly<{ status: number; stderr: string }>): void {
+  if (result.status !== 1) return;
+  for (const line of result.stderr.split(/\r?\n/u)) {
+    const command = readGuestCliLibatomicInstallCommand(line);
+    if (command || line === formatGuestCliLibatomicFailure()) {
+      throw new SystemTaskExecutionError(GUEST_CLI_LIBATOMIC_MISSING, formatGuestCliLibatomicFailure(command));
+    }
+  }
+}
+
+type FetchImpl = NonNullable<Parameters<typeof fetchGitHubReleaseByTag>[0]['fetchImpl']>;
 type VerifyMinisignImpl = typeof verifyMinisign;
 
 const REMOTE_DOWNLOAD_FUNCTION = 'if command -v curl >/dev/null 2>&1; then download() { curl -fsSL "$1" -o "$2"; }; elif command -v wget >/dev/null 2>&1; then download() { wget -qO "$2" "$1"; }; else echo "missing required command: curl or wget" >&2; exit 127; fi';
 
 function normalizeChannel(value: unknown): PublicReleaseRingId {
   return normalizePublicReleaseRingId(value) || 'stable';
-}
-
-function readEnv(name: string): string {
-  if (typeof process === 'undefined') {
-    return '';
-  }
-  return String(process.env?.[name] ?? '').trim();
 }
 
 async function readRemoteReleaseTextAsset(params: Readonly<{
@@ -147,14 +164,17 @@ export function buildRemoteSelfDownloadFirstPartyInstallCommand(params: Readonly
     ] : []),
     'extract_root="$stage/extract"',
     'mkdir -p "$extract_root" || exit $?',
-    'tar -xf "$archive_path" -C "$extract_root" || exit $?',
+    // On a full disk tar complains once per file, more than one SSH command may print. The first lines name the cause.
+    `tar_errors="$(tar -xf "$archive_path" -C "$extract_root" 2>&1)" || { tar_status=$?; printf '%s\\n' "$tar_errors" | sed -n '1,20p' >&2; exit "$tar_status"; }`,
     'payload_root="$(find "$extract_root" -mindepth 1 -maxdepth 1 -type d | head -n 1)" || exit $?',
     'if [ -z "$payload_root" ]; then echo "release payload root not found" >&2; exit 1; fi',
     ...(params.componentId === 'happier-cli' && params.os === 'linux'
       ? [
           `if [ "$(id -u)" -eq 0 ]; then ${buildLinuxGuestCliLibrarySetupCommand()}; `
           + 'elif LC_ALL=C ldd "$payload_root"/happier 2>/dev/null | grep -Fq "libatomic.so.1 => not found"; then '
-          + 'echo "Happier needs the system library libatomic, which this machine doesn\'t have. Install it (on Debian or Ubuntu: sudo apt-get install -y libatomic1), then run this command again." >&2; exit 1; fi',
+          + Object.entries(GUEST_CLI_LIBATOMIC_INSTALL_COMMANDS).map(([manager, command], index) =>
+            `${index === 0 ? 'if' : 'elif'} command -v ${manager} >/dev/null 2>&1; then printf '%s\\n' ${safeBashSingleQuote(formatGuestCliLibatomicFailure(command))} >&2; `).join('')
+          + `else printf '%s\\n' ${safeBashSingleQuote(formatGuestCliLibatomicFailure())} >&2; fi; exit 1; fi`,
         ]
       : []),
     buildRemoteFirstPartyPromotionCommand({
@@ -194,14 +214,10 @@ export async function resolveRemoteSelfDownloadFirstPartyInstallPlan(params: Rea
     componentId: params.componentId,
     channel,
   });
-  const githubRepo = String(params.githubRepo ?? readEnv('HAPPIER_FIRST_PARTY_RELEASE_REPO') ?? readEnv('HAPPIER_GITHUB_REPO') ?? 'happier-dev/happier').trim() || 'happier-dev/happier';
-  const githubToken = String(params.githubToken ?? readEnv('HAPPIER_FIRST_PARTY_RELEASE_TOKEN') ?? readEnv('HAPPIER_GITHUB_TOKEN') ?? readEnv('GITHUB_TOKEN') ?? readEnv('GH_TOKEN') ?? '').trim();
-  const userAgent = String(params.userAgent ?? readEnv('HAPPIER_FIRST_PARTY_RELEASE_USER_AGENT') ?? 'happier-native-ssh-bootstrap').trim() || 'happier-native-ssh-bootstrap';
+  const source = resolveFirstPartyReleaseArtifactSource(params);
   const release = await fetchGitHubReleaseByTag({
-    githubRepo,
-    githubToken,
+    ...source,
     tag: params.versionId ? `${component.rollingReleasePrefix}-v${params.versionId}` : variant.releaseTag,
-    userAgent,
     transientNotFoundAttempts: 1,
     fetchImpl: params.fetchImpl ?? globalThis.fetch,
   }).catch((error: unknown) => {

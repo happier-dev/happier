@@ -34,7 +34,8 @@ function degraded(reason, remediation) {
 
 export function relayProcessEnvironment(env) {
   const inherited = new Set(['PATH', 'Path', 'HOME', 'USERPROFILE', 'SystemRoot', 'SYSTEMROOT',
-    'TEMP', 'TMP', 'TMPDIR', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'TOKIO_WORKER_THREADS']);
+    'TEMP', 'TMP', 'TMPDIR', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'TOKIO_WORKER_THREADS',
+    'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS']);
   return {
     ...Object.fromEntries(Object.entries(env).filter(([key]) => inherited.has(key))),
     HAPPIER_STACK_STACK: HOST_RELAY_OWNER,
@@ -314,7 +315,9 @@ async function prepareHostRelay({ repoDir, env, signal, recoverOnly = false }) {
       // retaining the configured TLS certificate and UDP listener for QAD.
       // Tailscale Serve supplies browser-trusted TLS for forwarding.
       child = spawnProc('iroh-relay', binary, ['--dev', '--config-path', configPath], relayProcessEnvironment(env),
-        { silent: true, persistOutput: false, stdio: ['ignore', log.fd, log.fd] });
+        { releaseFromLauncher: true, silent: true, persistOutput: false, stdio: ['ignore', log.fd, log.fd],
+          // The host relay outlives the stack that starts it; it must not hold that stack's checkout.
+          cwd: paths.directory });
       await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
     } finally { await log.close(); }
     child.unref();

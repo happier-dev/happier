@@ -69,6 +69,84 @@ describe('Keep improving setup', () => {
         await act(async () => root.unmount());
     });
 
+    it.each(['Escape', 'Cancel', 'Close', 'backdrop'])('keeps the submitted setup through %s until the start settles', async (dismiss) => {
+        const container = document.createElement('div');
+        document.body.append(container);
+        containers.push(container);
+        const root = createRoot(container);
+        const pending = Promise.withResolvers<void>();
+        const start = vi.fn<controls.DesignImproveSetup['start']>()
+            .mockReturnValueOnce(pending.promise).mockResolvedValueOnce(undefined);
+        const onClose = vi.fn();
+        try {
+            await act(async () => root.render(<controls.DesignImproveSheet setup={{ name: 'Plan picker', start }}
+                models={{ engines: ENGINES, failed: undefined, retry: vi.fn() }} onClose={onClose} />));
+            const dialog = container.querySelector<HTMLElement>('[role=dialog]')!;
+            await act(async () => button('Start 3 rounds')!.click());
+            expect(button('Start 3 rounds')?.disabled).toBe(true);
+            await act(async () => {
+                if (dismiss === 'Escape') dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+                else if (dismiss === 'backdrop') dialog.click();
+                else button(dismiss)!.click();
+            });
+            expect.soft(onClose).not.toHaveBeenCalled();
+            await act(async () => pending.reject(new Error('The model could not start.')));
+            expect(dialog.querySelector('[role=alert]')?.textContent).toContain('The model could not start.');
+            expect(button('Start 3 rounds')?.disabled).toBe(false);
+            expect(button('Cancel')?.disabled).toBe(false);
+            await act(async () => button('Start 3 rounds')!.click());
+            expect(onClose).toHaveBeenCalledTimes(1);
+        } finally {
+            await act(async () => root.unmount());
+        }
+    });
+
+    it('waits for the catalog after a reconnect and submits only usable model choices', async () => {
+        const container = document.createElement('div');
+        document.body.append(container);
+        containers.push(container);
+        const root = createRoot(container);
+        const [gemini, codex, session] = ENGINES;
+        const drawn = { value: 'agent:happier.agent.opencode/opencode', label: 'OpenCode · GPT-5.5' };
+        const refreshed = Promise.withResolvers<Awaited<ReturnType<controls.DesignWorkPanel['listEngines']>>>();
+        const listEngines = vi.fn<controls.DesignWorkPanel['listEngines']>()
+            .mockResolvedValueOnce([...ENGINES, drawn])
+            .mockReturnValueOnce(refreshed.promise);
+        const watchReconnect = vi.fn<NonNullable<controls.DesignWorkPanel['watchReconnect']>>()
+            .mockResolvedValue({ dispose: vi.fn() });
+        const start = vi.fn<controls.DesignImproveSetup['start']>().mockResolvedValue(undefined);
+        const setup = { name: 'Plan picker', drewWith: parseWorkflowLiteralEngineSelectionV1(drawn.value).data, start };
+        function Sheet() {
+            const models = controls.useDesignPanelEngines(listEngines, undefined, watchReconnect);
+            return <controls.DesignImproveSheet setup={setup} models={models} onClose={vi.fn()} />;
+        }
+
+        try {
+            await act(async () => root.render(<Sheet />));
+            await act(async () => button(`Improve with: ${drawn.label}`)!.click());
+            await act(async () => button(codex!.label)!.click());
+            await act(async () => button(`Review with: ${session!.label}`)!.click());
+            await act(async () => button(gemini!.label)!.click());
+            expect(button('Start 3 rounds')?.disabled).toBe(false);
+
+            await act(async () => watchReconnect.mock.calls[0]![0]());
+            expect(button('Cancel')?.disabled).toBe(false);
+            expect.soft(button('Start 3 rounds')?.disabled).toBe(true);
+            await act(async () => button('Start 3 rounds')!.click());
+            expect.soft(start).not.toHaveBeenCalled();
+
+            await act(async () => refreshed.resolve([drawn, session!, { ...gemini!, disabled: true }]));
+            expect(button('Start 3 rounds')?.disabled).toBe(false);
+            await act(async () => button('Start 3 rounds')!.click());
+            expect(start).toHaveBeenLastCalledWith({
+                engine: drawn.value, judge: session!.value, rounds: 3,
+                engineLabels: { improve: drawn.label, judge: session!.label },
+            });
+        } finally {
+            await act(async () => root.unmount());
+        }
+    });
+
     it('starts from the Session’s model when nothing says which one drew the design', async () => {
         const container = document.createElement('div');
         document.body.append(container);

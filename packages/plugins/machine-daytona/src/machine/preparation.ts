@@ -124,7 +124,13 @@ export function createDaytonaPreparationClient(request: typeof fetch, signal?: A
       const organizationId = await organization(operation);
       operation = { ...operation, organizationId };
       const launch = definition.launch.choices;
-      const base = baseSnapshotSchema.parse(await json(await http(DAYTONA_API + '/snapshots/' + encodeURIComponent(launch.snapshot))));
+      let base: ProtocolSchemaOutput<typeof baseSnapshotSchema>;
+      try {
+        base = baseSnapshotSchema.parse(await json(await http(DAYTONA_API + '/snapshots/' + encodeURIComponent(launch.snapshot))));
+      } catch (error) {
+        return projectMachineProvisionerActionFailure(error, () => ({ kind: 'refused' as const,
+          code: error instanceof SnapshotError ? error.code : 'daytona_snapshot_read_unconfirmed' }));
+      }
       if (base.id !== launch.snapshot && base.name !== launch.snapshot) return { kind: 'refused', code: 'daytona_snapshot_identity_mismatch' };
       if (base.sandboxClass !== 'container') return { kind: 'refused', code: 'daytona_snapshot_base_unsupported' };
       if (base.state !== 'active') return { kind: 'refused', code: 'daytona_snapshot_base_unavailable' };

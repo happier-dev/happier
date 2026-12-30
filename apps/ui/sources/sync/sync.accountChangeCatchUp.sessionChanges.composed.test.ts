@@ -127,6 +127,143 @@ describe('sync AccountChange catch-up projection · Session change rows', () => 
         }
     });
 
+    it('refreshes only visible Session previews whose rows advanced during catch-up', async () => {
+        const [changed, unchanged, hidden] = ['displayed-new', 'displayed-steady', 'outside-viewport'] as const;
+        const ids = [changed, unchanged, hidden];
+        const rows = new Map<string, ReturnType<typeof createPlainSessionCurrentProjectionRecordFixture>>(
+            ids.map(id => [id, createPlainSessionCurrentProjectionRecordFixture({ id, seq: 1, updatedAt: 10 })]),
+        );
+        const texts = new Map<string, string>(ids.map(id => [id, `Initial ${id}`]));
+        const previewRequests: string[][] = [];
+        await restoreTestAccount({
+            connectedSocket: true,
+            runtimeRequest: path => {
+                const row = rows.get(path.slice('/v2/sessions/'.length));
+                return path.startsWith('/v2/sessions/') && row ? jsonResponse({
+                    session: { ...row, viewer: createSessionViewerFixture({ relevance: { relevant: true, reasons: ['owned_by_me'] } }) },
+                }) : undefined;
+            },
+            physicalRequest: (url, init) => {
+                if (new URL(url).pathname !== '/v2/sessions/read-batch') return undefined;
+                const request = SessionReadBatchRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                if (!request.latestMessageOnly) return undefined;
+                expect(request).toMatchObject({ includeSnapshot: false, includeMessages: true });
+                previewRequests.push(request.sessionIds);
+                return Promise.resolve(jsonResponse({ results: request.sessionIds.map(sessionId => {
+                    const row = rows.get(sessionId)!;
+                    return { sessionId, messages: { status: 200, body: { messages: [{
+                        id: `${sessionId}-${row.seq}`, seq: row.seq, createdAt: row.updatedAt,
+                        messageRole: 'user',
+                        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: texts.get(sessionId) } } },
+                    }], hasMore: false } } };
+                }) }));
+            },
+        });
+        if (!syncRuntime || !account) throw new Error('Expected restored Sync');
+        const { serverId } = account;
+        const runtime = syncRuntime as unknown as SyncAccountChangeCatchUpHarness & {
+            refreshListedSessionRows(serverId: string, sessionIds: readonly string[]): Promise<void>;
+        };
+        const { readSessionListLatestMessage, replaceSessionListLatestMessageViewport } = await import('./runtime/sessionListLatestMessage');
+        const { storage } = await import('./domains/state/storage');
+        const viewport = 'reconnecting-session-list';
+        const visible = [changed, unchanged].map(sessionId => ({ serverId, sessionId }));
+        try {
+            await runtime.refreshListedSessionRows(serverId, ids);
+            await syncRuntime.readSessionListLatestMessages(replaceSessionListLatestMessageViewport(viewport, visible), null);
+            expect(previewRequests).toEqual([[changed, unchanged]]);
+            expect(visible.map(readSessionListLatestMessage)).toEqual([`Initial ${changed}`, `Initial ${unchanged}`]);
+
+            for (const id of [changed, hidden]) {
+                rows.set(id, { ...rows.get(id)!, seq: 2, updatedAt: 20 });
+                texts.set(id, `New ${id}`);
+            }
+            changesResponse.mockResolvedValueOnce({
+                changes: ids.map((entityId, index) => {
+                    const { seq } = rows.get(entityId)!;
+                    return { cursor: index + 1, kind: 'session', entityId, changedAt: 20, hint: { lastMessageSeq: seq, lastMessageId: `${entityId}-${seq}` } };
+                }),
+                nextCursor: ids.length,
+            });
+            await expect(runtime.resumeViaChanges({ accountId: ACCOUNT_ID })).resolves.toMatchObject({ status: 'ok' });
+            expect(storage.getState().sessionListRowsByServerId[serverId]?.[changed]?.seq).toBe(2);
+
+            await vi.waitFor(() => {
+                expect(visible.map(readSessionListLatestMessage)).toEqual([`New ${changed}`, `Initial ${unchanged}`]);
+                expect(previewRequests).toEqual([[changed, unchanged], [changed]]);
+            });
+
+            replaceSessionListLatestMessageViewport(viewport, [], true, { retainDeparted: true });
+            await syncRuntime.readSessionListLatestMessages(replaceSessionListLatestMessageViewport(viewport, visible), null);
+            expect(visible.map(readSessionListLatestMessage)).toEqual([`New ${changed}`, `Initial ${unchanged}`]);
+            expect(previewRequests).toEqual([[changed, unchanged], [changed]]);
+        } finally {
+            replaceSessionListLatestMessageViewport(viewport, []);
+        }
+    });
+
+    it('keeps a live Session preview when its viewport returns', async () => {
+        const id = 'live-preview-session';
+        const row = {
+            ...createPlainSessionCurrentProjectionRecordFixture({ id, seq: 1, updatedAt: 10 }),
+            viewer: createSessionViewerFixture({ relevance: { relevant: true, reasons: ['owned_by_me'] } }),
+        };
+        const message = (seq: number, createdAt: number, text: string) => ({
+            id: `live-message-${seq}`, seq, createdAt, updatedAt: createdAt, localId: null, messageRole: 'user' as const,
+            attentionImpact: { affectsUnread: true, affectsMeaningfulActivity: true },
+            content: { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text } } },
+        });
+        let latest = message(1, 10, 'Initial preview');
+        const previewRequests: string[][] = [];
+        await restoreTestAccount({
+            connectedSocket: true,
+            runtimeRequest: path => path === `/v2/sessions/${id}` ? jsonResponse({ session: row }) : undefined,
+            physicalRequest: (url, init) => {
+                if (new URL(url).pathname !== '/v2/sessions/read-batch') return undefined;
+                const request = SessionReadBatchRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                if (!request.latestMessageOnly) return undefined;
+                previewRequests.push(request.sessionIds);
+                return Promise.resolve(jsonResponse({ results: [{ sessionId: id,
+                    messages: { status: 200, body: { messages: [latest], hasMore: false } },
+                }] }));
+            },
+        });
+        if (!syncRuntime || !account) throw new Error('Expected restored Sync');
+        const { serverId } = account;
+        const runtime = syncRuntime as unknown as SyncAccountChangeWakeSchedulingHarness & {
+            refreshListedSessionRows(serverId: string, sessionIds: readonly string[]): Promise<void>;
+        };
+        const { readSessionListLatestMessage, replaceSessionListLatestMessageViewport } = await import('./runtime/sessionListLatestMessage');
+        const { retainVisibleSessionListSurfaces } = await import('./domains/session/sessionSurfaceVisibility');
+        const { storage } = await import('./domains/state/storage');
+        const viewport = 'live-preview-viewport';
+        const address = { serverId, sessionId: id };
+        const release = retainVisibleSessionListSurfaces([address]);
+        try {
+            await runtime.refreshListedSessionRows(serverId, [id]);
+            await syncRuntime.readSessionListLatestMessages(replaceSessionListLatestMessageViewport(viewport, [address]), null);
+            expect(previewRequests).toEqual([[id]]);
+            expect(readSessionListLatestMessage(address)).toBe('Initial preview');
+
+            latest = message(2, 20, 'Live preview');
+            await runtime.handleUpdate({ id: 'live-preview-update', seq: 2, createdAt: 20,
+                body: { t: 'new-message', sid: id, delivery: 'full', message: latest },
+            } satisfies import('./api/types/apiTypes').ApiUpdateContainer);
+            await vi.waitFor(() => {
+                expect(storage.getState().sessionListRowsByServerId[serverId]?.[id]).toMatchObject({ seq: 2, updatedAt: 20 });
+            });
+            expect(readSessionListLatestMessage(address)).toBe('Live preview');
+
+            replaceSessionListLatestMessageViewport(viewport, [], true, { retainDeparted: true });
+            await syncRuntime.readSessionListLatestMessages(replaceSessionListLatestMessageViewport(viewport, [address]), null);
+            expect(readSessionListLatestMessage(address)).toBe('Live preview');
+            expect(previewRequests).toEqual([[id]]);
+        } finally {
+            replaceSessionListLatestMessageViewport(viewport, []);
+            release();
+        }
+    });
+
     it('materializes coalesced Session row changes without a census', async () => {
         const ids = ['agent-state-row', 'metadata-row', 'runtime-activity-row'];
         const requests: string[] = [];
@@ -265,6 +402,80 @@ describe('sync AccountChange catch-up projection · Session change rows', () => 
         await Promise.all([page('any'), page('any'), page('needs_attention')]);
         expect(physicalBatches).toEqual([[id]]);
         expect(storage.getState().sessionListRowsByServerId[scope.serverId]?.[id]?.id).toBe(id);
+    });
+
+    it('refreshes a filtered archive when an exact row has moved into it', async () => {
+        const ids = ['tagged-first', 'tagged-second'];
+        const unloaded = 'beyond-the-loaded-pages';
+        const rows = new Map([...ids, unloaded].map(id => [id, {
+            ...createPlainSessionCurrentProjectionRecordFixture({ id, seq: 1, updatedAt: 10 }),
+            viewer: createSessionViewerFixture({ relevance: { relevant: true, reasons: ['owned_by_me'] } }),
+        }]));
+        await restoreTestAccount({ connectedSocket: true, runtimeRequest: path => {
+            const row = rows.get(path.slice('/v2/sessions/'.length));
+            return path.startsWith('/v2/sessions/') && row ? jsonResponse({ session: row }) : undefined;
+        } });
+        if (!syncRuntime || !account) throw new Error('Expected restored Sync');
+        const { serverId } = account;
+        const runtime = syncRuntime as unknown as SyncAccountChangeCatchUpHarness & {
+            refreshListedSessionRows(serverId: string, sessionIds: readonly string[]): Promise<void>;
+        };
+        const { storage } = await import('./domains/state/storage');
+        const { createSessionListQueryHomeController } = await import('./domains/session/listing/sessionListQueryController');
+        const { subscribeSessionListQueryHomeInvalidation } = await import('./domains/session/listing/sessionListQueryInvalidation');
+        const fetchPage = vi.fn(async () => ({
+            sessionIds: [...ids, unloaded].filter(id => rows.get(id)?.archivedAt != null),
+            nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false, current: true, source: 'v2' as const,
+        }));
+        const controller = createSessionListQueryHomeController({ serverId, fetchPage });
+        const unsubscribe = subscribeSessionListQueryHomeInvalidation(() => new Map([[serverId, controller]]));
+        const consume = async (changes: ApiChangeEntry[]) => {
+            changesResponse.mockResolvedValueOnce({ changes, nextCursor: changes.at(-1)!.cursor });
+            await expect(runtime.resumeViaChanges({ accountId: ACCOUNT_ID })).resolves.toMatchObject({ status: 'ok' });
+        };
+        const id = ids[0]!;
+        try {
+            await runtime.refreshListedSessionRows(serverId, ids);
+            await controller.update({ query: {
+                v: 1, storage: 'archived', scope: 'all_accessible', includeInactive: true, includeAttention: false,
+                attention: 'any', audiences: { include: [], exclude: [] }, tagIds: { include: ['research'], exclude: [] }, limit: 10,
+            }, selected: true, online: true, supported: true });
+            expect(controller.getSnapshot().addresses).toEqual([]);
+
+            await consume([{ cursor: 1, kind: 'session', entityId: id, changedAt: 10, hint: { lastViewedSessionSeq: 1 } }]);
+            expect(fetchPage).toHaveBeenCalledTimes(1);
+
+            for (let page = 0; page < 20; page++) {
+                const seq = page + 2;
+                const cursor = 3 + page * 4;
+                const changes = ids.map((entityId, index): ApiChangeEntry => {
+                    rows.set(entityId, { ...rows.get(entityId)!, seq, updatedAt: seq + 10 });
+                    return { cursor: cursor + index * 2, kind: 'session', entityId, changedAt: seq + 10,
+                        hint: { lastMessageSeq: seq, lastMessageId: `${entityId}-${seq}` } };
+                });
+                await consume(changes);
+            }
+            expect(fetchPage).toHaveBeenCalledTimes(1);
+
+            rows.set(id, { ...rows.get(id)!, archivedAt: 40, updatedAt: 40 });
+            await consume([{ cursor: 83, kind: 'session', entityId: id, changedAt: 40, hint: { lastViewedSessionSeq: 21 } }]);
+            expect(storage.getState().sessionListRowsByServerId[serverId]?.[id]?.archivedAt).toBe(40);
+            expect(fetchPage).toHaveBeenCalledTimes(2);
+            expect(controller.getSnapshot().addresses.map(address => address.sessionId)).toEqual([id]);
+
+            expect(storage.getState().sessionListRowsByServerId[serverId]?.[unloaded]).toBeUndefined();
+            rows.set(unloaded, { ...rows.get(unloaded)!, archivedAt: 50, updatedAt: 50 });
+            await consume([{ cursor: 85, kind: 'session', entityId: unloaded, changedAt: 50, hint: { lastViewedSessionSeq: 1 } }]);
+            expect(storage.getState().sessionListRowsByServerId[serverId]?.[unloaded]?.archivedAt).toBe(50);
+            expect(fetchPage).toHaveBeenCalledTimes(3);
+            expect(controller.getSnapshot().addresses.map(address => address.sessionId)).toEqual([id, unloaded]);
+
+            await consume([{ cursor: 87, kind: 'session', entityId: unloaded, changedAt: 51, hint: { lastViewedSessionSeq: 1 } }]);
+            expect(fetchPage).toHaveBeenCalledTimes(3);
+        } finally {
+            unsubscribe();
+            controller.dispose();
+        }
     });
 
     it('places a socket-created Session from its exact batch without reading the Home list', async () => {

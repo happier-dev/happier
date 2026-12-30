@@ -252,6 +252,23 @@ describe('ProjectGroupHeader menu items', () => {
         expect(onAddFolder).toHaveBeenCalledOnce();
     });
 
+    it('offers nothing to open, rename or start under the heading that gathers other people\'s Projects', async () => {
+        dropdownMenuSpy.mockClear();
+        const screen = await renderScreen(<ProjectGroupHeader
+            item={{ type: 'header', title: 'Shared with you', headerKind: 'project', groupKey: '["shared-projects","server-a"]',
+                workspaceKey: '["shared-projects","server-a"]', workspaceScopeHint: null, serverId: 'server-a' }}
+            displayTitle="Shared with you" hasCustomLabel={false} canOpenProject={false}
+            onCreateSession={vi.fn()} onAddFolder={vi.fn()}
+            onOpenProject={vi.fn()} onRename={vi.fn()} onReset={vi.fn()}
+            collapsed={false} onToggleCollapse={vi.fn()}
+        />);
+        expect(screen.getTextContent()).toContain('Shared with you');
+        expect(dropdownMenuSpy).not.toHaveBeenCalled();
+        for (const label of ['common.moreActions', 'newSession.title', 'machine.launchNewSessionInDirectory']) {
+            expect(screen.tree.root.findAll((node) => node.props.accessibilityLabel === label)).toHaveLength(0);
+        }
+    });
+
     it('gives the header actions a finger-sized hit area that never overlaps its neighbour or reaches past the column edge', async () => {
         const screen = await renderScreen(
             <HappierUiPlatformProvider platform={{ platform: 'ios', colorScheme: 'light' }}>
@@ -535,7 +552,7 @@ describe('ProjectGroupHeader menu items', () => {
         ));
     });
 
-    it('routes section disclosure and offers the section operations, not folder-tree ones (P5 §6)', async () => {
+    it('routes Section disclosure and exposes the Move to destination action', async () => {
         const onToggleCollapse = vi.fn();
         const onNewSession = vi.fn();
         const onRename = vi.fn();
@@ -588,7 +605,7 @@ describe('ProjectGroupHeader menu items', () => {
         const latestMenuProps = dropdownMenuSpy.mock.calls.at(-1)?.[0] as any;
         const ids = (latestMenuProps?.items ?? []).map((item: any) => item.id);
         // Lab `fFolders-secmenu`: what you make here, then the edits, then Archive all and Remove under one hairline.
-        expect(ids).toEqual(['new-session', 'rename', 'icon', 'move-up', 'move-down', 'archive-all', 'remove']);
+        expect(ids).toEqual(['new-session', 'rename', 'icon', 'move-to', 'move-up', 'move-down', 'archive-all', 'remove']);
         expect(latestMenuProps.items.find((item: any) => item.id === 'archive-all'))
             .toEqual(expect.objectContaining({ category: 'remove', disabled: false }));
         const iconSubmenu = latestMenuProps.items.find((item: any) => item.id === 'icon')?.submenu;
@@ -605,8 +622,10 @@ describe('ProjectGroupHeader menu items', () => {
             await latestMenuProps?.onSelect?.('remove');
             await latestMenuProps?.onSelect?.('new-session');
             await latestMenuProps?.onSelect?.('archive-all');
+            await latestMenuProps?.onSelect?.('move-to');
         });
         expect(onArchiveAll).toHaveBeenCalledTimes(1);
+        expect(onMove).toHaveBeenCalledTimes(1);
         expect(onRename).toHaveBeenCalledTimes(1);
         expect(onChangeIcon).toHaveBeenCalledWith('eye');
         expect(onRemove).toHaveBeenCalledTimes(1);

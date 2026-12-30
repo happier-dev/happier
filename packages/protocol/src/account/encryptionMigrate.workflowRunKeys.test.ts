@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AccountEncryptionMigrateAutomationsDirectiveSchema } from './encryptionMigrate.js';
 import { randomBytes } from 'node:crypto';
+import { MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES } from '../automations/automationStoredContentEnvelopeV1.js';
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '../crypto/accountPqEnrollment.js';
 import { deriveAccountContentRootV2 } from '../crypto/keyDerivation.js';
 import { projectVerifiedOtherResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
@@ -33,6 +34,17 @@ describe('active Account transition Workflow participant', () => {
       workflow: { ...workflow, runDataKey: new Uint8Array(32) } }] }).success).toBe(false);
     expect(AccountEncryptionMigrateAutomationsDirectiveSchema.safeParse({ ...request, runs: [{ ...request.runs[0],
       workflow: { ...workflow, invocations: [{ ...workflow.invocations[0], expectedContentRevision: undefined }] } }] }).success).toBe(false);
+  });
+
+  it('limits an ordinary Automation result but not a stored Workflow result', () => {
+    const large = 'x'.repeat(MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES + 1);
+    const run = { runId: 'run', expectedRunRevision: 1, triggerEvidenceEnvelope: null, occurrenceEvidenceEqualityTag: null,
+      executionInputEnvelope: null, resultEnvelope: large, replyContextEnvelope: null, failureDetailEnvelope: null };
+    const workflow = { sourceAcceptedSnapshotEnvelope: large, acceptedSnapshotEnvelope: large, sourceCheckpointEnvelope: large,
+      checkpointEnvelope: large, expectedDataEncryptionKey: null, recipientKeyEnvelopes: [], invocations: [] };
+    const parse = (row: object) => AccountEncryptionMigrateAutomationsDirectiveSchema.safeParse({ action: 'migrate', templates: [], runs: [row] });
+    expect(parse({ ...run, workflow }).success).toBe(true);
+    expect(parse(run).error?.issues).toMatchObject([{ code: 'too_big', path: ['runs', 0, 'resultEnvelope'] }]);
   });
 
   it('reseals all four current purposes with one transferable Run key and returns to keyless plain', async () => {

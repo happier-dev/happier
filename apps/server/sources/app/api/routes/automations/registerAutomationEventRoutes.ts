@@ -1,6 +1,6 @@
 import { z } from "zod/mini";
 
-import { AUTOMATION_EVENT_WORKFLOW_SUBJECT_INDEX_HEADER_V1, AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1, AutomationEventActionHttpPathsV1, AutomationEventActionHttpRequestSchemasV1, AutomationEventStoredDefinitionsReadHttpRequestV1Schema, AutomationEventStoredDefinitionsReadResultV1Schema } from '@happier-dev/protocol/automations/event';
+import { AUTOMATION_EVENT_MISSED_ISSUE_EVIDENCE_HEADER_V1, AUTOMATION_EVENT_WORKFLOW_SUBJECT_INDEX_HEADER_V1, AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1, AutomationEventActionHttpPathsV1, AutomationEventActionHttpRequestSchemasV1, AutomationEventStoredDefinitionsReadHttpRequestV1Schema, AutomationEventStoredDefinitionsReadResultV1Schema } from '@happier-dev/protocol/automations/event';
 import { AutomationEventAdmitHttpResultV1Schema, AutomationEventSourceStatusReportResultV1Schema } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 
 import {
@@ -24,6 +24,7 @@ import {
     verifyPluginInstallationPublisherRequesterOperation,
     type VerifiedPluginInstallationPublisherPreBody,
 } from "@/app/plugins/installations/publisherProof";
+import { AutomationRunAdmissionFeatureDisabledError } from "@/app/automations/automationRunAdmissionService";
 import type { Fastify } from "../../types";
 
 const STATUS_REPORT_PATH = AutomationEventActionHttpPathsV1["automation.event.source.status.report"];
@@ -60,6 +61,7 @@ function noStore(reply: { header(name: string, value: string): unknown }): void 
 export function registerAutomationEventRoutes(
     app: Fastify,
     dependencies: Partial<RouteDependencies> = DEFAULT_DEPENDENCIES,
+    admissionApp: Fastify = app,
 ): void {
     const resolvedDependencies: RouteDependencies = {
         ...DEFAULT_DEPENDENCIES,
@@ -99,6 +101,7 @@ export function registerAutomationEventRoutes(
             }
 
             reply.header(AUTOMATION_EVENT_WORKFLOW_SUBJECT_INDEX_HEADER_V1, "1");
+            reply.header(AUTOMATION_EVENT_MISSED_ISSUE_EVIDENCE_HEADER_V1, "1");
             return await reply.send(await resolvedDependencies.readStoredDefinitions({
                 accountId: publisher.requesterOperation?.accountId ?? request.userId,
                 caller: {
@@ -129,7 +132,7 @@ export function registerAutomationEventRoutes(
         }
     });
 
-    app.post(ADMIT_PATH, {
+    admissionApp.post(ADMIT_PATH, {
         // Request-body size is owned by the server's app-level transport body
         // limit; no feature-owned per-route ceiling is derived here.
         onRequest: [
@@ -201,6 +204,9 @@ export function registerAutomationEventRoutes(
         } catch (error) {
             if (error instanceof PluginInstallationPublisherProofError) {
                 return reply.code(401).send(null);
+            }
+            if (error instanceof AutomationRunAdmissionFeatureDisabledError) {
+                return reply.code(409).send({ error: error.code });
             }
             if (error instanceof AutomationEventAdmissionError) {
                 return reply.code(409).send({ error: error.code });

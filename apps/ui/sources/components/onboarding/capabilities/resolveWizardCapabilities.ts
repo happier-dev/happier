@@ -2,7 +2,7 @@ import { getOptionalNativeSshAvailability } from '@/platform/optionalSshNative';
 
 import { isWebMobileHost } from '@/utils/platform/webMobileHeuristics';
 import type { WizardPlatform } from '../state/wizardTypes';
-import { resolveSetupSurfacePolicy } from '@/sync/domains/server/setup/setupSurfacePolicy';
+import { canSetUpPersonalHomeOverSsh, resolveSetupSurfacePolicy } from '@/sync/domains/server/setup/setupSurfacePolicy';
 
 export type WizardCapabilities = Readonly<{
     allowRemoteSshRelayChoice: boolean;
@@ -13,9 +13,8 @@ export type WizardCapabilities = Readonly<{
 export function resolveWizardCapabilities(params: Readonly<{
     platform: WizardPlatform;
     isDesktopShell: boolean;
-}>): WizardCapabilities {
+}>, setupPolicy = resolveSetupSurfacePolicy()): WizardCapabilities {
     const platform = params.platform;
-    const setupPolicy = resolveSetupSurfacePolicy();
     const nativeSshAvailability = platform === 'native'
         ? getOptionalNativeSshAvailability()
         : null;
@@ -23,7 +22,7 @@ export function resolveWizardCapabilities(params: Readonly<{
         allowRemoteSshRelayChoice:
             platform === 'desktop'
             && params.isDesktopShell
-            && setupPolicy.relay.allowRemoteSshRelayHost,
+            && canSetUpPersonalHomeOverSsh(setupPolicy),
         allowNativeSshMachineSetup:
             platform === 'native'
             && setupPolicy.machine.allowRemoteSshMachineSetup

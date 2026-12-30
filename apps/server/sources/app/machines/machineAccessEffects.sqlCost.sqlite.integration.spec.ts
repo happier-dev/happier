@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { buildProjectAccountRowPhysicalKeyV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { buildMachineAutomationAssignmentResidencyChangeEntityIdV1, MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1 } from '@happier-dev/protocol/changes';
 
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { retireSessionProjectGrantsForChangedMachineAccessInTx, writeSessionProjectGrantContent } from '@/app/session/secretGrants/sessionProjectGrantRecord';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { readSqlTelemetrySummary, withSqlTelemetryScope } from '@/utils/sqlTelemetry';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
@@ -163,5 +165,26 @@ describe('machineAccessEffects SQL cost (SQLite integration)', () => {
         expect(smallCounts.changeWriteKinds).toEqual(expectedKinds);
         expect(largeCounts.changeWriteKinds).toEqual(expectedKinds);
         expect(largeCounts.applySqlCount).toBe(smallCounts.applySqlCount);
+    });
+
+    it('takes a Session\'s Project away only from the person who lost that computer', async () => {
+        const fleet = await seedTeamFleet(2);
+        const [first, second] = fleet.machineIds as [string, string];
+        const key = buildProjectAccountRowPhysicalKeyV1({ kind: 'workspace-ref', serverId: 'home', id: 'project' });
+        const lend = async (machineId: string, accountId: string) => {
+            const session = await db.session.create({ data: { accountId, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+            const subjectKey = `project-${session.id}`;
+            await db.machineSecretGrant.create({ data: { subjectKey, kind: 'session', machineId, installationId: 'installation',
+                sessionId: session.id, ...writeSessionProjectGrantContent(key, 'sealed') } });
+            return async () => (await db.machineSecretGrant.findUniqueOrThrow({ where: { subjectKey } })).name !== null;
+        };
+        const lent = [
+            await lend(first, fleet.revokedMemberId), await lend(second, fleet.revokedMemberId),
+            await lend(first, fleet.peerMemberId), await lend(second, fleet.peerMemberId),
+        ];
+        await inTx(tx => retireSessionProjectGrantsForChangedMachineAccessInTx(tx, new Map([
+            [first, new Set([fleet.revokedMemberId])], [second, new Set([fleet.peerMemberId])],
+        ])));
+        expect(await Promise.all(lent.map(isLent => isLent()))).toEqual([false, true, true, false]);
     });
 });

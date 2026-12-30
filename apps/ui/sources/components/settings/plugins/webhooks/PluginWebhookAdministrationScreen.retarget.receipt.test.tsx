@@ -129,10 +129,12 @@ it('refreshes mounted webhook readiness and queue facts after their Home publica
 });
 
 it.each([
-    { refused: false, machineCount: 1 },
-    { refused: true, machineCount: 1 },
-    { refused: false, machineCount: 100 },
-])('retargets through the current origin without mounting every target (refused=$refused, machines=$machineCount)', ({ refused, machineCount }) => withPopoverWebGlobals(async () => {
+    { refused: false, declineMove: true, machineCount: 1, pin: 'replacement' },
+    { refused: false, machineCount: 1, pin: 'replacement' },
+    { refused: false, machineCount: 1, pin: 'unavailable' },
+    { refused: true, machineCount: 1, pin: 'none' },
+    { refused: false, machineCount: 100, pin: 'none' },
+])('retargets through the current origin without mounting every target (refused=$refused, machines=$machineCount, pin=$pin, declineMove=$declineMove)', ({ refused, declineMove, machineCount, pin }) => withPopoverWebGlobals(async () => {
     const pluginId = 'acme.github';
     const serverIdentityId = 'srv_webhook_receipt';
     const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } });
@@ -144,6 +146,10 @@ it.each([
     const machine = machines[0]!;
     // Choosing an origin crosses the real Action front door as the present user.
     const scope = await account.restore({ serverIdentityId, machines, features, currentAccount: true });
+    if (pin !== 'none') {
+        const { pluginRunOnSelectionKey } = await import('@/sync/domains/machines/administration/selectionPreferences');
+        await account.selectMachine(scope.serverId, pin === 'unavailable' ? 'machine-old' : machine.id, pluginRunOnSelectionKey(pluginId));
+    }
     const normalizedManifest = { schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: 'Webhook fixture',
         engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 }, contributes: {} };
     const archive = createPackageAssetArchiveV1({ manifest: normalizedManifest, files: [] });
@@ -202,6 +208,12 @@ it.each([
         replayDelivery: vi.fn(async () => ({ kind: 'unavailable' as const })),
         discardDelivery: vi.fn(async () => ({ kind: 'unavailable' as const })),
     };
+    if (declineMove) {
+        vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+        vi.mocked(Modal.alertAsync).mockClear();
+        vi.mocked(client.executeAction).mockImplementationOnce(vi.mocked(client.executeAction).getMockImplementation()!);
+        vi.mocked(client.executeAction).mockRejectedValueOnce(new HappyError('Declined', false, { code: 'approval_rejected' }));
+    }
     if (refused) {
         vi.mocked(client.executeAction).mockRejectedValueOnce(new HappyError('private diagnostic', false, { code: 'revision_conflict' }));
         vi.mocked(client.readStatus).mockResolvedValue(initialStatus);
@@ -211,34 +223,42 @@ it.each([
         // Browser anchor geometry is outside Test Renderer.
         createNodeMock: () => ({ getBoundingClientRect: () => ({ left: 100, top: 100, width: 320, height: 40 }) }),
     });
-    if (machineCount > 1) {
-        const { PluginMachineExecutionOriginSelectorView } = await import('@/components/settings/machines/PluginMachineExecutionOriginSelector');
-        expect(screen.getTextContent().match(/settingsPlugins.webhookAdministration.selectTarget/gu)).toHaveLength(1);
-        expect(screen.findByType(PluginMachineExecutionOriginSelectorView).props.selection.candidates).toHaveLength(machineCount);
-        const prefix = `settings.plugins.webhooks.endpoint.${initialStatus.endpoints[0]!.webhookEndpointId}.target`;
-        await screen.pressByTestIdAsync(`${prefix}.chip`);
-        await act(async () => { reportPopoverContentLayout(screen.tree, { width: 320, height: 400 }); });
-        expect(screen.findHostByTestId(`${prefix}.picker-list`)).not.toBeNull();
-        // The native recycler boundary renders the complete fixture here, proving
-        // the picker keeps even the final choice available to its scroll list.
-        const finalChoice = screen.findHostByTestId(`${prefix}.picker-option:machine-99`);
-        expect(finalChoice).not.toBeNull();
-        expect(Boolean(finalChoice!.props.disabled ?? finalChoice!.props.accessibilityState?.disabled)).toBe(false);
-        // Establish the Action owner's same complete inventory before clicking;
-        // cold Action loading is asynchronous and outside this selection wait.
-        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-        expect(await createDefaultActionExecutor().execute('plugins.execution_origin.list', { pluginId }, {
-            surface: 'ui', serverId: scope.serverId, expectedAccountId: scope.accountId,
-        })).toMatchObject({ ok: true, result: { status: 'available', candidates: expect.arrayContaining([
-            expect.objectContaining({ origin: expect.objectContaining({ materializationRef: expect.objectContaining({ machineId: 'machine-99' }) }) }),
-        ]) } });
-        await screen.pressByTestIdAsync(`${prefix}.picker-option:machine-99`);
-        await vi.waitFor(() => expect(screen.findByType(PluginMachineExecutionOriginSelectorView).props.selection.selectedOrigin, screen.getTextContent())
-            .toMatchObject({ materializationRef: { machineId: 'machine-99' } }));
-        target = { machineId: 'machine-99', materializationId: 'materialization-99', pluginId };
-    }
-    const id = `settings.plugins.webhooks.endpoint.${initialStatus.endpoints[0]!.webhookEndpointId}.retarget`;
+    const endpointPrefix = `settings.plugins.webhooks.endpoint.${initialStatus.endpoints[0]!.webhookEndpointId}`;
+    const id = `${endpointPrefix}.retarget`;
+    const prefix = `${endpointPrefix}.target`;
     try {
+        if (pin === 'replacement') {
+            expect(screen.findHostByTestId(`${prefix}.chip`)).toBeNull();
+        }
+        if (pin === 'unavailable') {
+            expect(screen.findHostByTestId(id)?.props.disabled).toBe(true);
+        }
+        if (machineCount > 1 || pin === 'unavailable') {
+            const { PluginMachineExecutionOriginSelectorView } = await import('@/components/settings/machines/PluginMachineExecutionOriginSelector');
+            expect(screen.getTextContent().match(/settingsPlugins.webhookAdministration.selectTarget/gu)).toHaveLength(1);
+            expect(screen.findByType(PluginMachineExecutionOriginSelectorView).props.selection.candidates).toHaveLength(machineCount);
+            const replacement = materializations[materializations.length - 1]!;
+            const rowId = `${prefix}.picker-option:${replacement.machineId}`;
+            await screen.pressByTestIdAsync(`${prefix}.chip`);
+            await act(async () => { reportPopoverContentLayout(screen.tree, { width: 320, height: 400 }); });
+            expect(screen.findHostByTestId(`${prefix}.picker-list`)).not.toBeNull();
+            const choice = screen.findHostByTestId(rowId);
+            expect(choice).not.toBeNull();
+            expect(Boolean(choice!.props.disabled ?? choice!.props.accessibilityState?.disabled)).toBe(false);
+            // Load the real Action and its inventory before sending the picker press.
+            const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+            expect(await createDefaultActionExecutor().execute('plugins.execution_origin.list', { pluginId }, {
+                surface: 'ui', serverId: scope.serverId, expectedAccountId: scope.accountId,
+            })).toMatchObject({ ok: true, result: { status: 'available', candidates: expect.arrayContaining([
+                expect.objectContaining({ origin: expect.objectContaining({ materializationRef: expect.objectContaining({ machineId: replacement.machineId }) }) }),
+            ]) } });
+            await screen.pressByTestIdAsync(rowId);
+            target = { machineId: replacement.machineId, materializationId: replacement.materializationId, pluginId };
+        }
+        expect(client.executeAction).not.toHaveBeenCalled();
+        const statusBeforeRetarget = screen.findAllByTestId(`${endpointPrefix}.status`)
+            .find(node => typeof node.props.subtitle === 'string');
+        expect(statusBeforeRetarget?.props.subtitle).toContain(oldTarget.machineId);
         await vi.waitFor(() => {
             const control = screen.findHostByTestId(id);
             expect(control).not.toBeNull();
@@ -260,6 +280,12 @@ it.each([
         const status = screen.findAllByTestId(`settings.plugins.webhooks.endpoint.${initialStatus.endpoints[0]!.webhookEndpointId}.status`)
             .find(node => typeof node.props.subtitle === 'string');
         expect(status?.props.subtitle).toContain(target.machineId);
+        if (declineMove) {
+            expect(client.executeAction).toHaveBeenCalledWith('plugin.webhook.delivery.movePending', expect.objectContaining({ endpointRevision: 2 }));
+            expect(Modal.alertAsync).not.toHaveBeenCalled();
+            await act(async () => { revalidation.resolve(); });
+            await vi.waitFor(() => expect(screen.findHostByTestId(`${endpointPrefix}.copyUrl`)?.props.disabled).toBeFalsy());
+        }
     } finally {
         revalidation.resolve();
         await screen.unmount();

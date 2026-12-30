@@ -1,6 +1,10 @@
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as React from 'react';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { parseVoiceToolResultsFollowUp } from '@happier-dev/protocol/voice/toolResultsChannel';
+import { VOICE_ACTION_FUNCTION_NAME } from '@happier-dev/protocol/voice/actions';
+import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { ApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { ExecutionRunTurnStreamStartRequestSchema, ExecutionRunTurnStreamStartV2RequestSchema,
   ExecutionRunTurnStreamReadRequestSchema, ExecutionRunTurnStreamReadResponseSchema } from '@happier-dev/protocol/execution/runs/streaming';
 import { createDeferred, createSessionFixture, renderScreen, waitForTestEvent } from '@/dev/testkit';
@@ -11,7 +15,7 @@ import { t } from '@/text';
 import {
   expoSpeechSpeak, getStorage, loadLocalVoiceEngineWithCompatState, localVoiceAgentRpc,
   localVoiceHomeId, localVoiceRouteState, localVoiceSpeechOutputBoundary, registerLocalVoiceEngineHarnessHooks, sessionRpcWithServerScope, warmLocalVoiceEngineHarnessGraph,
-  readLocalVoiceHttpRequests, waitForLocalVoiceBoundaryEvent, waitForLocalVoiceState,
+  localVoicePendingEnqueue, localVoiceSessionSend, readLocalVoiceHttpRequests, waitForLocalVoiceBoundaryEvent, waitForLocalVoiceState,
 } from '@/voice/local/localVoiceEngine.testHarness';
 
 const restoreHarnessModuleLoader = await warmLocalVoiceEngineHarnessGraph();
@@ -60,6 +64,14 @@ describe('local conversation voice adapter', () => {
 
   async function send(text: string, localId: string, onAccepted: () => Promise<void> = async () => {}) {
     await adapter.prepareTextTurn?.({ controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID, conversationSessionId: 'voice-home-session', text })({ localId, deliveryCommand: 'interrupt_and_send', onAccepted });
+  }
+
+  async function startBoundCall() {
+    const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
+    const lifecycle = createVoiceSessionLifecycleController();
+    lifecycle.setConfiguredProviderId(adapter.id);
+    onTestFinished(() => lifecycle.dispose());
+    await lifecycle.toggle({ sessionId: 's1', serverId: localVoiceHomeId });
   }
 
   it('toggle starts actual capture for the global Agent conversation', async () => {
@@ -143,7 +155,7 @@ describe('local conversation voice adapter', () => {
     const selected = storage.getState().settings.voice;
     expect(adapter.resolveSurfaceCapabilities?.(selected)).toEqual({ allowsGlobalStart: true,
       controlSessionScope: 'global', requiresVoiceAgentFeature: true, bargeInEnabled: true, cancelResponse: 'immediate',
-      textReplies: true, canUseBrowserTools: true });
+      textReplies: true, canUseBrowserTools: true, holdToTalk: true });
     // A stored `local_direct` id folds into this adapter's own configuration at parse
     // (f5d18447478), so the next selection here is a different provider.
     expect(adapter.resolveSurfaceCapabilities?.({ ...selected, providerId: 'happier.voice.openai/realtime-openai' }))
@@ -302,7 +314,22 @@ describe('local conversation voice adapter', () => {
     }
   });
 
-  it('hands a spoken native Brief Action to its mounted owner and speaks the one resulting Brief', async () => {
+  it.each([
+    { mode: 'alone', order: ['brief'], refuseSend: false },
+    { mode: 'with a sibling Session send', order: ['send', 'brief'], refuseSend: false },
+    { mode: 'after a machine lookup', order: ['lookup', 'brief'], refuseSend: false },
+    { mode: 'before a machine lookup', order: ['brief', 'lookup'], refuseSend: false },
+    ...([
+      ['brief', 'send', 'lookup'], ['brief', 'lookup', 'send'], ['send', 'brief', 'lookup'],
+      ['send', 'lookup', 'brief'], ['lookup', 'brief', 'send'], ['lookup', 'send', 'brief'],
+    ] as const).map(order => ({ mode: `with an unclear send and lookup in order ${order.join(', ')}`, order, refuseSend: true })),
+    { mode: 'with a second send blocked by the unclear first send', order: ['send', 'blockedSend', 'brief', 'lookup'], refuseSend: true },
+  ] as const)(
+    'reports a native Brief and respects the send outcome $mode', async ({ order, refuseSend }) => {
+    const sendMessage = order.some(name => name === 'send');
+    const lookup = order.some(name => name === 'lookup');
+    const sendIndex = order.findIndex(name => name === 'send');
+    const briefRuns = !refuseSend || order.findIndex(name => name === 'brief') < sendIndex;
     const providerInputs: string[] = [];
     const { InboxModelBoundary } = await import('@/hooks/inbox/useInboxModel');
     const { useVoiceBriefHomeRequest } = await import('@/components/voice/brief/useVoiceBriefHomeRequest');
@@ -314,9 +341,12 @@ describe('local conversation voice adapter', () => {
     const state = storage.getState();
     const config = readLocalConversationVoiceSettings(state.settings.voice);
     storage.__setState({ settings: { ...state.settings, voice: { ...state.settings.voice,
+      ...(sendMessage || lookup ? { spokenReplies: 'always' as const } : {}),
+      ...(lookup ? { privacy: { ...state.settings.voice.privacy, shareDeviceInventory: true, shareFilePaths: false } } : {}),
       providers: { ...state.settings.voice.providers, local_conversation: { schemaVersion: 1,
         config: { ...config, tts: { ...config.tts, provider: 'device', autoSpeakReplies: true } } } } } } });
-    await adapter.toggle({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID });
+    if (sendMessage) await startBoundCall();
+    else await adapter.toggle({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID });
     await adapter.setMuted({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, muted: true });
     setVoiceSessionSnapshot(adapter.getSnapshot());
     function HomeBrief() { useVoiceBriefRequest(); return null; }
@@ -332,46 +362,259 @@ describe('local conversation voice adapter', () => {
     if (!responder) throw new Error('Missing local Voice Socket RPC boundary');
     const nativeActionRead = createDeferred<void>();
     const briefAdmitted = createDeferred<void>();
+    const streamInputs = new Map<string, string>();
+    if (refuseSend) {
+      const enqueue = localVoicePendingEnqueue.getMockImplementation();
+      if (!enqueue) throw new Error('Missing local Voice Pending boundary');
+      localVoicePendingEnqueue.mockImplementation(request => request.sessionId === 's1'
+        ? Promise.resolve(Response.json({ pending: {} })) : enqueue(request));
+    }
+    const tools = {
+      send: { t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Please run the checks.' } },
+      blockedSend: { t: 'sendSessionMessage', args: { sessionTitle: null, message: 'This must not go out.' } },
+      lookup: { t: 'listMachines', args: {} },
+      brief: { t: 'requestVoiceBrief', args: {} },
+    };
     sessionRpcWithServerScope.mockImplementation(async request => {
       if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START_V2) {
-        providerInputs.push(ExecutionRunTurnStreamStartV2RequestSchema.parse(request.payload).message);
-        if (providerInputs.length === 2) briefAdmitted.resolve();
-        return { streamId: `native-brief-${providerInputs.length}` };
+        const { message } = ExecutionRunTurnStreamStartV2RequestSchema.parse(request.payload);
+        providerInputs.push(message);
+        const streamId = `native-brief-${providerInputs.length}`;
+        streamInputs.set(streamId, message);
+        if (message.includes('INBOX BRIEF')) briefAdmitted.resolve();
+        return { streamId };
       }
       if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ) {
         const { streamId } = ExecutionRunTurnStreamReadRequestSchema.parse(request.payload);
         if (streamId === 'native-brief-1') nativeActionRead.resolve();
-        return ExecutionRunTurnStreamReadResponseSchema.parse({ streamId, events: streamId === 'native-brief-1' ? [
-          { t: 'voice_output', output: { v: 1, kind: 'side_effect', turnId: streamId, seq: 0,
-            effectId: 'spoken-brief-request', action: { t: 'requestVoiceBrief', args: {} } } },
-          { t: 'voice_output', output: { v: 1, kind: 'turn_final', turnId: streamId, seq: 1, text: '' } },
-        ] : [{ t: 'voice_output', output: { v: 1, kind: 'turn_final', turnId: streamId, seq: 0,
-          text: 'Your Inbox is caught up.' } }], nextCursor: streamId === 'native-brief-1' ? 2 : 1, done: true });
+        const actions = streamId === 'native-brief-1' ? order.map(name => tools[name]) : [];
+        const events = [
+          ...actions.map((action, seq) => ({ t: 'voice_output', output: { v: 1, kind: 'side_effect', turnId: streamId,
+            seq, effectId: `spoken-brief-test-${seq}`, action } })),
+          { t: 'voice_output', output: { v: 1, kind: 'turn_final', turnId: streamId, seq: actions.length,
+            text: actions.length ? '' : streamInputs.get(streamId)?.includes('INBOX BRIEF')
+              ? 'Your Inbox is caught up.' : refuseSend ? 'I sent the checks request.' : lookup && parseVoiceToolResultsFollowUp(streamInputs.get(streamId))
+                ? 'The machine test is available.' : 'The provider repeated both results.' } },
+        ];
+        return ExecutionRunTurnStreamReadResponseSchema.parse({ streamId, events, nextCursor: events.length, done: true });
       }
       return responder(request);
     });
     try {
       let turn: ReturnType<typeof send> | undefined;
       await React.act(async () => {
-        turn = send('Brief me', 'spoken-brief-request');
+        turn = send(refuseSend ? 'Brief me, tell the Session to run the checks, and list the machines'
+          : lookup ? 'Tell me which machines are available and brief me'
+          : sendMessage ? 'Send the checks request and brief me' : 'Brief me', 'spoken-brief-request');
         await nativeActionRead.promise;
       });
-      await briefAdmitted.promise;
-      expect(providerInputs.length).toBe(2);
-      expect(providerInputs[0]).not.toContain('INBOX BRIEF');
-      expect(providerInputs[1]).toContain('INBOX BRIEF');
+      if (briefRuns) await briefAdmitted.promise;
       await turn;
-      await waitForTestEvent(localVoiceSpeechOutputBoundary.subscribeSpeech,
-        () => expoSpeechSpeak.mock.calls.length, count => count >= 2);
+      if (briefRuns) {
+        await waitForTestEvent(localVoiceSpeechOutputBoundary.subscribeSpeech,
+          () => expoSpeechSpeak.mock.calls.some(([text]) => text === 'Your Inbox is caught up.'), spoken => spoken);
+      }
       const spoken = expoSpeechSpeak.mock.calls.map(([text]) => text);
-      expect(spoken).toHaveLength(2); // Existing dangerous-Action read-back, then the one Brief answer.
-      expect(spoken.at(-1)).toBe('Your Inbox is caught up.');
+      if (refuseSend) {
+        expect(localVoiceSessionSend.mock.calls).toEqual([[expect.objectContaining({ sessionId: 's1', message: 'Please run the checks.' })]]);
+        const results = providerInputs.map(parseVoiceToolResultsFollowUp).filter(result => result !== null);
+        expect(results).toHaveLength(1);
+        expect(results[0]).toMatchObject({ toolResults: order.map((name, index) => name === 'send'
+          ? { t: tools.send.t, result: { status: 'outcomeUnknown' } } : index > sendIndex
+            ? { t: tools[name].t, result: { errorCode: 'tool_cancelled' } } : name === 'lookup'
+            ? { t: tools.lookup.t, result: { items: expect.arrayContaining([expect.objectContaining({ label: 'test' })]) } }
+            : { t: tools.brief.t }) });
+        expect(JSON.stringify(results[0])).not.toContain('/Users/test');
+        const speech = spoken.join(' ');
+        expect(speech).not.toContain('I sent the checks request.');
+        expect(speech.split(t('session.askRecord.unsure'))).toHaveLength(2);
+        expect(speech).not.toContain('/Users/test');
+      } else if (sendMessage) {
+        expect(localVoiceSessionSend.mock.calls).toEqual([[expect.objectContaining({ sessionId: 's1', message: 'Please run the checks.' })]]);
+        const queued = t('voiceSurface.sessionSendQueued', {});
+        expect(spoken.filter(text => text === queued), JSON.stringify(spoken)).toHaveLength(1);
+        expect(spoken.indexOf(queued)).toBeLessThan(spoken.indexOf('Your Inbox is caught up.'));
+        const results = providerInputs.map(parseVoiceToolResultsFollowUp).filter(result => result !== null);
+        expect(results).toHaveLength(1);
+        expect(results[0]).toMatchObject({ toolResults: [{ t: 'sendSessionMessage' }, { t: 'requestVoiceBrief' }] });
+        expect(spoken).not.toContain('The provider repeated both results.');
+      } else if (lookup) {
+        const results = providerInputs.map(parseVoiceToolResultsFollowUp).filter(result => result !== null);
+        expect(results).toHaveLength(1);
+        const machineResult = { t: 'listMachines', result: { items: expect.arrayContaining([expect.objectContaining({ label: 'test' })]) } };
+        const briefResult = { t: 'requestVoiceBrief' };
+        expect(results[0]).toMatchObject({ toolResults: order[0] === 'lookup'
+          ? [machineResult, briefResult] : [briefResult, machineResult] });
+        expect(JSON.stringify(results[0])).not.toContain('/Users/test');
+        expect(spoken.filter(text => text === 'The machine test is available.')).toHaveLength(1);
+      } else {
+        expect(providerInputs).toHaveLength(2);
+        expect(spoken).toHaveLength(2); // Existing Action read-back, then the one Brief answer.
+      }
+      expect(providerInputs.filter(input => input.includes('INBOX BRIEF'))).toHaveLength(briefRuns ? 1 : 0);
+      expect(spoken.filter(text => text === 'Your Inbox is caught up.')).toHaveLength(briefRuns ? 1 : 0);
       expect(adapter.getSnapshot()).toMatchObject({ status: 'connected', canStop: true, micMuted: true });
       expect(adapter.getSnapshot().errorMessage).toBeUndefined();
     } finally {
       await screen.unmount();
       await adapter.stop({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID });
       setVoiceSessionSnapshot(adapter.getSnapshot());
+    }
+  });
+
+  it.each(['before', 'after', 'next round', 'no lookup', 'correct missing recipient', 'failed beside', 'failed next', 'titles off',
+    'typed automatic', 'speech off', 'unheard approval'] as const)(
+    'reports the accepted send and any remaining work (%s)', async lookupOrder => {
+    const storage = await getStorage();
+    const state = storage.getState();
+    const config = readLocalConversationVoiceSettings(state.settings.voice);
+    const recipient = createSessionFixture({ ...state.sessions.s1, metadata: { ...state.sessions.s1.metadata,
+      host: 'test', path: '/project', name: 'Marigold' } });
+    const titlesAllowed = lookupOrder !== 'titles off';
+    const failed = lookupOrder === 'failed beside' || lookupOrder === 'failed next';
+    const spokenReplies = lookupOrder === 'speech off' ? 'off' : lookupOrder === 'typed automatic' ? 'automatic' : 'always';
+    const canSpeak = spokenReplies === 'always';
+    storage.__setState({ sessions: { ...state.sessions, s1: recipient },
+      settings: { ...state.settings, voice: { ...state.settings.voice, spokenReplies,
+        ...(lookupOrder === 'unheard approval' ? { canApproveRequests: true } : {}),
+        privacy: { ...state.settings.voice.privacy, shareSessionSummary: titlesAllowed, shareDeviceInventory: !failed },
+        providers: { ...state.settings.voice.providers, local_conversation: { schemaVersion: 1,
+          config: { ...config, tts: { ...config.tts, provider: 'device', autoSpeakReplies: true } } } } } } });
+    const checkMessage = 'Please run the checks.';
+    const sent = t('voiceSurface.sessionSendQueued', titlesAllowed ? { title: 'Marigold' } : {});
+    const sendAction = { t: 'sendSessionMessage', args: { sessionTitle: null, message: checkMessage } };
+    const lookupAction = { t: 'listMachines', args: {} };
+    const approvalId = '8743107f-75d2-47a3-847c-39959b805e29';
+    const approval = lookupOrder === 'unheard approval' ? ApprovalRequestSchema.parse({
+      v: 1, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'voice' }, requestedSurface: 'voice',
+      actionId: 'settings.set', actionArgs: { anchor: 'voiceConversations.minSpeechMs', value: 1100 }, summary: 'Change the minimum speech duration.',
+    }) : null;
+    const account = approval ? await (await import('@/sync/ops/actions/actionAccountContext'))
+      .captureLazyActionAccountContext(localVoiceHomeId) : null;
+    if (approval && account) await account.createArtifactDocument({
+      artifactId: approvalId, header: buildApprovalRequestArtifactHeaderV1(approval), body: JSON.stringify(approval),
+    });
+    const firstActions = lookupOrder === 'before' ? [lookupAction, sendAction]
+      : approval ? [sendAction, { t: 'approval_request_get', args: { artifactId: approvalId } }]
+      : lookupOrder === 'after' || lookupOrder === 'failed beside' || lookupOrder === 'titles off' ? [sendAction, lookupAction] : [sendAction];
+    const actionsByRound = lookupOrder === 'next round' || lookupOrder === 'failed next' ? [firstActions, [lookupAction]] : [firstActions];
+    const providerReply = !canSpeak ? 'I sent the message to Marigold.' : failed ? 'I could not list the machines.'
+      : 'The test machine is available.';
+    const correctMissingRecipient = lookupOrder === 'correct missing recipient';
+    const noLookup = lookupOrder === 'no lookup' || correctMissingRecipient || !canSpeak;
+    const direct = canSpeak && noLookup ? await (async () => {
+      const { bindDirectVoiceTurn } = await import('../../../../../cli/src/agent/voice/agent/directVoiceTurn');
+      const { createBackgroundTaskStreaming } = await import('../../../../../cli/src/providers/broker/backgroundTaskStreaming');
+      let requests = 0;
+      return bindDirectVoiceTurn(tools => createBackgroundTaskStreaming({
+        tools, protocol: 'openai_chat_completions',
+        async post(body) {
+          requests += 1;
+          if (correctMissingRecipient && requests === 2) {
+            expect(localVoiceSessionSend).not.toHaveBeenCalled();
+            const toolResult = Array.isArray(body.messages) ? body.messages.find(message =>
+              message && typeof message === 'object' && !Array.isArray(message) && message.role === 'tool') : undefined;
+            expect(toolResult).toMatchObject({ tool_call_id: 'send', content: expect.any(String) });
+            const { content } = toolResult as { content: string };
+            expect(JSON.parse(content)).toMatchObject({
+              ok: false, errorCode: 'invalid_parameters',
+              details: { issues: [expect.objectContaining({ path: ['sessionTitle'] })] },
+            });
+          }
+          const call = requests === 1 || (correctMissingRecipient && requests === 2);
+          const action = correctMissingRecipient && requests === 1
+            ? { t: 'sendSessionMessage', args: { message: checkMessage } }
+            : correctMissingRecipient ? { ...sendAction, args: { ...sendAction.args, sessionTitle: 'Marigold' } } : sendAction;
+          const delta = call ? { content: 'The checks already passed.', tool_calls: [{ index: 0, id: requests === 1 ? 'send' : 'corrected', type: 'function',
+            function: { name: VOICE_ACTION_FUNCTION_NAME, arguments: JSON.stringify(action) } }] }
+            : requests === (correctMissingRecipient ? 3 : 2) ? {} : { content: 'The call is still open.' };
+          return new Response(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: call ? 'tool_calls' : 'stop' }] })}\n\ndata: [DONE]\n\n`,
+            { headers: { 'content-type': 'text/event-stream' } });
+        },
+      }));
+    })() : null;
+    const providerInputs: string[] = [];
+    const speechBeforeFirstFollowUp: string[] = [];
+    const responder = sessionRpcWithServerScope.getMockImplementation();
+    if (!responder) throw new Error('Missing local Voice Socket RPC boundary');
+    await startBoundCall();
+    await adapter.setMuted({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, muted: true });
+    sessionRpcWithServerScope.mockImplementation(async request => {
+      if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START_V2) {
+        const { message } = ExecutionRunTurnStreamStartV2RequestSchema.parse(request.payload);
+        if (providerInputs.length === 1) speechBeforeFirstFollowUp.push(...expoSpeechSpeak.mock.calls.map(([text]) => text));
+        providerInputs.push(message);
+        return { streamId: `send-and-lookup-${providerInputs.length}` };
+      }
+      if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ) {
+        const { streamId } = ExecutionRunTurnStreamReadRequestSchema.parse(request.payload);
+        const round = Number(streamId.slice('send-and-lookup-'.length));
+        const prompt = providerInputs[round - 1];
+        const result = direct ? await direct({ prompt, userText: prompt, signal: new AbortController().signal }) : null;
+        const actions = result?.actions ?? (approval && round === 3
+          ? [{ t: 'approval_request_decide', args: { artifactId: approvalId, decision: 'approve' } }]
+          : actionsByRound[round - 1] ?? []);
+        const reply = result?.text ?? (approval ? '' : !canSpeak && prompt.includes('end silently if nothing remains') ? '' : providerReply);
+        const events = [
+          ...actions.map((action, seq) => ({ t: 'voice_output', output: { v: 1, kind: 'side_effect', turnId: streamId,
+            seq, effectId: `${streamId}-action-${seq}`, action } })),
+          { t: 'voice_output', output: { v: 1, kind: 'turn_final', turnId: streamId, seq: actions.length,
+            text: round === 1 ? 'The checks already passed.' : actions.length ? '' : reply } },
+        ];
+        return ExecutionRunTurnStreamReadResponseSchema.parse({ streamId, events, nextCursor: events.length, done: true });
+      }
+      return responder(request);
+    });
+    try {
+      await send(correctMissingRecipient ? 'Tell Marigold to run the checks.' : noLookup ? 'Tell it to run the checks.' : approval
+        ? 'Tell it to run the checks and check my open approvals.'
+        : 'Tell it to run the checks, and which machines are available?', 'send-and-lookup');
+      const followUps = providerInputs.map(parseVoiceToolResultsFollowUp).filter(result => result !== null);
+      expect(localVoiceSessionSend.mock.calls, JSON.stringify(followUps)).toEqual([
+        [expect.objectContaining({ sessionId: 's1', message: checkMessage })],
+      ]);
+      expect(followUps).toHaveLength(actionsByRound.length);
+      if (!noLookup && !failed && !approval && titlesAllowed) {
+        expect(followUps.at(-1)).toMatchObject({ toolResults: expect.arrayContaining([
+          expect.objectContaining({ t: 'listMachines', result: expect.objectContaining({
+            items: expect.arrayContaining([expect.objectContaining({ label: 'test' })]),
+          }) }),
+        ]) });
+      }
+      if (failed) {
+        expect(followUps.at(-1)).toMatchObject({ toolResults: expect.arrayContaining([
+          expect.objectContaining({ t: 'listMachines', result: expect.objectContaining({ ok: false }) }),
+        ]) });
+        expect(providerInputs.at(-1)).toContain('explain the failure plainly');
+        if (lookupOrder === 'failed next') expect(providerInputs.at(-1)).not.toContain('already told the person');
+      }
+      if (!canSpeak) {
+        expect(providerInputs.at(-1)).toContain('Report the actual outcome');
+        expect(providerInputs.at(-1)).not.toContain('already told the person');
+      }
+      expect(speechBeforeFirstFollowUp).toEqual(canSpeak ? [sent] : []);
+      expect(expoSpeechSpeak.mock.calls.map(([text]) => text)).toEqual(!canSpeak ? [] : noLookup || approval
+        ? [sent] : [sent, providerReply]);
+      if (approval && account) {
+        expect(followUps[0]).toMatchObject({ toolResults: [expect.anything(), expect.objectContaining({
+          result: expect.objectContaining({
+            artifactId: approvalId, request: expect.objectContaining({ status: 'open' }),
+          }),
+        })] });
+        await send('Yes.', 'unheard-approval-yes');
+        expect(parseVoiceToolResultsFollowUp(providerInputs.at(-1))).toMatchObject({ toolResults: [
+          expect.objectContaining({ result: expect.objectContaining({ ok: false, errorCode: 'spoken_decision_required' }) }),
+        ] });
+        expect((await account.fetchArtifact(approvalId))?.body).toBe(JSON.stringify(approval));
+      }
+      if (direct) {
+        expect(adapter.getSnapshot().status).toBe('connected');
+        await send('Are you still there?', 'after-silent-send');
+        expect(expoSpeechSpeak.mock.calls.map(([text]) => text)).toEqual([sent, 'The call is still open.']);
+      }
+    } finally {
+      account?.dispose();
+      await adapter.stop({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID });
     }
   });
 
@@ -390,6 +633,113 @@ describe('local conversation voice adapter', () => {
     await adapter.toggle({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID });
     await adapter.setMuted({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, muted: true });
     expect(adapter.getSnapshot()).toMatchObject({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, micMuted: true });
+  });
+
+  it.each([
+    { shareAction: 'replace', watch: 'region', shouldSpeak: false },
+    { shareAction: 'stop sharing', watch: 'region', shouldSpeak: false },
+    { shareAction: 'keep', watch: 'region', shouldSpeak: true },
+    { shareAction: 'replace', watch: 'run', shouldSpeak: true },
+    { shareAction: 'stop sharing', watch: 'run', shouldSpeak: true },
+    { shareAction: 'retire', watch: 'active region', shouldSpeak: true },
+    { shareAction: 'upgrade', watch: 'active region', shouldSpeak: true },
+    { shareAction: 'stop sharing', watch: 'active region', shouldSpeak: false },
+    { shareAction: 'stop watching', watch: 'active region', shouldSpeak: false },
+  ] as const)('handles a queued $watch report when the share action is $shareAction', async ({ shareAction, watch, shouldSpeak }) => {
+    const [{ registerVoiceVisualFeature }, { startRunWatch }, { voiceHooks },
+      { captureActiveServerAccountScopeLifetime }, { setVoiceSessionSnapshot }] = await Promise.all([
+      import('@/voice/visual/registerVoiceVisualFeature'), import('@/voice/visual/voiceRunWatch'),
+      import('@/voice/context/voiceHooks'),
+      import('@/sync/domains/scope/activeServerAccountScope'), import('@/voice/session/voiceSessionStore'),
+    ]);
+    const accountLifetime = captureActiveServerAccountScopeLifetime();
+    if (!accountLifetime) throw new Error('Expected the active Home Account');
+    const attempt = new AbortController();
+    const feature = await registerVoiceVisualFeature({ attemptId: 'queued-region', signal: attempt.signal,
+      readAccountScope: () => accountLifetime.scope });
+    if (!feature.available) throw new Error('Expected visual Voice');
+    const share = (windowId: number, access: 'see' | 'use' = 'see') => feature.reviewComputerShare({
+      source: { machineId: 'machine-1', provider: 'cua', target: { kind: 'window', displayId: ':73', pid: 7, windowId } },
+      access, processingDestination: 'Local conversation',
+    }, { sourceId: `window-${windowId}`, signal: attempt.signal, accountLifetime }).share();
+    const binding = await share(9);
+    if (!('marks' in binding)) throw new Error('Expected the first shared window');
+
+    const storage = await getStorage();
+    const { settings } = storage.getState();
+    const config = readLocalConversationVoiceSettings(settings.voice);
+    storage.__setState({ settings: { ...settings, voice: { ...settings.voice,
+      providers: { ...settings.voice.providers, local_conversation: { schemaVersion: 1,
+        config: { ...config, tts: { ...config.tts, provider: 'device', autoSpeakReplies: true } } } } } } });
+    await adapter.toggle({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID });
+    await adapter.setMuted({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, muted: true });
+    setVoiceSessionSnapshot(adapter.getSnapshot());
+    const fallback = sessionRpcWithServerScope.getMockImplementation();
+    if (!fallback) throw new Error('Missing daemon transport responder');
+    const reading = createDeferred<void>();
+    const releaseRead = createDeferred<void>();
+    const run = { runId: 'watched-run', callId: 'watched-call', sidechainId: 'watched-sidechain', intent: 'delegate',
+      backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+      runClass: 'bounded', ioMode: 'request_response', startedAtMs: 1, finishedAtMs: 2, status: 'succeeded' };
+    sessionRpcWithServerScope.mockImplementation(async request => {
+      if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_WAIT && request.sessionId === 's1') {
+        return { ok: true, status: 'succeeded', result: { run } };
+      }
+      if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ) {
+        reading.resolve();
+        await releaseRead.promise;
+      }
+      return fallback(request);
+    });
+    const turn = send('A pending reply', 'held-turn-for-watch');
+    try {
+      await reading.promise;
+      if (watch === 'run') {
+        startRunWatch(feature.runWatch, { scope: accountLifetime.scope, sessionId: 's1', runId: run.runId });
+        await vi.waitFor(() => expect(feature.runWatch.read()).toMatchObject({ status: 'finished' }));
+        expect(feature.runWatch.readSpoken()).toBe(true);
+      } else {
+        feature.regionWatch.start(binding, receive => {
+          receive({ status: 'frame', width: 1, height: 1, rgba: new Uint8Array([0, 0, 0, 255]) });
+          if (watch === 'region') receive({ status: 'frame', width: 1, height: 1, rgba: new Uint8Array([255, 0, 0, 255]) });
+          return () => {};
+        }, undefined, false);
+        expect(feature.regionWatch.read(binding)).toEqual({ kind: 'region', status: watch === 'region' ? 'changed' : 'watching' });
+        if (watch === 'region') expect(feature.regionWatch.readSpoken()).toBe(true);
+      }
+      const report = watch === 'active region'
+        ? (await import('@/voice/visual/resolveComputerRegionWatchMessage')).resolveComputerRegionWatchMessage({
+          kind: 'region', status: 'unavailable', code: 'target_unavailable',
+        })
+        : t(watch === 'run' ? 'voicePresence.runWatch.finished' : 'voicePresence.heldPicture.changed');
+      const spoken = () => expoSpeechSpeak.mock.calls.map(([text]) => text);
+      expect(spoken()).not.toContain(report);
+
+      if (shareAction === 'replace') expect(await share(10)).toHaveProperty('marks');
+      if (shareAction === 'upgrade') expect(await share(9, 'use')).toMatchObject({ access: 'use' });
+      if (shareAction === 'retire') binding.release();
+      if (shareAction === 'stop sharing') feature.stopSharing(watch === 'run' ? undefined : binding);
+      if (shareAction === 'stop watching') feature.stopWatching(binding);
+      expect(binding.signal.aborted).toBe(shareAction !== 'keep' && shareAction !== 'stop watching');
+      if (watch === 'active region') {
+        const stopped = shareAction === 'stop sharing' || shareAction === 'stop watching';
+        expect(feature.regionWatch.read(binding)).toMatchObject({ status: stopped ? 'stopped' : 'unavailable' });
+        if (stopped) expect(feature.readComputerShare()).toBe(shareAction === 'stop sharing' ? null : binding);
+      }
+      // Wait until speech queued after the Watch report has played.
+      const marker = 'The speech queue reached the next notice.';
+      expect(voiceHooks.onWatchReport(marker, () => true)).toBe(true);
+      releaseRead.resolve();
+      await turn;
+      await vi.waitFor(() => expect(spoken()).toContain(marker));
+      expect(spoken().filter(text => text === report)).toHaveLength(shouldSpeak ? 1 : 0);
+    } finally {
+      releaseRead.resolve();
+      attempt.abort();
+      await turn;
+      await adapter.stop({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID });
+      setVoiceSessionSnapshot(adapter.getSnapshot());
+    }
   });
 
   it('interrupt settles a held actual Agent stream without hanging up', async () => {

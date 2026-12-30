@@ -1,15 +1,5 @@
-import { MachineLiveStreamRelayCapsV1Schema, type MachineLiveStreamRelayCaps, type MachineLiveStreamCapsV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
+import type { MachineLiveStreamRelayCaps, MachineLiveStreamCapsV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 
-export function normalizeMachineLiveStreamRelayCaps(raw: unknown): MachineLiveStreamRelayCaps | null {
-    const parsed = MachineLiveStreamRelayCapsV1Schema.safeParse(raw);
-    return parsed.success ? parsed.data : null;
-}
-
-export function hasMachineLiveStreamRelayCaps(caps: MachineLiveStreamRelayCaps | null | undefined): boolean {
-    return normalizeMachineLiveStreamRelayCaps(caps) !== null;
-}
-
-/** Explicit Home limits fill omitted viewer ceilings; an absent limit imposes no ceiling. */
 export function resolveMachineLiveStreamRelayCaps(input: Readonly<{
     requested: MachineLiveStreamCapsV1;
     serverCaps: MachineLiveStreamRelayCaps;

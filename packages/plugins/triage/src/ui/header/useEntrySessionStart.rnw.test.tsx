@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { ReviewStartInputSchema } from '@happier-dev/plugin-sdk/reviews';
+import { readTriageActionsForSurface } from '../../actions/actionsCatalog.js';
+import { TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1 } from '../../settings/actions.js';
+import { createTestkitAccountKv } from '../../settings/testkit/accountKv.test-support.js';
+import { TriagePullRequestReviewChooser } from './PullRequestReviewChooser.js';
 import { act } from 'react';
 import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -17,6 +22,8 @@ import type { PluginTargetedContributionSelectionV1, PluginUiTargetedContributio
 
 import {
     TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1,
+    TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1,
+    TriagePreparePullRequestReviewResultV1Schema,
     type TriageStartEntrySessionInputV1,
     type TriageStartEntrySessionActionResultV1,
     type TriageStartEntrySessionResultV1,
@@ -24,6 +31,7 @@ import {
 import { buildTriageEntryAttachmentPresentation } from '../../composer/mutationPlan.js';
 import {
     TESTKIT_OBSERVED_REVISION,
+    createTriagePullRequestReviewActionTestkit,
     testkitConfiguredInstance,
     testkitTriageActionId,
 } from '../../sessions/testkit/entrySessionTestkit.test-support.js';
@@ -67,6 +75,7 @@ const START_REQUEST = Object.freeze({
         sourceInstanceId: '11111111-1111-4111-8111-111111111111',
     },
     presentation: buildTriageEntryAttachmentPresentation({
+        entryRef: ENTRY_REF,
         title: 'Repair the worktree handoff',
         scopeLabel: 'acme/repository',
     }),
@@ -191,10 +200,17 @@ function StartProbe(_context: RenderContext): React.ReactElement {
     notice = settledNotice?.labelKey ?? null;
     phase = controller.phase;
     return (
-        <Button
-            title="Compose in worktree"
-            onPress={() => { controller.start(activeStartRequest); }}
-        />
+        <>
+            <Button title="Compose in worktree" onPress={() => {
+                if (controller.review === null) controller.start(activeStartRequest);
+                else controller.requestReviewForm();
+            }} />
+            {controller.review === null ? null : <TriagePullRequestReviewChooser
+                pending={controller.review} formRequest={controller.reviewFormRequest}
+                takeFormRequest={controller.takeReviewFormRequest}
+                phase={controller.reviewChooserPhase} requestForm={controller.requestReviewForm}
+                onPhaseChange={controller.setReviewChooserPhase} onFinished={controller.finishReview} />}
+        </>
     );
 }
 function StartProbeScope(context: RenderContext): React.ReactElement {
@@ -261,6 +277,7 @@ async function mountProbe(input: Readonly<{
     selectionResults?: readonly ScriptedSelection[];
     beforePreparedSelection?: (signal: AbortSignal) => Promise<void>;
     beforeStartSettlement?: () => Promise<void>;
+    startReview?: () => Promise<never>;
     linkedSession?: Readonly<{ sessionId: string; serverId?: string; machineId: string; path: string }>;
     projects?: readonly TriageProjectCandidateV1[];
     /** A folder or clone the reader opens inside the host's project picker. */
@@ -289,6 +306,9 @@ async function mountProbe(input: Readonly<{
         rootPath: '/workspaces/example', forge: START_REQUEST.repository, worktrees: [], reachable: true,
     }]);
     const account = createTriageEphemeralSharedScopeOriginFixture();
+    const actions = createTestkitAccountKv({ [TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1]: {
+        v: 1, actions: [activeStartRequest.action],
+    } });
     const fixture = await createPluginUiTestkit({
         identity: { instanceId: 'fixture-instance-190', mountNonce: 'fixture-mount-190' },
         authorPlugin: { id: 'happier.triage', version: '0.0.0' },
@@ -313,6 +333,12 @@ async function mountProbe(input: Readonly<{
                     if (next === 'lost') throw new Error('plugin_ui_action_outcome_unknown');
                     await input.beforeStartSettlement?.();
                     return next as unknown as never;
+                }
+                if (actionId === 'actions/read-v1') return await readTriageActionsForSurface({ v: 1 }, {
+                    catalog: actions.catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1),
+                });
+                if (actionId === TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1 && input.startReview !== undefined) {
+                    return await input.startReview();
                 }
                 if (actionId === 'sessions.spawn.profiles.list') {
                     return {
@@ -364,6 +390,11 @@ async function mountProbe(input: Readonly<{
             },
             selectActionInput: async ({ request, signal }) => {
                 if (!('operation' in request)) {
+                    if (input.startReview !== undefined && request.hostAction.projection === 'composition') {
+                        return { kind: 'reviewComposition' as const, input: ReviewStartInputSchema.parse({
+                            instructions: 'Review the selected change.', reviewers: [{ kind: 'engine', engineId: 'codex' }],
+                        }) };
+                    }
                     draftRequests.push(request);
                     if (request.hostAction.projection === 'sessionPlacement' && input.cancelPlacement) return { kind: 'cancelled' as const };
                     if ('projectQuery' in request) {
@@ -589,6 +620,50 @@ it('keeps the detached typed Review Session refusal through a second PR remount 
     expect(phase).toEqual({ kind: 'idle' });
 });
 
+it.each([false, true])('reopens the same PR Review without submitting again (reply lost before close: %s)', async loseBeforeClose => {
+    reviewKey = 'example-repository:17:account-source';
+    const reviewKit = await createTriagePullRequestReviewActionTestkit({});
+    const prepared = TriagePreparePullRequestReviewResultV1Schema.parse(await reviewKit.invoke('entries/prepare-pull-request-review-v1',
+        { ...reviewKit.savedInput, expectedHeadSha: TESTKIT_OBSERVED_REVISION.headSha }));
+    if (prepared.status !== 'prepared') throw new Error('Review preparation did not settle');
+    const linked = { v: 1, type: 'linked', sessionId: 'session-a', disposition: 'created',
+        delivery: 'none', finalOpen: 'deferred', review: prepared.review } as const;
+    const pending = Promise.withResolvers<never>();
+    const { fixture, actionCalls } = await mountProbe({
+        request: { ...SETTLED_PREPARED_REVIEW_SEND_REQUEST, action: { ...SETTLED_PREPARED_REVIEW_SEND_REQUEST.action,
+            actionId: 'review', target: { kind: 'reviewStart', promptInvocationId: null, seededFallbackInstruction: 'Review this change.' },
+        } },
+        startResults: [linked, { ...linked, sessionId: 'session-new' }],
+        startReview: () => pending.promise,
+    });
+    const submissions = () => actionCalls.filter(action => action === TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1);
+    const press = async () => { await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Compose in worktree' })); }); await settle(); };
+    const closeOrOpen = async (visible: boolean) => {
+        probeVisible = visible;
+        await act(async () => { await fixture.updateSurface(fixture.context.surface); });
+        await settle();
+    };
+    const loseReply = async () => {
+        await act(async () => { pending.reject(new PluginError({ code: 'RPC_OUTCOME_UNKNOWN' })); });
+        await settle();
+    };
+    await press();
+    expect(submissions()).toHaveLength(1);
+    if (loseBeforeClose) await loseReply();
+    await closeOrOpen(false);
+    await closeOrOpen(true);
+    await press();
+    if (!loseBeforeClose) await loseReply();
+    expect(submissions()).toHaveLength(1);
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Open session' })); });
+    await settle();
+    expect(comparisonOpens).toEqual([expect.objectContaining({ sessionId: 'session-a' })]);
+    expect(startInputs).toHaveLength(1);
+    await press();
+    expect(startInputs).toHaveLength(2);
+    expect(submissions()).toHaveLength(2);
+});
+
 describe('Review New Session selection', () => {
     it('keeps Review picker, draft and composer requests constant across registry sizes', async () => {
         const draftSizes: number[] = [];
@@ -707,7 +782,7 @@ describe('single-entry compose checkout handoff', () => {
         });
         await settle();
         expect(settledNotice).toMatchObject({
-            failureCode: 'unavailable',
+            label: 'The New Session surface did not settle on something a session can be started from.',
             failure: { codes: ['unavailable', 'prepared_review_workspace_unavailable'], requestId: 'new-session-host-request' },
         });
     });
@@ -1227,6 +1302,27 @@ describe('sparse review observation readiness', () => {
             operations: [PREPARED_OPERATION], surfaces: [],
         }] }] }],
     };
+    it('rejoins a sparse Review with its first revision and creation key after a lost reply', async () => {
+        const { reviewWorkspace: _missing, ...sparse } = SETTLED_PREPARED_REVIEW_SEND_REQUEST;
+        const { fixture, actionCalls } = await mountProbe({
+            request: { ...sparse, sourceContributions: contributions },
+            missingRevisionRead: 'ready',
+            startResults: ['lost', REJOINED_RESULT],
+            projects: [{ projectKey: { id: 'workspace-a' }, serverId: 'server-a', machineId: 'machine-a',
+                rootPath: '/workspaces/example', forge: START_REQUEST.repository, worktrees: [], reachable: true }],
+        });
+        const press = await fixture.getByRole('button', { name: 'Compose in worktree' });
+        await act(async () => { await fixture.press(press); });
+        await settle();
+        expect(notice).toBe('plugins.triage.surface.session.creationUnknown');
+        await act(async () => { await fixture.press(press); });
+        await settle();
+        expect(startInputs).toHaveLength(2);
+        expect(startInputs[1]?.destination).toEqual(startInputs[0]?.destination);
+        expect(actionCalls.filter(id => id === 'entries/reobserve-v1')).toHaveLength(1);
+        expect(notice).toBeNull();
+    });
+
     it.each(['ready', 'refused'] as const)('settles the missing revision source read as %s before preparation', async (read) => {
         const { reviewWorkspace: _missing, ...sparse } = PREPARED_REVIEW_START_REQUEST;
         const { fixture, actionCalls } = await mountProbe({

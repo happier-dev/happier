@@ -124,7 +124,7 @@ it('completes a signed GitHub claim through the real App after its App return', 
             if (!completion) throw new Error('GitHub return omitted the App completion');
             expect(await db.supporterRecord.findUnique({ where: { accountId: account.id } })).toBeNull();
 
-            expect(await completeSupporterGitHubClaim(account.id, completion)).toBe(true);
+            expect(await completeSupporterGitHubClaim(account.id, completion)).toBe('sponsor');
             expect(receipts).toEqual([{ path: startPath, status: 200 }, { path: completePath, status: 200 }]);
             expect(await db.supporterRecord.findUnique({ where: { accountId: account.id } })).toMatchObject({
                 kind: 'github_sponsor', githubLogin: 'fixturesponsor',
@@ -181,7 +181,7 @@ it('claims a Contributor pass with a self-hosted Home and brings its number back
             const back = new URL(consent.body.match(/href="([^"]+)"/)?.[1] ?? '');
             expect(back.origin + back.pathname).toBe(`${homeOrigin}/settings/plan`);
 
-            expect(await completeSupporterGitHubClaim('home-account', back.searchParams.get('github') ?? '')).toBe(true);
+            expect(await completeSupporterGitHubClaim('home-account', back.searchParams.get('github') ?? '')).toBe('contributor');
             await checkPurchaseAgain();
             const issued = await db.contributorRecord.findUniqueOrThrow({ where: { code: saved[0]!.code } });
             expect(saved.at(-1)?.facts?.contributor).toEqual({ number: issued.number, since: issued.createdAt.toISOString() });

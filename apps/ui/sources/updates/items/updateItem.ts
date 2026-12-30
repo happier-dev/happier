@@ -1,4 +1,5 @@
-export { isNewerVersion } from '@happier-dev/protocol/updates/versionComparison';
+import { isNewerVersion } from '@happier-dev/protocol/updates/versionComparison';
+export { isNewerVersion };
 import type { UpdateSubject, UpdateItemState, UpdateItemActionVerb } from '@happier-dev/protocol/actions/updatesActionFamily';
 export type { UpdateSubject, UpdateItemState } from '@happier-dev/protocol/actions/updatesActionFamily';
 
@@ -56,6 +57,8 @@ export type UpdateItem = Readonly<{
      * `offline`: the machine is not connected; last-known versions only.
      */
     state: UpdateItemState;
+    /** Version comparison retained when reachability hides the current action. */
+    lastKnownState?: UpdateItemState;
     /** Whole percent, only when the producer reports a real fraction. */
     progressPercent: number | null;
     step: UpdateItemStep;
@@ -71,11 +74,23 @@ export type UpdateItem = Readonly<{
     alreadyCurrent?: boolean;
 }>;
 
-/** Counted by the pill and included in "Update all": a supported, authorized update for a newer version. */
+/** Counted by the pill: a supported, authorized update for a newer version. */
 export function isUpdateItemActionable(item: UpdateItem): boolean {
     return (item.state === 'available' || item.state === 'required')
         && item.action.kind === 'run'
         && !item.skipped;
+}
+
+/** Included in "Update all". An app that opens its store or reloads stays on its own row: that is the person's step. */
+export function isUpdateItemBatchEligible(item: UpdateItem): boolean {
+    return isUpdateItemActionable(item)
+        && (item.subject.kind !== 'app' || (item.action.kind === 'run' && item.action.verb === 'update'));
+}
+
+/** A manual action can also be shown when there is no confirmed newer release. */
+export function isManualUpdateItemAvailable(item: UpdateItem): boolean {
+    return (item.state === 'available' || item.state === 'required') && item.action.kind === 'manual'
+        && (item.subject.kind === 'agent-cli' || isNewerVersion(item.currentVersion, item.latestVersion));
 }
 
 export function buildUpdateItemId(machineKey: string, subject: UpdateSubject): string {

@@ -6,6 +6,9 @@ import { QualifiedConnectedServiceUsageSourceV4Schema } from '../../connect/qual
 import { ProviderAccountUsageRecordIdSchema, ProviderAccountUsageHistoryWitnessV1Schema } from '../../connect/providerAccountUsagePrimitives.js';
 import { SessionPendingMessageInputV1Schema, SessionPendingWithdrawResultV1Schema } from '../control/pendingWithdrawV1.js';
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '../messages/sessionStoredMessageContent.js';
+import { RPC_METHODS } from '../../rpc/methods.js';
+import { parseSocketRpcAuthorizationContext, type SocketRpcSessionPermissionRespondAuthorizationContext } from '../../rpc/socket.js';
+import { AgentQuestionAnswerRefusalV1Schema } from '../permissions/questionV1.js';
 import type { PendingProviderAction } from './pendingProviderAction.js';
 
 export const PendingRequestedActionKindV1Schema = lazyZodSchema(() => z.enum([
@@ -30,11 +33,21 @@ export type PendingResetStartBindingV1 = z.infer<typeof PendingResetStartBinding
 const PendingOrdinaryRequestedActionV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1), kind: z.enum(['enqueue', 'steer_if_active', 'steer_now', 'send_now']),
 }));
-export const PendingRequestedActionV1Schema = lazyZodSchema(() => z.union([
+export const PendingMessageRequestedActionV1Schema = lazyZodSchema(() => z.union([
   PendingOrdinaryRequestedActionV1Schema,
   z.strictObject({ v: z.literal(1), kind: z.literal('reset_start'), reset: PendingResetStartBindingV1Schema }),
   // Recovery changes execution authority and cannot be ignored by a V1 reader.
   z.strictObject({ v: z.literal(2), kind: z.literal('recover_execution_run') }),
+]));
+export type PendingMessageRequestedActionV1 = z.infer<typeof PendingMessageRequestedActionV1Schema>;
+
+export const PENDING_NATIVE_ANSWER_REQUESTED_ACTION = Object.freeze({ v: 3, kind: 'respond_to_agent' } as const);
+export const PendingRequestedActionV1Schema = lazyZodSchema(() => z.union([
+  PendingMessageRequestedActionV1Schema,
+  z.strictObject({
+    v: z.literal(PENDING_NATIVE_ANSWER_REQUESTED_ACTION.v),
+    kind: z.literal(PENDING_NATIVE_ANSWER_REQUESTED_ACTION.kind),
+  }),
 ]));
 export const PendingRequestedActionV1StoredSchema = createStoredReadSchema(PendingRequestedActionV1Schema);
 
@@ -125,6 +138,62 @@ export type PendingResetStartsReadResultV1 = z.infer<typeof PendingResetStartsRe
 
 export type PendingRequestedActionKindV1 = z.infer<typeof PendingRequestedActionKindV1Schema>;
 export type PendingRequestedActionV1 = z.infer<typeof PendingRequestedActionV1Schema>;
+
+export const PENDING_NATIVE_ANSWER_DAEMON_VERSION = 4;
+export const SESSION_PENDING_NATIVE_ANSWER_READ_EVENT_V1 = 'session-pending-native-answer-read-v1';
+export const SESSION_PENDING_NATIVE_ANSWER_SETTLE_EVENT_V1 = 'session-pending-native-answer-settle-v1';
+export const PENDING_NATIVE_ANSWER_UNSUPPORTED = 'pending_answer_unsupported';
+
+export const PendingNativeAnswerMethodV1Schema = lazyZodSchema(() => z.enum([
+  RPC_METHODS.SESSION_PERMISSION_RESPOND,
+  RPC_METHODS.SESSION_USER_ACTION_ANSWER,
+]));
+export const PendingNativeAnswerLocalIdV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^[0-9a-f]{32}$/)));
+export const PendingNativeAnswerObservedAgentStateVersionV1Schema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative()));
+const PendingNativeAnswerFrameV1Schema = lazyZodSchema(() => z.strictObject({
+  localId: PendingNativeAnswerLocalIdV1Schema,
+  method: PendingNativeAnswerMethodV1Schema,
+  content: StrictSessionStoredMessageContentEnvelopeSchema,
+  authorization: z.unknown(),
+}));
+export type PendingNativeAnswerV1 = Omit<z.infer<typeof PendingNativeAnswerFrameV1Schema>, 'authorization'> & {
+  authorization: SocketRpcSessionPermissionRespondAuthorizationContext;
+};
+export function readPendingNativeAnswerV1(value: unknown): PendingNativeAnswerV1 | null {
+  const frame = PendingNativeAnswerFrameV1Schema.safeParse(value);
+  if (!frame.success) return null;
+  const authorization = parseSocketRpcAuthorizationContext(frame.data.authorization);
+  return authorization?.kind === 'session.permission.respond' ? { ...frame.data, authorization } : null;
+}
+/** Why a kept answer wasn't given to the Agent: the cause a direct answer to the same request gets. */
+export const PendingNativeAnswerRefusalV1Schema = lazyZodSchema(() => z.union([z.enum([
+  'permission_request_not_found',
+  'permission_response_invalid',
+  'native_choice_grant_unavailable',
+  'stop_not_offered',
+  'question_answer_mismatch',
+  'question_handover_taken_back',
+  'permission_exceeds_ceiling',
+  'policy_denied_field',
+]), AgentQuestionAnswerRefusalV1Schema]));
+export type PendingNativeAnswerRefusalV1 = z.infer<typeof PendingNativeAnswerRefusalV1Schema>;
+export type PendingNativeAnswerOutcomeV1 = 'applied' | PendingNativeAnswerRefusalV1;
+export const PendingNativeAnswerReadRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  /** Answers this publisher has read and can't give yet; the Home hands out the next one. An older Home refuses the field. */
+  waitingLocalIds: z.optional(z.array(PendingNativeAnswerLocalIdV1Schema)),
+}));
+export const PendingNativeAnswerSettleRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  localId: PendingNativeAnswerLocalIdV1Schema,
+  outcome: z.union([z.literal('applied'), PendingNativeAnswerRefusalV1Schema]),
+}));
+export type PendingNativeAnswerReadResultV1 =
+  | { ok: true; answer: PendingNativeAnswerV1 | null }
+  | { ok: false; error: string };
+export type PendingNativeAnswerSettleResultV1 =
+  | { ok: true }
+  | { ok: false; error: string };
 
 export const PENDING_FOREGROUND_STATES = ['ready', 'active_steerable', 'active_unsteerable'] as const;
 export type PendingForegroundState = (typeof PENDING_FOREGROUND_STATES)[number];

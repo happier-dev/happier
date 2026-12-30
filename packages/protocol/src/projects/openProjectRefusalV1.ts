@@ -9,7 +9,7 @@ import { ScmRepositoryProvisioningFailureResponseSchema, ScmRepositoryProvisioni
 const IdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 
 export const OpenProjectRefusalV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('refused'), code: IdSchema,
+  kind: z.literal('refused'), code: IdSchema, message: z.optional(z.string()),
   effectAttempted: z.optional(z.boolean()),
   failureCause: z.optional(ActionFailureCauseV1Schema),
   nativeCause: z.optional(MachineProvisionerNativeCauseV1Schema),

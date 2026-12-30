@@ -10,6 +10,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { parseReleasedServerV021Features } from '@/dev/testkit';
 import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
@@ -135,7 +136,7 @@ function composerAttachmentOnlyMeta(): Record<string, unknown> {
 }
 
 describe('sendSessionMessageWithServerScope', () => {
-  it.each(['sender', 'voice_handler', 'cancelled_voice_handler', 'file_review_note', 'file_review_note_v2', 'file_review_note_missing'] as const)('uses the exact remote Session and admitted origin when the active Home has an encrypted duplicate id through %s', async (entryPoint) => {
+  it.each(['sender', 'voice_handler', 'cancelled_voice_handler', 'cancelled_sender', 'file_review_note', 'file_review_note_v2', 'file_review_note_missing'] as const)('uses the exact remote Session and admitted origin when the active Home has an encrypted duplicate id through %s', async (entryPoint) => {
     const active = await upsertServerProfile({ serverUrl: 'https://active-send.example.test', name: 'Active' });
     const remoteHome = { serverUrl: 'https://remote-send.example.test', serverIdentityId: 'srv_remote_send', accountId: 'remote-account' };
     await upsertServerProfile({ serverUrl: remoteHome.serverUrl, name: 'Remote' });
@@ -174,6 +175,8 @@ describe('sendSessionMessageWithServerScope', () => {
         execute: () => ({ actionSpec: actionSpecToActionDefinitionV1(getActionSpec('session.message.send'), { surface: 'voice', includeOutputSchema: false }) }) }),
     ]);
     const cancellation = new AbortController();
+    const readingSession = createDeferred<void>();
+    const releaseSessionRead = createDeferred<void>();
     const writes: Array<Readonly<{ url: string; body: Record<string, unknown> }>> = [];
     const sessionReadRequest = createSessionReadBatchFetchBoundary(async (input, init) => {
       const request = { url: String(input), init };
@@ -185,6 +188,19 @@ describe('sendSessionMessageWithServerScope', () => {
       }
       if (request.init?.method === 'GET' && new URL(request.url).pathname === '/v2/sessions/same') {
         if (entryPoint === 'cancelled_voice_handler') cancellation.abort();
+        if (entryPoint === 'cancelled_sender') {
+          readingSession.resolve();
+          const signal = request.init.signal;
+          await new Promise<void>((resolve, reject) => {
+            const onAbort = () => reject(signal?.reason);
+            if (signal?.aborted) onAbort();
+            else signal?.addEventListener('abort', onAbort, { once: true });
+            void releaseSessionRead.promise.then(() => {
+              signal?.removeEventListener('abort', onAbort);
+              resolve();
+            });
+          });
+        }
         return Response.json({ session: {
           id: 'same', seq: 1, createdAt: 1, updatedAt: 1, active: false, activeAt: 1,
           encryptionMode: 'plain', dataEncryptionKey: null,
@@ -223,14 +239,29 @@ describe('sendSessionMessageWithServerScope', () => {
       ? (await import('@/components/sessions/files/review/sendFileReviewNote')).sendFileReviewNote({
           target: { sessionId: 'same', serverId: remote.id }, action: 'undo', undoes: 'discard', paths: ['src/app.ts'],
         })
-      : entryPoint !== 'sender'
+      : entryPoint === 'voice_handler' || entryPoint === 'cancelled_voice_handler'
       ? (await import('@/voice/tools/handlers')).createVoiceToolHandlers({
         resolveSessionId: () => 'same', currentSessionAddress: { serverId: remote.id, sessionId: 'same' },
-      }).sendSessionMessage({ message: 'Remote Voice input' }, { signal: cancellation.signal }).then((value) => JSON.parse(value))
+      }).sendSessionMessage({ message: 'Remote Voice input', sessionTitle: null }, { signal: cancellation.signal }).then((value) => JSON.parse(value))
       : sendSessionMessageWithServerScope({
       sessionId: 'same', serverId: remote.id, message: 'Remote Voice input', messageLocalId: 'qualified-voice-input',
       requestedAction: { v: 1, kind: 'send_now' }, hostAdmissionOrigin: 'voice',
+      ...(entryPoint === 'cancelled_sender' ? { signal: cancellation.signal } : {}),
     });
+    if (entryPoint === 'cancelled_sender') {
+      let readStarted = false;
+      void readingSession.promise.then(() => { readStarted = true; });
+      let cancelled: unknown;
+      void result.then(value => { cancelled = value; });
+      try {
+        await vi.waitFor(() => expect(readStarted, JSON.stringify(cancelled)).toBe(true));
+        cancellation.abort();
+        await vi.waitFor(() => expect(cancelled).toMatchObject({ ok: false, errorCode: 'tool_cancelled' }));
+      } finally {
+        releaseSessionRead.resolve();
+        await result;
+      }
+    }
     const outcome = await result;
     if (entryPoint === 'file_review_note_v2' || entryPoint === 'file_review_note_missing') {
       expect(outcome).toMatchObject({ ok: false });
@@ -238,7 +269,7 @@ describe('sendSessionMessageWithServerScope', () => {
       expect(storage.getState().sessions.same).toEqual(activeSession);
       return;
     }
-    if (entryPoint === 'cancelled_voice_handler') {
+    if (entryPoint === 'cancelled_sender' || entryPoint === 'cancelled_voice_handler') {
       expect(outcome).toMatchObject({ ok: false, errorCode: 'tool_cancelled' });
       expect(writes).toEqual([]);
       expect(storage.getState().sessions.same).toEqual(activeSession);
@@ -300,6 +331,58 @@ describe('sendSessionMessageWithServerScope', () => {
     return Response.json({ session: createPlainSessionCurrentProjectionRecordFixture({ id: 's1', active: true,
       metadata: { machineId: 'remote-machine', path: '/remote', host: 'remote', flavor: 'claude' } }) });
   }
+
+  it.each([false, true])('uses the exact Home list for Send (encrypted row present: %s)', async (encryptedRowPresent) => {
+    const selected = await upsertServerProfile({ serverUrl: 'https://chosen-send.example.test', name: 'Chosen' });
+    const other = await upsertServerProfile({ serverUrl: 'https://other-send.example.test', name: 'Other' });
+    await setActiveServerId(selected.id, { scope: 'device' });
+    storage.getState().applySessions([createSession({ id: 's1', serverId: other.id, encryptionMode: 'plain' })]);
+    expect(storage.getState().sessions.s1?.serverId).toBe(other.id);
+    if (encryptedRowPresent) {
+      const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+      const encryptedRow = buildSessionListRenderableFromSession(createSession({ id: 's1', serverId: selected.id, encryptionMode: 'e2ee' }));
+      storage.getState().applyServerScopedSessionListRows(selected.id, [encryptedRow], { source: 'rowOnly', mode: 'replace' });
+    }
+    const token = createAccountTokenForTests('chosen-send-account', { currentAccount: true });
+    vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
+    primeHomeFeatures({
+      status: 'ready',
+      features: FeaturesResponseSchema.parse({ features: {}, capabilities: { session: { pendingInput: { protocolVersion: 3 } } } }),
+    }, selected.id, other.id);
+    const writes: string[] = [];
+    const request = createSessionReadBatchFetchBoundary(async (input, init) => {
+      const { href, pathname } = new URL(String(input));
+      if (init?.method === 'POST') {
+        writes.push(href);
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        return Response.json({ requestedAction: body.requestedAction, pending: { localId: body.localId } });
+      }
+      if (pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+      if (pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+      if (pathname === '/v2/sessions/s1') return plainScopedSessionResponse();
+      if (pathname === '/v1/sessions/s1/turns') return Response.json({ error: 'not_found' }, { status: 404 });
+      throw new Error(`Unexpected network request: ${init?.method} ${href}`);
+    });
+    runtimeFetchMock.mockImplementation(({ url, init }) => request(url, init));
+    const { sendSessionMessageWithServerScope } = createServerScopedSessionSendMessage({
+      markSessionLiveTailIntent: (sessionId) => sync.markSessionLiveTailIntent(sessionId),
+      schedulePendingOutboxRetry: (params) => sync.schedulePendingOutboxOperationRetry(params),
+      enqueuePendingMessageActive: (...args) => sync.enqueuePendingMessage(...args),
+    });
+
+    const result = await sendSessionMessageWithServerScope({
+      sessionId: 's1', serverId: selected.id, message: 'Hello chosen Home', messageLocalId: 'chosen-1',
+    });
+
+    if (encryptedRowPresent) {
+      expect(result).toMatchObject({ ok: false, errorCode: 'account_mode_downgrade_unverified' });
+      expect(writes).toEqual([]);
+    } else {
+      expect(result, JSON.stringify(runtimeFetchMock.mock.calls.map(([request]) => new URL(request.url).pathname)))
+        .toMatchObject({ ok: true, ack: { localId: 'chosen-1', accepted: true } });
+      expect(writes.map((url) => new URL(url).origin)).toEqual([selected.serverUrl]);
+    }
+  });
 
   it('writes active ordinary input with an explicit enqueue action', async () => {
     const enqueuePendingMessageActive = vi.fn(async () => ({ localId: 'local-1', accepted: true }));
@@ -378,7 +461,7 @@ describe('sendSessionMessageWithServerScope', () => {
 
     expect(enqueuePendingMessageActive).toHaveBeenCalledWith(
       's1', 'continue', undefined, undefined,
-      { localId: 'run-local-1', recipient, requestedAction: { v: 1, kind: 'enqueue' } },
+      { localId: 'run-local-1', serverId: 'server-exact', recipient, requestedAction: { v: 1, kind: 'enqueue' } },
     );
   });
 

@@ -14,7 +14,7 @@ import type { HomeCertificateBindingResolution } from '@/sync/runtime/homeClient
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
 import { fetchAccountSettingsHistory } from './apiAccountSettingsHistory';
-import { captureUiUsageQueryAccountContext, readUiUsageQueryBatch } from './usageQueryResource';
+import { readUiUsageQueryBatch, resolveUiUsageQueryAccountContext } from './usageQueryResource';
 
 const origin = 'https://account-readers-certificate.test:8443';
 const localOrigin = 'http://127.0.0.1:49162';
@@ -85,7 +85,10 @@ it('keeps the scoped Usage certificate endpoint listening until the currentness 
     const accountId = 'usage-currentness-reader';
     const totals = { eventCount: 0, tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
         cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } };
-    const homes = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: origin, accountId }], route: request => {
+    const homes = await serveAccountHomes({ homes: [
+        { key: 'home', serverUrl: origin, accountId },
+        { key: 'focused', serverUrl: 'https://focused-account-readers.test', accountId: 'other-account' },
+    ], route: request => {
         if (request.path === '/v2/usage/query') {
             return Response.json({ v: 1, totals, contributions: [], sessionIds: [] });
         }
@@ -97,11 +100,8 @@ it('keeps the scoped Usage certificate endpoint listening until the currentness 
     let read: ReturnType<typeof readUiUsageQueryBatch> | undefined;
     try {
         const home = homes.homes.home!;
-        const scope = { serverId: home.id, accountId };
-        const credentials = await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id });
-        if (!credentials) throw new Error('Test Account was not admitted');
-        getStorage().setState({ profileScope: scope, settingsScope: scope });
-        const usage = captureUiUsageQueryAccountContext(credentials);
+        // The addressed Home has no active socket witness to borrow during this finite read.
+        const usage = await resolveUiUsageQueryAccountContext({ serverId: home.id, accountId });
         if (!usage) throw new Error('Test Usage Account was not admitted');
         nativeBoundary.certificateSelected = true;
         setRuntimeFetch(async (input, init) => {

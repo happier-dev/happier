@@ -1,7 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { readRpcErrorCode, RPC_ERROR_CODES } from '../rpc/errors.js';
-import { DaemonWorkspaceFileSearchResponseSchema, type DaemonWorkspaceFileSearchRequest, type DaemonWorkspaceFileSearchResponse } from './workspaceFiles.js';
+import type { DaemonWorkspaceFileSearchRequest, DaemonWorkspaceFileSearchResponse } from './workspaceFiles.js';
 
 const relativePath = z.string().check(z.minLength(1), z.refine(path => !path.startsWith('/') && !path.includes('\\')
   && !/^[A-Za-z]:/u.test(path) && path.split('/').every(part => part !== '..' && part !== '.' && part.length > 0)));
@@ -13,7 +13,7 @@ const identifierPattern = new RegExp(`^(?:${CODE_IDENTIFIER_PATTERN})$`, 'u');
 const identifierContinuation = /[$_\u200c\u200d\p{ID_Continue}]/u;
 export function isCodeIdentifier(value: string): boolean { return identifierPattern.test(value); }
 export const CodeIntelligenceFallbackInputSchema = lazyZodSchema(() => z.strictObject({
-  rootPath: z.string().check(z.trim(), z.minLength(1)), path: relativePath,
+  rootPath: z.string().check(z.minLength(1), z.refine(value => value.trim().length > 0)), path: relativePath,
   kind: z.enum(['definition', 'references']), line: z.number().check(z.int(), z.positive()),
   symbol: z.string().check(z.refine(isCodeIdentifier)),
   languageId: z.optional(z.string().check(z.minLength(1))),
@@ -78,12 +78,10 @@ export async function queryCodeIntelligenceFallback(rawInput: CodeIntelligenceFa
     throw error;
   }
   if (!response.ok && 'errorCode' in response) return { status: 'unavailable', reason: classifyWorkspaceFileRpcUnavailable(response.errorCode) ?? response.errorCode };
-  const parsed = DaemonWorkspaceFileSearchResponseSchema.safeParse(response);
-  if (!parsed.success) return { status: 'unavailable', reason: 'invalid_response' };
-  if (!parsed.data.ok) return { status: 'unavailable', reason: parsed.data.code };
+  if (!response.ok) return { status: 'unavailable', reason: response.code };
   const locations: CodeIntelligenceFallbackLocation[] = [];
   const seen = new Set<string>();
-  for (const file of parsed.data.files) {
+  for (const file of response.files) {
     if (!relativePath.safeParse(file.path).success) continue;
     for (const match of file.matches) {
       const start = match.column16 - 1;
@@ -107,5 +105,5 @@ export async function queryCodeIntelligenceFallback(rawInput: CodeIntelligenceFa
     || left.path.localeCompare(right.path)
     || Math.abs(left.range.start.line + 1 - input.line) - Math.abs(right.range.start.line + 1 - input.line)
     || left.range.start.character - right.range.start.character);
-  return { status: 'ok', source: 'text_matches', locations, hasMore: parsed.data.hasMore, coverage: parsed.data.coverage };
+  return { status: 'ok', source: 'text_matches', locations, hasMore: response.hasMore, coverage: response.coverage };
 }

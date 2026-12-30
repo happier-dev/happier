@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { renderHook, renderScreen } from '@/dev/testkit';
+import { CurrentRouteLocationProvider } from '@/components/appShell/workspace/currentRouteLocation';
+import { readSessionUiSocketMembership } from '@/sync/domains/session/sessionUiSocketMembership';
 import {
-    clearSessionSurfaceVisibilityForNonSessionRoute,
     clearSessionSurfaceVisibilityForServerScopeReset,
     getSessionSurfaceVisibilitySnapshot,
     isSessionSurfaceVisible,
@@ -263,27 +264,37 @@ describe('useSessionSurfaceActivation', () => {
         expect(currentDemand?.aborted).toBe(true);
     });
 
-    it('does not reactivate a retained session when navigation explicitly clears visibility for a non-session route', async () => {
+    it('releases retained native route demand while an independent Session remains on the live socket', async () => {
         const { useSessionSurfaceActivation } = await import('./useSessionSurfaceActivation');
-        const onSessionVisible = vi.fn();
-        const hook = await renderHook(() => useSessionSurfaceActivation({
-            sessionId: 'retained-session',
-            serverId: 'server-a',
-            onSessionVisible,
-            surfaceFocused: true,
-            surfaceVisible: true,
-            routeAnchor: true,
-        }));
 
-        expect(onSessionVisible).toHaveBeenCalledTimes(1);
+        function Surface(props: { sessionId: string; nativeRouteSurface: boolean }) {
+            useSessionSurfaceActivation({
+                ...props,
+                serverId: 'server-a',
+                surfaceFocused: props.nativeRouteSurface,
+                surfaceVisible: true,
+                routeAnchor: props.nativeRouteSurface,
+            });
+            return null;
+        }
 
-        await act(async () => {
-            expect(clearSessionSurfaceVisibilityForNonSessionRoute('/settings')).toBe(true);
-        });
+        function App({ pathname }: { pathname: string }) {
+            return <CurrentRouteLocationProvider value={{ pathname, params: {} }}>
+                <Surface sessionId="page" nativeRouteSurface />
+                <Surface sessionId="side-chat" nativeRouteSurface={false} />
+            </CurrentRouteLocationProvider>;
+        }
 
-        expect(isSessionSurfaceVisible('retained-session', 'server-a')).toBe(false);
-        expect(onSessionVisible).toHaveBeenCalledTimes(1);
-        await hook.unmount();
+        const screen = await renderScreen(<App pathname="/session/page" />);
+        expect(readSessionUiSocketMembership('server-a', 'account-a')).toEqual(['page', 'side-chat']);
+
+        await screen.update(<App pathname="/settings" />);
+        expect(readSessionUiSocketMembership('server-a', 'account-a')).toEqual(['side-chat']);
+        expect(getSessionSurfaceVisibilitySnapshot().routeAnchorSessionId).toBeNull();
+
+        await screen.update(<App pathname="/session/page" />);
+        expect(readSessionUiSocketMembership('server-a', 'account-a')).toEqual(['page', 'side-chat']);
+        await screen.unmount();
     });
 
     it('clears visible participation for retained surfaces that become hidden without unmounting', async () => {

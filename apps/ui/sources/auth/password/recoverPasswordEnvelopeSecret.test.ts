@@ -43,6 +43,7 @@ it('opens the existing E2EE password envelope locally and never sends password t
         password: 'correct horse battery staple',
     });
 
+    if (typeof recovered === 'string') throw new Error('Expected the recovered E2EE secret bytes');
     expect(recovered).toEqual(secret);
     expect(bodies.join('\n')).not.toContain('correct horse battery staple');
     recovered.fill(0);

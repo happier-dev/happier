@@ -183,7 +183,15 @@ async function readRequestBody(request) {
   try { return await request.clone().text(); } catch { return null; }
 }
 
-async function buildHookRequest(original, lease) {
+function buildHookRequest(destination, init, lease) {
+  return new Request(destination, {
+    ...init,
+    redirect: "manual",
+    headers: mergeRequiredHeaders(init, lease),
+  });
+}
+
+async function prepareHookRequest(original, lease) {
   const bodyText = await readRequestBody(original);
   const rawInit = {
     method: original.method,
@@ -198,12 +206,8 @@ async function buildHookRequest(original, lease) {
     PROVIDER === "openai" ? rewriteCodexUrl(original.url) : original.url,
   );
   return {
-    request: new Request(destination, {
-      ...shaped,
-      redirect: "manual",
-      headers: mergeRequiredHeaders(shaped, lease),
-    }),
-    retrySafe: bodyText !== null,
+    request: buildHookRequest(destination, shaped, lease),
+    replayInit: bodyText === null ? null : shaped,
   };
 }
 
@@ -218,10 +222,10 @@ export default {
         purpose: PURPOSE,
         signal: evt.request.signal,
       });
-      const prepared = await buildHookRequest(evt.request, lease);
+      const prepared = await prepareHookRequest(evt.request, lease);
       requestState.set(prepared.request, {
         lease,
-        retrySafe: prepared.retrySafe,
+        replayInit: prepared.replayInit,
       });
       evt.request = prepared.request;
     }, { providerID: PROVIDER });
@@ -235,25 +239,25 @@ export default {
       if (!state) return;
       let outcome = null;
       try {
-        outcome = await requestAuthReportExactFailure(evt.response, state.lease, evt.request.signal);
+        outcome = await requestAuthReportExactFailure(evt.response, evt.request.url, state.lease, evt.request.signal);
       } catch {
         // Preserve the exact upstream rejection if daemon recovery is unavailable.
       }
-      if (
-        !state.retrySafe
-        || !requestAuthHostNamedNewCredential(outcome)
-        || evt.request.signal.aborted
-      ) return;
+      if (!requestAuthHostNamedNewCredential(outcome) || evt.request.signal.aborted) return;
+      if (state.replayInit === null) {
+        console.warn("OpenCode request was not replayed because its body could not be retained.");
+        return;
+      }
       await evt.response.body?.cancel().catch(() => undefined);
       const freshLease = await lookupConnectedAccountRequestAuth({
         purpose: PURPOSE,
         signal: evt.request.signal,
       });
-      const prepared = await buildHookRequest(evt.request, freshLease);
-      evt.response = await fetch(prepared.request);
+      const replay = buildHookRequest(evt.request.url, state.replayInit, freshLease);
+      evt.response = await fetch(replay);
       if (evt.response.status === 401 || evt.response.status === 429) {
         try {
-          await requestAuthReportExactFailure(evt.response, freshLease, evt.request.signal);
+          await requestAuthReportExactFailure(evt.response, replay.url, freshLease, replay.signal);
         } catch {
           // The one allowed replay remains the observable upstream response.
         }

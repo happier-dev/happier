@@ -1,3 +1,4 @@
+import type { Duplex } from 'node:stream';
 import { once } from 'node:events';
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
@@ -109,22 +110,30 @@ function headerLinesFromRawHeaders(rawHeaders: readonly string[]): string {
   return out;
 }
 
-/** Reads server-to-client frames: they are unmasked, and this Home doesn't compress them. */
-function readServerWebSocketMessages(stream: Buffer): string[] {
+/** Reads frames from the fixture's uncompressed WebSocket tunnel. */
+function readWebSocketMessages(stream: Buffer, fromGuest = false): string[] {
   const messages: string[] = [];
   let parts: Buffer[] = [];
-  let offset = stream.indexOf('\r\n\r\n') + 4;
-  while (offset >= 4 && offset + 10 <= stream.length) {
+  const responseHeaderEnd = fromGuest ? 0 : stream.indexOf('\r\n\r\n') + 4;
+  if (!fromGuest && responseHeaderEnd < 4) return messages;
+  let offset = responseHeaderEnd;
+  while (offset + 2 <= stream.length) {
     const flags = stream.readUInt8(offset);
-    let length = stream.readUInt8(offset + 1) & 0x7f;
-    let header = 2;
-    if (length === 126) { length = stream.readUInt16BE(offset + 2); header = 4; }
-    else if (length === 127) { length = Number(stream.readBigUInt64BE(offset + 2)); header = 10; }
+    const size = stream.readUInt8(offset + 1);
+    const masked = (size & 0x80) !== 0;
+    let length = size & 0x7f;
+    let header = length === 126 ? 4 : length === 127 ? 10 : 2;
+    if (offset + header > stream.length) break;
+    if (header === 4) length = stream.readUInt16BE(offset + 2);
+    if (header === 10) length = Number(stream.readBigUInt64BE(offset + 2));
+    const maskOffset = offset + header;
+    if (masked) header += 4;
     const end = offset + header + length;
     if (end > stream.length) break;
     if (flags & 0x40) throw new Error('A compressed WebSocket message cannot be read');
     if ((flags & 0x08) === 0) {
-      parts.push(stream.subarray(offset + header, end));
+      const payload = stream.subarray(offset + header, end);
+      parts.push(masked ? Buffer.from(payload.map((value, index) => value ^ stream[maskOffset + index % 4]!)) : payload);
       if (flags & 0x80) { messages.push(Buffer.concat(parts).toString('utf8')); parts = []; }
     }
     offset = end;
@@ -139,11 +148,10 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
   /** Expose the proxy through HTTPS while keeping its upstream target on loopback HTTP. */
   tls?: Readonly<{ key: string | Buffer; cert: string | Buffer }>;
   delayRequestMs?: (request: RecordedHttpProxyRequest) => number | Promise<number>;
-  /**
-   * Awaited once per request (HTTP and upgrade) while the caller's connection is still open, before
-   * forwarding, so a test can attribute `clientPort` to the calling process.
-   */
+  /** Attribute `clientPort` while the caller is connected. HTTP awaits this, while upgrades can proceed. */
   onRequestStart?: (request: RecordedHttpProxyRequest, clientConnectionId: number) => void | Promise<void>;
+  /** Hold an upgrade before opening its upstream connection. */
+  beforeForwardUpgrade?: (request: RecordedHttpProxyRequest) => void | Promise<void>;
   captureRequestBody?: boolean | ((request: RecordedHttpProxyRequest) => boolean);
   /** Opt in to the observed endpoint's body bound when the default capture would truncate it. */
   requestBodyMaxBytes?: number;
@@ -154,6 +162,8 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
   captureResponseBody?: boolean | ((request: RecordedHttpProxyRequest) => boolean);
   /** Retain what upgraded connections deliver, so a test can read what a daemon receives over its socket. */
   captureUpgradedMessages?: boolean;
+  /** Return true to close this tunnel before forwarding the chunk with the matched packet. */
+  disconnectBeforeWebSocketMessage?: (direction: 'toGuest' | 'fromGuest', message: string, connection: object) => boolean;
   /**
    * Replace selected upstream response bodies and optionally their status before forwarding,
    * modelling an endpoint that answers with something other than what the real target said.
@@ -506,36 +516,74 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
     const entry = begin(req, true);
     // Upgraded connections stay open, so attribution may complete while the tunnel is established.
     void Promise.resolve(notifyRequestStart(req, entry)).catch(() => {});
-    const targetSocket = trackSocket(connect({
-      host: target.hostname,
-      port: Number(target.port),
-    }));
-    const received: Buffer[] = [];
-    if (params.captureUpgradedMessages) upgradedStreams.push(received);
-    targetSocket.on('data', (chunk: Buffer) => {
-      entry.upgradedResponseWireBytes += chunk.byteLength;
-      if (params.captureUpgradedMessages) received.push(chunk);
+    let targetSocket: Socket | undefined;
+    socket.once('close', () => {
+      finish(entry);
+      targetSocket?.destroy();
     });
-    targetSocket.once('connect', () => {
-      targetSocket.write(`${req.method ?? 'GET'} ${req.url ?? '/'} HTTP/${req.httpVersion}\r\n`);
-      targetSocket.write(headerLinesFromRawHeaders(req.rawHeaders));
-      targetSocket.write('\r\n');
-      if (head.length > 0) targetSocket.write(head);
-      socket.pipe(targetSocket);
-      targetSocket.pipe(socket);
-    });
-    targetSocket.once('error', (error) => {
+    socket.once('error', (error) => {
       finish(entry, { error: error.message });
       socket.destroy();
     });
-    targetSocket.once('close', () => {
+    const forwardUpgrade = () => {
+      if (socket.destroyed) return;
+      const upstream = trackSocket(connect({ host: target.hostname, port: Number(target.port) }));
+      targetSocket = upstream;
+      const received: Buffer[] = [];
+      if (params.captureUpgradedMessages) upgradedStreams.push(received);
+      const disconnect = params.disconnectBeforeWebSocketMessage;
+      const inspect = (direction: 'toGuest' | 'fromGuest', source: Duplex, destination: Duplex, chunks: Buffer[]) => {
+        let read = 0;
+        return (chunk: Buffer) => {
+          chunks.push(chunk);
+          const messages = readWebSocketMessages(Buffer.concat(chunks), direction === 'fromGuest');
+          if (messages.slice(read).some(message => disconnect?.(direction, message, entry))) {
+            socket.destroy();
+            upstream.destroy();
+            return;
+          }
+          read = messages.length;
+          if (!destination.write(chunk)) {
+            source.pause();
+            destination.once('drain', () => source.resume());
+          }
+        };
+      };
+      const fromGuest = inspect('fromGuest', socket, upstream, []);
+      const toGuest = inspect('toGuest', upstream, socket, received);
+      upstream.on('data', (chunk: Buffer) => {
+        entry.upgradedResponseWireBytes += chunk.byteLength;
+        if (disconnect) toGuest(chunk);
+        else if (params.captureUpgradedMessages) received.push(chunk);
+      });
+      upstream.once('connect', () => {
+        upstream.write(`${req.method ?? 'GET'} ${req.url ?? '/'} HTTP/${req.httpVersion}\r\n`);
+        upstream.write(headerLinesFromRawHeaders(req.rawHeaders));
+        upstream.write('\r\n');
+        if (disconnect) {
+          if (head.length > 0) fromGuest(head);
+          socket.on('data', fromGuest);
+        } else {
+          if (head.length > 0) upstream.write(head);
+          socket.pipe(upstream);
+          upstream.pipe(socket);
+        }
+      });
+      upstream.once('error', (error) => {
+        finish(entry, { error: error.message });
+        socket.destroy();
+      });
+      upstream.once('close', () => socket.destroy());
+    };
+    const beforeForwardUpgrade = params.beforeForwardUpgrade;
+    if (!beforeForwardUpgrade) {
+      forwardUpgrade();
+      return;
+    }
+    void Promise.resolve().then(() => beforeForwardUpgrade(snapshot(entry))).then(forwardUpgrade).catch((error: unknown) => {
+      finish(entry, { error: error instanceof Error ? error.message : String(error) });
       socket.destroy();
     });
-    socket.once('close', () => {
-      finish(entry);
-      targetSocket.destroy();
-    });
-    socket.once('error', () => targetSocket.destroy());
   });
 
   const listenHost = params.listenHost ?? '127.0.0.1';
@@ -550,7 +598,7 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
     clear: () => {
       entries.length = 0;
     },
-    upgradedMessages: () => upgradedStreams.flatMap(chunks => readServerWebSocketMessages(Buffer.concat(chunks))),
+    upgradedMessages: () => upgradedStreams.flatMap(chunks => readWebSocketMessages(Buffer.concat(chunks))),
     count: (predicate) => entries.filter((entry) => predicate ? predicate(entry) : true).length,
     maxConcurrent: (predicate) => {
       const selected = entries.filter((entry) => predicate ? predicate(entry) : true);

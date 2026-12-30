@@ -28,7 +28,7 @@ export const TERMINAL_HOST_DISPLAY_NAMES = {
 
 export type TerminalSpawnSettings = Pick<Settings,
     | 'sessionTerminalHost' | 'sessionUseTmux' | 'sessionTmuxByMachineId' | 'sessionTerminalHostByMachineId'
-    | 'sessionTmuxSessionName' | 'sessionTmuxIsolated' | 'sessionTmuxTmpDir'>;
+    | 'sessionTmuxSessionName' | 'sessionTmuxIsolated' | 'sessionTmuxTmpDir' | 'sessionTmuxOptionsByMachineId'>;
 
 export { resolveTerminalHost };
 
@@ -49,18 +49,21 @@ export function buildMachineTerminalSettingsPatch(params: {
     host: TerminalHost | null;
 }): Pick<Settings, 'sessionTmuxByMachineId' | 'sessionTerminalHostByMachineId'> {
     return buildCanonicalMachineTerminalSettingsPatch({ settings: params.settings, machineId: params.machineId,
-        change: { host: params.host } });
+        host: params.host });
 }
 
-function normalizeTmuxSessionName(value: unknown): string | null {
-    if (typeof value !== 'string') return null;
-    return value.trim();
-}
-
-function normalizeOptionalString(value: unknown): string | null {
-    if (typeof value !== 'string') return null;
-    const trimmed = value.trim();
-    return trimmed.length > 0 ? trimmed : null;
+export function resolveTmuxSettings(
+    settings: TerminalSpawnSettings,
+    machineId: string | null,
+): Extract<TerminalSpawnOptions, { mode: 'tmux' }>['tmux'] {
+    const override = machineId ? readMachineTerminalHostOverride(settings, machineId).tmux : undefined;
+    // An empty session name selects the current or most recent tmux session.
+    const sessionName = override?.sessionName ?? settings.sessionTmuxSessionName ?? 'happy';
+    const isolated = override?.isolated ?? settings.sessionTmuxIsolated;
+    const machineTmpDir = override?.tmpDir;
+    // Explicit null clears the directory. Blank legacy values inherit the Account's directory.
+    const tmpDir = machineTmpDir === null || machineTmpDir?.trim() ? machineTmpDir : settings.sessionTmuxTmpDir;
+    return { sessionName, isolated, tmpDir };
 }
 
 export function resolveTerminalSpawnOptions(params: {
@@ -71,30 +74,14 @@ export function resolveTerminalSpawnOptions(params: {
     const { settings, machineId } = params;
     if (machineRunsSessionsWithoutTerminalHost(params.machineMetadata)) return null;
 
-    const override = machineId ? readMachineTerminalHostOverride(settings, machineId).tmux : undefined;
-
     const selectedHost = resolveTerminalHost(params);
     if (selectedHost === 'none') return null;
     if (selectedHost === 'herdr') return { mode: 'herdr', herdr: { sessionName: 'default' } };
     if (selectedHost !== 'tmux') return { mode: selectedHost };
 
-    // NOTE: empty string means "use current/most recent tmux session".
-    const sessionName = (override ? normalizeTmuxSessionName(override.sessionName) : null)
-        ?? normalizeTmuxSessionName(settings.sessionTmuxSessionName)
-        ?? 'happy';
-
-    const isolated = override ? override.isolated : settings.sessionTmuxIsolated;
-
-    const tmpDir = (override ? normalizeOptionalString(override.tmpDir) : null)
-        ?? normalizeOptionalString(settings.sessionTmuxTmpDir)
-        ?? null;
-
+    const tmux = resolveTmuxSettings(settings, machineId);
     return {
         mode: 'tmux',
-        tmux: {
-            sessionName,
-            isolated,
-            tmpDir,
-        },
+        tmux: { ...tmux, sessionName: tmux.sessionName.trim(), tmpDir: tmux.tmpDir?.trim() || null },
     };
 }

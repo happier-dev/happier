@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, type RenderScreenResult } from '@/dev/testkit';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { storage } from '@/sync/domains/state/storage';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { t } from '@/text';
 import { resolveVoiceAttemptControl } from '@/components/voice/attempt/resolveVoiceAttemptControl';
 import type { VoiceAttemptControlProjection } from '@/components/voice/attempt/useVoiceAttemptControl';
@@ -134,7 +135,12 @@ afterEach(async () => {
 });
 
 describe('VoiceGlance', () => {
-    it.for([false, true])('shows a Computer share admitted while Glance is open and stops it (Browser tools: %s)', async (canUseBrowserTools, { skip }) => {
+    it.for([
+        { presentation: 'companion', canUseBrowserTools: false },
+        { presentation: 'companion', canUseBrowserTools: true },
+        { presentation: 'popover', canUseBrowserTools: true },
+        { presentation: 'sheet', canUseBrowserTools: true },
+    ] as const)('shows and stops a Computer share in $presentation (Browser tools: $canUseBrowserTools)', async ({ presentation, canUseBrowserTools }, { skip }) => {
         const profileScope = storage.getState().profileScope;
         const scope = { serverId: 'visual-home', accountId: 'visual-person' };
         const attemptSnapshot = {
@@ -145,7 +151,7 @@ describe('VoiceGlance', () => {
         try {
             const feature = await getRegisteredVoiceVisualFeature();
             if (!feature?.available) return skip();
-            const card = (state: Partial<VoiceSurfaceViewModel>) => <VoiceGlance presentation="companion" model={surface({
+            const card = (state: Partial<VoiceSurfaceViewModel>) => <VoiceGlance presentation={presentation} model={surface({
                 ...attempt(), canUseBrowserTools, serviceTitle: 'Voice service',
             }, { providerLabel: canUseBrowserTools ? null : 'Voice service', ...state })} />;
             screen = await renderScreen(card({ mode: 'listening', canBargeIn: false }));
@@ -179,12 +185,24 @@ describe('VoiceGlance', () => {
             await act(async () => feature.publishComputerControlResult(share, { ok: true, value: {
                 status: 'interrupted', completion: 'known', sourceId: share.sourceId, target: share.source.target,
             } }));
-            expect(screen.getTextContent()).toContain(t('computerUse.strip.pausedDetail', { target: t('computerUse.presentation.tabFallback') }));
-            // Stopped work has nothing left to stop, until Voice has control again.
-            expect(screen.findByTestId('voice-glance-computer-stop-work')).toBeNull();
+            const paused = t('computerUse.strip.pausedDetail', { target: t('computerUse.presentation.tabFallback') });
+            const announcement = screen.findByTestId('voice-computer-share-announcement')!;
+            expect(announcement.findAll(node => node.props.children === paused)).toHaveLength(0);
+            expect(announcement.findAll(node => node.props.children === t('computerUse.request.shared', { target: 'Stock Ledger' })).length)
+                .toBeGreaterThan(0);
+            expect(screen.findAll(node => node.props.variant === 'meta' && node.props.children === paused)).toHaveLength(0);
+            await act(async () => feature.publishComputerControlResult(share, { ok: false, code: 'permission_denied' }));
+            expect(screen.findAll(node => node.props.variant === 'meta' && node.props.children === t('errors.permissionDenied')).length).toBeGreaterThan(0);
             await act(async () => feature.publishComputerControlResult(share, { ok: true, value: {
-                status: 'dispatched', sourceId: share.sourceId, target: share.source.target,
+                status: 'interrupted', completion: 'unknown', sourceId: share.sourceId, target: share.source.target,
             } }));
+            expect(screen.findAll(node => node.props.variant === 'meta' && node.props.children === t('computerUse.presentation.inputUnknown')).length).toBeGreaterThan(0);
+            await act(async () => feature.publishComputerControlResult(share, { ok: true, value: {
+                status: 'target_selection_required',
+                approvalDisplay: { machineDisplayName: 'Machine', requiresTargetSelection: true },
+            } }));
+            expect(screen.findAll(node => node.props.variant === 'meta' && node.props.children === t('computerUse.request.choose')).length).toBeGreaterThan(0);
+            // The person may have given the window back on another device, so Stop stays while it is shared for use.
             expect(screen.findByTestId('voice-glance-computer-stop-work')).not.toBeNull();
             await screen.pressByTestIdAsync('voice-glance-computer-stop');
             expect(feature.readComputerShare()).toBeNull();
@@ -223,7 +241,13 @@ describe('VoiceGlance', () => {
                 return;
             }
             await act(async () => screen!.findByTestId('voice-glance-hold')!.props.onLongPress());
-            if (outcome === 'release') await act(async () => screen!.findByTestId('voice-glance-hold-gesture')!.props.onPointerUp());
+            if (outcome === 'release') {
+                await screen.update(<VoiceGlance presentation="companion" model={surface({
+                    ...attempt(), surfaceState: 'connecting', canHoldToTalk: true, beginHoldToTalk: begin, onToggle: end,
+                })} />);
+                expect(screen.findByTestId('voice-glance-hold')!.props.accessibilityHint).toBeUndefined();
+                await act(async () => screen!.findByTestId('voice-glance-hold-gesture')!.props.onPointerUp());
+            }
             else if (outcome === 'end') await screen.update(card(false));
             else {
                 await screen.unmount();
@@ -712,6 +736,44 @@ describe('VoiceNeedsYouHint subscription', () => {
 });
 
 describe('Global Voice Computer summon', () => {
+    it.each([
+        ['active_browser_tab', ['voice-browser-picker', 'voice-computer-summon-picker'], 'voice-browser-picker'],
+        ['none', ['voice-browser-picker', 'voice-computer-summon-picker'], null],
+        ['front_window', ['voice-computer-summon-picker', 'voice-browser-picker'], 'voice-computer-summon-picker'],
+    ] as const)('offers both a tab and a window when %s is preferred, with the preferred one first', async (summonShare, order, opened) => {
+        const previous = storage.getState();
+        const scope = { serverId: 'visual-home', accountId: `visual-person-${summonShare}` };
+        const { writeVoiceVisualDeviceChoice } = await import('@/sync/domains/settings/voiceSettings');
+        try {
+            expect(writeVoiceVisualDeviceChoice(scope, 'summonShare', summonShare)).toBe(true);
+            storage.setState(state => ({ profileScope: scope, settingsScope: scope,
+                settings: { ...state.settings, voice: { ...state.settings.voice,
+                    visual: { ...state.settings.voice.visual, summonShare: 'whole_display' },
+                } },
+            }));
+            setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'voice-1', status: 'connected', mode: 'idle', canStop: true },
+                null, { accountScope: scope, conversationScope: null });
+            const feature = await getRegisteredVoiceVisualFeature();
+            if (!feature?.available) return;
+            screen = await renderScreen(<VoiceGlance presentation="companion" model={surface({
+                ...attempt(), canUseBrowserTools: true, serviceTitle: 'Voice service',
+            })} />);
+            const pickers = () => screen!.findAllByType(DropdownMenu)
+                .filter(node => order.some(testID => testID === node.props.testID));
+            await vi.waitFor(() => expect(pickers().map(node => node.props.testID)).toEqual(order));
+            // Only the preferred chooser may open by itself; the other one waits for a press.
+            expect(pickers().filter(node => node.props.open).map(node => node.props.testID)
+                .filter(testID => testID !== opened)).toEqual([]);
+            expect(screen!.getTextContent()).toContain(t('computerUse.picker.share'));
+            expect(screen!.getTextContent()).toContain(t('voicePresence.browser.chooseTab'));
+        } finally {
+            await screen?.unmount();
+            screen = null;
+            resetVoiceSessionStoreForTests();
+            storage.setState({ settings: previous.settings, profileScope: previous.profileScope, settingsScope: previous.settingsScope });
+        }
+    });
+
     it.each(['front_window', 'whole_display'] as const)('offers the Computer source flow for %s without a Machine', async summonShare => {
         const previousSettings = storage.getState().settings;
         const previousScope = storage.getState().profileScope;

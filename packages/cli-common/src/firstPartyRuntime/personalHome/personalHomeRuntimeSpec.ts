@@ -147,6 +147,31 @@ export function parsePersonalHomeRuntimePurpose(value: unknown): PersonalHomeRun
   return createPersonalHomeRuntimeSpec({ canonicalServerUrl: String(record.canonicalServerUrl ?? '') });
 }
 
+/** Released and current generic installations can omit purpose from their installer state. */
+export function resolvePersistedManagedRelayPurpose(
+  state: Record<string, unknown> | null,
+): ManagedRelayPurpose | undefined {
+  if (!state) return undefined;
+  const purpose = state.purpose;
+  if (purpose === undefined) {
+    if (typeof state.channel === 'string'
+      && (state.mode === 'user' || state.mode === 'system')
+      && (typeof state.version === 'string' || state.version === null)
+      && typeof state.updatedAt === 'string') {
+      return { kind: 'generic' };
+    }
+    return undefined;
+  }
+  if (!purpose || typeof purpose !== 'object' || Array.isArray(purpose)) return undefined;
+  if ('kind' in purpose && purpose.kind === 'generic') return { kind: 'generic' };
+  try {
+    const { canonicalServerUrl } = parsePersonalHomeRuntimePurpose(purpose);
+    return { kind: 'personal-home', canonicalServerUrl };
+  } catch {
+    return undefined;
+  }
+}
+
 export function assertPersonalHomeEnvironmentKeys(value: unknown): void {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error('Personal Home environment must be an object');
@@ -167,6 +192,8 @@ export function renderPersonalHomeRuntimeEnv(params: Readonly<{
   overrides?: Readonly<Record<string, string>>;
   /** Existing generic installer values are kept by the adapter, not interpreted here. */
   baseEnv?: Readonly<Record<string, string>>;
+  /** The channel being installed; its build defaults name the sign-in service. */
+  releaseChannel?: string;
 }>): PersonalHomeRuntimeEnvironment {
   assertPersonalHomeEnvironmentKeys(params.overrides ?? {});
   const port = requirePort(params.port);
@@ -188,7 +215,7 @@ export function renderPersonalHomeRuntimeEnv(params: Readonly<{
   const accountServiceUrl = configuredMode === 'self' ? undefined
     : overrides.HAPPIER_AUTH_SIGN_IN_SERVICE_URL
       ?? baseEnv.HAPPIER_AUTH_SIGN_IN_SERVICE_URL
-      ?? resolveBuildDefaultProfile().accountService?.url;
+      ?? resolveBuildDefaultProfile(undefined, params.releaseChannel).accountService?.url;
   const signInServiceMode = accountServiceUrl ? 'external' : 'self';
   const rendered: {
     HAPPIER_SERVER_HOST: '127.0.0.1';

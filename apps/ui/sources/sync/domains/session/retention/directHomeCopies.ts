@@ -2,7 +2,8 @@ import { buildSessionMessagesPath } from '@happier-dev/protocol/sessions/message
 import { readUnsupportedContentMeta } from '@happier-dev/session-core/messages';
 import type { NormalizedMessage } from '@happier-dev/session-core/raw';
 
-import { serverFetch } from '@/sync/http/client';
+import { isAbortError } from '@/sync/http/abortError';
+import { readHomeTransportFailure, serverFetch } from '@/sync/http/client';
 import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -13,12 +14,13 @@ import { readSessionListRowsForServerId } from '@/sync/domains/session/listing/s
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { storage } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
-import { runSessionMessagesPagePipeline } from '@/sync/engine/sessions/sessionMessagesPagePipeline';
+import { runSessionMessagesPagePipeline, SessionMessagePageResponseError } from '@/sync/engine/sessions/sessionMessagesPagePipeline';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { machineExternalSessionTranscriptPage } from '@/sync/ops/machineExternalSessions';
+import { isExplicitlyRetryableError, isServerFetchReadSupersededError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { normalizeExternalSessionTranscriptMessages } from '@/sync/runtime/external/normalizeExternalSessionTranscriptMessages';
 import { runWithServerRequestAuthorityForServerAccountScope, type ServerAccountRequestAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
-import { readSessionSnapshotsForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
+import { readSessionSnapshotsForAuthority, SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 
 /**
  * A "Direct" Session brought from 0.2: its conversation belongs to the Agent on a computer, and 0.2 stored
@@ -58,7 +60,7 @@ type ComputerMessage = Readonly<{ role: 'user' | 'agent'; text: string }>;
 const isAnswer = (message: NormalizedMessage) => message.role === 'agent'
     && message.content.some(part => part.type === 'text' && part.text.trim() !== '');
 
-/** `null` when anything the person wrote in what the Home holds can't be read. */
+/** `null` when the Home's prompts or answers can't be determined. */
 async function readHomeConversation(authority: ServerAccountRequestAuthority, session: ReadableSession, isCurrent: () => boolean): Promise<HomeConversation | null> {
     const readRows = async (role: 'user' | 'agent', beforeSeq?: number) => {
         const result = await runSessionMessagesPagePipeline({
@@ -76,7 +78,15 @@ async function readHomeConversation(authority: ServerAccountRequestAuthority, se
             // The words of a conversation never reach a log.
             log: { log: () => {} },
         });
-        return result.skippedSuperseded || result.skippedMissingSession ? null : result;
+        if (result.skippedSuperseded || result.skippedMissingSession) return null;
+        const presented = new Map(result.normalizedMessages.map(message => [message.id, message]));
+        // Null means unreadable. An opened row can have no transcript presentation.
+        const readMessage = (id: string) => {
+            const message = presented.get(id);
+            if (result.unopenedMessageIds?.has(id) || (message && readUnsupportedContentMeta(message.meta))) return null;
+            return message;
+        };
+        return { page: result.page, readMessage };
     };
     const pages: { text: string; seq: number }[][] = [];
     const answers: number[] = [];
@@ -84,15 +94,16 @@ async function readHomeConversation(authority: ServerAccountRequestAuthority, se
     for (;;) {
         const rows = await readRows('user', beforeSeq);
         if (!rows) return null;
-        const opened = new Map(rows.normalizedMessages.map(message => [message.id, message]));
         const texts: { text: string; seq: number }[] = [];
         for (const row of [...rows.page.messages].sort((left, right) => left.seq - right.seq)) {
-            const message = opened.get(row.id);
-            if (!message || readUnsupportedContentMeta(message.meta)) return null;
+            const message = rows.readMessage(row.id);
+            if (message === null) return null;
+            if (message === undefined) continue;
             if (message.role !== 'user') {
-                // 0.2 stored some of the person's messages, such as one with a picture, in another shape.
-                if (row.messageRole === 'user') return null;
-                // A row without a role may turn out to be the Agent's.
+                const isToolResultOrPeer = message.role === 'agent' && message.content.length > 0
+                    && message.content.every(part => part.type === 'tool-result' || (part.type === 'text' && part.peer));
+                // 0.2 also stored some prompts, such as ones with pictures, in the Agent's output shape.
+                if (row.messageRole === 'user' && !isToolResultOrPeer) return null;
                 if (isAnswer(message)) answers.push(row.seq);
                 continue;
             }
@@ -111,11 +122,21 @@ async function readHomeConversation(authority: ServerAccountRequestAuthority, se
     let next: number | undefined;
     for (const { text, seq } of questions.reverse()) {
         const isAnswered = () => answers.some(answer => answer > seq && (next === undefined || answer < next));
-        // The newest answers before the next question tell, and often settle several earlier questions as well.
-        if (!isAnswered() && (next === undefined || next - seq > 1)) {
-            const rows = await readRows('agent', next);
+        // Keep paging behind tool work until we find an answer or reach this question.
+        let cursor = next;
+        while (!isAnswered() && (cursor === undefined || cursor - seq > 1)) {
+            const rows = await readRows('agent', cursor);
             if (!rows) return null;
-            for (const row of rows.page.messages) if (row.messageRole === 'agent') answers.push(row.seq);
+            for (const row of rows.page.messages) {
+                const message = rows.readMessage(row.id);
+                if (message === null && row.seq > seq) return null;
+                // A page can also settle an earlier question.
+                if (message && isAnswer(message)) answers.push(row.seq);
+            }
+            if (isAnswered() || !rows.page.hasMore) break;
+            const older = rows.page.nextBeforeSeq;
+            if (typeof older !== 'number' || (cursor !== undefined && older >= cursor)) return null;
+            cursor = older;
         }
         conversation.unshift({ text, answered: isAnswered() });
         next = seq;
@@ -145,6 +166,8 @@ async function readComputerConversation(account: ServerAccountScopeLifetime, ses
             direction = 'older';
             continue;
         }
+        // The reader leaves out what it can't read and says so. A cut with more pages behind it is an ordinary page.
+        if (page.diagnostics?.some(({ severity }) => severity === 'required') || (page.truncated && !page.hasMore)) return null;
         // An opened message shows a neighbour's time when it has none of its own.
         const ownTime = new Map(page.items.map(item => [item.id, item.createdAtMs]));
         const messages = normalizeExternalSessionTranscriptMessages(page.items).flatMap((message): ComputerMessage[] => {
@@ -190,6 +213,17 @@ function holdsConversation(computer: readonly ComputerMessage[], home: HomeConve
     return holdsTexts && (!owesAnswer || computer.slice(message).some(({ role }) => role === 'agent'));
 }
 
+/** The Home couldn't answer just now, so the same question can succeed later. */
+function isTemporaryHomeFailure(error: unknown): boolean {
+    const status = error instanceof SessionSnapshotReadError ? error.httpStatus
+        : error instanceof SessionMessagePageResponseError && error.code === 'http_error' ? error.status : undefined;
+    if (status !== undefined) return status === 408 || status === 429 || (status >= 500 && status < 600);
+    // Reading the body can fail after Home has sent the headers.
+    const requestError = error instanceof SessionMessagePageResponseError && error.stage === 'response_json' ? error.cause : error;
+    return isAbortError(requestError) || isServerFetchReadSupersededError(requestError)
+        || Boolean(readHomeTransportFailure(requestError)) || isExplicitlyRetryableError(requestError);
+}
+
 /**
  * `found` only when everything the person wrote on the Home's side, and an answer wherever the Home has one, is in the
  * linked conversation. In 0.2, `/clear` and `/resume` pointed a Session at another conversation while the Home kept
@@ -199,7 +233,11 @@ async function readOriginal(account: ServerAccountScopeLifetime, authority: Serv
     link: ExternalSessionLink, signal: AbortSignal): Promise<DirectOriginal> {
     const machine = resolveServerScopedMachine(storage.getState(), account.scope.serverId, link.machineId);
     if (machine && resolveMachineReachability(account.scope, machine) === 'unreachable') return 'unreachable';
-    const home = await readHomeConversation(authority, session, () => !signal.aborted && account.isCurrent()).catch(() => null);
+    const home = await readHomeConversation(authority, session, () => !signal.aborted && account.isCurrent()).catch((error: unknown) => {
+        if (isTemporaryHomeFailure(error)) throw error;
+        // An unopened copy (including one whose key no longer works) stays protected.
+        return null;
+    });
     if (!home?.length) return 'missing';
     try {
         const computer = await readComputerConversation(account, session, link, signal);
@@ -230,6 +268,7 @@ export async function findDirectOriginals(input: Readonly<{
         });
         for (const sessionId of input.sessionIds) {
             const result = snapshots.get(sessionId);
+            if (result && !result.ok && isTemporaryHomeFailure(result.error)) throw result.error;
             const session = result?.ok ? result.snapshot.session : null;
             const link = session ? readExternalSessionLink(readSessionOwnerMetadataView(session)) : null;
             if (!session || !link) onResult(sessionId, 'missing');

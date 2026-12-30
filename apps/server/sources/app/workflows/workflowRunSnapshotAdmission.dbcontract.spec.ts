@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import * as privacyKit from "privacy-kit";
-import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, ARTIFACT_PLAIN_DATA_KEY_MARKER, AutomationRunCauseSchema, deriveAutomationOccurrenceKeyV1, encodePlainArtifactStoredContent } from "@happier-dev/protocol";
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, ARTIFACT_PLAIN_DATA_KEY_MARKER, EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES, AutomationRunCauseSchema, deriveAutomationOccurrenceKeyV1, encodePlainArtifactStoredContent } from "@happier-dev/protocol";
 import {
     openWorkflowAcceptedSnapshotStoredEnvelopeV1,
-    sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
-    serializeWorkflowStoredContentEnvelopeV1,
+    IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN,
+    sealWorkflowRunAcceptedEnvelopesV1,
+    type WorkflowStarterOriginV1,
     type WorkflowDefinitionV1,
 } from "@happier-dev/protocol/workflows";
 import { WorkflowRunSummaryV1Schema } from "@happier-dev/protocol/workflows/workflowProgressV1";
@@ -16,7 +17,7 @@ import { materializeWorkflowAcceptedSnapshotFixture } from "@/testkit/workflowAc
 import { hashPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifier";
 import type { TeamOperationAuthenticationContext } from "@/app/teams/actorContext";
 import { getWorkflowPublicationAudienceInTx } from "./workflowPublicationAudience";
-import { cancelWorkflowRun, getWorkflowRun, resolveAutomationWorkflowAcceptedSnapshot } from "./workflowRunService";
+import { cancelWorkflowRun, getWorkflowRun, listWorkflowRuns, resolveAutomationWorkflowAcceptedSnapshot } from "./workflowRunService";
 
 const provider = process.env.HAPPIER_DB_PROVIDER;
 
@@ -48,7 +49,7 @@ describe.skipIf(provider !== "postgres" && provider !== "mysql")("Scheduled Work
     });
     afterAll(async () => { if (connected) await db.$disconnect(); });
 
-    async function fixture() {
+    async function fixture(starterOrigin?: WorkflowStarterOriginV1) {
         const owner = await db.account.create({ data: { encryptionMode: "plain" } });
         const viewer = await db.account.create({ data: { encryptionMode: "plain" } });
         accountIds.push(owner.id, viewer.id);
@@ -59,7 +60,7 @@ describe.skipIf(provider !== "postgres" && provider !== "mysql")("Scheduled Work
         })) });
         const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [
             { kind: "wait", id: "answer", document: { text: "Answer", references: [], attachments: [] }, result: { kind: "text" } },
-        ] };
+        ], ...(starterOrigin === undefined ? {} : { starterOrigin }) };
         const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: owner.id,
             header: new Uint8Array(privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: "workflow-definition.v1" }))),
             body: new Uint8Array(privacyKit.decodeBase64(encodePlainArtifactStoredContent({ definition }))),
@@ -90,11 +91,11 @@ describe.skipIf(provider !== "postgres" && provider !== "mysql")("Scheduled Work
             authorization: { principal: { kind: "host" } },
         } });
         const binding = { v: 1 as const, purpose: "accepted_snapshot" as const, accountId: owner.id, runId };
-        const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-            mode: "plain", binding, acceptedSnapshot: snapshot,
-        }));
+        const envelopes = sealWorkflowRunAcceptedEnvelopesV1({
+            mode: "plain", accountId: owner.id, runId, acceptedSnapshot: snapshot,
+        });
         const request = { accountId: owner.id, runId, automationId: automation.id, machineId: machine.id,
-            expectedAttempt: 1, expectedRevision: 0, definitionEnvelope, acceptedEnvelope, sourceArtifactId: artifact.id,
+            expectedAttempt: 1, expectedRevision: 0, definitionEnvelope, ...envelopes, sourceArtifactId: artifact.id,
             authentication: { authenticationAuthority: "present_user" as const },
             accountCurrentness: { mode: "plain" as const, version: owner.seq, contentKeyFingerprint: null },
         };
@@ -145,6 +146,39 @@ describe.skipIf(provider !== "postgres" && provider !== "mysql")("Scheduled Work
         else {
             expect((await cursor())!.cursor).toBeGreaterThan(acceptedChange!.cursor);
             expect(await getWorkflowRun({ accountId: f.viewer.id, runId: request.runId })).toMatchObject({ run: { state: "cancelled" } });
+        }
+    });
+
+    it("finds the scheduled starter only after accepted snapshot admission", async () => {
+        const starterOrigin = IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN;
+        const f = await fixture(starterOrigin);
+        await db.artifactGrant.delete({ where: { principalKind: 'team',
+            artifactId_teamId: { artifactId: f.artifact.id, teamId: f.team.id },
+        } });
+        const list = (accountId: string) => listWorkflowRuns({ accountId, starterOrigin, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES });
+        expect((await list(f.owner.id)).runs).toEqual([]);
+
+        expect(await resolveAutomationWorkflowAcceptedSnapshot({ ...f.request, visibleTeamId: null }))
+            .toMatchObject({ disposition: "created" });
+        expect(await resolveAutomationWorkflowAcceptedSnapshot({ ...f.request, visibleTeamId: null, starterOrigin: undefined }))
+            .toMatchObject({ disposition: "existing" });
+        const page = await list(f.owner.id);
+        expect(page.runs.map(run => WorkflowRunSummaryV1Schema.parse(run))).toEqual([
+            expect.objectContaining({ id: f.request.runId, starterOrigin }),
+        ]);
+        expect((await list(f.viewer.id)).runs).toEqual([]);
+
+        if (provider === "mysql") {
+            const index = await db.$queryRaw<Array<{ columnName: string; direction: string }>>`
+                SELECT COLUMN_NAME AS columnName, COLLATION AS direction FROM information_schema.STATISTICS
+                WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'AutomationRun' AND INDEX_NAME = 'workflow_starter_origin'
+                ORDER BY SEQ_IN_INDEX`;
+            expect(index).toEqual([
+                { columnName: "accountId", direction: "A" },
+                { columnName: "starterOrigin", direction: "A" },
+                { columnName: "createdAt", direction: "D" },
+                { columnName: "id", direction: "D" },
+            ]);
         }
     });
 

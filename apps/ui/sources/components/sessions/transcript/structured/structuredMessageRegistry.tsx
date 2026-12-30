@@ -206,6 +206,7 @@ const structuredMessageRegistryEntries: readonly (StructuredMessageRegistryEntry
             <PlanOutputMessageCard
                 payload={payload}
                 sessionId={params.sessionId}
+                serverId={params.serverId}
                 canSendMessages={params.interaction.canSendMessages === true}
             />
         ),
@@ -229,7 +230,7 @@ const structuredMessageRegistryEntries: readonly (StructuredMessageRegistryEntry
         // Only a saved publication is a receipt (it carries `scmResultUpdate` beside the payload);
         // baselines, refusals and discussion keep the ordinary prose path.
         render: (payload, params) => {
-            const receipt = readScmDiffSummaryPublicationReceipt(payload, params.message.meta?.scmResultUpdate);
+            const receipt = readScmDiffSummaryPublicationReceipt(payload, params.message.meta?.scmResultUpdate, params.message.meta?.scmResultCwd);
             return receipt ? (
                 <ScmResultReceiptCard receipt={receipt} sessionId={params.sessionId} serverId={params.serverId}
                     canNavigate={params.interaction.permissionDisabledReason !== 'public'}

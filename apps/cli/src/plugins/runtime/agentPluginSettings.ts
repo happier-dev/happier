@@ -20,6 +20,7 @@ export async function resolveAgentPluginSettingsFromService(params: Readonly<{
     declarations: readonly Pick<ResolvedSettingsContribution, 'pluginId' | 'definition'>[];
     resolveSettingsService(): Pick<SettingsService, 'forScope'> | null;
     includeDefaults?: boolean;
+    withholdAccount?: boolean;
     requireReadableAccountRecord?: boolean;
     releasedAccountSettings?: NonNullable<Parameters<typeof readPluginSettingsValuesWithDefaults>[1]>['releasedAccountSettings'];
     signal?: AbortSignal;
@@ -34,7 +35,7 @@ export async function resolveAgentPluginSettingsFromService(params: Readonly<{
         const matches = typeof target === 'string'
             ? target === params.localAgentId
             : target.pluginId === params.pluginId && target.localId === params.localAgentId;
-        if (matches) scopes.add(entry.definition.scope);
+        if (matches && !(params.withholdAccount && entry.definition.scope === 'account')) scopes.add(entry.definition.scope);
     }
     if (scopes.size === 0) return null;
     const service = params.resolveSettingsService();
@@ -68,7 +69,7 @@ export async function resolveAgentAccountSettingsApplicationContext(params: Read
     requireReadableAccountRecord?: boolean;
     signal?: AbortSignal;
 }> & (
-    | Readonly<{ mode: 'ambient'; readReleasedAccountSettings?(): Readonly<Record<string, unknown>> | null }>
+    | Readonly<{ mode: 'ambient'; withholdAccount?: boolean; readReleasedAccountSettings?(): Readonly<Record<string, unknown>> | null }>
     | Readonly<{ mode?: 'requester'; source?: AgentPluginAccountSettingsSource; allowNativeAccountState: boolean }>
 )): Promise<Readonly<{
     pluginSettings: AgentCliSessionCommandPluginSettingsV1 | null;
@@ -77,7 +78,8 @@ export async function resolveAgentAccountSettingsApplicationContext(params: Read
     const source = params.mode === 'ambient' ? undefined : params.source;
     if (params.mode !== 'ambient' && !source) return params.allowNativeAccountState ? undefined : { pluginSettings: null };
     const { ACCOUNT_SETTING_ARTIFACTS } = await import('@happier-dev/protocol/account/settings/accountSettings');
-    const settings = params.mode === 'ambient'
+    const withholdAccount = params.mode === 'ambient' && params.withholdAccount === true;
+    const settings = withholdAccount ? null : params.mode === 'ambient'
         ? params.readReleasedAccountSettings
             ? params.readReleasedAccountSettings()
             : (await import('@/settings/accountSettings/activeAccountSettingsSnapshot')).getActiveAccountSettingsSnapshot()?.rawSettings ?? null
@@ -87,6 +89,7 @@ export async function resolveAgentAccountSettingsApplicationContext(params: Read
         pluginId: params.identity.pluginId, localAgentId: params.identity.localId,
         declarations: params.registry.contributes.settings ?? [],
         includeDefaults: params.includeDefaults,
+        withholdAccount,
         requireReadableAccountRecord: params.requireReadableAccountRecord,
         signal: params.signal,
         releasedAccountSettings,
@@ -103,7 +106,7 @@ export async function resolveAgentAccountSettingsApplicationContext(params: Read
             return service;
         } }),
     });
-    if (pluginSettings?.account || !params.releasedAccountKeys?.length) return { pluginSettings };
+    if (withholdAccount || pluginSettings?.account || !params.releasedAccountKeys?.length) return { pluginSettings };
     // A retained flat value is usable only from the same Account's released snapshot.
     const releasedAccountValues = Object.fromEntries(params.releasedAccountKeys.flatMap(localId => {
         const value = readReleasedFlatPluginSettingValue({ localId, ...releasedAccountSettings });

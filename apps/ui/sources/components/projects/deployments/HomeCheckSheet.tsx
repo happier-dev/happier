@@ -111,8 +111,12 @@ function useNoPhoneRegistered(enabled: boolean, lifetime: ServerAccountScopeLife
     if (!enabled) return;
     const controller = new AbortController();
     void runWithServerRequestAuthorityForServerAccountScope({ scope: lifetime.scope, activeRequest: serverFetch }, authority =>
-      fetchPushTokenRegistrationProjection({ token: authority.context.token }, (path, init) => authority.request(path, {
-        ...init, signal: controller.signal })))
+      fetchPushTokenRegistrationProjection({ token: authority.context.token }, authority.request, {
+        accountId: authority.scope.accountId,
+        readTransport: authority.readTransport,
+        signal: controller.signal,
+        fresh: !authority.readTransport,
+      }))
       .then(({ tokens }) => tokens.length === 0, () => false)
       .then(value => { if (!controller.signal.aborted && lifetime.isCurrent()) setNone(value); });
     return () => controller.abort();
@@ -156,7 +160,7 @@ function HomeCheckSheet(props: HomeCheckSheetProps & CustomModalInjectedProps) {
     : withDefaultWords(then, title, address, heartbeat), [address, heartbeat, ownWords, then, title]);
   const channels = useNotifyMeChannelOptions(then.kind === 'notifyMe', lifetime);
   const target = React.useMemo(() => buildTriggerTarget(onFailure, 'account'), [onFailure]);
-  const room = offer.kind === 'unavailable' ? null : describeHomeCheckRoom(offer);
+  const room = offer.kind === 'unavailable' ? null : describeHomeCheckRoom(offer, props.subject);
 
   const changeFields = React.useCallback((next: FieldCheck) => {
     setStatus(null);
@@ -194,7 +198,7 @@ function HomeCheckSheet(props: HomeCheckSheetProps & CustomModalInjectedProps) {
     if (result.kind === 'added') {
       fireAndForget(sync.refreshAutomations());
       onClose();
-      router.push(buildServiceCheckHref({ automationId: result.automationId, triggerId: result.triggerId,
+      router.push(buildServiceCheckHref({ serverId: lifetime.scope.serverId, automationId: result.automationId, triggerId: result.triggerId,
         checkId: result.triggerId }));
       return;
     }
@@ -228,7 +232,7 @@ function HomeCheckSheet(props: HomeCheckSheetProps & CustomModalInjectedProps) {
             onChange={placement => { if (placement === 'machine') { onUseMachine(); onClose(); } }}
             machineDescription={t('alwaysOnLookAfter.monitorOnMachine')}
             alwaysOnDescription={t('alwaysOnLookAfter.monitorOnHome', { home: offer.homeName })}
-            alwaysOnDetail={room.packDetail} accessibilityLabel={fromLabel} disabled={saving} testIDPrefix={`${TEST_ID}.from`} />
+            alwaysOnDetail={room.packDetail} showPlanOffer={room.startsPlan} accessibilityLabel={fromLabel} disabled={saving} testIDPrefix={`${TEST_ID}.from`} />
             : <FieldCardRowsContext.Provider value>
               <Item testID={`${TEST_ID}.from`} title={fromLabel} detail={offer.homeName} showChevron={false} />
               {room.packDetail}

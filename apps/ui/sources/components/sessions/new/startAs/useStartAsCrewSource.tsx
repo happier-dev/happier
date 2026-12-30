@@ -1,15 +1,15 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { buildCrewRosterMarkV1, type CrewRowV1 } from '@happier-dev/protocol/sessions';
+import { buildCrewRosterMarkV1, type CrewArtifactV1, type CrewRowV1 } from '@happier-dev/protocol/sessions';
 
 import { CrewMark } from '@/agents/presentation/CrewMark';
-import { lockedArtifactLine } from '@/components/artifacts/presentLockedArtifact';
+import { presentProjectCrewReference } from '@/components/projects/sessionDefaults/presentProjectCrewReference';
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import type { CrewEditorActions, CrewSummary } from '@/components/settings/crews/crewEditorActions';
 import { crewMarkAgentIds, useCrewMarkIds } from '@/components/settings/crews/crewMarks';
 import { CrewRosterList } from '@/components/settings/crews/CrewRosterList';
-import { crewRowSetupLabel } from '@/components/settings/crews/crewRowPresentation';
+import { crewRowSetupLabel, crewRowTitle } from '@/components/settings/crews/crewRowPresentation';
 import { useCrewLeadProblem } from '@/components/settings/crews/useCrewLeadProblem';
 import { useCrewCollection, useCrewDetail, useScopedCrewActions } from '@/components/settings/crews/useCrewCollection';
 import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
@@ -24,6 +24,7 @@ import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/
 import { useHomeAiLaunchProfileCatalog } from '@/sync/store/useAiLaunchProfiles';
 import { describeArtifactTeam } from '@/components/artifacts/owner/groupArtifactsByOwner';
 import { t } from '@/text';
+import { joinList } from '@/utils/text/joinList';
 
 import type { NewSessionCrewSelection, StartAsRow, StartAsSource } from './startAsPickerTypes';
 
@@ -54,6 +55,7 @@ export function useStartAsCrewSource(
     [roles.entries],
   );
   const projectCrewIds = selection?.project?.crewIds ?? NO_CREWS;
+  const settingsHref = selection?.project?.settingsHref;
   // Only attached Crews outside the loaded list need their own header.
   const unlistedCrewIds = crews.pending
     ? NO_CREWS
@@ -61,20 +63,24 @@ export function useStartAsCrewSource(
   const homeAccount = useServerCredentialAccountScopeResolution(unlistedCrewIds.length > 0 ? serverId : null);
   const references = useProjectCrewReferences(homeAccount.kind === 'bound' ? homeAccount.scope : null, unlistedCrewIds);
 
-  const toRow = React.useCallback((crew: Pick<CrewSummary, 'crewId' | 'name' | 'description' | 'icon' | 'marks'> & Partial<Pick<CrewSummary, 'owner' | 'ownerDisplayName'>>): StartAsRow => {
-    const problem = leadProblem({ marks: crew.marks, startable: true });
+  const toRow = React.useCallback((crew: Pick<CrewSummary, 'crewId' | 'name' | 'description' | 'icon' | 'marks' | 'startable'> & Partial<Pick<CrewSummary, 'owner' | 'ownerDisplayName'>>): StartAsRow => {
+    const problem = crew.startable ? leadProblem(crew) : t('projects.sessionDefaults.referenceUnavailable');
     const team = describeArtifactTeam(crew);
+    const [lead, ...others] = crew.marks.map((mark) => crewRowTitle(mark, roles.entries.find((entry) => entry.roleId === mark.roleId), roles.status));
+    // A Crew's own words lead; without them the row says who is in it and the details whom you talk to.
+    const summary = crew.description ?? (lead && others.length > 0 ? t('newSession.crewStart.leadWith', { lead, names: joinList(others) }) : lead ?? '');
+    const description = crew.description ?? (lead && others.length > 0 ? t('newSession.crewStart.talkToLead', { lead }) : undefined);
     return {
     ...(problem ? { unavailable: { reason: problem } } : {}),
     kind: 'crew',
     id: crew.crewId,
     title: crew.name,
     ...(team ? { tag: team } : {}),
-    summary: crew.description ?? '',
-    mark: <CrewMark icon={crew.icon} agentIds={crewMarkAgentIds({ marks: crew.marks, startable: true }, markId)} size={ICON_SIZE.sm} />,
+    summary,
+    mark: <CrewMark icon={crew.icon} agentIds={crewMarkAgentIds(crew, markId)} size={ICON_SIZE.sm} />,
     keepsOpen: true,
     details: {
-      ...(crew.description ? { description: crew.description } : {}),
+      ...(description ? { description } : {}),
       sections: [{
         id: 'who',
         title: t('newSession.crewStart.who'),
@@ -83,7 +89,7 @@ export function useStartAsCrewSource(
       }],
     },
     };
-  }, [api, leadProblem, markId, ready, roleNames, selection, serverId]);
+  }, [api, leadProblem, markId, ready, roleNames, roles.entries, roles.status, selection, serverId]);
 
   const { failure, items, pending, refresh } = crews;
   // One failure is one source object: the picker's Retry asks again only for a failure it has already shown.
@@ -97,35 +103,29 @@ export function useStartAsCrewSource(
   }), [items, onNewCrew, toRow]);
   const source = items.length > 0 || (!pending && !failure) ? read : unread;
 
-  const projectRows = projectCrewIds.map((id): StartAsRow => {
+  const projectRows = React.useMemo(() => projectCrewIds.map((id): StartAsRow => {
     const tag = t('newSession.crewStart.projectCrew');
-    const crew = crews.items.find((item) => item.crewId === id);
-    if (crew) {
-      return {
-        ...toRow(crew),
-        tag,
-        ...(crew.startable ? {} : { unavailable: { reason: t('projects.sessionDefaults.referenceUnavailable') } }),
-      };
-    }
+    const crew = items.find((item) => item.crewId === id);
+    if (crew) return { ...toRow(crew), tag };
     const reference = references.get(id);
     if (reference?.kind === 'ready') {
       return { ...toRow({ ...reference, crewId: id, name: reference.title }), tag };
     }
+    const { title, reason } = presentProjectCrewReference(reference);
     return {
       kind: 'crew',
       id,
-      title: t('crews.crew'),
+      title,
       tag,
       summary: '',
       mark: <CrewMark agentIds={[]} size={ICON_SIZE.sm} />,
       details: { sections: [] },
-      unavailable: reference
-        ? { reason: reference.kind === 'locked' ? lockedArtifactLine(reference) : reference.kind === 'notShared'
-          ? t('projects.sessionDefaults.notShared')
-          : t('projects.sessionDefaults.referenceUnavailable') }
-        : { reason: t('common.loading'), pending: true },
+      unavailable: reference ? {
+        reason,
+        ...(settingsHref ? { settingsLink: { href: settingsHref, label: t('projects.pages.defaults') } } : {}),
+      } : { reason, pending: true },
     };
-  });
+  }), [items, projectCrewIds, references, settingsHref, toRow]);
 
   return {
     source,
@@ -155,11 +155,8 @@ function StartAsCrewRoster({ serverId, api, ready, crewId, roleNames, markId, se
   selection?: NewSessionCrewSelection;
 }>) {
   const styles = stylesheet;
-  const presentEngine = useRoleEnginePresentation(serverId);
   const detail = useCrewDetail(api, crewId, ready && selection === undefined);
   const crew = selection?.selectedCrew ?? (detail.result?.ok ? detail.result.value.crew : null);
-  const agentIdForRow = React.useCallback((row: CrewRowV1, starters: readonly CrewRowV1[]) =>
-    markId(buildCrewRosterMarkV1(row), starters.map(buildCrewRosterMarkV1)), [markId]);
   if (!crew) {
     const failed = selection?.selectedCrewFailed ?? detail.result?.ok === false;
     return failed ? (
@@ -169,6 +166,19 @@ function StartAsCrewRoster({ serverId, api, ready, crewId, roleNames, markId, se
       </View>
     ) : <Text variant="meta">{t('common.loading')}</Text>;
   }
+  return <CrewStartRoster crew={crew} serverId={serverId} roleNames={roleNames} markId={markId} />;
+}
+
+/** The agents of a Crew that has been read, each with its own mark, name and engine. */
+export function CrewStartRoster({ crew, serverId, roleNames, markId }: Readonly<{
+  crew: CrewArtifactV1;
+  serverId?: string | null;
+  roleNames: ReadonlyMap<string, string>;
+  markId: ReturnType<typeof useCrewMarkIds>;
+}>) {
+  const presentEngine = useRoleEnginePresentation(serverId);
+  const agentIdForRow = React.useCallback((row: CrewRowV1, starters: readonly CrewRowV1[]) =>
+    markId(buildCrewRosterMarkV1(row), starters.map(buildCrewRosterMarkV1)), [markId]);
   return <CrewRosterList crew={crew} density="compact" agentIdForRow={agentIdForRow}
     titleOf={(row) => row.label ?? (row.roleId ? roleNames.get(row.roleId) ?? t('roles.rail.unavailableRole') : t('crews.rowName'))}
     metaOf={({ setup }) => {

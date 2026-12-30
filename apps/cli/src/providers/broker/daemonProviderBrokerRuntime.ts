@@ -1,3 +1,4 @@
+import { verifyRequesterAccountKeyProofV1, type AccountProofKeysV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
 import type { TeamCredentialRequestModelCatalog } from './teamCredentialModelCatalog';
 import type { ProviderBrokerQuotaProjectionV4, SignedProviderBrokerQuotaRouteGrantV4, WithBrokerQuotaFreshness } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { ProviderBrokerApplicationFailureError } from './providerBrokerApplicationFailure';
@@ -13,11 +14,12 @@ import type {
   SignedProviderBrokerRouteGrantV1,
   UsageObservationTokens,
 } from '@happier-dev/protocol';
-import { decodeProviderBrokerAuthorityV1, type SignedProviderBrokerModelRouteGrantV1,
+import { decodeProviderBrokerAuthorityV1, providerBrokerAccountKeyProofRequestV2, type SignedProviderBrokerModelRouteGrantV1,
   type SignedProviderBrokerWatcherRouteGrantV1, type SignedProviderBrokerRouteGrantV2,
   type ProviderBrokerSourceApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { preserveBrokerSourceHealthFailure } from './sourceFailure';
 import { pickSharedPoolAccount, type AdmittedTeamCredentialSource, type TeamCredentialShareAdmission } from './teamCredentialShareAdmission';
 
@@ -384,6 +386,8 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
   accountConnection?: Readonly<{
     homeId: string;
     accountId: string;
+    readAccountMode(signal: AbortSignal): Promise<'plain' | 'e2ee'>;
+    readAccountProofKeys(): Promise<AccountProofKeysV1>;
     open(request: Readonly<{ authority: SignedProviderBrokerRouteGrantV2; signal: AbortSignal }>): Promise<ProviderBrokerAccountConnectionAccess | null>;
     retire(request: Readonly<{ authority: SignedProviderBrokerRouteGrantV2 }>): Promise<void>;
   }>;
@@ -448,8 +452,9 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
   createRequestId: () => string;
 }>): Promise<DaemonProviderBrokerRuntime> {
   const admitShare = <T extends Parameters<TeamCredentialShareAdmission['admit']>[0]['source']>(
-    share: Readonly<{ teamId: string; resourceId: string }>, source: T,
-  ) => input.shareAdmission.admit({ teamId: share.teamId, resourceId: share.resourceId, source, route: 'brokered' });
+    share: Readonly<{ teamId: string | null; resourceId: string; initiator?: Readonly<{ accountId: string }> }>, source: T,
+  ) => input.shareAdmission.admit({ teamId: share.teamId, resourceId: share.resourceId, source, route: 'brokered',
+    ...(share.initiator ? { recipientAccountId: share.initiator.accountId } : {}) });
   const retireExternalApiKey = async (request: Readonly<{
     binding: Extract<ProviderBrokerRelayApplicationBindingV1, { kind: 'external_api_key' }>;
     application: ProviderBrokerSourceApplicationBindingV1;
@@ -475,10 +480,13 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
         && request.authorization.kind === 'external_api_key'
         && PROVIDER_BROKER_OPERATION_AUTHORITY_LOST.has(authorization.reasonCode)
       ) {
-        await retireExternalApiKey({
-          binding: request.authorization.binding,
-          application: request.authorization.application,
-        });
+        const { binding, applications } = request.authorization;
+        const distinctApplications = new Map<string, ProviderBrokerSourceApplicationBindingV1>();
+        for (const application of applications) {
+          const identity = buildQualifiedPluginContributionKey(application.implementationIdentity);
+          if (!distinctApplications.has(identity)) distinctApplications.set(identity, application);
+        }
+        await Promise.all([...distinctApplications.values()].map(application => retireExternalApiKey({ binding, application })));
       }
       return authorization;
     },
@@ -621,11 +629,19 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
               },
             }
           : undefined;
+        const recordSourceFailure = async () => {
+          await terminalUsage?.record({
+            outcome: request.request.signal?.aborted ? 'cancelled' : 'failed',
+            actualModelId: null,
+            tokens: null,
+          }).catch(() => undefined);
+        };
+        const recordAndRethrow = async (error: unknown): Promise<never> => {
+          await recordSourceFailure();
+          throw error;
+        };
         const share = await admitShare({ teamId: request.binding.teamId, resourceId: admitted.resourceId }, admitted.source)
-          .catch(async (error: unknown) => {
-            await terminalUsage?.record({ outcome: 'failed', actualModelId: null, tokens: null }).catch(() => undefined);
-            throw error;
-          });
+          .catch(recordAndRethrow);
         const acquired = await input.sourceOwner.acquire({
           share,
           resourceId: admitted.resourceId,
@@ -644,14 +660,9 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
           } : {}),
           application: request.application,
           signal: request.request.signal ?? new AbortController().signal,
-        });
+        }).catch(recordAndRethrow);
         if (!acquired.ok) {
-          await terminalUsage?.record({
-            outcome: request.request.signal?.aborted ? 'cancelled' : 'failed',
-            // Nothing reached the Provider, so no token fact exists.
-            actualModelId: null,
-            tokens: null,
-          }).catch(() => undefined);
+          await recordSourceFailure();
           return brokerSourceAcquisitionFailure(acquired);
         }
         let cleaned = false;
@@ -798,6 +809,20 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
         // until the same canonical source owner has admitted and revalidated it.
         const lifetime = new AbortController();
         let opening: Promise<ProviderBrokerAccountConnectionAccess | null> | undefined;
+        const open = async () => {
+          if (await owner.readAccountMode(lifetime.signal) === 'e2ee') {
+            const proof = handshake.accountKeyProof;
+            if (!proof || !verifyRequesterAccountKeyProofV1({
+              request: providerBrokerAccountKeyProofRequestV2(authority.payload),
+              proof,
+              accepts: await owner.readAccountProofKeys(),
+            })) {
+              throw new ProviderBrokerApplicationFailureError({ ok: false, reasonCode: 'resource_forbidden' });
+            }
+          }
+          lifetime.signal.throwIfAborted();
+          return await owner.open({ authority, signal: lifetime.signal });
+        };
         let closed = false;
         let closing: Promise<void> | undefined;
         const close = (): Promise<void> => {
@@ -821,7 +846,7 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
               // admission. Existing access admits only the next request.
               const opened = opening
                 ? await opening.then(async current => current && await current.revalidate(signal ?? lifetime.signal) ? current : null)
-                : await (opening = owner.open({ authority, signal: lifetime.signal }));
+                : await (opening = open());
               if (closed || !opened) return null;
               signal?.throwIfAborted();
               return closed ? null : opened.access;

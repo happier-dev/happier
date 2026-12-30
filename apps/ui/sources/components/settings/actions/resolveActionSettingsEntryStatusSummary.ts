@@ -127,6 +127,8 @@ export function resolveActionSettingsEntryStatusSummary(params: Readonly<{
 
 export function listActionSettingsEntryStatusParts(
     summary: ActionSettingsEntryStatusSummary,
+    /** `callers`: every audience but the person's own press, for a profile's rule whose callers differ. */
+    show: 'departures' | 'callers' = 'departures',
 ): readonly ActionSettingsEntryStatusPart[] {
     const parts: ActionSettingsEntryStatusPart[] = summary.allowedCount === 0 && summary.askFirstCount === 0 && summary.offCount > 0
         // "Off" is a departure too: an Action that only starts off (an untouched opt-in placement) says nothing.
@@ -135,7 +137,7 @@ export function listActionSettingsEntryStatusParts(
         // Each audience is named once: by the state most of its surfaces have (a tie reads as the stricter one),
         // marked partial when some surfaces differ, so a row never repeats "Some integrations".
         // A row shows only what departs from the defaults; an audience left on its defaults says nothing.
-        : summary.audiences.filter((audience) => audience.departed === true).flatMap((audience) => {
+        : summary.audiences.filter((audience) => show === 'callers' ? audience.audience !== 'human' : audience.departed === true).flatMap((audience) => {
             const total = audience.allowedCount + audience.askFirstCount + audience.offCount;
             const [key, suffix] = ([['offCount', 'Off'], ['askFirstCount', 'AskFirst'], ['allowedCount', 'Allowed']] as const)
                 .reduce((best, candidate) => audience[candidate[0]] > audience[best[0]] ? candidate : best);

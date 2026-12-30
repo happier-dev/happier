@@ -117,6 +117,44 @@ describe('deriveDeviceRemoteAlertPolicyV1', () => {
         });
     });
 
+    it('permits a push badge only when this device counts just this Home and enables badges', () => {
+        const inputs = {
+            accountSettings: { sessionRemoteAlertsEnabled: true },
+            localSettings: { deviceRemoteAlertsEnabled: true },
+            nativeSupport: IOS,
+        };
+        expect(deriveDeviceRemoteAlertPolicyV1({ ...inputs, countsOnlyThisHome: true }))
+            .toHaveProperty('badgeEnabled', true);
+        expect(deriveDeviceRemoteAlertPolicyV1({ ...inputs, countsOnlyThisHome: false }))
+            .not.toHaveProperty('badgeEnabled');
+        expect(deriveDeviceRemoteAlertPolicyV1({
+            ...inputs,
+            countsOnlyThisHome: true,
+            localSettings: {
+                ...inputs.localSettings,
+                attentionDeviceOverridesV1: { enabled: true, badge: { enabled: false } },
+            },
+        })).not.toHaveProperty('badgeEnabled');
+    });
+
+    it.each([
+        ['unread work on this device', {}, { includeUnread: false }],
+        ['permission requests on this device', {}, { includePendingPermissionRequests: false }],
+        ['questions on this device', {}, { includePendingUserActionRequests: false }],
+        ['unread work for the Account', { channels: { badge: { events: { ready: { enabled: false } } } } }, {}],
+        ['permission requests for the Account', { events: { permission_request: { enabled: false } } }, {}],
+    ])('leaves the count to the App when the badge leaves out %s', (_name, accountPolicy, badge) => {
+        expect(deriveDeviceRemoteAlertPolicyV1({
+            accountSettings: { sessionRemoteAlertsEnabled: true, attentionDeliveryPolicyV1: { v: 1, ...accountPolicy } },
+            localSettings: {
+                deviceRemoteAlertsEnabled: true,
+                attentionDeviceOverridesV1: { enabled: true, badge },
+            },
+            nativeSupport: IOS,
+            countsOnlyThisHome: true,
+        })).not.toHaveProperty('badgeEnabled');
+    });
+
     it('records an explicit per-device opt-out instead of dropping the registration', () => {
         expect(deriveDeviceRemoteAlertPolicyV1({
             accountSettings: { sessionRemoteAlertsEnabled: true },

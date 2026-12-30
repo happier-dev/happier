@@ -26,7 +26,8 @@ async function selectCertificateEnrollment(launch: CliTestLaunchSpec, env: NodeJ
   const { spawn } = await import('@homebridge/node-pty-prebuilt-multiarch');
   signal.throwIfAborted();
   // The pseudoterminal stringifies undefined entries. Omit them to preserve the saved Home selection.
-  const terminalEnv = Object.fromEntries(Object.entries({ ...env, ...launch.env }).filter(([, value]) => value !== undefined));
+  // Under CI the terminal interface draws nothing before it ends, so the choice would never appear.
+  const terminalEnv = Object.fromEntries(Object.entries({ ...env, ...launch.env, CI: 'false', CONTINUOUS_INTEGRATION: 'false' }).filter(([, value]) => value !== undefined));
   const terminal = spawn(launch.command, [
     ...launch.args, 'auth', 'login', '--no-daemon-start', '--no-open',
   ], { cwd: launch.cwd ?? repoRootDir(), env: terminalEnv, name: 'xterm-256color', cols: 120, rows: 40 });
@@ -54,7 +55,7 @@ async function selectCertificateEnrollment(launch: CliTestLaunchSpec, env: NodeJ
   }
 }
 
-test('a fresh CLI certificate sign-in persists a terminal credential and registers a Machine through strict nginx', async ({ signal }) => {
+test('a fresh CLI certificate sign-in persists an Account credential and registers a Machine through strict nginx', async ({ signal }) => {
   const [protectedPort, homePort] = await Promise.all([reserveAvailablePort(), reserveAvailablePort()]);
   const origin = `https://127.0.0.1:${protectedPort}`;
   const endpoint = `${origin}/home`;
@@ -121,7 +122,7 @@ test('a fresh CLI certificate sign-in persists a terminal credential and registe
     if (!credential) throw new Error('CLI did not persist a valid credential');
     expect(credential.encryption?.type).toBe('dataKey');
     expect(decodeJwtPayload(credential.token)?.provenance).toMatchObject({
-      kind: 'terminal', authority: 'account_automation',
+      kind: 'account', authority: 'present_user',
     });
     const registration = await readStoredMachineRegistration(resolveMachineRegistrationPath(serversDir, activeServerId));
     const machineId = registration && resolveRegisteredMachineId(registration, readAccountIdFromToken(credential.token));

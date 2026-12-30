@@ -10,6 +10,7 @@ import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, s
     sealSessionDataKeyBundleV0, WorkflowDefinitionV1Schema, ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, encodePlainMachineStoredContent,
     MACHINE_PLAIN_DATA_KEY_MARKER, computeDeploymentTransitionRequestDigestV1, readDeploymentAccountChangeV1,
     type DeploymentTransitionInputV1 } from '@happier-dev/protocol';
+import { DeploymentPlatformContentV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptContentV1';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
@@ -47,7 +48,9 @@ describe('admitted deployment settlement', () => {
     }, 180_000);
     afterAll(async () => { if (harness) await harness.close(); });
 
-    async function fixture(mode: 'plain' | 'e2ee' = 'plain', ownMachine = false) {
+    async function fixture(mode: 'plain' | 'e2ee' = 'plain', ownMachine = false,
+        pagesObservation?: { builtSha: string | null },
+    ) {
         const contentKeys = mode === 'e2ee' ? nacl.box.keyPair() : null;
         const requester = await db.account.create({ data: { encryptionMode: mode,
             ...(contentKeys ? createSignedAccountContentBinding(contentKeys.publicKey) : {}) } });
@@ -74,7 +77,7 @@ describe('admitted deployment settlement', () => {
         } });
         if (!ownMachine) await db.machineGrant.create({ data: { principalKind: 'account', machineId, accountId: requester.id,
             accessLevel: 'admin', createdByAccountId: custodian.id } });
-        const artifact = async (kind: string) => {
+        const artifact = async (kind: string, value: object = {}) => {
             const artifactKey = contentKeys ? randomBytes(32) : null;
             const encode = async (value: object) => artifactKey
                 ? new Uint8Array(await sealSessionDataKeyBundleV0(value, artifactKey))
@@ -82,7 +85,7 @@ describe('admitted deployment settlement', () => {
             const result = await createArtifact({ actorUserId: requester.id, artifactId: crypto.randomUUID(),
                 kind: `v1:other:${kind}`,
                 header: await encode({ kind, title: 'Settlement' }),
-                body: await encode({ body: '{}' }),
+                body: await encode({ body: JSON.stringify(value) }),
                 dataEncryptionKey: artifactKey && contentKeys
                     ? sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy',
                         dataKey: artifactKey, recipientPublicKey: contentKeys.publicKey, randomBytes })
@@ -100,9 +103,26 @@ describe('admitted deployment settlement', () => {
             targetKind: 'ownServer', state: 'configured', ...await artifact('deployment-target-link.v1'),
             machines: { create: [{ machineId, installationId, position: 0, state: 'active' }] } } });
         await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: link.id } });
+        const pagesReceipt = pagesObservation && DeploymentPlatformContentV1Schema.parse({
+            sourceMethod: 'gitIntegration',
+            sourceIntent: { kind: 'repository', projectSourceId: source.source.id, sourceRevision: source.source.revision, sha: 'a'.repeat(40) },
+            machines: [], images: [], machineResults: [], steps: [],
+            platform: {
+                targetLinkRevision: link.revision,
+                credentialPrincipal: { kind: 'account', accountId: requester.id,
+                    purpose: { consumer: { pluginId: 'happier.deploy.cloudflare', localId: 'pages' }, purpose: 'deploy.manage' },
+                    target: { kind: 'account', account: { service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' },
+                        accountId: 'fixture' } } },
+                providerIdentity: { providerAccountId: 'fixture', providerResourceId: 'site', providerEnvironment: 'production' },
+                providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+                preparedNative: { projectName: 'site', pages: { projectMode: 'gitIntegration', productionBranch: 'main' } },
+                observation: { v: 1, state: 'succeeded', observedAtMs: Date.now(),
+                    ...(pagesObservation.builtSha === null ? {} : { builtSha: pagesObservation.builtSha }) },
+            },
+        });
         const input = { serverId, environmentId: environment.id, expectedRevision: environment.revision,
             targetLinkId: link.id, expectedTargetLinkRevision: link.revision, requestKey: crypto.randomUUID(),
-            actionOperationId: crypto.randomUUID(), ...await artifact('deployment-receipt.v1') };
+            actionOperationId: crypto.randomUUID(), ...await artifact('deployment-receipt.v1', pagesReceipt) };
         const target = { kind: 'machine' as const, machineId };
         const requestId = crypto.randomUUID();
         const authorization = await auth.mintExternalActionExecutionAuthorization({ serverIdentityId: serverId,
@@ -298,9 +318,13 @@ describe('admitted deployment settlement', () => {
         });
     });
 
-    it.each(['matches', 'mismatch', 'missing', 'disabled', 'settlement interrupted', 'critical regression', 'critical regression with IndexNow'] as const)(
+    it.each(['matches', 'mismatch', 'missing', 'disabled', 'settlement interrupted', 'critical regression',
+        'critical regression with IndexNow', 'encrypted receipt'] as const)(
         'settles one offline deploy IndexNow receipt through the hosted worker with key case %s', async mode => {
-            const f = await fixture();
+            const encrypted = mode === 'encrypted receipt';
+            const builtSha = mode === 'matches' || encrypted ? 'b'.repeat(40) : null;
+            const f = await fixture(encrypted ? 'e2ee' : 'plain', encrypted,
+                mode === 'matches' || mode === 'mismatch' || encrypted ? { builtSha } : undefined);
             await db.account.update({ where: { id: f.requester.id }, data: { plan: 'pro' } });
             const siteId = crypto.randomUUID();
             const store = createHostedGrowthStore(f.requester.id);
@@ -311,7 +335,7 @@ describe('admitted deployment settlement', () => {
             const hasCriticalRegression = mode === 'critical regression' || mode === 'critical regression with IndexNow';
             let keyMatches = mode === 'matches' || mode === 'settlement interrupted' || mode === 'critical regression with IndexNow';
             const shouldSend = keyMatches;
-            const indexNowEnabled = mode !== 'disabled' && mode !== 'critical regression';
+            const indexNowEnabled = mode !== 'disabled' && mode !== 'critical regression' && !encrypted;
             let title = 'Before deployment';
             let noindex = false;
             let extraPage = false;
@@ -346,7 +370,7 @@ describe('admitted deployment settlement', () => {
             try {
                 const { crawlSite, cloudCrawlRows, createCrawlRecord } = await import('@happier-dev/plugins-seo/hosted');
                 const controller = new AbortController();
-                const baseline = await crawlSite({ baseUrl, maxPages: 2, signal: controller.signal });
+                const baseline = await crawlSite({ baseUrl, maxPages: 2, reservedPages: 2, signal: controller.signal });
                 expect(baseline.state).toBe('succeeded');
                 const baselineId = crypto.randomUUID();
                 const prior = Date.now() - 10_000;
@@ -447,7 +471,9 @@ describe('admitted deployment settlement', () => {
                 expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(1);
                 expect(requested.filter(path => path === keyFile)).toHaveLength(indexNowEnabled ? 1 : 0);
                 expect(provider).toHaveBeenCalledTimes(shouldSend ? 1 : 0);
-                expect(await store.readSiteRow(siteId, 'crawl', run.id)).toMatchObject({ id: run.id });
+                expect(await store.readSiteRow(siteId, 'crawl', run.id)).toMatchObject({
+                    id: run.id, value: { header: { deploymentId: admitted.deploymentId, commitSha: encrypted ? null : builtSha } },
+                });
                 const notices = await readNotices();
                 expect(notices).toHaveLength(hasCriticalRegression ? 1 : 0);
                 if (hasCriticalRegression) {
@@ -505,7 +531,7 @@ describe('admitted deployment settlement', () => {
                         expect(provider).not.toHaveBeenCalled();
                         extraPage = true;
                         const newerAt = Date.now() + 1_000;
-                        const newer = await crawlSite({ baseUrl, maxPages: 2, signal: controller.signal });
+                        const newer = await crawlSite({ baseUrl, maxPages: 2, reservedPages: 2, signal: controller.signal });
                         expect(newer.state).toBe('succeeded');
                         const newerId = crypto.randomUUID();
                         await expect(store.writeSiteRows(siteId, 1, cloudCrawlRows(createCrawlRecord(newerId, {
@@ -528,7 +554,8 @@ describe('admitted deployment settlement', () => {
                         expect(JSON.parse(Buffer.from(body).toString('utf8')).urlList).toEqual([baseUrl]);
                         expect(requested.filter(path => path === keyFile)).toHaveLength(2);
                     });
-                    const destination = { kind: 'machine' as const, machineId: f.machineId };
+                    const placementMachine = await db.machine.create({ data: { id: randomUUID(), accountId: f.requester.id, metadata: 'test' } });
+                    const destination = { kind: 'machine' as const, machineId: placementMachine.id };
                     await expect(store.beginMove(siteId, 1, destination)).resolves.toMatchObject({ ok: true, revision: 2 });
                     await expect(store.moveSitePlacement({ siteId, revision: 1, destination,
                         transfer: { kind: 'machine', revision: 2 } })).resolves.toMatchObject({ ok: true, placement: destination });

@@ -23,6 +23,7 @@ import { repoRootDir } from '../../src/testkit/paths';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { waitFor } from '../../src/testkit/timing';
+import { initGitRepo } from '../../src/testkit/uiE2e/gitRepoFixtures';
 
 const run = createRunDirs({ runLabel: 'core' });
 
@@ -57,6 +58,8 @@ describe('core e2e: a schedule made in 0.2 on an encrypted Account', () => {
     daemonHomeDir = resolve(join(testDir, 'daemon-home'));
     const workspaceDir = resolve(join(testDir, 'workspace'));
     await Promise.all([mkdir(daemonHomeDir, { recursive: true }), mkdir(workspaceDir, { recursive: true })]);
+    // Its own repository: otherwise the Session's checkpoint covers the source checkout around this folder.
+    await initGitRepo({ repoDir: workspaceDir });
     const { machineId } = await enrollProjectDaemonHome({ testDir, homeDir: daemonHomeDir, serverUrl: server.baseUrl, serverId: homeId,
       sourceOptions: ['--import', pathToFileURL(join(repoRootDir(), 'packages/cli-common/registerSourceRuntime.mjs')).href].join(' '),
       account: { auth, uiCredentials: buildTestAccountCliAuthCredentials({ auth, mode: 'dataKey' }) } });
@@ -95,8 +98,14 @@ describe('core e2e: a schedule made in 0.2 on an encrypted Account', () => {
       sqlite.prepare('INSERT INTO "AutomationRunAssignment" ("runId","machineId","priority") VALUES (?,?,100)').run(queuedRunId, machineId);
 
       const settledRuns = async (count: number) => {
-        await waitFor(() => sqlite.prepare(`SELECT COUNT(*) AS n FROM "AutomationRun" WHERE "automationId" = ? AND "state" IN ('succeeded','failed')`)
-          .get(automationId)?.n === count, { timeoutMs: 180_000, context: `retained schedule Run ${count}` });
+        try {
+          await waitFor(() => sqlite.prepare(`SELECT COUNT(*) AS n FROM "AutomationRun" WHERE "automationId" = ? AND "state" IN ('succeeded','failed')`)
+            .get(automationId)?.n === count, { timeoutMs: 180_000, context: `retained schedule Run ${count}` });
+        } catch (error) {
+          const rows = sqlite.prepare('SELECT "id", "state", "errorCode" FROM "AutomationRun" WHERE "automationId" = ? ORDER BY "createdAt"')
+            .all(automationId);
+          throw new Error(`Retained schedule Run wait failed. Runs: ${JSON.stringify(rows)}`, { cause: error });
+        }
         return sqlite.prepare('SELECT "state","errorCode","producedSessionId" FROM "AutomationRun" WHERE "automationId" = ? AND "state" <> \'queued\' ORDER BY "createdAt"')
           .all(automationId);
       };

@@ -63,6 +63,17 @@ export function registerBrowserLiveCapture(input: Readonly<{
                 let inputPending = Promise.resolve();
                 let emitInputResult: (outcome: BrowserAutomationActionResultV1) => void = () => {};
                 let emitEditableTarget: (target: BrowserEditableTargetV1) => void = () => {};
+                function refuseControl(control: MachineLiveStreamControlSidebandV1, reasonCode: string,
+                    errorCode: NonNullable<BrowserAutomationActionResultV1['errorCode']>, controlEpoch = 0, navigationGeneration = 0) {
+                    if (control.kind === 'browser_input' && control.event.kind === 'download') emitInputResult({
+                        v: 1, automationRequestId: control.eventId, status: 'failed', errorCode,
+                        durationMs: 0, adapterKind: 'chromiumSidecar', fidelity: 'unavailable', trustedInput: false,
+                        navigationGenerationBefore: navigationGeneration, navigationGenerationAfter: navigationGeneration,
+                        controlEpochBefore: controlEpoch, controlEpochAfter: controlEpoch,
+                        diagnostics: { reasonCode }, resultSummary: {},
+                    });
+                    return { ok: false as const, reasonCode };
+                }
                 // Reuse the existing codec normalization/credit admission/terminal receipt owner.
                 const capture = createSimulatorFrameProducerCaptureAdapter({ sourceId, sourceCodecs: ['image.mjpeg'], producer: {
                     async start({ emitFrame, fail, reportInputFailure, getPayloadByteLimit }) {
@@ -75,25 +86,43 @@ export function registerBrowserLiveCapture(input: Readonly<{
                                 timestampMs: latest.timestampMs, keyframe: true });
                         };
                         flushLatest = emitLatest;
-                        const subscription = await input.producer.start({ view, purpose: humanViewer ? 'humanViewer' : undefined,
-                            onFrame: frame => { latest = frame; imagePending = true; emitLatest(); },
-                            onError: () => fail('capture_source_unavailable'),
-                        });
-                        if (!subscription) throw { reasonCode: 'capture_source_unavailable' };
                         // Metadata uses the same encrypted frame transport, scope and lifetime as
                         // the watched view. The controller and engine remain the event producers.
                         const emitMetadata = (batch: Omit<BrowserEventBatchV1, 'v'>, timestampMs = Date.now(), payloadByteLimit?: number) => {
                             if (stopped || !canObserve()) return;
                             const payload = Buffer.from(JSON.stringify(BrowserEventBatchV1Schema.parse({ v: 1, ...batch })), 'utf8');
                             const limit = payloadByteLimit ?? getPayloadByteLimit({ codecId: 'image.mjpeg', payloadKind: 'metadata', timestampMs });
-                            if (limit !== undefined && payload.byteLength > limit) { fail('max_frame_bytes_exceeded'); return; }
+                            if (limit !== undefined && payload.byteLength > limit) {
+                                // An oversized destination can be omitted without interrupting the picture.
+                                if (batch.hoveredLink !== undefined) {
+                                    if (batch.hoveredLink !== null) emitMetadata({ events: [], hoveredLink: null }, timestampMs, limit);
+                                    return;
+                                }
+                                fail('max_frame_bytes_exceeded');
+                                return;
+                            }
                             emitFrame({ codecId: 'image.mjpeg', payloadKind: 'metadata', timestampMs,
                                 payload: payload.toString('base64') });
                         };
+                        const viewerControlling = () =>
+                            input.automation()?.isViewerControlling({ ...view, viewerId: startInput.streamId }) === true;
                         const viewerInput = (controlEpoch: number) => humanViewer ? {
-                            controlling: input.automation()?.isViewerControlling({ ...view, viewerId: startInput.streamId }) === true,
-                            controlEpoch,
+                            controlling: viewerControlling(), controlEpoch,
                         } : undefined;
+                        // Undefined: what the viewer still shows is unknown, so the next report is sent whatever it says.
+                        let sentHoveredLink: string | null | undefined = null;
+                        let hoverNavigationGeneration = input.contextCapture.getNavigationEvent?.(view)?.navigationGeneration;
+                        const subscription = await input.producer.start({ view, purpose: humanViewer ? 'humanViewer' : undefined,
+                            onFrame: frame => { latest = frame; imagePending = true; emitLatest(); },
+                            onError: () => fail('capture_source_unavailable'),
+                            ...(humanViewer && canDrive ? { onHoveredLink: (destination: string | null) => {
+                                if (destination === sentHoveredLink
+                                    || !viewerControlling()) return;
+                                sentHoveredLink = destination;
+                                emitMetadata({ events: [], hoveredLink: destination });
+                            } } : {}),
+                        });
+                        if (!subscription) throw { reasonCode: 'capture_source_unavailable' };
                         let sentRecording: string | undefined;
                         const readRecordingChange = (failure?: RecordingAutomaticFailureV1): BrowserEventV1 | null => {
                             const recordings = humanViewer ? input.recordings?.()?.listRecordingsForView(view) : undefined;
@@ -139,6 +168,12 @@ export function registerBrowserLiveCapture(input: Readonly<{
                                     && !(event.kind === 'viewOpened' && event.openerViewId === view.viewId))) return;
                             // Human capture keeps the private navigation projection during a hold;
                             // the engine's public event remains redacted for other consumers.
+                            if (event.kind === 'controllerChanged' || event.kind === 'navigationStarted'
+                                || event.kind === 'navigationCommitted' || event.kind === 'viewClosed'
+                                || (event.kind === 'navigationStateChanged' && event.navigationGeneration !== hoverNavigationGeneration)) {
+                                sentHoveredLink = undefined;
+                            }
+                            if (event.kind === 'navigationStateChanged') hoverNavigationGeneration = event.navigationGeneration;
                             const navigation = humanViewer && event.kind === 'navigationStateChanged'
                                 ? input.contextCapture.getNavigationState?.(view) : undefined;
                             emitMetadata({ events: [navigation ? { ...event, ...navigation } : event],
@@ -215,7 +250,7 @@ export function registerBrowserLiveCapture(input: Readonly<{
                     applySidebandControl(control) {
                         if (control.sourceId !== sourceId || control.streamId !== startInput.streamId) return { ok: false, reasonCode: 'invalid_control' };
                         if (stopped) return { ok: false, reasonCode: 'capture_stopped' };
-                        if (!canDrive && machineLiveStreamControlRequiresInputLeaseV1(control)) return { ok: false, reasonCode: 'capture_source_denied' };
+                        if (!canDrive && machineLiveStreamControlRequiresInputLeaseV1(control)) return refuseControl(control, 'capture_source_denied', 'policy_denied');
                         const action = inputAction(control, latest);
                         const viewEvent = control.kind === 'browser_input'
                             && (control.event.kind === 'viewport' || control.event.kind === 'editableProbe') ? control.event : null;
@@ -223,8 +258,26 @@ export function registerBrowserLiveCapture(input: Readonly<{
                         if (viewEvent && !viewportOwner) return { ok: false, reasonCode: 'input_not_supported' };
                         if (!humanViewer) return { ok: false, reasonCode: 'input_not_supported' };
                         const automation = input.automation();
-                        if (!automation) return { ok: false, reasonCode: 'input_not_supported' };
-                        if (!input.contextCapture.resolvePageHandle(view)) return { ok: false, reasonCode: 'capture_source_unavailable' };
+                        if (!automation) return refuseControl(control, 'input_not_supported', 'runtime_unavailable');
+                        if (!input.contextCapture.resolvePageHandle(view)) return refuseControl(control, 'capture_source_unavailable', 'view_closed');
+                        const executeAction = async (browserAction: NonNullable<ReturnType<typeof inputAction>>) => {
+                            const outcome = await automation.execute(BrowserAutomationActionRequestV1Schema.parse({ v: 1, ...view,
+                                automationRequestId: control.eventId, requestedBy: 'user',
+                                requesterRef: { kind: 'streamViewer', id: startInput.streamId },
+                                navigationGeneration: input.contextCapture.getNavigationState?.(view)?.navigationGeneration ?? 0,
+                                ...browserAction }), viewerScope);
+                            emitInputResult(outcome);
+                            if (outcome.status !== 'succeeded') failInput(outcome.errorCode ?? 'human_input_failed');
+                        };
+                        if (action?.actionKind === 'download') {
+                            // Saving a completed download is an explicit human read. The existing
+                            // automation owner drains it with the viewer's scope, without taking input.
+                            void executeAction(action).catch(() => {
+                                refuseControl(control, 'human_input_failed', 'runtime_unavailable', automation.getStatus(view).controlEpoch,
+                                    input.contextCapture.getNavigationState?.(view)?.navigationGeneration ?? 0);
+                            });
+                            return { ok: true };
+                        }
                         const admission = automation.claimViewerInput({ ...view, viewerId: startInput.streamId,
                             ...(control.kind === 'browser_input' ? { controlEpoch: control.controlEpoch } : {}) });
                         if (!admission.ok) return admission;
@@ -254,13 +307,7 @@ export function registerBrowserLiveCapture(input: Readonly<{
                                 if (!applied.ok || applied.completion === 'unknown') failInput('human_input_failed');
                                 return;
                             }
-                            if (!action) return;
-                            const outcome = await automation.execute(BrowserAutomationActionRequestV1Schema.parse({ v: 1, ...view, automationRequestId: control.eventId,
-                                requestedBy: 'user', requesterRef: { kind: 'streamViewer', id: startInput.streamId },
-                                navigationGeneration: input.contextCapture.getNavigationState?.(view)?.navigationGeneration ?? 0,
-                                ...action }), viewerScope);
-                            emitInputResult(outcome);
-                            if (outcome.status !== 'succeeded') failInput(outcome.errorCode ?? 'human_input_failed');
+                            if (action) await executeAction(action);
                         };
                         // Chromium holds the triggering input until its dialog is answered. The
                         // admitted exact-dialog reply must reach that owner without joining the

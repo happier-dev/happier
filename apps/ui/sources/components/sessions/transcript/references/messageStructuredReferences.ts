@@ -7,10 +7,9 @@ import { INLINE_REFERENCE_ATTACHMENT_SCHEME_V1, scanInlineReferenceTokensV1 } fr
 import { readComposerReferenceMentionV1 } from '@happier-dev/protocol/runtime/input/composerReferenceProviderV1';
 import { formatSessionInputMentionMarkerV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
 import type { MarkdownInlineReference } from '@/components/markdown/markdownInlineReferences';
-import { parseHappierMetaEnvelope, readTranscriptAttachmentsMeta } from '../structured/happierMetaEnvelope';
-import { parseSessionMediaMessageMeta } from '@/sync/domains/session/media/sessionMediaMessageMeta';
+import { readTranscriptAttachmentsMeta, readTranscriptSessionMediaMeta } from '../structured/happierMetaEnvelope';
 import { resolveSessionMediaInlineRenderableImageMimeType } from '@/components/sessions/media/presentation';
-import { parseMarkdownSyntax } from '@/components/markdown/streaming/splitMarkdownIntoBlockSources';
+import { parseMarkdownSyntax } from '@/components/markdown/markdownSyntax';
 
 import { extractWorkspaceFileMentions } from '@/components/sessions/linkedFiles/extractWorkspaceFileMentions';
 import { isSafeWorkspaceRelativePath } from '@/utils/path/isSafeWorkspaceRelativePath';
@@ -44,6 +43,7 @@ export type InlineMessageReference = Readonly<{
     glyph: NonNullable<MarkdownInlineReference['glyph']>;
     path?: string;
     sessionId?: string;
+    discussionId?: string;
     sessionTarget?: InlineSessionReferenceTarget;
     /**
      * The Agent mark a reference leads with when no live Session identity supplies one (a native
@@ -168,8 +168,10 @@ export function projectMessageMentionReference(mention: MentionRefV1, tokenLabel
             return ref.scheme === 'widget' ? { ...base, glyph: 'board' } : null;
         case MENTION_KIND_V1.board:
             return ref.scheme === 'board' ? { ...base, glyph: 'board' } : null;
-        case MENTION_KIND_V1.discussion:
-            return ref.scheme === 'discussion' ? { ...base, glyph: 'chat' } : null;
+        case MENTION_KIND_V1.discussion: {
+            const discussionId = readMentionRefOpaqueForKindV1(MENTION_KIND_V1.discussion, mention.ref);
+            return discussionId === null ? null : { ...base, discussionId, glyph: 'chat' };
+        }
         case MENTION_KIND_V1.artifact:
             return ref.scheme === 'artifact' ? { ...base, glyph: 'file' } : null;
         default: {
@@ -203,8 +205,7 @@ export function resolveMessageStructuredReferences(input: MessageReferenceInput)
     const tokens = readEligibleMessageInlineReferenceTokens(input.text);
     const inline = new Map<string, InlineMessageReference & { tokenStarts: Set<number> }>();
     const attachments = readTranscriptAttachmentsMeta(input.meta)?.attachments ?? [];
-    const primary = parseHappierMetaEnvelope(input.meta);
-    const media = parseSessionMediaMessageMeta(primary?.kind === 'session_media.v1' ? primary : parseHappierMetaEnvelope(input.meta, 'happierMedia'));
+    const media = readTranscriptSessionMediaMeta(input.meta);
     const mediaById = new Map((media?.inlineImages ?? []).filter(item => item.status !== 'unavailable').map(item => [item.id, item]));
     const imageNumbers = new Map<string, number>();
     const addImage = (id: string) => { if (!imageNumbers.has(id)) imageNumbers.set(id, imageNumbers.size + 1); };

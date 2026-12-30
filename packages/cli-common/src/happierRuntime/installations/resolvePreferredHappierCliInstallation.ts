@@ -11,10 +11,9 @@ export function resolvePreferredHappierCliInstallation(params: Readonly<{
         return null;
     }
 
-    const candidates = params.inventory.installations
+    const candidates = params.inventory.pathInstallations
         .filter((entry) => (
-            entry.onPath
-            && entry.components.includes('happier-cli')
+            entry.components.includes('happier-cli')
             && entry.shimName === params.preferredCliCommand
         ))
         .sort((left, right) => {

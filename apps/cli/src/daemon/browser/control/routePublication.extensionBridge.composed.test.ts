@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FeaturesResponseSchema, RPC_ERROR_CODES } from '@happier-dev/protocol';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { BROWSER_CAPTURE_TARGET_CLIENT_RPC_METHOD, BrowserCaptureTargetResultV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { BrowserCaptureComposerContextV1Schema } from '@happier-dev/protocol/browser/context/composerAttachment';
 import { BrowserEventBatchV1Schema } from '@happier-dev/protocol/browser/events/v1';
 import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import { MachineLiveStreamStartRequestV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
@@ -31,6 +32,7 @@ import {
   EXTENSION_BRIDGE_EVENTS_PATH,
   EXTENSION_BRIDGE_REPLY_PATH,
 } from '../extensionBridge/nativeHost';
+import { createMockChrome } from '../extensionBridge/extension.testkit';
 import type { BrowserSidecarControlAdapterFactory } from '../sidecar/controlAdapter';
 import { createBrowserSidecarInteractions } from '../sidecar/interactions';
 import { createSnapshotMaskingFixture } from '../context/cdp/snapshotMasking.testkit';
@@ -85,7 +87,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
 
   let homeUrl: string;
   let home: ReturnType<typeof createServer>;
-  const teamPolicies = new Map<string, 'allow' | 'capture_only' | 'deny'>();
+  const teamPolicies = new Map<string, 'allow' | 'capture_only' | 'deny' | 403 | 503>();
   beforeEach(async () => {
     teamPolicies.clear();
     home = createServer((request, response) => {
@@ -97,6 +99,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
       }
       const sessionId = decodeURIComponent(url.pathname.slice('/v2/sessions/'.length));
       const userBrowserExtension = teamPolicies.get(sessionId);
+      if (userBrowserExtension === 403 || userBrowserExtension === 503) { response.writeHead(userBrowserExtension).end(); return; }
       response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
         sessionId, ...(userBrowserExtension ? { userBrowserExtension } : {}),
       }));
@@ -308,11 +311,11 @@ describe('daemon live extension bridge wiring (composed)', () => {
         }
       });
 
-      await bridgeReady;
       expect((await fetch(`${baseUrl}${EXTENSION_BRIDGE_REPLY_PATH}`, {
         method: 'POST', headers: authHeaders,
         body: JSON.stringify({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true }, attachedTabs: [] }),
       })).status).toBe(200);
+      await bridgeReady;
       expect(extensionBridge.isConnected()).toBe(true);
 
       // 3. Connected state: engineOverride: 'userBrowser' routes to userBrowserExtension.
@@ -612,11 +615,11 @@ describe('daemon live extension bridge wiring (composed)', () => {
           });
         }
       });
-      await bridgeReady;
       expect((await fetch(`${baseUrl}${EXTENSION_BRIDGE_REPLY_PATH}`, {
         method: 'POST', headers: authHeaders,
         body: JSON.stringify({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true }, attachedTabs: [] }),
       })).status).toBe(200);
+      await bridgeReady;
 
       const custodianScope = {
         authorization: {
@@ -1046,7 +1049,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
           contexts: expect.arrayContaining([
             expect.objectContaining({ kind: 'browserPageReference', sourceAdapterKind: 'userBrowserExtension',
               url: 'https://app.example.com/diag' }),
-            expect.objectContaining({ kind: 'browserSelectedElement', selectorPath: 'a', accessibleName: 'Reset' }),
+            expect.objectContaining({ kind: 'browserSelectedElement', selectorPath: 'read-only=a', accessibleName: 'Reset' }),
             expect.objectContaining({ kind: 'browserDomSnapshotSummary', summary: expect.stringContaining('/reset?mode') }),
           ]),
           attachments: expect.arrayContaining([expect.objectContaining({ state: 'available' })]),
@@ -1104,6 +1107,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
     ];
     let connectedClient = true;
     let targetFailure: string | undefined;
+    const published: { routes?: BrowserDaemonControlRoutes } = {};
 
     const fakeApiMachine = {
       hasConnectedClientRpcHandler: () => connectedClient,
@@ -1195,6 +1199,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
         browserDaemonFeatureGate: { isEnabled: () => true, refresh: async () => {} },
         extensionBridge,
         extensionBridgeCustodianAccountId: custodianAccountId,
+        onBrowserControlRoutesReady: routes => { published.routes = routes; },
         processEnv: {},
       },
       runtimeActionRouteProviderTarget: {},
@@ -1271,6 +1276,56 @@ describe('daemon live extension bridge wiring (composed)', () => {
           }),
         }),
       );
+
+      publication.publishBrowserRouteOwners();
+      const actions = published.routes?.bridge;
+      if (!actions) throw new Error('Expected the published Browser capture Action');
+      const scope = { authorization: {
+        kind: 'session.browser' as const, actorAccountId: custodianAccountId, custodianAccountId,
+      } };
+      for (const { mode, destination, payload, kind, summary, sessionId } of [
+        {
+          mode: 'tab', destination: 'active_session', payload: { text: 'Structured page text' },
+          kind: 'browserPageTextSummary', summary: 'Structured page text', sessionId: 'sess-active-from-ui',
+        },
+        {
+          mode: 'console', destination: 'side_chat', payload: { errors: [{ text: 'Structured console text' }] },
+          kind: 'browserConsoleSummary', summary: 'Structured console text', sessionId: 'sess-sidechat-1',
+        },
+        {
+          mode: 'tab', destination: 'active_session', payload: 'Page text https://app.example.com/details?token=CAPTURE_SECRET',
+          kind: 'browserPageTextSummary', summary: 'Page text https://app.example.com/details', sessionId: 'sess-active-from-ui',
+        },
+        {
+          mode: 'element', destination: 'active_session', payload: 'Selected element text',
+          kind: 'browserDomSnapshotSummary', summary: 'Selected element text', sessionId: 'sess-active-from-ui',
+        },
+        {
+          mode: 'console', destination: 'side_chat', payload: 'Console text',
+          kind: 'browserConsoleSummary', summary: 'Console text', sessionId: 'sess-sidechat-1',
+        },
+        {
+          mode: 'console', destination: 'side_chat',
+          payload: { errors: [{ message: 'Console message CAPTURE_SECRET' }], sensitiveValues: ['CAPTURE_SECRET'] },
+          kind: 'browserConsoleSummary', summary: 'Console message [REDACTED]', sessionId: 'sess-sidechat-1',
+        },
+      ] as const) {
+        clientRpcCalls.length = 0;
+        expect(await actions.execute('browser.bridge.captureToTarget', { mode, destination, payload }, scope))
+          .toMatchObject({ status: 'captured', redacted: true });
+        const draftInput = clientRpcCalls.find(call => call.params.actionId === 'session.draft.append')?.params.input as
+          { sessionId: string; browserContext: unknown } | undefined;
+        expect(draftInput?.sessionId).toBe(sessionId);
+        const context = BrowserCaptureComposerContextV1Schema.parse(draftInput?.browserContext);
+        const capturedItem = context.contexts.find(item => item.kind === kind);
+        expect.soft(capturedItem, summary).toMatchObject({ kind, summary });
+        if (capturedItem) {
+          expect(context.attachments).toContainEqual(
+            expect.objectContaining({ contextId: capturedItem.contextId, state: 'available' }),
+          );
+        }
+        expect(JSON.stringify(context)).not.toContain('CAPTURE_SECRET');
+      }
 
       // 4. When no Side Chat is open or client is disconnected, fail closed without dumping into stageTranscriptMessage
       sideChats = [];
@@ -1473,7 +1528,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
         return {
           status: 'ready',
           features: FeaturesResponseSchema.parse({ features: {
-            browser: { enabled: true, internal: { enabled: true }, context: { enabled: true }, viewTargets: { enabled: true } },
+            browser: { enabled: true, internal: { enabled: true }, context: { enabled: true }, viewTargets: { enabled: true }, automation: { enabled: true } },
           } }),
         };
       },
@@ -1515,6 +1570,14 @@ describe('daemon live extension bridge wiring (composed)', () => {
       await expect(extensionBridge.handleDragInAuthorize({
         kind: 'drag_in_authorize', browserSessionId: 'sess-personal',
       })).resolves.toEqual({ allowed: true, policy: 'allow' });
+      const drag = () => extensionBridge.handleDragInAuthorize({ kind: 'drag_in_authorize', browserSessionId: 'sess-devices-policy' });
+      teamPolicies.set('sess-devices-policy', 503);
+      await expect(drag()).resolves.toBeNull();
+      teamPolicies.set('sess-devices-policy', 403);
+      await expect(drag()).resolves.toEqual({ allowed: false, policy: 'deny' });
+      teamPolicies.set('sess-devices-policy', 'deny');
+      await expect(drag()).resolves.toEqual({ allowed: false, policy: 'deny' });
+      teamPolicies.set('sess-devices-policy', 'capture_only');
       const capture = (sessionId: string) => extensionBridge.handleCaptureSubmit({
         kind: 'capture_submit', mode: 'tab', destination: 'active_session', sessionId,
         payload: { kind: 'tab', textExcerpt: 'test' },
@@ -1828,6 +1891,129 @@ describe('daemon live extension bridge wiring (composed)', () => {
     } finally {
       await publication.dispose();
       extensionBridge.dispose();
+    }
+  });
+
+  it('uses the normal Attach feature decision for drag-in and Hand back over the real native host', async () => {
+    const accountId = 'acct-native-attachment';
+    const browserSessionId = 'sess-native-attachment';
+    teamPolicies.set(browserSessionId, 'allow');
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId: accountId });
+    let enabled = true;
+    const gate = createBrowserDaemonFeatureGate({
+      env: {},
+      resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+        features: { browser: { enabled: true, internal: { enabled: true }, viewTargets: { enabled: true },
+          context: { enabled: true }, automation: { enabled } } },
+      }) }),
+    });
+    let actions: import('../extensionBridge/extensionBridgeActionHandler').BrowserBridgeActionHandler | null = null;
+    const delivered: string[] = [];
+    const publication = createBrowserRoutePublication({
+      readSessionAccountId: () => accountId,
+      params: {
+        machineId: 'native-attach-machine',
+        credentials: { token: 'test-token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+        serverBaseUrl: homeUrl,
+        daemonSessionMutationCustody: {
+          stageTranscriptEvent: async () => ({ persisted: true, delivered: true }),
+          stageTranscriptMessage: async () => {},
+        },
+        getApiMachineForSessions: () => null,
+        browserDaemonFeatureGate: gate,
+        onBrowserViewDiscoveryReady: (_discovery, handler) => { actions = handler ?? null; },
+        extensionBridge: bridge,
+        extensionBridgeCustodianAccountId: accountId,
+        deliverExtensionBridgeSessionComposerCapture: ({ sessionId }) => { delivered.push(sessionId); },
+        processEnv: {},
+      },
+      runtimeActionRouteProviderTarget: {},
+      resolveServerFeaturesSnapshot: () => undefined,
+      setGuardBrowserResourceOwner: () => {},
+      shutdownSignal: new AbortController().signal,
+    });
+    const controlToken = 'test-daemon-native-attachment-token';
+    const control = await startDaemonControlServer({
+      getChildren: () => [],
+      machineId: 'native-attach-machine',
+      stopSession: async () => false,
+      spawnSession: async () => ({ type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'unused' }),
+      requestShutdown: () => {},
+      onHappySessionWebhook: () => {},
+      controlToken,
+      extensionBridge: bridge,
+    });
+    const mock = createMockChrome();
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const worker = createExtensionController(mock.chrome);
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    mock.nativePort.postMessage.mockImplementation(message => { stdin.write(encodeNativeMessageFrame(message)); });
+    const dragAcks: unknown[] = [];
+    const decoder = createNativeMessageFrameDecoder(message => {
+      if ((message as { kind?: string }).kind === 'drag_in_ack') dragAcks.push(message);
+      mock.emitNativeMessage(message);
+    });
+    stdout.on('data', (chunk: Buffer) => decoder.push(chunk));
+    let native: Awaited<ReturnType<typeof connectNativeMessagingHostToDaemon>> | undefined;
+    try {
+      native = await connectNativeMessagingHostToDaemon({ daemonPort: control.port, controlToken, stdin, stdout });
+      await publication.refreshBrowserRouteOwners();
+      await worker.init();
+      await mock.sendPopupMessage({ kind: 'popup_connect' });
+      await vi.waitFor(() => expect(worker.isConnected()).toBe(true));
+      await bridge.openPage({ url: 'https://example.test/kept', focus: false, browserSessionId, requester: { actorAccountId: accountId } });
+      await bridge.openPage({ url: 'https://example.test/paused', focus: false, browserSessionId, requester: { actorAccountId: accountId } });
+      const groupId = mock.tabs.get(10)!.groupId;
+      mock.emitDebuggerDetach(11, 'canceled_by_user');
+      const status = () => mock.sendPopupMessage({ kind: 'popup_status' }) as Promise<{ groups: Array<{ browserSessionId: string }> }>;
+      await vi.waitFor(async () => expect(await status()).toMatchObject({ groups: [{ tabCount: 2, pausedTabCount: 1 }] }));
+      const [{ browserSessionId: key }] = (await status()).groups;
+      const incoming = await mock.chrome.tabs.create({ url: 'https://example.test/drag' });
+      const drag = () => {
+        incoming.groupId = groupId;
+        mock.emitTabUpdated(incoming.id, { groupId });
+      };
+      const handBack = () => mock.sendPopupMessage({ kind: 'popup_handback', groupKey: key });
+      enabled = false;
+      await publication.refreshBrowserRouteOwners();
+      const execute = createBrowserDaemonRuntimeActionExecutor({ featureGate: gate, bridge: actions! });
+      const refusal = {
+        errorCode: 'runtime_action_disabled',
+        error: 'runtime_action_disabled:browser:browser_automation_route_unavailable',
+      };
+      await expect(execute({
+        actionId: 'browser.bridge.attachTab', input: { tabId: incoming.id, browserSessionId },
+        context: { surface: 'ui', authority: 'account_automation',
+          authenticatedLocalRootCustody: { accountId, machineId: 'native-attach-machine', installationId: 'i', serverIdentityId: 'h' } },
+      })).resolves.toMatchObject({ ok: false, ...refusal });
+      drag();
+      const handBackResult = await handBack();
+      await vi.waitFor(() => expect(dragAcks).toHaveLength(2));
+      expect({ handBackResult, dragAcks, attached: [...worker.getAttachedTabs().keys()] }).toMatchObject({
+        handBackResult: { ok: false, ...refusal },
+        dragAcks: [{ allowed: false, ...refusal }, { allowed: false, ...refusal }],
+        attached: [10],
+      });
+      await expect(bridge.handleCaptureSubmit({
+        kind: 'capture_submit', mode: 'tab', destination: 'active_session', sessionId: browserSessionId,
+        payload: { kind: 'tab', textExcerpt: 'Capture remains enabled' },
+      })).resolves.toEqual({ captured: true });
+      expect(delivered).toEqual([browserSessionId]);
+
+      enabled = true;
+      await publication.refreshBrowserRouteOwners();
+      incoming.groupId = -1;
+      mock.emitTabUpdated(incoming.id, { groupId: -1 });
+      drag();
+      await expect(handBack()).resolves.toMatchObject({ ok: true });
+      await vi.waitFor(() => expect([...worker.getAttachedTabs().keys()].sort()).toEqual([10, 11, incoming.id]));
+    } finally {
+      worker.disconnect();
+      native?.close();
+      await control.stop();
+      await publication.dispose();
+      bridge.dispose();
     }
   });
 

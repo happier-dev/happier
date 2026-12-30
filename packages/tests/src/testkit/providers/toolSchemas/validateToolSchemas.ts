@@ -1,12 +1,16 @@
 import {
   KnownCanonicalToolNameV2Schema,
-  ToolHappierMetaV2Schema,
+  ToolHappierMetaSchema,
   getToolInputSchemaV2,
   getToolResultSchemaV2,
 } from '@happier-dev/protocol/tools/v2';
 
+import { getLegacyToolTraceSource, getToolTraceFixtureBaseKeys, readToolTraceFixtureKeySuffix } from '../../../../../../apps/cli/src/agent/tools/trace/toolTraceFixtureKeys';
+import type { ToolTraceEventV2 } from '../../../../../../apps/cli/src/agent/tools/trace/toolTraceEvent';
+
 type UnknownRecord = Record<string, unknown>;
-type FixtureEvent = {
+type FixtureEvent = Pick<ToolTraceEventV2, 'v' | 'source' | 'kind' | 'payload'> | {
+  v?: 1;
   kind?: unknown;
   protocol?: unknown;
   payload?: unknown;
@@ -52,12 +56,16 @@ function isNormalizedPermissionRequestPayload(payload: unknown): payload is {
   return true;
 }
 
-function getToolNameFromKey(key: string): string | null {
-  // Expected fixture key shape:
-  //   <protocol>/<provider>/<kind>/<toolName?>
-  const parts = key.split('/');
-  if (parts.length < 4) return null;
-  return parts.slice(3).join('/') || null;
+function getToolNameFromKey(key: string, event: FixtureEvent): string | null {
+  if (event.v === 2) {
+    for (const base of getToolTraceFixtureBaseKeys(event, event.kind)) {
+      if (!base) continue;
+      const suffix = readToolTraceFixtureKeySuffix(key, base);
+      if (suffix !== null) return suffix;
+    }
+    return null;
+  }
+  return key.split('/').slice(3).join('/');
 }
 
 export function validateNormalizedToolFixturesV2(params: {
@@ -84,7 +92,9 @@ export function validateNormalizedToolFixturesV2(params: {
 
     for (const [eventIndex, ev] of events.entries()) {
       const kind = typeof ev?.kind === 'string' ? ev.kind : null;
-      const protocol = typeof ev?.protocol === 'string' ? ev.protocol : protocolFromFixtureKey(key);
+      const protocol = ev?.v === 2
+        ? getLegacyToolTraceSource(ev)?.protocol ?? ev.source.protocol
+        : typeof ev?.protocol === 'string' ? ev.protocol : protocolFromFixtureKey(key);
       const payload = ev?.payload;
 
       // Important: not all provider tool traces are normalized in Happier's V2 canonical format.
@@ -114,7 +124,7 @@ export function validateNormalizedToolFixturesV2(params: {
           addDiagnostic(key, eventIndex, 'tool-call missing _happier metadata');
           continue;
         }
-        const parsedMeta = ToolHappierMetaV2Schema.safeParse(happier);
+        const parsedMeta = ToolHappierMetaSchema.safeParse(happier);
         if (!parsedMeta.success) {
           addDiagnostic(key, eventIndex, 'tool-call invalid _happier metadata');
           continue;
@@ -137,7 +147,11 @@ export function validateNormalizedToolFixturesV2(params: {
       }
 
       if (kind === 'tool-result' || kind === 'tool-call-result') {
-        const toolNameFromKey = getToolNameFromKey(key);
+        const toolNameFromKey = getToolNameFromKey(key, ev);
+        if (toolNameFromKey === null) {
+          addDiagnostic(key, eventIndex, 'tool-result fixture key does not match trace source and kind');
+          continue;
+        }
         const payloadRecord = asRecord(payload);
         const output = payloadRecord?.output;
         if (!shouldValidateV2Envelope) {
@@ -155,7 +169,7 @@ export function validateNormalizedToolFixturesV2(params: {
           addDiagnostic(key, eventIndex, 'tool-result missing _happier metadata');
           continue;
         }
-        const parsedMeta = ToolHappierMetaV2Schema.safeParse(happier);
+        const parsedMeta = ToolHappierMetaSchema.safeParse(happier);
         if (!parsedMeta.success) {
           addDiagnostic(key, eventIndex, 'tool-result invalid _happier metadata');
           continue;

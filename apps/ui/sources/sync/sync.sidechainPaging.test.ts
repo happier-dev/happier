@@ -1,4 +1,17 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { renderHook } from '@/dev/testkit/hooks/renderHook';
+import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { createTestSessionTranscriptSource, wrapWithSessionTranscriptSource } from '@/dev/testkit/sessionTranscriptSource';
+
+vi.mock('@legendapp/list/react-native', async () => {
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({ resolveState: () => ({ contentLength: 286, scrollLength: 286 }) });
+});
 
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -249,6 +262,56 @@ describe('sync sidechain paging', () => {
         expect(storage.getState().sessionMessages['s1']?.isLoaded ?? false).toBe(false);
     });
 
+    it('reopens a stored side question after its Session arrives and pages by the question’s own id', async () => {
+        const sessionId = 'cold-session';
+        const sidechainId = 'subagent_run_side_question_example';
+        const { sync } = await import('./sync');
+        const { useSessionSidechainMessages } = await import('./domains/state/storage');
+        const { renderHook } = await import('@/dev/testkit');
+        const { createAppSidechainHistoryLoader } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
+        const { readSideQuestionAnswer } = await import('./domains/session/subagents/sideQuestions/sessionSideQuestionActions');
+
+        const cursors = [null, '9', '6'];
+        const paths: Array<string | null> = [];
+        requestMock.mockImplementation((path: string) => {
+            const url = new URL(path, 'https://paging.example.test');
+            const beforeSeq = url.searchParams.get('beforeSeq');
+            expect(url.pathname).toBe(`/v1/sessions/${sessionId}/messages`);
+            expect(url.searchParams.get('scope')).toBe('sidechain');
+            expect(url.searchParams.get('sidechainId')).toBe(sidechainId);
+            expect(url.searchParams.has('afterSeq')).toBe(false);
+            expect(beforeSeq).toBe(cursors[paths.length]);
+            paths.push(beforeSeq);
+            const seq = beforeSeq === null ? 9 : Number(beforeSeq) - 3;
+            return Response.json({
+                messages: [{
+                    id: `answer-${seq}`, seq, localId: null, sidechainId, createdAt: seq, updatedAt: seq,
+                    content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId: 'claude',
+                        data: { type: 'message', message: `Answer ${seq}`, sidechainId } } } },
+                }],
+                hasMore: seq > 3, nextBeforeSeq: seq > 3 ? seq : null, nextAfterSeq: null,
+            });
+        });
+
+        const firstRead = await sync.ensureSidechainMessagesLoaded(sessionId, sidechainId);
+        storage.getState().applySessions([createSession({ sessionId })]);
+        const chat = await renderHook(() => readSideQuestionAnswer(useSessionSidechainMessages(sessionId, sidechainId)));
+        try {
+            await act(async () => { await sync.ensureSidechainMessagesLoaded(sessionId, sidechainId); });
+            expect(chat.getCurrent()).toBe('Answer 9');
+            expect(firstRead).toBe('not_ready');
+            const loadOlder = createAppSidechainHistoryLoader(sessionId, sidechainId);
+            await act(async () => {
+                expect(await loadOlder()).toMatchObject({ loaded: 1, hasMore: true });
+                expect(await loadOlder()).toMatchObject({ loaded: 1, hasMore: false });
+            });
+            expect(chat.getCurrent()?.match(/Answer [369]/g)).toEqual(['Answer 3', 'Answer 6', 'Answer 9']);
+            expect(paths).toEqual(cursors);
+        } finally {
+            await chat.unmount();
+        }
+    });
+
     it('does not refetch sidechain latest page when pagination state is already initialized', async () => {
         requestMock.mockResolvedValue(
             new Response(
@@ -337,6 +400,175 @@ describe('sync sidechain paging', () => {
         expect(requestMock.mock.calls.slice(1).map(([path]) => new URL(path, 'https://paging.example.test').searchParams.get('afterSeq')))
             .toEqual(['3', '4']);
         expect(storage.getState().sessionMessages.s1?.isLoaded ?? false).toBe(false);
+    });
+
+    it.each(['Run transcript', 'cold link'] as const)('reopens an attached Run helper from the %s', async entry => {
+        const { sync } = await import('./sync');
+        const { SESSION_MESSAGES_PAGE_SIZE } = await import('@happier-dev/protocol/sessions/messages/sessionMessagesPageV1');
+        const { projectSidechainMessages } = await import('@happier-dev/session-core/reducer');
+        const { createAppSidechainHistoryLoader } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
+        const { resolveToolTranscriptSidechainId } = await import('@/components/tools/shell/views/resolveToolTranscriptSidechainId');
+        const runId = 'attached-run-chain';
+        const helperId = 'native-helper-chain';
+        const requests: Array<[string | null, string | null]> = [];
+        const row = (seq: number, sidechainId: string, data: object) => ({
+            id: 'm-' + seq, seq, localId: null, sidechainId, createdAt: seq, updatedAt: seq,
+            content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId: 'qwen', data } } },
+        });
+        const helperLaunch = row(1, runId, { type: 'tool-call', callId: 'native-launch', name: 'SubAgent', input: { sidechainId: helperId } });
+        const helperAnswer = row(2, helperId, { type: 'message', message: 'Older helper answer' });
+        const latest = Array.from({ length: SESSION_MESSAGES_PAGE_SIZE }, (_, index) =>
+            row(index + 3, helperId, { type: 'message', message: 'Helper history ' + index }));
+        const helperResult = row(latest.length + 4, runId, {
+            type: 'tool-result', callId: 'native-launch', output: { status: 'completed' },
+        });
+        const runProgress = row(helperResult.seq - 1, runId, { type: 'thinking', text: 'Waiting for the helper' });
+        const page = (messages: readonly object[], nextBeforeSeq: number | null = null, nextAfterSeq: number | null = null) =>
+            Response.json({ messages, nextBeforeSeq, hasMore: nextBeforeSeq !== null || nextAfterSeq !== null, nextAfterSeq });
+        requestMock.mockImplementation((path: string) => {
+            const url = new URL(path, 'https://paging.example.test');
+            if (url.pathname !== '/v1/sessions/s1/messages') return Response.json({}, { status: 404 });
+            const scope = url.searchParams.get('scope');
+            if (scope === 'all' && url.searchParams.get('messageId') === helperLaunch.id) return page([helperLaunch]);
+            if (scope === null || scope === 'main') return page([]);
+            if (scope !== 'sidechain') return Response.json({}, { status: 404 });
+            const id = url.searchParams.get('sidechainId');
+            const before = url.searchParams.get('beforeSeq');
+            const after = url.searchParams.get('afterSeq');
+            if (id === runId && after !== null) {
+                requests.push([id, `after:${after}`]);
+                if (after === String(helperLaunch.seq)) {
+                    return page([runProgress], null, runProgress.seq);
+                }
+                if (after === String(helperResult.seq - 1)) return page([helperResult]);
+                return Response.json({}, { status: 404 });
+            }
+            requests.push([id, before]);
+            if (id === runId && before === null) {
+                return page([
+                    helperLaunch,
+                    runProgress,
+                    helperResult,
+                    row(helperResult.seq + 1, runId, { type: 'message', message: 'Run answer' }),
+                ]);
+            }
+            if (id === helperId && before === null) return page(latest, latest[0].seq);
+            if (id === helperId && before === String(latest[0].seq)) return page([helperAnswer]);
+            return Response.json({}, { status: 404 });
+        });
+        const read = (id: string) => projectSidechainMessages(storage.getState().sessionMessages.s1!.reducerState, id);
+
+        if (entry === 'cold link') {
+            await sync.loadOlderMessages('s1', { routeMessageId: 'server:m-1' });
+        } else {
+            expect(await sync.ensureSidechainMessagesLoaded('s1', runId)).toBe('loaded');
+        }
+        const launch = (storage.getState().sessionMessages.s1?.reducerState
+            ? read(runId)
+            : []).find(message => message.kind === 'tool-call');
+        if (launch?.kind !== 'tool-call') throw new Error('The saved Run did not contain the helper launch');
+        expect(launch.children).toEqual([]);
+
+        const { useMessage, useResolvedSessionMessageRouteId } = await import('@/sync/store/hooks');
+        const { buildMessageRouteId, buildToolCallMessageRouteId } = await import('@happier-dev/session-core/messages');
+        const routeId = buildToolCallMessageRouteId({ toolId: launch.tool.id, fallbackMessageId: buildMessageRouteId(launch) });
+        if (!routeId?.startsWith('server:')) throw new Error('The saved helper launch did not open its committed route');
+        const detail = await renderHook(() => {
+            const messageId = useResolvedSessionMessageRouteId('s1', routeId);
+            return useMessage('s1', messageId ?? routeId, { includeSidechainTool: true });
+        });
+        const openedLaunch = detail.getCurrent();
+        await detail.unmount();
+        expect(openedLaunch).toMatchObject({ id: launch.id, kind: 'tool-call', tool: { state: 'completed' } });
+        if (openedLaunch?.kind !== 'tool-call') throw new Error('The helper detail route did not read the saved launch');
+        const openedId = resolveToolTranscriptSidechainId({ tool: openedLaunch.tool, normalizedToolName: openedLaunch.tool.name });
+        if (openedId === null) throw new Error('The saved helper launch did not open a sidechain');
+        expect(await sync.ensureSidechainMessagesLoaded('s1', openedId)).toBe('loaded');
+        expect(read(openedId)).toHaveLength(SESSION_MESSAGES_PAGE_SIZE);
+        expect(await createAppSidechainHistoryLoader('s1', openedId)()).toEqual({ loaded: 1, hasMore: false, status: 'no_more' });
+
+        expect(requests).toEqual([
+            ...(entry === 'Run transcript'
+                ? [[runId, null]]
+                : [[runId, `after:${helperLaunch.seq}`], [runId, `after:${helperResult.seq - 1}`]]),
+            [helperId, null],
+            [helperId, String(latest[0].seq)],
+        ]);
+        expect(read(openedId)).toHaveLength(SESSION_MESSAGES_PAGE_SIZE + 1);
+        expect(read(openedId).filter(message => message.kind === 'agent-text' && message.text === 'Older helper answer')).toHaveLength(1);
+        expect(read(runId).filter(message => message.kind === 'agent-text').map(message => message.text))
+            .toEqual(entry === 'Run transcript' ? ['Waiting for the helper', 'Run answer'] : ['Waiting for the helper']);
+    });
+
+    it('automatically pages a folded sidechain measured before the opening read publishes its cursor', async () => {
+        const sessionId = 's1';
+        const sidechainId = 'tool_task_1';
+        const { sync } = await import('./sync');
+        const { ChainTranscriptList } = await import('@/components/sessions/transcript/ChainTranscriptList');
+        const { createAppSidechainHistoryLoader } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
+        const { makeToolCall } = await import('@/dev/testkit');
+        const firstPage = createDeferred<Response>();
+        const paths: string[] = [];
+        requestMock.mockImplementation((path: string) => {
+            paths.push(path);
+            if (paths.length === 1) return firstPage.promise;
+            return Response.json({
+                messages: [{
+                    id: 'older-answer', seq: 10, localId: null, sidechainId,
+                    content: plainChildContent(), createdAt: 1, updatedAt: 1,
+                }],
+                hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+            });
+        });
+        const opening = sync.ensureSidechainMessagesLoaded(sessionId, sidechainId);
+        await vi.waitFor(() => expect(paths).toHaveLength(1));
+
+        const loadOlder = vi.fn(createAppSidechainHistoryLoader(sessionId, sidechainId));
+        const source = createTestSessionTranscriptSource({ sessionId, history: { loadOlder } });
+        const screen = await renderScreen(wrapWithSessionTranscriptSource(
+            React.createElement(ChainTranscriptList, {
+                sessionId, datasetKey: sidechainId, metadata: null, loadOlder,
+                interaction: { canSendMessages: false, canApprovePermissions: false },
+                messages: Array.from({ length: 50 }, (_, index) => ({
+                    kind: 'tool-call' as const, id: 'tool-' + index, localId: null, createdAt: index + 20,
+                    tool: makeToolCall({ name: 'Other', createdAt: index + 20 }), children: [],
+                })),
+            }),
+            source,
+        ));
+        try {
+            const list = screen.findByType('LegendList');
+            expect(list.props.data.length).toBeLessThan(50);
+            let host = list.parent;
+            while (host && host.type !== View) host = host.parent;
+            expect(host?.props.onLayout).toBeTypeOf('function');
+            await act(async () => {
+                host!.props.onLayout({ nativeEvent: { layout: { height: 286 } } });
+                list.props.onLoad({ elapsedTimeInMs: 0 });
+            });
+            expect(loadOlder).toHaveBeenCalledTimes(1);
+            expect(paths).toHaveLength(1);
+
+            await act(async () => {
+                firstPage.resolve(Response.json({
+                    messages: [{
+                        id: 'latest', seq: 107, localId: null, sidechainId,
+                        content: plainChildContent(), createdAt: 2, updatedAt: 2,
+                    }],
+                    hasMore: true, nextBeforeSeq: 107, nextAfterSeq: null,
+                }));
+                expect(await opening).toBe('loaded');
+                expect(await loadOlder.mock.results[0]?.value).toEqual({ loaded: 1, hasMore: false, status: 'no_more' });
+            });
+
+            expect(paths.map(path => new URL(path, 'https://paging.example.test').searchParams.get('beforeSeq')))
+                .toEqual([null, '107']);
+            expect(readSidechainRowCount(sessionId, sidechainId)).toBe(2);
+        } finally {
+            firstPage.resolve(Response.json({ messages: [], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null }));
+            await opening;
+            await screen.unmount();
+        }
     });
 
     it('uses nextBeforeSeq from the latest sidechain page as the cursor for older paging', async () => {

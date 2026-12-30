@@ -149,7 +149,7 @@ export function useTranscriptTargetWindowContinuationOwner(params: Readonly<{
                 if (!loadTarget) return;
                 const result = await transcriptSource.history.loadTargetWindow?.(
                     loadTarget,
-                    { direction },
+                    { direction, continuationWindowId: windowId },
                 );
                 if (
                     result?.status === 'retryable_error' &&

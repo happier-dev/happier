@@ -49,6 +49,19 @@ In unreleased 0.3 development source, choose the review's Codex or Claude runner
 model and account. Happier prepares that runner's Provider, Connected Account or
 admitted Machine login once and passes it to DeepSec.
 
+For the Codex harness, [install the OpenAI Codex CLI](/agents/codex) on the
+Machine that runs the review and make `codex` available on its `PATH`.
+
+If OpenAI's safety check blocks a Codex batch, the Review reports that reason and
+includes any available findings from finished batches. Retrying won't lift this.
+Choose Claude, or use an account enrolled in OpenAI’s trusted access program for
+cybersecurity work ([check your account's Daybreak access](https://help.openai.com/en/articles/20001259-daybreak-trusted-access-troubleshooting)).
+
+In 0.3 development, **OpenAI security access** names the program your ChatGPT
+account is enrolled in: Standard, Daybreak Blue or Daybreak Red. The option appears
+when you choose Codex as the review's Agent. It needs a ChatGPT login and does not work with
+an API key.
+
 The **Codex harness with OpenAI Responses** requires a credentialed endpoint
 ending in `/v1` without a query or fragment. The **Claude harness** uses the
 selected runner's Anthropic key or token and endpoint. You can select your
@@ -72,6 +85,9 @@ credentials. Native Machine-login selection still requires its admitted host
 selection to reach the adapter; the absence of a linked account does not grant
 access to the Machine owner's login.
 
+The review runs in its own temporary folder. A `deepsec.config` or `.env` file in
+the repository is not loaded, so its own matchers and keys do not apply here.
+
 In unreleased 0.3 development source, a Claude Provider, a Claude subscription,
 or an explicit Claude Gateway route uses the Claude binary bundled with DeepSec.
 Native Machine-login Runs and Gateway Runs with automatic harness selection check
@@ -79,15 +95,11 @@ which Agent CLI is available on the Machine. Saved DeepSec model configuration
 cannot replace the selected Gateway route with a native local login.
 
 The selected Run model is passed to DeepSec's investigation on Provider,
-Gateway, Connected Account, and admitted Machine-login routes. If you leave
-the model blank with a connected OpenAI API-key account, Codex uses its default.
-Native routes also use the harness's default when the model is blank.
+Gateway, Connected Account, and admitted Machine-login routes. Leave the model blank to use DeepSec's default for the chosen runner. In DeepSec
+2.3.16, that is `gpt-5.5` for Codex and `claude-opus-4-8` for Claude.
 
-The per-engine `thinkingLevel` option selects DeepSec's reasoning effort. Every
-paid DeepSec review requires cost acknowledgement before it starts, including
-small changes and repository audits. Happier does not calculate a dollar
-estimate. `confirmedCostWarning` carries consent for that start, never a saved
-preference. A new review or round asks again.
+The per-engine `thinkingLevel` option selects DeepSec's reasoning effort. Leave it blank for DeepSec's default, `xhigh` in
+2.3.16.
 
 In unreleased 0.3 development source, DeepSec receives the review's instructions,
 including the instructions of the selected Role, as project information for its
@@ -104,18 +116,22 @@ investigation failed. Workflows can record those token counts and any
 provider-reported cost for their admitted Run. The Review result says when
 usage was unavailable.
 
-Repository audits scan and investigate the selected workspace, then export native
-JSON findings into the Run's temporary workspace for normalization. A missing or
-invalid export fails visibly; only an explicit valid empty result establishes
-zero findings. Standard investigation does not produce the direct-review Markdown
+A whole-repository audit can take a long time and incur significant model
+costs. Happier does not calculate a dollar estimate. Repository audits scan
+and investigate the selected workspace, then export native JSON findings into
+the Run's temporary workspace for normalization. Set **Folder**
+to investigate files under a repository-relative folder. **Parallel batches**
+sets how many batches DeepSec investigates at once. Leave it blank to run up to
+five batches at a time. The Review shows the batch number and total reported
+by DeepSec. A missing or invalid export fails visibly. Only a valid empty
+result establishes zero findings. Standard investigation does not produce the direct-review Markdown
 report.
 
 In unreleased 0.3 development source, an interrupted standalone repository
 audit or Review workflow can retry investigation from the reviewer's saved scan.
-The retry runs on the same Machine after you approve the new paid Run. Saved
-audit work stays in private Run storage and is removed when you delete that
-Run's history. A standalone review can start fresh if its saved scan is
-unavailable.
+The retry runs on the same Machine. Deleting
+the Run's history removes its saved scan for Retry. A standalone review can
+start fresh if that scan is unavailable.
 
 DeepSec 2.3.12 receives selected files as a line-separated list and trims each
 entry. Happier refuses filenames containing line breaks or leading or trailing
@@ -136,10 +152,35 @@ chose; deleted files are left out because there is nothing to read.
   must have no uncommitted changes. Changes to other files do not matter.
 
 When one of these does not hold, the review stops before DeepSec starts and says
-what to do. A repository audit reads the whole repository instead of a change.
+what to do. Choose a repository or a folder for a
+repository audit. Choose a change review for a captured comparison.
 
 DeepSec 2.3.12's native `--diff` selects filenames and then reads current root
 files, so that flag alone cannot review arbitrary captured endpoint bytes.
+
+For an audit, **Count** runs the native scan without using model access.
+It counts candidates in the selected folder or repository before applying any
+file limit. If **Only files changed since the last audit** is on, it counts
+only files that still need to be reviewed.
+
+For an audit, set **First N files** to bound how many files from the scan
+DeepSec investigates. Leave it blank to consider every file in the scan. When
+DeepSec has reviewed fewer files, the Review reports how many it covered.
+
+Repository audits can enable **Only files changed since the last audit**.
+This is off by default. DeepSec keeps the previous audit's findings for unchanged
+files for the same Account, repository folder, runner, and model. Unchanged
+files keep their earlier results even if you change the instructions or reasoning
+effort. DeepSec investigates new or modified files and files it skipped or
+could not finish. Deleted files drop out of the results. The Review says how
+many files it carried over, or says that it scanned without earlier results.
+
+Happier saves these records in DeepSec's private plugin storage on the Machine
+after every repository audit, also when this option is off. They stay after
+you delete the Review.
+
+A later round can recognize a DeepSec finding after its wording or line number
+changes when the same rule still points to a unique line of code in the same file.
 
 ## What Happier can drive
 

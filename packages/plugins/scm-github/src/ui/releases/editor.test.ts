@@ -138,6 +138,22 @@ describe('one controlled release editor', () => {
     editor.dispose();
   });
 
+  it.each([false, true])('takes a later file page into the saved draft without touching typed notes (real conflict open: %s)', async conflicted => {
+    const release = createForgeReleaseV1Fixture();
+    const editor = createReleaseEditorV1({ target: { repository: release.repository, repositoryId: release.repositoryId }, initial: release,
+      invoke: async () => { throw new Error('A later file page is a local update'); } });
+    await editor.invoke({ kind: 'setField', field: 'body', value: 'Keep my notes' });
+    const remote = { ...release, body: 'Other writer', updatedAt: '2026-10-24T11:00:00Z' };
+    if (conflicted) editor.receive(remote);
+    const row = { ...release.assets.rows[0]!, assetId: 'later-file', name: 'later.zip' };
+    const assets = { ...release.assets, rows: [...release.assets.rows, row], continuation: null, incomplete: null };
+    editor.receive({ ...release, assets });
+    expect(editor.getSnapshot()).toMatchObject({ dirty: true, fields: { body: 'Keep my notes' }, saved: { assets } });
+    if (!conflicted) expect(editor.getSnapshot()?.conflict).toBeNull();
+    else expect(editor.getSnapshot()?.conflict).toMatchObject({ body: 'Other writer' });
+    editor.dispose();
+  });
+
   it('retains field identity on metadata-only refresh and refuses another repository baseline', () => {
     const release = createForgeReleaseV1Fixture();
     const editor = createReleaseEditorV1({ target: { repository: release.repository, repositoryId: release.repositoryId }, initial: release,

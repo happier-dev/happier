@@ -90,7 +90,9 @@ import type {
   QualifiedConnectedAccountV4Support,
 } from '../qualifiedConnectedAccountV4Support';
 import {
+  hasPendingQualifiedConnectedAccountDeliveries,
   refreshQualifiedConnectedAccount,
+  retryPendingQualifiedConnectedAccountDeliveries,
   QualifiedConnectedAccountRefreshLeaseError,
   QualifiedConnectedAccountRefreshSettlementError,
   type QualifiedConnectedAccountRefreshSettlement,
@@ -215,32 +217,8 @@ type QualifiedConnectedAccountStatusProbeOutcome =
   | Readonly<{ status: 'unavailable'; cause?: QualifiedConnectedAccountStatusProbeFailure }>
   | Readonly<{ status: 'settled'; reconnectRequired: boolean; settleDeferredHealth?: () => Promise<void> }>;
 
-type RuntimeAuthRefreshSelection<TServiceId extends ConnectedServiceId> = Readonly<
-  | { kind: 'profile'; serviceId: TServiceId; profileId: string }
-  | {
-      kind: 'group';
-      serviceId: TServiceId;
-      groupId: string;
-      activeProfileId: string;
-      fallbackProfileId: string;
-      generation: number;
-    }
->;
-
-type CodexChatGptAuthTokensRefreshSelection = RuntimeAuthRefreshSelection<'openai-codex'>;
-type CodexChatGptAuthTokensRefreshResponse = Readonly<{
-  accessToken: string;
-  chatgptAccountId: string | null;
-  chatgptPlanType: string | null;
-  credentialRevision: ConnectedServiceCredentialRevisionV1;
-}>;
-type ClaudeSubscriptionAuthTokensRefreshSelection = RuntimeAuthRefreshSelection<'claude-subscription'>;
-type ClaudeSubscriptionAuthTokensRefreshResponse = Readonly<{
-  accessToken: string;
-  anthropicAccountId: string | null;
-  expiresAt: number | null;
-}>;
 type ConnectedServiceCredentialSourceBase = Readonly<{
+  lastRefreshSuccessAt?: number;
   storageMode: 'plain' | 'sealed';
   record: ConnectedServiceCredentialRecordV1;
   expiresAt: number | null;
@@ -419,6 +397,7 @@ function storedCredentialReplacedRefused(
   source: Readonly<{
     record: ConnectedServiceCredentialRecordV1 | null;
     credentialRevision?: ConnectedServiceCredentialRevisionV1;
+    lastRefreshSuccessAt?: number;
   }>,
   refused: RefusedRuntimeCredential,
 ): boolean {
@@ -426,8 +405,14 @@ function storedCredentialReplacedRefused(
   const fingerprint = normalizeConnectedServiceAccessTokenFingerprint(refused.accessTokenFingerprint);
   // The token itself is exact; a revision also changes when only account details are saved.
   if (fingerprint) return computeConnectedServiceAccessTokenFingerprint(source.record.oauth.accessToken) !== fingerprint;
-  return Boolean(refused.credentialRevision && source.credentialRevision)
-    && refused.credentialRevision !== source.credentialRevision;
+  if (refused.credentialRevision) {
+    return Boolean(source.credentialRevision) && refused.credentialRevision !== source.credentialRevision;
+  }
+  // The qualified projection has no credential update time. Use the successful
+  // renewal recorded by the owner for the stored credential.
+  return refused.refusedAtMs !== undefined
+    && source.lastRefreshSuccessAt !== undefined
+    && source.lastRefreshSuccessAt > refused.refusedAtMs;
 }
 
 
@@ -617,6 +602,7 @@ async function readCredentialForRefresh(params: Readonly<{
   const source = {
     storageMode: resolved.storageMode === 'e2ee' ? 'sealed' : 'plain',
     record: resolved.record,
+    ...(resolved.lastRefreshSuccessAt !== undefined ? { lastRefreshSuccessAt: resolved.lastRefreshSuccessAt } : {}),
     expiresAt:
       typeof resolved.record.expiresAt === 'number'
       && Number.isFinite(resolved.record.expiresAt)
@@ -666,12 +652,6 @@ export class ConnectedServiceRefreshCoordinator {
     basis?: string;
   } & Partial<Pick<QualifiedConnectedAccountProfileV4, 'credentialRevision' | 'configurationRevision'>>>>();
   private readonly bridgeRefreshAttemptByBinding = new Map<string, {
-    kind: 'codex';
-    refreshAttemptId: string;
-    expectedCredentialRevision?: ConnectedServiceCredentialRevisionV1;
-    promise: Promise<CodexChatGptAuthTokensRefreshResponse>;
-    settlement: 'pending' | 'fulfilled' | 'rejected';
-  } | {
     kind: 'runtime_auth';
     refreshAttemptId: string;
     expectedCredentialRevision: ConnectedServiceCredentialRevisionV1;
@@ -693,6 +673,7 @@ export class ConnectedServiceRefreshCoordinator {
     refreshLeaseMs: number;
     /** Existing external status-acquisition policy, independent of inventory invalidation. */
     healthProbeIntervalMs?: number;
+    wakeRefreshLoop?: () => void;
     now: () => number;
     accountSettingsProvider?: () => AccountSettings | Readonly<Record<string, unknown>> | null | undefined;
     processEnv?: NodeJS.ProcessEnv;
@@ -1204,7 +1185,7 @@ export class ConnectedServiceRefreshCoordinator {
         }
         const expiry = typeof expiresAt === 'number' ? expiresAt - this.params.refreshWindowMs : Infinity;
         if (!signal?.aborted) this.scheduledHealthProbeAtByKey.set(key, {
-          ...identity, basis, ...this.scheduledHealthProbeAtByKey.get(key), at: expiry > this.params.now() ? expiry : Infinity,
+          ...identity, basis, ...this.scheduledHealthProbeAtByKey.get(key), at: expiry > now ? expiry : Infinity,
         });
       }
     } };
@@ -1242,7 +1223,33 @@ export class ConnectedServiceRefreshCoordinator {
   }
 
   async tickOnce(options?: Readonly<{ skipQualified?: boolean; signal?: AbortSignal }>): Promise<SingleFlightLoopSchedule> {
-    return await runConnectedServiceRefreshTick({
+    const owner = {
+      token: this.params.credentials.token,
+      ownerId: this.params.ownerIdProvider?.()?.trim() || this.params.machineIdProvider().trim(),
+    };
+    const signal = options?.signal;
+    if (hasPendingQualifiedConnectedAccountDeliveries(owner)) {
+      if (this.params.isAccountRuntimeCurrent && !await this.params.isAccountRuntimeCurrent(signal)) {
+        return { nextAutomaticRunAfterMs: null };
+      }
+      await retryPendingQualifiedConnectedAccountDeliveries({
+        ...owner,
+        signal,
+        canDeliver: account => this.shouldRunQualifiedOperation(account, 'credential_read')
+          && this.shouldRunQualifiedOperation(account, 'refresh_lease')
+          && this.shouldRunQualifiedOperation(account, 'credential_write'),
+        onDelivered: async (account, settlement) => {
+          await this.settleScheduledQualifiedRenewal(account, settlement, signal);
+        },
+        onDeliveryFailed: (account, error) => {
+          logger.warn('[DAEMON RUN] Qualified Connected Account retained credential delivery did not settle', {
+            service: account.service,
+            error: sanitizeConnectedServiceDiagnosticError(error, { redactedValues: [account.accountId] }),
+          });
+        },
+      });
+    }
+    const schedule = await runConnectedServiceRefreshTick({
       now: this.params.now,
       refreshWindowMs: this.params.refreshWindowMs,
       runtimeRegistry: this.runtimeRegistry,
@@ -1256,6 +1263,30 @@ export class ConnectedServiceRefreshCoordinator {
       maybeRefreshBinding: (binding, now, signal) => this.maybeRefreshBinding(binding, now, undefined, signal),
       prepareScheduledQualifiedHealth: (profile, now, signal) => this.prepareScheduledQualifiedHealth(profile, now, signal),
     }, options);
+    if (!hasPendingQualifiedConnectedAccountDeliveries(owner)) return schedule;
+    return {
+      nextAutomaticRunAfterMs: Math.min(schedule.nextAutomaticRunAfterMs ?? Infinity, this.healthProbeIntervalMs),
+    };
+  }
+
+  private async settleScheduledQualifiedRenewal(
+    account: QualifiedConnectedAccountRef,
+    settlement: Extract<QualifiedConnectedAccountRefreshSettlement, { status: 'refreshed' }>,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    // The existing distribution transaction retains custody of a confirmed credential.
+    await this.settleQualifiedConnectedAccountHealth({
+      account,
+      basis: settlement.basis,
+      settledCredentialRevision: settlement.credentialRevision,
+      health: buildCredentialHealthFromPluginRefresh(settlement, this.params.now()),
+    });
+    this.resetQualifiedConnectedAccountHealthBackoff(account);
+    const handOut = this.notifyQualifiedConnectedAccountCredentialUpdated(account, { renewal: {
+      credentialRevision: settlement.credentialRevision,
+      configurationRevision: settlement.basis.credentialConfigurationRevision,
+    } });
+    if (signal?.aborted) await handOut;
   }
 
   private async maybeRefreshScheduledQualifiedAccount(
@@ -1388,20 +1419,7 @@ export class ConnectedServiceRefreshCoordinator {
       });
       settleDeferredHealth = undefined;
       if (settlement.status === 'refreshed') {
-        // The credential CAS committed. Its existing distribution transaction
-        // retains custody even if this loop stops before adoption completes.
-        await this.settleQualifiedConnectedAccountHealth({
-          account: profile.ref,
-          basis: settlement.basis,
-          settledCredentialRevision: settlement.credentialRevision,
-          health: buildCredentialHealthFromPluginRefresh(settlement, this.params.now()),
-        });
-        this.credentialHealthReprobeState.delete(key);
-        const handOut = this.notifyQualifiedConnectedAccountCredentialUpdated(profile.ref, { renewal: {
-          credentialRevision: settlement.credentialRevision,
-          configurationRevision: settlement.basis.credentialConfigurationRevision,
-        } });
-        if (signal?.aborted) await handOut;
+        await this.settleScheduledQualifiedRenewal(profile.ref, settlement, signal);
         return 'expiresAt' in settlement.result ? settlement.result.expiresAt : expiresAt;
       }
       if (settlement.status === 'unchanged') {
@@ -1725,7 +1743,7 @@ export class ConnectedServiceRefreshCoordinator {
     expectedCredentialRevision: ConnectedServiceCredentialRevisionV1;
     signal?: AbortSignal;
   }>): Promise<Readonly<{
-    status: 'enriched' | 'unchanged' | 'unavailable';
+    status: 'enriched' | 'unchanged' | 'reconnect_required' | 'unavailable';
     credentialRevision?: ConnectedServiceCredentialRevisionV1;
     diagnostic?: Readonly<{ code: string; message?: string }>;
   }>> {
@@ -1785,6 +1803,10 @@ export class ConnectedServiceRefreshCoordinator {
           }),
         } : {}),
       });
+      if (settlement.status === 'not_connected' && settlement.result.status === 'reconnectRequired') {
+        return { status: 'reconnect_required',
+          ...(settlement.result.diagnostic ? { diagnostic: settlement.result.diagnostic } : {}) };
+      }
       return { status: 'unavailable' };
     } catch (error) {
       input.signal?.throwIfAborted();
@@ -2101,282 +2123,6 @@ export class ConnectedServiceRefreshCoordinator {
       && canonical.activeProfileId !== input.binding.profileId;
   }
 
-  async refreshOpenAiCodexChatGptTokensForBridge(input: Readonly<{
-    refreshAttemptId: string;
-    selection: CodexChatGptAuthTokensRefreshSelection;
-    chatgptPlanType: string | null;
-    forceRefresh?: boolean;
-    failingAccessTokenFingerprint?: string | null;
-    expectedCredentialRevision: ConnectedServiceCredentialRevisionV1;
-  }>): Promise<CodexChatGptAuthTokensRefreshResponse> {
-    await this.assertAccountRuntimeCurrent();
-    const profileId = input.selection.kind === 'profile'
-      ? input.selection.profileId
-      : input.selection.activeProfileId;
-    const binding: BoundProfile = { serviceId: 'openai-codex', profileId };
-    const key = bindingKey(binding);
-    const refreshAttemptId = input.refreshAttemptId.trim();
-    if (!refreshAttemptId) {
-      throw new Error('connected_service_refresh_attempt_identity_unavailable');
-    }
-    const candidate = this.bridgeRefreshAttemptByBinding.get(key);
-    const existing = candidate?.kind === 'codex' ? candidate : undefined;
-    if (existing) {
-      if (existing.refreshAttemptId === refreshAttemptId
-        && existing.expectedCredentialRevision !== input.expectedCredentialRevision) {
-        throw new Error('connected_service_refresh_attempt_identity_conflict');
-      }
-      if (existing.expectedCredentialRevision === input.expectedCredentialRevision) {
-        if (existing.settlement === 'rejected' && existing.refreshAttemptId !== refreshAttemptId) {
-          this.bridgeRefreshAttemptByBinding.delete(key);
-          return await this.refreshOpenAiCodexChatGptTokensForBridge(input);
-        }
-        return await this.runCurrentAccountOperation(() => existing.promise, true);
-      }
-      // A different revision is not inherently newer. Fence the caller against current
-      // authoritative storage before it is allowed to wait on, replace, or delete the retained
-      // settlement. This prevents delayed rev1 replay from evicting a pending/fulfilled rev3 owner.
-    const currentSource = await this.readCredentialForRefresh({
-        api: this.params.api,
-        credentials: this.params.credentials,
-        binding,
-      });
-      if (!currentSource || currentSource.credentialRevision !== input.expectedCredentialRevision) {
-        throw new Error('connected_service_credential_revision_mismatch');
-      }
-      await existing.promise.catch(() => undefined);
-      if (this.bridgeRefreshAttemptByBinding.get(key) === existing) {
-        this.bridgeRefreshAttemptByBinding.delete(key);
-      }
-      return await this.refreshOpenAiCodexChatGptTokensForBridge(input);
-    }
-    const promise = this.performOpenAiCodexChatGptTokensBridgeRefresh(input, binding);
-    const attempt: {
-      kind: 'codex';
-      refreshAttemptId: string;
-      expectedCredentialRevision: ConnectedServiceCredentialRevisionV1;
-      promise: Promise<CodexChatGptAuthTokensRefreshResponse>;
-      settlement: 'pending' | 'fulfilled' | 'rejected';
-    } = {
-      kind: 'codex',
-      refreshAttemptId,
-      expectedCredentialRevision: input.expectedCredentialRevision,
-      promise,
-      settlement: 'pending',
-    };
-    this.bridgeRefreshAttemptByBinding.set(key, attempt);
-    void promise.then(
-      () => {
-        attempt.settlement = 'fulfilled';
-      },
-      () => {
-        attempt.settlement = 'rejected';
-      },
-    );
-    const result = await promise;
-    await this.assertAccountRuntimeCurrent();
-    return result;
-  }
-
-  private async performOpenAiCodexChatGptTokensBridgeRefresh(
-    input: Readonly<{
-      refreshAttemptId: string;
-      selection: CodexChatGptAuthTokensRefreshSelection;
-      chatgptPlanType: string | null;
-      forceRefresh?: boolean;
-      failingAccessTokenFingerprint?: string | null;
-      expectedCredentialRevision: ConnectedServiceCredentialRevisionV1;
-    }>,
-    binding: BoundProfile,
-  ): Promise<CodexChatGptAuthTokensRefreshResponse> {
-
-    // F6 conditional refresh: when not forced, return the CURRENT access token if it is OAuth and not
-    // within the refresh window of expiry — NO provider call, NO lease, NO rotation. The single-use
-    // OAuth refresh token is rotated only near-expiry or when runtime auth forces a 401 retry.
-    const currentSource = await this.readCredentialForRefresh({
-      api: this.params.api,
-      credentials: this.params.credentials,
-      binding,
-    });
-    const current = currentSource?.record.kind === 'oauth' ? currentSource.record : null;
-    if (!currentSource || currentSource.revisionSemantics !== 'revisioned' || (
-      input.expectedCredentialRevision !== undefined
-      && currentSource.credentialRevision !== input.expectedCredentialRevision
-    )) {
-      throw new Error('connected_service_credential_revision_mismatch');
-    }
-    if (current) {
-      if (input.forceRefresh !== true && this.isOauthRecordStillValidForBridge(current)) {
-    const settledCurrentSource = await this.readCredentialForRefresh({
-          api: this.params.api,
-          credentials: this.params.credentials,
-          binding,
-        });
-        if (
-          !settledCurrentSource
-          || settledCurrentSource.credentialRevision !== currentSource.credentialRevision
-          || settledCurrentSource.record.kind !== 'oauth'
-          || settledCurrentSource.record.oauth.accessToken !== current.oauth.accessToken
-        ) {
-          throw new Error('connected_service_credential_revision_mismatch');
-        }
-        return {
-          accessToken: current.oauth.accessToken,
-          chatgptAccountId: current.oauth.providerAccountId,
-          chatgptPlanType: input.chatgptPlanType,
-          credentialRevision: currentSource.credentialRevision,
-        };
-      }
-      const forcedAdoptDecision = resolveForcedRefreshFreshnessDecision({
-        force: input.forceRefresh === true,
-        currentTokenAdoptable: this.isOauthRecordAdoptableForForcedBridgeRefresh(current),
-        currentDiffersFromFailingToken: (() => {
-          const failing = normalizeConnectedServiceAccessTokenFingerprint(input.failingAccessTokenFingerprint);
-          return Boolean(
-            failing
-            && computeConnectedServiceAccessTokenFingerprint(current.oauth.accessToken) !== failing,
-          );
-        })(),
-      });
-      if (forcedAdoptDecision.kind === 'adopt_current') {
-    const settledCurrentSource = await this.readCredentialForRefresh({
-          api: this.params.api,
-          credentials: this.params.credentials,
-          binding,
-        });
-        if (
-          !settledCurrentSource
-          || settledCurrentSource.credentialRevision !== currentSource.credentialRevision
-          || settledCurrentSource.record.kind !== 'oauth'
-          || settledCurrentSource.record.oauth.accessToken !== current.oauth.accessToken
-        ) {
-          throw new Error('connected_service_credential_revision_mismatch');
-        }
-        return {
-          accessToken: current.oauth.accessToken,
-          chatgptAccountId: current.oauth.providerAccountId,
-          chatgptPlanType: input.chatgptPlanType,
-          credentialRevision: currentSource.credentialRevision,
-        };
-      }
-    }
-
-    const result = await this.refreshOauthBinding(
-      binding,
-      this.params.now(),
-      {
-        force: true,
-        reason: 'provider_auth_bridge',
-        expectedCredentialRevision: input.expectedCredentialRevision,
-      },
-    );
-    if (result.status !== 'refreshed' || result.credential?.kind !== 'oauth') {
-      throw new ConnectedServiceCredentialRefreshError(result.diagnostic);
-    }
-    // Distribution happens BY CONSTRUCTION on the 'refreshed' completion path (RR-1).
-
-    const persistedSource = await this.readCredentialForRefresh({
-      api: this.params.api,
-      credentials: this.params.credentials,
-      binding,
-    });
-    if (
-      !persistedSource
-      || persistedSource.revisionSemantics !== 'revisioned'
-      || persistedSource.record.kind !== 'oauth'
-      || persistedSource.record.oauth.accessToken !== result.credential.oauth.accessToken
-    ) {
-      throw new Error('connected_service_credential_revision_settlement_unavailable');
-    }
-    return {
-      accessToken: persistedSource.record.oauth.accessToken,
-      chatgptAccountId: persistedSource.record.oauth.providerAccountId,
-      chatgptPlanType: input.chatgptPlanType,
-      credentialRevision: persistedSource.credentialRevision,
-    };
-  }
-
-  async refreshClaudeSubscriptionTokensForBridge(input: Readonly<{
-    selection: ClaudeSubscriptionAuthTokensRefreshSelection;
-    forceRefresh?: boolean;
-    shouldAdoptCurrentAccessToken?: (accessToken: string) => boolean;
-    expectedCredentialRevision: ConnectedServiceCredentialRevisionV1;
-  }>): Promise<ClaudeSubscriptionAuthTokensRefreshResponse> {
-    const profileId = input.selection.kind === 'group'
-      ? input.selection.activeProfileId
-      : input.selection.profileId;
-    const binding: BoundProfile = { serviceId: 'claude-subscription', profileId };
-
-    // Read the current credential to branch on kind. Setup-tokens (kind:'token') are non-rotating and
-    // returned as-is; OAuth (kind:'oauth') is refreshed through the canonical single-flight refresher so
-    // the daemon stays the sole refresher and the rotated refresh token is persisted ONLY in the store.
-    const currentSource = await this.readCredentialForRefresh({
-      credentials: this.params.credentials,
-      api: this.params.api,
-      binding,
-    });
-    if (!currentSource || currentSource.credentialRevision !== input.expectedCredentialRevision) {
-      throw new Error('connected_service_credential_revision_mismatch');
-    }
-    const current = currentSource.record;
-    if (current.serviceId !== 'claude-subscription') {
-      throw new Error('connected_service_claude_subscription_refresh_unavailable');
-    }
-
-    if (current.kind === 'token') {
-      return {
-        accessToken: current.token.token,
-        anthropicAccountId: current.token.providerAccountId,
-        expiresAt: null,
-      };
-    }
-
-    // F6 conditional refresh: when not forced, return the CURRENT OAuth access token if it is not within
-    // the refresh window of expiry — NO provider call, NO lease, NO rotation. The single-use refresh
-    // token is rotated only near-expiry or when runtime auth forces a 401 retry.
-    if (input.forceRefresh !== true && this.isOauthRecordStillValidForBridge(current)) {
-      return {
-        accessToken: current.oauth.accessToken,
-        anthropicAccountId: current.oauth.providerAccountId,
-        expiresAt: current.expiresAt ?? null,
-      };
-    }
-
-    // Adopt-fresh-first (CLOSE-18): on a forced (reactive) refresh, adopt the current store token
-    // instead of burning the refresh token whenever it is still usable AND differs from the failing
-    // token. Keyed on the failing-token comparison via the canonical decision owner — NOT the
-    // refresh-expiry window — so a store token that already rotated (even if now near, but not past,
-    // expiry) is adopted instead of triggering another rotation.
-    const forcedAdoptDecision = resolveForcedRefreshFreshnessDecision({
-      force: input.forceRefresh === true,
-      currentTokenAdoptable: this.isOauthRecordAdoptableForForcedBridgeRefresh(current),
-      currentDiffersFromFailingToken: input.shouldAdoptCurrentAccessToken?.(current.oauth.accessToken) ?? false,
-    });
-    if (forcedAdoptDecision.kind === 'adopt_current') {
-      return {
-        accessToken: current.oauth.accessToken,
-        anthropicAccountId: current.oauth.providerAccountId,
-        expiresAt: current.expiresAt ?? null,
-      };
-    }
-
-    const result = await this.refreshOauthBinding(
-      binding,
-      this.params.now(),
-      { force: true, reason: 'provider_auth_bridge' },
-    );
-    if (result.status !== 'refreshed' || result.credential?.kind !== 'oauth') {
-      throw new ConnectedServiceCredentialRefreshError(result.diagnostic);
-    }
-    // Distribution happens BY CONSTRUCTION on the 'refreshed' completion path (RR-1).
-
-    return {
-      accessToken: result.credential.oauth.accessToken,
-      anthropicAccountId: result.credential.oauth.providerAccountId,
-      expiresAt: result.credential.expiresAt ?? null,
-    };
-  }
-
   /**
    * F6 helper: true when an OAuth credential's access token is still valid for the bridge (a finite
    * expiry strictly outside the refresh window). Mirrors the `force:false` not-needed gate in
@@ -2604,6 +2350,7 @@ export class ConnectedServiceRefreshCoordinator {
     const readCredential = this.params.qualifiedConnectedAccountRuntime?.readCredential;
     const completion = refreshQualifiedConnectedAccount({
       ...input,
+      onCredentialDeliveryDeferred: this.params.wakeRefreshLoop,
       ...(readCredential ? { readCredential } : {}),
       ...(acquireRefreshLease ? {
         acquireRefreshLease: async (request: Parameters<typeof acquireRefreshLease>[0]) => {
@@ -3293,6 +3040,9 @@ export class ConnectedServiceRefreshCoordinator {
     result: ConnectedServiceCredentialRefreshResult, signal?: AbortSignal,
   ): Promise<ConnectedServiceCredentialRefreshResult> {
     signal?.throwIfAborted();
+    // Capture renewal before distribution so a refusal of the distributed
+    // credential cannot be mistaken for a refusal of its predecessor.
+    const settledAt = this.params.now();
     let finalizedResult = result;
     if (result.status === 'refreshed') {
       this.resetCredentialHealthReprobe(binding);
@@ -3325,7 +3075,7 @@ export class ConnectedServiceRefreshCoordinator {
     ) {
       this.armCredentialHealthReprobeBackoff(binding);
     }
-    if (await this.persistCredentialHealthForRefreshResult(finalizedResult, signal)) {
+    if (await this.persistCredentialHealthForRefreshResult(finalizedResult, settledAt, signal)) {
       await this.notifyCredentialHealthForRefreshResult(finalizedResult, signal);
     }
     return finalizedResult;
@@ -3382,7 +3132,7 @@ export class ConnectedServiceRefreshCoordinator {
 
   /** Whether the stored health now holds a refusal the person has not been told about. */
   private async persistCredentialHealthForRefreshResult(
-    result: ConnectedServiceCredentialRefreshResult, signal?: AbortSignal,
+    result: ConnectedServiceCredentialRefreshResult, settledAt: number, signal?: AbortSignal,
   ): Promise<boolean> {
     signal?.throwIfAborted();
     if (result.status !== 'refreshed' && result.status !== 'refresh_failed') return false;
@@ -3396,7 +3146,7 @@ export class ConnectedServiceRefreshCoordinator {
       return false;
     }
     const diagnostic = result.diagnostic;
-    const now = this.params.now();
+    const now = result.status === 'refreshed' ? settledAt : this.params.now();
     const health = result.status === 'refreshed'
       ? {
         v: 1,
@@ -3441,6 +3191,7 @@ export class ConnectedServiceRefreshCoordinator {
   }
 
   async handleExternalCredentialUpdate(input: Readonly<{
+    signal?: AbortSignal;
     serviceId: ConnectedAccountServiceKey;
     profileId: string;
     credentialPresence: Extract<
@@ -3449,7 +3200,7 @@ export class ConnectedServiceRefreshCoordinator {
     >;
     executionAuthority: ConnectedServiceExecutionAuthorityV1;
   }>): Promise<void> {
-    await this.assertAccountRuntimeCurrent();
+    await this.assertAccountRuntimeCurrent(input.signal);
     const profileId = String(input.profileId ?? '').trim();
     if (!profileId) return;
     const legacyIngress = ConnectedServiceIdSchema.safeParse(input.serviceId);
@@ -3463,18 +3214,33 @@ export class ConnectedServiceRefreshCoordinator {
       && target.activeBindings.find((active) => active.serviceId === candidate.serviceId
         && active.profileId === candidate.profileId)?.credentialRevision !== input.credentialPresence.credentialRevision));
     if (changedTargets.length === 0) return;
-    const affectedTargets = legacyServiceId
-      ? (await this.rematerializeTargetsForBindingDetailed({ serviceId: legacyServiceId, profileId }, undefined, changedTargets)).rematerializedTargets
-      : changedTargets;
-    if (affectedTargets.length === 0) return;
-    // Repeated by its caller until every Session has the credential.
-    throwFirstFailedApplication(await this.runCurrentAccountOperation(async () => this.params.onAuthUpdated?.({
-      binding,
-      affectedTargets,
-      trigger: 'reconnect_propagation',
-      credentialPresence: input.credentialPresence,
-      executionAuthority: input.executionAuthority,
-    })));
+    const rematerialization = legacyServiceId
+      ? await this.rematerializeTargetsForBindingDetailed({ serviceId: legacyServiceId, profileId }, input.signal, changedTargets)
+      : null;
+    input.signal?.throwIfAborted();
+    const affectedTargets = rematerialization?.rematerializedTargets ?? changedTargets;
+    if (affectedTargets.length > 0) {
+      throwFirstFailedApplication(await this.runCurrentAccountOperation(async () => this.params.onAuthUpdated?.({
+        ...(input.signal ? { signal: input.signal } : {}),
+        binding,
+        affectedTargets,
+        trigger: 'reconnect_propagation',
+        credentialPresence: input.credentialPresence,
+        executionAuthority: input.executionAuthority,
+      }), false, input.signal));
+    }
+    for (const failure of rematerialization?.failedTargets ?? []) {
+      const classification = classifyConnectedServiceMaterializationDiagnosticForCredentialRefresh(failure.diagnostic);
+      if (isReauthRequiredFailure(classification.category)) continue;
+      throw new ConnectedServiceCredentialRefreshError(buildRefreshDiagnostic({
+        binding: failure.binding,
+        reason: 'runtime_auth_failure',
+        status: 'refresh_failed',
+        ...classification,
+        now: this.params.now(),
+        refreshWindowMs: this.params.refreshWindowMs,
+      }));
+    }
   }
 
   private async rematerializeTargetsForBindingAfterRefresh(binding: BoundProfile, signal?: AbortSignal): Promise<RematerializedTargetsResult> {
@@ -3550,7 +3316,8 @@ export class ConnectedServiceRefreshCoordinator {
     const failed: RematerializedTargetFailure[] = [];
     for (const rawTarget of affected) {
       const target = await this.canonicalizeTargetSelectionsForRefresh(rawTarget, signal);
-      if (!target) {
+      if (target === null) continue;
+      if (target === undefined) {
         failed.push({
           target: rawTarget,
           binding,
@@ -3959,51 +3726,44 @@ export class ConnectedServiceRefreshCoordinator {
   private async refreshCanonicalGroupStateForRefresh(
     input: Readonly<{ serviceId: ConnectedServiceId; groupId: string }>,
     signal?: AbortSignal,
-  ): Promise<CanonicalGroupStateForRefresh | null> {
+  ): Promise<CanonicalGroupStateForRefresh | null | undefined> {
     signal?.throwIfAborted();
-    let group: CanonicalGroupStateForRefresh | null = null;
     const runtime = this.params.qualifiedConnectedAccountRuntime;
     const service =
       resolveFirstPartyQualifiedConnectedAccountServiceForLegacyServiceInput(
         input.serviceId,
       );
+    if (!runtime || runtime.resolvePeerClass() !== 'advertised_v4' || !runtime.readGroup || !service) return undefined;
     try {
+      const value = await runtime.readGroup({ ...(signal ? { signal } : {}), service, groupId: input.groupId });
+      signal?.throwIfAborted();
+      if (value === null) return null;
       if (
-        runtime
-        && runtime.resolvePeerClass() === 'advertised_v4'
-        && runtime.readGroup
-        && service
+        !value
+        || value.ref.groupId !== input.groupId
+        || value.ref.service.pluginId !== service.pluginId
+        || value.ref.service.localId !== service.localId
       ) {
-        const value = await runtime.readGroup({ ...(signal ? { signal } : {}),
-          service,
-          groupId: input.groupId,
-        });
-        if (
-          value
-          && value.ref.groupId === input.groupId
-          && value.ref.service.pluginId === service.pluginId
-          && value.ref.service.localId === service.localId
-        ) {
-          const activeConnectedAccountId = value.activeConnectedAccountId;
-          group = activeConnectedAccountId && value.members.some(member =>
-            isOwnedQualifiedConnectedAccountGroupMemberV4(member)
-            && member.connectedAccountId === activeConnectedAccountId
-            && member.enabled)
-            ? { activeProfileId: activeConnectedAccountId, generation: value.generation }
-            : null;
-        }
+        return undefined;
       }
+      const activeConnectedAccountId = value.activeConnectedAccountId;
+      return activeConnectedAccountId && value.members.some(member =>
+        isOwnedQualifiedConnectedAccountGroupMemberV4(member)
+        && member.connectedAccountId === activeConnectedAccountId
+        && member.enabled)
+        ? { activeProfileId: activeConnectedAccountId, generation: value.generation }
+        : null;
     } catch {
       signal?.throwIfAborted();
-      group = null;
+      return undefined;
     }
-    return group;
   }
 
+  /** Null skips a group with no applicable active profile. Undefined leaves unreadable state unsettled. */
   private async canonicalizeTargetSelectionsForRefresh(
     target: SpawnTarget,
     signal?: AbortSignal,
-  ): Promise<SpawnTarget | null> {
+  ): Promise<SpawnTarget | null | undefined> {
     signal?.throwIfAborted();
     if (!target.childSelectionsByServiceId || target.childSelectionsByServiceId.size === 0) {
       return target;
@@ -4019,9 +3779,10 @@ export class ConnectedServiceRefreshCoordinator {
       }
       const legacyServiceId =
         resolveFirstPartyLegacyConnectedServiceIdForQualifiedServiceKey(serviceId);
-      if (!legacyServiceId) return null;
+      if (!legacyServiceId) return undefined;
       const groupIdentity = { serviceId: legacyServiceId, groupId: selection.groupId };
       const canonical = await this.refreshCanonicalGroupStateForRefresh(groupIdentity, signal);
+      if (canonical === undefined) return undefined;
       if (!canonical?.activeProfileId) return null;
       const canonicalActiveProfileId = canonical.activeProfileId;
 

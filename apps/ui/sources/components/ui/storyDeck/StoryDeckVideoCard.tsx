@@ -18,7 +18,7 @@ import {
     resolveStoryDeckPosterImageSources,
     resolveStoryDeckVideoMediaForSurface,
 } from './StoryDeckMediaSources';
-import type { StoryDeckCardLayout } from './storyDeckPresentation';
+import { resolveStoryDeckCardTitleKey, type StoryDeckCardLayout } from './storyDeckPresentation';
 import {
     STORY_DECK_WIDE_CONTENT_BOTTOM_PADDING,
     STORY_DECK_WIDE_CONTENT_HORIZONTAL_PADDING,
@@ -120,7 +120,7 @@ export function StoryDeckVideoCard(props: StoryDeckVideoCardProps) {
     const reducedMotion = useReducedMotionPreference();
     const [measuredWidth, setMeasuredWidth] = React.useState<number | null>(null);
     const isWide = props.layout === 'wide';
-    const titleKey = isWide && props.card.wideTitleKey ? props.card.wideTitleKey : props.card.titleKey;
+    const titleKey = resolveStoryDeckCardTitleKey(props.card, props.layout);
     const media = React.useMemo(
         () => resolveStoryDeckVideoMediaForSurface(props.card.media, props.mediaSurface),
         [props.card.media, props.mediaSurface],

@@ -30,6 +30,7 @@ export async function executeExternalSessionFollowPolicySetAction(
         const persisted = await loadPersistedLinkedExternalSession({
             credentials,
             sessionId: admitted.sessionId,
+            follow: true,
             ...(parsed.success ? {
                 machineId: parsed.data.machineId,
                 expectedIdentity: {
@@ -54,7 +55,9 @@ export async function executeExternalSessionFollowPolicySetAction(
             agentId: persisted.session.agentId,
             remoteSessionId: persisted.session.remoteSessionId,
             source: persisted.session.source,
-            ...admitted,
+            ...(persisted.session.recordedNativeSource
+                ? { sessionId: admitted.sessionId, enabled: admitted.enabled }
+                : admitted),
         };
         const updatedAtMs = Date.now();
         const followInventory = getExternalSessionFollowInventory(credentials, persisted.session.machineId);
@@ -128,33 +131,34 @@ export async function executeExternalSessionFollowPolicySetAction(
             if (persistError) return persistError;
             const reconcileError = await reconcilePassiveFollow(archived
                 ? { state: 'archived', backgroundFollow: request.enabled }
-                : { state: 'disabled' });
+                : { state: 'disabled', linkGeneration: persisted.session.linkGeneration });
             return reconcileError ?? successResponse();
         }
 
-        let validatedSource: Awaited<
-            ReturnType<typeof validateExternalMachineSource>
-        >;
-        try {
-            validatedSource = await validateExternalMachineSource({
-                agentId: request.agentId,
-                source: request.source,
-                env: process.env,
-            });
-        } catch (error) {
-            const typedFailure = mapExternalSessionCorridorFailureToExternalSessionsError(error);
-            if (typedFailure) return typedFailure satisfies ExternalSessionFollowPolicySetResponse;
-            return internalErrorResponse(
-                'external_session_follow_policy_set.validate_source',
-                error,
-                'follow_policy_set_failed',
-            ) satisfies ExternalSessionFollowPolicySetResponse;
-        }
-        if (!validatedSource.ok) {
-            return externalSessionsError(
-                validatedSource.errorCode ?? 'invalid_request',
-                validatedSource.error,
-            ) satisfies ExternalSessionFollowPolicySetResponse;
+        let source = persisted.session.source;
+        if (!persisted.session.recordedNativeSource) {
+            try {
+                const validatedSource = await validateExternalMachineSource({
+                    agentId: request.agentId,
+                    source: request.source,
+                    env: process.env,
+                });
+                if (!validatedSource.ok) {
+                    return externalSessionsError(
+                        validatedSource.errorCode ?? 'invalid_request',
+                        validatedSource.error,
+                    ) satisfies ExternalSessionFollowPolicySetResponse;
+                }
+                source = validatedSource.source;
+            } catch (error) {
+                const typedFailure = mapExternalSessionCorridorFailureToExternalSessionsError(error);
+                if (typedFailure) return typedFailure satisfies ExternalSessionFollowPolicySetResponse;
+                return internalErrorResponse(
+                    'external_session_follow_policy_set.validate_source',
+                    error,
+                    'follow_policy_set_failed',
+                ) satisfies ExternalSessionFollowPolicySetResponse;
+            }
         }
         const loaded = await loadLinkedExternalSessionFromRaw({
             credentials,
@@ -162,12 +166,14 @@ export async function executeExternalSessionFollowPolicySetAction(
             accountEncryptionMode: persisted.session.accountEncryptionMode,
             persistedSession: persisted.session,
             machineId: request.machineId,
-            expectedIdentity: {
-                agentId: request.agentId,
-                machineId: request.machineId,
-                remoteSessionId: request.remoteSessionId,
-                source: validatedSource.source,
-            },
+            ...(persisted.session.recordedNativeSource ? {} : {
+                expectedIdentity: {
+                    agentId: request.agentId,
+                    machineId: request.machineId,
+                    remoteSessionId: request.remoteSessionId,
+                    source,
+                },
+            }),
         });
         if (!loaded.ok) {
             return externalSessionsError(
@@ -179,6 +185,7 @@ export async function executeExternalSessionFollowPolicySetAction(
             await resolveOccurrenceBoundExternalSessionFollowSurface(
                 loaded.session.agentId,
                 loaded.session.linkGeneration,
+                loaded.session.recordedNativeSource,
             );
         const { providerOps, resource } = surface;
         const observation = await resolveExternalSessionObservationLinkInput({

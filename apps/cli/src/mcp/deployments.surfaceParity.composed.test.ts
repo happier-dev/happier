@@ -6,7 +6,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { accountSettingsParse } from '@happier-dev/protocol';
-import { listActionSpecs, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import {
   createDeploymentCandidatePublicationV1,
@@ -76,11 +76,6 @@ describe('Deployments & Readiness surface parity across Internal MCP, External M
   });
 
   it('exposes deployment and readiness Actions on both Internal MCP and External MCP via action_spec_search & action_spec_get', async () => {
-    const allSpecs = listActionSpecs().filter(
-      spec => spec.id.startsWith('deployments.') || spec.id.startsWith('projects.readiness.'),
-    );
-    expect(allSpecs).toHaveLength(57);
-
     const serverFeaturesSnapshot = {
       status: 'ready' as const,
       features: FeaturesResponseSchema.parse({

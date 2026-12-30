@@ -1,0 +1,80 @@
+import type { ReviewTryItReportV1, ReviewTryItStepResultV1, ReviewTryItVerdictV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
+
+/** `from`: when the step began, where it isn't right before its result. */
+type Tried = Readonly<{ title: string; at: number; from?: number; verdict?: ReviewTryItVerdictV1; expected?: string; observed?: string; reason?: string }>;
+type Expectation = Readonly<{ id: string; title: string; steps: readonly Tried[] }>;
+
+const RENAME: Expectation = { id: 'rename', title: 'Renaming keeps the filter’s results', steps: [
+  { title: 'Open “Big dining”', at: 53, from: 48, expected: 'Its 6 transactions', observed: '6 transactions, with both filter chips' },
+  { title: 'Click Rename in its menu', at: 62, expected: 'The name turns into a field', observed: 'The name turns into a field' },
+  { title: 'Type “Dinners out”', at: 70, expected: 'The field takes the new name', observed: 'The field takes the new name' },
+  { title: 'Press Enter', at: 124, from: 108, verdict: 'failed', expected: 'The renamed filter still shows its 6 transactions', observed: 'All 1,284 transactions. Both filter chips are gone.' },
+  { title: 'Reload the page', at: 132, verdict: 'failed', expected: 'Still 6 transactions', observed: 'Still all 1,284' },
+] };
+const RENAME_WORKS: Expectation = { ...RENAME, steps: RENAME.steps.map(({ verdict: _verdict, ...step }, index) =>
+  index === 3 ? { ...step, observed: '6 transactions, with both filter chips' } : index === 4 ? { ...step, observed: 'Still 6 transactions' } : step) };
+const SAVE: Expectation = { id: 'save', title: 'Saving a filter shows it in the sidebar', steps: [
+  { title: 'Open Transactions', at: 6, observed: 'All 1,284 transactions' },
+  { title: 'Add two filters', at: 11, observed: '6 matches' },
+  { title: 'Press Save filter', at: 24, from: 16, observed: 'A name field opens' },
+  { title: 'Type “Big dining” and save', at: 36, from: 26, observed: '“Big dining” is listed with its 6 transactions' },
+] };
+const DELETE: Expectation = { id: 'delete', title: 'Deleting asks for confirmation', steps: [
+  { title: 'Click Delete in its menu', at: 145, from: 136, observed: 'A dialog names the filter' },
+  { title: 'Press Cancel', at: 149, observed: 'The filter is still there' },
+] };
+const PHONE: Expectation = { id: 'narrow', title: 'Works at 375 px', steps: [
+  { title: 'Make the window 375 px wide', at: 166, from: 154, observed: 'The sidebar becomes a menu' },
+  { title: 'Open the saved filter', at: 172, observed: '6 transactions, one per row' },
+] };
+const SHARE: Expectation = { id: 'share', title: 'Shared filters show for teammates', steps: [
+  { title: 'Share “Dinners out” with Mika', at: 166, from: 154, observed: 'Mika is listed' },
+  { title: 'Sign in as Mika', at: 172, verdict: 'could_not_do', expected: 'Mika sees “Dinners out” in her sidebar', reason: 'There is no sign-in for Mika, so it stopped here.' },
+] };
+const EXPORT: Expectation = { id: 'export', title: 'The export keeps the filter', steps: [
+  { title: 'Export as CSV', at: 0, verdict: 'not_run', reason: 'It needs Mika’s sign-in first.' },
+] };
+
+/** A tester's report on the Ledger app's saved filters (QA lab `report`): the story the specimen and the tests share. */
+export function buildReviewTryItReportFixture(options: Readonly<{
+  story?: 'failed' | 'passed' | 'blocked';
+  recording?: 'complete' | 'partial' | 'unavailable';
+  /** Another place the same steps were tried on, where everything worked. */
+  phone?: boolean;
+  recordingId?: string;
+  /** The steps the Browser checked; every other step is then only the tester's word. Absent as in an older report. */
+  checked?: readonly string[];
+}> = {}): ReviewTryItReportV1 {
+  const { checked, story = 'failed', recording = 'complete', recordingId = 'recording-1' } = options;
+  const expectations = story === 'passed' ? [SAVE, RENAME_WORKS, DELETE, PHONE]
+    : story === 'blocked' ? [SAVE, RENAME, DELETE, SHARE, EXPORT] : [SAVE, RENAME, DELETE, PHONE];
+  const lastSecond = recording === 'partial' ? 72 : 192;
+  const recorded = (step: Tried) => recording !== 'unavailable' && step.verdict !== 'not_run' && step.at <= lastSecond;
+  const chapterId = (targetId: string, expectation: Expectation, index: number) => `${targetId}:${expectation.id}:${index}`;
+  const stepsOn = (targetId: string, list: readonly Expectation[]): ReviewTryItStepResultV1[] => list.flatMap(expectation => expectation.steps.map((step, index) => ({
+    scenarioId: expectation.id, stepId: `${expectation.id}-${index + 1}`, targetId, occurrence: 1, attempt: 1,
+    title: step.title, verdict: step.verdict ?? 'passed',
+    ...(checked ? { verification: checked.includes(`${expectation.id}-${index + 1}`) ? 'checked' as const : 'self_reported' as const } : {}), ...(step.expected ? { expected: step.expected } : {}),
+    ...(step.observed ? { observed: step.observed } : {}), ...(step.reason ? { reason: step.reason } : {}),
+    actions: expectation.id === 'save' && index === 0 ? [{ requestId: `${targetId}:open`, actionId: 'browser.automation.navigate',
+      input: { url: 'http://localhost:5173/transactions' }, status: 'succeeded' as const }] : [],
+    moments: recorded(step) ? [{ recordingId: `${recordingId}:${targetId}`, chapterId: chapterId(targetId, expectation, index) }] : [],
+  })));
+  const recordingOn = (targetId: string, list: readonly Expectation[]): ReviewTryItReportV1['recordings'][number] => ({
+    recordingId: `${recordingId}:${targetId}`, targetId, coverage: recording,
+    ...(recording === 'unavailable' ? {} : { sessionId: 'tester-session', durationMs: lastSecond * 1000,
+      mediaRef: { refKind: 'sessionMedia' as const, mediaId: `${recordingId}:${targetId}`, mediaKind: 'video' as const, mimeType: 'video/mp4', sizeBytes: 1_200_000 } }),
+    chapters: list.flatMap(expectation => expectation.steps.flatMap((step, index) => recorded(step) ? [{ v: 1 as const, chapterId: chapterId(targetId, expectation, index),
+      startOffsetMs: Math.max(0, step.from ?? step.at - 2) * 1000, endOffsetMs: step.at * 1000, actionKind: 'click',
+      status: 'succeeded' as const, requesterClass: 'agent' as const, diagnosticsRefs: [] }] : [])),
+  });
+  const phoneExpectations = [SAVE, RENAME_WORKS];
+  return { v: 1,
+    targets: [{ targetId: 'desktop', kind: 'browser', viewport: { width: 1440, height: 900 } },
+      ...(options.phone ? [{ targetId: 'phone', kind: 'browser' as const, viewport: { width: 390, height: 844 } }] : [])],
+    scenarios: expectations.map(({ id, title }) => ({ scenarioId: id, title })),
+    steps: [...stepsOn('desktop', expectations), ...(options.phone ? stepsOn('phone', phoneExpectations) : [])],
+    recordings: [recordingOn('desktop', expectations), ...(options.phone ? [recordingOn('phone', phoneExpectations)] : [])],
+    notCovered: ['Filters shared with a teammate: only one account could sign in.', 'Safari and Firefox.'],
+  };
+}

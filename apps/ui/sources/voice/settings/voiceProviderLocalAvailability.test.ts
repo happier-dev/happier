@@ -1,6 +1,30 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { publishLocalDaemonStatus } from '@/components/settings/machines/localControl/localDaemonSharedState';
+import { createManualSystemTaskRunner } from '@/dev/testkit/harness/manualSystemTaskRunner';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+
+const systemTasks = vi.hoisted(() => ({ runner: null as ReturnType<typeof createManualSystemTaskRunner>['runner'] | null }));
+vi.mock('@/components/systemTasks/systemTasksRuntime', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/components/systemTasks/systemTasksRuntime')>();
+    return { ...actual, getSystemTasksRunner: () => systemTasks.runner ?? actual.getSystemTasksRunner() };
+});
+
+const machineId = 'machine-1';
+function localAddress() {
+    return { serverId: getActiveServerSnapshot().serverId, machineId };
+}
+
+function reportLocalDaemon() {
+    systemTasks.runner = createManualSystemTaskRunner().runner;
+    publishLocalDaemonStatus(systemTasks.runner, { machineId, daemonServerUrl: getActiveServerSnapshot().serverUrl });
+}
+
+beforeEach(() => {
+    systemTasks.runner = null;
+});
 
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit';
+import { DAEMON_VOICE_INFERENCE_INSTALL_CANCELLED_ERROR, DaemonVoiceInferenceModelStatusSchema } from '@happier-dev/protocol/daemon/voiceInference';
 import type {
     DaemonVoiceInferenceModelStatus} from '@happier-dev/protocol/daemon/voiceInference';
 import type {
@@ -16,8 +40,10 @@ import { getDefaultModelPackId, listModelPackCatalogEntries } from '@happier-dev
 import { parseAuthCredentials } from '@/auth/storage/tokenStorage';
 
 import { resolveVoiceProviderAvailability } from './resolveVoiceProviderAvailability';
+import { buildModelCatalogRows } from './panels/modelCatalog/buildModelCatalogRows';
 import {
     projectVoiceDaemonExecutionMachineReadinessFact,
+    projectVoiceDaemonModelReadinessFact,
     projectVoiceDaemonRuntimeReadinessFact,
     resolveVoiceDaemonDirectRouteAvailability,
     resolveVoiceDaemonHeavyAudioReadiness,
@@ -119,7 +145,81 @@ function modelStatus(
     };
 }
 
+// Captured from getModelsStatus after the daemon reconciled the predecessor's
+// checkpoint in voiceInferenceWorker.lifecycle.test.ts.
+const interruptedInstall = DaemonVoiceInferenceModelStatusSchema.parse(
+    {
+        "packId": "sherpa-onnx-streaming-zipformer-en-20M-2023-02-17",
+        "pluginIdentity": null,
+        "kind": "stt_sherpa",
+        "task": "automatic-speech-recognition",
+        "model": "sherpa-onnx-streaming-zipformer-en-20M-2023-02-17",
+        "version": "catalog-fixture",
+        "executionSupport": [
+            "daemon"
+        ],
+        "runtimeFamily": "sherpa_zipformer_streaming",
+        "runtimeSupported": true,
+        "installState": "error",
+        "progress": {
+            "phase": "error",
+            "progress": 1,
+            "bytesDownloaded": null,
+            "totalBytes": null,
+            "message": "inference_install_interrupted"
+        },
+        "lastError": "inference_install_interrupted",
+        "updatedAtMs": 1798476367176,
+        "runtimeState": "cold",
+        "inUse": false,
+        "licenseReview": null
+    },
+);
+
 describe('resolveVoiceProviderLocalAvailability', () => {
+    it.each([
+        { label: 'interrupted download', status: interruptedInstall, readiness: 'missing', rowState: 'error', retry: true },
+        { label: 'failed verification', status: { ...interruptedInstall, lastError: 'model_pack_sha256_mismatch' },
+            readiness: 'missing', rowState: 'error', retry: true },
+        { label: 'unsupported runtime', status: { ...interruptedInstall, runtimeSupported: false },
+            readiness: 'incompatible', rowState: 'unsupported', retry: false },
+    ])('agrees with the model picker after $label', ({ status, readiness, rowState, retry }) => {
+        const { packId } = status;
+        const availability = resolveVoiceDaemonModelKindAvailabilityFromCatalogState({
+            statuses: [status], loading: false, errorCode: null, kind: 'stt_sherpa', selectedPackId: packId,
+        });
+        expect(buildModelCatalogRows({ statuses: [status], selectedSttPackId: packId, selectedTtsPackId: null }).stt)
+            .toContainEqual(expect.objectContaining({ packId, state: rowState, canInstall: retry }));
+        expect(availability.runtimeState).toBe(retry ? 'available' : 'unavailable');
+        expect(projectVoiceDaemonModelReadinessFact(availability)).toBe(readiness);
+    });
+
+    it('offers installation again when a compatible speech pack download was stopped', () => {
+        const status = modelStatus('tts_sherpa', {
+            installState: 'error',
+            runtimeState: undefined,
+            lastError: DAEMON_VOICE_INFERENCE_INSTALL_CANCELLED_ERROR,
+        });
+        const availability = resolveVoiceDaemonModelKindAvailabilityFromCatalogState({
+            statuses: [status], loading: false, errorCode: null, kind: 'tts_sherpa', selectedPackId: status.packId,
+        });
+        expect(availability.runtimeState).toBe('available');
+        expect(projectVoiceDaemonModelReadinessFact(availability)).toBe('missing');
+    });
+
+    it('agrees with the model picker about an installed streaming plugin pack', () => {
+        const status = modelStatus('stt_sherpa', {
+            packId: 'example.speech/recognizer', model: 'Plugin Recognizer',
+            pluginIdentity: { pluginId: 'example.speech', packId: 'recognizer' },
+            runtimeFamily: 'sherpa_zipformer_streaming',
+        });
+        expect(buildModelCatalogRows({ statuses: [status], selectedSttPackId: status.packId, selectedTtsPackId: null }).stt)
+            .toContainEqual(expect.objectContaining({ packId: status.packId, canSetDefault: true }));
+        expect(resolveVoiceDaemonModelKindAvailabilityFromCatalogState({
+            statuses: [status], loading: false, errorCode: null, kind: 'stt_sherpa', selectedPackId: status.packId,
+        })).toEqual({ modelState: 'ready', runtimeState: 'available' });
+    });
+
     it.each([true, false])('reads hosted Voice admission from the server feature envelope (%s)', (enabled) => {
         const serverFeatures = createRootLayoutFeaturesResponse({
             features: { voice: { enabled: true, happierVoice: { enabled } } },
@@ -174,6 +274,26 @@ describe('resolveVoiceProviderLocalAvailability', () => {
             });
         },
     );
+
+    it.each([
+        ['checking', 'server_feature_unknown'],
+        ['unknown', 'server_feature_unknown'],
+        ['server_disabled', 'server_feature_disabled'],
+    ] as const)('projects daemon feature %s as %s', (featureAvailability, code) => {
+        expect(resolveVoiceDaemonHeavyAudioReadiness({
+            role: 'conversation_stt',
+            providerId: 'local_conversation',
+            executionMachineId: 'machine-online',
+            daemon: {
+                featureEnabled: false,
+                featureAvailability,
+                route: 'unavailable',
+                modelState: 'unknown',
+                runtimeState: 'unknown',
+                pcmCapture: 'unknown',
+            },
+        })).toMatchObject({ code });
+    });
 
     it('projects an Account-disabled daemon feature as setup with the Settings repair action', () => {
         expect(resolveVoiceDaemonHeavyAudioReadiness({
@@ -382,7 +502,9 @@ describe('resolveVoiceProviderLocalAvailability', () => {
             directTunnelEnabled: true,
             directTunnelAllowedPorts: [3005],
         });
+        reportLocalDaemon();
         const directRoute = resolveVoiceDaemonDirectRouteAvailability({
+            ...localAddress(),
             serverFeatures,
             endpoint: directEndpoint,
             credentials: parseAuthCredentials(credentials),
@@ -420,6 +542,23 @@ describe('resolveVoiceProviderLocalAvailability', () => {
         });
     });
 
+    it.each([false, true])('uses relay policy on web even with a loopback advert (relay=%s)', (relayEnabled) => {
+        const serverFeatures = createFeatures({
+            serverRoutedEnabled: relayEnabled,
+            caps: relayEnabled ? relayCaps : null,
+            disabledReason: relayEnabled ? null : 'server_routed_live_stream_disabled',
+            directRpcEnabled: true,
+        });
+        const route = resolveVoiceDaemonDirectRouteAvailability({
+            ...localAddress(),
+            serverFeatures, endpoint: directEndpoint, credentials: { token: 'token-1', secret: 'secret-1' },
+        });
+        const availability = resolveVoiceProviderLocalAvailability({
+            platformOs: 'web', daemonFeatureEnabled: true, serverFeatures, daemonDirectRouteAvailability: route,
+        });
+        expect(availability.daemon?.route).toBe(relayEnabled ? 'relay' : 'relay_disabled');
+    });
+
     it('fails closed before capture when tunnel direct is enabled but STT machine-RPC direct and relay are disabled', () => {
         const serverFeatures = createFeatures({
             serverRoutedEnabled: false,
@@ -429,7 +568,9 @@ describe('resolveVoiceProviderLocalAvailability', () => {
             directTunnelEnabled: true,
             directTunnelAllowedPorts: [3005],
         });
+        reportLocalDaemon();
         const directRoute = resolveVoiceDaemonDirectRouteAvailability({
+            ...localAddress(),
             serverFeatures,
             endpoint: directEndpoint,
             credentials: { token: 'token-1', secret: 'secret-1' },
@@ -473,7 +614,9 @@ describe('resolveVoiceProviderLocalAvailability', () => {
             endpoint: null,
         },
     ])('keeps passive machine-RPC direct unavailable when $label', ({ credentials, endpoint }) => {
+        reportLocalDaemon();
         expect(resolveVoiceDaemonDirectRouteAvailability({
+            ...localAddress(),
             serverFeatures: createFeatures({
                 serverRoutedEnabled: false,
                 caps: null,
@@ -546,7 +689,7 @@ describe('resolveVoiceProviderLocalAvailability', () => {
         });
     });
 
-    it('derives missing, installing, and error daemon model availability from selected catalog rows', () => {
+    it('derives missing and installing availability from selected catalog rows, including a failed install without a reason', () => {
         const missing = resolveVoiceDaemonModelAvailabilityFromCatalogState({
             loading: false,
             errorCode: null,
@@ -582,7 +725,7 @@ describe('resolveVoiceProviderLocalAvailability', () => {
         expect(missing.runtimeState).toBe('available');
         expect(installing.modelState).toBe('installing');
         expect(installing.runtimeState).toBe('available');
-        expect(errored.modelState).toBe('error');
+        expect(errored.modelState).toBe('missing');
         expect(errored.runtimeState).toBe('available');
     });
 

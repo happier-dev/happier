@@ -1,7 +1,10 @@
+import { detachedToolOutputStatusText } from './useDetachedToolOutput';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { ToolCall } from '@happier-dev/session-core/messages';
+import { isApprovalArtifactKindV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
+import { isApprovalRequestV2TerminalStatus } from '@happier-dev/protocol/approvals/approvalRequestStatus';
 import { bindContextualActionToolInput } from '@happier-dev/protocol/actions/actionToolContext';
 import {
   isRecord,
@@ -25,9 +28,12 @@ import {
   resolveToolCallOutcome,
 } from '@/components/tools/shell/presentation/resolveToolCallOutcome';
 import { ToolError } from '@/components/tools/shell/presentation/ToolError';
+import { resolveToolErrorSummary } from '@/components/tools/shell/presentation/resolveToolErrorSummary';
+import { resolveToolErrorDetailsDisplay } from '@/components/tools/shell/presentation/resolveToolInlineErrorDisplay';
+import { readAcpToolResultText } from '@/components/tools/shell/presentation/toolResultDisplayText';
 import type { DeclinedApprovalDisposition } from '@/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
-import { formatApprovalStatusLabel, formatToolPermissionDecisionLabel } from '@/components/approvals/approvalStatusLabel';
+import { formatApprovalStatusLabel, formatToolPermissionDecisionLabel, readApprovalArtifactDisplayStatus } from '@/components/approvals/approvalStatusLabel';
 import { useDestinationRouter } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -37,6 +43,8 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { BotTemplatePreview } from '@/components/sessions/bots/templates/BotTemplatePreview';
+import { useArtifact } from '@/sync/store/hooks';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useCopyToolApproval } from '../approvals/CopyToolApproval';
 
 function isEmptyValue(value: unknown): boolean {
@@ -98,13 +106,14 @@ type ToolCallDetailsSectionsProps = Readonly<{
 export const ToolCallDetailsSections = React.memo(function ToolCallDetailsSections(props: ToolCallDetailsSectionsProps) {
   const copyApproval = useCopyToolApproval();
   return copyApproval
-    ? <CopyApprovalDetails approval={copyApproval} serverId={props.serverId ?? null} declinedApproval={props.declinedApproval ?? null} />
+    ? <CopyApprovalDetails approval={copyApproval} serverId={props.serverId ?? null} sessionId={props.sessionId} declinedApproval={props.declinedApproval ?? null} />
     : <GenericToolCallDetailsSections {...props} />;
 });
 
-function CopyApprovalDetails({ approval, serverId, declinedApproval }: Readonly<{
+function CopyApprovalDetails({ approval, serverId, sessionId, declinedApproval }: Readonly<{
   approval: NonNullable<ReturnType<typeof useCopyToolApproval>>;
   serverId: string | null;
+  sessionId?: string | null;
   declinedApproval: DeclinedApprovalDisposition | null;
 }>) {
   const router = useDestinationRouter();
@@ -115,7 +124,7 @@ function CopyApprovalDetails({ approval, serverId, declinedApproval }: Readonly<
       {failure ? <Item testID="tool-details-failure-reason" title={failure.headline} subtitle={failure.reason ?? undefined}
         subtitleLines={0} mode="info" showChevron={false} /> : null}
       {failure && failure.technicalDetails.length > 0 ? <ApprovalTechnicalDetails lines={failure.technicalDetails} /> : null}
-      <ApprovalRequestRow artifactId={artifactId} serverId={serverId} declinedApproval={declinedApproval}
+      <ApprovalRequestRow artifactId={artifactId} serverId={serverId} sessionId={sessionId} declinedApproval={declinedApproval}
         showRequestTitle={status !== null && status !== 'open'} />
     </ItemGroup>
     {content ? <BotTemplatePreview content={content} /> : null}
@@ -132,6 +141,7 @@ const GenericToolCallDetailsSections = React.memo(
   function GenericToolCallDetailsSections(props: ToolCallDetailsSectionsProps) {
     const { tool } = props;
     const expiredOutput = tool.toolOutputAvailability?.status === 'expired' ? tool.toolOutputAvailability : null;
+    const retainedReason = expiredOutput && tool.name === 'Bash' ? resolveToolErrorSummary(tool) : null;
     const actionId = readHappierActionCallId(tool.name, tool.input);
     const args = React.useMemo(
       () =>
@@ -154,7 +164,7 @@ const GenericToolCallDetailsSections = React.memo(
           : null,
       [actionId, args, outcome.kind, tool.state],
     );
-    // Keep the returned approval reference navigable; its current decision comes from the header's matched disposition.
+    // Keep the returned approval reference navigable; the link reads its current status from the referenced approval.
     const failure = outcome.kind === 'failure' ? outcome.failure : null;
     // A settled call has nothing left to approve or deny: a field the review can't represent drops its
     // approval advice, and input with nothing representable reads as it was sent.
@@ -165,17 +175,21 @@ const GenericToolCallDetailsSections = React.memo(
     const approvalRequest = actionId && outcome.kind === 'approval_requested' ? outcome : null;
     const pending = outcome.kind === 'pending' ? outcome : null;
     const decoded = React.useMemo(
-      () =>
-        outcome.kind === 'status' && tool.state === 'completed' && tool.result != null
-          ? readDecodedToolResult(tool)
-          : undefined,
-      [outcome.kind, tool],
+      () => {
+        if (outcome.kind !== 'status' || tool.state !== 'completed' || tool.result == null) return undefined;
+        if (!actionId) {
+          const text = typeof tool.result === 'string' ? tool.result : readAcpToolResultText(tool.result);
+          if (text !== null) return text;
+        }
+        return readDecodedToolResult(tool, actionId);
+      },
+      [actionId, outcome.kind, tool],
     );
     // An Action's result reads by meaning through the same owner as its arguments; raw keys stay in Debug.
     const resultFields = React.useMemo(
       () =>
         actionId && decoded !== undefined
-          ? describeActionResultFields({ result: decoded, actionArgs: args })
+          ? describeActionResultFields({ actionId, result: decoded, actionArgs: args })
           : null,
       [actionId, args, decoded],
     );
@@ -208,23 +222,21 @@ const GenericToolCallDetailsSections = React.memo(
           : null,
       [failure],
     );
-    const showRawErrorResult =
+    const showErrorResult =
       !expiredOutput
       && !failure
       && outcome.kind === 'status'
       && outcome.indicator === 'error'
       && tool.result != null
       && !formatToolPermissionDecisionLabel(tool.permission);
-    const rawErrorResultMessage = React.useMemo(() => {
-      if (!showRawErrorResult) return null;
-      return typeof tool.result === 'string'
-        ? tool.result
-        : JSON.stringify(tool.result, null, 2);
-    }, [showRawErrorResult, tool.result]);
+    const errorResultDisplay = React.useMemo(() => {
+      if (!showErrorResult) return null;
+      return resolveToolErrorDetailsDisplay(tool.result);
+    }, [showErrorResult, tool.result]);
     const showDecodedResult =
       !expiredOutput
       && !failure
-      && !showRawErrorResult
+      && !showErrorResult
       && !pending
       && !approvalRequest
       && !resultFields
@@ -252,8 +264,9 @@ const GenericToolCallDetailsSections = React.memo(
 
         {expiredOutput ? (
           <ItemGroup title={t('tools.structuredResult.result')} testID="tool-details-result-expired">
+            {retainedReason ? <Item title={retainedReason} mode="info" showChevron={false} /> : null}
             <Item
-              title={t('tools.fullView.outputExpired', { days: expiredOutput.days })}
+              title={detachedToolOutputStatusText(expiredOutput) ?? undefined}
               mode="info"
               showChevron={false}
             />
@@ -281,13 +294,13 @@ const GenericToolCallDetailsSections = React.memo(
             />
             {failureTechnicalLines ? <ApprovalTechnicalDetails lines={failureTechnicalLines} /> : null}
           </ItemGroup>
-        ) : showRawErrorResult && rawErrorResultMessage !== null ? (
+        ) : showErrorResult && errorResultDisplay !== null ? (
           <ItemGroup
             title={t('tools.fullView.error')}
             testID="tool-details-error"
           >
             <SectionContentRow>
-              <ToolError message={rawErrorResultMessage} />
+              <ToolError message={errorResultDisplay.text} unclamped={errorResultDisplay.reasonOnly} />
             </SectionContentRow>
           </ItemGroup>
         ) : pending ? (
@@ -313,6 +326,7 @@ const GenericToolCallDetailsSections = React.memo(
             <ApprovalRequestRow
               artifactId={approvalRequest.artifactId}
               serverId={props.serverId ?? null}
+              sessionId={props.sessionId}
               declinedApproval={props.declinedApproval ?? null}
             />
           </ItemGroup>
@@ -357,23 +371,32 @@ function ApprovalRequestRow(
   props: Readonly<{
     artifactId: string;
     serverId: string | null;
+    sessionId?: string | null;
     declinedApproval: DeclinedApprovalDisposition | null;
     showRequestTitle?: boolean;
   }>,
 ) {
   const router = useDestinationRouter();
-  const { artifactId, serverId, declinedApproval, showRequestTitle } = props;
+  const { artifactId, serverId, sessionId, declinedApproval, showRequestTitle } = props;
+  const artifact = useArtifact(serverId && !showRequestTitle ? artifactId : null);
+  const header = artifact?.header;
+  const artifactHome = artifact?.sourceServerId ?? header?.serverIdentityId ?? header?.serverId;
+  const settledStatus = artifact && serverId && typeof artifactHome === 'string'
+    && areServerProfileIdentifiersEquivalent(artifactHome, serverId)
+    && isApprovalArtifactKindV1(header?.kind) && isApprovalRequestV2TerminalStatus(header?.approvalStatus)
+    ? readApprovalArtifactDisplayStatus(artifact) : null;
+  const status = settledStatus ?? declinedApproval;
   const title = showRequestTitle ? t('detailPages.approval.requestTitle')
-    : declinedApproval ? formatApprovalStatusLabel(declinedApproval) : t('toolView.approvalRequested.title');
+    : status ? formatApprovalStatusLabel(status) : t('toolView.approvalRequested.title');
   return (
     <Item
       testID="tool-details-approval-request"
       title={title}
-      subtitle={showRequestTitle || declinedApproval ? undefined : t('toolView.approvalRequested.description')}
+      subtitle={showRequestTitle || status ? undefined : t('toolView.approvalRequested.description')}
       subtitleLines={0}
       onPress={
         serverId
-          ? () => router.push(buildApprovalHref(artifactId, serverId))
+          ? () => router.push(buildApprovalHref(artifactId, serverId, undefined, sessionId))
           : undefined
       }
       mode={serverId ? undefined : 'info'}

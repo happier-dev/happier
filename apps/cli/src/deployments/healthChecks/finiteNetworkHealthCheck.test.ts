@@ -2,7 +2,7 @@ import { Resolver } from 'node:dns/promises';
 import { createServer } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HealthCheckResultV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
-import { readDnsHealthCheckV1, readTcpHealthCheckV1 } from './finiteNetworkHealthCheck';
+import { readDnsAnswerHealthCheckV1, readDnsHealthCheckV1, readTcpHealthCheckV1 } from './finiteNetworkHealthCheck';
 import { logger } from '@/ui/logger';
 
 const basis = { observer: { machineId: 'observer', installationId: 'installation' }, vantage: 'sameMachine' as const };
@@ -55,6 +55,18 @@ describe('finite TCP and DNS saved checks', () => {
         expect((await readDnsHealthCheckV1(check, context())).status).toBe('down');
         resolve.mockRejectedValue(Object.assign(new Error('private native error'), { code: 'ESERVFAIL' }));
         expect((await readDnsHealthCheckV1(check, context())).status).toBe('unknown');
+    });
+
+    it('matches equivalent CNAME spellings and preserves the resolver answers', async () => {
+        const resolve = vi.spyOn(Resolver.prototype, 'resolve').mockResolvedValue(['Target.Example.TEST']);
+        const check = { ...basis, hostname: 'alias.example.test', recordType: 'CNAME' as const, expectedAnswer: 'target.example.test.' };
+        expect(await readDnsAnswerHealthCheckV1(check, context())).toMatchObject({
+            health: { status: 'up' }, answers: ['Target.Example.TEST'],
+        });
+        expect((await readDnsHealthCheckV1({ ...check, expectedAnswer: 'other.example.test.' }, context())).status).toBe('down');
+
+        resolve.mockResolvedValue([['Target.', 'Example.TEST']]);
+        expect((await readDnsHealthCheckV1({ ...check, recordType: 'TXT' }, context())).status).toBe('down');
     });
 
     it('cancels the native resolver and keeps cancellation unavailable rather than opening an outage', async () => {

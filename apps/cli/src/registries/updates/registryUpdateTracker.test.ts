@@ -14,6 +14,10 @@ import { startBackgroundRuntimeInstallableUpdate } from '@/packagedRuntime/insta
 import { readRuntimeInstallableLastCheckAtMs } from '@/packagedRuntime/installables/updateState';
 import { configuration } from '@/configuration';
 import { mkdir } from 'node:fs/promises';
+import { createNpmRegistryHttpsClient } from '@/plugins/distribution/npm/httpsClient';
+import { npmHttpRequestBoundary, npmHttpResponse } from '@/plugins/distribution/testkit/npmHttp';
+import { createPluginRegistryUpdateTracker } from './trackers/pluginUpdateTracker';
+import { pluginUpdateNpmMetadata, seedPluginUpdateChannels } from './trackers/pluginUpdateTracker.testkit';
 
 const source: RegistryRemoteSourceDescriptorV1 = { id: 'test-repo', title: 'Repo', format: 'git', kinds: ['skill'],
   url: 'https://github.com/test/repo', enabled: true, addedAt: 0, origin: { kind: 'user' }, removable: true };
@@ -46,6 +50,31 @@ async function fixture(stateDir: string) {
 
 describe('registry tracker coordinator through Actions and strict result consumption', () => {
   afterEach(() => vi.useRealTimers());
+  it('Check now keeps a newer plugin and catalog skill when an npm connection fails', async () => withTempDir('happier-registry-npm-connection-', async happyHomeDir => {
+    const f = await fixture(happyHomeDir);
+    f.move();
+    const unreachable = 'https://unreachable.example.test';
+    await seedPluginUpdateChannels(happyHomeDir, [
+      { pluginId: 'acme.unreachable', distribution: { kind: 'npm', packageName: 'acme.unreachable', registryOrigin: unreachable } },
+      { pluginId: 'acme.healthy' },
+    ]);
+    const connectionReset = Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+    const tracker = createPluginRegistryUpdateTracker({ happyHomeDir, createNpmClient: options => createNpmRegistryHttpsClient({
+      ...options, lookup: async () => [{ address: '127.0.0.1', family: 4 }],
+      request: npmHttpRequestBoundary({ responses: [options.registryOrigin === unreachable ? connectionReset
+        : npmHttpResponse(pluginUpdateNpmMetadata('https://registry.npmjs.org/acme.healthy'))], seen: [] }),
+    }) });
+    const readSources = async () => [source];
+    const check = createRegistryUpdateCheck({ trackers: [tracker, f.tracker], ctx: { http: f.http }, readSources });
+    const host = createRegistryHostV1({ host: 'node', http: f.http, readSources, updates: check.checkNow });
+    expect(REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.updates.check'].parse(await host.execute('registries.updates.check', {})).results)
+      .toMatchObject([
+        { kind: 'plugin', key: 'acme.unreachable', upstream: { state: 'unchecked', reason: { state: 'unreachable' } } },
+        { kind: 'plugin', key: 'acme.healthy', upstream: { state: 'update_available', latest: { kind: 'version', version: '1.1.0' } } },
+        { kind: 'skill', key: 'skill', upstream: { state: 'update_available' } },
+      ]);
+  }));
+
   it('joins native version checks with catalog trackers without fabricating provenance or persisting failed observations', async () => withTempDir('happier-registry-native-', async dir => {
     const f = await fixture(dir);
     const statePath = join(dir, 'browser-observation.json');

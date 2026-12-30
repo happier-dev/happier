@@ -1,5 +1,6 @@
 import { plainPrivateLabel, storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { deleteMachinePool } from "@/app/machines/pools/machinePoolService";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -37,6 +38,44 @@ describe("Team credential audience mutation", () => {
         const set = (actorAccountId: string, next = input) => inTx(tx => setTeamCredentialAudienceInTx(tx, { actorAccountId, input: next, authentication: TEST_AUTHENTICATION }));
         return { custodian, manager, team, group, resource, managerMembership, recipientMembership, input, set };
     }
+
+    it("keeps the saved audience and routes on an update after removing the broker Pool", async () => {
+        const f = await fixture();
+        const pool = await db.machinePool.create({ data: {
+            id: crypto.randomUUID(), accountId: f.custodian.id, name: storedPlainPrivateLabel("Broker Pool"),
+        } });
+        await db.teamCredentialResource.update({ where: { id: f.resource.id }, data: {
+            brokerPoolId: pool.id, allMembersDeliveryMode: JSON.stringify(["direct"]),
+            groupGrants: { create: { teamGroupId: f.group.id, deliveryMode: JSON.stringify(["brokered"]) } },
+        } });
+        const update = (expectedRevision: number, patch: { brokerPlacement?: { kind: "machine_pool"; poolId: string } } = {}) =>
+            inTx(tx => updateTeamCredentialResourceInTx(tx, {
+                actorAccountId: f.custodian.id, authentication: TEST_AUTHENTICATION,
+                patch: { resourceId: f.resource.id, expectedRevision, ...patch },
+            }));
+        const read = () => db.teamCredentialResource.findUniqueOrThrow({
+            where: { id: f.resource.id },
+            select: { revision: true, brokerMachineId: true, brokerPoolId: true, disclosureCeiling: true,
+                allMembersDeliveryMode: true, groupGrants: true },
+        });
+
+        await expect(update(f.resource.revision)).resolves.toMatchObject({ ok: true, revision: f.resource.revision });
+        await expect(deleteMachinePool({
+            accountId: f.custodian.id, input: { poolId: pool.id, expectedRevision: pool.revision },
+            io: { in: () => ({ fetchSockets: async () => [] }) },
+        })).resolves.toMatchObject({ ok: true });
+
+        const saved = await read();
+        expect(saved).toMatchObject({
+            brokerMachineId: null, brokerPoolId: null,
+            allMembersDeliveryMode: JSON.stringify(["direct"]),
+            groupGrants: [{ teamGroupId: f.group.id, deliveryMode: JSON.stringify(["brokered"]) }],
+        });
+        await expect(update(saved.revision, { brokerPlacement: { kind: "machine_pool", poolId: pool.id } }))
+            .resolves.toMatchObject({ ok: false, error: "broker_unavailable" });
+        await expect(update(saved.revision)).resolves.toEqual({ ok: true, resourceId: f.resource.id, revision: saved.revision });
+        expect(await read()).toEqual(saved);
+    });
 
     it("commits one whole audience revision and refuses stale or non-manager writes", async () => {
         const f = await fixture();

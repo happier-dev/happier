@@ -11,7 +11,7 @@
  * Team-shared issue uses its Issue ID so the collector can admit the read without exposing its grouping value.
  */
 
-import { telemetryComparisonReasons } from './comparisonReasons.js';
+import { translatedTelemetryComparisonReasons } from './comparisonReasons.js';
 import * as React from 'react';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
@@ -41,6 +41,7 @@ import {
   useTabPanelActivity,
   type PropertyListItem,
 } from '@happier-dev/plugin-ui';
+import { isPluginUiAccessDeniedCode } from '@happier-dev/plugin-ui/actionSettlement';
 import {
   renderTriageAssigneeFace,
   TriageDetailInstance,
@@ -83,7 +84,6 @@ import { OccurrenceRequest, useOccurrenceTrace } from './occurrenceRequest.js';
 import { describeTelemetryEnvironment } from './widgets/telemetryWidgetModel.js';
 import {
   EXCEPTION_TREND_BUCKET_MS,
-  OCCURRENCES_ACTION,
   TELEMETRY_PLUGIN_ID,
   useExceptionOccurrences,
   type ExceptionOccurrenceAddressV1,
@@ -215,7 +215,9 @@ function lifecycleSentence(
 function formatVerificationTraffic(
   count: number, window: Readonly<{ since: number; until: number }>, locale: string, nowMs: number, text: Translate,
 ) {
-  return text('plugins.telemetry.exceptions.verification.observedTraffic', '{count} observed requests · {from} to {to}')
+  return (count === 1
+    ? text('plugins.telemetry.exceptions.verification.observedTraffic.one', '{count} observed request · {from} to {to}')
+    : text('plugins.telemetry.exceptions.verification.observedTraffic', '{count} observed requests · {from} to {to}'))
     .replace('{count}', formatCount(locale, count, 'plain'))
     .replace('{from}', formatTimestamp(locale, window.since, 'absolute', nowMs))
     .replace('{to}', formatTimestamp(locale, window.until, 'absolute', nowMs));
@@ -241,7 +243,7 @@ function FixVerification({ data, locale, nowMs }: Readonly<{
     const coverage = data.fixVerificationCoverage;
     const reasons = coverage === undefined ? [description.replace('{version}', version)] : [
       text('plugins.telemetry.exceptions.verification.incompleteCoverage', 'Traffic coverage for {version} is incomplete.').replace('{version}', version),
-      ...telemetryComparisonReasons(coverage.reasons, (key, fallback) => text(`plugins.telemetry.comparison.${key}`, fallback)),
+      ...translatedTelemetryComparisonReasons(coverage.reasons, text),
     ];
     const traffic = coverage?.requestCount === undefined ? undefined
       : formatVerificationTraffic(coverage.requestCount, coverage.window, locale, nowMs, text);
@@ -256,19 +258,24 @@ function FixVerification({ data, locale, nowMs }: Readonly<{
 
 function spreadTiles(
   data: ExceptionDetailDataV1,
+  memberEventTotal: number | null,
   requestsAffected: number | 'pending' | null,
   trendWindowLabel: string,
   text: Translate,
   locale: string,
 ): readonly TriageDetailSpreadTileV1[] {
   return [
-    // Counts cover the collector's retained window, so the total is approximate.
+    // A member's current total covers the trend window. The saved issue count covers retention.
     {
       kind: 'count',
       id: 'events',
       label: text('plugins.telemetry.exceptions.events', 'Events'),
-      value: `~${formatCount(locale, data.count, 'compact')}`,
-      windowLabel: text('plugins.telemetry.exceptions.retentionWindow', 'Collector retention window'),
+      value: memberEventTotal === null
+        ? `~${formatCount(locale, data.count, 'compact')}`
+        : formatCount(locale, memberEventTotal, 'compact'),
+      windowLabel: memberEventTotal === null
+        ? text('plugins.telemetry.exceptions.retentionWindow', 'Collector retention window')
+        : trendWindowLabel,
     },
     // Distinct traces the group reached in the trend's window; occurrences without trace context aren't counted.
     ...(requestsAffected === null
@@ -377,9 +384,9 @@ function OverviewPanel({
 }: Readonly<{
   data: ExceptionDetailDataV1;
   shared: boolean;
-  /** The owner's own issue: its Account counts are demanded when the overview opens. Null for a Team-shared copy. */
+  /** The owner's own issue: its Account counts are demanded when the overview opens. Null for a shared issue. */
   refresh: Readonly<{ serverId: string; issueId: string; signal: AbortSignal }> | null;
-  /** Null for a Team-shared issue: its trend lives on the owner's collector. */
+  /** Null when collector reads are unavailable. */
   controller: ExceptionOccurrencesControllerV1 | null;
   locale: string;
   nowMs: number;
@@ -387,10 +394,10 @@ function OverviewPanel({
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const { active } = useTabPanelActivity();
-  // The Home names the Environment; a teammate's shared copy says nothing about an Environment it may not open.
+  // Home names Environments the reader can open.
   const serverId = useSurfaceContext().accountScope?.serverId;
   const { resource: environments } = usePluginResource({ hostRead: 'deployments.environments.list',
-    input: { serverId: serverId ?? '', environmentIds: [data.environmentId] } }, { enabled: active && !shared && serverId !== undefined });
+    input: { serverId: serverId ?? '', environmentIds: [data.environmentId] } }, { enabled: active && controller !== null && serverId !== undefined });
   const environmentBytes = environments.value?.bytes;
   const environmentName = React.useMemo(() => environmentBytes
     ? describeTelemetryEnvironment(environmentBytes, data.environmentId) : null, [environmentBytes, data.environmentId]);
@@ -401,6 +408,9 @@ function OverviewPanel({
   useDemandedIssueCounts(data, active ? refresh : null);
   const trendWindowLabel = text('plugins.telemetry.exceptions.trendWindow', 'Last 7 days');
   const { trend, requestsAffected } = trendOf(controller, text, trendWindowLabel);
+  const memberEventTotal = shared && trend !== null && !trend.pending
+    ? trend.points.reduce((total, point) => total + point.count, 0)
+    : null;
   // The Resolved-in tile states a named fix; the sentence speaks only when there is no version to name.
   const sentence =
     data.resolution?.version === undefined
@@ -424,7 +434,7 @@ function OverviewPanel({
   ];
   const spread = (
     <TriageDetailSpread
-      tiles={spreadTiles(data, requestsAffected, trendWindowLabel, text, locale)}
+      tiles={spreadTiles(data, memberEventTotal, requestsAffected, trendWindowLabel, text, locale)}
       trend={trend}
       locale={locale}
       nowMs={nowMs}
@@ -446,7 +456,7 @@ function SharedNote(): React.ReactElement {
       variant="meta"
       tone="neutral"
       valueKey="plugins.telemetry.exceptions.sharedNote"
-      fallback="A Team shared this issue with you. Its occurrences and stacks stay on the owner’s collector."
+      fallback="Occurrences and stacks stay on the collector."
     />
   );
 }
@@ -476,30 +486,18 @@ function ExceptionsOff(): React.ReactElement {
 }
 
 function CollectorUnavailable({ failure, onRetry }: Readonly<{ failure: ExceptionReadFailureV1; onRetry?: () => void }>): React.ReactElement {
+  const denied = isPluginUiAccessDeniedCode(failure.code);
+  const needsOwner = failure.code === 'telemetry_collector_owner_open_required';
   return (
     <ErrorState
-      kind="unavailable"
-      title="The collector isn’t answering"
-      titleKey="plugins.telemetry.exceptions.collectorUnavailable"
-      description={failure.message}
+      kind={denied ? 'denied' : 'unavailable'}
+      title={denied || needsOwner ? failure.message : 'The collector isn’t answering'}
+      titleKey={denied || needsOwner ? undefined : 'plugins.telemetry.exceptions.collectorUnavailable'}
+      description={denied || needsOwner ? undefined : failure.message}
       details={failure.code}
       onRetry={onRetry}
     />
   );
-}
-
-/** Team reads start at the host-presented press, which can carry the present person's Home admission. */
-function OccurrenceReadControl({ controller, mode, title, titleKey }: Readonly<{
-  controller: NonNullable<ExceptionOccurrencesControllerV1['presentedRead']>;
-  mode: Parameters<NonNullable<ExceptionOccurrencesControllerV1['presentedRead']>>[0];
-  title: string;
-  titleKey: string;
-}>): React.ReactElement | null {
-  const { active, activeSignal } = useTabPanelActivity();
-  return active ? (
-    <Action.Control action={OCCURRENCES_ACTION} controller={controller(mode)} signal={activeSignal}
-      title={title} titleKey={titleKey} variant="plain" />
-  ) : null;
 }
 
 function OccurrencesPanel({
@@ -514,7 +512,7 @@ function OccurrencesPanel({
   const text = usePluginTranslation();
   const { active } = useTabPanelActivity();
   const openStack = useTriageDetailPanelOpener('stack-trace');
-  const { demand, presentedRead, select, state } = controller;
+  const { demand, select, state } = controller;
   React.useEffect(() => {
     if (active) demand();
   }, [active, demand]);
@@ -528,10 +526,6 @@ function OccurrencesPanel({
     return previous;
   }, [items]);
 
-  if (state.kind === 'idle' && presentedRead) {
-    return <OccurrenceReadControl controller={presentedRead} mode="first" title="Load occurrences"
-      titleKey="plugins.telemetry.exceptions.loadOccurrences" />;
-  }
   if (state.kind === 'idle' || state.kind === 'loading')
     return (
       <LoadingState
@@ -541,13 +535,7 @@ function OccurrencesPanel({
     );
   if (state.kind === 'disabled') return <ExceptionsOff />;
   if (state.kind === 'unavailable')
-    return (
-      <Stack gap="small">
-        <CollectorUnavailable failure={state.failure} onRetry={presentedRead ? undefined : controller.retry} />
-        {presentedRead ? <OccurrenceReadControl controller={presentedRead} mode="first" title="Retry"
-          titleKey="plugins.telemetry.exceptions.retry" /> : null}
-      </Stack>
-    );
+    return <CollectorUnavailable failure={state.failure} onRetry={controller.retry} />;
 
   return (
     <List
@@ -566,20 +554,16 @@ function OccurrencesPanel({
       }}
       header={
         state.failure === null ? undefined : (
-          <Stack gap="small">
-            <FreshnessLine
-              tone="warning"
-              asOf={state.readAtMs}
-              now={nowMs}
-              reason={state.failure.message}
-              action={presentedRead ? undefined : {
-                label: text('plugins.telemetry.exceptions.retry', 'Retry'),
-                onPress: controller.retry,
-              }}
-            />
-            {presentedRead ? <OccurrenceReadControl controller={presentedRead} mode="first" title="Retry"
-              titleKey="plugins.telemetry.exceptions.retry" /> : null}
-          </Stack>
+          <FreshnessLine
+            tone="warning"
+            asOf={state.readAtMs}
+            now={nowMs}
+            reason={state.failure.message}
+            action={{
+              label: text('plugins.telemetry.exceptions.retry', 'Retry'),
+              onPress: controller.retry,
+            }}
+          />
         )
       }
       empty={
@@ -591,10 +575,7 @@ function OccurrencesPanel({
         />
       }
       footer={
-        !state.hasMore ? undefined : presentedRead ? (
-          <OccurrenceReadControl controller={presentedRead} mode="more" title="Older occurrences"
-            titleKey="plugins.telemetry.exceptions.olderOccurrences" />
-        ) : (
+        !state.hasMore ? undefined : (
           <Button
             title={text(
               'plugins.telemetry.exceptions.olderOccurrences',
@@ -725,31 +706,20 @@ function StackTracePanel({
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const { active } = useTabPanelActivity();
-  const { demand, demandStack, presentedRead, selected, state, stack } = controller;
+  const { demand, demandStack, selected, state, stack } = controller;
   const demandTrace = trace.demand;
-  const canReadTrace = !presentedRead || stack?.kind === 'ready';
   React.useEffect(() => {
     if (!active) return;
     demand();
     if (selected !== null) {
       demandStack();
-      if (canReadTrace) demandTrace();
+      demandTrace();
     }
-  }, [active, canReadTrace, demand, demandStack, demandTrace, selected]);
+  }, [active, demand, demandStack, demandTrace, selected]);
 
-  if (state.kind === 'idle' && presentedRead) {
-    return <OccurrenceReadControl controller={presentedRead} mode="first" title="Load occurrences"
-      titleKey="plugins.telemetry.exceptions.loadOccurrences" />;
-  }
   if (state.kind === 'disabled') return <ExceptionsOff />;
   if (state.kind === 'unavailable')
-    return (
-      <Stack gap="small">
-        <CollectorUnavailable failure={state.failure} onRetry={presentedRead ? undefined : controller.retry} />
-        {presentedRead ? <OccurrenceReadControl controller={presentedRead} mode="first" title="Retry"
-          titleKey="plugins.telemetry.exceptions.retry" /> : null}
-      </Stack>
-    );
+    return <CollectorUnavailable failure={state.failure} onRetry={controller.retry} />;
   if (state.kind === 'ready' && selected === null) {
     return (
       <EmptyState
@@ -760,10 +730,6 @@ function StackTracePanel({
       />
     );
   }
-  if (selected !== null && stack === null && presentedRead) {
-    return <OccurrenceReadControl controller={presentedRead} mode="stack" title="Load stack trace"
-      titleKey="plugins.telemetry.exceptions.loadStack" />;
-  }
   if (selected === null || stack === null || stack.kind === 'loading')
     return (
       <LoadingState
@@ -772,13 +738,7 @@ function StackTracePanel({
       />
     );
   if (stack.kind === 'unavailable')
-    return (
-      <Stack gap="small">
-        <CollectorUnavailable failure={stack.failure} onRetry={presentedRead ? undefined : demandStack} />
-        {presentedRead ? <OccurrenceReadControl controller={presentedRead} mode="stack" title="Retry"
-          titleKey="plugins.telemetry.exceptions.retry" /> : null}
-      </Stack>
-    );
+    return <CollectorUnavailable failure={stack.failure} onRetry={demandStack} />;
 
   const newest = state.kind === 'ready' && state.items[0]?.id === selected.id;
   const when = formatTimestamp(locale, selected.at, 'absolute', nowMs);
@@ -823,6 +783,7 @@ function StackTracePanel({
       <OccurrenceRequest
         read={trace}
         occurrence={selected}
+        memberCollectorId={data.memberCollectorId}
         locale={locale}
         signal={signal}
       />
@@ -848,7 +809,8 @@ function ExceptionIssueProperties({ data, editor, facts }: Readonly<{
   const text = usePluginTranslation();
   const host = usePluginHostApi();
   const { accountScope } = useSurfaceContext();
-  const directory = useTriageAssigneeDirectory({ happier: editor !== undefined, scope: accountScope });
+  const directory = useTriageAssigneeDirectory({ happier: editor !== undefined, scope: accountScope,
+    ...(data.assigneeIds === undefined ? {} : { assignedIds: data.assigneeIds }) });
   const viewerName = useTriageSelfAssigneeLabel(accountScope?.accountId);
   const names = useTriageAssigneeNames(viewerName, directory);
   const assigneeIds = data.assigneeIds ?? UNASSIGNED;
@@ -941,6 +903,7 @@ function ExceptionWrites({
 }>): React.ReactElement {
   const { execution, execute } = useExecutePluginAction(TRANSITION_ACTION);
   const writes = React.useMemo((): readonly TriageSourceWriteV1[] => {
+    if (data.canChangeIssueStatus !== true) return [];
     // Whole keys, never built from the id: the translation check reads the ones written in the source.
     const write = (
       id: 'resolve' | 'reopen' | 'ignore' | 'unignore',
@@ -973,9 +936,9 @@ function ExceptionWrites({
         ['Reopened', 'plugins.telemetry.exceptions.write.reopen.applied'])];
     return [write('unignore', ['Stop ignoring', 'plugins.telemetry.exceptions.write.unignore'],
       ['No longer ignored', 'plugins.telemetry.exceptions.write.unignore.applied'])];
-  }, [data.environmentId, data.status, issueId, serverId]);
+  }, [data.canChangeIssueStatus, data.environmentId, data.status, issueId, serverId]);
   return <TriageSourceWrites writes={writes} sourceName="Happier" readResult={readTransition}
-    {...(header ? { headerWrite: writes[0]!.id } : {})}
+    {...(header && writes[0] ? { headerWrite: writes[0].id } : {})}
     {...(children === undefined ? {} : { children: ({ held, settle }) => children({
       busy: held || execution.status === 'pending',
       commit: async (edit) => !held && settle(edit.action, await execute({
@@ -1044,27 +1007,25 @@ function ExceptionDetailBody({
   const text = usePluginTranslation();
   const nowMs = Date.now();
   const serverId = accountScope?.serverId;
-  const fingerprint = data.fingerprint;
+  const { fingerprint, memberCollectorId } = data;
   const issueId = input.observation.entryRef.entryId;
   const shared = fingerprint === undefined;
-  const writeServerId = shared ? undefined : serverId;
-  const address = React.useMemo(
-    (): ExceptionOccurrenceAddressV1 | null =>
-      serverId === undefined
-        ? null
-        : { serverId, environmentId: data.environmentId, ...(fingerprint === undefined ? { issueId } : { fingerprint }) },
-    [data.environmentId, fingerprint, issueId, serverId],
-  );
+  const address = React.useMemo((): ExceptionOccurrenceAddressV1 | null => {
+    if (serverId === undefined || !data.environmentId) return null;
+    const home = { serverId, environmentId: data.environmentId };
+    if (fingerprint !== undefined) return { ...home, fingerprint };
+    return memberCollectorId === undefined ? null : { ...home, issueId, memberCollectorId };
+  }, [data.environmentId, fingerprint, issueId, memberCollectorId, serverId]);
+  const writeServerId = address?.serverId;
   const controller = useExceptionOccurrences(address, signal);
   const traceSource = React.useMemo(() => address === null ? null : ({
     kind: 'environment' as const, serverId: address.serverId, environmentId: address.environmentId,
   }), [address]);
-  const trace = useOccurrenceTrace(traceSource, controller.selected?.traceId ?? null, signal);
+  const trace = useOccurrenceTrace(traceSource, controller.selected?.traceId ?? null, controller.getSelectionSignal, memberCollectorId);
+  const collectorUnavailable = shared && memberCollectorId === undefined ? <SharedNote /> : <OccurrenceHomeUnavailable />;
   const panels: Readonly<Record<string, React.ReactNode>> = {
     'stack-trace':
-      address === null ? (
-        <OccurrenceHomeUnavailable />
-      ) : (
+      address === null ? collectorUnavailable : (
         <StackTracePanel
           controller={controller}
           trace={trace}
@@ -1075,9 +1036,7 @@ function ExceptionDetailBody({
         />
       ),
     occurrences:
-      address === null ? (
-        <OccurrenceHomeUnavailable />
-      ) : (
+      address === null ? collectorUnavailable : (
         <OccurrencesPanel
           controller={controller}
           locale={locale}
@@ -1086,7 +1045,7 @@ function ExceptionDetailBody({
       ),
     // Lifecycle writes go through the collector's single writer, which holds the owner's record.
     actions:
-      writeServerId === undefined ? null : (
+      writeServerId === undefined || data.canChangeIssueStatus !== true ? null : (
         <ExceptionWrites
           data={data}
           issueId={issueId}
@@ -1103,8 +1062,8 @@ function ExceptionDetailBody({
       retention={PANEL_RETENTION}
       ariaLabel={text('plugins.telemetry.exceptions.tabsLabel', 'Exception detail sections')}
       panels={{ ...panels, overview: <OverviewPanel data={data} shared={shared}
-        controller={shared || address === null ? null : controller} locale={locale} nowMs={nowMs} metadataEditor={metadataEditor}
-        refresh={writeServerId === undefined ? null : { serverId: writeServerId, issueId, signal }} /> }}
+        controller={address === null ? null : controller} locale={locale} nowMs={nowMs} metadataEditor={metadataEditor}
+        refresh={shared || writeServerId === undefined ? null : { serverId: writeServerId, issueId, signal }} /> }}
     />
   );
   return (
@@ -1113,9 +1072,9 @@ function ExceptionDetailBody({
         <ExceptionGrantFailure data={data} issueId={issueId} serverId={serverId} signal={signal} />
       ) : null}
       {/* The header's own write: Resolve beside Investigate, one press. The actions panel keeps every write. */}
-      {panel === 'actions' || writeServerId === undefined ? renderPanel() : (
+      {panel === 'actions' || writeServerId === undefined || (shared && data.canChangeIssueStatus !== true) ? renderPanel() : (
         <ExceptionWrites data={data} issueId={issueId} serverId={writeServerId} header>
-          {renderPanel}
+          {shared ? () => renderPanel() : renderPanel}
         </ExceptionWrites>
       )}
     </Screen>

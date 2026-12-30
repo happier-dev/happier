@@ -9,6 +9,7 @@ import type { DeploymentDomainHealthCoverageV1, DeploymentPreviewEnrollmentV1, D
 import type { DeploymentNativeCleanupWarningV1 } from '@happier-dev/protocol/deployments/deploymentReceiptResultV1';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { HappyError } from '@/utils/errors/errors';
+import { t } from '@/text';
 
 import { readActionApprovalRequestCreatedError } from '@/sync/ops/actions/actionResult';
 
@@ -71,6 +72,8 @@ export type DeploymentActionOutcome =
       failure?: ActionExecuteFailure;
       /** What the press asked for (an exact pull-request head), from the caller that made it: the remedy speaks to it. */
       request?: DeploymentRefusalRequestV1;
+      /** The refused items of a press that changed several. */
+      subject?: string;
     }>;
 
 export type DeploymentPartialResult = NonNullable<ReturnType<typeof readDeploymentPartialResult>>;
@@ -102,7 +105,7 @@ export type DeploymentRefusalReason =
 
 type ReceiptResult =
   | Readonly<{ ok: true; deploymentId?: string; cancellation?: 'pending_controller' }>
-  | Readonly<{ ok: false; error: string; deploymentId?: string; details?: unknown; diagnostic?: unknown;
+  | Readonly<{ ok: false; error: string; subject?: string; deploymentId?: string; details?: unknown; diagnostic?: unknown;
       failureCause?: ActionExecuteFailure['failureCause']; effectAttempted?: boolean }>;
 
 /** A typed refusal code and the way a person can act on it; the one classifier for every deployment press. */
@@ -138,7 +141,7 @@ export function readDeploymentActionResult(
     return { ...readDeploymentRefusal(result.error), failure: { ...failure, details: details ?? result } };
   }
   const progress = readDeploymentPartialResult(failure);
-  return { ...readDeploymentRefusal(result.error), ...(progress ? { progress } : {}),
+  return { ...readDeploymentRefusal(result.error), ...(progress ? { progress } : {}), ...(result.subject ? { subject: result.subject } : {}),
     ...(details !== undefined || result.failureCause !== undefined || result.effectAttempted !== undefined ? { failure } : {}) };
 }
 
@@ -158,6 +161,12 @@ export function readDeploymentActionError(
   return { ...readDeploymentRefusal(failure.errorCode ?? 'unknown_error'), ...(progress ? { progress } : {}),
     ...(progress || failure.details !== undefined || failure.failureCause !== undefined
       || failure.effectAttempted !== undefined || failure.requestId !== undefined ? { failure } : {}) };
+}
+
+/** The computer itself refused this person: nobody shared it with them. Their access to the Environment is as it was. */
+export function readDeploymentComputerNotShared(cause: ActionExecuteFailure['failureCause'], machine: string | null): string | null {
+  return cause?.phase === 'rpc.admission.machine' && cause.errorCode === 'access_denied'
+    ? t('projects.deployments.overviewStatus.computerNotShared', { machine }) : null;
 }
 
 export function readDeploymentInventoryFailure(error: unknown): ActionExecuteFailure | null {
@@ -221,8 +230,8 @@ export function useDeploymentPress(
     setOutcome(null);
     const result = await runDeploymentAction(run);
     busy.current = false;
-    if (options?.signal?.aborted) return;
     setRunning(false);
+    if (options?.signal?.aborted) return;
     // Stopping the deploy is the person's answer too; its receipt and History say that it was stopped.
     if (isDeclinedPress(result) || (result.kind === 'refused' && result.code === 'cancelled')) return;
     if (result.kind === 'receipt' && options?.openReceipt !== false) {
@@ -299,5 +308,5 @@ export function useDeploymentChangePress(
     if (lastPress.current) await press(lastPress.current, lastAt.current ?? undefined);
   }, [press]);
   const banner = createDeploymentOutcomeController(outcome, review, retry);
-  return { running, outcome, outcomeAt, followup, cleanupWarnings, press, retry, banner };
+  return { running, outcome, outcomeAt, followup, cleanupWarnings, press, retry, banner, dismissOutcome: () => setOutcome(null) };
 }

@@ -24,6 +24,11 @@ use the shared `connectedServices.accounts.testConnection` Action.
 `connectionTest` when its runtime implements `testConnection`, and an account
 page offers **Test** only for those services.
 
+Verify a pasted key before you return `connected`. If the provider can't be asked at
+that point, declare `capabilities: ['keyCheckedAtFirstUse']` on the service. The
+App then says that the key was saved and is checked at its first use, and doesn't
+call the account connected.
+
 ## Authentication-mode presentation in development
 
 In unreleased 0.3 development source, a manual authentication mode can declare
@@ -338,6 +343,11 @@ lists only that account. A group binding lists only the group's currently
 enabled members. Use it when one contribution legitimately reads from several
 members of its bound group — for example discovering each organization a user
 has connected — not to enumerate arbitrary accounts from the same service.
+
+In 0.3 development, the host reports an unselected purpose with the
+`plugin_connected_account_binding_unavailable` error and
+`details.reasonCode: 'unselected'`. A saved target that is unavailable has a
+different reason. Use the listing's refusal to distinguish these outcomes.
 
 Each entry carries the exact account reference, a host display name, the
 connection `state` (`connected`, `expired`, `reconnectRequired`, or
@@ -717,7 +727,10 @@ modes cannot opt in. This declaration is independent of `directExport`, which
 governs Team export rather than field transformation or Account save admission.
 
 `directExport` and `accessOnlyExport` also decide whether a person can use their
-connected account for a Session on another person's Machine. `directExport` sends the
+connected account for a Session on another person's Machine. Set
+`personalSessionOwnMachineOnly: true` on an export declaration to keep that personal
+use on the account owner’s Machine. Team delivery still uses the export declaration.
+`directExport` sends the
 saved key. `accessOnlyExport` sends the access token, its expiry and the
 `metadataKeys` you list, so never list a refresh token or a personal detail there.
 If the sign-in can give a token that doesn't run out, add `expiryOptional: true`;

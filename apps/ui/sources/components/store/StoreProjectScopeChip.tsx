@@ -2,10 +2,9 @@ import * as React from 'react';
 import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { resolveWorkspaceRefDisplayName } from '@/components/projects/resolveWorkspaceRefDisplayName';
 import { usePresentedProjectPicker } from '@/components/projects/useProjectPickerOptions';
-import { PROJECT_PICKER_THEME_SURFACE } from '@/components/projects/projectPickerThemeSurface';
-import { storeProjectRouteParams } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
+import { ProjectPicker } from '@/components/projects/ProjectPicker';
 import { useStoreProjectScope } from '@/components/settings/plugins/model/useStoreProjectScope';
-import { SelectionList, SelectionListFilterChip } from '@/components/ui/selectionList';
+import { SelectionListFilterChip } from '@/components/ui/selectionList';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 
@@ -31,9 +30,11 @@ export function StoreProjectScopeChip() {
  */
 function StoreProjectPicker(props: Readonly<{ project: QualifiedProjectKeyV1 | null; onClose: () => void; onSelect: (project: QualifiedProjectKeyV1 | null) => void }>) {
     const { projects, status } = usePresentedProjectPicker(true);
-    const options = projects.map(project => ({ id: storeProjectRouteParams(project).project!, label: project.label }));
-    return <SelectionList
-        themeSurface={PROJECT_PICKER_THEME_SURFACE}
+    return <ProjectPicker
+        projects={projects}
+        project={props.project}
+        stepId="store-projects"
+        clearOption={{ id: 'all', label: t('capabilities.store.allProjects') }}
         testID="store.projectPicker"
         currentUiContextCommandScope={`${STORE_PROJECT_COMMAND_SCOPE}.list`}
         currentUiContextForegroundOverlay
@@ -43,17 +44,6 @@ function StoreProjectPicker(props: Readonly<{ project: QualifiedProjectKeyV1 | n
                 title={t(status === 'loading' ? 'projects.identity.rowsLoadingTitle' : 'projects.identity.rowsUnavailableTitle')} />
         ) })}
         onRequestClose={props.onClose}
-        rootStep={{ id: 'store-projects', sections: [{ kind: 'static', id: 'projects', options: [
-            { id: 'all', label: t('capabilities.store.allProjects') }, ...options,
-        ] }] }}
-        selectedOptionId={props.project ? storeProjectRouteParams(props.project).project : 'all'}
-        onSelect={id => {
-            if (id === 'all') props.onSelect(null);
-            else {
-                const index = options.findIndex(option => option.id === id);
-                const project = projects[index];
-                if (project) props.onSelect({ serverId: project.serverId, projectKey: project.projectKey });
-            }
-        }}
+        onSelect={props.onSelect}
     />;
 }

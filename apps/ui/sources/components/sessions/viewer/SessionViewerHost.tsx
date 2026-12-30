@@ -30,6 +30,7 @@ import {
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import {
   RetainedPresentationFloatingLayerContext,
+  RetainedPresentationGrip,
   useOptionalRetainedPresentationSlotsStore,
   useRetainedPresentationFloatingBody,
   type RetainedPresentationGeometryTransition,
@@ -48,10 +49,10 @@ import {
 import { SessionViewerControls, type SessionViewerFrameCommands } from './SessionViewerControls';
 import { SessionViewerPresenceFooter } from './SessionViewerPresenceFooter';
 import type { SessionViewerSource } from './sessionViewerPresentation';
+import { useSessionMachinePresenceId } from '@/components/sessions/model/useSessionMachineTarget';
 import {
   resolveSessionViewerWatchingLabel,
   useSessionViewerMachine,
-  useSessionViewerMachineId,
 } from './useSessionViewerMachine';
 import {
   DEFAULT_WIDTH_SHARE,
@@ -452,6 +453,7 @@ function MountedSessionViewerHost(
             Platform.OS === 'web' ? COMPANION_WEB_POINTER_BINDING : undefined
           }
           nativeBinding={NativeFloatingFrame}
+          gripHost={bodyInPlace ? RetainedPresentationGrip : undefined}
           releaseMotion={SESSION_VIEWER_RELEASE_MOTION}
           reducedMotion={reducedMotion}
           // Hover reaches the frame only through a watched picture; a driven picture keeps them shown.
@@ -545,7 +547,7 @@ export function SessionViewerBody(
 ): React.ReactElement | null {
   // Computer use targets the Session's own machine (the same rule the Watch opener applies), named
   // even while it is unreachable so the Computer viewer can say so.
-  const sessionMachineId = useSessionViewerMachineId(props.sessionId, props.serverId);
+  const sessionMachineId = useSessionMachinePresenceId(props.sessionId, props.serverId);
   const machineId = props.machineId ?? sessionMachineId;
   if (props.source === 'computer') {
     if (!machineId) return null;

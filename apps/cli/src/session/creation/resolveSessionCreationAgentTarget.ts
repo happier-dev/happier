@@ -1,13 +1,17 @@
 import { createPluginEnablementUnavailableError, describeUnavailableAgentPlugin } from '@/plugins/projection/registry/builtIn/enablement';
-import type { ActionExecutorContext, AgentExecutionTargetV1, BackendTargetRefV2, SessionExecutionTargetV1 } from '@happier-dev/protocol';
+import type { ActionExecutorContext, AgentExecutionTargetV1, AgentToolsDelivery, BackendTargetRefV2, SessionExecutionTargetV1 } from '@happier-dev/protocol';
 import { AgentExecutionTargetV1Schema, listAgentExecutionTargetsV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { DEFAULT_AGENT_ID } from '@happier-dev/protocol/agents/defaultAgent';
+import type { AgentSessionModeDescriptor } from '@happier-dev/agents/sessionModes';
 import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { readAgentConnectedAccountServiceKeysV1 } from '@happier-dev/protocol/teams/credentials/teamCredentialModelCatalogV1';
 
+import { resolveAgentToolsDelivery } from '@/agent/tools/happierTools/runtime/resolveAgentToolsDelivery';
 import { readAdmittedAgentCatalogSnapshotForRequest, readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { readDeclaredCatalogConnectedAccountServiceIds } from '@/agent/catalog/registry';
 import { getResolvedContributionRegistryForPlugin } from '@/plugins/projection/registry/builtIn/snapshot';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { resolveSelectedBuiltInContributions } from '@/plugins/projection/registry/selected';
 import { readAgentNativeSandboxCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import {
   indexAgentRoutingIdsByContributionIdentity,
@@ -36,6 +40,7 @@ export function resolveSessionCreationAgentTarget(
 ): Readonly<{
   agentId: string;
   nativeSandboxAvailable: boolean;
+  sessionModeDescriptor?: AgentSessionModeDescriptor;
   backendTarget: BackendTargetRefV2;
 }> | null {
   const selectedTarget = AgentExecutionTargetV1Schema.safeParse(agentTarget);
@@ -56,8 +61,10 @@ export function resolveSessionCreationAgentTarget(
     return null;
   }
 
+  const sessionModeDescriptor = agentContribution.richDefinition?.definition.sessionModeDescriptor;
   return {
     agentId: agentContribution.id,
+    ...(sessionModeDescriptor ? { sessionModeDescriptor } : {}),
     nativeSandboxAvailable: readAgentNativeSandboxCapabilities(agentContribution.richDefinition?.definition)?.off === true,
     backendTarget: projectResolvedAgentBackendTarget(selectedTarget.data, agentContribution.id),
   };
@@ -66,6 +73,13 @@ export function resolveSessionCreationAgentTarget(
 export type ReadMachineAgentProjection = (target: SessionExecutionTargetV1, context: ActionExecutorContext) =>
   Promise<PluginProjectionV2 | null>;
 
+export type SessionCreationAgentTools = Readonly<{ agentId: string; toolDelivery: AgentToolsDelivery }>;
+
+export type SessionCreationAgentConnectedAccounts = Readonly<{
+  connectedAccountServiceIds: readonly string[];
+  projectedConnectedAccounts?: NonNullable<PluginProjectionV2['agentsById'][string]['connectedAccounts']>;
+}>;
+
 /** The receiving daemon owns admission. Standalone preparation can read its published Agent declarations. */
 export async function readSessionCreationAgentTarget(input: Readonly<{
   agentTarget: AgentExecutionTargetV1;
@@ -73,27 +87,30 @@ export async function readSessionCreationAgentTarget(input: Readonly<{
   context: ActionExecutorContext;
   localMachineId?: string;
   readMachineAgentProjection?: ReadMachineAgentProjection;
-}>): Promise<(NonNullable<ReturnType<typeof resolveSessionCreationAgentTarget>> & {
-  connectedAccountServiceIds: readonly string[];
-}) | null> {
+}>): Promise<(NonNullable<ReturnType<typeof resolveSessionCreationAgentTarget>> & SessionCreationAgentConnectedAccounts & SessionCreationAgentTools) | null> {
   const { agentTarget, executionTarget, context, localMachineId, readMachineAgentProjection } = input;
-  const admitted = localMachineId === executionTarget.machineId
+  const isLocalMachine = localMachineId === executionTarget.machineId;
+  const admitted = isLocalMachine
     ? await readAdmittedAgentCatalogSnapshotForRequest({ pluginId: agentTarget.identity.pluginId, signal: context.signal })
     : undefined;
   if (admitted) {
     const target = resolveSessionCreationAgentTarget(agentTarget, admitted);
-    return target && { ...target, connectedAccountServiceIds: readDeclaredCatalogConnectedAccountServiceIds(admitted.catalogEntriesById[target.agentId]) };
+    return target && { ...target, toolDelivery: resolveAgentToolsDelivery(target.agentId, admitted),
+      connectedAccountServiceIds: readDeclaredCatalogConnectedAccountServiceIds(admitted.catalogEntriesById[target.agentId]) };
   }
 
   // Bundled declarations are enough to author the legacy CLI recipe. The
   // receiver still resolves the selected contribution and checks readiness.
   const selectedTarget = AgentExecutionTargetV1Schema.safeParse(agentTarget);
   if (!selectedTarget.success) return null;
-  const bundled = getResolvedContributionRegistryForPlugin(selectedTarget.data.identity.pluginId);
+  const bundled = isLocalMachine
+    ? getResolvedContributionRegistryForPlugin(selectedTarget.data.identity.pluginId)
+    : createResolvedContributionRegistry(resolveSelectedBuiltInContributions({ agentIdentity: selectedTarget.data.identity }));
   const bundledTarget = resolveSessionCreationAgentTarget(agentTarget, bundled);
   if (bundledTarget) return { ...bundledTarget,
+    toolDelivery: resolveAgentToolsDelivery(bundledTarget.agentId, bundled),
     connectedAccountServiceIds: readDeclaredCatalogConnectedAccountServiceIds(bundled.catalogEntriesById[bundledTarget.agentId]) };
-  if (!readMachineAgentProjection || localMachineId === executionTarget.machineId) return null;
+  if (!readMachineAgentProjection || isLocalMachine) return null;
   const projection = await readMachineAgentProjection(executionTarget, context);
   if (!projection) return null;
   const agentId = readAgentRoutingIdForContributionIdentity(
@@ -101,7 +118,11 @@ export async function readSessionCreationAgentTarget(input: Readonly<{
   );
   const declaration = agentId ? projection.agentsById[agentId] : undefined;
   if (!declaration) return null;
-  return { agentId: declaration.id, backendTarget: projectResolvedAgentBackendTarget(agentTarget, declaration.id),
+  const projectedConnectedAccounts = declaration.connectedAccounts ?? [];
+  return { agentId: declaration.id,
+    ...(declaration.sessionModeDescriptor ? { sessionModeDescriptor: declaration.sessionModeDescriptor } : {}),
+    backendTarget: projectResolvedAgentBackendTarget(agentTarget, declaration.id),
     nativeSandboxAvailable: declaration.capabilities?.nativeSandbox?.off === true,
-    connectedAccountServiceIds: readAgentConnectedAccountServiceKeysV1(declaration.connectedAccounts ?? []) };
+    toolDelivery: declaration.capabilities?.tools?.delivery ?? 'unsupported',
+    connectedAccountServiceIds: readAgentConnectedAccountServiceKeysV1(projectedConnectedAccounts), projectedConnectedAccounts };
 }

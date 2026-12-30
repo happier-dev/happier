@@ -22,6 +22,7 @@ import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machin
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { randomBytes } from 'node:crypto';
 import { ApiClient } from './api';
+import { createMachineEndpointProof, readExpectedMachineEndpoint, readMachineCarrierPublication } from '@/daemon/peer/iroh/machineCarrier';
 import { createInstalledMachineKeyAdmission } from './machine/installedMachineKey';
 import { readHttpStatus } from './client/httpStatusError';
 import { consumeMachineReplacementCandidateAfterRegistration, readMachineReplacementCandidateForActiveServer,
@@ -49,7 +50,7 @@ import { registerTerminalEnrollmentMachine } from '@/auth/persistTerminalEnrollm
 import { ensureMachineRegistered } from '@/api/machine/ensureMachineRegistered';
 import { initializeBackendApiContext } from '@/agent/runtime/initializeBackendApiContext';
 import { projectSafeAuthError } from '@/cli/commands/auth/errorDiagnostic';
-import { commitMachineContentRootToCredentials, readStoredCredentialCustodyForServerId, writeCredentialsDataKey, type StoredCredentials } from '@/persistence';
+import { commitMachineContentRootToCredentials, readStoredCredentialCustodyForServerId, writeCredentialsDataKey, writeCredentialsLegacy, type StoredCredentials } from '@/persistence';
 
 type SessionBirth = { tag: string; dataEncryptionKey: string; sharedMetadata: { ciphertext: string };
   ownerMetadata: Parameters<typeof createSessionRecordFixture>[0]['ownerMetadata'] };
@@ -199,6 +200,52 @@ it.each([
   else expect(refusal).not.toMatchObject({ code: 'home_too_old' });
 });
 
+it('requires a current proof for an encrypted endpoint of the installed Account', async () => {
+  const f = await fixture();
+  const home = await createTempDir('happier-machine-endpoint-proof-');
+  const env = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+  onTestFinished(async () => { env.restore(); reloadConfiguration(); await removeTempDir(home); });
+  env.patch({ HAPPIER_HOME_DIR: home });
+  reloadConfiguration();
+  await writeCredentialsLegacy({ token: f.token, secret: f.secret });
+  const reader = { credentials: { token: f.token, encryption: null }, homeId: f.homeId };
+  const facts = { accountId: f.accountId, machineId: 'machine', endpointId: 'c'.repeat(64) };
+  const credentials = { token: f.token, encryption: { type: 'legacy', secret: f.secret } } as const;
+  const publish = async (endpointProof?: ReturnType<typeof createMachineEndpointProof>) => {
+    f.publish({ daemonState: encodeBase64(encrypt(f.secret, 'legacy', {
+      status: 'running', peerMediation: { iroh: { endpoint: { endpointId: facts.endpointId }, endpointProof } },
+    })), daemonStateVersion: 1 });
+    return (await f.run(() => readMachineCarrierPublication({
+      client: f.api, machineId: 'machine', actingAccountId: f.accountId, reader,
+    }))).expectedRemoteEndpointId;
+  };
+  await expect(publish()).rejects.toMatchObject({ code: 'machine_endpoint_proof_required' });
+  for (const wrong of [{ ...facts, machineId: 'another-machine' }, { ...facts, endpointId: 'd'.repeat(64) }]) {
+    await expect(publish(createMachineEndpointProof(wrong, credentials, () => undefined)))
+      .rejects.toMatchObject({ code: 'machine_endpoint_proof_required' });
+  }
+  await expect(publish(createMachineEndpointProof(facts, credentials, () => undefined))).resolves.toBe(facts.endpointId);
+});
+
+it.each(['plain', 'e2ee'] as const)('uses the %s Account mode when a Machine publication is plain', async mode => {
+  const f = await fixture(mode);
+  const endpointId = 'c'.repeat(64);
+  f.publish({
+    storageMode: 'plain',
+    dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+    metadata: encodePlainMachineStoredContent(f.metadata),
+    daemonState: encodePlainMachineStoredContent({ peerMediation: { iroh: { endpoint: { endpointId } } } }),
+    daemonStateVersion: 1,
+  });
+  const machineRead = vi.fn();
+  f.afterMachine(machineRead);
+  const publication = await f.run(() => f.api.getMachine('machine', { carrierPublication: true }));
+  expect(publication?.accountMode).toBe(mode);
+  expect(readExpectedMachineEndpoint(publication, f.accountId, { credentials: { token: f.token, encryption: null }, activeKeys: undefined }))
+    .toBe(mode === 'plain' ? undefined : null);
+  expect(machineRead).toHaveBeenCalledTimes(1);
+});
+
 it('publishes the registered installation key in the first encrypted Machine row', async () => {
   const f = await fixture();
   f.markUnregistered();
@@ -280,6 +327,26 @@ async function startAndReadPin(f: Awaited<ReturnType<typeof fixture>>, daemon: S
     readRow: () => f.run(() => readPublishedMachineRow('machine', sender)), readHomeId: () => f.homeId });
   return { pin, published: { machineId: 'machine', installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(publicKey), installationXWingPublicKey }, installationKeySelfBindingV1 };
 }
+
+it('pins the source of a scheduled copy using the Account root held by a paired computer', async () => {
+  const f = await fixture();
+  await f.useHomeProfile();
+  f.enroll();
+  f.markUnregistered();
+  const machineKey = deriveAccountMachineKeyFromRecoverySecret(f.secret);
+  const credentials: StoredCredentials = { token: f.token, encryption: {
+    type: 'dataKey', machineKey, publicKey: deriveBoxPublicKeyFromSeed(machineKey),
+    contentRoot: deriveAccountContentRootV2(f.secret),
+  } };
+  const { published, installationKeySelfBindingV1 } = await startAndReadPin(f, credentials, credentials);
+  expect(installationKeySelfBindingV1).toBeTypeOf('string');
+  const api = await ApiClient.create(credentials);
+  const machine = await f.run(() => api.machineSyncClient({ id: 'receiver', encryptionMode: 'e2ee', encryptionKey: machineKey,
+    encryptionVariant: 'dataKey', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
+  undefined, { resolveCurrentServerIdentityId: () => f.homeId }));
+  await expect(machine.readOwnScheduledProjectFilesSource({ machineId: 'machine', homeId: f.homeId, accountId: f.accountId, credentials }))
+    .resolves.toMatchObject({ machineId: 'machine', installationXWingPublicKey: published.installationXWingPublicKey });
+}, 90_000);
 
 it('accepts a 0.2 computer for sign-in hand-over once the person\'s own device gave it the Account key and it started again', async () => {
   const f = await fixture();

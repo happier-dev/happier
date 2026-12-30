@@ -1,3 +1,5 @@
+import { z } from 'zod/mini';
+
 import { ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import {
     AlwaysOnAddOnSetFailureV1Schema, AlwaysOnAddOnSetInputV1Schema, AlwaysOnAddOnSetResultV1Schema,
@@ -5,7 +7,7 @@ import {
 
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import type { Fastify } from '@/app/api/types';
-import { PresentUserRequiredResponseSchema, requirePresentUser } from '@/app/api/utils/requirePresentUser';
+import { PresentUserRequiredResponseSchema, requireOwnSignIn } from '@/app/api/utils/requirePresentUser';
 import { isServerFeatureEnabledForRequest, readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
 import { acceptHostedTermsOptInInTx, HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
 import { resolveLimitTable } from '@/app/plans/accountLimits';
@@ -22,11 +24,12 @@ export function registerAlwaysOnAddOnRoutes(app: Fastify, input: Readonly<{
     polar: ReturnType<typeof createPolarClient>;
 }>): void {
     app.post(homeDomainActionPathForMethod(ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, 'POST'), {
-        preHandler: [app.authenticate, requirePresentUser],
+        preHandler: [app.authenticate, requireOwnSignIn],
         schema: {
             body: AlwaysOnAddOnSetInputV1Schema,
             response: {
-                200: AlwaysOnAddOnSetResultV1Schema, 403: PresentUserRequiredResponseSchema,
+                200: AlwaysOnAddOnSetResultV1Schema, 402: z.object({ error: z.literal('payment_failed') }),
+                403: PresentUserRequiredResponseSchema,
                 409: AlwaysOnAddOnSetFailureV1Schema, 502: AlwaysOnAddOnSetFailureV1Schema,
             },
         },
@@ -83,6 +86,7 @@ export function registerAlwaysOnAddOnRoutes(app: Fastify, input: Readonly<{
             const result = await completePolarAddOnChange({ addOns, polar, subscriptions, change });
             if (result === 'pending') return reply.code(409).send(pending);
             if (result === 'rejected') return reply.code(502).send(providerUnavailable);
+            if (result === 'payment_failed') return reply.code(402).send({ error: result });
             return reply.send({ ok: true, kind: 'updated', units } as const);
         } catch (error) {
             if (error instanceof HostedTermsOptInRequiredError) return reply.code(409).send({ ok: false, error: 'terms_acceptance_required' });

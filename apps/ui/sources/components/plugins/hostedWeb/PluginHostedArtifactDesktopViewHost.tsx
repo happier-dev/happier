@@ -9,6 +9,7 @@ import { StyleSheet, View } from 'react-native';
 
 import type { BrowserFrameNavigationCommand } from '@/components/browser/frame/types';
 import type { HostedPluginBridgeConfig } from '@/components/browser/adapters/HostedPluginTarget.web';
+import { scrollTargetCanMoveNode } from '@/components/ui/presentation/retainedPresentationGeometry';
 import { invokeDesktopHost, listenDesktopHostEvent } from '@/utils/platform/desktopHost';
 
 import {
@@ -431,19 +432,11 @@ function PluginHostedArtifactDesktopViewLifetime(props: DesktopArtifactViewProps
                     },
                 });
             } catch {
-                pendingGuestMessagesRef.current = [];
-                if (!disposed) {
-                    mountedRef.current = false;
-                    callbacksRef.current.onNativeArtifactUnavailable?.();
-                }
+                if (!disposed) retireFailedNativeArtifact(DESKTOP_ARTIFACT_VIEW_UNAVAILABLE);
                 return;
             }
             if (!isOpenedResult(result)) {
-                pendingGuestMessagesRef.current = [];
-                if (!disposed) {
-                    mountedRef.current = false;
-                    callbacksRef.current.onNativeArtifactUnavailable?.();
-                }
+                if (!disposed) retireFailedNativeArtifact(readViewCommandFailureCode(result) ?? DESKTOP_ARTIFACT_VIEW_UNAVAILABLE);
                 return;
             }
             openedRef.current = true;
@@ -462,7 +455,7 @@ function PluginHostedArtifactDesktopViewLifetime(props: DesktopArtifactViewProps
             unlisten?.();
             close();
         };
-    }, [flushPendingGuestMessages, handleNativeEvent, props.artifact.artifactHandleToken, props.artifact.initialPathAndQuery, props.title, scheduleBoundsSync, viewId]);
+    }, [flushPendingGuestMessages, handleNativeEvent, props.artifact.artifactHandleToken, props.artifact.initialPathAndQuery, props.title, retireFailedNativeArtifact, scheduleBoundsSync, viewId]);
 
     React.useEffect(() => {
         const navigationCommand = props.navigationCommand;
@@ -500,10 +493,17 @@ function PluginHostedArtifactDesktopViewLifetime(props: DesktopArtifactViewProps
             ? new globalEvents.ResizeObserver(scheduleBoundsSync)
             : null;
         if (node && observer) observer.observe(node as unknown as Element);
+        const syncAfterScroll = (event: Event) => {
+            if (lastVisibleRef.current === true && scrollTargetCanMoveNode(event.target, node)) {
+                scheduleBoundsSync();
+            }
+        };
         globalEvents.addEventListener?.('resize', scheduleBoundsSync);
+        globalEvents.addEventListener?.('scroll', syncAfterScroll, { capture: true, passive: true });
         return () => {
             observer?.disconnect();
             globalEvents.removeEventListener?.('resize', scheduleBoundsSync);
+            globalEvents.removeEventListener?.('scroll', syncAfterScroll, true);
             const pending = pendingBoundsFrameRef.current;
             if (pending !== null) {
                 pendingBoundsFrameRef.current = null;

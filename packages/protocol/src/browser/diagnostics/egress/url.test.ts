@@ -123,6 +123,13 @@ describe('stripUrlValuesInString', () => {
     expect(stripUrlValuesInString(`app.test/reset/${PATH_TOKEN}?t=${QUERY_TOKEN}`)).toBe('app.test/reset/:redacted');
   });
 
+  it('keeps CSS ID selectors whose slashes are escaped, and still redacts URLs written with backslashes', () => {
+    expect(stripUrlValuesInString('#billing\\/card')).toBe('#billing\\/card');
+    expect(stripUrlValuesInString('form>#billing\\/card')).toBe('form>#billing\\/card');
+    expect(stripUrlValuesInString(`https:\\/\\/app.test\\/reset\\/${PATH_TOKEN}#card`)).not.toContain(PATH_TOKEN);
+    expect(stripUrlValuesInString(`app.test/#reset\\/${PATH_TOKEN}`)).not.toContain(PATH_TOKEN);
+  });
+
   it('leaves plain prose and colon-bearing non-URL values alone', () => {
     expect(stripUrlValuesInString('note: something happened')).toBe('note: something happened');
     expect(stripUrlValuesInString('width:100px')).toBe('width:100px');

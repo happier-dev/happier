@@ -106,7 +106,13 @@ export function resolveWorkflowCanvasSlot(
     return id === undefined ? undefined : projection.nodesById.get(id);
   };
   const previous = sibling(slot.index - 1);
-  if (parent === null && (previous?.kind === 'onRunFailure' || previous?.kind === 'alwaysAtEnd')) return null;
+  switch (previous?.kind) {
+    case 'onRunFailure':
+    case 'alwaysAtEnd':
+    case 'groupAlways':
+    case 'evaluator':
+      return null;
+  }
   const before = blockPlace(draftIndex, previous);
   if (before !== null) return { list: before.list, index: before.index + 1 };
   const after = blockPlace(draftIndex, sibling(slot.index));

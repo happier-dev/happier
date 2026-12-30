@@ -88,7 +88,7 @@ import {
   HappierItemGroup,
   HappierItemGroupBehavior,
 } from '../presentation/collection/ItemGroup.js';
-import { HappierItemOverflow } from '../presentation/collection/ItemOverflow.js';
+import { HappierItemOverflow, type HappierItemOverflowAction } from '../presentation/collection/ItemOverflow.js';
 import { HappierChevron } from '../presentation/collection/DisclosureChevron.js';
 import { resolveHappierIconSize } from '../presentation/content/Icon.js';
 import type { HappierTone } from '../presentation/semantics.js';
@@ -277,6 +277,8 @@ export type ListMultiSelectionCapabilityProps<Item = unknown> = Readonly<{
    * being named here.
    */
   retainedSelectionKeys?: readonly ListMultiSelectionKey[];
+  /** The page's own line enters the selection (`store.enter()`) and its bar leaves it, so the list draws no Select. */
+  modeControl?: 'page';
 }>;
 
 /** Navigation selection or an explicit controlled single-choice capability. */
@@ -330,6 +332,8 @@ export type ListSectionData<Item> = Readonly<{
   count?: number;
   /** What the group's rows share ("You act next"), quiet at the header's end. */
   description?: string;
+  /** The description reports a failure ("2 didn't pass"): it takes the danger ink. */
+  descriptionTone?: 'danger';
   /** `section`: a section heading, its description on its own line beneath (`HappierCollectionGroup.heading`). */
   heading?: 'section';
   /** Content at the far end of the band when the collection has no group action there. */
@@ -355,6 +359,7 @@ type VirtualizedListSectionMetadata = Readonly<{
   /** A count, or a shared section's quiet fact ("3 environments"). */
   count?: number | string;
   description?: string;
+  descriptionTone?: 'danger';
   heading?: 'section';
   trailing?: ReactNode;
   columnCaption?: ReactNode;
@@ -563,22 +568,19 @@ export type ListSectionProps = Readonly<{
   style?: HappierStyleProp;
 }> & Pick<HappierListSectionProps, 'count' | 'titleRole'>;
 
-type ItemSecondaryAction = Readonly<{
-  id: string;
-  label: string;
-  disabled?: boolean;
-  destructive?: boolean;
-  icon?: ReactNode;
-}>;
+type ItemSecondaryAction = HappierItemOverflowAction;
 
 type ItemSecondaryActionsProps =
   | Readonly<{
       secondaryActions: readonly ItemSecondaryAction[];
       secondaryActionAccessibilityLabel?: string;
+      /** On a phone the row's menu comes up as the host's bottom sheet under this title; without it, it stays at the row. */
+      secondaryActionsSheet?: Readonly<{ title: string }>;
       onSecondaryAction: (id: string, selection?: PluginUiMenuSelection) => void;
     }>
   | Readonly<{
       secondaryActions?: undefined;
+      secondaryActionsSheet?: never;
       secondaryActionAccessibilityLabel?: never;
       onSecondaryAction?: undefined;
     }>;
@@ -946,6 +948,20 @@ function isVirtualizedList<Item>(
   return props.items !== undefined || props.sections !== undefined;
 }
 
+/** The RNW fallback draws its scroll view directly inside the List's box. */
+function readListWebScroller(root: unknown, role: string | null): HTMLElement | null {
+  if (role === null || typeof HTMLElement === 'undefined' || !(root instanceof HTMLElement)) return null;
+  return root.querySelector<HTMLElement>(`:scope > [role="${role}"]`);
+}
+
+function isListWebRowVisible(target: HappierFocusable | undefined, root: unknown, role: string | null): boolean {
+  const scroller = readListWebScroller(root, role);
+  if (scroller === null || !(target instanceof HTMLElement) || !scroller.contains(target)) return false;
+  const viewport = scroller.getBoundingClientRect();
+  const row = target.getBoundingClientRect();
+  return row.bottom > row.top && row.top >= viewport.top && row.bottom <= viewport.bottom;
+}
+
 type PrependSnapshot = Readonly<{
   scroller: HTMLElement | null;
   anchor: Readonly<{ element: HTMLElement; top: number }> | null;
@@ -967,9 +983,7 @@ class PreserveListPrepend extends PureComponent<Readonly<{
     const added = keys.length - previous.keys.length;
     if (added <= 0 || !previous.keys.every((key, index) => keys[index + added] === key)) return null;
 
-    const root: unknown = this.props.root.current;
-    if (role === null || !(root instanceof HTMLElement)) return { scroller: null, anchor: null, focused: null };
-    const scroller = root.querySelector<HTMLElement>(`:scope > [role="${role}"]`);
+    const scroller = readListWebScroller(this.props.root.current, role);
     if (scroller === null) return { scroller: null, anchor: null, focused: null };
 
     const { top: viewportTop, bottom: viewportBottom } = scroller.getBoundingClientRect();
@@ -984,8 +998,8 @@ class PreserveListPrepend extends PureComponent<Readonly<{
         break;
       }
     }
-    const active = root.ownerDocument.activeElement;
-    return { scroller, anchor, focused: root.contains(active) ? active : null };
+    const active = scroller.ownerDocument.activeElement;
+    return { scroller, anchor, focused: scroller.parentElement?.contains(active) ? active : null };
   }
 
   componentDidUpdate(previous: Readonly<{ keys: readonly string[] | null }>, _state: unknown, snapshot: PrependSnapshot | null): void {
@@ -1594,6 +1608,18 @@ function VirtualizedList<Item>(
       ? props.selection?.focusRequest ?? props.rovingFocus?.focusRequest
       : (collectionControl.focus.request ?? undefined);
   const handledFocusRequest = useRef<typeof authorFocusRequest>(undefined);
+  const accessibilityPattern =
+    singleChoice !== undefined
+      ? 'radiogroup'
+      : selectionEnabled
+        ? (props.accessibilityPattern ?? 'listbox')
+        : 'listbox';
+  const collectionRole =
+    collectionControl?.collectionRole ??
+    (selectionEnabled ? accessibilityPattern : 'list');
+  // Page rows use the existing physical page; positioned page mode windows them without another scroller.
+  const pageScroll = props.pageLayout !== undefined || collectionControl?.pageScroll === true;
+  const nativeScrollerRole = !pageScroll && virtualizer === NATIVE_COLLECTION_VIRTUALIZER ? collectionRole : null;
   const handledRevealRequest = useRef<typeof props.revealRequest>(undefined);
   const pageTracker = useOptionalPluginUiScrollActivityTracker();
   const tryRevealRequest = useCallback(() => {
@@ -1603,9 +1629,12 @@ function VirtualizedList<Item>(
     const handle = virtualizerHandle.current;
     if (rowIndex === undefined || handle === null || handle.revealReady === false) return;
     handledRevealRequest.current = request;
-    if (!request.onlyAtStart || !pageTracker?.hasScrolled?.()) revealRow(rowIndex);
+    if ((!request.onlyAtStart || !pageTracker?.hasScrolled?.()) &&
+      !isListWebRowVisible(rowFocusRequest.targetForKey(request.key), listRootRef.current, nativeScrollerRole)) {
+      revealRow(rowIndex);
+    }
     request.onHandled?.();
-  }, [props.revealRequest, rowIndexByKey, revealRow, pageTracker]);
+  }, [props.revealRequest, rowIndexByKey, revealRow, pageTracker, rowFocusRequest, nativeScrollerRole]);
   tryRevealRequestRef.current = tryRevealRequest;
   useEffect(tryRevealRequest, [tryRevealRequest]);
   useEffect(() => {
@@ -1761,7 +1790,8 @@ function VirtualizedList<Item>(
   const authorEndContent = authorContentInsetStyle === null || props.endContent === undefined
     ? props.endContent
     : <View style={authorContentInsetStyle}>{props.endContent}</View>;
-  const selectionMode = useListSelectionModeControl(multiStore, eligibleSelectionKeys.length > 0);
+  const selectionMode = useListSelectionModeControl(multiStore,
+    multiCapability?.modeControl !== 'page' && eligibleSelectionKeys.length > 0);
   const headerContent = collectionControl?.hideChrome ? (
     authorHeader
   ) : (
@@ -1791,15 +1821,6 @@ function VirtualizedList<Item>(
     </View>
   ) : undefined;
   const renderItem = props.renderItem;
-  const accessibilityPattern =
-    singleChoice !== undefined
-      ? 'radiogroup'
-      : selectionEnabled
-        ? (props.accessibilityPattern ?? 'listbox')
-        : 'listbox';
-  const collectionRole =
-    collectionControl?.collectionRole ??
-    (selectionEnabled ? accessibilityPattern : 'list');
   const gridRole = collectionRole === 'grid' || collectionRole === 'treegrid';
   // One row projection for both arms. `rowIndex` is the collection-wide
   // navigation position; `index` and `setSize` stay unit-local, which is what a
@@ -1808,8 +1829,6 @@ function VirtualizedList<Item>(
   // only where this fact changed (the rows just above the old and the new selection).
   const rowKeysRef = useRef(rowKeys);
   rowKeysRef.current = rowKeys;
-  // Page rows use the existing physical page; positioned page mode windows them without another scroller.
-  const pageScroll = props.pageLayout !== undefined || collectionControl?.pageScroll === true;
   const pageWidth = useRef<number | null>(null);
   const resolvePageColumns = useCallback((width: number | null) => resolveHappierColumnCountForWidth({
     availableWidthPx: width ?? 0, requestedColumns: props.pageLayout?.columns ?? 1,
@@ -2087,7 +2106,7 @@ function VirtualizedList<Item>(
           {...(section.count === undefined ? {} : { count: section.count })}
           {...(section.description === undefined
             ? {}
-            : { description: section.description })}
+            : { description: section.description, descriptionTone: section.descriptionTone })}
           {...(sectionHeaderStyle === undefined
             ? {}
             : { style: sectionHeaderStyle })}
@@ -2196,7 +2215,7 @@ function VirtualizedList<Item>(
           style={[indexInPart === 0 ? sheetGroupFirstHeadingStyle : sheetGroupHeadingStyle,
             // A flat phone sheet's rows stand on their own inset: the heading starts on their marks' edge (owner D1).
             pageSheet.rowInsetPx === undefined ? null : { paddingHorizontal: pageSheet.rowInsetPx }]}
-          {...(section.description === undefined ? {} : { description: section.description })}
+          {...(section.description === undefined ? {} : { description: section.description, descriptionTone: section.descriptionTone })}
           {...(section.columnCaption === undefined ? {} : { columnCaption: section.columnCaption })}
           action={sectionHeaderAction?.(section.authorKey) ?? section.trailing} />
       )}
@@ -2443,7 +2462,7 @@ function VirtualizedList<Item>(
       <PreserveListPrepend
         keys={Platform.OS === 'web' && props.preserveVisibleContentPositionOnPrepend ? rowKeys : null}
         root={listRootRef}
-        role={!pageScroll && virtualizer === NATIVE_COLLECTION_VIRTUALIZER ? collectionRole : null}
+        role={nativeScrollerRole}
         preserveByContentSize={preservePrependByContentSize}
         onScroll={onCollectionScroll}
       >
@@ -2597,6 +2616,7 @@ function renderListItem(
   const {
     secondaryActions,
     secondaryActionAccessibilityLabel,
+    secondaryActionsSheet,
     onSecondaryAction,
     accessory,
     accessoryOutsidePressable,
@@ -2637,8 +2657,16 @@ function renderListItem(
             onOpenChange: secondaryActionsControl.onOpenChange,
             focusReturnRef: secondaryActionsControl.focusReturnRef,
           })}
-      renderMenu={(input) => (
-        <ContextMenu
+      renderMenu={(input) => {
+        const row = (action: ItemSecondaryAction) => ({
+          id: action.id,
+          label: action.label,
+          disabled: action.disabled,
+          destructive: action.destructive,
+          subtitle: typeof action.subtitle !== 'function' ? action.subtitle : input.open ? action.subtitle() : undefined,
+        });
+        const apart = input.actions.filter((action) => action.apart === true);
+        return <ContextMenu
           open={input.open}
           onOpenChange={input.onOpenChange}
           trigger={input.trigger}
@@ -2652,15 +2680,12 @@ function renderListItem(
           disabled={input.disabled}
           triggerTabIndex={input.triggerTabIndex}
           focusReturnRef={input.focusReturnRef}
-          items={input.actions.map((action) => ({
-            id: action.id,
-            label: action.label,
-            disabled: action.disabled,
-            destructive: action.destructive,
-          }))}
+          {...(secondaryActionsSheet === undefined ? {} : { sheet: secondaryActionsSheet })}
+          items={input.actions.filter((action) => action.apart !== true).map(row)}
+          {...(apart.length === 0 ? {} : { groups: [{ id: 'apart', accessibilityLabel: apart[0]!.label, showLabel: false, items: apart.map(row) }] })}
           onSelect={input.onSelect}
-        />
-      )}
+        />;
+      }}
     />
     </HappierRowActionsReveal>
   ) : null;
@@ -2999,6 +3024,8 @@ export type ItemGroupProps = Readonly<{
   title?: string;
   /** A key from this plugin's declared translation bundle; `title` is its fallback. */
   titleKey?: string;
+  /** How many the section holds, quiet beside its title ("Needs you 2"). */
+  count?: number;
   /**
    * What this section is about, read before its rows (never a footer under them). A string (or
    * `descriptionKey`) is localized text; rich content, such as a localized sentence around an
@@ -3045,6 +3072,7 @@ export function ItemGroup(props: ItemGroupProps): ReactElement {
     accessibilityLabelKey,
     title: titleText,
     titleKey,
+    count,
     description: descriptionText,
     descriptionKey,
     action,
@@ -3098,7 +3126,7 @@ export function ItemGroup(props: ItemGroupProps): ReactElement {
   return (
     <ItemGroupPageColumn testID={testID} style={style}>
       {hasHeader ? (
-        <ItemGroupPageHeading takesDefaultSurface={takesDefaultSurface} title={title} description={description} action={action} actionLayout={actionLayout} />
+        <ItemGroupPageHeading takesDefaultSurface={takesDefaultSurface} title={title} {...(count === undefined ? {} : { count })} description={description} action={action} actionLayout={actionLayout} />
       ) : floating || inSection ? null : (
         // An untitled page section starts one section gap below what precedes it, like a titled one.
         <View style={{ height: HAPPIER_PAGE_METRICS.sectionGapPx }} />

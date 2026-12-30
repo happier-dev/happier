@@ -181,7 +181,6 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
       },
       reason: 'reconciliation',
       metadataReason: 'runtime-provider-session-id',
-      mirrorToProvider: false,
     }).then(result => {
       if (result.ok) acknowledgedNativeIdentity = nativeIdentityKey;
       else rollBack(result.reason === 'unknown_error');

@@ -26,9 +26,11 @@ export function useFilePageDetailsActions(
   const [background, setBackground] = useImageWellBackground(
     input.kind === 'svg' ? 'svg' : 'image',
   );
+  // Part of a large file knows the whole size, never the whole line count.
+  const partial = input.content?.partial ?? null;
   const lineCount = React.useMemo(
     () =>
-      input.content && !input.content.isBinary
+      input.content && !input.content.isBinary && !input.content.partial
         ? countFileTextLines(input.content.content)
         : null,
     [input.content],
@@ -37,7 +39,7 @@ export function useFilePageDetailsActions(
     path: input.path,
     kindLabel: input.kindLabel ?? null,
     language: input.language,
-    sizeBytes: input.sizeBytes ?? input.content?.binarySizeBytes ?? null,
+    sizeBytes: input.sizeBytes ?? partial?.totalBytes ?? input.content?.binarySizeBytes ?? null,
     encoding: input.content?.encoding ?? null,
     lineCount,
   };

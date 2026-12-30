@@ -18,7 +18,7 @@ import { t } from '@/text';
 import { WorkflowsColumnActions } from './WorkflowsColumnActions';
 import { CollectionColumnsMenuTrigger } from '@/components/ui/lists/collection/CollectionColumnsMenu';
 import { useCollectionDisplayOptions } from '@/components/ui/lists/collection/useCollectionDisplayOptions';
-import { useWorkflowGroupTabs, WorkflowsViewSheetBody } from '../library/WorkflowsViewMenu';
+import { useWorkflowGroupTabs, WorkflowsViewRunSettings, WorkflowsViewSheetBody } from '../library/WorkflowsViewMenu';
 import { useWorkflowLibraryRowExtensions } from '../library/useWorkflowListExtensions';
 import { workflowRowDetailChoices } from '../library/workflowLibraryCells';
 import {
@@ -183,8 +183,10 @@ const WorkflowsPhoneHead = React.memo(function WorkflowsPhoneHead(props: Readonl
             {definitions ? (
               <CollectionColumnsMenuTrigger testID="workflows-phone:view" iconName="sliders-horizontal" phoneSheet
                 label={t('workflows.destination.columns.view')}>
-                <WorkflowsViewSheetBody onFilters={spaceHeader.openFilters} groupTabs={workflowGroupTabs} groupBy={display.groupBy}
-                  onGroupBy={display.setGroupBy} rows={sheetRows} testIDPrefix="workflows-phone:view" />
+                {closeMenu => <WorkflowsViewSheetBody onFilters={spaceHeader.openFilters} groupTabs={workflowGroupTabs} groupBy={display.groupBy}
+                  onGroupBy={display.setGroupBy} rows={sheetRows} testIDPrefix="workflows-phone:view">
+                  <WorkflowsViewRunSettings testID="workflows-phone:view:settings" phone closeMenu={closeMenu} />
+                </WorkflowsViewSheetBody>}
               </CollectionColumnsMenuTrigger>
             ) : runsShown ? (runsChrome?.viewMenu ?? null) : null}
             <WorkflowsColumnActions

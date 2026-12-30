@@ -1,8 +1,18 @@
 import { Modal } from '@/modal';
+import { t } from '@/text';
+import {
+    STAGED_UPLOAD_DISCARDED_ERROR_CODE,
+    STAGED_UPLOAD_UNAVAILABLE_ERROR_CODE,
+} from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferFailureCode';
+import {
+    DIRECT_IMPORT_FINALIZE_OUTCOME_INDETERMINATE_ERROR_CODE,
+    DIRECT_IMPORT_REMOTE_COMMITTED_RESULT_UNUSABLE_ERROR_CODE,
+} from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/directTransferImportClient';
 import type {
     TransferFinalizeRecoveryAction,
     TransferFinalizeRecoveryActionResult,
     TransferFinalizeRecoveryContinuation,
+    TransferFinalizeRecoveryFailure,
 } from '@/sync/domains/transfers/runtime/transferRuntime';
 
 import { TransferFinalizeRecoveryModal } from './TransferFinalizeRecoveryModal';
@@ -13,6 +23,7 @@ async function chooseTransferFinalizeRecoveryAction(params: Readonly<{
     title: string;
     message: string;
     signal?: AbortSignal | null;
+    releaseLocalScope?: () => void;
 }>): Promise<
     TransferFinalizeRecoveryAction
     | typeof MODAL_HOST_UNMOUNTED
@@ -36,7 +47,11 @@ async function chooseTransferFinalizeRecoveryAction(params: Readonly<{
         modalId = Modal.show({
             component: TransferFinalizeRecoveryModal,
             closeOnBackdrop: false,
-            dismissible: false,
+            onRequestClose: () => {
+                if (settled) return;
+                finish(null);
+                params.releaseLocalScope?.();
+            },
             onHostUnmount: () => finish(MODAL_HOST_UNMOUNTED),
             props: {
                 title: params.title,
@@ -58,7 +73,10 @@ export async function runTransferFinalizeRecovery<TResponse>(params: Readonly<{
     signal?: AbortSignal | null;
 }>): Promise<TransferFinalizeRecoveryActionResult<TResponse> | null> {
     while (!params.signal?.aborted) {
-        const action = await chooseTransferFinalizeRecoveryAction(params);
+        const action = await chooseTransferFinalizeRecoveryAction({
+            ...params,
+            releaseLocalScope: params.recovery.releaseLocalScope,
+        });
         if (!action) return null;
         if (action === MODAL_HOST_UNMOUNTED) continue;
         if (params.signal?.aborted) return null;
@@ -73,4 +91,31 @@ export async function runTransferFinalizeRecovery<TResponse>(params: Readonly<{
         if (!params.recovery.isActionable()) return result;
     }
     return null;
+}
+
+export async function recoverStagedUpload<TResponse>(
+    failure: TransferFinalizeRecoveryFailure<TResponse>,
+    message: string,
+    signal?: AbortSignal | null,
+) {
+    const outcome = await runTransferFinalizeRecovery({
+        recovery: failure.recovery,
+        title: t('transferRecovery.title'),
+        message,
+        signal,
+    });
+    if (outcome?.status === 'finalized') return outcome.response;
+    if (outcome?.status === 'discarded') {
+        return { success: false as const, error: t('transferRecovery.discarded'), errorCode: STAGED_UPLOAD_DISCARDED_ERROR_CODE };
+    }
+    if (outcome?.status === 'unavailable') {
+        if (outcome.reason === 'result_unusable') {
+            return { success: false as const, error: outcome.error, errorCode: DIRECT_IMPORT_REMOTE_COMMITTED_RESULT_UNUSABLE_ERROR_CODE };
+        }
+        if (outcome.reason === 'outcome_indeterminate') {
+            return { success: false as const, error: outcome.error, errorCode: DIRECT_IMPORT_FINALIZE_OUTCOME_INDETERMINATE_ERROR_CODE };
+        }
+        return { success: false as const, error: t('transferRecovery.unavailable'), errorCode: STAGED_UPLOAD_UNAVAILABLE_ERROR_CODE };
+    }
+    return { success: false as const, error: failure.error, errorCode: failure.errorCode };
 }

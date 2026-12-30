@@ -276,7 +276,7 @@ export const ScmCommitComposerCard = React.memo((props: ScmCommitComposerCardPro
                         textAlignVertical: 'top' as any,
                     }}
                 />
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 8 }}>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 8 }}>
                     {generatorEnabled ? (
                         <IconButton
                             variant="plain"
@@ -301,7 +301,7 @@ export const ScmCommitComposerCard = React.memo((props: ScmCommitComposerCardPro
                         <Text
                             testID="scm-commit-selection-lines"
                             numberOfLines={1}
-                            style={{ flexShrink: 1, ...Typography.variant('meta'), color: props.theme.colors.text.tertiary,  ...Typography.tabular() }}
+                            style={{ flex: 1, minWidth: 0, ...Typography.variant('meta'), color: props.theme.colors.text.tertiary,  ...Typography.tabular() }}
                         >
                             {t('files.commitMessageEditor.selectionMeta', {
                                 count: props.selectionSummary.fileCount,
@@ -309,8 +309,7 @@ export const ScmCommitComposerCard = React.memo((props: ScmCommitComposerCardPro
                                 removed: props.selectionSummary.linesRemoved,
                             })}
                         </Text>
-                    ) : null}
-                    <View style={{ flex: 1 }} />
+                    ) : <View style={{ flex: 1 }} />}
                     {props.pushShortcut ? (
                         <IconButton
                             variant="plain"
@@ -344,8 +343,8 @@ export const ScmCommitComposerCard = React.memo((props: ScmCommitComposerCardPro
                             ? <ActivitySpinner size={iconMatchedSpinnerSize(COMPOSER_GLYPH_SIZE_PX)} color={props.theme.colors.text.secondary} />
                             : undefined}
                         onPress={() => onCommit(trimmedMessage)}
-                        // In a narrow pane the branch in the label shortens; the button stays whole.
-                        style={{ flexShrink: 1, minWidth: 0 }}
+                        // The change count shortens first. A narrow row gives Commit its own line, where a long branch still shortens.
+                        style={{ marginStart: 'auto', maxWidth: '100%' }}
                     />
                 </View>
             </View>

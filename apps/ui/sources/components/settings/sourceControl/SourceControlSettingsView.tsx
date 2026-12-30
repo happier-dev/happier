@@ -15,11 +15,13 @@ import { createScmBackendSettingsRegistry } from '@/scm/settings/scmBackendSetti
 import { useDaemonScmContributionCatalog } from '@/scm/registry/useDaemonScmContributionCatalog';
 import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
+import { buildMachineAdministrationTargetRouteParams } from '@/sync/domains/machines/administration/targetSelection';
 import { useMachineAdministrationTargetSelection } from '@/sync/domains/machines/administration/useTargetSelection';
 import type { ScmCommitStrategy } from '@/scm/settings/commitStrategy';
 import type { ScmDiffArea } from '@happier-dev/protocol/scm/workingSnapshot';
-import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
-import { getLanguageEnglishName, getLanguageNativeName, SUPPORTED_LANGUAGE_CODES, t, type TranslationKey } from '@/text';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { buildConnectedServiceSetupRoute } from '@/sync/domains/connectedServices/connectedAccountSettingsRoute';
+import { t, type TranslationKey } from '@/text';
 import type { ImageBackground, ImageBackgroundByKind } from '@/sync/domains/settings/registry/local/localSettingDefinitions.files';
 import { Switch } from '@/components/ui/forms/Switch';
 import type {
@@ -44,8 +46,6 @@ import { BACKGROUND_TASKS_SETTINGS } from '@/components/settings/llmTasks/backgr
 import { backgroundRunnerSummary } from '@/components/settings/llmTasks/backgroundRunnerSummary';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { buildSettingHref } from '@/components/settings/catalog/settingDeclarations';
-import { LlmTaskRunnerPicker } from '@/components/settings/llmTasks/LlmTaskRunnerPicker';
-import { WalkthroughSavedSettings } from '@/components/settings/sourceControl/WalkthroughSavedSettings';
 import { FileEditorAiSuggestionSettings } from '@/components/settings/sourceControl/FileEditorAiSuggestionSettings';
 import { ResourceOpenLocationSetting } from '@/components/settings/sourceControl/ResourceOpenLocationSetting';
 
@@ -226,28 +226,6 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
     const [scmGitRepoPreferredBackend] = useSettingMutable('scmGitRepoPreferredBackend');
     const [scmGitRepoPreferredBackendQualifiedId] = useSettingMutable('scmGitRepoPreferredBackendQualifiedId');
     const { setSetting } = useSettingActionFeedback();
-    const reviewQualityAggregation = useSetting('reviewQualityAggregation');
-    const [explainChanges, setExplainChanges] = useSettingMutable('scm.diffSummary.enabled');
-    // The Walkthrough controls below only act while Explain changes is on.
-    const explainOff = explainChanges === false;
-    const [prepareAfterTurn] = useSettingMutable('scm.diffSummary.prefetch');
-    const [investigateSurroundingFiles] = useSettingMutable('scm.diffSummary.investigateSurroundingFiles');
-    const [outputLanguage] = useSettingMutable('scm.diffSummary.outputLanguage');
-    const [outputLanguageMenuOpen, setOutputLanguageMenuOpen] = React.useState(false);
-    const selectedOutputLanguage = typeof outputLanguage === 'string' ? outputLanguage : '';
-    // Empty follows the app language; a stored tag outside the app's languages stays listed as the current choice.
-    const outputLanguageItems = React.useMemo(() => [
-        { id: '', title: t('walkthroughSettings.appLanguage') },
-        ...SUPPORTED_LANGUAGE_CODES.map((code) => {
-            const nativeName = getLanguageNativeName(code);
-            const englishName = getLanguageEnglishName(code);
-            return { id: code, title: nativeName, subtitle: englishName !== nativeName ? englishName : undefined };
-        }),
-        ...(selectedOutputLanguage && !SUPPORTED_LANGUAGE_CODES.some((code) => code === selectedOutputLanguage)
-            ? [{ id: selectedOutputLanguage, title: selectedOutputLanguage }] : []),
-    ], [selectedOutputLanguage]);
-    const [summaryRunnerChoice] = useSettingMutable('scm.diffSummary.runnerV1');
-    const [summaryModelAvailable, setSummaryModelAvailable] = React.useState(false);
     const [scmRemoteConfirmPolicy] = useSettingMutable('scmRemoteConfirmPolicy');
     const [scmPushRejectPolicy, setScmPushRejectPolicy] = useSettingMutable('scmPushRejectPolicy');
     const [scmPullRequestPlacement, setScmPullRequestPlacement] = useSettingMutable('scmPullRequestPlacement');
@@ -335,10 +313,13 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
 
     // One anchor per page for the per-backend default diff: search reveals the first backend that
     // offers a choice, and the first backend's section answers when none does.
-    const defaultDiffAnchorBackendIndex = backendPlugins.findIndex((plugin) => (
-        backendUiRegistry.getPlugin(plugin.backendId).diffModeConfig(null).availableModes
-            .some((mode) => DIFF_MODE_OPTIONS.some((option) => option.id === mode))
-    ));
+    const backendsWithDiffModes = backendPlugins.map((backend) => {
+        const plugin = backendUiRegistry.getPlugin(backend.backendId);
+        return { backend, availableModes: plugin.defaultDiffPreferenceModes ?? plugin.diffModeConfig(null).availableModes };
+    });
+    const defaultDiffAnchorBackendIndex = backendsWithDiffModes.findIndex(({ availableModes }) =>
+        availableModes.some((mode) => DIFF_MODE_OPTIONS.some((option) => option.id === mode))
+    );
     // Independent setting bindings settle without changing the Machine control.
     // Keep its node stable so phone chrome does not withdraw and republish it on each settlement.
     const headerActions = React.useMemo(() => scmWriteOperationsEnabled ? (
@@ -410,81 +391,12 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
             </SettingSection>
             </> : null}
 
-            <SettingSection section={SOURCE_CONTROL_SETTINGS.sectionRefs.walkthroughs}>
-                <ItemGroup title={t('walkthroughSettings.title')} description={t('walkthroughSettings.description')}>
-                    {scmWriteOperationsEnabled ? <>
-                    <SettingRow setting={SOURCE_CONTROL_SETTINGS.settings.explainChanges} subtitleLines={0} showChevron={false}
-                        rightElement={<Switch value={explainChanges !== false} onValueChange={setExplainChanges} />}
-                        onPress={() => setExplainChanges(explainChanges === false)} />
-                    <SettingAnchor setting={SOURCE_CONTROL_SETTINGS.settings.summaryModel}>
-                        <LlmTaskRunnerPicker
-                            task="scm_diff_summary"
-                            disabled={explainOff}
-                            value={summaryRunnerChoice}
-                            onChange={next => { void setSetting(SOURCE_CONTROL_SETTINGS.settings.summaryModel, projectNativeJsonValueForTransport(next)); }}
-                            onAvailabilityChange={setSummaryModelAvailable}
-                            machineId={executionTarget?.machine.id ?? null}
-                            serverId={executionTarget?.serverId ?? null}
-                            engineFieldTitle={t(SOURCE_CONTROL_SETTINGS.settings.summaryModel.titleKey)}
-                            testIDPrefix="settings.sourceControl.summaryModel"
-                        />
-                    </SettingAnchor>
-                    <SettingAnchor setting={SOURCE_CONTROL_SETTINGS.settings.outputLanguage}>
-                        <DropdownMenu
-                            open={outputLanguageMenuOpen}
-                            onOpenChange={setOutputLanguageMenuOpen}
-                            items={outputLanguageItems}
-                            selectedId={selectedOutputLanguage}
-                            variant="selectable"
-                            matchTriggerWidth
-                            connectToTrigger
-                            onSelect={(id) => {
-                                void setSetting(SOURCE_CONTROL_SETTINGS.settings.outputLanguage, id);
-                                setOutputLanguageMenuOpen(false);
-                            }}
-                            itemTrigger={{
-                                title: t(SOURCE_CONTROL_SETTINGS.settings.outputLanguage.titleKey),
-                                subtitle: t('walkthroughSettings.outputLanguageDescription'),
-                                showSelectedSubtitle: false,
-                                detailFormatter: (item) => item?.title ?? t('walkthroughSettings.appLanguage'),
-                                itemProps: { testID: 'settings.sourceControl.outputLanguage', subtitleLines: 0, disabled: explainOff },
-                            }}
-                        />
-                    </SettingAnchor>
-                    <SettingRow setting={SOURCE_CONTROL_SETTINGS.settings.investigateSurroundingFiles} subtitleLines={0} showChevron={false}
-                        rightElement={<Switch value={investigateSurroundingFiles === true} disabled={explainOff}
-                            onValueChange={value => { void setSetting(SOURCE_CONTROL_SETTINGS.settings.investigateSurroundingFiles, value); }} />}
-                        onPress={explainOff ? undefined : () => { void setSetting(SOURCE_CONTROL_SETTINGS.settings.investigateSurroundingFiles, investigateSurroundingFiles !== true); }} />
-                    <WalkthroughSavedSettings machineId={executionTarget?.machine.id ?? null} serverId={executionTarget?.serverId ?? null}
-                        machineAvailability={administrationTargetSelection.state.kind}
-                        machineName={administrationTargetSelection.candidates.find(candidate => candidate.target.machineId === executionTarget?.machine.id)?.displayName ?? routingScopeMachineName ?? ''}
-                        prepareAfterTurn={prepareAfterTurn === true} explainEnabled={!explainOff}
-                        onPrepareAfterTurn={value => { void setSetting(SOURCE_CONTROL_SETTINGS.settings.prepareAfterTurn, value); }} modelAvailable={summaryModelAvailable} />
-                    </> : null}
-                    <SettingAnchor setting={SOURCE_CONTROL_SETTINGS.settings.reviewQualityAggregation}>
-                        <SegmentedChoiceItem
-                            title={t('walkthroughSettings.qualityScoreTitle')}
-                            subtitle={t('walkthroughSettings.qualityScoreDescription')}
-                            subtitleLines={0}
-                            testIDPrefix="settings.sourceControl.reviewQualityAggregation"
-                            options={[
-                                { id: 'lowest', label: t('walkthroughSettings.qualityScoreLowest') },
-                                { id: 'median', label: t('walkthroughSettings.qualityScoreMedian') },
-                            ]}
-                            value={reviewQualityAggregation}
-                            onChange={value => { void setSetting(SOURCE_CONTROL_SETTINGS.settings.reviewQualityAggregation, value); }}
-                        />
-                    </SettingAnchor>
-                </ItemGroup>
-            </SettingSection>
-
-            {scmWriteOperationsEnabled ? <>
-            {/* The layout row exists only with the Pierre renderer; the section (with its Renderer row) answers otherwise. */}
             <SettingSection section={SOURCE_CONTROL_SETTINGS.sectionRefs.files}>
             <ItemGroup
                 title={t('settingsSourceControl.page.files.title')}
                 description={t('settingsSourceControl.page.files.description')}
             >
+                {scmWriteOperationsEnabled ? <>
                 {(Platform.OS === 'web' || String(Platform.OS) === 'node') ? (
                     <SettingAnchor setting={SOURCE_CONTROL_SETTINGS.settings.diffRenderer}>
                         <SegmentedChoiceItem<'pierre' | 'happier'>
@@ -570,6 +482,7 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
                     showChevron={false}
                     onPress={() => setWrapLinesInDiffs(wrapLinesInDiffs !== true)}
                 />
+                </> : null}
                 <SettingRow
                     subtitleLines={0}
                     setting={SOURCE_CONTROL_SETTINGS.settings.trackAgentEdits}
@@ -594,7 +507,6 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
                 <ImageBackgroundRow value={filesImageBackgroundByKind} onChange={setFilesImageBackgroundByKind} />
             </ItemGroup>
             </SettingSection>
-            </> : null}
 
             <ResourceOpenLocationSetting>
                 {scmWriteOperationsEnabled ? <>
@@ -712,18 +624,24 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
                     description={t('settingsSourceControl.page.services.description')}
                 >
                     {hostingProviders.map((provider) => {
-                        const serviceId = provider.serviceId;
+                        const authService = provider.serviceId !== null ? provider.authService : null;
                         return (
                         <Item
                             key={provider.providerId}
                             title={provider.title}
                             subtitle={describeProjectedMetadata(provider.description)}
-                            onPress={!contributionCatalogIsStale && serviceId ? () => push({
-                                pathname: '/(app)/settings/connected-services/[serviceId]',
-                                params: { serviceId },
-                            }) : undefined}
+                            onPress={!contributionCatalogIsStale && authService ? () => {
+                                const route = buildConnectedServiceSetupRoute({
+                                    kind: 'service',
+                                    serviceKey: buildQualifiedPluginContributionKey(authService),
+                                });
+                                push({ ...route, params: {
+                                    ...route.params,
+                                    ...(executionTarget ? buildMachineAdministrationTargetRouteParams(executionTarget.target) : {}),
+                                } });
+                            } : undefined}
                             disabled={contributionCatalogIsStale}
-                            showChevron={!contributionCatalogIsStale && provider.serviceId !== null}
+                            showChevron={!contributionCatalogIsStale && authService !== null}
                         />
                         );
                     })}
@@ -732,9 +650,7 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
 
 
 
-            {backendPlugins.map((plugin, backendIndex) => {
-                const backendUiPlugin = backendUiRegistry.getPlugin(plugin.backendId);
-                const availableModes = backendUiPlugin.diffModeConfig(null).availableModes;
+            {backendsWithDiffModes.map(({ backend: plugin, availableModes }, backendIndex) => {
                 const legacyBackendId = getFirstPartyScmBackendLegacyLocalId(plugin.backendId);
                 const selectedDiffMode = currentDiffModeByBackend[plugin.backendId]
                     ?? (legacyBackendId ? currentDiffModeByBackend[legacyBackendId] : undefined);
@@ -826,7 +742,8 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
                     </SettingAnchor>
                 ) : null}
             </ItemGroup>
-            <FileEditorAiSuggestionSettings machineId={executionTarget?.machine.id ?? null} serverId={executionTarget?.serverId ?? null} />
+            <FileEditorAiSuggestionSettings machineId={administrationTargetSelection.selectedTargetServerMatchesActiveAccount
+                ? executionTarget?.machine.id ?? null : null} />
         </ItemList>
     );
 });

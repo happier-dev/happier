@@ -3,6 +3,7 @@ import tsconfigPaths from 'vite-tsconfig-paths';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import uiConfig from '../ui/vitest.config';
+import { appHarnessSpecs } from './vitestAppHarnessSpecs';
 import { serverWorkspacePackageSourcesPlugin } from './vitestWorkspacePackageResolution';
 import { workspacePackageSourcesPlugin as cliWorkspacePackageSourcesPlugin } from '../cli/scripts/vitestWorkspacePackageResolution';
 
@@ -24,34 +25,18 @@ export default defineConfig({
         ...['react', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'react-test-renderer'].map(name => ({
             find: new RegExp(`^${name.replaceAll('/', '\\/')}$`), replacement: requireUi.resolve(name),
         })),
+        // Keep Zod's named namespace export available to the App's source modules.
+        { find: /^zod$/, replacement: fileURLToPath(import.meta.resolve('zod')) },
         ...uiConfig.resolve.alias.filter(alias => alias.find !== '@'),
     ] },
     test: {
         ...uiConfig.test,
+        setupFiles: [...uiConfig.test.setupFiles, './sources/testkit/sqliteMacos13Setup.ts'],
+        // Composed Event admission reaches CLI modules through Node's source resolver.
+        execArgv: ['--conditions=happier-source', '--import',
+            new URL('../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url).href],
         fileParallelism: false,
-        include: [
-            'sources/app/api/routes/share/publicShareGuestReactions.sqlite.composed.integration.spec.ts',
-            'sources/app/reviews/comments/scopeAttribution.sqlite.composed.integration.spec.ts',
-            'sources/app/api/routes/actions/sessionOrganizationAppearance.sqlite.composed.integration.spec.ts',
-            'sources/app/api/routes/actions/guestNotificationChannels.sqlite.composed.integration.spec.ts',
-            'sources/app/api/routes/account/accountEncryptionAbsentSettings.sqlite.composed.integration.spec.ts',
-            'sources/app/api/routes/auth/accountSecurity.clientProof.composed.integration.spec.ts',
-            'sources/app/kv/accountKvAppHeldIdentity.sqlite.composed.integration.spec.ts',
-            'sources/app/session/organization/sessionOrganizationReseal.sqlite.composed.integration.spec.ts',
-            'sources/app/session/sessionOwnerOpenAttestationTuple.sqlite.composed.integration.spec.ts',
-            'sources/app/artifacts/artifactInventoryPublications.composed.integration.spec.ts',
-            'sources/app/api/routes/connect/qualifiedConnectedAccounts/usagePageProjection.composed.integration.spec.ts',
-            'sources/app/session/sessionSharedActionConfirmation.sqlite.composed.integration.spec.ts',
-            'sources/app/api/routes/session/sessionReadBatch.sqlite.composed.integration.spec.ts',
-            'sources/app/api/routes/session/sessionManagerDrop.sqlite.composed.integration.spec.ts',
-            'sources/app/automations/automationCrudService.composed.integration.spec.ts',
-            'sources/app/automations/composerScheduleConflict.sqlite.composed.integration.spec.tsx',
-            'sources/app/automations/savedHealthMemberView.sqlite.composed.integration.spec.ts',
-            'sources/app/api/routes/machines/machinesRoutes.requesterCustody.sqlite.composed.integration.spec.ts',
-            'sources/app/workflows/workflowRunAttention.composed.integration.spec.ts',
-            'sources/app/discussions/discussionExternalComposer.sqlite.composed.integration.spec.ts',
-            'sources/app/api/routes/discussions/discussionAttachmentTransport.sqlite.composed.integration.spec.ts',
-        ],
+        include: appHarnessSpecs,
         exclude: [],
     },
 });

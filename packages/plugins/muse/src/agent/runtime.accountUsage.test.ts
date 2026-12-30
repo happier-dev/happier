@@ -128,11 +128,16 @@ it.each([
     await session.send({ inputIds: ['usage-input'], input: { text: 'Reply with exactly PEBBLE. Do not use tools.' },
       delivery: { kind: 'newTurn', turnId: 'usage-turn' } });
     await events.until('turn-complete');
-    await vi.waitFor(() => expect(results).toEqual(['snapshot_advanced', 'snapshot_advanced', 'duplicate', 'snapshot_advanced']));
-    // Refresh carries a display label; bare notifications carry only a tier id.
-    // Their first projection differs, then equal bare samples are duplicates.
-    expect(retained[1]).not.toBe(retained[0]);
-    expect(retained[1]).not.toHaveProperty('planLabel');
+    await vi.waitFor(() => expect(results).toHaveLength(4));
+    // Bare native notifications supply no display label. Preserve it for an established account.
+    if (selected) {
+      expect(retained[1]?.planLabel).toBe('Native subscription');
+      expect(retained[1]).toBe(retained[0]);
+    } else {
+      expect(retained[1]).not.toHaveProperty('planLabel');
+      expect(retained[1]).not.toBe(retained[0]);
+    }
+    expect(results).toEqual(['snapshot_advanced', selected ? 'duplicate' : 'snapshot_advanced', 'duplicate', 'snapshot_advanced']);
     expect(retained[2]).toBe(retained[1]);
     expect(retained[3]).not.toBe(retained[2]);
     expect(retained[0]).toMatchObject({ providerId: 'meta', observedAtMs: nativeSample.observedAtMs,
@@ -152,6 +157,7 @@ it.each([
     }
     expect(store.listSnapshots()).toHaveLength(1);
     expect(store.listSnapshots()[0]).toMatchObject({ observedAtMs: changed.observedAtMs,
+      ...(selected ? { planLabel: 'Native subscription' } : {}),
       meters: [{ meterId: 'weekly', utilizationPct: 9 }, { meterId: 'window', utilizationPct: 5 }] });
     await persistence.flush(5000);
     const writes = fixture.usageWrites;
@@ -161,7 +167,7 @@ it.each([
       expect(writes.at(-1)).toMatchObject({ source: { ref, bindingKind: 'account' }, expectedCredentialRevision: credentialRevision,
         snapshot: { accountSubject: { kind: 'providerSubject', id: 'acct_native' },
           recordKey: { accountSubjectId: 'acct_native', subjectKind: 'account' },
-          observedAtMs: changed.observedAtMs, fetchedAtMs: changed.observedAtMs,
+          observedAtMs: changed.observedAtMs, fetchedAtMs: changed.observedAtMs, planLabel: 'Native subscription',
           meters: [{ meterId: 'weekly', utilizationPct: 9 }, { meterId: 'window', utilizationPct: 5 }] } });
       expect(store.resolveBySource({ serviceId, profileId: ref.accountId, bindingKind: 'profile' })).toBe(store.listSnapshots()[0]);
     } else {

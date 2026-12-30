@@ -42,7 +42,7 @@ export const PLUGIN_ID = 'happier.machine.boat';
 export const PROVISIONER_ID = 'boat';
 const nativeSchemas = { launch: BoatLaunchV1Schema, resource: BoatResourceV1Schema, nativeOperation: BoatNativeOperationV1Schema };
 const reconciliation = defineMachineProvisionerReconciliationSchemas(nativeSchemas);
-export const ROLE_SCHEMAS = { ...defineMachineProvisionerSchemas({ ...nativeSchemas, continueAcquire: true }), acquireResult: reconciliation.result };
+export const ROLE_SCHEMAS = { ...defineMachineProvisionerSchemas({ ...nativeSchemas, continueAcquire: true, homeComputeOwnership: true }), acquireResult: reconciliation.result };
 export const prepareStoredSchemas = () => prepareMachineProvisionerStoredSchemas(nativeSchemas);
 const contributionRef = { pluginId: PLUGIN_ID, localId: PROVISIONER_ID } as const;
 const resourceRef = <T>(value: T) => ({ contributionRef, schemaVersion: 1, value });
@@ -60,6 +60,7 @@ const defaults = { placementBindings: [], surfaces: ['ui', 'cli', 'plugin', 'age
   execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
 } as const;
 const runtime = (context: Parameters<typeof nativeFetch>[0]) => createBoatNativeClient({ fetch: nativeFetch(context), signal: context.signal });
+export const openHostedComputeInventory = (context: PluginInvocationContext) => runtime(context).inventory;
 const preparationRuntime = (context: PluginAccountActionContext | PluginInvocationContext) => createBoatPreparationClient(nativeFetch(context), context.signal,
   () => context.services.machineProvisioners.waitForNativeObservation());
 const guestSetupLabel = { key: 'plugins.machineBoat.text.happierWillInstallItselfAndStartItsService', fallback: 'Happier will be installed in the sandbox and started as a service there.' } as const;
@@ -101,6 +102,7 @@ export const MACHINE_PROVISIONER = {
   platforms: ['darwin', 'linux', 'win32'], prerequisites: [],
   billing, retention, bootstrapTransport: { kind: 'native', exec: 'exec', putFile: 'put-file' },
   actions: { check: 'check', options: 'options', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', power: 'power', destroy: 'destroy', renew: 'renew' },
+  homeComputeOwnership: true,
   reconciliation: { action: 'reconcile', nativeOperationSchema: BoatNativeOperationV1Schema.jsonSchema, continueAcquire: true },
   preparation: { inputSchema: BoatPreparationInputSchema.jsonSchema, artifactSchema: BoatPreparedArtifactSchema.jsonSchema,
     nativeOperationSchema: BoatPreparationOperationSchema.jsonSchema, artifactLaunchPath: 'launch',
@@ -256,7 +258,7 @@ const plugin = definePlugin({
         // Create leaves nothing to finish on a sandbox that exists.
         if (input.resource) return { kind: 'bound' as const, resource: { ...resourceRef(input.resource), origin: 'created' as const } };
         try {
-          const result = await runtime(context).acquire({ launch: input.launch, idempotencyKey: input.managedId });
+          const result = await runtime(context).acquire({ launch: input.launch, idempotencyKey: input.managedId, homeCompute: input.homeCompute });
           if (result.kind === 'bound') return { kind: 'bound' as const, resource: { ...resourceRef(result.resource), origin: 'created' as const } };
           if (result.kind === 'pending') return pending(result.operation, result.nativeCause);
           const cause = result.nativeCause ? { nativeCause: result.nativeCause } : {};
@@ -298,7 +300,7 @@ const plugin = definePlugin({
           if (result.kind === 'absent') return observeMachineProvisionerNativeRead(context.invokedAtMs, { kind: 'absent', power: 'unknown', deletionNotices: [] });
           if (result.kind === 'failed') return observeMachineProvisionerNativeRead(context.invokedAtMs, { kind: 'unknown', reason: 'native_resource_failed' });
           if (result.kind === 'unknown') return observeMachineProvisionerNativeRead(context.invokedAtMs, { ...result,
-            reason: 'reason' in result ? result.reason : 'native_resource_unavailable' });
+            reason: 'native_resource_unavailable' });
           return observeMachineProvisionerNativeRead(context.invokedAtMs, { kind: 'present', power: result.power,
             ...('reason' in result ? { reason: result.reason } : {}),
             storage: result.storage, ...(result.nativeExpiry === undefined ? {} : { nativeExpiry: result.nativeExpiry }),

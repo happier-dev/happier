@@ -1,3 +1,9 @@
+import type { SessionPeerWakeV1 } from '@happier-dev/protocol/sessions/awareness/projectionV1';
+import { readSessionStopHoldCauseV1, resolveGuestSessionAutoResumeAdmissionV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { isExternalSessionTakeoverRequiredV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
+import { projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { parsePersistedSessionOwnerMetadataEnvelopeV1 } from '@/app/session/metadata/sessionOwnerMetadataPersistence';
+import { readAcceptedSessionTeamCredentialProviderModelBindingsInTx } from '@/app/teams/credentials/sessionBinding';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { isDeepStrictEqual } from 'node:util';
 import type { Prisma } from '@prisma/client';
@@ -16,7 +22,7 @@ import { getActivePrismaRuntime } from '@/storage/db';
 import { isEmbedVisitorStartRefusedInTx, mayGuestMessageAskForStartInTx, publishManagedWakeChangeInTx, readManagedPendingActivationHoldReasonInTx, resolveManagedWakeTargetInTx } from '@/app/machines/managed/managedWake';
 import { projectManagedMachine } from '@/app/machines/managed/managedRows';
 import type { AccountChangePublication } from '@/app/changes/markAccountChanged';
-import { type InputStartSender, isCurrentSessionInputMachineTargetInTx, areCurrentSessionInputMachineTargetsInTx, readRetainedSessionMachineBinding, readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
+import { type InputStartSender, isCurrentSessionInputMachineTargetInTx, readCurrentCommittedSessionInputMachineTargetForSessionInTx, areCurrentSessionInputMachineTargetsInTx, readRetainedSessionMachineBinding, readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { readPlacementWaitingForRequesterSignInInTx } from '@/app/session/secretGrants/requesterSignInGrant';
 import { readPendingSessionInputAdmission } from './pendingInputAdmission';
@@ -25,6 +31,7 @@ import { SESSION_ACCESS_SESSION_BATCH_SIZE, type EffectiveSessionAccess } from '
 import { PendingActivationFailureCodeV1Schema, PendingActivationFailureDetailsV1Schema,
     type PendingActivationFailureDetailsV1, type PendingActivationHoldReasonV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import type { PendingMessageRowRaw } from './mapPendingMessageRow';
+import { ordinaryPendingMessageWhere } from './pendingQueueVisibility';
 
 const StoredActivationFailureSchema = z.extend(PendingActivationFailureDetailsV1Schema, { failureCode: PendingActivationFailureCodeV1Schema });
 
@@ -170,8 +177,7 @@ export async function readPendingActivationHoldReasonsInTx(tx: Tx, input: Readon
     }).then(decodeSessionStoredContent);
     if (!session || session.accountId !== input.actorAccountId) return holds;
     const activation = mapPendingActivationAuthorization(session);
-    const waitingRequestId = activation?.status === 'waiting' && activation.managedWakeTargetV1
-        ? activation.requestId : null;
+    const waitingRequestId = activation?.status === 'waiting' ? activation.requestId : null;
     const targetGroups = new Map<string, {
         target: SessionInputMachineTargetV1;
         localIds: string[];
@@ -183,8 +189,9 @@ export async function readPendingActivationHoldReasonsInTx(tx: Tx, input: Readon
         if (row.status !== 'queued' || row.targetExecutionRunId != null || row.deliveryState != null
             || row.providerAction != null) continue;
         const action = parseStoredPendingRequestedActionFast(row.requestedAction ?? { v: 1, kind: 'enqueue' });
-        if (!action
-            || !(action.kind === 'enqueue' || shouldArmPendingActivationAuthorization({ requestedAction: action }))) continue;
+        // An ordinary send can explicitly arm a start even if its action would not do so on its own.
+        if (!action || !(row.localId === waitingRequestId
+            || action.kind === 'enqueue' || shouldArmPendingActivationAuthorization({ requestedAction: action }))) continue;
         const receipt = readPendingSessionInputAdmission({ sessionId: input.sessionId, accountId: session.accountId,
             pending: { messageRole: typeof row.messageRole === 'string' ? row.messageRole : null,
                 authorAccountId: row.authorAccountId, inputAdmissionReceipt: row.inputAdmissionReceipt } });
@@ -197,7 +204,7 @@ export async function readPendingActivationHoldReasonsInTx(tx: Tx, input: Readon
             targetGroups.set(targetKey, group);
         }
         group.localIds.push(row.localId);
-        if (waitingRequestId !== null && row.localId === waitingRequestId) {
+        if (activation?.managedWakeTargetV1 && row.localId === waitingRequestId) {
             group.resumeRequested = true;
             group.sender = receipt;
         }
@@ -297,10 +304,51 @@ export function mapPendingActivationAuthorization(row: object): PendingActivatio
     return undefined;
 }
 
+/** This Pending receipt fact belongs to the exact activation, independent of the original sender. */
+export function hasPresentOwnerStartRequest(receipt: unknown): boolean {
+    return receipt !== null && typeof receipt === 'object'
+        && 'startRequestedByPresentOwner' in receipt && receipt.startRequestedByPresentOwner === true;
+}
+
+/** Only called with the already-admitted exact detail row. Never opens encrypted owner content. */
+export async function readPeerWakeInTx(tx: Tx, input: Readonly<{
+    session: Parameters<typeof readCurrentCommittedSessionInputMachineTargetForSessionInTx>[1] & Readonly<{
+        active: boolean; encryptionMode: string | null; metadataLayoutVersion: number; metadata: string; ownerMetadata: string | null;
+    }>;
+    ownerAccountMode: 'plain' | 'e2ee' | undefined;
+}>): Promise<SessionPeerWakeV1 | undefined> {
+    const { session, ownerAccountMode } = input;
+    if (session.archivedAt !== null) return undefined;
+    if (!session.active) {
+        if (ownerAccountMode !== 'plain' || session.encryptionMode !== 'plain') return undefined;
+        const envelope = parsePersistedSessionOwnerMetadataEnvelopeV1({ metadataLayoutVersion: session.metadataLayoutVersion,
+            accountMode: ownerAccountMode, ownerMetadata: session.ownerMetadata });
+        if (envelope?.t !== 'plain') return undefined;
+        let metadata: ReturnType<typeof projectSessionOwnerCompatibilityViewV1>;
+        try {
+            metadata = projectSessionOwnerCompatibilityViewV1({ sharedMetadata: JSON.parse(session.metadata), ownerMetadata: envelope.v });
+        } catch {
+            return undefined;
+        }
+        if (isExternalSessionTakeoverRequiredV1(metadata)) return undefined;
+        const target = await readCurrentCommittedSessionInputMachineTargetForSessionInTx(tx, session);
+        const machineAvailable = target !== undefined
+            && await mayGuestMessageAskForStartInTx(tx, { ownerAccountId: session.accountId, machineId: target.machineId });
+        const admission = resolveGuestSessionAutoResumeAdmissionV1({ metadata, archivedAt: session.archivedAt,
+            machineAvailable, authorityAvailable: true, managedWakeAdmitted: false });
+        if (admission === 'held_by_person' && readSessionStopHoldCauseV1(metadata) === 'held_by_person') return { kind: 'held_by_person' };
+        if (admission !== 'eligible') return undefined;
+    }
+    const binding = (await readAcceptedSessionTeamCredentialProviderModelBindingsInTx(tx, [session.id])).get(session.id);
+    return { kind: session.active ? 'running' : 'wakes_on_send',
+        ...(binding?.status === 'fulfilled' && binding.value?.resourceId ? { payer: 'team_connection' as const } : {}) };
+}
+
 export async function armPendingActivationAuthorizationInTx(params: Readonly<{
     tx: Tx;
     sessionId: string;
     requestId: string;
+    targetExecutionRunId?: string | null;
     /** Access resolved for this mutation's credential in the same transaction. */
     currentAccess: Pick<EffectiveSessionAccess, 'accountId' | 'sessionId' | 'level'>;
     now?: Date;
@@ -308,6 +356,8 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
     resumeWhenAvailable?: boolean;
     /** The Session's owner asks for this start themselves. It then starts the computer even for an Embed visitor's message. */
     askedByOwner?: boolean;
+    /** The verified credential on an explicit request to deliver existing Pending input. */
+    verifiedPresentAccountCredential?: true;
     /** An Embed's visitor, or a token with its own models or permission modes, asks through the owner's Account for a message that may be somebody else's. */
     askedWithLimitedAccess?: boolean;
     /** This transaction wrote the row from its own target admission while holding the placement's controller locks. */
@@ -317,8 +367,10 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
     }>;
 }>): Promise<(PendingActivationPublicationTarget & Readonly<{ authorization: PendingActivationAuthorizationV1 }>) | undefined> {
     if (params.currentAccess.sessionId !== params.sessionId) return undefined;
+    const targetExecutionRunId = params.targetExecutionRunId ?? null;
     const eligible = params.admittedInTransaction?.pending ?? await params.tx.sessionPendingMessage.findUnique({
-        where: { sessionId_localId: { sessionId: params.sessionId, localId: params.requestId }, targetExecutionRunId: null },
+        where: { sessionId_localId: { sessionId: params.sessionId, localId: params.requestId }, targetExecutionRunId,
+            AND: ordinaryPendingMessageWhere() },
         select: ACTIVATION_ELIGIBILITY_SELECT,
     });
     if (
@@ -332,7 +384,8 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
     if (!requestedAction) return undefined;
     const resumeRequested = shouldArmPendingActivationAuthorization({
         requestedAction,
-        resumeWhenAvailable: params.resumeWhenAvailable,
+        resumeWhenAvailable: params.resumeWhenAvailable ?? (targetExecutionRunId !== null
+            ? params.admittedInTransaction?.session.active === false : undefined),
     });
     // The sender of a new message sees a running Session and asks for no start. It still needs one
     // when a cloud computer is powering off, or already gone, under its own wake rule, or when the
@@ -349,7 +402,8 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
         );
         await acquireSessionAccountCursorLocksInTx(params.tx, [params.sessionId], controllerAccountIds);
         const currentEligible = await params.tx.sessionPendingMessage.findUnique({
-            where: { sessionId_localId: { sessionId: params.sessionId, localId: params.requestId }, targetExecutionRunId: null },
+            where: { sessionId_localId: { sessionId: params.sessionId, localId: params.requestId }, targetExecutionRunId,
+                AND: ordinaryPendingMessageWhere() },
             select: ACTIVATION_ELIGIBILITY_SELECT,
         });
         const currentControllerAccountIds = await readPendingActivationControllerAccountIdsInTx(
@@ -368,12 +422,16 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
         select: PENDING_ACTIVATION_ARMING_SESSION_SELECT,
     });
     if (params.currentAccess.level === 'owner' && session.accountId !== params.currentAccess.accountId) return undefined;
+    // An existing start brings the Run's queued inputs with it.
+    if (targetExecutionRunId !== null && session.pendingActivationStatus === 'waiting'
+        && session.pendingActivationRequestId !== params.requestId) return undefined;
     const ownerAdmission = readPendingSessionInputAdmission({ sessionId: params.sessionId, accountId: session.accountId, pending: eligible });
     if (!ownerAdmission) return undefined;
     // They ask only for a message sent that way. The owner's own message would end the owner's stop.
     if (params.askedWithLimitedAccess && params.currentAccess.level === 'owner'
         && !inputAdmissionReceipt.sentByEmbedVisitor && !inputAdmissionReceipt.callerInputConstraints) return undefined;
     const admittedTarget = ownerAdmission.admittedTarget;
+    if (targetExecutionRunId !== null && !admittedTarget) return undefined;
     // Authorize once: the admitting transaction already decided this exact target.
     if (admittedTarget && !params.admittedInTransaction
         && !await isCurrentSessionInputMachineTargetInTx(params.tx, admittedTarget)) return undefined;
@@ -424,13 +482,19 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
         || inputAdmissionReceipt.sentByEmbedVisitor || inputAdmissionReceipt.callerInputConstraints)
         ? inputAdmissionReceipt : undefined;
     const ownerAsks = params.askedByOwner === true ? true as const : undefined;
-    if (sender !== ownerAdmission || guestReceipt && guestReceipt.startAskedByOwner !== ownerAsks) await params.tx.sessionPendingMessage.update({
-        where: { sessionId_localId: { sessionId: params.sessionId, localId: params.requestId } },
-        data: { inputAdmissionReceipt: { ...inputAdmissionReceipt, ...sender, ...(guestReceipt ? { startAskedByOwner: ownerAsks } : {}) } }, select: { id: true } });
     const startRefused = managedTarget !== undefined
         && await isEmbedVisitorStartRefusedInTx(params.tx, { actorAccountId, machineId: managedTarget.enrolledMachineId, sender });
     // A start that is already on its way brings this message along; taking its place would cancel it.
-    if (startRefused && session.pendingActivationStatus === 'waiting' && session.pendingActivationRequestId !== params.requestId) return undefined;
+    const keepsCurrentActivation = startRefused && session.pendingActivationStatus === 'waiting' && session.pendingActivationRequestId !== params.requestId;
+    const hadPresentOwnerRequest = hasPresentOwnerStartRequest(eligible.inputAdmissionReceipt);
+    const presentOwnerAsked = keepsCurrentActivation ? hadPresentOwnerRequest
+        : admittedTarget !== undefined && ownerAsks === true && resumeRequested && params.verifiedPresentAccountCredential === true;
+    if (sender !== ownerAdmission || guestReceipt && guestReceipt.startAskedByOwner !== ownerAsks
+        || hadPresentOwnerRequest !== presentOwnerAsked) await params.tx.sessionPendingMessage.update({
+        where: { sessionId_localId: { sessionId: params.sessionId, localId: params.requestId } },
+        data: { inputAdmissionReceipt: { ...inputAdmissionReceipt, ...sender, ...(guestReceipt ? { startAskedByOwner: ownerAsks } : {}),
+            ...(presentOwnerAsked ? { startRequestedByPresentOwner: true } : {}) } }, select: { id: true } });
+    if (keepsCurrentActivation) return undefined;
     await params.tx.session.update({
         where: { id: params.sessionId },
         data: {
@@ -473,7 +537,7 @@ export async function readPendingActivationTargetsInTx(tx: Tx, sessionIds: reado
         const waiting = sessions.filter(session => session.archivedAt === null && session.pendingActivationStatus === 'waiting'
             && session.pendingActivationRequestId && session.pendingActivationRequestedAt);
         if (!waiting.length) continue;
-        const pending = await tx.sessionPendingMessage.findMany({ where: { targetExecutionRunId: null,
+        const pending = await tx.sessionPendingMessage.findMany({ where: { AND: ordinaryPendingMessageWhere(),
             OR: waiting.map(session => ({ sessionId: session.id, localId: session.pendingActivationRequestId! })) },
             select: { sessionId: true, localId: true, status: true, messageRole: true, deliveryState: true, providerAction: true,
                 authorAccountId: true, inputAdmissionReceipt: true } });

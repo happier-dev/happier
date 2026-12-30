@@ -1,18 +1,21 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { SessionExternalShareableMessagesPageV1Schema } from "@happier-dev/protocol/sessions/messages/sessionMessagesPageV1";
 
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { holdSqliteWriteLock } from "@/testkit/sqliteWriteLock";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { registerSessionMessageRoutes } from "@/app/api/routes/session/registerSessionMessageRoutes";
 import { backfillSessionTurnTranscriptAnchorProjectionPage, ensureSessionTurnTranscriptAnchorProjection } from "./sessionTurnTranscriptAnchorProjectionBackfill";
 
 describe("automatic Session turn transcript-anchor conversion", () => {
     let harness: LightSqliteHarness;
+    const statements: string[] = [];
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-turn-anchor-demand-",
+            onSqliteStatementAttempt: sql => statements.push(sql),
             env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional" },
         });
     }, 120_000);
@@ -88,22 +91,37 @@ describe("automatic Session turn transcript-anchor conversion", () => {
                 expect(response.statusCode).toBe(200);
                 return SessionExternalShareableMessagesPageV1Schema.parse(response.json());
             };
-            // The lane brief replaces startup conversion with admitted on-demand preparation.
+            statements.length = 0;
             const projected = await read();
+            expect(statements.filter(sql => /^BEGIN IMMEDIATE\b/i.test(sql))).toHaveLength(version === 0 ? 1 : 0);
             expect(await db.sessionTurn.findUniqueOrThrow({ where: { id: turn.id } })).toMatchObject({
                 transcriptAnchorProjectionVersion: 1, transcriptAnchorMinSeq: 1, transcriptAnchorMaxSeq: 2,
             });
             expect(projected).toMatchObject({ hasMore: false,
                 externalShareableSnapshot: { turns: [expect.objectContaining({ turnId: "completed-turn", status: "completed" })] } });
             expect(projected.externalShareableSnapshot).not.toHaveProperty("turnSettlementBlockedFromSeq");
-            // Repeated preparation is idempotent and does not require a marker.
-            await ensureSessionTurnTranscriptAnchorProjection(session.id);
-            expect(await read()).toEqual(projected);
+            if (version === 1) {
+                const writer = await holdSqliteWriteLock();
+                let settled = false;
+                const lockedRead = read().finally(() => { settled = true; });
+                try {
+                    await vi.waitFor(() => expect(settled).toBe(true), { timeout: 1000 });
+                    expect(await lockedRead).toEqual(projected);
+                } finally {
+                    await writer.release();
+                    await lockedRead;
+                }
+            }
             // A predecessor row introduced later is prepared by the next admitted read.
             await db.sessionTurn.update({ where: { id: turn.id }, data: {
                 transcriptAnchorProjectionVersion: 0, transcriptAnchorMinSeq: null, transcriptAnchorMaxSeq: null,
             } });
+            statements.length = 0;
             expect(await read()).toEqual(projected);
+            expect(statements.filter(sql => /^BEGIN IMMEDIATE\b/i.test(sql))).toHaveLength(1);
+            expect(await db.sessionTurn.findUniqueOrThrow({ where: { id: turn.id } })).toMatchObject({
+                transcriptAnchorProjectionVersion: 1, transcriptAnchorMinSeq: 1, transcriptAnchorMaxSeq: 2,
+            });
         });
     });
 

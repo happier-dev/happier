@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { deriveArtifactExcerptV1 } from '@happier-dev/protocol/artifacts/artifactExcerptV1';
+import { MEMORY_ARCHIVE_TOPIC_SUMMARY_V1, MEMORY_ARCHIVE_TOPIC_TITLE_V1 } from '@happier-dev/protocol/prompts/library/memoryDocV1';
 import { getWidgetSizeFootprintV1 } from '@happier-dev/protocol/widgets/widgetPresentationV1';
 import { readInboxItemFocus } from '@/components/inbox/inboxItemFocus';
 import { readBotTemplateRecipientRoute } from '@/components/sessions/bots/templates/botTemplateRecipientDestination';
@@ -21,6 +22,7 @@ import {
     readArtifactProvenance,
     resolveArtifactEditRedirect,
     resolveArtifactOpenRoute,
+    artifactLivesInArtifacts,
 } from './artifactBrowserModel';
 
 function artifact(id: string, header: Record<string, unknown> | null, extra: Partial<DecryptedArtifact> = {}): DecryptedArtifact {
@@ -64,9 +66,19 @@ describe('artifactBrowserModel', () => {
         // A link naming another Home opens there too, with its Home.
         expect(resolveArtifactOpenRoute(review, 'other-home')).toBe('/reviews/review%2F1?serverId=other-home');
     });
+    it('opens a Crew on its own page, on the Home that holds it', () => {
+        const crew = artifact('crew/1', { kind: 'crew.v1', title: 'Release crew' });
+        expect(resolveArtifactOpenRoute(crew)).toBe('/settings/crews/crew%2F1');
+        expect(resolveArtifactOpenRoute(crew, 'other-home')).toBe('/settings/crews/crew%2F1?serverId=other-home');
+        expect(artifactLivesInArtifacts(crew)).toBe(false);
+    });
     it('names a Design Work and a design system by their kinds, not as documents', () => {
         expect(['design_work.v1', 'design_system.v1'].map(kind => classifyArtifactViewKind(artifact(kind, { kind, title: 'Pricing page refresh' }))))
             .toEqual(['design', 'designSystem']);
+    });
+    it('names a web page as a page, one file or a folder with its pictures', () => {
+        expect(['text/html', 'application/vnd.happier.html-bundle+json'].map(mime => classifyArtifactViewKind(
+            artifact(mime, { kind: 'html', mime, title: 'Summer sale' })))).toEqual(['page', 'page']);
     });
     it('opens a shared approval profile in its settings owner and keeps it out of generic documents', () => {
         const row = artifact('profile/id', { kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, name: 'Deploy', title: 'Deploy' }, { access: 'view' });
@@ -158,10 +170,11 @@ describe('artifactBrowserModel', () => {
         expect(filtered.map(node => node.key)).toEqual(['folder:empty', 'folder:root', 'folder:child', 'artifact:p']);
         const onlyOtherKinds = projectArtifactBrowserTree(artifacts, { query: '', kind: 'board', sort: 'title_asc' }, { folders });
         expect(onlyOtherKinds.map(node => node.key)).toEqual(['folder:empty']);
-        const searched = projectArtifactBrowserTree(artifacts, { query: 'review', kind: 'prompt', sort: 'title_asc' }, { folders });
+        const organization = { folders, collapsedFolderIds: new Set(['root', 'child']) };
+        const searched = projectArtifactBrowserTree(artifacts, { query: 'review', kind: 'prompt', sort: 'title_asc' }, organization);
         expect(searched.map(node => node.key)).toEqual(['folder:root', 'folder:child', 'artifact:p']);
         const collapsed = projectArtifactBrowserTree(artifacts, { query: '', kind: 'all', sort: 'title_asc' },
-            { folders, collapsedFolderIds: new Set(['root']) });
+            organization);
         expect(collapsed.map(node => node.key)).toEqual(['folder:empty', 'folder:root', 'artifact:orphan']);
     });
 
@@ -462,6 +475,13 @@ describe('artifactBrowserModel', () => {
             expect(readArtifactPreview(artifact('prose', { title: 'Notes' }, { body: text }))).toEqual({ kind: 'markdown', text });
     });
 
+    it('previews a saved .csv as a table, also from an excerpt that was cut inside a quote', () => {
+        const table = { kind: 'table', headers: ['Product', 'Price'], rows: [['Mug, tall', '€24.00']], alignments: ['default', 'right'] };
+        expect(readArtifactPreview(artifact('prices', { title: 'Prices', mime: 'text/csv' }, { body: 'Product,Price\n"Mug, tall",€24.00\n' }))).toEqual(table);
+        expect(readArtifactPreview(artifact('prices', { title: 'prices.csv', excerpt: 'Product;Price\n"Mug, tall";€24.00\n"Bow' })))
+            .toMatchObject({ kind: 'table', headers: table.headers, rows: [...table.rows, ['Bow']] });
+    });
+
     it('recovers authored text from an excerpt the header clip cut inside its stored envelope', () => {
         const markdown = `# Review\nCheck "the" contract.\n${'word '.repeat(300)}`;
         const prompt = deriveArtifactExcerptV1(JSON.stringify({ v: 1, markdown, createdAtMs: 1, updatedAtMs: 2 }));
@@ -483,6 +503,23 @@ describe('artifactBrowserModel', () => {
         const facts = deriveArtifactExcerptV1(JSON.stringify({ v: 1, index: [{ id: 'a', text: 'Prefers pnpm' }, { id: 'b', text: `Uses ${'x'.repeat(700)}` }] }));
         const memory = readArtifactPreview(artifact('memory', { kind: 'memory_doc.v1', excerpt: facts }));
         expect(memory.kind === 'markdown' && memory.text.startsWith('- Prefers pnpm\n- Uses x')).toBe(true);
+    });
+
+    it('omits archived Memory facts even when the excerpt ends inside one', () => {
+        const fact = (id: string, text: string) => ({ id, text, createdAtMs: 1, sourceSessionRef: null });
+        const topics = [{ title: MEMORY_ARCHIVE_TOPIC_TITLE_V1, summary: MEMORY_ARCHIVE_TOPIC_SUMMARY_V1,
+            facts: [fact('old', `Forgotten ${'x'.repeat(700)}`)] }];
+        const text = 'Keeps "]" and "index": [ inside a fact';
+        const withActiveFact = deriveArtifactExcerptV1(JSON.stringify({ v: 1, index: [fact('kept', text)], topics }));
+        expect(readArtifactPreview(artifact('active-memory', { kind: 'memory_doc.v1', excerpt: withActiveFact })))
+            .toEqual({ kind: 'markdown', text: `- ${text}` });
+        for (const body of [
+            { v: 1, index: [], topics },
+            { v: 1, topics, index: [fact('new', 'Not in the excerpt')] },
+        ]) {
+            const excerpt = deriveArtifactExcerptV1(JSON.stringify(body));
+            expect(readArtifactPreview(artifact('memory', { kind: 'memory_doc.v1', excerpt }))).toEqual({ kind: 'none' });
+        }
     });
 
     it('previews a Widget or launch profile by what it says it is for, and by its mark when it says nothing', () => {

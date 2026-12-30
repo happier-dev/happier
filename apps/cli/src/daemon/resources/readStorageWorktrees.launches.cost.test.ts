@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -14,6 +14,7 @@ import { createScmBackendRegistry } from '@/scm/registry';
 import { runScmRoute } from '@/scm/rpc/dispatch';
 import { createHostScmCommandRunner, runWithScmCommandRunner, type ScmCommandInput, type ScmCommandRunner } from '@/scm/runtime';
 import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
+import { readStorageWorktreeItems } from '@/storage/categories/worktrees';
 import { readStorageWorktrees } from './readStorageWorktrees';
 
 const WORKTREES = 16;
@@ -86,9 +87,114 @@ const host = createHostScmCommandRunner({
     agentIsolation: { read: () => ({ enabled: false, status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' }, workspaceRoots: [] }) },
     isCurrent: () => true,
 });
-const isFingerprint = ({ args }: ScmCommandInput) => args[0] === 'status' && args.includes('--porcelain=v2') && args.includes('--untracked-files=all');
+const isFingerprint = ({ args }: ScmCommandInput) => args.includes('status') && args.includes('--porcelain=v2') && args.includes('--untracked-files=all');
 
 describe('Storage worktree read launches', () => {
+    it('can review a main checkout with a missing dependent and fingerprints it again once it returns', async () => {
+        const fixture = await realpath(await mkdtemp(join(tmpdir(), 'happier-storage-dependent-')));
+        roots.push(fixture);
+        const root = join(fixture, 'main');
+        const parent = join(fixture, 'linked-parent');
+        const linked = join(parent, 'linked');
+        const moved = join(parent, 'moved');
+        await Promise.all([mkdir(root), mkdir(parent)]);
+        git(root, 'init', '-b', 'main');
+        git(root, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', 'Initial');
+        git(root, 'worktree', 'add', '-b', 'linked', linked);
+        const registration = createGitScmBackendRuntimeRegistration();
+        const registry = createScmBackendRegistry([createRegisteredScmBackendAdapter({
+            definition: { id: 'git', kind: 'git' },
+            qualifiedId: 'happier.scm.git/git', executableDefinition: registration.runtime!, registration,
+        })]);
+        const readMain = async () => (await runWithScmCommandRunner(host, () => readStorageWorktrees({
+            cwds: [root], registry,
+        }))).find(worktree => worktree.path === root);
+
+        await rename(linked, moved);
+        const missing = await readMain();
+        expect(missing?.facts?.retention?.losses?.dependentWorktrees).toEqual([linked]);
+        expect(missing?.fingerprint).toMatch(/^sha256:/u);
+
+        await rename(moved, linked);
+        await writeFile(join(linked, 'local.txt'), 'local change');
+        const present = await readMain();
+        expect(present?.fingerprint).toMatch(/^sha256:/u);
+        expect(present?.fingerprint).not.toBe(missing?.fingerprint);
+        expect(present?.facts?.retention?.losses?.changes).toContainEqual({
+            worktreePath: linked, path: 'local.txt', untracked: true,
+        });
+
+        if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+            await chmod(parent, 0o000);
+            try {
+                const unreadable = await readMain();
+                expect(unreadable?.isMain).toBe(true);
+                expect(unreadable?.facts?.retention).toBeUndefined();
+            } finally {
+                await chmod(parent, 0o700);
+            }
+        }
+    });
+
+    it.each([2, 20])('lists the detached-only commits once in the main checkout losses across %i worktrees', async worktreeCount => {
+        const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-storage-detached-')));
+        roots.push(root);
+        git(root, 'init', '-b', 'main');
+        git(root, 'config', 'user.name', 'Fixture');
+        git(root, 'config', 'user.email', 'fixture@example.invalid');
+        await writeFile(join(root, '.gitignore'), '.dev/\n');
+        git(root, 'add', '.');
+        git(root, 'commit', '-m', 'Initial');
+        git(root, 'update-ref', 'refs/remotes/origin/main', 'main');
+
+        const publishedBase = git(root, 'rev-parse', 'main');
+        git(root, 'checkout', '--detach', publishedBase);
+        git(root, 'commit', '--allow-empty', '-m', 'Shared detached commit');
+        const sharedCommit = git(root, 'rev-parse', 'HEAD');
+        git(root, 'commit', '--allow-empty', '-m', 'Main detached commit');
+        const linkedPaths = Array.from({ length: worktreeCount - 1 }, (_, index) => {
+            const path = join(root, '.dev', 'worktree', `linked-${index}`);
+            git(root, 'worktree', 'add', '--detach', path, sharedCommit);
+            git(path, 'commit', '--allow-empty', '-m', `Linked commit ${index}`);
+            return path;
+        });
+        const registration = createGitScmBackendRuntimeRegistration();
+        const registry = createScmBackendRegistry([createRegisteredScmBackendAdapter({
+            definition: { id: 'git', kind: 'git' },
+            qualifiedId: 'happier.scm.git/git', executableDefinition: registration.runtime!, registration,
+        })]);
+        const launches: ScmCommandInput[] = [];
+        const runner: ScmCommandRunner = command => { launches.push(command); return host(command); };
+        const readMainWarnings = async () => {
+            const worktrees = await runWithScmCommandRunner(runner, () => readStorageWorktrees({ cwds: [root], registry }));
+            const items = await readStorageWorktreeItems({
+                deps: { happyHomeDir: root, activeServerDir: root },
+                projects: [{ repositoryRoot: root }], worktrees, sessions: [], inUse: { paths: [], reliable: true }, discoveryIssues: [],
+            });
+            return items.find(item => canonicalAbsolutePathsEqual(item.path, root))?.loses?.filter(reason => reason.code === 'unpushed_commits');
+        };
+
+        const detached = await readMainWarnings();
+        expect.soft(detached).toEqual([{ code: 'unpushed_commits', detail: { branch: 'HEAD', count: worktreeCount + 1 } }]);
+        expect.soft(launches.filter(({ args }) => args[0] === 'rev-list' && args.includes('--branches') && args.includes('--remotes')))
+            .toHaveLength(1);
+
+        git(root, 'branch', 'saved', sharedCommit);
+        expect.soft(await readMainWarnings()).toEqual([
+            { code: 'unpushed_commits', detail: { branch: 'saved', count: 1 } },
+            { code: 'unpushed_commits', detail: { branch: 'HEAD', count: worktreeCount } },
+        ]);
+
+        // The remote contains the first linked tip by ancestry. Neither that tip nor the
+        // earlier shared commit should be counted as detached-only.
+        const firstLinked = linkedPaths[0]!;
+        const publishedDescendant = git(firstLinked, 'commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'Published descendant');
+        git(root, 'update-ref', 'refs/remotes/origin/other', publishedDescendant);
+        expect(await readMainWarnings()).toEqual([
+            { code: 'unpushed_commits', detail: { branch: 'HEAD', count: worktreeCount - 1 } },
+        ]);
+    });
+
     it('reads repository facts and each branch patch once, however many worktrees the repository has', async () => {
         const f = await fixture();
         const globalConfig = join(f.root, '.git', 'global.config');
@@ -122,10 +228,12 @@ describe('Storage worktree read launches', () => {
         expect(count(args => args[0] === 'status' && args.includes('--show-stash'))).toBe(1);
         expect(count(args => args[0] === 'remote')).toBe(1);
         expect(count(args => args[0] === 'config' && args.includes('--show-scope'))).toBe(1);
-        // Only a worktree's own index and files need a process of their own: one status, one index read.
-        const perWorktree = launches.filter(({ cwd }) => !canonicalAbsolutePathsEqual(cwd, f.root)).map(({ args }) => args[0]);
-        expect(new Set(perWorktree)).toEqual(new Set(['status', 'ls-files']));
-        expect(perWorktree).toHaveLength(2 * WORKTREES);
+        // Each checkout has one status, one submodule index read and one read of paths status skips.
+        const perWorktree = launches.filter(({ cwd }) => !canonicalAbsolutePathsEqual(cwd, f.root));
+        expect(perWorktree.filter(({ args }) => args.includes('status'))).toHaveLength(WORKTREES);
+        expect(perWorktree.filter(({ args }) => args[0] === 'ls-files' && args.includes('--stage'))).toHaveLength(WORKTREES);
+        expect(perWorktree.filter(({ args }) => args[0] === 'ls-files' && args.includes('-v'))).toHaveLength(WORKTREES);
+        expect(perWorktree).toHaveLength(3 * WORKTREES);
         // SCM counts the same changes Git lists by default, from the status the fingerprint read.
         const listedByDefault = git(f.paths[3]!, 'status', '--porcelain', '-z').split('\0').filter(Boolean);
         expect(listedByDefault).toHaveLength(3);

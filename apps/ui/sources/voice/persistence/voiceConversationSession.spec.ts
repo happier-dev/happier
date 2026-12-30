@@ -1190,6 +1190,22 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
     expect(input.modelSelection).toBeUndefined();
   });
 
+  it.each(['team', 'provider'] as const)('starts the carrier with its own defaults when the retained %s model belongs to another Agent', async source => {
+    const ref = { agentTargetKey: 'agent:happier.agent.opencode/opencode', modelId: 'retained-custom-model' };
+    const chatModelSelection = source === 'team' ? TeamCredentialProviderModelSelectionV1Schema.parse({
+      ...ref, kind: 'team_credential_provider_model', teamId: 'team-custom', resourceId: 'resource-custom',
+      expectedResourceRevision: 9, deliveryMode: 'brokered',
+    }) : { ...ref, providerConnectionId: null };
+    Object.assign(state.settings.voice.providers.local_conversation.config.agent, {
+      agentSource: 'agent', agentId: 'codex', chatModelSource: 'custom', chatModelId: ref.modelId, chatModelSelection,
+    });
+    const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
+    await expect(ensureVoiceConversationSessionForVoiceHome()).resolves.toBe('voice-home-session');
+    const input = spawnRequests.mock.calls.at(-1)?.[0];
+    expect(input?.modelSelection).toBeUndefined();
+    expect(input?.teamCredentialBindings).toBeUndefined();
+  });
+
   it('R41 gives changed fixed-Agent authentication distinct carriers while keeping unchanged retries stable', async () => {
     state.settings.voice.providers.local_conversation.config.agent.agentSource = 'agent';
     state.settings.voice.providers.local_conversation.config.agent.agentId = 'codex';
@@ -1908,7 +1924,8 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
 
     const refreshCount = listResponse.mock.calls.length;
     const result = await ensureVoiceConversationSessionForVoiceHome().catch((error: unknown) => error);
-    expect(listResponse.mock.calls.length - refreshCount).toBe(0);
+    // Only the question whether there is a conversation to continue; the new one isn't looked up there.
+    expect(listResponse.mock.calls.length - refreshCount).toBe(1);
     expect(spawnResponse).toHaveBeenCalled();
     expect(result).toBe('voice-home-session');
 
@@ -1921,6 +1938,53 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
     });
     expect(sessionDetailResponse).toHaveBeenCalledWith('voice-home-session', { serverId: homeId });
   });
+
+  it.each([
+    [404, 'Session not found', 'missing', 'not_found'],
+    [503, 'Service unavailable', 'retryable_failure', 'http_error'],
+  ] as const)('settles carrier Start after a %s metadata read without waiting for a push', async (status, error, kind, errorCode) => {
+    spawnResponse.mockImplementation(async () => {
+      state.sessions['voice-home-session'] = { id: 'voice-home-session', active: true, updatedAt: 1, metadata: null };
+      return { type: 'success', sessionId: 'voice-home-session' };
+    });
+    sessionDetailResponse.mockImplementation(async (id: string) => id === 'voice-home-session'
+      ? Response.json({ error }, { status })
+      : undefined);
+    const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
+    const controller = new AbortController();
+    const start = ensureVoiceConversationSessionForVoiceHome(null, controller.signal).catch((error: unknown) => error);
+    try {
+      let outcome: unknown;
+      void start.then(result => { outcome = result; });
+      await vi.waitFor(() => {
+        expect(outcome).toMatchObject({ reason: 'session_refresh_failed' });
+        expect((outcome as Error).cause).toMatchObject({ kind, errorCode, sessionId: 'voice-home-session' });
+      }, { timeout: 3000 });
+    } finally {
+      controller.abort();
+      await start;
+    }
+  });
+
+  function deferCarrierMetadataToPush() {
+    const reading = createDeferred<void>();
+    const release = createDeferred<void>();
+    sessionDetailResponse.mockImplementationOnce(async () => {
+      reading.resolve();
+      await release.promise;
+      return Response.json({ error: 'Superseded metadata read' }, { status: 503 });
+    });
+    return async (start: Promise<unknown>) => {
+      await Promise.race([reading.promise, start]);
+      const { sync } = await import('@/sync/sync');
+      const options = { serverId: homeId, hydrateMessages: false } as const;
+      const joined = sync.ensureSessionVisibleForMessageRoute('voice-home-session', options);
+      const fresh = sync.ensureSessionVisibleForMessageRoute('voice-home-session', { ...options, fresh: true });
+      release.resolve();
+      await expect(joined).resolves.toMatchObject({ kind: 'awaiting_push' });
+      await fresh;
+    };
+  }
 
   it('uses delayed pushed exact-Home metadata once without polling after by-id ensure', async () => {
     spawnResponse.mockImplementation(async () => {
@@ -1936,8 +2000,7 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
     const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
 
     const polls: number[] = [];
-    const hydrationRead = createDeferred<void>();
-    sessionDetailResponse.mockImplementation(async (id: string) => { if (id === 'voice-home-session') hydrationRead.resolve(); });
+    const waitForSupersededRead = deferCarrierMetadataToPush();
     const schedule = globalThis.setTimeout;
     vi.spyOn(globalThis, 'setTimeout').mockImplementation((...args: Parameters<typeof setTimeout>) => {
       const delay = args[1];
@@ -1947,8 +2010,7 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
     const pending = ensureVoiceConversationSessionForVoiceHome();
     let settled = false;
     void pending.then(() => { settled = true; }, () => { settled = true; });
-    await Promise.race([hydrationRead.promise, pending]);
-    await new Promise<void>(resolve => schedule(resolve, 0));
+    await waitForSupersededRead(pending);
     // An identically named Session on another Home is not this Start's fact.
     const carrier = storage.getState().sessions['voice-home-session']!;
     storage.setState({ sessions: { ...storage.getState().sessions, 'voice-home-session': {
@@ -1975,12 +2037,10 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
       return { type: 'success', sessionId: 'voice-home-session' };
     });
     const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
-    const hydrationRead = createDeferred<void>();
-    sessionDetailResponse.mockImplementation(async (id: string) => { if (id === 'voice-home-session') hydrationRead.resolve(); });
+    const waitForSupersededRead = deferCarrierMetadataToPush();
     const controller = new AbortController();
     const pending = ensureVoiceConversationSessionForVoiceHome(null, controller.signal);
-    await Promise.race([hydrationRead.promise, pending]);
-    await new Promise<void>(resolve => setTimeout(resolve, 0));
+    await waitForSupersededRead(pending);
     const cancelled = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
     controller.abort();
     await cancelled;
@@ -2815,9 +2875,16 @@ describe('ensureVoiceConversationSessionForSessionRoot', () => {
   });
 
   // Voice Team models are owner-approved; preserve their exact source through ordinary Session admission.
-  it.each(['native', 'provider', 'team', 'team-native'])('inherits the coding root Agent, model and connected account instead of Account defaults (%s)', async source => {
+  it.each(['native', 'provider', 'team', 'team-native', 'connected'])('inherits the coding root Agent, model and connected account instead of Account defaults (%s)', async source => {
     state.settings.voice.providers.local_conversation.config.agent.chatModelSource = 'session';
     const providerConnectionId = source === 'provider' ? 'pc_root_gateway' : null;
+    const connectedAccountSelection = source === 'connected' ? {
+      source: 'connected_account',
+      agentTargetKey: 'agent:happier.agent.claude/claude',
+      modelId: 'claude-haiku-4-5',
+      endpointTemplateId: 'messages',
+      purpose: { consumer: { pluginId: 'acme.gateway', localId: 'gateway' }, purpose: 'inference' },
+    } : null;
     const teamCredentialModel = source.startsWith('team') ? TeamCredentialProviderModelSelectionV1Schema.parse({
       kind: 'team_credential_provider_model', teamId: 'team-1', resourceId: 'team-resource',
       expectedResourceRevision: 7, deliveryMode: source === 'team-native' ? 'vendor-native' : 'brokered',
@@ -2838,10 +2905,11 @@ describe('ensureVoiceConversationSessionForSessionRoot', () => {
         selection: { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'last-accepted-model' } },
       sessionModelsV1: { v: 1, agentId: 'claude', updatedAt: 30, currentModelId: 'claude-haiku-4-5',
         availableModels: [{ id: 'claude-haiku-4-5', name: 'Haiku' }],
-        activeSelectionV1: { v: teamCredentialModel ? 2 : 1, source: 'runtime_apply',
+        activeSelectionV1: { v: teamCredentialModel || connectedAccountSelection ? 2 : 1, source: 'runtime_apply',
           selection: { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId, modelId: 'claude-haiku-4-5' },
           runner: { pid: 123, processStartTimeMs: 1000 },
           ...(teamCredentialModel ? { teamCredentialModel } : {}),
+          ...(connectedAccountSelection ? { connectedAccountSelection } : {}),
         },
       },
     } };
@@ -2887,7 +2955,8 @@ describe('ensureVoiceConversationSessionForSessionRoot', () => {
         expectedResourceRevision: 7, deliveryMode: teamCredentialModel.deliveryMode,
         ...(teamCredentialModel.nativeDelivery ? { nativeDelivery: teamCredentialModel.nativeDelivery } : {}),
         providerModelSelection: { agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'claude-haiku-4-5' },
-      }] } : { modelSelection: expect.objectContaining({ ref: {
+      }] } : connectedAccountSelection ? { modelSelection: expect.objectContaining({ v: 2, ref: connectedAccountSelection }) }
+      : { modelSelection: expect.objectContaining({ ref: {
         agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'claude-haiku-4-5', providerConnectionId,
       } }) }),
       connectedServices,

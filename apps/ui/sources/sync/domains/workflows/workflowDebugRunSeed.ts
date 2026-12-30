@@ -1,6 +1,6 @@
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
-import type { WorkflowRunAcceptedContextV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import type { WorkflowDefinitionV1, WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowRunAcceptedContextV1, WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import type {
@@ -30,6 +30,10 @@ export type WorkflowDebugRunSeed = WorkflowDebugOccurrence & Readonly<{
   sourceRunId: string;
   /** The saved workflow the Run came from; the editor shows the debug context only for that workflow. */
   definitionId: string;
+  sourceStructure: Readonly<{
+    definition: WorkflowDefinitionV1;
+    frozenChildren: WorkflowRunAcceptedContextV1['frozenChildren'];
+  }>;
   /** The failed step's name as the Run showed it. */
   stepLabel: string;
   /** The source of a failed child step, taken from this Run's accepted child definition. */
@@ -39,6 +43,7 @@ export type WorkflowDebugRunSeed = WorkflowDebugOccurrence & Readonly<{
     | Readonly<Record<string, JsonValue>>;
   project: WorkflowProjectTargetV1;
   executionTarget: WorkflowRunAcceptedContextV1['executionTarget'];
+  testStep?: WorkflowRunGetResultV1['testStep'];
 }>;
 
 const WORKFLOW_DEBUG_RUN_SEED_KIND =

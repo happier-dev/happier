@@ -88,6 +88,7 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
         { existing: VAULT_100GB_PRODUCT_ID, selection: "vault_500gb", update: { product_id: VAULT_500GB_PRODUCT_ID, proration_behavior: "invoice" } },
         { existing: VAULT_500GB_PRODUCT_ID, selection: "vault_100gb", update: { product_id: VAULT_100GB_PRODUCT_ID, proration_behavior: "next_period" } },
         { existing: VAULT_100GB_PRODUCT_ID, selection: "vault_500gb", ending: true, update: { product_id: VAULT_500GB_PRODUCT_ID, proration_behavior: "invoice" } },
+        { existing: VAULT_500GB_PRODUCT_ID, selection: "vault_100gb", ending: true, update: { product_id: VAULT_100GB_PRODUCT_ID, proration_behavior: "next_period" } },
         { existing: VAULT_100GB_PRODUCT_ID, selection: "vault_100gb", ending: true, update: null },
     ])("requires a subscription change to select $selection for an existing Vault (ending: $ending)", async ({ existing, selection, ending = false, update }) => {
         const account = await db.account.create({ data: {
@@ -122,12 +123,25 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
             expect.soft(checkout.statusCode, checkout.body).toBe(409);
             expect.soft(checkout.json()).toEqual({ error: "polar_subscription_active" });
             expect(fetchImpl.mock.calls.filter(([, init]) => init?.method === "POST" || init?.method === "PATCH")).toEqual([]);
-            const response = await app.inject({
+            const change = (yes: object) => app.inject({
                 method: "POST", url: "/v1/billing/plan-switch", headers: { "x-test-user-id": account.id },
-                payload: { offerId: `backup_vault:${selection}` },
+                payload: { offerId: `backup_vault:${selection}`, ...yes },
             });
+            if (ending) {
+                for (const yes of [{}, { renewalShown: false }]) {
+                    const refused = await change(yes);
+                    expect(refused.statusCode, refused.body).toBe(409);
+                    expect(refused.json()).toEqual({ error: "plan_ending" });
+                }
+                expect(fetchImpl.mock.calls.filter(([, init]) => init?.method === "POST" || init?.method === "PATCH")).toEqual([]);
+            }
+            const response = await change(ending ? { renewalShown: true } : {});
             expect(response.statusCode, response.body).toBe(200);
-            expect(response.json()).toEqual({ status: update || ending ? "changed" : "unchanged" });
+            expect(response.json()).toEqual({
+                status: update || ending ? "changed" : "unchanged",
+                ...(update?.proration_behavior === "next_period" ? { vaultChange: "scheduled" }
+                    : ending && !update ? { vaultChange: "resumed" } : {}),
+            });
             const writes = fetchImpl.mock.calls.filter(([, init]) => init?.method === "POST" || init?.method === "PATCH");
             expect(writes.map(([input, init]) => ({
                 path: new URL(String(input)).pathname, body: JSON.parse(String(init?.body)),
@@ -145,12 +159,18 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
         let providerCheckout: Record<string, unknown> = {};
         const subscriptions: Array<Record<string, unknown>> = [];
         let failOrderRead = false;
+        let loseChangeReply = false;
         const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
             const url = new URL(String(input));
             const changed = init?.method === "PATCH" ? subscriptions.find(item => url.pathname === `/v1/subscriptions/${item.id}`) : undefined;
             if (changed) {
                 const change = JSON.parse(String(init?.body));
-                if (change.proration_behavior !== "next_period") changed.product_id = change.product_id;
+                if (change.product_id && change.proration_behavior !== "next_period") changed.product_id = change.product_id;
+                if (typeof change.cancel_at_period_end === "boolean") changed.cancel_at_period_end = change.cancel_at_period_end;
+                if (loseChangeReply) {
+                    loseChangeReply = false;
+                    throw new DOMException("Test response timed out", "TimeoutError");
+                }
                 return Response.json({});
             }
             if (url.pathname === "/v1/orders/" && failOrderRead) return new Response("{}", { status: 503 });
@@ -194,6 +214,7 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
             const webReturnUrl = "https://app.happier.dev/settings/plan";
             const offers = await app.inject({ method: "GET", url: "/v1/account/plan", headers });
             expect(offers.statusCode, offers.body).toBe(200);
+            expect(AccountPlanResponseV1Schema.parse(offers.json())).not.toHaveProperty("backupVaultSubscription");
             expect(offers.json().offers.backupVault).toEqual([
                 { offerId: "backup_vault:vault_100gb", storageBytes: 100 * GB, amountMinor: 600, currency: "usd", region: "us-east-005" },
                 { offerId: "backup_vault:vault_500gb", storageBytes: 500 * GB, amountMinor: 1500, currency: "usd", region: "us-east-005" },
@@ -283,12 +304,67 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
                 id: "sub_vault_100", status: "active", product_id: VAULT_100GB_PRODUCT_ID,
                 recurring_interval: "month", metadata: { reference_id: account.id },
             };
+            Object.assign(vault100, { cancel_at_period_end: true, current_period_end: "2027-01-15T00:00:00Z" });
             subscriptions.push(vault100);
             expect((await deliverWebhook()).statusCode).toBe(200);
             expect(await readVault()).toEqual({
                 productId: VAULT_100GB_PRODUCT_ID, subscriptionId: 'sub_vault_100', tierId: "vault_100gb", storageBytes: 100 * GB,
+                renews: false, endsAt: Date.parse("2027-01-15T00:00:00Z"),
             });
-            expect((await readPlan()).limits.artifactStorageBytes).toBe(BASE_STORAGE_BYTES);
+            expect(await readPlan()).toMatchObject({
+                backupVaultSubscription: { storageBytes: 100 * GB, renews: false, endsAt: Date.parse("2027-01-15T00:00:00Z") },
+                limits: { artifactStorageBytes: BASE_STORAGE_BYTES },
+            });
+            const keepVault = (shown: Awaited<ReturnType<typeof readPlan>>) => {
+                const subscriptionId = shown.backupVaultSubscription?.subscriptionId;
+                return app.inject({
+                    method: "POST", url: "/v1/billing/plan-switch", headers,
+                    payload: { offerId: "backup_vault:vault_100gb", renewalShown: true,
+                        ...(typeof subscriptionId === "string" ? { vaultSubscriptionId: subscriptionId } : {}) },
+                });
+            };
+            const shown = await readPlan();
+            const replacement = { ...vault100, id: "sub_vault_replacement" };
+            subscriptions[0] = replacement;
+            const providerWrites = () => fetchImpl.mock.calls
+                .filter(([, init]) => init?.method === "PATCH" || init?.method === "POST")
+                .map(([input]) => new URL(String(input)).pathname);
+            const before = providerWrites();
+            const callStart = fetchImpl.mock.calls.length;
+            const stale = await keepVault(shown);
+            expect(stale.statusCode, stale.body).toBe(409);
+            expect(stale.json()).toEqual({ error: "plan_changed" });
+            expect(providerWrites()).toEqual(before);
+            expect(fetchImpl.mock.calls.slice(callStart).map(([input]) => new URL(String(input)).pathname).sort())
+                .toEqual(["/v1/orders/", "/v1/subscriptions/", "/v1/subscriptions/"]);
+
+            expect((await readPlan()).backupVaultSubscription).toMatchObject({ subscriptionId: replacement.id, renews: false });
+            subscriptions[0] = vault100;
+            expect((await deliverWebhook()).statusCode).toBe(200);
+            const current = await keepVault(await readPlan());
+            expect(current.statusCode, current.body).toBe(200);
+            expect(current.json()).toEqual({ status: "changed", vaultChange: "resumed" });
+            expect(providerWrites().slice(before.length)).toEqual([`/v1/subscriptions/${vault100.id}`]);
+            Object.assign(vault100, { cancel_at_period_end: true });
+            expect((await deliverWebhook()).statusCode).toBe(200);
+
+            const ending = await readPlan();
+            expect(ending.backupVaultSubscription).toMatchObject({ storageBytes: 100 * GB, renews: false });
+            const beforeRenewal = fetchImpl.mock.calls.length;
+            loseChangeReply = true;
+            const unconfirmedRenewal = await keepVault(ending);
+            expect(unconfirmedRenewal.statusCode, unconfirmedRenewal.body).toBe(503);
+            expect.soft(unconfirmedRenewal.json()).toEqual({ error: "plan_change_unconfirmed" });
+            expect.soft((await readPlan()).backupVaultSubscription).toMatchObject({ storageBytes: 100 * GB, renews: true });
+            const repeatedRenewal = await keepVault(ending);
+            expect(repeatedRenewal.statusCode, repeatedRenewal.body).toBe(200);
+            expect(repeatedRenewal.json()).toEqual({ status: "unchanged" });
+            expect(fetchImpl.mock.calls.slice(beforeRenewal)
+                .filter(([, init]) => init?.method === "PATCH")
+                .map(([, init]) => JSON.parse(String(init?.body)))).toEqual([{ cancel_at_period_end: false }]);
+            Object.assign(vault100, { cancel_at_period_end: true });
+            expect((await deliverWebhook()).statusCode).toBe(200);
+
             const artifactOverBase = await inTx(tx => checkArtifactStorageBudgetInTx(tx, {
                 accountId: account.id, nextKind: "backup.snapshot", freshCreate: true, nextHeaderBytes: 0, nextBodyBytes: 10 * GB,
             }));
@@ -299,6 +375,7 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
             expect((await deliverWebhook()).statusCode).toBe(200);
             expect(await readVault()).toEqual({
                 productId: VAULT_100GB_PRODUCT_ID, subscriptionId: 'sub_vault_100', tierId: "vault_100gb", storageBytes: 100 * GB,
+                renews: false, endsAt: Date.parse("2027-01-15T00:00:00Z"),
             });
             vault100.product_id = VAULT_100GB_PRODUCT_ID;
             expect((await deliverWebhook()).statusCode).toBe(200);
@@ -330,6 +407,7 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
             expect((await deliverWebhook()).statusCode).toBe(200);
             expect(await inTx(tx => readAccountBackupVaultInTx(tx, account.id, changedConfig.config))).toEqual({
                 productId: VAULT_100GB_PRODUCT_ID, subscriptionId: 'sub_vault_100', tierId: "vault_100gb", storageBytes: 100 * GB,
+                renews: false, endsAt: Date.parse("2027-01-15T00:00:00Z"),
             });
             // A declared legacy product also grants the original tier to a new subscriber.
             env.HAPPIER_BACKUP_VAULT__CONFIG = JSON.stringify({
@@ -347,21 +425,45 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
             expect((await deliverWebhook()).statusCode).toBe(200);
             expect(await inTx(tx => readAccountBackupVaultInTx(tx, account.id, legacyConfig.config))).toEqual({
                 productId: VAULT_100GB_PRODUCT_ID, subscriptionId: 'sub_vault_100', tierId: "vault_100gb", storageBytes: 100 * GB,
+                renews: false, endsAt: Date.parse("2027-01-15T00:00:00Z"),
             });
             env.HAPPIER_BACKUP_VAULT__CONFIG = originalVaultConfig;
             expect((await deliverWebhook()).statusCode).toBe(200);
 
             // Changing the size shows at once, without waiting for Polar's webhook. A smaller size starts with the next bill.
-            const changeSize = async (tier: string) => {
+            const changeSize = async (tier: string, answer: object = { status: "changed" }) => {
                 const response = await app.inject({
-                    method: "POST", url: "/v1/billing/plan-switch", headers, payload: { offerId: `backup_vault:${tier}` },
+                    method: "POST", url: "/v1/billing/plan-switch", headers,
+                    payload: { offerId: `backup_vault:${tier}`, renewalShown: true },
                 });
                 expect(response.statusCode, response.body).toBe(200);
-                expect(response.json()).toEqual({ status: "changed" });
+                expect(response.json()).toEqual(answer);
                 return (await readVault())?.tierId;
             };
             expect(await changeSize("vault_500gb")).toBe("vault_500gb");
-            expect(await changeSize("vault_100gb")).toBe("vault_500gb");
+            expect(await changeSize("vault_100gb", { status: "changed", vaultChange: "scheduled" })).toBe("vault_500gb");
+            vault100.product_id = VAULT_100GB_PRODUCT_ID;
+            expect((await deliverWebhook()).statusCode).toBe(200);
+            const shownVault = (await readPlan()).backupVaultSubscription;
+            expect(shownVault).toMatchObject({ storageBytes: 100 * GB, subscriptionId: vault100.id });
+            const upgrade = () => app.inject({
+                method: "POST", url: "/v1/billing/plan-switch", headers,
+                payload: { offerId: "backup_vault:vault_500gb", vaultSubscriptionId: shownVault?.subscriptionId, renewalShown: true },
+            });
+            const beforeUpgrade = fetchImpl.mock.calls.length;
+            loseChangeReply = true;
+            const unconfirmed = await upgrade();
+            expect(unconfirmed.statusCode, unconfirmed.body).toBe(503);
+            expect(unconfirmed.json()).toEqual({ error: "plan_change_unconfirmed" });
+            expect.soft((await readPlan()).backupVaultSubscription).toMatchObject({ storageBytes: 500 * GB, renews: true });
+            const repeated = await upgrade();
+            expect(repeated.statusCode, repeated.body).toBe(200);
+            expect(repeated.json()).toEqual({ status: "unchanged" });
+            const upgradeWrites = fetchImpl.mock.calls.slice(beforeUpgrade)
+                .filter(([, init]) => init?.method === "PATCH")
+                .map(([, init]) => JSON.parse(String(init?.body)));
+            expect(upgradeWrites).toEqual([{ product_id: VAULT_500GB_PRODUCT_ID, proration_behavior: "invoice" }]);
+
             vault100.product_id = VAULT_100GB_PRODUCT_ID;
             expect((await deliverWebhook()).statusCode).toBe(200);
             // Polar made the change; a failed read afterwards is settled later and never reported as a failed purchase.
@@ -379,6 +481,7 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
             expect((await deliverWebhook()).statusCode).toBe(200);
             expect(await readVault()).toEqual({
                 productId: VAULT_500GB_PRODUCT_ID, subscriptionId: 'sub_vault_500', tierId: "vault_500gb", storageBytes: 500 * GB,
+                renews: true, endsAt: null,
             });
             expect((await readPlan()).limits.artifactStorageBytes).toBe(BASE_STORAGE_BYTES);
 

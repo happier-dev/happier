@@ -1,3 +1,5 @@
+import { isGoogleApiKeyDiagnosticValue } from '../../../bugs/reports/redaction.js';
+import { isBaseCredentialDiagnosticKey, splitSensitiveDiagnosticKeySegments } from '../../../common/sensitiveKeys.js';
 import type { BrowserDiagnosticEventKindV1, BrowserDiagnosticEventV1, BrowserDiagnosticRedactionLevelV1 } from '../v1.js';
 
 /**
@@ -33,6 +35,33 @@ const ALWAYS_STRIP_FIELD_NAMES: ReadonlySet<string> = new Set([
   'cookies',
   'authorization',
 ]);
+
+/** Credentials whose values cannot cross browser egress, including recorded HTTP exchanges. */
+export function isBrowserDiagnosticCredentialName(name: string): boolean {
+  const normalized = normalizeFieldName(name);
+  return ALWAYS_STRIP_FIELD_NAMES.has(normalized)
+    || normalized === 'sec-websocket-protocol'
+    || isBaseCredentialDiagnosticKey(name)
+    || isNonPaginationTokenName(name);
+}
+
+function isNonPaginationTokenName(name: string): boolean {
+  const segments = splitSensitiveDiagnosticKeySegments(name);
+  if (!segments.at(-1)?.endsWith('token')) return false;
+  const compact = segments.join('');
+  return !/^(?:(?:next|prev|previous)?(?:page|cursor|pagination)|continuation|next)token$/u.test(compact);
+}
+
+const SIGNED_URL_QUERY_KEYS = new Set(['x-amz-signature', 'x-goog-signature', 'signature', 'sig']);
+
+/** HTTP query credentials, including contextual sign-in codes and signed addresses. */
+export function isBrowserDiagnosticCredentialQueryName(name: string, query: URLSearchParams, value = ''): boolean {
+  const normalized = normalizeFieldName(name);
+  return isBrowserDiagnosticCredentialName(name)
+    || SIGNED_URL_QUERY_KEYS.has(normalized)
+    || (normalized === 'code' && query.has('state'))
+    || (normalized === 'key' && isGoogleApiKeyDiagnosticValue(value));
+}
 
 /**
  * Per-eventKind allowlists for `injectedPage`-fidelity events. This is the SSOT the protocol schema

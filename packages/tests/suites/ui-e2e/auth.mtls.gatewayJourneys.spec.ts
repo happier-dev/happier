@@ -349,27 +349,38 @@ async function confirmCertificateConnection(page: Page) {
 }
 
 async function confirmCertificateSignIn(
-  page: Page, trigger = () => chooseExistingAccountWay(page, certificateChoice(page)),
+  page: Page, { trigger = () => chooseExistingAccountWay(page, certificateChoice(page)), createPlain = false } = {},
 ) {
   const { navigationTimeout } = test.info().project.use;
   const requests = certificateSignInRequests(page);
   const signInResponse = page.waitForResponse(response =>
     [directPath, claimPath].some(path => isHomeRequest(response.request(), path, 'POST')),
   { timeout: navigationTimeout });
-  const [, response] = await Promise.all([trigger(), signInResponse]);
+  const [, firstResponse] = await Promise.all([trigger(), signInResponse]);
+  const usedBrowserReturn = isHomeRequest(firstResponse.request(), claimPath, 'POST');
+  const finishPath = usedBrowserReturn ? claimPath : directPath;
+  let response = firstResponse;
+  if (createPlain) {
+    expect(firstResponse.status()).toBe(403);
+    expect(await firstResponse.json()).toMatchObject({ error: 'keyed-authentication-required' });
+    const admitted = page.waitForResponse(candidate =>
+      isHomeRequest(candidate.request(), finishPath, 'POST'), { timeout: navigationTimeout });
+    const choice = page.getByRole('dialog').filter({
+      hasText: 'New here? This makes an Account without end-to-end encryption.',
+    });
+    [, response] = await Promise.all([choice.getByRole('button', { name: 'Create account', exact: true }).click(), admitted]);
+    expect(response.request().postDataJSON()).toMatchObject({ provisionPlain: true });
+  }
   console.info(`[mtls-qa] Certificate sign-in returned HTTP ${response.status()}`);
   expect(response.ok()).toBe(true);
-  const usedBrowserReturn = isHomeRequest(response.request(), claimPath, 'POST');
+  const paths = usedBrowserReturn ? [startPath, completePath, claimPath] : [directPath];
+  if (createPlain) paths.push(finishPath);
+  expect(requests.map(request => new URL(request.url()).pathname)).toEqual(paths.map(path => `/home${path}`));
   if (usedBrowserReturn) {
-    expect(requests.map(request => new URL(request.url()).pathname)).toEqual(
-      [startPath, completePath, claimPath].map(path => `/home${path}`),
-    );
     expect(new URL(requests[0]!.url()).searchParams.has('proofHash')).toBe(true);
     const payload = response.request().postDataJSON() as { code?: unknown; proof?: unknown };
     expect(typeof payload.code, 'browser claim carries its returned code').toBe('string');
     expect(typeof payload.proof, 'browser claim carries the initiator proof').toBe('string');
-  } else {
-    expect(requests.map(request => new URL(request.url()).pathname)).toEqual([`/home${directPath}`]);
   }
   expect([...new Set(requests.map(request => new URL(request.url()).origin))]).toEqual([origin]);
   const { token } = await response.json() as { token?: string };
@@ -632,7 +643,7 @@ test('Plan 2 F1 | save certificate setup once, test saved evidence, enable and d
       const certificateOnly = await certificateOnlyBrowser.newPage();
       const enrolledAccountId = await operatorCheckpoint('enroll a certificate-only member through the protected Home', async () => {
         await open(certificateOnly);
-        const enrolled = await confirmCertificateSignIn(certificateOnly);
+        const enrolled = await confirmCertificateSignIn(certificateOnly, { createPlain: true });
         if (!enrolled) throw new Error('The certificate enrollment did not return an Account identity');
         expect(enrolled).not.toBe(memberId);
         const database = new DatabaseSync(join(home.dataDir, 'happier-server-light.sqlite'), { readOnly: true });
@@ -663,17 +674,24 @@ test('Plan 2 F1 | save certificate setup once, test saved evidence, enable and d
         }
       });
       await operatorCheckpoint('add a viable password on the linked Account', async () => {
-        await open(certificateOnly, '/settings/account/security');
+        await openAccountSettingsFromHome(certificateOnly);
+        await certificateOnly.getByTestId('settings-account-email-password-manage').click();
         await certificateOnly.getByTestId('settings-account-sign-in-email').click();
         await certificateOnly.getByTestId('settings-account-password-enroll-email').fill(credential.email);
         await certificateOnly.getByTestId('settings-account-change-password-submit').click();
         const verification = await passwordFixture.receiveVerificationLink(credential.email);
+        const continueEnrollment = certificateOnly.getByTestId('native-auth-verify-password-enrollment');
         try {
-          await open(certificateOnly, `${verification.pathname}${verification.search}`);
+          await gotoCommittedWithRetries(certificateOnly, verification.href, undefined, { exactOrigin: true });
+          await expect(continueEnrollment).toBeVisible({ timeout: navigationTimeout });
         } catch {
           throw new Error('The issued password enrollment link did not open on the protected Home');
         }
-        await certificateOnly.getByTestId('native-auth-verify-password-enrollment').click();
+        await continueEnrollment.click({ noWaitAfter: true });
+        await expect(certificateOnly).toHaveURL(
+          url => url.origin === origin && url.pathname === '/settings/account/security',
+          { timeout: navigationTimeout },
+        );
         // The link opens a new page, which knows only the masked address, so the person types it once more.
         await certificateOnly.getByTestId('settings-account-password-enroll-email').fill(credential.email);
         await certificateOnly.getByTestId('settings-account-new-password').fill(credential.password);
@@ -698,12 +716,14 @@ test('Plan 2 F1 | save certificate setup once, test saved evidence, enable and d
     const afterDisable = await gatewayBrowser(browser);
     try {
       const signedOut = await afterDisable.newPage();
-      const discovery = signedOut.waitForResponse(response =>
-        isHomeRequest(response.request(), '/v1/features', 'GET') && response.status() === 200);
+      let discoveredHome = false;
+      signedOut.on('response', response => {
+        if (isHomeRequest(response.request(), '/v1/features', 'GET') && response.status() === 200) discoveredHome = true;
+      });
       await open(signedOut);
-      await discovery;
       await waitForInitialAppUi({ page: signedOut, reloadOnFailure: false });
       await showExistingAccountWay(signedOut, signedOut.getByTestId('welcome-email-password-login'));
+      expect(discoveredHome, 'the signed-out App discovered this Home').toBe(true);
       await expect(certificateChoice(signedOut)).toHaveCount(0);
       await passwordFixture.signIn(signedOut, { ...credential, accountId: fallbackAccountId });
     } finally {
@@ -842,7 +862,9 @@ test('Plan 2 F3 | certificate-only Home automatically opens the certificate Acco
       action.enabled && (action.id === 'login' || action.id === 'provision'))).map(method => method.id);
     expect(availableMethods).toEqual(['mtls']);
     const page = await client.newPage();
-    const accountId = await confirmCertificateSignIn(page, () => open(page));
+    const enrollment = await client.request.post(`${endpoint}${directPath}`, { data: { provisionPlain: true } });
+    expect(enrollment.status()).toBe(200);
+    const accountId = await confirmCertificateSignIn(page, { trigger: () => open(page) });
     await expect(page.getByTestId('welcome-create-account')).toHaveCount(0);
     await expect(page).toHaveURL(`${origin}/`);
     expect(certificateAccountState(home)).toEqual({
@@ -1114,7 +1136,7 @@ test('Plan 2 F4 | keep the certificate when it is the last usable sign-in method
     if (!gateway) throw new Error('The certificate browser gateway is unavailable');
     const route = await connectToStrictHomeGateway(gateway, 'protected', 'A');
     const signIn = await route.requestJson<{ token?: string }>(`${endpoint}${directPath}`, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ provisionPlain: true }),
     });
     expect(signIn.status, 'the strict gateway must provision a certificate-only Account').toBe(200);
     const { token } = signIn.data;

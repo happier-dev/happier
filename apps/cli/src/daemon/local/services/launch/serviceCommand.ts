@@ -1,28 +1,97 @@
 import { recordFailureCause } from '@/diagnostics/recordFailureCause';
+import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createHash } from 'node:crypto';
 import type { DeploymentExecEnvPortV1, ExecService } from '@happier-dev/plugin-sdk/exec';
 import type { TerminalProcessExitObservation } from '@/terminal/pty/sessions';
 import { spawnAuthorizedHostExecLaunchForHost, type HostAuthorizedPluginExecLaunch } from '@/plugins/runtime/invocation/services/exec';
-import { machineNativeEffectAdmission, type MachineNativeEffectContext } from './machineNativeEffectAdmission';
+import { machineNativeEffectAdmission, type MachineNativeEffectContext, type MachineNativeEffectOperation } from './machineNativeEffectAdmission';
 import { executeServiceCommandStream } from './serviceCommandStream';
 import { assertServiceOutputRedactionForHost } from './serviceOutputRedaction';
 import { readTransferPayloadChunk, resolveTransferPayloadSizeBytes, type TransferPayloadSource } from '@/machines/transfer/transferPayloadSource';
 import { configuration } from '@/configuration';
+import type { ActionOperationCancellation } from '@/daemon/actionOperations/actionOperationTypes';
 
 export type ServiceCommandV1 = Readonly<{ mode: 'exec' | 'run'; argv: readonly string[] }>;
-export type ServiceCommandResultV1 = Readonly<{ kind: 'completed'; exitCode: number; stdout: string; stderr: string;
+type ServiceCommandOutput = Readonly<{ exitCode: number; stdout: string; stderr: string;
     stdoutTruncated: boolean; stderrTruncated: boolean;
+    secretMasking?: 'incomplete';
     stdoutBytes?: number; stdoutChecksumSha256?: string;
-    producer?: Readonly<{ exitCode: number; bytes: number; checksumSha256: string; stderr: string; stderrTruncated: boolean }> }>
+    producer?: Readonly<{ exitCode: number; bytes: number; checksumSha256: string; stderr: string; stderrTruncated: boolean }> }>;
+export type ServiceCommandResultV1 =
+    | (Readonly<{ kind: 'completed' }> & ServiceCommandOutput)
     | Readonly<{ kind: 'outcome_unknown' }>;
+/** Only a command that a person runs in a service can be stopped inside its container. */
+export type StoppableServiceCommandResultV1 = ServiceCommandResultV1 | (Readonly<{ kind: 'stopped' }> & ServiceCommandOutput);
 export type ServiceCommandRuntimeForHost = Readonly<{ exec: ExecService; envPort: DeploymentExecEnvPortV1;
     assertCurrent(): Promise<void>; settleNative(): Promise<void> }>;
+export type ServiceCommandCancellation = ActionOperationCancellation;
+export type ServiceCommandEffectOptions = Readonly<{ operation: MachineNativeEffectOperation; signal?: AbortSignal;
+    cancellation?: ServiceCommandCancellation; allowIncompleteSecretMasking?: true }>;
+export type HostServiceCommandLaunch = HostAuthorizedPluginExecLaunch & Readonly<{
+    stopNative?(): Promise<void>; secretMasking?: 'incomplete';
+}>;
+
+const stopDockerCommand = `
+pattern=HAPPIER_COMMAND_ID=$1
+signal_matching() {
+    matched=1
+    for environ in /proc/[0-9]*/environ; do
+        IFS=/ read -r root proc pid file <<EOF
+$environ
+EOF
+        [ "$pid" = "$$" ] && continue
+        # Alpine's BusyBox grep has no -z. Escape existing newlines before
+        # turning the NUL-delimited entries into lines for exact matching.
+        if { LC_ALL=C tr '\\012\\000' '\\001\\012' < "$environ" | grep -F -x -q -e "$pattern"; } 2>/dev/null; then
+            matched=0
+            [ "$1" = check ] || kill -"$1" "$pid" 2>/dev/null || :
+        fi
+    done
+    return "$matched"
+}
+signal_matching TERM || exit 0
+sleep 1
+if signal_matching KILL; then sleep 1; fi
+if signal_matching check; then exit 1; fi
+printf '%s' stopped
+`;
+
+export function bindDockerServiceCommandForHost(launch: HostServiceCommandLaunch, input: Readonly<{
+    prefix: readonly string[]; container: string; argv: readonly string[]; operationId: string;
+}>): HostServiceCommandLaunch {
+    const execArgs = [...input.prefix, 'exec'];
+    return { ...launch, args: [...execArgs, '--env', 'HAPPIER_COMMAND_ID=' + input.operationId, input.container, ...input.argv],
+        async stopNative() {
+            const stopFailed = () => new RpcError('The command could not be stopped. It keeps running until it ends.', 'service_command_stop_failed');
+            let helper: ReturnType<typeof spawnAuthorizedHostExecLaunchForHost> | undefined;
+            try {
+                helper = spawnAuthorizedHostExecLaunchForHost({ ...launch, stdin: new Uint8Array(),
+                    args: [...execArgs, input.container, '/bin/sh', '-c', stopDockerCommand, 'happier-stop', input.operationId],
+                    release() {} }, {});
+                const result = await helper.handle.wait();
+                const exit = result.termination.observed;
+                if (exit.kind === 'exit' && exit.exitCode === 0 && Buffer.from(result.stdout).toString('utf8') === 'stopped') return;
+                const stderr = Buffer.from(result.stderr).toString('utf8');
+                if (/exec: "\/bin\/sh": (?:stat \/bin\/sh: no such file or directory|executable file not found)/iu.test(stderr)) {
+                    throw new RpcError("This service has no shell, so the command can't be stopped. It keeps running until it ends.", 'service_command_no_shell');
+                }
+                throw stopFailed();
+            } catch (error) {
+                if (error instanceof RpcError) throw error;
+                throw stopFailed();
+            } finally {
+                await helper?.dispose().catch(error => recordFailureCause(error, 'service.command.stop.cleanup'));
+            }
+        },
+    };
+}
+
 declare const admittedCommand: unique symbol;
 export type AdmittedServiceExecContextV1 = Readonly<{ [admittedCommand]: true }>;
 
 export type NativeServiceCommandCaptureForHost = Readonly<{ context: MachineNativeEffectContext;
-    signal?: AbortSignal; assertCurrent(): Promise<void>; launch(): Promise<HostAuthorizedPluginExecLaunch>;
+    signal?: AbortSignal; assertCurrent(): Promise<void>; launch(): Promise<HostServiceCommandLaunch>;
     /** P45's raw read-back/dump output is measured, never diagnostic text. */
     rawStdout?: true;
     /** Operation log for the command's already redacted output. */
@@ -142,15 +211,20 @@ export function admitServiceCommandInputForHost(input: Readonly<{
 }
 
 /** The existing Action operation owns dispatch and replay. */
-export function executeAdmittedServiceCommand(context: AdmittedServiceExecContextV1): Promise<ServiceCommandResultV1> {
+export async function executeAdmittedServiceCommand(context: AdmittedServiceExecContextV1): Promise<ServiceCommandResultV1> {
+    const result = await executeStoppableServiceCommand(context);
+    return result.kind === 'stopped' ? { kind: 'outcome_unknown' } : result;
+}
+
+export function executeStoppableServiceCommand(context: AdmittedServiceExecContextV1, cancellation?: ServiceCommandCancellation): Promise<StoppableServiceCommandResultV1> {
     const capture = commands.get(context);
     if (!capture) return Promise.reject(new PluginError({ code: 'service_admission_unavailable', message: 'Service command admission is unavailable' }));
     const parent = 'context' in capture ? capture.context : capture.producer.context;
     return machineNativeEffectAdmission.runStage(parent, () => 'context' in capture
-        ? execute(capture) : executeServiceCommandStream(capture));
+        ? execute(capture, cancellation) : executeServiceCommandStream(capture));
 }
 
-async function execute(capture: CommandCapture): Promise<ServiceCommandResultV1> {
+async function execute(capture: CommandCapture, cancellation?: ServiceCommandCancellation): Promise<StoppableServiceCommandResultV1> {
     const signal = capture.signal;
     signal?.throwIfAborted();
     await capture.assertCurrent();
@@ -159,6 +233,15 @@ async function execute(capture: CommandCapture): Promise<ServiceCommandResultV1>
     let dispatched = false;
     let process: ReturnType<typeof spawnAuthorizedHostExecLaunchForHost> | undefined;
     let cancelling: Promise<void> | undefined;
+    let nativeStop: Promise<void> | undefined;
+    let stopped = false;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    let unsubscribe = () => {};
+    const requestNativeStop = () => nativeStop ??= launch.stopNative!().then(() => { stopped = true; }, error => {
+        nativeStop = undefined;
+        throw error;
+    });
+    const onNativeAbort = () => { void requestNativeStop().catch(error => recordFailureCause(error, 'service.command.stop')); };
     const onAbort = () => {
         cancelling ??= (async () => { await capture.stopNative?.(); await process?.dispose(); })();
         void cancelling.catch(() => {}); // Joined below; failed native stop retains custody.
@@ -201,13 +284,20 @@ async function execute(capture: CommandCapture): Promise<ServiceCommandResultV1>
         const effectiveLaunch = !capture.stdinSource && launch.stdin === undefined
             ? { ...launch, stdin: new Uint8Array() }
             : launch;
-        process = spawnAuthorizedHostExecLaunchForHost(effectiveLaunch, { ...(!capture.stopNative ? { signal } : {}),
+        process = spawnAuthorizedHostExecLaunchForHost(
+            launch.stopNative ? { ...effectiveLaunch, timeoutMs: undefined } : effectiveLaunch,
+            { ...(!capture.stopNative && !launch.stopNative ? { signal } : {}),
             ...(capture.rawStdout ? { pipeStdout: true } : {}),
             retainLaunch(value) { release = value; } });
         dispatched = true;
         // The process's own disposal ends this subscription.
-        if (capture.onOutput) process.handle.onOutput(({ stream, data }) => capture.onOutput!(stream, data));
-        if (capture.stopNative) {
+        if (capture.onOutput && !launch.secretMasking) process.handle.onOutput(({ stream, data }) => capture.onOutput!(stream, data));
+        if (launch.stopNative) {
+            unsubscribe = cancellation?.onRequest(request => request ? requestNativeStop() : undefined) ?? unsubscribe;
+            signal?.addEventListener('abort', onNativeAbort, { once: true });
+            if (signal?.aborted) onNativeAbort();
+            if (launch.timeoutMs !== undefined) timeout = setTimeout(onNativeAbort, launch.timeoutMs);
+        } else if (capture.stopNative) {
             signal?.addEventListener('abort', onAbort, { once: true });
             if (signal?.aborted) onAbort();
         }
@@ -244,7 +334,24 @@ async function execute(capture: CommandCapture): Promise<ServiceCommandResultV1>
             await process!.handle.closeStdin();
         })() : undefined;
         const [result, measurement] = await Promise.all([exited, raw, input]);
-        await settlePhysicalProcess();
+        unsubscribe();
+        clearTimeout(timeout);
+        signal?.removeEventListener('abort', onNativeAbort);
+        // Keep the original launch and redactor until the stop observer has read its result.
+        await nativeStop?.catch(() => undefined);
+        let custodyPending = false;
+        if (stopped) {
+            try { await settlePhysicalProcess(); }
+            catch (error) {
+                recordFailureCause(error, 'service.command.cleanup');
+                custodyPending = true;
+                machineNativeEffectAdmission.markUnsettled(capture.context, {
+                    releaseAfterNativeSettlement: async () => { await retireHelperFiles(); await release(); },
+                });
+            }
+        } else {
+            await settlePhysicalProcess();
+        }
         // Docker client termination does not prove that an in-container command ended.
         if (result.termination.requestedBy.kind !== 'none' || result.termination.observed.kind !== 'exit') {
             await retireRuntimeFiles();
@@ -252,10 +359,11 @@ async function execute(capture: CommandCapture): Promise<ServiceCommandResultV1>
                 ...(capture.observeNativeSettlement ? { observeNativeSettlement: capture.observeNativeSettlement } : {}) });
             return { kind: 'outcome_unknown' };
         }
-        const completed = { kind: 'completed' as const, exitCode: result.termination.observed.exitCode,
+        const completed = { kind: stopped ? 'stopped' as const : 'completed' as const, exitCode: result.termination.observed.exitCode,
             stdout: Buffer.from(result.stdout).toString('utf8'), stderr: Buffer.from(result.stderr).toString('utf8'),
-            stdoutTruncated: result.stdoutTruncated, stderrTruncated: result.stderrTruncated, ...measurement };
-        await releaseOrMarkUnsettled();
+            stdoutTruncated: result.stdoutTruncated, stderrTruncated: result.stderrTruncated, ...measurement,
+            ...(launch.secretMasking ? { secretMasking: launch.secretMasking } : {}) };
+        if (!custodyPending) await releaseOrMarkUnsettled();
         return completed;
     } catch (error) {
         if (dispatched) {
@@ -282,5 +390,10 @@ async function execute(capture: CommandCapture): Promise<ServiceCommandResultV1>
                 ...(capture.observeNativeSettlement ? { observeNativeSettlement: capture.observeNativeSettlement } : {}) });
         }
         throw error;
-    } finally { signal?.removeEventListener('abort', onAbort); }
+    } finally {
+        unsubscribe();
+        clearTimeout(timeout);
+        signal?.removeEventListener('abort', onAbort);
+        signal?.removeEventListener('abort', onNativeAbort);
+    }
 }

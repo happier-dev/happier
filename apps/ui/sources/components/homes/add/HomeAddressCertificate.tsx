@@ -20,7 +20,7 @@ import {
 import { t } from '@/text';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 
-import { describeHomeCertificateFailure } from './homeClientCertificatePresentation';
+import { describeHomeCertificateChangeFailure } from './homeClientCertificatePresentation';
 
 /**
  * Plan 1's certificate on the Home address step (lab home-client-certificates r2 "Certificate first"). Everything here
@@ -66,7 +66,7 @@ export function HomeAddressCertificatePanel(props: Readonly<{
             onChoose={onChoose}
             onRemove={onRemove ?? certificate.cancel}
             // A saved Home's replacement is checked with the Home before it is kept: it can be stopped while that runs.
-            onCancelCheck={onRemove ? certificate.cancel : undefined}
+            onCancelCheck={onRemove && certificate.candidate ? certificate.cancel : undefined}
             testID={`${testID}.card`}
         />
     ) : null;
@@ -79,15 +79,15 @@ export function HomeAddressCertificatePanel(props: Readonly<{
                 title: t('welcome.serverUnavailableTitle'),
                 body: certificate.binding ? t('homesJourneys.certificate.chosenExpiredBody') : t('homesJourneys.homeUnreachable'),
             }
-            : failure ? describeHomeCertificateFailure(failure.code, certificate.locked) : null;
+            : failure ? describeHomeCertificateChangeFailure(failure, certificate.origin ?? '', certificate.locked) : null;
     const offerChoice = certificate.remedy?.action === 'choose_certificate' || certificate.remedy?.action === 'replace_certificate';
     const notice = copy ? (
         <HomeCertificateNotice {...copy} testID={`${testID}.failure`}
             action={offerChoice
                 ? { testID: `${testID}.choose-another`, label: t(Platform.OS === 'ios' ? 'homesJourneys.certificate.chooseAnother' : 'homesJourneys.certificate.chooseOtherCertificate'), onPress: onChoose } : undefined} />
     ) : null;
-    // A chosen certificate on the address step stands alone; a saved one keeps its card above why a change failed.
-    if (card && (!notice || !onRemove)) return card;
+    // A saved or managed certificate can stay visible while the attempted change shows its failure below.
+    if (card && (!notice || (!onRemove && !shown?.managed))) return card;
     if (!card) return notice;
     return <View style={styles.stack}>{card}{notice}</View>;
 }

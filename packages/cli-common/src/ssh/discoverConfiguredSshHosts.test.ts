@@ -122,6 +122,24 @@ Host web-*,db?
     ]);
   });
 
+  it('reads spaced assignments and keeps Match settings out of the host above them', async () => {
+    const homeDir = createHomeFixture();
+    writeHomeFile(homeDir, '.ssh/config', `
+Host devbox
+  HostName = devbox.example.test
+  User =deploy
+
+Match user somebody-else
+  User other
+  Port 2299
+`);
+
+    const hosts = await discoverConfiguredSshHosts({ homeDir });
+
+    expect(hosts.map(({ alias, hostname, username, port }) => ({ alias, hostname, username, port })))
+      .toEqual([{ alias: 'devbox', hostname: 'devbox.example.test', username: 'deploy', port: null }]);
+  });
+
   it('expands include globs relative to the containing config and avoids include cycles', async () => {
     const homeDir = createHomeFixture();
     const configPath = writeHomeFile(homeDir, '.ssh/config', `

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildDiscussionMutationRequestBodyV1 } from '@happier-dev/protocol/discussions/api';
 import { db } from '@/storage/db';
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { inTx } from '@/storage/inTx';
@@ -51,13 +52,14 @@ describe('Discussion delivery custody (SQLite)', () => {
         onDbClientQuery(client, ({ query }) => {
             const table = /^SELECT\b.*?\bFROM\s+(?:`[^\s]+`\.)?`(SessionPendingMessage|SessionMessage|SessionFollowEdge)`/is.exec(query)?.[1];
             if (table) reads.push(table);
+            if (/^SELECT\b.*?\bFROM\s+"Session"/is.test(query)) reads.push('Session');
         });
         try {
             const [message] = await client.$transaction(tx => projectDiscussionMessageDeliveriesInTx(tx, [{
                 ...created.value.firstMessage, addressingV1: { throughSeq: 1, participantSessionIds: [session.id] },
             }]));
             expect(message?.participantDeliveryV1).toEqual([{ participantSessionId: session.id, disposition: 'pending' }]);
-            expect(reads.sort()).toEqual(['SessionFollowEdge', 'SessionMessage', 'SessionPendingMessage']);
+            expect(reads.sort()).toEqual(['Session', 'SessionFollowEdge', 'SessionMessage', 'SessionPendingMessage']);
         } finally {
             await client.$disconnect();
         }
@@ -104,8 +106,10 @@ describe('Discussion delivery custody (SQLite)', () => {
             participantDeliveryV1: [{ participantSessionId: session.id, disposition: 'pending' }] } } });
     });
 
-    it('keeps an unaccepted ask visible and retries the exact original without another message', async () => {
+    it.each(['client_start', 'authentication'] as const)('keeps an unaccepted ask visible and retries the exact original without another message (%s)', async phase => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const colleague = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await makeShareEligibleForTest(owner.id, [colleague.id]);
         const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
         const created = await createDiscussion({ authentication, actorAccountId: owner.id, request: {
             creationLocalId: randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: 'Delivery' } },
@@ -115,6 +119,12 @@ describe('Discussion delivery custody (SQLite)', () => {
         const discussionId = created.value.discussion.id;
         expect(await inviteDiscussionParticipant({ authentication, actorAccountId: owner.id, discussionId,
             request: { participant: { kind: 'session', sessionId: session.id }, answerPolicy: 'drafts_for_approval' } })).toMatchObject({ ok: true });
+        expect(await inviteDiscussionParticipant({ authentication, actorAccountId: owner.id, discussionId,
+            request: { participant: { kind: 'account', accountId: colleague.id } } })).toMatchObject({ ok: true });
+        await db.session.update({ where: { id: session.id }, data: { latestTurnStatus: 'failed',
+            lastRuntimeIssue: JSON.stringify({ v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+                code: 'agent_session_error', occurredAt: 2,
+                failureCause: { phase, failureReason: 'unclassified_provider_error', providerErrorCode: 1 } }) } });
         const content = { v: 1 as const, parts: [{ t: 'mention' as const, participant: { kind: 'session' as const, sessionId: session.id } },
             { t: 'text' as const, text: 'Please inspect this' }] };
         const input = { authentication, actorAccountId: owner.id, discussionId,
@@ -123,13 +133,18 @@ describe('Discussion delivery custody (SQLite)', () => {
         const posted = await postDiscussionMessage(input);
         if (!posted.ok) throw new Error(posted.error);
         const pending = [{ participantSessionId: session.id, disposition: 'pending' }];
-        expect.soft(posted.value.message.participantDeliveryV1).toEqual(pending);
+        const held = [{ participantSessionId: session.id, disposition: 'held', code: 'session_input_target_unavailable' }];
+        expect.soft(posted.value.message.participantDeliveryV1).toEqual(held);
         // A refused enqueue has no accepted Pending row: the committed original
         // and unacknowledged Follow frontier are its durable recovery authority.
         expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id } })).toBe(0);
         const page = await readDiscussionMessages({ authentication, actorAccountId: owner.id, discussionId });
         if (!page.ok) throw new Error(page.error);
-        expect.soft(page.value.messages.find(message => message.id === posted.value.message.id)?.participantDeliveryV1).toEqual(pending);
+        expect.soft(page.value.messages.find(message => message.id === posted.value.message.id)?.participantDeliveryV1).toEqual(held);
+        const colleaguePage = await readDiscussionMessages({ authentication, actorAccountId: colleague.id, discussionId });
+        if (!colleaguePage.ok) throw new Error(colleaguePage.error);
+        expect.soft(colleaguePage.value.messages.find(message => message.id === posted.value.message.id)?.participantDeliveryV1).toEqual(held);
+        await db.session.update({ where: { id: session.id }, data: { active: true } });
         const observations = await inTx(tx => observeDiscussionFollowSourcesInTx(tx, {
             destinationSessionId: session.id, destinationRuntimeAccountId: owner.id }));
         expect(observations.map(observation => observation.addressing.messageId)).toEqual([posted.value.message.id]);

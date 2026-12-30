@@ -42,13 +42,6 @@ const cliItem: UpdateItem = {
     skipped: false,
 };
 
-const agentItem: UpdateItem = {
-    ...cliItem,
-    id: 'studio:agent-cli:claude',
-    subject: { kind: 'agent-cli', agentId: 'claude' },
-    title: 'Claude Code',
-};
-
 const installableItem: UpdateItem = {
     ...cliItem,
     id: 'studio:installable:gh',
@@ -76,12 +69,12 @@ afterEach(() => {
 });
 
 describe('createUpdatesAction', () => {
-    it('preserves Action context and routes non-managed remote CLI, agent CLI, and installable rows through executeChild', async () => {
+    it('preserves Action context and routes non-managed remote CLI and installable rows through executeChild', async () => {
         const executeItemSpy = vi.fn(async () => {});
         const groups: UpdatesGroup[] = [
             { id: 'app', kind: 'app', machineId: null, machineName: null, online: true, lastSeenAt: null, items: [homeAppItem] },
             { id: 'machine:studio', kind: 'machine', machineId: 'studio', machineName: 'Studio', online: true, lastSeenAt: null,
-                lastCliUpdateSignature: 'previous-update', items: [cliItem, agentItem, installableItem] },
+                lastCliUpdateSignature: 'previous-update', items: [cliItem, installableItem] },
         ];
         unregisters.push(registerUpdatesActionOwner(() => ({
             scope,
@@ -92,7 +85,6 @@ describe('createUpdatesAction', () => {
 
         const executeChild = vi.fn<Parameters<typeof createUpdatesAction>[1]>(async (_parentId, childId) => {
             if (childId === MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1) return { ok: true as const, result: { status: 'accepted' } };
-            if (childId === 'machines.agents.install') return { ok: true as const, result: { ok: true, jobId: 'job-1' } };
             if (childId === 'machines.capabilities.install') return { ok: true as const, result: { supported: true, response: { ok: true } } };
             return { ok: false as const, errorCode: 'unexpected_child', error: 'unexpected_child' };
         });
@@ -131,13 +123,12 @@ describe('createUpdatesAction', () => {
         executeChild.mockClear();
         const batchResult = await action({
             actionId: 'updates.batch.start',
-            input: { groupId: 'machine:studio', itemIds: [cliItem.id, agentItem.id, installableItem.id] },
+            input: { groupId: 'machine:studio', itemIds: [cliItem.id, installableItem.id] },
             context,
         });
         expect(batchResult).toEqual({ status: 'requested' });
         expect(executeChild.mock.calls.map(([parentId, childId, childInput]) => [parentId, childId, childInput])).toEqual([
             ['updates.batch.start', 'machines.capabilities.install', { serverId: scope.serverId, machineId: 'studio', capabilityId: 'dep.gh', method: 'upgrade' }],
-            ['updates.batch.start', 'machines.agents.install', { machineId: 'studio', agentId: 'claude', intent: 'update', consent: { vendorRecipe: true } }],
             ['updates.batch.start', MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1, { serverId: scope.serverId, machineId: 'studio' }],
         ]);
         for (const [, , , childContext] of executeChild.mock.calls) {

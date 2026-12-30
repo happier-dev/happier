@@ -81,6 +81,19 @@ describe.each(['plugin_service_unavailable', 'plugin_account_census_failed'] as 
   });
 });
 
+it('gives a saved connection the same named engine recovery as Connect', async () => {
+  const page = await openSavedConnection({
+    watchResource: async () => { throw new PluginError({ code: 'plugin_service_unavailable',
+      details: { enginePluginName: 'DuckDB' },
+      remediation: { kind: 'openSettings', path: '/settings/plugins/happier.database.duckdb' },
+    }); },
+  }, encodeWorkbenchRootSubPath(target, { ...display, engine: 'duckdb' }));
+  try {
+    expect(await settledText('install or re-enable the DuckDB plugin on this computer')).toBe(true);
+    expect(document.body.textContent).toContain(display.label);
+  } finally { await page.dispose(); }
+});
+
 // A Machine push while the database is being described keeps that one describe: the page reaches the database instead
 // of restarting its read on every push.
 it('keeps one describe across Machine pushes and reaches the database', async () => {
@@ -151,7 +164,7 @@ it('reads again by itself when the Machine of an open database returns', async (
   } finally { await page.dispose(); }
 });
 
-it('opens a database by itself when its Machine returns after the page was opened without it', async () => {
+it.each(['on Machine readmission', 'on Try again'] as const)('opens a refused saved connection %s', async recovery => {
   let offline = true;
   const page = await openSavedConnection({
     watchResource: async () => {
@@ -166,7 +179,11 @@ it('opens a database by itself when its Machine returns after the page was opene
     expect(await settledText('Try again')).toBe(true);
     expect(document.body.textContent).not.toContain(READY_ONLY);
     offline = false;
-    await page.updateSurface({ ...surface, machineConnectionPending: false, machineExecutionReady: true });
+    if (recovery === 'on Try again') {
+      await page.press(await page.findByRole('button', { name: 'Try again' }));
+    } else {
+      await page.updateSurface({ ...surface, machineConnectionPending: false, machineExecutionReady: true });
+    }
     expect(await settledText(READY_ONLY)).toBe(true);
   } finally { await page.dispose(); }
 });

@@ -63,6 +63,8 @@ it('evaluates one authored graph per bundled plugin at the current inventory sca
     const projectionRoot = join(repoRoot, 'projections');
     await promisify(execFile)(process.execPath, ['--conditions=happier-source', '--import',
       join(sourceRoot, 'packages/cli-common/registerSourceRuntime.mjs'),
+      // The CLI's preloaded source graph and the generator share module evaluation.
+      '--import', pathToFileURL(join(roots[0]!, 'src/agent/runtime/factory.ts')).href,
       join(sourceRoot, 'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts'),
       '--root', repoRoot, '--daemon-projections', '--daemon-output-root', projectionRoot,
     ], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } });

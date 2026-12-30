@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { useWindowWidthAtLeast } from '@/utils/platform/useViewportClass';
 import { ToolCall, Message } from "@happier-dev/session-core/messages";
+import { readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { CodeView } from '@/components/ui/media/CodeView';
 import { Metadata } from '@happier-dev/session-core/state';
 import type { DiscardedPendingMessage, PendingMessage } from '@/sync/domains/state/storageTypes';
@@ -19,6 +20,8 @@ import { useLocalSetting } from '@/sync/domains/state/storage';
 import { StyleSheet } from 'react-native-unistyles';
 import { t } from '@/text';
 import { normalizeToolCallForRendering } from "@happier-dev/session-core/tools";
+import { useToolKeptAnswer } from '../permissions/useToolKeptAnswer';
+import { NativePlanApprovalScope } from '@/components/sessions/plans/NativePlanApprovalScope';
 import { renderToolPermissionFooter } from '../permissions/renderToolPermissionFooter';
 import { useSetting } from '@/sync/domains/state/storage';
 import { TextSelectabilityScope } from '@/components/ui/text/Text';
@@ -28,10 +31,12 @@ import {
     isSidechainHydrationPendingStatus,
     useEnsureSidechainsLoaded,
 } from '@/hooks/session/useEnsureSidechainsLoaded';
+import { conversationStatesFailure } from '@/components/sessions/transcript/details/conversationStatesFailure';
+import { presentRunFailure } from '@/components/tools/renderers/workflow/subAgentRunFailure';
 import { ChainTranscriptList } from '@/components/sessions/transcript/ChainTranscriptList';
 import { SessionTranscriptSourceProvider, useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { toolDetailsTranscriptSource } from '@/components/sessions/transcript/source/toolDetailsTranscriptSource';
-import { useDetachedToolOutput } from './useDetachedToolOutput';
+import { applyLoadedToolOutput, detachedToolOutputStatusText, useDetachedToolOutput } from './useDetachedToolOutput';
 import { TranscriptNicknameSidechainScope } from '@/components/sessions/transcript/references/TranscriptNicknameReferences';
 import { createAppSidechainHistoryLoader } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import { resolveToolTranscriptSidechainId } from './resolveToolTranscriptSidechainId';
@@ -48,6 +53,10 @@ import { ToolOutcomeStatus } from '@/components/tools/shell/presentation/ToolOut
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 import { useHistoricalTranscriptAgentId } from '@/components/sessions/transcript/attribution/SessionTranscriptAgentAttributionContext';
 import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
+import { useActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
+import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
+import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
+import { readContributedActionToolReceipt } from '../presentation/resolveToolCallOutcome';
 import type { DeclinedApprovalDisposition } from '@/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
 
 
@@ -71,21 +80,43 @@ interface ToolFullViewProps {
     discardedMessages?: readonly DiscardedPendingMessage[] | null;
     /** The exact destination those rows belong to; omitted means the main Session. */
     pendingRecipient?: PendingMessage['recipient'];
-    /** The page's own header when this view is the whole tool-details page; hosts with their own header omit it. */
-    header?: React.ReactNode;
+    pendingRunTurnInFlight?: boolean;
+    /** A hosting Run surface already presents its own activity. */
+    transcriptActivity?: React.ComponentProps<typeof ChainTranscriptList>['activity'];
+    /** A tool-details header can use the same projected call as the body. */
+    header?: React.ReactNode | ((tool: ToolCall) => React.ReactNode);
     /** The same matched Action approval decision that the page header displays. */
     declinedApproval?: DeclinedApprovalDisposition | null;
 }
 
 export function ToolFullView(props: ToolFullViewProps) {
     const source = useSessionTranscriptSource();
-    // Full detail is already the tool's destination. Keep its Session actions,
-    // but do not stack another full-detail destination from nested tool rows.
-    const detailSource = React.useMemo(() => toolDetailsTranscriptSource(source), [source]);
+    // A Run hosts a conversation, including tools that open their own detail page.
+    const isRun = props.transcriptActivity === 'run';
+    const detailSource = React.useMemo(() => isRun ? source : toolDetailsTranscriptSource(source), [isRun, source]);
     return <SessionTranscriptSourceProvider source={detailSource}><ToolFullViewContent {...props} /></SessionTranscriptSourceProvider>;
 }
 
-function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metadata, messages = [], jumpChildId, forcePermissionFooterInTranscript = false, pendingMessages, discardedMessages, pendingRecipient, header, declinedApproval }: ToolFullViewProps) {
+function useContributedActionToolSettlement(tool: ToolCall, serverId: string | null, sessionId: string): ToolCall {
+    const receipt = React.useMemo(() => readContributedActionToolReceipt(tool), [tool]);
+    const lifetime = useActiveServerAccountScopeLifetime(receipt !== null);
+    const scope = selectActiveServerAccountScopeForServer(lifetime?.scope ?? null, serverId);
+    const operation = useActionOperation(receipt && scope && serverId ? { serverId, operationId: receipt.operationId } : null,
+        receipt && scope ? { actionId: receipt.actionId, machineId: receipt.machineId, lifetime } : undefined);
+    const snapshot = operation?.snapshotComplete ? operation.snapshot : null;
+    return React.useMemo(() => {
+        if (!snapshot || !receipt || !scope || snapshot.actionId !== receipt.actionId
+            || snapshot.scope.machineId !== receipt.machineId || snapshot.scope.accountId !== scope.accountId
+            || snapshot.scope.sessionId !== sessionId) return tool;
+        const terminal = readActionOperationTerminalResultV1(snapshot);
+        if (!terminal) return tool;
+        return terminal.ok
+            ? { ...tool, state: 'completed', result: terminal.result }
+            : { ...tool, state: 'error', result: terminal };
+    }, [receipt, scope, sessionId, snapshot, tool]);
+}
+
+function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metadata, messages = [], jumpChildId, forcePermissionFooterInTranscript = false, pendingMessages, discardedMessages, pendingRecipient, pendingRunTurnInFlight, transcriptActivity, header, declinedApproval }: ToolFullViewProps) {
     const source = useSessionTranscriptSource();
     const interaction = source.useInteraction();
     const detachedOutput = useDetachedToolOutput(source, tool);
@@ -95,19 +126,26 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
     // Composed at render time: the module-scope stylesheet evaluates once, so a
     // baked-in `layout.maxWidth` would freeze the user's content-width preference.
     const contentMaxWidthStyle = useLayoutMaxWidthStyle();
-    const toolForRendering = React.useMemo<ToolCall>(() => {
-        const currentTool = detachedOutput?.status === 'available' ? { ...tool, result: detachedOutput.result }
-            : detachedOutput?.status === 'expired' ? { ...tool, toolOutputAvailability: detachedOutput, result: undefined }
-            : tool;
-        return resolveInactiveSessionToolCallFailure({
-            tool: normalizeToolCallForRendering(currentTool),
-            permissionDisabledReason: interaction?.permissionDisabledReason,
-            machineOffline: interaction?.machineOffline,
-        });
-    }, [detachedOutput, interaction?.machineOffline, interaction?.permissionDisabledReason, tool]);
+    const { currentTool, normalizedTool } = React.useMemo(() => {
+        const currentTool = applyLoadedToolOutput(tool, detachedOutput);
+        return {
+            currentTool,
+            normalizedTool: resolveInactiveSessionToolCallFailure({
+                tool: normalizeToolCallForRendering(currentTool),
+                permissionDisabledReason: interaction?.permissionDisabledReason,
+                machineOffline: interaction?.machineOffline,
+                processLost: interaction?.processLost,
+            }),
+        };
+    }, [detachedOutput, interaction?.machineOffline, interaction?.processLost, interaction?.permissionDisabledReason, tool]);
 
+    const toolForRendering = useContributedActionToolSettlement(normalizedTool, serverId ?? source.serverId, sessionId ?? source.sessionId);
+    const renderedHeader = typeof header === 'function' ? header(toolForRendering) : header;
     const outputExpired = toolForRendering.toolOutputAvailability?.status === 'expired';
+    const detachedStatus = detachedToolOutputStatusText(detachedOutput);
 
+    const keptAnswer = useToolKeptAnswer(source, toolForRendering);
+    const answerWaits = keptAnswer.waits;
     const permissionTerminalErrorMessage = React.useMemo(() => {
         return resolveToolPermissionTerminalErrorMessage({
             tool: toolForRendering,
@@ -117,7 +155,7 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
         });
     }, [historicalAgentId, interaction?.permissionDisabledReason, metadata, toolForRendering]);
 
-    const permissionTerminalError = permissionTerminalErrorMessage ? (
+    const permissionTerminalError = permissionTerminalErrorMessage && !keptAnswer.saysHowItEnded ? (
         <TextSelectabilityScope selectable>
             {formatToolPermissionDecisionLabel(toolForRendering.permission)
                 ? <ToolOutcomeStatus testID="tool-details-permission-decision" label={permissionTerminalErrorMessage} glyph="minus-circle" tone="quiet" />
@@ -195,7 +233,7 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
     const resolvedPermissionPromptSurface =
         forcePermissionFooterInTranscript
             ? 'transcript'
-            : resolvePermissionPromptSurface(permissionPromptSurface);
+            : resolvePermissionPromptSurface(permissionPromptSurface, toolForRendering.name);
 
     const transcriptInteraction = interaction;
     const loadOlderSidechain = React.useMemo(
@@ -205,11 +243,13 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
 
     const showPermissionPromptsInTranscript = resolvedPermissionPromptSurface === 'transcript';
 
+    const structuredPage = usesStructuredToolDetailsPage(normalizedToolName)
+        || (normalizedToolName === 'Read' && toolForRendering.state === 'error');
     const permissionFooter = renderToolPermissionFooter({
         tool: toolForRendering, toolName: normalizedToolName, sessionId: normalizedSessionId,
         serverId: serverId ?? undefined, metadata: metadata || null,
         canApprovePermissions: interaction.canApprovePermissions, disabledReason: interaction.permissionDisabledReason,
-        showPrompt: showPermissionPromptsInTranscript && isWaitingForPermission,
+        showPrompt: (showPermissionPromptsInTranscript && isWaitingForPermission) || answerWaits || keptAnswer.notSent,
     });
 
     const handleToggleDebug = React.useCallback(() => {
@@ -223,7 +263,7 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
             state: toolForRendering.state,
             description: toolForRendering.description,
             input: toolForRendering.input,
-            result: outputExpired ? undefined : toolForRendering.result,
+            result: outputExpired ? undefined : currentTool.result,
             createdAt: toolForRendering.createdAt,
             startedAt: toolForRendering.startedAt,
             completedAt: toolForRendering.completedAt,
@@ -232,6 +272,7 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
             jumpChildId: normalizedJumpChildId,
         }, null, 2);
     }, [
+        currentTool.result,
         messages,
         normalizedJumpChildId,
         normalizedToolName,
@@ -243,7 +284,6 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
         toolForRendering.description,
         toolForRendering.input,
         toolForRendering.permission,
-        toolForRendering.result,
         toolForRendering.startedAt,
         toolForRendering.state,
     ]);
@@ -268,17 +308,20 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
     );
 
     if (canRenderTaskTranscript && normalizedSessionId) {
+        // The transcript below already ends in the Run's failure sentence: it is not said above it too.
+        const showsOwnResult = SpecializedFullView && !conversationStatesFailure(messages, presentRunFailure(toolForRendering));
         const toolTranscriptHeader =
             (messages.length === 0 || normalizedToolName === 'SubAgentRun' && toolForRendering.state !== 'running')
-                && (SpecializedFullView || showSidechainHydrationStatus) ? (
+                && (showsOwnResult || showSidechainHydrationStatus) ? (
                 <TextSelectabilityScope selectable>
                     <>
-                        {SpecializedFullView ? (
+                        {SpecializedFullView && showsOwnResult ? (
                             <SpecializedFullView
                                 tool={toolForRendering}
                                 metadata={metadata || null}
                                 messages={messages}
                                 sessionId={sessionId}
+                                serverId={serverId ?? undefined}
                                 detailLevel="full"
                                 interaction={interaction}
                             />
@@ -293,7 +336,7 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
                 </TextSelectabilityScope>
             ) : null;
         // The page header stands a section apart from the conversation it names.
-        const pageHeader = header ? <View style={styles.transcriptPageHeader}>{header}</View> : null;
+        const pageHeader = renderedHeader ? <View style={styles.transcriptPageHeader}>{renderedHeader}</View> : null;
         const transcriptHeader = pageHeader && toolTranscriptHeader ? <>{pageHeader}{toolTranscriptHeader}</> : pageHeader ?? toolTranscriptHeader;
 
         return (
@@ -313,6 +356,8 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
                             pendingMessages={pendingMessages}
                             discardedMessages={discardedMessages}
                             pendingRecipient={pendingRecipient}
+                            pendingRunTurnInFlight={pendingRunTurnInFlight}
+                            activity={transcriptActivity}
                             isInitialLoadInFlight={showSidechainLoading}
                             loadOlder={sidechainId ? loadOlderSidechain : undefined}
                             jumpToMessageId={normalizedJumpChildId}
@@ -335,10 +380,9 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
         );
     }
 
-    const structuredPage = usesStructuredToolDetailsPage(normalizedToolName);
     const page = (
         <ItemList testID="tool-details-page">
-            {header}
+            {renderedHeader}
             {outputExpired || structuredPage || !SpecializedFullView ? (
                 <TextSelectabilityScope selectable>
                     <ToolCallDetailsSections tool={toolForRendering} serverId={serverId} sessionId={sessionId} declinedApproval={declinedApproval} />
@@ -351,6 +395,7 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
                             metadata={metadata || null}
                             messages={messages}
                             sessionId={sessionId}
+                            serverId={serverId ?? undefined}
                             detailLevel="full"
                             jumpChildId={normalizedJumpChildId}
                             interaction={interaction}
@@ -358,10 +403,9 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
                     </TextSelectabilityScope>
                 </PageContentColumn>
             )}
-            {!outputExpired && (detachedOutput?.status === 'loading' || detachedOutput?.status === 'unavailable' || detachedOutput?.status === 'corrupt') ? (
+            {!outputExpired && detachedStatus ? (
                 <ItemGroup title={t('tools.fullView.output')} testID="tool-details-detached-output-status">
-                    <Item title={t(detachedOutput.status === 'loading' ? 'common.loading'
-                        : detachedOutput.status === 'corrupt' ? 'common.error' : 'common.unavailable')} mode="info" showChevron={false} />
+                    <Item title={detachedStatus} mode="info" showChevron={false} />
                 </ItemGroup>
             ) : null}
             {permissionTerminalError || permissionFooter ? (
@@ -373,13 +417,18 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
             {debugSection}
         </ItemList>
     );
-    return <CopyToolApprovalScope tool={toolForRendering} serverId={serverId ?? null}>{page}</CopyToolApprovalScope>;
+    return (
+        <NativePlanApprovalScope toolName={normalizedToolName} request={toolForRendering.permission} input={toolForRendering.input}
+            answersWithCard={((showPermissionPromptsInTranscript && isWaitingForPermission) || answerWaits || keptAnswer.notSent)
+                && !outputExpired && !structuredPage && Boolean(SpecializedFullView)}>
+            <CopyToolApprovalScope tool={toolForRendering} serverId={serverId ?? null}>{page}</CopyToolApprovalScope>
+        </NativePlanApprovalScope>
+    );
 }
 
 const styles = StyleSheet.create((theme) => ({
     container: {
         flex: 1,
-        backgroundColor: theme.colors.surface.base,
         paddingTop: theme.space.s12,
     },
     contentWrapper: {

@@ -1,14 +1,30 @@
-import type { LocalHistoryStatusResultV1 } from '@happier-dev/protocol/storage/localHistoryV1';
+import type { LocalHistorySessionRowV1, LocalHistoryStatusResultV1 } from '@happier-dev/protocol/storage/localHistoryV1';
 
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
 import type { MachineStorageFailure } from '@/sync/domains/machines/storage/machineRpc';
+import { resolveAgentUiBehavior } from '@/agents/registry/registryUiBehavior';
 import { t } from '@/text';
+import { formatStorageDay } from './storageCategoryText';
 import { describeStorageFailure } from './storageViewModel';
 
 export type LocalHistorySourceStatus = LocalHistoryStatusResultV1['sources'][number];
 
 export function localHistorySourceKey(source: LocalHistorySourceStatus['source']): string {
     return JSON.stringify([source.agentId, source.sourceKey]);
+}
+
+/** The sources worth a row: those with sessions or a period to set. Two stores of one Agent carry their own names. */
+export function presentLocalHistorySources(sources: readonly LocalHistorySourceStatus[]): readonly LocalHistorySourceStatus[] {
+    const shown = sources.filter(row => row.count !== 0 || row.olderThanDays !== null || row.retention || row.unavailableCode);
+    const kindOf = (row: LocalHistorySourceStatus) => row.source.sourceKey.split(':', 1)[0];
+    return shown.map(row => {
+        const siblings = shown.filter(other => other.source.agentId === row.source.agentId);
+        if (siblings.length < 2 || siblings.filter(other => kindOf(other) === kindOf(row)).length > 1) return row;
+        const { agentId } = row.source;
+        const label = resolveAgentUiBehavior(agentId).externalSessions?.browse?.getSourceOptions?.({ agentId, profile: null, labelsByKey: {} })
+            .find(option => option.source.kind === kindOf(row))?.label;
+        return label ? { ...row, label } : row;
+    });
 }
 
 export function formatLocalHistoryDays(days: number): string {
@@ -64,8 +80,26 @@ export function describeAgentRetention(row: LocalHistorySourceStatus): string {
         });
     }
     if (row.storage === 'database') return t('machineStorage.localHistory.cleanupDatabase');
-    return row.olderThanDays === null ? t('machineStorage.localHistory.cleanupOff')
-        : t('machineStorage.localHistory.cleanupOn', { days: formatLocalHistoryDays(row.olderThanDays) });
+    if (row.olderThanDays === null) {
+        return t(row.cleanup?.allowed ? 'machineStorage.localHistory.cleanupAvailable' : 'machineStorage.localHistory.cleanupOff');
+    }
+    return t('machineStorage.localHistory.cleanupOn', { days: formatLocalHistoryDays(row.olderThanDays) });
+}
+
+/** When a Session's log leaves this machine or, where Happier could move it to Trash, why it stays. */
+export function describeLocalHistoryStay(row: LocalHistorySessionRowV1, removable: boolean, linkedReasonInLink: boolean): string | null {
+    const held = row.item?.verdict === 'forbidden' ? row.item.reason.code : null;
+    if (held === 'in_use') return t('machineStorage.localHistory.inUse');
+    if (row.leavesAtMs !== null) {
+        if (!row.kept && row.leavesAtMs <= Date.now()) return t('machineStorage.localHistory.leavesNextCleanup');
+        return t(row.kept ? 'machineStorage.localHistory.keptUntil' : 'machineStorage.localHistory.leavesOn', { date: formatStorageDay(row.leavesAtMs) });
+    }
+    if (removable && held === 'always_kept') return t('machineStorage.localHistory.staysKept');
+    if (removable && held === 'facts_unavailable') {
+        if (row.linkedSessionId) return linkedReasonInLink ? null : t('machineStorage.localHistory.staysLinked');
+        return t('machineStorage.localHistory.staysUnchecked');
+    }
+    return t('machineStorage.localHistory.stays');
 }
 
 export function describeAgentSessionFootprint(row: LocalHistorySourceStatus): string {

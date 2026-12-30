@@ -1,0 +1,20 @@
+{
+  "deepSec.options.limit.title": "先頭 N 件のファイル",
+  "deepSec.options.limit.description": "スキャンで検出したファイルのうち、指定した件数までレビューします。",
+  "deepSec.options.limit.unset": "すべてのファイル",
+  "deepSec.options.folder.unset": "リポジトリ全体",
+  "deepSec.options.concurrency.description": "DeepSec が同時に調査できるバッチ数を設定します。",
+  "deepSec.options.concurrency.unset": "5 バッチ",
+  "deepSec.options.thinkingLevel.description": "レビュー中にモデルが使う推論の強さを設定します。",
+  "deepSec.options.thinkingLevel.unset": "xhigh（DeepSec の既定値）",
+  "deepSec.options.count.title": "ファイルを数える",
+  "deepSec.options.count.description": "ファイル数の上限を適用したり、有料の調査を始めたりする前に、ファイルを数えます。",
+  "deepSec.options.changedOnly.title": "前回の監査から変更されたファイルのみ",
+  "deepSec.options.changedOnly.description": "このランナーとモデルで前回の監査が完了したファイルの結果を再利用します。新しいファイルや監査を完了できなかったファイルは DeepSec が調べます。",
+  "deepSec.options.openAiAccess.title": "OpenAI のセキュリティアクセス",
+  "deepSec.options.openAiAccess.description": "OpenAI があなたの ChatGPT アカウントを登録したプログラムだけを選んでください。API キーでは使えません。",
+  "deepSec.options.openAiAccess.unset": "Codex の既定値",
+  "deepSec.options.openAiAccess.standard": "標準",
+  "deepSec.options.openAiAccess.daybreakBlue": "Daybreak Blue",
+  "deepSec.options.openAiAccess.daybreakRed": "Daybreak Red"
+}

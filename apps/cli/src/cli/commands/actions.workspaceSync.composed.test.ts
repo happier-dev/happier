@@ -28,6 +28,7 @@ it('executes Sync lifecycle from the CLI through the shared Action owner and exa
   const status = WorkspaceSyncStatusV1Schema.parse({ relationshipId: 'copy-link', controllerMachineId: 'controller',
     state: 'watching', alphaPath: '/source', betaPath: '/copy', mode: 'keep_both_in_sync',
     endpointStates: { alpha: null, beta: null }, conflictCount: 0, lastCycleObservedAtMs: 1 });
+  const uncheckedMachineIds = ['unreachable-peer'];
   const cases = [
     { actionId: 'workspace.sync.relationship.disable', method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_PAUSE,
       result: { v: 1, relationshipId: 'copy-link', enabled: false } },
@@ -36,7 +37,7 @@ it('executes Sync lifecycle from the CLI through the shared Action owner and exa
     { actionId: 'workspace.sync.relationship.flush', method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_FLUSH,
       result: { v: 1, relationshipId: 'copy-link', status } },
     { actionId: 'workspace.sync.relationship.terminate', method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_TERMINATE,
-      result: { v: 1, relationshipId: 'copy-link', terminated: true } },
+      result: { v: 1, relationshipId: 'copy-link', terminated: true, uncheckedMachineIds } },
   ] as const;
   const serverId = 'sync-cli-home';
   const serverHttpBaseUrl = 'https://sync-cli.test';
@@ -48,6 +49,10 @@ it('executes Sync lifecycle from the CLI through the shared Action owner and exa
   io.mockImplementation(() => createApiSessionSocketStub({ emitWithAck(event, raw) {
     expect(event).toBe(SOCKET_RPC_EVENTS.CALL);
     requests.push(raw);
+    const request = raw as { method: string };
+    if (request.method === `controller:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TERMINATE}`) {
+      return { ok: true, result: { ok: true, uncheckedMachineIds } };
+    }
     return { ok: true, result: { ok: true, status } };
   } }));
   vi.spyOn(axios, 'get').mockImplementation(async url => {

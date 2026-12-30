@@ -57,10 +57,6 @@ vi.mock('@/changelog/releaseNotes/remoteManifest', () => ({ revalidateRemoteMani
 vi.mock('@/changelog/releaseNotes/launchPolicy', () => ({
   resolveReleaseNotesLaunchOutcome: () => ({ kind: 'open-story', release: { releaseId: 'v-test', cards: [] } }),
 }));
-vi.mock('@/changelog/releaseNotes/featureGate', () => ({
-  isReleaseNotesStoryCardsEnabled: () => true,
-  isReleaseNotesFeatureEnabled: () => true,
-}));
 
 const { ModalProvider } = await import('./ModalProvider');
 const { presentReadyHome } = await import('@/components/hub/homeArrival');
@@ -69,8 +65,15 @@ const { ONBOARDING_SHOWCASE_MANIFEST } = await import('@/onboarding/showcase/man
 const { ReleaseNotesAutoShowMount } = await import('@/changelog/releaseNotes/ReleaseNotesAutoShowMount');
 
 let withdrawHome: () => void;
-beforeEach(() => { withdrawHome = presentReadyHome(); });
-afterEach(() => withdrawHome());
+beforeEach(() => {
+  vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_ALLOW', 'app.ui.releaseNotes');
+  vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY', '');
+  withdrawHome = presentReadyHome();
+});
+afterEach(() => {
+  withdrawHome();
+  vi.unstubAllEnvs();
+});
 
 /**
  * This dialog opens by itself over a page the person is already using. While the story's code

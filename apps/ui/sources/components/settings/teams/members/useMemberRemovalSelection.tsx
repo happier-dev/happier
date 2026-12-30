@@ -48,17 +48,22 @@ export function useMemberRemovalSelection(input: Readonly<{
         const scope = input.scope;
         const members = keys.flatMap(key => { const member = membersById.get(key); return member ? [member] : []; });
         if (members.length === 0) return;
+        const viewerIndex = members.findIndex(member => member.accountId === scope.accountId);
         inFlight.current = true;
         setBusy(true);
         try {
             const removed = { teamId: input.address.teamId, membershipIds: members.map(member => member.id) };
             const confirmed = await Modal.confirm(
                 t('teams.members.removal.bulkTitle', { count: members.length, team: input.teamName }),
-                [t('teams.members.removal.bulkBody', { count: members.length }), await readTeamSeatRemovalNotice(scope, removed),
+                [t('teams.members.removal.bulkBody', { count: members.length }),
+                    viewerIndex >= 0 ? t('teams.leave.description') : null, await readTeamSeatRemovalNotice(scope, removed),
                     readTeamMemberRejoinNotice(scope, removed)].filter(Boolean).join('\n\n'),
                 { confirmText: t('common.remove'), destructive: true },
             );
             if (!confirmed) return;
+            if (viewerIndex >= 0 && viewerIndex < members.length - 1) {
+                members.push(...members.splice(viewerIndex, 1));
+            }
             setResults(new Map());
             for (const member of members) {
                 const name = resolveAccountDisplayName({ profile: member.account, accountId: member.accountId,

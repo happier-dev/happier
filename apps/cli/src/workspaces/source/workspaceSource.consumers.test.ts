@@ -3,7 +3,15 @@ import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, posix, relative, resolve, sep } from 'node:path';
 import { PassThrough } from 'node:stream';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } from '@happier-dev/protocol/sessions/permissions/v1';
+import type { ApiSessionClient } from '@/api/session/sessionClient';
+import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { ServerBoundPermissionRpcHandlerManager } from '@/agent/permissions/testkit/serverBoundPermissionRpcHandlerManager';
+import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
+import { createNativeAgentCurrentSessionUiServices } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionInteractions';
+import { createPublicAcpPermissionHandler } from '@/agent/acp/runtime/publicSession/createPublicAcpPermissionHandler';
 
 import type { RpcHandler } from '@/api/rpc/types';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -235,6 +243,7 @@ describe('workspace source consumers', () => {
   it('serves approved ACP terminal traffic through the holder and stops it with the Session', async () => {
     const root = process.platform === 'win32' ? '/session-workspace' : visibleRoot;
     const { source, calls } = createFakeTargetSource(root, backingRoot, 'linux');
+    const spawn = vi.spyOn(source, 'spawn');
     let approve = false;
     const requesters: Array<string | undefined> = [];
     const terminal = runInHostedSessionScope({ environment: {} }, () => {
@@ -256,7 +265,11 @@ describe('workspace source consumers', () => {
       .onRequest('test/terminal', () => ({}), async ({ client }) => {
         const request = {
           sessionId: 'provider-session', command: 'fixture-terminal', outputByteLimit: 2,
-          env: [{ name: 'TERM', value: 'dumb' }],
+          env: [
+            { name: 'TERM', value: 'dumb' },
+            { name: 'GIT_CONFIG_COUNT', value: '0' },
+            { name: 'HAPPIER_TEST_EXTRA_ENV', value: 'omitted' },
+          ],
         };
         const created = await client.request(methods.client.terminal.create, request);
         if (!created || typeof created !== 'object' || !('terminalId' in created) || typeof created.terminalId !== 'string') {
@@ -289,7 +302,7 @@ describe('workspace source consumers', () => {
         status: { exitCode: 7, signal: null },
         output: { output: 'B', truncated: true, exitStatus: { exitCode: 7, signal: null } },
       });
-      expect(calls).toContain(`spawn:fixture-terminal:${root}`);
+      expect(spawn).toHaveBeenLastCalledWith({ command: 'fixture-terminal', args: [], cwd: root, env: { TERM: 'dumb' } });
       const blocked = await connection.peer.requestExtension('test/blocked', {});
       const exit = connection.peer.requestExtension('test/wait-blocked', blocked);
       await terminal.stopWhile(async () => {});
@@ -299,6 +312,57 @@ describe('workspace source consumers', () => {
       connection.close();
       await connection.closed;
       await terminal.dispose();
+    }
+  });
+
+  it('offers only a one-time approval for each ACP workspace terminal launch', async () => {
+    const root = process.platform === 'win32' ? '/session-workspace' : visibleRoot;
+    const { source, calls } = createFakeTargetSource(root, backingRoot, 'linux');
+    const sessionId = 'terminal-approval-session';
+    const rpc = new ServerBoundPermissionRpcHandlerManager(sessionId);
+    const session = createMutableApiSessionClientFixture({
+      sessionId,
+      overrides: { rpcHandlerManager: rpc as unknown as ApiSessionClient['rpcHandlerManager'] },
+    });
+    const hostPermission = new ProviderEnforcedPermissionHandler(session, {
+      logPrefix: '[ACP terminal approval test]', getWorkspaceWrites: () => 'allow',
+    });
+    hostPermission.setPermissionMode('default');
+    const lifetime = new AbortController();
+    const { interactions } = createNativeAgentCurrentSessionUiServices({
+      permissionHandler: hostPermission, pluginId: 'happier.agent.test', contributionId: 'test',
+      runtimeId: 'test', sessionId, occurrenceId: 'occurrence-1', signal: lifetime.signal, isCurrent: () => true,
+    });
+    const permissionHandler = createPublicAcpPermissionHandler({
+      interactions, signal: lifetime.signal,
+      resolveRequestId: toolCallId => `turn-1:${toolCallId}`,
+      resolveTurnId: () => 'turn-1',
+      resolveCausalPermissionAuthority: () => ({
+        kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default',
+      }),
+    });
+    const terminal = createAcpWorkspaceTerminal({
+      source, rootPath: root, permissionHandler, async beforeRequest() {},
+      onCleanupFailure(error) { throw error; },
+    });
+    try {
+      for (let launch = 0; launch < 2; launch++) {
+        const created = terminal.handlers.create({ sessionId, command: 'fixture-terminal' }, lifetime.signal);
+        void created.catch(() => undefined);
+        await vi.waitFor(() => expect(Object.keys(session.__getAgentState().requests ?? {})).toHaveLength(1));
+        const [id, request] = Object.entries(session.__getAgentState().requests ?? {})[0]!;
+        expect(request.source).toBe(NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE);
+        expect(calls.filter(call => call === `spawn:fixture-terminal:${root}`)).toHaveLength(launch);
+        await rpc.handlers.get('session.permission.respond')!({ id, turnId: 'turn-1', approved: true, decision: 'approved' });
+        const { terminalId } = await created;
+        await terminal.handlers.release({ sessionId, terminalId });
+      }
+      expect(calls.filter(call => call === `spawn:fixture-terminal:${root}`)).toHaveLength(2);
+    } finally {
+      lifetime.abort();
+      await hostPermission.reset();
+      await terminal.dispose();
+      await session.close();
     }
   });
 
@@ -364,6 +428,29 @@ describe('workspace source consumers', () => {
       const files = await call(RPC_METHODS.DAEMON_WORKSPACE_FILES_LIST, { rootPath: visibleRoot }) as { ok: boolean; files?: unknown };
       expect(JSON.stringify(files)).toContain('target-only.txt');
       expect(target.calls).toContain(`spawn:rg:${visibleRoot}`);
+    } finally { await dispose(); }
+  });
+
+  it.each([true, false])('expands a folder with one read for itself when the listing brings the facts (brings them: %s)', async bringsFacts => {
+    const names = Array.from({ length: 600 }, (_, index) => `file-${String(index).padStart(3, '0')}.txt`);
+    await fs.mkdir(join(backingRoot, 'many', 'nested'), { recursive: true });
+    await Promise.all(names.map(name => fs.writeFile(join(backingRoot, 'many', name), name)));
+    const target = createFakeTargetSource(visibleRoot, backingRoot);
+    const { readdir } = target.source;
+    const source: WorkspaceSource = bringsFacts ? { ...target.source, readdir: async path => await Promise.all(
+      (await readdir(path)).map(async entry => ({ name: entry.name, isFile: () => entry.isFile(),
+        isDirectory: () => entry.isDirectory(), isSymbolicLink: () => entry.isSymbolicLink(),
+        stats: await fs.stat(join(backingRoot, 'many', entry.name)) })),
+    ) } : target.source;
+    const { call, dispose } = registerSelected(source);
+    try {
+      const { tree } = await call('daemon.filesystem.getDirectoryTree', { rootPath: visibleRoot,
+        path: join(visibleRoot, 'many'), maxDepth: 1 }) as { tree: { children: Array<Record<string, unknown>> } };
+      expect(tree.children.map(child => child.name)).toEqual(['nested', ...names]);
+      expect(tree.children[0]).toMatchObject({ type: 'directory' });
+      expect(tree.children[1]).toEqual({ name: names[0], path: join(visibleRoot, 'many', names[0]!), type: 'file',
+        size: names[0]!.length, modified: (await fs.stat(join(backingRoot, 'many', names[0]!))).mtime.getTime() });
+      expect(target.calls).toEqual(['stat', 'readdir', ...(bringsFacts ? [] : tree.children.map(() => 'stat'))]);
     } finally { await dispose(); }
   });
 

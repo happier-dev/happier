@@ -12,6 +12,10 @@ export const GithubFileViewedReadInputV1Schema = defineProtocolObject({
   ...entry,
   /** Optional upper bound on viewed-file rows read, aligned with loaded changed-file pages. */
   limit: defineProtocolNumber({ integer: true, minimum: 1 }).optional(),
+  continuation: defineProtocolObject({
+    headOid: defineProtocolString({ minLength: 1 }),
+    cursor: defineProtocolString({ minLength: 1 }),
+  }, { policy: 'closed' }).optional(),
 }, { policy: 'closed' });
 export const GithubFileViewedSetInputV1Schema = defineProtocolObject({ ...entry,
   path: defineProtocolString({ minLength: 1 }), viewed: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]),

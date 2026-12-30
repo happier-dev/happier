@@ -118,6 +118,7 @@ function SavedSecretVaultExportSheet(
   const choice = useSavedSecretVaultChoice({
     scope: props.scope,
     source: props.source,
+    vaultsOnly: true,
     onApprovalPending: props.requestApproval,
   });
   const [chosen, setChosen] = React.useState<ReadonlySet<string>>(

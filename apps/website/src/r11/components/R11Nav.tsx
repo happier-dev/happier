@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { keepDialogFocus } from './keepDialogFocus';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useI18n, useLocalePath } from '../../i18n';
 import { useTheme } from '../../islands/themeStore';
 import { trackCtaClicked } from '../../analytics/events';
@@ -109,6 +110,7 @@ export function R11Nav({ activeSlug = '', plusPrice, storeLinks, useCases }: R11
     const agentsRef = useRef<HTMLDivElement>(null);
     const storeRef = useRef<HTMLDivElement>(null);
     const sheetRef = useRef<HTMLDivElement>(null);
+    const burgerRef = useRef<HTMLButtonElement>(null);
     const closeTimer = useRef<number | null>(null);
     const floatingRef = useRef(false);
 
@@ -134,6 +136,11 @@ export function R11Nav({ activeSlug = '', plusPrice, storeLinks, useCases }: R11
         setWaitlistOpen(true);
     }, []);
 
+    function dismissAlpha() {
+        setWaitlistOpen(false);
+        setAlphaReturn((result) => (result?.source === 'discord' && result.state === 'joined' ? result : null));
+    }
+
     // Global [data-open-waitlist] click delegation so any CTA on any page opens the modal
     useEffect(() => {
         const onClick = (e: MouseEvent) => {
@@ -146,7 +153,7 @@ export function R11Nav({ activeSlug = '', plusPrice, storeLinks, useCases }: R11
             if (e.key === 'Escape') {
                 setMenu(null);
                 setSheetOpen(false);
-                setWaitlistOpen(false);
+                dismissAlpha();
             }
         };
         document.addEventListener('click', onClick);
@@ -156,6 +163,11 @@ export function R11Nav({ activeSlug = '', plusPrice, storeLinks, useCases }: R11
             document.removeEventListener('keydown', onKey);
         };
     }, []);
+
+    useLayoutEffect(() => {
+        const sheet = sheetRef.current;
+        if (sheetOpen && sheet) return keepDialogFocus(sheet, '.navsheet__close');
+    }, [sheetOpen]);
 
     // Paint the open dropdown's dot icons and Agent marks when it opens or the theme changes
     useEffect(() => {
@@ -324,6 +336,7 @@ export function R11Nav({ activeSlug = '', plusPrice, storeLinks, useCases }: R11
                     <button
                         type="button"
                         className="nav__burger"
+                        ref={burgerRef}
                         aria-label="Open menu"
                         aria-expanded={sheetOpen}
                         onClick={() => setSheetOpen(true)}
@@ -504,6 +517,10 @@ export function R11Nav({ activeSlug = '', plusPrice, storeLinks, useCases }: R11
                                 <span>All of the Store</span>
                                 {ARROW_SVG}
                             </a>
+                            <a className="mega__ag-all" {...linkProps('/community')}>
+                                <span>Meet the community</span>
+                                {ARROW_SVG}
+                            </a>
                         </div>
                     </div>
                 </div>
@@ -548,13 +565,13 @@ export function R11Nav({ activeSlug = '', plusPrice, storeLinks, useCases }: R11
                             return (
                                 <section key={group.id} className={`navsheet__g${isOpen ? ' is-open' : ''}`}>
                                     <h2>
-                                        <button type="button" onClick={() => setOpenGroup(isOpen ? '' : group.id)}>
+                                        <button type="button" aria-expanded={isOpen} onClick={() => setOpenGroup(isOpen ? '' : group.id)}>
                                             <span>{group.label}</span>
                                             <small>{group.items.length}</small>
                                             {CHEV_SVG}
                                         </button>
                                     </h2>
-                                    <div className="navsheet__list">
+                                    <div className="navsheet__list" inert={!isOpen}>
                                         <ul>
                                             {group.items.map((item) => {
                                                 const resolved = linkProps(item.href);
@@ -625,13 +642,13 @@ export function R11Nav({ activeSlug = '', plusPrice, storeLinks, useCases }: R11
                             return (
                                 <section key={group.id} className={`navsheet__g${isOpen ? ' is-open' : ''}`}>
                                     <h2>
-                                        <button type="button" onClick={() => setOpenGroup(isOpen ? '' : group.id)}>
+                                        <button type="button" aria-expanded={isOpen} onClick={() => setOpenGroup(isOpen ? '' : group.id)}>
                                             <span>{group.label}</span>
                                             <small>{group.count}</small>
                                             {CHEV_SVG}
                                         </button>
                                     </h2>
-                                    <div className="navsheet__list">
+                                    <div className="navsheet__list" inert={!isOpen}>
                                         <ul>
                                             {group.items.map((item) => (
                                                 <li key={item.key}>
@@ -670,6 +687,11 @@ export function R11Nav({ activeSlug = '', plusPrice, storeLinks, useCases }: R11
                                 </li>
                             ))}
                             <li>
+                                <a onClick={() => setSheetOpen(false)} {...linkProps('/community')}>
+                                    Community
+                                </a>
+                            </li>
+                            <li>
                                 <a href="https://github.com/happier-dev/happier" target="_blank" rel="noreferrer">
                                     GitHub{stars ? <span className="count">{stars}</span> : null}
                                 </a>
@@ -683,6 +705,7 @@ export function R11Nav({ activeSlug = '', plusPrice, storeLinks, useCases }: R11
                             href="#waitlist"
                             onClick={(e) => {
                                 e.preventDefault();
+                                burgerRef.current?.focus();
                                 setSheetOpen(false);
                                 setWaitlistOpen(true);
                             }}
@@ -698,10 +721,7 @@ export function R11Nav({ activeSlug = '', plusPrice, storeLinks, useCases }: R11
                 <R11AlphaDialog
                     result={alphaReturn}
                     downloadLink={linkProps('/download')}
-                    onClose={() => {
-                        setWaitlistOpen(false);
-                        setAlphaReturn((result) => (result?.source === 'discord' && result.state === 'joined' ? result : null));
-                    }}
+                    onClose={dismissAlpha}
                 />
             ) : null}
         </>

@@ -8,25 +8,75 @@ import type { MultiTextInputHandle } from './MultiTextInput';
 import { classifyNativeComposerInputCommandError } from './nativeComposerInput';
 import { storage } from '@/sync/domains/state/storage';
 const openUrl = vi.hoisted(() => vi.fn(async () => {}));
+const keyboardSelection = vi.hoisted(() => ({
+    current: undefined as ((event: unknown) => void) | undefined,
+}));
 
 // The canonical Expo test boundary retains the compiled view's public props and source-offset events.
 vi.mock('react-native', async () => {
     const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
-    return createReactNativeNativeMock({ platformOS: 'ios' }, { View: 'View', findNodeHandle: () => 42, Linking: { openURL: openUrl } });
+    return createReactNativeNativeMock({ platformOS: 'ios' }, { View: 'View', Linking: { openURL: openUrl } });
 });
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
     return createUnistylesMock();
 });
+vi.mock('react-native-keyboard-controller', () => ({
+    useFocusedInputHandler: (handlers: { onSelectionChange?: (event: unknown) => void }) => {
+        keyboardSelection.current = handlers.onSelectionChange;
+    },
+}));
 
 const initialStorageState = storage.getState();
 afterEach(async () => {
     await standardCleanup();
     storage.setState(initialStorageState, true);
     openUrl.mockClear();
+    keyboardSelection.current = undefined;
 });
 
 describe('MultiTextInput native composer boundary', () => {
+    it('anchors @ suggestions using the native editor caret even when the Expo command ref cannot measure', async () => {
+        const { MultiTextInput } = await import('./MultiTextInput');
+        const { useTextInputCaretRect } = await import('@/hooks/ui/textInputCaretRect');
+        const nativeCommands = {
+            focus: vi.fn(), blur: vi.fn(), setTextAndSelection: vi.fn(), setSelection: vi.fn(),
+            offsetAtPoint: vi.fn(), setDropCaret: vi.fn(), getCaretRect: vi.fn(),
+        };
+        function Composer() {
+            const ref = React.useRef<MultiTextInputHandle>(null);
+            const [text, setText] = React.useState('Begin @after');
+            const rect = useTextInputCaretRect({ inputRef: ref });
+            return <>
+                <MultiTextInput ref={ref} value={text} onChangeText={setText} />
+                <View testID="caret-position" accessibilityLabel={JSON.stringify(rect)} />
+            </>;
+        }
+        const screen = await renderScreen(<Composer />, {
+            createNodeMock: element => element.type === 'HappierComposerInput' ? nativeCommands : null,
+        });
+        const editor = () => screen.tree.findByType('HappierComposerInput').props;
+        const caret = () => screen.tree.findByProps({ testID: 'caret-position' }).props.accessibilityLabel;
+        expect(caret()).toBe('null');
+
+        const typedRect = { left: 94, top: 409, height: 22 };
+        await act(async () => {
+            editor().onComposerChange({ nativeEvent: {
+                text: 'Begin @aafter', selection: { start: 8, end: 8 }, eventCount: 1,
+                references: [], nativeInputTag: 42, caretRect: typedRect,
+            } });
+            const selectionPoint = { x: 74, y: 9, position: 8 };
+            keyboardSelection.current?.({ target: 42, selection: { start: selectionPoint, end: selectionPoint } });
+        });
+        expect(caret()).toBe(JSON.stringify(typedRect));
+
+        const scrolledRect = { ...typedRect, top: 381 };
+        await act(async () => editor().onComposerScroll({ nativeEvent: {
+            y: 28, caretRect: scrolledRect,
+        } }));
+        expect(caret()).toBe(JSON.stringify(scrolledRect));
+    });
+
     it.each(['android', 'ios'] as const)('releases the payload effect when %s abandons redo', async platform => {
         const originalPlatform = Platform.OS;
         Platform.OS = platform;
@@ -475,7 +525,6 @@ describe('MultiTextInput native composer boundary', () => {
         const native = {
             focus: vi.fn(), blur: vi.fn(), setSelection: vi.fn(), setTextAndSelection: vi.fn(),
             offsetAtPoint: vi.fn(async () => 2), setDropCaret: vi.fn(),
-            measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) => callback(10, 20, 300, 40),
         };
         await renderScreen(<MultiTextInput ref={ref} value="abc" onChangeText={() => {}} />, {
             createNodeMock: element => element.type === 'HappierComposerInput' ? native : null,
@@ -487,9 +536,6 @@ describe('MultiTextInput native composer boundary', () => {
         expect(native.setDropCaret.mock.calls).toEqual([[2], [null]]);
         ref.current?.focus(); ref.current?.blur();
         expect(native.focus).toHaveBeenCalledOnce(); expect(native.blur).toHaveBeenCalledOnce();
-        const measured = vi.fn(); ref.current?.measureInWindow(measured);
-        expect(measured).toHaveBeenCalledWith(10, 20, 300, 40);
-        expect(ref.current?.getReactNodeTag()).toBe(42);
     });
 
     it('preserves source state for dictation and selection restoration through native commands', async () => {

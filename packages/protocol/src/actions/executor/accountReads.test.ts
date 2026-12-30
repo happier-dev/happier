@@ -4,6 +4,7 @@ import { createActionExecutor, type ActionExecutorContext, type ActionExecutorDe
 import { ACTION_IDS, type ActionId } from '../actionIds.js';
 import { ActionRequestAttributionV1Schema } from '../actionRequestAttributionV1.js';
 import { ActionsSettingsV1Schema } from '../actionSettings.js';
+import { TEAM_COMPUTE_ACTION_IDS_V1 } from '../../teams/actionIdsV1.js';
 import { getActionSpec } from '../actionSpecs.js';
 import { ApprovalRequestV2Schema } from '../../approvals/approvalRequestV1.js';
 import { createSessionMembershipReadFixture } from '../../sessions/read/sessionReadBatchV1.testkit.js';
@@ -169,6 +170,15 @@ describe('What a guest\'s work may read', () => {
     expect([...undecided]).toEqual([]);
   });
 
+  it('refuses Team provider changes requested by someone else in a shared Session', () => {
+    const { set, connect, replaceKey, remove } = TEAM_COMPUTE_ACTION_IDS_V1;
+    for (const actionId of [set, connect, replaceKey, remove]) {
+      expect(readActionAccountChangeRefusalV1(actionId, { teamId: 'team' }, turnOf('guest')), actionId)
+        .toMatchObject({ ok: false, errorCode: 'permission_denied' });
+      expect(readActionAccountChangeRefusalV1(actionId, { teamId: 'team' }, turnOf('owner')), actionId).toBeNull();
+    }
+  });
+
   it('reads the Discussion a request came from and no other', () => {
     const from = turnOf('guest');
     const asked = { ...from, actionRequestAttributionV1: ActionRequestAttributionV1Schema.parse({ ...from.actionRequestAttributionV1,
@@ -194,6 +204,20 @@ describe('What a guest\'s work may read', () => {
     expect(listed).toEqual(['session', undefined]);
     expect(await executor.execute('approval.request.list', {}, turnOf('guest', { defaultSessionId: undefined,
       actionCaller: { kind: 'workflowRun', runId: 'run', authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'safe-yolo' } } }))).toMatchObject(refusal);
+  });
+
+  it('limits a plural Review list requested by a guest to this Session and those it leads', async () => {
+    const page = { items: [], cursor: null };
+    const reads: unknown[] = [];
+    const { executor } = home({ homeDomainAction: async ({ input }) => { reads.push(input); return page; } });
+    const context = turnOf('guest');
+    const admitted = { sourceSessionIds: ['session', 'child'] };
+    expect(readActionAccountReadRefusalV1('reviews.list', admitted, context)).toBeNull();
+    expect(await executor.execute('reviews.list', admitted, context)).toEqual({ ok: true, result: page });
+    expect(await executor.execute('reviews.list', { sourceSessionIds: ['session', 'private'] }, context)).toMatchObject(refusal);
+    expect(await executor.execute('reviews.list', { ...admitted, spaceId: 'space', spaceMembershipMode: 'filter_or_manual' }, context)).toMatchObject(refusal);
+    expect(await executor.execute('reviews.list', { sourceSessionId: 'session', spaceId: 'space' }, context)).toMatchObject(refusal);
+    expect(reads).toEqual([expect.objectContaining(admitted)]);
   });
 
   it('opens a Review of this Session or one it leads', async () => {
@@ -363,15 +387,20 @@ describe('What a guest\'s work may read', () => {
   });
 
   it('offers no choices that name the owner\'s Sessions, computers or accounts', async () => {
-    const choices = async (optionsSourceId: string, requester: 'owner' | 'guest') => {
+    const choices = async (optionsSourceId: string, requester: 'owner' | 'guest', values?: string[]) => {
       const { deps, reached } = home();
-      const result = await resolveInputOptions({ deps, ctx: turnOf(requester), actionId: 'session.spawn_new', optionsSourceId, input: {},
+      const result = await resolveInputOptions({ deps, ctx: turnOf(requester), actionId: 'session.spawn_new', optionsSourceId, input: {}, values,
         readFailure: () => null, resolveSessionId: () => 'session' });
       return { refused: isRefusal(result), reached };
     };
     for (const source of ['sessions', 'sessions.spawn.machines.available', 'sessions.spawn.connected_services.available', 'agents.models.available', 'a.source.nobody.declared']) {
       expect(await choices(source, 'guest'), source).toEqual({ refused: true, reached: [] });
       expect((await choices(source, 'owner')).refused, source).toBe(false);
+    }
+    for (const id of ['session', 'private']) {
+      expect(await choices('host-input:usageQuery:session', 'guest', [id]))
+        .toEqual(await choices('host-input:usageQuery:session', 'guest'));
+      expect(await choices('host-input:usageQuery:session', 'guest', [id])).toEqual({ refused: true, reached: [] });
     }
     expect((await choices('session.modes.available', 'guest')).refused).toBe(false);
   });

@@ -140,7 +140,7 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
         probeQuotaSnapshotsForGroup?: (input: Readonly<{
             signal?: AbortSignal;
             serviceId: QualifiedConnectedAccountServiceRef; groupId: string; profileIds: ReadonlyArray<string>; reason: string;
-        }>) => Promise<ConnectedServiceAuthGroupQuotaProbeResult | void>;
+        }>, allowUnprovenUsageLimitRetry?: boolean) => Promise<ConnectedServiceAuthGroupQuotaProbeResult | void>;
         consumeAvailableRecoveryCreditForProfile?: (input: Readonly<{
             serviceId: QualifiedConnectedAccountServiceRef; groupId: string; profileId: string;
             automaticResetContext: Readonly<{ groupId: string; sessionId?: string }>;
@@ -251,11 +251,8 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
         await assertCurrent(input.signal);
         const ownedMembers = group.members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4);
         const includeBorrowedForSelectionRead = input.observationOnly === true;
-        if (!includeBorrowedForSelectionRead && group.activeTeamCredentialMemberKey) {
-            throw new Error('qualified_connected_account_group_member_missing');
-        }
         let profiles: readonly QualifiedConnectedAccountProfileV4[] = [];
-        if (!includeBorrowedForSelectionRead || ownedMembers.length > 0) {
+        if (ownedMembers.length > 0) {
             const listed = await api.listAccounts({
                 signal: input.signal, token: params.token, service, requestPurpose: 'connected-accounts:auth-group',
             });
@@ -291,12 +288,17 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
                 QualifiedConnectedAccountServiceRefSchema.parse(
                     input.serviceId,
                 );
+            const expectedSource = input.fromProfileId && input.expectedCredentialRevision != null
+                && input.expectedConfigurationRevision !== undefined ? {
+                    connectedAccountId: input.fromProfileId,
+                    credentialRevision: input.expectedCredentialRevision,
+                    configurationRevision: input.expectedConfigurationRevision,
+                } : null;
             if (
                 !input.fromProfileId
                 || !input.expectedIncarnation
                 || input.expectedRuntimeStateRevision === undefined
-                || input.expectedCredentialRevision == null
-                || input.expectedConfigurationRevision === undefined
+                || (!input.fromBorrowedProfile && !expectedSource)
             ) {
                 throw new Error(
                     'qualified_connected_account_switch_basis_unavailable',
@@ -316,13 +318,7 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
                     expectedIncarnation: input.expectedIncarnation,
                     expectedRuntimeStateRevision:
                         input.expectedRuntimeStateRevision,
-                    expectedSource: {
-                        connectedAccountId: input.fromProfileId,
-                        credentialRevision:
-                            input.expectedCredentialRevision,
-                        configurationRevision:
-                            input.expectedConfigurationRevision,
-                    },
+                    ...(!input.fromBorrowedProfile && expectedSource ? { expectedSource } : {}),
                     overrideRuntimeCooldown: true,
                     switchReason: input.reason,
                 },
@@ -373,7 +369,7 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
             const observedAccountId =
                 input.observedProfileId?.trim()
                 || input.loaded.activeProfileId;
-            if (!observedAccountId) return;
+            if (!observedAccountId || (input.loaded.activeBorrowedProfile && observedAccountId === input.loaded.activeProfileId)) return;
             const observedAtMs = input.replayedFailureObservedAtMs ?? params.nowMs();
             await updateConnectedServiceAuthGroupRuntimeStateWithRetry<
                 QualifiedConnectedAccountServiceRef,

@@ -1,3 +1,6 @@
+import { readRawVoicePreferenceV1 } from './settings/voiceSettingsPersistence.js';
+import { voicePrivacySettingsParse } from './settings/voiceSettings.js';
+
 /**
  * The one Account-owned decision about what a Followed Session may disclose to a
  * Voice provider.
@@ -10,7 +13,7 @@
  *
  * This reads raw Account settings rather than a parsed settings type on purpose:
  * a present but unparsable privacy value must never inherit a schema default and
- * authorize disclosure. Only an explicit `true` shares.
+ * authorize disclosure.
  */
 
 export type VoiceUpdateLevelV1 = 'none' | 'activity' | 'summaries' | 'snippets';
@@ -51,8 +54,7 @@ export function resolveVoiceSessionUpdatePolicyV1(params: Readonly<{
   includeInVoice?: boolean;
   isCurrentAttemptTarget?: boolean;
 }>): VoiceSessionUpdatePolicyV1 {
-  const voice = readRecord(readRecord(params.accountSettings)?.voice);
-  const updates = readRecord(readRecord(voice?.ui)?.updates) ?? {};
+  const updates = readRecord(readRawVoicePreferenceV1(params.accountSettings, 'ui')?.updates) ?? {};
   const activeLevel = normalizeUpdateLevel(updates.activeSession, 'summaries');
   const otherLevel = normalizeUpdateLevel(updates.otherSessions, 'activity');
   const otherSnippetsMode = String(updates.otherSessionsSnippetsMode ?? 'on_demand_only');
@@ -72,18 +74,27 @@ export function resolveVoiceSessionUpdatePolicyV1(params: Readonly<{
   };
 }
 
+const voicePrivacyDefaults = voicePrivacySettingsParse(undefined);
+
 /**
  * The Account-wide content disclosure switches, before any per-source level.
- * A missing, malformed or non-boolean value withholds.
+ * A missing setting on a readable Account uses the settings default. An
+ * unreadable Account or a malformed saved value withholds.
  */
 export function readVoiceContentDisclosureV1(accountSettings: unknown): Readonly<{
   shareSessionSummary: boolean;
   shareRecentMessages: boolean;
 }> {
-  const privacy = readRecord(readRecord(readRecord(accountSettings)?.voice)?.privacy);
+  const privacy = readRawVoicePreferenceV1(accountSettings, 'privacy');
+  const shares = (field: 'shareSessionSummary' | 'shareRecentMessages'): boolean => {
+    if (privacy === null) return false;
+    return privacy && Object.prototype.hasOwnProperty.call(privacy, field)
+      ? privacy[field] === true
+      : voicePrivacyDefaults[field];
+  };
   return {
-    shareSessionSummary: privacy?.shareSessionSummary === true,
-    shareRecentMessages: privacy?.shareRecentMessages === true,
+    shareSessionSummary: shares('shareSessionSummary'),
+    shareRecentMessages: shares('shareRecentMessages'),
   };
 }
 

@@ -48,7 +48,14 @@ describe('RestoreScanComputerQrView (feature disabled)', () => {
         expect(screen.findAllByType(QrCodeScannerView)).toHaveLength(0);
         expect(screen.getTextContent()).toContain('connect.scanComputerQrUnavailableBody');
         expect(screen.findByTestId('restore-scan-unavailable')).not.toBeNull();
-        expect(screen.findByTestId('restore-open-manual')).not.toBeNull();
+        expect(screen.findByTestId('restore-open-manual')).toBeNull();
         expect(screen.findByTestId('restore-show-qr-instead')).toBeNull();
+    });
+
+    it('keeps recovery available for ordinary sign-in when the scanner is disabled', async () => {
+        const screen = await renderScreen(<AuthProvider initialCredentials={null}>
+            <RestoreScanComputerQrView entryIntent="enter_home" />
+        </AuthProvider>);
+        expect(screen.findByTestId('restore-open-manual')).not.toBeNull();
     });
 });

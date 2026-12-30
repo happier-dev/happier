@@ -8,6 +8,7 @@ import { resolveCodeBlockFramePaint } from './codeBlockPaint';
 import { FIND_MATCH_CURRENT_TEST_ID } from '@/components/ui/text/findMarkTestIds';
 import { NativeFindMarkContext, readNativeFindMarkPlace, type NativeFindMark } from '@/components/ui/text/nativeFindMark';
 import { Text } from '@/components/ui/text/Text';
+import { useResolvedUiTextScale } from '@/components/ui/text/resolvedUiTextScale';
 import { HorizontalOverflowScrollView } from '@/components/ui/scroll/HorizontalOverflowScrollView';
 import { resolveCodeMonoFontFamily } from '../codeTypography';
 import { CopyIconButton, COPY_ICON_BUTTON_SIZE } from '@/components/ui/copy/CopyIconButton';
@@ -67,6 +68,21 @@ function revealSideways(mark: Element | null, block: HTMLElement | null) {
     well.scrollLeft += (markRect.left + markRect.right - wellRect.left - wellRect.right) / 2;
 }
 
+/** Bands sit behind the text and extend across the code's horizontal padding. */
+function MarkedCodeLines({ lines, scrollTestID }: Readonly<{ lines: readonly number[]; scrollTestID?: string }>) {
+    const { theme } = useUnistyles();
+    const scaledLineHeight = CODE_BLOCK_LINE_HEIGHT * useResolvedUiTextScale();
+    const rowHeight = Platform.OS === 'web' ? scaledLineHeight : Math.max(CODE_BLOCK_LINE_HEIGHT, scaledLineHeight);
+    return (
+        <View pointerEvents="none" style={styles.markedLines}>
+            {lines.map((line) => (
+                <View key={line} testID={scrollTestID ? `${scrollTestID}-marked-${line}` : undefined}
+                    style={[styles.markedLine, { top: (line - 1) * rowHeight, height: rowHeight, backgroundColor: theme.colors.state.danger.background }]} />
+            ))}
+        </View>
+    );
+}
+
 export const CodeBlockViewFrame = React.memo<CodeBlockViewFrameProps>(({
     code,
     language = null,
@@ -109,15 +125,9 @@ export const CodeBlockViewFrame = React.memo<CodeBlockViewFrameProps>(({
         }
         rest?.showMore();
     };
-    // The bands stand behind the code, reaching across the code's padding, so the marked line reads as one strip.
-    const marked = !wrap && markedLines?.length ? (
-        <View pointerEvents="none" style={styles.markedLines}>
-            {markedLines.map((line) => (
-                <View key={line} testID={scrollTestID ? `${scrollTestID}-marked-${line}` : undefined}
-                    style={[styles.markedLine, { top: (line - 1) * CODE_BLOCK_LINE_HEIGHT, backgroundColor: theme.colors.state.danger.background }]} />
-            ))}
-        </View>
-    ) : null;
+    const marked = !wrap && markedLines?.length
+        ? <MarkedCodeLines lines={markedLines} scrollTestID={scrollTestID} />
+        : null;
     const body = Platform.OS === 'web' ? children : (
         <NativeFindMarkContext.Provider value={onMark}>
             <View ref={contentRef} collapsable={false}>{children}</View>
@@ -175,7 +185,13 @@ export const CodeBlockViewFrame = React.memo<CodeBlockViewFrameProps>(({
             ref={blockRef}
             {...((rest?.last || holdsFocus) && Platform.OS === 'web' ? { tabIndex: -1 as const } : {})}
             // Selection sources (Ask about a transcript code block) find the block they sit in.
-            {...{ dataSet: { ...themeSurfaceDataSet('code-block', 'root', 'default'), ...(Platform.OS === 'web' ? { happierCodeBlock: 'true' } : {}) } }}
+            {...{ dataSet: {
+                ...themeSurfaceDataSet('code-block', 'root', 'default'),
+                ...(Platform.OS === 'web' ? {
+                    happierCodeBlock: 'true',
+                    happierCodeLanguage: behavior.language ?? undefined,
+                } : {}),
+            } }}
             style={[
                 styles.container,
                 showCopyButton && shouldOverlayCopyButton ? styles.containerWithOverlaidCopy : null,
@@ -237,7 +253,6 @@ const styles = StyleSheet.create((theme) => ({
         position: 'absolute',
         left: -CODE_PADDING_HORIZONTAL,
         right: -CODE_PADDING_HORIZONTAL,
-        height: CODE_BLOCK_LINE_HEIGHT,
     },
     container: {
         width: '100%',

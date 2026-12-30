@@ -2,8 +2,9 @@ import { createPluginUiResourceStore, type PluginUiResourceStore } from '@happie
 import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import { watchMountedDiscussions } from '@/sync/domains/discussions/discussionChangeWatch';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { DiscussionRepository } from '@/sync/ops/discussions/discussionRepository';
 
-export async function resolvePluginDiscussionRepository(lifetime: ServerAccountScopeLifetime) {
+export async function resolvePluginDiscussionRepository(lifetime: ServerAccountScopeLifetime): Promise<DiscussionRepository> {
     // The Action client reaches plugin composition, so resolve it on demand.
     const { getDiscussionRepository, readRegisteredDiscussionRepository } = await import('@/sync/ops/discussions/discussionRepositoryRegistry');
     const existing = readRegisteredDiscussionRepository(lifetime.scope, lifetime.scope);

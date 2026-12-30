@@ -1,3 +1,4 @@
+import { InteractionTransientQuestionArtifactReferenceV1Schema } from '@happier-dev/protocol/plugins/interactions/transientV1';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ed25519, x25519 } from '@noble/curves/ed25519';
 import {
@@ -15,6 +16,7 @@ import {
 import {
     ArtifactHttpHeaderReadV1Schema,
     type ArtifactAccessGrantRowV1,
+    type ArtifactCallerAccessV1,
     type ArtifactRecipientKeyEnvelopeCommitInputV1,
 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
@@ -35,7 +37,7 @@ import { setActiveServer, upsertAndActivateServer } from '@/sync/domains/server/
 import { getStorage } from '@/sync/domains/state/storage';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { captureLazyActionAccountContext } from './actionAccountContext';
-import { createDefaultActionExecutor } from './defaultActionExecutor';
+import { createDefaultActionExecutor, readArtifactViewThroughAction } from './defaultActionExecutor';
 import { scopedHomeActionExecutor } from './scopedHomeActionExecutor';
 import { createUiArtifactAction } from './artifactActionDeps';
 import { createHostedWebArtifactBinary } from '@/sync/api/plugins/data/hostedWebArtifactBinary';
@@ -88,7 +90,7 @@ async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Rec
     getStorage().setState({ settingsScope: { serverId: home.id, accountId: 'owner' } });
     const shareRecord = createAccountKvHttpFixture();
     let stored: Artifact | undefined;
-    let access: 'owner' | 'edit' = 'owner';
+    let access: ArtifactCallerAccessV1 = 'owner';
     let grantStatus = 200;
     let unavailableReadStatus: 409 | 503 | null = null;
     let envelopeFailures = 0;
@@ -237,7 +239,10 @@ async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Rec
                     suite: 'legacy', purpose: 'artifact', dataKey: new Uint8Array(32).fill(21), recipientPublicKey: x25519.getPublicKey(new Uint8Array(32).fill(23)),
                     randomBytes: length => new Uint8Array(length).fill(25) })) };
             }
-            if (init?.method === 'DELETE') grants = [];
+            if (init?.method === 'DELETE') {
+                if (access !== 'owner' && access !== 'admin') return Response.json({ error: 'artifact_access_forbidden' }, { status: 403 });
+                grants = [];
+            }
             return Response.json({ ...projection(), ...(init?.method === 'PUT' || init?.method === 'DELETE' ? { changed: true } : {}) });
         }
         if (stored && target.pathname === '/v1/artifacts/document/access/recipients') return Response.json(recipientCensus());
@@ -268,7 +273,7 @@ async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Rec
         onPublicLinkIssued: link => { issuedPublicLinks.push(link); } }), requests, artifactBatches, artifactUpdateAuthorities, envelopes, recipientSecret, fingerprint: signedRecipient?.verified.bindingFingerprint ?? fingerprint, issuedPublicLinks,
         publicLinkBody: () => publicLinkBody,
         publicLinkUpdateBodies,
-        home, homeId, stored: () => stored!, setAccess: (value: typeof access) => { access = value; },
+        home, homeId, stored: () => stored!, setAccess: (value: ArtifactCallerAccessV1) => { access = value; },
         setUnavailableReadStatus: (value: 409 | 503) => { unavailableReadStatus = value; },
         setGrantStatus: (value: number) => { grantStatus = value; }, setCensusCallerEnvelope: (value: string) => { censusCallerEnvelope = value; },
         failEnvelopePublications: (count: number) => { envelopeFailures = count; },
@@ -308,17 +313,19 @@ describe('UI mounted and retained Artifact package custody', () => {
         const packages = await Promise.all([2, 3].map(async version => {
             const bytes = Uint8Array.of(version, 28, 255);
             const blobId = `f3d86e48-5552-4b66-af88-709c083bd13${version}`;
-            const body = { blobId, mime: 'application/octet-stream', sizeBytes: bytes.length, sha256: hashArtifactBinaryContent(bytes) };
+            const body = { blobId, mime: 'image/png', sizeBytes: bytes.length, sha256: hashArtifactBinaryContent(bytes) };
             const storedBody = codec ? await codec.encryptBody({ body }) : encodePlainArtifactStoredContent({ body });
             return { blobId, bytes, body: storedBody, content: await sealArtifactBinaryContent(bytes, mode, codec) };
         }));
         const [selected, head] = packages;
-        const artifact: Artifact = { id: artifactId, ownerAccountId: 'owner', access: 'view', encryptionMode: mode,
+        const headArtifact: Artifact = { id: artifactId, ownerAccountId: 'owner', access: 'view', encryptionMode: mode,
             publicAudience: 'none', dataEncryptionKey,
             header: codec ? await codec.encryptHeader(header) : encodePlainArtifactStoredContent(header),
             body: head.body, bodyVersion: 3, headerVersion: 3, seq: 3, createdAt: 1, updatedAt: 3 };
         const requests: string[] = [];
         let grant = true;
+        let artifact = headArtifact;
+        let revisionRetained = true;
         setRuntimeFetch(async (url, init) => {
             const target = new URL(String(url));
             if (target.pathname === '/health' || target.pathname === '/v1/auth/ping') return Response.json({});
@@ -337,10 +344,11 @@ describe('UI mounted and retained Artifact package custody', () => {
                     } };
                 });
             if (target.pathname === pathname) return Response.json(artifact);
-            if (target.pathname === `${pathname}/revisions/2`) return Response.json({
+            if (target.pathname === `${pathname}/revisions/2`) return revisionRetained ? Response.json({
                 body: selected.body, bodyVersion: 2, createdAt: 2, sizeBytes: decodeBase64(selected.body).length,
-            });
+            }) : Response.json({ error: 'Artifact not found' }, { status: 404 });
             if (target.pathname === `${pathname}/revisions/1`) return Response.json({ error: 'Artifact not found' }, { status: 404 });
+            if (target.pathname === `${pathname}/revisions/4`) return Response.json({ error: 'Not found', method: 'GET' }, { status: 404 });
             for (const candidate of packages) {
                 if (target.pathname === `${pathname}/blobs/${candidate.blobId}`) {
                     return grant ? Response.json({ blobId: candidate.blobId, content: candidate.content })
@@ -403,6 +411,45 @@ describe('UI mounted and retained Artifact package custody', () => {
                     `${pathname}/revisions/2`, `${pathname}/blobs/${selected.blobId}`,
                 ]);
             } finally { revisionAccount.dispose(); }
+            requests.length = 0;
+            const scope = { serverId: home.id, accountId: 'recipient' };
+            const reference = InteractionTransientQuestionArtifactReferenceV1Schema.parse({
+                artifactId, bodyVersion: 2, description: 'The saved attachment',
+            });
+            artifact = { ...headArtifact, body: selected.body, bodyVersion: 2, updatedAt: 2 };
+            const openReference = () => readArtifactViewThroughAction(reference.artifactId, scope, get.signal,
+                { bodyVersion: reference.bodyVersion });
+            await expect(openReference()).resolves.toMatchObject({ artifact: { bodyVersion: 2 }, binaryBytes: selected.bytes });
+
+            artifact = headArtifact;
+            requests.length = 0;
+            const view = await openReference();
+            expect(view).toMatchObject({ artifact: { bodyVersion: 2, body: { blobId: selected.blobId } },
+                latest: { headerVersion: 3, bodyVersion: 3, body: { blobId: head.blobId } }, savedAt: 2, binaryBytes: selected.bytes });
+            expect(requests).toEqual([
+                pathname, `${pathname}/revisions/2`, `${pathname}/blobs/${selected.blobId}`,
+            ]);
+            const [{ useQuestionArtifactImage }, { renderHook }] = await Promise.all([
+                import('@/components/tools/renderers/workflow/useQuestionArtifactImage'),
+                import('@/dev/testkit/hooks/renderHook'),
+            ]);
+            const firstImage = await renderHook(() => useQuestionArtifactImage(home.id, reference));
+            try {
+                await vi.waitFor(() => expect(firstImage.getCurrent()).toMatchObject({ phase: 'ready' }));
+            } finally { await firstImage.unmount(); }
+            revisionRetained = false;
+            const reopenedImage = await renderHook(() => useQuestionArtifactImage(home.id, reference));
+            try {
+                await vi.waitFor(() => expect(reopenedImage.getCurrent()).toMatchObject({ phase: 'unavailable' }));
+            } finally { await reopenedImage.unmount(); }
+            requests.length = 0;
+            await expect(openReference()).rejects.toMatchObject({ code: 'artifact_revision_unavailable' });
+            expect(requests).toEqual([pathname, `${pathname}/revisions/2`]);
+
+            requests.length = 0;
+            await expect(readArtifactViewThroughAction(artifactId, scope, get.signal, { bodyVersion: 4 }))
+                .rejects.toMatchObject({ code: 'artifact_revision_unavailable' });
+            expect(requests).toEqual([pathname, `${pathname}/revisions/4`]);
         } finally {
             mount.dispose();
             account.dispose();
@@ -623,11 +670,17 @@ describe('UI Artifact sharing Action front door', () => {
             const homeId = buildHomeHubArtifactIdV1('owner');
             const definition: WidgetDefinitionV1 = { v: 1, id: 'authored', name: 'Authored',
                 sizeDeclaration: { sizes: ['wide'], defaultSize: 'wide' },
-                body: { kind: 'declarative', document: { version: 1, root: { kind: 'text', text: 'Hello' } } },
+                body: { kind: 'html', source: { v: 1, entrypoint: 'index.html',
+                    files: { 'index.html': { mime: 'text/html', contentBase64: 'PGgxPkhlbGxvPC9oMT4=' } } } },
                 inputs: { fields: [] }, inputSchema: { type: 'object', additionalProperties: false },
                 provenance: { source: { kind: 'authored' } } };
             const instance = { v: 1 as const, id: 'copy', definition: { kind: 'artifact' as const, artifactId: definition.id }, bindings: {} };
-            const layout = { v: 1, order: [instance.id], hidden: [], items: [{ kind: 'widget', instance, size: 'medium', frameStyle: 'plain' }] };
+            const duplicate = { ...instance, id: 'copy-again' };
+            const layout = { v: 1, order: [instance.id, duplicate.id], hidden: [], items: [
+                { kind: 'widget', instance, size: 'medium', frameStyle: 'plain' },
+                { kind: 'widget', instance: duplicate, size: 'medium', frameStyle: 'plain' },
+            ] };
+            const headerIds: string[] = [];
             const row = (id: string, header: Readonly<Record<string, unknown>>, body?: string) => ({ id,
                 header: encodePlainArtifactStoredContent(header), ...(body ? { body: encodePlainArtifactStoredContent({ body }) } : {}),
                 dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain',
@@ -637,6 +690,15 @@ describe('UI Artifact sharing Action front door', () => {
             let mixedInstalledPlacement = false;
             setRuntimeFetch(async (url, init) => {
                 const target = new URL(String(url));
+                if (target.pathname === '/v1/artifacts/read' && init?.method === 'POST') {
+                    const input = JSON.parse(String(init.body));
+                    expect(input.projection).toBe('headers');
+                    return createArtifactReadBatchHttpResponse(input, id => {
+                        headerIds.push(id);
+                        expect(id).toBe(definition.id);
+                        return { artifactId: id, ok: true, artifact: row(id, buildWidgetDefinitionArtifactHeaderV1(definition)) };
+                    });
+                }
                 expect(init?.method ?? 'GET').toBe('GET');
                 requests.push(target.pathname);
                 if (target.pathname === '/health' || target.pathname === '/v1/auth/ping') return Response.json({});
@@ -656,14 +718,25 @@ describe('UI Artifact sharing Action front door', () => {
             });
             const result = await f.executor.execute('home.hub.layout.get', {}, f.context);
             expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: {
-                layout, sections: expect.arrayContaining([expect.objectContaining({ id: instance.id, size: 'wide', frameStyle: 'plain' })]),
+                layout, sections: expect.arrayContaining([instance, duplicate].map(copy =>
+                    expect.objectContaining({ id: copy.id, size: 'wide', frameStyle: 'plain' }))),
             } });
-            expect(new Set(requests.filter(path => path.startsWith('/v1/artifacts/'))))
-                .toEqual(new Set([`/v1/artifacts/${homeId}`, '/v1/artifacts/authored', '/v1/artifacts/authored/access/grants']));
+            expect({ headerIds, bodyReads: requests.filter(path => path === '/v1/artifacts/authored') })
+                .toEqual({ headerIds: [definition.id], bodyReads: [] });
             expect(requests).not.toContain('/v1/artifacts');
             mixedInstalledPlacement = true;
-            expect(await f.executor.execute('home.hub.layout.get', {}, f.context))
-                .toEqual({ ok: false, errorCode: 'widget_catalog_unavailable', error: 'widget_catalog_unavailable', requestId: expect.any(String) });
+            const installed = { v: 1, id: 'installed-copy',
+                definition: { kind: 'installed', surface: { pluginId: 'acme.tools', localId: 'glance' } }, bindings: {} };
+            const mixed = await f.executor.execute('home.hub.layout.get', {}, f.context);
+            expect(mixed).toMatchObject({ ok: true, result: {
+                layout: { ...layout, items: [...layout.items, { kind: 'widget', instance: installed }] },
+                sections: expect.arrayContaining([
+                    ...[instance, duplicate].map(copy => expect.objectContaining({ id: copy.id, size: 'wide', frameStyle: 'plain' })),
+                    expect.objectContaining({ id: installed.id, instance: installed, size: 'medium' }),
+                ]),
+            } });
+            expect({ headerIds, bodyReads: requests.filter(path => path === '/v1/artifacts/authored') })
+                .toEqual({ headerIds: [definition.id, definition.id], bodyReads: [] });
         } finally { f.account.dispose(); }
     });
     it.each(['widget-area-layout.v1', 'home-hub-layout.v1'])('refuses public publication of %s before transport', async kind => {
@@ -785,7 +858,7 @@ describe('UI Artifact sharing Action front door', () => {
         } finally { f.account.dispose(); }
     });
 
-    it('allows grantee roster reads but refuses non-owner mutations before grant transport', async () => {
+    it('allows grantee roster reads and preserves the Home refusal to remove access', async () => {
         const f = await fixture('plain');
         try {
             f.setAccess('edit');
@@ -796,7 +869,8 @@ describe('UI Artifact sharing Action front door', () => {
                 await expect(f.executor.execute(action, { artifactId: 'document', principal, ...(action.endsWith('.set') ? { accessLevel: 'view' } : {}) }, f.context))
                     .resolves.toMatchObject({ ok: false, error: 'artifact_access_forbidden' });
             }
-            expect(f.requests.filter((path) => /^(PUT|DELETE) .*\/access\/grants$/.test(path))).toEqual([]);
+            expect(f.requests.filter((path) => /^(PUT|DELETE) .*\/access\/grants$/.test(path)))
+                .toEqual(['DELETE /v1/artifacts/document/access/grants']);
         } finally { f.account.dispose(); }
     });
 
@@ -860,10 +934,16 @@ describe('UI Artifact sharing Action front door', () => {
         try {
             f.makeMutationUnreadable();
             // The grant is committed, but the recipient has no key and can't open the item.
+            const principal = { kind: 'account', accountId: 'recipient' } as const;
             await expect(f.executor.execute('artifact.access.grants.set', {
-                artifactId: 'document', principal: { kind: 'account', accountId: 'recipient' }, accessLevel: 'view',
+                artifactId: 'document', principal, accessLevel: 'view',
             }, f.context)).resolves.toMatchObject({ ok: false, errorCode: 'artifact_encryption_material_unavailable' });
             expect(f.envelopes).toEqual([]);
+            f.setAccess('admin');
+            await expect(f.executor.execute('artifact.access.grants.list', { artifactId: 'document' }, f.context))
+                .resolves.toMatchObject({ ok: true, result: { access: 'admin', grants: [{ principal }] } });
+            await expect(f.executor.execute('artifact.access.grants.remove', { artifactId: 'document', principal }, f.context))
+                .resolves.toMatchObject({ ok: true, result: { changed: true, grants: [] } });
         } finally { f.account.dispose(); }
     });
 

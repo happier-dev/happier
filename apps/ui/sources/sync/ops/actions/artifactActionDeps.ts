@@ -1,10 +1,12 @@
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, readDesignPreviewFrozenV1, readDesignPreviewPhotoDeliveryV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { projectConfirmedActionHttpRefusal, readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
-import { ArtifactActionInputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1, ArtifactDocumentV1Schema, projectArtifactHeaderV1, type ArtifactActionInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
-import { ARTIFACT_UPDATE_ACTION_ID_V1, isCloudDesignPreviewOwnerActionIdV1, type CloudDesignPreviewOwnerActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
-import { artifactSavedByFromActionContextV1, artifactWriteAuthorityCeilingFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { ArtifactActionInputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1, ArtifactDocumentV1Schema, projectArtifactDocumentV1, projectArtifactHeaderV1, type ArtifactActionInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { isCloudDesignPreviewOwnerActionIdV1, type CloudDesignPreviewOwnerActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { artifactSavedByFromActionContextV1, artifactWriteAttributionFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { readArtifactReturnedV1, type ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { isAddressedArtifactReadAllowedV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { createArtifactPublicLinkActionsV1, createArtifactPublicLinkOwnerReviewActionsV1, createArtifactSignedInLinkJoinActionV1, updateArtifactPublicReviewSettingsV1,
     type ArtifactPublicLinkIssuedV1, type ArtifactSignedInLinkOpenedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
@@ -17,6 +19,7 @@ import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifact
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { ArtifactQuotaExceededError } from '@/sync/api/artifacts/apiArtifacts';
+import { readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { HappyError } from '@/utils/errors/errors';
 import { artifactContentUnavailable, readLockedArtifact, type LazyActionAccountContext } from './actionAccountContext';
 import { projectArtifactOwnerFacts } from '@/sync/domains/artifacts/artifactOwnerAccess';
@@ -34,10 +37,11 @@ import { prepareAccountRoleArtifactDeletionV1 } from '@happier-dev/protocol/prom
 import { DOC_EDIT_PROPOSAL_HTTP_PATHS_V1, DocEditAcceptHostInputV1Schema, DocEditAcceptTransportInputV1Schema,
     DocEditDeclineTransportInputV1Schema, DocEditDecisionResultV1Schema } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { ArtifactBodyEnvelopeV1StoredSchema, createArtifactBodyEnvelopeV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { openSealedArtifactHeader } from '@/sync/domains/artifacts/artifactSealedHeader';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
 import { readArtifactWorkspaceSourceSessionId } from './artifactWorkspaceSource';
+import { readUiActionSessionOrigin } from './prepareActionExecutionOriginContext';
 import { storage } from '@/sync/domains/state/storage';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { readMachineInventoryRowReadiness } from '@/sync/domains/machines/resolveServerScopedMachines';
@@ -47,7 +51,7 @@ import { createArtifactPublicLinkRequest } from '@/sync/api/artifacts/artifactPu
 import { resolvePreferredShareableServerUrl } from '@/sync/domains/server/url/shareableServerUrl';
 import type { HostedWebArtifactBinary } from '@/sync/api/plugins/data/hostedWebArtifactBinary';
 import { prepareScheduledMediaKeyHandoff } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
-import { retainSignedInArtifactBinaryRead, type ArtifactBinaryReadContinuation } from '@/sync/engine/artifacts/syncArtifacts';
+import { retainSignedInArtifactBinaryRead, type ArtifactBinaryReadContinuation, type ArtifactViewRevision } from '@/sync/engine/artifacts/syncArtifacts';
 import { createDiscussionStoredContentCodec, openDiscussionContentInAccountContext } from '@/sync/api/discussions/discussionActions';
 import { cloudDesignPreviewFailure } from '@/sync/api/accountDirectory/accountServiceDesignPreviewPublicationClient';
 import { openDesignCloudPreviewDestination, publishFrozenDesignToCloud, readFrozenDesignForCloud, updateFrozenDesignOnCloud } from '@/sync/api/accountDirectory/designCloudPreviewPublicLink';
@@ -59,7 +63,8 @@ import { AccountEncryptionMaterialUnavailableError } from '@/sync/encryption/acc
 /** Native view custody stays local to the caller of this exact Artifact Action. */
 export type ArtifactViewCapture = Readonly<{
     artifactId: string;
-    capture: (artifact: DecryptedArtifact | null) => void;
+    revision?: Readonly<{ bodyVersion: number }>;
+    capture: (artifact: DecryptedArtifact | null, revision?: ArtifactViewRevision) => void;
 }>;
 
 export type ArtifactSignedInLinkOpenSink = (opened: ArtifactSignedInLinkOpenedV1,
@@ -86,10 +91,10 @@ async function executeCloudArtifactPublicLink(params: Readonly<{
     account.assertCurrent();
     const client = await openDesignCloudPreviewDestination(destination, requester, signal);
     account.assertCurrent();
-    function checkPublication(publication: CloudDesignPreviewPublicationV1) {
+    function checkPublication(publication: CloudDesignPreviewPublicationV1, additionalArtifactIds?: ReadonlySet<string>) {
         account.assertCurrent();
         const { publicShare } = publication;
-        if (publicShare.subject.kind !== 'artifact' || publicShare.subject.id !== artifactId
+        if (publicShare.subject.kind !== 'artifact' || (publicShare.subject.id !== artifactId && !additionalArtifactIds?.has(publicShare.subject.id))
             || publicShare.audience !== undefined) throw cloudDesignPreviewFailure('public_share_subject_mismatch');
         return publication;
     }
@@ -106,7 +111,6 @@ async function executeCloudArtifactPublicLink(params: Readonly<{
     }
     if (actionId === 'artifact.public_link.update') {
         const input = ArtifactActionInputSchemasV1[actionId].parse(params.input);
-        if ('convertLegacyWorkflow' in input) throw cloudDesignPreviewFailure('invalid_parameters');
         if ('refreshContent' in input) {
             const source = await readFrozenDesignForCloud(account, input.artifactId, signal);
             const { publicShare, bodyVersion } = await updateFrozenDesignOnCloud({ client, artifactId: input.artifactId,
@@ -132,10 +136,23 @@ async function executeCloudArtifactPublicLink(params: Readonly<{
         return { artifactId, shareId, revoked: true };
     }
     if (actionId === 'artifact.public_link.list') {
-        const publication = await readPublication();
+        const { additionalPreviewArtifactIds, preferredPreviewArtifactId } = ArtifactActionInputSchemasV1[actionId].parse(params.input);
+        let publications: CloudDesignPreviewPublicationV1[];
+        if (additionalPreviewArtifactIds) {
+            const allowedPreviewIds = new Set(additionalPreviewArtifactIds);
+            publications = (await client.readBatch(artifactId, additionalPreviewArtifactIds, signal))
+                .map(row => checkPublication(row, allowedPreviewIds));
+        } else {
+            const single = await readPublication();
+            publications = single ? [single] : [];
+        }
+        account.assertCurrent();
+        const publication = publications.find(row => row.publicShare.subject.id === preferredPreviewArtifactId) ?? publications[0];
         if (!publication) return { publicShares: [] };
         const { publicShare, header } = publication;
-        const result = { publicShares: [publicShare], publishedVersion: { kind: 'cloud' as const, bodyVersion: publication.bodyVersion } };
+        const result = { publicShares: publications.map(row => row.publicShare),
+            ...(additionalPreviewArtifactIds ? { selectedShareId: publicShare.id } : {}),
+            publishedVersion: { kind: 'cloud' as const, bodyVersion: publication.bodyVersion } };
         if (!header) return result;
         const key = await client.openDataKey(publication.dataEncryptionKey, 'artifact', signal);
         if (!key) return result;
@@ -183,6 +200,25 @@ async function executeCloudArtifactPublicLink(params: Readonly<{
     }
 }
 
+type ArtifactCreateInput = ArtifactActionInputV1<'artifact.create'>;
+
+function buildVisualSnapshotArtifactHeader(
+    header: ArtifactCreateInput['header'],
+    snapshot: NonNullable<Extract<ArtifactCreateInput, { body: string }>['visualSnapshot']>,
+    personAccountId: string,
+    projectKey?: string | null,
+) {
+    const { projectKey: _claimedProject, ...metadata } = header;
+    const returned: ArtifactReturnedV1 = {
+        v: 1,
+        at: snapshot.at,
+        by: { kind: 'account', id: personAccountId, sessionId: snapshot.sessionId },
+        source: { itemId: snapshot.itemId, revision: snapshot.revision },
+    };
+    return { ...metadata, ...(projectKey ? { projectKey } : {}), returned,
+        visualSnapshot: { unavailablePlaces: snapshot.unavailablePlaces } };
+}
+
 /** Artifact-backed Actions use the captured Account transport and canonical sync codecs. */
 export function createUiArtifactAction(account: LazyActionAccountContext, options?: Readonly<{
     onPublicLinkIssued?: (link: ArtifactPublicLinkIssuedV1) => void | Promise<void>;
@@ -212,7 +248,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
      * protocol's one bundle owner. A link, an unlisted entry or a truncated listing is refused, never skipped.
      */
     const readWorkspaceFile = async (context: ActionExecutorContext, path: string, signal?: AbortSignal,
-        workspace?: ArtifactActionInputV1<'artifact.publish_from_file'>['workspace'], entrypoint?: string) => {
+        workspace?: ArtifactActionInputV1<'artifact.publish_from_file'>['workspace'], entrypoint?: string, openedBytes?: Uint8Array) => {
         account.assertCurrent();
         const sessionId = workspace ? null : readArtifactWorkspaceSourceSessionId(context);
         if ((!workspace && !sessionId) || context.runtimeAccountId !== account.accountId
@@ -230,7 +266,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
         if (!target) throw Object.assign(new Error('artifact_source_unavailable'), { code: 'artifact_source_unavailable' });
         const absolutePath = resolveMachineAbsolutePath({ rootPath: target.basePath, agentRootPath: target.agentBasePath,
             requestPath: path, pathKind: 'workspace_entry' });
-        const relativePath = resolvePathRelativeToRoot({ root: target.basePath, path: absolutePath });
+        const relativePath = resolvePathRelativeToRoot({ root: target.basePath, path: absolutePath, preservePathSpelling: true });
         if (relativePath === null || !isSafeWorkspaceRelativePath(relativePath))
             throw Object.assign(new Error('artifact_source_forbidden'), { code: 'artifact_source_forbidden' });
         if (entrypoint !== undefined && !isArtifactHtmlBundleEntrypointV1(entrypoint)) throw forbidden();
@@ -276,7 +312,10 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
         };
         try {
             const folder = entrypoint === undefined ? null : await readFolder();
-            const acquired = folder ?? await download(relativePath);
+            cancellation.signal.throwIfAborted();
+            const acquired = folder ?? (openedBytes
+                ? { bytes: openedBytes, name: relativePath.split('/').at(-1) ?? relativePath }
+                : await download(relativePath));
             const current = resolveTarget();
             if (!current || current.machineId !== target.machineId || current.basePath !== target.basePath)
                 throw Object.assign(new Error('artifact_source_unavailable'), { code: 'artifact_source_unavailable' });
@@ -334,11 +373,6 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
         resolveOwnerSealRecipient: signal => readAccountResourceSealRecipient({ request: account.request,
             homeId: account.serverIdentityId, accountId: account.accountId, signal, assertCurrent: () => account.assertCurrent(),
             readLocalXWingPublicKey: async () => await (await account.resolveAccountEncryption(signal)).encryption?.readOwnAccountXWingPublicKey() }),
-        resolveOwnerContentPublicKey: async signal => {
-            const { encryption } = await account.resolveAccountEncryption(signal);
-            account.assertCurrent();
-            return encryption?.contentDataKey ?? null;
-        },
         resolveReviewLinkMaterial,
         rememberIssuedPublicLink: reviewLinkMaterial.remember,
         onPublicLinkIssued: async link => { await options?.onPublicLinkIssued?.(link); },
@@ -395,7 +429,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
         } : null;
     const execute = async (
         invocation: Parameters<NonNullable<ActionExecutorDeps['artifactAction']>>[0],
-        admittedUpdateTarget?: DecryptedArtifact,
+        openedArtifact?: DecryptedArtifact,
     ): Promise<unknown> => {
         const { actionId, input, context, signal } = invocation;
         try {
@@ -418,12 +452,12 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                     return result;
                 }
             }
-            const savedBy = artifactSavedByFromActionContextV1({ ...context, runtimeAccountId: account.accountId });
+            const attributionContext = { ...context, runtimeAccountId: account.accountId };
             switch (actionId) {
                 case 'artifact.export': {
                     const args = ArtifactActionInputSchemasV1[actionId].parse(input);
                     if ('destination' in args) {
-                        return await exportArtifactToClient(account, args, signal);
+                        return await exportArtifactToClient(account, args, signal, openedArtifact);
                     }
                     if (!('portable' in args)) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:artifact.export' };
                     const portable = args.portable;
@@ -447,8 +481,10 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                         if (!resource) return { ok: false, errorCode: 'not_found', error: 'not_found' };
                         if (resource.encryptionMode === 'e2ee' && !resource.dataKey)
                             return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' };
-                        const encodedBody = resource.encryptionMode === 'plain' ? encodePlainArtifactStoredContent({ body: preparation.body })
-                            : await new ArtifactEncryption(resource.dataKey!).encryptBody({ body: preparation.body });
+                        const envelope = createArtifactBodyEnvelopeV1(preparation.body, resource.owner,
+                            artifactSavedByFromActionContextV1(attributionContext));
+                        const encodedBody = resource.encryptionMode === 'plain' ? encodePlainArtifactStoredContent(envelope)
+                            : await new ArtifactEncryption(resource.dataKey!).encryptBody(envelope);
                         body = DocEditAcceptTransportInputV1Schema.parse({ ...acceptInput, preparation: { ...preparation, body: encodedBody } });
                     }
                     account.assertCurrent();
@@ -488,7 +524,22 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                     } else {
                         body = 'uploadPath' in args ? await readUpload(context, args, signal) : args.body;
                     }
-                    return await createDocument({ artifactId: args.artifactId, owner: args.owner, header: args.header, body, savedBy, signal });
+                    const { savedBy } = artifactWriteAttributionFromActionContextV1(attributionContext, true);
+                    let header = args.header;
+                    if ('visualSnapshot' in args && args.visualSnapshot) {
+                        const requester = (context as ActionExecutorContext & AdmittedAccountActionRequester)[admittedAccountActionRequester];
+                        const origin = context.approvedActionReplay?.origin;
+                        const sessionId = origin?.sessionId ?? readArtifactWorkspaceSourceSessionId(context);
+                        const personAccountId = origin?.accountId ?? requester?.accountId;
+                        if (!personAccountId || savedBy?.kind !== 'person' || !sessionId || args.visualSnapshot.sessionId !== sessionId) {
+                            throw forbidden();
+                        }
+                        const { projectKey } = readUiActionSessionOrigin(account.serverId, sessionId);
+                        header = buildVisualSnapshotArtifactHeader(header, args.visualSnapshot, personAccountId, projectKey);
+                    } else if (readArtifactReturnedV1(header)?.by.kind === 'account') {
+                        throw forbidden();
+                    }
+                    return await createDocument({ artifactId: args.artifactId, owner: args.owner, header, body, checks: args.checks, savedBy, signal });
                 }
                 case 'artifact.get': {
                     const args = ArtifactActionInputSchemasV1[actionId].parse(input);
@@ -501,15 +552,21 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                         throw Object.assign(new Error('artifact_revision_unavailable'), { code: 'artifact_revision_unavailable' });
                     }
                     const readOnly = 'readOnly' in invocation && invocation.readOnly === true;
-                    const view = options?.artifactView?.artifactId === args.artifactId ? options.artifactView : undefined;
+                    const requestedView = options?.artifactView;
+                    // A hosted pinned read can select its own header and use scoped binary custody.
+                    const view = requestedView?.artifactId === args.artifactId && args.revision?.headerVersion === undefined
+                        && requestedView.revision?.bodyVersion === args.revision?.bodyVersion ? requestedView : undefined;
                     const capture = options?.hostedArtifactBinary?.captureFor({ ...context, signal }, args);
                     const opened = context.artifactBinaryTransfer?.opened;
+                    let viewRevision: ArtifactViewRevision | undefined;
                     const artifact = await (args.revision || readOnly || view || capture || opened ? account.readArtifact : account.fetchArtifact)(args.artifactId, { signal,
                         projectSourceId: args.projectSourceId, revision: args.revision,
+                        ...(view?.revision ? { captureRevision: (revision: ArtifactViewRevision) => { viewRevision = revision; } } : {}),
                         ...(readOnly || args.revision ? { prepareRecipientKeys: false } : {}) });
-                    if (!args.revision) view?.capture(artifact);
+                    view?.capture(artifact, viewRevision);
                     if (!artifact) {
                         capture?.(null);
+                        if (args.revision) throw Object.assign(new Error('not_found'), { code: 'not_found' });
                         return { artifact: null };
                     }
                     if (artifact.isDecrypted === false && artifact.bodyVersion !== undefined && artifact.access !== undefined) {
@@ -520,13 +577,13 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                     }
                     if (!artifact.isDecrypted) throw artifactContentUnavailable(artifact);
                     if (!artifact.rawHeader || artifact.bodyVersion === undefined) throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
-                    const document = ArtifactDocumentV1Schema.parse({ artifactId: artifact.id, header: artifact.rawHeader, body: artifact.body,
+                    const document = projectArtifactDocumentV1({ artifactId: artifact.id, header: artifact.rawHeader, body: artifact.body,
                         storageMode: artifact.storageMode,
                         provenance: artifact.provenance,
                         ...projectArtifactOwnerFacts(artifact), access: artifact.access, seq: artifact.seq,
                         publicAudience: artifact.publicAudience,
                         createdAt: artifact.createdAt, updatedAt: artifact.updatedAt,
-                        revision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion } });
+                        revision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion } }, artifact.bodySavedBy);
                     if (handoff) {
                         const resource = await account.readArtifactPublicLinkResource(args.artifactId, signal, { prepareRecipientKeys: false });
                         if (!resource) throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
@@ -542,8 +599,9 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                         capture?.(artifact, read);
                         if (opened && read) opened(document.artifactId, await account.readCapturedArtifactBinary(read, signal));
                     }
-                    invocation.retainArtifactUpdate?.(updateInput =>
-                        execute({ actionId: ARTIFACT_UPDATE_ACTION_ID_V1, input: updateInput, context, signal }, artifact));
+                    const continuation = invocation.artifactContinuation;
+                    continuation?.retain(input =>
+                        execute({ actionId: continuation.actionId, input, context, signal }, artifact));
                     return { artifact: document };
                 }
                 case 'artifact.list': {
@@ -559,8 +617,10 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                             return [projectArtifactHeaderV1({ ...artifact, artifactId: artifact.id, header: artifact.rawHeader }, { includeBodyVersion: true })];
                         }) };
                     }
+                    // A search or a Project filter reads the private header, so a locked row would drop out of it unseen.
+                    const showsLockedRows = args.search === undefined && args.projectKey === undefined;
                     const page = await listArtifactHeadersV1({ options: artifactActionListSelectionV1({ ...args, signal }),
-                        readPage: (options) => account.listArtifacts({ ...options, includeStoredSize: true }), encodeCursor: account.encodeArtifactListCursor });
+                        readPage: (options) => account.listArtifacts({ ...options, includeStoredSize: true }, { showsLockedRows }), encodeCursor: account.encodeArtifactListCursor });
                     // Native document lists also carry retained body metadata. The ordinary
                     // Action publishes only its existing strict header projection.
                     // A locked row's kind is a fact the Home serves beside it; its name and contents stay hidden.
@@ -578,20 +638,24 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                     const args = ArtifactActionInputSchemasV1[actionId].parse(input);
                     let body: Parameters<LazyActionAccountContext['updateArtifactDocument']>[0]['body'];
                     let staged: ReturnType<HostedWebArtifactBinary['consume']> | undefined;
+                    let onBinaryCommitted: Parameters<LazyActionAccountContext['updateArtifactDocument']>[0]['onBinaryCommitted'];
                     if ('uploadHandle' in args) {
                         const local = context.artifactBinaryTransfer?.consume?.(args);
+                        onBinaryCommitted = local?.committed;
                         staged = local ? undefined : options?.hostedArtifactBinary?.consume(args.uploadHandle, args, { ...context, signal });
                         const binary = local ?? staged;
-                        if (!binary) return { ok: false, errorCode: 'artifact_blob_stage_unavailable', error: 'artifact_blob_stage_unavailable' };
+                        if (!binary) return { ok: false, errorCode: 'artifact_blob_stage_unavailable', error: 'artifact_blob_stage_unavailable', effectAttempted: false };
                         body = { bytes: binary.bytes, mime: binary.mime };
                     } else {
                         body = 'uploadPath' in args ? await readUpload(context, args, signal) : 'body' in args ? args.body : undefined;
                     }
+                    const { savedBy, authorityCeiling } = artifactWriteAttributionFromActionContextV1(attributionContext, body !== undefined);
                     const result = await account.updateArtifactDocument({
-                        artifactId: args.artifactId, expectedRevision: args.expectedRevision, header: args.header, body, savedBy, signal,
+                        artifactId: args.artifactId, expectedRevision: args.expectedRevision, header: args.header, body, checks: args.checks, savedBy, signal,
+                        restoredFromBodyVersion: 'restoredFromBodyVersion' in args ? args.restoredFromBodyVersion : undefined,
                         ...(crewMutation ? { crewMutation } : {}),
-                        authorityCeiling: artifactWriteAuthorityCeilingFromActionContextV1(context),
-                    }, admittedUpdateTarget);
+                        authorityCeiling, onBinaryCommitted,
+                    }, openedArtifact);
                     if (result.ok) staged?.committed(result.revision);
                     return result.ok ? { artifactId: args.artifactId, revision: result.revision } : result;
                 }
@@ -627,9 +691,12 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                 }
                 case 'artifact.publish_from_file': {
                     const args = ArtifactActionInputSchemasV1[actionId].parse(input);
-                    const source = await readWorkspaceFile(context, args.path, signal, args.workspace, args.entrypoint);
+                    const openedBytes = args.expectedSha256 && args.entrypoint === undefined && context.surface === 'ui'
+                        && context.authority === 'present_user' && context.actionCaller?.kind === 'host'
+                        ? context.artifactBinaryTransfer?.readOpenedWorkspaceFile?.() : undefined;
+                    const source = await readWorkspaceFile(context, args.path, signal, args.workspace, args.entrypoint, openedBytes);
                     const content = prepareArtifactWorkspaceFileV1({ ...source, input: args });
-                    return await createDocument({ header: content.header, body: content.binary ?? content.body, source: content.source, savedBy, signal });
+                    return await createDocument({ header: content.header, body: content.binary ?? content.body, source: content.source, checks: args.checks, savedBy: artifactSavedByFromActionContextV1(attributionContext), signal });
                 }
                 case 'artifact.public_link.comments.list':
                 case 'artifact.public_link.comments.set_hidden':
@@ -654,10 +721,10 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                 }
                 case 'artifact.revisions.list': {
                     const args = ArtifactActionInputSchemasV1[actionId].parse(input);
-                    return await account.listArtifactRevisions(args, signal, context.artifactBinaryTransfer?.retained);
+                    return await account.listArtifactRevisions(args, signal, context.artifactBinaryTransfer?.retained, context.deliverArtifactRevisionHead);
                 }
                 case 'artifact.revisions.restore':
-                    return await account.restoreArtifactRevision(ArtifactActionInputSchemasV1[actionId].parse(input), signal, savedBy);
+                    return await account.restoreArtifactRevision(ArtifactActionInputSchemasV1[actionId].parse(input), signal, artifactSavedByFromActionContextV1(attributionContext));
                 case 'artifact.revisions.trim':
                     return await account.trimArtifactRevisions(ArtifactActionInputSchemasV1[actionId].parse(input).artifactId, signal);
                 case STORAGE_INVENTORY_READ_ACTION_ID_V1:
@@ -674,7 +741,9 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                 }, 413);
             }
             const code = error instanceof HappyError && error.status === 404 ? 'not_found'
-                : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'action_failed';
+                : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code
+                    // A read sent nothing that could have taken effect: a lost connection is told as such, as admission tells it.
+                    : (getActionSpec(actionId).sideEffectClass === 'read' ? readServerUnreachableFetchCode(error) : null) ?? 'action_failed';
             return readActionFailureEnvelope({ ...(error && typeof error === 'object' ? error : {}),
                 ok: false, errorCode: code, error: error instanceof Error && !readLockedArtifact(error) ? error.message : code,
                 ...(code === 'artifact_content_unavailable' && error instanceof HappyError && error.status !== undefined

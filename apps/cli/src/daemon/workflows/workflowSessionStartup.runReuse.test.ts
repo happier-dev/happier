@@ -37,7 +37,7 @@ import * as cliActionExecutorHarness from '@/session/actions/createCliActionExec
 import * as cliActionDeps from '@/session/actions/createCliActionDeps';
 import * as accountSettingsBootstrap from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import * as serverFeaturesClient from '@/features/serverFeaturesClient';
-import * as invocationRecoveryObserver from './invocationRecoveryObserver';
+import * as authorizedSession from './authorizedSession';
 import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture, createEncryptedSessionContentFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -327,7 +327,7 @@ describe('a Run step started with an API token', () => {
   const plainCredentials: persistence.StoredCredentials = { token: makeToken('person-1'), encryption: null, credentialProvenance: 'stored_session' };
   const limited = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['workflow.run.start', 'session.spawn_new'] }, approve: false };
 
-  async function startStep(options: Readonly<{ grant?: unknown; custodianAccountId?: string; encrypted?: boolean; home: () => unknown }>) {
+  async function startStep(options: Readonly<{ grant?: unknown; custodianAccountId?: string; encrypted?: boolean; home: () => unknown; cleanupOnFailure?: () => Promise<void> }>) {
     // An encrypted Account's own computer holds its keys. This one has saved nothing yet.
     const credentials: persistence.StoredCredentials = options.encrypted
       ? { ...plainCredentials, encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) } } : plainCredentials;
@@ -364,7 +364,7 @@ describe('a Run step started with an API token', () => {
       target: { kind: 'machine', machineId: 'machine-1' }, admittedMachineRole: 'manage' } });
     const create = createAdmittedFreshWorkflowSessionConversation({ credentials, serverId: 'server-1', machineId: 'machine-1',
       workDepth: 0, originRunId: 'token-run', machineAdmissionTransport: async () => ({ status: 'accepted', localId: 'unused' }) },
-    { installationId: machine.installationId, privateKey: Buffer.from(tweetnacl.sign.keyPair().secretKey).toString('base64url') });
+    { installationId: machine.installationId, privateKey: Buffer.from(tweetnacl.sign.keyPair().secretKey).toString('base64url') }, options.cleanupOnFailure);
     const result = await runWithServerHttpBaseUrl('https://workflow-home.example', () => create({
       selection: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
       workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() }, creationKey: 'workflow:token-run:step-1',
@@ -389,6 +389,19 @@ describe('a Run step started with an API token', () => {
     { name: 'a Home that can’t be asked', options: { home: () => { throw Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }); } }, code: expect.any(String) },
   ])('starts nothing for $name', async ({ options, code }) => {
     expect(await startStep(options)).toMatchObject({ started: 0, result: { code } });
+  });
+
+  it('retires prepared requester custody after a token refusal and preserves its typed cause', async () => {
+    const custody = new Set(['prepared-requester']);
+    const step = await startStep({
+      home: () => ({ status: 401, data: { error: 'invalid_token' } }),
+      cleanupOnFailure: async () => {
+        custody.delete('prepared-requester');
+        throw new Error('Secondary cleanup failure');
+      },
+    });
+    expect(step).toMatchObject({ started: 0, result: { code: 'credential_scope_denied' } });
+    expect(custody.size).toBe(0);
   });
 
   it('starts it on an encrypted Account too, because only its keys could make the accepted Run', async () => {
@@ -724,6 +737,7 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
       runId: 'held-workflow',
       birth: {
         runDataKey: Buffer.alloc(32, 3).toString('base64'),
+        originSelection: { agentTargetKey: 'agent:happier.agent.claude/claude', roleIds: ['reviewer'] },
         namedSessions: [{ sessionId, dataKey: Buffer.alloc(32, 44).toString('base64') }],
         dataEncryptionKey: 'unused-by-role-resolution',
         launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
@@ -774,7 +788,8 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
         resolvedAgentBackendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
         permissionMode: 'read-only',
       }));
-      expect(snapshot.sessionRoles.reviewer).toMatchObject({ instructions });
+      expect(snapshot?.sessionRoles.reviewer).toMatchObject({ instructions });
+      expect(http.mock.calls.map(([url]) => new URL(String(url)).pathname)).not.toContain(`/v2/sessions/${sessionId}`);
       const deps = cliActionDeps.createCliActionDeps({ credentials, token: credentials.token, sessionId,
         serverId: 'server-1', serverHttpBaseUrl: 'https://workflow-home.example', mode: 'plain', ctx: null });
       await expect(runWithServerHttpBaseUrl('https://workflow-home.example', () => deps.readActionApprovalProfileId!({
@@ -804,7 +819,7 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
     const boundary = installHomeAndMachineBoundaries(credentialsA);
     const settingsBootstrapSpy = vi.spyOn(accountSettingsBootstrap, 'bootstrapAccountSettingsContext');
     const createCliActionDepsSpy = vi.spyOn(cliActionDeps, 'createCliActionDeps');
-    const resolveLeadSpy = vi.spyOn(invocationRecoveryObserver, 'resolveWorkflowAuthorizedSession');
+    const resolveLeadSpy = vi.spyOn(authorizedSession, 'resolveWorkflowAuthorizedSession');
 
     const claim1 = new AbortController();
     const runStartupScope1 = createWorkflowRunSessionStartupScope({ signal: claim1.signal });

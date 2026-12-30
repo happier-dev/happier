@@ -1,9 +1,9 @@
 import { existsSync } from 'node:fs';
-import { mkdtemp, mkdir, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   installVersionedPayload,
@@ -14,6 +14,11 @@ import {
   runManagedCliUpdate,
   watchLastCliUpdateResult,
 } from './index.js';
+
+vi.mock(import('node:fs/promises'), async (importOriginal) => {
+  const fs = await importOriginal();
+  return { ...fs, symlink: vi.fn(fs.symlink) };
+});
 
 const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
 if (!originalPlatformDescriptor) throw new Error('process.platform descriptor is required for this test');
@@ -53,15 +58,16 @@ describe('runManagedCliUpdate — the one CLI update transaction', () => {
 
   beforeEach(async () => {
     homeDir = await mkdtemp(join(tmpdir(), 'happier-cli-update-tx-'));
-    env = { ...process.env, HAPPIER_HOME_DIR: homeDir };
+    env = { ...process.env, HAPPIER_HOME_DIR: homeDir, HAPPIER_FIRST_PARTY_INSTALL_HOME: homeDir };
   });
   afterEach(async () => {
+    vi.mocked(symlink).mockReset();
     await rm(homeDir, { recursive: true, force: true });
   });
 
-  async function installInitial(versionId: string): Promise<void> {
+  async function installInitial(versionId: string, executableVersion = versionId): Promise<void> {
     await installVersionedPayload({
-      componentId: 'happier-cli', versionId, processEnv: env, payloadRoot: await createPayload(homeDir, versionId),
+      componentId: 'happier-cli', versionId, processEnv: env, payloadRoot: await createPayload(homeDir, executableVersion),
     });
   }
 
@@ -98,6 +104,63 @@ describe('runManagedCliUpdate — the one CLI update transaction', () => {
     expect(await readInstalledVersionMarkers(layout)).toEqual({ currentVersionId: stableTargetVersion, previousVersionId: '1.0.0' });
     expect(resolveDefaultManagedReleaseChannelStatePath({ processEnv: env })).toBe(join(installHome, 'default-cli-release-channel.json'));
     expect(existsSync(privateHome)).toBe(false);
+  });
+
+  it('updates a locally supplied CLI whose executable reports an older version', async () => {
+    await installInitial('local-fixture', '1.0.0');
+
+    const result = await runManagedCliUpdate({
+      channel: 'stable',
+      processEnv: env,
+      preparePayload: prepareFrom(stableTargetVersion),
+      readVersion: readFixtureVersion,
+      restartServiceDaemon: null,
+    });
+
+    expect(result).toMatchObject({ outcome: 'succeeded', targetVersion: stableTargetVersion, changed: true });
+  });
+
+  it.each(['null', 'throw'])('updates when the installed executable version probe returns %s', async (failure) => {
+    await installInitial('local-fixture', '1.0.0');
+
+    const result = await runManagedCliUpdate({
+      channel: 'stable',
+      processEnv: env,
+      preparePayload: prepareFrom(stableTargetVersion),
+      readVersion: async (command) => {
+        const version = await readFixtureVersion(command);
+        if (version !== '1.0.0') return version;
+        if (failure === 'throw') throw new Error('The installed CLI could not start');
+        return null;
+      },
+      restartServiceDaemon: null,
+    });
+
+    expect(result).toMatchObject({ outcome: 'succeeded', targetVersion: stableTargetVersion, changed: true });
+    const layout = resolveFirstPartyInstallLayout({ componentId: 'happier-cli', processEnv: env });
+    expect((await readInstalledVersionMarkers(layout)).currentVersionId).toBe(stableTargetVersion);
+  });
+
+  it.each([false, true])('handles an older release in the installed ring (explicit: %s)', async (explicit) => {
+    await installInitial('3.0.0');
+    const warnings: string[] = [];
+    const result = await runManagedCliUpdate({
+      channel: 'stable',
+      processEnv: env,
+      ...(explicit ? { targetVersion: stableTargetVersion } : {}),
+      preparePayload: prepareFrom(stableTargetVersion),
+      readVersion: readFixtureVersion,
+      restartServiceDaemon: null,
+      onWarning: (message) => warnings.push(message),
+    });
+
+    const version = explicit ? stableTargetVersion : '3.0.0';
+    expect(result).toMatchObject({ outcome: 'succeeded', targetVersion: version, changed: explicit });
+    const layout = resolveFirstPartyInstallLayout({ componentId: 'happier-cli', processEnv: env });
+    expect((await readInstalledVersionMarkers(layout)).currentVersionId).toBe(version);
+    expect(warnings.join(' ')).toContain(explicit
+      ? 'Installing older Happier CLI 2.0.0 over installed 3.0.0'
+      : 'Keeping installed Happier CLI 3.0.0 because 2.0.0 is older');
   });
 
   it('activates nothing when the staged executable does not report the target version', async () => {
@@ -160,6 +223,45 @@ describe('runManagedCliUpdate — the one CLI update transaction', () => {
       });
     });
   }
+
+  it('retries a first dev update after the payload is promoted but its shim cannot be written', async () => {
+    await withPlatform('linux', async () => {
+      await installInitial('1.0.0');
+      const channel = 'publicdev';
+      const targetVersion = '2.0.0-dev.1';
+      const layout = resolveFirstPartyInstallLayout({ componentId: 'happier-cli', channel, processEnv: env });
+      const devShim = join(layout.shimDir, 'hdev');
+      const stableShim = join(layout.shimDir, 'happier');
+      const defaultChannelPath = resolveDefaultManagedReleaseChannelStatePath({ processEnv: env });
+      const defaultChannelBefore = await readFile(defaultChannelPath, 'utf8');
+      const update = () => runManagedCliUpdate({
+        channel, processEnv: env, preparePayload: prepareFrom(targetVersion),
+        readVersion: readFixtureVersion, restartServiceDaemon: null,
+        onProgress: ({ phase }) => {
+          if (phase === 'finalizing') {
+            vi.mocked(symlink).mockRejectedValueOnce(new Error('Cannot write the dev shim'));
+          }
+        },
+      });
+
+      expect(await update()).toMatchObject({
+        outcome: 'failed', previousVersion: null, targetVersion,
+        message: expect.stringContaining('Cannot write the dev shim'),
+      });
+      expect(vi.mocked(symlink)).toHaveBeenLastCalledWith(expect.any(String), devShim);
+      expect(existsSync(devShim)).toBe(false);
+      const afterFailure = await readInstalledVersionMarkers(layout);
+      vi.mocked(symlink).mockReset();
+      await expect(runManagedCliUpdate({
+        channel, processEnv: env, preparePayload: prepareFrom(targetVersion),
+        readVersion: readFixtureVersion, restartServiceDaemon: null,
+      })).resolves.toMatchObject({ outcome: 'succeeded' });
+      expect(await readFixtureVersion(devShim)).toBe(targetVersion);
+      expect(afterFailure).toEqual({ currentVersionId: null, previousVersionId: null });
+      expect(await readFixtureVersion(stableShim)).toBe('1.0.0');
+      expect(await readFile(defaultChannelPath, 'utf8')).toBe(defaultChannelBefore);
+    });
+  });
 
   it('reclaims an install lock its holder abandoned (stale by the lock owner\'s rule)', async () => {
     await installInitial('1.0.0');

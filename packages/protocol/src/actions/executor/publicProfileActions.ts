@@ -1,13 +1,14 @@
 import { invalidActionOutputFailure } from './resultProjection.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { throwIfAborted } from '../../abortSignal.js';
+import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { getUsageQueryKey, normalizeUsageQuery, resolveUsageQueryPeriod, type UsageQuery } from '../../inputs/usageQuery.js';
-import { PublicProfilePolicyV1Schema, type PublicProfilePolicyV1,
+import { mergePublicProfilePolicy, PublicProfilePolicyV1Schema, type PublicProfilePolicyV1,
   type PublicProfileMetadataV1, PublicProfileLinkV1Schema } from '../../account/publicProfile.js';
 import { resolvePublicProfileArtifactPeriod } from '../../account/publicProfileAccounting.js';
 import { PublicProfileOwnerReadV1Schema, PublicProfilePreparedRequestV1Schema, PublicProfileMutationResultV1Schema,
   type PublicProfileOwnerReadV1, type PublicProfilePreparedRequestV1, type PublicProfileOwnerRecordV1,
-  type PublicProfileContextV1 } from '../../account/publicProfilePublication.js';
+  type PublicProfileContextV1, type PublicProfileRefreshBodyV1 } from '../../account/publicProfilePublication.js';
 import { PublicProfilePreviewIntentV1Schema, PublicProfilePublishIntentV1Schema, PublicProfileUpdateIntentV1Schema,
   type PublicProfilePreparationUnavailableReasonV1,
   type PublicProfileMetadataSelectionV1 } from '../../account/publicProfileIntents.js';
@@ -24,6 +25,8 @@ import type { PublicProfileSnapshotBuildResult } from '../../account/publicProfi
 export type { PublicProfileSnapshotBuildResult } from '../../account/publicProfileSnapshot.js';
 
 type ProjectSelection = z.infer<typeof ScmCredentialFreeRepositorySelectorV1Schema>;
+type RepositoryObservation = ScmHostingRepositoryGetResponseV1 | ActionExecuteFailure;
+type ReadRepository = (selector: ProjectSelection, context: ActionExecutorContext) => Promise<RepositoryObservation>;
 
 /** A live host retains the canonical preview computation, never a caller-supplied snapshot. */
 export type PublicProfilePreviewAdmission = (query: UsageQuery, policy: PublicProfilePolicyV1) => PublicProfileSnapshotBuildResult | undefined;
@@ -36,7 +39,7 @@ export type PublicProfileActionPorts = Readonly<{
   usage?: UsageActionPorts;
   /** Only key-holding hosts bind the canonical public snapshot computation. */
   buildSnapshot?(input: Readonly<{ queryResult: UsageQueryResultSlice; policy: PublicProfilePolicyV1; nowMs: number }>): PublicProfileSnapshotBuildResult;
-  getRepository?(selector: ProjectSelection, context: ActionExecutorContext): Promise<ScmHostingRepositoryGetResponseV1 | ActionExecuteFailure>;
+  openRepositoryReader?(context: ActionExecutorContext): ((selector: ProjectSelection) => Promise<RepositoryObservation>) | null;
 }>;
 
 /** Both key-holding hosts bind the incumbent captured Account HTTP port here. */
@@ -44,11 +47,17 @@ export function bindPublicProfileActionPorts(input: Readonly<{
   homeDomainAction: NonNullable<ActionExecutorDeps['homeDomainAction']>;
   assertCurrent: PublicProfileActionPorts['assertCurrent'];
   usage?: UsageActionPorts;
-  getRepository?: PublicProfileActionPorts['getRepository'];
+  getRepository?: ReadRepository;
+  resolveRepositoryContext?(context: ActionExecutorContext): ActionExecutorContext | null;
   buildSnapshot?: PublicProfileActionPorts['buildSnapshot'];
 }>): PublicProfileActionPorts {
+  const { getRepository, resolveRepositoryContext } = input;
   return {
-    assertCurrent: input.assertCurrent, usage: input.usage, getRepository: input.getRepository, buildSnapshot: input.buildSnapshot,
+    assertCurrent: input.assertCurrent, usage: input.usage, buildSnapshot: input.buildSnapshot,
+    openRepositoryReader: getRepository ? context => {
+      const placement = resolveRepositoryContext ? resolveRepositoryContext(context) : context;
+      return placement ? selector => getRepository(selector, placement) : null;
+    } : undefined,
     read: async context => {
       const raw = await input.homeDomainAction({ actionId: 'account.public_profile.get', input: {}, context,
         ...(context.signal ? { signal: context.signal } : {}) });
@@ -72,8 +81,15 @@ export type PreparedPublicProfileAction = Readonly<{
   /** Private selection feedback is local to the Action, never a published field. */
   omittedPrivateProjectCount?: number;
 }>;
+/** Local result consumed only by the native refresh scheduler. */
+export const PublicProfileRefreshSkippedSchema = z.strictObject({
+  kind: z.literal('refresh_skipped'),
+  nextAutomaticRunAfterMs: z.nullable(z.number()),
+});
+
 export type PublicProfileActionPreparation = Readonly<{ kind: 'prepared'; effect: PreparedPublicProfileAction }>
-  | Readonly<{ kind: 'settled'; result: ActionExecuteResult }>;
+  | Readonly<{ kind: 'settled'; result: ActionExecuteResult }>
+  | Readonly<z.infer<typeof PublicProfileRefreshSkippedSchema>>;
 
 const failure = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
 /** A captured Account refusal has one typed meaning across both host bindings. */
@@ -91,8 +107,17 @@ async function check(ports: PublicProfileActionPorts, context: ActionExecutorCon
   throwIfAborted(context.signal);
 }
 
+/** Interpret lookup failures without treating them as repository visibility. */
+function readRepositoryLookupFailure(observation: ScmHostingRepositoryGetResponseV1 | ActionExecuteFailure): ActionExecuteFailure | null {
+  const refused = readActionFailureEnvelope(observation);
+  if (refused) return refused;
+  return 'kind' in observation && observation.kind === 'failed' ? {
+    ...failure(observation.code), ...(observation.failureCause ? { failureCause: observation.failureCause } : {}),
+  } : null;
+}
+
 async function resolveMetadata(input: PublicProfileMetadataSelectionV1, policy: PublicProfilePolicyV1,
-  ports: PublicProfileActionPorts, context: ActionExecutorContext) {
+  ports: PublicProfileActionPorts, context: ActionExecutorContext, paused?: PublicProfileOwnerRecordV1) {
   const { projectSelections: selected = [], ...disclosure } = input;
   const metadata: PublicProfileMetadataV1 = {
     ...(policy.fields.bio && disclosure.bio !== undefined ? { bio: disclosure.bio } : {}),
@@ -103,16 +128,18 @@ async function resolveMetadata(input: PublicProfileMetadataSelectionV1, policy: 
   const projectSelections: ProjectSelection[] = [];
   let omittedPrivateProjectCount = 0;
   if (!candidates.length) return { metadata, projectSelections, omittedPrivateProjectCount };
-  if (!ports.getRepository) return null;
-  const observed = await Promise.all(candidates.map(selector => ports.getRepository!(selector, context)));
+  // Removing choices from a hidden edition can reuse its admitted links. Resume checks them afresh.
+  if (paused && candidates.every(candidate => paused.projectSelections.some(saved => sameStrictJsonValue(saved, candidate)))) {
+    return { metadata, projectSelections: candidates, omittedPrivateProjectCount };
+  }
+  const readRepository = ports.openRepositoryReader?.(context);
+  if (!readRepository) return null;
+  const observed = await Promise.all(candidates.map(readRepository));
   throwIfAborted(context.signal);
   const projects: NonNullable<PublicProfileMetadataV1['projects']> = [];
   for (const [index, observation] of observed.entries()) {
-    const refused = readActionFailureEnvelope(observation);
-    if (refused) return refused;
-    if ('kind' in observation && observation.kind === 'failed') return {
-      ...failure(observation.code), ...(observation.failureCause ? { failureCause: observation.failureCause } : {}),
-    };
+    const failed = readRepositoryLookupFailure(observation);
+    if (failed) return failed;
     if ('kind' in observation && observation.kind === 'private') {
       omittedPrivateProjectCount += 1;
       continue;
@@ -121,23 +148,40 @@ async function resolveMetadata(input: PublicProfileMetadataSelectionV1, policy: 
     const link = PublicProfileLinkV1Schema.safeParse(observation.repository);
     if (!link.success) return null;
     projectSelections.push(candidates[index]!);
-    if (!projects.some(project => project.label === link.data.label && project.url === link.data.url)) projects.push(link.data);
+    projects.push(link.data);
   }
   return { metadata: { ...metadata, projects }, projectSelections, omittedPrivateProjectCount };
 }
 
-async function recheckProjects(record: PublicProfileOwnerRecordV1, ports: PublicProfileActionPorts, context: ActionExecutorContext) {
-  if (!record.policy?.fields.projects || !record.projectSelections.length) return undefined;
-  const observed = await Promise.all(record.projectSelections.map(async selector => {
-    try { return await ports.getRepository?.(selector, context); }
-    catch { return undefined; }
-  }));
+async function recheckProjects(record: PublicProfileOwnerRecordV1, ports: PublicProfileActionPorts,
+  context: ActionExecutorContext): Promise<PublicProfileRefreshBodyV1['projectWithdrawals'] | ActionExecuteFailure> {
+  const selections = record.projectSelections;
+  if (!record.policy?.fields.projects || !selections.length) return undefined;
+  const readRepository = ports.openRepositoryReader?.(context);
+  const links = record.metadata?.projects ?? [];
+  const observed = readRepository ? await Promise.all(selections.map(readRepository)) : [];
   throwIfAborted(context.signal);
-  // Refresh can remove consented links; even a newly public or renamed repository
-  // cannot add a link that was absent from the acknowledged public edition.
-  return (record.metadata?.projects ?? []).filter(link => observed.some(observation => observation
-    && 'kind' in observation && observation.kind === 'public' && observation.repository.label === link.label
-    && observation.repository.url === link.url));
+  const withdrawn = new Set<string>();
+  for (const [index, selector] of selections.entries()) {
+    const observation = observed[index];
+    const failed = observation && readRepositoryLookupFailure(observation);
+    if (failed && failed.errorCode !== 'repository_unavailable' && failed.errorCode !== 'machine_unreachable') return failed;
+    const url = links[index]?.url;
+    if (observation && 'kind' in observation) {
+      if (observation.kind === 'private' || observation.kind === 'not_found'
+          || (observation.kind === 'public' && observation.repository.url !== url)) {
+        if (url) withdrawn.add(url);
+        continue;
+      }
+      if (observation.kind === 'public') continue;
+    }
+    if (record.state === 'paused') return {
+      ...failure('repository_unavailable'),
+      details: { repository: selector.repository.nameWithOwner },
+      ...(failed && failed.failureCause ? { failureCause: failed.failureCause } : {}),
+    };
+  }
+  return withdrawn.size ? [...withdrawn] : undefined;
 }
 
 async function snapshot(query: UsageQuery, policy: PublicProfilePolicyV1, ports: PublicProfileActionPorts,
@@ -156,15 +200,13 @@ async function snapshot(query: UsageQuery, policy: PublicProfilePolicyV1, ports:
   if (!ports.usage || !ports.buildSnapshot) return { kind: 'unavailable', reason: 'usage_unavailable' };
   const requested = normalizeUsageQuery({ ...query, ...demand, includeSeries: false,
     includeInsights: false, includeLeaders: false, includeModelTimeline: false, includeEngineTimeline: undefined, includeMessageStats: false,
-    includeQuotaHistory: false, includeTranscriptEvidence: false,
-    activityResolution: demand.includeActivity ? policy.fields.punch ? 'both' : 'calendar' : undefined });
+    includeQuotaHistory: false, includeTranscriptEvidence: false });
   const queried = await ports.usage.query({ queries: [requested] }, { ...context, usageQueryReadiness: 'public_profile' });
   throwIfAborted(context.signal);
   if (readActionFailureEnvelope(queried)) return { kind: 'unavailable', reason: 'usage_unavailable' };
   const batch = UsageQueryBatchResultSchema.safeParse(queried);
   const slice = batch.success && batch.data.results.length === 1 ? batch.data.results[0] : undefined;
-  if (!slice || getUsageQueryKey(slice.requestedQuery) !== getUsageQueryKey(requested)
-    || getUsageQueryKey(slice.shownQuery) !== getUsageQueryKey(requested)) return { kind: 'unavailable', reason: 'usage_unavailable' };
+  if (!slice || slice.key !== getUsageQueryKey(requested)) return { kind: 'unavailable', reason: 'usage_unavailable' };
   const built = ports.buildSnapshot({ queryResult: slice, policy, nowMs: Date.now() });
   throwIfAborted(context.signal);
   return built;
@@ -172,7 +214,9 @@ async function snapshot(query: UsageQuery, policy: PublicProfilePolicyV1, ports:
 
 /** Public preparation never inherits the ordinary private-history population. */
 function publicQuery(query: UsageQuery) {
-  return normalizeUsageQuery({ ...query, population: 'public_eligible_personal', includeAccounting: true,
+  const { relative, startMs, endMs } = query.period;
+  const period = relative === undefined && startMs === undefined && endMs === undefined ? { relative: 'all' } : query.period;
+  return normalizeUsageQuery({ ...query, period, population: 'public_eligible_personal', includeAccounting: true,
     includeActivity: true, activityResolution: 'both', includeSessionEvidence: true, includeWorkEvidence: true,
     includeQuotaHistory: false, includeTranscriptEvidence: false });
 }
@@ -195,6 +239,16 @@ export async function preparePublicProfileAction(actionId: PublicProfilePreparat
   if (!parsedRead.success) return unavailable('invalid_stored_content');
   const owner = parsedRead.data;
   const record = owner.kind === 'ready' ? owner.record : null;
+  const intervalMs = actionId === 'account.public_profile.refresh' ? context.publicProfileRefreshIntervalMs : undefined;
+  if (intervalMs !== undefined) {
+    if (record?.state !== 'published' || record.restriction) {
+      return { kind: 'refresh_skipped', nextAutomaticRunAfterMs: null };
+    }
+    if (record.snapshot) {
+      const untilDueMs = record.snapshot.computedAtMs + intervalMs - Date.now();
+      if (untilDueMs > 0) return { kind: 'refresh_skipped', nextAutomaticRunAfterMs: untilDueMs };
+    }
+  }
   if (record?.restriction) return unavailable('restricted');
   if (actionId === 'account.public_profile.update') {
     const intent = PublicProfileUpdateIntentV1Schema.parse(value);
@@ -202,8 +256,10 @@ export async function preparePublicProfileAction(actionId: PublicProfilePreparat
     const layout = intent.layout ? await preparePublicProfileLayout(intent.layout, layoutDeps, context) : undefined;
     throwIfAborted(context.signal);
     if (layout && 'ok' in layout) return { kind: 'settled', result: layout };
-    const policy = intent.policy ?? record.policy;
-    const metadata = intent.metadataSelection ? await resolveMetadata(intent.metadataSelection, policy, ports, context) : undefined;
+    const policy = mergePublicProfilePolicy(record.policy, intent.policy);
+    const selection = intent.metadataSelection ?? intent.restoreMetadataSelection;
+    const paused = intent.metadataSelection && record.state === 'paused' ? record : undefined;
+    const metadata = selection ? await resolveMetadata(selection, policy, ports, context, paused) : undefined;
     if (metadata === null) return unavailable('project_visibility_unavailable');
     if (metadata && 'ok' in metadata) return { kind: 'settled', result: metadata };
     throwIfAborted(context.signal);
@@ -217,7 +273,9 @@ export async function preparePublicProfileAction(actionId: PublicProfilePreparat
       ...(metadata?.omittedPrivateProjectCount ? { omittedPrivateProjectCount: metadata.omittedPrivateProjectCount } : {}),
       request: PublicProfilePreparedRequestV1Schema.parse({ operation: 'update', body: {
         ...(intent.policy ? { policy: intent.policy } : {}),
-        ...(metadata ? { metadata: metadata.metadata, projectSelections: metadata.projectSelections } : {}),
+        ...(metadata && intent.metadataSelection ? { metadata: metadata.metadata, projectSelections: metadata.projectSelections } : {}),
+        ...(metadata && intent.restoreMetadataSelection ? { restoreMetadata: metadata.metadata,
+          ...(metadata.projectSelections.length ? { projectSelections: metadata.projectSelections } : {}) } : {}),
         ...(intent.query ? { query } : {}), ...(built?.kind === 'ready' ? { snapshot: built.snapshot } : {}),
         ...(layout ? { layout } : {}), ...(intent.appearance ? { appearance: intent.appearance } : {}),
       } }),
@@ -237,11 +295,12 @@ export async function preparePublicProfileAction(actionId: PublicProfilePreparat
     const query = publicQuery(record.query);
     const built = await snapshot(query, record.policy, ports, context);
     if (built.kind === 'unavailable') return unavailable(built.reason);
-    const projectLinks = await recheckProjects(record, ports, context);
+    const projectWithdrawals = await recheckProjects(record, ports, context);
     throwIfAborted(context.signal);
+    if (projectWithdrawals && 'ok' in projectWithdrawals) return { kind: 'settled', result: projectWithdrawals };
     return { kind: 'prepared', effect: { actionId, publicationContext: owner.context,
       request: PublicProfilePreparedRequestV1Schema.parse({ operation: actionId === 'account.public_profile.resume' ? 'resume' : 'refresh',
-        body: { query, snapshot: built.snapshot, ...(projectLinks ? { projectLinks } : {}) } }),
+        body: { query, snapshot: built.snapshot, ...(projectWithdrawals ? { projectWithdrawals } : {}) } }),
     } };
   }
   const intent = actionId === 'account.public_profile.preview'

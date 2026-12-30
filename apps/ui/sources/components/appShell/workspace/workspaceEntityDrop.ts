@@ -38,7 +38,7 @@ function resolveWorkspaceEntityFile(item: EntityDragItemV1, input: Readonly<{
     const resolution = resolveWorkspaceRefById(input.workspaceRefs, item.workspaceId, item.scope.serverId);
     if (resolution.kind !== 'resolved') return null;
     const ref = resolution.ref;
-    const scope = workspaceScopeFromProject(ref, ref.rootPath);
+    const scope = workspaceScopeFromProject(ref, item.rootPath ?? ref.rootPath);
     if (scope.machineId !== item.machineId) return null;
     const path = resolvePathRelativeToRoot({ path: item.path, root: scope.rootPath, preservePathSpelling: true }) ?? item.path;
     if (!isSafeWorkspaceFilePath(path)) return null;

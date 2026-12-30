@@ -6,7 +6,7 @@ import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistratio
  * Helps diagnose and fix issues with hung or orphaned processes
  */
 
-import { forceStopKnownDaemonPid, inspectDaemonRunningStateAndCleanupStaleState, requestDaemonSignedRootActionExecution, type DaemonControlRequestOptions } from './controlClient';
+import { requestDaemonSignedRootActionExecution, type DaemonControlRequestOptions } from './controlClient';
 import { MachineProcessesAnswerV1Schema, type MachineProcessesAnswerV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 import { normalizeActionExecuteResult, unwrapCliActionSuccessPayload } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 
@@ -30,18 +30,4 @@ export async function readDaemonProcessesForDoctor(options: DaemonControlRequest
   return parsed.data.state === 'live'
     ? { status: 'available', answer: parsed.data }
     : { status: 'unavailable', reason: parsed.data.reason ?? 'read_failed' };
-}
-
-/** Keep an answering daemon alive; only its recorded, non-answering lifecycle owner may be stopped. */
-export async function stopStaleDaemonForDoctor(): Promise<Readonly<{
-  stopped: number; errors: readonly Readonly<{ pid: number; error: string }>[];
-}>> {
-  const inspection = await inspectDaemonRunningStateAndCleanupStaleState();
-  if (inspection.status !== 'starting' || !('state' in inspection)) return { stopped: 0, errors: [] };
-  try {
-    const result = await forceStopKnownDaemonPid(inspection.state.pid);
-    return { stopped: result.status === 'stopped' ? 1 : 0, errors: [] };
-  } catch (error) {
-    return { stopped: 0, errors: [{ pid: inspection.state.pid, error: error instanceof Error ? error.message : 'daemon_stop_failed' }] };
-  }
 }

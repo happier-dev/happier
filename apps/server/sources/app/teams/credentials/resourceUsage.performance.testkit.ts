@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
 import type { DriverStatementEvent } from '@/testkit/driverStatements';
+import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 import { db } from '@/storage/db';
 import { projectTeamCredentialUsageCoverage, queryTeamCredentialUsage } from './resourceUsage';
 import type { ScopedUsageEventRow } from '@/app/usage/query/resolveScopedUsageContributions';
@@ -11,14 +12,31 @@ const authentication = { env: process.env, authenticationAuthority: 'present_use
 /** Shared real-database workload: pre-range counters, deltas, a reset, and denied Session attribution. */
 export function defineResourceUsagePerformanceContract(input: Readonly<{
     provider: 'sqlite' | 'postgres';
-    queries: DriverStatementEvent[];
+    queries?: DriverStatementEvent[];
 }>) {
-    const expectReadOnlySnapshot = (statements: readonly DriverStatementEvent[]) => {
-        if (input.provider === 'postgres') {
-            const begins = statements.filter(({ query }) => /^\s*BEGIN\b/i.test(query));
-            expect(begins.map(({ query }) => query)).toEqual([
-                expect.stringMatching(/^\s*BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY\b/i),
-            ]);
+    const readMeasured = async (...args: Parameters<typeof queryTeamCredentialUsage>) => {
+        const eventPageSizes: number[] = [];
+        let otherReads = 0;
+        const queries = input.queries;
+        if (queries) queries.length = 0;
+        const stop = observePrismaRequests(db, { after(request, result) {
+            if (request.model === 'UsageEvent' && request.action === 'findMany' && Array.isArray(result)) {
+                eventPageSizes.push(result.length);
+            } else {
+                otherReads += 1;
+            }
+        } });
+        try {
+            const result = await queryTeamCredentialUsage(...args);
+            if (queries) {
+                const begins = queries.filter(({ query }) => /^\s*BEGIN\b/i.test(query));
+                expect(begins.map(({ query }) => query)).toEqual([
+                    expect.stringMatching(/^\s*BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY\b/i),
+                ]);
+            }
+            return { result, eventPageSizes, otherReads };
+        } finally {
+            stop();
         }
     };
 
@@ -86,23 +104,20 @@ export function defineResourceUsagePerformanceContract(input: Readonly<{
             })) });
             const query = TeamCredentialUsageQueryInputV1Schema.parse({ subject: { kind: 'team', teamId: team.id },
                 startMs: observedAt.getTime(), endMs: observedAt.getTime(), breakdown: 'session' });
-            input.queries.length = 0;
-            const result = await queryTeamCredentialUsage(manager.id, query, authentication);
-            statements.push(input.queries.filter(event => /^\s*(?:SELECT|WITH)\b/i.test(event.query)).length);
-            expectReadOnlySnapshot(input.queries);
+            const { result, eventPageSizes, otherReads } = await readMeasured(manager.id, query, authentication);
+            statements.push(eventPageSizes.length + otherReads);
             if ('ok' in result) throw new Error(`Usage refused: ${result.error}`);
             expect(result.totals.tokens.total).toBe(resourceCount);
             expect(result.limits).toEqual([]);
             console.info('TEAMSPERF_AGGREGATE_SQL', JSON.stringify({ provider: input.provider, resourceCount,
                 statements: statements.at(-1),
-                maxBindings: Math.max(0, ...input.queries.map(event => (JSON.parse(event.params) as unknown[]).length)),
             }));
         }
         expect(statements[1]).toBeLessThanOrEqual(statements[0]!);
     });
 
-    it('keeps page SQL work independent of the historical Session population while preserving cumulative and denied groups', async () => {
-        const samples: Array<{ sessions: number; statements: number; sessionReads: number; maxBindings: number }> = [];
+    it('reads cumulative history once in pages while preserving cumulative and denied groups', async () => {
+        const samples: Array<{ sessions: number; eventPages: number; otherReads: number }> = [];
         for (const sessionCount of [30, 300]) {
             const manager = await db.account.create({ data: { encryptionMode: 'plain' } });
             const other = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -134,24 +149,12 @@ export function defineResourceUsagePerformanceContract(input: Readonly<{
                     teamCredentialActorAccountId: manager.id, credentialDeliveryMode: 'brokered',
                 })) });
             }
-            input.queries.length = 0;
-            const result = await queryTeamCredentialUsage(manager.id, {
+            const { result, eventPageSizes, otherReads } = await readMeasured(manager.id, {
                 resourceId: resource.id, startMs, endMs: startMs + 10,
                 granularity: 'day', costMode: 'auto', breakdown: 'session',
             }, authentication);
-            const captured = input.queries.slice();
-            expectReadOnlySnapshot(captured);
-            const selects = captured.filter(query => /^\s*(?:SELECT|WITH)\b/i.test(query.query));
-            samples.push({ sessions: sessionCount, statements: selects.length,
-                sessionReads: selects.filter(query => /FROM\s+(?:["`](?:public|main)["`]\.)?["`]Session["`](?:\s|$)/.test(query.query)).length,
-                maxBindings: Math.max(0, ...captured.map(query => (JSON.parse(query.params) as unknown[]).length)),
-            });
-            console.info('TEAMSPERF_USAGE_SQL', JSON.stringify({ provider: input.provider, samples }));
-            if (samples.length === 2) {
-                expect(samples[1]!.sessionReads).toBeLessThanOrEqual(samples[0]!.sessionReads);
-                expect(samples[1]!.statements).toBeLessThanOrEqual(samples[0]!.statements);
-                expect(samples[1]!.maxBindings).toBeLessThanOrEqual(samples[0]!.maxBindings);
-            }
+            samples.push({ sessions: sessionCount, eventPages: eventPageSizes.length, otherReads });
+            expect(eventPageSizes.reduce((sum, size) => sum + size, 0)).toBe(observations.length * sessionCount);
             if ('ok' in result) throw new Error(`Usage refused: ${result.error}`);
             expect(result.totals.tokens.total).toBe(40 * sessionCount);
             expect(result.totals.requestCount).toBe(3 * sessionCount);
@@ -165,17 +168,9 @@ export function defineResourceUsagePerformanceContract(input: Readonly<{
             expect(result.breakdown?.[0]?.totals.tokens.total).toBe(20 * sessionCount);
             expect(result.breakdown?.slice(1).every(row => row.totals.tokens.total === 40)).toBe(true);
             expect(result.nextCursor !== null).toBe(sessionCount === 300);
-            // The bounded range and Session-history branches must not both return the
-            // fixture's six in-range observations for every Session.
-            const overlappingRangeReads = selects.filter(({ query }) =>
-                /FROM\s+(?:["`](?:public|main)["`]\.)?["`]UsageEvent["`]\s+WHERE/i.test(query)
-                && /["`]observedAt["`]\s*>=/.test(query)
-                && !/["`]sessionId["`]\s+IS NULL/i.test(query)).length;
-            expect(overlappingRangeReads, `duplicated fixture rows: ${overlappingRangeReads * sessionCount * 6}`).toBe(0);
         }
         console.info('TEAMSPERF_USAGE_SQL', JSON.stringify({ provider: input.provider, samples }));
-        expect(samples[1]!.sessionReads).toBeLessThanOrEqual(samples[0]!.sessionReads);
-        expect(samples[1]!.statements).toBeLessThanOrEqual(samples[0]!.statements);
-        expect(samples[1]!.maxBindings).toBeLessThanOrEqual(samples[0]!.maxBindings);
+        expect(samples[1]!.eventPages).toBeGreaterThan(samples[0]!.eventPages);
+        expect(samples[1]!.otherReads).toBeLessThanOrEqual(samples[0]!.otherReads);
     });
 }

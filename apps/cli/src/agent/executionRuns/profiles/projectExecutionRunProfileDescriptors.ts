@@ -4,17 +4,15 @@ import {
   resolveInvocationContributionPolicyFacts,
 } from '@/plugins/runtime/policy/evaluate';
 
-import { listExecutionRunProfileContributionDescriptors, type ExecutionRunProfileContributionCatalog } from './intentRegistry';
+import type { ExecutionRunProfileContributionCatalog } from './intentRegistry';
 
 export function projectExecutionRunProfileDescriptors(
   catalog: ExecutionRunProfileContributionCatalog,
   sessionId: string | null,
 ): readonly ExecutionRunProfileDescriptor[] {
-  return listExecutionRunProfileContributionDescriptors(catalog)
-    .flatMap((profile) => {
-      const compatibleAgentIds = profile.compatibleAgents.map((reference) => (
-        typeof reference === 'string' ? reference : reference.localId
-      ));
+  return [...catalog.profileDescriptorsById.values()]
+    .flatMap(({ definition: profile, qualifiedId, sourceCustody, compatibleAgentIds }) => {
+      if (!compatibleAgentIds.length) return [];
       const decision = profile.availability
         ? evaluateContributionAvailability({
             availability: profile.availability,
@@ -29,7 +27,9 @@ export function projectExecutionRunProfileDescriptors(
       if (decision.outcome === 'hidden') return [];
       return [{
         ...profile,
-        compatibleAgents: compatibleAgentIds,
+        id: qualifiedId,
+        sourceCustody,
+        compatibleAgents: [...compatibleAgentIds],
         available: decision.outcome === 'visible',
         ...(decision.outcome === 'visible' ? {} : { unavailableCode: decision.code }),
       }];

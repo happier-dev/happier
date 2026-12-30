@@ -60,7 +60,7 @@ function createFakePage(): Pick<Page, 'getByTestId' | 'getByRole' | 'locator' | 
 
   return {
     clicked: providerSignup.clicked,
-    getByTestId: ((testId: string) => testId === 'welcome-signup-provider' ? providerSignup : empty) as Page['getByTestId'],
+    getByTestId: ((testId) => testId instanceof RegExp && testId.test('welcome-login-provider-github') ? providerSignup : empty) as Page['getByTestId'],
     getByRole: (() => empty) as Page['getByRole'],
     locator: (() => empty) as Page['locator'],
     waitForTimeout: async () => {},

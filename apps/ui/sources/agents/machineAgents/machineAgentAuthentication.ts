@@ -6,6 +6,7 @@ import { refreshProviderCatalog } from '@/sync/engine/settings/providerCatalogEn
 import { getProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 import { selectAgentConnectedAccountPurposesForSessionSource } from '@happier-dev/protocol/connect/connected-account-purposes';
 import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings, resolveAgentConnectedAccountPurposeDefaults } from '@happier-dev/protocol/account/settings/connected-services';
+import { sameQualifiedConnectedAccountGroupRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
 import type { DaemonMergedProjectionInputsState } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { getStorage } from '@/sync/domains/state/storage';
@@ -17,6 +18,7 @@ import { resolveRuntimeFeatureDecisionFromSnapshot, type ServerFeaturesRuntimeSn
 import { resolveConnectedAccountUiNegotiation } from '@/sync/domains/connectedServices/resolveConnectedAccountUiNegotiation';
 import { mergeConnectedAccountDescriptorProjections } from '@/sync/domains/connectedServices/connectedAccountDescriptorProjection';
 import { projectConnectedServiceRegistryEntries, type ConnectedServiceRegistryEntry } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import { readActiveSharedPoolMember } from '@/sync/domains/connectedServices/connectedAccountPurposeTargetEligibility';
 import { buildQualifiedConnectedAccountGroupOptionsByServiceId, resolveProjectedConnectedAccountServiceKeys } from '@/sync/domains/connectedServices/qualifiedConnectedAccountServiceOptions';
 import { presentConnectedAccountIdentity, type ConnectedAccountIdentityPresenter } from '@/sync/domains/connectedServices/maskAccountEmail';
 import { refreshConnectedAccountCatalog } from '@/sync/engine/settings/connectedAccountCatalogEngine';
@@ -24,6 +26,7 @@ import { readConnectedMetadataCatalogSnapshot } from '@/sync/engine/settings/con
 import { getConnectedMetadataCatalog } from '@/sync/store/settings/connectedMetadataCatalogSnapshot';
 import { getConnectedAccountCatalogValue, type ConnectedAccountCatalogValue } from '@/sync/store/settings/connectedAccountCatalogSnapshot';
 import { getTeamCredentialResourceCatalogSnapshot } from '@/sync/store/teams/teamsSnapshots';
+import { homeTeamCredentialCatalogSelection } from '@/hooks/teams/homeTeamCredentialModelCatalog';
 import type { MachineAgentInventoryObservation } from './machineAgentInventoryStore';
 import { projectMachineAgentConnectedServices } from './machineAgentConnectedServices';
 
@@ -31,6 +34,23 @@ type AuthenticationObservation = Pick<MachineAgentInventoryObservation, 'connect
 
 /** The Machine whose Agents are projected. Another person's Machine uses an own connection only after a yes for it. */
 export type MachineAgentAuthenticationMachine = Readonly<{ machineId: string; isShared: boolean }>;
+
+export function readMachineAgentAuthenticationCredentialAudiences(input: Readonly<{
+    purposeBindings: ConnectedAccountCatalogValue<'purposes'> | null;
+    groups: Profile['connectedAccountGroupsV4'];
+    accountGroupsEnabled: boolean;
+}>): (string | null)[] {
+    const audienceTeamIds = new Set<string | null>(input.purposeBindings?.teamResourceSelections?.map(selection => selection.teamId));
+    if (input.accountGroupsEnabled) {
+        for (const { target } of input.purposeBindings?.bindings ?? []) {
+            if (target.kind !== 'group') continue;
+            const group = input.groups.find(candidate => sameQualifiedConnectedAccountGroupRef(candidate.ref, target));
+            const share = group && readActiveSharedPoolMember(group)?.teamCredential;
+            if (share) audienceTeamIds.add(share.teamId);
+        }
+    }
+    return [...audienceTeamIds];
+}
 
 /** One authentication projection for mounted inventory and imperative consumers. */
 export function projectMachineAgentAuthentication(input: Readonly<{
@@ -136,13 +156,17 @@ export function readMachineAgentAuthentication(input: Readonly<{
     const profile = readAuthenticationProfile(input.scope);
     const purposeBindings = getConnectedAccountCatalogValue(input.scope, 'purposes').value;
     const features = getCachedServerFeaturesSnapshot({ serverId: input.scope.serverId }) ?? { status: 'loading' as const };
-    const teamCatalogs = (purposeBindings?.teamResourceSelections ?? []).map(selection => getTeamCredentialResourceCatalogSnapshot(
-        input.scope, { serverId: input.scope.serverId, teamId: selection.teamId }, undefined, input.machine.machineId,
-    ));
-    const teamCredentialResources = teamCatalogs.length > 0 && teamCatalogs.every(catalog => catalog?.selectionCurrent === true && catalog.status === 'ready' && !catalog.stale)
-        ? teamCatalogs.flatMap(catalog => catalog?.data ?? []) : undefined;
     const accountGroupsEnabled = resolveRuntimeFeatureDecisionFromSnapshot({ featureId: 'connectedServices.accountGroups',
         settings: state.settings, snapshot: features, scope: { scopeKind: 'spawn', serverId: input.scope.serverId } })?.state === 'enabled';
+    const audienceTeamIds = readMachineAgentAuthenticationCredentialAudiences({ purposeBindings, groups: profile.connectedAccountGroupsV4, accountGroupsEnabled });
+    const teamCatalogs = audienceTeamIds.map(teamId => {
+        const { address, application, executionMachineId } = homeTeamCredentialCatalogSelection({
+            serverId: input.scope.serverId, teamId,
+        });
+        return getTeamCredentialResourceCatalogSnapshot(input.scope, address, application, executionMachineId);
+    });
+    const teamCredentialResources = teamCatalogs.length > 0 && teamCatalogs.every(catalog => catalog?.selectionCurrent === true && catalog.status === 'ready' && !catalog.stale)
+        ? teamCatalogs.flatMap(catalog => catalog?.data ?? []) : undefined;
     return projectMachineAgentAuthentication({ ...input, providerCatalog: getProviderCatalogSnapshot(input.scope)?.data ?? null, profile, purposeBindings, features, accountGroupsEnabled, teamCredentialResources,
         labelsByKey: getConnectedMetadataCatalog(input.scope).labelsByKey,
         presentIdentity: identity => presentConnectedAccountIdentity({ hidden: state.localSettings.hideConnectedAccountIdentities === true,

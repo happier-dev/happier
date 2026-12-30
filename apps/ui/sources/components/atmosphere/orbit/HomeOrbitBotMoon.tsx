@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { Pressable, View } from 'react-native';
+import { View } from 'react-native';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import Animated, {
   cancelAnimation,
   Easing,
@@ -101,9 +102,6 @@ export const HomeOrbitBotMoon = React.memo(function HomeOrbitBotMoon(
   );
   const frame = useFrameCallback(onFrame, false);
   const travelling = eligible && props.continuous !== false && moon.speed > 0 && moon.park === null;
-  React.useEffect(() => {
-    frame.setActive(travelling);
-  }, [frame, travelling]);
   const size = moon.size;
   const style = useAnimatedStyle(() => {
     const p = homeOrbitBotPoint(cx, cy, orbit, angle.get());
@@ -209,15 +207,20 @@ export const HomeOrbitBotMoon = React.memo(function HomeOrbitBotMoon(
         style={moonStyle}
         pointerEvents="box-none"
       >
-        <Pressable
+        <HappierPressable
           testID={props.testID}
           accessibilityRole="button"
           accessibilityLabel={props.accessibilityLabel}
           onPress={props.onPress}
           style={styles.hit}
         >
-          {props.mark(size, sparking)}
-        </Pressable>
+          {({ focused }) => (
+            <>
+              <OrbitFocusPlayback focused={focused} travelling={travelling} frame={frame} angle={angle} restingAngle={moon.angle} />
+              {props.mark(size, sparking)}
+            </>
+          )}
+        </HappierPressable>
         {/* Named only where the scene gives the name room (a waiting moon), so names never overlap. */}
         {props.label && moon.labelWidth > 0 ? (
           <View
@@ -261,6 +264,21 @@ type OrbitDotProps = Readonly<{
   orbit: HomeOrbitBotMoonLayout['orbit'];
   ink: string;
 }>;
+
+function OrbitFocusPlayback(props: Readonly<{
+  focused: boolean;
+  travelling: boolean;
+  frame: ReturnType<typeof useFrameCallback>;
+  angle: SharedValue<number>;
+  restingAngle: number;
+}>) {
+  const { focused, travelling, frame, angle, restingAngle } = props;
+  React.useLayoutEffect(() => {
+    frame.setActive(travelling && !focused);
+    if (focused) angle.set(restingAngle);
+  }, [focused, travelling, frame, angle, restingAngle]);
+  return null;
+}
 
 const TrailDot = React.memo(function TrailDot(props: OrbitDotProps) {
   const { index, angle, cx, cy, pr, orbit, ink } = props;

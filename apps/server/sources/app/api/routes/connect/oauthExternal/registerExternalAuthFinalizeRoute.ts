@@ -1,3 +1,4 @@
+import { withPreparedIdentityConnection } from "@/app/auth/providers/accountIdentityLifecycle";
 import { createHash, randomUUID } from "node:crypto";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
@@ -30,7 +31,7 @@ import {
     RECOVERY_DISABLED_ERROR,
 } from "./oauthExternalErrors";
 import { authPendingSchema, hasInvalidOAuthSecurityBinding } from "./oauthExternalSchemas";
-import { createExternalOAuthFinalizeContinuationV1, ExternalOAuthFinalizeAuthRequestSchema, ExternalOAuthFinalizeAuthSuccessResponseSchema } from '@happier-dev/protocol/auth/externalOAuth';
+import { createExternalOAuthFinalizeContinuationV1, ExternalOAuthFinalizeAuthRequestSchema, ExternalOAuthFinalizeAuthSuccessResponseSchema, ProviderResetConfirmationRequiredSchema } from '@happier-dev/protocol/auth/externalOAuth';
 import { AccountDirectoryRouteErrorResponseV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { shouldDenyPublicSignupProvisioningAction } from "@/app/integrations/publicUrl/publicSignupProvisioningPolicy";
 import {
@@ -100,6 +101,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                     z.object({ error: z.literal("auth_provider_configuration_changed") }),
                     AccountDirectoryRouteErrorResponseV1Schema,
                     z.object({ error: z.literal("username-taken") }),
+                    ProviderResetConfirmationRequiredSchema,
                     z.object({ error: z.literal(PROVIDER_ALREADY_LINKED_ERROR), provider: z.string() }),
                     z.object({ error: z.literal("content_public_key_mismatch") }),
                     z.object({ error: z.literal("home_owner_transfer_required") }),
@@ -191,22 +193,20 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
             isAccountDirectory
             && (parsedValue as { authMode?: unknown }).authMode
                 === "keyed";
-        if (isAccountDirectory && !isKeyedAccountDirectory) {
-            await deleteOAuthPendingBestEffort(pendingKey);
-            return reply.code(400).send({ error: "invalid-pending" });
-        }
+        const provisionsDirectoryE2ee = isAccountDirectory && !isKeyedAccountDirectory;
         if (
-            isKeyedAccountDirectory
-            && !await isCurrentAccountDirectoryOAuthTarget(parsedValue)
+            isAccountDirectory
+            && !await isCurrentAccountDirectoryOAuthTarget(parsedValue, requestHomeEnv)
         ) {
             await deleteOAuthPendingBestEffort(pendingKey);
             return reply.code(400).send({ error: "invalid-pending" });
         }
         const resetRequested = request.body.reset === true;
+        const resetConfirmation = request.body.resetConfirmation;
         if (isAccountDirectory && resetRequested) return reply.code(403).send({ error: "forbidden" });
         const proof = await readAccountContinuationProof({
             challengeId: request.body.challengeId,
-            operation: createExternalOAuthFinalizeContinuationV1({ providerId, pending: pendingKey, reset: resetRequested, username: request.body.username }),
+            operation: createExternalOAuthFinalizeContinuationV1({ providerId, pending: pendingKey, reset: resetRequested, resetConfirmation, username: request.body.username }),
             credentialKind: isAccountDirectory ? "account_directory" : "account",
             proofSuite: request.body.proofSuite,
             locator: publicKeyBytes,
@@ -344,13 +344,19 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
         }
 
         const sameServiceBootstrapPreparation = isAccountDirectory
-            ? await prepareSameServiceHomeEntry({})
+            ? await prepareSameServiceHomeEntry({ env: requestHomeEnv })
             : null;
         if (
             sameServiceBootstrapPreparation?.status === "not_dual_role"
             && sameServiceBootstrapPreparation.reason === "server_identity_mismatch"
         ) {
             throw new Error("Same-service Home descriptor identity mismatch");
+        }
+
+        if (provisionsDirectoryE2ee && (
+            sameServiceBootstrapPreparation?.status !== "ready" || !contentKeyBinding || existingAccount || alreadyLinked
+        )) {
+            return reply.code(403).send({ error: "not-eligible" });
         }
 
         if (isAccountDirectory && alreadyLinked) {
@@ -466,6 +472,11 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
         }
         const desiredUsername = availability.username;
 
+        if (!alreadyLinked && resetConfirmation === "preview") {
+            if (!await proof.verify(null)) throw new ExternalOAuthAccountProofRejected();
+            return reply.code(409).send({ error: "provider_reset_confirmation_required", teamArtifactCustodyLossCount: 0 });
+        }
+
         if (alreadyLinked && resetRequested && oldAccountForReset) {
             const oldAccountId = oldAccountForReset.id;
             const oldUsernameForReset = oldAccountForReset.username;
@@ -499,7 +510,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                     accessToken, refreshToken, preferredUsername: desiredUsername, usernamePolicyEnv: requestHomeEnv,
                     transferFromAccountId: oldAccountId,
                 });
-                replacementOutcome = await inTx(async (tx) => {
+                replacementOutcome = await withPreparedIdentityConnection(prepared, () => inTx(async (tx) => {
                     await acquireAccountLifecycleAdmissionInTx(tx,
                         { accountId: oldAccountId, additionalAccountIds: [replacementAccountId] });
                     await requireCurrentOAuthPendingRuntimeInTx(tx, bindingInput);
@@ -523,6 +534,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                             contentPublicKeySignature: contentKeyBinding?.contentPublicKeySignature ?? null,
                         },
                         desiredUsername,
+                        resetConfirmation,
                         usernamePolicyEnv: requestHomeEnv,
                         retireReplacedAccountInTx: async (retireTx) => {
                             const retired = await setAccountStatusInTx(retireTx, {
@@ -566,7 +578,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                         authenticationEvidence,
                     });
                     return { status: "replaced" as const, token };
-                }, { isolationLevel: "Serializable" /* Provider reset composes replacement ownership, identity transfer and final-login admission. */ });
+                }, { isolationLevel: "Serializable" /* Provider reset composes replacement ownership, identity transfer and final-login admission. */ }));
             } catch (error) {
                 if (error instanceof ProviderResetAccountReplacementRejected) {
                     replacementOutcome = error.rejection;
@@ -584,6 +596,12 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
             }
 
             if (replacementOutcome.status === "rejected") {
+                if (replacementOutcome.code === "provider_reset_confirmation_required") {
+                    return reply.code(409).send({
+                        error: replacementOutcome.code,
+                        teamArtifactCustodyLossCount: replacementOutcome.teamArtifactCustodyLossCount,
+                    });
+                }
                 // The Home's hold on the replaced Account, answered only after
                 // complete proof of a verified provider identity, in the same
                 // shape every other inactive-Account refusal on this route
@@ -644,7 +662,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                 | Readonly<{ status: "written"; token: string }>
                 | null = null;
             try {
-                freshAccountWrite = await inTx(async (tx) => {
+                freshAccountWrite = await withPreparedIdentityConnection(preparedIdentityConnection, () => inTx(async (tx) => {
                     await acquireTeamOAuthAdmissionAccountsInTx(tx, {
                         accountIds: [proposedAccountId], provider: parsedValue.securityBinding?.provider,
                         connection: parsedValue.securityBinding?.connection,
@@ -688,6 +706,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                         identityConnection: preparedIdentityConnection,
                         verifiedMailbox: preparedIdentityConnection.verifiedMailbox,
                         directoryPreparation: sameServiceBootstrapPreparation,
+                        requireSameServiceHomeEntry: provisionsDirectoryE2ee,
                         ...(isTeamAdmission ? {
                             teamOAuthAdmission: {
                                 env: requestHomeEnv,
@@ -720,7 +739,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                         authenticationEvidence,
                     });
                     return { status: "written" as const, token };
-                }, { isolationLevel: "Serializable" /* Fresh OAuth provisioning composes current provider policy, Team admission and directory writes. */ });
+                }, { isolationLevel: "Serializable" /* Fresh OAuth provisioning composes current provider policy, Team admission and directory writes. */ }));
             } catch (error) {
                 let recoveredEqualKeyRace = false;
                 if (isPrismaUniqueConstraintError(error) && contentKeyBinding) {
@@ -809,7 +828,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                     teamInvitationContinuation?: import("@happier-dev/protocol/teams").TeamInvitationPostAuthContinuationV1;
                 }>;
             try {
-                existingAccountWrite = await inTx(async (tx) => {
+                existingAccountWrite = await withPreparedIdentityConnection(preparedIdentityConnection, () => inTx(async (tx) => {
                     await acquireTeamOAuthAdmissionAccountsInTx(tx, {
                         accountIds: [existingAccount.id], provider: parsedValue.securityBinding?.provider,
                         connection: parsedValue.securityBinding?.connection,
@@ -930,7 +949,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                             ? { teamInvitationContinuation: claimedInvitation.continuation }
                             : {}),
                     };
-                }, { isolationLevel: "Serializable" /* OAuth identity linking and Team/directory admission depend on current provider and Account facts. */ });
+                }, { isolationLevel: "Serializable" /* OAuth identity linking and Team/directory admission depend on current provider and Account facts. */ }));
             } catch (error) {
                 if (error instanceof Error && error.message === "content_public_key_mismatch") {
                     return reply.code(409).send({ error: "content_public_key_mismatch" });

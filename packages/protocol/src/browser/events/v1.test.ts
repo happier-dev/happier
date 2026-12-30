@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { BrowserEventV1Schema } from '../index.js';
 import { BrowserActiveTargetV1Schema } from './activeTarget.js';
 
 describe('browser events protocol v1', () => {
@@ -14,13 +15,8 @@ describe('browser events protocol v1', () => {
     expect(BrowserActiveTargetV1Schema.safeParse({ ...target, value: 'password-value' }).success).toBe(false);
     expect(BrowserActiveTargetV1Schema.safeParse(target).success).toBe(true);
   });
-  it('accepts adapter-neutral navigation and view lifecycle events', async () => {
-    const mod = await import('../index.js').catch(() => null);
-
-    expect(mod).not.toBeNull();
-    if (!mod) return;
-
-    expect(mod.BrowserEventV1Schema.safeParse({
+  it('accepts adapter-neutral navigation and view lifecycle events', () => {
+    expect(BrowserEventV1Schema.safeParse({
       kind: 'viewOpened',
       eventId: 'event_1',
       browserSessionId: 'browser_session_1',
@@ -41,11 +37,16 @@ describe('browser events protocol v1', () => {
         supportedTargetKinds: ['localServicePreview'],
         supportedRenderEngines: ['webIframe'],
         navigation: { canNavigate: true, canReload: true },
+        diagnosticsFidelityByFamily: { network: 'previewProxy' },
       },
       occurredAt: 1_000,
-    }).success).toBe(true);
+    })).toMatchObject({ success: true, data: { adapterCapabilities: {
+      adapterKind: 'localPreview',
+      navigation: { canNavigate: true, canReload: true },
+      diagnosticsFidelityByFamily: { network: 'previewProxy' },
+    } } });
 
-    expect(mod.BrowserEventV1Schema.safeParse({
+    expect(BrowserEventV1Schema.safeParse({
       kind: 'navigationStateChanged',
       eventId: 'event_2',
       browserSessionId: 'browser_session_1',
@@ -62,12 +63,7 @@ describe('browser events protocol v1', () => {
     }).success).toBe(true);
   });
 
-  it('rejects browser events with CDP-specific kinds in the public control stream', async () => {
-    const mod = await import('../index.js').catch(() => null);
-
-    expect(mod).not.toBeNull();
-    if (!mod) return;
-
+  it('rejects browser events with CDP-specific kinds in the public control stream', () => {
     const event = {
       kind: 'viewFocused',
       eventId: 'event_1',
@@ -75,8 +71,8 @@ describe('browser events protocol v1', () => {
       viewId: 'view_1',
       occurredAt: 1_000,
     };
-    expect(mod.BrowserEventV1Schema.safeParse(event).success).toBe(true);
-    expect(mod.BrowserEventV1Schema.safeParse({
+    expect(BrowserEventV1Schema.safeParse(event).success).toBe(true);
+    expect(BrowserEventV1Schema.safeParse({
       ...event,
       kind: 'Runtime.consoleAPICalled',
     }).success).toBe(false);

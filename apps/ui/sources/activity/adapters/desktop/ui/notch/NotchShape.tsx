@@ -24,6 +24,9 @@ import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreferenc
 import { buildGlassCastShadow, resolveBoxShadowPaintInsets } from '@/shadowElevation';
 
 import type { DesktopActivityOverlayFrame } from '../../runtime/desktopActivityOverlayBridge';
+import type { useNotchDrag } from '../../positioning/useNotchDrag';
+import type { DesktopActivityOverlayCollapsedPressOrigin } from '../DesktopActivityOverlayCollapsed';
+import { isDesktopActivityOverlayActivationKey, readDesktopActivityOverlayEventKey, type DesktopActivityOverlayKeyEvent } from '../desktopActivityOverlayKeyboard';
 import {
   buildNotchShoulderPath,
   resolveNotchCameraSeamStops,
@@ -164,7 +167,8 @@ export function NotchShape(
       }>,
     ) => React.ReactNode;
     /** A direct click on the tip opens the island without the hover dwell. */
-    onTipPress: () => void;
+    onTipPress: (origin: DesktopActivityOverlayCollapsedPressOrigin) => void;
+    drag?: Omit<ReturnType<typeof useNotchDrag>, 'isClickSuppressed'>;
     tipAccessibilityLabel: string | undefined;
     /** The shape's own hit target reports pointer entry (Windows' WebView2 entry signal). */
     onPointerEnter?: () => void;
@@ -308,20 +312,20 @@ export function NotchShape(
     motion.height.value = start.height;
   }, [motion, props.form]);
 
-  // A retained window can cover a previous frame or Extract flight. Lay out open
-  // controls in the island that native accepts input for, even in a larger window.
-  const openIsland = props.form === 'open' ? props.islandRect : undefined;
-  const windowWidth = openIsland?.width ?? windowSize.width;
-  const windowHeight = openIsland?.height ?? windowSize.height;
-  const openShoulder = openIsland ? shoulder : 0;
+  // The paint envelope can include a shadow, a previous frame or an Extract flight.
+  // Open controls and resting Floating content share the planner's input island.
+  const floating = !isNotchEdgeDock(props.dock);
+  const island = props.form === 'open' || floating ? props.islandRect : undefined;
+  const windowWidth = island?.width ?? windowSize.width;
+  const windowHeight = island?.height ?? windowSize.height;
+  const islandShoulder = island ? shoulder : 0;
   const growthX = props.growth.x;
   const growthY = props.growth.y;
   const padX = props.dock === 'top' ? 1 : 0;
   const padY = vertical ? 1 : 0;
-  const floating = !isNotchEdgeDock(props.dock);
   const dock = props.dock;
-  const anchorX = openIsland
-    ? props.anchorOffset.x + (windowSize.width - openIsland.width) / 2 - openIsland.x
+  const anchorX = island
+    ? props.anchorOffset.x + (windowSize.width - island.width) / 2 - island.x
     : props.anchorOffset.x;
   const restWidth = standardLayout.size.width;
   const restCameraOffset = resolveNotchCameraOffset({
@@ -335,13 +339,13 @@ export function NotchShape(
 
   // Native clamps the island to the display. Leave room for the edge shoulders.
   const bodyWidth = useDerivedValue(() =>
-    openIsland
-      ? Math.min(motion.width.value, Math.max(0, windowWidth - 2 * padX * openShoulder))
+    island
+      ? Math.min(motion.width.value, Math.max(0, windowWidth - 2 * padX * islandShoulder))
       : motion.width.value,
   );
   const bodyHeight = useDerivedValue(() =>
     windowHeight > 0
-      ? Math.min(motion.height.value, Math.max(0, windowHeight - 2 * padY * openShoulder))
+      ? Math.min(motion.height.value, Math.max(0, windowHeight - 2 * padY * islandShoulder))
       : motion.height.value,
   );
   const shapeStyle = useAnimatedStyle(() => {
@@ -410,18 +414,19 @@ export function NotchShape(
   // Mount the expanded open panel only while open or during its close settle transition so resting
   // collapsed does not retain live VirtualizedList rows, timers, or list-detail subscriptions.
   const openLayerMounted = props.form === 'open' || settledForm === 'open';
-  const openMaxHeight = Math.max(0, windowHeight - statusRowOffset - 2 * padY * openShoulder);
+  const openMaxHeight = Math.max(0, windowHeight - statusRowOffset - 2 * padY * islandShoulder);
 
   return (
     <View
       testID={props.testID}
       pointerEvents="box-none"
-      style={openIsland ? {
+      {...(props.drag as Record<string, unknown> | undefined)}
+      style={island ? {
         position: 'absolute',
-        left: openIsland.x,
-        top: openIsland.y,
-        width: openIsland.width,
-        height: openIsland.height,
+        left: island.x,
+        top: island.y,
+        width: island.width,
+        height: island.height,
       } : StyleSheet.absoluteFill}
     >
       <Animated.View pointerEvents="box-none" style={[styles.shape, shapeStyle]}>
@@ -541,7 +546,9 @@ export function NotchShape(
           testID={props.testID ? `${props.testID}-tip` : undefined}
           accessibilityRole="button"
           accessibilityLabel={props.tipAccessibilityLabel}
-          onPress={props.onTipPress}
+          onPress={(event) => props.onTipPress(isDesktopActivityOverlayActivationKey(
+            readDesktopActivityOverlayEventKey(event as DesktopActivityOverlayKeyEvent),
+          ) ? 'keyboard' : 'pointer')}
           {...({ onPointerEnter: props.onPointerEnter } as Record<string, unknown>)}
           style={StyleSheet.absoluteFill}
         />

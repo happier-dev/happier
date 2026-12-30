@@ -22,8 +22,7 @@ import { addWorkflowTrigger, listWorkflowTriggerSets } from '@/sync/domains/work
 import { storage } from '@/sync/domains/state/storageStore';
 import { sync } from '@/sync/sync';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { getSessionDraftDocumentField } from '@/sync/ops/sessionDrafts/sessionDraftDocumentFields';
-import { executionRunLauncherDraftFieldPath, getSessionDraftSnapshot, prepareLocalSessionDraftScope } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { getSessionDraftSnapshot, prepareLocalSessionDraftScope, readSessionLauncherDraftPreviewFromDraft, writeExistingSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { executionRunLauncherDraftKey } from '@/components/sessions/agents/launch/agentStartDrafts';
 import { decideSessionTurnMutation, resolveSessionTurnTerminalStatus } from '../../../../../server/sources/app/session/turns/decideSessionTurnMutation';
 import { parseStoredSessionTurns, type SessionTurnStoredRow } from '../../../../../server/sources/app/session/turns/parseSessionTurnState';
@@ -244,11 +243,12 @@ it('reads a changed-turn Review suggestion on reveal and hides it for an enabled
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) throw new Error('Expected the active Review Account');
         await prepareLocalSessionDraftScope(lifetime.scope);
+        const draftKey = executionRunLauncherDraftKey({ intent: 'review' });
+        writeExistingSessionDraft({ scope: lifetime.scope, sessionId, patch: {
+            executionRunLauncher: { key: draftKey, patch: { text: 'Keep what I typed' } } } });
         await screen.pressByTestIdAsync('session-review-suggestion:review');
         const draft = getSessionDraftSnapshot(lifetime.scope, { kind: 'session', sessionId });
-        const selection = executionRunLauncherDraftFieldPath(executionRunLauncherDraftKey({ intent: 'review' }), 'selection');
-        expect(getSessionDraftDocumentField(draft?.document ?? null, selection)?.value)
-            .toMatchObject({ actionInput: { sessionId, instructions: '' } });
+        expect(readSessionLauncherDraftPreviewFromDraft(draft?.document, draftKey)).toBe('Keep what I typed');
     } finally {
         lifecycle.dispose();
         await screen?.unmount();

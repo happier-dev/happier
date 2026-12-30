@@ -12,6 +12,7 @@ import {
     type AndroidScrcpyServerAdbRunner,
     type AndroidScrcpyServerProcessStarter,
 } from './server';
+import { createAndroidScrcpyServerRestartFrameProducer } from './restartProducer';
 
 const trustedArtifact = {
     path: '/runtime/assets/android/scrcpy-server/scrcpy-server.jar',
@@ -525,6 +526,68 @@ describe('ensureAndroidScrcpyServer', () => {
         expect(result.handle.sendScrcpyControl).toBeTypeOf('function');
 
         await result.handle.stop();
+    });
+
+    it('reports a video connection that resets while the control connection is being made', async () => {
+        const accepted: Socket[] = [];
+        const deviceSide = createServer((socket) => {
+            socket.on('error', () => undefined);
+            accepted.push(socket);
+            // The first connection is video. It resets as soon as the control connection arrives.
+            if (accepted.length === 2) accepted[0]?.resetAndDestroy();
+        });
+        await new Promise<void>((resolve, reject) => {
+            deviceSide.once('error', reject);
+            deviceSide.listen(0, '127.0.0.1', () => resolve());
+        });
+        const address = deviceSide.address();
+        if (!address || typeof address === 'string') throw new Error('expected a TCP address');
+        try {
+            const producer = createAndroidScrcpyServerRestartFrameProducer({
+                ensureServer: async () => {
+                    const result = await ensureAndroidScrcpyServer({
+                        serial: 'emulator-5554',
+                        resolveAdbTooling: async () => ({ ok: true, ...adb }),
+                        resolveScrcpyServerArtifact: async () => ({ ok: true, ...trustedArtifact, source: 'dev_fixture' }),
+                        runAdb: createSuccessfulRunner(),
+                        startServer: async () => ({ ok: true, process: { stop: async () => {} } }),
+                        tunnel: { localPort: address.port },
+                        controlSocket: { screenSize: { widthPx: 1080, heightPx: 1920 } },
+                    });
+                    if (!result.ok) return result;
+                    if (!result.handle.rawVideoStream) throw new Error('expected a video stream');
+                    return { ok: true, rawVideoStream: result.handle.rawVideoStream, stop: async () => { await result.handle.stop(); } };
+                },
+            });
+            const fail = vi.fn();
+            const caps = { maxBitrateBps: 8_000_000, maxFramesPerSecond: 60, maxFrameBytes: 1_048_576, maxDurationMs: 600_000 };
+            const session = await producer.start({
+                sourceId: 'simulator:android:emulator-5554:screen',
+                streamId: 'stream_android',
+                negotiatedCodecId: 'h264.avcc',
+                caps,
+                startRequest: {
+                    v: 1,
+                    streamId: 'stream_android',
+                    streamFamily: 'simulator:android:emulator-5554:screen',
+                    routeKind: 'server_relay',
+                    sourceMachineId: 'machine_source',
+                    targetMachineId: 'machine_target',
+                    ...caps,
+                },
+                getPayloadByteLimit: () => caps.maxFrameBytes,
+                emitFrame: () => undefined,
+                fail,
+                reportInputFailure: () => undefined,
+            });
+
+            await vi.waitFor(() => expect(fail).toHaveBeenCalledWith('android_scrcpy_raw_stream_failed'));
+            expect(accepted).toHaveLength(2);
+            await session.stop();
+        } finally {
+            for (const socket of accepted) socket.destroy();
+            await new Promise<void>((resolve) => { deviceSide.close(() => resolve()); });
+        }
     });
 
     it('cleans up the tunnel and remote artifact after an aborted tunnel connect', async () => {

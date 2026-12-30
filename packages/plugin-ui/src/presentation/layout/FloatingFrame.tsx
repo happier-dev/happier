@@ -98,6 +98,8 @@ export type FloatingFrameProps = Readonly<{
   pointer?: HappierFloatingFramePointerBinding;
   /** Stable host component; defaults to the presentation host's native frame binding. */
   nativeBinding?: ComponentType<HappierFloatingFrameNativeBindingProps>;
+  /** Hosts the web resize grip over a picture retained outside the frame. */
+  gripHost?: ComponentType<{ children: ReactNode }>;
   /** How a thrown frame comes to rest (the shared companion release parameterization). */
   releaseMotion?: CompanionReleaseMotion;
   reducedMotion?: boolean;
@@ -292,6 +294,7 @@ export function FloatingFrame(props: FloatingFrameProps) {
   const presentationHost = useOptionalPluginUiPresentationHost();
   const pointer = props.pointer ?? presentationHost?.companionPointer;
   const NativeBinding = Platform.OS === 'web' ? undefined : props.nativeBinding ?? presentationHost?.companionNativeFrame;
+  const GripHost = Platform.OS === 'web' ? props.gripHost : undefined;
   const motion = props.releaseMotion ?? DEFAULT_RELEASE_MOTION;
   const [interacting, setInteracting] = useState(false);
   const [hovered, setHovered] = useState(false);
@@ -430,7 +433,7 @@ export function FloatingFrame(props: FloatingFrameProps) {
   });
 
   const onKeyDown = useCallback(
-    (event: unknown) => {
+    (event: { target: unknown; currentTarget: unknown }) => {
       const current = latest.current;
       const key = readKey(event);
       if (current.mode === 'expanded' && key === 'Escape') {
@@ -438,7 +441,7 @@ export function FloatingFrame(props: FloatingFrameProps) {
         current.onModeChange('floating');
         return;
       }
-      if (current.mode !== 'floating') return;
+      if (current.mode !== 'floating' || event.target !== event.currentTarget) return;
       const rect = current.rect;
       const corner = resolveFloatingFrameCorner(
         { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 },
@@ -589,6 +592,7 @@ export function FloatingFrame(props: FloatingFrameProps) {
       accessibilityLabel={props.resizeLabel}
       role="button"
       focusable
+      {...(GripHost ? frameEventHandlers : null)}
       {...gripEventHandlers}
       style={[
         {
@@ -668,7 +672,7 @@ export function FloatingFrame(props: FloatingFrameProps) {
         })}
       >
         {props.children}
-        {NativeBinding ? null : grip}
+        {NativeBinding || GripHost ? null : grip}
       </View>
       {props.footer != null ? (
         <View
@@ -698,6 +702,11 @@ export function FloatingFrame(props: FloatingFrameProps) {
       bodyRect={resolveFloatingFrameBodyRect(props.mode === 'expanded' ? props.availableRect : props.rect, { footer: props.footer != null })}
       grip={grip}
     >{frame}</NativeBinding>
+  ) : GripHost && grip ? (
+    <>
+      {frame}
+      <GripHost>{grip}</GripHost>
+    </>
   ) : frame;
 }
 

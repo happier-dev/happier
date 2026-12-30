@@ -1,11 +1,14 @@
 import { omit } from 'zod/mini';
-import { DiscussionSelectionSourceV1Schema, readDiscussionMessagePartsV1, type DiscussionSelectionSourceV1 } from '@happier-dev/protocol/discussions/content';
+import { DiscussionSelectionSourceV1Schema, readDiscussionMessagePartsV1, readDiscussionReturnedTask, type DiscussionSelectionSourceV1 } from '@happier-dev/protocol/discussions/content';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
+import { isInternalTaskReferenceV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { isWorkflowDiscussionResultPublishableV1 } from '@happier-dev/protocol/workflows/workflowDiscussionPublicationV1';
 
-import { projectDiscussionMessageReferences, resolveDiscussionMessageSpeakerLabel, resolveDiscussionWorkflowAttribution } from './discussionTimelineProjection';
+import { projectDiscussionMessageReferences, resolveDiscussionMessageSpeakerKind, resolveDiscussionMessageSpeakerLabel, resolveDiscussionWorkflowAttribution } from './discussionTimelineProjection';
 import { formatSelectedMessagesForClipboard } from '@/components/sessions/transcript/messageSelection/formatSelectedMessagesForClipboard';
 import type { TranscriptBulkCopyFormat } from '@/components/sessions/transcript/messageSelection/_types';
+
+type DiscussionSelectionEntry = Readonly<{ id: string; label: string; text: string; authorAccountId?: string }>;
 
 type SendSelectionSource = Omit<DiscussionSelectionSourceV1, 'draftCorrelationId'>;
 
@@ -27,8 +30,15 @@ function renderDiscussionContent(
             : resolveSessionLabel?.(part.participant.sessionId))?.trim();
         if (!label) return null;
     }
+    const returnedTask = readDiscussionReturnedTask(message);
+    const taskTitle = returnedTask?.title.trim();
     return projectDiscussionMessageReferences(message.content, {
         account: resolveAccountLabel, session: resolveSessionLabel,
+        omitTextAt: returnedTask === null ? undefined : 1,
+        taskText: entry => {
+            if (!isInternalTaskReferenceV1(entry)) return undefined;
+            return entry === returnedTask?.entry && taskTitle ? `"${taskTitle}"` : '';
+        },
     }).readableText;
 }
 
@@ -84,9 +94,9 @@ export function prepareDiscussionSelectionHandoff(params: Readonly<{
     roleLabels: Readonly<{ user: string; assistant: string }>;
     /** The same `Via Agent` attribution the row renders, kept in the copied label. */
     agentAttributionLabel: string;
-}>): Readonly<{ text: string; source: SendSelectionSource }> | null {
+}>): Readonly<{ text: string; source: SendSelectionSource; entries: readonly DiscussionSelectionEntry[] }> | null {
     const selected = new Set(params.selectedMessageIds);
-    const entries: Array<Readonly<{ id: string; seq: number; role: 'user'; label: string; text: string }>> = [];
+    const entries: Array<DiscussionSelectionEntry & Readonly<{ seq: number; role: 'user' }>> = [];
     for (const message of params.messages) {
         if (!selected.has(message.id) || !isSelectableDiscussionMessage(message)) continue;
         // Preserve the committed source instead of relabelling a stale row after
@@ -104,7 +114,9 @@ export function prepareDiscussionSelectionHandoff(params: Readonly<{
         const label = message.producerV1?.kind === 'agent'
             ? `${speaker} · ${params.agentAttributionLabel}`
             : speaker;
-        entries.push({ id: message.id, seq: message.seq, role: 'user', label, text });
+        entries.push({ id: message.id, seq: message.seq, role: 'user', label, text,
+            ...(resolveDiscussionMessageSpeakerKind(message) === 'person' ? { authorAccountId: message.authorAccountId } : {}),
+        });
     }
     entries.sort((left, right) => left.seq - right.seq || left.id.localeCompare(right.id));
     if (entries.length === 0) return null;
@@ -121,5 +133,6 @@ export function prepareDiscussionSelectionHandoff(params: Readonly<{
             roleLabels: params.roleLabels,
         }),
         source,
+        entries,
     };
 }

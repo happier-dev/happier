@@ -26,7 +26,8 @@ vi.mock('@/sync/api/plugins/availability/activePluginAccountHostedArtifactRead',
     ),
 }));
 
-vi.mock('@/sync/domains/plugins/availability/bundledAppExactArtifactSource', () => ({
+vi.mock('@/sync/domains/plugins/availability/bundledAppExactArtifactSource', async importOriginal => ({
+    ...await importOriginal<typeof import('@/sync/domains/plugins/availability/bundledAppExactArtifactSource')>(),
     createBundledPluginUiAppExactArtifactSource: () => bundledAppExactArtifactSource.create(),
 }));
 
@@ -77,6 +78,7 @@ import {
     type PluginNativeArtifactPersistentStore,
     type PluginNativeArtifactResourceRegistrar,
 } from './nativeArtifactResource';
+import { createTauriPluginNativeArtifactResourceRegistrar } from './nativeArtifactResourceRegistrar.tauri';
 import {
     createPluginAccountAvailabilityReaderStore,
     type PluginAccountAvailabilitySnapshot,
@@ -233,7 +235,6 @@ function hostedWebPolicy(graph: ReturnType<typeof fixture>['graph']): HostedWebA
         routeMode: 'pathFallback',
         requestPath: '/',
         security: PluginHostedWebSecurityPolicyV1Schema.parse({}),
-        sourceMaps: Object.freeze({ enabled: false }),
     });
 }
 
@@ -480,6 +481,59 @@ describe('hosted-web Artifact availability producer', () => {
 
         acquired.handle.dispose();
         expect(unregister).toHaveBeenCalledWith('opaque-app-exact');
+    });
+
+    it.each(['windows', 'other'] as const)('hands the page the origin its desktop frame really has (%s)', async (desktop) => {
+        const current = fixture();
+        const registry = createPluginNativeArtifactResourceRegistry({
+            // The desktop command is the boundary: Windows serves the page from
+            // its own HTTPS origin and says so, macOS and Linux say nothing.
+            registrar: createTauriPluginNativeArtifactResourceRegistrar({
+                invoke: async <T>(command: string, args?: unknown): Promise<T> => {
+                    if (command !== 'desktop_hosted_artifact_register') return true as T;
+                    const { storagePartitionId } = (args as { input: { storagePartitionId: string } }).input;
+                    return (desktop === 'windows'
+                        ? { kind: 'registered', frameOrigin: `https://happier-hosted-artifact.${storagePartitionId}` }
+                        : { kind: 'registered' }) as T;
+                },
+            }),
+            createOpaqueId: () => 'opaque-desktop',
+        });
+        const producer = createPluginHostedWebArtifactAvailabilityProducer({
+            getHostRuntimeIdentity: () => null,
+            getNativeResources: () => Object.freeze({
+                nativePersistentStore: createPluginNativeArtifactResourcePersistentStore({
+                    store: createNativePersistentStore().rawStore,
+                    registry,
+                }),
+                registry,
+            }),
+            getCache: () => Object.freeze({
+                bindAccountLifetime: () => undefined,
+                capturePersistentAccountOperation: () => createCurrentPersistentAccountOperation(),
+                removePersistentArtifact: async () => undefined,
+            }),
+        });
+        bundledAppExactArtifactSource.create.mockReset();
+        bundledAppExactArtifactSource.create.mockReturnValue(Object.freeze({
+            kind: 'appExact' as const,
+            fetch: async () => current.bytesByPath,
+        }));
+
+        const acquired = await producer.acquire({
+            reader: createReader(current.snapshot),
+            artifactGraph: current.graph,
+            cacheIdentity: current.cacheIdentity,
+            accountLifetime: createLifetime().lifetime,
+            isCurrent: () => true,
+            hostedWebPolicy: hostedWebPolicy(current.graph),
+        });
+
+        if (acquired.kind !== 'available') throw new Error('expected native Artifact handle');
+        expect(acquired.handle.frameOrigin).toBe(desktop === 'windows'
+            ? `https://happier-hosted-artifact.${acquired.handle.storagePartitionId}`
+            : undefined);
+        acquired.handle.dispose();
     });
 
     it('projects a Host-injected Account-hosted candidate through the native revocation gate without exposing bytes to the host', async () => {

@@ -50,7 +50,10 @@ describe('Provider legacy review captured Account', () => {
         }
         const onConfirmed = vi.fn(async () => {});
         const profile = AIBackendProfileSchema.parse({ id: 'deepseek', name: 'Original Account profile',
-            environmentVariables: [{ name: 'OPENAI_BASE_URL', value: 'https://api.deepseek.test/v1', isSecret: false }] });
+            environmentVariables: [
+                { name: 'OPENAI_BASE_URL', value: 'https://api.deepseek.test/v1', isSecret: false },
+                { name: 'OPENAI_MODEL', value: 'deepseek-reasoner', isSecret: false },
+            ] });
         const screen = await renderScreen(<ModalProvider><HostStatus /></ModalProvider>);
         await act(async () => {
             Modal.show({ component: LegacyProfileMigrationReview, props: {
@@ -86,7 +89,7 @@ describe('Provider legacy review captured Account', () => {
         }
     });
     it.each(['review', 'conflict'] as const)('never admits the original %s mapping to another Account with equal source ids', async kind => {
-        const waivedActions = ['launch_profiles.legacy.convert', 'launch_profiles.legacy.resolve_conflict'] as const;
+        const waivedActions = ['launch_profiles.legacy.preview', 'launch_profiles.legacy.convert', 'launch_profiles.legacy.resolve_conflict'] as const;
         const machines = [createMachineFixture({ id: 'machine-shared' })];
         const { serverId } = await account.restore({ accountId: 'account-a', waivedActions, machines });
         let modalKind: ReturnType<typeof useVisibleModalKind> = null;
@@ -96,12 +99,20 @@ describe('Provider legacy review captured Account', () => {
         }
         const onConfirmed = vi.fn(async () => {});
         const profile = AIBackendProfileSchema.parse({ id: 'deepseek', name: 'Original Account profile',
-            environmentVariables: [{ name: 'OPENAI_BASE_URL', value: 'https://api.deepseek.test/v1', isSecret: false }] });
+            environmentVariables: [
+                { name: 'OPENAI_BASE_URL', value: 'https://api.deepseek.test/v1', isSecret: false },
+                { name: 'OPENAI_MODEL', value: 'deepseek-reasoner', isSecret: false },
+            ] });
         const conflict = ProviderSettingsMigrationPendingConflictV1Schema.parse({
             v: 1, sourceProfileId: profile.id, contributionKey: 'happier.provider.deepseek/deepseek',
             existingConnectionId: 'pc_existing', kinds: ['credential_binding'],
             candidateFingerprint: `legacy-profile-migration-conflict:v1:${'a'.repeat(43)}`, detectedAt: 1,
         });
+        if (kind === 'conflict') {
+            machineRpc.mockImplementationOnce(async () => DaemonProviderProfileMigrationPreviewResponseV1Schema.parse({
+                status: 'success', sourceProfileId: profile.id, conflict,
+            }));
+        }
         const screen = await renderScreen(<ModalProvider><HostStatus /></ModalProvider>);
         await act(async () => {
             const common = { machineId: 'machine-shared', serverId, onConfirmed };
@@ -119,12 +130,18 @@ describe('Provider legacy review captured Account', () => {
             await press(t('settingsProviders.migration.preview'));
             await waitForHomeGovernance(() => expect(machineRpc).toHaveBeenCalledOnce());
             await waitForHomeGovernance(() => expect(screen.find(node => node.props.title === t('settingsProviders.migration.confirm'))).toBeTruthy());
+        } else {
+            await waitForHomeGovernance(() => expect(screen.find(node => node.props.title === t('settingsProviders.migration.keepExisting'))).toBeTruthy());
+            expect(machineRpc).toHaveBeenCalledOnce();
         }
         machineRpc.mockClear();
         // The same Home and source ids cannot turn Account A's authored mapping into Account B's intent.
         await act(async () => { await account.restore({ accountId: 'account-b', waivedActions, machines }); });
         if (modalKind !== null) {
-            await press(t(kind === 'review' ? 'settingsProviders.migration.confirm' : 'settingsProviders.migration.keepExisting'));
+            const choice = t(kind === 'review' ? 'settingsProviders.migration.confirm' : 'settingsProviders.migration.keepExisting');
+            if (screen.findAll(node => node.props.title === choice && typeof node.props.onPress === 'function').length > 0) {
+                await press(choice);
+            }
             await waitForHomeGovernance(() => {
                 if (modalKind === null) return;
                 const errors = screen.findAllByType(ProviderErrorItems);

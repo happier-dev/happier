@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { View } from 'react-native';
-import type { WidgetInstanceV1, WidgetSizeV1, WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
+import type { WidgetInstanceV1, WidgetLayoutGroupV1, WidgetSizeV1, WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 
 import { useHomeHubLayout } from '@/components/hub/layout/useHomeHubLayout';
 import { useNewSessionEntryRouter } from '@/components/sessions/new/navigation/newSessionEntry';
@@ -62,7 +62,7 @@ export function HomeWidgetAddPopover(props: Readonly<{
     regionRef?: React.RefObject<View | null>;
     onRequestClose: () => void;
     /** Adds into this group (a group's empty slot) instead of at the end of Home. */
-    groupId?: string;
+    group?: Pick<WidgetLayoutGroupV1, 'id' | 'width'>;
     testID: string;
 }>): React.ReactElement | null {
     if (!props.open) return null;
@@ -81,10 +81,11 @@ function OpenHomeWidgetAddPopover(props: React.ComponentProps<typeof HomeWidgetA
             : section.kind === 'group' ? section.children.map(child => child.instance) : [])),
         [layout.sections],
     );
-    const groupId = props.groupId;
+    const groupId = props.group?.id;
     const { addInstance: addToHome } = layout;
     const addInstance = React.useCallback((instance: WidgetInstanceV1, size?: WidgetSizeV1) => addToHome(instance, size, groupId), [addToHome, groupId]);
-    const { sections, pendingSections } = useAccountWidgetAddSections({ scope, instances, addInstance, labels: HOME_LABELS, testID: props.testID });
+    const { sections, pendingSections } = useAccountWidgetAddSections({ scope, instances, addInstance, labels: HOME_LABELS,
+        ...(props.group ? { groupWidth: props.group.width } : {}), testID: props.testID });
     const router = useNewSessionEntryRouter();
     const ask = React.useMemo(() => {
         const lifetime = account ? captureActiveServerAccountScopeLifetime() : null;

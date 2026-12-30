@@ -45,6 +45,17 @@ describe('Team credential external API key v1', () => {
     expect(() => parseTeamCredentialExternalApiKeyV1(`${TEAM_CREDENTIAL_EXTERNAL_API_KEY_PREFIX_V1}_${keyId}_${secret}_extra`)).toThrow();
   });
 
+  it('refuses to create a key under an id its bearer cannot carry, while older rows stay readable', () => {
+    const create = { resourceId: 'resource-1', teamMembershipId: 'membership-1', label: storedLabel };
+    const timeBasedId = '6ba7b810-9dad-11d1-80b4-00c04fd430c8';
+    expect(TeamCredentialExternalApiKeyCreateInputV1Schema.safeParse({ ...create, keyId }).success).toBe(true);
+    for (const refused of [timeBasedId, keyId.toUpperCase()]) {
+      expect(TeamCredentialExternalApiKeyCreateInputV1Schema.safeParse({ ...create, keyId: refused }).success, refused).toBe(false);
+    }
+    expect(TeamCredentialExternalApiKeySummaryV1Schema.safeParse({ ...summary, keyId: timeBasedId }).success).toBe(true);
+    expect(TeamCredentialExternalApiKeyRevokeInputV1Schema.safeParse({ resourceId: 'resource-1', keyId: timeBasedId }).success).toBe(true);
+  });
+
   it('round-trips an opaque Base64URL secret containing delimiters', () => {
     const opaqueSecret = '_-A'.repeat(14) + '_';
     const opaqueBearer = formatTeamCredentialExternalApiKeyV1({ keyId, secret: opaqueSecret });

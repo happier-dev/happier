@@ -1,4 +1,5 @@
 import {
+  normalizePublicReleaseRingLabel,
   resolvePublicReleaseRingIdForLabel,
   resolvePublicReleaseRingLabelForId,
   type PublicReleaseRingId,
@@ -6,6 +7,7 @@ import {
 } from '@happier-dev/release-runtime/releaseRings';
 import type { MachineDaemonOwnershipMetadata } from '@happier-dev/protocol';
 
+import { shouldPersistDefaultManagedReleaseChannel } from '../../firstPartyRuntime/installLayoutContract.js';
 import type { ManagedReleaseChannelInventory } from '../../happierRuntime/deriveManagedReleaseChannelInventory.js';
 import {
   resolveDaemonServiceInstallConflictPlan,
@@ -111,9 +113,7 @@ function normalizeServiceSummary(service: HappierService): BackgroundServiceSetu
     return null;
   }
 
-  const releaseChannel = service.ring === 'stable' || service.ring === 'preview' || service.ring === 'dev'
-    ? service.ring
-    : null;
+  const releaseChannel = normalizePublicReleaseRingLabel(service.ring) || null;
   const targetMode = service.targetMode === 'default-following' || service.targetMode === 'pinned'
     ? service.targetMode
     : null;
@@ -140,9 +140,7 @@ export function resolveDaemonServiceBackend(platform: HappierServicePlatform, mo
 }
 
 function resolveReleaseChannelLabel(value: PublicReleaseRingId | PublicReleaseRingLabel): PublicReleaseRingLabel {
-  return value === 'stable' || value === 'preview' || value === 'dev'
-    ? value
-    : resolvePublicReleaseRingLabelForId(value);
+  return normalizePublicReleaseRingLabel(value) || 'stable';
 }
 
 function normalizeManualRelayOwner(
@@ -193,6 +191,10 @@ export function buildBackgroundServiceSetupGuidance(params: Readonly<{
   offerDefaultReleaseChannelSwitch?: boolean;
 }>): BackgroundServiceSetupGuidance {
   const targetReleaseChannel = resolveReleaseChannelLabel(params.targetReleaseChannel);
+  const defaultChannelEligible = shouldPersistDefaultManagedReleaseChannel(
+    'happier-cli',
+    resolvePublicReleaseRingIdForLabel(targetReleaseChannel),
+  );
   const currentDefaultReleaseChannel = resolvePublicReleaseRingLabelForId(
     params.managedReleaseChannelInventory.defaultReleaseChannel,
   );
@@ -216,13 +218,13 @@ export function buildBackgroundServiceSetupGuidance(params: Readonly<{
         platform: params.platform,
         backend: resolveDaemonServiceBackend(params.platform, params.mode),
         targetMode: 'default-following',
-        ring: null,
+        ring: targetReleaseChannel === 'alpha' ? targetReleaseChannel : null,
         instanceId: null,
         serverUrl: null,
         happierHomeDir,
         followedServerId: params.serviceTarget?.followedServerId ?? null,
       };
-  const mayOfferDefaultReleaseChannelSwitch = target.targetMode === 'default-following'
+  const mayOfferDefaultReleaseChannelSwitch = defaultChannelEligible && target.targetMode === 'default-following'
     && params.offerDefaultReleaseChannelSwitch !== false;
   const conflictPlan = resolveDaemonServiceInstallConflictPlan({
     target,

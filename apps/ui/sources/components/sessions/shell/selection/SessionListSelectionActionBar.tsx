@@ -4,6 +4,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import {
+    captureSessionBulkArchiveTargets,
     executeSessionBulkAction,
     SESSION_BULK_ACTION_IDS,
     type SessionBulkActionExecutionContext,
@@ -77,11 +78,10 @@ function safeActionTestId(actionId: string): string {
 
 function parsePromptTags(value: string | null): string[] | null {
     if (value == null) return null;
-    const tags = Array.from(new Set(value
+    return Array.from(new Set(value
         .split(',')
         .map((tag) => tag.trim())
         .filter(Boolean)));
-    return tags.length > 0 ? tags : null;
 }
 
 function createInitialProgress(total: number): SessionBulkActionProgressSnapshot {
@@ -91,6 +91,8 @@ function createInitialProgress(total: number): SessionBulkActionProgressSnapshot
         running: 0,
         succeeded: 0,
         failed: 0,
+        pending: 0,
+        unconfirmed: 0,
         skipped: 0,
         cancelled: 0,
         completed: 0,
@@ -114,6 +116,8 @@ function buildFailureResult(params: Readonly<{
         running: 0,
         succeeded: 0,
         failed: params.targets.length,
+        pending: 0,
+        unconfirmed: 0,
         skipped: 0,
         cancelled: 0,
         completed: params.targets.length,
@@ -125,6 +129,8 @@ function buildFailureResult(params: Readonly<{
         results,
         succeeded: [],
         failed: results,
+        pending: [],
+        unconfirmed: [],
         skipped: [],
         cancelled: [],
         progress,
@@ -253,10 +259,12 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
         targetSnapshot: readonly SessionBulkActionTarget[] = selectedTargets,
         executionContext?: PreparedBulkAction['executionContext'],
     ) => {
-        if (!selectionActions) return;
+        if (!selectionActions || cancelStateRef.current) return;
         setConfirmAction(null);
         setActionResult(null);
-        const targets = [...targetSnapshot];
+        const targets = action.id === SESSION_BULK_ACTION_IDS.archive
+            ? captureSessionBulkArchiveTargets(targetSnapshot)
+            : [...targetSnapshot];
         cancelStateRef.current = { cancelled: false };
         setRunningAction({
             actionId: action.id,
@@ -264,6 +272,16 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
             progress: createInitialProgress(targets.length),
         });
         try {
+            if (action.id === SESSION_BULK_ACTION_IDS.archive) {
+                const { describeSessionManagedEnds, needsSessionManagedArchiveConfirmation, readSelectedSessionManagedEnds } =
+                    await import('@/components/sessions/actions/sessionManagedEndPresentation');
+                const ends = await readSelectedSessionManagedEnds(targets.filter(target => target.archived !== true && target.canArchive === true));
+                if (cancelStateRef.current.cancelled) return;
+                if (needsSessionManagedArchiveConfirmation(ends) && !await Modal.confirm(
+                    title, describeSessionManagedEnds(ends).join('\n\n'),
+                    { cancelText: t('common.cancel'), confirmText: t('sessionInfo.archive'), destructive: true },
+                )) return;
+            }
             const nextResult = await executeSessionBulkAction({
                 action,
                 targets,
@@ -314,7 +332,9 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
                     },
                 );
                 const tags = parsePromptTags(prompted);
-                return tags ? { request: { id: actionId, tags } } : null;
+                return tags && (tags.length > 0 || actionId === SESSION_BULK_ACTION_IDS.tagsSet)
+                    ? { request: { id: actionId, tags } }
+                    : null;
             }
             case SESSION_BULK_ACTION_IDS.moveToFolder: {
                 const selectedTarget = await props.onRequestMoveToFolder?.(selectedTargets);

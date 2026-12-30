@@ -45,7 +45,7 @@ vi.mock('expo-file-system', async () => {
             super.writeSync(typeof content === 'string' && options?.encoding === 'base64' ? new Uint8Array(Buffer.from(content, 'base64')) : content, options);
         }
     }
-    return { Directory, File, Paths: { document: new Directory('file:///documents') } };
+    return { Directory, File, Paths: { document: new Directory('file:///documents'), cache: new Directory('file:///cache') } };
 });
 
 vi.mock('react-native-worklets', () => ({
@@ -262,17 +262,26 @@ it('delivers the ordered send mask as one encoded lattice', async () => {
     expect(boundary.fs!.files.size).toBe(0);
 });
 
-it('stores derived pixels beside the picture and refuses a late write after its removal', async () => {
+it('renders again from the retained picture after cache loss and refuses a late write after source removal', async () => {
     const uri = 'file:///documents/atmosphere/picture/full.image';
     boundary.fs!.files.set(uri, Array.from(source.rgba));
     const picture = { ...request, source: { localId: 'picture', kind: 'user' as const, createdAtMs: 0, size: source.rgba.length, data: uri } };
-    const renderer = render;
-    const saved = await renderer(picture);
-    expect(saved).toMatch(/^file:\/\/\/documents\/atmosphere\/picture\/render-/);
+    const saved = await render(picture);
+    expect(saved).toMatch(/^file:\/\/\/cache\/atmosphere\/renders\/render-/);
+    // Restart the renderer without releasing the previous process's render. The OS may discard the cache.
+    boundary.fs!.files.delete(saved);
+    held.clear();
+    vi.resetModules();
+    expect([...boundary.fs!.files.keys()]).toEqual([uri]);
+    const relaunched = await render(picture);
+    expect(relaunched).toMatch(/^file:\/\/\/cache\/atmosphere\/renders\/render-/);
+    expect(relaunched).not.toBe(saved);
+    expect(boundary.fs!.files.has(relaunched)).toBe(true);
     for (const lease of held) lease.release(); held.clear();
+    expect([...boundary.fs!.files.keys()]).toEqual([uri]);
     boundary.pause = new Promise(resolve => { boundary.release = resolve; });
     const entered = boundary.runtimeEntered;
-    const late = renderer(picture);
+    const late = render(picture);
     // Remove the file only after the actual worker boundary has received its source bytes.
     await vi.waitFor(() => expect(boundary.runtimeEntered).toBeGreaterThan(entered));
     boundary.fs!.files.delete(uri);

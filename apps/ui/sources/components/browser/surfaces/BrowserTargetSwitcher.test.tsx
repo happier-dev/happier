@@ -61,10 +61,24 @@ describe('BrowserTargetSwitcher', () => {
   it('offers Connect Chrome instead of a browser it cannot reach', async () => {
     const onInstallHost = vi.fn();
     const { screen, trigger } = await open({ extensionConnected: false, extensionAutomationAvailable: false, bridgePresentation: presentBrowserBridgeStatus('not_installed', null, onInstallHost) });
-    expect(trigger).toContain(t('browserSurface.targetSwitcher.installHostTitle'));
+    expect(trigger).toContain(t('browserPresence.tabGroups.offlineTitle'));
+    expect(screen.getTextContent()).toContain(t('browserSurface.targetSwitcher.installHostTitle'));
     expect(screen.findByTestId('browser-target-option-userBrowser')!.props.disabled).toBe(true);
     await act(async () => { await pressTestInstance(screen.findByTestId('browser-target-install-host')!); });
     expect(onInstallHost).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the connected capture-only target unavailable and suggests Chromium only on Firefox', async () => {
+    const chromium = await open({ browserName: 'Chromium', extensionAutomationAvailable: false });
+    expect(chromium.screen.getTextContent()).toContain(t('browserSurface.targetSwitcher.captureOnlyUnavailable'));
+    expect(chromium.screen.findByTestId('browser-target-option-userBrowser')!.props.disabled).toBe(true);
+
+    const firefox = await open({ browserName: 'Firefox', extensionAutomationAvailable: false });
+    expect(firefox.screen.getTextContent()).toContain(t('browserSurface.targetSwitcher.captureOnly'));
+    expect(firefox.trigger).toContain('Firefox');
+    expect(firefox.screen.getTextContent()).not.toContain('Your Chrome tab group');
+    expect(firefox.screen.getTextContent()).not.toContain(t('browserSurface.targetSwitcher.noGroupYet'));
+    expect(firefox.screen.findByTestId('browser-target-option-userBrowser')!.props.disabled).toBe(true);
   });
 
   it('leads a phone to every tab group of the Machine, since it has no extension popup', async () => {

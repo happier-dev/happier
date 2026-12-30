@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { hasTranslation, tLoose } from '@/text/i18n';
+import { createSessionInputFailureError, getSessionInputFailureLabelKey } from '@/components/sessions/pending/sessionInputFailureLabel';
 import { createSessionEncryptionUnavailableError } from '@/sync/encryption/sessionEncryptionUnavailableError';
 
 import type { VoiceMachineErrorKind } from './voiceConversationRuntimeTypes';
@@ -31,6 +32,16 @@ const expectedTranslationKeys = {
 } as const satisfies Readonly<Record<VoiceMachineErrorKind, string>>;
 
 describe('voiceMachineErrorCopy', () => {
+    it('shows the Session steer-access refusal for a blocked Voice send', () => {
+        const error = createSessionInputFailureError('session_access_forbidden');
+        const failure = classifyVoiceMachineError(error);
+        const sessionCopy = getSessionInputFailureLabelKey(error);
+        expect(sessionCopy).not.toBeNull();
+        expect(resolveVoiceMachineErrorTranslationKey(failure.kind, failure.reason)).toBe(sessionCopy);
+        expect(resolveVoiceMachineErrorTranslationKey('provider_error', failure.reason)).toBe(sessionCopy);
+        expect(failure).toMatchObject({ reason: 'session_access_forbidden', recoveryAction: 'none' });
+    });
+
     it.each(['scoped_session_encryption_unavailable', 'session_encryption_not_found'] as const)(
         'presents the Session encryption refusal with its own reason and recovery (%s)', code => {
         const failure = classifyVoiceMachineError(createSessionEncryptionUnavailableError('PRIVATE_SESSION_ID', code));
@@ -48,6 +59,8 @@ describe('voiceMachineErrorCopy', () => {
         ['voice_response_incomplete', 'settingsVoice.local.machineErrors.voice_response_incomplete'],
         ['plugin_voice_provider_operation_failed', 'settingsVoice.local.machineErrors.provider_response_invalid'],
         ['SOURCE_RUNTIME_RELOAD_REQUIRED', 'session.startFailure.cause.SOURCE_RUNTIME_RELOAD_REQUIRED'],
+        ['RPC_OUTCOME_UNKNOWN', 'errors.scmOutcomeUnknown'],
+        ['VOICE_CONVERSATION_SPAWN_PENDING', 'errors.scmOutcomeUnknown'],
     ] as const)('explains the retained provider failure %s through real translated recovery copy', (reason, expectedKey) => {
         const key = resolveVoiceMachineErrorTranslationKey('provider_error', reason);
         expect(key).toBe(expectedKey);

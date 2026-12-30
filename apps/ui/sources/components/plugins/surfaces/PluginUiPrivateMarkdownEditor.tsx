@@ -7,11 +7,8 @@ import {
 
 import { MarkdownCodeEditorField } from '@/components/ui/markdown/editor/MarkdownCodeEditorField';
 
-/** A document opens as a short note's page; a field as a few lines in its form. Both grow with the pane. */
-const DOCUMENT_MIN_HEIGHT = {
-  minHeight: 8 * HAPPIER_FIELD_BOX_METRICS.lineHeightPx,
-} as const;
-const FIELD_MIN_HEIGHT = {
+/** A document and a field both open as a few lines and grow with what is written, so what follows stays near. */
+const MIN_HEIGHT = {
   minHeight: 4 * HAPPIER_FIELD_BOX_METRICS.lineHeightPx,
 } as const;
 
@@ -35,17 +32,13 @@ export function PluginUiPrivateMarkdownEditor(
     [onChange],
   );
   return (
-    <View
-      style={
-        props.presentation === 'document'
-          ? DOCUMENT_MIN_HEIGHT
-          : FIELD_MIN_HEIGHT
-      }
-    >
+    <View style={MIN_HEIGHT}>
       <MarkdownCodeEditorField
         resetKey={`plugin-markdown:${seed.current.generation}`}
         value={value}
         onChange={emit}
+        // Plugin forms submit the controlled value immediately after an edit.
+        changeDebounceMs={0}
         language="markdown"
         readOnly={props.disabled}
         accessibilityLabel={props.accessibilityLabel}

@@ -1,5 +1,6 @@
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessErrorResponseSchema, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountRecipientKeyUnavailableError, requireAccountSealCurrentnessProofV1, requireOwnAccountSealRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { waitForAccountPqSelfEnrollment } from '@/auth/flows/accountPqSelfEnrollment';
 import { HappyError } from '@/utils/errors/errors';
 import {
     buildHttpConditionalCacheKey,
@@ -12,15 +13,16 @@ import {
 
 const ACCOUNT_ENCRYPTION_CURRENTNESS_CACHE_NAMESPACE = 'account-encryption-currentness';
 
-/** The caller's own Account recipient: the Home supplies the current proof, local custody decides the key. */
-export async function readAccountResourceSealRecipient(input: Readonly<{
+type AccountResourceSealReadInput = Readonly<{
     request: (path: string, init?: RequestInit) => Promise<Response>;
     homeId: string | null | undefined;
     accountId: string | null | undefined;
-    readLocalXWingPublicKey: () => Promise<Uint8Array | null | undefined>;
     signal?: AbortSignal;
     assertCurrent?: () => void;
-}>) {
+}>;
+
+/** Read the Home's signing and recipient witness for the captured Account. */
+export async function readAccountResourceSealCurrentness(input: AccountResourceSealReadInput) {
     const { request, homeId, accountId, signal, assertCurrent } = input;
     if (!homeId || !accountId) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
     assertCurrent?.();
@@ -69,6 +71,17 @@ export async function readAccountResourceSealRecipient(input: Readonly<{
     }, signal);
     assertCurrent?.();
     signal?.throwIfAborted();
+    return currentness;
+}
+
+/** The caller's own Account recipient: the Home supplies the current proof, local custody decides the key. */
+export async function readAccountResourceSealRecipient(input: AccountResourceSealReadInput & Readonly<{
+    readLocalXWingPublicKey: () => Promise<Uint8Array | null | undefined>;
+}>) {
+    const { homeId, accountId, signal, assertCurrent } = input;
+    if (!homeId || !accountId) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+    await waitForAccountPqSelfEnrollment({ serverId: homeId, accountId }, { signal });
+    const currentness = await readAccountResourceSealCurrentness(input);
     const signedXWingRecipient = requireAccountSealCurrentnessProofV1(currentness);
     const xWingPublicKey = await input.readLocalXWingPublicKey();
     const recipient = await requireOwnAccountSealRecipientV1({ signedXWingRecipient, homeId,

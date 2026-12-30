@@ -79,9 +79,12 @@ describe('mounted caller admission through the real contributed Action RPC', () 
             }
             const button = page.renderer.model.root;
             expect(button.enabled).toBe(true);
-            const sourceCustody = fixture.registry.readPluginSourceCustody(pluginId);
-            if (!sourceCustody || !page.descriptorId) throw new Error('Expected mounted page custody');
+            const sourceCustody = fixture.registry.readPluginSourceCustody?.(pluginId);
             const { materializationRef } = page.executionOrigin;
+            const action = button.action;
+            if (!sourceCustody || typeof page.descriptorId !== 'string' || !materializationRef || !action) {
+                throw new Error('Expected mounted page custody and action');
+            }
             const mountedBinding = { pluginId, contributionLocalId: page.descriptorId, occurrenceId: page.occurrenceId,
                 sourceCustody, materializationRef };
             const resolveMountedCaller = (binding: typeof mountedBinding) => deriveMountedPluginInvocationCaller({
@@ -100,7 +103,7 @@ describe('mounted caller admission through the real contributed Action RPC', () 
             if (mounted.status !== 'available') throw new Error('Expected admitted mounted caller');
             expect(await mounted.isMountedCallerCurrent()).toBe(true);
             const press = (expectedContributorMaterializationId: string) => executeContributedAction({
-                runtimeRegistry: fixture.registry, actionId: button.action.qualifiedId, input: button.input,
+                runtimeRegistry: fixture.registry, actionId: action.qualifiedId, input: button.input,
                 expectedContributorOccurrenceId: page.occurrenceId, expectedContributorMaterializationId,
                 context: { surface: 'ui', caller: mounted.caller, isMountedCallerCurrent: mounted.isMountedCallerCurrent },
             });

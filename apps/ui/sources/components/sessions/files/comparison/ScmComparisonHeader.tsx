@@ -4,6 +4,7 @@ import { View } from 'react-native';
 import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -38,6 +39,8 @@ export type ScmComparisonHeaderProps = Readonly<{
     accessory?: React.ReactNode;
     /** Files whose Viewed mark a newer change cleared ("2 files changed since you viewed them"); 0 or absent says nothing. */
     changedSinceViewedCount?: number;
+    /** What the files counted above leave out ("Staged changes in 3 files not shown · Show all"), on the facts' own edge. */
+    notShown?: React.ReactNode;
     /** Narrow widths: one coverage fact per line, the accessory row under them. */
     stacked?: boolean;
     /** Place the accessory below coverage when a floating stream index occupies the top-right corner. */
@@ -68,6 +71,7 @@ export const ScmComparisonHeader = React.memo(function ScmComparisonHeader(props
                 {title ? <Text accessibilityRole="header" style={styles.title}>{title}</Text> : null}
                 <View style={[styles.coverage, props.stacked ? styles.coverageStacked : null]}>
                     {source}
+                    {props.notShown ?? null}
                     {props.analysis ?? null}
                     {props.reviewed ?? null}
                 </View>
@@ -121,6 +125,18 @@ export function ScmComparisonSourceFact(props: Readonly<{ coverage: ScmCompariso
                     </>
                 ) : null}
             </Text>
+        </ScmComparisonFact>
+    );
+}
+
+/** The source fact's other half: which changes the files counted beside it leave out, and the press that shows them. */
+export function ScmComparisonNotShownFact(props: Readonly<{ sentence: string; count: number; action?: Readonly<{ label: string; onPress: () => void }> | null }>) {
+    return (
+        <ScmComparisonFact testID="scm-comparison-not-shown" icon="eye-slash">
+            <View style={styles.factWithAction}>
+                <ScmComparisonFactSentence sentence={props.sentence} counts={[props.count]} />
+                {props.action ? <TextLinkButton testID="scm-comparison-show-all" label={props.action.label} tone="strong" onPress={props.action.onPress} /> : null}
+            </View>
         </ScmComparisonFact>
     );
 }
@@ -263,9 +279,18 @@ const styles = StyleSheet.create((theme) => ({
         alignItems: 'flex-start',
     },
     fact: {
+        maxWidth: '100%',
         flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s6,
+    },
+    factWithAction: {
+        flexShrink: 1,
+        minWidth: 0,
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        columnGap: theme.space.s8,
     },
     factText: {
         ...Typography.variant('body'),

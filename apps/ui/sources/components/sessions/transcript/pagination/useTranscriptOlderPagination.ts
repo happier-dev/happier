@@ -13,7 +13,7 @@ import {
     reduceOlderPagination,
     shouldLoadNow,
     type OlderPaginationEvent,
-    type OlderPaginationScrollTrigger,
+    type OlderPaginationScrollObservation,
     type OlderPaginationState,
     type OlderPaginationSuspendReason,
 } from './olderPaginationMachine';
@@ -32,13 +32,10 @@ export type TranscriptOlderPaginationLoadOptions = Readonly<{
     trigger: TranscriptOlderPaginationLoadTrigger;
 }>;
 
-export type TranscriptOlderPaginationScrollMetrics = Readonly<{
-    offsetY: number;
-    scrollable: boolean;
-    trigger?: OlderPaginationScrollTrigger;
-    /** Estimate-immune item-space edge proximity (see the machine observation contract). */
-    itemsToOlderEdge?: number | null;
-}>;
+export type TranscriptOlderPaginationScrollMetrics = Omit<
+    OlderPaginationScrollObservation,
+    'thresholdPx' | 'thresholdItems'
+>;
 
 export type TranscriptOlderPaginationSnapshot = Readonly<{
     phase: OlderPaginationState['phase'];
@@ -60,6 +57,8 @@ export type UseTranscriptOlderPaginationInput = Readonly<{
     isTransactionOpen: () => boolean;
     /** Retained source availability survives list remounts; null means not yet known. */
     readHasMore?: () => boolean | null;
+    /** An identified target window or null for main history. */
+    sourceWindowId?: string | null;
 }>;
 
 export type UseTranscriptOlderPaginationResult = Readonly<{
@@ -211,6 +210,13 @@ export function useTranscriptOlderPagination(input: UseTranscriptOlderPagination
         if (mountedRef.current) setIsLoadingOlder(false);
     }, [clearCooldownTimeout, clearSpinnerTimeout, dispatch]);
 
+    const { sourceWindowId } = input;
+    React.useLayoutEffect(() => {
+        // Each window has its own cursor. Reinitialize from the current source
+        // before reconciling so an unknown main cursor can be tried after exit.
+        if (sourceWindowId !== undefined) reset();
+    }, [reset, sourceWindowId]);
+
     const reconcileSourceAvailability = React.useCallback(() => {
         const available = inputRef.current.readHasMore?.();
         if (available === false) {
@@ -289,24 +295,18 @@ export function useTranscriptOlderPagination(input: UseTranscriptOlderPagination
         reconcileSourceAvailability();
         dispatch({
             type: 'scrollObserved',
-            offsetY: metrics.offsetY,
+            ...metrics,
             thresholdPx: inputRef.current.thresholdPx,
-            scrollable: metrics.scrollable,
-            trigger: metrics.trigger,
-            itemsToOlderEdge: metrics.itemsToOlderEdge ?? null,
-            thresholdItems: inputRef.current.thresholdItems ?? null,
+            thresholdItems: inputRef.current.thresholdItems,
         });
         maybeStartLoad('threshold-enter');
     }, [dispatch, maybeStartLoad, reconcileSourceAvailability]);
 
     const isNearOlderEdge = React.useCallback((metrics: TranscriptOlderPaginationScrollMetrics): boolean => {
         return isOlderPaginationObservationInsideThreshold({
-            offsetY: metrics.offsetY,
+            ...metrics,
             thresholdPx: inputRef.current.thresholdPx,
-            scrollable: metrics.scrollable,
-            trigger: metrics.trigger,
-            itemsToOlderEdge: metrics.itemsToOlderEdge ?? null,
-            thresholdItems: inputRef.current.thresholdItems ?? null,
+            thresholdItems: inputRef.current.thresholdItems,
         });
     }, []);
 

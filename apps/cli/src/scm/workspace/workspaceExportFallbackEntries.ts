@@ -1,6 +1,9 @@
-import { join } from 'node:path';
+import { WorkspaceManifestRelativePathSchema } from '@happier-dev/protocol/workspaces/manifestSchema';
+import { workspacePathApi } from '@/workspaces/source/workspaceSource';
 
 import type { ScmWorkspaceIntegrationWorkspaceExportTransferEntry } from './workspaceExportArtifacts';
+import { normalizeWorkspacePath } from './workspaceExportPackaging/normalizeWorkspacePath';
+import { buildNonPortableWorkspacePathError } from './workspaceTransferErrors';
 
 const WORKSPACE_EXPORT_FALLBACK_READDIR_CONCURRENCY = 32;
 
@@ -12,10 +15,6 @@ type DirentLike = Readonly<{
 }>;
 
 export type ReadWorkspaceExportDirectory = (path: string) => Promise<readonly DirentLike[]>;
-
-function normalizeRelativePath(value: string): string {
-    return value.replace(/\\/g, '/').replace(/^\.\/+/, '').replace(/^\/+/, '');
-}
 
 function compareCodeUnits(left: string, right: string): number {
     return left < right ? -1 : left > right ? 1 : 0;
@@ -37,13 +36,19 @@ export async function listWorkspaceExportFallbackEntries(params: Readonly<{
     readDirectory: ReadWorkspaceExportDirectory;
 }>): Promise<Readonly<{
     entries: readonly ScmWorkspaceIntegrationWorkspaceExportTransferEntry[];
+    nonPortablePaths: readonly string[];
     unsupportedFilePaths: readonly string[];
+    unreadableDirectoryPaths: readonly string[];
 }>> {
     const entries: ScmWorkspaceIntegrationWorkspaceExportTransferEntry[] = [];
+    const nonPortablePaths: string[] = [];
     const unsupportedFilePaths: string[] = [];
-    const pendingDirectories: string[] = [params.prefix ?? ''];
+    const nativePath = workspacePathApi(params.root);
+    const prefix = params.prefix ?? '';
+    const pendingDirectories = [{ prefix, path: prefix ? nativePath.join(params.root, prefix) : params.root }];
     let queueHead = 0;
     let activeWorkers = 0;
+    const unreadableDirectoryPaths: string[] = [];
     let hasError = false;
     let firstError: unknown = null;
 
@@ -62,10 +67,9 @@ export async function listWorkspaceExportFallbackEntries(params: Readonly<{
                 && activeWorkers < WORKSPACE_EXPORT_FALLBACK_READDIR_CONCURRENCY
                 && queueHead < pendingDirectories.length
             ) {
-                const currentPrefix = pendingDirectories[queueHead] ?? '';
+                const { prefix: currentPrefix, path: directory } = pendingDirectories[queueHead]!;
                 queueHead += 1;
                 activeWorkers += 1;
-                const directory = currentPrefix ? join(params.root, currentPrefix) : params.root;
 
                 void (async () => {
                     try {
@@ -73,23 +77,32 @@ export async function listWorkspaceExportFallbackEntries(params: Readonly<{
                         try {
                             directoryEntries = await params.readDirectory(directory);
                         } catch (error) {
-                            if (isIgnorableWorkspaceExportAccessError(error)) return;
+                            if (isIgnorableWorkspaceExportAccessError(error)) {
+                                unreadableDirectoryPaths.push(currentPrefix);
+                                return;
+                            }
                             throw error;
                         }
 
                         for (const entry of directoryEntries) {
-                            const relativePath = normalizeRelativePath(
-                                currentPrefix ? join(currentPrefix, entry.name) : entry.name,
-                            );
-                            if (!relativePath) continue;
-                            if (entry.isDirectory()) {
-                                pendingDirectories.push(relativePath);
+                            const relativePath = currentPrefix ? currentPrefix + '/' + entry.name : entry.name;
+                            const isDirectory = entry.isDirectory();
+                            if (!isDirectory && !entry.isFile() && !entry.isSymbolicLink()) {
+                                unsupportedFilePaths.push(relativePath);
                                 continue;
                             }
-                            if (entry.isFile() || entry.isSymbolicLink()) {
-                                entries.push({ relativePath, sourcePath: join(params.root, relativePath) });
+                            if (normalizeWorkspacePath(relativePath) !== relativePath) {
+                                if (!WorkspaceManifestRelativePathSchema.safeParse(relativePath).success) {
+                                    throw buildNonPortableWorkspacePathError(relativePath);
+                                }
+                                nonPortablePaths.push(relativePath);
+                                continue;
+                            }
+                            const sourcePath = nativePath.join(directory, entry.name);
+                            if (isDirectory) {
+                                pendingDirectories.push({ prefix: relativePath, path: sourcePath });
                             } else {
-                                unsupportedFilePaths.push(relativePath);
+                                entries.push({ relativePath, sourcePath });
                             }
                         }
                     } catch (error) {
@@ -109,7 +122,8 @@ export async function listWorkspaceExportFallbackEntries(params: Readonly<{
     });
 
     entries.sort((left, right) => compareCodeUnits(left.relativePath, right.relativePath));
+    nonPortablePaths.sort(compareCodeUnits);
     unsupportedFilePaths.sort(compareCodeUnits);
 
-    return { entries, unsupportedFilePaths };
+    return { entries, nonPortablePaths, unsupportedFilePaths, unreadableDirectoryPaths };
 }

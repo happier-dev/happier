@@ -21,6 +21,8 @@ export type NewSessionAutomationStatus =
     | Readonly<{ kind: 'unattended'; custody: TriggerCustody }>
     /** Create works; a Run just can't start this machine while it's paused. */
     | Readonly<{ kind: 'startsFromYourDevices' }>
+    /** Its computers follow the preset, not the idle rule chosen for a direct start. */
+    | Readonly<{ kind: 'presetRule'; message: string }>
     | Readonly<{ kind: 'offline' }>;
 
 export type NewSessionAutomationStatusLineProps = Readonly<{
@@ -52,14 +54,14 @@ export const NewSessionAutomationStatusLine = React.memo(function NewSessionAuto
     const warned = status.kind === 'created' && status.startsFromYourDevices === true;
     const text = status.kind === 'created' ? [t('workflows.triggers.composerSentence.created', { when: status.when }),
         ...(warned ? [t('workflows.triggers.composerSentence.startsFromYourDevices')] : [])].join('\n')
-        : status.kind === 'failed' ? status.message
+        : status.kind === 'failed' || status.kind === 'presetRule' ? status.message
             : status.kind === 'needs' ? t(status.missing === 'agent_required' ? 'workflows.triggers.composerSentence.needsAgent'
                 : status.missing === 'cloud_runs_required' ? 'workflows.triggers.composerSentence.needsCloudRuns'
                 : 'workflows.triggers.composerSentence.needsMachine')
                 : status.kind === 'unattended' ? status.custody.description
                 : t(status.kind === 'startsFromYourDevices' ? 'workflows.triggers.composerSentence.startsFromYourDevices'
                     : 'workflows.triggers.composerSentence.offline');
-    const glyph = status.kind === 'created' ? 'check' : failed ? 'warning-circle' : status.kind === 'needs' || status.kind === 'unattended' || status.kind === 'startsFromYourDevices' ? 'info' : 'cloud-slash';
+    const glyph = status.kind === 'created' ? 'check' : failed ? 'warning-circle' : status.kind === 'needs' || status.kind === 'unattended' || status.kind === 'startsFromYourDevices' || status.kind === 'presetRule' ? 'info' : 'cloud-slash';
     const controls = <>
         {openLabel && props.onOpen ? <RoundButton size="small" display="inverted"
             testID="new-session-automation-open" title={t(openLabel)} onPress={props.onOpen} /> : null}

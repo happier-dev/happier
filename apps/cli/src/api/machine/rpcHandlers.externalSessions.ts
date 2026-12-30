@@ -1,6 +1,10 @@
 import { ExternalSessionMaterializeStartInputV1Schema } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
 import { captureNativeImportAccountAdmission } from '@/session/actions/externalSessions/nativeImportAdmission';
-import { EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID, EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { readForeignRetainedSessionTranscriptTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { ExternalSessionTranscriptPageRequestSchema, ExternalSessionTranscriptReadAfterRequestSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
+import { readStoppedScopedSessionTranscript } from '@/daemon/sessionRegistry';
+import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { projectExternalSessionCloudActionScopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { openExternalSessionCloudReadScope } from '@/session/actions/externalSessions/externalSessionCloudReadScope';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -13,6 +17,7 @@ import { PLUGIN_SESSION_HOOK_MANAGEMENT_FEATURE_ID } from '@happier-dev/protocol
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import type { ActionExecuteResult, ActionId, ExternalSessionTranscriptInvalidationV1, ExternalSessionSourceUnavailableOccurrenceV1, ExternalSessionOperationActionResponseV1, ExternalSessionOperationRecordV1 } from '@happier-dev/protocol';
+import type { ExternalSessionOperationStatusResponseV1 } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
 
 import { createExternalSessionFollowLeaseManager } from '@/api/session/external/leases/createExternalSessionFollowLeaseManager';
 import { writeExternalSessionFollowStatus } from '@/api/session/external/backgroundFollow/externalSessionBackgroundFollowMetadata';
@@ -85,15 +90,18 @@ import type { PersistedTakeoverAdmissionWaiter } from '@/daemon/spawn/persistedT
 import {
   abandonExternalSessionOperationsForDeletedSession,
   readExternalSessionOperationRecord,
+  readExternalSessionOperationStoredEntry,
   captureExternalSessionOperationAccountAdmission,
   type ExternalSessionOperationAccountAdmission,
   type ExternalSessionOperationAccountScope,
+  type ExternalSessionOperationStoredEntry,
 } from '@/session/actions/externalSessions/operationRecordStore';
 import type { ExternalSessionMaterializeActionExecutor, ExternalSessionMaterializeContinuationContext } from '@/session/actions/externalSessions/materializeAction';
 import type { ExternalSessionAgentStatusReader } from '@/api/session/external/takeover/inspectExternalSessionDestructiveQuiescence';
 import { acknowledgeExternalSessionOperationAdmission } from '@/session/actions/externalSessions/operationAdmission';
 import {
   createExternalSessionExternalLinkedTakeoverPhaseRunner,
+  replayCompletedExternalLinkedTakeover,
   createExternalSessionPersistedTakeoverPhaseRunner,
   createExternalSessionPersistedTakeoverPreparation,
   loadCurrentExternalSessionExternalLinkedTakeoverSource,
@@ -165,7 +173,7 @@ export async function executeExternalSessionOperationContinuation(input: Readonl
     | 'sessions.external.operation.cancel';
   raw: unknown;
   record?: ExternalSessionOperationRecordV1;
-  readRecord(): ReturnType<typeof readExternalSessionOperationRecord>;
+  readRecord(): Promise<ExternalSessionOperationRecordV1 | Extract<ExternalSessionOperationStoredEntry, { kind: 'terminal_receipt' }> | null>;
   materialize: ExternalSessionMaterializeActionExecutor | null;
   takeoverPhaseRunner: ExternalSessionPersistedTakeoverPhaseRunner | null;
   externalLinkedTakeoverPhaseRunner:
@@ -174,7 +182,7 @@ export async function executeExternalSessionOperationContinuation(input: Readonl
   accountAdmission?: ExternalSessionOperationAccountAdmission;
   executionContext?: Parameters<ExternalSessionTakeoverAdmissionActionExecutor['resume']>[2];
 }>): Promise<
-  | { ok: true; result: ExternalSessionOperationActionResponseV1 }
+  | { ok: true; result: ExternalSessionOperationStatusResponseV1 }
   | Extract<ActionExecuteResult, { ok: false }>
 > {
   // Import continuations outlive their RPC, just like materialize Start. Only
@@ -191,7 +199,13 @@ export async function executeExternalSessionOperationContinuation(input: Readonl
       ),
     };
   };
-  const record = input.record ?? await input.readRecord();
+  const stored = input.record ?? await input.readRecord();
+  const receipt = stored && 'kind' in stored ? stored.receipt : null;
+  if (receipt && input.actionId === 'sessions.external.operation.retry') {
+    const replay = replayCompletedExternalLinkedTakeover(receipt, input.raw);
+    if (replay) return { ok: true, result: replay };
+  }
+  const record = stored && !('kind' in stored) ? stored : null;
   if (record?.request.plan === 'takeover') {
     if (record.request.targetStorageMode === 'external-linked') {
       if (!input.externalLinkedTakeoverPhaseRunner) {
@@ -233,8 +247,10 @@ export async function executeExternalSessionOperationContinuation(input: Readonl
               ...context,
               deferTakeoverAdmissionCheckpoint: (publish) => { publishCheckpoint = publish; },
             });
-            const ready = imported.ok ? await input.readRecord() : null;
-            if (!ready || !isExternalSessionPersistedTakeoverAdmissionReady(ready)) return imported;
+            const ready = imported.ok && imported.progress.phase === 'admitting'
+              ? await input.readRecord()
+              : null;
+            if (!ready || 'kind' in ready || !isExternalSessionPersistedTakeoverAdmissionReady(ready)) return imported;
             const admitted = await takeoverAdmission.resume({
               sessionId: ready.request.sessionId, operationId: ready.operationId, revision: ready.revision,
             }, input.accountAdmission, input.executionContext);
@@ -336,12 +352,13 @@ export function createExternalSessionRpcActionExecutor(
     if (!input || typeof input !== 'object' || Array.isArray(input)) return false;
     const operationId = (input as Readonly<Record<string, unknown>>).operationId;
     if (typeof operationId !== 'string' || !operationId.trim()) return false;
-    const record = await readExternalSessionOperationRecord(
+    const stored = await readExternalSessionOperationStoredEntry(
       admission?.accountScope?.activeServerDir ?? configuration.activeServerDir,
       operationId,
       admission?.accountScope,
     );
-    return record?.request.plan === 'takeover' ? record : null;
+    if (stored?.kind === 'terminal_receipt') return stored;
+    return stored?.record.request.plan === 'takeover' ? stored.record : null;
   };
   async function dispatchExternalSessionAction(
     actionId: ActionId,
@@ -399,7 +416,10 @@ export function createExternalSessionRpcActionExecutor(
           deadlineAtMs: executionContext?.deadlineAtMs, ...(cloudRead ? { cloudRead } : {}),
         }) };
       case 'sessions.external.transcript.readAfter':
-        return { ok: true, result: await (await import('@/session/actions/externalSessions')).executeExternalSessionTranscriptReadAfterAction(input, cloudRead ? { ...context, cloudRead } : context) };
+        return { ok: true, result: await (await import('@/session/actions/externalSessions')).executeExternalSessionTranscriptReadAfterAction(input, {
+          ...context, signal: executionContext?.signal, deadlineAtMs: executionContext?.deadlineAtMs,
+          ...(cloudRead ? { cloudRead } : {}),
+        }) };
       case 'sessions.external.takeover':
         return { ok: true, result: await (await import('@/session/actions/externalSessions')).executeExternalSessionTakeoverAction(input, context) };
       case 'sessions.external.takeover.start':
@@ -478,7 +498,39 @@ export function createExternalSessionRpcActionExecutor(
   return {
     execute: async (actionId, input, executionContext) => {
       const admitted = await captureExternalSessionOperationExecutionContext(actionId, input, executionContext);
+      const authorization = admitted?.externalActionExecutionAuthorization;
+      const binding = authorization?.binding;
       const usesCloud = projectExternalSessionCloudActionScopeV1(actionId, input) === true;
+      const transcriptTarget = !usesCloud && binding?.actionId === actionId
+        ? readForeignRetainedSessionTranscriptTargetV1(binding) : undefined;
+      if (binding && transcriptTarget) {
+        const page = actionId === EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID;
+        const parsed = (page ? ExternalSessionTranscriptPageRequestSchema : ExternalSessionTranscriptReadAfterRequestSchema).safeParse(input);
+        if (!parsed.success || parsed.data.source.kind !== 'runningSession' || parsed.data.machineId !== binding.machineId
+            || parsed.data.remoteSessionId !== transcriptTarget.sessionId) {
+          return { ok: true, result: externalSessionsError('invalid_request') };
+        }
+        const { sessionId } = transcriptTarget;
+        const openedWithSessionKey = readRetainedVerifiedExternalActionRequester(authorization)?.retainedSessionKeyOpened === true;
+        const source = await readStoppedScopedSessionTranscript({ sessionId, serverId: binding.serverIdentityId,
+          accountId: binding.accountId, machineId: binding.machineId, installationId: binding.installationId }, openedWithSessionKey);
+        if (!source) return { ok: true, result: externalSessionsError('agent_unavailable', 'session_asleep') };
+        const { maxBytes, maxItems } = parsed.data;
+        const request = { ...source, machineId: binding.machineId, maxBytes, maxItems };
+        const reader = await import('@/session/actions/externalSessions');
+        const readContext = { recordedByAgent: { nativeStoreScope: { sessionId, accountId: binding.accountId } },
+          signal: admitted?.signal, deadlineAtMs: admitted?.deadlineAtMs };
+        const result = 'direction' in parsed.data
+          ? await reader.executeExternalSessionTranscriptPageAction({
+              ...request, cursor: parsed.data.cursor, direction: parsed.data.direction,
+            }, readContext)
+          : await reader.executeExternalSessionTranscriptReadAfterAction({ ...request, cursor: parsed.data.cursor }, readContext);
+        if ('transientMediaReadFiles' in result) {
+          const { transientMediaReadFiles: _privatePaths, ...transcript } = result;
+          return { ok: true, result: transcript };
+        }
+        return { ok: true, result };
+      }
       const cloudRead = usesCloud ? openExternalSessionCloudReadScope({
         authorization: admitted?.externalActionExecutionAuthorization,
         signal: admitted?.signal ?? new AbortController().signal,
@@ -725,14 +777,18 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
     = Promise.resolve(null);
   const sessionHookLifecycleStop = new AbortController();
   const reconcileSessionHookLifecycle =
-    (): Promise<PluginSessionHookManagementDaemonHost | null> => {
+    (refreshUnavailable = false): Promise<PluginSessionHookManagementDaemonHost | null> => {
       sessionHookTransition = sessionHookTransition
         .catch(() => null)
         .then(async () => {
         const enabled = !sessionHookLifecycleStop.signal.aborted
           && params.machineId !== undefined
           && resolveSessionHookFeatureDecision().state === 'enabled';
-        if (!enabled) {
+        const refreshListener = enabled && refreshUnavailable && await sessionHookListener?.then(
+          () => false,
+          () => true,
+        );
+        if (!enabled || refreshListener) {
           const priorHost = sessionHookHost;
           const priorListener = sessionHookListener;
           sessionHookHost = null;
@@ -742,7 +798,7 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
             async (listener) => await listener.stop(),
             () => undefined,
           );
-          return null;
+          if (!enabled) return null;
         }
         if (sessionHookHost) return sessionHookHost;
         let expectedHost:
@@ -791,9 +847,8 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
         } catch (error) {
           // Listener startup gates active monitoring hydration, not the host's
           // durable passive-status and exact-custody cleanup operations. Keep
-          // this same host available when its listener is conclusively absent;
-          // Install and Enable already return listener_unavailable at the host
-          // boundary, while Uninstall can revoke durable credentials directly.
+          // the host available for passive operations when the listener is
+          // absent. An explicit management request can rebuild it here.
           const listenerUnavailable = await listener.then(
             () => false,
             () => true,
@@ -826,11 +881,11 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
     }
     return decision;
   };
-  const waitForSessionHookHost = (signal?: AbortSignal) =>
-    raceWithAbort(reconcileSessionHookLifecycle(), signal);
+  const waitForSessionHookHost = (signal?: AbortSignal, refreshUnavailable = false) =>
+    raceWithAbort(reconcileSessionHookLifecycle(refreshUnavailable), signal);
   const sessionHookHostProxy: PluginSessionHookManagementHost = {
     status: async (target, options) => {
-      const host = await waitForSessionHookHost(options?.signal);
+      const host = await waitForSessionHookHost(options?.signal, target.intent !== 'passive_inventory');
       return host
         ? await host.status(target, options)
         : {
@@ -839,7 +894,7 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
           };
     },
     install: async (target, options) => {
-      const host = await waitForSessionHookHost(options?.signal);
+      const host = await waitForSessionHookHost(options?.signal, true);
       return host
         ? await host.install(target, options)
         : {
@@ -857,7 +912,7 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
           };
     },
     enable: async (target, options) => {
-      const host = await waitForSessionHookHost(options?.signal);
+      const host = await waitForSessionHookHost(options?.signal, true);
       return host
         ? await host.enable(target, options)
         : {
@@ -1089,11 +1144,14 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
   // before the ordinary public-safe projection publish and may remove private
   // staging only after the operation row is terminal. It never invokes
   // admission commands, source reads, authority reconciliation, or spawn.
+  const projectionRepairStop = new AbortController();
+  const pendingProjectionRepairs = new Set<Promise<void>>();
   const repairOperationProgressProjections = async (): Promise<void> => {
     try {
       await repairExternalSessionOperationProgressProjections(
         configuration.activeServerDir,
         {
+          signal: projectionRepairStop.signal,
           inspectOperationClaim:
             operationExclusion.inspectPassiveRepairClaim,
           withOperationClaimBarrier:
@@ -1107,13 +1165,20 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
         },
       );
     } catch (error) {
+      if (projectionRepairStop.signal.aborted) return;
       logExternalSessionsInternalError(
         'external_session.operation_projection_repair_lifecycle',
         error,
       );
     }
   };
-  void repairOperationProgressProjections();
+  const startProjectionRepair = (): Promise<void> => {
+    const pending = repairOperationProgressProjections()
+      .finally(() => { pendingProjectionRepairs.delete(pending); });
+    pendingProjectionRepairs.add(pending);
+    return pending;
+  };
+  void startProjectionRepair();
   const detachPersistedTakeoverAdmissionOwner =
     persistedTakeoverAdmissionOwner
     && params.attachPersistedTakeoverAdmissionOwner
@@ -1162,7 +1227,8 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
           externalLinkedTakeoverPhaseRunner,
           takeoverAdmission: takeoverAdmissionActionExecutor,
         });
-        return response.ok ? response.result : {
+        // Resume of a live record answers with its progress, never with a finished receipt.
+        return response.ok && (!response.result.ok || 'progress' in response.result) ? response.result : {
           ok: false,
           error: {
             code: 'upgrade_required',
@@ -1304,12 +1370,14 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
       name: 'externalSessionPassiveFollow',
       pause: () => passiveObservation?.pause(),
       resume: async () => {
+        if (projectionRepairStop.signal.aborted) return;
         nativeUsage?.requestPendingPublication();
-        await repairOperationProgressProjections();
-        await passiveObservation?.resume();
+        await startProjectionRepair();
+        if (!projectionRepairStop.signal.aborted) await passiveObservation?.resume();
       },
     },
     async dispose() {
+      projectionRepairStop.abort();
       detachMemoryObservation?.();
       detachActionOperationOwner?.();
       const cleanupFailures: Error[] = [];
@@ -1333,6 +1401,7 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
         }
       };
 
+      await runCleanup('operation_projection_repair', () => Promise.all(pendingProjectionRepairs));
       await runCleanup(
         'persisted_takeover_admission_owner',
         () => detachPersistedTakeoverAdmissionOwner?.(),

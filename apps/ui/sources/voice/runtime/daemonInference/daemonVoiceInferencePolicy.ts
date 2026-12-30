@@ -1,4 +1,5 @@
 import { Platform } from 'react-native';
+import type { FeatureLocalPolicySettings } from '@/sync/domains/features/featureLocalPolicy';
 import type { LocalNeuralExecution } from '@happier-dev/protocol/daemon/voiceInference';
 
 import { createDaemonVoiceInferenceClientError } from './daemonVoiceInferenceErrors';
@@ -35,6 +36,7 @@ export async function resolveDaemonVoiceInferenceExecution(params: Readonly<{
     requestedExecution: LocalNeuralExecution | null | undefined;
     sessionId?: string | null;
     surface?: 'tts' | 'stt';
+    featureSettings?: FeatureLocalPolicySettings;
 }>): Promise<'device' | 'daemon'> {
     const executionPolicy = resolveLocalNeuralExecutionPolicy({
         requestedExecution: params.requestedExecution,
@@ -52,6 +54,7 @@ export async function resolveDaemonVoiceInferenceExecution(params: Readonly<{
         const { isRuntimeFeatureEnabled } = await import('@/sync/domains/features/featureDecisionInputs');
         daemonInferenceEnabled = await isRuntimeFeatureEnabled({
             featureId: 'voice.daemonInference',
+            settings: params.featureSettings,
         });
     } catch {
         throw createDaemonVoiceInferenceClientError(

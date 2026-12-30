@@ -1,3 +1,4 @@
+import { STORE_COPY_UPDATE_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import {
     PROFILE_RECORDS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, ProfileRowMutationV1Schema,
@@ -6,7 +7,7 @@ import {
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import * as React from 'react';
 import { beforeEach, expect, it, onTestFinished, vi, type Mock } from 'vitest';
-import { act, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, createDeferred, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installPromptRegistriesCommonModuleMocks } from '@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
@@ -26,7 +27,16 @@ vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 installDisconnectedServerSocketBoundary();
 
-installPromptRegistriesCommonModuleMocks({ storage: original => original() });
+installPromptRegistriesCommonModuleMocks({
+    storage: original => original(),
+    text: async () => {
+        const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+        return createTextModuleMock({ translate: (key, params) =>
+            typeof params?.shown === 'string' && key.startsWith('capabilities.store.community.listing.')
+                ? `${key} (${params.shown})`
+                : key });
+    },
+});
 vi.mock('expo-router/build/react-navigation/native/index', async () =>
     (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 await Promise.all([import('@/auth/storage/tokenStorage'), import('@/sync/domains/server/serverRuntime'),
@@ -109,7 +119,7 @@ async function setup(suffix: string, kind: 'browserExtension' | 'mcpServer' | 'p
     handleExternalRequest?: (url: string, init?: RequestInit) => Promise<Response | null>, sourceServerUrl?: string,
     alsoKinds: readonly RegistryKindV1[] = [],
     offersCommunity = kind === 'asset' || kind === 'workflow' || kind === 'botTemplate' || kind === 'crew' || kind === 'theme',
-    offersConnectedCommunity = false) {
+    offersConnectedCommunity = false, configuredSources?: readonly RegistrySourceV1[]) {
     const serverUrl = `https://store-parity-${suffix}.test`;
     const sourceUrl = `${sourceServerUrl ?? serverUrl}${kind === 'asset' || kind === 'workflow' || kind === 'botTemplate' || kind === 'crew' || kind === 'theme' ? '/v1/community-index' : ''}/catalog.json`;
     const sourceId = deriveMarketplaceSourceId(sourceUrl);
@@ -121,7 +131,7 @@ async function setup(suffix: string, kind: 'browserExtension' | 'mcpServer' | 'p
     // The Crew journeys address the Home by the id this fixture signs in with; an identity would give it a second one.
     if (kind !== 'crew') await setServerProfileIdentityForUrl(serverUrl, serverIdentityId);
     const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources',
-        value: { v: 2, sources: [source], disabledSourceIds: [] } }] });
+        value: { v: 2, sources: configuredSources ?? [source], disabledSourceIds: [] } }] });
     type Answer = { body: unknown };
     type Route = Answer | { select: (input: unknown) => Answer | Promise<Answer> };
     const routes = new Map<string, Route>();
@@ -200,37 +210,123 @@ it('uses a pinned Store Workflow bundle in the recipient Home without creating a
     expect(fixture.requests.filter(request => request.path.startsWith('/v3/automations'))).toEqual([]);
 });
 
-it('opens an earlier Workflow copy on a later listing visit and can deliberately make another', async () => {
-    const { answer, fixture, sourceId } = await setup('workflow-held', 'workflow');
+it('records first use after the Workflow adoption Action saves a copy in the recipient Home', async () => {
+    const { answer, serve, sourceId, fixture } = await setup('workflow-adoption-use', 'workflow');
+    const source = { sourceId, itemId: 'incident-review', version: '1' };
+    const acceptedWrites: number[] = [];
+    let canSave = false;
+    serve(async (path, init) => {
+        if (path === '/v1/artifacts' && init?.method === 'POST' && !canSave) {
+            return Response.json({ error: 'storage_quota_exceeded' }, { status: 413 });
+        }
+        if (path === '/v1/community-index/listings/incident-review/use' && init?.method === 'POST') {
+            acceptedWrites.push(fixture.boundary.list().length);
+            return Response.json({ recorded: true });
+        }
+        return null;
+    });
     const { freezeRegistryWorkflowV1 } = await import('@happier-dev/protocol/registries');
-    const { createWorkflowDefinitionRoute } = await import('@/sync/domains/workflows/workflowRunRoute');
-    const { t } = await import('@/text');
+    const definition = { version: 1 as const, inputs: [], defaults: {},
+        blocks: [{ kind: 'wait' as const, id: 'review', document: { text: 'Review', references: [], attachments: [] } }] };
+    answer('/v1/community-index/listings/incident-review/versions/1', { body: { fetchedAt: 1,
+        summary: { ...source, kind: 'workflow', title: 'Review' },
+        payload: freezeRegistryWorkflowV1({ version: source.version, definition }) } });
+    const { WORKFLOW_STORE_ACTION_IDS_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+    const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
+    const take = () => scopedHomeActionExecutor({ serverId: fixture.home.id, accountId: 'alice' })(
+        WORKFLOW_STORE_ACTION_IDS_V1.adopt, { source }, { surface: 'ui', authority: 'present_user' });
+    expect(await take()).toMatchObject({ ok: false });
+    expect(acceptedWrites).toEqual([]);
+
+    canSave = true;
+    expect(await take()).toMatchObject({ ok: true });
+    expect(acceptedWrites).toEqual([1]);
+});
+
+it.each(['delayed', 'refused'] as const)('settles a cold Workflow inventory read before first Use (%s)', async outcome => {
+    const sourceUrl = 'https://artifact-demand.example.test/v1/community-index/catalog.json';
+    const sourceId = deriveMarketplaceSourceId(sourceUrl);
     const itemId = 'release-checklist';
-    const reference = { type: 'registryItem', kind: 'workflow', sourceId, itemId } as const;
-    for (const version of ['1', '2']) {
+    const listingPath = `/v1/community-index/listings/${itemId}/versions/`;
+    const { freezeRegistryWorkflowV1 } = await import('@happier-dev/protocol/registries');
+    const { WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+    const { createWorkflowDefinitionRoute } = await import('@/sync/domains/workflows/workflowRunRoute');
+    const { createArtifactInventoryDemandHarness } = await import('@/dev/testkit/harness/artifactInventoryDemandHarness');
+    const { createArtifactStoreBoundary } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+    const { sync } = await import('@/sync/sync');
+    const { t } = await import('@/text');
+    const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources',
+        value: { v: 2, disabledSourceIds: [], sources: [{ id: sourceId, title: 'Catalog', url: sourceUrl,
+            format: 'happier-catalog', kinds: ['workflow'], enabled: true, addedAt: 1 }] } }] });
+    const workflowKinds = JSON.stringify([WORKFLOW_DEFINITION_ARTIFACT_KIND_V1]);
+    const pending = createDeferred<void>();
+    let refuseWorkflow = outcome === 'refused';
+    const fixture = await createArtifactInventoryDemandHarness({ handleRequest: async (url, init) => {
+        if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') {
+            return Response.json(createRootLayoutFeaturesResponse({ features: {
+                workflows: { enabled: true }, communityIndex: { enabled: true },
+            } }));
+        }
+        if (url.pathname === '/v1/artifacts' && (!init?.method || init.method === 'GET')) {
+            const kinds = url.searchParams.get('kinds');
+            if (url.searchParams.has('approvalStates') || (refuseWorkflow && kinds === workflowKinds)) {
+                return Response.json({ error: 'artifact_access_forbidden' }, { status: 403 });
+            }
+        }
+        if (!url.pathname.startsWith(listingPath)) return catalog.handle(url.pathname + url.search, init);
+        const version = url.pathname.slice(listingPath.length);
         const payload = freezeRegistryWorkflowV1({ version, definition: { version: 1, inputs: [], defaults: {},
             blocks: [{ kind: 'wait', id: 'check', document: { text: 'Check the release', references: [], attachments: [] } }] } });
-        answer(`/v1/community-index/listings/${itemId}/versions/${version}`, { body: { fetchedAt: 1, payload,
-            summary: { sourceId, kind: 'workflow', itemId, version, title: 'Release checklist' } } });
-    }
+        return Response.json({ fetchedAt: 1, payload, summary: { sourceId, kind: 'workflow', itemId, version, title: 'Release checklist' } });
+    } });
+    onTestFinished(async () => { pending.resolve(); await standardCleanup(); await fixture.dispose(); });
+    const boundary = createArtifactStoreBoundary({ ownerAccountId: () => fixture.accountId, encryptionMode: 'plain' });
+    fixture.artifactStore = boundary;
+    const { storage } = await import('@/sync/domains/state/storage');
+    const scope = storage.getState().settingsScope!;
+    storage.setState({ artifacts: {}, artifactsLoaded: false, artifactInventoryKindsLoaded: [], artifactInventoryKindsPartial: [] });
+    if (outcome === 'delayed') fixture.holdList = (_signal, url) =>
+        url?.searchParams.get('kinds') === workflowKinds ? pending.promise : Promise.resolve();
+
     const onOpen = vi.fn();
-    const open = (version: string) => renderScreen(<StoreListingBody reference={{ ...reference, version }}
+    const open = (version: string) => renderScreen(<StoreListingBody
+        reference={{ type: 'registryItem', kind: 'workflow', sourceId, itemId, version }}
         presentation="pane" onClose={() => {}} onOpen={onOpen} />);
     const first = await open('1');
-    await waitForHomeGovernance(() => expect(first.getTextContent()).toContain(t('common.use')));
+    const primary = () => first.findByTestId('store.workflow:primary');
+    await waitForHomeGovernance(() => expect(primary()).not.toBeNull());
+    if (outcome === 'delayed') {
+        await waitForHomeGovernance(() => expect(fixture.pages.some(page => page.kinds === workflowKinds)).toBe(true));
+        expect(primary()?.props.disabled).toBe(true);
+        await act(async () => {
+            await expect(sync.fetchArtifactsList({ selection: 'inboxOpen' })).rejects.toThrow();
+        });
+        expect(first.findByTestId('store.workflow:retry-copy')).toBeNull();
+        await act(async () => { pending.resolve(); });
+    } else {
+        const retry = 'store.workflow:retry-copy';
+        await waitForHomeGovernance(() => expect(first.findByTestId(retry)).not.toBeNull());
+        expect(primary()?.props.disabled).toBe(true);
+        refuseWorkflow = false;
+        await first.pressByTestIdAsync(retry);
+    }
+    await waitForHomeGovernance(() => expect(primary()?.props.disabled).toBe(false));
+    expect(first.getTextContent()).toContain(t('common.use'));
+    expect(first.findByTestId('store.workflow:retry-copy')).toBeNull();
+    expect(boundary.list()).toHaveLength(0);
     await first.pressByTestIdAsync('store.workflow:primary');
-    await waitForHomeGovernance(() => expect(fixture.boundary.list()).toHaveLength(1));
-    const [saved] = fixture.boundary.list();
+    await waitForHomeGovernance(() => expect(boundary.list()).toHaveLength(1));
+    const [saved] = boundary.list();
     await first.unmount();
 
     const returned = await open('2');
     await waitForHomeGovernance(() => expect(returned.getTextContent()).toContain(t('capabilities.store.added')));
     expect(returned.getTextContent()).not.toContain(t('common.update'));
     await returned.pressByTestIdAsync('store.workflow:primary');
-    expect(onOpen).toHaveBeenLastCalledWith(createWorkflowDefinitionRoute(saved!.id, fixture.home.id));
-    expect(fixture.boundary.list()).toHaveLength(1);
+    expect(onOpen).toHaveBeenLastCalledWith(createWorkflowDefinitionRoute(saved!.id, scope.serverId));
+    expect(boundary.list()).toHaveLength(1);
     await returned.pressByTestIdAsync('store.workflow.duplicate');
-    await waitForHomeGovernance(() => expect(fixture.boundary.list()).toHaveLength(2));
+    await waitForHomeGovernance(() => expect(boundary.list()).toHaveLength(2));
 });
 
 it.each([
@@ -436,7 +532,21 @@ it('preserves a locally edited bundled Prompt until the recipient confirms repla
     ]);
     expect(await applyStoreCopyWorkflowUpdate({ definitionId, expectedRevision: updated.revision,
         latestVersion: '3', mode: 'replace_unedited', recipient })).toMatchObject({ kind: 'replaced' });
-    expect(instructions((await reopen()).definition)).toEqual([prompts[1].markdown, added.markdown]);
+    const replaced = await reopen();
+    expect(instructions(replaced.definition)).toEqual([prompts[1].markdown, added.markdown]);
+
+    const [deletedId] = readStoreWorkflowPromptCandidatesV1(replaced.definition);
+    const deleted = fixture.boundary.read(deletedId!)!;
+    expect(await executor.confirmed('artifact.delete', { artifactId: deleted.id,
+        expectedRevision: { headerVersion: deleted.headerVersion, bodyVersion: deleted.bodyVersion! },
+    }, { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
+    expect(fixture.boundary.read(deleted.id)).toBeNull();
+
+    offer({ ...authored.replacedReference, version: '4' });
+    expect(await check(replaced)).toMatchObject({ state: 'needs_choice', memberContentChanged: true });
+    expect((await compare('4')).comparison?.prompts).toEqual([
+        { key: authored.replacedReference.prompts![0]!.key, current: prompts[1] },
+    ]);
 });
 
 it('compares and replaces each child Workflow with its own next version after the publisher reorders, adds and renames them', async () => {
@@ -490,10 +600,16 @@ it('compares and replaces each child Workflow with its own next version after th
     const { answer, fixture, sourceId } = await setup('workflow-children-recipient', 'workflow');
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
     const { adoptStoreWorkflow } = await import('./community/adoptStoreItem');
-    const { applyStoreCopyWorkflowUpdate, readStoreCopyWorkflowVersion } = await import('./community/storeCopyUpdate');
+    const { applyStoreCopyWorkflowUpdate, checkStoreCopyUpdate, readStoreCopyWorkflowVersion } = await import('./community/storeCopyUpdate');
     const source = { sourceId, itemId: 'release-bundle', version: '1' };
     for (const payload of [authored.base, authored.next]) answer(`/v1/community-index/listings/release-bundle/versions/${payload.version}`, {
         body: { fetchedAt: 1, summary: { ...source, version: payload.version, kind: 'workflow', title: 'Release bundle' }, payload } });
+    answer('/v1/community-index/listings/release-bundle', { body: {
+        status: 'live',
+        summary: { ...source, version: authored.next.version, kind: 'workflow', title: 'Release bundle' },
+        markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null,
+        versions: [{ version: authored.next.version, changelog: null, createdAt: 1 }],
+    } });
     const recipient = captureActiveServerAccountScopeLifetime();
     if (!recipient) throw new Error('Expected the recipient Account');
     const definitionId = await adoptStoreWorkflow(source, recipient);
@@ -507,7 +623,11 @@ it('compares and replaces each child Workflow with its own next version after th
     await updateWorkflowDefinition({ definitionId: links.definitionId, accountLifetime: recipient,
         expectedRevision: links.revision, metadata: links.metadata, definition: mine });
 
-    const compared = await readStoreCopyWorkflowVersion({ definitionId, latestVersion: '2', recipient });
+    const offer = await checkStoreCopyUpdate({ kind: 'workflow', definitionId, lineage: saved.metadata.storeCopy!.lineage,
+        definition: saved.definition, recipient });
+    expect(offer).toMatchObject({ state: 'needs_choice', latestVersion: authored.next.version });
+    if (offer?.state !== 'needs_choice') throw new Error('Expected the edited bundle to offer a choice');
+    const compared = await readStoreCopyWorkflowVersion({ definitionId, latestVersion: offer.latestVersion, recipient });
     const pairs = compared.comparison!.members.map(member => [member.local?.title, member.current?.title]);
     expect(pairs).toHaveLength(3);
     expect(pairs).toEqual(expect.arrayContaining([['Check links', 'Check every link'], ['Check build', 'Check build'],
@@ -517,7 +637,7 @@ it('compares and replaces each child Workflow with its own next version after th
     expect(refs(compared.definition)).toMatchObject({ links: held.links, build: held.build });
 
     expect(await applyStoreCopyWorkflowUpdate({ definitionId, expectedRevision: saved.revision,
-        latestVersion: '2', mode: 'replace_confirmed', recipient })).toMatchObject({ kind: 'replaced' });
+        latestVersion: offer.latestVersion, mode: 'replace_confirmed', recipient })).toMatchObject({ kind: 'replaced' });
     const replaced = await read(definitionId);
     const titles = await Promise.all(Object.entries(refs(replaced.definition)).map(async ([name, id]) => [name, (await read(id)).metadata.title]));
     expect(titles).toEqual([['notes', 'Check notes'], ['build', 'Check build'], ['links', 'Check every link']]);
@@ -525,7 +645,12 @@ it('compares and replaces each child Workflow with its own next version after th
 });
 
 it('opens a Store Bot copy against its exact Community source', async () => {
-    const { answer, fixture, sourceId } = await setup('bot-template-source', 'botTemplate');
+    const sourceUrl = 'https://artifact-demand.example.test/v1/community-index/catalog.json';
+    const sourceId = deriveMarketplaceSourceId(sourceUrl);
+    const { createArtifactInventoryDemandHarness } = await import('@/dev/testkit/harness/artifactInventoryDemandHarness');
+    const { createArtifactStoreBoundary } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { storage } = await import('@/sync/domains/state/storage');
     const { BotTemplateArtifactV1Schema, BotTemplateArtifactHeaderV1Schema, BotTemplateContentV1Schema,
         projectBotTemplateArtifactHeaderV1 } = await import('@happier-dev/protocol/bots/templates/botTemplateV1');
     const { decodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
@@ -553,40 +678,174 @@ it('opens a Store Bot copy against its exact Community source', async () => {
         },
     });
     const header = projectBotTemplateArtifactHeaderV1(publication);
-    answer('/v1/community-index/listings/garden-bot/versions/1', { body: {
-        fetchedAt: 1,
-        summary: { ...source, kind: 'botTemplate', title: 'Garden Bot' },
-        payload: { kind: 'botTemplate', version: source.version, artifactKind: header.kind, header, body: JSON.stringify(publication) },
+    const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources',
+        value: { v: 2, disabledSourceIds: [], sources: [{ id: sourceId, title: 'Catalog', url: sourceUrl,
+            format: 'happier-catalog', kinds: ['botTemplate'], enabled: true, addedAt: 1 }] } }] });
+    const { createSessionFixture, createPlainSessionByIdResponseFixture, createSessionOwnerViewerFixture }
+        = await import('@/dev/testkit/fixtures/sessionFixtures');
+    const { createCompactSessionListRowFixture, createSessionReadBatchFetchBoundary }
+        = await import('@/dev/testkit/harness/sessionReadBatchHttpBoundary');
+    const { buildScopedSessionRouteHref } = await import('@/hooks/session/sessionRouteServerScope');
+    const { invalidateSessionListQueryHome } = await import('@/sync/domains/session/listing/sessionListQueryInvalidation');
+    const { t } = await import('@/text');
+    const { SessionListQueryResponseV1Schema } = await import('@happier-dev/protocol/sessions/listing/response');
+    const servedBots = new Map<string, ReturnType<typeof createPlainSessionByIdResponseFixture>>();
+    let rows: ReturnType<typeof SessionListQueryResponseV1Schema.parse>['sessions'] = [];
+    const saveBots = (...bots: ReturnType<typeof createSessionFixture>[]) => {
+        servedBots.clear();
+        rows = bots.map(bot => {
+            const response = createPlainSessionByIdResponseFixture(bot);
+            servedBots.set(`/v2/sessions/${bot.id}`, response);
+            return { ...createCompactSessionListRowFixture(response.session), viewer: createSessionOwnerViewerFixture(bot),
+                responsibleAccountId: null, responsibleAccount: null, effectiveAccess: response.session.effectiveAccess! };
+        });
+        SessionListQueryResponseV1Schema.parse({ sessions: rows, nextCursor: null, hasNext: false,
+            attentionNextCursor: null, attentionHasNext: false });
+    };
+    let snapshotReads = 0;
+    const refresh = createDeferred<void>();
+    onTestFinished(() => refresh.resolve());
+    const readSessions = createSessionReadBatchFetchBoundary(async input => {
+        const bot = servedBots.get(new URL(String(input)).pathname);
+        return bot ? Response.json(bot) : null;
+    });
+    const fixture = await createArtifactInventoryDemandHarness({ handleRequest: async (url, init) => {
+        const path = url.pathname;
+        if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse({
+            features: { sessions: { enabled: true, filteredListing: { enabled: true } } },
+        }));
+        if (path === '/v2/sessions/query') return Response.json({
+            sessions: rows,
+            nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+        });
+        if (path === '/v2/sessions/read-batch') {
+            snapshotReads += 1;
+            if (snapshotReads > 1) await refresh.promise;
+            return await readSessions(url.href, init);
+        }
+        if (servedBots.has(path)) return await readSessions(url.href, init);
+        if (url.pathname !== '/v1/community-index/listings/garden-bot/versions/1') return catalog.handle(url.pathname + url.search, init);
+        return Response.json({
+            fetchedAt: 1,
+            summary: { ...source, kind: 'botTemplate', title: 'Garden Bot' },
+            payload: { kind: 'botTemplate', version: source.version, artifactKind: header.kind, header, body: JSON.stringify(publication) },
+        });
     } });
-    let state: ListingState = { kind: 'unavailable' };
+    onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); });
+    const boundary = createArtifactStoreBoundary({ ownerAccountId: () => fixture.accountId, encryptionMode: 'plain' });
+    fixture.artifactStore = boundary;
+    const recipient = captureActiveServerAccountScopeLifetime();
+    if (!recipient) throw new Error('Expected the signed-in Store Account');
+    const forgetInventory = () => storage.setState({
+        artifacts: {}, artifactsLoaded: false, artifactInventoryKindsLoaded: [], artifactInventoryKindsPartial: [],
+    });
+    forgetInventory();
     const open = vi.fn();
-    await renderScreen(<StoreListingController reference={{ type: 'registryItem', kind: 'botTemplate', ...source }}
-        onClose={() => {}} onOpen={open}>{value => { state = value; return null; }}</StoreListingController>);
-    await waitForHomeGovernance(() => expect(state).toMatchObject({ kind: 'botTemplate', item: expect.anything() }));
-    const listing = state as ListingState;
-    if (listing.kind !== 'botTemplate' || !listing.item || !listing.config.detailFooter) throw new Error('Expected the Bot Template Use action');
-    const useBotTemplate = listing.config.detailFooter(listing.item).primary.onPress;
-    await act(async () => { await useBotTemplate(); });
+    const renderListing = () => renderScreen(<StoreListingBody reference={{ type: 'registryItem', kind: 'botTemplate', ...source }}
+        presentation="pane" onClose={() => {}} onOpen={open} />);
+    const useListing = async () => {
+        const expectedOpens = open.mock.calls.length + 1;
+        const screen = await renderListing();
+        const primary = 'store.botTemplate:primary';
+        await waitForHomeGovernance(() => {
+            const button = screen.findByTestId(primary);
+            expect(button).not.toBeNull();
+            expect(button?.props.accessibilityState?.disabled).not.toBe(true);
+        });
+        await screen.pressByTestIdAsync(primary);
+        await waitForHomeGovernance(() => expect(open).toHaveBeenCalledTimes(expectedOpens));
+        await screen.unmount();
+    };
+    await useListing();
     expect(open).toHaveBeenCalledOnce();
     const [destination] = open.mock.calls[0]!;
     expect(destination.pathname).toBe('/bot-template');
     expect(readBotTemplateRecipientRoute(destination.params)).toEqual({
         source: { kind: 'registry', registryItem: source },
-        serverId: fixture.home.id,
+        serverId: recipient.scope.serverId,
     });
-    const [copy] = fixture.boundary.list();
+    const [copy] = boundary.list();
     if (!copy) throw new Error('Expected the Store Bot copy');
     const copyHeader = BotTemplateArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(copy.header));
     expect(copyHeader.storeCopy?.lineage.source).toEqual(source);
-    const route = new URL(resolveArtifactOpenRoute({ id: copy.id, header: copyHeader, sourceServerId: fixture.home.id }), 'https://app.test');
+    expect(boundary.list().map(row => row.id)).toEqual([copy.id]);
+    forgetInventory();
+    await useListing();
+    expect(open.mock.calls).toEqual([[destination], [destination]]);
+    expect(boundary.list().map(row => row.id)).toEqual([copy.id]);
+    const route = new URL(resolveArtifactOpenRoute({ id: copy.id, header: copyHeader, sourceServerId: recipient.scope.serverId }), 'https://app.test');
     expect(readBotTemplateRecipientRoute(Object.fromEntries(route.searchParams))).toEqual({
         source: { kind: 'registry', registryItem: source },
-        serverId: fixture.home.id,
+        serverId: recipient.scope.serverId,
     });
+
+    const bot = createSessionFixture({ id: 'my-garden-bot', encryptionMode: 'plain' });
+    const fromRelease = (sessionId: string, version: string) => createSessionFixture({ ...bot, id: sessionId,
+        metadata: { ...bot.metadata!, name: sessionId, bot: { kind: 'bot' }, work: { templateInstance: {
+            v: 2, source: { kind: 'registry', registryItem: { ...source, version } },
+            acceptedVersion: '1.0.0', acceptedBase: { serverId: recipient.scope.serverId, artifactId: 'accepted-base' },
+            installedRole: { id: 'garden-role', revision: { headerVersion: 1, bodyVersion: 1 } },
+            installedPreset: { id: 'garden-preset', revision: 1 }, skillIds: {}, mcpServerIds: {}, follow: true,
+        } } },
+    });
+    const matchingCopy = fromRelease(bot.id, source.version);
+    const differentRelease = fromRelease('different-release-bot', '2');
+    saveBots(matchingCopy, differentRelease);
+    await invalidateSessionListQueryHome(recipient.scope.serverId);
+    forgetInventory();
+    const listing = await renderListing();
+    const primary = 'store.botTemplate:primary';
+    const expectOpen = () => {
+        expect(listing.getTextContent()).toContain(t('botTemplates.yourCopy'));
+        expect(listing.getTextContent()).toContain(t('common.open'));
+        expect(listing.findByTestId(primary)?.props.accessibilityState?.disabled).not.toBe(true);
+    };
+    await waitForHomeGovernance(expectOpen);
+    expect(snapshotReads).toBe(1);
+
+    const { readSessionListRowsForServerId } = await import('@/sync/domains/session/listing/sessionListRowStateLookup');
+    const readBotRow = () => readSessionListRowsForServerId(storage.getState().sessionListBotRowsByServerId,
+        recipient.scope.serverId)?.[bot.id];
+    const row = readBotRow();
+    if (!row) throw new Error('Expected the saved Bot in the roster');
+    const metadataVersion = row.metadataVersion + 1;
+    await act(async () => {
+        storage.getState().applyServerScopedSessionListRows(recipient.scope.serverId,
+            [{ ...row, seq: row.seq + 1, metadataVersion }], { source: 'rowOnly', mode: 'append' });
+    });
+    await flushHookEffects();
+    expect(readBotRow()?.metadataVersion).toBe(metadataVersion);
+    expect(snapshotReads).toBe(1);
+    expectOpen();
+    await listing.pressByTestIdAsync(primary);
+    expect(open.mock.lastCall).toEqual([buildScopedSessionRouteHref({ sessionId: bot.id, serverId: recipient.scope.serverId })]);
+
+    const anotherCopy = fromRelease('my-second-garden-bot', source.version);
+    saveBots({ ...matchingCopy, metadataVersion }, differentRelease, anotherCopy);
+    await act(async () => { await invalidateSessionListQueryHome(recipient.scope.serverId); });
+    await waitForHomeGovernance(() => expect(snapshotReads).toBe(2));
+    expectOpen();
+    await listing.pressByTestIdAsync(primary);
+    expect(open.mock.lastCall).toEqual([buildScopedSessionRouteHref({ sessionId: bot.id, serverId: recipient.scope.serverId })]);
+    await act(async () => { refresh.resolve(); });
+    await flushHookEffects();
+    await listing.pressByTestIdAsync(primary);
+    const { props: chooser } = dialogs.show.mock.lastCall?.[0] as unknown as {
+        props: import('@/components/sessions/selection/SessionChooserModal').SessionChooserModalProps;
+    };
+    expect(chooser.testID).toBe('store.botTemplate:copies');
+    const page = await chooser.readPage!.read(null, new AbortController().signal);
+    expect(page.rows.map(row => row.address.sessionId).sort()).toEqual([bot.id, anotherCopy.id].sort());
+    const selected = page.rows.find(row => row.address.sessionId === anotherCopy.id)!;
+    await chooser.onSelectSession(selected.address);
+    expect(open.mock.lastCall).toEqual([buildScopedSessionRouteHref(selected.address)]);
+    expect(snapshotReads).toBe(2);
+    await listing.unmount();
+    expect(boundary.list().map(row => row.id)).toEqual([copy.id]);
 });
 
 it('opens a Store Workflow without an Agent as a draft, keeps its source once saved, and keeps the chosen Agent on update', async () => {
-    const { answer, fixture, sourceId } = await setup('workflow-no-agent', 'workflow');
+    const { answer, fixture, serve, sourceId } = await setup('workflow-no-agent', 'workflow');
     const { freezeRegistryWorkflowV1 } = await import('@happier-dev/protocol/registries');
     const { readWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
     const { buildWorkflowEditorDraftFromDefinition, validateWorkflowEditorDraft } = await import('@/sync/domains/workflows/workflowAuthoring');
@@ -594,8 +853,14 @@ it('opens a Store Workflow without an Agent as a draft, keeps its source once sa
     const { saveWorkflowEditorDefinition } = await import('@/components/workflows/editor/saveWorkflowEditorDefinition');
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
     const { getWorkflowDefinition, updateWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
-    const { applyStoreCopyWorkflowUpdate } = await import('./community/storeCopyUpdate');
+    const { applyStoreCopyWorkflowUpdate, checkStoreCopyUpdate } = await import('./community/storeCopyUpdate');
     const itemId = 'custom-agent-review';
+    const acceptedWrites: number[] = [];
+    serve(async (path, init) => {
+        if (path !== `/v1/community-index/listings/${itemId}/use` || init?.method !== 'POST') return null;
+        acceptedWrites.push(fixture.boundary.list().length);
+        return Response.json({ recorded: true });
+    });
     const authorAgent = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'my-agent' };
     const publicAgent = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
     const chosenAgent = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
@@ -606,11 +871,14 @@ it('opens a Store Workflow without an Agent as a draft, keeps its source once sa
     const original = listing('1', 'Review it');
     // The Store leaves out the author's own Agent, so the published definition names none.
     expect(original.payload?.definition.defaults).toEqual({});
-    answer(`/v1/community-index/listings/${itemId}/versions/1`, { body: original });
-    answer(`/v1/community-index/listings/${itemId}/versions/2`, { body: listing('2', 'Review it twice') });
-    answer(`/v1/community-index/listings/${itemId}/versions/2.1`, { body: listing('2.1', 'Review it slowly') });
-    answer(`/v1/community-index/listings/${itemId}/versions/2.2`, { body: listing('2.2', 'Review it calmly') });
-    answer(`/v1/community-index/listings/${itemId}/versions/3`, { body: listing('3', 'Review it again', publicAgent) });
+    const listingPath = `/v1/community-index/listings/${itemId}`;
+    const offer = (release: ReturnType<typeof listing>) => {
+        const { summary } = release;
+        answer(listingPath, { body: { status: 'live', summary, markdownDescription: '', galleryKeys: [], cover: null,
+            creatorAccountId: null, versions: [{ version: summary.version, changelog: null, createdAt: 1 }] } });
+        answer(`${listingPath}/versions/${summary.version}`, { body: release });
+    };
+    offer(original);
     const opened: unknown[] = [];
     let state: ListingState = { kind: 'unavailable' };
     await renderScreen(<StoreListingController reference={{ type: 'registryItem', ...original.summary }}
@@ -621,6 +889,7 @@ it('opens a Store Workflow without an Agent as a draft, keeps its source once sa
     const useWorkflow = selected.config.detailFooter(selected.item).primary.onPress;
     await act(async () => { await useWorkflow(); });
     expect(fixture.boundary.list()).toEqual([]);
+    expect(acceptedWrites).toEqual([]);
     expect(opened).toMatchObject([{ pathname: '/workflows/new', params: { definitionDraftSeedId: expect.any(String) } }]);
     const recipient = captureActiveServerAccountScopeLifetime()!;
     const seed = readWorkflowDefinitionDraftSeed((opened[0] as { params: { definitionDraftSeedId: string } }).params.definitionDraftSeedId, recipient.scope);
@@ -630,7 +899,8 @@ it('opens a Store Workflow without an Agent as a draft, keeps its source once sa
     const draft = setWorkflowDefaultField(empty, 'agentTarget', chosenAgent);
     const saved = await saveWorkflowEditorDefinition({ draft, description: '', definition: validateWorkflowEditorDraft(draft).normalizedDefinition!,
         saved: null, baseline: { draft: empty, description: '' }, pendingCreate: null, retainCreate: () => {},
-        accountLifetime: recipient, isCurrent: () => true, acknowledge: () => {} });
+        accountLifetime: recipient, onStoreCopySaved: seed.onStoreCopySaved, isCurrent: () => true, acknowledge: () => {} });
+    await waitForHomeGovernance(() => expect(acceptedWrites).toEqual([1]));
     const copy = await getWorkflowDefinition({ definitionId: saved!.definitionId, accountLifetime: recipient });
     expect(copy.metadata.storeCopy?.lineage.source).toEqual({ sourceId, itemId, version: '1' });
 
@@ -648,32 +918,40 @@ it('opens a Store Workflow without an Agent as a draft, keeps its source once sa
         { blockId: 'review', selection: { agentTarget: chosenAgent } },
     ] } });
 
-    await applyStoreCopyWorkflowUpdate({ definitionId: copy.definitionId, expectedRevision: copy.revision,
-        latestVersion: '2', mode: 'replace_confirmed', recipient });
+    const replaceOffered = async (release: ReturnType<typeof listing>) => {
+        offer(release);
+        const savedCopy = await getWorkflowDefinition({ definitionId: copy.definitionId, accountLifetime: recipient });
+        const update = await checkStoreCopyUpdate({ kind: 'workflow', definitionId: copy.definitionId,
+            lineage: savedCopy.metadata.storeCopy!.lineage, definition: savedCopy.definition, recipient });
+        expect(update).toMatchObject({ state: 'needs_choice', latestVersion: release.summary.version });
+        if (update?.state !== 'needs_choice') throw new Error('Expected the edited Workflow to offer a choice');
+        expect(await applyStoreCopyWorkflowUpdate({ definitionId: copy.definitionId, expectedRevision: savedCopy.revision,
+            latestVersion: update.latestVersion, mode: 'replace_confirmed', recipient })).toMatchObject({ kind: 'replaced' });
+    };
+    await replaceOffered(listing('2', 'Review it twice'));
     const updated = await getWorkflowDefinition({ definitionId: copy.definitionId, accountLifetime: recipient });
     expect(updated.definition.blocks).toMatchObject([{ document: { text: 'Review it twice' } }]);
     expect(updated.definition.defaults.agentTarget).toEqual(chosenAgent);
 
     // An Agent the person set on the step itself stays too.
     const { defaults: _defaults, ...onStep } = updated.definition;
-    const moved = await updateWorkflowDefinition({ definitionId: copy.definitionId, expectedRevision: updated.revision,
+    await updateWorkflowDefinition({ definitionId: copy.definitionId, expectedRevision: updated.revision,
         definition: { ...onStep, defaults: {}, blocks: [{ ...onStep.blocks[0], execution: { agentTarget: chosenAgent } }] },
         metadata: updated.metadata, accountLifetime: recipient });
-    await applyStoreCopyWorkflowUpdate({ definitionId: copy.definitionId, expectedRevision: moved.revision,
-        latestVersion: '2.1', mode: 'replace_confirmed', recipient });
+    await replaceOffered(listing('2.1', 'Review it slowly'));
     const onAgent = await getWorkflowDefinition({ definitionId: copy.definitionId, accountLifetime: recipient });
     expect(onAgent.definition.blocks).toMatchObject([{ document: { text: 'Review it slowly' }, execution: { agentTarget: chosenAgent } }]);
 
     // So does a Role they picked for it instead.
-    const withRole = await updateWorkflowDefinition({ definitionId: copy.definitionId, expectedRevision: onAgent.revision,
+    await updateWorkflowDefinition({ definitionId: copy.definitionId, expectedRevision: onAgent.revision,
         definition: { ...onAgent.definition, blocks: [{ ...onStep.blocks[0], execution: { roleId: 'assistant' } }] },
         metadata: onAgent.metadata, accountLifetime: recipient });
-    await applyStoreCopyWorkflowUpdate({ definitionId: copy.definitionId, expectedRevision: withRole.revision,
-        latestVersion: '2.2', mode: 'replace_confirmed', recipient });
+    await replaceOffered(listing('2.2', 'Review it calmly'));
     const kept = await getWorkflowDefinition({ definitionId: copy.definitionId, accountLifetime: recipient });
     expect(kept.definition.blocks).toMatchObject([{ document: { text: 'Review it calmly' }, execution: { roleId: 'assistant' } }]);
 
     // The chosen Agent stays the person's own change: a version that brings an Agent asks before it replaces theirs.
+    offer(listing('3', 'Review it again', publicAgent));
     expect(await applyStoreCopyWorkflowUpdate({ definitionId: copy.definitionId, expectedRevision: kept.revision,
         latestVersion: '3', mode: 'replace_unedited', recipient })).toMatchObject({ kind: 'needs_choice' });
     expect((await getWorkflowDefinition({ definitionId: copy.definitionId, accountLifetime: recipient })).definition.blocks)
@@ -682,8 +960,145 @@ it('opens a Store Workflow without an Agent as a draft, keeps its source once sa
     // Copying the just-saved Workflow makes an ordinary Workflow, as it does after reopening.
     const duplicate = await saveWorkflowEditorDefinition({ draft, description: '', definition: validateWorkflowEditorDraft(draft).normalizedDefinition!,
         saved: { definitionId: kept.definitionId, revision: kept.revision }, baseline: { draft, description: '' }, copying: true,
-        pendingCreate: null, retainCreate: () => {}, accountLifetime: recipient, isCurrent: () => true, acknowledge: () => {} });
+        pendingCreate: null, retainCreate: () => {}, accountLifetime: recipient, onStoreCopySaved: seed.onStoreCopySaved, isCurrent: () => true, acknowledge: () => {} });
     expect((await getWorkflowDefinition({ definitionId: duplicate!.definitionId, accountLifetime: recipient })).metadata.storeCopy).toBeUndefined();
+    expect(acceptedWrites).toEqual([1]);
+});
+
+it.each([
+    { scenario: 'recovers an unsaved draft and saves its Workflow and Prompt', mode: 'unsaved' },
+    { scenario: 'updates the same Workflow after a lost reply, reload and edit', mode: 'lost' },
+    { scenario: 'keeps a newer edit made elsewhere after a lost reply', mode: 'edited-elsewhere' },
+    { scenario: 'refuses a Prompt ID already held by an unrelated Prompt', mode: 'collision' },
+    { scenario: 'explains why a withdrawn listing cannot be saved', mode: 'withdrawn' },
+])('Store Workflow setup $scenario', async ({ mode }) => {
+    const { answer, fixture, serve, sourceId } = await setup(`workflow-agent-prompt-${mode}`, 'workflow');
+    const { freezeRegistryWorkflowV1, readStoreWorkflowPromptCandidatesV1 } = await import('@happier-dev/protocol/registries');
+    const { buildMentionRefForKindV1, MENTION_KIND_V1 } = await import('@happier-dev/protocol/runtime/input/mentionRefV1');
+    const { formatInlineReferenceTokenV1 } = await import('@happier-dev/protocol/runtime/input/inlineReferenceTokenV1');
+    const { readWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
+    const { buildWorkflowEditorDraftFromDefinition, validateWorkflowEditorDraft } = await import('@/sync/domains/workflows/workflowAuthoring');
+    const { setWorkflowDefaultField } = await import('@happier-dev/protocol/workflows/workflowDefinitionEditV1');
+    const { saveWorkflowEditorDefinition } = await import('@/components/workflows/editor/saveWorkflowEditorDefinition');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+
+    const source = { sourceId, itemId: 'release-review', version: '1' };
+    const sourceRef = '2a14018c-10cc-4bc6-8cec-cf5f7c25e831';
+    const prompt = { sourceRef, key: '2e6b5368-15d2-48bc-b2f4-bee5f67bd03f', title: 'Release checklist', markdown: 'Check the release notes.' };
+    const kind = MENTION_KIND_V1.artifact;
+    const ref = buildMentionRefForKindV1(kind, sourceRef);
+    const token = formatInlineReferenceTokenV1({ label: prompt.title, ref });
+    const target = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' } };
+    const payload = freezeRegistryWorkflowV1({ version: source.version, definition: { version: 1, inputs: [],
+        defaults: { agentTarget: { ...target, definitionId: 'publisher-agent' } },
+        blocks: [{ kind: 'step', id: 'check', document: { text: token, references: [{ kind, ref, token }], attachments: [] },
+            input: [], result: { kind: 'text' } }] }, prompts: [prompt],
+        automations: [{ name: 'Daily review', triggers: [{ kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'UTC' } }] }] });
+    if (!payload) throw new Error('Expected the frozen Workflow bundle');
+    expect(payload.definition.defaults).toEqual({});
+    const versionPath = '/v1/community-index/listings/release-review/versions/1';
+    answer(versionPath, { body: { fetchedAt: 1,
+        summary: { ...source, kind: 'workflow', title: 'Release review' }, payload } });
+    const opened: { params: { definitionDraftSeedId: string } }[] = [];
+    let state: ListingState = { kind: 'unavailable' };
+    await renderScreen(<StoreListingController reference={{ type: 'registryItem', kind: 'workflow', ...source }}
+        onClose={() => {}} onOpen={route => { if (typeof route === 'object' && 'params' in route) opened.push(route as typeof opened[number]); }}>
+        {value => { state = value; return null; }}</StoreListingController>);
+    await waitForHomeGovernance(() => expect(state).toMatchObject({ kind: 'workflow', item: expect.anything() }));
+    const selected = state as ListingState;
+    if (selected.kind !== 'workflow' || !selected.item || !selected.config.detailFooter) throw new Error('Expected the Workflow Add action');
+    const add = selected.config.detailFooter(selected.item).primary.onPress;
+    const recipient = captureActiveServerAccountScopeLifetime()!;
+    await act(async () => { await add(); });
+    expect(fixture.boundary.list()).toEqual([]);
+    // Leave the first draft without saving and open a fresh one.
+    await act(async () => { await add(); });
+    expect(fixture.boundary.list()).toEqual([]);
+    const seed = readWorkflowDefinitionDraftSeed(opened[1]!.params.definitionDraftSeedId, recipient.scope);
+    if (!seed?.definition) throw new Error('Expected a recipient draft');
+    const empty = buildWorkflowEditorDraftFromDefinition({ draftId: '6916eaa6-b8fa-4394-90ed-9783edc76094', ...seed, definition: seed.definition });
+    expect(validateWorkflowEditorDraft(empty).issues).toMatchObject([{ code: 'target_unavailable' }]);
+    const chosenAgent = { ...target, definitionId: 'recipient-agent' };
+    const draft = setWorkflowDefaultField(empty, 'agentTarget', chosenAgent);
+    const { useWorkflowDeviceDraft } = await import('@/components/workflows/screens/useWorkflowDeviceDraft');
+    const deviceKey = 'new:store-workflow-setup';
+    const mounted = await renderHook(() => useWorkflowDeviceDraft(recipient, deviceKey));
+    await act(async () => mounted.getCurrent().write({ baseRevision: null, snapshot: {
+        draft, description: 'Edited while choosing the Agent', projectTarget: null, executionTarget: 'session',
+        triggers: { rows: [], project: null, inputs: {} }, incompleteTriggers: { pending: [], edits: {} },
+    } }));
+    const save = (editable: typeof draft, description: string, isCurrent = () => true) =>
+        saveWorkflowEditorDefinition({ draft: editable, description, definition: validateWorkflowEditorDraft(editable).normalizedDefinition!,
+            saved: null, baseline: { draft: empty, description: '' }, pendingCreate: null, retainCreate: () => {},
+            accountLifetime: recipient, isCurrent, acknowledge: () => {} });
+    if (mode === 'lost' || mode === 'edited-elsewhere') {
+        // The Home commits, but the editor closes before it can record the receipt.
+        expect(await save(draft, 'Edited while choosing the Agent', () => false)).toBeNull();
+        expect(fixture.boundary.list()).toHaveLength(2);
+    } else {
+        expect(fixture.boundary.list()).toEqual([]);
+    }
+    await mounted.unmount();
+
+    const reopened = await renderHook(() => useWorkflowDeviceDraft(recipient, deviceKey));
+    const recovered = reopened.getCurrent().recovered;
+    if (!recovered) throw new Error('Expected the editor to recover the device draft');
+    expect(recovered.snapshot.draft.defaults.agentTarget).toEqual(chosenAgent);
+    expect(recovered.snapshot.description).toBe('Edited while choosing the Agent');
+    await act(async () => reopened.getCurrent().write(null));
+    await reopened.unmount();
+    if (mode === 'collision') {
+        const { ARTIFACT_CREATE_ACTION_ID_V1 } = await import('@happier-dev/protocol/artifacts/artifactActionIdsV1');
+        const { PROMPT_DOC_ARTIFACT_KIND_V2 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+        const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
+        const artifactId = recovered.snapshot.draft.storeBundle!.promptIds[prompt.key]!;
+        const body = JSON.stringify({ v: 1, markdown: 'My personal checklist.', createdAtMs: 1, updatedAtMs: 1 });
+        const header = { kind: PROMPT_DOC_ARTIFACT_KIND_V2, v: 1, title: 'Personal notes', origin: 'imported' };
+        expect(await scopedHomeActionExecutor(recipient.scope).confirmed(ARTIFACT_CREATE_ACTION_ID_V1, { artifactId, header, body },
+            { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
+        await expect(save(recovered.snapshot.draft, recovered.snapshot.description)).rejects.toMatchObject({ rawCode: 'currentness_conflict' });
+        expect(fixture.boundary.list()).toHaveLength(1);
+        expect(fixture.boundary.readPlainBody(artifactId)).toBe(body);
+        return;
+    }
+    if (mode === 'edited-elsewhere') {
+        const { updateWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+        const elsewhere = await getWorkflowDefinition({ definitionId: draft.draftId, accountLifetime: recipient });
+        await updateWorkflowDefinition({ definitionId: draft.draftId, expectedRevision: elsewhere.revision, definition: elsewhere.definition,
+            metadata: { ...elsewhere.metadata, title: 'Edited on another device' }, accountLifetime: recipient });
+        await expect(save({ ...recovered.snapshot.draft, name: 'Older draft' }, recovered.snapshot.description))
+            .rejects.toMatchObject({ rawCode: 'currentness_conflict' });
+        expect((await getWorkflowDefinition({ definitionId: draft.draftId, accountLifetime: recipient })).metadata.title).toBe('Edited on another device');
+        return;
+    }
+    if (mode === 'withdrawn') {
+        const { t } = await import('@/text');
+        const { formatWorkflowProblemMessage } = await import('@/components/workflows/presentation/workflowProblemPresentation');
+        serve(async path => path.split('?')[0] === versionPath
+            ? Response.json({ error: 'listing_unavailable' }, { status: 404 }) : null);
+        const problem = await save(recovered.snapshot.draft, recovered.snapshot.description).catch((error: unknown) => error);
+        expect(formatWorkflowProblemMessage(problem)).toBe(t('capabilities.store.listing.removedBody'));
+        expect(fixture.boundary.list()).toEqual([]);
+        return;
+    }
+    const edited = mode === 'lost' ? { ...recovered.snapshot.draft, name: 'Release review checklist' } : recovered.snapshot.draft;
+    const saved = await save(edited, recovered.snapshot.description);
+    const copy = await getWorkflowDefinition({ definitionId: saved!.definitionId, accountLifetime: recipient });
+    if (mode === 'lost') {
+        expect(saved!.definitionId).toBe(draft.draftId);
+        expect(copy.metadata.title).toBe(edited.name);
+        expect(copy.revision.headerVersion).toBeGreaterThan(1);
+    }
+    const promptIds = [...readStoreWorkflowPromptCandidatesV1(copy.definition)];
+    expect(fixture.boundary.list()).toHaveLength(2);
+    expect(promptIds).toHaveLength(1);
+    expect(promptIds[0]).not.toBe(sourceRef);
+    expect(promptIds[0]).not.toBe(prompt.key);
+    expect(JSON.parse(fixture.boundary.readPlainBody(promptIds[0]!)!).markdown).toBe(prompt.markdown);
+    expect(copy.definition.defaults.agentTarget).toEqual(chosenAgent);
+    expect(copy.metadata.storeCopy).toMatchObject({ lineage: { source }, automations: [{ name: 'Daily review' }] });
+    expect(fixture.requests.filter(request => request.path.startsWith('/v3/automations'))).toEqual([]);
 });
 
 it('says why a Store Workflow bundle that lost its Agent cannot be added, and saves nothing', async () => {
@@ -820,10 +1235,73 @@ it('sends a report for the Home’s advertised public catalog through the authen
     expect(resolveCommunityReportTarget(foreign, recipient.scope)).toEqual({ kind: 'public', catalogUrl: foreign });
 });
 
+it.each([
+    { found: '2', updates: true },
+    { found: '3', updates: false },
+])('says that a reviewed update could not be checked, keeps the copy openable, and offers version 2 again only while it is the latest ($found)', async ({ found, updates }) => {
+    const { answer, serve, fixture, sourceId } = await setup(`prompt-check-failed-${found}`, 'workflow', undefined, undefined, ['prompt']);
+    const itemId = 'release-review';
+    const listingPath = `/v1/community-index/listings/${itemId}`;
+    for (const version of ['1', '2']) {
+        answer(`${listingPath}/versions/${version}`, { body: { fetchedAt: 1,
+            summary: { sourceId, kind: 'prompt', itemId, version, title: 'Release review' },
+            payload: { kind: 'prompt', version, artifactKind: 'prompt_doc.v2', header: { v: 1, kind: 'prompt_doc.v2', title: 'Release review' },
+                body: JSON.stringify({ v: 1, markdown: `Review ${version}.`, createdAtMs: 1, updatedAtMs: 1 }) } } });
+    }
+    let reachable = false;
+    let checks = 0;
+    serve(async path => {
+        if (path.split('?')[0] !== listingPath) return null;
+        checks += 1;
+        return reachable ? Response.json({ status: 'live',
+            summary: { sourceId, kind: 'prompt', itemId, version: found, title: 'Release review' },
+            markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null,
+            versions: [{ version: found, changelog: null, createdAt: 1 }] }) : Response.json({ error: 'unavailable' }, { status: 503 });
+    });
+    const { t: copy } = await import('@/text');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { adoptStoreWave2Artifact } = await import('./community/adoptStoreItem');
+    const artifactId = await adoptStoreWave2Artifact('prompt', { sourceId, itemId, version: '1' }, captureActiveServerAccountScopeLifetime()!);
+    const account = await captureLazyActionAccountContext(fixture.home.id);
+    try {
+        const held = await account.fetchArtifact(artifactId!);
+        storage.getState().applyArtifacts([held!], storage.getState().artifacts, ['prompt_doc.v2']);
+    } finally { account.dispose(); }
+
+    const { router } = await import('expo-router');
+    router.setParams({ storeCopy: artifactId! });
+    try {
+        const screen = await renderScreen(<StoreListingBody reference={{ type: 'registryItem', kind: 'prompt', sourceId, itemId, version: '2' }}
+            presentation="pane" onClose={() => {}} />);
+        const primary = () => screen.findAll(node => node.props.testID === 'store.prompt:primary' && typeof node.props.title === 'string')[0]?.props;
+        await waitForHomeGovernance(() => expect(screen.findByTestId('store.prompt:retry-update')).not.toBeNull());
+        expect(screen.getTextContent()).toContain(copy('promptLibrary.registriesStatus.unreachableSource', { source: 'Catalog' }));
+        expect(screen.findByTestId('store.prompt:primary')?.props.disabled).toBe(false);
+        expect(primary()?.title).toBe(copy('common.open'));
+        await screen.pressByTestIdAsync('store.prompt:primary');
+        expect(router.push).toHaveBeenLastCalledWith(`/settings/prompts/docs/${artifactId}?serverId=${encodeURIComponent(fixture.home.id)}`);
+
+        reachable = true;
+        const before = checks;
+        await screen.pressByTestIdAsync('store.prompt:retry-update');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('store.prompt:retry-update')).toBeNull());
+        expect(checks).toBeGreaterThan(before);
+        await waitForHomeGovernance(() => {
+            expect(screen.findByTestId('store.prompt:primary')?.props.disabled).toBe(false);
+            expect(primary()?.title).toBe(copy(updates ? 'common.update' : 'common.open'));
+        });
+        const text = screen.getTextContent();
+        expect(text.includes(copy('capabilities.store.community.listing.updatesCopy', { version: '1' }))).toBe(updates);
+        await screen.unmount();
+    } finally { router.setParams({ storeCopy: undefined }); }
+});
+
 it('updates the copy a person already has from its listing, and asks before losing their changes', async () => {
     const { answer, fixture, sourceId } = await setup('prompt-update', 'workflow', undefined, undefined, ['prompt']);
     const itemId = 'release-review';
-    for (const [version, markdown] of [['1', 'Review the release.'], ['2', 'Review the release notes.'], ['3', 'Review everything.']] as const) {
+    for (const [version, markdown] of [['1', 'Review the release.'], ['2', 'Review the release notes.'], ['3', 'Review everything.'], ['4', 'Review the final release.']] as const) {
         answer(`/v1/community-index/listings/${itemId}/versions/${version}`, { body: { fetchedAt: 1,
             summary: { sourceId, kind: 'prompt', itemId, version, title: 'Release review' },
             payload: { kind: 'prompt', version, artifactKind: 'prompt_doc.v2', header: { v: 1, kind: 'prompt_doc.v2', title: 'Release review' },
@@ -839,7 +1317,7 @@ it('updates the copy a person already has from its listing, and asks before losi
         try {
             const rows = await Promise.all(fixture.boundary.list().map(row => account.fetchArtifact(row.id)));
             const before = storage.getState();
-            before.applyArtifacts(rows.filter(row => row !== null), before.artifacts, ['prompt_doc.v2']);
+            before.applyArtifacts(rows.filter(row => row !== null), before.artifacts, STORE_COPY_UPDATE_ARTIFACT_KINDS_V1);
             return rows.map(row => ({ id: row!.id, markdown: JSON.parse(String(row!.body)).markdown as string }));
         } finally { account.dispose(); }
     };
@@ -854,6 +1332,7 @@ it('updates the copy a person already has from its listing, and asks before losi
         await screen.unmount();
         return text;
     };
+    expect(await readBack()).toHaveLength(0);
     const unheld = await press('1');
     expect(unheld).toContain(copy('capabilities.store.community.listing.useCopies'));
     // A listing's copy already is public; only Publish says what becomes public.
@@ -864,7 +1343,7 @@ it('updates the copy a person already has from its listing, and asks before losi
     // Its listing then opens that copy instead of adding a second one, also when the listing is opened again.
     const { router } = await import('expo-router');
     expect(await press('1')).toContain(`${copy('capabilities.store.added')} · ${copy('capabilities.store.community.mine.versionLabel')}`);
-    expect(router.push).toHaveBeenLastCalledWith(`/artifacts/${first!.id}`);
+    expect(router.push).toHaveBeenLastCalledWith(`/settings/prompts/docs/${first!.id}?serverId=${encodeURIComponent(fixture.home.id)}`);
     expect(await readBack()).toHaveLength(1);
 
     // Its row says so too, and offers no second one.
@@ -909,7 +1388,7 @@ it('updates the copy a person already has from its listing, and asks before losi
     // Reopening a historical listing must leave the newer copy intact.
     expect(await press('1')).not.toContain(copy('capabilities.store.community.listing.updatesCopy', { version: '2' }));
     expect(await readBack()).toEqual([{ id: first!.id, markdown: 'Review the release notes.' }]);
-    expect(router.push).toHaveBeenLastCalledWith(`/artifacts/${first!.id}`);
+    expect(router.push).toHaveBeenLastCalledWith(`/settings/prompts/docs/${first!.id}?serverId=${encodeURIComponent(fixture.home.id)}`);
 
     const account = await captureLazyActionAccountContext(fixture.home.id);
     const held = await account.fetchArtifact(first!.id);
@@ -946,7 +1425,7 @@ it('updates the copy a person already has from its listing, and asks before losi
         expect(await press('3')).toContain(copy('capabilities.store.community.listing.updatesCopy', { version: '1' }));
         await vi.waitFor(async () => expect(await readBack()).toEqual(both('Review everything.')));
         await press('3');
-        expect(router.push).toHaveBeenLastCalledWith(`/artifacts/${earlier}`);
+        expect(router.push).toHaveBeenLastCalledWith(`/settings/prompts/docs/${earlier}?serverId=${encodeURIComponent(fixture.home.id)}`);
 
         // Review named one copy: while that one isn't read yet nothing can be pressed, and another copy never stands in.
         vi.mocked(router.push).mockClear();
@@ -968,9 +1447,262 @@ it('updates the copy a person already has from its listing, and asks before losi
         expect(router.push).not.toHaveBeenCalled();
         expect(fixture.boundary.list()).toHaveLength(3);
     } finally { router.setParams({ storeCopy: undefined }); }
+
+    // Review explicitly addresses the locally edited copy, then Keep Both adds the newer Prompt.
+    const currentAccount = await captureLazyActionAccountContext(fixture.home.id);
+    const edited = await currentAccount.fetchArtifact(first!.id);
+    currentAccount.dispose();
+    expect(await scopedHomeActionExecutor({ serverId: fixture.home.id, accountId: 'alice' }).confirmed('prompt_doc.update', {
+        artifactId: first!.id, title: 'Release review', markdown: 'My final checklist.',
+        expectedRevision: { headerVersion: edited!.headerVersion, bodyVersion: edited!.bodyVersion },
+    }, { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
+    const copyIds = new Set((await readBack()).map(row => row.id));
+    answer(`/v1/community-index/listings/${itemId}`, { body: { status: 'live',
+        summary: { sourceId, kind: 'prompt', itemId, version: '4', title: 'Release review' },
+        markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null,
+        versions: [{ version: '4', changelog: null, createdAt: 1 }] } });
+    router.setParams({ storeCopy: first!.id });
+    const keepBoth = vi.spyOn(Modal, 'alertAsync').mockImplementation(async (_title, _message, buttons) => {
+        buttons?.find(button => button.text === copy('capabilities.store.community.listing.addSeparateCopy'))?.onPress?.();
+    });
+    try {
+        await press('4');
+        await vi.waitFor(() => expect(fixture.boundary.list()).toHaveLength(copyIds.size + 1));
+        const added = fixture.boundary.list().find(row => !copyIds.has(row.id))!;
+        expect(await readBack()).toEqual(expect.arrayContaining([
+            { id: first!.id, markdown: 'My final checklist.' }, { id: added.id, markdown: 'Review the final release.' },
+        ]));
+        const reader = await captureLazyActionAccountContext(fixture.home.id);
+        try {
+            expect((await reader.fetchArtifact(added.id))!.title)
+                .toBe(copy('roles.settings.duplicateName', { name: 'Release review' }));
+        } finally { reader.dispose(); }
+    } finally {
+        keepBoth.mockRestore();
+        router.setParams({ storeCopy: undefined });
+    }
 });
 
-it('recovers the exact reviewed copy after its inventory read fails', async () => {
+it('describes an exact Prompt from a configured catalog without claiming it is public', async () => {
+    const { answer, sourceId } = await setup('private-prompt', 'starter', undefined, undefined, ['prompt']);
+    const { t } = await import('@/text');
+    const itemId = 'private-checklist';
+    const version = '1';
+    answer('/catalog.json', { body: { v: 1, kind: 'happier-catalog', items: [{
+        summary: { sourceId, kind: 'prompt', itemId, version, title: 'Private checklist' },
+        payload: { kind: 'prompt', version, artifactKind: 'prompt_doc.v2', header: { v: 1, kind: 'prompt_doc.v2', title: 'Private checklist' },
+            body: JSON.stringify({ v: 1, markdown: 'Check the internal release.', createdAtMs: 1, updatedAtMs: 1 }) },
+    }] } });
+    const screen = await renderScreen(<StoreListingBody reference={{ type: 'registryItem', kind: 'prompt', sourceId, itemId, version }}
+        presentation="pane" onClose={() => {}} />);
+    try {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('store.payload.exact')).not.toBeNull());
+        expect(screen.getTextContent()).not.toContain(t('capabilities.store.community.listing.publicContent'));
+        await screen.pressByTestIdAsync('store.payload.exact');
+        expect(screen.getTextContent()).toContain('Check the internal release.');
+    } finally { await screen.unmount(); }
+});
+
+it.each(['prompt', 'projectSetup', 'role'] as const)('opens a new encrypted %s through the Account Artifact store', async kind => {
+    const { randomBytes } = await import('node:crypto');
+    const { createArtifactStoreBoundary } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+    const { createServedHomeAccountToken, installRealActionExecutorModuleLoader, serveActionHomes } =
+        await import('@/dev/testkit/harness/actionHomesHttpHarness');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { router } = await import('expo-router');
+    const { Modal } = await import('@/modal');
+    const { t } = await import('@/text');
+    const { EditPromptDocPage } = await import('@/app/(app)/settings/prompts/docs/[id]');
+    const { MarkdownCodeEditorField } = await import('@/components/ui/markdown/editor/MarkdownCodeEditorField');
+    const accountId = 'prompt-copy-owner';
+    const serverUrl = 'https://store-encrypted-prompt.test';
+    const sourceUrl = `${serverUrl}/v1/community-index/catalog.json`;
+    const sourceId = deriveMarketplaceSourceId(sourceUrl);
+    const itemId = 'release-prompt';
+    const listingPath = `/v1/community-index/listings/${itemId}`;
+    const versions = ['Review the release.', 'Review the release notes.', 'Review everything.'];
+    let latest = 1;
+    const listingKind = kind === 'projectSetup' ? kind : 'prompt';
+    const summary = (version: string) => ({ sourceId, kind: listingKind, itemId, version, title: 'Release review' });
+    const { emptyPromptLibraryRecordV1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryCatalogV1');
+    const { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema, sealPromptLibraryContentV1 } =
+        await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
+    const { createE2eeAccountScopedStorageFixture, createSealingLegacyAccountEncryptionCurrentnessFixture } =
+        await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+    const { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } = await import('@happier-dev/protocol/account/encryptionMode');
+    const serverIdentityId = 'srv_store_encrypted_prompt';
+    const secret = randomBytes(32);
+    const credentials = { token: createServedHomeAccountToken(accountId, true), secret: secret.toString('base64url') };
+    const currentness = await createSealingLegacyAccountEncryptionCurrentnessFixture({ accountId, homeId: serverIdentityId, secret });
+    const sealing = createE2eeAccountScopedStorageFixture(credentials);
+    const rows = PromptLibraryCatalogKeyV1Schema.options.map(key => ({
+        key, revision: 1,
+        content: sealPromptLibraryContentV1({ ...sealing, record: key === 'registry-sources'
+            ? { key, value: { v: 2, disabledSourceIds: [], sources: [{ id: sourceId, title: 'Catalog', url: sourceUrl,
+                format: 'happier-catalog', kinds: [listingKind], enabled: true, addedAt: 1 }] } }
+            : emptyPromptLibraryRecordV1(key) }),
+    }));
+    const features = createRootLayoutFeaturesResponse();
+    const boundary = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'e2ee' });
+    onTestFinished(await installRealActionExecutorModuleLoader());
+    const served = await serveActionHomes({
+        homes: [{ key: 'home', serverUrl, serverIdentityId, accountId, accountMode: 'e2ee', currentAccount: true,
+            credentials, encryptionCurrentness: () => currentness }],
+        async route({ path, url, method, headers, body }) {
+            if (path === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1) return Response.json(currentness);
+            if (path === '/v1/features' || path === '/v1/features/authenticated') {
+                return Response.json({ ...features, features: { ...features.features, communityIndex: { enabled: true } } });
+            }
+            if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) {
+                const keys = url.searchParams.get('keys')?.split(',');
+                return Response.json({ status: 'listed', rows: keys ? rows.filter(row => keys.includes(row.key)) : rows });
+            }
+            if (path.startsWith(`${PROMPT_LIBRARY_ROWS_ROUTE_V1}/`)) {
+                const row = rows.find(({ key }) => path === `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/${key}`);
+                return Response.json(row ? { status: 'present', revision: row.revision, content: row.content } : { status: 'absent' });
+            }
+            if (path === listingPath) return Response.json({ status: 'live', summary: summary(String(latest)),
+                markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null,
+                versions: versions.slice(0, latest).map((_, index) => ({ version: String(index + 1), changelog: null, createdAt: 1 })) });
+            if (path.startsWith(`${listingPath}/versions/`)) {
+                const version = path.slice(listingPath.length + '/versions/'.length);
+                if (kind === 'projectSetup') return Response.json({ fetchedAt: 1, summary: summary(version), payload: {
+                    kind, version, artifactKind: 'project_setup.v1', header: { kind: 'project_setup.v1' },
+                    body: JSON.stringify({ kind: 'project_setup.v1', manifest: { version: 1 } }),
+                } });
+                return Response.json({ fetchedAt: 1, summary: summary(version),
+                    payload: { kind: 'prompt', version, artifactKind: 'prompt_doc.v2', header: { v: 1, kind: 'prompt_doc.v2', title: 'Release review' },
+                        body: JSON.stringify({ v: 1, markdown: versions[Number(version) - 1], createdAtMs: 1, updatedAtMs: 1 }) } });
+            }
+            const init = { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) };
+            return await boundary.handle(path + url.search, init)
+                ?? createEmptyAccountBootstrapHttpResponse(path, init)
+                ?? undefined;
+        },
+    });
+    onTestFinished(async () => { router.setParams({ id: undefined, serverId: undefined }); await served.dispose(); await standardCleanup(); });
+    const serverId = served.homes.home!.id;
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    if (kind !== 'prompt') {
+        const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
+        const { STORE_ADOPT_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const { ARTIFACT_GET_ACTION_ID_V1 } = await import('@happier-dev/protocol/artifacts/artifactActionIdsV1');
+        const { BUILT_IN_ROLES_V1 } = await import('@happier-dev/protocol/prompts/roles/builtInRolesV1');
+        const execute = scopedHomeActionExecutor({ serverId, accountId });
+        const context = { surface: 'ui', authority: 'present_user' } as const;
+        const created = kind === 'projectSetup'
+            ? await execute(STORE_ADOPT_ACTION_ID_V1, { kind, source: { sourceId, itemId, version: '1' } }, context)
+            : await execute('roles.create', { role: { ...BUILT_IN_ROLES_V1.builder, name: 'Release reviewer' } }, context);
+        expect(created).toMatchObject({ ok: true });
+        if (!created.ok) throw new Error(created.errorCode);
+        const artifactId = (created.result as { artifactId?: string; roleId?: string }).artifactId
+            ?? (created.result as { roleId?: string }).roleId;
+        if (!artifactId) throw new Error('Expected the saved Artifact ID');
+        const { recognizesOwnedLibraryArtifactIdV1 } = await import('@happier-dev/protocol/artifacts/idScope');
+        const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        expect(await execute(ARTIFACT_GET_ACTION_ID_V1, { artifactId }, context)).toMatchObject({
+            ok: true, result: { artifact: { header: { kind: kind === 'role' ? 'role.v1' : 'project_setup.v1' } } },
+        });
+        expect(recognizesOwnedLibraryArtifactIdV1(deriveAccountContentRootV2(secret), artifactId)).toBe(kind === 'role');
+        return;
+    }
+    // The test Home has no live socket. Read its inventory through the production Account reader.
+    const refreshInventory = async () => {
+        const account = await captureLazyActionAccountContext(serverId);
+        try {
+            const rows = await account.readArtifactHeaders(boundary.list().map(row => row.id), { fresh: true });
+            storage.getState().applyArtifacts(rows.flatMap(row => row.status === 'fulfilled' && row.value ? [row.value] : []),
+                storage.getState().artifacts, ['prompt_doc.v2']);
+        } finally { account.dispose(); }
+    };
+    const press = async (label: string, version = latest) => {
+        const screen = await renderScreen(<StoreListingBody
+            reference={{ type: 'registryItem', kind: 'prompt', sourceId, itemId, version: String(version) }}
+            presentation="pane" onClose={() => {}} />);
+        await waitForHomeGovernance(() => {
+            expect(screen.getTextContent()).toContain(label);
+            expect(screen.findByTestId('store.prompt:primary')?.props.disabled).toBe(false);
+        });
+        vi.mocked(router.push).mockClear();
+        await screen.pressByTestIdAsync('store.prompt:primary');
+        await screen.unmount();
+        return vi.mocked(router.push).mock.lastCall?.[0];
+    };
+    await refreshInventory();
+    const reportUseFailure = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+    onTestFinished(() => { reportUseFailure.mockRestore(); });
+    await press(t('common.use'));
+    await waitForHomeGovernance(() => {
+        expect(reportUseFailure).not.toHaveBeenCalled();
+        expect(boundary.list()).toHaveLength(1);
+    });
+    reportUseFailure.mockRestore();
+    const [created] = boundary.list();
+    expect(created).toMatchObject({ bodyVersion: 1, encryptionMode: 'e2ee' });
+    if (!created) throw new Error('Expected the copied Prompt');
+    await refreshInventory();
+
+    const reopen = async (expected: string, version = latest, cold = false) => {
+        const href = await press(t('common.open'), version);
+        if (typeof href !== 'string') throw new Error('Expected the Store to open a route');
+        const address = new URL(href, serverUrl);
+        expect(address.pathname).toBe(`/settings/prompts/docs/${created.id}`);
+        expect(address.searchParams.get('serverId')).toBe(serverId);
+        if (cold) {
+            storage.setState({ artifacts: {}, artifactsLoaded: false, artifactInventoryKindsLoaded: [], artifactInventoryKindsPartial: [] });
+        }
+        const requestsBeforeOpen = served.httpRequests.length;
+        router.setParams({ id: address.pathname.split('/').at(-1), serverId: address.searchParams.get('serverId') ?? undefined });
+        const editor = await renderScreen(<EditPromptDocPage />);
+        try {
+            await waitForHomeGovernance(() => expect(editor.findByType(MarkdownCodeEditorField).props.value).toBe(expected));
+            if (cold) {
+                expect(served.httpRequests.slice(requestsBeforeOpen)).toContainEqual(expect.objectContaining({
+                    path: '/v1/artifacts/read',
+                    body: expect.objectContaining({ artifactIds: [created.id] }),
+                }));
+            }
+        } finally { await editor.unmount(); }
+        if (cold) await refreshInventory();
+    };
+    await reopen(versions[0]!);
+
+    latest = 2;
+    await press(t('common.update'));
+    await waitForHomeGovernance(() => expect(boundary.list()).toMatchObject([{ id: created.id, bodyVersion: 2 }]));
+    // The exact reader must see the commit even when the previous body was read in this process.
+    await reopen(versions[1]!);
+    await reopen(versions[1]!, 2, true);
+
+    const { updatePromptDoc } = await import('@/sync/ops/promptLibrary/promptDocs');
+    const account = await captureLazyActionAccountContext(serverId);
+    try {
+        const document = await account.readArtifactContent(created.id);
+        if (!document) throw new Error('Expected the current Prompt revision');
+        await updatePromptDoc({ artifactId: created.id, title: 'Release review', markdown: 'My checklist.',
+            expectedRevision: document.revision, serverId, expectedAccountId: accountId });
+    } finally { account.dispose(); }
+    expect(boundary.list()).toMatchObject([{ id: created.id, bodyVersion: 3 }]);
+
+    latest = 3;
+    const ask = vi.spyOn(Modal, 'alertAsync').mockResolvedValue(undefined);
+    try {
+        await press(t('common.update'));
+        await waitForHomeGovernance(() => expect(ask).toHaveBeenCalledOnce());
+        await reopen('My checklist.', 2);
+        await reopen('My checklist.', 2, true);
+        ask.mockImplementation(async (_title, _message, buttons) => {
+            buttons?.find(button => button.style === 'destructive')?.onPress?.();
+        });
+        await press(t('common.update'));
+        await waitForHomeGovernance(() => expect(boundary.list()).toMatchObject([{ id: created.id, bodyVersion: 4 }]));
+    } finally { ask.mockRestore(); }
+    await reopen(versions[2]!);
+
+    await reopen(versions[2]!, 3, true);
+});
+
+it.each(['reviewed', 'cold'] as const)('protects the %s listing while its held copy is unresolved', async (entry) => {
     const sourceUrl = 'https://artifact-demand.example.test/v1/community-index/catalog.json';
     const sourceId = deriveMarketplaceSourceId(sourceUrl);
     const itemId = 'patch-review';
@@ -1003,18 +1735,33 @@ it('recovers the exact reviewed copy after its inventory read fails', async () =
     const artifactId = await adoptStoreWave2Artifact('prompt', { sourceId, itemId, version: '1' }, recipient);
     const { storage } = await import('@/sync/domains/state/storage');
     storage.setState({ artifacts: {}, artifactsLoaded: false, artifactInventoryKindsLoaded: [], artifactInventoryKindsPartial: [] });
-    fixture.listFailure = 403;
-    router.setParams({ storeCopy: artifactId });
+    fixture.listFailure = entry === 'reviewed' ? 403 : null;
+    let releaseList = () => {};
+    if (entry === 'cold') {
+        const pending = new Promise<void>(resolve => { releaseList = resolve; });
+        fixture.holdList = () => pending;
+        onTestFinished(releaseList);
+    }
+    router.setParams({ storeCopy: entry === 'reviewed' ? artifactId : undefined });
     const open = () => renderScreen(<StoreListingBody reference={{ type: 'registryItem', kind: 'prompt', sourceId, itemId, version: '2' }}
         presentation="pane" onClose={() => {}} />);
     const listing = await open();
     const primary = () => listing.findByTestId('store.prompt:primary');
-    await waitForHomeGovernance(() => expect(primary()?.props.accessibilityHint, listing.getTextContent()).toBe(t('artifacts.browser.loadFailedTitle')));
+    if (entry === 'reviewed') {
+        await waitForHomeGovernance(() => expect(primary()?.props.accessibilityHint, listing.getTextContent()).toBe(t('artifacts.browser.loadFailedTitle')));
+    } else {
+        await waitForHomeGovernance(() => expect(fixture.pages.length).toBeGreaterThan(0));
+        await waitForHomeGovernance(() => expect(primary()).not.toBeNull());
+    }
     expect(primary()?.props.disabled).toBe(true);
     expect(boundary.list().map(row => row.id)).toEqual([artifactId]);
 
-    fixture.listFailure = null;
-    await listing.pressByTestIdAsync('store.prompt:retry-copy');
+    if (entry === 'reviewed') {
+        fixture.listFailure = null;
+        await listing.pressByTestIdAsync('store.prompt:retry-copy');
+    } else {
+        await act(async () => releaseList());
+    }
     await waitForHomeGovernance(() => expect(listing.getTextContent()).toContain(t('common.update')));
     expect(primary()?.props.disabled).toBe(false);
     await listing.pressByTestIdAsync('store.prompt:primary');
@@ -1022,6 +1769,7 @@ it('recovers the exact reviewed copy after its inventory read fails', async () =
     expect(boundary.list().map(row => row.id)).toEqual([artifactId]);
     await listing.unmount();
 
+    if (entry === 'cold') return;
     router.setParams({ storeCopy: 'deleted-store-copy' });
     const deleted = await open();
     await waitForHomeGovernance(() => expect(deleted.getTextContent()).toContain(t('common.use')));
@@ -1092,12 +1840,12 @@ it('keeps the private Workflow readable after recording its Store publication', 
         metadata: { ...header.metadata, laterClientNote: 'Retain the future metadata.' } }) };
 
     fixture.boundary.replaceStoredRow(laterClientRow);
-    await expect(recordArtifactPublishedAs(accountLifetime.scope, definitionId, publishedAs))
-        .rejects.toMatchObject({ code: 'content_unavailable' });
-    expect(fixture.boundary.read(definitionId)).toEqual(laterClientRow);
-    fixture.boundary.replaceStoredRow(saved);
-
     await expect(recordArtifactPublishedAs(accountLifetime.scope, definitionId, publishedAs)).resolves.toBe(true);
+    const published = fixture.boundary.read(definitionId);
+    if (!published) throw new Error('Expected the published Workflow Artifact');
+    expect(decodePlainArtifactStoredContent(published.header)).toMatchObject({
+        metadata: { ...metadata, publishedAs, laterClientNote: 'Retain the future metadata.' },
+    });
 
     const reopened = await getWorkflowDefinition({ definitionId, accountLifetime });
     expect(reopened).toMatchObject({ definitionId, definition: created.definition, metadata: { ...metadata, publishedAs } });
@@ -1334,6 +2082,64 @@ it('lists a kind a Community Index gained after it was added', async () => {
     await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Line icons'));
 });
 
+it('shows all bundled asset packs on a cold Store page while Community is still loading', async () => {
+    const { APP_HAPPIER_COMMUNITY_SOURCE: community } = await import('@/registries/appRegistrySources');
+    const { StoreKindPage } = await import('./StoreKindPage');
+    const held = createDeferred<Response>();
+    onTestFinished(() => held.resolve(new Response(null, { status: 404 })));
+    const { serve } = await setup('cold-bundled-assets', 'asset', async url => url === community.url
+        ? held.promise : Response.json({ v: 1, kind: 'happier-catalog', items: [] }),
+    undefined, [], true, false, []);
+    let homeRequested = false;
+    serve(async path => {
+        if (path !== '/v1/community-index/catalog.json') return null;
+        homeRequested = true;
+        return held.promise;
+    });
+
+    const { screen } = await renderStoreRoute({ view: 'kind', kind: 'asset' }, <StoreKindPage kind="asset" presented />);
+    await waitForHomeGovernance(() => expect(homeRequested).toBe(true));
+    await waitForHomeGovernance(() => {
+        const titles = ['Humaaans', 'Open Peeps', 'Open Doodles', 'IRA Design'];
+        const text = screen.getTextContent();
+        expect(titles.filter(title => text.includes(title))).toEqual(titles);
+    });
+});
+
+it.each(['theme', 'asset'] as const)('shows a cold %s shelf before a Community catalog with editorial content answers', async kind => {
+    const { BUILT_IN_REGISTRY_SOURCES_V1, HAPPIER_PICKS_SOURCE_ID } = await import('@happier-dev/protocol/registries');
+    const { APP_HAPPIER_COMMUNITY_SOURCE: community } = await import('@/registries/appRegistrySources');
+    const { Directory, StoreKindPage } = await import('./StoreKindPage');
+    const picks = BUILT_IN_REGISTRY_SOURCES_V1.find(source => source.id === HAPPIER_PICKS_SOURCE_ID)!;
+    const openVsx = new URL(BUILT_IN_REGISTRY_SOURCES_V1.find(source => source.format === 'open-vsx')!.url);
+    const held = createDeferred<Response>();
+    onTestFinished(() => held.resolve(new Response(null, { status: 404 })));
+    const titles = kind === 'asset' ? ['Humaaans', 'Open Peeps', 'Open Doodles', 'IRA Design'] : ['Palette'];
+    let communityRequested = false;
+    const { serve } = await setup(`cold-${kind}`, kind, async url => {
+        if (url === community.url) return held.promise;
+        if (url === picks.url) return Response.json({ v: 1, kind: 'happier-catalog', items: [] });
+        const target = new URL(url);
+        if (target.origin !== openVsx.origin || target.pathname !== `${openVsx.pathname}/-/search`) return null;
+        return Response.json({ offset: 0, totalSize: 1, extensions: [{
+            namespace: 'publisher', name: 'palette', version: '1.0.0', displayName: 'Palette',
+        }] });
+    }, undefined, ['plugin']);
+    serve(async path => {
+        if (path !== '/v1/community-index/catalog.json') return null;
+        communityRequested = true;
+        return held.promise;
+    });
+    const { screen } = await renderStoreRoute({ view: 'kind', kind }, <StoreKindPage kind={kind} presented />);
+    await waitForHomeGovernance(() => expect(communityRequested).toBe(true));
+    await waitForHomeGovernance(() => {
+        const directory = screen.root.findByType(Directory);
+        expect(directory.props.rows.map((row: { title: string }) => row.title))
+            .toEqual(titles);
+        expect(directory.props.list.loading).toBe(true);
+    });
+});
+
 it('browses each kind people publish as its own category, on its page and in Search', async () => {
     // The built-in Community Index answers too; it holds nothing here.
     const { answer, sourceId } = await setup('library-kinds', 'crew',
@@ -1369,11 +2175,13 @@ it('ranks every loaded pack by its uses under Most used, past the section previe
     const { screen } = await renderStoreRoute({ view: 'kind', kind: 'asset' }, <StoreKindPage kind="asset" presented />);
     const { Collection } = await import('@happier-dev/plugin-ui');
     const shown = () => (screen.findByType(Collection).props.model.keys as string[]).map(key => key.split('|')[2]);
-    await waitForHomeGovernance(() => expect(new Set(shown())).toEqual(new Set(['one', 'two', 'three', 'four', 'team'])));
+    const bundled = ['humaaans', 'open-peeps', 'open-doodles', 'ira-design'];
+    await waitForHomeGovernance(() => expect(new Set(shown())).toEqual(new Set(['one', 'two', 'three', 'four', 'team', ...bundled])));
     const catalogOrder = shown();
     await screen.pressByTestIdAsync('store.kind.order.mostUsed');
     expect(shown().slice(0, 3)).toEqual(['six', 'five', 'four']);
-    expect(shown()).toHaveLength(7);
+    expect(new Set(shown())).toEqual(new Set(['one', 'two', 'three', 'four', 'five', 'six', 'team', ...bundled]));
+    expect(shown()).toHaveLength(11);
     await screen.pressByTestIdAsync('store.kind.order.catalog');
     expect(shown()).toEqual(catalogOrder);
 });
@@ -1389,6 +2197,75 @@ it('names a restricted Community listing and its reason instead of a retryable f
     await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.restricted')).not.toBeNull());
     expect(screen.getTextContent()).toContain('Under review for impersonation.');
     expect(screen.findByTestId('store.listing.failed')).toBeNull();
+});
+
+it.each(['asset', 'theme'] as const)('says a withdrawn %s listing left the Store, with the way back and no Retry', async kind => {
+    const { t } = await import('@/text');
+    const { serve } = await setup(`${kind}-withdrawn`, kind);
+    let status = 404;
+    serve(async path => path.startsWith('/v1/community-index/listings/hello')
+        ? Response.json({ error: status === 404 ? 'not_found' : 'unavailable' }, { status }) : null);
+    const reference = { type: 'registryItem', kind, sourceId: deriveMarketplaceSourceId(
+        `https://store-parity-${kind}-withdrawn.test/v1/community-index/catalog.json`), itemId: 'hello', version: '2' } as const;
+    const onClose = vi.fn();
+    const listing = () => <StoreListingBody reference={reference} presentation="pane" onClose={onClose} />;
+    const screen = await renderScreen(listing());
+
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.removed')).not.toBeNull());
+    expect(screen.getTextContent()).toContain(t('capabilities.store.listing.removedCopies'));
+    expect(screen.getTextContent()).not.toMatch(/retry/);
+    await screen.pressByTestIdAsync('store.listing.removed-action');
+    expect(onClose).toHaveBeenCalledOnce();
+    await screen.unmount();
+
+    status = 503;
+    const unreachable = await renderScreen(listing());
+    await waitForHomeGovernance(() => expect(unreachable.getTextContent()).toMatch(/retry/));
+    expect(unreachable.findByTestId('store.listing.removed')).toBeNull();
+});
+
+it.each([
+    ['asset', 'restricted'], ['asset', 'removed'], ['asset', 'offline'],
+    ['theme', 'restricted'], ['theme', 'removed'], ['theme', 'offline'],
+] as const)('replaces an open %s listing once its refresh finds it %s, and shows it again when it is back', async (kind, outcome) => {
+    const { serve, sourceId } = await setup(`${kind}-refresh-${outcome}`, kind);
+    const itemId = kind === 'theme' ? 'aurora' : 'hello';
+    const path = `/v1/community-index/listings/${itemId}`;
+    let available = true;
+    serve(async requested => {
+        if (requested === `${path}/engagement`) return Response.json({ liked: false, following: false });
+        if (requested === `${path}/like`) {
+            available = false;
+            return Response.json({ recorded: true });
+        }
+        if (requested.split('?')[0] !== `${path}/versions/2`) return null;
+        if (available) return Response.json(kind === 'theme' ? communityThemeListing(sourceId) : engagementListing(sourceId).body);
+        return outcome === 'restricted' ? Response.json({ status: 'restricted', reason: 'Under review' }, { status: 403 })
+            : outcome === 'removed' ? Response.json({ error: 'not_found' }, { status: 404 })
+                : Response.json({ error: 'unavailable' }, { status: 503 });
+    });
+    const reference = { type: 'registryItem', kind, sourceId, itemId, version: '2' } as const;
+    const listing = () => <StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />;
+    const screen = await renderScreen(listing());
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.like')).not.toBeNull());
+    expect(screen.findByTestId('store.listing.byline')).not.toBeNull();
+    await screen.pressByTestIdAsync('store.listing.like');
+    if (outcome === 'offline') {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.like')?.props['aria-pressed']).toBe(true));
+        await flushHookEffects();
+        expect(screen.findByTestId('store.listing.byline')).not.toBeNull();
+        return;
+    }
+    await waitForHomeGovernance(() => expect(screen.findByTestId(`store.listing.${outcome}`)).not.toBeNull());
+    expect(screen.findByTestId('store.listing.like')).toBeNull();
+    expect(screen.findByTestId('store.listing.byline')).toBeNull();
+    expect(screen.findByTestId(`store.${kind}:primary`)).toBeNull();
+    await screen.unmount();
+
+    available = true;
+    const reopened = await renderScreen(listing());
+    await waitForHomeGovernance(() => expect(reopened.findByTestId('store.listing.byline')).not.toBeNull());
+    expect(reopened.findByTestId(`store.listing.${outcome}`)).toBeNull();
 });
 
 it('reports a live Community listing to its own Home from the listing’s menu', async () => {
@@ -1508,6 +2385,7 @@ it.each([true, false])('opens and uses the connected Store with Home link presen
     let engagement = { liked: false, following: false };
     let linkReads = 0;
     let mints = 0;
+    let homeOffline = false;
     const { fixture, serve } = await setup('asset-linked-engagement', 'asset', async (url, init) => {
         const { origin, pathname: path } = new URL(url);
         if (origin !== endpoint) return null;
@@ -1531,9 +2409,11 @@ it.each([true, false])('opens and uses the connected Store with Home link presen
         if (path === `${prefix}/creators/creator-ana/follow`) engagement = { ...engagement, following: body.following };
         if (path === `${listingPath}/use`) expect(fixture.boundary.list()).toHaveLength(1);
         return Response.json({ recorded: true });
-    }, endpoint, [], false, true);
+    }, endpoint, [], true, true);
     const { buildAccountDirectoryLinkHttpPathV1 } = await import('@happier-dev/protocol/auth/accountDirectory');
     serve(async (path) => {
+        if (path === `${prefix}/following`) return homeOffline
+            ? new Response(null, { status: 503 }) : Response.json({ listings: [] });
         if (path !== buildAccountDirectoryLinkHttpPathV1(serverIdentityId)) return null;
         linkReads++;
         return linked ? Response.json({ v: 1, issuerSubjectId: directoryAccountId }) : new Response(null, { status: 404 });
@@ -1548,16 +2428,23 @@ it.each([true, false])('opens and uses the connected Store with Home link presen
     await setAccountServiceEndpoint({ url: endpoint, serverIdentityId, source: 'user' });
     await TokenStorage.accountDirectoryAuthCredentials.set(target, { token: directoryToken });
     const reference = { type: 'registryItem', kind: 'asset', sourceId, itemId: slug, version: '2' } as const;
-    const open = () => renderScreen(<StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />);
+    const { StoreFollowingSection } = await import('./community/StoreFollowingSection');
+    const open = () => renderScreen(<><StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />
+        {linked ? <StoreFollowingSection /> : null}</>);
     try {
         const screen = await open();
         await waitForHomeGovernance(() => expect(screen.findByTestId('store.asset:primary')).not.toBeNull());
         await waitForHomeGovernance(() => expect(linkReads).toBeGreaterThan(0));
         if (linked) {
             await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.like')).not.toBeNull());
+            await waitForHomeGovernance(() => expect(screen.findByTestId('store.following.empty')).not.toBeNull());
+            homeOffline = true;
             await screen.pressByTestIdAsync('store.listing.like');
             await screen.pressByTestIdAsync('store.listing.follow');
-            await waitForHomeGovernance(() => expect(engagement).toEqual({ liked: true, following: true }));
+            await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.follow')?.props['aria-pressed']).toBe(true));
+            await waitForHomeGovernance(() => expect(screen.findByTestId(`store.following.row.${slug}`)).not.toBeNull());
+            expect(screen.findByTestId('store.following.error')).not.toBeNull();
+            expect(engagement).toEqual({ liked: true, following: true });
         } else {
             expect(screen.findByTestId('store.listing.like')).toBeNull();
             expect(screen.findByTestId('store.listing.follow')).toBeNull();
@@ -1575,12 +2462,17 @@ it.each([true, false])('opens and uses the connected Store with Home link presen
         }
         await screen.unmount();
         if (linked) {
-            const { StoreFollowingSection } = await import('./community/StoreFollowingSection');
-            const reopened = await renderScreen(<><StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />
-                <StoreFollowingSection /></>);
+            const reopened = await open();
             await waitForHomeGovernance(() => expect(reopened.findByTestId('store.listing.like')?.props['aria-pressed']).toBe(true));
             expect(reopened.findByTestId('store.listing.follow')?.props['aria-pressed']).toBe(true);
             await waitForHomeGovernance(() => expect(reopened.findByTestId(`store.following.row.${slug}`)).not.toBeNull());
+
+            await reopened.pressByTestIdAsync('store.listing.follow');
+            await waitForHomeGovernance(() => expect(reopened.findByTestId('store.listing.follow')?.props['aria-pressed']).toBe(false));
+            await waitForHomeGovernance(() => expect(reopened.findByTestId(`store.following.row.${slug}`)).toBeNull());
+            expect(reopened.findByTestId('store.following.error')).not.toBeNull();
+            expect(reopened.findByTestId('store.following.empty')).toBeNull();
+            expect(effects).toContainEqual({ path: `${prefix}/creators/creator-ana/follow`, body: { following: false } });
             await reopened.unmount();
         }
     } finally {
@@ -1756,6 +2648,62 @@ it('names the Like toggle by the Index’s public count, stated once, when the e
     const like = screen.findByTestId('store.listing.like');
     expect(like?.props.accessibilityLabel).toBeUndefined();
     expect(like?.findAll(states(fourLikes)).length).toBeGreaterThan(0);
+});
+
+it('renders the Index’s new public counts in the open listing after engagement and Use', async () => {
+    const { answer, serve, sourceId } = await setup('asset-live-engagement-counts', 'asset');
+    const { t: copy } = await import('@/text');
+    const labels = (likes: number, followers: number, uses: number) => ({
+        likes: copy('capabilities.store.community.listing.likes', { count: likes, shown: String(likes) }),
+        followers: copy('capabilities.store.community.listing.followers', { count: followers, shown: String(followers) }),
+        uses: copy('capabilities.store.community.listing.uses', { count: uses, shown: String(uses) }),
+    });
+    let adoption = { uses: 12, likes: 4, followers: 3 };
+    let liked = false;
+    let following = false;
+    serve(async (path, init) => {
+        if (path === '/v1/community-index/listings/hello/engagement') return Response.json({ liked, following });
+        if (path === '/v1/community-index/listings/hello/like') {
+            liked = JSON.parse(String(init?.body)).liked;
+            adoption = { ...adoption, likes: liked ? 7 : 6 };
+        } else if (path === '/v1/community-index/creators/creator-ana/follow') {
+            following = JSON.parse(String(init?.body)).following;
+            adoption = { ...adoption, followers: 5 };
+        } else if (path === '/v1/community-index/listings/hello/use') {
+            adoption = { ...adoption, uses: 15 };
+        } else {
+            return null;
+        }
+        return Response.json({ recorded: true });
+    });
+    answer('/v1/community-index/listings/hello/versions/2', { select: () => {
+        const { body } = engagementListing(sourceId);
+        return { body: { ...body, summary: { ...body.summary, adoption } } };
+    } });
+    const screen = await renderScreen(<StoreListingBody reference={{ type: 'registryItem', kind: 'asset', sourceId,
+        itemId: 'hello', version: '2' }} presentation="pane" onClose={() => {}} />);
+    const shows = (label: string) => expect(screen.getTextContent()).toContain(label);
+    await waitForHomeGovernance(() => {
+        expect(screen.findByTestId('store.listing.like')?.props['aria-pressed']).toBe(false);
+        shows(labels(4, 3, 12).likes);
+    });
+    await screen.pressByTestIdAsync('store.listing.like');
+    await waitForHomeGovernance(() => {
+        expect(screen.findByTestId('store.listing.like')?.props['aria-pressed']).toBe(true);
+        shows(labels(7, 3, 12).likes);
+    });
+    await screen.pressByTestIdAsync('store.listing.like');
+    await waitForHomeGovernance(() => {
+        expect(screen.findByTestId('store.listing.like')?.props['aria-pressed']).toBe(false);
+        shows(labels(6, 3, 12).likes);
+    });
+    await screen.pressByTestIdAsync('store.listing.follow');
+    await waitForHomeGovernance(() => shows(labels(6, 5, 12).followers));
+    await screen.pressByTestIdAsync('store.asset:primary');
+    await waitForHomeGovernance(() => {
+        expect(screen.findByTestId('store.asset.installed')).not.toBeNull();
+        shows(labels(6, 5, 15).uses);
+    });
 });
 
 it('holds Like and Follow pending on their own buttons while both Index replies are outstanding', async () => {
@@ -1951,6 +2899,64 @@ it('opens a Community Workflow detail on its frozen copy with the byline and fac
     expect(text).toContain(t('capabilities.store.community.listing.useWorkflowCaution'));
 });
 
+async function openWorkflowWithPictures(suffix: string, galleryKeys: readonly string[]) {
+    const { serve, sourceId, serverUrl } = await setup(suffix, 'workflow');
+    const { freezeRegistryWorkflowV1 } = await import('@happier-dev/protocol/registries');
+    const payload = freezeRegistryWorkflowV1({ version: '2', definition: { version: 1, inputs: [], defaults: {},
+        blocks: [{ kind: 'wait', id: 'review', document: { text: 'Review the summary', references: [], attachments: [] } }] } });
+    serve(async path => {
+        const url = new URL(path, serverUrl);
+        if (url.pathname !== '/v1/community-index/listings/daily-summary/versions/2') return null;
+        return Response.json({ fetchedAt: 1, payload,
+            summary: { sourceId, kind: 'workflow', itemId: 'daily-summary', title: 'Summarize', version: '2' },
+            ...(url.searchParams.has('listingDetails') ? { listingDetails: { markdownDescription: 'Reads the day', tags: ['calm'], galleryKeys } } : {}) });
+    });
+    const reference = { type: 'registryItem', kind: 'workflow', sourceId, itemId: 'daily-summary', version: '2' } as const;
+    const screen = await renderScreen(<StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />);
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('calm'));
+    const { StoredImagePicture } = await import('@/components/ui/media/StoredImagePicture');
+    const pictures = () => screen.findAllByType(StoredImagePicture).filter(node => node.props.testID === 'store.listing.gallery.image');
+    return { screen, pictures, address: (key: string) => `${serverUrl}/v1/community-index/listings/daily-summary/assets/${key}` };
+}
+
+it("shows a Community listing's pictures in the publisher's order and opens them all in the picture viewer", async () => {
+    const keys = ['c', 'a', 'b'].map(letter => letter.repeat(64));
+    const { screen, pictures, address } = await openWorkflowWithPictures('listing-gallery', keys);
+
+    expect(pictures().map(node => node.props.uri)).toEqual(keys.map(address));
+    // The Workflow's own preview stays first; the pictures come before the facts.
+    const order = screen.findAll(node => ['store.payload.preview', 'store.listing.gallery', 'store.workflow.facts'].includes(node.props.testID))
+        .map(node => node.props.testID);
+    expect(order.indexOf('store.listing.gallery')).toBeGreaterThan(order.lastIndexOf('store.payload.preview'));
+    expect(order.indexOf('store.workflow.facts')).toBeGreaterThan(order.lastIndexOf('store.listing.gallery'));
+
+    const { HappierPressable } = await import('@happier-dev/plugin-ui/presentation');
+    const press = async (index: number) => {
+        const tiles = screen.findAllByType(HappierPressable).filter(node => node.props.testID === 'store.listing.gallery.picture');
+        await act(async () => { tiles[index]!.props.onPress({}); });
+        return dialogs.show.mock.calls.at(-1)![0] as unknown as { props: { initialIndex: number;
+            items: readonly { source: { source: { uri: string } } }[] } };
+    };
+    const opened = await press(1);
+    expect(opened.props.initialIndex).toBe(1);
+    expect(opened.props.items.map(item => item.source.source.uri)).toEqual(keys.map(address));
+
+    // A picture that can't load leaves neither a frame nor a page in the viewer.
+    await act(async () => { pictures()[0]!.props.onError('404'); });
+    expect(pictures().map(node => node.props.uri)).toEqual(keys.slice(1).map(address));
+    const reopened = await press(1);
+    expect(reopened.props.initialIndex).toBe(1);
+    expect(reopened.props.items.map(item => item.source.source.uri)).toEqual(keys.slice(1).map(address));
+    await act(async () => { pictures()[1]!.props.onError('404'); });
+    await act(async () => { pictures()[0]!.props.onError('404'); });
+    expect(screen.findByTestId('store.listing.gallery')).toBeNull();
+});
+
+it('draws nothing for a Community listing without pictures', async () => {
+    const { screen } = await openWorkflowWithPictures('listing-gallery-none', []);
+    expect(screen.findByTestId('store.listing.gallery')).toBeNull();
+});
+
 const themeListingPath = '/v1/community-index/listings/aurora';
 const themeListingVersionPath = `${themeListingPath}/versions/2`;
 function communityThemeListing(sourceId: string) {
@@ -1968,7 +2974,7 @@ function communityThemeListing(sourceId: string) {
 
 it('opens a Community Theme with the exact rich description, Like, Follow and Report, then reopens it after restriction', async () => {
     const { serve, sourceId, serverUrl } = await setup('theme-community-detail', 'theme');
-    const details = { markdownDescription: '**Warm highlights** at night', tags: [] };
+    const details = { markdownDescription: '**Warm highlights** at night', tags: [], galleryKeys: ['b'.repeat(64), 'a'.repeat(64)] };
     let restricted = false;
     let liked = false;
     serve(async (path, init) => {
@@ -1993,6 +2999,9 @@ it('opens a Community Theme with the exact rich description, Like, Follow and Re
     await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.follow')).not.toBeNull());
     expect(screen.getTextContent()).toContain('Short palette summary');
     expect(screen.findAllByType('EnrichedMarkdownText').map(node => node.props.markdown)).toEqual([details.markdownDescription]);
+    const { StoredImagePicture } = await import('@/components/ui/media/StoredImagePicture');
+    expect(screen.findAllByType(StoredImagePicture).map(node => node.props.uri))
+        .toEqual(details.galleryKeys.map(key => `${serverUrl}${themeListingPath}/assets/${key}`));
     await screen.pressByTestIdAsync('store.listing.like');
     await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.like')?.props['aria-pressed']).toBe(true));
     await screen.pressByTestIdAsync('store.theme.header.menu.trigger');
@@ -2149,6 +3158,27 @@ it.each([
     const screen = await renderScreen(<StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />);
     await waitForHomeGovernance(() => expect(screen.findByTestId('store.designSystem.facts')).not.toBeNull());
     expect(screen.getTextContent().includes(version)).toBe(stated);
+    expect(screen.findByTestId('store.payload.preview') !== null).toBe(stated);
+});
+
+it('opens a pinned Git Design System as a preview without offering a copy', async () => {
+    const { ArtifactReadOnlyPreview } = await import('@/components/artifacts/ArtifactReadOnlyPreview');
+    const { answer, sourceId } = await setup('git-design-preview', 'workflow', undefined, undefined, ['designSystem']);
+    const ref = { kind: 'gitTree', repo: 'happier-dev/designs', path: 'warm', commit: pinnedDesignCommit, treeSha: pinnedDesignCommit };
+    const tokensCss = ':root { --color-store-coral: #d34b61; }';
+    const version = pinnedDesignCommit;
+    answer(`/v1/community-index/listings/warm/versions/${version}`, { body: { fetchedAt: 1,
+        summary: { sourceId, kind: 'designSystem', itemId: 'warm', title: 'Warm', version },
+        payload: { kind: 'designSystem', state: 'ready', itemId: 'warm', ref, files: [],
+            designMarkdown: '# Warm', tokensCss } } });
+    const reference = { type: 'registryItem', kind: 'designSystem', sourceId, itemId: 'warm', version } as const;
+    const screen = await renderScreen(<StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.designSystem.facts')).not.toBeNull());
+    await waitForHomeGovernance(() => {
+        const [preview] = screen.findAllByType(ArtifactReadOnlyPreview);
+        expect(preview?.props.artifact.body).toContain('"--sc-color-store-coral":"#d34b61"');
+    });
+    expect(screen.findByTestId('store.designSystem:primary')).toBeNull();
 });
 
 it.each([true, false])('R6 Add reaches the existing install Action and preserves permission consent (%s)', async accepted => {
@@ -2913,8 +3943,31 @@ it('browses the Store from the Crews home, opens a listing as a draft and opens 
     const before = writes();
 
     const first = await browse([published]);
+    expect(first.dialog.getTextContent()).toContain('crews.pluginCrewsChooseMachine');
     const starterRows = () => browseRows(first.dialog).keys.filter((key: string) => key.startsWith('starter:')).length;
     expect(starterRows()).toBeGreaterThan(0);
+    // The person's remembered Agents computer is offline. The other sources still answer.
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1, persistMachineAdministrationTargetSelection } =
+        await import('@/sync/domains/machines/administration/selectionPreferences');
+    const { resolvePortableServerIdentityForRoutingId } = await import('@/sync/domains/server/resolvePortableServerIdentityForRoutingId');
+    const { storage } = await import('@/sync/domains/state/storage');
+    await fixture.hydrateAccountSettings();
+    const settingsScope = storage.getState().settingsScope!;
+    const selectMachine = (target: Parameters<typeof persistMachineAdministrationTargetSelection>[0]['target']) =>
+        persistMachineAdministrationTargetSelection({ target, selectionKey: MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.agents,
+            expectedSettingsScope: settingsScope });
+    const machineId = 'offline-crews-computer';
+    await act(async () => {
+        await publishMachineInventoryForTest(scope, [createHydratedPlainMachineFixture({ id: machineId, accountId: scope.accountId,
+            machine: { active: false, activeAt: 1 } })]);
+        expect(selectMachine({ serverIdentityId: resolvePortableServerIdentityForRoutingId(scope.serverId)!, machineId })).toBe(true);
+    });
+    await waitForHomeGovernance(() => expect(first.dialog.getTextContent()).toContain('crews.pluginCrewsLoadFailed'));
+    expect(rowKey(first.dialog)).toBeDefined();
+    expect(starterRows()).toBeGreaterThan(0);
+    await act(async () => { selectMachine(null); });
     // A search narrows Happier's own crews and the Store together, and says when nothing matches.
     await act(async () => first.dialog.changeTextByTestId('crews.browse:search', 'kubernetes'));
     await waitForHomeGovernance(() => expect(first.dialog.findByTestId('crews.browse.empty')).not.toBeNull());
@@ -2946,12 +3999,13 @@ it('browses the Store from the Crews home, opens a listing as a draft and opens 
         .map(node => node.props.title))]).toEqual(['UI builder', presetName]);
     await draft.pressByTestIdAsync('crew.row.row-1');
     const setup = 'crew.row.row-1.setup';
-    const { ValueFieldSelect } = await import('@/components/ui/forms/ValueFieldSelect');
-    const setupField = () => draft.findAllByType(ValueFieldSelect).find(field => field.props.testID === setup)?.props;
-    await waitForHomeGovernance(() => {
-        expect(setupField()).toMatchObject({ invalid: false, selectedLabel: presetName });
-        expect(setupField()?.items.find((option: { id: string }) => option.id === setupField()?.selectedId)).toBeDefined();
-    });
+    await waitForHomeGovernance(() => expect(draft.findByTestId(`${setup}.trigger`)?.props.accessibilityLabel)
+        .toMatch(new RegExp(`^crews.setup: ${presetName}(,|$)`)));
+    expect(draft.findByTestId('crew.row.row-1.setupProblem')).toBeNull();
+    // The copy's own Preset is chosen in the row's picker although the Home doesn't hold it yet.
+    await draft.pressByTestIdAsync(`${setup}.trigger`);
+    await waitForHomeGovernance(() => expect(draft.findAll(node => String(node.props.testID).startsWith(`${setup}:preset:`)).length).toBeGreaterThan(0));
+    await draft.pressByTestIdAsync(`${setup}.trigger`);
     expect([...rows.keys()]).toEqual([presetId]);
     await draft.pressByTestIdAsync('crew.needs.later');
     expect(draft.findByTestId('crew.needs.connectedAccounts.github')).toBeNull();
@@ -2976,9 +4030,10 @@ it('browses the Store from the Crews home, opens a listing as a draft and opens 
     const reopened = await renderScreen(<CrewDetailScreen serverId={scope.serverId} crewId={copy.crewId} />);
     await waitForHomeGovernance(() => expect(reopened.findByTestId('crew.row.row-1')).not.toBeNull());
     await reopened.pressByTestIdAsync('crew.row.row-1');
-    await waitForHomeGovernance(() => expect(reopened.findAllByType(ValueFieldSelect)
-        .find(field => field.props.testID === setup)?.props)
-        .toMatchObject({ invalid: false, selectedId: 'preset:' + copiedSetup.presetId, selectedLabel: presetName + ' (2)' }));
+    await waitForHomeGovernance(() => expect(reopened.findByTestId(`${setup}.trigger`)?.props.accessibilityLabel)
+        .toContain(`crews.setup: ${presetName} (2)`));
+    await reopened.pressByTestIdAsync(`${setup}.trigger`);
+    await waitForHomeGovernance(() => expect(reopened.findByTestId(`${setup}:preset:${copiedSetup.presetId}`)).not.toBeNull());
     await reopened.unmount();
     const second = await browse([published, copy.crewId]);
     await act(async () => { browseRows(second.dialog).actions.open(rowKey(second.dialog)); });
@@ -3138,6 +4193,35 @@ it('offers what a Crew uses to the person it was just shared with, and shares on
         expect(published).toHaveLength(1);
         expect(grantsOf(published[0]!.id)).toEqual(granted);
     });
+    await sheet.unmount();
+});
+
+it('shares what a Crew uses only with people who still have the Crew', async () => {
+    const { fixture, scope, crewId } = await publishCrew('crew-share-removed');
+    const { DocumentShareSheet } = await import('@/components/sharing/documents/DocumentShareSheet');
+    const { ShareSheet } = await import('@happier-dev/plugin-ui/components');
+    const sheet = await renderScreen(<DocumentShareSheet artifactId={crewId} kind="crew.v1" scope={scope} />);
+    const shared = () => sheet.findAllByType(ShareSheet)[0]!.props;
+    const offer = () => shared().adapter.sections({ idPrefix: '', editable: true, onExpand: () => {}, directoryKind: null })
+        .leading?.find((section: { id: string }) => section.id === 'linked-documents');
+    const recipients = (artifactId: string) => fixture.boundary.readGrants(artifactId).map(grant => grant.principal);
+    const stays = { kind: 'account', accountId: 'bob' };
+    const removed = { kind: 'account', accountId: 'carol' };
+    await waitForHomeGovernance(() => expect(shared().model.editable).toBe(true));
+    for (const principal of [stays, removed]) await act(async () => { shared().actions.addPrincipal(principal); });
+    await waitForHomeGovernance(() => expect(recipients(crewId)).toEqual([stays, removed]));
+    await waitForHomeGovernance(() => expect(offer()?.options).toHaveLength(3));
+    await waitForHomeGovernance(() => expect(shared().model.grants).toHaveLength(2));
+    await act(async () => { shared().actions.requestRemove(removed); });
+    await act(async () => { shared().actions.confirmRemove(removed); });
+    await waitForHomeGovernance(() => expect(shared().model.grants).toHaveLength(1));
+
+    const used = () => fixture.boundary.list().filter(artifact => artifact.id !== crewId && recipients(artifact.id).length > 0);
+    await act(async () => { offer().options[0].onSelect(); });
+    // Share all: the Role, then the Session preset once it is a document of its own.
+    await waitForHomeGovernance(() => expect(used()).toHaveLength(2));
+    await waitForHomeGovernance(() => expect(offer().options.every((option: { onSelect?: unknown }) => option.onSelect === undefined)).toBe(true));
+    expect(used().map(artifact => recipients(artifact.id))).toEqual([[stays], [stays]]);
     await sheet.unmount();
 });
 

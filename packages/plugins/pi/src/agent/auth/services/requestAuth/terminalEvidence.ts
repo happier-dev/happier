@@ -13,15 +13,20 @@ type PiTerminalSignature = Readonly<{
   quotaScope: ProviderAccountUsageQuotaScopeV1;
 }>;
 
+export const PI_CODEX_SUBSCRIPTION_TERMINAL_EVIDENCE = {
+  provider: 'openai-codex',
+  httpStatus: 429,
+  category: 'usage_limit',
+  quotaScope: 'account',
+  terminalMessagePattern: '^You have hit your ChatGPT usage limit(?: \\([a-z0-9][a-z0-9 _-]{0,31} plan\\))?\\.(?: Try again in ~\\d{1,9} min\\.)?$',
+} as const satisfies PiTerminalSignature;
+
+export const PI_CODEX_SUBSCRIPTION_TERMINAL_PATTERN =
+  new RegExp(PI_CODEX_SUBSCRIPTION_TERMINAL_EVIDENCE.terminalMessagePattern, 'u');
+
 // Exact native terminal formats used for account reporting when HTTP evidence is incomplete.
 export const PI_TERMINAL_PROVIDER_EVIDENCE_V1 = Object.freeze([
-  {
-    provider: 'openai-codex',
-    httpStatus: 429,
-    category: 'usage_limit',
-    quotaScope: 'account',
-    terminalMessagePattern: '^You have hit your ChatGPT usage limit(?: \\([a-z0-9][a-z0-9 _-]{0,31} plan\\))?\\.(?: Try again in ~\\d{1,9} min\\.)?$',
-  },
+  PI_CODEX_SUBSCRIPTION_TERMINAL_EVIDENCE,
   {
     provider: 'anthropic',
     httpStatus: 429,

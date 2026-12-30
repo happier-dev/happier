@@ -32,17 +32,22 @@ async function openSourceSessionDraft({ input, context }: AuthoringOpenArgs,
             || (context.runtimeAccountId && context.runtimeAccountId !== account.accountId)) {
             return { kind: 'stale', reason: 'host_retired' };
         }
-        const source = await readAuthoringSourceSession(account, address, context.signal);
+        const source = await readAuthoringSourceSession(account, address, {
+            signal: context.signal, requireCurrent: presentation?.continuation !== undefined,
+        });
         if (!source) return { kind: 'unavailable', reason: 'origin_unavailable' };
         const { session, metadata } = source;
-        const target = resolveMachineControlTargetForSessionFromState({ ...getStorage().getState(),
+        const replacement = presentation?.continuation ? session.replacementContinuation : undefined;
+        const target = replacement?.status === 'resume' ? null : resolveMachineControlTargetForSessionFromState({ ...getStorage().getState(),
             sessions: { [session.id]: session }, sessionListRowsByServerId: {},
         }, { ...account.accountLifetime.scope, sessionId: session.id });
         const approvalProfileId = resolveSessionApprovalProfileReferenceV1(metadata);
         const approvalProfile = approvalProfileId && metadata.approvalProfileTeamOrGroupDerived !== true
             ? await account.readArtifactHeader(approvalProfileId, { signal: context.signal }) : null;
+        const sourceMachineId = replacement?.status === 'resume' ? replacement.machineId
+            : isSessionMachineAccessRemoved({ session, serverId: address.serverId }) ? null : target?.machineId ?? metadata.machineId ?? null;
         let configuration = buildNewSessionTempDataFromSessionConfiguration({ session,
-            machineId: isSessionMachineAccessRemoved({ session, serverId: address.serverId }) ? null : target?.machineId ?? metadata.machineId ?? null,
+            machineId: sourceMachineId,
             directoryOverride: target?.basePath ?? metadata.path ?? null, approvalProfile });
         if (input.seed?.directoryIntent?.kind === 'managed') {
             configuration = { ...configuration, directory: '', directoryKind: 'managed' };

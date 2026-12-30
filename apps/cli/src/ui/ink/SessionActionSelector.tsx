@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Box, Text, useInput } from 'ink';
+import { Box, Text, useInput, useWindowSize } from 'ink';
+import stringWidth from 'string-width';
 
 import { compactHomePath } from '@/ui/format/styles';
 import { formatSessionUpdatedAtForCli, shortenSessionIdForCli } from '@/ui/sessionListFormatting';
@@ -39,27 +40,59 @@ export function resolveSessionActionSelectorDisabledGroupLabel(actionVerb: strin
   return `Cannot ${verb || 'select'}`;
 }
 
+const graphemes = new Intl.Segmenter();
+
+function wrapSelectorText(text: string, columns: number): string[] {
+  return text.split('\n').flatMap((paragraph) => {
+    if (stringWidth(paragraph) <= columns) return [paragraph];
+    const lines: string[] = [];
+    let line = '';
+    let width = 0;
+    const finishLine = () => {
+      lines.push(line);
+      line = '';
+      width = 0;
+    };
+    for (const word of paragraph.match(/ +|[^ ]+/gu) ?? []) {
+      const wordWidth = stringWidth(word);
+      if (width > 0 && !word.startsWith(' ') && width + wordWidth > columns) finishLine();
+      if (wordWidth <= columns && width + wordWidth <= columns) {
+        line += word;
+        width += wordWidth;
+        continue;
+      }
+      for (const { segment } of graphemes.segment(word)) {
+        const segmentWidth = stringWidth(segment);
+        if (width > 0 && width + segmentWidth > columns) finishLine();
+        line += segment;
+        width += segmentWidth;
+      }
+    }
+    return [...lines, line];
+  });
+}
+
 export function resolveSessionActionSelectorViewport(params: Readonly<{
-  rowCount: number;
+  rowLines: readonly number[];
   selectedIndex: number;
-  terminalRows: number | null | undefined;
-}>): Readonly<{ startIndex: number; endIndex: number; visibleCount: number }> {
-  const rowCount = Math.max(0, Math.trunc(params.rowCount));
-  if (rowCount === 0) return { startIndex: 0, endIndex: 0, visibleCount: 0 };
+  availableLines: number;
+  pageIndicatorLines: number;
+}>): Readonly<{ startIndex: number; endIndex: number }> {
+  const { rowLines, availableLines, pageIndicatorLines } = params;
+  if (rowLines.reduce((total, lines) => total + lines, 0) <= availableLines || rowLines.length === 0) {
+    return { startIndex: 0, endIndex: rowLines.length };
+  }
 
-  const terminalRows = typeof params.terminalRows === 'number' && Number.isFinite(params.terminalRows)
-    ? Math.trunc(params.terminalRows)
-    : 24;
-  const maxVisibleRows = Math.min(rowCount, Math.max(8, terminalRows - 8));
-  const selectedIndex = Number.isInteger(params.selectedIndex)
-    ? Math.max(0, Math.min(rowCount - 1, params.selectedIndex))
-    : 0;
-
-  const latestStartForSelected = Math.max(0, selectedIndex - maxVisibleRows + 1);
-  const maxStart = Math.max(0, rowCount - maxVisibleRows);
-  const startIndex = Math.min(latestStartForSelected, maxStart);
-  const endIndex = Math.min(rowCount, startIndex + maxVisibleRows);
-  return { startIndex, endIndex, visibleCount: endIndex - startIndex };
+  let startIndex = params.selectedIndex;
+  let endIndex = startIndex + 1;
+  let remaining = availableLines - pageIndicatorLines - rowLines[startIndex];
+  while (startIndex > 0 && rowLines[startIndex - 1] <= remaining) {
+    remaining -= rowLines[--startIndex];
+  }
+  while (endIndex < rowLines.length && rowLines[endIndex] <= remaining) {
+    remaining -= rowLines[endIndex++];
+  }
+  return { startIndex, endIndex };
 }
 
 export function resolveSessionActionSelectorIndicator(params: Readonly<{
@@ -116,56 +149,69 @@ function HeaderRow(props: Readonly<{
   );
 }
 
+function resolveRowText(
+  row: SessionActionSelectorRow,
+  layout: ReturnType<typeof resolveSessionSelectorColumnLayout>,
+  columns: number,
+) {
+  const title = row.title.trim() || '(untitled)';
+  if (!layout) return { title: wrapSelectorText(title, Math.max(1, columns - 2)) };
+
+  return {
+    title: wrapSelectorText(truncateEnd(title, layout.titleWidth), layout.titleWidth),
+    agent: wrapSelectorText(truncateEnd(row.agentId, layout.agentWidth), layout.agentWidth),
+    id: wrapSelectorText(truncateEnd(shortenSessionIdForCli(row.sessionId), layout.idWidth), layout.idWidth),
+    path: wrapSelectorText(truncateMiddle(compactHomePath(row.path) || row.path, layout.pathWidth), layout.pathWidth),
+  };
+}
+
 function SelectorRow(props: Readonly<{
   row: SessionActionSelectorRow;
   isSelected: boolean;
   layout: ReturnType<typeof resolveSessionSelectorColumnLayout>;
+  text: ReturnType<typeof resolveRowText>;
   nowMs: number;
 }>): React.ReactElement {
-  const { row, isSelected, layout, nowMs } = props;
-  const title = row.title?.trim() ? row.title.trim() : '(untitled)';
-  const updated = formatSessionUpdatedAtForCli(row.updatedAt, nowMs);
-  const id = shortenSessionIdForCli(row.sessionId);
-  const compactPath = compactHomePath(row.path) || row.path;
+  const { row, isSelected, layout, text, nowMs } = props;
+  const indicator = resolveSessionActionSelectorIndicator({ isSelected, disabled: row.disabled });
+  const tone = isSelected && row.disabled ? 'yellow' : isSelected ? 'cyan' : row.disabled ? 'gray' : undefined;
 
   if (!layout) {
-    const tone = isSelected && row.disabled ? 'yellow' : isSelected ? 'cyan' : row.disabled ? 'gray' : undefined;
     return (
       <Box>
-        <Text color={tone} dimColor={row.disabled}>
-          {resolveSessionActionSelectorIndicator({ isSelected, disabled: row.disabled })}
-          {title}
-        </Text>
+        <Box width={2} flexShrink={0}><Text color={tone} dimColor={row.disabled}>{indicator}</Text></Box>
+        <Text color={tone} dimColor={row.disabled} wrap="truncate">{text.title.join('\n')}</Text>
       </Box>
     );
   }
 
-  const tone = isSelected && row.disabled ? 'yellow' : isSelected ? 'cyan' : row.disabled ? 'gray' : undefined;
   return (
     <Box>
       <Box width={layout.indicatorWidth} flexShrink={0}>
-        <Text color={tone}>{resolveSessionActionSelectorIndicator({ isSelected, disabled: row.disabled })}</Text>
+        <Text color={tone}>{indicator}</Text>
       </Box>
       <Box width={layout.titleWidth} flexShrink={0}>
-        <Text color={tone} dimColor={row.disabled} bold={isSelected && !row.disabled}>
-          {truncateEnd(title, layout.titleWidth)}
+        <Text color={tone} dimColor={row.disabled} bold={isSelected && !row.disabled} wrap="truncate">
+          {text.title?.join('\n')}
         </Text>
       </Box>
       <Box width={layout.separatorWidth} flexShrink={0}><Text> </Text></Box>
       <Box width={layout.agentWidth} flexShrink={0}>
-        <Text color={tone} dimColor={row.disabled}>{truncateEnd(row.agentId, layout.agentWidth)}</Text>
+        <Text color={tone} dimColor={row.disabled} wrap="truncate">{text.agent?.join('\n')}</Text>
       </Box>
       <Box width={layout.separatorWidth} flexShrink={0}><Text> </Text></Box>
       <Box width={layout.updatedWidth} flexShrink={0}>
-        <Text color={tone} dimColor={row.disabled}>{truncateEnd(updated, layout.updatedWidth)}</Text>
+        <Text color={tone} dimColor={row.disabled} wrap="truncate">
+          {truncateEnd(formatSessionUpdatedAtForCli(row.updatedAt, nowMs), layout.updatedWidth)}
+        </Text>
       </Box>
       <Box width={layout.separatorWidth} flexShrink={0}><Text> </Text></Box>
       <Box width={layout.idWidth} flexShrink={0}>
-        <Text color={tone} dimColor={row.disabled}>{truncateEnd(id, layout.idWidth)}</Text>
+        <Text color={tone} dimColor={row.disabled} wrap="truncate">{text.id?.join('\n')}</Text>
       </Box>
       <Box width={layout.separatorWidth} flexShrink={0}><Text> </Text></Box>
       <Box width={layout.pathWidth} flexShrink={0}>
-        <Text color={tone} dimColor={row.disabled}>{truncateMiddle(compactPath, layout.pathWidth)}</Text>
+        <Text color={tone} dimColor={row.disabled} wrap="truncate">{text.path?.join('\n')}</Text>
       </Box>
     </Box>
   );
@@ -181,15 +227,15 @@ function RowAnnotation(props: Readonly<{
   return (
     <Box>
       <Box width={indentWidth} flexShrink={0}><Text> </Text></Box>
-      <Text color={isSelected ? 'yellow' : 'gray'}>↳ {annotation}</Text>
+      <Text color={isSelected ? 'yellow' : 'gray'} wrap="truncate">{annotation}</Text>
     </Box>
   );
 }
 
-function GroupDivider(props: Readonly<{ label: string }>): React.ReactElement {
+function GroupDivider(props: Readonly<{ text: string }>): React.ReactElement {
   return (
     <Box marginTop={1} marginBottom={0}>
-      <Text dimColor>── {props.label} ──────────────────────────────────────────</Text>
+      <Text dimColor wrap="truncate">{props.text}</Text>
     </Box>
   );
 }
@@ -203,7 +249,7 @@ export function SessionActionSelector(props: Readonly<{
   onCancel: () => void;
   onProbe?: (sessionId: string) => Promise<{ reachable: boolean; reason?: string }>;
 }>): React.ReactElement {
-  const initialRows = useMemo(() => props.rows.slice(0, 200), [props.rows]);
+  const initialRows = props.rows;
   const [rows, setRows] = useState<ReadonlyArray<SessionActionSelectorRow>>(initialRows);
   const [selectedIndex, setSelectedIndex] = useState<number>(() => resolveInitialSelectedIndex(initialRows));
   const [blockedSelectionMessage, setBlockedSelectionMessage] = useState<string | null>(null);
@@ -250,7 +296,7 @@ export function SessionActionSelector(props: Readonly<{
           }
         : row));
 
-      void props.onProbe(selected.sessionId).then((result) => {
+      void props.onProbe(selected.sessionId).catch(() => ({ reachable: false, reason: undefined })).then((result) => {
         setRows((currentRows) => currentRows.map((row) => {
           if (row.sessionId !== selected.sessionId) return row;
           if (result.reachable) {
@@ -276,62 +322,92 @@ export function SessionActionSelector(props: Readonly<{
     }
   });
 
-  const nowMs = Date.now();
-  const termWidth = process.stdout.columns ?? 120;
-  const termRows = process.stdout.rows ?? null;
-  const layout = resolveSessionSelectorColumnLayout(termWidth);
-  const viewport = resolveSessionActionSelectorViewport({
-    rowCount: rows.length,
+  const { columns, rows: terminalRows } = useWindowSize();
+  const layout = useMemo(() => resolveSessionSelectorColumnLayout(columns), [columns]);
+  const title = wrapSelectorText(props.title, columns);
+  const instructions = wrapSelectorText(`Use ↑/↓ to select, Enter to ${props.actionVerb}, Esc to cancel`, columns);
+  const probeHint = props.onProbe ? wrapSelectorText('Press P to check remote reachability', columns) : [];
+  const blocked = blockedSelectionMessage
+    ? wrapSelectorText(`Cannot ${props.actionVerb}: ${blockedSelectionMessage}`, columns)
+    : [];
+  const selectedRow = rows[selectedIndex];
+  const selectedReason = selectedRow?.disabled && selectedRow.disabledReason
+    ? wrapSelectorText(selectedRow.disabledReason, columns)
+    : [];
+  const footerHint = props.footerHint ? wrapSelectorText(props.footerHint, columns) : [];
+
+  const { displayRows, divider, rowLines } = useMemo(() => {
+    const firstDisabledIndex = rows.findIndex((row) => row.disabled);
+    const dividerLabel = `── ${resolveSessionActionSelectorDisabledGroupLabel(props.actionVerb)} `;
+    const divider = firstDisabledIndex > 0
+      ? wrapSelectorText(dividerLabel + '─'.repeat(Math.max(0, Math.min(42, columns - stringWidth(dividerLabel)))), columns)
+      : [];
+    const displayRows = rows.map((row, index) => {
+      const text = resolveRowText(row, layout, columns);
+      const annotation = row.annotation?.trim();
+      const annotationLines = annotation
+        ? wrapSelectorText(`↳ ${annotation}`, Math.max(1, columns - (layout?.indicatorWidth ?? 2)))
+        : [];
+      const showDivider = divider.length > 0 && index === firstDisabledIndex;
+      return { row, text, annotationLines, showDivider };
+    });
+    const rowLines = displayRows.map(({ text, annotationLines, showDivider }) =>
+      Math.max(...Object.values(text).map((cell) => cell.length))
+      + annotationLines.length + (showDivider ? divider.length + 1 : 0));
+    return { displayRows, divider, rowLines };
+  }, [columns, layout, props.actionVerb, rows]);
+
+  // Two outer padding lines and one margin line each after the title and before the footer.
+  const showHeader = rows.length > 0 && layout;
+  const availableLines = terminalRows - 4 - title.length - (showHeader ? 1 : 0)
+    - instructions.length - probeHint.length - blocked.length - selectedReason.length - footerHint.length;
+  const { startIndex, endIndex } = resolveSessionActionSelectorViewport({
+    rowLines,
     selectedIndex,
-    terminalRows: termRows,
+    availableLines,
+    pageIndicatorLines: wrapSelectorText(`Showing ${rows.length}-${rows.length} of ${rows.length}`, columns).length,
   });
-  const visibleRows = rows.slice(viewport.startIndex, viewport.endIndex);
-  const firstDisabledIndex = rows.findIndex((row) => row.disabled);
-  const selectedRow = rows[selectedIndex] ?? null;
-  const selectedRowFullReason =
-    selectedRow?.disabled && selectedRow?.disabledReason ? selectedRow.disabledReason : null;
-  const disabledGroupLabel = resolveSessionActionSelectorDisabledGroupLabel(props.actionVerb);
+  const nowMs = Date.now();
+  const pageIndicator = endIndex - startIndex < rows.length
+    ? wrapSelectorText(`Showing ${startIndex + 1}-${endIndex} of ${rows.length}`, columns)
+    : [];
 
   return (
     <Box flexDirection="column" paddingY={1}>
       <Box marginBottom={1}>
-        <Text bold>{props.title}</Text>
+        <Text bold wrap="truncate">{title.join('\n')}</Text>
       </Box>
 
-      {rows.length > 0 && layout ? <HeaderRow layout={layout} /> : null}
+      {showHeader ? <HeaderRow layout={layout} /> : null}
 
       <Box flexDirection="column">
-        {visibleRows.map((row, visibleIndex) => {
-          const index = viewport.startIndex + visibleIndex;
-          const isSelected = index === selectedIndex;
-          const showDivider = index === firstDisabledIndex && index > 0;
-          const annotation = row.annotation?.trim() ? row.annotation.trim() : null;
-
+        {displayRows.slice(startIndex, endIndex).map(({ row, text, annotationLines, showDivider }, visibleIndex) => {
+          const isSelected = startIndex + visibleIndex === selectedIndex;
           return (
             <React.Fragment key={row.sessionId}>
-              {showDivider ? <GroupDivider label={disabledGroupLabel} /> : null}
-              <SelectorRow row={row} isSelected={isSelected} layout={layout} nowMs={nowMs} />
-              {annotation ? <RowAnnotation annotation={annotation} isSelected={isSelected} layout={layout} /> : null}
+              {showDivider ? <GroupDivider text={divider.join('\n')} /> : null}
+              <SelectorRow row={row} isSelected={isSelected} layout={layout} text={text} nowMs={nowMs} />
+              {annotationLines.length > 0 ? (
+                <RowAnnotation annotation={annotationLines.join('\n')} isSelected={isSelected} layout={layout} />
+              ) : null}
             </React.Fragment>
           );
         })}
       </Box>
 
       <Box marginTop={1} flexDirection="column">
-        <Text dimColor>
-          Use ↑/↓ to select, Enter to {props.actionVerb}, Esc to cancel
-        </Text>
-        {viewport.visibleCount < rows.length ? (
-          <Text dimColor>
-            Showing {viewport.startIndex + 1}-{viewport.endIndex} of {rows.length}
+        {[
+          { lines: instructions, key: 'instructions' },
+          { lines: pageIndicator, key: 'page' },
+          { lines: probeHint, key: 'probe' },
+          { lines: blocked, key: 'blocked' },
+          { lines: selectedReason, key: 'reason' },
+          { lines: footerHint, key: 'hint' },
+        ].map(({ lines, key }) => lines.length > 0 && (
+          <Text key={key} wrap="truncate" dimColor={key !== 'blocked'} color={key === 'blocked' ? 'yellow' : undefined}>
+            {lines.join('\n')}
           </Text>
-        ) : null}
-        {props.onProbe ? <Text dimColor>Press P to check remote reachability</Text> : null}
-        {blockedSelectionMessage ? (
-          <Text color="yellow">Cannot {props.actionVerb}: {blockedSelectionMessage}</Text>
-        ) : null}
-        {selectedRowFullReason ? <Text dimColor>{selectedRowFullReason}</Text> : null}
-        {props.footerHint ? <Text dimColor>{props.footerHint}</Text> : null}
+        ))}
       </Box>
     </Box>
   );

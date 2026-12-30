@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ACCOUNT_PLAN_SWITCH_ESTIMATE_PATH, BILLING_PLAN_CHANGE_PATH_V1, NATIVE_REFERRAL_OFFER_PATH, type AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import type { MachineCaretakingObservationV1 } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
 import { lookedAfterByChoiceId, type LookedAfterByChoice } from '@happier-dev/plugin-ui/components';
 
 import { act, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -46,21 +47,22 @@ vi.mock('@/modal', async () => {
   const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
   const boundary = createModalModuleMock({ renderCustomModals: true });
   const show = boundary.spies.show.getMockImplementation()!;
-  const showWithTerms: typeof boundary.module.Modal.show = config => {
+  boundary.spies.show.mockImplementation(config => {
     const id = show(config);
     const props = 'props' in config ? config.props : undefined;
     if (props && 'onDecision' in props) {
       queueMicrotask(() => props.onDecision(termsPrompt.accept));
     }
     return id;
-  };
-  return { ...boundary.module, Modal: { ...boundary.module.Modal, show: vi.fn(showWithTerms) } };
+  });
+  return boundary.module;
 });
 
 // The Home is the HTTP boundary (plan read, Always-On Actions); the hook, the sequence and the Action front door run for real.
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { MachineLookedAfterBySection } = await import('./MachineLookedAfterBySection');
+const { ListPresentationProvider } = await import('@/components/ui/lists/listPresentation');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
 const { resetAccountPlanResourceForTests } = await import('@/sync/domains/plans/accountPlanResource');
@@ -69,6 +71,7 @@ const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { Modal, ModalProvider } = await import('@/modal');
 const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { t } = await import('@/text');
+const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
 await loadSyncSingletonForTests();
 
 const ENROLLMENT_PATH = '/v1/machines/always-on/enrollment/set';
@@ -127,7 +130,8 @@ afterEach(() => {
 
 let mounts = 0;
 async function mount(state: HomeState, provider: Readonly<{ name: string; canControlPower: boolean }> | null = null,
-  cloud = false, signedInMode: 'e2ee' | null = null, billingPlan = plan(state)) {
+  cloud = false, signedInMode: 'e2ee' | null = null, billingPlan = plan(state),
+  watch: Readonly<{ online: boolean; observation?: MachineCaretakingObservationV1 }> = { online: true }) {
   // One Home per mount: the request log spans the file, so each test reads only its own Home's requests.
   const mountIndex = ++mounts;
   const serverUrl = cloud ? 'https://api.happier.dev' : `https://always-on-${state.toLowerCase()}-${mountIndex}.example`;
@@ -154,12 +158,16 @@ async function mount(state: HomeState, provider: Readonly<{ name: string; canCon
   const machineRow = createMachineFixture({ id: 'vps', installationId: 'vps-installation', activeAt: Date.now(),
     access: { role: 'manage', resourceMode: 'plain', accessState: 'ready',
       custodian: { accountId: 'alice', displayName: 'Alice' } } });
-  homes.answer(serverId, '/v1/machines/vps', { body: { machine: createPlainMachineRowFixture({
-    id: 'vps', accountId: 'alice', machine: machineRow,
-  }) } });
+  // An older Home answers with the Machine alone; a current one adds how its watch goes.
+  const answerWatch = (caretakingObservation?: MachineCaretakingObservationV1) => homes.answer(serverId, '/v1/machines/vps', { body: {
+    machine: createPlainMachineRowFixture({ id: 'vps', accountId: 'alice', machine: machineRow }),
+    ...(caretakingObservation ? { caretakingObservation } : {}),
+  } });
+  answerWatch(watch.observation);
   await publishMachineInventoryForTest(account.accountLifetime.scope, [machineRow]);
-  const section = <MachineLookedAfterBySection serverId={serverId} machineId="vps" machineName="hetzner-vps" online provider={provider}
-    accountScope={account.accountLifetime.scope} />;
+  // The Machine page lays its sections out as a page.
+  const section = <ListPresentationProvider value="page"><MachineLookedAfterBySection serverId={serverId} machineId="vps" machineName="hetzner-vps" online={watch.online} provider={provider}
+    accountScope={account.accountLifetime.scope} /></ListPresentationProvider>;
   const credentials = signedInMode ? await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId }) : null;
   if (signedInMode && !credentials) throw new Error('The fixture Home has no signed-in Account');
   // The Home fixture has already installed these credentials. Present the same
@@ -197,7 +205,7 @@ async function mount(state: HomeState, provider: Readonly<{ name: string; canCon
     && typeof candidate.props.title === 'string')[0]?.props.title as string | undefined;
   const offlineAlertMachineIds = () => settings.v.machineOfflineAlertsV1.machineIds;
   await settle(() => field());
-  return { offlineAlertMachineIds, serverId, serverUrl, scope: account.accountLifetime.scope, screen, settle, field, row, choose, has, text, apply, actionRequests, notice, choiceTitle };
+  return { offlineAlertMachineIds, serverId, serverUrl, scope: account.accountLifetime.scope, screen, settle, field, row, choose, has, text, apply, actionRequests, notice, choiceTitle, answerWatch };
 }
 
 describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
@@ -219,7 +227,7 @@ describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
     expect(view.has('machine-detail.alwaysOn.lookedAfterBy.notice')).toBe(true);
   });
 
-  async function mountYearlyPayer() {
+  async function mountYearlyPayer(own: Partial<AccountPlanResponseV1> = {}) {
     const free = plan('free');
     const plus = {
       id: 'plus', name: 'Plus', limits: BASE_LIMITS,
@@ -228,8 +236,9 @@ describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
     };
     const view = await mount('free', null, false, null, {
       ...free, plan: { id: plus.id, name: plus.name, via: 'account', source: 'polar', interval: 'year',
-        endsAt: null, renews: true, graceEndsAt: null, overdue: false },
+        subscriptionId: 'sub-plus', endsAt: null, renews: true, graceEndsAt: null, overdue: false },
       offers: { ...free.offers!, plans: [plus, PRO] },
+      ...own,
     });
     homes.answer(view.serverId, 'POST /v1/billing/checkout', { status: 409, body: { error: 'polar_subscription_active' } });
     let quoteAvailable = true;
@@ -261,8 +270,32 @@ describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
     expect(view.text('plan-upgrade-prices')).toContain('$69/yr');
     expect(changes()).toHaveLength(0);
     await view.screen.pressByTestIdAsync('plan-upgrade-confirm');
-    await view.settle(() => expect(changes().map(({ input }) => input)).toEqual([{ offerId: 'always-on' }]));
+    await view.settle(() => expect(changes().map(({ input }) => input)).toEqual([{
+      offerId: 'always-on',
+      reviewedSource: { subscriptionId: 'sub-plus', planId: 'plus', interval: 'year', endsAt: null, renews: true },
+    }]));
     expect(open).not.toHaveBeenCalled();
+    expect(view.actionRequests()).toEqual([]);
+  });
+
+  it('says that the person’s own ending plan renews again while a Team pays, and closes when it ended meanwhile', async () => {
+    Platform.OS = 'web';
+    const view = await mountYearlyPayer({
+      plan: { id: 'plus', name: 'Plus', via: 'team', source: 'team', endsAt: null, renews: true, graceEndsAt: null, overdue: false },
+      personalSubscriptions: [{ id: 'plus', name: 'Plus', source: 'polar', endsAt: null, renews: false, overdue: false, subscriptionId: 'own' }],
+    });
+    homes.answer(view.serverId, `POST ${BILLING_PLAN_CHANGE_PATH_V1}`, { status: 409, body: { error: 'plan_ending' } });
+    await view.choose({ kind: 'home' });
+    await act(async () => view.apply().props.onPress());
+    await view.settle(() => expect(view.text('plan-upgrade-purchase-note')).toContain(t('planSurface.renewsAgain')));
+    await view.screen.pressByTestIdAsync('plan-upgrade-confirm');
+    await view.settle(() => expect(homes.requests.filter(({ path, serverUrl }) => path === BILLING_PLAN_CHANGE_PATH_V1 && serverUrl === view.serverUrl)
+      .map(({ input }) => input)).toEqual([{
+      offerId: 'always-on',
+      renewalShown: true,
+      reviewedSource: { subscriptionId: 'own', planId: 'plus', interval: 'month', endsAt: null, renews: false },
+    }]));
+    await view.settle(() => expect(view.has('plan-upgrade-confirm')).toBe(false));
     expect(view.actionRequests()).toEqual([]);
   });
 
@@ -570,6 +603,52 @@ describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
     expect(view.screen.root.findAll(candidate => candidate.props.testID === 'machine-detail.alwaysOn.current')).toHaveLength(0);
     // The chosen row's explanation is not repeated under the title (R3-17): the label only introduces the choices.
     expect(view.choiceTitle()).toBe(t('alwaysOnLookAfter.whoLooksAfterIt'));
+  });
+
+  describe('how the Home\'s watch goes (lab f-f2/f-f3)', () => {
+    const MINUTE = 60_000;
+    const mountWatched = (online: boolean, observation?: MachineCaretakingObservationV1) =>
+      mount('proEnrolled', null, false, null, plan('proEnrolled'), { online, observation });
+    const looked = (observation: Partial<MachineCaretakingObservationV1> = {}): MachineCaretakingObservationV1 =>
+      ({ watching: true, downSince: null, toldAt: null, lastLookedAt: Date.now() - 5 * MINUTE, ...observation });
+    const WATCH = 'machine-detail.alwaysOn.watch';
+    const OUTAGE = 'machine-detail.outage';
+
+    it('says that a computer which answers is watched, and when the Home last looked', async () => {
+      const view = await mountWatched(true, looked());
+      await view.settle(() => expect(view.text(WATCH)).toContain('Watching'));
+      expect(view.screen.getTextContent()).toContain('last check 5 minutes ago');
+      expect(view.has(OUTAGE)).toBe(false);
+    });
+
+    it('doesn\'t call a computer that is offline, but not yet down, watched or down', async () => {
+      const view = await mountWatched(false, looked());
+      await view.settle(() => expect(view.text(WATCH)).toContain('Offline'));
+      expect(view.text(WATCH)).not.toContain('Watching');
+      expect(view.has(OUTAGE)).toBe(false);
+    });
+
+    it.each([{ told: true }, { told: false }])('says since when a computer is down, and that the person was told only when they were (told=$told)', async ({ told }) => {
+      const view = await mountWatched(false, looked({ downSince: Date.now() - 3 * MINUTE, toldAt: told ? Date.now() : null }));
+      await view.settle(() => expect(view.text(WATCH)).toContain('Down 3 min'));
+      expect(view.has(OUTAGE)).toBe(true);
+      expect(view.screen.getTextContent().includes('Down 3 min · told you')).toBe(told);
+    });
+
+    it('reads again when the Home says the Machine changed', async () => {
+      const view = await mountWatched(false, looked());
+      await view.settle(() => expect(view.text(WATCH)).toContain('Offline'));
+      view.answerWatch(looked({ downSince: Date.now() - 3 * MINUTE, toldAt: Date.now() }));
+      await act(async () => publishHomeAccountChange(view.serverId, ['vps'], { changeKinds: ['machine'], feedPageConsumed: true }));
+      await view.settle(() => expect(view.screen.getTextContent()).toContain('Down 3 min · told you'));
+    });
+
+    it('claims nothing about the watch of an older Home', async () => {
+      const view = await mountWatched(true);
+      await view.settle(() => expect(homes.requests.some(request => request.serverUrl === view.serverUrl && request.path === '/v1/machines/vps')).toBe(true));
+      expect(view.has(WATCH)).toBe(false);
+      expect(view.screen.getTextContent()).not.toContain('last check');
+    });
   });
 
   it('says the Home\'s typed refusal in place', async () => {

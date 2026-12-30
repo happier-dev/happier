@@ -29,9 +29,12 @@ function reviewedTarget(value: PlanContents) {
     const operation = { v: 1, basis: value.basis,
         steps: value.steps,
         ...(value.checks !== undefined ? { checks: value.checks } : {}),
-        ...(value.selectedCheckIds !== undefined ? { selectedCheckIds: value.selectedCheckIds } : {}) };
+        ...(value.selectedCheckIds !== undefined ? { selectedCheckIds: value.selectedCheckIds } : {}),
+        ...(value.firstPresenceStepIds !== undefined ? { firstPresenceStepIds: value.firstPresenceStepIds } : {}) };
     if (value.basis.kind !== 'agentIsolation') return operation;
-    const { expectedPolicy: _policy, ...basis } = value.basis;
+    const { expectedPolicy: _policy, review, ...target } = value.basis;
+    const { sessionsToReplace: _sessionsToReplace, ...reviewed } = review ?? {};
+    const basis = { ...target, ...(review ? { review: reviewed } : {}) };
     return { ...operation, basis, nativeTargets: value.steps.map((step, index) => {
         const facts = value.nativeFacts[index]?.facts ?? {};
         switch (step.kind) {
@@ -76,6 +79,7 @@ export function compareMachineSetupEffectPlansV1(reviewed: MachineSetupEffectPla
     compare('steps', reviewed.steps, current.steps);
     compare('checks', reviewed.checks, current.checks);
     compare('selectedCheckIds', reviewed.selectedCheckIds, current.selectedCheckIds);
+    compare('firstPresenceStepIds', reviewed.firstPresenceStepIds, current.firstPresenceStepIds);
     compare('checkFacts', reviewed.checkFacts, current.checkFacts);
     for (let index = 0; index < Math.max(reviewed.nativeFacts.length, current.nativeFacts.length); index++) {
         const before = reviewed.nativeFacts[index], after = current.nativeFacts[index];

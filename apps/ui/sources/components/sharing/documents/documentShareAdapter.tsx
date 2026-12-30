@@ -4,7 +4,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { artifactKindIsTextDocumentV1, artifactKindRequiresTextBodyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { artifactKindIsTextDocumentV1, artifactKindRequiresTextBodyV1, getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { WIDGET_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets/widgetDefinitionArtifactV1';
@@ -47,13 +47,13 @@ export type DocumentPrivateChoice = Readonly<{
 const EDIT_AND_ADMIN_HELP_ONLY_KINDS: ReadonlySet<string> = new Set([
     WIDGET_SURFACE_ARTIFACT_KIND_V1,
     APPROVAL_PROFILE_ARTIFACT_KIND_V1,
-    DESIGN_WORK_ARTIFACT_KIND_V1,
     DESIGN_SYSTEM_ARTIFACT_KIND_V1,
 ]);
 
-function documentUseHelp(artifactId: string, kind: DocumentShareKind): string | undefined {
+function documentUseHelp(artifactId: string, kind: DocumentShareKind, readersComment?: boolean): string | undefined {
     switch (kind) {
         case REVIEW_ARTIFACT_KIND_V1: return t('shareSheet.documents.help.reviewView');
+        case DESIGN_WORK_ARTIFACT_KIND_V1: return t('shareSheet.documents.help.viewAndComment');
         case 'workflow-definition.v1': return t('shareSheet.documents.help.workflowUse');
         case 'role.v1': return t('shareSheet.documents.help.roleUse');
         case 'launch-profile.v1': return t('shareSheet.documents.help.profileUse');
@@ -66,12 +66,12 @@ function documentUseHelp(artifactId: string, kind: DocumentShareKind): string | 
     }
     // Only an ordinary document reads as one: a kind with its own owner never borrows the document's sentence.
     return artifactKindIsTextDocumentV1(kind) && !artifactKindRequiresTextBodyV1(kind)
-        ? t('shareSheet.documents.help.documentUse') : undefined;
+        ? t(readersComment ? 'shareSheet.documents.help.viewAndComment' : 'shareSheet.documents.help.documentUse') : undefined;
 }
 
 /** What a level allows on this kind, or nothing where the kind has no sentence of its own. */
-function documentLevelHelp(artifactId: string, kind: DocumentShareKind, access: ArtifactAccessLevelV1): string | undefined {
-    const use = documentUseHelp(artifactId, kind);
+function documentLevelHelp(artifactId: string, kind: DocumentShareKind, access: ArtifactAccessLevelV1, readersComment?: boolean): string | undefined {
+    const use = documentUseHelp(artifactId, kind, readersComment);
     if (access === 'view') return use;
     // What each role allows on a Review (FINALISE B9): Edit decides findings, Admin manages sharing.
     if (kind === REVIEW_ARTIFACT_KIND_V1) return access === 'edit' ? t('shareSheet.documents.help.reviewEdit') : t('shareSheet.documents.help.reviewAdmin');
@@ -81,8 +81,8 @@ function documentLevelHelp(artifactId: string, kind: DocumentShareKind, access: 
 }
 
 /** One level's name and, where it has one, its meaning. */
-function documentLevel(artifactId: string, kind: DocumentShareKind, access: ArtifactAccessLevelV1): ShareLevelPresentation {
-    const help = documentLevelHelp(artifactId, kind, access);
+function documentLevel(artifactId: string, kind: DocumentShareKind, access: ArtifactAccessLevelV1, readersComment?: boolean): ShareLevelPresentation {
+    const help = documentLevelHelp(artifactId, kind, access, readersComment);
     return { label: documentShareAccessLabel(artifactId, kind, access), ...(help ? { help } : {}) };
 }
 
@@ -98,14 +98,14 @@ function documentViewLabel(artifactId: string, kind: DocumentShareKind): string 
         : t('shareSheet.documents.levels.canUse');
 }
 
-/** Deployment Link guests can only read; the Environment owner decides writes. */
+/** Deployment Link guests can only read; the Environment owner decides writes. Kinds never shared by name have no level to change. */
 export function documentShareOffersOnlyView(kind: DocumentShareKind | undefined): boolean {
-    return kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1;
+    return kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 || !getArtifactKindPolicyV1(kind).peopleSharingAllowed;
 }
 
 /** One recipient-level vocabulary for the sheet and compact document summaries. */
 export function documentShareAccessLabel(artifactId: string, kind: DocumentShareKind, access: ArtifactAccessLevelV1): string {
-    return access === 'view' ? documentViewLabel(artifactId, kind)
+    return access === 'view' || documentShareOffersOnlyView(kind) ? documentViewLabel(artifactId, kind)
         : access === 'edit' ? t('shareSheet.documents.levels.canEdit') : t('shareSheet.documents.levels.admin');
 }
 
@@ -145,6 +145,7 @@ function renderDocumentShareFailureDetails(issue: DocumentShareIssue, testID: st
 export function createDocumentShareAdapter(input: Readonly<{
     artifactId: string;
     kind: DocumentShareKind;
+    readersComment?: boolean;
     description?: string;
     grants: readonly ArtifactAccessGrantRowV1[];
     grantRows?: readonly ShareGrantRowModel[];
@@ -166,7 +167,7 @@ export function createDocumentShareAdapter(input: Readonly<{
                 : grant.acceptedVersions.map(report => t('botTemplates.acceptedVersionReport', report))]))
         : null;
     const readiness = new Map(input.grants.map(grant => [sharePrincipalKey(grant.principal), grant.readiness]));
-    const view = documentLevel(input.artifactId, input.kind, 'view');
+    const view = documentLevel(input.artifactId, input.kind, 'view', input.readersComment);
     const viewOnly = documentShareOffersOnlyView(input.kind);
     const hasGrantDetails = versionReports !== null || input.grantRows?.some(row =>
         row.operation.kind === 'error' && 'actionFailure' in row.operation.error && row.operation.error.actionFailure !== undefined);

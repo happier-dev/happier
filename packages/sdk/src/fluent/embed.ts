@@ -5,6 +5,8 @@ import type { HappierApiTokens } from '../connect.js';
 import type { EmbedSessionRecipient, SignChildToken } from '../clientCredential.js';
 import { HappierTransportError } from '../errors.js';
 import type { ActionExecutionOptions } from '../types.js';
+import type { SessionSummary } from '@happier-dev/protocol/sessions/control/listResult';
+import type { SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
 import type { HappierMachineSessions, HappierSessionListInput, HappierSessions } from './sessions.js';
 import type { PublicActionResultById } from '../actions/generated.js';
 
@@ -27,10 +29,17 @@ export type HappierEmbedCreateCredentialInput = Readonly<{
   requireCreatedBy?: string;
 }>;
 export type HappierEmbedCredential = Readonly<EmbedCredentialV1 & { tokenId: string }>;
+type EmbedEncryptedSessionList = Readonly<{
+  sessions: Array<SessionSummary | Readonly<{ id: string; title?: never }>>;
+  nextCursor: string | null;
+  hasNext: boolean;
+  attentionNextCursor?: never;
+  attentionHasNext?: never;
+}>;
 export type HappierEmbed = Readonly<{
   get: (options?: HappierEmbedOptions) => Promise<EmbedConfigV1>;
   createSession: (input?: HappierEmbedCreateSessionInput, options?: HappierEmbedActionOptions) => ReturnType<HappierMachineSessions['spawn']>;
-  listSessions: (input?: HappierEmbedListSessionsInput, options?: ActionExecutionOptions) => Promise<PublicActionResultById['session.list']>;
+  listSessions: (input?: HappierEmbedListSessionsInput, options?: ActionExecutionOptions) => Promise<PublicActionResultById['session.list'] | EmbedEncryptedSessionList>;
   createCredential: (input: HappierEmbedCreateCredentialInput, options?: HappierEmbedOptions) => Promise<HappierEmbedCredential>;
 }>;
 
@@ -42,6 +51,7 @@ type EmbedParams = Readonly<{
   ) => ReturnType<HappierApiTokens['createChild']>;
   machineSessions: (machineId: string) => HappierMachineSessions;
   sessions: HappierSessions;
+  readSessionPage: (query: SessionListQueryV1, options?: ActionExecutionOptions) => Promise<unknown>;
   readSession: (sessionId: string, signal?: AbortSignal, embedRecipient?: boolean) => Promise<unknown>;
   requireSessionId: (sessionId: string) => string;
   getEmbedSessionRecipient?: (signal?: AbortSignal) => Promise<EmbedSessionRecipient | null>;
@@ -120,12 +130,79 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
       const folderId = input.folderId === undefined ? config.organization.folderId : input.folderId;
       const tagIds = input.tagIds === undefined ? config.organization.tagIds : [...input.tagIds];
       if (!folderId && tagIds.length === 0) refuse('listing_filter_required');
-      // A listing opens every Session's title with the Account's keys, which an Embed never has.
-      if (accountMode === 'e2ee') throw new HappierTransportError(
-        'An Embed can’t list Sessions on an encrypted Account. Keep the ids of the Sessions it starts.', { code: 'client_required' });
       const { folderId: _folderId, tagIds: _tagIds, ...query } = input;
-      return params.sessions.list({ ...query, folderIds: folderId ? [folderId] : [], tagIds },
-        options);
+      const selection = { ...query, folderIds: folderId ? [folderId] : [], tagIds };
+      if (accountMode !== 'e2ee') return params.sessions.list(selection, options);
+
+      const [{ SessionEmbedFilteredListResponseV1Schema }, { buildFluentSessionListQuery }] = await Promise.all([
+        import('@happier-dev/protocol/sessions/listing/response'),
+        import('./sessions.js'),
+      ]);
+      const page = SessionEmbedFilteredListResponseV1Schema.safeParse(
+        await params.readSessionPage(buildFluentSessionListQuery(selection), options),
+      );
+      if (!page.success) refuse('invalid_session_snapshot');
+      const { sessionIds, ...continuation } = page.data;
+      if (sessionIds.length === 0) return { ...continuation, sessions: [] };
+
+      const signal = options?.signal;
+      const [
+        { V2SessionByIdResponseSchema },
+        { readSessionKeyBoundSharedMetadataV1 },
+        { openEmbedSessionDataKey, createSessionContentEncryption },
+        { projectSessionSummaryV1 },
+        { SESSION_EMBED_KEY_PENDING_ERROR },
+        recipient,
+      ] = await Promise.all([
+        import('@happier-dev/protocol/sessions/control/contract'),
+        import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1'),
+        import('../live/openSessionDataKey.js'),
+        import('@happier-dev/protocol/sessions/control/listResult'),
+        import('@happier-dev/protocol/auth/accountApiTokens'),
+        params.getEmbedSessionRecipient?.(signal),
+      ]);
+      if (recipient === undefined) refuse('encryption_credential_required');
+      if (recipient === null) refuse('not_an_embed_key');
+      const sessions = await Promise.all(sessionIds.map(async sessionId => {
+        let rawSession: unknown;
+        try {
+          rawSession = await params.readSession(sessionId, signal, true);
+        } catch (error) {
+          signal?.throwIfAborted();
+          if (!(error instanceof HappierTransportError)) throw error;
+          // The exact read can see an access or envelope withdrawal after Home made the page.
+          if (error.status === 404 || error.code === 'credential_scope_denied'
+              || error.code === SESSION_EMBED_KEY_PENDING_ERROR) return null;
+          if (error.status === 429) return { id: sessionId };
+          throw error;
+        }
+        const parsed = V2SessionByIdResponseSchema.safeParse(rawSession);
+        if (!parsed.success || parsed.data.session.id !== sessionId || parsed.data.session.encryptionMode !== 'e2ee') {
+          refuse('invalid_session_snapshot');
+        }
+        const { id, createdAt, updatedAt, active, activeAt, encryptionMode, dataEncryptionKey, metadata, metadataLayoutVersion } = parsed.data.session;
+        let key: Uint8Array | undefined;
+        try {
+          key = await openEmbedSessionDataKey(dataEncryptionKey, { ...recipient, sessionId }, signal);
+          const decryptedMetadata = await createSessionContentEncryption(key).decryptRaw(metadata);
+          signal?.throwIfAborted();
+          const shared = readSessionKeyBoundSharedMetadataV1({ metadataLayoutVersion, decryptedMetadata });
+          if (!shared) return { id };
+          return projectSessionSummaryV1({
+            row: { id, createdAt, updatedAt, active, activeAt, encryptionMode },
+            metadata: { summary: shared.summary },
+            encryption: { type: 'dataKey' },
+          });
+        } catch (error) {
+          signal?.throwIfAborted();
+          if (error instanceof HappierTransportError && error.code === 'session_content_locked') return { id };
+          throw error;
+        } finally {
+          key?.fill(0);
+        }
+      }));
+      signal?.throwIfAborted();
+      return { ...continuation, sessions: sessions.filter(session => session !== null) };
     },
     async createCredential(input, options) {
       const [
@@ -177,17 +254,27 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
       if (minted.apiToken.expiresAt === null) refuse('invalid_api_token_output');
       const credential = { token: minted.token, expiresAt: minted.apiToken.expiresAt, tokenId: minted.apiToken.tokenId };
       const sealToFrame = async (dataKey: Uint8Array) => {
-        const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
-        return encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey, recipientPublicKey: publicKey, randomBytes }), 'base64');
+        const [{ sealXWingBoxV1 }, { loadXWingDraft11 }] = await Promise.all([
+          import('@happier-dev/protocol/crypto/xWingBoxV1'),
+          import('@happier-dev/protocol/crypto/xWingDraft11'),
+        ]);
+        return encodeBase64(sealXWingBoxV1({
+          purpose: 'session', plaintext: dataKey, recipientPublicKey: publicKey,
+          context: new Uint8Array(), kem: await loadXWingDraft11(), randomBytes,
+        }), 'base64');
+      };
+      const makeProof = async () => {
+        if (!params.signChildToken) return undefined;
+        const { secret, statement, permissionPublicKey } = await params.signChildToken({ tokenId: credential.tokenId, grant: childGrant,
+          expiresAt: credential.expiresAt, receivesSessionKeys: false });
+        ephemeralSecrets.push(secret);
+        return { secret: await sealToFrame(secret), statement, permissionPublicKey };
       };
       if (sessionId === undefined) {
         if (accountMode === 'plain') return credential;
         // The frame proves its start with this. The Embed itself receives the key of the Session it starts.
-        const { secret, statement, permissionPublicKey } = await params.signChildToken!({ tokenId: credential.tokenId, grant: childGrant,
-          expiresAt: credential.expiresAt, receivesSessionKeys: false });
-        ephemeralSecrets.push(secret);
         return { ...EmbedCredentialV1Schema.parse({ token: credential.token, expiresAt: credential.expiresAt,
-          proof: { secret: await sealToFrame(secret), statement, permissionPublicKey } }), tokenId: credential.tokenId };
+          proof: await makeProof() }), tokenId: credential.tokenId };
       }
       const [{ V2SessionByIdResponseSchema }, rawSession] = await Promise.all([
         import('@happier-dev/protocol/sessions/control/contract'),
@@ -208,8 +295,17 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
         refuse('session_key_not_transferable');
       }
       if (session.encryptionMode === 'plain' && session.dataEncryptionKey !== null) refuse('account_mode_mismatch');
-      // A plain Session on an encrypted Account carries no key. Its model and permission controls stay with the owner.
-      if (session.encryptionMode === 'plain') return credential;
+      const [{ isApiTokenGrantActionAllowedV1 }, { SESSION_MODEL_SET_ACTION_ID_V1, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1 }] = await Promise.all([
+        import('@happier-dev/protocol/auth/apiTokenGrant'),
+        import('@happier-dev/protocol/actions/actionIds'),
+      ]);
+      const proof = isApiTokenGrantActionAllowedV1(childGrant, SESSION_MODEL_SET_ACTION_ID_V1)
+        || isApiTokenGrantActionAllowedV1(childGrant, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1)
+        ? await makeProof() : undefined;
+      // A plain Session on an encrypted Account has no transcript key to pass to the frame.
+      if (session.encryptionMode === 'plain') {
+        return proof ? { ...credential, proof } : credential;
+      }
       const recipient = await params.getEmbedSessionRecipient?.(options?.signal);
       if (recipient === undefined) refuse('encryption_credential_required');
       if (recipient === null) refuse('not_an_embed_key');
@@ -230,7 +326,7 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
         }
         const sessionKey = await sealToFrame(dataKey);
         return { ...EmbedCredentialV1Schema.parse({ token: credential.token, expiresAt: credential.expiresAt,
-          sessionKey }),
+          sessionKey, ...(proof ? { proof } : {}) }),
           tokenId: credential.tokenId };
       } finally {
         dataKey?.fill(0);

@@ -1,3 +1,6 @@
+import { execFileWithDeadline } from '@happier-dev/cli-common/process';
+import { listenerResourceId } from '@happier-dev/deployment-protocol/v1/machineServiceAdapters';
+
 import type { LocalServiceProcessFact } from '../provenance';
 import type { LocalServiceListenerFact, LocalServiceInventoryDiagnostic } from '../scanner';
 import { projectLocalServiceProcessFacts } from '@/processes/census/projectLocalServiceProcessFacts';
@@ -127,16 +130,18 @@ function attachListenerPids(
     inodeToPid: ReadonlyMap<string, number>,
     complete: boolean = true,
 ): LocalServiceListenerFact[] {
-    const establishedByPort = new Map<number, { total: number; byAddress: Map<string, number> }>();
+    const establishedByPort = new Map<number, { total: number; ipv4Compatible: number; byAddress: Map<string, number> }>();
     if (complete) {
         for (const row of rows) {
             if (row.state !== '01') continue;
             let counts = establishedByPort.get(row.port);
             if (!counts) {
-                counts = { total: 0, byAddress: new Map() };
+                counts = { total: 0, ipv4Compatible: 0, byAddress: new Map() };
                 establishedByPort.set(row.port, counts);
             }
             counts.total++;
+            // Procfs decoding emits canonical literals, including mapped addresses from tcp6.
+            if (!row.address.includes(':') || row.address.startsWith('::ffff:')) counts.ipv4Compatible++;
             counts.byAddress.set(row.address, (counts.byAddress.get(row.address) ?? 0) + 1);
         }
     }
@@ -147,8 +152,8 @@ function attachListenerPids(
             address: row.address,
             port: row.port,
             protocol: 'tcp' as const,
-            establishedConnections: complete ? (row.address === '0.0.0.0' || row.address === '::'
-                ? counts?.total : counts?.byAddress.get(row.address)) ?? 0 : null,
+            establishedConnections: complete ? (row.address === '0.0.0.0' ? counts?.ipv4Compatible
+                : row.address === '::' ? counts?.total : counts?.byAddress.get(row.address)) ?? 0 : null,
             ...(pid ? { pid } : {}),
         };
     });
@@ -163,6 +168,34 @@ export function parseLinuxProcNetTcpListeners(input: ProcNetInput): LocalService
         input.inodeToPid,
         input.tcp4.includes('local_address') && input.tcp6.includes('local_address'),
     );
+}
+
+/** On-demand Linux TCP ownership evidence, including sockets whose process is hidden from the daemon user. */
+export async function readLinuxListenerControlGroups(signal?: AbortSignal): Promise<ReadonlyMap<string, string | null>> {
+    const groups = new Map<string, string | null>();
+    let output: string;
+    try {
+        const { stdout } = await execFileWithDeadline('ss', ['-H', '-O', '-ltn', '--cgroup'], { encoding: 'utf8', signal });
+        output = stdout.toString();
+    } catch {
+        signal?.throwIfAborted();
+        // Missing or unsupported socket diagnostics leave the fallback listener visible.
+        return groups;
+    }
+    signal?.throwIfAborted();
+    for (const line of output.split('\n')) {
+        const [state, , , local, , cgroup] = line.trim().split(/\s+/u);
+        if (state !== 'LISTEN' || !local) continue;
+        const endpoint = /^(\[[^\]]+\]|[^:]+):([0-9]+)$/u.exec(local);
+        if (!endpoint) continue;
+        const address = endpoint[1]!.replace(/^\[|\]$/gu, '');
+        const port = Number(endpoint[2]);
+        const socket = listenerResourceId({ protocol: 'tcp', address, port });
+        const group = cgroup?.startsWith('cgroup:/') && cgroup !== 'cgroup:/' ? cgroup.slice('cgroup:'.length) : null;
+        // The inventory has one row per endpoint, which may represent several listening sockets.
+        groups.set(socket, groups.has(socket) && groups.get(socket) !== group ? null : group);
+    }
+    return groups;
 }
 
 function joinProcPath(root: string, ...parts: readonly string[]): string {
@@ -251,14 +284,14 @@ export async function readLinuxLocalServiceListeners(boundary: LinuxProcfsBounda
             boundary.readFile(joinProcPath(procRoot, 'net', 'tcp6'), 'utf8').catch((error: unknown) => {
                 // Linux omits this table when IPv6 is unavailable; I/O and permission
                 // failures must reach the scan's nonauthoritative failure result.
-                if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') return '';
+                if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') return null;
                 throw error;
             }),
             boundary.listenerOwnerPids === undefined ? boundary.readdir(procRoot) : [],
         ]);
         const rows = [
             ...parseProcNetTcpRows(String(tcp4), 'ipv4'),
-            ...parseProcNetTcpRows(String(tcp6), 'ipv6'),
+            ...(tcp6 === null ? [] : parseProcNetTcpRows(String(tcp6), 'ipv6')),
         ];
         const pids = boundary.listenerOwnerPids ?? procEntries
             .map(parseNumericPid)
@@ -272,7 +305,7 @@ export async function readLinuxLocalServiceListeners(boundary: LinuxProcfsBounda
             now,
         });
         const listeners = attachListenerPids(rows, owners.inodeToPid, !owners.deadlineExceeded
-            && String(tcp4).includes('local_address') && String(tcp6).includes('local_address'));
+            && String(tcp4).includes('local_address') && (tcp6 === null || String(tcp6).includes('local_address')));
 
         const diagnostics: LocalServiceInventoryDiagnostic[] = owners.deadlineExceeded
             ? [{

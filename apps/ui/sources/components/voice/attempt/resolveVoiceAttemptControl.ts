@@ -105,6 +105,7 @@ export function resolveVoiceAttemptControl(input: Readonly<{
     canStop: boolean;
     muted: boolean;
     canCommitInput?: boolean;
+    canMuteWhileConnecting?: boolean;
     /** The capture ends the turn on silence, so nothing is waiting on Send. */
     inputEndsOnSilence?: boolean;
     inputToComposer?: boolean;
@@ -171,7 +172,7 @@ export function resolveVoiceAttemptControl(input: Readonly<{
         // Muting is available for a connected attempt even while a half-duplex provider has
         // temporarily closed capture; the preference still governs the next capture window.
         canMute:
-            input.status === 'connected'
+            (input.status === 'connected' || input.canMuteWhileConnecting === true)
             && input.surfaceState !== 'ending'
             && canStop
             && typeof input.sessionId === 'string'

@@ -15,6 +15,7 @@ import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/
 import { readOwnAccountXWingPublicKey } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
 import { prepareCliPrivateLabels } from '../../../../apps/cli/src/api/privateLabels';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
 
 describe('Team setup F: viewer-scoped resource demand', () => {
@@ -24,12 +25,17 @@ describe('Team setup F: viewer-scoped resource demand', () => {
   let teamId: string;
   let sourceId: string;
 
+  const runningSessionIds: string[] = [];
+  const startControlSession = async () => {
+    runningSessionIds.push((await fixture.assertKnownGoodSessionControl(owner, machine)).sessionId);
+  };
+
   beforeAll(async () => {
     fixture = await startTeamSetupFFixture({ testDir: await mkdtemp(join(tmpdir(), 'team-setup-f-resources-')),
       dbProvider: process.env.HAPPIER_E2E_DB_PROVIDER === 'sqlite' ? 'sqlite' : 'postgres', observeActionRequests: true });
     owner = await fixture.createAccount('resources-owner');
     machine = await fixture.enrollDaemon(owner);
-    await fixture.assertKnownGoodSessionControl(owner, machine);
+    await startControlSession();
     expect((await fixture.claimHomeOwner(owner)).result.status).toBe('claimed');
     const createTeam = async (name: string) => {
       const created = await owner.executeReviewed('teams.create', { v: 1, name, requestKey: randomUUID(),
@@ -64,7 +70,7 @@ describe('Team setup F: viewer-scoped resource demand', () => {
         expect(defaults).toMatchObject({ ok: true, result: { ok: true } });
       }
     }
-  });
+  }, 0);
   afterAll(async () => { await fixture?.stop(); });
 
   async function useSelectedSource(scope: 'source' | 'project') {
@@ -85,15 +91,18 @@ describe('Team setup F: viewer-scoped resource demand', () => {
     const result = SessionSpawnNewActionResultV1Schema.parse(launched.result);
     expect(result.type).toBe('success');
     if (result.type !== 'success') throw new Error(`Resource use failed (${result.type === 'error' ? result.code : result.outcome})`);
-    expect(await owner.readSessionMetadata(result.sessionId)).toMatchObject({
+    runningSessionIds.push(result.sessionId);
+    expect(await fetchSessionV2(fixture.server.baseUrl, owner.credentials.token, result.sessionId)).toMatchObject({
       primaryTeamId: teamId,
+    });
+    expect(await owner.readSessionMetadata(result.sessionId)).toMatchObject({
       permissionMode: 'read-only',
       modelSelectionIntentV2: { v: 2, ref: { source: 'native', modelId: 'f-resource-source-model' } },
     });
   }
 
   it('TS.F.summaryDemand counts without opening resources, then starts a Session with only the selected Source', async () => {
-    await fixture.assertKnownGoodSessionControl(owner, machine);
+    await startControlSession();
     fixture.takeRequestObservations();
     const summary = await owner.execute('teams.sharedResources.summary' as ActionId, { v: 1, teamId });
     if (!summary.ok) throw new Error(`Summary unavailable (${summary.errorCode})`);
@@ -101,7 +110,9 @@ describe('Team setup F: viewer-scoped resource demand', () => {
     expect(summary.result).toMatchObject({ teamId, kinds: expect.arrayContaining([
       { kind: 'projectSources', status: 'available', count: 1 },
     ]) });
-    const observations = fixture.takeRequestObservations();
+    // Sessions this file started keep running and report for themselves; this read must open nothing else.
+    const observations = fixture.takeRequestObservations()
+      .filter(row => !runningSessionIds.some(id => row.path.includes(`/sessions/${id}`)));
     const summaryPath = getActionSpec('teams.sharedResources.summary' as ActionId).serverTransport?.path;
     expect(observations.filter(row => row.path === summaryPath)).toHaveLength(1);
     expect(observations.filter(row => /\/(?:artifacts|machines|sessions|projects\/sources)(?:\/|$)/.test(row.path))).toEqual([]);
@@ -109,7 +120,7 @@ describe('Team setup F: viewer-scoped resource demand', () => {
   });
 
   it('TS.F.kindPaging uses the existing Source list Action and includes Team ownership without a self-grant', async () => {
-    await fixture.assertKnownGoodSessionControl(owner, machine);
+    await startControlSession();
     const listed = await owner.execute('projects.sources.list', { serverId: fixture.serverId,
       sharedWithTeamId: teamId, limit: 1 });
     if (!listed.ok) throw new Error(`Source page unavailable (${listed.errorCode})`);
@@ -123,7 +134,7 @@ describe('Team setup F: viewer-scoped resource demand', () => {
   });
 
   it('TS.F.kindPaging uses actual Group membership for admins and withdraws access on the next read', async () => {
-    await fixture.assertKnownGoodSessionControl(owner, machine);
+    await startControlSession();
     const viewer = await fixture.createAccount('resources-admin');
     const personal = await viewer.executeReviewed('projects.sources.create', { serverId: fixture.serverId,
       name: 'Viewer identity Source', requestKey: randomUUID() });
@@ -184,7 +195,8 @@ describe('Team setup F: viewer-scoped resource demand', () => {
         expect(detail.ok).toBe(true);
         expect(ProjectSourcesReadOutputV1Schema.parse(detail.result)).toMatchObject({ ok: true, source: { id: source.source.id } });
       } else {
-        expect(detail).toMatchObject({ ok: false, errorCode: 'source_unavailable' });
+        if (!detail.ok) throw new Error(`Source read action refused (${detail.errorCode})`);
+        expect(ProjectSourcesReadOutputV1Schema.parse(detail.result)).toMatchObject({ ok: false, error: 'source_unavailable' });
       }
       const list = await viewer.execute('projects.sources.list', { serverId: fixture.serverId, sharedWithTeamId: teamId });
       if (!list.ok) throw new Error(`Viewer Source list refused (${list.errorCode})`);

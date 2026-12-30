@@ -1,8 +1,11 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { AgentSessionRuntimeEventV1Schema, deriveAccountMachineKeyFromRecoverySecret, renderSessionInputContextPromptV1, type AgentSessionRuntimeEvent } from '@happier-dev/protocol';
+import { withSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
+import { resolveModelSelectionIntentFromSessionMetadata } from '@happier-dev/agents/session/state/metadataReaders';
+import { createModelIntentMetadataCasCandidate } from '@happier-dev/agents/session/state/metadataWriters';
 import { decodeBase64 } from 'privacy-kit';
 import Fastify from 'fastify';
 import axios from 'axios';
@@ -39,10 +42,13 @@ import { createNativeAgentSessionOperations } from '../../../../../cli/src/agent
 import { createPluginSessionMediaHostAdapter } from '../../../../../cli/src/agent/runtime/registry/engineRegistry/nativeAgentSessionMedia';
 import { bindSessionProviderInputOutcome, createSessionProviderInputOutcomeNormalizer, createSessionProviderInputOutcomeBinding } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { ApiSessionClient } from '../../../../../cli/src/api/session/sessionClient';
+import { createSessionModelTransitionCoordinator } from '../../../../../cli/src/providers/sessions/sessionModelTransitionCoordinator';
 import { createSessionSocketTransport } from '../../../../../cli/src/api/session/connection/createSessionSocketTransport';
 import { createInitialHostRuntimeActivityMutation } from '../../../../../cli/src/agent/runtime/session/activity/createHostRuntimeActivityProjection';
 import { createTestMetadata } from '../../../../../cli/src/testkit/backends/sessionMetadata';
 import { encodeBase64, encrypt } from '../../../../../cli/src/api/encryption';
+import { buildImmutableSessionInputEqualityEnvelopeV1 } from '../../../../../cli/src/session/services/sessionInputEqualityEnvelope';
+import { deriveSessionInputEqualityTagV1 } from '../../../../../cli/src/session/transport/encryption/sessionEncryptionContext';
 import type { AgentSessionRuntimeContext, AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { writeAcpTestAgentScript } from '../../../../../cli/src/agent/acp/testkit/subprocessHarness';
 import { waitForCondition } from '../../../../../cli/src/testkit/async/waitFor';
@@ -57,8 +63,10 @@ import { combinePermissionModeQueuedPrompts, isNextTurnContextQueuedPrompt, appe
 import { buildTrustedHostSessionInputAdmissionV1, SessionInputRequestV1Schema, withSessionInputRequestV1,
     SESSION_MESSAGE_PROVENANCE_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionFollowInputV1Schema, deriveSessionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { sourceKeyForSessionFollowSourceV1 } from '@/app/session/follow/sessionFollowSourceIdentity';
+import { setSessionManager } from '@/app/session/follow/sessionManagerService';
 import { createSessionFollowContextReconciler } from '../../../../../cli/src/agent/runtime/session/follow/sessionFollowContextReconciler';
 import { createSessionFollowSourceHydrator } from '../../../../../cli/src/agent/runtime/session/follow/sessionFollowSourceHydrator';
 import { createResourceDataKey } from '../../../../../cli/src/api/encryption/resourceDataKey';
@@ -87,9 +95,15 @@ describe('consumed ACP input → host turn → Pending', () => {
     let app: AppFastify;
     let origin: string;
     let stopSocket: () => Promise<void>;
+    let unreadableMuteSessionId: string | undefined;
     const clients = new Set<ApiSessionClient>();
     const startHome = async (port = 0) => {
         app = Fastify().withTypeProvider<ZodTypeProvider>();
+        app.addHook('onRequest', async (request, reply) => {
+            if (request.method === 'GET' && request.url === `/v2/sessions/${unreadableMuteSessionId}/delivery-mutes`) {
+                await reply.code(503).send({ error: 'mute_state_unavailable' });
+            }
+        });
         enableSchemaValidation(app);
         enableErrorHandlers(app);
         enableAuthentication(app);
@@ -116,6 +130,7 @@ describe('consumed ACP input → host turn → Pending', () => {
     afterEach(async () => {
         await Promise.all([...clients].map(client => client.close()));
         clients.clear();
+        unreadableMuteSessionId = undefined;
         vi.unstubAllEnvs();
     });
 
@@ -201,7 +216,7 @@ describe('consumed ACP input → host turn → Pending', () => {
             expect(runner.socket.id).not.toBe(originalSocketId);
             if (lifecycle === 'overlapping sockets') {
                 expect(original.socket.connected).toBe(true);
-                const homeLog = vi.spyOn(homeLogger, 'info');
+                const homeLog = vi.spyOn(homeLogger, 'warn');
                 try {
                     expect(await claim(original)).toEqual({ ok: false, error: 'forbidden' });
                     expect(homeLog).toHaveBeenCalledWith(expect.objectContaining({
@@ -242,12 +257,22 @@ describe('consumed ACP input → host turn → Pending', () => {
         }, 35_000,
     );
 
-    it.each(['held message', 'continuation', 'account switched'] as const)('waits for a usage limit at the Home and goes on once when the wait ends (%s)', async kind => {
+    it.each([
+        { agentId: 'claude', kind: 'held message' },
+        { agentId: 'claude', kind: 'continuation' },
+        { agentId: 'claude', kind: 'account switched' },
+        { agentId: 'claude', kind: 'ordered recovery' },
+        { agentId: 'codex', kind: 'ordered recovery' },
+        { agentId: 'codex', kind: 'ordinary steering' },
+    ] as const)('$agentId handles Pending input at the Home ($kind)', async ({ agentId, kind }) => {
+        const orderedRecovery = kind === 'ordered recovery';
+        const ordinarySteering = kind === 'ordinary steering';
+        const steeringCase = orderedRecovery || ordinarySteering;
         harness.resetEnv();
         vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'optional');
         await runWithServerHttpBaseUrl(origin, async () => {
             const machineId = randomUUID();
-            const metadata = createTestMetadata({ path: harness.baseDir, flavor: 'claude', machineId });
+            const metadata = createTestMetadata({ path: harness.baseDir, flavor: agentId, machineId });
             const projected = createSessionOwnerMetadataV1({ metadata });
             if (!projected.ok) throw new Error('Expected owner Session metadata');
             const ownerMetadataEnvelope = createPlainSessionOwnerMetadataEnvelopeV1(projected.ownerMetadata);
@@ -281,63 +306,105 @@ describe('consumed ACP input → host turn → Pending', () => {
             clients.add(client);
             const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(
                 mode => JSON.stringify(mode), { batcher: combinePermissionModeQueuedPrompts });
-            registerPermissionModeMessageQueueBinding({ session: client, queue,
-                getCurrentPermissionMode: () => 'default', setCurrentPermissionMode() {} });
+            const claim = vi.spyOn(client, 'materializeNextPendingMessageSafely');
+            const consumer = createSessionProviderInputConsumer({ messageQueue: queue,
+                session: createSessionProviderInputConsumerSessionAdapter(client), pendingQueueDeliveryTiming: 'after_foreground_ready' });
+            const acceptance = createSessionProviderInputOutcomeBinding({ getTarget: () => client });
             expect(await client.claimCurrentSessionPublisherAuthorityForStartup()).toMatchObject({ status: 'claimed' });
             await client.updateRuntimeActivityProjection({ runtimeActivityState: 'idle', runtimeActivityActiveCount: 0 });
 
-            // The Agent's turn ends on its limit; the runner's own Auto Wait saves the wait.
-            const failedTurn = { v: 1 as const, sessionId: session.id, turnId: randomUUID(), agentId: 'claude' };
+            const readWait = () => db.sessionUsageLimitWait.findUnique({ where: { sessionId: session.id }, select: { armed: true } });
             const occurredAt = Date.now();
             const resetAtMs = occurredAt + (kind === 'account switched' ? 3_600_000 : 4_000);
-            await client.enqueueSessionTurnMutation({ ...failedTurn, action: 'begin', mutationId: randomUUID(), observedAt: occurredAt - 1,
-                transcriptAnchors: { startUserMessageSeq: 1 } });
-            await client.enqueueSessionTurnMutation({ ...failedTurn, action: 'fail', mutationId: randomUUID(), observedAt: occurredAt,
-                issue: { v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit', code: 'usage_limit', occurredAt, agentId: 'claude',
-                    usageLimit: { v: 1, resetAtMs, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait' } } });
-            const readWait = () => db.sessionUsageLimitWait.findUnique({ where: { sessionId: session.id }, select: { armed: true } });
-            await waitForCondition(async () => (await readWait())?.armed === true, { timeoutMs: 3_000, intervalMs: 10, label: 'wait saved at the Home' });
+            if (!ordinarySteering) {
+                // The Agent's turn ends on its limit; the runner's own Auto Wait saves the wait.
+                const failedTurn = { v: 1 as const, sessionId: session.id, turnId: randomUUID(), agentId };
+                await client.enqueueSessionTurnMutation({ ...failedTurn, action: 'begin', mutationId: randomUUID(), observedAt: occurredAt - 1,
+                    transcriptAnchors: { startUserMessageSeq: 1 } });
+                await client.enqueueSessionTurnMutation({ ...failedTurn, action: 'fail', mutationId: randomUUID(), observedAt: occurredAt,
+                    issue: { v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit', code: 'usage_limit', occurredAt, agentId,
+                        usageLimit: { v: 1, resetAtMs, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait' } } });
+                await waitForCondition(async () => (await readWait())?.armed === true, { timeoutMs: 3_000, intervalMs: 10, label: 'wait saved at the Home' });
+            }
 
-            const localId = randomUUID();
-            if (kind !== 'continuation') expect((await axios.post(origin + '/v2/sessions/' + session.id + '/pending', {
-                localId, messageRole: 'user', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Sent while waiting' } } },
-                requestedAction: { v: 1, kind: 'steer_if_active' },
-            }, { headers: { Authorization: 'Bearer ' + token } })).data).toMatchObject({ didWrite: true });
+            const enqueue = async (label: string, action: 'enqueue' | 'steer_if_active' | 'steer_now', authorToken = token) => {
+                const localId = label + '-' + randomUUID();
+                expect((await axios.post(origin + '/v2/sessions/' + session.id + '/pending', {
+                    localId, messageRole: 'user', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: label } } },
+                    requestedAction: { v: 1, kind: action },
+                }, { headers: { Authorization: 'Bearer ' + authorToken } })).data).toMatchObject({ didWrite: true });
+                return localId;
+            };
+            const held: string[] = [];
+            if (orderedRecovery) {
+                const editor = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+                await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id, createdByAccountId: owner.id,
+                    accountId: editor.id, accessLevel: 'edit', canApprovePermissions: false } });
+                const editorToken = await auth.createToken(editor.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+                held.push(await enqueue('First held', 'enqueue'), await enqueue('Second held', 'enqueue', editorToken),
+                    await enqueue('Third held', 'enqueue'));
+            } else if (kind === 'held message' || kind === 'account switched' || ordinarySteering) {
+                held.push(await enqueue('First input', 'steer_if_active'));
+            }
 
-            const received: { atMs: number; armed: boolean | undefined; localIds: readonly string[] }[] = [];
+            const received: { atMs: number; kind: 'newTurn' | 'steer'; localIds: readonly string[] }[] = [];
+            const turns = orderedRecovery ? 6 : ordinarySteering ? 4 : kind === 'held message' ? 2 : 1;
+            let finishAnswer: (() => void) | undefined;
             const stop = new AbortController();
+            const publications = steeringCase ? createNativeAgentSessionPublications({ agentId, session: client, signal: stop.signal,
+                isCurrent: () => !stop.signal.aborted, supportsInFlightSteer: true }) : undefined;
             let emitNative: ((event: AgentSessionRuntimeEvent) => void) | undefined;
             let sequence = 0;
             const runtime = createNativeAgentSessionOperations({
+                ...(steeringCase ? { inFlightSteerSupported: true } : {}),
                 send: async request => {
-                    if (request.delivery.kind !== 'newTurn') throw new Error('Expected a new turn');
-                    received.push({ atMs: Date.now(), armed: (await readWait())?.armed, localIds: request.inputIds });
+                    const { delivery } = request;
+                    if (delivery.kind !== 'newTurn' && delivery.kind !== 'steer') throw new Error('Expected foreground input');
+                    received.push({ atMs: Date.now(), kind: delivery.kind, localIds: request.inputIds });
                     const envelope = () => ({ sessionId: session.id, sequence: ++sequence, emittedAtMs: Date.now() });
-                    emitNative?.({ ...envelope(), kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery });
-                    emitNative?.({ ...envelope(), kind: 'turn-start', turnId: request.delivery.turnId, startedBy: 'host' });
-                    emitNative?.({ ...envelope(), kind: 'turn-complete', turnId: request.delivery.turnId });
+                    emitNative?.({ ...envelope(), kind: 'input-accepted', inputIds: request.inputIds, delivery });
+                    if (delivery.kind === 'newTurn') {
+                        emitNative?.({ ...envelope(), kind: 'turn-start', turnId: delivery.turnId, startedBy: 'host' });
+                        const complete = () => emitNative?.({ ...envelope(), kind: 'turn-complete', turnId: delivery.turnId });
+                        if (steeringCase && request.inputIds.includes(held[0]!)) finishAnswer = complete;
+                        else complete();
+                    }
                     return { status: 'admitted' };
                 },
                 watch: handler => { emitNative = handler; return { dispose() { emitNative = undefined; } }; },
                 dispose: async () => {},
             }, session.id, undefined, undefined, undefined, undefined, undefined, {
                 context: { signal: stop.signal } as AgentSessionRuntimeContext,
-                cwd: harness.baseDir, connectedAccounts: [], capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
+                cwd: harness.baseDir, connectedAccounts: [], capabilities: { open: ['create'], delivery: steeringCase ? ['newTurn', 'steer'] : ['newTurn'], cancel: false },
                 cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
-            });
-            const turn = createSessionTurnLifecycle({ agentId: 'claude', onAcceptedTurnLifecycle: async () => {}, session: client });
+            }, publications);
+            const turn = createSessionTurnLifecycle({ agentId, onAcceptedTurnLifecycle: async () => {}, session: client });
             const unsubscribe = runtime.subscribeRuntimeEvents(event => turn.observeRuntimeEvent(AgentSessionRuntimeEventV1Schema.parse(event)));
-            const acceptance = createSessionProviderInputOutcomeBinding({ getTarget: () => client });
+            registerPermissionModeMessageQueueBinding({ session: client, queue,
+                getCurrentPermissionMode: () => 'default', setCurrentPermissionMode() {},
+                ...(steeringCase ? { inFlightSteer: {
+                    readActivePermissionMode: () => 'default',
+                    isTurnInFlight: () => runtime.isTurnInFlight?.() === true,
+                    supportsInFlightSteer: () => runtime.supportsInFlightSteer?.() === true,
+                    canSteerPrompt: message => runtime.canSteerPrompt?.(message) === true,
+                    isProviderInputAdmitted: () => consumer.readProviderInputAdmission().kind === 'admitted',
+                    runProviderInputDispatch: consumer.runProviderInputDispatch,
+                    registerProviderAcceptedEffect: acceptance.registerProviderAcceptedEffect,
+                    steerText: async (text, options) => {
+                        client.markPendingProviderInputDispatched([...(options?.localIds ?? [])]);
+                        await runtime.steerInFlightTurn(text, options);
+                    },
+                } } : {}),
+            });
             const unbind = bindSessionProviderInputOutcome({ runtime, observe: acceptance.observeProviderInputOutcome,
                 wakePendingMaterialization: () => client.wakePendingMaterialization() });
             const loop = runPermissionModePromptLoop({
-                providerName: 'Fixture', agentMessageType: 'claude', explicitPermissionMode: undefined,
-                session: client, runtime, messageQueue: queue, inputConsumer: createSessionProviderInputConsumer({ messageQueue: queue,
-                    session: createSessionProviderInputConsumerSessionAdapter(client), pendingQueueDeliveryTiming: 'after_foreground_ready' }),
+                providerName: 'Fixture', agentMessageType: agentId, explicitPermissionMode: undefined,
+                session: client, runtime, messageQueue: queue, inputConsumer: consumer,
                 permissionHandler: { setPermissionMode() {}, reset() {} },
                 createOverrideSynchronizer: () => ({ syncFromMetadata() {}, async flushPendingAfterStart() {} }),
                 messageBuffer: new MessageBuffer(), shouldExit: () => stop.signal.aborted, getAbortSignal: () => stop.signal,
-                keepAlive() {}, setThinking() {}, sendReady: () => { if (received.length > 0) stop.abort(); },
+                keepAlive() {}, setThinking() {}, sendReady: () => { if (received.length >= turns) stop.abort(); },
                 currentPermissionModeUpdatedAt: 0, setCurrentPermissionMode() {}, setCurrentPermissionModeUpdatedAt() {},
                 formatPromptErrorMessage: String, registerProviderAcceptedEffect: acceptance.registerProviderAcceptedEffect,
             });
@@ -350,24 +417,73 @@ describe('consumed ACP input → host turn → Pending', () => {
                         normalizedBindings: { v: 2, bindingsByServiceId: { 'happier.agent.claude/claude-subscription': {
                             source: 'connected', selection: 'profile', profileId: 'other' } } } });
                 }
-                await waitForCondition(() => Promise.resolve(received.length > 0),
+                let later: string[] = [];
+                if (steeringCase) {
+                    await waitForCondition(() => Promise.resolve(finishAnswer !== undefined),
+                        { timeoutMs: 15_000, intervalMs: 20, label: 'the first answer has started' });
+                    await waitForCondition(() => Promise.resolve(runtime.canSteerPrompt?.() === true
+                        && client.getAgentStateSnapshot()?.capabilities?.inFlightSteerAvailable === true),
+                        { timeoutMs: 5_000, intervalMs: 10, label: 'native turn accepts steer input' });
+                    if (orderedRecovery) {
+                        await waitForCondition(async () => (await db.sessionPendingMessage.count({
+                            where: { sessionId: session.id, localId: held[0], deliveryState: 'delivering' },
+                        })) === 0, { timeoutMs: 5_000, intervalMs: 10, label: 'the first held input has settled while its answer remains active' });
+                        const fourth = await enqueue('Typed during the first held answer', 'steer_if_active');
+                        await consumer.drainPending({ reason: 'active-turn' });
+                        expect(await db.sessionPendingMessage.findFirst({
+                            where: { sessionId: session.id, localId: fourth },
+                            select: { deliveryState: true, providerAction: true },
+                        })).toEqual({ deliveryState: null, providerAction: null });
+                        const chosen = await enqueue('Chosen to steer now', 'steer_now');
+                        later = [chosen, fourth];
+                        await waitForCondition(() => Promise.resolve(received.some(input => input.localIds.includes(chosen))),
+                            { timeoutMs: 5_000, intervalMs: 10, label: 'explicit steer arrives while the first answer is active' });
+                    } else {
+                        for (const label of ['First steer', 'Second steer', 'Third steer']) {
+                            later.push(await enqueue(label, 'steer_if_active'));
+                        }
+                        await waitForCondition(() => Promise.resolve(received.length === turns),
+                            { timeoutMs: 5_000, intervalMs: 10, label: 'all ordinary inputs steer one active answer' });
+                    }
+                    finishAnswer!();
+                }
+                await waitForCondition(() => Promise.resolve(received.length >= turns),
                     { timeoutMs: 15_000, intervalMs: 20, label: 'the Agent receives input after the reset' });
                 await loop;
                 await client.flush();
                 await turn.drainAcceptedLifecycle();
-                expect(received).toHaveLength(1);
-                if (kind !== 'account switched') expect(received[0]!.atMs).toBeGreaterThanOrEqual(resetAtMs);
-                if (kind !== 'continuation') expect(received[0]!.localIds).toEqual([localId]);
-                else expect(received[0]!.localIds).not.toContain(localId);
-                await waitForCondition(async () => (await readWait())?.armed === false, { timeoutMs: 3_000, intervalMs: 10, label: 'wait ended' });
+                expect(received).toHaveLength(turns);
+                if (!ordinarySteering && kind !== 'account switched') expect(received[0]!.atMs).toBeGreaterThanOrEqual(resetAtMs);
+                if (orderedRecovery) {
+                    const [chosen, fourth] = later;
+                    expect(received.map(input => [input.kind, ...input.localIds])).toEqual([
+                        ['newTurn', expect.stringMatching(/^connected-service-continuation:/)],
+                        ['newTurn', held[0]], ['steer', chosen], ['newTurn', held[1]], ['newTurn', held[2]], ['newTurn', fourth],
+                    ]);
+                    const replies = await Promise.all(claim.mock.results.map(result => result.value));
+                    expect(replies).toContainEqual(expect.objectContaining({ type: 'materialized', localId: fourth }));
+                } else if (ordinarySteering) {
+                    expect(received.map(input => [input.kind, ...input.localIds])).toEqual([
+                        ['newTurn', held[0]], ...later.map(localId => ['steer', localId]),
+                    ]);
+                } else if (held.length > 0) {
+                    expect(received.at(-1)!.localIds).toEqual(held);
+                }
+                if (!ordinarySteering && kind !== 'account switched') expect(received[0]!.localIds).toEqual([
+                    expect.stringMatching(/^connected-service-continuation:/),
+                ]);
+                if (!ordinarySteering) await waitForCondition(async () => (await readWait())?.armed === false,
+                    { timeoutMs: 3_000, intervalMs: 10, label: 'wait ended' });
                 expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id } })).toBe(0);
-                expect(await db.sessionMessage.count({ where: { sessionId: session.id, messageRole: 'user' } })).toBe(2);
+                expect(await db.sessionMessage.count({ where: { sessionId: session.id, messageRole: 'user' } })).toBe(turns + 1);
             } finally {
+                finishAnswer?.();
                 stop.abort();
                 await loop.catch(() => undefined);
                 unsubscribe();
                 unbind();
                 await runtime.resetOrDisposeRuntime();
+                publications?.dispose();
             }
         });
     }, 40_000);
@@ -496,13 +612,15 @@ describe('consumed ACP input → host turn → Pending', () => {
             expect(onPromptFailure).toHaveBeenCalledWith(expect.objectContaining({
                 code: 'composer_attachment_resolution_unavailable', retryable: false,
             }), expect.objectContaining({ preparingPrompt: true }));
-            const receipt = await axios.get<{ pending: { localId: string; status: string; discardedReason: string | null }[] }>(
+            const receipt = await axios.get<{ pending: { localId: string; status: string; deliveryStatus: unknown }[] }>(
                 origin + '/v2/sessions/' + session.id + '/pending?includeDiscarded=true',
                 { headers: { Authorization: 'Bearer ' + token } },
             );
             const refused = receipt.data.pending.find(row => row.localId === localId);
-            expect({ status: refused?.status, discardedReason: refused?.discardedReason })
-                .toEqual({ status: 'discarded', discardedReason: 'attachment_unavailable' });
+            expect(refused).toMatchObject({ status: 'queued',
+                deliveryStatus: { status: 'blocked', reason: 'provider_rejected_before_acceptance',
+                    runtimeIssueV1: { failureCause: { code: 'composer_attachment_resolution_unavailable', retryable: false } } },
+            });
             const next = await consumer.waitForNextInput({ abortSignal: AbortSignal.timeout(5_000) });
             expect(next?.message).toMatchObject({ localId: nextId, text: 'Next ordinary input' });
             return;
@@ -530,7 +648,7 @@ describe('consumed ACP input → host turn → Pending', () => {
                         code: 'session_team_credential_binding_rejected', occurredAt: Date.now(),
                         failureCause: { phase: 'turn_start', failureReason: 'permission_denied',
                             providerErrorCode: 'team_access_removed', retryable: false } },
-                })).toMatchObject({ pendingQueueState: { pendingBlockedCount: 1 } });
+                })).toMatchObject({ pendingQueueState: { pendingCount: 0, pendingBlockedCount: 0 } });
                 expect.soft(await result).toMatchObject({ ok: true, result: { kind: 'failed' } });
             } finally { reads.mockRestore(); }
         });
@@ -592,6 +710,8 @@ describe('consumed ACP input → host turn → Pending', () => {
             return turnId;
         };
         const freshTurn = await acceptAndComplete(freshId);
+        expect(await db.session.findUniqueOrThrow({ where: { id: session.id }, select: { pendingCount: true, pendingBlockedCount: true } }))
+            .toEqual({ pendingCount: 0, pendingBlockedCount: 0 });
         expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId } } }))
             .toMatchObject({ deliveryState: 'blocked', deliveryBlockedReason: 'team_access_removed' });
         const replacementInput = consumer.waitForNextInput({ abortSignal: AbortSignal.timeout(5_000) });
@@ -614,7 +734,12 @@ describe('consumed ACP input → host turn → Pending', () => {
         expect(await acceptAndComplete(resend.data.newLocalId)).not.toBe(freshTurn);
     });
 
-    it.each(['retained', 'reconnect', 'reconnect-after-dispatch', 'successor', 'ordinary-head', 'person-hold', 'omitted', 'file-review', 'busy-wake'] as const)(
+    it.each(['retained', 'reconnect', 'reconnect-after-dispatch', 'successor', 'ordinary-head', 'person-hold', 'omitted', 'file-review', 'busy-wake',
+        'waiting report', 'two workers', 'people around the rows', 'report after finish', 'report before finish', 'report before failure', 'report before another worker', 'person after report', 'lost claim', 'old computer',
+        'quiet before a person', 'muted starter', 'muted dormant starter', 'unmuted between reports',
+        'muted starter old host', 'muted observer', 'muted colleague manager', 'observer muted before claim',
+        'starter muted before claim', 'manager reattached before unmuted claim', 'muted report before a person',
+        'unreadable mute list', 'failed effect question'] as const)(
         'carries retained originals into the next Pending input (%s)', async scenario => {
         harness.resetEnv({ HAPPIER_FEATURE_SESSIONS__ENABLED: 'true', HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED: 'true' });
         await getOrCreateServerIdentityId();
@@ -666,7 +791,18 @@ describe('consumed ACP input → host turn → Pending', () => {
         expect(await client.claimCurrentSessionPublisherAuthorityForStartup()).toMatchObject({ status: 'claimed' });
         const sourceResource = await createResourceDataKey({ suite: 'legacy', purpose: 'session', credentials, mode: 'e2ee' });
         if (sourceResource.mode !== 'e2ee') throw new Error('Expected fixture E2EE source');
-        const source = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), seq: scenario === 'busy-wake' ? 2 : 1,
+        const mutedStarter = scenario === 'muted starter' || scenario === 'muted dormant starter'
+            || scenario === 'muted starter old host' || scenario === 'unmuted between reports' || scenario === 'starter muted before claim' || scenario === 'muted report before a person';
+        const observer = scenario === 'muted observer' || scenario === 'observer muted before claim';
+        const colleagueManager = scenario === 'muted colleague manager';
+        const reportFirst = scenario === 'report before finish' || scenario === 'report before failure'
+            || scenario === 'report before another worker' || scenario === 'person after report';
+        const muteSource = async () => {
+            await db.session.update({ where: { id: session.id }, data: {
+                deliveryMutes: JSON.stringify([{ kind: 'source', source: { kind: 'session', sessionId: source.id } }]),
+            } });
+        };
+        const source = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), seq: scenario === 'busy-wake' || mutedStarter ? 2 : 1,
             metadata: encodeBase64(encrypt(sourceResource.dataKey, 'dataKey', metadata)) } });
         expect(await inTx(tx => writeSessionDataKeyEnvelopeInTx(tx, { sessionId: source.id,
             recipientAccountId: owner.id, encryptedDataKey: decodeBase64(sourceResource.dataEncryptionKey),
@@ -688,28 +824,366 @@ describe('consumed ACP input → host turn → Pending', () => {
             content: { t: 'encrypted', c: encodeBase64(encrypt(sourceResource.dataKey, 'dataKey', {
                 role: 'agent', content: { type: 'codex', data: { type: 'message', message: 'Worker original result' } },
             })) } } });
+        if (mutedStarter && scenario !== 'starter muted before claim' || scenario === 'muted observer' || colleagueManager) {
+            await muteSource();
+        }
         const edge = await db.sessionFollowEdge.create({ data: { destinationSessionId: session.id, sourceSessionId: source.id,
             sourceKey: sourceKeyForSessionFollowSourceV1({ kind: 'session', sessionId: source.id }),
-            relation: 'manager', managerSourceSessionId: source.id,
+            ...(observer ? { relation: 'follower' } : { relation: 'manager', managerSourceSessionId: source.id }),
+            setByAnotherPerson: colleagueManager,
             // A worker's finish wakes its lead from "important" up; only "quiet" leaves it for the next turn.
-            policyJson: JSON.stringify({ preset: scenario === 'busy-wake' ? 'everything' : finishedSourceTurn ? 'quiet' : 'important' }) } });
+            policyJson: JSON.stringify({ preset: scenario === 'busy-wake' || scenario === 'people around the rows'
+                ? 'everything' : finishedSourceTurn ? 'quiet' : 'important' }) } });
         const delivery = SessionFollowInputV1Schema.parse(finishedSourceTurn
             ? { v: 1, delivery: 'next_turn', event: { kind: 'finished' },
                 original: { sourceSessionId: source.id, sourceTurn: finishedSourceTurn } }
             : { v: 1, delivery: scenario === 'busy-wake' ? 'wake' : 'next_turn', event: { kind: 'update_posted' },
                 original: { sourceSessionId: source.id, sourceMessage } });
         const host = buildTrustedHostSessionInputAdmissionV1('agent');
-        async function enqueueFollow(original: typeof delivery): Promise<string> {
+        async function submitFollow(original: typeof delivery, reason = edge) {
             const localId = deriveSessionFollowInputLocalIdV1({ destinationSessionId: session.id, original: original.original });
             const request = SessionInputRequestV1Schema.parse({ ...host.request, followDeliveryV1: original });
-            expect(await enqueuePendingMessageByAuthenticatedMachine({ accountId: owner.id, sourceMachineId: machine.id,
-                targetMachineId: machine.id, sessionId: session.id, localId, requestedAction: { v: 1, kind: 'enqueue' },
-                followDeliveryV1: original, followRelations: [{ relation: 'manager', attachedAt: edge.attachedAt.getTime() }],
-                content: { t: 'encrypted', c: encodeBase64(encrypt(sessionKey, encryptionVariant, {
-                    role: 'user', content: { type: 'text', text: '' },
-                    meta: withSessionInputRequestV1({ [SESSION_MESSAGE_PROVENANCE_META_KEY]: host.provenance }, request),
-                })) } })).toMatchObject({ status: 'accepted', localId });
+            const requestedAction = { v: 1, kind: 'enqueue' } as const;
+            const record = {
+                role: 'user', content: { type: 'text', text: '' },
+                meta: withSessionInputRequestV1({ [SESSION_MESSAGE_PROVENANCE_META_KEY]: host.provenance }, request),
+            };
+            const result = await enqueuePendingMessageByAuthenticatedMachine({ accountId: owner.id, sourceMachineId: machine.id,
+                targetMachineId: machine.id, sessionId: session.id, localId, requestedAction,
+                ...(scenario === 'muted dormant starter' && original.delivery === 'wake' ? { resumeWhenAvailable: true } : {}),
+                followDeliveryV1: original, followRelations: reason.relation === 'manager'
+                    ? [{ relation: 'manager', attachedAt: reason.attachedAt.getTime() }] : [{ relation: 'follower' }],
+                requestEqualityEvidenceV1: {
+                    kind: 'e2eeTag',
+                    tag: deriveSessionInputEqualityTagV1({
+                        ctx: { encryptionKey: sessionKey, encryptionVariant },
+                        sessionId: session.id,
+                        requestEnvelope: buildImmutableSessionInputEqualityEnvelopeV1({ localId, record }),
+                        requestedAction,
+                    }),
+                },
+                content: { t: 'encrypted', c: encodeBase64(encrypt(sessionKey, encryptionVariant, record)) } });
+            return { localId, result };
+        }
+        async function enqueueFollow(original: typeof delivery, reason = edge): Promise<string> {
+            const { localId, result } = await submitFollow(original, reason);
+            expect(result).toMatchObject({ status: 'accepted', localId });
             return localId;
+        }
+        if (scenario === 'waiting report' || scenario === 'two workers' || scenario === 'people around the rows'
+            || scenario === 'report after finish' || reportFirst || scenario === 'lost claim' || scenario === 'old computer'
+            || scenario === 'quiet before a person' || scenario === 'manager reattached before unmuted claim'
+            || scenario === 'unreadable mute list' || scenario === 'failed effect question'
+            || mutedStarter || observer || colleagueManager) {
+            const queue = createPermissionModeQueueState({ session: client, agentTargetKey: 'codex',
+                initialPermissionMode: 'default' }).messageQueue;
+            const worker = { source, edge };
+            const submitFinish = async ({ source, edge }: typeof worker) => {
+                const failed = scenario === 'report before failure';
+                const sourceTurn = { id: 'source-finished', status: failed ? 'failed' as const : 'completed' as const };
+                await db.sessionTurn.create({ data: {
+                    sessionId: source.id, turnId: sourceTurn.id, status: sourceTurn.status,
+                    startedAt: 1n, updatedAt: 2n, terminalAt: 2n, initiator: 'host',
+                } });
+                await db.session.update({ where: { id: source.id }, data: {
+                    latestTurnId: sourceTurn.id, latestTurnStatus: sourceTurn.status,
+                } });
+                return submitFollow(SessionFollowInputV1Schema.parse({ v: 1, delivery: 'wake', event: { kind: failed ? 'failed_or_stopped' : 'finished' },
+                    original: { sourceSessionId: source.id, sourceTurn } }), edge);
+            };
+            const enqueueFinish = async (worker: { source: typeof source; edge: typeof edge }) => {
+                const { localId, result } = await submitFinish(worker);
+                expect(result).toMatchObject({ status: 'accepted', localId });
+                return localId;
+            };
+            const enqueueReport = ({ source, edge }: typeof worker) => enqueueFollow(SessionFollowInputV1Schema.parse({
+                v: 1, delivery: scenario === 'report after finish' || reportFirst || scenario === 'people around the rows' ? 'wake' : 'next_turn',
+                original: { sourceSessionId: source.id, sourceMessage }, event: { kind: 'update_posted' },
+            }), edge);
+            const enqueuePerson = async (localId: string) => {
+                expect(await enqueuePendingMessage({ actorUserId: owner.id, sessionId: session.id, authentication, localId,
+                    ciphertext: encodeBase64(encrypt(sessionKey, encryptionVariant, { role: 'user', content: { type: 'text', text: localId } })),
+                    requestedAction: { v: 1, kind: 'enqueue' } })).toMatchObject({ ok: true });
+            };
+            const createOtherWorker = async () => {
+                const other = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), seq: 1, metadata: source.metadata } });
+                expect(await inTx(tx => writeSessionDataKeyEnvelopeInTx(tx, { sessionId: other.id,
+                    recipientAccountId: owner.id, encryptedDataKey: decodeBase64(sourceResource.dataEncryptionKey),
+                    markRecipientChanged: false }))).toMatchObject({ ok: true });
+                await db.sessionMessage.create({ data: { sessionId: other.id, ...sourceMessage, messageRole: 'agent',
+                    content: { t: 'encrypted', c: encodeBase64(encrypt(sourceResource.dataKey, 'dataKey', {
+                        role: 'agent', content: { type: 'codex', data: { type: 'message', message: 'A different worker result' } },
+                    })) } } });
+                const otherEdge = await db.sessionFollowEdge.create({ data: { destinationSessionId: session.id, sourceSessionId: other.id,
+                    sourceKey: sourceKeyForSessionFollowSourceV1({ kind: 'session', sessionId: other.id }),
+                    relation: 'manager', managerSourceSessionId: other.id, policyJson: edge.policyJson } });
+                return { source: other, edge: otherEdge };
+            };
+            const takeTurn = async (primary: string, reports: string[] = []) => {
+                await client.reconcilePendingQueueState({ force: true });
+                const batch = await waitForNextPermissionModeMessage({ messageQueue: queue, session: client,
+                    abortSignal: AbortSignal.timeout(5_000),
+                    ...(scenario === 'old computer' ? {} : {
+                        readQueuedFollowWakeLocalIds: () => readFollowWakeQueuePrefix(queue.readDispatchableMessages())
+                            .map(follow => follow.localInputId),
+                    }),
+                });
+                expect(batch?.message.localId).toBe(primary);
+                if (!batch) throw new Error('Expected the next Pending turn');
+                const followDeliveries = [
+                    ...(batch.message.followDeliveries ?? []).filter(follow => follow.localInputId !== primary),
+                    ...readFollowWakeQueuePrefix(queue.readDispatchableMessages(), batch.message),
+                ];
+                expect(followDeliveries.map(follow => follow.localInputId)).toEqual(reports);
+                const acceptance = createSessionProviderInputOutcomeBinding({ getTarget: () => client });
+                const settlements: Promise<void>[] = [];
+                acceptance.registerProviderAcceptedEffect(primary, settlement => { settlements.push(settlement); },
+                    followDeliveries.map(follow => ({
+                        localId: follow.localInputId, userMessageSeq: follow.userMessageSeq,
+                        ...(follow.delivery.delivery === 'wake' && !follow.quietFollowReport ? { settleAfterPrimary: true as const } : {}),
+                    })));
+                for (const { localInputId } of followDeliveries) {
+                    acceptance.registerProviderAcceptedEffect(localInputId, settlement => { settlements.push(settlement); });
+                    queue.discardMatching(message => message.localId === localInputId);
+                }
+                const turnId = `turn-${primary}`;
+                const turn = { v: 1 as const, sessionId: session.id, turnId };
+                expect(await applySessionTurnMutation({ actorUserId: owner.id, authentication, mutation: { ...turn, action: 'begin',
+                    startingInputId: primary, mutationId: randomUUID(), observedAt: Date.now() } })).toMatchObject({ ok: true, didApply: true });
+                client.markPendingProviderInputDispatched([primary, ...reports]);
+                acceptance.observeProviderInputOutcome({ type: 'input-accepted', localId: primary,
+                    userMessageSeq: batch.message.userMessageSeq ?? null, acceptedAtMs: Date.now(), delivery: { kind: 'newTurn', turnId } });
+                await Promise.all(settlements);
+                expect(await db.sessionMessage.findMany({ where: { sessionId: session.id, acceptedTurnId: turnId },
+                    select: { localId: true, turnStartWitnessId: true } }))
+                    .toHaveLength(1 + reports.length);
+                expect(await db.sessionMessage.findUnique({ where: { sessionId_localId: { sessionId: session.id, localId: primary } },
+                    select: { turnStartWitnessId: true } })).toEqual({ turnStartWitnessId: turnId });
+                expect(await applySessionTurnMutation({ actorUserId: owner.id, authentication, mutation: { ...turn, action: 'complete',
+                    mutationId: randomUUID(), observedAt: Date.now() } })).toMatchObject({ ok: true, didApply: true });
+            };
+            if (scenario === 'manager reattached before unmuted claim') {
+                const observe = vi.spyOn(client, 'observePendingSessionFollow');
+                const localId = await enqueueFollow(SessionFollowInputV1Schema.parse({ ...delivery, delivery: 'wake' }));
+                const reassign = (managerSessionId: string | null, expectedManagerSessionId: string | null) =>
+                    setSessionManager({ accountId: owner.id, sessionId: source.id, managerSessionId, expectedManagerSessionId,
+                        authentication, policy: { preset: 'important' } });
+                expect(await reassign(null, session.id)).toMatchObject({ ok: true });
+                expect(await reassign(session.id, null)).toMatchObject({ ok: true });
+                await takeTurn(localId);
+                expect(observe).not.toHaveBeenCalled();
+                expect(await db.sessionTurn.count({ where: { sessionId: session.id } })).toBe(1);
+                queue.close();
+                return;
+            }
+            if (scenario === 'unreadable mute list' || scenario === 'failed effect question') {
+                const localId = await enqueueFollow(SessionFollowInputV1Schema.parse({ ...delivery, delivery: 'wake' }));
+                await muteSource();
+                const socket = transports.at(-1)!.socket;
+                const emitWithAck = socket.emitWithAck.bind(socket);
+                let effectQuestions = 0;
+                const ack = vi.spyOn(socket, 'emitWithAck').mockImplementation((event, ...args) => {
+                    if (event === SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1) {
+                        effectQuestions++;
+                        if (scenario === 'failed effect question') {
+                            return enqueuePerson('person').then(() => { throw new Error('Home did not answer'); });
+                        }
+                    }
+                    return emitWithAck(event, ...args);
+                });
+                try {
+                    if (scenario === 'unreadable mute list') unreadableMuteSessionId = session.id;
+                    // Claim the report while it is first. The failing ACK enqueues the person behind it.
+                    await client.reconcilePendingQueueState({ force: true });
+                    expect(await client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' }))
+                        .toMatchObject({ type: 'materialized', localId });
+                    expect(queue.getContextOnlyMessages()).toEqual([]);
+                    await takeTurn(localId);
+                    expect(effectQuestions).toBe(scenario === 'unreadable mute list' ? 0 : 1);
+                    expect(await db.sessionTurn.count({ where: { sessionId: session.id } })).toBe(1);
+                    if (scenario === 'failed effect question') {
+                        await takeTurn('person');
+                        expect(await db.sessionTurn.count({ where: { sessionId: session.id } })).toBe(2);
+                    }
+                } finally {
+                    ack.mockRestore();
+                    queue.close();
+                }
+                return;
+            }
+            if (mutedStarter || observer || colleagueManager) {
+                const report = { v: 1, event: { kind: 'update_posted' },
+                    original: { sourceSessionId: source.id, sourceMessage } } as const;
+                if (colleagueManager) {
+                    const { localId, result } = await submitFinish(worker);
+                    expect(result).toMatchObject({
+                        status: 'rejected', code: 'session_input_muted',
+                    });
+                    expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: {
+                        sessionId_localId: { sessionId: session.id, localId },
+                    } })).toMatchObject({ status: 'discarded', discardedReason: 'session_input_muted' });
+                    expect(await db.sessionTurn.count({ where: { sessionId: session.id } })).toBe(0);
+                } else if (scenario === 'observer muted before claim') {
+                    const localId = await enqueueFollow(SessionFollowInputV1Schema.parse({ ...report, delivery: 'next_turn' }));
+                    await muteSource();
+                    await client.reconcilePendingQueueState({ force: true });
+                    expect(await client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' }))
+                        .toMatchObject({ type: 'no_pending' });
+                    expect(queue.getContextOnlyMessages()).toEqual([]);
+                    expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: {
+                        sessionId_localId: { sessionId: session.id, localId },
+                    }, select: { status: true, discardedReason: true } })).toEqual({
+                        status: 'discarded', discardedReason: 'session_input_muted',
+                    });
+                    expect(await db.sessionTurn.count({ where: { sessionId: session.id } })).toBe(0);
+                } else if (scenario === 'muted observer') {
+                    const { localId } = await submitFollow(SessionFollowInputV1Schema.parse({ ...report, delivery: 'next_turn' }));
+                    expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: {
+                        sessionId_localId: { sessionId: session.id, localId },
+                    } })).toMatchObject({ status: 'discarded', discardedReason: 'session_input_muted' });
+                    expect(queue.size()).toBe(0);
+                    expect(await db.sessionTurn.count({ where: { sessionId: session.id } })).toBe(0);
+                } else {
+                    const dormant = scenario === 'muted dormant starter';
+                    const delivery = scenario === 'muted starter old host' ? 'next_turn' : 'wake';
+                    if (dormant) await db.session.update({ where: { id: session.id }, data: { active: false } });
+                    const first = await enqueueFollow(SessionFollowInputV1Schema.parse({ ...report, delivery }));
+                    if (scenario === 'starter muted before claim') await muteSource();
+                    if (!dormant) {
+                        expect(await client.observePendingSessionFollow({ inputLocalIds: [first] })).toMatchObject({
+                            ok: true, observations: expect.arrayContaining([expect.objectContaining({
+                                kind: 'admitted_input', localInputId: first, effectiveDelivery: 'next_turn',
+                            })]),
+                        });
+                        await client.reconcilePendingQueueState({ force: true });
+                        expect(await client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' }))
+                            .toMatchObject({ type: 'materialized', localId: first });
+                        expect(queue.getContextOnlyMessages().map(row => row.localId)).toEqual([first]);
+                        expect(await waitForNextPermissionModeMessage({ messageQueue: queue, session: client,
+                            abortSignal: AbortSignal.timeout(250) })).toBeNull();
+                    }
+                    if (scenario === 'unmuted between reports') {
+                        await db.session.update({ where: { id: session.id }, data: { deliveryMutes: JSON.stringify([]) } });
+                    }
+                    if (scenario === 'muted report before a person') {
+                        await enqueuePerson('person');
+                        await takeTurn('person', [first]);
+                        const finish = await enqueueFinish(worker);
+                        await takeTurn(finish);
+                        expect(await db.sessionMessage.count({ where: { sessionId: session.id, localId: first } })).toBe(1);
+                        expect(await db.sessionTurn.count({ where: { sessionId: session.id } })).toBe(2);
+                        queue.close();
+                        return;
+                    }
+                    const secondOriginal = { localId: 'source-second-original', seq: 2 };
+                    await db.sessionMessage.create({ data: { ...secondOriginal, sessionId: source.id,
+                        messageRole: 'agent', content: { t: 'encrypted', c: encodeBase64(encrypt(sourceResource.dataKey, 'dataKey', {
+                            role: 'agent', content: { type: 'codex', data: { type: 'message', message: 'A second worker report' } },
+                        })) } } });
+                    const second = await enqueueFollow(SessionFollowInputV1Schema.parse({ ...report, delivery,
+                        original: { ...report.original, sourceMessage: secondOriginal } }));
+                    expect(await db.sessionTurn.count({ where: { sessionId: session.id } })).toBe(0);
+                    if (scenario === 'unmuted between reports') {
+                        await takeTurn(second, [first]);
+                    } else {
+                        if (dormant) {
+                            expect(await db.session.findUniqueOrThrow({ where: { id: session.id },
+                                select: { active: true, pendingActivationStatus: true } })).toEqual({
+                                active: false, pendingActivationStatus: null,
+                            });
+                        } else {
+                            await client.reconcilePendingQueueState({ force: true });
+                            expect(await client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' }))
+                                .toMatchObject({ type: 'materialized', localId: second });
+                            expect(await waitForNextPermissionModeMessage({ messageQueue: queue, session: client,
+                                abortSignal: AbortSignal.timeout(250) })).toBeNull();
+                            expect(queue.getContextOnlyMessages().map(row => row.localId)).toEqual([first, second]);
+                        }
+                        const finish = await enqueueFinish(worker);
+                        if (dormant) await db.session.update({ where: { id: session.id }, data: { active: true } });
+                        await takeTurn(finish, [first, second]);
+                    }
+                    expect(await db.sessionTurn.count({ where: { sessionId: session.id } })).toBe(1);
+                    expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id } })).toBe(0);
+                }
+                queue.close();
+                return;
+            }
+            if (scenario === 'quiet before a person') {
+                const quiet = await enqueueReport(worker);
+                expect(await client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' }))
+                    .toMatchObject({ type: 'materialized', localId: quiet });
+                expect(queue.size()).toBe(0);
+                await enqueuePerson('person');
+                await takeTurn('person', [quiet]);
+                expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id } })).toBe(0);
+                queue.close();
+                return;
+            }
+            if (reportFirst) {
+                // The lead was busy while its worker reported and then finished.
+                const report = await enqueueReport(worker);
+                if (scenario === 'person after report') await enqueuePerson('person');
+                const finish = await enqueueFinish(scenario === 'report before another worker' ? await createOtherWorker() : worker);
+                const turns = scenario === 'person after report' ? [[report], ['person'], [finish]]
+                    : scenario === 'report before another worker' ? [[report], [finish]] : [[report, finish]];
+                for (const [primary, ...joined] of turns) await takeTurn(primary!, joined);
+                // Everything is settled: nothing comes a second time.
+                expect(await client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' })).not.toMatchObject({ type: 'materialized' });
+                expect(queue.size()).toBe(0);
+                expect(await db.sessionTurn.count({ where: { sessionId: session.id } })).toBe(turns.length);
+                expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id } })).toBe(0);
+                queue.close();
+                return;
+            }
+            if (scenario === 'people around the rows') await enqueuePerson('before');
+            const finish = await enqueueFinish(worker);
+            if (scenario === 'report after finish') await takeTurn(finish);
+            if (scenario === 'people around the rows') await enqueuePerson('between');
+            const report = await enqueueReport(worker);
+            if (scenario === 'people around the rows' || scenario === 'old computer') await enqueuePerson('after');
+            if (scenario === 'lost claim') {
+                // Commit the first claim at Home without giving its answer to the computer.
+                const discardedAnswer = await transports.at(-1)!.socket.emitWithAck('pending-materialize-next', {
+                    sid: session.id, deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState: 'ready',
+                });
+                expect(discardedAnswer).toMatchObject({ ok: true, didMaterialize: true, message: { localId: finish } });
+                expect(await client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' }))
+                    .toMatchObject({ type: 'materialized', localId: finish });
+                // Only a worker's report can be held quietly.
+                expect(await transports.at(-1)!.socket.emitWithAck('pending-materialize-next', {
+                    sid: session.id, deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState: 'ready',
+                    retainedContext: { localIds: [finish], quietReportLocalIds: [finish] },
+                })).toMatchObject({ ok: false, error: 'invalid-params' });
+                const discardedCompanion = await transports.at(-1)!.socket.emitWithAck('pending-materialize-next', {
+                    sid: session.id, deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState: 'ready',
+                    retainedContext: { localIds: [finish] },
+                });
+                expect(discardedCompanion).toMatchObject({ ok: true, didMaterialize: true, message: { localId: report } });
+            }
+            if (scenario === 'two workers') {
+                const other = await createOtherWorker();
+                const otherFinish = await enqueueFinish(other);
+                const otherReport = await enqueueReport(other);
+                await takeTurn(finish, [report]);
+                await takeTurn(otherFinish, [otherReport]);
+            } else if (scenario === 'people around the rows') {
+                for (const id of ['before', finish, 'between', report, 'after']) await takeTurn(id);
+            } else if (scenario === 'old computer') {
+                await takeTurn(finish);
+                await takeTurn('after', [report]);
+            } else if (scenario === 'report after finish') {
+                const pending = await client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' });
+                expect(pending).toMatchObject({ type: 'materialized', localId: report });
+                expect(queue.size()).toBe(1);
+                await takeTurn(report);
+            } else {
+                await takeTurn(finish, [report]);
+            }
+            expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id } })).toBe(0);
+            expect(queue.size()).toBe(0);
+            queue.close();
+            return;
         }
         let quietId: string;
         if (scenario === 'file-review') {
@@ -791,6 +1265,7 @@ describe('consumed ACP input → host turn → Pending', () => {
             expect(await readQuiet()).toMatchObject({ status: 'queued', deliveryState: 'delivering' });
             await reconnectPublisher();
             expect(await readQuiet()).toMatchObject({ status: 'queued', deliveryState: 'delivering', deliveryBlockedReason: null });
+            await client.updateRuntimeActivityProjection({ runtimeActivityState: 'idle', runtimeActivityActiveCount: 0 });
             expect(await db.session.findUniqueOrThrow({ where: { id: session.id } }))
                 .toMatchObject({ pendingCount: 1, pendingBlockedCount: 0 });
         }
@@ -981,21 +1456,29 @@ describe('consumed ACP input → host turn → Pending', () => {
         }
     });
 
-    it.each(['failed', 'lost', 'blocked', 'historical', 'recovered', 'recovery-lost', 'rejected', 'metadata-only-hard-cap'] as const)('settles only witnessed consumption (%s)', async scenario => {
+    it.each(['failed', 'lost', 'blocked', 'historical', 'recovered', 'recovery-lost', 'rejected', 'metadata-only-hard-cap', 'retired-model'] as const)('settles only witnessed consumption (%s)', async scenario => {
         harness.resetEnv();
         if (scenario === 'metadata-only-hard-cap') vi.stubEnv('HAPPIER_ACP_TURN_HARD_CAP_TIMEOUT_MS', '250');
         const authentication = createPresentUserSessionAccessAuthentication();
         const accountSecret = new Uint8Array(32).fill(7);
-        const sessionKey = new Uint8Array(32).fill(11);
         const metadata = createTestMetadata({ path: harness.baseDir });
-        const sealInput = (text: string) => encodeBase64(encrypt(sessionKey, 'dataKey', { role: 'user', content: { type: 'text', text } }));
-        const owner = await db.account.create({ data: createSignedAccountContentBinding(tweetnacl.box.keyPair.fromSecretKey(accountSecret).publicKey) });
-        const session = await db.session.create({ data: { tag: randomUUID(), accountId: owner.id,
-            metadata: encodeBase64(encrypt(sessionKey, 'dataKey', metadata)) } });
-        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}' } });
-        await db.accessKey.create({ data: { accountId: owner.id, machineId: machine.id, sessionId: session.id, data: 'encrypted' } });
+        const owner = await db.account.create({ data: createSignedAccountContentBinding(
+            tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(accountSecret)).publicKey) });
         const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const credentials = { token, encryption: { type: 'legacy' as const, secret: accountSecret } };
+        const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'session', credentials, mode: 'e2ee' });
+        if (resource.mode !== 'e2ee') throw new Error('Expected encrypted fixture');
+        const sessionKey = resource.dataKey;
+        const sealInput = (text: string) => encodeBase64(encrypt(sessionKey, 'dataKey', { role: 'user', content: { type: 'text', text } }));
+        const session = await db.session.create({ data: { tag: randomUUID(), accountId: owner.id,
+            metadata: encodeBase64(encrypt(sessionKey, 'dataKey', metadata)) } });
+        if (scenario === 'retired-model') {
+            expect(await inTx(tx => writeSessionDataKeyEnvelopeInTx(tx, { sessionId: session.id,
+                recipientAccountId: owner.id, encryptedDataKey: decodeBase64(resource.dataEncryptionKey),
+                markRecipientChanged: false }))).toMatchObject({ ok: true });
+        }
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}' } });
+        await db.accessKey.create({ data: { accountId: owner.id, machineId: machine.id, sessionId: session.id, data: 'encrypted' } });
         const client = new ApiSessionClient(token, {
             id: session.id, seq: 0, encryptionMode: 'e2ee', encryptionKey: sessionKey, encryptionVariant: 'dataKey',
             metadata, metadataVersion: 0, agentState: null, agentStateVersion: 0,
@@ -1015,8 +1498,78 @@ describe('consumed ACP input → host turn → Pending', () => {
         const localId = `consumed-${randomUUID()}`;
         const retryLocalId = `${localId}-retry`;
         const responseReleasePath = join(harness.baseDir, `recovery-response-${session.id}`);
+        const attemptsPath = join(harness.baseDir, `model-attempts-${session.id}`);
+        const target = 'agent:happier.agent.custom-acp/custom-acp:definition:qa-fixture';
+        const retired = { agentTargetKey: target, providerConnectionId: null, modelId: 'retired' } as const;
+        const chosen = { ...retired, modelId: 'local' };
+        const later = { ...retired, modelId: 'other' };
+        const persistModelChoice = async (selection: typeof retired | typeof chosen) => {
+            const candidate = createModelIntentMetadataCasCandidate({ selection });
+            await client.updateMetadata(candidate.update);
+            const { accepted, updatedAt } = candidate.readState();
+            expect(accepted).toBe(true);
+            expect(resolveModelSelectionIntentFromSessionMetadata(client.getMetadataSnapshot(), target))
+                .toMatchObject({ selection, updatedAt });
+        };
+        const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(
+            mode => JSON.stringify(mode), { batcher: combinePermissionModeQueuedPrompts });
+        const pendingUrl = origin + '/v2/sessions/' + session.id + '/pending';
+        const headers = { Authorization: 'Bearer ' + token };
+        const mentionToken = '@src/index.ts';
+        const promptText = (id: string) => `${mentionToken} ${id}`;
+        const mention = { kind: 'happier.file', ref: 'file:src/index.ts', token: mentionToken, start: 0, end: mentionToken.length };
+        const attachment = { id: 'report', name: 'report.txt', path: '.happier/uploads/messages/again/report.txt', sizeBytes: 42 };
+        const enqueueModel = async (id: string, model: typeof retired | typeof later) => {
+            const host = buildTrustedHostSessionInputAdmissionV1('ui');
+            const meta = withSessionMessageModelSelectionV1(withSessionInputRequestV1(
+                {
+                    [SESSION_MESSAGE_PROVENANCE_META_KEY]: host.provenance,
+                    permissionMode: 'read-only',
+                    happier: { kind: 'attachments.v1', payload: { attachments: [attachment] } },
+                    happierStructuredInputV1: { v: 1, mentions: [mention] },
+                }, host.request),
+            { v: 1, updatedAt: 1, ref: model });
+            const ciphertext = encodeBase64(encrypt(sessionKey, 'dataKey', {
+                role: 'user', content: { type: 'text', text: promptText(id) }, meta,
+            }));
+            expect((await axios.post(pendingUrl, {
+                localId: id, messageRole: 'user', ciphertext, requestedAction: { v: 1, kind: id === localId ? 'send_now' : 'enqueue' },
+            }, { headers })).data).toMatchObject({ didWrite: true });
+        };
         const request = { actorUserId: owner.id, sessionId: session.id, localId, authentication };
-        expect(await enqueuePendingMessage({ ...request, ciphertext: sealInput('original-input'), requestedAction: { v: 1, kind: 'send_now' } })).toMatchObject({ ok: true });
+        if (scenario === 'retired-model') {
+            // Recover a saved picker choice in a runner without the picker's in-memory command.
+            // This coordinator is only used to read the retry choice; the native ACP session below applies it.
+            const unexpectedTransition = async (): Promise<never> => { throw new Error('Expected a model read only'); };
+            const coordinator = createSessionModelTransitionCoordinator({
+                runId: session.id, agentTargetKey: target, initialActiveTargetConfirmed: true,
+                initialActiveTarget: {
+                    selection: retired, policy: 'live', providerBinding: null,
+                    sessionBindingMetadata: null, runtimeBindingBasis: null, revalidateBeforeEffect: async () => true,
+                },
+                readModelSelectionIntent: () => {
+                    const intent = resolveModelSelectionIntentFromSessionMetadata(client.getMetadataSnapshot(), target);
+                    return intent?.selection ? { v: 1, ref: intent.selection, updatedAt: intent.updatedAt } : null;
+                },
+                isCurrentRun: () => true, checkCurrentPublisherAuthority: () => client.checkCurrentPublisherAuthority(),
+                authorize: unexpectedTransition, publishIntent: unexpectedTransition, applyRuntime: unexpectedTransition,
+                publishActive: unexpectedTransition, revokeActiveSelectionProof: unexpectedTransition,
+                fencePromptAdmission: unexpectedTransition, clearPromptAdmission: unexpectedTransition,
+                transferPromptAdmission: unexpectedTransition,
+            });
+            await persistModelChoice(retired);
+            registerPermissionModeMessageQueueBinding({ session: client, queue, agentTargetKey: target,
+                getCurrentPermissionMode: () => 'default', getCurrentPermissionModeUpdatedAt: () => 10, setCurrentPermissionMode() {},
+                inFlightSteer: {
+                    readActiveModelSelection: coordinator.readEffectiveModelSelection,
+                    readArmedModelSelection: coordinator.readArmedSelection,
+                    readSavedNativeModelSelection: coordinator.readSavedNativeSelection,
+                    isTurnInFlight: () => false, supportsInFlightSteer: () => false,
+                    steerText: async () => {}, registerProviderAcceptedEffect() {},
+                },
+            });
+            await enqueueModel(localId, retired);
+        } else expect(await enqueuePendingMessage({ ...request, ciphertext: sealInput('original-input'), requestedAction: { v: 1, kind: 'send_now' } })).toMatchObject({ ok: true });
         expect(await client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force',
             deliveryTiming: 'after_foreground_ready' })).toMatchObject({ type: 'materialized', localId });
         if (scenario === 'blocked' || scenario === 'historical') {
@@ -1042,15 +1595,35 @@ describe('consumed ACP input → host turn → Pending', () => {
         // error pass through the real transport, producer and host lifecycle.
         const script = writeAcpTestAgentScript({ dir: harness.baseDir, fileName: `consumed-${scenario}.mjs`, source: `
             import { createInterface } from 'node:readline';
-            import { existsSync } from 'node:fs';
+            import { appendFileSync, existsSync } from 'node:fs';
+            let model = 'retired';
+            const modelOptions = () => [{ id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: model,
+                options: ['retired', 'local', 'other'].map(value => ({ value, name: value })) }];
             const send = value => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\\n');
             let promptCount = 0;
             for await (const line of createInterface({ input: process.stdin })) {
                 const request = JSON.parse(line);
                 if (request.method === 'initialize') send({ id: request.id, result: { protocolVersion: 1, agentCapabilities: {} } });
-                else if (request.method === 'session/new') send({ id: request.id, result: { sessionId: 'provider-consumed' } });
+                else if (request.method === 'session/new') send({ id: request.id, result: { sessionId: 'provider-consumed',
+                    ...(${JSON.stringify(scenario)} === 'retired-model' ? { configOptions: modelOptions() } : {}) } });
+                else if (request.method === 'session/set_config_option') {
+                    model = request.params.value;
+                    send({ id: request.id, result: { configOptions: modelOptions() } });
+                }
                 else if (request.method === 'session/prompt') {
                     promptCount += 1;
+                    if (${JSON.stringify(scenario)} === 'retired-model') {
+                        appendFileSync(${JSON.stringify(attemptsPath)}, JSON.stringify([model, request.params.prompt[0]?.text]) + '\\n');
+                        if (model === 'retired') send({ id: request.id, error: {
+                            code: -32602, message: 'Model retired does not exist', data: { reason: 'model_not_found', modelId: model },
+                        } });
+                        else {
+                            send({ method: 'session/update', params: { sessionId: request.params.sessionId,
+                                update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'reply from ' + model } } } });
+                            send({ id: request.id, result: { stopReason: 'end_turn' } });
+                        }
+                        continue;
+                    }
                     if (${JSON.stringify(scenario)} === 'metadata-only-hard-cap') {
                         const metadata = () => {
                             for (const update of [{ sessionUpdate: 'current_mode_update', currentModeId: 'metadata-only-mode' },
@@ -1127,6 +1700,69 @@ describe('consumed ACP input → host turn → Pending', () => {
             turn.observeRuntimeEvent(event);
         });
         try {
+            if (scenario === 'retired-model') {
+                const pending = (id: string) => db.sessionPendingMessage.findUnique({
+                    where: { sessionId_localId: { sessionId: session.id, localId: id } },
+                });
+                const waitForModelRefusal = () => waitForCondition(async () => (await pending(localId))?.deliveryState === 'blocked',
+                    { timeoutMs: 5_000, intervalMs: 10, label: 'native model refusal stored at the Home' });
+                let modelRevision = 0;
+                const dispatch = async (turnId: string, expectedLocalId: string) => {
+                    const input = await waitForNextPermissionModeMessage({ messageQueue: queue, session: client,
+                        abortSignal: AbortSignal.timeout(5_000), pendingQueueDeliveryTiming: 'after_foreground_ready' });
+                    if (!input || !input.mode.modelSelection || !input.message.localId) throw new Error('Pending input had no authored model');
+                    expect(input).toMatchObject({
+                        message: { localId: expectedLocalId, attachments: [attachment], structuredInput: { mentions: [mention] } },
+                    });
+                    const nextModel = input.mode.modelSelection.modelId;
+                    const configured = await providerSession.updateConfiguration({
+                        mode: { value: null, updatedAtMs: 0 }, permissionIntent: { value: null, updatedAtMs: 0 },
+                        model: { value: nextModel, updatedAtMs: ++modelRevision, selectionSource: 'explicit' }, options: {},
+                    });
+                    expect(configured).toMatchObject({ status: 'applied' });
+                    await runtime.sendTurnPrompt(input.message.text, { localId: input.message.localId, turnId });
+                    return input.mode.permissionMode;
+                };
+                const readAttempts = async () => (await readFile(attemptsPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+                expect(await dispatch('retired-model-first', localId)).toBe('read-only');
+                await waitForModelRefusal();
+                const refused = await pending(localId);
+                expect(refused).toMatchObject({
+                    authorAccountId: owner.id,
+                    deliveryBlockedReason: 'provider_unavailable_before_acceptance',
+                    deliveryFailure: { failureCause: { code: 'provider_model_not_found' } },
+                });
+                expect(await readAttempts()).toEqual([['retired', promptText(localId)]]);
+                await enqueueModel(retryLocalId, later);
+                const sendAgain = async () => {
+                    expect((await axios.patch(pendingUrl + '/' + localId + '/action', {
+                        requestedAction: { v: 1, kind: 'send_now' },
+                    }, { headers })).data).toMatchObject({ didUpdate: true });
+                    expect(await pending(localId)).toMatchObject({
+                        requestedAction: { sentAgainAfterRefusal: true }, content: refused?.content,
+                    });
+                };
+                await sendAgain();
+                expect(await dispatch('retired-model-unchanged', localId)).toBe('default');
+                await waitForModelRefusal();
+                const unchangedAttempts = [['retired', promptText(localId)], ['retired', promptText(localId)]];
+                expect(await readAttempts()).toEqual(unchangedAttempts);
+
+                await persistModelChoice(chosen);
+                await sendAgain();
+                expect(await dispatch('retired-model-retry', localId)).toBe('default');
+                await waitForCondition(async () => (await readAttempts()).length >= 3,
+                    { timeoutMs: 5_000, intervalMs: 10, label: 'the retained input reaches the ACP agent after the choice' });
+                const correctedAttempts = [...unchangedAttempts, ['local', promptText(localId)]];
+                expect(await readAttempts()).toEqual(correctedAttempts);
+                await waitForCondition(async () => (await pending(localId)) === null,
+                    { timeoutMs: 5_000, intervalMs: 10, label: 'the same retained input settles' });
+                expect(await dispatch('retired-model-later', retryLocalId)).toBe('read-only');
+                await waitForCondition(async () => (await pending(retryLocalId)) === null,
+                    { timeoutMs: 5_000, intervalMs: 10, label: 'the queued follower settles' });
+                expect(await readAttempts()).toEqual([...correctedAttempts, ['other', promptText(retryLocalId)]]);
+                return;
+            }
             await runtime.sendTurnPrompt('reply', { localId, turnId: `turn-${localId}` });
             await waitForCondition(() => events.some(event => scenario === 'metadata-only-hard-cap'
                 ? event.kind === 'input-custody-unknown' || event.kind === 'turn-failed'

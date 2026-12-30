@@ -105,7 +105,7 @@ const OBSERVED_REFUSAL_TEXT: ReadonlyArray<Readonly<{
   code: ClaudeStartupRefusalCode;
   pattern: RegExp;
 }>> = [
-  { code: 'session_held_by_background', pattern: /is running as a background session/i },
+  { code: 'session_held_by_background', pattern: /^Error:Session[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}isrunningasabackgroundsession/i },
 ];
 
 function classifyStructuredReason(value: string): ClaudeStartupRefusalCode | null {
@@ -114,8 +114,10 @@ function classifyStructuredReason(value: string): ClaudeStartupRefusalCode | nul
 }
 
 function classifyRefusalText(value: string): ClaudeStartupRefusalCode | null {
+  // The pane can wrap even a single word or session ID across physical rows.
+  const compact = value.replace(/\s+/g, '');
   for (const candidate of OBSERVED_REFUSAL_TEXT) {
-    if (candidate.pattern.test(value)) return candidate.code;
+    if (candidate.pattern.test(compact)) return candidate.code;
   }
   return null;
 }

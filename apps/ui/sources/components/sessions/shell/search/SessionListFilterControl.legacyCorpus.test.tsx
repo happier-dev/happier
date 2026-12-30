@@ -30,7 +30,6 @@ function controller(
         contextDefaultFilters: filters,
         updateFilters: vi.fn(),
         setSearchQuery: vi.fn(),
-        removeAuthoritativelyDeletedSelections: vi.fn(),
         resetFilters: vi.fn(),
         navigationRequest: null, acknowledgeNavigationRequest: vi.fn(),
         includeInactive: true,

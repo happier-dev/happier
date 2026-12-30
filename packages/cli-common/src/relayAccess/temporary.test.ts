@@ -194,6 +194,31 @@ it.skipIf(process.platform === 'win32')('serves an address again on its own port
     await expect(openServe(origin, taken, '', address)).resolves.toMatchObject({ kind: 'unavailable', reason: 'tailscale_root_slot_conflict' });
 });
 
+it.skipIf(process.platform === 'win32').each(['home.tailnet.ts.net.', undefined])(
+    'does not start Serve for a saved address with a different or unknown DNS name (%s)',
+    async dnsName => {
+        const origin = await localOrigin();
+        const startMarker = vi.fn();
+        const command = await foregroundServe(origin.url);
+        const result = await relayAccess.openTemporaryRelayAccess({
+            provider: serve, origin, address: 'https://home.other-tailnet.ts.net',
+            ctx: {
+                env: process.env, resolveCommandOnPath: () => command,
+                runCommand: async request => ({
+                    ...request, exitCode: 0, stderr: '', stdout: request.args.includes('--json')
+                        ? JSON.stringify({ BackendState: 'Running', Self: { DNSName: dnsName } }) : '',
+                }),
+            },
+        });
+        if (result.kind === 'ready') {
+            startMarker();
+            await result.handle.stop();
+        }
+        expect(startMarker).not.toHaveBeenCalled();
+        expect(result).toMatchObject({ kind: 'unavailable' });
+    },
+);
+
 it.skipIf(process.platform === 'win32')('uses the foreground Serve child for a vacant tailnet route and closes it on origin exit', async () => {
     const origin = await localOrigin();
     const command = await executable(`

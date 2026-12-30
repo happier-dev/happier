@@ -148,6 +148,23 @@ describe('resolveLaunchProfileAuthoringIntent', () => {
         });
     });
 
+    it('uses the reviewed winner model when a converted DeepSeek preset is still referenced', () => {
+        const retained = LaunchProfileV2Schema.parse({
+            v: SESSION_PRESET_BODY_VERSION, id: 'deepseek', name: 'DeepSeek',
+            preferredModelSelection: { v: 1, updatedAt: 2, ref: providerRef },
+            createdAt: 1, updatedAt: 2,
+        });
+        expect(resolveLaunchProfileAuthoringIntent({
+            profileId: retained.id, profiles: [retained],
+            migration: migration([{
+                sourceProfileId: retained.id, kind: 'connection',
+                connectionId: providerRef.providerConnectionId!, sourceRevision: 2, modelSelection: providerRef,
+            }]),
+        })).toMatchObject({ profileId: retained.id, modelSelection: { ref: {
+            ...providerRef, agentTargetKey: 'agent:happier.agent.claude/claude',
+        } } });
+    });
+
     it('does not recover a pre-provenance DeepSeek selection from a retained slim profile', () => {
         const retained = LaunchProfileV2Schema.parse({
             v: SESSION_PRESET_BODY_VERSION,

@@ -99,7 +99,7 @@ export const ThemeProfileEditorView = React.memo(
       ) : props.view === 'style' ? (
         <StyleView {...props} />
       ) : (
-        <CssView {...props} />
+        <CssView {...props} showSurfaceReference={phone} />
       );
     // The CSS view puts the surface reference where the preview stands.
     const aside =
@@ -336,12 +336,12 @@ function ColorsView(props: ThemeProfileEditorViewProps) {
           }
           value={seeds.canvas}
           changed={seeds.canvasChanged}
-          invalid={colors.invalidByToken[`${colors.mode}:seed:canvas`] === true}
+          invalidText={colors.invalidByToken[`${colors.mode}:seed:canvas`]}
           readonly={readonly}
           recentColors={colors.recentColors}
           onChange={(value) => seeds.onChange('canvas', value)}
-          onInvalidChange={(invalid) =>
-            colors.onInvalidChange('seed:canvas', invalid)
+          onInvalidChange={(text) =>
+            colors.onInvalidChange('seed:canvas', text)
           }
           onReset={() => seeds.onReset('canvas')}
           warning={seeds.contrast.canvas.warnings.length > 0
@@ -359,12 +359,12 @@ function ColorsView(props: ThemeProfileEditorViewProps) {
           }
           value={seeds.accent}
           changed={seeds.accentChanged}
-          invalid={colors.invalidByToken[`${colors.mode}:seed:accent`] === true}
+          invalidText={colors.invalidByToken[`${colors.mode}:seed:accent`]}
           readonly={readonly}
           recentColors={colors.recentColors}
           onChange={(value) => seeds.onChange('accent', value)}
-          onInvalidChange={(invalid) =>
-            colors.onInvalidChange('seed:accent', invalid)
+          onInvalidChange={(text) =>
+            colors.onInvalidChange('seed:accent', text)
           }
           onReset={() => seeds.onReset('accent')}
           warning={seeds.contrast.accent.warnings.length > 0
@@ -408,9 +408,7 @@ function ColorsView(props: ThemeProfileEditorViewProps) {
                 contrastFix={colors.resolvedDraft.tokens[token.id]!.contrast.fix}
                 mode={colors.mode}
                 token={token}
-                invalid={
-                  colors.invalidByToken[`${colors.mode}:${token.id}`] === true
-                }
+                invalidText={colors.invalidByToken[`${colors.mode}:${token.id}`]}
                 readonly={readonly}
                 recentColors={colors.recentColors}
                 highlighted={colors.highlightedTokenId === token.id}
@@ -599,7 +597,7 @@ function StyleView(props: ThemeProfileEditorViewProps) {
   );
 }
 
-function CssView(props: ThemeProfileEditorViewProps) {
+function CssView(props: ThemeProfileEditorViewProps & { showSurfaceReference: boolean }) {
   const { css } = props;
   return (
     <ItemGroup
@@ -617,6 +615,8 @@ function CssView(props: ThemeProfileEditorViewProps) {
         coverage={css.coverage}
         webOnlyRules={css.webOnlyRules}
         onRevealLine={css.onRevealLine}
+        surfaces={props.showSurfaceReference ? css.surfaces : undefined}
+        onInsertSelector={props.showSurfaceReference && !props.readonly ? css.onInsertSelector : undefined}
         testID="settings-theme-profile-css"
       />
     </ItemGroup>

@@ -2,9 +2,20 @@ import { describe, expect, it } from 'vitest';
 
 import {
   listConfiguredAcpBackendsFromAccountSettings,
+  resolveConfiguredAcpAgentSelection,
   resolveConfiguredAcpBackendFromAccountSettings,
 } from './resolveBackend';
 import type { AcpCatalogRecordV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
+
+describe('resolveConfiguredAcpAgentSelection', () => {
+  it('addresses the installed runtime for foreground admission', () => {
+    const selection = resolveConfiguredAcpAgentSelection('row-review');
+    const admittedAgent = readCurrentContributionRegistry().agentDefinitionsById.get(selection.runtimeAuthorityAgentId);
+
+    expect(admittedAgent?.identity).toEqual(selection.agentTarget.identity);
+  });
+});
 
 describe('resolveConfiguredAcpBackendFromAccountSettings', () => {
   it('resolves a destination definition without a settings catalog and refuses unavailable authority', () => {

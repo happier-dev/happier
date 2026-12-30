@@ -169,7 +169,7 @@ describe('Compose catalog through the registered registry owner', () => {
     expect(selected.op).toBe('read');
     if (selected.op !== 'read' || selected.item.payload.kind !== 'app' || selected.item.payload.state !== 'ready') throw new Error('Expected app');
     expect(selected.item.summary.problem).toBeUndefined();
-    expect(selected.item.payload.app.domains).toEqual([{ key: 'SERVICE_URL_UPTIMEKUMA_3001', service: 'uptime-kuma', containerPort: 3001, protocol: 'http', required: true, healthCheck: { path: '/api/entry-page', expectStatus: 200 } }]);
+    expect(selected.item.payload.app.domains).toEqual([{ key: 'SERVICE_URL_UPTIMEKUMA_3001', service: 'uptime-kuma', containerPort: 3001, protocol: 'http', required: false, healthCheck: { path: '/api/entry-page', expectStatus: 200 } }]);
     const effective = parse(selected.item.payload.app.compose.document);
     expect(effective.services['uptime-kuma']).toMatchObject({ image: 'louislam/uptime-kuma:2', volumes: ['uptime-kuma-data:/app/data'], healthcheck: { test: ['CMD-SHELL', 'test "$(curl -s -o /dev/null -w \'%{http_code}\' http://localhost:3001/api/entry-page)" = 200'], retries: 10 } });
     expect(effective.services['uptime-kuma'].environment ?? []).not.toContain('SERVICE_URL_UPTIMEKUMA_3001');
@@ -398,6 +398,20 @@ describe('Compose catalog through the registered registry owner', () => {
     expect(required.app.variables).toEqual([expect.objectContaining({ key: 'X', required: true })]);
     expect(required.app.variables[0]).not.toHaveProperty('default');
   });
+  it('finds a variable inside another expression, and leaves an escaped dollar alone', async () => {
+    const { app } = await read([
+      'services:', '  app:', '    image: example/app:1', '    environment:',
+      '      DATABASE: "${DATABASE_OVERRIDE:-postgres://app:${SERVICE_PASSWORD_DB}@db/$DB_NAME}"',
+      '      LITERAL: "$$NOT_AN_INPUT $${NOR_THIS}"',
+      '      AFTER_LITERAL: "$$$REAL"', '',
+    ].join('\n'));
+    expect(Object.fromEntries(app.variables.map(({ key, required }: { key: string; required: boolean }) => [key, required]))).toEqual({
+      DATABASE_OVERRIDE: false, SERVICE_PASSWORD_DB: true, DB_NAME: true, REAL: true });
+    expect(app.generatedSecrets).toEqual([expect.objectContaining({ key: 'SERVICE_PASSWORD_DB' })]);
+    expect(parse(app.compose.document).services.app.environment).toEqual({
+      DATABASE: '${DATABASE_OVERRIDE:-postgres://app:${SERVICE_PASSWORD_DB}@db/${DB_NAME}}',
+      LITERAL: '$$NOT_AN_INPUT $${NOR_THIS}', AFTER_LITERAL: '$$${REAL}' });
+  });
   it('resolves supported mapping merges before finding inherited Domain and variable declarations', async () => {
     const { app, problem } = await read(`x-base: &base
   image: example/app:1
@@ -411,7 +425,7 @@ services:
     <<: *base
 `);
     expect(problem).toBeUndefined();
-    expect(app.domains).toEqual([{ key: 'SERVICE_URL_WEB_8080', service: 'web', containerPort: 8080, protocol: 'http', required: true, healthCheck: { path: '/ready', expectStatus: 204 } }]);
+    expect(app.domains).toEqual([{ key: 'SERVICE_URL_WEB_8080', service: 'web', containerPort: 8080, protocol: 'http', required: false, healthCheck: { path: '/ready', expectStatus: 204 } }]);
     expect(app.variables).toEqual(expect.arrayContaining([expect.objectContaining({ key: 'TOKEN', required: true,
       sites: [{ service: 'web', path: ['environment', 'TOKEN'] }] })]));
     expect(parse(app.compose.document).services.web).toMatchObject({ image: 'example/app:1', environment: { TOKEN: '${TOKEN:?required}' } });

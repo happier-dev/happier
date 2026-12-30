@@ -836,6 +836,14 @@ export async function prepareDeploymentTeardownDomainsInTx(tx: Tx, actorAccountI
         tx, loaded.row, previousOrigin?.state, 'removing') };
 }
 
+function retiredDeploymentDomain(now: Date) {
+    return { state: 'removing' as const, deletedAt: now, revision: { increment: 1 } };
+}
+
+export async function retireDeploymentDomainsInTx(tx: Tx, scope: { environmentId: string } | { id: { in: string[] } }, now: Date) {
+    await tx.deploymentDomain.updateMany({ where: { ...scope, deletedAt: null }, data: retiredDeploymentDomain(now) });
+}
+
 /** Mark exact retained placements removing before the daemon effects; nothing is tombstoned by intent alone. */
 export async function removeDeploymentDomainInTx(tx: Tx, actorAccountId: string, input: DeploymentDomainRemoveAdmissionInputV1,
     authentication: DeploymentAuthentication = {},
@@ -1012,9 +1020,9 @@ export async function transitionDeploymentDomainInTx(tx: Tx, input: DeploymentDo
         if (!removed && row.state === body.state && !body.contentUpdate && !originChanged && legacyOrigin === undefined) return domainResult(row, environment.revision);
         const now = await readTransactionDatabaseTime(tx);
         const changed = await tx.deploymentDomain.update({ where: { id: row.id }, data: {
-            state: removed ? 'removing' : body.state, ...(removed ? { deletedAt: now } : {}), observedAt: now,
+            observedAt: now, ...(removed ? retiredDeploymentDomain(now) : { state: body.state, revision: { increment: 1 } }),
             ...reference, capturedPlacements: { ...retainedProvider, content: reference,
-                ...(publicHttpsVerified ? { publicHttpsVerified: true } : {}) }, revision: { increment: 1 } } });
+                ...(publicHttpsVerified ? { publicHttpsVerified: true } : {}) } } });
         await publishDeploymentDomainChangesInTx(tx, custody, environment.id, environment.revision, collectorAudiences, accountIds,
             row.targetLinkId === environment.runtimeTargetLinkId ? row.targetLink.activeDeploymentId : undefined);
         return domainResult(changed, environment.revision);

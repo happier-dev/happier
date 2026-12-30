@@ -31,7 +31,7 @@ export async function executeCliManagedProvisionerList(input: Readonly<{
             const signal = input.signal ?? new AbortController().signal;
             const listTeamResources = createConnectedAccountActionTeamResourceCatalogReader({
                 homeDomainAction: input.homeDomainAction,
-                privateLabelOpen: createCliPrivateLabelActionOpener(input.credentials.encryption),
+                privateLabelOpen: createCliPrivateLabelActionOpener(input.credentials),
             });
             const externalManifestByPluginId = new Map<string, Promise<typeof selection.manifest | null>>();
             const readExternalManifest = (pluginId: string, requestSignal: AbortSignal) => {

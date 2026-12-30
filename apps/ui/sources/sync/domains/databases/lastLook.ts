@@ -15,7 +15,7 @@ import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 const lastLook = createPersistentUiState<DatabaseStatsCounterSampleV1 | undefined>('database-statements-last-look-v1', value => {
     const parsed = DatabaseStatsCounterSampleV1Schema.safeParse(value);
     return parsed.success ? parsed.data : undefined;
-});
+}, { syncWebKeys: true });
 
 type StatementsObservation = Extract<DatabaseStatsObservationV1, { status: 'available'; group: 'statements' }>
     | Extract<DatabaseStatsObservationV1, { status: 'unavailable' }>;
@@ -59,7 +59,7 @@ export function createDatabaseStatsLastLook(scope: ServerAccountScope, target: D
             // More pages are not partial coverage: the baseline contains only the displayed keys.
             if (!recorded && isDatabaseStatsCoverageComparableV1(current.coverage)) {
                 try {
-                    lastLook.set(key, current);
+                    lastLook.setStrict(key, current);
                     recorded = true;
                 } catch (error) {
                     if (!(error instanceof UiStatePersistenceError)) throw error;

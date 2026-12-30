@@ -1,6 +1,7 @@
 import type { BigIntStats } from 'node:fs';
 import { open, readFile, stat } from 'node:fs/promises';
 import { isRecord, parseTimestampMs } from '@happier-dev/plugin-sdk';
+import { AgentExternalSessionTranscriptRawRecordSchema } from '@happier-dev/plugin-sdk/sessions/external';
 import type { AgentExternalSessionsReadAfterDiagnostic, AgentExternalSessionTranscriptItem } from '@happier-dev/plugin-sdk/sessions/external';
 import { createExternalSessionUnsupportedTranscriptItem, createStreamingFileAppendWitness, readJsonlFileForwardLines, resumeStreamingFileAppendWitness, type JsonlScannerFileSystem } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type { ExternalSessionContentSearchControl } from '@happier-dev/plugin-sdk/sessions/file-stores';
@@ -86,8 +87,20 @@ export class UnsupportedGeminiTranscript extends Error {
   constructor(message: string, readonly sessionId?: string) { super(message); }
 }
 
-/** Gemini's PartListUnion text projection, never a generic object stringify. */
-function parts(value: unknown): { text: string; partial: boolean } {
+// Text, known non-text, and unsupported parts share a classification with Browse's count.
+function readGeminiPartText(part: Record<string, unknown>, toolResult: boolean): string | null | undefined {
+  if (typeof part.text === 'string' && part.thought !== true) return part.text;
+  if (part.thought === true || 'inlineData' in part || 'fileData' in part || 'functionCall' in part) return null;
+  if (isRecord(part.functionResponse) && isRecord(part.functionResponse.response)) {
+    if (!toolResult) return null; // The conversation echoes the tool result recorded on the call.
+    const { output } = part.functionResponse.response;
+    if (typeof output === 'string') return output;
+  }
+  return undefined;
+}
+
+/** Gemini's PartListUnion text projection. */
+function parts(value: unknown, toolResult = false): { text: string; partial: boolean } {
   if (typeof value === 'string') return { text: value, partial: false };
   if (value === undefined || value === null) return { text: '', partial: true };
   const values = Array.isArray(value) ? value : [value];
@@ -99,9 +112,8 @@ function parts(value: unknown): { text: string; partial: boolean } {
     // @google/genai 1.30.0 Part, pinned by Gemini CLI v0.64.0.
     if (isRecord(part)) {
       if (hasUnknownKeys(part, PART_ALLOWED_KEYS)) partial = true;
-      if (typeof part.text === 'string' && part.thought !== true) { text += part.text; continue; }
-      // Characterized non-text Google GenAI parts are not transcript prose.
-      if (part.thought === true || 'inlineData' in part || 'fileData' in part || 'functionCall' in part) continue;
+      const partText = readGeminiPartText(part, toolResult);
+      if (partText !== undefined) { text += partText ?? ''; continue; }
     }
     partial = true;
   }
@@ -109,7 +121,7 @@ function parts(value: unknown): { text: string; partial: boolean } {
 }
 
 /** Zero-concatenation PartListUnion presence check for metadata listing. */
-function partsHasText(value: unknown): { hasText: boolean; partial: boolean } {
+function partsHasText(value: unknown, toolResult = false): { hasText: boolean; partial: boolean } {
   if (typeof value === 'string') return { hasText: value.length > 0, partial: false };
   if (value === undefined || value === null) return { hasText: false, partial: true };
   const values = Array.isArray(value) ? value : [value];
@@ -120,12 +132,23 @@ function partsHasText(value: unknown): { hasText: boolean; partial: boolean } {
     if (typeof part === 'string') { if (part.length > 0) hasText = true; continue; }
     if (isRecord(part)) {
       if (hasUnknownKeys(part, PART_ALLOWED_KEYS)) partial = true;
-      if (typeof part.text === 'string' && part.thought !== true) { if (part.text.length > 0) hasText = true; continue; }
-      if (part.thought === true || 'inlineData' in part || 'fileData' in part || 'functionCall' in part) continue;
+      const partText = readGeminiPartText(part, toolResult);
+      if (partText !== undefined) { if (partText) hasText = true; continue; }
     }
     partial = true;
   }
   return { hasText, partial };
+}
+
+function isGeminiBookkeepingMessage(message: Record<string, unknown>): boolean {
+  if (message.type === 'info' || message.type === 'error' || message.type === 'warning') return true;
+  if (message.type !== 'user' || message.displayContent != null || typeof message.id !== 'string'
+    || !/^[a-f0-9]{32}$/u.test(message.id) || !Array.isArray(message.content) || message.content.length !== 1) return false;
+  const [part] = message.content;
+  // The recorder gives its generated context a compact ID and a standalone text part.
+  return isRecord(part) && Object.keys(part).length === 1 && typeof part.text === 'string'
+    && part.text.startsWith('<session_context>\nThis is the Gemini CLI. We are setting up the context for our chat.\n')
+    && part.text.endsWith('\n</session_context>');
 }
 
 export function geminiItemText(item: AgentExternalSessionTranscriptItem): string | null {
@@ -144,7 +167,7 @@ function projectGeminiMessage(
 ): boolean {
   let partial = false;
   const createdAt = parseTimestampMs(typeof message.timestamp === 'string' ? message.timestamp : null) || createdAtMs;
-  if (message.type === 'info' || message.type === 'error' || message.type === 'warning') return false;
+  if (isGeminiBookkeepingMessage(message)) return false;
   if (message.type !== 'user' && message.type !== 'gemini') {
     items.push(createExternalSessionUnsupportedTranscriptItem({ agentId: 'gemini', id, createdAtMs: createdAt }));
     return true;
@@ -169,13 +192,24 @@ function projectGeminiMessage(
       const tool = message.toolCalls[t];
       if (!isRecord(tool) || typeof tool.id !== 'string') { partial = true; continue; }
       if (hasUnknownKeys(tool, TOOL_CALL_ALLOWED_KEYS)) partial = true;
+      const toolCreatedAt = parseTimestampMs(typeof tool.timestamp === 'string' ? tool.timestamp : null) || createdAt;
+      if (typeof tool.name === 'string') {
+        const raw = AgentExternalSessionTranscriptRawRecordSchema.safeParse({
+          role: 'agent', content: { type: 'acp', agentId: 'gemini',
+            data: { type: 'tool-call', callId: tool.id, name: tool.name, input: tool.args ?? {} } },
+        });
+        if (raw.success) items.push({ id: `${id}:call:${tool.id}`, createdAtMs: toolCreatedAt, messageRole: 'event', raw: raw.data });
+        else partial = true;
+      } else {
+        partial = true;
+      }
       if (tool.result === undefined || tool.result === null) continue;
-      const output = parts(tool.result);
+      const output = parts(tool.result, true);
       partial ||= output.partial;
       if (output.text) {
         items.push({
           id: `${id}:tool:${tool.id}`,
-          createdAtMs: parseTimestampMs(typeof tool.timestamp === 'string' ? tool.timestamp : null) || createdAt,
+          createdAtMs: toolCreatedAt,
           raw: {
             role: 'agent',
             content: {
@@ -194,7 +228,7 @@ function projectGeminiMessage(
 function countGeminiMessageItems(message: Record<string, unknown>): { count: number; partial: boolean } {
   let partial = false;
   let count = 0;
-  if (message.type === 'info' || message.type === 'error' || message.type === 'warning') return { count: 0, partial: false };
+  if (isGeminiBookkeepingMessage(message)) return { count: 0, partial: false };
   if (message.type !== 'user' && message.type !== 'gemini') return { count: 1, partial: true };
   const text = partsHasText(message.displayContent ?? message.content);
   partial ||= text.partial;
@@ -205,8 +239,10 @@ function countGeminiMessageItems(message: Record<string, unknown>): { count: num
       const tool = message.toolCalls[t];
       if (!isRecord(tool) || typeof tool.id !== 'string') { partial = true; continue; }
       if (hasUnknownKeys(tool, TOOL_CALL_ALLOWED_KEYS)) partial = true;
+      if (typeof tool.name === 'string') count += 1;
+      else partial = true;
       if (tool.result === undefined || tool.result === null) continue;
-      const output = partsHasText(tool.result);
+      const output = partsHasText(tool.result, true);
       partial ||= output.partial;
       if (output.hasText) count += 1;
     }

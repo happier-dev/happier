@@ -22,20 +22,20 @@ export const ThemeColorRow = React.memo(function ThemeColorRow(props: Readonly<{
     subtitle: string;
     value: string;
     changed: boolean;
-    invalid: boolean;
+    invalidText?: string;
     /** A failing contrast pair, said only when it fails. */
     warning?: string;
     readonly?: boolean;
     recentColors: readonly string[];
     onChange: (value: string) => void;
-    onInvalidChange: (invalid: boolean) => void;
+    onInvalidChange: (text: string | undefined) => void;
     onReset?: () => void;
     onFixContrast?: () => void;
     /** The highlighted row the colour picker found in the app. */
     highlighted?: boolean;
 }>) {
     const styles = stylesheet;
-    const canReset = props.changed && props.onReset !== undefined && !props.readonly;
+    const canReset = (props.changed || props.invalidText !== undefined) && props.onReset !== undefined && !props.readonly;
     const canFix = Boolean(props.warning) && props.onFixContrast !== undefined && !props.readonly;
 
     return (
@@ -58,7 +58,10 @@ export const ThemeColorRow = React.memo(function ThemeColorRow(props: Readonly<{
                         </Text>
                         {canFix ? (
                             <TextLinkButton testID={`settings-theme-contrast-fix-${props.rowId}`} size="meta" tone="strong"
-                                label={t('settingsAppearance.themeProfiles.fixContrast')} onPress={props.onFixContrast!} />
+                                label={t('settingsAppearance.themeProfiles.fixContrast')} onPress={() => {
+                                props.onInvalidChange(undefined);
+                                props.onFixContrast?.();
+                            }} />
                         ) : null}
                     </View>
                 ) : undefined}
@@ -73,11 +76,12 @@ export const ThemeColorRow = React.memo(function ThemeColorRow(props: Readonly<{
                         recentColors={props.recentColors}
                         disabled={props.readonly}
                         onChange={props.onChange}
-                        onValidityChange={(isValid) => props.onInvalidChange(!isValid)}
+                        invalidText={props.invalidText}
+                        onInvalidTextChange={props.onInvalidChange}
                     />
                 )}
             />
-            {props.invalid ? (
+            {props.invalidText !== undefined ? (
                 <Text testID={`settings-theme-color-error-${props.rowId}`} variant="meta" style={styles.feedbackText}>
                     {t('settingsAppearance.themeProfiles.invalidColor')}
                 </Text>
@@ -95,12 +99,12 @@ export const ThemeColorTokenRow = React.memo(function ThemeColorTokenRow(props: 
     contrastFix: string | null;
     mode: ThemeProfileMode;
     token: ThemeProfileTokenDefinition;
-    invalid: boolean;
+    invalidText?: string;
     readonly?: boolean;
     recentColors: readonly string[];
     highlighted?: boolean;
     onChange: (tokenId: string, value: string) => void;
-    onInvalidChange: (tokenId: string, invalid: boolean) => void;
+    onInvalidChange: (tokenId: string, text: string | undefined) => void;
     onReset: (tokenId: string) => void;
 }>) {
     const { token, onChange, onInvalidChange, onReset } = props;
@@ -115,14 +119,14 @@ export const ThemeColorTokenRow = React.memo(function ThemeColorTokenRow(props: 
             subtitle={changed ? t('settingsAppearance.themeProfiles.colorChanged') : token.descriptionKey ? t(token.descriptionKey) : token.description}
             value={props.value}
             changed={changed}
-            invalid={props.invalid}
+            invalidText={props.invalidText}
             warning={props.contrastAgainst ? t('settingsAppearance.themeProfiles.contrastWarning', { pair: props.contrastAgainst }) : undefined}
             onFixContrast={contrastFix === null ? undefined : fixContrast}
             readonly={props.readonly}
             recentColors={props.recentColors}
             highlighted={props.highlighted}
             onChange={React.useCallback((value: string) => onChange(token.id, value), [onChange, token.id])}
-            onInvalidChange={React.useCallback((invalid: boolean) => onInvalidChange(token.id, invalid), [onInvalidChange, token.id])}
+            onInvalidChange={React.useCallback((text: string | undefined) => onInvalidChange(token.id, text), [onInvalidChange, token.id])}
             onReset={React.useCallback(() => onReset(token.id), [onReset, token.id])}
         />
     );

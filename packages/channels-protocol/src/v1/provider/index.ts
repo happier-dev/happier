@@ -83,6 +83,8 @@ export type {
     ConversationDeliveryResultV1,
 } from './delivery.js';
 
+export { deliverConversationTextChunksV1, normalizeConversationStartedThreadResultV1 } from './deliveryChunks.js';
+
 export {
     ConversationConnectionTestInputV1JsonSchema,
     ConversationConnectionTestInputV1Schema,
@@ -215,4 +217,5 @@ export {
     CONVERSATION_NOTIFICATION_DELIVERY_ACTION_ID_V1,
     createConversationNotificationDeliveryV1,
     readConversationNotificationConnectionV1,
+    searchConversationNotificationDestinationsV1,
 } from './notificationDelivery.js';

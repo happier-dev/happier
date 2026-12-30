@@ -7,6 +7,7 @@ import { AutomationEventSourceOrOccurrenceIdV1Schema } from '@happier-dev/protoc
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { asProtocolZod, projectZodProtocolSchema } from '@happier-dev/protocol/plugins/actions/internalProtocolZodAdapter';
 import { DatabaseEngineIdV1Schema, DatabaseTargetV1Schema, DatabaseWorktreeTargetV1Schema } from './databaseTargets.js';
+import { DatabaseCompletenessV1Schema } from './databaseContinuations.js';
 import { DatabaseFailureV1Schema } from './databaseOperations.js';
 import { ProjectRepositoryObservationV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import { SessionInputForgeEvidenceV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputForgeEvidenceV1';
@@ -15,7 +16,7 @@ import { PluginTargetedContributionSelectionV1Schema } from '@happier-dev/protoc
 import { DatabaseStatsCoverageV1Schema, DatabaseStatsGroupV1Schema, DatabaseStatsIntervalBasisV1Schema,
     DatabaseStatsSizeV1Schema, DatabaseStatsStatementV1Schema,
     DatabaseStatsTableV1Schema, DatabaseStatsIndexV1Schema, DatabaseStatsActivityV1Schema,
-    DatabaseStatsReasonV1Schema, DatabaseIndexAdviceObservationV1Schema } from './databaseStats.js';
+    DatabaseStatsReasonV1Schema, DatabaseStatsUnavailableObservationV1Schema, DatabaseIndexAdviceObservationV1Schema } from './databaseStats.js';
 import { DatabaseStatsReadV1Schema, DatabaseStatsOperationInputV1Schema, DatabaseIndexAdviceReadV1Schema } from './databaseOperands.js';
 import { DatabaseCaptureEnvironmentSourceV1Schema } from '../databaseCaptureSource.js';
 import { DatabaseCaptureFindingVerificationV1Schema, DatabaseWorktreeCaptureFindingSelectionV1Schema } from '../databaseCaptureOperands.js';
@@ -93,7 +94,7 @@ const findingObject = z.discriminatedUnion('kind', [
 ]);
 
 /** What is wrong or worth changing in one row of database statistics. */
-const findingReason = z.enum(['slow', 'dead_rows', 'full_scans', 'unused_index', 'blocked']);
+const findingReason = z.enum(['slow', 'high_total_time', 'dead_rows', 'full_scans', 'unused_index', 'blocked']);
 
 /** Source-local detail, read on demand through the database Action owner. */
 export const DatabaseFindingV1Schema = z.strictObject({
@@ -191,10 +192,11 @@ export const DatabaseInsightBriefBuildInputV1Schema = z.union([
 ]);
 export type DatabaseInsightBriefBuildInputV1 = z.infer<typeof DatabaseInsightBriefBuildInputV1Schema>;
 
-/** Only rows with something wrong or worth changing; statement shapes are fetched on selection. */
+/** Findings with their masked statement shape when the database made it available. */
 export const DatabaseFindingListEntryV1Schema = z.strictObject({
     recordKey, summary: DatabaseFindingSummaryV1Schema,
     object: z.optional(findingObject),
+    normalizedShape: z.optional(z.string()),
     reason: findingReason,
     dismissalKey: z.optional(dismissalKey),
 });
@@ -209,8 +211,10 @@ export const DatabaseFindingDismissInputV1ProtocolSchema = projectZodProtocolSch
 export const DatabaseFindingDismissResultV1ProtocolSchema = projectZodProtocolSchema(z.strictObject({ ok: z.literal(true) }));
 export const DatabaseFindingsListResultV1Schema = z.union([
     DatabaseFailureV1Schema,
+    z.strictObject({ ok: z.literal(false), status: z.literal('unavailable'), code: z.literal('database_stats_unavailable'),
+        reason: DatabaseStatsReasonV1Schema, observation: DatabaseStatsUnavailableObservationV1Schema }),
     z.strictObject({ ok: z.literal(true), observation: DatabaseFindingObservationV1Schema,
-        findings: z.array(DatabaseFindingListEntryV1Schema) }),
+        findings: z.array(DatabaseFindingListEntryV1Schema), completeness: DatabaseCompletenessV1Schema }),
 ]);
 export type DatabaseFindingsListResultV1 = z.infer<typeof DatabaseFindingsListResultV1Schema>;
 export const DatabaseFindingReadResultV1Schema = z.union([

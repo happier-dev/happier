@@ -11,7 +11,7 @@ import {
 } from '@happier-dev/protocol/voice/realtime/events';
 import { z } from 'zod/mini';
 import { ActionFailureCauseV1Schema } from '../../errors.js';
-import type { VoiceRealtimeCanonicalEvent, VoiceTurnControlAction } from '../client.js';
+import type { VoiceRealtimeCanonicalEvent, VoiceReplayTextTurn, VoiceTurnControlAction } from '../client.js';
 
 function record(value: unknown): Readonly<Record<string, unknown>> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -27,6 +27,13 @@ export function readOpenAiRealtimeIdentity(event: Readonly<Record<string, unknow
   if (!kind) return null;
   const id = record(event[kind])?.id;
   return typeof id === 'string' && id.trim() ? { kind, id } : null;
+}
+
+export function encodeOpenAiRealtimeTextTurn({ role, text }: VoiceReplayTextTurn): VoiceRealtimeJsonValue {
+  return {
+    type: 'conversation.item.create',
+    item: { type: 'message', role, content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }] },
+  };
 }
 
 export function encodeOpenAiRealtimeTruncate(payload: VoiceRealtimeJsonValue | undefined): VoiceRealtimeJsonValue | null {
@@ -57,6 +64,15 @@ export function decodeOpenAiRealtimeToolCall(
   } catch {
     return null;
   }
+}
+
+/** A reply names every part it consists of, so one with sound is never taken for a written one. */
+function isTextOnlyOutput(output: unknown): boolean {
+  const parts = (Array.isArray(output) ? output : []).flatMap(item => {
+    const content = record(item)?.content;
+    return Array.isArray(content) ? content : [];
+  });
+  return parts.length > 0 && parts.every(part => record(part)?.type === 'output_text');
 }
 
 export function decodeOpenAiRealtimeResponseTools(
@@ -157,7 +173,7 @@ export function createOpenAiRealtimeTurnMapper(options: OpenAiRealtimeTurnMapper
         const itemId = readId(event.item_id);
         const started = { type: 'input_speech_started' as const, ...(itemId ? { itemId } : {}) };
         return options.stopOutput('speech_started')
-          ? [started, { type: 'assistant_output_stopped' }]
+          ? [started, { type: 'assistant_output_stopped', interrupted: true }]
           : [started];
       }
       case 'input_audio_buffer.speech_stopped': {
@@ -180,20 +196,22 @@ export function createOpenAiRealtimeTurnMapper(options: OpenAiRealtimeTurnMapper
         // A short reply can stop playing after the next one began, so a stop that names its reply keeps the name.
         const responseId = readId(event.response_id);
         return options.stopOutput('provider') || responseId
-          ? [{ type: 'assistant_output_stopped', ...(responseId ? { responseId } : {}) }] : [];
+          ? [{ type: 'assistant_output_stopped', ...(responseId ? { responseId } : {}),
+            ...(event.type === 'output_audio_buffer.cleared' || event.interrupted === true ? { interrupted: true } : {}) }] : [];
       }
       case 'response.done': {
         const response = record(event.response);
         const responseId = readId(response?.id) ?? (xai ? readId(event.response_id) : null);
-        if (!responseId) return [];
+        if (!responseId || !admit(eventId)) return [];
         const events: VoiceRealtimeCanonicalEvent[] = [];
         const status = response?.status;
         if (!xai) {
           // Validate the entire OpenAI output before permitting effects from any sibling call.
           const metadata = responseMetadataSchema.safeParse(response);
-          if (!metadata.success || (response?.output !== undefined && !responseOutputSchema.safeParse(response.output).success)) return [];
-          if (!admit(eventId)) return [];
-        } else if (!admit(eventId)) return [];
+          if (!metadata.success || (response?.output !== undefined && !responseOutputSchema.safeParse(response.output).success)) {
+            return [projectError(undefined, 'voice_response_incomplete'), { type: 'response_finished', responseId }];
+          }
+        }
         if (status === 'failed' || status === 'incomplete') {
           const cause = providerErrorCodeSchema.safeParse(record(response?.status_details)?.error);
           events.push(projectError(cause.data?.code, 'voice_response_incomplete'));
@@ -203,7 +221,8 @@ export function createOpenAiRealtimeTurnMapper(options: OpenAiRealtimeTurnMapper
           const calls = decodeResponseToolGroup(response?.output, responseId, Boolean(xai), pending);
           if (calls.length) events.push({ type: 'tool_calls', responseId, calls: Object.freeze(calls) });
         }
-        events.push({ type: 'response_finished', responseId });
+        events.push({ type: 'response_finished', responseId,
+          ...(status === 'completed' && isTextOnlyOutput(response?.output) ? { textOnly: true } : {}) });
         return events;
       }
       default:
@@ -214,7 +233,13 @@ export function createOpenAiRealtimeTurnMapper(options: OpenAiRealtimeTurnMapper
   function encodeTurnControl(action: VoiceTurnControlAction, payload?: VoiceRealtimeJsonValue): VoiceRealtimeJsonValue | null {
     if (action === 'cancel_response') return { type: 'response.cancel' };
     if (action === 'truncate_playback') return encodeOpenAiRealtimeTruncate(payload);
-    if (action === 'clear_input') return { type: 'input_audio_buffer.clear' };
+    if (action === 'clear_input') {
+      if (payload === undefined) return { type: 'input_audio_buffer.clear' };
+      const itemId = record(payload)?.itemId;
+      return !xai && !options.hasSdkSocket?.() && typeof itemId === 'string' && itemId.trim()
+        ? { type: 'conversation.item.delete', item_id: itemId }
+        : null;
+    }
     return null;
   }
 

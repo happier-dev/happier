@@ -1,6 +1,7 @@
 import { buildBackendTargetKeyV2, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
-import { PersonalSessionModelRefSchema } from '@happier-dev/protocol/providers/selection/v2';
+import { isNativeAutomaticModelSelectionInputV1 } from '@happier-dev/protocol/providers/selection/v1';
+import { isSessionModelRefSourceBound, PersonalSessionModelRefSchema } from '@happier-dev/protocol/providers/selection/v2';
 import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
@@ -19,7 +20,7 @@ import type { ActionFieldOption } from '@/components/sessions/actions/ActionInpu
 import type { ResolveSessionActionFieldOptions } from '@/components/sessions/actions/sessionActionFieldOptions';
 import { getValueAtPath, setValueAtTopLevelPatch } from '@/components/sessions/actions/ActionInputFields';
 import type { MachineCapabilitiesCacheState } from '@/hooks/server/useMachineCapabilitiesCache';
-import { getGenericPermissionModeOptions, getPermissionModeOptionsForAgentType } from '@/sync/domains/permissions/permissionModeOptions';
+import { getPermissionModeOptionsForAuthoring } from '@/sync/domains/permissions/permissionModeOptions';
 import { extractExecutionRunProfilesFromMachineCapabilitiesState } from '@/sync/domains/executionRuns/extractExecutionRunsBackendsFromMachineCapabilities';
 import type { ExecutionRunsBackendSnapshotEntry } from '@/sync/domains/reviews/reviewEngineCatalog';
 import { normalizeActionInputPatch } from '@/sync/domains/actions/normalizeActionInputPatch';
@@ -169,6 +170,16 @@ export function useExecutionRunLauncherOptionsModel(rawParams: Readonly<{
     // selection, which settles against the answer when it arrives.
     const machineAnswered = params.intent === 'review' ? params.reviewEngines !== undefined : params.executionRunsBackends != null || params.startsUnreadMachine === true;
 
+    const withTargets = React.useCallback((previous: Record<string, unknown>, next: readonly string[], keepInitialChoice = false) => {
+        const current = getValueAtPath(previous, targetFieldPath);
+        const unchanged = Array.isArray(current) && current.length === next.length
+            && current.every((value, index) => backendTargetKeysMatch(String(value), next[index]!));
+        // Filling the first default keeps the model and route supplied with the draft.
+        const firstDefault = keepInitialChoice && (!Array.isArray(current) || current.length === 0);
+        const input = unchanged || firstDefault ? previous : clearExecutionRunChildSelection(previous);
+        return { ...input, ...setValueAtTopLevelPatch(input, targetFieldPath, next) };
+    }, [targetFieldPath]);
+
     React.useEffect(() => {
         if (!catalogReady || !machineAnswered) return;
         if (params.intent === 'review' && readReviewLauncherReviewers(params.actionInput).length > 0) return;
@@ -193,10 +204,9 @@ export function useExecutionRunLauncherOptionsModel(rawParams: Readonly<{
                 ? []
                 : preferred ? [preferred] : [];
         if (selectedValues.length === next.length && selectedValues.every((value, index) => value === next[index])) return;
-        params.setActionInput(previous => params.intent === 'review' ? selectReviewLauncherEngines(previous, next, backendChoices) : {
-            ...previous, ...setValueAtTopLevelPatch(previous, targetFieldPath, next),
-        });
-    }, [catalogReady, machineAnswered, backendChoices, initialBackendTargetKey, params.intent, params.setActionInput, params.singleTarget, selectedValues, startsCrewRow, targetField?.requireExplicitSelection, targetFieldPath]);
+        params.setActionInput(previous => params.intent === 'review' ? selectReviewLauncherEngines(previous, next, backendChoices)
+            : withTargets(previous, next, true));
+    }, [catalogReady, machineAnswered, backendChoices, initialBackendTargetKey, params.intent, params.setActionInput, params.singleTarget, selectedValues, startsCrewRow, targetField?.requireExplicitSelection, withTargets]);
 
     React.useEffect(() => {
         if (!catalogReady || !machineAnswered || !requestedProfileId) return;
@@ -210,27 +220,24 @@ export function useExecutionRunLauncherOptionsModel(rawParams: Readonly<{
     }, [catalogReady, machineAnswered, params.setActionInput, requestedProfileId, selectedProfileChoice, selectedProfileMatchesSelectedBackend]);
 
     // A model belongs to the Agent it was chosen for; choosing another Agent drops it.
-    const draftModelSelection = PersonalSessionModelRefSchema.safeParse(params.actionInput.modelSelection);
-    const draftModelAgentTargetKey = draftModelSelection.success && draftModelSelection.data ? draftModelSelection.data.agentTargetKey : null;
+    const draftModelSelection = React.useMemo(() => {
+        const parsed = PersonalSessionModelRefSchema.safeParse(params.actionInput.modelSelection);
+        return parsed.success ? parsed.data : null;
+    }, [params.actionInput.modelSelection]);
+    const draftModelAgentTargetKey = draftModelSelection?.agentTargetKey ?? null;
     const runner = params.intent === 'review' ? AgentExecutionTargetV1Schema.safeParse(params.actionInput.runnerAgentTarget) : null;
     const modelAgentTargetKey = runner?.success ? buildBackendTargetKeyV2(runner.data) : selectedBackendChoice?.targetKey;
     React.useEffect(() => {
         if (!draftModelAgentTargetKey) return;
         if (params.intent === 'review' && selectedValues.length !== 1) return;
         if (!modelAgentTargetKey || backendTargetKeysMatch(draftModelAgentTargetKey, modelAgentTargetKey)) return;
-        if (params.intent === 'review') {
-            rawParams.setActionInput(clearExecutionRunChildSelection);
-            return;
-        }
-        params.setActionInput(({ modelSelection: _modelSelection, ...rest }) => rest);
-    }, [draftModelAgentTargetKey, modelAgentTargetKey, params.intent, params.setActionInput, selectedValues.length]);
+        rawParams.setActionInput(clearExecutionRunChildSelection);
+    }, [draftModelAgentTargetKey, modelAgentTargetKey, params.intent, rawParams.setActionInput, selectedValues.length]);
 
     const permissionModeOptions = React.useMemo(() => {
         const agentId = resolveExecutionRunPermissionAgentId({ selectedBackendChoices, fallbackAgentId: params.fallbackAgentId });
         if (!agentId) return [];
-        const declared = getPermissionModeOptionsForAgentType(agentId);
-        // An Agent with no bundled entry (a configured ACP Agent) still chooses among the choices every Run accepts.
-        return (declared.length > 0 ? declared : getGenericPermissionModeOptions()).map((option) => ({
+        return getPermissionModeOptionsForAuthoring(agentId, true).map((option) => ({
             ...option,
             value: toExecutionRunActionPermissionMode(option.value),
         }));
@@ -254,13 +261,6 @@ export function useExecutionRunLauncherOptionsModel(rawParams: Readonly<{
         params.setActionInput((previous) => ({ ...previous, ...setValueAtTopLevelPatch(previous, 'permissionMode', next) }));
     }, [actionId, allowedPermissionModes, params.setActionInput, selectedPermissionMode, startsCrewRow]);
 
-    /** A model's options are its Agent's own, so any other choice of Agents starts without them. */
-    const withTargets = React.useCallback((previous: Record<string, unknown>, next: readonly string[]) => {
-        const current = getValueAtPath(previous, targetFieldPath);
-        const { sessionConfigOptionOverrides: _options, ...rest } = previous;
-        const unchanged = Array.isArray(current) && current.length === next.length && current.every((value, index) => String(value) === next[index]);
-        return { ...(unchanged ? previous : rest), ...setValueAtTopLevelPatch(previous, targetFieldPath, next) };
-    }, [targetFieldPath]);
     const onSelectBackend = React.useCallback((targetKey: string) => {
         const choice = backendChoices.find((candidate) => candidate.targetKey === targetKey);
         if (!choice || choice.disabled) return;
@@ -302,8 +302,12 @@ export function useExecutionRunLauncherOptionsModel(rawParams: Readonly<{
     const inheritsModel = params.actionInput.modelSelection === undefined
         && params.actionInput.modelId === undefined && params.actionInput.teamCredentialModel === undefined
         && targetMatchesParent;
-    const inheritsRoute = inheritsModel && params.actionInput.connectedServices === undefined
-        && params.actionInput.connectedServicesByBackendTargetKey === undefined;
+    const hasOwnAccount = params.actionInput.connectedServices !== undefined
+        || params.actionInput.connectedServicesByBackendTargetKey !== undefined
+        || params.actionInput.connectedServicesDefaultServiceIds !== undefined;
+    const inheritsAutomaticAccount = targetMatchesParent && draftModelSelection !== null
+        && !isSessionModelRefSourceBound(draftModelSelection)
+        && isNativeAutomaticModelSelectionInputV1(draftModelSelection);
     // Review targets are explicitly chosen; an empty default is a missing reviewer, not a
     // permission/scope failure. Send and the control that repairs it consume this one answer.
     // A crew row without a chosen Agent is complete: its own Setup names one.
@@ -319,12 +323,15 @@ export function useExecutionRunLauncherOptionsModel(rawParams: Readonly<{
         backendChoices,
         initialBackendChoice,
         selectedBackendChoice,
+        modelAgentTargetKey,
         targetRequirement,
         targetMatchesParent,
+        draftModelSelection,
         inheritedDraftSelection: inheritsModel && !params.inheritedTeamCredentialModel ? params.inheritedModelSelection ?? null : null,
         inheritedDraftTeamCredentialModel: inheritsModel ? params.inheritedTeamCredentialModel ?? null : null,
-        inheritedDraftRoutePresentation: inheritsRoute ? params.inheritedRoutePresentation ?? null : null,
-        inheritedDraftConnectedServicesSelection: inheritsRoute ? params.inheritedConnectedServicesSelection ?? null : null,
+        inheritedDraftRoutePresentation: inheritsModel && !hasOwnAccount ? params.inheritedRoutePresentation ?? null : null,
+        inheritedDraftConnectedServicesSelection: !hasOwnAccount && (inheritsModel || inheritsAutomaticAccount)
+            ? params.inheritedConnectedServicesSelection ?? null : null,
         selectedBackendTargetKeys: selectedBackendChoices.map((choice) => choice.targetKey),
         profileChoices,
         selectedProfileId: selectedProfileChoice?.id ?? '',

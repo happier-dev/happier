@@ -7,7 +7,7 @@ export {
 export { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListPageV1';
 export { ArtifactAccessActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 export { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
-export { ArtifactBlobReferenceV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+export { ArtifactBlobReferenceV1Schema, ArtifactSavedByV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 export type { ArtifactBodyV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 export {
     CanvasArtifactRefV1Schema,
@@ -47,3 +47,6 @@ export type {
     RegistryAssetPackPayloadV1,
 } from '@happier-dev/protocol/registries/registryAssetPackV1';
 export type { CloudDesignPreviewDestinationV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
+export { readArtifactRevisionDisplayAuthorV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1';
+export { ArtifactHistoryWritersV1Schema, readArtifactHistoryAuthorV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1';
+export type { ArtifactHistoryWriterV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1';

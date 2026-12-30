@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import tweetnacl from "tweetnacl";
 import {
@@ -9,6 +9,7 @@ import {
 import {
     sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
     sealWorkflowCheckpointStoredEnvelopeV1,
+    sealWorkflowFinalResultStoredEnvelopeV1,
     sealWorkflowProgressStoredEnvelopeV1,
     serializeWorkflowStoredContentEnvelopeV1,
 } from "@happier-dev/protocol/workflows";
@@ -38,6 +39,8 @@ function parseSqlCount(header: unknown): number {
 
 describe("workflowExecute server SQL budgets (sqlite)", () => {
     let harness: LightSqliteHarness;
+
+    afterEach(() => vi.unstubAllEnvs());
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
@@ -92,9 +95,9 @@ describe("workflowExecute server SQL budgets (sqlite)", () => {
                 authorization: { principal: { kind: "host" } },
             },
         });
-        const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        const sealAcceptedEnvelope = (id: string) => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
             mode: "plain",
-            binding: { v: 1, purpose: "accepted_snapshot", accountId: account.id, runId },
+            binding: { v: 1, purpose: "accepted_snapshot", accountId: account.id, runId: id },
             acceptedSnapshot,
         }));
         const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
@@ -144,7 +147,7 @@ describe("workflowExecute server SQL budgets (sqlite)", () => {
                 automationRoutes(app);
             },
             async (app) => {
-                const postSigned = async (label: string, path: string, payload: Record<string, unknown>, extraHeaders?: Record<string, string>) => {
+                const postSigned = async (label: string, path: string, payload: Record<string, unknown>, extraHeaders?: Record<string, string>, expectedStatus = 200) => {
                     const header = createSignedPluginInstallationPublisherHeader({
                         machineId,
                         installationId,
@@ -163,7 +166,7 @@ describe("workflowExecute server SQL budgets (sqlite)", () => {
                         },
                         payload,
                     });
-                    expect(response.statusCode, `${label}: ${response.body}`).toBe(200);
+                    expect(response.statusCode, `${label}: ${response.body}`).toBe(expectedStatus);
                     return {
                         body: response.json(),
                         sql: parseSqlCount(response.headers["x-happier-sql-stats"]),
@@ -171,16 +174,17 @@ describe("workflowExecute server SQL budgets (sqlite)", () => {
                     };
                 };
 
-                const admitRes = await postSigned("admit", WORKFLOW_RUN_STORAGE_HTTP_PATH, {
+                const admitBody = {
                     operation: "admit",
                     publisherMachineId: machineId,
                     runId,
                     origin: { kind: "direct" },
                     machineId,
                     accountCurrentness: witness,
-                    acceptedEnvelope,
+                    acceptedEnvelope: sealAcceptedEnvelope(runId),
                     hasCleanup: false,
-                });
+                };
+                const admitRes = await postSigned("admit", WORKFLOW_RUN_STORAGE_HTTP_PATH, admitBody);
 
                 const claimRes = await postSigned("claim", "/v3/automations/runs/claim", {
                     machineId,
@@ -194,6 +198,7 @@ describe("workflowExecute server SQL budgets (sqlite)", () => {
                 const attempt = claimRes.body.run.attempt as number;
                 let rev = claimRes.body.run.revision as number;
 
+                vi.stubEnv("HAPPIER_FEATURE_WORKFLOWS__ENABLED", "0");
                 const initRes = await postSigned("initialize", WORKFLOW_RUN_STORAGE_HTTP_PATH, {
                     operation: "initialize",
                     publisherMachineId: machineId,
@@ -266,6 +271,15 @@ describe("workflowExecute server SQL budgets (sqlite)", () => {
                 });
                 rev = factCompletedRes.body.parentRevision as number;
 
+                const resultEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowFinalResultStoredEnvelopeV1({
+                    mode: "plain",
+                    binding: { v: 1, purpose: "final_result", accountId: account.id, runId },
+                    finalResult: {
+                        kind: "happier.workflow-final-result.v1",
+                        result: { kind: "text", value: "Completed while Workflows were disabled" },
+                        producerInvocation: { recordId: rootId },
+                    },
+                }));
                 const transitionRes = await postSigned("transition(succeeded)", WORKFLOW_RUN_STORAGE_HTTP_PATH, {
                     operation: "transition",
                     publisherMachineId: machineId,
@@ -275,7 +289,7 @@ describe("workflowExecute server SQL budgets (sqlite)", () => {
                     accountCurrentness: witness,
                     state: "succeeded",
                     checkpointEnvelope: checkpointEnvelope3,
-                    resultEnvelope: null,
+                    resultEnvelope,
                     settleCustodyWhenClear: true,
                     invocationTransitions: [{
                         id: rootId,
@@ -290,6 +304,7 @@ describe("workflowExecute server SQL budgets (sqlite)", () => {
                     runId,
                 });
 
+                vi.unstubAllEnvs();
                 const emptyClaimRes = await postSigned("claim(empty)", "/v3/automations/runs/claim", {
                     machineId,
                     leaseDurationMs: 30_000,
@@ -307,7 +322,8 @@ describe("workflowExecute server SQL budgets (sqlite)", () => {
                 expect.soft(factRunningRes.sql, 'factRunningRes').toBeLessThanOrEqual(21);
                 expect.soft(factCompletedRes.sql, 'factCompletedRes').toBeLessThanOrEqual(24);
                 expect.soft(transitionRes.sql, 'transitionRes').toBeLessThanOrEqual(26);
-                expect.soft(getRes.sql, 'getRes').toBeLessThanOrEqual(17);
+                // A succeeded Run uses one existence query to project hasFailedSteps.
+                expect.soft(getRes.sql, 'getRes').toBeLessThanOrEqual(18);
                 expect.soft(emptyClaimRes.sql, 'emptyClaimRes').toBeLessThanOrEqual(14);
                 expect(claimRes.body.workflowSnapshot?.keyCensus?.ownerAccountId).toBe(account.id);
                 expect(claimRes.body.workflowSnapshot?.keyCensus?.encryptionMode).toBe("plain");
@@ -317,6 +333,16 @@ describe("workflowExecute server SQL budgets (sqlite)", () => {
                 expect(transitionRes.body.state).toBe("succeeded");
                 expect(transitionRes.body.workflowCustodyState).toBe("settled");
                 expect(getRes.body.run.state).toBe("succeeded");
+                expect(getRes.body.resultEnvelope).toBe(resultEnvelope);
+                expect(getRes.body.run).not.toHaveProperty("hasFailedSteps");
+
+                vi.stubEnv("HAPPIER_FEATURE_WORKFLOWS__ENABLED", "0");
+                const freshRunId = randomUUID();
+                const refused = await postSigned("admit(disabled)", WORKFLOW_RUN_STORAGE_HTTP_PATH, {
+                    ...admitBody, runId: freshRunId, acceptedEnvelope: sealAcceptedEnvelope(freshRunId),
+                }, undefined, 409);
+                expect(refused.body).toEqual({ error: "feature_disabled" });
+                expect(await db.automationRun.findUnique({ where: { id: freshRunId } })).toBeNull();
             },
         );
     }, 60_000);

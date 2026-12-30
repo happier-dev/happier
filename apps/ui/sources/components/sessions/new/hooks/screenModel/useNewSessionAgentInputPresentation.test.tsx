@@ -18,6 +18,8 @@ vi.mock('@/text', async () => {
     return createTextModuleMock();
 });
 
+const composerRef = { kind: 'newSession', instanceId: 'draft' } as const;
+
 const sessionAgentInputTheme = {
     colors: {
         state: {
@@ -111,7 +113,7 @@ describe('useNewSessionAgentInputPresentation', () => {
             pendingGitWorktreeSourceKindRef: { current: 'current' },
             router: createRouter(),
             promptStore: createNewSessionPromptStore(''),
-            setSessionPrompt: vi.fn(),
+            composerRef,
             handleCreateSession: vi.fn(),
             backendTarget: { kind: 'backend', backendId: 'claude' },
             agentType: 'claude',
@@ -160,6 +162,15 @@ describe('useNewSessionAgentInputPresentation', () => {
         expect(canAttemptMachineSpawn({ scope, selectedMachineId, machine, spawnReadiness: readiness })).toBe(false);
         machine = { ...machine, active: true, activeAt: Date.now() };
         publishMachineActivityForTest([machine]);
+        const sessionsEnabledMachine = machine;
+        machine = { ...machine, metadata: { ...machine.metadata!, rolesV1: { active: [] } } };
+        readiness = resolveMachineSpawnReadiness({ scope, selectedMachineId: 'm1', machine, keyAvailable: true, rpcAvailable: true });
+        await hook.rerender();
+        expect(canAttemptMachineSpawn({ scope, selectedMachineId, machine, spawnReadiness: readiness })).toBe(false);
+        expect(hook.getCurrent().connectionStatus).toMatchObject({
+            text: 'machineDetailPage.startUnavailable.sessionsOff(machine=Host one)', isPulsing: false, recovery: 'machine',
+        });
+        machine = sessionsEnabledMachine;
         readiness = resolveMachineSpawnReadiness({ scope, selectedMachineId: 'm1', machine, keyAvailable: false, rpcAvailable: true });
         await hook.rerender();
         expect(hook.getCurrent().connectionStatus).toMatchObject({
@@ -270,7 +281,7 @@ describe('useNewSessionAgentInputPresentation', () => {
             pendingGitWorktreeSourceKindRef: { current: 'current' },
             router,
             promptStore: createNewSessionPromptStore(''),
-            setSessionPrompt: vi.fn(),
+            composerRef,
             handleCreateSession: vi.fn(),
             backendTarget: { kind: 'backend', backendId: 'claude' },
             agentType: 'claude',
@@ -341,7 +352,6 @@ describe('useNewSessionAgentInputPresentation', () => {
     it('hands the checkout actions to the same-folder hint', async () => {
         const { useNewSessionAgentInputPresentation } = await import('./useNewSessionAgentInputPresentation');
         const routerMock = createExpoRouterMock();
-        const setSessionPrompt = vi.fn();
         const quickCreateWorktreeRef: React.MutableRefObject<(() => void) | null> = { current: null };
         const setCheckoutCreationDraft = vi.fn();
         const router = {
@@ -386,7 +396,7 @@ describe('useNewSessionAgentInputPresentation', () => {
             pendingGitWorktreeSourceKindRef: { current: 'current' },
             router,
             promptStore: createNewSessionPromptStore('hello'),
-            setSessionPrompt,
+            composerRef,
             handleCreateSession: vi.fn(),
             backendTarget: { kind: 'backend', backendId: 'claude' },
             agentType: 'claude',
@@ -416,21 +426,16 @@ describe('useNewSessionAgentInputPresentation', () => {
         expect(setCheckoutCreationDraft).toHaveBeenCalledOnce();
     });
 
-    it('adds a link-file chip that appends the selected file path into the draft prompt', async () => {
+    it('appends a file with spaces and a dotless file as typed references in the New Session draft', async () => {
         const { useNewSessionAgentInputPresentation } = await import('./useNewSessionAgentInputPresentation');
         const routerMock = createExpoRouterMock();
-        let currentPrompt = 'hello';
-        const setSessionPromptSpy = vi.fn();
-        const setSessionPrompt: React.Dispatch<React.SetStateAction<string>> = (next) => {
-            setSessionPromptSpy(next);
-            if (typeof next === 'function') {
-                // Emulate a "string-only" setter (common wrapper pattern) that ignores functional updates.
-                // The new-session link-file chip must still work in this scenario.
-                return;
-            }
-            currentPrompt = next;
-        };
-
+        const { useNewSessionComposerDocument } = await import('./useNewSessionComposerDocument');
+        const promptStore = createNewSessionPromptStore('hello');
+        const document = await renderHook(() => useNewSessionComposerDocument({
+            draftId: 'file-link-draft', promptStore, persistedAttachments: [],
+            composerAttachmentEntriesById: {}, scopeKey: 'file-link-draft',
+            canSubmitRef: { current: true }, isSubmitting: false,
+        }));
         const router = {
             back: () => routerMock.state.router.back(),
             canGoBack: vi.fn(() => false),
@@ -471,8 +476,8 @@ describe('useNewSessionAgentInputPresentation', () => {
             pendingGitWorktreeBaseRefRef: { current: null },
             pendingGitWorktreeSourceKindRef: { current: 'current' },
             router,
-            promptStore: createNewSessionPromptStore('hello'),
-            setSessionPrompt,
+            promptStore,
+            composerRef: document.getCurrent().ref,
             handleCreateSession: vi.fn(),
             backendTarget: { kind: 'backend', backendId: 'claude' },
             agentType: 'claude',
@@ -525,16 +530,14 @@ describe('useNewSessionAgentInputPresentation', () => {
         const { onPickPath } = picker.props as { onPickPath: (path: string) => void };
         expect(typeof onPickPath).toBe('function');
 
-        onPickPath('/repo/file.ts');
+        await act(async () => onPickPath('/repo/docs/release notes.md'));
+        await act(async () => onPickPath('/repo/Release Notes'));
+        expect(document.getCurrent().readCurrentDocumentSnapshot()?.references).toEqual([
+            expect.objectContaining({ label: 'release notes.md' }),
+            expect.objectContaining({ label: 'Release Notes' }),
+        ]);
 
-        expect(setSessionPromptSpy).toHaveBeenCalled();
-        const arg = setSessionPromptSpy.mock.calls.at(-1)?.[0];
-        expect(typeof arg).toBe('string');
-        expect(currentPrompt).toBe('hello @file.ts ');
-
-        // The link-file chip must render a visible interactive chip in the action bar (not only an action-menu item).
-        setSessionPromptSpy.mockClear();
-
+        // The link-file chip must also render as an interactive chip on the action bar.
         const toggleCollapsedPopover = vi.fn();
         const chipUi = chip!.render({
             chipStyle: () => ({}),
@@ -575,9 +578,6 @@ describe('useNewSessionAgentInputPresentation', () => {
             prefetch: vi.fn<ImperativeRouter['prefetch']>(),
         } as unknown as ImperativeRouter;
         const promptStore = createNewSessionPromptStore('');
-        const setSessionPrompt = vi.fn((next: string | ((previous: string) => string)) => {
-            promptStore.setPrompt(next);
-        });
 
         // A prompt-only edit keeps the actual chip operands and callbacks stable.
         let presentationParams: Parameters<typeof useNewSessionAgentInputPresentation>[0] = {
@@ -599,7 +599,7 @@ describe('useNewSessionAgentInputPresentation', () => {
             pendingGitWorktreeSourceKindRef: { current: 'current' },
             router,
             promptStore,
-            setSessionPrompt,
+            composerRef,
             handleCreateSession: vi.fn(),
             backendTarget: { kind: 'backend', backendId: 'claude' },
             agentType: 'claude',
@@ -633,25 +633,6 @@ describe('useNewSessionAgentInputPresentation', () => {
         await hook.rerender();
 
         expect(hook.getCurrent().agentInputExtraActionChips).toBe(firstChips);
-
-        const linkFileChip = firstChips.find((chip) => chip.key === 'new-session-link-file');
-        const renderContent = linkFileChip?.collapsedContentPopover?.renderContent;
-        if (typeof renderContent !== 'function') {
-            throw new Error('Expected link-file chip to expose popover content');
-        }
-        const contentNode = renderContent({
-            requestClose: vi.fn(),
-            maxHeight: 300,
-        });
-        if (!React.isValidElement(contentNode)) {
-            throw new Error('Expected link-file popover content to be a React element');
-        }
-        const picker = React.Children.only((contentNode.props as { children: React.ReactNode }).children);
-        if (!React.isValidElement(picker)) throw new Error('Expected the lazy link-file picker inside Suspense');
-        const { onPickPath } = picker.props as { onPickPath: (path: string) => void };
-        onPickPath('/repo/file.ts');
-
-        expect(promptStore.getPrompt()).toBe('hello @file.ts ');
 
         // A computer that starts Sessions without the person's sign-in refuses automations of the Session it starts.
         for (const sessionStart of [undefined, 'scoped'] as const) {

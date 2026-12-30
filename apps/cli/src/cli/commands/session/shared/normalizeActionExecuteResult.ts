@@ -6,6 +6,9 @@ import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/action
 import { projectSessionHandoffFailureDetails } from '@happier-dev/protocol/actions/specs/session/lifecycle';
 import { LocalServiceEstablishmentFailureV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { SessionGoalControlFailureV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
+import { DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DeploymentExecutionFailureDetailsV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
+import { readDeploymentTemplateInstantiationPartialV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { mapUnknownErrorToControlError } from '@/cli/control/controlErrorMapping';
 import { logger } from '@/ui/logger';
 
@@ -92,10 +95,16 @@ export function normalizeActionExecuteResult(result: ActionExecuteResult, option
 export function formatCliActionFailureText(
   message: string | undefined,
   failure: CliActionFailure,
-  options?: Readonly<{ actionId?: string; requestId?: string; suffix?: string | null }>,
+  options?: Pick<CliActionFailurePresentationOptions, 'actionId' | 'serverApiUrl' | 'serverId'> & Readonly<{ requestId?: string; suffix?: string | null }>,
 ): string {
   const projected = projectCliActionFailure(failure, options?.requestId, options);
-  const heading = message ?? projected.message ?? projected.code;
+  const heading = projected.code === 'invalid_request' && projected.message === 'session_is_not_external'
+    ? 'This Session already runs in Happier and you can continue it there.'
+    : projected.code === 'not_a_supporter'
+      ? 'You need to be a Supporter to use the Supporter profile.'
+      : message ?? (projected.code === 'server_unreachable' && /^Home identity probe failed: (?:network|timeout)$/u.test(projected.message ?? '')
+      ? "Couldn't reach your Home. Make sure it is running and reachable, then try again."
+      : projected.message ?? projected.code);
   const summary = options?.suffix ? `${heading} ${options.suffix}` : heading;
   const cause = projected.failureCause;
   const recipientReason = projected.code === 'recipient_key_unavailable' && isRecord(projected.details)
@@ -106,10 +115,13 @@ export function formatCliActionFailureText(
   const handoff = projectSessionHandoffFailureDetails(options?.actionId ?? '', {
     errorCode: projected.code, details: projected.details,
   });
+  const recovery = handoff && 'handoffRecovery' in handoff && handoff.handoffRecovery
+    ? 'Resume the Session on its original computer.' : null;
   const establishment = LocalServiceEstablishmentFailureV1Schema.safeParse(
     isRecord(projected.details) ? projected.details.establishmentFailure : undefined,
   );
   const exitCode = establishment.data?.exitCode;
+  const rollbackFailureCode = DeploymentExecutionFailureDetailsV1Schema.safeParse(projected.details).data?.rollbackFailureCode;
   const terminalField = (value: string) => stripVTControlCharacters(value).replace(/\p{Cc}/gu, ' ');
   const diagnostics = [
     cause && heading !== projected.code ? `Code: ${terminalField(projected.code)}` : null,
@@ -119,19 +131,36 @@ export function formatCliActionFailureText(
     cause && 'nativeErrorCode' in cause && cause.nativeErrorCode ? `Native code: ${cause.nativeErrorCode}` : null,
     reason ? `Reason: ${reason}` : null,
     exitCode !== undefined ? `Exit code ${exitCode}` : null,
+    rollbackFailureCode ? `Automatic rollback failed: ${terminalField(rollbackFailureCode)}` : null,
     ...(handoff && 'diagnostics' in handoff ? handoff.diagnostics.map(({ code, details }) =>
       `Handoff diagnostic: ${code} (${details.pathKind})`) : []),
     projected.requestId ? `requestId: ${terminalField(projected.requestId)}` : null,
     projected.effectAttempted === false ? 'No effect attempted' : null,
     projected.effectAttempted === true ? 'Effect attempted' : null,
   ].filter(part => part !== null).join('; ');
-  return diagnostics ? `${summary}\n${diagnostics}` : summary;
+  const deployment = readDeploymentTemplateInstantiationPartialV1({
+    ok: false, errorCode: projected.code, error: heading, details: projected.details,
+  });
+  const database = deployment?.continuation?.actionId === DEPLOYMENT_TARGET_LINK_ACTION_ID_V1
+    && deployment.continuation.input.role === 'data' ? deployment.continuation : undefined;
+  const providerPage = database?.input.provider.data?.providerConsole;
+  const databaseRecovery = database
+    ? [deployment?.remedy ? terminalField(deployment.remedy) : null,
+      `Run happier actions invoke ${database.actionId} with the continuation input from the JSON result.`,
+      providerPage ? terminalField(providerPage.url) : null]
+    : deployment?.dataAdoption
+      ? [`${terminalField(deployment.dataAdoption.receipt.projectName ?? 'The database project')} was created. Open the copy in the Happier app and choose the database to connect.`]
+      : [];
+  return [summary, diagnostics, recovery, ...databaseRecovery].filter(Boolean).join('\n');
 }
 
 /** Every thrown Action failure consumes the Protocol owner's typed carrier. */
-export function normalizeCliActionThrownError(error: unknown): Readonly<{ failure: CliActionFailure; unexpected: boolean }> {
+export function normalizeCliActionThrownError(
+  error: unknown,
+  options?: Pick<CliActionFailurePresentationOptions, 'serverApiUrl' | 'serverId'>,
+): Readonly<{ failure: CliActionFailure; unexpected: boolean }> {
   if (error instanceof CliActionFailureError) {
-    const normalized = normalizeActionExecuteResult(error.actionFailure);
+    const normalized = normalizeActionExecuteResult(error.actionFailure, options);
     if (!normalized.ok) return { failure: normalized, unexpected: false };
   }
   const failure = normalizeActionExecutorThrownError(error);
@@ -151,7 +180,7 @@ export function normalizeCliActionThrownError(error: unknown): Readonly<{ failur
     logger.fatal(error);
   }
   return { failure: { errorCode: failure.errorCode,
-    errorMessage: resolveActionFailureMessage(unclassified ? undefined : failure.error, failure.failureCause, failure.errorCode, failure.details),
+    errorMessage: resolveActionFailureMessage(unclassified ? undefined : failure.error, failure.failureCause, failure.errorCode, failure.details, options),
     failureCause: failure.failureCause,
     ...(failure.requestId === undefined ? {} : { requestId: failure.requestId }),
     ...(failure.details === undefined ? {} : { details: failure.details }),

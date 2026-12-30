@@ -1,5 +1,6 @@
 // External stdio boundary used by the host integration tests.
 const fs = require('node:fs');
+const { pathToFileURL } = require('node:url');
 const log = process.argv[2];
 const options = JSON.parse(process.argv[3] || '{}');
 let input = Buffer.alloc(0), registered = false, queued = [], documents = new Map(), pending = new Map(), externalDiagnosticMessage, progressRequest, commandRequest, organizerUri;
@@ -16,7 +17,12 @@ const answer = message => {
     if (message.method === 'textDocument/completion') {reply(message.id,options.completionItems?{isIncomplete:false,items:options.completionItems}:options.completionDefaults?{isIncomplete:false,itemDefaults:{data:{native:true},insertTextFormat:2,editRange:range},items:[{label:'fixture',kind:3,textEditText:'fixture(${1:value})$0'}]}:{isIncomplete:false,items:[{label:'fixture',kind:3,insertText:'fixture(${1:value})$0',insertTextFormat:2,data:{native:true}}]});return;}
     if (message.method === 'completionItem/resolve') {reply(message.id,{...message.params,detail:'resolved',additionalTextEdits:[{range:{start:{line:0,character:0},end:{line:0,character:0}},newText:'import x;\n'}]});return;}
     if (message.method === 'textDocument/signatureHelp') {reply(message.id,{signatures:[{label:'fixture(value)',parameters:[{label:[8,13]}]}],activeSignature:0,activeParameter:0});return;}
-    if (message.method === 'textDocument/formatting' || message.method === 'textDocument/rangeFormatting') {reply(message.id,[{range,newText:'formatted'}]);return;}
+    if (message.method === 'textDocument/formatting' || message.method === 'textDocument/rangeFormatting') {
+      const formatting = message.params.options;
+      const indentation = formatting.insertSpaces ? ' '.repeat(formatting.tabSize) : '\t';
+      reply(message.id, [{ range: message.params.range ?? range, newText: indentation + 'a' }]);
+      return;
+    }
     if (message.method === 'textDocument/codeAction' && message.params?.context?.only?.includes('source.organizeImports')) {organizerUri=uri;reply(message.id,[{title:'Organize',kind:'source.organizeImports.fixture',...(options.organizerNeedsResolve?{}:options.organizerCommandOnly?{command:{title:'Organize',command:'fixture.fix'}}:{edit:{changes:{[uri]:[{range,newText:'organized'}]}}})}]);return;}
     if (message.method === 'codeAction/resolve') {reply(message.id,{...message.params,edit:{changes:{[organizerUri]:[{range,newText:'organized'}]}}});return;}
     if (message.method === 'textDocument/typeDefinition' || message.method === 'textDocument/implementation') {reply(message.id,[{uri,range}]);return;}
@@ -36,8 +42,8 @@ const answer = message => {
     send({id:message.id,error:{code:-32602,message:'The document language id is unsupported'}});return;
   }
   if (message.method === 'textDocument/hover') reply(message.id, {contents:{kind:'markdown',value:document?.text || ''},range});
-  if (message.method === 'textDocument/definition') reply(message.id, [{uri,range}]);
-  if (message.method === 'textDocument/references') reply(message.id, options.referenceCount ? Array.from({length:options.referenceCount},(_,line)=>({uri,range:{start:{line,character:0},end:{line,character:1}}})) : [{uri,range}]);
+  if (message.method === 'textDocument/definition') reply(message.id, [{uri: options.outsideDefinition ? pathToFileURL('../outside.ts').href : uri,range}]);
+  if (message.method === 'textDocument/references') reply(message.id, options.referenceLocations ?? (options.referenceCount ? Array.from({length:options.referenceCount},(_,line)=>({uri,range:{start:{line,character:0},end:{line,character:1}}})) : [{uri,range}]));
   if (message.method === 'textDocument/documentSymbol') reply(message.id, [{name:'fixture',kind:12,range,selectionRange:range}]);
   if (message.method === 'textDocument/rename') {
     const edit={range:{start:{line:0,character:0},end:{line:0,character:3}},newText:message.params.newName};
@@ -64,7 +70,13 @@ const answer = message => {
   }
   if (message.method === 'textDocument/diagnostic') {
     if (externalDiagnosticMessage && options.failRefreshDiagnosticPath && uri?.endsWith('/'+options.failRefreshDiagnosticPath)) send({id:message.id,error:{code:-32000,message:'fixture refresh failed'}});
-    else reply(message.id, {kind:'full',items:externalDiagnosticMessage || document?.text.includes('broken') ? [{range,severity:1,message:externalDiagnosticMessage || document.text,code:2322,source:'fixture',...(options.requireDiagnosticContext?{data:{fixToken:'native-fixture'},tags:[1]}:{})}] : []});
+    else {
+      const problemLine = document?.text.split('\n').findIndex(line => line.includes('broken')) ?? -1;
+      const diagnosticRange = problemLine > 0 ? {
+        start: {...range.start, line: problemLine}, end: {...range.end, line: problemLine},
+      } : range;
+      reply(message.id, {kind:'full',items:externalDiagnosticMessage || document?.text.includes('broken') ? [{range:diagnosticRange,severity:1,message:externalDiagnosticMessage || document.text,code:2322,source:'fixture',...(options.requireDiagnosticContext?{data:{fixToken:'native-fixture'},tags:[1]}:{})}] : []});
+    }
   }
 };
 const receive = (message, fromQueue = false) => {
@@ -90,7 +102,12 @@ const receive = (message, fromQueue = false) => {
   }
   if (message.method === 'exit') { process.exit(0); }
   if (!registered) { queued.push(message); return; }
-  if (message.method === 'textDocument/didOpen') documents.set(message.params.textDocument.uri,message.params.textDocument);
+  if (message.method === 'textDocument/didOpen') {
+    documents.set(message.params.textDocument.uri,message.params.textDocument);
+    if (options.pushDocumentDiagnostic) send({method:'textDocument/publishDiagnostics',params:{
+      uri:pathToFileURL('a.ts').href,version:message.params.textDocument.version,diagnostics:[{range,severity:1,message:'Target diagnostic'}],
+    }});
+  }
   if (message.method === 'textDocument/didClose') documents.delete(uriOf(message));
   if (message.method === 'textDocument/didChange') {
     const previous=documents.get(uriOf(message));const change=message.params.contentChanges[0];
@@ -98,7 +115,14 @@ const receive = (message, fromQueue = false) => {
   }
   if (message.method === 'workspace/didChangeWatchedFiles') {externalDiagnosticMessage=options.externalDiagnosticMessage;send({id:'refresh',method:'workspace/diagnostic/refresh'});}
   if (message.method === '$/cancelRequest') {const request=pending.get(message.params.id);if(request){pending.delete(message.params.id);send({id:request.id,error:{code:-32800,message:'RequestCancelled'}});}}
-  if (message.method === 'fixture/release') {for(const [id,request] of pending){if(!message.params?.method||request.method===message.params.method){answer(request);pending.delete(id);}}}
+  if (message.method === 'fixture/release') {
+    for (const [id, request] of pending) {
+      if (message.params?.method && request.method !== message.params.method) continue;
+      if (message.params?.fail) send({id, error:{code:-32000, message:'fixture request failed'}});
+      else answer(request);
+      pending.delete(id);
+    }
+  }
   if (message.method === 'fixture/publishDiagnostics') send({method:'textDocument/publishDiagnostics',params:message.params});
   if (message.method === 'fixture/progress') {
     if (message.params.kind === 'begin') {progressRequest={id:message.id,token:message.params.token};send({id:'progress-create',method:'window/workDoneProgress/create',params:{token:message.params.token}});}

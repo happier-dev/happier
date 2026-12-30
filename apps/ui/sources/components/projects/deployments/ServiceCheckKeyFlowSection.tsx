@@ -108,6 +108,8 @@ export function ServiceCheckKeyFlowSection(props: Readonly<{
   const span = t(`${m}.keyFlowRoutesWindow`);
   const routes = history?.routes ?? [];
   const emptyRequestWindow = routeFlow && props.noTrafficInCheckWindow;
+  // An earlier hour's money would read as the newest one's.
+  const newestSpendUnpriced = spend && history?.trend.at(-1)?.value === undefined;
   const twoUp = width !== null && width >= CHART_MIN_WIDTH_PX * 2;
   return (
     <>
@@ -125,7 +127,7 @@ export function ServiceCheckKeyFlowSection(props: Readonly<{
         {charts ? (
           <View style={[styles.charts, twoUp ? styles.chartsRow : null]} onLayout={(event) => setWidth(Math.round(event.nativeEvent.layout.width))}>
             <View style={styles.chart} testID="services.check.keyFlow.latency">
-              <ChartHead title={charts.latency.label} latest={emptyRequestWindow ? null : latestOf(charts.latency, formatValue)}
+              <ChartHead title={charts.latency.label} latest={emptyRequestWindow || newestSpendUnpriced ? null : latestOf(charts.latency, formatValue)}
                 detail={errorsMeasured || spend ? span : `${limitLabel} ${formatServiceCheckKeyFlowLimit(config)} · ${span}`} />
               <StackedSeriesChart theme={pluginTheme} label={charts.latency.label} series={[charts.latency]} variant="line" size="full"
                 coordinateFormatter={formatExactChartTime}

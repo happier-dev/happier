@@ -14,6 +14,7 @@ import type { JsonRpcApplicationRejectionDetails } from '@happier-dev/plugin-sdk
 import type { sanitizeCodexAppServerRuntimeAuthClassification } from './turns/failure.js';
 
 export type CodexAppServerRuntimeIssue = SessionRuntimeIssueV1;
+export type CodexAppServerTurnCancelReason = Parameters<NonNullable<AgentSessionRuntime['cancel']>>[0]['reason'];
 
 export type CodexAppServerRollbackTarget =
   | Readonly<{ type: 'latest_turn' }>
@@ -89,8 +90,12 @@ export type CodexAppServerEvent =
   | (CodexAppServerTurnEventBase & Readonly<{
       kind: 'turn-progress';
       retry?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-progress' }>['retry'];
+      typedInTerminal?: true;
     }>)
-  | (CodexAppServerTurnEventBase & Readonly<{ kind: 'turn-complete' }>)
+  | (CodexAppServerTurnEventBase & Readonly<{
+      kind: 'turn-complete';
+      lengthStop?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-complete' }>['lengthStop'];
+    }>)
   | (CodexAppServerTurnEventBase & Readonly<{
       kind: 'turn-failed';
       issue: CodexAppServerRuntimeIssue;
@@ -99,7 +104,7 @@ export type CodexAppServerEvent =
     }>)
   | (CodexAppServerTurnEventBase & Readonly<{
       kind: 'turn-cancelled';
-      reason?: string;
+      reason?: CodexAppServerTurnCancelReason;
     }>)
   | (CodexAppServerEventBase & Readonly<{
       kind: 'turn-agent-id-observed';
@@ -202,7 +207,7 @@ export type CodexAppServerSession = Readonly<{
     input: CodexAppServerInput,
     options?: CodexAppServerSendOptions,
   ): Promise<CodexAppServerSendResult>;
-  cancel?(expectedTurnId?: string): Promise<CodexAppServerCancelResult>;
+  cancel?(expectedTurnId?: string, reason?: CodexAppServerTurnCancelReason): Promise<CodexAppServerCancelResult>;
   managedSessionHooks?: AgentSessionRuntime['managedSessionHooks'];
   controlNativeSubagent?: AgentSessionRuntime['controlNativeSubagent'];
   compact(request: AgentSessionCompactRequest): Promise<AgentSessionCompactResult>;

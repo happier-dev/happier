@@ -2,11 +2,17 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
+import tweetnacl from 'tweetnacl';
+import { createRequesterAccountKeyProofV1, type RequesterAccountKeyProofV1 } from '@happier-dev/protocol/crypto/accountKeyProofCreationV1';
 import { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, ProviderConnectionIdSchema,
   ProviderSettingsV1Schema, splitProviderSettingsV1 } from '@happier-dev/protocol';
 import { createProviderManagedRuntimeBindingFingerprintV1 } from '@happier-dev/protocol/providers/contributions';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
-import type { SignedProviderBrokerRouteGrantV2 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import {
+  createProviderBrokerRouteGrantSigningInputV2, providerBrokerAccountKeyProofRequestV2, PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER,
+  type SignedProviderBrokerRouteGrantV2,
+} from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH } from '@/providers/broker/providerBrokerPrivateProtocol';
 import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { createSharedGatewayRegistryTestkit } from '@/plugins/runtime/sharedGatewayRegistry.testkit';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
@@ -15,6 +21,10 @@ import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettin
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createAccountConnectionBrokerSourceOpen } from './accountConnectionSource';
 import { projectProviderBrokerApplication } from './applicationProjection';
+import { startDaemonProviderBrokerRuntime } from './daemonProviderBrokerRuntime';
+import { admitProviderBrokerTestStream, requestThroughApplicationTarget } from './providerBroker.testkit';
+import { plainShareAdmission } from './teamCredentialShareAdmission.testkit';
+import { createTeamCredentialBrokerSourceOwner } from './teamCredentialBrokerSourceOwner';
 
 it.each(['own gateway', 'unobserved catalog', 'observed empty catalog', 'catalog refusal'] as const)('personal source projection: %s', async scenario => {
   const directory = await mkdtemp(join(tmpdir(), 'happier-account-source-'));
@@ -91,6 +101,49 @@ it.each(['own gateway', 'unobserved catalog', 'observed empty catalog', 'catalog
             compatibility: { result: { status: 'verified', selectedProtocol: application.protocol,
               evidence: { sourceUrls: ['https://example.test'], verifiedAt: '2026-10-09' } }, compatibilityFingerprint: 'compatibility:v1:fixture', confirmed: false },
             endpointHealth: 'not_checked', catalog: { stale: false }, loadState: 'unknown', visibility: 'visible' }] }) }] }); } });
+    if (scenario === 'own gateway') {
+      const homeKey = tweetnacl.sign.keyPair();
+      const trustRoots = [{ keyId: 'key', publicKey: Buffer.from(homeKey.publicKey).toString('base64url') }];
+      const signed = { ...authority, signature: { ...authority.signature,
+        valueBase64Url: Buffer.from(tweetnacl.sign.detached(
+          Buffer.from(createProviderBrokerRouteGrantSigningInputV2(authority.payload)), homeKey.secretKey,
+        )).toString('base64url') } };
+      let mode: 'plain' | 'e2ee' = 'e2ee';
+      const accountKeys = { contentKey: new Uint8Array(32).fill(17) };
+      const accountConnection = { homeId: 'home', accountId: 'account', open, retire: async () => {},
+        readAccountMode: async () => mode, readAccountProofKeys: async () => accountKeys };
+      const runtime = await startDaemonProviderBrokerRuntime({ machineId: 'machine', accountConnection,
+        shareAdmission: plainShareAdmission(), resolveTrustRoots: () => trustRoots,
+        nowMs: () => 1, createRequestId: () => 'request', resolveRequestPolicy: async () => null,
+        admitRequest: async () => ({ ok: false, reasonCode: 'resource_unavailable' }),
+        authorizeModelCatalog: async () => ({ ok: false, reasonCode: 'resource_unavailable' }),
+        sourceOwner: createTeamCredentialBrokerSourceOwner({ machineId: 'machine', custody: { retire: async () => false },
+          selectConnectedServicesSourceMember: async () => null, openConnectedServicesSource: async () => null,
+          openProviderConnectionSource: async () => null }),
+      });
+      const metadata = async (accountKeyProof?: RequesterAccountKeyProofV1) => {
+        const target = await admitProviderBrokerTestStream(runtime, { v: 2, kind: 'provider_broker', authority: signed,
+          ...(accountKeyProof ? { accountKeyProof } : {}) }, trustRoots, 1);
+        return await requestThroughApplicationTarget({ ...target, method: 'GET', path: PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH });
+      };
+      try {
+        consumerAdmitted = false;
+        expect(await metadata()).toContain(`${PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER}: resource_forbidden`);
+        const request = providerBrokerAccountKeyProofRequestV2(signed.payload);
+        const otherEndpoint = { ...request, initiator: { ...request.initiator, endpointId: 'd'.repeat(64) } };
+        expect(await metadata(createRequesterAccountKeyProofV1(otherEndpoint, accountKeys))).toContain(
+          `${PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER}: resource_forbidden`);
+        expect(consumerAdmissions).toBe(0);
+        consumerAdmitted = true;
+        expect(await metadata(createRequesterAccountKeyProofV1(request, accountKeys))).toContain('HTTP/1.1 204');
+        mode = 'plain';
+        expect(await metadata()).toContain('HTTP/1.1 204');
+      } finally {
+        await runtime.close();
+      }
+      consumerAdmissions = 0;
+      projectionReads = 0;
+    }
     const signal = new AbortController().signal;
     if (scenario === 'catalog refusal') {
       projectionKind = 'failed';

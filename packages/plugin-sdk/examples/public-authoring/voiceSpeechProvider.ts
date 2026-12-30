@@ -32,11 +32,31 @@ export const textToSpeechRuntime: SpeechProviderRuntime & Pick<RegisteredVoicePr
     },
     async synthesize(request: VoiceSpeechSynthesizeRequest, context) {
         throwIfAborted(context.signal);
-        return {
-            requestId: request.requestId,
-            bytes: new Uint8Array([82, 73, 70, 70]),
-            mimeType: 'audio/wav',
-        };
+        // A short test tone lets authors hear the playback path without calling a speech service.
+        const sampleRate = 16_000;
+        const frameCount = 2_400;
+        const pcmBytes = frameCount * 2;
+        const bytes = new Uint8Array(44 + pcmBytes);
+        const wav = new DataView(bytes.buffer);
+        wav.setUint32(0, 0x52494646); // RIFF
+        wav.setUint32(4, bytes.length - 8, true);
+        wav.setUint32(8, 0x57415645); // WAVE
+        wav.setUint32(12, 0x666d7420); // fmt
+        wav.setUint32(16, 16, true);
+        wav.setUint16(20, 1, true); // PCM
+        wav.setUint16(22, 1, true); // mono
+        wav.setUint32(24, sampleRate, true);
+        wav.setUint32(28, sampleRate * 2, true);
+        wav.setUint16(32, 2, true);
+        wav.setUint16(34, 16, true);
+        wav.setUint32(36, 0x64617461); // data
+        wav.setUint32(40, pcmBytes, true);
+        for (let frame = 0; frame < frameCount; frame += 1) {
+            const amplitude = Math.sin(Math.PI * frame / frameCount) * 4_000;
+            const sample = Math.sin(2 * Math.PI * 440 * frame / sampleRate) * amplitude;
+            wav.setInt16(44 + frame * 2, Math.round(sample), true);
+        }
+        return { requestId: request.requestId, bytes, mimeType: 'audio/wav' };
     },
     settingsActions: {
         async execute(input, context) {

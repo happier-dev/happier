@@ -67,8 +67,8 @@ export default function OrdinarySessionRouteLayout() {
     // A workspace-hosted Session is qualified by its destination host (HostedSessionRouteQualification);
     // this layout qualifies only the Expo-owned (native/unhosted) route.
     const hosted = useDestinationInstanceKey() !== null;
-    const { sessionId, explicitServerId, resolvedServerId, candidateServerIds, qualifiedHref } = useSessionRouteQualification({
-        params, query: routeQuery, pathname, enabled: !mirrorsWorkspace && !hosted,
+    const { sessionId, explicitServerId, resolvedServerId, homeQuestion, awaitingHome, qualifiedHref } = useSessionRouteQualification({
+        params, pathname, enabled: !mirrorsWorkspace && !hosted,
     });
     const promotedServerId = explicitServerId === null ? resolvedServerId : null;
     const { cockpitEnabled } = useMobileWorkspaceExperienceState();
@@ -94,20 +94,12 @@ export default function OrdinarySessionRouteLayout() {
 
     // The nested route reconstructs its hydration scope from route params. Do not
     // mount it while the sole authoritative legacy candidate is still unqualified.
-    if (promotedServerId) {
+    if (promotedServerId || awaitingHome) {
         return null;
     }
 
-    // Keep the children unmounted: an ambiguous legacy link must not start route hydration.
-    if (candidateServerIds.length > 1) {
-        return <SessionInvalidLinkFallback sessionId={sessionId} candidateServerIds={candidateServerIds} />;
-    }
-
-    // With neither Session membership nor a sole saved Home, the person chooses
-    // the exact Home. Focus is never a tie-breaker among several Homes.
-    if (explicitServerId === null && candidateServerIds.length === 0) {
-        return <SessionInvalidLinkFallback sessionId={sessionId} homeChoice="unknown" />;
-    }
+    // Keep the children unmounted: a link without a sole known Home must not start route hydration.
+    if (homeQuestion) return <SessionInvalidLinkFallback {...homeQuestion} />;
 
     if (isVoiceTranscriptHistory) {
         return <SessionInvalidLinkFallback />;

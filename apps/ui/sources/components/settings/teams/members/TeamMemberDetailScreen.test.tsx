@@ -9,7 +9,7 @@ import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createDeferred } from '@/dev/testkit';
 import { teamCapabilitiesFixture, teamGroupFixture, teamMembershipFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
 
@@ -126,7 +126,8 @@ async function waitForTestId(
     screen: Awaited<ReturnType<typeof renderDetail>>,
     testID: string,
 ): Promise<void> {
-    await vi.waitFor(() => {
+    // The first page of the file loads its chunks cold, which outlasts a plain wait on a busy worker.
+    await waitForHomeGovernance(() => {
         expect(collectRenderedTestIds(screen.tree.toJSON())).toContain(testID);
     });
 }
@@ -144,6 +145,24 @@ beforeEach(async () => {
 
 afterEach(() => {
     standardCleanup();
+});
+
+describe('Leave from the Member detail', () => {
+    it.each([true, false])('uses the Team Leave capability on the current Account (%s)', async (leave) => {
+        const serverId = await addHome(teamSummaryFixture({ viewerRole: 'owner', capabilities: teamCapabilitiesFixture({ leave }) }));
+        harness.answer(serverId, MEMBER_GET_PATH, { body: teamMembershipFixture({ role: 'owner', capabilities: NO_MEMBER_CAPABILITIES }) });
+        harness.answer(serverId, '/v1/teams/members/leave', { body: { status: 'removed', membershipId: 'membership-1' } });
+
+        const screen = await renderDetail(serverId);
+        await waitForTestId(screen, 'team-member-history');
+        const ids = collectRenderedTestIds(screen.tree.toJSON());
+        expect(ids.includes('team-member-leave')).toBe(leave);
+        if (!leave) return;
+
+        await screen.pressByTestIdAsync('team-member-leave');
+        await waitForHomeGovernance(() => expect(routerReplace).toHaveBeenCalledWith('/settings/teams'));
+        expect(harness.requestsFor('/v1/teams/members/leave')).toHaveLength(1);
+    });
 });
 
 describe('TeamMemberDetailScreen management source', () => {
@@ -220,12 +239,14 @@ describe('TeamMemberDetailScreen management source', () => {
     it.each([
         { who: 'a member', role: 'member' as const, platform: 'web' as const, ending: false,
             says: ['teams.members.removal.seatPaidUntil(count=1,date=DATE)', 'teams.members.removal.nextBill(amount=$48)'] },
+        { who: 'a member when the Home cannot show one next bill', role: 'member' as const, platform: 'web' as const, ending: false, hideEstimate: true,
+            says: ['teams.members.removal.seatPaidUntil(count=1,date=DATE)'] },
         { who: 'a member of a plan that ends', role: 'member' as const, platform: 'web' as const, ending: true,
             says: ['teams.members.removal.seatPaidUntil(count=1,date=DATE)'] },
         { who: 'a member, in a native app', role: 'member' as const, platform: 'ios' as const, ending: false,
             says: ['teams.members.removal.seatPaidUntil(count=1,date=DATE)'] },
         { who: 'a guest', role: 'guest' as const, platform: 'web' as const, ending: false, says: [] },
-    ])('tells the billing owner what happens to the paid seat of $who', async ({ role, platform, ending, says }) => {
+    ])('tells the billing owner what happens to the paid seat of $who', async ({ role, platform, ending, says, hideEstimate }) => {
         const { Platform } = await import('react-native');
         const { formatPlanDate } = await import('@/components/plans/planSurfaceCopy');
         const platformOS = Platform.OS;
@@ -238,6 +259,7 @@ describe('TeamMemberDetailScreen management source', () => {
             harness.answer(serverId, MEMBER_GET_PATH, { body: membership });
             const periodEndsAt = '2027-01-24T12:00:00.000Z';
             harness.answer(serverId, '/v1/teams/billing/seats', { body: { freeSeats: 0, paidSeats: 3, activeMemberCount: 4, activeGuestCount: 1,
+                ...(hideEstimate ? {} : { nextBillSeatCount: 3 }),
                 monthlyPrice: { amountMinor: 2400, currency: 'usd' }, checkoutAvailable: false, autoApproveSeats: false, pendingRequests: [],
                 billingActions: { portalAvailable: true, cancellationAvailable: !ending, cancellationPending: false, cancellationScheduled: ending, periodEndsAt } } });
             applyTeamMembersPage({ scope: { serverId, accountId: 'account-ada' }, address: { serverId, teamId: 'team-1' },
@@ -263,7 +285,7 @@ describe('TeamMemberDetailScreen management source', () => {
     ])('asks the Home about the seat before a removal question when nothing was read yet: $seats', async ({ says }) => {
         const serverId = await addHome(teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ manageMembers: true, manageOwners: true }) }));
         harness.answer(serverId, MEMBER_GET_PATH, { body: teamMembershipFixture({ accountId: 'account-grace' }) });
-        harness.answer(serverId, '/v1/teams/billing/seats', says ? { body: { freeSeats: 0, paidSeats: 3, activeMemberCount: 4, activeGuestCount: 1,
+        harness.answer(serverId, '/v1/teams/billing/seats', says ? { body: { freeSeats: 0, paidSeats: 3, activeMemberCount: 4, activeGuestCount: 1, nextBillSeatCount: 3,
             monthlyPrice: { amountMinor: 2400, currency: 'usd' }, checkoutAvailable: false, autoApproveSeats: false, pendingRequests: [],
             billingActions: { portalAvailable: true, cancellationAvailable: true, cancellationPending: false, cancellationScheduled: false,
                 periodEndsAt: '2027-01-24T12:00:00.000Z' } } }
@@ -1086,7 +1108,7 @@ describe('TeamMemberDetailScreen seats, where the Home sells plans', () => {
                     reactivate: entry.member.status === 'suspended' },
             }) });
             harness.answer(serverId, SEATS_PATH, { body: {
-                freeSeats: 0, paidSeats: 2, activeMemberCount: 3, activeGuestCount: 1, nextSeatDueNowMinor: 1200,
+                freeSeats: 0, paidSeats: 2, activeMemberCount: 3, activeGuestCount: 1, nextSeatDueNowMinor: 1200, nextSeatPurchase: 'plan-oak',
                 monthlyPrice: { amountMinor: 2400, currency: 'usd' },
                 checkoutAvailable: true, autoApproveSeats: false, pendingRequests: [], ...seats,
             } });
@@ -1114,15 +1136,16 @@ describe('TeamMemberDetailScreen seats, where the Home sells plans', () => {
             await footer.pressByTestIdAsync('team-seat-review-confirm');
 
             await vi.waitFor(() => expect(harness.requestsFor(entry.path).map((request) => request.input)).toEqual([
-                { v: 1, teamId: 'team-1', membershipId: 'membership-1', ...entry.sends, approveSeat: true },
+                { v: 1, teamId: 'team-1', membershipId: 'membership-1', ...entry.sends, approveSeat: true, renewalShown: false, purchaseShown: 'plan-oak' },
             ]));
             expect(harness.requestsFor(DECIDE_PATH)).toEqual([]);
         });
 
-        it.each(cases.filter((entry) => entry.press !== 'team-member-role:owner'))('leaves an admin’s press waiting for an owner ($press)', async (entry) => {
+        it.each(cases.filter((entry) => entry.press !== 'team-member-role:owner'))('shows an admin that their change is waiting for a seat ($press)', async (entry) => {
             const screen = await open(entry, { manageOwners: false });
             await screen.pressByTestIdAsync(entry.press);
             await waitForTestId(screen, 'team-member-seat-pending');
+            expect(screen.getTextContent()).toContain('teams.billing.waitsOnSeats');
             expect(modalShow).not.toHaveBeenCalled();
             expect(harness.requestsFor(DECIDE_PATH)).toHaveLength(0);
         });

@@ -1,6 +1,8 @@
 import { z } from "zod/mini";
 import { SessionArchiveHttpBodyV1Schema, SessionStopOutcomeSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { SESSION_MANAGED_TARGET_BUSY_CODE } from '@happier-dev/protocol/spawnSession';
 
+import { ManagedCreationBusyError } from "@/app/machines/managed/managedCreationBirth";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { prepareSessionAccountCursorLocks } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import { archiveAdmittedSession, resolveSessionArchiveAccessRefusal } from "@/app/session/archive/archiveAdmittedSession";
@@ -89,6 +91,7 @@ export function registerSessionArchiveRoutes(app: Fastify) {
                 200: z.object({ success: z.literal(true), archivedAt: z.null() }),
                 403: ArchiveForbiddenResponseSchema,
                 404: z.object({ error: z.literal("Session not found") }),
+                409: z.object({ error: z.literal(SESSION_MANAGED_TARGET_BUSY_CODE) }),
                 503: z.object({ error: z.literal("team_authentication_unavailable") }),
             },
         },
@@ -98,6 +101,7 @@ export function registerSessionArchiveRoutes(app: Fastify) {
 
         const refusal = await resolveSessionArchiveAccessRefusal({
             accountId: userId, sessionId, authentication: readSessionAccessAuthenticationFromRequest(request),
+            apiTokenAction: request.apiTokenSessionActions?.get(sessionId),
         });
         if (refusal) {
             return reply.code(refusal === "team_authentication_unavailable" ? 503 : 403)
@@ -107,8 +111,14 @@ export function registerSessionArchiveRoutes(app: Fastify) {
         const res = await inTx(tx => unarchiveSessionInTx(tx, { sessionId }), {
             transactionClass: "session-unarchive",
             prepare: () => prepareSessionAccountCursorLocks([sessionId], [userId]),
+        }).catch((error: unknown) => {
+            if (error instanceof ManagedCreationBusyError) return SESSION_MANAGED_TARGET_BUSY_CODE;
+            throw error;
         });
 
+        if (typeof res === "string") {
+            return reply.code(409).send({ error: SESSION_MANAGED_TARGET_BUSY_CODE });
+        }
         if (!res.ok) {
             return reply.code(404).send({ error: "Session not found" });
         }

@@ -944,7 +944,7 @@ test('external semantic proof honors the external author automatic JSX contract'
       join(packageRoot, 'scripts/externalAuthoringSemanticProof.vitest.config.ts'),
     );
     assert.equal(
-      loaded?.config.esbuild?.jsx,
+      loaded?.config.oxc?.jsx?.runtime,
       'automatic',
       'the semantic harness must use the fixture’s react-jsx transform rather than require a global React binding',
     );

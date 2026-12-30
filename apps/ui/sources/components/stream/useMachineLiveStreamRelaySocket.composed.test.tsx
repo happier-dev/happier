@@ -7,17 +7,15 @@ import { act } from 'react-test-renderer';
 import {
     MACHINE_LIVE_STREAM_SOCKET_EVENT,
     MachineLiveStreamDecodedEnvelopeV1Schema,
+    MachineLiveStreamRelayEnvelopeV1Schema,
     MachineLiveStreamStartRequestV1Schema,
 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { sealMachineLiveStreamEnvelopeV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/payloadV1';
 import { renderHook, flushHookEffects } from '@/dev/testkit';
 import { answerDesktopHttpFetch, createDesktopHostInternals } from '@/dev/testkit/harness/desktopHttpHost';
-import { installSocketIoClientFactoryBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import type { SocketIoClientFactory } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 
-// HTTP Account/route discovery is external; the relay uses a real loopback Socket.IO
-// connection through the production pool, shared relay owner and mounted hook.
-const boundary = await installSessionOpsNetworkBoundary();
 const physicalClients: Socket[] = [];
 const protectedAddress = 'https://protected-viewer.example.test';
 const certificate = vi.hoisted(() => ({
@@ -30,7 +28,7 @@ const certificate = vi.hoisted(() => ({
 }));
 vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
     homeClientCertificateNative: {
-        prepareBinding: async (origin: string) => origin === protectedAddress
+        prepareBinding: async (origin: string) => origin === protectedAddress && certificate.bindingId
             ? { status: 'ready', bindingId: certificate.bindingId }
             : { status: 'unbound' },
         startEndpoint: async (_origin: string, bindingId: string) => {
@@ -46,15 +44,14 @@ vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
             return handles.filter(handle => certificate.open.has(handle) && certificate.open.get(handle) !== certificate.current);
         },
         commitTrial: async () => {
-            const previousBindingId = certificate.bindingId;
+            const previousBindingId = certificate.bindingId || null;
             certificate.bindingId = 'replacement';
             return { status: 'committed', previousBindingId };
         },
     },
 }));
 const protectedDials: string[] = [];
-const { io: dialSocket } = await vi.importActual<typeof import('socket.io-client')>('socket.io-client');
-installSocketIoClientFactoryBoundary((...args) => {
+const socketFactory: SocketIoClientFactory = (dialSocket, ...args) => {
     const isProtected = typeof args[0] === 'string' && new URL(args[0]).origin === protectedAddress;
     const options = args[1];
     const desktop = isProtected && certificate.desktop;
@@ -77,12 +74,16 @@ installSocketIoClientFactoryBoundary((...args) => {
     }
     physicalClients.push(socket);
     return socket;
-});
+};
+// HTTP Account/route discovery is external; the relay uses a real loopback Socket.IO
+// connection through the production pool, shared relay owner and mounted hook.
+const boundary = await installSessionOpsNetworkBoundary({ socketFactory });
 const { useMachineLiveStreamRelaySocket } = await import('./useMachineLiveStreamRelaySocket');
 const { useMachineLiveStreamId } = await import('./useMachineLiveStreamId');
 const { useSimulatorRelayIngestion } = await import('@/components/devices/simulator/relay/useSimulatorRelayIngestion');
 const { serverScopedRpcSocketPool } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool');
-const { resetServerReachabilitySupervisors } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
+const { resetServerReachabilitySupervisors, setServerReachabilityNetworkAllowed } =
+    await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
 
 const http = createServer();
 const io = new Server(http, { path: '/v1/updates/' });
@@ -165,7 +166,7 @@ function useViewer(target = home) {
     return { socketId: socket?.socketId ?? '', streamId, player: ingestion.playerStatesBySimulatorId.fixture };
 }
 
-async function frame(streamId: string) {
+async function frame(streamId: string, receivingTransports = 1) {
     const viewerSocketId = live.get(streamId);
     if (!viewerSocketId) throw new Error('Expected an admitted live viewer');
     const envelope = MachineLiveStreamDecodedEnvelopeV1Schema.parse({ v: 1,
@@ -177,24 +178,60 @@ async function frame(streamId: string) {
     if (!wire.ok) throw new Error(wire.code);
     const physical = io.sockets.sockets.get(viewerSocketId);
     if (!physical) throw new Error('Expected physical viewer');
-    await act(async () => {
-        const acknowledged = new Promise<void>(resolve => {
-            const receive = (raw: unknown) => {
-                const parsed = MachineLiveStreamDecodedEnvelopeV1Schema.safeParse(raw);
-                if (!parsed.success || parsed.data.message.kind !== 'control'
-                    || parsed.data.message.control.streamId !== streamId || parsed.data.message.control.kind !== 'ack') return;
-                physical.off(MACHINE_LIVE_STREAM_SOCKET_EVENT, receive);
-                resolve();
-            };
-            physical.on(MACHINE_LIVE_STREAM_SOCKET_EVENT, receive);
-        });
-        io.to(viewerSocketId).emit(MACHINE_LIVE_STREAM_SOCKET_EVENT, wire.value);
-        await acknowledged;
+    const wireParse = vi.spyOn(MachineLiveStreamRelayEnvelopeV1Schema, 'safeParse');
+    const decodedParse = vi.spyOn(MachineLiveStreamDecodedEnvelopeV1Schema, 'safeParse');
+    const frames = (calls: ReadonlyArray<readonly [unknown, ...unknown[]]>) => calls.filter(([value]) => {
+        const input = value as { message?: { kind?: string } } | undefined;
+        return input?.message?.kind === 'frame';
     });
-    await flushHookEffects();
+    try {
+        await act(async () => {
+            const acknowledged = new Promise<void>(resolve => {
+                const receive = (raw: unknown) => {
+                    const parsed = MachineLiveStreamDecodedEnvelopeV1Schema.safeParse(raw);
+                    if (!parsed.success || parsed.data.message.kind !== 'control'
+                        || parsed.data.message.control.streamId !== streamId || parsed.data.message.control.kind !== 'ack') return;
+                    physical.off(MACHINE_LIVE_STREAM_SOCKET_EVENT, receive);
+                    resolve();
+                };
+                physical.on(MACHINE_LIVE_STREAM_SOCKET_EVENT, receive);
+            });
+            io.to(viewerSocketId).emit(MACHINE_LIVE_STREAM_SOCKET_EVENT, wire.value);
+            await acknowledged;
+        });
+        await flushHookEffects();
+        expect(frames(wireParse.mock.calls)).toHaveLength(receivingTransports);
+        expect(frames(decodedParse.mock.calls)).toHaveLength(0);
+    } finally {
+        wireParse.mockRestore();
+        decodedParse.mockRestore();
+    }
 }
 
 describe('mounted shared live-stream socket (real reconnect)', () => {
+    it('admits one replacement and plays a frame after foreground networking resumes', async () => {
+        const hook = await renderHook(useViewer);
+        try {
+            await vi.waitFor(async () => { await flushHookEffects(); expect(admissions).toHaveLength(1); });
+            const previous = admissions[0]!;
+            await frame(previous.streamId);
+
+            await act(async () => { setServerReachabilityNetworkAllowed(false); });
+            await vi.waitFor(() => expect(io.sockets.sockets.has(previous.viewerSocketId)).toBe(false));
+            expect(admissions).toHaveLength(1);
+
+            await act(async () => { setServerReachabilityNetworkAllowed(true); });
+            await vi.waitFor(async () => { await flushHookEffects(); expect(admissions).toHaveLength(2); });
+            const replacement = admissions[1]!;
+            expect(replacement.viewerSocketId).not.toBe(previous.viewerSocketId);
+            await frame(replacement.streamId);
+            await vi.waitFor(() => expect(hook.getCurrent().player?.phase).toBe('playing'));
+            expect(admissions).toHaveLength(2);
+        } finally {
+            await hook.unmount();
+            setServerReachabilityNetworkAllowed(true);
+        }
+    });
     it('retires the old stream and admits the quiet mounted viewer after reconnect without rerender or remount', async () => {
         const hook = await renderHook(useViewer);
         try {
@@ -251,14 +288,16 @@ describe('mounted shared live-stream socket (real reconnect)', () => {
                 await vi.waitFor(() => expect(live.has(retired)).toBe(false));
                 expect(replacement.getCurrent().streamId).not.toBe(retired);
                 expect(live.has(kept)).toBe(true);
-                await frame(kept);
+                // Each scoped transport receives the physical socket event. Only the matching
+                // stream consumes it, and neither receiver parses its decoded frame again.
+                await frame(kept, 2);
                 await vi.waitFor(async () => { await flushHookEffects(); expect(other.getCurrent().player?.phase).toBe('playing'); });
             } finally { await replacement.unmount(); }
         } finally { await other.unmount(); }
     });
 });
 
-it.each(['choice', 'desktop renewal'] as const)(
+it.each(['choice', 'desktop renewal', 'first choice at a kept address'] as const)(
     'resumes frames on a held secondary Home after certificate %s and keeps an unrelated stream',
     async change => {
     const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
@@ -266,8 +305,21 @@ it.each(['choice', 'desktop renewal'] as const)(
     const { createPlainAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
     const { commitVerifiedHomeClientCertificate } = await import('@/sync/runtime/homeClientCertificates/runtime');
     const { createHomeCertificateAttempt } = await import('@/sync/runtime/homeClientCertificates/selection');
-    const { setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
-    const secondary = await boundary.addHome(protectedAddress, 'account-protected');
+    const { adoptHomeProfile, setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
+    const firstChoice = change === 'first choice at a kept address';
+    const canonicalAddress = firstChoice ? 'https://canonical-viewer.example.test' : protectedAddress;
+    const serverIdentityId = 'srv_kept_viewer_home';
+    const secondary = await boundary.addHome(canonicalAddress, 'account-protected',
+        firstChoice ? { serverIdentityId } : {});
+    const descriptor = { v: 1 as const, homeServerIdentityId: serverIdentityId, canonicalServerUrl: canonicalAddress,
+        revision: 1, endpoints: [{ kind: 'https' as const, url: protectedAddress }] };
+    if (firstChoice) {
+        certificate.bindingId = '';
+        await adoptHomeProfile({
+            descriptor, source: 'manual', descriptorAuthority: 'current_connection_observation',
+            addressSelection: { serverIdentityId, enteredUrl: protectedAddress, canonicalServerUrl: canonicalAddress, useCanonical: false },
+        });
+    }
     const focused = await boundary.addHome('https://focused-viewer.example.test', 'account-focused');
     await setActiveServerId(focused.id);
     const admissionHeader = 'x-happier-home-client-certificate-admission';
@@ -290,8 +342,11 @@ it.each(['choice', 'desktop renewal'] as const)(
     boundary.setHttpResponder(async (input, init) => {
         const url = new URL(String(input));
         if (url.origin !== protectedAddress) return null;
-        if (url.pathname === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
-        if (new Headers(init?.headers).get(admissionHeader) !== (desktop ? certificate.current : certificate.bindingId)) {
+        if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') {
+            const features = createRootLayoutFeaturesResponse(firstChoice ? { capabilities: { serverIdentity: { serverIdentityId } } } : undefined);
+            return Response.json(firstChoice ? { ...features, homeConnectionDescriptor: descriptor } : features);
+        }
+        if ((new Headers(init?.headers).get(admissionHeader) ?? '') !== (desktop ? certificate.current : certificate.bindingId)) {
             return new Response('No required SSL certificate was sent', { status: 400 });
         }
         if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return Response.json({});
@@ -302,7 +357,11 @@ it.each(['choice', 'desktop renewal'] as const)(
         }
         return null;
     });
-    const viewer = await renderHook(() => useViewer(secondary));
+    let mounts = 0;
+    const viewer = await renderHook(() => {
+        React.useEffect(() => { mounts += 1; }, []);
+        return useViewer(secondary);
+    });
     const other = await renderHook(() => useViewer(home));
     try {
         await vi.waitFor(async () => { await flushHookEffects(); expect(admissions).toHaveLength(2); });
@@ -310,7 +369,7 @@ it.each(['choice', 'desktop renewal'] as const)(
         const unchanged = other.getCurrent();
         await frame(before.streamId);
         await frame(unchanged.streamId);
-        expect(protectedDials).toEqual(['original']);
+        expect(protectedDials).toEqual([firstChoice ? '' : 'original']);
         await act(async () => {
             if (desktop) {
                 certificate.current = 'replacement';
@@ -322,7 +381,7 @@ it.each(['choice', 'desktop renewal'] as const)(
         });
         await vi.waitFor(async () => {
             await flushHookEffects();
-            expect(protectedDials).toEqual(['original', 'replacement']);
+            expect(protectedDials).toEqual([firstChoice ? '' : 'original', 'replacement']);
             expect(live.get(viewer.getCurrent().streamId)).toBe(viewer.getCurrent().socketId);
         });
         const after = viewer.getCurrent();
@@ -333,6 +392,7 @@ it.each(['choice', 'desktop renewal'] as const)(
         expect(other.getCurrent().socketId).toBe(unchanged.socketId);
         expect(other.getCurrent().streamId).toBe(unchanged.streamId);
         expect(admissions).toHaveLength(3);
+        expect(mounts).toBe(1);
         if (desktop) {
             await act(async () => { io.sockets.sockets.get(after.socketId)!.conn.close(); });
             await vi.waitFor(async () => {
@@ -341,7 +401,7 @@ it.each(['choice', 'desktop renewal'] as const)(
                 expect(live.get(viewer.getCurrent().streamId)).toBe(viewer.getCurrent().socketId);
                 expect(admissions).toHaveLength(4);
             });
-            expect(protectedDials).toEqual(['original', 'replacement']);
+            expect(protectedDials).toEqual([firstChoice ? '' : 'original', 'replacement']);
             await frame(viewer.getCurrent().streamId);
             expect(viewer.getCurrent().player?.phase).toBe('playing');
         }

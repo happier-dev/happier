@@ -130,7 +130,7 @@ const prepare = {
     targetWorkspaceRefId: 'target-ref',
     endpointRole: 'beta',
     policyDigest: contentPolicy.policyDigest,
-    createIfMissing: true,
+    createIfMissing: true, seedRequestKey: 'a'.repeat(64),
     targetBootstrap: 'materialize_from_source_workspace',
   },
 };

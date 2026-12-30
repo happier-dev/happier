@@ -52,7 +52,7 @@ export async function executeCliManagedAccountResize(input: Omit<Parameters<type
         onReportFailure: reportError => logger.warn('[MANAGED MACHINE] Native outcome report failed',
             projectActionFailureCauseV1(reportError, MANAGED_RESIZE_ACTION_ID_V1)),
         report: async body => {
-            const { report, output } = await hydrator.prepareResizeReport(body, input.signal);
+            const { report, output } = await hydrator.prepareResizeReport(body);
             await input.post('report-resize', report, ManagedControllerMachineOutputV1Schema, null);
             return output;
         },

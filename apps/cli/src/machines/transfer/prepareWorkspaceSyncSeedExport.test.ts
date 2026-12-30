@@ -36,7 +36,7 @@ describe('the first copy of a project', () => {
       for (let index = 0; index < files; index += 1) await writeFile(join(sourcePath, folder, `${index}.txt`), text(index));
 
       const published = await prepareWorkspaceSyncSeedExport({ lifecycle,
-        request: { operationId, sourceWorkspaceRefId: 'source', targetMachineId: 'target', contentPolicy: {
+        request: { operationId, sourceWorkspaceRefId: 'source', targetMachineId: 'target', seedRequestKey: 'a'.repeat(64), contentPolicy: {
           v: 1, selection: 'all_files', extraIgnorePatterns: [], extraIncludePatterns: [], policyDigest: 'policy' } },
         prepareSourceSeedExport: async () => await createWorkspaceSyncSeedExport({ operationId, activeServerDir: root, sourcePath, registry,
           workspaceTransfer: { includeIgnoredMode: 'exclude', ignoredIncludeGlobs: [] } }) });

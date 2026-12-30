@@ -142,13 +142,14 @@ export async function walkBitbucketCollection<TItem>(
   // Stopping at the page ceiling leaves an unread frontier. It travels back to the caller so a
   // walk that can resume continues instead of restarting, and it stays attributed for a caller
   // that cannot resume and must report its enumeration incomplete.
+  const failureCode = input.pageCeilingCode === undefined
+    ? undefined
+    : skippedItem ? 'collection-items-undecodable' : input.pageCeilingCode;
   return {
     ok: true,
     items,
     complete: false,
     nextUrl: url,
-    ...(input.pageCeilingCode === undefined
-      ? {}
-      : { failure: createBitbucketFailure('unsupportedContract', input.pageCeilingCode) }),
+    ...(failureCode === undefined ? {} : { failure: createBitbucketFailure('unsupportedContract', failureCode) }),
   };
 }

@@ -23,7 +23,13 @@ import { renderPrismaCompatibleSqliteDatabaseUrl } from '@happier-dev/cli-common
 import { applySqliteMigrations } from '../../../../scripts/prismaMigrations';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { PROJECT_SOURCE_ROW_CHANGE_ENTITY_PREFIX_V1, PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import {
+    PROJECT_SOURCE_ROW_CHANGE_ENTITY_PREFIX_V1, PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1, PROJECT_SOURCES_READ_BATCH_PATH_V1,
+    ProjectSourcesReadOutputV1Schema, ProjectSourcesReadBatchOutputV1Schema, ProjectSourcesUpdateOutputV1Schema, ProjectSourceV1Schema,
+} from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1 } from '@happier-dev/protocol/teams';
+import { ProjectSessionDefaultsV1Schema } from '@happier-dev/protocol/projects/projectSessionDefaultsV1';
+import { z } from 'zod/mini';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1, PROJECT_SETUP_ARTIFACT_STORED_KIND_V1, ProjectSharedSetupV1Schema } from '@happier-dev/protocol/projects/projectSetupV1';
 import { buildProjectSourceSetupUrlV1 } from '@happier-dev/protocol/projects/sources/projectSourceSetupLinkV1';
 import { createDbMaintenanceClient, db } from '@/storage/db';
@@ -458,9 +464,13 @@ describe('Source catalog real SQLite owner', () => {
             const keepRunning = scenario === 'a plain member and a removed Environment with keep running';
             const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
             const { accountId: memberId } = await createRotatedE2eeAccount();
+            const waiting = scenario === 'encrypted members' ? await db.account.create({
+                data: { encryptionMode: 'e2ee', publicKey: createSignedAccountContentBinding().publicKey, name: 'Waiting Member' },
+            }) : null;
             const plain = await account();
             const team = await db.team.create({ data: { name: 'Deployment Team', memberships: { create: [
                 { accountId: owner.id, role: 'owner' }, { accountId: memberId, role: clean || keepRunning ? 'admin' : 'member' },
+                ...(waiting ? [{ accountId: waiting.id, role: 'member' as const }] : []),
                 { accountId: plain.id, role: 'member', status: scenario === 'encrypted members' ? 'suspended' : 'active' },
             ] } } });
             const project = await source(owner.id);
@@ -598,8 +608,10 @@ describe('Source catalog real SQLite owner', () => {
                         expect(await inTx(tx => listDeploymentDomainsInTx(tx, actorAccountId, {
                             serverId: deploymentHomeId, environmentId: removed.id,
                         }))).toMatchObject({ ok: true, domains: [{ id: domain.id, contentArtifactId: domain.contentArtifactId }] });
+                        const { contentArtifactId } = domain;
+                        if (!contentArtifactId) throw new Error('Expected the seeded Domain artifact');
                         expect(await inTx(tx => readArtifactHeaderForCallerInTx(tx, {
-                            actorAccountId, artifactId: domain.contentArtifactId,
+                            actorAccountId, artifactId: contentArtifactId,
                         }))).toMatchObject({ ok: true });
                     }
                     return { ok: true };
@@ -612,6 +624,18 @@ describe('Source catalog real SQLite owner', () => {
                 const move = () => app.inject({ method: 'PATCH', url: `/v1/projects/sources/${project.id}`,
                     headers: { 'x-test-user-id': owner.id }, payload: { serverId, sourceId: project.id,
                         expectedRevision: project.revision, patch: { owner: { kind: 'team', teamId: team.id } } } });
+                if (waiting) {
+                    const envelope = await db.artifactKeyEnvelope.findFirstOrThrow({ where: {
+                        artifactId: serving.contentArtifactId!, recipientAccountId: memberId,
+                    } });
+                    await db.artifactKeyEnvelope.deleteMany({ where: { artifactId: envelope.artifactId, recipientAccountId: memberId } });
+                    const refused = await move();
+                    expect(refused.statusCode, refused.body).toBe(409);
+                    expect(refused.json()).toMatchObject({ ok: false, error: 'source_move_documents_unavailable',
+                        current: { id: project.id, revision: project.revision, owner: { kind: 'account', accountId: owner.id } },
+                        details: { documentRecipientsAwaitingSignIn: [{ accountId: waiting.id, displayName: waiting.name }] } });
+                    await db.artifactKeyEnvelope.create({ data: envelope });
+                }
                 if (scenario !== 'encrypted members') {
                     const grant = await db.artifactGrant.findFirstOrThrow({ where: { artifactId: serving.contentArtifactId! } });
                     await db.artifactGrant.delete({ where: { id: grant.id } });
@@ -639,7 +663,8 @@ describe('Source catalog real SQLite owner', () => {
                 }
                 const moved = await move();
                 expect(moved.statusCode, moved.body).toBe(200);
-                expect(moved.json()).toMatchObject({ ok: true, source: { owner: { kind: 'team', teamId: team.id }, repository } });
+                expect(moved.json()).toMatchObject({ ok: true, source: { owner: { kind: 'team', teamId: team.id }, repository },
+                    ...(waiting ? { documentRecipientsAwaitingSignIn: [{ accountId: waiting.id, displayName: waiting.name }] } : {}) });
                 if (ordinaryRead) {
                     expect(await ordinaryRead()).toMatchObject({ ok: true });
                     if (clean || keepRunning) expect(await ordinaryRead(memberId)).toMatchObject({ ok: true });
@@ -950,6 +975,109 @@ describe('Source catalog real SQLite owner', () => {
         expect(await db.projectSourceSessionDefaults.findUnique({ where: { sourceId: created.source.id } }))
             .toMatchObject({ revision: 1, defaults });
     });
+    it('keeps a newer choice through a legacy shared Project replacement', async () => {
+        const owner = await account();
+        const created = await inTx(tx => createProjectSourceInTx(tx, owner.id, { serverId, requestKey: crypto.randomUUID(),
+            name: 'Defaults', owner: { kind: 'account', accountId: owner.id }, audience: [] }));
+        if (!created.ok) throw new Error(created.error);
+        const selected = { serverId, sourceId: created.source.id };
+        const settings = { coordinationHelperQuietReport: { afterMinutes: null } };
+        const save = (expectedRevision: number | 'absent', defaults: { approvalProfileId?: null; settings?: typeof settings }) =>
+            inTx(tx => updateProjectSourceInTx(tx, owner.id, { ...selected,
+                expectedRevision: created.source.revision, patch: { sessionDefaults: { expectedRevision, defaults } } }));
+        expect(await save('absent', { settings, approvalProfileId: null })).toMatchObject({ ok: true });
+        expect(await save(1, {})).toMatchObject({ ok: true });
+        expect(await inTx(tx => readProjectSourceInTx(tx, owner.id, selected))).toMatchObject({
+            ok: true, sessionDefaults: { revision: 2, defaults: { settings } },
+        });
+        expect((await db.projectSourceSessionDefaults.findUniqueOrThrow({ where: { sourceId: selected.sourceId } })).defaults)
+            .toEqual({ settings });
+    });
+    it('keeps a legacy Project reader and save acknowledgment usable when a current client stores choices', async () => {
+        // The pre-settings ProjectSourceV1 decoder at 3e54fdd70e8b has strict success,
+        // revision, and defaults objects. Pin its known defaults keys while reusing their validators.
+        const { placement, approvalProfileId, subagentsCrewId, permissionModeByAgentTargetKey, modelByAgentTargetKey,
+            connectedServicesByAgentTargetKey, defaultAgentTarget, startAsPresetId, preferredLocalCheckout } = ProjectSessionDefaultsV1Schema.shape;
+        const legacyDefaults = z.strictObject({
+            placement, approvalProfileId, subagentsCrewId, permissionModeByAgentTargetKey, modelByAgentTargetKey,
+            connectedServicesByAgentTargetKey, defaultAgentTarget, startAsPresetId, preferredLocalCheckout,
+        });
+        const legacyReadSuccess = z.strictObject({
+            ok: z.literal(true), source: ProjectSourceV1Schema, canManage: z.boolean(),
+            canManageOwner: z.optional(z.boolean()), canManageSessionDefaults: z.optional(z.boolean()),
+            sessionDefaults: z.optional(z.strictObject({ revision: z.number().check(z.int(), z.nonnegative()), defaults: z.nullable(legacyDefaults) })),
+            setupLink: z.optional(z.nullable(z.string())),
+        });
+        const legacySaveSuccess = z.extend(legacyReadSuccess, {
+            documentRecipientsAwaitingSignIn: z.optional(z.array(z.strictObject({ accountId: z.string(), displayName: z.nullable(z.string()) }))),
+        });
+
+        const [owner, editor] = await Promise.all([account(), account()]);
+        const team = await db.team.create({ data: { name: 'Project defaults editors', memberships: { create: [
+            { accountId: owner.id, role: 'owner' }, { accountId: editor.id, role: 'admin' },
+        ] } } });
+        const currentHeaders = { 'x-test-user-id': owner.id, accept: LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1 };
+        const legacyHeaders = { 'x-test-user-id': editor.id };
+        const settings = { coordinationHelperQuietReport: { afterMinutes: null } };
+        await withAuthenticatedTestApp(projectSourceRoutes, async app => {
+            const created = await app.inject({ method: 'POST', url: '/v1/projects/sources', headers: currentHeaders, payload: {
+                serverId, requestKey: crypto.randomUUID(), name: 'Project defaults',
+                owner: { kind: 'team', teamId: team.id }, audience: [],
+            } });
+            expect(created.statusCode, created.body).toBe(200);
+            const { id: sourceId, revision } = legacyReadSuccess.parse(created.json()).source;
+            const sourceUrl = `/v1/projects/sources/${sourceId}`;
+            const readUrl = `${sourceUrl}?serverId=${serverId}`;
+            const expectedLeaf = { revision: 1, defaults: { preferredLocalCheckout: 'same_folder', settings } };
+            const stored = await app.inject({ method: 'PATCH', url: sourceUrl, headers: currentHeaders, payload: {
+                serverId, sourceId, expectedRevision: revision, patch: { sessionDefaults: { expectedRevision: 'absent', defaults: expectedLeaf.defaults } },
+            } });
+            expect(stored.statusCode, stored.body).toBe(200);
+            expect(ProjectSourcesUpdateOutputV1Schema.parse(stored.json())).toMatchObject({ ok: true, sessionDefaults: expectedLeaf });
+
+            const oldRead = await app.inject({ method: 'GET', url: readUrl, headers: legacyHeaders });
+            expect(oldRead.statusCode, oldRead.body).toBe(200);
+            const opened = legacyReadSuccess.parse(oldRead.json());
+            expect(opened.sessionDefaults).toEqual({ revision: 1, defaults: { preferredLocalCheckout: 'same_folder' } });
+            expect(opened.canManageSessionDefaults).toBe(true);
+            expect(oldRead.headers.vary?.toString().toLowerCase().split(/,\s*/)).toContain('accept');
+            expect(oldRead.headers.etag).toEqual(expect.any(String));
+
+            const optedInWithOldTag = await app.inject({ method: 'GET', url: readUrl, headers: {
+                ...currentHeaders, 'if-none-match': oldRead.headers.etag,
+            } });
+            expect(optedInWithOldTag.statusCode, optedInWithOldTag.body).toBe(200);
+            expect(ProjectSourcesReadOutputV1Schema.parse(optedInWithOldTag.json())).toMatchObject({ ok: true, sessionDefaults: expectedLeaf });
+            expect(optedInWithOldTag.headers.etag).not.toEqual(oldRead.headers.etag);
+            const conditional = await app.inject({ method: 'GET', url: readUrl, headers: {
+                ...currentHeaders, 'if-none-match': optedInWithOldTag.headers.etag,
+            } });
+            expect(conditional.statusCode).toBe(304);
+            expect(conditional.headers.vary?.toString().toLowerCase().split(/,\s*/)).toContain('accept');
+
+            const saved = await app.inject({ method: 'PATCH', url: sourceUrl, headers: legacyHeaders, payload: {
+                serverId, sourceId, expectedRevision: opened.source.revision,
+                patch: { sessionDefaults: { expectedRevision: opened.sessionDefaults?.revision, defaults: { preferredLocalCheckout: 'own_worktree' } } },
+            } });
+            expect(saved.statusCode, saved.body).toBe(200);
+            expect(legacySaveSuccess.parse(saved.json()).sessionDefaults)
+                .toEqual({ revision: 2, defaults: { preferredLocalCheckout: 'own_worktree' } });
+
+            const requestBatch = (headers: typeof legacyHeaders) => app.inject({
+                method: 'POST', url: PROJECT_SOURCES_READ_BATCH_PATH_V1, headers, payload: { sourceIds: [sourceId, 'absent-source'] },
+            });
+            const oldBatch = await requestBatch(legacyHeaders);
+            expect(oldBatch.statusCode, oldBatch.body).toBe(200);
+            const legacyRow = z.strictObject({ sourceId: z.string(), result: legacyReadSuccess }).parse(oldBatch.json().results[0]);
+            expect(legacyRow.result.sessionDefaults).toEqual({ revision: 2, defaults: { preferredLocalCheckout: 'own_worktree' } });
+            const reopened = await requestBatch(currentHeaders);
+            expect(reopened.statusCode, reopened.body).toBe(200);
+            expect(ProjectSourcesReadBatchOutputV1Schema.parse(reopened.json())).toMatchObject({ results: [
+                { sourceId, result: { ok: true, sessionDefaults: { revision: 2, defaults: { preferredLocalCheckout: 'own_worktree', settings } } } },
+                { sourceId: 'absent-source', result: { ok: false, error: 'source_unavailable' } },
+            ] });
+        });
+    });
     it('keeps overlapping direct and Team access independent and pages only authorized matching metadata', async () => {
         const [owner, member, outsider] = await Promise.all([account(), account(), account()]);
         const team = await db.team.create({ data: { name: 'Overlapping' } });
@@ -965,6 +1093,37 @@ describe('Source catalog real SQLite owner', () => {
         expect(page).toMatchObject({ ok: true, sources: [expect.objectContaining({ id: [first.id, second.id].sort()[0] })], coverage: { complete: false, nextCursor: expect.any(String) } });
         if (!page.ok || !page.coverage.nextCursor) return;
         expect(await inTx(tx => listProjectSourcesInTx(tx, member.id, { serverId, query: 'acme/repo', limit: 1, cursor: page.coverage.nextCursor }))).toMatchObject({ ok: true, sources: [expect.objectContaining({ id: [first.id, second.id].sort()[1] })], coverage: { complete: true, nextCursor: null } });
+    });
+    it('finds both spellings of an accented Source name across SQLite pages', async () => {
+        const owner = await account();
+        const names = ['Équipe Service', 'équipe Tools', 'Equipe Plain'];
+        const sources = [];
+        for (const name of names) {
+            const result = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+                serverId, requestKey: crypto.randomUUID(), name, repository,
+            }));
+            if (!result.ok) throw new Error(result.error);
+            sources.push(result.source);
+        }
+        const [first, second] = sources.slice(0, 2).map(row => row.id).sort();
+
+        await withAuthenticatedTestApp(projectSourceRoutes, async app => {
+            for (const spelling of ['Équipe', 'équipe']) {
+                const query = new URLSearchParams({ serverId, query: spelling, limit: '1' });
+                const headers = { 'x-test-user-id': owner.id };
+                const page = await app.inject({ method: 'GET', url: `/v1/projects/sources?${query}`, headers });
+                expect(page.statusCode, page.body).toBe(200);
+                expect(page.json()).toMatchObject({
+                    ok: true, sources: [{ id: first }], coverage: { complete: false, nextCursor: first },
+                });
+                query.set('cursor', page.json().coverage.nextCursor);
+                const continuation = await app.inject({ method: 'GET', url: `/v1/projects/sources?${query}`, headers });
+                expect(continuation.statusCode, continuation.body).toBe(200);
+                expect(continuation.json()).toMatchObject({
+                    ok: true, sources: [{ id: second }], coverage: { complete: true, nextCursor: null },
+                });
+            }
+        });
     });
     it('limits a Team Source page to its addressed Team admission and consumes the actual continuation', async () => {
         const [owner, member, guest] = await Promise.all([account(), account(), account()]);
@@ -1245,6 +1404,79 @@ describe('Source catalog real SQLite owner', () => {
             linkTarget = { applicationOrigin: null, homeTarget: null };
             expect((await read()).json()).toMatchObject({ ok: true, setupLink: null });
         });
+    });
+    it('carries Team sign-in from Artifact reads and recipient preparation to the Source and Link', async () => {
+        vi.stubEnv('HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED', '1');
+        const publisher = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
+        const [owner, reader] = await Promise.all([account(), db.account.create({ data: {
+            publicKey: crypto.randomUUID(), encryptionMode: 'e2ee',
+        } })]);
+        const team = await db.team.create({ data: { name: 'Restricted Source readers', memberships: { create: [
+            { accountId: owner.id, role: 'owner' }, { accountId: publisher.id, role: 'admin' }, { accountId: reader.id, role: 'member' },
+        ] } } });
+        const teamSource = await inTx(tx => createProjectSourceInTx(tx, owner.id, { serverId, requestKey: crypto.randomUUID(),
+            name: 'Team repository', repository, owner: { kind: 'team', teamId: team.id }, audience: [] }));
+        if (!teamSource.ok) throw new Error(teamSource.error);
+        const linkSource = await source(owner.id);
+        const plainDocument = (kind: string) => db.artifact.create({ data: {
+            id: crypto.randomUUID(), accountId: owner.id, kind, headerVersion: 1, bodyVersion: 1,
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({
+                kind: kind === PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 ? PROJECT_SETUP_ARTIFACT_KIND_V1 : kind, title: 'Private document',
+            })),
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(
+                kind === PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 ? { kind: PROJECT_SETUP_ARTIFACT_KIND_V1, manifest: { version: 1 } } : {},
+            ) })),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+        } });
+        const setup = await plainDocument(PROJECT_SETUP_ARTIFACT_STORED_KIND_V1);
+        const attached = await inTx(tx => updateProjectSourceInTx(tx, owner.id, {
+            serverId, sourceId: teamSource.source.id, expectedRevision: teamSource.source.revision,
+            patch: { attachment: { kind: 'attach', attachment: { purpose: 'setup', ref: { kind: 'doc', artifactId: setup.id },
+                contentRevision: { headerVersion: 1, bodyVersion: 1 } } } },
+        }));
+        expect(attached).toMatchObject({ ok: true });
+        const environmentContent = await plainDocument(DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1);
+        const environment = await db.deploymentEnvironment.create({ data: {
+            projectSourceId: linkSource.id, createdByAccountId: owner.id, protection: 'nonProduction', purpose: 'standard',
+            deployerMode: 'members', referencedSavedSecretRevisions: [], contentArtifactId: environmentContent.id, contentHeaderVersion: 1, contentBodyVersion: 1,
+        } });
+        const linkContent = await plainDocument(DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1);
+        const link = await db.deploymentTargetLink.create({ data: {
+            environmentId: environment.id, createdByAccountId: owner.id, role: 'runtime', sourceKind: 'host',
+            hostTargetId: 'target', targetKind: 'ownServer', state: 'configured',
+            contentArtifactId: linkContent.id, contentHeaderVersion: 1, contentBodyVersion: 1,
+        } });
+        await db.artifactGrant.create({ data: { artifactId: linkContent.id, principalKind: 'team', teamId: team.id,
+            accessLevel: 'view', createdByAccountId: owner.id } });
+        const receipt = await plainDocument(DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1);
+        await db.deployment.create({ data: {
+            environmentId: environment.id, targetLinkId: link.id, operation: 'deploy', state: 'succeeded',
+            requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID(), requestedByAccountId: owner.id,
+            settledAt: new Date(), contentArtifactId: receipt.id, contentHeaderVersion: 1, contentBodyVersion: 1,
+        } });
+        const draft = await db.artifact.create({ data: {
+            id: crypto.randomUUID(), accountId: publisher.id, kind: PROJECT_SETUP_ARTIFACT_STORED_KIND_V1,
+            header: new Uint8Array([1]), body: new Uint8Array([2]), headerVersion: 1, bodyVersion: 1,
+            dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy',
+                dataKey: tweetnacl.randomBytes(32), recipientPublicKey: publisher.contentPublicKey!, randomBytes: tweetnacl.randomBytes })),
+        } });
+        const evidence = [{ kind: 'home_method', methodId: 'key_challenge' }] as const;
+        await db.team.update({ where: { id: team.id }, data: { authenticationPolicy: {
+            v: 1, mode: 'restricted', accepted: [...evidence],
+        } } });
+        const { readArtifactHeaderForCallerInTx, readArtifactRecipientCensusInTx } = await import('@/app/artifacts/artifactAccessService');
+        for (const authenticationEvidence of [[], evidence]) {
+            const authentication = { env: process.env, authority: 'present_user' as const, authenticationEvidence };
+            const setupResult = await inTx(tx => readArtifactHeaderForCallerInTx(tx, {
+                actorAccountId: reader.id, artifactId: setup.id, projectSourceId: teamSource.source.id, authentication,
+            }));
+            const receiptResult = await inTx(tx => readArtifactHeaderForCallerInTx(tx, { actorAccountId: reader.id, artifactId: receipt.id, authentication }));
+            const census = await inTx(tx => readArtifactRecipientCensusInTx(tx, {
+                actorAccountId: publisher.id, artifactId: draft.id, projectSourceId: teamSource.source.id,
+                projectSourcePatch: { audience: [] }, authentication,
+            }));
+            expect([setupResult.ok, receiptResult.ok, census.ok]).toEqual(Array(3).fill(evidence === authenticationEvidence));
+        }
     });
     it('wraps Source setup keys only for admitted readers, never an outside-Group Team admin', async () => {
         const [publisher, administrator, member] = await Promise.all([0, 1, 2].map(() =>

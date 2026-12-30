@@ -1,13 +1,14 @@
-import { toolNormalizationSource } from './fixtures.v1.testkit';
 import { describe, expect, it } from 'vitest';
 
+import { getCallIdForIndex } from '../trace/extractToolTraceFixtures';
+import { getToolTraceSourceKey } from '../trace/toolTraceEvent';
 import { canonicalizeToolNameV2, normalizeToolCallV2, normalizeToolResultV2 } from './index';
 import {
   asRecord,
-  asToolNormalizationProtocol,
   firstFixtureEvent,
-  getCallIdFromEvent,
-  loadFixtureV1,
+  loadToolTraceFixture,
+  toolNormalizationSource,
+  toolNormalizationSourceForTrace,
 } from './fixtures.v1.testkit';
 
 function isStringArray(value: unknown): value is string[] {
@@ -16,7 +17,7 @@ function isStringArray(value: unknown): value is string[] {
 
 describe('tool normalization fixtures (v1): tool results', () => {
   it('normalizes tool-result events into objects with V3 metadata (using tool-call mappings when available)', () => {
-    const fixtures = loadFixtureV1();
+    const fixtures = loadToolTraceFixture();
     const callIdToTool = new Map<string, { canonicalToolName: string; rawToolName: string }>();
 
     for (const events of Object.values(fixtures.examples)) {
@@ -27,12 +28,12 @@ describe('tool normalization fixtures (v1): tool results', () => {
         if (!callId) continue;
         const toolName = String(payload.name ?? '');
         const normalized = normalizeToolCallV2({
-          source: toolNormalizationSource(asToolNormalizationProtocol(event.protocol), String(event.provider ?? 'unknown')),
+          source: toolNormalizationSourceForTrace(event),
           toolName,
           rawInput: payload.input,
           callId,
         });
-        callIdToTool.set(`${event.protocol}/${event.provider}/${callId}`, {
+        callIdToTool.set(`${getToolTraceSourceKey(event)}/${event.sessionId}/${callId}`, {
           canonicalToolName: normalized.canonicalToolName,
           rawToolName: toolName,
         });
@@ -43,21 +44,21 @@ describe('tool normalization fixtures (v1): tool results', () => {
       for (const event of events) {
         if (event.kind !== 'tool-result' && event.kind !== 'tool-call-result') continue;
 
-        const callId = getCallIdFromEvent(event);
+        const callId = getCallIdForIndex(event);
         if (!callId) continue;
 
-        const key = `${event.protocol}/${event.provider}/${callId}`;
+        const key = `${getToolTraceSourceKey(event)}/${event.sessionId}/${callId}`;
         const mapping = callIdToTool.get(key);
         const canonicalToolName =
           mapping?.canonicalToolName ??
-          canonicalizeToolNameV2({ protocol: asToolNormalizationProtocol(event.protocol), toolName: 'Unknown' });
+          canonicalizeToolNameV2({ protocol: toolNormalizationSourceForTrace(event).protocol, toolName: 'Unknown' });
         const rawToolName = mapping?.rawToolName ?? 'unknown';
 
         const payload = asRecord(event.payload) ?? {};
         const rawOutput = payload.output;
 
         const normalized = normalizeToolResultV2({
-          source: toolNormalizationSource(asToolNormalizationProtocol(event.protocol), String(event.provider ?? 'unknown')),
+          source: toolNormalizationSourceForTrace(event),
           rawToolName,
           canonicalToolName,
           rawOutput,
@@ -67,7 +68,7 @@ describe('tool normalization fixtures (v1): tool results', () => {
         expect(outRecord).toBeTruthy();
         expect(asRecord(outRecord?._happier)).toMatchObject({
           v: 3,
-          ...toolNormalizationSource(event.protocol, event.provider),
+          ...toolNormalizationSourceForTrace(event),
         });
 
         if (canonicalToolName === 'Bash') {
@@ -146,7 +147,7 @@ describe('tool normalization fixtures (v1): tool results', () => {
   });
 
   it('normalizes web tool results into stable schemas (WebSearch.results[], WebFetch.status/text/errorMessage)', () => {
-    const fixtures = loadFixtureV1();
+    const fixtures = loadToolTraceFixture();
     const fetchCalls = fixtures.examples['acp/auggie/tool-call/fetch'];
     const fetchResults = fixtures.examples['acp/auggie/tool-result/fetch'];
 

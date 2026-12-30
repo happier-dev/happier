@@ -1,10 +1,11 @@
 import * as React from 'react';
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DiscussionSelectionSourceV1Schema, type DiscussionSelectionSourceV1 } from '@happier-dev/protocol/discussions/content';
 import type { DetailsSurfaceRendererV1 } from '@/components/appShell/panes/details/surfaces';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { SessionInteractiveExecutionRunDraftView } from './SessionInteractiveExecutionRunDraftView';
 import { SessionExecutionRunDetailsView } from '../details/SessionExecutionRunDetailsView';
-import { createExecutionRunDetailsTab, type ExecutionRunReviewPresentation } from './executionRunLauncherModel';
+import { createExecutionRunDetailsTab, type ExecutionRunInputRecovery, type ExecutionRunReviewPresentation } from './executionRunLauncherModel';
 import type { ComparisonReviewDraftInput } from './useComparisonReviewDraft';
 import { ComparisonReviewDraftInputSchema } from './useExecutionRunLauncherDraft';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
@@ -67,14 +68,15 @@ function isLauncher(value: unknown): value is RunResourceScope & Readonly<{
         || (typeof source.data.draftCorrelationId === 'string' && source.data.draftCorrelationId.trim().length > 0));
 }
 
-function isRun(value: unknown): value is RunResourceScope & ExecutionRunReviewPresentation & Readonly<{
-    kind: 'executionRun'; runId: string; retryInputLocalId?: string; initialText?: string;
+function isRun(value: unknown): value is RunResourceScope & ExecutionRunReviewPresentation & Partial<ExecutionRunInputRecovery> & Readonly<{
+    kind: 'executionRun'; runId: string;
 }> {
     const item = record(value);
     return item !== null && item.kind === 'executionRun' && hasValidScope(item)
         && typeof item.runId === 'string' && item.runId.trim().length > 0
         && (item.retryInputLocalId === undefined || typeof item.retryInputLocalId === 'string' && item.retryInputLocalId.trim().length > 0)
-        && (item.initialText === undefined || typeof item.initialText === 'string');
+        && (item.initialText === undefined || typeof item.initialText === 'string')
+        && (item.inputFailure === undefined || typeof item.inputFailure === 'string' || ActionExecuteFailureSchema.safeParse(item.inputFailure).success);
 }
 
 /** Session and workspace panes consume the same Run resources and lifecycle views. */
@@ -101,9 +103,10 @@ export function createExecutionRunDetailsSurfaceRenderers(options: Readonly<{
                 comparisonReview={resource.comparisonReview}
                 launchOrigin={resource.source && 'draftCorrelationId' in resource.source
                     ? resource.source as DiscussionSelectionSourceV1 & Readonly<{ draftCorrelationId: string }> : undefined}
+                onStartAccepted={() => (options.closeDetailsTab ?? input.callbacks.closeTab)?.(input.tab.key)}
                 onRunStarted={(runId, recovery, presentation) => {
                     const tab = createExecutionRunDetailsTab(runId, recovery, presentation?.title,
-                        scope.sessionId === null ? scope.workspace : undefined, presentation ? {
+                        scope.sessionId === null ? presentation?.detachedWorkspace ?? scope.workspace : undefined, presentation ? {
                             ...(presentation.reviewersNotStarted?.length ? { reviewersNotStarted: presentation.reviewersNotStarted } : {}),
                             ...(presentation.reviewRunIds?.length ? { reviewRunIds: presentation.reviewRunIds } : {}),
                             ...(presentation.comparisonId ? { comparisonId: presentation.comparisonId } : {}),
@@ -126,7 +129,7 @@ export function createExecutionRunDetailsSurfaceRenderers(options: Readonly<{
             return <SessionExecutionRunDetailsView {...scopeFor(resource)} serverId={options.serverId} runId={resource.runId}
                 reviewersNotStarted={resource.reviewersNotStarted}
                 narrationError={resource.narrationError}
-                retryInputLocalId={resource.retryInputLocalId} initialText={resource.initialText} presentation="panel" openingTitle={input.tab.title}
+                retryInputLocalId={resource.retryInputLocalId} initialText={resource.initialText} inputFailure={resource.inputFailure} presentation="panel" openingTitle={input.tab.title}
                 onRequestClose={() => (options.closeDetailsTab ?? input.callbacks.closeTab)?.(input.tab.key)}
                 onTitleResolved={title => input.callbacks.replaceTab?.(input.tab.key,
                     { key: input.tab.key, kind: input.tab.kind, title, resource })} />;

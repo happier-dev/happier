@@ -7,12 +7,13 @@ import type {
 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 
-import { SessionAuthoringControls, type SessionAuthoringLeadingEngineOption } from '@/components/sessions/authoring/controls/SessionAuthoringControls';
+import { formatWorkflowInputEngineLabel, SessionAuthoringControls, type SessionAuthoringLeadingEngineOption } from '@/components/sessions/authoring/controls/SessionAuthoringControls';
 import type {
   SessionAuthoringControlFacts,
   SessionAuthoringFieldId,
 } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 import { SESSION_COMPOSER_CHIP_FIELDS } from '@/components/sessions/new/sessionComposerChipFields';
+import { hasOwnQuietHelper, WorkQuietHelperOption } from '@/components/settings/levels/WorkLeveledSettings';
 import { SelectionListFilterChip } from '@/components/ui/selectionList';
 import { isWorkflowAgentChoiceInput, type WorkflowAuthoringEngineChoice } from '@/sync/domains/workflows/workflowAuthoringEngineSelection';
 import { listWorkflowStepOverriddenFields } from '@/sync/domains/workflows/workflowAuthoring';
@@ -22,6 +23,7 @@ import { t } from '@/text';
 
 import type { WorkflowStepOptionChange } from './useWorkflowStepOptionsSummary';
 import { WorkflowStepPlaceContext, WorkflowStepWorkspacePicker } from './WorkflowProjectTargetControl';
+import { useStepQuietHelper } from './useWorkflowQuietHelper';
 import { useInheritedWorkflowStepApproval } from './useInheritedWorkflowStepApproval';
 import { buildWorkflowStepWorkspace } from './workflowStepWorkspace';
 import { WorkflowStepOptionsMore } from './WorkflowStepOptionsChip';
@@ -104,7 +106,7 @@ export function WorkflowStepEngineChip(
       if (!isParticipant && !isWorkflowAgentChoiceInput(input)) return [];
       const binding = { kind: 'input', name: input.name } as const;
       const active = isParticipant ? participant : participant === undefined ? props.engine : undefined;
-      const label = t('workflows.page.blocks.fromInput', { name: input.name });
+      const label = formatWorkflowInputEngineLabel(input.name, inputs);
       return [{
         option: {
           id: `workflow-${isParticipant ? 'participant' : 'engine'}-input:${input.name}`,
@@ -133,6 +135,7 @@ export function WorkflowStepEngineChip(
       {...(engine === undefined ? {} : { engine })}
       {...(leadingOptions === undefined ? {} : { engineLeadingOptions: leadingOptions })}
       workflowRoles={props.workflowRoles ?? props.draft?.roles}
+      workflowInputs={inputs}
       onChangeFields={onChangeFields}
       onChangeEngine={onChangeEngine}
       onChangeField={NO_FIELD_CHANGE}
@@ -162,6 +165,8 @@ export function WorkflowStepOptionChips(
     editable: boolean;
     step: WorkflowStep;
     effective: WorkflowStepExecutionSelection;
+    /** The workflow's own work settings, which count while the step chose none. */
+    workflowSettings: WorkflowStepExecutionSelection['settings'];
     changes: readonly WorkflowStepOptionChange[];
     onChangeExecutionField?: <
       TField extends keyof WorkflowStepExecutionSelection,
@@ -201,6 +206,9 @@ export function WorkflowStepOptionChips(
     label: t('workflows.page.useWorkflowsValue'),
     onResetField: (field: SessionAuthoringFieldId) => latest.current?.(field, undefined),
   }), []);
+  const knowsPlace = React.useContext(WorkflowStepPlaceContext) !== null;
+  const quietHelper = useStepQuietHelper({ step: props.step, workflowSettings: props.workflowSettings,
+    effective: props.effective, facts: props.authoringFacts });
   const inheritedApproval = useInheritedWorkflowStepApproval(props.draft, props.step, props.effective.approvalProfileId);
   return (
     <View style={workflowEditorStyles.stepOptionChips}>
@@ -221,6 +229,13 @@ export function WorkflowStepOptionChips(
             {...(props.authoringFacts === undefined
               ? {}
               : { facts: props.authoringFacts })}
+            trailingAfter={hasOwnQuietHelper(props.step.execution?.settings) ? undefined : 'approvalProfileId'}
+            trailing={!knowsPlace && !hasOwnQuietHelper(props.step.execution?.settings) ? null : <WorkQuietHelperOption
+              settings={props.step.execution?.settings} decision={quietHelper} disabled={!props.editable}
+              resetLabel={resetOverride.label} changedAccessibilityHint={t('workflows.page.changedForStep')}
+              onChange={(settings) => latest.current?.('settings', settings)}
+              testID={`${props.testIDPrefix}-session-quiet-helper`}
+            />}
             testIDPrefix={`${props.testIDPrefix}-session`}
           />
           </View>

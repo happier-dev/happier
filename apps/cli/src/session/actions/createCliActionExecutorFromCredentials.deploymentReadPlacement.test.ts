@@ -127,7 +127,8 @@ describe('deployment read placement from a CLI on another Machine', () => {
                 `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
                     provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
             const ownerToken = tokenFor('owner');
-            const environment = createDeploymentEnvironmentHeaderV1({ id: 'env', serverId });
+            const environment = createDeploymentEnvironmentHeaderV1({ id: 'env', serverId,
+                owner: { kind: 'account', accountId: 'owner' }, createdByAccountId: 'owner' });
             const link = createDeploymentTargetLinkHeaderV1({ id: 'railway-link', environmentId: environment.id,
                 contentArtifactId: 'railway-link-content', state: 'provisioned', targetKind: 'railway', machines: [], members: [],
                 source: { kind: 'plugin', contribution: { pluginId, localId: 'runtime' } } });

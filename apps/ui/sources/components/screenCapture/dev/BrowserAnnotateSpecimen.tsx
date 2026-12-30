@@ -8,11 +8,10 @@ import {
     BrowserAnnotatorBar,
     BrowserAnnotatorMount,
     BrowserAnnotatorStage,
-    useBrowserAnnotatorStageControl,
+    useBrowserAnnotatorHost,
     type BrowserAnnotatorSession,
 } from '@/components/browser/annotation/BrowserAnnotator';
 import { createBrowserAnnotatorElementTool } from '@/components/browser/annotation/browserAnnotatorElementTool';
-import type { ImageAnnotator } from '@/components/ui/media/annotation';
 import { Text } from '@/components/ui/text/Text';
 import { createBrowserAnnotationElementPicker } from '@/sync/domains/browser/context/elementPickerAnnotationBridge';
 
@@ -32,7 +31,6 @@ export function BrowserAnnotateSpecimen() {
     const [document, setDocument] = React.useState(INITIAL);
     const [comment, setComment] = React.useState('');
     const [open, setOpen] = React.useState(true);
-    const [annotator, setAnnotator] = React.useState<ImageAnnotator | null>(null);
     const element = React.useMemo(() => {
         return createBrowserAnnotatorElementTool({
             source: BROWSER_PAGE_SOURCE,
@@ -51,6 +49,7 @@ export function BrowserAnnotateSpecimen() {
     }, []);
     const session = React.useMemo<BrowserAnnotatorSession | null>(() => (open ? {
         source: BROWSER_PAGE_SOURCE,
+        draftId: 'specimen',
         document,
         comment,
         pageLabel: 'Fieldnote — Checkout',
@@ -63,10 +62,10 @@ export function BrowserAnnotateSpecimen() {
         },
         onCancel: () => setOpen(false),
     } : null), [comment, document, element, open]);
-    const control = useBrowserAnnotatorStageControl({ annotator, session });
+    const { annotator, onAnnotator, control } = useBrowserAnnotatorHost(session, null);
     return (
         <View style={styles.root}>
-            {session ? <BrowserAnnotatorMount session={session} onAnnotator={setAnnotator} /> : null}
+            {session ? <BrowserAnnotatorMount session={session} onAnnotator={onAnnotator} editingPaused={control.attach.busy} /> : null}
             {phone ? null : (
                 <View style={[styles.session, { borderRightColor: theme.colors.border.default }]}>
                     <Text variant="heading" style={{ color: theme.colors.text.primary }}>Fix checkout total clipping</Text>

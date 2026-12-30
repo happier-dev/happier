@@ -1,7 +1,11 @@
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
-import type { ScmHostingRepositoryIdentityV1 } from '@happier-dev/plugin-sdk/scm';
+import {
+  normalizeScmHostingRepositoryIdentity,
+  sameScmHostingRepositoryIdentity,
+  type ScmHostingRepositoryIdentityV1,
+} from '@happier-dev/plugin-sdk/scm';
 
 import { authorizeGitlabBoundAccount } from '../triage/configuredInstance.js';
 import { GITLAB_ACCOUNT_EXECUTION, GITLAB_CONNECTED_ACCOUNT_PURPOSE, GITLAB_NETWORK_HOST_ACCESS_IDS } from '../triage/contribution.js';
@@ -89,14 +93,14 @@ async function readGitlabResolveRefTarget(input: Readonly<{
   const projectId = projectBody === null ? null : positiveId(projectBody.id);
   const namespace = projectBody === null ? null : record(projectBody.namespace);
   const namespaceId = namespace === null ? null : positiveId(namespace.id);
-  const repositoryPath = projectBody === null || typeof projectBody.path_with_namespace !== 'string'
-    ? null
-    : projectBody.path_with_namespace;
+  const projectIdentity = normalizeScmHostingRepositoryIdentity({
+    kind: 'gitlab', deployment: admission.origin.normalized, repository: projectBody?.path_with_namespace,
+  });
   const defaultBranch = projectBody === null || typeof projectBody.default_branch !== 'string'
     ? null
     : projectBody.default_branch;
-  const branch = input.ref ?? defaultBranch;
-  if (projectId === null || namespaceId === null || repositoryPath !== input.repository.repository || !branch) {
+  const branch = input.ref?.replace(/^refs\/heads\//u, '') ?? defaultBranch;
+  if (projectId === null || namespaceId === null || !sameScmHostingRepositoryIdentity(projectIdentity, normalizeScmHostingRepositoryIdentity(input.repository)) || !branch) {
     return { kind: 'unavailable' as const, failure: unsupported('gitlab_resolve_ref_unavailable') };
   }
 
@@ -130,7 +134,7 @@ async function readGitlabResolveRefTarget(input: Readonly<{
     kind: 'value' as const,
     value: {
       repository: input.repository,
-      branch,
+      branch: input.ref ?? branch,
       headSha,
       repositoryIds: repositoryIds.data,
     },

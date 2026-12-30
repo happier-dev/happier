@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
+import { normalizePluginUiDestinationBindingV1, PLUGIN_UI_SUB_PATH_MAX_UTF8_BYTES_V1 } from '@happier-dev/protocol/plugins/ui';
 
 import { EMPTY_PLUGIN_UI_PROJECTION, type PluginUiSurfacePlacementProjection } from '@/sync/domains/plugins/ui/projection';
 import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
@@ -11,6 +11,7 @@ import {
     resolvePluginPageForRoute,
     resolvePluginPages,
 } from '@/components/plugins/pages/pluginPages';
+import { parsePluginAppPageRoutePath, readPluginAppPageLocation } from '@/components/plugins/pages/pluginPageRoute';
 
 const NOTES_PLUGIN_ID = 'acme.notes';
 const JOURNAL_PLUGIN_ID = 'acme.journal';
@@ -337,6 +338,17 @@ describe('plugin app page routes (EU-5b)', () => {
         expect(readPluginPageSubPath('work/ideas.md')).toBe('work/ideas.md');
         expect(readPluginPageSubPath(['work', 'ideas.md'])).toBe('work/ideas.md');
         expect(readPluginPageSubPath(undefined)).toBe('');
+    });
+
+    it('reopens the longest location a plugin may set on a page that names its Machine', () => {
+        const subPath = `target/${'a'.repeat(PLUGIN_UI_SUB_PATH_MAX_UTF8_BYTES_V1 - 'target/'.length)}`;
+        const machine = { serverId: 'home', machineId: 'machine', installationId: 'installation' };
+        const route = buildPluginAppPageRoutePath({ pluginId: 'acme.notes', localId: 'notes', subPath, machine });
+        const reloaded = readPluginPageSubPath(route.split('/').slice(4).map(decodeURIComponent));
+        expect(readPluginAppPageLocation(reloaded)).toEqual({ subPath, machine });
+        expect(parsePluginAppPageRoutePath(route)).toEqual({ pluginId: 'acme.notes', localId: 'notes', subPath: reloaded });
+        expect(readPluginPageSubPath(`${reloaded}a`)).toBeNull();
+        expect(readPluginPageSubPath('~run-on/home/machine/installation/../settings')).toBeNull();
     });
 
     it('resolves a route to a page only when both identity segments match', () => {

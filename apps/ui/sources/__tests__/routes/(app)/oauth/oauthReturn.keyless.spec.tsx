@@ -59,11 +59,6 @@ afterEach(async () => {
 async function startPasswordEnrollment() {
     installPasswordKdfWorkerBoundary();
     const credentials = { token: createAccountTokenForTests('account-1') };
-    setActiveServerSnapshot({ serverId: 'srv_home-a', serverUrl: 'https://home-a.example.test' });
-    setAuthState({ isAuthenticated: true, credentials });
-    await prepareOAuthHarness();
-    const snapshot = getActiveServerSnapshot();
-    const target = { serverId: snapshot.serverId, serverUrl: snapshot.serverUrl };
     const targetCredential = PlainAccountPasswordCredentialV1Schema.parse({
         v: 1, kind: 'password_verifier', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: {
             v: 1, algorithm: 'scrypt', parameters: { n: 2 ** 14, r: 8, p: 5, keyLength: 32 },
@@ -71,7 +66,7 @@ async function startPasswordEnrollment() {
             digest: encodePasswordCredentialFieldV1(new Uint8Array(32).fill(5)),
         } },
     });
-    setRuntimeFetch(async (input) => {
+    const request = setRuntimeFetch(async (input) => {
         const url = new URL(String(input));
         if (url.pathname === '/v1/auth/entry') return Response.json(AuthEntryProjectionV1Schema.parse({
             v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null,
@@ -81,6 +76,14 @@ async function startPasswordEnrollment() {
         if (url.pathname === '/v1/auth/password/mutation/challenge') return Response.json(PasswordMutationPreparationResponseV1Schema.parse({ targetCredential }));
         if (url.pathname === '/v1/auth/external/github/params') return Response.json(ExternalOAuthParamsResponseSchema.parse({ url: 'https://github.example.test/authorize' }));
         return new Response('{}', { status: 404 });
+    });
+    setActiveServerSnapshot({ serverId: 'srv_home-a', serverUrl: 'https://home-a.example.test' });
+    setAuthState({ isAuthenticated: true, credentials });
+    await prepareOAuthHarness();
+    const snapshot = getActiveServerSnapshot();
+    const target = { serverId: snapshot.serverId, serverUrl: snapshot.serverUrl };
+    connection = await restoreServerAccountForTest({
+        serverUrl: target.serverUrl, serverIdentityId: target.serverId, accountId: 'account-1', credentials, request,
     });
     await expect(startAccountPasswordEnrollmentExternalAuth({
         accountId: 'account-1', currentCredentials: credentials, linkedProviderIds: ['github'],
@@ -488,7 +491,7 @@ describe('oauth/[provider] return (keyless)', () => {
     ] as const)('uses the catalog mark for a failed $0.displayName sign-in and offers Back to the originating Home', async (presentation, icon) => {
         const provider = 'e031151c-a419-4cc1-93ca-50d0a51f06a1';
         setPendingExternalAuthState({
-            ...oauthDefaultHome, provider, proof: 'proof', mode: 'keyless', returnTo: '/setup/wizard',
+            ...oauthDefaultHome, provider, proof: 'proof', returnTo: '/setup/wizard',
             presentation,
         });
         localSearchParamsMock.mockReturnValue({
@@ -569,7 +572,7 @@ describe('oauth/[provider] return (keyless)', () => {
                 && url.includes('/v1/auth/external/github/finalize-keyless'),
             )).toBe(true);
             expect(recordTeamInvitationPostAuthContinuationMock).toHaveBeenCalled();
-            await expect(TokenStorage.getCredentialsForServerUrl('http://default.example.test')).resolves.toEqual({ token: createAccountTokenForTests('team-account') });
+            await expect(TokenStorage.getCredentialsForServerUrl(oauthDefaultHome.serverUrl)).resolves.toEqual({ token: createAccountTokenForTests('team-account') });
             expect(replaceSpy).toHaveBeenCalledWith(
                 '/teams/team-1/sign-in?target=srv_server-a&postAuthInvitation=1',
             );
@@ -623,7 +626,7 @@ describe('oauth/[provider] return (keyless)', () => {
             provider: 'github',
             proof: 'proof_team',
             serverId: overrides.homeServerIdentityId ?? 'srv_server-a',
-            serverUrl: overrides.serverUrl ?? 'http://default.example.test',
+            serverUrl: overrides.serverUrl ?? oauthDefaultHome.serverUrl,
             teamContinuation: {
                 v: 1 as const,
                 purpose: 'team_admission' as const,
@@ -799,6 +802,31 @@ describe('oauth/[provider] return (keyless)', () => {
             expect(result).toContain(t('settingsAccount.accountServiceOAuth.errors.notAllowed.title'));
             expect(result).toContain(t('settingsAccount.accountServiceOAuth.errors.notAllowed.body'));
             expect(result).not.toContain(t('settingsAccount.accountServiceOAuth.errors.provider.title'));
+        });
+    });
+
+    it('names the Home refusal when a linked plain OIDC account returns', async () => {
+        const provider = 'company';
+        setPendingExternalAuthState({
+            ...oauthDefaultHome, provider, proof: 'browser-proof',
+            presentation: { displayName: 'Company', providerKind: 'oidc' },
+        });
+        localSearchParamsMock.mockReturnValue({ provider, flow: 'auth', accountMode: 'plain', pending: 'returning-account' });
+        const request = vi.fn(async (input: RequestInfo | URL) => {
+            if (new URL(String(input)).pathname === '/v1/auth/external/company/finalize-keyless') {
+                return Response.json({ error: 'keyless-disabled' }, { status: 403 });
+            }
+            return Response.json({ ok: true });
+        });
+        setRuntimeFetch(request);
+
+        await runWithOAuthScreen(async (tree) => {
+            await flushOAuthEffects();
+            expect(request.mock.calls.some(([url]) => new URL(String(url)).pathname === '/v1/auth/external/company/finalize-keyless')).toBe(true);
+            const rendered = JSON.stringify(tree.toJSON());
+            expect(rendered).not.toContain(t('settingsAccount.accountServiceOAuth.errors.provider.title'));
+            expect(rendered).toContain('This Home does not let accounts without encryption sign in this way. Sign in another way, or ask the person who runs this Home.');
+            await expect(TokenStorage.getCredentials()).resolves.toBeNull();
         });
     });
 

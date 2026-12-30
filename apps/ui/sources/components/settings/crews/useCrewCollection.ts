@@ -3,18 +3,23 @@ import { useProjectCrewReferences } from '@/hooks/projects/useProjectCrewReferen
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import { useCrewMarkIds } from './crewMarks';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { CREW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { isArtifactOnlyHomeAccountChange, subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
-import { createCrewEditorActions, type CrewEditorActions, type CrewSummary } from './crewEditorActions';
+import { createCrewEditorActions, isCrewGone, type CrewEditorActions, type CrewSummary } from './crewEditorActions';
 import { useHomeAiLaunchProfileCatalog } from '@/sync/store/useAiLaunchProfiles';
 import { crewRowTitle } from './crewRowPresentation';
 import { useCrewLeadProblem } from './useCrewLeadProblem';
 import { useStartCrewSession } from './useStartCrewSession';
 
-export function useScopedCrewActions(serverId?: string | null, enabled = true) {
-    const profileScope = useActiveServerAccountScope(serverId, enabled && serverId === undefined);
-    const execution = useMountedActionExecution(enabled ? serverId ?? profileScope : null);
+export function useScopedCrewActions(home?: ServerAccountScopeLifetime | string | null, enabled = true) {
+    const accountLifetime = typeof home === 'object' ? home ?? undefined : undefined;
+    const serverId = typeof home === 'object' ? accountLifetime?.scope.serverId ?? null : home;
+    const profileScope = useActiveServerAccountScope(serverId, enabled && home === undefined);
+    const execution = useMountedActionExecution(enabled ? serverId ?? profileScope : null, {
+        accountLifetime: accountLifetime === undefined || enabled ? accountLifetime : null,
+    });
     const scope = serverId ? execution.binding?.scope ?? null : profileScope;
     const { execute } = execution;
     const api = React.useMemo(() => createCrewEditorActions((id, input, operation) => execute(id, input, operation)), [execute]);
@@ -72,8 +77,10 @@ export function useCrewCollection(api: CrewEditorActions, enabled: boolean) {
     return { ...page, refresh, more };
 }
 
+type CrewChangeBinding = Pick<NonNullable<ReturnType<typeof useScopedCrewActions>['binding']>, 'scope' | 'isCurrent'>;
+
 /** Re-reads when a Crew of this Home changed elsewhere: another device, an agent, or Publish on this page. */
-export function useCrewChanges({ binding, ready }: Pick<ReturnType<typeof useScopedCrewActions>, 'binding' | 'ready'>, refresh: () => void, crewId?: string | null) {
+export function useCrewChanges({ binding, ready }: Readonly<{ binding: CrewChangeBinding | null; ready: boolean }>, refresh: () => void, crewId?: string | null) {
     React.useEffect(() => {
         if (!binding || !ready) return;
         return subscribeHomeAccountChange(event => {
@@ -90,7 +97,7 @@ export function useCrewChanges({ binding, ready }: Pick<ReturnType<typeof useSco
 
 export function useCrewCatalog({ api, ready, binding, execute }: ReturnType<typeof useScopedCrewActions>, serverId?: string) {
     const start = useStartCrewSession({ binding, execute });
-    const roles = useRoleCatalog(serverId);
+    const roles = useRoleCatalog(serverId, binding ?? undefined, !serverId || binding !== null);
     const presets = useHomeAiLaunchProfileCatalog(binding?.scope ?? null);
     const collection = useCrewCollection(api, ready);
     const locked = useProjectCrewReferences(binding?.scope ?? null, collection.lockedArtifactIds ?? NO_LOCKED_ARTIFACTS);
@@ -104,21 +111,45 @@ export function useCrewCatalog({ api, ready, binding, execute }: ReturnType<type
 export const CrewCollectionContext = React.createContext<ReturnType<typeof useCrewCatalog> | null>(null);
 export const useCrewSettingsCollection = () => React.useContext(CrewCollectionContext);
 
-export function useCrewDetail(api: Pick<CrewEditorActions, 'get'>, crewId: string | null, enabled: boolean) {
+export function useCrewDetail(
+    api: Pick<CrewEditorActions, 'get'>,
+    crewId: string | null,
+    enabled: boolean,
+    binding: CrewChangeBinding | null = null,
+) {
     type Result = Awaited<ReturnType<CrewEditorActions['get']>>;
-    const [opened, setOpened] = React.useState<{ api: typeof api; crewId: string; result: Result } | null>(null);
+    type Readable = Extract<Result, { ok: true }>;
+    const [opened, setOpened] = React.useState<{
+        api: typeof api; crewId: string; result: Result; lastReadable?: Readable;
+    } | null>(null);
     const [readVersion, retry] = React.useReducer(value => value + 1, 0);
+    useCrewChanges({ binding, ready: enabled && crewId !== null }, retry, crewId);
     React.useEffect(() => {
         if (crewId === null || !enabled) return;
         let active = true;
-        // An open Crew stays on screen while it is read again, and when that read fails.
-        const isOpen = (previous: typeof opened) => previous?.api === api && previous.crewId === crewId && previous.result.ok;
+        const retain = (previous: typeof opened) => previous?.api === api && previous.crewId === crewId
+            && (previous.result.ok || previous.lastReadable) ? previous : null;
         const settle = (result: Result) => {
-            if (active) setOpened(previous => !result.ok && isOpen(previous) ? previous : { api, crewId, result });
+            if (!active) return;
+            setOpened(previous => {
+                const current = retain(previous);
+                if (result.ok || isCrewGone(result) || result.errorCode === 'team_authentication_required') return { api, crewId, result };
+                const unreadable = result.errorCode === 'recipient_key_unavailable' || result.errorCode === 'content_unavailable'
+                    || result.errorCode === 'crew_content_unavailable'
+                    || (result.errorCode === 'artifact_content_unavailable' && result.failureCause?.httpStatus !== 503);
+                if (unreadable) {
+                    const lastReadable = current?.result.ok ? current.result : current?.lastReadable;
+                    // Keep the draft mounted while the read refusal replaces the editor.
+                    return { api, crewId, result, ...(lastReadable ? { lastReadable } : {}) };
+                }
+                // Failed refreshes keep the last view, including a refusal the Home has yet to clear.
+                return current ?? { api, crewId, result };
+            });
         };
-        setOpened(previous => isOpen(previous) ? previous : null);
+        setOpened(retain);
         void api.get(crewId).then(settle, error => settle({ ok: false, errorCode: 'action_failed', error: String(error) }));
         return () => { active = false; };
     }, [api, crewId, enabled, readVersion]);
-    return { result: enabled && opened?.api === api && opened.crewId === crewId ? opened.result : null, retry };
+    const current = enabled && opened?.api === api && opened.crewId === crewId ? opened : null;
+    return { result: current?.result ?? null, lastReadable: current?.lastReadable, retry };
 }

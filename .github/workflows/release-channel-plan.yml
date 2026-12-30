@@ -184,6 +184,7 @@ jobs:
         with:
           ref: ${{ fromJSON(steps.request.outputs.request_json).authorized_promotion_source_sha || fromJSON(steps.request.outputs.request_json).source_ref }}
           fetch-depth: 0
+          filter: blob:none
           repository: ${{ github.repository }}
           path: release-source
           persist-credentials: false

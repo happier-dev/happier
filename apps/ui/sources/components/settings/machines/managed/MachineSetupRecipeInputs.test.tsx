@@ -96,16 +96,33 @@ it('keeps managed creation incomplete until the saved preset inputs are edited',
     await screen.unmount();
 });
 
-it('names what each creation review summary count counts, never a bare number (F11)', async () => {
+it.each([true, false])('reviews preset setup before Create with tools configured (%s)', async (withTools) => {
+    const config = '[tools]\nnode = "22.14.0"\npython = "3.13"';
+    const onConfirm = vi.fn();
     const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
     await act(async () => { showManagedCreationReview({ name: 'Host', server: { title: 'Host', spec: 'Server', mark: null },
-        preset: { name: 'Security', revision: 1 }, scope: null, confirmLabel: 'Create', onConfirm: vi.fn(), onEditSetup: vi.fn(),
+        preset: { name: 'Build tools', revision: 1 }, scope: null, confirmLabel: 'Create', onConfirm, onEditSetup: vi.fn(),
         projection: { ...EMPTY_PLUGIN_UI_PROJECTION, machineRecipesById: { [recipe.id]: recipe } },
-        setup: { items: [{ kind: 'setupRecipe', selection: { ref, inputs: {} } }] },
+        setup: {
+            items: [{ kind: 'setupRecipe', selection: { ref, inputs: { maximumUse: '2G' } } }],
+            ...(withTools ? { toolchain: { adapterId: 'mise', config } } : {}),
+        },
     }); });
+    const filesRow = 'managed-config.review.files';
     const summaryText = screen.getTextContent();
     expect(summaryText).toContain(t('machinePresets.setup.tab.recipesSetup'));
-    expect(summaryText).toContain(t('machinePresets.setup.itemCount', { count: 1 }));
+    expect(summaryText).toContain(t('machinePresets.setup.itemCount', { count: withTools ? 2 : 1 }));
+    expect(summaryText).not.toContain(config);
+    if (withTools) {
+        expect(screen.findByTestId(filesRow)).not.toBeNull();
+        await screen.pressByTestIdAsync(filesRow);
+        expect(screen.getTextContent()).toContain(`mise · ${config}`);
+    } else {
+        expect(screen.findByTestId(filesRow)).toBeNull();
+    }
+    expect(onConfirm).not.toHaveBeenCalled();
+    await screen.pressByTestIdAsync('managed-config.review.confirm');
+    expect(onConfirm).toHaveBeenCalledOnce();
     await screen.unmount();
 });
 
@@ -161,6 +178,39 @@ it('prepares bundled presets without account-preset operation metadata', async (
     }] } });
     if (!prepared || !prepared.ok) throw new Error('Expected bundled preset preparation to succeed');
     expect(prepared.input.targets[0]).not.toHaveProperty('preset');
+});
+
+it('keeps every asked question on screen while its answer is typed, corrected and refused', async () => {
+    const accessRef = { pluginId: 'example.host', recipeId: 'access', revision: '1' };
+    const access = { id: 'example.host/access', pluginId: accessRef.pluginId, pluginVersion: '1', definition: MachineRecipeV1Schema.parse({
+        id: accessRef.recipeId, revision: accessRef.revision, title: 'Access',
+        inputSchema: { type: 'object', properties: { port: { type: 'integer', minimum: 1 }, owner: { type: 'string', minLength: 1 },
+            key: { type: 'string', pattern: '^ssh-' } }, required: ['port', 'owner', 'key'], additionalProperties: false },
+        inputHints: { fields: [{ path: 'port', title: 'Port', widget: 'integer', defaultValue: 22 },
+            { path: 'owner', title: 'Who keeps access', widget: 'text', required: true },
+            { path: 'key', title: 'Public key', widget: 'text', required: true }] }, steps: [],
+    }) };
+    onTestFinished(publishCommittedAppShellPluginUiProjection(() => ({ ...EMPTY_PLUGIN_UI_PROJECTION, machineRecipesById: { [access.id]: access } })));
+    const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
+    let pending: ReturnType<typeof reviewMachineSetupRecipeInputs>;
+    await act(async () => { pending = reviewMachineSetupRecipeInputs({ setup: { items: [{ kind: 'setupRecipe', selection: { ref: accessRef, inputs: {} } }] },
+        context: { surface: 'ui', serverId: 'fixture-home', expectedAccountId: 'owner' }, isCurrent: () => true }); });
+    const field = (path: string) => screen.tree.findAll(node => node.props?.testID === `machine-setup-inputs.0.${path}`
+        && typeof node.props.onChangeText === 'function')[0];
+    const canContinue = () => screen.findByTestId('machine-setup-inputs.confirm')?.props.disabled === false;
+    for (const [path, value] of [['owner', 'a'], ['owner', 'al'], ['owner', ''], ['owner', 'alice'], ['key', 's'], ['key', 'rsa'], ['key', 'ssh-ed25519 AAAA']] as const) {
+        const input = field(path);
+        expect(input, `${path} before ${JSON.stringify(value)}`).toBeDefined();
+        await act(async () => { input!.props.onChangeText(value); });
+        expect(field('owner'), `owner after ${path}=${JSON.stringify(value)}`).toBeDefined();
+        expect(field('key'), `key after ${path}=${JSON.stringify(value)}`).toBeDefined();
+        // The value the recipe already decided is never pulled in by a half-typed answer elsewhere.
+        expect(field('port')).toBeUndefined();
+        expect(canContinue()).toBe(value === 'ssh-ed25519 AAAA');
+    }
+    await screen.pressByTestIdAsync('machine-setup-inputs.confirm');
+    expect((await pending!)?.items?.[0]).toMatchObject({ selection: { inputs: { port: 22, owner: 'alice', key: 'ssh-ed25519 AAAA' } } });
+    await screen.unmount();
 });
 
 it('cancels input review without planning or changing the preset', async () => {

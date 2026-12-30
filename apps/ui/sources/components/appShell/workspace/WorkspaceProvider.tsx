@@ -4,6 +4,8 @@ import { useLaunchCurtainHold, useLaunchDestinationBodyMounted } from '@/boot/la
 import { Platform } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { useGlobalSearchParams, usePathname, useRouter, useSegments } from 'expo-router';
+import { useNavigationContainerRef } from 'expo-router/build/hooks/useNavigationContainerRef';
+import { PROJECT_FILE_BACK_TO_ROUTE_PARAM, readProjectFileRouteTarget } from '@/components/projects/detail/projectRouteState';
 import { resolveHref } from 'expo-router/build/link/href';
 import { matchWorkspaceDestinationRoute, workspaceRouteHref } from './workspaceRoutes';
 import { sessionScreenSingular } from '@/components/navigation/root/sessionScreenSingular';
@@ -14,7 +16,7 @@ import { t } from '@/text';
 
 import { isNewSessionModalRoute } from '@/components/sessions/new/navigation/newSessionPresentation';
 import { useActiveServerAccountScope, useSetting } from '@/sync/domains/state/storage';
-import { getActiveUnsavedChangesGuard, runGuardedNavigation, runGuardedTabNavigation } from '@/utils/navigation/runGuardedNavigation';
+import { getActiveUnsavedChangesGuard, mountedTabHoldsUnsavedWork, runGuardedNavigation, runGuardedTabNavigation, type NavigationDepartureIntent } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { hrefForDestinationRef, isApprovalInstanceRef, isProjectDestinationKnownGone, readDestinationInstanceTitle, resolveCurrentAppDestination, resolveDestinationRefFromHref, type CompactAppDestination, type DestinationRef } from '../destinations/compactAppDestinationCatalog';
 import { desktopSessionTargetForDestination, type AppWindowRecord } from '@/desktop/window/appWindowBoot';
@@ -24,14 +26,14 @@ import { registerDesktopAppWindowWorkspace, getDesktopAppWindowWorkspaceLayouts,
 import { isDesktopHost, useDesktopHostRoleAvailability } from '@/utils/platform/desktopHost';
 import { loadSyncTuning } from '@/sync/runtime/syncTuning';
 
-import { createWorkspaceNavigationAdapter, workspaceMoveKeepsTab, type WorkspaceMove, type WorkspaceTemporaryPageTransition, sameDestinationRef, workspaceRestoredSessionKey, type WorkspaceOpenOptions } from './workspaceNavigationAdapter';
+import { createWorkspaceNavigationAdapter, workspaceMoveTabOutcome, type WorkspaceMove, type WorkspacePageTransition, sameDestinationRef, workspaceRestoredSessionKey, type WorkspaceOpenOptions } from './workspaceNavigationAdapter';
 import { setAdmittedWorkspaceEntryHref } from './workspaceBrowserHistory';
 import { bindWorkspaceBrowserHistory, createWorkspaceBrowserTransport, installWorkspaceBrowserHistory } from './workspaceBrowserTransport';
 import { dispatchBrowserBackToLayerStack, hasBrowserBackLayer } from '@/keyboard/escape';
-import type { WorkspaceNavigationEntry } from './workspaceNavigationHistory';
+import { stepWorkspaceNavigation, type WorkspaceNavigationEntry } from './workspaceNavigationHistory';
 import { useWorkspaceDisplayLayout, useWorkspaceState } from './useWorkspaceState';
 import { useWorkspaceTabSync } from './useWorkspaceTabSync';
-import { WorkspaceNavigationProvider, type WorkspaceNavigationContextValue, type WorkspacePhoneControls, type WorkspaceDestinationTitle } from './WorkspaceNavigationContext';
+import { useWorkspaceFocusedRoute, WorkspaceNavigationProvider, type WorkspaceNavigationContextValue, type WorkspacePhoneControls, type WorkspaceDestinationTitle } from './WorkspaceNavigationContext';
 import type { DestinationNavigation } from './DestinationInstanceHost';
 import type { SplitCanvasHostControls } from '../splitCanvas/components/SplitCanvasHost';
 import { createWorkspaceActionAdapter, selectWorkspaceTabsToClose, workspaceActionFailure, type WorkspaceActionOutcome } from './workspaceActions';
@@ -100,6 +102,17 @@ function hostedRouteParams(path: string): Record<string, string> | null {
     return match ? { ...match.params } : null;
 }
 
+function AppWindowCurrentRouteLocation({ children }: React.PropsWithChildren): React.ReactElement {
+    const route = useWorkspaceFocusedRoute();
+    const location = React.useMemo(() => {
+        if (!route) return null;
+        const href = hrefForDestinationRef(route.catalog, route.target);
+        if (!href) return null;
+        return readCurrentRouteLocation(href, hostedRouteParams(href.split(/[?#]/, 1)[0]!) ?? {});
+    }, [route]);
+    return <CurrentRouteLocationProvider value={location}>{children}</CurrentRouteLocationProvider>;
+}
+
 export function WorkspaceProvider(props: Readonly<{
     enabled: boolean;
     /**
@@ -127,6 +140,7 @@ export function WorkspaceProvider(props: Readonly<{
     if (!props.appWindow) installWorkspaceBrowserHistory();
     const { theme } = useUnistyles();
     const router = useRouter();
+    const navigationRef = useNavigationContainerRef();
     const pathname = usePathname();
     const params = useGlobalSearchParams();
     const segments: readonly string[] = useSegments();
@@ -282,7 +296,7 @@ export function WorkspaceProvider(props: Readonly<{
         });
     }, [scopeKey]);
     const readDestinationTitles = React.useCallback(() => latest.current.destinationTitles, []);
-    const [backSteps] = React.useState(() => ({ current: new Map<string, () => boolean>() }));
+    const [backSteps] = React.useState(() => ({ current: new Map<string, Readonly<{ consume: () => boolean; keepsPage: boolean }>>() }));
     // Expo's scene is only this workspace's URL mirror while the workspace hosts the route.
     const hostsActiveRoute = React.useRef(false);
     const canvasControlsRef = React.useRef<SplitCanvasHostControls | null>(null);
@@ -294,20 +308,28 @@ export function WorkspaceProvider(props: Readonly<{
         if (!isCurrentUiOwner()) return;
         runNavigation(() => { if (isCurrentUiOwner()) operation(); }, undefined, keepsTab);
     }, [isCurrentUiOwner]);
-    const guardTraversal = React.useCallback((direction: -1 | 1, proceed: () => void, intent?: 'history') => {
-        if (!isCurrentUiOwner()) return false;
-        return runGuardedNavigation(() => {
-            if (!isCurrentUiOwner()) return;
-            const state = latest.current.owner.getState();
-            const tabId = state.groups[state.focusedGroupId].activeTabId;
-            if (direction === -1 && backSteps.current.get(tabId)?.()) return;
-            proceed();
-        }, intent);
-    }, [isCurrentUiOwner]);
     const runtime = React.useMemo(() => {
+        const activeTabId = () => {
+            const state = latest.current.owner.getState();
+            return state.groups[state.focusedGroupId].activeTabId;
+        };
+        const guardTraversal = (direction: -1 | 1, proceed: () => void, intent?: NavigationDepartureIntent, entry?: WorkspaceNavigationEntry) => {
+            if (!isCurrentUiOwner()) return false;
+            const step = direction === -1 ? backSteps.current.get(activeTabId()) : undefined;
+            if (step?.keepsPage && step.consume()) return true;
+            // A tab-local Back step can leave its editor before workspace history moves.
+            const retainsDraft = entry && (direction !== -1 || !backSteps.current.has(activeTabId()))
+                ? keepsTab(navigation => navigation.acceptUrl(hrefForDestinationRef(latest.current.catalog, entry.target) ?? '/', entry))
+                : undefined;
+            return runGuardedNavigation(() => {
+                if (!isCurrentUiOwner()) return;
+                if (direction === -1 && backSteps.current.get(activeTabId())?.consume()) return;
+                proceed();
+            }, intent, retainsDraft);
+        };
         // Hosted web destinations keep their transport across width changes.
         const hostsBrowserHistory = !props.appWindow && !phoneTransport && Platform.OS === 'web' && typeof window !== 'undefined';
-        const mirror = (href: string, entry?: WorkspaceNavigationEntry, temporaryPage?: WorkspaceTemporaryPageTransition) => {
+        const mirror = (href: string, entry?: WorkspaceNavigationEntry, transition?: WorkspacePageTransition, replace?: boolean) => {
             // Native owns this window's boot URL. Its workspace history is entirely local.
             if (props.appWindow) return;
             const projected = phoneTransport && entry?.target.kind === 'newTab' ? '/' : href;
@@ -329,14 +351,25 @@ export function WorkspaceProvider(props: Readonly<{
                 return;
             }
             setMirrorLead(null);
-            if (phoneTransport && temporaryPage === 'finish') latest.current.router.dismissTo(projected as never);
-            else if (phoneTransport && (temporaryPage === 'open' || latest.current.phoneTabHref === null) && projected !== '/') {
-                latest.current.router.push(projected as never);
-            }
+            if (phoneTransport && transition === 'finish') latest.current.router.dismissTo(projected as never);
             // A phone tab switch from one Session view to another moves the one Session screen (its retained views
             // stay mounted) instead of replacing it with a new screen. The stack position is the same as a replace.
             else if (phoneTransport && isSessionViewRoute(latest.current.pathname) && isSessionViewRoute(path)) {
                 latest.current.router.navigate(projected as never, { dangerouslySingular: sessionScreenSingular });
+            }
+            // A page opened from another goes above it, so Back returns there; a tab switch keeps the stack position.
+            else if (phoneTransport && ((transition === 'open' && !replace) || latest.current.phoneTabHref === null) && projected !== '/') {
+                if (Platform.OS !== 'web' && entry?.target.kind === 'project'
+                    && readProjectFileRouteTarget(entry.target.params) && navigationRef.isReady()) {
+                    const source = navigationRef.getCurrentRoute() as Readonly<{ key: string }> | undefined;
+                    if (source) {
+                        const file = new URL(projected, 'https://happier.invalid');
+                        file.searchParams.set(PROJECT_FILE_BACK_TO_ROUTE_PARAM, source.key);
+                        latest.current.router.push((file.pathname + file.search + file.hash) as never);
+                        return;
+                    }
+                }
+                latest.current.router.push(projected as never);
             }
             else latest.current.router.replace(projected as never);
         };
@@ -348,12 +381,10 @@ export function WorkspaceProvider(props: Readonly<{
                 accept: (href, entry, position) => adapter.acceptUrl(href, entry, position),
                 guard: guardTraversal,
                 needsGuard: (direction) => {
-                    const state = latest.current.owner.getState();
-                    const tabId = state.groups[state.focusedGroupId].activeTabId;
                     const guard = getActiveUnsavedChangesGuard();
                     return Boolean(guard && !guard.ignoreRef?.current
                         && (guard.isDirtyRef.current || guard.prepareGuard))
-                        || (direction === -1 && backSteps.current.has(tabId));
+                        || (direction === -1 && backSteps.current.has(activeTabId()));
                 },
             }) : null;
         let recentSessionPreviewKeepCount: number | undefined;
@@ -412,7 +443,7 @@ export function WorkspaceProvider(props: Readonly<{
                 if (mounted.initialized) owner.dispatch(action);
                 else owner.restoreAction(action);
             },
-            transport: browser ?? { commit: (href, entry, _replace, _position, temporaryPage) => mirror(href, entry, temporaryPage) },
+            transport: browser ?? { commit: (href, entry, replace, _position, transition) => mirror(href, entry, transition, replace) },
             createId: randomUUID, onChange: changed,
             resolveOpenHref: (href: string) => {
                 const facts = latest.current;
@@ -428,15 +459,42 @@ export function WorkspaceProvider(props: Readonly<{
         const keepsTab = (move: WorkspaceMove) => (tabId: string): boolean => {
             // These present one page at a time: another tab unmounts this one.
             if (phoneTransport || props.appWindow?.chrome === 'destination'
-                || !workspaceMoveKeepsTab(adapterInput, tabId, move)) return false;
+                || workspaceMoveTabOutcome(adapterInput, tabId, move) !== 'kept') return false;
             // A later preview must not take its place.
             if (adapterInput.getState().tabs[tabId].preview) adapter.dispatch({ type: 'promoteTab', tabId });
             return true;
         };
-        const mounted = { adapter, keepsTab, browser, initialized: false, projectedHref: null as string | null,
+        const runMove = (
+            navigate: () => boolean | void | Promise<boolean | void>,
+            move: WorkspaceMove,
+            tabId?: string,
+            isCurrent = isCurrentUiOwner,
+        ) => {
+            const addressedTarget = tabId && tabId !== activeTabId() && mountedTabHoldsUnsavedWork(tabId)
+                && workspaceMoveTabOutcome(adapterInput, tabId, move) === 'departed'
+                ? adapterInput.getState().tabs[tabId].target : undefined;
+            return runGuardedNavigation(() => {
+                const result = tabId && addressedTarget
+                    ? runGuardedTabNavigation([tabId], navigate, {
+                        isCurrent: () => {
+                            const current = adapterInput.getState().tabs[tabId];
+                            return isCurrent() && current !== undefined && sameDestinationRef(current.target, addressedTarget);
+                        },
+                    })
+                    : navigate();
+                if (result && typeof result !== 'boolean') return result.then(() => {});
+            }, undefined, keepsTab(move));
+        };
+        const step = (direction: -1 | 1) => {
+            if (!isCurrentUiOwner()) return;
+            if (browser) adapter.step(direction);
+            else guardTraversal(direction, () => adapter.step(direction), direction === -1 ? 'history' : undefined,
+                stepWorkspaceNavigation(adapter.history, direction).entry ?? undefined);
+        };
+        const mounted = { adapter, keepsTab, runMove, step, browser, initialized: false, projectedHref: null as string | null,
             admittedWindowLocation: null as Readonly<{ href: string; backTarget: DestinationRef }> | null };
         return mounted;
-    }, [guardTraversal, scopeKey, phoneTransport, Boolean(props.appWindow), props.appWindow?.chrome]);
+    }, [isCurrentUiOwner, scopeKey, phoneTransport, navigationRef, Boolean(props.appWindow), props.appWindow?.chrome]);
     const eligible = (inputPending ? displayDestination : routeDestination) !== null;
     const appWindowRef = React.useRef(props.appWindow);
     appWindowRef.current = props.appWindow;
@@ -487,7 +545,7 @@ export function WorkspaceProvider(props: Readonly<{
                 },
                 activateTab: address => activatePaneWindowTab(paneSubscription.getSnapshot(), address),
                 closeTab: address => closePaneWindowTab(paneSubscription.getSnapshot(), address),
-                moveTab: (address, groupId) => movePaneWindowTab(paneSubscription.getSnapshot(), address, groupId),
+                moveTab: (address, groupId, beforeTabId) => movePaneWindowTab(paneSubscription.getSnapshot(), address, groupId, beforeTabId),
             } } : {}),
             ...(nativeWindows?.kind === 'available' && latest.current.scope ? { appWindows: {
                 scope: latest.current.scope,
@@ -556,18 +614,23 @@ export function WorkspaceProvider(props: Readonly<{
                 || request.actionId === 'workspace.tabs.reopen'
                 || request.actionId === 'workspace.groups.focus' || request.actionId === 'workspace.split';
             if (!navigates) return execute(request.actionId, request.input, request.context);
-            let outcome: WorkspaceActionOutcome = workspaceActionFailure('workspace_navigation_cancelled');
-            await runGuardedNavigation(async () => {
+            let outcome: WorkspaceActionOutcome | undefined;
+            const addressedTabId = request.actionId === 'workspace.tabs.open' && request.input && typeof request.input === 'object'
+                && 'tabId' in request.input && typeof request.input.tabId === 'string' ? request.input.tabId : undefined;
+            await runtime.runMove(async () => {
                 if (phone && isCurrent() && !request.signal?.aborted) runtime.initialized = true;
                 outcome = !isCurrent() ? workspaceActionFailure('workspace_unavailable')
                     : request.signal?.aborted ? workspaceActionFailure('action_cancelled')
                         : await execute(request.actionId, request.input, request.context);
-            }, undefined, runtime.keepsTab((navigation, getState) => {
+                return outcome.ok;
+            }, (navigation, getState) => {
                 const planned = createWorkspaceActionAdapter({ getState, navigation, readCanvas: () => canvasControlsRef.current,
                     createId: randomUUID, phone })(request.actionId, request.input, request.context);
                 return 'ok' in planned && planned.ok;
-            }));
-            return outcome;
+            }, addressedTabId, () => isCurrent() && !request.signal?.aborted);
+            return outcome ?? (!isCurrent() ? workspaceActionFailure('workspace_unavailable')
+                : request.signal?.aborted ? workspaceActionFailure('action_cancelled')
+                    : workspaceActionFailure('workspace_navigation_cancelled'));
         });
         return () => { current = false; retire(); };
     }, [eligible, findHandoff, isCurrentUiOwner, localOwner.windowId, owner.isReady, overlayRoute, phone, props.enabled,
@@ -755,12 +818,18 @@ export function WorkspaceProvider(props: Readonly<{
             const retainOverlaySource = latest.current.newSessionOverlay && !options?.replace && (options?.mode ?? 'preview') === 'preview';
             return navigation.openHref(href, retainOverlaySource ? { ...options, retainOverlaySource: true } : options);
         };
-        runUiNavigation(() => {
-            runtime.initialized = true;
-            open(runtime.adapter, latest.current.owner.getState);
-        }, runtime.keepsTab(open));
+        const result = runtime.runMove(() => {
+            if (!isCurrentUiOwner()) return false;
+            let opened = false;
+            React.startTransition(() => {
+                runtime.initialized = true;
+                opened = open(runtime.adapter, latest.current.owner.getState) !== false;
+            });
+            return opened;
+        }, open, options?.tabId);
+        if (result !== true) fireAndForget(result, { tag: 'Workspace.navigation' });
         return true;
-    }, [entry, isCurrentUiOwner, phoneTransport, requestAppWindowOpen, runUiNavigation, runtime, scopeKey]);
+    }, [entry, isCurrentUiOwner, phoneTransport, requestAppWindowOpen, runtime, scopeKey]);
     const nativeAppWindow = Boolean(props.appWindow && !props.appWindow.browser);
     const tabNavigations = React.useMemo(() => new Map<string, DestinationNavigation>(), [runtime, nativeAppWindow]);
     const navigationForTab = React.useCallback((tabId: string): DestinationNavigation => {
@@ -787,11 +856,7 @@ export function WorkspaceProvider(props: Readonly<{
             if (!isCurrentUiOwner() || !latest.current.owner.getState().tabs[tabId]?.preview) return;
             runtime.adapter.dispatch({ type: 'promoteTab', tabId });
         };
-        const back = () => {
-            if (!isCurrentUiOwner()) return;
-            if (runtime.browser) runtime.adapter.step(-1);
-            else guardTraversal(-1, () => runtime.adapter.step(-1), 'history');
-        };
+        const back = () => runtime.step(-1);
         const canReturnToRetained = () => isCurrentUiOwner() && runtime.adapter.canReturnToRetained(tabId);
         const navigation: DestinationNavigation = {
             isFocusedDestination: (ref) => {
@@ -801,7 +866,15 @@ export function WorkspaceProvider(props: Readonly<{
                 return state.groups[state.focusedGroupId]?.activeTabId === tabId
                     && target !== undefined && sameDestinationRef(target, ref);
             },
+            setCurrentParams: (ref, values) => {
+                if (!isCurrentUiOwner()) return;
+                const current = latest.current.owner.getState().tabs[tabId]?.target;
+                if (current && sameDestinationRef(current, ref)) runtime.adapter.setParams(tabId, values);
+            },
             retainCurrent,
+            persistDraftPreview: () => {
+                if (isCurrentUiOwner()) latest.current.owner.persistDraftPreview(tabId);
+            },
             push: (href) => navigate(href, false),
             pushRetainingCurrent: (href) => {
                 if (!isCurrentUiOwner()) return;
@@ -852,11 +925,11 @@ export function WorkspaceProvider(props: Readonly<{
                 return true;
             },
             canGoBack: () => runtime.adapter.canGoBack,
-            setParams: (values) => { if (isCurrentUiOwner()) runtime.adapter.setParams(tabId, values); },
+            setParams: (values, history) => { if (isCurrentUiOwner()) runtime.adapter.setParams(tabId, values, history); },
         };
         tabNavigations.set(tabId, navigation);
         return navigation;
-    }, [guardTraversal, isCurrentUiOwner, nativeAppWindow, openHref, requestAppWindowOpen, runUiNavigation, runtime, tabNavigations]);
+    }, [isCurrentUiOwner, nativeAppWindow, openHref, requestAppWindowOpen, runUiNavigation, runtime, tabNavigations]);
     const phoneOnTab = phoneTabHref !== null;
     const phoneControls = React.useMemo<WorkspacePhoneControls | null>(() => {
         if (!phone || !owner.isReady) return null;
@@ -904,7 +977,7 @@ export function WorkspaceProvider(props: Readonly<{
                 clearPresentations: windowId => clearPaneTabWindowPresentations(paneSubscription.getSnapshot(), windowId),
                 activate: address => activatePaneWindowTab(paneSubscription.getSnapshot(), address),
                 close: address => closePaneWindowTab(paneSubscription.getSnapshot(), address, { prepared: true }),
-                move: (address, groupId, beforeMove) => movePaneWindowTab(paneSubscription.getSnapshot(), address, groupId, beforeMove),
+                move: (address, groupId, beforeTabId, beforeMove) => movePaneWindowTab(paneSubscription.getSnapshot(), address, groupId, beforeTabId, beforeMove),
             } } : {}),
             activateTab: tabId => {
                 const group = Object.values(latest.current.owner.getState().groups).find(group => group.tabIds.includes(tabId));
@@ -922,9 +995,10 @@ export function WorkspaceProvider(props: Readonly<{
     // step, a reuse lookup, a pane dispatch) does not render for a Session side tab's `right=` write.
     const findOpenHref = React.useCallback((href: string) => isCurrentUiOwner() ? runtime.adapter.findOpenHref(href) : null,
         [isCurrentUiOwner, runtime]);
-    const registerBackStep = React.useCallback((tabId: string, consume: () => boolean) => {
-        backSteps.current.set(tabId, consume);
-        return () => { if (backSteps.current.get(tabId) === consume) backSteps.current.delete(tabId); };
+    const registerBackStep = React.useCallback((tabId: string, consume: () => boolean, keepsPage = false) => {
+        const step = { consume, keepsPage };
+        backSteps.current.set(tabId, step);
+        return () => { if (backSteps.current.get(tabId) === step) backSteps.current.delete(tabId); };
     }, []);
     const closeTab = React.useCallback((groupId: string, tabId: string) => closeTabs(groupId, [tabId], false), [closeTabs]);
     const closeTabsTogether = React.useCallback((groupId: string, tabIds: readonly string[]) => closeTabs(groupId, tabIds, true), [closeTabs]);
@@ -953,16 +1027,8 @@ export function WorkspaceProvider(props: Readonly<{
             || action.type === 'moveTab' || action.type === 'splitTab' || action.type === 'reopenTab') runUiNavigation(() => runtime.adapter.dispatch(action), runtime.keepsTab(navigation => navigation.dispatch(action)));
         else runtime.adapter.dispatch(action);
     }, [activateTab, isCurrentUiOwner, props.appWindow?.record.windowId, runUiNavigation, runtime]);
-    const back = React.useCallback(() => {
-        if (!isCurrentUiOwner()) return;
-        if (runtime.browser) runtime.adapter.step(-1);
-        else guardTraversal(-1, () => runtime.adapter.step(-1), 'history');
-    }, [guardTraversal, isCurrentUiOwner, runtime]);
-    const forward = React.useCallback(() => {
-        if (!isCurrentUiOwner()) return;
-        if (runtime.browser) runtime.adapter.step(1);
-        else guardTraversal(1, () => runtime.adapter.step(1), 'history');
-    }, [guardTraversal, isCurrentUiOwner, runtime]);
+    const back = React.useCallback(() => runtime.step(-1), [runtime]);
+    const forward = React.useCallback(() => runtime.step(1), [runtime]);
     const navigation = React.useMemo<WorkspaceNavigationContextValue>(() => ({
         desktopPresentation: scope ? { ...scope, windowId: props.appWindow?.record.windowId ?? 'main',
             layoutId: props.appWindow?.record.layoutId ?? localOwner.windowId ?? undefined } : undefined,
@@ -992,9 +1058,11 @@ export function WorkspaceProvider(props: Readonly<{
         closeTab, closeTabs: closeTabsTogether, dispatch, back, forward,
     }), [activateTab, back, closeTab, closeTabsTogether, dispatch, findOpenHref, forward, registerBackStep, readDestinationTitles, publishDestinationTitle, eligible, historyVersion, hostsRoute, navigationForTab, openHref, overlayRoute, newSessionOverlay, ownsRoute, launchPathname, phoneControls, owner.isRestored, displayedState, inputPending, owner.tabSyncStatus, localOwner.windowId, props.appWindow?.record.layoutId, props.appWindow?.record.windowId, renderCatalog, runtime, scope]);
     hostsActiveRoute.current = navigation.active;
+    const content = <><WorkspaceWindowTitle />{typeof props.children === 'function' ? props.children(navigation) : props.children}</>;
     return <WorkspaceRouteHostingContext.Provider value={ownsHref}>
-        <CurrentRouteLocationProvider value={currentRouteLocation}>
-            <WorkspaceNavigationProvider value={navigation} routePathname={pathname} destinationTitles={destinationTitles}><WorkspaceWindowTitle />{typeof props.children === 'function' ? props.children(navigation) : props.children}</WorkspaceNavigationProvider>
-        </CurrentRouteLocationProvider>
+        <WorkspaceNavigationProvider value={navigation} routePathname={pathname} routeParams={params} destinationTitles={destinationTitles}>
+            {props.appWindow ? <AppWindowCurrentRouteLocation>{content}</AppWindowCurrentRouteLocation>
+                : <CurrentRouteLocationProvider value={currentRouteLocation}>{content}</CurrentRouteLocationProvider>}
+        </WorkspaceNavigationProvider>
     </WorkspaceRouteHostingContext.Provider>;
 }

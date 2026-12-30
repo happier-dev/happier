@@ -64,6 +64,7 @@ describe('local Session Stop with a persisted runner marker', () => {
         'handles a plain runner with a %s', async mode => {
             const sessionId = '40190274-058d-4c95-9348-5bd4a8f09f21';
             const unreapedRunner = mode === 'unreaped runner';
+            const recycledPid = mode === 'recycled PID';
             const child = unreapedRunner
                 ? spawn(process.execPath, ['-e', HOLD_UNREAPED_RUNNER], { stdio: ['pipe', 'pipe', 'ignore'] })
                 : spawn(process.execPath, ['-e', "process.send('ready'); setInterval(() => {}, 1000)"], {
@@ -168,12 +169,14 @@ describe('local Session Stop with a persisted runner marker', () => {
                     expect(String(url)).toMatch(new RegExp(`/v[12]/sessions/${sessionId}$`));
                     // After retirement the fixture relay's inactive update follows the runner exit event.
                     // The unreaped runner's launcher stays alive until Stop returns.
-                    if (!unreapedRunner && ownerMetadata.t === 'plain' && ownerMetadata.v.runtime?.lifecycleState === 'stopped') {
+                    if (!unreapedRunner && !recycledPid && ownerMetadata.t === 'plain' && ownerMetadata.v.runtime?.lifecycleState === 'stopped') {
                         await exited;
                     }
                     return { status: 200, data: V2SessionByIdResponseSchema.parse({ session: {
                         id: sessionId, machineId, seq: 0, createdAt: 1, updatedAt: 1, activeAt: 1,
-                        active: !unreapedRunner && child.exitCode === null && child.signalCode === null,
+                        active: recycledPid
+                            ? ownerMetadata.t !== 'plain' || ownerMetadata.v.runtime?.lifecycleState !== 'stopped'
+                            : !unreapedRunner && child.exitCode === null && child.signalCode === null,
                         encryptionMode: 'plain', metadata, metadataVersion, ownerMetadata,
                         metadataLayoutVersion: initial.metadataLayoutVersion,
                         agentState: null, agentStateVersion, dataEncryptionKey: null, share: null,
@@ -203,7 +206,7 @@ describe('local Session Stop with a persisted runner marker', () => {
                         throw markRpcRequestDisposition(new Error('Fixture Machine is disconnected'), 'notSent');
                     },
                 });
-                if (mode === 'missing daemon' || mode === 'crashed daemon' || unreapedRunner) {
+                if (mode === 'missing daemon' || mode === 'crashed daemon' || unreapedRunner || recycledPid) {
                     expect(outcome, JSON.stringify(outcome.ok ? outcome.stopOutcome : outcome)).toMatchObject({
                         ok: true, sessionId, stopped: true,
                     });
@@ -211,14 +214,19 @@ describe('local Session Stop with a persisted runner marker', () => {
                         expect(process.kill(pid, 0)).toBe(true);
                         child.stdin!.end();
                     }
-                    await exited;
+                    if (recycledPid) {
+                        expect(child.exitCode).toBeNull();
+                        expect(child.signalCode).toBeNull();
+                        expect(process.kill(pid, 0)).toBe(true);
+                    } else {
+                        await exited;
+                    }
                     expect(await listSessionMarkers()).toEqual([]);
                 } else {
                     expect(outcome).toMatchObject({
                         ok: true, sessionId, stopped: false, stopOutcome: {
                             status: 'physical_stop_unconfirmed',
-                            reason: mode === 'recycled PID' ? 'runner_signal_incomplete'
-                                : mode === 'terminal-launched runner' ? 'missing_topology_proof' : 'transport_ambiguous',
+                            reason: mode === 'terminal-launched runner' ? 'missing_topology_proof' : 'transport_ambiguous',
                         },
                     });
                     expect(child.exitCode).toBeNull();

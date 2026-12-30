@@ -256,6 +256,20 @@ export type SessionDataKeyEnvelopePageV1 = Readonly<z.infer<typeof SessionDataKe
 
 export const SESSION_DATA_KEY_ENVELOPE_DUE_PATH_V1 = '/v2/sessions/data-key/envelopes/due';
 
+// Older Homes ignore the media type. Older Apps keep receiving the original worklist shape.
+export const SESSION_TEAM_HISTORY_DUE_MEDIA_TYPE_V1 = 'application/json; happier-session-team-history=1';
+const TEAM_HISTORY_DUE_CURSOR_PREFIX = 'team.';
+
+export function encodeSessionTeamHistoryDueCursorV1(membershipId: string): string {
+  return TEAM_HISTORY_DUE_CURSOR_PREFIX + encodeSessionDataKeyEnvelopeCursorV1(membershipId);
+}
+
+export function decodeSessionTeamHistoryDueCursorV1(cursor: string): string | null {
+  return cursor.startsWith(TEAM_HISTORY_DUE_CURSOR_PREFIX)
+    ? decodeSessionDataKeyEnvelopeCursorV1(cursor.slice(TEAM_HISTORY_DUE_CURSOR_PREFIX.length))
+    : null;
+}
+
 const EMBED_DUE_CURSOR_PREFIX = 'embed.';
 const SessionEmbedEnvelopeDueCursorV1Schema = lazyZodSchema(() => z.strictObject({
   embedTokenId: ApiTokenUuidV4Schema,
@@ -282,7 +296,8 @@ export function decodeSessionEmbedEnvelopeDueCursorV1(cursor: string): SessionEm
 
 const SessionDataKeyEnvelopeDueCursorV1Schema = lazyZodSchema(() => z.union([
   SessionDataKeyEnvelopeCursorV1Schema,
-  z.string().check(z.refine(value => decodeSessionEmbedEnvelopeDueCursorV1(value) !== null)),
+  z.string().check(z.refine(value => decodeSessionEmbedEnvelopeDueCursorV1(value) !== null
+    || decodeSessionTeamHistoryDueCursorV1(value) !== null)),
 ]));
 
 export const SessionDataKeyEnvelopeDueQueryV1Schema = lazyZodSchema(() => z.strictObject({
@@ -330,6 +345,11 @@ export const SessionDataKeyEnvelopeDuePageV1Schema = lazyZodSchema(() => z.stric
     binding: EmbedSessionRecipientBindingSchema,
     targets: EmbedSessionTargetsV1Schema,
   })),
+  teamMembers: z.optional(z.array(z.strictObject({
+    teamId: SessionDataKeyEnvelopeRecipientAccountIdV1Schema,
+    teamMembershipId: SessionDataKeyEnvelopeRecipientAccountIdV1Schema,
+    recipientAccountId: SessionDataKeyEnvelopeRecipientAccountIdV1Schema,
+  })).check(z.maxLength(SESSION_DATA_KEY_ENVELOPE_PAGE_MAX_ENTRIES_V1))),
   nextCursor: z.nullable(SessionDataKeyEnvelopeDueCursorV1Schema),
 }));
 export type SessionDataKeyEnvelopeDuePageV1 = Readonly<z.infer<typeof SessionDataKeyEnvelopeDuePageV1Schema>>;

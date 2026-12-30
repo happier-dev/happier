@@ -1,7 +1,7 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 
 import { withConfiguredDaemonTestHome, writeDaemonSettingsFixture } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { spawnDaemonLifecycleOwner } from '@/testkit/process/daemonLifecycleOwner';
@@ -74,15 +74,21 @@ it.each([
             vi.doMock('./commandExistsInPath', () => ({ commandExistsInPath: () => true }));
             let serviceStarted = false;
             let currentVersion = '';
+            const lifecycleCommands: string[][] = [];
+            const statePath = join(homeDir, 'servers/full-live-qa-b/daemon.state.json');
             // The service manager and its launched process are the OS boundary; planning, installed-definition
             // checks, persistence, relay selection and daemon ownership remain real.
             vi.doMock('node:child_process', async (importOriginal) => ({
                 ...await importOriginal<typeof import('node:child_process')>(),
                 spawnSync: vi.fn((command: string, args: readonly string[] = []) => {
+                    if (command === 'systemctl' || command === 'launchctl') lifecycleCommands.push([...args]);
+                    if ((command === 'systemctl' && args[1] === 'stop') || (command === 'launchctl' && args[0] === 'bootout')) {
+                        serviceStarted = false;
+                        rmSync(statePath, { force: true });
+                    }
                     if ((command === 'launchctl' && args[0] === 'bootstrap')
                         || (command === 'systemctl' && args[1] === 'restart')) {
                         serviceStarted = true;
-                        const statePath = join(homeDir, 'servers/full-live-qa-b/daemon.state.json');
                         mkdirSync(dirname(statePath), { recursive: true });
                         writeFileSync(statePath, JSON.stringify({
                             pid: daemonOwner.pid,
@@ -102,24 +108,59 @@ it.each([
                 }),
             }));
 
-            const [{ runDaemonServiceCliCommand }, { configuration }, { readDaemonState }] = await Promise.all([
+            const [{ runDaemonServiceCliCommand, resolveDaemonServicePaths, resolveDaemonServiceCliRuntimeFromEnv }, { configuration }, { readDaemonState }] = await Promise.all([
                 import('./cli'),
                 import('@/configuration'),
                 import('@/persistence'),
             ]);
             currentVersion = configuration.currentCliVersion;
-            const output = captureStdoutJsonOutput<{ ok: boolean; message?: string }>();
-            try {
-                await runDaemonServiceCliCommand({ argv: ['install', '--instance', 'full-live-qa-b', ...ringArgs, '--autostart', 'on-demand', '--json'] });
-                expect(await readDaemonState()).toMatchObject({
-                    pid: daemonOwner.pid,
-                    serviceLabel,
-                    startedWithPublicReleaseChannel: releaseChannel,
-                });
-                expect(output.json()).toMatchObject({ ok: true });
-            } finally {
-                output.restore();
-            }
+            const instanceArgs = ['--instance', 'full-live-qa-b', ...ringArgs, '--json'];
+            const runService = async (action: string, args: string[] = []) => {
+                const output = captureStdoutJsonOutput<{ ok: boolean }>();
+                try {
+                    await runDaemonServiceCliCommand({ argv: [action, ...instanceArgs, ...args] });
+                    expect(output.json()).toMatchObject({ ok: true });
+                } finally {
+                    output.restore();
+                }
+            };
+            await runService('install', ['--autostart', 'on-demand']);
+            expect(await readDaemonState()).toMatchObject({ pid: daemonOwner.pid, serviceLabel, startedWithPublicReleaseChannel: releaseChannel });
+            await runService('stop');
+            expect(await readDaemonState()).toBeNull();
+            const installedPath = resolveDaemonServicePaths(resolveDaemonServiceCliRuntimeFromEnv({
+                channel: ring, targetMode: 'pinned', instanceId: 'full-live-qa-b',
+            })).installedPath;
+            const definition = readFileSync(installedPath, 'utf8');
+            lifecycleCommands.length = 0;
+            await runService('install');
+            expect(await readDaemonState()).toMatchObject({ pid: daemonOwner.pid, serviceLabel, startedWithPublicReleaseChannel: releaseChannel });
+            expect(readFileSync(installedPath, 'utf8')).toBe(definition);
+            if (platform === 'linux') expect(lifecycleCommands.some(args => args.includes('enable'))).toBe(false);
+            await runService('stop');
+            await runService('install', ['--keep-disabled']);
+            expect(await readDaemonState()).toBeNull();
+            expect(readFileSync(installedPath, 'utf8')).toBe(definition);
+
+            // The local control transport stops the manual owner before the service manager starts its replacement.
+            const controlClient = await import('@/daemon/controlClient');
+            const stopManualOwner = vi.spyOn(controlClient, 'stopDaemon').mockImplementation(async () => {
+                rmSync(statePath, { force: true });
+                return { status: 'stopped', method: 'graceful' };
+            });
+            onTestFinished(() => { stopManualOwner.mockRestore(); });
+            mkdirSync(dirname(statePath), { recursive: true });
+            writeFileSync(statePath, JSON.stringify({
+                pid: daemonOwner.pid,
+                httpPort: 43125,
+                startedAt: Date.now(),
+                startedWithCliVersion: currentVersion,
+                startupSource: 'manual',
+            } satisfies DaemonLocallyPersistedState));
+            await runService('install', ['--takeover']);
+            expect(stopManualOwner).toHaveBeenCalledOnce();
+            expect(await readDaemonState()).toMatchObject({ pid: daemonOwner.pid, serviceLabel });
+            expect(readFileSync(installedPath, 'utf8')).toBe(definition);
         } finally {
             expect(await daemonOwner.kill()).toBe(true);
         }

@@ -618,6 +618,7 @@ describe('daemon control client (HTTP error responses)', () => {
         snapshot,
         deriveCredentialFingerprintFromSource: true,
         credentialFingerprint: 'sha256:deadbeef',
+        ordinaryUsageAllowed: false,
       })).resolves.toEqual({
         ok: true,
         result: { recorded: true },
@@ -629,6 +630,7 @@ describe('daemon control client (HTTP error responses)', () => {
         snapshot,
         deriveCredentialFingerprintFromSource: true,
         credentialFingerprint: 'sha256:deadbeef',
+        ordinaryUsageAllowed: false,
       });
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));

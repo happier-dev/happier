@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import recordedNativeHistory from './opencode119.httpHistory.fixture.json';
+import recordedContinuation from './opencode.nativeContinuation.frames.fixture.json';
 
 import { createOpenCodeServerClient, type OpenCodeServerClient } from './openCodeServerClient.js';
 import { buildOpenCodeV2ConnectedAuthConfigPart } from '../../auth/services/requestAuth/assets.js';
@@ -9,6 +10,7 @@ import { createOpenCodeServerRuntime } from './runtime.js';
 import { normalizeOpenCodeV2Event } from './openCodeV2EventAdapter.js';
 import { normalizeOpenCodeV2Messages } from './openCodeV2Wire.js';
 import type { OpenCodeRuntimeEvent } from './runtimeEvents.js';
+import { readOpenCodeV1CompactionHistory } from './v1CompactionHistory.js';
 import { createOpenCodeSessionRuntime } from './sessionRuntime.js';
 import { AGENT_DEFINITION } from '../../definition.js';
 import { createRuntimeTranscriptProjector } from '../../../../../../../apps/cli/src/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
@@ -638,6 +640,7 @@ describe('OpenCode native interactions', () => {
       if (dialect === 'v1') {
         await runtime.handleProviderEvent({ type: 'message.updated', properties: { info: {
           id: 'summary-idle', sessionID: 'provider-session-1', role: 'assistant', summary: true,
+          time: { completed: Date.now() },
         } } });
       }
     });
@@ -654,7 +657,7 @@ describe('OpenCode native interactions', () => {
     expect(events.some((event) => event.kind === 'turn-start' || event.kind === 'turn-complete')).toBe(false);
     expect(events.every((event) => event.turnId === undefined)).toBe(true);
     expect(client.sessionSummarize).toHaveBeenCalledTimes(1);
-    // V2 already reads terminal accounting; V1's summarize response settles directly.
+    // V2 reads terminal accounting; the V1 summary assistant already includes the outcome.
     expect(historyRead).toHaveBeenCalledTimes(dialect === 'v2' ? 1 : 0);
     await runtime.resetOrDisposeRuntime();
   });
@@ -699,6 +702,7 @@ describe('OpenCode native interactions', () => {
     } });
     await runtime.handleProviderEvent({ type: 'message.updated', properties: { info: {
       id: 'late-idle-summary', sessionID: 'provider-session-1', role: 'assistant', summary: true,
+      time: { completed: Date.now() },
     } } });
     await runtime.handleProviderEvent({ type: 'session.idle', properties: { sessionID: 'provider-session-1' } });
     expect(events.filter(event => event.kind === 'context-compaction')).toMatchObject([
@@ -707,6 +711,10 @@ describe('OpenCode native interactions', () => {
     expect(events.some(event => event.kind === 'turn-start' || event.kind === 'turn-complete')).toBe(false);
     expect(historyRead).not.toHaveBeenCalled();
     await runtime.compactContext({ compactionId: 'manual-after-idle', trigger: 'manual' });
+    await runtime.handleProviderEvent({ type: 'message.updated', properties: { info: {
+      id: 'later-manual-summary', sessionID: 'provider-session-1', role: 'assistant', summary: true,
+      time: { completed: Date.now() },
+    } } });
     expect(client.sessionSummarize).toHaveBeenCalledTimes(2);
     expect(events.filter(event => event.kind === 'context-compaction')).toMatchObject([
       { phase: 'started', trigger: 'idle' }, { phase: 'completed', trigger: 'idle' },
@@ -985,7 +993,7 @@ describe('OpenCode native interactions', () => {
     expect(events.filter((event) => event.kind === 'turn-cancelled')).toHaveLength(1);
   });
 
-  it('publishes strict manual compaction start and completion around provider summarize', async () => {
+  it('keeps V1 manual compaction open until the summary assistant finishes', async () => {
     const client = createClient();
     const runtime = await createRuntime({
       client,
@@ -1002,10 +1010,13 @@ describe('OpenCode native interactions', () => {
       model: { providerID: 'anthropic', modelID: 'sonnet' },
       auto: false,
     });
-    expect(events.filter((event) => event.kind === 'context-compaction')).toEqual([
-      expect.objectContaining({ phase: 'started' }),
-      expect.objectContaining({ phase: 'completed' }),
-    ]);
+    const compactions = () => events.filter((event) => event.kind === 'context-compaction');
+    expect(compactions()).toMatchObject([{ phase: 'started' }]);
+    await runtime.handleProviderEvent({ type: 'message.updated', properties: { info: {
+      id: 'manual-summary', sessionID: 'provider-session-1', role: 'assistant', summary: true,
+      time: { completed: Date.now() },
+    } } });
+    expect(compactions()).toMatchObject([{ phase: 'started' }, { phase: 'completed' }]);
     unsubscribe();
   });
 
@@ -1070,63 +1081,162 @@ describe('OpenCode native interactions', () => {
     });
   });
 
-  it('projects provider summary evidence as one automatic compaction lifecycle', async () => {
+  it('streams the recorded V2 reply after a background helper delivers an internal inbox item', async () => {
     const client = createClient();
-    const runtime = await createRuntime({
-      client,
-      askQuestions: vi.fn(),
-    });
-    const events: Array<{ kind: string; phase?: string; trigger?: string }> = [];
-    runtime.subscribeRuntimeEvents((event) => events.push(event));
-    const providerEvent = {
-      type: 'message.updated',
-      properties: {
-        info: {
-          id: 'provider-summary-1',
-          sessionID: 'provider-session-1',
-          role: 'assistant',
-          summary: true,
-        },
-      },
+    const [enqueue] = recordedContinuation.v2Background;
+    const sessionId = enqueue!.data.sessionID;
+    const synthetic = {
+      id: enqueue!.data.inboxID,
+      type: enqueue!.data.item!.type,
+      ...enqueue!.data.item!.payload,
     };
-
-    await runtime.handleProviderEvent(providerEvent);
-    await runtime.handleProviderEvent(providerEvent);
-
-    expect(events.filter((event) => event.kind === 'context-compaction')).toEqual([
-      expect.objectContaining({ phase: 'started', trigger: 'automatic' }),
-      expect.objectContaining({ phase: 'completed', trigger: 'automatic' }),
-    ]);
+    vi.mocked(client.sessionMessages)
+      .mockResolvedValueOnce([])
+      .mockResolvedValue(normalizeOpenCodeV2Messages([synthetic], sessionId));
+    const runtime = await createRuntime({ client, askQuestions: vi.fn(), dialect: 'v2' });
+    const events: OpenCodeRuntimeEvent[] = [];
+    const unsubscribe = runtime.subscribeRuntimeEvents(event => events.push(event));
+    try {
+      for (const { type, data } of recordedContinuation.v2Background) {
+        await runtime.handleProviderEvent(normalizeOpenCodeV2Event(type, data));
+      }
+      expect(events.filter(event => event.kind === 'transcript-user-text')).toEqual([]);
+      expect(events.filter(event => event.kind === 'message-delta')).toMatchObject([
+        { channel: 'assistant', text: 'The background subagent finished and returned `CHILD_OK`.' },
+      ]);
+    } finally {
+      unsubscribe();
+      await runtime.resetOrDisposeRuntime();
+    }
   });
 
-  it('projects V2 automatic compaction lifecycle with the provider messageID', async () => {
-    const client = createClient();
-    const runtime = await createRuntime({ client, askQuestions: vi.fn() });
-    const events: Array<{ kind: string; phase?: string; compactionId?: string; trigger?: string }> = [];
-    runtime.subscribeRuntimeEvents((event) => events.push(event));
+  it.each([
+    { name: 'image attachment', frames: recordedContinuation.v1Picture, original: 'message-1', replay: 'message-5' },
+    { name: 'Stop then send', frames: recordedContinuation.v1StopThenSend, original: 'message-11', replay: 'message-13' },
+  ])('recognizes the recorded V1 overflow continuation with $name', ({ frames, original, replay }) => {
+    // The V1 history entries contain the last update of each message and its parts.
+    const messages = new Map<string, { info: unknown; parts: Map<string, unknown> }>();
+    for (const event of frames) {
+      const props = asRecord(event.properties);
+      const info = asRecord(props?.info);
+      const part = asRecord(props?.part);
+      if (event.type === 'message.updated' && typeof info?.id === 'string') {
+        messages.set(info.id, { info, parts: messages.get(info.id)?.parts ?? new Map() });
+      } else if (typeof part?.id === 'string' && typeof part.messageID === 'string') {
+        messages.get(part.messageID)?.parts.set(part.id, part);
+      }
+    }
+    const history = [...messages.values()].map(({ info, parts }) => ({ info, parts: [...parts.values()] }));
+    const compactions = readOpenCodeV1CompactionHistory(history, 'provider-session-1');
 
-    await runtime.handleProviderEvent({
-      type: 'session.next.compaction.started',
-      properties: {
-        sessionID: 'provider-session-1',
-        messageID: 'msg_compaction_v2',
-        reason: 'auto',
-      },
-    });
-    await runtime.handleProviderEvent({
-      type: 'session.next.compaction.ended',
-      properties: {
-        sessionID: 'provider-session-1',
-        messageID: 'msg_compaction_v2',
-        reason: 'auto',
-        text: '',
-        recent: '',
-      },
-    });
+    expect([...compactions.continuations]).toEqual([[replay, original]]);
+    if (replay === 'message-13') {
+      expect(compactions.summaryErrors.get('message-7')).toMatchObject({ name: 'MessageAbortedError' });
+      expect(compactions.summaryErrors.has(original)).toBe(false);
+    }
+  });
 
-    expect(events.filter((event) => event.kind === 'context-compaction')).toEqual([
-      expect.objectContaining({ phase: 'started', trigger: 'automatic', compactionId: 'msg_compaction_v2' }),
-      expect.objectContaining({ phase: 'completed', trigger: 'automatic', compactionId: 'msg_compaction_v2' }),
-    ]);
+  it.each([
+    { name: 'completed', frames: recordedContinuation.v1Picture, terminal: 'completed' },
+    { name: 'refused', frames: recordedContinuation.v1SummaryRefused, terminal: 'failed' },
+    { name: 'stopped', frames: recordedContinuation.v1StopThenSend, terminal: 'cancelled' },
+  ])('waits for the terminal frame of a $name V1 summary', async ({ frames, terminal }) => {
+    const runtime = await createRuntime({ client: createClient(), askQuestions: vi.fn() });
+    const events: OpenCodeRuntimeEvent[] = [];
+    const compactions = () => events.filter(event => event.kind === 'context-compaction');
+    const unsubscribe = runtime.subscribeRuntimeEvents(event => events.push(event));
+    const [start, end] = frames.filter(event =>
+      asRecord(asRecord(event.properties)?.info)?.summary === true);
+    try {
+      await runtime.handleProviderEvent(start!);
+      expect(compactions().map(event => event.phase)).toEqual(['started']);
+      await runtime.handleProviderEvent(end!);
+      await runtime.handleProviderEvent(end!);
+      expect(compactions()).toMatchObject([
+        { phase: 'started', trigger: 'automatic' },
+        { phase: terminal, trigger: 'automatic', compactionId: compactions()[0]?.compactionId },
+      ]);
+    } finally {
+      unsubscribe();
+      await runtime.resetOrDisposeRuntime();
+    }
+  });
+
+  describe.each(['v1', 'v2'] as const)('recorded automatic %s compaction', (dialect) => {
+    it.each(['dispose', 'server exit', 'resume'] as const)('settles once on %s', async (boundary) => {
+      const runtime = await createRuntime({ client: createClient(), askQuestions: vi.fn(), dialect });
+      const events: OpenCodeRuntimeEvent[] = [];
+      const compactions = () => events.filter(event => event.kind === 'context-compaction');
+      const unsubscribe = runtime.subscribeRuntimeEvents(event => events.push(event));
+      try {
+        if (dialect === 'v1') {
+          const start = recordedContinuation.v1Picture.find(event =>
+            asRecord(asRecord(event.properties)?.info)?.summary === true);
+          await runtime.handleProviderEvent(start!);
+        } else {
+          const { type, data } = recordedContinuation.v2Completed[0]!;
+          await runtime.handleProviderEvent(normalizeOpenCodeV2Event(type, data));
+        }
+        expect(compactions()).toMatchObject([
+          { compactionId: expect.any(String), phase: 'started', trigger: 'automatic' },
+        ]);
+        const compactionId = compactions()[0]!.compactionId;
+        const boundaryReached = () => {
+          if (boundary === 'dispose') return runtime.resetOrDisposeRuntime();
+          if (boundary === 'resume') return runtime.openSession({ kind: 'resume', providerSessionId: 'provider-session-1' });
+          return runtime.observeManagedServiceSnapshot({ snapshot: {
+            id: 'opencode-server',
+            mode: 'spawn',
+            state: 'unhealthy',
+            baseUrl: 'http://127.0.0.1:49196',
+            startedAtMs: 1000,
+            lastHealthyAtMs: 1200,
+            diagnostics: [{ code: 'plugin_managed_server_process_exited', severity: 'error', message: 'Process exited' }],
+            diagnosticsTruncated: false,
+          } });
+        };
+        const expected = [
+          { compactionId, phase: 'started', trigger: 'automatic' },
+          { compactionId, phase: 'cancelled', trigger: 'automatic' },
+        ];
+        await boundaryReached();
+        expect(compactions()).toMatchObject(expected);
+        await boundaryReached();
+        await runtime.resetOrDisposeRuntime();
+        expect(compactions()).toMatchObject(expected);
+      } finally {
+        unsubscribe();
+        await runtime.resetOrDisposeRuntime();
+      }
+    });
+  });
+
+  it('correlates successive V2 compactions without a message ID and reports their real outcomes', async () => {
+    const runtime = await createRuntime({ client: createClient(), askQuestions: vi.fn(), dialect: 'v2' });
+    const events: OpenCodeRuntimeEvent[] = [];
+    const compactions = () => events.filter(event => event.kind === 'context-compaction');
+    const unsubscribe = runtime.subscribeRuntimeEvents(event => events.push(event));
+    try {
+      const [start, progress, end] = recordedContinuation.v2Completed;
+      for (const { type, data } of [start!, progress!]) {
+        await runtime.handleProviderEvent(normalizeOpenCodeV2Event(type, data));
+      }
+      expect(compactions().map(event => event.phase)).toEqual(['started']);
+      for (const { type, data } of [end!, ...recordedContinuation.v2Failed]) {
+        await runtime.handleProviderEvent(normalizeOpenCodeV2Event(type, data));
+      }
+      const [completedId, failedId] = [compactions()[0]?.compactionId, compactions()[2]?.compactionId];
+      expect(compactions()).toMatchObject([
+        { compactionId: completedId, phase: 'started', trigger: 'automatic' },
+        { compactionId: completedId, phase: 'completed', trigger: 'automatic' },
+        { compactionId: failedId, phase: 'started', trigger: 'automatic' },
+        { compactionId: failedId, phase: 'failed', trigger: 'automatic',
+          diagnostic: { code: 'opencode_compaction_failed' } },
+      ]);
+      expect(completedId).not.toEqual(failedId);
+    } finally {
+      unsubscribe();
+      await runtime.resetOrDisposeRuntime();
+    }
   });
 });

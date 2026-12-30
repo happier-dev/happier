@@ -157,7 +157,12 @@ export type AgentTranscriptFileFollowInput = Readonly<{
 export type AgentTranscriptFileFollowHandle = Readonly<{
   id: string;
   drainNow(options?: Readonly<{ timeoutMs?: number }>): Promise<void>;
-  close(options?: Readonly<{ finalDrain?: boolean; drainTimeoutMs?: number }>): Promise<void>;
+  close(options?: Readonly<{
+    finalDrain?: boolean;
+    drainTimeoutMs?: number;
+    /** For a confirmed ended writer, report whether the reader consumed the full file without a gap. */
+    onEndedDrain?: (complete: boolean) => void;
+  }>): Promise<void>;
 }>;
 
 export interface AgentTranscriptFileFollowService {
@@ -203,6 +208,8 @@ export interface AgentTranscriptIdentityCodec {
 }
 
 export interface AgentTranscriptSessionEventPublisher {
+  /** Existing native-fork history belongs to the parent transcript. Null for other Sessions. */
+  readNativeForkCopiedHistoryBeforeMs?(): number | null;
   /** Reads committed semantic identities for this exact native Session; unsupported rejects. */
   reconcileSourceIdentities(request: AgentTranscriptSourceIdentityRequest): Promise<AgentTranscriptSourceIdentityResult>;
   /** Bind the Agent's exact native Session to the host's ordered durable source importer. */
@@ -254,6 +261,8 @@ export type AgentAccountUsageSourceContext = Readonly<{
 
 export type AgentAccountUsageRecordSnapshotInput = Readonly<{
   snapshot: AgentAccountUsageSnapshot;
+  /** The provider's explicit ordinary-usage decision for this observation, when available. */
+  ordinaryUsageAllowed?: boolean;
   /** Observed native credential material; the host verifies it against the current source. */
   credentialProof?: Readonly<{ providerAccountId: string; credentialFingerprint: string }>;
   /**
@@ -457,7 +466,13 @@ export type AgentTerminalHostService = Readonly<{
    * Wrapper exit alone does not prove native provider closure. */
   subscribeExit?(
     handle: TerminalHostHandle,
-    listener: (exit: Readonly<{ code: number | null; signal: string | null; nativeExited?: true }>) => void,
+    listener: (exit: Readonly<{
+      code: number | null;
+      signal: string | null;
+      nativeExited?: true;
+      /** The host confirmed its held Agent's exit for a planned replacement and awaits settlement. */
+      plannedReplacement?: true;
+    }>) => void | Promise<void>,
   ): Promise<Disposable | null>;
   captureInputState(handle: TerminalHostHandle): Promise<TerminalInputState | null>;
   controlPort(handle: TerminalHostHandle): Promise<TerminalControlPort | null>;
@@ -551,6 +566,13 @@ export type AgentSessionModesSource = Readonly<{
 
 export type AgentSessionModesService = Readonly<{
   bind(source: AgentSessionModesSource): Disposable;
+  /** Snapshot the saved choices before reading the native mode. */
+  prepareObservation?(): (observation: Readonly<{
+    modeId: string | null;
+    observedAt: number;
+    /** Clear only this previously observed mode. */
+    clearIfModeId?: string;
+  }>) => Promise<void>;
   /** Accepted native completion clears only the matching saved mode selection. Catalog binding remains observational. */
   complete?(request: Readonly<{ modeId: string; consumedUpdatedAtMs?: number }>): Promise<void>;
 }>;
@@ -628,6 +650,8 @@ export type AgentSessionActiveInputService = Readonly<{
 }>;
 
 export type AgentSessionWorkflowActivityService = Readonly<{
+  /** Saved headline values from the original Session resume snapshot. The runtime validates them before reconciliation. */
+  initialHeadlines?: Readonly<{ workflow?: unknown; agentActivity?: unknown }>;
   /**
    * Publishes the canonical compact session-activity headlines; invalid JSON fails closed.
    *
@@ -739,8 +763,14 @@ export type AgentSessionSubagentObservationPublisher = Readonly<{
  * bag rather than duplicating it.
  */
 export type AgentSessionHostServices = Readonly<{
+  /** Local storage for this Session's active Happier Home, when the host owns it. */
+  activeServerDir?: string;
   /** Optional, content-free Session progress detail through the existing awareness publication. */
   publishWorkStatus?(status: SessionRuntimeWorkStatusV1 | null): void;
+  /** The host consumes turn usage observations for this Session. */
+  observesTurnUsage?: true;
+  /** Called on run acceptance so a later usage read retains the sender's admission. */
+  bindTurnUsage?(read: () => Promise<void>): (() => Promise<void>) | undefined;
   nativeLaunch?: AgentNativeLaunchQualifier;
   /**
    * Present when the host starts this new Session under remote control: its first
@@ -787,6 +817,8 @@ export type AgentSessionHostServices = Readonly<{
  */
 export type AgentExecutionRunHostServicesV1 = Readonly<{
   nativeLaunch?: AgentNativeLaunchQualifier;
+  /** Publishes a typed event to this Run's own transcript. */
+  publishRunNotice?: AgentTranscriptSessionEventPublisher['publishSessionEvent'];
   /** Bound to this Run's existing interaction owner without projecting a Session. */
   permissions?: SessionPermissionsService;
   /** Verifies selected files in the Run's admitted directory without Session authority. */

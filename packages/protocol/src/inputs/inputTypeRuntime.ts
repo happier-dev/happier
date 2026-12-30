@@ -90,7 +90,8 @@ export function validateHostInputTypeValue(reference: HostInputTypeReferenceV1, 
     return participant ? { status: 'valid', value: projectNativeJsonValueForTransport(participant) }
       : { status: 'invalid', reasonCode: 'input_type_value_invalid' };
   }
-  if (reference.hostType === 'homeId' || reference.hostType === 'savedHealthSourceId') {
+  if (reference.hostType === 'homeId' || reference.hostType === 'savedHealthSourceId'
+    || (reference.hostType === 'machine' && reference.field === 'machineId')) {
     return typeof value === 'string' && (reference.hostType === 'savedHealthSourceId' || value.length > 0)
       ? { status: 'valid', value }
       : { status: 'invalid', reasonCode: 'input_type_value_invalid' };

@@ -254,6 +254,42 @@ describe('daemon Collection candidate preparation bridge', () => {
         }));
     });
 
+    it('accepts and retires a daemon response for a changed Collection and an exact match', async () => {
+        const notes = { ...sourceManifest.contributes.accountCollections[0]!, id: 'notes' };
+        const [notesContract] = normalizePluginAccountCollectionContractsV1({ pluginId, contributions: [notes] });
+        const { collectionId, schemaVersion, contractDigest } = notesContract!;
+        const notesRef = { pluginId, collectionId, schemaVersion, contractDigest };
+        const notesBinding = { source: notesRef, target: notesRef, candidate: binding.candidate };
+        const mixedFacts = PluginReleaseFactsV1Schema.parse({
+            ...facts,
+            normalizedManifest: {
+                ...targetManifest,
+                contributes: { ...targetManifest.contributes, accountCollections: [notes, ...targetManifest.contributes.accountCollections] },
+            },
+            collectionContracts: [notesRef, ...targetRefs],
+        });
+        const preparation = createDaemonCandidateCollectionReleasePreparation({
+            execution: { ...execution, release: { ...execution.release, facts: mixedFacts } },
+        });
+        const bindings = [notesBinding, binding];
+        callGuardedMachineRpcWithPolicyMock
+            .mockResolvedValueOnce({ version: 1, kind: 'prepared', bindings })
+            .mockResolvedValueOnce({ version: 1, kind: 'retired' });
+        const request = input({ targetContracts: [notesRef, ...targetRefs] });
+
+        const prepared = await preparation.prepare({
+            ...request,
+            source: { ...request.source, collectionContracts: [notesContract!, ...sourceContracts] },
+        });
+
+        expect(prepared).toMatchObject({ kind: 'prepared' });
+        if (prepared.kind !== 'prepared') throw new Error('Expected prepared stage');
+        await prepared.stage.retire();
+        expect(callGuardedMachineRpcWithPolicyMock).toHaveBeenLastCalledWith(expect.objectContaining({
+            payload: expect.objectContaining({ operation: 'retire', bindings }),
+        }));
+    });
+
     it('does not turn a target mismatch into a daemon execution attempt', async () => {
         const preparation = createDaemonCandidateCollectionReleasePreparation({ execution });
 

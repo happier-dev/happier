@@ -1,3 +1,4 @@
+import type { PluginWorktreeDatabaseMemberV1 } from '@happier-dev/plugin-sdk';
 import {
     DATABASE_CAPTURE_RESOURCE_REF_V1,
     DatabaseFindingSourceScopeV1ProtocolSchema,
@@ -6,8 +7,8 @@ import {
     type DatabaseCaptureFindingDetailV1,
     type DatabaseFindingObservationV1,
 } from '@happier-dev/plugin-sdk/database';
-import { AutomationDatabaseFindingSubjectV1ProtocolSchema, type AutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
-import { computeCanonicalDomainSeparatedDigest, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
+import { AutomationDatabaseFindingSubjectV1ProtocolSchema, automationSubjectKeyV1, type AutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
+import { computeCanonicalDomainSeparatedDigest, createCanonicalJsonSigningInput, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 
 export {
     DATABASE_CAPTURE_RESOURCE_ID_V1,
@@ -50,6 +51,19 @@ export const CapturedDatabaseFindingV1Schema = defineProtocolObject({
 }, { policy: 'closed' });
 export type CapturedDatabaseFindingV1 = ReturnType<typeof CapturedDatabaseFindingV1Schema.parse>;
 
+export const SERVICE_DATABASE_FINDING_SOCKET_EVENT = 'service-database-finding';
+export type ServiceDatabaseFindingPublicationRequest =
+    | Readonly<{ kind: 'close'; id: string }>
+    | Readonly<{ kind: 'report'; id: string; finding: CapturedDatabaseFindingV1 }>;
+export type ServiceDatabaseFindingPublicationResult =
+    Readonly<{ kind: 'reported' | 'closed' | 'rejected' }>;
+export type OpenServiceDatabaseFindingPublication = Readonly<{
+    kind: 'open';
+    authorizationToken: string;
+    requestId: string;
+    member: PluginWorktreeDatabaseMemberV1;
+}>;
+
 export const DATABASE_FINDING_EVENT_REF = { pluginId: 'happier.database', localId: 'finding-observed' } as const;
 export const DATABASE_FINDING_SOURCE_CONTRACT_VERSION = 2;
 export const DatabaseFindingEventSourceV1Schema = defineProtocolObject({
@@ -58,13 +72,39 @@ export const DatabaseFindingEventSourceV1Schema = defineProtocolObject({
 }, { policy: 'closed' });
 export type DatabaseFindingEventSourceV1 = ReturnType<typeof DatabaseFindingEventSourceV1Schema.parse>;
 
+/** A source identifies this Machine's observations, not a global database incident. */
+export function databaseFindingEventSourceInstanceId(source: DatabaseFindingEventSourceV1): string {
+    return computeCanonicalDomainSeparatedDigest('happier.database.finding-source.v1', [
+        source.subject === undefined ? '' : automationSubjectKeyV1(source.subject),
+        createCanonicalJsonSigningInput(source.sourceScope),
+    ]);
+}
+
+export const DatabaseFindingEventPayloadV1Schema = defineProtocolObject({
+    subject: AutomationDatabaseFindingSubjectV1ProtocolSchema, observation: DatabaseFindingObservationV1ProtocolSchema,
+    detail: defineProtocolObject({ normalizedShape: defineProtocolString() }, { policy: 'closed' }).optional(),
+}, { policy: 'closed' });
+
+export function databaseFindingEventOccurrenceId(observation: DatabaseFindingObservationV1): string {
+    return computeCanonicalDomainSeparatedDigest('happier.database.finding-evidence.v1', [
+        createCanonicalJsonSigningInput(observation.sourceRef), observation.evidenceIdentity,
+    ]);
+}
+
 export type CaptureDatabaseEndpoint = Readonly<{ engine: string; hostname: string; port: number; database: string }>;
 export type CaptureDatabaseBinding = CaptureDatabaseEndpoint & Readonly<{ subject: AutomationDatabaseFindingSubjectV1 }>;
+
+/** Saved addresses and exported observations may spell one IPv6 address differently. */
+function endpointHostname(hostname: string): string {
+    const plain = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    const address = `http://[${plain}]/`;
+    return plain.includes(':') && URL.canParse(address) ? new URL(address).hostname.slice(1, -1) : plain;
+}
 
 /** Use the same opaque endpoint identity in the collector's exported observations and binding projection. */
 export function databaseEndpointKey(endpoint: CaptureDatabaseEndpoint): string {
     return computeCanonicalDomainSeparatedDigest('happier.telemetry.database-endpoint.v1', [
-        endpoint.engine, endpoint.hostname.toLowerCase().replace(/^\[|\]$/g, ''), String(endpoint.port), endpoint.database,
+        endpoint.engine, endpointHostname(endpoint.hostname), String(endpoint.port), endpoint.database,
     ]);
 }
 

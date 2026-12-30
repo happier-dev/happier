@@ -39,10 +39,11 @@ import type { ConnectedAccountIdentityPresenter } from '@/hooks/ui/useConnectedA
 import type { UseQualifiedConnectedAccountGroupsResult } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountGroups';
 import { formatResetCountdown } from '@/sync/domains/connectedServices/formatResetCountdown';
 import { resolveQuotaMeterTone } from '@/sync/domains/connectedServices/resolveQuotaTone';
-import { getPoolStrategyPresentation, isPoolUsageLimitSwitchEnabled, resolveRecoveryModeLabel } from '@/sync/domains/connectedServices/connectedServicePoolPolicy';
+import { describePoolNextMove, getPoolStrategyPresentation, resolveRecoveryModeLabel } from '@/sync/domains/connectedServices/connectedServicePoolPolicy';
 import {
     poolMemberSelector,
     poolMemberTarget,
+    type QualifiedConnectedAccountPoolCredentialRef,
     type QualifiedConnectedAccountUiGroup,
     type QualifiedConnectedAccountUiGroupMember,
 } from '@/sync/domains/connectedServices/qualifiedConnectedAccountUiSource';
@@ -64,7 +65,7 @@ import {
     isConnectedServiceQuotaCreditMeter,
     resolveConnectedServiceQuotaMeterLimitIdentity,
 } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
-import type { ConnectedServiceAuthGroupPolicyV2, ConnectedServiceQuotaSnapshotV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
+import type { ConnectedServiceAuthGroupPolicyPatchV2, ConnectedServiceAuthGroupPolicyV2, ConnectedServiceQuotaSnapshotV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { QualifiedConnectedAccountQuotaSnapshotV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 
@@ -85,7 +86,6 @@ import type { usePoolGatewayChoices } from './usePoolGatewayChoices';
 import { CredentialShareButton, useCredentialShareAction } from '@/components/sharing/credentials/CredentialShareSheet';
 import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import type { TeamCredentialSourceHint } from '@/components/settings/teams/teamsRoutes';
-import type { TeamCredentialResourceRefV1 } from '@happier-dev/protocol/teams/credentials/resourceRefV1';
 import type { QualifiedPoolSharedCandidate } from './QualifiedPoolDraftView';
 import { PoolGatewaySection, type PoolGatewaySectionProps } from './PoolGatewaySection';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
@@ -166,9 +166,13 @@ export type QualifiedPoolDetailViewProps = Readonly<{
     onOpenGateway?: PoolGatewaySectionProps['onOpenGateway'];
     onOpenAccount?: (account: QualifiedConnectedAccountRef) => void;
     sharedCandidates?: readonly QualifiedPoolSharedCandidate[];
-    onOpenSharedAccount?: (teamCredential: TeamCredentialResourceRefV1) => void;
+    onOpenSharedAccount?: (teamCredential: QualifiedConnectedAccountPoolCredentialRef) => void;
     /** Latest failure reported by the mutation owner; a rejected change must not fail silently. */
     error?: string | null;
+    /** Why the last read of this pool failed; the pool shown is then the last one loaded. */
+    observationError?: string | null;
+    /** Reads the pool again without repeating any change. */
+    onRetryObservation?: () => Promise<void>;
     /** Where this pool is shared from: the Share action opens the one credential share sheet. */
     shareSource?: TeamCredentialSourceHint;
     /** Clears this pool's personal label (`connectedServices.labels.reset`), shown only while one is set. */
@@ -338,6 +342,7 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
     const [advancedExpanded, setAdvancedExpanded] = React.useState(props.initialAdvancedExpanded === true);
     const [membersMenuOpen, setMembersMenuOpen] = React.useState(props.initialManageMembersOpen === true);
     const [recoveryOpen, setRecoveryOpen] = React.useState(false);
+    const [observationRetrying, setObservationRetrying] = React.useState(false);
     const [compact, setCompact] = React.useState(false);
     /** The pool meter shows the reset clock ("· 14:20") only where the row has room for it. */
     const [leftWide, setLeftWide] = React.useState(true);
@@ -461,7 +466,7 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
         },
     };
 
-    const patchPolicy = React.useCallback(async (policy: Partial<ConnectedServiceAuthGroupPolicyV2>) => {
+    const patchPolicy = React.useCallback(async (policy: ConnectedServiceAuthGroupPolicyPatchV2) => {
         if (!fallbackControlsEnabled) return;
         await mutations.patch({ group, policy });
     }, [fallbackControlsEnabled, group, mutations]);
@@ -592,7 +597,6 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
         nowTitle = group.activeSince
             ? t('connectedServicesPool.usingSince', { name: activeName, time: formatAsOfTime(group.activeSince.atMs, now) })
             : t('connectedServicesPool.using', { name: activeName });
-        const lead = getPoolStrategyPresentation(group.policy.strategy).lead;
         if (onlyOneOn) {
             nowDetail = t('connectedServicesPool.onlyOneOn', { name: activeName });
             if (firstOff) {
@@ -603,12 +607,8 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
                     testID: `${TEST_ID}:now:turn-on`,
                 };
             }
-        } else if (group.policy.strategy === 'manual') {
-            nowDetail = t('connectedServicesPool.manualStays', { name: activeName });
-        } else if (!isPoolUsageLimitSwitchEnabled(group.policy)) {
-            nowDetail = `${lead ?? ''} ${t('connectedServicesPool.fallbackOff', { name: activeName })}`.trim();
         } else {
-            nowDetail = `${lead ?? ''} ${t('connectedServicesPool.fallbackDescription')}`.trim();
+            nowDetail = describePoolNextMove(group.policy, activeName);
         }
         if (!nowAction && nextMember && nextName && fallbackControlsEnabled) {
             // Switch now = the pool's one active-member writer; it moves new turns, it does not claim
@@ -705,7 +705,7 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
                     title={t(compact ? 'connectedServicesPool.manage' : 'connectedServicesPool.manageMembers')}
                     leading={compact ? undefined : <Icon name="users" size={14} color={theme.colors.text.primary} />}
                     disabled={disabled}
-                    onPress={toggle}
+                    onPress={() => toggle()}
                 />
             )}
         />
@@ -785,6 +785,22 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
             ) : null}
             {props.error ? (
                 <AttentionBanner testID={`${TEST_ID}:error`} title={t('common.error')} description={props.error} />
+            ) : null}
+            {props.observationError ? (
+                <AttentionBanner
+                    testID={`${TEST_ID}:stale`}
+                    title={t('homeWidgets.refreshFailed')}
+                    description={`${props.observationError} ${t('connectedServicesPool.refreshStale')}`}
+                    action={props.onRetryObservation ? {
+                        testID: `${TEST_ID}:stale-retry`,
+                        label: t('common.retry'),
+                        loading: observationRetrying,
+                        onPress: () => {
+                            setObservationRetrying(true);
+                            void props.onRetryObservation?.().finally(() => setObservationRetrying(false));
+                        },
+                    } : null}
+                />
             ) : null}
 
             {memberCount > 0 && waiting ? (
@@ -1096,7 +1112,7 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
                                             accessibilityLabel={resolveSwitchOnLabel(key)}
                                             disabled={!fallbackControlsEnabled}
                                             style={styles.check}
-                                            onPress={() => { void patchPolicy({ switchOn: { ...group.policy.switchOn, [key]: !checked } }); }}
+                                            onPress={() => { void patchPolicy({ switchOn: { [key]: !checked } }); }}
                                         >
                                             <Icon
                                                 name={checked ? 'check-square' : 'square'}

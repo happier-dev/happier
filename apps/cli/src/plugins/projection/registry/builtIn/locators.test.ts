@@ -1,4 +1,5 @@
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { digestBuildInputRecordManifest, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD } from '@happier-dev/cli-common/packageBuildOutputTargets';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -11,6 +12,8 @@ import { defineContributionProtocol } from '@happier-dev/plugin-sdk/contribution
 import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiArtifactsManifestV2 } from '@happier-dev/protocol/plugins/ui';
 import { createBundledPluginPublicationFailure } from '../../../../../../../scripts/workspaces/bundledPluginPublicationFailure.mjs';
+import { buildResourcesById } from '@/plugins/projection/registry/projection/v2';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { projectBundledPluginCatalogEntries } from '@/plugins/projection/catalog/installed';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import * as protocolIngestion from '@happier-dev/protocol/plugins/manifest/ingest';
@@ -253,6 +256,35 @@ describe('bundled plugin locators', () => {
             const [retained] = compiled.loadBundledPluginLocators([locator()]);
             expect(retained?.pluginRootPath).toBe(retainedPluginRoot);
             expect(retained?.generatedUiArtifactsManifest).toEqual(graph);
+
+            const resource = { id: 'target-options', source: 'dynamic' as const, type: 'config' as const, scope: 'global' as const,
+                execution: { target: 'account' as const, account: { artifactId: 'account-runtime', exportName: 'activateAccount' } } };
+            const fixture = locator();
+            const source = createPluginManifestV2Fixture({ id: fixture.pluginId, entrypoints: {}, contributes: { resources: [{
+                id: resource.id, source: resource.source, kind: resource.type, scope: resource.scope,
+                execution: resource.execution, contentType: 'application/json',
+            }] } });
+            const recordPath = join(retainedPluginRoot, 'dist/happier-plugin-ui', WORKSPACE_PACKAGE_BUILD_INPUT_RECORD);
+            const raw = JSON.stringify({ version: 2, manifest: source, manifestDigest: digestBuildInputRecordManifest(source) });
+            writeFileSync(recordPath, raw);
+            const parse = vi.spyOn(JSON, 'parse');
+            try {
+                const loaded = compiled.loadBundledPluginLocators([{ ...fixture, manifest: source }]);
+                expect(loaded[0]?.generatedUiArtifactsManifest).toEqual(graph);
+                expect(parse.mock.calls.filter(([value]) => value === raw)).toHaveLength(0);
+                writeFileSync(recordPath, '{}');
+                const registry = createResolvedContributionRegistry({ pluginDeclarations: loaded, resources: [{
+                    pluginId: fixture.pluginId, pluginVersion: '1.0.0', definition: { ...resource, kindVersion: 1 },
+                    provenance: 'first_party', source: { kind: 'bundled' },
+                }] });
+                for (let index = 0; index < 2; index += 1) {
+                    const projected = buildResourcesById(registry, [])[`${fixture.pluginId}/${resource.id}`];
+                    expect(projected?.accountRuntimeDeclared).toBe(true);
+                }
+                expect(parse.mock.calls.filter(([value]) => value === raw)).toHaveLength(1);
+            } finally {
+                parse.mockRestore();
+            }
 
             // Missing emitted assets cannot silently borrow a mutable installed
             // package's graph. Both locations are genuine filesystem boundaries.

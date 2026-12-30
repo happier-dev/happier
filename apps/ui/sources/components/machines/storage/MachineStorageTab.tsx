@@ -321,21 +321,21 @@ function StorageMainView(
   const { retry } = storage;
   const keptReviewDate = useMachineKeptReviewDate(props);
   const disk = props.params.view === 'disk' && view.kind === 'ready' && !view.recipient;
-  const lowDisk = view.kind === 'ready' && !view.policyUnavailable && props.params.prepare === 'lowDisk'
+  const focusedVolume = view.kind === 'ready' && !view.recipient && !view.policyUnavailable && !disk && props.params.volumeId
     ? view.summary.volumes.find(volume => volume.volume.volumeId === props.params.volumeId) ?? null
     : null;
   const overviewHasHistory = props.managesLocalHistory && view.kind === 'ready' && !view.recipient
-    && !disk && !lowDisk && view.summary.agentSessionsAvailable === true;
+    && !disk && !focusedVolume && view.summary.agentSessionsAvailable === true;
   const target = useMachineLocalHistory({
     machineId: props.machineId,
     serverId: props.serverId,
     enabled: props.agentSessions ? storage.agentSessionsAvailable === true : overviewHasHistory,
   });
-  const totals = useLocalHistoryTotals(target, storage.itemsRevision);
+  const totals = useLocalHistoryTotals(target);
   const due = useLocalHistoryDue(target, keptReviewDate);
   const history = { target, totals, due };
 
-  if (props.agentSessions) return <StorageAgentSessionsPage serverId={props.serverId}
+  if (props.agentSessions) return <StorageAgentSessionsPage serverId={props.serverId} machineId={props.machineId}
     machineName={props.machineName} storage={storage} history={history} dueAt={keptReviewDate}
     onBack={props.onBack} />;
 
@@ -442,7 +442,8 @@ function StorageMainView(
           onRetry={retry}
           onSizeAgain={storage.sizeAgain}
           compact={layout.compact}
-          lowDisk={lowDisk}
+          focusedVolume={focusedVolume}
+          prepared={props.params.prepare === 'lowDisk'}
           agentSessions={overviewHasHistory ? <StorageAgentSessionsBlock history={history}
             onOpen={() => props.onOpenCategory('agentSessions')} /> : null}
           onOpenCategory={props.onOpenCategory}
@@ -469,19 +470,20 @@ function StorageHappierView(
     onRetry: () => void;
     onSizeAgain: () => Promise<unknown>;
     compact: boolean;
-    lowDisk: StorageSummary['volumes'][number] | null;
+    focusedVolume: StorageSummary['volumes'][number] | null;
+    prepared: boolean;
     agentSessions: React.ReactNode;
     onOpenCategory: (categoryId: HappierStorageCategoryIdV1) => void;
     setParams: (next: MachinePageTabParams) => void;
   }>,
 ) {
-  const { lowDisk } = props;
+  const { focusedVolume } = props;
   const custodian = !props.recipient;
   const sentence = describeStorageSentence(props.summary, props);
   const nothingToClear = sentence.tidy;
   return (
     <>
-      {lowDisk && custodian ? null : (
+      {focusedVolume && custodian ? null : (
         <StorageSentence
           capacityKey={props.capacityKey}
           facts={sentence}
@@ -489,7 +491,7 @@ function StorageHappierView(
         />
       )}
       {props.policyUnavailable ? <StoragePolicyNotice onRetry={props.onRetry} /> : null}
-      {custodian && !lowDisk ? (
+      {custodian && !focusedVolume ? (
         <StorageDiskAttention
           capacityKey={props.capacityKey}
           serverId={props.serverId}
@@ -501,15 +503,16 @@ function StorageHappierView(
           setParams={props.setParams}
         />
       ) : null}
-      {lowDisk && custodian ? (
+      {focusedVolume && custodian ? (
         <StorageLowDisk
           capacityKey={props.capacityKey}
           serverId={props.serverId}
           machineId={props.machineId}
           machineName={props.machineName}
-          volumeId={lowDisk.volume.volumeId}
-          volumeName={storageVolumeName(lowDisk)}
-          volume={lowDisk}
+          volumeId={focusedVolume.volume.volumeId}
+          volumeName={storageVolumeName(focusedVolume)}
+          volume={focusedVolume}
+          prepared={props.prepared}
           compact={props.compact}
           offline={props.offline}
         />
@@ -565,7 +568,7 @@ function StorageHappierView(
                 }
               />
             </ItemGroup>
-          ) : lowDisk || props.policyUnavailable ? null : (
+          ) : focusedVolume || props.policyUnavailable ? null : (
             <StorageTopSuggestions
               serverId={props.serverId}
               machineId={props.machineId}
@@ -609,10 +612,10 @@ function StorageHappierView(
               summary={props.summary}
               compact={props.compact}
               readOnly={props.offline}
-              {...(lowDisk
+              {...(focusedVolume && props.prepared
                 ? {
                     readyNote: t('machineStorage.lowDisk.pileNote', {
-                      volume: storageVolumeName(lowDisk, 'sentence'),
+                      volume: storageVolumeName(focusedVolume, 'sentence'),
                     }),
                   }
                 : {})}
@@ -751,9 +754,8 @@ function StorageTopSuggestions(
 }
 
 /**
- * The low-disk moment (STO-23, lab `rs` LD / LDp): the quickest verified Safe items for the disk. The
- * entry the person tapped ("Free up space") already put them in the pile (`beginMachinePageTabIntent`);
- * this only shows the prepared pile, each still untickable, and the disk's ghost. It writes nothing.
+ * The quickest verified Safe items for the selected volume. Opening this view reads suggestions.
+ * The "Free up space" entry can collect them separately through `beginMachinePageTabIntent`.
  */
 function StorageLowDisk(
   props: Readonly<{
@@ -764,6 +766,8 @@ function StorageLowDisk(
     volumeId: string;
     volumeName: string;
     volume: StorageVolume;
+    /** "Free up space" put these items in the pile; a plain volume link did not. */
+    prepared: boolean;
     compact: boolean;
     offline: boolean;
   }>,
@@ -808,10 +812,9 @@ function StorageLowDisk(
         title={t('machineStorage.lowDisk.title', {
           amount: formatMachineBytes(frees, 'storage'),
         })}
-        description={t('machineStorage.lowDisk.description', {
-          count: items.length,
-          machine: props.machineName,
-        })}
+        description={props.prepared
+          ? t('machineStorage.lowDisk.description', { count: items.length, machine: props.machineName })
+          : t('machineStorage.suggestions.about', { count: items.length })}
       >
         {items.map((item, index) => (
           <StorageItemRow

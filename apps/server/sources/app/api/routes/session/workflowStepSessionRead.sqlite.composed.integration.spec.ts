@@ -1,6 +1,6 @@
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import tweetnacl from 'tweetnacl';
-import { decodeBase64 } from 'privacy-kit';
+import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1,
@@ -10,18 +10,28 @@ import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORI
   EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, EXTERNAL_ACTION_WORKFLOW_RUN_HEADER_V1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { buildTrustedHostSessionInputAdmissionV1, SESSION_INPUT_AUTHORITY_META_KEY, SESSION_INPUT_REQUEST_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
-import { SESSION_INPUT_AUTHORITY_META_KEY, SESSION_INPUT_REQUEST_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { sealWorkflowStepSessionBirthV1 } from '@happier-dev/protocol/workflows/workflowStepSessionV1';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import type { Socket } from 'socket.io';
 import { runWithServerHttpBaseUrl } from '../../../../../../cli/src/api/client/serverHttpBaseUrl';
+import { encrypt } from '../../../../../../cli/src/api/encryption';
 import { enqueueSessionPendingByMachineOnSocket } from '../../../../../../cli/src/api/machine/enqueueSessionPendingByMachine';
 import { admitAcceptedWorkflowRunAuthorization } from '../../../../../../cli/src/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
 import { createCliActionDeps } from '../../../../../../cli/src/session/actions/createCliActionDeps';
+import { sendSessionMessage } from '../../../../../../cli/src/session/services/sendSessionMessage';
 import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
 import { registerAccountSettingsRoutes } from '@/app/api/routes/account/registerAccountSettingsRoutes';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { writeSessionDataKeyEnvelopeInTx } from '@/app/session/encryption/sessionDataKeyEnvelopePersistence';
 import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
 import { registerHomeSettingsRoutes } from '@/app/api/routes/home/homeSettingsRoutes';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
@@ -326,6 +336,78 @@ describe('a step of a signed Workflow Run that does its own Action', () => {
     return { owner, guest, machine, target, root, runId, session, signInId };
   }
   const countMessages = (sessionId: string) => db.sessionPendingMessage.count({ where: { sessionId } });
+
+  it('sends from an encrypted guest CLI to its own scheduled Session before the App claims it', async () => {
+    await withAuthenticatedTestApp(stepRoutes, async app => {
+      const { id: accountId, homeId, cliEncryption } = await createEnrolledE2eeFixtureAccount();
+      const computerOwner = await createAccount();
+      const machine = await createMachine(computerOwner.id);
+      await db.machine.update({ where: { id: machine.id }, data: { active: true, lastActiveAt: new Date(),
+        operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } }, operationProtocolCapabilitiesRevision: 1 } });
+      const principal = { kind: 'account' as const, accountId };
+      expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+        actorAccountId: computerOwner.id, machineId: machine.id, principal, level: 'view', accessClass: 'full',
+      }))).toMatchObject({ kind: 'saved' });
+      const recipient = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [accountId]))).get(accountId)?.recipient;
+      if (!recipient) throw new Error('Expected the guest’s enrolled content recipient');
+      const contentRoot = cliEncryption.contentRoot;
+      const randomBytes = tweetnacl.randomBytes;
+      const metadata = { machineId: machine.id, path: '/repo', host: 'friend' };
+      const owner = createSessionOwnerMetadataV1({ metadata });
+      if (!owner.ok) throw new Error('Expected valid owner metadata');
+      const agentState = { controlledByUser: false };
+      const shared = projectSessionSharedMetadataV1({ metadata, agentState });
+      const token = await auth.createToken(accountId, undefined, { kind: 'terminal', authority: 'account_automation', signIn: 'new' });
+      const origin = await app.listen({ port: 0, host: '127.0.0.1' });
+      const send = (sessionId: string, localId: string) => runWithServerHttpBaseUrl(origin, () => sendSessionMessage({
+        credentials: { token, encryption: cliEncryption, credentialProvenance: 'stored_session' },
+        idOrPrefix: sessionId, message: 'Hello from the guest', wait: false, timeoutMs: 2000, localId,
+        executionAuthority: 'present_user', explicitMessageSend: true, inputAdmission: buildTrustedHostSessionInputAdmissionV1('cli'),
+      }));
+
+      const scheduledSessionId = crypto.randomUUID();
+      for (const scheduled of [false, true]) {
+        const sessionId = scheduled ? scheduledSessionId : crypto.randomUUID();
+        const birth = scheduled ? sealWorkflowStepSessionBirthV1({ sessionId, runDataKey: randomBytes(32),
+          ownerMetadata: owner.ownerMetadata, recipient, kem: await loadXWingDraft11(), randomBytes }) : null;
+        const sessionKey = birth ? decodeBase64(birth.sessionDataKey) : randomBytes(32);
+        const target = { homeId, accountId, sessionId, machineId: machine.id, installationId: machine.installationId };
+        await db.session.create({ data: {
+          id: sessionId, accountId, tag: sessionId, active: true, lastActiveAt: new Date(),
+          encryptionMode: 'e2ee', metadataLayoutVersion: 1,
+          metadata: encodeBase64(encrypt(sessionKey, 'dataKey', shared)),
+          agentState: encodeBase64(encrypt(sessionKey, 'dataKey', agentState)),
+          ownerMetadata: JSON.stringify(birth?.ownerMetadata ?? sealSessionOwnerMetadataEnvelopeV1({
+            material: { type: 'contentRoot', contentRoot }, randomBytes, ownerMetadata: owner.ownerMetadata,
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 0 }),
+          })),
+          ...(scheduled ? { originKind: 'run_step', originRunId: crypto.randomUUID(), workDepth: 1 } : {}),
+          runtimeMachineTarget: target,
+        } });
+        expect(await inTx(tx => writeSessionDataKeyEnvelopeInTx(tx, {
+          sessionId, recipientAccountId: accountId, markRecipientChanged: false,
+          ...(birth
+            ? { encryptedDataKey: decodeBase64(birth.dataEncryptionKey), suite: 'other', recipientContentPublicKeyFingerprint: recipient.bindingFingerprint }
+            : { encryptedDataKey: sealOwnResourceDataKeyEnvelopeV1({ purpose: 'session', contentRoot, dataKey: sessionKey, randomBytes }), suite: 'self' }),
+        }))).toEqual({ ok: true });
+        await db.accessKey.create({ data: { accountId, machineId: machine.id, sessionId, data: 'opaque' } });
+        const label = scheduled ? 'scheduled before App claim' : 'ordinary App start';
+        expect.soft(await send(sessionId, 'guest-input'), label).toMatchObject({ ok: true, admissionResult: { status: 'accepted' } });
+        expect.soft(await db.sessionPendingMessage.findMany({ where: { sessionId } }), label).toMatchObject([
+          { localId: 'guest-input', inputAdmissionReceipt: { actorAccountId: accountId, sessionRelationship: 'owner', admittedTarget: target } },
+        ]);
+      }
+
+      expect(await inTx(tx => removeMachineAccessGrantInTx(tx, {
+        actorAccountId: computerOwner.id, machineId: machine.id, principal,
+      }))).toMatchObject({ kind: 'removed' });
+      const detail = await app.inject({ method: 'GET', url: DETAIL(scheduledSessionId), headers: {
+        authorization: `Bearer ${token}`, ...currentAccountStoredContentCompatibilityHeaders,
+      } });
+      expect(detail.statusCode).toBe(200);
+      expect(detail.json().session).not.toHaveProperty('computerMachineBinding');
+    }, { authentication: 'real' });
+  });
 
   it('sends the message of a guest, on the computer of the Session\'s owner', async () => {
     await withAuthenticatedTestApp(stepRoutes, async app => {

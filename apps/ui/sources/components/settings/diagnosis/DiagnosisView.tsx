@@ -18,10 +18,12 @@ import { Modal } from '@/modal';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { listServerProfiles } from '@/sync/domains/server/serverProfiles';
 import { getStorage, useMachineListForServer, useProfile } from '@/sync/domains/state/storage';
+import type { Machine } from '@/sync/domains/state/storageTypes';
+import { machineInventoryPresentation } from '@/sync/store/machineInventoryPresentation';
 import type { ServerFetch } from '@/sync/http/client';
 import { t } from '@/text';
 import { getMachineDisplayName, resolveMachineDisplayNames } from '@/utils/sessions/machineUtils';
-import { isMachineReachable } from '@/sync/domains/machines/reachability/machineReachability';
+import { isMachineReachable, type MachineReachabilityScope } from '@/sync/domains/machines/reachability/machineReachability';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
 import { isMachineVisibleForLaunchSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
@@ -34,6 +36,7 @@ import type { DiagnosticInvocation } from './diagnosticsActionRuntime';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
+import { isFreshMachineDoctorSnapshot } from '@/components/machines/doctorSnapshot/readMachineDoctorSnapshot';
 import { useMachineDoctorSnapshot } from '@/components/machines/doctorSnapshot/useMachineDoctorSnapshot';
 import { buildDiagnosisReport, type DiagnosisFinding, type DiagnosisReport, type ServerDiagnosticsStatus } from './engine/diagnosisEngine';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -193,6 +196,14 @@ async function probeServerDiagnostics(request: ServerFetch, timeoutMs: number, s
     }
 }
 
+function selectDiagnosisMachines(machines: readonly Machine[] | null): Machine[] {
+    return machines?.filter(machine => isMachineVisibleForLaunchSelection(machine) && machine.availability?.kind !== 'locked') ?? [];
+}
+
+function countOnlineMachines(machines: readonly Machine[], scope: MachineReachabilityScope | null | undefined, nowMs: number): number {
+    return machines.filter(machine => isMachineReachable(scope, machine, nowMs)).length;
+}
+
 export const DiagnosisView = React.memo(function DiagnosisView() {
     const router = useRouter();
     const { theme } = useUnistyles();
@@ -231,14 +242,12 @@ export const DiagnosisView = React.memo(function DiagnosisView() {
         setServerDiagnostics(null);
     }, [execution.binding]);
 
-    const machinesActiveServer = React.useMemo(() => {
-        if (!Array.isArray(activeServerMachineList)) return [];
-        return activeServerMachineList.filter(machine => isMachineVisibleForLaunchSelection(machine) && machine.availability?.kind !== 'locked');
-    }, [activeServerMachineList]);
+    const machinesActiveServer = React.useMemo(() => selectDiagnosisMachines(activeServerMachineList), [activeServerMachineList]);
     const presenceNowMs = useMachinePresenceNowMs(machinesActiveServer);
-    const onlineMachinesActiveServer = React.useMemo(() => machinesActiveServer.filter(machine =>
-        isMachineReachable(execution.isCurrent() ? execution.binding?.scope : null, machine, presenceNowMs)),
-    [execution.binding, execution.isCurrent, machinesActiveServer, presenceNowMs, reachabilityRevision]);
+    const reachabilityScope = execution.binding?.scope;
+    const onlineMachinesActiveServer = React.useMemo(() =>
+        countOnlineMachines(machinesActiveServer, execution.isCurrent() ? reachabilityScope : null, presenceNowMs),
+    [execution.isCurrent, reachabilityScope, machinesActiveServer, presenceNowMs, reachabilityRevision]);
 
     const performDiagnosis = React.useCallback(async (invocation: DiagnosticInvocation) => {
         invocation.assertCurrent();
@@ -253,8 +262,8 @@ export const DiagnosisView = React.memo(function DiagnosisView() {
                 timeoutMs: 4_000,
             });
             invocation.assertCurrent();
-            if (nextStatus.status !== 'ready') {
-                setMachineRunById((prev) => ({ ...prev, [machine.id]: { status: 'error', detail: t('diagnosis.machine.invalidDoctorSnapshot') } }));
+            if (!isFreshMachineDoctorSnapshot(nextStatus)) {
+                setMachineRunById((prev) => ({ ...prev, [machine.id]: { status: 'error', detail: t('diagnosis.machine.checkFailed') } }));
                 return null;
             }
             setMachineRunById((prev) => ({ ...prev, [machine.id]: { status: 'ready' } }));
@@ -282,7 +291,9 @@ export const DiagnosisView = React.memo(function DiagnosisView() {
             setPastedSnapshot(parsedPasted.snapshot);
         }
 
-        const currentMachineListByServerId = getStorage().getState().machineListByServerId ?? {};
+        const nowMs = Date.now();
+        const store = getStorage();
+        const currentMachines = machineInventoryPresentation(store).home(store.getState(), activeServerSnapshot.serverId, 'facts');
         const diagnosisReport = buildDiagnosisReport({
             ui: {
                 activeServerId: activeServerSnapshot.serverId,
@@ -290,20 +301,17 @@ export const DiagnosisView = React.memo(function DiagnosisView() {
                 profileId,
             },
             serverProfiles: serverProfiles.map((p) => ({ id: p.id, serverUrl: normalizeUrl(p.serverUrl) })),
-            machinesByServerId: Object.fromEntries(
-                Object.entries(currentMachineListByServerId)
-                    .map(([serverId, list]) => [serverId, Array.isArray(list) ? list.map((m) => ({ id: m.id, active: m.active })) : []]),
-            ),
+            onlineMachineCount: countOnlineMachines(selectDiagnosisMachines(currentMachines), reachabilityScope, nowMs),
             machineDoctorSnapshots: results.filter((result) => result !== null),
             pastedDoctorSnapshots: parsedPasted.ok && parsedPasted.snapshot ? [parsedPasted.snapshot] : [],
             serverDiagnostics: serverStatus,
-            nowMs: Date.now(),
+            nowMs,
         });
 
         const output = DiagnosticsActionOutputSchemas['diagnostics.diagnosis.run'].parse({ status: 'completed', report: diagnosisReport });
         setReport(diagnosisReport);
         return output;
-    }, [activeServerSnapshot, activeServerUrl, profileId, serverProfiles, machinesActiveServer, fetchMachineDoctorSnapshot, pastedJson]);
+    }, [activeServerSnapshot, activeServerUrl, profileId, serverProfiles, machinesActiveServer, reachabilityScope, fetchMachineDoctorSnapshot, pastedJson]);
     const running = useMountedDiagnosticAction('diagnostics.diagnosis.run', execution, performDiagnosis);
     const [, runDiagnosis] = useHappyAction(async () => {
         requireActionSuccess(await execution.execute('diagnostics.diagnosis.run', {}));
@@ -427,7 +435,7 @@ export const DiagnosisView = React.memo(function DiagnosisView() {
                     />
                     <Item
                         title={t('diagnosis.overview.onlineMachines')}
-                        detail={`${onlineMachinesActiveServer.length}`}
+                        detail={`${onlineMachinesActiveServer}`}
                         subtitle={cachedAttributionCount > 0 ? t('diagnosis.overview.cachedAttribution', { count: cachedAttributionCount }) : undefined}
                     />
                 </ItemGroup>
@@ -528,7 +536,7 @@ export const DiagnosisView = React.memo(function DiagnosisView() {
                                     <>
                                         {rest.map(row)}
                                         {foldFailures ? (
-                                            <CountedDisclosureItem testID="diagnosis-failed-machines" title={t('diagnosis.machine.invalidDoctorSnapshot')} count={failed.length}>
+                                            <CountedDisclosureItem testID="diagnosis-failed-machines" title={t('diagnosis.machine.checkFailed')} count={failed.length}>
                                                 {failed.map(row)}
                                             </CountedDisclosureItem>
                                         ) : null}

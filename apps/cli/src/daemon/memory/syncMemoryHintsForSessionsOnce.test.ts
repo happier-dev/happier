@@ -4,7 +4,29 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import { openSummaryShardIndexDb } from './summaryShardIndexDb';
-import { syncMemoryHintsForSessionsOnce } from './syncMemoryHintsForSessionsOnce';
+import type { DecryptedTranscriptRow } from '@/session/replay/decryptTranscriptRows';
+import { syncMemoryHintsForSessionsOnce as syncMemoryHints } from './syncMemoryHintsForSessionsOnce';
+import { extractMemoryIndexableTranscriptItemFromDecryptedRow } from './transcript/extractIndexableItem';
+
+type HintsParams = Parameters<typeof syncMemoryHints>[0];
+
+function syncMemoryHintsForSessionsOnce({
+  fetchRecentDecryptedRows, ...params
+}: Omit<HintsParams, 'fetchRecentIndexableItems'> & {
+  fetchRecentDecryptedRows: (sessionId: string, signal?: AbortSignal, afterSeq?: number) => Promise<DecryptedTranscriptRow[]>;
+}): Promise<void> {
+  return syncMemoryHints({
+    ...params,
+    fetchRecentIndexableItems: async (sessionId, signal, afterSeq) => ({
+      sessionEncryptionMode: 'e2ee',
+      items: (await fetchRecentDecryptedRows(sessionId, signal, afterSeq))
+        .map((row, index) => extractMemoryIndexableTranscriptItemFromDecryptedRow({
+          row, index, sessionId, contentPolicy: params.settings.contentPolicy,
+        }))
+        .filter(item => item !== null),
+    }),
+  });
+}
 
 describe('syncMemoryHintsForSessionsOnce', () => {
   it.each(['onIdle', 'rate', 'backoff', 'modelFailure', 'commitFailure', 'recoveredFailure'] as const)(
@@ -161,7 +183,6 @@ describe('syncMemoryHintsForSessionsOnce', () => {
   });
 
   it('rebuilds edited same-sequence summaries and keeps empty projections empty across repeated ticks', async () => {
-    const { syncMemoryHintsForSessionsOnce } = await import('./syncMemoryHintsForSessionsOnce');
     const dir = await mkdtemp(join(os.tmpdir(), 'happier-memory-edited-hints-'));
     const tier1 = openSummaryShardIndexDb({ dbPath: join(dir, 'memory.sqlite') });
     try {
@@ -214,7 +235,6 @@ describe('syncMemoryHintsForSessionsOnce', () => {
     } finally { tier1.close(); await rm(dir, { recursive: true, force: true }); }
   });
   it('applies coverage after content policy so latest_messages counts semantic messages', async () => {
-    const { syncMemoryHintsForSessionsOnce } = await import('./syncMemoryHintsForSessionsOnce');
     const dir = await mkdtemp(join(os.tmpdir(), 'happier-memory-sync-coverage-'));
     try {
       const tier1 = openSummaryShardIndexDb({ dbPath: join(dir, 'memory.sqlite') });
@@ -267,8 +287,6 @@ describe('syncMemoryHintsForSessionsOnce', () => {
   });
 
   it.each([true, false])('indexes semantic provider messages only with hints enabled (%s)', async (enabled) => {
-    const { syncMemoryHintsForSessionsOnce } = await import('./syncMemoryHintsForSessionsOnce');
-
     const dir = await mkdtemp(join(os.tmpdir(), 'happier-memory-sync-semantic-'));
     try {
       const dbPath = join(dir, 'memory.sqlite');
@@ -344,9 +362,7 @@ describe('syncMemoryHintsForSessionsOnce', () => {
     }
   });
 
-  it('generates and indexes a new summary shard when a session has enough new messages', async () => {
-    const { syncMemoryHintsForSessionsOnce } = await import('./syncMemoryHintsForSessionsOnce');
-
+  it('persists the full summary shard when its minimum is greater than its target message count', async () => {
     const dir = await mkdtemp(join(os.tmpdir(), 'happier-memory-sync-'));
     try {
       const dbPath = join(dir, 'memory.sqlite');
@@ -357,10 +373,11 @@ describe('syncMemoryHintsForSessionsOnce', () => {
         seq: i + 1,
         createdAtMs: 1000 + i,
         role: 'user' as const,
-        content: { type: 'text', text: `message ${i} about openclaw` },
+        content: { type: 'text', text: `message ${i} about semanticshard` },
       }));
 
       let committed = 0;
+      let prompt = '';
       await syncMemoryHintsForSessionsOnce({
         sessionIds: ['sess-1'],
         tier1,
@@ -373,6 +390,9 @@ describe('syncMemoryHintsForSessionsOnce', () => {
             updateMode: 'continuous',
             idleDelayMs: 0,
             windowSizeMessages: 40,
+            targetShardMessages: 20,
+            minShardMessages: 40,
+            targetShardChars: 8_000,
             maxShardChars: 12_000,
             maxSummaryChars: 500,
             maxKeywords: 5,
@@ -386,31 +406,35 @@ describe('syncMemoryHintsForSessionsOnce', () => {
         },
         now: () => 5000,
         fetchRecentDecryptedRows: async () => rows,
-        runSummarizer: async () =>
-          JSON.stringify({
+        runSummarizer: async input => {
+          prompt = input;
+          return JSON.stringify({
             shard: {
               v: 1,
               seqFrom: 1,
               seqTo: 40,
               createdAtFromMs: 1000,
               createdAtToMs: 1039,
-              summary: 'We discussed OpenClaw memory search.',
-              keywords: ['openclaw'],
+              summary: 'We discussed semantic memory search.',
+              keywords: ['semanticshard'],
               entities: [],
               decisions: [],
             },
             synopsis: null,
-          }),
+          });
+        },
         commitArtifacts: async () => {
           committed += 1;
         },
       });
 
       expect(committed).toBe(1);
+      expect(prompt).toContain('message 0 about semanticshard');
+      expect(prompt).toContain('message 39 about semanticshard');
 
-      const hits = tier1.search({ query: 'openclaw', scope: { type: 'global' }, maxResults: 10 });
-      expect(hits.length).toBe(1);
-      expect(hits[0]!.sessionId).toBe('sess-1');
+      const hits = tier1.search({ query: 'semanticshard', scope: { type: 'global' }, maxResults: 10 });
+      expect(hits).toMatchObject([{ sessionId: 'sess-1', seqFrom: 1, seqTo: 40 }]);
+      expect(tier1.getSessionCursors({ sessionId: 'sess-1', nowMs: 5000 }).lastHintedSeq).toBe(40);
 
       tier1.close();
     } finally {
@@ -419,8 +443,6 @@ describe('syncMemoryHintsForSessionsOnce', () => {
   });
 
   it('does not backfill old messages when backfillPolicy=new_only and the session is uninitialized', async () => {
-    const { syncMemoryHintsForSessionsOnce } = await import('./syncMemoryHintsForSessionsOnce');
-
     const dir = await mkdtemp(join(os.tmpdir(), 'happier-memory-new-only-'));
     try {
       const dbPath = join(dir, 'memory.sqlite');
@@ -481,8 +503,6 @@ describe('syncMemoryHintsForSessionsOnce', () => {
   });
 
   it('seeds uninitialized new_only sessions from the observed session seq without fetching old transcript rows', async () => {
-    const { syncMemoryHintsForSessionsOnce } = await import('./syncMemoryHintsForSessionsOnce');
-
     const dir = await mkdtemp(join(os.tmpdir(), 'happier-memory-new-only-seed-'));
     try {
       const dbPath = join(dir, 'memory.sqlite');
@@ -533,8 +553,6 @@ describe('syncMemoryHintsForSessionsOnce', () => {
   });
 
   it('indexes the first shard for a newly-created session when new_only explicitly allows initial backfill', async () => {
-    const { syncMemoryHintsForSessionsOnce } = await import('./syncMemoryHintsForSessionsOnce');
-
     const dir = await mkdtemp(join(os.tmpdir(), 'happier-memory-new-only-allowed-'));
     try {
       const dbPath = join(dir, 'memory.sqlite');
@@ -605,8 +623,6 @@ describe('syncMemoryHintsForSessionsOnce', () => {
   });
 
   it('respects maxRunsPerHour by throttling repeated hint runs for the same session', async () => {
-    const { syncMemoryHintsForSessionsOnce } = await import('./syncMemoryHintsForSessionsOnce');
-
     const dir = await mkdtemp(join(os.tmpdir(), 'happier-memory-throttle-'));
     try {
       const dbPath = join(dir, 'memory.sqlite');
@@ -726,9 +742,58 @@ describe('syncMemoryHintsForSessionsOnce', () => {
     }
   });
 
-  it('evicts older hint shards when maxShardsPerSession is exceeded', async () => {
-    const { syncMemoryHintsForSessionsOnce } = await import('./syncMemoryHintsForSessionsOnce');
+  it('counts each window Run and resumes at the first uncommitted window after the hourly deadline', async () => {
+    const dir = await mkdtemp(join(os.tmpdir(), 'happier-hints-window-permit-'));
+    const tier1 = openSummaryShardIndexDb({ dbPath: join(dir, 'memory.sqlite') });
+    try {
+      let nowMs = 10_000;
+      const deadline = nowMs + 60 * 60 * 1000;
+      const starts: number[] = [];
+      const committed: number[] = [];
+      const deferred: number[] = [];
+      const reads: (number | undefined)[] = [];
+      const sync = () => syncMemoryHintsForSessionsOnce({
+        sessionIds: ['session'], tier1, now: () => nowMs, initialCursorSeqBySessionId: new Map([['session', 2]]),
+        settings: { enabled: true, indexMode: 'hints', backfillPolicy: 'all_history', coveragePolicy: { type: 'full' },
+          hints: { enabled: true, updateMode: 'continuous', idleDelayMs: 0, windowSizeMessages: 1, maxShardChars: 12_000,
+            maxSummaryChars: 500, maxKeywords: 5, maxEntities: 5, maxDecisions: 5, maxRunsPerHour: 1,
+            maxShardsPerSession: 250, failureBackoffBaseMs: 4_000, failureBackoffMaxMs: 16_000 } },
+        onDeferred: atMs => deferred.push(atMs),
+        fetchRecentDecryptedRows: async (_id, _signal, afterSeq) => {
+          reads.push(afterSeq);
+          return [1, 2].filter(seq => seq > (afterSeq ?? 0)).map(seq => ({
+            seq, createdAtMs: 9_000, role: 'user' as const, content: { type: 'text', text: `window ${seq}` },
+          }));
+        },
+        runSummarizer: async (prompt) => {
+          const { seqFrom } = JSON.parse(prompt.slice(prompt.lastIndexOf('\n') + 1)) as { seqFrom: number };
+          starts.push(seqFrom);
+          return JSON.stringify({ shard: { v: 1, seqFrom, seqTo: seqFrom, createdAtFromMs: 9_000,
+            createdAtToMs: 9_000, summary: 'quartz handoff', keywords: [], entities: [], decisions: [] }, synopsis: null });
+        },
+        commitArtifacts: async ({ shardPayload }) => { committed.push(shardPayload.seqTo); },
+      });
+      const cursor = () => tier1.getSessionCursors({ sessionId: 'session', nowMs }).lastHintedSeq;
+      await sync();
+      expect.soft(starts).toEqual([1]);
+      expect.soft(committed).toEqual([1]);
+      expect.soft(cursor()).toBe(1);
+      expect.soft(deferred).toEqual([deadline]);
 
+      nowMs = deadline - 1;
+      await sync();
+      expect.soft(starts).toEqual([1]);
+      expect.soft(cursor()).toBe(1);
+      nowMs = deadline;
+      await sync();
+      expect(starts).toEqual([1, 2]);
+      expect(committed).toEqual([1, 2]);
+      expect(cursor()).toBe(2);
+      expect(reads).toEqual([undefined, 1, 1]);
+    } finally { tier1.close(); await rm(dir, { recursive: true, force: true }); }
+  });
+
+  it('evicts older hint shards when maxShardsPerSession is exceeded', async () => {
     const dir = await mkdtemp(join(os.tmpdir(), 'happier-memory-evict-'));
     try {
       const dbPath = join(dir, 'memory.sqlite');

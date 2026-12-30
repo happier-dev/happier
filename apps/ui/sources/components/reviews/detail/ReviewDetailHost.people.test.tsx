@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { buildReviewTryItReportFixture } from '@/dev/testkit/fixtures/reviewTryIt';
 import type { ReviewHumanStateV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
+import type { ReviewListItemV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 
 vi.mock('@/text', async () => {
   const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -9,8 +11,8 @@ vi.mock('@/text', async () => {
 
 import { reviewReviewerIdForSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 
-import { projectReviewRoundReviewers } from '../reviewRoundReviewers';
-import { projectPeople, projectRound, reviewRoundFailureReason } from './ReviewDetailHost';
+import { projectReviewRoundReviewers, reviewRoundFailureReason } from '../reviewRoundReviewers';
+import { projectPeople, projectRound } from './ReviewDetailHost';
 import { projectReviewGlance } from './reviewGlance';
 
 const human: ReviewHumanStateV1 = {
@@ -111,6 +113,40 @@ describe('Review page people', () => {
       reviewerDisplayNames: { [a!]: 'OpenCode', [b!]: 'OpenCode' },
       reviewerOutcomes: [{ reviewerId: a!, outcome: 'completed' }, { reviewerId: b!, outcome: 'completed' }] });
     expect(round.groups.map(group => group.participants.map(person => person.label))).toEqual([['OpenCode'], ['OpenCode']]);
+  });
+
+  it('never says there is nothing to fix while a check could not be done', () => {
+    const round = (story: 'blocked' | 'passed') => ({ ordinal: 1, state: 'completed' as const, startedAt: 1, finishedAt: 2, runs: [], reviewerIds: ['qa'],
+      reviewerOutcomes: [{ reviewerId: 'qa', outcome: 'completed' as const, tryIt: buildReviewTryItReportFixture({ story }) }] });
+    const nothingFound = { state: 'completed', counts: { total: 0, needsDecision: 0 } } as ReviewListItemV1;
+    expect(projectReviewGlance(round('blocked'), nothingFound)?.sentence).toBe('reviewWalkthrough.detail.glanceChecksBlocked(count=1)');
+    expect(projectReviewGlance(round('passed'), nothingFound)?.sentence).toBe('reviewWalkthrough.detail.glanceNoFindings');
+    // What a person has to decide still leads.
+    expect(projectReviewGlance(round('blocked'), { ...nothingFound, counts: { total: 1, needsDecision: 1 } } as ReviewListItemV1)?.sentence)
+      .toBe('reviewWalkthrough.detail.glanceToDecide(count=1)');
+  });
+
+  it('says testers, not reviewers, for the step and the round that try the app', () => {
+    const [reads, tries] = [reviewReviewerIdForSelectionV1(0, 0), reviewReviewerIdForSelectionV1(0, 1)];
+    const running = { ordinal: 1, state: 'running' as const, startedAt: 1, finishedAt: null, runs: [] };
+    const both = { ...running, reviewerIds: [reads, tries], tryItReviewerIds: [tries] };
+    expect(projectRound(both).groups.map(group => group.title)).toEqual([
+      'reviewWalkthrough.detail.stepReviewers(step=1,count=1)', 'reviewWalkthrough.detail.testers.step(step=2,count=1)']);
+    expect(projectReviewGlance(both, null, { reviewersDone: { done: 1, total: 2 } })?.sentence)
+      .toBe('reviewWalkthrough.detail.everyone.runningProgress(done=1,total=2)');
+
+    // A tester that couldn't start reported nothing; the round still knows what it was.
+    const failed = { ...running, state: 'failed' as const, finishedAt: 2, reviewerIds: [reads], tryItReviewerIds: [reads],
+      reviewerOutcomes: [{ reviewerId: reads, outcome: 'failed' as const }] };
+    expect(projectRound(failed).groups[0]).toMatchObject({ title: 'reviewWalkthrough.detail.testers.count(count=1)' });
+    expect(projectReviewRoundReviewers(failed, undefined)[0]?.name).toBe('reviewWalkthrough.detail.testers.place(count=1)');
+    expect(projectReviewGlance({ ...running, reviewerIds: [reads], tryItReviewerIds: [reads] }, null)?.sentence).toBe('reviewWalkthrough.detail.testers.running');
+
+    // A round from before the field knows a tester by what it reported.
+    const { tryItReviewerIds: _named, ...older } = failed;
+    expect(projectRound(older).groups[0]?.title).toBe('reviewWalkthrough.detail.reviewersCount(count=1)');
+    expect(projectRound({ ...older, state: 'completed', reviewerOutcomes: [{ reviewerId: reads, outcome: 'completed',
+      tryIt: buildReviewTryItReportFixture() }] }).groups[0]?.title).toBe('reviewWalkthrough.detail.testers.count(count=1)');
   });
 
   it('leads a running round\'s verdict with the live mark and how many reviewers are done (J5 N3)', () => {

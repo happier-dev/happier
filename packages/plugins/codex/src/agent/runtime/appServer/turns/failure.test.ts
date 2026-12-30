@@ -98,6 +98,25 @@ describe('createCodexAppServerTurnFailure', () => {
     expect(JSON.stringify(issue)).not.toContain('private-turn-token');
   });
 
+  it.each(['error', 'turn/completed'] as const)('retains the picture refusal from the native %s frame', method => {
+    const error = {
+      message: '{"error":{"type":"invalid_request_error","message":"This model does not support image inputs.","code":"image_unsupported"}}',
+      codexErrorInfo: 'other',
+      additionalDetails: null,
+      misalignment: null,
+    };
+    const value = method === 'error'
+      ? { error, willRetry: false }
+      : { turn: { status: 'failed', error } };
+
+    const failure = createCodexAppServerTurnFailure({ value });
+    expect(readCodexAppServerFailureCause(failure)).toMatchObject({
+      phase: 'turn',
+      failureReason: 'unclassified_provider_error',
+      providerErrorMessage: 'This model does not support image inputs.',
+    });
+  });
+
   it('retains a native HTTP throttle without publishing its response text', () => {
     const failure = createCodexAppServerTurnFailure({ value: { turn: { error: {
       message: 'exceeded retry limit, last status: 429 Too Many Requests; Bearer private-turn-token',
@@ -140,7 +159,7 @@ describe('createCodexAppServerTurnFailure', () => {
     expect(JSON.stringify(failure)).not.toContain('PRIVATE_');
   });
 
-  it('keeps native process stderr private while retaining the closed startup category', () => {
+  it('retains the cleaned first line of stdio startup stderr and the closed startup category', () => {
     const nativeError = Object.assign(new Error('PRIVATE_UNBOUNDED_MESSAGE'), {
       code: 'PLUGIN_EXEC_CLIENT_EXITED',
       stderrPreview: `CODEX_HOME does not exist; Bearer private-native-token; ${'x'.repeat(2_001)}`,
@@ -149,8 +168,10 @@ describe('createCodexAppServerTurnFailure', () => {
     expect(failure).toMatchObject({ code: 'agent_startup_transport_failed', details: { failureCause: {
       phase: 'client_start', code: 'agent_startup_transport_failed',
     } } });
-    expect(readCodexAppServerFailureCause(failure)).not.toHaveProperty('providerErrorMessage');
-    expect(JSON.stringify(failure)).not.toMatch(/PRIVATE_UNBOUNDED_MESSAGE|private-native-token|CODEX_HOME does not exist/);
+    const preview = readCodexAppServerFailureCause(failure).providerErrorMessage;
+    expect(preview).toContain('CODEX_HOME does not exist');
+    expect(preview).toContain('[REDACTED]');
+    expect(JSON.stringify(failure)).not.toMatch(/PRIVATE_UNBOUNDED_MESSAGE|private-native-token/);
     expect(readCodexAppServerFailureCause(new Error('PRIVATE_NATIVE_MESSAGE'))).not.toHaveProperty('providerErrorMessage');
   });
 
@@ -717,6 +738,33 @@ describe('createCodexAppServerTurnFailure', () => {
       quotaScope: 'provider',
       serviceId: 'openai-codex',
     });
+  });
+
+  it.each([
+    { codexErrorInfo: 'internalServerError', recoverable: false },
+    { codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 503 } }, recoverable: false },
+    { codexErrorInfo: 'serverOverloaded', recoverable: true },
+  ])('publishes the recovery decision for a Codex turn ending with $codexErrorInfo', ({ codexErrorInfo, recoverable }) => {
+    const failure = createCodexAppServerTurnFailure({
+      value: {
+        turn: {
+          status: 'failed',
+          error: {
+            message: 'We’re currently experiencing high demand, which may cause temporary errors.',
+            codexErrorInfo,
+            additionalDetails: null,
+          },
+        },
+      },
+    });
+
+    expect(readCodexAppServerFailureCause(failure)).toMatchObject({
+      phase: 'turn',
+      failureReason: 'capacity',
+    });
+    expect(failure).toHaveProperty('runtimeAuthClassification', recoverable
+      ? expect.objectContaining({ kind: 'capacity' })
+      : null);
   });
 
   it('marks provider high-demand failures as temporary recoverable failures', () => {

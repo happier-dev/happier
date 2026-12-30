@@ -120,9 +120,10 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
       } }) });
       if (!executed.ok || isDeferredApprovalResult(executed)) return settle(executed);
       if (!isCurrent()) return refuse('cancelled');
+      const deliveryOptions = { isCurrent, action: 'save' } as const;
       let fileDelivery;
       if (received.document) {
-        fileDelivery = await deliverUsageExportDocument(received.document, isCurrent);
+        fileDelivery = await deliverUsageExportDocument(received.document, deliveryOptions);
       } else {
         // Headless callers can supply the wire file envelope through their admitted child executor.
         const file = UsageFileResultSchema.parse(executed.result);
@@ -133,7 +134,7 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
           const receipt = ClipboardWriteResultSchema.safeParse(copied.result);
           return receipt.success ? settle({ ...copied, result: receipt.data }) : refuse('invalid_action_output');
         }
-        fileDelivery = await deliverUsageTextDocument({ content, fileName: file.fileName, mimeType: file.mediaType, isCurrent });
+        fileDelivery = await deliverUsageTextDocument({ content, fileName: file.fileName, mimeType: file.mediaType, ...deliveryOptions });
       }
       if (fileDelivery.kind === 'cancelled') return refuse('cancelled');
       if (fileDelivery.kind === 'delivered') return settle({ ok: true, result: fileDelivery });
@@ -241,13 +242,14 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
   const bests = React.useMemo((): UsageRecapHighlight[] => {
     const rows: UsageRecapHighlight[] = [];
     const metric = resolveUsageChartMetric(props.query.metric, 'tokens');
-    const best = projectUsageRecordFacts(props.slice, metric, Date.now())?.busiestDay;
+    const records = projectUsageRecordFacts(props.slice, metric, Date.now());
+    const best = records?.busiestDay;
     if (best) {
+      const reading = formatUsageChartMetric(metric, best.value, records.currency);
       rows.push({ id: 'bestDay', testID: `${props.testID}.bestDay`, label: t('usage.board.recap.bestDay'),
         value: usageChartDateLabels(shownQuery).day(best.date),
         // A quantity with its unit ("34 tokens"); every other measure's formatter already carries its unit (GO 344 RI D4).
-        detail: metric === 'tokens' ? t('usage.board.recap.tokensValue', { value: formatUsageChartMetric(metric, best.value) })
-          : formatUsageChartMetric(metric, best.value) });
+        detail: metric === 'tokens' ? t('usage.board.recap.tokensValue', { value: reading }) : reading });
     }
     let fastest: Readonly<{ ms: number; pullRequest: NonNullable<typeof props.slice.work>['outcomes'][number]['pullRequest'] }> | null = null;
     for (const outcome of props.slice.work?.outcomes ?? []) {

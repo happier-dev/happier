@@ -22,7 +22,7 @@ import { PluginUiDeviceStateRequestV1Schema, PluginUiDeviceStateResultV1Schema, 
 import { PluginUiSetPageNavigationRequestV1Schema, type PluginUiPageNavigationV1 } from '@happier-dev/protocol/plugins/ui/pageNavigation';
 import type { PluginUiHostApiWireEnvelopeV1 } from '@happier-dev/protocol/plugins/ui';
 import { DaemonPluginUiTargetedSurfaceMountsV1Schema, DaemonPluginUiTargetedSurfaceRendererAvailabilityV1Schema, readDaemonPluginUiTargetedSurfaceMountV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { OpenableContentReadRequestV1Schema, OpenableContentRefV1Schema } from '@happier-dev/protocol/plugins/openableContent';
+import { OpenableContentReadRequestV1Schema, OpenableContentRefV1Schema, OpenableContentSaveRequestV1Schema, OpenableContentStatRequestV1Schema } from '@happier-dev/protocol/plugins/openableContent';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { PluginSourceCustodyV1 } from '@happier-dev/protocol';
@@ -49,6 +49,8 @@ import type {
     OpenableContentReadResult,
     OpenableContentReadRequest,
     OpenableContentRef,
+    OpenableContentSaveRequest,
+    OpenableContentSaveResult,
     OpenableContentStatResult,
     ComposerDecorationResultV1,
     ComposerDecorationSetV1,
@@ -434,6 +436,7 @@ export type PluginUiTestkitExecuteActionInput = Readonly<{
 export type PluginUiTestkitReadResourceInput = Readonly<{
     resource: PluginUiResourceReference;
     input?: JsonValue;
+    fresh?: true;
     signal: AbortSignal;
 }>;
 
@@ -444,6 +447,11 @@ export type PluginUiTestkitStatOpenableContentInput = Readonly<{
 }>;
 
 /** One revision-bound, bounded request parsed by the canonical Protocol owner. */
+export type PluginUiTestkitSaveOpenableContentInput = Readonly<{
+    request: OpenableContentSaveRequest;
+    signal: AbortSignal;
+}>;
+
 export type PluginUiTestkitReadOpenableContentInput = Readonly<{
     request: OpenableContentReadRequest & Readonly<{ maxBytes: number }>;
     signal: AbortSignal;
@@ -575,6 +583,11 @@ export type PluginUiTestkitHostHandlers = Readonly<{
         signal: AbortSignal;
         publish(event: PluginUiActionControlEventV1): void;
     }>) => void | Disposable | PluginUiActionControlExecutionV1 | Promise<void | Disposable | PluginUiActionControlExecutionV1>;
+    watchOpenableContent?: (input: Readonly<{
+        ref: import('../ui/hostApi.js').OpenableContentRef;
+        publish(): void;
+        signal: AbortSignal;
+    }>) => void | Disposable | Promise<void | Disposable>;
     watchEntityDragDrop?: (input: Readonly<{ request: import('../entityDragDrop.js').PluginUiWatchEntityDragDropRequestV1; publish: (state: import('../entityDragDrop.js').PluginUiEntityDragDropStateV1) => void; signal: AbortSignal }>) => void | Disposable | Promise<void | Disposable>;
     watchPresence?: (input: Readonly<{ request: PluginUiWatchPresenceRequestV1; publish: (state: PluginUiPresenceSnapshotV1) => void; signal: AbortSignal }>) => void | Disposable | Promise<void | Disposable>;
     readEntityDragItem?: (input: Readonly<{ request: import('../ui/hostApi.js').PluginUiReadEntityDragItemRequestV1; signal: AbortSignal }>) => import('../entityDragDrop.js').EntityDragItemV1 | null | Promise<import('../entityDragDrop.js').EntityDragItemV1 | null>;
@@ -641,6 +654,9 @@ export type PluginUiTestkitHostHandlers = Readonly<{
     statOpenableContent?: (
         input: PluginUiTestkitStatOpenableContentInput,
     ) => OpenableContentStatResult | Promise<OpenableContentStatResult>;
+    saveOpenableContent?: (
+        input: PluginUiTestkitSaveOpenableContentInput,
+    ) => OpenableContentSaveResult | Promise<OpenableContentSaveResult>;
     readOpenableContent?: (
         input: PluginUiTestkitReadOpenableContentInput,
     ) => OpenableContentReadResult | Promise<OpenableContentReadResult>;
@@ -730,12 +746,12 @@ export type PluginUiTestkitHostHandlers = Readonly<{
     openExternalLink?: (input: Readonly<{ url: string; signal: AbortSignal }>) => void | Promise<void>;
 }>;
 
-type PluginUiTestkitHostMethodPolicy = 'fixture' | keyof PluginUiTestkitHostHandlers;
+type PluginUiTestkitHostMethodPolicy = 'fixture' | 'unavailable' | keyof PluginUiTestkitHostHandlers;
 
 /**
  * The fixture's one explicit policy for every canonical Host API method.
- * `fixture` methods have no supplied boundary handler; all other methods are
- * advertised only when their named host-boundary handler is installed.
+ * `fixture` methods are intrinsic to the installed surface fixture. `unavailable`
+ * methods belong to a different host context. The rest depend on their boundary handler.
  */
 const hostMethodPolicies = {
     context: 'fixture',
@@ -751,6 +767,9 @@ const hostMethodPolicies = {
     readResource: 'readResource',
     statOpenableContent: 'statOpenableContent',
     readOpenableContent: 'readOpenableContent',
+    saveOpenableContent: 'saveOpenableContent',
+    attachOpenableContentToSession: 'unavailable',
+    watchOpenableContent: 'watchOpenableContent',
     watchResource: 'watchResource',
     openSurface: 'openSurface',
     openResource: 'openResource',
@@ -759,6 +778,8 @@ const hostMethodPolicies = {
     openDeployment: 'openDeployment',
     replacePageLocation: 'replacePageLocation',
     setUnsavedChanges: 'setUnsavedChanges',
+    setHead: 'unavailable',
+    onHeadPress: 'unavailable',
     deviceState: 'deviceState',
     pickWorkspaceFile: 'pickWorkspaceFile',
     setPageNavigation: 'setPageNavigation',
@@ -803,6 +824,7 @@ const hostMethodPolicies = {
     updateEntityDragDrop: 'updateEntityDragDrop',
     watchEntityDragDrop: 'watchEntityDragDrop',
     widgetArea: 'widgetArea',
+    proposeAnswer: 'unavailable',
 } as const satisfies Readonly<Record<(typeof PLUGIN_UI_HOST_METHODS_V1)[number], PluginUiTestkitHostMethodPolicy>>;
 
 function isHostMethodAvailable(
@@ -810,7 +832,7 @@ function isHostMethodAvailable(
     handlers: PluginUiTestkitHostHandlers,
 ): boolean {
     const policy = hostMethodPolicies[method];
-    return policy === 'fixture' || handlers[policy] !== undefined;
+    return policy === 'fixture' || (policy !== 'unavailable' && handlers[policy] !== undefined);
 }
 
 /**
@@ -897,7 +919,7 @@ export interface PluginUiTestkit {
 type ActiveRequest = Readonly<{ controller: AbortController }>;
 type ResourceSubscription = Readonly<{ resource: PluginUiResourceWatchReference; controller: AbortController }>;
 type ComposerHostResource = Readonly<{
-    method: 'watchComposer' | 'acquireComposerInputLock' | 'watchEntityDragDrop' | 'watchPresence' | 'watchCurrentUiAction' | 'actionControl';
+    method: 'watchComposer' | 'acquireComposerInputLock' | 'watchEntityDragDrop' | 'watchPresence' | 'watchCurrentUiAction' | 'actionControl' | 'watchOpenableContent';
     ref?: ComposerRefV1;
     controller: AbortController;
     release?: Disposable;
@@ -1592,9 +1614,11 @@ async function createPluginUiTestkitInternal<TSurface>(
             case 'readResource': {
                 if (!handlers.readResource) throw fixtureError('unsupported_method', 'readResource is not installed.');
                 const payload = requireRecord(message.payload, 'readResource payload');
+                if (payload.fresh !== undefined && payload.fresh !== true) throw fixtureError('invalid_payload', 'readResource freshness is invalid.');
                 return encodeResource(await handlers.readResource({
                     resource: readResourceReference(payload.resource, 'resource'),
                     ...(payload.input === undefined ? {} : { input: payload.input }),
+                    ...(payload.fresh ? { fresh: payload.fresh } : {}),
                     signal,
                 }));
             }
@@ -1606,6 +1630,14 @@ async function createPluginUiTestkitInternal<TSurface>(
                 const ref = OpenableContentRefV1Schema.safeParse(payload.ref);
                 if (!ref.success) throw fixtureError('invalid_payload', 'statOpenableContent reference is invalid.');
                 return await handlers.statOpenableContent({ ref: ref.data, signal });
+            }
+            case 'saveOpenableContent': {
+                if (!handlers.saveOpenableContent) {
+                    throw fixtureError('unsupported_method', 'saveOpenableContent is not installed.');
+                }
+                const request = OpenableContentSaveRequestV1Schema.safeParse(message.payload);
+                if (!request.success) throw fixtureError('invalid_payload', 'saveOpenableContent request is invalid.');
+                return await handlers.saveOpenableContent({ request: request.data, signal });
             }
             case 'readOpenableContent': {
                 if (!handlers.readOpenableContent) {
@@ -1944,10 +1976,18 @@ async function createPluginUiTestkitInternal<TSurface>(
                 if (!request.success) throw fixtureError('invalid_payload', 'updateEntityDragDrop payload is invalid.');
                 return PluginUiUpdateEntityDragDropResultV1Schema.parse(await handlers.updateEntityDragDrop({ request: request.data, signal }));
             }
+            case 'setHead':
+            case 'onHeadPress':
+                throw fixtureError('unsupported_method', 'File head is unavailable on this fixture.');
+            case 'attachOpenableContentToSession':
+                throw fixtureError('unsupported_method', 'attachOpenableContentToSession is not installed.');
+            case 'proposeAnswer':
+                throw fixtureError('unsupported_method', 'proposeAnswer is unavailable on installed surfaces.');
             case 'watchContext':
             case 'watchCurrentUiAction':
             case 'watchPresence':
             case 'watchEntityDragDrop':
+            case 'watchOpenableContent':
             case 'watchResource':
             case 'watchComposer':
             case 'acquireComposerInputLock':
@@ -1995,6 +2035,29 @@ async function createPluginUiTestkitInternal<TSurface>(
                     const resource: ComposerHostResource = { ...provisional, ...(release ? { release } : {}) };
                     if (controller.signal.aborted || !active) {
                         if (composerHostResources.get(message.subscriptionId)?.controller === controller) composerHostResources.delete(message.subscriptionId);
+                        await retireComposerHostResource(resource, 'aborted');
+                        return;
+                    }
+                    composerHostResources.set(message.subscriptionId, resource);
+                    break;
+                }
+                case 'watchOpenableContent': {
+                    if (!handlers.watchOpenableContent) {
+                        throw fixtureError('unsupported_method', 'watchOpenableContent is not installed.');
+                    }
+                    const payload = OpenableContentStatRequestV1Schema.safeParse(message.payload);
+                    if (!payload.success) throw fixtureError('invalid_payload', 'watchOpenableContent payload is invalid.');
+                    const release = readComposerHostResourceRelease(await handlers.watchOpenableContent({
+                        ref: payload.data.ref,
+                        signal: controller.signal,
+                        publish() {
+                            if (!controller.signal.aborted && active) {
+                                emit({ wireVersion: 1, kind: 'subscription', identity, subscriptionId: message.subscriptionId, event: 'invalidated' });
+                            }
+                        },
+                    }));
+                    const resource: ComposerHostResource = { method: 'watchOpenableContent', controller, ...(release ? { release } : {}) };
+                    if (controller.signal.aborted || !active) {
                         await retireComposerHostResource(resource, 'aborted');
                         return;
                     }
@@ -2148,6 +2211,8 @@ async function createPluginUiTestkitInternal<TSurface>(
                     composerHostResources.set(message.subscriptionId, Object.freeze(resource));
                     break;
                 }
+                case 'onHeadPress':
+                    throw fixtureError('unsupported_method', 'File head is unavailable on this fixture.');
                 default:
                     return unreachableSurfaceHostMethod(message.method);
             }

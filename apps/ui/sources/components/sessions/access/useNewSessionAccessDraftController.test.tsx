@@ -21,8 +21,9 @@ import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { resolveTeamSignInDestination } from '@/components/teams/entry/teamSignInHome';
+import { completeTeamSignInBrowserReturn, readTeamSignInContinuationOrigin } from '@/components/teams/entry/teamSignInPath';
+import { getTempData } from '@/utils/sessions/tempDataStore';
 
-const shareCandidateAvailability = vi.hoisted(() => ({ value: false }));
 const routerPush = vi.hoisted(() => vi.fn());
 const routeParams = vi.hoisted(() => ({ current: {} as Record<string, string> }));
 
@@ -38,7 +39,6 @@ afterEach(() => {
     resetTeamsDirectoryEngineForTests();
     resetTeamsSnapshotsForTests();
     creationDecisionNetworkMode.enabled = false;
-    shareCandidateAvailability.value = false;
     resetRuntimeFetch();
     routerPush.mockClear();
     routeParams.current = {};
@@ -78,17 +78,11 @@ vi.mock('@/sync/domains/scope/useServerCredentialAccountScopes', () => ({
     useServerCredentialAccountScopeResolution: (serverId: string | null) => serverId
         ? { kind: 'bound', scope: { serverId, accountId: 'creator' } }
         : { kind: 'unbound' },
+    useServerCredentialAccountScopeBinding: () => ({ binding: null, resolution: { kind: 'resolving' } }),
 }));
 vi.mock('@/hooks/session/useSessionCollaborationAvailability', () => ({
     useSessionCollaborationAvailability: () => 'available',
 }));
-vi.mock('./sessionShareCandidateAvailability', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('./sessionShareCandidateAvailability')>();
-    return {
-        ...actual,
-        useHasSessionShareCandidates: () => shareCandidateAvailability.value,
-    };
-});
 // This suite exercises the real draft/currentness and editor-controller
 // owners. Keep their presentation leaf inert so unrelated Markdown/plugin
 // renderer graphs are not part of this owner-level test.
@@ -130,6 +124,7 @@ function Probe(props: Readonly<{
     const controller = useNewSessionAccessDraftController({
         scope: props.scope ?? scope, draftId, draftScope: props.scope ?? scope, access, primaryTeamId, availability: props.availability,
         homeReconciled: props.homeReconciled === true,
+        enteredContextTeamId: React.useRef(props.initialPrimaryTeamId ?? null),
         demanded: props.demanded !== false,
         onChange: setAccess, onPrimaryTeamIdChange: setPrimaryTeamId,
     });
@@ -185,6 +180,15 @@ describe('useNewSessionAccessDraftController', () => {
             { kind: 'account', accountId: 'off-page-alice', username: 'wrong-home', firstName: 'Wrong', lastName: 'Home', avatarUrl: null },
         ] }))); });
         expect(latest.model.grants.map((row) => row.principal.displayName)).toEqual(['Alice Second', 'Bob Second']);
+    });
+
+    it('leaves the typed search to the sheet when a person is added', async () => {
+        let latest: Controller | null = null;
+        await renderScreen(<Probe initial={{ grants: [] }} availability="available" onReady={(controller) => { latest = controller; }} />);
+        await act(async () => { latest!.actions.setQuery('alice'); });
+        await act(async () => { latest!.actions.addPrincipal({ kind: 'account', accountId: 'off-page-alice' }); });
+        expect(latest!.model.grants).toHaveLength(1);
+        expect(latest!.query.read()).toBe('alice');
     });
 
     it('keeps restored selected Accounts distinguishable without a directory search', async () => {
@@ -443,6 +447,28 @@ describe('useNewSessionAccessDraftController', () => {
         expect(latest!.placementPending).toBe(true);
     });
 
+    it.each([
+        ['team-default', 'team-private'], ['team-private', 'team-default'],
+    ])('gives the newly chosen Team only what its own policy says (%s, then %s)', async (first, second) => {
+        let latest: Controller | null = null;
+        let draft: SessionInitialAccessDraftV1 | null = null;
+        let primaryTeamId: string | null = null;
+        await renderScreen(<Probe initial={null} availability="available" onReady={(controller, access, teamId) => {
+            latest = controller;
+            draft = access;
+            primaryTeamId = teamId;
+        }} />);
+        for (const teamId of [first, second]) {
+            await act(async () => { latest!.actions.setContext(teamId); });
+            if (latest!.model.context?.confirmation) await act(async () => { latest!.actions.confirmContext(); });
+            expect(primaryTeamId).toBe(teamId);
+        }
+        // Only the Team whose Sessions start shared has a row. Nobody chose one for the private Team.
+        expect(draft).toEqual({ grants: [{
+            subject: { kind: 'team', teamId: 'team-default' }, accessLevel: 'edit', canApprovePermissions: false,
+        }] });
+    });
+
     it('labels the absence of a primary Team without implying retained recipients are removed', async () => {
         const initial: SessionInitialAccessDraftV1 = { grants: [{
             subject: { kind: 'account', accountId: 'account-recipient' },
@@ -514,6 +540,7 @@ function AccessDraftProbe(props: Readonly<{
     sourcePrimaryTeamId: string | null;
     sourceAccessConflict?: boolean;
     sourcePrimaryTeamConflict?: boolean;
+    projectTeamId?: string;
     /** Mounts the composer popover exactly as the chip host does when it opens. */
     popoverOpen?: boolean;
     onReady: (state: NewSessionAccessDraftState) => void;
@@ -527,6 +554,7 @@ function AccessDraftProbe(props: Readonly<{
         sourceRevision: props.sourceRevision,
         sourceAccessConflict: props.sourceAccessConflict ?? false,
         sourcePrimaryTeamConflict: props.sourcePrimaryTeamConflict ?? false,
+        projectTeamId: React.useRef(props.projectTeamId ?? null),
     });
     props.onReady(state);
     const popoverContent = props.popoverOpen ? state.chip?.popoverContent : null;
@@ -560,25 +588,41 @@ describe('useNewSessionAccessDraft repository currentness', () => {
         subject: { kind: 'account', accountId: 'bob' }, accessLevel: 'edit', canApprovePermissions: false,
     }] };
 
-    it('only exposes Private sharing when the Account has a candidate, while retaining authored recovery', async () => {
-        let latest: NewSessionAccessDraftState | null = null;
-        const screen = await renderScreen(<AccessDraftProbe serverId="home-one" sourceRevision={1}
-            sourceAccess={null} sourcePrimaryTeamId={null} onReady={(state) => { latest = state; }} />);
+    it('finds an eligible person on the selected Home without the social feed or Teams', async () => {
+        const first = await upsertServerProfile({ name: 'First Home', serverUrl: 'https://candidate-first.example.test' });
+        const second = await upsertServerProfile({ name: 'Second Home', serverUrl: 'https://candidate-second.example.test' });
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({
+            token: `e30.${Buffer.from(JSON.stringify({ sub: 'creator' })).toString('base64url')}.signature`,
+        });
+        const searches: string[] = [];
+        setRuntimeFetch(async (url) => {
+            const request = new URL(String(url));
+            if (request.pathname === '/v1/auth/ping') return Response.json({});
+            if (request.pathname === '/v1/user/search') {
+                searches.push(request.href);
+                const users = request.origin === second.serverUrl && request.searchParams.get('purpose') === 'collaboration'
+                    ? [{ id: 'alice', firstName: 'Alice', lastName: null, username: 'alice', avatar: null, bio: null, status: 'friend', publicKey: null }]
+                    : [];
+                return Response.json({ users, nextCursor: null });
+            }
+            return Response.json({}, { status: 404 });
+        });
+        let latest!: NewSessionAccessDraftState;
+        const probe = (serverId: string, open = false) => <AccessDraftProbe serverId={serverId} sourceRevision={1}
+            sourceAccess={null} sourcePrimaryTeamId={null} popoverOpen={open} onReady={(state) => { latest = state; }} />;
+        const screen = await renderScreen(probe(first.id));
+        await screen.update(probe(second.id));
 
-        expect(latest!.chip).toBeNull();
+        expect(latest.chip).not.toBeNull();
+        expect(latest.chip?.pending).toBe(false);
+        expect(searches).toEqual([]);
 
-        shareCandidateAvailability.value = true;
-        await screen.update(<AccessDraftProbe serverId="home-one" sourceRevision={1}
-            sourceAccess={null} sourcePrimaryTeamId={null} onReady={(state) => { latest = state; }} />);
-        expect(latest!.chip).not.toBeNull();
-
-        expect(latest!.chip?.pending).toBe(false);
-
-        shareCandidateAvailability.value = false;
-        await screen.update(<AccessDraftProbe serverId="home-one" sourceRevision={2}
-            sourceAccess={alice} sourcePrimaryTeamId={null} onReady={(state) => { latest = state; }} />);
-        expect(latest!.chip).not.toBeNull();
-        expect(latest!.chip?.pending).toBe(true);
+        await screen.update(probe(second.id, true));
+        const people = accessDraftEditor(latest).model.directory.sections.find((section) => section.kind === 'account');
+        let candidates: readonly SessionAccessCandidateRowModel[] = [];
+        await act(async () => { candidates = await people!.resolveCandidates!('alice', new AbortController().signal); });
+        expect(candidates.map((candidate) => candidate.principal.ref)).toEqual([{ kind: 'account', accountId: 'alice' }]);
+        expect(searches).toEqual([`${second.serverUrl}/v1/user/search?query=alice&purpose=collaboration`]);
     });
 
     it('adopts a newer synchronized access/team choice and exposes that same snapshot to the editor', async () => {
@@ -590,6 +634,99 @@ describe('useNewSessionAccessDraft repository currentness', () => {
             sourceAccess={bob} sourcePrimaryTeamId="team-synced" onReady={(state) => { latest = state; }} />);
 
         expect(latest).toMatchObject({ access: bob, primaryTeamId: 'team-synced' });
+    });
+
+    const defaultTeamGrant = (accessLevel: 'view' | 'edit'): SessionInitialAccessDraftV1 => ({ grants: [{
+        subject: { kind: 'team', teamId: 'team-default' }, accessLevel, canApprovePermissions: false,
+    }] });
+    const groupGrant: SessionInitialAccessDraftV1 = { grants: [{
+        subject: { kind: 'group', teamId: 'team-default', groupId: 'group-one' }, accessLevel: 'view', canApprovePermissions: false,
+    }] };
+    it.each([
+        ['keeps a row removed on another device removed', undefined, null, null],
+        ['offers the row for the Team of the Project chosen here', 'team-default', null, defaultTeamGrant('edit')],
+        ['keeps the View chosen by hand for the Team of that Project', 'team-default', defaultTeamGrant('view'), defaultTeamGrant('view')],
+        ['keeps a Group of that Team the only one shared with', 'team-default', groupGrant, groupGrant],
+    ])('%s when the stored draft arrives after opening', async (_name, projectTeamId, sourceAccess, expected) => {
+        let latest: NewSessionAccessDraftState | null = null;
+        const onReady = (state: NewSessionAccessDraftState) => { latest = state; };
+        const screen = await renderScreen(<AccessDraftProbe serverId="home-one" sourceRevision={1} projectTeamId={projectTeamId}
+            sourceAccess={null} sourcePrimaryTeamId={null} onReady={onReady} />);
+
+        await screen.update(<AccessDraftProbe serverId="home-one" sourceRevision={2} projectTeamId={projectTeamId}
+            sourceAccess={sourceAccess} sourcePrimaryTeamId="team-default" onReady={onReady} />);
+        // The Team's policy has been read.
+        await vi.waitFor(() => {
+            const option = accessDraftEditor(latest!).model.context?.options.find(({ teamId }) => teamId === 'team-default');
+            expect(option).toBeDefined();
+            expect(option?.blockedReason).toBeUndefined();
+        });
+
+        expect(latest).toMatchObject({ access: expected, primaryTeamId: 'team-default' });
+    });
+
+    it('makes the first shared Team primary, and keeps a cleared primary Team cleared beside its row', async () => {
+        const team = { kind: 'team' as const, teamId: 'team-default' };
+        let latest: NewSessionAccessDraftState | null = null;
+        const onReady = (state: NewSessionAccessDraftState) => { latest = state; };
+        const screen = await renderScreen(<AccessDraftProbe serverId="home-one" sourceRevision={1}
+            sourceAccess={alice} sourcePrimaryTeamId={null} onReady={onReady} />);
+        await act(async () => { accessDraftActions(latest!).addPrincipal(team); });
+        await vi.waitFor(() => {
+            const context = accessDraftEditor(latest!).model.context;
+            expect(context?.primaryTeamId).toBe(team.teamId);
+            expect(context?.options.find(({ teamId }) => teamId === null)?.blockedReason).toBeUndefined();
+            expect(context?.options.find(({ teamId }) => teamId === team.teamId)?.blockedReason).toBeUndefined();
+        });
+        // Sharing keeps the View it was added with.
+        expect(latest!.access?.grants.at(-1)).toEqual({ subject: team, accessLevel: 'view', canApprovePermissions: false });
+
+        await act(async () => { accessDraftActions(latest!).setContext(null); });
+        if (accessDraftEditor(latest!).model.context?.confirmation) await act(async () => { accessDraftActions(latest!).confirmContext(); });
+        expect(latest!.primaryTeamId).toBeNull();
+        await act(async () => { accessDraftActions(latest!).setAccessLevel(team, 'edit'); });
+        expect(latest).toMatchObject({ primaryTeamId: null, access: { grants: [{}, { subject: team, accessLevel: 'edit' }] } });
+        await screen.unmount();
+    });
+
+    const team = (teamId: string) => ({ kind: 'team' as const, teamId });
+    it.each([
+        ['goes with its row', ['+team-default', '-team-default'], null],
+        ['changes from one Team to the other', ['+team-default', '-team-default', '+team-other'], 'team-other'],
+        ['goes over to the Team that is left', ['+team-default', '+team-other', '-team-default'], 'team-other'],
+        ['stays with the first Team while its row stays', ['+team-default', '+team-other', '-team-other'], 'team-default'],
+    ])('a primary Team that sharing wrote %s', async (_name, steps, expected) => {
+        let latest: NewSessionAccessDraftState | null = null;
+        await renderScreen(<AccessDraftProbe serverId="home-one" sourceRevision={1}
+            sourceAccess={null} sourcePrimaryTeamId={null} onReady={state => { latest = state; }} />);
+        for (const step of steps) await act(async () => {
+            const { addPrincipal, requestRemove } = accessDraftActions(latest!);
+            (step.startsWith('+') ? addPrincipal : requestRemove)(team(step.slice(1)));
+        });
+        expect(latest!.primaryTeamId).toBe(expected);
+        expect(latest!.access?.grants.map(({ subject }) => subject) ?? []).toEqual(expected ? [team(expected)] : []);
+    });
+
+    it.each(['by hand', 'with one of its shared accounts'])('keeps a primary Team chosen %s when its row is removed', async (way) => {
+        let latest: NewSessionAccessDraftState | null = null;
+        await renderScreen(<AccessDraftProbe serverId="home-one" sourceRevision={1}
+            sourceAccess={null} sourcePrimaryTeamId={null} onReady={state => { latest = state; }} />);
+        await act(async () => {
+            if (way === 'by hand') accessDraftActions(latest!).setContext('team-default');
+            else latest!.applyTeamCredentialPolicy('team-default', true);
+        });
+        if (accessDraftEditor(latest!).model.context?.confirmation) await act(async () => { accessDraftActions(latest!).confirmContext(); });
+        await vi.waitFor(() => expect(latest!.access?.grants).toHaveLength(1));
+        await act(async () => { accessDraftActions(latest!).requestRemove(team('team-default')); });
+        expect(latest).toMatchObject({ access: null, primaryTeamId: 'team-default' });
+    });
+
+    it('leaves the primary Team to the Project when another Team is shared with', async () => {
+        let latest: NewSessionAccessDraftState | null = null;
+        await renderScreen(<AccessDraftProbe serverId="home-one" sourceRevision={1} projectTeamId="team-project"
+            sourceAccess={alice} sourcePrimaryTeamId={null} onReady={state => { latest = state; }} />);
+        await act(async () => { accessDraftActions(latest!).addPrincipal({ kind: 'team', teamId: 'team-default' }); });
+        expect(latest!.primaryTeamId).toBeNull();
     });
 
     it('does not overwrite a newer device edit when an unrelated repository revision arrives', async () => {
@@ -854,7 +991,6 @@ describe('useNewSessionAccessDraft repository currentness', () => {
 
     it('reaches the Home directory only once an editor presentation is open', async () => {
         runTeamActionMock.mockClear();
-        shareCandidateAvailability.value = true;
         let latest: NewSessionAccessDraftState | null = null;
         const probe = (popoverOpen: boolean) => (
             <AccessDraftProbe serverId="home-one" sourceRevision={1} sourceAccess={null}
@@ -864,8 +1000,7 @@ describe('useNewSessionAccessDraft repository currentness', () => {
         const screen = await renderScreen(probe(false));
         await act(async () => {});
 
-        // The collapsed chip consumes only the candidate summary fact. It must
-        // not spend a detailed access-directory page on a picker nobody opened.
+        // The collapsed chip must not load a directory page for an unopened picker.
         expect(latest!.chip).not.toBeNull();
         expect(runTeamActionMock).not.toHaveBeenCalled();
 
@@ -995,8 +1130,19 @@ describe('useNewSessionAccessDraft repository currentness', () => {
         }
         const url = new URL(String(routerPush.mock.lastCall?.[0]), 'https://app.test');
         expect(url.pathname).toBe('/teams/team-willow/sign-in');
+        let returnTo = url.searchParams.get('returnTo');
+        if (choice === 'attempted') {
+            const origin = readTeamSignInContinuationOrigin('team-willow', url.pathname + url.search);
+            expect(origin.draftIntent?.teamId).toBe('team-willow');
+            const originalIntentId = new URL(returnTo!, 'https://app.test').searchParams.get('teamSignInIntentId')!;
+            expect(getTempData(originalIntentId)).toEqual(origin.draftIntent);
+            const browserReturnPath = completeTeamSignInBrowserReturn({
+                ...origin, teamId: 'team-willow', homeServerIdentityId: profile.id,
+            }, { postAuthInvitation: false, transferDraftIntent: true });
+            returnTo = new URL(browserReturnPath, 'https://app.test').searchParams.get('returnTo');
+        }
         const destination = new URL(resolveTeamSignInDestination({ teamId: 'team-willow', serverId: profile.id,
-            returnTo: url.searchParams.get('returnTo') }), 'https://app.test');
+            returnTo }), 'https://app.test');
         expect(destination.pathname).toBe('/new');
         expect(destination.searchParams.get('draftId')).toBe(draftId);
         expect(destination.searchParams.get('draftServerId')).toBe(profile.id);
@@ -1087,6 +1233,47 @@ describe('useNewSessionAccessDraft repository currentness', () => {
         if (choice === 'selected') {
             await act(async () => latest!.actions.setContext(null));
             expect(latest!.model.context?.primaryTeamId).toBeNull();
+        }
+    });
+
+    it.each(['Private', 'Retry'] as const)('handles a failed Team choice when the person chooses %s', async (choice) => {
+        const profile = await upsertServerProfile({ name: 'Team choice Home', serverUrl: 'https://team-choice.example.test' });
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({
+            token: `e30.${Buffer.from(JSON.stringify({ sub: 'creator' })).toString('base64url')}.signature`,
+        });
+        creationDecisionNetworkMode.enabled = true;
+        let teamReads = 0;
+        setRuntimeFetch(async (url, init) => {
+            const { pathname } = new URL(String(url));
+            if (pathname === '/v1/auth/ping') return new Response('{}');
+            if (pathname !== '/v1/session-access/principals/resolve') return new Response('{}', { status: 404 });
+            const { creationTeamId } = JSON.parse(String(init?.body ?? '{}')) as { creationTeamId?: string };
+            if (!creationTeamId) return new Response(JSON.stringify({ v: 1, principals: [] }));
+            if (creationTeamId === 'team-b' && ++teamReads === 1) return new Response('{}', { status: 503 });
+            return new Response(JSON.stringify({ v: 1, principals: [], creationDecision: {
+                v: 1, teamId: creationTeamId, teamName: creationTeamId, requiredByPolicy: false,
+                defaultGrant: creationTeamId === 'team-b' ? { accessLevel: 'edit', canApprovePermissions: false } : null,
+                externalSharingPolicy: 'allowed',
+            } }));
+        });
+        let latest: Controller | null = null;
+        await renderScreen(<Probe initial={null} initialPrimaryTeamId="team-a" availability="available"
+            scope={{ serverId: profile.id, accountId: 'creator' }} onReady={(controller) => { latest = controller; }} />);
+        await vi.waitFor(() => expect(latest?.model.context?.options.some((option) => option.teamId === 'team-a')).toBe(true));
+        await act(async () => { latest!.actions.setContext('team-b'); });
+        await vi.waitFor(() => expect(latest?.model.context?.unavailableReason?.action?.label).toBe(t('common.retry')));
+
+        if (choice === 'Private') {
+            await act(async () => { latest!.actions.setContext(null); });
+            expect(latest!.model.context?.primaryTeamId).toBeNull();
+            expect(latest!.model.context?.confirmation).toBeUndefined();
+            expect(latest!.model.grants).toEqual([]);
+            expect(teamReads).toBe(1);
+        } else {
+            await act(async () => { latest!.model.context?.unavailableReason?.action?.onPress(); });
+            expect(teamReads).toBe(2);
+            await vi.waitFor(() => expect(latest!.model.context?.primaryTeamId).toBe('team-b'));
+            expect(latest!.model.grants[0]?.level.value).toBe('edit');
         }
     });
 

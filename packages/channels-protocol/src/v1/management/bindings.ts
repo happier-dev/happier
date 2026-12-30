@@ -1,5 +1,5 @@
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
-import { AutomationIdV1Schema } from '@happier-dev/plugin-sdk/automations';
+import { AutomationConversationTargetNotVerifiedV1Schema, AutomationIdV1Schema } from '@happier-dev/plugin-sdk/automations';
 
 import {
     ApprovalProfileIdV1ProtocolSchema,
@@ -33,6 +33,7 @@ import {
     ConversationResolvedPrincipalCandidatesV1ProtocolSchema,
 } from '../provider/resolution.js';
 import {
+    ConversationAllowedPrincipalIdsV1ProtocolSchema,
     ConversationBindingTargetV1ProtocolSchema,
     ConversationBindingV1ProtocolSchema,
     ConversationInboundDebounceMsV1ProtocolSchema,
@@ -363,6 +364,7 @@ export const ConversationBindingReadResultV1JsonSchema: PluginJsonSchema =
 const conversationBindingUpdateFieldsV1 = {
     bindingId: ConversationBindingIdV1ProtocolSchema,
     expectedRevision: collectionRowRevision,
+    revokedPrincipalIds: ConversationAllowedPrincipalIdsV1ProtocolSchema.optional(),
     target: mutableBindingPolicyFieldsV1.target.optional(),
     defaultApprovalProfileId: mutableBindingPolicyFieldsV1.defaultApprovalProfileId.optional(),
     inputMode: mutableBindingPolicyFieldsV1.inputMode.optional(),
@@ -404,14 +406,7 @@ const conversationBindingUpdateResultFieldsV1 = {
 const conversationBindingUpdateResultV1 = defineProtocolObject(conversationBindingUpdateResultFieldsV1, { policy: 'closed' });
 
 /** @internal Relative-only input for composed Channels management schemas. */
-export const ConversationAutomationTargetNotVerifiedResultV1ProtocolSchema = defineProtocolObject({
-    kind: defineProtocolLiteral('notVerified'),
-    reason: defineProtocolUnion([
-        defineProtocolLiteral('notFound'),
-        defineProtocolLiteral('resultDeliveryUnsupported'),
-        defineProtocolLiteral('scopedTriggerIdentityMismatch'),
-    ]),
-}, { policy: 'closed' });
+export const ConversationAutomationTargetNotVerifiedResultV1ProtocolSchema = AutomationConversationTargetNotVerifiedV1Schema;
 
 export const ConversationBindingSetEnabledInputV1Schema = defineProtocolObject({
     bindingId: ConversationBindingIdV1ProtocolSchema,

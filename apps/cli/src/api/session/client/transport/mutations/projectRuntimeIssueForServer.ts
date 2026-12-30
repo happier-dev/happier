@@ -5,23 +5,25 @@ import {
     formatCloudMessageRefusalPreview,
     readProviderConnectionLostPreview,
     readSessionStartupFailurePreview,
+    projectTeamCredentialRuntimeIssueForSharedSessionV1,
     type SessionRuntimeIssueV1,
 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readSessionModelTransitionFailureStatus } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { INPUT_STOPPED_BEFORE_READ } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { createProviderErrorV1, ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
+import { PROVIDER_REQUEST_REFUSED_PREVIEW, readProviderRuntimeRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { classifyProviderLimitEvidence } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import { projectNativeStartupFailureCauseMessage, projectNativeTurnFailureReason } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
 import {
     INPUT_REFUSED_PREVIEW,
     INPUT_STOPPED_PREVIEW,
-    PROVIDER_REQUEST_REFUSED_PREVIEW,
     presentRefusedInput,
     SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE,
     presentNativeSessionSignInPreview,
     presentSessionTeamCredentialRefusalPreview,
     presentSessionRuntimeIssueSourcePreview,
+    readSessionSpendLimitPreview,
     SESSION_TEAM_ACCOUNT_NOT_RESTORED_PREVIEW,
 } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
 import { presentProviderCliRefusal } from '@/providers/lifecycle/presentProviderCliRefusal';
@@ -40,7 +42,11 @@ export function readNativeFailureReason(
 ): Readonly<{ reason: string; line: string }> | undefined {
     const startup = projectNativeStartupFailureCauseMessage(issue.failureCause);
     if (startup) return { reason: startup, line: startup };
-    const isRefusal = published.inputRejected === true || published.sanitizedPreview === PROVIDER_REQUEST_REFUSED_PREVIEW;
+    const spendLimit = readSessionSpendLimitPreview(issue.source, issue.failureCause);
+    if (spendLimit) return { reason: spendLimit, line: spendLimit };
+    const isRefusal = published.inputRejected === true || published.sanitizedPreview === PROVIDER_REQUEST_REFUSED_PREVIEW
+        // A bare status names no cause either.
+        || readProviderRuntimeRefusalV1(published)?.kind === 'httpStatus';
     const unexplained = isRefusal || (REASON_SOURCES.has(issue.source)
             && published.sanitizedPreview === SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE[published.source]);
     const reason = unexplained ? projectNativeTurnFailureReason(issue.failureCause) : undefined;
@@ -51,7 +57,8 @@ export function readNativeFailureReason(
 }
 
 /** Publish recovery facts and host-authored guidance without forwarding native diagnostics. */
-export function projectRuntimeIssueForServer({ inputRejected: refused, ...issue }: SessionRuntimeIssueV1): SessionRuntimeIssueV1 {
+export function projectRuntimeIssueForServer(runtimeIssue: SessionRuntimeIssueV1): SessionRuntimeIssueV1 {
+    const { inputRejected: refused, ...issue } = projectTeamCredentialRuntimeIssueForSharedSessionV1(runtimeIssue);
     // A known start reason explains a refused message; only its own reader sees that text.
     const inputRejected = projectNativeStartupFailureCauseMessage(issue.failureCause) ? undefined : refused;
     const providerCode = ProviderErrorCodeV1Schema.safeParse(issue.code);
@@ -62,8 +69,10 @@ export function projectRuntimeIssueForServer({ inputRejected: refused, ...issue 
     const unscopedTeamReason = issue.failureCause?.code;
     const teamReason = issue.teamCredential?.reasonCode
         ?? (source === 'team_credential'
-            && (unscopedTeamReason === 'team_credential_usage_limit' || unscopedTeamReason === 'share_again_required')
-            ? unscopedTeamReason : undefined);
+            && (unscopedTeamReason === 'team_credential_usage_limit' || unscopedTeamReason === 'share_again_required'
+                || unscopedTeamReason === 'resource_changed')
+            ? unscopedTeamReason
+            : source === 'team_credential' && issue.code === 'resource_forbidden' ? issue.code : undefined);
     const staticPreview = (teamReason ? presentSessionTeamCredentialRefusalPreview(teamReason, issue.teamCredential?.usageLimit?.resetsAtUtc) : null)
         ?? (readSessionModelTransitionFailureStatus(issue.code) === 'team_account_not_restored' ? SESSION_TEAM_ACCOUNT_NOT_RESTORED_PREVIEW : null)
         ?? (issue.code === AGENT_TURN_OUTPUT_LIMIT ? AGENT_TURN_OUTPUT_LIMIT_PREVIEW : null)
@@ -77,13 +86,13 @@ export function projectRuntimeIssueForServer({ inputRejected: refused, ...issue 
     // Readers localize the closed line from this fact, so it travels only with that line.
     const refusal = inputRejected && staticPreview === INPUT_REFUSED_PREVIEW ? { inputRejected } : {};
     if (source === issue.source && !issue.agentProcessExitAfterSwitch && !issue.failureCause?.providerErrorMessage
-        && (issue.sanitizedPreview === staticPreview || (!inputRejected && !issue.sanitizedPreview))) return { ...issue, ...refusal };
+        && (issue.sanitizedPreview === staticPreview || (!inputRejected && !runtimeIssue.sanitizedPreview))) return { ...issue, ...refusal };
     const { agentProcessExitAfterSwitch: _nativeExit, failureCause, ...publicIssue } = issue;
     const projected = {
         ...publicIssue,
         source,
         ...refusal,
-        ...(inputRejected || issue.sanitizedPreview || source !== issue.source ? { sanitizedPreview: staticPreview } : {}),
+        ...(inputRejected || runtimeIssue.sanitizedPreview || source !== issue.source ? { sanitizedPreview: staticPreview } : {}),
     };
     if (!failureCause) return projected;
     const { providerErrorMessage: _nativeMessage, ...publicCause } = failureCause;

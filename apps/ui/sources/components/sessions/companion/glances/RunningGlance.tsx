@@ -47,6 +47,8 @@ type RunningGlanceProps = Readonly<{
   menu?: React.ReactNode;
   /** A configured copy outside the Session opens its Session instead of a pane beside the chat. */
   onOpenPane?: (paneId: string) => void;
+  /** The agents at work are listed above this section already. */
+  workAbove?: boolean;
   measurementOnly: boolean;
   testID: string;
 }>;
@@ -57,7 +59,11 @@ type RunningGlanceProps = Readonly<{
  * the Services pane or the explicit Local services glance; this default section acquires no daemon watch.
  */
 export function RunningGlance(props: RunningGlanceProps) {
-  if (props.measurementOnly) return null;
+  if (props.measurementOnly) {
+    return <WidgetFrame testID={props.testID} presentation={props.presentation} frameStyle={props.frameStyle}
+      placement="companion" mark="play" title={t('sessionCompanion.sections.running')}
+      body={{ kind: 'loading', accessibilityLabel: t('common.loading') }} />;
+  }
   return <RunningLiveGlance {...props} />;
 }
 
@@ -74,7 +80,7 @@ function RunningLiveGlance(props: RunningGlanceProps) {
   });
   const agents = React.useMemo(
     () =>
-      activity.entries.length === 0
+      props.workAbove || activity.entries.length === 0
         ? NO_AGENTS
         : activity.entries.map((entry): RunningSectionAgentInput => {
             const presentation = resolveSessionAgentActivityPresentation({
@@ -89,7 +95,7 @@ function RunningLiveGlance(props: RunningGlanceProps) {
               startedAtMs: presentation.startedAtMs,
             };
           }),
-    [activity],
+    [activity, props.workAbove],
   );
   const machineId = useSessionMachineTarget(props.sessionId, props.serverId)?.machineId ?? null;
   const runningServiceCount = useLocalServiceInventoryRunningCount({

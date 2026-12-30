@@ -23,7 +23,6 @@ import {
 
 import {
   GITHUB_DETAIL_BOUNDS_V1,
-  GITHUB_MAX_CHANGED_FILE_ROWS_V1,
   GITHUB_MAX_TIMELINE_ROWS_V1,
   GITHUB_TIMELINE_KINDS_V1,
 } from './projection.js';
@@ -31,7 +30,7 @@ import { GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1 } from '../contribution.js';
 import { GITHUB_CHECKS_STATES_V1, GITHUB_CHECKS_CONDITION_STATES_V1 } from '../types.js';
 import { GITHUB_MERGE_METHODS_V1, GithubPullRequestMergeMessageReadInputV1Schema, GithubPullRequestPreviewStatusInputV1Schema } from '../mutations/contracts.js';
 import { GITHUB_REVIEW_DECISIONS_V1 } from '../mapping/facts.js';
-import { GITHUB_MAX_DETAIL_PAGE_SIZE_V1 } from './routes.js';
+import { GITHUB_COMPARE_FILE_CEILING_V1, GITHUB_MAX_DETAIL_PAGE_SIZE_V1 } from './routes.js';
 import {
   GITHUB_ISSUE_FEEDBACK_COMMENT_PAGE_SIZE_V1,
   GITHUB_FEEDBACK_REPLY_PAGE_SIZE_V1,
@@ -187,6 +186,7 @@ export const GithubPreviewResultV1Schema = defineProtocolUnion([
         state: defineProtocolUnion([
           defineProtocolLiteral('needsApproval'),
           defineProtocolLiteral('deploying'),
+          defineProtocolLiteral('outcome_unknown'),
           defineProtocolLiteral('ready'),
           defineProtocolLiteral('failed'),
           defineProtocolLiteral('removed'),
@@ -482,7 +482,7 @@ export const GithubChangedFilesResultV1Schema = defineProtocolUnion([
   defineProtocolObject({
     kind: defineProtocolLiteral('changedFiles'),
     rows: defineProtocolArray(GithubProjectedChangedFileRowV1Schema, {
-      maxItems: GITHUB_MAX_CHANGED_FILE_ROWS_V1,
+      maxItems: GITHUB_COMPARE_FILE_CEILING_V1,
     }),
     omittedRowCount: CountSchema,
     projectionTruncated: GithubBooleanSchema,
@@ -532,6 +532,7 @@ export const GithubFeedbackCommentV1Schema = defineProtocolObject({
   truncated: defineProtocolLiteral(true).optional(),
   /** GitHub's own `viewerCanUpdate`: this viewer may edit the body. */
   editable: defineProtocolLiteral(true).optional(),
+  deletable: defineProtocolLiteral(true).optional(),
   suggestions: defineProtocolArray(ScmSuggestionV1ProtocolSchema).optional(),
 }, { policy: 'closed' });
 

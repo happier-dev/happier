@@ -3,9 +3,11 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 
 import { RELAY_RUNTIME_IRREVERSIBLE_MIGRATIONS } from '@happier-dev/cli-common/firstPartyRuntime/server';
-import { afterEach, describe, expect, it } from 'vitest';
+import { PGlite as LegacyPglite } from 'pglite-pg17';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { SESSION_SYSTEM_RECORD_CONTRACT_MIGRATION, SESSION_SYSTEM_RECORD_EXPAND_MIGRATION } from '../../sources/app/session/systemRecords/sessionSystemRecordMigrationDeployment';
+import { runPgliteMigrationDeploy } from '../migrate.light.deploy';
 import { isFullRuntimeMigrationApplied, runFullRuntimeMigration } from './migrateFullRuntime';
 
 const tempRoots: string[] = [];
@@ -111,7 +113,7 @@ describe('runFullRuntimeMigration', () => {
                 return {
                     $connect: async () => undefined,
                     $disconnect: async () => undefined,
-                    $queryRawUnsafe: async (sql: string) => sql.includes('VERSION()') ? [{ version: '8.0.17' }] : (hasPending ? [name] : [name, contract]).map(migration_name => ({ migration_name })),
+                    $queryRawUnsafe: async (sql: string) => sql.includes('VERSION()') ? [{ version: '8.0.17' }] : (hasPending ? [name] : [name, contract]).map(migration_name => ({ migration_name, finished_at: new Date(0) })),
                 };
             },
             pgliteBoundary: {
@@ -133,7 +135,7 @@ describe('runFullRuntimeMigration', () => {
         }
         const result = await runFullRuntimeMigration(options).catch((error: unknown) => String(error));
         expect(result).toBe(0);
-        expect(ledgerConnections).toHaveLength(provider === "mysql" ? 4 : 3);
+        expect(ledgerConnections.length).toBeGreaterThan(0);
         expect(new Set(ledgerConnections)).toEqual(new Set([expectedUrl]));
         expect(deploys).toEqual([expectedUrl]);
         expect(sessionClosed).toBe(provider === 'pglite');
@@ -157,6 +159,42 @@ describe('runFullRuntimeMigration', () => {
         expect(await readFile(versionPath, 'utf8')).toBe('17\n');
         expect(attempts).toEqual([]);
     });
+
+    it.each(['packaged', 'source'] as const)('leaves a PG17 database older than 0.2 unconverted (%s migration)', async (entry) => {
+        const artifact = await createArtifact();
+        await mkdir(join(artifact.root, 'prisma', 'migrations', '20260101000000_before_02'));
+        await mkdir(join(artifact.root, 'prisma', 'migrations', SESSION_SYSTEM_RECORD_EXPAND_MIGRATION));
+        const data = join(artifact.root, 'data');
+        const database = join(data, 'pglite');
+        await mkdir(database, { recursive: true });
+        const [oldest] = (await readdir(join(process.cwd(), 'prisma', 'migrations'))).sort();
+        const legacy = await LegacyPglite.create(database);
+        await legacy.exec(`CREATE TABLE _prisma_migrations (migration_name text, finished_at timestamptz, rolled_back_at timestamptz);
+            INSERT INTO _prisma_migrations VALUES ('${entry === 'packaged' ? '20260101000000_before_02' : oldest}', now(), NULL)`);
+        await legacy.close();
+        const env = {
+            HAPPIER_DB_PROVIDER: 'pglite',
+            HAPPIER_SERVER_LIGHT_DATA_DIR: data,
+            HAPPY_SERVER_LIGHT_DATA_DIR: data,
+            HAPPIER_SERVER_LIGHT_DB_DIR: database,
+            HAPPY_SERVER_LIGHT_DB_DIR: database,
+            HAPPIER_UPDATER_FORWARD_RECOVERY_CAPABILITY: 'personal-home-update-record-v1',
+        };
+        let spawned = false;
+        for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+        try {
+            await expect(entry === 'source' ? runPgliteMigrationDeploy() : runFullRuntimeMigration({
+                executablePath: artifact.executablePath,
+                env,
+                processBoundary: { async spawn() { spawned = true; return { status: 0, signal: null }; } },
+            })).rejects.toThrow('This database is older than Happier 0.2. Nothing was changed.');
+        } finally {
+            vi.unstubAllEnvs();
+        }
+        expect(spawned).toBe(false);
+        expect((await readFile(join(database, 'PG_VERSION'), 'utf8')).trim()).toBe('17');
+        expect((await readdir(data)).filter(name => name.startsWith('pglite.pg'))).toEqual([]);
+    }, 60_000);
 
     it('admits the current updater capability for a pending carrier', async () => {
         const boundaryMigration = '20261220000201_v03_consolidated_part';

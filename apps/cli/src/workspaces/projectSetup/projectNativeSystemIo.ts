@@ -7,8 +7,8 @@ import type { ProjectNativeCommandIo } from './projectNativeResolution';
 export const projectNativeSystemIo: ProjectNativeCommandIo = {
   async resolveTool(tool, request) {
     request.signal?.throwIfAborted();
-    // The runtime owner returns installed package metadata plus its actual JS
-    // entrypoint; a PATH package-manager shim never becomes the executable.
+    // The runtime owner resolves direct binaries or installed JS entrypoints
+    // with their runtime. A package-manager shim cannot provide version evidence.
     if (isDeniedPathOnlyRuntimeName(tool)) {
       const installed = await resolveInstalledJavaScriptTool(tool, process.env, request.version);
       request.signal?.throwIfAborted();

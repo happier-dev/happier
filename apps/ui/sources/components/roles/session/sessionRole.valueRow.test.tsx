@@ -19,7 +19,7 @@ vi.mock('@/text', async () => {
 });
 
 installDisconnectedServerSocketBoundary();
-const { SessionRoleValueRow, isSessionRoleSnapshotCopiedAcrossOwners } = await import('./sessionRole');
+const { SessionHandsOffRow, SessionRoleValueRow, isSessionRoleSnapshotCopiedAcrossOwners } = await import('./sessionRole');
 const { invalidateRoleCatalog, useRoleCatalog } = await import('@/components/roles/catalog/useRoleCatalog');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
@@ -122,4 +122,20 @@ describe('Session Role value row (Work tab top row)', () => {
         expect(declared(none, 'session-work-role', 'detail')!.props.detail).toBe('sessionWork.role.none');
     });
 
+    it('shows the fixed Session restriction in both Role rows even with an allowing Role override', async () => {
+        setMetadata({
+            ...sessionRoles('orchestrator', { orchestrator: { roleId: 'orchestrator', workspaceWrites: 'allow' } }),
+            workspaceWrites: 'deny',
+        });
+        const screen = await renderScreen(<>
+            <SessionRoleValueRow sessionId="lead" testID="session-work-role" />
+            <SessionHandsOffRow sessionId="lead" roleId="orchestrator" />
+        </>);
+
+        expect.soft(declared(screen, 'session-work-role', 'detail')!.props.detail)
+            .toBe('roles.builtInNames.orchestrator ·\u00A0sessionWork.role.handsOff');
+        const handsOff = declared(screen, 'session-role.handsOff', 'rightElement')!;
+        expect.soft(handsOff.props.rightElement.props).toMatchObject({ value: true, disabled: true });
+        expect(handsOff.props.subtitle).toBe('roles.session.handsOffSessionRestriction');
+    });
 });

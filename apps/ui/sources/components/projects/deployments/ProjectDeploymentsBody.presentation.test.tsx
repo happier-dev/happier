@@ -4,6 +4,7 @@ import { createDeploymentReadControllerV1, type DeploymentReadTransportV1 } from
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 const { View } = await import('react-native');
+import type { DestinationNavigation } from '@/components/appShell/workspace/destinationInstanceContext';
 import { AccountNoticeInvestigationBoundary } from '@/hooks/inbox/AccountNoticeInvestigationProvider';
 import { AppShellColumnContext } from '@/components/navigation/shell/appRail/appShellColumnContext';
 
@@ -47,8 +48,17 @@ function stateWord(screen: { findAllByType: (type: unknown) => Array<{ props: Re
 }
 
 describe('Environment detail in a split pane', () => {
-    it.each(['pending', 'restoring', undefined] as const)('opens the copied Environment after reload with restore status %s', async (status) => {
-        const detail = createDeploymentEnvironmentDetailV1();
+    it.each([{ services: ['ledger', 'audit'] }, { services: ['audit'] }, { services: [] }])('shows saved database restores from an Environment route ($services)', async ({ services }) => {
+        const original = createDeploymentEnvironmentDetailV1();
+        const detail = { ...original, content: {
+            ...original.content!,
+            pendingCopyRestores: services.map(service => ({
+                service,
+                deploymentId: 'original-release',
+                source: { kind: 'repository' as const, snapshotId: `snapshot-${service}`,
+                    backupOperationId: `backup-${service}`, origin: { environmentId: 'original', targetLinkId: 'original-link' } },
+            })),
+        } };
         const scope = { serverId: 'home', accountId: 'account-owner', projectSourceId: 'source-app' };
         const controller = createDeploymentReadControllerV1({ scope, transport: {
             listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
@@ -59,22 +69,70 @@ describe('Environment detail in a split pane', () => {
         const navigation = { push: () => {}, replace: () => {}, back: () => {} };
         const screen = await renderScreen(<AccountNoticeInvestigationBoundary>
             <DestinationInstanceContext.Provider value={{ tabId: 'pane-a',
-                ref: { kind: 'route', params: { deploymentEnvironment: detail.environment.id, newDefinition: 'local',
-                    deploymentCopyRestore: status } } as never,
+                ref: { kind: 'route', params: { deploymentEnvironment: detail.environment.id } } as never,
                 pathname: '/deployments/source-app', focused: true, visible: true, isFocused: () => true, navigation }}>
                 <Page controller={controller} />
             </DestinationInstanceContext.Provider>
         </AccountNoticeInvestigationBoundary>);
         try {
             await vi.waitFor(() => expect(screen.findByTestId('project-deployments.environment.header')).not.toBeNull());
-            if (status === 'pending') expect(screen.getTextContent()).toContain('The copy’s data wasn’t restored.');
-            else if (status === 'restoring') expect(screen.getTextContent()).toContain('The data restore was interrupted.');
-            else expect(screen.findByTestId('project-deployments.environment.copyRestore')).toBeNull();
+            const banner = screen.findByTestId('project-deployments.environment.copyRestore');
+            if (services.length) {
+                expect(banner).not.toBeNull();
+                for (const service of services) expect(screen.getTextContent()).toContain(service);
+                expect(screen.findByTestId('project-deployments.environment.copyRestore.continue')).not.toBeNull();
+            } else {
+                expect(banner).toBeNull();
+            }
             expect(screen.findByTestId('project-deployments.draft.copy.restore')).toBeNull();
         } finally {
             await screen.unmount();
             controller.retire();
         }
+    });
+
+    it('clears Workbench routing on a different Environment and keeps it on reselection', async () => {
+        const first = createDeploymentEnvironmentDetailV1();
+        const second = createDeploymentEnvironmentDetailV1({ environment: { ...first.environment, id: 'environment-production' } });
+        const items = [first, second].map((detail, index) => ({ environment: detail.environment, title: index ? 'Production' : 'Staging' }));
+        const scope = { serverId: 'home', accountId: 'account-owner', projectSourceId: 'source-app' };
+        const controller = createDeploymentReadControllerV1({ scope, transport: {
+            listEnvironments: async () => ({ ok: true, value: { items, nextCursor: null } }),
+            readEnvironment: async (_scope, id) => ({ ok: true, value: id === first.environment.id ? first : second }),
+            readReceipt: async () => ({ ok: false, failure: { code: 'not_demanded', retryable: false } }),
+            listHistory: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+        } });
+        const plugin = { deploymentPlugin: 'app.plugin', deploymentPluginPage: 'jobs',
+            deploymentPluginPath: '/recent', deploymentPluginView: 'detail' };
+        type RouteParams = Parameters<NonNullable<DestinationNavigation['setParams']>>[0];
+        let currentParams: RouteParams = {};
+        function RoutedPage() {
+            const [params, setParams] = React.useState<RouteParams>({
+                deploymentEnvironment: first.environment.id, ...plugin,
+            });
+            React.useLayoutEffect(() => { currentParams = params; }, [params]);
+            const navigation = React.useMemo<DestinationNavigation>(() => ({ push() {}, replace() {}, back() {},
+                setParams: patch => setParams(current => ({ ...current, ...patch })),
+            }), []);
+            return <AccountNoticeInvestigationBoundary>
+                <AppShellColumnContext.Provider value={{ present: true, columnVisible: false }}>
+                    <DestinationInstanceContext.Provider value={{ tabId: 'pane-a', ref: { kind: 'route', params } as never,
+                        pathname: '/deployments/source-app', focused: true, visible: true, isFocused: () => true, navigation }}>
+                        <Page controller={controller} />
+                    </DestinationInstanceContext.Provider>
+                </AppShellColumnContext.Provider>
+            </AccountNoticeInvestigationBoundary>;
+        }
+        const screen = await renderScreen(<RoutedPage />);
+        try {
+            const row = (id: string) => `project-deployments.rail.row.${id}`;
+            await vi.waitFor(() => expect(screen.findByTestId(row(second.environment.id))).not.toBeNull());
+            await screen.pressByTestIdAsync(row(first.environment.id));
+            expect(currentParams).toMatchObject({ deploymentEnvironment: first.environment.id, ...plugin });
+            await screen.pressByTestIdAsync(row(second.environment.id));
+            expect(currentParams.deploymentEnvironment).toBe(second.environment.id);
+            for (const key of Object.keys(plugin)) expect(currentParams[key], key).toBeUndefined();
+        } finally { await screen.unmount(); controller.retire(); }
     });
 
     it('shows the Project Environments when its Services route replaces an open Environment', async () => {
@@ -251,6 +309,66 @@ describe('Environment detail in a split pane', () => {
             expect(ids.indexOf('project-deployments.project.previewRows.row.env-preview-142')).toBeGreaterThan(group);
         } finally {
             await screen.unmount(); controller.retire();
+        }
+    });
+
+    it('pages the standalone Project across Previews and Environments and opens a later row', async () => {
+        const scope = { serverId: 'home', accountId: 'account-owner', projectSourceId: 'source-app' };
+        const detail = createDeploymentEnvironmentDetailV1();
+        const environment = { ...detail.environment, id: 'later-environment', projectSourceId: scope.projectSourceId };
+        const preview = { ...environment, id: 'preview-142', purpose: 'preview' as const,
+            previewTemplateEnvironmentId: environment.id, previewRepositoryId: 'repo-app',
+            previewPullRequestId: 'pr-142', previewTargetLinkId: 'link-preview' };
+        const cursors: (string | undefined)[] = [];
+        const transport: DeploymentReadTransportV1 = {
+            listEnvironments: async (_scope, query) => {
+                cursors.push(query.cursor);
+                return { ok: true, value: query.cursor === 'older' ? {
+                    items: [{ environment, title: 'Staging' }], nextCursor: null,
+                } : {
+                    items: [{ environment: preview, title: 'pr-142' }], nextCursor: 'older',
+                } };
+            },
+            readEnvironment: async () => ({ ok: true, value: detail }),
+            readReceipt: async () => ({ ok: true, value: createDeploymentReceiptDetailV1() }),
+            listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
+        };
+        const controller = createDeploymentReadControllerV1({ scope, transport });
+        const screen = await renderScreen(<AccountNoticeInvestigationBoundary><ProjectDeploymentsView controller={controller}
+            demand={{ mounted: true, visible: true, focused: true }} lifetime={null} serverId={scope.serverId}
+            accountId={scope.accountId} sourceId={scope.projectSourceId} /></AccountNoticeInvestigationBoundary>);
+        const project = 'project-deployments.project';
+        const firstRow = `${project}.previewRows.row.${preview.id}`;
+        const laterRow = `${project}.environments.row.${environment.id}`;
+        const older = `${project}.paging.older`;
+        const newer = `${project}.paging.newer`;
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId(firstRow)).not.toBeNull());
+            expect(screen.findByTestId(older)).not.toBeNull();
+            expect(screen.findByTestId(newer)).toBeNull();
+            expect(screen.findByTestId(laterRow)).toBeNull();
+            expect(screen.findByTestId(`${project}.header-meta`)).toBeNull();
+            expect(cursors).toEqual([undefined]);
+
+            await screen.pressByTestIdAsync(older);
+            await vi.waitFor(() => expect(screen.findByTestId(laterRow)).not.toBeNull());
+            expect(screen.findByTestId(firstRow)).toBeNull();
+            expect(screen.findByTestId(older)).toBeNull();
+            expect(screen.findByTestId(newer)).not.toBeNull();
+            expect(screen.findByTestId(`${project}.header-meta`)).toBeNull();
+            expect(cursors.at(-1)).toBe('older');
+            await screen.pressByTestIdAsync(laterRow);
+            expect(router.spies.push).toHaveBeenLastCalledWith({
+                pathname: '/deployments/[projectSourceId]',
+                params: { projectSourceId: scope.projectSourceId, serverId: scope.serverId, deploymentEnvironment: environment.id },
+            });
+
+            await screen.pressByTestIdAsync(newer);
+            await vi.waitFor(() => expect(screen.findByTestId(firstRow)).not.toBeNull());
+            expect(screen.findByTestId(laterRow)).toBeNull();
+        } finally {
+            await screen.unmount();
+            controller.retire();
         }
     });
 

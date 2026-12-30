@@ -1,0 +1,387 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
+import { ACTION_OPERATION_RPC_METHODS_V1, ActionOperationSnapshotV1Schema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { OFFICE_EDITOR_AWAITING_READ_PHASE, OFFICE_EDITOR_HOLDER_READ_PHASE, OFFICE_EDITOR_OPEN } from '@happier-dev/plugins-office-editor';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionKey';
+import { MACHINE_RPC_UNREACHABLE_ERROR_CODE } from '@happier-dev/protocol/rpc/errors';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+
+import { act, renderHook, standardCleanup } from '@/dev/testkit';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance as waitFor } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { publishCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
+import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
+import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
+import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+
+import { useConnectedOfficeEditor } from './useConnectedOfficeEditor';
+import { resolveConnectedEditorView } from './connectedEditor/connectedEditorView';
+
+const daemonRpc = vi.hoisted(() => vi.fn());
+const platform = vi.hoisted(() => ({ os: 'web' }));
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () =>
+    (await import('@/dev/testkit/mocks/serverScopedRpc')).createServerScopedMachineRpcBoundaryMock(daemonRpc));
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
+    Platform: { get OS() { return platform.os; } },
+}));
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
+installDisconnectedServerSocketBoundary();
+await loadSyncSingletonForTests();
+
+const action = OFFICE_EDITOR_OPEN;
+const actionId = buildQualifiedPluginContributionKey(action);
+const review = { title: 'Board notes.docx', destination: 'https://office.example' };
+const recordedReview = { ...review, destination: new URL(review.destination).href };
+const connection = { ...review, selection: { service: { pluginId: action.pluginId, localId: 'collabora' }, accountId: 'work-editor' } };
+const launch = { editorUrl: 'https://office.example/editor', form: { access_token: 'private-frame-token', access_token_ttl: '300' } };
+const openedEdition = { revision: 'file-original', sha256: 'a'.repeat(64) };
+const savedEdition = { revision: 'file-saved', sha256: 'b'.repeat(64) };
+const serverIdentityId = 'srv_office_editor';
+const accountId = 'office-requester';
+const machineId = 'office-machine';
+
+afterEach(async () => {
+    standardCleanup();
+    platform.os = 'web';
+    actionOperationStore.reset();
+    daemonRpc.mockReset();
+    await homes.reset();
+});
+
+type GuestOperation = {
+    snapshot: ActionOperationSnapshotV1 | null;
+    terminal: Promise<ActionOperationSnapshotV1>;
+    unavailable?: true;
+};
+
+function operationSnapshot(
+    requestId: string,
+    override: Partial<ActionOperationSnapshotV1> = {},
+    operationId = 'document-operation',
+    observedAccountId = accountId,
+) {
+    return ActionOperationSnapshotV1Schema.parse({
+        version: 1, operationId, revision: 2, actionId, state: 'succeeded',
+        scope: { accountId: observedAccountId, machineId }, requestId,
+        title: 'Open editor', createdAt: 1, startedAt: 2, settledAt: 3, cancellation: 'supported',
+        result: { kind: 'saved', edition: savedEdition, review: recordedReview },
+        ...override,
+    });
+}
+
+async function arrange(value: unknown, guest?: GuestOperation) {
+    const serverId = resolveServerProfileScopeIdForIdentifier(await homes.addHome({
+        name: 'Office Home', serverUrl: 'https://office-home.test', serverIdentityId, accountId,
+        currentAccount: true, accountEncryptionMode: 'plain',
+    }));
+    homes.answer(serverId, `POST ${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']}`, {
+        body: { availabilityCursor: 1, snapshots: [], inventoryComplete: true, releases: [] },
+    });
+    homes.answer(serverId, `POST ${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']}`, {
+        body: { availabilityCursor: 1, pluginIds: [], failedPluginIds: [], intentReads: [{
+            pluginId: action.pluginId,
+            response: { availabilityCursor: 1, hostingCapability: { enabled: false },
+                intent: null, release: null, uiArtifacts: [], packageAssets: [] },
+        }] },
+    });
+    const admitted = createDeferred<string>();
+    const joining = createDeferred<void>();
+    const custodian = guest ? { accountId: 'computer-owner', displayName: 'Computer owner' } : undefined;
+    const access = custodian ? { custodian, accessClass: 'full' as const } : {};
+    const requests: unknown[] = [];
+    await answerExternalActionAccountForHome(homes, serverId, { actionId: 'action.invoke', tokenEpoch: 0, machineId, ...access,
+        installationId: 'office-machine-installation',
+        failure: result => guest?.unavailable
+            ? { errorCode: MACHINE_RPC_UNREACHABLE_ERROR_CODE, error: 'Machine unreachable', effectAttempted: false }
+            : result && typeof result === 'object' && 'errorCode' in result
+                ? { errorCode: String(result.errorCode), error: 'Refused', effectAttempted: false } : null,
+        async execute(input, context) {
+            requests.push(input);
+            if (!context.requestId) throw new Error('The original request must have an identity');
+            admitted.resolve(context.requestId);
+            return await value;
+        },
+    });
+    await answerExternalActionAccountForHome(homes, serverId, { actionId: 'action.operations.list', tokenEpoch: 0,
+        machineId, ...access, installationId: 'office-machine-installation', requesterInvocation: 'optional',
+        execute: () => ({ items: guest?.snapshot ? [guest.snapshot] : [], nextCursor: null }) });
+    const stopped = createDeferred<unknown>();
+    await answerExternalActionAccountForHome(homes, serverId, { actionId: 'action.operations.cancel', tokenEpoch: 0,
+        machineId, ...access, installationId: 'office-machine-installation', requesterInvocation: 'optional',
+        execute(input) { stopped.resolve(input); return { kind: 'requested' }; } });
+    await answerExternalActionAccountForHome(homes, serverId, { actionId: 'action.operations.get', tokenEpoch: 0,
+        machineId, ...access, installationId: 'office-machine-installation', requesterInvocation: 'optional',
+        async execute() {
+            if (!guest) return await new Promise(() => {});
+            joining.resolve();
+            return { kind: 'found', operation: await guest.terminal };
+        } });
+    await publishMachineInventoryForTest({ serverId, accountId }, [
+        createHydratedPlainMachineFixture({ id: machineId, accountId, machine: {
+            active: true, activeAt: Date.now(),
+            ...(custodian ? { accessClass: 'full', access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } } : {}),
+        } }),
+    ]);
+    // The test Home supplies HTTP answers; publish the applied App runtime the opening view belongs to.
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    expect(getActiveServerAccountScope()).toEqual({ serverId, accountId });
+    const declaration = PluginProjectedActionV2Schema.parse({ id: action.localId, pluginId: action.pluginId,
+        title: 'Open editor', scopes: ['global', 'machine'], surfaces: ['ui'], execution: { target: 'daemon' },
+        confirmation: { title: { key: 'plugins.officeEditor.open', fallback: 'Open this file in the connected editor?' }, mountedReview: 'exact_input' },
+        dangerLevel: 'writesLocal', readOnly: false, occurrenceId: 'office:current', available: true, operation: { version: 1, visibility: 'activity', progress: 'reported', cancellation: 'supported',
+            presentation: { onStart: 'current' } } });
+    daemonRpc.mockImplementation(async (request: { method: string; machineId: string; payload?: unknown }) => {
+        expect(request.machineId).toBe(machineId);
+        if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+            return { protocolVersion: 1, projection: { v: 2, generation: 1, actionsById: {
+                [actionId]: { ...declaration, executionOrigin: { serverIdentityId,
+                    materializationRef: { machineId, pluginId: action.pluginId, materializationId: 'current' } } },
+            } } };
+        }
+        if (request.method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ) {
+            return { ok: true, inputSchema: { type: 'object' }, outputSchema: { type: 'object' } };
+        }
+        if (request.method === ACTION_OPERATION_RPC_METHODS_V1.cancel) {
+            stopped.resolve(request.payload);
+            return { kind: 'requested' };
+        }
+        throw new Error(`Unanswered Machine request: ${request.method}`);
+    });
+    const withdraw = publishCommittedAppShellPluginUiProjection(() => EMPTY_PLUGIN_UI_PROJECTION);
+    const input = {
+        serverId, accountId, machineId, parentOrigin: 'https://app.example', edition: openedEdition,
+        source: { kind: 'workspaceFile', workspaceId: 'workspace', machineId, path: 'Board notes.docx' } as const,
+    };
+    const publish = (requestId: string, operationId: string, observedAccountId = accountId,
+        override?: Partial<ActionOperationSnapshotV1>) => actionOperationStore.mergeSnapshots({
+        serverId, snapshotComplete: true,
+        snapshots: [operationSnapshot(requestId, override, operationId, observedAccountId)],
+    });
+    return { admitted, joining, requests, input, publish, stopped, withdraw };
+}
+
+it('keeps acceptance in the opening view and follows only its original requester operation after closing the frame', async () => {
+    const fixture = await arrange(launch);
+    const caller = await renderHook(useConnectedOfficeEditor, { initialProps: fixture.input });
+    const secondView = await renderHook(useConnectedOfficeEditor, { initialProps: fixture.input });
+    try {
+        await act(async () => { await caller.getCurrent().open(connection); });
+        expect(caller.getCurrent().state).toEqual({ kind: 'open', launch });
+        expect(secondView.getCurrent().state).toEqual({ kind: 'idle' });
+        const requestId = await fixture.admitted.promise;
+        expect(fixture.requests).toMatchObject([{ action, input: { ...connection, source: fixture.input.source,
+            edition: openedEdition, parentOrigin: fixture.input.parentOrigin } }]);
+
+        await act(async () => { caller.getCurrent().reportFrameEvent({ kind: 'failed', origin: 'https://other.example' }); });
+        expect(caller.getCurrent().state).toEqual({ kind: 'open', launch });
+        await act(async () => { caller.getCurrent().reportFrameEvent({ kind: 'loaded', origin: 'https://office.example' }); });
+        await act(async () => { caller.getCurrent().close(); });
+        expect(caller.getCurrent().state).toEqual({ kind: 'closing', review });
+        await act(async () => { fixture.publish(requestId, 'other-account-operation', 'different-requester'); });
+        expect(caller.getCurrent().state).toEqual({ kind: 'closing', review });
+        // Workspace watch can publish the saved edition before the holder's final UNLOCK.
+        await caller.rerender({ ...fixture.input, edition: savedEdition });
+        expect(caller.getCurrent().state).toEqual({ kind: 'closing', review });
+        await act(async () => { fixture.publish(requestId, 'document-operation'); });
+
+        expect(caller.getCurrent().state).toEqual({ kind: 'ended', review: recordedReview, outcome: { kind: 'saved', edition: savedEdition } });
+        expect(secondView.getCurrent().state).toEqual({ kind: 'idle' });
+        expect(homes.requestsFor('/v1/actions/action.operations.cancel')).toHaveLength(0);
+    } finally { fixture.withdraw(); }
+});
+
+it.each([
+    ['the computer refuses the call', { errorCode: 'action_failed' }, 'cannotLoad'],
+    ['the document is refused', { kind: 'refused', code: 'workspace_target_unavailable', edition: openedEdition, review: recordedReview }, 'cannotLoad'],
+    ['the computer has no private address to give', { errorCode: 'office_editor_document_route_unavailable' }, 'unreachable'],
+])('says the document did not open there when %s before the editor opened', async (_name, answer, why) => {
+    const fixture = await arrange(answer);
+    const hook = await renderHook(useConnectedOfficeEditor, { initialProps: fixture.input });
+    try {
+        await act(async () => { await hook.getCurrent().open(connection); });
+        expect(resolveConnectedEditorView(hook.getCurrent().state)).toEqual({ kind: 'viewer', news: { kind: 'notOpened', why } });
+    } finally { fixture.withdraw(); }
+});
+
+it('treats a replay receipt as an active editor elsewhere and binds settlement to the current source', async () => {
+    const fixture = await arrange({ status: 'accepted', operationId: 'document-operation', machineId });
+    const original = { ...fixture.input, source: { kind: 'artifact', artifactId: 'kept-result', revision: 5 } as const };
+    const hook = await renderHook(useConnectedOfficeEditor, { initialProps: original });
+    try {
+        await act(async () => { await hook.getCurrent().open(connection); });
+        expect(hook.getCurrent().state).toEqual({ kind: 'openElsewhere', review });
+        expect(fixture.requests).toMatchObject([{ input: { source: original.source } }]);
+        const oldRequestId = await fixture.admitted.promise;
+        await hook.rerender({ ...fixture.input, source: { ...fixture.input.source, path: 'Next document.docx' } });
+        expect(hook.getCurrent().state).toEqual({ kind: 'idle' });
+        await act(async () => { fixture.publish(oldRequestId, 'document-operation'); });
+        expect(hook.getCurrent().state).toEqual({ kind: 'idle' });
+        await hook.rerender(original);
+        expect(hook.getCurrent().state).toEqual({ kind: 'idle' });
+        expect(homes.requestsFor('/v1/actions/action.operations.cancel')).toHaveLength(0);
+    } finally { fixture.withdraw(); }
+});
+
+it('drops an admitted launch reply when the active Account changes before it arrives', async () => {
+    const reply = createDeferred<typeof launch>();
+    const fixture = await arrange(reply.promise);
+    const hook = await renderHook(useConnectedOfficeEditor, { initialProps: fixture.input });
+    let launched: Promise<void> | undefined;
+    try {
+        await act(async () => {
+            launched = hook.getCurrent().open(connection);
+            await Promise.race([fixture.admitted.promise, launched]);
+        });
+        expect(hook.getCurrent().state).toEqual({ kind: 'opening' });
+        await act(async () => { await homes.switchAccount(fixture.input.serverId, 'next-account'); });
+        expect(hook.getCurrent().state).toEqual({ kind: 'idle' });
+        await act(async () => {
+            reply.resolve(launch);
+            await launched;
+        });
+        expect(hook.getCurrent().state).toEqual({ kind: 'idle' });
+        expect(homes.requestsFor('/v1/actions/action.operations.cancel')).toHaveLength(0);
+    } finally { fixture.withdraw(); }
+});
+
+
+it.each(['opening', 'open'] as const)('closes before loading while %s through the original operation', async stage => {
+    const reply = createDeferred<typeof launch>();
+    const fixture = await arrange(stage === 'open' ? launch : reply.promise);
+    const hook = await renderHook(useConnectedOfficeEditor, { initialProps: fixture.input });
+    let opened: Promise<void> | undefined;
+    try {
+        await act(async () => {
+            opened = hook.getCurrent().open(connection);
+            await fixture.admitted.promise;
+            if (stage === 'open') await opened;
+        });
+        expect(hook.getCurrent().state.kind).toBe(stage);
+        await act(async () => { hook.getCurrent().close(); });
+        expect(resolveConnectedEditorView(hook.getCurrent().state)).toEqual({ kind: 'viewer', news: null });
+        const requestId = await fixture.admitted.promise;
+        await act(async () => {
+            fixture.publish(requestId, 'document-operation', accountId, {
+                revision: 1, state: 'running', settledAt: undefined, result: undefined,
+            });
+        });
+        await act(async () => {
+            reply.resolve(launch);
+            await opened;
+        });
+        await expect(fixture.stopped.promise).resolves.toMatchObject({ operationId: 'document-operation' });
+        expect(resolveConnectedEditorView(hook.getCurrent().state)).toEqual({ kind: 'viewer', news: null });
+        await act(async () => {
+            fixture.publish(requestId, 'document-operation', accountId, stage === 'opening'
+                ? { state: 'cancelled', result: undefined }
+                : { result: { kind: 'stopped', lastSave: 'none', edition: openedEdition, review: recordedReview } });
+        });
+        expect(hook.getCurrent().state).toMatchObject({ kind: 'ended', outcome: { kind: 'unchanged', edition: openedEdition } });
+    } finally { reply.resolve(launch); fixture.withdraw(); }
+});
+
+it.each([
+    [OFFICE_EDITOR_AWAITING_READ_PHASE, 'unreachable'],
+    [OFFICE_EDITOR_HOLDER_READ_PHASE, 'cannotLoad'],
+    [undefined, 'cannotLoad'],
+] as const)('maps vendor failure to holder evidence from progress %s', async (phase, why) => {
+    const fixture = await arrange(launch);
+    const hook = await renderHook(useConnectedOfficeEditor, { initialProps: fixture.input });
+    try {
+        await act(async () => { await hook.getCurrent().open(connection); });
+        const requestId = await fixture.admitted.promise;
+        await act(async () => { hook.getCurrent().reportFrameEvent({ kind: 'failed', origin: 'https://office.example' }); });
+        await act(async () => {
+            fixture.publish(requestId, 'document-operation', accountId, {
+                progress: phase ? { kind: 'phase', phase, label: 'Office editor', review: recordedReview } : undefined,
+                result: { kind: 'stopped', lastSave: 'none', edition: openedEdition, review: recordedReview },
+            });
+        });
+        expect(resolveConnectedEditorView(hook.getCurrent().state)).toEqual({ kind: 'viewer', news: { kind: 'notOpened', why } });
+    } finally { fixture.withdraw(); }
+});
+
+it('closes on a guest phone after a holder read without pushed progress and receives the save', async () => {
+    platform.os = 'ios';
+    const reply = createDeferred<typeof launch>();
+    const terminal = createDeferred<ActionOperationSnapshotV1>();
+    const guest: GuestOperation = { snapshot: null, terminal: terminal.promise };
+    const fixture = await arrange(reply.promise, guest);
+    const hook = await renderHook(useConnectedOfficeEditor, { initialProps: fixture.input });
+    try {
+        await act(async () => {
+            const opening = hook.getCurrent().open(connection);
+            const requestId = await fixture.admitted.promise;
+            guest.snapshot = operationSnapshot(requestId, {
+                state: 'running', revision: 1, settledAt: undefined, result: undefined,
+                progress: { kind: 'phase', phase: OFFICE_EDITOR_AWAITING_READ_PHASE, label: 'Office editor', review: recordedReview },
+            });
+            reply.resolve(launch);
+            await opening;
+            await fixture.joining.promise;
+        });
+        expect(hook.getCurrent().state.kind).toBe('open');
+        const requestId = await fixture.admitted.promise;
+        guest.snapshot = operationSnapshot(requestId, {
+            state: 'running', revision: 2, settledAt: undefined, result: undefined,
+            progress: { kind: 'phase', phase: OFFICE_EDITOR_HOLDER_READ_PHASE, label: 'Office editor', review: recordedReview },
+        });
+        await act(async () => { await hook.getCurrent().close(); });
+        expect(hook.getCurrent().state).toEqual({ kind: 'closing', review: recordedReview });
+        await act(async () => { terminal.resolve(operationSnapshot(requestId, { revision: 3 })); });
+        await waitFor(() => expect(hook.getCurrent().state).toMatchObject({ kind: 'ended', outcome: { kind: 'saved', edition: savedEdition } }));
+        expect(homes.requestsFor('/v1/actions/action.operations.cancel')).toHaveLength(0);
+    } finally { fixture.withdraw(); }
+});
+
+it('stops the guest operation whose launch arrives after Close during Opening without a push', async () => {
+    const reply = createDeferred<typeof launch>();
+    const terminal = createDeferred<ActionOperationSnapshotV1>();
+    const guest: GuestOperation = { snapshot: null, terminal: terminal.promise };
+    const fixture = await arrange(reply.promise, guest);
+    const hook = await renderHook(useConnectedOfficeEditor, { initialProps: fixture.input });
+    try {
+        let opening: Promise<void> | undefined;
+        await act(async () => {
+            opening = hook.getCurrent().open(connection);
+            await fixture.admitted.promise;
+        });
+        const requestId = await fixture.admitted.promise;
+        await act(async () => { await hook.getCurrent().close(); });
+        // The controller learns of the operation only as it accepts the original request.
+        guest.snapshot = operationSnapshot(requestId, { state: 'running', revision: 1, settledAt: undefined, result: undefined });
+        await act(async () => { reply.resolve(launch); await opening; });
+        await waitFor(() => expect(homes.requestsFor('/v1/actions/action.operations.cancel')).toHaveLength(1));
+        await expect(fixture.stopped.promise).resolves.toMatchObject({ operationId: 'document-operation' });
+        await act(async () => { terminal.resolve(operationSnapshot(requestId, { state: 'cancelled', result: undefined })); });
+        await waitFor(() => expect(hook.getCurrent().state).toMatchObject({ kind: 'ended', outcome: { kind: 'unchanged', edition: openedEdition } }));
+    } finally { fixture.withdraw(); }
+});
+
+it('ends as unchanged after a definite unreachable response to an opening the guest closed', async () => {
+    const reply = createDeferred<typeof launch>();
+    const fixture = await arrange(reply.promise, { snapshot: null, terminal: new Promise(() => {}), unavailable: true });
+    const hook = await renderHook(useConnectedOfficeEditor, { initialProps: fixture.input });
+    try {
+        let opening: Promise<void> | undefined;
+        await act(async () => {
+            opening = hook.getCurrent().open(connection);
+            await fixture.admitted.promise;
+        });
+        await act(async () => { await hook.getCurrent().close(); });
+        await act(async () => { reply.resolve(launch); await opening; });
+        expect(hook.getCurrent().state).toMatchObject({ kind: 'ended', outcome: { kind: 'unchanged', edition: openedEdition } });
+    } finally { fixture.withdraw(); }
+});

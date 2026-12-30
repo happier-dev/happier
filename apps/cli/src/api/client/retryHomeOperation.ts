@@ -19,7 +19,7 @@ export function isRetryableHomeOperationError(error: unknown): boolean {
 
 /** Only repeatable Home work belongs here; never replay a one-shot claim or native effect. */
 export async function retryHomeOperation<T>(
-  lifetime: HomeOperationRetry | Readonly<{ deadlineMs?: never; signal: AbortSignal; pollIntervalMs: number }>,
+  lifetime: HomeOperationRetry | Readonly<{ deadlineMs?: never; signal: AbortSignal; pollIntervalMs?: number }>,
   operation: () => Promise<T>,
 ): Promise<T> {
   while (true) {
@@ -29,11 +29,13 @@ export async function retryHomeOperation<T>(
     } catch (error) {
       lifetime.signal?.throwIfAborted();
       const failure = classifyServerEndpointError(error);
-      // A retired admission (409) is authoritative, not transient Home unavailability.
-      if (!isRetryableHomeOperationError(error)) throw error;
+      // Callers without a polling cadence only follow an explicit Home rate-limit delay.
+      if (lifetime.pollIntervalMs === undefined && failure.kind !== 'rate_limited') throw error;
+      if (!failure.retryable || failure.kind === 'generation_conflict') throw error;
       const remainingMs = lifetime.deadlineMs === undefined ? undefined : lifetime.deadlineMs - Date.now();
       if (remainingMs !== undefined && remainingMs <= 0) throw error;
       const retryDelayMs = failure.retryAfterMs ?? lifetime.pollIntervalMs;
+      if (retryDelayMs === undefined) throw error;
       await delay(remainingMs === undefined ? retryDelayMs : Math.min(retryDelayMs, remainingMs), undefined,
         { signal: lifetime.signal });
       lifetime.signal?.throwIfAborted();

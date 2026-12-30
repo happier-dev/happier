@@ -116,7 +116,8 @@ export async function createCrabboxDirectProvider(context: PluginInvocationConte
             ...(launch.localContainerCpus === undefined ? [] : ['--local-container-cpus', String(launch.localContainerCpus)]),
             ...(launch.localContainerMemory ? ['--local-container-memory', launch.localContainerMemory] : [])]);
           if (!isSuccessfulProcessResult(result)) return pending(resource);
-          const status = await observe(resource, run);
+          const status = await observe(resource, run).catch(() => undefined);
+          if (!status) return pending(resource);
           return { kind: 'bound', resource: { ...reference({ ...resource, nativeInstanceId: status.serverId }), origin: 'created' as const } };
         });
       } catch (error) { return projectMachineProvisionerActionFailure(error, () => submitted ? pending(resource) : { kind: 'rejected', code: 'credential_unavailable' }); }

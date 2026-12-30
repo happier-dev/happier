@@ -38,7 +38,9 @@ import {
   resolveAgentInputPanelLayoutStyle,
 } from './agentInputChromeStyles';
 import { AgentInputAttachmentsRow } from './AgentInputAttachmentsRow';
+import { useAttachmentRowFocus } from './useAttachmentRowFocus';
 import { AgentInputDocumentPreviewText } from './AgentInputDocumentPreviewText';
+import { AgentInputScrollableChipRow } from '../layout/AgentInputScrollableChipRow';
 import { resolveAgentInputFieldAccessoryGeometry } from './AgentInputFieldAccessories';
 import type {
   AgentInputDocumentPreviewReference,
@@ -50,6 +52,7 @@ export type {
   AgentInputDocumentPreviewSelection,
 } from './agentInputDocumentPreviewTypes';
 
+const NO_ATTACHMENTS: readonly AgentInputAttachmentsRowItem[] = [];
 const NO_ANCHOR: React.RefObject<View | null> = { current: null };
 /** The field accessories' drawn circle; its target grows to the platform minimum around it. */
 const ACCESSORY_VISUAL_SIZE = AGENT_INPUT_QUIET_ICON_SIZE_PX;
@@ -81,9 +84,8 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: 'flex-end',
     columnGap: theme.space.s8,
   },
+  chipsContainer: { flex: 1, minWidth: 0 },
   chips: {
-    flex: 1,
-    minWidth: 0,
     flexDirection: 'row',
     flexWrap: 'wrap',
     columnGap: theme.space.s6,
@@ -92,10 +94,7 @@ const styles = StyleSheet.create((theme) => ({
   chipsNarrow: {
     columnGap: theme.space.s4,
   },
-  chipsScroll: {
-    flexWrap: 'nowrap',
-    overflow: 'hidden',
-  },
+  chipsScroll: { flexWrap: 'nowrap' },
   chipLine: {
     flexDirection: 'row',
     minWidth: 0,
@@ -207,6 +206,8 @@ export const AgentInputDocumentPreview = React.memo(
       pointerDown.current = false;
       latestActivate.current(selection);
     }, []);
+    const attachments = props.attachmentRowItems ?? NO_ATTACHMENTS;
+    const attachmentFocus = useAttachmentRowFocus(attachments, activate);
     const activateOnFocus = React.useCallback(() => {
       if (!pointerDown.current) activate();
     }, [activate]);
@@ -361,6 +362,29 @@ export const AgentInputDocumentPreview = React.memo(
       belowToggle: false,
     });
 
+    const chipsStyle = [styles.chips, narrow ? styles.chipsNarrow : null];
+    const chips = (
+      <>
+        {control(
+          'actionMenu',
+          <View style={[AGENT_INPUT_ACTION_CHIP_STYLE, AGENT_INPUT_ACTION_CHIP_ICON_ONLY_STYLE]}>
+            <Icon
+              name="plus"
+              size={AGENT_INPUT_CHIP_ICON_SIZE_PX}
+              color={tint}
+              style={AGENT_INPUT_CHIP_ICON_STYLE}
+            />
+          </View>,
+        )}
+        {rowIds.map((id) =>
+          id === 'engine'
+            ? engineChip && control(id, engineChip)
+            : (extraControlNodesById[id] ?? []).map((node, index) => (
+                <React.Fragment key={`${id}:${index}`}>{node}</React.Fragment>
+              )),
+        )}
+      </>
+    );
     return (
       <View
         testID={props.testID ?? 'agent-input-document-preview'}
@@ -374,12 +398,11 @@ export const AgentInputDocumentPreview = React.memo(
           finishRole="composer"
           style={styles.panel}
         >
-          {props.attachmentRowItems !== undefined &&
-          props.attachmentRowItems.length > 0 ? (
+          {attachments.length > 0 ? (
             <View testID="agent-input-document-preview-attachments">
               <AgentInputAttachmentsRow
-                items={props.attachmentRowItems}
-                onRequestComposerFocus={activate}
+                items={attachments}
+                focus={attachmentFocus}
               />
             </View>
           ) : null}
@@ -417,32 +440,17 @@ export const AgentInputDocumentPreview = React.memo(
           ) : null}
           </View>
           <View testID="agent-input-document-preview-footer" style={styles.footer}>
-            <View
-              style={[
-                styles.chips,
-                narrow ? styles.chipsNarrow : null,
-                actionBarLayout === 'scroll' ? styles.chipsScroll : null,
-              ]}
-            >
-              {control(
-                'actionMenu',
-                <View style={[AGENT_INPUT_ACTION_CHIP_STYLE, AGENT_INPUT_ACTION_CHIP_ICON_ONLY_STYLE]}>
-                  <Icon
-                    name="plus"
-                    size={AGENT_INPUT_CHIP_ICON_SIZE_PX}
-                    color={tint}
-                    style={AGENT_INPUT_CHIP_ICON_STYLE}
-                  />
-                </View>,
-              )}
-              {rowIds.map((id) =>
-                id === 'engine'
-                  ? engineChip && control(id, engineChip)
-                  : (extraControlNodesById[id] ?? []).map((node, index) => (
-                      <React.Fragment key={`${id}:${index}`}>{node}</React.Fragment>
-                    )),
-              )}
-            </View>
+            {actionBarLayout === 'scroll' ? (
+              <AgentInputScrollableChipRow
+                containerStyle={styles.chipsContainer}
+                contentStyle={[...chipsStyle, styles.chipsScroll]}
+                indicatorColor={tint}
+              >
+                {chips}
+              </AgentInputScrollableChipRow>
+            ) : (
+              <View style={[styles.chipsContainer, ...chipsStyle]}>{chips}</View>
+            )}
           </View>
         </GlassSurface>
       </View>

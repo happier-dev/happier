@@ -103,6 +103,15 @@ export async function readCurrentMcpServerCatalogForOperation(input: Readonly<{
   return observation && !witness?.() ? unavailable() : catalog;
 }
 
+/** Read the catalog for a finite CLI invocation before its Settings snapshot exists. */
+export function readCliMcpServerCatalogFromCredentials(credentials: StoredCredentials) {
+  return createCapturedStore({ credentials, base: resolveServerHttpBaseUrl(), serverId: configuration.activeServerId,
+    assertCurrent: () => {},
+    readSnapshot: () => null,
+    publishSource: async () => {},
+  }).readCatalog();
+}
+
 /** A signed finite effect never publishes to the installed Account's Settings snapshot. */
 export function createCliMcpServerStoreForRequester(input: Readonly<{
   accountId: string; credentials: StoredCredentials; serverId: string; serverHttpBaseUrl: string; signal?: AbortSignal;

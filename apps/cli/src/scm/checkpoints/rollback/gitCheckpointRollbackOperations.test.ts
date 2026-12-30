@@ -1,10 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
+import { resolveGitCheckpointBackendContext } from '../gitCheckpointAdapter';
 import { buildGitCheckpointRollbackScopeId } from './gitCheckpointRollbackScope';
 import { applyGitCheckpointReversePatch, createGitRollbackStash } from './gitCheckpointRollbackOperations';
 import { buildRepositoryCheckpointRefs } from '../refs';
@@ -35,6 +36,113 @@ function createRepo(): Readonly<{ repoRoot: string; context: ScmBackendContext }
 }
 
 describe('applyGitCheckpointReversePatch', () => {
+    it('rewinds captured files from a nested Session only in its own worktree', async () => {
+        const fixture = mkdtempSync(join(tmpdir(), 'happier-nested-checkpoint-'));
+        try {
+            const root = join(fixture, 'repo');
+            const nested = join(root, 'nested');
+            const linked = join(fixture, 'linked');
+            const other = join(fixture, 'other');
+            mkdirSync(nested, { recursive: true });
+            mkdirSync(other);
+            const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, stdio: 'ignore' });
+            git(root, 'init');
+            git(root, 'config', 'user.email', 'checkpoint@example.test');
+            git(root, 'config', 'user.name', 'Checkpoint Test');
+            writeFileSync(join(root, 'tracked.txt'), 'base\n');
+            git(root, 'add', 'tracked.txt');
+            git(root, 'commit', '-m', 'initial');
+            git(root, 'worktree', 'add', '--detach', linked);
+            git(other, 'init');
+
+            const context = await resolveGitCheckpointBackendContext({ cwd: nested });
+            if (!context?.detection.rootPath) throw new Error('Expected a worktree root');
+            const sessionId = 'session-nested';
+            const turnId = 'turn-edit';
+            const refs = buildRepositoryCheckpointRefs({
+                scopeId: buildGitCheckpointRollbackScopeId({ repoRoot: context.detection.rootPath, sessionId }),
+                turnId,
+            });
+            writeFileSync(join(root, 'unrelated.txt'), 'existing local work\n');
+            expect(await captureGitRepositoryCheckpoint({ context, checkpointRef: refs.turnStart! }))
+                .toMatchObject({ success: true });
+            writeFileSync(join(root, 'tracked.txt'), 'edited\n');
+            expect(await captureGitRepositoryCheckpoint({ context, checkpointRef: refs.turnFinal! }))
+                .toMatchObject({ success: true });
+
+            const request = {
+                v: 1,
+                sessionId,
+                turnId,
+                cwd: context.detection.rootPath,
+                codeMode: 'code_only_without_stash',
+                backupMode: 'happier_checkpoint_only',
+                expectedStartRef: refs.turnStart!.ref,
+                expectedFinalRef: refs.turnFinal!.ref,
+                codeOnlyTranscriptDivergenceConfirmed: true,
+            } as const;
+            for (const cwd of [linked, other]) {
+                expect(await applyGitCheckpointReversePatch({ context, backupCaptured: true, request: { ...request, cwd } }))
+                    .toMatchObject({ diagnostics: ['checkpoint_rollback_worktree_mismatch'] });
+            }
+            expect(await applyGitCheckpointReversePatch({ context, backupCaptured: true, request }))
+                .toMatchObject({ status: 'applied', changedPaths: ['tracked.txt'], diagnostics: [] });
+            expect(readFileSync(join(root, 'tracked.txt'), 'utf8')).toBe('base\n');
+            expect(readFileSync(join(root, 'unrelated.txt'), 'utf8')).toBe('existing local work\n');
+            expect(readFileSync(join(linked, 'tracked.txt'), 'utf8')).toBe('base\n');
+        } finally {
+            rmSync(fixture, { recursive: true, force: true });
+        }
+    });
+
+    it.each([
+        { name: 'text containing binary markers', content: Buffer.from('GIT binary patch\nBinary files a/a and b/a differ\n'), binary: false },
+        { name: 'genuine binary data', content: Buffer.from([0, 1, 2, 255]), binary: true },
+    ])('distinguishes $name when rewinding a captured file', async ({ content, binary }) => {
+        const { repoRoot, context } = createRepo();
+        try {
+            const sessionId = 'session-1';
+            const turnId = 'turn-1';
+            const refs = buildRepositoryCheckpointRefs({
+                scopeId: buildGitCheckpointRollbackScopeId({ repoRoot, sessionId }),
+                turnId,
+            });
+            const path = join(repoRoot, 'tracked.txt');
+            expect(await captureGitRepositoryCheckpoint({ context, checkpointRef: refs.turnStart! }))
+                .toMatchObject({ success: true });
+            writeFileSync(path, content);
+            expect(await captureGitRepositoryCheckpoint({ context, checkpointRef: refs.turnFinal! }))
+                .toMatchObject({ success: true });
+
+            const result = await applyGitCheckpointReversePatch({
+                context,
+                backupCaptured: true,
+                request: {
+                    v: 1,
+                    sessionId,
+                    turnId,
+                    cwd: repoRoot,
+                    codeMode: 'code_only_without_stash',
+                    backupMode: 'happier_checkpoint_only',
+                    expectedStartRef: refs.turnStart!.ref,
+                    expectedFinalRef: refs.turnFinal!.ref,
+                    codeOnlyTranscriptDivergenceConfirmed: true,
+                },
+            });
+
+            if (binary) {
+                expect(result).toMatchObject({ status: 'unavailable', changedPaths: [], skippedPaths: ['tracked.txt'],
+                    diagnostics: ['binary_checkpoint_rollback_unsupported'] });
+                expect(readFileSync(path)).toEqual(content);
+            } else {
+                expect(result).toMatchObject({ status: 'applied', changedPaths: ['tracked.txt'], diagnostics: [] });
+                expect(readFileSync(path, 'utf8')).toBe('base\n');
+            }
+        } finally {
+            rmSync(repoRoot, { recursive: true, force: true });
+        }
+    });
+
     it('refuses to mutate when the current worktree diverged from the expected final checkpoint', async () => {
         const { repoRoot, context } = createRepo();
         const sessionId = 'session-1';

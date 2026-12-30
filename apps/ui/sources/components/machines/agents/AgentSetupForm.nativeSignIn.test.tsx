@@ -15,10 +15,19 @@ import { installOwnMachineApprovalReplayBoundary } from '@/dev/testkit/harness/a
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createHydratedPlainMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { projectConnectedAccountDescriptorV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
+import { PluginConnectedAccountDescriptorContributionV2Schema } from '@happier-dev/protocol/connect/pluginConnectedAccountAuthenticationV2';
 import { createServerScopedMachineRpcBoundaryMock } from '@/dev/testkit/mocks/serverScopedRpc';
 import { buildMachineAgentInventoryDescriptors, type MachineAgentInventoryItem } from '@happier-dev/protocol/capabilities';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
+import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { machineAgentSignInTerminalKey } from '@happier-dev/protocol/daemon/agentSignIn';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { PLUGIN_MANIFEST as CODEX_MANIFEST } from '../../../../../../packages/plugins/codex/src/manifest';
 
@@ -43,6 +52,9 @@ const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 await loadSyncSingletonForTests();
 const { Modal } = await import('@/modal');
+const { storage } = await import('@/sync/domains/state/storage');
+const { refreshMachineAgents } = await import('@/agents/machineAgents/useMachineAgents');
+const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { useServerCredentialAccountScopeBinding } =
   await import('@/sync/domains/scope/useServerCredentialAccountScopes');
 const { serverAccountScopedResourceKey } =
@@ -54,6 +66,8 @@ const { AgentSetupForm } = await import('./AgentSetupForm');
 const { AgentSignInTerminalHostProvider } = await import('./signInTerminalHost');
 const { t } = await import('@/text');
 
+const codexService = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+const purposesPath = `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`;
 const installed: MachineAgentInventoryItem = {
   agentId: 'codex',
   title: 'Codex',
@@ -73,16 +87,32 @@ const installed: MachineAgentInventoryItem = {
 };
 
 // What a daemon projects for the installed Codex plugin: its own manifest, so the launches are the ones it declares.
-const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {}, agentsById: { codex: {
-  id: 'codex', title: 'Codex', cli: CODEX_MANIFEST.contributes?.agents?.[0]?.cli,
-  capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
-} } });
+function codexProjection(hasService: boolean) {
+  const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse(
+    CODEX_MANIFEST.contributes?.connectedAccountDescriptors?.find(entry => entry.id === codexService.localId),
+  );
+  return PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: hasService ? {
+    connectedAccounts: { family: 'connectedAccounts', entriesById: {
+      'happier.agent.codex/openai-codex': projectConnectedAccountDescriptorV1({
+        descriptor,
+        serviceId: codexService.localId, pluginId: codexService.pluginId,
+        provenance: 'first_party', sourceKind: 'bundled',
+        availability: { state: 'available', reason: 'resolved' }, diagnostics: [],
+      }),
+    } },
+  } : {}, agentsById: { codex: {
+    id: 'codex', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.codex, title: 'Codex', cli: CODEX_MANIFEST.contributes?.agents?.[0]?.cli,
+    ...(hasService ? { connectedAccounts: [{ purpose: 'primary', service: codexService, credentialKinds: ['oauth'] }] } : {}),
+    capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+  } } });
+}
 
 afterEach(() => standardCleanup());
 
 /** Agent Setup on one Machine whose daemon Prepare places the Codex login in `signInScope`. */
 async function renderAgentSetup(signInScope: 'machineOwner' | 'sharedAgent' | 'member', machineId = `${signInScope}-devbox`, definitionId?: string,
-  onAverys?: Readonly<{ role: 'use' | 'manage'; ownUser?: boolean }>, terminalHost?: React.ComponentProps<typeof AgentSignInTerminalHostProvider>['host']) {
+  onAverys?: Readonly<{ role: 'use' | 'manage'; ownUser?: boolean }>, terminalHost?: React.ComponentProps<typeof AgentSignInTerminalHostProvider>['host'], defaultMode?: 'saved' | 'refused', ready = false) {
+  const projection = codexProjection(Boolean(defaultMode));
   const agentId = definitionId ? buildConfiguredAcpAgentSelectionV1(definitionId).agentId : 'codex';
   const item: MachineAgentInventoryItem = definitionId ? {
     ...installed, agentId, definitionId, title: 'Private ACP',
@@ -91,7 +121,7 @@ async function renderAgentSetup(signInScope: 'machineOwner' | 'sharedAgent' | 'm
     // The Machine answers for the person who asks: only their own user there can be signed in.
     ...installed, signIn: { ...installed.signIn, status: onAverys.ownUser ? 'signedIn' : 'signedOut' },
     install: { ...installed.install, ...(onAverys.ownUser ? { executionScope: 'member' as const } : {}) },
-  } : installed;
+  } : ready ? { ...installed, signIn: { ...installed.signIn, status: 'signedIn' } } : installed;
   await home.reset();
   boundary.rpc.mockReset();
   boundary.confirm.mockReset();
@@ -125,6 +155,47 @@ async function renderAgentSetup(signInScope: 'machineOwner' | 'sharedAgent' | 'm
       }] } },
     }) });
   }
+  const scope = { serverId, accountId: 'fixture-account' };
+  if (ready) {
+    const defaults = createRootLayoutFeaturesResponse();
+    const features = FeaturesResponseSchema.parse({ ...defaults, capabilities: {
+      ...defaults.capabilities,
+      connectedServices: { ...defaults.capabilities.connectedServices, qualifiedAccounts: { protocolVersion: 4 } },
+    } });
+    home.answer(serverId, '/v1/features', { body: features });
+    home.answer(serverId, '/v1/features/authenticated', { body: features });
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+    const profile = AccountProfileSchema.parse({
+      id: 'fixture-account',
+      connectedAccountsV4: [{
+        ref: { service: codexService, accountId: 'work' }, revisionSemantics: 'revisioned',
+        credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', status: 'connected', kind: 'oauth', authenticationModeId: 'oauth',
+        configurationReady: true, configurationRevision: null, displayName: 'Work account', scopes: [],
+      }],
+    });
+    home.answer(serverId, 'GET /v1/account/profile', { body: profile });
+    // Changing sign-in starts from an already loaded Account and its working default.
+    await act(async () => {
+      storage.getState().activateProfileScope(scope);
+      storage.getState().applyProfileForScope(scope, profile);
+    });
+  }
+  const launchOrder: string[] = [];
+  if (defaultMode) {
+    home.answer(serverId, 'GET /v1/account/encryption/currentness', { body: { mode: 'plain', version: 1,
+      settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } });
+    home.answer(serverId, `GET ${purposesPath}`, { body: { status: 'present', revision: 1, content: {
+      t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [{
+        purpose: { consumer: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.codex, purpose: 'primary' },
+        target: { kind: 'account', account: { service: codexService, accountId: 'work' } },
+      }] } },
+    } } });
+    home.answer(serverId, `POST ${purposesPath}`, { select: () => {
+      launchOrder.push('write');
+      return { body: { status: 'updated', revision: 2, cursor: 2 } };
+    } });
+    if (defaultMode === 'refused') await home.setActionPolicy(serverId, 'connectedServices.accounts.purposeDefault.set', 'ui', 'off');
+  }
   home.answer(serverId, '/v1/machines', { body: [fixture] });
   home.answer(serverId, `GET /v1/machines/${machineId}`, {
     body: { machine: fixture },
@@ -140,6 +211,12 @@ async function renderAgentSetup(signInScope: 'machineOwner' | 'sharedAgent' | 'm
     machineId,
   });
   boundary.rpc.mockImplementation(async ({ method, payload }: { method: string; payload?: { launchId?: string; definitionId?: string } }) => {
+    if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE)
+      return { protocolVersion: 1, projection };
+    if (method === RPC_METHODS.CAPABILITIES_DETECT)
+      return { protocolVersion: 1, results: { 'cli.codex': { ok: true, checkedAt: Date.now(), data: item } } };
+    if (method === RPC_METHODS.DAEMON_AGENTS_INSTALL_LIST)
+      return { ok: true, jobs: [] };
     if (method === 'daemon.agents.signIn.prepare') {
       if (payload?.definitionId !== definitionId)
         return { ok: false, errorCode: 'agent_login_unsupported', error: 'agent_login_unsupported' };
@@ -150,8 +227,10 @@ async function renderAgentSetup(signInScope: 'machineOwner' | 'sharedAgent' | 'm
         signInScope,
       };
     }
-    if (method === 'daemon.terminal.ensure')
+    if (method === 'daemon.terminal.ensure') {
+      launchOrder.push('terminal');
       return { ok: true, terminalId: 'codex-login', reused: false };
+    }
     if (method === 'daemon.agents.signIn.status')
       return {
         status: item.signIn.status,
@@ -162,7 +241,6 @@ async function renderAgentSetup(signInScope: 'machineOwner' | 'sharedAgent' | 'm
       };
     throw new Error(`Unexpected fixture RPC ${method}`);
   });
-  const scope = { serverId, accountId: 'fixture-account' };
   const binding = await renderHook(() =>
     useServerCredentialAccountScopeBinding(serverId),
   );
@@ -186,20 +264,30 @@ async function renderAgentSetup(signInScope: 'machineOwner' | 'sharedAgent' | 'm
     await waitForHomeGovernance(() => expect(getAcpCatalogSnapshot(scope)?.data?.definitions)
       .toEqual([expect.objectContaining({ id: definitionId })]));
   }
-  await act(async () => {
+  if (ready) {
+    const accountLifetime = binding.getCurrent().binding;
+    if (!accountLifetime?.isCurrent()) throw new Error('Expected the Home Account to be active');
+    await act(async () => refreshMachineAgents({
+      serverId, machineId, accountLifetime, agentId, force: true, skipLatestVersion: true,
+    }));
+  } else await act(async () => {
     machineAgentInventoryStore.publish(
       serverAccountScopedResourceKey(scope, 'machine-agents', machineId),
       {
         status: 'ready',
         items: [item],
         descriptors: definitionId ? [item] : buildMachineAgentInventoryDescriptors(projection),
-        lastCheckedAt: 1,
-        connectedServicesByAgentId: { [agentId]: [] },
+        lastCheckedAt: Date.now(),
+        connectedServicesByAgentId: { [agentId]: defaultMode ? [{
+          serviceId: 'happier.agent.codex/openai-codex', title: 'ChatGPT',
+          connected: false, healthy: false, profileLabel: null, profiles: [],
+        }] : [] },
       },
     );
   });
   if (!definitionId && !onAverys) {
-    await waitForHomeGovernance(() => expect(screen.findByTestId('agent-setup.openTerminal'), screen.getTextContent()).not.toBeNull());
+    const expectedControl = ready ? 'agent-setup.changeSignIn' : 'agent-setup.openTerminal';
+    await waitForHomeGovernance(() => expect(screen.findByTestId(expectedControl), screen.getTextContent()).not.toBeNull());
   }
   vi.mocked(Modal.show).mockClear();
   const methods = () =>
@@ -210,25 +298,31 @@ async function renderAgentSetup(signInScope: 'machineOwner' | 'sharedAgent' | 'm
     vi
       .mocked(Modal.show)
       .mock.calls.filter(([modal]) => modal.props && 'target' in modal.props);
-  return { screen, binding, methods, terminalSheets };
+  return { screen, binding, methods, terminalSheets, launchOrder };
 }
 
 describe('Agent Setup native sign-in into a shared OS user', () => {
-  it('asks before anything launches and opens the terminal only once the person confirms', async () => {
-    const { screen, binding, methods, terminalSheets } =
-      await renderAgentSetup('sharedAgent');
+  it.each(['setup', 'change sign-in'])('preserves the Agent default on decline and updates it before the confirmed shared login from %s', async entry => {
+    const ready = entry === 'change sign-in';
+    const { screen, binding, methods, terminalSheets, launchOrder } =
+      await renderAgentSetup('sharedAgent', `shared-agent-${entry.replace(' ', '-')}`, undefined, undefined, undefined, 'saved', ready);
     try {
+      if (ready) {
+        await screen.pressByTestIdAsync('agent-setup.changeSignIn');
+        await screen.pressByTestIdAsync('agent-setup.way.native');
+      }
       boundary.confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
       await screen.pressByTestIdAsync('agent-setup.openTerminal');
       await waitForHomeGovernance(() =>
         expect(boundary.confirm).toHaveBeenCalledOnce(),
       );
       await waitForHomeGovernance(() =>
-        expect(screen.findByTestId('agent-setup.openTerminal')).not.toBeNull(),
+        expect(screen.findByTestId('agent-setup.openTerminal'), screen.getTextContent()).not.toBeNull(),
       );
       expect(methods()).toContain('daemon.agents.signIn.prepare');
       expect(methods()).not.toContain('daemon.terminal.ensure');
       expect(terminalSheets()).toHaveLength(0);
+      expect(launchOrder).toEqual([]);
       await screen.pressByTestIdAsync('agent-setup.openTerminal');
       await waitForHomeGovernance(() =>
         expect(
@@ -237,6 +331,27 @@ describe('Agent Setup native sign-in into a shared OS user', () => {
       );
       expect(boundary.confirm).toHaveBeenCalledTimes(2);
       expect(terminalSheets()).toHaveLength(1);
+      expect(launchOrder).toEqual(['write', 'terminal']);
+    } finally {
+      await screen.unmount();
+      await binding.unmount();
+    }
+  });
+
+  it('keeps the terminal closed when the confirmed default change is refused', async () => {
+    const { screen, binding, methods, terminalSheets, launchOrder } =
+      await renderAgentSetup('sharedAgent', 'shared-agent-refused', undefined, undefined, undefined, 'refused');
+    try {
+      boundary.confirm.mockResolvedValueOnce(true);
+      vi.mocked(Modal.alert).mockClear();
+      await screen.pressByTestIdAsync('agent-setup.openTerminal');
+      await waitForHomeGovernance(() => expect(Modal.alert).toHaveBeenCalledWith(
+        t('common.error'), t('actionConfirmations.turnedOffUnnamedMessage'), expect.any(Array),
+      ));
+      expect(boundary.confirm).toHaveBeenCalledOnce();
+      expect(methods()).not.toContain('daemon.terminal.ensure');
+      expect(terminalSheets()).toHaveLength(0);
+      expect(launchOrder).toEqual([]);
     } finally {
       await screen.unmount();
       await binding.unmount();
@@ -337,10 +452,11 @@ describe('Agent Setup native sign-in into a shared OS user', () => {
 
   it.each([['cancelled', true], ['still running', false]] as const)('closes the page terminal with Cancel once the login is %s', async (_name, closes) => {
     const terminalHost = { open: vi.fn(), close: vi.fn() };
-    const { screen, binding, methods } = await renderAgentSetup('member', `cancel-${closes}-devbox`, undefined, undefined, terminalHost);
+    const machineId = `cancel-${closes}-devbox`;
+    const { screen, binding, methods } = await renderAgentSetup('member', machineId, undefined, undefined, terminalHost);
     const answer = boundary.rpc.getMockImplementation()!;
     boundary.rpc.mockImplementation(async (request: { method: string }) => request.method === 'daemon.terminal.list'
-      ? { ok: true, terminals: [{ terminalId: 'codex-login', terminalKey: `provider-login:cancel-${closes}-devbox:codex`, cwd: '/fixture', ended: false, exit: null }] }
+      ? { ok: true, terminals: [{ terminalId: 'codex-login', terminalKey: machineAgentSignInTerminalKey(machineId, 'codex'), cwd: '/fixture', ended: false, exit: null }] }
       : request.method === 'daemon.terminal.close' ? closes ? { ok: true } : { ok: false, errorCode: 'terminal_close_failed', error: 'terminal_close_failed' } : await answer(request));
     try {
       await screen.pressByTestIdAsync('agent-setup.openTerminal');

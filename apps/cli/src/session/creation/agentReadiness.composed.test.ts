@@ -25,6 +25,12 @@ import type { CapabilityDetectRequest } from '@/capabilities/types';
 import { resolveAgentCliLaunchSpec } from '@/packagedRuntime/managedTools/requireAgentCliLaunchSpec';
 import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { projectAdmittedSpawnProfileValues } from '@/daemon/spawn/resolveSpawnLaunchProfileDefaults';
+import { resolveSpawnChildEnvironment } from '@/daemon/spawn/resolveSpawnChildEnvironment';
+
 vi.mock('socket.io-client', () => ({ io: vi.fn() }));
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); resetServerFeaturesClientForTests(); });
 
@@ -50,8 +56,25 @@ it.each([
   { role: 'manage', installed: false, outdated: false, acquireAllowed: true, refusal: 'agent_cli_not_ready', terminalFailed: true },
   { role: 'manage', installed: true, outdated: true, acquireAllowed: true, refusal: 'agent_cli_not_ready', terminalFailed: true, dependencyMissing: true },
   { role: 'manage', installed: true, outdated: false, acquireAllowed: true, refusal: 'agent_cli_not_ready', dependencyMissing: true },
-] as const)('admits Agent readiness before Session birth ($role, installed=$installed, outdated=$outdated, hostPath=$hostPath, metadataProbeForbidden=$metadataProbeForbidden, capabilityUnknown=$capabilityUnknown, inventoryFailure=$inventoryFailure, remoteFiles=$remoteFiles, deferredClone=$deferredClone, cloneBranch=$cloneBranch)', async testCase => {
+  { role: 'manage', installed: false, outdated: false, acquireAllowed: true, refusal: null, presetProgram: 'valid' },
+  { role: 'manage', installed: false, outdated: false, acquireAllowed: true, refusal: null, presetProgram: 'missing' },
+] as const)('admits Agent readiness before Session birth ($role, installed=$installed, outdated=$outdated, hostPath=$hostPath, metadataProbeForbidden=$metadataProbeForbidden, capabilityUnknown=$capabilityUnknown, inventoryFailure=$inventoryFailure, remoteFiles=$remoteFiles, deferredClone=$deferredClone, cloneBranch=$cloneBranch, presetProgram=$presetProgram)', async testCase => {
   const { installed, outdated, acquireAllowed, refusal } = testCase;
+  const presetProgram = 'presetProgram' in testCase ? testCase.presetProgram : undefined;
+  const agentId = presetProgram ? 'opencode' : 'codex';
+  const presetFixture = presetProgram
+    ? await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.opencode'] } })
+    : undefined;
+  const presetRecord = presetFixture && await (async () => {
+    onTestFinished(async () => await presetFixture.dispose());
+    const program = join(presetFixture.happyHomeDir, 'walk29-preset-opencode');
+    if (presetProgram === 'valid') await writeExecutableScript(program, '#!/bin/sh\nprintf "2.6.7\\n"\n');
+    return ProfileRecordV1Schema.parse({ v: 1, id: 'alternate-program', enabled: true, promptStack: [], secretBindings: {},
+      definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'alternate-program',
+        name: 'Alternate program', createdAt: 1, updatedAt: 1,
+        extraEnvironmentVariables: [{ name: 'HAPPIER_OPENCODE_PATH', value: program, isSecret: false }] } },
+    });
+  })();
   const remoteFiles = 'remoteFiles' in testCase && testCase.remoteFiles;
   const deferredClone = 'deferredClone' in testCase && testCase.deferredClone;
   const cloneBranch = 'cloneBranch' in testCase ? testCase.cloneBranch : undefined;
@@ -140,24 +163,24 @@ it.each([
         return { ok: true, result: await socketRpcCodec.encodeResponse(content, { protocolVersion: 1 }, decoded.callId) };
       }
       result = { protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {}, agentsById: {
-        codex: { id: 'codex', title: 'Codex', capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } },
+        [agentId]: { id: agentId, title: agentId, capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } },
       } } };
     } else if (method === RPC_METHODS.CAPABILITIES_DETECT) {
       if (capabilityUnknown) {
         // Observed live daemon response when this capability has no registration.
-        result = { protocolVersion: 1, results: { 'cli.codex': { ok: false, checkedAt: 1,
+        result = { protocolVersion: 1, results: { [`cli.${agentId}`]: { ok: false, checkedAt: 1,
           error: { code: 'unknown-capability', message: 'Capability is not registered' } } } };
       } else {
         // Keep physical detection/projection real behind the Machine network boundary.
         // Keep the real capability request/context path: readiness must not
         // spend optional metadata subprocesses before its native spawn.
-        const request: CapabilityDetectRequest = { id: 'cli.codex', params: decoded.params && typeof decoded.params === 'object'
+        const request: CapabilityDetectRequest = { id: `cli.${agentId}`, params: decoded.params && typeof decoded.params === 'object'
           && 'requests' in decoded.params && Array.isArray(decoded.params.requests)
           ? decoded.params.requests[0]?.params : undefined };
         const data = hostPath ? buildCliCapabilityData({ request,
           entry: (await buildDetectContext([request])).cliSnapshot?.clis.codex }) : facts;
         if (hostPath) expect(data).toMatchObject({ resolutionSource: 'system', resolvedPath: hostExecutablePath });
-        result = { protocolVersion: 1, results: { 'cli.codex': { ok: true, checkedAt: 1, data } } };
+        result = { protocolVersion: 1, results: { [`cli.${agentId}`]: { ok: true, checkedAt: 1, data } } };
       }
     } else if (method === RPC_METHODS.DAEMON_AGENTS_INSTALL_START) {
       events.push(outdated ? 'update' : 'install');
@@ -186,6 +209,10 @@ it.each([
   });
   vi.spyOn(axios, 'post').mockImplementation(async (url, raw) => {
     const path = new URL(String(url)).pathname;
+    if (presetRecord && path === '/v1/account/entity-rows/profiles/records/read') return { status: 200, data: {
+      row: { status: 'present', revision: 1, content: { t: 'plain', v: presetRecord } },
+      transferControl: { status: 'absent' },
+    } };
     if (path === '/v2/sessions/lookup-by-tags') return { status: 200, data: { sessions: bornSession ? [bornSession] : [] } };
     if (path === '/v1/sessions') {
       events.push('birth');
@@ -245,6 +272,25 @@ it.each([
     }, spawnedSession: {
       // The native process boundary performs birth and launch together.
       spawn: async request => {
+        if (presetFixture && presetRecord?.definition.kind === 'inline') {
+          expect(request.profileId).toBe(presetRecord.id);
+          const profile = presetRecord.definition.profile;
+          const options = { ...request, directory: presetFixture.happyHomeDir };
+          const admitted = projectAdmittedSpawnProfileValues(options, undefined, undefined, profile);
+          if (!admitted.ok) throw new Error('Preset values were not admitted');
+          const launch = await resolveSpawnChildEnvironment({
+            options, happyHomeDir: presetFixture.happyHomeDir, pluginRuntimeRegistry: presetFixture.registry,
+            resolvedAgentId: agentId, daemonSpawnHooks: null, nativeAccountSettings: {},
+            processEnv: { NODE_ENV: 'test', PATH: '', HOME: presetFixture.happyHomeDir,
+              USERPROFILE: presetFixture.happyHomeDir, HAPPIER_JS_RUNTIME_PATH: process.execPath },
+            profileEnvironmentVariables: admitted.environment ?? {},
+            admittedPresetEnvironment: admitted.admittedEnvironment,
+            logDebug: () => {}, logInfo: () => {}, logWarn: () => {},
+          });
+          if (!launch.ok) return { type: 'error', errorCode: launch.errorCode,
+            errorMessage: launch.errorMessage, errorDetail: launch.errorDetail };
+          expect(launch.agentCliLaunchSpec?.resolvedPath).toBe(profile.extraEnvironmentVariables[0]?.value);
+        }
         // The copy lies in the folder of the user its Agent runs as and stays the Session's own.
         if (remoteFiles) expect(request).toMatchObject({ directory: deferredClone ? clonedDirectory : targetWorkspace.rootPath,
           directoryKind: deferredClone ? 'path' : 'managed',
@@ -283,14 +329,26 @@ it.each([
     ...(remoteFiles ? { sessionPlacement: { kind: 'machine', target: { serverId: 'home-a', machineId },
       projectFilesSource: { target: { serverId: 'home-a', machineId: sourceWorkspace.machineId }, directory: sourceWorkspace.rootPath },
       ...(deferredClone ? { projectFiles: { kind: 'git_clone', ...(cloneBranch ? { branch: cloneBranch } : {}) } } : {}) } } : {}),
-    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+    agentTarget: { kind: 'agent', identity: { pluginId: `happier.agent.${agentId}`, localId: agentId } },
+    ...(presetRecord ? { profileId: presetRecord.id } : {}),
     connectedServices: { v: 2, bindingsByServiceId: {} }, memoryEnabled: false });
   const result = await executor.execute('session.spawn_new', input, { surface: 'cli', authority: 'present_user',
     actionCaller: { kind: 'host' }, serverId: 'home-a', actionRequestId: requestId, bypassApprovals: true });
-  if (inventoryFailure) {
+  if (presetProgram) {
+    expect(acquisitionRequests, JSON.stringify(result)).toEqual([]);
+    if (presetProgram === 'valid') {
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success', sessionId } });
+      expect(events).toEqual(['birth', 'spawn']);
+    } else {
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: false, details: { launchError: {
+        message: "The program path in Preset Alternate program doesn't exist",
+        profileRefusal: { profileId: presetRecord?.id, reason: 'profile_program_path_missing' },
+      } } });
+      expect(events).toEqual([]);
+    }
+  } else if (inventoryFailure) {
     expect(result).toMatchObject({ ok: false, errorCode: inventoryFailure });
     expect(events).toEqual(['inventory']);
-    expect(acquisitionRequests).toEqual([]);
   } else if (actionFailure || !acquireAllowed && !installed) {
     expect(result).toMatchObject({ ok: false,
       errorCode: actionFailure ? 'machine_target_not_current' : RPC_ERROR_CODES.FORBIDDEN });

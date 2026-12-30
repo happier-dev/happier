@@ -4,8 +4,9 @@ import type { ConnectedServiceAuthGroupSwitchCoordinator } from '../accountGroup
 import type { ConnectedServiceRuntimeFailureClassification } from './types';
 import type { ConnectedServiceDaemonAuthBridgeRefreshResult } from '../daemonAuthBridgeTypes';
 import { connectedServiceRecoveryScopeKey, type ConnectedServiceRecoveryScope, type ConnectedServiceRuntimeTarget } from '../runtimeRegistry/target';
-import type { ConnectedServiceTemporaryThrottleRetryScheduler, ConnectedServiceTemporaryThrottleContinuationIntent } from './temporaryThrottleRetryScheduler';
+import type { ConnectedServiceTemporaryThrottleRetryScheduler, ConnectedServiceTemporaryThrottleContinuationIntent, RunQuotaWake } from './temporaryThrottleRetryScheduler';
 import { continueConnectedServiceRecoveryForScope } from '../continuation/continuationResumePrompt';
+import type { ConnectedServiceAccountLimitAnswer } from '../quotas/ConnectedServiceQuotasCoordinator';
 import { resolveRuntimeAuthRecoveryResultDisposition } from './resolveRuntimeAuthRecoveryResultDisposition';
 import {
     decideConnectedServiceRecovery,
@@ -217,6 +218,7 @@ export async function handleConnectedServiceRuntimeAuthFailure(input: Readonly<{
     sessionId?: string;
     signal?: AbortSignal;
     scope?: ConnectedServiceRecoveryScope;
+    modelId?: string | null;
     selection: RuntimeSelection | null;
     classification: ConnectedServiceRuntimeFailureClassification | null;
     switchesThisTurn?: number;
@@ -375,6 +377,7 @@ export async function handleConnectedServiceRuntimeAuthFailure(input: Readonly<{
         limitCategory: classification.limitCategory,
         quotaScope: classification.quotaScope,
         providerLimitId: classification.providerLimitId,
+        ...(input.modelId ? { modelId: input.modelId } : {}),
         action: classification.action,
         planType: classification.planType,
         ...(input.expectedFailureSource ? { expectedFailureSource: input.expectedFailureSource } : {}),
@@ -393,17 +396,31 @@ export async function recoverConnectedServiceRuntimeFailure(input: Readonly<{
     classification: ConnectedServiceRuntimeFailureClassification;
     switchesThisTurn?: number;
     switchCoordinator: SwitchCoordinatorLike | null;
-    temporaryThrottleScheduler: Pick<ConnectedServiceTemporaryThrottleRetryScheduler, 'waitForRecovery' | 'enable'>;
+    temporaryThrottleScheduler: Pick<ConnectedServiceTemporaryThrottleRetryScheduler, 'waitForRecovery' | 'enable' | 'read'>;
     continuation: ConnectedServiceTemporaryThrottleContinuationIntent;
     signal: AbortSignal;
     isCurrent(): boolean;
     nowMs(): number;
+    checkAccountLimit?: () => Promise<ConnectedServiceAccountLimitAnswer>;
+    quotaWake?: RunQuotaWake;
     onRecoveryWaiting?: (recovery: import('@happier-dev/protocol').SessionUsageLimitRecoveryV1) => void;
     refreshCredential?: () => Promise<ConnectedServiceDaemonAuthBridgeRefreshResult>;
 }>): Promise<Readonly<{ status: 'continue'; input: string; rematerialize: boolean }> | Readonly<{ status: 'failed'; reason: string }>> {
     if (!input.isCurrent() || input.signal.aborted) return { status: 'failed', reason: 'runtime_recovery_stale' };
+    const classificationObservedAtMs = input.classification.replayedFailureObservedAtMs ?? input.nowMs();
     const selection = input.selection;
     const profileId = selection?.kind === 'group' ? selection.activeProfileId : selection?.profileId ?? null;
+    const singleAccountUsageLimit = selection?.kind === 'profile' && input.classification.kind === 'usage_limit'
+        && input.classification.quotaScope === 'account';
+    const checkAccountLimit = singleAccountUsageLimit ? input.checkAccountLimit : undefined;
+    const previousWait = input.classification.kind === 'usage_limit' && selection?.kind === 'group'
+        ? input.temporaryThrottleScheduler.read(connectedServiceRecoveryScopeKey(input.scope)) : null;
+    // Once the scheduler has woken this Run, let the pool recheck the same login for its next look.
+    const recheckCurrentProfile = previousWait?.status === 'awaiting_outcome'
+        && previousWait.continuation?.recoveryKind === 'usage_limit'
+        && previousWait.serviceId === selection?.serviceId
+        && previousWait.groupId === (selection?.kind === 'group' ? selection.groupId : null)
+        && previousWait.profileId === profileId;
     const schedulerInput = (timing: Readonly<{ issueFingerprint: string; retryAfterMs?: number | null; resetAtMs?: number | null }>) => ({
         ...timing, scope: input.scope, continuation: input.continuation,
         serviceId: selection?.serviceId ?? input.classification.serviceId,
@@ -413,8 +430,13 @@ export async function recoverConnectedServiceRuntimeFailure(input: Readonly<{
     const arm = async (timing: Parameters<typeof schedulerInput>[0]) => await input.temporaryThrottleScheduler.enable({
         ...schedulerInput(timing), sessionId: connectedServiceRecoveryScopeKey(input.scope),
     });
-    const wait = async (timing: Parameters<typeof schedulerInput>[0]) => {
-        const outcome = await input.temporaryThrottleScheduler.waitForRecovery(schedulerInput(timing), input.signal, input.onRecoveryWaiting);
+    const wait = async (timing: Parameters<typeof schedulerInput>[0], readReadiness?: typeof checkAccountLimit) => {
+        const outcome = await input.temporaryThrottleScheduler.waitForRecovery({
+            ...schedulerInput(timing),
+            checkAccountLimit: readReadiness,
+            quotaWake: selection?.kind === 'group' || singleAccountUsageLimit ? input.quotaWake : undefined,
+        }, input.signal, input.onRecoveryWaiting);
+        if (outcome.status === 'cancelled' && outcome.reason) failureReason = outcome.reason;
         return outcome.status === 'resumed' && input.isCurrent() && !input.signal.aborted;
     };
     let rematerialize = false;
@@ -428,24 +450,41 @@ export async function recoverConnectedServiceRuntimeFailure(input: Readonly<{
                 onRefreshed: async (refresh) => ({ status: 'credential_refreshed' as const, refresh }),
             });
             const result = credential.status === 'prepared' ? credential.result : await handleConnectedServiceRuntimeAuthFailure({ ...input,
+                ...(recheckCurrentProfile ? { allowCurrentProfileRetry: true } : {}),
                 temporaryThrottleRecovery: { enable: async (timing) => continuationEnabled ? ({
                     status: await wait(timing) ? 'resumed' : 'unsupported', nextRetryAtMs: null, attemptCount: 0,
                 }) : await arm(timing) },
             });
-            const disposition = resolveRuntimeAuthRecoveryResultDisposition({ result,
+            const nowMs = input.nowMs();
+            const classifiedTiming = {
+                classificationResetsAtMs: input.classification.resetsAtMs,
+                classificationRetryAfterMs: input.classification.retryAfterMs,
+                classificationObservedAtMs,
+            };
+            const disposition = resolveRuntimeAuthRecoveryResultDisposition({
+                result,
                 classificationProfileId: input.classification.profileId,
-                classificationFailureKind: input.classification.kind, classificationResetsAtMs: input.classification.resetsAtMs,
-                nowMs: input.nowMs() });
+                classificationFailureKind: input.classification.kind,
+                singleAccountUsageLimit,
+                ...classifiedTiming,
+                nowMs,
+            });
             if (disposition?.kind === 'durable_wait') {
                 if (disposition.nextRetryAtMs === null) {
                     failureReason = disposition.reason;
                     return false;
                 }
                 failureReason = 'runtime_recovery_cancelled';
-                const timing = { issueFingerprint: `runtime-wait:${input.classification.serviceId}:${input.classification.groupId}:${input.continuation.interruptedOriginId}`,
-                    resetAtMs: disposition.nextRetryAtMs };
+                const actualResetAtMs = singleAccountUsageLimit ? classifiedTiming.classificationResetsAtMs : null;
+                const nextRetryAtMs = disposition.nextRetryAtMs;
+                const timing = {
+                    issueFingerprint: `runtime-wait:${input.classification.serviceId}:${input.classification.groupId}:${input.continuation.interruptedOriginId}`,
+                    resetAtMs: actualResetAtMs ?? nextRetryAtMs,
+                    ...(actualResetAtMs !== null && nextRetryAtMs > actualResetAtMs
+                        ? { retryAfterMs: Math.max(0, nextRetryAtMs - nowMs) } : {}),
+                };
                 if (continuationEnabled) {
-                    if (!await wait(timing)) return false;
+                    if (!await wait(timing, checkAccountLimit)) return false;
                 } else await arm(timing);
                 rematerialize = true;
             } else if (disposition?.kind === 'local_completion') rematerialize = disposition.targetChanged;

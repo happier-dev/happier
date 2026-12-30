@@ -97,7 +97,7 @@ export type PluginDaemonDatabaseOwner = Readonly<{
     runRetention(days: number | null, nowMs: number, operation?: DaemonDatabaseRetentionOperation): Promise<DaemonDatabaseRetentionPassResult>;
     /** Candidate lifecycle consumes this exact generation-owned fixture registry after adoption. */
     readPreparedContracts: () => readonly PreparedDatabaseContract[];
-    /** Candidate preparation closes incumbent SQLite handles without retiring its generation. */
+    /** Candidate preparation drains incumbent SQLite workers while retaining its handles. */
     quiesce: () => Promise<PluginDaemonDatabaseQuiescence>;
     /** Retirement/shutdown/removal waits for in-flight work, then releases OS handles. */
     close: () => Promise<void>;
@@ -1788,13 +1788,17 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
         },
     });
 
-    const closeOpenEntries = async (): Promise<void> => {
+    const drainOpenEntries = async (): Promise<DatabaseEntry[]> => {
         // Include entries whose path validation was already in flight when
         // quiescence or retirement started before waiting for their queues.
         await Promise.allSettled([...openingEntries.values()]);
-        const entriesToClose = [...entries.values()];
-        await Promise.all(entriesToClose.map(async (entry) => await entry.tail));
-        for (const entry of entriesToClose) {
+        const openEntries = [...entries.values()];
+        await Promise.all(openEntries.map(entry => entry.tail));
+        return openEntries;
+    };
+
+    const closeOpenEntries = async (): Promise<void> => {
+        for (const entry of await drainOpenEntries()) {
             if (entry.closed) continue;
             entry.closed = true;
             await entry.worker.close();
@@ -1926,7 +1930,14 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
             }
             ownerQuiesced = true;
             try {
-                await closeOpenEntries();
+                for (const entry of await drainOpenEntries()) {
+                    await entry.worker.release();
+                    // Use the on-disk census until a reopened worker reads the
+                    // page count. The released connection's footprint is stale.
+                    entry.pageBytes = null;
+                    entry.retainedOverheadBytes = 0;
+                }
+                invalidatePersistedCensus();
                 if (params.coldDatabaseOptions) {
                     // Replacement must still prove compatibility with the prior
                     // declaration when this process has not opened retained data.

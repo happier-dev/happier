@@ -10,6 +10,7 @@ import { BrowserFrameUnavailable } from '../BrowserFrameUnavailable';
 import type {
     BrowserAutomationEngineBridgeConfig,
     BrowserDiagnosticsEngineBridgeConfig,
+    BrowserFrameHostMessageSend,
     BrowserFrameRecovery,
     BrowserFrameMessageReceipt,
     BrowserFrameNavigationCommand,
@@ -33,6 +34,7 @@ import {
     buildCooperativeKeyboardConfiguration, parseCooperativeKeyboardEvent,
     type CooperativeNavigationCommand,
 } from '@happier-dev/peer-mediation/browser/collector/cooperative';
+import { resolveWebSandboxPageUrl } from '@/utils/web/resolveWebDeploymentBaseUrl';
 import { withoutPreviewAdmission } from '@/sync/domains/local/services/preview/url';
 import { resolveBrowserPreviewRefusal, type BrowserPreviewRefusal, type BrowserPreviewRefusalReasonCode } from '@/sync/domains/browser/adapters/targets/localPreview';
 
@@ -140,6 +142,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
     const onPreviewRefusedRef = React.useRef(props.onPreviewRefused);
     onPreviewRefusedRef.current = props.onPreviewRefused;
     const cooperativeDocumentRetiredRef = React.useRef(false);
+    const cooperativeNavigationAvailableRef = React.useRef(true);
     const onNavigationStateChangeRef = React.useRef(props.onNavigationStateChange);
     onNavigationStateChangeRef.current = props.onNavigationStateChange;
     // The page the relay preview is on now, as its own document last reported it.
@@ -170,7 +173,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
     diagnosticsRef.current = props.diagnostics;
     automationRef.current = props.automation;
     const bridgeDocumentRetiredRef = React.useRef(false);
-    const bridgeSendRef = React.useRef<((message: unknown) => void) | null>(null);
+    const bridgeSendRef = React.useRef<BrowserFrameHostMessageSend | null>(null);
     const webMessageBridgeRef = React.useRef(props.webMessageBridge);
     webMessageBridgeRef.current = props.webMessageBridge;
     const reloadCommandId = props.navigationCommand?.kind === 'reload' ? props.navigationCommand.commandId : undefined;
@@ -180,14 +183,15 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
     const bridgeAllowsWildcardTargetOrigin = props.webMessageBridge?.allowWildcardTargetOrigin === true;
     const bridgeAttachHostMessages = props.webMessageBridge?.attachHostMessages;
     const hostedDocument = props.html !== undefined;
-    const hostedSandbox = props.sandbox.split(/\s+/).filter(token => token !== 'allow-same-origin').join(' ');
+    const hostedSandboxTokens = props.sandbox.split(/\s+/).filter(token => token !== '' && token !== 'allow-same-origin');
+    const hostedSandbox = hostedSandboxTokens.join(' ');
+    // The host-owned relay must run to load the guest. Its inner iframe still
+    // receives the requested guest sandbox, including an empty sandbox.
+    const hostedProxySandbox = hostedSandboxTokens.includes('allow-scripts')
+        ? hostedSandbox
+        : ['allow-scripts', ...hostedSandboxTokens].join(' ');
     const hostOrigin = typeof window !== 'undefined' ? window.location?.origin : undefined;
-    const sandboxUrl = React.useMemo(() => {
-        if (!hostOrigin) return undefined;
-        const url = new URL('/mcp-app-sandbox.html', window.location.href);
-        url.hash = new URLSearchParams({ hostOrigin }).toString();
-        return url.href;
-    }, [hostOrigin]);
+    const sandboxUrl = React.useMemo(() => hostOrigin ? resolveWebSandboxPageUrl(hostOrigin) : undefined, [hostOrigin]);
     const hostedLoadRef = React.useRef<() => void>(() => undefined);
     const listenedFrameRef = React.useRef<HTMLIFrameElement | null>(null);
 
@@ -296,6 +300,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
         hasLoadedCurrentNavigationRef.current = false;
         bridgeDocumentRetiredRef.current = false;
         cooperativeDocumentRetiredRef.current = false;
+        cooperativeNavigationAvailableRef.current = true;
         setCooperativeReadyUrl(null);
         setPreviewRefusal(null);
         diagnosticsRef.current?.onAvailability?.({ status: 'pending' });
@@ -338,6 +343,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
             if (keyboardEvent) { guestKeyboardRef.current.dispatch(keyboardEvent); return; }
             const state = parseCooperativeNavigationState(message, cooperativeNavigation.config);
             if (!state || normalizePostMessageOrigin(state.url) !== cooperativeNavigation.sourceOrigin) return;
+            cooperativeNavigationAvailableRef.current = true;
             frameUrlRef.current = state.url;
             onNavigationStateChangeRef.current?.({ loading: state.loading, canGoBack: state.canGoBack, canGoForward: state.canGoForward,
                 url: state.url, navigationGeneration: cooperativeNavigation.config.navigationGeneration,
@@ -661,9 +667,9 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
         automationActionsKey,
     ]);
 
+    const evalRequest = props.diagnostics?.evalRequest;
     React.useEffect(() => {
-        const diagnostics = props.diagnostics;
-        const evalRequest = diagnostics?.evalRequest;
+        const diagnostics = diagnosticsRef.current;
         if (!diagnostics || !evalRequest) return;
 
         const sourceOrigin = normalizePostMessageOrigin(diagnostics.sourceOrigin);
@@ -683,7 +689,14 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
             request: evalRequest,
         });
         targetWindow.postMessage(JSON.stringify(command), sourceOrigin);
-    }, [props.diagnostics]);
+    }, [
+        evalRequest,
+        props.diagnostics?.browserSessionId,
+        props.diagnostics?.collectorId,
+        props.diagnostics?.nonce,
+        props.diagnostics?.collectorVersion,
+        props.diagnostics?.sourceOrigin,
+    ]);
 
     React.useEffect(() => {
         const diagnostics = props.diagnostics;
@@ -748,9 +761,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
     // an ordinary-origin document.
     React.useLayoutEffect(() => {
         if (!bridgeAttachHostMessages || !isPermittedPostMessageTargetOrigin(bridgeTargetOrigin, bridgeAllowsWildcardTargetOrigin)) return;
-        return bridgeAttachHostMessages((message: unknown) => {
-            bridgeSendRef.current?.(message);
-        });
+        return bridgeAttachHostMessages((message) => bridgeSendRef.current?.(message) ?? false);
     }, [
         bridgeAttachHostMessages,
         bridgeAllowsWildcardTargetOrigin,
@@ -765,7 +776,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
         let transientActivationConsumed = false;
         const messageWindow = window;
 
-        const createMessageReceipt = (): BrowserFrameMessageReceipt => {
+        const createMessageReceipt = (replyOnDocumentPort?: BrowserFrameMessageReceipt['replyOnDocumentPort']): BrowserFrameMessageReceipt => {
             const iframe = iframeRef.current;
             const hostNavigator = Reflect.get(globalThis, 'navigator');
             const userActivation = hostNavigator && typeof hostNavigator === 'object'
@@ -789,6 +800,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
             let receiptConsumed = false;
             return Object.freeze({
                 ...(documentPort ? { viaDocumentPort: true as const } : {}),
+                ...(replyOnDocumentPort ? { replyOnDocumentPort } : {}),
                 consumeTransientActivation(): boolean {
                     if (!isActive || !exactFrameFocused || receiptConsumed || transientActivationConsumed) {
                         return false;
@@ -800,22 +812,33 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
             });
         };
 
-        const send = (message: unknown): void => {
-            if (!active || bridgeDocumentRetiredRef.current) return;
+        const send: BrowserFrameHostMessageSend = (message) => {
+            if (!active || bridgeDocumentRetiredRef.current) return false;
             if (documentPort) {
                 documentPort.postMessage(message);
-                return;
+                return true;
             }
-            if (bridgeExactDocumentChannel) return;
-            if (!isPermittedPostMessageTargetOrigin(bridgeTargetOrigin, bridgeAllowsWildcardTargetOrigin)) return;
-            iframeRef.current?.contentWindow?.postMessage(message, bridgeTargetOrigin);
+            if (bridgeExactDocumentChannel || !isPermittedPostMessageTargetOrigin(bridgeTargetOrigin, bridgeAllowsWildcardTargetOrigin)) return false;
+            const target = iframeRef.current?.contentWindow;
+            if (!target) return false;
+            target.postMessage(message, bridgeTargetOrigin);
+            return true;
         };
         bridgeSendRef.current = send;
 
-        const dispatch = (receivedEvent: MessageEvent, origin: string, expectedSource: WindowProxy): void => {
+        const dispatch = (
+            receivedEvent: MessageEvent,
+            origin: string,
+            expectedSource: WindowProxy,
+            requestPort?: MessagePort,
+        ): void => {
             const data: unknown = receivedEvent.data;
             const event = { data, origin, source: expectedSource } as MessageEvent;
-            const receipt = createMessageReceipt();
+            const receipt = createMessageReceipt(requestPort && ((message, transfer) => {
+                if (!active || bridgeDocumentRetiredRef.current || documentPort !== requestPort
+                    || iframeRef.current?.contentWindow !== expectedSource) return;
+                requestPort.postMessage(message, transfer);
+            }));
             const bridge = webMessageBridgeRef.current;
             if (!bridge) return;
             Promise.resolve(bridge.onMessage(event, receipt)).then((response) => {
@@ -841,7 +864,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
                 documentPort = transferredPort;
                 documentPort.onmessage = (portEvent) => {
                     if (!active || bridgeDocumentRetiredRef.current) return;
-                    dispatch(portEvent, event.origin, expectedSource);
+                    dispatch(portEvent, event.origin, expectedSource, transferredPort);
                 };
                 documentPort.start();
             }
@@ -879,15 +902,38 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
             applyWebIframeNavigationCommand(iframeRef.current, command);
             return;
         }
-        // The frame is cross-origin, so only its own document can act on history. Its reload is the host's
-        // fresh navigation key, which has no command of its own.
+        // Reload still uses the host's fresh navigation key.
         if (command.kind === 'reload') return;
+        const targetWindow = iframeRef.current?.contentWindow;
+        if (!targetWindow) return;
+        if (!cooperativeNavigationAvailableRef.current) {
+            const lastPreviewUrl = frameUrlRef.current;
+            if (command.kind === 'goBack' && lastPreviewUrl) {
+                try {
+                    // Cross-origin history is inaccessible. Replace only this frame with the last
+                    // authenticated preview URL, without adding the outside page to its back path.
+                    targetWindow.location.replace(withoutPreviewAdmission(lastPreviewUrl));
+                } catch {
+                    // The browser may refuse navigation while the frame is detaching.
+                }
+            }
+            return;
+        }
         const collectorCommand: CooperativeNavigationCommand = command.kind === 'goBack' ? 'back' : command.kind === 'goForward' ? 'forward' : 'stop';
-        iframeRef.current?.contentWindow?.postMessage(buildCooperativeNavigationCommandMessage(cooperative.config, collectorCommand), cooperative.sourceOrigin);
+        targetWindow.postMessage(buildCooperativeNavigationCommandMessage(cooperative.config, collectorCommand), cooperative.sourceOrigin);
     }, [props.navigationCommand?.commandId, props.navigationCommand?.kind]);
 
     const handleLoad = React.useCallback(() => {
         if (cooperativeNavigation && hasLoadedCurrentNavigationRef.current) {
+            // A new document must report before it can receive cooperative commands. Until then,
+            // the host can only return to the last preview it observed.
+            cooperativeNavigationAvailableRef.current = false;
+            onNavigationStateChangeRef.current?.({
+                loading: false,
+                canGoBack: frameUrlRef.current !== null,
+                canGoForward: false,
+                navigationGeneration: cooperativeNavigation.config.navigationGeneration,
+            });
             cooperativeDocumentRetiredRef.current = true;
             setCooperativeReadyUrl(null);
             diagnosticsRef.current?.onAvailability?.({ status: 'unavailable', reasonCode: 'collector_unavailable' });
@@ -908,7 +954,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
     }
 
     return (
-        <View testID={`${props.testID}-container`} style={browserFrameStyles.root}>
+        <View testID={`${props.testID}-container`} style={hostedDocument ? browserFrameStyles.hostedDocument : browserFrameStyles.root}>
             {React.createElement('iframe', {
                 'data-browser-navigation-key': navigationKey,
                 'data-testid': props.testID,
@@ -919,7 +965,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
                 referrerPolicy: props.referrerPolicy ?? 'no-referrer',
                 ...(props.allow ? { allow: props.allow } : {}),
                 ...(!hostedDocument && props.csp ? { csp: props.csp } : {}),
-                sandbox: hostedDocument ? hostedSandbox : props.sandbox,
+                sandbox: hostedDocument ? hostedProxySandbox : props.sandbox,
                 src: hostedDocument ? sandboxUrl : cooperativeNavigation?.url ?? navigationUrl,
                 style: theme.dark ? pageIframeStyleDark : pageIframeStyleLight,
                 title: props.title,

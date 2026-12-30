@@ -61,9 +61,6 @@ vi.mock('@/sync/domains/state/storageStore', async () => {
         return {
             isDataReady: true,
             localSettings: { uiItemDensity: 'cozy' },
-            workflowRunsById: {},
-            workflowRunListWindows: {},
-            workflowRunInvocationsByRunId: {},
             ...createWorkflowRunsDomain(args as never),
             ...createAutomationsDomain(args),
         };
@@ -72,18 +69,16 @@ vi.mock('@/sync/domains/state/storageStore', async () => {
 });
 
 let lifetime: ServerAccountScopeLifetime;
-vi.mock('@/sync/domains/state/storage', async () => {
+vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
     const ReactModule = await import('react');
     const { storage: store } = await import('@/sync/domains/state/storageStore');
-    const { resolveWorkflowRunRows } = await import('@/sync/store/domains/workflowRuns');
-    const { useShallow } = await import('zustand/react/shallow');
+    const { useWorkflowRunRows } = await importOriginal<typeof import('@/sync/domains/state/storage')>();
     const { createStorageModuleStub, createUseLocalSettingMock } = await import('@/dev/testkit/mocks/storage');
     return createStorageModuleStub({
         useLocalSetting: createUseLocalSettingMock({ values: { uiItemDensity: 'cozy' } }),
         storage: store,
         useActiveServerAccountScopeLifetime: (active?: boolean) => (active === false ? null : lifetime),
-        useWorkflowRunRows: (ids: readonly string[], scope: ServerAccountScopeLifetime['scope']) =>
-            store(useShallow((state) => resolveWorkflowRunRows(state.workflowRunsById, ids, scope))),
+        useWorkflowRunRows,
         useAutomations: () => {
             const byId = (store as unknown as (selector: (state: { automations: Record<string, AutomationDefinition> }) => unknown) => Record<string, AutomationDefinition>)(
                 (state) => state.automations,
@@ -98,9 +93,7 @@ vi.mock('@/sync/sync', async () => {
         sync: {
             ensureAutomationsRead: async () => {
                 store.getState().applyAutomations(server.automations, null);
-            },
-            refreshAutomations: async () => {
-                store.getState().applyAutomations(server.automations, null);
+                store.getState().setAutomationDefinitionRead({ lifetime, result: { kind: 'available' } });
             },
             readLatestAutomationRuns: async (_lifetime: ServerAccountScopeLifetime, limit: number) =>
                 ({ runs: server.runs.slice(0, limit), nextCursor: server.runs.length > limit ? 'next' : null }),
@@ -163,7 +156,7 @@ describe('AutomationsLatestRunsSection render cost contract', () => {
         lifetime = {
             scope: { serverId: 'srv-1', accountId: 'acc-1' },
             isCurrent: () => true,
-            onRetire: (listener) => {
+            onRetire: (listener: () => void) => {
                 retireListeners.add(listener);
                 return { dispose: () => { retireListeners.delete(listener); } };
             },

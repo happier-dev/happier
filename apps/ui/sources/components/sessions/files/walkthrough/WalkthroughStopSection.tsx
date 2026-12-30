@@ -188,15 +188,15 @@ export const WalkthroughHunkCard = React.memo(function WalkthroughHunkCard(props
     const bodyStyle = Platform.OS === 'web'
         ? { minHeight: `calc(${reservedHeight}px * var(${HAPPIER_UI_FONT_SCALE_CSS_VAR}, 1))` } as unknown as ViewStyle
         : { minHeight: reservedHeight };
-    const evidence = (reason: string | null) => (
+    const evidence = (reason: string | null, pending = false) => (
         <View testID={`walkthrough-evidence-${file.path}`} style={styles.evidenceRow}>
             <Icon name={reason ? 'lock' : 'file'} size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
             <Text style={styles.evidenceText}>
-                {reason === 'invalid_diff' || reason === 'render_failed'
-                    ? t('walkthrough.evidence.displayFailed')
-                    : reason === 'binary' || !reason
-                        ? t('walkthrough.evidence.binary')
-                        : t('walkthrough.evidence.unavailable', { reason })}
+                {pending ? t('common.loading')
+                    : file.deferred ? t('common.unavailable')
+                    : reason === 'invalid_diff' || reason === 'render_failed' ? t('walkthrough.evidence.displayFailed')
+                    : reason === 'binary' || !reason ? t('walkthrough.evidence.binary')
+                    : t('walkthrough.evidence.unavailable', { reason })}
             </Text>
         </View>
     );
@@ -255,10 +255,10 @@ export const WalkthroughHunkCard = React.memo(function WalkthroughHunkCard(props
             ) : file.deferred && presentation ? (
                 presentation.nativeViewport
                     ? <NativeEvidenceFrame path={file.path} present={presentation.present} viewport={presentation.nativeViewport}>
-                        {evidence(file.unavailableReason)}
+                        {evidence(null, true)}
                     </NativeEvidenceFrame>
-                    : <LazyMountOnScreen rootMargin="0px" placeholder={evidence(file.unavailableReason)}>
-                        {evidence(file.unavailableReason)}
+                    : <LazyMountOnScreen rootMargin="0px" placeholder={evidence(null, true)}>
+                        {evidence(null, true)}
                         <PresentEvidence path={file.path} present={presentation.present} />
                     </LazyMountOnScreen>
             ) : evidence(file.unavailableReason)}

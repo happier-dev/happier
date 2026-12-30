@@ -12,6 +12,7 @@ export type SkillUploadInput =
 
 export type SkillUploadError =
   | Readonly<{ code: 'invalid_name'; file: string }>
+  | Readonly<{ code: 'name_conflict'; file: string; other: string }>
   | Readonly<{ code: 'unreadable'; file: string }>
   | Readonly<{ code: 'no_skill' }>;
 
@@ -69,7 +70,10 @@ function toSkillFiles(entries: readonly SkillUploadFolderFile[]): SkillUploadRes
     });
     if (!checked.ok) {
       if (checked.errorCode === 'missing_required_entry') return { ok: false, error: { code: 'no_skill' } };
-      return { ok: false, error: { code: 'invalid_name', file: root === '' ? (checked.path ?? '') : `${root}/${checked.path ?? ''}` } };
+      const uploaded = (path = '') => root === '' ? path : `${root}/${path}`;
+      const file = uploaded(checked.path);
+      return { ok: false, error: checked.conflictingPath === undefined ? { code: 'invalid_name', file }
+        : { code: 'name_conflict', file, other: uploaded(checked.conflictingPath) } };
     }
   }
   return { ok: true, files };

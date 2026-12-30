@@ -34,12 +34,13 @@ export function useAppUpdateStatus(): AppUpdateStatus {
     const desktop = useDesktopUpdater();
     const ota = useUpdates();
     const webUi = useWebUiDeploymentFreshness();
+    const desktopHost = isDesktopHost();
     const otaDownloadProgress = typeof ota.downloadProgress === 'number' ? ota.downloadProgress : null;
     const otaCheckedAt = ota.lastCheckForUpdateTimeSinceRestart?.getTime() ?? null;
 
     const model = React.useMemo(() => buildAppUpdateItem({
         platformOs: Platform.OS,
-        desktopHost: isDesktopHost(),
+        desktopHost,
         title: t('updates.thisAppTitle'),
         native: { updateUrl: nativeUpdateUrl },
         webUiUpdateAvailable: webUi.updateAvailable,
@@ -56,10 +57,11 @@ export function useAppUpdateStatus(): AppUpdateStatus {
             downloadFailed: Boolean(ota.downloadError),
             checkedAt: otaCheckedAt,
         },
-    }), [desktop, nativeUpdateUrl, ota.checkError, ota.downloadError, ota.isChecking, ota.isDownloading, ota.isRestarting, ota.isUpdateAvailable, ota.isUpdatePending, ota.otaRuntimeSupported, otaCheckedAt, otaDownloadProgress, webUi.updateAvailable]);
+    }), [desktop, desktopHost, nativeUpdateUrl, ota.checkError, ota.downloadError, ota.isChecking, ota.isDownloading, ota.isRestarting, ota.isUpdateAvailable, ota.isUpdatePending, ota.otaRuntimeSupported, otaCheckedAt, otaDownloadProgress, webUi.updateAvailable]);
 
     const reloadOta = ota.reloadApp;
     const checkOta = ota.checkForUpdates;
+    const checkWeb = webUi.checkNow;
     const reloadWeb = webUi.reload;
     const run = React.useCallback(async () => {
         const { channel, item } = model;
@@ -87,8 +89,9 @@ export function useAppUpdateStatus(): AppUpdateStatus {
     }, [checkOta, model, nativeUpdateUrl, reloadOta, reloadWeb]);
 
     const checkNow = React.useCallback(async () => {
+        if (Platform.OS === 'web' && !desktopHost) return checkWeb();
         await Promise.all([desktopUpdater.check({ force: true }), checkOta()]);
-    }, [checkOta]);
+    }, [checkOta, checkWeb, desktopHost]);
 
     const skippable = model.channel === 'desktop' && model.item.state === 'available' && !model.item.skipped;
     const checkedAt = model.channel === 'ota' ? otaCheckedAt : desktop.checkedAt;

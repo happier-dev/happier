@@ -1,4 +1,8 @@
 import { describe, it, expect } from 'vitest';
+import axios, { type AxiosResponse } from 'axios';
+
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { fetchRecentTranscriptTextItemsForAcpImportFromServer } from '@/api/session/transcriptQueries';
 
 import { importAcpReplayHistoryV1 } from '../importAcpReplayHistory';
 import { bindAcpReplaySessionToolSource, type AcpReplayHistorySessionClient } from '@/agent/acp/sessionClient';
@@ -8,6 +12,10 @@ import { CHANGE_TITLE_INSTRUCTION } from '@/agent/runtime/changeTitleInstruction
 import { buildPromptPlanV1, renderSessionInputPromptPlanV1 } from '@happier-dev/protocol/prompts/promptPlanV1';
 import { buildHappierBaseSystemPromptV1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
 import { AcpReplayCapture } from '../acpReplayCapture';
+import { createExternalSessionsInvocationFixture } from '@/testkit/backends/externalSessionFixtures';
+import { pageExternalAcpReplay, readAfterExternalAcpReplay } from '../externalAcpReplayPage';
+import { createAcpTransportHandlerFromDefinition } from '../../runtime/definition/transport';
+import { buildGeminiAcpToolNameResolver } from '../../../../../../../packages/plugins/gemini/src/agent/acp/toolNames';
 import { vi } from 'vitest';
 
 function createFakeSession(params?: {
@@ -63,7 +71,172 @@ function createFakeSession(params?: {
   return { session, calls };
 }
 
+
+it('publishes the selected ACP terminal output in import and External Sessions with stable import ids', async () => {
+  const { session, calls } = createFakeSession();
+  const capture = new AcpReplayCapture();
+  const terminal = [{ type: 'output', data: 'terminal fallback' }];
+  const content = [{ type: 'content', content: { type: 'text', text: 'ordinary content' } }];
+  for (const [index, fields] of [
+    { output: '', rawInput: terminal },
+    { content },
+    { rawOutput: 'actual output', content },
+  ].entries()) {
+    const toolCallId = `tool-${index}`;
+    capture.handleUpdate({ sessionUpdate: 'tool_call', toolCallId, kind: 'execute' });
+    capture.handleUpdate({ sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', ...fields });
+  }
+  const replay = capture.finalize();
+  const options = {
+    session, provider: 'gemini' as const, remoteSessionId: 'terminal-history',
+    permissionHandler: { handleToolCall: async () => ({ decision: 'denied' as const }) },
+  };
+  // Older import input kept the original output and treated the rawInput fallback as absent.
+  const baseline = [
+    { type: 'tool_call', toolCallId: 'tool-0', kind: 'execute' },
+    { type: 'tool_result', toolCallId: 'tool-0', status: 'completed' },
+  ] as const;
+  await importAcpReplayHistoryV1({ ...options, replay: [...baseline] });
+  const resultLocalId = calls.agentAdmissionOptions[1]?.localId;
+  await importAcpReplayHistoryV1({ ...options, replay });
+  expect(calls.agentAdmissionOptions[3]?.localId).toBe(resultLocalId);
+  const expected = [terminal, content, 'actual output'].map((output, index) =>
+    expect.objectContaining({ type: 'tool-result', callId: `tool-${index}`, output }));
+  const importedResults = calls.agentCommitted.slice(2).filter(body => body.type === 'tool-result');
+  expect(importedResults).toEqual(expected);
+  const page = await pageExternalAcpReplay('gemini', 'terminal-history', replay, {
+    ...createExternalSessionsInvocationFixture(new AbortController().signal), source: { kind: 'fixtureAcpSessions' }, remoteSessionId: 'terminal-history',
+    direction: 'newer', maxItems: 10, maxSerializedBytes: 100_000,
+  });
+  if (!page.ok) throw new Error('Expected the replay page');
+  expect(page.value.items.filter(item => item.messageRole === 'event').map(item => item.raw?.content)).toEqual(
+    [terminal, content, 'actual output'].flatMap((output, index) => [
+      expect.objectContaining({ data: expect.objectContaining({ type: 'tool-call', callId: `tool-${index}` }) }),
+      expect.objectContaining({ data: expect.objectContaining({ type: 'tool-result', callId: `tool-${index}`, output }) }),
+    ]),
+  );
+});
+
+it.each([{}, { _meta: { observed: true } }])('replays Gemini title-only execute commands (%j)', async metadata => {
+  const { session, calls } = createFakeSession();
+  const capture = new AcpReplayCapture();
+  const transport = createAcpTransportHandlerFromDefinition({
+    backendId: 'gemini', callbacks: { toolNameResolver: buildGeminiAcpToolNameResolver({}) },
+  });
+  const update = { sessionUpdate: 'tool_call', toolCallId: 'shell', kind: 'execute', title: 'echo hello', ...metadata };
+  capture.handleUpdate(update, transport);
+  capture.handleUpdate({ ...update, toolCallId: 'older-shell', title: 'echo older [in /workspace]' }, transport);
+  const replay = capture.finalize();
+  const options = {
+    session, provider: 'gemini' as const, remoteSessionId: 'command-history',
+    permissionHandler: { handleToolCall: async () => ({ decision: 'denied' as const }) },
+  };
+  await importAcpReplayHistoryV1({ ...options, replay: [{ type: 'tool_call', toolCallId: 'shell', kind: 'execute', title: 'echo hello' }] });
+  await importAcpReplayHistoryV1({ ...options, replay });
+  expect(calls.agentAdmissionOptions[1]?.localId).toBe(calls.agentAdmissionOptions[0]?.localId);
+  const expected = [
+    expect.objectContaining({ name: 'execute', callId: 'shell', input: { command: 'echo hello' } }),
+    expect.objectContaining({ name: 'execute', callId: 'older-shell', input: {} }),
+  ];
+  expect(calls.agentCommitted.slice(1)).toEqual(expected);
+  const page = await pageExternalAcpReplay('gemini', 'command-history', replay, {
+    ...createExternalSessionsInvocationFixture(new AbortController().signal), source: { kind: 'fixtureAcpSessions' }, remoteSessionId: 'command-history',
+    direction: 'newer', maxItems: 10, maxSerializedBytes: 100_000,
+  });
+  if (!page.ok) throw new Error('Expected the replay page');
+  expect(page.value.items.map(item => item.raw?.content)).toEqual(expected.map(data => expect.objectContaining({ data })));
+});
+
+it.each(['older', 'newer'] as const)('pages one ACP record at a time toward %s even with media', async direction => {
+  const capture = new AcpReplayCapture();
+  const media = { type: 'image', mimeType: 'image/png', data: 'aW1hZ2U=' };
+  capture.handleUpdate({ sessionUpdate: 'user_message_chunk', content: media });
+  capture.handleUpdate({ sessionUpdate: 'agent_message_chunk', content: [
+    { type: 'text', text: 'mixed message' }, media,
+  ] });
+  const replay = capture.finalize();
+  const request = {
+    ...createExternalSessionsInvocationFixture(new AbortController().signal), source: { kind: 'fixtureAcpSessions' }, remoteSessionId: 'media-history',
+    direction, maxItems: 1, maxSerializedBytes: 100_000,
+  };
+  const page = await pageExternalAcpReplay('gemini', 'media-history', replay, request);
+  if (!page.ok || !page.value.nextCursor) throw new Error('Expected the adjacent page cursor');
+  const adjacent = await pageExternalAcpReplay('gemini', 'media-history', replay, { ...request, cursor: page.value.nextCursor });
+  const [mixedPage, mediaPage] = direction === 'older' ? [page, adjacent] : [adjacent, page];
+  if (!mixedPage.ok || !mediaPage.ok) throw new Error('Expected both replay pages');
+  expect(mixedPage.value.items).toHaveLength(1);
+  expect(mediaPage.value.items).toHaveLength(1);
+  const diagnostics = [{ code: 'unsupported_native_record', count: 1 }];
+  expect(mixedPage).toMatchObject({ ok: true, value: {
+    items: [{ raw: { content: { data: { message: 'mixed message' } } } }], diagnostics,
+  } });
+  expect(mediaPage).toMatchObject({ ok: true, value: { items: [{ messageRole: 'agent' }], diagnostics } });
+});
+
+it('reads an appended mixed ACP record and continues from its cursor without skipping the next record', async () => {
+  const capture = new AcpReplayCapture();
+  capture.handleUpdate({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'first' } });
+  const original = capture.finalize();
+  const request = {
+    ...createExternalSessionsInvocationFixture(new AbortController().signal), source: { kind: 'fixtureAcpSessions' }, remoteSessionId: 'media-delta',
+    direction: 'newer' as const, maxItems: 1, maxSerializedBytes: 100_000,
+  };
+  const page = await pageExternalAcpReplay('gemini', 'media-delta', original, request);
+  if (!page.ok || !page.value.tailCursor) throw new Error('Expected the initial tail cursor');
+  capture.handleUpdate({ sessionUpdate: 'agent_message_chunk', content: [
+    { type: 'text', text: 'mixed message' }, { type: 'image', mimeType: 'image/png', data: 'aW1hZ2U=' },
+  ] });
+  capture.handleUpdate({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'next' } });
+  const replay = capture.finalize();
+  const delta = await readAfterExternalAcpReplay('gemini', 'media-delta', replay, { ...request, cursor: page.value.tailCursor });
+  if (!delta.ok || delta.value.outcome !== 'advanced') throw new Error('Expected the next delta cursor');
+  expect(delta.value.items).toHaveLength(1);
+  expect(delta).toMatchObject({ ok: true, value: {
+    outcome: 'advanced', hasMore: true, items: [{ raw: { content: { data: { message: 'mixed message' } } } }],
+    diagnostics: [{ code: 'unsupported_native_record', count: 1 }],
+  } });
+  await expect(readAfterExternalAcpReplay('gemini', 'media-delta', replay, { ...request, cursor: delta.value.nextCursor }))
+    .resolves.toMatchObject({ ok: true, value: {
+      outcome: 'advanced', hasMore: false, items: [{ raw: { content: { text: 'next' } } }],
+    } });
+});
+
 describe('importAcpReplayHistoryV1', () => {
+  it('recognizes replay overlap when committed turns share a timestamp', async () => {
+    const replay = [
+      { type: 'message', role: 'user', text: 'Inspect the report' },
+      { type: 'message', role: 'agent', text: 'The report is ready' },
+    ] as const;
+    const get = vi.spyOn(axios, 'get').mockResolvedValueOnce({
+      status: 200,
+      data: { messages: replay.map(({ role, text }, index) => ({
+        id: `message-${index}`, seq: index + 1, createdAt: 123, localId: `live-turn-${index}`,
+        content: { t: 'plain', v: { role, content: { type: 'text', text } } },
+      })).reverse() },
+    } as AxiosResponse);
+    const { session, calls } = createFakeSession();
+    const handleToolCall = vi.fn(async () => ({ decision: 'denied' as const }));
+    try {
+      await importAcpReplayHistoryV1({
+        session: {
+          ...session,
+          fetchRecentTranscriptTextItemsForAcpImport: opts => runWithServerHttpBaseUrl('http://example.test',
+            () => fetchRecentTranscriptTextItemsForAcpImportFromServer({
+              token: 't', sessionId: 's1', encryptionMode: 'plain', take: opts?.take,
+            })),
+        },
+        provider: 'opencode', remoteSessionId: 'overlapping-history', replay,
+        permissionHandler: { handleToolCall },
+      });
+      expect(calls.sendUser).toBe(0);
+      expect(calls.agentCommitted).toEqual([]);
+      expect(handleToolCall).not.toHaveBeenCalled();
+    } finally {
+      get.mockRestore();
+    }
+  });
+
+
   // A native fork's Agent replays the parent's conversation too, which the Session shows from its parent. Replay
   // carries no times, but every message of a person has a row here before the Agent gets it.
   it.each([

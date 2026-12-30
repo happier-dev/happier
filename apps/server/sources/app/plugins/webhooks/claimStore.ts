@@ -15,6 +15,7 @@ import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/prisma";
 import { storageSql } from "@/storage/storageSql";
 import { resolvePluginWebhookRetryDelayMsV1 } from "./retryPolicy";
+import { activePluginWebhookEndpointWithRouteWhereV1 } from "./routeStore";
 import {
     resolveCurrentPluginWebhookClaimAuthoritiesTxV1,
     resolveCurrentPluginWebhookContributionTxV1,
@@ -226,6 +227,17 @@ async function resolveEligibleClaimPathsTxV1(params: Readonly<{
     })]);
 }
 
+function eligibleClaimPathDeliveryFields(path: EligibleClaimPathV1) {
+    return {
+        endpointWebhookContributionId: path.webhookContributionId,
+        endpointHandlerActionId: path.handlerActionId,
+        verifierKind: path.verifierKind,
+        targetMaterializationId: path.materializationId,
+        targetPluginId: path.pluginId,
+        targetPluginVersion: path.version,
+    };
+}
+
 /**
  * Reads the ordered due head delivery for the authenticated machine
  * installation, optionally restricted to exact current target/contribution/
@@ -259,28 +271,15 @@ async function readServerSelectedClaimCandidateTx(params: Readonly<{
                     { state: "claimed", leaseExpiresAt: workerLeaseExpiredWhere(params.now) },
                 ],
             }],
-            endpoint: {
-                enabled: true,
-                revokedAt: null,
-                releasedAt: null,
-                route: { enabled: true, revokedAt: null },
-            },
+            endpoint: activePluginWebhookEndpointWithRouteWhereV1,
             ...(params.eligiblePaths === undefined ? {} : {
                 OR: params.eligiblePaths.map((eligible) => ({
-                    endpointWebhookContributionId: eligible.webhookContributionId,
-                    endpointHandlerActionId: eligible.handlerActionId,
-                    verifierKind: eligible.verifierKind,
-                    targetMaterializationId: eligible.materializationId,
-                    targetPluginId: eligible.pluginId,
-                    targetPluginVersion: eligible.version,
+                    ...eligibleClaimPathDeliveryFields(eligible),
                     endpoint: {
+                        ...activePluginWebhookEndpointWithRouteWhereV1,
                         routingKind: eligible.routingKind,
-                        enabled: true,
-                        revokedAt: null,
-                        releasedAt: null,
                         route: {
-                            enabled: true,
-                            revokedAt: null,
+                            ...activePluginWebhookEndpointWithRouteWhereV1.route,
                             verifierKind: eligible.verifierKind,
                         },
                     },
@@ -352,8 +351,9 @@ async function readNextOwnedClaimDeadlineMsTx(params: Readonly<{
     accountId: string;
     machine: ClaimMachineInstallationV1;
     now: Date;
+    eligiblePaths?: readonly EligibleClaimPathV1[];
 }>): Promise<number | null> {
-    const { sql, raw } = getActivePrismaRuntime();
+    const { sql, raw, join, empty } = getActivePrismaRuntime();
     const mysql = getDbProviderFromEnv(process.env, "postgres") === "mysql";
     const name = (identifier: string) => raw(mysql ? `\`${identifier}\`` : `"${identifier}"`);
     const eligible = sql`
@@ -366,6 +366,19 @@ async function readNextOwnedClaimDeadlineMsTx(params: Readonly<{
           AND delivery.${name("payloadBytes")} > 0
           AND endpoint.enabled AND endpoint.${name("revokedAt")} IS NULL AND endpoint.${name("releasedAt")} IS NULL
           AND route_row.enabled AND route_row.${name("revokedAt")} IS NULL`;
+    let retryEligibility = empty;
+    if (params.eligiblePaths !== undefined) {
+        const paths = params.eligiblePaths.map(path => {
+            const deliveryFields = Object.entries(eligibleClaimPathDeliveryFields(path))
+                .map(([field, value]) => sql`delivery.${name(field)} = ${value}`);
+            return sql`(
+                ${join(deliveryFields, " AND ")}
+                AND endpoint.${name("routingKind")} = ${path.routingKind}
+                AND route_row.${name("verifierKind")} = ${path.verifierKind}
+            )`;
+        });
+        retryEligibility = paths.length === 0 ? sql`AND FALSE` : sql`AND (${join(paths, " OR ")})`;
+    }
     const retryAt = sql`delivery.${name("nextAttemptAt")}`;
     const leaseAt = sql`delivery.${name("leaseExpiresAt")}`;
     type StoredDate = Date | bigint | number | string | null;
@@ -374,6 +387,7 @@ async function readNextOwnedClaimDeadlineMsTx(params: Readonly<{
             SELECT ${retryAt} ${eligible}
               AND delivery.state = 'queued' AND ${retryAt} > ${params.now}
               AND delivery.${name("metadataDeleteAt")} > ${params.now}
+              ${retryEligibility}
             ORDER BY ${retryAt} LIMIT 1
         ) AS retry_at, (
             SELECT ${leaseAt} ${eligible}
@@ -425,15 +439,15 @@ export async function claimPluginWebhookDeliveryV1(params: Readonly<{
                 if (recovered === "raced") return null;
             }
         };
-        const nothingDue = async () => none(await readNextOwnedClaimDeadlineMsTx({
-            tx, accountId: params.accountId, machine: params.machine, now,
+        const nothingDue = async (eligiblePaths?: readonly EligibleClaimPathV1[]) => none(await readNextOwnedClaimDeadlineMsTx({
+            tx, accountId: params.accountId, machine: params.machine, now, eligiblePaths,
         }));
         const head = await readDueHead();
         if (head === null) return await nothingDue();
-        const deferUnavailableCandidate = async (candidate: ClaimCandidateRowV1): Promise<boolean> => {
-            const offlineSinceAt = candidate.offlineSinceAt ?? now;
-            const expired = now.getTime() - offlineSinceAt.getTime()
-                >= PLUGIN_WEBHOOK_MAX_QUEUED_AGE_MS_V1;
+        const recordUnavailableCandidate = async (candidate: ClaimCandidateRowV1): Promise<boolean> => {
+            const expired = candidate.offlineSinceAt !== null
+                && now.getTime() - candidate.offlineSinceAt.getTime() >= PLUGIN_WEBHOOK_MAX_QUEUED_AGE_MS_V1;
+            if (candidate.offlineSinceAt !== null && !expired) return true;
             const updated = await tx.pluginWebhookDelivery.updateMany({
                 where: {
                     id: candidate.id,
@@ -443,10 +457,9 @@ export async function claimPluginWebhookDeliveryV1(params: Readonly<{
                 data: expired
                     ? deadLetterMutation(now, "target_offline")
                     : {
-                        offlineSinceAt,
+                        offlineSinceAt: now,
                         lastErrorCode: "target_offline",
                         automationAdmissionUnresolved: getActivePrismaRuntime().DbNull,
-                        nextAttemptAt: new Date(now.getTime() + 5_000),
                         revision: { increment: 1 },
                     },
             });
@@ -469,7 +482,7 @@ export async function claimPluginWebhookDeliveryV1(params: Readonly<{
             });
         let selected = head;
         if (!(await hasCurrentClaimAuthority(head))) {
-            if (!(await deferUnavailableCandidate(head.candidate))) return none(250);
+            if (!(await recordUnavailableCandidate(head.candidate))) return none(250);
             // Classify the installation only to find work behind an unavailable head.
             // The batch keeps stale targets from starving eligible deliveries.
             const targets = await resolveCurrentClaimablePluginMachineMaterializationsTx({
@@ -480,12 +493,13 @@ export async function claimPluginWebhookDeliveryV1(params: Readonly<{
                 machineInstallationId: params.machine.machineInstallationId,
                 requiredMachineOperationCapability: "pluginWebhookClaim",
             });
-            const eligible = await readDueHead(await resolveEligibleClaimPathsTxV1({ tx, accountId: params.accountId, targets }));
-            if (eligible === null) return await nothingDue();
+            const eligiblePaths = await resolveEligibleClaimPathsTxV1({ tx, accountId: params.accountId, targets });
+            const eligible = await readDueHead(eligiblePaths);
+            if (eligible === null) return await nothingDue(eligiblePaths);
             // Fallback selection can observe newer rows under Read Committed.
             if (!(await hasCurrentClaimAuthority(eligible))) {
-                if (!(await deferUnavailableCandidate(eligible.candidate))) return none(250);
-                return none(5_000);
+                if (!(await recordUnavailableCandidate(eligible.candidate))) return none(250);
+                return await nothingDue(eligiblePaths);
             }
             selected = eligible;
         }
@@ -1041,27 +1055,6 @@ function resolveExpiredClaimRetryDelay(candidate: Readonly<{ attemptCount: numbe
 type WebhookMaintenanceTarget = Readonly<{ accountId: string; targetPluginId: string }>;
 type WebhookMaintenanceRow = Readonly<{ id: string; revision: number }>;
 
-function groupWebhookMaintenanceByTarget<T extends WebhookMaintenanceTarget>(rows: readonly T[]): Iterable<readonly [T, ...T[]]> {
-    const byAccount = new Map<string, Map<string, [T, ...T[]]>>();
-    const ordered: Array<[T, ...T[]]> = [];
-    for (const row of rows) {
-        let byPlugin = byAccount.get(row.accountId);
-        if (!byPlugin) {
-            byPlugin = new Map();
-            byAccount.set(row.accountId, byPlugin);
-        }
-        const group = byPlugin.get(row.targetPluginId);
-        if (group) {
-            group.push(row);
-        } else {
-            const created: [T, ...T[]] = [row];
-            byPlugin.set(row.targetPluginId, created);
-            ordered.push(created);
-        }
-    }
-    return ordered;
-}
-
 async function writeExpiredPluginWebhookClaimsBatch(
     tx: Tx,
     rows: readonly (WebhookMaintenanceTarget & WebhookMaintenanceRow & Readonly<{ retryDelayMs: number | null }>)[],
@@ -1125,61 +1118,6 @@ async function writeExpiredPluginWebhookClaimsBatch(
     return { requeued, deadLettered };
 }
 
-async function writeExpiredPluginWebhookClaims(
-    tx: Tx,
-    target: WebhookMaintenanceTarget,
-    rows: readonly (WebhookMaintenanceRow & Readonly<{ retryDelayMs: number | null }>)[],
-    now: Date,
-): Promise<Readonly<{ requeued: number; deadLettered: number }>> {
-    const where = { accountId: target.accountId, targetPluginId: target.targetPluginId,
-        state: "claimed", leaseExpiresAt: workerLeaseExpiredWhere(now) };
-    const retryRows: Array<WebhookMaintenanceRow & { nextAttemptAt: Date }> = [];
-    const terminalRows: WebhookMaintenanceRow[] = [];
-    for (const { id, revision, retryDelayMs } of rows) {
-        if (retryDelayMs === null) terminalRows.push({ id, revision });
-        else retryRows.push({ id, revision, nextAttemptAt: new Date(now.getTime() + retryDelayMs) });
-    }
-    let deadLettered = 0;
-    for (const chunk of portableQueryChunks({ values: terminalRows, bindingsPerValue: 2, fixedBindings: 16 })) {
-        const result = await tx.pluginWebhookDelivery.updateMany({
-            where: { ...where, OR: [...chunk] },
-            data: deadLetterMutation(now, "lease_expired"),
-        });
-        deadLettered += result.count;
-    }
-
-    let requeued = 0;
-    if (retryRows.length > 0) {
-        const { sql, identifier } = storageSql();
-        const id = identifier("id");
-        const revision = identifier("revision");
-        const nextAttemptAt = identifier("nextAttemptAt");
-        const clearedLease = sql.join(CLEAR_LEASE_FIELD_NAMES.map(field => sql.sql`${identifier(field)} = NULL`));
-        const updatedAt = new Date();
-        for (const chunk of portableQueryChunks({ values: retryRows, bindingsPerValue: 4, fixedBindings: 4 })) {
-            const deadlines = sql.join(chunk.map(row => sql.sql`WHEN ${row.id} THEN ${row.nextAttemptAt}`), " ");
-            const leases = sql.join(chunk.map(row => sql.sql`(${id} = ${row.id} AND ${revision} = ${row.revision})`), " OR ");
-            // These predicates keep the stored execution state and its retry decision at the same revision.
-            requeued += await tx.$executeRaw(sql.sql`
-                UPDATE ${identifier("PluginWebhookDelivery")}
-                SET ${identifier("state")} = 'queued',
-                    ${identifier("lastErrorCode")} = CASE WHEN ${identifier("executionStartedAt")} IS NULL THEN NULL ELSE 'lease_expired' END,
-                    ${clearedLease},
-                    ${identifier("automationAdmissionUnresolved")} = NULL,
-                    ${nextAttemptAt} = CASE ${id} ${deadlines} ELSE ${nextAttemptAt} END,
-                    ${revision} = ${revision} + 1,
-                    ${identifier("updatedAt")} = ${updatedAt}
-                WHERE ${identifier("accountId")} = ${target.accountId}
-                    AND ${identifier("targetPluginId")} = ${target.targetPluginId}
-                    AND ${identifier("state")} = 'claimed'
-                    AND ${identifier("leaseExpiresAt")} <= ${now}
-                    AND (${leases})
-            `);
-        }
-    }
-    return { requeued, deadLettered };
-}
-
 async function recoverExpiredPluginWebhookClaimTxV1(
     tx: Tx,
     candidate: WebhookMaintenanceTarget & WebhookMaintenanceRow &
@@ -1187,7 +1125,7 @@ async function recoverExpiredPluginWebhookClaimTxV1(
     now: Date,
 ): Promise<"requeued" | "deadLettered" | "raced"> {
     const retryDelayMs = resolveExpiredClaimRetryDelay(candidate);
-    const { requeued, deadLettered } = await writeExpiredPluginWebhookClaims(tx, candidate, [{ ...candidate, retryDelayMs }], now);
+    const { requeued, deadLettered } = await writeExpiredPluginWebhookClaimsBatch(tx, [{ ...candidate, retryDelayMs }], now);
     if (requeued + deadLettered !== 1) return "raced";
     await markPluginWebhookAccountChangedInTxV1(tx, {
         accountId: candidate.accountId,

@@ -5,6 +5,7 @@ import type { DeploymentDomainTunnelOwnershipV1, DeploymentDomainTunnelDispositi
 import { readDeploymentDomainCloudflareConnectorV1, type DeploymentDomainContentV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { parseMachineSecretGrantSubjectKey } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { DEFAULT_CLOUDFLARE_TUNNEL_CONNECTORS_PER_MACHINE } from '@happier-dev/protocol/deployments/cloudflareTunnelConnectorsV1';
+import { isRecord } from '@happier-dev/protocol/common/records';
 import { readCloudflareNamedControllerSelection } from '@happier-dev/cli-common/relayAccess';
 import { getRelayAccessProviderDescriptor, type RelayAccessConfig } from '@happier-dev/cli-common/relayAccess/catalog';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
@@ -13,7 +14,7 @@ import { readEnvironmentDomainSecretLaunchAdmissionForHost,
     bindMachineConnectorSecretsForHost } from '@/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost';
 import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import type { createOwnServerDomainContentWriter } from './ownServerDomainActions';
-import { createActionExecuteFailureError, projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 
 const refuse = (code: string, details?: Readonly<{ requiredFact: string }>): never => {
@@ -51,6 +52,7 @@ type Prepared = { kind: 'prepared' | 'unknown' | 'refused'; code?: string; provi
 /** One Account operation prepares a shared tunnel; each real target receives its own sealed grant. */
 export async function prepareCloudflareDomainForHost(input: Readonly<{
     domain: DeploymentDomainHeaderV1; content: DeploymentDomainContentV1;
+    environmentOwner?: Parameters<ReturnType<typeof createOwnServerDomainContentWriter>>[0]['environmentOwner'];
     membershipReconciliation: boolean;
     reconcileTunnelConnectorsOnly?: true;
     topology: DeploymentDomainTopologyV1; context: ActionExecutorContext;
@@ -80,7 +82,7 @@ export async function prepareCloudflareDomainForHost(input: Readonly<{
         // The existing Domain job reads the already sealed grant on each target.
         // A count edit has no provider, token, or origin changes to approve.
         const updated = { ...content, cloudflarePreparation: { ...previous, connectorsPerMachine: origin.connectorsPerMachine } };
-        return { domain: await host.persistPreparedContent({ domain, capture, context, content: updated }), content: updated };
+        return { domain: await host.persistPreparedContent({ domain, capture, context, environmentOwner: input.environmentOwner, content: updated }), content: updated };
     }
     const identity = readInstallationIdentityIfExistsSync();
     const child = context.hostReviewedChild;
@@ -150,9 +152,12 @@ export async function prepareCloudflareDomainForHost(input: Readonly<{
                         dnsOwnership: [...(prepared?.dnsOwnership ?? previous?.dnsOwnership ?? selected.controller.dnsOwnership)],
                         connectors: [...(previous?.connectors ?? []).filter(old => !connectors.some(current =>
                             old.machineId === current.machineId && old.installationId === current.installationId)), ...connectors] } };
-                updated = await host.persistPreparedContent({ domain, capture, context, content: preparedContent,
+                updated = await host.persistPreparedContent({ domain, capture, context, environmentOwner: input.environmentOwner, content: preparedContent, priorEffectAttempted: true,
                     ...(createdTunnel ? { createdTunnel } : {}) });
             } catch (error) {
+                const failure = parseActionExecuteFailure(error);
+                if (failure?.failureCause) throw createActionExecuteFailureError({ ...failure,
+                    details: { ...(isRecord(failure.details) ? failure.details : {}), tunnelId } });
                 const failureCause = projectActionFailureCauseV1(error, 'deployment.domain.cloudflare_preparation');
                 return refuseCloudflare(failureCause.errorCode ?? 'outcome_unknown', 'preparation', { failureCause, tunnelId });
             }
@@ -189,16 +194,21 @@ export async function disableCloudflareDomainForHost(content: DeploymentDomainCo
     const credentialRef = readCloudflareDomainAccount(selected.selection);
     if (!credentialRef) return refuse('connected_account_required');
     const action = { pluginId: credentialRef.service.pluginId, localId: 'cloudflare-named/disable' };
-    const recovered = context.hostReviewedChild.preparedChildren?.find(child => child.role === 'disable'
-        && typeof child.action !== 'string'
-        && child.action.pluginId === action.pluginId && child.action.localId === action.localId);
+    const { accountId, zoneId, tunnel } = selected.controller;
     const request: HostReviewedChildInvocationV1 | undefined = prepared ? {
         action, role: 'disable',
-        input: { credentialRef, accountId: selected.controller.accountId,
-            zoneId: selected.controller.zoneId, tunnelId: prepared.tunnelId,
+        input: { credentialRef, accountId, zoneId, tunnelId: prepared.tunnelId,
             ...(tunnelOwnership ? { tunnelOwnership } : {}), retireTunnel,
             owned: prepared.owned, dnsOwnership: prepared.dnsOwnership },
-    } : recovered;
+    } : context.hostReviewedChild.preparedChildren?.find(child => {
+        if (child.role !== 'disable' || typeof child.action === 'string'
+            || child.action.pluginId !== action.pluginId || child.action.localId !== action.localId) return false;
+        const input = child.input;
+        if (!isRecord(input) || input.accountId !== accountId || input.zoneId !== zoneId || input.tunnelName !== tunnel.name
+            || !Array.isArray(input.owned) || input.owned.length !== 1) return false;
+        const route: unknown = input.owned[0];
+        return isRecord(route) && route.hostname === content.hostname && route.path === (content.target.path || undefined);
+    });
     if (!request) return refuse('required_fact_unavailable', { requiredFact: 'reviewed_cloudflare_child' });
     const result = await context.hostReviewedChild.invoke(request);
     if (!result.ok) return refuseCloudflare(result.errorCode, 'retirement', { child: result });

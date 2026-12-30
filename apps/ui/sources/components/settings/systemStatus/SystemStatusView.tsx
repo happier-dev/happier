@@ -55,9 +55,7 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import { requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { useMountedDiagnosticAction } from '../diagnosis/useMountedDiagnosticAction';
 import type { DiagnosticInvocation } from '../diagnosis/diagnosticsActionRuntime';
-import { readMachineDoctorSnapshot } from '@/components/machines/doctorSnapshot/readMachineDoctorSnapshot';
-
-import type { MachineDoctorSnapshotState } from '@/components/machines/doctorSnapshot/readMachineDoctorSnapshot';
+import { isFreshMachineDoctorSnapshot, type MachineDoctorSnapshotState } from '@/components/machines/doctorSnapshot/readMachineDoctorSnapshot';
 import { MachineDoctorRuntimeInventorySection } from '@/components/machines/doctorSnapshot/MachineDoctorRuntimeInventorySection';
 import {
   buildMachineDoctorSnapshotTargetKey,
@@ -171,11 +169,13 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
 
   const refreshMachineAttribution = React.useCallback(async (invocation: DiagnosticInvocation) => {
     invocation.assertCurrent();
-    await fetchMachineDoctorSnapshots(activeServerMachineCheckTargets);
+    const results = new Map(await fetchMachineDoctorSnapshots(activeServerMachineCheckTargets));
     invocation.assertCurrent();
     return DiagnosticsActionOutputSchemas['diagnostics.daemons.check'].parse({ status: 'completed',
-      machines: activeServerMachineCheckTargets.map(target => ({ machineId: target.machineId,
-        status: readMachineDoctorSnapshot(target) ? 'ready' : 'error' })),
+      machines: activeServerMachineCheckTargets.map(target => {
+        const result = results.get(buildMachineDoctorSnapshotTargetKey(target));
+        return { machineId: target.machineId, status: isFreshMachineDoctorSnapshot(result) ? 'ready' : 'error' };
+      }),
     });
   }, [activeServerMachineCheckTargets, fetchMachineDoctorSnapshots]);
   const refreshingMachines = useMountedDiagnosticAction('diagnostics.daemons.check', execution, refreshMachineAttribution);
@@ -291,17 +291,20 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
   });
 
   const machineGroups = React.useMemo(() => {
-    const ids = new Set<string>();
-    ids.add(activeServerSnapshot.serverId);
-    for (const id of Object.keys(machineListByServerId)) ids.add(id);
-    // The active Home is known by its identity and by its saved profile; it is one Home, one machines section.
-    for (const sp of serverProfiles) if (sp.serverIdentityId !== activeServerSnapshot.serverId) ids.add(sp.id);
-    return Array.from(ids);
+    // Keep the address of the active Home or loaded inventory; saved profiles fill the remaining sections.
+    const seen = new Set<string>();
+    return [activeServerSnapshot.serverId, ...Object.keys(machineListByServerId), ...serverProfiles.map(profile => profile.id)]
+      .filter(serverId => {
+        const scopeId = resolveServerProfileScopeIdForIdentifier(serverId);
+        if (seen.has(scopeId)) return false;
+        seen.add(scopeId);
+        return true;
+      });
   }, [activeServerSnapshot.serverId, machineListByServerId, serverProfiles]);
 
   const serverProfileById = React.useMemo(() => {
     const map = new Map<string, ServerProfile>();
-    for (const p of serverProfiles) map.set(p.id, p);
+    for (const profile of serverProfiles) map.set(resolveServerProfileScopeIdForIdentifier(profile.id), profile);
     return map;
   }, [serverProfiles]);
 
@@ -329,19 +332,6 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
       : UNKNOWN_VALUE;
   const appliedIrohConfiguration = activeTransportDiagnostics?.effectiveConfiguration;
   const transportStateLabel = t(irohTransportPresentation.transportStatus?.labelKey ?? 'status.unknown');
-
-  // What needs a person: a daemon on another Home or Account, or a daemon check that could not be read.
-  // Everything else about an online machine is calm.
-  const readMachineAttention = (entry: MachineDoctorSnapshotState): 'mismatch' | 'unreadable' | null => {
-    if (entry.status === 'error') return 'unreadable';
-    if (entry.status !== 'ready') return null;
-    const daemonServerUrl = entry.snapshot.server.serverUrl;
-    const activeServerKey = createDiagnosticServerUrlKey(activeServerUrl);
-    const daemonServerKey = createDiagnosticServerUrlKey(daemonServerUrl);
-    const serverMismatch = Boolean(activeServerKey && daemonServerKey && activeServerKey !== daemonServerKey);
-    const accountMismatch = isDaemonOfAnotherAccount({ daemonAccountId: entry.snapshot.accountId, appAccountId: profile?.id });
-    return serverMismatch || accountMismatch ? 'mismatch' : null;
-  };
 
   const openDiagnosis = React.useCallback(() => {
     router.push('/settings/diagnosis');
@@ -516,9 +506,11 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
               activeServerId: '', activeMachines: [], machineListByServerId, machineListStatusByServerId });
             const rawList = inventory.machines;
             const list = Array.isArray(rawList) ? rawList.filter(isMachineVisibleForLaunchSelection) : rawList;
-            const binding = machineScopeBindings.get(resolveServerProfileScopeIdForIdentifier(serverId));
-            const isOnline = (machine: NonNullable<typeof list>[number]) => isMachineReachable(binding?.isCurrent() ? binding.scope : null, machine, presenceNowMs);
-            const reachability = (machine: NonNullable<typeof list>[number]) => resolveMachineReachability(binding?.isCurrent() ? binding.scope : null, machine, presenceNowMs);
+            const scopeId = resolveServerProfileScopeIdForIdentifier(serverId);
+            const binding = machineScopeBindings.get(scopeId);
+            const scope = binding?.isCurrent() ? binding.scope : null;
+            const isOnline = (machine: NonNullable<typeof list>[number]) => isMachineReachable(scope, machine, presenceNowMs);
+            const reachability = (machine: NonNullable<typeof list>[number]) => resolveMachineReachability(scope, machine, presenceNowMs);
             // One refresh for every Home's machines, on the first machines section.
             const refreshAction = groupIndex === 0 ? (
               <RoundButton
@@ -534,7 +526,7 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
                 onPress={runRefreshMachineAttribution}
               />
             ) : undefined;
-            const serverProfile = serverProfileById.get(serverId);
+            const serverProfile = serverProfileById.get(scopeId);
             const title = serverId === activeServerSnapshot.serverId
               ? t('systemStatus.sections.machinesActiveServer')
               : t('systemStatus.sections.machinesOtherServer', { server: resolveHomeDisplayLabel(serverProfile, serverId) });
@@ -561,6 +553,20 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
               );
             }
 
+            const homeUrl = serverId === activeServerSnapshot.serverId ? activeServerUrl : serverProfile?.serverUrl;
+            const homeKey = createDiagnosticServerUrlKey(homeUrl ?? '');
+            const readMachineAttention = (entry: MachineDoctorSnapshotState): 'mismatch' | 'unreadable' | null => {
+              if (entry.status === 'error') return 'unreadable';
+              if (entry.status !== 'ready') return null;
+              const daemonKey = createDiagnosticServerUrlKey(entry.snapshot.server.serverUrl);
+              const serverMismatch = Boolean(homeKey && daemonKey && homeKey !== daemonKey);
+              const accountMismatch = isDaemonOfAnotherAccount({
+                daemonAccountId: entry.snapshot.accountId,
+                appAccountId: scope?.accountId,
+              });
+              return serverMismatch || accountMismatch ? 'mismatch' : null;
+            };
+
             // The one machine-naming owner (the Overview widget's): same-named machines carry a short suffix.
             const machineNames = resolveMachineDisplayNames(list.map((machine) => ({ id: machine.id, metadata: machine.metadata, availability: machine.availability })));
             const renderMachine = (machine: (typeof list)[number]) => {
@@ -581,7 +587,7 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
                 }
                 if (fetchEntry.status === 'error') {
                   // A daemon check that could not be read is a fact about the check, not an alarm about the machine.
-                  return <Text style={{ color: theme.colors.text.secondary }}>{t('systemStatus.machine.fetchDoctorSnapshot.invalid')}</Text>;
+                  return <Text style={{ color: theme.colors.text.secondary }}>{fetchEntry.detail}</Text>;
                 }
                 if (fetchEntry.status === 'ready') {
                   const daemonServerUrl = fetchEntry.snapshot.server.serverUrl;

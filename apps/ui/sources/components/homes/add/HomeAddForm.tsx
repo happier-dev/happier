@@ -29,7 +29,7 @@ import { addHomePathOfPane, type AddHomePath } from './addHomeFlowModel';
 import { ConnectedHomePane } from './ConnectedHomePane';
 import { HomeAddFlowSheet, useAddHomeSheetSlots } from './HomeAddFlowSheet';
 import { ServerHomePane, useServerHomePlaces } from './ServerHomePane';
-import { useAddHomeFlow } from './useAddHomeFlow';
+import { useAddHomeFlow, type AddHomeConnectedResult } from './useAddHomeFlow';
 
 /**
  * `page`: Settings → Homes' draft (every path as a card). `panel`: Home's "Already use Happier?" block
@@ -129,11 +129,14 @@ export function HomeAddForm(props: Readonly<{
     const sheetFlow = props.layout === 'flow' && props.setChrome !== undefined;
     const slots = useAddHomeSheetSlots();
     const places = useServerHomePlaces();
-    const paneHasPrevious = flow.completion === null && flow.pane.pane === 'home_sign_in';
     // The sign-in pane steps back inside itself first: from a chosen way to the ways, then to the Home's welcome.
     const [signInBack, setSignInBack] = React.useState<{ onPress: () => void } | null>(null);
     const onSignInBackChange = React.useCallback((next: (() => void) | null) => setSignInBack(next && { onPress: next }), []);
-    const back = signInBack?.onPress ?? flow.back;
+    // A Home just set up had no address page before its sign-in: Back there leaves, and the Home stays in the list.
+    const leaveSignIn = flow.pane.pane === 'home_sign_in' && flow.pane.address === undefined ? onClose : flow.back;
+    const paneHasPrevious = flow.completion === null && flow.pane.pane === 'home_sign_in'
+        && (signInBack !== null || flow.pane.address !== undefined);
+    const back = signInBack?.onPress ?? leaveSignIn;
     React.useEffect(() => {
         if (!hostBack || !paneHasPrevious) return;
         onBackChange?.({ onPress: back });
@@ -159,13 +162,27 @@ export function HomeAddForm(props: Readonly<{
         </ListPresentationProvider>
     ) : null;
 
+    const completeConnection = React.useCallback((result: AddHomeConnectedResult | undefined) => {
+        if (result?.kind === 'focused') (onFocusedHome ?? onClose)();
+    }, [onClose, onFocusedHome]);
     const { setSignedInWith } = slots;
     const signedIn = React.useCallback(async (signedInWith?: string) => {
         if (flow.pane.pane !== 'home_sign_in') return onClose();
         setSignedInWith(signedInWith ?? null);
-        const result = await flow.onConnected(flow.pane.profile);
-        if (result?.kind === 'focused') (onFocusedHome ?? onClose)();
-    }, [flow, onClose, onFocusedHome, setSignedInWith]);
+        completeConnection(await flow.onConnected(flow.pane.profile));
+    }, [completeConnection, flow, onClose, setSignedInWith]);
+
+    const { onHomeConnected } = props;
+    const { setSavedHostNotice } = slots;
+    const homeConnected = React.useCallback(async (home: ServerProfile, address?: string) => {
+        setSavedHostNotice(null);
+        onHomeConnected?.(home);
+        completeConnection(await flow.homeConnected(home, address));
+    }, [completeConnection, flow, onHomeConnected, setSavedHostNotice]);
+    const homeMade = React.useCallback<React.ComponentProps<typeof ServerHomePane>['onHomeReady']>((home, completion) => {
+        void homeConnected(home);
+        setSavedHostNotice(completion.savedHostNotice);
+    }, [homeConnected, setSavedHostNotice]);
 
     if (homePolicy.disabled) {
         return <View testID={props.testID} style={props.layout === 'sheet' ? styles.sheet : styles.page}>
@@ -179,6 +196,7 @@ export function HomeAddForm(props: Readonly<{
         pane = (
             <ConnectedHomePane
                 profile={flow.completion.profile}
+                savedHostNotice={slots.savedHostNotice}
                 onOpen={() => flow.openConnectedHome(flow.completion!.profile)}
                 onOpened={onFocusedHome ?? onClose}
                 onShowAllHomes={async () => {
@@ -199,17 +217,14 @@ export function HomeAddForm(props: Readonly<{
             case 'direct':
                 pane = <DirectHomePathPane
                     initialAddress={flow.pane.initialAddress}
-                    onHomeConnected={async (profile, address) => {
-                        props.onHomeConnected?.(profile);
-                        await flow.homeConnected(profile, address);
-                    }}
+                    onHomeConnected={homeConnected}
                     onAddressChange={props.onAddressChange}
                     onLeave={onClose}
                     onPrimaryChange={sheetFlow ? slots.setPrimary : undefined}
                 />;
                 break;
             case 'home_sign_in':
-                pane = <HomeSignInPane profile={flow.pane.profile} onBack={flow.back} onDone={(signedInWith) => { void signedIn(signedInWith); }}
+                pane = <HomeSignInPane profile={flow.pane.profile} onBack={leaveSignIn} onDone={(signedInWith) => { void signedIn(signedInWith); }}
                     backControl={hostBack || sheetFlow ? 'host' : 'pane'} onHostBackChange={hostBack ? onSignInBackChange : undefined}
                     onPrimaryChange={sheetFlow ? slots.setPrimary : undefined} />;
                 break;
@@ -218,9 +233,9 @@ export function HomeAddForm(props: Readonly<{
                 break;
             case 'server_home':
                 pane = sheetFlow ? (
-                    <ServerHomePane testID={`${props.testID}.serverHome`} onHomeReady={flow.connectAsHome} where={slots.place}
+                    <ServerHomePane testID={`${props.testID}.serverHome`} onHomeReady={homeMade} where={slots.place}
                         onPrimaryChange={slots.setPrimary} onSetupHeadingChange={slots.setSetupHeading} onSetupBackChange={slots.setSetupBack} />
-                ) : <ServerHomePane testID={`${props.testID}.serverHome`} onHomeReady={flow.connectAsHome} />;
+                ) : <ServerHomePane testID={`${props.testID}.serverHome`} onHomeReady={homeMade} />;
                 break;
         }
     }

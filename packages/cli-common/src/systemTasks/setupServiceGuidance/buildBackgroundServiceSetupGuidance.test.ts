@@ -68,6 +68,63 @@ describe('buildBackgroundServiceSetupGuidance', () => {
         }));
     });
 
+    it('keeps the running Alpha service and the terminal default channel', () => {
+        const services: HappierService[] = (['stable', 'alpha'] as const).map((ring) => ({
+            id: 'systemd-user:' + ring,
+            serviceType: 'daemon', platform: 'linux', backend: 'systemd-user',
+            label: ring === 'alpha' ? 'happier-daemon-alpha.default' : 'happier-daemon.default',
+            targetMode: 'default-following', verification: 'verified', ring,
+            instanceId: null, scope: 'user', definitionPath: '/fixture/' + ring + '.service',
+            executablePath: '/fixture/' + ring, happierHomeDir: '/home/tester/.happier',
+            installed: true, running: ring === 'alpha',
+        }));
+        const guidance = buildBackgroundServiceSetupGuidance({
+            services,
+            currentHappierHomeDir: '/home/tester/.happier',
+            managedReleaseChannelInventory: {
+                defaultReleaseChannel: 'stable',
+                managedReleaseChannels: [{
+                    releaseChannel: 'alpha', label: 'alpha', version: '0.3.0-alpha.1',
+                    installationId: 'alpha', installationPath: '/fixture/cli-alpha/current',
+                    invokerName: 'halpha', isDefault: false, onPath: true,
+                }],
+            },
+            platform: 'linux', mode: 'user', targetReleaseChannel: 'alpha',
+        });
+        expect(guidance).toMatchObject({
+            exactDefaultServiceExists: true, exactDefaultServiceRunning: true,
+            shouldOfferDefaultReleaseChannelSwitch: false, shouldPromptForServiceReplacement: false,
+        });
+        expect(resolveBackgroundServiceSetupReconciliationDisposition({
+            guidance, targetChanged: false, tookOverManualRelayRuntime: false, replacedExistingServices: false,
+        })).toEqual([]);
+    });
+
+    it.each(['stable', null] as const)('keeps the existing running %s default-following service during Preview setup', (ring) => {
+        const guidance = buildBackgroundServiceSetupGuidance({
+            services: [{
+                id: 'systemd-user:happier-daemon.default',
+                serviceType: 'daemon', platform: 'linux', backend: 'systemd-user',
+                label: 'happier-daemon.default', targetMode: 'default-following',
+                verification: 'verified', ring, instanceId: null, scope: 'user',
+                definitionPath: '/fixture/happier-daemon.default.service',
+                executablePath: '/fixture/home/bin/happier', happierHomeDir: '/fixture/home',
+                installed: true, running: true,
+            }],
+            currentHappierHomeDir: '/fixture/home',
+            managedReleaseChannelInventory: { defaultReleaseChannel: 'stable', managedReleaseChannels: [] },
+            platform: 'linux', mode: 'user', targetReleaseChannel: 'preview',
+        });
+
+        expect(guidance).toMatchObject({
+            exactDefaultServiceExists: true, exactDefaultServiceRunning: true,
+            shouldPromptForServiceReplacement: false,
+        });
+        expect(resolveBackgroundServiceSetupReconciliationDisposition({
+            guidance, targetChanged: false, tookOverManualRelayRuntime: false, replacedExistingServices: false,
+        })).toEqual([]);
+    });
+
     it('keeps setup quiet when the default release-channel already matches and no conflicting services exist', async () => {
         const managedReleaseChannels: ManagedReleaseChannelInventory = {
             defaultReleaseChannel: 'preview',

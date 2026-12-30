@@ -12,6 +12,7 @@ import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypt
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { WorkflowDefinitionCreateResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { readOwnAccountXWingPublicKey } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { prepareCliPrivateLabel } from '../../../../apps/cli/src/api/privateLabels';
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
@@ -78,6 +79,7 @@ describe('Team setup F: Artifact resource discovery', () => {
       groupId = randomUUID();
       const name = await prepareCliPrivateLabel({ endpoint: fixture.server.baseUrl, token: owner.credentials.token,
         accountId: ownerAccountId, accountMode: 'e2ee',
+        readXWingPublicKey: () => readOwnAccountXWingPublicKey(owner.credentials),
         recipientCensusPath: PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, owner: { kind: 'team', teamId },
         binding: teamGroupLabelBinding(groupId, 'name'), value: 'Project readers' });
       await seed('teams.groups.create', { v: 1, teamId, groupId, name, requestKey: randomUUID() });
@@ -194,7 +196,8 @@ describe('Team setup F: Artifact resource discovery', () => {
     const summary = await invoke(admin, 'teams.sharedResources.summary' as ActionId, { v: 1, teamId });
     expect(summary).toMatchObject({ teamId, kinds: expect.arrayContaining([
       { kind: 'projectDocuments', status: 'available', count: 1 },
-      { kind: 'prompts', status: 'available', count: 1 },
+      { kind: 'documents', status: 'available', count: 1 },
+      { kind: 'prompts', status: 'available', count: 0 },
       { kind: 'workflows', status: 'available', count: 1 },
       { kind: 'otherArtifacts', status: 'available', count: 1 },
     ]) });

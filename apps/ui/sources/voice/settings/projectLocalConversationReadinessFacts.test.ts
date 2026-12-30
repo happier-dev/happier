@@ -475,14 +475,14 @@ describe('projectLocalConversationReadinessFacts credential readiness', () => {
         localInput: input,
         executionMachineId: machineId,
         voiceAgentAvailability: 'available',
-      }).daemonRouteReadiness;
+      });
     };
 
     expect(projectDaemon({
       ...localInput.daemon,
       modelState: 'unknown',
       runtimeState: 'unknown',
-    }, null)).toMatchObject({
+    }, null).daemonRouteReadiness).toMatchObject({
       status: 'needs_setup',
       code: 'execution_machine_missing',
       recoveryAction: 'select_execution_machine',
@@ -492,7 +492,7 @@ describe('projectLocalConversationReadinessFacts credential readiness', () => {
       featureEnabled: false,
       modelState: 'unknown',
       runtimeState: 'unknown',
-    }, executionMachineId)).toMatchObject({
+    }, executionMachineId).daemonRouteReadiness).toMatchObject({
       status: 'unavailable',
       code: 'server_feature_disabled',
       recoveryAction: 'switch_provider',
@@ -503,7 +503,7 @@ describe('projectLocalConversationReadinessFacts credential readiness', () => {
       featureAvailability: 'policy_disabled',
       modelState: 'unknown',
       runtimeState: 'unknown',
-    }, executionMachineId);
+    }, executionMachineId).daemonRouteReadiness;
     expect(accountDisabled).toMatchObject({
       status: 'needs_setup',
       code: 'feature_policy_disabled',
@@ -517,5 +517,15 @@ describe('projectLocalConversationReadinessFacts credential readiness', () => {
       thinkReadiness: unknownModel }, unknownModel)).toMatchObject({
       code: 'feature_policy_disabled', recoveryAction: 'open_features',
     });
+    const checking = projectDaemon({
+      ...localInput.daemon,
+      featureEnabled: false,
+      featureAvailability: 'checking',
+      modelState: 'unknown',
+      runtimeState: 'unknown',
+    }, executionMachineId);
+    expect(checking.speechReadiness.hear).toMatchObject({ code: 'server_feature_unknown' });
+    expect(projectLocalConversationProviderReadiness({ daemonRouteReadiness: checking.daemonRouteReadiness,
+      thinkReadiness: unknownModel }, unknownModel)).toMatchObject({ code: 'server_feature_unknown' });
   });
 });

@@ -9,6 +9,9 @@ import {
   renderScreen,
   standardCleanup,
 } from '@/dev/testkit';
+import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
+import { publishLocalDaemonStatus } from '@/components/settings/machines/localControl/localDaemonSharedState';
+import { getSystemTasksRunner } from '@/components/systemTasks/systemTasksRuntime';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
@@ -16,6 +19,7 @@ import {
   readPresentationNotices,
   retirePresentationNotice,
 } from '@/components/sessions/presentation/presentationNotices';
+import { Modal } from '@/modal';
 import { useNavigationSurfacePlacement } from '@/components/ui/navigation/useNavigationSurfacePlacement';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import {
@@ -111,7 +115,8 @@ async function withAccount(
   const account = await createSecretSettingsTestHarness({
     ...options,
     settings: settingsParse({
-      actionsSettingsV1: normalizeActionsSettingsV1({
+      ...options.settings,
+      actionsSettingsV1: options.settings?.actionsSettingsV1 ?? normalizeActionsSettingsV1({
         v: 1,
         approvalWaivedSurfaces: { 'settings.set': ['agent'] },
       }),
@@ -300,6 +305,35 @@ it('brings Machines onto the rail once there is a Machine besides this computer,
   });
 });
 
+it('explains why Move to More was refused and keeps Machines in place', async () => {
+  const alert = vi.mocked(Modal.alert);
+  alert.mockClear();
+  await withAccount(async scope => {
+    await act(async () => {
+      storage.getState().applyLocalSettings(
+        { navigationSurfacePlacementsV1: { appRail: { orderedIds: [], placements: {} } } },
+        { persist: false },
+      );
+    });
+    const screen = await renderScreen(<Rail scope={scope} />);
+    await settleMachineList(scope);
+    await addMachine(scope, 'build-box');
+    await vi.waitFor(() => expect(arrivedText(screen)).toBe('app-rail-machines'));
+    const notice = readPresentationNotices().find(candidate => candidate.key === MACHINES_NOTICE);
+    expect(notice?.action?.label).toBe('navigationPlacement.moveToMore');
+    await act(async () => { notice!.action!.run(); });
+    await vi.waitFor(() => expect(alert).toHaveBeenCalledOnce());
+    expect(alert.mock.calls[0]?.[1]).toBe('actionConfirmations.turnedOffMessage');
+    const preferences = savedRail();
+    if (!preferences) throw new Error('Expected saved rail placement preferences');
+    expect(preferences.placements['app-rail-machines']).toBeUndefined();
+  }, {
+    settings: settingsParse({
+      actionsSettingsV1: { v: 1, actions: { 'settings.set': { disabledSurfaces: ['ui'] } } },
+    }),
+  });
+});
+
 it('brings Machines onto the rail without a notice when the Account already had one before its list completed', async () => {
   await withAccount(async (scope) => {
     // The previous test moved Machines to More; a placement is this device's, so it outlives the Account harness.
@@ -326,6 +360,32 @@ it('brings Machines onto the rail without a notice when the Account already had 
       ),
     ).toBe(false);
   });
+});
+
+it('quietly adds an existing remote Machine after this computer reports no registration', async () => {
+  vi.stubGlobal('isTauri', true);
+  vi.stubGlobal('__TAURI_INTERNALS__', createDesktopSecureStorageBoundary());
+  try {
+    await withAccount(async scope => {
+      const runner = getSystemTasksRunner();
+      try {
+        publishLocalDaemonStatus(runner, null);
+        const screen = await renderScreen(<Rail scope={scope} />);
+        await addMachine(scope, 'build-box');
+        await settleMachineList(scope);
+        expect(arrivedText(screen)).toBe('');
+        await act(async () => {
+          publishLocalDaemonStatus(runner, { serviceInstalled: false, daemonRunning: false, needsAuth: false, machineId: null });
+        });
+        expect(arrivedText(screen)).toBe('app-rail-machines');
+        expect(readPresentationNotices().some(notice => notice.key === MACHINES_NOTICE)).toBe(false);
+      } finally {
+        await act(async () => publishLocalDaemonStatus(runner, null));
+      }
+    });
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it('leaves a destination the person placed alone: no arrival, no notice', async () => {

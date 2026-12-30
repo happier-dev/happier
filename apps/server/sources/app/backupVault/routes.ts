@@ -13,7 +13,7 @@ import { acceptHostedTermsOptInInTx, HostedTermsOptInRequiredError, requiresHapp
 import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
 import { isPresentUserAuthTokenKind, PRESENT_USER_REQUIRED_ERROR, requirePresentUser } from '@/app/api/utils/requirePresentUser';
 
-import { resolveConfiguredCanonicalServerUrl } from '@/app/serverUrls/effectiveServerUrls';
+import { resolveDeploymentCanonicalServerUrl } from '@/app/serverUrls/effectiveServerUrls';
 import { createServerAuthPurposeKeyReader, readLegacyServerMasterSecret } from '@/modules/serverKeyring';
 
 const previewConsentPurpose = 'happier.backup-vault.preview-consent.v1';
@@ -21,7 +21,7 @@ const readPreviewConsentKeys = createServerAuthPurposeKeyReader(previewConsentPu
 
 function signPreviewConsent(accountId: string, env: NodeJS.ProcessEnv, key: Buffer | string): Buffer {
     return createHmac('sha256', key).update(JSON.stringify([
-        previewConsentPurpose, resolveConfiguredCanonicalServerUrl(env), accountId, HAPPIER_CLOUD_TERMS_VERSION,
+        previewConsentPurpose, resolveDeploymentCanonicalServerUrl(env), accountId, HAPPIER_CLOUD_TERMS_VERSION,
     ])).digest();
 }
 

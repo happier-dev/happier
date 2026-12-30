@@ -332,7 +332,7 @@ function WidgetGroupFollowers(
   }), [props.group.children, props.byChild, props.candidates, props.childTitle]);
   const following = React.useMemo(() => rows.filter(row => row.follows).length, [rows]);
   const blocked = React.useMemo(() => readRefusedChildInput(props.refusal?.details), [props.refusal]);
-  const reason = t('widgetAdd.invalidReason');
+  const reason = t('widgetAdd.inputsInvalid');
   return (
     <View testID={props.testID} style={styles.list}>
       <Text style={styles.heading}>

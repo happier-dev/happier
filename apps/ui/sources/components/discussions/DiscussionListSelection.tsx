@@ -38,11 +38,13 @@ export function DiscussionListSelection(props: Readonly<{
         try {
             const targets = selected.filter(row => row.capabilities[verb]);
             const results = await Promise.all(targets.map(async row => ({ row, outcome: await props.repository[verb](row.id) })));
-            // An admitted mutation may finish after this list changes Account or Space; its
-            // titles and remaining picks belong only to the selection that admitted it.
-            if (props.store.getSnapshot().scopeKey !== selection.scopeKey) return;
+            // An admitted mutation may finish after this list changes Account or Space.
+            const currentSelection = props.store.getSnapshot();
+            if (currentSelection.scopeKey !== selection.scopeKey) return;
+            const succeeded = new Set(results.filter(result => result.outcome.kind === 'succeeded').map(result => result.row.id));
+            const selectedKeys = [...currentSelection.selectedKeys].filter(id => !succeeded.has(id));
+            if (selectedKeys.length !== currentSelection.selectedKeys.size) props.store.setSelectedKeys(selectedKeys);
             const remaining = results.filter(result => result.outcome.kind !== 'succeeded');
-            props.store.setSelectedKeys([...selected.filter(row => !row.capabilities[verb]).map(row => row.id), ...remaining.map(result => result.row.id)]);
             setFailures(remaining.map(({ row, outcome }) => ({ id: row.id,
                 label: `${row.title ?? t('session.collaboration.discussion.encryptedTitle')}: ${outcome.kind === 'approval_request_created'
                     ? t('approvals.status.open')

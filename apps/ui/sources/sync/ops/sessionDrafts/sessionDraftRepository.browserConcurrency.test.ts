@@ -123,6 +123,42 @@ describe('Sessions sharing browser draft storage', () => {
         expect(reopened.getSessionComposerDraftSnapshot(scope, address)?.composer.text.value).toBe('Other tab');
     });
 
+    it('reports a local-only edit that another tab prevented the browser from saving', async () => {
+        const address = { kind: 'newSession', draftId: '00000000-0000-4000-8000-000000000001' } as const;
+        const home: SessionDraftRepositoryTransport = {
+            read: async () => ({ status: 'absent' }),
+            list: async () => ({ items: [] }),
+            mutate: async ({ address, content }) => ({ status: 'updated',
+                record: { address, content, createdAt: 1, updatedAt: 1, revision: 1 } }),
+        };
+        const seed = await openTab(home);
+        seed.repository.writeNewSessionDraft({ scope, draftId: address.draftId, patch: { text: 'Start here' },
+            materializationIntent: 'userEdit' });
+        await seed.repository.flushSessionDraft({ scope, address });
+
+        const edit = (tab: Awaited<ReturnType<typeof openTab>>, markdown: string) => {
+            tab.repository.writeSessionDraftLocalSupplement({ scope, address, patch: {
+                newSessionLocalState: { selectedSecretId: null, instructionsDraft: { title: 'Context', markdown } },
+            } });
+        };
+        const instructions = (tab: Awaited<ReturnType<typeof openTab>>) =>
+            tab.repository.getSessionDraftSnapshot(scope, address)?.localSupplement.newSessionLocalState?.instructionsDraft?.markdown;
+        const first = await openTab(home);
+        const second = await openTab(home);
+        expect(instructions(first)).toBeUndefined();
+        expect(instructions(second)).toBeUndefined();
+        edit(first, 'Saved context');
+        await first.repository.flushSessionDraftLocally({ scope });
+        expect(first.repository.getSessionDraftSnapshot(scope, address)?.status).toBe('clean');
+        edit(second, 'Context in this tab');
+        await expect(second.repository.flushSessionDraftLocally({ scope })).rejects.toThrow();
+        expect(instructions(second)).toBe('Context in this tab');
+        expect(instructions(await openTab())).toBe('Saved context');
+        expect(second.repository.getSessionDraftSnapshot(scope, address)).toMatchObject({
+            status: 'error', errorReason: 'storage',
+        });
+    });
+
     it.each(['this device only', 'with the Home'] as const)('keeps what was typed in another Session after a conflict when the page is reloaded (saving %s)', async saving => {
         const atHome: string[] = [];
         const home: SessionDraftRepositoryTransport = {

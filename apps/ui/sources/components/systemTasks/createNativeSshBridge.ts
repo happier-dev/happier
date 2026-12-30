@@ -23,9 +23,9 @@ import {
     runNativeRemoteSshBootstrapTask,
     type RunNativeRemoteSshBootstrapTaskParams,
 } from './remoteSshBootstrap/nativeTask';
-import { readNativeSshBootstrapDedupeKey } from './remoteSshBootstrap/nativeTaskIdentity';
+import { readNativeSshBootstrapDedupeKey, readNativeSshBridgeInterruptionKey } from './remoteSshBootstrap/nativeTaskIdentity';
 import { createDefaultNativeSshBridgeInterruptionStore } from './nativeSshBridgeInterruptionStore';
-import { resolveTrustedHostKeyDecision } from '@/sync/domains/remoteHosts/hostKeys/resolveTrustedHostKeyDecision';
+import { resolveNativeSshHostKeyPrompt } from '@/sync/domains/remoteHosts/hostKeys/resolveTrustedHostKeyDecision';
 import type { RemoteHostTrustedHostKeyStore } from '@/sync/domains/remoteHosts/hostKeys/model';
 import type {
     NativeSshSystemTaskCapability,
@@ -83,13 +83,6 @@ const DEFAULT_COMPLETED_RECORD_RETENTION_MS = 5 * 60_000;
 
 function createTaskId(): string {
     return `native_ssh_task_${nextNativeTaskNumber++}`;
-}
-
-export function readNativeSshBridgeInterruptionKey(spec: Readonly<{
-    kind: string;
-    params: unknown;
-}>): string {
-    return `native-ssh-interrupted:${readNativeSshBootstrapDedupeKey(spec)}`;
 }
 
 function emitEvent(record: NativeTaskRecord, payload: unknown) {
@@ -326,30 +319,13 @@ export function createNativeSshBridge(
                 if (!isHostKeyPromptInTaskScope(record.hostKeyScope, payload)) {
                     return;
                 }
-                const trustedRecord = trustedHostKeyStore?.get({
-                    host: payload.host,
-                    port: payload.port,
-                    algorithm: payload.algorithm,
-                }) ?? null;
-                const trustedDecision = trustedHostKeyStore
-                    ? resolveTrustedHostKeyDecision({ event: payload, trusted: trustedRecord })
-                    : null;
-                if (trustedDecision?.action === 'accept' && nativeModule?.respondToHostKeyPrompt) {
-                    trustedHostKeyStore?.markSeen({
-                        host: payload.host,
-                        port: payload.port,
-                        algorithm: payload.algorithm,
-                    });
-                    void nativeModule.respondToHostKeyPrompt(payload.promptId, trustedDecision.verification);
+                const decision = resolveNativeSshHostKeyPrompt(payload, trustedHostKeyStore);
+                if (decision.action === 'accept' && nativeModule?.respondToHostKeyPrompt) {
+                    trustedHostKeyStore?.markSeen(decision.lookup);
+                    void nativeModule.respondToHostKeyPrompt(payload.promptId, decision.verification);
                     return;
                 }
-                const promptPayload = trustedDecision?.action === 'prompt' && trustedDecision.promptKind === 'ssh.replaceHostKey'
-                    ? {
-                        ...payload,
-                        status: 'changed' as const,
-                        existingFingerprintSha256: trustedDecision.existingFingerprintSha256 ?? payload.existingFingerprintSha256,
-                    }
-                    : payload;
+                const promptPayload = decision.action === 'prompt' ? decision.event : payload;
                 if (promptPayload.status === 'unknown' || promptPayload.status === 'changed') {
                     record.pendingHostKeyPrompts.set(promptPayload.promptId, promptPayload);
                 }
@@ -404,7 +380,8 @@ export function createNativeSshBridge(
             for (const remove of record.removeNativeListeners) {
                 remove();
             }
-            interruptionStore?.remove(readNativeSshBridgeInterruptionKey(spec));
+            const interruptionKey = readNativeSshBridgeInterruptionKey(spec);
+            if (interruptionKey) interruptionStore?.remove(interruptionKey);
             taskIdByDedupeKey.delete(record.key);
             scheduleCompletedRecordCleanup(record);
         }
@@ -450,8 +427,8 @@ export function createNativeSshBridge(
                 removeNativeListeners: [],
             };
             records.set(taskId, record);
-            const interrupted = interruptionStore?.read(interruptionKey);
-            if (interrupted) {
+            const interrupted = interruptionKey && interruptionStore?.read(interruptionKey);
+            if (interruptionKey && interrupted) {
                 interruptionStore?.remove(interruptionKey);
                 emitResult(record, buildNativeSystemTaskFailureResult({
                     taskId,
@@ -461,11 +438,13 @@ export function createNativeSshBridge(
                 scheduleCompletedRecordCleanup(record);
                 return taskId;
             }
-            interruptionStore?.write({
-                taskId,
-                key: interruptionKey,
-                startedAtMs: Date.now(),
-            });
+            if (interruptionKey) {
+                interruptionStore?.write({
+                    taskId,
+                    key: interruptionKey,
+                    startedAtMs: Date.now(),
+                });
+            }
             taskIdByDedupeKey.set(dedupeKey, taskId);
             void runRecord(record, parsedSpec);
             return taskId;

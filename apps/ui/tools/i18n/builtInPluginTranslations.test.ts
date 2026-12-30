@@ -136,12 +136,17 @@ function placeholders(value: string): readonly string[] {
         .sort();
 }
 
-function parityPlaceholders(key: string, value: string, english: ReadonlyMap<string, string>): readonly string[] {
-    const otherKey = key.replace(/\.(zero|one|two|few|many|other)$/, '.other');
+function readCountPlural(key: string, english: ReadonlyMap<string, string>) {
+    const form = /\.(zero|one|two|few|many|other)$/.exec(key)?.[1];
+    if (!form) return null;
+    const fallback = english.get(key.slice(0, -form.length) + 'other');
+    if (!fallback || !placeholders(fallback).includes('count')) return null;
+    return { form, fallback };
+}
+
+function parityPlaceholders(value: string, countPlural: boolean): readonly string[] {
     // Count formatters supply {count} to every plural form. English may spell out
     // "one", while Russian's "one" form also covers 21 and must interpolate it.
-    const countPlural = /\.(zero|one|two|few|many|other)$/.test(key)
-        && placeholders(english.get(otherKey) ?? '').includes('count');
     return placeholders(value).filter(name => !countPlural || name !== 'count');
 }
 
@@ -154,15 +159,19 @@ function assertComplete(file: string, bundles: readonly Bundle[]): void {
     const englishValuesByKey = new Map(english!.keys.map((key, index) => [key, english!.values[index]]));
     for (const bundle of bundles) {
         expect(new Set(bundle.keys).size, `${file}:${bundle.locale}: duplicate translation key`).toBe(bundle.keys.length);
-        expect([...bundle.keys].sort(), `${file}:${bundle.locale}`).toEqual([...english!.keys].sort());
+        const pluralForms: ReadonlySet<string> = new Set(new Intl.PluralRules(bundle.locale).resolvedOptions().pluralCategories);
+        const englishKeys = bundle.keys.filter((key) => englishValuesByKey.has(key));
+        expect([...englishKeys].sort(), `${file}:${bundle.locale}`).toEqual([...english!.keys].sort());
         expect(bundle.values.every((value) => value.trim().length > 0), `${file}:${bundle.locale}`).toBe(true);
         expect(bundle.values.every((value) => value === value.trim()), `${file}:${bundle.locale}: padded translation`).toBe(true);
-        const placeholderDrift = bundle.values.flatMap((value, index) => (
-            JSON.stringify(parityPlaceholders(bundle.keys[index]!, value, englishValuesByKey))
-                === JSON.stringify(parityPlaceholders(bundle.keys[index]!, englishValuesByKey.get(bundle.keys[index]!) ?? '', englishValuesByKey))
-                ? []
-                : [bundle.keys[index]]
-        ));
+        const placeholderDrift = bundle.values.flatMap((value, index) => {
+            const key = bundle.keys[index]!;
+            const plural = readCountPlural(key, englishValuesByKey);
+            const source = englishValuesByKey.get(key) ?? (plural && pluralForms.has(plural.form) ? plural.fallback : undefined);
+            expect(source, `${file}:${bundle.locale}: unexpected translation key ${key}`).toBeDefined();
+            return JSON.stringify(parityPlaceholders(value, plural !== null))
+                === JSON.stringify(parityPlaceholders(source!, plural !== null)) ? [] : [key];
+        });
         expect(placeholderDrift, `${file}:${bundle.locale}: interpolation placeholder drift`).toEqual([]);
         const forbiddenScript = FORBIDDEN_SCRIPTS_BY_LOCALE[bundle.locale as SupportedLanguage];
         if (forbiddenScript) {
@@ -177,16 +186,18 @@ function assertComplete(file: string, bundles: readonly Bundle[]): void {
 describe('built-in plugin translation bundles', () => {
     it('allows count interpolation across plural forms while preserving other placeholder contracts', () => {
         const keys = ['checks.one', 'checks.other', 'status'];
-        const bundles = SUPPORTED_LANGUAGE_CODES.map(locale => ({ locale, keys,
-            values: locale === 'ru' ? ['{count} {source} {source}', '{count} {source}', '{source}']
+        const bundles = SUPPORTED_LANGUAGE_CODES.map(locale => ({
+            locale,
+            keys: locale === 'ru' ? [...keys, 'checks.few'] : keys,
+            values: locale === 'ru' ? ['{count} {source} {source}', '{count} {source}', '{source}', '{count} {source}']
                 : ['One {source}', '{count} {source}', '{source}'],
         }));
         expect(() => assertComplete('plural-fixture', bundles)).not.toThrow();
         const changedSource = bundles.map(bundle => bundle.locale === 'ru'
-            ? { ...bundle, values: ['{count} {wrong}', '{count} {source}', '{source}'] } : bundle);
+            ? { ...bundle, values: ['{count} {source}', '{count} {source}', '{source}', '{count} {wrong}'] } : bundle);
         expect(() => assertComplete('plural-fixture', changedSource)).toThrow(/interpolation placeholder drift/);
         const ordinaryCount = bundles.map(bundle => bundle.locale === 'ru'
-            ? { ...bundle, values: ['{count} {source}', '{count} {source}', '{count} {source}'] } : bundle);
+            ? { ...bundle, values: ['{count} {source}', '{count} {source}', '{count} {source}', '{count} {source}'] } : bundle);
         expect(() => assertComplete('plural-fixture', ordinaryCount)).toThrow(/interpolation placeholder drift/);
     });
 

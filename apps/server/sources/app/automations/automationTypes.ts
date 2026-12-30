@@ -263,7 +263,7 @@ export type AutomationListItem = Readonly<{
 }>;
 
 /** Batched status projection needs identity and public trigger facts, never recipe content. */
-export type AutomationTriggerSummarySource = Pick<AutomationListItem, 'id' | 'accountId' | 'enabled'> & Readonly<{
+export type AutomationTriggerSummarySource = Pick<AutomationListItem, 'id' | 'accountId' | 'enabled' | 'deploymentEnvironmentId'> & Readonly<{
     triggers: readonly Omit<AutomationTriggerItem, 'definitionEnvelope'>[];
 }>;
 
@@ -331,6 +331,8 @@ export type AutomationRunItem = Readonly<{
     originSessionId: string | null;
     /** The computer its preset made for this Run or gave it. */
     managedCreationId?: string | null;
+    /** Persisted admission document selected by automationRunItemSelect. */
+    admittedPresetPlacement: unknown;
     accountId: string;
     state: AutomationRunState;
     triggerId: string | null;
@@ -343,6 +345,7 @@ export type AutomationRunItem = Readonly<{
     causeEventPluginId: string | null;
     causeEventLocalId: string | null;
     causeScheduledFor: Date | null;
+    causeScheduleTimezone: string | null;
     causeSessionLifecycleEvent: AutomationSessionLifecycleEvent | null;
     causeSourceSessionId: string | null;
     causeSourceTurnId: string | null;

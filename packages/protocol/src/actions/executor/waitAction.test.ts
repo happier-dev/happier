@@ -5,6 +5,7 @@ import { WaitActionInputV1Schema } from '../specs/wait.js';
 import { waitForExecutionRunTerminal } from '../../execution/runs/waitForTerminal.js';
 import { WorkflowRunSummaryV1Schema } from '../../workflows/workflowProgressV1.js';
 import { createRpcCallError, RPC_ERROR_CODES } from '../../rpc/errors.js';
+import { createActionExecuteFailureError } from '../actionExecutionResult.js';
 
 function run(status: 'running' | 'failed' | 'succeeded') {
   return { runId: 'run', callId: 'call', sidechainId: 'call', intent: 'delegate',
@@ -15,6 +16,27 @@ function run(status: 'running' | 'failed' | 'succeeded') {
 afterEach(() => vi.useRealTimers());
 
 describe('generic wait observation', () => {
+  const actionOperation = { kind: 'action_operation', serverId: 'home', machineId: 'machine', operationId: 'operation' } as const;
+  const executionRun = { kind: 'execution_run', serverId: 'home', machineId: 'machine', runId: 'run' } as const;
+  const workflowRun = { kind: 'workflow_run', serverId: 'home', runId: '11111111-1111-4111-8111-111111111111' } as const;
+  it.each([
+    ['operation', actionOperation],
+    ['execution', executionRun],
+    ['workflow', workflowRun],
+  ] as const)('projects a Home denial and preserves other typed refusals from the %s owner', async (port, target) => {
+    const failureCause = { phase: 'home.authorization.effect_family', errorClass: 'HttpStatusError',
+      errorCode: 'action_forbidden', httpStatus: 401 };
+    const denial = { ok: false as const, error: 'Forbidden', errorCode: 'action_forbidden', failureCause };
+    const request = { target, condition: { kind: 'terminal' } as const };
+    expect(await executeWaitActionV1(request, { [port]: async () => denial })).toMatchObject({
+      disposition: 'permission_denied',
+    });
+    const refusal = { ok: false as const, error: 'Machine share required', errorCode: 'machine_share_required' };
+    await expect(executeWaitActionV1(request, { [port]: async () => refusal })).rejects.toMatchObject(refusal);
+    await expect(executeWaitActionV1(request, { [port]: async () => {
+      throw createActionExecuteFailureError(refusal);
+    } })).rejects.toMatchObject(refusal);
+  });
   it.each(['returned', 'thrown'] as const)('reports authenticated operation RPC access denial as permission denied when %s', async delivery => {
     const target = { kind: 'action_operation', serverId: 'home', machineId: 'machine', operationId: 'operation' } as const;
     const denial = { error: 'Forbidden', errorCode: RPC_ERROR_CODES.FORBIDDEN };
@@ -172,6 +194,13 @@ describe('generic wait observation', () => {
         conditions: options.condition.kind === 'terminal' ? ['terminal'] : options.condition.kind === 'needs_attention' ? ['attention'] : ['terminal', 'attention'] }, context: {} }),
     });
     expect(result).toMatchObject({ disposition: 'matched', snapshot: { observation: kind === 'terminal' ? 'terminal' : 'needs_attention' } });
+  });
+  it('rejects invalid Workflow wait wire data', async () => {
+    await expect(executeWaitActionV1({
+      target: { kind: 'workflow_run', serverId: 'home', runId: '11111111-1111-4111-8111-111111111111' },
+      condition: { kind: 'terminal' },
+    }, { workflow: async () => ({ observation: 'terminal', run: {} }) }))
+      .rejects.toThrow('workflow_run_wait_result_invalid');
   });
   it('does not invent plugin conditions before their contribution lands', async () => {
     expect(await executeWaitActionV1({

@@ -6,7 +6,8 @@ import {
   readBundledBotTemplate,
 } from '@happier-dev/plugins-bot-templates/catalog';
 import type { BotTemplatePreviewResultV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
-import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { useSpecimenBotTemplateExecution } from '@/components/dev/botTemplates/useSpecimenBotTemplateExecution';
+import { openSpecimenBotDraft } from '@/components/dev/sessions/openSpecimenBotDraft';
 import { BotTemplateRecipientBody } from '@/components/sessions/bots/templates/BotTemplateRecipientScreen';
 import { openNewBotChooser } from '@/components/sessions/bots/newBot/openNewBotChooser';
 import { BundledBotTemplateSection } from '@/components/store/BundledBotTemplateSection';
@@ -18,20 +19,20 @@ import { createReadOnlySessionTranscriptSource } from '@/components/sessions/tra
 import { SessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 
 const SPECIMEN_SERVER = 'specimen';
-const BOT_CARD_MIN_WIDTH = 300;
 const BOT_CARD_MARK_PX = 32;
 const noop = () => {};
 
 /**
  * Dev-only: Store › Bots, the template page, New bot and the living-Bot cards through their real owners on the bundled
- * templates, for side-by-side comparison with lab session-orchestration-1126. `?scene=store|template|newbot|cards|phone`.
+ * templates, for side-by-side comparison with lab session-orchestration-1126. `?scene=store|template[:<template id>]|newbot|cards|phone`.
  * Never linked from product surfaces; nothing here writes.
  */
 export default function BotsSurfacesSpecimen(
   props: Readonly<{ scene: string }>,
 ) {
-  if (props.scene === 'template')
-    return <TemplateScene contributionId="pr-reviewer" />;
+  const [scene, contributionId] = props.scene.split(':');
+  if (scene === 'template')
+    return <TemplateScene contributionId={contributionId ?? 'pr-reviewer'} />;
   if (props.scene === 'newbot') return <NewBotScene />;
   if (props.scene === 'cards') return <CardsScene />;
   return <StoreScene />;
@@ -45,7 +46,6 @@ function StoreScene() {
         query={query}
         presented
         open={noop}
-        minCardWidth={BOT_CARD_MIN_WIDTH}
         markSize={BOT_CARD_MARK_PX}
       />
     </StoreKindFrame>
@@ -71,12 +71,7 @@ function useBundledPreview(
 
 function TemplateScene(props: Readonly<{ contributionId: string }>) {
   const preview = useBundledPreview(props.contributionId);
-  const mounted = useMountedActionExecution(SPECIMEN_SERVER);
-  // Make my own reads as it does for a signed-in person; the specimen never creates anything.
-  const execution = React.useMemo(
-    () => ({ ...mounted, ready: true }),
-    [mounted],
-  );
+  const execution = useSpecimenBotTemplateExecution();
   const reader = React.useMemo(
     () => ({
       preview,
@@ -91,6 +86,7 @@ function TemplateScene(props: Readonly<{ contributionId: string }>) {
   return (
     <BotTemplateRecipientBody
       reader={reader}
+      onMakeOwn={openSpecimenBotDraft}
       source={preview.source}
       serverId={SPECIMEN_SERVER}
     />

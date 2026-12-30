@@ -5,7 +5,6 @@ import {
     SessionRetentionCopyDeleteResultV1Schema,
 } from "@happier-dev/protocol/retention/sessionLeavingV1";
 import { PresentUserRequiredResponseSchema, requireNonMachinePresentUserSignIn } from "@/app/api/utils/requirePresentUser";
-import { activityCache } from "@/app/presence/sessionCache";
 import { removeSessionCloudCopyInTx } from "@/app/session/delete/removeSessionCloudCopyInTx";
 import { sessionDelete } from "@/app/session/sessionDelete";
 import { db } from "@/storage/db";
@@ -38,7 +37,7 @@ export function registerSessionDeleteRoute(app: Fastify) {
         const { sessionId } = request.params;
         const session = await db.session.findFirst({ where: { id: sessionId, accountId }, select: { active: true } });
         if (!session) return reply.code(404).send({ error: 'Session not found or not owned by user' });
-        if (session.active || activityCache.isSessionObservedActive(sessionId)) {
+        if (session.active) {
             return reply.code(409).send({ error: 'Session is active' });
         }
         const removed = await inTx(tx => removeSessionCloudCopyInTx(tx, {

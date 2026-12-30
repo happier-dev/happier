@@ -1,8 +1,7 @@
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
 import { expect, it, vi } from 'vitest';
 import { FeaturesResponseSchema, EphemeralUpdateSchema, SessionTurnMutationV1Schema } from '@happier-dev/protocol';
-import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseSchema, ExecutionRunListResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { CURRENT_PENDING_INPUT_PROTOCOL_VERSION, SESSION_SYNC_PROTOCOL_VERSION_RUNTIME_ACTIVITY } from '@happier-dev/protocol/clientCompatibility/primitives';
 import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -40,12 +39,6 @@ vi.mock('@/daemon/controlHttp', async importOriginal => {
     return { ...actual, daemonPost: async (...args: Parameters<typeof actual.daemonPost>) =>
         args[0] === EXECUTION_RUN_ADMISSION_PATH ? { admitted: true } : actual.daemonPost(...args) };
 });
-// Keep the vendor client's startup lock out of the signed-in OS user's home.
-vi.mock('node:os', async importOriginal => {
-    const actual = await importOriginal<typeof import('node:os')>();
-    return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: tmpdir() }) };
-});
-
 it('relays the latest attached Run state when the link silently drops the terminal update', async () => {
     await withTempDir('happier-run-reconnect-', async directory => {
         vi.stubEnv('HAPPIER_HOME_DIR', directory);
@@ -69,7 +62,7 @@ it('relays the latest attached Run state when the link silently drops the termin
         const pendingHome = createRetainedPendingHome({
             sessionId, authorAccountId: accountId,
             inputAdmissionReceipt: SessionInputAdmissionReceiptV1Schema.parse({
-                v: 1, issuer: 'authenticatedAccount', actorAccountId: accountId, sessionRelationship: 'owner',
+                v: 1, issuer: 'authenticatedMachine',
                 admittedTarget: { homeId: 'srv_fixture_home', accountId, sessionId, machineId, installationId: 'fixture-installation' },
             }),
             onEnqueued: () => {},
@@ -97,12 +90,7 @@ it('relays the latest attached Run state when the link silently drops the termin
                 }) }));
             }
             const pendingRunId = path?.match(/^\/v2\/sessions\/[^/]+\/execution-runs\/([^/]+)\/pending$/)?.[1];
-            if (pendingRunId) {
-                if (request.method === 'POST') {
-                    const chunks: Buffer[] = [];
-                    for await (const chunk of request) chunks.push(Buffer.from(chunk));
-                    return response.end(JSON.stringify(pendingHome.enqueue(pendingRunId, JSON.parse(Buffer.concat(chunks).toString()))));
-                }
+            if (pendingRunId && request.method === 'GET') {
                 return response.end(JSON.stringify({
                     recipient: { kind: 'execution_run', runId: pendingRunId }, pending: pendingHome.readRows(pendingRunId),
                 }));
@@ -224,14 +212,35 @@ it('relays the latest attached Run state when the link silently drops the termin
                     expect({ prompt: engine.vendor.prompts.at(-1)?.text, error: state.error, status: state.status, missingPaths: [...missingPaths].filter(path => path.includes('pending')) })
                         .toEqual({ prompt: expect.stringContaining(text), error: undefined, status: 'running', missingPaths: [] });
                 }, { timeout: 5_000 });
-                const unsubscribeRoster = subscribeRunningExecutionRunRoster(address, () => {}, async () => [], () => true);
+                let unsubscribeRoster: (() => void) | undefined;
+                const forwardOneOffList = Promise.withResolvers<void>();
+                let holdNextList = false;
+                let listInFlight = false;
                 const roster = () => readRunningExecutionRunRosterSnapshot(address);
+                const runningIds = () => roster().runs.map(run => run.runId).sort();
                 try {
                     await vi.waitFor(() => expect(client.getEphemeralStreamConnectionEpoch()).toBe(1), { timeout: 15_000 });
-                    await vi.waitFor(() => expect(roster().loading).toBe(false), { timeout: 15_000 });
 
                     const online = await start('Answer while connected', 'bounded');
                     await waitForPrompt(online, 'Answer while connected');
+                    unsubscribeRoster = subscribeRunningExecutionRunRoster(address, () => {}, async () => {
+                        if (blackHole) return null;
+                        listInFlight = true;
+                        try {
+                            if (holdNextList) {
+                                holdNextList = false;
+                                await forwardOneOffList.promise;
+                            }
+                            const result = await ask(SESSION_RPC_METHODS.EXECUTION_RUN_LIST, {}, 'session.read');
+                            return ExecutionRunListResponseSchema.parse(result).runs;
+                        } finally {
+                            listInFlight = false;
+                        }
+                    }, () => true);
+                    await vi.waitFor(() => expect(roster()).toMatchObject({
+                        loading: false, failed: false,
+                        runs: [expect.objectContaining({ runId: online, status: 'running' })],
+                    }), { timeout: 5_000 });
                     await engine.vendor.say('Online answer');
                     await engine.vendor.finishTurn();
                     await vi.waitFor(async () => expect({
@@ -255,9 +264,23 @@ it('relays the latest attached Run state when the link silently drops the termin
                     const ongoing = await start('Keep running after reconnect', 'long_lived');
                     await waitForPrompt(ongoing, 'Keep running after reconnect');
 
+                    const runningAfterList = [kept, ongoing].sort();
+                    await vi.waitFor(() => {
+                        expect(runningIds()).toEqual(runningAfterList);
+                        expect(listInFlight).toBe(false);
+                    }, { timeout: 5_000 });
+
+                    // Admit the refresh from the one-off Run's first frame before the break.
+                    // Hold it at the transport boundary until the host has recorded that Run's end.
+                    holdNextList = true;
                     const oneOff = await start('Answer while disconnected', 'bounded');
                     await waitForPrompt(oneOff, 'Answer while disconnected');
-                    expect(delivered.at(-1)).toMatchObject({ runId: oneOff, status: 'running' });
+                    const activeBeforeDisconnect = [oneOff, kept, ongoing].sort();
+                    await vi.waitFor(() => {
+                        expect(delivered.at(-1)).toMatchObject({ runId: oneOff, status: 'running' });
+                        expect(runningIds()).toEqual(activeBeforeDisconnect);
+                        expect({ holdNextList, listInFlight }).toEqual({ holdNextList: false, listInFlight: true });
+                    }, { timeout: 5_000 });
 
                     const restored = Promise.withResolvers<void>();
                     link = restored.promise;
@@ -268,6 +291,12 @@ it('relays the latest attached Run state when the link silently drops the termin
                         await engine.vendor.finishTurn();
                         await vi.waitFor(async () => expect((await readRetainedExecutionRunRecords()).find(record => record.state.runId === oneOff)?.state.latestToolResult).toBe('Offline answer'), { timeout: 5_000 });
                         expect(await ask(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId: oneOff })).toMatchObject({ ok: true, status: 'succeeded' });
+                        expect(runningIds()).toEqual(activeBeforeDisconnect);
+
+                        forwardOneOffList.resolve();
+                        await vi.waitFor(() => expect(roster().finishedRuns)
+                            .toContainEqual(expect.objectContaining({ runId: oneOff, status: 'succeeded' })), { timeout: 5_000 });
+
                         expect(await ask(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId: kept })).toMatchObject({ ok: true, status: 'cancelled' });
                         const failed = await start('Fail while the socket still looks connected', 'bounded');
                         await waitForPrompt(failed, 'Fail while the socket still looks connected');
@@ -281,13 +310,20 @@ it('relays the latest attached Run state when the link silently drops the termin
                             expect.objectContaining({ runId: failed, status: 'failed' }),
                         ])), { timeout: 5_000 });
                         expect(delivered).toHaveLength(sentBeforeBreak);
-                        expect(roster().runs.map(run => run.runId)).toEqual(expect.arrayContaining([oneOff, kept, ongoing]));
+                        // Only the admitted List carried a terminal state across the break.
+                        expect(runningIds()).toEqual(runningAfterList);
                         sockets.at(-1)!.disconnect();
                     } finally {
                         blackHole = false;
                         restored.resolve();
                     }
-                    await vi.waitFor(() => expect(client.getEphemeralStreamConnectionEpoch()).toBe(2), { timeout: 10_000 });
+                    await vi.waitFor(() => {
+                        expect(client.getEphemeralStreamConnectionEpoch()).toBe(2);
+                        // Replaying the previously unseen failed Run can trigger an asynchronous List.
+                        expect(listInFlight).toBe(false);
+                        expect(runningIds()).toEqual([ongoing]);
+                        expect(roster().finishedRuns.map(run => run.status).sort()).toEqual(['cancelled', 'failed', 'succeeded', 'succeeded']);
+                    }, { timeout: 10_000 });
                     const replayed = delivered.slice(sentBeforeBreak);
                     expect(replayed).toHaveLength(4);
                     expect(replayed).toEqual(expect.arrayContaining([
@@ -296,8 +332,6 @@ it('relays the latest attached Run state when the link silently drops the termin
                         expect.objectContaining({ status: 'failed' }),
                         expect.objectContaining({ runId: ongoing, status: 'running' }),
                     ]));
-                    expect(roster().runs.map(run => run.runId)).toEqual([ongoing]);
-                    expect(roster().finishedRuns.map(run => run.status).sort()).toEqual(['cancelled', 'failed', 'succeeded', 'succeeded']);
                     const secondRestore = Promise.withResolvers<void>();
                     link = secondRestore.promise;
                     blackHole = true;
@@ -324,7 +358,8 @@ it('relays the latest attached Run state when the link silently drops the termin
                     expect(JSON.stringify(delivered)).not.toContain('Offline answer');
                     await vi.waitFor(() => expect(JSON.stringify(appTranscript)).toContain('Offline answer'), { timeout: 5_000 });
                 } finally {
-                    unsubscribeRoster();
+                    unsubscribeRoster?.();
+                    forwardOneOffList.resolve();
                     await client.close();
                 }
             });

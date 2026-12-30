@@ -53,7 +53,7 @@ export function readWidgetLayoutFragmentArtifactV1(artifact: Pick<WidgetDefiniti
 }
 
 /** Encryption-mode admission remains at the existing Account Artifact transport. */
-export function createWidgetLayoutFragmentArtifactPortV1(transport: WidgetDefinitionArtifactTransportV1, options: Readonly<{
+export function createWidgetLayoutFragmentArtifactPortV1(transport: Omit<WidgetDefinitionArtifactTransportV1, 'readHeader'>, options: Readonly<{
     accountId: string; shouldContinue?: () => boolean;
 }>): WidgetLayoutFragmentArtifactPortV1 {
     const check = (signal?: AbortSignal) => {

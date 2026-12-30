@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
+import { formatServiceUsage } from '@/components/machines/services/machineServiceColumns';
 import { useMachineServicesList } from '@/components/machines/services/useMachineServicesList';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -101,6 +102,7 @@ export const ProjectsTreeEnvironmentReads = React.memo(
 export function ProjectsTreeEnvironmentRead(
   props: Readonly<{
     environment: Pick<ProjectsTreeEnvironment, 'environmentId' | 'serverId' | 'machineId'>;
+    showUsage?: true;
     onChildren: (
       environmentId: string,
       children: readonly ProjectsTreeEnvironmentChild[] | null,
@@ -115,6 +117,7 @@ export function ProjectsTreeEnvironmentRead(
     machineId,
     environmentId: environment.environmentId,
     active: presented,
+    ...(props.showUsage ? { includeUsage: true } : {}),
   });
   const { binding: lifetime } = useServerCredentialAccountScopeBinding(
     environment.serverId,
@@ -133,6 +136,7 @@ export function ProjectsTreeEnvironmentRead(
       services: (services.rows ?? []).map((row) => ({
         serviceId: row.serviceId,
         name: row.name,
+        usage: formatServiceUsage(services.usageFor(row.serviceId)),
         composeService: row.deployment?.service.composeService ?? null,
       })),
       databases: (declared ?? []).map((data) => ({
@@ -146,7 +150,7 @@ export function ProjectsTreeEnvironmentRead(
           tab: { id: 'services', page: 'service', service: serviceId },
         }),
     });
-  }, [services.rows, declared, machineId, environment.serverId]);
+  }, [services.rows, services.usageFor, declared, machineId, environment.serverId]);
   // Unchanged rows keep their identity, so a service-state push that changes nothing here redraws nothing.
   const previous = React.useRef<readonly ProjectsTreeEnvironmentChild[] | null>(null);
   const children = built ? retainKeyedRows(previous.current, built, (child) => child.key, { freeze: false }) : null;

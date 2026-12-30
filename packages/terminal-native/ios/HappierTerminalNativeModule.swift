@@ -89,6 +89,19 @@ public final class HappierTerminalNativeModule: Module {
       }
     }
 
+    AsyncFunction("writeDisplayText") { (surfaceId: String, text: String) async -> Bool in
+      await withCheckedContinuation { continuation in
+        self.writeDecodeQueue.async {
+          let bytes = Data(text.utf8)
+          DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+              continuation.resume(returning: GhosttySurfaceRegistry.shared.surface(id: surfaceId)?.writeDisplayBytes(bytes) ?? false)
+            }
+          }
+        }
+      }
+    }
+
     AsyncFunction("resizeSurface") { (surfaceId: String, cols: Int, rows: Int) async -> Void in
       await MainActor.run {
         GhosttySurfaceRegistry.shared.surface(id: surfaceId)?.resize(cols: cols, rows: rows)
@@ -102,14 +115,27 @@ public final class HappierTerminalNativeModule: Module {
     }
 
     AsyncFunction("clearSurface") { (surfaceId: String) async -> Void in
-      await MainActor.run {
-        GhosttySurfaceRegistry.shared.surface(id: surfaceId)?.clearSurface()
+      await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        self.writeDecodeQueue.async {
+          DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+              GhosttySurfaceRegistry.shared.surface(id: surfaceId)?.clearSurface()
+              continuation.resume()
+            }
+          }
+        }
       }
     }
 
     AsyncFunction("disposeSurface") { (surfaceId: String) async -> Void in
       await MainActor.run {
         GhosttySurfaceRegistry.shared.surface(id: surfaceId)?.disposeSurface()
+      }
+    }
+
+    AsyncFunction("sendArrow") { (surfaceId: String, direction: String, ctrl: Bool, alt: Bool) async -> Bool in
+      await MainActor.run {
+        GhosttySurfaceRegistry.shared.surface(id: surfaceId)?.sendArrow(direction, ctrl: ctrl, alt: alt) ?? false
       }
     }
 

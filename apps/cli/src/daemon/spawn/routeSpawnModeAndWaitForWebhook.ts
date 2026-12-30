@@ -4,6 +4,7 @@ import type { BackendTargetRefV2 } from '@happier-dev/protocol';
 
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import type { ResolvedTerminalRequest } from '@/terminal/runtime/terminalConfig';
+import type { TerminalHostAdapter } from '@/integrations/terminal/host/_types';
 
 import { resolveDaemonCliSubcommandFromBackendTarget } from '../backendTargetRouting';
 import { resolveBundledPluginMetadataForBackendTarget } from '../bundledBackendPluginMetadata';
@@ -32,7 +33,6 @@ import {
 import { withTakeoverAdmissionCommitRevalidation, type SpawnCommitRevalidation } from './spawnCommitRevalidation';
 import type { ProviderStreamingSanitizer } from '@/providers/spawn/redaction';
 import {
-  isRuntimeBackedHappyCliSubprocess,
   resolveHappyCliSubprocessRuntimeDecision,
   type HappyCliSubprocessLaunchOptions,
 } from '@/utils/spawnHappyCLI';
@@ -75,6 +75,7 @@ export function runsInSessionHost(input: Readonly<{
 
 export async function routeSpawnModeAndWaitForWebhook(input: Readonly<{
   terminalRequest: ResolvedTerminalRequest;
+  admittedAgentManagerAdapter?: TerminalHostAdapter;
   terminalPresentation?: Awaited<ReturnType<NonNullable<BackendExecutionSurfaces['resolveTerminalPresentation']>>>;
   directory: string;
   options: SpawnSessionOptions;
@@ -135,7 +136,7 @@ export async function routeSpawnModeAndWaitForWebhook(input: Readonly<{
   // This child is the custodian controller, before native Agent UID delegation.
   // Keep its physical cwd accessible; the Session carries its admitted directory
   // to the existing Exec owner, which enters it after switching to the member.
-  const params = { ...input, directory: process.cwd() };
+  const params = { ...input, directory: input.happyHomeDir };
   const revalidateBeforeCommit = withTakeoverAdmissionCommitRevalidation(
     params.takeoverAdmission,
     params.revalidateBeforeCommit,
@@ -241,11 +242,20 @@ export async function routeSpawnModeAndWaitForWebhook(input: Readonly<{
     });
   }
 
+  const liveRunnerSnapshotFingerprints = resolveLiveRunnerSnapshotFingerprints(params.trackedSessionsByKey.values());
+  const runtimeDecision = resolveHappyCliSubprocessRuntimeDecision({
+    environment: params.processEnv,
+    liveRunnerSnapshotFingerprints,
+  });
+  const launchOptions = {
+    preferWindowsPackagedBinary: true,
+    ...(runtimeDecision ? { runtimeDecision } : {}),
+  };
   const sourceDevWorkspaceNames = resolveSourceDevWorkspaceNamesForBackendTarget(params.effectiveBackendTargetV2);
   const sourceDevSharedDepsPreflight = await prepareSourceDevSharedDepsForHappyCliSpawn({
     args,
     processEnv: params.processEnv,
-    launchOptions: { preferWindowsPackagedBinary: true },
+    launchOptions,
     ...(sourceDevWorkspaceNames ? { workspaceNames: sourceDevWorkspaceNames } : {}),
   });
   if (sourceDevSharedDepsPreflight.type === 'error') {
@@ -269,22 +279,16 @@ export async function routeSpawnModeAndWaitForWebhook(input: Readonly<{
     };
   }
 
-  const liveRunnerSnapshotFingerprints = resolveLiveRunnerSnapshotFingerprints(params.trackedSessionsByKey.values());
-  if (isRuntimeBackedHappyCliSubprocess(params.processEnv)) {
+  if (runtimeDecision) {
     await ensureJavaScriptRuntimeExecutable({
       isBunRuntime: isBun(),
       processEnv: params.processEnv,
       currentExecPath: process.execPath,
     });
   }
-  const runtimeDecision = resolveHappyCliSubprocessRuntimeDecision({
-    environment: params.processEnv,
-    liveRunnerSnapshotFingerprints,
-  });
   const runnerLaunchOptions: HappyCliSubprocessLaunchOptions = {
-    preferWindowsPackagedBinary: true,
+    ...launchOptions,
     liveRunnerSnapshotFingerprints,
-    ...(runtimeDecision ? { runtimeDecision } : {}),
   };
 
   const tmuxSpawnResult = await spawnTmuxHostedSessionAndWaitForWebhook({
@@ -362,6 +366,7 @@ export async function routeSpawnModeAndWaitForWebhook(input: Readonly<{
     startingMode,
     onUntrackedHostedChild: params.onUntrackedHostedChild,
     terminalRequest: effectiveTerminalRequest,
+    admittedAgentManagerAdapter: params.admittedAgentManagerAdapter,
     directory: params.directory,
     trackedSpawnOptions: params.trackedSpawnOptions,
     normalizedExistingSessionId: params.normalizedExistingSessionId,

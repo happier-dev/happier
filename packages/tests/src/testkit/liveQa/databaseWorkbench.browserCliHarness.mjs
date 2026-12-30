@@ -215,7 +215,7 @@ export async function withDatabaseWorkbenchAccount({ app, home, values }, run, {
             terminal = await createTestTerminalAuth(home, auth);
         } else {
             auth = await createTestAuthWithRecoveryCustody(home, async seed => {
-                recovery = await writeLiveAccountRecoveryCustody({ home: homeOrigin, directory: cliHome, seed });
+                recovery = await writeLiveAccountRecoveryCustody({ home: homeOrigin, serverId: homeId, directory: cliHome, seed });
             });
             accountId = readAccountIdFromToken(auth.token);
             await recovery.bindAccount(accountId);

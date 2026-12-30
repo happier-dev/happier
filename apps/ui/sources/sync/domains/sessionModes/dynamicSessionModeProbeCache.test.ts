@@ -22,7 +22,7 @@ describe('dynamic session mode probe cache', () => {
         writeDynamicSessionModeProbeCacheError('unknown', 2_000, { reason: 'outcomeUnknown', requestDisposition: 'outcomeUnknown' });
         vi.setSystemTime(100_000_000);
         expect(readDynamicSessionModeProbeCache('unknown')).toMatchObject({
-            kind: 'success', updatedAt: 1_000, value: modes,
+            kind: 'error', updatedAt: 2_000, valueUpdatedAt: 1_000, value: modes,
             reason: 'outcomeUnknown', requestDisposition: 'outcomeUnknown',
         });
     });
@@ -42,8 +42,9 @@ describe('dynamic session mode probe cache', () => {
         }, 2_000);
 
         expect(readDynamicSessionModeProbeCache('key-1')).toEqual({
-            kind: 'success',
+            kind: 'error',
             updatedAt: 2_000,
+            valueUpdatedAt: 2_000,
             expiresAt: 62_000,
             value: {
                 availableModes: [],

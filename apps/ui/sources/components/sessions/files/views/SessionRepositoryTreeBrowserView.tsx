@@ -13,6 +13,7 @@ import { useSessionFileUploadAvailability } from '@/components/sessions/files/us
 import { storage, useSessionDirectoryKind, useSessionProjectScmSnapshot, useSessionRepositoryTreeExpandedPaths, useSessionServerId, useSetting } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { scmStatusSync } from '@/scm/scmStatusSync';
+import { useScmSessionAutoRefresh } from '@/scm/refresh/useScmSessionAutoRefresh';
 import { useRepositoryTreePaneChrome } from '@/components/workspaces/files/repositoryTree/useRepositoryTreePaneChrome';
 import { useSessionWorkspaceTarget } from '@/hooks/session/useSessionWorkspaceTarget';
 import { RepositoryTreeRootErrorState } from '@/components/workspaces/files/repositoryTree/RepositoryTreeRootErrorState';
@@ -21,12 +22,14 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { HAPPIER_TREE_ROW_METRICS as TREE_ROW_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { usePaneHeaderSlotContent, type PaneHeaderLine } from '@/components/appShell/panes/paneHeaderSlot';
-import { selectScmChangedFiles } from '@/scm/scmStatusFiles';
+import { selectScmChangedFileByPath } from '@/scm/scmStatusFiles';
 import { RepositoryTreeCreateMenu } from '@/components/workspaces/files/repositoryTree/RepositoryTreeCreateMenu';
 import type { FileMenuContext } from '@/components/workspaces/files/file/fileMenus';
 import { applyFileDiscardAction } from '@/scm/operations/applyFileDiscardAction';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
+import type { WorkspaceFileTarget } from '@happier-dev/protocol/actions/workspaceActionFamily';
+import { useRepositoryTreeWorkingTreeNavigation } from '@/components/workspaces/files/useWorkspaceFileOpener';
 import { useSessionGalleryOpener } from '@/components/sessions/panes/details/useSessionGalleryOpenActions';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { GallerySkeleton } from '@/components/workspaces/files/gallery/GallerySkeleton';
@@ -101,7 +104,8 @@ export const SessionRepositoryTreeBrowserView = React.memo((props: SessionReposi
 
 function SessionRepositoryTreeBrowserContent(props: SessionRepositoryTreeBrowserViewProps) {
     const { machineRpcTargetAvailable } = useSessionMachineReachability(props.sessionId, props.serverId);
-    const target = useSessionWorkspaceTarget(props.sessionId, props.serverId);
+    // A known folder keeps its place while its Machine is away; `effectsEnabled` says whether it can act.
+    const target = useSessionWorkspaceTarget(props.sessionId, props.serverId, { includeOffline: true });
     const scope = React.useMemo(() => target ? { serverId: target.serverId, machineId: target.machineId, rootPath: target.rootPath } : null,
         [target?.serverId, target?.machineId, target?.rootPath]);
     const inferredServerId = useSessionServerId(props.sessionId, !scope && !props.serverId);
@@ -119,13 +123,15 @@ function SessionRepositoryTreeBrowserContent(props: SessionRepositoryTreeBrowser
     const machineName = useSessionMachineName(props.sessionId, serverId);
     const uploadAvailable = useSessionFileUploadAvailability(props.sessionId, serverId);
     const refreshScm = React.useCallback(() => scmStatusSync.invalidateFromUser(props.sessionId, serverId), [props.sessionId, serverId]);
-    React.useEffect(() => {
-        if (scope && machineRpcTargetAvailable) refreshScm();
-    }, [scope, machineRpcTargetAvailable, refreshScm]);
+    useScmSessionAutoRefresh({ sessionId: props.sessionId, serverId, intervalMs: 0,
+        enabled: scope !== null && machineRpcTargetAvailable });
     const fileHref = React.useCallback((path: string) => hrefForDestinationRef([], {
         kind: 'sessionDetails', params: { id: props.sessionId, ...(serverId ? { serverId } : {}),
             ...serializeSessionPaneUrlState({ details: { kind: 'file', path } }) },
     }), [props.sessionId, serverId]);
+    const repositoryFileTarget = React.useMemo<WorkspaceFileTarget | null>(() => serverId && !props.onRequestClose
+        ? { kind: 'session', sessionId: props.sessionId, serverId } : null, [props.onRequestClose, props.sessionId, serverId]);
+    const repositoryFileNavigation = useRepositoryTreeWorkingTreeNavigation(repositoryFileTarget);
     // The pane header's live line: where this Session works ("folder on machine"), then how many files changed (the Git pane's words).
     const rootPath = scope?.rootPath ?? (displayIdentity.basePath || null);
     // The same checkout reachability the page's notice says: out of reach, no change fact can arrive.
@@ -135,14 +141,13 @@ function SessionRepositoryTreeBrowserContent(props: SessionRepositoryTreeBrowser
     // A changed file's row menu ends with Discard all changes in this file, the Session's own discard (lab FB1k).
     const scmWriteEnabled = useFeatureEnabled('scm.writeOperations');
     const commitStrategy = useSetting('scmCommitStrategy');
-    const changedFiles = React.useMemo(() => scmSnapshot?.capabilities?.writeDiscard === true ? selectScmChangedFiles(scmSnapshot) : [],
-        [scmSnapshot]);
-    const buildFileMenuContext = React.useCallback((path: string): Partial<FileMenuContext> => {
-        const file = scmWriteEnabled ? changedFiles.find(entry => entry.fullPath === path) : undefined;
+    const buildFileMenuContext = React.useCallback((repositoryPath: string): Partial<FileMenuContext> => {
+        if (!scmWriteEnabled || !scmSnapshot || scmSnapshot.capabilities?.writeDiscard !== true) return {};
+        const file = selectScmChangedFileByPath(scmSnapshot, repositoryPath);
         if (!file) return {};
         return { changes: { discardAll: () => applyFileDiscardAction({ sessionId: props.sessionId, serverId: serverId ?? undefined,
-            sessionPath: rootPath, file, snapshot: scmSnapshot ?? null, scmWriteEnabled, commitStrategy, surface: 'files' }) } };
-    }, [changedFiles, commitStrategy, props.sessionId, rootPath, scmSnapshot, scmWriteEnabled, serverId]);
+            sessionPath: rootPath, file, snapshot: scmSnapshot, scmWriteEnabled, commitStrategy, surface: 'files' }) } };
+    }, [commitStrategy, props.sessionId, rootPath, scmSnapshot, scmWriteEnabled, serverId]);
 
     // A folder's gallery opens big in Details beside the pane; a phone's Files tab is already the full-screen host,
     // so there the pane itself switches (lab pr974 SG2).
@@ -178,6 +183,7 @@ function SessionRepositoryTreeBrowserContent(props: SessionRepositoryTreeBrowser
             {...props}
             scope={scope}
             fileHref={fileHref}
+            repositoryFileNavigation={repositoryFileNavigation}
             buildFileMenuContext={buildFileMenuContext}
             contextKey={props.sessionId}
             effectsEnabled={machineRpcTargetAvailable}

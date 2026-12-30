@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { requestOriginHeaders } from '@/api/client/requestOrigin';
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
@@ -7,8 +8,9 @@ import type { UsageSessionTimingV1, UsageTimingBoundsV1 } from '@happier-dev/pro
 import axios from '@/api/client/credentialAxios';
 import { type AxiosResponse } from 'axios';
 import { readActionCredentialScopeDeniedHttpFailureV1, type ActionCredentialScopeDeniedFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { classifyHomeDomainHttpMutationFailureV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
-import { createExternalActionAuthorizedRequestHeaders } from '@/api/externalActionExecutionAuthorization';
+import { createExternalActionAuthorizedRequestHeaders } from '@/api/externalActionRequestHeaders';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { createDefaultPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
 import type { callMachineRpc } from '@/session/transport/rpc/machineRpc';
@@ -16,7 +18,7 @@ import { z } from 'zod/mini';
 import { agentEventLocalIdAttentionImpact } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import type { SessionMessageAttentionImpact, SessionStoredMessageContent, V2SessionByIdResponse, V2SessionListResponse, SessionLookupByTagsResponseV2, SessionMetadataInactiveModelIntentExpectationV1, SessionMetadataInactiveModelIntentOwnerPatchV1, SessionMetadataInactiveModelIntentPatchV1, SessionMetadataTuplePatchV1, SessionOrganizationPlacementV1, SessionTurnsProjectionV1, SessionListQueryV1, SessionListQueryResponseV1, SessionListUnavailableQueryV1, SessionManagerSetActionInputV1, SessionManagerSetResultV1 } from '@happier-dev/protocol';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
-import { SessionStopOutcomeSchema, type SessionStopOutcome } from '@happier-dev/protocol/sessions/control/contract';
+import { readSessionArchiveAccessRefusalCode, SessionStopOutcomeSchema, type SessionStopOutcome } from '@happier-dev/protocol/sessions/control/contract';
 import { SESSION_HISTORICAL_TRANSCRIPT_IMPORT_MAX_ITEMS, SessionTranscriptSurfaceItemReferenceInputV1Schema, type SessionTranscriptSurfaceItemReferenceInputV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { SESSION_DETAIL_FINISHED_TURN_PROJECTION, SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION, SessionExternalIdentityClaimConflictV1Schema, SessionExternalIdentityClaimRequestV1Schema, SessionExternalIdentityClaimResponseV1Schema, SessionLookupByTagsRequestV2Schema, SessionLookupByTagsResponseV2Schema, V2SessionByIdResponseSchema, V2SessionListResponseSchema, V2SessionMessageResponseSchema, type SessionExternalIdentityClaimConflictV1, type SessionExternalIdentityClaimResponseV1 } from '@happier-dev/protocol/sessions/control/contract';
 import {
@@ -41,7 +43,6 @@ import { createServerHttpRequestBodyItemBudgetV1 } from '@happier-dev/protocol/s
 import { buildSessionListServerQueryV1, SessionListUnavailableQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
 import { readSessionOrganizationBatchResponseV1, type SessionOrganizationBatchResponseV1 } from '@happier-dev/protocol/sessions/organization/batch';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ListSessionFollowSourcesResponseSchema, SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
 import type { FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { SessionManagerSetActionInputV1Schema, SessionManagerSetResultV1Schema } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
@@ -62,6 +63,7 @@ import {
   type SessionSnapshotRefreshReason,
 } from '@/api/session/sessionSnapshotRefreshReason';
 import { configuration } from '@/configuration';
+import type { SessionDirectTeamModelCommitV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectTeamModelGrantV1';
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl } from './serverHttpBaseUrl';
 import { SessionDetailInvalidResponseError } from './sessionDetailInvalidResponse';
 
@@ -81,6 +83,7 @@ export async function applySessionOrganizationBatch(params: Readonly<{
 }>): Promise<SessionOrganizationBatchResponseV1 | ActionCredentialScopeDeniedFailureV1 | Readonly<{
   ok: false; errorCode: 'unsupported_action'; error: string;
 }>> {
+  const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
   const spec = getActionSpec(params.actionId);
   const { method, path, body } = bindHomeDomainHttpRequestV1({ transport: spec.serverTransport!, inputSchema: spec.inputSchema, input: params.input });
   const authorizationHeaders = params.resolveAuthorizationHeaders?.({ method, path, body })
@@ -138,7 +141,7 @@ export async function setSessionManager(params: SessionManagerSetActionInputV1 &
   });
   const scopeDenial = readActionCredentialScopeDeniedHttpFailureV1(response.status, response.data);
   if (scopeDenial) return scopeDenial;
-  const result = SessionManagerSetResultV1Schema.safeParse(response.data);
+  const result = answerReader(SessionManagerSetResultV1Schema).safeParse(response.data);
   if (result.success) {
     const expectedStatus = result.data.ok ? 200 : result.data.error === 'manager_cycle' ? 400
       : result.data.error === 'manager_cas_conflict' ? 409 : 403;
@@ -172,10 +175,16 @@ export async function fetchSessionTurnsProjection(params: Readonly<{
   recentCommittedTurns?: number;
   turnIds?: readonly string[];
   signal?: AbortSignal;
-  resolveAuthorizationHeaders?: (request: Readonly<{ method: 'GET'; path: string }>) => Readonly<Record<string, string>> | null;
+  resolveAuthorizationHeaders?: (request: Readonly<{ method: 'GET'; path: string }>) => Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
 }>): Promise<SessionTurnsProjectionV1 | null> {
-  const path = `/v1/sessions/${encodeSessionIdPathSegment(params.sessionId)}/turns`;
-  const authorizationHeaders = params.resolveAuthorizationHeaders?.({ method: 'GET', path })
+  const resourcePath = `/v1/sessions/${encodeSessionIdPathSegment(params.sessionId)}/turns`;
+  const query = new URLSearchParams();
+  if (params.projection) query.set('projection', params.projection);
+  if (params.recentCommittedTurns !== undefined) query.set('recentCommittedTurns', String(params.recentCommittedTurns));
+  for (const turnId of params.turnIds ?? []) query.append('turnIds', turnId);
+  const search = query.toString();
+  const path = search ? `${resourcePath}?${search}` : resourcePath;
+  const authorizationHeaders = await params.resolveAuthorizationHeaders?.({ method: 'GET', path })
     ?? (params.resolveAuthorizationHeaders ? null : { Authorization: `Bearer ${params.token}` });
   if (!authorizationHeaders) throw createExternalActionHeaderRefusalError();
   const response = await axios.get(`${resolveServerHttpBaseUrl()}${path}`, {
@@ -184,12 +193,6 @@ export async function fetchSessionTurnsProjection(params: Readonly<{
       ...authorizationHeaders,
       'Content-Type': 'application/json',
     },
-    ...((params.projection || params.recentCommittedTurns !== undefined || params.turnIds?.length) ? { params: {
-      ...(params.projection ? { projection: params.projection } : {}),
-      ...(params.recentCommittedTurns !== undefined ? { recentCommittedTurns: params.recentCommittedTurns } : {}),
-      ...(params.turnIds?.length ? { turnIds: params.turnIds } : {}),
-    } } : {}),
-    ...(params.turnIds?.length ? { paramsSerializer: { indexes: null } } : {}),
     ...(params.signal ? { signal: params.signal } : {}),
     timeout: configuration.sessionControlHttpTimeoutMs,
     validateStatus: () => true,
@@ -197,9 +200,9 @@ export async function fetchSessionTurnsProjection(params: Readonly<{
   if (response.status === 404) return null;
   if (isAuthenticationStatus(response.status)) throwAuthenticationStatusError(response.status, response.data);
   if (response.status < 200 || response.status >= 300) {
-    throwUnexpectedStatusError(path, response.status);
+    throwUnexpectedStatusError(resourcePath, response.status);
   }
-  const parsed = SessionTurnsProjectionV1Schema.safeParse(response.data);
+  const parsed = answerReader(SessionTurnsProjectionV1Schema).safeParse(response.data);
   return parsed.success && parsed.data.sessionId === params.sessionId ? parsed.data : null;
 }
 
@@ -211,16 +214,23 @@ function parseOrThrow<T>(schema: { safeParse: (value: unknown) => { success: boo
   return parsed.data;
 }
 
+/** Reads what the Home answers; `parseOrThrow` alone is for what this client sends. */
+function parseAnswerOrThrow<T extends z.ZodMiniType>(schema: T, payload: unknown, message: string): z.output<T> {
+  return parseOrThrow<z.output<T>>(answerReader(schema), payload, message);
+}
+
 function encodeSessionIdPathSegment(sessionId: string): string {
   return encodeURIComponent(String(sessionId ?? ''));
 }
 
 /** The one Session detail GET path: the reader requests it and callers that sign before reading sign it. */
 export function sessionDetailRequestPath(sessionId: string, accessProjectionVersion: 1 | undefined,
-  projection?: typeof SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION | typeof SESSION_DETAIL_FINISHED_TURN_PROJECTION): string {
+  projection?: typeof SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION | typeof SESSION_DETAIL_FINISHED_TURN_PROJECTION,
+  peerWakeVersion?: 1): string {
   const queryParams = [
     ...(accessProjectionVersion === 1 ? ['accessProjectionVersion=1'] : []),
     ...(projection ? [`projection=${projection}`] : []),
+    ...(peerWakeVersion === 1 ? ['peerWake=1'] : []),
   ];
   const query = queryParams.length > 0 ? `?${queryParams.join('&')}` : '';
   return `/v2/sessions/${encodeSessionIdPathSegment(sessionId)}${query}`;
@@ -274,7 +284,7 @@ const CurrentSessionByIdResponseSchema = lazyZodSchema(() => z.safeExtend(V2Sess
 }));
 
 function parseSessionDetailSchema<T>(schema: z.ZodMiniType<T>, payload: unknown, schemaName: SessionDetailInvalidResponseError['schema']): T {
-  const parsed = schema.safeParse(payload);
+  const parsed = answerReader(schema).safeParse(payload);
   if (!parsed.success) {
     throw new SessionDetailInvalidResponseError(schemaName, parsed.error.issues);
   }
@@ -294,7 +304,7 @@ function parseSessionByIdResponse(
   expectedSessionId: string,
   accessProjectionVersion: 1 | undefined,
 ): V2SessionByIdResponse {
-  const current = accessProjectionVersion === 1 ? CurrentSessionByIdResponseSchema.safeParse(payload) : undefined;
+  const current = accessProjectionVersion === 1 ? answerReader(CurrentSessionByIdResponseSchema).safeParse(payload) : undefined;
   const result = current?.success
     ? current.data
     : parseSessionDetailSchema(V2SessionByIdResponseSchema, payload, 'v2_session_detail');
@@ -379,9 +389,10 @@ async function getSessionByIdResponse(params: Readonly<{
   deadlineAtMs?: number;
   accessProjectionVersion: 1 | undefined;
   projection?: typeof SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION | typeof SESSION_DETAIL_FINISHED_TURN_PROJECTION;
+  peerWakeVersion?: 1;
 }>): Promise<SessionByIdHttpResponse> {
   const serverUrl = params.serverUrl ?? resolveServerHttpBaseUrl();
-  const requestPath = sessionDetailRequestPath(params.sessionId, params.accessProjectionVersion, params.projection);
+  const requestPath = sessionDetailRequestPath(params.sessionId, params.accessProjectionVersion, params.projection, params.peerWakeVersion);
   const sessionDetailUrl = `${serverUrl}${requestPath}`;
   const resolvedAuthorizationHeaders = await params.resolveAuthorizationHeaders?.({ method: 'GET', path: requestPath })
     ?? (params.resolveAuthorizationHeaders ? null : params.authorizationHeaders);
@@ -474,6 +485,7 @@ type SessionByIdRequest = Readonly<{
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
   /** The Session runner's snapshot reads only shared Session state. */
   projection?: typeof SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION | typeof SESSION_DETAIL_FINISHED_TURN_PROJECTION;
+  peerWakeVersion?: 1;
   /** Another person's Session running here: its start signed this exact read, which returns the runner's snapshot. */
   sessionDetailProof?: Readonly<Record<string, string>>;
 }>;
@@ -521,9 +533,8 @@ async function readSessionByIdPayload(params: SessionByIdRequest, onHttpRefusal?
 
 export async function fetchSessionById(params: SessionByIdRequest): Promise<RawSessionRecord | null> {
   const { sessionDetailProof, token, sessionId, reason, signal } = params;
-  const result = sessionDetailProof
-    ? await fetchRestrictedSessionAttachDetail({ token, sessionId, reason, signal, resolveAuthorizationHeaders: () => sessionDetailProof })
-    : await readSessionByIdPayload(params);
+  if (!sessionDetailProof) return (await readSessionByIdPayload(params))?.session ?? null;
+  const result = await fetchRestrictedSessionAttachDetail({ token, sessionId, reason, signal, resolveAuthorizationHeaders: () => sessionDetailProof });
   return result?.session ?? null;
 }
 
@@ -557,7 +568,11 @@ export async function fetchRestrictedSessionAttachDetail(params: Pick<SessionByI
   const admission = result.restrictedRuntimeAdmission;
   const runtimeAdmitted = Boolean(resolveAuthorizationHeaders && admission && typeof admission === 'object'
     && 'v' in admission && admission.v === 1);
-  return { session: result.session, machineEnvelope: result.accessKey.machineEnvelope, runtimeAdmitted,
+  // An admitted runtime read omits the binding when the Home records no Team model.
+  const session = runtimeAdmitted && result.session.acceptedTeamCredentialBinding === undefined
+    ? { ...result.session, acceptedTeamCredentialBinding: null }
+    : result.session;
+  return { session, machineEnvelope: result.accessKey.machineEnvelope, runtimeAdmitted,
     ...(runtimeAdmitted && admission?.machineRole ? { machineRole: admission.machineRole } : {}) };
 }
 
@@ -617,7 +632,7 @@ export async function lookupSessionsByTags(params: Readonly<{
   if (response.status !== 200) {
     throwUnexpectedStatusError(path, response.status);
   }
-  const parsed = parseOrThrow(
+  const parsed = parseAnswerOrThrow(
     SessionLookupByTagsResponseV2Schema,
     response.data,
     'Unexpected /v2/sessions/lookup-by-tags response shape',
@@ -679,7 +694,7 @@ export async function claimSessionExternalIdentity(params: Readonly<{
     if (conflict.success) return { status: 'conflict', reason: conflict.data.reason };
   }
   if (response.status !== 200) throwUnexpectedStatusError(path, response.status);
-  const claimed = parseOrThrow(
+  const claimed = parseAnswerOrThrow(
     SessionExternalIdentityClaimResponseV1Schema,
     response.data,
     'Unexpected Session external identity claim response',
@@ -752,7 +767,7 @@ export async function* fetchSessionOrganizationPlacementBatches(
       });
       if (isAuthenticationStatus(response.status)) throwAuthenticationStatusError(response.status, response.data);
       if (response.status !== 200) throwUnexpectedStatusError(request.path, response.status);
-      const snapshot = parseOrThrow(SessionOrganizationSnapshotResponseSchema, response.data,
+      const snapshot = parseAnswerOrThrow(SessionOrganizationSnapshotResponseSchema, response.data,
         'Unexpected /v2/session-organization response shape').snapshot;
       const folders = new Map<string, string>();
       for (const assignment of snapshot.folderAssignments) {
@@ -785,7 +800,7 @@ export async function fetchSessionOrganizationFolders(params: Readonly<{ token: 
   });
   if (isAuthenticationStatus(response.status)) throwAuthenticationStatusError(response.status, response.data);
   if (response.status !== 200) throwUnexpectedStatusError(path, response.status);
-  return parseOrThrow(SessionOrganizationSnapshotResponseSchema, response.data,
+  return parseAnswerOrThrow(SessionOrganizationSnapshotResponseSchema, response.data,
     'Unexpected /v2/session-organization response shape').snapshot.folders;
 }
 
@@ -1011,6 +1026,8 @@ export async function patchSessionMetadataEnvelopeTuple(params: Readonly<{
     method: 'PATCH'; path: string; body: unknown;
   }>) => Readonly<Record<string, string>> | null;
   sessionId: string;
+  commitDirectTeamModel?: SessionDirectTeamModelCommitV1;
+  deferInvalidParametersFallback?: true;
   patch:
     | SessionMetadataTuplePatchV1
     | SessionMetadataInactiveModelIntentOwnerPatchV1
@@ -1019,7 +1036,11 @@ export async function patchSessionMetadataEnvelopeTuple(params: Readonly<{
   const serverUrl = resolveServerHttpBaseUrl();
   const encodedSessionId = encodeSessionIdPathSegment(params.sessionId);
   const path = `/v2/sessions/${encodedSessionId}`;
-  const send = async (patch: typeof params.patch) => {
+  const send = async (patch: typeof params.patch): Promise<Readonly<{ status: number; data: unknown }>> => {
+    if (patch.mode === 'owner_team_credential_binding' && params.commitDirectTeamModel) {
+      const result = await params.commitDirectTeamModel(patch);
+      return { status: result.status, data: result.body };
+    }
     const authorizationHeaders = params.resolveAuthorizationHeaders?.({
       method: 'PATCH', path, body: patch,
     }) ?? (params.resolveAuthorizationHeaders ? null : { Authorization: `Bearer ${params.token}` });
@@ -1036,7 +1057,8 @@ export async function patchSessionMetadataEnvelopeTuple(params: Readonly<{
     });
   };
   let response = await send(params.patch);
-  if (response.status === 400 && response.data?.error === 'Invalid parameters'
+  if (!params.deferInvalidParametersFallback && response.status === 400 && response.data && typeof response.data === 'object'
+    && 'error' in response.data && response.data.error === 'Invalid parameters'
     && params.patch.mode === 'owner' && params.patch.usageLimitWaitV1) {
     // Older layout-1 Homes reject the additional closed-schema field before
     // touching the tuple. Preserve their existing owner-metadata write.
@@ -1059,7 +1081,9 @@ export async function patchSessionMetadataEnvelopeTuple(params: Readonly<{
     // tuple-only boundary that response is an unsupported-peer result, never
     // authority to retry through the layout-0 socket/metadata path.
     throw Object.assign(
-      new Error('This Home could not accept the Session metadata. Update the Home and try again.'),
+      new Error('This Home could not accept the Session metadata. Update the Home and try again.', {
+        cause: { status: response.status, body: response.data },
+      }),
       {
         code: 'metadata_privacy_upgrade_required' as const,
         retryable: false as const,
@@ -1133,7 +1157,7 @@ export async function patchSessionMetadataEnvelopeTuple(params: Readonly<{
       throwUnexpectedStatusError(`/v2/sessions/${params.sessionId}`, 409);
     }
     const current =
-      SessionMetadataVersionConflictV1Schema.safeParse(body);
+      answerReader(SessionMetadataVersionConflictV1Schema).safeParse(body);
     if (!current.success) {
       throw new SessionDetailInvalidResponseError(
         'session_metadata_version_conflict_v1', current.error.issues,
@@ -1153,7 +1177,7 @@ export async function patchSessionMetadataEnvelopeTuple(params: Readonly<{
     throwUnexpectedStatusError(`/v2/sessions/${params.sessionId}`, response.status);
   }
 
-  const success = SessionMetadataTuplePatchSuccessV1Schema.safeParse(body);
+  const success = answerReader(SessionMetadataTuplePatchSuccessV1Schema).safeParse(body);
   if (!success.success) {
     throw new SessionDetailInvalidResponseError(
       'session_metadata_tuple_patch_success_v1', success.error.issues,
@@ -1193,6 +1217,12 @@ export type SessionAgentTransitionCurrentViewWriteV1 =
  */
 export type ApplySessionAgentTransitionCutoverHttpResult =
   | Readonly<{ ok: true; dividerSeq: number }>
+  | Readonly<{
+      ok: false;
+      effect: 'none';
+      error: 'session_team_credential_binding_rejected';
+      reason: SessionTeamCredentialBindingRejectionV1;
+    }>
   | Readonly<{
       ok: false;
       effect: 'none';
@@ -1351,6 +1381,12 @@ export async function applySessionAgentTransitionCutover(params: Readonly<{
           dividerSeq: success.data.dividerSeq,
         }
       : { ok: false, effect: 'unknown', error: 'transport' };
+  }
+  if (response.status === 403 || response.status === 409) {
+    const refusal = SessionTeamCredentialBindingMutationRejectionV1Schema.safeParse(response.data);
+    if (refusal.success) {
+      return { ok: false, effect: 'none', error: refusal.data.code, reason: refusal.data.reason };
+    }
   }
   // 409 carries the explicit partial-effect discriminator; a 500 may also carry
   // it when the failure is attributable to a known depth. An unparseable body
@@ -1512,7 +1548,7 @@ export async function fetchSessionListPage(params: Readonly<{
     throwUnexpectedStatusError(path, response.status);
   }
 
-  const parsed = parseOrThrow<V2SessionListResponse>(
+  const parsed: V2SessionListResponse = parseAnswerOrThrow(
     V2SessionListResponseSchema,
     response.data,
     `Unexpected ${path} response shape`,
@@ -1631,7 +1667,7 @@ export async function fetchSessionSnapshotsBatch(params: SessionSnapshotBatchPar
         { retryable: false, details });
     }
     if (response.status !== 200) throwUnexpectedStatusError(path, response.status);
-    const parsed = SessionReadBatchResponseV1Schema.safeParse(response.data);
+    const parsed = answerReader(SessionReadBatchResponseV1Schema).safeParse(response.data);
     if (!parsed.success) throw invalidSessionReadBatchResponse();
     for (const part of parsed.data.results) acceptPart(part);
     if (expected.size) throw invalidSessionReadBatchResponse();
@@ -1761,7 +1797,7 @@ async function fetchSessionsQueryPagePayload(params: SessionListQueryHttpParams)
 }
 
 export async function fetchSessionListQueryPage(params: SessionListQueryHttpParams): Promise<SessionListQueryResponseV1> {
-  return parseOrThrow(SessionListQueryResponseV1Schema, await fetchSessionsQueryPagePayload(params),
+  return parseAnswerOrThrow(SessionListQueryResponseV1Schema, await fetchSessionsQueryPagePayload(params),
     'Unexpected /v2/sessions/query response shape');
 }
 
@@ -1783,7 +1819,7 @@ export async function fetchSessionRuntimeManagedSubtreeQueryPage(params: Session
   Omit<SessionRuntimeManagedSubtreeListResponseV1, 'sessions'> & Readonly<{ sessions: RawSessionRecord[] }>
 > {
   const serverUrl = resolveServerHttpBaseUrl();
-  const page = parseOrThrow(SessionRuntimeManagedSubtreeListResponseV1Schema, await fetchSessionsQueryPagePayload(params),
+  const page = parseAnswerOrThrow(SessionRuntimeManagedSubtreeListResponseV1Schema, await fetchSessionsQueryPagePayload(params),
     'Unexpected restricted /v2/sessions/query response shape');
   const fullSessions = await readSessionListDocuments({ ...params, serverUrl, rows: page.sessions, accessProjectionVersion: 1,
     ...(params.query.underSessionId === undefined ? {} : { underSessionId: params.query.underSessionId }) });
@@ -1866,7 +1902,7 @@ export async function commitSessionStoredMessage(params: Readonly<{
     throw new Error(`Unexpected status from /v2/sessions/${params.sessionId}/messages: ${response.status}`);
   }
 
-  const parsed = parseOrThrow(
+  const parsed = parseAnswerOrThrow(
     V2SessionMessageResponseSchema,
     response.data,
     `Unexpected /v2/sessions/${params.sessionId}/messages response shape`,
@@ -1963,7 +1999,7 @@ export async function importHistoricalSessionTranscript(params: Readonly<{
       throw new Error(`Unexpected status from ${path}: ${response.status}`);
     }
 
-    const parsed = parseOrThrow(
+    const parsed = parseAnswerOrThrow(
       V2HistoricalTranscriptImportResponseSchema,
       response.data,
       `Unexpected ${path} response shape`,
@@ -2024,24 +2060,34 @@ async function postArchiveMutation(params: Readonly<{
     });
   });
 
+  const refusal = readServerRefusalCode(response.data);
+  const accessRefusal = readSessionArchiveAccessRefusalCode(response.status, refusal);
+  if (accessRefusal) {
+    const error = 'Permission denied';
+    throw Object.assign(createHttpStatusError(response.status, error, accessRefusal), projectActionExecuteFailure({
+      ok: false,
+      errorCode: accessRefusal,
+      error,
+      effectAttempted: false,
+      failureCause: { phase: 'session_archive.http', errorClass: 'HttpStatusError', errorCode: accessRefusal, httpStatus: response.status },
+    }));
+  }
   if (isAuthenticationStatus(response.status)) {
     throwAuthenticationStatusError(response.status, response.data);
   }
   if (response.status === 404) {
-    const err = new Error('Session not found');
-    (err as any).code = 'session_not_found';
-    throw err;
+    throw createHttpStatusError(404, 'Session not found', 'session_not_found');
   }
   if (response.status === 409 && params.op === 'archive') {
     const err = new Error('Cannot archive an active session');
     (err as any).code = 'session_active';
     throw err;
   }
-  if (response.status >= 500) {
+  if (response.status >= 500 && refusal !== 'team_authentication_unavailable') {
     throw Object.assign(new Error('Session archive mutation outcome is unknown'), { code: 'outcome_unknown' });
   }
   if (response.status !== 200) {
-    throw new Error(`Unexpected status from /v2/sessions/${params.sessionId}/${params.op}: ${response.status}`);
+    throwUnexpectedStatusError(path, response.status, response.data);
   }
 
   const data: unknown = response.data;

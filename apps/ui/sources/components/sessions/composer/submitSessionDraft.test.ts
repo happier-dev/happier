@@ -1,6 +1,9 @@
 import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import 'fake-indexeddb/auto';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react-test-renderer';
+import { renderHook } from '@/dev/testkit';
+import { createPartialFolderAttachmentUpload } from '@/dev/testkit/harness/partialFolderAttachmentUpload';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
@@ -11,7 +14,7 @@ import { PENDING_INPUT_PROTOCOL_VERSION_V5 } from '@happier-dev/protocol/clientC
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { projectSessionInputReferencesV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
 import { buildUploadedAttachment } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { SessionAttachmentUploadInitRequestV1Schema } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentUploadInitRequestV1';
 import { StructuredImageInputV1Schema } from '@happier-dev/protocol/runtime/input/imageInputV1';
@@ -29,6 +32,7 @@ import { publishMachineActivity } from '@/sync/domains/machines/machineActivity'
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import { readPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -43,12 +47,13 @@ const { storage } = await import('@/sync/domains/state/storage');
 const { createExistingSessionComposerDocumentOwner } = await import('./existingSessionComposerDocumentOwner');
 const { captureSessionDraftCurrentness, getOrCreateSessionMessagingDraftMutationAttempt, resetSessionDraftRepositoryForTests } =
     await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
-const { writeSessionAttachmentDrafts, readSessionAttachmentDrafts, resolveSessionAttachmentDraftScope } =
+const { writeSessionAttachmentDrafts, readSessionAttachmentDrafts, resolveSessionAttachmentDraftScope, sessionAttachmentDraftKey } =
     await import('@/components/sessions/attachments/sessionAttachmentDraftStore');
 const { submitSessionDraft } = await import('./submitSessionDraft');
 const originalState = storage.getState();
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 let serverId = '';
+let registerReplyMachine: () => void;
 const sessionId = 'capture-destination';
 const target = () => ({ serverId, accountId: 'alice', sessionId });
 
@@ -76,6 +81,16 @@ beforeEach(async () => {
         operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } }, operationProtocolCapabilitiesRevision: 1 };
     homes.answer(serverId, '/v1/machines', { body: [machine] });
     homes.answer(serverId, '/v1/machines/machine_1', { body: { machine } });
+    registerReplyMachine = () => {
+        const replyMachine = { ...machine, operationProtocolCapabilities: {
+            ...machine.operationProtocolCapabilities, sessionMessageReply: { protocolVersions: [1] },
+        } };
+        homes.answer(serverId, '/v1/machines', { body: [replyMachine] });
+        homes.answer(serverId, '/v1/machines/machine_1', { body: { machine: replyMachine } });
+        homes.answer(serverId, 'POST /v1/machines/read-batch', { body: {
+            results: [{ machineId: machine.id, status: 'found', machine: replyMachine }],
+        } });
+    };
     // This Session uses an ordinary enrolled machine, with no managed wake to admit.
     homes.answer(serverId, '/v1/machines/managed/actions/list', { body: { machines: [] } });
     for (const actionId of ['action.spec.get', 'session.message.send'] as const) {
@@ -99,6 +114,7 @@ afterEach(async () => {
     connection = undefined;
     await homes.reset();
     resetSessionDraftRepositoryForTests();
+    retirePresentationNotice('composer-submission-cleanup');
     writeSessionAttachmentDrafts(resolveSessionAttachmentDraftScope(target()), []);
     storage.setState(originalState, true);
 });
@@ -395,15 +411,14 @@ describe('submitSessionDraft', () => {
             if (command === 'desktop_capture_read_delivery_state') return { inUse: false,
                 disclosure: fresh ? null : { hasMarks: true, includeWindowText }, windowText: fresh ? null : windowText };
             if (command === 'desktop_capture_read_source_png') {
-                if (args?.captureRef === captured.captureRef) expect(fresh).toBe(true);
-                else expect(args?.captureRef).toBe('frontmost-retained');
+                expect(fresh).toBe(true);
+                expect(args?.captureRef).toBe(captured.captureRef);
                 return Array.from(bytes);
             }
-            if (command === 'desktop_capture_retain_prepared_png') {
+            if (command === 'desktop_capture_read_prepared_png') {
                 expect(prepared).toBe(true);
-                return { ...captured, captureRef: 'frontmost-retained' };
+                return Array.from(bytes);
             }
-            if (command === 'desktop_capture_read_prepared_png') return Array.from(bytes);
             if (command === 'desktop_capture_write_prepared_png') {
                 expect(args?.disclosure).toEqual({ hasMarks: false, includeWindowText });
                 expect(args?.bytes).toEqual(Array.from(bytes)); prepared = true;
@@ -458,8 +473,8 @@ describe('submitSessionDraft', () => {
             expect(nativeCommands.filter(command => command === 'desktop_capture_read_delivery_state')).toHaveLength(1);
             expect(nativeCommands).not.toContain('desktop_capture_read_result');
             expect(nativeCommands).not.toContain('desktop_capture_open');
-            expect(nativeCommands.filter(command => command === 'desktop_capture_retain_prepared_png')).toHaveLength(1);
-            expect(nativeCommands.filter(command => command === 'desktop_capture_read_source_png')).toHaveLength(fresh ? 2 : 1);
+            expect(nativeCommands.filter(command => command === 'desktop_capture_read_prepared_png')).toHaveLength(fresh ? 0 : 1);
+            expect(nativeCommands.filter(command => command === 'desktop_capture_read_source_png')).toHaveLength(fresh ? 1 : 0);
             if (!fresh) {
                 expect(nativeCommands).not.toContain('desktop_capture_window_text');
             } else {
@@ -469,38 +484,64 @@ describe('submitSessionDraft', () => {
         } finally { vi.unstubAllGlobals(); }
     });
 
-    it('uploads selected recording frames and video with clip-relative notes and sends their whole unmounted draft once', async () => {
-        const { appendToSessionDraft } = await import('./appendToSessionDraft');
+    it.each(['reopen', 'retry Send'] as const)('uploads the capture draft after %s', async journey => {
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const { createRecordingDocument } = await import('@/components/screenCapture/recording/recordingDocument');
+        const { sessionAttachmentDraftKey } = await import('@/components/sessions/attachments/sessionAttachmentDraftStore');
+        const { loadAttachmentDraftsForKey, retainAttachmentDraftsForKey } = await import('@/components/sessions/attachments/attachmentDraftMemoryStore');
+        const { dispatchDesktopCaptureWindowAction } = await import('@/utils/platform/desktopWindowActionDispatch');
         const scope = target();
+        const draftScope = resolveSessionAttachmentDraftScope(scope);
+        const draftKey = sessionAttachmentDraftKey(draftScope);
+        let release = retainAttachmentDraftsForKey(draftKey);
         const owner = createExistingSessionComposerDocumentOwner({ scope, ref: { kind: 'session', sessionId } });
-        const names = ['first.png', 'second.png', 'clip.mp4'];
+        const names = ['still.png', 'Frame-1250.png', 'clip.mp4'];
         const mimeTypes = ['image/png', 'image/png', 'video/mp4'];
         const imageBytes = [
             'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX7sAAAAASUVORK5CYII=',
             'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
         ].map(encoded => new Uint8Array(Buffer.from(encoded, 'base64')));
-        // This boundary proves exact transfer bytes, not codec validity or frame extraction.
-        const payloadBytes = [...imageBytes, new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112, 105, 115, 111, 109])];
+        const video = new Uint8Array(4 * 1024 * 1024).fill(127);
+        video.set([0, 0, 0, 24, 102, 116, 121, 112, 105, 115, 111, 109]);
+        const payloadBytes = [...imageBytes, video];
+        const expectedCount = journey === 'reopen' ? 3 : 1;
+        const pixelSize = { width: 1, height: 1 };
+        const frameNote = '0:01.250 — Inspect this moment';
+        const recorder = { captureRef: 'clip', path: '/Pictures/Happier/clip.mp4', kind: 'video', mimeType: 'video/mp4', byteSize: video.length,
+            pixelSize, scale: 1, origin: null, source: null, windowTextRef: null };
+        const still = { ...recorder, captureRef: 'still', path: '/Pictures/Happier/still.png', kind: 'still',
+            mimeType: 'image/png', byteSize: imageBytes[0]!.length };
+        const nativeReads: string[] = [];
+        let nativeRegistryAvailable = true;
+        const secureStorage = createDesktopSecureStorageBoundary();
+        let reply: unknown;
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async (command: string, args?: Record<string, unknown>) => {
+            if (command.startsWith('desktop_secure_storage_')) return secureStorage.invoke(command, args);
+            if (command === 'desktop_window_emit_action_result') { reply = args?.payload; return; }
+            if (command === 'desktop_capture_settle') return { status: 'idle' };
+            nativeReads.push(command);
+            if (!nativeRegistryAvailable) throw 'capture_not_found';
+            const captureRef = args?.captureRef;
+            if (command === 'desktop_capture_read_result') return captureRef === 'clip' ? recorder : still;
+            if (command === 'desktop_capture_read_delivery_state') return { inUse: true, disclosure: { hasMarks: true, includeWindowText: false },
+                windowText: null, preparedRecording: captureRef === 'clip' ? { captureRef: 'clip', videoRef: 'clip',
+                    includeVideo: true, byteSize: video.length + imageBytes[1]!.length,
+                    frames: [{ frameRef: 'frame', timeMs: 1250, note: frameNote, pixelSize, byteSize: imageBytes[1]!.length }] } : null };
+            if (command === 'desktop_capture_read_prepared_png') return Array.from(imageBytes[captureRef === 'frame' ? 1 : 0]!);
+            if (command === 'desktop_capture_retain_prepared_png') return { ...still, captureRef: 'still-retained' };
+            if (command === 'desktop_capture_read_source_png') return Array.from(captureRef === 'clip' ? video : imageBytes[0]!);
+            if (command === 'desktop_recording_document_read') return createRecordingDocument({
+                sourceCaptureRef: 'clip', durationMs: 2500, frameDurationMs: 40, includeWindowText: false });
+            throw new Error(`Unexpected desktop command: ${command}`);
+        } });
+        const press = async (actionIdentifier: 'screenCapture.addToDraft' | 'screenCapture.send',
+            captureRef: string, note?: string, retry = false) => {
+            await dispatchDesktopCaptureWindowAction({ actionIdentifier, windowLabel: 'capture', requestId: 'capture-delivery',
+                data: { captureRef, session: scope, ...(note ? { note } : {}) } },
+            createDefaultActionExecutor({ screenCaptureWindowPress: true, screenCaptureSendDraftOnly: retry }));
+            return reply;
+        };
         owner.replaceDocument({ text: 'Existing words', composerAttachments: [], structuredInputMentions: [] });
-        const beforeAppend = owner.read();
-        const changed = vi.fn();
-        const unobserve = owner.observe(changed);
-        let appended;
-        try {
-            appended = await appendToSessionDraft({ sessionTarget: scope, items: [
-                { kind: 'image', source: { kind: 'memory', name: names[0]!, mimeType: mimeTypes[0]!, bytes: payloadBytes[0]! },
-                    note: '0:00.000 — First selected moment' },
-                { kind: 'image', source: { kind: 'memory', name: names[1]!, mimeType: mimeTypes[1]!, bytes: payloadBytes[1]! },
-                    note: '0:01.250 — Inspect this moment' },
-                { kind: 'video', source: { kind: 'memory', name: names[2]!, mimeType: mimeTypes[2]!, bytes: payloadBytes[2]! } },
-            ] });
-        } finally { unobserve(); }
-        expect(appended).toMatchObject({ status: 'applied', revision: beforeAppend.revision + 1, imageNumbers: [1, 2] });
-        expect(changed).toHaveBeenCalledOnce();
-        if (appended.status !== 'applied') throw new Error('Expected one recording batch append');
-        const ids = appended.attachmentIds;
-        expect(ids).toHaveLength(3);
-        const text = owner.read().document.text;
         const uploads = new Map<string, Readonly<{
             request: ReturnType<typeof SessionAttachmentUploadInitRequestV1Schema.parse>;
             bytes: number[];
@@ -511,7 +552,7 @@ describe('submitSessionDraft', () => {
                 const input = SessionAttachmentUploadInitRequestV1Schema.parse(request.params);
                 const uploadId = `fresh-upload-${uploads.size + 1}`;
                 uploads.set(uploadId, { request: input, bytes: [] });
-                return { success: true, uploadId, chunkSizeBytes: Math.max(...payloadBytes.map(bytes => bytes.length)) };
+                return { success: true, uploadId, chunkSizeBytes: 64 * 1024 };
             }
             if (!request.params || typeof request.params !== 'object' || !('uploadId' in request.params)
                 || typeof request.params.uploadId !== 'string') throw new Error('Expected upload transfer identity');
@@ -546,26 +587,69 @@ describe('submitSessionDraft', () => {
             return { body: { v: 1, actionId: 'session.message.send', requestId: request.envelope.requestId,
                 execution: { ok: true, result: SessionMessageSendResultV1Schema.parse({ status: 'accepted', localId: input.localId }) } } };
         } });
-        const result = await submitSessionDraft({ sessionTarget: scope });
-        expect(result).toMatchObject({ ok: true, result: { status: 'accepted' } });
-        expect(uploads.size).toBe(3);
-        expect(finalized).toEqual(['fresh-upload-1', 'fresh-upload-2', 'fresh-upload-3']);
-        expect(sent).toHaveLength(1);
-        expect(sent[0]).toMatchObject({ input: { message: text,
-            structuredInput: { sessionAttachments: finalized.map(id => ({ v: 1, sessionId, id })) } } });
-        expect(JSON.stringify(sent[0])).not.toContain('desktopPath');
-        for (const [index, upload] of [...uploads.values()].entries()) {
-            expect(upload.request).toMatchObject({ attachmentId: ids[index], fileName: names[index],
-                messageLocalId: result.ok ? result.result.localId : null });
-            expect(upload.bytes).toEqual([...payloadBytes[index]!]);
-        }
-        const descriptors = [...uploads.values()].map((upload, index) => buildUploadedAttachment({ id: String(upload.request.attachmentId),
-            name: String(upload.request.fileName), path: String(upload.request.fileName), sizeBytes: upload.bytes.length, mimeType: mimeTypes[index] }));
-        expect(projectSessionInputReferencesV1({ text, references: { uploads: descriptors,
-            imageInputs: descriptors.flatMap(upload => upload.structuredInput ? [StructuredImageInputV1Schema.parse(upload.structuredInput)] : []) } }).text.trimEnd())
-            .toBe('Existing words\n\n[Image #1] 0:00.000 — First selected moment\n\n[Image #2] 0:01.250 — Inspect this moment\n\n[File: clip.mp4]');
-        expect(owner.read().document.text).toBe('');
-        expect(readSessionAttachmentDrafts(resolveSessionAttachmentDraftScope(scope))).toEqual([]);
+
+        try {
+            if (journey === 'reopen') {
+                expect(await press('screenCapture.addToDraft', 'still', 'Look here')).toMatchObject({ ok: true });
+                expect(await press('screenCapture.addToDraft', 'clip')).toMatchObject({ ok: true });
+            } else {
+                const put = IDBObjectStore.prototype.put;
+                const write = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (this: IDBObjectStore, value, key) {
+                    if (typeof key === 'string' && key.includes('composer-attachment-sources-v1')) {
+                        throw new DOMException('Device storage is full', 'QuotaExceededError');
+                    }
+                    return put.call(this, value, key);
+                });
+                try {
+                    const refused = await press('screenCapture.send', 'still', 'Look here');
+                    expect(refused).toMatchObject({ ok: false, errorCode: 'attachment_persistence_failed', details: { captureStaged: true } });
+                    expect(uploads.size).toBe(0);
+                } finally { write.mockRestore(); }
+            }
+            const staged = readSessionAttachmentDrafts(draftScope);
+            const ids = staged.map(draft => draft.id);
+            expect(ids).toHaveLength(expectedCount);
+            const text = owner.read().document.text;
+            expect(text.match(/Look here/g)).toHaveLength(1);
+            const nativeReadCount = nativeReads.length;
+            nativeRegistryAvailable = false;
+            if (journey === 'reopen') {
+                release();
+                release = retainAttachmentDraftsForKey(draftKey);
+                await loadAttachmentDraftsForKey(draftKey);
+                const restored = readSessionAttachmentDrafts(draftScope);
+                expect(restored.map(draft => ({ id: draft.id, status: draft.status })))
+                    .toEqual(ids.map(id => ({ id, status: 'pending' })));
+                for (const [index, draft] of restored.entries()) {
+                    if (draft.source.kind !== 'memory') throw new Error('Expected restored attachment bytes');
+                    expect(Buffer.from(draft.source.bytes).equals(Buffer.from(payloadBytes[index]!))).toBe(true);
+                }
+                expect(await submitSessionDraft({ sessionTarget: scope })).toMatchObject({ ok: true, result: { status: 'accepted' } });
+            } else {
+                expect(await press('screenCapture.send', 'still', 'Look here', true))
+                    .toMatchObject({ ok: true, result: { captureRef: 'still', messageRef: expect.any(String) } });
+            }
+            expect(nativeReads).toHaveLength(nativeReadCount);
+            expect(uploads.size).toBe(expectedCount);
+            expect(finalized).toEqual(ids.map((_, index) => `fresh-upload-${index + 1}`));
+            expect(sent).toHaveLength(1);
+            expect(sent[0]).toMatchObject({ input: { message: text,
+                structuredInput: { sessionAttachments: finalized.map(id => ({ v: 1, sessionId, id })) } } });
+            expect(JSON.stringify(sent[0])).not.toContain('desktopPath');
+            for (const [index, upload] of [...uploads.values()].entries()) {
+                expect(upload.request).toMatchObject({ attachmentId: ids[index], fileName: names[index] });
+                expect(Buffer.from(upload.bytes).equals(Buffer.from(payloadBytes[index]!))).toBe(true);
+            }
+            const descriptors = [...uploads.values()].map((upload, index) => buildUploadedAttachment({ id: String(upload.request.attachmentId),
+                name: String(upload.request.fileName), path: String(upload.request.fileName), sizeBytes: upload.bytes.length, mimeType: mimeTypes[index] }));
+            const projected = projectSessionInputReferencesV1({ text, references: { uploads: descriptors,
+                imageInputs: descriptors.flatMap(upload => upload.structuredInput ? [StructuredImageInputV1Schema.parse(upload.structuredInput)] : []) } }).text.trimEnd();
+            expect(projected).toBe(journey === 'reopen'
+                ? 'Existing words\n\n[Image #1] Look here\n\n[Image #2] 0:01.250 — Inspect this moment\n\n[File: clip.mp4]'
+                : 'Existing words\n\n[Image #1] Look here');
+            expect(owner.read().document.text).toBe('');
+            expect(readSessionAttachmentDrafts(draftScope)).toEqual([]);
+        } finally { release(); vi.unstubAllGlobals(); }
     });
 
     it('sends a marked picture with its numbered notes after the person words, and the agent reads them beside the picture', async () => {
@@ -687,6 +771,57 @@ describe('submitSessionDraft', () => {
         expect(order).toEqual(outcome === 'refuses to start' ? ['start'] : []);
     });
 
+    it('includes an eagerly failed folder on Send in an existing Session', async () => {
+        const scope = target();
+        const ref = { kind: 'session', sessionId } as const;
+        const owner = createExistingSessionComposerDocumentOwner({ scope, ref });
+        const text = 'Inspect the project';
+        owner.replaceDocument({ text, composerAttachments: [], structuredInputMentions: [] });
+        const draftScope = resolveSessionAttachmentDraftScope(scope);
+        const folder = createPartialFolderAttachmentUpload(sessionId, RPC_ERROR_CODES.OUTCOME_UNKNOWN);
+        const attempt = getOrCreateSessionMessagingDraftMutationAttempt({ scope, sessionId,
+            currentness: captureSessionDraftCurrentness({ scope, address: ref }), intent: { kind: 'send', target: sessionId } });
+        const sent: Array<ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse>['envelope']> = [];
+        daemonAnswer = request => folder.answer(request.method.slice(sessionId.length + 1), request.params);
+        homes.answer(serverId, '/v1/actions/session.message.send', { select: body => {
+            const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            sent.push(request.envelope);
+            return { body: { v: 1, actionId: 'session.message.send', requestId: request.envelope.requestId,
+                execution: { ok: true, result: SessionMessageSendResultV1Schema.parse({ status: 'accepted', localId: attempt!.localId }) } } };
+        } });
+
+        const { useAttachmentDraftManager } = await import('../attachments/useAttachmentDraftManager');
+        const manager = await renderHook(() => useAttachmentDraftManager({
+            enabled: true, maxFileBytes: 1024, memoryKey: sessionAttachmentDraftKey(draftScope),
+            eagerUpload: { sessionId, config: { uploadLocation: 'workspace', workspaceRelativeDir: '.uploads',
+                vcsIgnoreStrategy: 'none', vcsIgnoreWritesEnabled: false, maxFileBytes: 1024 },
+                transferContext: { kind: 'sessionBound', sessionId,
+                    call: async <T,>(method: string, input: unknown): Promise<T> => folder.answer(method, input) as T } },
+        }));
+        onTestFinished(() => manager.unmount());
+        await act(async () => { manager.getCurrent().addWebFiles([], { sources: [folder.source] }); });
+        await vi.waitFor(() => expect(readSessionAttachmentDrafts(draftScope)[0]).toMatchObject({
+            status: 'error', errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN,
+        }));
+        const draftId = readSessionAttachmentDrafts(draftScope)[0]!.id;
+        const originalPath = folder.completionAttempts[0]!.path;
+        expect([...folder.committed]).toEqual([[originalPath, [11]]]);
+        expect(sent).toEqual([]);
+        expect(owner.read().document.text).toBe(text);
+
+        const retried = await submitSessionDraft({ sessionTarget: scope });
+        expect(retried, JSON.stringify(folder.completionAttempts)).toMatchObject({ ok: true, result: { status: 'accepted', localId: attempt!.localId } });
+        expect(folder.folder).toMatchObject({ id: draftId, path: expect.stringMatching(/\/project$/) });
+        const root = folder.folder!.path;
+        expect(`${root}/a.txt`).not.toBe(originalPath);
+        expect([...folder.committed]).toEqual([[originalPath, [11]], [`${root}/a.txt`, [11]], [`${root}/b.txt`, [22]], [root, []]]);
+        expect([...folder.uploads.values()].slice(2).map(({ request }) => request.messageLocalId)).toEqual(Array(3).fill(attempt!.localId));
+        expect(sent).toMatchObject([{ input: { message: text, localId: attempt!.localId,
+            structuredInput: { sessionAttachments: [folder.folder!.attachmentHandle] } } }]);
+        expect(owner.read().document.text).toBe('');
+        expect(readSessionAttachmentDrafts(draftScope)).toEqual([]);
+    });
+
     it('sends the whole unmounted draft once, retains issued uploads on failure, and clears only after accepted retry', async () => {
         const scope = target();
         const ref = { kind: 'session', sessionId } as const;
@@ -733,5 +868,80 @@ describe('submitSessionDraft', () => {
         expect(projected.text).toBe('Existing words\n\n[Image #1] first note\n\n[Image #2] second note');
         expect(owner.read().document.text).toBe('');
         expect(readSessionAttachmentDrafts(resolveSessionAttachmentDraftScope(scope))).toEqual([]);
+    });
+
+    it.each([
+        { status: 'alreadyAccepted', failedStage: 'source-snapshot' },
+        { status: 'replied', failedStage: 'target-snapshot' },
+        { status: 'rejected', failedStage: 'target-snapshot' },
+    ] as const)('preserves $status when $failedStage cleanup fails', async ({ status, failedStage }) => {
+        const { ComposerAttachmentDraftV1Schema } = await import('@happier-dev/protocol/runtime/input/composerAttachmentV1');
+        const { ComposerContentClaimRequestV1Schema } = await import('@happier-dev/protocol/runtime/input/composerContentV1');
+        const scope = target();
+        const ref = { kind: 'session', sessionId } as const;
+        const owner = createExistingSessionComposerDocumentOwner({ scope, ref });
+        const text = 'Review the attached picture';
+        const kind = { pluginId: 'com.example.media', localId: 'image' };
+        const attachment = ComposerAttachmentDraftV1Schema.parse({
+            v: 1, instanceId: 'picture', attachment: kind, key: 'photo', value: {},
+            presentation: { label: 'Picture', typeLabel: 'Image' },
+            content: { kind: 'stagedMedia', handle: {
+                v: 1, id: 'draft-stage', executionTarget: { serverId, machineId: 'machine_1' },
+                owner: kind, mediaKind: 'image', mimeType: 'image/png', name: 'picture.png', sizeBytes: 4, sha256: 'a'.repeat(64),
+            } },
+        });
+        owner.replaceDocument({ text, composerAttachments: [attachment], structuredInputMentions: [] });
+        const releases: string[] = [];
+        daemonAnswer = request => {
+            if (request.method.endsWith(RPC_METHODS.DAEMON_TRANSFER_COMPOSER_MEDIA_CLAIM)) {
+                const { handle } = ComposerContentClaimRequestV1Schema.parse(request.params);
+                return { success: true, newlyAcquired: true,
+                    handle: { ...handle, id: handle.id === 'draft-stage' ? 'source-snapshot' : 'target-snapshot' } };
+            }
+            if (request.method.endsWith(RPC_METHODS.DAEMON_TRANSFER_COMPOSER_MEDIA_RELEASE)) {
+                const id = (request.params as { handle: { id: string } }).handle.id;
+                releases.push(id);
+                return id === failedStage ? { success: false, error: 'Machine unavailable' } : { success: true };
+            }
+            throw new Error('Unexpected daemon request');
+        };
+        const code = 'session_input_target_unavailable';
+        homes.answer(serverId, '/v1/actions/session.message.send', { select: body => {
+            const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            expect(envelope).toMatchObject({ input: { structuredInput: { composerAttachments: [
+                { content: { handle: { id: 'target-snapshot' } } },
+            ] } } });
+            const localId = 'input' in envelope && isJsonObject(envelope.input) ? envelope.input.localId : undefined;
+            const result = SessionMessageSendResultV1Schema.parse(status === 'rejected' ? { status, code }
+                : status === 'replied' ? { status, localId, outcome: { kind: 'pass' } } : { status, localId });
+            return { body: { v: 1, actionId: 'session.message.send', requestId: envelope.requestId, execution: { ok: true, result } } };
+        } });
+        if (status === 'replied') {
+            registerReplyMachine();
+            const { createSessionDraftMessageExecute } = await import('./submitSessionDraft');
+            const { resolveAttachmentsUploadConfig } = await import('@/components/sessions/attachments/useAttachmentsUploadConfig');
+            const { captureSessionComposerMessageAttachments } = await import('./sessionComposerMessaging');
+            const localId = 'picture-request';
+            const snapshot = await captureSessionComposerMessageAttachments({
+                structuredInput: { v: 1, composerAttachments: [attachment] },
+                sourceComposerRef: ref, messageLocalId: localId, isCurrent: () => true,
+            });
+            expect(snapshot).not.toBeNull();
+            try {
+                const execute = createSessionDraftMessageExecute({ sessionTarget: scope, sourceComposerRef: ref, drafts: [],
+                    config: resolveAttachmentsUploadConfig(storage.getState().settings), originalMessage: text, isCurrent: () => true });
+                const result = await execute('session.message.send', {
+                    sessionId, message: text, localId, requestedAction: { v: 1, kind: 'send_now' }, reply: 'wait', timeoutSeconds: 30,
+                    structuredInput: snapshot?.structuredInput,
+                }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId, expectedAccountId: 'alice' });
+                expect(result).toMatchObject({ ok: true, result: { status, localId, outcome: { kind: 'pass' } } });
+            } finally { await snapshot?.releaseSnapshots(); }
+        } else {
+            const result = await submitSessionDraft({ sessionTarget: scope });
+            expect(result).toMatchObject(status === 'rejected' ? { ok: false, errorCode: code } : { ok: true, result: { status } });
+            expect(owner.read().document.text).toBe(status === 'rejected' ? text : '');
+        }
+        expect(releases).toContain(failedStage);
+        expect(readPresentationNotice()).toMatchObject({ key: 'composer-submission-cleanup', severity: 'warning' });
     });
 });

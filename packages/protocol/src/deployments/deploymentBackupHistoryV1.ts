@@ -46,8 +46,19 @@ export const DeploymentBackupHistoryResultV1Schema = lazyZodSchema(() => z.stric
 }));
 export type DeploymentBackupHistoryResultV1 = z.infer<typeof DeploymentBackupHistoryResultV1Schema>;
 
+export const DeploymentBackupReaderHistoryResultV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('history'), audience: z.literal('reader'), environmentId: id,
+  history: z.strictObject({ entries: z.array(z.strictObject({
+    action: historyEntryFields().action,
+    completedAt: historyEntryFields().completedAt,
+    state: z.enum(['succeeded', 'failed']),
+  })) }),
+}));
+export type DeploymentBackupReaderHistoryResultV1 = z.infer<typeof DeploymentBackupReaderHistoryResultV1Schema>;
+
 export const DeploymentBackupHistoryResultSchema = lazyZodSchema(() => z.union([
   DeploymentBackupHistoryResultV1Schema,
+  DeploymentBackupReaderHistoryResultV1Schema,
   z.strictObject({ ...DeploymentBackupHistoryResultV1Schema.shape,
     schemaVersion: z.literal(2), history: DeploymentBackupHistoryV2Schema }),
 ]));

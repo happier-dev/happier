@@ -41,6 +41,8 @@ const { TeamInvitationsScreen } = await import('./invitations/TeamInvitationsScr
 const { resetTeamsSnapshotsForTests, applyTeamProjection, applyTeamMembersPage, applyTeamCredentialResourcesPage, getTeamCredentialResourcesSnapshot, teamMembersQueryKey } = await import('@/sync/store/teams/teamsSnapshots');
 const { resetTeamsDirectoryEngineForTests } = await import('@/sync/engine/teams/teamsDirectoryEngine');
 const { NavigationContext, useNavigation } = await import('expo-router/build/react-navigation/native/index');
+// The first Teams read loads it, and that load can outlast a wait on a busy worker.
+await import('@/sync/ops/actions/defaultActionExecutor');
 
 function NativeRoute({ children }: React.PropsWithChildren) {
     return <NavigationContext.Provider value={useNavigation()}>{children}</NavigationContext.Provider>;

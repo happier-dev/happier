@@ -24,6 +24,25 @@ const leaf = (facts: AgentStartFactsV1 = {}): MaterializedWorkflowLeafV1 => ({ b
 const spawn = (facts: AgentStartFactsV1 = {}): AgentStartRequestV1 => ({ kind: 'spawn_new', facts });
 
 describe('admitAgentStartV1', () => {
+  it('refuses an agent start without a place and exempts a person starting a Session', () => {
+    const request = spawn({ agentTarget: target });
+    const context = { ...baseline, workCapacityV1: { freePlaces: 0 } };
+    expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, request, context))
+      .toEqual({ ok: false, refusal: { code: 'work_capacity_exhausted' } });
+    expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, request, { ...context, initiator: 'user' }))
+      .toMatchObject({ ok: true, stamped: { workDepth: 0 } });
+  });
+
+  it('carries one place to direct work and leaves unlimited work unstamped', () => {
+    const request: AgentStartRequestV1 = { kind: 'execution_run', source: 'execution_run', facts: { agentTarget: target },
+      backendTargets: [target], intent: 'delegate' };
+    const policy = DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1;
+    expect(admitAgentStartV1(policy, request, baseline)).toMatchObject({ ok: true });
+    expect(admitAgentStartV1(policy, request, baseline)).not.toHaveProperty('stamped.workCapacityShareV1');
+    expect(admitAgentStartV1(policy, request, { ...baseline, workCapacityV1: { freePlaces: 2 } }))
+      .toMatchObject({ ok: true, stamped: { workCapacityShareV1: 1 } });
+  });
+
   it('migrates stored 0.2 Machine restrictions without leaking the obsolete key', () => {
     for (const [legacy, kind] of [[false, 'own_machine'], [true, 'any'], [undefined, 'any']] as const) {
       const policy = accountSettingsParse({ sessionAgentSpawnPolicyV1: { allowCrossMachine: legacy, allowEnvironmentVariables: false } }).sessionAgentSpawnPolicyV1;
@@ -316,6 +335,9 @@ describe('admitAgentStartV1', () => {
     const originless: AgentStartContextV1 = { ...baseline, caller: { kind: 'originless', runId: 'workflow-run', runDepth: 2 }, baseline: { machineId: 'machine', directory: '/workspace' }, ledSubtreeSessionIds: [] };
     expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, spawn({ agentTarget: target }), originless)).toMatchObject({ ok: true, stamped: { workDepth: 3 } });
     expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, { kind: 'session_target', targetSessionId: 'worker' }, originless)).toMatchObject({ ok: false, refusal: { code: 'subtree_denied' } });
+    const working: AgentStartContextV1 = { ...originless, caller: { kind: 'originless', runId: 'workflow-run', runDepth: 2, workSessionIds: ['worker'] } };
+    expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, { kind: 'session_target', targetSessionId: 'worker' }, working)).toMatchObject({ ok: true });
+    expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, { kind: 'session_target', targetSessionId: 'other' }, working)).toMatchObject({ ok: false, refusal: { code: 'subtree_denied' } });
     const withOrigin: AgentStartContextV1 = { ...originless, caller: { ...originless.caller, kind: 'originless', runId: 'workflow-run', runDepth: 2, runOriginSessionId: 'lead' }, ledSubtreeSessionIds: ['worker'] };
     for (const targetSessionId of ['lead', 'worker']) expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, { kind: 'session_target', targetSessionId }, withOrigin)).toMatchObject({ ok: true });
     expect(admitAgentStartV1({ ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, allowModelOverride: false }, spawn({ modelSelection }), originless)).toMatchObject({ ok: false, refusal: { code: 'policy_denied_field', field: 'modelSelection' } });
@@ -536,8 +558,21 @@ describe('admitAgentStartV1', () => {
     expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, request, { ...baseline, caller: { kind: 'session', sessionId: 'lead', starterDepth: 4, turnDepth: 0 } })).toMatchObject({ ok: false, refusal: { code: 'work_depth_exceeded' } });
   });
 
-  it('defaults work depth to four and retains user-selected nonnegative limits', () => {
-    expect(accountSettingsParse({}).workDepthLimit).toBe(4);
+  it('admits deep starts and trigger writes until the person sets a depth limit', () => {
+    const caller = { kind: 'originless', runId: 'run', runDepth: 8 } as const;
+    const requests = [spawn({ agentTarget: target }), { kind: 'workflow_run_leaf', leaf: leaf() },
+      { kind: 'trigger_write', permissionCeiling: 'default', scope: 'workflow', leaves: [] }] satisfies AgentStartRequestV1[];
+    for (const workDepthLimit of [accountSettingsParse({}).workDepthLimit, accountSettingsParse({ workDepthLimit: null }).workDepthLimit]) {
+      for (const request of requests) {
+        expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, request, { ...baseline, caller, workDepthLimit }))
+          .toMatchObject({ ok: true, stamped: { workDepth: 9 } });
+      }
+    }
+    const workDepthLimit = accountSettingsParse({ workDepthLimit: 4 }).workDepthLimit;
+    for (const request of requests) {
+      expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, request, { ...baseline, caller, workDepthLimit }))
+        .toMatchObject({ ok: false, refusal: { code: 'work_depth_exceeded' } });
+    }
     expect(accountSettingsParse({ workDepthLimit: 0 }).workDepthLimit).toBe(0);
     expect(accountSettingsParse({ workDepthLimit: 8 }).workDepthLimit).toBe(8);
   });

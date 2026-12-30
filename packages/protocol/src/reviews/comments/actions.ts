@@ -167,6 +167,12 @@ export type ReviewCommentListRequestV1 = z.infer<typeof ReviewCommentListRequest
 /** Action orchestration may drain the existing paged transport; the wire request stays unchanged. */
 export const ReviewCommentListActionRequestV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ReviewCommentListRequestV1Schema, {
   allPages: z.optional(z.literal(true)),
+  checkerShare: z.optional(z.strictObject({
+    index: z.number().check(z.int(), z.minimum(0)),
+    count: z.number().check(z.int(), z.minimum(2)),
+  }).check(z.superRefine(({ index, count }, ctx) => {
+    if (index >= count) ctx.addIssue({ code: 'custom', path: ['index'], message: 'Checker index must be smaller than count' });
+  }))),
 })));
 export type ReviewCommentListActionRequestV1 = z.infer<typeof ReviewCommentListActionRequestV1Schema>;
 
@@ -431,6 +437,8 @@ export function serializeReviewPublicationSummaryForForgeV1(parts: ReviewPublica
   if (!walkthrough) return `${bodyMarkdown}\n\n${footerMarkdown}`;
   return `${bodyMarkdown}\n\n<details>\n<summary>${walkthrough.title}</summary>\n\n${walkthrough.markdown}\n\n</details>\n\n${footerMarkdown}`;
 }
+
+export { FORGE_REVIEW_PUBLICATION_ACTIONS_V1 } from './forgePublicationActionsV1.js';
 
 const ReviewCommentPublicationPlanShapeV1 = {
   target: ReviewCommentPublicationTargetV1Schema,

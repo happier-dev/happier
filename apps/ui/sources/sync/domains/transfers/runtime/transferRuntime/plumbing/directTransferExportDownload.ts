@@ -1,14 +1,15 @@
 import { isSafeDirectTransferEndpointCandidate, normalizeDirectPeerTransferEndpointBaseUrl } from '@happier-dev/protocol/machines/transfer/directPeerUrls';
 import { TransferChunkEnvelopeSchema, TransferEndpointCandidateSchema, type TransferEndpointCandidate } from '@happier-dev/protocol/machines/transfer/transferStream';
 import type { RegistryDownloadRequestV1 } from '@happier-dev/protocol/registries';
-import type { DaemonPluginUiArtifactBytesReadRequest } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import type { DaemonPluginUiArtifactDownloadRequestV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { isMachineRpcTimeoutError, MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
 import { FilesystemDownloadOutputSchema, type FilesystemDownloadOutput } from '@happier-dev/protocol/actions/filesystemActionFamily';
-import { bindTransferEnvelope, FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH, type TransferEnvelope, type TransferEnvelopeFormat } from '@happier-dev/transfers';
+import { bindTransferEnvelope, FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH, type TransferEnvelope } from '@happier-dev/transfers';
 import { randomUUID } from '@/platform/randomUUID';
 import { callFilesystemTransferAction } from './filesystemTransferActionClient';
 
+import { resolveMachineRpcAvailabilityFailure } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { type ChunkDownloadProgress, downloadInChunks } from './chunkTransferClient';
 import { callGuardedMachineRpcWithPolicy } from '@/sync/runtime/orchestration/serverScopedRpc/guardedMachineRpc';
 import { readBoundedResponseBody } from '@/utils/system/readBoundedResponseBody';
@@ -41,11 +42,10 @@ import {
     type MachineCarrierHttpRequester,
 } from './machineCarrierHttpLease';
 
+export const PLUGIN_UI_ARTIFACT_ZIP_UNSUPPORTED = 'plugin_ui_artifact_zip_unsupported';
+
 type DirectTransferExportPrepareRequest =
-    | Readonly<{
-        t: 'plugin_ui_artifact_download_v1';
-        request: DaemonPluginUiArtifactBytesReadRequest;
-    }>
+    | Readonly<DaemonPluginUiArtifactDownloadRequestV1>
     | Readonly<{
         t: 'prompt_asset_download_v1';
         path: string;
@@ -66,7 +66,6 @@ type DirectTransferExportPrepareRequest =
     }>
     | Readonly<{
         t: 'composer_media_stage_inspect_v1';
-        sessionId?: string;
         handle: import('@happier-dev/protocol/runtime/input/composerContentV1').ComposerContentHandleV1;
         offset: number;
         maxBytes: number;
@@ -86,6 +85,7 @@ type DirectTransferExportPrepareResponse =
         success: false;
         error: string;
         code?: string;
+        errorCode?: string;
     }>;
 
 type DirectTransferOpenResponse = Readonly<{
@@ -276,6 +276,8 @@ async function prepareDirectTransferExport(params: Readonly<{
             const receipt = FilesystemDownloadOutputSchema.safeParse(response);
             if (!receipt.success || !receipt.data.success || receipt.data.status !== 'accepted'
                 || receipt.data.destinationId !== filesystemDestinationId) {
+                const availability = resolveMachineRpcAvailabilityFailure(response);
+                if (availability) return { ok: false, ...availability };
                 return { ok: false, error: isObject(response) && typeof response.error === 'string'
                     ? response.error : 'Filesystem download Action did not accept destination custody',
                     ...(isObject(response) && typeof response.errorCode === 'string' ? { errorCode: response.errorCode } : {}) };
@@ -296,10 +298,17 @@ async function prepareDirectTransferExport(params: Readonly<{
         }
 
         if (prepare.success !== true) {
+            const prefersArtifactZip = params.request.t === 'plugin_ui_artifact_download_v1' && params.request.format === 'zip';
+            const failureCode = prepare.code
+                ?? (params.request.t === 'plugin_ui_artifact_download_v1' ? prepare.errorCode : undefined);
+            // Older peers strictly reject the ZIP request field before preparing any transfer.
+            const zipUnsupported = prefersArtifactZip && failureCode === undefined
+                && prepare.error === 'Invalid direct transfer export request';
             return {
                 ok: false,
                 error: prepare.error,
-                ...(typeof prepare.code === 'string' ? { errorCode: prepare.code } : {}),
+                ...(zipUnsupported ? { errorCode: PLUGIN_UI_ARTIFACT_ZIP_UNSUPPORTED }
+                    : typeof failureCode === 'string' ? { errorCode: failureCode } : {}),
             };
         }
         if (typeof prepare.transferId === 'string' && prepare.transferId.length > 0) {
@@ -341,7 +350,8 @@ async function prepareDirectTransferExport(params: Readonly<{
         publicationCustodyTransferred = true;
         return result;
     } catch (error) {
-        return toDirectTransferExportPrepareFailure(error);
+        const availability = params.request.t === 'workspace_file_download_v1' ? resolveMachineRpcAvailabilityFailure(error) : null;
+        return availability ? { ok: false, ...availability } : toDirectTransferExportPrepareFailure(error);
     } finally {
         if (preparedTransferId && !publicationCustodyTransferred) {
             await releasePreparedDirectTransferExport({
@@ -371,7 +381,6 @@ async function acquirePreparedDirectTransferRoute(params: Readonly<{
     httpOriginOverride?: string | null;
     acquirePreparedCarrier?: ((prepared: Readonly<{ operationId: string }>) => Promise<MachineCarrierHttpLease | null>) | null;
     preacquiredCarrier?: MachineCarrierHttpLease | null;
-    envelopeFormat?: TransferEnvelopeFormat;
 }>): Promise<DirectTransferCarrierRouteResult> {
     let carrier: MachineCarrierHttpLease | null = params.preacquiredCarrier ?? null;
     try {
@@ -420,7 +429,7 @@ async function acquirePreparedDirectTransferRoute(params: Readonly<{
             endpointCandidates,
             ...(carrier && carrier.kind !== 'native_http' ? { request: carrier.request } : {}),
             ...(carrier ? { carrierKind: carrier.kind } : {}),
-            envelope: bindTransferEnvelope(admission, params.envelopeFormat),
+            envelope: bindTransferEnvelope(admission),
             ...(carrier ? { releaseCarrier: carrier.release } : {}),
         };
     } catch (error) {
@@ -514,13 +523,14 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
     releasePreparedExport?: boolean;
     destination: BulkTransferFileDestination;
     cleanupOnFailure?: boolean;
+    /** The destination has one admitted import and cannot be initialized a second time. */
+    retryEndpointCandidates?: false;
     onInit?: ((init: Readonly<{ name: string; sizeBytes: number; manifestHash?: string }>) => Promise<void | DirectTransferFailureResponse>) | null;
     /** Byte-request budget; filesystem acceptance borrows it only when explicitly supplied. */
     timeoutMs?: number | null;
     onProgress?: ((progress: ChunkDownloadProgress) => void) | null;
     signal?: AbortSignal | null;
     httpOriginOverride?: string | null;
-    envelopeFormat?: TransferEnvelopeFormat;
     acquirePreparedCarrier?: ((prepared: Readonly<{ operationId: string }>) => Promise<MachineCarrierHttpLease | null>) | null;
     /** Original Account custody, independent of the cancelled byte lease. */
     acquireCleanupCarrier?: ((prepared: Readonly<{ operationId: string }>) => Promise<MachineCarrierHttpLease | null>) | null;
@@ -652,7 +662,6 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
             ? toDirectTransferExportPrepareFailure(outcome.reason)
             : await acquirePreparedDirectTransferRoute({
                 prepare,
-                envelopeFormat: params.envelopeFormat,
                 ...(params.httpOriginOverride === undefined ? {} : { httpOriginOverride: params.httpOriginOverride }),
                 ...(params.acquirePreparedCarrier === undefined ? {} : { acquirePreparedCarrier: params.acquirePreparedCarrier }),
                 preacquiredCarrier: outcome.value,
@@ -660,7 +669,6 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
     } else {
         acquiredRoute = await acquirePreparedDirectTransferRoute({
             prepare,
-            envelopeFormat: params.envelopeFormat,
             ...(params.httpOriginOverride === undefined ? {} : { httpOriginOverride: params.httpOriginOverride }),
             ...(params.acquirePreparedCarrier === undefined ? {} : { acquirePreparedCarrier: params.acquirePreparedCarrier }),
         });
@@ -688,7 +696,12 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
     for (const [index, candidate] of carrierRoute.endpointCandidates.entries()) {
         completionCandidate = candidate;
         const hasMoreCandidates = index + 1 < carrierRoute.endpointCandidates.length;
-        let requestingPeer = false;
+        let failedPeerRequest: unknown;
+        const requestPeer: typeof runtimeFetchJsonWithDirectTransferTimeout = (...args) =>
+            runtimeFetchJsonWithDirectTransferTimeout(...args).catch(error => {
+                failedPeerRequest = error;
+                throw error;
+            });
         try {
             const manifestHasher = createTransferManifestHasher();
             const { requestUrl, authorizationHeader } = extractDirectPeerRequestAuth(candidate, Boolean(params.httpOriginOverride || carrierRoute.releaseCarrier));
@@ -696,9 +709,7 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
                 'x-happier-transfer-recipient-public-key': chunkReader.recipientPublicKeyBase64,
                 ...(authorizationHeader ? { authorization: authorizationHeader } : {}),
             };
-
-            requestingPeer = true;
-            const openJson = await runtimeFetchJsonWithDirectTransferTimeout(
+            const openJson = await requestPeer(
                 buildDirectExportEndpoint(requestUrl, 'open'),
                 {
                     method: 'POST',
@@ -712,7 +723,6 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
                     request: carrierRoute.request,
                 },
             );
-            requestingPeer = false;
             if (
                 !isDirectTransferOpenResponse(openJson)
                 || openJson.transferId !== prepare.transferId
@@ -734,8 +744,7 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
                     sizeBytes: prepare.sizeBytes,
                 }),
                 readChunk: async ({ index }) => {
-                    requestingPeer = true;
-                    const chunkJson = await runtimeFetchJsonWithDirectTransferTimeout(
+                    const chunkJson = await requestPeer(
                         buildDirectExportEndpoint(requestUrl, 'chunks', index),
                         {
                             method: 'GET',
@@ -751,7 +760,6 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
                             request: carrierRequest,
                         },
                     );
-                    requestingPeer = false;
                     const parsedChunk = TransferChunkEnvelopeSchema.safeParse(chunkJson);
                     if (
                         !parsedChunk.success
@@ -771,7 +779,6 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
                 finalize: async () => ({ success: true as const }),
                 openEncryptedChunk: chunkReader.openChunk,
                 writeBytes: async (bytes) => {
-                    requestingPeer = false;
                     if (writtenPlaintextBytes + bytes.byteLength > preparedSizeBytes) {
                         throw new Error('Downloaded size exceeded expected size');
                     }
@@ -805,7 +812,7 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
         } catch (error) {
             // A destination/verification failure is not a failed carrier, even
             // when a local adapter happens to use a connectivity-like message.
-            const transportFailure = requestingPeer && isRetryableDirectTransferEndpointError(error);
+            const transportFailure = error === failedPeerRequest && isRetryableDirectTransferEndpointError(error);
             const cause = carrierRoute.releaseCarrier && !params.signal?.aborted && transportFailure
                 ? createMachineCarrierTransportFailure(error) : error;
             failure = { error: cause instanceof Error ? cause.message : 'Direct export download unavailable',
@@ -815,7 +822,7 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
             if (params.signal?.aborted) {
                 return await returnCanceled();
             }
-            if (hasMoreCandidates && transportFailure) {
+            if (params.retryEndpointCandidates !== false && hasMoreCandidates && transportFailure) {
                 await resetBulkTransferDestinationAfterCandidateFailure(params.destination);
                 const resetFailure = await initializeDestination();
                 if (resetFailure) {

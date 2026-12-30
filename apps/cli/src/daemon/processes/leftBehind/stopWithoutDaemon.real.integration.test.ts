@@ -1,10 +1,12 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 import { createTestTempDirectory } from '../../../../../../scripts/testing/process/temporaryDirectories.mjs';
 
 import { projectPath } from '@/projectPath';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { readProcessCensus, type ProcessStartIdentity } from '@/processes/census/processCensus';
 import { formatProcessOwnerTag, PROCESS_OWNER_ENV_KEY, resolveProcessOwnerScopeKey } from '@/processes/ownerTag';
 import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
@@ -73,6 +75,36 @@ function runSourceCli(args: readonly string[], happierHomeDir: string) {
 }
 
 describe.skipIf(process.platform === 'win32')('daemon stop --kill-sessions without a running daemon', () => {
+    it('ends a retained Session runner and leaves a recycled marker PID alone', async () => {
+        home = createTestTempDirectory('happier-stop-retained-sessions-');
+        const markerDir = join(home.root, 'tmp', 'daemon-sessions.preview');
+        await mkdir(markerDir, { recursive: true });
+        const pids = new Map<string, number>();
+        const env = { ...process.env };
+        delete env[PROCESS_OWNER_ENV_KEY];
+        for (const [sessionId, stale] of [['surviving-runner', false], ['recycled-pid', true]] as const) {
+            const runner = spawnInlineNodeTestProcess('console.log(String(process.pid)); setInterval(() => {}, 1000)',
+                { env, stdio: ['ignore', 'pipe', 'ignore'] });
+            children.push(runner);
+            const pid = await readTestProcessPid(runner, { timeoutMs: 10_000 });
+            pids.set(sessionId, pid);
+            const snapshot = await readProcessCensus({ freshness: 'fresh', pids: [pid], fields: [] });
+            const birth = snapshot.status === 'ok' ? snapshot.rows.find(row => row.pid === pid)?.start.startTimeMs : undefined;
+            if (birth === undefined) throw new Error('Fixture runner birth unavailable');
+            const now = Date.now();
+            await writeFile(join(markerDir, `${legacyPidSessionTrackingKey(pid)}.json`), JSON.stringify({ pid, happySessionId: sessionId,
+                happyHomeDir: home.root, processStartTimeMs: birth + Number(stale), startedBy: 'daemon', createdAt: now, updatedAt: now }));
+        }
+
+        const result = await runSourceCli(['daemon', 'stop', '--kill-sessions', '--json'], home.root);
+
+        expect({ code: result.code, stderr: result.stderr }).toMatchObject({ code: 0 });
+        expect(JSON.parse(result.stdout)).toMatchObject({ ok: true, status: 'not_running',
+            endedSessionProcesses: [{ pid: pids.get('surviving-runner'), owner: { kind: 'session', sessionId: 'surviving-runner' } }] });
+        expect(await waitForProcessExit(pids.get('surviving-runner')!)).toBe(true);
+        expect(children[1]).toMatchObject({ exitCode: null, signalCode: null });
+    }, 60_000);
+
     it('ends the dead daemon\'s detached Session remainder through the left-behind owner and reports it as JSON', async () => {
         home = createTestTempDirectory('happier-stop-no-daemon-');
         const remainder = await leaveDaemonTaggedRemainder(home.root);

@@ -155,9 +155,9 @@ export function useSessionInlineDrag(params: UseSessionInlineDragParams): UseSes
             return {
                 move: pointer => {
                     const resolved = callbacksRef.current.resolveDropResult({ sessionKey, groupKey, pointer });
-                    writeSessionListDropOverlayGeometry(overlayShared, resolved.geometry);
                     callbacksRef.current.onDragUpdate?.({ sessionKey, groupKey, result: resolved.result });
                 },
+                release: carry.release,
                 cancel: () => { carry.cancel(); hideOverlay(overlayShared); },
             };
         },
@@ -180,7 +180,6 @@ export function useSessionInlineDrag(params: UseSessionInlineDragParams): UseSes
         };
         const fireDragUpdate = (absoluteX: number, absoluteY: number) => {
             const resolved = resolveDropForPointer(absoluteX, absoluteY);
-            writeSessionListDropOverlayGeometry(overlayShared, resolved.geometry);
             callbacksRef.current.onDragUpdate?.({ sessionKey, groupKey, result: resolved.result });
         };
         const fireDragComplete = (absoluteX: number | null, absoluteY: number | null) => {

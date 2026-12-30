@@ -12,7 +12,6 @@ const { inspect, execute, confirm } = vi.hoisted(() => ({
 vi.mock('@/daemon/controlClient', () => ({
   inspectDaemonRunningStateAndCleanupStaleState: inspect,
   requestDaemonSignedRootActionExecution: execute,
-  forceStopKnownDaemonPid: vi.fn(),
 }));
 vi.mock('@/terminal/prompts/promptConfirmYesNo', () => ({ promptConfirmYesNo: confirm }));
 vi.mock('@/terminal/prompts/promptInput', () => ({ isInteractiveTerminal: () => true }));

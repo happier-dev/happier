@@ -26,7 +26,7 @@ import { openPeerTcpTunnelRelayStream } from '@/sync/domains/machines/peer/media
 import { createVoiceInferenceSpeechStreamManager } from '../../../../../cli/src/daemon/voiceInference/streaming/voiceInferenceSpeechStreamManager';
 import { dispatchDaemonVoiceInferenceSttBinaryAppend } from '../../../../../cli/src/daemon/peer/mediation/tunnel/voiceBinaryAppend';
 import { createDaemonSpeechStreamSender } from './DaemonSpeechStreamSender';
-import { isUnansweredVoiceMachineCall } from '@/voice/runtime/machine/voiceMachineCall';
+import { createVoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
 import { createDaemonSpeechStreamCarrierAdapter } from './DaemonSpeechStreamCarrier';
 import { createDaemonSpeechStreamTunnelTransport } from './DaemonSpeechStreamTunnelTransport';
 import { createDaemonStreamingSttController } from './DaemonStreamingSttController';
@@ -242,7 +242,11 @@ describe('sender → Account-mode relay framing → daemon STT intake', () => {
         receive?.(PeerTcpTunnelRelayEnvelopeSchema.parse({ v: 1, scopeUserId: binding.accountId,
           sender: { kind: 'machine', machineId: binding.machineId }, recipient: { kind: 'user', socketId: 'tab' },
           frame: { v: 1, kind: 'abort', tunnelId: binding.tunnelId, reasonCode: 'relay_socket_disconnected' } }));
-        expect(isUnansweredVoiceMachineCall(await inFlight)).toBe(true);
+        const failure = await inFlight;
+        // The Home's own word that the computer left is the reason; nobody waits for presence to repeat it.
+        expect(failure).toMatchObject({ code: 'machine_offline' });
+        expect(createVoiceMachineError({ kind: 'provider_error', reason: 'machine_offline', cause: failure }))
+          .toMatchObject({ reason: 'machine_offline', recoveryAction: 'retry', recoverable: true });
         return;
       }
       if (slowPhase === 'disconnect') {
@@ -264,7 +268,6 @@ describe('sender → Account-mode relay framing → daemon STT intake', () => {
       }
       if (nativeFailure) {
         const failure = await sender.pushChunk(new Uint8Array(640)).then(() => null, (error: unknown) => error);
-        expect(isUnansweredVoiceMachineCall(failure)).toBe(false);
         expect(failure).toMatchObject({ code: 'cancelled', cause: {
           ok: false, errorCode: 'cancelled', diagnostic: { operation: 'appendPcm16', code: null },
           failureCause: { phase: 'voice.inference', errorClass: 'Error', errorCode: null, httpStatus: null },

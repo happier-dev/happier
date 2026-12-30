@@ -222,7 +222,9 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
             }
         });
         // The final fact's own trailing words (who wrote it, a copy control) wrap with that fact, inside the row.
-        if (props.lineEnd) items[items.length - 1]!.push(<React.Fragment key="lineEnd">{props.lineEnd}</React.Fragment>);
+        // With no fact to join, it wraps on its own rather than being cut off beside the leading words (a folder path).
+        if (props.lineEnd && line.segments.length === 0 && line.leadingSeparated === true) items.push([<React.Fragment key="lineEnd">{props.lineEnd}</React.Fragment>]);
+        else if (props.lineEnd) items[items.length - 1]!.push(<View key="lineEnd" style={styles.largeLineEnd}>{props.lineEnd}</View>);
         const firstVisibleItem = items.findIndex((_, index) => !pendingItems.has(index));
         return (
             <View style={[styles.line, styles.largeLine]}>
@@ -246,6 +248,7 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
                     </View>
                     {factsLine.probe}
                 </View>
+                {props.lineTrailing ? <View style={styles.lineTrailing}>{props.lineTrailing}</View> : null}
             </View>
         );
     }
@@ -253,7 +256,7 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
         <View testID={props.onLineLayout ? `${testID}.line` : undefined} onLayout={props.onLineLayout} style={styles.line}>
             {attentionFact === null ? null : <View style={styles.leadingSeparated}>{attentionFact}<Text style={subtitleStyle}>·</Text></View>}
             {line?.leading ? (
-                <View style={[styles.lineLeading, line.segments.length === 0 ? styles.leadingOnly : null, leadingSeparated ? styles.leadingWords : styles.leadingGlyph]}>
+                <View style={[styles.lineLeading, line.segments.length === 0 && !props.lineEnd ? styles.leadingOnly : null, leadingSeparated ? styles.leadingWords : styles.leadingGlyph]}>
                     {line.leading}
                 </View>
             ) : null}
@@ -323,6 +326,8 @@ export type PaneHeaderProps = PaneHeaderContent & Readonly<{
      * (storage-view lab scene 5 A, "‹ Details"). Without it Back is the glyph alone.
      */
     backLabel?: string;
+    /** Draws `backLabel` as the glyph's accessible name and tooltip only. */
+    backGlyphOnly?: boolean;
     /**
      * A phone screen's navigation band (calm-shell `cshead.H1p`): Back to the previous screen leads it,
      * and with `includeTopInset` the band also clears the status bar.
@@ -471,7 +476,7 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
                     onPress={props.navigation.onBack}
                 />
             ) : null}
-            {props.onBack && props.backLabel ? (
+            {props.onBack && props.backLabel && !props.backGlyphOnly ? (
                 // Where Back returns reads as its own word: a step apart from the sub-view's name after it.
                 <View style={styles.labelledBack}>
                     <DefaultBackButton
@@ -486,8 +491,8 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
                 <IconButton
                     testID={`${testID}.back`}
                     iconName="caret-left"
-                    accessibilityLabel={t('panes.mainColumn.backToTranscript')}
-                    tooltip={t('panes.mainColumn.backToTranscript')}
+                    accessibilityLabel={props.backLabel ?? t('panes.mainColumn.backToTranscript')}
+                    tooltip={props.backLabel ?? t('panes.mainColumn.backToTranscript')}
                     variant="plain"
                     interactiveTargetEdgesPx={{ trailing: theme.space.s2 / 2 }}
                     onPress={props.onBack}
@@ -725,6 +730,12 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'center',
         flexShrink: 1,
         minWidth: 0,
+    },
+    // As far from its fact as the band's own gap.
+    largeLineEnd: {
+        flexShrink: 1,
+        minWidth: 0,
+        marginLeft: theme.space.s4,
     },
     largeSeparator: {
         position: 'absolute',

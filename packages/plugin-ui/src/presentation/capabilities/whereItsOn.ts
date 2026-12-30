@@ -352,22 +352,32 @@ export function describeHappierOfflineMachines(
     : labels.where.offlineNoteMany(machineNames.length);
 }
 
+export type HappierWhereItsOnMachineAvailability = Readonly<{
+  machineId: string;
+  online: boolean | null;
+  /** A machine's delivery capability when it can vary across machines for the same Agent. */
+  acceptsAgent?: (agentId: string) => boolean;
+}>;
+
 /**
  * The live consequence of the rules (IR-80): only Agents that can take the item are named as available; Agents that
  * cannot are named once in `notes`. `online` comes from the caller's reachability owner.
  */
 export function describeHappierReach(
   projection: readonly HappierWhereItsOnProjectionRow[],
-  machines: readonly Readonly<{ machineId: string; online: boolean | null }>[],
+  machines: readonly HappierWhereItsOnMachineAvailability[],
   names: HappierWhereItsOnNames,
   agentTakes: (agentId: string) => 'full' | 'index' | 'none',
   kind: HappierWhereItsOnItemKind,
   labels: HappierWhereItsOnLabels,
-): HappierWhereItsOnConsequence {
-  const online = new Map<string, boolean | null>();
+): HappierWhereItsOnConsequence & Readonly<{
+  /** Inventory sources for the agents named in the availability sentence. */
+  availableMachineAgents: readonly Readonly<{ machineId: string; agentIds: readonly string[] }>[];
+}> {
+  const machinesById = new Map<string, HappierWhereItsOnMachineAvailability>();
   for (let i = 0; i < machines.length; i += 1) {
     const machine = machines[i]!;
-    online.set(machine.machineId, machine.online);
+    machinesById.set(machine.machineId, machine);
   }
   const takesByAgent = new Map<string, 'full' | 'index' | 'none'>();
   const resolveTakes = (agentId: string): 'full' | 'index' | 'none' => {
@@ -379,8 +389,10 @@ export function describeHappierReach(
     return cached;
   };
   const availableSet = new Set<string>();
+  const availableMachineAgents: { machineId: string; agentIds: string[] }[] = [];
   const onlineMachineNameSet = new Set<string>();
   const offlineMachineNameSet = new Set<string>();
+  const canTakeSet = new Set<string>();
   const cannotTakeSet = new Set<string>();
   const projectKeys = new Set<string>();
   let availableOutsideProjects = false;
@@ -388,7 +400,8 @@ export function describeHappierReach(
 
   for (let rowIndex = 0; rowIndex < projection.length; rowIndex += 1) {
     const row = projection[rowIndex]!;
-    const machineOnline = online.get(row.machineId);
+    const machine = machinesById.get(row.machineId);
+    const machineOnline = machine?.online;
     if (
       !hasUnknownRow &&
       (machineOnline == null ||
@@ -397,15 +410,19 @@ export function describeHappierReach(
       hasUnknownRow = true;
     }
     let hasTaking = false;
+    let onlineAgentIds: string[] | undefined;
     for (let agentIndex = 0; agentIndex < row.agents.length; agentIndex += 1) {
       const agent = row.agents[agentIndex]!;
       if (!agent.enabled) continue;
-      if (resolveTakes(agent.agentId) === 'none') {
+      const canTake = machine?.acceptsAgent?.(agent.agentId) ?? (resolveTakes(agent.agentId) !== 'none');
+      if (!canTake) {
         cannotTakeSet.add(agent.agentId);
       } else {
+        canTakeSet.add(agent.agentId);
         hasTaking = true;
         if (machineOnline === true) {
           availableSet.add(agent.agentId);
+          (onlineAgentIds ??= []).push(agent.agentId);
         }
       }
     }
@@ -414,7 +431,8 @@ export function describeHappierReach(
       offlineMachineNameSet.add(names.machineName(row.machineId));
       continue;
     }
-    if (machineOnline !== true) continue;
+    if (!onlineAgentIds) continue;
+    availableMachineAgents.push({ machineId: row.machineId, agentIds: onlineAgentIds });
     if (row.projectKey) projectKeys.add(row.projectKey);
     else availableOutsideProjects = true;
     onlineMachineNameSet.add(names.machineName(row.machineId));
@@ -428,7 +446,7 @@ export function describeHappierReach(
   );
   const notes: string[] = [];
   if (offlineNote) notes.push(offlineNote);
-  const cannotTakeIds = [...cannotTakeSet];
+  const cannotTakeIds = [...cannotTakeSet].filter((agentId) => !canTakeSet.has(agentId));
   const cannotTakeNames = labels.joinList(happierWhereItsOnAgentNames(cannotTakeIds, names));
   const foldCannotTake = cannotTakeIds.length >= 4;
   if (cannotTakeIds.length > 0) {
@@ -439,6 +457,7 @@ export function describeHappierReach(
   return {
     availabilityUnknown: available.length === 0 && hasUnknownRow,
     availableAgentIds: available,
+    availableMachineAgents,
     onlineMachineNames,
     onlyProjectNames: availableOutsideProjects
       ? []

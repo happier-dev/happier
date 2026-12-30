@@ -21,6 +21,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { AuthEntryProjectionV1Schema } from '@happier-dev/protocol/auth/entry';
 import { resolveServerProfileScopeIdForIdentifier, setActiveServerId, setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { publishHomeAccountChangeWake, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -302,6 +303,66 @@ afterEach(async () => {
 });
 afterAll(() => browserStorage.restore());
 
+it('signs in with a rotated key before accepting the invitation as the existing Account', async () => {
+    const identity = 'srv_rotated_key_team_join';
+    const origin = 'https://rotated-key-join.test';
+    const accountId = 'rotated-key-account';
+    const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
+    const serverId = await home.addHome({ name: 'Acme', serverUrl: origin,
+        serverIdentityId: identity, accountId: null, accountEncryptionMode: 'plain', teamsEnabled: true });
+    await setServerProfileIdentityForUrl(origin, identity);
+    await setActiveServerId(identity, { scope: 'device' });
+    answerSavedAccountInvitation(serverId, identity, accountId);
+    const features = createRootLayoutFeaturesResponse({ capabilities: {
+        serverIdentity: { serverIdentityId: identity }, server: { canonicalServerUrl: origin }, auth: { keyChallenge: { v2: true } },
+    } });
+    tryWriteServerEnabledBitInPlace(features, 'teams', true);
+    home.answer(serverId, '/v1/features', { body: features });
+    home.answer(serverId, '/v1/auth/challenge', { body: createKeyChallengeIssueFixture(origin, identity) });
+    home.answer(serverId, '/v1/auth/entry', { body: AuthEntryProjectionV1Schema.parse({
+        v: 1, state: 'admission_required', scope: { kind: 'invitation' },
+        home: { serverId: identity, displayName: 'Acme', storageMode: null },
+        team: { teamId: 'team-1', name: 'Acme Team', logo: null },
+        invitationEmailVerificationRequired: false,
+        actions: [{ kind: 'authenticate', methodId: 'key_challenge', action: 'login',
+            mode: 'keyed', origin: 'home', presentation: { displayName: 'Device key' } }],
+        autoRedirect: null,
+    }) });
+    home.answer(serverId, '/v1/auth', { select: () => {
+        const record = home.findByServerUrl(origin);
+        if (!record) throw new Error('The invitation Home must exist');
+        record.accountId = accountId;
+        record.token = credentials.token;
+        return { body: credentials };
+    } });
+    const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+    try {
+        const token = 'a'.repeat(43);
+        const screen = await renderScreen(<AuthProvider initialCredentials={null}>
+            <TeamJoinScreen token={token} homeTarget={identity} />
+        </AuthProvider>);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('team-auth-entry-action:key_challenge')).not.toBeNull());
+        await screen.pressByTestIdAsync('team-auth-entry-action:key_challenge');
+        await act(async () => {
+            screen.changeTextByTestId('restore-manual-secret-input', formatRecoveryKey(new Uint8Array(32).fill(7), new Uint8Array(32).fill(9)));
+        });
+        await screen.pressByTestIdAsync('restore-manual-submit');
+        await waitForHomeGovernance(() => expect(home.requestsFor('/v1/auth')).toEqual([
+            expect.objectContaining({ serverId, input: expect.objectContaining({ proofSuite: 'ml-dsa-65', requireExistingAccount: true }) }),
+        ]));
+        expect(home.requestsFor('/v1/auth')[0]?.input).not.toHaveProperty('admission');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('team-auth-entry-join'), screen.getTextContent()).not.toBeNull());
+        expect(home.requestsFor('/v1/team-invitations/accept')).toHaveLength(0);
+        await screen.pressByTestIdAsync('team-auth-entry-join');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('team-auth-entry-admission-complete-action')).not.toBeNull());
+        expect(home.requestsFor('/v1/team-invitations/accept')).toEqual([
+            expect.objectContaining({ serverId, token: credentials.token }),
+        ]);
+    } finally {
+        confirm.mockRestore();
+    }
+});
+
 it.each([
     { method: 'key_challenge', offHome: false },
     { method: 'email_password', offHome: false },
@@ -428,7 +489,11 @@ it.each([
     expect(home.requestsFor('/v1/auth/entry')).toHaveLength(1);
 });
 
-it.each(['key_challenge', 'email_password'] as const)('follows a paid-seat decision after provisioning a new Account (%s)', async method => {
+it.each([
+    ['key_challenge', 'while the first pending snapshot is in flight'],
+    ['key_challenge', 'after the pending view is visible'],
+    ['email_password', 'after the pending view is visible'],
+] as const)('follows a paid-seat decision after provisioning a new Account (%s, %s)', async (method, delivery) => {
     const identity = `srv_${method}_seat`;
     const origin = `https://${method.replaceAll('_', '-')}-seat.test`;
     const mode = method === 'key_challenge' ? 'keyed' : 'keyless';
@@ -446,18 +511,23 @@ it.each(['key_challenge', 'email_password'] as const)('follows a paid-seat decis
     const accountToken = createAccountTokenForTests('new-account', { currentAccount: true });
     let invitationSpent = false;
     let declined = false;
+    const publishDecline = () => {
+        declined = true;
+        publishHomeAccountChangeWake(identity, {
+            t: 'account-change', changeKinds: ['account'], entityIds: [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1],
+        }, 'socket');
+    };
     home.answer(serverId, '/v1/team-invitations/preview', { select: () => ({
         body: TeamInvitationPreviewResultV1Schema.parse(invitationSpent
             ? { outcome: 'unavailable', reason: 'used' }
             : { outcome: 'ok', preview: teamInvitationPreviewFixture({ home: { serverId: identity } }) }),
     }) });
-    home.answer(serverId, '/v1/auth/entry', { select: (_input, request) => ({
-        body: AuthEntryProjectionV1Schema.parse(invitationSpent
+    home.answer(serverId, '/v1/auth/entry', { select: (_input, request) => {
+        const authenticated = new Headers(request.init?.headers).get('authorization') === `Bearer ${accountToken}`;
+        const body = AuthEntryProjectionV1Schema.parse(invitationSpent
             ? {
                 v: 1, state: 'unavailable', scope: { kind: 'invitation' }, autoRedirect: null,
-                reason: new Headers(request.init?.headers).get('authorization') === `Bearer ${accountToken}`
-                    ? declined ? 'seat_declined' : 'seat_pending'
-                    : 'invitation_unavailable',
+                reason: authenticated ? declined ? 'seat_declined' : 'seat_pending' : 'invitation_unavailable',
             }
             : {
                 v: 1, state: 'admission_required', scope: { kind: 'invitation' },
@@ -467,8 +537,13 @@ it.each(['key_challenge', 'email_password'] as const)('follows a paid-seat decis
                 actions: [{ kind: 'authenticate', methodId: method, action: 'provision',
                     mode, origin: 'home', presentation: { displayName: method === 'key_challenge' ? 'Device key' : 'Email and password' } }],
                 autoRedirect: null,
-            }),
-    }) });
+            });
+        if (body.state === 'unavailable' && body.reason === 'seat_pending'
+            && delivery === 'while the first pending snapshot is in flight') {
+            publishDecline();
+        }
+        return { body };
+    } });
     home.answer(serverId, method === 'key_challenge' ? '/v1/auth' : '/v1/auth/email/provision', { select: () => {
         const record = home.findByServerUrl(origin);
         if (!record) throw new Error('The provisioning Home must exist');
@@ -491,17 +566,17 @@ it.each(['key_challenge', 'email_password'] as const)('follows a paid-seat decis
         });
         await screen.pressByTestIdAsync('email-password-create');
     }
-    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('teams.billing.requestedTitle')));
-    expect(screen.getTextContent()).toContain(t('teams.seats.joinPending'));
-    expect(screen.findByTestId('team-auth-entry-admission-complete-action')).toBeNull();
-    expect(screen.findByTestId('team-auth-entry-join')).toBeNull();
-    declined = true;
-    await act(async () => {
-        publishHomeAccountChangeWake(identity, {
-            t: 'account-change', changeKinds: ['account'], entityIds: [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1],
-        }, 'socket');
-    });
+    if (delivery === 'after the pending view is visible') {
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('teams.billing.requestedTitle')));
+        expect(screen.getTextContent()).toContain(t('teams.seats.joinPending'));
+        expect(screen.findByTestId('team-auth-entry-admission-complete-action')).toBeNull();
+        expect(screen.findByTestId('team-auth-entry-join')).toBeNull();
+        await act(async () => publishDecline());
+    }
     await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('teams.billing.declinedTitle')));
+    if (delivery === 'while the first pending snapshot is in flight') {
+        expect(home.requestsFor('/v1/auth/entry').filter((request) => request.token === accountToken)).toHaveLength(2);
+    }
     await screen.pressByTestIdAsync('team-auth-entry-unavailable-secondary-action');
     expect(navigation.replace).toHaveBeenCalledWith('/');
 });

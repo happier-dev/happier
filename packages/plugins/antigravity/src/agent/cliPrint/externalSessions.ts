@@ -1,5 +1,6 @@
 import { createExternalSessionNonTranscriptDiagnostic } from '@happier-dev/plugin-sdk/sessions/external';
 import { isPluginError } from '@happier-dev/plugin-sdk';
+import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { createHash } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 import type { JsonlSourceDiagnostic } from '@happier-dev/plugin-sdk/sessions/file-stores';
@@ -41,6 +42,7 @@ import {
 } from '@happier-dev/plugin-sdk/sessions/file-stores';
 
 import {
+  ANTIGRAVITY_CANDIDATE_RESOLVE_CONCURRENCY,
   AntigravityCandidateSourceChangedError,
   authorizeAntigravityConversationTranscriptFile,
   isSafeAntigravityConversationId,
@@ -89,16 +91,6 @@ type FullCandidateSearchCursorV2 = Readonly<{
   /** Directory-scan position the next bounded chunk resumes at. */
   directoryEntryOffset: number;
   contentProgress?: AntigravityContentSearchProgress;
-  /**
-   * Last candidate this search served. Matches ordering at or before it were
-   * already delivered by earlier chunks; a new one means the ordering moved
-   * under the cursor. Absent until a first chunk serves a match.
-   */
-  after?: Readonly<{
-    remoteSessionId: string;
-    updatedAtMs: number;
-    sourceRevision: string;
-  }>;
 }>;
 
 type AntigravityContentSearchProgress = Readonly<{
@@ -168,8 +160,8 @@ type AntigravityExternalReadAfterCursorV1 = Readonly<{
 type AntigravityExternalPageCursorV1 = Readonly<{
   v: 1;
   kind: 'antigravityExternalPage';
-  /** Native backward cursor for the window to replay; null replays the newest window. */
-  nativeCursor: string | null;
+  /** Native backward cursor for the window to replay. */
+  nativeCursor: string;
   /**
    * Native record and byte budgets this window was read with. `itemEnd` indexes
    * that window's projection, so replaying under a caller-chosen budget would
@@ -311,7 +303,7 @@ function decodeAntigravityExternalPageCursor(
     const record = value as Record<string, unknown>;
     if (record.v !== 1 || record.kind !== 'antigravityExternalPage') return null;
     const nativeCursor = record.nativeCursor;
-    if (nativeCursor !== null && (typeof nativeCursor !== 'string' || !nativeCursor.trim())) {
+    if (typeof nativeCursor !== 'string' || !nativeCursor.trim()) {
       return null;
     }
     const itemEnd = record.itemEnd;
@@ -356,26 +348,8 @@ function decodeFullCandidateSearchCursor(raw: string | undefined): FullCandidate
       || (record.directoryEntryOffset as number) < (record.searchTarget === 'content' ? 0 : 1)
       || (record.searchTarget !== undefined && record.searchTarget !== 'content')
     ) return null;
-    let after: FullCandidateSearchCursorV2['after'];
     const contentProgress = record.contentProgress === undefined ? undefined : parseContentSearchProgress(record.contentProgress);
     if (record.contentProgress !== undefined && (!contentProgress || record.searchTarget !== 'content')) return null;
-    if (record.after !== undefined) {
-      if (!record.after || typeof record.after !== 'object' || Array.isArray(record.after)) return null;
-      const anchor = record.after as Record<string, unknown>;
-      if (
-        typeof anchor.remoteSessionId !== 'string'
-        || anchor.remoteSessionId.trim().length === 0
-        || typeof anchor.updatedAtMs !== 'number'
-        || !Number.isFinite(anchor.updatedAtMs)
-        || typeof anchor.sourceRevision !== 'string'
-        || anchor.sourceRevision.trim().length === 0
-      ) return null;
-      after = {
-        remoteSessionId: anchor.remoteSessionId,
-        updatedAtMs: anchor.updatedAtMs,
-        sourceRevision: anchor.sourceRevision,
-      };
-    }
     return {
       v: 2,
       kind: 'antigravityFullCandidateSearch',
@@ -385,7 +359,6 @@ function decodeFullCandidateSearchCursor(raw: string | undefined): FullCandidate
       ...(record.searchTarget === 'content' ? { searchTarget: 'content' as const } : {}),
       directoryEntryOffset: record.directoryEntryOffset as number,
       ...(contentProgress ? { contentProgress } : {}),
-      ...(after ? { after } : {}),
     };
   } catch {
     return null;
@@ -578,48 +551,6 @@ function readContentSearchText(rawContent: unknown): string | null {
     : data?.type === 'message' && typeof data.message === 'string' ? data.message : null;
 }
 
-function fullCandidateSearchAnchorCandidate(
-  anchor: NonNullable<FullCandidateSearchCursorV2['after']>,
-): AgentExternalSessionCandidate {
-  return {
-    remoteSessionId: anchor.remoteSessionId,
-    updatedAtMs: anchor.updatedAtMs,
-    linkData: { sourceRevision: anchor.sourceRevision },
-  };
-}
-
-function encodeFullCandidateSearchCursor(params: Readonly<{
-  brainDir: string;
-  sourceGeneration: string;
-  searchTerm: string;
-  searchTarget?: 'content';
-  directoryEntryOffset: number;
-  contentProgress?: AntigravityContentSearchProgress;
-  after?: AgentExternalSessionCandidate;
-}>): string | null {
-  let after: FullCandidateSearchCursorV2['after'];
-  if (params.after) {
-    const sourceRevision = readLinkSourceRevision(params.after.linkData);
-    if (!sourceRevision) return null;
-    after = {
-      remoteSessionId: params.after.remoteSessionId,
-      updatedAtMs: params.after.updatedAtMs,
-      sourceRevision,
-    };
-  }
-  return encodeCandidateCursor({
-    v: 2,
-    kind: 'antigravityFullCandidateSearch',
-    brainDir: params.brainDir,
-    sourceGeneration: params.sourceGeneration,
-    searchTerm: params.searchTerm,
-    ...(params.searchTarget ? { searchTarget: params.searchTarget } : {}),
-    directoryEntryOffset: params.directoryEntryOffset,
-    ...(params.contentProgress ? { contentProgress: params.contentProgress } : {}),
-    ...(after ? { after } : {}),
-  });
-}
-
 /**
  * Search bypasses the host's complete candidate index. Each invocation reads
  * one bounded directory chunk and returns the matches it held: reaching the
@@ -638,9 +569,6 @@ async function listFullCandidateSearch(params: Readonly<{
 }>): Promise<AgentExternalSessionsResult<AgentExternalSessionsListCandidatesResult>> {
   const limit = Math.trunc(params.maxItems);
   const matchesMetadata = createExternalSessionCandidateMetadataMatcher(params.searchTerm);
-  const after = params.searchTarget !== 'content' && params.cursor?.after
-    ? fullCandidateSearchAnchorCandidate(params.cursor.after)
-    : null;
   const page = await pageAntigravityConversationCandidates({
     brainDir: params.brainDir,
     afterDirectoryEntryOffset: params.cursor?.directoryEntryOffset,
@@ -781,17 +709,6 @@ async function listFullCandidateSearch(params: Readonly<{
     } else if (!matchesMetadata(candidate.remoteSessionId, candidate.title)) {
       continue;
     }
-    // One bounded chunk per invocation: this chunk's scan position is past
-    // every match earlier chunks served, so a match ordering at or before the
-    // served anchor was never delivered — answering this chunk would drop it
-    // or repeat the prefix it moved into.
-    if (after && compareExternalSessionCandidatePrecedence(candidate, after) <= 0) {
-      return failed(
-        'source_invalid',
-        'Antigravity full-search candidate ordering changed under its cursor.',
-        true,
-      );
-    }
     retained.push(candidate);
   }
   retained.sort(compareExternalSessionCandidatePrecedence);
@@ -807,23 +724,16 @@ async function listFullCandidateSearch(params: Readonly<{
     if (!sourceGeneration) {
       return failed('agent_error', 'Antigravity candidate continuation cannot be represented.', false);
     }
-    // The anchor moves to the newest match this chunk served; a chunk without
-    // a match carries the previous anchor, or none until a first match serves.
-    // Content walks physical directory offsets. A newer transcript in a later
-    // directory chunk is still unsearched, regardless of its recency.
-    const servedAnchor = params.searchTarget === 'content' ? undefined : retained.at(-1) ?? after ?? undefined;
-    nextCursor = encodeFullCandidateSearchCursor({
+    nextCursor = encodeCandidateCursor({
+      v: 2,
+      kind: 'antigravityFullCandidateSearch',
       brainDir: params.brainDir,
       sourceGeneration,
       searchTerm: params.searchTerm,
       ...(params.searchTarget ? { searchTarget: params.searchTarget } : {}),
       directoryEntryOffset: nextOffset,
       ...(contentProgress ? { contentProgress } : {}),
-      ...(servedAnchor ? { after: servedAnchor } : {}),
     });
-    if (!nextCursor) {
-      return failed('agent_error', 'Antigravity candidate continuation cannot be represented.', false);
-    }
   }
 
   return boundedResult(params.invocation, ok({
@@ -844,25 +754,25 @@ async function resolveIdentity(params: Readonly<{
   linkData: AgentExternalSessionLinkData;
   transcriptPath: string;
 }>>> {
-  const candidate = await resolveAntigravityConversationCandidate({
+  const facts = await readAntigravityConversationFacts({
     brainDir: params.brainDir,
     conversationId: params.remoteSessionId,
   });
-  if (!candidate || (
+  if (!facts || (
     params.expectedSourceRevision
-    && candidate.sourceRevision !== params.expectedSourceRevision
+    && facts.sourceRevision !== params.expectedSourceRevision
   )) {
     return failed('candidate_not_found', 'Antigravity conversation was not found or was replaced.');
   }
   return ok({
     source: toResolvedSource({
       brainDir: params.brainDir,
-      conversationId: candidate.conversationId,
-      sourceRevision: candidate.sourceRevision,
+      conversationId: facts.conversationId,
+      sourceRevision: facts.sourceRevision,
     }),
-    remoteSessionId: candidate.conversationId,
-    linkData: { sourceRevision: candidate.sourceRevision },
-    transcriptPath: candidate.transcriptPath,
+    remoteSessionId: facts.conversationId,
+    linkData: { sourceRevision: facts.sourceRevision },
+    transcriptPath: facts.transcriptPath,
   });
 }
 
@@ -1067,13 +977,13 @@ export function createAntigravityExternalSessionsContribution(params: Readonly<{
       const validation = await validateSource({ source: request.source, env: readEnv() });
       if (!validation.ok) return boundedResult(request, validation);
       const { brainDir } = validation.value;
-      const candidates = await Promise.all(request.candidates.map(async candidate => {
+      const candidates = await mapWithConcurrency(request.candidates, ANTIGRAVITY_CANDIDATE_RESOLVE_CONCURRENCY, async candidate => {
         if (!candidate.logFacts) return candidate;
         const enriched = await resolveAntigravityConversationCandidate({
           brainDir, canonicalBrainDir: brainDir, conversationId: candidate.remoteSessionId,
         });
         return enriched?.title ? { ...candidate, title: enriched.title } : candidate;
-      }));
+      }, { signal: request.signal });
       return getAgentExternalSessionsInvocationFailure(request) ?? boundedResult(request, ok({ candidates }));
     },
     async resolveSource(request) {
@@ -1353,7 +1263,7 @@ export function createAntigravityExternalSessionsContribution(params: Readonly<{
         ? encodeAntigravityExternalPageCursor({
           v: 1,
           kind: 'antigravityExternalPage',
-          nativeCursor: pageCursor?.nativeCursor ?? null,
+          nativeCursor: outcome.windowCursor,
           nativeMaxItems,
           nativeMaxBytes,
           itemEnd: itemStart,

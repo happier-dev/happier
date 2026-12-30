@@ -59,20 +59,10 @@ export function buildProviderAccountUsageIdentityFromQualifiedAccount(input: Rea
     };
 }
 
-export function buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota(
-  input: Readonly<{
-    profile: Pick<QualifiedConnectedAccountProfileV4, 'ref' | 'providerIdentity' | 'displayName'>;
-    quota: QualifiedConnectedAccountQuotaObservation;
-    staleAfterMs: number;
-    usageIdentity?: PluginConnectedAccountDescriptorContributionV2['usageIdentity'];
-  }>,
-): ProviderAccountUsageSnapshotV1 {
-  const identity = buildProviderAccountUsageIdentityFromQualifiedAccount({
-    ref: input.profile.ref, providerIdentity: input.profile.providerIdentity,
-    usageIdentity: input.usageIdentity, providerOrganizationId: input.quota.providerOrganizationId,
-  });
-  const observedAtMs = Math.trunc(input.quota.observedAtMs);
-  const meters = input.quota.limits.map((limit) => {
+export function projectQualifiedConnectedAccountQuotaMeters(
+  limits: QualifiedConnectedAccountQuotaObservation['limits'],
+): ConnectedServiceQuotaMeterV1[] {
+  return limits.map((limit) => {
     const used =
       typeof limit.used === 'number' && Number.isFinite(limit.used)
         ? limit.used
@@ -131,6 +121,22 @@ export function buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota
     const isExhausted = readConnectedServiceQuotaMeterExhaustion({ ...meter, isExhausted: limit.isExhausted });
     return { ...meter, ...(isExhausted === undefined ? {} : { isExhausted }) };
   });
+}
+
+export function buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota(
+  input: Readonly<{
+    profile: Pick<QualifiedConnectedAccountProfileV4, 'ref' | 'providerIdentity' | 'displayName'>;
+    quota: QualifiedConnectedAccountQuotaObservation;
+    staleAfterMs: number;
+    usageIdentity?: PluginConnectedAccountDescriptorContributionV2['usageIdentity'];
+  }>,
+): ProviderAccountUsageSnapshotV1 {
+  const identity = buildProviderAccountUsageIdentityFromQualifiedAccount({
+    ref: input.profile.ref, providerIdentity: input.profile.providerIdentity,
+    usageIdentity: input.usageIdentity, providerOrganizationId: input.quota.providerOrganizationId,
+  });
+  const observedAtMs = Math.trunc(input.quota.observedAtMs);
+  const meters = projectQualifiedConnectedAccountQuotaMeters(input.quota.limits);
   return ProviderAccountUsageSnapshotV1Schema.parse({
     v: 1,
     ...identity,

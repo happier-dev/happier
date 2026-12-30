@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
 import type { AgentExecutionRunConversationEventV1, AgentExecutionRunRuntimeContextV1, AgentSessionModelsSnapshot, AgentSessionModelsSource, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentSessionModesSnapshot, AgentSessionModesSource } from '@happier-dev/plugin-sdk/agents/runtime';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import type { ManagedServiceSnapshot } from '@happier-dev/plugin-sdk/managed-services';
 
 import { createOpenCodeServerRuntimeAssembly } from './assembly.js';
@@ -694,6 +695,132 @@ describe('OpenCode server managed-service assembly', () => {
     } finally { await assembly.dispose(); }
   });
 
+  it.each([
+    { scope: 'session', model: null, reopened: false },
+    { scope: 'execution_run', model: null, reopened: false },
+    { scope: 'session', model: 'openai/luna', reopened: false },
+    { scope: 'execution_run', model: 'openai/luna', reopened: false },
+    { scope: 'session', model: null, reopened: 'stored' },
+    { scope: 'session', model: null, reopened: 'history' },
+  ] as const)('sends V2 effort and input through $scope (model=$model, reopened=$reopened)', async ({ scope, model, reopened }) => {
+    const historyOnly = reopened === 'history';
+    const storedModel = reopened === 'stored';
+    const seenModels: Array<string | null | undefined> = [];
+    const nativeModel = { id: 'luna', providerID: 'openai' };
+    const writes: Array<{ path: string; body: unknown }> = [];
+    const reads: string[] = [];
+    const publishSessionEvent = vi.fn(async () => ({ status: 'custodied' as const }));
+    let eventsStream: ReadableStreamDefaultController<Uint8Array> | undefined;
+    let prompted = false;
+    const ctx = createContextFixture({
+      managedServerBaseUrl: 'http://127.0.0.1:49217',
+      managedServerRequest: async input => {
+        const path = input.pathAndQuery.split('?')[0]!;
+        if (path === '/api/event') {
+          return { ok: true, status: 200, headers: { 'content-type': 'text/event-stream' },
+            body: new ReadableStream<Uint8Array>({ start(controller) {
+              eventsStream = controller;
+              const connected = { type: 'server.connected', location: { directory: '/repo' }, data: {} };
+              controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(connected)}\n\n`));
+              input.signal?.addEventListener('abort', () => controller.close(), { once: true });
+            } }) };
+        }
+        if (path.endsWith('/prompt')) prompted = true;
+        if (input.method === 'POST' && input.body) {
+          writes.push({ path, body: JSON.parse(new TextDecoder().decode(input.body)) });
+        } else {
+          reads.push(path);
+        }
+        const data = path === '/api/session' || path === '/api/session/oc-effort'
+          ? { id: 'oc-effort', ...(storedModel ? { model: nativeModel } : {}) }
+          : path.endsWith('/prompt') ? { id: 'oc-input' }
+          : path.endsWith('/message') && prompted ? [
+            { id: 'oc-input', type: 'user', text: 'Hello', time: { created: 10 } },
+            { id: 'oc-answer', type: 'assistant', finish: 'stop', content: [{ type: 'text', text: 'Reply.' }],
+              time: { created: 11, completed: 12 } },
+            { id: 'oc-idle', type: 'idle', outcome: 'succeeded', time: { created: 13 } },
+          ]
+          : path.endsWith('/message') && historyOnly ? [
+            { id: 'old-answer', type: 'assistant', model: nativeModel, finish: 'stop',
+              content: [{ type: 'text', text: 'Earlier reply.' }], time: { created: 1, completed: 2 } },
+          ]
+          : path === '/api/agent' ? [{ id: 'build', name: 'Build' }]
+          : path === '/api/plugin' ? [{ id: 'models-dev' }]
+          : path === '/api/provider' ? [{ id: 'openai' }]
+          : path === '/api/model' ? [{ ...nativeModel, name: 'Luna', variants: [{ id: 'high' }] }]
+          : [];
+        return { ok: true, status: 200, headers: { 'content-type': 'application/json' },
+          body: new Response(JSON.stringify({ data })).body };
+      },
+    });
+    const configuration = {
+      mode: { value: null, updatedAtMs: 0 }, model: { value: model, updatedAtMs: 1 },
+      permissionIntent: { value: null, updatedAtMs: 0 },
+      options: { opencodeCliGeneration: { value: 'v2', updatedAtMs: 1 }, reasoning_effort: { value: 'high', updatedAtMs: 1 } },
+    };
+    const sessionCtx = { ...ctx, sessions: { ...ctx.sessions, current: { ...ctx.sessions.current,
+      transcripts: { reconcileSourceIdentities: vi.fn(), publishSessionEvent },
+    } } };
+    const common = { ctx: sessionCtx, directory: '/repo', endpoint: { mode: 'managed-spawn' as const } };
+    const assembly = scope === 'session'
+      ? await createOpenCodeServerRuntimeAssembly({ ...common, happierSessionId: 'session-effort',
+        models: { bind: source => source.subscribe(snapshot => seenModels.push(snapshot.currentModelId)) },
+        request: { sessionId: 'session-effort', cwd: '/repo',
+          configuration: historyOnly
+            ? { ...configuration, options: { opencodeCliGeneration: configuration.options.opencodeCliGeneration } }
+            : configuration,
+          ...(reopened ? { kind: 'resume', providerSessionId: 'oc-effort' } : { kind: 'create' }) } })
+      : await createOpenCodeServerRuntimeAssembly({ ...common, executionRunId: 'run-effort',
+        request: { kind: 'create', runId: 'run-effort', cwd: '/repo', input: { text: 'Hello' },
+          profile: { pluginId: 'happier.agent.opencode', localId: 'opencode' }, configuration } });
+    const events: (AgentSessionRuntimeEvent | AgentExecutionRunConversationEventV1)[] = [];
+    const watch = assembly.runtime.watch((event: AgentSessionRuntimeEvent | AgentExecutionRunConversationEventV1) => events.push(event));
+    try {
+      if (historyOnly && 'updateConfiguration' in assembly.runtime && assembly.runtime.updateConfiguration) {
+        await vi.waitFor(() => expect(seenModels.at(-1)).toBe('openai/luna'));
+        await expect(assembly.runtime.updateConfiguration(configuration)).resolves.toMatchObject({ status: 'applied' });
+      }
+      await expect(assembly.runtime.send({ inputIds: ['effort-input'], input: { text: 'Hello' },
+        delivery: { kind: 'newTurn', turnId: 'effort-turn' },
+      })).resolves.toEqual({ status: 'admitted' });
+      expect(writes.filter(({ path }) => path.endsWith('/model') || path.endsWith('/prompt'))).toEqual([
+        ...(model || storedModel ? [{ path: '/api/session/oc-effort/model',
+          body: { model: { ...nativeModel, variant: 'high' } } }] : []),
+        { path: '/api/session/oc-effort/prompt', body: expect.objectContaining({ text: 'Hello' }) },
+      ]);
+      expect(reads).not.toContain('/api/model/default');
+      const notice = { type: 'runtime-config-outcome', runtime: 'opencode-server', status: 'unsupported',
+        reason: 'opencode_reasoning_model_not_selected',
+        message: 'OpenCode did not apply the requested reasoning effort because no model was selected.' };
+      expect(publishSessionEvent.mock.calls).toEqual(!model && !storedModel ? [[notice]] : []);
+      if (!eventsStream) throw new Error('OpenCode V2 event stream did not open');
+      const completed = { type: 'session.execution.succeeded', location: { directory: '/repo' },
+        data: { sessionID: 'oc-effort' } };
+      eventsStream.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(completed)}\n\n`));
+      await vi.waitFor(() => {
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId: 'effort-turn' }));
+      });
+      if (!model && !reopened && 'updateConfiguration' in assembly.runtime && assembly.runtime.updateConfiguration) {
+        const modeUpdate = { ...configuration, mode: { value: 'build', updatedAtMs: 2 } };
+        await expect(assembly.runtime.updateConfiguration(modeUpdate)).resolves.toMatchObject({ status: 'applied' });
+        expect(publishSessionEvent.mock.calls).toEqual([[notice]]);
+        await expect(assembly.runtime.updateConfiguration({ ...modeUpdate,
+          options: { ...configuration.options, reasoning_effort: { value: 'low', updatedAtMs: 3 } },
+        })).resolves.toMatchObject({ status: 'applied' });
+        expect(publishSessionEvent.mock.calls).toEqual([[notice], [notice]]);
+        expect(writes.filter(({ path }) => path.endsWith('/model'))).toEqual([]);
+      }
+      if (storedModel && 'updateConfiguration' in assembly.runtime && assembly.runtime.updateConfiguration) {
+        await expect(assembly.runtime.updateConfiguration({ ...configuration,
+          options: { ...configuration.options, reasoning_effort: { value: 'low', updatedAtMs: 2 } },
+        })).resolves.toMatchObject({ status: 'applied' });
+        expect(writes.at(-1)).toEqual({ path: '/api/session/oc-effort/model',
+          body: { model: { ...nativeModel, variant: 'low' } } });
+        expect(publishSessionEvent).not.toHaveBeenCalled();
+      }
+    } finally { watch.dispose(); await assembly.dispose(); }
+  });
+
   it.each(['session', 'execution_run'] as const)('selects a cold V2 native mode with a bound model through %s', async scope => {
     let locationActive = false;
     let selectedAgent: string | null = null;
@@ -1015,7 +1142,7 @@ describe('OpenCode server managed-service assembly', () => {
   it('keeps explicit V2 authoritative for readiness and the first session request when released opencode exposes both surfaces', async () => {
     // Released OpenCode at the pinned comparator mounts both health surfaces.
     // Re-probing that child would select V1 from `/global/health`, despite the
-    // explicit V2 launch contract that also selected `/api/health` readiness.
+    // explicit V2 launch contract with its own readiness probes.
     const requests: string[] = [];
     const ctx = createContextFixture({
       managedServerBaseUrl: 'http://127.0.0.1:49210',
@@ -1067,9 +1194,12 @@ describe('OpenCode server managed-service assembly', () => {
       expect(vi.mocked(ctx.managedServices.supervise).mock.calls[0]?.[0]?.mode).toMatchObject({
         launch: { executable: { kind: 'systemTool', id: 'opencode-cli-v2' } },
       });
-      expect(vi.mocked(ctx.managedServices.supervise).mock.calls[0]?.[0]?.healthCheck).toEqual({
+      expect(vi.mocked(ctx.managedServices.supervise).mock.calls[0]?.[0]?.healthCheck).toMatchObject({
         kind: 'http',
-        target: { kind: 'servicePath', path: '/api/info' },
+        alternatives: [
+          { target: { kind: 'servicePath', path: '/api/info' } },
+          { target: { kind: 'servicePath', path: '/api/health' } },
+        ],
         timeoutMs: 5_000,
       });
       expect(requests[0]).toBe('/api/session');
@@ -1286,6 +1416,25 @@ describe('OpenCode server managed-service assembly', () => {
     } finally {
       await assembly.dispose();
     }
+  });
+
+  it('opens the Session on a second server when the first ended before it was ready', async () => {
+    const onFirstDispose = vi.fn();
+    const ctx = createContextFixture({ managedServerBaseUrl: 'http://127.0.0.1:49195' });
+    vi.mocked(ctx.managedServices.supervise).mockResolvedValueOnce(managedServiceHandle({
+      baseUrl: 'http://127.0.0.1:49194', onDispose: onFirstDispose,
+      waitError: new PluginError({ code: 'plugin_managed_service_establishment_failed', message: 'Managed service establishment failed',
+        details: { establishmentFailure: { cause: 'process_exited', exitCode: 1 } } }),
+    }));
+
+    const assembly = await createOpenCodeServerRuntimeAssembly({
+      ctx, directory: '/repo', happierSessionId: 'happy-session-second-start', endpoint: { mode: 'managed-spawn' },
+      request: { kind: 'create', sessionId: 'happy-session-second-start', cwd: '/repo' },
+    });
+    await assembly.dispose();
+
+    expect(onFirstDispose).toHaveBeenCalledOnce();
+    expect(ctx.managedServices.supervise).toHaveBeenCalledTimes(2);
   });
 
   it('releases an acquired managed server when startup health does not settle', async () => {
@@ -1584,7 +1733,7 @@ describe('OpenCode server managed-service assembly', () => {
           materialization: { v: 1, kind: 'spawnEnv' },
         },
       },
-    })).rejects.toThrow('OpenCode Provider binding requires a managed server');
+    })).rejects.toThrow(/choose a managed OpenCode server/iu);
     expect(ctx.managedServices.supervise).not.toHaveBeenCalled();
   });
 

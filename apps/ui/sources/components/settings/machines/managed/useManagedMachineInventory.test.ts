@@ -9,10 +9,12 @@ import { WorkflowRunsNowSections } from '@/components/workflows/library/Workflow
 import { createAccountTokenForTests, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createDeferred, createMachineFixture, createRenderCommitCounter, flushHookEffects, renderHook, renderScreen, standardCleanup, useRenderCommitCounter } from '@/dev/testkit';
 import { publishMachineActivityForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
-import { useHomeMachineCollectionPresence, useMachineCollection } from '../collection/useMachineCollection';
+import { useShownMachineCollectionPresence, useMachineCollection } from '../collection/useMachineCollection';
+import { useMachinesSettingsGroups } from '../machinesSettingsViewModel';
 import { machineCollectionRowKey, type MachineCollectionRow } from '../collection/machineCollectionModel';
 import { upsertAndActivateServer, upsertServerProfileOnly } from '@/sync/domains/server/serverRuntime';
 import { setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
+import { updateEffectiveHomeViewState } from '@/sync/domains/server/selection/homeViewSelectionState';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { publishHomeAccountChange, publishHomeAccountChangeWake } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -96,7 +98,7 @@ describe('managed Machine inventory', () => {
                 return React.createElement('label', { name, index });
             });
             const Labels = () => React.createElement(ListPresentationProvider, { value: 'page', children: undefined },
-                React.createElement(WorkflowRunsNowSections, { serverId, now: {
+                React.createElement(WorkflowRunsNowSections, { serverId, accountLifetime: null, now: {
                     needsYou: [], machines: [{ machineId: machines[0]!.id, working: 1, parked: 0 }],
                     workingCount: 1, counted: { kind: 'all' },
                 } }),
@@ -122,6 +124,7 @@ describe('managed Machine inventory', () => {
                 if (surface === 'Providers cold placement') expect(reads[0]?.body).toMatchObject({ enrolledMachineId: machines[0]!.id });
                 if (provider) expect(provider.getCurrent().find(row => row.target.machineId === machines[0]!.id)?.online).toBe(false);
                 if (labels && fleet) {
+                    if (computer.presetContent.content.t !== 'plain') throw new Error('Expected a plain preset');
                     const content = ManagedMachinePresetContentV1Schema.parse(computer.presetContent.content.v);
                     if (!content.launch) throw new Error('Expected the recorded Plain launch');
                     for (const count of counts) count.reset();
@@ -416,29 +419,46 @@ describe('managed Machine inventory', () => {
             allocation: 'may-exist', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
         });
+        const lists: string[] = [];
         const homes = await serveAccountHomes({
-            homes: [{ key: 'a', serverUrl: 'https://chrome-counts.test', serverIdentityId: homeId, accountId }],
+            homes: [
+                { key: 'managed', serverUrl: 'https://chrome-counts.test', serverIdentityId: homeId, accountId },
+                { key: 'hidden', serverUrl: 'https://chrome-hidden.test', serverIdentityId: 'srv_chrome_hidden', accountId },
+                { key: 'active', serverUrl: 'https://chrome-active.test', serverIdentityId: 'srv_chrome_active', accountId },
+            ],
             route: request => {
                 if (request.path === '/v1/machines/managed/actions/get') return Response.json(current);
                 if (request.path !== '/v1/machines/managed/actions/list') return undefined;
+                lists.push(request.home);
+                if (request.home !== 'managed') return Response.json({ machines: [] });
                 const { archived: archive } = ManagedListInputV1Schema.parse(request.body);
                 return Response.json({ machines: archive === 'all' || Boolean(archive) === (current.archivedAt !== undefined) ? [current] : [] });
             },
         });
-        const serverId = homes.homes.a!.id;
+        const serverId = homes.homes.managed!.id;
+        const activeServerId = homes.homes.active!.id;
+        const serverIds = [serverId, activeServerId];
         try {
             await publishMachineInventoryForTest({ serverId, accountId }, [machine]);
+            await publishMachineInventoryForTest({ serverId: activeServerId, accountId }, [
+                createMachineFixture({ id: 'awake', active: true, activeAt: Date.now() }),
+            ]);
+            await updateEffectiveHomeViewState(() => ({ version: 1,
+                groups: [{ id: 'chrome-fleet', name: 'Fleet', serverIds, presentation: 'grouped' }],
+                activeTargetKind: 'group', activeTargetId: 'chrome-fleet' }), { scope: 'device' });
             const commits = createRenderCommitCounter();
             const counts = await renderHook(() => {
                 useRenderCommitCounter(commits);
-                return useHomeMachineCollectionPresence();
+                const { visibleMachineGroups } = useMachinesSettingsGroups(false);
+                return useShownMachineCollectionPresence(visibleMachineGroups);
             });
-            const detail = await renderHook(() => useManagedMachineInventory([serverId], undefined, undefined, true));
+            const detail = await renderHook(() => useManagedMachineInventory(serverIds, undefined, undefined, true));
             try {
                 await waitForHomeGovernance(() => {
                     expect(detail.getCurrent().entries[serverId]?.status).toBe('ready');
-                    expect(counts.getCurrent()).toEqual({ online: 0, offline: 1, unknown: 0 });
+                    expect(counts.getCurrent()).toEqual({ online: 1, offline: 1, unknown: 0 });
                 });
+                expect([...lists].sort()).toEqual(['active', 'managed']);
                 commits.reset();
                 for (const name of ['Alpha', 'Beta', 'Gamma']) {
                     current = ManagedMachineV1Schema.parse({ ...current, launch: { ...current.launch!, name } });
@@ -448,7 +468,7 @@ describe('managed Machine inventory', () => {
                 expect(commits.read().renders).toBe(0);
                 current = { ...current, allocation: 'confirmed-absent', desired: 'delete', archivedAt: 1 };
                 await act(async () => publishHomeAccountChange(serverId, [current.id]));
-                await waitForHomeGovernance(() => expect(counts.getCurrent()).toEqual({ online: 0, offline: 0, unknown: 0 }));
+                await waitForHomeGovernance(() => expect(counts.getCurrent()).toEqual({ online: 1, offline: 0, unknown: 0 }));
                 expect(commits.read().renders).toBe(1);
             } finally {
                 await detail.unmount();
@@ -696,6 +716,42 @@ describe('managed Machine inventory', () => {
             await homes.dispose();
         }
     });
+    it('shows an answered Home while another Home has yet to answer', async () => {
+        const held = createDeferred<Response>();
+        const homes = await serveAccountHomes({ homes: [
+            { key: 'ready', serverUrl: 'https://collection-ready.test', serverIdentityId: 'srv_collection_ready', accountId: 'ready-owner' },
+            { key: 'held', serverUrl: 'https://collection-held.test', serverIdentityId: 'srv_collection_held', accountId: 'held-owner' },
+        ], route: request => request.path === '/v1/machines/managed/actions/list'
+            ? request.home === 'held' ? held.promise : Response.json({ machines: [] })
+            : undefined });
+        const groups = [
+            { serverId: homes.homes.ready!.id, serverName: 'Ready Home', status: 'idle' as const,
+                machines: [createMachineFixture({ id: 'ready-machine' })] },
+            { serverId: homes.homes.held!.id, serverName: 'Held Home', status: 'loading' as const,
+                machines: [createMachineFixture({ id: 'held-machine' })] },
+        ];
+        const ids = groups.map(group => group.serverId);
+        const screen = await renderHook(() => {
+            const inventory = useManagedMachineInventory(ids, undefined, undefined, true);
+            return { inventory, collection: useMachineCollection({ groups, groupedByHome: true,
+                managedByServerId: inventory.machinesByServerId, managedFirstAnswerPendingServerIds: inventory.firstAnswerPendingServerIds }) };
+        });
+        try {
+            await waitForHomeGovernance(() => {
+                expect(screen.getCurrent().inventory.entries[ids[0]!]?.status).toBe('ready');
+                expect(homes.requests.some(request => request.home === 'held'
+                    && request.path === '/v1/machines/managed/actions/list')).toBe(true);
+            });
+            expect(screen.getCurrent().collection.firstAnswerPending).toBe(false);
+            expect(screen.getCurrent().collection.sections.flatMap(section => section.rows))
+                .toMatchObject([{ kind: 'machine', machineId: 'ready-machine' }]);
+        } finally {
+            held.resolve(Response.json({ machines: [] }));
+            await screen.unmount();
+            await homes.dispose();
+        }
+    });
+
     it('never publishes an unpartitioned collection frame on cold or warm route mounts', async () => {
         const homeId = 'srv_route_collection';
         const managed = ManagedMachineV1Schema.parse({ id: 'created', homeId, custodianAccountId: 'owner', enrolledMachineId: 'guest',
@@ -728,7 +784,7 @@ describe('managed Machine inventory', () => {
         function useRouteCollection() {
             const inventory = useManagedMachineInventory(ids, undefined, undefined, true);
             const collection = useMachineCollection({ groups, groupedByHome: false,
-                managedByServerId: inventory.machinesByServerId, managedFirstAnswerPending: inventory.firstAnswerPending });
+                managedByServerId: inventory.machinesByServerId, managedFirstAnswerPendingServerIds: inventory.firstAnswerPendingServerIds });
             frames.push(collection);
             return collection;
         }

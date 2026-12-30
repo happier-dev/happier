@@ -142,17 +142,18 @@ export function HappierStep(props: Readonly<{
   const hasAction = props.action !== undefined && props.action !== null;
   const markerView = marker === undefined ? null : <HappierStepMarkerView marker={marker} markerLabel={props.markerLabel}
     stateGlyph={props.stateGlyph} numberState={props.numberState} theme={theme} testID={markerId} />;
-  // An unordered story's section header (a task's Notes, Blocked by) is its words' own line, 4 over its body: the
+  // An unordered story's section header (a task's Notes, Blocked by) is a section title of its page, not a step of a
+  // count: the page's own heading (as the host's Workflow runs beside it). It is its words' own line, 4 over its body: the
   // shared section-heading rhythm (round 2; delta check 33). A control in it (Notes' edit) centres on that line and
   // reaches past it, so the header is never taller than its words.
   const trailingOverhang = marker === undefined
-    ? Math.max(0, (HAPPIER_PAGE_METRICS.smallControlHeightPx - resolveHappierTypeScale('label', Platform.OS).lineHeight) / 2) : 0;
+    ? Math.max(0, (HAPPIER_PAGE_METRICS.smallControlHeightPx - resolveHappierTypeScale('heading', Platform.OS).lineHeight) / 2) : 0;
   const titleLine = (
     <View testID={props.testID === undefined ? undefined : `${props.testID}:heading`}
       style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.small,
         ...(marker === undefined ? {} : { minHeight: MARKER_SIZE }) }}>
       <View style={{ flex: 1, minWidth: 0 }}>
-        {props.titleContent ?? <HappierHeading level={3} theme={theme}>{props.title}</HappierHeading>}
+        {props.titleContent ?? <HappierHeading level={marker === undefined ? 2 : 3} theme={theme}>{props.title}</HappierHeading>}
       </View>
       {props.trailing === undefined || props.trailing === null ? null : (
         <View style={{ flexShrink: 1, alignItems: 'flex-end', marginVertical: -trailingOverhang }}>{props.trailing}</View>

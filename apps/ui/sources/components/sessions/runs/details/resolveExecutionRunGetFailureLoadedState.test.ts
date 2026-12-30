@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import type { ExecutionRunDaemonFallback, ExecutionRunTranscriptFallback } from './resolveDaemonExecutionRunFallback';
 import { resolveExecutionRunGetFailureLoadedState } from './resolveExecutionRunGetFailureLoadedState';
 
 describe('resolveExecutionRunGetFailureLoadedState', () => {
@@ -18,17 +19,19 @@ describe('resolveExecutionRunGetFailureLoadedState', () => {
             startedAtMs: 1,
         },
         latestToolResult: { ok: true },
-    } as const satisfies NonNullable<Parameters<typeof resolveExecutionRunGetFailureLoadedState>[0]['transcriptFallback']>;
+    } as const satisfies ExecutionRunTranscriptFallback;
+    const readTranscriptFallback = () => transcriptFallback;
+    const loadDaemonFallback = async () => null;
 
-    it('keeps transcript fallback when execution.run.get is unavailable and daemon fallback is missing', () => {
-        expect(resolveExecutionRunGetFailureLoadedState({
+    it('keeps transcript fallback when execution.run.get is unavailable and daemon fallback is missing', async () => {
+        await expect(resolveExecutionRunGetFailureLoadedState({
             result: {
                 error: 'RPC method not available',
                 errorCode: 'RPC_METHOD_NOT_AVAILABLE',
             },
-            transcriptFallback,
-            daemonFallback: null,
-        })).toEqual({
+            readTranscriptFallback,
+            loadDaemonFallback,
+        })).resolves.toEqual({
             status: 'loaded',
             run: transcriptFallback.run,
             latestToolResult: transcriptFallback.latestToolResult,
@@ -36,39 +39,45 @@ describe('resolveExecutionRunGetFailureLoadedState', () => {
         });
     });
 
-    it('prefers daemon fallback when execution.run.get is unavailable and daemon state exists', () => {
+    it.each(['RPC_METHOD_NOT_AVAILABLE', 'execution_run_target_unavailable'])(
+        'retains the latest transcript output alongside daemon state when the Run host returns %s', async (errorCode) => {
         const daemonFallback = {
             run: {
                 ...transcriptFallback.run,
                 status: 'running' as const,
             },
             daemonProcessLine: 'PID 123',
-        } as const satisfies NonNullable<Parameters<typeof resolveExecutionRunGetFailureLoadedState>[0]['daemonFallback']>;
+        } as const satisfies ExecutionRunDaemonFallback;
+        const latestToolResult = { completed: true };
+        let currentTranscript: ExecutionRunTranscriptFallback = transcriptFallback;
 
-        expect(resolveExecutionRunGetFailureLoadedState({
+        await expect(resolveExecutionRunGetFailureLoadedState({
             result: {
-                error: 'RPC method not available',
-                errorCode: 'RPC_METHOD_NOT_AVAILABLE',
+                errorCode,
             },
-            transcriptFallback,
-            daemonFallback,
-        })).toEqual({
+            readTranscriptFallback: () => currentTranscript,
+            loadDaemonFallback: async () => {
+                currentTranscript = { ...transcriptFallback, latestToolResult };
+                return daemonFallback;
+            },
+        })).resolves.toEqual({
             status: 'loaded',
             run: daemonFallback.run,
-            latestToolResult: transcriptFallback.latestToolResult,
+            latestToolResult,
             source: 'daemon_fallback',
+            daemonProcessLine: daemonFallback.daemonProcessLine,
         });
     });
 
-    it('uses transcript fallback for not-found runs', () => {
-        expect(resolveExecutionRunGetFailureLoadedState({
+    it('uses transcript fallback for not-found runs', async () => {
+        await expect(resolveExecutionRunGetFailureLoadedState({
             result: {
                 error: 'Not found',
                 errorCode: 'execution_run_not_found',
             },
-            transcriptFallback,
-            daemonFallback: null,
-        })).toEqual({
+            readTranscriptFallback,
+            loadDaemonFallback,
+        })).resolves.toEqual({
             status: 'loaded',
             run: transcriptFallback.run,
             latestToolResult: transcriptFallback.latestToolResult,
@@ -76,14 +85,16 @@ describe('resolveExecutionRunGetFailureLoadedState', () => {
         });
     });
 
-    it('opens retained transcript evidence when the Run host is unavailable', () => {
-        expect(resolveExecutionRunGetFailureLoadedState({
+    it('opens retained transcript evidence when the Run host is unavailable', async () => {
+        await expect(resolveExecutionRunGetFailureLoadedState({
             result: { error: 'RPC target unavailable', errorCode: 'target_unavailable' },
-            transcriptFallback,
-        })).toMatchObject({ status: 'loaded', run: transcriptFallback.run, source: 'transcript_fallback' });
-        expect(resolveExecutionRunGetFailureLoadedState({
+            readTranscriptFallback,
+            loadDaemonFallback,
+        })).resolves.toMatchObject({ status: 'loaded', run: transcriptFallback.run, source: 'transcript_fallback' });
+        await expect(resolveExecutionRunGetFailureLoadedState({
             result: { error: 'Forbidden', errorCode: 'forbidden' },
-            transcriptFallback,
-        })).toBeNull();
+            readTranscriptFallback,
+            loadDaemonFallback,
+        })).resolves.toBeNull();
     });
 });

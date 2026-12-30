@@ -364,7 +364,7 @@ describe('W39-U2 session folders, row view models & list filter cost contracts',
             scm: {
                 pullRequestNumber: 42,
                 pullRequestState: 'open' as const,
-                pullRequestChecks: 'passing' as const,
+                pullRequestChecks: 'success' as const,
                 changedFiles: 3,
                 linesAdded: 10,
                 linesRemoved: 2,
@@ -382,7 +382,7 @@ describe('W39-U2 session folders, row view models & list filter cost contracts',
         })).not.toBe(vm0);
         expect(buildSessionListRowViewModel({
             ...singleBase,
-            scm: { ...singleBase.scm, pullRequestChecks: 'failing' as const },
+            scm: { ...singleBase.scm, pullRequestChecks: 'failure' as const },
         })).not.toBe(vm0);
     });
 
@@ -464,7 +464,6 @@ describe('W39-U2 session folders, row view models & list filter cost contracts',
         // removeUnavailableSessionListFilterSelections uses 0 JSON.stringify when no changes occur
         const spy2 = vi.spyOn(JSON, 'stringify');
         const unchanged = removeUnavailableSessionListFilterSelections(filters, {
-            deletedAudiences: [{ serverId: 'home-z', kind: 'team', teamId: 'missing' }],
             deletedTagIds: [{ serverId: 'home-z', tagId: 'missing' }],
         });
         expect(spy2.mock.calls.length).toBe(0);

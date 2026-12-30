@@ -6,7 +6,7 @@ import { logger } from '@/ui/logger';
 import { isAgentStructuredQuestionRequest, isDurableAgentStructuredQuestionRequest } from './requestKind';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { ResolvedMcpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
-import type { SessionQuestionContextV1, SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/permissions/v1';
+import type { SessionQuestionContextV1, SessionQuestionHandlerV1, SessionQuestionKindV1 } from '@happier-dev/protocol/sessions/permissions/v1';
 import type { StructuredQuestionAnswerDetailsV1, StructuredQuestionAnswersV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
 import type {
     AgentStateOutstandingRequest,
@@ -36,6 +36,7 @@ export type PermissionRequestCoordinatorRequest = Readonly<{
     nativeChoices?: NativePermissionChoicesV1 | null;
     nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
     questionV1?: SessionQuestionContextV1;
+    questionKind?: SessionQuestionKindV1;
     currentHandler?: SessionQuestionHandlerV1;
     requestId: string;
     toolName: string;
@@ -62,6 +63,7 @@ export type PermissionRequestCoordinatorContext = Readonly<{
     nativeChoices?: NativePermissionChoicesV1 | null;
     nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
     questionV1?: SessionQuestionContextV1;
+    questionKind?: SessionQuestionKindV1;
     currentHandler?: SessionQuestionHandlerV1;
     requestId: string;
     toolName: string;
@@ -95,7 +97,7 @@ export type PermissionRequestCoordinatorCompletedRequest = Readonly<{
     extraCompletedFields?: Readonly<Record<string, unknown>> | null;
     /** Evaluated by the incumbent AgentState writer immediately before terminal persistence. */
     isCurrent?: () => boolean;
-}> & Pick<AgentStateRequestCompletion, 'expectedQuestionOccurrence' | 'directResponse'>;
+}> & Pick<AgentStateRequestCompletion, 'expectedQuestionOccurrence' | 'directResponse' | 'secretAnsweredQuestionIds' | 'liveQuestionAnswer' | 'nativePlanAnswerFeedback'>;
 
 export type PermissionRequestCoordinatorCompletion<TResult> = Readonly<{
     result: TResult;
@@ -108,6 +110,7 @@ export type PermissionRequestCoordinatorStore = Readonly<{
         nativeChoices?: NativePermissionChoicesV1 | null;
         nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
         questionV1?: SessionQuestionContextV1;
+        questionKind?: SessionQuestionKindV1;
         currentHandler?: SessionQuestionHandlerV1;
         requestId: string;
         toolName: string;
@@ -128,7 +131,7 @@ export type PermissionRequestCoordinatorStore = Readonly<{
         owner?: PermissionRequestOwner | null;
     }>): void | Promise<void>;
     captureRequestApplication?(requestId: string, expected?: AgentStateOutstandingRequest): AgentStateRequestApplication | null;
-    withRunRequestApplication?(requestId: string, apply: () => Promise<boolean>): Promise<boolean>;
+    withRequestApplication?(requestId: string, application: AgentStateRequestApplication, apply: () => Promise<boolean>): Promise<boolean>;
     readAppliedCompletion?(params: AgentStateRequestCompletion): AppliedRequestCompletion | null;
     recoverAppliedCompletions?(): Promise<void>;
     completeRequest(params: Readonly<{
@@ -150,6 +153,7 @@ export type PermissionRequestCoordinatorStore = Readonly<{
             nativeChoices?: NativePermissionChoicesV1 | null;
             nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
             questionV1?: SessionQuestionContextV1;
+            questionKind?: SessionQuestionKindV1;
             currentHandler?: SessionQuestionHandlerV1;
             toolName: string;
             mcpTool?: ResolvedMcpToolIdentityV1;
@@ -186,6 +190,7 @@ export type PermissionRequestCoordinatorStore = Readonly<{
     hasOutstandingRequest(requestId: string): boolean;
     hasPermissionResponseClaim?(requestId: string): boolean;
     readOutstandingRequest(requestId: string): AgentStateOutstandingRequest | null;
+    readCompletedRequestCreatedAt?(requestId: string, turnId: string | undefined): number | undefined;
     readCompletedResponseTarget?(requestId: string): AgentStateResponseTargetDispatch | null;
     listOutstandingRequests(): readonly AgentStateOutstandingRequest[];
     acquirePermissionResponseClaim?(params: Readonly<{
@@ -202,6 +207,7 @@ export type PermissionRequestCoordinatorStore = Readonly<{
     }>): Promise<void> | void;
     readCompletedPermissionResponseClaim?(params: Readonly<{
         requestId: string;
+        requestCreatedAt?: number;
         claim: PermissionResponseClaim;
     }>): PermissionResponseClaimSettlement;
 }>;
@@ -236,6 +242,7 @@ type PendingPermissionRequest<TResult> = {
     nativeChoices?: NativePermissionChoicesV1 | null;
     nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
     questionV1?: SessionQuestionContextV1;
+    questionKind?: SessionQuestionKindV1;
     currentHandler?: SessionQuestionHandlerV1;
     requestId: string;
     toolName: string;
@@ -372,14 +379,19 @@ export class PermissionRequestCoordinator<TResult> {
         }
 
         const owner = normalizePermissionRequestOwner(request.owner);
+        const proposedCreatedAt = request.createdAt ?? Date.now();
+        const previousCreatedAt = this.store.readCompletedRequestCreatedAt?.(request.requestId, request.turnId);
+        // A provider can reuse its ID within the same turn and millisecond.
+        const createdAt = previousCreatedAt === undefined ? proposedCreatedAt : Math.max(proposedCreatedAt, previousCreatedAt + 1);
         entry = {
             requestId: request.requestId,
             toolName: request.toolName,
             ...(typeof request.nativeChoices !== 'undefined' ? { nativeChoices: request.nativeChoices } : {}),
             ...(request.nativeChoiceAvailability ? { nativeChoiceAvailability: request.nativeChoiceAvailability } : {}),
             toolInput: request.toolInput,
-            createdAt: request.createdAt ?? Date.now(),
+            createdAt,
             ...(request.questionV1 ? { questionV1: request.questionV1 } : {}),
+            ...(request.questionKind ? { questionKind: request.questionKind } : {}),
             ...(request.currentHandler ? { currentHandler: request.currentHandler } : {}),
             ...(request.mcpTool ? { mcpTool: request.mcpTool } : {}),
             ...(request.requesterAccountId ? { requesterAccountId: request.requesterAccountId } : {}),
@@ -415,6 +427,7 @@ export class PermissionRequestCoordinator<TResult> {
                 toolInput: entry.toolInput,
                 createdAt: entry.createdAt,
                 ...(entry.questionV1 ? { questionV1: entry.questionV1 } : {}),
+                ...(entry.questionKind ? { questionKind: entry.questionKind } : {}),
                 ...(entry.currentHandler ? { currentHandler: entry.currentHandler } : {}),
                 ...(entry.mcpTool ? { mcpTool: entry.mcpTool } : {}),
                 ...(entry.requesterAccountId ? { requesterAccountId: entry.requesterAccountId } : {}),
@@ -502,6 +515,7 @@ export class PermissionRequestCoordinator<TResult> {
                 toolInput: entry.toolInput,
                 createdAt: entry.createdAt,
                 ...(entry.questionV1 ? { questionV1: entry.questionV1 } : {}),
+                ...(entry.questionKind ? { questionKind: entry.questionKind } : {}),
                 ...(entry.currentHandler ? { currentHandler: entry.currentHandler } : {}),
                 ...(entry.mcpTool ? { mcpTool: entry.mcpTool } : {}),
                 ...(typeof entry.turnId === 'string' ? { turnId: entry.turnId } : {}),
@@ -532,6 +546,7 @@ export class PermissionRequestCoordinator<TResult> {
             toolInput: outstanding.toolInput,
             createdAt: outstanding.createdAt,
             ...(outstanding.questionV1 ? { questionV1: outstanding.questionV1 } : {}),
+            ...(outstanding.questionKind ? { questionKind: outstanding.questionKind } : {}),
             ...(outstanding.currentHandler ? { currentHandler: outstanding.currentHandler } : {}),
             ...(outstanding.mcpTool ? { mcpTool: outstanding.mcpTool } : {}),
             ...(typeof outstanding.turnId === 'string' ? { turnId: outstanding.turnId } : {}),
@@ -624,6 +639,7 @@ export class PermissionRequestCoordinator<TResult> {
 
     readCompletedResponseClaim(params: Readonly<{
         requestId: string;
+        requestCreatedAt?: number;
         claim: PermissionResponseClaim;
     }>): PermissionResponseClaimSettlement {
         return (this.store.readCompletedPermissionResponseClaim?.(params) ?? missingResponseClaimOwner());
@@ -749,6 +765,7 @@ export class PermissionRequestCoordinator<TResult> {
                     return await retained.acknowledgement;
                 }
                 if (entry.cancelReason || (completion.completedRequest.isCurrent && !completion.completedRequest.isCurrent())) return false;
+                if (completion.completedRequest.secretAnsweredQuestionIds && entry.waiters.size === 0) return false;
                 const application = writeCompletion && params.acknowledgeDecisionApplication
                     ? entry.withAdmittingSession(() => this.store.captureRequestApplication?.(entry.requestId,
                         completion.completedRequest.expectedQuestionOccurrence)) : null;
@@ -786,6 +803,7 @@ export class PermissionRequestCoordinator<TResult> {
                             toolInput: entry.toolInput,
                             createdAt: entry.createdAt,
                             ...(entry.questionV1 ? { questionV1: entry.questionV1 } : {}),
+                            ...(entry.questionKind ? { questionKind: entry.questionKind } : {}),
                             ...(entry.currentHandler ? { currentHandler: entry.currentHandler } : {}),
                             ...(typeof entry.turnId === 'string' ? { turnId: entry.turnId } : {}),
                             lifetime: entry.lifetime,
@@ -826,8 +844,8 @@ export class PermissionRequestCoordinator<TResult> {
                         // The stored grants are masked; the raw completion takes the same stored form.
                         && entry.withAdmittingSession(() => isSameAgentStateCompletedGrant(completed, expected));
                 };
-                return application && this.store.withRunRequestApplication
-                    ? await entry.withAdmittingSession(() => this.store.withRunRequestApplication!(entry.requestId, applyAndPersist))
+                return application && this.store.withRequestApplication
+                    ? await entry.withAdmittingSession(() => this.store.withRequestApplication!(entry.requestId, application, applyAndPersist))
                     : await applyAndPersist();
             });
             entry.completionPersistence = completionPersistence;
@@ -843,7 +861,7 @@ export class PermissionRequestCoordinator<TResult> {
             if (!didComplete || entry.cancelReason) return false;
 
             if (this.pendingRequests.get(entry.requestId) === entry) {
-                this.settleCompletedEntry(entry, completion.result);
+                this.settleCompletedEntry(entry, completion.result, completion.completedRequest.secretAnsweredQuestionIds === undefined);
             }
 
             return true;
@@ -872,8 +890,8 @@ export class PermissionRequestCoordinator<TResult> {
             });
             return persisted !== false;
         };
-        return application && this.store.withRunRequestApplication
-            ? await this.store.withRunRequestApplication(context.requestId, applyAndPersist)
+        return application && this.store.withRequestApplication
+            ? await this.store.withRequestApplication(context.requestId, application, applyAndPersist)
             : await applyAndPersist();
     }
 
@@ -886,7 +904,7 @@ export class PermissionRequestCoordinator<TResult> {
         if (!applied) return undefined;
         void applied.acknowledgement.then((saved) => {
             if (this.pendingRequests.get(entry.requestId) !== entry) return;
-            if (saved && !entry.cancelReason) this.settleCompletedEntry(entry, completion.result);
+            if (saved && !entry.cancelReason) this.settleCompletedEntry(entry, completion.result, completion.completedRequest.secretAnsweredQuestionIds === undefined);
             else this.retireAppliedEntry(entry);
         });
         return applied.acknowledgement;
@@ -901,12 +919,12 @@ export class PermissionRequestCoordinator<TResult> {
         entry.waiters.clear();
     }
 
-    private settleCompletedEntry(entry: PendingPermissionRequest<TResult>, result: TResult): void {
+    private settleCompletedEntry(entry: PendingPermissionRequest<TResult>, result: TResult, cacheIfUnclaimed = true): void {
         const waiters = [...entry.waiters.values()];
         const hasLiveWaiters = waiters.some((waiter) => !waiter.aborted);
         entry.waiters.clear();
         this.pendingRequests.delete(entry.requestId);
-        if (!hasLiveWaiters && !entry.owner) {
+        if (cacheIfUnclaimed && !hasLiveWaiters && !entry.owner) {
             this.cachedDecisions.set(entry.requestId, {
                 result: result,
                 toolName: entry.toolName,
@@ -971,6 +989,7 @@ export class PermissionRequestCoordinator<TResult> {
                             toolInput: entry.toolInput,
                             createdAt: entry.createdAt,
                             ...(entry.questionV1 ? { questionV1: entry.questionV1 } : {}),
+                            ...(entry.questionKind ? { questionKind: entry.questionKind } : {}),
                             ...(entry.currentHandler ? { currentHandler: entry.currentHandler } : {}),
                             ...(typeof entry.turnId === 'string' ? { turnId: entry.turnId } : {}),
                             lifetime: entry.lifetime,
@@ -1253,6 +1272,7 @@ export class PermissionRequestCoordinator<TResult> {
                 toolInput: entry.toolInput,
                 createdAt: entry.createdAt,
                 ...(entry.questionV1 ? { questionV1: entry.questionV1 } : {}),
+                ...(entry.questionKind ? { questionKind: entry.questionKind } : {}),
                 ...(entry.currentHandler ? { currentHandler: entry.currentHandler } : {}),
                 ...(typeof entry.turnId === 'string' ? { turnId: entry.turnId } : {}),
                 lifetime: entry.lifetime,
@@ -1394,6 +1414,7 @@ function createPendingRequestFromOutstanding<TResult>(
         toolInput: outstanding.toolInput,
         createdAt: outstanding.createdAt,
         ...(outstanding.questionV1 ? { questionV1: outstanding.questionV1 } : {}),
+        ...(outstanding.questionKind ? { questionKind: outstanding.questionKind } : {}),
         ...(outstanding.currentHandler ? { currentHandler: outstanding.currentHandler } : {}),
         lifetime: outstanding.lifetime ?? lifetime,
         ...(typeof outstanding.turnId === 'string' ? { turnId: outstanding.turnId } : {}),

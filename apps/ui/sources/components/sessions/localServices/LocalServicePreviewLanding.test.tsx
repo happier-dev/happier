@@ -15,34 +15,45 @@ vi.mock('@/text', async () => {
 });
 
 const routerMock = vi.hoisted(() => ({
+  pathname: '/',
+  params: {} as Record<string, string>,
   value: null as null | ReturnType<
     typeof import('@/dev/testkit/mocks/router').createExpoRouterMock
   >,
 }));
 vi.mock('expo-router', async () => {
   const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-  const mock = createExpoRouterMock();
+  const mock = createExpoRouterMock({
+    pathname: () => routerMock.pathname,
+    params: () => routerMock.params,
+  });
   routerMock.value = mock;
   return mock.module;
 });
 
+const openUrl = vi.hoisted(() => vi.fn<(url: string) => Promise<void>>());
+vi.mock('react-native', async () => {
+  const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
+  const native = await createReactNativeNativeMock({ platformOS: 'ios' });
+  return { ...native, Linking: { ...native.Linking, openURL: openUrl } };
+});
+
+const admissionUrl = 'https://preview.example.test/admission';
 // The Home's admission endpoint is the network boundary; the landing's own mapping of its refusal stays real.
 const fetchBoundary = vi.hoisted(() => ({ reasonCode: 'expired' as string, signInTeamId: undefined as string | undefined }));
 vi.mock('@/sync/http/client', () => ({
-  serverFetch: vi.fn(
-    async () =>
-      new Response(
-        JSON.stringify({
-          error:
-            fetchBoundary.reasonCode === 'public_preview_disabled'
-              ? 'public_preview_denied'
-              : 'public_preview_admission_denied',
-          reasonCode: fetchBoundary.reasonCode,
-          signInTeamId: fetchBoundary.signInTeamId,
-        }),
-        { status: 403, headers: { 'content-type': 'application/json' } },
-      ),
-  ),
+  serverFetch: vi.fn(async () => {
+    if (fetchBoundary.reasonCode === 'admitted') {
+      return Response.json({ protocolVersion: 1, admissionUrl, expiresAt: 1 });
+    }
+    return Response.json({
+      error: fetchBoundary.reasonCode === 'public_preview_disabled'
+        ? 'public_preview_denied'
+        : 'public_preview_admission_denied',
+      reasonCode: fetchBoundary.reasonCode,
+      signInTeamId: fetchBoundary.signInTeamId,
+    }, { status: 403 });
+  }),
 }));
 
 const credentials = {
@@ -69,6 +80,24 @@ async function renderLanding(reasonCode: string) {
 }
 
 describe('LocalServicePreviewLanding', () => {
+  it('settles after opening the native preview', async () => {
+    openUrl.mockResolvedValueOnce(undefined);
+    const screen = await renderLanding('admitted');
+    expect(openUrl).toHaveBeenLastCalledWith(admissionUrl);
+    routerMock.value?.spies.replace.mockClear();
+    await screen.pressByTestIdAsync('local-service-preview-landing-opened-open-happier');
+    expect(routerMock.value?.spies.replace).toHaveBeenCalledWith('/');
+  });
+
+  it('offers Retry when the native browser cannot open the admitted preview', async () => {
+    const refusal = Promise.reject(new Error('Browser unavailable'));
+    void refusal.catch(() => {});
+    openUrl.mockReturnValueOnce(refusal);
+    const screen = await renderLanding('admitted');
+    expect(openUrl).toHaveBeenLastCalledWith(admissionUrl);
+    expect(screen.getTextContent()).toContain('common.retry');
+  });
+
   it.each([
     ['expired', 'ended'],
     ['not_in_audience', 'no-access'],
@@ -119,6 +148,28 @@ describe('LocalServicePreviewLanding', () => {
       expect(screen.getTextContent()).toContain('teams.entry.signInToTeam');
       expect(screen.getTextContent()).not.toContain('localServices.publicPreview.landing.noAccess');
     } finally { fetchBoundary.signInTeamId = undefined; }
+  });
+
+  it('carries the native preview address through the Team sign-in action', async () => {
+    routerMock.pathname = '/preview-link/exp-1';
+    routerMock.params = { serverId: 'home-one', right: 'detail', exposureId: 'exp-1', ignored: 'unrelated' };
+    fetchBoundary.signInTeamId = 'design-team';
+    try {
+      const screen = await renderLanding('not_in_audience');
+      routerMock.value?.spies.push.mockClear();
+      await screen.pressByTestIdAsync('local-service-preview-landing-team-sign-in-action');
+      const signInRoute = new URL(String(routerMock.value?.spies.push.mock.calls.at(-1)?.[0]), 'https://app.test');
+      const { resolveTeamSignInDestination } = await import('@/components/teams/entry/teamSignInHome');
+      expect(resolveTeamSignInDestination({
+        serverId: 'home-one',
+        teamId: 'design-team',
+        returnTo: signInRoute.searchParams.get('returnTo'),
+      })).toBe('/preview-link/exp-1?serverId=home-one&right=detail');
+    } finally {
+      routerMock.pathname = '/';
+      routerMock.params = {};
+      fetchBoundary.signInTeamId = undefined;
+    }
   });
 
   it('retries an unreachable preview with the shared Retry', async () => {

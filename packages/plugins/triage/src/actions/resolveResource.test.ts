@@ -1,3 +1,6 @@
+import { resolveGithubResourceEntry } from '../../../scm-github/src/triage/resourceLinks.js';
+import { GITHUB_REPOSITORY_RESPONSE } from '../../../scm-github/src/triage/__fixtures__/githubResponses.js';
+import { createStubGithubTransport, createTestGithubApiClient, fixedClock } from '../../../scm-github/src/triage/testkit/githubTriage.test-support.js';
 import { expect, it, vi } from 'vitest';
 import { definePlugin, type PluginServices } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit, type PluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -21,9 +24,9 @@ const resource = { kind: 'pullRequest' as const, url: 'https://github.com/octo/r
 async function withSource(mode: 'plain' | 'e2ee', run: (input: Readonly<{
     plugin: PluginTestkit;
     requests: readonly ReturnType<typeof protocol.operations.resolveResource.declaration.input.schema.parse>[];
-    seed: (index: number, lifecycle?: 'active' | 'retired', admitted?: boolean) => void;
+    seed: (index: number, lifecycle?: 'active' | 'retired', admitted?: boolean, accountId?: string) => void;
     answer: (resolve: (input: ReturnType<typeof protocol.operations.resolveResource.declaration.input.schema.parse>, signal: AbortSignal) => Promise<TriageResolveResourceResultV1>) => void;
-}>) => Promise<void>) {
+}>) => Promise<void>, requiresMachine = false) {
     const { collections, control } = createTestkitCorpusCollections({ accountEncryptionMode: mode });
     const configured = fixture.configuredInstance;
     const source = configured.instance.source;
@@ -43,6 +46,7 @@ async function withSource(mode: 'plain' | 'e2ee', run: (input: Readonly<{
             inputSchema: protocol.operations.get.declaration.input.schema, resultSchema: protocol.operations.get.declaration.resultSchema,
             run: async () => { throw new Error('URL resolution must not get an invented identity'); } },
         resolve: { title: 'Resolve resource', surfaces: protocol.operations.resolveResource.declaration.surfaces,
+            ...(requiresMachine ? { execution: { target: 'daemon' as const } } : {}),
             inputSchema: protocol.operations.resolveResource.declaration.input.schema, resultSchema: protocol.operations.resolveResource.declaration.resultSchema,
             run: async (input, context) => {
                 expect(context.surface).toBe('plugin');
@@ -55,7 +59,10 @@ async function withSource(mode: 'plain' | 'e2ee', run: (input: Readonly<{
             get: protocol.operations.get.bind('get'), resolveResource: protocol.operations.resolveResource.bind('resolve') },
         surfaces: { detail: { renderer: 'detail' } },
     }) } } } });
-    const contributor = await createPluginTestkit({ manifest: definition.manifest, module: definition });
+    const contributor = await createPluginTestkit({
+        manifest: definition.manifest, module: definition,
+        ...(requiresMachine ? { resolveCurrentPluginMaterializationRef: () => null } : {}),
+    });
     let plugin!: PluginTestkit;
     // The SDK fixture owns real admitted handles and dispatch. Supply only the
     // descriptor semantics its host snapshot omits, plus Account persistence.
@@ -83,12 +90,15 @@ async function withSource(mode: 'plain' | 'e2ee', run: (input: Readonly<{
                     throw new Error(`Unexpected Collection ${definition.id}`);
                 } } } as unknown as PluginServices['storage'],
             } });
-        await run({ plugin, requests, answer: next => { resolve = next; }, seed: (index, lifecycle = CORPUS_SOURCE_INSTANCE_LIFECYCLE.active, admitted = true) => {
+        await run({ plugin, requests, answer: next => { resolve = next; }, seed: (index, lifecycle = 'active', admitted = true, accountId) => {
             const instance = { ...configured.instance, sourceInstanceId: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
                 source: admitted ? source : { pluginId: 'example.unadmitted', localId: 'source' } };
             control.sourceInstances.seed(toCorpusStoredValue({
                 instanceTag: String(index).padStart(43, 'a'), sourceQualifiedId: `${instance.source.pluginId}/${instance.source.localId}`,
-                lifecycle, configuredAtMs: index, configured: { ...configured, instance },
+                lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE[lifecycle], configuredAtMs: index, configured: { ...configured, instance,
+                    ...(accountId && 'account' in configured.binding ? { binding: { ...configured.binding,
+                        account: { ...configured.binding.account, accountId } } } : {}),
+                },
             }));
         } });
     } finally { await plugin?.dispose(); await contributor.dispose(); }
@@ -145,6 +155,63 @@ it.each(['plain', 'e2ee'] as const)('resolves a URL through agent admission in a
     });
 });
 
+it('prefers the enrolled instance only within the configured account and otherwise uses configured order', async () => {
+    await withSource('plain', async ({ plugin, seed, requests }) => {
+        seed(1);
+        seed(2, 'active', true, 'enrolled-account');
+        seed(3, 'retired', true, 'retired-account');
+        const { instance: { source }, binding } = fixture.configuredInstance;
+        if (!('account' in binding)) throw new Error('Expected a connected Account binding');
+        const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+        const resolve = (accountId: string) => plugin.invokeAction(TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1, {
+            v: 1, resource, configuredOrder: { source, preferredAccount: { ...binding.account, accountId } },
+        }, { surface: 'agent' });
+        expect(await resolve('enrolled-account')).toMatchObject({ kind: 'resolved', configured: { instance: { sourceInstanceId: id(2) } } });
+        expect(await resolve('retired-account')).toMatchObject({ kind: 'resolved', configured: { instance: { sourceInstanceId: id(1) } } });
+        expect(requests.map(request => request.instance.instance.sourceInstanceId)).toEqual([id(2), id(1)]);
+    });
+});
+
+it('resolves the first accessible conversation in Task link order and sends no GitHub request for a foreign URL', async () => {
+    const foreign = 'https://gitlab.example/octo-org/example-app/-/issues/7';
+    const inaccessible = 'https://github.com/octo-org/private/issues/7';
+    const selected = 'https://github.com/octo-org/example-app/pull/42';
+    const later = 'https://github.com/octo-org/other/issues/71';
+    const transport = createStubGithubTransport({ respond: request => request.url.endsWith('/repos/octo-org/example-app')
+        ? { status: 200, body: GITHUB_REPOSITORY_RESPONSE }
+        : { status: 404, body: { message: 'Not Found' } } });
+    const client = await createTestGithubApiClient(transport);
+    await withSource('plain', async ({ plugin, seed, answer, requests }) => {
+        seed(1);
+        answer(({ resource }) => resolveGithubResourceEntry(resource, { client, now: fixedClock(1000) }));
+        expect(await plugin.invokeAction(TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1, {
+            v: 1, kind: 'conversationAmongLinks',
+            links: [{ url: foreign, title: 'Foreign issue' }, { url: inaccessible }, { url: selected }, { url: later }],
+        }, { surface: 'agent' })).toMatchObject({
+            kind: 'resolved', entryRef: { kindId: 'pull-request', entryId: '42' }, locator: { webUrl: selected },
+        });
+        expect(requests.map(({ resource }) => resource)).toEqual([
+            { kind: 'issue', url: foreign }, { kind: 'pullRequest', url: foreign },
+            { kind: 'issue', url: inaccessible }, { kind: 'pullRequest', url: inaccessible },
+            { kind: 'issue', url: selected }, { kind: 'pullRequest', url: selected },
+        ]);
+        expect(transport.requests.map(request => new URL(request.url).pathname)).toEqual([
+            '/repos/octo-org/private', '/repos/octo-org/example-app',
+        ]);
+    });
+});
+
+it.each([[[]], [[{ url: 'https://example.test/issue/7' }]]])('reports the existing remedy when no Task link resolves (%j)', async (links) => {
+    await withSource('plain', async ({ plugin, seed, answer, requests }) => {
+        seed(1);
+        answer(async () => ({ kind: 'unavailable', failure: { class: 'unsupportedContract', code: 'other_forge' } }));
+        expect(await plugin.invokeAction(TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1, {
+            v: 1, kind: 'conversationAmongLinks', links,
+        }, { surface: 'agent' })).toMatchObject({ kind: 'unavailable', code: 'sourceUnavailable', remedy: expect.any(String) });
+        expect(requests).toHaveLength(2 * links.length);
+    });
+});
+
 it.each([0, 1, 4])('walks %s active configured connections once, skipping retired and unadmitted sources', async count => {
     await withSource('plain', async ({ plugin, seed, answer, requests }) => {
         for (let index = 1; index <= count; index++) seed(index);
@@ -172,6 +239,19 @@ it('returns the same disconnected-source code and remedy to both URL callers', a
         }, { surface: 'agent' })).rejects.toMatchObject({ code: unavailable.code, message: unavailable.remedy });
         expect(requests.map(request => request.resource)).toEqual([resource, resource]);
     });
+});
+
+it('preserves a missing Machine for both URL entry points', async () => {
+    await withSource('plain', async ({ plugin, seed, requests }) => {
+        seed(1);
+        const refusal = { code: 'plugin_action_machine_required' };
+        await expect(plugin.invokeAction(TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1, { v: 1, resource }, { surface: 'ui' }))
+            .rejects.toMatchObject(refusal);
+        await expect(plugin.invokeAction(TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1, {
+            v: 1, kind: 'pullRequestForSession', reference: resource.url, sessionId: 'session-a',
+        }, { surface: 'ui' })).rejects.toMatchObject(refusal);
+        expect(requests).toEqual([]);
+    }, true);
 });
 
 it('returns the exact provider refusal after an applicable connection declines the URL', async () => {

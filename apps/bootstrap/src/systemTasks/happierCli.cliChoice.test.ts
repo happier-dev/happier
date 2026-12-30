@@ -1,6 +1,6 @@
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { writeHappierCliChoice } from '@happier-dev/cli-common/firstPartyRuntime';
 import { SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks';
@@ -64,8 +64,8 @@ posixOnly('the one-CLI question (R12, 0.3)', () => {
           command,
           version: '0.3.0',
           origin: 'npm',
-          removalCommand: 'npm uninstall -g @happier-dev/cli',
-          updateCommand: 'npm install -g @happier-dev/cli@latest',
+          removalCommand: `npm uninstall -g --prefix ${dirname(dirname(command))} @happier-dev/cli`,
+          updateCommand: `npm install -g --prefix ${dirname(dirname(command))} @happier-dev/cli@latest`,
           belowSetupFloor: false,
           missing: false,
           keepBlockedBy: null,

@@ -2,6 +2,7 @@ import { listSettingsRouteNames } from '@/components/settings/navigation/setting
 import type { IconName } from '@/components/ui/icons/Icon';
 import type { TranslationKeyNoParams } from '@/text';
 import { createWorkspaceRouteMatcher } from './workspaceRouteMatch';
+import { machineLegacyInstallablesTab, machineLegacyRouteHref } from '@/components/machines/page/machinePageHref';
 import { isMachineSubPageId } from '@/components/machines/page/machineSubPages';
 import { resolvePluginAppPageRouteAlias } from '@/components/plugins/pages/pluginPageRouteAliases';
 import { PROJECT_PAGE_ROUTE_NAMES } from '@/components/workspaceCockpit/project/projectPages';
@@ -81,6 +82,7 @@ export const workspaceRouteFiles: Readonly<Record<string, string>> = {
     "friends/manage": "./(app)/friends/manage.tsx",
     "friends/search": "./(app)/friends/search.tsx",
     "inbox/approvals/[id]": "./(app)/inbox/approvals/[id].tsx",
+    "inbox/history": "./(app)/inbox/history.tsx",
     "inbox": "./(app)/inbox/index.tsx",
     "monitoring": "./(app)/monitoring/index.tsx",
     "": "./(app)/index.tsx",
@@ -104,6 +106,7 @@ export const workspaceRouteFiles: Readonly<Record<string, string>> = {
     "projects/setup": "./(app)/projects/setup.tsx",
     "projects/deployments": "./(app)/projects/deployments.tsx",
     "projects/deployments/check": "./(app)/projects/deployments/check.tsx",
+    "projects/results": "./(app)/projects/results.tsx",
     "projects/open": "./(app)/projects/open.tsx",
     "projects/new-app": "./(app)/projects/new-app.tsx",
     "session/[id]/automations/new": "./(app)/session/[id]/automations/new.tsx",
@@ -123,6 +126,7 @@ export const workspaceRouteFiles: Readonly<Record<string, string>> = {
     "session/[id]/log": "./(app)/session/[id]/log.tsx",
     "session/[id]/message/[messageId]": "./(app)/session/[id]/message/[messageId].tsx",
     "session/[id]/permissions": "./(app)/session/[id]/permissions.tsx",
+    "session/[id]/plan-change": "./(app)/session/[id]/plan-change.tsx",
     "session/[id]/resources": "./(app)/session/[id]/resources.tsx",
     "session/[id]/runs": "./(app)/session/[id]/runs.tsx",
     "session/[id]/runs/[runId]": "./(app)/session/[id]/runs/[runId].tsx",
@@ -174,10 +178,17 @@ export function workspaceMachinePageRouteKey(routeKey: string): string | null {
     return key === 'machines' || key === 'machines/[id]' || key === 'machines/[id]/[page]' ? key : null;
 }
 
+const matchLegacyMachineRoute = createWorkspaceRouteMatcher(['machine/[id]', 'machine/[id]/installables']);
+
 /** Expo search params include path params; only the remaining params belong in the URL query. */
 export function workspaceRouteHref(pathname: string, params: Readonly<Record<string, string | string[] | undefined>>): string {
     const pluginPage = resolvePluginAppPageRouteAlias(pathname, params);
     if (pluginPage !== null) return pluginPage;
+    const legacyMachine = pathname.startsWith('/machine/') ? matchLegacyMachineRoute(pathname) : null;
+    if (legacyMachine) {
+        const tab = legacyMachine.routeKey === 'machine/[id]/installables' ? machineLegacyInstallablesTab : undefined;
+        return machineLegacyRouteHref({ ...params, ...legacyMachine.params }, tab);
+    }
     const route = matchWorkspaceDestinationRoute(pathname);
     // A machine's pushed page has one canonical path. Query deep links enter
     // that same route; Storage/Guard's own `page` values remain query state.

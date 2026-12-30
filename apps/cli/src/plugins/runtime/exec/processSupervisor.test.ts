@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { once } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 
+import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
+
 import {
     readSupervisedPluginProcessIdForHost,
     spawnSupervisedPluginProcess,
@@ -18,8 +20,92 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { createDaemonizingProcessFixture } from '@/testkit/process/daemonizingProcess';
 import { isPidAlive, waitForProcessExit } from '@/testkit/process/spawn';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
+import { createSessionHolderSocketPath } from '@/subprocess/supervision/sessionHolder';
+
+const holderExecutable = resolveSessionHolderExecutablePath();
 
 describe('spawnSupervisedPluginProcess', () => {
+    it.skipIf(process.platform === 'win32')('delivers Ctrl-C to the live process represented by this handle', async () => {
+        const start = () => spawnSupervisedPluginProcess({
+            command: process.execPath, env: {}, sessionHolder: null,
+            args: ['-e', 'process.on("SIGINT", () => { process.stdin.pause(); }); process.stdin.resume(); process.stdout.write("ready");'],
+        });
+        const child = start();
+        const sibling = start();
+        try {
+            await Promise.all([once(child.child.stdout, 'data'), once(sibling.child.stdout, 'data')]);
+            expect(await child.handle.interrupt?.()).toBe(true);
+            expect((await child.handle.wait()).termination.observed).toEqual({ kind: 'exit', exitCode: 0 });
+            expect(sibling.child.exitCode).toBeNull();
+            expect(sibling.child.signalCode).toBeNull();
+            expect(await child.handle.interrupt?.()).toBe(false);
+        } finally {
+            await Promise.all([child.dispose(), sibling.dispose()]);
+        }
+    });
+
+    it.skipIf(process.platform === 'win32' || !holderExecutable)('sends Ctrl-C to a held Codex observer and its forwarding wrapper', async () => {
+        // Codex 0.180.0 has a one-shot Ctrl-C listener. The second delivery releases
+        // the fixture's response without sending a second vendor interrupt.
+        const codex = `
+            let interrupted = false;
+            process.stdin.resume();
+            process.on('SIGINT', () => {
+                if (interrupted) {
+                    process.stdout.write('answer\\n');
+                    process.stdin.pause();
+                    return;
+                }
+                interrupted = true;
+                process.stdout.write('turn/interrupt\\n');
+            });
+            process.stdout.write('ready\\n');
+        `;
+        const wrapper = `
+            const { spawn } = require('node:child_process');
+            const { createInterface } = require('node:readline');
+            const child = spawn(process.execPath, ['-e', ${JSON.stringify(codex)}], { stdio: ['pipe', 'pipe', 'inherit'] });
+            let wrapperInterrupted = false;
+            let childInterrupted = false;
+            const forward = () => {
+                if (wrapperInterrupted && childInterrupted) child.kill('SIGINT');
+            };
+            process.on('SIGINT', () => {
+                wrapperInterrupted = true;
+                forward();
+            });
+            createInterface({ input: child.stdout }).on('line', line => {
+                process.stdout.write(line + '\\n');
+                if (line === 'turn/interrupt') {
+                    childInterrupted = true;
+                    forward();
+                }
+            });
+            child.on('exit', code => { process.exitCode = code ?? 1; });
+        `;
+        const supervised = spawnSupervisedPluginProcess({
+            command: process.execPath,
+            args: ['-e', wrapper],
+            env: {},
+            sessionHolder: {
+                kind: 'spawn',
+                executablePath: holderExecutable!,
+                socketPath: createSessionHolderSocketPath(),
+                role: 'auxiliary',
+            },
+        });
+        try {
+            await once(supervised.child.stdout, 'data');
+            expect(await supervised.handle.interrupt?.()).toBe(true);
+            const result = await supervised.handle.wait();
+            expect(result.termination.observed).toEqual({ kind: 'exit', exitCode: 0 });
+            expect(Buffer.from(result.stdout).toString().trim().split('\n')).toEqual(['ready', 'turn/interrupt', 'answer']);
+            expect(await supervised.handle.interrupt?.()).toBe(false);
+        } finally {
+            await supervised.dispose();
+        }
+    });
+
     it.each([
         { endpoint: 'merged output', values: ['ab'], firstStderr: 'x', lastStderr: 'b', safeBytes: 'x' },
         { endpoint: 'each pipe', values: ['ab', 'cd', 'be'], firstStderr: 'cb', lastStderr: 'd', safeBytes: 'cd' },
@@ -557,13 +643,18 @@ describe('spawnSupervisedPluginProcess', () => {
         });
     });
 
-    it('preserves binary output, sequence order, and explicit truncation', async () => {
+    it.each([1, 4])('preserves identical binary output and truncation with up to %i bytes per chunk', async chunkSize => {
         const chunks: Array<{ sequence: number; stream: string; data: number[] }> = [];
         const supervised = spawnSupervisedPluginProcess({
             command: process.execPath,
             args: ['-e', [
-                'process.stdout.write(Buffer.from([0, 255, 1, 2]));',
-                'process.stderr.write(Buffer.from([3, 0, 254]));',
+                'const out=Buffer.from([0,255,1,2]), err=Buffer.from([3,0,254,4]);',
+                'let offset=0;',
+                'process.stdin.on("data", ([size])=>{',
+                'process.stdout.write(out.subarray(offset,offset+size));',
+                'process.stderr.write(err.subarray(offset,offset+size));',
+                'offset+=size;',
+                '});',
             ].join('')],
             env: {},
             maxStdoutBytes: 3,
@@ -573,20 +664,30 @@ describe('spawnSupervisedPluginProcess', () => {
             chunks.push({ sequence: chunk.sequence, stream: chunk.stream, data: [...chunk.data] });
         });
 
-        const result = await supervised.handle.wait();
+        try {
+            for (let offset = 0; offset < 4; offset += chunkSize) {
+                // Both pipes deliver each write before the next, so small writes cannot coalesce.
+                const arrived = Promise.all([once(supervised.child.stdout, 'data'), once(supervised.child.stderr, 'data')]);
+                await supervised.handle.write(Uint8Array.of(chunkSize));
+                await arrived;
+            }
+            await supervised.handle.closeStdin();
+            const result = await supervised.handle.wait();
 
-        expect(result.termination).toEqual({
-            observed: { kind: 'exit', exitCode: 0 },
-            requestedBy: { kind: 'none' },
-        });
-        expect([...result.stdout]).toEqual([0, 255, 1]);
-        expect([...result.stderr]).toEqual([3, 0]);
-        expect(result.stdoutTruncated).toBe(true);
-        expect(result.stderrTruncated).toBe(true);
-        expect(chunks.map((chunk) => chunk.sequence)).toEqual(
-            chunks.map((_, index) => index + 1),
-        );
-        expect(chunks.flatMap((chunk) => chunk.data)).toEqual([0, 255, 1, 2, 3, 0, 254]);
+            expect(result.termination).toEqual({
+                observed: { kind: 'exit', exitCode: 0 },
+                requestedBy: { kind: 'none' },
+            });
+            expect([...result.stdout]).toEqual([0, 255, 1]);
+            expect([...result.stderr]).toEqual([3, 0]);
+            expect(result.stdoutTruncated).toBe(true);
+            expect(result.stderrTruncated).toBe(true);
+            expect(chunks.map(chunk => chunk.sequence)).toEqual(chunks.map((_, index) => index + 1));
+            expect(chunks.filter(chunk => chunk.stream === 'stdout').flatMap(chunk => chunk.data)).toEqual([0, 255, 1, 2]);
+            expect(chunks.filter(chunk => chunk.stream === 'stderr').flatMap(chunk => chunk.data)).toEqual([3, 0, 254, 4]);
+        } finally {
+            await supervised.dispose();
+        }
     });
 
     it('does not relabel an observed exit when disposal happens before close reconciliation', async () => {
@@ -662,6 +763,59 @@ describe('spawnSupervisedPluginProcess', () => {
             termination: {
                 requestedBy: { kind: 'abort' },
             },
+        });
+    });
+
+    it.skipIf(process.platform === 'win32' || !holderExecutable)('stops a locally held process before its PID is published', async () => {
+        const supervised = spawnSupervisedPluginProcess({
+            command: process.execPath,
+            args: ['-e', 'setInterval(() => {}, 1000)'],
+            env: {},
+            sessionHolder: {
+                kind: 'spawn',
+                executablePath: holderExecutable!,
+                socketPath: createSessionHolderSocketPath(),
+                role: 'auxiliary',
+            },
+        });
+        expect(supervised.child.pid).toBeUndefined();
+        const started = once(supervised.child, 'spawn');
+        const disposal = supervised.dispose('caller');
+        void disposal.catch(() => undefined);
+        try {
+            await started;
+            await vi.waitFor(() => expect(supervised.child.signalCode).toBe('SIGTERM'));
+            await disposal;
+            await expect(supervised.handle.waitForExit()).resolves.toMatchObject({
+                observed: { kind: 'signal', signal: 'SIGTERM' },
+                requestedBy: { kind: 'dispose', reason: 'caller' },
+            });
+            await expect(supervised.waitForSettlement()).resolves.toEqual({ status: 'ended' });
+        } finally {
+            supervised.child.kill('SIGKILL');
+            await disposal.catch(() => undefined);
+        }
+    });
+
+    it.skipIf(process.platform === 'win32' || !holderExecutable)('settles an early Stop when the holder reports a spawn failure', async () => {
+        await withTempDir('held-spawn-failure-', async directory => {
+            const supervised = spawnSupervisedPluginProcess({
+                command: join(directory, 'missing-executable'),
+                args: [],
+                env: {},
+                sessionHolder: {
+                    kind: 'spawn',
+                    executablePath: holderExecutable!,
+                    socketPath: createSessionHolderSocketPath(),
+                    role: 'auxiliary',
+                },
+            });
+            await supervised.dispose('caller');
+            await expect(supervised.handle.waitForExit()).resolves.toMatchObject({
+                observed: { kind: 'failed', diagnostic: { code: 'PLUGIN_EXEC_PROCESS_FAILED' } },
+                requestedBy: { kind: 'dispose', reason: 'caller' },
+            });
+            await expect(supervised.waitForSettlement()).resolves.toEqual({ status: 'ended' });
         });
     });
 

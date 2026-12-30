@@ -6,6 +6,7 @@ import type { TestGestureChain } from '@/dev/testkit/mocks/gestureHandler';
 import { ImageMarksDocumentV1Schema, type ImageMarkV1 } from '@happier-dev/protocol';
 import { createImageAnnotator } from './annotatorStore';
 import { annotationAnnouncementText } from './annotationAnnouncement';
+import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
 
 type KeyboardBoundary = Awaited<ReturnType<typeof import('@/dev/testkit/mocks/keyboardController')['createKeyboardControllerModuleMock']>>;
 const native = vi.hoisted(() => ({
@@ -183,6 +184,38 @@ describe('native annotator gesture completion', () => {
     expect(annotator.store.getState().document).toEqual(before);
   });
 
+  it('moves just the tip when both selected arrow endpoints are within touch reach', async () => {
+    const short = { ...arrow, from: { x: 25, y: 30 }, to: { x: 45, y: 30 } };
+    const annotator = editor([short]);
+    annotator.setTool('select');
+    annotator.select(short.id);
+    const screen = await mount(annotator);
+    const gesture = pan(screen);
+    await act(async () => {
+      gesture.__handlers.onBegin!(event(45, 30));
+      gesture.__handlers.onUpdate!(event(55, 55));
+      gesture.__handlers.onEnd!(event(55, 55), true);
+    });
+    expect(annotator.store.getState().document.marks).toEqual([{ ...short, to: { x: 55, y: 55 } }]);
+  });
+
+  it('drags the visible arrow over a later blur', async () => {
+    const annotator = editor([arrow, blur]);
+    annotator.setTool('select');
+    const screen = await mount(annotator);
+    const gesture = pan(screen);
+    await act(async () => {
+      gesture.__handlers.onBegin!(event(50, 50));
+      gesture.__handlers.onUpdate!(event(65, 65));
+      gesture.__handlers.onEnd!(event(65, 65), true);
+      gesture.__handlers.onFinalize!(event(65, 65), true);
+    });
+    expect(annotator.store.getState().document.marks).toEqual([
+      { ...arrow, from: { x: 20, y: 20 }, to: { x: 105, y: 105 } },
+      blur,
+    ]);
+  });
+
   it.each(['select', 'rectangle', 'crop', 'freehand'] as const)('does not commit an ACTIVE → CANCELLED %s pan', async tool => {
     let commits = 0;
     const annotator = editor(tool === 'select' ? [rect] : [], () => { commits++; });
@@ -285,6 +318,13 @@ describe('native annotation paint and work shape', () => {
     ]);
   });
 
+  it('draws the burned blur at the clipped destination when the mark crosses an image edge', async () => {
+    const cropped = { ...blur, rect: { x: -10, y: 80, width: 40, height: 35 } };
+    const screen = await mount(editor([cropped]));
+    const drawn = displayedDraws(screen).find(draw => draw.kind === 'image' && draw.tag === 'burned');
+    expect(drawn?.destination).toEqual({ x: 0, y: 80, width: 30, height: 20 });
+  });
+
   it('keeps every blur below vectors, including the raster while moving a blur', async () => {
     const annotator = editor([arrow, blur]);
     annotator.setTool('select');
@@ -303,6 +343,21 @@ describe('native annotation paint and work shape', () => {
     assertLayers();
     await act(async () => { pan(screen).__handlers.onEnd!(event(80, 80), false); pan(screen).__handlers.onFinalize!(event(80, 80), false); });
     assertLayers();
+  });
+
+  it('leaves a released drawing whole in the picture, with nothing replayed', async () => {
+    setReducedMotionPreferenceOverride(false);
+    try {
+      const annotator = editor([rect]);
+      annotator.setTool('select');
+      const screen = await mount(annotator);
+      await act(async () => { annotator.apply([{ kind: 'mark.add', mark: arrow }], null); });
+      expect(screen.findAllByType('SkiaPath').filter(node => node.props.end !== undefined)).toHaveLength(0);
+      // The shaft, the head and the rectangle that was there.
+      expect(displayedDraws(screen).filter(draw => draw.kind === 'path')).toHaveLength(3);
+    } finally {
+      setReducedMotionPreferenceOverride(null);
+    }
   });
 
   it('at 200 real marks, adds one vector without rerasterizing unchanged blurs or redrawing unchanged vectors', async () => {

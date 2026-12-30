@@ -26,7 +26,7 @@ export type StarterCreateOutcome =
   | Readonly<{ kind: 'needsScmAccount' }>
   /** The repository name is taken; only another name creates one. */
   | Readonly<{ kind: 'needsAnotherName' }>
-  | Readonly<{ kind: 'outcomeUnknown'; repositoryUrl: string | null; resume?: ProjectStarterCreateResumeV1 }>
+  | Readonly<{ kind: 'outcomeUnknown'; repositoryUrl: string | null; directory?: string; resume?: ProjectStarterCreateResumeV1 }>
   | Readonly<{
       kind: 'failed';
       phase: string | null;
@@ -152,13 +152,16 @@ export function readStarterCreateOutcome(
     const outcome = ScmOperationOutcomeSchema.safeParse(value.outcome);
     const outcomeUnknown = (outcome.success && outcome.data.kind === 'outcome_unknown')
       || isActionOutcomeUnknownErrorCodeV1(code) || code === SCM_OPERATION_ERROR_CODES.COMMAND_OUTCOME_UNKNOWN;
-    // Keep an uncertain publication visible and carry the confirmed checkout into a retry.
-    if (outcomeUnknown && (!resume || resume.publishPending || value.phase === 'publish'))
+    // Keep uncertain effects visible and carry a confirmed checkout into a retry.
+    if (outcomeUnknown && (!resume || resume.publishPending || value.phase === 'publish')) {
+      const directory = text(value.directory);
       return {
         kind: 'outcomeUnknown',
         repositoryUrl: text(value.repositoryUrl) ?? resume?.repositoryUrl ?? null,
+        ...(directory ? { directory } : {}),
         ...(resume ? { resume } : {}),
       };
+    }
     return {
       kind: 'failed',
       phase: text(value.phase),

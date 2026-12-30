@@ -70,6 +70,57 @@ describe('source Session messaging invocation', () => {
             status: status === 'outcomeUnknown' ? 'unknown' : 'failed', resultRef: null }] });
         expect(homes.requestsFor('/v2/sessions/messages/replies/read-batch')).toHaveLength(0);
     });
+    it.each([['database_transaction_timeout', 'unknown'], ['session_input_target_unavailable', 'failed']] as const)(
+        'reads a send that ended in %s as %s', async (errorCode, status) => {
+        const serverId = await homes.addHome({ name: 'Cut off', serverUrl: 'https://invocation-cut-off.test', accountId: 'alice', currentAccount: true });
+        const message = createToolCallMessageFixture({ id: 'cut-off-call', tool: { ...createToolCallMessageFixture().tool,
+            name: 'mcp__happier__action_execute', input: { actionId: 'session.message.send', input: {
+                sessionId: 'receiver', message: 'Question', reply: 'return', localId: 'cut-off' } },
+            result: { ok: false, errorCode, error: errorCode } } });
+        const hook = await renderHook(useSessionMessageInvocation, { initialProps: { scope: { serverId, accountId: 'alice' },
+            sessionId: 'source', message, active: true } });
+        expect(hook.getCurrent()).toMatchObject({ status: 'ready', targets: [{ status }] });
+    });
+    it.each([
+        { name: 'a cut send', result: { ok: true, result: { status: 'outcomeUnknown', localId: 'cut-send', code: 'transport_lost' } } },
+        { name: 'a send cut off at the database', result: { ok: false, errorCode: 'database_transaction_timeout', error: 'database_transaction_timeout' } },
+    ])('settles $name from the reply to its own request, with one read', async ({ result }) => {
+        const serverId = await homes.addHome({ name: 'Cut send', serverUrl: 'https://invocation-cut-send.test', accountId: 'alice', currentAccount: true });
+        const issue = { v: 1, scope: 'primary_session', status: 'failed', occurredAt: 12, source: 'stream_error', code: 'session_host_lost' };
+        const message = createToolCallMessageFixture({ id: 'cut-send-call', tool: { ...createToolCallMessageFixture().tool,
+            name: 'mcp__happier__action_execute', input: { actionId: 'session.message.send', input: {
+                sessionId: 'receiver', message: 'Question', reply: 'return', localId: 'cut-send' } }, result } });
+        let reply: object = { v: 1, status: 'unavailable' };
+        homes.answer(serverId, 'POST /v2/sessions/messages/replies/read-batch', { select: input => {
+            expect(input).toEqual({ requests: [{ sessionId: 'receiver', localId: 'cut-send' }] });
+            return { body: { results: [{ sessionId: 'receiver', localId: 'cut-send', reply }] } };
+        } });
+        const scope = { serverId, accountId: 'alice' };
+        const params: Parameters<typeof useSessionMessageInvocation>[0] = { scope, sessionId: 'source', message, active: true };
+        const hook = await renderHook(useSessionMessageInvocation, { initialProps: params });
+        await flushHookEffects({ cycles: 20 });
+        // Nothing found under this id: still unsure, never "not sent".
+        expect(hook.getCurrent()).toMatchObject({ targets: [{ status: 'unknown', requestBound: false }] });
+        const read = async (progress: object) => {
+            reply = { v: 1, status: 'available', progress: { v: 1, mode: 'return', humanOrigin: { sessionId: 'source' }, ...progress } };
+            publishSessionMessageReplyInvalidation(scope, { type: 'session-message-reply-pending-v1', v: 1, sessionId: 'receiver', requestLocalId: 'cut-send' });
+            await flushHookEffects({ cycles: 20 });
+            return hook.getCurrent();
+        };
+        const waiting = await read({ disposition: 'observing' });
+        expect(waiting).toMatchObject({ targets: [{ status: 'queued', requestBound: true, replyStatus: 'available' }] });
+        expect(waiting).not.toHaveProperty('targets.0.code');
+        // The returned card says that it failed, without the reason; the Home has it.
+        await hook.rerender({ ...params, returnedAnswers: [{ requestSessionId: 'receiver', requestLocalId: 'cut-send', outcome: 'failed' as const, delivery: 'wake' as const }] });
+        expect(await read({ disposition: 'returned', outcome: { kind: 'failed', runtimeIssueV1: issue } }))
+            .toMatchObject({ targets: [{ status: 'failed', requestBound: true, runtimeIssueV1: { code: 'session_host_lost' } }] });
+        const reads = homes.requestsFor('/v2/sessions/messages/replies/read-batch').length;
+        expect(reads).toBe(3);
+        for (let i = 0; i < 5; i++) await hook.rerender({ ...params });
+        await flushHookEffects({ cycles: 5 });
+        expect(homes.requestsFor('/v2/sessions/messages/replies/read-batch')).toHaveLength(reads);
+        await hook.unmount();
+    });
     it('reuses the native tool anchor and inline result without fetching or inventing a receiver request id', async () => {
         const serverId = await homes.addHome({ name: 'Native', serverUrl: 'https://invocation-native.test', accountId: 'alice', currentAccount: true });
         const binding = getActionSpec('session.message.send').bindings?.mcpToolName;

@@ -342,7 +342,7 @@ export function createKiroExternalSessionsContribution(options: Readonly<{ env?:
                   const projection = await readKiroTranscript(source.root, id, request.signal, entry.metadata);
                   const result = await searchExternalSessionContent({
                     query: request.searchTerm ?? '', control, isScanComplete: () => true,
-                    decode: async matchText => ({ partial: projection.partial, records: projection.rows.map((row, messageIndex) => {
+                    decode: async matchText => ({ partial: projection.partial || (projection.snapshot !== null && projection.tailOffsetBytes < projection.snapshot.size), records: projection.rows.map((row, messageIndex) => {
                       const snippet = row.text ? matchText(row.text) : null;
                       return { id: row.item.id, messageIndex, ...(snippet !== null ? { snippet } : {}) };
                     }) }),
@@ -468,12 +468,12 @@ export function createKiroExternalSessionsContribution(options: Readonly<{ env?:
                 nextCursor = await encodeCursorV2(fileSnapshot, sourceDigest, request.remoteSessionId, pos.byteOffset, pos.itemOffsetInLine, pos.witnessEnd, false, request.signal);
               }
             }
-            const tailAtEnd = !parsedV2 && request.direction === 'older' && finish === rows.length;
+            const tailAtEnd = !parsedV2 && backwardWindow !== null && finish === rows.length;
             let tailCursor: string;
             if (tailAtEnd || slice.length === 0) {
-              const tailByte = tailAtEnd ? fileSnapshot.size : (parsedV2 ? parsedV2.byteOffset : 0);
+              const tailByte = tailAtEnd ? backwardWindow.tailOffsetBytes : (parsedV2 ? parsedV2.byteOffset : 0);
               const tailItem = tailAtEnd ? 0 : (parsedV2 ? parsedV2.itemOffsetInLine : 0);
-              const tailWitnessEnd = tailAtEnd ? fileSnapshot.size : (parsedV2 ? parsedV2.witnessEnd : 0);
+              const tailWitnessEnd = tailAtEnd ? tailByte : (parsedV2 ? parsedV2.witnessEnd : 0);
               tailCursor = await encodeCursorV2(fileSnapshot, sourceDigest, request.remoteSessionId, tailByte, tailItem, tailWitnessEnd, tailAtEnd || fileSnapshot.size === 0, request.signal);
             } else {
               const pos = positionAfterRow(slice[slice.length - 1]!, fileSnapshot.size);
@@ -497,7 +497,7 @@ export function createKiroExternalSessionsContribution(options: Readonly<{ env?:
         }
       }
 
-      // Full-scan fallback (for legacy v1 cursors or backward pages with cross-window ToolResults)
+      // Resolve legacy cursors and backward pages the bounded window could not settle.
       const snapshot = await readKiroTranscript(source.root, request.remoteSessionId, request.signal, metadata);
       if (snapshot.missing || !snapshot.snapshot) return fail('unavailable', 'Kiro native transcript has not been written.');
       let endIdx: number;
@@ -538,7 +538,7 @@ export function createKiroExternalSessionsContribution(options: Readonly<{ env?:
         }
         const tailAtEnd = finish === snapshot.rows.length;
         const tailPos = tailAtEnd || slice.length === 0
-          ? { byteOffset: tailAtEnd ? snapshot.snapshot!.size : 0, itemOffsetInLine: 0, witnessEnd: tailAtEnd ? snapshot.snapshot!.size : 0 }
+          ? { byteOffset: tailAtEnd ? snapshot.tailOffsetBytes : 0, itemOffsetInLine: 0, witnessEnd: tailAtEnd ? snapshot.tailOffsetBytes : 0 }
           : positionAfterRow(slice[slice.length - 1]!, snapshot.snapshot!.size);
         const tailCursor = await encodeCursorV2(snapshot.snapshot!, sourceDigest, request.remoteSessionId, tailPos.byteOffset, tailPos.itemOffsetInLine, tailPos.witnessEnd, tailAtEnd, request.signal);
         return {
@@ -584,7 +584,8 @@ export function createKiroExternalSessionsContribution(options: Readonly<{ env?:
         if (parsedV2.fileIdentity !== fileSnapshot.fileIdentity || fileSnapshot.size < parsedV2.witnessEnd) {
           return ok({ outcome: 'source_replaced' as const });
         }
-        // Idle fast-path: 0 bytes read from .jsonl!
+        // At the tail of this snapshot there may be an unfinished record.
+        // Retry it only after the observed file changes.
         if (
           parsedV2.atEnd
           && parsedV2.itemOffsetInLine === 0

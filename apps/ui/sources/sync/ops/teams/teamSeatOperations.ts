@@ -46,7 +46,7 @@ export function readTeamSeats(
   });
 }
 
-export function readTeamUsage(
+export const readTeamUsage = Object.assign(function readTeamUsage(
   params: Readonly<{
     scope: ServerAccountScope;
     address: TeamAddress;
@@ -60,7 +60,9 @@ export function readTeamUsage(
     ...(params.signal ? { signal: params.signal } : {}),
     parse: (value) => TeamUsageResponseV1Schema.parse(value),
   });
-}
+}, {
+  expiresAt: (value: TeamUsageResponseV1): number => Date.parse(value.quota.expiresAt),
+});
 
 /**
  * What deciding one queued seat did. `confirmed`: the seat is billed and the
@@ -78,6 +80,9 @@ export async function decideTeamSeatRequest(
     address: TeamAddress;
     requestId: string;
     decision: 'approve' | 'reject';
+    /** Whether the price shown said the seat renews an ending plan. */
+    renewalShown?: boolean;
+    purchaseShown?: string;
   }>,
 ): Promise<TeamSeatDecisionOutcome> {
   try {
@@ -90,6 +95,7 @@ export async function decideTeamSeatRequest(
         teamId: params.address.teamId,
         requestId: params.requestId,
         decision: params.decision,
+        renewalShown: params.renewalShown, purchaseShown: params.purchaseShown,
       },
       parse: (value) => TeamSeatRequestDecisionResultV1Schema.parse(value),
     });

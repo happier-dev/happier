@@ -1,4 +1,3 @@
-import { resolveConnectedServiceDefaultProfileId } from '@/sync/domains/connectedServices/connectedServiceProfilePreferences';
 import type { ConnectedServicesServiceBinding } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
 import type {
     ConnectedServicesAccountGroupOptionsByServiceId,
@@ -138,22 +137,6 @@ function resolveConnectedBindingState(
 
     const connectedProfiles = (params.profileOptionsByServiceId[serviceId] ?? [])
         .filter(isConnectedServiceProfileOptionSelectable);
-    if (connectedProfiles.length === 0) {
-        return {
-            requestedSource: 'connected',
-            requestedSelection,
-            effectiveSource: 'native',
-            ...(binding.selection === 'group' ? { groupId: binding.groupId } : { profileId: binding.profileId }),
-            warningCode: requestedSelection === 'group'
-                ? 'connected_group_unavailable'
-                : 'connected_profile_unavailable',
-        };
-    }
-
-    const connectedProfileIds = connectedProfiles.map((option) => option.profileId);
-    const explicitProfileId = binding.selection !== 'group'
-        ? readOptionalString(binding.profileId)
-        : '';
     const explicitGroupId = binding.selection === 'group'
         ? readOptionalString(binding.groupId)
         : '';
@@ -194,32 +177,33 @@ function resolveConnectedBindingState(
         };
     }
 
-    const effectiveProfileId = explicitProfileId
-        ? connectedProfileIds.includes(explicitProfileId)
-            ? explicitProfileId
-            : null
-        : resolveConnectedServiceDefaultProfileId({
-            serviceId,
-            connectedProfileIds,
-            defaultProfileByServiceId: params.defaultProfileIdByServiceId ?? {},
-        });
-    if (!effectiveProfileId) {
+    if (connectedProfiles.length === 0) {
         return {
             requestedSource: 'connected',
-            requestedSelection: 'profile',
+            requestedSelection,
             effectiveSource: 'native',
-            ...(explicitProfileId ? { profileId: explicitProfileId } : {}),
-            warningCode: 'connected_profile_unavailable',
+            ...(binding.selection === 'group' ? { groupId: binding.groupId } : { profileId: binding.profileId }),
+            warningCode: requestedSelection === 'group'
+                ? 'connected_group_unavailable'
+                : 'connected_profile_unavailable',
         };
     }
 
-    const profile = connectedProfiles.find((option) => option.profileId === effectiveProfileId);
-    if (!profile) {
+    const profile = resolveConnectedServiceSessionSelection({
+        serviceId,
+        binding: binding.selection === 'group' ? { source: 'connected' } : binding,
+        availability: { kind: 'known', accountGroupsEnabled: true, profileOptions: connectedProfiles, groupOptions: [] },
+        defaultProfileByServiceId: params.defaultProfileIdByServiceId,
+    });
+    const profileId = profile.status !== 'no_selection' && profile.selection.selection === 'profile'
+        ? profile.selection.profileId
+        : null;
+    if (profile.status !== 'valid_selection' || !profileId) {
         return {
             requestedSource: 'connected',
             requestedSelection: 'profile',
             effectiveSource: 'native',
-            profileId: effectiveProfileId,
+            ...(profileId ? { profileId } : {}),
             warningCode: 'connected_profile_unavailable',
         };
     }
@@ -229,7 +213,7 @@ function resolveConnectedBindingState(
         requestedSelection: 'profile',
         effectiveSource: 'connected',
         effectiveSelection: 'profile',
-        profileId: effectiveProfileId,
+        profileId,
     };
 }
 

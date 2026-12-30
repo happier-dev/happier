@@ -2,7 +2,7 @@ import React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
-import { renderScreen } from '@/dev/testkit';
+import { createDeferred, renderScreen } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import {
@@ -49,15 +49,10 @@ installScanRouteCommonModuleMocks({
     },
 });
 
-let lastScannerProps: any = null;
-vi.mock('@/components/qr/QrCodeScannerView', () => ({
-    QrCodeScannerView: (props: any) => {
-        lastScannerProps = props;
-        // The real view renders `footer` in the granted, denied and unavailable
-        // branches alike; rendering it here keeps the camera-denial paste path
-        // reachable from these route tests.
-        return React.createElement('QrCodeScannerView', props, props.footer);
-    },
+vi.mock('expo-device', () => ({ isDevice: true }));
+vi.mock('expo-camera', () => ({
+    CameraView: 'CameraView',
+    useCameraPermissions: () => [{ granted: true }, async () => ({ granted: true })],
 }));
 
 // The scanner's connection warning reads the app's auth owner; load it after the module mocks above.
@@ -83,12 +78,17 @@ describe('/scan/terminal', () => {
     let originalProfileId: string;
     let scannerProfileId: string;
     let terminalStatus: 'pending' | 'authorized';
+    let statusReads: string[];
+    let firstResponse: Promise<Response> | undefined;
+    let approvalWrites: string[];
     beforeEach(async () => {
         routerBackSpy.mockClear();
         routerReplaceSpy.mockClear();
         clearTerminalConnectPresentation();
-        lastScannerProps = null;
         terminalStatus = 'pending';
+        statusReads = [];
+        firstResponse = undefined;
+        approvalWrites = [];
         setRuntimeFetch(async (input, init) => {
             const url = new URL(String(input));
             if (url.origin !== home.canonicalServerUrl) return new Response(null, { status: 404 });
@@ -98,8 +98,11 @@ describe('/scan/terminal', () => {
                 }));
             }
             if (url.pathname === '/v1/auth/request/status' && init?.method === 'GET') {
+                statusReads.push(url.searchParams.get('publicKey') ?? '');
+                if (firstResponse && statusReads.length === 1) return firstResponse;
                 return Response.json({ status: terminalStatus, supportsV2: true });
             }
+            if (url.pathname === '/v1/auth/response') approvalWrites.push(url.pathname);
             return new Response(null, { status: 404 });
         });
         originalProfileId = getActiveServerId();
@@ -120,8 +123,7 @@ describe('/scan/terminal', () => {
         const screen = await renderScanRoute(<Screen />, { signedIn: true });
 
         expect(screen.findByTestId('scan-terminal-wizard')).not.toBeNull();
-        expect(lastScannerProps?.embedded).toBe(true);
-        expect(lastScannerProps?.permissionRequiredMessage).toBe('modals.cameraPermissionsRequiredToConnectTerminal');
+        expect(screen.findByTestId('scan-terminal-camera')).not.toBeNull();
 
         await screen.pressByTestIdAsync('scan-terminal-wizard-close');
 
@@ -134,15 +136,34 @@ describe('/scan/terminal', () => {
 
         const screen = await renderScanRoute(<Screen />);
 
-        expect(typeof lastScannerProps?.onScan).toBe('function');
-
         await act(async () => {
-            await lastScannerProps.onScan(buildScannerLink(scannedTerminalKey));
+            await screen.findByTestId('scan-terminal-camera')!.props.onBarcodeScanned({ data: buildScannerLink(scannedTerminalKey) });
         });
 
         expect(screen.findByTestId('terminal-connect-surface')).not.toBeNull();
         expect(screen.findByTestId('terminal-connect-sign-in')).not.toBeNull();
         expect(screen.findByTestId('scan-terminal-wizard')).toBeNull();
+    });
+
+    it('keeps a signed-out inline question when the scanner route reopens', async () => {
+        const { default: Screen } = await import('@/app/(app)/scan/terminal');
+        const opened = await renderScanRoute(<Screen />);
+        try {
+            await act(async () => {
+                await opened.findByTestId('scan-terminal-camera')!.props.onBarcodeScanned({ data: buildScannerLink(scannedTerminalKey) });
+            });
+            expect(opened.findByTestId('terminal-connect-sign-in')).not.toBeNull();
+        } finally { await opened.unmount(); }
+
+        const reopened = await renderScanRoute(<Screen />);
+        try {
+            await vi.waitFor(() => expect(reopened.findByTestId('terminal-connect-sign-in')).not.toBeNull());
+            expect(reopened.findByTestId('scan-terminal-camera')).toBeNull();
+            expect(statusReads).toHaveLength(1);
+            await reopened.pressByTestIdAsync('terminal-connect-sign-in');
+            await vi.waitFor(() => expect(routerReplaceSpy)
+                .toHaveBeenCalledWith(`/?server=${encodeURIComponent(home.canonicalServerUrl)}`));
+        } finally { await reopened.unmount(); }
     });
 
     it.each([
@@ -153,10 +174,8 @@ describe('/scan/terminal', () => {
 
         const screen = await renderScanRoute(<Screen />);
 
-        expect(typeof lastScannerProps?.onScan).toBe('function');
-
         await act(async () => {
-            await lastScannerProps.onScan(link());
+            await screen.findByTestId('scan-terminal-camera')!.props.onBarcodeScanned({ data: link() });
         });
 
         expect(screen.findByTestId('terminal-connect-surface')).not.toBeNull();
@@ -164,6 +183,50 @@ describe('/scan/terminal', () => {
         expect(screen.findByTestId('terminal-connect-sign-in')).toBeNull();
         await screen.pressByTestIdAsync('terminal-connect-next');
         expect(screen.findByTestId('scan-terminal-wizard')).not.toBeNull();
+    });
+
+    it.each(['scan', 'paste'] as const)('keeps the first terminal question while %s is checking', async (first) => {
+        const { default: Screen } = await import('@/app/(app)/scan/terminal');
+        const screen = await renderScanRoute(<Screen />);
+        const held = createDeferred<Response>();
+        firstResponse = held.promise;
+        terminalStatus = 'authorized'; // A second read would replace the original question with Used.
+        const scan = () => screen.findByTestId('scan-terminal-camera')!.props.onBarcodeScanned({ data: buildScannerLink(scannedTerminalKey) });
+        const pastedLink = buildScannerLink(pastedTerminalKey);
+        const enterPaste = async () => {
+            await screen.pressByTestIdAsync('scan-terminal-enter-url');
+            await act(async () => screen.changeTextByTestId('restore-pairing-link-input', pastedLink));
+        };
+        const paste = () => screen.findByTestId('restore-pairing-link-submit')!.props.action();
+        let admitted: Promise<unknown> | undefined;
+        try {
+            if (first === 'paste') await enterPaste();
+            await act(async () => { admitted = first === 'scan' ? scan() : paste(); });
+            await vi.waitFor(() => expect(statusReads).toHaveLength(1));
+            if (first === 'scan' && screen.findByTestId('scan-terminal-enter-url')) {
+                await enterPaste();
+                await act(async () => { await paste(); });
+            }
+            if (first === 'paste' && screen.findByTestId('restore-pairing-link-back')) {
+                await screen.pressByTestIdAsync('restore-pairing-link-back');
+                await act(async () => { await scan(); });
+            }
+            const firstKey = first === 'scan' ? scannedTerminalKey : pastedTerminalKey;
+            expect(statusReads).toEqual([Buffer.from(firstKey, 'base64url').toString('base64')]);
+            expect(screen.getTextContent()).toContain('terminal.checkingLink');
+            expect(screen.findByTestId('scan-terminal-camera')).toBeNull();
+            expect(screen.findByTestId('scan-terminal-enter-url')).toBeNull();
+            // The pasted link stays readable; its button is busy, so it can't be sent twice.
+            expect(screen.findByTestId('restore-pairing-link-input')?.props.value).toBe(first === 'paste' ? pastedLink : undefined);
+            expect(screen.findByTestId('restore-pairing-link-back')).toBeNull();
+        } finally {
+            await act(async () => {
+                held.resolve(Response.json({ status: 'pending', supportsV2: true }));
+                await admitted;
+            });
+        }
+        expect(screen.findByTestId('terminal-connect-sign-in')).not.toBeNull();
+        expect(approvalWrites).toHaveLength(0);
     });
 
     it('shows Used in the same sheet when the pasted terminal link was consumed', async () => {

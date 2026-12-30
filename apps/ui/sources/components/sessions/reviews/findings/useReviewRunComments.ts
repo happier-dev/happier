@@ -11,12 +11,14 @@ import {
     decideReviewRunFindings,
     ensureReviewRunComments,
     loadMoreReviewRunComments,
+    loadRemainingReviewRunComments,
     loadReviewRunComments,
     markReviewRunCommentsFailed,
     readReviewRunComments,
     reopenReviewComment,
     replyToReviewComment,
     subscribeReviewRunComments,
+    undoReviewRunFindingDecision,
     type ReviewRunCommentsSnapshot,
     type ReviewRunCommentsTarget,
     type ReviewFindingBulkDecisionResult,
@@ -29,8 +31,9 @@ export type ReviewCommentsModel = ReviewRunCommentsSnapshot & Readonly<{
     refresh: () => Promise<void>;
     loadMore: () => Promise<void>;
     decide: (commentId: string, decision: ReviewTriageStatus) => Promise<boolean>;
+    undoDecision: (commentId: string, expectedServerRevision: number) => Promise<boolean>;
     decideMany: (commentIds: readonly string[], decision: ReviewTriageStatus) => Promise<ReviewFindingBulkDecisionResult>;
-    reply: (commentId: string, body: string) => Promise<void>;
+    reply: (commentId: string, body: string, clientMutationId?: string) => Promise<void>;
     reopen: (commentId: string) => Promise<void>;
 }>;
 
@@ -39,6 +42,7 @@ const EMPTY_REVIEW_COMMENTS_MODEL: ReviewCommentsModel = Object.freeze({
     refresh: () => Promise.resolve(),
     loadMore: () => Promise.resolve(),
     decide: () => Promise.resolve(false),
+    undoDecision: () => Promise.resolve(false),
     decideMany: (commentIds: readonly string[]) => Promise.resolve({ updated: [], failed: commentIds }),
     reply: () => Promise.reject(new Error('review_comment_reference_unavailable')),
     reopen: () => Promise.reject(new Error('review_comment_reference_unavailable')),
@@ -60,8 +64,10 @@ function useReviewCommentTargets(params: Readonly<{
         refresh: () => loadReviewRunComments({ ...target, execute }),
         loadMore: () => loadMoreReviewRunComments({ ...target, execute }),
         decide: (commentId: string, decision: ReviewTriageStatus) => decideReviewRunFinding({ ...target, execute, commentId, decision }),
+        undoDecision: (commentId: string, expectedServerRevision: number) =>
+            undoReviewRunFindingDecision({ ...target, execute, commentId, expectedServerRevision }),
         decideMany: (commentIds: readonly string[], decision: ReviewTriageStatus) => decideReviewRunFindings({ ...target, execute, commentIds, decision }),
-        reply: (commentId: string, body: string) => replyToReviewComment({ ...target, execute, commentId, body }),
+        reply: (commentId: string, body: string, clientMutationId?: string) => replyToReviewComment({ ...target, execute, commentId, body, clientMutationId }),
         reopen: (commentId: string) => reopenReviewComment({ ...target, execute, commentId }),
     })), [execute, targets]);
     const cacheRef = React.useRef<Readonly<{
@@ -163,6 +169,7 @@ export function useReviewComments(params: Readonly<{
     enabled: boolean;
     refresh?: boolean;
     openedContent?: OpenedArtifactViewContent;
+    loadAll?: boolean;
     /** The comment a link opens; read by its id when the first page leaves it out. */
     addressedCommentId?: string;
 }>): ReviewCommentsModel {
@@ -177,5 +184,15 @@ export function useReviewComments(params: Readonly<{
     const execute = React.useMemo(() => target && openedContent ? createReviewCommentExecutor(target.scope, openedContent) : undefined,
         [target, openedContent]);
     const snapshots = useReviewCommentTargets({ targets, enabled, refresh, execute, addressedCommentId: params.addressedCommentId });
-    return snapshots[0] ?? EMPTY_REVIEW_COMMENTS_MODEL;
+    const model = snapshots[0] ?? EMPTY_REVIEW_COMMENTS_MODEL;
+    const continueReading = enabled && params.loadAll && model.status === 'loaded' && model.cursor != null && !model.loadMoreFailed;
+    React.useEffect(() => {
+        if (!target || !continueReading) return;
+        const controller = new AbortController();
+        // The owner surfaces continuation errors and retains the cursor for the Retry action.
+        fireAndForget(loadRemainingReviewRunComments({ ...target, execute }, controller.signal).catch(() => undefined),
+            { tag: 'useReviewComments.loadRemaining' });
+        return () => controller.abort();
+    }, [continueReading, execute, target]);
+    return model;
 }

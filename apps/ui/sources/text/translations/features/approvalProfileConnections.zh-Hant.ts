@@ -1,4 +1,5 @@
 import { createApprovalProfileConnectionsTranslations } from '../approvalProfileConnectionsTranslations.shared';
+import { fillCount } from '../fillTranslation';
 export const approvalProfileConnections = createApprovalProfileConnectionsTranslations({
     usedByTitle: "使用方",
     usedByDescription: "變更其規則時，Happier 會更新其中每一個。工作階段只列出此裝置上已載入的。",
@@ -25,10 +26,14 @@ export const approvalProfileConnections = createApprovalProfileConnectionsTransl
     updatingConnections: "正在更新使用此設定檔的連線",
     allUpdated: "已儲存。已更新的連線：{count}",
     usedByNone: "沒有 API 權杖、助理或此裝置上已載入的工作階段使用此設定檔。",
-    nothing: "無法執行任何內容",
+    nothing: "無",
+    doesNothing: "不執行任何動作",
     sharedProfileTitle: "此設定檔已共用給他人編輯",
     sharedProfileBody: "在你為它們選擇設定檔之前，以下各項無法執行任何內容：{names}。",
-    sessions: "工作階段：{count}",
+    sessions: fillCount('zh-Hant', { other: "{count} 個工作階段" }),
+    connections: fillCount('zh-Hant', { other: "{count} 個連線" }),
+    usedByFact: "{users}正在使用",
+    yours: "你的設定檔",
     failure: {
         offline: "此裝置目前無法連線到你的 Home。",
         profileChanged: "此設定檔在此期間又被儲存。重試以使用最新版本。",

@@ -187,21 +187,23 @@ export type ScopedPluginSettingsOutcomeUnknownResult = Readonly<{
     snapshot?: ScopedPluginSettingsSnapshot;
 }>;
 
-export type ScopedPluginSettingsWriteResult =
+export type ScopedPluginSettingsWriteResult = (
     | ScopedPluginSettingsReadResult
     | Readonly<{ status: 'declined' }>
     | ScopedPluginSettingsRefusedResult
     /** Exact write settlement after its presentation lifetime has retired. */
     | Readonly<{ status: 'applied'; revision: ScopedPluginSettingsRevision }>
     | ScopedPluginSettingsConflictResult
-    | ScopedPluginSettingsOutcomeUnknownResult;
+    | ScopedPluginSettingsOutcomeUnknownResult
+) & Readonly<{ cleanup?: 'incomplete' }>;
 
 /** Preserve issued-write truth without disclosing a retired presentation. */
 export function withoutScopedPluginSettingsWriteSnapshot(
     result: ScopedPluginSettingsWriteResult,
 ): ScopedPluginSettingsWriteResult {
-    if (result.status === 'ready') return { status: 'applied', revision: result.snapshot.revision };
-    if (result.status === 'conflict') return { status: 'conflict' };
+    const cleanup = result.cleanup ? { cleanup: result.cleanup } : {};
+    if (result.status === 'ready') return { status: 'applied', revision: result.snapshot.revision, ...cleanup };
+    if (result.status === 'conflict') return { status: 'conflict', ...cleanup };
     if (result.status === 'outcomeUnknown') return { status: 'outcomeUnknown' };
     return result;
 }
@@ -377,6 +379,7 @@ export type ScopedPluginSettingsWatchInput = Readonly<{
     target: ScopedPluginSettingsTarget;
     accountLifetime?: ServerAccountScopeLifetime;
     onInvalidated(): void;
+    onTerminated?(): void;
 }>;
 
 export type ScopedPluginSettingsWatch = Readonly<{

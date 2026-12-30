@@ -40,7 +40,9 @@ export function readToolTraceEvent(value: unknown): ToolTraceEvent | null {
     return null;
 }
 
-export function getToolTraceSourceKey(event: ToolTraceEvent): string {
+export type ToolTraceSource = Pick<ToolTraceEventV1, 'v' | 'protocol' | 'provider'> | Pick<ToolTraceEventV2, 'v' | 'source'>;
+
+export function getToolTraceSourceKey(event: ToolTraceSource): string {
     if (event.v === 2) return `${event.source.protocol}/${event.source.agent.pluginId}/${event.source.agent.localId}`;
     const provider = typeof event.provider === 'string' && event.provider.length > 0 ? event.provider : 'unknown';
     return `${event.protocol}/${provider}`;

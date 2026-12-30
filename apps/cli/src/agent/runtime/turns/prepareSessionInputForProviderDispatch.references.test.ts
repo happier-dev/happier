@@ -49,7 +49,7 @@ async function assertAgentImageOrder(prepared: Awaited<ReturnType<typeof prepare
   expect(referenceBlock).toContain('mime_type="image/png"');
   expect(referenceBlock).toContain(`size_bytes=${media.sizeBytes}`);
   const codex = buildCodexAppServerTurnInput({ text,
-    structuredInput: await resolveCodexBrowserImageStructuredInput(prepared.structuredInput, inputFiles) });
+    structuredInput: await resolveCodexBrowserImageStructuredInput(prepared.structuredInput, inputFiles, {}) });
   expect(JSON.stringify(codex)).not.toContain('happier-ref:');
   expect(codex.filter(item => item.type === 'localImage' || item.type === 'image').map(item =>
     item.type === 'localImage' ? item.path : item.type === 'image' ? Buffer.from(item.url.split(',')[1]!, 'base64').toString() : null)).toEqual(expected);

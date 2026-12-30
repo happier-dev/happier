@@ -8,7 +8,12 @@ import type { ProviderConnectionId } from '../ids.js';
 import type { QualifiedConnectedAccountPurposeBindingV1 } from '../../connect/connectedAccountPurposeBindings.js';
 
 export type ProviderCatalogCompatibilityPresentation = Readonly<{ result: ProviderBindingCompatibilityV1; compatibilityFingerprint: string }>;
-export type ProviderCatalogObservationPresentation = Readonly<{ stale: boolean; observedAt?: number; staleAt?: number }>;
+export type ProviderCatalogObservationPresentation = Readonly<{
+  stale: boolean;
+  observedAt?: number;
+  staleAt?: number;
+  selectionRecovery?: true;
+}>;
 export type ProviderCatalogAuthorizationPresentation = Readonly<{ authorized: true }> | Readonly<{ authorized: false; errorCode: ProviderErrorCodeV1 }>;
 export type ProviderCatalogRowPresentation = Readonly<{
   compatibility: ProviderCatalogCompatibilityPresentation | null;

@@ -2,9 +2,21 @@ import { ProviderErrorV1Schema, type ProviderErrorV1 } from '@happier-dev/protoc
 import type { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildConnectedAccountSettingsRoute } from '@/sync/domains/connectedServices/connectedAccountSettingsRoute';
 import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
-import { providerConnectionDetailRoute, providerConnectionModelsRoute } from '@/components/settings/providers/collection/providerCollectionModel';
+import type { Session } from '@/sync/domains/state/storageTypes';
+import { providerConnectionDetailRoute, providerConnectionModelsRoute, providerConnectionRouteTargetForAddress } from '@/components/settings/providers/collection/providerCollectionModel';
 
 type RecoveryRouter = Readonly<Pick<ReturnType<typeof useRouter>, 'push'>>;
+
+export function resolveSessionProviderRecoveryTarget(
+    session: Pick<Session, 'serverId' | 'replacementContinuation'>,
+    metadataMachineId?: string | null,
+): MachineAdministrationTargetV1 | undefined {
+    const continuation = session.replacementContinuation;
+    return providerConnectionRouteTargetForAddress({
+        serverId: session.serverId ?? null,
+        machineId: continuation?.status === 'resume' ? continuation.machineId : metadataMachineId ?? null,
+    }).machine;
+}
 
 /** A Session can review its binding without inventing a Provider error code. */
 export type ProviderConnectionReviewRecovery = Readonly<{
@@ -95,7 +107,8 @@ export async function dispatchProviderRecoveryAction(input: Readonly<{
     enableOnMachine?: () => void | Promise<void>;
 }> & (Readonly<{ error: ProviderErrorV1; recovery?: never;
     /** The Machine that reported the error: its page opens on it. */
-    machine?: MachineAdministrationTargetV1 | null }>
+    machine?: MachineAdministrationTargetV1 | null;
+    serverId?: string | null }>
     | Readonly<{ recovery: ProviderConnectionReviewRecovery; error?: never }>)): Promise<boolean> {
     if (input.recovery) {
         input.router.push(providerConnectionDetailRoute(input.recovery.connectionId, { machine: input.recovery.machine }) as never);
@@ -113,8 +126,9 @@ export async function dispatchProviderRecoveryAction(input: Readonly<{
         configureSecret: input.configureSecret !== undefined,
         enableOnMachine: input.enableOnMachine !== undefined,
     })) return false;
+    const connectionTarget = { machine: input.machine ?? undefined, serverId: input.serverId ?? undefined };
     const connectionPath = error.connectionId
-        ? providerConnectionDetailRoute(error.connectionId, input.machine ? { machine: input.machine } : {})
+        ? providerConnectionDetailRoute(error.connectionId, connectionTarget)
         : null;
     const target = error.connectedAccountTarget;
     const connectionRoute = target
@@ -138,7 +152,7 @@ export async function dispatchProviderRecoveryAction(input: Readonly<{
             return true;
         case 'choose_model':
         case 'review_compatibility': {
-            const path = target ? connectionRoute : error.connectionId ? providerConnectionModelsRoute(error.connectionId) : null;
+            const path = target ? connectionRoute : error.connectionId ? providerConnectionModelsRoute(error.connectionId, connectionTarget) : null;
             if (!path) return false;
             input.router.push(path as never);
             return true;

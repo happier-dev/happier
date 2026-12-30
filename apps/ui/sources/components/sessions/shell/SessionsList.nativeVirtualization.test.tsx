@@ -1208,7 +1208,7 @@ describe('SessionsList (native virtualization)', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('moves both selected Sessions into a Project folder when one of their different folders is collapsed', async () => {
+    it.each(['existing', 'create', 'cancel'] as const)('handles %s in bulk Move with two selected Sessions and a collapsed folder', async (choice) => {
         const { Modal } = await import('@/modal');
         const { SelectionActionBar } = await import('@/components/ui/selection/SelectionActionBar');
         const { SessionListSelectionStoreProvider } = await import('./selection/SessionListSelectionContext');
@@ -1238,13 +1238,26 @@ describe('SessionsList (native virtualization)', () => {
             home.answer(homeA, `/v2/sessions/${session.id}?accessProjectionVersion=1`, { body: { session: record } });
         }
         const writes: unknown[] = [];
+        const destination = choice === 'existing' ? 'incoming' : 'release';
+        home.answer(homeA, '/v2/session-organization/folders', { select: input => {
+            expect(input).toMatchObject({ display: { t: 'plain', v: { name: 'Release' } } });
+            return { body: { folder: {
+                folderId: destination, folderKey: destination, parentFolderId: null, parentFolderKey: null,
+                sortKey: null, display: { t: 'plain', v: { name: 'Release' } }, archivedAt: null, createdAt: 1, updatedAt: 1,
+            } } };
+        } });
         home.answer(homeA, organizationBatchPath, { select: input => {
             writes.push(input);
             return { body: { results: sessions.map(({ id }) => ({
-                sessionId: id, ok: true, result: { sessionId: id, folderId: 'incoming' },
+                sessionId: id, ok: true, result: { sessionId: id, folderId: destination },
             })) } };
         } });
         const show = vi.spyOn(Modal, 'show').mockReturnValue('move-dialog');
+        const prompt = vi.spyOn(Modal, 'prompt').mockImplementation(async (_title, _message, config) => {
+            if (choice === 'cancel') return null;
+            await config?.beforeConfirm?.('Release');
+            return 'Release';
+        });
         const screen = await renderSessionsList();
         try {
             const store = screen.root.findByType(SessionListSelectionStoreProvider).props.store;
@@ -1264,16 +1277,28 @@ describe('SessionsList (native virtualization)', () => {
             const config = show.mock.calls[0]![0];
             const chooser = await renderScreen(React.createElement(config.component, config.props));
             try {
+                if (!config.props) throw new Error('Expected the folder chooser props');
                 expect(config.props.currentSectionIds).toEqual(['incoming', 'outgoing']);
-                await chooser.pressByTestIdAsync('session-folder-selection:root:option:session.section.move:section:incoming');
-                await waitForHomeGovernance(() => expect(writes).toEqual([{
-                    sessionIds: ['sess_a', 'sess_b'], op: { kind: 'folder', request: { folderId: 'incoming' } },
-                }]));
+                if (choice === 'existing') {
+                    await chooser.pressByTestIdAsync('session-folder-selection:root:option:session.section.move:section:incoming');
+                } else {
+                    await chooser.pressByTestIdAsync('session-folder-selection:root:option:session.section.move:new');
+                    expect(prompt).toHaveBeenCalledOnce();
+                }
+                if (choice === 'cancel') {
+                    expect(home.requestsFor('/v2/session-organization/folders')).toHaveLength(0);
+                    expect(writes).toEqual([]);
+                } else {
+                    await waitForHomeGovernance(() => expect(writes).toEqual([{
+                        sessionIds: ['sess_a', 'sess_b'], op: { kind: 'folder', request: { folderId: destination } },
+                    }]));
+                }
             } finally {
                 await act(async () => { config.onRequestClose?.(); });
                 await chooser.unmount();
             }
         } finally {
+            prompt.mockRestore();
             show.mockRestore();
             await screen.unmount();
         }
@@ -3344,23 +3369,25 @@ describe('SessionsList (native virtualization)', () => {
 
     it('writes session tags through session organization assignments', async () => {
         sessionTagsV1 = { 'srv_server_a:sess_a': ['important'], 'srv_server_a:sess_b': ['urgent'] };
+        home.answer(homeA, organizationBatchPath, { body: { results: [{ sessionId: 'sess_a', ok: true,
+            result: { sessionId: 'sess_a', tagIds: ['fixture-tag-1', 'fixture-tag-2'] } }] } });
 
         const screen = await renderSessionsList();
         const first = expectPresent(findSessionItem(screen, 'sess_a'), 'expected first session item');
         expect(typeof first.props.onSetTags).toBe('function');
         await act(async () => {
-            first.props.onSetTags(['urgent']);
+            first.props.onSetTags(['urgent'], 'add');
         });
         await flushHookEffects();
         await waitForHomeGovernance(() => expect(organizationRequestsFor('tags')).toHaveLength(1));
 
         expect(organizationRequestsFor('tags')).toEqual([expect.objectContaining({
-            serverId: homeA, serverUrl: 'https://server-a.example.test', input: { sessionIds: ['sess_a'], op: { kind: 'tags', request: { addTagIds: ['fixture-tag-2'], removeTagIds: ['fixture-tag-1'] } } }, token: connection!.credentials.token,
+            serverId: homeA, serverUrl: 'https://server-a.example.test', input: { sessionIds: ['sess_a'], op: { kind: 'tags', request: { addTagIds: ['fixture-tag-2'], removeTagIds: [] } } }, token: connection!.credentials.token,
         })]);
         const { storage } = await import('@/sync/domains/state/storageStore');
-        expect(storage.getState().sessionOrganizationTagAssignmentsBySessionKey[buildSessionOrganizationSessionKey('srv_server_a', 'sess_a')]).toEqual({
-            sessionId: 'sess_a', tagIds: ['fixture-tag-2'],
-        });
+        await waitForHomeGovernance(() => expect(storage.getState().sessionOrganizationTagAssignmentsBySessionKey[
+            buildSessionOrganizationSessionKey('srv_server_a', 'sess_a')
+        ]).toEqual({ sessionId: 'sess_a', tagIds: ['fixture-tag-1', 'fixture-tag-2'] }));
     });
 
     it('shows pinned server badges only when multiple servers are selected', async () => {

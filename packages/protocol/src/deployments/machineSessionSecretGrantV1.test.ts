@@ -112,6 +112,31 @@ describe('Session-scoped Machine secret grants', () => {
             .not.toBe(machineSecretGrantSubjectKey(subjectFor('session-a', { kind: 'startEnvironment' })));
     });
 
+    it('opens a late Project only for its selected checkout and the Session key', async () => {
+        const installation = await recipientKeys();
+        const key = random(32);
+        const sessionCipher = {
+            seal: async (value: unknown) => encodeBase64(await sealSessionDataKeyBundleV0(value, key)),
+            open: async (sealed: string) => await openSessionDataKeyBundleV0(decodeBase64(sealed), key),
+        };
+        const workspaceRef = { kind: 'workspace-ref' as const, id: 'guest-workspace', serverId: 'home' };
+        const credential = { kind: 'startProject' as const, workspaceRef };
+        const subject = subjectFor('session-a', credential);
+        const project = { rows: { workspaceRefs: [{ id: workspaceRef.id, serverId: workspaceRef.serverId,
+            machineId: recipientIds.machineId, rootPath: '/work/guest-project', createdAtMs: 1 }] }, secrets: { DATABASE: 'guest-value' } };
+        const content = { kind: 'startProject' as const, project };
+        const seal = (cipher: typeof sessionCipher | null) => sealMachineSessionSecretGrantV1({ issuer, subject, sessionCipher: cipher,
+            installationXWingPublicKey: installation.publicKey, content, randomBytes: random });
+        const reader = { ...recipientIds, sessionId: 'session-a', installationXWingSeed: installation.seed, sessionCipher, issuer };
+        const grant = await seal(sessionCipher);
+        expect(await openMachineSessionSecretGrantV1({ ...reader, grant })).toEqual(content);
+        expect(await openMachineSessionSecretGrantV1({ ...reader, grant: await seal(null) })).toBeNull();
+        expect(await openMachineSessionSecretGrantV1({ ...reader, grant: { ...grant, credential: {
+            ...credential, workspaceRef: { ...workspaceRef, id: 'different-workspace' },
+        } } })).toBeNull();
+        expect(await openMachineSessionSecretGrantV1({ ...reader, grant: { ...grant, credential: { kind: 'startProject' } } })).toBeNull();
+    });
+
     it('opens only on the Home and for the issuing Account it was sealed under', async () => {
         const installation = await recipientKeys();
         const subject = subjectFor('session-a', connected);
@@ -151,12 +176,18 @@ describe('Session-scoped Machine secret grants', () => {
         expect(await openMachineSessionSecretGrantV1({ sessionCipher: null, issuer, ...reader, sessionId: 'session-b', grant })).toBeNull();
     });
 
-    it('refuses Team material that names another resource, revision or Team than its subject', async () => {
+    it('opens still-current Team material under a fresh Session grant revision and refuses a different Team or resource', async () => {
         const installation = await recipientKeys();
+        const credential = { ...teamCredential, resourceRevision: 1 };
         const seal = (payload: typeof teamPayload) => sealMachineSessionSecretGrantV1({ sessionCipher: null, issuer,
-            subject: subjectFor('session-a', teamCredential), installationXWingPublicKey: installation.publicKey,
+            subject: subjectFor('session-a', credential), installationXWingPublicKey: installation.publicKey,
             content: { kind: 'teamCredential', payload }, randomBytes: random });
-        await expect(seal({ ...teamPayload, resourceRevision: 1 })).rejects.toThrow();
+        const grant = await seal(teamPayload);
+        const reader = { ...recipientIds, sessionId: 'session-a', installationXWingSeed: installation.seed };
+        expect(await openMachineSessionSecretGrantV1({ sessionCipher: null, issuer, ...reader, grant }))
+            .toEqual({ kind: 'teamCredential', payload: teamPayload });
+        expect(await openMachineSessionSecretGrantV1({ sessionCipher: null, issuer, ...reader,
+            grant: { ...grant, credential: teamCredential } })).toBeNull();
         await expect(seal({ ...teamPayload, resourceId: 'team-resource-2' })).rejects.toThrow();
         await expect(seal({ ...teamPayload, teamId: 'team-2' })).rejects.toThrow();
     });

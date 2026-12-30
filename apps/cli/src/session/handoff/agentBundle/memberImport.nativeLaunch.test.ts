@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BufferEncodingOption, EncodingOption, PathLike } from 'node:fs';
 import { access, mkdir, readdir, readFile, stat, symlink, writeFile } from 'node:fs/promises';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
@@ -16,6 +17,9 @@ import { isTerminalHandoffStatus } from '@/api/machine/sessionHandoff/prepareTar
 import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { agentLaunchOperationParent, retireAgentLaunchOperationRuntime } from '@/daemon/agentIsolation/agentLaunchRuntimeFs';
 import { publishAgentLaunchMaterials } from '@/daemon/agentIsolation/agentLaunchShim';
+import { createAgentIsolationMemberPreparationBoundary } from '@/daemon/agentIsolation/agentIsolationEffects.testkit';
+import { invalidateVerifiedAgentIsolationMemberReadiness } from '@/daemon/agentIsolation/ensureAgentIsolationMember';
+import type { HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { readAgentIsolationSnapshot } from '@/daemon/agentIsolation/agentIsolationPolicy';
 import { prepareRequesterNativeOperation } from '@/daemon/agentIsolation/prepareNativeOperation';
 import { resolveConnectedServiceMaterializedRootDir } from '@/daemon/connectedServices/materialize/resolveConnectedServiceMaterializedRootDir';
@@ -40,7 +44,8 @@ import { createSessionHandoffPrepareTargetJobStore } from '../prepare/sessionHan
 import { readSessionHandoffAgentBundleRecords } from './records';
 
 const memberCli = '/opt/happier-member/current/happier';
-let onStagedBundleRead: (() => void) | undefined;
+const memberWorkerLifetime = new AsyncLocalStorage<AbortSignal>();
+let onStagedBundleRead: ((path: string) => void | Promise<void>) | undefined;
 /** The one user everybody's Agents run as, when this computer has no users of their own for people. */
 let sharedUserHome: string | undefined;
 let projectExportPath: ((path: PathLike) => PathLike) | undefined;
@@ -80,7 +85,9 @@ function restrictMemberFileReads(actual: typeof import('node:fs/promises')) {
         if (String(path).endsWith('/received-agent-bundle.bin')) {
           expect((await actual.stat(path)).mode & 0o777).toBe(0o600);
           boundary.phases.push('member_staged_bundle_open');
-          onStagedBundleRead?.();
+          await onStagedBundleRead?.(String(path));
+          // The simulated worker shares this process, so its I/O must stop when its native carrier exits.
+          memberWorkerLifetime.getStore()?.throwIfAborted();
         }
       }
       return actual.open(...args);
@@ -145,17 +152,20 @@ function memberDaemon(backing: string, signal = new AbortController().signal, op
   accountId?: string;
   role?: 'use' | 'manage';
   projectChildEnvironment?: boolean;
+  memberPreparation?: ReturnType<typeof createAgentIsolationMemberPreparationBoundary>;
 }>) {
   const requester = { serverId: 'home', accountId: options?.accountId ?? 'member', machineId: 'machine', installationId: 'installation' };
   const requesterIdentity = { kind: 'isolated' as const, homeServerIdentityId: 'home', requester, separationRequired: true };
   const identity = { ...deriveAgentIsolationMemberIdentity(requesterIdentity), agentUid: 2401, agentGid: 2401 };
   const { workspaceRoot } = identity;
+  const memberPreparation = options?.memberPreparation;
   boundary.mounts = [
     { path: workspaceRoot, backing, uid: identity.agentUid, gid: identity.agentGid, mode: 0o40770 },
-    { path: identity.home, backing: join(backing, 'member-home'), uid: process.getuid!(), gid: process.getgid!(), mode: 0o40700 },
+    { path: identity.home, backing: join(backing, 'member-home'), mode: 0o40700,
+      uid: memberPreparation ? identity.agentUid : process.getuid!(), gid: memberPreparation ? identity.agentGid : process.getgid!() },
   ];
   const daemonObservation = { daemonIdentity: 'nonRoot' as const, daemonUid: 2400, daemonUsername: 'daemon', daemonPrimaryGroup: 'daemon' };
-  const agentIsolation = {
+  const agentIsolation: HostAgentIsolationLaunchContext = {
     managedHappierBinaryPath: '/opt/happier/current/happier',
     memberManagedHappierBinaryPath: memberCli,
     read: () => ({ ...readAgentIsolationSnapshot({
@@ -163,7 +173,14 @@ function memberDaemon(backing: string, signal = new AbortController().signal, op
       daemonState: { runtimeId: 'runtime' },
       runtimeId: 'runtime', platform: 'linux',
     }), workspaceRoots: [] }),
-    readMember: async () => ({ identity, daemonObservation }),
+    readMember: memberPreparation?.members.read ?? (async () => ({ identity, daemonObservation })),
+    ...(memberPreparation ? {
+      prepareMember: async input => {
+        const result = await memberPreparation.members.prepare(input);
+        if (result.kind !== 'ready') throw new Error('Native member preparation refused');
+        return { identity: result.identity, daemonObservation: result.daemonObservation, repaired: result.repaired };
+      },
+    } : {}),
   };
   const nativeOperationRuntime = {
     prepareNativeOperation: (input: Parameters<typeof prepareRequesterNativeOperation>[0]) => prepareRequesterNativeOperation(input, {
@@ -175,7 +192,7 @@ function memberDaemon(backing: string, signal = new AbortController().signal, op
     verifyMachineAdmissionCurrent: async () => true,
     machineAdmission: { actorAccountId: requester.accountId, custodianAccountId: 'custodian', machineId: requester.machineId,
       installationId: requester.installationId, role: options?.role ?? 'use', encryptionMode: 'plain' } };
-  boundary.launch = async (input, output) => {
+  boundary.launch = async (input, output, signal) => {
     const frame = await readAgentLaunchFrame(input);
     expect(frame).toMatchObject({ executable: memberCli, args: ['workspace-effect'], nativeIdentity: { username: identity.username, agentUid: 2401 } });
     if ('action' in frame) throw new Error('Expected a native launch');
@@ -184,7 +201,8 @@ function memberDaemon(backing: string, signal = new AbortController().signal, op
     const previousEnvironment = process.env;
     if (options?.projectChildEnvironment) process.env = { ...previousEnvironment, ...frame.environment, HOME: identity.home };
     try {
-      await runWorkspaceEffectWorker([], { input, output, signal: context.signal, currentDirectory: () => workspaceRoot });
+      await memberWorkerLifetime.run(signal, () =>
+        runWorkspaceEffectWorker([], { input, output, signal, currentDirectory: () => workspaceRoot }));
     } finally { process.env = previousEnvironment; }
   };
   return { context, agentIsolation, nativeOperationRuntime, workspaceRoot, home: identity.home, identity,
@@ -394,13 +412,108 @@ it.skipIf(process.platform !== 'linux').each(['success', 'failure', 'abort', 'fo
   },
 );
 
-it.skipIf(process.platform !== 'linux').each(['use', 'manage'] as const)('runs handoff import inside the member child with only Machine policy on the daemon (%s)', async role => {
+it.skipIf(process.platform !== 'linux')('retires the staged member bundle without importing native history when prepare is aborted', async () => {
+  const nativeFs: typeof import('node:fs/promises') = createRequire(import.meta.url)('node:fs/promises');
+  const originalOpen = nativeFs.open;
+  nativeFs.open = restrictMemberFileReads(workspaceCheckoutFilesystemBoundary({ ...nativeFs })).open;
+  syncBuiltinESMExports();
+  onTestFinished(() => { nativeFs.open = originalOpen; syncBuiltinESMExports(); });
+  const plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+    runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
+  onTestFinished(() => plugins.dispose());
+  await withTempDir('handoff-abort-member-import-', async root => {
+    const daemon = memberDaemon(root);
+    const activeServerDir = join(root, 'custodian');
+    const configDir = join(root, 'claude');
+    const targetPath = join(daemon.workspaceRoot, 'target');
+    const handoffId = 'abort-staged-import';
+    const machineId = daemon.context.machineAdmission!.machineId;
+    vi.stubEnv('HAPPIER_CLAUDE_CONFIG_DIR', configDir);
+    await mkdir(join(root, 'target'));
+    await mkdir(join(configDir, 'projects'), { recursive: true });
+    await mkdir(activeServerDir, { mode: 0o700 });
+    const sourceTranscript = join(activeServerDir, 'source.jsonl');
+    const transcript = '{"type":"assistant","text":"borrowed transcript bytes"}\n';
+    await writeFile(sourceTranscript, transcript);
+    const sourceExports = createSessionHandoffSourceExportStore({ activeServerDir });
+    const agentBundle = await sourceExports.writeAgentBundleFile({ handoffId, agentBundle: {
+      agentId: 'claude', remoteSessionId: 'native',
+      transcriptFile: { t: 'happier.handoff.file.v1', filePath: sourceTranscript, offsetBytes: 0, sizeBytes: Buffer.byteLength(transcript) },
+    } });
+    await sourceExports.save({ handoffId, exportedAtMs: 1, sourceMachineId: machineId, targetMachineId: machineId, agentBundle });
+    boundary.memberUnreadableRoots = [activeServerDir];
+    const handlers = new Map<string, RpcHandler>();
+    registerMachineSessionHandoffRpcHandlers({
+      rpcHandlerManager: { registerHandler: (method: string, handler: RpcHandler) => handlers.set(method, handler) } as unknown as RpcHandlerManager,
+      localMachineId: machineId, runtimeConfig: { activeServerDir },
+      resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+        features: { sessions: { enabled: true, handoff: { enabled: true } }, machines: { enabled: true,
+          transfer: { enabled: true, directPeer: { enabled: true } } } }, capabilities: {},
+      }) }),
+      prepareMemberImport: async () => prepareMemberSessionHandoffImport(daemon.context, daemon),
+    });
+    const resumeRead = Promise.withResolvers<void>();
+    let stagingPath: string | undefined;
+    onStagedBundleRead = async path => {
+      stagingPath = path;
+      await resumeRead.promise;
+    };
+    const jobId = `prepare_${handoffId}`;
+    const leasePath = join(activeServerDir, 'session-handoff', 'prepare-target-jobs-staging', jobId, 'lease', 'lease.json');
+    try {
+      await expect(handlers.get(RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3)!({
+        handoffId, sourceMachineId: machineId, targetMachineId: machineId,
+        sourceSessionStorageMode: 'persisted', negotiatedTransportStrategy: 'direct_peer', targetPath,
+      })).resolves.toMatchObject({ handoffId, status: { jobId, status: 'pending' } });
+      const staged = await vi.waitFor(() => {
+        expect(stagingPath).toBeDefined();
+        return stagingPath!;
+      });
+      await expect(access(staged)).resolves.toBeUndefined();
+      await expect(handlers.get(RPC_METHODS.DAEMON_SESSION_HANDOFF_ABORT_V3)!({ handoffId, reason: 'user_cancelled' }))
+        .resolves.toMatchObject({ handoffId, status: { status: 'aborted' } });
+      await vi.waitFor(() => expect(boundary.phases).toContain('native_terminated'));
+    } finally {
+      resumeRead.resolve();
+      await vi.waitFor(async () => { await expect(access(leasePath)).rejects.toMatchObject({ code: 'ENOENT' }); }, { timeout: 10_000 });
+      await withPrepareTargetJobMutationLock(resolvePrepareTargetJobPath(activeServerDir, jobId), async () => {});
+    }
+    expect(boundary.phases).toContain('native_worker_ended');
+    await expect(access(stagingPath!)).rejects.toMatchObject({ code: 'ENOENT' });
+    const nativeEntries = await readdir(join(configDir, 'projects'), { recursive: true });
+    expect(nativeEntries.filter(entry => entry.endsWith('.jsonl'))).toEqual([]);
+  });
+});
+
+it.skipIf(process.platform !== 'linux').each([
+  { role: 'use', regranted: false },
+  { role: 'manage', regranted: false },
+  { role: 'use', regranted: true },
+] as const)('runs handoff import inside the member child ($role, regranted=$regranted)', async ({ role, regranted }) => {
   const plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
     runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
   onTestFinished(() => plugins.dispose());
   await withTempDir('handoff-native-import-', async root => {
-    const daemon = memberDaemon(root, undefined, { role });
+    const requesterIdentity = { kind: 'isolated' as const, homeServerIdentityId: 'home', separationRequired: true,
+      requester: { serverId: 'home', accountId: 'member', machineId: 'machine', installationId: 'installation' } };
+    const memberPreparation = regranted ? createAgentIsolationMemberPreparationBoundary({
+      activeServerDir: root, requesterIdentity, custodianAccountId: 'custodian', encryptionMode: 'plain', uid: 2401,
+    }) : undefined;
+    const daemon = memberDaemon(root, undefined, { role, memberPreparation });
+    if (memberPreparation) {
+      await mkdir(daemon.home, { mode: 0o700 });
+      const binding = await memberPreparation.prepare();
+      if (binding.kind !== 'ready') throw new Error(`Native member fixture did not prepare: ${JSON.stringify(binding)}`);
+      // Access loss revokes RunAs and invalidates readiness while retaining the binding.
+      memberPreparation.installed.delete('agent-runas');
+      invalidateVerifiedAgentIsolationMemberReadiness({ accountId: requesterIdentity.requester.accountId });
+      await expect(memberPreparation.members.read({ requesterIdentity })).resolves.toMatchObject({ identity: binding.identity });
+    }
+    // The handoff import receives the new Machine admission before a normal Session starts.
     const prepared = await prepareMemberSessionHandoffImport(daemon.context, daemon);
+    if (memberPreparation) {
+      expect(memberPreparation.installed.has('agent-runas'), 'Handoff admission should restore the member RunAs permission').toBe(true);
+    }
     const configDir = join(root, 'claude');
     // This worker runs in-process behind the native boundary fixture, so
     // isolate the plugin's native config writes in this test's temporary home.
@@ -622,7 +735,7 @@ it.skipIf(process.platform !== 'linux')('moves a guest\'s conversation to and fr
     const daemon = { agentIsolation, resolveHostHomeServerIdentityId: member.resolveHostHomeServerIdentityId, nativeOperationRuntime: {
       prepareNativeOperation: (input: Parameters<typeof prepareRequesterNativeOperation>[0]) => prepareRequesterNativeOperation(input, {
         machine: agentIsolation, homeServerIdentityId: 'home', machineId: 'machine', installationId: 'installation' }) } };
-    boundary.launch = async (input, output) => {
+    boundary.launch = async (input, output, signal) => {
       const frame = await readAgentLaunchFrame(input);
       if ('action' in frame) throw new Error('Expected a native launch');
       expect(frame.nativeIdentity).toBeUndefined();
@@ -630,7 +743,7 @@ it.skipIf(process.platform !== 'linux')('moves a guest\'s conversation to and fr
       const previousEnvironment = process.env;
       process.env = { ...previousEnvironment, ...frame.environment, HOME: home };
       try {
-        await runWorkspaceEffectWorker([], { input, output, signal: member.context.signal, currentDirectory: () => home });
+        await runWorkspaceEffectWorker([], { input, output, signal, currentDirectory: () => home });
       } finally { process.env = previousEnvironment; }
     };
     const ownerTranscript = join(home, '.claude/projects/owner/private.jsonl');

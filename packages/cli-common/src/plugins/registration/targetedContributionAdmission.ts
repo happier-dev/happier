@@ -624,22 +624,6 @@ export function resolveAdmittedTargetedContributions<TRenderer extends TargetedC
     }
 
     const declaredTargetPluginIds = new Set(params.pluginContributionPoints.map((point) => point.pluginId));
-    const actionsByQualifiedId = new Map<string, TargetedContributionActionDeclaration>();
-    for (const action of params.actions) {
-        if (!action.pluginId) continue;
-        const key = scopedActionKey(action.pluginId, action.definition.id,
-            action.occurrenceId ?? params.occurrenceIdsByPluginId[action.pluginId] ?? '');
-        if (!actionsByQualifiedId.has(key)) actionsByQualifiedId.set(key, action);
-    }
-    const renderersByOccurrence = new Map<string, Map<string, TRenderer>>();
-    for (const renderer of params.uiRenderersV2) {
-        const source = occurrenceKey(renderer.pluginId, renderer.occurrenceId ?? params.occurrenceIdsByPluginId[renderer.pluginId] ?? '');
-        const renderersByQualifiedId = renderersByOccurrence.get(source) ?? new Map<string, TRenderer>();
-        const key = buildPluginUiRendererContributionKey(renderer.pluginId, renderer.definition.id);
-        if (!renderersByQualifiedId.has(key)) renderersByQualifiedId.set(key, renderer);
-        renderersByOccurrence.set(source, renderersByQualifiedId);
-    }
-
     const candidates: Candidate[] = [];
     for (const declaration of [...params.targetedPluginContributions].sort((left, right) => (
         [
@@ -711,6 +695,26 @@ export function resolveAdmittedTargetedContributions<TRenderer extends TargetedC
         const limit = group[0]!.target.declaration.definition.maxContributionsPerContributor;
         if (limit === undefined || group.length <= limit) continue;
         for (const candidate of group) overLimitCandidateKeys.add(candidateSortKey(candidate));
+    }
+
+    // Operation and renderer lookups are scoped to the contributing plugin.
+    // The target or a plugin with no candidate cannot supply either.
+    const candidatePluginIds = new Set(candidates.map(candidate => candidate.declaration.pluginId));
+    const actionsByQualifiedId = new Map<string, TargetedContributionActionDeclaration>();
+    for (const action of params.actions) {
+        if (!action.pluginId || !candidatePluginIds.has(action.pluginId)) continue;
+        const key = scopedActionKey(action.pluginId, action.definition.id,
+            action.occurrenceId ?? params.occurrenceIdsByPluginId[action.pluginId] ?? '');
+        if (!actionsByQualifiedId.has(key)) actionsByQualifiedId.set(key, action);
+    }
+    const renderersByOccurrence = new Map<string, Map<string, TRenderer>>();
+    for (const renderer of params.uiRenderersV2) {
+        if (!candidatePluginIds.has(renderer.pluginId)) continue;
+        const source = occurrenceKey(renderer.pluginId, renderer.occurrenceId ?? params.occurrenceIdsByPluginId[renderer.pluginId] ?? '');
+        const renderersByQualifiedId = renderersByOccurrence.get(source) ?? new Map<string, TRenderer>();
+        const key = buildPluginUiRendererContributionKey(renderer.pluginId, renderer.definition.id);
+        if (!renderersByQualifiedId.has(key)) renderersByQualifiedId.set(key, renderer);
+        renderersByOccurrence.set(source, renderersByQualifiedId);
     }
 
     const admittedByPoint = new Map<string, AdmittedTargetedContribution<TRenderer>[]>();
@@ -818,7 +822,8 @@ export function resolveAdmittedTargetedContributions<TRenderer extends TargetedC
         }
         const knownSurfaceRoles = Object.keys(pointProtocol.surfaces ?? {}).sort();
         const requiredSurfaceRole = knownSurfaceRoles.find((role) => (
-            pointProtocol.surfaces?.[role]?.required && definition.surfaces?.[role] === undefined
+            pointProtocol.surfaces![role]!.required
+                && (!Object.hasOwn(definition.surfaces ?? {}, role) || definition.surfaces![role] === undefined)
         ));
         if (requiredSurfaceRole !== undefined) {
             oneDiagnostic(diagnostics, candidate.declaration, 'required_surface_missing');
@@ -891,7 +896,9 @@ export function resolveAdmittedTargetedContributions<TRenderer extends TargetedC
                 // As above, validate an additive binding against its owning
                 // contributor first, then omit it where the older target has
                 // no role contract to project.
-                const requirement = pointProtocol.surfaces?.[role];
+                const requirement = pointProtocol.surfaces && Object.hasOwn(pointProtocol.surfaces, role)
+                    ? pointProtocol.surfaces[role]
+                    : undefined;
                 if (!requirement) continue;
                 const inputValidation = prepareSurfaceValidation(
                     surfaceValidationsByLifecycleKey,

@@ -154,7 +154,8 @@ describe('happier session send plaintext sessions (integration)', () => {
         return;
       }
 
-      if (req.method === 'POST' && url.pathname === `/v2/sessions/${sessionId}/pending`) {
+      if (req.method === 'POST' && (url.pathname === `/v2/sessions/${sessionId}/pending`
+        || url.pathname === `/v2/sessions/${sessionId}/execution-runs/run-shared/pending`)) {
         const chunks: Buffer[] = [];
         for await (const chunk of req) {
           chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
@@ -464,6 +465,28 @@ describe('happier session send plaintext sessions (integration)', () => {
     }
   });
 
+  it('queues an editor’s message for a Run with no computer access', async () => {
+    const { handleSessionCommand } = await import('./index');
+    const previousExitCode = process.exitCode;
+    const output = captureConsoleJsonOutput();
+    guestGateway = true;
+    try {
+      await handleSessionCommand(['send', 'sess_integration_send_plain_123', 'Follow up', '--run', 'run-shared', '--json'], {
+        readCredentialsFn: async () => ({ token: 'token_test', encryption: null }),
+      });
+      const result = output.json();
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, kind: 'session_send' });
+      expect(receivedMessages).toEqual([expect.objectContaining({ t: 'plain', v: expect.objectContaining({
+        content: expect.objectContaining({ text: 'Follow up' }),
+      }) })]);
+      expect(mutationPaths).toEqual(['/v2/sessions/sess_integration_send_plain_123/execution-runs/run-shared/pending']);
+      expect(machineReadPaths).toEqual([]);
+    } finally {
+      output.restore();
+      process.exitCode = previousExitCode;
+    }
+  });
+
   it.each([true, false])('explains why a guest cannot send with a different model in a gateway Session (active: %s)', async (active) => {
     const { handleSessionCommand } = await import('./index');
     const previousExitCode = process.exitCode;
@@ -535,7 +558,7 @@ describe('happier session send plaintext sessions (integration)', () => {
         readCredentialsFn: async () => ({ token: 'token_test', encryption: null }),
       });
       expect(output.json()).toMatchObject({ ok: false, kind: 'session_send', error: {
-        code: 'not_authenticated', message: 'Not authenticated. Run "happier auth login" first.',
+        code: 'not_authenticated', message: expect.stringContaining('happier auth login --force'),
         failureCause: { httpStatus: 401 }, details: { admission: { status: 'accepted', localId } },
       } });
       expect(output.json()).not.toHaveProperty('data.sent', false);

@@ -88,11 +88,13 @@ export async function takeReviewSessionSetupV1(input: Readonly<{ reviewInput: Re
     const open = readOpenReviewer(reviewer);
     if (reviewer.kind !== 'engine' || open?.agentTargetKey !== agentTargetKey || open.roleId && !roleIds.includes(open.roleId)) return reviewer;
     const options = reviewer.sessionConfigOptionOverrides;
+    const inheritsEffort = reasoningEffort && !options?.overrides[reasoningEffort.optionId]
+      && !reviewInput.sessionConfigOptionOverrides?.overrides[reasoningEffort.optionId];
     return ReviewReviewerSelectionV1Schema.parse({ ...reviewer,
       // A Session on its Agent's own unnamed model keeps the reviewer there too, not on the Account's default Provider.
       ...(teamCredentialModel ? { teamCredentialModel } : { modelSelection: modelSelection ?? null }),
       ...(connectedServices ? { connectedServices } : teamCredentialModel ? {} : { connectedServices: null }),
-      ...(reasoningEffort && !options?.overrides[reasoningEffort.optionId] ? { sessionConfigOptionOverrides: {
+      ...(inheritsEffort ? { sessionConfigOptionOverrides: {
         v: 1 as const, updatedAt: options?.updatedAt ?? 0,
         overrides: { ...options?.overrides, [reasoningEffort.optionId]: { value: reasoningEffort.value, updatedAt: 0 } },
       } } : {}),

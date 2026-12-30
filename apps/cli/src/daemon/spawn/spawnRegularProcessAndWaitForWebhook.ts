@@ -1,6 +1,7 @@
 import type { PersistedTakeoverAdmissionWaitRegistration } from './persistedTakeoverAdmission';
 import type { ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
+import { readSpawnSessionRefusalCode } from '@happier-dev/protocol/spawnSession';
 import { isPidPresent } from '@happier-dev/cli-common/process';
 import { startSessionLaunchPhase, type SessionLaunchPhaseStatus } from '@/session/creation/sessionLaunchTiming';
 import { configuration } from '@/configuration';
@@ -120,6 +121,7 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
   let launchMode = 'detached';
   let needsUnstartedCleanup = false;
   let runnerStartStatus: SessionLaunchPhaseStatus = 'failed';
+  let runnerStartErrorCode: string | undefined;
   let started: StartedSessionProcess;
   let lateCancellation: Extract<SpawnSessionResult, { type: 'error' }> | undefined;
   try {
@@ -166,6 +168,7 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
       }
       if (added.status !== 'added') {
         runnerStartStatus = added.status;
+        if (added.result.type === 'error') runnerStartErrorCode = readSpawnSessionRefusalCode(added.result.errorDetail);
         needsUnstartedCleanup = true;
         return added.result;
       }
@@ -229,7 +232,9 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
     if (params.launchSignal?.aborted && error === params.launchSignal.reason) runnerStartStatus = 'cancelled';
     throw error;
   } finally {
-    if (!lateCancellation) finishRunnerStart(runnerStartStatus, { launchMode });
+    if (!lateCancellation) finishRunnerStart(runnerStartStatus, {
+      launchMode, ...(runnerStartErrorCode === undefined ? {} : { errorCode: runnerStartErrorCode }),
+    });
     if (needsUnstartedCleanup) await cleanupUnstartedLaunch(params);
   }
   const finishWebhookWait = startSessionLaunchPhase('runner_wait_for_webhook', correlation);

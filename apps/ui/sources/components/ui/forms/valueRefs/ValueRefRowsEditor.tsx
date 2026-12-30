@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 import type { ValueRefV1 } from '@happier-dev/protocol/valueRefs/valueRefV1';
 
@@ -12,12 +11,8 @@ import {
   type DropdownMenuItem,
 } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
-import {
-  resolveFieldBoxColors,
-  FIELD_BOX_METRICS,
-} from '@/components/ui/forms/fieldBox';
+import { FIELD_BOX_METRICS } from '@/components/ui/forms/fieldBox';
 import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
-import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
@@ -30,6 +25,8 @@ import type { AccountSettingsScope } from '@/sync/domains/settings/scope/account
 import { t } from '@/text';
 
 import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
+import { SavedSecretField } from './SavedSecretField';
+import { SpecialValueRefText } from './SpecialValueRefText';
 import {
   ValueRefEditorModal,
   getValueRefEditorModalTitle,
@@ -175,31 +172,34 @@ export const ValueRefRowsEditor = React.memo(function ValueRefRowsEditor(
   );
 
   const openRowModal = React.useCallback(
-    (key: string | null, valueRef: ValueRefV1) => {
+    (originalKey: string | null, valueRef: ValueRefV1, pendingName?: string) => {
       Modal.show({
         component: ValueRefEditorModal,
         props: {
           kind: props.kind,
-          initialKey: key ?? '',
+          initialKey: pendingName ?? originalKey ?? '',
           lockKey: props.declaredNames === true,
           initialValueRef: valueRef,
           secrets: props.secrets,
           ...(props.scope === undefined ? {} : { scope: props.scope }),
           onDelete:
-            key === null || props.declaredNames === true
+            originalKey === null || props.declaredNames === true
               ? null
               : () => {
-                  editor.removeEntry(key);
+                  editor.removeEntry(originalKey);
                 },
           onSubmit: ({ key: nextKey, valueRef: nextValueRef }) => {
-            const result = editor.submitEntry(key, nextKey, nextValueRef);
-            if (!result.ok)
+            const result = editor.submitEntry(originalKey, nextKey, nextValueRef);
+            if (!result.ok) {
               Modal.alert(
                 t('common.error'),
                 result.error === 'duplicate_key'
                   ? t('capabilities.valueRows.duplicateName')
                   : t('errors.operationFailed'),
               );
+            } else if (pendingName !== undefined) {
+              setPendingRow(false);
+            }
             return result.ok;
           },
         },
@@ -338,10 +338,7 @@ export const ValueRefRowsEditor = React.memo(function ValueRefRowsEditor(
             return result;
           }}
           onRemove={() => setPendingRow(false)}
-          onEditInModal={() => {
-            setPendingRow(false);
-            openRowModal(null, { t: 'literal', v: '' });
-          }}
+          onEditInModal={(name) => openRowModal(null, { t: 'literal', v: '' }, name)}
         />
       ) : null}
       {readOnly || props.declaredNames === true || props.addLabel === undefined ? null : (
@@ -391,7 +388,7 @@ const ValueRefInlineRow = React.memo(function ValueRefInlineRow(
     commitOnChange?: boolean;
     onSubmit: (key: string, valueRef: ValueRefV1) => SubmitResult;
     onRemove: () => void;
-    onEditInModal: () => void;
+    onEditInModal: (name: string) => void;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -410,8 +407,13 @@ const ValueRefInlineRow = React.memo(function ValueRefInlineRow(
 
   // Follow the saved value whenever it changes underneath (another device, a type change committed here).
   React.useEffect(() => {
-    setType(rowType(props.valueRef));
-    setValue(literalText(props.valueRef));
+    const nextType = rowType(props.valueRef);
+    const nextValue = literalText(props.valueRef);
+    setType(nextType);
+    // A machine variable's saved form includes braces even when the person omitted them.
+    setValue((current) => nextType === 'machine' && machineValue(current) === nextValue
+      ? current
+      : nextValue);
   }, [props.valueRef]);
   React.useEffect(() => {
     if (props.rowKey !== null) setName(props.rowKey);
@@ -555,8 +557,7 @@ const ValueRefInlineRow = React.memo(function ValueRefInlineRow(
     [props.declaredName],
   );
 
-  const fieldColors = resolveFieldBoxColors(theme);
-  const special = type === 'template' || type === 'sessionAttested';
+  const special = props.valueRef.t === 'template' || props.valueRef.t === 'sessionAttested';
 
   return (
     <View style={styles.rowWrap}>
@@ -595,40 +596,14 @@ const ValueRefInlineRow = React.memo(function ValueRefInlineRow(
         )}
         <View style={styles.value}>
           {type === 'savedSecret' ? (
-            <HappierPressable
-                            testID={`${props.testID}.value`}
-                            onPress={() => pickSecret('savedSecret')}
-                            accessibilityRole="button"
-                            accessibilityLabel={props.secretName ?? t('capabilities.valueRows.chooseSecret')}
-                            hasPopup="dialog"
-                        >
-                            {renderDropdownItemTriggerRightElement({
-                                detail: props.secretName,
-                                open: false,
-                                detailColor: theme.colors.text.primary,
-                                chevronColor: theme.colors.text.secondary,
-                                field: resolveFieldBoxColors(theme, props.attention ? 'invalid' : 'idle'),
-                                placeholder: t('capabilities.valueRows.chooseSecret'),
-                                placeholderColor: theme.colors.input.placeholder,
-                                leading: <Icon name="lock" size={14} color={theme.colors.text.secondary} />,
-                                fieldSpan: 'row',
-                            })}
-                        </HappierPressable>
+            <SavedSecretField
+              testID={`${props.testID}.value`}
+              secretName={props.secretName}
+              attention={props.attention}
+              onPress={() => pickSecret('savedSecret')}
+            />
           ) : special ? (
-            <Text
-              variant="body"
-              numberOfLines={1}
-              style={[
-                styles.specialValue,
-                { color: theme.colors.text.secondary },
-              ]}
-            >
-              {props.valueRef.t === 'template'
-                ? props.valueRef.template
-                : props.valueRef.t === 'sessionAttested'
-                  ? props.valueRef.field
-                  : ''}
-            </Text>
+            <SpecialValueRefText valueRef={props.valueRef} />
           ) : (
             <FieldTextInput
               testID={`${props.testID}.value`}
@@ -680,7 +655,7 @@ const ValueRefInlineRow = React.memo(function ValueRefInlineRow(
             onSelect={(id) => {
               setMenuOpen(false);
               if (id === 'remove') props.onRemove();
-              else props.onEditInModal();
+              else props.onEditInModal(name);
             }}
             placement="bottom"
             popoverAnchorAlign="end"
@@ -783,9 +758,6 @@ const styles = StyleSheet.create((theme) => ({
   declaredName: {
     ...Typography.mono(),
     ...({ overflowWrap: 'anywhere' } as const),
-  },
-  specialValue: {
-    ...Typography.mono(),
   },
   mono: {
     ...Typography.mono(),

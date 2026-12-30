@@ -6,6 +6,7 @@ import type { StoredCredentials } from '@/persistence';
 import type { UsagePacingTargetsV1 } from '@happier-dev/protocol/account/settings/usagePacingPreferencesV1';
 import { resolveQualifiedProviderAccountUsageSourceV4, readQualifiedProviderAccountUsageRecordV4, readQualifiedProviderAccountUsageHistoryV4, requestQualifiedProviderAccountUsageHistoryV4, type QualifiedProviderAccountUsageHeadV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { AccountEncryptionMaterialUnavailableError } from '@/api/client/encryptionKey';
+import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import type { AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
 import type { PendingResetStartsReadInputV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
@@ -180,8 +181,12 @@ async function readProviderAccountUsageQuota(input: ConnectedServiceQuotaGetInpu
       // The exact range is still needed when the Home has no covering projection.
       return await readCompleteUsageHistory(readPage, range);
     })(),
-    options.head?.summaries ?? readQualifiedProviderAccountUsageDaySummariesV4({ ...transport, query: { recordId: resolution.recordId, range } })
-      .then(result => (result?.summaries ?? []).map(({ dayStartAtMs, payload }) => ({ dayStartAtMs, content: payload.content }))),
+    options.head?.summaryCoverage ?? readQualifiedProviderAccountUsageDaySummariesV4({
+      ...transport, query: { recordId: resolution.recordId, range, includeCoverage: true },
+    }).then(result => ({
+      summaries: (result?.summaries ?? []).map(({ dayStartAtMs, payload }) => ({ dayStartAtMs, content: payload.content })),
+      missingDays: result?.missingDays ?? [],
+    })),
   ]).then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error })) : null;
   const pendingRead = options.includePendingWork === false ? null
     : (options.readPendingResetStarts ?? readPendingResetStartsForSource)({ token: options.credentials.token, source: request.source,
@@ -197,16 +202,16 @@ async function readProviderAccountUsageQuota(input: ConnectedServiceQuotaGetInpu
   if (current && resolution && current.recordKey.accountSubjectId !== resolution.providerAccountId) throw new ProviderAccountUsageReadErrorV1('provider_account_usage_identity_mismatch');
   const history = await historyRead;
   if (history?.ok === false) throw history.error;
-  const [page, summaryRead] = history?.value ?? [null, []];
+  const [page, summaryRead] = history?.value ?? [null, null];
   await options.assertCurrent?.();
   const { nowMs, waitingWork } = pendingRead
     ? await readWaitingWork(await pendingRead, current, options)
     : { nowMs: options.nowMs ?? Date.now(), waitingWork: undefined };
-  const daySummaries = range && resolution ? await options.recoveryReader.open(predecessorHistory => summaryRead.map(summary =>
+  const daySummaries = summaryRead && resolution ? await options.recoveryReader.open(predecessorHistory => summaryRead.summaries.map(summary =>
     openProviderAccountUsageDaySummaryV1({ recordId: resolution.recordId, dayStartAtMs: summary.dayStartAtMs,
       accountMode: options.accountMode, material, content: summary.content, predecessorHistory }))) : undefined;
   await options.assertCurrent?.();
-  return projectProviderAccountUsageQuotaReadV1({ input: request, current, daySummaries,
+  return projectProviderAccountUsageQuotaReadV1({ input: request, current, daySummaries, missingDays: summaryRead?.missingDays,
     history: page ?? (request.history ? { entries: [], nextCursor: null } : undefined),
     nowMs, targets: options.targets, waitingWork });
 }
@@ -228,9 +233,16 @@ async function readWaitingWork(pendingRead: { ok: true; value: Awaited<ReturnTyp
   const witnessedEntries = await Promise.all(pending.entries.map(async entry => {
     if (!entry.authorityCurrent) return { entry, witness: null };
     const { recordId, witness } = entry.reset;
-    return { entry, witness: await readWitness({ recordId, witness }, options) };
+    try {
+      return { entry, witness: await readWitness({ recordId, witness }, options) };
+    } catch (error) {
+      if (!(error instanceof UsageHistoryWitnessTransportError)) throw error;
+      return null;
+    }
   }));
+  options.signal?.throwIfAborted();
   await options.assertCurrent?.();
+  if (!witnessedEntries.every(entry => entry !== null)) return finish({ status: 'unavailable', reason: 'read_failed' });
   // One post-read instant qualifies waiting work and pace; explicit as-of time
   // remains fixed even if a transport response or currentness check was held.
   const nowMs = options.nowMs ?? Date.now();
@@ -250,17 +262,32 @@ export function createProviderAccountUsageHistoryWitnessReader(): typeof readPro
     const key = JSON.stringify([recordId, witness.id, witness.observedAtMs]);
     let read = reads.get(key);
     if (!read) {
-      read = readProviderAccountUsageHistoryWitnessV4(input, options);
+      read = readUsageHistoryWitness(input, options, true);
       reads.set(key, read);
     }
     return read;
   };
 }
 
-export async function readProviderAccountUsageHistoryWitnessV4(input: Readonly<{ recordId: ProviderAccountUsageRecordId; witness: ProviderAccountUsageHistoryWitnessV1 }>, options: ProviderAccountUsageReadOptions): Promise<ProviderAccountUsageSnapshotV1 | null> {
+type UsageHistoryWitnessInput = Readonly<{ recordId: ProviderAccountUsageRecordId; witness: ProviderAccountUsageHistoryWitnessV1 }>;
+
+class UsageHistoryWitnessTransportError extends Error {}
+
+export async function readProviderAccountUsageHistoryWitnessV4(input: UsageHistoryWitnessInput, options: ProviderAccountUsageReadOptions): Promise<ProviderAccountUsageSnapshotV1 | null> {
+  return await readUsageHistoryWitness(input, options, false);
+}
+
+async function readUsageHistoryWitness(input: UsageHistoryWitnessInput, options: ProviderAccountUsageReadOptions,
+  retainQuotaOnTransportFailure: boolean): Promise<ProviderAccountUsageSnapshotV1 | null> {
   await options.assertCurrent?.();
   const page = await readQualifiedProviderAccountUsageHistoryV4({ token: options.credentials.token, query: input, signal: options.signal, authorizeRequest: options.authorizeRequest,
-    requestPurpose: 'connected-accounts:quota-qualification' });
+    requestPurpose: 'connected-accounts:quota-qualification' }).catch((error: unknown) => {
+    if (retainQuotaOnTransportFailure && !options.signal?.aborted && !axios.isCancel(error) && axios.isAxiosError(error)
+      && classifyServerEndpointError(error, { allowMessageHeuristics: false }).retryable) {
+      throw new UsageHistoryWitnessTransportError('Waiting-work witness read failed', { cause: error });
+    }
+    throw error;
+  });
   await options.assertCurrent?.();
   if (!page) return null;
   const opened = await withUsageRecovery(options, scope => scope.recoveryReader.open(predecessorHistory => openProviderAccountUsageHistoryPageV4({

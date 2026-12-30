@@ -2,7 +2,8 @@ import type { JsonValue } from '@happier-dev/protocol';
 import type { ActionOperationProgressV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { ManagedEnrollmentFullCorrelationV1Schema, type ManagedControllerPresetContentV1, type ManagedControllerCurrentnessV1, type ManagedEnrollmentCorrelationV1, type ManagedEnrollmentFullCorrelationV1, type ManagedMachineActionIdV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { readManagedBootstrapRetryRefusalV1, VERCEL_BOOTSTRAP_STOPPED_REASON, type ManagedMachineFullV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { formatManagedBootstrapReasonV1, readManagedBootstrapReasonV1, readManagedBootstrapRetryRefusalV1,
+    VERCEL_BOOTSTRAP_STOPPED_REASON, type ManagedMachineFullV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { AcquireResultV1Schema, ManagedBootstrapCarrierV1Schema, ProviderObservationV1Schema, type AcquireResultV1, type ManagedBootstrapCarrierV1, type ProviderObservationV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { MachineProvisionerCheckResultV1Schema, MachineProvisionerOptionsResultV1Schema, projectMachineProvisionerSelectionV1,
     readMachineProvisionerSelectionForLaunchV1, readMachineProvisionerPrerequisitesV1, type MachineProvisionerDestroyResultV1Schema, type MachineProvisionerPowerResultV1Schema, type MachineProvisionerRebuildResultV1Schema, type MachineProvisionerOptionsResultV1, type MachineProvisionerContributionV1, type MachineProvisionerRoleV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
@@ -11,15 +12,31 @@ import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plu
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { readSshCommandFailure } from '@happier-dev/protocol/ssh/commandFailure';
+import { normalizeRemoteFirstPartyHomeDir } from '../../systemTasks/ssh/remoteFirstPartyInstallPath.js';
+import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import { readUnexpectedActionErrorDiagnosticV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SystemTaskExecutionError } from '../../systemTasks/runSystemTask.js';
+import { projectGuestSharedLibraryFailure } from '../../systemTasks/flows/remoteHomeEnrollmentFailure.js';
 import type { ManagedNativeBootstrapIO } from '../../systemTasks/kinds/managedMachineEnrollment.js';
 import { createManagedNativeBootstrapIO } from './nativeBootstrap.js';
+import { ManagedEnrollmentPolicyRefusal } from './enrollmentPolicy.js';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { ManagedMachineControllerError, ManagedMachineNativeEffectGuardRefusal, ManagedMachineNativeRefusal } from './controllerErrors.js';
 export { captureManagedPendingNativeIdentity, captureManagedSubmittedNativeIdentity, readManagedIssuedNativeFact,
     type CapturedManagedNativeIdentity } from './issuedNativeIdentity.js';
 export { bindManagedMachineRoleCredentials, captureManagedMachineRoleCredentialConfigurationsV1,
     projectManagedMachineRolePurposeBindingsV1, readManagedMachineRoleCredentialConfigurationsV1 } from './roleCredentials.js';
+
+export { normalizeRemoteFirstPartyHomeDir };
+
+export function assertManagedGuestCliUpdateHome(installedChannel: PublicReleaseRingId | undefined, homeChannel: PublicReleaseRingId): void {
+    if (normalizeRemoteFirstPartyHomeDir(undefined, installedChannel) === normalizeRemoteFirstPartyHomeDir(undefined, homeChannel)) return;
+    const errorCode = 'guest_update_not_supported';
+    const message = 'This computer was made with another version line. Rebuild it or make a new one to change version lines.';
+    throw new SystemTaskExecutionError(errorCode, message, {
+        cause: { ok: false, errorCode, error: message, effectAttempted: false } satisfies ActionExecuteFailure,
+    });
+}
 
 type NativeIntentResult = ReturnType<typeof MachineProvisionerDestroyResultV1Schema.parse>
     | ReturnType<typeof MachineProvisionerRebuildResultV1Schema.parse>;
@@ -74,7 +91,7 @@ export type ManagedNativeInvocationIO = Readonly<{
     signal?: AbortSignal; timeoutMs?: number | null; onStdoutChunk?: (text: string) => void;
     channel?: ManagedNativeChannelIO;
     beforeNativeEffect?: () => Promise<void>;
-    /** Selected in place of the launch's credentials for this one call; only the Delete owner sets it. */
+    /** A finite Stop or Delete may use a verified replacement for the launch credential. */
     credentials?: ManagedMachineFullV1['launch']['credentials'];
     beforeDestroy?: (invokeGuestRole: (role: 'exec' | 'bootstrap', body: unknown, io?: ManagedNativeInvocationIO) => Promise<JsonValue | null>) => Promise<void>;
 }>;
@@ -156,6 +173,8 @@ export type ManagedMachineReconciliation = Readonly<{
     signal?: AbortSignal;
     /** This Retry replaces the enrolled computer's sign-in through the same setup. */
     signInAgain?: true;
+    /** The Home's CLI identity admitted for an in-place Update. */
+    replacementGuestCli?: ManagedMachineFullV1['guestCli'];
     /** Local Session placement needs native custody, without enrolling a guest daemon. */
     acquisitionMode?: 'enrolled' | 'resource-bound';
     /** Passive controller refresh observes power without settling an admitted native operation. */
@@ -177,6 +196,8 @@ export type ManagedMachineReconciliation = Readonly<{
     waitForObservation(): Promise<unknown>;
     onResource?(machine: ManagedMachineFullV1): void;
     onReportFailure?(error: unknown): void;
+    /** The scheduled host settles only definite refusals against the retained creation. */
+    reportCreationRefusal?(machine: ManagedMachineFullV1, phase: 'acquire' | 'enrollment', refusal: unknown): Promise<void>;
     /** Foreground acquisition may acknowledge the retained creation; its row still records bootstrap failure. */
     settleBootstrapFailure?(machine: ManagedMachineFullV1): ManagedMachineFullV1;
     onProgress?(progress: ActionOperationProgressV1): void;
@@ -200,8 +221,10 @@ export function buildManagedBootstrapInput(input: Readonly<{
 
 function acquisitionFailure(result: Exclude<AcquireResultV1, { kind: 'bound' }>) {
     const details = result.nativeCause ? { kind: 'managedNative' as const, nativeCause: result.nativeCause } : undefined;
-    return result.kind === 'rejected' ? new ManagedMachineNativeRefusal(result.code, undefined, details)
-        : new ManagedMachineControllerError('native_acquisition_unconfirmed', undefined, details);
+    if (result.kind === 'rejected') return new ManagedMachineNativeRefusal(result.code, undefined, details);
+    const code = result.kind === 'unknown' && result.recovery.reason === 'credential_unavailable'
+        ? result.recovery.reason : 'native_acquisition_unconfirmed';
+    return new ManagedMachineControllerError(code, undefined, details);
 }
 
 /** Initial issued acquisitions retain the same facts as the configurator, without changing admitted input. */
@@ -253,11 +276,13 @@ export async function reconcileManagedAcquisitionIdentity(input: Pick<ManagedMac
     const reportBound = input.action === 'machines.managed.acquire' || input.action === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1
         ? await input.home.preparePendingAcquireBoundReport(machine) : null;
     let result: AcquireResultV1;
+    let readRefusal: ManagedMachineControllerError | undefined;
     try {
         result = AcquireResultV1Schema.parse(await invoke('reconcile', retained ? { nativeOperation: retained.value }
             : { correlation: { managedId: machine.id, requestId: input.requestId, launch: machine.launch.choices } }));
     } catch (error) {
         if (input.signal?.aborted || error instanceof ManagedMachineNativeEffectGuardRefusal) throw error;
+        if (error instanceof ManagedMachineControllerError) readRefusal = error;
         const failure = managedNativeReadFailure(error);
         result = { kind: 'unknown', recovery: { reference: machine.recovery?.reference ?? machine.id, reason: failure.reason! },
             ...(failure.nativeCause ? { nativeCause: failure.nativeCause } : {}) };
@@ -272,9 +297,10 @@ export async function reconcileManagedAcquisitionIdentity(input: Pick<ManagedMac
             }
             const absent = observation.availability === 'absent';
             return await input.home.row('report', { ...input.home.correlation(machine),
+                // The provider's exact read decides: a search can still list what Delete already removed.
                 result: absent ? { kind: 'rejected', code: 'managed_not_found' } : result,
-                observation: absent ? { ...observation, reason: observation.reason ?? 'managed_not_found' }
-                    : withManagedBootstrapObservation(machine, observation, input.provisioner) }, null);
+                observation: withManagedBootstrapObservation(machine,
+                    absent ? { ...observation, reason: observation.reason ?? 'managed_not_found' } : observation, input.provisioner) }, null);
         }
         return reportBound ? await reportBound(result)
             : await input.home.row('report', { ...input.home.correlation(machine), result }, null);
@@ -290,7 +316,7 @@ export async function reconcileManagedAcquisitionIdentity(input: Pick<ManagedMac
     const reported = await input.home.row('report', { ...input.home.correlation(machine), result: fact,
         observation: { observedAt: Date.now(), availability: absent ? 'absent' : 'unavailable', reason,
             ...(result.nativeCause ? { nativeCause: result.nativeCause } : {}) } }, null);
-    if (input.action === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1) throw acquisitionFailure(fact);
+    if (input.action === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1) throw readRefusal ?? acquisitionFailure(fact);
     return reported;
 }
 
@@ -302,33 +328,49 @@ function managedNativeReadFailure(error: unknown): ProviderObservationV1 & { rea
         ...(nativeCause ? { nativeCause } : {}) };
 }
 
-function hasUnverifiedSshService(machine: ManagedMachineFullV1, provisioner?: MachineProvisionerContributionV1): boolean {
-    const reason = machine.observation?.reason;
-    return Boolean(machine.enrolledMachineId && provisioner && !provisioner.bootstrapTransport
-        && (reason === 'bootstrap.ssh_command_failed' || reason === 'bootstrap.daemon_service_not_ready'
-            || reason === 'bootstrap.daemon_process_start_failed'));
+function readUnfinishedGuestStartup(machine: ManagedMachineFullV1, provisioner?: MachineProvisionerContributionV1): 'native' | 'ssh' | undefined {
+    const reason = readManagedBootstrapReasonV1(machine.observation?.reason);
+    if (!machine.enrolledMachineId || reason?.step !== 'bootstrap') return undefined;
+    if (reason.code === 'native_boot_unconfirmed') return 'native';
+    if (provisioner && !provisioner.bootstrapTransport && (reason.code === 'ssh_command_failed'
+        || reason.code === 'daemon_service_not_ready' || reason.code === 'daemon_process_start_failed')) return 'ssh';
 }
 
-function hasEnrollmentPolicyHomeFailure(machine: ManagedMachineFullV1): boolean {
-    return Boolean(machine.enrolledMachineId && machine.observation?.reason === 'bootstrap.project_requester_home_unavailable');
+function pendingEnrollmentPolicyObservation(machine: ManagedMachineFullV1): ProviderObservationV1 | undefined {
+    const observation = machine.observation;
+    const reason = readManagedBootstrapReasonV1(observation?.reason);
+    return reason?.step === 'policy' || (machine.enrolledMachineId && reason?.code === 'project_requester_home_unavailable')
+        ? observation : undefined;
+}
+
+function retainBootstrapFailure(observation: ProviderObservationV1, retained: ProviderObservationV1): ProviderObservationV1 {
+    return { ...observation, reason: retained.reason,
+        ...(retained.nativeCause ? { nativeCause: retained.nativeCause } : {}),
+        ...(retained.carrierFailure ? { carrierFailure: retained.carrierFailure } : {}) };
+}
+
+/** Power and size say nothing about a creation policy that never finished, so it stays named. */
+export function retainPendingEnrollmentPolicy(machine: ManagedMachineFullV1, observation: ProviderObservationV1): ProviderObservationV1 {
+    const policy = pendingEnrollmentPolicyObservation(machine);
+    return policy ? retainBootstrapFailure(observation, policy) : observation;
 }
 
 /** Native Running does not confirm enrollment, guest service readiness or policy completion. */
 function withManagedBootstrapObservation(machine: ManagedMachineFullV1, observation: ProviderObservationV1,
     provisioner?: MachineProvisionerContributionV1): ProviderObservationV1 {
+    const policy = pendingEnrollmentPolicyObservation(machine);
+    if (policy) return retainBootstrapFailure(observation, policy);
     if (machine.workspaceAttachment || observation.availability === 'absent') return observation;
     const stopped = readManagedBootstrapRetryRefusalV1(machine.observation);
     if (stopped && observation.power !== 'running') {
         const nativeCause = machine.observation?.nativeCause;
         return { ...observation, reason: VERCEL_BOOTSTRAP_STOPPED_REASON, ...(nativeCause ? { nativeCause } : {}) };
     }
-    if ((machine.enrolledMachineId || observation.reason)
-        && !hasUnverifiedSshService(machine, provisioner) && !hasEnrollmentPolicyHomeFailure(machine)) return observation;
-    const retained = !stopped && machine.observation?.reason?.startsWith('bootstrap.') ? machine.observation : undefined;
-    if (!retained && (observation.availability !== 'present' || observation.power !== 'running')) return observation;
-    return { ...observation, reason: retained?.reason ?? 'bootstrap.incomplete',
-        ...(retained?.nativeCause ? { nativeCause: retained.nativeCause } : {}),
-        ...(retained?.carrierFailure ? { carrierFailure: retained.carrierFailure } : {}) };
+    if ((machine.enrolledMachineId || observation.reason) && !readUnfinishedGuestStartup(machine, provisioner)) return observation;
+    const retained = !stopped && readManagedBootstrapReasonV1(machine.observation?.reason) ? machine.observation : undefined;
+    if (retained) return retainBootstrapFailure(observation, retained);
+    if (observation.availability !== 'present' || observation.power !== 'running') return observation;
+    return { ...observation, reason: formatManagedBootstrapReasonV1('incomplete') };
 }
 
 /** The report retains the submitted controller, and omits it for an Account-owned submission. */
@@ -368,7 +410,16 @@ export async function reconcileManagedBoundNativeIntent(input: Readonly<{
         return await input.home.row('report-intent', { ...correlation, result }, null);
     }
     const observation = ProviderObservationV1Schema.parse(await input.invoke('inspect', { resource: resource.value }));
-    return await input.home.row('report-intent', { ...correlation, result: { kind: 'unknown' }, observation }, null);
+    return await input.home.row('report-intent', { ...correlation, result: { kind: 'unknown' },
+        observation: retainPendingEnrollmentPolicy(machine, observation) }, null);
+}
+
+export function canInspectManagedMachineWithoutProvider(machine: Pick<ManagedMachineFullV1,
+    'allocation' | 'resource' | 'nativeOperationRef' | 'homeStop' | 'controller' | 'reviewedFacts'>): boolean {
+    return machine.allocation === 'confirmed-absent'
+        // The Home rents this one with its own key; its row already is the answer.
+        || machine.homeStop === true && !machine.controller && !machine.reviewedFacts?.provisioner
+        || machine.allocation === 'unsubmitted' && !machine.resource && !machine.nativeOperationRef;
 }
 
 /** Read retained native custody without allocating, waking or enrolling a guest. */
@@ -380,8 +431,7 @@ export async function inspectManagedMachine(input: Pick<ManagedMachineReconcilia
         resolveProvisioner?: () => Promise<ManagedMachineReconciliation['provisioner']>;
     }>): Promise<ManagedMachineFullV1> {
     const machine = input.machine;
-    if (machine.allocation === 'confirmed-absent'
-        || !machine.resource && !machine.nativeOperationRef && machine.allocation !== 'may-exist') return machine;
+    if (canInspectManagedMachineWithoutProvider(machine)) return machine;
     const provisioner = input.provisioner ?? await input.resolveProvisioner?.();
     if (!machine.resource && !machine.nativeOperationRef && !provisioner?.reconciliation) return machine;
     if (!machine.resource && machine.allocation === 'may-exist') {
@@ -398,10 +448,10 @@ export async function inspectManagedMachine(input: Pick<ManagedMachineReconcilia
         input.signal?.throwIfAborted();
         observation = { observedAt: Date.now(), availability: 'unavailable', power: 'unknown', billing: provisioner?.billing, reason: 'provider_unavailable' };
     }
-    if (machine.enrolledMachineId && machine.observation?.reason?.startsWith('bootstrap.')
+    if (machine.enrolledMachineId && readManagedBootstrapReasonV1(machine.observation?.reason)
         && (!readManagedBootstrapRetryRefusalV1(machine.observation) || observation.power === 'running')
-        && observation.availability === 'present' && !hasUnverifiedSshService(machine, provisioner)
-        && !hasEnrollmentPolicyHomeFailure(machine)) await input.complete?.(machine);
+        && observation.availability === 'present' && !readUnfinishedGuestStartup(machine, provisioner)
+        && !pendingEnrollmentPolicyObservation(machine)) await input.complete?.(machine);
     return await input.home.row('report', { ...input.home.correlation(machine), result: { kind: 'bound', resource: machine.resource },
         observation: withManagedBootstrapObservation(machine, observation, provisioner) });
 }
@@ -425,17 +475,70 @@ export async function reconcileManagedMachine(input: ManagedMachineReconciliatio
         const nativeCause = machine.observation?.nativeCause;
         throw new ManagedMachineControllerError(retryRefusal, undefined, nativeCause ? { kind: 'managedNative', nativeCause } : undefined);
     }
-    const resumeSetup = retry && !input.signInAgain && hasUnverifiedSshService(machine, provisioner);
-    const resumePolicies = retry && !input.signInAgain && machine.resource && hasEnrollmentPolicyHomeFailure(machine)
+    const resumeSetup = retry && !input.signInAgain && readUnfinishedGuestStartup(machine, provisioner) === 'ssh';
+    const resumePolicies = retry && !input.signInAgain && machine.resource && machine.enrolledMachineId && pendingEnrollmentPolicyObservation(machine)
         ? input.bootstrap.complete : undefined;
-    const unverifiedServiceReason = resumeSetup ? machine.observation?.reason : undefined;
+    const pendingPolicy = Boolean(pendingEnrollmentPolicyObservation(machine));
+    const unfinishedReason = resumeSetup || pendingPolicy ? machine.observation?.reason : undefined;
+    const reportBootstrapFailure = async (failure: unknown): Promise<ManagedMachineFullV1> => {
+        // Only typed producer codes and privacy-projected native facts are public; exception text stays private.
+        const policyRefusal = failure instanceof ManagedEnrollmentPolicyRefusal;
+        const error = policyRefusal ? failure.refusal : failure;
+        const code = error instanceof ManagedMachineControllerError || error instanceof SystemTaskExecutionError ? error.code : 'failed';
+        if (code === 'failed') {
+            try {
+                const diagnostic = readUnexpectedActionErrorDiagnosticV1(error);
+                const cause = readUnexpectedActionErrorDiagnosticV1(error instanceof Error ? error.cause : undefined);
+                console.warn('[managed] Guest bootstrap failed', {
+                    managedId: machine.id,
+                    errorClass: diagnostic.errorClass,
+                    errorCode: diagnostic.errorCode ?? cause.errorCode,
+                    httpStatus: diagnostic.httpStatus ?? cause.httpStatus,
+                });
+            } catch { /* Diagnostics cannot replace the retained bootstrap failure. */ }
+        }
+        let nativeCause = (error instanceof ManagedMachineControllerError || error instanceof SystemTaskExecutionError)
+            && error.details?.kind === 'managedNative'
+            ? error.details.nativeCause : undefined;
+        if (nativeCause && 'localCause' in nativeCause && nativeCause.localCause === 'native_command_failed') {
+            const { stderr: _stderr, stderrTruncated: _stderrTruncated, ...closedCause } = nativeCause;
+            const stderr = projectGuestSharedLibraryFailure(_stderr);
+            nativeCause = stderr ? { ...closedCause, stderr } : closedCause;
+        }
+        const carrierFailure = (error instanceof ManagedMachineControllerError || error instanceof SystemTaskExecutionError)
+            && error.details?.kind === 'managedGuestHome' ? error.details.carrierFailure : undefined;
+        const reason = policyRefusal ? formatManagedBootstrapReasonV1(code, 'policy')
+            : unfinishedReason ?? formatManagedBootstrapReasonV1(code);
+        try {
+            return await input.home.row('report', { ...input.home.correlation(machine),
+                result: { kind: 'bound', resource: machine.resource },
+                observation: { observedAt: Date.now(), availability: 'unavailable', reason,
+                    ...(nativeCause ? { nativeCause } : {}), ...(carrierFailure ? { carrierFailure } : {}) } }, null);
+        } catch (reportError) {
+            input.onReportFailure?.(reportError);
+            throw error;
+        }
+    };
+    const completeRetainedEnrollment = async (resumeCreation: boolean, complete = input.bootstrap.complete): Promise<void> => {
+        try {
+            await complete?.(machine, resumeCreation);
+        } catch (error) {
+            if (!(error instanceof ManagedEnrollmentPolicyRefusal)) throw error;
+            await reportBootstrapFailure(error);
+            throw error.refusal;
+        }
+    };
+    if (retry && !resumeSetup && !resumePolicies && input.acquisitionMode !== 'resource-bound'
+        && (machine.enrolledMachineId || machine.bootstrapInstalled) && input.replacementGuestCli) {
+        assertManagedGuestCliUpdateHome(machine.guestCli?.channel, input.replacementGuestCli.channel);
+    }
     if (machine.enrolledMachineId && retry && !input.signInAgain && !resumeSetup && !resumePolicies && !provisioner?.bootstrapTransport) {
         throw new ManagedMachineControllerError(provisioner ? 'guest_update_not_supported' : 'provider_unavailable');
     }
     if (machine.enrolledMachineId && input.action !== MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1) {
         if (input.action !== 'machines.managed.acquire') return machine;
-        if (!machine.observation?.reason?.startsWith('bootstrap.')) {
-            await input.bootstrap.complete?.(machine);
+        if (!readManagedBootstrapReasonV1(machine.observation?.reason)) {
+            await completeRetainedEnrollment(false);
             return machine;
         }
     }
@@ -443,7 +546,14 @@ export async function reconcileManagedMachine(input: ManagedMachineReconciliatio
         if (input.action === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1) throw new ManagedMachineControllerError('native_acquisition_unconfirmed');
         return machine;
     }
-    const native = input.createNative(() => machine, () => credentialRevision);
+    let native: ManagedReconciliationNative;
+    try {
+        native = input.createNative(() => machine, () => credentialRevision);
+    } catch (error) {
+        if (machine.allocation === 'unsubmitted') await input.reportCreationRefusal?.(machine, 'acquire', error);
+        else if (machine.allocation === 'bound' && !machine.enrolledMachineId) await input.reportCreationRefusal?.(machine, 'enrollment', error);
+        throw error;
+    }
     const invoke = native.invoke;
     const reportBootstrapCompletion = async (resource: NonNullable<ManagedMachineFullV1['resource']>) => {
         let observation: ProviderObservationV1;
@@ -458,7 +568,7 @@ export async function reconcileManagedMachine(input: ManagedMachineReconciliatio
     if (resumePolicies && machine.resource) {
         // The guest is already enrolled. The reviewed creation owns the pending policy.
         input.onResource?.(machine);
-        await resumePolicies(machine, true);
+        await completeRetainedEnrollment(true, resumePolicies);
         return await reportBootstrapCompletion(machine.resource);
     }
     const readReviewedEffectDigest = () => native.readReviewedEffectDigest
@@ -473,10 +583,10 @@ export async function reconcileManagedMachine(input: ManagedMachineReconciliatio
     if (machine.enrolledMachineId && input.action === 'machines.managed.acquire') {
         if (!machine.resource) return machine;
         const observation = ProviderObservationV1Schema.parse(await invoke('inspect', { resource: machine.resource.value }));
-        const complete = observation.availability === 'present' && !hasUnverifiedSshService(machine, provisioner)
+        const complete = observation.availability === 'present' && !readUnfinishedGuestStartup(machine, provisioner)
             ? input.bootstrap.complete : undefined;
-        const resumeCreation = hasEnrollmentPolicyHomeFailure(machine);
-        await complete?.(machine, resumeCreation);
+        const resumeCreation = Boolean(pendingEnrollmentPolicyObservation(machine));
+        if (complete) await completeRetainedEnrollment(resumeCreation, complete);
         return await input.home.row('report', { ...input.home.correlation(machine), result: { kind: 'bound', resource: machine.resource },
             observation: complete && resumeCreation
                 ? observation : withManagedBootstrapObservation(machine, observation, provisioner) });
@@ -486,8 +596,11 @@ export async function reconcileManagedMachine(input: ManagedMachineReconciliatio
         if (!submit || !reportIssuedAcquireFact || !native.prepareRoles || !input.bootstrap.preflight)
             throw new ManagedMachineControllerError('native_acquisition_unconfirmed');
         const reportRefusal = async (result: Extract<AcquireResultV1, { kind: 'rejected' }>, refusal: unknown): Promise<never> => {
-            try { await input.home.row('report', { ...input.home.correlation(machine), result }, null); }
-            catch (error) { input.onReportFailure?.(error); }
+            if (input.reportCreationRefusal) await input.reportCreationRefusal(machine, 'acquire', refusal);
+            else {
+                try { await input.home.row('report', { ...input.home.correlation(machine), result }, null); }
+                catch (error) { input.onReportFailure?.(error); }
+            }
             throw refusal;
         };
         let configuration: Awaited<ReturnType<typeof captureManagedAcquireConfiguration>>;
@@ -511,6 +624,10 @@ export async function reconcileManagedMachine(input: ManagedMachineReconciliatio
                 credentialRevision = prepared.credentialRevision;
             }
         } catch (error) {
+            if (input.reportCreationRefusal) {
+                await input.reportCreationRefusal(machine, 'acquire', error);
+                throw error;
+            }
             if (input.signal?.aborted
                 || !(error instanceof ManagedMachineControllerError || error instanceof SystemTaskExecutionError)) throw error;
             // A typed refusal is definite: none of this preparation can have submitted native acquisition.
@@ -561,9 +678,9 @@ export async function reconcileManagedMachine(input: ManagedMachineReconciliatio
     const boundResource = machine.resource;
     input.onResource?.(machine);
     // Save before guest IO unless setup recovery already has a durable failure.
-    if (input.acquisitionMode !== 'resource-bound' && !resumeSetup) machine = await input.home.row('report', { ...input.home.correlation(machine),
+    if (input.acquisitionMode !== 'resource-bound' && !unfinishedReason) machine = await input.home.row('report', { ...input.home.correlation(machine),
         result: { kind: 'bound', resource: machine.resource },
-        observation: { observedAt: Date.now(), availability: 'unavailable', reason: 'bootstrap.incomplete' } }, null);
+        observation: { observedAt: Date.now(), availability: 'unavailable', reason: formatManagedBootstrapReasonV1('incomplete') } }, null);
     try {
         if (continueRetainedAcquisition) {
             const reviewedEffectDigest = readReviewedEffectDigest();
@@ -660,7 +777,7 @@ export async function reconcileManagedMachine(input: ManagedMachineReconciliatio
                     }, registration);
                     else throw new ManagedMachineControllerError('provider_unavailable');
                 }
-                await input.bootstrap.complete?.(machine, resumeSetup);
+                await input.bootstrap.complete?.(machine, resumeSetup || pendingPolicy);
                 // Enrollment establishes the guest identity; the provider owns
                 // power and storage. Publish those facts before Create settles.
                 return await reportBootstrapCompletion(boundResource);
@@ -686,32 +803,17 @@ export async function reconcileManagedMachine(input: ManagedMachineReconciliatio
             await input.waitForObservation();
         }
     } catch (error) {
-        if (input.acquisitionMode === 'resource-bound') throw error;
+        if (input.acquisitionMode === 'resource-bound') throw error instanceof ManagedEnrollmentPolicyRefusal ? error.refusal : error;
+        const refusal = error instanceof ManagedEnrollmentPolicyRefusal ? error.refusal : error;
+        if (input.reportCreationRefusal && !machine.enrolledMachineId) {
+            if (!input.signal?.aborted) await input.reportCreationRefusal(machine, 'enrollment', refusal);
+            throw refusal;
+        }
         // The readiness owner already saved its exact native observation, including confirmed absence.
         if (error instanceof ManagedMachineControllerError && error.code === 'native_resource_unavailable') throw error;
-        // Only typed producer codes and privacy-projected native facts are public; exception text stays private.
-        const code = error instanceof ManagedMachineControllerError || error instanceof SystemTaskExecutionError ? error.code : 'failed';
-        let nativeCause = (error instanceof ManagedMachineControllerError || error instanceof SystemTaskExecutionError)
-            && error.details?.kind === 'managedNative'
-            ? error.details.nativeCause : undefined;
-        if (nativeCause && 'localCause' in nativeCause && nativeCause.localCause === 'native_command_failed') {
-            const { stderr: _stderr, stderrTruncated: _stderrTruncated, ...closedCause } = nativeCause;
-            nativeCause = closedCause;
-        }
-        const carrierFailure = (error instanceof ManagedMachineControllerError || error instanceof SystemTaskExecutionError)
-            && error.details?.kind === 'managedGuestHome' ? error.details.carrierFailure : undefined;
-        let retained: ManagedMachineFullV1;
-        try {
-            retained = await input.home.row('report', { ...input.home.correlation(machine),
-                result: { kind: 'bound', resource: machine.resource },
-                observation: { observedAt: Date.now(), availability: 'unavailable', reason: unverifiedServiceReason ?? `bootstrap.${code}`,
-                    ...(nativeCause ? { nativeCause } : {}), ...(carrierFailure ? { carrierFailure } : {}) } }, null);
-        } catch (reportError) {
-            input.onReportFailure?.(reportError);
-            throw error;
-        }
+        const retained = await reportBootstrapFailure(error);
         if (input.settleBootstrapFailure && retained.creationState === 'active' && retained.allocation === 'bound'
             && !input.signal?.aborted) return input.settleBootstrapFailure(retained);
-        throw error;
+        throw refusal;
     }
 }

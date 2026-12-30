@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createBuiltinRelayAccessSelection } from '@happier-dev/cli-common/relayAccess/catalog';
 import { readLocalRelayAccessConfig, writeLocalRelayAccessConfig, type RelayAccessCommandRunner } from '@happier-dev/cli-common/relayAccess';
-import { applyMachineHomeRelayAccess, readMachineHomeRelayTarget } from './machineHomeRelayAccess';
+import { applyMachineHomeRelayAccess, readMachineHomeRelayAccess, readMachineHomeRelayTarget } from './machineHomeRelayAccess';
 import { createReachabilityProviderHost } from './reachabilityProviderHost';
 
 const route = { ownerId: 'fixture-home', hostname: 'box.tailnet.ts.net', httpsPort: 443, path: '/', upstream: 'http://127.0.0.1:3005' };
@@ -48,6 +48,17 @@ it('refuses before changing anything when public access would also open somebody
   expect(await readLocalRelayAccessConfig(homeDir)).toBeNull();
 });
 
+it('refuses private access while the internet reaches the address, and says so when it was saved before', async () => {
+  const serve = createBuiltinRelayAccessSelection('tailscaleServe');
+  const { providers, changes } = relay({ '/': route.upstream }, true);
+  expect(await applyMachineHomeRelayAccess({ target: { route, currentSelection: null }, selection: serve, providers, homeDir }))
+    .toMatchObject({ ok: false, errorCode: 'tailscale_funnel_open', effectAttempted: false });
+  expect(await readLocalRelayAccessConfig(homeDir)).toBeNull();
+  expect(await readMachineHomeRelayAccess({ route, currentSelection: serve, currentRoute: route }, providers))
+    .toMatchObject({ status: { state: 'error', details: { code: 'tailscale_funnel_open' } } });
+  expect(changes).toEqual([]);
+});
+
 it('says nothing was changed when Tailscale is stopped', async () => {
   const { providers, changes } = relay({}, false, true);
   expect(await applyMachineHomeRelayAccess({ target: { route, currentSelection: null }, selection, providers, homeDir }))
@@ -62,6 +73,28 @@ it('turns the wanted route on again beside a service that is public already', as
     .toMatchObject({ ok: true, status: 'applied', relayAccess: { status: { state: 'enabled', shareUrl: `https://${route.hostname}` } } });
   expect(changes).toEqual([['funnel', '--bg', route.upstream]]);
   expect(await readLocalRelayAccessConfig(homeDir)).toEqual({ selection, route });
+});
+
+it('refuses an invalid LAN address without replacing the saved working address', async () => {
+  const { providers } = relay({}, false);
+  const working = createBuiltinRelayAccessSelection('lan', { url: 'https://127.0.0.1:34129/Relay' });
+  const saved = { selection: working, route };
+  const invalid = { ...working, config: { url: '127.0.0.1:34130' } };
+  await writeLocalRelayAccessConfig(homeDir, saved);
+
+  expect.soft(await applyMachineHomeRelayAccess({ target: { route, currentSelection: working, currentRoute: route },
+    selection: invalid, providers, homeDir })).toMatchObject({ ok: false, errorCode: 'invalid_access_provider_selection' });
+  expect(await readLocalRelayAccessConfig(homeDir)).toEqual(saved);
+});
+
+it('can disable a LAN address saved before validation', async () => {
+  const { providers } = relay({}, false);
+  const old = { provider: { kind: 'builtin' as const, id: 'lan' }, config: { url: '127.0.0.1:34130' }, credentialRefs: [] };
+  await writeLocalRelayAccessConfig(homeDir, { selection: old, route });
+
+  expect(await applyMachineHomeRelayAccess({ target: { route, currentSelection: old, currentRoute: route }, selection: null,
+    providers, homeDir })).toMatchObject({ ok: true, relayAccess: { configured: false } });
+  expect(await readLocalRelayAccessConfig(homeDir)).toBeNull();
 });
 
 async function withInstalledHome(run: (upstream: string) => Promise<void>) {
@@ -108,6 +141,23 @@ it.each([
       .toMatchObject({ ok: false, errorCode: 'tailscale_root_slot_conflict', effectAttempted: false });
     expect(changes).toEqual([]);
     expect(await readLocalRelayAccessConfig(homeDir)).toBeNull();
+  });
+});
+
+it.each(['127.0.0.1', 'localhost'])('turns off what a command on this computer opened (%s)', async host => {
+  await withInstalledHome(async home => {
+    const upstream = home.replace('127.0.0.1', host);
+    // A command names no Home; the address it opened leads to this one.
+    const opened = { hostname: '127.0.0.1', httpsPort: 443, path: '/', upstream };
+    await writeLocalRelayAccessConfig(homeDir, { selection, route: opened });
+    const target = await readMachineHomeRelayTarget({
+      demand: { relay: { mode: 'user', channel: 'stable' } }, homeIdentity: 'srv_fixture_home', homeDir,
+    });
+    expect(target?.currentRoute).toEqual({ ownerId: 'srv_fixture_home', ...opened });
+    if (!target) throw new Error('Expected an installed Home');
+    const { providers, changes } = relay({ '/': upstream }, true);
+    expect(await applyMachineHomeRelayAccess({ target, selection: null, providers, homeDir })).toMatchObject({ ok: true });
+    expect(changes).toEqual([['funnel', '--https=443', '--set-path=/', 'off']]);
   });
 });
 

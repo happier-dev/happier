@@ -24,13 +24,6 @@ export function resolveHomeConnectLink(link: ClassifiedPairingLink): string | nu
     }
 }
 
-export async function confirmInsecureHomeHttp(signal?: AbortSignal): Promise<boolean> {
-    return Boolean(await Modal.confirm(
-        t('server.insecureHttpUrlTitle'),
-        t('server.insecureHttpUrlBody'),
-        { confirmText: t('common.ok'), cancelText: t('common.cancel'), signal },
-    ));
-}
 
 export async function confirmCanonicalHomeUrl(
     addressChange: HomeAddressChangeConfirmation,
@@ -38,7 +31,11 @@ export async function confirmCanonicalHomeUrl(
 ): Promise<boolean> {
     return Boolean(await Modal.confirm(
         t('errors.homeAddressMismatchTitle'),
-        t('errors.homeAddressMismatchBody', { reached: addressChange.nextUrl, claimed: addressChange.previousUrl }),
+        addressChange.advertisedUrl
+            ? t('errors.homeMainAddressChangedBody', {
+                saved: addressChange.previousUrl, reached: addressChange.nextUrl, claimed: addressChange.advertisedUrl,
+            })
+            : t('errors.homeAddressMismatchBody', { reached: addressChange.nextUrl, claimed: addressChange.previousUrl }),
         { confirmText: t('common.continue'), cancelText: t('common.cancel'), signal },
     ));
 }
@@ -46,7 +43,6 @@ export async function confirmCanonicalHomeUrl(
 /** Everything connecting to a Home can ask the person in front of it. */
 export function homeAddressQuestions(signal?: AbortSignal): HomeAddressQuestions {
     return {
-        confirmInsecureHttp: () => confirmInsecureHomeHttp(signal),
         confirmCanonicalUrl: change => confirmCanonicalHomeUrl(change, signal),
     };
 }
@@ -61,14 +57,16 @@ export function homeConnectFailureMessage(result: ConnectHomeAtAddressResult): s
         case 'declined':
             return null;
         case 'invalid_address':
-            return t('errors.invalidFormat');
+            return result.secureAddress
+                ? t('errors.homeUseSavedHttpsAddress', { address: result.secureAddress })
+                : t(result.needsHttps ? 'homeAdd.publicHttp' : 'errors.invalidFormat');
         case 'mixed_content':
             return t('homeAdd.mixedContent');
         case 'identity_mismatch':
             return t('errors.homeIdentityMismatch', { home: result.home });
         case 'unreachable':
             return (result.certificateFailure && describeHomeCertificateFailure(result.certificateFailure.code)?.title)
-                ?? t('homesJourneys.homeUnreachable');
+                ?? t(result.incompatible ? 'welcome.homeIncompatibleReason' : 'homesJourneys.homeUnreachable');
         default:
             return t('errors.operationFailed');
     }

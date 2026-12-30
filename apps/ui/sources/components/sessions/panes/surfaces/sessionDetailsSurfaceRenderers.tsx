@@ -5,6 +5,8 @@ import { t } from '@/text';
 
 import { readFileTabChanges, readSessionScmReviewTarget } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { createWorkspaceGalleryDetailsTab, readGalleryDetailsResource } from '@/components/appShell/panes/details/galleryDetailsTab';
+import { createArtifactDetailsTab, readArtifactDetailsResource } from '@/components/artifacts/artifactDetailsTab';
+import { ArtifactDetailsTabView } from '@/components/artifacts/ArtifactDetailsTabView';
 import { SessionGalleryDetailsView } from '@/components/sessions/panes/details/SessionGalleryDetailsView';
 
 import type {
@@ -31,6 +33,8 @@ import { SessionWorkflowStartDetails } from '@/components/sessions/agents/launch
 import { DiscussionWorkflowStartDetails, isDiscussionWorkflowStartResource } from '@/components/discussions/DiscussionWorkflowStartDetails';
 import { isSessionPeekDetailsResource } from '@/components/sessions/work/createSessionPeekDetailsTab';
 import { SessionPeekDetailsView } from '@/components/sessions/work/SessionPeekDetailsView';
+import { isSessionWorkHappenedResource } from '@/components/sessions/work/SessionWorkHappened';
+import { SessionWorkHappenedView } from '@/components/sessions/work/SessionWorkHappenedView';
 import { SessionWorkMapDetailsView, isSessionWorkMapDetailsResource } from '@/components/sessions/work/SessionWorkMapDetailsView';
 import { SessionBoardDetailsSurface } from '@/components/sessions/board/SessionBoardDetailsSurface';
 import { DiscussionDetailsView } from '@/components/discussions/DiscussionDetailsView';
@@ -377,6 +381,7 @@ export function createSessionDetailsSurfaceRenderers(
                 if (!resource) return null;
                 return (
                     <SessionGalleryDetailsView
+                        scopeId={options.scopeId}
                         sessionId={options.sessionId}
                         serverId={options.serverId ?? null}
                         resource={resource}
@@ -384,6 +389,30 @@ export function createSessionDetailsSurfaceRenderers(
                             createWorkspaceGalleryDetailsTab({ kind: 'gallery', path }, path.split('/').at(-1) || t('files.projectRoot')),
                             { intent: input.tab.isPreview ? 'preview' : 'pinned' })}
                         onOpenFile={(path) => options.openFileTab(path, 'default')}
+                    />
+                );
+            },
+        },
+        {
+            // What an Agent gave back, beside the conversation it came back to.
+            id: 'session-artifact',
+            owner: 'session',
+            order: 10,
+            canRender: (input) => readArtifactDetailsResource(input.tab.resource) !== null,
+            render: (input) => {
+                const resource = readArtifactDetailsResource(input.tab.resource);
+                if (!resource) return null;
+                return (
+                    <ArtifactDetailsTabView
+                        resource={resource}
+                        title={input.tab.title}
+                        serverId={options.serverId ?? null}
+                        sessionId={options.sessionId}
+                        onChooseVersion={(bodyVersion, title) => input.callbacks.replaceTab?.(input.tab.key,
+                            createArtifactDetailsTab({ artifactId: resource.artifactId, bodyVersion }, title),
+                            { intent: input.tab.isPreview ? 'preview' : 'pinned' })}
+                        onNamed={title => input.callbacks.replaceTab?.(input.tab.key, createArtifactDetailsTab(resource, title))}
+                        onClose={() => input.callbacks.closeTab?.(input.tab.key)}
                     />
                 );
             },
@@ -636,6 +665,14 @@ export function createSessionDetailsSurfaceRenderers(
                     />
                 );
             },
+        },
+        {
+            id: 'session-work-happened',
+            owner: 'session',
+            order: 63,
+            canRender: (input) => isSessionWorkHappenedResource(input.tab.resource),
+            render: (input) => isSessionWorkHappenedResource(input.tab.resource)
+                ? <SessionWorkHappenedView sessionId={input.tab.resource.sessionId} serverId={options.serverId ?? null} scopeId={options.scopeId} /> : null,
         },
         ...createExecutionRunDetailsSurfaceRenderers({ owner: 'session', sessionId: options.sessionId,
             serverId: options.serverId, closeDetailsTab: options.closeDetailsTab }),

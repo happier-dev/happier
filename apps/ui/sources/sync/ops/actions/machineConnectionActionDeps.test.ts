@@ -1,4 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
@@ -388,6 +391,48 @@ describe('UI machine connection Actions', () => {
         const failedStatus = await executor.execute('machines.add.ssh.status', { taskId }, context);
         expect(JSON.stringify(failedStatus).includes('fixture-diagnostic-marker')).toBe(false);
     });
+    it('uses the saved SSH config for a desktop enrollment and its approval restart', async () => {
+        await loadSyncSingletonForTests();
+        vi.stubGlobal('isTauri', true);
+        const serverId = await harness.addHome({ name: 'Saved SSH', serverUrl: 'https://ssh-config.example.test', accountId: 'alice' });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: AccountEncryptionCurrentnessResponseSchema.parse({
+            mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0,
+        }) });
+        await activateSshAccount(serverId, 'alice');
+        const features = createRootLayoutFeaturesResponse({
+            features: { remoteHosts: { management: { enabled: true }, secretMaterial: { enabled: false } } },
+        });
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        harness.answer(serverId, '/v1/features', { body: features });
+        const host = { id: 'configured-box', name: 'Configured box', createdAt: 1, updatedAt: 1, lastUsedAt: null,
+            ssh: { target: 'alice@work-box', authMode: 'agent' } };
+        harness.answer(serverId, REMOTE_HOST_ROWS_ROUTE_V1, { body: { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, hosts: [host] } } } });
+        const { setRemoteHostLocalOverrides, deleteRemoteHostLocalOverrides } = await import('@/sync/domains/remoteHosts/remoteHostLocalOverrides');
+        const dir = await mkdtemp(join(tmpdir(), 'ssh-enrollment-'));
+        const sshConfigFile = join(dir, 'config');
+        onTestFinished(async () => { deleteRemoteHostLocalOverrides(host.id); await rm(dir, { recursive: true, force: true }); });
+        await writeFile(sshConfigFile, 'Host work-box\n    HostName guest.example.test\n    Port 2223\n');
+        setRemoteHostLocalOverrides(host.id, { sshConfigFilePath: sshConfigFile });
+
+        const manual = createManualSystemTaskRunner('tauri');
+        const executor = makeExecutor(manual.runner);
+        const context = { surface: 'ui', authority: 'present_user', serverId, bypassApprovals: true } as const;
+        const taskId = 'personal-home-task-1';
+        expect(await executor.execute('machines.add.ssh.start', { serverId, savedHostId: host.id, expectedHostRevision: 1 }, context))
+            .toEqual({ ok: true, result: { taskId } });
+        manual.emitEvent(taskId, { type: 'prompt', message: 'Approve enrollment', data: { kind: 'auth.approveRemoteProvisioning', publicKey: 'key' } });
+        manual.emitResult(taskId, { protocolVersion: 1, taskId, ok: false, error: { code: 'prompt_required', message: 'Approval required' } });
+        expect(await executor.execute('machines.add.ssh.respond', { taskId,
+            answer: { kind: 'auth.approveRemoteProvisioning', approved: true } }, context))
+            .toEqual({ ok: true, result: { taskId: 'personal-home-task-2' } });
+
+        const expectedSsh = expect.objectContaining({ target: host.ssh.target, sshConfigFile });
+        expect(manual.bridge.start.mock.calls.map(([spec]) => spec.params)).toEqual([
+            expect.objectContaining({ ssh: expectedSsh }), expect.objectContaining({ ssh: expectedSsh }),
+        ]);
+    });
+
     it('captures a saved host and SavedSecret for Agent/MCP without a mounted draft and persists exact completion', async () => {
         await loadSyncSingletonForTests();
         vi.stubGlobal('isTauri', true);

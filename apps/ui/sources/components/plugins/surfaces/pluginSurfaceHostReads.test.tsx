@@ -207,6 +207,62 @@ describe('mounted native and hosted host reads', () => {
         } finally { native.dispose(); }
     });
 
+    it('pushes the retained Review findings while the next page is still pending', async () => {
+        const reviewId = 'paged-findings';
+        const resource = { hostRead: 'reviews.comments.list', input: { reviewId } } satisfies PluginUiHostReadReferenceV1;
+        const finding = (id: string, fingerprint: string) => storePlainReviewCommentFixture(buildReviewCommentFixture({
+            id, reviewId, findingIdentity: fingerprint.repeat(64), reviewTriageStatus: 'accept',
+            finding: { id, title: id, severity: 'high', category: 'correctness', summary: 'A persisted finding.' },
+        }));
+        const artifact = createPlainArtifactHttpFixture({ id: reviewId, title: 'Review', isDecrypted: true,
+            rawHeader: { kind: 'review.v1', v: 1, reviewId, title: 'Review' },
+            body: JSON.stringify({ v: 1, rounds: [] }), headerVersion: 1, bodyVersion: 1, seq: 1,
+            createdAt: 1, updatedAt: 1 }, 'account-a');
+        const releasePage = createDeferred<void>();
+        const pageRequested = createDeferred<void>();
+        let commentReads = 0;
+        const { controller, native } = await mount(async request => {
+            if (request.url.pathname === '/v1/artifacts/read') return createArtifactReadBatchHttpResponse(request.body,
+                id => ({ ok: true, artifactId: id, artifact, recipientCensus: null }));
+            if (request.url.pathname !== '/v1/reviews/comments') return undefined;
+            commentReads += 1;
+            if (commentReads === 1) return Response.json({ items: [finding('first-finding', 'a')], cursor: 'next-page' });
+            pageRequested.resolve();
+            await releasePage.promise;
+            return Response.json({ items: [finding('second-finding', 'b')], cursor: null });
+        });
+        const entry = controller.resourceStore!.getEntry(resource);
+        const snapshot = () => {
+            const value = entry.getSnapshot().value;
+            return value === undefined ? undefined : JSON.parse(new TextDecoder().decode(value.bytes));
+        };
+        const release = entry.subscribe(() => {}, true);
+        let continuation: ReturnType<typeof entry.refresh> | undefined;
+        try {
+            await expect.poll(snapshot).toMatchObject({
+                loadingMore: false, rows: [{ rowId: 'first-finding' }],
+            });
+            continuation = entry.refresh({ continuation: true });
+            await pageRequested.promise;
+            await expect.poll(snapshot).toMatchObject({
+                loadingMore: true, rows: [{ rowId: 'first-finding' }],
+            });
+            expect(commentReads).toBe(2);
+
+            releasePage.resolve();
+            await continuation;
+            await expect.poll(snapshot).toMatchObject({
+                loadingMore: false, rows: [{ rowId: 'first-finding' }, { rowId: 'second-finding' }],
+            });
+            expect(commentReads).toBe(2);
+        } finally {
+            releasePage.resolve();
+            await continuation?.catch(() => {});
+            release();
+            native.dispose();
+        }
+    });
+
     it.each([
         { reason: 'transient Home failure', status: 503, errorCode: 'database_transaction_timeout', visible: true, withdrawnAtHeader: false },
         { reason: 'withdrawn comment visibility', status: 404, errorCode: 'review_comment_not_found', visible: false, withdrawnAtHeader: false },
@@ -574,7 +630,7 @@ describe('mounted native and hosted host reads', () => {
             return;
         }
         const stop = { id: 'retry', title: 'Retry ownership', explanationMarkdown: 'The new scheduler owns retries.', changeRefs: [] };
-        loadSavedScmDiffSummaryResult({ machineId, scope: lifetime.scope, result: {
+        loadSavedScmDiffSummaryResult({ cwd, machineId, scope: lifetime.scope, result: {
             resultId: 'walkthrough-retained', revision: 1, canUndo: false, output: {
                 success: true, sourceKey: comparisonId, metadata: { source, sourceKey: comparisonId },
                 comparison: { id: comparisonId, source, repository: { rootPath: cwd },
@@ -1288,6 +1344,52 @@ describe('mounted native and hosted host reads', () => {
         } finally { frame.dispose(); native.dispose(); }
     });
 
+    it('pushes an admitted Artifact’s key availability change at the same revision', async () => {
+        const artifactId = 'shared-design-system';
+        const bodyVersion = 2;
+        let waiting = true;
+        const { controller, lifetime, native } = await mount(request => {
+            if (request.url.pathname !== '/v1/artifacts/read') return undefined;
+            const artifact = waiting ? {
+                id: artifactId, owner: { kind: 'team', teamId: 'design-team' }, access: 'view', publicAudience: 'none',
+                encryptionMode: 'e2ee', kindHint: 'design_system.v1',
+                availability: { kind: 'locked', reason: 'encryption_material_unavailable' },
+                headerVersion: 1, bodyVersion, seq: 2, createdAt: 1, updatedAt: 2,
+            } : createPlainArtifactHttpFixture({ id: artifactId, title: 'Private Design System',
+                isDecrypted: true, headerVersion: 1, bodyVersion, seq: bodyVersion,
+                createdAt: 1, updatedAt: bodyVersion, rawHeader: { kind: 'design_system.v1', title: 'Private Design System' },
+                body: 'Private system body' }, 'account-a');
+            return createArtifactReadBatchHttpResponse(request.body, id => id === artifactId
+                ? { ok: true, artifactId: id, artifact }
+                : { ok: false, artifactId: id, error: 'artifact_not_found', status: 404, retryable: false });
+        });
+        const frame = hosted(controller);
+        const resource = { hostRead: 'artifact.get', input: { artifactId, includeContentAvailability: true } };
+        const publish = (id: string) => publishHomeAccountChange(lifetime.scope.serverId, [id], { changeKinds: ['artifact'] });
+        const events = () => frame.pushes.flatMap(value => {
+            if (!value || typeof value !== 'object' || !('payload' in value)) return [];
+            const wire = PluginUiHostApiWireEnvelopeV1Schema.safeParse(value.payload);
+            if (!wire.success || wire.data.kind !== 'subscription' || wire.data.subscriptionId !== 'artifact-watch') return [];
+            return [PluginUiResourceSubscriptionEventV1Schema.parse(wire.data.event)];
+        });
+        try {
+            await frame.send({ kind: 'negotiate', apiRange: '*' });
+            const reply = await frame.send({ kind: 'subscribe', method: 'watchResource', requestId: 'artifact-watch',
+                subscriptionId: 'artifact-watch', payload: { resource } });
+            expect(reply.payload, JSON.stringify(reply.payload)).toMatchObject({ kind: 'result' });
+            const reads = () => home!.requests.filter(request => request.url.pathname === '/v1/artifacts/read').length;
+            const baselineReads = reads();
+            publish('another-artifact');
+            await flushHookEffects();
+            expect(reads()).toBe(baselineReads);
+            expect(events()).toEqual([]);
+            waiting = false;
+            publish(artifactId);
+            await expect.poll(events).toMatchObject([{ kind: 'invalidated' }]);
+            expect(reads()).toBe(baselineReads + 1);
+        } finally { frame.dispose(); native.dispose(); }
+    });
+
     it('tells a mounted plugin that this Account’s Discussions changed, without content and not for a read mark', async () => {
         const resource = { hostRead: 'discussion.list', input: { anchorCanvasArtifactId: 'design-work' } } as const;
         const { native, lifetime } = await mount(() => undefined, true, resource);
@@ -1436,20 +1538,26 @@ describe('mounted native and hosted host reads', () => {
         } finally { frame.dispose(); native.dispose(); }
     });
     it('delivers ready accounting to native and hosted readers while its comparison is still pending', async () => {
+        const current = createDeferred<Response>();
         const comparison = createDeferred<Response>();
         const resource = { hostRead: 'usage.query' as const, input: { queries: [{ period: { startMs: 1000, endMs: 2000 } }] } };
         const { controller, native, hostEntry, lifetime } = await mount(request => {
             if (request.path !== '/v2/usage/query') return undefined;
             return UsageAnalyticsQueryRequestSchema.parse(request.body).dateRange?.startMs === 1000
-                ? Response.json(accounting(10)) : comparison.promise;
+                ? current.promise : comparison.promise;
         }, true, resource);
         const unwatchHost = hostEntry.subscribe(() => {}, true);
         const frame = hosted(controller);
         try {
+            let answered = false;
+            const readCurrent = native.api.readResource(resource).then(value => { answered = true; return value; });
             await expect.poll(() => hostEntry.getSnapshot().value !== undefined).toBe(true);
+            expect(decodeUsageQueryResource(hostEntry.getSnapshot().value!).results[0]?.accounting).toBeUndefined();
+            expect(answered).toBe(false);
+            current.resolve(Response.json(accounting(10)));
+            const nativeRead = await readCurrent;
             expect(decodeUsageQueryResource(hostEntry.getSnapshot().value!).results[0]?.accounting?.totals).toEqual(accounting(10).totals);
             expect(hostEntry.getSnapshot().pending).toBe('initial');
-            const nativeRead = await native.api.readResource(resource);
             expect(nativeRead.bytes).toEqual(hostEntry.getSnapshot().value!.bytes);
             const snapshots: PluginUiResourceSnapshot[] = [];
             function Probe() { snapshots.push(useLivePluginResource(resource).resource); return null; }
@@ -1471,7 +1579,7 @@ describe('mounted native and hosted host reads', () => {
                 const read = await frame.send({ kind: 'request', method: 'readResource', requestId: 'held-read', payload: { resource } });
                 expect(read.payload).toMatchObject({ kind: 'result', result: { digest } });
             } finally { await act(async () => screen.tree.unmount()); }
-        } finally { comparison.resolve(Response.json(accounting(20))); frame.dispose(); native.dispose(); unwatchHost(); }
+        } finally { current.resolve(Response.json(accounting(10))); comparison.resolve(Response.json(accounting(20))); frame.dispose(); native.dispose(); unwatchHost(); }
     });
 
     it('borrows the host widget entry for a native live hook and delivers the same progressive hosted read', async () => {

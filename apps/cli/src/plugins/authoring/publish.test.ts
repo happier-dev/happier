@@ -4,7 +4,7 @@ import { mkdirSync, readdirSync, unlinkSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import type { RequestOptions } from 'node:https';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getHappierTempDirOwnerPath, getHappierTempRoot } from '@happier-dev/cli-common/tempDirOwnership';
 import { PluginPublishInspectResultSchema, PluginPublishPrepareResultSchema } from '@happier-dev/protocol/actions/actionSpecs';
@@ -301,6 +301,46 @@ describe('generic plugin publication', () => {
     expect(seen).toHaveLength(1);
     expect(seen[0]?.path).toBe('/@fixture%2fplugin');
     expect(JSON.stringify(result).includes('publication-boundary-fixture')).toBe(false);
+  });
+
+  it('uploads to npm and pushes the reviewed relative Project path through the GitHub selection', async () => {
+    const fixtureInput = await fixture();
+    const input = { ...fixtureInput, publication, projectRoot: relative(process.cwd(), fixtureInput.projectRoot) };
+    const options = { happyHomeDir: fixtureInput.happyHomeDir };
+    const prepared = await preparePluginPublication(input, options);
+    if (prepared.status !== 'prepared') throw new Error(JSON.stringify(prepared));
+    expect(prepared.projectRoot).toBe(fixtureInput.projectRoot);
+
+    const uploads: RequestOptions[] = [];
+    const pushes: unknown[] = [];
+    const executor = createActionExecutor({
+      scmActionExecute: async ({ actionId, input: childInput }) => {
+        if (actionId !== 'scm.remote.push') throw new Error('Unexpected SCM effect');
+        pushes.push(childInput);
+        return { success: true };
+      },
+      pluginsDevLoopAction: async ({ input: admittedInput, context }) => ({
+        ok: true, kind: 'plugins_dev_publish',
+        result: await publishPluginPublication(admittedInput as PluginPublishActionInput, {
+          ...options, hostReviewedChild: context.hostReviewedChild, npmHttp: { lookup,
+            request: npmHttpRequestBoundary({ responses: [npmHttpResponse({ ok: true })], seen: uploads }) },
+        }),
+      }),
+    });
+    const result = await executor.execute('plugins.dev.publish', {
+      projectRoot: input.projectRoot, profileId: input.profileId, publication,
+      access: 'public', mode: 'direct', expectedArchiveIntegrity: prepared.archiveIntegrity,
+      github: { repository: { kind: 'github', deployment: 'https://github.com', repository: 'fixture/plugin' },
+        source: { remote: 'origin', branch: 'main' } },
+    }, { surface: 'ui', authority: 'present_user', runtimeAccountId: 'author',
+      serverId: 'home', serverIdentityId: 'home-identity', actionCaller: { kind: 'host' },
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'plugins.dev.publish': ['ui'] } }),
+    });
+    expect(uploads.map(request => request.method)).toEqual(['PUT']);
+    expect(result).toMatchObject({ ok: true, result: { result: { status: 'published',
+      github: { status: 'published', phase: 'push', pushed: true },
+    } } });
+    expect(pushes).toMatchObject([{ cwd: input.projectRoot, remote: 'origin', branch: 'main', pushMode: 'ordinary' }]);
   });
 
   it('reports a stage awaiting maintainer approval and does not run GitHub effects', async () => {

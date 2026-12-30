@@ -6,6 +6,8 @@ import {
 } from './controlRuntime.js';
 import type { ControlAttemptResult } from './outcome.js';
 import { isClaudeUsageLimitWaitBlockingComposerClear, isSafeWindowForSlashControl, type ClaudeScreenState } from '../screenState.js';
+import { classifyClaudeOwnComposerDraft } from '../ownComposerDraftClassification.js';
+import type { ClaudeUnifiedOwnInjectedTextLog } from '../ownInjectedTextLog.js';
 import type { SettingsGuard } from './settingsGuard.js';
 import type { ClaudeTuiControlTelemetrySink } from './telemetry.js';
 import type { ApplyRuntimeConfigReason } from './types.js';
@@ -27,6 +29,7 @@ export type SlashControlContext = Readonly<{
   settingsGuard: SettingsGuard;
   reason: ApplyRuntimeConfigReason;
   supportsInFlightSettings?: boolean;
+  ownComposerTexts?: Pick<ClaudeUnifiedOwnInjectedTextLog, 'matches'> | undefined;
   telemetry?: ClaudeTuiControlTelemetrySink | undefined;
   /**
    * Fired when a command was actually SUBMITTED to the TUI (Enter sent). Used to register the
@@ -72,39 +75,6 @@ const EFFORT_CHANGE_DIALOG = getClaudeUnifiedRecognizedDialogRegistryEntry('effo
 export const COMPOSER_CONTENT_MISMATCH_REASON = 'composer_content_mismatch';
 
 /**
- * Registry fallback for controller-typed slash residue (ported HF-4 / A2-HIGH-1): after a respawn
- * the persisted own-injected-text registry can fail to match (storage broken, bounded log
- * evicted), leaving OUR OWN failed `/model`/`/effort` residue classified as a foreign user draft —
- * permanently deadlocking idle prompt delivery. The controller's command vocabulary is FINITE, so
- * residue matching it (including the concatenated double-typed form, incident cmq7pyqkj U1) is
- * provably controller-typed. Anything else — `/compact …`, model args containing `/` — fails safe
- * to foreign.
- */
-export function isControllerTypedSlashCommandResidue(text: string | null | undefined): boolean {
-  const trimmed = typeof text === 'string' ? text.trim() : '';
-  if (!trimmed.startsWith('/')) return false;
-  // Split a possible concatenated form into individual commands; every segment must match.
-  const segments = trimmed.split(/(?=\/(?:model|effort)\b)/u).filter((segment) => segment.length > 0);
-  if (segments.length === 0) return false;
-  return segments.every((segment) => {
-    const match = /^\/(model|effort)\s+(\S+)\s*$/u.exec(segment.trim());
-    if (!match) return false;
-    // An argument containing '/' cannot be proven controller-typed (it could swallow a foreign
-    // command); fail safe to foreign.
-    return !match[2].includes('/');
-  });
-}
-
-/**
- * A slash-prefixed composer draft is OUR OWN failed control (a genuine user draft is non-slash —
- * `userDraftPresent` — and is never escaped away). With the picker CLOSED it passes the
- * safe-window check, so it must be detected from the composer content itself.
- */
-function hasLeftoverSlashDraft(state: ClaudeScreenState): boolean {
-  return typeof state.composerContent === 'string' && state.composerContent.startsWith('/');
-}
-
-/**
  * Fail-closed reason for a confirmation dialog the controller does not recognize (P-B): typing
  * would answer it and Escape would decline it (the incident cmq8y3nlx default-resolution class),
  * so the only safe outcome is `requires_interactive_control` with ZERO bytes sent.
@@ -140,13 +110,15 @@ type LeftoverDialogResolution = Readonly<{
   state: ClaudeScreenState;
 }>;
 
+type SlashControlRefusal = Extract<ControlAttemptResult, { kind: 'failed' }>;
+
 type SlashControlSpec = Readonly<{
   key: 'model' | 'reasoningEffort';
   commandText: string;
   /** Resolve any follow-up dialog (e.g. `Switch model?`) and return the post-dialog screen state. */
   resolveFinalState: (state: ClaudeScreenState) => Promise<ClaudeScreenState>;
-  /** Return the effective value when the command is verified, or null when unverified. */
-  verify: (state: ClaudeScreenState) => string | null;
+  readEffective: (state: ClaudeScreenState) => string | null;
+  readConfirmationCount: (state: ClaudeScreenState) => number;
   /**
    * True when the state shows this control's OWN follow-up dialog. A leftover one at the initial
    * capture (a queued command executing at turn end, incident cmq8y3nlx L6) is answered
@@ -155,8 +127,12 @@ type SlashControlSpec = Readonly<{
   ownsDialog?: ((state: ClaudeScreenState) => boolean) | undefined;
   /** Answer a leftover own-dialog found at the initial capture (under the settings guard). */
   resolveLeftoverDialog?: ((state: ClaudeScreenState) => Promise<LeftoverDialogResolution>) | undefined;
-  /** Precise failure reason when the control's follow-up dialog resolved as declined. */
-  detectDeclined?: ((state: ClaudeScreenState) => string | null) | undefined;
+  /** Read a definite refusal of this submission, including a declined follow-up dialog. */
+  readRefusal?: ((
+    state: ClaudeScreenState,
+    beforeTyping: ClaudeScreenState,
+    beforeEnter: ClaudeScreenState,
+  ) => SlashControlRefusal | null) | undefined;
   /**
    * Return the effective value when the safe-window screen ALREADY shows the requested value
    * (incident cmq7pyqkj, U2: a resumed TUI re-renders this conversation's effort evidence; typing
@@ -199,14 +175,13 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
     return unrecognizedDialogResult();
   }
 
+  // A previous failed control may leave its text behind even after the picker closes.
+  const isOwnSlashDraft = (state: ClaudeScreenState): boolean =>
+    state.inputBoxInteractive && state.composerContent?.startsWith('/') === true
+    && classifyClaudeOwnComposerDraft({ screen: state, rawText: state.text, ownComposerTexts: ctx.ownComposerTexts }) === 'own';
+
   if (!leftoverDialog) {
-    // Leftover slash-draft recovery (incidents cmq8y3nlx L5, cmq7pyqkj U1): OUR OWN command left in
-    // the composer after an Enter that never submitted. With the picker OPEN it blocks the safe
-    // window and hot-loops the before-prompt apply; with the picker CLOSED (a cleanup Escape closes
-    // the picker but can leave the text) it PASSES the safe-window check and typing into it submits
-    // a concatenated command (`/effort medium/effort medium`). Bounded Escapes clear it before any
-    // typing; a GENUINE user draft (non-slash text) is never escaped away.
-    if (!startedWhileGenerating && state0.inputBoxInteractive && hasLeftoverSlashDraft(state0)) {
+    if (!startedWhileGenerating && isOwnSlashDraft(state0)) {
       for (let attempt = 0; attempt < MAX_LEFTOVER_SLASH_DRAFT_CLEAR_ATTEMPTS; attempt += 1) {
         await port.sendSpecialKey('Escape');
         await wait(timings.slashPickerSettleMs);
@@ -220,9 +195,9 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
           return { kind: 'scheduled', timing: 'next_idle', reason: 'generating' };
         }
         leftoverDialog = spec.ownsDialog?.(state0) === true && spec.resolveLeftoverDialog !== undefined;
-        if (leftoverDialog || !hasLeftoverSlashDraft(state0)) break;
+        if (leftoverDialog || !isOwnSlashDraft(state0)) break;
       }
-      if (!leftoverDialog && hasLeftoverSlashDraft(state0)) {
+      if (!leftoverDialog && isOwnSlashDraft(state0)) {
         // The draft survived the bounded clears: defer with a precise reason — the controller's
         // stuck-window escalation surfaces it once as requires_interactive_control.
         return { kind: 'scheduled', timing: 'queued_until_safe_window', reason: 'leftover_slash_draft' };
@@ -256,6 +231,7 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
     // Resolve a leftover own-dialog first: a confirmed dialog goes straight to verification (the
     // command already ran); a dismissed one (stale target) falls through to typing the command.
     let preVerifyState: ClaudeScreenState | null = null;
+    let beforeSubmit = state0;
     if (leftoverDialog && spec.resolveLeftoverDialog) {
       const resolution = await spec.resolveLeftoverDialog(state0);
       if (resolution.action === 'confirmed') {
@@ -294,11 +270,7 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
 
       await wait(timings.slashPickerSettleMs);
       const afterType = await captureScreenState(port);
-      if (afterType.kind !== 'state') {
-        // Capture failure does not revoke the last observed provider-owned wait.
-        if (!startedWhileGenerating && !state0.usageLimitWaitVisible) await port.sendSpecialKey('Escape');
-        return captureFailureToResult(afterType);
-      }
+      if (afterType.kind !== 'state') return captureFailureToResult(afterType);
       if (afterType.state.unrecognizedConfirmationDialogVisible) {
         // An unrecognized dialog swallowed the typed command (P-B): never blind-Enter (it would
         // answer the dialog) and never Escape (it would decline it). Fail closed.
@@ -309,16 +281,12 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
       }
       // TOCTOU: a turn started or a user draft replaced the command between typing and submitting.
       if ((!startedWhileGenerating && afterType.state.generating) || afterType.state.userDraftPresent) {
-        if (!startedWhileGenerating && !isClaudeUsageLimitWaitBlockingComposerClear(afterType.state)) {
-          await port.sendSpecialKey('Escape');
-        }
         return { kind: 'failed', reason: 'toctou_drift_before_submit' };
       }
       // Pre-Enter composer EQUALITY (incident cmq7pyqkj, U1): the recapture must show EXACTLY the
       // typed command. Anything else non-empty (e.g. a leftover draft the typing appended to —
-      // `/effort medium/effort medium`) would submit a malformed command; bounded Escape + precise
-      // failure instead. An EMPTY composer stays on the existing path: captures can lag the render
-      // and the post-Enter verification poll owns that ambiguity.
+      // `/effort medium/effort medium`) would submit a malformed command. An empty capture can lag
+      // the render, so the existing post-Enter verification handles that case.
       const composerAfterType = afterType.state.composerContent;
       if (startedWhileGenerating && !isSafeWindowForSlashControl(afterType.state, spec.commandText)) {
         return { kind: 'failed', reason: COMPOSER_CONTENT_MISMATCH_REASON };
@@ -328,12 +296,10 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
           name: 'unified.control.verification_mismatch',
           properties: { key: spec.key, expected: spec.commandText, observed: composerAfterType },
         });
-        if (!isClaudeUsageLimitWaitBlockingComposerClear(afterType.state)) {
-          await port.sendSpecialKey('Escape');
-        }
         return { kind: 'failed', reason: COMPOSER_CONTENT_MISMATCH_REASON };
       }
 
+      beforeSubmit = afterType.state;
       const sendEnter = sendResultToFailure(await port.sendSpecialKey('Enter'));
       if (sendEnter) return sendEnter;
       ctx.onCommandSubmitted?.(spec.commandText);
@@ -345,10 +311,13 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
     // queued-by-provider evidence, or a bounded ceiling.
     const verifyPollIntervalMs = Math.max(1, timings.verifyPollIntervalMs);
     const maxVerifyPolls = Math.max(1, Math.ceil(timings.verifyPollTimeoutMs / verifyPollIntervalMs));
-    const previousEffective = startedWhileGenerating ? spec.verify(state0) : null;
+    // Typing can clip scrollback that becomes visible again when the picker closes.
+    const beforeTypingEffective = spec.readEffective(state0);
+    const beforeSubmitEffective = spec.readEffective(beforeSubmit);
+    const previousConfirmations = Math.max(spec.readConfirmationCount(state0), spec.readConfirmationCount(beforeSubmit));
 
     type PollEvaluation = Readonly<{
-      declinedReason: string | null;
+      refusal: SlashControlRefusal | null;
       effective: string | null;
       queuedByProvider: boolean;
       unrecognizedDialog: boolean;
@@ -358,26 +327,30 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
       if (state.unrecognizedConfirmationDialogVisible) {
         // A dialog we caused but do not recognize (P-B): settle immediately and fail closed below —
         // stale scrollback text must never verify "through" an open unknown dialog.
-        return { declinedReason: null, effective: null, queuedByProvider: false, unrecognizedDialog: true, settled: true };
+        return { refusal: null, effective: null, queuedByProvider: false, unrecognizedDialog: true, settled: true };
       }
-      const declined = spec.detectDeclined?.(state) ?? null;
-      if (declined !== null) return { declinedReason: declined, effective: null, queuedByProvider: false, unrecognizedDialog: false, settled: true };
-      const verified = spec.verify(state);
-      if (verified !== null && verified !== previousEffective) {
-        return { declinedReason: null, effective: verified, queuedByProvider: false, unrecognizedDialog: false, settled: true };
+      const refusal = spec.readRefusal?.(state, state0, beforeSubmit) ?? null;
+      if (refusal !== null) return { refusal, effective: null, queuedByProvider: false, unrecognizedDialog: false, settled: true };
+      const verified = spec.readEffective(state);
+      const confirmationCount = spec.readConfirmationCount(state);
+      // Claude keeps old confirmations in the pane. A repeated value needs a new row.
+      if (verified !== null && !spec.ownsDialog?.(state)
+        && (confirmationCount > previousConfirmations
+          || (confirmationCount === previousConfirmations && verified !== beforeTypingEffective && verified !== beforeSubmitEffective))) {
+        return { refusal: null, effective: verified, queuedByProvider: false, unrecognizedDialog: false, settled: true };
       }
       if ((!startedWhileGenerating && state.generating) || state.queuedMessageBannerVisible) {
         // A turn started while the command was in flight: Claude queued it (probe P-D). It was
         // DELIVERED and will run at turn end — report delivered-pending, never a failure.
-        return { declinedReason: null, effective: null, queuedByProvider: true, unrecognizedDialog: false, settled: true };
+        return { refusal: null, effective: null, queuedByProvider: true, unrecognizedDialog: false, settled: true };
       }
-      return { declinedReason: null, effective: null, queuedByProvider: false, unrecognizedDialog: false, settled: false };
+      return { refusal: null, effective: null, queuedByProvider: false, unrecognizedDialog: false, settled: false };
     };
 
     let finalState: ClaudeScreenState | null = preVerifyState;
     let evaluation: PollEvaluation = preVerifyState !== null
       ? evaluate(preVerifyState)
-      : { declinedReason: null, effective: null, queuedByProvider: false, unrecognizedDialog: false, settled: false };
+      : { refusal: null, effective: null, queuedByProvider: false, unrecognizedDialog: false, settled: false };
     for (let poll = 0; poll < maxVerifyPolls && !evaluation.settled; poll += 1) {
       await wait(poll === 0 && preVerifyState === null ? timings.commandSettleMs : verifyPollIntervalMs);
       const captured = await captureScreenState(port);
@@ -385,7 +358,7 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
       finalState = await spec.resolveFinalState(captured.state);
       evaluation = evaluate(finalState);
     }
-    const { declinedReason, effective, queuedByProvider } = evaluation;
+    const { refusal, effective, queuedByProvider } = evaluation;
 
     if (evaluation.unrecognizedDialog) {
       // P-B fail-closed: the command surfaced a dialog we do not recognize. No Escape (decline)
@@ -394,15 +367,14 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
       return unrecognizedDialogResult();
     }
 
-    if (declinedReason !== null) {
-      // The follow-up dialog resolved as declined/kept: precise failure, never silent. The
-      // controller escalates repeated declines once to requires_interactive_control.
+    if (refusal !== null) {
       ctx.telemetry?.emit({
         name: 'unified.control.verification_mismatch',
-        properties: { key: spec.key, expected: spec.commandText, observed: declinedReason },
+        properties: { key: spec.key, expected: spec.commandText, observed: refusal.reason },
       });
+      if (refusal.failureCause) return refusal; // Restore and report any cleanup failure in finally.
       const restore = await restoreOnce();
-      return { kind: 'failed', reason: restore.ok ? declinedReason : `settings_guard:${restore.reason}` };
+      return restore.ok ? refusal : { kind: 'failed', reason: `settings_guard:${restore.reason}` };
     }
 
     if (effective === null) {
@@ -426,8 +398,9 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
           reason: restore.ok ? 'control_dialog_unresponsive' : `settings_guard:${restore.reason}`,
         };
       }
-      if (!startedWhileGenerating && finalState !== null && (finalState.slashPickerOpen || finalState.userDraftPresent)) {
-        // The command never left the composer: genuinely not delivered. Clear it and fail.
+      if (!startedWhileGenerating && preVerifyState === null && finalState !== null
+        && finalState.composerContent === spec.commandText && isOwnSlashDraft(finalState)) {
+        // The recorded command we just wrote is still visible in the composer.
         ctx.telemetry?.emit({
           name: 'unified.control.verification_mismatch',
           properties: { key: spec.key, expected: spec.commandText, observed: undefined },
@@ -439,7 +412,7 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
           reason: restore.ok ? 'not_delivered' : `settings_guard:${restore.reason}`,
         };
       }
-      // Clean composer, no confirmation within the ceiling: the command WAS submitted and may have
+      // No confirmation or owned residue: the command may have
       // executed (or render its confirmation late). Never emit a definitive failure and never send
       // Escape (it could cancel the executing command), but do not greenlight a required prompt
       // under an unverified model/effort; later evidence (UserPromptSubmit metadata /
@@ -478,6 +451,16 @@ function normalizeSlashControlValue(value: string): string | null {
   return normalized;
 }
 
+function countModelNotFoundReplies(state: ClaudeScreenState, requested: string): number {
+  // Claude 2.1.347 and 2.1.358 render this reply directly below the submitted command.
+  const replyRows = /^[^\S\n]*\u276f[^\S\n]+\/model[^\S\n]+(\S+)[^\S\n]*\n[^\S\n]*\u23bf[^\S\n]+Model '([^'\n]+)' not found[^\S\n]*$/gmu;
+  let count = 0;
+  for (const [, submitted, refused] of state.text.matchAll(replyRows)) {
+    if (submitted === requested && refused === requested) count += 1;
+  }
+  return count;
+}
+
 export async function applyModelControl(ctx: SlashControlContext, model: string): Promise<ControlAttemptResult> {
   const requested = normalizeSlashControlValue(model);
   if (!requested) return { kind: 'failed', reason: 'invalid_control_value' };
@@ -498,7 +481,23 @@ export async function applyModelControl(ctx: SlashControlContext, model: string)
       const after = await captureScreenState(port);
       return after.kind === 'state' ? after.state : state;
     },
-    verify: (state) => state.visibleModel,
+    readEffective: (state) => state.visibleModel,
+    readConfirmationCount: (state) => state.modelConfirmationCount,
+    readRefusal: (state, beforeTyping, beforeEnter) => {
+      const previousReplies = Math.max(
+        countModelNotFoundReplies(beforeTyping, requested),
+        countModelNotFoundReplies(beforeEnter, requested),
+      );
+      if (countModelNotFoundReplies(state, requested) <= previousReplies) return null;
+      const reason = `Model '${requested}' not found`;
+      return { kind: 'failed', reason, failureCause: {
+        code: 'provider_model_not_found',
+        phase: 'turn_start',
+        failureReason: 'model_selection_invalid',
+        retryable: false,
+        providerErrorMessage: reason,
+      } };
+    },
   });
 }
 
@@ -558,7 +557,8 @@ export async function applyEffortControl(ctx: SlashControlContext, effort: strin
       // is stale and dismissed so the queued command behind it can run.
       return answerDialog(state, targetMatches(state) ? 'confirm' : 'cancel');
     },
-    verify: (state) => (state.effortChangeDialogVisible ? null : state.visibleEffort),
+    readEffective: (state) => state.visibleEffort,
+    readConfirmationCount: (state) => state.effortConfirmationCount,
     detectAlreadyEffective: (state) => {
       // Ultracode is a session-only setting, not a level: plain xhigh/ultracode scrollback evidence
       // never proves it, so an ultracode request is always typed.
@@ -569,13 +569,13 @@ export async function applyEffortControl(ctx: SlashControlContext, effort: strin
       const latest = state.latestEffortConfirmation;
       return latest !== null && latest.level === requested ? latest.level : null;
     },
-    detectDeclined: (state) => {
+    readRefusal: (state) => {
       if (!answeredConfirm || state.effortChangeDialogVisible) return null;
       const latest = state.latestEffortConfirmation;
       // Only a kept-notice that is NEWER than the ones visible when we confirmed counts: stale
       // kept rows from an earlier dismissal must not fail a confirm that simply rendered late.
       if (latest?.kind === 'kept' && state.keptEffortNoticeCount > keptCountAtConfirm) {
-        return EFFORT_CHANGE_DECLINED_REASON;
+        return { kind: 'failed', reason: EFFORT_CHANGE_DECLINED_REASON };
       }
       return null;
     },

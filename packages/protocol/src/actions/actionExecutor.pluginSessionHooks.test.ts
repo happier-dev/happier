@@ -5,6 +5,7 @@ import { MANAGED_SESSION_HOOKS_ACTION_ID_V1 } from './actionIds.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec } from './actionSpecs.js';
 import { resolveActionCatalogSurfaceProjection } from './actionCatalog.js';
+import { PluginSessionHookAgentPluginInputSchema } from './specs/pluginSessionHooks.js';
 import type { ApprovalRequest } from '../approvals/approvalRequestV1.js';
 
 function createDeps() {
@@ -33,9 +34,9 @@ function createDeps() {
     sessionTargetTrackedSet: vi.fn(async () => ({})),
     sessionList: vi.fn(async () => ({})),
     sessionActivityGet: vi.fn(async () => ({})),
-    sessionRecentMessagesGet: vi.fn(async () => ({})),
     resetGlobalVoiceAgent: vi.fn(),
-    pluginSessionHookManagementAction: vi.fn(async () => ({ ok: true, rows: [], nextCursor: null, diagnostics: [] })),
+    pluginSessionHookManagementAction: vi.fn<NonNullable<ActionExecutorDeps['pluginSessionHookManagementAction']>>(
+      async () => ({ ok: true, rows: [], nextCursor: null, diagnostics: [] })),
   };
 }
 
@@ -169,18 +170,35 @@ describe('createActionExecutor (plugin session hooks)', () => {
     const signal = new AbortController().signal;
     const executor = createActionExecutor(deps as unknown as ActionExecutorDeps);
 
-    const result = await executor.execute('plugins.sessionHooks.status.get', {
-      intent: 'install_preview',
-      agent: { localId: 'codex' },
-    }, {
+    const context = {
       surface: 'plugin',
       actionCaller: { kind: 'plugin', pluginId: 'author.example' },
       signal,
       bypassApprovals: true,
+    } as const;
+
+    await expect(executor.execute('plugins.sessionHooks.status.get', { intent: 'passive_inventory' }, context))
+      .resolves.toMatchObject({ ok: true });
+    expect(deps.pluginSessionHookManagementAction).toHaveBeenLastCalledWith({
+      actionId: 'plugins.sessionHooks.status.get',
+      input: expect.objectContaining({ intent: 'passive_inventory' }),
+      signal,
     });
 
+    expect(vi.mocked(deps.pluginSessionHookManagementAction).mock.lastCall?.[0]).not.toHaveProperty('input.agent');
+
+    await expect(executor.execute('plugins.sessionHooks.status.get', {
+      intent: 'install_preview', agent: { localId: 'author.example/codex' },
+    }, context)).resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    expect(deps.pluginSessionHookManagementAction).toHaveBeenCalledOnce();
+
+    using parseAgent = vi.spyOn(PluginSessionHookAgentPluginInputSchema._zod, 'run');
+    const result = await executor.execute('plugins.sessionHooks.status.get', {
+      intent: 'install_preview', agent: { localId: 'codex' },
+    }, context);
+
     expect(result.ok).toBe(true);
-    expect(deps.pluginSessionHookManagementAction).toHaveBeenCalledWith({
+    expect(deps.pluginSessionHookManagementAction).toHaveBeenLastCalledWith({
       actionId: 'plugins.sessionHooks.status.get',
       input: {
         intent: 'install_preview',
@@ -188,5 +206,6 @@ describe('createActionExecutor (plugin session hooks)', () => {
       },
       signal,
     });
+    expect(parseAgent).toHaveBeenCalledOnce();
   });
 });

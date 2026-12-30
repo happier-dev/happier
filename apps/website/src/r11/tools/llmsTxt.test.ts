@@ -62,17 +62,14 @@ describe('robots.txt', () => {
                 'Disallow: /',
                 '',
                 'User-agent: OAI-SearchBot',
-                'Allow: /',
                 'Disallow: /admin',
                 'Disallow: /drafts/',
                 '',
                 'User-agent: ClaudeBot',
-                'Allow: /',
                 'Disallow: /admin',
                 'Disallow: /drafts/',
                 '',
                 'User-agent: PerplexityBot',
-                'Allow: /',
                 'Disallow: /admin',
                 'Disallow: /drafts/',
                 '',
@@ -80,7 +77,6 @@ describe('robots.txt', () => {
                 'Disallow: /',
                 '',
                 'User-agent: *',
-                'Allow: /',
                 'Disallow: /admin',
                 'Disallow: /drafts/',
                 '',
@@ -93,6 +89,13 @@ describe('robots.txt', () => {
     it('offers exactly the five AI crawlers, each with a stated purpose', () => {
         expect(AI_BOTS.map((bot) => bot.token)).toEqual(['GPTBot', 'OAI-SearchBot', 'ClaudeBot', 'PerplexityBot', 'Google-Extended']);
         for (const bot of AI_BOTS) expect(bot.purpose.length).toBeGreaterThan(20);
+    });
+
+    it('blocks the root for both named crawlers and the wildcard without a conflicting allow', () => {
+        const text = buildRobotsTxt({ bots: { GPTBot: 'block' }, privatePaths: ['/'], sitemapUrl: '' });
+        const groups = text.trim().split('\n\n');
+        expect(groups).toHaveLength(AI_BOTS.length + 1);
+        for (const group of groups) expect(group.split('\n').slice(1)).toEqual(['Disallow: /']);
     });
 
     it('omits the Sitemap line when no sitemap is given', () => {

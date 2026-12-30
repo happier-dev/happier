@@ -7,16 +7,17 @@ export const EMPTY_PUBLIC_PROFILE_PAYLOAD = { state: 'draft', policyJson: null, 
     layoutJson: null, appearanceJson: null, publishedAt: null } as const;
 
 /** Identity changes, unpublish and erasure share payload withdrawal, preserving operator restriction. */
-export async function withdrawPublicProfileInTx(tx: Tx, accountId: string): Promise<void> {
+export async function withdrawPublicProfileInTx(tx: Tx, accountId: string) {
     const row = await readPublicProfileForMutationInTx(tx, accountId);
-    if (!row) return;
+    if (!row) return null;
     const appearance = readStoredPublicProfileAppearance(row.appearanceJson);
     if (appearance?.atmosphere.source === 'picture') {
         await retirePublicProfilePictureInTx(tx, accountId, appearance.atmosphere.picture.ref.id);
         afterTx(tx, () => { void cleanupPublicProfilePicturesAfterCommit(accountId); });
     }
-    if (row.removedAt) await updatePublicProfileInTx(tx, row, EMPTY_PUBLIC_PROFILE_PAYLOAD);
-    else await deletePublicProfileInTx(tx, row);
+    if (row.removedAt) return updatePublicProfileInTx(tx, row, EMPTY_PUBLIC_PROFILE_PAYLOAD);
+    await deletePublicProfileInTx(tx, row);
+    return null;
 }
 
 /** Provider recovery transfers restriction only, never the retired Account's disclosure. */

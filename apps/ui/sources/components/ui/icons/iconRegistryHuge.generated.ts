@@ -61,7 +61,9 @@ import CircleArrowDown01Icon from '@hugeicons/core-free-icons/CircleArrowDown01I
 import CircleArrowRight01Icon from '@hugeicons/core-free-icons/CircleArrowRight01Icon';
 import CircleArrowUp01Icon from '@hugeicons/core-free-icons/CircleArrowUp01Icon';
 import CircleArrowUpLeftIcon from '@hugeicons/core-free-icons/CircleArrowUpLeftIcon';
+import CircleDashedIcon from '@hugeicons/core-free-icons/CircleDashedIcon';
 import CircleIcon from '@hugeicons/core-free-icons/CircleIcon';
+import CleanIcon from '@hugeicons/core-free-icons/CleanIcon';
 import ClipboardCopyIcon from '@hugeicons/core-free-icons/ClipboardCopyIcon';
 import ClipboardIcon from '@hugeicons/core-free-icons/ClipboardIcon';
 import ClipboardPasteIcon from '@hugeicons/core-free-icons/ClipboardPasteIcon';
@@ -87,6 +89,7 @@ import CropIcon from '@hugeicons/core-free-icons/CropIcon';
 import CrosshairIcon from '@hugeicons/core-free-icons/CrosshairIcon';
 import CubeIcon from '@hugeicons/core-free-icons/CubeIcon';
 import Cursor01Icon from '@hugeicons/core-free-icons/Cursor01Icon';
+import CursorInWindowIcon from '@hugeicons/core-free-icons/CursorInWindowIcon';
 import CursorRectangleSelection01Icon from '@hugeicons/core-free-icons/CursorRectangleSelection01Icon';
 import DashboardSpeed01Icon from '@hugeicons/core-free-icons/DashboardSpeed01Icon';
 import DashboardSquare01Icon from '@hugeicons/core-free-icons/DashboardSquare01Icon';
@@ -118,6 +121,7 @@ import Folder02Icon from '@hugeicons/core-free-icons/Folder02Icon';
 import FolderAddIcon from '@hugeicons/core-free-icons/FolderAddIcon';
 import FolderOpenIcon from '@hugeicons/core-free-icons/FolderOpenIcon';
 import FootprintsIcon from '@hugeicons/core-free-icons/FootprintsIcon';
+import FullScreenIcon from '@hugeicons/core-free-icons/FullScreenIcon';
 import FullSignalIcon from '@hugeicons/core-free-icons/FullSignalIcon';
 import GameController01Icon from '@hugeicons/core-free-icons/GameController01Icon';
 import Gif01Icon from '@hugeicons/core-free-icons/Gif01Icon';
@@ -257,6 +261,7 @@ import TextIcon from '@hugeicons/core-free-icons/TextIcon';
 import TextItalicIcon from '@hugeicons/core-free-icons/TextItalicIcon';
 import TextStrikethroughIcon from '@hugeicons/core-free-icons/TextStrikethroughIcon';
 import TextUnderlineIcon from '@hugeicons/core-free-icons/TextUnderlineIcon';
+import ThirdBracketIcon from '@hugeicons/core-free-icons/ThirdBracketIcon';
 import Tick02Icon from '@hugeicons/core-free-icons/Tick02Icon';
 import TickDouble01Icon from '@hugeicons/core-free-icons/TickDouble01Icon';
 import Timer01Icon from '@hugeicons/core-free-icons/Timer01Icon';
@@ -326,6 +331,8 @@ export const HUGE_ICON_REGISTRY = {
     get 'bookmark'() { return Bookmark01Icon; },
     get 'bookmark-plus'() { return BookmarkPlusIcon; },
     get 'books'() { return Books01Icon; },
+    get 'brackets-curly'() { return ThirdBracketIcon; },
+    get 'broom'() { return CleanIcon; },
     get 'browsers'() { return BrowserIcon; },
     get 'bug'() { return Bug01Icon; },
     get 'calendar'() { return Calendar01Icon; },
@@ -348,6 +355,7 @@ export const HUGE_ICON_REGISTRY = {
     get 'check-square'() { return CheckmarkSquare01Icon; },
     get 'checks'() { return TickDouble01Icon; },
     get 'circle'() { return CircleIcon; },
+    get 'circle-dashed'() { return CircleDashedIcon; },
     get 'circle-half'() { return ContrastIcon; },
     get 'clipboard'() { return ClipboardIcon; },
     get 'clipboard-arrow-in'() { return ClipboardCopyIcon; },
@@ -364,6 +372,7 @@ export const HUGE_ICON_REGISTRY = {
     get 'command'() { return CommandIcon; },
     get 'control'() { return ArrowUp01Icon; },
     get 'copy'() { return Copy01Icon; },
+    get 'corners-out'() { return FullScreenIcon; },
     get 'cpu'() { return CpuIcon; },
     get 'credit-card'() { return CreditCardIcon; },
     get 'crop'() { return CropIcon; },
@@ -371,6 +380,7 @@ export const HUGE_ICON_REGISTRY = {
     get 'cube'() { return CubeIcon; },
     get 'currency-dollar'() { return Dollar01Icon; },
     get 'cursor'() { return Cursor01Icon; },
+    get 'cursor-click'() { return CursorInWindowIcon; },
     get 'database'() { return Database02Icon; },
     get 'desktop'() { return ComputerPhoneSyncIcon; },
     get 'device-mobile'() { return SmartPhone01Icon; },

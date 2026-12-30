@@ -12,6 +12,11 @@ import { materializeTeamCredentialDirectMaterialV1 } from '@happier-dev/protocol
 import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/teams';
 
 import type { TeamCredentialSourceSnapshot } from '@/providers/broker/teamCredentialSourceSnapshot';
+import { QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createConnectedAccountTeamCredentialSourceSnapshot } from '@/providers/broker/teamCredentialSourceSnapshot';
+import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '../qualifiedConnectedAccountEstablishedRuntimeOwner';
 import { QualifiedConnectedAccountMaterialError } from '../qualifiedConnectedAccountMaterialError';
 import { plainShareAdmission, recordedShareAdmission, shareEntry } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { reconcileTeamCredentialDirectMaterial } from './reconcileTeamCredentialDirectMaterial';
@@ -33,6 +38,7 @@ const sourceSnapshot: TeamCredentialSourceSnapshot = Object.freeze({
   currentness: Object.freeze({
     sourceMember,
     sourceVersion: 'source-v2',
+    readCurrentness: async () => 'current' as const,
     isCurrent: vi.fn(async () => true),
   }),
   material: Object.freeze({
@@ -60,6 +66,93 @@ function storedBatch({ items }: TeamCredentialDirectMaterialUpsertRequestV1) {
 }
 
 describe('reconcileTeamCredentialDirectMaterial', () => {
+  it.each(['post-open', 'flush', 'rotated'] as const)('keeps only current deliveries while a later credential read is unavailable (%s)', async phase => {
+    const admitted = await createAdmittedPluginRuntimeFixture();
+    try {
+      const account = { service: { pluginId: 'happier.voice.openai', localId: 'openai' }, accountId: 'source-account' };
+      const member = { kind: 'connected_account' as const, service: account.service, connectedAccountId: account.accountId };
+      const source = { v: 1 as const, kind: 'connected_account' as const,
+        target: { kind: 'account' as const, account }, credentialIncarnation: 'incarnation' };
+      let credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+      let fault: 'unavailable' | 'changed' | undefined;
+      let readsUntilFault: number | undefined;
+      const owner = createQualifiedConnectedAccountEstablishedRuntimeOwner({
+        reloadController: admitted.controller, credentials: { token: 'synthetic', encryption: null },
+        getAccountEncryptionMode: async () => 'plain',
+        readCredential: async () => {
+          if (readsUntilFault === 0) {
+            if (fault === 'unavailable') {
+              throw Object.assign(new axios.AxiosError('Service unavailable'), { response: { status: 503 } });
+            }
+            credentialRevision = `csr_${'x'.repeat(22)}`;
+          } else if (readsUntilFault !== undefined) {
+            readsUntilFault--;
+          }
+          return QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+            ref: account, revisionSemantics: 'revisioned', credentialRevision, authenticationModeId: 'api-key',
+            configurationRevision: null, metadata: { scopes: [] },
+            content: sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain',
+              payload: { v: 1, values: { token: 'synthetic' } }, randomBytes: length => new Uint8Array(length) }),
+          });
+        },
+        configuration: { read: async () => null, secrets: { admit: async () => undefined, has: async () => false, read: async () => null } },
+      });
+      const stored = new Map<string, string>();
+      let publishedSourceVersion: string | null = null;
+      let recipients = ['member'];
+      const reconcile = () => reconcileTeamCredentialDirectMaterial({
+        teamId: 'team', resourceId: 'resource', sourceMemberKey: computeTeamCredentialSourceMemberKeyV1(member),
+        shareAdmission: plainShareAdmission(),
+        fetchPreparation: async () => TeamCredentialDirectMaterialPreparationResponseV1Schema.parse({
+          homeServerIdentityId: 'home', teamId: 'team', resourceId: 'resource', resourceRevision: 4,
+          source, sourceMember: member, sourceCredentialIncarnation: source.credentialIncarnation,
+          publishedSourceVersion, nextCursor: null,
+          recipients: recipients.map(recipientAccountId => ({
+            recipientAccountId, recipientMode: 'plain', recipientContentPublicKeyFingerprint: null, recipientContentPublicKey: null,
+            expectedStoredSourceVersion: stored.get(recipientAccountId) ?? null, storedTupleCurrent: stored.has(recipientAccountId),
+          })),
+        }),
+        resolveSourceSnapshot: async () => {
+          readsUntilFault = undefined;
+          const material = await owner.readMaterialSnapshot({ account });
+          if (fault) readsUntilFault = phase === 'flush' ? 1 : 0;
+          return createConnectedAccountTeamCredentialSourceSnapshot({
+            source, material, authenticationKind: 'manual', isPersistedSourceCurrent: () => true,
+          });
+        },
+        upsert: async body => {
+          for (const item of body.items) {
+            publishedSourceVersion = item.sourceVersion;
+            stored.set(item.recipientAccountId, item.sourceVersion);
+          }
+          return storedBatch(body);
+        },
+        withdrawPublication: async () => {
+          publishedSourceVersion = null;
+          stored.clear();
+          return { ok: true };
+        },
+      });
+      await expect(reconcile()).resolves.toEqual({ ok: true, prepared: 1 });
+      const existing = [...stored];
+      expect(existing).toEqual([['member', expect.any(String)]]);
+      recipients = ['member', 'new-member'];
+
+      fault = 'unavailable';
+      if (phase === 'rotated') credentialRevision = `csr_${'y'.repeat(22)}`;
+      const unavailable = await reconcile();
+      expect([...stored]).toEqual(phase === 'rotated' ? [] : existing);
+      expect(unavailable).toEqual({ ok: false, reason: 'source_unavailable', prepared: 0 });
+      if (phase === 'rotated') return;
+
+      fault = 'changed';
+      await expect(reconcile()).resolves.toEqual({ ok: false, reason: 'source_changed', prepared: 0 });
+      expect(stored.size).toBe(0);
+    } finally {
+      await admitted.dispose();
+    }
+  });
+
   it.each(['current', 'rekeyed'] as const)('delivers one decryptable batch only while both recipients remain current (%s)', async state => {
     const homeServerIdentityId = 'srv_team_direct';
     const recipients = await Promise.all([7, 9].map((fixtureByte, index) =>
@@ -187,7 +280,15 @@ describe('reconcileTeamCredentialDirectMaterial', () => {
           'access_only_expiry_unavailable', 'Reconnect this imported login to share it natively.');
         if (failure === 'unavailable') throw new Error('Saved Secret access removed');
         if (failure === 'missing') return null;
-        return { ...sourceSnapshot, currentness: { ...sourceSnapshot.currentness, isCurrent: async () => failure !== 'changed' } };
+        const status = failure === 'changed' ? 'changed' : 'current';
+        return {
+          ...sourceSnapshot,
+          currentness: {
+            ...sourceSnapshot.currentness,
+            readCurrentness: async () => status,
+            isCurrent: async () => status === 'current',
+          },
+        };
       },
       upsert: async ({ items }) => ({ results: items.map(item => ({
         status: 'unavailable', recipientAccountId: item.recipientAccountId,
@@ -248,19 +349,24 @@ describe('reconcileTeamCredentialDirectMaterial', () => {
     expect(published).toBe('source-v1');
   });
 
-  it('consumes paginated current preparation and publishes each recipient through the canonical producer', async () => {
+  it.each([
+    { deployment: 'own Home', refused: false },
+    { deployment: 'Cloud', refused: true },
+  ])('publishes the next recipient page on $deployment', async ({ refused }) => {
+    const homeServerIdentityId = 'srv_team_direct';
+    const { census } = await createTeamCredentialDirectMaterialRecipientFixture({ homeServerIdentityId, recipientAccountId: 'b' });
     const firstPage = TeamCredentialDirectMaterialPreparationResponseV1Schema.parse({
-        homeServerIdentityId: 'home', teamId: 'team', resourceId: 'resource', resourceRevision: 4,
+        homeServerIdentityId, teamId: 'team', resourceId: 'resource', resourceRevision: 4,
         source: { v: 1, kind: 'provider_connection', connectionId: sourceMember.connectionId, connectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1Schema.parse('connection-security:v1:test'), credentialSlotId: 'apiKey' },
         sourceMember, sourceCredentialIncarnation: null, publishedSourceVersion: 'source-v1',
         recipients: [{ recipientAccountId: 'a', recipientMode: 'plain', recipientContentPublicKeyFingerprint: null, recipientContentPublicKey: null, expectedStoredSourceVersion: null, storedTupleCurrent: false }],
         nextCursor: 'next',
       });
     const secondPage = TeamCredentialDirectMaterialPreparationResponseV1Schema.parse({
-        homeServerIdentityId: 'home', teamId: 'team', resourceId: 'resource', resourceRevision: 4,
+        homeServerIdentityId, teamId: 'team', resourceId: 'resource', resourceRevision: 4,
         source: { v: 1, kind: 'provider_connection', connectionId: sourceMember.connectionId, connectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1Schema.parse('connection-security:v1:test'), credentialSlotId: 'apiKey' },
-        sourceMember, sourceCredentialIncarnation: null, publishedSourceVersion: 'source-v2',
-        recipients: [{ recipientAccountId: 'b', recipientMode: 'plain', recipientContentPublicKeyFingerprint: null, recipientContentPublicKey: null, expectedStoredSourceVersion: 'source-v1', storedTupleCurrent: false }],
+        sourceMember, sourceCredentialIncarnation: null, publishedSourceVersion: refused ? 'source-v1' : 'source-v2',
+        recipients: [{ ...census, expectedStoredSourceVersion: 'source-v1', storedTupleCurrent: false }],
         nextCursor: null,
       });
     const fetchPreparation = vi.fn(async (input: Readonly<{
@@ -272,7 +378,17 @@ describe('reconcileTeamCredentialDirectMaterial', () => {
     }>) => (
       input.cursor === 'next' ? secondPage : firstPage
     ));
-    const upsert = vi.fn(async (body: TeamCredentialDirectMaterialUpsertRequestV1) => storedBatch(body));
+    const upsert = vi.fn(async (body: TeamCredentialDirectMaterialUpsertRequestV1) => {
+      const first = body.items[0]!;
+      if (!refused || first.recipientMode === 'e2ee') return storedBatch(body);
+      return { results: [{
+        status: 'unavailable' as const,
+        recipientAccountId: first.recipientAccountId,
+        sourceMemberKey: first.sourceMemberKey,
+        reason: 'broker_operation_unavailable' as const,
+      }] };
+    });
+    const withdrawPublication = vi.fn(async () => ({ ok: true }));
 
     await expect(reconcileTeamCredentialDirectMaterial({
       shareAdmission: plainShareAdmission(),
@@ -280,13 +396,17 @@ describe('reconcileTeamCredentialDirectMaterial', () => {
       fetchPreparation,
       resolveSourceSnapshot: vi.fn(async () => sourceSnapshot),
       upsert,
-      withdrawPublication: async () => ({ ok: true }),
-    })).resolves.toEqual({ ok: true, prepared: 2 });
+      withdrawPublication,
+    })).resolves.toEqual(refused
+      ? { ok: false, reason: 'broker_operation_unavailable', prepared: 1 }
+      : { ok: true, prepared: 2 });
 
     expect(fetchPreparation).toHaveBeenNthCalledWith(1, expect.objectContaining({ cursor: undefined }));
     expect(fetchPreparation).toHaveBeenCalledWith(expect.objectContaining({ cursor: 'next' }));
     expect(upsert).toHaveBeenCalledTimes(2);
-    expect(upsert.mock.calls.map(([body]) => body.items[0]?.expectedPublishedSourceVersion)).toEqual(['source-v1', 'source-v2']);
+    expect(upsert.mock.calls.map(([body]) => body.items[0]?.expectedPublishedSourceVersion)).toEqual(['source-v1', refused ? 'source-v1' : 'source-v2']);
+    expect(upsert.mock.calls[1]?.[0].items[0]?.stored.t).toBe('encrypted-other');
+    expect(withdrawPublication).not.toHaveBeenCalled();
   });
 
   it('counts a stored recipient even when the same batch refuses another recipient', async () => {

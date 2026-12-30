@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import { publicCrawlConnection } from './crawlTransport.js';
-import { cwvInput, cwvTarget, labInput, type CwvPeriod, type LabDiff, type LabHistory, type LabMetrics, type LabRun } from './cwvHistory.js';
+import { cwvInput, cwvTarget, labInput, readMachineCruxPeriods, type CwvPeriod, type LabDiff, type LabHistory, type LabMetrics, type LabRun } from './cwvHistory.js';
 import { collectPages, insertSeoRows, openSeoDatabase, readJsonPage } from './database.js';
 import { evidence } from './pageEvidence.js';
 import { readLabDeploy } from './history.js';
@@ -198,7 +198,7 @@ export async function runLab(input: ReturnType<typeof labInput.parse>, context: 
     const source = input.runner ?? 'psi';
     let report: ReturnType<typeof labReport>;
     if (source === 'local') {
-        const local = await collectLocalLighthouse(url, strategy, signal);
+        const local = await collectLocalLighthouse(url, strategy, signal, services);
         if ('missing' in local) return { status: 'unavailable', cause: local.missing };
         report = medianLabReport(local.reports);
     } else {
@@ -235,10 +235,7 @@ export async function readCwv(input: ReturnType<typeof cwvInput.parse>, context:
     const { site, url, factor, scope, location, lab: labSelection } = await target(input, context);
     const { signal } = context;
     const db = await openSeoDatabase(context);
-    const field = await collectPages<CwvPeriod>(last => readJsonPage(db, `
-        SELECT period_end,json_object('start',period_start,'end',period_end,'lcp',lcp,'inp',inp,'cls',cls,'ttfb',ttfb) AS value
-        FROM cwv_crux_weekly WHERE site_id=? AND scope=? AND location=? AND form_factor=? AND (? IS NULL OR period_end<?)
-    `, [site.id, scope, location, factor, last?.end ?? null, last?.end ?? null], 'period_end DESC', signal));
+    const field = await readMachineCruxPeriods(db, site.id, { scope, location, factor }, signal);
     const lab = labSelection ? await collectPages<LabHistory>(last => readJsonPage(db,
         'SELECT observed_at,id,value FROM cwv_lab_runs WHERE site_id=? AND url=? AND (? IS NULL OR strategy=?) AND (? IS NULL OR (observed_at,id)<(?,?))',
         [site.id, url.href, labSelection.allStrategies ? null : labSelection.strategy, labSelection.strategy,

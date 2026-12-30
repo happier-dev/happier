@@ -1,10 +1,10 @@
 import { afterTx, type Tx } from '@/storage/inTx';
-import { deletePrivateFile } from '@/storage/blob/files';
 import { detachDiscussionFollowSourceInTx } from '@/app/session/follow/sessionFollowEdgeService';
 import { withdrawDiscussionInputRepliesInTx } from '@/app/session/messages/sessionMessageReply';
 import { deleteDiscussionMessageReactionsInTx } from '@/app/expressions/deleteMessageReactions';
 import { lockDiscussionRowInTx } from './access';
-import { markDiscussionAudiencesChangedInTx, scheduleDiscussionBadgeRefreshInTx } from './changes';
+import { deleteRetainedDiscussionAttachmentUploads, retainDiscussionAttachmentUploadsInTx } from './attachmentService';
+import { markDiscussionAudiencesChangedInTx } from './changes';
 import { taskDiscussionId } from './taskDiscussionIdentity';
 
 /**
@@ -33,9 +33,9 @@ export async function deleteTaskDiscussionInTx(tx: Tx, input: Readonly<{
             removedByAccountId: null,
             message: { discussionId: discussion.id },
         },
-        select: { storageKey: true },
+        select: { blobId: true, storageKey: true },
     });
-    const attachmentStorageKeys = attachments.map(attachment => attachment.storageKey);
+    const attachmentUploads = await retainDiscussionAttachmentUploadsInTx(tx, discussion.ownerAccountId, attachments);
 
     await withdrawDiscussionInputRepliesInTx(tx, { discussionId: discussion.id });
     await detachDiscussionFollowSourceInTx(tx, { discussionId: discussion.id });
@@ -43,13 +43,10 @@ export async function deleteTaskDiscussionInTx(tx: Tx, input: Readonly<{
     await tx.discussion.delete({ where: { id: discussion.id }, select: { id: true } });
 
     const audience = [...new Set([input.ownerAccountId, ...input.audienceAccountIds])];
-    const cursors = await markDiscussionAudiencesChangedInTx(tx, new Map([[discussion.id, audience]]), true);
-    scheduleDiscussionBadgeRefreshInTx({ tx, accountIds: cursors.map(row => row.accountId) });
+    await markDiscussionAudiencesChangedInTx(tx, new Map([[discussion.id, audience]]), true);
 
-    if (attachmentStorageKeys.length > 0) {
-        afterTx(tx, async () => {
-            await Promise.allSettled(attachmentStorageKeys.map(key => deletePrivateFile(key)));
-        });
+    if (attachmentUploads.length > 0) {
+        afterTx(tx, () => deleteRetainedDiscussionAttachmentUploads(attachmentUploads));
     }
     return true;
 }

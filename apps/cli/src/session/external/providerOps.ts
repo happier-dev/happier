@@ -125,10 +125,12 @@ export type ExternalSessionProviderOps = Readonly<{
     scanDeadlineAtMs?: number;
     readCandidateIndexState?: AgentExternalSessionCandidateIndexLookup;
   }>) => Promise<ExternalSessionCandidatesPage>;
-  /** Optional display enrichment of the selected page, never discovery or identity. */
+  /** Optional display enrichment of existing candidates. */
   hydrateCandidates?: (params: Readonly<{
     source: ExternalSessionsSource;
     candidates: readonly IndexedExternalSessionCandidate[];
+    /** Daemon-local history census. Browse requests use the rendered page budget. */
+    localHistory?: true;
     maxBytes?: number;
     signal?: AbortSignal;
     deadlineAtMs?: number;
@@ -151,7 +153,7 @@ export type ExternalSessionProviderOps = Readonly<{
     direction: 'older' | 'newer';
     cursor?: string;
     maxBytes: number;
-    maxItems: number;
+    maxItems?: number;
     /**
      * Optional caller-owned absolute ceiling for a larger admission that spans
      * several provider calls. The generation wrapper preserves this deadline.
@@ -166,7 +168,7 @@ export type ExternalSessionProviderOps = Readonly<{
     remoteSessionId: string;
     cursor: string;
     maxBytes: number;
-    maxItems: number;
+    maxItems?: number;
     deadlineAtMs?: number;
     allowProviderFallback?: boolean;
     signal?: AbortSignal;

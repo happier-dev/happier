@@ -6,6 +6,7 @@ import { RenderGeometryObservationV1Schema } from '@happier-dev/protocol/plugins
 import { collectDesignGeometry } from '@happier-dev/protocol/plugins/ui/collectFixedRenderStyles';
 import type { DesignRenderEffects } from '@happier-dev/plugins-design/render-actions';
 import { observeCdpDesignStyles } from '../context/cdp/source';
+import { navigateFinitePage } from './finitePage';
 import type { BrowserSidecarCdpCommandScope, BrowserSidecarCdpControlTransport, BrowserSidecarContextCaptureSurface } from './controlAdapter';
 
 /** Inert, self-contained document compiled from one already-authorized Artifact snapshot. */
@@ -74,9 +75,7 @@ export async function renderFiniteDocuments(
     scope?: BrowserSidecarCdpCommandScope,
 ): Promise<FiniteRenderResult> {
     const { transport } = context;
-    const subscribe = context.subscribeCdpEvents;
-    if (!subscribe || !transport.closed) return { ok: false, errorCode: 'cdp_unavailable' };
-    const closed = transport.closed;
+    if (!context.subscribeCdpEvents || !transport.closed) return { ok: false, errorCode: 'cdp_unavailable' };
     return withFiniteRenderDocument<FiniteRenderResult>(async publish => {
         const page = await openPage({ ...scope, url: 'about:blank', focus: true });
         const command = (method: string, params?: Record<string, unknown>) => transport.dispatchPageCommand({
@@ -105,35 +104,8 @@ export async function renderFiniteDocuments(
             await command('Emulation.setDeviceMetricsOverride', {
                 ...frame.viewport, deviceScaleFactor: 1, mobile: false,
             });
-            let loaded!: () => void;
-            let loader: string | undefined;
-            const completedLoads = new Set<string>();
-            const loadedEvent = new Promise<void>(resolve => { loaded = resolve; });
-            const unsubscribe = subscribe(event => {
-                const loaderId = event.params?.loaderId;
-                if (event.sessionId === page.sessionId && event.method === 'Page.lifecycleEvent'
-                    && event.params?.name === 'load' && typeof loaderId === 'string') {
-                    if (loader === loaderId) loaded();
-                    else if (!loader) completedLoads.add(loaderId);
-                }
-            });
-            const cancellation = new AbortController();
-            const signal = scope?.signal ? AbortSignal.any([scope.signal, cancellation.signal]) : cancellation.signal;
-            const cancelled = once(signal, 'abort').then(() => null);
-            try {
-                const navigation = await command('Page.navigate', { url: publish(frame.html).href });
-                if (!navigation || typeof navigation !== 'object' || !('loaderId' in navigation)
-                    || typeof navigation.loaderId !== 'string' || 'errorText' in navigation) {
-                    return { ok: false, errorCode: 'navigation_failed' };
-                }
-                loader = navigation.loaderId;
-                if (completedLoads.has(loader)) loaded();
-                const ready = await Promise.race([loadedEvent.then(() => true), cancelled, closed.then(() => null)]);
-                if (!ready) return { ok: false, errorCode: signal.aborted ? 'cancelled' : 'process_crashed' };
-            } finally {
-                unsubscribe();
-                cancellation.abort();
-            }
+            const readiness = await navigateFinitePage(context, page, publish(frame.html).href, scope);
+            if (readiness !== 'loaded') return { ok: false, errorCode: readiness };
             await command('Runtime.evaluate', { expression: 'document.fonts.ready.then(() => true)', awaitPromise: true });
             if (frame.operation.kind === 'styles') {
                 observations[index] = { kind: 'styles', observation: await observeCdpDesignStyles(transport, page, frame.operation, scope) };

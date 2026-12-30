@@ -1,19 +1,20 @@
 import { randomBytes } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProfile } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
-import { ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1, ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, AccountDirectoryHomesResponseV1Schema, AccountDirectoryMeResponseV1Schema, HomeLoginAssertionResponseV1Schema, HomeLoginCredentialPayloadV1Schema, HomeLoginRedemptionResultV1Schema, HOME_LOGIN_HTTP_PATH_V1, buildAccountDirectoryHomeLoginAssertionHttpPathV1 } from '@happier-dev/protocol/auth/accountDirectory';
+import { ACCOUNT_DIRECTORY_ERROR_CODES_V1 } from '@happier-dev/protocol/auth/accountDirectory';
+import { ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1, ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, AccountDirectoryHomesResponseV1Schema, AccountDirectoryMeResponseV1Schema, AccountDirectoryRouteErrorResponseV1Schema, type AccountDirectoryMeResponseV1, HomeLoginAssertionResponseV1Schema, HomeLoginCredentialPayloadV1Schema, HomeLoginRedemptionResultV1Schema, HOME_LOGIN_HTTP_PATH_V1, buildAccountDirectoryHomeLoginAssertionHttpPathV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { AccountDirectoryCapabilitiesSchema } from '@happier-dev/protocol/features/payload/capabilities/accountDirectoryCapabilities';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { RestrictedMachineRecoveryKeySignInError } from '@/auth/assertRecoveryKeySignInAllowed';
+import { isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import { normalizeAuthMethodId } from '@happier-dev/protocol/auth/providers';
-import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { presentNewRecoveryKey } from '@/auth/presentNewRecoveryKey';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { OpenedAccountDirectoryHomeEntryV1Schema, type OpenedAccountDirectoryHomeEntryV1 } from '@happier-dev/protocol/auth/openedAccountDirectoryHome';
-import type { AccountDirectoryHomeEntryV1, HomeSignInServicePolicyV1 } from '@happier-dev/protocol';
+import type { AccountDirectoryHomeEntryV1, HomeConnectionDescriptorV1, HomeSignInServicePolicyV1 } from '@happier-dev/protocol';
 import {
   observeAccountServiceHomeApproval,
   openDirectoryHomeLoginToken,
-  resolveEffectiveSignInService,
   runAccountServiceDirectoryJourney,
   selectAccountServiceAuthenticationMethod,
   type AccountContinuationIntent,
@@ -28,18 +29,24 @@ import {
   type ProjectedAuthenticationCatalog,
 } from '@happier-dev/cli-common/authentication/authMethodCatalog';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal, type HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
+import { resolveDescriptorApplicationOrigin } from '@happier-dev/cli-common/homeEnrollment';
+import { normalizeAccountServiceEndpoint } from '@happier-dev/protocol/auth/accountServiceEndpoint';
+import { HomeClientCertificateUnavailableError, readHomeHttpsOrigin } from '@/server/homeClientCertificateFiles';
 import { createAccountServiceTransportFetch, fetchWithConfiguredHomeTransport, prepareConfiguredManagedCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { resolveHappyHomeDirFromEnvironment } from '@happier-dev/cli-common/agents';
 import { createStepPrinter } from '@happier-dev/cli-common/output';
 
 import { openCliPrivateLabelForAccount } from '@/api/privateLabels';
+import { bindStoredCredentialRecoveryHistory, withStoredCredentialRecoveryHistory } from '@/api/client/storedCredentialRecoveryHistory';
+import { clearRecoverySelectedResealHistory, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { promptInput, promptSecretInput } from '@/terminal/prompts/promptInput';
 import { promptMultipleChoice } from '@/terminal/prompts/promptMultipleChoice';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { readServerAdvertisedUrls } from '@/server/serverCapabilities';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
 import { admitCliReportedAccountMode, CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
-import { acquireTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
-import { verifyTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentClient';
+import { acquireTerminalAuthEnrollmentRuntime, closeTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
+import { verifyTerminalAuthEnrollmentFirstContact, verifyTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentClient';
 import {
   adoptServerProfileHomeConnectionDescriptor,
   useServerProfile,
@@ -50,10 +57,16 @@ import {
   type AccountEncryptionCredentials,
 } from '@/persistence';
 import { runWithServerProfileSelection } from '@/server/serverSelection';
-import { resolveCliHomeTarget } from '@/server/homeTarget';
+import { resolveCliHomeEnrollmentSelection, resolveCliHomeTarget, type CliKeptHomeEnrollment } from '@/server/homeTarget';
 import { resolveAccountSettingsCachePath } from '@/settings/accountSettings/accountSettingsCache';
 import { hasUsableAccountSettingsEncryptionMaterial } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
-import { createCliAccountServiceSessionOwner, type CliAccountServiceSelection } from './cliAccountServiceSession';
+import { fetchExactCliAccountServiceFeatures } from './cliAccountServiceFeatures';
+import {
+  createCliAccountServiceSessionOwner,
+  matchesCliAccountServiceAuthority,
+  type CliAccountServiceSelection,
+  type CliAccountServiceSelectionAuthority,
+} from './cliAccountServiceSession';
 import { renewAccountServiceCredential } from './renewAccountServiceCredential';
 import {
   runCliAccountServiceHomeEntry,
@@ -69,8 +82,10 @@ import {
   type CliAccountServiceRecoveryKey,
 } from './cliAccountServiceAuth';
 import { configuration } from '@/configuration';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { assertOrganizationPolicyEndpointAllowed, getOrganizationPolicySignInMethodPreference } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { fetchCliHomeAuthEntry } from './cliAuthEntryClient';
+import { resolveCliAccountServiceSetupTarget } from './cliAccountServiceSetupTarget';
 
 type CliHomeEnrollmentTransport = Extract<
   Awaited<ReturnType<typeof acquireTerminalAuthEnrollmentRuntime>>,
@@ -105,11 +120,23 @@ export type CliAccountServiceSetupEntryInput = Readonly<{
   deviceSelection?: Readonly<{ endpoint: string; expectedServerIdentityId?: string }>;
   builtInNoTargetDefault?: Readonly<{ endpoint: string; expectedServerIdentityId?: string }>;
   continueMachineAndService?: CliAccountServiceHomeEntryPorts['continueMachineAndService'];
+  onPrivateHomeKeySignup?: (signup: PrivateHomeKeySignup) => void;
+  onHomeAdvertisedWebappUrl?: (webappUrl: string) => void;
+  /** Setup has already offered the service and the person chose a Home directly. */
+  directHomeOnly?: true;
   /**
    * `sign_in` stops once the sign-in service credential is committed: no Home
    * directory read, no Home entered, and the active Home is left unchanged.
    */
   stopAfter?: 'sign_in';
+}>;
+
+/** The private HTTP Home the person named, when it lets a new person create an encrypted Account with a key. */
+export type PrivateHomeKeySignup = Readonly<{
+  serverApiUrl: string;
+  serverIdentityId: string;
+  /** The Home's own address, which it signs its challenge for; the person may have named another one. */
+  canonicalServerUrl?: string;
 }>;
 
 export type CliAccountServiceSetupEntryOutcome =
@@ -120,34 +147,29 @@ function endpointUrl(endpoint: string, path: string): string {
   return `${endpoint.replace(/\/+$/u, '')}${path}`;
 }
 
-class CliAccountDirectoryLabelUnavailableError extends Error {}
-
 /**
  * Cross the private-label boundary exactly once, before cli-common receives
- * Directory homes. A null wire label is the server's legacy keyless bootstrap
- * marker, so it gets only a transient neutral display label.
+ * Directory homes. A missing or unreadable label leaves the address usable.
  */
 async function openAccountDirectoryHomes(input: Readonly<{
   homes: readonly AccountDirectoryHomeEntryV1[];
   accountContentEncryptionMode: 'plain' | 'e2ee';
-  encryption: AccountEncryptionCredentials | null;
+  credentials: Readonly<{ token: string; encryption: AccountEncryptionCredentials | null }>;
   signal?: AbortSignal;
 }>): Promise<readonly OpenedAccountDirectoryHomeEntryV1[]> {
   input.signal?.throwIfAborted();
   const homes = await Promise.all(input.homes.map(async (home) => {
-    const label = home.label === null
-      ? 'Home'
-      : await openCliPrivateLabelForAccount({
-          binding: {
-            entity: 'account_directory_home',
-            field: 'label',
-            id: home.homeServerIdentityId,
-          },
-          label: home.label,
-          readPolicy: { kind: 'account-owned', contentEncryptionMode: input.accountContentEncryptionMode },
-          encryption: input.encryption,
-        });
-    if (!label) throw new CliAccountDirectoryLabelUnavailableError();
+    if (home.label === null) return OpenedAccountDirectoryHomeEntryV1Schema.parse(home);
+    const label = await openCliPrivateLabelForAccount({
+      binding: {
+        entity: 'account_directory_home',
+        field: 'label',
+        id: home.homeServerIdentityId,
+      },
+      label: home.label,
+      readPolicy: { kind: 'account-owned', contentEncryptionMode: input.accountContentEncryptionMode },
+      credentials: input.credentials,
+    });
     return OpenedAccountDirectoryHomeEntryV1Schema.parse({ ...home, label });
   }));
   input.signal?.throwIfAborted();
@@ -176,13 +198,12 @@ async function jsonRequest(url: string, init: RequestInit, fetchImpl?: typeof fe
 }
 
 type StoredAccountServiceCredentialValidation =
-  | Readonly<{ kind: 'valid' }>
+  | Readonly<{ kind: 'valid'; subject: AccountDirectoryMeResponseV1 }>
   | Readonly<{ kind: 'rejected' }>
   | Readonly<{ kind: 'account_service_unavailable' }>
   | Readonly<{ kind: 'cancelled' }>;
 
 async function validateStoredAccountServiceCredential(input: Readonly<{
-  service: CliAccountServiceSelection;
   requestOrigin: string;
   credential: Readonly<{ token: string }>;
   signal?: AbortSignal;
@@ -190,22 +211,63 @@ async function validateStoredAccountServiceCredential(input: Readonly<{
 }>): Promise<StoredAccountServiceCredentialValidation> {
   if (input.signal?.aborted) return { kind: 'cancelled' };
   try {
-    const response = await fetchWithCredentialRedirectRefusal(endpointUrl(input.requestOrigin, '/v1/account-directory/me'), {
+    const response = await fetchWithCredentialRedirectRefusal(endpointUrl(input.requestOrigin, ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1), {
       headers: { Authorization: `Bearer ${input.credential.token}` },
       signal: input.signal,
     }, input.fetchImpl);
-    if (response.ok) return { kind: 'valid' };
-    if (response.status === 401 || response.status === 403) return { kind: 'rejected' };
+    if (response.ok || response.status === 401 || response.status === 403) {
+      const body: unknown = await response.json().catch(() => null);
+      if (input.signal?.aborted) return { kind: 'cancelled' };
+      if (response.ok) {
+        const subject = AccountDirectoryMeResponseV1Schema.safeParse(body);
+        if (subject.success) return { kind: 'valid', subject: subject.data };
+      } else if (response.status === 401) {
+        const refusal = AccountDirectoryRouteErrorResponseV1Schema.safeParse(body);
+        if (refusal.success && refusal.data.error === ACCOUNT_DIRECTORY_ERROR_CODES_V1.invalidToken) {
+          return { kind: 'rejected' };
+        }
+      } else if (body && typeof body === 'object' && 'error' in body) {
+        // Match the Account eligibility prehandler's response bodies before clearing a saved sign-in.
+        const fields = Object.keys(body).length;
+        if ((body.error === 'not-eligible' && fields === 1)
+          || (body.error === 'provider-required' && fields === 2 && 'provider' in body && typeof body.provider === 'string')) {
+          return { kind: 'rejected' };
+        }
+      }
+    }
     return { kind: 'account_service_unavailable' };
   } catch (error) {
-    if (error instanceof CredentialRequestRedirectError) throw error;
+    if (error instanceof CredentialRequestRedirectError || error instanceof HomeClientCertificateUnavailableError) throw error;
     return input.signal?.aborted
       ? { kind: 'cancelled' }
       : { kind: 'account_service_unavailable' };
   }
 }
 
-function discoverMethods(catalog: ProjectedAuthenticationCatalog) {
+type CertificateMethod = Extract<CliAccountServiceRequestedMethod, { kind: 'certificate' }>;
+type PublishedMethods = ReturnType<typeof discoverMethods>;
+
+function discoverMethods(
+  catalog: ProjectedAuthenticationCatalog,
+  entry: Extract<Awaited<ReturnType<typeof fetchCliHomeAuthEntry>>, { kind: 'ready' }>['projection'] | null,
+  canUseCertificate: boolean,
+) {
+  const projection = entry?.state === 'ready' ? entry : null;
+  const certificateMethods = canUseCertificate && projection
+    ? catalog.methods.flatMap((method, methodIndex) => method.id === 'mtls'
+      ? method.enabledActions.flatMap((published, actionIndex) => {
+        if (published.id !== 'login' && published.id !== 'provision') return [];
+        const row = projection.actions.find(action => action.methodId === 'mtls' && action.origin === 'home'
+          && action.action === published.id && action.mode === published.mode);
+        if (!row) return [];
+        const mode = row.mode === 'either'
+          ? row.action === 'provision' && row.recommendedProvisionMode !== 'plain' ? 'keyed' : 'keyless'
+          : row.mode;
+        const requested: CertificateMethod = { kind: 'certificate', action: published.id, mode };
+        return [{ ...requested, publishedMode: row.mode, catalogOrder: [methodIndex, actionIndex] as const }];
+      })
+      : [])
+    : [];
   const keyMethods = catalog.methods
     .flatMap((method, methodIndex) => method.id === 'key_challenge'
       ? method.enabledActions.flatMap((action, actionIndex) => (
@@ -229,11 +291,22 @@ function discoverMethods(catalog: ProjectedAuthenticationCatalog) {
         displayName: method.presentation?.displayName ?? method.id,
         action: action.id,
         mode,
+        publishedMode: action.mode,
         catalogOrder: [methodIndex, actionIndex] as const,
       }];
     });
   });
   const oauthProviderIds = [...new Set(oauthMethods.map((method) => method.providerId))];
+  const automatic = projection?.autoRedirect;
+  let automaticMethod: CliAccountServiceRequestedMethod | undefined;
+  if (automatic?.methodId === 'mtls') {
+    const certificate = certificateMethods.find(row => row.action === automatic.action && row.publishedMode === automatic.mode);
+    if (certificate) automaticMethod = { kind: 'certificate', action: certificate.action, mode: certificate.mode };
+  } else if (automatic) {
+    const oauth = oauthMethods.find(row => row.providerId === automatic.methodId
+      && row.action === automatic.action && row.publishedMode === automatic.mode);
+    if (oauth) automaticMethod = { kind: 'provider', providerId: oauth.providerId, action: oauth.action, mode: oauth.mode };
+  }
   return {
     advertisedMethods: {
       keyLoginAvailable: keyMethods.some((method) => method.action === 'login'),
@@ -242,6 +315,8 @@ function discoverMethods(catalog: ProjectedAuthenticationCatalog) {
     },
     keyMethods,
     oauthMethods,
+    certificateMethods,
+    automaticMethod,
   };
 }
 
@@ -251,14 +326,7 @@ type CliAccountServiceDiscoveryResult =
       service: CliAccountServiceSelection;
       /** The service endpoint also publishes a Home, i.e. the dual-role deployment. */
       serviceIsAlsoHome: boolean;
-      keyMethods: readonly Readonly<{ action: 'login' | 'provision'; mode: 'keyed'; catalogOrder: readonly [number, number] }>[];
-      oauthMethods: readonly Readonly<{
-        providerId: string;
-        displayName: string;
-        action: 'login' | 'provision';
-        mode: 'keyed' | 'keyless';
-        catalogOrder: readonly [number, number];
-      }>[];
+      methods: PublishedMethods;
     }>
   | Readonly<{ kind: 'account_service_unavailable' }>
   | Readonly<{ kind: 'identity_mismatch' }>;
@@ -268,12 +336,14 @@ async function discoverService(
     endpoint: string;
     requestOrigin: string;
     fetchImpl: typeof fetch;
+    expectedAuthority?: CliAccountServiceSelectionAuthority;
+    redirect?: 'error';
     selfTarget?: Awaited<ReturnType<typeof resolveCliHomeTarget>>;
     selfRuntime?: CliHomeEnrollmentTransport['runtime'];
   }>,
 ): Promise<CliAccountServiceDiscoveryResult> {
   const endpoint = input.endpoint.trim().replace(/\/+$/u, '');
-  const snapshot = await fetchServerFeaturesSnapshot({
+  const snapshot = await fetchExactCliAccountServiceFeatures({
     serverUrl: input.requestOrigin, signal: input.signal, timeoutMs: input.timeoutMs, fetchImpl: input.fetchImpl,
   });
   if (snapshot.status !== 'ready') return { kind: 'account_service_unavailable' };
@@ -292,12 +362,15 @@ async function discoverService(
   if (!capability.success || !capability.data.homeDirectory || !serverIdentityId || !canonicalServerUrl) {
     return { kind: 'account_service_unavailable' };
   }
-  if (input.expectedServerIdentityId && input.expectedServerIdentityId !== serverIdentityId) {
-    return { kind: 'identity_mismatch' };
-  }
+  const authority = { endpoint, serverIdentityId, canonicalServerUrl };
+  const matchesExpectedAuthority = input.expectedAuthority
+    ? matchesCliAccountServiceAuthority(input.expectedAuthority, authority)
+    : !input.expectedServerIdentityId || input.expectedServerIdentityId === serverIdentityId;
+  if (!matchesExpectedAuthority) return { kind: 'identity_mismatch' };
   const entry = await fetchCliHomeAuthEntry({
     serverUrl: input.requestOrigin,
     purpose: 'account_service',
+    redirect: input.redirect,
     fetchImpl: input.fetchImpl,
     signal: input.signal,
     timeoutMs: input.timeoutMs,
@@ -308,32 +381,33 @@ async function discoverService(
       ? projectAuthenticationMethodCatalog(snapshot.features)
       : null;
   if (!catalog) return { kind: 'account_service_unavailable' };
-  const methods = discoverMethods(catalog);
+  const canUseCertificate = readHomeHttpsOrigin(endpoint) !== null
+    && normalizeAccountServiceEndpoint(input.requestOrigin) === endpoint;
+  const methods = discoverMethods(catalog, entry.kind === 'ready' ? entry.projection : null, canUseCertificate);
   return {
     kind: 'ready',
-    service: { endpoint, serverIdentityId, canonicalServerUrl, advertisedMethods: methods.advertisedMethods },
+    service: { ...authority, advertisedMethods: methods.advertisedMethods },
     serviceIsAlsoHome: Boolean(snapshot.features.homeConnectionDescriptor),
-    oauthMethods: methods.oauthMethods,
-    keyMethods: methods.keyMethods,
+    methods,
   };
 }
 
 async function chooseMethod(
   service: CliAccountServiceSelection,
-  keyMethods: readonly Readonly<{ action: 'login' | 'provision'; mode: 'keyed'; catalogOrder: readonly [number, number] }>[],
-  oauthMethods: readonly Readonly<{
-    providerId: string;
-    displayName: string;
-    action: 'login' | 'provision';
-    mode: 'keyed' | 'keyless';
-    catalogOrder: readonly [number, number];
-  }>[],
+  { keyMethods, oauthMethods, certificateMethods }: PublishedMethods,
   input: CliAccountServiceSetupEntryInput,
   preferredSignInMethod?: string,
 ): Promise<Readonly<{ method: CliAccountServiceRequestedMethod; key?: CliAccountServiceRecoveryKey }> | null> {
   const presentedMethods = [
     ...oauthMethods.map((method, index) => ({ kind: 'oauth' as const, method, displayIndex: index + 1 })),
     ...keyMethods.map((method) => ({ kind: 'key' as const, method })),
+    ...certificateMethods.map((method, index) => {
+      const short = method.action === 'login' ? 'c' : `c${index + 1}`;
+      const id = `certificate:${method.action}:${method.mode}`;
+      const label = method.action === 'login' ? 'Sign in with a certificate'
+        : `New here? Use a certificate (${method.mode === 'keyed' ? 'with end-to-end encryption' : 'without encryption'})`;
+      return { kind: 'certificate' as const, method, short, id, label };
+    }),
   ].sort((left, right) => left.method.catalogOrder[0] - right.method.catalogOrder[0]
     || left.method.catalogOrder[1] - right.method.catalogOrder[1]);
   const choices = [
@@ -345,7 +419,9 @@ async function chooseMethod(
             : [])],
           short: String(entry.displayIndex),
         }
-      : {
+      : entry.kind === 'certificate'
+        ? { id: entry.id, keys: [entry.short], short: entry.short }
+        : {
           id: `key:${entry.method.action}:keyed`,
           keys: entry.method.action === 'login' ? ['k', 'key'] : ['n', 'new'],
           short: entry.method.action === 'login' ? 'k' : 'n',
@@ -363,9 +439,11 @@ async function chooseMethod(
       'How would you like to find your Homes?',
       ...presentedMethods.map((entry) => entry.kind === 'oauth'
         ? entry.method.action === 'provision'
-          ? `  ${entry.displayIndex}) New here? Continue with ${entry.method.displayName}`
+          ? `  ${entry.displayIndex}) New here? Continue with ${entry.method.displayName} (${entry.method.mode === 'keyed' ? 'with end-to-end encryption' : 'without encryption'})`
           : `  ${entry.displayIndex}) Continue with ${entry.method.displayName}${preferenceLabel(entry.method.providerId)}`
-        : entry.method.action === 'login'
+        : entry.kind === 'certificate'
+          ? `  ${entry.short}) ${entry.label}`
+          : entry.method.action === 'login'
           ? `  k) Use an account key${preferenceLabel('key_challenge')}`
           : '  n) New here? Create an account key'),
       '  x) Cancel',
@@ -374,6 +452,11 @@ async function chooseMethod(
     { defaultId: choices[0]!.id, maxAttempts: 3, promptInputFn },
   );
   if (selected === 'cancel') return null;
+  const exactCertificate = presentedMethods.find(row => row.kind === 'certificate' && row.id === selected);
+  if (exactCertificate?.kind === 'certificate') {
+    const { action, mode } = exactCertificate.method;
+    return { method: { kind: 'certificate', action, mode } };
+  }
   const exactKeyMethod = keyMethods.find((method) => selected === `key:${method.action}:keyed`) ?? null;
   const exactOauthMethod = exactKeyMethod
     ? null
@@ -411,68 +494,93 @@ export async function runCliAccountServiceSetupEntry(
 ): Promise<CliAccountServiceSetupEntryOutcome> {
   if (input.signal?.aborted) return { kind: 'cancelled' };
   const organizationPolicy = configuration.organizationPolicy;
-  const policyAccountService = organizationPolicy.status === 'loaded' ? organizationPolicy.policy.accountService : undefined;
   if (input.endpoint !== undefined || organizationPolicy.status === 'invalid') {
     assertOrganizationPolicyEndpointAllowed(organizationPolicy, 'accountService', input.endpoint ?? '');
   }
   const session = createCliAccountServiceSessionOwner({ happyHomeDir: resolveHappyHomeDirFromEnvironment(process.env) });
-  const persistedSelection = input.endpoint === undefined
-    ? await session.readSelection()
-    : null;
   const context = input.context ?? { kind: 'none' };
-  const defaultAccountService = policyAccountService ?? configuration.buildDefaultProfile.accountService;
-  const builtInNoTargetDefault = policyAccountService
-    ? { endpoint: policyAccountService.url }
-    : input.builtInNoTargetDefault ?? (defaultAccountService ? { endpoint: defaultAccountService.url } : undefined);
+  const persistedSelection = input.endpoint === undefined ? await session.readSelection() : null;
   let contextTarget: Awaited<ReturnType<typeof resolveCliHomeTarget>> | null = null;
+  const namedPrivateHome = context.kind === 'explicit'
+    && context.target.kind === 'https_url'
+    && isPrivateHttpHomeApplicationUrl(context.target.url);
   let contextPolicy = context.kind === 'none' ? undefined : context.policy;
+  let keptEnrollment: CliKeptHomeEnrollment | null = null;
+  const acquireContextTransport = (target: NonNullable<typeof contextTarget>) => keptEnrollment?.kind === 'https'
+    ? acquireTerminalAuthEnrollmentRuntime(target, target.preferredTransport, input.signal, 'standard_only', keptEnrollment.redirect)
+    : acquireTerminalAuthEnrollmentRuntime(target.descriptor ?? target, target.preferredTransport, input.signal);
   let selfTransport: CliHomeEnrollmentTransport | null = null;
+  let freshRecoveryKey: Uint8Array | undefined;
+  let setupProgress: ReturnType<typeof createStepPrinter> | undefined;
+  let recoveredDirectoryHistory: Readonly<{ accountId: string; history: RecoverySelectedResealHistory }> | undefined;
   let selfTarget: Awaited<ReturnType<typeof resolveCliHomeTarget>> | null = null;
   if (context.kind !== 'none') {
     try {
-      contextTarget = await resolveCliHomeTarget(context.target);
+      const selection = await resolveCliHomeEnrollmentSelection(context.target);
+      contextTarget = selection.target;
+      keptEnrollment = selection.keptEnrollment;
       if (contextPolicy === undefined) {
-        const acquired = await acquireTerminalAuthEnrollmentRuntime(
-          contextTarget.descriptor ?? contextTarget,
-          contextTarget.preferredTransport,
-          input.signal,
-        );
-        if (!acquired.ok) {
+        const publicOrigin = keptEnrollment?.kind === 'public_only' ? keptEnrollment.applicationUrl : undefined;
+        const acquired = publicOrigin ? null : await acquireContextTransport(contextTarget);
+        if (acquired && !acquired.ok) {
+          if (keptEnrollment && acquired.error instanceof CredentialRequestRedirectError) throw acquired.error;
           return input.signal?.aborted
             ? { kind: 'cancelled' }
             : { kind: 'account_service_unavailable' };
         }
         selfTransport = acquired;
-        const snapshot = acquired.publicFeaturesSnapshot ?? await fetchServerFeaturesSnapshot({
-          serverUrl: acquired.runtime.runtimeOrigin,
+        const origin = publicOrigin ?? acquired?.runtime.runtimeOrigin;
+        if (!origin) return { kind: 'account_service_unavailable' };
+        const snapshot = acquired?.publicFeaturesSnapshot ?? await fetchServerFeaturesSnapshot({
+          serverUrl: origin,
+          redirect: keptEnrollment?.publicFeaturesRedirect,
           signal: input.signal,
           timeoutMs: input.timeoutMs,
         });
         if (snapshot.status !== 'ready') {
-          await acquired.close();
+          await acquired?.close();
           selfTransport = null;
           return input.signal?.aborted
             ? { kind: 'cancelled' }
             : { kind: 'account_service_unavailable' };
         }
-        verifyTerminalAuthEnrollmentRuntime({ target: contextTarget, runtime: acquired.runtime, snapshot, phase: 'first_contact' });
+        const homeServerIdentityId = verifyTerminalAuthEnrollmentFirstContact({ target: contextTarget, runtime: acquired?.runtime, snapshot });
+        if (input.onHomeAdvertisedWebappUrl) {
+          const webappUrl = readServerAdvertisedUrls(snapshot)?.webappUrl;
+          if (webappUrl) input.onHomeAdvertisedWebappUrl(webappUrl);
+        }
         const entry = await fetchCliHomeAuthEntry({
-          serverUrl: acquired.runtime.runtimeOrigin,
+          serverUrl: origin,
           purpose: 'home',
+          redirect: keptEnrollment?.redirect,
           signal: input.signal,
           timeoutMs: input.timeoutMs,
         });
         if (entry.kind === 'ready') {
           contextPolicy = entry.projection.signInService;
+          if (namedPrivateHome) {
+            const projection = entry.projection;
+            const canCreateEncryptedAccount = projection.state === 'ready' && projection.actions.some(action =>
+              action.kind === 'authenticate' && action.origin === 'home'
+              && action.methodId === 'key_challenge' && action.action === 'provision'
+              && action.mode === 'keyed' && action.recommendedProvisionMode === 'e2ee');
+            if (canCreateEncryptedAccount) {
+              const { canonicalServerUrl } = snapshot.features.capabilities.server;
+              input.onPrivateHomeKeySignup?.({
+                serverApiUrl: contextTarget.applicationUrl, serverIdentityId: homeServerIdentityId,
+                ...(canonicalServerUrl ? { canonicalServerUrl } : {}),
+              });
+            }
+          }
         } else if (entry.kind === 'unsupported') {
           contextPolicy = snapshot.features.signInService;
         } else {
-          await acquired.close();
+          await acquired?.close();
           selfTransport = null;
           return { kind: 'account_service_unavailable' };
         }
         if (contextPolicy?.mode !== 'self') {
-          await acquired.close();
+          await acquired?.close();
           selfTransport = null;
         }
       }
@@ -484,20 +592,28 @@ export async function runCliAccountServiceSetupEntry(
         : { kind: 'account_service_unavailable' };
     }
   }
-  const effectiveService = policyAccountService?.locked
-    ? { kind: 'no_target_default' as const, endpoint: policyAccountService.url }
-    : input.endpoint
-    ? { kind: 'no_target_default' as const, endpoint: input.endpoint, ...(input.expectedServerIdentityId ? { expectedServerIdentityId: input.expectedServerIdentityId } : {}) }
-    : resolveEffectiveSignInService({
-        targetContext: context.kind === 'none'
-          ? { kind: 'none' }
-          : { kind: 'home', target: context.target, ...(contextPolicy ? { policy: contextPolicy } : {}) },
-        ...(persistedSelection
-          ? { deviceSelection: { endpoint: persistedSelection.endpoint, expectedServerIdentityId: persistedSelection.serverIdentityId } }
-          : input.deviceSelection ? { deviceSelection: input.deviceSelection } : {}),
-        ...(builtInNoTargetDefault ? { builtInNoTargetDefault } : {}),
-      });
+  if (input.directHomeOnly && context.kind !== 'none') {
+    if (selfTransport) await selfTransport.close().catch(() => undefined);
+    return { kind: 'direct_home_selected' };
+  }
+  const effectiveService = resolveCliAccountServiceSetupTarget({
+    ...input,
+    persistedSelection,
+    targetContext: context.kind === 'none'
+      ? { kind: 'none' }
+      : {
+          kind: 'home',
+          target: context.target,
+          selfEndpoint: contextTarget?.canonicalAuthUrl,
+          ...(contextPolicy ? { policy: contextPolicy } : {}),
+        },
+  });
+  if (keptEnrollment?.kind === 'public_only' && effectiveService.kind === 'self') {
+    return { kind: 'direct_home_selected' };
+  }
   if (effectiveService.kind === 'not_offered') {
+    if (selfTransport) await selfTransport.close().catch(() => undefined);
+    if (namedPrivateHome || contextPolicy?.mode === 'self' || keptEnrollment?.kind === 'public_only') return { kind: 'direct_home_selected' };
     return { kind: context.kind === 'none' ? 'home_unavailable' : 'account_service_unavailable' };
   }
   if (context.kind !== 'none') {
@@ -525,11 +641,7 @@ export async function runCliAccountServiceSetupEntry(
     try {
       selfTarget = contextTarget ?? await resolveCliHomeTarget(effectiveService.target);
       if (!selfTransport) {
-        const acquired = await acquireTerminalAuthEnrollmentRuntime(
-          selfTarget.descriptor ?? selfTarget,
-          selfTarget.preferredTransport,
-          input.signal,
-        );
+        const acquired = await acquireContextTransport(selfTarget);
         if (!acquired.ok) {
           return input.signal?.aborted
             ? { kind: 'cancelled' }
@@ -555,6 +667,11 @@ export async function runCliAccountServiceSetupEntry(
     ? selfTarget!.canonicalAuthUrl
     : effectiveService.endpoint;
   assertOrganizationPolicyEndpointAllowed(organizationPolicy, 'accountService', canonicalEndpoint);
+  const expectedAuthority = effectiveService.kind === 'no_target_default'
+    && persistedSelection
+    && persistedSelection.endpoint === normalizeAccountServiceEndpoint(canonicalEndpoint)
+    ? persistedSelection
+    : undefined;
   const expectedServerIdentityId = effectiveService.kind === 'self'
     ? selfTarget!.homeServerIdentityId ?? undefined
     : effectiveService.expectedServerIdentityId;
@@ -565,6 +682,8 @@ export async function runCliAccountServiceSetupEntry(
       endpoint: canonicalEndpoint,
       requestOrigin,
       fetchImpl: accountServiceFetch,
+      redirect: requestOrigin === keptEnrollment?.applicationUrl ? keptEnrollment.redirect : undefined,
+      ...(expectedAuthority ? { expectedAuthority } : {}),
       ...(expectedServerIdentityId ? { expectedServerIdentityId } : {}),
       ...(selfTarget && selfTransport
         ? { selfTarget, selfRuntime: selfTransport.runtime }
@@ -581,6 +700,7 @@ export async function runCliAccountServiceSetupEntry(
     CliAccountServiceAuthenticationOutcome,
     { kind: 'authenticated' }
   > | null = null;
+  let storedAccountSubject: AccountDirectoryMeResponseV1 | undefined;
   if (storedCredential) {
     const renewal = await renewAccountServiceCredential({
       requestOrigin,
@@ -592,51 +712,42 @@ export async function runCliAccountServiceSetupEntry(
     if (renewal.kind === 'cancelled') return { kind: 'cancelled' };
     if (renewal.kind === 'unavailable') return { kind: 'account_service_unavailable' };
     if (renewal.kind === 'rejected') {
-      await session.rejectCredential(service);
+      if (!await session.settleCredentialRefresh({ service, previous: storedCredential, credential: null })) {
+        return { kind: 'cancelled' };
+      }
     } else {
       const renewedCredential = renewal.credential;
-      if (renewedCredential !== storedCredential) {
-        await session.replaceCredential({ service, credential: renewedCredential });
-      }
+      if (renewedCredential !== storedCredential && !await session.settleCredentialRefresh({
+        service, previous: storedCredential, credential: renewedCredential,
+      })) return { kind: 'cancelled' };
       const validation = await validateStoredAccountServiceCredential({
-        service,
         requestOrigin,
         credential: renewedCredential,
         fetchImpl: accountServiceFetch,
         ...(input.signal ? { signal: input.signal } : {}),
       });
       if (validation.kind === 'valid') {
+        storedAccountSubject = validation.subject;
         existingAuthentication = {
           kind: 'authenticated',
           target: { endpoint: service.endpoint, serverIdentityId: service.serverIdentityId },
           credential: renewedCredential,
         };
       } else if (validation.kind === 'rejected') {
-        await session.rejectCredential(service);
+        if (!await session.settleCredentialRefresh({ service, previous: renewedCredential, credential: null })) {
+          return { kind: 'cancelled' };
+        }
       } else {
         return { kind: validation.kind };
       }
     }
   }
-  const preferredSignInMethod = getOrganizationPolicySignInMethodPreference(organizationPolicy, 'accountService', service.endpoint);
-  const selected = existingAuthentication
-    ? null
-    : await chooseMethod(service, discovery.keyMethods, discovery.oauthMethods, input, preferredSignInMethod);
-  const authenticationInput = existingAuthentication
-    ? { existingAuthentication } as const
-    : selected
-      ? {
-          method: selected.method,
-          ...(selected.key ? { key: selected.key } : {}),
-        } as const
-      : null;
-  if (!authenticationInput) return { kind: 'cancelled' };
-  if (input.stopAfter === 'sign_in' && 'existingAuthentication' in authenticationInput) {
+  if (input.stopAfter === 'sign_in' && existingAuthentication) {
     return { kind: 'signed_in', endpoint: service.endpoint };
   }
   const profileIds = new Map<string, string>();
   const homeLabels = new Map<string, string>();
-  const progress = createStepPrinter({ appearance: 'planet' });
+  const progress = setupProgress = createStepPrinter({ appearance: 'planet' });
   // The animated step printer owns its own terminal rows and redraws over
   // anything written under it. Every message and prompt this entry emits goes
   // through `announce`/`withoutProgress`, which yield the terminal first and
@@ -669,6 +780,7 @@ export async function runCliAccountServiceSetupEntry(
   const continueMachineAndService: CliAccountServiceHomeEntryPorts['continueMachineAndService'] = input.continueMachineAndService
     ?? (async () => ({ kind: 'failed' as const }));
 
+  const target = { endpoint: service.endpoint, expectedServerIdentityId: service.serverIdentityId };
   const authenticateExactMethod: CliAccountServiceHomeEntryPorts['authenticateExactMethod'] = async ({ method, key, signal, timeoutMs }) => {
     const auth = await session.authenticate({
       service,
@@ -681,13 +793,24 @@ export async function runCliAccountServiceSetupEntry(
           {
             request: async (path, init) => await fetchWithCredentialRedirectRefusal(endpointUrl(requestOrigin, path), init, accountServiceFetch),
             readPriorCredential: async () => storedCredential,
+            takeRecoveryHistory: (accountId, history) => {
+              clearRecoverySelectedResealHistory(recoveredDirectoryHistory?.history);
+              recoveredDirectoryHistory = { accountId, history };
+            },
             write: announce,
+            prompt: async (message, options) => {
+              progress.pause();
+              const answer = await (input.promptInputFn ?? promptInput)(message, options);
+              progress.start(currentStage);
+              return answer;
+            },
           },
         );
         if (result.kind !== 'authenticated') throw Object.assign(new Error(result.kind), { outcome: result.kind });
         if (result.recoveryKey) {
-          announce(`Account recovery key: ${formatRecoveryKey(result.recoveryKey)}`);
-          announce('Store this recovery key somewhere safe. It is required to recover this Account.');
+          freshRecoveryKey?.fill(0);
+          freshRecoveryKey = result.recoveryKey;
+          if (!result.recoveryKeyShown) presentNewRecoveryKey(result.recoveryKey, announce);
         }
         const renewal = await renewAccountServiceCredential({
           requestOrigin,
@@ -702,29 +825,60 @@ export async function runCliAccountServiceSetupEntry(
     if (auth.kind !== 'authenticated') {
       if (auth.kind === 'timed_out') return { kind: 'timed_out' };
       if (auth.kind === 'cancelled') return { kind: 'cancelled' };
-      if (auth.error instanceof CredentialRequestRedirectError || auth.error instanceof CliAccountModeDowngradeUnverifiedError) throw auth.error;
+      if (auth.error instanceof CredentialRequestRedirectError || auth.error instanceof HomeClientCertificateUnavailableError
+        || auth.error instanceof CliAccountModeDowngradeUnverifiedError) throw auth.error;
       const outcome = typeof auth.error === 'object' && auth.error !== null && 'outcome' in auth.error
         ? (auth.error as { outcome?: unknown }).outcome
         : null;
-      if (outcome === RestrictedMachineRecoveryKeySignInError.code || outcome === 'key_required') return { kind: outcome };
+      if (outcome === 'key_required') return { kind: 'key_required', service: target };
+      if (outcome === RestrictedMachineRecoveryKeySignInError.code || outcome === 'account-not-found' || outcome === 'signup-disabled') return { kind: outcome };
       if (outcome === 'update_required') return { kind: 'update_required' };
       if (outcome === 'account_service_unavailable') return { kind: 'account_service_unavailable' };
       if (outcome === 'identity_mismatch') return { kind: 'identity_mismatch' };
       if (outcome === 'destination_mismatch') return { kind: 'destination_mismatch' };
+      if (outcome === 'cancelled') return { kind: 'cancelled' };
       return { kind: 'failed' };
     }
     return { kind: 'authenticated', target: service, credential: auth.credential };
   };
 
+  const waitOptions = {
+    ...(input.signal ? { signal: input.signal } : {}),
+    ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}),
+  };
+  const automaticMethod = discovery.methods.automaticMethod;
+  if (!existingAuthentication && automaticMethod && input.promptInputFn && !await session.hasDeliberateSignOut(service)) {
+    const runAutomatically = automaticMethod.kind !== 'provider' || automaticMethod.action !== 'provision'
+      || /^y(?:es)?$/iu.test((await withoutProgress(() => input.promptInputFn!(
+        `Allow this sign-in service to create an Account ${automaticMethod.mode === 'keyed' ? 'with end-to-end encryption' : 'without encryption'} if needed [y/N]? `,
+        { signal: input.signal },
+      ))).trim());
+    if (runAutomatically) {
+      const result = await authenticateExactMethod({ service: target, method: automaticMethod, ...waitOptions })
+        .finally(() => progress.pause());
+      if (result.kind === 'authenticated') {
+        if (input.stopAfter === 'sign_in') return { kind: 'signed_in', endpoint: service.endpoint };
+        existingAuthentication = result;
+      } else if (input.signal?.aborted || result.kind === 'identity_mismatch' || result.kind === 'destination_mismatch') {
+        return result;
+      } else {
+        progress.info('Automatic sign-in did not finish. Choose a way to continue.');
+      }
+    }
+  }
+  const preferredSignInMethod = getOrganizationPolicySignInMethodPreference(organizationPolicy, 'accountService', service.endpoint);
+  const selected = existingAuthentication
+    ? null
+    : await withoutProgress(() => chooseMethod(service, discovery.methods, input, preferredSignInMethod));
+  const authenticationInput = existingAuthentication ? { existingAuthentication } as const : selected;
+  if (!authenticationInput) {
+    progress.pause();
+    return { kind: 'cancelled' };
+  }
+
   if (input.stopAfter === 'sign_in' && 'method' in authenticationInput) {
     try {
-      const signedIn = await authenticateExactMethod({
-        service: { endpoint: service.endpoint, expectedServerIdentityId: service.serverIdentityId },
-        method: authenticationInput.method,
-        ...(authenticationInput.key ? { key: authenticationInput.key } : {}),
-        ...(input.signal ? { signal: input.signal } : {}),
-        ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}),
-      });
+      const signedIn = await authenticateExactMethod({ service: target, ...authenticationInput, ...waitOptions });
       return signedIn.kind === 'authenticated' ? { kind: 'signed_in', endpoint: service.endpoint } : signedIn;
     } finally {
       progress.pause();
@@ -740,17 +894,15 @@ export async function runCliAccountServiceSetupEntry(
     authenticateExactMethod,
     runDirectoryJourney: async ({ credential, signal }) => {
       try {
-        const accountSubject = AccountDirectoryMeResponseV1Schema.parse(await jsonRequest(
+        const accountSubject = storedAccountSubject ?? AccountDirectoryMeResponseV1Schema.parse(await jsonRequest(
           endpointUrl(requestOrigin, ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1),
           { headers: { Authorization: `Bearer ${credential.token}` }, signal },
           accountServiceFetch,
         ));
         const accountContentEncryptionMode = await admitCliReportedAccountMode(accountSubject.encryptionMode, {
+          scope: 'account_service',
           encryption: credential.accountContentPrivateKey ?? null,
         });
-        if (accountContentEncryptionMode === 'e2ee' && !credential.accountContentPrivateKey) {
-          throw new CliAccountDirectoryLabelUnavailableError();
-        }
         const rawDirectory = AccountDirectoryHomesResponseV1Schema.parse(await jsonRequest(
           endpointUrl(requestOrigin, ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1),
           { headers: { Authorization: `Bearer ${credential.token}` }, signal },
@@ -763,20 +915,43 @@ export async function runCliAccountServiceSetupEntry(
           machineKey,
           contentRoot: credential.accountContentRoot,
         } : null;
-        const directory = {
-          ...rawDirectory,
-          homes: await openAccountDirectoryHomes({
+        const directoryCredentials = { token: credential.token, encryption };
+        const history = recoveredDirectoryHistory;
+        recoveredDirectoryHistory = undefined;
+        if (history?.accountId === accountSubject.accountId) {
+          bindStoredCredentialRecoveryHistory(directoryCredentials, async () => service.serverIdentityId, async () => history.history);
+        }
+        let homes: Awaited<ReturnType<typeof openAccountDirectoryHomes>>;
+        try {
+          homes = await withStoredCredentialRecoveryHistory(directoryCredentials, () => openAccountDirectoryHomes({
             homes: rawDirectory.homes,
             accountContentEncryptionMode,
-            encryption,
+            credentials: directoryCredentials,
             signal,
-          }),
-        };
+          }));
+        } finally {
+          clearRecoverySelectedResealHistory(history?.history);
+        }
+        if (homes.some((home, index) => home.label === null && rawDirectory.homes[index]?.label != null)) {
+          announce("Some Homes are listed by address because their names can't be read here.");
+        }
+        const directory = { ...rawDirectory, homes };
+        const acquireDirectoryHomeTransport = (
+          descriptor: HomeConnectionDescriptorV1,
+          kept: CliKeptHomeEnrollment | null,
+          signal?: AbortSignal,
+          preferredTransport?: Parameters<typeof acquireTerminalAuthEnrollmentRuntime>[1],
+        ) => acquireTerminalAuthEnrollmentRuntime(
+          descriptor, preferredTransport, signal, undefined,
+          resolveDescriptorApplicationOrigin(descriptor) === kept?.applicationUrl ? kept.redirect : undefined,
+        );
         const completeCommittedHomeCredential = async (inputValue: Readonly<{
+          homeServerIdentityId: string;
           runtimeOrigin: string;
           profileId: string;
           credential: CliHomeEnrollmentCredential;
           materialConflict: boolean;
+          redirect?: 'error';
           signal?: AbortSignal;
         }>): Promise<CliHomeEnrollmentCommit> => {
           let mode: Awaited<ReturnType<typeof readAccountEncryptionModeOnce>>;
@@ -810,6 +985,24 @@ export async function runCliAccountServiceSetupEntry(
                 ? 'invalid'
                 : 'missing'
             : 'ready';
+          const secret = freshRecoveryKey;
+          if (material === 'missing' && secret
+            && inputValue.homeServerIdentityId === service.serverIdentityId
+            && readAccountIdFromToken(committed.token) === accountSubject.accountId) {
+            const { signInFreshAccountWithRecoveryKey, signOutUnusedSignIn } = await import('@/cli/commands/auth/nativeEmail');
+            const failure = await runWithServerProfileSelection(inputValue.profileId, () => signInFreshAccountWithRecoveryKey({
+              accountId: accountSubject.accountId,
+              secret,
+              serverApiUrl: inputValue.runtimeOrigin,
+              serverIdentityId: inputValue.homeServerIdentityId,
+              redirect: inputValue.redirect,
+            }, inputValue.signal));
+            if (!failure) {
+              await signOutUnusedSignIn(inputValue.runtimeOrigin, committed.token);
+              return { profileId: inputValue.profileId, material: 'ready', machineRegistered: true };
+            }
+            announce(failure.message ?? 'Recovery-key sign-in did not finish.');
+          }
           if (material !== 'ready') {
             return { profileId: inputValue.profileId, material, machineRegistered: false };
           }
@@ -834,29 +1027,30 @@ export async function runCliAccountServiceSetupEntry(
           credential: CliHomeEnrollmentCredential;
           materialConflict: boolean;
         }>): Promise<CliHomeEnrollmentCommit> => {
-          const target = await resolveCliHomeTarget({ kind: 'saved_profile', profileRef: inputValue.profileId });
+          const { target, keptEnrollment: kept } = await resolveCliHomeEnrollmentSelection({
+            kind: 'saved_profile', profileRef: inputValue.profileId,
+          });
           if (target.homeServerIdentityId !== inputValue.homeServerIdentityId || !target.descriptor) {
             throw new Error('Committed Home target identity is unavailable');
           }
-          const acquired = await acquireTerminalAuthEnrollmentRuntime(
-            target.descriptor,
-            target.preferredTransport,
-            signal,
-          );
+          const acquired = await acquireDirectoryHomeTransport(target.descriptor, kept, signal, target.preferredTransport);
           if (!acquired.ok) throw acquired.error;
           try {
             const snapshot = await fetchServerFeaturesSnapshot({
               serverUrl: acquired.runtime.runtimeOrigin,
               token: inputValue.credential.token,
+              redirect: acquired.runtime.featuresRedirect,
               signal,
             });
             verifyTerminalAuthEnrollmentRuntime({ target, runtime: acquired.runtime, snapshot });
             try {
               return await completeCommittedHomeCredential({
+                homeServerIdentityId: inputValue.homeServerIdentityId,
                 runtimeOrigin: acquired.runtime.runtimeOrigin,
                 profileId: inputValue.profileId,
                 credential: inputValue.credential,
                 materialConflict: inputValue.materialConflict,
+                redirect: acquired.runtime.featuresRedirect,
                 ...(signal ? { signal } : {}),
               });
             } catch (cause) {
@@ -869,7 +1063,7 @@ export async function runCliAccountServiceSetupEntry(
               });
             }
           } finally {
-            await acquired.close();
+            await closeTerminalAuthEnrollmentRuntime(acquired, 'retrying Home setup');
           }
         };
         const createEnrollmentAdapters = (
@@ -885,16 +1079,18 @@ export async function runCliAccountServiceSetupEntry(
               accountServiceFetch,
             )),
             openHomeTransport: async (home) => {
-              const acquired = await acquireTerminalAuthEnrollmentRuntime(
-                home.connectionDescriptor,
-                undefined,
-                operationSignal,
-              );
+              const profileId = profileIds.get(home.homeServerIdentityId);
+              const kept = profileId
+                ? (await resolveCliHomeEnrollmentSelection({ kind: 'saved_profile', profileRef: profileId })).keptEnrollment
+                : null;
+              const acquired = await acquireDirectoryHomeTransport(home.connectionDescriptor, kept, operationSignal);
               if (!acquired.ok) throw acquired.error;
               return { transport: acquired, authenticatedCredentialDestination: acquired.runtime.authenticatedCredentialDestination! };
             },
             observeHomeBeforeRedemption: async ({ transport, home }) => {
-              const observed = transport.publicFeaturesSnapshot ?? await fetchServerFeaturesSnapshot({ serverUrl: transport.runtime.runtimeOrigin, signal: operationSignal });
+              const observed = transport.publicFeaturesSnapshot ?? await fetchServerFeaturesSnapshot({
+                serverUrl: transport.runtime.runtimeOrigin, redirect: transport.runtime.featuresRedirect, signal: operationSignal,
+              });
               if (observed.status !== 'ready' || !observed.features.homeConnectionDescriptor) throw new Error('Home observation unavailable');
               return {
                 homeServerIdentityId: observed.features.capabilities.serverIdentity.serverIdentityId!,
@@ -909,7 +1105,10 @@ export async function runCliAccountServiceSetupEntry(
             )),
             decodeHomeCredential: openDirectoryHomeLoginToken,
             observeAuthenticatedHome: async ({ transport, credential }) => {
-              const observed = await fetchServerFeaturesSnapshot({ serverUrl: transport.runtime.runtimeOrigin, token: credential.token, signal: operationSignal });
+              const observed = await fetchServerFeaturesSnapshot({
+                serverUrl: transport.runtime.runtimeOrigin, token: credential.token,
+                redirect: transport.runtime.featuresRedirect, signal: operationSignal,
+              });
               if (observed.status !== 'ready' || !observed.features.homeConnectionDescriptor) throw new Error('Authenticated Home observation unavailable');
               return {
                 homeServerIdentityId: observed.features.capabilities.serverIdentity.serverIdentityId!,
@@ -941,10 +1140,12 @@ export async function runCliAccountServiceSetupEntry(
               );
               try {
                 return await completeCommittedHomeCredential({
+                  homeServerIdentityId: home.homeServerIdentityId,
                   runtimeOrigin: transport.runtime.runtimeOrigin,
                   profileId,
                   credential,
                   materialConflict,
+                  redirect: transport.runtime.featuresRedirect,
                   ...(operationSignal ? { signal: operationSignal } : {}),
                 });
               } catch (cause) {
@@ -1114,10 +1315,10 @@ export async function runCliAccountServiceSetupEntry(
         };
         const adoptDirectoryHome = async (home: OpenedAccountDirectoryHomeEntryV1) => {
           const adopted = await adoptServerProfileHomeConnectionDescriptor({
-            descriptor: home.connectionDescriptor, suggestedName: home.label, observation: 'advisory',
+            descriptor: home.connectionDescriptor, suggestedName: home.label ?? undefined, observation: 'advisory',
           });
           profileIds.set(home.homeServerIdentityId, adopted.profile.id);
-          homeLabels.set(home.homeServerIdentityId, home.label);
+          homeLabels.set(home.homeServerIdentityId, home.label ?? home.canonicalServerUrl);
         };
         const mapJourney = async (
           journey: AccountServiceDirectoryJourneyResult<Uint8Array, CliHomeEnrollmentCommit>,
@@ -1161,7 +1362,7 @@ export async function runCliAccountServiceSetupEntry(
             if (!promptInputFn) {
               return {
                 kind: 'choose_home',
-                homes: journey.homes.map(({ homeServerIdentityId, label }) => ({ homeServerIdentityId, label })),
+                homes: journey.homes.map(({ homeServerIdentityId, label, canonicalServerUrl }) => ({ homeServerIdentityId, label: label ?? canonicalServerUrl })),
                 ...(adoptionFailures.length > 0 ? { directoryAdoptionFailures: adoptionFailures } : {}),
               };
             }
@@ -1169,7 +1370,7 @@ export async function runCliAccountServiceSetupEntry(
               [
                 'Choose a Home',
                 ...journey.homes.map((candidate, index) => (
-                  `  ${index + 1}) ${candidate.label}${candidate.preferred ? ' · preferred' : ''}\n       ${candidate.canonicalServerUrl}`
+                  `  ${index + 1}) ${candidate.label ?? candidate.canonicalServerUrl}${candidate.preferred ? ' · preferred' : ''}${candidate.label ? `\n       ${candidate.canonicalServerUrl}` : ''}`
                 )),
                 '  x) Cancel',
               ].join('\n'),
@@ -1211,7 +1412,8 @@ export async function runCliAccountServiceSetupEntry(
           enrollmentAdapters,
         }));
       } catch (error) {
-        if (error instanceof CredentialRequestRedirectError) throw error;
+        if (error instanceof CredentialRequestRedirectError || error instanceof HomeClientCertificateUnavailableError
+          || error instanceof CliAccountModeDowngradeUnverifiedError) throw error;
         return { kind: 'account_service_unavailable' };
       }
     },
@@ -1225,6 +1427,9 @@ export async function runCliAccountServiceSetupEntry(
     progress.pause();
   });
   } finally {
+    setupProgress?.pause();
+    freshRecoveryKey?.fill(0);
+    clearRecoverySelectedResealHistory(recoveredDirectoryHistory?.history);
     if (selfTransport) await selfTransport.close().catch(() => undefined);
   }
 }

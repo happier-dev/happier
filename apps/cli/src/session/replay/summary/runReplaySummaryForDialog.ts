@@ -1,6 +1,6 @@
 import type { StoredCredentials } from '@/persistence';
 import type { LlmTaskRunnerChoiceV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
-import type { EphemeralExecutionRunTextPromptStartAction } from '@/agent/runtime/bridges/executionRun/runtime/textPrompt';
+import type { EphemeralExecutionRunTextPromptRequester, EphemeralExecutionRunTextPromptStartAction } from '@/agent/runtime/bridges/executionRun/runtime/textPrompt';
 
 import { runLlmTaskTextPrompt } from '@/agent/executionRuns/tasks/textPromptWithRunnerConfig';
 import type { LlmTaskRunnerMachineCandidates } from '@/agent/executionRuns/tasks/llmTaskRunner';
@@ -61,7 +61,9 @@ export async function runReplaySummaryForDialog(params: Readonly<{
   /** The parent Session's own Agent: it wins Auto's cost ties. */
   sessionAgentTargetKey?: string | null;
   dialog: readonly HappierReplayDialogItem[];
+  sessionId?: string | null;
   credentials?: StoredCredentials;
+  requester?: EphemeralExecutionRunTextPromptRequester;
   signal?: AbortSignal;
   deps?: Readonly<{
     executeStart?: EphemeralExecutionRunTextPromptStartAction;
@@ -72,8 +74,9 @@ export async function runReplaySummaryForDialog(params: Readonly<{
     task: 'session_replay_summary',
     choice: params.choice,
     sessionAgentTargetKey: params.sessionAgentTargetKey ?? null,
-    sessionId: params.parentSessionId,
+    sessionId: params.sessionId === undefined ? params.parentSessionId : params.sessionId,
     ...(params.credentials ? { credentials: params.credentials } : {}),
+    ...(params.requester ? { requester: params.requester } : {}),
     ...(params.signal ? { signal: params.signal } : {}),
     // Replay summary is a generic bounded task; it does not own a separate
     // execution-run lifecycle or intent vocabulary.

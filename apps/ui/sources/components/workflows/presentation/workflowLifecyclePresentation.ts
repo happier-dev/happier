@@ -1,7 +1,10 @@
 import {
+    isWorkflowInvocationInAttentionV1,
     WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1,
     type WorkflowInvocationLifecycleV1,
+    type WorkflowProgressEnvelopeV1,
     type WorkflowRunStateV1,
+    workflowWaitDateSettlementReasonV1,
     type WorkflowRunInvocationIndexV1,
     type WorkflowRunSummaryV1,
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -18,7 +21,9 @@ import {
     type WorkStatusPresentation,
 } from '@/components/work/status/resolveWorkStatusTone';
 import { readWorkflowRunWorkStatusFacts, type WorkflowRunWorkStatusContext, type WorkflowRunWorkStatusSummary } from '@/components/work/status/workflowWorkStatusFacts';
+import { formatWorkflowWaitTime } from '@/sync/domains/workflows/workflowWaitDate';
 import { t } from '@/text';
+import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { supportsWorkflowAnotherRoundV1 } from '@happier-dev/protocol/workflows';
 
@@ -36,17 +41,22 @@ type WorkflowRunReplayAvailability = Readonly<{
     run: WorkflowRunSummaryV1;
     canEdit: boolean;
     hasAcceptedContext: boolean;
+    source?: NonNullable<WorkflowRunGetResultV1['acceptedContext']>['source'];
+    testStep?: WorkflowRunGetResultV1['testStep'];
     cancelRequested?: boolean;
     /**
      * The Run's Machine contact, when known. Run again repeats this Run on that Machine, so while it is unreachable
      * the replay would fail the same way: the page's one next step is its reconnect, not a second button.
      */
     machineReachable?: boolean;
+    /** The Run's own computer is gone, and running again makes a new one: there is no reconnect to wait for. */
+    makesNewMachine?: boolean;
 }>;
 
 function canReplayWorkflowRun(params: WorkflowRunReplayAvailability): boolean {
-    return params.run.machineId !== null && params.machineReachable !== false
+    return params.testStep === undefined && params.run.machineId !== null && (params.machineReachable !== false || params.makesNewMachine === true)
         && params.canEdit && params.hasAcceptedContext
+        && !(params.source?.kind === 'repo' && params.source.commit !== undefined)
         && !isWorkflowRunStopPending({ ...params.run, cancelRequested: params.cancelRequested });
 }
 
@@ -90,9 +100,12 @@ export function resolveWorkflowRunPrimaryAction(params: Readonly<{
     canStop: boolean;
     /** The failure's Machine-setting remedy, from the recovery presenter's typed reading. */
     remedy?: WorkflowFailureRemedy | null;
-    /** The Run's Machine is away, so what it could resume is not known until it reconnects. */
+    /**
+     * Resuming is decided elsewhere: its Machine is away, so the choices are not known until it reconnects, or the
+     * failed step open beside the Run offers them.
+     */
     resumeChoicesPending?: boolean;
-    /** The page offers to start the Run's sleeping Machine; an interrupted Run goes on from there. */
+    /** The page offers to start the Run's sleeping Machine; the Run goes on from there. */
     canStartMachine?: boolean;
 }>): WorkflowRunPrimaryAction {
     if (params.state === 'failed') {
@@ -100,7 +113,7 @@ export function resolveWorkflowRunPrimaryAction(params: Readonly<{
         if (params.canResume) return 'resume';
         if (params.canRunAgain) return 'run_again';
     }
-    if (params.state === 'interrupted' && params.canStartMachine === true && !params.canResume) return 'start_machine';
+    if (params.canStartMachine === true && !params.canResume) return 'start_machine';
     if (params.terminalOutcome === 'result_absent') return null;
     if (params.terminalOutcome !== null) return 'outcome';
     if (params.canResume) return 'resume';
@@ -112,14 +125,9 @@ export function resolveWorkflowRunPrimaryAction(params: Readonly<{
 }
 
 /** Another round adds the authored continuation contract to ordinary replay eligibility. */
-export function canStartWorkflowAnotherRound(params: Readonly<{
-    run: WorkflowRunSummaryV1;
+export function canStartWorkflowAnotherRound(params: WorkflowRunReplayAvailability & Readonly<{
     definition: Pick<WorkflowDefinitionV1, 'inputs'> | null;
-    canEdit: boolean;
-    hasAcceptedContext: boolean;
     supportsAnotherRound?: boolean;
-    cancelRequested?: boolean;
-    machineReachable?: boolean;
 }>): boolean {
     return canStartWorkflowRunAgain(params)
         && (params.definition ? supportsWorkflowAnotherRoundV1(params.definition) : params.supportsAnotherRound === true);
@@ -301,6 +309,9 @@ export type WorkflowRunStatePresentation = Readonly<{
     attentionLabel: string | null;
 }>;
 
+/** Nothing is known about the app yet: an open, broken ring instead of a verdict (QA lab `qsetup`). */
+export const NOT_SET_UP_MARKER: WorkflowLifecycleMarker = icon('circle-dashed');
+
 const WORKFLOW_RUN_STATE_SHAPES: Readonly<Record<
     WorkflowRunStateV1,
     Readonly<{ marker: WorkflowLifecycleMarker }>
@@ -322,6 +333,33 @@ const WORKFLOW_RUN_STATE_SHAPES: Readonly<Record<
     outcome_uncertain: { marker: icon('question') },
 };
 
+/**
+ * What a step row says when its outcome's owner knows more than its lifecycle: a reviewer's coverage, a test's
+ * outcome. It replaces the lifecycle's word and mark everywhere the row is drawn.
+ */
+export type WorkflowRecordedStatus = Pick<WorkflowLifecyclePresentation, 'label' | 'variant' | 'marker'> & Readonly<{
+    /** The whole sentence, for the opened step, when it says more than `label`. */
+    detail?: string;
+    /** The mark alone doesn't say it, so a row that shows only marks says this one's word too. */
+    named: boolean;
+}>;
+
+/** A Wait's date where it says more than the lifecycle: one only the date ends, and one its date ended. */
+export function describeWorkflowWaitDateStatus(
+    lifecycle: WorkflowInvocationLifecycleV1,
+    wait: WorkflowProgressEnvelopeV1['wait'],
+): WorkflowRecordedStatus | null {
+    if (wait?.waitEndsAt === undefined) return null;
+    const time = formatWorkflowWaitTime(wait.waitEndsAt);
+    if (lifecycle === 'waiting_for_review' && wait.dateOnly) return { variant: 'neutral', marker: WORKFLOW_LIFECYCLE_SHAPES.pending.marker, named: true,
+        label: t('workflows.review.waitUntil', { time }), detail: t('workflows.review.waitingUntil', { time }) };
+    switch (workflowWaitDateSettlementReasonV1(lifecycle, wait)) {
+        case 'wait_expired': return { variant: 'neutral', marker: WORKFLOW_LIFECYCLE_SHAPES.skipped.marker, named: true, label: t('workflows.review.noAnswer') };
+        case 'wait_date_reached': return { variant: 'neutral', marker: WORKFLOW_LIFECYCLE_SHAPES.completed.marker, named: true, label: t('workflows.review.waitedUntil', { time }) };
+        default: return null;
+    }
+}
+
 export function describeWorkflowRunState(
     run: WorkflowRunStateV1 | WorkflowRunWorkStatusSummary,
     context?: WorkflowRunWorkStatusContext,
@@ -341,9 +379,14 @@ export function describeWorkflowRunState(
             ? WORKFLOW_RUN_STATE_SHAPES.waiting_for_review.marker
             // A Run that finished with failed steps isn't a success, and didn't fail as a whole either.
             : facts.outcome === 'completed_with_failures' ? icon('warning-circle')
+            : facts.outcome === 'not_set_up' ? NOT_SET_UP_MARKER
+            // A Run parked on a date asks nobody: its mark is the clock.
+            : state === 'waiting_for_review' && facts.inAttentionWindow === false ? WORKFLOW_RUN_STATE_SHAPES.queued.marker
+            // Nothing starts on an offline Machine: the Run waits for it, as a queued one does.
+            : state === 'claimed' && status.state === 'disconnected' ? WORKFLOW_RUN_STATE_SHAPES.queued.marker
             : markerOnMachine(shape.marker, facts.machineStatus),
         terminal: isTerminalWorkflowRunState(state) && !isWorkflowRunStopPending(facts),
-        attentionLabel: state === 'waiting_for_review' ? t('workflows.review.waitTitle')
+        attentionLabel: state === 'waiting_for_review' && facts.inAttentionWindow !== false ? t('workflows.review.waitTitle')
             : status.bucket === 'needs_you' ? t('workStatus.buckets.needs_you') : null,
     };
 }
@@ -384,12 +427,12 @@ export function classifyWorkflowInvocationCoverage(blockKind: string | null | un
 
 /** Structural stop custody is not a request for the person to review a step. */
 export function isWorkflowAttentionInvocation(
-    lifecycle: WorkflowInvocationLifecycleV1,
+    invocation: Pick<WorkflowRunInvocationIndexV1, 'lifecycle' | 'waitDateOnly'>,
     coverageKind: WorkflowInvocationCoverageKind | undefined,
     runState?: WorkflowRunStateV1,
     cancelRequested?: boolean,
 ): boolean {
-    return cancelRequested !== true && runState !== 'cancelled' && coverageKind === 'executable' && WORKFLOW_ATTENTION_LIFECYCLES.includes(lifecycle);
+    return cancelRequested !== true && runState !== 'cancelled' && coverageKind === 'executable' && isWorkflowInvocationInAttentionV1(invocation);
 }
 
 /** Observed leaf counts are not totals until the read and classification are complete. */
@@ -415,6 +458,23 @@ function compareDecimalAttempts(left: string, right: string): number {
     return 0;
 }
 
+/** One current physical attempt per invocation slot. */
+export function indexCurrentWorkflowInvocationSlots<T extends Pick<WorkflowRunInvocationIndexV1, 'parentRecordId' | 'memberOrdinal' | 'attempt'>>(
+    invocations: readonly T[],
+): ReadonlyMap<string, T> {
+    const currentBySlot = new Map<string, T>();
+    for (const invocation of invocations) {
+        const slot = invocation.parentRecordId === null
+            ? `\u0000${invocation.memberOrdinal}`
+            : `${invocation.parentRecordId}\u0001${invocation.memberOrdinal}`;
+        const current = currentBySlot.get(slot);
+        if (current === undefined || compareDecimalAttempts(invocation.attempt, current.attempt) > 0) {
+            currentBySlot.set(slot, invocation);
+        }
+    }
+    return currentBySlot;
+}
+
 export function summarizeWorkflowInvocationCoverage(
     invocations: readonly Pick<WorkflowRunInvocationIndexV1, 'id' | 'parentRecordId' | 'memberOrdinal' | 'attempt' | 'lifecycle'>[],
     evidence: Readonly<{
@@ -426,16 +486,7 @@ export function summarizeWorkflowInvocationCoverage(
         permissionInvocationId?: string;
     }>,
 ): WorkflowRunCoverage {
-    const currentBySlot = new Map<string, (typeof invocations)[number]>();
-    for (const invocation of invocations) {
-        const slot = invocation.parentRecordId === null
-            ? `\u0000${invocation.memberOrdinal}`
-            : `${invocation.parentRecordId}\u0001${invocation.memberOrdinal}`;
-        const current = currentBySlot.get(slot);
-        if (current === undefined || compareDecimalAttempts(invocation.attempt, current.attempt) > 0) {
-            currentBySlot.set(slot, invocation);
-        }
-    }
+    const currentBySlot = indexCurrentWorkflowInvocationSlots(invocations);
     let completed = 0;
     let failed = 0;
     let attention = 0;
@@ -451,7 +502,7 @@ export function summarizeWorkflowInvocationCoverage(
         if (kind !== 'executable') continue;
         if (invocation.lifecycle === 'completed') completed += 1;
         if (invocation.lifecycle === 'failed') failed += 1;
-        if (isWorkflowAttentionInvocation(invocation.lifecycle, kind, evidence.runState, evidence.cancelRequested)) attention += 1;
+        if (isWorkflowAttentionInvocation(invocation, kind, evidence.runState, evidence.cancelRequested)) attention += 1;
         if (invocation.lifecycle === 'waiting_for_approval' && invocation.id !== evidence.permissionInvocationId) awaitingApproval = true;
         else if (invocation.lifecycle !== 'pending' && !isTerminalWorkflowInvocationLifecycle(invocation.lifecycle)) otherWork = true;
     }

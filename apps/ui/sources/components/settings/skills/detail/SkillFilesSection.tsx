@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { SkillReadResultV1 } from '@happier-dev/protocol/prompts/library/skills/skillReadV1';
 import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 
+import type { TextEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
 import { Icon } from '@/components/ui/icons/Icon';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
@@ -19,13 +20,13 @@ import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 
-import { useSkillTextAutosave } from './SkillInstructionsSection';
+import { SkillTextSaveStatus, useSkillTextAutosave, type SkillTextConflict, type SkillTextEditorHandle } from './SkillInstructionsSection';
 import {
   isSkillScript,
   readSkillText,
   skillTextFile,
 } from './skillFileContent';
-import type { SkillChange, SkillChangeResult } from './useSkillDetail';
+import type { SkillDetailModel } from './useSkillDetail';
 import { readSkillActionFailure } from '../skillActionResult';
 
 /** Past this many files the list shows the first ones and one "N more" row (layout density, not a limit). */
@@ -39,9 +40,13 @@ function SkillFileEditor(
   props: Readonly<{
     skillId: string;
     file: SkillFile;
+    revision: string;
     readOnly: boolean;
     readFile: (path: string) => Promise<Readonly<{ text: string | null }>>;
-    update: (change: SkillChange) => Promise<SkillChangeResult>;
+    readTheirs?: (path: string) => Promise<SkillTextConflict | null>;
+    onDirtyChange?: (dirty: boolean) => void;
+    settlementRef: React.Ref<SkillTextEditorHandle>;
+    update: SkillDetailModel['update'];
     testID: string;
   }>,
 ) {
@@ -59,17 +64,26 @@ function SkillFileEditor(
     return () => {
       cancelled = true;
     };
-  }, [props.file.path, props.readFile]);
+  }, [props.file.path, props.readFile, props.revision]);
   const { path, unixMode } = props.file;
   const update = props.update;
   const onSave = React.useCallback(
-    (text: string) =>
+    (text: string, reviewed?: SkillReadResultV1) =>
       update({
-        files: [{ kind: 'upsert', file: skillTextFile(path, text, unixMode) }],
-      }),
+        files: [{ kind: 'upsert', file: skillTextFile(path, text, reviewed ? reviewed.file?.unixMode : unixMode) }],
+      }, reviewed),
     [path, unixMode, update],
   );
-  const autosave = useSkillTextAutosave({ saved: loaded && 'text' in loaded ? loaded.text ?? '' : '', onSave });
+  const editorRef = React.useRef<TextEditorHandle | null>(null);
+  const autosave = useSkillTextAutosave({
+    saved: loaded && 'text' in loaded ? loaded.text ?? '' : '',
+    onSave,
+    onDirtyChange: props.onDirtyChange,
+    editorRef,
+  });
+  const { settle, readDirty } = autosave;
+  React.useImperativeHandle(!props.readOnly ? props.settlementRef : undefined,
+    () => ({ settle, readDirty }), [settle, readDirty]);
   if (!loaded)
     return (
       <Text variant="meta" style={{ color: theme.colors.text.tertiary }}>
@@ -87,18 +101,25 @@ function SkillFileEditor(
       </Text>
     );
   return (
-    <View style={styles.editor}>
-      <MarkdownCodeEditorField
-        resetKey={`${props.skillId}:${path}`}
-        testID={props.testID}
-        value={autosave.text}
-        filePath={path}
-        onChange={autosave.setText}
-        readOnly={props.readOnly}
-        sourceOnly
-        presentation="canvas"
-      />
-    </View>
+    <>
+      {!props.readOnly ? (
+        <SkillTextSaveStatus autosave={autosave} readTheirs={() => props.readTheirs?.(path) ?? Promise.resolve(null)}
+          filePath={path} testID={props.testID} />
+      ) : null}
+      <View style={styles.editor}>
+        <MarkdownCodeEditorField
+          resetKey={`${props.skillId}:${path}`}
+          testID={props.testID}
+          value={autosave.text}
+          filePath={path}
+          onChange={autosave.setText}
+          editorRef={editorRef}
+          readOnly={props.readOnly}
+          sourceOnly
+          presentation="canvas"
+        />
+      </View>
+    </>
   );
 }
 
@@ -111,14 +132,25 @@ export function SkillFilesSection(
   props: Readonly<{
     read: SkillReadResultV1;
     readOnly: boolean;
-    update: (change: SkillChange) => Promise<SkillChangeResult>;
+    update: SkillDetailModel['update'];
+    openInstructions: () => void;
     readFile: (path: string) => Promise<Readonly<{ text: string | null }>>;
+    readTheirs?: (path: string) => Promise<SkillTextConflict | null>;
+    onDirtyChange?: (dirty: boolean) => void;
+    settlementRef?: (editor: SkillTextEditorHandle | null) => void;
     testID: string;
   }>,
 ) {
   const { theme } = useUnistyles();
-  const { read, update } = props;
+  const { read, update, openInstructions } = props;
   const [open, setOpen] = React.useState<string | null>(null);
+  const openEditor = React.useRef<SkillTextEditorHandle | null>(null);
+  const publishEditor = props.settlementRef;
+  const attachEditor = React.useCallback((editor: SkillTextEditorHandle | null) => {
+    openEditor.current = editor;
+    publishEditor?.(editor);
+  }, [publishEditor]);
+  const settleOpenFile = React.useCallback(() => openEditor.current?.settle() ?? true, []);
   const [showAll, setShowAll] = React.useState(false);
   const files = React.useMemo(
     () =>
@@ -146,12 +178,29 @@ export function SkillFilesSection(
         },
       )
     )?.trim();
-    if (!path) return;
-    const result = await update({
-      files: [{ kind: 'upsert', file: skillTextFile(path, '') }],
-    });
-    if (result.ok) setOpen(path);
-  }, [update]);
+    if (!path || !(await settleOpenFile())) return;
+    const result = await update({ addFile: path });
+    if (!result.ok) {
+      if (result.code !== 'file_exists') {
+        await Modal.alert(t('common.error'), t('errors.operationFailed'));
+        return;
+      }
+      const openExisting = await Modal.confirm(
+        t('files.repositoryTree.rename.conflicts.title'),
+        t('files.repositoryTree.rename.conflicts.body', { path }),
+        { confirmText: t('common.open') },
+      );
+      if (!openExisting) return;
+    }
+    // Typing in the open file goes on while the new one is stored or the offer is open.
+    if (!(await settleOpenFile())) return;
+    if (path === 'SKILL.md') {
+      openInstructions();
+    } else {
+      if (folded && !visible.some(file => file.path === path)) setShowAll(true);
+      setOpen(path);
+    }
+  }, [folded, openInstructions, settleOpenFile, update, visible]);
 
   const removeFile = React.useCallback(
     async (path: string) => {
@@ -164,10 +213,13 @@ export function SkillFilesSection(
         },
       );
       if (!confirmed) return;
-      await update({ files: [{ kind: 'remove', path }] });
-      setOpen((current) => (current === path ? null : current));
+      // The removed file's own text needs no saving; a save on its way still ends before the removal.
+      const settled = await settleOpenFile();
+      if (!settled && open !== path) return;
+      const result = await update({ files: [{ kind: 'remove', path }] });
+      if (result.ok) setOpen((current) => (current === path ? null : current));
     },
-    [update],
+    [open, settleOpenFile, update],
   );
 
   return (
@@ -267,7 +319,9 @@ export function SkillFilesSection(
             key={file.path}
             testID={`${props.testID}:disclosure:${file.path}`}
             expanded={expanded}
-            onExpandedChange={(next) => setOpen(next ? file.path : null)}
+            onExpandedChange={async (next) => {
+              if (await settleOpenFile()) setOpen(current => next ? file.path : current === file.path ? null : current);
+            }}
             showDivider
             header={({ headerProps }) =>
               row(headerProps as Readonly<Record<string, unknown>>)
@@ -277,8 +331,12 @@ export function SkillFilesSection(
               <SkillFileEditor
                 skillId={read.skillId}
                 file={file}
+                revision={read.revision}
                 readOnly={props.readOnly}
                 readFile={props.readFile}
+                readTheirs={props.readTheirs}
+                onDirtyChange={props.onDirtyChange}
+                settlementRef={attachEditor}
                 update={update}
                 testID={`${props.testID}:editor:${file.path}`}
               />

@@ -97,6 +97,7 @@ export function useHomeAccountServiceSummary(profile: ServerProfile | null): Hom
             targetContext: {
                 kind: 'home',
                 target: { kind: 'saved_profile', profileRef: profile.id },
+                selfEndpoint: profile.canonicalServerUrl ?? profile.serverUrl,
                 ...(policy ? { policy } : {}),
             },
         })

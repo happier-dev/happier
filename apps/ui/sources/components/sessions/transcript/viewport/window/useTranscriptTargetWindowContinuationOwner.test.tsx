@@ -84,7 +84,7 @@ describe('useTranscriptTargetWindowContinuationOwner', () => {
         );
         hook.getCurrent().observeReachedEdge('older');
         await flushHookEffects();
-        expect(loadTargetWindow).toHaveBeenCalledWith({ kind: 'seq', seq: 50 }, { direction: 'older' });
+        expect(loadTargetWindow).toHaveBeenCalledWith({ kind: 'seq', seq: 50 }, { direction: 'older', continuationWindowId: 'window-50' });
         await hook.unmount();
     });
     it('retries the exact older edge with the same cursor after a bounded transient-failure cooldown', async () => {
@@ -104,7 +104,7 @@ describe('useTranscriptTargetWindowContinuationOwner', () => {
         expect(load).toHaveBeenLastCalledWith(
             'session-1',
             { kind: 'seq', seq: 50 },
-            { direction: 'older' },
+            { direction: 'older', continuationWindowId: 'window-50' },
         );
 
         await vi.advanceTimersByTimeAsync(Math.max(0, cooldownMs - 1));
@@ -117,7 +117,7 @@ describe('useTranscriptTargetWindowContinuationOwner', () => {
         expect(load).toHaveBeenLastCalledWith(
             'session-1',
             { kind: 'seq', seq: 50 },
-            { direction: 'older' },
+            { direction: 'older', continuationWindowId: 'window-50' },
         );
 
         await vi.advanceTimersByTimeAsync(cooldownMs * 2);
@@ -161,12 +161,12 @@ describe('useTranscriptTargetWindowContinuationOwner', () => {
 
         hook.getCurrent().observeProximity({ newer: true, older: true });
         expect(load).toHaveBeenCalledTimes(1);
-        expect(load.mock.calls[0]?.[2]).toEqual({ direction: 'older' });
+        expect(load.mock.calls[0]?.[2]).toEqual({ direction: 'older', continuationWindowId: 'window-50' });
 
         resolveOlder(result());
         await flushHookEffects();
         expect(load).toHaveBeenCalledTimes(2);
-        expect(load.mock.calls[1]?.[2]).toEqual({ direction: 'newer' });
+        expect(load.mock.calls[1]?.[2]).toEqual({ direction: 'newer', continuationWindowId: 'window-50' });
         await hook.unmount();
     });
 
@@ -195,8 +195,8 @@ describe('useTranscriptTargetWindowContinuationOwner', () => {
         await flushHookEffects();
 
         expect(load).toHaveBeenCalledTimes(2);
-        expect(load.mock.calls[0]?.[2]).toEqual({ direction: 'older' });
-        expect(load.mock.calls[1]?.[2]).toEqual({ direction: 'older' });
+        expect(load.mock.calls[0]?.[2]).toEqual({ direction: 'older', continuationWindowId: 'window-50' });
+        expect(load.mock.calls[1]?.[2]).toEqual({ direction: 'older', continuationWindowId: 'window-50' });
         await hook.unmount();
     });
 
@@ -272,7 +272,7 @@ describe('useTranscriptTargetWindowContinuationOwner', () => {
         expect(load).toHaveBeenLastCalledWith(
             'session-1',
             { kind: 'seq', seq: 150 },
-            { direction: 'older' },
+            { direction: 'older', continuationWindowId: 'window-b' },
         );
         await hook.unmount();
     });
@@ -401,7 +401,7 @@ describe('useTranscriptTargetWindowContinuationOwner', () => {
         expect(load).toHaveBeenCalledWith(
             'session-1',
             { kind: 'seq', seq: 50 },
-            { direction: 'older' },
+            { direction: 'older', continuationWindowId: 'window-50' },
         );
         await hook.unmount();
     });

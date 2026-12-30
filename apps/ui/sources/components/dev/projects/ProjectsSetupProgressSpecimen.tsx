@@ -1,104 +1,44 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
-import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { ProjectsTreeList } from '@/components/projects/ProjectsTree';
-import type { ProjectsTreeRow } from '@/components/projects/projectsTreeRows';
-import { Text } from '@/components/ui/text/Text';
-import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
-import {
-  useActiveServerAccountScope,
-  useAllMachines,
-} from '@/sync/domains/state/storage';
+import { ProjectsTreeSetupStatus } from '@/components/projects/ProjectsTreeRowAttention';
+import { projectsTreeGlyphIcon } from '@/components/projects/projectsTreeRows';
+import { Icon } from '@/components/ui/icons/Icon';
+import { CollectionNavigationRow, CollectionRowOrder } from '@/components/ui/lists/collection/CollectionList';
 
-const OPERATION = 'projects-setup-progress-specimen';
+const projects = [
+  { key: 'acme-web', title: 'acme/web', team: 'Acme', settingUp: true },
+  { key: 'acme-api', title: 'acme/api', team: 'Acme' },
+  { key: 'acme-design', title: 'acme/design-system', team: 'Acme' },
+  { key: 'happier', title: 'happier', selected: true },
+  { key: 'website', title: 'website' },
+  { key: 'dotfiles', title: 'dotfiles' },
+];
 
-/**
- * Dev-only: the Projects column's ambient setup progress (lab L3 projects) through the real `ProjectsTreeList`. acme/web
- * names its Source and has a checkout on one of this Home's Machines, and a running Project Open for that Source sits in
- * the real operation store, so its row end is what `ProjectsTreeRowAttention` derives from that run. The person's own
- * Projects are quiet. Nothing here sends an Action.
- */
+const testID = 'projects-setup-progress-specimen';
+
+/** Dev-only: the Projects column's ambient setup status, with local fixture rows. */
 export function ProjectsSetupProgressSpecimen() {
-  const scope = useActiveServerAccountScope();
-  const machineId = useAllMachines(
-    (machines) =>
-      (machines.find((machine) => !machine.active) ?? machines[0])?.id ?? null,
-  );
-  React.useEffect(() => {
-    if (!scope || !machineId) return;
-    const now = Date.now();
-    const snapshot = {
-      version: 1,
-      operationId: OPERATION,
-      revision: Math.floor(now / 1000),
-      actionId: 'projects.open',
-      state: 'running',
-      scope: { accountId: scope.accountId, machineId },
-      title: 'Open acme/web',
-      createdAt: now - 40_000,
-      startedAt: now - 39_000,
-      cancellation: 'unsupported',
-      domainRef: { kind: 'projectOpen', sourceId: 'acme-web-specimen' },
-    } as ActionOperationSnapshotV1;
-    actionOperationStore.mergeSnapshots({
-      serverId: scope.serverId,
-      snapshots: [snapshot],
-    });
-  }, [machineId, scope]);
-  const rows = React.useMemo((): readonly ProjectsTreeRow[] | null => {
-    if (!scope || !machineId) return null;
-    const row = (
-      key: string,
-      title: string,
-      team: string | null,
-    ): ProjectsTreeRow => ({
-      key,
-      level: 0,
-      kind: 'project',
-      title,
-      titleQualifier: team,
-      glyph: 'project',
-      expandable: true,
-      expanded: false,
-      attention: null,
-      selected: key === 'happier',
-    });
-    return [
-      {
-        ...row('acme-web', 'acme/web', 'Acme'),
-        machineId,
-        source: {
-          serverId: scope.serverId,
-          source: {
-            id: 'acme-web-specimen',
-            revision: 1,
-            name: 'acme/web',
-            owner: { kind: 'account', accountId: scope.accountId },
-            audience: [],
-            createdByAccountId: scope.accountId,
-          },
-        },
-      },
-      row('acme-api', 'acme/api', 'Acme'),
-      row('acme-design', 'acme/design-system', 'Acme'),
-      row('happier', 'happier', null),
-      row('website', 'website', null),
-      row('dotfiles', 'dotfiles', null),
-    ];
-  }, [machineId, scope]);
-  return rows ? (
-    <View style={styles.column}>
-      <ProjectsTreeList
-        testID="projects-setup-progress-specimen"
-        rows={rows}
-        onToggle={() => undefined}
-        onOpenRef={() => undefined}
-      />
+  const { theme } = useUnistyles();
+  return (
+    <View testID={testID} style={styles.column}>
+      {projects.map(({ key, title, team, settingUp, selected }, index) => (
+        <CollectionRowOrder key={key} followed={index + 1 < projects.length} precedesSelected={projects[index + 1]?.selected === true}>
+          <CollectionNavigationRow
+            testID={`${testID}-row-${key}`}
+            title={title}
+            titleQualifier={team}
+            icon={<Icon name={projectsTreeGlyphIcon('project')} size={16} color={theme.colors.text.secondary} />}
+            disclosure={{ expanded: false, onToggle: () => undefined }}
+            onPress={() => undefined}
+            selected={selected === true}
+            accessibilityLabel={team ? `${title}, ${team}` : title}
+            status={settingUp ? <ProjectsTreeSetupStatus attention="working" testID={`${testID}-${key}`} /> : undefined}
+          />
+        </CollectionRowOrder>
+      ))}
     </View>
-  ) : (
-    <Text>Sign in to a Home with a Machine to see the column.</Text>
   );
 }
 

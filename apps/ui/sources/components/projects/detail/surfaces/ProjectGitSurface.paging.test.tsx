@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMachineFixture, flushHookEffects, standardCleanup } from '@/dev/testkit';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createSessionFilesViewFixture, fileViewSnapshot, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
@@ -43,6 +43,8 @@ describe('Project Changes status demand through its page entry', () => {
             return { success: true, snapshot: { ...fileViewSnapshot({ rootPath: '/default' }), detail: 'summary' } };
         } });
         fixture.storage.setState({ sessions: {} });
+        // A Home that connects while the page is open is a reason of its own to read again.
+        await vi.waitFor(() => expect(fixture.storage.getState().socketStatus).toBe('connected'));
         const screen = await fixture.render(<>
             <SelectionFacts serverId={fixture.home.id} rootPath="/default" />
             <SelectionFacts serverId={fixture.home.id} rootPath="/default" />

@@ -206,6 +206,7 @@ describe('Prompt library destination authority', () => {
     const artifactStore: RoleArtifactStoreV1 = {
       read: async id => artifacts.get(id) ?? null,
       create: async input => {
+        if (!input.artifactId) throw new Error('Expected the retained Role ID');
         creations += 1;
         const artifact = { artifactId: input.artifactId, header: input.header, body: input.body,
           revision: { headerVersion: 1, bodyVersion: 1 }, ownerAccountId: 'account', access: 'owner' as const };

@@ -1,5 +1,6 @@
 import { log } from '@/log';
 import { normalizeVoiceFailureCode } from '@happier-dev/protocol/voice/providerOperations';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { readRpcErrorCode } from '@/sync/runtime/rpcErrors';
 import { isBrowserOffline, readServerUnreachableFetchCode, SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
@@ -171,13 +172,19 @@ export function readSafeVoiceRuntimeFailureFacts(error: unknown): Readonly<{
         ? (({ providerErrorMessage: _privateMessage, ...safeCause }) => safeCause)(sessionCause) : undefined;
     if (failureCause) break;
   }
+  if (!failureCause && readSafeVoiceRuntimeFailureCode(cause) === 'execution_run_authority_unavailable') {
+    // The Broker's typed refusal is also the stream's public error code.
+    failureCause = { phase: 'execution_run.provider_authorization', errorClass: 'Error',
+      httpStatus: null, errorCode: 'execution_run_authority_unavailable' };
+  }
   if (!failureCause) {
     const nativeError = candidates.find(candidate => candidate instanceof Error);
     if (nativeError) {
       failureCause = projectActionFailureCauseV1(nativeError, 'voice.runtime', { allowUnknownErrorCode: false });
-      if (failureCause.errorCode === null && failureCause.httpStatus === null) {
+      const notConnected = failureCause.errorCode === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE;
+      if (notConnected || (failureCause.errorCode === null && failureCause.httpStatus === null)) {
         // Without a connection the App knows that its Home is away and sends nothing.
-        const errorCode = nativeError instanceof ServerScopedTransportUnavailableError ? SERVER_UNREACHABLE_ERROR_CODE
+        const errorCode = notConnected || nativeError instanceof ServerScopedTransportUnavailableError ? SERVER_UNREACHABLE_ERROR_CODE
           : readServerUnreachableFetchCode(nativeError) ?? readServerUnreachableFetchCode(nativeError.cause);
         if (errorCode) failureCause = { ...failureCause, errorCode };
       }

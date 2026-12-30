@@ -99,10 +99,8 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
         if (status.kind !== 'effective' || !('agentUser' in status)
           || resolveMachineAgentExecutionPlacementV1({ policy, platform: process.platform }) !== 'member') return status;
         const own = await readOwnStatus({ ...policy, status });
-        // Preview and Repair report the native prerequisite, even before first use.
-        return own.status.kind === 'member_not_prepared'
-          ? { kind: 'unavailable' as const, code: 'agent_user_missing' as const }
-          : own.status;
+        // First Session launch creates the member. Until then, report Machine setup.
+        return own.status.kind === 'member_not_prepared' ? status : own.status;
       };
       const desired = actionId === 'machines.agentIsolation.preview'
         ? MACHINE_AGENT_ISOLATION_ACTION_INPUT_SCHEMAS['machines.agentIsolation.preview'].parse(raw)
@@ -209,8 +207,8 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
             kind: 'failed', code: 'unavailable', operationId, status: tailscaleRefusal,
           });
         }
-        // The reviewed effects stay current under the policy they were reviewed for. Fewer Sessions to
-        // replace than reviewed is the same change; more is not.
+        // The reviewed effects stay current under the policy they were reviewed for.
+        // The number of Sessions to replace is advisory.
         const matchesReviewedEffect = async (prepared: PreparedAgentIsolationEffects, currentPolicy: MachineAgentIsolationPolicyV1) => {
           const current = await port.read();
           if (current.status !== 'ready') return false;
@@ -219,9 +217,8 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
           const intent = await resolveAgentIsolationEffectIntent(mutation.enabled, effects, undefined, undefined,
             mutation.memberProvisioning).catch(() => null);
           if (!intent || prepared.setupPlan.basis.kind !== 'agentIsolation' || !prepared.setupPlan.basis.review) return false;
-          const { sessionsToReplace, ...reviewed } = prepared.setupPlan.basis.review;
-          return intent.sessionsToReplace <= sessionsToReplace
-            && sameStrictJsonValue({ roots: intent.roots, ancestorAcls: intent.ancestorAcls,
+          const { sessionsToReplace: _sessionsToReplace, ...reviewed } = prepared.setupPlan.basis.review;
+          return sameStrictJsonValue({ roots: intent.roots, ancestorAcls: intent.ancestorAcls,
               ...(mutation.enabled && mutation.memberProvisioning ? { memberProvisioning: mutation.memberProvisioning } : {}) }, reviewed)
             && (mutation.enabled ? sameStrictJsonValue(intent.steps, prepared.setupPlan.steps)
               : prepared.setupPlan.steps.every(step => intent.steps.some(candidate => sameStrictJsonValue(candidate, step))));
@@ -296,7 +293,7 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
               refusal = await refuseAttended(current);
               if (refusal) return { status: 'unavailable' };
             }
-            // Agents kept starting while the setup ran: more Sessions to replace than reviewed is a new review, not a write.
+            // Attended setup must still match the reviewed native effects before publishing policy.
             if (attended && !await matchesReviewedEffect(attended, previous.policy)) {
               changed = await prepare().catch(() => null) ?? undefined;
               return { status: 'unavailable' };
@@ -410,8 +407,7 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
             } else if (effects.nativeReadiness) status = await observeAgentIsolationNativeReadiness({ installedCli: resolveAgentIsolationSharedLaunchCli(effects),
               roots: ready.preview.plan.roots.map(root => root.path), signal: context?.signal,
               privateRoots: effects.nativeReadiness.privateRoots, system: effects.nativeReadiness.system });
-            // Neither changed policy/Workspace census nor a newly admitted
-            // predecessor Session can inherit the completed native proof.
+            // Changed policy or Workspace census cannot inherit the completed native proof.
             if (!await verifyEffect()) return await parkForReview('after_native_readiness');
             if (effects.readSessionsToReplace() !== 0) status = { kind: 'applying', phase: 'runtime_replacement' };
           } else if (observed) status = projectMachineAgentIsolationUnavailableStatusV1(observed);
@@ -443,7 +439,7 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
       const request = MACHINE_AGENT_ISOLATION_ACTION_INPUT_SCHEMAS[actionId].parse(raw);
       const context = buildActionExecutorContextForRpc({ ...ingress, actionId, serverId: request.serverId,
         localActionContext: { ...ingress.localActionContext,
-          actionRequestId: ingress.localActionContext?.actionRequestId ?? ingress.transportRequestId } });
+          actionRequestId: ingress.localActionContext?.actionRequestId ?? ingress.operationPresentationRequestId ?? ingress.transportRequestId } });
       // Closing or reloading the App ends a change that still waits for the person. Once its
       // administrator work starts, only the operation's own Stop does: half a setup helps nobody.
       const caller = new AbortController();

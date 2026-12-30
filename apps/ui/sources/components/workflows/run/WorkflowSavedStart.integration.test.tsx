@@ -12,6 +12,10 @@ import {
     WorkflowRunRecipientCensusResponseV1Schema,
     WorkflowRunRecipientKeyEnvelopesV1Schema,
 } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
+import { databaseActionLocalIdV1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
+import { readIndexedBundledDeclarationManifest } from '../../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
+import { parseWorkflowDocumentYamlIngressV1, serializeWorkflowDocumentYamlV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -23,7 +27,7 @@ import {
 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { type AvailableAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions';
-import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { renderScreen } from '@/dev/testkit';
 import { createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
@@ -32,7 +36,6 @@ import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accoun
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
-import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { createConnectedPurposeCatalogHttpBoundary } from '@/dev/testkit/harness/connectedAccountCatalogBoundary';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { installShippedNativeFrameScheduler } from '@/dev/testkit/legend/shippedNativeLegendRuntime';
@@ -57,6 +60,7 @@ const { AppPaneProvider } = await import('@/components/appShell/panes/AppPanePro
 const { ModalProvider, useModal } = await import('@/modal/ModalProvider');
 const { WorkflowEditorHostScreen } = await import('../screens/WorkflowEditorHostScreen');
 const { WorkflowEditorBody } = await import('../screens/WorkflowEditorBody');
+const { useWorkflowPressedStart } = await import('./useWorkflowPressedStart');
 const machineRpc = vi.hoisted(() => vi.fn());
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope: machineRpc }));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -80,6 +84,7 @@ const accountId = 'saved-start-account';
 const definitionId = '8fab3a81-5e64-4000-8000-000000000001';
 const savedWaitDefinition = createWorkflowDefinitionFixture({ inputs: [], defaults: {}, blocks: [{ kind: 'wait', id: 'wait',
     document: { text: 'Saved fieldless Wait', references: [], attachments: [] } }] });
+const savedQuery = { ownerAccountId: accountId, rowId: '872e965e-95ab-41e1-b5af-e704301b20a2', revision: 1 };
 const disposals: Array<() => Promise<void>> = [];
 afterEach(async () => {
     for (const dispose of disposals.splice(0).reverse()) await dispose();
@@ -89,9 +94,19 @@ afterEach(async () => {
 });
 
 describe('saved editor Start through the real front door and Account admission', () => {
-    it.each(['plain', 'e2ee', 'agent', 'shared'] as const)('admits the reviewed inline draft bound to a readable %s Artifact', async (fixture) => {
+    it.each(['plain', 'e2ee', 'agent', 'shared', 'pressed', 'saved-query', 'saved-query-no-parameters'] as const)('admits the reviewed inline draft bound to a readable %s Artifact', async (fixture) => {
         const mode = fixture === 'e2ee' ? 'e2ee' : 'plain';
-        const savedDefinition = fixture === 'agent' || fixture === 'shared' ? WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [],
+        const isSavedQuery = fixture === 'saved-query' || fixture === 'saved-query-no-parameters';
+        const savedQueryAction = isSavedQuery ? PluginManifestV2LoadSchema.parse(readIndexedBundledDeclarationManifest(
+            new URL('../../../../../cli/assets/bundled-plugin-manifests/database-workbench.json', import.meta.url),
+        )).contributes.actions.find(action => action.id === databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1)) : undefined;
+        const savedQueryInput = {
+            operation: { kind: 'literal', value: 'statement.run' },
+            mode: { kind: 'literal', value: 'read' },
+            ...(fixture === 'saved-query-no-parameters' ? {} : { parameters: { kind: 'literal', value: [] } }),
+            savedQuery: { kind: 'literal', value: savedQuery },
+        };
+        let savedDefinition = fixture === 'agent' || fixture === 'shared' ? WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [],
             defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
             blocks: [{ kind: 'step', id: 'reply', document: { text: 'Reply exactly QA_FIN20_AGENT_READY. Do not use tools, edit files, or run commands.', references: [], attachments: [] },
                 execution: { acpSessionModeId: 'default', connectedServices: { v: 2, bindingsByServiceId: {
@@ -100,7 +115,18 @@ describe('saved editor Start through the real front door and Account admission',
                 } }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
                     modelSelection: { v: 1, ref: { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'claude-haiku-4-5' }, updatedAt: 1791577000000 }, sessionConfigOptionOverrides: { v: 1 as const, updatedAt: 0, overrides: { reasoning_effort: { value: 'low', updatedAt: 0 } } } }, input: [], result: { kind: 'text' } }],
         }) : savedWaitDefinition;
-        const reviewedDefinition = { ...savedDefinition, blocks: [{ ...savedDefinition.blocks[0],
+        if (isSavedQuery) {
+            const yaml = await serializeWorkflowDocumentYamlV1({
+                kind: 'happier.workflow', version: 1, definition: { version: 1, inputs: [], defaults: {}, blocks: [
+                    { kind: 'action', id: 'run-saved-sql', actionId: DATABASE_STATEMENT_RUN_ACTION_ID_V1, input: savedQueryInput },
+                ] },
+            });
+            const imported = await parseWorkflowDocumentYamlIngressV1(yaml);
+            if (!imported.ok || !savedQueryAction?.inputSchema || !savedQueryAction.resultSchema) throw new Error('Expected the import and bundled Action contract');
+            savedDefinition = imported.document.definition;
+        }
+        // A press beside its name has no draft: it starts what is saved.
+        const reviewedDefinition = fixture === 'pressed' || isSavedQuery ? savedDefinition : { ...savedDefinition, blocks: [{ ...savedDefinition.blocks[0],
             document: { text: 'Reviewed unsaved prompt', references: [], attachments: [] } }] };
         vi.stubGlobal('React', React);
         installShippedNativeFrameScheduler();
@@ -135,10 +161,7 @@ describe('saved editor Start through the real front door and Account admission',
             execute: (input, context) => {
                 deliveredRequesterToken = context.requesterAccountContext.token;
                 return dispatch(input);
-            }, failure: value => {
-                const parsed = ActionExecuteFailureSchema.safeParse(value);
-                return parsed.success ? parsed.data : null;
-            } });
+            }, failure: parseActionExecuteFailure });
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: mode });
         const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
         const account = await restoreServerAccountForTest({ serverUrl, serverIdentityId, accountId, credentials,
@@ -195,7 +218,11 @@ describe('saved editor Start through the real front door and Account admission',
                 return crypto.getRandomValues(new Uint8Array(length));
             },
             prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } } }),
-            resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+            resolveMaterializationContext: async () => ({ effects: {
+                resolveTargetAvailability: async () => true,
+                readActionContract: async actionId => actionId === DATABASE_STATEMENT_RUN_ACTION_ID_V1 && savedQueryAction?.inputSchema && savedQueryAction.resultSchema
+                    ? { inputSchema: savedQueryAction.inputSchema, outputSchema: savedQueryAction.resultSchema } : null,
+            } }),
             storage: { execute: async operation => {
                 operations.push(operation);
                 if (operation.operation === 'get') {
@@ -223,11 +250,14 @@ describe('saved editor Start through the real front door and Account admission',
         // Native/plugin catalog transport is unavailable; Run admission uses the current HTTP boundary above.
         machineRpc.mockResolvedValue({ error: 'method_not_found' });
         const machine = { ...external.machineProjection, access: external.machine.access };
-        storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: {} });
+        storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: {},
+            ...(fixture === 'pressed' ? { authoringMemory: { ...storage.getState().authoringMemory, recentMachinePaths: [{ machineId: 'machine-1', path: '/repo' }] } } : {}) });
         let modals: ReturnType<typeof useModal>['state']['modals'] = [];
+        let pressed!: ReturnType<typeof useWorkflowPressedStart>;
+        function PressedRow() { pressed = useWorkflowPressedStart(); return <>{pressed.startSheet}</>; }
         function ObserveModals() { modals = useModal().state.modals; return null; }
         const screen = await renderScreen(<ModalProvider><ObserveModals /><AppPaneProvider>
-            <WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} />
+            {fixture === 'pressed' ? <PressedRow /> : <WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} />}
         </AppPaneProvider></ModalProvider>, {
             createNodeMock: () => ({
                 getBoundingClientRect: () => ({ left: 600, top: 100, width: 160, height: 40 }),
@@ -239,15 +269,19 @@ describe('saved editor Start through the real front door and Account admission',
             }),
         });
         disposals.push(screen.unmount);
-        await vi.waitFor(() => expect(screen.root.findByType(WorkflowEditorBody).props.draftStore.get()).not.toBeNull());
-        await act(async () => {
-            const body = screen.root.findByType(WorkflowEditorBody);
-            body.props.onChange({ ...body.props.draftStore.get(), blocks: reviewedDefinition.blocks });
-            const onChangeProjectTarget = body.props.onChangeProjectTarget;
-            if (!onChangeProjectTarget) throw new Error('Missing workflow Project target handler');
-            onChangeProjectTarget({ machineId: 'machine-1', directory: '/repo' });
-        });
-        await screen.pressByTestIdAsync('workflow-editor-run-now');
+        if (fixture === 'pressed') {
+            await act(async () => { void pressed.start({ workflow: { kind: 'saved', definitionId } }); });
+        } else {
+            await vi.waitFor(() => expect(screen.root.findByType(WorkflowEditorBody).props.draftStore.get()).not.toBeNull());
+            await act(async () => {
+                const body = screen.root.findByType(WorkflowEditorBody);
+                if (!isSavedQuery) body.props.onChange({ ...body.props.draftStore.get(), blocks: reviewedDefinition.blocks });
+                const onChangeProjectTarget = body.props.onChangeProjectTarget;
+                if (!onChangeProjectTarget) throw new Error('Missing workflow Project target handler');
+                onChangeProjectTarget({ machineId: 'machine-1', directory: '/repo' });
+            });
+            await screen.pressByTestIdAsync('workflow-editor-run-now');
+        }
         if (fixture === 'shared') {
             await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
             await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineRequester.fullSignIn', { machine: 'tester.local', retention: 'run' })));
@@ -262,14 +296,23 @@ describe('saved editor Start through the real front door and Account admission',
         } else {
             expect(screen.getTextContent()).not.toContain('machineRequester.fullSignIn');
         }
+        if (fixture === 'saved-query-no-parameters') {
+            await vi.waitFor(() => expect(parseActionExecuteFailure(rpcFailure)?.errorCode).toBe('invalid_input'));
+            expect(parseActionExecuteFailure(rpcFailure)).toMatchObject({ details: { issues: [
+                { code: 'invalid_input', path: '/blocks/run-saved-sql/input/parameters' },
+            ] } });
+            expect(operations.filter(operation => operation.operation === 'admit')).toEqual([]);
+            return;
+        }
         await vi.waitFor(() => expect(router.spies.push.mock.calls.length > 0, JSON.stringify({
             submitted: submitted !== undefined,
-            rpcFailureCode: readRpcErrorCode(rpcFailure),
+            rpcFailureCode: parseActionExecuteFailure(rpcFailure)?.errorCode,
+            rpcFailureMessage: rpcFailure instanceof Error ? rpcFailure.message : undefined,
             operations: operations.map(operation => operation.operation),
         })).toBe(true));
         expect(rpcFailure).toBeUndefined();
         expect(modals.filter(entry => entry.type === 'alert')).toEqual([]);
-        expect(router.spies.push).toHaveBeenCalled();
+        expect(router.spies.push).toHaveBeenCalledTimes(1);
         const expectedRequesterToken = fixture === 'shared' ? createOtherComputerSignInTokenForTests(accountId, machine.id) : token;
         expect(deliveredRequesterToken === expectedRequesterToken, 'The receiver must get the requesting Account’s expected sign-in').toBe(true);
         expect(submitted?.source).toMatchObject({ kind: 'inline', sourceArtifactId: definitionId, definition: reviewedDefinition });
@@ -288,6 +331,11 @@ describe('saved editor Start through the real front door and Account admission',
             envelope: parseWorkflowStoredContentEnvelopeV1(String(admitted.acceptedEnvelope)) });
         expect(opened).toMatchObject({ kind: 'available', content: { authoredDefinition: reviewedDefinition,
             source: { kind: 'inline', sourceArtifactId: definitionId } } });
+        if (fixture === 'saved-query') expect(opened).toMatchObject({
+            kind: 'available', content: { materializedLeaves: [{
+                actionInput: { operation: 'statement.run', mode: 'read', parameters: [], savedQuery },
+            }] },
+        });
         expect(router.spies.push).toHaveBeenLastCalledWith(createWorkflowRunRoute(submitted.runId, serverIdentityId));
         expect(artifacts.read(definitionId)?.bodyVersion).toBe(1);
     });

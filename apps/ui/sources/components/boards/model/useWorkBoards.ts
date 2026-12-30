@@ -22,7 +22,7 @@ import { t } from '@/text';
 import { createWorkBoardUiActionPort, type WorkBoardEntityContext } from './workBoardEntityDrop';
 import { createWorkBoardAccountStore, type WorkBoardRetainedSummaries } from './workBoardAccountStore';
 import { loadWorkBoardSummariesWarmCache, saveWorkBoardSummariesWarmCache } from '@/sync/domains/state/warmCachePersistence';
-import { projectDisplayedWorkBoards, type WorkBoardSaveOutcome, type WorkBoardSaveQueue, type WorkBoardSaveState } from './workBoardSaveQueue';
+import { isGoneBoardItem, projectDisplayedWorkBoards, type WorkBoardSaveFailure, type WorkBoardSaveOutcome, type WorkBoardSaveQueue, type WorkBoardSaveState } from './workBoardSaveQueue';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isDemoRuntimeInstalled } from '@/sync/domains/state/demoRuntimeInstallation';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -30,7 +30,8 @@ import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { presentDemoUnavailableNotice } from '@/components/ui/surfaces/demoUnavailablePresentation';
 import type { UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
-export type WorkBoardUiSaveQueue = Omit<WorkBoardSaveQueue, 'dispatch'> & Readonly<{
+export type WorkBoardUiSaveQueue = Omit<WorkBoardSaveQueue, 'dispatch' | 'retry'> & Readonly<{
+    retry(failure?: WorkBoardSaveFailure): Promise<WorkBoardSaveOutcome | null>;
     dispatch(intent: WorkBoardIntentV1, operation?: Pick<UiActionOperation, 'confirmed'>): Promise<WorkBoardSaveOutcome>;
 }>;
 
@@ -135,6 +136,7 @@ function useBoardStore(bodyDemand = 'headers') {
                 if (context) void context.then(account => account.dispose(), () => {});
             });
             let refresh: (() => void) | null = null;
+            let observedArtifacts = storage.getState().artifactWorkBoardArtifacts;
             mounted = { ...domain, isCurrent: shouldContinue, retain(demand) {
                 // Another reader of a held demand shares its answer, a failure included: a page that swaps its
                 // loading and failed scenes would otherwise read again on every swap. Retry and reconnect re-read.
@@ -153,10 +155,10 @@ function useBoardStore(bodyDemand = 'headers') {
                     };
                     refresh = () => invalidate(false);
                     // Existing Artifact socket and catch-up materialization own publication; observe only the work-board projection.
-                    const unsubscribeArtifacts = storage.subscribe((state, previous) => {
-                        if (!shouldContinue() || state.artifactWorkBoardArtifacts === previous.artifactWorkBoardArtifacts) return;
-                        const nextArtifacts = state.artifactWorkBoardArtifacts;
-                        const prevArtifacts = previous.artifactWorkBoardArtifacts;
+                    const reconcileArtifacts = (nextArtifacts: typeof observedArtifacts) => {
+                        if (!shouldContinue() || nextArtifacts === observedArtifacts) return;
+                        const prevArtifacts = observedArtifacts;
+                        observedArtifacts = nextArtifacts;
                         const changedBoards: string[] = [];
                         const changedHeaders: Parameters<typeof domain.applyArtifactHeaders>[0][number][] = [];
                         const observed = new Map<string, Readonly<{ headerVersion: number; bodyVersion: number }>>();
@@ -194,7 +196,10 @@ function useBoardStore(bodyDemand = 'headers') {
                             domain.invalidateBodies(changedBoards, observed);
                             invalidate(structural);
                         }
-                    }, { artifactWorkBoardArtifacts: true });
+                    };
+                    const unsubscribeArtifacts = storage.subscribe(state => reconcileArtifacts(state.artifactWorkBoardArtifacts),
+                        { artifactWorkBoardArtifacts: true });
+                    reconcileArtifacts(storage.getState().artifactWorkBoardArtifacts);
                     // Board changes made while the socket was down reach `storage.artifacts` through the changes
                     // catch-up above; a reconnect re-reads only a read that did not succeed.
                     const unsubscribeReconnect = apiSocket.onReconnected(() => invalidate(false));
@@ -226,7 +231,7 @@ export function useWorkBoardSaveQueue(context?: Omit<WorkBoardEntityContext, 'sc
         }, queue, store.readBoardAccess, () => isCurrent() ? projectDisplayedWorkBoards(store.getBoards(), queue.getState().pending) : null) });
         const dispatch: WorkBoardUiSaveQueue['dispatch'] = async (intent, operation) => {
             if (!isCurrent() || !scope) return { status: 'refused', code: 'board_scope_retired' };
-            const previousFailure = queue.getState().failure;
+            const previousFailure = queue.failureFor(intent);
             let result: Awaited<ReturnType<typeof executor.execute>>;
             try {
                 const invoke = operation?.confirmed ? executor.executeConfirmed : executor.execute;
@@ -244,7 +249,7 @@ export function useWorkBoardSaveQueue(context?: Omit<WorkBoardEntityContext, 'sc
             }
             const sizeOutcome = intent.kind === 'widget_size' ? classifyWidgetDefinitionCommandResult('widgets.item.size.set', result) : null;
             if (sizeOutcome?.kind === 'approvalPending' || !sizeOutcome && result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) {
-                queue.dismissFailure();
+                if (previousFailure) queue.dismissFailure(previousFailure);
                 publishPresentationNotice({ key: intent.kind === 'widget_size' ? `${intent.boardId}:${intent.ref.instanceId}:size` : 'board:approval', severity: 'info',
                     message: t('widgetAdd.areaApprovalPending') });
                 // Approval owns the request now; no optimistic or persisted acknowledgement is fabricated.
@@ -252,6 +257,8 @@ export function useWorkBoardSaveQueue(context?: Omit<WorkBoardEntityContext, 'sc
             }
             const applied = !sizeOutcome && result.ok ? WorkBoardActionOutputSchemasV1['boards.apply'].safeParse(result.result) : null;
             if (sizeOutcome?.kind === 'applied' || applied?.success) {
+                // Action read-back can confirm a prior write without re-entering the queue.
+                if (previousFailure) queue.dismissFailure(previousFailure);
                 if (applied?.success && applied.data.board && isCurrent() && 'acceptActionAcknowledgement' in store)
                     store.acceptActionAcknowledgement?.(applied.data.board);
                 return { status: 'applied', boards: store.getBoards() };
@@ -264,15 +271,13 @@ export function useWorkBoardSaveQueue(context?: Omit<WorkBoardEntityContext, 'sc
             const unknown = code === 'outcome_unknown' || code === 'approval_execution_outcome_unknown';
             // The person's own No to the question is their answer, not a save that failed.
             if (code === 'approval_canceled') return { status: 'refused', code };
-            if (isCurrent() && queue.getState().failure === previousFailure) queue.recordFailure(intent, code === 'board_not_found' ? 'not_found'
-                : code === 'invalid_parameters' || code === 'widget_inputs_invalid' ? 'invalidValue' : 'unavailable');
+            if (isCurrent() && queue.failureFor(intent) === previousFailure) queue.recordFailure(intent, code === 'board_not_found' ? 'not_found'
+                : isGoneBoardItem(code) ? 'item_gone'
+                    : code === 'invalid_parameters' || code === 'widget_inputs_invalid' ? 'invalidValue' : 'unavailable');
             const details = !result.ok && !unknown ? result.details : undefined;
             return { status: unknown ? 'unknown' : 'refused', code: unknown ? 'board_write_unknown' : code, ...(details !== undefined ? { details } : {}) };
         };
-        return { ...queue, dispatch, retry: () => {
-            const failure = queue.getState().failure;
-            return failure ? dispatch(failure.intent) : Promise.resolve(null);
-        } };
+        return { ...queue, dispatch, retry: failure => queue.retry(failure, dispatch) };
     }, [store, scope?.serverId, scope?.accountId, lifetime]);
 }
 

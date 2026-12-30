@@ -1,0 +1,164 @@
+import { DeploymentVersionSaveInputV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { describe, expect, it } from 'vitest';
+
+import type { PageEditorRecordDraft } from './record';
+import { createPageEditorRecordTransport, type AdmittedPageEditorVersionActions } from './recordTransport';
+
+const target = { key: 'checkout-event', environmentId: 'staging' };
+const pageAddress = 'https://shop.example/checkout';
+const draft: PageEditorRecordDraft = {
+    name: 'Checkout events',
+    pageAddress,
+    where: { pattern: '/checkout' },
+    versions: [{
+        id: 'a', name: 'Count checkout',
+        entries: [
+            { id: 'checkout', by: { kind: 'person' }, hidden: false, device: 'both', partKind: null, partName: null,
+                payload: { kind: 'event', rule: { kind: 'pageOpen', name: 'checkout' } } },
+            { id: 'former', by: { kind: 'agent', sessionId: 'session', agentId: 'agent', turnId: 'turn' },
+                hidden: true, device: 'phones', allMatches: true, partKind: null, partName: null,
+                payload: { kind: 'css', text: 'main { color: red }' } },
+        ],
+    }],
+};
+
+type Prepared = Parameters<AdmittedPageEditorVersionActions['prepareDraft']>[1];
+
+type Row = Extract<Awaited<ReturnType<AdmittedPageEditorVersionActions['read']>>, { ok: true }>['result'];
+
+function createHomeBoundary(
+    priorPublication: { revision: number; accountId: string; publishedAtMs: number } | null,
+    existing?: Prepared,
+    audience: Exclude<Row, null | { kind: 'approval_request_created' }>['audience']
+        = priorPublication ? { us: false, share: 100, people: [], groups: [] } : undefined,
+) {
+    const updated = { artifactId: 'private-artifact', headerVersion: 1, bodyVersion: 2 };
+    let row: Exclude<Row, { kind: 'approval_request_created' }> = existing
+        ? { revision: priorPublication?.revision ?? 1, content: updated, latestPublication: priorPublication, audience, serving: null }
+        : null;
+    let privateCopy = existing;
+    const cause = { phase: 'deployment.artifact.revision', errorClass: 'TypeError', errorCode: 'deployment_conflict', httpStatus: null } as const;
+    let ignoreVersion = false;
+    const actions: AdmittedPageEditorVersionActions = {
+        read: async input => ({ ok: true, result: input.key === target.key && input.environmentId === target.environmentId ? row : null }),
+        prepareDraft: async (_environmentId, content) => {
+            privateCopy = structuredClone(content);
+            return { ok: true, result: { content: updated } };
+        },
+        openDraft: async (_environmentId, ref) => {
+            if (ignoreVersion || !privateCopy || ref.bodyVersion !== updated.bodyVersion) {
+                return { ok: false, error: 'deployment_conflict', failureCause: cause };
+            }
+            return { ok: true, title: privateCopy.title ?? '', content: structuredClone(privateCopy) };
+        },
+        save: async input => {
+            if (!DeploymentVersionSaveInputV1Schema.safeParse({ ...input, serverId: 'home' }).success) {
+                return { ok: false, error: 'invalid_parameters', errorCode: 'invalid_parameters' };
+            }
+            if (input.key !== target.key || input.environmentId !== target.environmentId ||
+                input.pageFiles || input.serving || input.content?.artifactId !== updated.artifactId) {
+                return { ok: false, error: 'Wrong effect', errorCode: 'deployment_invalid' };
+            }
+            if (input.expectedRevision !== (row?.revision ?? priorPublication?.revision ?? null)) {
+                return { ok: false, error: 'Stale draft', errorCode: 'deployment_conflict' };
+            }
+            const revision = (row?.revision ?? priorPublication?.revision ?? 0) + 1;
+            row = { revision, content: updated, latestPublication: priorPublication, audience, serving: null };
+            return { ok: true, result: { ...target, revision } };
+        },
+        turnOff: async () => ({ ok: false, error: 'Denied', errorCode: 'deployment_access_denied' }),
+    };
+    return { actions, cause, storedDraft: () => privateCopy, conflictOnOpen: () => { ignoreVersion = true; } };
+}
+
+describe('page editor record transport', () => {
+    it('reopens a first private draft by the event key with authors and hidden entries intact', async () => {
+        const { actions } = createHomeBoundary(null);
+        const first = createPageEditorRecordTransport(target, actions);
+        expect(await first.save(null, draft)).toEqual({ kind: 'ok', value: { ...target, revision: 1 } });
+
+        const reopened = createPageEditorRecordTransport(target, actions);
+        expect(await reopened.reopen()).toEqual({ kind: 'ok', value: { draft, revision: 1, publication: null } });
+        const elsewhere = createPageEditorRecordTransport({ ...target, key: 'different-event' }, actions);
+        expect(await elsewhere.reopen()).toEqual({ kind: 'ok', value: null });
+    });
+
+    it('leaves the publication revision in place after a private save and preserves an exact Artifact refusal', async () => {
+        const { actions, cause, conflictOnOpen } = createHomeBoundary({ revision: 2, accountId: 'publisher', publishedAtMs: 54321 }, existing);
+        const editor = createPageEditorRecordTransport(target, actions);
+        expect(await editor.save(2, draft)).toMatchObject({ kind: 'ok', value: { revision: 3 } });
+        expect(await editor.reopen()).toEqual({
+            kind: 'ok',
+            value: { revision: 3, draft, publication: { audience: 'everybody', revision: 2, share: 100, named: [] } },
+        });
+        conflictOnOpen();
+        expect(await editor.reopen()).toEqual({
+            kind: 'changed',
+            failure: { ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict', failureCause: cause },
+        });
+    });
+});
+
+const existing: Prepared = {
+    title: draft.name,
+    sentence: 'Record summary',
+    choices: [{ id: 'outside-editor', name: 'External version', sentence: null },
+        { id: 'a', name: 'Count checkout', sentence: 'Choice summary' }],
+    pageEditor: { pageAddress, where: draft.where, versions: draft.versions.map(version => ({ ...version, entries: [...version.entries] })) },
+    pageAddress: 'https://shop.example/other',
+    pageEvents: [],
+    pages: [],
+    links: { session: { id: 'builder-session' } },
+    testReading: {
+        decision: 'manual',
+        comparison: {
+            versions: [{ version: 'a', share: 5000, needed: 50 }, { version: 'outside-editor', share: 5000, needed: 50 }],
+            goal: { id: 'goal', kind: 'rate', direction: 'higher', unit: 'rate', windowMs: 10, step: { event: 'checkout' } },
+            furtherGoals: [], limits: [],
+        },
+    },
+};
+
+it('preserves the rest of the draft when saving reopened editor changes', async () => {
+    const { actions, storedDraft } = createHomeBoundary(null, existing);
+    const editor = createPageEditorRecordTransport(target, actions);
+    const reopened = await editor.reopen();
+    if (reopened.kind !== 'ok' || !reopened.value) throw new Error('Expected the stored editor draft');
+    const changed = { ...reopened.value.draft, name: 'Renamed', versions: [{ ...draft.versions[0]!, name: 'Renamed choice' }] };
+    expect(await editor.save(reopened.value.revision, changed)).toMatchObject({ kind: 'ok', value: { revision: 2 } });
+    expect(storedDraft()).toEqual({ ...existing, title: changed.name,
+        choices: [existing.choices[0], { ...existing.choices[1], name: 'Renamed choice' }],
+        pageEditor: { pageAddress, where: draft.where, versions: changed.versions },
+    });
+});
+
+it('refuses to write when the existing draft could not be opened', async () => {
+    const { actions, conflictOnOpen, storedDraft } = createHomeBoundary(null, existing);
+    const editor = createPageEditorRecordTransport(target, actions);
+    conflictOnOpen();
+    const refusal = await editor.reopen();
+    expect(refusal).toMatchObject({ kind: 'changed' });
+    expect(await editor.save(1, draft)).toEqual(refusal);
+    expect(storedDraft()).toEqual(existing);
+});
+
+it('saves again once a draft that could not be opened can be read', async () => {
+    const { actions } = createHomeBoundary(null, existing);
+    let away = true;
+    const openDraft: typeof actions.openDraft = async (...input) => away
+        ? { ok: false, error: 'offline', errorCode: 'offline' } : actions.openDraft(...input);
+    const editor = createPageEditorRecordTransport(target, { ...actions, openDraft });
+    expect((await editor.reopen()).kind).not.toBe('ok');
+    away = false;
+    expect(await editor.save(1, draft)).toMatchObject({ kind: 'ok', value: { revision: 2 } });
+});
+
+it('reopens the current named audience and share reported by Home', async () => {
+    const { actions } = createHomeBoundary({ revision: 2, accountId: 'publisher', publishedAtMs: 54321 }, existing, {
+        us: false, share: 35, people: [{ id: 'person', name: 'Taylor' }], groups: [{ id: 'group', name: 'Support' }],
+    });
+    const editor = createPageEditorRecordTransport(target, actions);
+    expect(await editor.reopen()).toMatchObject({
+        kind: 'ok', value: { publication: { revision: 2, audience: null, share: 35, named: ['Taylor', 'Support'] } },
+    });
+});

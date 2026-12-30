@@ -155,6 +155,9 @@ export const UI_FEATURE_REGISTRY = {
     'sharing.session': {
         settingsToggle: undefined,
     },
+    'sharing.sessionMinimumView': {
+        settingsToggle: undefined,
+    },
     'sharing.public': {
         settingsToggle: undefined,
     },
@@ -279,6 +282,9 @@ export const UI_FEATURE_REGISTRY = {
         settingsToggle: undefined,
     },
     'machines.liveStream.serverRouted': {
+        settingsToggle: undefined,
+    },
+    'machines.sessionHelperAccountLoans': {
         settingsToggle: undefined,
     },
     'machines.rpc': {
@@ -534,6 +540,7 @@ export const UI_FEATURE_REGISTRY = {
     'attachments.uploads': {
         settingsToggle: undefined,
     },
+    'attachments.homeSessionPictures': { settingsToggle: undefined },
     'scm.writeOperations': {
         settingsToggle: {
             showInSettings: true,
@@ -778,6 +785,6 @@ export function buildUiFeatureToggleChange(settings: FeatureToggleSettings, feat
 /** Turning experiments on seeds the registry defaults, just as the rendered control does. */
 export function buildUiFeatureExperimentsChange(settings: FeatureToggleSettings, enabled: boolean) {
     return { experiments: enabled, ...(enabled ? {
-        featureToggles: { ...settings.featureToggles, ...buildUiFeatureToggleDefaults({ experimentalOnly: true }) },
+        featureToggles: { ...buildUiFeatureToggleDefaults({ experimentalOnly: true }), ...settings.featureToggles },
     } : {}) };
 }

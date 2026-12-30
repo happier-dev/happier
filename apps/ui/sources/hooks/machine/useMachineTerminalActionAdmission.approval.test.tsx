@@ -10,7 +10,6 @@ import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccount
 import { createServedTerminalActionRelay, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import type { DaemonTerminalEnsureRequest } from '@happier-dev/protocol/daemon/terminal';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 
 // The daemon RPC is the physical-process boundary; policy, Artifact CAS, pane
@@ -297,20 +296,31 @@ describe('pending terminal creation follows its existing member, not its mounted
             expect(harness.artifacts(fixture.serverId).list()).toHaveLength(1);
         } finally { interest.abort(); await second; await remount.unmount(); await fixture.host.unmount(); }
     });
-    it.each(['Project', 'Session'] as const)('shows the terminal that was approved and opened while its %s pane was closed', async pane => {
+    it.each(['Project script', 'Session shell'] as const)('reattaches a %s approved while its pane was closed', async terminal => {
         const fixture = await setup();
-        let { input, request }: { input: Parameters<typeof useMachineTerminalActionAdmission>[0]; request: DaemonTerminalEnsureRequest } = fixture;
-        if (pane === 'Session') {
-            const scopeId = createSessionPaneScopeId('session-b', fixture.serverId);
-            expect(initializeSessionTerminalWorkspaceForScope(scopeId, EMPTY_TERMINAL_WORKSPACE)).toBe(true);
-            await act(async () => { await invokeSessionTerminalAction({ actionId: 'session.terminals.open', input: {
-                scopeId, target: { kind: 'machine_shell', machineId: 'machine', cwd: '/repo' } } }); });
-            const member = readSessionTerminalWorkspaceForScope(scopeId)?.tabs.flatMap(tab => tab.terminals)[0];
-            const opened = member && await resolveSessionTerminalRequest(scopeId, member);
-            if (!opened) throw new Error('Expected the Session terminal');
-            input = { terminalKey: opened.terminalKey, serverId: opened.serverId, machineId: opened.machineId, scopeId, memberId: member.id };
-            request = { ...opened.request, cols: 80, rows: 24 };
-        }
+        const isScript = terminal === 'Project script';
+        const scopeId = isScript ? fixture.scopeId : createSessionPaneScopeId('session-b', fixture.serverId);
+        if (!isScript) expect(initializeSessionTerminalWorkspaceForScope(scopeId, EMPTY_TERMINAL_WORKSPACE)).toBe(true);
+        const launch = { kind: 'package_script', runTargetId: 'test-script' };
+        const intent: Parameters<typeof invokeSessionTerminalAction>[0] = isScript ? {
+            actionId: 'session.terminals.run_script',
+            input: { scopeId, machineId: fixture.workspace.machineId, cwd: fixture.workspace.rootPath, runTargetId: launch.runTargetId },
+        } : {
+            actionId: 'session.terminals.open',
+            input: { scopeId, target: { kind: 'machine_shell', machineId: 'machine', cwd: '/repo' } },
+        };
+        let memberId: string | undefined;
+        await act(async () => {
+            const result = await invokeSessionTerminalAction(intent);
+            if ('terminalId' in result && typeof result.terminalId === 'string') memberId = result.terminalId;
+        });
+        const member = readSessionTerminalWorkspaceForScope(scopeId)?.tabs.flatMap(tab => tab.terminals).find(item => item.id === memberId);
+        if (!member) throw new Error('Expected the terminal member');
+        const opened = await resolveSessionTerminalRequest(scopeId, member);
+        if (!opened) throw new Error('Expected the terminal to retain its request');
+        const input = { terminalKey: opened.terminalKey, serverId: opened.serverId, machineId: opened.machineId,
+            ...(isScript ? { workspace: fixture.workspace } : {}), scopeId, memberId: member.id };
+        const request = { ...opened.request, cols: 80, rows: 24 };
         const first = await renderHook(() => useMachineTerminalActionAdmission(input));
         const interest = new AbortController();
         const waiting = first.getCurrent().admit(request, false, interest.signal, agentCaller(fixture.serverId));
@@ -320,6 +330,11 @@ describe('pending terminal creation follows its existing member, not its mounted
         await waiting;
         await first.unmount();
         expect(await decideApprovalAsInbox(fixture.serverId, artifactId, 'approve')).toMatchObject({ ok: true });
+        if (isScript) {
+            expect(rpc.mock.calls.filter(([call]) => call.method === RPC_METHODS.DAEMON_TERMINAL_ENSURE)).toMatchObject([
+                [{ payload: { workspace: fixture.workspace, launch } }],
+            ]);
+        }
         rpc.mockImplementation(async ({ method }: { method: string }) => method === RPC_METHODS.DAEMON_TERMINAL_LIST
             ? { ok: true, terminals: [{ terminalId: 'requester-pty', terminalKey: request.terminalKey,
                 cwd: request.cwd, ...(request.sessionId ? { sessionId: request.sessionId } : {}), ended: false, exit: null }] }

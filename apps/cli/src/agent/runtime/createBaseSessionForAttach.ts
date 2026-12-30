@@ -12,6 +12,7 @@ export async function createBaseSessionForAttach(opts: Readonly<{
   existingSessionId: string;
   metadata: Metadata;
   state: AgentState;
+  pendingBirth?: true;
   sessionAttachFilePath?: string;
   /** Already-authenticated process-local custody; never persisted or read from Account state. */
   sessionAttachSecret?: SessionAttachSecret;
@@ -76,7 +77,7 @@ export async function createBaseSessionForAttach(opts: Readonly<{
   const runtimeDescriptor = readRuntimeDescriptorV1FromMetadata(opts.metadata);
   // A restricted runner can't read the birth target; its signed start names the Agent the daemon launched.
   const admittedLaunchAgent = !correspondence.success
-    && (attach.snapshot?.sessionCreationOutcome?.disposition === 'created' || restrictedRuntime !== undefined);
+    && (opts.pendingBirth || attach.snapshot?.sessionCreationOutcome?.disposition === 'created' || restrictedRuntime !== undefined);
   // A committed birth can precede the first runtime publication. The Session
   // client needs the Agent from its immutable birth target or its
   // admitted launch before the ordinary startup merge runs.

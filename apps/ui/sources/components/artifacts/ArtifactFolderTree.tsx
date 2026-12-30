@@ -413,6 +413,10 @@ export const ArtifactFolderTree = React.forwardRef(function ArtifactFolderTree(
     hostBounds.invalidate();
     cachedGeometryRef.current = null;
   }, [hostBounds]);
+  const registerRootZone = React.useCallback((node: unknown) => {
+    rootZoneNode.current = node;
+    invalidateBounds();
+  }, [invalidateBounds]);
   const registerRow = React.useCallback((key: string, node: unknown) => {
     if (node) rowNodes.current.set(key, node);
     else rowNodes.current.delete(key);
@@ -772,7 +776,7 @@ export const ArtifactFolderTree = React.forwardRef(function ArtifactFolderTree(
           renderInlineEdit={renderInlineEdit}
           wrapRow={wrapRow}
         />}
-        <RootDropZone nodeRef={rootZoneNode} />
+        <RootDropZone nodeRef={registerRootZone} />
       </View>
     </TreeContext.Provider>
   );
@@ -1000,7 +1004,7 @@ function RowHost(
 
 /** The top-level place, shown only while something of this tree is carried. */
 function RootDropZone(
-  props: Readonly<{ nodeRef: React.MutableRefObject<unknown> }>,
+  props: Readonly<{ nodeRef: (node: unknown) => void }>,
 ) {
   const styles = stylesheet;
   const { theme } = useUnistyles();
@@ -1015,9 +1019,7 @@ function RootDropZone(
   if (!carrying) return null;
   return (
     <View
-      ref={(node) => {
-        props.nodeRef.current = node;
-      }}
+      ref={props.nodeRef}
       style={[styles.rootZone, landing === null ? styles.rootZoneOn : null]}
       testID={`${tree.testID}:rootZone`}
     >

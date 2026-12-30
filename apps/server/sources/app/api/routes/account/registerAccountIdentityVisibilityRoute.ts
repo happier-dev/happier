@@ -5,8 +5,6 @@ import {
 import { z } from "zod/mini";
 import { inTx } from "@/storage/inTx";
 import { type Fastify } from "../../types";
-import { isAccountIdentityEligibleForGenericPresentation } from "@/app/auth/methods/registry";
-import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 
 export function registerAccountIdentityVisibilityRoute(app: Fastify): void {
     app.patch('/v1/account/identity/:provider', {
@@ -24,21 +22,12 @@ export function registerAccountIdentityVisibilityRoute(app: Fastify): void {
             },
         },
     }, async (request, reply) => {
-        const requestHomeEnv = await readRequestHomeEnv(request);
-        const providerId = request.params.provider.toString().trim().toLowerCase();
-        if (!isAccountIdentityEligibleForGenericPresentation(requestHomeEnv, providerId)) {
-            return reply.code(404).send({ error: "unsupported-provider" });
-        }
-        let result: { type: "ok" | "not-connected" };
+        let result;
         try {
-            result = await inTx(async (tx) => {
-                const connected = await setIdentityVisibilityInTx(tx, {
-                    accountId: request.userId, provider: providerId, showOnProfile: request.body.showOnProfile,
-                });
-                if (!connected) return { type: "not-connected" as const };
-
-                return { type: "ok" as const };
-            });
+            result = await inTx(tx => setIdentityVisibilityInTx(tx, {
+                accountId: request.userId, provider: request.params.provider.trim().toLowerCase(),
+                showOnProfile: request.body.showOnProfile,
+            }));
         } catch (error) {
             if (error instanceof IdentityManagementDeniedError) {
                 return reply.code(409).send({ error: 'identity-management-denied', reason: error.reason });
@@ -46,9 +35,7 @@ export function registerAccountIdentityVisibilityRoute(app: Fastify): void {
             throw error;
         }
 
-        if (result.type === "not-connected") {
-            return reply.code(404).send({ error: "not-connected" });
-        }
+        if (result !== "ok") return reply.code(404).send({ error: result });
 
         return reply.send({ success: true });
     });

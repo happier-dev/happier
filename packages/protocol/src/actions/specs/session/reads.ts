@@ -1,13 +1,15 @@
 import { SESSION_INPUT_RESULT_GET_ACTION_ID_V1 } from '../../actionIds.js';
 import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
+import { decodeCurrentProjectSessionListCursorV1 } from '../../../sessions/listing/cursor.js';
 import type { ActionInputOption } from '../../actionInputHints.js';
 import type { ActionSpecSurfaceBindings, PreNormalizedActionSpec } from '../definition.js';
-import { SessionStoredTranscriptRoleSchema, SessionTranscriptGetPublicInputSchema, SessionTranscriptGetExternalShareableInputV1Schema, SessionTranscriptGetInputSchema, SessionTranscriptGetExternalShareableResultV1Schema, SessionTranscriptGetResultSchema } from './transcript.js';
+import { LegacySessionReadIncludeMetaSchema, SessionStoredTranscriptRoleSchema, SessionTranscriptGetPublicInputSchema, SessionTranscriptGetExternalShareableInputV1Schema, SessionTranscriptGetInputSchema, SessionTranscriptGetVoiceInputSchema, SessionTranscriptGetExternalShareableResultV1Schema, SessionTranscriptGetResultSchema } from './transcript.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
+import { ActionSessionAddressV1Schema } from '../../sessionAddressV1.js';
 import { SessionTargetV1Schema } from '../../sessionTargetV1.js';
 import { actionInputRefinementMessage } from '../../executor/actionInputValidation.js';
 import { z } from '../../../zodRuntimePolicy.js';
-import { SessionListQueryV1Schema } from '../../../sessions/listing/query.js';
+import { SessionListCursorV1Schema, SessionListQueryV1Schema } from '../../../sessions/listing/query.js';
 import { QualifiedProjectKeyV1Schema } from '../../../workspaces/workspaceRefV1.js';
 import { SESSION_LIST_AWARENESS_VIEW_V1, SESSION_LIST_SUMMARY_VIEW_V1, SessionActivityActionResultV1Schema, SessionActivityViewV1Schema, SessionListActionResultV1Schema, SessionListViewV1Schema, type SessionListViewV1 } from '../../../sessions/awareness/action.js';
 import { type ConversationTurnOriginV1 } from '../../../messages/structured/conversationTurnOriginV1.js';
@@ -37,7 +39,7 @@ export const SessionHistoryGetInputSchema = lazyZodSchema(() => z.looseObject({
   sessionId: z.string().check(z.minLength(1)),
   limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(250))),
   format: z.optional(z.enum(['compact', 'raw'])),
-  includeMeta: z.optional(z.boolean()),
+  includeMeta: LegacySessionReadIncludeMetaSchema,
   includeStructuredPayload: z.optional(z.boolean()),
 }));
 
@@ -51,7 +53,7 @@ export const SessionEventsGetInputSchema = lazyZodSchema(() => z.looseObject({
   roles: z.optional(z.array(SessionStoredTranscriptRoleSchema)),
   kinds: z.optional(z.array(z.string().check(z.minLength(1)))),
   format: z.optional(z.enum(['compact', 'raw'])),
-  includeMeta: z.optional(z.boolean()),
+  includeMeta: LegacySessionReadIncludeMetaSchema,
   includeStructuredPayload: z.optional(z.boolean()),
   includeRaw: z.optional(z.boolean()),
   maxTextChars: z.optional(z.number().check(z.int(), z.minimum(0), z.maximum(4000))),
@@ -127,7 +129,9 @@ export const SessionWaitIdleResultSchema = lazyZodSchema(() => z.union([
       'session_lookup_timeout',
       'unsupported',
       'encryption_material_unavailable',
+      'delivery_blocked',
       'timeout',
+      'cancelled',
     ]),
     candidates: z.optional(z.readonly(z.array(z.string().check(z.minLength(1))))),
   }),
@@ -159,9 +163,17 @@ export const SessionSkillCatalogListOutputSchema = lazyZodSchema(() => z.looseOb
  * admitted input through this owner instead of casting an untyped record into the listing
  * dependency's `SessionListQueryV1` parameter.
  */
+export const SessionListActionQueryV1Schema = lazyZodSchema(() => {
+  const cursor = z.optional(z.union([
+    SessionListCursorV1Schema,
+    z.string().check(z.refine((value) => decodeCurrentProjectSessionListCursorV1(value) !== null)),
+  ]));
+  return z.safeExtend(SessionListQueryV1Schema, { cursor, attentionCursor: cursor });
+});
+
 export const SessionListActionInputV1Schema = lazyZodSchema(() => z.strictObject({
-  project: z.optional(QualifiedProjectKeyV1Schema),
-  query: z.optional(z.lazy(() => SessionListQueryV1Schema)),
+  project: z.optional(z.union([QualifiedProjectKeyV1Schema, z.literal('current')])),
+  query: z.optional(SessionListActionQueryV1Schema),
   underSessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   view: z.optional(SessionListViewV1Schema),
   limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(200))),
@@ -198,8 +210,12 @@ export const SessionListActionInputV1Schema = lazyZodSchema(() => z.strictObject
 export const SessionActivityInputSchema = lazyZodSchema(() => z.strictObject({
   sessionId: z.string().check(z.minLength(1)),
   view: z.optional(SessionActivityViewV1Schema),
+  peerWakeVersion: z.optional(z.literal(1)),
   windowSeconds: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(86_400))),
 }).check(z.superRefine((value, ctx) => {
+  if (value.peerWakeVersion === 1 && value.view !== SESSION_LIST_AWARENESS_VIEW_V1 && value.view !== 'recap') {
+    ctx.addIssue({ code: 'custom', path: ['peerWakeVersion'], message: 'Requires the awareness or recap view' });
+  }
   if ((value.view === SESSION_LIST_AWARENESS_VIEW_V1 || value.view === 'recap') && value.windowSeconds !== undefined) {
     // `windowSeconds` only narrows the released retained-window message counts, and awareness has
     // no counts. Accepting both would silently ignore the window the caller asked for.
@@ -313,7 +329,6 @@ function createSessionReadActionSpecs() {
             { value: 'raw', label: 'Raw' },
           ],
         },
-        { path: 'includeMeta', title: 'Include meta', widget: 'boolean' },
         { path: 'includeStructuredPayload', title: 'Include structured payload', widget: 'boolean' },
       ],
     },
@@ -325,19 +340,19 @@ function createSessionReadActionSpecs() {
     originalExecution: { machineAdmission: 'requester_own_work' }, approval: { result: 'required' },
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     title: 'Get Session input result',
-    description: 'Read one original input’s host-proven native start and current result without waiting, or select projection: reply for its live Ask reply custody (including queued originals).',
+    description: 'Read one original input’s host-proven native start and current result as a snapshot or wait on it with timeoutSeconds. Select projection: reply for live Ask reply custody (including queued originals).',
     safety: 'safe', placements: [], bindings: { mcpToolName: 'session_input_result_get' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     inputHints: { description: 'Check the outcome of an earlier Session input.', fields: [
       { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text', required: true },
       { path: 'localId', title: 'Input local id', prompt: 'Which original input?', widget: 'text', required: true },
-      { path: 'projection', title: 'Projection', widget: 'select', options: [{ value: 'reply', label: 'Ask reply progress' }] },
+      { path: 'projection', title: 'What to read', widget: 'select', options: [{ value: 'reply', label: 'Ask reply progress' }] },
     ] },
     inputSchema: SessionInputResultGetInputV1Schema, outputSchema: SessionInputResultGetResultV1Schema,
     outputFailures: [{ discriminant: 'ok', value: false, codeField: 'code' }],
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.transcript.get', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
+    id: 'session.transcript.get', toolExposure: { mcp: 'direct' }, returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
     originalExecution: { accountEncryptionCurrentness: true },
     title: 'Get Session transcript',
     sideEffectClass: 'read',
@@ -348,7 +363,7 @@ function createSessionReadActionSpecs() {
     bindings: { voiceClientToolName: 'getSessionTranscript', mcpToolName: 'session_transcript_get' },
     examples: {
       mcp: { argsExample: '{"sessionId":"{{sessionId}}","limit":20,"cursor":null,"direction":"before","roles":["user","assistant"],"maxCharsPerMessage":null}' },
-      voice: { argsExample: '{"sessionId":"{{sessionId}}","limit":20,"cursor":null,"direction":"before","roles":["user","assistant"],"maxCharsPerMessage":null}' },
+      voice: { argsExample: '{"limit":10}' },
     },
     surfaces: {
       ui: true,
@@ -387,6 +402,13 @@ function createSessionReadActionSpecs() {
     outputSchema: SessionTranscriptGetResultSchema,
     inputSchema: SessionTranscriptGetInputSchema,
     surfaceBindings: {
+      voice: {
+        inputSchema: SessionTranscriptGetVoiceInputSchema,
+        bindInput: (value, { defaultSessionId }) => {
+          const input = value as z.infer<typeof SessionTranscriptGetVoiceInputSchema>;
+          return input.sessionId === undefined && defaultSessionId ? { ...input, sessionId: defaultSessionId } : input;
+        },
+      },
       api: {
         inputSchema: SessionTranscriptGetPublicInputSchema,
         outputSchema: SessionTranscriptGetResultSchema,
@@ -428,7 +450,7 @@ function createSessionReadActionSpecs() {
     inputSchema: SessionEventsGetInputSchema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.wait.idle', executionPlacement: 'session', approval: {result: 'required'},
+    id: 'session.wait.idle', toolExposure: { mcp: 'direct' }, executionPlacement: 'session', approval: {result: 'required'},
     originalExecution: { daemonIngressSurfaces: [] },
     // Idle also depends on controlledByUser in encrypted AgentState, absent from the Home projection.
     requesterAccountContentDemandForInput: () => 'own-account',
@@ -475,6 +497,8 @@ export const SESSION_READ_ACTION_SPECS: ReturnType<typeof createSessionReadActio
 
 
 function createSessionDiscoveryActionSpecs() {
+  const voiceSessionList = 'When asked about another Home, first call listSessions with {} to discover homes. The Home whose serverId equals boundHomeId is this call’s Home. For the other Home, copy its exact serverId from homes and call listSessions again with that serverId. If the requested Home is offline or unreachable, name it and stop. All Session rows belong to the result’s serverId. Keep that serverId with nextCursor.';
+  const voiceSessionActivity = 'Read what a Session is doing. For another Home, copy the matching row’s sessionId and its listSessions page’s serverId. For this call’s Home, serverId may be omitted.';
   return Object.freeze([
   {
     id: 'session.list', returnsContent: 'none', toolExposure: { mcp: 'direct' }, executionPlacement: 'account', approval: {result: 'required'},
@@ -493,11 +517,10 @@ function createSessionDiscoveryActionSpecs() {
         inputSchema: lazyZodSchema(() => z.strictObject({
           limit: SessionListActionInputV1Schema.shape.limit,
           cursor: SessionListActionInputV1Schema.shape.cursor,
+          serverId: z.optional(ActionSessionAddressV1Schema.shape.serverId),
         })),
-        inputHints: {
-          description: 'Call with {} to see recent sessions in the bound Home. Use the returned sessionId for that Home. Optional limit and cursor page the same list.',
-          fields: [],
-        },
+        toolDescription: voiceSessionList,
+        inputHints: { description: voiceSessionList, fields: [] },
       },
     },
     surfaces: {
@@ -541,6 +564,15 @@ function createSessionDiscoveryActionSpecs() {
     safety: 'safe',
     placements: ['voice_panel'],
     bindings: { voiceClientToolName: 'getSessionActivity', mcpToolName: 'session_activity_get' },
+    surfaceBindings: {
+      voice: {
+        inputSchema: lazyZodSchema(() => z.safeExtend(SessionActivityInputSchema, {
+          serverId: z.optional(ActionSessionAddressV1Schema.shape.serverId),
+        })),
+        toolDescription: voiceSessionActivity,
+        inputHints: { description: voiceSessionActivity, fields: [] },
+      },
+    },
     examples: {
       voice: { argsExample: '{"sessionId":"{{sessionId}}"}' },
     },

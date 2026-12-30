@@ -2,7 +2,7 @@ import type { ActionExecutorContext, ActionExecutorDeps, MemoryInheritedContextV
 import { readProjectContextAttachmentTargetV1 } from '@happier-dev/protocol/projects/projectContextV1';
 import type { ActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
-import { resolveSessionProjectPromptStack } from '@/agent/prompting/coding/sessionProjectPromptStack';
+import { readSessionProjectPromptContext } from '@/agent/prompting/coding/sessionProjectPromptStack';
 import { createCliPromptLibraryStore } from '@/settings/prompts/promptLibraryStore';
 import { refreshActivePromptLibraryCatalogAfterChange } from '@/settings/prompts/hydratePromptLibraryCatalog';
 import { getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -18,7 +18,7 @@ export async function readCliMemoryInheritedContext(input: Readonly<{
   const { credentials, serverId, snapshot, context } = input;
   const machineId = snapshot.machineId
     ?? (typeof snapshot.metadata.machineId === 'string' ? snapshot.metadata.machineId.trim() : '');
-  const { entries: projectEntries } = await resolveSessionProjectPromptStack({ credentials, serverId,
+  const { entries: projectEntries } = await readSessionProjectPromptContext({ credentials, serverId,
     metadata: snapshot.metadata, machineId, signal: context.signal });
   const readAccountContext = createCliMemoryAccountContextReader({ credentials, context });
   return { projectEntries, readAccountContext: async () => {
@@ -51,7 +51,7 @@ function createCliMemoryAccountContextReader(input: Readonly<{
     });
     const record = read.record;
     return { entries: record.value.entries, safety: 'safe',
-      attachMemory: async ref => {
+      attachMemory: async (ref) => {
         store.assertCurrent();
         if (record.value.entries.some(entry => entry.id === 'account.memory')) return false;
         const result = await store.writeRecord({ record: { ...record, value: { ...record.value, entries: [...record.value.entries,

@@ -238,13 +238,18 @@ export function resolveHappierScriptRuntimeCommand(params: Readonly<{
   ) {
     return currentExecPath;
   }
-  return resolveJavaScriptRuntimeCommand(params);
+  const command = resolveJavaScriptRuntimeCommand(params);
+  // Windows cannot spawn a .cmd file directly, so these scripts run on the wrapper's own Node.
+  return process.platform === 'win32' && command && isManagedJavaScriptRuntimeWrapperPath(command)
+    ? resolveManagedJavaScriptRuntimeBinaryFromWrapper(command) ?? command
+    : command;
 }
 
 export function resolveDirectJavaScriptRuntimeCommand(params: Readonly<{
   isBunRuntime: boolean;
   processEnv?: NodeJS.ProcessEnv;
   currentExecPath?: string | null;
+  cwd?: string;
 }>): string | null {
   const runtimeCommand = resolveJavaScriptRuntimeCommand(params);
   if (!runtimeCommand) return null;

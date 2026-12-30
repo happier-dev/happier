@@ -91,6 +91,7 @@ export async function resolveExternalSessionTranscriptRefreshCurrentness(params:
     const loaded = await loadLinkedExternalSession({
         credentials,
         sessionId: params.sessionId,
+        follow: true,
     }).catch(() => null);
     if (!loaded?.ok) return null;
     const observation = await resolveExternalSessionObservationLinkInput({

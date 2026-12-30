@@ -239,6 +239,26 @@ describe('plugins command daemon mutations', () => {
     expect(resolvePluginInvocationLogTarget).not.toHaveBeenCalled();
   });
 
+  it('keeps literal machine and filter options out of a plugin log request', async () => {
+    const resolvePluginInvocationLogTarget = vi.fn(async () => ({
+      kind: 'unavailable' as const,
+      code: 'machine_not_current',
+      message: 'The selected machine is no longer active.',
+    }));
+    const output = captureStdoutJsonOutput();
+    try {
+      await handlePluginsCommand([
+        'logs', 'acme.example', '--machine', 'machine-current', '--json', '--',
+        '--machine=machine-literal', '--limit=1',
+      ], { resolvePluginInvocationLogTarget });
+
+      expect(resolvePluginInvocationLogTarget).toHaveBeenCalledWith({ requestedMachineId: 'machine-current' });
+      expect(output.json()).toMatchObject({ ok: false, error: { code: 'machine_not_current' } });
+    } finally {
+      output.restore();
+    }
+  });
+
   it('routes exact structured logs through the selected machine and stops following when cancelled', async () => {
     const controller = new AbortController();
     const target = {

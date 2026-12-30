@@ -21,7 +21,7 @@ import {
   isGithubWriteResponseAmbiguous,
 } from '../errors.js';
 import { readGithubIssue, readGithubEntryMetadata, type GithubIssueFactsV1, type GithubIssueReadV1 } from '../get.js';
-import { buildGithubApiUrl, type GithubRepositoryRouteV1 } from '../locator.js';
+import { buildGithubApiUrl, parseGithubRoutingToken, type GithubRepositoryRouteV1 } from '../locator.js';
 import { buildGithubEntryLocalRef, readGithubRepositoryIdFromCollisionScope } from '../identity.js';
 import { decodeGithubIssueBody } from '../mapping/entry.js';
 import { toTriageFailure, toTriageObservation } from '../mapping/protocol.js';
@@ -103,15 +103,19 @@ export type GithubIssueDeltaOutcomeV1 = Applied | Uncertain | Failed;
  * One settled provider read, reduced to what a write decision needs: the projected
  * observation the caller hands back, and the typed facts the precondition compares.
  */
+type PresentIssue = Readonly<{ ok: true; facts: GithubIssueFactsV1; observation: ProjectedObservation; route: GithubRepositoryRouteV1 }>;
 type Current =
-  | Readonly<{ ok: true; facts: GithubIssueFactsV1; observation: ProjectedObservation }>
+  | PresentIssue
   | Readonly<{ ok: false; failure: TriageSourceFailureV1 }>;
 
 function reduce(read: GithubIssueReadV1): Current {
   if (read.observation.kind === 'present' && read.facts !== null) {
+    const route = parseGithubRoutingToken(read.observation.locator.routingToken);
+    if (route === null) return { ok: false, failure: ENTRY_NOT_OBSERVED_FAILURE };
     return Object.freeze({
       ok: true as const,
       facts: read.facts,
+      route,
       observation: toTriageObservation(read.observation),
     });
   }
@@ -267,13 +271,14 @@ export async function editGithubIssue(
     ...(input.fields.title === undefined || input.fields.title === current.facts.title ? {} : { title: input.fields.title }),
     ...(input.fields.body === undefined || input.fields.body === current.facts.body ? {} : { body: input.fields.body }),
   };
+  let confirmed = current;
   let changed = false;
   if (Object.keys(content).length > 0) {
     const settlement = await settleAtMostOnceProviderWrite({
-      dispatch: () => send(dependencies, { url: issueUrl(input.route, input.localRef.entryId), method: 'PATCH', body: content }),
+      dispatch: () => send(dependencies, { url: issueUrl(current.route, input.localRef.entryId), method: 'PATCH', body: content }),
       mayHaveChanged: (result) => !result.ok || isGithubWriteResponseAmbiguous(result.response),
       confirm: async (dispatched) => {
-        const observed = await confirm(input.localRef, input.route, repositories, dependencies);
+        const observed = await confirm(input.localRef, current.route, repositories, dependencies);
         const failure = dispatched.ok
           ? toTriageFailure(classifyGithubResponseFailure(dispatched.response, dependencies.now()))
           : dispatched.failure;
@@ -281,30 +286,29 @@ export async function editGithubIssue(
           failure };
       },
     });
-    // An ambiguous content edit stops the compound write; reread evidence never
-    // authorizes continuing the remaining fields or replaying the PATCH.
     if (settlement.kind !== 'settled') return { ...settlement, kind: 'uncertain' };
     const written = settlement.result;
     if (!written.ok) return { kind: 'failed', failure: written.failure };
     if (!isGithubSuccessStatus(written.response.status)) return { kind: 'failed', failure: toTriageFailure(classifyGithubResponseFailure(written.response, dependencies.now())) };
+    const observed = await confirm(input.localRef, current.route, repositories, dependencies);
+    if (!observed.ok) return { kind: 'uncertain', failure: observed.failure };
+    confirmed = observed;
     changed = true;
   }
-  const deltas: (() => Promise<GithubIssueDeltaOutcomeV1>)[] = [];
-  const scopedDependencies = { ...dependencies, repositories };
-  if (addedAssignees.length) deltas.push(() => addGithubIssueAssignees({ ...input, usernames: addedAssignees }, scopedDependencies));
-  if (removedAssignees.length) deltas.push(() => removeGithubIssueAssignees({ ...input, usernames: removedAssignees }, scopedDependencies));
-  if (addedLabels.length) deltas.push(() => addGithubIssueLabels({ ...input, labels: addedLabels }, scopedDependencies));
-  for (const label of removedLabels) deltas.push(() => removeGithubIssueLabel({ ...input, label }, scopedDependencies));
+  const deltas: IssueMembershipDelta[] = [];
+  if (addedAssignees.length) deltas.push({ kind: 'assignees', names: addedAssignees, present: true });
+  if (removedAssignees.length) deltas.push({ kind: 'assignees', names: removedAssignees, present: false });
+  if (addedLabels.length) deltas.push({ kind: 'labels', names: addedLabels, present: true });
+  for (const label of removedLabels) deltas.push({ kind: 'labels', name: label, present: false });
   for (const delta of deltas) {
-    const outcome = await delta();
-    if (outcome.kind === 'applied') { changed ||= outcome.effect === 'changed'; continue; }
-    if (outcome.kind === 'failed' && !changed) return outcome;
-    const failure = outcome.failure;
-    const observed = await confirm(input.localRef, input.route, repositories, dependencies);
-    return { kind: 'uncertain', ...(observed.ok ? { observation: observed.observation } : {}), ...(failure === undefined ? {} : { failure }) };
+    const outcome = await applyGithubIssueMembershipDelta(input.localRef, confirmed, delta, repositories, dependencies);
+    if (outcome.kind === 'uncertain') return outcome;
+    if (outcome.kind === 'failed') {
+      return changed ? { kind: 'uncertain', observation: confirmed.observation, failure: outcome.failure } : outcome;
+    }
+    confirmed = outcome.current;
+    changed ||= outcome.effect === 'changed';
   }
-  const confirmed = await confirm(input.localRef, input.route, repositories, dependencies);
-  if (!confirmed.ok) return { kind: 'uncertain', failure: confirmed.failure };
   const matches = (input.fields.title === undefined || input.fields.title === confirmed.facts.title)
     && (input.fields.body === undefined || input.fields.body === confirmed.facts.body)
     && everyNameIsPresent(confirmed.facts.assignees, input.fields.assigneeIds ?? [], true)
@@ -385,7 +389,7 @@ export async function publishGithubIssueComment(
     const comments = responseComment !== undefined
       ? Object.freeze({ comments: [responseComment], failure: null, incomplete: false })
       : await readGithubIssueCommentPublicationRecords({
-        route: input.route,
+        route: current.route,
         number: input.localRef.entryId,
         repositoryId: readGithubRepositoryIdFromCollisionScope(input.localRef.collisionScope),
       }, dependencies);
@@ -421,7 +425,7 @@ export async function publishGithubIssueComment(
         claim,
         publication,
       ),
-      confirm(input.localRef, input.route, repositories, dependencies),
+      confirm(input.localRef, current.route, repositories, dependencies),
     ]);
     return Object.freeze({
       kind: 'settled' as const,
@@ -457,7 +461,7 @@ export async function publishGithubIssueComment(
     // A definite provider rejection is the reported failure even when the internal
     // settlement also fails: nothing was published, so the rejection is the outcome.
     await recordGithubPublicationSettlement(input.settlePublicationDispatch, claim, publication);
-    const confirmed = await confirm(input.localRef, input.route, repositories, dependencies);
+    const confirmed = await confirm(input.localRef, current.route, repositories, dependencies);
     return Object.freeze({
       kind: 'settled' as const,
       publication,
@@ -467,7 +471,7 @@ export async function publishGithubIssueComment(
   };
   if (claim.disposition === 'reconcile') return await reconcile();
   const written = await send(dependencies, {
-    url: issueUrl(input.route, input.localRef.entryId, 'comments'),
+    url: issueUrl(current.route, input.localRef.entryId, 'comments'),
     method: 'POST',
     body: { body: `${entry.body}\n\n${marker}` },
   });
@@ -530,26 +534,15 @@ async function transitionGithubIssueState(
   }
 
   const written = await send(dependencies, {
-    url: issueUrl(input.route, input.localRef.entryId),
+    url: issueUrl(current.route, input.localRef.entryId),
     method: 'PATCH',
     body: {
       state: transition.target,
       ...(transition.stateReason === undefined ? {} : { state_reason: transition.stateReason }),
     },
   });
-  if (!written.ok) {
-    return settle(
-      await confirm(input.localRef, input.route, repositories, dependencies),
-      isTarget,
-    );
-  }
-  if (isGithubWriteResponseAmbiguous(written.response)) {
-    return settle(
-      await confirm(input.localRef, input.route, repositories, dependencies),
-      isTarget,
-    );
-  }
-  if (!isGithubSuccessStatus(written.response.status)) {
+  if (written.ok && !isGithubWriteResponseAmbiguous(written.response)
+    && !isGithubSuccessStatus(written.response.status)) {
     return Object.freeze({
       kind: 'failed' as const,
       failure: toTriageFailure(
@@ -560,7 +553,7 @@ async function transitionGithubIssueState(
 
   // The PATCH response body is not the claim: the confirming read is.
   return settle(
-    await confirm(input.localRef, input.route, repositories, dependencies),
+    await confirm(input.localRef, current.route, repositories, dependencies),
     isTarget,
   );
 }
@@ -610,145 +603,91 @@ function everyNameIsPresent(
   return named.every((name) => present.has(name.toLowerCase()) === expected);
 }
 
-/**
- * The one implementation all four issue deltas run.
- *
- * The direction decides three things and nothing else: which native endpoint and
- * verb GitHub publishes for it, and what "already satisfied" and "confirmed" mean
- * about the NAMED members. Everything hard — the identity read, the preflight, the
- * confirming read, and the refusal to claim an unobserved effect — has one owner.
- */
-async function applyGithubIssueMembershipDelta(
-  input: Readonly<{
-    localRef: GithubTriageEntryLocalRefV1;
-    route: GithubRepositoryRouteV1;
-    /** Exactly the members the caller named. Never a desired full set. */
-    named: readonly string[];
-  }>,
-  delta: Readonly<{
-    /** Reads the member list this delta is about off the confirming read's facts. */
-    observe: (facts: GithubIssueFactsV1) => readonly string[];
-    /** GitHub's own endpoint for this exact delta, relative to the issue. */
-    request: (localRef: GithubTriageEntryLocalRefV1, route: GithubRepositoryRouteV1) => Readonly<{
-      url: string;
-      method: GithubApiMethodV1;
-      body?: Readonly<Record<string, unknown>>;
-    }>;
-    /** `true` once every named member is present; `false` once none of them is. */
-    presentAfterwards: boolean;
-  }>,
-  dependencies: GithubMutationDependenciesV1,
-): Promise<GithubIssueDeltaOutcomeV1> {
-  const repositories = openResolver(dependencies);
-  const current = reduce(
-    await readGithubEntryMetadata(input.localRef, input.route, repositories, dependencies),
-  );
-  if (!current.ok) return Object.freeze({ kind: 'failed' as const, failure: current.failure });
-
-  if (everyNameIsPresent(
-    delta.observe(current.facts),
-    input.named,
-    delta.presentAfterwards,
-  )) {
-    return alreadySatisfied(current);
-  }
-
-  const written = await send(dependencies, delta.request(input.localRef, input.route));
-  if (!written.ok) {
-    return settle(
-      await confirm(input.localRef, input.route, repositories, dependencies),
-      (facts) => everyNameIsPresent(delta.observe(facts), input.named, delta.presentAfterwards),
-    );
-  }
-  if (isGithubWriteResponseAmbiguous(written.response)) {
-    return settle(
-      await confirm(input.localRef, input.route, repositories, dependencies),
-      (facts) => everyNameIsPresent(delta.observe(facts), input.named, delta.presentAfterwards),
-    );
-  }
-  if (!isGithubSuccessStatus(written.response.status)) {
-    return Object.freeze({
-      kind: 'failed' as const,
-      failure: toTriageFailure(
-        classifyGithubResponseFailure(written.response, dependencies.now()),
-      ),
-    });
-  }
-
-  return settle(
-    await confirm(input.localRef, input.route, repositories, dependencies),
-    (facts) => everyNameIsPresent(delta.observe(facts), input.named, delta.presentAfterwards),
-  );
-}
-
 type IssueMembershipInputV1 = Readonly<{
   localRef: GithubTriageEntryLocalRefV1;
   route: GithubRepositoryRouteV1;
 }>;
 
-const readAssignees = (facts: GithubIssueFactsV1): readonly string[] => facts.assignees;
-const readLabels = (facts: GithubIssueFactsV1): readonly string[] => facts.labels;
+type IssueMembershipDelta =
+  | Readonly<{ kind: 'assignees'; names: readonly string[]; present: boolean }>
+  | Readonly<{ kind: 'labels'; names: readonly string[]; present: true }>
+  | Readonly<{ kind: 'labels'; name: string; present: false }>;
+
+/** Dispatch an exact delta and carry its confirmation to the next effect. */
+async function applyGithubIssueMembershipDelta(
+  localRef: GithubTriageEntryLocalRefV1,
+  current: PresentIssue,
+  delta: IssueMembershipDelta,
+  repositories: GithubRepositoryReaderV1,
+  dependencies: GithubMutationDependenciesV1,
+): Promise<
+  | Readonly<{ kind: 'applied'; current: PresentIssue; effect: Applied['effect'] }>
+  | Uncertain | Failed
+> {
+  const names = 'names' in delta ? delta.names : [delta.name];
+  const satisfied = (facts: GithubIssueFactsV1) => everyNameIsPresent(facts[delta.kind], names, delta.present);
+  if (satisfied(current.facts)) return { kind: 'applied', current, effect: 'alreadySatisfied' };
+
+  const written = await send(dependencies, {
+    url: 'name' in delta
+      ? issueUrl(current.route, localRef.entryId, 'labels', delta.name)
+      : issueUrl(current.route, localRef.entryId, delta.kind),
+    method: delta.present ? 'POST' : 'DELETE',
+    ...('names' in delta ? { body: { [delta.kind]: [...names] } } : {}),
+  });
+  if (written.ok && !isGithubWriteResponseAmbiguous(written.response)
+    && !isGithubSuccessStatus(written.response.status)) {
+    return { kind: 'failed', failure: toTriageFailure(
+      classifyGithubResponseFailure(written.response, dependencies.now()),
+    ) };
+  }
+
+  const observed = await confirm(localRef, current.route, repositories, dependencies);
+  if (observed.ok && satisfied(observed.facts)) {
+    return { kind: 'applied', current: observed, effect: 'changed' };
+  }
+  return observed.ok ? { kind: 'uncertain', observation: observed.observation }
+    : { kind: 'uncertain', failure: observed.failure };
+}
+
+async function writeGithubIssueMembershipDelta(
+  input: IssueMembershipInputV1,
+  delta: IssueMembershipDelta,
+  dependencies: GithubMutationDependenciesV1,
+): Promise<GithubIssueDeltaOutcomeV1> {
+  const repositories = openResolver(dependencies);
+  const current = await confirm(input.localRef, input.route, repositories, dependencies);
+  if (!current.ok) return { kind: 'failed', failure: current.failure };
+  const outcome = await applyGithubIssueMembershipDelta(input.localRef, current, delta, repositories, dependencies);
+  return outcome.kind === 'applied'
+    ? { kind: 'applied', effect: outcome.effect, observation: outcome.current.observation }
+    : outcome;
+}
 
 export async function addGithubIssueAssignees(
   input: IssueMembershipInputV1 & Readonly<{ usernames: readonly string[] }>,
   dependencies: GithubMutationDependenciesV1,
 ): Promise<GithubIssueDeltaOutcomeV1> {
-  return applyGithubIssueMembershipDelta({ ...input, named: input.usernames }, {
-    observe: readAssignees,
-    presentAfterwards: true,
-    request: (localRef, route) => ({
-      url: issueUrl(route, localRef.entryId, 'assignees'),
-      method: 'POST',
-      body: { assignees: [...input.usernames] },
-    }),
-  }, dependencies);
+  return writeGithubIssueMembershipDelta(input, { kind: 'assignees', names: input.usernames, present: true }, dependencies);
 }
 
 export async function removeGithubIssueAssignees(
   input: IssueMembershipInputV1 & Readonly<{ usernames: readonly string[] }>,
   dependencies: GithubMutationDependenciesV1,
 ): Promise<GithubIssueDeltaOutcomeV1> {
-  return applyGithubIssueMembershipDelta({ ...input, named: input.usernames }, {
-    observe: readAssignees,
-    presentAfterwards: false,
-    request: (localRef, route) => ({
-      url: issueUrl(route, localRef.entryId, 'assignees'),
-      method: 'DELETE',
-      body: { assignees: [...input.usernames] },
-    }),
-  }, dependencies);
+  return writeGithubIssueMembershipDelta(input, { kind: 'assignees', names: input.usernames, present: false }, dependencies);
 }
 
 export async function addGithubIssueLabels(
   input: IssueMembershipInputV1 & Readonly<{ labels: readonly string[] }>,
   dependencies: GithubMutationDependenciesV1,
 ): Promise<GithubIssueDeltaOutcomeV1> {
-  return applyGithubIssueMembershipDelta({ ...input, named: input.labels }, {
-    observe: readLabels,
-    presentAfterwards: true,
-    request: (localRef, route) => ({
-      url: issueUrl(route, localRef.entryId, 'labels'),
-      method: 'POST',
-      body: { labels: [...input.labels] },
-    }),
-  }, dependencies);
+  return writeGithubIssueMembershipDelta(input, { kind: 'labels', names: input.labels, present: true }, dependencies);
 }
 
-/**
- * Removes exactly ONE label, because that is the only single-label delete GitHub
- * publishes. The name travels as one encoded path segment, so a label carrying a
- * slash or a space addresses itself rather than a route the source invented.
- */
 export async function removeGithubIssueLabel(
   input: IssueMembershipInputV1 & Readonly<{ label: string }>,
   dependencies: GithubMutationDependenciesV1,
 ): Promise<GithubIssueDeltaOutcomeV1> {
-  return applyGithubIssueMembershipDelta({ ...input, named: [input.label] }, {
-    observe: readLabels,
-    presentAfterwards: false,
-    request: (localRef, route) => ({
-      url: issueUrl(route, localRef.entryId, 'labels', input.label),
-      method: 'DELETE',
-    }),
-  }, dependencies);
+  return writeGithubIssueMembershipDelta(input, { kind: 'labels', name: input.label, present: false }, dependencies);
 }

@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ScmWorktreeIncludeSummarySchema } from '../../scm/worktrees.js';
-import { ActionFailureCauseV1Schema, type ActionExecuteResult, type ActionFailureCauseV1 } from '../../actions/actionExecutionResult.js';
+import { ActionFailureCauseV1Schema, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult, type ActionFailureCauseV1 } from '../../actions/actionExecutionResult.js';
+import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '../../rpc/errorIdentity.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { OperationUpdateRequiredV1Schema } from '../../compat/operationUpdateRequiredV1.js';
 import { ProviderErrorV1Schema } from '../../providers/errors.js';
@@ -19,12 +20,17 @@ import { asProtocolZod } from "../../plugins/actions/internalProtocolZodAdapter.
 import { SessionFollowSourceKeyPreparationResultV1Schema } from '../follow/sessionFollowSourceKeyPreparationV1.js';
 import { SessionAttestedContextV1Schema } from './sessionAttestedContextV1.js';
 import { SessionSpawnLaunchErrorV1Schema } from './sessionSpawnLaunchErrorV1.js';
-import { SPAWN_SESSION_ERROR_CODES } from './spawnSessionErrorCode.js';
+import { isSpawnSessionWebhookTimeout, SPAWN_SESSION_ERROR_CODES } from './spawnSessionErrorCode.js';
 import { ActionOperationAddressV1Schema } from '../../actions/operations/addressV1.js';
 import {
   SessionCreationOpaqueIdV1Schema,
   SessionExecutionTargetV1Schema,
 } from './sessionExecutionTargetV1.js';
+
+/** A Session launch can still succeed after a readiness or acknowledgement timeout. */
+export function isSessionStartOutcomeUnknownV1(code: unknown): boolean {
+  return isSpawnSessionWebhookTimeout(code) || code === MACHINE_RPC_TIMEOUT_ERROR_CODE || isActionOutcomeUnknownErrorCodeV1(code);
+}
 
 /**
  * Creation-time Account organization intent. Existing Session organization

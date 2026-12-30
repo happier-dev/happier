@@ -1,5 +1,11 @@
+import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import type { SessionFollowGuestSourceKeyRequestV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
+import { SessionFollowSourcesErrorResponseSchema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
+import axios from '@/api/client/credentialAxios';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
+import { SESSION_FOLLOW_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { SessionFollowSourceKeyPreparationResultV1, SessionFollowSourceKeyPreparationWaitingCauseV1 } from '@happier-dev/protocol';
 
 import { resolveExternalActionServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
@@ -7,7 +13,7 @@ import type { ExternalActionMachineRequestSigningKey } from '@/api/externalActio
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { StoredCredentials } from '@/persistence';
-import { openSessionDataEncryptionKey } from '@/api/client/openSessionDataEncryptionKey';
+import { isSessionDataKeyNamedByOwner, openSessionDataEncryptionKey, sessionDataKeyAgreesWithServedOwnerMetadata } from '@/api/client/openSessionDataEncryptionKey';
 import { resolveSessionOwningMachineId } from '@/session/services/resolveSessionOwningMachine';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { isAuthenticationStatus, readHttpStatus } from '@/api/client/httpStatusError';
@@ -46,7 +52,7 @@ export type SessionFollowSourceKeyPreparationAfterSet = (input: Readonly<{
  */
 export function createSessionFollowSourceKeyPreparationAfterSet(input: Readonly<{
   credentials: StoredCredentials;
-  effectActionId?: 'follow.set' | 'session.manager.set' | 'session.spawn_new';
+  effectActionId?: typeof SESSION_FOLLOW_SET_ACTION_ID_V1 | 'session.manager.set' | 'session.spawn_new';
   serverHttpBaseUrl?: string;
   serverIdentityId?: string;
   resolveServerFeaturesSnapshot?: () =>
@@ -57,7 +63,7 @@ export function createSessionFollowSourceKeyPreparationAfterSet(input: Readonly<
   externalActionMachineInstallationId?: string;
 }>): SessionFollowSourceKeyPreparationAfterSet {
   const serverHttpBaseUrl = normalizeServerHttpBaseUrl(input.serverHttpBaseUrl ?? resolveServerHttpBaseUrl());
-  const effectActionId = input.effectActionId ?? 'follow.set';
+  const effectActionId = input.effectActionId ?? SESSION_FOLLOW_SET_ACTION_ID_V1;
 
   return async ({ sourceSessionId, destinationSessionId, localInputId, context, signal }) => await runWithServerHttpBaseUrl(
     serverHttpBaseUrl,
@@ -67,11 +73,24 @@ export function createSessionFollowSourceKeyPreparationAfterSet(input: Readonly<
       // constructor was created before the snapshot was available; fixed-Home
       // executors still retain their explicitly bound identity as authority.
       const homeServerIdentityId = input.serverIdentityId ?? context.serverIdentityId;
+      const authorization = context.externalActionExecutionAuthorization;
+      const guestRelation = effectActionId === 'session.manager.set' ? 'manager'
+        : effectActionId === SESSION_FOLLOW_SET_ACTION_ID_V1 && localInputId === undefined ? 'follower' : undefined;
+      const credentialAccountId = guestRelation ? readAccountIdFromToken(input.credentials.token) : null;
+      const requesterAccountId = guestRelation ? authorization?.binding.accountId ?? credentialAccountId : null;
+      const otherRequester = authorization !== undefined && guestRelation !== undefined && requesterAccountId !== credentialAccountId;
+      const carriedRequester = otherRequester ? readRequesterAccountActionTransportContext(authorization) : null;
+      const carriedCredentials = carriedRequester && readAccountIdFromToken(carriedRequester.credentials.token) === requesterAccountId
+        && normalizeServerHttpBaseUrl(carriedRequester.serverHttpBaseUrl) === serverHttpBaseUrl ? carriedRequester.credentials : null;
+      if (otherRequester && !carriedCredentials) {
+        return { kind: 'waiting', reason: 'source_key_unavailable', cause: 'credentials_unavailable' };
+      }
+      const credentials = carriedCredentials ?? input.credentials;
       const resolveAuthorizationHeaders = (request: Readonly<{
-        method: 'GET' | 'POST';
+        method: 'GET' | 'POST' | 'PUT';
         path: string;
         body?: unknown;
-      }>): Readonly<Record<string, string>> | null => {
+      }>): Readonly<Record<string, string>> => {
         const resolved = resolveExternalActionServerRequestHeaders({
           context,
           effectActionId,
@@ -88,6 +107,26 @@ export function createSessionFollowSourceKeyPreparationAfterSet(input: Readonly<
             : {}),
         });
         return requireExternalActionHeaders(resolved);
+      };
+      const requestGuestSourceKey = async (request: SessionFollowGuestSourceKeyRequestV1): Promise<unknown> => {
+        const headers = resolveAuthorizationHeaders(request);
+        const url = `${serverHttpBaseUrl}${request.path}`;
+        const options = { headers, ...(signal ? { signal } : {}) };
+        try {
+          const response = request.method === 'GET'
+            ? await axios.get(url, options)
+            : await axios.put(url, request.body, options);
+          return response.data;
+        } catch (error) {
+          signal?.throwIfAborted();
+          const status = readHttpStatus(error);
+          if (status !== null && status >= 400 && status < 500 && status !== 401 && axios.isAxiosError<unknown>(error)) {
+            const refusal = SessionFollowSourcesErrorResponseSchema.safeParse(error.response?.data);
+            if (refusal.success) return refusal.data;
+          }
+          if (status === 404) return null;
+          throw error;
+        }
       };
       const transportFailed = (cause: 'source_transport_exception' | 'destination_transport_exception', error: unknown) => {
         signal?.throwIfAborted();
@@ -107,14 +146,14 @@ export function createSessionFollowSourceKeyPreparationAfterSet(input: Readonly<
         const serverFeaturesSnapshot = await input.resolveServerFeaturesSnapshot?.();
         const [source, destination] = await Promise.all([
           resolveSessionTransportContext({ reason: 'follow-source-hydration',
-            credentials: input.credentials,
+            credentials,
             idOrPrefix: sourceSessionId,
             resolveAuthorizationHeaders,
             ...(signal ? { signal } : {}),
             ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}),
           }).catch(error => transportFailed('source_transport_exception', error)),
           resolveSessionTransportContext({ reason: 'follow-source-hydration',
-            credentials: input.credentials,
+            credentials,
             idOrPrefix: destinationSessionId,
             resolveAuthorizationHeaders,
             ...(signal ? { signal } : {}),
@@ -133,13 +172,9 @@ export function createSessionFollowSourceKeyPreparationAfterSet(input: Readonly<
         // as source material to another runtime.
         exceptionCause = 'source_key_exception';
         const sourceDataEncryptionKey = openSessionDataEncryptionKey({
-          credential: input.credentials,
+          credential: credentials,
           encryptedDataEncryptionKeyBase64: source.rawSession.dataEncryptionKey,
         });
-        // An Account-backed persistent daemon already reads Session content
-        // through its ordinary credentials. Only the exact Runner class needs
-        // this standalone key; the Machine RPC owner decides that before it
-        // constructs any private key-transfer request.
         try {
           if (!homeServerIdentityId) {
             return { kind: 'waiting', reason: 'runner_unreachable', cause: 'home_identity_unavailable' };
@@ -147,7 +182,7 @@ export function createSessionFollowSourceKeyPreparationAfterSet(input: Readonly<
 
           exceptionCause = 'destination_machine_exception';
           const destinationMachine = resolveSessionOwningMachineId({
-            credentials: input.credentials,
+            credentials,
             rawSession: destination.rawSession,
             accountEncryptionMode: destination.accountEncryptionCurrentness.mode,
           });
@@ -158,7 +193,6 @@ export function createSessionFollowSourceKeyPreparationAfterSet(input: Readonly<
             return { kind: 'waiting', reason: 'runner_unreachable', cause: 'destination_machine_missing' };
           }
 
-          const authorization = context.externalActionExecutionAuthorization;
           const requester = authorization && effectActionId === 'session.spawn_new'
             && context.authority === 'present_user' && isOriginalOwnAccountActionCustody(authorization.binding)
             ? readRequesterAccountActionTransportContext(authorization)
@@ -179,25 +213,42 @@ export function createSessionFollowSourceKeyPreparationAfterSet(input: Readonly<
               }
             : undefined;
 
+          exceptionCause = 'source_key_exception';
+          const sourceKeyAgrees = sourceDataEncryptionKey && await sessionDataKeyAgreesWithServedOwnerMetadata({
+            credential: credentials, session: source.rawSession, dataKey: sourceDataEncryptionKey,
+            authoredBy: typeof source.rawSession.dataEncryptionKey === 'string' && readEncryptedDataKeyEnvelopeV1Base64Tag(source.rawSession.dataEncryptionKey) === ENCRYPTED_DATA_KEY_SELF_TAG ? 'account' : undefined,
+          });
+
           exceptionCause = 'preparation_exception';
           return await prepareSessionFollowSourceKey({
-            credentials: requesterCredentials ?? input.credentials,
+            credentials: requesterCredentials ?? credentials,
             homeServerIdentityId,
             machineId: destinationMachine.machineId,
             sourceSessionId,
             destinationSessionId,
             ...(localInputId !== undefined ? { localInputId } : {}),
-            sourceDataEncryptionKey,
+            sourceDataEncryptionKey: sourceKeyAgrees ? sourceDataEncryptionKey : null,
             serverUrl: serverHttpBaseUrl,
             ...(signal ? { signal } : {}),
             ...(externalAction ? { externalAction } : {}),
+            ...(guestRelation && requesterAccountId ? { guest: {
+              requesterAccountId,
+              relation: guestRelation,
+              sourceDataKey: sourceKeyAgrees && source.rawSession.ownerAccountId === requesterAccountId ? sourceDataEncryptionKey : null,
+              openDestinationDataKey: async () => {
+                if (destination.mode !== 'e2ee' || destination.ctx.encryptionVariant !== 'dataKey'
+                  || !destination.rawSession.dataEncryptionKey || destination.rawSession.ownerAccountId !== requesterAccountId) return null;
+                const dataKey = destination.ctx.encryptionKey;
+                const bound = await isSessionDataKeyNamedByOwner({ credential: credentials,
+                  session: destination.rawSession, sessionId: destinationSessionId, dataKey });
+                return bound ? dataKey.slice() : null;
+              },
+              request: requestGuestSourceKey,
+            } } : {}),
           });
         } finally {
-          // The opened Session DEK is sender-owned scratch material for this one
-          // preparation attempt: zero it once the post-open outcome is decided.
-          // The preparer encodes the original bytes before its RPC and retains no
-          // reference; caller-owned and receiver-owned key material is never
-          // cleared here.
+          // Preparation finishes encoding or sealing before returning. Clear only
+          // this sender's opened Session key.
           sourceDataEncryptionKey?.fill(0);
         }
       } catch {

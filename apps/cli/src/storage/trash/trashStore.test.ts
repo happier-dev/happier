@@ -1,3 +1,8 @@
+import { createStorageCategoryDiscovery } from '../categoryDiscovery';
+import { readStorageWorktrees } from '@/daemon/resources/readStorageWorktrees';
+import { createProjectWorkspaceRetirement } from '@/workspaces/projectWorkspaceRetirement';
+import { readProjectAccountRows } from '@/workspaces/projectAccountRows';
+import { createPlainProjectAccountRefRow, mockProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import * as filesystem from 'node:fs/promises';
 import * as childProcesses from 'node:child_process';
@@ -17,6 +22,13 @@ import { sessionFolders } from '../categories/sessionFolders';
 import { agentSessions } from '../categories/agentSessions';
 import { readStoragePathIdentity } from './removeStoragePath';
 import { MachineGuardActivityStoredReadV1Schema } from '@happier-dev/protocol/machines/guard/activityV1';
+import { promisify } from 'node:util';
+import { createGitScmBackendRuntimeRegistration } from '../../../../../packages/plugins/scm-git/src/backend';
+import { createRegisteredScmBackendAdapter } from '@/scm/pluginBackends/registeredScmBackendAdapter';
+import { createHostScmHostingProviderRuntimeServices } from '@/scm/hostingProviders/runtimeServices';
+import { createScmBackendRegistry } from '@/scm/registry';
+import { createStorageWorktreeOperations } from '../worktrees/storageWorktreeOperations';
+import { worktrees } from '../categories/worktrees';
 
 vi.mock('node:child_process', async importOriginal => {
     const actual = await importOriginal<typeof import('node:child_process')>();
@@ -51,6 +63,69 @@ describe('Trash with the real filesystem and native measurement', () => {
         await disposeNative?.();
         if (scratch) await rm(scratch, { recursive: true, force: true });
     });
+    it('retires portable workspace references with the main checkout and restores them on Undo', async () => {
+        const f = await fixture('portable-checkout-undo');
+        const repositoryRoot = join(f.base, 'repository');
+        const dependent = join(f.base, 'linked-checkout');
+        await mkdir(repositoryRoot);
+        const run = (await import('node:util')).promisify(childProcesses.execFile);
+        const git = (...args: string[]) => run('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args], { cwd: repositoryRoot });
+        await git('init', '-b', 'main');
+        await writeFile(join(repositoryRoot, 'file'), 'keep me');
+        await git('add', '.');
+        await git('commit', '-m', 'initial');
+        await git('worktree', 'add', '-b', 'topic', dependent);
+        const { createGitScmBackendRuntimeRegistration } = await import('../../../../../packages/plugins/scm-git/src/backend');
+        const { createRegisteredScmBackendAdapter } = await import('@/scm/pluginBackends/registeredScmBackendAdapter');
+        const { createHostScmHostingProviderRuntimeServices } = await import('@/scm/hostingProviders/runtimeServices');
+        const { createScmBackendRegistry } = await import('@/scm/registry');
+        const { createStorageWorktreeOperations } = await import('../worktrees/storageWorktreeOperations');
+        const { worktrees } = await import('../categories/worktrees');
+        const registration = createGitScmBackendRuntimeRegistration();
+        const registry = createScmBackendRegistry([createRegisteredScmBackendAdapter({
+            definition: { id: 'git', kind: 'git' }, qualifiedId: 'happier.scm.git/git',
+            executableDefinition: registration.runtime!, registration,
+            hostingProviderRuntimeServices: createHostScmHostingProviderRuntimeServices({ contributes: {}, scmHostingProvidersById: new Map() }),
+        })]);
+        const serverId = 'local-profile';
+        const homeId = 'portable-home';
+        const credentials = { token: 'portable-checkout-undo', encryption: null };
+        const target = { serverId, machineId: 'machine' };
+        const refs = [repositoryRoot, dependent].map((rootPath, index) => ({
+            id: `ref-${index}`, serverId: homeId, machineId: target.machineId, rootPath, createdAtMs: 1,
+        }));
+        const unrelated = { ...refs[0]!, id: 'other-home', serverId: 'unrelated-home' };
+        const post = mockProjectAccountRowsHttpBoundary([...refs, unrelated].map(ref => createPlainProjectAccountRefRow(ref)));
+        const read = () => readProjectAccountRows({ credentials, serverId, selection: { kinds: ['workspace-ref'] } });
+        const deps = { happyHomeDir: f.home, activeServerDir: f.home,
+            readProjects: () => ({ status: 'ready' as const, projects: [{ repositoryRoot }] }),
+            readInUsePaths: () => ({ reliable: true, paths: [], cwdPaths: [] }),
+            readWorktrees: () => readStorageWorktrees({ cwds: [repositoryRoot], happyHomeDir: f.home, registry }),
+            worktreeOperations: createStorageWorktreeOperations({ happyHomeDir: f.home, registry }),
+            checkoutReferences: createProjectWorkspaceRetirement({ ...target, readHomeServerIdentityId: () => homeId,
+                authority: { credentials, serverId }, assertCurrentAuthority: async () => {} }),
+        };
+        try {
+            const context = await createStorageCategoryDiscovery(deps, [worktrees]).context();
+            const item = (await worktrees.items(context)).find(item => item.path === repositoryRoot)!;
+            const adapter = await worktrees.bindAdapter!(item, context);
+            const prepared = await f.store.prepare({ path: repositoryRoot, title: 'Main checkout', batchId: 'undo-worktree',
+                categoryId: 'worktrees', ownerData: adapter.ownerData, restorable: adapter.restorable, size: emptySize,
+                movedBy: { accountId: 'alice', kind: 'person' } });
+            await prepared.commit(adapter.retire);
+            expect((await read()).workspaceRefs).toEqual([unrelated]);
+            await expect(lstat(repositoryRoot)).rejects.toMatchObject({ code: 'ENOENT' });
+
+            const reopened = createTrashStore({ ...f.deps,
+                resolveOwnerAdapter: (_categoryId, ownerData) => worktrees.adapterForEntry!(ownerData, deps) });
+            expect(await reopened.restore({ entryIds: [prepared.entry.entryId] }, { actorAccountId: 'alice' }))
+                .toMatchObject({ outcomes: [{ status: 'restored', path: repositoryRoot }] });
+            expect((await read()).workspaceRefs).toEqual([...refs, unrelated]);
+            expect(await readFile(join(dependent, 'file'), 'utf8')).toBe('keep me');
+            expect((await git('worktree', 'list', '--porcelain')).stdout).toContain(dependent);
+        } finally { post.mockRestore(); vi.restoreAllMocks(); }
+    });
+
     it('observes an unreviewed source identity once at prepare and still refuses a replacement at commit', async () => {
         const f = await fixture('prepare-identity-cost');
         const actual = filesystem.lstat;
@@ -358,6 +433,61 @@ describe('Trash with the real filesystem and native measurement', () => {
         await restarted.reconcile();
         expect(changes, 'an empty Trash reconciliation must also remain silent').toBe(2);
         release();
+    });
+
+    it('recovers a moved linked worktree after a manifest save failure and empties an unrelated due entry', async () => {
+        const f = await fixture('worktree-recovery');
+        const repositoryRoot = join(f.base, 'repository');
+        const worktreePath = join(f.base, 'checkout');
+        await mkdir(repositoryRoot);
+        const run = promisify(childProcesses.execFile);
+        const git = (...args: string[]) => run('git', args, { cwd: repositoryRoot });
+        await git('init', '-b', 'main');
+        await git('config', 'user.name', 'Storage fixture');
+        await git('config', 'user.email', 'storage@example.invalid');
+        await writeFile(join(repositoryRoot, 'file'), 'keep me');
+        await git('add', '.');
+        await git('commit', '-m', 'initial');
+        await git('worktree', 'add', '-b', 'topic', worktreePath);
+        const registration = createGitScmBackendRuntimeRegistration();
+        const registry = createScmBackendRegistry([createRegisteredScmBackendAdapter({
+            definition: { id: 'git', kind: 'git' }, qualifiedId: 'happier.scm.git/git',
+            executableDefinition: registration.runtime!, registration,
+            hostingProviderRuntimeServices: createHostScmHostingProviderRuntimeServices({ contributes: {}, scmHostingProvidersById: new Map() }),
+        })]);
+        const ownerData = { v: 1, repositoryRoot, worktreePath, retentionSupported: true };
+        const adapterFor = (worktreeOperations: ReturnType<typeof createStorageWorktreeOperations>) =>
+            worktrees.adapterForEntry!(ownerData, { happyHomeDir: f.home, activeServerDir: f.home, worktreeOperations });
+        const now = Date.now();
+        const original = createTrashStore({ ...f.deps, nowMs: () => now - 8 * 86_400_000 });
+        const expired = await (await original.prepare({ path: f.source, title: 'Cache', batchId: 'expiry', size: emptySize,
+            movedBy: { accountId: 'alice', kind: 'person' } })).commit();
+        const prepared = await original.prepare({ path: worktreePath, title: 'Worktree', batchId: 'checkout', size: emptySize,
+            categoryId: 'worktrees', ownerData, movedBy: { accountId: 'alice', kind: 'person' } });
+        const adapter = await adapterFor(createStorageWorktreeOperations({ happyHomeDir: f.home, registry }));
+        const manifestPath = join(prepared.payloadPath, '..', 'entry.json');
+        const renameFile = filesystem.rename;
+        const save = vi.spyOn(filesystem, 'rename').mockImplementation(async (source, destination) => {
+            if (destination === manifestPath) throw Object.assign(new Error('Failed to publish moved manifest'), { code: 'EIO' });
+            return renameFile(source, destination);
+        });
+        try {
+            expect(await prepared.commit(adapter.retire)).toHaveProperty('reason');
+        } finally { save.mockRestore(); }
+        expect(JSON.parse(await readFile(manifestPath, 'utf8'))).toMatchObject({ phase: 'prepared' });
+        expect(await readFile(join(prepared.payloadPath, 'file'), 'utf8')).toBe('keep me');
+        await expect(lstat(worktreePath)).rejects.toMatchObject({ code: 'ENOENT' });
+
+        const restarted = createTrashStore({ ...f.deps, nowMs: () => now, resolveOwnerAdapter: () =>
+            adapterFor(createStorageWorktreeOperations({ happyHomeDir: f.home, registry, resolveProjectRuntime: async () => null })) });
+        await restarted.reconcile({ canRunOwnerOperation: () => true });
+        expect((await restarted.list()).map(entry => entry.entryId)).toContain(prepared.entry.entryId);
+        expect(await restarted.empty({ entryIds: [expired.entryId] }, { scheduled: true, actorAccountId: 'alice', custodianAccountId: 'alice' }))
+            .toMatchObject({ outcomes: [{ entryId: expired.entryId, status: 'deleted' }] });
+        expect(await restarted.restore({ entryIds: [prepared.entry.entryId] }, { actorAccountId: 'alice' }))
+            .toMatchObject({ outcomes: [{ entryId: prepared.entry.entryId, status: 'restored' }] });
+        expect(await readFile(join(worktreePath, 'file'), 'utf8')).toBe('keep me');
+        expect(await restarted.list()).toEqual([]);
     });
     it('rejects an identity swap, but a growing item moves with the grown receipt size', async () => {
         const f = await fixture('identity'); const prepared = await f.prepare();

@@ -24,6 +24,37 @@ function workWithImages() {
     });
 }
 
+it.each(['frame', 'layer'] as const)('undoes a %s style removal in cascade order and can redo it', target => {
+    const work = workWithImages();
+    const orderedStyles = { color: 'red', margin: '0', 'margin-top': '8px', display: 'block' };
+    const styles = (current: typeof work) => {
+        const frame = current.frames.card!;
+        if (target === 'frame') return frame.styles;
+        const layer = frame.layerTree.nodes.box!;
+        if (layer.kind !== 'element') throw new Error('Expected an element');
+        return layer.styles;
+    };
+    const frame = work.frames.card!;
+    const layer = frame.layerTree.nodes.box!;
+    if (layer.kind !== 'element') throw new Error('Expected an element');
+    if (target === 'frame') frame.styles = orderedStyles;
+    else layer.styles = orderedStyles;
+    const patch = { color: 'blue', margin: null, display: null, padding: '4px' };
+    const edit = target === 'frame'
+        ? { op: 'set_frame_styles' as const, styles: patch }
+        : { op: 'set_styles' as const, nodeId: 'box', styles: patch };
+    const before = Object.entries(styles(work));
+    const after = [['color', 'blue'], ['margin-top', '8px'], ['padding', '4px']];
+    const edited = editDesignWorkLayers(work, 'card', [edit], 2);
+    expect(Object.entries(styles(edited.work))).toEqual(after);
+
+    const opened = DesignWorkV1Schema.parse(JSON.parse(JSON.stringify(edited.work)));
+    const undone = editDesignWorkLayers(opened, 'card', DesignLayerEditV1Schema.array().parse(edited.inverse), 3);
+    expect(Object.entries(styles(undone.work))).toEqual(before);
+    const redone = editDesignWorkLayers(undone.work, 'card', undone.inverse, 4);
+    expect(Object.entries(styles(redone.work))).toEqual(after);
+});
+
 describe('set_asset layer edit', () => {
     it('changes only the image asset and replays its exact inverse', () => {
         const work = workWithImages();
@@ -47,7 +78,7 @@ describe('set_asset layer edit', () => {
         ['text layer', 'caption', 'replacement'],
         ['HTML non-image layer', 'box', 'replacement'],
         ['SVG layer', 'vector', 'replacement'],
-        ['unbound image', 'placeholder', 'replacement'],
+        ['unknown asset on blank image', 'placeholder', 'missing'],
         ['unknown asset', 'hero', 'missing'],
     ])('rejects an invalid swap (%s)', (_case, nodeId, assetId) => {
         const operation = DesignLayerEditV1Schema.parse({ op: 'set_asset', nodeId, assetId });
@@ -90,6 +121,7 @@ describe('Work parameters and brand locks', () => {
     it.each([
         { op: 'set_text', nodeId: 'caption', text: 'Changed' },
         { op: 'set_asset', nodeId: 'hero', assetId: 'replacement' },
+        { op: 'clear_asset', nodeId: 'hero' },
         { op: 'set_attributes', nodeId: 'hero', attributes: { alt: 'Updated alt' } },
         { op: 'set_styles', nodeId: 'box', styles: { width: '10px' } },
         { op: 'move', nodeId: 'box', parentId: null, index: 0 },

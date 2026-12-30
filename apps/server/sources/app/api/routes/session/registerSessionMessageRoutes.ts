@@ -1,5 +1,6 @@
+import { projectSessionDiagnosticContentForRecipient, projectSessionNotDeliveredForRecipient } from '@/app/session/sessionTranscriptPublicationPolicy';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
-import { UsageTimingBoundsV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
+import { UsageTimingBoundsV1Schema, UsageWriteTimingBoundsV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { projectSessionTurnWaitingCompatibility, projectSessionTurnWaitingHttpResponse } from '@/app/clientCompatibility/sessionTurnWaitingCompatibility';
 import { readAccountStoredContentCompatibilityForHttpRequest } from '@/app/clientCompatibility/accountStoredContentCompatibility';
 import { SessionMessageSelectionSeqV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
@@ -90,7 +91,7 @@ export function computeSessionMessagePageStructuralEtag(
     return makeHttpEntityTag(acc);
 }
 import { z } from "zod/mini";
-import { SESSION_MESSAGE_REACTIONS_PATH, MessageReactionMutationResponseV1Schema, MessageReactionMutationV1Schema } from '@happier-dev/protocol/expressions/reactionsV1';
+import { SESSION_MESSAGE_REACTIONS_PATH, MessageReactionMutationResponseV1Schema, SessionMessageReactionMutationV1Schema } from '@happier-dev/protocol/expressions/reactionsV1';
 import { SESSION_HISTORICAL_TRANSCRIPT_IMPORT_MAX_ITEMS, SessionHistoricalTranscriptImportV3Schema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { buildMessageUpdatedUpdate, buildNewMessageUpdate, eventRouter } from "@/app/events/eventRouter";
 import { SessionMessageDeliveryResolutionV1Schema, SessionMessageNotDeliveredV1Schema, readStoredSessionMessageDeliveryResolutionV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
@@ -135,7 +136,6 @@ import { db } from "@/storage/db";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
-import { scheduleTrackedSessionBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
 import { type Fastify } from "../../types";
@@ -145,7 +145,8 @@ import { resolveCommittedExternalActionInputMachine } from "@/app/api/socket/ext
 import { projectSessionFollowWakeBatchDelivery } from "@/app/session/follow/projectSessionFollowWakeBatchDelivery";
 import { readSessionMessageRepliesInTx, readSessionMessageReplyInTx, mutateSessionMessageReplyForAccountInTx, listSessionMessageRepliesPendingInTx } from '@/app/session/messages/sessionMessageReply';
 import { readCommittedSessionMessageInTx } from '@/app/session/messages/readCommittedSessionMessage';
-import { SESSION_MESSAGE_CLAIMED_INPUT_QUERY_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { readCommittedHomeSessionInputPicture } from '@/app/session/inputPictures/readCommittedHomeSessionInputPicture';
+import { SESSION_MESSAGE_CLAIMED_INPUT_QUERY_V1, SESSION_MESSAGE_RETAINED_INPUT_QUERY_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { SessionMessageReplyReadResultV1Schema, SessionMessageReplyMutationResultV1Schema, SessionMessageReplyPendingPageV1Schema, SessionMessageReplyCapabilityV1Schema, SessionMessageReplyAccountMutationV1Schema,
     SessionMessageReplyReadBatchRequestV1Schema, SessionMessageReplyReadBatchResponseV1Schema,
     SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1, SESSION_MESSAGE_REPLY_PUBLICATION_QUERY_V1,
@@ -277,7 +278,32 @@ const sessionReactionFailureStatus = {
     'transaction-unavailable': 503,
 } as const;
 
+import { registerHomeSessionInputPictureRoutes } from './registerHomeSessionInputPictureRoutes';
+
 export function registerSessionMessageRoutes(app: Fastify) {
+    registerHomeSessionInputPictureRoutes(app);
+    app.get('/v1/sessions/:sessionId/messages/:messageId/pictures/:uploadId', {
+        preHandler: app.authenticate,
+        config: {
+            restrictedCredentialBinding: { scope: 'session', session: 'params.sessionId' },
+            apiTokenSessionAction: 'session.transcript.get',
+        },
+        schema: { params: z.object({ sessionId: z.string(), messageId: z.string(), uploadId: z.string() }) },
+    }, async (request, reply) => {
+        const { sessionId, messageId, uploadId } = request.params;
+        const accountId = request.userId;
+        const authentication = readSessionAccessAuthenticationFromRequest(request);
+        const targetMachineId = authentication.apiTokenGrant
+            ? await resolveCommittedExternalActionInputMachine({ accountId, sessionId }) : undefined;
+        const { row, accessDecision } = await captureReadSnapshot(tx =>
+            readCommittedSessionMessageInTx(tx, { accountId, sessionId, messageId, authentication, targetMachineId }));
+        if (accessDecision.status === 'authentication_required') return reply.code(403).send({ error: 'team_authentication_required' });
+        if (accessDecision.status === 'authentication_unavailable') return reply.code(503).send({ error: 'team_authentication_unavailable' });
+        const picture = await readCommittedHomeSessionInputPicture({ sessionId, uploadId, row });
+        if (!picture) return reply.code(404).send({ error: 'picture_not_found' });
+        return reply.header('Cache-Control', 'no-store').header('X-Content-Type-Options', 'nosniff')
+            .type(picture.mimeType).send(picture.bytes);
+    });
     // Held reply waits settle as `server_shutdown` before Home stops accepting their responses.
     const shutdown = new AbortController();
     app.addHook('preClose', async () => { shutdown.abort(); });
@@ -290,7 +316,7 @@ export function registerSessionMessageRoutes(app: Fastify) {
                 sessionId: z.string().check(z.minLength(1)),
                 messageId: z.string().check(z.minLength(1)),
             }),
-            body: MessageReactionMutationV1Schema,
+            body: SessionMessageReactionMutationV1Schema,
             response: { 200: MessageReactionMutationResponseV1Schema, '4xx': reactionFailureResponse, '5xx': reactionFailureResponse },
         },
     }, async (request, reply) => {
@@ -428,10 +454,16 @@ export function registerSessionMessageRoutes(app: Fastify) {
             querystring: z.looseObject({ wait: z.optional(z.unknown()) }),
             response: { 200: z.union([SessionMessageReplyReadResultV1Schema, SessionMessageReplyWaitResultV1Schema]) } },
     }, async (request, reply) => {
+        const waits = request.query.wait === SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1;
+        const admission = request.restrictedMachineSessionAdmission;
+        if (admission?.kind === 'runtime-call' && admission.stepReplyUnavailable) {
+            const unavailable = { v: 1, status: 'unavailable' } as const;
+            return waits ? reply.send({ v: 1, settled: 'reply', reply: unavailable }) : reply.send(unavailable);
+        }
         const params = { accountId: request.userId, sessionId: request.params.sessionId, localId: request.params.localId,
             authentication: readSessionAccessAuthenticationFromRequest(request),
             observePublisherLoss: request.query.observe === SESSION_MESSAGE_REPLY_OBSERVE_PUBLISHER_LOSS_QUERY_V1 };
-        if (request.query.wait !== SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1) {
+        if (!waits) {
             return reply.send(await captureReadSnapshot(tx => readSessionMessageReplyInTx(tx, { ...params,
                 includePublicationFacts: request.query.include === SESSION_MESSAGE_REPLY_PUBLICATION_QUERY_V1 })));
         }
@@ -505,7 +537,8 @@ export function registerSessionMessageRoutes(app: Fastify) {
 
         const { row, accessDecision, accountActor, inputDisposition, inputDeliveryIssue } = await captureReadSnapshot(tx =>
             readCommittedSessionMessageInTx(tx, { accountId: userId, sessionId, localId, authentication, targetMachineId,
-                includeClaimedInput: request.query.include === SESSION_MESSAGE_CLAIMED_INPUT_QUERY_V1 }));
+                includeClaimedInput: request.query.include === SESSION_MESSAGE_CLAIMED_INPUT_QUERY_V1,
+                includeRetainedInput: request.query.include === SESSION_MESSAGE_RETAINED_INPUT_QUERY_V1 }));
         if (accessDecision.status === "authentication_required") {
             return reply.code(403).send({ error: "team_authentication_required" });
         }
@@ -519,6 +552,8 @@ export function registerSessionMessageRoutes(app: Fastify) {
             return reply.code(404).send({ error: 'Message not found', ...(inputDisposition ? { inputDisposition } : {}) });
         }
 
+        const isOwner = accessDecision.access.level === 'owner';
+        const notDelivered = projectSessionNotDeliveredForRecipient(row.deliveryResolution?.notDelivered, isOwner);
         const messageRole = parseSessionMessageRole(row.messageRole);
         return reply.send({
             message: {
@@ -527,7 +562,7 @@ export function registerSessionMessageRoutes(app: Fastify) {
                 localId: row.localId,
                 ...(typeof row.sidechainId === "string" && row.sidechainId ? { sidechainId: row.sidechainId } : {}),
                 ...(messageRole ? { messageRole } : {}),
-                content: row.content,
+                content: projectSessionDiagnosticContentForRecipient(row.content, isOwner),
                 accountActor,
                 ...projectSessionInputAdmissionReceipt(row.inputAdmissionReceipt),
                 ...(row.acceptedTurnId ? { acceptedTurnId: row.acceptedTurnId } : {}),
@@ -539,7 +574,7 @@ export function registerSessionMessageRoutes(app: Fastify) {
                     return deliveryResolution ? { deliveryResolution } : {};
                 })(),
                 ...(row.deliveryResolution?.reactionWithdrawn === true ? { reactionWithdrawn: true as const } : {}),
-                ...(row.deliveryResolution?.notDelivered ? { notDelivered: row.deliveryResolution.notDelivered } : {}),
+                ...(notDelivered ? { notDelivered } : {}),
                 ...projectSessionFollowWakeBatchDelivery(row),
                 createdAt: row.createdAt.getTime(),
                 updatedAt: row.updatedAt.getTime(),
@@ -568,6 +603,7 @@ export function registerSessionMessageRoutes(app: Fastify) {
                 includeToolOutput: z.optional(z.literal("true")),
                 scope: z.optional(z.enum(["main", "sidechain", "all"])),
                 sidechainId: z.optional(z.string().check(z.minLength(1))),
+                targetExecutionRunId: z.optional(z.string().check(z.minLength(1))),
                 limit: z.optional(z.coerce.number().check(z.int(), z.minimum(1), z.maximum(SESSION_TRANSCRIPT_MAX_PAGE_ROWS_V1))),
                 beforeSeq: z.optional(z.coerce.number().check(z.int(), z.minimum(1))),
                 afterSeq: z.optional(z.coerce.number().check(z.int(), z.minimum(0))),
@@ -575,8 +611,8 @@ export function registerSessionMessageRoutes(app: Fastify) {
                 roles: z.optional(z.string()),
                 projection: z.optional(z.enum(["externalShareableV1", "turns", "activity"])),
             }).check(z.superRefine((value, ctx) => {
-                if (value.includeToolOutput === "true" && value.messageId === undefined) {
-                    ctx.addIssue({ code: "custom", message: "Tool output requires exact message selection" });
+                if (value.includeToolOutput === "true" && value.projection !== undefined) {
+                    ctx.addIssue({ code: "custom", message: "Tool output cannot be combined with a projection" });
                 }
                 if (value.messageId !== undefined && value.messageSeq !== undefined) {
                     ctx.addIssue({ code: "custom", message: "Select a message by ID or sequence" });
@@ -738,7 +774,7 @@ export function registerSessionMessageRoutes(app: Fastify) {
                 z.object({
                     ciphertext: z.string().check(z.minLength(1)),
                     localId: z.optional(z.string()),
-                    usageTimingV1: z.optional(z.nullable(UsageTimingBoundsV1Schema)),
+                    usageTimingV1: UsageWriteTimingBoundsV1Schema,
                     sidechainId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
                     messageRole: z.optional(z.unknown()),
                     sessionEventType: z.optional(z.literal("ready")),
@@ -749,7 +785,7 @@ export function registerSessionMessageRoutes(app: Fastify) {
                 z.object({
                     content: SessionStoredMessageContentSchema,
                     localId: z.optional(z.string()),
-                    usageTimingV1: z.optional(z.nullable(UsageTimingBoundsV1Schema)),
+                    usageTimingV1: UsageWriteTimingBoundsV1Schema,
                     sidechainId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
                     messageRole: z.optional(z.unknown()),
                     sessionEventType: z.optional(z.literal("ready")),
@@ -897,10 +933,6 @@ export function registerSessionMessageRoutes(app: Fastify) {
             });
         }
 
-        scheduleTrackedSessionBadgeRefresh({
-            badgeAttentionChanged: result.badgeAttentionChanged,
-            sessionId,
-        });
 
         const messagePayload = {
             id: result.message.id,

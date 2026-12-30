@@ -15,6 +15,19 @@ export const SessionPersonalRuleReadStateV1Schema = lazyZodSchema(() => z.strict
 }));
 export type SessionPersonalRuleReadStateV1 = z.infer<typeof SessionPersonalRuleReadStateV1Schema>;
 
+/** Home-observed open requests after subtracting waiting native answers. */
+export const RemainingNativeRequestCountsV1Schema = lazyZodSchema(() => {
+  const count = z.number().check(z.int(), z.nonnegative());
+  return z.strictObject({
+    permission: count,
+    userAction: count,
+    sharedActionConfirmation: count,
+    agentStateVersion: count,
+    pendingVersion: count,
+  });
+});
+export type RemainingNativeRequestCountsV1 = Readonly<z.infer<typeof RemainingNativeRequestCountsV1Schema>>;
+
 /** Account-private read projection; additive outer facts are safely dropped, while each known nested fact stays closed. */
 export const SessionViewerProjectionV1Schema = lazyZodSchema(() => z.object({
   readState: ViewerReadStateV1Schema,
@@ -24,6 +37,7 @@ export const SessionViewerProjectionV1Schema = lazyZodSchema(() => z.object({
   latestFailureSeq: z.nullable(z.number().check(z.int(), z.gte(0))),
   relevance: SessionPersonalRelevanceV1Schema,
   attention: SessionPersonalAttentionProjectionV1Schema,
+  remainingNativeRequestCountsV1: z.optional(RemainingNativeRequestCountsV1Schema),
   follow: SessionFollowFactsV1Schema,
   notification: SessionEffectiveNotificationV1Schema,
 }));
@@ -36,6 +50,7 @@ export type SessionViewerProjectionV1 = Readonly<{
   latestFailureSeq: number | null;
   relevance: SessionPersonalRelevanceV1;
   attention: SessionPersonalAttentionProjectionV1;
+  remainingNativeRequestCountsV1?: RemainingNativeRequestCountsV1;
   follow: SessionFollowFactsV1;
   notification: SessionEffectiveNotificationV1;
 }>;

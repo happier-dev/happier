@@ -28,6 +28,8 @@ import type {
   SessionStateFieldId,
   SessionStateFieldValue,
 } from '@happier-dev/protocol';
+import { isCarriedReasoningEffortUnavailable, PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
 import { ProviderBoundModelRefSchema, SessionModelSelectionIntentV1Schema } from '@happier-dev/protocol/providers/model-selection';
 import { SessionModelSelectionV2Schema, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/schemas';
 import type { SessionModelMutationExpectedV1, SessionModelMutationReversalV1, SessionModelMutationScopeV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
@@ -35,6 +37,7 @@ import type { SessionModelMutationExpectedV1, SessionModelMutationReversalV1, Se
 import type { SessionStateFieldWriteValue } from './_types.js';
 import {
   clearMatchingAcpConfigOptionIntentFromMetadata,
+  readAcpConfigOptionIntentFromMetadata,
   writeAcpConfigOptionIntentToMetadata,
   writeAcpSessionModeIntentToMetadata,
   writeModelIntentToMetadata,
@@ -293,6 +296,8 @@ export function withPickedModelAccount(saved: ConnectedServiceBindingsV2 | null,
  */
 export function createModelIntentV2MetadataCasCandidate(input: Readonly<{
   selection: SessionModelSelectionV2;
+  /** Exact projected model options, or null when the selected model declares none. */
+  selectedModelOptions?: NonNullable<ProviderModelDescriptorV1['modelOptions']> | null;
   /** The exact account picked with the model. The model choice itself names no account. */
   connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1;
   nowMs?: () => number;
@@ -310,7 +315,9 @@ export function createModelIntentV2MetadataCasCandidate(input: Readonly<{
       accepted = false;
       const record = metadata as Record<string, unknown>;
       const currentUpdatedAt = readModelIntentUpdatedAtFromMetadata(metadata);
-      updatedAt ??= Math.max(nowMs(), currentUpdatedAt + 1);
+      const effort = input.selectedModelOptions === undefined
+        ? null : readAcpConfigOptionIntentFromMetadata(metadata, PROVIDER_REASONING_EFFORT_OPTION_ID);
+      updatedAt ??= Math.max(nowMs(), currentUpdatedAt + 1, (effort?.updatedAt ?? 0) + 1);
       if (currentUpdatedAt >= updatedAt) return metadata;
 
       const persisted = SessionModelSelectionV2Schema.parse({ ...requested, updatedAt });
@@ -327,7 +334,9 @@ export function createModelIntentV2MetadataCasCandidate(input: Readonly<{
       delete next.modelSelectionIntentV1;
       delete next.modelOverrideV1;
       accepted = true;
-      return next as TMetadata;
+      return (effort && isCarriedReasoningEffortUnavailable(effort, updatedAt, input.selectedModelOptions)
+        ? writeAcpConfigOptionIntentToMetadata(next, { configId: effort.configId, value: null, updatedAt })
+        : next) as TMetadata;
     },
     readState: () => ({ accepted, updatedAt }),
   });
@@ -387,7 +396,7 @@ export function applyAcpSessionModeIntentSessionMetadata<TMetadata extends Sessi
   return writeAcpSessionModeIntentToMetadata(metadata, {
     modeId: value.modeId,
     updatedAt: value.updatedAt,
-  }) as TMetadata;
+  });
 }
 
 export function clearAcpSessionModeIntentSessionMetadata<TMetadata extends SessionMetadata>(
@@ -417,12 +426,13 @@ export function clearAcpConfigOptionIntentSessionMetadata<TMetadata extends Sess
 
 
 type SessionBirthMetadataFieldsV1 = Pick<SessionOwnerMetadataV1, 'work'>
-  & Pick<NonNullable<SessionOwnerMetadataV1['runtime']>, 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived'>
+  & Pick<NonNullable<SessionOwnerMetadataV1['runtime']>, 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'tellLeadWhenQuietAfterMs'>
   & Pick<NonNullable<SessionOwnerMetadataV1['system']>, 'attestedContext'>;
 
 export type CommittedLaunchMetadataOptionsV1 = Readonly<{
   machineId?: string;
   manager?: SessionManagerV1;
+  tellLeadWhenQuietAfterMs?: SessionBirthMetadataFieldsV1['tellLeadWhenQuietAfterMs'];
   directoryKind?: 'path' | 'managed';
   profileId?: string | null;
   sessionCreationCorrespondence?: SessionCreationCorrespondenceV1;
@@ -431,6 +441,7 @@ export type CommittedLaunchMetadataOptionsV1 = Readonly<{
   resume?: string;
   connectedServices?: unknown;
   connectedServicesUpdatedAt?: number;
+  startProvenance?: NonNullable<SessionBirthMetadataFieldsV1['work']>['sessionStartProvenanceV1'];
   initialSessionRolesV1?: SessionRolesV1;
   capabilitySelection?: SessionCapabilitySelectionV1;
   initialTitle?: string;
@@ -458,15 +469,16 @@ export function applyInitialSessionCreationFactsToMetadata<TMetadata extends Ses
     metadata: TMetadata,
     facts: Readonly<{ allowedTools?: readonly string[]; unlistedTools?: 'ask' | 'deny'; workspaceWrites?: 'allow' | 'deny'; nativeSandbox?: 'on' | 'off'; identity?: SessionIdentityAdditions;
         /** The manager this Session starts under. Its start instructions name it, so no later message repeats it. */
-        manager?: SessionManagerV1; attestedContext?: SessionAttestedContextV1; memoryEnabled?: boolean; promptStack?: SessionPromptStackV1; approvalProfileId?: string | null; approvalProfileTeamOrGroupDerived?: boolean;
+        manager?: SessionManagerV1; tellLeadWhenQuietAfterMs?: SessionBirthMetadataFieldsV1['tellLeadWhenQuietAfterMs']; attestedContext?: SessionAttestedContextV1; memoryEnabled?: boolean; promptStack?: SessionPromptStackV1; approvalProfileId?: string | null; approvalProfileTeamOrGroupDerived?: boolean;
         authoringOrigin?: PluginUiNewSessionSeedOriginV1; initialToolCalls?: TranscriptToolCalls; initialTitle?: string;
         accountSettings?: Readonly<Record<string, unknown>> }>,
-): Omit<TMetadata, keyof SessionIdentityAdditions | 'work' | 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'attestedContext' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'lastNotifiedManagerSessionId'> & SessionIdentityAdditions & { lastNotifiedManagerSessionId?: string }
-    & Pick<SessionBirthMetadataFieldsV1, 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'attestedContext' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived'> & { work: NonNullable<SessionBirthMetadataFieldsV1['work']> } {
+): Omit<TMetadata, keyof SessionIdentityAdditions | 'work' | 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'attestedContext' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'lastNotifiedManagerSessionId' | 'tellLeadWhenQuietAfterMs'> & SessionIdentityAdditions & { lastNotifiedManagerSessionId?: string }
+    & Pick<SessionBirthMetadataFieldsV1, 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'attestedContext' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'tellLeadWhenQuietAfterMs'> & { work: NonNullable<SessionBirthMetadataFieldsV1['work']> } {
     const { bot: _inheritedBot, botFace: _inheritedBotFace, createdAsBot: _inheritedCreatedAsBot,
         approvalProfileId: inheritedApprovalProfileId, approvalProfileTeamOrGroupDerived: inheritedApprovalProfileTeamOrGroupDerived, allowedTools: _inheritedAllowedTools,
         unlistedTools: _inheritedUnlistedTools, workspaceWrites: _inheritedWorkspaceWrites,
         nativeSandbox: _inheritedNativeSandbox, lastNotifiedManagerSessionId: _inheritedManager,
+        tellLeadWhenQuietAfterMs: _inheritedQuietInterval,
         attestedContext: _inheritedAttestation, work, ...base } = facts.initialTitle
         ? applyDisplayTitleSessionMetadata(metadata, { title: facts.initialTitle, staleBehavior: 'bump-if-value-changed' }) : metadata;
     const identity = facts.identity === undefined ? undefined : SessionIdentityAdditionsV1Schema.parse(facts.identity);
@@ -483,6 +495,7 @@ export function applyInitialSessionCreationFactsToMetadata<TMetadata extends Ses
         ...base,
         ...identity,
         ...(facts.manager === undefined ? {} : { lastNotifiedManagerSessionId: facts.manager.sessionId }),
+        ...(facts.tellLeadWhenQuietAfterMs === undefined ? {} : { tellLeadWhenQuietAfterMs: facts.tellLeadWhenQuietAfterMs }),
         ...(approvalProfileId === undefined ? {} : { approvalProfileId,
             approvalProfileTeamOrGroupDerived: approvalProfileTeamOrGroupDerived ?? false }),
         ...(facts.attestedContext === undefined ? {} : { attestedContext: SessionAttestedContextV1Schema.parse(facts.attestedContext) }),
@@ -564,7 +577,7 @@ export function applySessionMessageChoicesToMetadata<TMetadata extends SessionMe
 ): TMetadata {
     const { sessionModeOverrideV1: mode, sessionConfigOptionOverridesV1: options } = choices;
     return applySessionConfigOptionOverridesToMetadata(
-        mode ? applyAcpSessionModeIntentSessionMetadata(metadata, { v: 1, modeId: mode.modeId, updatedAt: mode.updatedAt }) : metadata,
+        mode ? writeAcpSessionModeIntentToMetadata(metadata, mode, 'drop') : metadata,
         options ?? null,
     );
 }
@@ -632,7 +645,10 @@ export function buildCommittedLaunchMetadata(input: Readonly<{
         ...(options.connectedServices ? { connectedServices: ConnectedServiceBindingsV2IngressSchema.parse(options.connectedServices) } : {}),
         ...(options.connectedServicesUpdatedAt !== undefined ? { connectedServicesUpdatedAt: options.connectedServicesUpdatedAt } : {}),
         ...(input.materializationIdentity ? { connectedServiceMaterializationIdentityV1: input.materializationIdentity } : {}),
-        ...(options.initialSessionRolesV1 ? { work: { sessionRolesV1: SessionRolesV1Schema.parse(options.initialSessionRolesV1) } } : {}),
+        ...(options.initialSessionRolesV1 || options.startProvenance ? { work: {
+        ...(options.initialSessionRolesV1 ? { sessionRolesV1: SessionRolesV1Schema.parse(options.initialSessionRolesV1) } : {}),
+        ...(options.startProvenance ? { sessionStartProvenanceV1: options.startProvenance } : {}),
+    } } : {}),
     };
     // Only copy identities representable in owner metadata. Cloud admission also accepts longer opaque IDs.
     if (options.resume !== undefined && isCloudRuntimeDescriptor(options.runtimeDescriptorV1)

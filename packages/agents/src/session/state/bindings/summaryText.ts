@@ -70,35 +70,3 @@ export const summaryTextBinding: SessionStateBinding<'display.title'> = {
     };
   },
 };
-
-export function createSummaryTextMetadataUpdater(params: Readonly<{
-  title: string;
-  updatedAt?: number;
-  staleBehavior?: TimestampedFieldStaleBehavior;
-}>): <TMetadata extends SessionMetadata>(metadata: TMetadata) => TMetadata {
-  const candidate = {
-    value: params.title,
-    updatedAt: params.updatedAt ?? Date.now(),
-  };
-  const staleBehavior = params.staleBehavior ?? 'drop';
-
-  return <TMetadata extends SessionMetadata>(metadata: TMetadata): TMetadata => {
-    const current = summaryTextBinding.read(metadata);
-    const resolved = resolveTimestampedFieldUpdate({
-      current: current.value === null
-        ? null
-        : { value: current.value, updatedAt: current.updatedAt ?? 0 },
-      candidate,
-      staleBehavior,
-    });
-
-    if (!resolved.accepted) {
-      return metadata;
-    }
-
-    return summaryTextBinding.write(metadata, {
-      value: resolved.value,
-      updatedAt: resolved.updatedAt,
-    }) as TMetadata;
-  };
-}

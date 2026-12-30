@@ -14,7 +14,8 @@ import type { CapturedFileReviewContext } from '@/utils/url/sessionFileDeepLink'
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { useSessionSelector } from '@/sync/store/hooks';
 import { t } from '@/text';
-import { useFileChangesActions } from './useFileChangesActions';
+import { useFileChangesActions, useFileChangesRollback } from './useFileChangesActions';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { buildFileChangesLiveFiles } from './fileChangesNavigation';
 import { rangeOfReviewUnit, useHunkDiscard } from '@/components/workspaces/scm/review/hunkReview/useHunkDiscard';
 import { useWorkspaceFileOpener } from '@/components/workspaces/files/useWorkspaceFileOpener';
@@ -63,9 +64,11 @@ export type FileChangesReviewParams = Readonly<{
   getAskTargetContext?: () => AskSelectionTargetContext;
   /** Uncommitted: the checkout's changed files in review order, so a reviewed file can lead to the next. */
   changedPaths?: readonly string[];
+  loadNextChangedPath?: () => Promise<string | null>;
   hasUnsavedEdits?: () => boolean;
   onReplacedUnsavedEdits?: () => void;
-  offerWholeTurnRollback?: (turnId: string) => void;
+  rollbackAddress?: SessionAddress | null;
+  accountId?: string | null;
 }>;
 
 /**
@@ -89,8 +92,8 @@ export function useFileChangesReview(params: FileChangesReviewParams) {
     ),
   );
   const host = React.useMemo(
-    () => (sessionId ? { sessionId } : { machineId: scope.machineId }),
-    [sessionId, scope.machineId],
+    () => (sessionId ? { sessionId } : { machineId: scope.machineId, workspace: scope.workspace }),
+    [sessionId, scope.machineId, scope.workspace],
   );
   const machine = React.useMemo(
     () => ({ machineId: scope.machineId, basePath: scope.rootPath }),
@@ -107,6 +110,9 @@ export function useFileChangesReview(params: FileChangesReviewParams) {
     initialChanges: params.initialChanges,
     readOnly: params.readOnly,
     latestTurnId,
+    accountId: params.accountId,
+    // The checkout's list is looked up by path; a loaded diff can still be the previous file's for one render.
+    liveChanged: Boolean(params.liveEntry),
     filePath: resolveMachineAbsolutePath({ ...scope, requestPath: filePath, pathKind: 'workspace_entry' }),
     refreshLiveDiff: params.refreshLiveDiff,
   });
@@ -134,7 +140,9 @@ export function useFileChangesReview(params: FileChangesReviewParams) {
 
   const capturedUnavailableReason = captured?.inventory.state === 'unavailable'
     ? captured.inventory.reasons.join(' · ') || t('hunkReview.noticeUnavailable')
-    : null;
+    : capturedFile?.evidence.state === 'unavailable'
+      ? capturedFile.evidence.reason
+      : null;
   const error = live ? params.liveDiffError ?? null : capturedUnavailableReason ?? changes.error;
   const status: 'loading' | 'error' | 'empty' | 'ready' = live
     ? params.liveDiff
@@ -209,6 +217,7 @@ export function useFileChangesReview(params: FileChangesReviewParams) {
     discardDisabledReason,
     undo: undoAvailable ? undo : undefined,
     onReviewAction: retireUndo,
+    loadNextFile: live ? params.loadNextChangedPath : undefined,
     onNavigate: (cursor) => {
       if (cursor.path === reviewPath) return;
       const rootPath = reviewRoot;
@@ -235,6 +244,10 @@ export function useFileChangesReview(params: FileChangesReviewParams) {
   // Whether the shown scope has changes for this file; Discard and Open Changes both read it.
   // The checkout's own list already says so in View, where the file's diff is not read.
   const changed = live ? Boolean(params.liveDiff || params.liveEntry) : capturedFile !== null;
+  const offerWholeTurnRollback = useFileChangesRollback(
+    !changes.readOnly && current.kind === 'turn' ? params.rollbackAddress ?? null : null,
+    scope.rootPath,
+  );
   const restore = useFileChangesActions({
     target,
     messages,
@@ -261,7 +274,7 @@ export function useFileChangesReview(params: FileChangesReviewParams) {
           ),
         }
       : {}),
-    offerWholeTurnRollback: params.offerWholeTurnRollback,
+    offerWholeTurnRollback,
   });
   React.useEffect(() => {
     if (restore.result) remember(restore.result);

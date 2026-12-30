@@ -45,11 +45,14 @@ import { readWebDroppedEntries } from '@/utils/files/webDroppedEntries';
 import { nativePickFiles, type NativePickedFile } from '@/utils/files/nativePickFiles';
 import { applyWebDirectoryInputAttributes } from '@/utils/files/applyWebDirectoryInputAttributes';
 import { showUploadConflictResolutionDialog } from '@/components/workspaces/files/repositoryTree/showUploadConflictResolutionDialog';
+import { createRepositoryTreePathMapping } from '@/components/workspaces/files/repositoryTree/repositoryTreePathMapping';
+import { isSafeRepositoryTreePromptPath } from '@/components/workspaces/files/repositoryTree/renamePathPrompt';
+import { buildWorkspaceFileLink } from '@/utils/url/sessionFileDeepLink';
 import { readRepositoryFileDropTarget } from '@/components/workspaces/files/repositoryTree/repositoryFileDropTarget';
 import type { WebFileDragEvent } from '@/components/ui/treeDragDrop/externalFileDropAdapter';
 import { promptRepositoryUploadDestination } from '@/components/workspaces/files/repositoryTree/promptRepositoryUploadDestination';
 import { RepositoryTreeRowActionsMenu, type RepositoryTreeRowShareTarget } from '@/components/workspaces/files/repositoryTree/RepositoryTreeRowActionsMenu';
-import type { WorkspaceFileTarget } from '@happier-dev/protocol/actions/workspaceActionFamily';
+import type { WorkspaceFileOpenInput, WorkspaceFileTarget } from '@happier-dev/protocol/actions/workspaceActionFamily';
 import type { FileMenuContext } from '@/components/workspaces/files/file/fileMenus';
 import { useWorkspaceRepositoryTreeWebDropState } from '@/hooks/workspaces/files/useWorkspaceRepositoryTreeWebDropState';
 import { useRepositoryUploadActionTarget } from '@/components/workspaces/files/repositoryTree/useRepositoryUploadActionTarget';
@@ -64,7 +67,7 @@ import {
     probeIrohMachineTransferLifecycleAvailability,
     subscribeIrohMachineTransferLifecycleAvailability,
 } from '@/sync/runtime/nativeIrohTunnels/machineTransferLifecycle';
-import { WorkspaceRepositoryTreeList, type WorkspaceRepositoryTreeWebDropTarget } from './WorkspaceRepositoryTreeList';
+import { WorkspaceRepositoryTreeList, type RepositoryTreeFileNavigation, type WorkspaceRepositoryTreeWebDropTarget } from './WorkspaceRepositoryTreeList';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { GallerySkeleton } from '@/components/workspaces/files/gallery/GallerySkeleton';
 import { usePaneContentInsetPx } from '@/components/ui/lists/listPresentation';
@@ -81,6 +84,10 @@ export type WorkspaceRepositoryTreeBrowserViewProps = Readonly<{
     scope: WorkspaceScopeBase;
     onOpenFile: (fullPath: string) => void;
     fileHref?: (fullPath: string) => string | null;
+    repositoryFileNavigation?: Readonly<{
+        resolve: (path: string, rootPath: string) => WorkspaceFileOpenInput;
+        open: RepositoryTreeFileNavigation['open'];
+    }>;
     onOpenFilePinned?: (fullPath: string) => void;
     density?: 'panel' | 'screen' | 'modal';
     searchQuery?: string;
@@ -94,8 +101,8 @@ export type WorkspaceRepositoryTreeBrowserViewProps = Readonly<{
     onWebDropTargetChange?: ((target: WorkspaceRepositoryTreeWebDropTarget) => void) | null;
     webDropHoverPath?: string | null;
     renderRowActions?: React.ComponentProps<typeof WorkspaceRepositoryTreeList>['renderRowActions'];
-    /** Target-aware review callbacks (Discard) are supplied by the Session/Project opener owner. */
-    buildFileMenuContext?: (path: string) => Partial<FileMenuContext>;
+    /** The opener supplies SCM actions for the repository-relative file. */
+    buildFileMenuContext?: (repositoryPath: string) => Partial<FileMenuContext>;
     /** Where a row's Copy Happier link opens; a Session tree defaults to its Session. */
     fileLinkTarget?: WorkspaceFileTarget | null;
     /** An inline create/rename field retains its rows until the interaction finishes. */
@@ -137,6 +144,7 @@ export type WorkspaceRepositoryTreeBrowserViewProps = Readonly<{
     folderPage?: Readonly<{
         path: string;
         onOpenFolder: (path: string) => void;
+        width?: number | null;
         renderRowMetadata?: React.ComponentProps<typeof WorkspaceRepositoryTreeList>['renderRowMetadata'];
         renderRowSubtitle?: React.ComponentProps<typeof WorkspaceRepositoryTreeList>['renderRowSubtitle'];
         onNodesChange?: React.ComponentProps<typeof WorkspaceRepositoryTreeList>['onNodesChange'];
@@ -222,6 +230,14 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
     const workspaceScmController = useWorkspaceScmSnapshotController(props.scmSnapshot === undefined && props.effectsEnabled !== false
         && (workspaceScope.workspace || machineRpcTargetAvailable) ? workspaceScope : null);
     const effectiveScmSnapshot = props.scmSnapshot !== undefined ? props.scmSnapshot : workspaceScmController.snapshot ?? null;
+    const repositoryRoot = effectiveScmSnapshot?.repo.rootPath ?? null;
+    const pathMapping = React.useMemo(() => createRepositoryTreePathMapping(workspaceScope.rootPath, repositoryRoot),
+        [workspaceScope.rootPath, repositoryRoot]);
+    const fileNavigation = props.repositoryFileNavigation;
+    const repositoryFileNavigation = React.useMemo<RepositoryTreeFileNavigation | undefined>(() => repositoryRoot && fileNavigation ? {
+        resolve: path => fileNavigation.resolve(path, repositoryRoot),
+        open: fileNavigation.open,
+    } : undefined, [fileNavigation, repositoryRoot]);
     // The one changed-file count (the header's, Git's): unknown keeps the All | Changed control, a known
     // zero (or no repository) hides it and shows every file (lab FB1z).
     const changedCount = effectiveScmSnapshot == null ? null
@@ -280,8 +296,8 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
 
     const folderPage = props.folderPage ?? null;
     const folderPageNavigation = React.useMemo(
-        () => (folderPage ? { onOpenFolder: folderPage.onOpenFolder } : null),
-        [folderPage?.onOpenFolder],
+        () => (folderPage ? { onOpenFolder: folderPage.onOpenFolder, width: folderPage.width } : null),
+        [folderPage?.onOpenFolder, folderPage?.width],
     );
     const showSearchBar = props.showSearchBar !== false && !folderPage;
     const webFileInputRef = React.useRef<HTMLInputElement | null>(null);
@@ -296,13 +312,14 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
         if (!isSafeWorkspaceRelativePath(path)) return;
         setSearchQuery('');
         setShowChangedOnly(false);
+        if (isDirectory) setView('list');
         revealPath(path, { focus: true });
         const current = expandedPathsRef.current;
         const ancestors = computeExpandedPathsForReveal({ expandedPaths: current, fullPath: path });
         const next = isDirectory && !ancestors.includes(path) ? [...ancestors, path] : ancestors;
         if (props.onExpandedPathsChange) props.onExpandedPathsChange(next);
         else storage.getState().setWorkspaceRepositoryTreeExpandedPaths(workspaceScope, next);
-    }, [workspaceScope, props.onExpandedPathsChange, setSearchQuery, revealPath, setShowChangedOnly]);
+    }, [workspaceScope, props.onExpandedPathsChange, setSearchQuery, revealPath, setShowChangedOnly, setView]);
 
     React.useEffect(() => {
         if (props.revealRequest) handleRevealPath(props.revealRequest.path);
@@ -465,7 +482,7 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
         })();
     }, [captureCreateLifetime, requestCreatePath, whileCreating, actionApproval.requestApproval, allowCreateActions, props.onOpenFile, props.onOpenFilePinned, refresh, setExpandedPaths, workspaceScope, revealPath]);
 
-    const createFolder = React.useCallback((parentDir?: string) => {
+    const createFolder = React.useCallback((parentDir?: string, absoluteRoot?: string) => {
         if (!allowCreateActions) return;
         const lifetime = captureCreateLifetime();
         void (async () => {
@@ -478,17 +495,19 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
             if (!lifetime.isCurrent() || typeof raw !== 'string') return;
             const directoryPath = raw.trim().replace(/\/+$/, '');
             if (!directoryPath) return;
-            if (!isSafeWorkspaceRelativePath(directoryPath)) {
+            if (!isSafeRepositoryTreePromptPath(directoryPath, absoluteRoot)) {
                 Modal.alert(t('common.error'), t('files.createFolderInvalidPath'));
                 return;
             }
 
             const complete = () => {
                 if (!lifetime.isCurrent()) return;
-                const nextExpanded = computeExpandedPathsForReveal({ expandedPaths: expandedPathsRef.current,
-                    fullPath: `${directoryPath}/.placeholder` });
-                revealPath(directoryPath);
-                setExpandedPaths(nextExpanded.includes(directoryPath) ? nextExpanded : [...nextExpanded, directoryPath]);
+                if (isSafeWorkspaceRelativePath(directoryPath)) {
+                    const nextExpanded = computeExpandedPathsForReveal({ expandedPaths: expandedPathsRef.current,
+                        fullPath: `${directoryPath}/.placeholder` });
+                    revealPath(directoryPath);
+                    setExpandedPaths(nextExpanded.includes(directoryPath) ? nextExpanded : [...nextExpanded, directoryPath]);
+                }
                 refresh();
             };
             const res = await whileCreating(lifetime.signal, workspaceCreateDirectory(workspaceFileSystemTargetFromScope(workspaceScope), directoryPath));
@@ -619,6 +638,7 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
         }
     }, [captureCurrentUploadAcquisition, createFile, createFolder, selectUploadDestination, startNativeUploads, transferActionsAvailable, uploadDestinationDir]);
 
+    const dropBackgroundDirectory = folderPage?.path ?? '';
     const dropZoneHandlers = useWebFileDropZone({
         enabled: transferActionsAvailable && Platform.OS === 'web',
         onFileDragActiveChange: webDropState.onFileDragActiveChange,
@@ -626,7 +646,9 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
             const dataTransfer = event?.dataTransfer;
             if (!dataTransfer) return;
             const isCurrent = captureCurrentUploadAcquisition();
-            const destinationDir = readRepositoryFileDropTarget(event)?.destinationDir ?? folderPage?.path ?? '';
+            const target = readRepositoryFileDropTarget(event, dropBackgroundDirectory);
+            if (!target || target.destinationDir === null) return;
+            const destinationDir = target.destinationDir;
             // The browser supplies the concrete DataTransfer at this external boundary.
             const dropped = await readWebDroppedEntries(dataTransfer as DataTransfer);
             const entries: WorkspaceUploadEntry[] = dropped.map((entry) => ({
@@ -641,7 +663,7 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
     const dropZoneHandlersWithRoot = React.useMemo(() => ({
         ...dropZoneHandlers,
         onDragEnter: (event: WebFileDragEvent) => {
-            const target = readRepositoryFileDropTarget(event);
+            const target = readRepositoryFileDropTarget(event, dropBackgroundDirectory);
             if (target) {
                 webDropState.onDropTargetChange(target);
                 props.onWebDropTargetChange?.(target);
@@ -649,14 +671,14 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
             dropZoneHandlers.onDragEnter(event);
         },
         onDragOver: (event: WebFileDragEvent) => {
-            const target = readRepositoryFileDropTarget(event);
+            const target = readRepositoryFileDropTarget(event, dropBackgroundDirectory);
             if (target) {
                 webDropState.onDropTargetChange(target);
                 props.onWebDropTargetChange?.(target);
             }
             dropZoneHandlers.onDragOver(event);
         },
-    }), [dropZoneHandlers, webDropState.onDropTargetChange, props.onWebDropTargetChange]);
+    }), [dropBackgroundDirectory, dropZoneHandlers, webDropState.onDropTargetChange, props.onWebDropTargetChange]);
 
     /** Files picked from a folder's menu upload into that folder (lab p-code ACTIONS). */
     const uploadInto = React.useCallback((destinationDir: string) => {
@@ -694,8 +716,8 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
     const openFolderBeside = React.useMemo(() => openGalleryFolderBeside ? (path: string, event?: unknown) => {
         openGalleryFolderBeside(path, event);
         // The folder now has the big view; the pane goes back to its list with that folder in view (lab SG2e).
-        setView('list');
         if (path) handleRevealPath(path, true);
+        else setView('list');
     } : null, [handleRevealPath, openGalleryFolderBeside, setView]);
     const openGalleryMediaBeside = galleryHost?.openMediaBeside ?? null;
     const openMediaBeside = React.useMemo(() => openGalleryMediaBeside ? (event?: unknown) => {
@@ -704,48 +726,74 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
         setView('list');
     } : null, [openGalleryMediaBeside, setView]);
     const showFolderAsList = React.useCallback((path: string) => {
-        setView('list');
         if (path) handleRevealPath(path, true);
+        else setView('list');
     }, [handleRevealPath, setView]);
     const changeChangedOnly = React.useCallback((next: boolean) => {
         if (view === 'media') setView('list');
         setShowChangedOnly(next);
     }, [setShowChangedOnly, setView, view]);
-    const galleryToolbar = React.useMemo(() => galleryHost ? {
+    const galleryToolbar = React.useMemo(() => (galleryHost || (view === 'gallery' && openFolderAsGallery)) ? {
         galleryView: { mode: view === 'gallery' ? 'gallery' as const : 'list' as const,
             onChange: (mode: 'list' | 'gallery') => (mode === 'gallery' ? showGallery(galleryPath) : setView('list')) },
-        media: galleryHost.media ? { selected: view === 'media', onSelect: () => setView('media') } : null,
+        media: galleryHost?.media ? { selected: view === 'media', onSelect: () => setView('media') } : null,
         onOpenMediaBeside: openMediaBeside,
-    } : null, [galleryHost, galleryPath, openMediaBeside, setView, showGallery, view]);
+    } : null, [galleryHost, galleryPath, openFolderAsGallery, openMediaBeside, setView, showGallery, view]);
     const defaultRenderRowActions = React.useCallback<NonNullable<WorkspaceRepositoryTreeBrowserViewProps['renderRowActions']>>((node, control) => {
         if (node.type !== 'file' && node.type !== 'directory') return null;
         const nodeKind: 'file' | 'directory' = node.type === 'file' ? 'file' : 'directory';
         const transferSizeBytes = node.type === 'file' && typeof node.sizeBytes === 'number'
             ? node.sizeBytes
             : null;
-        const fileMenuContext = nodeKind === 'file' ? props.buildFileMenuContext?.(node.path) : undefined;
+        const workspacePath = showChangedOnly ? pathMapping.toWorkspacePath(node.path) : node.path;
+        const repositoryPath = showChangedOnly ? node.path : pathMapping.toRepositoryPath(node.path);
+        const actionPath = workspacePath ?? pathMapping.toWorkspaceActionPath(node.path);
+        const repositoryFile = nodeKind === 'file' && workspacePath === null ? repositoryFileNavigation?.resolve(node.path) : undefined;
+        const repositoryHref = repositoryFile ? buildWorkspaceFileLink(repositoryFile) : null;
+        const absoluteRoot = workspacePath === null && actionPath !== null ? repositoryRoot ?? undefined : undefined;
+        const fileMenuContext = nodeKind === 'file' && repositoryPath !== null
+            ? props.buildFileMenuContext?.(repositoryPath)
+            : undefined;
+        const path = actionPath === '' ? workspaceScope.rootPath : actionPath ?? pathMapping.toRepositoryAbsolutePath(node.path);
+        const actionNode = { path, type: nodeKind, absoluteRoot };
         return (
             <RepositoryTreeRowActionsMenu
-                href={node.type === 'file' ? props.fileHref?.(node.path) : null}
-                path={node.path}
+                href={repositoryHref ?? (nodeKind === 'file' && workspacePath !== null ? props.fileHref?.(workspacePath) : null)}
+                path={path}
+                rowPath={node.path}
                 kind={nodeKind}
+                omitPathMutation={!actionPath}
                 disableWriteActions={!allowCreateActions}
-                downloadActionsEnabled={transferActionsAvailable && (transferSizeBytes == null || transferSizeBytes >= 0)}
-                share={rowShareTarget}
-                fileMenuContext={nodeKind === 'file' ? { ...fileMenuContext,
-                    machineReachable: machineRpcTargetAvailable,
-                    open: fileMenuContext?.open ?? (() => handleTreeOpenFile(node.path)),
-                } : openFolderAsGallery ? { openAsGallery: () => openFolderAsGallery(node.path) } : undefined}
-                folderCreation={nodeKind === 'directory' ? { newFolder: allowCreateActions, upload: transferActionsAvailable } : null}
+                downloadActionsEnabled={actionPath !== null && transferActionsAvailable && (transferSizeBytes == null || transferSizeBytes >= 0)}
+                share={actionPath === null ? null : rowShareTarget}
+                fileMenuContext={{
+                    ...(nodeKind === 'file' ? {
+                        ...fileMenuContext,
+                        machineReachable: machineRpcTargetAvailable,
+                        open: repositoryFile && repositoryFileNavigation ? () => repositoryFileNavigation.open(repositoryFile, 'preview')
+                            : workspacePath === null ? undefined : fileMenuContext?.open ?? (() => handleTreeOpenFile(workspacePath)),
+                    } : openFolderAsGallery && workspacePath !== null ? { openAsGallery: () => openFolderAsGallery(workspacePath) } : undefined),
+                    // The row menu can unmount before the clipboard callback runs.
+                    copyPath: fileMenuContext?.copyPath ?? (() => rowActions.onSelectRowMenuItem(actionNode, 'repository-tree-menuitem-copy-path')),
+                    copyLink: fileMenuContext?.copyLink ?? (repositoryHref ? () => rowActions.copyLink(repositoryHref) : undefined),
+                }}
+                folderCreation={nodeKind === 'directory' && actionPath !== null
+                    ? { newFolder: allowCreateActions, upload: transferActionsAvailable }
+                    : null}
                 onSelect={(itemId) => {
-                    if (itemId === 'repository-tree-menuitem-new-folder') createFolder(node.path);
-                    else if (itemId === 'repository-tree-menuitem-upload') uploadInto(node.path);
-                    else void rowActions.onSelectRowMenuItem({ path: node.path, type: nodeKind }, itemId);
+                    if (itemId === 'repository-tree-menuitem-new-folder') {
+                        if (actionPath !== null) createFolder(actionPath, absoluteRoot);
+                    } else if (itemId === 'repository-tree-menuitem-upload') {
+                        if (actionPath !== null) uploadInto(actionPath);
+                    } else {
+                        void rowActions.onSelectRowMenuItem(actionNode, itemId);
+                    }
                 }}
                 control={control}
             />
         );
-    }, [allowCreateActions, createFolder, handleTreeOpenFile, machineRpcTargetAvailable, openFolderAsGallery, props.buildFileMenuContext, props.fileHref, rowActions, rowShareTarget, transferActionsAvailable, uploadInto]);
+    }, [allowCreateActions, createFolder, handleTreeOpenFile, machineRpcTargetAvailable, openFolderAsGallery, pathMapping, props.buildFileMenuContext, props.fileHref,
+        repositoryFileNavigation, repositoryRoot, rowActions, rowShareTarget, showChangedOnly, transferActionsAvailable, uploadInto, workspaceScope.rootPath]);
 
     // This pane has no header of its own, so its + menu ends the toolbar (the session pane's header carries it).
     // Only a real name goes into "Couldn't list files on {machine}": a Machine still loading has a placeholder title,
@@ -847,6 +895,9 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
                     onOpenFile={handleTreeOpenFile}
                     onOpenFilePinned={handleTreeOpenFilePinned}
                     scmSnapshot={effectiveScmSnapshot}
+                    reviewChanges={!widget && !props.folderPage && !props.onRequestClose}
+                    pathMapping={pathMapping}
+                    repositoryFileNavigation={repositoryFileNavigation}
                     webFileDropEnabled={transferActionsAvailable && Platform.OS === 'web'}
                     webDropHoverPath={props.webDropHoverPath ?? webDropState.dropHoverPath}
                     renderRowActions={props.renderRowActions ?? defaultRenderRowActions}
@@ -870,19 +921,11 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
                     {...props.scrollProps}
                 />
                 <RepositoryTreeDropOverlay
-                    visible={webDropState.fileDragActive}
-                    destinationLabel={webDropState.dropDestinationDir || folderPage?.path || rootLabel}
+                    visible={webDropState.fileDragActive && webDropState.dropDestinationDir !== null}
+                    destinationLabel={webDropState.dropDestinationDir || rootLabel}
                 />
                 {props.scrollOverlay}
             </View>
-            <RepositoryTreeTransferStatusBar
-                uploadState={transfers.uploadState}
-                downloadState={transfers.downloadState}
-                machineName={reachability.machineName}
-                onCancelUploads={transfers.cancelUploads}
-                onDismissUploadFailure={transfers.dismissUploadFailure}
-                onCancelDownload={transfers.cancelDownload}
-            />
         </WebDropTargetView>
     );
 
@@ -970,6 +1013,14 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
                     />
                     </React.Suspense>
                 ) : dropZone}
+            <RepositoryTreeTransferStatusBar
+                uploadState={transfers.uploadState}
+                downloadState={transfers.downloadState}
+                machineName={reachability.machineName}
+                onCancelUploads={transfers.cancelUploads}
+                onDismissUploadFailure={transfers.dismissUploadFailure}
+                onCancelDownload={transfers.cancelDownload}
+            />
         </View>
         </CheckoutReachabilityScope>
     );

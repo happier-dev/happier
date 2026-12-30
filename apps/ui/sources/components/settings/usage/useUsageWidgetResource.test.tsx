@@ -182,11 +182,14 @@ describe('Usage widget shared Resource selection', () => {
             expect(model.freshness).toBe(freshness);
             expect(model.slice?.sources).toContainEqual({ source: 'quota', status, asOfMs: observed });
             expect(usageCoverageSummary(model.slice!, ['quota'])).toBe(usagePartialHistoryLabel());
+            const quotaHistoryReads = () => home!.requests.filter(request =>
+                request.path === '/v4/connect/qualified/provider-account-usage/history');
+            expect(quotaHistoryReads()).toHaveLength(0);
             await act(async () => {
                 expect(await model.refresh()).toMatchObject({ ok: true, result: { status: 'refreshed' } });
             });
             expect(hook.getCurrent().slice?.sources).toContainEqual(head);
-            expect(home!.requests.filter(request => request.path.endsWith('/history'))).toHaveLength(0);
+            expect(quotaHistoryReads()).toHaveLength(0);
             const response = await createDefaultActionExecutor().execute('usage.query', queryPlan.input!,
                 { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
             expect(response).toMatchObject({ ok: true, result: { results: [{
@@ -1164,7 +1167,7 @@ describe('Usage widget shared Resource selection', () => {
             expect.soft({ cold, reopened }, 'adding seven batched bodies adds no Profile observers')
                 .toEqual({ cold: closed, reopened: closed });
             await screen.update(tree(<FactBody />));
-            expect(await publishScope(), 'the standalone body still observes Account scope').toBeGreaterThan(closed);
+            expect(await publishScope(), 'a signed-out standalone body does not observe Account scope').toBe(closed);
         } finally {
             await screen.unmount();
             observation.mockRestore();

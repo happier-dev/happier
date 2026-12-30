@@ -3,13 +3,16 @@ import { WorkspaceRouteEntry } from '@/components/appShell/workspace/createWorks
 import { useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
 import { ReviewDetailHost } from '@/components/reviews/detail/ReviewDetailHost';
 import { readPluginReviewPageSelection } from '@/components/plugins/pages/pluginPageRoute';
+import { readArtifactThreadRouteParam } from '@/components/artifacts/artifactViewRoute';
 
 /** A typed Review link opens the Review and its comments through the named Home. */
 export function ReviewDetailRoute(): React.ReactElement {
-    const params = useLocalSearchParams<{ id: string; thread?: string; serverId?: string;
+    const params = useLocalSearchParams<{ id: string; thread?: string; serverId?: string; roundOrdinal?: string; step?: string; oneByOne?: string;
         pluginId?: string; localId?: string; pluginPath?: string; view?: string }>();
-    return <ReviewDetailHost key={params.serverId} reviewId={params.id} serverId={params.serverId}
-        focusThreadId={params.thread} pluginPageSelection={readPluginReviewPageSelection(params)} />;
+    const requestedRound = typeof params.roundOrdinal === 'string' ? Number(params.roundOrdinal) : NaN;
+    const roundOrdinal = Number.isSafeInteger(requestedRound) && requestedRound > 0 ? requestedRound : undefined;
+    return <ReviewDetailHost roundOrdinal={roundOrdinal} key={params.serverId} reviewId={params.id} serverId={params.serverId}
+        focusThreadId={readArtifactThreadRouteParam(params.thread)} step={typeof params.step === 'string' ? params.step : undefined} oneByOne={params.oneByOne === '1'} pluginPageSelection={readPluginReviewPageSelection(params)} />;
 }
 export { ReviewDetailRoute as WorkspaceRouteBody };
 export default function RouteEntry() { return <WorkspaceRouteEntry Body={ReviewDetailRoute} />; }

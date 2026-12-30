@@ -24,13 +24,16 @@ import { t } from '@/text';
 const testID = 'private-service-preview';
 
 export function WorkspaceRouteBody() {
-    const { serverId, machineId, targetId } = useLocalSearchParams<{ serverId?: string; machineId?: string; targetId?: string }>();
+    const { serverId, machineId, targetId, sessionId } = useLocalSearchParams<{
+        serverId?: string; machineId?: string; targetId?: string; sessionId?: string;
+    }>();
     const locator = React.useMemo(() => {
-        if (typeof serverId !== 'string' || typeof machineId !== 'string' || typeof targetId !== 'string') return null;
+        if (typeof serverId !== 'string' || typeof machineId !== 'string' || typeof targetId !== 'string'
+            || (sessionId !== undefined && typeof sessionId !== 'string')) return null;
         return parseLocalServiceDeclarationPreviewLandingUrlV1(
-            new URL(formatLocalServiceDeclarationPreviewLandingPathV1({ serverId, machineId, targetId }), 'https://route.invalid').href,
+            new URL(formatLocalServiceDeclarationPreviewLandingPathV1({ serverId, machineId, targetId, sessionId }), 'https://route.invalid').href,
         );
-    }, [serverId, machineId, targetId]);
+    }, [serverId, machineId, targetId, sessionId]);
     if (!locator) return <SurfaceStateCard replacesContent kind="unavailable" title={t('localServices.source.preview')}
         reason={t('localServices.actions.failure.browserViewUnavailable')} />;
     return <PrivatePreviewLanding key={JSON.stringify(locator)} locator={locator} />;
@@ -73,9 +76,12 @@ function PrivatePreviewLanding({ locator }: Readonly<{ locator: LocalServiceDecl
     const { result } = settled;
     if (result && 'status' in result && result.status === 'succeeded') {
         return <BrowserDetailsSurface
-            presentationSlotId={JSON.stringify([binding.scope.serverId, locator.machineId, locator.targetId])}
+            presentationSlotId={JSON.stringify([binding.scope.serverId, locator.machineId, locator.targetId, locator.sessionId])}
             keepAliveAboveRouter={false}
-            resource={{ kind: 'browserSurface', target: result.target, currentUrl: result.currentUrl }}
+            resource={{ kind: 'browserSurface', target: result.target }}
+            localServicePreviewAdmission={result.registeredTarget && {
+                targetId: result.target.targetId, previewId: result.registeredTarget.targetId,
+            }}
             serverId={binding.scope.serverId}
             machineId={locator.machineId}
             pluginAccountLifetime={binding}

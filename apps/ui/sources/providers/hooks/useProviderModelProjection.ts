@@ -5,11 +5,14 @@ import { useProviderReadOnOpen } from './useProviderReadOnOpen';
 import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/selection/v1';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
-import type { DaemonProviderModelProjectionResponseV1 } from '@happier-dev/protocol/rpc';
+import type { DaemonProviderModelProjectionRequestV1, DaemonProviderModelProjectionResponseV1 } from '@happier-dev/protocol/rpc';
+import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
 
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { providerErrorFromRpcFailure } from '@/providers/actions/client';
+import { providerErrorFromRpcFailure, type ProviderModelProjectionObservation } from '@/providers/actions/client';
+import { readScopedAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
+import { resolvePickedAccountModelsMachineId } from '@/providers/actions/pickedAccountModelsMachine';
 import { useProviderActionClient } from '@/providers/actions/useProviderActionClient';
 import { subscribeMachineRpcRecovery } from '@/sync/runtime/orchestration/serverScopedRpc/subscribeMachineRpcRecovery';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
@@ -28,21 +31,22 @@ import {
 type ProjectionError = Extract<DaemonProviderModelProjectionResponseV1, { status: 'error' }>['error'];
 type ProjectionSuccess = Extract<DaemonProviderModelProjectionResponseV1, { status: 'success' }>;
 
+export const EMPTY_PICKER_CONNECTED_SERVICES: ConnectedServiceBindingsV2 = { v: 2, bindingsByServiceId: {} };
 const EMPTY_REFRESH_FAILURES: Readonly<NonNullable<ProjectionSuccess['refreshFailures']>> = Object.freeze([]);
 const selectCatalogContent = (snapshot: ProviderCatalogSnapshot | null) => snapshot?.data ?? DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1;
 
 function projectionCarriesSelectionRecovery(data: ProjectionSuccess): boolean {
-    if (data.currentSelectionRecovery !== null) return true;
+    if (data.currentSelectionRecovery != null) return true;
     return data.groups.some(group => group.rows.some(row => (
         row.visibility === 'hidden_current_selection'
-        || (row.catalog.stale && row.catalog.observedAt === undefined && row.catalog.staleAt === undefined)
+        || row.catalog.selectionRecovery === true
     )));
 }
 
 function projectionContainsVisibleSelection(data: ProjectionSuccess, selectionKey: string): boolean {
     const matchesSelection = (row: ProjectionSuccess['groups'][number]['rows'][number]) => (
         row.visibility === 'visible'
-        && !(row.catalog.stale && row.catalog.observedAt === undefined && row.catalog.staleAt === undefined)
+        && row.catalog.selectionRecovery !== true
         && sessionModelSelectionKey(row.ref) === selectionKey
     );
     return data.groups.some(group => group.rows.some(matchesSelection))
@@ -59,14 +63,19 @@ type ProjectionState = Readonly<{
 }>;
 
 /** Presentation consumes the settled Machine inventory without loading Machine content. */
-export function useProviderPickerMachineIsShared(serverId: string | null | undefined, machineId: string | null | undefined,
-    restrictedOnly = false) {
+function useProviderPickerSharedMachineAccess(serverId: string | null | undefined, machineId: string | null | undefined) {
     const targets = React.useMemo(() => machineId ? [{ serverId, machineId }] : [], [serverId, machineId]);
     return useServerScopedMachineRecordSelection(targets,
         state => {
             const machine = machineId ? resolveServerScopedMachine(state, serverId, machineId) : null;
-            return machine?.isShared === true && (!restrictedOnly || machine.accessClass !== 'full');
+            return machine?.isShared === true ? machine.accessClass ?? 'unknown' : null;
         });
+}
+
+export function useProviderPickerMachineIsShared(serverId: string | null | undefined, machineId: string | null | undefined,
+    restrictedOnly = false) {
+    const access = useProviderPickerSharedMachineAccess(serverId, machineId);
+    return access !== null && (!restrictedOnly || access !== 'full');
 }
 
 export function useProviderModelProjection(query: Readonly<{
@@ -92,13 +101,21 @@ export function useProviderModelProjection(query: Readonly<{
     observeSavedCatalogs?: true;
     connectedAccountSourcePurpose?: QualifiedConnectedAccountPurposeV1;
     favoriteSelections?: readonly ProviderBoundModelRef[];
+    favoriteConnectedAccountModels?: Readonly<NonNullable<DaemonProviderModelProjectionRequestV1['favoriteConnectedAccountModels']>>;
     /** One gathered Home catalog; only the exact execution Machine resolves delivery. */
     teamCredentialResources?: readonly TeamCredentialResourceCatalogEntryV1[];
 }>) {
-    const sharedMachine = useProviderPickerMachineIsShared(query.serverId, query.enabled ? query.machineId : null, true);
-    // The person's accounts stay off a Restricted shared computer: a whole picker there reads only the chosen Provider.
+    const sharedAccess = useProviderPickerSharedMachineAccess(query.serverId, query.enabled ? query.machineId : null);
+    const sharedMachine = sharedAccess !== null && sharedAccess !== 'full';
+    const connectedFavorites = !sharedMachine && query.machineId && !query.sourceConnectionId
+        && !query.connectedAccountSourcePurpose && !query.teamCredentialResources && query.mode !== 'management'
+        && query.favoriteConnectedAccountModels?.length ? query.favoriteConnectedAccountModels : undefined;
+    // A Restricted shared computer cannot list the person's connected accounts.
     const input = sharedMachine && query.includeSavedConnections
-        ? { ...query, connectedServices: undefined, includeSavedConnections: undefined } : query;
+        ? { ...query, connectedServices: undefined, includeSavedConnections: undefined }
+        : connectedFavorites && !query.connectedServices
+            ? { ...query, connectedServices: EMPTY_PICKER_CONNECTED_SERVICES, includeSavedConnections: true as const }
+            : query;
     const combinedProjectionRequested = input.includeSavedConnections === true;
     const observeSavedCatalogs = input.observeSavedCatalogs === true;
     // Provider projection accepts Account/native refs. A Team source is already
@@ -108,19 +125,24 @@ export function useProviderModelProjection(query: Readonly<{
         ? currentSelection : undefined;
     const personalProjection = input.connectedServices === undefined && input.teamCredentialResources === undefined;
     const guestPersonalProjection = sharedMachine && personalProjection;
-    const sourceConnectionId = input.sourceConnectionId ?? (guestPersonalProjection
+    const wholeGuestPicker = sharedAccess === 'restricted' && guestPersonalProjection && query.includeSavedConnections
+        && !input.sourceConnectionId && input.mode !== 'management';
+    const exactGuestSource = guestPersonalProjection && !wholeGuestPicker;
+    const sourceConnectionId = input.sourceConnectionId ?? (exactGuestSource
         && providerSelection && !('source' in providerSelection) ? providerSelection.providerConnectionId ?? undefined : undefined);
-    const requestedSelection = (guestPersonalProjection && providerSelection?.providerConnectionId !== sourceConnectionId)
-        || (observeSavedCatalogs && providerSelection?.providerConnectionId === null)
+    const requestedSelection = (exactGuestSource && providerSelection?.providerConnectionId !== sourceConnectionId)
+        || ((observeSavedCatalogs || wholeGuestPicker) && providerSelection?.providerConnectionId === null)
         ? undefined : providerSelection;
-    const requestedFavorites = guestPersonalProjection
+    const requestedFavorites = exactGuestSource
         ? input.favoriteSelections?.filter(ref => ref.providerConnectionId === sourceConnectionId)
         : input.favoriteSelections;
     const emptyConnectedSources = input.connectedServices !== undefined
         && Object.keys(input.connectedServices.bindingsByServiceId).length === 0;
-    const unselectedGuestSources = sharedMachine && ((personalProjection && !sourceConnectionId) || emptyConnectedSources);
+    const unselectedGuestSources = sharedMachine && ((exactGuestSource && !sourceConnectionId) || emptyConnectedSources);
     const scopeEnabled = Boolean(input.enabled && input.agentTargetKey && !unselectedGuestSources);
     const { describeProviderModels, ready, pendingApproval, accountScope: { resolution, binding } } = useProviderActionClient(scopeEnabled ? input.serverId : []);
+    const fullGuestPicker = scopeEnabled && sharedAccess === 'full' && !sourceConnectionId
+        && !input.connectedAccountSourcePurpose && !input.teamCredentialResources && input.mode !== 'management';
     const accountLifetime = captureActiveServerAccountScopeLifetime();
     const [state, setState] = React.useState<ProjectionState>({
         scopeKey: null,
@@ -142,7 +164,10 @@ export function useProviderModelProjection(query: Readonly<{
     const activeRef = React.useRef(active);
     activeRef.current = active;
     const selectionKey = requestedSelection ? sessionModelSelectionKey(requestedSelection) : '';
-    const favoriteKeys = requestedFavorites?.map(sessionModelSelectionKey) ?? [];
+    const favoriteKeys = [
+        ...(requestedFavorites?.map(sessionModelSelectionKey) ?? []),
+        ...(connectedFavorites?.map(({ ref, binding }) => stableJsonStringify([sessionModelSelectionKey(ref), binding])) ?? []),
+    ];
     const accountScopeKey = resolution.kind === 'bound' ? serverAccountScopeKeySuffix(resolution.scope) : input.serverId;
     const credentialKey = binding?.credentialKey ?? null;
     const baseScopeKey = modelProjectionScopeKey({ ...input, sourceConnectionId, selectionKey: '', favoriteKeys, accountScopeKey, credentialKey });
@@ -151,7 +176,7 @@ export function useProviderModelProjection(query: Readonly<{
     if (scopeEnabled && binding?.credentialKey && binding.isCurrent() && (accountLifetime?.isCurrent() ?? true)
         && retainedSelectionRef.current?.baseScopeKey === baseScopeKey
         && retainedSelectionRef.current.selectionKey !== selectionKey) {
-        const retainedData = getProviderModelProjectionSnapshot(binding.scope, binding.credentialKey, retainedSelectionRef.current.scopeKey);
+        const retainedData = getProviderModelProjectionSnapshot(binding.scope, binding.credentialKey, retainedSelectionRef.current.scopeKey)?.value;
         if (retainedData && !projectionCarriesSelectionRecovery(retainedData)
             && (selectionKey === '' || projectionContainsVisibleSelection(retainedData, selectionKey))) {
             effectiveSelectionKey = retainedSelectionRef.current.selectionKey;
@@ -168,7 +193,15 @@ export function useProviderModelProjection(query: Readonly<{
     const subscribeSnapshot = React.useCallback((listener: () => void) => scopeEnabled && active && binding?.credentialKey && binding.isCurrent()
         ? subscribeProviderModelProjectionSnapshot(binding.scope, binding.credentialKey, scopeKey, listener) : () => {},
     [binding, active, scopeEnabled, scopeKey]);
-    const data = React.useSyncExternalStore(subscribeSnapshot, readSnapshot, readSnapshot);
+    const snapshot = React.useSyncExternalStore(subscribeSnapshot, readSnapshot, readSnapshot);
+    const display = snapshot?.value ?? null;
+    const data = snapshot?.kind === 'projection' ? snapshot.value : null;
+    const observeSavedSources = (input.mode === 'picker' || input.open !== undefined || query.includeSavedConnections === true)
+        && sharedAccess === null && Boolean(input.machineId) && !sourceConnectionId
+        && input.mode !== 'management' && !input.teamCredentialResources && !input.connectedAccountSourcePurpose
+        && (input.connectedServices === undefined || combinedProjectionRequested);
+
+
     useProviderModelQueryRetention(scopeEnabled ? binding?.scope ?? null : null, binding?.credentialKey ?? null, scopeKey);
     const error = stateMatchesScope ? state.error : null;
     // Choosing a model of a connected account also asks for that account's list. Until it answers, the rows the
@@ -176,9 +209,9 @@ export function useProviderModelProjection(query: Readonly<{
     const askedKey = modelProjectionScopeKey({ ...input, connectedServices: undefined, sourceConnectionId, selectionKey: '', favoriteKeys, accountScopeKey, credentialKey });
     const lastAnswerRef = React.useRef<{ askedKey: string; data: ProjectionSuccess } | null>(null);
     if (!scopeEnabled || lastAnswerRef.current?.askedKey !== askedKey) lastAnswerRef.current = null;
-    if (scopeEnabled && data) lastAnswerRef.current = { askedKey, data };
+    if (scopeEnabled && display) lastAnswerRef.current = { askedKey, data: display };
     const lastAnswer = lastAnswerRef.current?.data ?? null;
-    const shownData = data ?? (scopeEnabled && !error && lastAnswer && currentSelection
+    const shownData = display ?? (scopeEnabled && !error && lastAnswer && currentSelection
         && projectionContainsVisibleSelection(lastAnswer, sessionModelSelectionKey(currentSelection)) ? lastAnswer : null);
     const loading = active && scopeEnabled
         && (resolution.kind === 'resolving' || resolution.kind === 'bound')
@@ -221,29 +254,75 @@ export function useProviderModelProjection(query: Readonly<{
         pendingRead.current?.abort();
         const controller = new AbortController();
         pendingRead.current = controller;
-        setState((current) => current.scopeKey === scopeKey
-            && current.accountLifetime === accountLifetime
+        setState((current) => current.scopeKey === scopeKey && current.accountLifetime === accountLifetime
             ? { ...current, loading: true }
             : { scopeKey, accountLifetime, error: null, loading: true });
         const publish = beginProviderModelProjectionRead(binding.scope, binding.credentialKey, scopeKey);
+        const onModelProjectionObserved = ({ connectionId, projection }: ProviderModelProjectionObservation) => {
+            // The Machine read can outlive its first borrower. The snapshot owns credential retirement.
+            if (accountLifetime?.isCurrent() ?? true) publish(projection, connectionId);
+        };
         try {
-            const result = await describeProviderModels({
+            const fullEncryptedGuestPicker = fullGuestPicker
+                && (input.connectedServices === undefined || input.includeSavedConnections === true)
+                && await readScopedAccountEncryptionMode(binding.scope, controller.signal) === 'e2ee';
+            if (requestGeneration !== generation.current || !requestStillCurrent()) return null;
+            // Use the source-less read for the selected computer's saved Provider grants.
+            const savedInput = fullEncryptedGuestPicker
+                ? { ...input, connectedServices: undefined, includeSavedConnections: undefined }
+                : input;
+            const accountModelsMachineId = fullEncryptedGuestPicker && input.includeSavedConnections && input.machineId
+                ? resolvePickedAccountModelsMachineId(input.serverId, input.machineId, binding.scope) : null;
+            // Keep the Connected Account read on the requester's own online computer when available.
+            const managedSourcesRead = accountModelsMachineId && accountModelsMachineId !== input.machineId
+                ? describeProviderModels({
+                    ...(forceRefresh ? { machineId: accountModelsMachineId, forceRefresh: true as const } : { machineId: accountModelsMachineId }),
+                    serverId: input.serverId,
+                    agentTargetKey: input.agentTargetKey,
+                    connectedServices: query.connectedServices ?? EMPTY_PICKER_CONNECTED_SERVICES,
+                    ...(input.mode ? { mode: input.mode } : {}),
+                    ...(connectedFavorites ? { favoriteConnectedAccountModels: [...connectedFavorites] } : {}),
+                }, { signal: controller.signal }).catch((caught: unknown) => {
+                    if (isActionApprovalDeclinedErrorCode((caught as { code?: unknown } | null)?.code)) return null;
+                    return { status: 'error' as const, error: providerErrorFromRpcFailure(caught, { machineId: accountModelsMachineId }) };
+                })
+                : null;
+            const saved = await describeProviderModels({
                 // Keep the refresh discriminator correlated with its required machine.
-                ...(forceRefresh && input.machineId
+                ...(forceRefresh && input.machineId && !wholeGuestPicker && !fullEncryptedGuestPicker
                     ? { machineId: input.machineId, forceRefresh: true as const }
                     : input.machineId ? { machineId: input.machineId } : {}),
                 serverId: input.serverId,
                 agentTargetKey: input.agentTargetKey,
                 ...(input.mode ? { mode: input.mode } : {}),
-                ...(requestedSelection ? { currentSelection: requestedSelection } : {}),
+                ...(requestedSelection && !(fullEncryptedGuestPicker && requestedSelection.providerConnectionId === null)
+                    ? { currentSelection: requestedSelection } : {}),
                 ...(sourceConnectionId ? { sourceConnectionId } : {}),
-                ...(input.connectedServices ? { connectedServices: input.connectedServices } : {}),
-                ...(input.includeSavedConnections ? { includeSavedConnections: true as const } : {}),
+                ...(savedInput.connectedServices ? { connectedServices: savedInput.connectedServices } : {}),
+                ...(savedInput.includeSavedConnections ? { includeSavedConnections: true as const } : {}),
                 ...(observeSavedCatalogs ? { observeSavedCatalogs: true as const } : {}),
                 ...(input.connectedAccountSourcePurpose ? { connectedAccountSourcePurpose: input.connectedAccountSourcePurpose } : {}),
                 ...(requestedFavorites ? { favoriteSelections: [...requestedFavorites] } : {}),
+                ...(connectedFavorites && !fullEncryptedGuestPicker ? { favoriteConnectedAccountModels: [...connectedFavorites] } : {}),
                 ...(input.teamCredentialResources ? { teamCredentialResources: [...input.teamCredentialResources] } : {}),
-            }, { signal: controller.signal });
+            }, { signal: controller.signal, ...(observeSavedSources ? { onModelProjectionObserved } : {}) }).catch((caught: unknown) => {
+                if (!managedSourcesRead || isActionApprovalDeclinedErrorCode((caught as { code?: unknown } | null)?.code)) throw caught;
+                return { status: 'error' as const, error: providerErrorFromRpcFailure(caught, {
+                    ...(input.machineId ? { machineId: input.machineId } : {}),
+                }) };
+            });
+            const managed = await managedSourcesRead;
+            const savedGroups = saved.status === 'success' ? saved.groups : [];
+            const result: DaemonProviderModelProjectionResponseV1 = fullEncryptedGuestPicker && input.includeSavedConnections && (managed || saved.status === 'success')
+                ? {
+                    ...(saved.status === 'success' ? saved : { status: 'success' as const, agentTargetKey: input.agentTargetKey }),
+                    groups: [...savedGroups, ...(managed?.status === 'success' ? managed.groups : [])],
+                    combinedProjection: {
+                        savedConnections: saved.status === 'error' ? saved : { status: 'success', groupCount: savedGroups.length },
+                        managedSources: managed?.status === 'error' ? managed : { status: 'success' },
+                    },
+                }
+                : saved;
             if (requestGeneration !== generation.current || !requestStillCurrent()) return null;
             if (input.includeSavedConnections && result.status === 'success' && !result.combinedProjection) {
                 throw createProviderErrorV1('provider_rpc_response_invalid');
@@ -300,12 +379,14 @@ export function useProviderModelProjection(query: Readonly<{
         ready,
         input.agentTargetKey,
         scopeEnabled,
-        guestPersonalProjection,
+        wholeGuestPicker,
+        fullGuestPicker,
         sourceConnectionId,
         input.machineId,
         input.mode,
         input.serverId,
         observeSavedCatalogs,
+        observeSavedSources,
         scopeKey,
         effectiveSelectionKey,
     ]);
@@ -376,11 +457,11 @@ export function useProviderModelProjection(query: Readonly<{
 
     return React.useMemo(() => ({
         data, error,
-        /** `data`, or while a picked account's own list is still read the rows it was picked from. Display only. */
+        /** Settled rows with completed source observations overlaid while the batch is pending. Display only. */
         shownData,
-        refreshFailures: data?.refreshFailures ?? EMPTY_REFRESH_FAILURES,
+        refreshFailures: display?.refreshFailures ?? EMPTY_REFRESH_FAILURES,
         combinedProjectionRequested,
         loading, status, refresh, refreshWithResult,
         pendingApproval,
-    }), [data, shownData, error, combinedProjectionRequested, loading, status, refresh, refreshWithResult, pendingApproval]);
+    }), [data, shownData, display, error, combinedProjectionRequested, loading, status, refresh, refreshWithResult, pendingApproval]);
 }

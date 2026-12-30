@@ -6,7 +6,6 @@ import { SessionViewerProjectionV1Schema } from '@happier-dev/protocol/sessions/
 
 import { composeCurrentUiContextSnapshot } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
-import { describeVoiceCurrentUi } from '@/voice/tools/currentUiContextToolPort';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { installDisconnectedServerSocketBoundary, settleInitialHomeReadsForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -843,7 +842,7 @@ describe('voiceHooks privacy settings (opt-out defaults)', () => {
       expect(snapshot.navigation.title).toBe(title);
       voiceHooks.onCurrentUiContextChanged(
         controlSessionId,
-        describeVoiceCurrentUi({ readCurrentSessionId: () => session.id }, snapshot),
+        { ...snapshot, session: { sessionId: session.id, title } },
         projector,
       );
     };

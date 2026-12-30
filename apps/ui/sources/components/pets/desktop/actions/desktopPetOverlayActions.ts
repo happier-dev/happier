@@ -17,34 +17,6 @@ export type DesktopPetOverlayActionExecutor = Readonly<{
     ) => Promise<ActionExecuteResult>;
 }>;
 
-export async function openDesktopPetOverlayTrayItem(params: Readonly<{
-    item: PetCompanionTrayItem;
-    executor: DesktopPetOverlayActionExecutor;
-    showMainWindow: (payload: Readonly<{
-        reason: 'tray-action';
-        targetServerId: string;
-        targetSessionId: string;
-    }>) => void | Promise<void>;
-}>): Promise<ActionExecuteResult> {
-    const context: ActionExecutorContext = {
-        defaultSessionId: params.item.address.sessionId,
-        serverId: params.item.address.serverId,
-    };
-    const result = await params.executor.execute(
-        'session.open',
-        { sessionId: params.item.address.sessionId },
-        context,
-    );
-    if (result.ok) {
-        await params.showMainWindow({
-            reason: 'tray-action',
-            targetServerId: params.item.address.serverId,
-            targetSessionId: params.item.sessionId,
-        });
-    }
-    return result;
-}
-
 export async function sendDesktopPetOverlayQuickReply(params: Readonly<{
     item: PetCompanionTrayItem;
     message: string;

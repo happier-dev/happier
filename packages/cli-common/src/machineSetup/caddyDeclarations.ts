@@ -11,7 +11,67 @@ export const nativeCaddyProfile = {
         { id: 'caddy-public-http', exposure: 'public', protocol: 'tcp', containerPort: 80, hostPort: 80 },
         { id: 'caddy-public-https', exposure: 'public', protocol: 'tcp', containerPort: 443, hostPort: 443 },
     ],
+    initialConfig(ingress: 'private' | 'public'): string {
+        const profile = nativeCaddyProfile;
+        return JSON.stringify(materializeCaddyInitialConfigV1({
+            adminSocket: `${profile.adminDirectory}/admin.sock`,
+            originListen: [`:${profile.portRequirement.containerPort}`],
+            ...(ingress === 'public' ? {
+                publicListen: [`:${profile.publicPortRequirements[1].containerPort}`],
+                publicHttpListen: [`:${profile.publicPortRequirements[0].containerPort}`],
+            } : {}),
+        }));
+    },
 } as const;
+
+export type CaddyInitialConfigInput = Readonly<{
+    adminSocket: string;
+    originListen: readonly [string, ...string[]];
+    privateServer?: string;
+    publicListen?: readonly [string, ...string[]];
+    publicHttpListen?: readonly [string, ...string[]];
+    publicServer?: string;
+}>;
+export type CaddyInitialConfig = {
+    admin: { listen: string; config: { persist: true } };
+    apps: { http: { servers: Record<string, {
+        listen: readonly string[]; automatic_https: { disable: true } | { disable_redirects: true };
+        tls_connection_policies?: readonly Record<string, never>[];
+        routes: { handle: { handler: 'static_response'; status_code: 404 }[]; terminal: true }[];
+        errors: { routes: never[] };
+    }> }; tls?: { automation: { policies: unknown[] }; certificates: { load_pem: unknown[] } } };
+};
+
+/** Initial seed and later exact effects share the public HTTP server identity. */
+export function caddyPublicHttpServerId(publicServer: string): string { return `${publicServer}_http`; }
+
+/** P20's durable seed; public listeners exist only for reviewed public bindings. */
+export function materializeCaddyInitialConfigV1(input: CaddyInitialConfigInput): CaddyInitialConfig {
+    if (Boolean(input.publicListen) !== Boolean(input.publicHttpListen)) throw new Error('public_listener_pair_required');
+    const result: CaddyInitialConfig = {
+        admin: { listen: `unix/${input.adminSocket}|0660`, config: { persist: true } },
+        apps: { http: { servers: {
+            [input.privateServer ?? 'happier_private']: {
+                listen: input.originListen, automatic_https: { disable: true },
+                routes: [{ handle: [{ handler: 'static_response', status_code: 404 }], terminal: true }],
+                errors: { routes: [] },
+            },
+        } } },
+    };
+    if (input.publicListen && input.publicHttpListen) {
+        const publicServer = input.publicServer ?? 'happier_public';
+        result.apps.http.servers[publicServer] = {
+            listen: input.publicListen, automatic_https: { disable_redirects: true }, tls_connection_policies: [{}],
+            routes: [{ handle: [{ handler: 'static_response', status_code: 404 }], terminal: true }], errors: { routes: [] },
+        };
+        result.apps.http.servers[caddyPublicHttpServerId(publicServer)] = {
+            listen: input.publicHttpListen, automatic_https: { disable: true },
+            routes: [{ handle: [{ handler: 'static_response', status_code: 404 }], terminal: true }], errors: { routes: [] },
+        };
+        result.apps.tls = { automation: { policies: [] }, certificates: { load_pem: [] } };
+    }
+    return result;
+}
 
 export function resolveCaddyHostPaths(input: Readonly<{
     stateDirectory?: string; adminDirectory?: string; rootlessDaemonUsername?: string;
@@ -21,6 +81,8 @@ export function resolveCaddyHostPaths(input: Readonly<{
     return { stateDirectory, adminDirectory: input.adminDirectory
         ?? (rootless ? `${stateDirectory}/admin` : nativeCaddyProfile.adminDirectory) };
 }
+
+export const caddyInitialConfigStepId = 'caddy-initial-config';
 
 type Directory = Extract<MachineRecipeStepDeclarationV1, { kind: 'directory' }>;
 type File = Extract<MachineRecipeStepDeclarationV1, { kind: 'file' }>;
@@ -52,7 +114,7 @@ export function createCaddyContainerSetupDeclarations(input: Readonly<{
             id: `caddy-${name}-directory`, kind: 'directory', path: `${stateDirectory}/${name}`, owner: writableOwner, group: writableGroup, mode: 0o700,
         })),
         { id: 'caddy-admin-directory', kind: 'directory', path: adminDirectory, owner: writableOwner, group: daemonGroup, mode: rootless ? 0o700 : 0o750 },
-        { id: 'caddy-initial-config', kind: 'file', path: `${stateDirectory}/initial.json`, owner: 'root', group: input.daemonGroup, mode: 0o640,
+        { id: caddyInitialConfigStepId, kind: 'file', path: `${stateDirectory}/initial.json`, owner: 'root', group: input.daemonGroup, mode: 0o640,
             ...(input.expectedContentDigest !== undefined ? { expectedContentDigest: input.expectedContentDigest } : {}),
             content: { kind: 'literal', value: input.initialConfig } },
     ];

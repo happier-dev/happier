@@ -1,5 +1,6 @@
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it } from 'vitest';
+import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createDeferred, renderHook, standardCleanup } from '@/dev/testkit';
 import { useBulkSessionComposer } from './useBulkSessionComposer';
 
@@ -49,6 +50,20 @@ it('sends the latest per-item intent and leaves other overrides outside the Acti
     expect(payloads).toHaveLength(2);
 });
 
+it('counts two settings recipients across Homes when each receives both model and permission changes', async () => {
+    const addresses = ['first-home', 'second-home'].map(serverId => ({ serverId, sessionId: 'same-session' }));
+    const targets = addresses.map(address => ({ address, agentId: 'agent', machineId: 'machine' }));
+    const skippedTargets = [{ address: { serverId: 'first-home', sessionId: 'unavailable' }, reason: 'archived' }];
+    const hook = await renderHook(() => useBulkSessionComposer({ targets, skippedTargets }));
+
+    await act(async () => hook.getCurrent().setSelection({ modelSelection: null, permissionMode: 'read-only' }));
+    expect(hook.getCurrent().getPlan().stages).toMatchObject([
+        { actionId: SESSION_PERMISSION_MODE_SET_ACTION_ID_V1, targets: addresses },
+        { actionId: SESSION_MODEL_SET_ACTION_ID_V1, targets: addresses },
+    ]);
+    expect(hook.getCurrent().consequences).toMatchObject({ settingsTargets: 2, skipped: 1, messages: 0 });
+});
+
 it('includes owner-skipped targets in consequences and the submitted results', async () => {
     const address = { serverId: 'home', sessionId: 'active' };
     const skipped = { serverId: 'home', sessionId: 'archived' };
@@ -95,6 +110,46 @@ it('settles the unchanged peer while an empty-draft Agent switch is still runnin
         await act(async () => { transition.resolve(); await submission; });
     }
     expect(hook.getCurrent().rows.map(row => row.state)).toEqual(['switched', 'skipped']);
+});
+
+it('sends and retries only the option keys supplied by the author', async () => {
+    const addresses = ['first', 'second'].map(sessionId => ({ serverId: 'home', sessionId }));
+    const targets = addresses.map(address => ({
+        address, agentId: 'agent', machineId: 'machine',
+        sessionConfigOptionOverrides: { v: 1 as const, updatedAt: 1, overrides: {
+            untouched: { value: address.sessionId, updatedAt: 1 },
+            reset: { value: 'on', updatedAt: 1 },
+        } },
+    }));
+    const configActions: unknown[] = [];
+    let retrying = false;
+    const hook = await renderHook(() => useBulkSessionComposer({ targets, initialText: 'Hello',
+        executeConfirmed: async (actionId, input) => {
+            if (actionId === SESSION_CONFIG_OPTION_SET_ACTION_ID_V1) configActions.push(input);
+            if (actionId !== SESSION_MESSAGE_SEND_ACTION_ID_V1) return { ok: true, result: {} };
+            return retrying ? { ok: true, result: { status: 'accepted', localId: 'draft' } }
+                : { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+        },
+    }));
+    await act(async () => hook.getCurrent().setSelection({
+        sessionConfigOptionOverrides: { v: 1, updatedAt: 2, overrides: {
+            effort: { value: 'high', updatedAt: 2 },
+            reset: { value: null, updatedAt: 2 },
+        } },
+    }));
+    await act(async () => { await hook.getCurrent().send(); });
+    const initialActions = configActions.splice(0);
+    retrying = true;
+    await act(async () => { await hook.getCurrent().retryFailed(); });
+
+    const sessionId = { selector: 'sessions', addresses };
+    const expected = [
+        { sessionId, configId: 'effort', valueId: 'high' },
+        { sessionId, configId: 'reset', valueId: null },
+    ];
+    expect(initialActions).toEqual(expected);
+    expect(configActions).toEqual(expected);
+    expect(hook.getCurrent().rows.map(row => row.state)).toEqual(['sent', 'sent']);
 });
 
 it('retries an ambiguous message on the failed address with its original input identity and selection', async () => {

@@ -51,9 +51,10 @@ export function readOutsideConversation(params: Readonly<{
     let tailCursor: string | null = null;
     return {
         ...homeStore,
-        async pageOlder(rawInput) {
+        async pageOlder(rawInput, lifetime) {
             const { request, cursor, recorded, signal } = prepare(rawInput);
             const result = await readCurrentRunnerOwnConversation(params.sessionId, { kind: 'own_conversation.page', ...recorded,
+                deadlineAtMs: lifetime?.deadlineAtMs,
                 request: { ...request, direction: 'older', ...(cursor ? { cursor } : {}) } }, signal);
             if (result?.kind !== 'own_conversation.page') throw unavailable();
             const page = answered(result.answer);
@@ -61,16 +62,17 @@ export function readOutsideConversation(params: Readonly<{
             return { items: page.items, nextCursor: page.nextCursor ?? null, hasMore: page.hasMore === true,
                 tailCursor: page.tailCursor ?? null, truncated: page.truncated === true };
         },
-        async readAfter(rawInput) {
+        async readAfter(rawInput, lifetime) {
             const input = readRecord(rawInput);
             if (readOptionalString(input, 'cursor') === 'tail') {
                 // The native page reader owns the concrete position at the end of the conversation.
                 if (!params.readAddress()) return { items: [], nextCursor: null, truncated: false };
-                const page = await this.pageOlder({ ...input, cursor: undefined, maxItems: 1 });
+                const page = await this.pageOlder({ maxBytes: input.maxBytes, signal: input.signal }, lifetime);
                 return { items: [], nextCursor: page.tailCursor, truncated: false };
             }
             const { request, cursor, recorded, signal } = prepare(rawInput);
             const result = await readCurrentRunnerOwnConversation(params.sessionId, { kind: 'own_conversation.read_after', ...recorded,
+                deadlineAtMs: lifetime?.deadlineAtMs,
                 request: { ...request, cursor: cursor ?? 'tail' } }, signal);
             if (result?.kind !== 'own_conversation.read_after') throw unavailable();
             const read = answered(result.answer);

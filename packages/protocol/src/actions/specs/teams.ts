@@ -1,3 +1,9 @@
+import { TEAM_COMPUTE_ACTION_IDS_V1 } from '../../teams/actionIdsV1.js';
+import { TeamComputeGetInputV1Schema, TeamComputeProvidersSetInputV1Schema, TeamComputeProviderConnectInputV1Schema,
+  TeamComputeProviderKeyReplaceInputV1Schema, TeamComputeProviderRemoveInputV1Schema, TeamComputeReadV1Schema,
+  TeamComputeMachinesListInputV1Schema, TeamComputeMachinesListResultV1Schema, TeamComputeMachineStopInputV1Schema,
+  TeamComputeMachineDeleteInputV1Schema, HomeComputeMachineStopResultV1Schema } from '../../home/governance/compute.js';
+import { countTeamManagedDefaultsEditsV1 } from '../../teams/team.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { TEAM_BILLING_CANCEL_ACTION_ID_V1, TEAM_MEMBER_ADD_ACTION_ID_V1, TEAM_MEMBER_REMOVE_ACTION_ID_V1, TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1, TEAM_SEATS_GET_ACTION_ID_V1, TEAM_SHARED_USAGE_GET_ACTION_ID_V1, TEAM_USAGE_GET_ACTION_ID_V1, TEAM_USAGE_SHARING_GET_ACTION_ID_V1, TEAM_USAGE_SHARING_SET_ACTION_ID_V1 } from '../../teams/actionIdsV1.js';
 import { describeTeamMemberSeatApproval } from './teamMemberApproval.js';
@@ -90,6 +96,7 @@ import {
 } from '../../teams/projections.js';
 import {
   TeamCreateInputV1Schema,
+  TeamGetInputV1Schema,
   TeamPolicySetInputV1Schema,
   TeamRefInputV1Schema,
   TeamUpdateInputV1Schema,
@@ -128,6 +135,15 @@ import { TeamMembershipHistoryInputV1Schema, TeamMembershipHistoryReadinessV1Sch
 
 const TEAM_MEMBER_ADD_TITLE = 'Add Team member';
 const TEAM_ID_FIELD = approvalField('teamId', 'Team ID', { required: true });
+/** A person approves a seat where its price is shown, so a form does not offer it; a value already there stays in view. */
+const SEAT_APPROVED = { op: 'truthy', path: 'approveSeat' } as const;
+const APPROVE_SEAT_FIELD = approvalField('approveSeat', 'Approve the seat’s charge', { widget: 'boolean', visibleWhen: SEAT_APPROVED });
+/** The approval with the price it was given for. Without the approval those two are never read. */
+const APPROVE_SEAT_FIELDS = [
+  APPROVE_SEAT_FIELD,
+  approvalField('renewalShown', 'Renew a plan that is set to end', { visibleWhen: SEAT_APPROVED }),
+  approvalField('purchaseShown', 'Plan shown for a seat purchase', { visibleWhen: SEAT_APPROVED }),
+];
 const TEAM_POLICY_INPUT_HINTS = {
   description: 'Change the Team’s policies for Sessions, sharing, history and access.',
   fields: [
@@ -139,10 +155,15 @@ const TEAM_POLICY_INPUT_HINTS = {
   approvalField('admissionMode', 'Admission mode'),
   approvalField('autoApproveSeats', 'Charge new seats without asking'),
   approvalField('usageBudgets', 'Monthly budgets in US dollars, for information only', { widget: 'json' }),
-  approvalField('authenticationPolicy.mode', 'Authentication policy'),
+  approvalField('authenticationPolicy.mode', 'Authentication policy', { widget: 'select', options: [
+    { value: 'inherit', label: 'Same as the Home' }, { value: 'restricted', label: 'Restricted' },
+  ] }),
   approvalField('authenticationPolicy.accepted', 'Accepted sign-in methods', { widget: 'json' }),
   approvalField('managedDefaults', 'Team member defaults', { widget: 'json' }),
+  approvalField('managedTeamDefaults', 'Team member defaults', { widget: 'json' }),
   approvalField('managedGroupDefaults', 'Group member defaults', { widget: 'json' }),
+  approvalField('managedSettings', 'Member setting choices', { widget: 'json' }),
+  approvalField('managedFixedSetting', 'Team requirement', { widget: 'json' }),
 ] };
 /** The review reads the replaced defaults by the words the Team page uses. */
 const TEAM_POLICY_DEFAULTS_TITLES: Readonly<Record<string, string>> = {
@@ -150,6 +171,7 @@ const TEAM_POLICY_DEFAULTS_TITLES: Readonly<Record<string, string>> = {
   'managedDefaults.team': 'teams.settings.memberDefaults.teamDefault',
   'managedDefaults.groups': 'teams.groups.title',
   'managedDefaults.groups.[].defaults': 'teams.settings.memberDefaults.groupDefault',
+  managedTeamDefaults: 'teams.settings.memberDefaults.teamDefault',
   managedGroupDefaults: 'teams.settings.memberDefaults.title',
   'managedGroupDefaults.defaults': 'teams.settings.memberDefaults.groupDefault',
 };
@@ -495,8 +517,16 @@ export type TeamActionSpecs = readonly [
   ActionSpec<'teams.members.history.preparation.get', typeof TeamMembershipHistoryInputV1Schema, typeof TeamMembershipHistoryReadinessV1Schema, 'client'>,
   ActionSpec<'teams.members.history.prepare', typeof TeamMembershipHistoryInputV1Schema, typeof TeamMembershipHistoryPreparationResultV1Schema, 'client', 'present_user'>,
   ...ReturnType<typeof teamCredentialActionRow>[],
+  ActionSpec<typeof TEAM_COMPUTE_ACTION_IDS_V1.get, typeof TeamComputeGetInputV1Schema, typeof TeamComputeReadV1Schema>,
+  ActionSpec<typeof TEAM_COMPUTE_ACTION_IDS_V1.set, typeof TeamComputeProvidersSetInputV1Schema, typeof TeamComputeReadV1Schema>,
+  ActionSpec<typeof TEAM_COMPUTE_ACTION_IDS_V1.connect, typeof TeamComputeProviderConnectInputV1Schema, typeof TeamComputeReadV1Schema>,
+  ActionSpec<typeof TEAM_COMPUTE_ACTION_IDS_V1.replaceKey, typeof TeamComputeProviderKeyReplaceInputV1Schema, typeof TeamComputeReadV1Schema>,
+  ActionSpec<typeof TEAM_COMPUTE_ACTION_IDS_V1.remove, typeof TeamComputeProviderRemoveInputV1Schema, typeof TeamComputeReadV1Schema>,
+  ActionSpec<typeof TEAM_COMPUTE_ACTION_IDS_V1.listMachines, typeof TeamComputeMachinesListInputV1Schema, typeof TeamComputeMachinesListResultV1Schema>,
+  ActionSpec<typeof TEAM_COMPUTE_ACTION_IDS_V1.stopMachine, typeof TeamComputeMachineStopInputV1Schema, typeof HomeComputeMachineStopResultV1Schema>,
+  ActionSpec<typeof TEAM_COMPUTE_ACTION_IDS_V1.deleteMachine, typeof TeamComputeMachineDeleteInputV1Schema, typeof HomeComputeMachineStopResultV1Schema>,
   ActionSpec<'teams.list', typeof TeamsListInputV1Schema, typeof TeamsPageV1Schema>,
-  ActionSpec<'teams.get', typeof TeamRefInputV1Schema, typeof TeamSummaryV1Schema>,
+  ActionSpec<'teams.get', typeof TeamGetInputV1Schema, typeof TeamSummaryV1Schema>,
   ActionSpec<typeof TEAM_SEATS_GET_ACTION_ID_V1, typeof TeamRefInputV1Schema, typeof TeamSeatsV1Schema>,
   ActionSpec<typeof TEAM_BILLING_CANCEL_ACTION_ID_V1, typeof TeamRefInputV1Schema, typeof TeamBillingCancellationV1Schema>,
   ActionSpec<typeof TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1, typeof TeamSeatRequestDecisionInputV1Schema, typeof TeamSeatRequestDecisionResultV1Schema>,
@@ -754,6 +784,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: false, rpc: false }, placements: [],
     inputSchema: TeamMembershipHistoryInputV1Schema, outputSchema: TeamMembershipHistoryPreparationResultV1Schema,
     approvalPresentation: membershipHistoryApprovalPresentation,
+    approvalPolicy: { uiConfirmation: 'direct' },
     approval: { flow: 'blocking', result: 'required' },
     inputHints: { fields: [TEAM_ID_FIELD, approvalField('target', 'Membership', { widget: 'json', required: true }),
       approvalField('recipientAccountId', 'Recipient Account', { required: true })] },
@@ -841,6 +872,99 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: TEAM_CREDENTIAL_ACTION_PATHS_V1[id],
   })),
   homeDomainActionRow({
+    id: TEAM_COMPUTE_ACTION_IDS_V1.get, returnsContent: 'none', approval: { result: 'required' },
+    title: 'Get Team compute providers', description: 'See connected providers and their usage for the Team.',
+    safety: 'safe', sideEffectClass: 'read',
+    cliPath: ['teams', 'compute', 'get'], path: '/v1/teams/compute/get',
+    inputSchema: TeamComputeGetInputV1Schema, outputSchema: TeamComputeReadV1Schema,
+    inputHints: { fields: [
+      TEAM_ID_FIELD,
+    ] },
+  }),
+  homeDomainActionRow({
+    id: TEAM_COMPUTE_ACTION_IDS_V1.set, approval: { result: 'required', flow: 'deferred' },
+    title: 'Save Team compute providers', description: 'Save the start order, state and limits for the Team.',
+    safety: 'danger', changesAccount: true, sideEffectClass: 'write',
+    cliPath: ['teams', 'compute', 'providers', 'set'], path: '/v1/teams/compute/providers/set',
+    inputSchema: TeamComputeProvidersSetInputV1Schema, outputSchema: TeamComputeReadV1Schema,
+    inputHints: { fields: [
+      TEAM_ID_FIELD,
+      approvalField('expectedRevision', 'Expected revision', { widget: 'integer', required: true }),
+      approvalField('providers', 'Providers', { widget: 'json' }),
+      approvalField('memberLimit', 'Standard hours per member and month', { widget: 'json' }),
+    ] },
+  }),
+  homeDomainActionRow({
+    id: TEAM_COMPUTE_ACTION_IDS_V1.connect, approval: { result: 'required' },
+    title: 'Connect a Team compute provider', description: 'Check the key at the provider and add the provider to the Team.',
+    approvalInputCustody: 'live_only', projectObservationInput: redactObservationInputPaths('key'),
+    safety: 'danger', changesAccount: true, sideEffectClass: 'danger',
+    cliPath: ['teams', 'compute', 'providers', 'connect'], path: '/v1/teams/compute/providers/connect',
+    inputSchema: TeamComputeProviderConnectInputV1Schema, outputSchema: TeamComputeReadV1Schema,
+    inputHints: { fields: [
+      TEAM_ID_FIELD,
+      approvalField('expectedRevision', 'Expected revision', { widget: 'integer', required: true }),
+      approvalField('provider.pluginId', 'Provider plugin', { required: true }),
+      approvalField('provider.localId', 'Provider', { required: true }),
+      approvalField('key', 'Key', { widget: 'secret', required: true }),
+      approvalField('configuration', 'Provider settings', { widget: 'json' }),
+    ] },
+  }),
+  homeDomainActionRow({
+    id: TEAM_COMPUTE_ACTION_IDS_V1.replaceKey, approval: { result: 'required' },
+    title: 'Replace a Team compute provider key', description: 'Check the key at the provider and keep access to computers already there.',
+    approvalInputCustody: 'live_only', projectObservationInput: redactObservationInputPaths('key'),
+    safety: 'danger', changesAccount: true, sideEffectClass: 'danger',
+    cliPath: ['teams', 'compute', 'providers', 'key', 'replace'], path: '/v1/teams/compute/providers/key/replace',
+    inputSchema: TeamComputeProviderKeyReplaceInputV1Schema, outputSchema: TeamComputeReadV1Schema,
+    inputHints: { fields: [
+      TEAM_ID_FIELD,
+      approvalField('expectedRevision', 'Expected revision', { widget: 'integer', required: true }),
+      approvalField('providerId', 'Provider ID', { required: true }),
+      approvalField('key', 'Key', { widget: 'secret', required: true }),
+      approvalField('configuration', 'Provider settings', { widget: 'json' }),
+    ] },
+  }),
+  homeDomainActionRow({
+    id: TEAM_COMPUTE_ACTION_IDS_V1.remove, approval: { result: 'required', flow: 'deferred' },
+    title: 'Remove a Team compute provider', description: 'Remove a Team provider after all its computers are gone.',
+    safety: 'danger', changesAccount: true, sideEffectClass: 'write',
+    cliPath: ['teams', 'compute', 'providers', 'remove'], path: '/v1/teams/compute/providers/remove',
+    inputSchema: TeamComputeProviderRemoveInputV1Schema, outputSchema: TeamComputeReadV1Schema,
+    inputHints: { fields: [
+      TEAM_ID_FIELD,
+      approvalField('expectedRevision', 'Expected revision', { widget: 'integer', required: true }),
+      approvalField('providerId', 'Provider ID', { required: true }),
+    ] },
+  }),
+  homeDomainActionRow({
+    id: TEAM_COMPUTE_ACTION_IDS_V1.listMachines, returnsContent: 'none', approval: { result: 'required' },
+    title: 'List Team provider computers', description: 'See the computers on the Team’s own providers.',
+    safety: 'safe', sideEffectClass: 'read',
+    cliPath: ['teams', 'compute', 'machines', 'list'], path: '/v1/teams/compute/machines/list',
+    inputSchema: TeamComputeMachinesListInputV1Schema, outputSchema: TeamComputeMachinesListResultV1Schema,
+    inputHints: { fields: [TEAM_ID_FIELD, approvalField('cursor', 'Next page cursor'),
+      approvalField('limit', 'Page size', { widget: 'integer' })] },
+  }),
+  homeDomainActionRow({
+    id: TEAM_COMPUTE_ACTION_IDS_V1.stopMachine, approval: { result: 'required', flow: 'deferred' },
+    title: 'Stop a Team provider computer', description: 'Stop the computer and keep its files.',
+    safety: 'danger', changesAccount: true, sideEffectClass: 'write',
+    cliPath: ['teams', 'compute', 'machines', 'stop'], path: '/v1/teams/compute/machines/stop',
+    inputSchema: TeamComputeMachineStopInputV1Schema, outputSchema: HomeComputeMachineStopResultV1Schema,
+    inputHints: { fields: [TEAM_ID_FIELD, approvalField('managedId', 'Managed machine ID', { required: true })] },
+  }),
+  homeDomainActionRow({
+    id: TEAM_COMPUTE_ACTION_IDS_V1.deleteMachine, approval: { result: 'required', flow: 'deferred' },
+    title: 'Delete a Team provider computer', description: 'Delete the computer from the provider, including its local files.',
+    safety: 'danger', changesAccount: true, sideEffectClass: 'danger', irreversible: true,
+    confirmVerb: { key: 'common.delete', fallback: 'Delete' },
+    cliPath: ['teams', 'compute', 'machines', 'delete'], path: '/v1/teams/compute/machines/delete',
+    inputSchema: TeamComputeMachineDeleteInputV1Schema, outputSchema: HomeComputeMachineStopResultV1Schema,
+    inputHints: { fields: [TEAM_ID_FIELD, approvalField('managedId', 'Managed machine ID', { required: true }),
+      approvalField('reviewedDependencies', 'Dependencies reviewed', { widget: 'boolean', required: true })] },
+  }),
+  homeDomainActionRow({
     id: 'teams.list', approval: {result: 'required'},
     mcp: true,
     title: 'List Teams',
@@ -865,7 +989,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     sideEffectClass: 'read',
     cliPath: ['teams', 'get'],
     path: '/v1/teams/get',
-    inputSchema: TeamRefInputV1Schema,
+    inputSchema: TeamGetInputV1Schema,
     outputSchema: TeamSummaryV1Schema,
     inputHints: { description: 'Read one Team as the authenticated Account sees it.', fields: [TEAM_ID_FIELD] },
   }),
@@ -921,6 +1045,8 @@ function createTeamActionSpecs(): TeamActionSpecs {
       TEAM_ID_FIELD,
       approvalField('requestId', 'Seat request ID', { required: true }),
       approvalField('decision', 'Decision', { required: true }),
+      approvalField('renewalShown', 'Renew a plan that is set to end'),
+      approvalField('purchaseShown', 'Plan shown for a seat purchase'),
     ] },
   }),
   homeDomainActionRow({
@@ -1071,8 +1197,9 @@ function createTeamActionSpecs(): TeamActionSpecs {
     // The default approval profile decides what members' later Sessions may do without asking. These saves
     // replace the stored defaults, so leaving the profile out removes it.
     permissionChangingForInput: input => {
-      const { managedDefaults, managedGroupDefaults } = readRecord(input);
-      return managedDefaults !== undefined || managedGroupDefaults !== undefined;
+      const patch = readRecord(input);
+      return patch.managedSettings === undefined && patch.managedFixedSetting === undefined
+        && countTeamManagedDefaultsEditsV1(patch) > 0;
     },
     mcp: true,
     voiceClientToolName: 'teams_policy_set',
@@ -1086,16 +1213,20 @@ function createTeamActionSpecs(): TeamActionSpecs {
         'managedDefaults.team.approvalProfileId', 'managedDefaults.team.[]',
         'managedDefaults.groups.[]', 'managedDefaults.groups.[].teamGroupId',
         'managedDefaults.groups.[].defaults.approvalProfileId', 'managedDefaults.groups.[].defaults.[]',
+        'managedTeamDefaults.approvalProfileId', 'managedTeamDefaults.[]',
         'managedGroupDefaults.teamGroupId', 'managedGroupDefaults.defaults.approvalProfileId', 'managedGroupDefaults.defaults.[]',
       ],
       referenceForField: (path, value, input, parent) => {
-        if (path === 'managedDefaults.team.approvalProfileId') return readDefaultsProfileApprovalReference(value, 'notSetForTeam');
+        if (path === 'managedDefaults.team.approvalProfileId' || path === 'managedTeamDefaults.approvalProfileId') {
+          return readDefaultsProfileApprovalReference(value, 'notSetForTeam');
+        }
         if (path === 'managedGroupDefaults.defaults.approvalProfileId' || path === 'managedDefaults.groups.[].defaults.approvalProfileId') {
           return readDefaultsProfileApprovalReference(value, 'notSetForGroup');
         }
         if (path === 'managedDefaults.groups.[]') return value === undefined
           ? { kind: 'approvalProfile', id: null, unset: 'unlistedGroups' } : undefined;
-        if (path === 'managedDefaults.team.[]' || path === 'managedDefaults.groups.[].defaults.[]' || path === 'managedGroupDefaults.defaults.[]') {
+        if (path === 'managedDefaults.team.[]' || path === 'managedTeamDefaults.[]'
+          || path === 'managedDefaults.groups.[].defaults.[]' || path === 'managedGroupDefaults.defaults.[]') {
           return readReplacedDefaultsApprovalReference(value, parent);
         }
         if (typeof value !== 'string' || !value.trim()) return undefined;
@@ -1219,7 +1350,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
       },
       referenceForField: homeAccountApprovalReferenceForField(ACCOUNT_ID_FIELD.path),
     },
-    description: 'Admit an existing Home Account to a Team with an explicit role and history horizon. On a Team that pays per seat, a Team owner sets approveSeat to approve the charge in the same question; without it, or from anyone else, a member or admin waits for an owner.',
+    description: 'Admit an existing Home Account to a Team with an explicit role and history horizon. On a Team that pays per seat, a Team owner sets approveSeat to approve the charge in the same question; without it, or from anyone else, a member or admin is added once the seat is confirmed. The request is listed under Seats in the Team\'s settings.',
     safety: 'danger',
     sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'members', 'add'],
@@ -1231,7 +1362,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
       ACCOUNT_ID_FIELD,
       approvalField('role', 'Team role', { required: true }),
       approvalField('historyAccess', 'History access', { required: true }),
-      approvalField('approveSeat', 'Approve the seat’s charge'),
+      ...APPROVE_SEAT_FIELDS,
     ] },
   }),
   homeDomainActionRow({
@@ -1240,7 +1371,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Set Team member role',
     approvalPresentation: { summary: (_input, context) =>
       context?.teamMemberSeat ? `Set Team member role. ${describeTeamMemberSeatApproval(context.teamMemberSeat)}` : null },
-    description: 'Change one member\'s Team role. The Team refuses to strand its final active owner.',
+    description: 'Change one member\'s Team role. The Team refuses to strand its final active owner. A role that needs a new paid seat takes effect once that seat is confirmed. The request is listed under Seats in the Team\'s settings.',
     safety: 'danger',
     sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'members', 'role', 'set'],
@@ -1251,7 +1382,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
       TEAM_ID_FIELD,
       MEMBERSHIP_ID_FIELD,
       approvalField('role', 'Team role', { required: true }),
-      approvalField('approveSeat', 'Approve the seat’s charge'),
+      ...APPROVE_SEAT_FIELDS,
     ] },
   }),
   homeDomainActionRow({
@@ -1273,7 +1404,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Reactivate Team member',
     approvalPresentation: { summary: (_input, context) =>
       context?.teamMemberSeat ? `Reactivate Team member. ${describeTeamMemberSeatApproval(context.teamMemberSeat)}` : null },
-    description: 'Lift a suspension and restore that membership\'s access.',
+    description: 'Lift a suspension and restore that membership\'s access. If that needs a new paid seat, it takes effect once that seat is confirmed. The request is listed under Seats in the Team\'s settings.',
     safety: 'danger',
     sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'members', 'reactivate'],
@@ -1283,7 +1414,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     inputHints: { description: 'Lift a suspension and restore that membership\'s access.', fields: [
       TEAM_ID_FIELD,
       MEMBERSHIP_ID_FIELD,
-      approvalField('approveSeat', 'Approve the seat’s charge'),
+      ...APPROVE_SEAT_FIELDS,
     ] },
   }),
   homeDomainActionRow({
@@ -1519,7 +1650,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     approvalPresentation: {
       summary: (_input, context) => context?.teamMemberSeat ? `Invite to Team. ${describeTeamMemberSeatApproval(context.teamMemberSeat)}` : null,
     },
-    description: 'Create a Team invitation. Accepting it admits a person to Team work. On a Team that pays per seat, a Team owner sets approveSeat to approve the charge that comes when the person joins; without it, or from anyone else, a member or admin waits for an owner then.',
+    description: 'Create a Team invitation. Accepting it admits a person to Team work. On a Team that pays per seat, a Team owner can approve the seat price shown for joining. A purchase beyond those terms waits for the owner.',
     safety: 'danger',
     sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'invitations', 'create'],
@@ -1531,7 +1662,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
       approvalField('recipientEmail', 'Recipient email'),
       approvalField('role', 'Team role', { required: true }),
       approvalField('historyAccess', 'History access', { required: true }),
-      approvalField('approveSeat', 'Approve the seat’s charge'),
+      APPROVE_SEAT_FIELD,
     ] },
     // Requesters receive safe observations. Only the approving user's live
     // invocation receives the bearer; the shared approval owner enforces custody.

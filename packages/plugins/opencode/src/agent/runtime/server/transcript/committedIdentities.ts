@@ -1,4 +1,5 @@
 import type { AgentTranscriptIdentityCodec } from '@happier-dev/plugin-sdk/agents/runtime';
+import { readOpenCodeRuntimeTranscriptBaseLocalId } from './identity.js';
 
 function record(value: unknown): Readonly<Record<string, unknown>> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Readonly<Record<string, unknown>> : null;
@@ -22,7 +23,7 @@ export const openCodeTranscriptIdentityCodec = Object.freeze({
     for (const row of baseline.rows) {
       const savedSessionId = row.meta.opencodeRemoteSessionId ?? row.meta.remoteSessionId ?? row.meta.providerSessionId;
       if (typeof savedSessionId === 'string' && savedSessionId !== providerSessionId) continue;
-      const imported = row.localId ? currentLocalIds.get(row.localId)
+      const imported = row.localId ? currentLocalIds.get(readOpenCodeRuntimeTranscriptBaseLocalId(row.localId))
         ?? (savedSessionId === providerSessionId ? tupleLocalIds.get(row.localId) ?? legacyLocalIds.get(row.localId) : undefined) : undefined;
       if (imported && (row.role === 'user' ? imported.role === 'user' : imported.role === 'assistant')) {
         committed.add(imported.sourceMessageId);

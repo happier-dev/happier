@@ -69,13 +69,18 @@ describe('the shared selected-workflow controller', () => {
   it('admits repository environment choices on demand and exposes explicit continuation without rereading the definition', async () => {
     const repository = createForgeCiConformanceVectorsV1().github.run.ref.repository;
     const actionRefs = Object.fromEntries(Object.keys(ForgeCiActionInputSchemasV1).map(key => [key, { pluginId: 'fixture.forge', localId: key }])) as Record<ForgeCiOperationIdV1, PluginContributionRef>;
+    const failure = { class: 'transient', code: 'environments-unavailable' } as const;
+    let initialFailure = true;
+    let nextFailure = true;
     const calls: { operation: string; input: unknown }[] = [];
     // Only the host Action transport is mocked; paging, leases and form admission are real.
     const adapter = createForgeCiAdapterV1({ actionRefs, invoke: async (action, input) => {
       calls.push({ operation: action.localId, input });
       if (action.localId === 'readTrigger') return { kind: 'value', value: { workflowId: '42', ref: 'main', revision: 'a'.repeat(40), dispatchable: true, inputs: [{ name: 'target', type: 'environment', required: true }] } };
+      if (action.localId === 'dispatchWorkflow') return { kind: 'accepted', affected: { repository } };
       if (action.localId === 'listEnvironments') {
         const next = (input as { cursor?: string }).cursor !== undefined;
+        if (next ? nextFailure : initialFailure) return { kind: 'unavailable', failure };
         return { kind: 'value', value: { rows: [{ id: next ? '2' : '1', name: next ? 'staging' : 'production' }], continuation: next ? null : 'next-env', incomplete: null, omittedRowCount: 0, projectionTruncated: false } };
       }
       throw new Error(`Unexpected operation ${action.localId}`);
@@ -95,21 +100,35 @@ describe('the shared selected-workflow controller', () => {
       await fixture!.getByText('main');
       expect(calls.map(call => call.operation)).toEqual(['readTrigger']);
       await act(async () => { setOpen(true); });
+      expect(model.environmentsStatus.snapshot?.failure).toEqual(failure);
+      expect(readForgeCiTriggerValuesV1(model.draft!).kind).not.toBe('value');
+      initialFailure = false;
+      await act(async () => { await model.environmentsStatus.refresh(); });
+
       const choose = (target: string) => reconcileForgeCiTriggerDraftV1({ projection: model.draft!.projection, baseline: model.draft!, values: { target } });
       expect(readForgeCiTriggerValuesV1(choose('production'))).toEqual({ kind: 'value', value: { target: 'production' } });
-      expect(calls.map(call => call.operation)).toEqual(['readTrigger', 'listEnvironments']);
+      expect(calls.map(call => call.operation)).toEqual(['readTrigger', 'listEnvironments', 'listEnvironments']);
       const firstField = model.draft!.projection.formHints.fields[0];
       await act(async () => { model.setDraft(choose('production')); });
+      await act(async () => { await model.environmentsQuery?.loadMore(); });
+      expect(model.environmentsStatus.snapshot?.failure).toEqual(failure);
+      const retained = readForgeCiTriggerValuesV1(model.draft!);
+      expect(retained).toEqual({ kind: 'value', value: { target: 'production' } });
+      if (retained.kind !== 'value') throw new Error('Expected a runnable environment');
+      await act(async () => { await model.run(retained.value); });
+      expect(model.receipt?.input.inputs).toEqual({ target: 'production' });
+
+      nextFailure = false;
       await act(async () => { await model.environmentsQuery?.loadMore(); });
       expect(model.draft?.values).toEqual({ target: 'production' });
       expect(model.draft?.projection.formHints.fields[0]?.path).toBe(firstField?.path);
       expect(model.draft?.projection.formHints.fields[0]?.options?.map(option => option.value)).toEqual(['production', 'staging']);
       expect(readForgeCiTriggerValuesV1(choose('staging'))).toEqual({ kind: 'value', value: { target: 'staging' } });
-      expect(calls.map(call => call.operation)).toEqual(['readTrigger', 'listEnvironments', 'listEnvironments']);
-      expect(calls[2]?.input).toMatchObject({ repository, cursor: 'next-env' });
+      expect(calls.filter(call => call.operation === 'listEnvironments' && 'cursor' in (call.input as object)))
+        .toEqual([{ operation: 'listEnvironments', input: { repository, cursor: 'next-env' } },
+          { operation: 'listEnvironments', input: { repository, cursor: 'next-env' } }]);
       await act(async () => { model.setDraft(choose('staging')); setOpen(false); });
       expect(readForgeCiTriggerValuesV1(model.draft!)).toEqual({ kind: 'value', value: { target: 'staging' } });
-      expect(calls.map(call => call.operation)).toEqual(['readTrigger', 'listEnvironments', 'listEnvironments']);
       await act(async () => { setOpen(true); });
       expect(readForgeCiTriggerValuesV1(model.draft!)).toEqual({ kind: 'value', value: { target: 'staging' } });
     } finally { await act(async () => { await fixture?.dispose(); }); reads.retire(); }

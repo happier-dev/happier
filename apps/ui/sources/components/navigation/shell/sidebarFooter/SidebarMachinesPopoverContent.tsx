@@ -7,13 +7,14 @@ import { PageCollectionVirtualizer, useOptionalPluginUiScrollActivityTracker, ty
 
 import { useAuth } from '@/auth/context/AuthContext';
 import { useMachineCollection, useMachineCollectionPresenceRows, useMachineFleetPresence } from '@/components/settings/machines/collection/useMachineCollection';
+import { MachineHomeUnreadableRow } from '@/components/settings/machines/collection/MachineCollectionList';
 import { describeMachinePresenceCounts } from '@/components/machines/MachinePresenceCounts';
 import { resolveMachineKindGlyph } from '@/components/machines/machineKindGlyph';
 import { useMachineAddPaths, useThisComputerMachineId } from '@/components/machines/add/useMachineAddPaths';
 import {
     MachineWorkingCountsProvider,
     useMachineWorkingCount,
-    useMachineWorkingTotal,
+    useMachineRosterWorkingTotal,
 } from '@/components/machines/work/machineWorkingCounts';
 import {
     MACHINES_ADD_ROUTE,
@@ -21,6 +22,8 @@ import {
     machineCollectionHref,
     machineCollectionRowKey,
     machinesIndexHref,
+    matchesMachineCollectionQuery,
+    normalizeMachineCollectionQuery,
     type MachineCollectionRow,
     type MachineCollectionSection,
 } from '@/components/settings/machines/collection/machineCollectionModel';
@@ -66,7 +69,7 @@ import type { MachineResourceKey } from '@/sync/domains/machines/resources/machi
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import { describeFleetTitle } from '@/components/machines/summary/machineResourceSentences';
+import { describeFleetTitle, describeMissingMachineReadings } from '@/components/machines/summary/machineResourceSentences';
 
 import { machineHeaderOriginKey, setMachineHeaderOrigin } from '@/components/machines/page/machineHeaderOrigin';
 import { measureInWindow } from '@/components/ui/popover/measure';
@@ -116,7 +119,7 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
         groups: model.visibleMachineGroups,
         groupedByHome: model.showMachinesGroupedByServer,
         managedByServerId: model.managedByServerId,
-        managedFirstAnswerPending: model.managedFirstAnswerPending,
+        managedFirstAnswerPendingServerIds: model.managedInventory?.firstAnswerPendingServerIds,
     });
     // What each machine publishes (plan 20): the sentence title, Needs you first, then everything else.
     const attention = useMachineAttention(model.visibleMachineGroups);
@@ -159,11 +162,10 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
     const matchesConditions = React.useMemo(() => compileEntityListFilterV1(POPOVER_FILTER_REGISTRY, filters), [filters]);
     const currentRows = React.useMemo(() => new Map(livePresenceRows.map(row => [machineCollectionRowKey(row), row])), [livePresenceRows]);
     const normalizedQuery = (query ?? '').trim();
-    const needle = normalizedQuery.toLocaleLowerCase();
+    const needle = normalizeMachineCollectionQuery(query);
     const matches = React.useCallback((row: MachineCollectionRow) => {
         if (filter.activeCount > 0 && matchesConditions(machineColumnFacts(currentRows.get(machineCollectionRowKey(row)) ?? row)) !== 'match') return false;
-        if (!needle) return true;
-        return row.title.toLocaleLowerCase().includes(needle) || (row.host?.toLocaleLowerCase().includes(needle) ?? false);
+        return matchesMachineCollectionQuery(needle, row.title, row.host);
     }, [currentRows, filter.activeCount, matchesConditions, needle]);
     // When the last Machine retires, keep its recovery row within reach. Needs you rows appear only once.
     const sections = React.useMemo(() => collection.sections.filter(section => !section.archived || machineCount === 0).map(section => ({
@@ -223,13 +225,14 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
     }, [auth.refreshFromActiveServer, router]);
 
     const signedOutGroups = model.visibleMachineGroups.filter(group => group.status === 'signedOut');
-    const loading = (model.isLoadingMachines && collection.count === 0) || collection.firstAnswerPending;
-    const empty = !loading && collection.count === 0 && signedOutGroups.length === 0;
+    const unreadableGroups = model.visibleMachineGroups.filter(group => group.status === 'error');
+    const loading = collection.firstAnswerPending;
+    const empty = !loading && collection.count === 0 && signedOutGroups.length === 0 && unreadableGroups.length === 0;
     const iconColor = theme.colors.text.secondary;
 
     if (empty) {
         return (
-            <View testID="sidebar-machines-popover-content" style={styles.invitation}>
+            <View testID="sidebar-machines-popover-content" style={[styles.invitation, { maxHeight: props.maxHeight }]}>
                 {/* The popover shrink-wraps the state: no pane lift below it. */}
                 <HappierSurfaceStateFit.Provider value="content">
                 <MachinesPopoverEmpty
@@ -237,6 +240,9 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
                     addMachine={() => open(MACHINES_ADD_ROUTE)}
                 />
                 </HappierSurfaceStateFit.Provider>
+                <RailPopoverRosterList testID="sidebar-machines-empty-pools" initialViewportHeight={props.maxHeight}>
+                    <MachinePoolsSection groups={model.visibleMachineGroups} variant="rail" onOpen={open} />
+                </RailPopoverRosterList>
             </View>
         );
     }
@@ -264,8 +270,8 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
             summary={(
                 <>
                     {/* A summary that stopped answering says how old it is, with Retry, where the counts stand. */}
-                    <PopoverPresence rows={livePresenceRows} groups={model.visibleMachineGroups}
-                        managedByServerId={model.managedByServerId} managedFirstAnswerPending={model.managedFirstAnswerPending}
+                    <PopoverPresence rows={livePresenceRows} rosterSections={collection.sections} groups={model.visibleMachineGroups}
+                        managedByServerId={model.managedByServerId} managedFirstAnswerPendingServerIds={model.managedInventory?.firstAnswerPendingServerIds}
                         showsMetrics={summarySetting.metrics.length > 0} />
                     <PopoverRefreshIndicator keys={demandKeys} />
                     {machineCount > 1 ? (
@@ -352,6 +358,7 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
                         <SignedOutHomeLine serverId={group.serverId} home={group.serverName} onSignIn={signIn} />
                     </React.Fragment>
                 ))}
+                {unreadableGroups.map(group => <MachineHomeUnreadableRow key={group.serverId} group={group} compact canRetry />)}
                 {searching && normalizedQuery && offlineMatches > 0 ? (
                     <MachinesOfflineMatchesLine count={offlineMatches} query={normalizedQuery} onPress={showOfflineMatches} />
                 ) : null}
@@ -360,7 +367,8 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
                 ) : null}
                 {searching ? null : (
                     <MachinePoolsSection groups={model.visibleMachineGroups} variant="rail"
-                        leading={showGuard || hasRosterRows || signedOutSections.length > 0 ? <RailPopoverRosterRule beforeGroupLabel afterRows /> : null}
+                        leading={showGuard || hasRosterRows || signedOutSections.length > 0 || unreadableGroups.length > 0
+                            ? <RailPopoverRosterRule beforeGroupLabel afterRows /> : null}
                         onOpen={href => open(href)} />
                 )}
             </RailPopoverRosterList>
@@ -373,9 +381,9 @@ function lastSeenAt(row: MachineCollectionRow): number | null {
     return row.lastSeenAt ?? null;
 }
 
-/** "20 working": every machine's working sessions, read in its own leaf so the list does not re-render. */
-const WorkingTotal = React.memo(function WorkingTotal() {
-    const total = useMachineWorkingTotal();
+/** "20 working": the roster's working sessions, read in a leaf so the list does not re-render. */
+const WorkingTotal = React.memo(function WorkingTotal({ sections }: Readonly<{ sections: readonly MachineCollectionSection[] }>) {
+    const total = useMachineRosterWorkingTotal(sections);
     if (total === 0) return null;
     return (
         <>
@@ -491,11 +499,11 @@ const MachinesRosterRows = React.memo(function MachinesRosterRows(props: Readonl
 });
 
 /** The head's counts: "● 4 of 7 online · 49 working" on one line, or how old the summary is, with Retry, when it stopped answering. */
-function PopoverPresence(props: Readonly<{ rows: readonly MachineCollectionRow[]; groups: Parameters<typeof useMachineFleetPresence>[0];
-    managedByServerId: Parameters<typeof useMachineFleetPresence>[1]; managedFirstAnswerPending: boolean; showsMetrics: boolean }>) {
+function PopoverPresence(props: Readonly<{ rows: readonly MachineCollectionRow[]; rosterSections: readonly MachineCollectionSection[]; groups: Parameters<typeof useMachineFleetPresence>[0];
+    managedByServerId: Parameters<typeof useMachineFleetPresence>[1]; managedFirstAnswerPendingServerIds?: ReadonlySet<string>; showsMetrics: boolean }>) {
     const { theme } = useUnistyles();
     const { rows, showsMetrics } = props;
-    const counts = useMachineFleetPresence(props.groups, props.managedByServerId, props.managedFirstAnswerPending);
+    const counts = useMachineFleetPresence(props.groups, props.managedByServerId, props.managedFirstAnswerPendingServerIds);
     const machineKeys = React.useMemo(() => showsMetrics ? rows.flatMap(row => row.online && row.kind === 'machine'
         ? [{ serverId: row.serverId, machineId: row.machineId }] : []) : [], [rows, showsMetrics]);
     const total = counts.online + counts.offline;
@@ -509,7 +517,7 @@ function PopoverPresence(props: Readonly<{ rows: readonly MachineCollectionRow[]
                     accessibilityLabel={describeMachinePresenceCounts(counts)}>
                     {counts.online > 0 ? <StatusDot color={theme.colors.state.success.foreground} /> : null}
                     <Text style={styles.countsText} numberOfLines={1}>{online}</Text>
-                    <WorkingTotal />
+                    <WorkingTotal sections={props.rosterSections} />
                 </View>
             )} />
         </View>
@@ -547,11 +555,10 @@ const MachinesPopoverRow = React.memo(function MachinesPopoverRow(props: Readonl
     const nameRef = React.useRef<React.ComponentRef<typeof Text>>(null);
     const onPress = React.useCallback(() => onOpen(row, [markRef.current, nameRef.current]), [onOpen, row]);
     const availability = useMachineResourceSummary({ serverId: row.serverId, machineId });
+    const quietWord = describeMissingMachineReadings(availability);
     const columns = row.online && props.metrics.length > 0 ? (
-        availability?.kind === 'not_reported' ? (
-            <Text style={styles.why} numberOfLines={1}>{t(availability.reason === 'older_happier' ? 'machineSummary.olderHappierShort' : 'machineSummary.unsupported')}</Text>
-        ) : availability?.kind === 'unavailable' ? (
-            <Text style={styles.why} numberOfLines={1}>{t('common.unavailable')}</Text>
+        quietWord !== null ? (
+            <Text style={styles.why} numberOfLines={1}>{quietWord}</Text>
         ) : (
             <MachineSummaryStrip testID={`sidebar-machines-row.${row.serverId}.${id}.summary`}
                 availability={availability} style={props.style} metrics={props.metrics} layout="columns" />
@@ -607,10 +614,10 @@ const MachinesOfflineFold = React.memo(function MachinesOfflineFold(props: Reado
 }>) {
     const { theme } = useUnistyles();
     const { rows } = props;
-    const needle = props.open ? props.query.trim().toLocaleLowerCase() : '';
+    const needle = props.open ? normalizeMachineCollectionQuery(props.query) : '';
     const found = React.useMemo(() => {
         if (!props.open) return [];
-        return needle ? rows.filter(row => row.title.toLocaleLowerCase().includes(needle)) : rows;
+        return needle ? rows.filter(row => matchesMachineCollectionQuery(needle, row.title, row.host)) : rows;
     }, [needle, props.open, rows]);
     const shown = found.slice(0, OFFLINE_FOLD_WINDOW);
     const newest = lastSeenAt(rows[0]!);

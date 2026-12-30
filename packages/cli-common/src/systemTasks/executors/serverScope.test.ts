@@ -2,10 +2,11 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { discoverHappierServices } from '../../happierRuntime/services/discoverHappierServices.js';
 import type { HappierService } from '../../happierRuntime/types.js';
+import { buildLaunchdPlistXml } from '../../service/launchd.js';
 import { renderSystemdServiceUnit } from '../../service/systemd.js';
 import { renderWindowsScheduledTaskWrapperPs1 } from '../../service/windows.js';
 import { SystemTaskExecutionError } from '../runSystemTask.js';
@@ -67,6 +68,34 @@ function serverList(activeServerId: string, profiles: readonly Record<string, un
 const noServices = { readServices: async () => [], happierHomeDir: HOME_DIR };
 
 describe('server scope for an explicit Home', () => {
+  it('binds the alpha Home to its alpha service beside a stable installation', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'happier-alpha-server-scope-'));
+    const stable = join(home, '.happier');
+    const alpha = join(home, '.happier-alpha');
+    try {
+      await Promise.all([mkdir(stable), mkdir(alpha)]);
+      vi.stubEnv('HOME', home);
+      vi.stubEnv('USERPROFILE', home);
+      vi.stubEnv('HAPPIER_HOME_DIR', undefined);
+      vi.stubEnv('HAPPIER_STACK_CLI_HOME_DIR', undefined);
+      const target = { serverUrl: 'https://home.example.test' };
+      const { executor, calls } = createRecordingExecutor(serverList('home', [{ id: 'home', ...target }]));
+      const readServices = async () => [
+        daemonService({ id: 'stable-service', instanceId: 'home', happierHomeDir: stable }),
+        ...calls.some(({ args }) => args.includes('uninstall')) ? [] : [
+          daemonService({ id: 'alpha-service', instanceId: 'home', happierHomeDir: alpha, ring: 'alpha', managedBy: 'desktop' }),
+        ],
+      ];
+      await expect.soft(readLocalServerProfileScope(executor, target, { releaseRing: 'alpha', readServices }))
+        .resolves.toMatchObject({ selectedService: { id: 'alpha-service' } });
+      await expect(disconnectHappierHomeService({ executor, target, releaseRing: 'alpha', readServices }))
+        .resolves.toMatchObject({ outcome: 'removed' });
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it('does not bind a malformed target to an equally malformed saved profile', async () => {
     const { executor } = createRecordingExecutor(serverList('broken', [{ id: 'broken', serverUrl: 'not a relay' }]));
     await expect(readLocalServerProfileScope(executor, { serverUrl: 'not a relay' }, noServices))
@@ -283,6 +312,59 @@ describe('server scope for an explicit Home', () => {
 });
 
 describe('converging this home\'s services onto the chosen CLI (R12, one CLI per home and ring)', () => {
+  it('moves launchd jobs onto the chosen CLI and preserves their running and login states', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-converge-launchd-'));
+    try {
+      const userRoot = join(root, 'user');
+      const systemRoot = join(root, 'system');
+      await Promise.all([userRoot, systemRoot].map((dir) => mkdir(dir)));
+      const prefix = 'com.happier.cli.daemon';
+      const jobs = [
+        { id: 'active', root: userRoot, domain: 'gui/501', state: 'running' },
+        { id: 'stopped', root: systemRoot, domain: 'system', state: 'not running' },
+        { id: 'disabled', root: userRoot, domain: 'gui/501', state: 'absent' },
+        { id: 'unloaded', root: systemRoot, domain: 'system', state: 'absent' },
+        { id: 'unknown', root: systemRoot, domain: 'system', state: 'unavailable' },
+      ];
+      for (const job of jobs) {
+        const label = `${prefix}.${job.id}`;
+        await writeFile(join(job.root, `${label}.plist`), buildLaunchdPlistXml({
+          label, programArgs: ['/old/happier', 'daemon', 'start-sync'], env: { HAPPIER_HOME_DIR: HOME_DIR },
+          stdoutPath: join(root, 'stdout'), stderrPath: join(root, 'stderr'), runAtLoad: true,
+        }));
+      }
+      const { services } = await discoverHappierServices({
+        platform: 'darwin', uid: 501, roots: [{ path: userRoot, scope: 'user' }, { path: systemRoot, scope: 'system' }],
+        commands: { run: ({ cmd, args }) => {
+          if (cmd !== 'launchctl') return null;
+          if (args[0] === 'print-disabled') return args[1] === 'gui/501'
+            ? `disabled services = {\n  "${prefix}.disabled" => disabled\n}\n` : 'disabled services = {\n}\n';
+          if (args[0] === 'list') return args[1] === `${prefix}.active`
+            ? `{\n  "Label" = "${prefix}.active";\n  "PID" = 123;\n}` : null;
+          const job = jobs.find((entry) => args[0] === 'print' && args[1] === `${entry.domain}/${prefix}.${entry.id}`);
+          if (!job) return null;
+          if (job.state === 'absent') return { status: 113, stdout: '', stderr: `Could not find service "${prefix}.${job.id}" in domain` };
+          if (job.state === 'unavailable') return { status: 1, stdout: '', stderr: 'Permission denied' };
+          return `${args[1]} = {\n  state = ${job.state}\n  ${job.state === 'running' ? 'pid = 123' : 'last exit code = (never exited)'}\n}\n`;
+        } },
+      });
+      const { executor, calls } = createRecordingExecutor({ ok: true });
+      const result = await convergeHappierHomeServicesOntoCli({ executor, services, happierHomeDir: HOME_DIR, releaseRing: 'stable', exclude: null });
+      expect(result.failed).toEqual([{ label: `${prefix}.unknown`, message: expect.stringContaining(`${prefix}.unknown`) }]);
+      expect([...result.converged].sort()).toEqual(['active', 'disabled', 'stopped', 'unloaded'].map((id) => `${prefix}.${id}`));
+      expect(calls.map(({ args }) => args.join(' ')).sort()).toEqual([
+        '--server active service install --json',
+        '--server disabled service install --keep-disabled --json',
+        '--server stopped service install --json',
+        '--server stopped service stop --json',
+        '--server unloaded service install --json',
+        '--server unloaded service stop --json',
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it.each(['unavailable', 'candidate'] as const)('reports %s service observations from real discovery without issuing writes', async (observation) => {
     const root = await mkdtemp(join(tmpdir(), 'happier-converge-unavailable-'));
     try {

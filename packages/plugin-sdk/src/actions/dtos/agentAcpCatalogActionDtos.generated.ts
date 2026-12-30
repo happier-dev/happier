@@ -50,7 +50,7 @@ export type AgentAcpCatalogActionInputById = {
 };
 export type AgentAcpCatalogActionResultById = {
     readonly "agents.acp.backends.installFromRegistry": {
-        definition: ActionDtoShape_2a179db559a44cf0;
+        definitionId: string;
         jobs: {
             machineId: string;
             jobId: string;
@@ -71,6 +71,7 @@ export type AgentAcpCatalogActionResultById = {
             machineId: string;
             fit: ActionDtoShape_567deb7e537af90e | ActionDtoShape_c4cd5d3a340b05eb | ActionDtoShape_11256daa6a223ffe;
             commandFound: boolean | null;
+            preparation?: 'member_not_prepared' | undefined;
         }[];
     };
     readonly "agents.acp.backends.delete": {

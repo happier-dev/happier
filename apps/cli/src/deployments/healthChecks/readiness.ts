@@ -4,7 +4,7 @@ import type { DeploymentHealthCurrentResultV1, ProjectReadinessFactOutcomeV1 } f
 import type { SavedHealthCheckSourceRead } from './readSavedHealthCheckSource';
 import { PROJECT_READINESS_HEALTH_CHECKS_OBSERVED_REASON_V1 } from '@happier-dev/protocol/projects/readinessV1';
 import type { HealthCheckResultV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
-import { isWorkflowTriggerHealthSourceMemberV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { isWorkflowTriggerHealthSourceMemberV1, type WorkflowTriggerHomeHealthCheckV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 type ReadinessSource = Exclude<SavedHealthCheckSourceRead, { kind: 'available' }>
   | Pick<Extract<SavedHealthCheckSourceRead, { kind: 'available' }>, 'kind' | 'revision' | 'enabled' | 'source'>;
@@ -15,6 +15,8 @@ export type HealthCheckReadinessInput = Readonly<{
   observerOnline: boolean | null;
   domains: readonly Pick<DeploymentDomainHeaderV1, 'id' | 'revision' | 'targetLinkId'>[];
   current?: DeploymentHealthCurrentResultV1;
+  homeChecks?: readonly WorkflowTriggerHomeHealthCheckV1[];
+  observeHealthChecks?: boolean;
   observation?: SavedHealthCheckObservation;
 }>;
 
@@ -40,7 +42,14 @@ export function readSavedEnvironmentHealthCheckObservation(
 export function readHealthCheckReadiness(input: HealthCheckReadinessInput): ProjectReadinessFactOutcomeV1 {
   const source = input.source;
   if (source.kind === 'unavailable') return { status: 'unavailable', reason: source.code };
-  if (source.kind === 'unconfigured') return { status: 'actionNeeded', reason: 'health_checks_required' };
+  const homeChecks = input.homeChecks?.filter(check => check.enabled) ?? [];
+  const homeStatuses = () => homeChecks.map(check => check.result?.status);
+  if (source.kind === 'unconfigured' || (homeChecks.length > 0 && (!source.enabled || source.source.checks.length === 0))) {
+    if (homeChecks.length === 0) return { status: 'actionNeeded', reason:
+      input.homeChecks?.length ? 'health_checks_paused' : 'health_checks_required' };
+    if (input.domains.length) return { status: 'actionNeeded', reason: 'health_domain_coverage_required' };
+    return input.observeHealthChecks ? healthObservationOutcome(homeStatuses()) : { status: 'ready', reason: 'health_checks_configured' };
+  }
   const current = input.current?.ok ? input.current.domainHealth : undefined;
   const domains = input.domains.flatMap(domain => {
     const row = current?.find(row => row.domainId === domain.id && row.domainRevision === domain.revision);
@@ -68,12 +77,15 @@ export function readHealthCheckReadiness(input: HealthCheckReadinessInput): Proj
   if (!observation) return outcome('ready', 'health_checks_configured');
   if (observation.kind === 'unavailable') return outcome('unavailable', observation.reason);
   const statuses = new Map(observation.checks.map(({ checkId, status }) => [checkId, status]));
-  const observed = source.source.checks.map(({ checkId }) => statuses.get(checkId));
-  if (observed.some(status => status === 'down' || status === 'degraded')) {
-    return outcome('actionNeeded', 'health_check_failed');
-  }
-  if (observed.some(status => status !== 'up')) return outcome('unavailable', 'health_check_observation_unavailable');
-  return outcome('ready', PROJECT_READINESS_HEALTH_CHECKS_OBSERVED_REASON_V1);
+  const observed = healthObservationOutcome([...homeStatuses(), ...source.source.checks.map(({ checkId }) => statuses.get(checkId))]);
+  return outcome(observed.status, observed.reason);
+}
+
+function healthObservationOutcome(statuses: readonly (HealthCheckResultV1['status'] | undefined)[]):
+  Readonly<{ status: ProjectReadinessFactOutcomeV1['status']; reason: string }> {
+  if (statuses.some(status => status === 'down' || status === 'degraded')) return { status: 'actionNeeded', reason: 'health_check_failed' };
+  if (statuses.some(status => status !== 'up')) return { status: 'unavailable', reason: 'health_check_observation_unavailable' };
+  return { status: 'ready', reason: PROJECT_READINESS_HEALTH_CHECKS_OBSERVED_REASON_V1 };
 }
 
 export type HealthAlertDestinationAvailability =

@@ -6,6 +6,7 @@ import { installPanelCommonModuleMocks } from '@/components/ui/panels/panelTestH
 import { createEntityDragDropRuntime } from '../entityDragDropRuntime';
 import { useEntityDragDomBinding, useEntityDropDomBinding } from '../useEntityDragDomBinding';
 import { installEntityDragCancellation } from '../entityDragCancellation';
+import { useEntityDragChooser } from '../useEntityDragChooser';
 
 installPanelCommonModuleMocks();
 
@@ -16,6 +17,50 @@ function dragEvent(type: string, x = 50) {
 }
 
 describe('entity DOM carry boundary', () => {
+    it.each(['tap', 'pointercancel', 'second-contact'] as const)('settles a staged touch chooser on %s', async (gesture) => {
+        const runtime = createEntityDragDropRuntime();
+        const scope = { serverId: 'home', accountId: 'account' };
+        let writes = 0;
+        runtime.registerSource({ id: 'source', scope, isCurrent: () => true,
+            getItem: () => ({ kind: 'destination', scope, href: '/inbox' }) });
+        runtime.registerTarget({ id: 'target', scope, acceptedKinds: ['destination'],
+            getBounds: () => ({ x: 0, y: 0, width: 100, height: 100 }),
+            resolve: () => ({ status: 'allowed', effect: { actionId: 'workspace.tabs.open', input: { href: '/inbox' },
+                preview: { verb: 'Open', target: 'Inbox' } } }),
+            execute: async () => { writes++; return { status: 'applied' }; } });
+        const chooser = await renderHook(() => useEntityDragChooser(runtime, 'source'));
+        const target = document.createElement('button');
+        document.body.append(target);
+        const stop = installEntityDragCancellation(runtime, window);
+        function touch(type: string, isPrimary = true) {
+            target.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), { pointerType: 'touch', isPrimary, relatedTarget: null }));
+        }
+        try {
+            await act(async () => chooser.getCurrent().onOpenChange(true));
+            const destination = chooser.getCurrent().destinations.find(option => option.targetId === 'target');
+            expect(destination?.admission.status).toBe('allowed');
+            expect(chooser.getCurrent().open).toBe(true);
+            const select = chooser.getCurrent().select;
+            await act(async () => {
+                touch('pointerdown');
+                if (gesture === 'second-contact') touch('pointerdown', false);
+                if (gesture === 'pointercancel') touch('pointercancel');
+                if (gesture === 'tap') {
+                    touch('pointerup');
+                    touch('lostpointercapture');
+                    touch('pointerleave');
+                }
+            });
+            expect(chooser.getCurrent().open).toBe(gesture === 'tap');
+            await act(async () => { await select(destination); });
+            expect(writes).toBe(gesture === 'tap' ? 1 : 0);
+        } finally {
+            stop();
+            target.remove();
+            await chooser.unmount();
+        }
+    });
+
     it('admits each physical hover once across the source listener and nested DOM targets', async () => {
         const runtime = createEntityDragDropRuntime();
         const scope = { serverId: 'home', accountId: 'account' };
@@ -44,6 +89,11 @@ describe('entity DOM carry boundary', () => {
         act(() => { sourceHook.getCurrent()(source); outerHook.getCurrent()(outer); innerHook.getCurrent()(inner); });
         try {
             act(() => { source.dispatchEvent(dragEvent('dragstart')); });
+            expect(runtime.getSnapshot().targetId).toBe('target-0');
+            // The browser can enter a new element and stop sending hover events
+            // until the person moves the mouse again.
+            act(() => { inner.dispatchEvent(dragEvent('dragenter', 150)); });
+            expect(runtime.getSnapshot()).toMatchObject({ phase: 'carrying', targetId: 'target-1' });
             geometryReads = 0; admissions = 0;
             for (let frame = 0; frame < 100; frame++) {
                 const hover = dragEvent('dragover', 10 + frame % 80);

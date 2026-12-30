@@ -1,7 +1,6 @@
 import { readSessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
 import { APPROVAL_RESULT_LOCAL_ID_PREFIX, ApprovalExecutionV2Schema, ApprovalRequestV2StatusSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { readActionFailurePresentationV1 } from '@happier-dev/protocol/actions/actionFailurePresentation';
-import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { formatApprovalStatusLabel } from '@/components/approvals/approvalStatusLabel';
 import { resolveActionTitle } from '@/text/actionTitles';
 import { t } from '@/text';
@@ -21,8 +20,8 @@ export function readApprovalResultArtifactId(
 }
 
 /**
- * The Agent reads the result payload. The transcript and queued row use the receipt text, and a
- * successful trigger add also carries its saved result for the transcript's Automation card.
+ * The Agent reads the result payload. The transcript and queued row use the receipt text.
+ * A successful execution also carries its Action's output for the transcript result card.
  * The caller says how a declined check's reason reads: that wording loads the approval screens and
  * the store, and the store reads receipts too.
  * Null for every other message, including a person's own words that happen to look like a payload.
@@ -39,7 +38,8 @@ export function readApprovalResultReceipt(
   } catch {
     payload = null;
   }
-  const action = resolveActionTitle(typeof payload?.actionId === 'string' ? payload.actionId : '', null);
+  const actionId = typeof payload?.actionId === 'string' ? payload.actionId : '';
+  const action = resolveActionTitle(actionId, null);
   const parsedStatus = ApprovalRequestV2StatusSchema.safeParse(payload?.status);
   const status = parsedStatus.success ? parsedStatus.data : null;
   const execution = ApprovalExecutionV2Schema.safeParse(payload?.execution);
@@ -49,8 +49,8 @@ export function readApprovalResultReceipt(
   }
   if (status === 'approved' || status === 'executed') {
     return { artifactId, status, text: t('message.approvalResult', { action }),
-      ...(payload?.actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID && execution.success && execution.data.ok
-        ? { workflowTriggerResult: execution.data.result } : {}) };
+      actionResult: actionId && execution.success && execution.data.ok && execution.data.result !== undefined
+        ? { actionId, result: execution.data.result } : null };
   }
   const refusal = execution.success && !execution.data.ok
     ? readActionFailurePresentationV1(execution.data.errorCode, execution.data.details) : null;

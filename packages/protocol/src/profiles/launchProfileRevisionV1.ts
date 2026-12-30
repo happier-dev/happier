@@ -1,6 +1,7 @@
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { isDiscussionInviteActionIdV1 } from '../discussions/actionIds.js';
 import { readRecord } from '../inputs/inputRecords.js';
+import { isDiscussionCrewParticipantLaunch } from '../discussions/modelParticipantLaunch.js';
 import { SessionSpawnNewInputV2BaseSchema, type SessionSpawnNewInputV2 } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import type { SessionSpawnNewSelectionV2 } from '../sessions/creation/sessionSpawnNewSelectionV2.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../bots/templates/botTemplateActionIdsV1.js';
@@ -97,6 +98,9 @@ type SessionStartOperandV1 = Readonly<{
   withInput(input: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>>;
 }>;
 
+// Invited Roles, Presets and Crew members all begin with permission to read and answer.
+export const DISCUSSION_INVITED_SESSION_PERMISSION_MODE_V1 = 'read-only';
+
 /** The one Session launch operand authored by this Action. */
 export function readSessionStartOperandV1(actionId: string, input: unknown): SessionStartOperandV1 | undefined {
   const action = readRecord(input);
@@ -107,13 +111,14 @@ export function readSessionStartOperandV1(actionId: string, input: unknown): Ses
   if (isDiscussionInviteActionIdV1(actionId)) {
     const participant = readRecord(action.participant);
     if (participant.kind === 'model') {
-      return { input: readRecord(participant.launch), withInput: launch => ({ ...action, participant: { ...participant, launch } }) };
+      const launch = readRecord(participant.launch);
+      if (isDiscussionCrewParticipantLaunch(launch)) return undefined;
+      return { input: launch, withInput: launch => ({ ...action, participant: { ...participant, launch } }) };
     }
     if (participant.kind === 'agent') {
       const choice = readRecord(participant.choice);
       return {
-        // A new participant reads and answers; whatever the choice allows, it starts read-only.
-        input: { ...readRecord(participant.placement), permissionMode: 'read-only',
+        input: { ...readRecord(participant.placement), permissionMode: DISCUSSION_INVITED_SESSION_PERMISSION_MODE_V1,
           ...(choice.kind === 'preset' ? { profileId: choice.presetId } : { roleId: choice.roleId }) },
         withInput: launch => ({ ...action, participant: { kind: 'model', participantSlotId: participant.participantSlotId, launch } }),
       };

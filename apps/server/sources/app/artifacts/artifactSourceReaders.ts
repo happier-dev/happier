@@ -1,21 +1,23 @@
+import { canDeployDeploymentEnvironment, projectDeploymentSourceAdmission } from '@/app/deployments/deploymentAdmission';
 import type { ResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { projectResourceGrantRows } from '@/app/teams/resourceGrantAccess';
 import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
-    DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol';
+    DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol';
 import type { AccountStatus } from '@/storage/enums.generated';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { isProjectSourceContentStoredKind, projectSourceContentTeamCustodyLevels,
-    readProjectSourceContentReferencesInTx, projectSourceDirectContentReference, isProjectSourceDirectContentKind,
-    mayPublishProjectSourceDirectArtifact } from '@/app/projects/sources/projectSourceContentReferences';
-import { resolveResourceGrantAudienceFromFacts, resourceGrantRelationsSelect } from '@/app/teams/resourceGrantAccess';
+    readProjectSourceContentReferencesInTx, projectSourceDirectContentReference, isProjectSourceDirectContentKind, projectSourceDirectContentStoredKinds,
+    matchesProjectSourceContentRevision, mayPublishProjectSourceDirectArtifact } from '@/app/projects/sources/projectSourceContentReferences';
+import { resolveResourceGrantContributedAudienceLevelsFromFacts, resourceGrantRelationsSelect } from '@/app/teams/resourceGrantAccess';
 import { artifactVisibleWhere } from './artifactClassification';
 import { isHostedDeploymentArtifactStoredKind, isPlainArtifactDataKeyBytes } from './artifactStoredContent';
-import { artifactGrantFacts, resolveArtifactAccessFromFacts, withArtifactFoldersInTx, type StoredArtifactAccessFacts, type StoredArtifactAudienceFacts } from './artifactGrantStorageAdapter';
+import { artifactGrantContributionFacts, resolveArtifactAccessFromFacts, withArtifactFoldersInTx, type StoredArtifactAccessFacts, type StoredArtifactAudienceFacts } from './artifactGrantStorageAdapter';
 import type { ProjectSourceOwnerV1, ProjectSourcePublicationPatchV1, ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { ProjectSourceContentReference } from '@/app/projects/sources/projectSourceContentReferences';
 import { qualifyTeamOperationAuthenticationsInTx, resolveTeamActorContextsInTx,
     type TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
+import { teamOperationAuthenticationFromSessionAccess, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 
 type ArtifactIdentity = StoredArtifactAccessFacts;
 
@@ -194,18 +196,17 @@ async function readReceiptLinkGranteesWithEnvironmentsInTx(tx: Tx,
         id: string;
         environmentId: string;
         projectSourceId: string;
-        contentArtifact: Omit<DirectLinkArtifact, 'accountId'> & { accountId: string };
+        contentArtifact: DirectLinkArtifact;
     }> = [];
     for (const ids of portableQueryChunks({ values: [...neededDirectIds], bindingsPerValue: 1, fixedBindings: 6 })) {
         for (const row of await readDirectLinks(ids)) {
             const artifact = row.contentArtifact;
-            // Link custody is Account-owned; a Team-owned Artifact adds no Link readers.
-            if (!artifact || artifact._count.deploymentTargetLinks !== 1 || artifact.accountId === null) continue;
+            if (!artifact || artifact._count.deploymentTargetLinks !== 1) continue;
             fetchedRows.push({
                 id: row.id,
                 environmentId: row.environmentId,
                 projectSourceId: row.environment.projectSourceId,
-                contentArtifact: { ...artifact, accountId: artifact.accountId },
+                contentArtifact: artifact,
             });
         }
     }
@@ -247,12 +248,12 @@ async function readReceiptLinkGranteesWithEnvironmentsInTx(tx: Tx,
         };
         const [folder, ...ancestors] = artifact.folderPath ?? [];
         const qualifyFolder = (row: NonNullable<typeof folder>) => ({ ...row, grants: row.grants.filter(qualifies) });
-        const audience = new Set(resolveResourceGrantAudienceFromFacts(artifactGrantFacts({
+        const audience = new Set(resolveResourceGrantContributedAudienceLevelsFromFacts(artifactGrantContributionFacts({
             ...artifact,
             folderPath: folder ? [qualifyFolder(folder), ...ancestors.map(qualifyFolder)] : undefined,
             grants: grants.filter(qualifies), sourceReaderAccounts: [],
-        })));
-        audience.delete(row.contentArtifact.accountId);
+        })).keys());
+        if (row.contentArtifact.accountId) audience.delete(row.contentArtifact.accountId);
         direct.set(row.id, { environmentId: row.environmentId, audience });
     }
 
@@ -307,6 +308,7 @@ export async function hasReceiptLinkGrantInTx(tx: Tx, linkId: string, accountId:
 /** Actual Source content references confer read access only while their owning custody holds. */
 export function projectArtifactSourceReadersFromFacts<T extends Readonly<{ accountId: string }>>(input: Readonly<{
     artifact: Pick<StoredArtifactAccessFacts, 'id' | 'kind' | 'accountId'> & Readonly<{
+        ownerTeamId?: string | null;
         grants: readonly Readonly<{ principalKind: string; accountId: string | null; teamId: string | null;
             teamGroupId: string | null; accessLevel: ResourceAccessLevelV1;
             team?: Readonly<{ archivedAt: unknown }> | null }>[];
@@ -320,7 +322,7 @@ export function projectArtifactSourceReadersFromFacts<T extends Readonly<{ accou
         || artifact.kind !== reference.expectedStoredKind || !isProjectSourceContentStoredKind(artifact.kind)) return [];
     const grants = projectResourceGrantRows(artifact.grants);
     // The attachment writer admits direct content's protected parent relation.
-    const controls = isProjectSourceDirectContentKind(artifact.kind) || (owner.kind === 'team' ? grants.teamGrants.some(grant => grant.teamId === owner.teamId
+    const controls = artifact.kind === DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1 || isProjectSourceDirectContentKind(artifact.kind) || (owner.kind === 'team' ? artifact.ownerTeamId === owner.teamId || grants.teamGrants.some(grant => grant.teamId === owner.teamId
         && projectSourceContentTeamCustodyLevels(reference.expectedStoredKind).includes(grant.accessLevel)
         && grant.team.archivedAt === null)
         : owner.accountId === artifact.accountId || reference.expectedStoredKind === DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1
@@ -330,12 +332,14 @@ export function projectArtifactSourceReadersFromFacts<T extends Readonly<{ accou
 
 /** Source supplies read access only to its actual, privately held deployment content. */
 export async function withArtifactSourceReadersInTx<T extends StoredArtifactAudienceFacts & { dataEncryptionKey?: Uint8Array }>(tx: Tx, rows: readonly T[], actorAccountId?: string,
-    projectSourceId?: string,
+    projectSourceId?: string, authentication?: SessionAccessAuthentication,
 ) {
+    const teamAuthentication = teamOperationAuthenticationFromSessionAccess(authentication);
     // For direct readers, only Home disclosure needs a reverse reference. The stored
     // plain marker and author survive controller reassignment on an encrypted Account.
     const hostedCandidates = new Set<string>();
     const needsSourceAudience = new Set<string>();
+    const referencedVersions = new Set<string>();
     const content = rows.filter(row => {
         if (isProjectSourceDirectContentKind(row.kind) || !isProjectSourceContentStoredKind(row.kind)) return false;
         const hostedCandidate = row.account?.encryptionMode === 'e2ee' && row.dataEncryptionKey !== undefined
@@ -343,6 +347,7 @@ export async function withArtifactSourceReadersInTx<T extends StoredArtifactAudi
             && isPlainArtifactDataKeyBytes(row.dataEncryptionKey);
         if (hostedCandidate) hostedCandidates.add(row.id);
         const direct = actorAccountId !== undefined
+            && row.kind !== DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1
             && resolveArtifactAccessFromFacts({ ...row, sourceReaderAccounts: [] }, actorAccountId);
         if (!direct) needsSourceAudience.add(row.id);
         return hostedCandidate || !direct;
@@ -367,11 +372,13 @@ export async function withArtifactSourceReadersInTx<T extends StoredArtifactAudi
         }
         const references = relatedContent.filter(reference => {
             const id = reference.contentArtifactId;
-            if (hostedCandidates.has(id) && reference.hostedDeploymentAuthorAccountId === byId.get(id)?.accountId) hosted.add(id);
-            return needsSourceAudience.has(id);
+            if (reference.hostedDeploymentAuthorAccountId && hostedCandidates.has(id)
+                && reference.hostedDeploymentAuthorAccountId === byId.get(id)?.accountId) hosted.add(id);
+            if (reference.expectedStoredKind === DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1) referencedVersions.add(id);
+            return !reference.versionEnvironment?.deletedAt && needsSourceAudience.has(id);
         });
         const sourceIds = [...new Set(references.map(reference => reference.projectSourceId))];
-        const admitted = actorAccountId === undefined ? undefined : await resolveProjectSourcesAccessInTx(tx, actorAccountId, sourceIds);
+        const admitted = actorAccountId === undefined ? undefined : await resolveProjectSourcesAccessInTx(tx, actorAccountId, sourceIds, teamAuthentication);
         const admittedSources = admitted === undefined ? undefined
             : new Map([...admitted].flatMap(([id, admission]) => admission.ok ? [[id, admission] as const] : []));
         const missingCustodySourceIds = admittedSources === undefined
@@ -402,7 +409,7 @@ export async function withArtifactSourceReadersInTx<T extends StoredArtifactAudi
             }
             return [];
         });
-        const linkAuthentication = actorAccountId === undefined ? undefined : {};
+        const linkAuthentication = actorAccountId === undefined ? undefined : teamAuthentication ?? {};
         const linkGrantees = linkIds.length
             ? await readReceiptLinkGranteesInTx(tx, { linkIds }, actorAccountId, linkAuthentication)
             : new Map<string, ReadonlySet<string>>();
@@ -425,6 +432,10 @@ export async function withArtifactSourceReadersInTx<T extends StoredArtifactAudi
         for (const reference of references) {
             const source = sources.get(reference.projectSourceId);
             if (!source) continue;
+            if (reference.versionEnvironment && actorAccountId !== undefined) {
+                const admission = admittedSources?.get(reference.projectSourceId);
+                if (!admission || !canDeployDeploymentEnvironment(projectDeploymentSourceAdmission(admission), reference.versionEnvironment)) continue;
+            }
             const artifact = byId.get(reference.contentArtifactId)!;
             const candidateAccountIds = new Set<string>();
             for (const reader of audienceBySource.get(source.source.id) ?? []) {
@@ -464,7 +475,7 @@ export async function withArtifactSourceReadersInTx<T extends StoredArtifactAudi
     }
     if (projectSourceId && actorAccountId && rows.some(row => isProjectSourceDirectContentKind(row.kind))) {
         const { resolveProjectSourceAccessInTx } = await import('@/app/projects/sources/projectSourceService');
-        const admitted = await resolveProjectSourceAccessInTx(tx, actorAccountId, projectSourceId);
+        const admitted = await resolveProjectSourceAccessInTx(tx, actorAccountId, projectSourceId, teamAuthentication);
         if (admitted.ok) {
             for (const artifact of rows) {
                 const reference = projectSourceDirectContentReference(admitted.source, artifact.kind);
@@ -478,6 +489,7 @@ export async function withArtifactSourceReadersInTx<T extends StoredArtifactAudi
     return rows.map(row => {
         const selectedReference = selectedReferences.get(row.id);
         return { ...row, sourceReaderAccounts: readersByArtifact.get(row.id) ?? [],
+            ...(referencedVersions.has(row.id) ? { sourceOwnsVersionContent: true as const } : {}),
             ...(hosted.has(row.id) ? { hostedDeploymentContent: true as const } : {}),
             ...(selectedReference ? { projectSourceContentReference: selectedReference } : {}) };
     });
@@ -485,28 +497,99 @@ export async function withArtifactSourceReadersInTx<T extends StoredArtifactAudi
 
 /** The sharing owner prepares an owned draft, or content already held by the selected Source. */
 export async function readArtifactSourcePublicationReadersInTx(tx: Tx, input: Readonly<{
-    actorAccountId: string; artifact: ArtifactIdentity; projectSourceId: string; projectSourcePatch?: ProjectSourcePublicationPatchV1;
+    actorAccountId: string; artifact: ArtifactIdentity; projectSourceId?: string; versionEnvironmentId?: string;
+    projectSourcePatch?: ProjectSourcePublicationPatchV1; authentication?: SessionAccessAuthentication;
 }>): Promise<readonly ArtifactSourceReader[] | null> {
     const storedKind = input.artifact.kind;
-    if (!storedKind || !isProjectSourceDirectContentKind(storedKind)) return null;
+    if (!storedKind) return null;
     const { resolveProjectSourceAccessInTx, resolveProjectSourceAudiencesInTx, prepareProjectSourcePublicationInTx } = await import('@/app/projects/sources/projectSourceService');
-    const admitted = await resolveProjectSourceAccessInTx(tx, input.actorAccountId, input.projectSourceId);
+    const teamAuthentication = teamOperationAuthenticationFromSessionAccess(input.authentication);
+    if (storedKind === DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1) {
+        const references = await readProjectSourceContentReferencesInTx(tx, { storedKind, artifactIds: [input.artifact.id] });
+        if (input.versionEnvironmentId) {
+            if (input.projectSourceId || input.projectSourcePatch || input.artifact.accountId !== input.actorAccountId
+                || input.artifact.ownerTeamId || references.some(ref => ref.environmentId !== input.versionEnvironmentId || ref.versionEnvironment?.deletedAt)) return null;
+            const { loadDeploymentEnvironmentInTx } = await import('@/app/deployments/deploymentEnvironmentService');
+            const { readCurrentServerIdentityId } = await import('@/app/serverIdentity/serverIdentity');
+            const serverId = await readCurrentServerIdentityId(process.env, tx);
+            if (!serverId) return null;
+            const loaded = await loadDeploymentEnvironmentInTx(tx, input.actorAccountId, serverId, input.versionEnvironmentId, teamAuthentication);
+            if (!loaded.ok || !canDeployDeploymentEnvironment(loaded.admission, loaded.row)) return null;
+            const [audience = []] = await resolveProjectSourceAudiencesInTx(tx, [loaded.admission.source]);
+            return [...(await readSourceReaderAccountsInTx(tx, audience)).values()];
+        }
+        if (!input.projectSourceId || !input.projectSourcePatch
+            || !references.some(ref => ref.projectSourceId === input.projectSourceId && !ref.versionEnvironment?.deletedAt)) return null;
+        const admitted = await resolveProjectSourceAccessInTx(tx, input.actorAccountId, input.projectSourceId, teamAuthentication);
+        if (!admitted.ok || !admitted.canManageOwner) return null;
+        const publication = await prepareProjectSourcePublicationInTx(tx, input.actorAccountId, admitted, input.projectSourcePatch, teamAuthentication);
+        if (!publication.ok) return null;
+        const [audience = []] = await resolveProjectSourceAudiencesInTx(tx, [publication.source]);
+        return [...(await readSourceReaderAccountsInTx(tx, audience)).values()];
+    }
+    if (!input.projectSourceId || input.versionEnvironmentId || !isProjectSourceDirectContentKind(storedKind)) return null;
+    const admitted = await resolveProjectSourceAccessInTx(tx, input.actorAccountId, input.projectSourceId, teamAuthentication);
     if (!admitted.ok) return null;
     const attached = projectSourceDirectContentReference(admitted.source, storedKind);
     if (attached?.contentArtifactId !== input.artifact.id
         && (!admitted.canManage || !mayPublishProjectSourceDirectArtifact(input.actorAccountId, input.artifact.accountId))) return null;
     const publication = input.projectSourcePatch
-        ? await prepareProjectSourcePublicationInTx(tx, input.actorAccountId, admitted, input.projectSourcePatch) : admitted;
+        ? await prepareProjectSourcePublicationInTx(tx, input.actorAccountId, admitted, input.projectSourcePatch, teamAuthentication) : admitted;
     if (!publication.ok) return null;
     const [audience = []] = await resolveProjectSourceAudiencesInTx(tx, [publication.source]);
-    const accounts: Array<{ id: string; status: AccountStatus }> = [];
-    for (const idChunk of portableQueryChunks({ values: [...new Set(audience)], bindingsPerValue: 1 })) {
-        accounts.push(...await tx.account.findMany({
-            where: { id: { in: [...idChunk] } },
-            select: { id: true, status: true },
-        }));
-    }
     return projectArtifactSourceReadersFromFacts({ artifact: input.artifact,
         reference: { projectSourceId: admitted.source.id, contentArtifactId: input.artifact.id, expectedStoredKind: storedKind },
-        admittedSource: publication, readers: accounts.map(account => ({ accountId: account.id, account: { status: account.status } })) });
+        admittedSource: publication, readers: [...(await readSourceReaderAccountsInTx(tx, audience)).values()] });
+}
+
+async function readSourceReaderAccountsInTx(tx: Tx, accountIds: readonly string[]): Promise<ReadonlyMap<string, ArtifactSourceReader>> {
+    const readers = new Map<string, ArtifactSourceReader>();
+    for (const ids of portableQueryChunks({ values: [...new Set(accountIds)], bindingsPerValue: 1 })) {
+        for (const { id, status } of await tx.account.findMany({ where: { id: { in: [...ids] } }, select: { id: true, status: true } })) {
+            readers.set(id, { accountId: id, account: { status } });
+        }
+    }
+    return readers;
+}
+
+/**
+ * Who may read the actor's own setups and telemetry pins through the Sources that carry them now, as when they were published.
+ * The key repair names no Source, so it finds them here; an ordinary read is addressed by its Source.
+ * The owner projection counts only pins for the current content. Existing key repair follows the attached pin.
+ */
+export async function readDirectSourceContentReadersInTx(tx: Tx, input: Readonly<{
+    artifacts: readonly (Pick<ArtifactIdentity, 'id' | 'kind' | 'accountId' | 'ownerTeamId' | 'grants'>
+        & Readonly<{ headerVersion: number; bodyVersion: number }>)[];
+}> & Readonly<{ actorAccountId: string; authentication?: SessionAccessAuthentication } | { scope: 'owner-audience' }>): Promise<ReadonlyMap<string, readonly ArtifactSourceReader[]>> {
+    const isKeyRepair = 'actorAccountId' in input;
+    const contents = new Map(input.artifacts.flatMap(artifact => isProjectSourceDirectContentKind(artifact.kind)
+        && (!isKeyRepair || mayPublishProjectSourceDirectArtifact(input.actorAccountId, artifact.accountId))
+        ? [[artifact.id, artifact] as const] : []));
+    const readersByArtifact = new Map<string, readonly ArtifactSourceReader[]>();
+    if (contents.size === 0) return readersByArtifact;
+    const { readProjectSourceDirectContentIdsInTx } = await import('@/app/projects/sources/projectSourceQuery');
+    const { readProjectSourcesCustodyInTx, resolveProjectSourcesAccessInTx, resolveProjectSourceAudiencesInTx }
+        = await import('@/app/projects/sources/projectSourceService');
+    const sourceIds = await readProjectSourceDirectContentIdsInTx(tx, [...contents.keys()]);
+    // Source custody can survive the publisher losing access. Key repair still requires admission.
+    const sources = isKeyRepair
+        ? [...(await resolveProjectSourcesAccessInTx(tx, input.actorAccountId, sourceIds,
+            teamOperationAuthenticationFromSessionAccess(input.authentication))).values()].filter(admitted => admitted.ok)
+        : [...(await readProjectSourcesCustodyInTx(tx, sourceIds)).values()];
+    const attached = sources.flatMap(source => projectSourceDirectContentStoredKinds.flatMap(kind => {
+        const reference = projectSourceDirectContentReference(source.source, kind);
+        const artifact = reference && contents.get(reference.contentArtifactId);
+        return reference && artifact && (isKeyRepair || (
+            matchesProjectSourceContentRevision(reference, 'header', artifact.headerVersion)
+            && matchesProjectSourceContentRevision(reference, 'body', artifact.bodyVersion)))
+            ? [{ admitted: source, reference, artifact }] : [];
+    }));
+    const audiences = await resolveProjectSourceAudiencesInTx(tx, attached.map(({ admitted }) => admitted.source));
+    const accounts = await readSourceReaderAccountsInTx(tx, audiences.flat());
+    attached.forEach(({ admitted, reference, artifact }, index) => {
+        const readers = (audiences[index] ?? []).flatMap(accountId => accounts.get(accountId) ?? []);
+        readersByArtifact.set(artifact.id, [...(readersByArtifact.get(artifact.id) ?? []),
+            ...projectArtifactSourceReadersFromFacts({ artifact, reference, admittedSource: admitted, readers })]);
+    });
+    return readersByArtifact;
 }

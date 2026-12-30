@@ -10,6 +10,7 @@ import { createManagedServiceProcessSupervisorHost } from './managedProcessSuper
 import { createManagedServicesOwner } from './managedServicesOwner';
 import { createUnavailableManagedServices } from './managedServicesAdapter';
 import { createUnavailablePluginServices } from './unavailable';
+import { AGENT_DEFINITION } from '../../../../../../../packages/plugins/opencode/src/agent/definition';
 import { createContextFixture } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.managedServices.testkit';
 import { createOpenCodeServerClient } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/server/openCodeServerClient';
 import { createOpenCodeServerRuntime } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/server/runtime';
@@ -69,6 +70,7 @@ async function composeCustody(identity: 'matching' | 'missing-session' | 'foreig
         } else if (url.pathname === `/session/${nativeSessionId}/message/msg_original`) json(messages[0]);
         else if (url.pathname === '/session/status') json(busy ? { [nativeSessionId]: { type: 'busy' } } : {});
         else if (url.pathname === `/session/${nativeSessionId}/abort`) json(true);
+        else if (request.method === 'GET' && url.pathname === '/config/providers') json({ providers: [], default: {} });
         else if (['/agent', '/command', '/skill', '/provider', '/config', '/mcp', '/permission', '/question'].includes(url.pathname)) json([]);
         else {
             unexpectedRoutes.push(`${request.method} ${url.pathname}`);
@@ -100,7 +102,7 @@ async function composeCustody(identity: 'matching' | 'missing-session' | 'foreig
         mcpProjection: { registrations: [], requiredHappierServerName: null, requiredHappierConfigurationPresent: false } });
     const native = createOpenCodeSessionRuntime({ operations, request: { kind: 'create', sessionId, cwd: '/repo' },
         disposeOperations: () => operations.resetOrDisposeRuntime(),
-        runtimeCapabilities: { sessionCapabilities: {}, tools: { delivery: 'native_mcp', support: 'supported' } } });
+        runtimeCapabilities: { sessionCapabilities: AGENT_DEFINITION.core.sessionCapabilities, tools: { delivery: 'native_mcp', support: 'supported' } } });
     native.watch(event => events.push(AgentSessionRuntimeEventSchema.parse(event)));
     // Only signal is consumed from the invocation context by this host slice.
     // Session/turn correlation, invariant validation and outcome translation stay real.
@@ -159,7 +161,7 @@ async function composeCustody(identity: 'matching' | 'missing-session' | 'foreig
             vi.useRealTimers();
             lifetime.abort();
             unbind();
-            await host.resetOrDisposeRuntime('session_end');
+            await host.resetOrDisposeRuntime('session_closed');
             await owner.dispose();
             server.closeAllConnections();
             await new Promise<void>(resolve => server.close(() => resolve()));

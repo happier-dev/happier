@@ -1,10 +1,12 @@
+import { CLAUDE_TEAM_SEND_MESSAGE_TOOL } from './agent/transcripts/toolUseNames.js';
 import { CLAUDE_SESSION_RETENTION_SETTING_ID } from './protocol/sessionRetention.js';
 import { applyClaudeAccountSettings } from './agent/settings/applyAccountSettings.js';
 import { CLAUDE_ACCOUNT_USAGE_PROVIDER_ID } from './agent/auth/services/usage/identity.js';
 import { CLAUDE_ACCOUNT_USAGE_PLAN_METADATA } from './connectedAccounts/planLabels.js';
+import { CLAUDE_USAGE_MODEL_FAMILIES } from './connectedAccounts/usageModelFamilies.js';
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
 import { ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1 } from '@happier-dev/plugin-sdk/providers';
-import { buildQualifiedPluginContributionKey, definePlugin } from '@happier-dev/plugin-sdk';
+import { buildQualifiedPluginContributionKey, definePlugin, PluginError } from '@happier-dev/plugin-sdk';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { AgentPreflightSessionControlsContributionV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
@@ -73,8 +75,9 @@ import { accountParsers, catalogParsers } from './provider/accountParsers.js';
 import { CLAUDE_CONNECTED_ACCOUNT_SERVICE, ANTHROPIC_CONNECTED_ACCOUNT_SERVICE, ANTHROPIC_API_KEY_ENV } from './connectedAccounts/service.js';
 import { prepareClaudeConnectedAccountLaunchEnvironment, CLAUDE_MODEL_SOURCE_ACCOUNTS, CLAUDE_KIMI_ENVIRONMENT_USES, CLAUDE_KIMI_PURPOSE, prepareClaudeConnectedAccountKeyPreflight } from './agent/runtime/connectedAccountKeys.js';
 
-/** What a Claude subscription sign-in lends to a Team or another person's Machine: the access token, its expiry and plan facts. Never the refresh token or the person's email. */
-const CLAUDE_SUBSCRIPTION_ACCESS_ONLY_EXPORT = { contractVersion: CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1,
+const CLAUDE_SUBSCRIPTION_PERSONAL_EXPORT = { personalSessionOwnMachineOnly: true } as const;
+/** The exported subscription access token, expiry and plan facts. */
+const CLAUDE_SUBSCRIPTION_ACCESS_ONLY_EXPORT = { ...CLAUDE_SUBSCRIPTION_PERSONAL_EXPORT, contractVersion: CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1,
   accessTokenKey: 'accessToken', expiresAtMsKey: 'expiresAtMs', metadataKeys: ['scopes', 'subscriptionType', 'rateLimitTier', 'organizationUuid', 'providerAccountId'] } as const;
 
 const resolveClaudeDaemonSpawnPrerequisitesHook: HookHandler = (event, context) =>
@@ -89,6 +92,13 @@ function readActionString(input: unknown, key: string): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+function requireLaunchInvocationId(context: PluginInvocationContext): string {
+  if (!context.invocationId) {
+    throw new PluginError({ code: 'plugin_service_unavailable', message: 'Claude team launches require Action invocation identity.' });
+  }
+  return context.invocationId;
+}
+
 async function launchClaudeTeam(input: unknown, context: PluginInvocationContext) {
   const current = context.services.sessions.current;
   const teamId = readActionString(input, 'teamId');
@@ -100,7 +110,7 @@ async function launchClaudeTeam(input: unknown, context: PluginInvocationContext
       teamId,
       ...(readActionString(input, 'description') ? { description: readActionString(input, 'description') } : {}),
     },
-    idempotencyKey: `team:${teamId}`,
+    idempotencyKey: requireLaunchInvocationId(context),
   });
 }
 
@@ -121,7 +131,7 @@ async function launchClaudeTeammate(input: unknown, context: PluginInvocationCon
       instructions,
       runInBackground: true,
     },
-    idempotencyKey: `member:${teamId}:${memberLabel}`,
+    idempotencyKey: requireLaunchInvocationId(context),
   });
 }
 
@@ -245,15 +255,16 @@ export const CLAUDE_PLUGIN = definePlugin({
         recoveryCredits: { supported: true },
         capabilities: ['usage'],
         accountQuota: true,
+        requiresMachineInBrowser: true,
         usageIdentity: { providerId: CLAUDE_ACCOUNT_USAGE_PROVIDER_ID, requiredContext: 'organization' },
-        metadata: CLAUDE_ACCOUNT_USAGE_PLAN_METADATA,
+        metadata: { ...CLAUDE_ACCOUNT_USAGE_PLAN_METADATA, usageModelFamilies: CLAUDE_USAGE_MODEL_FAMILIES },
         authentication: {
           account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
           defaultModeId: CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1
             .setupToken.authenticationModeId,
           modes: [{
             id: CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1.setupToken.authenticationModeId,
-            directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
+            directExport: { ...CLAUDE_SUBSCRIPTION_PERSONAL_EXPORT, contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             kind: 'manual',
             title: { key: 'plugins.claude.text.setupToken', fallback: 'Setup token' },
             setup: {
@@ -407,6 +418,7 @@ export const CLAUDE_PLUGIN = definePlugin({
           // host projects it through the one catalog-entry hook owner.
           agentCliSystemTool: { toolId: 'claude-cli' },
           codingPromptBehavior: {
+            nativeQuestionTool: 'AskUserQuestion',
             blocks: [{
               id: 'provider.claude.ask_user_question_isolation',
               text: [
@@ -457,6 +469,7 @@ export const CLAUDE_PLUGIN = definePlugin({
               source: 'goals',
             },
             runtimeActivitySnapshots: true,
+            agentTeamMessageTool: CLAUDE_TEAM_SEND_MESSAGE_TOOL,
             workStateSources: [{ id: 'goals', itemKinds: ['goal'] }, { id: 'todos', itemKinds: ['todo'] }],
           },
         }),

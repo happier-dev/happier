@@ -6,6 +6,9 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encod
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import type { RuntimeActionExecute } from '@happier-dev/protocol';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import type { MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, ExternalActionExecutionAuthorizationV1Schema,
   ExternalActionRequestEnvelopeSchema, ExternalActionResponseEnvelopeV1Schema, type ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
 import { openExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
@@ -32,6 +35,7 @@ import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '.
 import { executeExternalAction } from './executeExternalAction';
 import { readOwnInstallationRecipient } from './openInstalledControllerCodec';
 import { createDaemonExternalActionExecution, createRequesterAccountOperationContext } from './execution';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const endpoint = 'http://carried-ask.test';
 export const homeId = 'srv_carried_ask';
@@ -51,7 +55,7 @@ function unmounted<T>(name: string): T {
   return new Proxy(unavailable, { get: unavailable }) as T;
 }
 
-type SealedDecision = Readonly<{ authorization: ReturnType<typeof sealExternalActionRequesterAccountContextV1>;
+type SealedDecision = Readonly<{ actionId: ActionId; authorization: ReturnType<typeof sealExternalActionRequesterAccountContextV1>;
   envelope: ExternalActionRequestEnvelope; material: Parameters<typeof openExternalActionResponseV2>[0]['material'] }>;
 
 const tokenFor = (accountId: string, signature: string) =>
@@ -66,6 +70,10 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
   mode: 'plain' | 'e2ee';
   signerId?: string;
   plugins?: PluginFixtures;
+  /** Other Actions the Home confirms as signed. */
+  signedActionIds?: readonly ActionId[];
+  /** The Machine's own Browser and desktop owner. */
+  runtimeActionExecute?: RuntimeActionExecute;
   ask(serverId: string): Promise<Readonly<{ request: unknown; header: Readonly<Record<string, unknown>> }>>;
 }>, run: (machine: Readonly<{
   artifactId: string;
@@ -75,6 +83,8 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
   readStored(): unknown;
   /** What the requester's App sends once. */
   sealDecision(decision?: Decision): Promise<SealedDecision>;
+  /** Any other Action the requester's App signs, with the role the Home admitted. */
+  sealAction(actionId: ActionId, input: unknown, role: MachineAccessRoleV1): Promise<SealedDecision>;
   deliver(sealed: SealedDecision): Promise<unknown>;
 }>) => Promise<T>): Promise<T> {
   const { mode } = input;
@@ -109,7 +119,9 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
     app.get('/v1/features/authenticated', async () => features);
     // Home keeps only the requester's encrypted Ask row; this Machine's Account holds no key for it.
     const home = registerAccountArtifactRoutes(app, requesterId, { encryptionMode: mode });
-    app.post(bindExternalActionExecutionAuthorizationVerifyHttpPathV1('approval.request.decide'), async () => ({ ok: true }));
+    for (const actionId of ['approval.request.decide', ...input.signedActionIds ?? []] as const) {
+      app.post(bindExternalActionExecutionAuthorizationVerifyHttpPathV1(actionId), async () => ({ ok: true }));
+    }
     vi.spyOn(globalThis, 'fetch').mockImplementation(async resource => {
       const url = new URL(resource instanceof Request ? resource.url : String(resource));
       const response = await app.inject({ method: 'GET', url: `${url.pathname}${url.search}` });
@@ -137,7 +149,7 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
       const installed: StoredCredentials = { token: tokenFor(custodianId, 'custodian-signature'), encryption: null };
       const authentication = { kind: 'account' as const, tokenEpoch: 1 };
       const decisionInput = { artifactId, decision: 'approve' as const, serverIdentityId: homeId, originServerId: serverId };
-      const binding = { serverIdentityId: homeId, accountId: signerId, actionId: 'approval.request.decide' as const, requestId, target, authentication };
+      const signer = { serverIdentityId: homeId, accountId: signerId, requestId, target, authentication };
       const sealDecision = async (decision: Decision = {}): Promise<SealedDecision> => {
         // The App carries this one Ask's key, at the revision and ciphertext it showed, and what the person's Settings say of its Action.
         const carried = encrypted ? projectCarriedAskV1({ accountId: signerId, artifactId, decision: 'approve', opened: {
@@ -146,6 +158,11 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
         if (encrypted && signerId === requesterId && !carried) throw new Error('The App carried nothing for its own Ask');
         const actionInput = { ...decisionInput, ...(carried ? { openedAsk: { ...carried.openedAsk,
           ...(decision.openedAskDigest ? { bodySha256: decision.openedAskDigest } : {}) } } : {}) };
+        return await sealAction('approval.request.decide', actionInput, 'manage', { approvedAsk: carried?.approvedAsk, secretAnswer: decision.secretAnswer });
+      };
+      const sealAction = async (actionId: ActionId, actionInput: unknown, role: MachineAccessRoleV1, extras: Readonly<{
+        approvedAsk?: NonNullable<ReturnType<typeof projectCarriedAskV1>>['approvedAsk']; secretAnswer?: RequestedSecretAnswerV1 }> = {}): Promise<SealedDecision> => {
+        const binding = { ...signer, actionId };
         const material = { type: 'dataKey' as const, machineKey: nacl.randomBytes(32) };
         const envelope = encrypted ? sealExternalActionRequestV2({ input: actionInput, writePolicy: 'invocation',
           projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, material, randomBytes: nacl.randomBytes, binding })
@@ -153,28 +170,29 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
         const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'decide-root', binding: {
           ...binding, custodianAccountId: custodianId, accountEncryptionMode: mode,
           machineId, installationId: installation.installationId,
-          admittedMachineRole: 'manage', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+          admittedMachineRole: role, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
           ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
           ...(envelope.v === 2 && envelope.approvalDecisionAdmission ? { approvalDecisionAdmission: envelope.approvalDecisionAdmission } : {}),
         } });
-        const invocation = projectExternalActionRequesterInvocationV1({ actionId: 'approval.request.decide',
+        const invocation = projectExternalActionRequesterInvocationV1({ actionId,
           account: { accountId: signerId, serverId: homeId }, target,
           context: { surface: 'ui', actionCaller: { kind: 'host' }, authority: 'present_user' },
           requesterPolicy: { requestId, input: actionInput, settings: { v: 1, actions: {} }, settingsVersion: 1,
-            ...(carried?.approvedAsk ? { approvedAsk: carried.approvedAsk } : {}) } });
+            ...(extras.approvedAsk ? { approvedAsk: extras.approvedAsk } : {}) } });
         if (!invocation || 'ok' in invocation) throw new Error('Requester policy was not admitted');
         const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose: { kind: 'external_action' },
           credentials: await encodeRequesterCredentials(requester),
           ...(encrypted ? { accountProofKeys: resolveAccountProofKeys(requester), transportMaterial: material } : {}),
-          ...(decision.secretAnswer ? { secretAnswer: decision.secretAnswer } : {}),
+          ...(extras.secretAnswer ? { secretAnswer: extras.secretAnswer } : {}),
           invocation, ...await readOwnInstallationRecipient(installation), randomBytes: nacl.randomBytes });
-        return { authorization, envelope, material };
+        return { actionId, authorization, envelope, material };
       };
 
       const resolveCurrentMachineExecutionOriginContext = async () => ({ serverIdentityId: homeId, machineId });
       const isCallerCurrent = async () => true;
       const createExternal = createDaemonExternalActionExecution({
         params: { machineId, serverId, serverBaseUrl: endpoint, credentials: installed,
+          ...(input.runtimeActionExecute ? { runtimeActionExecute: input.runtimeActionExecute } : {}),
           getApiMachineForSessions: () => new Proxy({ getMachineEncryptionMode: () => 'plain' as const },
             { get: (own, key) => key === 'then' ? undefined : key in own ? Reflect.get(own, key) : vi.fn() }) as never,
           resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features: FeaturesResponseSchema.parse({ features: {},
@@ -206,8 +224,8 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
         externalActionTranscriptFollowLeaseRegistry: null,
       });
       /** The signed request enters where the Home hands it to this daemon. */
-      const deliver = async ({ authorization, envelope, material }: SealedDecision): Promise<unknown> => {
-        const received = await executeExternalAction({ actionId: 'approval.request.decide', envelope, executionAuthorization: authorization,
+      const deliver = async ({ actionId, authorization, envelope, material }: SealedDecision): Promise<unknown> => {
+        const received = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope, executionAuthorization: authorization,
           principal: { accountId: signerId, authority: 'present_user', authentication },
           currentMachineId: machineId, currentServerId: serverId, currentServerHttpBaseUrl: endpoint, currentAccountId: custodianId,
           currentInstallationId: installation.installationId, externalActionMachineRequestPrivateKey: installation.privateKey,
@@ -221,10 +239,10 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
         });
         if (received.kind !== 'response') return { ok: false, errorCode: received.errorCode,
           ...('failureCause' in received ? { failureCause: received.failureCause } : {}) };
-        return envelope.v === 2 ? openExternalActionResponseV2({ envelope: received.response, binding, material, request: envelope })
+        return envelope.v === 2 ? openExternalActionResponseV2({ envelope: received.response, binding: { ...signer, actionId }, material, request: envelope })
           : ExternalActionResponseEnvelopeV1Schema.parse(received.response).execution;
       };
-      return await run({ artifactId, requests, row, readStored, sealDecision, deliver });
+      return await run({ artifactId, requests, row, readStored, sealDecision, sealAction, deliver });
     } finally {
       await runtime?.dispose();
       await channel.close();

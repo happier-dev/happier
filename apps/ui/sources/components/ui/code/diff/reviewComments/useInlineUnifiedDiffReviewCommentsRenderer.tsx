@@ -4,17 +4,9 @@ import type { DiffFileEntry } from '@/components/ui/code/model/diff/diffViewMode
 import type { ReviewCommentDraft } from '@/sync/domains/input/reviewComments/reviewCommentTypes';
 
 import { DiffReviewCommentsViewer } from './DiffReviewCommentsViewer';
-import type { DiffFileFindState } from '../DiffFilesListView';
+import type { DiffFilesListViewProps } from '../DiffFilesListView';
 
-export type InlineUnifiedDiffReviewCommentsRenderer = (params: Readonly<{
-    file: DiffFileEntry;
-    virtualized: boolean;
-    maxVirtualizedHeight: number;
-    wrapLines: boolean;
-    showLineNumbers: boolean;
-    showPrefix: boolean;
-    findState?: DiffFileFindState;
-}>) => React.ReactNode;
+export type InlineUnifiedDiffReviewCommentsRenderer = NonNullable<DiffFilesListViewProps<DiffFileEntry>['renderInlineUnifiedDiff']>;
 
 export function useInlineUnifiedDiffReviewCommentsRenderer(params: Readonly<{
     enabled: boolean;
@@ -26,7 +18,7 @@ export function useInlineUnifiedDiffReviewCommentsRenderer(params: Readonly<{
     return React.useMemo(() => {
         if (!params.enabled) return undefined;
 
-        return ({ file, wrapLines, showLineNumbers, showPrefix, findState }) => {
+        return ({ file, wrapLines, showLineNumbers, showPrefix, findState, presentationStyleOverride }) => {
             if (!file.filePath || typeof file.unifiedDiff !== 'string') return null;
             return (
                 <DiffReviewCommentsViewer
@@ -35,6 +27,7 @@ export function useInlineUnifiedDiffReviewCommentsRenderer(params: Readonly<{
                     scrollToLineId={findState?.scrollToLineId}
                     filePath={file.filePath}
                     unifiedDiff={file.unifiedDiff}
+                    presentationStyleOverride={presentationStyleOverride}
                     reviewCommentsEnabled={true}
                     reviewCommentDrafts={params.reviewCommentDrafts}
                     onUpsertReviewCommentDraft={params.onUpsertReviewCommentDraft}

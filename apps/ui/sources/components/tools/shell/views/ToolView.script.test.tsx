@@ -1,5 +1,7 @@
 import React from 'react';
 import { act } from 'react-test-renderer';
+import { ApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import type { OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
 import type { NormalizedMessage } from '@happier-dev/session-core/raw';
 import type {
@@ -27,6 +29,8 @@ import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppR
 await initializeRealAppRuntimeForTests();
 const { ToolView } = await import('./ToolView');
 const { ToolTimelineRow } = await import('./ToolTimelineRow');
+const { PendingPromptPointer } = await import('../permissions/PendingPromptPointer');
+const { ApprovalPromptCard } = await import('../approvals/ApprovalPromptCard');
 const { PermissionPromptCard } = await import('../permissions/PermissionPromptCard');
 const { PermissionFooter } = await import('../permissions/PermissionFooter');
 const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
@@ -153,6 +157,38 @@ describe('Script in the transcript shells', () => {
       storage.setState(previous, true);
     }
   });
+
+  it.each([['card', ToolView], ['timeline', ToolTimelineRow]] as const)(
+    'shows only the composer pointer for an open child approval or permission in the %s',
+    async (_placement, Shell) => {
+      const sessionId = 'script-prompts-session';
+      const source = createTestSessionTranscriptSource({ sessionId, agentState: AgentStateSchema.parse({
+        requests: { 'script-child-permission': { tool: 'Bash', arguments: { command: 'pwd' }, createdAt: 1, sidechainId: 'toolu_script' } },
+      }) });
+      const request: OpenApprovalArtifactForSession = {
+        artifact: { id: 'script-child-approval', header: null },
+        approval: ApprovalRequestV1Schema.parse({ v: 1, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+          createdBy: { surface: 'agent', sessionId }, actionId: 'session.list', actionArgs: {}, summary: 'List sessions',
+          origin: { kind: 'transcript_tool_call', sessionId, parentMessageId: 'script-message', toolCallId: 'script-child-call' },
+        }),
+      };
+      const render = (approvalRequests: OpenApprovalArtifactForSession[]) => (
+        <Shell tool={scriptTool('running')} metadata={null} sessionId={sessionId} messageId="script-message"
+          approvalRequests={approvalRequests} displaySettings={{ ...settingsDefaults, permissionPromptSurface: 'composer' }} />
+      );
+      const screen = await renderWithSessionTranscriptSource(render([request]), source);
+      try {
+        const pointers = () => screen.findAllByType(PendingPromptPointer).map(node => node.props.testID);
+        expect(pointers()).toEqual(['approval-pending-pointer']);
+        expect(screen.findAllByType(ApprovalPromptCard)).toHaveLength(0);
+        await screen.update(render([]));
+        expect(pointers()).toEqual(['permission-pending-pointer']);
+        expect(screen.findAllByType(PermissionPromptCard)).toHaveLength(0);
+      } finally {
+        await screen.unmount();
+      }
+    },
+  );
 
   it.each(['running', 'completed'] as const)(
     'counts native child calls in the collapsed header (%s)',

@@ -14,6 +14,7 @@ import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { decodeStoredContent } from '@/storage/storedContent';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { createAuthenticatedFakeSocket, getSocketHandler } from '@/app/api/testkit/socketHarness';
@@ -160,11 +161,24 @@ describe('approved visual publication on the existing native transcript row', ()
                 expect(grant.statusCode, grant.body).toBe(200);
                 settlementHeaders = { 'x-test-user-id': editor.id };
             }
-            const result = await app.inject({ method: 'POST', url: `/v1/artifacts/${approvalId}`, headers: settlementHeaders, payload: settlementPayload });
-            expect(result.statusCode, result.body).toBe(200);
-            expect(await db.artifact.findUniqueOrThrow({ where: { id: approvalId } }))
-                .toMatchObject({ approvalState: 'executed', headerVersion: 2, bodyVersion: 2 });
-            if (order === 'settle-first') await bind();
+            let itemReads = 0;
+            const stop = observeSqliteRequests({ before: request => {
+                if (request.model === 'SessionSystemRecord' && request.action === 'findFirst') itemReads += 1;
+            } });
+            try {
+                const result = await app.inject({ method: 'POST', url: `/v1/artifacts/${approvalId}`, headers: settlementHeaders, payload: settlementPayload });
+                expect(result.statusCode, result.body).toBe(200);
+                expect(await db.artifact.findUniqueOrThrow({ where: { id: approvalId } }))
+                    .toMatchObject({ approvalState: 'executed', headerVersion: 2, bodyVersion: 2 });
+                if (order === 'settle-first') {
+                    expect(itemReads).toBe(1);
+                    itemReads = 0;
+                    await bind();
+                }
+                if (!collaborator) expect(itemReads).toBe(1);
+            } finally {
+                stop();
+            }
         });
         const published = await row();
         if (itemUnavailable || collaborator) {

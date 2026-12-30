@@ -19,7 +19,7 @@ import { bindMountedWorkbench } from './openWorkbench.js';
 import type { WorkbenchTargetDisplay } from './subPath.js';
 import { workbenchTargetKey } from '../workbench.js';
 import { isOneTimeConnectionTarget } from '../../targetIdentity.js';
-import { DATABASE_ONE_TIME_ADDRESS_FORGOTTEN, holdOneTimeConnection } from './oneTimeConnection.js';
+import { DATABASE_ONE_TIME_ADDRESS_FORGOTTEN, holdOneTimeConnection, type WorktreeScope } from './oneTimeConnection.js';
 import type { WorkbenchLaunchInput } from './launch.js';
 import { useWorkbenchMountLifetime } from './mountLifetime.js';
 import { WORKBENCH_DISPLAY_PAGE_ROWS } from './pageSize.js';
@@ -99,11 +99,13 @@ export function useWorkbenchMount(
 }
 
 type LinkedWorkbenchFailure = { status: 'unavailable'; error: unknown };
-type LinkedWorkbenchReady = { status: 'ready'; descriptor: DatabaseDescriptorV1; error?: unknown };
+type LinkedWorkbenchReady = {
+  status: 'ready'; descriptor: DatabaseDescriptorV1; originScope?: WorktreeScope; error?: unknown;
+};
 
 type LinkedWorkbench =
   | { status: 'loading' }
-  | (LinkedWorkbenchFailure & { retry(): void })
+  | (LinkedWorkbenchFailure & { retry?(): void })
   | (LinkedWorkbenchReady & { client: WorkbenchClient; retry(): void; reopening: boolean;
     openedAttempt?: number; refusal?: PluginError });
 
@@ -112,10 +114,11 @@ export function useLinkedWorkbench(
 ): LinkedWorkbench {
   const { hostApi } = context;
   const targetKey = workbenchTargetKey(target);
-  const { pending, ready, revision } = usePluginHostReadiness(target.kind === 'worktree');
+  const oneTimeTarget = isOneTimeConnectionTarget(target);
+  const machineBound = target.kind === 'worktree' || target.kind === 'session_file' || oneTimeTarget;
+  const { pending, ready, revision } = usePluginHostReadiness(machineBound);
   const { revision: machineReturns } = usePluginHostReadiness();
   const sharedScope = usePluginUiEphemeralSharedScope();
-  const oneTimeTarget = isOneTimeConnectionTarget(target);
   // The target key keeps the same mounted reads when only the relation or host readiness changes.
   const client = React.useMemo(() => createHostWorkbenchClient(hostApi, { pageLocation, pageTarget: target, pageDisplay: display }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -133,13 +136,15 @@ export function useLinkedWorkbench(
   const current = settled?.client === client ? settled : undefined;
   const mounted = current?.result.status === 'ready' ? current.result : undefined;
   const reopening = mounted !== undefined && current?.attempt !== attempt;
+  // The form releases the address on refusal. Only a fresh form submission can supply a new handoff.
+  const refusedOneTimeAttempt = oneTimeTarget && current?.attempt === attempt && current.result.status === 'unavailable';
   // A saved connection opens without waiting for the page's Machine, so only one that failed asks again on its return.
   const seenReturns = React.useRef(machineReturns);
   React.useEffect(() => {
     if (seenReturns.current === machineReturns) return;
     seenReturns.current = machineReturns;
-    if (target.kind !== 'worktree' && current?.result.status === 'unavailable') retry();
-  }, [machineReturns, current, retry, target.kind]);
+    if (!machineBound && current?.result.status === 'unavailable') retry();
+  }, [machineReturns, current, retry, machineBound]);
   const connection = React.useRef({ client, ready, pending, revision });
   React.useLayoutEffect(() => {
     const previous = connection.current;
@@ -152,7 +157,7 @@ export function useLinkedWorkbench(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, mounted, refusal, ready, pending, revision]);
   React.useEffect(() => {
-    if (pending || (mounted && !reopening)) return;
+    if (pending || refusedOneTimeAttempt || (mounted && !reopening)) return;
     client.releaseReadDemand?.(target);
     const request = new AbortController();
     const settle = (result: LinkedWorkbenchFailure | LinkedWorkbenchReady) => {
@@ -166,7 +171,7 @@ export function useLinkedWorkbench(
       : client.describe(target, request.signal).then(result => result.descriptor);
     void describe.then(descriptor => {
       handoff?.settle({});
-      settle({ status: 'ready', descriptor });
+      settle({ status: 'ready', descriptor, originScope: handoff?.originScope });
     }, error => {
       if (!request.signal.aborted) handoff?.settle({ error });
       settle(mounted ? { ...mounted, error } : { status: 'unavailable', error });
@@ -174,9 +179,10 @@ export function useLinkedWorkbench(
     return () => request.abort();
     // The client is already scoped to this target's canonical key.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, attempt, pending, revision, mounted, reopening, oneTimeTarget, sharedScope]);
+  }, [client, attempt, pending, revision, mounted, reopening, refusedOneTimeAttempt, oneTimeTarget, sharedScope]);
   if (current?.result.status === 'ready') return { ...current.result, refusal,
     client, retry, reopening, openedAttempt: current.result.error === undefined ? current.attempt : undefined };
-  if (pending || current?.attempt !== attempt || current.revision !== revision) return { status: 'loading' };
-  return { ...current.result, retry };
+  if (!current || current.attempt !== attempt
+    || (!refusedOneTimeAttempt && (pending || current.revision !== revision))) return { status: 'loading' };
+  return refusedOneTimeAttempt ? current.result : { ...current.result, retry };
 }

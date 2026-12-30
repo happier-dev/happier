@@ -44,7 +44,7 @@ function RegisteredSessionDetails(props: React.ComponentProps<typeof SessionDeta
     return <SessionDetailsPanel {...props} />;
 }
 const { WorkspaceDetailsPanel } = await import('@/components/projects/panes/WorkspaceDetailsPanel');
-const { SessionCockpitSurfaceScreen } = await import('@/components/workspaceCockpit/session/SessionCockpitSurfaceScreen');
+const { SessionCockpitSurfaceScreenTestHost: SessionCockpitSurfaceScreen } = await import('@/dev/testkit/fixtures/SessionCockpitSurfaceScreenTestHost');
 const { resolveSessionCockpitMobileCatalog } = await import('@/components/workspaceCockpit/session/sessionCockpitMobileCatalog');
 const { resetLocalServiceInventoryStoreForTests } = await import('@/sync/domains/local/services/inventory/sharedStore');
 const { resetLocalServiceLauncherStoreForTests } = await import('@/sync/domains/local/services/launch/sharedStore');
@@ -190,8 +190,9 @@ beforeEach(() => {
 });
 
 describe('SessionDetailsPanel local service launcher handoff', () => {
-    it.each(['exact', 'reported-session-id', 'pane-already-open', 'phone390', 'foreign-session', 'unknown-scope', 'offscreen', 'stopped', 'reject'] as const)(
-        'approves a cold Agent Browser open through the app (%s)', async addressing => {
+    it.each(['exact', 'reported-session-id', 'pane-already-open', 'phone390', 'direct', 'direct-foreign', 'direct-no-caller', 'direct-unauthenticated',
+        'foreign-session', 'unknown-scope', 'offscreen', 'stopped', 'reject'] as const)(
+        'handles a cold Agent Browser open through the App (%s)', async addressing => {
         if (addressing === 'phone390') Object.assign(viewport, { width: 390, height: 844 });
         reopenService = true;
         inventoryRead.resolve();
@@ -222,8 +223,9 @@ describe('SessionDetailsPanel local service launcher handoff', () => {
             return <AppPaneScopeHost scopeId={scopeId} main={<>{'Session chat'}</>}
                 wrapScopeContent={content => <SessionRightSidebarProvider sessionId="session-a" scopeId={scopeId}>{content}</SessionRightSidebarProvider>} />;
         }
+        let otherScopeId = '';
         function OtherSession() {
-            useRegisterSessionPaneDriver('session-b', runtime.serverId);
+            otherScopeId = useRegisterSessionPaneDriver('session-b', runtime.serverId);
             return null;
         }
         function PhoneSession() {
@@ -260,9 +262,61 @@ describe('SessionDetailsPanel local service launcher handoff', () => {
             await expect.poll(() => readRegisteredBrowserRuntimeWorkspaceOpeningAdapter(runtime.accountScope!, scopeId)).not.toBeNull();
             expect(pane.scopeState?.right.isOpen ?? false).toBe(false);
             if (addressing === 'pane-already-open') await act(async () => pane.openRight({ tabId: 'browser' }));
-            const requestedScope = addressing === 'exact' ? scopeId : addressing === 'foreign-session' ? 'session-b'
+            const requestedScope = addressing === 'exact' ? scopeId
+                : addressing === 'foreign-session' || addressing === 'direct-foreign' ? 'session-b'
                 : addressing === 'unknown-scope' ? 'unknown-workspace' : 'session-a';
             expect(readRegisteredBrowserRuntimeWorkspaceOpeningAdapter(runtime.accountScope!, requestedScope) !== null).toBe(addressing === 'exact');
+            if (addressing.startsWith('direct')) {
+                const exactScope = addressing === 'direct-foreign' ? otherScopeId : scopeId;
+                const owner = readRegisteredBrowserRuntimeWorkspaceOpeningAdapter(runtime.accountScope!, exactScope);
+                expect(owner?.sessionAddress?.isAvailable()).toBe(true);
+                const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
+                const { sessionUiActionClientRpcMethod } = await import('@happier-dev/protocol/actions/clientDispatchV1');
+                const { createActionExecutorBoundaryFixture } = await import('@/dev/testkit/fixtures/actionExecutorBoundary');
+                const { loadBrowserDaemonRuntimeForTests } = await import('@/dev/testkit/harness/browserDaemonRuntime');
+                const { createUiClientActionReverseHandler } = await import('@/sync/ops/actions/clientActionReverseDispatch');
+                const { createClientActionReverseDispatcher } = await loadBrowserDaemonRuntimeForTests();
+                const binding = { serverId: runtime.serverId, accountId: 'account-a', machineId: 'machine-a', sessionScoped: true,
+                    isCurrent: () => true, canExecute: (sessionId?: string) => sessionId === 'session-a' };
+                const receive = createUiClientActionReverseHandler(binding);
+                const approvalsCreate = vi.fn(async () => { throw new Error('Already allowed at the Session host'); });
+                const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+                    clientActionExecute: createClientActionReverseDispatcher(() => ({
+                        hasConnectedClientRpcHandler: method => method === sessionUiActionClientRpcMethod(),
+                        callConnectedClientRpc: async (method, payload, options) => {
+                            expect(method).toBe(sessionUiActionClientRpcMethod());
+                            options?.onIssued?.();
+                            return { ok: true, result: await receive(payload, addressing === 'direct-unauthenticated'
+                                ? undefined : { signal: new AbortController().signal }) };
+                        },
+                    })),
+                    approvalsCreate,
+                    readSessionApprovalConsents: async () => ({ sessionId: 'session-a',
+                        rows: [{ actionId: 'browser.navigate', audience: 'agent', mode: 'allowed' }] }),
+                }));
+                const actionsSettings = ActionsSettingsV1Schema.parse(addressing === 'direct' ? { v: 1 }
+                    : { v: 1, approvalWaivedSurfaces: { 'browser.workspace.open': ['agent'] } });
+                await act(async () => {
+                    const result = await executor.execute('browser.workspace.open', { scopeId: requestedScope,
+                        commandId: 'direct-agent-open', engineOverride: 'embedded',
+                        target: { kind: 'externalUrl', targetId: 'service-page', url: 'http://localhost:5173/a?x=1#part' },
+                    }, { serverId: runtime.serverId, runtimeAccountId: 'account-a',
+                        defaultSessionId: 'session-a', defaultSessionMachineId: 'machine-a',
+                        surface: 'agent', authority: 'account_automation', actionRequestId: 'direct-agent-open', actionsSettings,
+                        ...(addressing === 'direct-no-caller' ? {} : {
+                            actionCaller: { kind: 'session', sessionId: 'session-a', starterDepth: 0, turnDepth: 0 } as const,
+                        }) });
+                    expect(approvalsCreate).not.toHaveBeenCalled();
+                    if (addressing === 'direct') {
+                        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'dispatched', outcome: 'workspaceTab' } });
+                    } else {
+                        expect(result).toMatchObject({ ok: false, errorCode: addressing === 'direct-unauthenticated'
+                            ? 'target_unavailable' : 'runtime_action_disabled' });
+                    }
+                });
+                expect(pane.scopeState?.details.tabs ?? []).toHaveLength(addressing === 'direct' ? 1 : 0);
+                return;
+            }
             const artifactId = await createAgentApprovalRequest({ serverId: runtime.serverId,
                 actionId: 'browser.workspace.open', actionRequestId: 'cold-agent-open',
                 defaultSessionId: 'session-a', defaultSessionMachineId: 'machine-a',

@@ -1,5 +1,8 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { TaskResourceAddressV1Schema } from '../../todos/taskResourceAddressV1.js';
+import { TaskResourceVersionV1Schema } from '../../todos/taskResourceV1.js';
+import { TodoClaimAttemptBindingV1ProtocolSchema, TodoItemV1Schema, TodoReadinessV1ProtocolSchema, TodoStateV1Schema } from '../../todos/todoSessionLinkV1.js';
 import { PluginNoticePageV1Schema } from '../../activity/accountNoticePageV1.js';
 import { PluginClientExecutionPlatformsV1Schema, PluginClientExecutionReferenceV1Schema } from './clientExecution.js';
 import { PluginContributionLocalIdSchema } from '../contributionIdentity.js';
@@ -26,14 +29,47 @@ export const PluginWorkItemV1Schema = lazyZodSchema(() => z.strictObject({
   parentTitle: z.optional(z.string().check(z.minLength(1))),
   linkedSessions: z.readonly(z.array(z.readonly(z.strictObject({ serverId: ItemId, sessionId: ItemId })))),
   page: z.optional(PluginNoticePageV1Schema),
+  /** Native Task facts from the same authorized read, available independently of manual Session links. */
+  task: z.optional(z.readonly(z.strictObject({
+    address: TaskResourceAddressV1Schema,
+    /** A phase is named only when its Task is readable in this Account. */
+    parent: z.optional(z.readonly(z.strictObject({ itemId: ItemId, title: ItemId }))),
+    group: z.optional(z.literal(true)),
+    blockedBy: z.optional(z.readonly(z.array(TaskResourceAddressV1Schema))),
+    state: z.optional(TodoStateV1Schema),
+    readiness: z.optional(asProtocolZod(TodoReadinessV1ProtocolSchema)),
+    claim: z.optional(asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema)),
+    /** The last returner, only when there is no active claim. */
+    returnedBy: z.optional(asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema)),
+    /** The version these facts were read at: what a change of this Task names. */
+    version: z.optional(TaskResourceVersionV1Schema),
+    /** The returned edition that waits for a person's Accept. */
+    returnToAccept: z.optional(TaskResourceVersionV1Schema),
+    assigneeSessionId: z.optional(ItemId),
+    savedTaskHandover: z.optional(z.readonly(z.strictObject({
+      leadSessionId: ItemId, expectedVersion: TaskResourceVersionV1Schema,
+    }))),
+    /** Spending terms, the crossing mark and the current hold belong to the Task's Account. */
+    workSpendingLimit: TodoItemV1Schema.shape.workSpendingLimit,
+    workSpendingLimitReachedAt: TodoItemV1Schema.shape.workSpendingLimitReachedAt,
+    hold: TodoItemV1Schema.shape.hold,
+  }))),
   transitions: z.optional(z.readonly(z.array(z.readonly(z.strictObject({ id: ItemId, label: ItemId, category: PluginWorkItemCategoryV1Schema }))))),
 }));
 export type PluginWorkItemV1 = z.infer<typeof PluginWorkItemV1Schema>;
-export const PluginWorkItemsResolveRequestV1Schema = lazyZodSchema(() => z.readonly(z.strictObject({ serverId: ItemId, itemIds: z.readonly(z.array(ItemId)) })));
+export const PluginWorkItemsResolveRequestV1Schema = lazyZodSchema(() => z.readonly(z.strictObject({
+  serverId: ItemId,
+  itemIds: z.readonly(z.array(ItemId)),
+  includeNativeTaskFacts: z.optional(z.literal(true)),
+})));
 export type PluginWorkItemsResolveRequestV1 = z.infer<typeof PluginWorkItemsResolveRequestV1Schema>;
 export const PluginWorkItemsResolveResultV1Schema = lazyZodSchema(() => z.record(ItemId, z.nullable(PluginWorkItemV1Schema)));
 export type PluginWorkItemsResolveResultV1 = z.infer<typeof PluginWorkItemsResolveResultV1Schema>;
-export const PluginWorkItemsFindLinkedRequestV1Schema = lazyZodSchema(() => z.readonly(z.strictObject({ serverId: ItemId, sessionIds: z.readonly(z.array(ItemId)) })));
+export const PluginWorkItemsFindLinkedRequestV1Schema = lazyZodSchema(() => z.readonly(z.strictObject({
+  serverId: ItemId,
+  sessionIds: z.readonly(z.array(ItemId)),
+  includeNativeTaskFacts: z.optional(z.literal(true)),
+})));
 export type PluginWorkItemsFindLinkedRequestV1 = z.infer<typeof PluginWorkItemsFindLinkedRequestV1Schema>;
 /** Known accessible candidates survive incomplete source coverage; completeness never follows from emptiness. */
 export const PluginWorkItemsFindLinkedResultV1Schema = lazyZodSchema(() => z.readonly(z.strictObject({

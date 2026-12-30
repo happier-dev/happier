@@ -28,6 +28,7 @@ import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActio
 import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -153,7 +154,7 @@ it.each([
             } } };
         }
         expect(url).toBe(`https://home.example/v1/actions/${childAction}`);
-        const result = await executeExternalAction({ actionId: childAction, envelope: body.envelope,
+        const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: childAction, envelope: body.envelope,
             executionAuthorization: body.executionAuthorization, principal: { accountId: 'account', authority: 'account_automation',
                 authentication: { kind: 'terminal', tokenEpoch: 2 } }, currentMachineId: target.machineId,
             currentAccountId: 'account', currentServerId: profile, currentServerHttpBaseUrl: 'https://home.example',

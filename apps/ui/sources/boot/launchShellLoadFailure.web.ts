@@ -20,7 +20,6 @@ const FAILED_CLASS = 'launch-load-failed';
 export function watchLaunchShellLoadFailure(): void {
   const root = document.documentElement;
   const onError = (event: Event) => {
-    if (!root.classList.contains(LAUNCHING_CLASS) || document.getElementById(PANEL_ID)) return;
     const entries = entryScripts();
     const target = event.target;
     const entryFailed = target instanceof HTMLScriptElement && entries.includes(target);
@@ -54,7 +53,9 @@ function isSameOrigin(url: string): boolean {
   }
 }
 
-function showLoadFailure(): void {
+export function showLoadFailure(): void {
+  if (typeof document === 'undefined' || !document.documentElement.classList.contains(LAUNCHING_CLASS)
+    || document.getElementById(PANEL_ID)) return;
   const language = resolveLanguageFromDeviceLocales();
   const copy = launchShellLoadFailureTranslations[language];
   const panel = document.createElement('div');

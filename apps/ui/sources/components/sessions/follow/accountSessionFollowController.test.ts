@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { resolveAccountFollowVoiceSelectionV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import type { GetSessionFollowResponse, SetSessionFollowResponse } from '@happier-dev/protocol/sessions/follow/api';
 
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -24,7 +25,7 @@ function createTransport(overrides: Partial<AccountSessionFollowTransport> = {})
         set: async (target, preferences) => ({ kind: 'ok', value: {
             changed: true,
             follow: { ...initial.follow!, sessionId: target.sessionId, following: true, ...preferences },
-            voiceInitialSnapshotPending: preferences.policy?.voice === true,
+            voiceInitialSnapshotPending: resolveAccountFollowVoiceSelectionV1(preferences) !== null,
         } }),
         remove: async () => ({ kind: 'ok', value: { changed: true } }),
         ...overrides,
@@ -144,7 +145,7 @@ describe('Account Session Follow controller', () => {
             return { kind: 'ok', value: {
                 changed: true,
                 follow: { ...initial.follow!, sessionId: target.sessionId, following: true, ...preferences },
-                voiceInitialSnapshotPending: preferences.policy?.voice === true,
+                voiceInitialSnapshotPending: resolveAccountFollowVoiceSelectionV1(preferences) !== null,
             } };
         } });
         const controller = createAccountSessionFollowController(address, transport);

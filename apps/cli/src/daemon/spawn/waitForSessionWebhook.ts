@@ -108,6 +108,9 @@ export function waitForSessionWebhook(
 ): SessionWebhookCompletion {
   const timeoutMs = resolveSessionStartupTimeoutMs(params.timeoutMs);
   const requestTrackedSession = params.trackedSessionsByKey?.get(params.trackingKey);
+  if (requestTrackedSession && params.takeoverAdmission) {
+    requestTrackedSession.readTakeoverStartupOutcome = params.takeoverAdmission.readOutcome;
+  }
   let isPending = () => true;
   let settleFailure!: SessionWebhookCompletion['settleFailure'];
   let waitForFinalization = () => Promise.resolve();
@@ -121,6 +124,9 @@ export function waitForSessionWebhook(
       clearTimeout(requestTimeout);
       clearRequestOwnedState();
       if (result.type !== 'success') params.takeoverAdmission?.cancel();
+      if (requestTrackedSession && params.takeoverAdmission?.readOutcome()?.status === 'committed') {
+        delete requestTrackedSession.readTakeoverStartupOutcome;
+      }
       resolve(result);
     };
     let requestAwaiter!: (session: TrackedSession) => void;

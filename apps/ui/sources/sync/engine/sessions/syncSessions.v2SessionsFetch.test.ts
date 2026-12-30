@@ -399,7 +399,7 @@ function expectInitializeSessionsCall(
 function staleCacheEntry(
     sessionId: string,
     path: string,
-): NonNullable<FetchAndApplySessionsParams['cachedSessionListEntries']>[string] {
+): SessionListCacheEntryV1 {
     return {
         sessionId,
         metadataVersion: 1,
@@ -1942,6 +1942,8 @@ describe('fetchAndApplySessions (/v2/sessions snapshot)', () => {
             'user_action',
             'AskUserQuestion',
             { question: 'Choose one' },
+            undefined,
+            1,
         );
     });
 
@@ -2005,6 +2007,8 @@ describe('fetchAndApplySessions (/v2/sessions snapshot)', () => {
             'user_action',
             'AskUserQuestion',
             { question: 'Choose one' },
+            undefined,
+            1,
         );
     });
 

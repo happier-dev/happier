@@ -30,11 +30,11 @@ function refusesWatcher(failure: PluginUiActionFailureV1): boolean {
  * Environment's saved health sources, other than the one this sheet is updating. None when the refusal is about
  * something else or no such source is known.
  */
-export function readAddCheckRefusalRemedyTarget(
+export function readAddCheckRefusalRemedyTarget<Source extends SavedHealthSource>(
   failure: PluginUiActionFailureV1,
-  sources: readonly SavedHealthSource[],
+  sources: readonly Source[],
   updating: SavedHealthSource | null,
-): SavedHealthSource | undefined {
+): Source | undefined {
   if (!refusesWatcher(failure)) return undefined;
   return sources.find(
     (source) =>

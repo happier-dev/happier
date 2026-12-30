@@ -2,7 +2,7 @@ import React, { createContext, useContext, useState, useEffect, ReactNode } from
 import { getCurrentAuth, setCurrentAuth } from './currentAuth';
 export { getCurrentAuth, setCurrentAuth } from './currentAuth';
 import { readCredentialAuthorityKind, type CredentialAuthorityKind } from './credentialAuthority';
-import { TokenStorage, areCredentialsEqual, homeAccountCredentialScope, replayHomeCredentialMutation, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { HomeCredentialReviewChangedError, TokenStorage, areCredentialsEqual, homeAccountCredentialScope, replayHomeCredentialMutation, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { forgetLastSignInMethod, lastSignInMethodState, onboardingAuthHistoryState } from '@/sync/domains/state/onboardingUiState';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -229,11 +229,40 @@ export function AuthProvider({ children, initialCredentials }: { children: React
                 return guard;
             }
         }
-        if (!options?.expectedCredentials) {
-            const { confirmAccountKeyReplacement } = await import('@/components/account/confirmAccountKeyDiscard');
-            if (!await confirmAccountKeyReplacement(target, newCredentials)) return { kind: 'kept' };
+        let previousCredentials: AuthCredentials | null;
+        for (;;) {
+            const expected = options?.expectedCredentials;
+            if (expected) {
+                previousCredentials = await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId });
+            } else {
+                const { readHomeCredentialsBeforeAdoption } = await import('@/sync/domains/server/adoptHomeProfile');
+                const { confirmSavedAccountKeyReplacement } = await import('@/components/account/confirmAccountKeyDiscard');
+                previousCredentials = await readHomeCredentialsBeforeAdoption(target);
+                if (!await confirmSavedAccountKeyReplacement(previousCredentials, newCredentials)) return { kind: 'kept' };
+            }
+            // Only an explicit sign-in can ask whether the Home's Plain mode is expected for a key this device holds.
+            const plainAccountAcceptance = options?.signInMethodId && !expected
+                ? await (await import('@/sync/ops/account/accountE2eeMaterialCustody')).verifyPlainAccountForExplicitSignIn({
+                    previous: previousCredentials, credentials: newCredentials, target,
+                }) : undefined;
+            if (plainAccountAcceptance === 'declined') return { kind: 'kept' };
+            try {
+                const success = await TokenStorage.setCredentialsForServerUrl(
+                    target.serverUrl,
+                    {
+                        serverId: target.serverId,
+                        ...(expected ? { expectedCredentials: expected } : { reviewedCredentials: previousCredentials }),
+                        ...(plainAccountAcceptance === 'accepted' ? { verifiedPlainAccount: true } : {}),
+                        preserveHistoricalEncryption: options?.discardHistoricalEncryption !== true,
+                    },
+                    newCredentials,
+                );
+                if (!success) throw new Error('Failed to save credentials');
+                break;
+            } catch (error) {
+                if (!(error instanceof HomeCredentialReviewChangedError)) throw error;
+            }
         }
-        const previousCredentials = await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId });
         let retirePendingArchives = false;
         if (previousCredentials) {
             try {
@@ -242,31 +271,6 @@ export function AuthProvider({ children, initialCredentials }: { children: React
                 console.warn('AuthContext.loginWithCredentials: invalid token while comparing account identities');
                 retirePendingArchives = true;
             }
-        }
-        // Only an explicit sign-in (it names its method) can lead to the question whether the Home's Plain mode
-        // is expected for keys this device holds as active; background refreshes never reach this read.
-        const verifiedPlainAccount = options?.signInMethodId && !options.expectedCredentials
-            ? await (await import('@/sync/ops/account/accountE2eeMaterialCustody')).verifyPlainAccountForExplicitSignIn({
-                previous: previousCredentials, credentials: newCredentials, target,
-            }) : false;
-        if (verifiedPlainAccount) {
-            const { confirmUnencryptedAccountSignIn } = await import('@/components/account/confirmAccountKeyDiscard');
-            if (!await confirmUnencryptedAccountSignIn({ deviceHoldsKeys: true })) return { kind: 'kept' };
-        }
-        // Bind persistence to the initiating Home before any guard/storage await.
-        // The scoped setter fails closed if its identity no longer owns this URL.
-        const success = await TokenStorage.setCredentialsForServerUrl(
-            target.serverUrl,
-            {
-                ...(target.serverId ? { serverId: target.serverId } : {}),
-                ...(options?.expectedCredentials ? { expectedCredentials: options.expectedCredentials } : {}),
-                ...(verifiedPlainAccount ? { verifiedPlainAccount: true } : {}),
-                preserveHistoricalEncryption: options?.discardHistoricalEncryption !== true,
-            },
-            newCredentials,
-        );
-        if (!success) {
-            throw new Error('Failed to save credentials');
         }
         const effectiveCredentials = await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId });
         if (!effectiveCredentials || effectiveCredentials.token !== newCredentials.token) {
@@ -339,16 +343,22 @@ export function AuthProvider({ children, initialCredentials }: { children: React
             { getStorage },
             { trackLogout },
             { resetCrashReportsOnLogout },
+            { clearPreRestartBugReportSnapshot },
+            { clearBugReportLogBuffer },
+            { clearBugReportUserActionTrail },
             { forgetPluginAccountAvailabilityArtifacts },
             { revokeCurrentHomeSignIn },
             { unregisterPushTokenForHomeBestEffort },
             { switchConnectionToActiveServer },
-            { forgetStoredAccounts, storedHomeIds },
+            { forgetStoredAccounts, forgetStoredLists, reportSavedListsRemovalFailure, storedHomeIds },
             { removeRunnerCreatorCustodyForAccount },
         ] = await Promise.all([
             import('@/sync/domains/state/storageStore'),
             import('@/track'),
             import('@/utils/system/sentry'),
+            import('@/utils/system/preRestartBugReportSnapshot'),
+            import('@/utils/system/bugReportLogBuffer'),
+            import('@/utils/system/bugReportActionTrail'),
             import('@/sync/domains/plugins/availability/projection'),
             import('@/sync/api/account/revokeCurrentHomeSignIn'),
             import('@/sync/engine/account/syncAccount'),
@@ -357,6 +367,13 @@ export function AuthProvider({ children, initialCredentials }: { children: React
             import('@/sync/domains/ephemeralRunner/runnerCreatorDraftRemoval'),
         ]);
         const { options, activeServer, forgottenScope, archiveServerId } = admission;
+        // The next person's problem report starts empty.
+        const clearReportData = async () => {
+            resetCrashReportsOnLogout();
+            clearBugReportLogBuffer();
+            clearBugReportUserActionTrail();
+            await clearPreRestartBugReportSnapshot();
+        };
         const logoutTarget = options?.target;
         const activeServerId = String(activeServer.serverId ?? '').trim();
         const activeServerUrl = String(activeServer.serverUrl ?? '').trim();
@@ -387,20 +404,14 @@ export function AuthProvider({ children, initialCredentials }: { children: React
                 onDeliberateSignOutPersistenceFailure,
             });
             const accountDirectoryCredentialsRemoved =
-                await TokenStorage.accountDirectoryAuthCredentials.clear();
-            const pendingAccountDirectoryAuthRemoved =
-                await TokenStorage.clearPendingAccountDirectoryAuth();
-            if (
-                !credentialsRemoved
-                || !accountDirectoryCredentialsRemoved
-                || !pendingAccountDirectoryAuthRemoved
-            ) {
+                await TokenStorage.accountDirectoryAuthCredentials.clear(!options.localOnly);
+            if (!credentialsRemoved || !accountDirectoryCredentialsRemoved) {
                 throw new Error('Failed to remove all local credentials');
             }
             getStorage().getState().clearSessionArchiveOperations();
 
             trackLogout();
-            resetCrashReportsOnLogout();
+            await clearReportData();
             if (forgottenScope) {
                 forgetPluginAccountAvailabilityArtifacts(forgottenScope);
             }
@@ -408,9 +419,9 @@ export function AuthProvider({ children, initialCredentials }: { children: React
             setCredentials(null);
             setIsAuthenticated(false);
             await switchConnectionToActiveServer();
-            // This device is signed out already; what it could not remove must not keep the Homes from hearing it.
+            // Leaving stands. Report separately if the rebuildable lists or other local records remain.
             const storedAccounts = { homeIds: listServerProfiles().flatMap(profile => storedHomeIds(resolveServerProfileScopeId(profile))) };
-            await Promise.all([
+            const deviceCleanup = Promise.all([
                 forgetStoredAccounts(storedAccounts).catch(async cause => {
                     console.warn('[storage] Some data of the forgotten Accounts could not be removed from this device.', cause);
                     const { offerStoredAccountsRemovalAgain } = await import('@/components/settings/account/offerStoredAccountsRemovalAgain');
@@ -420,12 +431,13 @@ export function AuthProvider({ children, initialCredentials }: { children: React
                     const scope = homeAccountCredentialScope(home.serverId, home.credentials.token);
                     if (scope) await removeRunnerCreatorCustodyForAccount(scope);
                 }),
-            ]).catch(cause => console.warn('[auth] Some data of the forgotten Accounts could not be removed from this device.', cause));
-            // After the line above, so it reads what is stored now and not what this tab remembered.
-            forgetLastSignInMethod();
+            ]).catch(cause => console.warn('[auth] Some data of the forgotten Accounts could not be removed from this device.', cause))
+                // After the line above, so it reads what is stored now and not what this tab remembered.
+                .then(forgetLastSignInMethod);
             if (options?.localOnly) {
                 fireAndForget(Promise.allSettled(signedInHomes.flatMap(pushTargetsFor).map(unregisterPushTokenForHomeBestEffort)),
                     { tag: 'AuthContext.logout.unregisterAllPushTokens' });
+                await deviceCleanup;
                 return { kind: 'completed' };
             }
             // This device has left every Home already; each Home is told with the credential it issued.
@@ -435,6 +447,7 @@ export function AuthProvider({ children, initialCredentials }: { children: React
                 credentials: home.credentials,
                 unregisterPushTokens: () => Promise.allSettled(pushTargetsFor(home).map(unregisterPushTokenForHomeBestEffort)),
             })));
+            await deviceCleanup;
             return { kind: 'completed', ...(homeSignOuts.every(Boolean) ? {} : { homeSignOut: 'unconfirmed' as const }) };
         }
 
@@ -457,7 +470,7 @@ export function AuthProvider({ children, initialCredentials }: { children: React
         const unregisterPushTokens = () => Promise.allSettled(pushCleanupTargets.map(unregisterPushTokenForHomeBestEffort));
         const shouldRevoke = !options?.localOnly && Boolean(activeServerUrl && activeCredentials);
         trackLogout();
-        resetCrashReportsOnLogout();
+        await clearReportData();
         // Signing out forgets this Account on this device, so its Artifact
         // bytes are deleted as well as retired. An Account switch or
         // deactivation deliberately does not: it retires reachability and
@@ -472,7 +485,9 @@ export function AuthProvider({ children, initialCredentials }: { children: React
                     serverId: activeServerId || undefined,
                     ...(options?.expectedCredentials ? { expectedCredentials: options.expectedCredentials } : {}),
                     ...((shouldRevoke || options?.deliberateSignOut) && activeCredentials ? {
-                        expectedCredentials: activeCredentials, deliberateSignOut: true, onDeliberateSignOutPersistenceFailure,
+                        expectedCredentials: activeCredentials,
+                        ...(!options?.expectedCredentials ? { acceptRenewedSignIn: true as const } : {}),
+                        deliberateSignOut: true, onDeliberateSignOutPersistenceFailure,
                     } : {}),
                     ...(erasureAccountId ? { confirmedErasureAccountId: erasureAccountId } : {}),
                 });
@@ -498,8 +513,15 @@ export function AuthProvider({ children, initialCredentials }: { children: React
         if (shouldClearFocusedAuth) {
             await switchConnectionToActiveServer();
         }
+        // The Home can supply these lists again. Drafts and unsent messages wait here for the next sign-in.
+        const leftScope = forgottenScope ?? (activeCredentials ? homeAccountCredentialScope(activeServerId, activeCredentials.token) : null);
+        const deviceCleanup = leftScope
+            ? forgetStoredLists({ homeIds: storedHomeIds(leftScope.serverId), accountId: leftScope.accountId })
+                .catch(reportSavedListsRemovalFailure)
+            : undefined;
         if (!shouldRevoke || !activeCredentials) {
             fireAndForget(unregisterPushTokens(), { tag: 'AuthContext.logout.unregisterPushToken' });
+            await deviceCleanup;
             return { kind: 'completed' };
         }
         // This device has left the Home already, so a Home that is down or slow can't keep the person signed in here.
@@ -509,6 +531,7 @@ export function AuthProvider({ children, initialCredentials }: { children: React
             credentials: activeCredentials,
             unregisterPushTokens,
         });
+        await deviceCleanup;
         return { kind: 'completed', ...(homeSignOutConfirmed ? {} : { homeSignOut: 'unconfirmed' }) };
     }, []);
 

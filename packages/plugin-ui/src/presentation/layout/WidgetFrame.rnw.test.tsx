@@ -288,6 +288,46 @@ describe('HappierWidgetFrame', () => {
     expect(byId(fit.container, 'frame.source')!.textContent).toBe('private · Days with usage');
   });
 
+  it('returns the caption to the title line when the widget is renamed to a shorter title', async () => {
+    const frame = (title: string) => <HappierWidgetFrame testID="frame" title={title}
+      sourcePlacement="fit" source="Last seven days"><Text>Activity</Text></HappierWidgetFrame>;
+    const view = mountThroughReactNativeWeb(frame('Daily usage across all machines'));
+    const layout = (id: string, y: number, width: number, height: number) => {
+      const listener = Reflect.get(byId(view.container, id)!, '__reactLayoutHandler') as (event: unknown) => void;
+      act(() => listener({ nativeEvent: { layout: { x: 0, y, width, height } } }));
+    };
+    try {
+      layout('frame', 0, 358, 200);
+      layout('frame.sourceSlot', 21, 100, 18);
+      const titleBlock = () => byId(view.container, 'frame.titleBlock')?.textContent;
+      expect(titleBlock()).not.toContain('Last seven days');
+
+      await view.render(frame('Usage'));
+      expect(titleBlock()).toContain('Last seven days');
+      layout('frame.sourceSlot', 1, 100, 18);
+      expect(titleBlock()).toContain('Last seven days');
+    } finally { view.unmount(); }
+  });
+
+  it('keeps the caption below a measured custom title when its element is recreated', async () => {
+    const frame = () => <HappierWidgetFrame testID="frame" title={<Text>Daily usage across all machines</Text>}
+      sourcePlacement="fit" source="Last seven days"><Text>Activity</Text></HappierWidgetFrame>;
+    const view = mountThroughReactNativeWeb(frame());
+    const layout = (id: string, y: number, width: number, height: number) => {
+      const listener = Reflect.get(byId(view.container, id)!, '__reactLayoutHandler') as (event: unknown) => void;
+      act(() => listener({ nativeEvent: { layout: { x: 0, y, width, height } } }));
+    };
+    try {
+      layout('frame', 0, 358, 200);
+      layout('frame.sourceSlot', 21, 100, 18);
+      const titleBlock = () => byId(view.container, 'frame.titleBlock')?.textContent;
+      expect(titleBlock()).not.toContain('Last seven days');
+
+      await view.render(frame());
+      expect(titleBlock()).not.toContain('Last seven days');
+    } finally { view.unmount(); }
+  });
+
   it('moves a phone card’s wide controls beneath its title, and keeps short ones beside it', () => {
     // PRs & Issues at 390: the Machine choice and the filter left the title one letter.
     type Measured = HTMLElement & { __reactLayoutHandler: (event: { nativeEvent: { layout: { x: number; y: number; width: number; height: number } } }) => void };

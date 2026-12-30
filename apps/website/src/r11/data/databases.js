@@ -1,48 +1,45 @@
-// Round 11 · Databases (locked Neon Copy Sheet r11/copy/databases.md, applied verbatim; asset inventory
-// r11/briefs/databases-complete-inventory.md §3). Composition: centred hero → 12-mark dotted ecosystem wall + footnote →
-// 16-row clickable capabilities index (#capabilities) → 5-step Private by Default living diagram (#topology) →
-// 2 alternating Deploy & Private Networking spotlights (#deploy-connect) → 5-step Database Workbench walkthrough (#workbench) →
-// 6-stop Query Insights & HypoPG loop with "You review every migration" gate (#insights-loop) →
-// 3-environment Per-Database Access & Approval switcher (#agent-access-sim) →
-// 2 alternating Backups & Restore Drills spotlights (#backups-drills) →
-// 4-tab Deep Visibility showcase (#insights-ops) → Empty-Seat E2EE band (#e2ee) →
-// 12 everyday utilities tiles (#everything-else) → 4-row Under the Hood ledger (#under-the-hood) →
-// 9 FAQs (#faq) → Dusk close.
-import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
-import { theme } from '../engines/runtime.ts';
-import { paintMarks } from '../engines/marks-r11.js';
-import { reserveHTML } from '../engines/reserve.js';
-import { DATABASES, DATA_SOURCES, wallOf } from '../engines/works-with.js';
+// Databases: look into your databases, ask them, change them, and get them back, with agents inside the rules you set. A live scene
+// opens each chapter (../scenes/databases, all of them reading one small bakery's orders); the real screenshots, details and facts
+// follow it.
+import * as wheel from '../scenes/databases/wheel.js';
+import * as bags from '../scenes/databases/bags.js';
+import * as board from '../scenes/databases/board.js';
+import * as cork from '../scenes/databases/cork.js';
+import * as counter from '../scenes/databases/counter.js';
+import * as crowd from '../scenes/databases/crowd.js';
+import * as engines from '../scenes/databases/engines.js';
+import * as parrots from '../scenes/databases/parrots.js';
+import * as present from '../scenes/databases/present.js';
+import * as start from '../scenes/databases/start.js';
+import * as toaster from '../scenes/databases/toaster.js';
+import * as wipe from '../scenes/databases/wipe.js';
+import { facts } from '../scenes/markup.js';
+import { bellLink } from '../scenes/tell-me-when/count.js';
+import { FINDING } from '../scenes/databases/finding.js';
+import { BACKUPS as STORAGE, DATABASES, DATA_SOURCES, wallOf } from '../engines/works-with.js';
 
-const BROWSE_GRID = { r11: 'databases/browse-grid', size: [2880, 1880] };
+const BROWSE_GRID = { r11: 'databases/browse-grid', size: [2880, 1880], density: 2.6 };
 const BROWSE_PHONE = { r11: 'databases/browse-phone', size: [780, 1688] };
-const FIND_DEV = { r11: 'databases/find-devservers', size: [2880, 1880] };
-const CONSOLE_EXPLAIN = { r11: 'databases/console-explain', size: [2880, 1880] };
-const RAIL_TAB = { r11: 'databases/rail-tab', size: [2880, 1880] };
 const INSIGHTS_ACTIVITY = { r11: 'databases/insights-activity', size: [2880, 1880] };
-const CAPTURE_N1 = { r11: 'databases/capture-local-n1', size: [2880, 1880] };
+const REQUEST_QUERIES = { r11: 'databases/request-queries', size: [1384, 756] };
 const TELEMETRY_HEALTH = { r11: 'databases/telemetry-health', size: [2880, 2080] };
 const DEPLOY_POOLER = { r11: 'databases/deploy-pooler', size: [2882, 1880] };
-const CONNECT_APP = { r11: 'databases/connect-app', size: [2882, 1880] };
-const BACKUPS_SCHEDULE = { r11: 'databases/backups-schedule', size: [2882, 1880] };
-const BACKUPS_DEST = { r11: 'databases/backups-destination', size: [2882, 1880] };
+const CONNECT_APP = { r11: 'servers/connect-app', size: [1118, 852] };
 const DB_MISSED = { r11: 'databases/database-missed', size: [2882, 1880] };
-
-const EDIT_REVIEW = { lab: 'databases/dbEdit-review', size: [2880, 1880] };
-const AGENT_HANDOFF = { lab: 'databases/dbAgent-handoff', size: [2880, 1880] };
-const AUTO_FIRED = { lab: 'databases/dbAuto-fired', size: [2880, 1880] };
-// Real 0.3 captures (public/r11/real): billing_dev Overview, Console, Insights, and the phone Database access sheet.
-const WB_OVERVIEW = { real: 'database-workbench', crop: [470, 310, 2080, 1290], mcrop: [940, 320, 1600, 1000] };
-const WB_CONSOLE = { real: 'database-console', crop: [940, 320, 1600, 760] };
-const WB_INSIGHTS = { real: 'database-insights', crop: [940, 320, 1600, 500] };
-const WB_ACCESS = { real: 'database-access', size: [786, 1704], crop: [0, 1290, 786, 414] };
+const WB_OVERVIEW = { r11: 'databases/workbench-overview', size: [2880, 1800], crop: [0, 0, 2880, 1800] };
+const WB_ACCESS = { real: 'database-access', size: [786, 1704], crop: [0, 1272, 786, 432] };
+/** The whole "Connect to an app" window, and the Backups part of a database's own page. Pictures show the example shop's names, never a test's:
+ *  workbench-overview, request-queries and servers/connect-app are copies of older captures with those names in their place. */
+const CONNECT = [0, 0, 1118, 852], BACKUPS = [1372, 388, 1360, 1056];
+const BACKUPS_ALT = 'Backups of a database: where they go, every day at 03:00, how many are kept, the last restore check, and a missed backup with Back up now.';
 
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
-const dotIcon = (name, size) => `<canvas data-dot-icon="${name}" data-size="${size}" aria-hidden="true"></canvas>`;
+/** One half of the backup details: words, points and, when it has them, the places a copy can go. */
+const half = (id, title, text, points, marks = []) => `<article id="${id}"><h3>${title}</h3><p>${text}</p><ul class="ed-spot__pts">${points.map((p) => `<li>${p}</li>`).join('')}</ul>${marks.length ? `<ul class="ed-spot__marks">${marks.map((m) => `<li><canvas data-mark="${m.mark}" data-size="22" aria-hidden="true"></canvas><span>${esc(m.name)}</span></li>`).join('')}</ul>` : ''}</article>`;
 
 /* ── Living Diagram: Private by Default (#topology) ────────────────────────────────────────────────────────────────────── */
 const topology = {
-  title: 'Private by default, from a local worktree to production servers',
+  title: 'Private by default',
   note: 'Five steps from deployment to nightly verified backups and Restore Drills.',
   disc: '0.32,0.92,1.28',
   narrow: { w: 360, h: 420 },
@@ -82,7 +79,7 @@ const topology = {
         { at: 0, actor: 'agent', set: { chip: '' } },
         { at: 2.2, actor: 'db', set: { chip: 'Internal-only', tone: 'ok' } },
       ],
-      shot: { ...DEPLOY_POOLER, mcrop: [905, 960, 800, 470], alt: 'Create a database modal for PostgreSQL 17 with persistent volume and PgBouncer transaction pooling.' },
+      shot: { ...DEPLOY_POOLER, crop: [882, 950, 1118, 750], mcrop: [882, 950, 1118, 750], alt: 'Adding a PostgreSQL database: Add PgBouncer is on, and the postgres-data volume keeps the data. Review comes next.' },
       cap: 'Declarative PostgreSQL 17 + PgBouncer with Saved Secrets.',
     },
     {
@@ -101,7 +98,7 @@ const topology = {
         { at: 1.8, actor: 'app', set: { chip: 'Secret refs bound', tone: 'ok' } },
         { at: 2.4, actor: 'db', set: { chip: 'Zero plaintext', tone: 'ok' } },
       ],
-      shot: { ...CONNECT_APP, mcrop: [895, 740, 800, 470], alt: 'Connect database to hosted app injecting DATABASE_URL and DIRECT_URL via Saved Secret references.' },
+      shot: { ...CONNECT_APP, crop: CONNECT, mcrop: CONNECT, alt: 'Connect to an app: the app’s Environment gets this database’s address as a variable, here REPORTS_DATABASE_URL, on its next deploy.' },
       cap: 'Saved Secret interpolation keeps raw passwords out of Compose.',
     },
     {
@@ -120,7 +117,7 @@ const topology = {
         { at: 1.4, actor: 'priv', set: { chip: 'Tailscale · Iroh', tone: 'ok' } },
         { at: 2.6, actor: 'db', set: { chip: 'Port closed publicly', tone: 'ok' } },
       ],
-      shot: { ...CONNECT_APP, mcrop: [895, 520, 800, 470], alt: 'Cross-server database connection routed privately over Tailscale or Happier Iroh forwarding.' },
+      shot: { ...CONNECT_APP, crop: CONNECT, mcrop: CONNECT, alt: 'Choosing which app may reach this database, and the name of the variable that carries its private address.' },
       cap: 'Private server-to-server routing with zero exposed database ports.',
     },
     {
@@ -141,7 +138,7 @@ const topology = {
         { at: 2.4, actor: 'db', set: { chip: 'Write refused', tone: 'need' } },
         { at: 3.5, actor: 'you', set: { chip: 'Encrypted', tone: 'ok' } },
       ],
-      shot: { ...WB_ACCESS, mcrop: [0, 1242, 786, 462], alt: 'Database access on a phone: you can browse tables and run read-only SQL; Agents set to Read, with Save.' },
+      shot: { ...WB_ACCESS, mcrop: [0, 1272, 786, 432], alt: 'Database access on a phone: you can edit rows, every change is reviewed before it’s applied, and Agents are set to Read and write (asks first).' },
       cap: 'Agents set to Read inspect schemas, read rows and run read-only SQL; writes return a typed refusal.',
     },
     {
@@ -162,244 +159,13 @@ const topology = {
         { at: 1.4, actor: 'backup', set: { chip: 'Verified', tone: 'ok' } },
         { at: 2.8, actor: 'drill', set: { chip: 'Restored cleanly', tone: 'ok' } },
       ],
-      shot: { ...BACKUPS_SCHEDULE, mcrop: [1095, 1180, 800, 470], alt: 'Scheduled encrypted restic backups with manifest verification and restore drill status.' },
+      shot: { ...DB_MISSED, crop: BACKUPS, mcrop: BACKUPS, alt: BACKUPS_ALT },
       cap: 'Encrypted snapshots verified and restore-drilled automatically.',
     },
   ],
 };
 
-/* ── Living demo: who can change each database (#agent-access-sim) ──────────────────────────────────────────────────────
-   Mirrors the one access decision in packages/databases/src/access.ts: a person writes when the target owner says so
-   (Environment "Who can edit database rows": Off · Project managers · Everyone in the project · Chosen people, where
-   Chosen people are accounts, Teams or Team groups); an agent (any agent session, Bots included) gets the lesser of its
-   person's access and the database's agent level (None · Read · Read and write, asks first · Read and write, no approval).
-   On your own laptop the worktree's runner can edit. Labels follow the UI translations; names are seeded examples. */
-const DB_ENVS = {
-  prod: {
-    tab: 'Production', db: 'billing-db', engine: 'PostgreSQL 16 · billing-api',
-    editing: true, mode: 'chosen', agents: 'read', changes: null,
-    editors: ['mara', 'ana'],
-    chosen: [
-      ['MK', 'Mara Kim', 'owner', 'Can always edit and change access'],
-      ['PL', 'Platform', 'Team · 6 people', 'Everyone in the Team, as it changes'],
-      ['BO', 'Billing on-call', 'group · 3 people', 'Ana Ruiz, Sam Lee, Mara Kim'],
-    ],
-  },
-  staging: {
-    tab: 'Staging', db: 'billing-db', engine: 'PostgreSQL 16 · billing-api',
-    editing: true, mode: 'members', agents: 'write', changes: 'ask',
-    editors: ['mara', 'ana', 'jon'],
-  },
-  laptop: {
-    tab: 'Your laptop', db: 'billing_dev', engine: 'PostgreSQL 16 · worktree fix-checkout',
-    editing: true, mode: 'runner', agents: 'write', changes: 'none',
-    editors: ['ana'],
-  },
-};
-const DB_MODES = [['off', 'Off'], ['managers', 'Project managers'], ['members', 'Everyone in the project'], ['chosen', 'Chosen people']];
-const DB_ASKERS = [
-  { id: 'ana', label: 'Ana', sub: 'Platform Team', kind: 'person' },
-  { id: 'jon', label: 'Jon', sub: 'Project member', kind: 'person' },
-  { id: 'claude', label: 'Claude Code', sub: 'working for Ana', kind: 'agent', for: 'ana', mark: 'claude' },
-  { id: 'bot', label: 'Release captain', sub: 'Jon’s Bot', kind: 'agent', for: 'jon', mark: 'codex' },
-];
-const DB_OPS = [
-  { id: 'browse', icon: 'search', title: 'Browse rows and structure', op: 'read' },
-  { id: 'explain', icon: 'gauge', title: 'Explain a slow query', op: 'read' },
-  { id: 'edit', icon: 'review', title: 'Edit rows', op: 'write' },
-  { id: 'sql', icon: 'terminal', title: 'Run SQL that changes data', op: 'write' },
-  { id: 'cancel', icon: 'lock', title: 'Cancel a running query', op: 'write' },
-];
 
-function decideDb(env, asker, op) {
-  const person = asker.kind === 'agent' ? asker.for : asker.id;
-  const mayWrite = env.editing && env.editors.includes(person);
-  if (asker.kind === 'agent' && env.agents === 'none') return ['block', 'No access', 'Agents can’t open this database at all.'];
-  if (op === 'read') return ['ok', 'Allowed', asker.kind === 'agent' ? 'Results follow the Account’s encryption mode.' : 'Anyone with read access to this database can inspect it.'];
-  if (!mayWrite) return ['block', 'Read only', asker.kind === 'agent' ? `Never more than ${asker.for === 'jon' ? 'Jon' : 'Ana'} can do, and ${asker.for === 'jon' ? 'Jon' : 'Ana'} isn’t an editor here.` : 'Not one of the people who can edit this database.'];
-  if (asker.kind === 'agent' && env.agents === 'read') return ['block', 'Read only', 'Agents can read this database and never change it.'];
-  if (asker.kind === 'agent' && env.changes === 'ask') return ['ask', 'Asks first', 'Waits on an approval card that shows the exact SQL.'];
-  return ['ok', 'Allowed', asker.kind === 'agent' ? 'You chose no approval for this database.' : 'Changes are reviewed before they apply.'];
-}
-
-const segBtns = (items, cur, attr) => items.map(([id, label]) => `<button type="button" ${attr}="${id}" aria-pressed="${id === cur}">${esc(label)}</button>`).join('');
-
-/** Everything render() draws for one database and one asker: the sheet's settings, each operation's verdict and the
- *  summary. The server HTML draws the first (prod, Claude), so the figure has its final height before the script runs. */
-const dbaView = (env, asker) => {
-  const e = DB_ENVS[env];
-  const a = DB_ASKERS.find((x) => x.id === asker);
-  const counts = { ok: 0, ask: 0, block: 0 };
-  const ops = DB_OPS.map((op) => {
-    const [tone, label, why] = decideDb(e, a, op.op);
-    counts[tone] += 1;
-    return { id: op.id, chip: `ed-chip ed-chip--${tone === 'ok' ? 'live' : tone === 'ask' ? 'needs' : 'fail'}`, label, why };
-  });
-  const parts = [[counts.ok, 'allowed'], [counts.ask, 'asks first'], [counts.block, 'refused']].filter(([k]) => k).map(([k, w]) => `${k} ${w}`);
-  return {
-    e,
-    runner: e.mode === 'runner',
-    modes: segBtns(DB_MODES, e.mode, 'data-mode'),
-    people: (e.chosen || []).map(([ini, name, meta, sub]) => `<li><i class="dba__av dba__av--sq">${ini}</i><span><b>${esc(name)}</b> <em>${esc(meta)}</em><small>${esc(sub)}</small></span></li>`).join('') + (e.chosen ? '<li class="dba__add"><span>+ Add people, groups or Teams</span></li>' : ''),
-    agents: segBtns([['none', 'None'], ['read', 'Read'], ['write', 'Read and write']], e.agents, 'data-ag'),
-    changes: segBtns([['ask', 'Ask first'], ['none', 'No approval']], e.changes, 'data-ch'),
-    ops,
-    sum: `${a.label} on ${e.tab.toLowerCase() === 'your laptop' ? 'your laptop' : e.tab}: ${parts.join(' · ')}.`,
-  };
-};
-const DBA_FIRST = dbaView('prod', 'claude');
-const dbaOpFirst = (id) => DBA_FIRST.ops.find((o) => o.id === id);
-/* Every database × asker the reader can pick. The summary, each operation's reason and its result chip keep the height and
-   width of their longest state (engines/reserve.js), and the access sheet draws all three databases in one grid cell with
-   only the chosen one visible, so choosing a database or an asker never moves the page. */
-const DBA_ALL = Object.keys(DB_ENVS).flatMap((env) => DB_ASKERS.map((a) => dbaView(env, a.id)));
-const DBA_LABELS = [...new Set(DBA_ALL.flatMap((v) => v.ops.map((o) => o.label)))];
-const dbaInert = (html) => html.replaceAll('<button type="button"', '<button type="button" tabindex="-1" aria-disabled="true"');
-const dbaSheetHTML = (env) => {
-  const v = dbaView(env, 'claude');
-  return `<div class="dba__state" data-env-state="${env}"${env === 'prod' ? ' data-on' : ''}>
-      <div class="dba__h">${dotIcon('database', 28)}<span><b>Access to ${esc(v.e.db)}</b><small>${esc(v.e.engine)}</small></span></div>
-      <section class="dba__sec">
-        <h4>Who can edit database rows</h4>
-        ${v.runner ? '<p class="dba__note">Whoever runs this worktree can edit its database. Nobody else can reach it.</p>' : `<div class="ed-seg dba__modes" aria-label="Who can edit">${dbaInert(v.modes)}</div>`}
-        ${v.e.mode === 'chosen' ? `<ul class="ed-rail dba__people">${v.people}</ul>` : ''}
-      </section>
-      <section class="dba__sec">
-        <h4>Agents</h4>
-        <p class="dba__sub">For every agent working in a session you can see, on any machine. An agent never does more than the person it works for.</p>
-        <div class="ed-seg dba__modes" aria-label="Agents">${dbaInert(v.agents)}</div>
-        ${v.e.agents === 'write' ? `<div class="dba__row"><span>Agent changes</span><div class="ed-seg">${dbaInert(v.changes)}</div></div>` : ''}
-      </section>
-    </div>`;
-};
-
-const simHTML = `<div class="dba" data-dba>
-  <div class="dba__bar">
-    <div class="ed-seg" role="radiogroup" aria-label="Database">${Object.entries(DB_ENVS).map(([id, e], i) => `<button type="button" role="radio" data-env="${id}" aria-checked="${i === 0}" tabindex="${i === 0 ? 0 : -1}">${esc(e.tab)}</button>`).join('')}</div>
-    <p class="dba__hint">Your Home checks these rules on every request, for people, agents and Bots alike.</p>
-  </div>
-  <div class="dba__grid ed-sheet">
-    <div class="dba__sheet ed-glass">${Object.keys(DB_ENVS).map(dbaSheetHTML).join('')}
-    </div>
-    <div class="dba__out">
-      <p class="dba__k">Who is asking</p>
-      <div class="dba__askers" role="radiogroup" aria-label="Who is asking">${DB_ASKERS.map((a, i) => `<button type="button" role="radio" class="dba__asker" data-asker="${a.id}" aria-checked="${i === 0}" tabindex="${i === 0 ? 0 : -1}">${a.mark ? `<canvas data-mark="${a.mark}" data-size="22" aria-hidden="true"></canvas>` : `<i class="dba__av">${a.label[0]}</i>`}<span><b>${esc(a.label)}</b><small>${esc(a.sub)}</small></span></button>`).join('')}</div>
-      <p class="dba__sum ed-reserve"><span data-dba-sum aria-live="polite">${esc(DBA_FIRST.sum)}</span>${reserveHTML(DBA_ALL.map((v) => esc(v.sum)))}</p>
-      <ul class="dba__list">${DB_OPS.map((o) => `
-        <li class="dba__op" data-op="${o.id}">${dotIcon(o.icon, 24)}<div class="dba__txt"><b>${esc(o.title)}</b><p class="ed-reserve"><span data-why>${esc(dbaOpFirst(o.id).why)}</span>${reserveHTML(DBA_ALL.map((v) => esc(v.ops.find((x) => x.id === o.id).why)))}</p></div><span class="${dbaOpFirst(o.id).chip}" data-badge><i aria-hidden="true"></i><span class="ed-reserve"><span data-badge-label>${esc(dbaOpFirst(o.id).label)}</span>${reserveHTML(DBA_LABELS.map(esc))}</span></span></li>`).join('')}
-      </ul>
-    </div>
-  </div>
-</div>`;
-
-function mountAccessSim(sec) {
-  const el = sec.querySelector('[data-dba]');
-  if (!el) return;
-  const envBtns = [...el.querySelectorAll('[data-env]')];
-  const askBtns = [...el.querySelectorAll('[data-asker]')];
-  let env = 'prod';
-  let asker = 'claude';
-
-  const paintIcons = () => {
-    el.querySelectorAll('canvas[data-dot-icon]').forEach((c) => {
-      const size = +c.dataset.size;
-      paintDotIcon(c, DOT_ICONS[c.dataset.dotIcon], { size, theme: theme(), pitch: size < 32 ? 1.8 : 2.2, depth: 0.9, accent: 0.5 });
-    });
-    paintMarks(el, theme());
-  };
-  const radio = (btns, attr, cur) => btns.forEach((b) => { const on = b.dataset[attr] === cur; b.setAttribute('aria-checked', String(on)); b.tabIndex = on ? 0 : -1; });
-
-  const render = (animate) => {
-    const v = dbaView(env, asker);
-    radio(envBtns, 'env', env);
-    radio(askBtns, 'asker', asker);
-    el.querySelectorAll('[data-env-state]').forEach((st) => st.toggleAttribute('data-on', st.dataset.envState === env));
-
-    el.querySelectorAll('[data-op]').forEach((row) => {
-      const o = v.ops.find((x) => x.id === row.dataset.op);
-      const badge = row.querySelector('[data-badge]');
-      badge.className = o.chip;
-      badge.querySelector('[data-badge-label]').textContent = o.label;
-      row.querySelector('[data-why]').textContent = o.why;
-      if (animate) { row.classList.remove('is-flip'); void row.offsetWidth; row.classList.add('is-flip'); }
-    });
-    el.querySelector('[data-dba-sum]').textContent = v.sum;
-    paintIcons();
-  };
-
-  const wire = (btns, attr, set) => btns.forEach((b, i) => {
-    b.addEventListener('click', () => { set(b.dataset[attr]); render(true); });
-    b.addEventListener('keydown', (ev) => {
-      const d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[ev.key];
-      if (!d) return;
-      ev.preventDefault();
-      const nb = btns[(i + d + btns.length) % btns.length];
-      set(nb.dataset[attr]); render(true); nb.focus();
-    });
-  });
-  wire(envBtns, 'env', (v) => { env = v; });
-  wire(askBtns, 'asker', (v) => { asker = v; });
-  render(false);
-  new MutationObserver(() => paintIcons()).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-}
-
-/* ── Engines and sources (#engines): what the Workbench does per engine, and where databases come from ───────────────
-   Engines: PostgreSQL 14–18, MySQL 8.0/8.4 and MariaDB through the MySQL connection type, and SQLite.
-   Plans: postgresql/mysql/sqlite operations.ts. Stats: pg_stat_statements, performance_schema digests,
-   SQLite dbstat. Activity cancel: PostgreSQL; lock waits: PostgreSQL & MySQL (InnoDB + metadata locks). Index advice:
-   PostgreSQL 16+ with hypopg. Capture proxy: PostgreSQL. Logical backups: PostgreSQL, MySQL, MariaDB (SQLite helper not
-   yet published; volume backups cover other services). Targets: databaseTargetIdentityV1.ts. */
-const DB_SOURCES = [
-  ['terminal', 'Dev databases in your worktrees', 'Found from your running dev servers and Project Setup'],
-  ['file', 'SQLite files in worktrees or on your machine', 'Open .sqlite, .db or .sqlite3 from Files read-only, or connect a local file'],
-  ['server', 'Databases on your own servers', 'Every Environment you deploy with Happier'],
-  ['cloud', 'Neon and Supabase', 'PostgreSQL, with preview branches per pull request'],
-  ['rocket', 'Railway', 'PostgreSQL and MySQL'],
-  ['key', 'Any connection string', 'Saved as a secret, or used once and never stored; tested before it connects'],
-  ['apps', 'More engines from plugins', 'Optional ClickHouse, DuckDB and BigQuery plugins add read-only SQL. Estimate BigQuery cost in Console and set automatic work limits in Account settings.'],
-];
-const Y = '<span class="dbm__y">Yes</span>';
-const N = '<span class="dbm__n">No</span>';
-const DB_MATRIX = [
-  ['Browse, filter, follow foreign keys', Y, Y, Y],
-  ['SQL console with history (desktop, web, iOS, Android)', Y, Y, Y],
-  ['Query plans', 'Explain and analyze', 'Explain and analyze', 'Plan'],
-  ['Staged edits, reviewed first', Y, Y, Y],
-  ['Export rows as CSV or JSON', Y, Y, Y],
-  ['Slow statements', Y, 'With Performance Schema', N],
-  ['Table and index health', 'Paged, size-ordered', Y, Y],
-  ['Live activity & locks', 'See, locks & cancel', 'See & locks (InnoDB on MariaDB)', N],
-  ['Index advice', '16+ with hypopg', N, N],
-  ['N+1 capture while you build', Y, N, N],
-  ['Encrypted backups', 'Logical + volume', 'Logical + volume', 'Volume'],
-];
-
-const enginesHTML = `<div class="dbm ed-sheet">
-  <div class="dbm__src">
-    <p class="dbm__k">Where your databases come from</p>
-    <ul class="ed-rail">${DB_SOURCES.map(([ic, t, s]) => `<li>${dotIcon(ic, 24)}<span><b>${esc(t)}</b><small>${esc(s)}</small></span></li>`).join('')}</ul>
-  </div>
-  <div class="dbm__tbl ed-glass">
-    <div class="dbm__tr dbm__tr--head" role="row"><span role="columnheader">What you can do</span><span role="columnheader"><canvas data-mark="postgres" data-size="18" aria-hidden="true"></canvas>PostgreSQL 14–18</span><span role="columnheader">MySQL 8.0 / 8.4 and MariaDB</span><span role="columnheader">SQLite</span></div>
-    ${DB_MATRIX.map(([t, ...c]) => `<div class="dbm__tr" role="row"><span role="rowheader">${esc(t)}</span>${c.map((v) => `<span role="cell">${v}</span>`).join('')}</div>`).join('')}
-  </div>
-</div>`;
-
-function mountEngines(sec) {
-  const el = sec.querySelector('.dbm');
-  if (!el) return;
-  const paint = () => {
-    el.querySelectorAll('canvas[data-dot-icon]').forEach((c) => {
-      const size = +c.dataset.size;
-      paintDotIcon(c, DOT_ICONS[c.dataset.dotIcon], { size, theme: theme(), pitch: 1.8, depth: 0.9, accent: 0.5 });
-    });
-    paintMarks(el, theme());
-  };
-  paint();
-  new MutationObserver(paint).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-}
-
-/* ── Code / Spec Panels for Under the Hood (#under-the-hood) ───────────────────────────────────────────────────────────── */
 const ACTIONS_CODE = {
   title: 'Databases from the command line',
   copy: 'happier deployments backups run --environment-id <id>',
@@ -448,181 +214,75 @@ const PLUGINS_CODE = {
 };
 
 export default {
+  // The look around live scenes, and its styles.
+  look: 'scenes',
+  styles: ['scenes', 'shared-access'],
 
   hero: {
     layout: 'center',
-    title: 'One database client for dev, production and managed databases',
-    lede: 'Open PostgreSQL 14–18, MySQL 8.0/8.4 and SQLite databases from your laptop, your own servers, Neon, Supabase or Railway in one Workbench, on desktop, web, iOS and Android. Decide which Team editors, Guests and agents can read or change each one, catch and repair slow queries, and deploy and back up the databases behind your apps.',
-    desk: { ...BROWSE_GRID, alt: 'Happier Database Workbench browsing PostgreSQL tables with type-aware filters, foreign-key jumps, and schema navigation.' },
-    narrow: { ...BROWSE_PHONE, alt: 'Happier Database Workbench on a phone showing table rows and filters.' },
-    cap: 'Browse tables, follow foreign keys, explain slow queries, and stage edits, with no SSH tunnel or open port.',
-    disc: '0.5,0.12,1.15',
+    title: 'Ask your database.<br>Watch the rows answer.',
+    lede: 'One database client for dev, production and managed databases, beside the agents that work with them. They look things up, you decide what may change.',
+    scene: bags.html,
+    mount: bags.mount,
   },
 
   sections: [
     {
       type: 'ecosystem',
-      style: 'wall',
       id: 'ecosystem',
-      label: 'Built-in engines, managed providers, private networks and backup storage',
-      items: [
-        ...wallOf([...DATABASES, ...DATA_SOURCES]),
-        { icon: 'apps', label: 'Engine plugins' },
-        { mark: 'docker', label: 'Docker' },
-        { mark: 'tailscale', label: 'Tailscale' },
-        { mark: 'cloudflare', label: 'Cloudflare R2' },
-        { mark: 'hetzner', label: 'Hetzner' },
-      ],
-    },
-
-    {
-      type: 'gets',
-      id: 'capabilities',
-      eyebrow: 'Everything for Databases',
-      title: 'Deploy, connect across servers, tune queries, and prove every backup restores',
-      lede: 'Pick a capability to jump to how it works.',
-      items: [
-        { icon: 'server', href: '#deploy-connect', title: 'Deploy databases on your own servers', text: 'PostgreSQL 17 (+ PgBouncer), MySQL 8.4, MariaDB 11.8, MongoDB 8.0, and Redis 7 in one reviewed click.' },
-        { icon: 'cloud', href: '#deploy-connect', title: 'Managed Neon, Supabase &amp; Railway', text: 'Link Neon or Supabase (PostgreSQL with PR preview branches and pooled + direct URLs), or Railway (PostgreSQL and MySQL).' },
-        { icon: 'key', href: '#deploy-connect', title: 'Connect apps with zero plaintext secrets', text: 'Inject DATABASE_URL and DIRECT_URL via Saved Secret references, agents never see raw passwords.' },
-        { icon: 'branch', href: '#topology', title: 'Private server-to-server networking', text: 'Reach databases on another server over Tailscale (private IP only) or Happier Iroh forwarding.' },
-        { icon: 'database', href: '#workbench', title: 'One Database Workbench', text: 'Browse tables, follow foreign keys, filter by type, and inspect Structure for PostgreSQL 14–18, MySQL 8.0/8.4, MariaDB, and SQLite. Rows travel under your Account’s encryption mode.' },
-        { icon: 'terminal', href: '#workbench', title: 'SQL Console on desktop, web, iOS &amp; Android', text: 'Autocomplete, separate typed parameters, read-only EXPLAIN / EXPLAIN ANALYZE, query Stop, and native iOS and Android Console support. On restricted Supabase reads, Stop ends the wait and the query may keep running.' },
-        { icon: 'review', href: '#workbench', title: 'Transactional staged edits', text: 'Review old → new cell and row diffs before applying in one transaction with conflict protection. If Apply can’t confirm the result, reload the table to check the data.' },
-        { icon: 'team', href: '#agent-access-sim', title: 'Team editors, Guest Link read &amp; Agent Read', text: 'Pick the people, Teams and groups who can edit rows, share a Deployment Link read-only with Guests and receipt history, and hold deployed agents at Read with typed write refusals.' },
-        { icon: 'pulse', href: '#insights-ops', title: 'Insights: Tables, Statements, Activity &amp; locks', text: 'Paginated table and index health, slow statements, and live Activity showing PostgreSQL and MySQL lock waits with one-tap PostgreSQL Cancel.' },
-        { icon: 'gauge', href: '#insights-loop', title: 'Index advice you can trust', text: 'On direct PostgreSQL 16+ connections with hypopg, test a single-column index on qualifying SELECT queries without building it and see the estimated cost drop first.' },
-        { icon: 'capture', href: '#insights-loop', title: 'Capture, N+1 findings &amp; agent repair', text: 'Capture your worktree’s Postgres queries, spot N+1 loops per route, send them to an agent via Investigate, and verify the repair in Stats.' },
-        { icon: 'clock', href: '#backups-drills', title: 'Encrypted restic backups', text: 'Stream PostgreSQL, MySQL and MariaDB dumps plus data volumes to S3-compatible storage, SFTP, or another Machine.' },
-        { icon: 'check', href: '#backups-drills', title: 'Verified restores &amp; Restore Drills', text: 'Two-phase PostgreSQL restore with automatic safety backup, MySQL/MariaDB restore to a new private database, and scheduled Restore Drills.' },
-        { icon: 'rocket', href: '#insights-ops', title: 'Data-safe Database Move', text: 'Graduate an inline Compose database into its own Environment via snapshot, integrity check, and cutover.' },
-        { icon: 'lock', href: '#e2ee', title: 'Results follow your Account encryption mode', text: 'End-to-end encrypted Accounts keep query results unreadable to Home. Reviewed changes use private approval cards.' },
-        { icon: 'cube', href: '#under-the-hood', title: 'Database Actions for agents and CLI', text: 'Agents can browse tables, run SQL, review changes and investigate findings under the access you grant.' },
+      title: 'Every database you have.<br>One place to open it.',
+      lede: 'From your laptop, your own servers, Neon, Supabase or Railway, in one Workbench on desktop, web, iOS and Android.',
+      groups: [
+        { label: 'Built-in engines and managed providers', items: wallOf([...DATABASES, ...DATA_SOURCES.slice(0, 2)]) },
+        { label: 'More engines from plugins', items: [...wallOf(DATA_SOURCES.slice(2)), { icon: 'apps', label: 'Engine plugins' }] },
+        { label: 'Private networks and backup storage', items: [{ mark: 'docker', label: 'Docker' }, { mark: 'tailscale', label: 'Tailscale' }, { mark: 'cloudflare', label: 'Cloudflare R2' }, { mark: 'hetzner', label: 'Hetzner' }] },
       ],
     },
 
     {
       type: 'custom',
-      id: 'engines',
-      eyebrow: 'Every database you touch',
-      title: 'One client for your dev, production and managed databases',
-      lede: 'PostgreSQL (14–18), MySQL (8.0 and 8.4), MariaDB, and SQLite are built in, and plugins can add more engines. Here is where your databases come from, and what you can do with each engine.',
-      html: enginesHTML,
-      mount: mountEngines,
-    },
-
-    {
-      type: 'diagram',
-      id: 'topology',
-      eyebrow: 'How it fits together',
-      title: 'Private by default, from a local worktree to production servers',
-      lede: 'Your databases stay off the public internet while apps, teammates, and agents reach them safely.',
-      model: topology,
+      id: 'relations',
+      title: 'Pull one row.<br>See everything it touches.',
+      lede: 'Browse tables, filter by type, and follow foreign keys from one table to the next. Pull any card.',
+      html: cork.html,
+      mount: cork.mount,
+      bleed: true,
     },
 
     {
       type: 'spotlights',
-      id: 'deploy-connect',
-      label: 'Deploy, connect and private networking',
-      items: [
-        {
-          id: 'deploy-selfhosted',
-          eyebrow: 'Self-hosted & managed',
-          title: 'Deploy on your own servers, or link Neon, Supabase, and Railway',
-          text: 'Start from declarative templates for PostgreSQL 17 (with optional PgBouncer), MySQL 8.4, MariaDB 11.8, MongoDB 8.0, and Redis 7, plus private pgweb and Adminer consoles. Prefer managed hosting? Link Neon or Supabase (PostgreSQL with PR preview branches) or Railway (PostgreSQL and MySQL) beside your own servers and open them in the exact same Workbench.',
-          points: [
-            '<strong>Review every line upfront.</strong> Inert declarative templates show exact Compose files, persistent volumes, ports, and capacity warnings before a container starts.',
-            '<strong>Pooled + direct URLs.</strong> Automatically pairs pooled DATABASE_URL for app traffic with DIRECT_URL for migrations across PgBouncer, Neon, and Supabase.',
-            '<strong>Composable in Machine Presets.</strong> Bundle your standard database stack into reusable server presets or graduate a UI-created database into Git via PR.',
-          ],
-          pic: { ...DEPLOY_POOLER, crop: [980, 180, 1560, 1340], alt: 'Create a database for Production API: choose own server with PostgreSQL 17 and PgBouncer, or link Neon or Supabase.' },
-          cap: 'Review exact Compose templates, volumes, and PgBouncer pooling before creation.',
-          disc: '0.42,0.2,1.05',
-        },
-        {
-          id: 'private-networking',
-          flip: true,
-          eyebrow: 'Service connections & internal networking',
-          title: 'Connect apps and servers together without exposing a database port',
-          text: 'Wire a database directly to hosted services on the same Machine over Docker’s internal network, or connect services on separate servers over your joined Tailscale private network, locked to the private IP or Happier’s built-in Iroh forwarding.',
-          points: [
-            '<strong>Zero plaintext passwords.</strong> Connect injects Saved Secret references via Compose interpolation; coding agents never see raw database credentials.',
-            '<strong>Tailscale, private IP only.</strong> Databases on a joined Tailscale network accept traffic strictly on the private IP and port, staying unreachable from the public internet.',
-            '<strong>Cross-network Iroh forwarding.</strong> Forward loopback database access across separate Linux Docker servers through Happier’s encrypted network without setting up a VPN.',
-          ],
-          marks: [{ mark: 'docker', label: 'Docker' }, { mark: 'tailscale', label: 'Tailscale' }],
-          pic: { ...CONNECT_APP, crop: [1300, 200, 1480, 1300], alt: 'Connect database to hosted app services with Saved Secret references over internal networking.' },
-          cap: 'Connect apps over internal networks with Saved Secret interpolation.',
-          disc: '0.58,0.2,1.05',
-        },
-      ],
-    },
-
-    {
-      type: 'walk',
       id: 'workbench',
-      eyebrow: 'Database Workbench',
-      title: 'Browse tables, explain queries, and stage safe edits on any device',
-      lede: 'Built-in support for PostgreSQL 14–18, MySQL 8.0/8.4, MariaDB, and SQLite (plus third-party engine plugins), right beside your coding Session and on iOS and Android. Rows and results go straight from your machine to your device, end-to-end encrypted when your Account uses encryption.',
-      beats: [
-        {
-          time: 'Step 1',
-          station: 'Discover',
-          title: 'Your databases, already listed',
-          text: 'Find saved connections and linked Neon, Supabase or Railway databases by name in the command palette. Each linked result opens its exact Project Environment database. Dev servers shows databases from your worktrees, and Where Happier looked names the dotenv files it checked. Open a .sqlite, .db or .sqlite3 file from any Files list in the read-only SQLite viewer, connect others privately from Saved Secrets, and share them with a Team from the Databases rail.',
-          pic: { ...FIND_DEV, crop: [880, 200, 1880, 1300], alt: 'Database Workbench listing local worktree dev databases and deployed Environments.' },
-        },
-        {
-          time: 'Step 2',
-          station: 'Browse & FK',
-          title: 'Browse, filter &amp; follow foreign keys',
-          text: 'Fast keyset-paginated grid with type-aware filters, one-click foreign-key jumps, and full schema Structure inspection.',
-          pic: { ...BROWSE_GRID, crop: [780, 200, 2100, 1500], alt: 'Keyset-paginated table grid showing invoices with type-aware filters and foreign-key navigation.' },
-        },
-        {
-          time: 'Step 3',
-          station: 'Overview',
-          title: 'Size, connections and the biggest tables at a glance',
-          text: 'Each database opens on its Overview: how big it is, who is connected and what they are doing, whether statement statistics are on, and its tables biggest first with rows, data and index sizes.',
-          pic: { ...WB_OVERVIEW, alt: 'billing_dev on MacBook Pro: 912 MB, 7 connections (2 working, 4 idle, 1 idle in a transaction), statement statistics on, and 10 tables biggest first, led by webhook_events at 612 MB.' },
-        },
-        {
-          time: 'Step 4',
-          station: 'SQL & EXPLAIN',
-          title: 'SQL Console &amp; EXPLAIN ANALYZE',
-          text: 'Schema-aware autocomplete, query history with Clear history for this target, and read-only EXPLAIN / EXPLAIN ANALYZE plans. Parameters go in their own fields and are sent separately. Saved queries preserve exact revisions and parameter defaults. Query owners and editors can verify a revision when they also have editor access to its database.',
-          pic: { ...WB_CONSOLE, alt: 'Console for billing_dev: a query for open invoices with $1 as a separate text parameter, Read selected because editing is off for this database, then Run and Explain.' },
-        },
-        {
-          time: 'Step 5',
-          station: 'Staged edits',
-          title: 'Staged edits with old → new review',
-          text: 'Edit cells or rows, choose allowed values for enum columns, and review the exact before-and-after diff. Apply inside one atomic transaction with conflict detection.',
-          pic: { ...EDIT_REVIEW, crop: [1100, 140, 1440, 1320], alt: 'Review 5 changes modal showing exact old to new cell and row diffs before applying in one transaction.' },
-        },
-        {
-          time: 'Step 6',
-          station: 'Rail & phone',
-          title: 'Beside your session, and native on iOS and Android',
-          text: 'Open tables, SQL and Insights in your coding session’s side rail, or use the native iOS and Android Workbench to browse tables and Structure, run SQL and Explain in Console, request Stop on a long query, and recover cleanly if the database restarts.',
-          pic: { ...RAIL_TAB, crop: [700, 40, 2180, 1300], alt: 'Database Workbench pinned in the right rail beside an active coding Session.' },
-        },
-      ],
-    },
-
-    {
-      type: 'spotlights',
-      id: 'data-views',
-      label: 'Saved queries your team can share',
+      label: 'Database Workbench',
       items: [
         {
-          id: 'saved-queries',
+          id: 'workbench-overview',
+          wide: true,
+          title: 'Size, connections and the biggest tables at a glance.',
+          text: 'Each database opens on its Overview: how big it is, who is connected and what they are doing, whether statement statistics are on, and its tables biggest first with rows, data and index sizes. Built-in support for PostgreSQL 14–18, MySQL 8.0/8.4, MariaDB, and SQLite (plus third-party engine plugins), right beside your coding Session.',
+          points: [
+            '<strong>Your databases, already listed.</strong> Find saved connections and linked Neon, Supabase or Railway databases by name in the command palette. Each linked result opens its exact Project Environment database.',
+            '<strong>Dev servers shows databases from your worktrees</strong>, and Where Happier looked names the dotenv files it checked.',
+            '<strong>Files and private connections.</strong> Open a .sqlite, .db or .sqlite3 file from any Files list in the read-only SQLite viewer, connect others privately from Saved Secrets, and share them with a Team from the Databases rail.',
+          ],
+          pic: { ...WB_OVERVIEW, narrow: { ...BROWSE_PHONE, crop: [0, 0, 780, 1128], alt: 'Database Workbench on a phone: the invoices table with its rows, a filter, New row and Export.' }, alt: 'Database Workbench on the Overview of a PostgreSQL database: 55.8 MB, 1 connection, statement statistics on, and 11 tables biggest first, led by webhook_events at 5.69 MB.' },
+        },
+        {
+          id: 'browse',
           flip: false,
-          eyebrow: 'Saved queries',
-          title: 'Save a query, and share the number instead of the database',
-          text: 'Keep the queries you run often, with values like a start date left open. Mark one Verified, and your boards, reports and agents read that exact version. An edit is a draft until someone checks it.',
-          link: { href: '/features/data-views', label: 'One number everyone can trust →' },
-          pic: { r11: 'data-views/query', size: [2880, 1800], crop: [660, 270, 2200, 1230], mcrop: [1264, 290, 1596, 1190], alt: 'The saved query MRR by month, Verified by Nora Vance, with its SQL and its chart.' },
+          title: 'Browse, filter and jump.',
+          text: 'Fast keyset-paginated grid with type-aware filters, one-click foreign-key jumps, and full schema Structure inspection. No SSH tunnel to keep open, and no open port.',
+          points: [
+            '<strong>From machine to device.</strong> Rows and results go straight from your machine to your device, end-to-end encrypted when your Account uses encryption.',
+            '<strong>Take the rows with you.</strong> Export a filtered table or a result as CSV or JSON.',
+          ],
+          pic: { ...BROWSE_GRID, crop: [644, 296, 2110, 792], narrow: { ...BROWSE_PHONE, crop: [0, 0, 780, 708], alt: 'The invoices table on a phone.' }, alt: 'Rows of the invoices table under typed columns: id, customer_id, subscription_id, number, status and currency.' },
+        },
+        {
+          id: 'workbench-phone',
+          flip: true,
+          title: 'In your pocket too.',
+          text: 'Open tables, SQL and Insights in your coding session’s side rail, or use the native iOS and Android Workbench to browse tables and Structure, run SQL and Explain in Console, request Stop on a long query, and recover cleanly if the database restarts.',
+          pic: { ...BROWSE_PHONE, crop: [0, 0, 780, 1197], alt: 'Happier Database Workbench on a phone showing table rows and filters.' },
         },
       ],
     },
@@ -630,18 +290,77 @@ export default {
     {
       type: 'custom',
       id: 'agent-access-sim',
-      eyebrow: 'Team access and approvals',
-      title: 'Give each person, Team and agent the access they need, and nothing more',
-      lede: 'Production can stay read-only for agents (writes return a typed refusal) and editable only by chosen Team editors, Guests with a shared Link can read with receipt history, staging can let agents write after you approve, and your laptop can let them run free. Switch the database and who is asking to see what each one can do.',
-      html: simHTML,
-      mount: mountAccessSim,
+      title: 'The access they need.<br>Nothing more.',
+      lede: 'Everybody can look. Your Home checks who may change something on every request, for people, agents and Bots alike.',
+      html: counter.html + facts([
+        ['Who can edit database rows', 'Off, project managers, everyone in the project, or chosen people: a person like Maya, a Team as it changes, or a group such as On-call.'],
+        ['What an agent may do', 'None, read, or read and write, with your yes first or without. Never more than the person it works for, in every session and on any machine.'],
+        ['Production, Staging, your laptop', 'Production can stay read-only for agents (writes return a typed refusal) and editable only by chosen Team editors. Staging can let agents write after you approve, and your laptop can let them run free: whoever runs a worktree can edit its database, and nobody else can reach it.'],
+        ['Looking and changing', 'Reading is browsing rows and structure and explaining a slow query. Changing is editing rows, running SQL that changes data and canceling a running query. With a shared Link, Guests can read a database and its receipt history. Their writes stay refused.'],
+      ]),
+      mount: counter.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'read-only-login',
+      title: 'A wheel of their own.<br>It just doesn’t&nbsp;steer.',
+      lede: 'Share a database connection with your Team, and the database makes a login for them that can only read. Your own stays in your&nbsp;hands.',
+      html: `${wheel.html}${facts([
+        ['Made by the database', 'It reads the tables you can read, also the ones you add later. Whatever somebody types, the database refuses to change a row.'],
+        ['On their own computer', 'They open it where they work, so their computer has to reach the database. What travels there is the reading login, never yours.'],
+        ['Stop sharing turns it off', 'The login ends in the database itself. If the database can’t be reached at that moment, Happier says that it still works.'],
+        ['Your own login? Only if you say so', 'You can hand over yours instead. The sheet says before what that means: they hold it, and it can do everything you can. <a href="/features/shared-access">Shared access</a>'],
+      ])}`,
+      mount: wheel.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'changes',
+      title: 'Nothing changes<br>until you’ve seen it.',
+      lede: 'Every edit is staged first, old value beside new. Then all of them apply together, or none does.',
+      html: board.html + facts([
+        ['Staged edits, old → new', 'Edit cells or rows, choose allowed values for enum columns, and review the exact before-and-after diff.'],
+        ['One atomic transaction', 'Apply runs with conflict detection. If a row changed in the meantime, reload it or take your edit back.'],
+        ['When the connection drops', 'If Apply can’t confirm the result, Review keeps your edits and offers to reload the table, so you can check before you try again.'],
+        ['Long texts and JSON, too', 'Edit them in the row view, also when the table showed only the beginning.'],
+      ]),
+      mount: board.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'safe',
+      title: 'DELETE FROM orders;<br>Production says no.',
+      lede: 'Every database has its own rule for agents: no access, read only, ask first, or no approval. Send the worst query there is to each of them.',
+      html: wipe.html,
+      mount: wipe.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'index',
+      title: 'Stop reading every row<br>to find four.',
+      lede: 'With an index you call out the number, and the right ones answer. Test one before you build it.',
+      html: crowd.html + facts([
+        ['SQL Console', 'Schema-aware autocomplete, query history with Clear history for this target, and parameters that go in their own fields and are sent separately.'],
+        ['EXPLAIN and EXPLAIN ANALYZE', 'Read-only plans that show what each step costs, before you run a query on data that counts.'],
+        ['Saved queries', 'They preserve exact revisions and parameter defaults. Query owners and editors can verify a revision when they also have editor access to its database.'],
+        ['Tell me when it gets slow again', 'Press the bell on a slow statement, and you hear about it if it slows down once more. ' + bellLink('How Tell me when works')],
+      ]),
+      mount: crowd.mount,
+      bleed: true,
     },
 
     {
       type: 'loop',
       id: 'insights-loop',
-      eyebrow: 'Query Insights',
-      title: 'Find slow queries, prove the index safely, and verify the fix',
+      title: 'Find the slow query.<br>Prove the fix.',
       lede: 'See which queries are slow, test an index without touching production, and let an agent write the fix for you to review.',
       gateLabel: 'You review every migration',
       stops: [
@@ -651,7 +370,7 @@ export default {
           icon: 'pulse',
           title: 'Observe real slow queries',
           text: 'See your slowest queries, full table scans, unused indexes, and repeated queries caught while you test locally.',
-          pic: { ...WB_INSIGHTS, alt: 'Insights for billing_dev, Statements: the invoices query runs 1,382 times at 1.1 s mean, 228 rows per call, 26 min 15 s in total, 98.8% of all time.' },
+          html: FINDING.observe,
         },
         {
           id: 'hypopg',
@@ -659,7 +378,7 @@ export default {
           icon: 'gauge',
           title: 'Test an index before you create it',
           text: 'On direct PostgreSQL 16+ connections with the hypopg extension, Happier asks the planner how a qualifying SELECT query would run with a single-column B-tree index, without building it. You see a suggestion when the planner would use it and estimated cost at least halves.',
-          pic: { ...CONSOLE_EXPLAIN, crop: [1240, 200, 1640, 1480], alt: 'The SQL console showing a query plan with timing for each step.' },
+          html: FINDING.test,
         },
         {
           id: 'brief',
@@ -668,7 +387,7 @@ export default {
           marks: [{ mark: 'claude', label: 'Claude Code' }, { mark: 'codex', label: 'Codex' }, { mark: 'antigravity', label: 'Antigravity' }],
           title: 'Investigate from the finding',
           text: 'Click Ask for investigation to open an editable coding Session brief. The brief includes the selected finding and its baseline counts and timing, so the agent can check the same evidence.',
-          pic: { ...AGENT_HANDOFF, crop: [1220, 1130, 1540, 550], alt: 'Database Insights shows a statement with 12 calls and offers Ask for investigation and Create workflow from finding.' },
+          html: FINDING.brief,
         },
         {
           id: 'review',
@@ -677,7 +396,7 @@ export default {
           gateDefault: true,
           title: 'You review the repair or migration',
           text: 'Nothing changes your production schema or code without your approval. Review the agent’s diff or migration PR in your project’s own tool before applying it.',
-          pic: { code: { title: 'Migration the agent wrote', html: `<span class="c-dim">-- migrations/0042_invoices_customer_index.sql</span>\n<span class="c-sun">CREATE INDEX CONCURRENTLY</span> invoices_customer_id_idx\n  <span class="c-sun">ON</span> invoices (customer_id);\n\n<span class="c-dim">-- Before: a full scan of invoices on every lookup</span>\n<span class="c-dim">-- Suggested because estimated planner cost drops by more than half</span>` } },
+          html: FINDING.review,
         },
         {
           id: 'verify',
@@ -685,53 +404,15 @@ export default {
           icon: 'check',
           title: 'The agent verifies the fix in Stats',
           text: 'After the approved repair runs, the agent reads Insights Stats and captured queries again through the same database Actions to confirm the query count and timing dropped.',
-          pic: { ...WB_INSIGHTS, alt: 'Insights Statements for billing_dev, with calls, mean time, rows per call and total time for each statement.' },
+          html: FINDING.verify,
         },
         {
           id: 'automate',
           label: 'Watch for findings',
           icon: 'workflow',
           title: 'Start a workflow from a finding',
-          text: 'Set an Automation to run when a database finding is observed. In Runs you can see what started it and whether its steps finished.',
-          pic: { ...AUTO_FIRED, crop: [1000, 120, 1620, 1160], alt: 'An interrupted Workflow run whose recorded cause is When a database finding is observed.' },
-        },
-      ],
-    },
-
-    {
-      type: 'spotlights',
-      id: 'backups-drills',
-      label: 'Verified backups, restore drills and Database Move',
-      items: [
-        {
-          id: 'restic-backups',
-          eyebrow: 'Encrypted restic backups',
-          title: 'Backups you can store anywhere and verify automatically',
-          text: 'Encrypted restic streams logical dumps for PostgreSQL, MySQL and MariaDB, plus stop-during-copy volume backups, to S3-compatible storage (Cloudflare R2, Backblaze B2, Wasabi, Hetzner Object Storage, MinIO), SFTP, another of your Happier Machines, or local disk, with manifest read-back verification and explicit retention pruning.',
-          points: [
-            '<strong>Clear engine coverage.</strong> Logical backups for PostgreSQL (with two-phase restore) and MySQL or MariaDB (restored into a new private database), plus volume backups for anything else, such as SQLite, MongoDB or Redis data.',
-            '<strong>Another Machine as backup target.</strong> Ship encrypted snapshots straight to a second server you already own, with no extra cloud bill.',
-            '<strong>Missed-backup alerts.</strong> Detect failed or missed schedules immediately and route alerts to Inbox, Slack, Discord, Telegram, or ntfy.',
-          ],
-          marks: [{ mark: 'cloudflare', label: 'Cloudflare R2' }, { mark: 'hetzner', label: 'Hetzner' }],
-          pic: { ...BACKUPS_SCHEDULE, crop: [1300, 60, 1580, 1360], alt: 'Encrypted restic backup schedule with manifest verification and retention pruning.' },
-          cap: 'Encrypted restic backups with manifest read-back verification.',
-          disc: '0.42,0.2,1.05',
-        },
-        {
-          id: 'restore-drills',
-          flip: true,
-          eyebrow: 'Safe restores & Database Move',
-          title: 'Prove your backups restore, and move databases to bigger hardware',
-          text: 'Every restore runs in two phases: an automatic safety backup first, then writer stop, staged restore, integrity check, swap, and health verification. Schedule automated Restore Drills into an isolated Environment, or run Database Move to split an inline Compose database onto its own Environment without manual pg_dump gymnastics.',
-          points: [
-            '<strong>Never restores a guessed “latest”.</strong> Always pick the exact verified snapshot; an automatic safety backup protects current data before any swap.',
-            '<strong>Automated Restore Drills.</strong> Run scheduled restore tests into a temporary Environment so you know your backups work before an outage hits.',
-            '<strong>Data-safe Database Move.</strong> Seal destination credentials, stop writers, snapshot, verify, restore, run integrity checks, and cut over cleanly.',
-          ],
-          pic: { ...BACKUPS_DEST, crop: [1020, 180, 1400, 1000], alt: 'Backup destination and verified snapshot restore flow with safety backup and Restore Drills.' },
-          cap: 'Two-phase verified restores and automated Restore Drills.',
-          disc: '0.58,0.2,1.05',
+          text: 'Let a Workflow start by itself when a database finding is observed. In Runs you can see what started it and whether its steps finished.',
+          html: FINDING.automate,
         },
       ],
     },
@@ -739,9 +420,8 @@ export default {
     {
       type: 'tabs',
       id: 'insights-ops',
-      eyebrow: 'Deep visibility',
-      title: 'See what your database is doing, locally and in production',
-      lede: 'Everything you need to keep databases fast and healthy without bolting on a separate APM.',
+      title: 'See what it’s doing,<br>wherever it runs.',
+      lede: 'Locally and in production: everything you need to keep databases fast and healthy without bolting on a separate APM.',
       railLabel: 'Deep visibility views',
       items: [
         {
@@ -750,7 +430,7 @@ export default {
           icon: 'pulse',
           title: 'See what is running, inspect lock waits, and stop what blocks',
           text: 'Watch running queries and lock waits on PostgreSQL (including which session is blocking the others, and a reviewed Cancel for people who can write, even while another read is blocked) and MySQL (InnoDB row locks and table metadata locks behind DDL). Activity refreshes only while open, at your chosen interval or manually, and pauses offline.',
-          pic: { ...INSIGHTS_ACTIVITY, crop: [600, 230, 2200, 1000], alt: 'Database Workbench Insights Activity: a session idle in a transaction that blocks another, the waiting query, and its Cancel activity button.' },
+          pic: { ...INSIGHTS_ACTIVITY, density: 2.9, crop: [612, 606, 2230, 578], mcrop: [612, 606, 1150, 578], alt: 'Database Workbench Insights Activity: a session idle in a transaction that blocks another, the waiting query, and its Cancel activity button.' },
           cap: 'Live activity, who blocks whom, and a reviewed PostgreSQL query Cancel.',
         },
         {
@@ -759,8 +439,8 @@ export default {
           icon: 'capture',
           title: 'Local N+1 &amp; trace capture',
           text: 'Turn on capture for a worktree and every dev request comes with the PostgreSQL queries it ran. Repeated queries are flagged as suspected N+1, duplicate work or a repeated query, with the code that called them, ready to hand to an agent via Investigate and verify in Stats. <a href="/features/telemetry">More in Telemetry</a>.',
-          pic: { ...CAPTURE_N1, crop: [1260, 40, 1620, 1400], alt: 'Local worktree Postgres wire-proxy capture surfacing N+1 query loops per HTTP route.' },
-          cap: 'Twenty-four queries where one would do, and where they come from.',
+          pic: { ...REQUEST_QUERIES, crop: [0, 0, 1384, 756], alt: 'One GET /checkout request with its 12 queries: the select on orders by customer_id takes 94% of the request.' },
+          cap: 'Twelve queries where one would do, and where they come from.',
         },
         {
           id: 'tables-indexes',
@@ -768,7 +448,7 @@ export default {
           icon: 'database',
           title: 'Page large schemas, find bloated tables, and inspect Statements',
           text: 'Tables pages across thousands of tables (size-ordered across pages on PostgreSQL) with row estimates, dead rows, vacuum recency, scan ratios and index scan counts, beside Statements from pg_stat_statements or MySQL performance_schema. Few scans is evidence to look at, not a reason to drop, and Happier says so.',
-          pic: { ...TELEMETRY_HEALTH, crop: [1300, 280, 1520, 1560], alt: 'Insights, Tables and indexes: webhook_events with 31% dead rows, and an index with zero scans since statistics were reset.' },
+          pic: { ...TELEMETRY_HEALTH, density: 2.3, crop: [524, 616, 1730, 864], alt: 'Insights, Tables and indexes: tables biggest first with rows and size, led by webhook_events at 5.69 MB.' },
           cap: 'Paginated table health, dead rows, vacuum history and index scans.',
         },
         {
@@ -777,18 +457,89 @@ export default {
           icon: 'database',
           title: 'Database size &amp; Database Move',
           text: 'Track engine-reported database size directly on Environments even with Workbench turned off, and split inline Compose databases into standalone Environments.',
-          pic: { ...DB_MISSED, crop: [1300, 60, 1580, 1500], alt: 'Database Environment view tracking database health, backup status, and standalone Environment management.' },
+          pic: { ...DB_MISSED, crop: BACKUPS, alt: BACKUPS_ALT },
           cap: 'Engine-reported size tracking and missed-backup visibility on Environments.',
         },
       ],
     },
 
     {
+      type: 'custom',
+      id: 'data-views',
+      title: 'One number.<br>The same everywhere.',
+      lede: 'Save a query, and share the number instead of the database.',
+      html: `${parrots.html}<article id="saved-queries">${facts([
+        ['Saved queries your team can share', 'Keep the queries you run often, with values like a start date left open.'],
+        ['Mark one Verified', 'Your boards, reports and agents read that exact version. An edit is a draft until someone checks it. <a href="/use-cases/one-trusted-number">Why three people get three numbers</a>'],
+        ['On every board', '<a href="/features/data-views">One number everyone can trust →</a>'],
+      ])}</article>`,
+      bleed: true,
+      mount: parrots.mount,
+    },
+
+    {
+      type: 'custom',
+      id: 'backups',
+      title: 'What you lose<br>comes back up.',
+      lede: 'Every night a full copy, encrypted before it leaves. When something goes wrong, you pick the copy and Happier brings it back in six steps.',
+      html: toaster.html,
+      mount: toaster.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'backups-drills',
+      title: 'Kept where you want.<br>Proven to come back.',
+      lede: 'Verified backups, restore drills and Database Move.',
+      html: `<div class="bd">${half('restic-backups', 'Backups you can store anywhere and verify automatically', 'Encrypted restic streams logical dumps for PostgreSQL, MySQL and MariaDB, plus stop-during-copy volume backups, to S3-compatible storage (Cloudflare R2, Backblaze B2, Wasabi, Hetzner Object Storage, MinIO), SFTP, another of your Happier Machines, or local disk, with manifest read-back verification and explicit retention pruning.', [
+        '<strong>Clear engine coverage.</strong> Logical backups for PostgreSQL (with two-phase restore) and MySQL or MariaDB (restored into a new private database), plus volume backups for anything else, such as SQLite, MongoDB or Redis data.',
+        '<strong>Another Machine as backup target.</strong> Ship encrypted snapshots straight to a second server you already own, with no extra cloud bill.',
+        '<strong>Missed-backup alerts.</strong> Detect failed or missed schedules immediately and route alerts to Inbox, Slack, Discord, Telegram, or ntfy.',
+      ], STORAGE)}${half('restore-drills', 'Prove your backups restore, and move databases to bigger hardware', 'Every restore runs in two phases: an automatic safety backup first, then writer stop, staged restore, integrity check, swap, and health verification. Schedule automated Restore Drills into an isolated Environment, or run Database Move to split an inline Compose database onto its own Environment without manual pg_dump gymnastics.', [
+        '<strong>Never restores a guessed “latest”.</strong> Always pick the exact verified snapshot; an automatic safety backup protects current data before any swap.',
+        '<strong>Automated Restore Drills.</strong> Run scheduled restore tests into a temporary Environment so you know your backups work before an outage hits.',
+        '<strong>Data-safe Database Move.</strong> Seal destination credentials, stop writers, snapshot, verify, restore, run integrity checks, and cut over cleanly.',
+      ])}</div>`,
+    },
+
+    {
+      type: 'custom',
+      id: 'backup-vault',
+      title: 'We keep it for you.<br>We can’t look inside.',
+      lede: 'Backup Vault holds your backups away from your server, packed so that only your recovery phrase opens them. When the server is lost, they move into a new&nbsp;one.',
+      html: `${present.html}${facts([
+        ['What comes back', 'The databases and volumes you chose for an Environment, as they were when the last backup was made.'],
+        ['What doesn’t', 'Whatever was written after that. Your code comes from its repository, and a list tells you what isn’t backed up at all. <a href="/use-cases/prototype-to-product">From an afternoon’s idea to the first paying customer</a>'],
+        ['On the new server', 'Sign in to the same Account there, enter your phrase once in its terminal, choose the backup and restore it.'],
+        ['One thing to look after', 'Backups are encrypted on your own computer before they leave. If you lose the phrase and the computer that made them, nobody can restore them. <a href="/plans#addons">Backup Vault in Plans</a>'],
+      ])}`,
+      mount: present.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'deploy-connect',
+      title: 'Start one here.<br>Only your apps can reach it.',
+      lede: 'Deploy a database on your own server or link a managed one, then connect it to your app over a private path.',
+      html: start.html,
+      mount: start.mount,
+    },
+
+    {
+      type: 'diagram',
+      id: 'topology',
+      title: 'Private by default.',
+      lede: 'From a local worktree to production servers, your databases stay off the public internet while apps, teammates, and agents reach them safely.',
+      model: topology,
+    },
+
+    {
       type: 'seat',
       id: 'e2ee',
-      eyebrow: 'Private by design',
-      title: 'Database results follow your Account encryption mode',
-      lede: 'Your Machine reads the database. Home relays results when needed. End-to-end encrypted Accounts keep the contents unreadable to Home. Plain Accounts use server-readable transport.',
+      title: 'Your rows stay yours.',
+      lede: 'Database results follow your Account encryption mode. Your Machine reads the database. Home relays results when needed. End-to-end encrypted Accounts keep the contents unreadable to Home. Plain Accounts use server-readable transport.',
       people: [
         { kind: 'person', id: 'you@happier', label: 'You', sub: 'Workbench' },
         { kind: 'person', id: 'maya@northstar', label: 'Teammate', sub: 'Editor · Policy checked' },
@@ -812,10 +563,44 @@ export default {
     },
 
     {
+      type: 'custom',
+      id: 'engines',
+      title: 'Every engine, and what you can do with it.',
+      lede: 'One client for your dev, production and managed databases. PostgreSQL (14–18), MySQL (8.0 and 8.4), MariaDB, and SQLite are built in, and plugins can add more engines.',
+      html: engines.html,
+      mount: engines.mount,
+    },
+
+    {
+      type: 'gets',
+      id: 'capabilities',
+      title: 'Everything in Databases.',
+      lede: 'Deploy, connect across servers, tune queries, and prove every backup restores. Pick one to jump to how it works.',
+      items: [
+        { icon: 'server', href: '#deploy-connect', title: 'Deploy databases on your own servers', text: 'PostgreSQL 17 (+ PgBouncer), MySQL 8.4, MariaDB 11.8, MongoDB 8.0, and Redis 7 in one reviewed click.' },
+        { icon: 'cloud', href: '#deploy-connect', title: 'Managed Neon, Supabase &amp; Railway', text: 'Link Neon or Supabase (PostgreSQL with PR preview branches and pooled + direct URLs), or Railway (PostgreSQL and MySQL).' },
+        { icon: 'key', href: '#deploy-connect', title: 'Connect apps with zero plaintext secrets', text: 'Inject DATABASE_URL and DIRECT_URL via Saved Secret references, agents never see raw passwords.' },
+        { icon: 'branch', href: '#topology', title: 'Private server-to-server networking', text: 'Reach databases on another server over Tailscale (private IP only) or Happier Iroh forwarding.' },
+        { icon: 'database', href: '#workbench', title: 'One Database Workbench', text: 'Browse tables, follow foreign keys, filter by type, and inspect Structure for PostgreSQL 14–18, MySQL 8.0/8.4, MariaDB, and SQLite. Rows travel under your Account’s encryption mode.' },
+        { icon: 'terminal', href: '#index', title: 'SQL Console on desktop, web, iOS &amp; Android', text: 'Autocomplete, separate typed parameters, read-only EXPLAIN / EXPLAIN ANALYZE, query Stop, and native iOS and Android Console support. On restricted Supabase reads, Stop ends the wait and the query may keep running.' },
+        { icon: 'review', href: '#changes', title: 'Transactional staged edits', text: 'Review old → new cell and row diffs before applying in one transaction with conflict protection. If Apply can’t confirm the result, reload the table to check the data.' },
+        { icon: 'team', href: '#agent-access-sim', title: 'Team editors, Guest Link read &amp; Agent Read', text: 'Pick the people, Teams and groups who can edit rows, share a Deployment Link read-only with Guests and receipt history, and hold deployed agents at Read with typed write refusals.' },
+        { icon: 'pulse', href: '#insights-ops', title: 'Insights: Tables, Statements, Activity &amp; locks', text: 'Paginated table and index health, slow statements, and live Activity showing PostgreSQL and MySQL lock waits with one-tap PostgreSQL Cancel.' },
+        { icon: 'gauge', href: '#insights-loop', title: 'Index advice you can trust', text: 'On direct PostgreSQL 16+ connections with hypopg, test a single-column index on qualifying SELECT queries without building it and see the estimated cost drop first.' },
+        { icon: 'capture', href: '#insights-loop', title: 'Capture, N+1 findings &amp; agent repair', text: 'Capture your worktree’s Postgres queries, spot N+1 loops per route, send them to an agent via Investigate, and verify the repair in Stats.' },
+        { icon: 'clock', href: '#backups-drills', title: 'Encrypted restic backups', text: 'Stream PostgreSQL, MySQL and MariaDB dumps plus data volumes to S3-compatible storage, SFTP, or another Machine.' },
+        { icon: 'check', href: '#backups-drills', title: 'Verified restores &amp; Restore Drills', text: 'Two-phase PostgreSQL restore with automatic safety backup, MySQL/MariaDB restore to a new private database, and scheduled Restore Drills.' },
+        { icon: 'rocket', href: '#insights-ops', title: 'Data-safe Database Move', text: 'Graduate an inline Compose database into its own Environment via snapshot, integrity check, and cutover.' },
+        { icon: 'lock', href: '#e2ee', title: 'Results follow your Account encryption mode', text: 'End-to-end encrypted Accounts keep query results unreadable to Home. Reviewed changes use private approval cards.' },
+        { icon: 'cube', href: '#under-the-hood', title: 'Database Actions for agents and CLI', text: 'Agents can browse tables, run SQL, review changes and investigate findings under the access you grant.' },
+      ],
+    },
+
+    {
       type: 'extras',
       id: 'everything-else',
-      eyebrow: 'More built into Databases',
-      title: 'Everyday utilities for developers and operators',
+      title: 'Small things for every day.',
+      lede: 'Everyday utilities for developers and operators.',
       items: [
         { icon: 'file', title: 'CSV &amp; JSON row export', text: 'Export filtered table views or SQL query results cleanly to CSV or JSON.' },
         { icon: 'folder', title: 'SQLite workspace file viewer', text: 'Open .sqlite, .db or .sqlite3 files straight from a worktree’s Files list read-only in Workbench, or connect a local SQLite file directly.' },
@@ -835,8 +620,8 @@ export default {
     {
       type: 'ledger',
       id: 'under-the-hood',
-      eyebrow: 'Under the hood',
-      title: 'What works with which database, and how to extend it',
+      title: 'For the people who read the schema first.',
+      lede: 'What works with which database, and how to extend it.',
       rows: [
         {
           title: 'Typed database Actions',
@@ -896,8 +681,7 @@ export default {
     {
       type: 'faq',
       id: 'faq',
-      eyebrow: 'Questions',
-      title: 'Common questions about Databases',
+      title: 'Questions about Databases',
       items: [
         [
           'Which databases can I open, deploy and back up?',
@@ -906,6 +690,10 @@ export default {
         [
           'How does internal networking between servers work without exposing database ports?',
           'Apps on the same server talk over Docker’s internal network. Across separate servers, Happier supports a joined Tailscale private network, locked to the private IP or Happier’s built-in Iroh forwarding for Linux Docker hosts, keeping your database completely off the public internet.',
+        ],
+        [
+          'Can Happier read what is in my Backup Vault?',
+          'No. Your computer encrypts each backup before it uploads it, and only your recovery phrase, or the computer that made the backups, can open them. The app reminds you to save the phrase until you say you have. If you lose both, nobody can restore those backups, and neither can we.',
         ],
         [
           'Can coding agents or Bots change my production database?',
@@ -945,9 +733,9 @@ export default {
 
   close: {
     guide: 'https://docs.happier.dev/extras/database-workbench',
-    title: 'Own your data, tune your queries, and prove every restore',
-    text: 'Join the 0.3 alpha for early access to Database Workbench, HypoPG index insights, restic backups, and #0-3-alpha on Discord.',
-    gaTitle: 'Own your data, tune your queries, and prove every restore',
+    title: 'Your data.<br>Open to you, closed to accidents.',
+    text: 'Own your data, tune your queries, and prove every restore. Join the 0.3 alpha for early access to Database Workbench, HypoPG index insights, restic backups, and #0-3-alpha on Discord.',
+    gaTitle: 'Your data.<br>Open to you, closed to accidents.',
     gaText: 'Deploy PostgreSQL, MySQL, MariaDB, MongoDB or Redis on your own servers, open PostgreSQL, MySQL, MariaDB and SQLite in Database Workbench, tune queries with HypoPG index insights, and keep verified restic backups.',
   },
 };

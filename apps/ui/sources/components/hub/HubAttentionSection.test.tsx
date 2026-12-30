@@ -31,7 +31,6 @@ import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } 
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { loadEffectiveHomeViewState, updateEffectiveHomeViewState } from '@/sync/domains/server/selection/homeViewSelectionState';
-import * as sessionListQueryRuntime from '@/sync/domains/session/listing/sessionListQueryRuntime';
 import { clearMachineRequestReachabilityForTest } from '@/sync/domains/machines/reachability/machineReachability';
 import * as targetState from '@/sync/domains/machines/administration/targetState';
 import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
@@ -156,7 +155,10 @@ function account(accountId: string, status: 'connected' | 'needs_reauth' | 'refr
         configurationRevision: null, configurationReady: true, scopes: [] });
 }
 
-async function renderSection(Section: React.ComponentType = HubAttentionSection, options: { presenceAnswered?: boolean } = {}) {
+async function renderSection(Section: React.ComponentType = HubAttentionSection, options: {
+    presenceAnswered?: boolean;
+    secondaryHome?: { url: string; request: (path: string) => Promise<Response | null> };
+} = {}) {
     await upsertServerProfile({ serverUrl: state.homeUrl });
     const declaredHome = await setServerProfileIdentityForUrl(state.homeUrl, `srv_attention_${caseNumber}`);
     if (!declaredHome) throw new Error('The attention fixture Home must exist');
@@ -165,8 +167,11 @@ async function renderSection(Section: React.ComponentType = HubAttentionSection,
     const baseFeatures = createRootLayoutFeaturesResponse();
     const features = FeaturesResponseSchema.parse({ ...baseFeatures,
         capabilities: { ...baseFeatures.capabilities, connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } } });
-    connection = await restoreServerAccountForTest({ serverUrl: state.homeUrl, serverIdentityId: declaredHome.serverIdentityId!, accountId: 'attention-account', request: (url, init) => {
-        const path = new URL(String(url)).pathname;
+    connection = await restoreServerAccountForTest({ serverUrl: state.homeUrl, serverIdentityId: declaredHome.serverIdentityId!, accountId: 'attention-account', requestOwnsReachabilityProbes: options.secondaryHome ? true : undefined,
+        additionalRequestOrigins: options.secondaryHome ? [options.secondaryHome.url] : undefined, request: (input, init) => {
+        const { origin, pathname: path } = new URL(String(input));
+        if (options.secondaryHome?.url === origin) return options.secondaryHome.request(path);
+        const url = input;
         return path === '/v1/features' || path === '/v1/features/authenticated' ? Promise.resolve(Response.json(features)) : artifact.request(url, init);
     } });
     const home = connection.home;
@@ -184,7 +189,7 @@ async function renderSection(Section: React.ComponentType = HubAttentionSection,
         machineRecordsByServerId: { [home.id]: { [machine.id]: machine } }, machineListStatusByServerId: { [home.id]: 'idle' } });
     seedAttentionState();
     if (state.unavailableServerIds.length > 0) {
-        storage.setState({ machineListStatusByServerId: {
+        if (!options.secondaryHome) storage.setState({ machineListStatusByServerId: {
             ...storage.getState().machineListStatusByServerId,
             ...Object.fromEntries(state.unavailableServerIds.map(serverId => [serverId, 'error' as const])),
         } });
@@ -214,7 +219,7 @@ async function renderSection(Section: React.ComponentType = HubAttentionSection,
     });
     // Connection bootstrap is asynchronous; install the case's current projection after its reads.
     seedAttentionState();
-    if (state.unavailableServerIds.length > 0) storage.setState({ machineListStatusByServerId: {
+    if (!options.secondaryHome && state.unavailableServerIds.length > 0) storage.setState({ machineListStatusByServerId: {
         ...storage.getState().machineListStatusByServerId,
         ...Object.fromEntries(state.unavailableServerIds.map(serverId => [serverId, 'error' as const])),
     } });
@@ -449,21 +454,63 @@ describe('HubAttentionSection', () => {
         state.pluginCapabilities = null;
     });
 
-    it('says which other Home is not answering, with Retry, instead of the home waiting on it', async () => {
+    it('reconnects only the offline secondary Home when its attention row is retried', async () => {
+        const { startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } =
+            await import('@/sync/runtime/orchestration/concurrentSessionCache');
+        const { configureConnectedServerSocketBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
         state.loginState = 'logged_in';
         state.profile = { connectedServicesV2: [], connectedAccountsV4: [] };
-        const studio = await upsertServerProfile({ serverUrl: 'https://studio.example', name: 'Studio' });
+        const studioUrl = 'https://studio.example';
+        const studio = await upsertServerProfile({ serverUrl: studioUrl, name: 'Studio' });
         studioId = studio.id;
         state.unavailableServerIds = [studio.id];
-        // Observe the real refresh owner; its behavior and return value are unchanged.
-        const refreshed = vi.spyOn(sessionListQueryRuntime, 'refreshOrdinarySessionList');
-        const { screen, actions } = await renderSection();
-
-        expect(screen.getTextContent()).toContain('Studio');
-        const retry = actions.find((node) => node.props.testID === `settings-overview-attention.home:${studio.id}.action`);
-        expect(retry).toBeTruthy();
-        await retry!.props.onPress();
-        expect(refreshed).toHaveBeenCalledWith(studio.id);
+        const studioSocket = vi.fn();
+        const socketBoundary = installDisconnectedServerSocketBoundary((socket, url) => {
+            if (url !== studioUrl) return;
+            studioSocket();
+            configureConnectedServerSocketBoundary(socket);
+        });
+        let studioOnline = false;
+        const studioPing = vi.fn();
+        const { screen } = await renderSection(HubAttentionSection, {
+            secondaryHome: { url: studioUrl, request: async path => {
+                if (path === '/v1/auth/ping') {
+                    studioPing();
+                    if (!studioOnline) throw new TypeError('Studio is offline');
+                    return Response.json({});
+                }
+                if (path === '/v1/machines') return Response.json([]);
+                if (path === '/v2/sessions') return Response.json({ sessions: [], nextCursor: null, hasNext: false });
+                return null;
+            } },
+        });
+        try {
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+            startConcurrentSessionCacheSync();
+            const row = `settings-overview-attention.home:${studio.id}.action`;
+            await vi.waitFor(() => {
+                expect(storage.getState().concurrentSessionListCacheByServerId?.[studio.id]?.listObservation?.phase)
+                    .toBe('offline');
+                expect(screen.findByTestId(row)).not.toBeNull();
+            });
+            expect(screen.getTextContent()).toContain('Studio');
+            expect(studioSocket).toHaveBeenCalledTimes(0);
+            const pingsBeforeRetry = studioPing.mock.calls.length;
+            expect(pingsBeforeRetry).toBeGreaterThan(0);
+            studioOnline = true;
+            await act(async () => {
+                screen.pressByTestId(row);
+                await vi.advanceTimersByTimeAsync(0);
+            });
+            expect(studioPing.mock.calls.length - pingsBeforeRetry).toBe(1);
+            await vi.waitFor(() => expect(studioSocket).toHaveBeenCalledTimes(1));
+            await vi.waitFor(() => expect(screen.findByTestId(row)).toBeNull());
+        } finally {
+            stopConcurrentSessionCacheSync();
+            vi.useRealTimers();
+            socketBoundary.dispose();
+            await screen.unmount();
+        }
     });
 
     it('says the Home in use is not answering only when it does not, not when its list of computers failed', async () => {
@@ -482,6 +529,21 @@ describe('HubAttentionSection', () => {
 });
 
 // The drawn list alone: no Home, Account or Machine fixture.
+it('puts a computer and sign-in ahead of the question and counts the other items separately', async () => {
+    const { HubHomeAttentionView } = await import('./HubAttentionSection');
+    const { createHomeAttentionFixture } = await import('@/components/dev/home/homeAttentionFixtures');
+    const { machine, attention } = createHomeAttentionFixture('computerAndQuestion', Date.now());
+    const { attention: withOthers } = createHomeAttentionFixture('question', Date.now());
+    const screen = await renderScreen(<HubHomeAttentionView
+        attention={{ ...attention, otherCount: withOthers.otherCount }} machine={machine}
+        setup={{ blocking: [{ key: 'sign-in', title: 'Sign in', mark: null, actionLabel: 'Sign in', onAction: vi.fn() }], waiting: [] }}
+        review={vi.fn()} openMachine={vi.fn()} />);
+    const ids = ['settings-overview-attention.machines', 'settings-overview-attention.sign-in', 'hub.question', 'settings-overview-attention.inbox'];
+    const rows = screen.tree.root.findAll(node => ids.includes(node.props.testID));
+    expect([...new Set(rows.map(node => node.props.testID))]).toEqual(ids);
+    expect(screen.findByProps({ testID: 'settings-overview-attention.inbox' }).props.title).toBe('inbox.work.question.more(count=3)');
+});
+
 describe('HubAttentionList folded', () => {
     it('folded, keeps one need as its own row and folds several into one counted row that opens them', async () => {
         const item = (key: string, title: string) => ({ key, mark: null, title, actionLabel: 'Fix', onAction: vi.fn() });

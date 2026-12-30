@@ -1,3 +1,4 @@
+import { resolveRequestedSessionDirectory } from '@/agent/runtime/resolveRequestedSessionDirectory';
 import { join } from 'node:path';
 import { onTestFinished, vi } from 'vitest';
 import { AGENT_RUNTIME_DAEMON_SERVICES_PATH, AgentRuntimeDaemonServiceRequestV1Schema, type AgentRuntimeDaemonServiceRequestV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
@@ -90,6 +91,7 @@ export async function runInstalledFirstConversationRuntime(input: Readonly<{
     happyHomeDir: h.f.directory, startedBy: 'daemon', existingSessionId: h.sessionId,
     backendTarget: { kind: 'agent', identity: { pluginId: 'acme.project-launch', localId: 'agent' } } });
   if (!isHostSessionRuntimePlan(plan)) throw new Error('Native engine did not produce the canonical parent runtime plan');
+  const workingDirectory = resolveRequestedSessionDirectory({ requestedDirectory: plan.opts.directory });
   const answered = createDeferred<void>();
   const completed = createDeferred<void>();
   const failed = createDeferred<void>();
@@ -99,10 +101,11 @@ export async function runInstalledFirstConversationRuntime(input: Readonly<{
   const transcriptSequences = new Map<string, number>();
   const session = input.protectedSession?.client ?? createMutableApiSessionClientFixture({ sessionId: h.sessionId,
     serverBinding: { serverId: h.f.bootstrap.attribution.serverId, serverUrl: 'https://session-home.test' },
-    metadata: createTestMetadata({ path: h.cwd, machineId: 'machine', permissionMode: 'default',
+    metadata: createTestMetadata({ path: workingDirectory, machineId: 'machine', permissionMode: 'default',
       mcpSelectionV1: { v: 1, managedServersEnabled: true, forceIncludeServerIds: [], forceExcludeServerIds: [] } }),
     overrides: {
       getServerIdentityId: () => home,
+      getStoredContentEncryptionContext: () => ({ mode: 'plain', ctx: null }),
       getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
         features: { sessions: { enabled: true, autonomousExchange: { enabled: true } } },
       }) }),

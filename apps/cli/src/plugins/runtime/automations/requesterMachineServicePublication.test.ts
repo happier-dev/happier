@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import fastify from 'fastify';
 import { definePlugin, type PluginServices } from '@happier-dev/plugin-sdk';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, type AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { decodeExternalActionResolvedTargetV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import {
     decodeExternalActionHttpBodyV1,
@@ -22,9 +22,17 @@ import { projectDeploymentNativeAdmissionV1 } from '@happier-dev/protocol/deploy
 import { AutomationEventActionHttpPathsV1, AutomationEventActionHttpRequestSchemasV1,
     AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1, AutomationEventStoredDefinitionsReadResultV1Schema,
     AutomationEventAdmitDefinitionSelectorV1Schema, AutomationEventAdmitInputV1Schema, AutomationEventSourcesListInputV1Schema,
+    projectAutomationAccountCurrentnessWitnessV1,
 } from '@happier-dev/protocol/automations/automationEventV1';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
-import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol';
+import {
+    admitAccountWritePolicy, computeAccountEncryptionMigrateKeyFingerprintV1, sealAutomationTriggerDefinitionStoredEnvelopeV1,
+    type AutomationEventAdmitHttpRequestV1,
+} from '@happier-dev/protocol';
+import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { wrapApiTokenEncryptionAccessV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
 import { machineOutcomeEvents, machineOutcomeEventActions,
     projectMachineServiceObservation, projectNativeEventObservationAdmissionInput } from '@happier-dev/plugins-machine-services/native-events';
 import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
@@ -41,7 +49,7 @@ import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/v
 import { readRequesterAccountActionContext, type RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { runDeploymentBackupV1 } from '@happier-dev/deployments';
 import nacl from 'tweetnacl';
 import { updateSettings, encodeRequesterCredentials } from '@/persistence';
@@ -195,9 +203,15 @@ async function subscribeToRetainedRunnerCheckoutRemoval(broker: StablePluginEven
 it.each([
     'backup', 'backup Action-index refusal', 'backup receiver', 'backup receiver agent', 'backup receiver mcp retained',
     'Project setup', 'Project removal', 'Project removal through action.invoke',
-    'Account plugin observation', 'API token plugin observation',
+    'Account plugin observation', 'API token plugin observation (plain)', 'API token plugin observation (encrypted)',
+    'API token plugin observation (limited)',
 ] as const)('publishes %s through the installed inactive writer for the admitted requester', async kind => {
-    const tokenObservation = kind === 'API token plugin observation';
+    const encryptedObservation = kind === 'API token plugin observation (encrypted)';
+    const limitedObservation = kind === 'API token plugin observation (limited)';
+    const tokenObservation = kind === 'API token plugin observation (plain)' || encryptedObservation || limitedObservation;
+    const tokenGrant = limitedObservation
+        ? { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [], machines: ['machine'] } }
+        : API_TOKEN_FULL_GRANT_V1;
     const pluginObservation = kind === 'Account plugin observation' || tokenObservation;
     const receiver = kind === 'backup receiver' || kind === 'backup receiver agent' || kind === 'backup receiver mcp retained';
     const backup = kind === 'backup' || kind === 'backup Action-index refusal' || receiver;
@@ -221,15 +235,37 @@ it.each([
     // The refusal admits another requester; a healthy Account/Home index
     // remains ready across reconnect and must not be invalidated by this fixture.
     const requesterAccountId = kind === 'backup Action-index refusal' ? 'requester-refusal' : 'requester';
+    const publisherAccountId = encryptedObservation ? requesterAccountId : 'custodian';
+    const serverIdentityId = encryptedObservation ? 'srv_publication-home' : 'home';
+    const tokenId = '33333333-3333-4333-8333-333333333333';
     const requesterCredentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: requesterAccountId })).toString('base64url')}.fixture`,
         encryption: null };
     app.post(bindExternalActionExecutionAuthorizationVerifyHttpPathV1(authorizationActionId), async () =>
         ExternalActionExecutionAuthorizationVerifyResponseV1Schema.parse({ ok: true }));
     app.get('/v1/account/profile', async request => ({ id:
-        request.headers.authorization === `Bearer ${requesterCredentials.token}` ? requesterAccountId : 'custodian' }));
-    const currentness = { mode: 'plain', version: 1,
-        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 };
-    app.get(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, async () => currentness);
+        request.headers.authorization === `Bearer ${requesterCredentials.token}` ? requesterAccountId : publisherAccountId }));
+    const plainCurrentness = { mode: 'plain', version: 1,
+        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } satisfies AccountEncryptionCurrentnessResponse;
+    const machineKey = new Uint8Array(32).fill(31);
+    const contentPublicKey = nacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+    const wrappingSecret = new Uint8Array(32).fill(9);
+    const encryptedCurrentness = {
+        mode: 'e2ee', version: 1, signingKeyFingerprint: 'fixture-signing-fingerprint',
+        contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(contentPublicKey), updatedAt: 1,
+    } satisfies AccountEncryptionCurrentnessResponse;
+    let currentness: AccountEncryptionCurrentnessResponse = encryptedObservation ? encryptedCurrentness : plainCurrentness;
+    let changeIdentityAfterNextRead = false;
+    let signedCurrentnessReads = 0;
+    app.get(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, async () => plainCurrentness);
+    if (encryptedObservation) {
+        const encryptionAccess = wrapApiTokenEncryptionAccessV1({
+            context: { accountId: requesterAccountId, serverIdentityId, tokenId,
+                contentPublicKey: encodeBase64(contentPublicKey) },
+            wrappingSecret, contentPrivateKey: machineKey, randomBytes: nacl.randomBytes,
+        });
+        app.post(ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, async () =>
+            ({ v: 1, accountId: requesterAccountId, tokenId, encryptionAccess }));
+    }
     app.post(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, async (request, reply) => {
         // The Home accepts signed logical GETs as framed POST requests.
         const decoded = decodeExternalActionHttpBodyV1(request.body);
@@ -250,7 +286,14 @@ it.each([
             authorizationToken, effectActionId, target, requestId: 'original-request', installationId, publicKey,
             signature, method: 'GET', path: ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1,
         })) return reply.code(403).send({ error: 'action_forbidden' });
-        return currentness;
+        signedCurrentnessReads += 1;
+        const response = currentness;
+        if (changeIdentityAfterNextRead) {
+            changeIdentityAfterNextRead = false;
+            const changed = encryptedObservation ? plainCurrentness : encryptedCurrentness;
+            currentness = { ...changed, version: 2, updatedAt: 2 };
+        }
+        return response;
     });
     app.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 1 }));
     app.get('/v2/account/settings', async () => ({ content: { t: 'plain', v: {} }, version: 1 }));
@@ -263,13 +306,13 @@ it.each([
         if (kind === 'backup Action-index refusal') return reply.code(403).send({ error: 'forbidden' });
         return { v: 1, rows: [] };
     });
-    const published: unknown[] = [];
+    const published: AutomationEventAdmitHttpRequestV1[] = [];
     app.post(AutomationEventActionHttpPathsV1['automation.event.admit'], async request => {
         expect(request.headers.authorization).toBe('Bearer custodian');
         const body = AutomationEventActionHttpRequestSchemasV1['automation.event.admit'].parse(request.body);
         published.push(body);
         return pluginObservation ? { results: [{ kind: 'rejoined', runId: 'requester-run', checkpointSafe: true }],
-            continuation: { kind: 'ready', accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } } }
+            continuation: { kind: 'ready', accountCurrentness: projectAutomationAccountCurrentnessWitnessV1(currentness) } }
             : { results: [] };
     });
     const selector = AutomationEventAdmitDefinitionSelectorV1Schema.parse({
@@ -288,7 +331,12 @@ it.each([
             sourceContractVersion: 1, observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef:
                 fixture?.registry.resolveCurrentPluginMaterializationRef?.(setup.pluginId) },
             payloadSchema: event.declaration.payloadSchema,
-            storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
+            storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                ...(encryptedObservation ? {
+                    mode: 'e2ee' as const, material: { type: 'dataKey' as const, machineKey },
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                    randomBytes: nacl.randomBytes,
+                } : { mode: 'plain' as const }),
                 binding: { v: 1, ...selector, triggerKind: 'pluginEvent', eventRef }, definition: {
                     v: 1, sourceInstanceId: 'requester-backup-source', sourceConfig: { v: 1, serverId: 'home',
                         machineId: 'machine', environmentId: 'environment' }, displayLabel: 'Requester backup',
@@ -332,10 +380,10 @@ it.each([
         const input = { serverId: 'home', environmentId: 'environment', machineId: 'machine', installationId,
             targetLinkId: 'target', deploymentId: 'deployment', expectedRevision: 1, configRevision: 1 };
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'original-root', binding: {
-            accountId: requesterAccountId, custodianAccountId: 'custodian', accountEncryptionMode: 'plain',
-            ...(tokenObservation ? { principalId: 'requester', credentialId: 'token',
-                grant: API_TOKEN_FULL_GRANT_V1 } : { authentication: { kind: 'account', tokenEpoch: 0 } }),
-            serverIdentityId: 'home', machineId: 'machine', installationId,
+            accountId: requesterAccountId, custodianAccountId: publisherAccountId, accountEncryptionMode: currentness.mode,
+            ...(tokenObservation ? { principalId: 'requester', credentialId: tokenId,
+                grant: tokenGrant } : { authentication: { kind: 'account', tokenEpoch: 0 } }),
+            serverIdentityId, machineId: 'machine', installationId,
             actionId: authorizationActionId, ...(pluginObservation ? { contributedActionId: formatQualifiedPluginActionId({
                 pluginId: setup.pluginId, localId: contributionLocalId,
             }) } : {}), requestId: 'original-request', ...(backup ? { environmentId: input.environmentId,
@@ -360,13 +408,24 @@ it.each([
             let admittedAuthorization = requester?.authorization;
             if (tokenObservation) {
                 const projected = await projectExternalActionRequesterHttpAuthorization({
-                    authorization, serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: origin,
+                    authorization, serverId: 'home', serverIdentityId, serverHttpBaseUrl: origin,
                     target: authorization.binding.target, installationId,
                     privateKey: decodeBase64(installation.privateKey, 'base64url'), isCurrent: async () => true,
                 });
                 if (!projected?.requesterHttpProjection) throw new Error('Token requester HTTP admission failed');
                 const carrier = Object.defineProperties({ ...projected }, Object.getOwnPropertyDescriptors(projected));
-                tokenCustody = await prepareApiTokenDeploymentAccountProjection(carrier, undefined, { metadataOnly: true });
+                if (encryptedObservation) {
+                    const retireContentAccess = retainApiTokenDeploymentContentAccess(carrier, {
+                        contentPublicKey: encodeBase64(contentPublicKey), wrappingSecret: encodeBase64(wrappingSecret, 'base64url'),
+                    });
+                    try {
+                        tokenCustody = await prepareApiTokenDeploymentAccountProjection(carrier);
+                    } finally {
+                        retireContentAccess();
+                    }
+                } else {
+                    tokenCustody = await prepareApiTokenDeploymentAccountProjection(carrier, undefined, { metadataOnly: true });
+                }
                 if (!tokenCustody) throw new Error('Token Account content unavailable');
                 admittedAuthorization = retainVerifiedExternalActionRequester({ authorization: carrier, isCurrent: async () => true });
             }
@@ -379,7 +438,7 @@ it.each([
             if (!materialization || !occurrenceId || !sourceCustody) throw new Error('Requester Event caller is unavailable');
             const execute = createCliActionDeps({ credentials: { token: 'custodian', encryption: null }, token: 'custodian',
                 mode: 'plain', ctx: null, sessionId: '', serverId: 'home', serverHttpBaseUrl: origin,
-                resolveAuthenticatedAccountId: async () => 'custodian',
+                resolveAuthenticatedAccountId: async () => publisherAccountId,
                 revalidatePluginActionCallerMaterialization: async candidate => {
                     const current = registry.resolveCurrentPluginMaterializationRef?.(candidate.pluginId);
                     return current != null && arePluginMachineMaterializationRefsEqual(candidate, current);
@@ -404,8 +463,47 @@ it.each([
             const admissionInput = AutomationEventAdmitInputV1Schema.parse({
                 ...projectNativeEventObservationAdmissionInput(fact), sourceInstanceId: 'requester-backup-source', definitions: [selector],
             });
-            await expect(execute({ actionId: 'automation.event.admit', caller, context, input: admissionInput }))
+            const readsAfterAdoption = signedCurrentnessReads;
+            const executor = createActionExecutor({
+                ...createUnavailableActionTransportDeps(),
+                actionAutomations: createEmptyActionAutomationPort(requesterAccountId),
+                automationEventAction: execute,
+            });
+            const admit = async (input: typeof admissionInput) => {
+                if (!tokenObservation) return execute({ actionId: 'automation.event.admit', caller, context, input });
+                // Exercise the same native child admission used by an SDK Action reporting its read.
+                const result = await executor.execute('automation.event.admit', input, {
+                    ...context, surface: 'plugin', actionCaller: caller,
+                    admittedReadOnlyContributedAction: true, externalActionTarget: authorization.binding.target,
+                    externalActionCredential: {
+                        accountId: requesterAccountId, principalId: 'requester', credentialId: tokenId,
+                        grant: tokenGrant,
+                    },
+                });
+                return result.ok ? result.result : result;
+            };
+            if (limitedObservation) {
+                await expect(admit(admissionInput)).resolves.toMatchObject({
+                    ok: false, errorCode: 'credential_scope_denied', details: { reason: 'action_not_granted' },
+                });
+                expect(published).toHaveLength(0);
+                return;
+            }
+            await expect(admit(admissionInput))
                 .resolves.toEqual({ results: [{ kind: 'rejoined', runId: 'requester-run', checkpointSafe: true }] });
+            expect(published).toHaveLength(1);
+            if (tokenObservation) {
+                expect.soft(signedCurrentnessReads - readsAfterAdoption, 'signed reads for one admitted batch').toBe(2);
+
+                // Home commits a different content identity after answering the preparation read.
+                const readsBeforeChange = signedCurrentnessReads;
+                changeIdentityAfterNextRead = true;
+                await expect(admit({ ...admissionInput, occurrenceId: 'identity-changed' })).resolves.toEqual({
+                    results: [{ kind: 'blocked', reason: 'temporarilyUnavailable', checkpointSafe: false }],
+                });
+                expect(published).toHaveLength(1);
+                expect.soft(signedCurrentnessReads - readsBeforeChange, 'signed reads for a blocked batch').toBe(2);
+            }
         } else if (!requester) {
             throw new Error('Requester admission failed');
         } else if (receiver) {
@@ -583,7 +681,9 @@ it.each([
         }
         expect(published).toMatchObject([{ caller: { materialization: { pluginId: setup.pluginId, machineId: 'machine' },
             requesterOperation: { authorizationToken: 'original-root', requestId: 'original-request' } },
-            input: { eventRef, sourceInstanceId: 'requester-backup-source', definitions: [selector] } }]);
+            ...(encryptedObservation
+                ? { hostEvidence: { t: 'encrypted', eventRef, definitions: [selector] } }
+                : { input: { eventRef, sourceInstanceId: 'requester-backup-source', definitions: [selector] } }) }]);
     } finally {
         tokenCustody?.dispose();
         await requester?.dispose();

@@ -11,6 +11,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 
 import type { PluginJsonSchemaV2 } from '../contributions/jsonSchema.js';
+import { readLocalJsonPointerSegments } from './inputSchemaTraversal.js';
 
 const OBJECT_MAP_KEYWORDS = ['properties', 'patternProperties', 'dependentSchemas', '$defs', 'definitions'] as const;
 const ARRAY_KEYWORDS = ['anyOf', 'oneOf', 'allOf', 'prefixItems'] as const;
@@ -85,11 +86,9 @@ export function compactPluginJsonSchemaV2(schema: PluginJsonSchemaV2): PluginJso
   // hoisting never invalidates a caller-authored JSON Pointer.
   const protectedPointers = new Set<string>();
   const collectExistingRefs = (node: Record<string, unknown>): void => {
-    if (typeof node.$ref === 'string' && node.$ref.startsWith('#/')) {
-      const parts = node.$ref.slice(2).split('/');
-      for (let length = 1; length <= parts.length; length += 1) {
-        protectedPointers.add(`#/${parts.slice(0, length).join('/')}`);
-      }
+    const parts = typeof node.$ref === 'string' ? readLocalJsonPointerSegments(node.$ref) : null;
+    for (let length = 1; parts && length <= parts.length; length += 1) {
+      protectedPointers.add(toJsonPointer(parts.slice(0, length)));
     }
     visitSchemaChildren(node, [], (child) => collectExistingRefs(child));
   };

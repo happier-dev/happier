@@ -56,12 +56,19 @@ export async function spawnBackgroundServiceProcessChannel(input: Readonly<{
     ...(input.pluginId ? { pluginId: input.pluginId } : {}),
   });
   const launchOwnerTag = environment[PROCESS_OWNER_ENV_KEY];
-  const child = spawnHappyCLI(['daemon', 'background-service-worker'], {
-    stdio: ['pipe', 'pipe', 'inherit'],
-    detached: process.platform !== 'win32',
-    windowsHide: true,
-    env: environment,
-  }, { processCustody: custody });
+  let child: ReturnType<typeof spawnHappyCLI>;
+  try {
+    child = spawnHappyCLI(['daemon', 'background-service-worker'], {
+      stdio: ['pipe', 'pipe', 'inherit'],
+      detached: process.platform !== 'win32',
+      windowsHide: true,
+      env: environment,
+    }, { processCustody: custody });
+  } catch (error) {
+    // Spawning reports a started child's failures through its events; a throw means there is none.
+    throw new BackgroundServiceProcessLaunchRefusal({ code: 'background_service_process_launch_failed',
+      message: error instanceof Error ? error.message : String(error) }, { cause: error });
+  }
   const managed = createManagedChildProcess(child);
   let physicallyEnded = false;
   void managed.waitForTermination().then(() => { physicallyEnded = true; });

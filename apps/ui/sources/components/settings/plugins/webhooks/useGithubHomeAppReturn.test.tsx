@@ -6,6 +6,8 @@ import { standardCleanup } from '@/dev/testkit';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { readHomeChannelAppReturn, recordHomeChannelAppReturn } from '@/components/plugins/homeChannelApps/homeChannelAppReturn';
 
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+
 import { useGithubHomeAppReturn } from './useGithubHomeAppReturn';
 
 const { pluginId } = GITHUB_APP_WEBHOOK_CONTRIBUTION_V1;
@@ -34,6 +36,20 @@ describe('coming back from GitHub with this Home’s app approved', () => {
             webhookContribution: GITHUB_APP_WEBHOOK_CONTRIBUTION_V1, targetMaterialization: TARGET, sourceInstanceId: 'github:installation:123',
             setup: { kind: 'githubSharedInstallationV1', installationId: '123', installationAuthorizationRef: 'approved-once' },
         }));
+        expect(readHomeChannelAppReturn()).toBeNull();
+    });
+
+    it('leaves the approval to the Account that asked for it', async () => {
+        const asked = { serverId: 'home-a', accountId: 'account-a' };
+        const returned = { pluginId, requestedBy: asked, error: 'github_administrator_mismatch' };
+        recordHomeChannelAppReturn(returned);
+        const executeAction = vi.fn(async () => null);
+        const hook = await renderHook((scope: ServerAccountScope) => useGithubHomeAppReturn(executeAction, true, scope),
+            { initialProps: { ...asked, accountId: 'account-b' } });
+        expect(hook.getCurrent()).toBeNull();
+        expect(readHomeChannelAppReturn()).toEqual(returned);
+        await hook.rerender(asked);
+        await vi.waitFor(() => expect(hook.getCurrent()).toEqual({ kind: 'failed', code: 'github_administrator_mismatch' }));
         expect(readHomeChannelAppReturn()).toBeNull();
     });
 

@@ -7,7 +7,7 @@ import { deriveReviewCommentStructuralMutationV1, ReviewCommentCommitMutationReq
   type ReviewCommentPreparedRecordV1 } from '@happier-dev/protocol/reviews/comments/mutation';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 
-import { changeTextTestInstance, standardCleanup } from '@/dev/testkit';
+import { changeTextTestInstance, createDeferred, standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -31,13 +31,21 @@ const finding = { id: 'f1', title: 'Owner check is inverted', summary: 'Stranger
 const runRef = { runId, callId: 'call', backendId: 'claude', retentionPolicy: 'resumable' as const };
 
 /** A finished Review its Workflow started from a pull request: its reviewer ran on a computer, in no Session. */
-async function openBackgroundReview(name: string, input: Readonly<{ access?: 'owner' | 'view'; unavailable?: boolean; reviewerSessionId?: string }> = {}, answering = { ended: false }) {
+async function openBackgroundReview(name: string, input: Readonly<{
+  access?: 'owner' | 'view'; detached?: boolean; reviewerSessionId?: string;
+  readError?: () => 'target_unavailable' | undefined;
+  previousQuestion?: string; beforeSavingQuestion?: Promise<void>;
+}> = {}, answering = { ended: false }) {
   const reviewId = `ask-${name}`;
   const root = buildReviewCommentFixture({ id: `${name}-root`, threadId: `${name}-root`, accountId: 'alice', reviewId, runId, findingId: finding.id,
     finding, findingIdentity: 'a'.repeat(64), roundOrdinal: 1, author: { kind: 'workflow', runId: 'workflow-run' },
     appearances: [{ roundOrdinal: 1, reviewerId: 'first', machineId: 'm1',
       ...(input.reviewerSessionId ? { runId: 'workflow-run', sessionId: input.reviewerSessionId } : { runId }) }] });
   const stored = [storePlainReviewCommentFixture(root)];
+  if (input.previousQuestion) stored.push(storePlainReviewCommentFixture(buildReviewCommentFixture({
+    id: 'previous-question', parentCommentId: root.id, threadId: root.threadId, accountId: 'alice',
+    reviewId, body: input.previousQuestion, createdAt: 8, author: { kind: 'user', userId: 'alice' },
+  })));
   let prepared: ReviewCommentPreparedRecordV1[] = [];
   const serverUrl = `https://${reviewId}.test`;
   // A background reviewer is asked through the Home's own authorization for this Account and computer.
@@ -50,7 +58,8 @@ async function openBackgroundReview(name: string, input: Readonly<{ access?: 'ow
     rpc: request => {
       if (request.method === RPC_METHODS.CAPABILITIES_DESCRIBE) return EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE;
       if (request.method.endsWith(SESSION_RPC_METHODS.EXECUTION_RUN_GET)) {
-        if (input.unavailable) return { ok: false, errorCode: 'execution_run_target_unavailable', error: 'Disconnected' };
+        const errorCode = input.readError?.();
+        if (errorCode) return { ok: false, errorCode, error: errorCode };
         // An older computer answers in the Run and saves nothing with the finding.
         if ((request.payload as { runId?: string }).runId === 'answering-run') return { run: ExecutionRunPublicStateSchema.parse({ ...runRef,
           runId: 'answering-run', sidechainId: 'side', intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'default',
@@ -68,6 +77,7 @@ async function openBackgroundReview(name: string, input: Readonly<{ access?: 'ow
       if (path.startsWith('/v1/actions/execution.run.action')) return await home.handle(new URL(String(url)), init) ?? null;
       if (path === '/v1/reviews/comments') return Response.json({ items: stored, cursor: null });
       if (path.endsWith('/mutations/prepare')) {
+        await input.beforeSavingQuestion;
         const request = ReviewCommentPrepareMutationRequestV1Schema.parse(JSON.parse(String(init?.body)));
         prepared = deriveReviewCommentStructuralMutationV1({ mutation: request.mutation, accountId: 'alice', actor: { kind: 'user', userId: 'alice' },
           current: [stored[0]!.structural], runtime: { now: () => 10, createId: kind => `${name}-${kind}` } }).records
@@ -88,7 +98,8 @@ async function openBackgroundReview(name: string, input: Readonly<{ access?: 'ow
   const artifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Pull request', isDecrypted: true,
     header: { kind: 'review.v1', v: 1, reviewId, title: 'Pull request' },
     body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: ['first'],
-      reviewerDisplayNames: { first: 'Claude Opus' }, runs: [{ kind: 'workflow', runId: 'workflow-run' }],
+      reviewerDisplayNames: { first: 'Claude Opus' },
+      runs: input.detached ? [{ kind: 'execution', machineId: 'm1', runId }] : [{ kind: 'workflow', runId: 'workflow-run' }],
       reviewerQuestionSummaries: [{ reviewerId: 'first', runRef, questions: [], assumptions: [] }] }] }),
     ownerAccountId: 'alice', access: input.access ?? 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1,
     seq: 1, createdAt: 1, updatedAt: 1 } satisfies DecryptedArtifact;
@@ -101,7 +112,9 @@ async function openBackgroundReview(name: string, input: Readonly<{ access?: 'ow
 }
 
 it('asks a finished background reviewer about a finding and keeps the question and its answer', async () => {
-  const review = await openBackgroundReview('background');
+  const save = createDeferred<void>();
+  const olderQuestion = 'Did you check the Linux path?';
+  const review = await openBackgroundReview('background', { previousQuestion: olderQuestion, beforeSavingQuestion: save.promise });
   const screen = await review.open();
   const question = 'Which line proves it?';
   try {
@@ -115,11 +128,17 @@ it('asks a finished background reviewer about a finding and keeps the question a
     const send = composer.findAll(node => node.props.testID === 'new-session-composer-send' && typeof node.props.onPress === 'function')[0]!;
     await act(async () => { await send.props.onPress(); });
     await vi.waitFor(() => expect(review.asked).toEqual([{ machineId: 'm1', payload: expect.objectContaining({ runId, actionId: 'review.follow_up',
-        input: { findingIds: ['f1'], messageMarkdown: question } }) }]));
+        input: expect.objectContaining({ findingIds: ['f1'], messageMarkdown: question }) }) }]));
+    await vi.waitFor(() => {
+      expect(screen.getTextContent()).toContain(t('runPage.review.waitingForAnswer', { reviewer: 'Claude Opus' }));
+      expect(screen.getTextContent()).toContain(olderQuestion);
+      expect(screen.getTextContent()).toContain(question);
+    });
+    await act(async () => { save.resolve(); });
     // The saved question replaces its echo; the page keeps waiting for the reviewer.
     const { readReviewRunComments, recordReviewCommentWrites } = await import('@/sync/domains/reviews/comments/reviewRunComments');
     const scope = { serverId: fixture!.scope.serverId, accountId: 'alice' };
-    await vi.waitFor(() => expect(readReviewRunComments({ scope, reviewId: review.root.reviewId! }).comments).toHaveLength(2));
+    await vi.waitFor(() => expect(readReviewRunComments({ scope, reviewId: review.root.reviewId! }).comments).toHaveLength(3));
     await vi.waitFor(() => {
       expect(screen.getTextContent().split(question)).toHaveLength(2);
       expect(screen.getTextContent()).toContain(t('runPage.review.waitingForAnswer', { reviewer: 'Claude Opus' }));
@@ -133,7 +152,10 @@ it('asks a finished background reviewer about a finding and keeps the question a
       expect(page.indexOf('Line 3 proves it.')).toBeGreaterThan(page.indexOf(question));
       expect(page.slice(page.indexOf(question), page.indexOf('Line 3 proves it.'))).toContain('Claude Opus');
     });
-  } finally { await screen.unmount(); }
+  } finally {
+    await act(async () => { save.resolve(); });
+    await screen.unmount();
+  }
 });
 
 it('stops waiting when the answering Run ended and nothing was saved, and leads to that Run', async () => {
@@ -164,8 +186,12 @@ it('stops waiting when the answering Run ended and nothing was saved, and leads 
   } finally { await screen.unmount(); }
 });
 
-it('says why a finding\'s reviewer can\'t be asked, and reads no reviewer before a finding is opened', async () => {
-  const review = await openBackgroundReview('unreachable', { unavailable: true });
+it('retries a saved finding’s reviewer after the computer becomes reachable', async () => {
+  let reachable = false;
+  const review = await openBackgroundReview('unreachable', {
+    detached: true,
+    readError: () => reachable ? undefined : 'target_unavailable',
+  });
   const list = await review.open(false);
   try {
     await vi.waitFor(() => expect(list.getTextContent()).toContain(finding.title));
@@ -174,8 +200,15 @@ it('says why a finding\'s reviewer can\'t be asked, and reads no reviewer before
   const opened = await review.open();
   try {
     await vi.waitFor(() => expect(opened.findByTestId(`review-finding-ask-unavailable:${review.root.id}`)).not.toBeNull());
-    expect(opened.getTextContent()).toContain(t('runPage.review.followUpUnavailable.resumeUnavailable'));
+    const retry = opened.findByTestId(`review-finding-ask-unavailable:${review.root.id}-action`);
+    expect(retry).not.toBeNull();
+    expect(opened.getTextContent()).toContain(t('session.reviewFindings.questionsMachineUnavailable'));
+    expect(opened.getTextContent()).not.toContain(t('runPage.review.followUpUnavailable.resumeUnavailable'));
     expect(opened.findByTestId(`review-finding-ask-field:${review.root.id}`)).toBeNull();
+    reachable = true;
+    await act(async () => { retry!.props.onPress(); });
+    await vi.waitFor(() => expect(opened.findByTestId(`review-finding-ask-field:${review.root.id}`)).not.toBeNull());
+    expect(opened.findByTestId(`review-finding-ask-unavailable:${review.root.id}`)).toBeNull();
   } finally { await opened.unmount(); }
 });
 

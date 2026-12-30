@@ -202,7 +202,7 @@ function ColdTaskDetail() {
             task={{
               lead: null,
               controls: null,
-              edit: { open: () => undefined, disabled: false },
+              edit: { open: () => undefined, disabled: false, label: 'Edit' },
               form: null,
               relations: {
                 blockedBy: { title: 'Blocked by', summary: 'None yet', list },

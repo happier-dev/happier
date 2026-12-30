@@ -47,7 +47,7 @@ import type { IconName } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Typography } from '@/constants/Typography';
 import { Text } from '@/components/ui/text/Text';
-import { acquireHomeAuthenticationTransport } from '@/auth/enrollment/homeEnrollmentTransport';
+import { withHomeAuthenticationTransport } from '@/auth/flows/withHomeAuthenticationTransport';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import {
     rememberNativeEmailVerificationContinuation,
@@ -285,19 +285,12 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
 
     /** Holds the way to the Home, and its certificate when it needs one, for exactly one submission. */
     const withHomeTransport = React.useCallback(async <T,>(use: (target: EmailPasswordLoginTarget) => Promise<T>): Promise<T> => {
-        const acquired = await acquireHomeAuthenticationTransport({
-            serverIdentityId: props.target.serverIdentityId,
-            canonicalServerUrl: props.target.canonicalServerUrl,
-            savedAddress: props.target.endpointUrl,
-            certificateScope: props.credentialTarget === 'account_directory' ? 'accountService' : 'home',
-            ...(props.signal ? { signal: props.signal } : {}),
-        }, props.target);
-        try {
-            const { runtimeOrigin, homeCarrier, certificateEndpoint } = acquired.transport;
-            return await use({ ...props.target, runtimeOrigin: runtimeOrigin ?? undefined, homeCarrier, certificateEndpoint });
-        } finally {
-            await acquired.close();
-        }
+        return withHomeAuthenticationTransport(
+            props.target,
+            ({ runtimeOrigin, homeCarrier, certificateEndpoint }) => use({ ...props.target, runtimeOrigin, homeCarrier, certificateEndpoint }),
+            props.signal,
+            props.credentialTarget === 'account_directory' ? 'accountService' : 'home',
+        );
     }, [props.credentialTarget, props.signal, props.target]);
 
     const createPublicRequest = React.useCallback((target: EmailPasswordLoginTarget) => createServerFetchAtEndpoint({
@@ -317,6 +310,7 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
             target,
             email: validated.email,
             password: validated.password,
+            ...(props.credentialTarget ? { credentialTarget: props.credentialTarget } : {}),
             ...(props.signal ? { signal: props.signal } : {}),
             isCurrent,
         }));
@@ -347,13 +341,10 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
             }));
             if (!isCurrent()) return;
             setResent(view.kind === 'verification_sent');
-            // Self-service creation proves the same mailbox as an invitation does, so the
-            // verified address is retained either way; only the invitation bearer is optional.
             rememberNativeEmailVerificationContinuation({
                 homeServerIdentityId: props.target.serverIdentityId,
                 normalizedEmail: validated.normalizedEmail,
                 ...(signInEntry ? { returnTo: signInEntry.returnTo } : {}),
-                ...(transferableInvitation ? { admission: transferableInvitation } : {}),
             });
             setView({ kind: 'verification_sent', email: validated.email });
             return;
@@ -412,11 +403,14 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
             focusProblem(validated.problem);
             return;
         }
-        await withHomeTransport((target) => requestNativePasswordReset(createPublicRequest(target), validated.email));
+        await withHomeTransport((target) => requestNativePasswordReset(
+            createPublicRequest(target), validated.email,
+            props.credentialTarget === 'account_directory' ? 'account_service' : undefined,
+        ));
         if (!isCurrent()) return;
         setResent(view.kind === 'reset_requested');
         setView({ kind: 'reset_requested', email: validated.email });
-    }), [captureCurrentTarget, createPublicRequest, draft, focusProblem, run, view.kind, withHomeTransport]);
+    }), [captureCurrentTarget, createPublicRequest, draft, focusProblem, props.credentialTarget, run, view.kind, withHomeTransport]);
 
     const emailErrorId = 'email-password-email-error';
     const emailInvalid = problem?.field === 'email' && problemMessage !== null;

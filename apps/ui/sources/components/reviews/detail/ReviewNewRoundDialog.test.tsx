@@ -1,10 +1,20 @@
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
+import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
+import { act } from 'react';
+import { ActionInputFields } from '@/components/sessions/actions/ActionInputFields';
+import { reviewRosterOf } from '../reviewRoundReviewers';
+import { buildReviewStepsWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
+import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
+import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
+import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import type { CustomModalChromeConfig } from '@/modal/types';
 import { projectReviewNewRoundStart, ReviewNewRoundDialog } from './ReviewNewRoundDialog';
-import { describeKnownWorkflowRunFailure } from '@/components/workflows/presentation/workflowProblemPresentation';
-import { priceWorkflowReviewers } from './ReviewNewRoundDialogs';
+import { checkWorkflowReviewers, WorkflowReviewNewRoundDialog } from './ReviewNewRoundDialogs';
 import { projectReviewNewRoundWorkflowResult } from './useReviewNewRound';
 import { ReviewEngineInventorySchema } from '@happier-dev/protocol/reviews/reviewEngines';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -15,7 +25,77 @@ import { t } from '@/text';
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 
+// The mounted dialog uses the real replay preparation over the Action's accepted snapshot.
+const workflowFrontDoor = vi.hoisted(() => vi.fn());
+vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOriginal => ({
+  ...await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>(),
+  createFrontDoorActionExecute: () => workflowFrontDoor,
+}));
+
 const onClose = () => {};
+
+it('starts another Workflow round with the edited option, without a question about its cost', async () => {
+  const custody = { kind: 'managed', immutableGenerationId: 'generation', installSource: 'archive' } as const;
+  const inventory = ReviewEngineInventorySchema.parse({
+    items: [{ engineId: 'claude', value: 'claude', label: 'Reviewer', enabled: true,
+      capabilities: { structuredNarration: false }, profileId: 'acme.review/scan', profileSourceCustody: custody,
+      costConsent: { optionKey: 'acceptedCharges', title: 'Accept charges', description: 'This round uses paid calls' } }],
+    executionRunProfiles: [{ id: 'acme.review/scan', intent: 'review', title: 'Review', promptAsset: 'scan',
+      compatibleAgents: ['claude'], sourceCustody: custody, available: true, defaults: { retention: 'ephemeral', runClass: 'bounded', io: 'streaming' },
+      optionsInputHints: { fields: [{ path: 'detail', widget: 'text', title: 'Level of detail' }] } }],
+  });
+  const selected = { kind: 'engine', engineId: 'claude', options: { detail: 'summary' } } as const;
+  const request = ReviewStartInputSchema.parse({ scope: 'repository', instructions: 'Review this repository.',
+    reviewers: [selected, { ...selected, modelId: 'second-model' }] });
+  const built = buildReviewStepsWorkflowV1(request, { reviewId: 'review', roundOrdinal: 1 });
+  const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition: built.definition,
+    context: { source: { kind: 'inline' }, inputs: built.inputs, machineId: 'machine-a', executionTarget: { kind: 'session' },
+      workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
+      origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+    admission: { kind: 'user' }, effects: {
+      resolveTargetAvailability: async () => true,
+      readActionContract: async actionId => {
+        const action = actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)));
+        return { inputSchema: StrictJsonValueSchema.parse(action.inputSchema),
+          outputSchema: StrictJsonValueSchema.parse(action.outputSchema ?? {}) };
+      },
+    } });
+  if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+  const runId = '11111111-1111-4111-8111-111111111111';
+  workflowFrontDoor.mockImplementation(async (id: string, input: { runId: string }) => {
+    if (id !== 'workflow.run.get') throw new Error(`Unexpected read: ${id}`);
+    if (input.runId !== runId) return { ok: false, errorCode: 'run_not_found', error: 'run_not_found' };
+    return { ok: true, result: { run: { id: runId, state: 'succeeded', machineId: 'machine-a' }, authoredDefinition: accepted.snapshot.authoredDefinition,
+      acceptedContext: accepted.snapshot } };
+  });
+  const execute = vi.fn(async (id: string) => id === 'review.engines.list'
+    ? { ok: true as const, result: inventory } : { ok: true as const, result: null });
+  const lifetime = { scope: { serverId: 'home', accountId: 'account' }, isCurrent: () => true,
+    onRetire: () => ({ dispose: onClose }) };
+  const screen = await renderScreen(<ModalChromeHost>{setChrome =>
+    <WorkflowReviewNewRoundDialog previousRound={1} reviewId="review" runId={runId}
+      lifetime={lifetime} roster={reviewRosterOf([])} people={[]} execute={execute} onClose={onClose} setChrome={setChrome} />
+  }</ModalChromeHost>);
+  try {
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-new-round:reviewer:step-1-reviewer-2:header')).not.toBeNull());
+    expect(screen.findAllByType(ActionInputFields)).toHaveLength(0);
+    // An older Machine still sends its question; the dialog neither shows nor answers it.
+    expect(screen.getTextContent()).not.toMatch(/Accept charges|This round uses paid calls/);
+    expect(screen.findByTestId('review-new-round:start')?.props.disabled).toBe(false);
+    await screen.pressByTestIdAsync('review-new-round:reviewer:step-1-reviewer-1:header');
+    const [fields] = screen.findAllByType(ActionInputFields);
+    expect(fields?.props.input).toEqual({ detail: 'summary' });
+    await act(async () => fields!.props.onPatch({ detail: 'full' }));
+    await screen.pressByTestIdAsync('review-new-round:start');
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledWith('review.new_round', {
+      runId, continuedReviewId: 'review',
+      reviewers: { 'step-1-reviewer-1': { kind: 'options', options: { detail: 'full' } } },
+    }, { externalActionTarget: { kind: 'machine', machineId: 'machine-a' } }));
+  } finally {
+    await screen.unmount();
+    workflowFrontDoor.mockReset();
+  }
+});
 
 it('starts a round without the reviewer that is not available, and refuses only when none is', () => {
   const engine = (id: string) => ({ id, continuity: 'fresh' as const, reviewer: { kind: 'engine' as const, engineId: id } });
@@ -23,9 +103,9 @@ it('starts a round without the reviewer that is not available, and refuses only 
     reviewer: { kind: 'person' as const, principal: { kind: 'account' as const, accountId: 'alice' }, required: true } };
   const inventory = ReviewEngineInventorySchema.parse({ items: [{ engineId: 'claude', value: 'claude', label: 'Claude',
     enabled: true, capabilities: { structuredNarration: false } }] });
-  expect(priceWorkflowReviewers(inventory, [engine('claude'), engine('codex'), person]).map(row => [row.id, row.continuity]))
+  expect(checkWorkflowReviewers(inventory, [engine('claude'), engine('codex'), person]).map(row => [row.id, row.continuity]))
     .toEqual([['claude', 'fresh'], ['codex', 'unavailable'], ['alice', 'asked_again']]);
-  expect(() => priceWorkflowReviewers(inventory, [engine('codex'), person])).toThrow(t('common.unavailable'));
+  expect(() => checkWorkflowReviewers(inventory, [engine('codex'), person])).toThrow(t('common.unavailable'));
 });
 
 it('returns the typed prepare refusal after Workflow admission', () => {
@@ -36,6 +116,36 @@ it('returns the typed prepare refusal after Workflow admission', () => {
   } });
   expect(projectReviewNewRoundWorkflowResult([prepare])).toEqual({ refusal: 'baseline_not_ancestor' });
   expect(projectReviewNewRoundWorkflowResult([])).toBeNull();
+});
+
+it('uses the first Improve iteration to explain why its round could not start', () => {
+  const prepare = (iteration: number, reason: string) => {
+    const index = createWorkflowInvocationIndexFixture({ id: `prepare-${iteration}`, parentRecordId: 'improve', lifecycle: 'failed' });
+    return WorkflowInvocationDetailV1Schema.parse({ index, parentRevision: 1, progress: {
+      kind: 'happier.workflow-progress.v1', blockKind: 'step', logicalInvocationRecordId: index.id, attempt: index.attempt,
+      invocationPath: { blockId: 'prepare', scope: [{ kind: 'iteration', blockId: 'improve', index: iteration }] },
+      reason: { code: reason },
+    } });
+  };
+  const laterIteration = prepare(1, 'workspace_unavailable');
+  expect(projectReviewNewRoundWorkflowResult([laterIteration])).toBeNull();
+  expect(projectReviewNewRoundWorkflowResult([laterIteration, prepare(0, 'baseline_not_ancestor')]))
+    .toEqual({ refusal: 'baseline_not_ancestor' });
+});
+
+it('explains why a new round could not open the saved Review', () => {
+  const action = ActionExecuteFailureSchema.parse({
+    ok: false, errorCode: 'review_record_unavailable', error: 'review_record_unavailable',
+  });
+  expect(projectReviewNewRoundStart(action)).toEqual({ ok: false, message: t('files.reviewComments.durable.contentUnavailable') });
+});
+
+it("keeps the computer's recovery instruction when its saved Review record is gone", () => {
+  const message = 'This computer no longer has its record of this Review. Start a new Review.';
+  const action = ActionExecuteFailureSchema.parse({
+    ok: false, errorCode: 'review_record_unavailable', error: message,
+  });
+  expect(projectReviewNewRoundStart(action)).toEqual({ ok: false, message });
 });
 
 it('handles a scope refusal from a newer producer in Action replies and Workflow progress', () => {
@@ -80,50 +190,7 @@ it('names a stopped preparation that carries only its code', () => {
     invocationPath: { blockId: 'prepare', scope: [] }, reason: { code: 'workspace_unavailable' },
   } });
   expect(projectReviewNewRoundWorkflowResult([prepare])).toEqual({ refusal: null,
-    failure: describeKnownWorkflowRunFailure('workspace_unavailable')?.message });
-});
-
-function Harness(props: Readonly<{ paid?: boolean; onStart: (accepted: boolean) => Promise<{ ok: true } | { ok: false; message: string }> }>) {
-  const [chrome, setChrome] = React.useState<CustomModalChromeConfig | null>(null);
-  return <><ReviewNewRoundDialog previousRound={1} reviewers={[{ id: 'paid', label: 'Paid reviewer', mark: null,
-    continuity: 'fresh', ...(props.paid === false ? {} : { costConsent: { title: 'Accept estimate' } }) }]}
-    onStart={props.onStart} onClose={onClose} setChrome={setChrome} />{chrome?.kind === 'card' ? chrome.footer : null}</>;
-}
-
-describe('New round paid confirmation', () => {
-  it('requires a fresh choice in the existing confirmation and resets it when opened again', async () => {
-    const accepted: boolean[] = [];
-    const onStart = async (value: boolean) => { accepted.push(value); return { ok: true as const }; };
-    const screen = await renderScreen(<Harness onStart={onStart} />);
-    expect(screen.findHostByTestId('review-new-round:start')?.props.accessibilityState?.disabled).toBe(true);
-    await screen.pressByTestIdAsync('review-start-cost-consent');
-    await screen.pressByTestIdAsync('review-new-round:start');
-    expect(accepted).toEqual([true]);
-    await screen.unmount();
-    const reopened = await renderScreen(<Harness onStart={onStart} />);
-    const checkbox = reopened.findHostByTestId('review-start-cost-consent');
-    expect(checkbox?.props.accessibilityState?.checked ?? checkbox?.props['aria-checked']).toBe(false);
-    await reopened.unmount();
-  });
-
-  it('asks again after a failed paid start and leaves a free start available', async () => {
-    const accepted: boolean[] = [];
-    const screen = await renderScreen(<Harness onStart={async value => {
-      accepted.push(value);
-      return { ok: false, message: 'Unavailable' };
-    }} />);
-    await screen.pressByTestIdAsync('review-start-cost-consent');
-    await screen.pressByTestIdAsync('review-new-round:start');
-    expect(accepted).toEqual([true]);
-    expect(screen.findHostByTestId('review-new-round:start')?.props.accessibilityState?.disabled).toBe(true);
-    expect(screen.findHostByTestId('review-start-cost-consent')?.props.accessibilityState?.checked).toBe(false);
-    await screen.unmount();
-    const free = await renderScreen(<Harness paid={false} onStart={async value => { accepted.push(value); return { ok: true }; }} />);
-    expect(free.findHostByTestId('review-new-round:start')?.props.accessibilityState?.disabled).toBe(false);
-    await free.pressByTestIdAsync('review-new-round:start');
-    expect(accepted).toEqual([true, false]);
-    await free.unmount();
-  });
+    failure: t('errors.workspaceUnavailableOnMachine') });
 });
 
 it('says that a round of a pull request reads what is pushed to it', async () => {

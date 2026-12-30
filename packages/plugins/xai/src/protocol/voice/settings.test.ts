@@ -32,7 +32,7 @@ describe('XaiRealtimeSettingsV1Schema', () => {
   it('enforces the documented language, keyterm, speed, and VAD bounds', () => {
     expect(XaiRealtimeSettingsV1Schema.safeParse({ outputSpeed: 0.69 }).success).toBe(false);
     expect(XaiRealtimeSettingsV1Schema.safeParse({ transcription: { languageHint: 'es', keyterms: [] } }).success).toBe(false);
-    expect(XaiRealtimeSettingsV1Schema.safeParse({ transcription: { languageHint: 'es-MX', keyterms: ['Grok', 'Grok'] } }).success).toBe(false);
+    expect(XaiRealtimeSettingsV1Schema.safeParse({ transcription: { keyterms: Array(101).fill('Grok') } }).success).toBe(false);
     expect(XaiRealtimeSettingsV1Schema.safeParse({ turnDetection: { threshold: 0.95 } }).success).toBe(false);
   });
 

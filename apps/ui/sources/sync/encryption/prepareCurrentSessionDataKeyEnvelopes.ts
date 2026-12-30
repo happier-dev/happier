@@ -1,3 +1,4 @@
+import { SessionInitialAccessEnvelopeHostError } from '@happier-dev/protocol/sessions/access/sessionInitialAccessCreateV1';
 import type { OwnAccountSealActorV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
@@ -58,6 +59,16 @@ export type CurrentSessionPreparationStatus =
     | 'not_required'
     /** This device holds no transferable standalone Session DEK, so nothing can be prepared. */
     | 'session_data_key_unavailable';
+
+/** Initial access may proceed when only recipients need to finish their own key setup. */
+export function assertSessionInitialAccessCanProceed(status: CurrentSessionPreparationStatus): void {
+    if (status === 'scope_changed') {
+        throw Object.assign(new Error('Account scope changed'), { code: 'action_account_scope_changed' });
+    }
+    if (status === 'session_data_key_unavailable') {
+        throw new SessionInitialAccessEnvelopeHostError('session_data_key_unavailable');
+    }
+}
 
 export type CurrentSessionRecipientSetupException = Readonly<{
     recipientAccountId: string;

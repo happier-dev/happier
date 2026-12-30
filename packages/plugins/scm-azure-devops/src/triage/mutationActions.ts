@@ -1,3 +1,4 @@
+import { FORGE_REVIEW_PUBLICATION_ACTIONS_V1 } from '@happier-dev/plugin-sdk/reviews';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import {
   MAX_TRIAGE_TEXT_UTF8_BYTES_V1,
@@ -80,9 +81,9 @@ export const AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS = Object.freeze({
   reactivate: 'pull-request-reactivate',
   requestReview: 'pull-request-request-review',
   threadStatus: 'pull-request-thread-status',
-  submitReview: 'pull-request-submit-review',
-  threadCommentCreate: 'pull-request-thread-comment-create',
-  threadReply: 'pull-request-thread-reply',
+  submitReview: FORGE_REVIEW_PUBLICATION_ACTIONS_V1.azureDevOps.ids.submitReview,
+  threadCommentCreate: FORGE_REVIEW_PUBLICATION_ACTIONS_V1.azureDevOps.ids.threadCommentCreate,
+  threadReply: FORGE_REVIEW_PUBLICATION_ACTIONS_V1.azureDevOps.ids.threadReply,
 });
 
 function invalidInput(): TriageSourceFailureV1 {

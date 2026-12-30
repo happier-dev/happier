@@ -11,7 +11,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useRouter } from 'expo-router';
 import { resolveFeatureToggleHref } from '@/components/settings/features/featuresSettings';
 import { useSetting } from '@/sync/domains/state/storage';
-import { useEffectiveServerSelection } from '@/hooks/server/useEffectiveServerSelection';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { retryServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 
 const stylesheet = StyleSheet.create((theme) => ({
@@ -28,7 +28,7 @@ export function AutomationsGate(props: { children: React.ReactNode }) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
     const materialColor = useHappierMaterialColorResolver();
-    const support = useAutomationsSupport();
+    const support = useAutomationsSupport({ scopeKind: 'runtime' });
     const router = useRouter();
     const experimentsEnabled = useSetting('experiments') === true;
 
@@ -59,11 +59,9 @@ function AutomationsGateUnavailable(props: Readonly<{
     onOpen: (href: string) => void;
 }>) {
     const { support } = props;
-    const selection = useEffectiveServerSelection();
     const retryProbe = React.useCallback(async () => {
-        // The canonical per-Home feature probe, asked again; nothing else can change the answer.
-        await Promise.all(selection.serverIds.map((serverId) => retryServerFeaturesSnapshot({ serverId })));
-    }, [selection.serverIds]);
+        await retryServerFeaturesSnapshot({ serverId: getActiveServerSnapshot().serverId });
+    }, []);
 
     if (support.arm === 'unknown') {
         return (

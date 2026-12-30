@@ -212,7 +212,7 @@ it('refuses agent self-approval on legacy Give a copy despite explicit Allow, an
     const session = createSessionFixture({ id: 'template-source', serverId, metadata: {
         path: '/garden', host: 'author', bot: { kind: 'bot' }, work: { templateDraftRef: { serverId, artifactId } },
     } });
-    expect(readSessionTemplateDraftRef(session)).toEqual({ serverId, artifactId });
+    expect(readSessionTemplateDraftRef(session, serverId)).toEqual({ serverId, artifactId });
     const callerSession = createSessionFixture({ id: 'caller-session', serverId });
     homes.answer(serverId, `/v2/sessions/${callerSession.id}`, { body: createPlainSessionByIdResponseFixture(callerSession) });
     homes.answer(serverId, `/v2/sessions/${session.id}`, { body: createPlainSessionByIdResponseFixture(session) });

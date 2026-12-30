@@ -1,10 +1,11 @@
 import { createServer } from 'node:http';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPluginTestkit, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
+import type { ExecService, PluginProcessHandle } from '@happier-dev/plugin-sdk/exec';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import { MachineProvisionerCheckResultV1Schema } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { PLUGIN } from './manifest.js';
-import { ACCOUNT_SERVICE, DEPENDENCY_ID } from './machine/schemas.js';
+import { ACCOUNT_SERVICE, DEPENDENCY_ID, RECONCILIATION } from './machine/schemas.js';
 import { CODER_PORTABLE_ACCOUNT_RUNTIME } from './machine/connection.js';
 import { coderWorkspaceName } from './machine/nativeClient.js';
 import type { ConnectedAccountPortableAuthenticationContext } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -12,14 +13,24 @@ const cleanup: Array<() => Promise<void>> = [];
 const resource = { workspaceId: 'workspace', ownerId: 'user-a', ownerName: 'alice', workspaceName: coderWorkspaceName('managed-test'),
   organizationId: 'org', templateId: 'template', agentName: 'main', managedId: 'managed-test' };
 afterEach(async () => { for (const close of cleanup.splice(0)) await close(); });
-async function deployment(status = 200, workspacePower: 'running' | 'stopped' = 'running') {
+async function deployment(status = 200, workspacePower: 'running' | 'stopped' = 'running', createStatus?: number) {
   const paths: string[] = [];
-  const server = createServer((req, res) => { const path = new URL(req.url!, 'http://fixture').pathname; paths.push(path); res.writeHead(status, { 'content-type': 'application/json' });
+  const creates: string[] = [];
+  let firstRead = true;
+  const server = createServer((req, res) => {
+    const path = new URL(req.url!, 'http://fixture').pathname;
+    paths.push(path);
+    const creating = req.method === 'POST' && path === '/api/v2/users/user-a/workspaces';
+    if (creating) creates.push(path);
+    const readingWorkspace = path === '/api/v2/workspaces/workspace';
+    const throttled = createStatus === 201 && readingWorkspace && firstRead;
+    if (readingWorkspace) firstRead = false;
+    res.writeHead(creating ? createStatus ?? status : throttled ? 429 : status, { 'content-type': 'application/json' });
     res.end(JSON.stringify(path.endsWith('/users/me') ? { id: 'user-a', username: 'alice' }
-      : path === '/api/v2/workspaces/workspace' ? { id: resource.workspaceId, owner_id: resource.ownerId, owner_name: resource.ownerName,
+      : creating || readingWorkspace ? { id: resource.workspaceId, owner_id: resource.ownerId, owner_name: resource.ownerName,
         name: resource.workspaceName, organization_id: resource.organizationId, template_id: resource.templateId,
-        latest_build: { id: 'build', workspace_id: resource.workspaceId, template_version_id: 'version', transition: workspacePower === 'running' ? 'start' : 'stop', status: workspacePower,
-          job: { status: 'succeeded' }, resources: [{ agents: [{ id: 'main', name: 'main', status: 'connected' }] }] } }
+        latest_build: { id: 'build', workspace_id: resource.workspaceId, template_version_id: 'version', transition: workspacePower === 'running' ? 'start' : 'stop', status: creating ? 'pending' : workspacePower,
+          job: { status: creating ? 'pending' : 'succeeded' }, resources: [{ agents: [{ id: 'main', name: 'main', status: 'connected' }] }] } }
       : path.endsWith('/templates') ? [{ id: 'template', name: 'Docker', organization_id: 'org', active_version_id: 'version' }]
       : path.endsWith('/rich-parameters') ? [{ name: 'project', required: true, default_value: '' }]
       : { id: 'version', organization_id: 'org', template_id: 'template' })); });
@@ -31,7 +42,7 @@ async function deployment(status = 200, workspacePower: 'running' | 'stopped' = 
     const response = await fetch(request.url, { ...request, signal: options?.signal });
     return { status: response.status, finalUrl: response.url, headers: Object.fromEntries(response.headers), body: new Uint8Array(await response.arrayBuffer()) };
   } };
-  return { endpoint, http, paths };
+  return { endpoint, http, paths, creates };
 }
 describe('Coder public authoring entry and portable authentication', () => {
   it('declares enrollment as the account supplied by the workspace agent', () => {
@@ -113,6 +124,62 @@ describe('Coder public authoring entry and portable authentication', () => {
     // Bootstrap reads the account and the workspace together; a missing CLI is still the refusal it reports.
     expect(h.paths).toEqual(['/api/v2/users/me', '/api/v2/users/me', '/api/v2/workspaces/workspace']);
   });
+  it('returns the observed carrier exit when native stream disposal fails', async () => {
+    const h = await deployment();
+    const termination = { requestedBy: { kind: 'none' }, observed: { kind: 'exit', exitCode: 23 } } as const;
+    const channel: PluginProcessHandle = {
+      async write() {},
+      async closeStdin() {},
+      async waitForExit() { return termination; },
+      async wait() { throw new Error('A carrier exit should not wait for inherited pipes'); },
+      onOutput() { return { [Symbol.dispose]() {} }; },
+      async dispose() { throw new Error('carrier disposal failure'); },
+      [Symbol.dispose]() {},
+    };
+    const spawn: ExecService['spawn'] = async (_request, options) => {
+      expect(options?.outputDelivery).toBe('invocation');
+      return channel;
+    };
+    const services = { http: h.http, connectedAccounts: {
+      getBinding: async () => ({ account: { service: ACCOUNT_SERVICE, accountId: 'test-account' } }),
+      materialize: async () => ({ kind: 'environment', env: { CODER_URL: h.endpoint, CODER_SESSION_TOKEN: 'private-token' } }),
+    }, managedServices: { dependencies: { status: async () => ({
+      state: 'ready', id: DEPENDENCY_ID, version: '2.39.0', sourceId: 'system', executable: { kind: 'managedDependency', id: DEPENDENCY_ID },
+    }) } }, exec: { spawn } } as unknown as PluginTestServicesFixture;
+    const kit = await createPluginTestkit({ manifest: PLUGIN.manifest, module: PLUGIN, services });
+    cleanup.push(() => kit.dispose());
+    const stderr = vi.spyOn(process.stderr, 'write');
+    try {
+      await expect(kit.invokeAction('stream', { resource, argv: ['guest-command'] }, { surface: 'plugin' }))
+        .resolves.toEqual({ termination });
+      expect(stderr).toHaveBeenCalledWith(expect.stringMatching(/process.*cleanup failed/i));
+    } finally { stderr.mockRestore(); }
+  });
+
+  it.each([400, 201])('retains the workspace and build across a throttled read (create HTTP %s)', async status => {
+    const h = await deployment(200, 'running', status);
+    const services = { http: h.http, connectedAccounts: {
+      getBinding: async () => ({ account: { service: ACCOUNT_SERVICE, accountId: 'test-account' } }),
+      materialize: async () => ({ kind: 'environment', env: { CODER_URL: h.endpoint, CODER_SESSION_TOKEN: 'private-token' } }),
+    }, machineProvisioners: { waitForNativeObservation: async () => {} } } as unknown as PluginTestServicesFixture;
+    const kit = await createPluginTestkit({ manifest: PLUGIN.manifest, module: PLUGIN, services });
+    cleanup.push(() => kit.dispose());
+    const launch = { organizationId: 'org', templateId: 'template', templateVersionId: 'version', agentName: 'main',
+      parameterValues: [{ name: 'project', value: 'explicit' }] };
+    const acquired = RECONCILIATION.result.parse(await kit.invokeAction('acquire',
+      { launch, managedId: resource.managedId }, { surface: 'plugin' }));
+    if (status === 400) {
+      expect(acquired).toMatchObject({ kind: 'rejected' });
+      expect(h.paths).not.toContain('/api/v2/workspaces/workspace');
+    } else {
+      expect(acquired).toMatchObject({ kind: 'pending', nativeOperationRef: { value: { workspaceId: 'workspace', buildId: 'build' } } });
+      if (acquired.kind !== 'pending') throw new Error('Expected retained operation');
+      expect(await kit.invokeAction('reconcile', { nativeOperation: acquired.nativeOperationRef.value }, { surface: 'plugin' }))
+        .toMatchObject({ kind: 'bound', resource: { value: { workspaceId: 'workspace', managedId: resource.managedId } } });
+    }
+    expect(h.creates).toHaveLength(1);
+  });
+
   it('runs the existing options action through the loaded declaration and selected account', async () => {
     const h = await deployment(); let materializations = 0;
     // Only the host service boundary is supplied; declaration parsing, action

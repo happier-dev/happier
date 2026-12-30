@@ -9,11 +9,13 @@ import type { Fastify as AppFastify } from "@/app/api/types";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { registerHomeLoginApprovalRoutes } from "@/app/api/routes/auth/homeApprovalGate";
 import { auth } from "@/app/auth/auth";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { db } from "@/storage/db";
 import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import { registerAccountDirectoryLinkRoutes } from "./accountDirectoryRoutes";
+import { AccountDirectoryLinkPutResponseV1Schema, AccountDirectoryRouteErrorResponseV1Schema } from "./accountDirectorySchemas";
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 const ISSUER_SERVER_IDENTITY_ID = "srv_account_service_trust_routes";
@@ -157,6 +159,36 @@ describe("Account Directory Home trust route admission (integration)", () => {
                 expect(response.statusCode, `${method} ${url}`).toBe(statusCode);
             }
             expect((await db.authPairingSession.findUniqueOrThrow({ where: { id: pending.id } })).approvalStatus).toBe("pending");
+        } finally {
+            await app.close();
+        }
+    });
+
+    it.each(["local issuer", "separate issuer"] as const)("enforces Account link ownership for a %s", async (issuer) => {
+        const [owner, other] = await Promise.all(["link-owner", "link-other"].map(async publicKey => {
+            const account = await db.account.create({ data: { publicKey }, select: { id: true } });
+            const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
+                kind: "account", authority: "present_user",
+            });
+            return { id: account.id, headers: { authorization: `Bearer ${token}` } };
+        }));
+        const issuerServerIdentityId = issuer === "local issuer"
+            ? await getOrCreateServerIdentityId()
+            : ISSUER_SERVER_IDENTITY_ID;
+        const { relink: _relink, ...body } = linkBody();
+        const payload = { ...body, issuerServerIdentityId, issuerSubjectId: owner.id };
+        const url = `/v1/account/directory-links/${issuerServerIdentityId}`;
+        const app = createTestApp();
+        try {
+            const linked = await app.inject({ method: "PUT", url, headers: owner.headers, payload });
+            expect(linked.statusCode).toBe(200);
+            expect(AccountDirectoryLinkPutResponseV1Schema.parse(linked.json())).toEqual(payload);
+
+            const otherLink = await app.inject({ method: "PUT", url, headers: other.headers, payload });
+            expect(otherLink.statusCode).toBe(400);
+            expect(AccountDirectoryRouteErrorResponseV1Schema.parse(otherLink.json())).toEqual({
+                error: "invalid_request",
+            });
         } finally {
             await app.close();
         }

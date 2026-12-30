@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { HappierField, HappierPageRowFieldLayoutContext, resolveHappierSegmentedChoiceRow } from '@happier-dev/plugin-ui/presentation';
 import { useUnistyles } from 'react-native-unistyles';
-import { Platform } from 'react-native';
+import { Platform, View } from 'react-native';
 import { isHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
 
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -43,6 +43,11 @@ export type SegmentedChoiceItemProps<T extends string> = Omit<ItemProps, 'rightE
     testIDPrefix?: string;
     accessoryLayout?: ItemProps['accessoryLayout'];
     labelSize?: 'default' | 'field';
+    /**
+     * Beside its label, up to this width, for more than four short options that must all be seen. Each takes its own
+     * label's width; where they don't fit, the row becomes one select instead of moving beneath.
+     */
+    besideWidth?: number;
     /** The shared compact segmented size, for a dense list whose control stays on its label's line. */
     compact?: boolean;
     /** `inherited`: the value follows a default and draws as an outlined thumb (R8). Default `set`. */
@@ -70,7 +75,7 @@ export function isSegmentedChoiceOptionCount(optionCount: number): boolean {
  * the one segmented control, whose default tab semantics belong to view switches.
  */
 export function SegmentedChoiceItem<T extends string>(props: SegmentedChoiceItemProps<T>) {
-    const { options, value, onChange, testIDPrefix, disabled, accessoryLayout = 'adaptive', labelSize, compact, valueSource, presentation = 'item', readOnly, ...itemProps } = props;
+    const { options, value, onChange, testIDPrefix, disabled, accessoryLayout = 'adaptive', labelSize, besideWidth, compact, valueSource, presentation = 'item', readOnly, ...itemProps } = props;
     const { theme } = useUnistyles();
     const menuRow = React.useContext(MenuSectionRowsContext);
     const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
@@ -103,7 +108,8 @@ export function SegmentedChoiceItem<T extends string>(props: SegmentedChoiceItem
             compact={compact ?? (menuRow && !isHappierTouchPrimaryPointer(Platform.OS))}
             // In a flow field pair (deploy-flow-final f-d1 "Build with"), fill the column with equal halves.
             // On configuration pages, content width keeps a short choice from reading as a tab bar (lab tsAuth-A, R-TH-5).
-            segmentSizing={presentation === 'flow' ? 'equal' : 'content'}
+            segmentSizing={presentation === 'flow' ? 'equal' : besideWidth === undefined ? 'content' : 'equal-or-label'}
+            fitted={besideWidth !== undefined}
             disabled={disabled}
             accessibilityLabel={title}
             role="radiogroup"
@@ -131,16 +137,16 @@ export function SegmentedChoiceItem<T extends string>(props: SegmentedChoiceItem
             subtitle={subtitle}
             disabled={disabled}
             showChevron={false}
-            accessoryLayout={accessoryLayout}
-            rightElement={bar}
+            {...(besideWidth === undefined ? { accessoryLayout } : { accessoryLayout: 'inline' as const, accessoryMaxWidth: 'row' as const })}
+            rightElement={besideWidth === undefined ? bar : <View style={{ width: besideWidth, maxWidth: '100%' }}>{bar}</View>}
         />
     );
 }
 
 /** The bar fits its row once the row has moved it beneath the label (see the tab bar's `overflow`). */
-function SegmentedChoiceBar<T extends string>(props: SegmentedTabBarProps<T>) {
+function SegmentedChoiceBar<T extends string>({ fitted, ...props }: SegmentedTabBarProps<T> & Readonly<{ fitted: boolean }>) {
     const language = usePreferredLanguage();
     const stacked = React.useContext(HappierPageRowFieldLayoutContext)?.stacked === true;
-    const overflow = React.useMemo(() => (stacked ? { label: t('common.more') } : undefined), [stacked, language]);
+    const overflow = React.useMemo(() => (fitted || stacked ? { label: t('common.more') } : undefined), [fitted, stacked, language]);
     return <SegmentedTabBar<T> {...props} overflow={overflow} />;
 }

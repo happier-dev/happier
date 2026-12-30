@@ -5,6 +5,7 @@ import { readSessionMessageProvenance } from '@happier-dev/protocol/sessions/mes
 import type { MicrophonePermissionState } from '@/utils/platform/microphonePermissions';
 import type { VoiceRoleReadiness } from '@/voice/registry/readiness';
 import { readCanonicalVoiceTranscriptAttemptKey } from '@/voice/transcript/canonicalProjector';
+import { hasVoiceTranscriptNoteMeta } from '@/voice/transcript/voiceTranscriptNoteMeta';
 
 export type VoiceSetupInput = Readonly<{
     providerId: string | null;
@@ -73,7 +74,8 @@ export function readVoiceSetupTryTurn(input: Readonly<{
     }
     for (const message of input.messages) {
         if (message.kind === 'user-text' && message.text.trim() && isSpokenInput(message.meta)) rows.push({ at: message.createdAt, said: message.text });
-        else if (message.kind === 'agent-text' && !message.isThinking && message.text.trim()) rows.push({ at: message.createdAt, reply: message.text });
+        else if (message.kind === 'agent-text' && !message.isThinking
+            && message.text.trim() && !hasVoiceTranscriptNoteMeta(message.meta)) rows.push({ at: message.createdAt, reply: message.text });
     }
     for (const queued of input.pending) {
         const meta = queued.rawRecord && typeof queued.rawRecord === 'object' ? (queued.rawRecord as { meta?: unknown }).meta : undefined;

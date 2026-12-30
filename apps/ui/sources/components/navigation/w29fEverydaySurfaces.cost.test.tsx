@@ -188,6 +188,7 @@ describe('W29-F Everyday surfaces cost contracts', () => {
         };
         const vitalsEntry = {
             artifact: { id: 'notice-1' },
+            header: { status: 'open', notice: vitalsNotice },
             notice: vitalsNotice,
         } as never;
         const noopNav = () => {};
@@ -200,6 +201,7 @@ describe('W29-F Everyday surfaces cost contracts', () => {
                     notice={vitalsNotice as never}
                     navigate={noopNav}
                     onDismiss={noopDismiss}
+                    onSetReminder={noopDismiss}
                 />
             );
         });

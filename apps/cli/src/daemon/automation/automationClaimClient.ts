@@ -1,6 +1,7 @@
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import axios from '@/api/client/credentialAxios';
 import { requestOriginHeaders } from '@/api/client/requestOrigin';
+import { readAxiosResponseErrorCodeForLog } from '@/api/client/serializeAxiosErrorForLog';
 import type {
   AutomationAccountCurrentnessWitnessV1,
   AutomationV3WorkerClaimRequest,
@@ -9,8 +10,9 @@ import type {
   AutomationRunLifecycleOccurrenceEvidenceV1,
   AutomationV3WorkerExecutionDispatchOutcome,
 } from '@happier-dev/protocol';
-import { AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER, AutomationV3WorkerClaimResponseSchema, AutomationV3WorkerAssignmentsResponseSchema, AutomationV3WorkerExactAssignmentsResponseSchema, AutomationV3WorkerStartResponseSchema, AutomationV3WorkerHeartbeatResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AUTOMATION_V3_CLAIM_SCHEDULE_ZONE_HEADER, AUTOMATION_V3_KEPT_WORK_SETTINGS_HEADER, AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER, AutomationV3WorkerClaimResponseSchema, AutomationV3WorkerAssignmentsResponseSchema, AutomationV3WorkerExactAssignmentsResponseSchema, AutomationV3WorkerStartResponseSchema, AutomationV3WorkerHeartbeatResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
+import { PRESSED_WORKFLOW_RUN_HEADER_V1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { AutomationExecutionRunLifecycleSourcesResponseSchema, AutomationExecutionRunLifecycleReportResponseSchema } from '@happier-dev/protocol/automations/automationRunLifecycle';
 
 import { captureServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -76,6 +78,11 @@ function toWorkerClaimResponse(response: AutomationV3WorkerClaimResponse): Autom
   if (response.run === null || response.accountCurrentness === null) {
     throw new Error('Automation V3 claim response did not contain Run and Account currentness together');
   }
+  const workflow = {
+    ...(response.pressedWorkflowStart ? { pressedWorkflowStart: response.pressedWorkflowStart } : {}),
+    ...(response.workflowRunProviderSignIns ? { workflowRunProviderSignIns: response.workflowRunProviderSignIns } : {}),
+    ...(response.workflowSnapshot ? { workflowSnapshot: response.workflowSnapshot } : {}),
+  };
   if (response.run.automationId === null) {
     if (response.automation !== null) throw new Error('Direct Workflow claim unexpectedly contained an Automation');
     return {
@@ -95,7 +102,7 @@ function toWorkerClaimResponse(response: AutomationV3WorkerClaimResponse): Autom
         triggerId: null,
       },
       automation: null,
-      ...(response.workflowSnapshot ? { workflowSnapshot: response.workflowSnapshot } : {}),
+      ...workflow,
       accountCurrentness: response.accountCurrentness,
     };
   }
@@ -139,8 +146,10 @@ function toWorkerClaimResponse(response: AutomationV3WorkerClaimResponse): Autom
       ...(response.automation.workflowDefinitionId !== undefined ? { workflowDefinitionId: response.automation.workflowDefinitionId } : {}),
       ...(response.automation.scopeSessionId !== undefined ? { scopeSessionId: response.automation.scopeSessionId } : {}),
     },
-    ...(response.workflowSnapshot ? { workflowSnapshot: response.workflowSnapshot } : {}),
+    ...workflow,
+    ...(response.admittedScheduleTimezone === undefined ? {} : { admittedScheduleTimezone: response.admittedScheduleTimezone }),
     ...(response.restrictedRunGrant ? { restrictedRunGrant: response.restrictedRunGrant } : {}),
+    ...(response.keptStart ? { keptStart: response.keptStart } : {}),
     ...(response.sealedRunSignIns ? { sealedRunSignIns: response.sealedRunSignIns } : {}),
     accountCurrentness: response.accountCurrentness,
   };
@@ -254,7 +263,8 @@ export function createAutomationClaimClient(params: {
       };
       const headers = await workerHeaders({ method: 'POST', path: '/v3/automations/runs/claim', body });
       const request = { headers: { ...headers, ...requestOriginHeaders({ owner: 'automation-worker', purpose: 'claim-run',
-        callSite: 'daemon/automation/automationClaimClient.ts#claimRun' }), [AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER]: '1' }, timeout: 15_000 };
+        callSite: 'daemon/automation/automationClaimClient.ts#claimRun' }), [AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER]: '1', [AUTOMATION_V3_CLAIM_SCHEDULE_ZONE_HEADER]: '1',
+        [AUTOMATION_V3_KEPT_WORK_SETTINGS_HEADER]: '1' }, timeout: 15_000 };
       const postClaim = () => axios.post<AutomationV3WorkerClaimResponse>(
         `${baseUrl}/v3/automations/runs/claim`, body, request,
       );
@@ -272,6 +282,7 @@ export function createAutomationClaimClient(params: {
       attempt: number;
       leaseDurationMs: number;
       renewalDeadlineAtMs: number;
+      pressedWorkflowRun?: boolean;
       signal: AbortSignal;
       onProgress?: (progress: AutomationLeaseRenewalProgress) => void;
     }): Promise<number> {
@@ -321,7 +332,11 @@ export function createAutomationClaimClient(params: {
         progress = { ...progress, stage: 'http', stageStartedAtMs: httpStartedAtMs,
           publisherProofDurationMs: httpStartedAtMs - renewalStartedAtMs };
         observeProgress();
-        const response = await axios.post(`${baseUrl}${path}`, body, { headers, timeout, signal: paramsHeartbeat.signal });
+        const response = await axios.post(`${baseUrl}${path}`, body, {
+          headers: paramsHeartbeat.pressedWorkflowRun
+            ? { ...headers, [PRESSED_WORKFLOW_RUN_HEADER_V1]: paramsHeartbeat.runId } : headers,
+          timeout, signal: paramsHeartbeat.signal,
+        });
         const decodeStartedAtMs = Date.now();
         progress = { ...progress, stage: 'response_decode', stageStartedAtMs: decodeStartedAtMs,
           httpDurationMs: decodeStartedAtMs - httpStartedAtMs };
@@ -334,10 +349,12 @@ export function createAutomationClaimClient(params: {
         const failure = paramsHeartbeat.signal.aborted && axios.isCancel(error) ? paramsHeartbeat.signal.reason : error;
         const classification = classifyDaemonServerWorkError(failure);
         try {
+          const responseError = readAxiosResponseErrorCodeForLog(failure);
           logger.warnLocalFile('[DAEMON AUTOMATION] Lease renewal transport', {
             runId: paramsHeartbeat.runId, machineId: paramsHeartbeat.machineId, attempt: paramsHeartbeat.attempt,
             event: 'failure', ...progress, durationMs: Date.now() - progress.stageStartedAtMs,
             status: classification.statusCode, errorKind: classification.kind,
+            ...(responseError ? { responseError } : {}),
           });
         } catch { /* Local diagnostics cannot change renewal transport. */ }
         throw failure;
@@ -426,6 +443,7 @@ export function createAutomationClaimClient(params: {
       producedSessionId?: string | null;
       errorCode: string;
       terminalState?: 'skipped';
+      pressedWorkflowRun?: boolean;
       /** Current private failure envelope. */
       errorDetailEnvelope: string | null;
       errorMessage?: never;
@@ -452,7 +470,10 @@ export function createAutomationClaimClient(params: {
         `${baseUrl}${path}`,
         body,
         {
-          headers: await workerHeaders({ method: 'POST', path, body }),
+          headers: {
+            ...await workerHeaders({ method: 'POST', path, body }),
+            ...(paramsFail.pressedWorkflowRun ? { [PRESSED_WORKFLOW_RUN_HEADER_V1]: paramsFail.runId } : {}),
+          },
           timeout: 15_000,
         },
       );

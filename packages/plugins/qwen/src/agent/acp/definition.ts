@@ -35,28 +35,46 @@ function readQwenUpdateMetadata(update: unknown): Record<string, unknown> | null
   return isRecord(update) && isRecord(update._meta) ? update._meta : null;
 }
 
-export const QWEN_ACP_RUNTIME_DEFINITION = Object.freeze({
+type AcpDefinition = NonNullable<AgentAcpRuntimeOptions['definition']>;
+
+export const QWEN_ACP_RUNTIME_DEFINITION: AcpDefinition & {
+  readonly permissionModeMapping: typeof QWEN_APPROVAL_MODE_BY_PERMISSION_INTENT;
+  readonly sessionUpdates: { readonly projectTerminalEvidence: typeof projectQwenTerminalEvidence };
+} = Object.freeze({
   managedHooks: QWEN_ACP_MANAGED_HOOKS,
-  history: {
-    ...QWEN_ACP_HISTORY,
-    fork: {
-      methods: ['qwen/control/session/branch'],
-      resumeSource: true,
-      fromMessage: false,
-      buildParams: ({ sourceProviderSessionId }) => ({ sessionId: sourceProviderSessionId }),
-      readProviderSessionId: (response) => isRecord(response) && typeof response.newSessionId === 'string'
-        ? response.newSessionId
-        : null,
-    },
-  },
+  history: QWEN_ACP_HISTORY,
   modelConfigOptionId: 'model',
   permissionModeMapping: QWEN_APPROVAL_MODE_BY_PERMISSION_INTENT,
-  permissionModeArgv: {
-    flag: '--approval-mode',
-    map: QWEN_APPROVAL_MODE_BY_PERMISSION_INTENT,
-  },
+  planModeEntry: { modeId: QWEN_APPROVAL_MODE_BY_PERMISSION_INTENT.plan, restoreFallbackModeId: 'default' },
   mcp: { policy: 'pass_through' },
   sessionUpdates: {
+    nativeChildStop: {
+      // Qwen Code 0.21.0 added the launch tool-use ID to the ACP task snapshot.
+      minimumAgentVersion: '0.21.0',
+      async request({ sessionId, launchToolCallId, requestExtension, signal }) {
+        const response = await requestExtension(['qwen/status/session/tasks'], { sessionId }, signal ? { signal } : undefined);
+        if (!isRecord(response) || response.v !== 1 || response.sessionId !== sessionId || !Array.isArray(response.tasks)) {
+          return { status: 'unavailable' };
+        }
+        const matches = response.tasks.filter(task =>
+          isRecord(task) && task.kind === 'agent' && task.toolUseId === launchToolCallId);
+        if (matches.length === 0) return { status: 'not_running' };
+        const [task] = matches;
+        if (matches.length !== 1 || !isRecord(task) || typeof task.id !== 'string' || !task.id.trim()) {
+          return { status: 'unavailable' };
+        }
+        signal?.throwIfAborted();
+        const reply = await requestExtension(['qwen/control/session/task/cancel'], {
+          sessionId, taskId: task.id, taskKind: 'agent',
+        }, signal ? { signal } : undefined);
+        if (!isRecord(reply)) return { status: 'unavailable' };
+        if (reply.cancelled === true) return { status: 'requested' };
+        if (reply.cancelled === false && (reply.reason === 'not_found' || reply.reason === 'not_running')) {
+          return { status: 'not_running' };
+        }
+        return { status: 'unavailable' };
+      },
+    },
     readMessageLaunchToolCallId(update) {
       const parentToolCallId = readQwenUpdateMetadata(update)?.parentToolCallId;
       return typeof parentToolCallId === 'string' ? parentToolCallId : null;
@@ -77,4 +95,4 @@ export const QWEN_ACP_RUNTIME_DEFINITION = Object.freeze({
     kind: 'defaults_file_env', envKey: 'QWEN_CODE_SYSTEM_DEFAULTS_PATH',
     directoriesKeyPath: ['skills', 'directories'], disabledKeyPath: ['skills', 'disabled'],
   } },
-} satisfies NonNullable<AgentAcpRuntimeOptions['definition']>);
+} satisfies AcpDefinition);

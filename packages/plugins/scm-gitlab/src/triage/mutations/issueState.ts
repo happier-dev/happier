@@ -21,7 +21,10 @@
  */
 
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { TriageSourceConnectedAccountInputsV1, type TriageTaskWriteResultV1 } from '@happier-dev/triage-protocol/v1';
 
+import { decodeGitlabRow, GITLAB_ISSUE_TASK_STATES } from '../mapping/gitlabEntry.js';
+import { projectGitlabPresentObservation } from '../sourceObservation.js';
 import {
   GitlabIssueCloseInputV1Schema,
   GitlabIssueReopenInputV1Schema,
@@ -30,7 +33,7 @@ import {
   type GitlabIssueStateRowV1,
 } from './contracts.js';
 import { GITLAB_ISSUE_MUTATION_SUBJECT_V1 } from './issueRow.js';
-import { GITLAB_MUTATION_INPUT_INVALID_FAILURE } from './preflight.js';
+import { GITLAB_MUTATION_INPUT_INVALID_FAILURE, type GitlabMutationSubjectV1 } from './preflight.js';
 import { runGitlabStateTransition, type GitlabStateTransitionV1 } from './stateTransition.js';
 
 const CLOSE_TRANSITION: GitlabStateTransitionV1<GitlabIssueStateRowV1> = Object.freeze({
@@ -49,6 +52,63 @@ const REOPEN_TRANSITION: GitlabStateTransitionV1<GitlabIssueStateRowV1> = Object
   blocked: (row) => row.state === 'closed' ? null : { reason: 'notOpen' },
   proven: (row) => row.state === 'opened',
 });
+
+type GitlabIssueTaskRow = GitlabIssueStateRowV1 & Readonly<{
+  observation: ReturnType<typeof projectGitlabPresentObservation>;
+}>;
+
+const ISSUE_TASK_SUBJECT: GitlabMutationSubjectV1<GitlabIssueTaskRow> = {
+  ...GITLAB_ISSUE_MUTATION_SUBJECT_V1,
+  decode: (body, route) => {
+    const state = GITLAB_ISSUE_MUTATION_SUBJECT_V1.decode(body, route);
+    if (!state.ok) return state;
+    const mapped = decodeGitlabRow({ kindId: 'issue', origin: route.origin, row: body });
+    if (mapped.kind !== 'mapped') return { ok: false };
+    return { ok: true, row: { ...state.row, observation: projectGitlabPresentObservation(mapped.entry) } };
+  },
+};
+
+export async function transitionGitlabIssueTask(
+  input: unknown,
+  context: PluginAccountActionContext,
+): Promise<TriageTaskWriteResultV1> {
+  const parsed = TriageSourceConnectedAccountInputsV1.transition.safeParse(input);
+  if (!parsed.success) return { kind: 'failed', failure: GITLAB_MUTATION_INPUT_INVALID_FAILURE };
+  const request = parsed.data;
+  const transition = request.transitionId === GITLAB_ISSUE_TASK_STATES.closed.id
+    ? CLOSE_TRANSITION
+    : request.transitionId === GITLAB_ISSUE_TASK_STATES.opened.id ? REOPEN_TRANSITION : undefined;
+  if (!transition || request.fieldValues?.length) {
+    return { kind: 'failed', failure: GITLAB_MUTATION_INPUT_INVALID_FAILURE };
+  }
+
+  const outcome = await runGitlabStateTransition<GitlabIssueTaskRow>({
+    instance: request.instance,
+    localRef: request.localRef,
+    routingToken: request.lastKnownLocator?.routingToken ?? '',
+    subject: ISSUE_TASK_SUBJECT,
+    transition,
+  }, context);
+
+  switch (outcome.kind) {
+    case 'applied':
+      return { kind: 'applied', observation: outcome.item.observation };
+    case 'unavailable':
+      return { kind: 'failed', failure: outcome.failure };
+    case 'refused':
+      return outcome.dispatched
+        ? { kind: 'refused', reason: outcome.failure.code, details: { failure: outcome.failure } }
+        : { kind: 'refused', reason: outcome.reason };
+    case 'reconfirmationRequired':
+      return { kind: 'refused', reason: outcome.kind };
+    case 'unconfirmed':
+      return {
+        kind: 'uncertain',
+        ...(outcome.observed ? { observation: outcome.observed.observation } : {}),
+        ...(outcome.failure ? { failure: outcome.failure } : {}),
+      };
+  }
+}
 
 export async function closeGitlabIssue(
   input: unknown,

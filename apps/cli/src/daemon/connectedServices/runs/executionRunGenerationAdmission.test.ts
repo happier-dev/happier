@@ -71,27 +71,30 @@ describe('isExecutionRunConnectedServiceGenerationCurrent', () => {
     })).toBe(false);
   });
 
-  it('checks only locally materialized profiles for an admitted brokered Team route', () => {
+  it.each(['direct', 'brokered'] as const)('checks only locally materialized profiles for an admitted %s Team route', deliveryMode => {
     const registry = new ConnectedServiceRuntimeRegistry();
     const bindings = { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
-      source: 'team_resource', resourceId: 'resource', deliveryMode: 'brokered',
+      source: 'team_resource', resourceId: 'resource', deliveryMode,
+      ...(deliveryMode === 'direct' ? { disclosedMember: {
+        service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'team-source',
+      } } : {}),
     } } } as const;
-    const target = registry.registerRunTarget({ runKey: 'brokered-run', pid: process.pid, agentId: 'codex',
-      materializationKey: 'brokered-run', connectedServicesBindingsRaw: bindings, connectedServiceSelectionsEnv: {} });
+    const target = registry.registerRunTarget({ runKey: 'team-run', pid: process.pid, agentId: 'codex',
+      materializationKey: 'team-run', connectedServicesBindingsRaw: bindings, connectedServiceSelectionsEnv: {} });
     const emptyProjection = parseConnectedServiceProjectionSnapshot({ connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [] });
-    expect(isExecutionRunConnectedServiceGenerationCurrent({ runId: 'brokered-run', target, projection: emptyProjection })).toBe(true);
+    expect(isExecutionRunConnectedServiceGenerationCurrent({ runId: 'team-run', target, projection: emptyProjection })).toBe(true);
     expect(isExecutionRunConnectedServiceGenerationCurrent({ runId: 'another-run', target, projection: emptyProjection })).toBe(false);
     for (const raw of [null, { v: 2, bindingsByServiceId: {} }, { v: 2, bindingsByServiceId: {
       'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: 'unmaterialized' },
     } }]) {
-      const unproven = registry.registerRunTarget({ runKey: 'brokered-run', pid: process.pid,
-        materializationKey: 'brokered-run', connectedServicesBindingsRaw: raw, connectedServiceSelectionsEnv: {} });
-      expect(isExecutionRunConnectedServiceGenerationCurrent({ runId: 'brokered-run', target: unproven, projection: emptyProjection })).toBe(false);
+      const unproven = registry.registerRunTarget({ runKey: 'team-run', pid: process.pid,
+        materializationKey: 'team-run', connectedServicesBindingsRaw: raw, connectedServiceSelectionsEnv: {} });
+      expect(isExecutionRunConnectedServiceGenerationCurrent({ runId: 'team-run', target: unproven, projection: emptyProjection })).toBe(false);
     }
-    const mixed = registry.registerRunTarget({ runKey: 'brokered-run', pid: process.pid, materializationKey: 'brokered-run',
+    const mixed = registry.registerRunTarget({ runKey: 'team-run', pid: process.pid, materializationKey: 'team-run',
       connectedServicesBindingsRaw: { ...bindings, bindingsByServiceId: { ...bindings.bindingsByServiceId,
         'happier.agent.claude/anthropic': { source: 'connected', selection: 'profile', profileId: 'local' },
       } }, connectedServiceSelectionsEnv: {} });
-    expect(isExecutionRunConnectedServiceGenerationCurrent({ runId: 'brokered-run', target: mixed, projection: emptyProjection })).toBe(false);
+    expect(isExecutionRunConnectedServiceGenerationCurrent({ runId: 'team-run', target: mixed, projection: emptyProjection })).toBe(false);
   });
 });

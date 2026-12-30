@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
+import { SIDE_QUESTION_START_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 
 import { AGENT_INPUT_CONTROL_REGISTRY } from './agentInputControlRegistry';
 import { buildAgentInputPlacementCatalog, buildAgentInputPlacementCatalogGroups, buildAgentInputPlacementDescriptors, resolveAgentInputPlacementContext } from './buildAgentInputPlacementDescriptors';
 import type { AgentInputExtraActionChip } from '../agentInputContracts';
 import type { AgentInputPlacementDescriptor } from './agentInputControlTypes';
+import { resolveAgentInputControlLines } from './resolveAgentInputControlLines';
 import { buildConfiguredActionShortcutPlacementDefinitions } from '../sessionActions/agentInputActionShortcutPlacements';
 import { getCapabilitiesActionChipPlacement } from '../../capabilities/capabilitiesActionChipPlacement';
 import { getBrowserContextActionChipPlacement, getLinkedFilesActionChipPlacement } from '../definitions/agentInputActionChipPlacements';
@@ -17,6 +19,29 @@ vi.mock('@/text', async () => {
 });
 
 describe('composer control catalog', () => {
+    it('can show or hide Expressions and recovers a saved In + choice by showing it in the field', () => {
+        const library = getAgentInputFieldAccessoryPlacement('promptLibrary');
+        const live = buildAgentInputPlacementDescriptors({
+            coreControls: [], chips: [], accessories: [getAgentInputFieldAccessoryPlacement('expression'), library],
+        });
+        const catalog = buildAgentInputPlacementCatalog();
+        for (const controls of [live, catalog]) {
+            expect(controls.find(control => control.id === 'expression')?.allowedPlacements).toEqual(['pinned', 'hidden']);
+            const stale = resolveAgentInputControlLines({
+                controls, preferences: { orderedIds: [], placements: { expression: 'overflow', promptLibrary: 'overflow' } },
+            });
+            expect(stale.accessories).toContain('expression');
+            expect(stale.collapsed).toContain('promptLibrary');
+            expect(stale.collapsed).not.toContain('expression');
+
+            const hidden = resolveAgentInputControlLines({
+                controls, preferences: { orderedIds: [], placements: { expression: 'hidden' } },
+            });
+            expect(hidden.hidden).toContain('expression');
+            expect(hidden.accessories).not.toContain('expression');
+        }
+    });
+
     it('distinguishes run and step target controls and projects their own semantic glyphs', () => {
         const controls = buildAgentInputPlacementCatalogGroups().flatMap(group => group.descriptors);
         expect(controls.find(control => control.id === 'workflowTargets')).toMatchObject({
@@ -170,7 +195,7 @@ describe('composer control catalog', () => {
         expect(descriptors.find(control => control.id === 'delivery:reset')).toMatchObject({ controlId: 'delivery', defaultPlacement: 'overflow' });
         expect(descriptors.map(control => control.id)).not.toContain('delivery');
         expect(descriptors.map(control => control.id)).not.toContain('stop');
-        expect(descriptors.filter(control => control.slot === 'fieldAccessory').map(control => control.id)).toEqual(['promptLibrary', 'dictate', 'expression']);
+        expect(descriptors.filter(control => control.slot === 'fieldAccessory').map(control => control.id)).toEqual(['expression', 'promptLibrary', 'dictate']);
         expect(buildAgentInputPlacementDescriptors({ coreControls: [] })).toEqual([]);
     });
 
@@ -259,10 +284,16 @@ describe('composer control catalog', () => {
     });
 
     it('admits configured Action shortcuts only in their declared contexts without rebuilding their keys', () => {
-        const definitions = buildConfiguredActionShortcutPlacementDefinitions(['review.start']);
+        const definitions = buildConfiguredActionShortcutPlacementDefinitions(['session.fork', SIDE_QUESTION_START_ACTION_ID, 'review.start']);
         const groups = buildAgentInputPlacementCatalogGroups({ admittedDefinitions: definitions });
-        expect(groups.flatMap(group => group.descriptors).filter(control => control.id.includes('action:review.start')).map(control => control.id)).toEqual([
-            'shortcuts:session-action:review.start', 'shortcuts:new-session-action:review.start',
+        const shortcuts = (context: 'session' | 'newSession') => groups.find(group => group.id === context)?.descriptors
+            .map(control => control.id)
+            .filter(id => id.startsWith('shortcuts:session-action:') || id.startsWith('shortcuts:new-session-action:'));
+        expect(shortcuts('newSession')).toEqual(['shortcuts:new-session-action:review.start']);
+        expect(shortcuts('session')).toEqual([
+            'shortcuts:session-action:session.fork',
+            `shortcuts:session-action:${SIDE_QUESTION_START_ACTION_ID}`,
+            'shortcuts:session-action:review.start',
         ]);
     });
 

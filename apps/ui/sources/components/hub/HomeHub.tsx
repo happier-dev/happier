@@ -75,7 +75,7 @@ import { useOptionalWorkspaceNavigation, type WorkspaceNavigationContextValue } 
 import { WorkspaceLocalChromeContext } from '@/components/appShell/workspace/WorkspaceRouteHostingContext';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
-import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
+import { useIsFocused, useIsPresented } from '@/components/appShell/workspace/destinationRoute';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { SessionSurfaceEntityDragHandle, SessionSurfaceEntityFeedback, SessionSurfaceEntityTargetFeedback, useSessionSurfaceCarriedStyle, useSessionSurfaceEntityDrag, useSessionSurfaceGeometryRefresh, type SessionSurfaceEntityBinding } from '@/components/sessions/board/SessionSurfaceEntityDrag';
 import { useWidgetMovementAdmission } from '@/components/widgets/surface/useWidgetMovementAdmission';
@@ -92,7 +92,7 @@ import { usePersonalHomeBootstrapCovered } from '@/components/personalHome/boots
 import { HomeBotMoons } from './HomeBotMoons';
 import { homePlanetDrawnHeight, type HomePane } from '@/components/atmosphere/homePlanetPlacement';
 import { planetGlyphLayer } from '@happier-dev/brand/glyph-scene';
-import { useHomeLoadingMoment } from '@/components/atmosphere/moments/homeLoadingMoment';
+import { useHomeLoadingMoment, type HomeMomentReport } from '@/components/atmosphere/moments/homeLoadingMoment';
 import { useActiveHomeUnavailable } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
 import { AtmosphereTopChips } from '@/components/atmosphere/AtmosphereCreditChip';
@@ -100,6 +100,7 @@ import { isAtmosphereMomentOn } from '@/components/atmosphere/atmosphereMoments'
 import { HomeIdleResettle } from '@/components/atmosphere/HomeIdleResettle';
 import { HomeHero, useHomeHeroFrame } from './HomeHero';
 import { HomeCompletedBots } from './HomeCompletedBots';
+import { HomeWaitingDates } from './HomeWaitingDates';
 import { LookChip, type LookTarget } from '@/components/atmosphere/look/LookChip';
 import { subscribeHomeCustomizeRequest } from './header/homeCustomizeRequest';
 import { resolveHomeMomentTarget } from './homeMomentTarget';
@@ -313,7 +314,7 @@ function HubGroupSlot(props: SlotProps & Readonly<{ section: HubGroupSection }>)
             />
             </WidgetGroupChildInputRepairContext.Provider>
             {menu.overlays}
-            {slotAddOpen ? <HomeWidgetAddPopoverEntry anchorRef={slotAnchorRef} onRequestClose={closeSlotAdd} groupId={group.id} testID={`${testID}.slotAdd`} /> : null}
+            {slotAddOpen ? <HomeWidgetAddPopoverEntry anchorRef={slotAnchorRef} onRequestClose={closeSlotAdd} group={group} testID={`${testID}.slotAdd`} /> : null}
         </View>
     );
 }
@@ -566,6 +567,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
     const focused = useIsFocused();
     const presented = useLayoutPresentationActive();
     const closeCustomize = React.useCallback(() => setCustomizeOpen(false), []);
+    const routePresented = useIsPresented();
     const rootHome = useOptionalWorkspaceNavigation(isWorkspaceRootHome);
     const presentingVerifiedLayout = Platform.OS === 'web' && rootHome && layout.hasSnapshot;
     const hasLocalLayout = layout.preview && layout.hasSnapshot;
@@ -627,6 +629,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
         height: homePlanetDrawnHeight(heroFrame.pane.height, planetFadeTo !== undefined
             ? { to: planetFadeTo } : undefined) }), [heroFrame.pane.height, heroFrame.pane.width, planetFadeTo]);
     const homeLoading = waitsForGuidance || (!layout.hasSnapshot && layout.status === 'loading');
+    const layoutRecovery = !homeLoading && !layout.hasSnapshot;
     const homeCovered = usePersonalHomeBootstrapCovered();
     const [homePlanetDrawn, setHomePlanetDrawn] = React.useState(false);
     const onHomePlanetDrawn = React.useCallback(() => setHomePlanetDrawn(true), []);
@@ -648,7 +651,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
     const readyForArrival = !layoutPending && arrivalPresented && !arrivalMotionPending && firstArrival === null && !homeUnavailable && !homeLoading
         && layout.hasSnapshot && (!arriving || heroPlaced);
     // A Home that cannot be reached, or cannot open its layout, says so on its own page with Retry.
-    const arrivalStopped = arriving && arrivalPresented && (homeUnavailable || (!homeLoading && !layout.hasSnapshot));
+    const arrivalStopped = arriving && arrivalPresented && (homeUnavailable || layoutRecovery);
     React.useEffect(() => { if (arrivalStopped) moveHomeArrival(null); }, [arrivalStopped]);
     const present = React.useCallback(() => presentReadyHome(arrivalPlanet.current), []);
     React.useLayoutEffect(() => {
@@ -670,7 +673,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
         layer: planetGeometry ? planetGlyphLayer({ geometry: planetGeometry, intensity: planetIntensity, digits: planetDigits, soft: phone,
             fade: planetFadeFrom !== undefined && planetFadeTo !== undefined ? { from: planetFadeFrom, to: planetFadeTo } : undefined }) : null,
     }), [guidance.kind, heroActive, phone, planetDigits, planetFadeFrom, planetFadeTo, planetGeometry, planetIntensity, planetPane, planetSource]);
-    // The presented Home holds the curtain until it arrives or reports it cannot be reached.
+    // The presented Home releases the curtain when it has a usable frame or a visible Retry.
     const homeArrived = React.useSyncExternalStore(subscribeHomeArrival, isHomeArrivalSettled, isHomeArrivalSettled);
     const belowHeroTop = heroFrame.hero?.nextTop;
     const readBelowHeroVisible = React.useCallback(() => belowHeroTop != null
@@ -685,12 +688,14 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
     React.useLayoutEffect(() => {
         if (hubShown && layout.hasSnapshot && showBelowHeroSections) setBelowHeroSectionsAdmitted(true);
     }, [hubShown, layout.hasSnapshot, showBelowHeroSections]);
-    useLaunchCurtainHold(arrivalPresented && !arriving && !homeUnavailable && !homeArrived && !warmFrame);
-    useMarkLaunchDestinationBodyMounted(focused && presented && (homeCovered || arriving || homeUnavailable || homeArrived || warmFrame), launchPathname);
-    const homeReport = React.useMemo(() => ({ waiting: homeLoading, target: momentTarget, drawn: homePlanetDrawn }),
-        [homeLoading, homePlanetDrawn, momentTarget]);
+    const launchBodyReady = homeUnavailable || layoutRecovery || homeArrived || warmFrame;
+    useLaunchCurtainHold(arrivalPresented && !arriving && !launchBodyReady);
+    useMarkLaunchDestinationBodyMounted(focused && presented && (homeCovered || arriving || launchBodyReady), launchPathname);
+    const homeReport = React.useMemo<HomeMomentReport>(() => ({
+        waiting: homeLoading, target: layoutRecovery ? { kind: 'none' } : momentTarget, drawn: homePlanetDrawn,
+    }), [homeLoading, homePlanetDrawn, layoutRecovery, momentTarget]);
     const loadingMoment = useHomeLoadingMoment({
-        waiting: homeLoading && isAtmosphereMomentOn(atmosphere.moments, 'loading'), start: 'mount', abort: homeUnavailable || firstArrival !== null || arriving || launchCurtain, paused: false,
+        waiting: homeLoading && isAtmosphereMomentOn(atmosphere.moments, 'loading'), start: 'mount', abort: homeUnavailable || layoutRecovery || firstArrival !== null || arriving || launchCurtain, paused: false,
         reducedMotion: atmosphere.reducedMotion, theme: homeTheme, pane: hubPane,
         home: homeReport, cover: <ItemList testID="home-hub.loading-cover">{null}</ItemList>,
     });
@@ -771,6 +776,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
     const composerSuggestions = heroActive || firstRun ? atmosphereSuggestions : 'tiles' as const;
     // A hero measurement only reaches the section list when it changes below-hero admission.
     const sectionList = React.useMemo(() => {
+        const savedIndices = new Map(layout.sections.map((section, index) => [section.id, index]));
         const slotProps = { layout, topLevelIds, onCustomize: openCustomize, placeholder: greeting.subtitle, composerSuggestions, machineStopped, noSessionsYet, tracker: widgetViewport, widgetDrag,
             customizing: customizeOpen, showGrips: customizeOpen, groupOperations, childTitle, groupNames, movementSourceItem: movement.sourceItem, homeSurface: surface };
         return (
@@ -781,14 +787,15 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
                 // With no machine yet, where agents will run is the one question: Machines leads the cards (58d AF1).
                 leadCardId={firstRunLeadId}
                 renderSection={(section, index, placement) => {
+                    const savedIndex = savedIndices.get(section.id) ?? index;
                     if (section.kind === 'builtin') {
                         if (!showBelowHeroSections && (section.id === HOME_HUB_SETUP_SECTION_ID || section.id === HOME_HUB_ATTENTION_SECTION_ID)) return null;
-                        return <HubSectionSlot key={section.id} section={section} index={index} ownsRow={placement.ownsRow} inRowOfThree={placement.inRowOfThree} leads={placement.leads} {...slotProps} />;
+                        return <HubSectionSlot key={section.id} section={section} index={savedIndex} ownsRow={placement.ownsRow} inRowOfThree={placement.inRowOfThree} leads={placement.leads} {...slotProps} />;
                     }
                     return (
                         // Ungroup fans its widgets out to their own cards; Group with merges cards into one.
                         <WidgetGroupMembershipArrivalView key={section.id} arrival={arrivals.get(section.id)} style={styles.card}>
-                            <HubSectionSlot section={section} index={index} ownsRow={placement.ownsRow} inRowOfThree={placement.inRowOfThree} leads={placement.leads} {...slotProps} />
+                            <HubSectionSlot section={section} index={savedIndex} ownsRow={placement.ownsRow} inRowOfThree={placement.inRowOfThree} leads={placement.leads} {...slotProps} />
                         </WidgetGroupMembershipArrivalView>
                     );
                 }}
@@ -807,7 +814,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
             </HomeReachabilityGate>
         );
     }
-    if (!layout.hasSnapshot) {
+    if (layoutRecovery) {
         return framed(<HomeReachabilityGate variant="pane">
             <ItemList testID="home-hub.layout.unavailable">
                 <SurfaceStateCard testID="home-hub.layout.error" kind="error"
@@ -827,7 +834,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
     // Home), then the brief's entry across the page (lab B0p). With the composer in the hero, what finished while
     // you were away follows the hero, so this leads it there; otherwise it leads the sections.
     const phoneLead = phone ? <>
-        <HomeBotFaces visible={focused && presented} />
+        <HomeBotFaces visible={routePresented && !homeCovered} animate={focused} />
         {!briefOpen && !firstRun ? <ItemGroup surface="none"><VoiceBriefButton open={briefOpen} block /></ItemGroup> : null}
     </> : null;
     const headerActions = (
@@ -949,7 +956,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
                             </HomeHubReadingColumn>
                             {heroComposer ? phoneLead : null}
                         </View>
-                        {heroComposer ? <HomeHubReadingColumn><HomeCompletedBots /></HomeHubReadingColumn> : null}
+                        {heroComposer ? <HomeHubReadingColumn><HomeCompletedBots /><HomeWaitingDates /></HomeHubReadingColumn> : null}
                     </View>
                     </React.Fragment> : (
                         // The greeting heads the reading column it shares with the composer, Needs your

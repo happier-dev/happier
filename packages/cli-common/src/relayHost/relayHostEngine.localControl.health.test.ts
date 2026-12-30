@@ -540,11 +540,14 @@ describe('RelayHostEngine (local health control)', () => {
 
     try {
       vi.useFakeTimers();
-      globalThis.fetch = vi.fn(async () => ({
-        ok: false,
-        status: 503,
-        json: async () => ({}),
-      })) as unknown as typeof fetch;
+      let markFirstHealthProbe = () => {};
+      const firstHealthProbe = new Promise<void>((resolve) => {
+        markFirstHealthProbe = resolve;
+      });
+      globalThis.fetch = vi.fn(async () => {
+        markFirstHealthProbe();
+        return { ok: false, status: 503, json: async () => ({}) };
+      }) as unknown as typeof fetch;
 
       vi.doMock('node:os', async () => {
         const actual = await vi.importActual<typeof import('node:os')>('node:os');
@@ -583,9 +586,17 @@ describe('RelayHostEngine (local health control)', () => {
         const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
         return {
           ...actual,
-          readFile: async (path: string) => path.endsWith('server.env')
-            ? 'PORT=24851\nHAPPIER_SERVER_HOST=127.0.0.1\n'
-            : '',
+          readFile: async (path: string) => {
+            if (path.endsWith('server.env')) return 'PORT=24851\nHAPPIER_SERVER_HOST=127.0.0.1\n';
+            if (path.endsWith('server.out.log') && vi.mocked(globalThis.fetch).mock.calls.length > 0) {
+              return JSON.stringify({ time: Date.now(), error: {
+                code: 'PERSONAL_HOME_BOOT_ADMISSION_BLOCKED',
+                reason: 'restore_recovery_required',
+                message: 'Personal Home configuration rollback artifact is outside the canonical layout.',
+              } });
+            }
+            return '';
+          },
         };
       });
 
@@ -604,15 +615,13 @@ describe('RelayHostEngine (local health control)', () => {
         channel: 'dev',
         action: 'restart',
       });
-      const rejectionExpectation = expect(controlPromise).rejects.toThrow(/healthy/i);
-
-      // The canonical service-plan owner completes through an async boundary before
-      // the health poll schedules its first retry. Synchronize on the real poll
-      // boundary rather than assuming control() schedules its timer immediately.
-      await vi.waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
+      const observed = controlPromise.catch((error: unknown) => error);
+      await Promise.race([firstHealthProbe, observed.then((result) => { throw result; })]);
       await vi.advanceTimersByTimeAsync(121_000);
 
-      await rejectionExpectation;
+      expect(await observed).toMatchObject({
+        message: expect.stringMatching(/did not become healthy[\s\S]*Personal Home configuration rollback artifact is outside the canonical layout/u),
+      });
     } finally {
       vi.useRealTimers();
       Object.defineProperty(process, 'platform', { value: originalPlatform });

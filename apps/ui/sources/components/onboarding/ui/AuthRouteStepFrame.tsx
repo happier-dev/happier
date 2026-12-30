@@ -9,7 +9,7 @@ import type { IconName } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 
 import { UnauthenticatedRouteShell } from '../unauthShell/UnauthenticatedRouteShell';
-import { UnauthenticatedStep } from '../unauthShell/UnauthenticatedStep';
+import { UnauthenticatedStep, type StepLeaveAction } from '../unauthShell/UnauthenticatedStep';
 import { StepQuietAction } from '../unauthShell/StepFormParts';
 import { StepBackContext, StepPrimaryButton, useStepBackOverride, useStepBackSlot } from '../unauthShell/stepBack';
 import { WizardModalShell } from './WizardModalShell';
@@ -73,7 +73,7 @@ export function UnauthenticatedRouteStep(props: Omit<RouteStepProps, 'title'> & 
     /** Place the step inside the owning workflow instead of mounting a route shell. */
     embedded?: boolean;
     /** A status step's own way out ("Back to Happier" to the root); defaults to the shell's Back under that label. */
-    leave?: Readonly<{ onPress: () => void; testID?: string }>;
+    leave?: Omit<StepLeaveAction, 'label'>;
 }>) {
     // A lone quiet action (Cancel while a sign-in can still be stopped) stays quiet: it is a
     // text action on the column, never promoted to the step's filled primary.

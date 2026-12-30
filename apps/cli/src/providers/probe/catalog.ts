@@ -1,4 +1,10 @@
 import { applyProviderCatalogRefreshV1 } from '@happier-dev/protocol/providers/catalog/merge';
+import { resolveProviderCatalogProbePathV1 } from '@happier-dev/protocol/providers/catalog/descriptorV1';
+import type { TeamCredentialDirectMaterialPayloadV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+
+import { createProviderRedactionLease } from '../spawn/redaction';
+import { refuseProviderDispatchDestination } from '../spawn/resolve';
+import { renderProviderProbeCredential } from '../spawn/runtimeCredential';
 import { createProviderCatalogFingerprintV1, createProviderEndpointFingerprintV1, createProviderProbeRequestFingerprintV1, createProviderManagedProbeRequestFingerprintV1 } from '@happier-dev/protocol/providers/securityFingerprintsV1';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { createProviderManagedRuntimeBindingEqualityKeyV1 } from '@happier-dev/protocol/providers/contributions';
@@ -35,6 +41,21 @@ import {
   type ProviderOperationLifetime,
 } from '../operationLifetime';
 import type { ManagedProviderSourceModelCatalog } from '@/plugins/runtime/invocation/services/managedServicesAdapter';
+import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { logger } from '@/ui/logger';
+
+async function closeManagedCatalogLaunch(launch: Readonly<{ close(): Promise<void> }>): Promise<void> {
+  try {
+    await launch.close();
+  } catch (error) {
+    const { errorClass, errorCode } = readUnexpectedActionErrorDiagnosticV1(error);
+    try {
+      logger.warnLocalFile('[Provider] Managed catalog cleanup failed', { errorClass, errorCode });
+    } catch {
+      // Diagnostic output cannot replace the catalog outcome.
+    }
+  }
+}
 
 export type ProviderProbeEndpoint = Readonly<{
   endpointTemplateId: string;
@@ -136,18 +157,18 @@ function replaceObservedModelLoadStates(
     })));
 }
 
-type ResolvedProviderProbeRequest = Readonly<{
+type ResolvedProviderProbeRequest<Endpoint extends ProviderProbeEndpoint = ProviderProbeEndpoint> = Readonly<{
   probe: ProviderCatalogProbeV1;
-  endpoint: ProviderProbeEndpoint;
+  endpoint: Endpoint;
   requestFingerprint: ReturnType<typeof createProviderProbeRequestFingerprintV1>;
 }>;
 
-function resolveProviderProbeRequests(input: Readonly<{
-  endpoints: readonly ProviderProbeEndpoint[];
+function resolveProviderProbeRequests<Endpoint extends ProviderProbeEndpoint>(input: Readonly<{
+  endpoints: readonly Endpoint[];
   probes: readonly ProviderCatalogProbeV1[];
   catalogFallback?: ProviderCatalogCommandFallbackV1;
 }>): Readonly<{
-  requests: readonly ResolvedProviderProbeRequest[];
+  requests: readonly ResolvedProviderProbeRequest<Endpoint>[];
   catalogFingerprint: ReturnType<typeof createProviderCatalogFingerprintV1>;
 }> {
   const endpointById = new Map(input.endpoints.map((endpoint) => [endpoint.endpointTemplateId, endpoint]));
@@ -180,6 +201,70 @@ function resolveProviderProbeRequests(input: Readonly<{
       } : {}),
     }),
   };
+}
+
+function supplementalProbes(requests: readonly ResolvedProviderProbeRequest[], primary: ResolvedProviderProbeRequest) {
+  return requests.filter(request => request.probe.supplemental && request.endpoint === primary.endpoint);
+}
+
+function dispatchCatalogProbe(
+  client: Pick<ProviderProbeClientPort, 'getCatalog'>,
+  { endpoint, probe }: ResolvedProviderProbeRequest,
+  options: Omit<ProviderCatalogGetRequest, 'endpointUrl' | 'path' | 'parser' | 'publicHeaders'>,
+  supplements: Parameters<ProviderProbeClientPort['getCatalog']>[1],
+  lifetime?: ProviderOperationLifetime,
+) {
+  return observeProviderOperationPhase(lifetime, 'catalog_dispatch', () => client.getCatalog({
+    endpointUrl: endpoint.normalizedUrl, path: probe.path, parser: probe.parser, publicHeaders: endpoint.publicHeaders,
+    ...options,
+  }, supplements));
+}
+
+/** Read the sealed Provider catalog without retaining an observation or admitting a Saved Secret. */
+export async function readSealedProviderCatalog(input: Readonly<{
+  material: Extract<TeamCredentialDirectMaterialPayloadV1['material'], { kind: 'provider_api_key' }>;
+  probes: readonly ProviderCatalogProbeV1[];
+  client: Pick<ProviderProbeClientPort, 'getCatalog'>;
+  context: Parameters<typeof refuseProviderDispatchDestination>[2];
+  resolveParsers: () => Promise<ContributedProviderCatalogParserBinding | null | undefined>;
+  lifetime: ProviderOperationLifetime;
+}>) {
+  const { material, lifetime } = input;
+  const empty = { snapshot: null, staleProbeModels: [] };
+  const endpoints = material.runtimeBinding.endpoints.filter(endpoint =>
+    endpoint.credentialTransport.uses.includes('probe') && endpoint.credentialTransport.protocols.includes(endpoint.protocol)
+    && !endpoint.credentialTransport.additionalCredentials?.length);
+  const probes = input.probes.flatMap(probe => {
+    const endpoint = endpoints.find(endpoint => endpoint.endpointTemplateId === probe.endpointTemplateId);
+    const path = endpoint && resolveProviderCatalogProbePathV1(probe, endpoint.normalizedUrl, endpoint.publicHeaders);
+    return path ? [{ ...probe, path }] : [];
+  });
+  const { requests } = resolveProviderProbeRequests({ endpoints, probes });
+  const primary = requests.filter(request => !request.probe.supplemental);
+  if (!primary.length) return empty;
+  const parsers = await awaitWithinProviderOperation(input.resolveParsers(), lifetime);
+  for (const request of primary) {
+    const { endpoint } = request;
+    const authorizeDestination: ProviderCatalogGetRequest['authorizeDestination'] = async destination => {
+      const refusal = refuseProviderDispatchDestination(destination, endpoint.normalizedUrl, input.context);
+      if (refusal) throw new ProviderProbeDestinationAuthorizationError(refusal);
+    };
+    try {
+      const result = await dispatchCatalogProbe(input.client, request, {
+        contributedCatalogParsers: parsers?.parsersByFormat, credentialPolicy: 'required', authorizeDestination,
+        signal: lifetime.signal, wallDeadlineAtMs: lifetime.wallDeadlineAtMs,
+        resolveCredential: async () => {
+          const credential = renderProviderProbeCredential(material.value, endpoint.credentialTransport);
+          return { credential, ...createProviderRedactionLease({ values: [material.value, credential.value] }) };
+        },
+      }, supplementalProbes(requests, request).map(({ probe }) => ({ path: probe.path, parser: probe.parser, authorizeDestination })), lifetime);
+      return applyProviderCatalogRefreshV1(empty, { status: 'success', observedAt: Date.now(), models: result.catalog.models });
+    } catch (error) {
+      lifetime.signal?.throwIfAborted();
+      if (!(error instanceof ProviderProbeClientError || error instanceof ProviderProbeDestinationAuthorizationError)) throw error;
+    }
+  }
+  return empty;
 }
 
 type ManagedCatalogSourceResolution = Readonly<{
@@ -325,30 +410,6 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
 }>) {
   const now = dependencies.now ?? Date.now;
 
-  async function updateAuthorized(
-    authorizations: readonly Readonly<{ ticket: TTicket; request: ProviderProbeAuthorizationRequest }>[],
-    transform: (state: ProviderRuntimeStateFileV1) => ProviderRuntimeStateFileV1,
-    operationScope?: ProviderProbeOperationScope,
-  ): Promise<ProviderErrorV1 | null> {
-    try {
-      await dependencies.runtimeStore.update(async (state) => {
-        for (const authorization of authorizations) {
-          const validation = await dependencies.authorization.revalidate?.(
-            authorization.ticket,
-            authorization.request,
-            operationScope,
-          );
-          if (validation?.ok === false) throw new ProviderProbeCommitAuthorizationError(validation.error);
-        }
-        return transform(state);
-      });
-      return null;
-    } catch (error) {
-      if (error instanceof ProviderProbeCommitAuthorizationError) return error.error;
-      throw error;
-    }
-  }
-
   async function updateTransientEndpointHealthAuthorized(
     authorizations: readonly Readonly<{ ticket: TTicket; request: ProviderProbeAuthorizationRequest }>[],
     transform: (
@@ -376,7 +437,8 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
     }
   }
 
-  return {
+  const observationKey = Symbol('committed Provider probe observation');
+  const catalogProbe = {
     async refresh(input: Readonly<{
       connectionId: string;
       machineId: string;
@@ -391,13 +453,81 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
       /** One declaration-owned source per managed endpoint used by the catalog. */
       managedSources?: readonly ProviderManagedCatalogSource[];
       contributedCatalogParsers?: ContributedProviderCatalogParserBinding;
-    }>): Promise<ProviderCatalogRefreshResult> {
+    }>, onCommittedObservation?: (state: ProviderRuntimeStateFileV1) => void): Promise<ProviderCatalogRefreshResult> {
       if (input.probes.length === 0) return { status: 'not_supported' };
       const connectionId = ProviderConnectionIdSchema.parse(input.connectionId);
       const machineId = ProviderMachineIdSchema.parse(input.machineId);
+      async function updateAuthorized(
+        authorizations: readonly Readonly<{ ticket: TTicket; request: ProviderProbeAuthorizationRequest }>[],
+        transform: (state: ProviderRuntimeStateFileV1) => ProviderRuntimeStateFileV1,
+        operationScope?: ProviderProbeOperationScope,
+      ): Promise<ProviderErrorV1 | null> {
+        try {
+          const committed = await dependencies.runtimeStore.update(async (state) => {
+            for (const authorization of authorizations) {
+              const validation = await dependencies.authorization.revalidate?.(
+                authorization.ticket,
+                authorization.request,
+                operationScope,
+              );
+              if (validation?.ok === false) throw new ProviderProbeCommitAuthorizationError(validation.error);
+            }
+            return transform(state);
+          }, connectionId);
+          onCommittedObservation?.(committed);
+          return null;
+        } catch (error) {
+          if (error instanceof ProviderProbeCommitAuthorizationError) return error.error;
+          throw error;
+        }
+      }
+
       const contributedParsers = input.contributedCatalogParsers;
       const operationScope = input.operationScope;
       const catalogParsers = contributedParsers?.parsersByFormat;
+      type FailedCatalogAuthorization = Readonly<{
+        ticket: TTicket;
+        request: ProviderProbeAuthorizationRequest;
+        observationAuthorizationFingerprint: ProviderObservationAuthorizationFingerprintV1;
+      }>;
+      const markFailedCatalogObservation = (
+        catalogFingerprint: ReturnType<typeof createProviderCatalogFingerprintV1>,
+        failedAuthorizations: readonly FailedCatalogAuthorization[],
+        isRuntimeCurrent?: () => boolean,
+      ) => {
+        const failedAt = now();
+        const attemptedAuthorizationFingerprints = new Set(
+          failedAuthorizations.map((authorization) => authorization.observationAuthorizationFingerprint),
+        );
+        return updateAuthorized(failedAuthorizations, (state) => {
+          if (isRuntimeCurrent?.() === false) {
+            throw new ProviderProbeCommitAuthorizationError(
+              createProviderErrorV1('provider_authorization_changed', { connectionId, machineId }),
+            );
+          }
+          return {
+            ...state,
+            catalogs: state.catalogs.map((previous) => {
+              if (previous.key.machineId !== machineId
+                || previous.key.connectionId !== connectionId
+                || previous.key.catalogFingerprint !== catalogFingerprint
+                || !attemptedAuthorizationFingerprints.has(previous.key.observationAuthorizationFingerprint)
+                || !previous.state.snapshot) return previous;
+              return {
+                ...previous,
+                state: {
+                  catalogObservationId: previous.state.catalogObservationId,
+                  ...applyProviderCatalogRefreshV1(
+                    { snapshot: previous.state.snapshot, staleProbeModels: previous.state.staleProbeModels },
+                    { status: 'failed', failedAt },
+                  ),
+                },
+                lastAccessedAt: failedAt,
+              };
+            }),
+          };
+        }, operationScope);
+      };
       if (input.managedSources) {
         if (input.mode === 'health') return { status: 'not_supported' };
         if (!dependencies.managedCatalogRuntime) {
@@ -522,7 +652,7 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
           // finishes after the admitted operation retires, release the exact
           // launch rather than abandoning SVC09 custody.
           void launchPromise.then(async (late) => {
-            if (late.ok) await late.close();
+            if (late.ok) await closeManagedCatalogLaunch(late);
           }, () => {});
           if (error instanceof ProviderOperationAbandonedError) {
             if (error.reason === 'cancelled') throw new ProviderProbeCancelledError();
@@ -711,6 +841,10 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
               if (fallback.error) lastError = fallback.error;
             }
           }
+          if (lastError) {
+            const staleCommitError = await markFailedCatalogObservation(catalogFingerprint, failedAuthorizations, launched.isCurrent);
+            if (staleCommitError) return { status: 'error', error: staleCommitError };
+          }
           return {
             status: 'error',
             error: lastError ?? createProviderErrorV1('provider_probe_response_invalid', {
@@ -718,20 +852,13 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
               machineId,
             }),
           };
-        } catch (error) {
-          if (error instanceof ProviderProbeCancelledError) throw error;
-          throw error;
         } finally {
-          await launched.close();
+          await closeManagedCatalogLaunch(launched);
         }
       }
       const { requests, catalogFingerprint } = resolveProviderProbeRequests(input);
       let lastError: ProviderErrorV1 | undefined;
-      const failedAuthorizations: Array<Readonly<{
-        ticket: TTicket;
-        request: ProviderProbeAuthorizationRequest;
-        observationAuthorizationFingerprint: ProviderObservationAuthorizationFingerprintV1;
-      }>> = [];
+      const failedAuthorizations: FailedCatalogAuthorization[] = [];
 
       const authorizeRequest = async (request: ResolvedProviderProbeRequest) => {
         const authorizationRequest: ProviderProbeAuthorizationRequest = {
@@ -759,8 +886,7 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
             const result = await dependencies.authorization.authorizeDestination(ticket, admittedRequest, destination, operationScope);
             if (!result.ok) throw new ProviderProbeDestinationAuthorizationError(result.error);
           };
-        for (const supplement of requests) {
-          if (!supplement.probe.supplemental || supplement.endpoint !== request.endpoint) continue;
+        for (const supplement of supplementalProbes(requests, request)) {
           const admitted = await authorizeRequest(supplement);
           if (!admitted.authorization.ok) return { status: 'error', error: admitted.authorization.error };
           commitAuthorizations.push({ ticket: admitted.authorization.ticket, request: admitted.authorizationRequest });
@@ -843,14 +969,10 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
         };
         try {
           const credentialRef = authorization.credentialRef;
-          const result = await observeProviderOperationPhase(operationScope?.lifetime, 'catalog_dispatch', () => dependencies.client.getCatalog({
-            endpointUrl: request.endpoint.normalizedUrl,
-            path: request.probe.path,
-            parser: request.probe.parser,
+          const result = await dispatchCatalogProbe(dependencies.client, request, {
             ...(catalogParsers
               ? { contributedCatalogParsers: catalogParsers }
               : {}),
-            publicHeaders: request.endpoint.publicHeaders,
             credentialPolicy: request.endpoint.credentialPolicy ?? 'optional',
             ...(request.endpoint.customEndpoint ? { customEndpoint: true } : {}),
             authorizeDestination: authorizeDestinationFor(authorization.ticket, authorizationRequest),
@@ -863,7 +985,7 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
             }),
             ...(input.signal ? { signal: input.signal } : {}),
             ...(input.wallDeadlineAtMs !== undefined ? { wallDeadlineAtMs: input.wallDeadlineAtMs } : {}),
-          }, supplementReads));
+          }, supplementReads, operationScope?.lifetime);
           if (result.requestFingerprint !== request.requestFingerprint) {
             throw new TypeError('Provider probe client returned a mismatched request fingerprint');
           }
@@ -892,6 +1014,7 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
             };
             const catalogRecord = {
               key: catalogKey,
+              sourceEndpointUrl: request.endpoint.normalizedUrl,
               state: { catalogObservationId, ...transition },
               lastAccessedAt: observedAt,
             };
@@ -1025,6 +1148,7 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
                 ...state,
                 catalogs: [...replaceProviderRuntimeStateRecord('catalogs', state.catalogs, {
                   key: catalogKey,
+                  sourceEndpointUrl: fallbackEndpoint.normalizedUrl,
                   state: { catalogObservationId, ...transition },
                   lastAccessedAt: observedAt,
                 })],
@@ -1044,33 +1168,23 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
         if (fallback.error) lastError = fallback.error;
       }
 
-      const failedAt = now();
-      const attemptedAuthorizationFingerprints = new Set(
-        failedAuthorizations.map((authorization) => authorization.observationAuthorizationFingerprint),
-      );
-      const staleCommitError = await updateAuthorized(failedAuthorizations, (state) => ({
-        ...state,
-        catalogs: state.catalogs.map((previous) => {
-          if (previous.key.machineId !== machineId
-            || previous.key.connectionId !== connectionId
-            || previous.key.catalogFingerprint !== catalogFingerprint
-            || !attemptedAuthorizationFingerprints.has(previous.key.observationAuthorizationFingerprint)
-            || !previous.state.snapshot) return previous;
-          return {
-            ...previous,
-            state: {
-              catalogObservationId: previous.state.catalogObservationId,
-              ...applyProviderCatalogRefreshV1(
-                { snapshot: previous.state.snapshot, staleProbeModels: previous.state.staleProbeModels },
-                { status: 'failed', failedAt },
-              ),
-            },
-            lastAccessedAt: failedAt,
-          };
-        }),
-      }), operationScope);
+      const staleCommitError = await markFailedCatalogObservation(catalogFingerprint, failedAuthorizations);
       if (staleCommitError) return { status: 'error', error: staleCommitError };
       return { status: 'error', error: lastError };
+    },
+  };
+  return {
+    refresh: (input: Parameters<typeof catalogProbe.refresh>[0]) => catalogProbe.refresh(input),
+    async refreshWithObservation(input: Parameters<typeof catalogProbe.refresh>[0]): Promise<ProviderCatalogRefreshResult> {
+      let committed: ProviderRuntimeStateFileV1 | undefined;
+      const result = await catalogProbe.refresh(input, state => { committed = state; });
+      // Only current joined waiters need these records. Keep them out of wire
+      // responses and the scheduler's retained Retry-After error.
+      if (committed) Object.defineProperty(result, observationKey, { value: committed });
+      return result;
+    },
+    readCommittedObservation(result: ProviderCatalogRefreshResult): ProviderRuntimeStateFileV1 | undefined {
+      return (result as ProviderCatalogRefreshResult & { [observationKey]?: ProviderRuntimeStateFileV1 })[observationKey];
     },
   };
 }

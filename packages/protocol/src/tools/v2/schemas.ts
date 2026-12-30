@@ -2,15 +2,8 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import type { KnownCanonicalToolNameV2 } from './names.js';
 import { ScriptToolInputV2Schema, ScriptToolResultV2Schema } from './scriptV2.js';
-import { ToolHappyMetaV2Schema, ToolHappierMetaSchema } from './meta.js';
+import { ToolTranscriptEnvelopeV2Schema as BaseEnvelopeSchema } from './meta.js';
 import { StructuredQuestionAnswerDetailsV1Schema, StructuredQuestionAnswersV1Schema } from '../structuredQuestionAnswersV1.js';
-
-const BaseEnvelopeSchema = lazyZodSchema(() => z.looseObject({
-  _happier: z.optional(ToolHappierMetaSchema),
-  // Legacy envelope key accepted for migration back-compat.
-  _happy: z.optional(ToolHappyMetaV2Schema),
-  _raw: z.optional(z.unknown()),
-}));
 
 // Common primitives (shared between many tools).
 const FilePathSchema = lazyZodSchema(() => z.string().check(z.minLength(1)));

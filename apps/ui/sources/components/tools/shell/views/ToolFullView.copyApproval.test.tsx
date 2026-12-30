@@ -17,7 +17,6 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { createUseSettingMock } from '@/dev/testkit/mocks/storage';
 import { renderWithSessionTranscriptSource as renderScreen } from '@/dev/testkit';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
-import { resolveToolCallOutcome } from '../presentation/resolveToolCallOutcome';
 import { installToolShellCommonModuleMocks, makeToolCall } from './ToolView.testHelpers';
 
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
@@ -51,6 +50,7 @@ installDisconnectedServerSocketBoundary();
 await import('@/sync/syncEngine');
 
 const { ToolFullView } = await import('./ToolFullView');
+const { resolveToolCallOutcome } = await import('../presentation/resolveToolCallOutcome');
 const { ToolDetailsPageHeader } = await import('../presentation/ToolDetailsPageHeader');
 
 function headerOutcome(screen: Awaited<ReturnType<typeof renderScreen>>): string | undefined {

@@ -24,9 +24,9 @@ describe('parseConnectArgs', () => {
     expect(res.options.device).toBe(true);
   });
 
-  it('defaults profile to default', () => {
+  it('preserves an omitted profile', () => {
     const res = parseConnectArgs(['codex']);
-    expect(res.options.profileId).toBe('default');
+    expect(res.options.profileId).toBeNull();
   });
 
   it('parses --oauth', () => {

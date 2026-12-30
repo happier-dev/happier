@@ -2,7 +2,7 @@ import { THEME_ACTION_IDS } from '@happier-dev/protocol/actions/themeActionIdsV1
 import { clientActionUnavailable } from '@happier-dev/protocol/actions/clientDispatchV1';
 import type { ThemeActionInput, ThemeActionRequest, ThemeCssCoverage, ThemeCssDetailedCoverage } from '@happier-dev/protocol/actions/themeActionFamily';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
-import { mergeThemeProfileDocumentEdit, type PersonalThemeCss, type ThemeProfileMode, type ThemeReference, type ThemeProfileDocument } from '@happier-dev/protocol/account/settings/themeProfiles';
+import { mergeThemeProfileDocumentEdit, type PersonalThemeCss, type ThemeLibrarySaveResult, type ThemeProfileMode, type ThemeReference, type ThemeProfileDocument } from '@happier-dev/protocol/account/settings/themeProfiles';
 
 import { importThemeProfileFromJson, exportThemeProfileToJson } from '@/theme/profiles/themeProfileImportExport';
 import type { ThemeProfileLibraryWithRead } from '@/theme/profiles/themeProfileLibrary';
@@ -91,12 +91,12 @@ export function createThemeActionExecute(host: ThemeActionHost): NonNullable<Act
                     const theme = await library.read(ref, needsRuntime ? Boolean(runtime) : include.includes('document'));
                     if (!theme) return { ok: false as const, errorCode: 'theme_not_found', error: 'theme_not_found' };
                     if (needsRuntime && !runtime) return clientActionUnavailable(request.actionId);
-                    const { entry, document } = theme;
+                    const { entry, document, revision } = theme;
                     if (include.includes('coverage') && document) await (await loadPrepareThemeCssModule()).prepareThemeProfileCssAsync(document.profile);
                     const surfaceMap = includeSurfaceMap ? runtime?.surfaceMap?.(document!, entry.mode) : undefined;
                     if (includeSurfaceMap && !surfaceMap?.length) return clientActionUnavailable(request.actionId);
                     return { entry,
-                        ...(include.includes('document') ? { document } : {}),
+                        ...(include.includes('document') ? { document, ...(revision ? { revision } : {}) } : {}),
                         ...(include.includes('coverage') && document ? { coverage: runtime!.detailedCoverage(document) } : {}),
                         ...(include.includes('surfaceMap') ? { surfaceMap } : {}),
                         ...(include.includes('guide') ? { guide: themeGuide(surfaceMap!) } : {}),
@@ -161,15 +161,26 @@ export function createThemeActionExecute(host: ThemeActionHost): NonNullable<Act
                     return { applied: { mode: request.input.mode, ...(clientId ? { clientId } : {}) }, undoHandle: result.undo! };
                 }
                 case THEME_ACTION_IDS.save: {
-                    if (request.input.ref && request.input.ref.kind !== 'artifact') {
+                    const { ref, expectedRevision, useInMode } = request.input;
+                    if (ref && ref.kind !== 'artifact') {
                         return { ok: false as const, errorCode: 'theme_immutable_source', error: 'theme_immutable_source' };
                     }
-                    const document = request.input.ref
-                        ? mergeThemeProfileDocumentEdit(request.input.document, { id: request.input.ref.id })
-                        : request.input.document;
-                    const result = await library.save({ document });
+                    if (expectedRevision && !ref) {
+                        return { ok: false as const, errorCode: 'invalid_action_input', error: 'invalid_action_input' };
+                    }
+                    // Versioned saves resolve their target in the library. Legacy named saves can address a cold Artifact.
+                    if (ref && !expectedRevision && !await library.get(ref)) {
+                        return { ok: false as const, errorCode: 'theme_not_found', error: 'theme_not_found' };
+                    }
+                    const document = ref ? mergeThemeProfileDocumentEdit(request.input.document, { id: ref.id }) : request.input.document;
+                    const result: ThemeLibrarySaveResult = !ref && useInMode
+                        ? await library.keep({ document, mode: useInMode })
+                        : await library.save({ document, ...(expectedRevision ? { expectedRevision } : {}) });
                     if (!result.entry) return { ok: false as const, errorCode: 'theme_not_found', error: 'theme_not_found' };
-                    return { entry: result.entry, ...(result.undo ? { undoHandle: result.undo } : {}) };
+                    const undo = ref && useInMode
+                        ? (await library.select({ reference: result.entry.reference, mode: useInMode })).undo
+                        : result.undo;
+                    return { entry: result.entry, ...(result.revision ? { revision: result.revision } : {}), ...(undo ? { undoHandle: undo } : {}) };
                 }
                 case THEME_ACTION_IDS.undo:
                     await library.undo(request.input.undoHandle);
@@ -206,7 +217,7 @@ export function createThemeActionExecute(host: ThemeActionHost): NonNullable<Act
 function themeGuide(surfaceMap: readonly ThemeSurfacePaintDescriptor[]): string {
     return [
         'Try a theme on this device in the requested mode before keeping it. Ask how it looks. Revert restores the saved appearance and selection. A null document tries the mode\'s base theme.',
-        'Keep and Apply fill the requested mode slot. Adaptive stays Adaptive; an explicit Light or Dark appearance switches to the requested mode. One Undo restores the mode and selection together. Keeping an existing library theme reuses its reference.',
+        'Keep and Apply fill the requested mode slot. Adaptive stays Adaptive; an explicit Light or Dark appearance switches to the requested mode. One Undo restores the mode and selection together. Keeping an existing library theme reuses its reference. To change a saved theme, read its document, then save it with its ref and the returned revision as expectedRevision, and apply it: Keep refuses changed content under an existing id.',
         'Prefer editable colour tokens to CSS. CSS supports the published surface hooks; coverage reports which rules also work on native devices.',
         JSON.stringify({ tokens: THEME_PROFILE_TOKEN_DEFINITIONS, surfaceMap }),
     ].join('\n');

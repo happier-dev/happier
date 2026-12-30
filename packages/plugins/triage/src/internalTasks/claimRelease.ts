@@ -5,10 +5,24 @@ export type TriageTaskClaimReleaseReasonV1 = NonNullable<
   ReturnType<typeof deriveTodoClaimReleaseV1>
 >;
 
+export type TriageTaskClaimActivityV1 =
+  | Readonly<{ kind: 'released'; reason: TriageTaskClaimReleaseReasonV1 }>
+  | Readonly<{ kind: 'held'; activity: 'working' | 'notWorking' | 'unobserved' }>;
+
+/** Only the observed Session of this claim can supply its activity. */
+export function readTriageTaskClaimActivityV1(
+  claim: Parameters<typeof deriveTodoClaimReleaseV1>[0],
+  claimant: Readonly<Pick<SessionStateV1, 'taskClaimFacts'> & { workStatus: Pick<SessionStateV1['workStatus'], 'bucket'> }> | undefined,
+): TriageTaskClaimActivityV1 {
+  const reason = readTriageTaskClaimReleaseV1(claim, claimant?.taskClaimFacts);
+  if (reason !== null) return { kind: 'released', reason };
+  return { kind: 'held', activity: claimant === undefined ? 'unobserved' : claimant.workStatus.bucket === 'working' ? 'working' : 'notWorking' };
+}
+
 /**
  * A still-claimed Happier Task's positive release fact, read from its claiming Session's own task-claim facts: the
- * claimed Run ended, or the claim's host went away after the claim. A pending question holds the claim. The list's
- * Ready lens and the Task's detail both read release through this one reader.
+ * claimed Run ended, or the claim's host went away after the claim. A pending question holds the claim. The list and
+ * detail use this observation to offer a versioned replacement.
  */
 export function readTriageTaskClaimReleaseV1(
   claim: Parameters<typeof deriveTodoClaimReleaseV1>[0],

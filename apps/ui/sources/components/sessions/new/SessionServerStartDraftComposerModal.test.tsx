@@ -1,5 +1,4 @@
-import { AgentInputSelectionListPopover } from '@/components/sessions/agentInput/components/AgentInputSelectionListPopover';
-import { Item } from '@/components/ui/lists/Item';
+import { AgentInputSelectionListPopover, type AgentInputSelectionListPopoverProps } from '@/components/sessions/agentInput/components/AgentInputSelectionListPopover';
 import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -25,6 +24,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import type { CustomModalChromeConfig } from '@/modal';
 import type { PluginSurfaceHostApiMethodHandler } from '@/components/plugins/surfaces/createPluginSurfaceHostApi';
 import type { SessionAuthoringPresentation } from './newSessionSeedNavigation';
+import type { SelectionListStep } from '@/components/ui/selectionList';
 import type { DropdownMenuProps } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { PluginUiExecuteActionRequestV1Schema, PluginUiJsonObjectV1Schema, type PluginUiJsonValueV1, type PluginUiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
@@ -74,6 +74,7 @@ const { serverScopedRpcSocketPool } = await import('@/sync/runtime/orchestration
 const { resetScopedMachineTransportCacheForTests } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool');
 const { createAuthoringMemoryHttpBoundary } = await import('@/dev/testkit/mocks/authoringMemoryHttp');
 const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+const { applyConnectedAccountCatalogSnapshot } = await import('@/sync/store/settings/connectedAccountCatalogSnapshot');
 const { SessionServerStartDraftComposerModal } = await import('./SessionServerStartDraftComposerModal');
 const { SessionServerStartDraftRecipeEditor } = await import('./SessionServerStartDraftRecipeEditor');
 const { SessionServerStartDraftComposerBody } = await import('./SessionServerStartDraftComposerBody');
@@ -101,7 +102,8 @@ const { resetSessionDraftRepositoryForTests } = await import('@/sync/ops/session
 /** The recipe's folder is New Session's folder chip and picker (owner 2026-11-12: two chips everywhere). */
 async function chooseRecipeFolder(screen: Awaited<ReturnType<typeof renderScreen>>, path: string) {
     await screen.pressByTestIdAsync('agent-input-path-chip');
-    await act(async () => { screen.findByType(NewSessionPathSelectionContent).props.onSubmitSelectedPath(path); });
+    const picker = screen.findByType(NewSessionPathSelectionContent);
+    await act(async () => { picker.props.onChangeSelectedPath(path); picker.props.onSubmitSelectedPath(path); });
 }
 
 function fixtureAccountLifetime() {
@@ -263,7 +265,7 @@ describe('mounted Session server-start recipe composer', () => {
         />);
         await waitForHomeGovernance(() => expect(screen.findByType(SessionServerStartDraftComposerBody).props.model.machineReady).toBe(true));
 
-        const add = screen.findAllByType(RoundButton).find(button => button.props.testID === 'participant-recipe-save');
+        const add = screen.findAllByType(RoundButton).find(button => button.props.testID === 'participant-recipe.use');
         expect(add?.props.disabled).toBe(true);
         expect(screen.findAllByProps({ children: 'errors.daemonUnavailableBody' })).toHaveLength(0);
         await waitForHomeGovernance(() => {
@@ -305,7 +307,7 @@ describe('mounted Session server-start recipe composer', () => {
             await waitForHomeGovernance(() => expect(read).toHaveBeenCalledTimes(2));
             await act(async () => retryRead.resolve(Response.json({ status: 'deleted', revision: 1 })));
             await waitForHomeGovernance(() => expect(status()?.props.kind).toBe('empty'));
-            expect(screen.findAllByType(RoundButton).find(button => button.props.testID === 'participant-recipe-save')?.props.disabled).toBe(true);
+            expect(screen.findAllByType(RoundButton).find(button => button.props.testID === 'participant-recipe.use')?.props.disabled).toBe(true);
         } finally {
             await act(async () => {
                 firstRead.resolve(Response.json({ status: 'deleted', revision: 1 }));
@@ -368,7 +370,7 @@ describe('mounted Session server-start recipe composer', () => {
             await waitForHomeGovernance(() => expect(sectionRequested).toHaveBeenCalled());
             expect(screen.findAllByType(ItemLoadStateRows).some(row => row.props.state.kind === 'loading')).toBe(true);
             expect(screen.findAllByType(SurfaceStateCard).filter(card => card.props.testID === 'server-start-draft-agents-status')).toHaveLength(0);
-            expect(screen.findAllByType(RoundButton).find(button => button.props.testID === 'participant-recipe-save')?.props.disabled).toBe(true);
+            expect(screen.findAllByType(RoundButton).find(button => button.props.testID === 'participant-recipe.use')?.props.disabled).toBe(true);
         } finally {
             await act(async () => sections.resolve());
         }
@@ -459,6 +461,35 @@ describe('mounted Session server-start recipe composer', () => {
             .toMatchObject({ kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } }));
     });
 
+    it('starts a recipe that names no folder in the folder last used on that Machine', async () => {
+        await act(async () => storage.setState(state => ({ ...state, authoringMemory: { ...state.authoringMemory,
+            recentMachinePaths: [{ machineId: 'another', path: '/elsewhere' }, { machineId: 'machine-1', path: '/work/repo' }] } })));
+        const screen = await renderScreen(<SessionServerStartDraftRecipeEditor seed={{}}
+            target={{ serverId, machineId: 'machine-1' }} accountLifetime={fixtureAccountLifetime()} onResolve={vi.fn()} />);
+        await waitForHomeGovernance(() => expect(screen.findByType(SessionServerStartDraftComposerBody).props.model.directory).toBe('/work/repo'));
+    });
+
+    it('defaults a recipe on a shared Machine to the requester workspace', async () => {
+        await act(async () => {
+            const machine = storage.getState().machines['machine-1']!;
+            storage.getState().applyMachines([{
+                ...machine, isShared: true, metadataVersion: machine.metadataVersion + 1,
+                metadata: { ...machine.metadata!, platform: 'linux', homeDir: '/custodian/private',
+                    agentIsolation: { enabled: true, memberProvisioning: 'linuxUsersV1' } },
+            }], true, { sourceServerId: serverId });
+        });
+        network.setRpcAckResponder(async request => request.method === RPC_METHODS.MACHINES_AGENT_ISOLATION_STATUS
+            ? { ok: true, result: { protection: 'member_separated', status: { kind: 'effective', platform: 'linux' },
+                directories: { home: '/member/home', workspace: '/member/workspace' } } }
+            : { ok: false, error: 'Not available in fixture', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
+        const screen = await renderScreen(<SessionServerStartDraftRecipeEditor seed={{}}
+            target={{ serverId, machineId: 'machine-1' }} accountLifetime={fixtureAccountLifetime()} onResolve={vi.fn()} />);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByType(SessionServerStartDraftComposerBody)
+                .props.model.directory).toBe('/member/workspace'));
+        } finally { await screen.unmount(); }
+    });
+
     it("names the model of a Provider connection as the connection does", async () => {
         const modelId = 'deepseek/deepseek-v4.1-flash';
         const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 2, agentsById: { opencode: { id: 'opencode',
@@ -516,27 +547,68 @@ describe('mounted Session server-start recipe composer', () => {
         });
     });
 
-    it('keeps the name and Custom agent setup after a refused Preset save, then selects the acknowledged Preset', async () => {
+    it.each([
+        { name: 'signed out', status: 'signedOut' as const, state: 'logged_out' as const },
+        { name: 'signed in', status: 'signedIn' as const, state: 'logged_in' as const },
+    ])('says whether the Agent it opens on is $name on the chosen computer', async ({ status, state }) => {
+        const { projection, capabilities } = createReadyMachineAgentInventoryFixture([{ agentId: 'codex', title: 'Codex' }]);
+        const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+        const withAccounts = PluginProjectionV2Schema.parse({ ...projection, agentsById: { codex: { ...projection.agentsById.codex,
+            identity: { pluginId: 'happier.agent.codex', localId: 'codex' }, connectedAccounts: [{ purpose: 'primary', service }] } } });
+        const answer = capabilities.results['cli.codex'];
+        if (!answer?.ok) throw new Error('Expected the ready Codex answer');
+        const data = { ...(answer.data as Record<string, unknown>), signIn: { status, loginSupport: 'login_terminal' },
+            isLoggedIn: status === 'signedIn', authStatus: { state, checkedAt: 1 } };
+        readAcpCatalog = async () => Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, definitions: [] } } });
+        let asked = 0;
+        applyConnectedAccountCatalogSnapshot(fixtureAccountLifetime().scope, 'purposes', { status: 'ready', revision: 1, record: { key: 'purposes', value: { v: 1, bindings: [] } } }, true);
+        network.setRpcAckResponder(async request => {
+            if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                return { ok: true, result: { protocolVersion: 1, projection: withAccounts } };
+            }
+            if (request.method !== RPC_METHODS.CAPABILITIES_DETECT) {
+                return { ok: false, error: 'Not available in fixture', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
+            }
+            asked += 1;
+            return { ok: true, result: { ...capabilities, results: { 'cli.codex': { ...answer, data } } } };
+        });
+        const screen = await renderScreen(<SessionServerStartDraftRecipeEditor
+            seed={{ directory: '/repo', agentTarget: { kind: 'backend', backendId: 'codex' } }}
+            target={{ serverId, machineId: 'machine-1' }} accountLifetime={fixtureAccountLifetime()} onResolve={vi.fn()} />);
+        try {
+            await waitForHomeGovernance(() => {
+                expect(asked).toBeGreaterThan(0);
+                expect(screen.findByType(SessionServerStartDraftComposerBody).props.model.facts.agentTargets[0]?.machineAgent?.signIn.native?.status).toBe(status);
+            });
+            if (status === 'signedOut') await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('machineAgents.blockSignedOutShort'));
+            else expect(screen.getTextContent()).not.toContain('machineAgents.blockSignedOutShort');
+            expect(screen.findByTestId('new-session-agent-blocker.action') !== null).toBe(status === 'signedOut');
+        } finally { await screen.unmount(); }
+    });
+
+    it.each([false, true])('keeps the name and Custom agent setup after a refused Preset save, then selects the acknowledged Preset (with a tool list no Preset keeps: %s)', async toolList => {
         refuseFirstPresetWrite = true;
-        const draft = recipe();
+        const { allowedTools, unlistedTools, ...presetable } = recipe();
+        const draft = toolList ? { ...presetable, allowedTools, unlistedTools } : presetable;
         const accountLifetime = fixtureAccountLifetime();
         const onResolve = vi.fn();
         const accountScope = { accountLifetime };
         const screen = await renderScreen(<SessionServerStartDraftRecipeEditor seed={{ existingDraft: draft }}
             target={draft.executionTarget} {...accountScope} onResolve={onResolve} />);
-        const save = 'participant-recipe-save-as-preset';
+        const save = 'participant-recipe.use';
         const saveButton = () => screen.findAllByType(RoundButton).find(button => button.props.testID === save);
         const refusalCode = () => screen.findAllByType(AttentionBanner)
             .find(card => card.props.testID === 'participant-recipe-preset-refusal')?.props.details?.[0];
         await waitForHomeGovernance(() => expect(saveButton()?.props.disabled).toBe(false));
-        await screen.pressByTestIdAsync(save);
-        await act(async () => screen.changeTextByTestId('participant-recipe-preset-name', 'Release checks'));
-        expect(screen.findByTestId('participant-recipe-preset-name')?.props.value).toBe('Release checks');
+        expect(saveButton()?.props.title).toBe('crews.useHere');
+        await screen.pressByTestIdAsync('participant-recipe.keep');
+        await act(async () => screen.changeTextByTestId('participant-recipe.name', 'Release checks'));
+        expect(screen.findByTestId('participant-recipe.name')?.props.value).toBe('Release checks');
         expect(saveButton()?.props.disabled).toBe(false);
         const beforeSave = network.httpRequests.length;
         vi.mocked(Modal.alert).mockClear();
         vi.mocked(Modal.confirm).mockClear();
-        await act(async () => { saveButton()!.props.onPress(); });
+        await screen.pressByTestIdAsync(save);
         const saveOutcome = () => ({
             writes: profileRequests.length,
             refusal: refusalCode(),
@@ -550,10 +622,10 @@ describe('mounted Session server-start recipe composer', () => {
             writes: 1, refusal: 'profile_revision_conflict', draftInvalid: false, alerts: [], routes: expect.any(Array),
             confirmationRequests: expect.any(Number),
         }));
-        expect(screen.findByTestId('participant-recipe-preset-name')?.props.value).toBe('Release checks');
+        expect(screen.findByTestId('participant-recipe.name')?.props.value).toBe('Release checks');
         expect(onResolve).not.toHaveBeenCalled();
         await waitForHomeGovernance(() => expect(saveButton()?.props.disabled).toBe(false));
-        await act(async () => { saveButton()!.props.onPress(); });
+        await screen.pressByTestIdAsync(save);
         await waitForHomeGovernance(() => expect(onResolve).toHaveBeenCalledTimes(1));
         expect(profileRequests).toHaveLength(2);
         const written = profileRequests[1]!;
@@ -565,7 +637,7 @@ describe('mounted Session server-start recipe composer', () => {
         expect(onResolve).toHaveBeenCalledWith(expect.objectContaining({
             profileId: written.id, directory: draft.directory, permissionMode: draft.permissionMode,
             capabilitySelection: draft.capabilitySelection,
-        }));
+        }), toolList ? undefined : { presetId: written.id, presetName: 'Release checks' });
         await screen.unmount();
     });
 
@@ -645,12 +717,25 @@ describe('mounted Session server-start recipe composer', () => {
     });
 
     it.each([
-        { name: 'canonical Home', aliasHost: false, aliasRecipe: false, fresh: false, managed: false },
-        { name: 'saved recipe Home alias', aliasHost: false, aliasRecipe: true, fresh: false, managed: false },
-        { name: 'mounted and saved Home aliases', aliasHost: true, aliasRecipe: true, fresh: false, managed: false },
-        { name: 'fresh connected Codex recipe without a launch profile', aliasHost: false, aliasRecipe: false, fresh: true, managed: false },
-        { name: 'fresh managed directory seed', aliasHost: false, aliasRecipe: false, fresh: true, managed: true },
-    ])('composes a mounted external plugin recipe with $name and all authoring controls', async ({ aliasHost, aliasRecipe, fresh, managed }) => {
+        { name: 'canonical Home', aliasHost: false, aliasRecipe: false, fresh: false, managed: false, previous: null },
+        { name: 'saved recipe Home alias', aliasHost: false, aliasRecipe: true, fresh: false, managed: false, previous: null },
+        { name: 'mounted and saved Home aliases', aliasHost: true, aliasRecipe: true, fresh: false, managed: false, previous: null },
+        { name: 'fresh connected Codex recipe without a launch profile', aliasHost: false, aliasRecipe: false, fresh: true, managed: false, previous: null },
+        { name: 'fresh managed directory seed', aliasHost: false, aliasRecipe: false, fresh: true, managed: true, previous: null },
+        { name: 'prior Agent and model for a fresh checkout', aliasHost: false, aliasRecipe: false, fresh: true, managed: false, previous: 'same-home' },
+        { name: 'prior Agent and model from another Home', aliasHost: false, aliasRecipe: false, fresh: true, managed: false, previous: 'other-home' },
+    ])('composes a mounted external plugin recipe with $name and all authoring controls', async ({ aliasHost, aliasRecipe, fresh, managed, previous }) => {
+        const previousAgentChoice = {
+            serverId: previous === 'other-home' ? otherServerId : serverAlias,
+            agentTarget: { kind: 'agent', identity: { pluginId: 'acme.recipe', localId: 'agent' } },
+            modelSelection: { v: 1, updatedAt: 12, ref: {
+                agentTargetKey: 'agent:acme.recipe/agent', providerConnectionId: null, modelId: 'chosen-model',
+            } },
+        };
+        if (previous) {
+            await act(async () => storage.setState(state => ({ ...state, authoringMemory: { ...state.authoringMemory,
+                recentMachinePaths: [{ machineId: 'machine-1', path: '/different-checkout' }] } })));
+        }
         const draft = recipe();
         const requestedDraft = aliasRecipe
             ? { ...draft, executionTarget: { ...draft.executionTarget, serverId: serverAlias } }
@@ -671,7 +756,9 @@ describe('mounted Session server-start recipe composer', () => {
             accountEncryptionMode: 'plain', targetedContributions: undefined, mount: { kind: 'destination',
                 destination: { pluginId: requestSurface.pluginId, localId: 'settings' }, container: 'appPage' } });
         const request = { hostAction: { action: 'session.spawn_new', projection: 'serverStartDraft' },
-            draft: PluginUiJsonObjectV1Schema.parse({ ...(fresh
+            draft: PluginUiJsonObjectV1Schema.parse({ ...(previous
+                ? { previousAgentChoice, ...(previous === 'other-home' ? { agentId: 'codex' } : {}) }
+                : fresh
                 ? { ...(managed ? { directoryIntent: { kind: 'managed' } } : { directory: '/tmp' }), agentId: 'codex', permissionMode: 'default' }
                 : { existingDraft: requestedDraft }),
                 candidates: [{ projectKey: { id: 'project-intake' }, serverId: aliasRecipe ? serverAlias : serverId,
@@ -724,9 +811,11 @@ describe('mounted Session server-start recipe composer', () => {
                 }
                 if (!fresh) expect(dialog.findByTestId('server-start-draft-folder')).not.toBeNull();
                 await dialog.pressByTestIdAsync('agent-input-path-chip');
-                expect(dialog.findByType(NewSessionPathSelectionContent).props.machineBrowse).toEqual({ enabled: true, machineId: 'machine-1', serverId });
-                if (!managed) expect(dialog.findByType(NewSessionPathSelectionContent).props.selectedPath).toBe(fresh ? '/tmp' : '/repo');
-                if (fresh) {
+                const picker = dialog.findByType(NewSessionPathSelectionContent);
+                expect(picker.props.machineBrowse).toEqual({ enabled: true, machineId: 'machine-1', serverId });
+                expect(picker.props.selectedPath).toBe(previous ? '/different-checkout' : managed ? '' : fresh ? '/tmp' : '/repo');
+                expect(picker.props.noFolderOption?.selected).toBe(managed);
+                if (fresh && !previous) {
                     await act(async () => {
                         dialog.findAllByType(SessionAuthoringControls)[0]!.props.onChangeFields({
                             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
@@ -749,7 +838,21 @@ describe('mounted Session server-start recipe composer', () => {
                     expect(submit.props.disabled).toBe(false);
                     await act(async () => { submit.props.onPress(); });
                 } finally { await footer.unmount(); }
-                if (fresh) {
+                if (previous) {
+                    const settled = await selection;
+                    expect(settled).toMatchObject({ kind: 'serverStartDraft', draft: {
+                        executionTarget: { serverId, machineId: 'machine-1' },
+                        directory: { kind: 'path', path: '/different-checkout' },
+                        agentTarget: previous === 'same-home' ? previousAgentChoice.agentTarget
+                            : { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                    } });
+                    if (!settled || settled.kind !== 'serverStartDraft') throw new Error('Missing recipe settlement');
+                    if (previous === 'same-home') {
+                        expect(settled.draft.modelSelection).toEqual(previousAgentChoice.modelSelection);
+                    } else {
+                        expect(settled.draft).not.toHaveProperty('modelSelection');
+                    }
+                } else if (fresh) {
                     const settled = await selection;
                     expect(settled).toMatchObject({ kind: 'serverStartDraft', draft: {
                         executionTarget: { serverId, machineId: 'machine-1' },
@@ -789,7 +892,7 @@ describe('mounted Session server-start recipe composer', () => {
                 target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' } },
             entryRef, sourceInstance: { source: entryRef.source, sourceInstanceId: '11111111-1111-4111-8111-111111111111' },
             display: { locator: { v: 1, webUrl: 'https://example.test/pull/17' }, scopeLabel: 'example/repository' },
-            presentation: buildTriageEntryAttachmentPresentation({ title: 'Repair the parser', scopeLabel: 'example/repository' }),
+            presentation: buildTriageEntryAttachmentPresentation({ entryRef, title: 'Repair the parser', scopeLabel: 'example/repository' }),
             comparisonDestination: { kind: 'scmReview', comparison, view: 'walkthrough' },
         } satisfies TriageEntrySessionStartRequestV1;
         const starts: TriageStartEntrySessionInputV1[] = [];
@@ -801,7 +904,7 @@ describe('mounted Session server-start recipe composer', () => {
             host: { machineId: 'machine-1', serverId, targetPluginId: requestSurface.pluginId, accountLifetime: lifetime },
             isCurrent: lifetime.isCurrent,
         });
-        const executeAction: PluginSurfaceHostApiMethodHandler = async (envelope) => {
+        const executeAction: PluginSurfaceHostApiMethodHandler = async (envelope): Promise<PluginUiJsonValueV1> => {
             const action = PluginUiExecuteActionRequestV1Schema.parse(envelope.payload);
             if (action.action === 'projects.list') return { items: [], truncated: false };
             if (action.action === TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1) {
@@ -911,8 +1014,10 @@ describe('mounted Session server-start recipe composer', () => {
     it('retains section, configuration and tool policy through save/reopen and refuses foreign same-id substitution', async () => {
         const draft = recipe();
         const mounted = await mount(draft);
-        await waitForHomeGovernance(() => expect(mounted.screen.findAllByType(AgentInputSelectionListPopover).some(node =>
-            node.props.rootStep.sections.some(section => section.kind === 'static' && section.options.some(item => item.id === 'intake')))).toBe(true));
+        await waitForHomeGovernance(() => expect(mounted.screen.findAllByType(AgentInputSelectionListPopover).some(node => {
+            const rootStep: AgentInputSelectionListPopoverProps['rootStep'] = node.props.rootStep;
+            return rootStep.sections.some(section => section.kind === 'static' && section.options.some(item => item.id === 'intake'));
+        })).toBe(true));
         expect(await mounted.submit()).toEqual(draft);
         await mounted.screen.unmount();
         const changed = await mount(draft);
@@ -946,8 +1051,10 @@ describe('mounted Session server-start recipe composer', () => {
         });
         const otherHome = await mount(draft, { serverId: otherServerId, machineId: 'machine-1' });
         await waitForHomeGovernance(() => expect(otherHome.screen.findAllByType(SessionAuthoringControls).length).toBeGreaterThan(0));
-        await waitForHomeGovernance(() => expect(otherHome.screen.findAllByType(AgentInputSelectionListPopover).some(node =>
-            node.props.rootStep.sections.some(section => section.kind === 'static' && section.options.some(item => item.id === 'intake')))).toBe(true));
+        await waitForHomeGovernance(() => expect(otherHome.screen.findAllByType(AgentInputSelectionListPopover).some(node => {
+            const rootStep: AgentInputSelectionListPopoverProps['rootStep'] = node.props.rootStep;
+            return rootStep.sections.some(section => section.kind === 'static' && section.options.some(item => item.id === 'intake'));
+        })).toBe(true));
         expect(otherHome.submitButton().props.disabled).toBe(true);
         await act(async () => {
             otherHome.screen.findAllByType(AgentInputSelectionListPopover).find(node => node.props.testID === 'server-start-draft-folder-options')!.props.onSelect('root');
@@ -987,10 +1094,64 @@ describe('mounted Session server-start recipe composer', () => {
         },
     );
 
+    it.each(['fields', 'chips'] as const)('saves and reopens No folder through the %s presentation', async (presentation) => {
+        const draft = recipe();
+        async function open(savedDraft: SessionServerStartSpawnDraftV1) {
+            if (presentation === 'fields') return await mount(savedDraft);
+            const onResolve = vi.fn<(value: SessionServerStartSpawnDraftV1 | null) => void>();
+            const screen = await renderScreen(<SessionServerStartDraftRecipeEditor
+                seed={{ existingDraft: savedDraft }} target={savedDraft.executionTarget}
+                accountLifetime={fixtureAccountLifetime()} onResolve={onResolve} />);
+            return { screen, submit: async () => {
+                await waitForHomeGovernance(() => expect(
+                    screen.findByTestId('participant-recipe.use')?.props.disabled,
+                ).toBe(false));
+                await screen.pressByTestIdAsync('participant-recipe.use');
+                expect(onResolve).toHaveBeenCalledOnce();
+                return SessionServerStartSpawnDraftV1Schema.parse(onResolve.mock.calls[0]![0]);
+            } };
+        }
+        const updateHome = async (homeDir: string) => {
+            await act(async () => {
+                const machine = storage.getState().machines['machine-1']!;
+                storage.getState().applyMachines([{
+                    ...machine, metadata: { ...machine.metadata!, homeDir }, metadataVersion: machine.metadataVersion + 1,
+                }], true, { sourceServerId: serverId });
+            });
+        };
+        await updateHome('');
+        const editing = await open(draft);
+        await waitForHomeGovernance(() => expect(editing.screen.findByTestId('agent-input-path-chip')).not.toBeNull());
+        await editing.screen.pressByTestIdAsync('agent-input-path-chip');
+        await editing.screen.pressByTestIdAsync('path-selection-list:path-root:option:no-folder');
+        await updateHome('/home/late');
+        await waitForHomeGovernance(() => expect(editing.screen.findByType(SessionServerStartDraftComposerBody)
+            .props.model.machine.metadata.homeDir).toBe('/home/late'));
+        const saved = await editing.submit();
+        expect(saved.directory).toEqual({ kind: 'managed' });
+        await editing.screen.unmount();
+
+        const reopened = await open(saved);
+        await waitForHomeGovernance(() => expect(reopened.screen.findByTestId('agent-input-path-chip')).not.toBeNull());
+        await reopened.screen.pressByTestIdAsync('agent-input-path-chip');
+        const picker = reopened.screen.findByType(NewSessionPathSelectionContent);
+        expect(picker.props.noFolderOption?.selected).toBe(true);
+        expect(picker.props.selectedPath).toBe('');
+        await act(async () => { picker.props.onChangeSelectedPath('/elsewhere'); picker.props.onSubmitSelectedPath('/elsewhere'); });
+        expect((await reopened.submit()).directory).toEqual({ kind: 'path', path: '/elsewhere' });
+        await reopened.screen.unmount();
+    });
+
     it('applies explicit Folder removal and directory changes to a managed recipe', async () => {
         const draft = SessionServerStartSpawnDraftV1Schema.parse({ ...recipe(), directory: { kind: 'managed' } });
         const editingFolder = await mount(draft);
         await waitForHomeGovernance(() => expect(editingFolder.screen.findAllByType(SessionAuthoringControls).length).toBeGreaterThan(0));
+        // The same tree as New Session's: a search covers all of it and says where each match sits.
+        const folderStep = editingFolder.screen.findAllByType(AgentInputSelectionListPopover)
+            .find(node => node.props.testID === 'server-start-draft-folder-options')!.props.rootStep as SelectionListStep;
+        const folderMatches = folderStep.sections.flatMap(section => section.kind === 'static' ? section.searchOptions ?? [] : []);
+        expect(folderStep.searchAcrossSections).toBe(true);
+        expect(folderMatches.find(match => match.id === 'intake')).toMatchObject({ label: 'Intake', titleQualifier: 'Delivery' });
         await act(async () => {
             editingFolder.screen.findAllByType(AgentInputSelectionListPopover).find(node => node.props.testID === 'server-start-draft-folder-options')!.props.onSelect('root');
         });

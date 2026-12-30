@@ -8,7 +8,13 @@ import { LegendList, type LegendListRef } from '@legendapp/list/react-native';
 
 import { createWebDomScrollObservation } from '@/components/sessions/transcript/viewport/driver/webDomObservation';
 import { resetTranscriptViewportDiagnosticsForTests } from '@/components/sessions/transcript/viewport/driver/transcriptViewportWriteDiagnostics';
-import { resolveConversationTranscriptListShellFrame, resolveMainTranscriptListShellFrame } from '../transcriptListShellCapabilities';
+import {
+    resolveConversationTranscriptListShellFrame,
+    resolveMainTranscriptListShellFrame,
+    resolveSidechainTranscriptListShellFrame,
+} from '../transcriptListShellCapabilities';
+import { useTranscriptShellOlderPagination } from '@/components/sessions/transcript/pagination/useTranscriptShellOlderPagination';
+import { createTestSessionTranscriptSource, wrapWithSessionTranscriptSource } from '@/dev/testkit/sessionTranscriptSource';
 import { legendListRenderer } from './legendListRenderer';
 import { prepareListForRowLayoutMutation } from '../rowLayoutMutationViewportOwnership';
 import { LEGEND_HELD_INTENT_SETTLE_MS } from './legend/heldIntent';
@@ -19,6 +25,16 @@ import type {
 } from './types';
 
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
+
+vi.mock('@/sync/sync', () => ({
+    sync: {
+        getSyncTuning: () => ({
+            transcriptBackwardPrefetchThresholdPx: 200,
+            transcriptOlderLoadCooldownMs: 2500,
+            transcriptOlderLoadSpinnerDelayMs: 0,
+        }),
+    },
+}));
 
 type Row = Readonly<{
     height: number;
@@ -366,6 +382,72 @@ describe('Legend installed web-package cleanup', () => {
         vi.useRealTimers();
     });
 
+    it('loads the answer behind folded sidechain rows before any reader scroll', async () => {
+        useMeasuredLegendGeometry = true;
+        vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+            return measuredRect(this).height;
+        });
+        const frame = resolveSidechainTranscriptListShellFrame({ platformOS: 'web' });
+        const Renderer = legendListRenderer.Component;
+        const webDomObservation = createWebDomScrollObservation();
+        const requestOlder = vi.fn<(page: number) => void>();
+
+        function Sidechain({ page }: Readonly<{ page: number }>) {
+            const listRef = React.useRef<TranscriptListShellRef<Row>>(null);
+            const data = [
+                ...(page >= 2 ? [{ id: 'older-answer', height: 900 }] : []),
+                { id: page === 0 ? 'folded-tools' : 'folded-tools-with-older-calls', height: 100 },
+            ];
+            const pagination = useTranscriptShellOlderPagination({
+                datasetKey: 'sidechain',
+                dataOrder: frame.dataOrder,
+                loadOlder: undefined,
+                listRef,
+                readCanonicalItemCount: () => data.length,
+                readRenderedItemCount: () => data.length,
+                readSourceIndexForRenderedIndex: (index) => index,
+                sessionId: 'sidechain',
+            });
+            return <div id="installed-pinned-host">
+                <Renderer
+                    {...pagination.shellProps}
+                    frame={{
+                        ...frame,
+                        rendererOptions: { ...frame.rendererOptions, identity: { nativeID: 'installed-entry-host' } },
+                    }}
+                    ref={listRef}
+                    data={data}
+                    dataKey="sidechain"
+                    webDomObservation={webDomObservation}
+                    keyExtractor={(row) => row.id}
+                    renderItem={renderRow}
+                />
+            </div>;
+        }
+
+        function History() {
+            const [page, setPage] = React.useState(0);
+            const source = createTestSessionTranscriptSource({
+                sessionId: 'sidechain',
+                history: {
+                    loadOlder: async () => {
+                        requestOlder(page);
+                        if (page < 2) setPage(page + 1);
+                        return { loaded: 1, hasMore: true, status: 'loaded' };
+                    },
+                },
+            });
+            return wrapWithSessionTranscriptSource(<Sidechain page={page} />, source);
+        }
+
+        await act(async () => root.render(<History />));
+        await flushLegendWork();
+
+        expect(container.querySelector('[data-testid^="real-legend-row-folded-tools"]')).not.toBeNull();
+        expect(requestOlder.mock.calls).toEqual([[0], [1]]);
+        expect(container.querySelector('[data-testid="real-legend-row-older-answer"]')).not.toBeNull();
+    });
+
     it('restores a detached conversation by row across remount, late hydration and a resized viewport', async () => {
         useMeasuredLegendGeometry = true;
         usePhysicalRowGeometry = true;
@@ -464,6 +546,61 @@ describe('Legend installed web-package cleanup', () => {
         await act(async () => root.render(render(newLifetime)));
         await flushLegendWork();
         expect(distanceFromLiveTail(findInstalledScrollElement())).toBeLessThanOrEqual(1);
+    });
+
+    it.each([true, false])('opens and jumps to the end with automatic follow %s, then honors it on arrival', async (enabled) => {
+        useMeasuredLegendGeometry = true;
+        deliverBrowserScrollEventsAsynchronously();
+        const Renderer = legendListRenderer.Component;
+        const listRef = React.createRef<TranscriptListShellRef<Row>>();
+        const frame = resolveMainTranscriptListShellFrame({
+            legendInitialScrollAtEnd: true,
+            maintainScrollAtEndThreshold: 0.1,
+            nativeID: 'installed-pinned-host',
+            platformOS: 'web',
+        });
+        const webDomObservation = createWebDomScrollObservation();
+        const keyExtractor = (item: Row) => item.id;
+        let data = Array.from({ length: 20 }, (_, index) => ({ id: `pinned-auto-follow-${index}`, height: 72 }));
+        const render = () => <Renderer
+            autoFollowWhenPinned={enabled}
+            data={data}
+            dataKey="pinned-auto-follow"
+            frame={frame}
+            getEstimatedItemSize={(item) => item.height}
+            keyExtractor={keyExtractor}
+            ref={listRef}
+            renderItem={renderRow}
+            webDomObservation={webDomObservation}
+        />;
+        const append = async (id: string) => {
+            data = [...data, { id, height: 72 }];
+            await act(async () => root.render(render()));
+            await flushLegendWork();
+        };
+        await act(async () => root.render(render()));
+        await flushLegendWork();
+        const scroller = findInstalledScrollElement();
+        expect(distanceFromLiveTail(scroller)).toBeLessThanOrEqual(1);
+
+        const entryOffset = scroller.scrollTop;
+        await append('first-arrival');
+        if (enabled) expect(distanceFromLiveTail(scroller)).toBeLessThanOrEqual(1);
+        else {
+            expect(scroller.scrollTop).toBe(entryOffset);
+            expect(distanceFromLiveTail(scroller)).toBeGreaterThan(1);
+        }
+
+        await act(async () => { void listRef.current?.scrollToEnd?.({ animated: false }); });
+        await flushLegendWork();
+        expect(distanceFromLiveTail(scroller)).toBeLessThanOrEqual(1);
+        const explicitOffset = scroller.scrollTop;
+        await append('second-arrival');
+        if (enabled) expect(distanceFromLiveTail(scroller)).toBeLessThanOrEqual(1);
+        else {
+            expect(scroller.scrollTop).toBe(explicitOffset);
+            expect(distanceFromLiveTail(scroller)).toBeGreaterThan(1);
+        }
     });
 
     it('revokes a pending tail command through the real wheel takeover before its commit', async () => {
@@ -2520,6 +2657,81 @@ describe('Legend installed web-package cleanup', () => {
         expect(scheduledFrames).toHaveLength(0);
         expect(physicalScrollWrites).toHaveLength(0);
         expect(directScrollTopWrites).toHaveLength(0);
+    });
+
+    it('restores a saved row in the newest page after the browser can hold its position', async () => {
+        useMeasuredLegendGeometry = true;
+        usePhysicalRowGeometry = true;
+        const Renderer = legendListRenderer.Component;
+        const listRef = React.createRef<TranscriptListShellRef<Row>>();
+        const newestPage = Array.from({ length: 60 }, (_, index) => ({ id: `newest-${index}`, height: 72 }));
+        const savedIndex = 35;
+        const anchor = {
+            itemId: newestPage[savedIndex]!.id,
+            itemOffsetPx: -24,
+            kind: 'item' as const,
+            messageId: null,
+            reason: 'entry-restore' as const,
+        };
+        const frame = resolveMainTranscriptListShellFrame({
+            legendInitialScrollAtEnd: false,
+            maintainScrollAtEndThreshold: 0.1,
+            nativeID: 'installed-entry-host',
+            platformOS: 'web',
+        });
+        const webDomObservation = createWebDomScrollObservation();
+        const render = (data: readonly Row[]) => (
+            <Renderer
+                data={data}
+                dataKey="cold-entry-newest-page"
+                frame={frame}
+                keyExtractor={(item: Row) => item.id}
+                ref={listRef}
+                renderItem={({ item }: { item: Row }) => (
+                    <div data-testid={`transcript-item-${item.id}`}>
+                        <div data-height={item.height} style={{ height: item.height }}>{item.id}</div>
+                    </div>
+                )}
+                webDomObservation={webDomObservation}
+            />
+        );
+
+        await act(async () => root.render(render([])));
+        await flushLegendWork();
+        await act(async () => root.render(render(newestPage)));
+        await flushLegendWork();
+        const scroller = listRef.current!.getScrollableNode!() as HTMLElement;
+        const selector = `[data-testid="transcript-item-${anchor.itemId}"]`;
+        expect(scroller.querySelector(selector)).toBeNull();
+
+        const readFullScrollHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')!.get!;
+        // The committed data is complete, but during cold layout the browser can only
+        // scroll within the short range it has laid out so far.
+        let hasFullRange = false;
+        Object.defineProperty(scroller, 'scrollHeight', {
+            configurable: true,
+            get: () => hasFullRange ? readFullScrollHeight.call(scroller) : scroller.clientHeight + 40,
+        });
+        await act(async () => {
+            listRef.current!.scrollToIndex({
+                animated: false,
+                context: { anchor, kind: 'entry-placement' },
+                index: savedIndex,
+                viewOffset: anchor.itemOffsetPx,
+                viewPosition: 0,
+            });
+            await vi.advanceTimersByTimeAsync(32);
+        });
+        expect(scroller.querySelector(selector)).toBeNull();
+
+        hasFullRange = true;
+        await act(async () => {
+            flushResizeObservers();
+            await vi.advanceTimersByTimeAsync(120);
+        });
+        const restoredRow = scroller.querySelector(selector);
+        expect(restoredRow).not.toBeNull();
+        expect(restoredRow!.getBoundingClientRect().top - scroller.getBoundingClientRect().top).toBe(anchor.itemOffsetPx);
     });
 
     it('does not report installed-Legend bootstrap geometry as exact DOM settlement', async () => {

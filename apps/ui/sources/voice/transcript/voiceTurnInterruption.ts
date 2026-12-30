@@ -2,7 +2,9 @@ import {
     readStoredSessionMessages,
     type SessionMessagesStateLike,
 } from "@happier-dev/session-core/messages";
-import { storage } from '@/sync/domains/state/storage';
+import { readVoiceAgentTurnPayloadFromMeta } from '@happier-dev/protocol/messages/structured/voiceAgentTurnLocalId';
+import { storage, useStorage } from '@/sync/domains/state/storage';
+import { EMPTY_STORAGE_SCOPE } from '@/sync/domains/state/storageSubscriptions';
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
 import { hasVoiceTranscriptNoteMeta } from './voiceTranscriptNoteMeta';
 import { resolveVoiceTranscriptEntryId } from './voiceTranscriptEntryIdentity';
@@ -16,6 +18,15 @@ import { resolveVoiceTranscriptEntryId } from './voiceTranscriptEntryIdentity';
  */
 export function isVoiceTurnInterrupted(entryId: string, conversationSessionId: string): boolean {
     return storage.getState().sessionMessages[conversationSessionId]?.voiceInterruptedEntryIds?.has(entryId) === true;
+}
+
+/** The same fact for one message row: it draws again only when its own answer is marked. `null` (not a spoken answer) subscribes to nothing. */
+export function useVoiceTurnInterrupted(spokenAnswer: unknown, conversationSessionId: string): boolean {
+    const entryId = resolveVoiceTranscriptEntryId(spokenAnswer);
+    return useStorage(
+        state => entryId !== null && state.sessionMessages[conversationSessionId]?.voiceInterruptedEntryIds?.has(entryId) === true,
+        entryId === null ? EMPTY_STORAGE_SCOPE : { sessionMessages: [conversationSessionId] },
+    );
 }
 
 export function __resetVoiceTurnInterruptions(): void {
@@ -63,8 +74,11 @@ function resolveExactAssistantEntryId(
     for (const message of messages) {
         const record = readRecord(message);
         if (!record || !isAssistantTranscriptTurn(record)) continue;
+        // The computer writes a native answer under its own row id; the row names the output turn it belongs to.
+        const nativeTurn = readVoiceAgentTurnPayloadFromMeta(record.meta);
         const matchesProjectedIdentity = (
-            record.realID === assistantEntryId
+            (nativeTurn?.role === 'assistant' && nativeTurn.streamId === assistantEntryId)
+            || record.realID === assistantEntryId
             || record.localId === assistantEntryId
             || record.id === assistantEntryId
         );

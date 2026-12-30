@@ -218,6 +218,7 @@ jobs:
           repository: ${{ job.workflow_repository }}
           ref: ${{ needs.resolve_source.outputs.candidate_sha }}
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
 
       - name: Setup Node
@@ -247,6 +248,7 @@ jobs:
       - name: Build docs
         env:
           HAPPIER_NEXT_DEPLOYMENT: ${{ inputs.environment == 'next' }}
+          HAPPIER_DOCS_SOURCE_REVISION: ${{ needs.resolve_source.outputs.candidate_sha }}
           # This is a public browser write key, not a secret. The static Next
           # export must receive it here; Cloudflare only gets the finished out/.
           NEXT_PUBLIC_POSTHOG_KEY: ${{ vars.POSTHOG_API_KEY }}

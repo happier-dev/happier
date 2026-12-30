@@ -1,3 +1,5 @@
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import type { ArtifactIdScopeV1 } from '@happier-dev/protocol/artifacts/idScope';
 import { THEME_ARTIFACT_KIND } from '@happier-dev/protocol/account/settings/themeProfileArtifact';
 import type { ThemeProfileDocument } from '@happier-dev/protocol/account/settings/themeProfiles';
@@ -36,12 +38,11 @@ export function createThemeProfileArtifactAdapter(context: ThemeProfileArtifactC
         }
         return readThemeProfileArtifactDocument(row, { serverId: context.serverId, accountId: context.ownerAccountId });
     };
-    const revision = (id: string, expectedRevision?: number) => {
+    const deleteRevision = (id: string, expectedRevision: number) => {
         const row = context.readArtifacts()[id];
         if (!row) throw new Error('Theme Artifact is not loaded');
-        // Theme writes always replace header and body together. The ordinary Artifact writer
-        // enforces both revision numbers; use the captured body revision for Undo.
-        return { headerVersion: row.headerVersion, bodyVersion: expectedRevision ?? row.bodyVersion ?? 0 };
+        // Undo supplies the body revision it created.
+        return { headerVersion: row.headerVersion, bodyVersion: expectedRevision };
     };
     return {
         async load() {
@@ -69,7 +70,7 @@ export function createThemeProfileArtifactAdapter(context: ThemeProfileArtifactC
             const row = context.readArtifacts()[id];
             return row ? projectThemeProfileArtifactSummary(row, { serverId: context.serverId, accountId: context.ownerAccountId }) : null;
         },
-        async save(document: ThemeProfileDocument, expectedRevision?: number) {
+        async save(document: ThemeProfileDocument, expectedRevision?: ArtifactRevisionV1) {
             const entry = projectThemeLibraryEntry(document);
             const palettes = Object.fromEntries(entry.modes!.map(mode => [mode, projectThemeMiniaturePalette(document.profile, mode)]));
             const header = { v: 1, kind: THEME_ARTIFACT_KIND, title: entry.name, mode: entry.mode, themeSource: entry.source,
@@ -84,18 +85,23 @@ export function createThemeProfileArtifactAdapter(context: ThemeProfileArtifactC
                 acknowledged = readThemeProfileArtifactDocument({ ...acknowledgement.artifact, sourceServerId: context.serverId },
                     { serverId: context.serverId, accountId: context.ownerAccountId });
             } else {
-                await updateArtifactWithHeaderViaApi({ ...context, artifactId: id, expectedRevision: revision(id, expectedRevision), header, body,
+                await updateArtifactWithHeaderViaApi({ ...context, artifactId: id, expectedRevision, header, body,
                     getArtifact: id => context.readArtifacts()[id], updateArtifact: row => {
                         context.applyArtifacts([{ ...row, sourceServerId: context.serverId }]);
                         acknowledged = { document: projectThemeProfileDocumentPresentation(document),
                             revision: row.bodyVersion ?? 0, headerVersion: row.headerVersion };
-                    } });
+                    } }).catch((error: unknown) => {
+                    if (error instanceof Error && 'code' in error && error.code === 'version_mismatch') {
+                        throw createActionExecuteFailureError({ ok: false, errorCode: error.code, error: error.message });
+                    }
+                    throw error;
+                });
             }
             if (!acknowledged) throw new Error('Theme Artifact acknowledgement missing document');
             return { id, ...acknowledged, ...(created === undefined ? {} : { created }) };
         },
         async delete(id, expectedRevision) {
-            await deleteArtifact(context.credentials, id, { ...context, ...(expectedRevision === undefined ? {} : { expectedRevision: revision(id, expectedRevision) }) });
+            await deleteArtifact(context.credentials, id, { ...context, ...(expectedRevision === undefined ? {} : { expectedRevision: deleteRevision(id, expectedRevision) }) });
             context.deleteArtifact(id);
         },
     };

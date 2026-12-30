@@ -7,7 +7,7 @@ import {
   HappierCollapsibleBody,
   type HappierCollapsibleBodyActionProps,
 } from '../presentation/content/CollapsibleBody.js';
-import { HappierText } from '../presentation/text/Text.js';
+import { HappierText, useHappierTextPresentation } from '../presentation/text/Text.js';
 import { resolveHappierTypeRoleStyle } from '../presentation/text/typeRole.js';
 import { usePluginTheme } from './PluginUiProvider.js';
 
@@ -29,7 +29,8 @@ export type ContentPreviewProps = Readonly<{
  */
 export function ContentPreview(props: ContentPreviewProps): ReactElement {
   const theme = usePluginTheme();
-  const lineHeight = theme.typography.reading.lineHeight;
+  const { metricScale } = useHappierTextPresentation({});
+  const lineHeight = theme.typography.reading.lineHeight * metricScale;
   return (
     <HappierCollapsibleBody
       maxHeight={lineHeight * props.lines}

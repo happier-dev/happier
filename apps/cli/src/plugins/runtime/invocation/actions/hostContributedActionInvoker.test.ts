@@ -54,7 +54,6 @@ function createExecutorForTest(
         sessionTargetTrackedSet: unexpectedDependency,
         sessionList: unexpectedDependency,
         sessionActivityGet: unexpectedDependency,
-        sessionRecentMessagesGet: unexpectedDependency,
         daemonMemorySearch: unexpectedDependency,
         daemonMemoryGetWindow: unexpectedDependency,
         daemonMemoryEnsureUpToDate: unexpectedDependency,

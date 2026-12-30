@@ -43,6 +43,13 @@ describe('Account new-work opt-outs at the UI Action entry', () => {
         expect(homes.requestsFor('/v1/features')).toHaveLength(0);
     });
 
+    it.each(['deployments.deploy', 'session.bot.set'] as const)('refuses Agent-surface new work for %s before transport admission', async actionId => {
+        const executor = createDefaultActionExecutor();
+        const context = { surface: 'agent' as const, serverId, expectedAccountId: 'owner' };
+        expect(await executor.execute(actionId, {}, context)).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+        expect(homes.requestsFor(`/v1/actions/${actionId}/execution-authorization`)).toHaveLength(0);
+    });
+
     it('allows an enabled feature to reach ordinary Action input validation', async () => {
         homes.answer(serverId, '/v2/account/settings', { body: { version: 2, content: null } });
         expect(await createDefaultActionExecutor().execute('session.bot.set', {}, {

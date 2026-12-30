@@ -1,9 +1,11 @@
+import { rm } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 
 import { DaemonVoiceInferenceSttUploadAbortRequestSchema, DaemonVoiceInferenceSttUploadAbortResponseSchema, DaemonVoiceInferenceSttUploadChunkRequestSchema, DaemonVoiceInferenceSttUploadChunkResponseSchema, DaemonVoiceInferenceSttUploadFinalizeRequestSchema, DaemonVoiceInferenceSttUploadFinalizeResponseSchema, DaemonVoiceInferenceSttUploadInitRequestSchema, DaemonVoiceInferenceSttUploadInitResponseSchema, DaemonVoiceInferenceSttCancelRequestSchema, DaemonVoiceInferenceSttCancelResponseSchema, DaemonVoiceInferenceSttTranscribeRequestSchema, DaemonVoiceInferenceSttTranscribeResponseSchema } from '@happier-dev/protocol/daemon/voiceInference';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 import { configuration } from '@/configuration';
+import { logger } from '@/ui/logger';
 import { createTransferSessionLifecycle, TransferSessionStore } from '@happier-dev/transfers/node';
 import {
   resolveVoiceInferenceAcceptedInputMimeTypes,
@@ -227,11 +229,11 @@ export function registerMachineVoiceInferenceTransferRpcHandlers(params: Readonl
     if (!parsed.success) {
       return toVoiceInferenceError(new Error('invalid_parameters'));
     }
-    const uploaded = finalizedUploads.peek(parsed.data.uploadId);
+    const uploaded = finalizedUploads.take(parsed.data.uploadId);
     if (!uploaded) {
       return toVoiceInferenceError(Object.assign(new Error('voice_inference_upload_missing'), { code: 'invalid_audio_input' }));
     }
-    finalizedUploads.take(parsed.data.uploadId);
+    let decodedAudioPath: string | undefined;
     try {
       const diagnostics = selectMachineVoiceDiagnosticCapture(parsed.data.diagnostics, context?.machineAdmission);
       const diagnosticFormat = diagnostics ? resolveDiagnosticFormat(uploaded.inputMimeType) : null;
@@ -243,6 +245,7 @@ export function registerMachineVoiceInferenceTransferRpcHandlers(params: Readonl
         normalization: parsed.data.normalization,
         filePath: uploaded.path,
         inputMimeType: uploaded.inputMimeType,
+        reserveDecodedAudioPath: () => (decodedAudioPath ??= `${uploaded.path}.decoded.wav`),
         onTranscribed: async () => {
           if (!diagnostics || !diagnosticFormat) return;
           await params.voiceDiagnostics?.captureFile({
@@ -263,6 +266,13 @@ export function registerMachineVoiceInferenceTransferRpcHandlers(params: Readonl
       });
     } catch (error) {
       return toVoiceInferenceError(error);
+    } finally {
+      await Promise.all([uploaded.path, decodedAudioPath].map(async (path) => {
+        if (!path) return;
+        await rm(path, { force: true }).catch(() => {
+          logger.debug('[voice] Failed to remove consumed transcription audio');
+        });
+      }));
     }
   });
 

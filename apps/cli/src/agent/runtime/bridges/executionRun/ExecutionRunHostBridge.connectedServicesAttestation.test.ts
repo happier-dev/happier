@@ -64,9 +64,12 @@ afterAll(() => {
 });
 
 describe('Execution Run direct Team connected-service material', () => {
-  it('attests the Run\'s own resolved selection to the Home during its own materialization', async () => {
+  it.each([
+    { kind: 'Workflow', sessionId: null, workflowRunId: 'review-workflow-run' },
+    { kind: 'detached', sessionId: null },
+    { kind: 'attached', sessionId: 'own-session' },
+  ])('attests the $kind Run’s selected Team account during materialization', async ({ sessionId, workflowRunId }) => {
     const runtime = createTestExecutionRunHostRuntime({ onWaitForTurnCompletion: async () => {} });
-    const workflowRunId = 'review-workflow-run';
     boundaries.resolveBackendEngineAdapterResolution.mockResolvedValue({
       backendId: 'codex',
       agentId: 'codex',
@@ -92,6 +95,12 @@ describe('Execution Run direct Team connected-service material', () => {
       diagnostics: [],
     });
 
+    const directUse = {
+      resourceId: 'resource-direct',
+      slot: { kind: 'connected_service_purpose', purpose: { consumer: CODEX_AGENT, purpose: 'primary' } },
+      disclosedMember: DISCLOSED_MEMBER,
+    } as const;
+
     let bridge!: InstanceType<typeof ExecutionRunHostBridge>;
     const homeQueries: SessionExecutionRunBrokerAuthorityResponseV1[] = [];
     const materialization = Promise.withResolvers<void>();
@@ -103,14 +112,7 @@ describe('Execution Run direct Team connected-service material', () => {
         v: 1,
         executionRunId: request.runId,
         expectedOccurrenceId: null,
-        expectedDirectMaterialUse: {
-          resourceId: 'resource-direct',
-          slot: {
-            kind: 'connected_service_purpose',
-            purpose: { consumer: CODEX_AGENT, purpose: 'primary' },
-          },
-          disclosedMember: DISCLOSED_MEMBER,
-        },
+        expectedDirectMaterialUse: directUse,
       }));
       materialization.resolve();
       return {
@@ -139,17 +141,20 @@ describe('Execution Run direct Team connected-service material', () => {
       runtimeOptions: { pluginIds: [CODEX_AGENT.pluginId] },
     });
     bridge = new ExecutionRunHostBridge({
-      parentProvider: 'codex' as never,
+      parentProvider: 'codex',
       cwd,
       sendAcp: async () => {},
+      runtimeAccountId: 'own-account',
       getNowMs: () => 1_700_000_000_000,
     });
     try {
-      const started = await bridge.start({
-        sessionId: null,
-        workflowRunId,
+      const request = {
+        sessionId,
+        ...(workflowRunId ? { workflowRunId } : {}),
         intent: 'agent',
-        backendTarget: { kind: 'builtInAgent', agentId: 'codex' as never },
+        instructions: 'Open the selected Team account.',
+        modelId: 'default',
+        backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
         permissionMode: 'default',
         retentionPolicy: 'resumable',
         runClass: 'long_lived',
@@ -165,7 +170,8 @@ describe('Execution Run direct Team connected-service material', () => {
             },
           },
         },
-      });
+      } satisfies Parameters<typeof bridge.start>[0];
+      const started = await bridge.start(request);
       await Promise.race([
         materialization.promise,
         bridge.waitForTerminal(started.runId).then(() => {
@@ -175,8 +181,8 @@ describe('Execution Run direct Team connected-service material', () => {
       ]);
       expect(homeQueries).toEqual([expect.objectContaining({
         status: 'current',
-        parentSessionId: null,
-        workflowRunId,
+        parentSessionId: sessionId,
+        ...(workflowRunId ? { workflowRunId } : {}),
       })]);
     } finally {
       try {

@@ -37,6 +37,10 @@ describe('theme palette commands', () => {
         expect(before.some(command => command.actionSpecId === THEME_ACTION_IDS.undo)).toBe(false);
         const saved = before.find(command => command.id.includes('00000000-0000-4000-8000-000000000019'))!;
         expect(saved.mark).toMatchObject({ kind: 'theme' });
+        const [entry] = (await harness.library.list()).filter(candidate => candidate.name === saved.title);
+        const twoModes = buildThemeCommands({ entries: [{ ...entry!, mode: 'light', modes: ['light', 'dark'] }], mode: 'dark',
+            selection: harness.selection, undoHandle: null, execute, push: () => {} });
+        expect(twoModes.some(command => command.title === saved.title)).toBe(true);
         const writes = harness.writes();
         await saved.action();
         expect(harness.selection.light).toEqual({ kind: 'artifact', id: '00000000-0000-4000-8000-000000000019' });

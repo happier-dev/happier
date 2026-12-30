@@ -9,19 +9,17 @@ import { SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social/scheduled-posts';
 
 import { MAX_HOSTED_USAGE_BUCKET_UNITS } from '@/app/plans/hostedUsageBucket';
 
-export function cloudSeoCrawlPageCeiling(target: { maxPages: number; noSitemapPageLimit?: number }) {
-    return Math.max(target.maxPages, target.noSitemapPageLimit ?? target.maxPages);
-}
-
 export function readCloudSeoCrawlTarget(input: unknown) {
     const target = AutomationCloudSeoCrawlTargetSchema.safeParse(input);
-    return target.success && cloudSeoCrawlPageCeiling(target.data) <= MAX_HOSTED_USAGE_BUCKET_UNITS ? target.data : null;
+    if (!target.success) return null;
+    const ceiling = Math.max(target.data.maxPages ?? 0, target.data.noSitemapPageLimit ?? 0);
+    return ceiling >= 1 && ceiling <= MAX_HOSTED_USAGE_BUCKET_UNITS ? target.data : null;
 }
 
 const seoCrawlInput = z.strictObject({
     kind: z.literal('seo_crawl'),
     baseUrl: z.url({ protocol: /^https?$/ }),
-    maxPages: z.number().int().min(1).max(MAX_HOSTED_USAGE_BUCKET_UNITS),
+    maxPages: z.number().int().min(1).max(MAX_HOSTED_USAGE_BUCKET_UNITS).optional(),
     noSitemapPageLimit: z.number().int().min(1).max(MAX_HOSTED_USAGE_BUCKET_UNITS).optional(),
 });
 const gscSyncInput = z.strictObject({
@@ -36,7 +34,8 @@ export async function readCloudGrowthLearningTemplate(input: unknown, workflow: 
     const source = parseWorkflowDefinitionRefV1(target.data.workflow);
     if (source?.kind !== 'plugin') return null;
     const { pluginId, localId } = source.contribution;
-    if (pluginId === SOCIAL_PLUGIN_ID && target.data.gscProperty === undefined && target.data.conversionGoal === undefined) {
+    if (pluginId === SOCIAL_PLUGIN_ID && target.data.gscProperty === undefined
+        && target.data.bingProperty === undefined && target.data.analyticsEnvironmentId === undefined && target.data.conversionGoal === undefined) {
         const { creatorWorkflows, SOCIAL_WEEKLY_LEARNING } = await import('@happier-dev/plugins-social/scheduled-posts');
         return localId === SOCIAL_WEEKLY_LEARNING
             ? { kind: 'social' as const, target: target.data, workflow: creatorWorkflows[SOCIAL_WEEKLY_LEARNING] } : null;
@@ -75,19 +74,12 @@ async function createGrowthAnalyticsReader(accountId: string, env: NodeJS.Proces
     ]);
     const analytics = createHostedAnalyticsService(env);
     const serverId = await getOrCreateServerIdentityId(env);
-    return async (operation: 'trend' | 'referralChannels', query: { environmentId: string } & Record<string, unknown>) => {
+    return async (operation: 'trend' | 'referralChannels' | 'webVitals', query: { environmentId: string } & Record<string, unknown>) => {
         const { body } = await analytics.queryHostedAnalytics(accountId, { authenticationAuthority: 'account_automation' },
             operation, { ...query, serverId }, signal);
         if ('code' in body) throw new PluginError({ code: body.code });
         return body.result;
     };
-}
-
-async function conversionTrend(goal: { environmentId: string; event: string }, accountId: string,
-    env: NodeJS.ProcessEnv, signal: AbortSignal) {
-    const read = await createGrowthAnalyticsReader(accountId, env, signal);
-    return { event: goal.event, readTrend: (window: { since: number; until: number; bucketMs: number; event: string }) =>
-        read('trend', { environmentId: goal.environmentId, ...window }) };
 }
 
 export async function executeCloudGrowthLearning(input: Readonly<{
@@ -109,17 +101,17 @@ export async function executeCloudGrowthLearning(input: Readonly<{
             invokedAtMs, signal,
             async readPage(cursor) {
                 const page = await store.listScheduledSocialPosts({ take: 100, ...(cursor ? { afterId: cursor } : {}) });
-                return { rows: page.rows.filter(row => row.value.teamId == null
-                    && (target.siteId === null || target.siteId === row.value.siteId)), nextCursor: page.nextAfterId ?? null };
+                return { rows: page.rows.filter(row => target.siteId === null || target.siteId === row.value.siteId),
+                    nextCursor: page.nextAfterId ?? null };
             },
             readSiteVisits: rows => readPostSiteVisits(rows, { invokedAtMs, signal,
-                async readSiteAnalytics(siteId, { postKeys, ...window }) {
+                async readSiteAnalytics(siteId, window, selection) {
                     const site = siteAnalytics.get(siteId);
                     if (!site) return null;
                     try {
                         analytics ??= createGrowthAnalyticsReader(requesterAccountId, env, signal);
                         return await (await analytics)('referralChannels', { ...window, environmentId: site.environmentId,
-                            attribution: { postKeys, goalEvents: site.goalEvent ? [site.goalEvent] : [] } });
+                            attribution: { ...selection, goalEvents: site.goalEvent ? [site.goalEvent] : [] } });
                     } catch (error) {
                         signal.throwIfAborted();
                         if (isPluginError(error)) throw error;
@@ -136,8 +128,17 @@ export async function executeCloudGrowthLearning(input: Readonly<{
     }
     if (target.siteId === null) throw new Error('Admitted deploy learning has no site');
     const { readCloudDeployLearningDocument } = await import('@happier-dev/plugins-seo/hosted');
+    const goal = target.conversionGoal;
+    const environmentId = goal?.environmentId ?? target.analyticsEnvironmentId;
+    let analytics: ReturnType<typeof createGrowthAnalyticsReader> | undefined;
+    const read = () => analytics ??= createGrowthAnalyticsReader(requesterAccountId, env, signal);
     const document = await readCloudDeployLearningDocument({ siteId: target.siteId, gscProperty: target.gscProperty,
-        invokedAtMs, signal, conversions: target.conversionGoal && await conversionTrend(target.conversionGoal, requesterAccountId, env, signal),
+        bingProperty: target.bingProperty, invokedAtMs, signal,
+        conversions: goal && {
+            event: goal.event,
+            readTrend: async window => (await read())('trend', { environmentId: goal.environmentId, ...window }),
+        },
+        readWebVitals: environmentId ? async window => (await read())('webVitals', { environmentId, ...window }) : undefined,
         history: {
             listSiteRows: (siteId, rowKind, page) => store.listSiteRows(siteId, rowKind, page),
             async countSiteRows(siteId, rowKind, idPrefix) {
@@ -148,7 +149,7 @@ export async function executeCloudGrowthLearning(input: Readonly<{
         } });
     const review = { accepted, blockId, deployReviewSiteId: target.siteId };
     return document ? { ...review, document, result: { status: 'written', changedPages: document.changedPages,
-        insufficientSample: document.insufficientSample } } : { ...review, result: { status: 'no_eligible_deploys' } };
+        insufficientSample: document.insufficientSample, deploys: document.deploys } } : { ...review, result: { status: 'no_eligible_deploys' } };
 }
 
 // Only Home's deployed imports can enter this registry. Cloud scheduling of
@@ -157,9 +158,10 @@ const verifiedCloud = {
     seo_crawl: {
         input: seoCrawlInput,
         metric: 'growth_crawl_pages',
-        async execute(job: z.infer<typeof seoCrawlInput>, signal: AbortSignal, onPage: (total: number) => void | Promise<void>): Promise<Awaited<ReturnType<typeof import('@happier-dev/plugins-seo/hosted').crawlSite>>> {
+        async execute(job: z.infer<typeof seoCrawlInput>, reservedPages: number, signal: AbortSignal,
+            onPage: (total: number) => void | Promise<void>, reserveMorePages?: (upTo: number) => Promise<number>): Promise<Awaited<ReturnType<typeof import('@happier-dev/plugins-seo/hosted').crawlSite>>> {
             const { crawlSite } = await import('@happier-dev/plugins-seo/hosted');
-            return crawlSite({ ...job, signal, onPage });
+            return crawlSite({ ...job, reservedPages, reserveMorePages, signal, onPage });
         },
     },
     gsc_sync: {
@@ -169,7 +171,7 @@ const verifiedCloud = {
             basis: import('@happier-dev/plugins-seo/hosted').HostedGscSyncBasis) {
             const { fetchHostedGscSync } = await import('@happier-dev/plugins-seo/hosted');
             const { createFetchPluginHttpRuntime } = await import('@happier-dev/cli-common/plugins/http');
-            return fetchHostedGscSync({ gscProperty: job.gscProperty, accessToken, ...basis,
+            return fetchHostedGscSync({ gscProperty: job.gscProperty, accessToken, ...basis, includeQueryPages: true,
                 http: createFetchPluginHttpRuntime(globalThis.fetch), signal });
         },
     },

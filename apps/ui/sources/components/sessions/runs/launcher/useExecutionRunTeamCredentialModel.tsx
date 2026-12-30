@@ -1,5 +1,5 @@
-import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { TeamCredentialProviderModelSelectionV1Schema, type TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
+import type { ExecutionRunTeamCredentialSessionBindingConsentV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import * as React from 'react';
 
 import { SessionModelPicker, type SessionModelPickerProps } from '@/components/sessions/modelPicker/SessionModelPicker';
@@ -9,7 +9,11 @@ import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
 import { t } from '@/text';
 
-import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
+/** A chosen Team model with the consent its use in this Session needs. */
+export type ExecutionRunTeamCredentialModelChoice = Readonly<{
+    teamCredentialModel: TeamCredentialProviderModelSelectionV1;
+    teamCredentialSessionBindingConsent?: ExecutionRunTeamCredentialSessionBindingConsentV1;
+}>;
 
 export type ExecutionRunTeamCredentialModel = Readonly<{
     /** The Team credential model this start will run on, when one is chosen. */
@@ -32,15 +36,17 @@ export function useExecutionRunTeamCredentialModel(params: Readonly<{
     sessionId: string | null;
     serverId: string | null;
     machineId: string | null;
-    selectedBackendChoice: ExecutionRunLauncherBackendChoice | null;
+    modelAgentTargetKey?: string;
     hasBackendChoices: boolean;
     actionInput: Record<string, unknown>;
     /** Applied parent choice for picker display only; never copied to this Run's Action input. */
     inheritedSelection?: TeamCredentialProviderModelSelectionV1 | null;
     setActionInput: React.Dispatch<React.SetStateAction<Record<string, unknown>>>;
     onSelectionChange?: () => void;
+    /** Takes the choice itself (a start that asked for one) instead of writing it into the Action input. */
+    onChoose?: (choice: ExecutionRunTeamCredentialModelChoice) => void;
 }>): ExecutionRunTeamCredentialModel {
-    const { sessionId, serverId, setActionInput, onSelectionChange } = params;
+    const { sessionId, serverId, setActionInput, onSelectionChange, onChoose } = params;
     const credentialResourcesEnabled = useFeatureEnabled('teams.credentialResources', {
         scopeKind: 'spawn',
         serverId,
@@ -49,9 +55,7 @@ export function useExecutionRunTeamCredentialModel(params: Readonly<{
         const parsed = TeamCredentialProviderModelSelectionV1Schema.safeParse(params.actionInput.teamCredentialModel);
         return parsed.success ? parsed.data : null;
     }, [params.actionInput.teamCredentialModel]);
-    const selectedAgentTargetKey = params.selectedBackendChoice
-        ? buildBackendTargetKeyV2(params.selectedBackendChoice.backendTarget)
-        : null;
+    const selectedAgentTargetKey = params.modelAgentTargetKey ?? null;
     const catalog = useHomeTeamCredentialModelCatalog({
         serverId,
         machineId: params.machineId,
@@ -105,31 +109,33 @@ export function useExecutionRunTeamCredentialModel(params: Readonly<{
             isCurrent: isStillOffered,
         });
         if (!admitted) return;
-        const teamVisible = admitted.consequence.visibilityRequirement === 'team_visibility_required';
+        const teamId = admitted.consequence.visibilityRequirement === 'team_visibility_required' ? selection.teamId : null;
+        const choice: ExecutionRunTeamCredentialModelChoice = {
+            teamCredentialModel: selection,
+            ...(teamId !== null && sessionId
+                ? {
+                    teamCredentialSessionBindingConsent: {
+                        v: 1,
+                        sessionId,
+                        teamId,
+                        resourceId: selection.resourceId,
+                        expectedResourceRevision: selection.expectedResourceRevision,
+                    },
+                }
+                : {}),
+        };
         onSelectionChange?.();
+        if (onChoose) {
+            onChoose(choice);
+            return;
+        }
         setActionInput((previous) => {
-            const { sessionConfigOptionOverrides: _previousModelOptions, ...kept } = previous;
-            const next: Record<string, unknown> = {
-                ...kept,
-                teamCredentialModel: selection,
-                modelId: selection.modelId,
-                ...(teamVisible && sessionId
-                    ? {
-                        teamCredentialSessionBindingConsent: {
-                            v: 1,
-                            sessionId,
-                            teamId: selection.teamId,
-                            resourceId: selection.resourceId,
-                            expectedResourceRevision: selection.expectedResourceRevision,
-                        },
-                    }
-                    : {}),
-            };
-            if (!teamVisible || !sessionId) delete next.teamCredentialSessionBindingConsent;
+            const { sessionConfigOptionOverrides: _previousModelOptions, teamCredentialSessionBindingConsent: _previousConsent, ...kept } = previous;
+            const next: Record<string, unknown> = { ...kept, ...choice, modelId: selection.modelId };
             delete next.modelSelection;
             return next;
         });
-    }, [catalog.resources, onSelectionChange, sessionId, setActionInput]);
+    }, [catalog.resources, onChoose, onSelectionChange, sessionId, setActionInput]);
 
     const onSelectNonTeamModel = React.useCallback((selection: unknown) => {
         if (selection !== null) return;

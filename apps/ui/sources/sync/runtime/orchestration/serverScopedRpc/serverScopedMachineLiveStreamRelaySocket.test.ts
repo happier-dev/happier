@@ -7,6 +7,8 @@ import type { createEphemeralServerSocketClient as createEphemeralServerSocketCl
 import type { resolveServerScopedContext as resolveServerScopedContextFn } from './resolveServerScopedContext';
 import { resolveServerScopedMachineLiveStreamRelaySocket } from './serverScopedMachineLiveStreamRelaySocket';
 import { Encryption } from '@/sync/encryption/encryption';
+import { sealMachineLiveStreamEnvelopeV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/payloadV1';
+import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 
 const state = vi.hoisted(() => ({
     profileId: 'user-1',
@@ -184,6 +186,74 @@ describe('resolveServerScopedMachineLiveStreamRelaySocket', () => {
         client.disconnect();
         expect(socketOffSpy).toHaveBeenCalledWith(MACHINE_LIVE_STREAM_SOCKET_EVENT, receive);
         expect(socketDisconnectSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('opens the first frame from a replacement connection after the previous content read failed', async () => {
+        let socketId = 'viewer-1';
+        const events = new Map<string, (payload: unknown) => void>();
+        createEphemeralServerSocketClientSpy.mockResolvedValue({
+            on: vi.fn((event, listener) => { events.set(event, listener); }),
+            off: vi.fn(),
+            timeout: vi.fn(),
+            emit: vi.fn(),
+            disconnect: vi.fn(),
+            getSocketId: () => socketId,
+        });
+        const request = vi.fn<HomeCarrier['request']>()
+            .mockImplementationOnce(async () => new Response(null, { status: 404 }))
+            .mockImplementation(async () => Response.json({ session: {
+                id: 'relay-session', seq: 1, createdAt: 1, updatedAt: 1, active: true, activeAt: 1,
+                archivedAt: null, metadata: 'metadata', metadataVersion: 1, agentState: null,
+                agentStateVersion: 0, pendingCount: 0, pendingVersion: 0,
+                dataEncryptionKey: null, encryptionMode: 'plain',
+            } }));
+        resolveServerScopedContextSpy.mockResolvedValue({
+            scope: 'scoped', machineId: 'daemon-1', timeoutMs: 2000, targetServerId: 'relay-home',
+            targetServerUrl: 'https://relay.example.test', targetAccountId: 'viewer', token: 'token',
+            encryption: scopedRpcEncryptionStub,
+            homeCarrier: {
+                endpointId: 'relay-home', request, readObservedPath: () => 'relay',
+                createWebSocket: () => { throw new Error('Socket is supplied by the test boundary'); },
+            },
+        });
+        const client = await resolveServerScopedMachineLiveStreamRelaySocket({
+            machineId: 'daemon-1', sessionId: 'relay-session', serverId: 'relay-home',
+        });
+        const listener = vi.fn();
+        const release = client.onEnvelope(listener);
+        const unsubscribeConnection = client.onSocketIdChange(() => {});
+        const receiveFrame = async (streamId: string, sequence: number) => {
+            const frame: MachineLiveStreamRelayEnvelopeV1 = {
+                ...makeStartEnvelope(), viewerSocketId: socketId,
+                message: { kind: 'frame', frame: {
+                    v: 1, streamId, sequence, timestampMs: 1000, payloadKind: 'image_keyframe',
+                    payloadEncoding: 'binary_base64', payloadBase64: 'AQID', payloadSizeBytes: 3,
+                } },
+            };
+            const sealed = await sealMachineLiveStreamEnvelopeV1(frame, { mode: 'plain' });
+            if (!sealed.ok) throw new Error(sealed.code);
+            events.get(MACHINE_LIVE_STREAM_SOCKET_EVENT)!(sealed.value);
+            return frame;
+        };
+        try {
+            await receiveFrame('old-stream', 1);
+            await vi.waitFor(() => expect(listener).toHaveBeenCalledWith(expect.objectContaining({
+                message: { kind: 'control', control: expect.objectContaining({ kind: 'stop', streamId: 'old-stream' }) },
+            })));
+            expect(request).toHaveBeenCalledOnce();
+
+            socketId = 'viewer-2';
+            events.get('connect')?.(undefined);
+            const first = await receiveFrame('replacement-stream', 1);
+            await vi.waitFor(() => expect(listener).toHaveBeenCalledWith(first));
+            const second = await receiveFrame('replacement-stream', 2);
+            await vi.waitFor(() => expect(listener).toHaveBeenCalledWith(second));
+            expect(request).toHaveBeenCalledTimes(2);
+        } finally {
+            unsubscribeConnection();
+            release();
+            await client.disconnect();
+        }
     });
 
     it('fails closed when the active account profile id is unavailable', async () => {

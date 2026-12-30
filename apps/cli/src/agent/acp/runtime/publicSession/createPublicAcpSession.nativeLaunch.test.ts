@@ -16,7 +16,15 @@ import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
+import { QWEN_ACP_RUNTIME_DEFINITION } from '../../../../../../../packages/plugins/qwen/src/agent/acp/definition';
 import { DEVIN_ACP_RUNTIME_DECLARATION } from '../../../../../../../packages/plugins/devin/src/agent/acp/runtimeDeclaration';
+import type { PluginServices } from '@happier-dev/plugin-sdk';
+import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
+import { createAcpSessionRuntimeContextFixture } from '@/agent/acp/testkit/runtimeContextFixture';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { createGrokAcpRuntimeExtensions } from '../../../../../../../packages/plugins/grok/src/agent/acp/definition';
+import { GROK_ASK_USER_QUESTION_METHODS } from '../../../../../../../packages/plugins/grok/src/agent/acp/questions';
+import { PLUGIN_MANIFEST as GROK_MANIFEST } from '../../../../../../../packages/plugins/grok/src/manifest';
 import { normalizePluginDeclarativeAcpRuntime } from '../definition/plugin';
 import { createPublicAcpSession, type PublicAcpComposerDependencies } from './createPublicAcpSession';
 
@@ -303,6 +311,239 @@ it('opens a remote ACP transport without preparing a local native launch', async
     finally { await runtime.dispose(); }
   } finally { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); }
 });
+
+it.each(GROK_ASK_USER_QUESTION_METHODS)('restores a pending %s question across runner replacement', async method => {
+  await withTempDir('happier-acp-adopt-question-', async dir => {
+    const answerLog = join(dir, 'answer.json');
+    const question = { jsonrpc: '2.0', id: 'agent-question', method, params: {
+      sessionId: 'held-session', toolCallId: 'choose', mode: 'default',
+      questions: [{ id: 'choice', question: 'Choose a color', options: [{ label: 'Blue' }] }],
+    } };
+    const script = writeAcpTestAgentScript({ dir, fileName: 'agent.mjs', source: `
+      import { appendFileSync } from 'node:fs';
+      import { createInterface } from 'node:readline';
+      const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n');
+      let promptId;
+      for await (const line of createInterface({ input: process.stdin })) {
+        const r = JSON.parse(line);
+        if (r.method === 'initialize') send({ id: r.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+        else if (r.method === 'session/new') send({ id: r.id, result: { sessionId: 'held-session' } });
+        else if (r.method === 'session/prompt') {
+          if (promptId === undefined) {
+            promptId = r.id;
+            send(${JSON.stringify(question)});
+          } else send({ id: r.id, result: { stopReason: 'end_turn' } });
+        } else if (r.id === 'agent-question') {
+          appendFileSync(${JSON.stringify(answerLog)}, line + '\\n');
+          send({ id: promptId, result: { stopReason: 'end_turn' } });
+        } else if (r.id !== undefined) send({ id: r.id, result: {} });
+      }
+    ` });
+    const complete = async <T>(label: string, operation: Promise<T>): Promise<T> => {
+      let settled = false;
+      void operation.then(() => { settled = true; }, () => { settled = true; });
+      await waitForCondition(() => settled, { timeoutMs: 5_000, intervalMs: 10, label });
+      return await operation;
+    };
+    const unexpected = async () => { throw new Error('Unexpected service invocation'); };
+    const openRunner = async (request: Parameters<typeof createPublicAcpSession>[0], adoption?: string) => {
+      const controller = new AbortController();
+      const signal = controller.signal;
+      const asked = vi.fn<PluginServices['interactions']['askQuestions']>();
+      const response = Promise.withResolvers<Awaited<ReturnType<typeof asked>>>();
+      asked.mockReturnValue(response.promise);
+      const services = createUnavailablePluginServices();
+      const host = createAcpSessionRuntimeContextFixture({
+        pluginId: GROK_MANIFEST.id,
+        agent: PluginAgentContributionV2Schema.parse(GROK_MANIFEST.contributes.agents?.find(agent => agent.id === 'grok')),
+        sessionId: 'session', directory: dir, signal,
+        protocols: { acp: { open: unexpected, openExecutionRunConversationV1: unexpected } },
+        services: { ...services, interactions: { ...services.interactions, askQuestions: asked } },
+      });
+      const exec = createStablePluginExecService({ signal, isOccurrenceCurrent: () => !signal.aborted,
+        prepareAgentNativeLaunch: async () => undefined, resolveExecutable: unexpected, resolvePath: async () => dir });
+      const runtime = await complete(adoption ? 'adopted ACP runner start' : 'initial ACP runner start', runAddedHostedSession({
+        environment: adoption ? { [SESSION_HOLDER_ADOPT_ENV_KEY]: adoption } : {}, workingDirectory: dir, end() {},
+      }, async () => {
+        readHostedSessionScope()!.sessionId = 'session';
+        return createPublicAcpSession(request, {
+          transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'fixture' } },
+          extensions: createGrokAcpRuntimeExtensions(host.context),
+        }, {
+          models: { bind: () => ({ dispose() {} }) }, modes: { bind: () => ({ dispose() {} }) },
+          interactions: { request: unexpected }, media: { registerSourceRoot: unexpected },
+          transcripts: host.context.session.services.transcripts,
+          pluginId: GROK_MANIFEST.id, agentId: 'grok', signal, isCurrent: () => !signal.aborted, exec,
+          nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec, undefined, undefined, undefined, 'primary'),
+          resolveHostLaunch: () => ({ command: process.execPath, args: [script], env: {}, unsetEnv: [], timeouts: {}, release() {} }),
+          systemTools: { resolve: unexpected },
+        });
+      }));
+      const events: AgentSessionRuntimeEvent[] = [];
+      runtime.watch(event => { events.push(event as AgentSessionRuntimeEvent); });
+      return { runtime, asked, response, events, async dispose() {
+        response.resolve({ kind: 'questions', requestId: 'question', status: 'userCancelled' });
+        controller.abort();
+        // A replaced runner no longer owns the holder connection.
+        void Promise.resolve(runtime.dispose()).catch(() => undefined);
+        await host.dispose();
+      } };
+    };
+
+    heldAgentReports.length = 0;
+    const runners: Awaited<ReturnType<typeof openRunner>>[] = [];
+    let held: (typeof heldAgentReports)[number]['heldAgentsV1'][number] | undefined;
+    try {
+      const first = await openRunner({ kind: 'create', sessionId: 'session', cwd: dir });
+      runners.push(first);
+      await waitForCondition(() => heldAgentReports.length > 0, { timeoutMs: 5_000, intervalMs: 10, label: 'primary holder report' });
+      held = heldAgentReports.at(-1)!.heldAgentsV1[0]!;
+      expect(await complete('initial prompt dispatch', first.runtime.send({ inputIds: ['input'], input: { text: 'Choose' },
+        delivery: { kind: 'newTurn', turnId: 'turn-1' } }))).toEqual({ status: 'admitted' });
+      await waitForCondition(() => first.asked.mock.calls.length > 0, { timeoutMs: 5_000, intervalMs: 10, label: 'initial question' });
+      expect(first.asked).toHaveBeenCalledTimes(1);
+      await complete('initial holder handoff', handOverSessionHolderClients());
+
+      const resume = { kind: 'resume', sessionId: 'session', providerSessionId: 'held-session', cwd: dir } as const;
+      const next = await openRunner(resume, JSON.stringify({ ...held, turnId: 'turn-1' }));
+      runners.push(next);
+      await waitForCondition(() => next.asked.mock.calls.length > 0, { timeoutMs: 5_000, intervalMs: 10, label: 'adopted question' });
+      expect(next.asked).toHaveBeenCalledTimes(1);
+      expect(next.asked.mock.calls[0]?.[0]).toEqual(first.asked.mock.calls[0]?.[0]);
+      next.response.resolve({ kind: 'questions', requestId: 'question', status: 'answered',
+        answers: { choice: { kind: 'singleChoice', answer: { kind: 'choice', choiceId: 'Blue' } } } });
+      const adoptedTurn = next.events.find(event => event.kind === 'turn-start');
+      expect(adoptedTurn).toMatchObject({ kind: 'turn-start', startedBy: 'provider' });
+      await vi.waitFor(() => expect(next.events).toContainEqual(expect.objectContaining({
+        kind: 'turn-complete', turnId: adoptedTurn?.turnId,
+      })), 5_000);
+      await complete('adopted holder handoff', handOverSessionHolderClients());
+
+      const last = await openRunner(resume, JSON.stringify(held));
+      runners.push(last);
+      expect(await complete('follow-up prompt dispatch', last.runtime.send({ inputIds: ['follow-up'], input: { text: 'Continue' },
+        delivery: { kind: 'newTurn', turnId: 'turn-2' } }))).toEqual({ status: 'admitted' });
+      await waitForCondition(() => last.events.some(event => event.kind === 'turn-complete' && event.turnId === 'turn-2'),
+        { timeoutMs: 5_000, intervalMs: 10, label: 'follow-up turn' });
+      expect(last.asked).not.toHaveBeenCalled();
+      const replies = readFileSync(answerLog, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+      expect(replies).toEqual([{ jsonrpc: '2.0', id: 'agent-question', result: {
+        outcome: 'accepted', answers: { 'Choose a color': ['Blue'] },
+      } }]);
+    } finally {
+      held ??= heldAgentReports.at(-1)?.heldAgentsV1[0];
+      if (held) for (const pid of [held.holderPid, held.agentPid]) {
+        try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+      }
+      await Promise.allSettled(runners.map(runner => runner.dispose()));
+    }
+  });
+}, 30_000);
+
+it('restores Qwen’s configured mode after adopting its Session', async () => {
+  await withTempDir('happier-acp-adopt-mode-', async dir => {
+    const script = writeAcpTestAgentScript({ dir, fileName: 'qwen.mjs', source: `
+      import { createInterface } from 'node:readline';
+      const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n');
+      // Qwen Code 0.32 reports the process's chosen approval mode in session/new.
+      let mode = process.argv[process.argv.indexOf('--approval-mode') + 1];
+      if (!process.argv.includes('--approval-mode')) mode = 'auto';
+      const modes = ['plan', 'default', 'auto-edit', 'auto', 'yolo'];
+      for await (const line of createInterface({ input: process.stdin })) {
+        const { id, method, params } = JSON.parse(line);
+        if (id === undefined) continue;
+        if (method === 'initialize') send({ id, result: { protocolVersion: 1, agentCapabilities: {} } });
+        else if (method === 'session/new') send({ id, result: { sessionId: 'held-qwen', modes: {
+          currentModeId: mode, availableModes: modes.map(id => ({ id, name: id })),
+        } } });
+        else if (method === 'session/set_mode') {
+          mode = params.modeId;
+          send({ id, result: {} });
+        } else if (method === 'session/prompt') {
+          send({ method: 'session/update', params: { sessionId: params.sessionId,
+            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: mode } } } });
+          send({ id, result: { stopReason: 'end_turn' } });
+        } else send({ id, error: { code: -32601, message: 'Method not supported' } });
+      }
+    ` });
+    const complete = async <T>(label: string, operation: Promise<T>): Promise<T> => {
+      let settled = false;
+      void operation.then(() => { settled = true; }, () => { settled = true; });
+      await waitForCondition(() => settled, { timeoutMs: 5_000, intervalMs: 10, label });
+      return await operation;
+    };
+    const unexpected = async () => { throw new Error('Unexpected service invocation'); };
+    const openRunner = async (request: Parameters<typeof createPublicAcpSession>[0], adoption?: string) => {
+      const controller = new AbortController();
+      const { signal } = controller;
+      const exec = createStablePluginExecService({ signal, isOccurrenceCurrent: () => true,
+        prepareAgentNativeLaunch: async () => undefined, resolveExecutable: unexpected, resolvePath: async () => dir });
+      const runtime = await complete(adoption ? 'adopted Qwen runner start' : 'initial Qwen runner start', runAddedHostedSession({
+        environment: adoption ? { [SESSION_HOLDER_ADOPT_ENV_KEY]: adoption } : {}, workingDirectory: dir, end() {},
+      }, async () => {
+        readHostedSessionScope()!.sessionId = 'session';
+        return await createPublicAcpSession(request, {
+          transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'fixture' } },
+          definition: QWEN_ACP_RUNTIME_DEFINITION,
+        }, {
+          pluginId: 'happier.agent.qwen', agentId: 'qwen', signal, isCurrent: () => true, exec,
+          nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec, undefined, undefined, undefined, 'primary'),
+          systemTools: { async resolve({ toolId }) {
+            return { toolId, launch: { kind: 'binary', executablePath: process.execPath, args: [script] } };
+          } },
+          interactions: { request: unexpected }, media: { registerSourceRoot: unexpected },
+          models: { bind: () => ({ dispose() {} }) }, modes: { bind: () => ({ dispose() {} }) },
+        });
+      }));
+      return {
+        runtime,
+        dispose() {
+          controller.abort();
+          void Promise.resolve(runtime.dispose()).catch(() => undefined);
+        },
+      };
+    };
+    const saved = { mode: { value: null, updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1 },
+      permissionIntent: { value: 'yolo' as const, updatedAtMs: 1 }, options: {} };
+    const reportMode = async (runtime: Awaited<ReturnType<typeof openRunner>>['runtime'], turnId: string) => {
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = runtime.watch(event => events.push(event));
+      try {
+        expect(await complete(`Qwen prompt ${turnId}`, runtime.send({ inputIds: [turnId], input: { text: 'report mode' },
+          delivery: { kind: 'newTurn', turnId } }))).toEqual({ status: 'admitted' });
+        await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId })));
+        return events.filter(event => event.kind === 'message-delta').map(event => event.text).join('');
+      } finally { subscription.dispose(); }
+    };
+
+    heldAgentReports.length = 0;
+    const runners: Awaited<ReturnType<typeof openRunner>>[] = [];
+    let held: (typeof heldAgentReports)[number]['heldAgentsV1'][number] | undefined;
+    try {
+      const first = await openRunner({ kind: 'create', sessionId: 'session', cwd: dir, configuration: saved });
+      runners.push(first);
+      await waitForCondition(() => heldAgentReports.length > 0, { timeoutMs: 5_000, intervalMs: 10, label: 'primary holder report' });
+      held = heldAgentReports.at(-1)!.heldAgentsV1[0]!;
+      expect(await reportMode(first.runtime, 'first')).toBe('yolo');
+      await complete('Qwen holder handoff', handOverSessionHolderClients());
+
+      const second = await openRunner({ kind: 'resume', sessionId: 'session', providerSessionId: 'held-qwen',
+        cwd: dir, configuration: saved }, JSON.stringify(held));
+      runners.push(second);
+      expect(await reportMode(second.runtime, 'resumed')).toBe('yolo');
+      expect(await complete('Qwen Default choice', second.runtime.updateConfiguration!({
+        ...saved, permissionIntent: { value: 'default', updatedAtMs: 2 },
+      }))).toEqual({ status: 'applied', changed: ['permissionIntent'] });
+      expect(await reportMode(second.runtime, 'next')).toBe('auto');
+    } finally {
+      held ??= heldAgentReports.at(-1)?.heldAgentsV1[0];
+      if (held) for (const pid of [held.holderPid, held.agentPid]) {
+        try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+      }
+      for (const runner of runners) runner.dispose();
+    }
+  });
+}, 30_000);
 
 // `streaming`: the Agent is still answering when the next runner adopts it; `finished`: it
 // answered the whole prompt while no runner was attached.

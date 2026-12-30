@@ -1,6 +1,7 @@
+import { resolveAgentCliManagedCommandPathForRuntime } from '@happier-dev/cli-common/agents/runtimeResolution';
 import { access, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 import { getHappierTempRoot } from '@happier-dev/cli-common/tempDirs';
 
@@ -13,13 +14,23 @@ import type {
   AgentPreflightSessionControlsContributionV1,
   AgentPreflightSessionControlsProbeContextV1,
   AgentSessionRuntimeAuthApplyResult,
+  AgentSessionRuntime,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
+import { createAcpSessionRuntimeContextFixture } from '@/agent/acp/testkit/runtimeContextFixture';
+import { createPublicAcpSession } from '@/agent/acp/runtime/publicSession/createPublicAcpSession';
+import { createNativeAgentSessionPublications } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import type { AgentSessionConfigurationSnapshot, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createCopilotAgentRuntime } from '../../../../../../packages/plugins/copilot/src/agent/runtime/factory';
+import { AGENT_DEFINITION as copilotDefinition } from '../../../../../../packages/plugins/copilot/src/agent/definition';
+import { COPILOT_PLUGIN } from '../../../../../../packages/plugins/copilot/src/manifest';
 import { COPILOT_PREFLIGHT_SESSION_CONTROLS } from '../../../../../../packages/plugins/copilot/src/agent/acp/preflight';
 import { CURSOR_PREFLIGHT_SESSION_CONTROLS } from '../../../../../../packages/plugins/cursor/src/agent/preflight/models';
-import { buildConnectedServiceCredentialRecord } from '@happier-dev/protocol';
+import { buildConnectedServiceCredentialRecord, PluginManifestV2Schema } from '@happier-dev/protocol';
+import { projectSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createConnectedServiceRuntimeAuthNativeHome } from '@/daemon/connectedServices/runtimeAuth/createRuntimeAuthNativeHome';
@@ -27,6 +38,13 @@ import { createPreflightCatalogCleanupScope } from '@/capabilities/probes/prefli
 import { runPreflightSessionControlsProbe } from '@/capabilities/probes/runPreflightSessionControlsProbe';
 import { CODEX_PREFLIGHT_SESSION_CONTROLS } from '../../../../../../packages/plugins/codex/src/agent/lifecycle/preflight/sessionControls';
 import { readAgentRuntimeMaxInputUnicodeCharacters } from '@/capabilities/probes/agentRuntimeInputCapacity';
+import { probeAgentModelsBestEffort } from '@/capabilities/probes/agentModelsProbe';
+import { AgentModelsProbeObservationSchema } from '@happier-dev/protocol/capabilities';
+import { logger } from '@/ui/logger';
+import { PLUGIN_MANIFEST as OPENCODE_MANIFEST } from '@happier-dev/plugins-opencode/manifest';
+import { projectNativeAgentCliRuntimeDescriptor } from './agentCliMetadata';
+import { OPEN_CODE_V2_SYSTEM_TOOL_ID } from '../../../../../../packages/plugins/opencode/src/agent/systemTool';
+
 
 import {
   createCliSessionCommandHandler,
@@ -347,25 +365,91 @@ describe('Agent registration catalog projections', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  it('runs the Copilot preflight with the host working directory and observed effort controls', async () => {
+  it.each(['tiers', 'no-tiers', 'old-cli'])('runs Copilot model preflight with %s and preserves observed ACP effort controls', async scenario => {
     const toolRoot = await realpath(await mkdtemp(join(tmpdir(), 'happier-copilot-preflight-')));
-    const script = writeAcpTestAgentScript({ dir: toolRoot, fileName: 'copilot-fixture.mjs', source: `
-      let buffer = '';
-      process.stdin.on('data', chunk => {
-        buffer += chunk;
-        const lines = buffer.split('\\n'); buffer = lines.pop() || '';
-        for (const line of lines) {
-          if (!line.trim()) continue;
-          const request = JSON.parse(line);
-          if (!('id' in request)) continue;
-          const result = request.method === 'initialize' ? { protocolVersion: 1 } :
-            request.params.cwd === process.cwd() && request.params.mcpServers.length === 0 ? {
-              sessionId: 'probe', models: { currentModelId: 'model-a', availableModels: [{ modelId: 'model-a', name: 'A' }, { modelId: 'model-b', name: 'B' }] },
-              configOptions: [{ id: 'reasoning_effort', name: 'Effort', category: 'thought_level', type: 'select', currentValue: 'high', options: [{ value: 'high', name: 'High' }] }],
-            } : null;
-          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\\n');
-        }
-      });
+    const marker = join(toolRoot, 'started');
+    const script = writeAcpTestAgentScript({ dir: toolRoot, fileName: 'copilot-fixture.mjs', source: String.raw`
+      import { strict as assert } from 'node:assert';
+      import { appendFileSync, mkdirSync } from 'node:fs';
+      import { join } from 'node:path';
+      const marker = ${JSON.stringify(marker)};
+      const scenario = ${JSON.stringify(scenario)};
+      if (process.argv.includes('--headless')) {
+        assert.deepEqual(process.argv.slice(2), ['--headless', '--stdio', '--no-auto-update']);
+        assert.equal(process.env.COPILOT_GITHUB_TOKEN, 'synthetic-picker-account');
+        let bytes = Buffer.alloc(0);
+        process.stdin.on('data', chunk => {
+          bytes = Buffer.concat([bytes, chunk]);
+          const end = bytes.indexOf('\r\n\r\n');
+          if (end < 0) return;
+          const size = Number(bytes.subarray(0, end).toString().slice('Content-Length: '.length));
+          if (bytes.length < end + 4 + size) return;
+          const request = JSON.parse(bytes.subarray(end + 4, end + 4 + size).toString());
+          bytes = bytes.subarray(end + 4 + size);
+          assert.equal(request.method, 'models.list');
+          assert.deepEqual(request.params, {});
+          appendFileSync(marker, 'native\n');
+          const offered = (id, displayName, status, type = 'fusion') =>
+            ({ id, displayName, description: displayName + ' description', type,
+              ...(type === 'fusion' ? { fusionTier: 'vendor-class' } : {}), status });
+          const reply = scenario === 'old-cli' ? { error: { code: -32601, message: 'Method not found' } }
+            : { result: { models: [], ...(scenario === 'tiers' ? { auto: { tiers: [
+              offered('vendor-tier-1', 'Vendor One', { enabled: true }),
+              offered('vendor-tier-2', 'Vendor Two', { enabled: true, pickerVisible: true }, 'auto'),
+              offered('disabled', 'Disabled', { enabled: false }),
+              offered('hidden', 'Hidden', { enabled: true, pickerVisible: false }),
+              offered('unsupported', 'Unsupported', { enabled: true }, 'other'),
+            ] } } : {}) } };
+          const body = JSON.stringify({ jsonrpc: '2.0', id: request.id, ...reply });
+          process.stdout.write('Content-Length: ' + Buffer.byteLength(body) + '\r\n\r\n' + body);
+        });
+      } else {
+        assert.equal(process.env.COPILOT_GITHUB_TOKEN, 'synthetic-picker-account');
+        let buffer = '';
+        process.stdin.on('data', chunk => {
+          buffer += chunk;
+          const lines = buffer.split('\n'); buffer = lines.pop() || '';
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            const request = JSON.parse(line);
+            if (!('id' in request)) continue;
+            if (request.method === 'initialize') {
+              process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: {
+                protocolVersion: 1, agentCapabilities: { loadSession: true },
+              } }) + '\n');
+              continue;
+            }
+            if (process.env.COPILOT_HOME) {
+              assert.ok(['session/new', 'session/load'].includes(request.method), request.method);
+              assert.ok(process.argv.includes('--acp'));
+              const model = process.argv.indexOf('--model');
+              assert.equal(process.argv[model + 1], 'auto');
+              const tier = process.argv.indexOf('--auto-tier');
+              assert.equal(process.argv[tier + 1], request.method === 'session/new' ? 'vendor-tier-2' : 'vendor-tier-1');
+              appendFileSync(marker, request.method + '\n');
+              const sessionId = 'vendor-session';
+              const path = join(process.env.COPILOT_HOME, 'session-state', sessionId);
+              mkdirSync(path, { recursive: true });
+              const event = request.method === 'session/new'
+                ? { type: 'session.start', data: { version: 1, sessionId, autoTier: 'vendor-tier-2' } }
+                : { type: 'session.resume', data: { resumeTime: new Date().toISOString(), eventCount: 1, selectedModel: 'auto' } };
+              appendFileSync(join(path, 'events.jsonl'), JSON.stringify(event) + '\n');
+              process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: {
+                sessionId, ...(request.method === 'session/load' ? {
+                  models: { currentModelId: 'auto', availableModels: [{ modelId: 'auto', name: 'Auto' }] },
+                } : {}),
+              } }) + '\n');
+              continue;
+            }
+            const result =
+              request.params.cwd === process.cwd() && request.params.mcpServers.length === 0 ? {
+                sessionId: 'probe', models: { currentModelId: 'model-a', availableModels: [{ modelId: 'model-a', name: 'A' }, { modelId: 'model-b', name: 'B' }] },
+                configOptions: [{ id: 'reasoning_effort', name: 'Effort', category: 'thought_level', type: 'select', currentValue: 'high', options: [{ value: 'high', name: 'High' }] }],
+              } : null;
+            process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\n');
+          }
+        });
+      }
     ` });
     const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
     const executable = writeExecutableShimSync({ dir: toolRoot, fileName: process.platform === 'win32' ? 'copilot.cmd' : 'copilot',
@@ -377,12 +461,84 @@ describe('Agent registration catalog projections', () => {
         systemTools: [{ id: 'copilot-cli', title: 'Copilot', executableNames: [executable] }],
         retirementSignal: new AbortController().signal, isCurrent: () => true,
       });
-      const adapter = await projected.getPreflightSessionControlsProbeAdapter?.();
-      await expect(adapter?.probeModelsRaw?.({ cwd: toolRoot, timeoutMs: 10_000, accountSettings: null })).resolves.toMatchObject([
+      const acquireEnvironment = vi.fn(async () => ({ COPILOT_GITHUB_TOKEN: 'synthetic-picker-account' }));
+      const result = await probeAgentModelsBestEffort({
+        agentId: 'copilot',
+        catalogEntry: {
+          ...projected,
+          id: copilotDefinition.id,
+          cliSubcommand: copilotDefinition.core.cliSubcommand,
+          vendorResumeSupport: copilotDefinition.core.resume.vendorResume,
+        },
+        cwd: toolRoot, timeoutMs: 10_000,
+        accountSettings: null, env: {}, acquireEnvironment,
+      });
+      const { availableModels: offered } = AgentModelsProbeObservationSchema.parse(result);
+      expect(acquireEnvironment).toHaveBeenCalledTimes(1);
+      expect(offered).toMatchObject([
         { id: 'default' },
         { id: 'model-a', name: 'A', modelOptions: [{ id: 'reasoning_effort', name: 'Effort', type: 'select', currentValue: 'high', options: [{ value: 'high', name: 'High' }] }] },
         { id: 'model-b', name: 'B' },
+        ...(scenario === 'tiers' ? [{ id: 'copilot-auto-tier:vendor-tier-1', name: 'Vendor One', preflightOnly: true },
+          { id: 'copilot-auto-tier:vendor-tier-2', name: 'Vendor Two', preflightOnly: true }] : []),
       ]);
+      expect(await readFile(marker, 'utf8')).toBe('native\n');
+      if (scenario !== 'tiers') return;
+      const configuration = (name: string, updatedAtMs: number): AgentSessionConfigurationSnapshot => ({
+        mode: { value: null, updatedAtMs: 0 },
+        model: { value: offered.find(model => model.name === name)!.id, updatedAtMs, selectionSource: 'explicit' },
+        permissionIntent: { value: null, updatedAtMs: 0 },
+        options: {},
+      });
+      const manifest = PluginManifestV2Schema.parse(COPILOT_PLUGIN.manifest);
+      const agent = manifest.contributes.agents?.[0];
+      if (!agent) throw new Error('Copilot Agent declaration is required');
+      const first = configuration('Vendor Two', 1);
+      const next = configuration('Vendor One', 2);
+      const open = async (target: Pick<Extract<AgentSessionOpenRequest, { kind: 'resume' }>, 'kind' | 'providerSessionId'> | { kind: 'create' },
+        selection: AgentSessionConfigurationSnapshot, check: (session: AgentSessionRuntime,
+          currentModel: () => string | null | undefined) => Promise<void>) => {
+        const signal = new AbortController().signal;
+        const pluginId = manifest.id;
+        const publications = createNativeAgentSessionPublications({
+          agentId: 'copilot', session: null, signal, isCurrent: () => true, supportsInFlightSteer: false,
+        });
+        const services = createUnavailablePluginServices();
+        const context = createAcpSessionRuntimeContextFixture({
+          agent, pluginId, sessionId: 'session', directory: toolRoot,
+          publications, signal,
+          services: { ...services, connectedAccounts: { ...services.connectedAccounts, async getBinding() { return null; } } },
+          protocols: { acp: {
+            open: (request, options) => createPublicAcpSession(request, options, {
+              pluginId, agentId: 'copilot', signal, isCurrent: () => true,
+              systemTools: { resolve: async () => ({ toolId: 'copilot-cli', launch: { kind: 'binary', executablePath: executable, args: [] } }) },
+              interactions: { async request() { throw new Error('Unexpected interaction'); } },
+              media: { async registerSourceRoot() { throw new Error('Unexpected media'); } },
+              models: publications.services.models, modes: publications.services.modes,
+            }),
+            async openExecutionRunConversationV1() { throw new Error('Unexpected run'); },
+          } },
+        });
+        try {
+          const runtime = createCopilotAgentRuntime({ plugin: { id: pluginId, version: '0.0.0' }, agent: { id: 'copilot' }, signal });
+          const session = await runtime.sessions.open({ ...target, sessionId: 'session', cwd: toolRoot, configuration: selection,
+            launchEnvironment: { values: { COPILOT_HOME: join(toolRoot, 'runtime-home'), COPILOT_GITHUB_TOKEN: 'synthetic-picker-account' }, unset: [] },
+          }, context.context);
+          try { await check(session, () => publications.modelsSource.read().currentModelId); }
+          finally { await session.dispose(); }
+        } finally { await context.dispose(); }
+      };
+      await open({ kind: 'create' }, first, async (session, currentModel) => {
+        expect(currentModel()).toBe(first.model.value);
+        await expect(session.updateConfiguration!(next)).resolves.toMatchObject({
+          status: 'rejected', diagnostic: { details: { status: 'requires_restart' } },
+        });
+      });
+      await open({ kind: 'resume', providerSessionId: 'vendor-session' }, next, async (session, currentModel) => {
+        expect(currentModel()).toBe('auto');
+        await expect(session.updateConfiguration!(next)).resolves.toMatchObject({ status: 'deferred' });
+      });
+      expect(await readFile(marker, 'utf8')).toBe('native\nsession/new\nsession/load\n');
     } finally { await rm(toolRoot, { recursive: true, force: true }); }
   });
 
@@ -647,7 +803,7 @@ describe('Agent registration catalog projections', () => {
         finishNativeApply({ ok: true, appliedVia: 'native_rpc' });
         const result = await pending;
         if (superseded) {
-          expect(result).toMatchObject({ applied: false, reason: 'provider_account_auth_store_mismatch' });
+          expect(result).toMatchObject({ applied: true, status: 'failed', reason: 'provider_account_auth_store_mismatch' });
           expect(await readFile(authPath, 'utf8')).toBe(replacementAuth);
         } else {
           expect(result).toEqual(expect.objectContaining({ applied: true }));
@@ -660,7 +816,7 @@ describe('Agent registration catalog projections', () => {
     });
   });
 
-  it('keeps credential, declared-file, and currentness custody behind typed native-auth operations', async () => {
+  it('keeps native-auth custody and reports only the step of a caught failure', async ({ onTestFinished }) => {
     const materialize = vi.fn(({ credential, selection }) => ({
       files: {
         'auth.json': new TextEncoder().encode(JSON.stringify({
@@ -723,7 +879,7 @@ describe('Agent registration catalog projections', () => {
     });
     const adapter = await projected.getConnectedServiceRuntimeAuthAdapter?.();
     expect(adapter).not.toHaveProperty('probeQuota');
-    const result = await adapter?.hotApply({
+    const apply = () => adapter?.hotApply({
       target: { agentId: 'acme.external' },
       selection: {
         kind: 'profile',
@@ -755,7 +911,7 @@ describe('Agent registration catalog projections', () => {
       validateCurrentBeforeMutation,
     });
 
-    expect(result).toMatchObject({ applied: true });
+    expect(await apply()).toMatchObject({ applied: true });
     expect(materialize).toHaveBeenCalledTimes(1);
     expect(inspect).toHaveBeenCalledTimes(1);
     expect(validateCurrentBeforeMutation).toHaveBeenCalledTimes(1);
@@ -765,6 +921,24 @@ describe('Agent registration catalog projections', () => {
       'auth.json': expect.any(Uint8Array),
     });
     expect(hotApply).toHaveBeenCalledTimes(1);
+
+    const debug = vi.spyOn(logger, 'debug').mockImplementation(() => {});
+    onTestFinished(() => { debug.mockRestore(); });
+    const failure = new Error('private credential detail');
+    const unavailable = { applied: false, verification: {
+      status: 'unavailable', retryable: true, reason: 'native_auth_codec_failed',
+    } };
+    readFiles.mockRejectedValueOnce(failure);
+    expect(await apply()).toMatchObject(unavailable);
+    materialize.mockImplementationOnce(() => { throw failure; });
+    expect(await apply()).toMatchObject(unavailable);
+    inspect.mockImplementationOnce(() => { throw failure; });
+    expect(await apply()).toMatchObject(unavailable);
+    expect(debug.mock.calls).toEqual([
+      ['[Connected Services] Native auth operation failed', { step: 'read_files' }],
+      ['[Connected Services] Native auth operation failed', { step: 'materialize' }],
+      ['[Connected Services] Native auth operation failed', { step: 'inspect' }],
+    ]);
   });
 
   it('rejects Connected Account launch environment outside registration-owned host access', () => {
@@ -885,6 +1059,117 @@ describe('Agent registration catalog projections', () => {
       await expect(access(path)).rejects.toMatchObject({ code: 'ENOENT' });
     } finally { controller.abort(); await rm(toolRoot, { recursive: true, force: true }); }
   }, 15_000);
+
+  it.each([
+    { source: 'usual install', program: 'usual', result: '2.6.7' },
+    { source: 'Happier install', program: 'managed', result: '2.6.7' },
+    { source: 'daemon override', program: 'override', result: '2.6.7' },
+    { source: 'alias ahead of usual install', program: 'alias', result: '2.6.8' },
+    { source: 'only OpenCode 1 installed', program: 'v1', result: '1.19.6' },
+    { source: 'no install', program: 'none', result: null },
+  ] as const)('resolves the explicit OpenCode V2 model probe with $source', async ({ program, result }) => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-opencode-preflight-'));
+    const manifest = PluginManifestV2Schema.parse(OPENCODE_MANIFEST);
+    const agent = manifest.contributes.agents[0];
+    if (!agent?.cli) throw new Error('OpenCode CLI declaration is required');
+    const runtimeSpec = projectNativeAgentCliRuntimeDescriptor({ agentId: 'opencode', pluginId: manifest.id, title: agent.title, cli: agent.cli });
+    const windows = process.platform === 'win32';
+    const writeProgram = async (dir: string, name: string, version: string) => {
+      await mkdir(dir, { recursive: true });
+      return writeExecutableShimSync({ dir, fileName: windows ? `${name}.cmd` : name,
+        contents: windows ? `@echo off\r\necho ${version}\r\n` : `#!/bin/sh\nprintf "${version}\\n"\n` });
+    };
+    const env = { HOME: root, USERPROFILE: root, HAPPIER_HOME_DIR: root, PATH: root,
+      HAPPIER_OPENCODE_PATH: '', PATHEXT: '.EXE;.CMD' };
+    try {
+      if (program === 'usual' || program === 'alias') await writeProgram(join(root, '.opencode', 'bin'), 'opencode', '2.6.7');
+      if (program === 'alias') await writeProgram(root, 'opencode2', '2.6.8');
+      if (program === 'v1') await writeProgram(root, 'opencode', '1.19.6');
+      if (program === 'managed') {
+        const command = resolveAgentCliManagedCommandPathForRuntime(runtimeSpec, { processEnv: env });
+        await writeProgram(dirname(command), 'opencode', '2.6.7');
+      }
+      if (program === 'override') env.HAPPIER_OPENCODE_PATH = await writeProgram(join(root, 'outside-path'), 'opencode', '2.6.7');
+      for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+      const command = { toolId: OPEN_CODE_V2_SYSTEM_TOOL_ID, args: ['--version'] };
+      const projected = projectAgentPreflightSessionControlsCatalogEntry({
+        agentId: 'opencode', agentCliSystemTool: agent.catalog?.agentCliSystemTool, runtimeSpec,
+        preflightSessionControls: { managedServiceCommands: [command], async probeModels(context) {
+          await context.resolveDeclaredSystemTool({ toolId: command.toolId });
+          return (await context.runDeclaredSystemToolCommand(command)).stdout.trim();
+        } },
+        systemTools: manifest.contributes.systemTools, retirementSignal: new AbortController().signal, isCurrent: () => true,
+      });
+      const adapter = await projected.getPreflightSessionControlsProbeAdapter?.();
+      if (!adapter?.probeModelsRaw) throw new Error('Expected an OpenCode model probe');
+      const observed = adapter.probeModelsRaw({ cwd: root, timeoutMs: 5_000, env });
+      if (result === null) {
+        const error: unknown = await observed.catch((failure: unknown) => failure);
+        expect(projectSessionRuntimeFailureCause(error, 'client_start', 'capabilities.preflight.models'))
+          .toMatchObject({ providerErrorCode: 'plugin_exec_system_tool_unavailable',
+            providerErrorMessage: 'No runnable executable for opencode-cli-v2 was found on this machine.' });
+      } else {
+        await expect(observed).resolves.toBe(result);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('runs generation-specific model preflight with the Preset program override', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-opencode-preflight-'));
+    try {
+      writeExecutableShimSync({ dir: root, fileName: 'opencode2', contents: '#!/bin/sh\nprintf "1.19.0\\n"\n' });
+      const chosen = writeExecutableShimSync({ dir: root, fileName: 'chosen-opencode', contents: '#!/bin/sh\nprintf "2.6.7\\n"\n' });
+      const manifest = PluginManifestV2Schema.parse(OPENCODE_MANIFEST);
+      const agent = manifest.contributes.agents?.[0];
+      if (!agent?.cli) throw new Error('OpenCode CLI declaration is required');
+      const projected = projectAgentPreflightSessionControlsCatalogEntry({
+        agentId: 'opencode', agentCliSystemTool: agent.catalog?.agentCliSystemTool,
+        runtimeSpec: projectNativeAgentCliRuntimeDescriptor({ agentId: 'opencode', pluginId: manifest.id, title: agent.title, cli: agent.cli }),
+        preflightSessionControls: { models: {
+          command: { toolId: OPEN_CODE_V2_SYSTEM_TOOL_ID, args: ['--version'] },
+          parseOutput: ({ stdout }) => stdout.trim(),
+        } },
+        systemTools: manifest.contributes.systemTools ?? [], retirementSignal: new AbortController().signal, isCurrent: () => true,
+      });
+      const adapter = await projected.getPreflightSessionControlsProbeAdapter?.();
+      await expect(adapter?.probeModelsRaw?.({ cwd: root, timeoutMs: 5_000,
+        env: { HOME: root, PATH: root, HAPPIER_OPENCODE_PATH: chosen },
+      })).resolves.toBe('2.6.7');
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it.skipIf(process.platform === 'win32')('resolves model preflight tools from the lazily acquired Preset PATH', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-opencode-preflight-'));
+    try {
+      const presetBin = join(root, 'preset');
+      await mkdir(presetBin);
+      const chosen = writeExecutableShimSync({ dir: presetBin, fileName: 'opencode', contents: '#!/bin/sh\nprintf "2.6.7\\n"\n' });
+      const manifest = PluginManifestV2Schema.parse(OPENCODE_MANIFEST);
+      const agent = manifest.contributes.agents?.[0];
+      if (!agent?.cli) throw new Error('OpenCode CLI declaration is required');
+      const command = { toolId: OPEN_CODE_V2_SYSTEM_TOOL_ID, args: ['--version'] };
+      const projected = projectAgentPreflightSessionControlsCatalogEntry({
+        agentId: 'opencode', agentCliSystemTool: agent.catalog?.agentCliSystemTool,
+        runtimeSpec: projectNativeAgentCliRuntimeDescriptor({ agentId: 'opencode', pluginId: manifest.id, title: agent.title, cli: agent.cli }),
+        preflightSessionControls: { managedServiceCommands: [command],
+          async probeModels(context) {
+            const { executablePath } = await context.resolveDeclaredSystemTool({ toolId: command.toolId });
+            const version = await context.runDeclaredSystemToolCommand(command);
+            return { executablePath, version: version.stdout.trim() };
+          },
+        },
+        systemTools: manifest.contributes.systemTools ?? [], retirementSignal: new AbortController().signal, isCurrent: () => true,
+      });
+      const adapter = await projected.getPreflightSessionControlsProbeAdapter?.();
+      await expect(adapter?.probeModelsRaw?.({ cwd: root, timeoutMs: 5_000,
+        env: { HOME: root, PATH: root },
+        acquireEnvironment: async () => ({ HOME: root, PATH: presetBin }),
+      })).resolves.toEqual({ executablePath: chosen, version: '2.6.7' });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
 
   it('runs a declared preflight command through host environment policy', async () => {
     const toolRoot = await mkdtemp(join(tmpdir(), 'happier-agent-preflight-'));

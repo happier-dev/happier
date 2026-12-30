@@ -1,5 +1,6 @@
 import { sealPreparedSessionGrantRecipientV1, SessionRecipientEnvelopeBindingError } from './sessionRecipientEnvelopeBindingV1.js';
 import { addSessionShareRecipientsV1 } from '../metadata/sessionMetadataSchemasV1.js';
+import type { PrincipalRefV1 } from '../../teams/principal.js';
 import { readShareStatementRecipientV1 } from '../../teams/shareStatementV1.js';
 import { SessionInitialAccessMaterializedV1Schema, type SessionInitialAccessDraftV1, type SessionInitialAccessMaterializedV1 } from './sessionInitialAccessDraftV1.js';
 
@@ -11,10 +12,12 @@ export class SessionInitialAccessEnvelopeHostError extends Error {
       | 'recipient_key_unavailable'
       | 'session_access_invalid_recipient_envelope'
       | 'session_access_request_failed'
+      | 'session_access_subject_ineligible'
       | 'session_access_subject_not_found'
       | 'session_data_key_unavailable'
       | 'unsupported_action',
     readonly status?: number,
+    readonly ineligibleSubjects?: readonly PrincipalRefV1[],
   ) {
     super(code);
     this.name = 'SessionInitialAccessEnvelopeHostError';
@@ -48,7 +51,7 @@ export async function materializeSessionInitialAccessCreateFields(params: Readon
   }
 
   const grants = await Promise.all(params.fields.initialAccess.grants.map(async (grant) => {
-    if (grant.subject.kind !== 'account') return grant;
+    if (grant.subject.kind !== 'account') return { prepared: grant };
     // Caller-authored creation remains key-free. If an internal caller carries
     // stale physical material, replace it from current server readiness rather
     // than turning the caller into a second key-currentness authority.
@@ -64,16 +67,27 @@ export async function materializeSessionInitialAccessCreateFields(params: Readon
         prepared: await params.readRecipient(accountId), accountId, homeId: params.homeId,
         dataKey: params.sessionDataKey, randomBytes: params.randomBytes,
       });
-      return accountEnvelopeInput ? { ...keyFreeGrant, accountEnvelopeInput } : keyFreeGrant;
+      return { prepared: accountEnvelopeInput ? { ...keyFreeGrant, accountEnvelopeInput } : keyFreeGrant };
     } catch (error) {
       if (error instanceof SessionRecipientEnvelopeBindingError) throw new SessionInitialAccessEnvelopeHostError(error.code);
+      // With a primary Team, the same refusal may refer to that Team context.
+      if (params.fields.primaryTeamId == null && error instanceof Error
+        && 'code' in error && error.code === 'session_access_subject_ineligible') {
+        return { ineligible: grant.subject, status: 'status' in error && typeof error.status === 'number' ? error.status : undefined };
+      }
       throw error;
     }
   }));
 
+  const refused = grants.flatMap(({ ineligible, status }) => ineligible ? [{ subject: ineligible, status }] : []);
+  if (refused.length > 0) {
+    throw new SessionInitialAccessEnvelopeHostError(
+      'session_access_subject_ineligible', refused[0]?.status, refused.map(({ subject }) => subject),
+    );
+  }
   return {
     ...params.fields,
-    initialAccess: SessionInitialAccessMaterializedV1Schema.parse({ grants }),
+    initialAccess: SessionInitialAccessMaterializedV1Schema.parse({ grants: grants.flatMap(result => result.prepared ? [result.prepared] : []) }),
   };
 }
 

@@ -7,11 +7,12 @@ import { DeploymentTargetRoleInputProtocolSchemasV1 as inputs, DeploymentTargetR
   type DeploymentTargetRoleResultV1 } from '@happier-dev/plugin-sdk';
 import type { PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
 import { isObject } from '../connectedAccounts/probe.js';
-import { request, requestPagesAssets } from './deploymentHttp.js';
+import { request, requestPagesAssets, uploadStagingReply } from './deploymentHttp.js';
 import { observePagesDeployment } from './pages.js';
-import { createPagesDeployment, pagesBranch, pagesResult } from './pagesDeploy.js';
+import { createPagesDeployment, pagesResult } from './pagesDeploy.js';
 import { preparePagesBuild } from './pagesBuild.js';
-import { cloudflareRoleSchema, type CloudflareRoleInput, type PagesSelection } from './targetSelection.js';
+import { readPagesProject } from './pagesPrepare.js';
+import { cloudflareRoleSchema, pagesBranch, type CloudflareRoleInput, type PagesSelection } from './targetSelection.js';
 
 // Wrangler 4.156.0 bounds Pages buckets by raw asset bytes and file count.
 const maxBucketBytes = 40 * 1024 * 1024;
@@ -22,30 +23,38 @@ const maxAssetBucketUploadConcurrency = 3;
 async function upload(input: CloudflareRoleInput<DeploymentTargetUploadDeployInputV1, PagesSelection>, context: PluginInvocationContext): Promise<DeploymentTargetRoleResultV1> {
   const io = { http: context.services.http, signal: context.signal, now: () => Date.now() };
   if (input.providerDeploymentId) return pagesResult(await observePagesDeployment(input, io));
-  if (input.sourceIntent.kind !== 'repository' || !pagesBranch(input)) throw new PluginError({ code: 'unsupported_action', details: { phase: 'source' } });
   const native = input.preparedNative;
-  if (!native?.pages) throw new PluginError({ code: 'deployment_content_unavailable', details: { phase: 'source' } });
+  if ((input.sourceIntent.kind !== 'repository' && (input.sourceIntent.kind !== 'folder'
+    || input.providerEnvironment.selection.kind !== 'production')) || !native?.pages) {
+    throw new PluginError({ code: 'unsupported_action', details: { phase: 'source' } });
+  }
+  const { project, settings } = await readPagesProject(io, input.providerIdentity.providerAccountId,
+    native.projectName, input.providerIdentity.providerResourceId);
+  if (!pagesBranch(input.providerEnvironment.selection, project.productionBranch)) {
+    throw new PluginError({ code: 'unsupported_action', details: { phase: 'source' } });
+  }
+  // Old Create versions kept the form values only in the link. A provider output setting takes precedence over that
+  // legacy pair, including an explicitly cleared build command. Existing links with no provider settings keep working.
+  const build = settings.buildOutputDirectory || settings.buildCommand ? settings : native.pages;
   const source = await context.services.deploymentSource.materialize({ environmentId: input.environmentId,
     deploymentId: input.deploymentId }, { signal: context.signal });
-  const prepared = await preparePagesBuild({ rootPath: source.rootPath, rootDirectory: native.pages.rootDirectory,
+  const prepared = await preparePagesBuild({ rootPath: source.rootPath, rootDirectory: settings.rootDirectory ?? native.pages.rootDirectory,
     actionOperationId: input.actionOperationId,
-    buildCommand: native.pages.buildCommand,
-    ...(native.pages.buildOutputDirectory !== undefined ? { outputDirectory: native.pages.buildOutputDirectory || '.' } : {}),
+    buildCommand: build.buildCommand,
+    ...(build.buildOutputDirectory !== undefined ? { outputDirectory: build.buildOutputDirectory || '.' } : {}),
   }, { exec: context.services.exec, signal: context.signal });
   context.signal.throwIfAborted();
-  const token = await request(io, input.providerIdentity.providerAccountId,
-    `/pages/projects/${encodeURIComponent(native.projectName)}/upload-token`, 'send');
-  if ('code' in token) return pagesResult(token);
+  const token = await uploadStagingReply(request(io, input.providerIdentity.providerAccountId,
+    `/pages/projects/${encodeURIComponent(native.projectName)}/upload-token`, 'send'));
   if (!isObject(token.value) || typeof token.value.jwt !== 'string' || !token.value.jwt) {
-    throw new PluginError({ code: 'provider_response_invalid', details: { phase: 'send' } });
+    throw new PluginError({ code: 'provider_response_invalid', effectAttempted: false, details: { phase: 'send' } });
   }
   const jwt = token.value.jwt;
   const acceptedHashes = new Set(prepared.assets.map(asset => asset.hash));
   const hashes = [...acceptedHashes];
-  const missing = await requestPagesAssets(io, 'check-missing', jwt, { hashes });
-  if ('code' in missing) return pagesResult(missing);
+  const missing = await uploadStagingReply(requestPagesAssets(io, 'check-missing', jwt, { hashes }));
   if (!Array.isArray(missing.value) || missing.value.some(hash => typeof hash !== 'string' || !acceptedHashes.has(hash))) {
-    throw new PluginError({ code: 'provider_response_invalid', details: { phase: 'send' } });
+    throw new PluginError({ code: 'provider_response_invalid', effectAttempted: false, details: { phase: 'send' } });
   }
   const needed = new Set(missing.value as string[]);
   const neededAssets = prepared.assets.filter(asset => needed.delete(asset.hash));
@@ -68,21 +77,20 @@ async function upload(input: CloudflareRoleInput<DeploymentTargetUploadDeployInp
   }
   if (current.length) buckets.push(current);
   let stopUploads = false;
-  const uploadReplies = await mapBounded(buckets, maxAssetBucketUploadConcurrency, async bucket => {
+  await mapBounded(buckets, maxAssetBucketUploadConcurrency, async bucket => {
     const batch = await mapBounded(bucket, maxAssetReadConcurrency, async ({ asset, path }) => {
       const bytes = await readFile(path, { signal: context.signal });
       return { key: asset.hash, value: bytes.toString('base64'), base64: true as const, metadata: { contentType: asset.contentType } };
     }, { signal: context.signal, shouldStop: () => stopUploads });
-    if (stopUploads) return undefined;
-    const uploaded = await requestPagesAssets(io, 'upload', jwt, batch);
-    if ('code' in uploaded) stopUploads = true;
-    return uploaded;
-  }, { signal: context.signal, shouldStop: () => stopUploads });
-  for (const uploaded of uploadReplies) {
-    if (uploaded && 'code' in uploaded) return pagesResult(uploaded);
-  }
-  const registered = await requestPagesAssets(io, 'upsert-hashes', jwt, { hashes });
-  if ('code' in registered) return pagesResult(registered);
+    if (stopUploads) return;
+    try {
+      await uploadStagingReply(requestPagesAssets(io, 'upload', jwt, batch));
+    } catch (error) {
+      stopUploads = true;
+      throw error;
+    }
+  }, { signal: context.signal });
+  await uploadStagingReply(requestPagesAssets(io, 'upsert-hashes', jwt, { hashes }));
   const form = new FormData();
   form.set('manifest', JSON.stringify(Object.fromEntries(prepared.assets.map(asset => [`/${asset.path}`, asset.hash]))));
   for (const [name, value] of Object.entries(prepared.multipartFields ?? {})) form.set(name, value);
@@ -102,7 +110,7 @@ async function upload(input: CloudflareRoleInput<DeploymentTargetUploadDeployInp
     files.push({ name: file.name, contentType: file.contentType, sha256: file.sha256 });
   }
   // The source stays uncommitted: the existing invocation cleanup owns scratch.
-  const result = pagesResult(await createPagesDeployment(input, form, io));
+  const result = pagesResult(await createPagesDeployment({ ...input, preparedNative: { ...native, pages: { ...native.pages, productionBranch: project.productionBranch } } }, form, io));
   return { ...result, uploadProvenance: { sourceManifestFingerprint: source.manifestFingerprint,
     build: { location: 'controller', image: prepared.provenance.image,
       toolchain: { name: 'wrangler', version: prepared.provenance.wranglerVersion },
@@ -118,7 +126,7 @@ export const pagesUpload: Extract<PluginActionDeclaration, { execution?: { targe
 } = { execution: { target: 'daemon' }, scopes: ['global'], surfaces: ['cli', 'plugin'], placementBindings: [],
   hostAccess: ['cloudflare-pages', 'deploy.manage'], connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'deploy.manage' }],
   title: { key: 'bundledPlugins.deployCloudflare.text.uploadTheReviewedPreparedCloudflarePagesOutput', fallback: 'Upload the reviewed prepared Cloudflare Pages output' }, dangerLevel: 'writesRemote', readOnly: false,
-  confirmation: { title: { key: 'bundledPlugins.deployCloudflare.text.buildAndUploadThisReviewedCommitToQuestion', fallback: 'Build and upload this reviewed commit to Cloudflare Pages?' } },
+  confirmation: { title: { key: 'bundledPlugins.deployCloudflare.text.buildAndUploadThisReviewedCommitToQuestion', fallback: 'Build and upload this reviewed source to Cloudflare Pages?' } },
   inputSchema: cloudflareRoleSchema(inputs.uploadDeploy.jsonSchema, 'pages'), resultSchema: output.jsonSchema,
   run: (value: JsonValue, context: PluginInvocationContext) => upload(value as unknown as CloudflareRoleInput<DeploymentTargetUploadDeployInputV1, PagesSelection>, context),
 };

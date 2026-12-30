@@ -1,7 +1,11 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, hasRawComposerAttachmentSelectionV1, hasRawSessionAttachmentSelectionV1 } from '../../runtime/input/structuredInputV1.js';
+import { readSessionAttachmentDescriptorsV1 } from './sessionAttachmentsInputV1.js';
+import { FILE_REVIEW_NOTE_KIND } from './fileReviewNoteV1.js';
 import { ExecutionRunIdSchema } from '../../sessions/idsV1.js';
+import { QUESTION_CORRECTION_META_KIND_V1 } from './HappierMetaEnvelope.js';
 
 /**
  * Provider-agnostic structured payload for user messages that are routed to a specific participant
@@ -71,12 +75,13 @@ export function withParticipantRecipientV1(
 ): Record<string, unknown> {
   if (input === undefined) return meta;
   const recipient = normalizeParticipantRecipientRoutingIdentityV1(input);
+  let memberLabel = input.kind === 'agent_team_member' ? input.memberLabel : undefined;
   const content = meta.happier;
   // Attached Run routing lives in the canonical Pending target, independently
-  // of the existing typed comment/media envelope. Their admission owners still
-  // validate permissions, content and size; routing must not replace that input.
+  // of the typed content envelope. Its owner still validates the content.
   if (recipient.kind === 'execution_run' && content !== null && typeof content === 'object'
-    && 'kind' in content && (content.kind === 'review_comments.v1' || content.kind === 'attachments.v1')) {
+    && 'kind' in content && (content.kind === 'review_comments.v1' || content.kind === 'attachments.v1'
+      || content.kind === QUESTION_CORRECTION_META_KIND_V1)) {
     return meta;
   }
   if (meta.happier !== undefined) {
@@ -84,12 +89,16 @@ export function withParticipantRecipientV1(
       kind: z.literal('participant_message.v1'),
       payload: z.strictObject({ recipient: authoredRecipientSchema }),
     }).parse(meta.happier);
-    const existing = normalizeParticipantRecipientRoutingIdentityV1(envelope.payload.recipient);
+    const existingRecipient = envelope.payload.recipient;
+    const existing = normalizeParticipantRecipientRoutingIdentityV1(existingRecipient);
     if (JSON.stringify(existing) !== JSON.stringify(recipient)) {
       throw new Error('Session input recipient contradicts authored participant metadata');
     }
+    if (existingRecipient.kind === 'agent_team_member') memberLabel = existingRecipient.memberLabel ?? memberLabel;
   }
-  return { ...meta, happier: { kind: 'participant_message.v1', payload: { recipient } } };
+  return { ...meta, happier: { kind: 'participant_message.v1', payload: {
+    recipient: memberLabel === undefined ? recipient : { ...recipient, memberLabel },
+  } } };
 }
 
 const ParticipantRecipientRoutingEnvelopeV1Schema = lazyZodSchema(() => z.strictObject({
@@ -116,4 +125,20 @@ export type ParticipantMessageV1 = z.infer<typeof ParticipantMessageV1Schema>;
 export function parseParticipantMessageV1(input: unknown): ParticipantMessageV1 | null {
   const parsed = ParticipantMessageV1Schema.safeParse(input);
   return parsed.success ? parsed.data : null;
+}
+
+/** Teammate messages carry text and its recipient, never attachment or review input. */
+export function hasUnsupportedParticipantTeamMessageContentV1(meta: Record<string, unknown> | undefined): boolean {
+  const participantContent = meta?.happier;
+  const kind = participantContent && typeof participantContent === 'object' && 'kind' in participantContent
+    ? participantContent.kind : undefined;
+  const input = meta?.[HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1];
+  return kind === 'attachments.v1' || kind === 'review_comments.v1' || kind === FILE_REVIEW_NOTE_KIND
+    || kind === 'session_media.v1' || meta?.happierMedia !== undefined
+    || readSessionAttachmentDescriptorsV1(meta).length > 0
+    || hasRawComposerAttachmentSelectionV1(meta) || hasRawSessionAttachmentSelectionV1(meta)
+    || Boolean(input && typeof input === 'object' && (
+      ('reviewComments' in input && input.reviewComments !== undefined)
+      || ('imageInputs' in input && (!Array.isArray(input.imageInputs) || input.imageInputs.length > 0))
+    ));
 }

@@ -10,6 +10,7 @@ import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/act
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { resetRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { readAdmittedManagedEnrollmentName } from './managedMachineInventorySnapshotReader';
 import { useManagedMachineInventory } from './useManagedMachineInventory';
 import { useManagedWorkerWake } from '@/components/projects/workers/useManagedWorkerWake';
 
@@ -95,6 +96,35 @@ describe('managed inventory reuse and narrowed worker wake (F11)', () => {
         } finally {
             await single?.unmount();
             await full.unmount();
+            await homes.dispose();
+        }
+    });
+
+    it('keeps the admitted name when a different computer changes', async () => {
+        const homeId = 'srv_managed_name_continuity';
+        const machine = ManagedMachineV1Schema.parse({
+            id: 'named', homeId, custodianAccountId: 'owner', enrolledMachineId: 'enrolled',
+            launch: { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Build box', choices: {} },
+            resource: { contributionRef: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, value: {} },
+            allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+        });
+        const homes = await serveAccountHomes({
+            homes: [{ key: 'a', serverUrl: 'https://managed-name-continuity.test', serverIdentityId: homeId, accountId: 'owner' }],
+            route: request => request.path === '/v1/machines/managed/actions/get' ? Response.json(machine) : undefined,
+        });
+        const serverId = homes.homes.a!.id;
+        const detail = await renderHook(() => useManagedMachineInventory([serverId], machine.id));
+        try {
+            await waitForHomeGovernance(() => expect(detail.getCurrent().entries[serverId]?.status).toBe('ready'));
+            const enrollment = { scope: { serverId, accountId: 'owner' }, homeId, managedId: machine.id, enrolledMachineId: 'enrolled' };
+            expect(readAdmittedManagedEnrollmentName(enrollment)).toBe('Build box');
+            await act(async () => publishHomeAccountChange(serverId, ['other'], {
+                changeKinds: ['account'], managedMachineChangedIds: ['other'], managedMachineInventoryAffect: true,
+            }));
+            expect(readAdmittedManagedEnrollmentName(enrollment)).toBe('Build box');
+        } finally {
+            await detail.unmount();
             await homes.dispose();
         }
     });

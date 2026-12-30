@@ -1,6 +1,6 @@
 import type { CurrentUiContextSnapshotV1, PluginUiTargetedContributionsV1 } from '@happier-dev/protocol/plugins/ui';
 import type { ActionResolvedSessionTargetsV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
-export { databaseActionMetadata, databaseActionOperationClass } from '@happier-dev/protocol/actions/databaseActionMetadata';
+export { databaseActionMetadata, databaseActionOperationClass, projectReturnedDatabaseFailureV1 } from '@happier-dev/protocol/actions/databaseActionMetadata';
 export { isDelegatedActionRequesterV1 } from '@happier-dev/protocol/actions/delegatedRequesterV1';
 
 import type {
@@ -23,6 +23,7 @@ import type { HttpService } from '../services/io.js';
 import type { MachineConnectorSecretsService, SecretsService } from '../secrets.js';
 import type { ConnectedAccountsService } from '../connectedAccounts.js';
 import type { MachineProvisionersService } from '../services/machineProvisioners.js';
+import type { ArtifactDesignBuildsService } from '../services/artifactDesignBuilds.js';
 
 import type { PluginActionReadObserver as RegistrationActionReadObserver } from '@happier-dev/cli-common/plugins/registration/contracts';
 export type { PluginActionReadInvalidation } from '@happier-dev/cli-common/plugins/registration/contracts';
@@ -106,6 +107,8 @@ export type PluginAccountActionContext = Readonly<{
     /** Present only when this invocation has ordinary client authoring capability. */
     ui?: PluginClientActionUi;
     services: Readonly<{
+        /** Artifact history opened or saved by the invoking Account's keyholding host. */
+        designBuilds?: ArtifactDesignBuildsService;
         /** The invoking Account's admitted Home media service; never the Machine owner's. */
         homeMedia?: HomeMediaService;
         /** The present person's keyholding Artifact host settles the committed proposal. */
@@ -121,13 +124,13 @@ export type PluginAccountActionContext = Readonly<{
         /** Selected Account Saved Secret custody; native-only material remains unavailable. */
         secrets: SecretsService;
         /** Exact purpose-bound Account materialization; no native credential fallback. */
-        connectedAccounts: Pick<ConnectedAccountsService, 'getBinding' | 'materialize' | 'listAccounts' | 'materializeListedAccount'>;
+        connectedAccounts: Pick<ConnectedAccountsService, 'getBinding' | 'materialize' | 'listAccounts' | 'materializeListedAccount' | 'runBrokerOperation'>;
         storage: Readonly<{ account: PluginAccountStorageScope }>;
         /** Declaration-bound Account reads; mutation remains with the Settings Actions. */
         settings: Readonly<{
             forScope: (scope: Readonly<{ kind: 'account' }>) => Pick<ScopedSettingsService, 'snapshot' | 'get' | 'describe' | 'watch'>;
         }>;
-        actions: Pick<ActionsService, 'execute' | 'observe' | 'executeAdmittedTargetedOperation' | 'observeAdmittedTargetedOperation'>;
+        actions: Pick<ActionsService, 'execute' | 'observe' | 'executeAdmittedTargetedOperation' | 'observeAdmittedTargetedOperation' | 'cloudSocialSchedule'>;
         targetedContributions: TargetedContributionsService;
     }>;
 }>;

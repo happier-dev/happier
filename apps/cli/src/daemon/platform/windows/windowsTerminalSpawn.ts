@@ -1,5 +1,6 @@
 import { windowsSystemToolCommand } from '@happier-dev/cli-common/process';
 
+import { toPowerShellStringLiteral } from './visibleConsoleSpawn';
 import { serializeWindowsCommandLine } from './windowsCommandLine';
 
 export const WINDOWS_TERMINAL_CANNOT_ACCESS_FILE = 'HAPPIER_WT_CANNOT_ACCESS_FILE';
@@ -12,14 +13,6 @@ type PowerShellInvocation = {
   command: string;
   args: string[];
 };
-
-function escapePowerShellSingleQuoted(value: string): string {
-  return value.replaceAll("'", "''");
-}
-
-function toPowerShellStringLiteral(value: string): string {
-  return `'${escapePowerShellSingleQuoted(value)}'`;
-}
 
 function escapeWindowsTerminalCommandSeparator(
   value: string,

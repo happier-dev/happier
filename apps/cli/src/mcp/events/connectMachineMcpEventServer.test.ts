@@ -23,8 +23,8 @@ describe('Machine MCP event source custody', () => {
     it.each([
         ['found on this computer', { kind: 'machine' as const, machineId: 'declaring-machine', agentId: 'codex' }],
         ['typed in by its owner', undefined],
-    ])('lets Home renew a plain event of a server %s and keeps an event with routed arguments on this computer', async (_label, origin) => {
-        vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    ])('lets Home renew a plain event of a server %s including an event with routed arguments', async (_label, origin) => {
+        vi.stubGlobal('fetch', async (...[input, init]: ConstructorParameters<typeof Request>) => {
             const body = await new Request(input, init).json() as { id: string | number; method: string };
             const complete = (result: Record<string, unknown>) => Response.json({
                 jsonrpc: '2.0', id: body.id, result: { resultType: 'complete', ...result },
@@ -51,8 +51,10 @@ describe('Machine MCP event source custody', () => {
             const delivery = { callbackUrl: 'https://receiver.example.test/webhook', signingSecret: 'fixture-signing-secret' };
             await connection!.transport.subscribeWebhook!({ name: 'release.ready', arguments: { channel: 'beta' }, ...delivery });
             await connection!.transport.subscribeWebhook!({ name: 'incident.created', arguments: { region: 'eu' }, ...delivery });
-            expect(connection!.homeRenewalUrlFor('release.ready')).toBe(url);
-            expect(connection!.homeRenewalUrlFor('incident.created')).toBeUndefined();
+            expect(connection!.homeRenewalFor('release.ready', { channel: 'beta' })).toBe(url);
+            expect(connection!.homeRenewalFor('incident.created', { region: 'eu' })).toEqual({
+                url, argumentHeaders: { 'Mcp-Param-Region': 'eu' },
+            });
         } finally {
             await connection?.close();
         }
@@ -144,7 +146,7 @@ describe('Machine MCP event source custody', () => {
 
     it('never connects from a computer the server is turned off for, and keeps following the list after an edit elsewhere', async () => {
         const authorizations: Array<string | null> = [];
-        vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+        vi.stubGlobal('fetch', async (...[input, init]: ConstructorParameters<typeof Request>) => {
             const request = new Request(input, init);
             authorizations.push(request.headers.get('authorization'));
             const body = await request.json() as { id: string | number };
@@ -183,13 +185,21 @@ describe('Machine MCP event source custody', () => {
             expect(new Set(authorizations)).toEqual(new Set(['Bearer fixture-private-credential']));
             const next = [{ name: 'release.finished', delivery: ['poll' as const] }];
             catalog = { ...catalog, servers: catalog.servers.map(server => ({ ...server, description: 'Releases', updatedAt: 5 })) };
-            await connected!.transport.publishCatalogObservation!(next, new AbortController().signal);
+            const signal = new AbortController().signal;
+            const publish = connected!.transport.publishCatalogObservation!;
+            await publish(next, signal, new Set(['release.ready']));
             expect(JSON.stringify(written)).toContain('release.finished');
+            expect(JSON.stringify(written)).toContain('release.ready');
+
+            written.length = 0;
+            await publish(next, signal, new Set());
+            expect(JSON.stringify(written)).toContain('release.finished');
+            expect(JSON.stringify(written)).not.toContain('release.ready');
             // A list read from an earlier address says nothing about the new one.
             written.length = 0;
             catalog = { ...catalog, servers: catalog.servers.map(server => ({ ...server, updatedAt: 6,
                 remote: { ...server.remote!, url: 'https://moved.example.test/mcp' } })) };
-            await connected!.transport.publishCatalogObservation!(next, new AbortController().signal);
+            await publish(next, signal, new Set());
             expect(written).toEqual([]);
         } finally {
             await connected?.close();

@@ -14,6 +14,8 @@ describe('plugin Workflow source initialization', () => {
     const definition = { id: 'review', title: 'Review', definition: {
       version: 1 as const,
       blocks: [{ kind: 'action' as const, id: 'publish', actionId: 'publish', input: {} }],
+      onRunFailure: [{ kind: 'action' as const, id: 'notice', actionId: 'notify', input: {} }],
+      alwaysAtEnd: [{ kind: 'action' as const, id: 'cleanup', actionId: 'cleanup', input: {} }],
     } };
     const source = projectWorkflowPluginSourceV1({
       pluginId: 'com.acme.workflows', pluginVersion: '1.0.0',
@@ -21,7 +23,11 @@ describe('plugin Workflow source initialization', () => {
     });
     expect(WorkflowPluginSourceV1Schema.parse(source)).toMatchObject({
       workflow: 'plugin:com.acme.workflows/review',
-      definition: { blocks: [{ actionId: 'com.acme.workflows/actions/publish' }] },
+      definition: {
+        blocks: [{ actionId: 'com.acme.workflows/actions/publish' }],
+        onRunFailure: [{ actionId: 'com.acme.workflows/actions/notify' }],
+        alwaysAtEnd: [{ actionId: 'com.acme.workflows/actions/cleanup' }],
+      },
     });
   });
   it('names a translatable Workflow in the reader language and by its authored text everywhere else', () => {

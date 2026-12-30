@@ -5,7 +5,7 @@ import type { DeploymentMysqlBackupMetadataV1 } from '@happier-dev/protocol/depl
 import { postgresqlBoundedLoginAuthoritySql } from '@happier-dev/deployment-protocol';
 import { postgresqlAccessNotReturned, postgresqlAccessRightChanges, postgresqlAccessRightsSql, readPostgresqlAccessRights,
     type PostgresqlAccessRightRow } from '@happier-dev/databases/access';
-import { DEPLOYMENT_RESTORE_AMCHECK_CREATE_DENIED_V1, readDeploymentBackupMaintenanceFailureEvidenceV1, type DeploymentBackupNativeFailureV1, type DeploymentRestoreStepV1, type DeploymentBackupManifest, type DeploymentRestoreUploadSourceV1, type DeploymentRestoreUploadFormatV1 } from '@happier-dev/deployments/contracts/v1';
+import { DEPLOYMENT_RESTORE_AMCHECK_CREATE_DENIED_V1, readDeploymentBackupMaintenanceFailureEvidenceV1, type DeploymentBackupConfigurationV1, type DeploymentBackupNativeFailureV1, type DeploymentBackupSourceV1, type DeploymentRestoreStepV1, type DeploymentBackupManifest, type DeploymentRestoreUploadSourceV1, type DeploymentRestoreUploadFormatV1 } from '@happier-dev/deployments/contracts/v1';
 export { deploymentRestoreStepProgressV1, readDeploymentRestoreStepProgressV1 } from '@happier-dev/deployments/contracts/v1';
 
 import { runDeploymentBackupV1, type DeploymentBackupNativeResultV1, type DeploymentBackupRunInputV1,
@@ -70,7 +70,7 @@ export type DeploymentRestoreNativeRequestV1 =
     | Readonly<{ kind: 'removeVolume'; physicalName: string }>
     | Readonly<{ kind: 'sqliteStage'; destination: DeploymentRestoreSqliteDestinationV1;
         source: DeploymentBackupManifest | DeploymentRestoreUploadSourceV1; operationId: string }>
-    | Readonly<{ kind: 'sqlite'; operation: 'admitStage' | 'snapshotRecovery' | 'activate' | 'recover';
+    | Readonly<{ kind: 'sqlite'; operation: 'admitStage' | 'requireAbsent' | 'snapshotRecovery' | 'activate' | 'recover';
         destination: DeploymentRestoreSqliteDestinationV1; operationId: string }>
     | Readonly<{ kind: 'mysqlFresh'; operation: 'restore'; destination: DeploymentRestoreMysqlDestinationV1; operationId: string;
         producer: ResticRequestV1; metadata: DeploymentMysqlBackupMetadataV1;
@@ -87,7 +87,9 @@ export type DeploymentRestoreNativeResultV1 = Readonly<{ kind: 'outcome_unknown'
         accessNotRestored?: readonly string[];
     }>)
     /** `unverified` is a running service that declares no health check of its own. */
-    | Readonly<{ kind: 'health'; status: 'healthy' | 'unhealthy' | 'unverified' | 'unknown' }>
+    | Readonly<{ kind: 'health'; status: 'healthy' | 'unhealthy' | 'unverified' | 'unknown';
+        /** The other services of a switched volume's app that did not come up cleanly. */
+        notStarted?: readonly string[] }>
     | DeploymentRestoreIntegrityUnavailableV1;
 type NativeExecute = (request: DeploymentRestoreNativeRequestV1) => Promise<DeploymentRestoreNativeResultV1>;
 type RestoreCapture = Readonly<{
@@ -100,8 +102,9 @@ type RestoreCapture = Readonly<{
 }>;
 export type DeploymentRestorePrepareInputV1 = RestoreCapture & Readonly<{
     operationId: string; safetyBackup?: DeploymentBackupRunInputV1;
+    configuration?: Pick<DeploymentBackupConfigurationV1, 'destinationRef'>;
     /** A person's restore ends the copies its predecessors left. An automatic rollback doesn't, and neither does going
-     * back to an earlier restore's safety backup: that restore's copy holds what was written after the backup. */
+     * back to an earlier restore's safety backup. */
     removeEarlierCopies?: true;
 }>;
 /** Data an earlier restore set aside, and when. An `external` volume is the person's own, never Happier's to delete. */
@@ -109,7 +112,7 @@ export type DeploymentRestoreCopyV1 = Readonly<{ name: string; restoredAt: strin
 /** Stored in the existing prepare Action receipt. No prepared-token/state store. */
 export type DeploymentRestorePrepareReceiptV1 = Readonly<{
     kind: 'prepared'; operationId: string; source: RestoreCapture['source'];
-    sourceFormat: RestoreCapture['sourceFormat']; destination: DeploymentRestoreDestinationV1; safetyBackup?: DeploymentBackupRunResultV1;
+    sourceFormat: RestoreCapture['sourceFormat']; destination: DeploymentRestoreDestinationV1;
     steps?: readonly DeploymentRestoreStepV1[];
     /** What the person reads before confirming, and all that the confirmed restore may remove. */
     earlierCopies?: readonly DeploymentRestoreCopyV1[];
@@ -121,19 +124,26 @@ export type DeploymentRestoreConfirmInputV1 = RestoreCapture & Readonly<{
      * signal/execute already use that owner's forwarded job signal. */
     runProtectedStage<T>(effect: () => Promise<T>): Promise<T>;
 }>;
-type RestoreFailureCode = 'backup_required' | 'backup_failed' | 'backup_repository_missing' | 'backup_integrity_failed' | 'restore_failed'
-    | 'restore_snapshot_incomplete' | 'stale_input' | 'cancelled' | 'outcome_unknown' | 'unsupported_action' | 'service_admission_unavailable';
+type RestoreFailureCode = 'backup_required' | 'backup_failed' | 'backup_repository_missing' | 'backup_source_not_running' | 'backup_integrity_failed' | 'restore_failed'
+    | 'restore_snapshot_incomplete' | 'stale_input' | 'cancelled' | 'outcome_unknown' | 'unsupported_action' | 'service_admission_unavailable'
+    | 'service_not_stopped';
 type RestoreNotActivatedNextAction = 'none' | 'checkServiceHealth' | 'retryFreshDatabaseRestore';
 export type DeploymentRestoreResultV1 = Readonly<{
     source: DeploymentBackupManifest | DeploymentRestoreUploadSourceV1; destination: DeploymentRestoreDestinationV1;
     safetyBackup?: DeploymentBackupRunResultV1; code?: RestoreFailureCode; nativeFailure?: DeploymentBackupNativeFailureV1;
+    missingServices?: readonly string[];
     failureCause?: ActionFailureCauseV1;
     recoveryFailureCause?: ActionFailureCauseV1;
+    /** The service that could not be stopped, which is why nothing was replaced. */
+    runningService?: string;
     /** Where database logins may do something else than before the restore: one table, login or right per line. */
     accessNotRestored?: readonly string[];
     steps?: readonly DeploymentRestoreStepV1[];
-    /** The database or volume this restore replaced. It stays until the next restore: what the app wrote after
-     * the safety backup exists nowhere else. */
+    /** Services that connect to the restored data and did not come up cleanly. Only the service that holds the data
+     * decides about the restore: undoing it for these would drop what the app wrote since. */
+    notStarted?: readonly string[];
+    /** The data this restore took out of use: what it replaced, or, once it was undone, the restored data with what the
+     * app wrote into it. It stays on the server; the next restore may end only what an earlier one replaced. */
     replacedCopy?: Readonly<{ name: string }>;
     /** Copies of earlier restores that are still on the server, and why removing them failed. */
     earlierCopies?: Readonly<{ names: readonly string[]; failureCause?: ActionFailureCauseV1 }>;
@@ -150,10 +160,17 @@ function codeOf(error: unknown): RestoreFailureCode {
     if (error && typeof error === 'object' && 'code' in error) {
         const code = error.code;
         if (code === 'native_failed') return 'restore_failed';
-        if (code === 'backup_required' || code === 'backup_failed' || code === 'backup_repository_missing' || code === 'backup_integrity_failed' || code === 'restore_failed'
-            || code === 'stale_input' || code === 'cancelled' || code === 'unsupported_action' || code === 'service_admission_unavailable') return code;
+        if (code === 'backup_required' || code === 'backup_failed' || code === 'backup_repository_missing' || code === 'backup_source_not_running'
+            || code === 'backup_integrity_failed' || code === 'restore_failed'
+            || code === 'stale_input' || code === 'cancelled' || code === 'unsupported_action' || code === 'service_admission_unavailable'
+            || code === 'service_not_stopped') return code;
     }
     return 'outcome_unknown';
+}
+function readRunningService(error: unknown): Pick<DeploymentRestoreResultV1, 'runningService'> {
+    if (codeOf(error) !== 'service_not_stopped') return {};
+    const details = (error as { details?: unknown }).details;
+    return isRecord(details) && typeof details.service === 'string' ? { runningService: details.service } : {};
 }
 function cancelled(signal: AbortSignal) { if (signal.aborted) refuse('cancelled'); }
 
@@ -172,18 +189,21 @@ export async function recoverDeploymentRestoreV1(input: Readonly<{
         ...(safetyBackup.restoreCaptures ? { restoreCaptures: safetyBackup.restoreCaptures } : {}),
     } } : {}),
         ...(failureCause ? { failureCause } : {}), ...(nativeFailure ? { nativeFailure } : {}) };
+    // The app may have run on the restored data: whatever becomes of this, the result says where that is.
+    const replacedCopy = { name: recovery.destination.stagingVolume };
     return input.runProtectedStage(async () => {
         try {
             cancelled(input.signal);
             const health = await steps.run('start', () => input.execute({ kind: 'switchVolume',
                 destination: recovery.destination, physicalName: recovery.destination.currentVolume }));
             steps.record('health', readServing(health));
-            return { ...evidence, kind: 'rolledBack', verified: false, nextAction: 'none', steps: steps.snapshot(),
+            return { ...evidence, ...steps.nameNotStarted(readNotStarted(health)),
+                replacedCopy, kind: 'rolledBack', verified: false, nextAction: 'none', steps: steps.snapshot(),
                 ...(previousCode ? { code: codeOf({ code: previousCode }) } : {}) };
         } catch (error) {
             steps.failRunning();
             const cause = projectActionFailureCauseV1(error, 'restore.recover');
-            return { ...evidence, kind: 'recoveryRequired', verified: false, nextAction: 'restorePreviousVolume',
+            return { ...evidence, replacedCopy, kind: 'recoveryRequired', verified: false, nextAction: 'restorePreviousVolume',
                 code: codeOf(error), steps: steps.snapshot(), failureCause: recovery.failureCause ?? cause,
                 ...(recovery.failureCause ? { recoveryFailureCause: cause } : {}) };
         }
@@ -199,13 +219,24 @@ function restoreSteps(input: Pick<RestoreCapture, 'onStep'>, previous: readonly 
         else steps = steps.map((item, at) => at === index ? step : item);
         input.onStep?.(step);
     };
+    /** Not a full success: the check then reads as failed, and earlier copies stay. */
+    const nameNotStarted = (services: readonly string[]): Pick<DeploymentRestoreResultV1, 'notStarted'> => {
+        if (!services.length) return {};
+        record('health', 'failed');
+        return { notStarted: services };
+    };
     return { record, snapshot: () => steps,
         /** A service without a health check is no failed restore: the step then says its health was not read. */
-        async health(read: () => Promise<DeploymentRestoreNativeResultV1>) {
+        async health(read: () => Promise<DeploymentRestoreNativeResultV1>, readOthers?: () => Promise<readonly string[]>) {
             record('health', 'running');
-            try { record('health', readServing(await read())); }
-            catch (error) { record('health', 'failed'); throw error; }
+            try {
+                const own = readServing(await read());
+                const notStarted = await readOthers?.() ?? [];
+                record('health', own);
+                return nameNotStarted(notStarted);
+            } catch (error) { record('health', 'failed'); throw error; }
         },
+        nameNotStarted,
         failRunning() { for (const step of steps) if (step.status === 'running') record(step.id, 'failed'); },
         async run<T>(id: DeploymentRestoreStepV1['id'], effect: () => Promise<T>) {
             record(id, 'running');
@@ -213,6 +244,9 @@ function restoreSteps(input: Pick<RestoreCapture, 'onStep'>, previous: readonly 
             catch (error) { record(id, 'failed'); throw error; }
         },
     };
+}
+function readNotStarted(observed: DeploymentRestoreNativeResultV1): readonly string[] {
+    return observed.kind === 'health' ? observed.notStarted ?? [] : [];
 }
 function readServing(observed: DeploymentRestoreNativeResultV1): 'completed' | 'skipped' {
     if (observed.kind !== 'health' || observed.status === 'unknown') return refuse('outcome_unknown');
@@ -421,17 +455,29 @@ function sameDestination(left: DeploymentRestoreDestinationV1, right: Deployment
 /** Read exact native evidence from the selected repository, never "latest".
  * The host already admitted the source manifest; native repository bytes remain
  * an external boundary and must agree with that owned receipt. */
-async function verifySource(input: RestoreCapture) {
+async function verifySource(input: RestoreCapture & Pick<DeploymentRestorePrepareInputV1, 'configuration'>) {
     const source = input.source;
     if (source.kind === 'upload') return undefined;
     if (!input.access) return refuse('backup_required');
     await verifyDeploymentBackupV1({ environmentId: source.environmentId, configRevision: source.configRevision,
-        manifest: source, access: input.access, signal: input.signal, level: 'manifestReadBack', execute: async request => {
+        manifest: source, access: input.access, signal: input.signal, level: 'manifestReadBack',
+        ...(input.configuration ? { destinationRef: input.configuration.destinationRef } : {}), execute: async request => {
             const result = await input.execute({ kind: 'restic', request });
             if (result.kind !== 'completed') return refuse('outcome_unknown');
             return result;
         } });
     return source.snapshot.paths[0]!;
+}
+
+/** Whether this run saves exactly what the restore replaces. It is made while confirming, once the app has stopped: a copy
+ * made at the check would miss everything the app wrote until then. */
+function savesReplacedData(destination: DeploymentRestoreDestinationV1, backup: DeploymentBackupRunInputV1 | undefined): backup is DeploymentBackupRunInputV1 {
+    return backup?.environmentId === destination.environmentId && backup.configuration.sources.some(source => replacedSource(destination, source));
+}
+function replacedSource(destination: DeploymentRestoreDestinationV1, source: DeploymentBackupSourceV1): boolean {
+    return source.service === destination.service && (destination.adapter === 'volume-v1'
+        ? source.kind === 'volume' && source.volume === destination.volume
+        : source.kind === 'dump' && (destination.adapter !== 'managed-postgres-v1' || source.managedTargetLinkId === destination.targetLinkId));
 }
 
 export async function prepareDeploymentRestoreV1(input: DeploymentRestorePrepareInputV1): Promise<DeploymentRestorePrepareReceiptV1> {
@@ -449,36 +495,25 @@ export async function prepareDeploymentRestoreV1(input: DeploymentRestorePrepare
         } else if (destination.adapter === 'mongo-v1') {
             if (input.sourceFormat !== 'mongoArchive' || input.source.kind !== 'dump'
                 || !input.source.producerChecksumSha256) refuse('unsupported_action');
-            if (destination.hasMeaningfulData && (!input.safetyBackup || input.safetyBackup.environmentId !== destination.environmentId
-                || !input.safetyBackup.configuration.sources.some(source => source.kind === 'dump' && source.service === destination.service))) refuse('backup_required');
         } else if (destination.adapter === 'sqlite-v1') {
             if (input.sourceFormat !== 'sqlite' || input.source.kind !== 'upload' && input.source.kind !== 'dump') refuse('unsupported_action');
-            if (destination.hasMeaningfulData && (!input.safetyBackup || input.safetyBackup.environmentId !== destination.environmentId
-                || !input.safetyBackup.configuration.sources.some(source => source.kind === 'dump' && source.service === destination.service))) refuse('backup_required');
         } else if (destination.adapter === 'volume-v1') {
             if (input.source.kind === 'upload' ? input.sourceFormat !== 'volumeTar'
                 : input.source.kind !== 'volume' || input.sourceFormat !== 'volume') refuse('unsupported_action');
             if (destination.currentVolume === destination.stagingVolume) refuse('stale_input');
-            if (destination.hasMeaningfulData && (!input.safetyBackup || input.safetyBackup.environmentId !== destination.environmentId
-                || !input.safetyBackup.configuration.sources.some(source => source.kind === 'volume'
-                    && source.service === destination.service && source.volume === destination.volume))) refuse('backup_required');
         } else {
         if (destination.adapter !== 'postgres-v1' || (input.source.kind === 'upload'
             ? input.sourceFormat !== 'postgresCustom' && input.sourceFormat !== 'postgresSql'
             : input.source.kind !== 'dump' || input.sourceFormat !== 'postgresCustom')) refuse('unsupported_action');
         if (new Set([destination.database, destination.stagingDatabase, destination.recoveryDatabase]).size !== 3) refuse('stale_input');
-        if (destination.hasMeaningfulData && (!input.safetyBackup || input.safetyBackup.environmentId !== destination.environmentId
-            || !input.safetyBackup.configuration.sources.some(source => source.kind === 'dump' && source.service === destination.service))) refuse('backup_required');
         }
+        // A managed database opens the place for its copy only when it is confirmed.
+        if (destination.hasMeaningfulData && destination.adapter !== 'managed-postgres-v1'
+            && !savesReplacedData(destination, input.safetyBackup)) refuse('backup_required');
         await verifySource(input);
-        // Staging validates the source before writers stop; failures belong to
-        // the safety phase already running above, alongside manifest validation.
+        // Staging validates the source before writers stop; its failure is the check's own.
         if (destination.adapter === 'sqlite-v1' && input.source.kind !== 'upload')
             completed(await input.execute({ kind: 'sqliteStage', destination, source: input.source, operationId: input.operationId }));
-        const safetyBackup = destination.adapter !== 'managed-postgres-v1' && destination.hasMeaningfulData && input.safetyBackup
-            ? await runDeploymentBackupV1({ ...input.safetyBackup, signal: input.signal,
-                requiresSource: source => source.service === destination.service && (destination.adapter === 'volume-v1'
-                    ? source.kind === 'volume' && source.volume === destination.volume : source.kind === 'dump') }) : undefined;
         let earlierCopies: readonly DeploymentRestoreCopyV1[] = [];
         // Only an app that runs again ends them, so without one there is nothing to announce.
         if (input.removeEarlierCopies && (destination.adapter === 'volume-v1' && destination.runningServices.length
@@ -487,9 +522,9 @@ export async function prepareDeploymentRestoreV1(input: DeploymentRestorePrepare
             earlierCopies = await readEarlierCopies(destination, input.execute).catch(() => []);
         }
         const removable = earlierCopies.filter(copy => !copy.external);
-        steps.record('safety', safetyBackup ? 'completed' : 'skipped');
+        steps.record('safety', 'skipped');
         return { kind: 'prepared', operationId: input.operationId, source: input.source, sourceFormat: input.sourceFormat, destination,
-            ...(safetyBackup ? { safetyBackup } : {}), ...(removable.length ? { earlierCopies: removable } : {}), steps: steps.snapshot() };
+            ...(removable.length ? { earlierCopies: removable } : {}), steps: steps.snapshot() };
     } catch (error) {
         steps.failRunning();
         // Keep the child backup's exact recovery evidence alongside its failed phase.
@@ -509,18 +544,24 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
     const steps = restoreSteps(input, prepare.steps);
     if (!sameSource(input.source, prepare.source) || input.sourceFormat !== prepare.sourceFormat
         || !sameDestination(destination, prepare.destination)) refuse('stale_input');
-    let safetyBackup = destination.adapter === 'managed-postgres-v1' ? undefined : prepare.safetyBackup;
-    if (destination.adapter !== 'managed-postgres-v1' && destination.hasMeaningfulData && !safetyBackup) refuse('backup_required');
+    const replacedBackup = input.safetyBackup;
+    if (destination.hasMeaningfulData && !savesReplacedData(destination, replacedBackup)) refuse('backup_required');
+    let safetyBackup: DeploymentBackupRunResultV1 | undefined;
+    const saveReplacedData = async () => {
+        if (!destination.hasMeaningfulData || !replacedBackup) { steps.record('safety', 'skipped'); return; }
+        safetyBackup = await steps.run('safety', () => runDeploymentBackupV1({ ...replacedBackup, signal: input.signal,
+            requiresSource: source => replacedSource(destination, source) }));
+    };
     let integrity: DeploymentRestoreIntegrityUnavailableV1 | undefined;
     const result = (...[kind, nextAction, code, error]:
         | [kind: 'notActivated', nextAction: RestoreNotActivatedNextAction, code?: RestoreFailureCode | undefined, error?: unknown]
         | [kind: Exclude<DeploymentRestoreResultV1['kind'], 'notActivated'>,
             nextAction: Exclude<DeploymentRestoreResultV1, { kind: 'restored' | 'notActivated' }>['nextAction'],
             code?: RestoreFailureCode | undefined, error?: unknown]): DeploymentRestoreResultV1 => {
-        const nativeFailure = readDeploymentBackupMaintenanceFailureEvidenceV1(error)?.nativeFailure;
+        const { nativeFailure, missingServices } = readDeploymentBackupMaintenanceFailureEvidenceV1(error) ?? {};
         const evidence = { source: prepare.source, destination, steps: steps.snapshot(),
             ...(error === undefined ? {} : { failureCause: projectActionFailureCauseV1(error, 'restore') }),
-            ...(nativeFailure ? { nativeFailure } : {}),
+            ...(nativeFailure ? { nativeFailure } : {}), ...(missingServices ? { missingServices } : {}), ...readRunningService(error),
             ...(safetyBackup ? { safetyBackup } : {}), ...(code ? { code } : {}) };
         if (kind === 'notActivated') return { ...evidence, kind, verified: false, nextAction };
         return kind === 'restored' ? integrity
@@ -531,6 +572,21 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
     const execute = async (request: DeploymentRestoreNativeRequestV1) => {
         cancelled(input.signal);
         return input.execute(request);
+    };
+    /** Starts what was stopped for the restore. The service that holds the data is judged by its own health afterwards. */
+    const startApp = (services: readonly string[]) => steps.run('start', async () => {
+        const started = await execute({ kind: 'writers', operation: 'start', services });
+        if (started.kind !== 'outcome_unknown') completed(started);
+    });
+    const observeNotStarted = async (copied: Readonly<{ service: string; writerServices: readonly string[] }>) => {
+        const names: string[] = [];
+        for (const name of copied.writerServices) {
+            if (name === copied.service) continue;
+            // The data is restored by now: neither this look nor a Stop during it may undo that.
+            const observed = await execute({ kind: 'health', service: name }).catch(() => null);
+            if (observed?.kind !== 'health' || observed.status === 'unhealthy' || observed.status === 'unknown') names.push(name);
+        }
+        return names;
     };
     /** The app that uses the restored data runs. A service without a health check doesn't count. */
     const appServes = async (copied: DeploymentRestoreCopiedDestinationV1) => {
@@ -585,10 +641,6 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
     if (destination.adapter === 'managed-postgres-v1') {
         const { source, access } = input;
         if (!access || source.kind !== 'dump' || !source.producerChecksumSha256) return refuse('backup_required');
-        const captureSafetyBackup = input.safetyBackup;
-        if (destination.hasMeaningfulData && (!captureSafetyBackup || captureSafetyBackup.environmentId !== destination.environmentId
-            || !captureSafetyBackup.configuration.sources.some(source => source.kind === 'dump'
-                && source.managedTargetLinkId === destination.targetLinkId && source.service === destination.service))) refuse('backup_required');
         let restoreAttempted = false;
         let changedAccess: Pick<DeploymentRestoreResultV1, 'accessNotRestored'> = {};
         return input.runProtectedStage(async () => {
@@ -597,9 +649,7 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
                 steps.record('stop', 'skipped');
                 const producer = buildResticRequestV1({ access, environmentId: source.environmentId,
                     command: { kind: 'dump', snapshotId: source.snapshot.snapshotId, path: path ?? refuse('backup_integrity_failed') } });
-                if (destination.hasMeaningfulData && captureSafetyBackup) {
-                    safetyBackup = await steps.run('safety', () => runDeploymentBackupV1({ ...captureSafetyBackup, signal: input.signal }));
-                }
+                await saveReplacedData();
                 cancelled(input.signal);
                 restoreAttempted = true;
                 await steps.run('restore', async () => {
@@ -646,6 +696,7 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
             try {
                 const path = await verifySource(input);
                 await control('stop');
+                await saveReplacedData();
                 cancelled(input.signal);
                 restoreAttempted = true;
                 const producer = buildResticRequestV1({ access, environmentId: source.environmentId,
@@ -656,9 +707,10 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
                         || restored.producer.checksumSha256 !== source.producerChecksumSha256
                         || restored.producer.bytes !== source.totalBytesProcessed) refuse('backup_integrity_failed');
                 });
-                await control('start');
-                await steps.health(() => execute({ kind: 'health', service: destination.service }));
-                return result('restored', 'none');
+                if (writersStopped) { writersStopped = false; await startApp(destination.writerServices); }
+                else steps.record('start', 'skipped');
+                const notStarted = await steps.health(() => execute({ kind: 'health', service: destination.service }), () => observeNotStarted(destination));
+                return { ...result('restored', 'none'), ...notStarted };
             } catch (error) {
                 steps.failRunning();
                 if (writersStopped && !input.signal.aborted) {
@@ -690,17 +742,23 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
             const restarted = destination.writerServices.includes(destination.service);
             try {
                 await control('stop');
+                await saveReplacedData();
                 if (destination.hasMeaningfulData) {
                     completed(await execute({ kind: 'sqlite', operation: 'snapshotRecovery', destination, operationId: prepare.operationId }));
                     recoveryReady = true;
+                } else {
+                    // The app may have created its database until it stopped. That data has no copy, so it stays.
+                    completed(await execute({ kind: 'sqlite', operation: 'requireAbsent', destination, operationId: prepare.operationId }));
                 }
                 cancelled(input.signal);
                 activationAttempted = true;
                 await steps.run('restore', async () => completed(await execute({ kind: 'sqlite', operation: 'activate', destination, operationId: prepare.operationId })));
-                await control('start');
-                if (restarted) await steps.health(health);
-                else steps.record('health', 'skipped');
-                return result('restored', 'none');
+                if (writersStopped) { writersStopped = false; await startApp(destination.writerServices); }
+                else steps.record('start', 'skipped');
+                if (!restarted) steps.record('health', 'skipped');
+                const notStarted = restarted ? await steps.health(health, () => observeNotStarted(destination))
+                    : steps.nameNotStarted(await observeNotStarted(destination));
+                return { ...result('restored', 'none'), ...notStarted };
             } catch (error) {
                 steps.failRunning();
                 if (activationAttempted && recoveryReady && !input.signal.aborted) {
@@ -750,23 +808,26 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
             return await input.runProtectedStage(async () => {
                 try {
                     await steps.run('stop', async () => completed(await execute({ kind: 'writers', operation: 'stop', services: destination.writerServices })));
+                    await saveReplacedData();
                     cancelled(input.signal);
                     switchAttempted = true;
                     const health = await steps.run('start', () => execute({ kind: 'switchVolume', destination, physicalName: destination.stagingVolume }));
                     // Nothing ran, so nothing read the restored volume.
                     steps.record('health', destination.runningServices.length ? readServing(health) : 'skipped');
-                    return await settleCopies(result('restored', 'none'), destination);
+                    const notStarted = steps.nameNotStarted(readNotStarted(health));
+                    return await settleCopies({ ...result('restored', 'none'), ...notStarted }, destination);
                 } catch (error) {
                     if (switchAttempted) {
+                        const replacedCopy = { name: destination.stagingVolume };
                         try {
                             const recovered = await execute({ kind: 'switchVolume', destination, physicalName: destination.currentVolume });
                             readServing(recovered);
-                            return result('rolledBack', 'checkServiceHealth', codeOf(error), error);
+                            return { ...result('rolledBack', 'checkServiceHealth', codeOf(error), error), replacedCopy };
                         } catch {
                             // Undo did not verify. Keep the activation's first cause
                             // with the recovery action instead of replacing it with undo's failure.
                         }
-                        return result('recoveryRequired', 'restorePreviousVolume', codeOf(error), error);
+                        return { ...result('recoveryRequired', 'restorePreviousVolume', codeOf(error), error), replacedCopy };
                     }
                     if (input.signal.aborted) return result('notActivated', 'checkServiceHealth', codeOf(error), error);
                     try {
@@ -788,6 +849,8 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
     let writersStopped = false;
     let incumbentUnchanged = false;
     let accessNotRestored: readonly string[] = [];
+    /** The restored data the app ran on, once it is taken out of the app's way again. */
+    let undoneCopy: Pick<DeploymentRestoreResultV1, 'replacedCopy'> = {};
     const observeNames = async () => {
         const observed = completed(await execute(sql(destination, `SELECT COALESCE(json_agg(datname), '[]'::json) FROM pg_database WHERE datname IN (${[
             destination.database, destination.stagingDatabase, destination.recoveryDatabase].map(literal).join(',')})`)));
@@ -804,9 +867,13 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
                 writersStopped = true;
                 await steps.run('stop', async () => completed(await execute({ kind: 'writers', operation: 'stop', services: destination.writerServices })));
             }
-            if (fullSwap) completed(await execute(rename(destination, destination.database, destination.stagingDatabase)));
+            // Only a completed swap let the app write to the restored data.
+            if (fullSwap) {
+                completed(await execute(rename(destination, destination.database, destination.stagingDatabase)));
+                undoneCopy = { replacedCopy: { name: destination.stagingDatabase } };
+            }
             if (names.old) completed(await execute(rename(destination, destination.recoveryDatabase, destination.database)));
-            return result('rolledBack', 'checkServiceHealth', code, error);
+            return { ...result('rolledBack', 'checkServiceHealth', code, error), ...undoneCopy };
         }
         return names.canonical === destination.databaseExists && names.stage && !names.old
             ? result('notActivated', 'none', code, error)
@@ -814,8 +881,8 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
     };
     const recoveryFailure = (error: unknown) => {
         const code = codeOf(error);
-        return code === 'outcome_unknown' ? result('outcome_unknown', 'observeDatabaseNames', code, error)
-            : result('recoveryRequired', input.signal.aborted ? 'observeDatabaseNames' : 'restoreRecoveryDatabase', code, error);
+        return { ...(code === 'outcome_unknown' ? result('outcome_unknown', 'observeDatabaseNames', code, error)
+            : result('recoveryRequired', input.signal.aborted ? 'observeDatabaseNames' : 'restoreRecoveryDatabase', code, error)), ...undoneCopy };
     };
     const restartWriters = async (outcome: DeploymentRestoreResultV1): Promise<DeploymentRestoreResultV1> => {
         if (!writersStopped) return { ...outcome, steps: steps.snapshot() };
@@ -878,7 +945,9 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
         const carryAccessOver = async (database: string, owner: string): Promise<readonly string[]> => {
             const before = await readAccess(destination.database);
             const administrators = new Set(before.roles.filter(entry => entry.administrator).map(entry => entry.name));
-            const owners = [...new Set(before.rights.flatMap(right => right.prefix || !right.owner || administrators.has(right.owner) ? [] : [right.owner]))];
+            // Owning a type alone never made a login an owner of the data.
+            const owners = [...new Set(before.rights.flatMap(right => right.prefix || right.holder.startsWith('TYPE ') || !right.owner
+                || administrators.has(right.owner) ? [] : [right.owner]))];
             const databaseOwner = before.rights.find(right => right.holder === 'DATABASE')?.owner;
             // One restored owner holds everything, so only the login that owned it all may act as that owner. Tables of
             // an extension don't count: an administrator has to install those.
@@ -911,6 +980,7 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
         // The owner belongs to no other role. It inherits because PostgreSQL 15 otherwise
         // refuses it the public schema of its own database, and with it the whole import.
         await roleCommand(`CREATE ROLE ${identifier(role)} LOGIN PASSWORD ${literal(password)} NOSUPERUSER INHERIT NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS; GRANT ${identifier(role)} TO CURRENT_USER;`);
+        const retireTemporaryLogin = () => roleCommand(`ALTER ROLE ${identifier(role)} NOLOGIN PASSWORD NULL;`);
         try {
             completed(await execute(service(destination, ['createdb',
                 `--maintenance-db=${postgresMaintenanceDatabase(destination.database)}`, '--template=template0',
@@ -956,13 +1026,19 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
             // grant above; functions retain the restricted owner, including on
             // later re-backup.
             if (destination.databaseExists) accessNotRestored = await carryAccessOver(destination.stagingDatabase, role);
-            await roleCommand(`ALTER ROLE ${identifier(role)} NOLOGIN PASSWORD NULL;`);
         } catch (error) {
-            // Keep failed stage and its restricted owner for visible inspection.
-            // Retire the temporary login even when parsing/import failed.
-            if (!input.signal.aborted) await roleCommand(`ALTER ROLE ${identifier(role)} NOLOGIN PASSWORD NULL;`);
-            throw error;
+            // Keep the failed stage and its restricted owner for inspection.
+            steps.failRunning();
+            const outcome = result('notActivated', 'none', codeOf(error), error);
+            if (!input.signal.aborted) {
+                try { await retireTemporaryLogin(); }
+                catch (cleanupError) {
+                    return { ...outcome, recoveryFailureCause: projectActionFailureCauseV1(cleanupError, 'restore.retireTemporaryLogin') };
+                }
+            }
+            return outcome;
         }
+        await retireTemporaryLogin();
         const checkIntegrity = async (database: string) => {
             const checked = await execute({ kind: 'integrity', service: destination.service, database });
             if (checked.kind === 'unavailable') integrity = checked;
@@ -980,6 +1056,7 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
                 } else {
                     steps.record('stop', 'skipped');
                 }
+                await saveReplacedData();
                 cancelled(input.signal);
                 activationAttempted = true;
                 incumbentUnchanged = false;
@@ -991,12 +1068,12 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
                     // A lost start acknowledgement may mean writers are already live;
                     // recovery must stop them again before renaming databases.
                     writersStopped = false;
-                    await steps.run('start', async () => completed(await execute({ kind: 'writers', operation: 'start', services: destination.writerServices })));
+                    await startApp(destination.writerServices);
                 } else {
                     steps.record('start', 'skipped');
                 }
-                await steps.health(() => execute({ kind: 'health', service: destination.service }));
-                outcome = { ...result('restored', 'none'), ...(accessNotRestored.length ? { accessNotRestored } : {}) };
+                const notStarted = await steps.health(() => execute({ kind: 'health', service: destination.service }), () => observeNotStarted(destination));
+                outcome = { ...result('restored', 'none'), ...notStarted, ...(accessNotRestored.length ? { accessNotRestored } : {}) };
             } catch (error) {
                 steps.failRunning();
                 const code = codeOf(error);

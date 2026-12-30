@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { locateDocPassageThreadV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
+import { DiscussionOpenedMessageV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { DISCUSSION_CHANGE_HINT_V1 } from '@happier-dev/protocol/discussions';
 import { buildDiscussionMutationRequestBodyV1 } from '@happier-dev/protocol/discussions/api';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
@@ -23,14 +25,14 @@ describe('Doc proposal decision preparation (real SQLite)', () => {
     beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-doc-proposal-', initEncrypt: true }); }, 180_000);
     afterAll(async () => { await harness?.close(); });
 
-    async function fixture() {
+    async function fixture(after = '**again**') {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const id = crypto.randomUUID();
         expect(await createArtifact({ actorUserId: owner.id, artifactId: id, header: bytes({ title: 'Doc' }),
             body: bytes({ body: '😀 first again / again!' }), dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) })).toMatchObject({ ok: true });
         const proposal = { target: { ref: { kind: 'doc' as const, artifactId: id, serverId: 'home' },
             revision: { headerVersion: 1, bodyVersion: 1 }, range: { start: 17, end: 22 }, quote: 'again' },
-            baseRevision: { headerVersion: 1, bodyVersion: 1 }, before: 'again', after: '**again**', reason: 'Emphasize the second occurrence' };
+            baseRevision: { headerVersion: 1, bodyVersion: 1 }, before: 'again', after, reason: 'Emphasize the second occurrence' };
         const content = { kind: 'doc_edit_proposal' as const, proposal };
         const request = buildDiscussionMutationRequestBodyV1({ kind: 'create', creationLocalId: crypto.randomUUID(),
                 titleContent: { t: 'plain', v: { v: 1, title: 'Proposal' } }, firstMessage: { localId: crypto.randomUUID(),
@@ -94,20 +96,37 @@ describe('Doc proposal decision preparation (real SQLite)', () => {
         expect(await db.discussionMessage.findUniqueOrThrow({ where: { id: proposalRef.messageId } })).toMatchObject({ docEditProposalDispositionV1: { state: 'open' } });
     });
 
-    it('applies the suggestion to a later version that still has its passage once and keeps the other change', async () => {
-        const { owner, id, proposalRef } = await fixture();
+    it('highlights the accepted suggestion after its passage moved and keeps the other change', async () => {
+        const { owner, id, proposalRef } = await fixture('**done**');
         const save = async (body: string, expectedVersion: number) => expect(await inTx(tx => updateArtifactTx(tx, { actorUserId: owner.id,
             artifactId: id, body: { bytes: bytes({ body }), expectedVersion } }))).toMatchObject({ ok: true });
         const accept = (bodyVersion: number) => inTx(tx => decideArtifactEditProposalInTx(tx, { actorAccountId: owner.id, authentication,
             proposalRef, decision: 'accept', expectedRevision: { headerVersion: 1, bodyVersion } }));
         await save('😀 first again / again!', 1);
         expect(await accept(2)).toMatchObject({ ok: false, error: 'version-mismatch' });
-        await save('Somebody wrote this. Do it again!', 2);
+        const prefix = 'Somebody wrote **done**. Do it ';
+        await save(prefix + 'again!', 2);
         expect(await accept(2)).toMatchObject({ ok: false, error: 'version-mismatch' });
         expect(await accept(3)).toMatchObject({ ok: true, disposition: { state: 'accepted', acceptedRevision: { headerVersion: 1, bodyVersion: 4 } } });
         const current = await inTx(tx => readArtifactForCallerInTx(tx, { actorAccountId: owner.id, artifactId: id }));
         if (!current.ok) throw new Error(current.error);
-        expect(decodePlainArtifactStoredContent(privacyKit.encodeBase64(current.artifact.body))).toEqual({ body: 'Somebody wrote this. Do it **again**!' });
+        const openedBody = decodePlainArtifactStoredContent(privacyKit.encodeBase64(current.artifact.body));
+        expect(openedBody).toEqual({ body: prefix + '**done**!' });
+        if (!openedBody || typeof openedBody !== 'object' || !('body' in openedBody) || typeof openedBody.body !== 'string') {
+            throw new Error('Expected the stored Markdown body');
+        }
+        const read = await inTx(tx => readDiscussionMessageInTx(tx, { actorAccountId: owner.id, authentication,
+            discussionId: proposalRef.discussion.discussionId, messageId: proposalRef.messageId }));
+        if (!read.ok) throw new Error(read.error);
+        const stored = read.value;
+        const message = DiscussionOpenedMessageV1Schema.parse({ ...stored, messageRef: proposalRef,
+            content: stored.content.t === 'plain' ? stored.content.v : null });
+        if (!message.content || !('kind' in message.content) || message.content.kind !== 'doc_edit_proposal') {
+            throw new Error('Expected the stored proposal');
+        }
+        expect(locateDocPassageThreadV1({ target: message.content.proposal.target, source: openedBody.body,
+            revision: { headerVersion: current.artifact.headerVersion, bodyVersion: current.artifact.bodyVersion },
+            messages: [message] }).location).toEqual({ state: 'revised', range: { start: prefix.length, end: prefix.length + '**done**'.length } });
     });
 
     it('declines without a body revision and retains the actual decision on opposite retry', async () => {

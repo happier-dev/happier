@@ -287,8 +287,9 @@ export const DaemonProjectionDeferredSectionsResponseSchema = lazyZodSchema(() =
   bindingSections: z.optional(z.record(z.string(), sectionDigest())),
   /**
    * Plugins with a Session-facing contribution (Session, message or Composer
-   * Action placement, Session surfaces, header/info/activity rows, Composer and
-   * drag/drop families). A Session reads only these plugins' selectable
+   * Action placement, Session surfaces, header/info/activity rows, Composer,
+   * drag/drop and Browser families, and the Actions behind Browser controls).
+   * A Session reads only these plugins' selectable
    * sections. Absent from older daemons: a Session then reads whole sections.
    */
   sessionPluginIds: z.optional(z.array(z.string())),
@@ -498,6 +499,13 @@ function sessionFacingPluginIds(response: DaemonContributionRegistryProjectionDe
   for (const family of SESSION_FAMILIES) {
     for (const [key, entry] of Object.entries(record(record(record(response.projection.familiesById)?.[family])?.entriesById) ?? {})) {
       plugins.add(pluginKey(key, entry));
+    }
+  }
+  for (const [key, entry] of Object.entries(response.projection.familiesById.pluginBrowser?.entriesById ?? {})) {
+    plugins.add(pluginKey(key, entry));
+    if (entry.contributionKind === 'browserAction' && typeof entry.qualifiedActionId === 'string') {
+      const action = response.projection.actionsById[entry.qualifiedActionId];
+      if (action) plugins.add(action.pluginId);
     }
   }
   for (const [index, entry] of (response.composerSurfaceCatalog ?? []).entries()) plugins.add(pluginKey(String(index), entry));

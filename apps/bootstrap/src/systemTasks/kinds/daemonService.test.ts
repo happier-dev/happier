@@ -56,7 +56,7 @@ describe('daemonService system task handlers', () => {
       "if (argv[0] === 'server' && argv[1] === 'list') {",
       "  process.stdout.write(JSON.stringify({ ok: true, data: { activeServerId: 'cloud', profiles: [{ id: 'cloud', serverUrl: 'https://api.happier.dev' }, { id: 'home', serverUrl: 'http://127.0.0.1:43110' }] } }));",
       '} else {',
-      "  process.stdout.write(JSON.stringify({ server: { serverUrl: 'http://127.0.0.1:43110', comparableKey: 'http://127.0.0.1:43110' }, daemon: { running: true }, service: { installed: true }, auth: { machineId: 'm-home', needsAuth: false, accountId: 'acct-1', accountLabel: 'alice' } }));",
+      "  process.stdout.write(JSON.stringify({ server: { serverUrl: 'http://127.0.0.1:43110', publicServerUrl: 'https://gateway.example.test/a', comparableKey: 'https://gateway.example.test' }, daemon: { running: true }, service: { installed: true }, auth: { machineId: 'm-home', needsAuth: false, accountId: 'acct-1', accountLabel: 'alice' } }));",
       '}',
     ].join('\n'));
     chmodSync(command, 0o755);
@@ -69,6 +69,7 @@ describe('daemonService system task handlers', () => {
       expect(outcome.result).toMatchObject({
         machineId: 'm-home',
         daemonRunning: true,
+        daemonComparableKey: 'https://gateway.example.test/a',
         daemonAccountId: 'acct-1',
         daemonAccountLabel: 'alice',
         cliUpdate: null,
@@ -77,6 +78,7 @@ describe('daemonService system task handlers', () => {
       expect(calls).toEqual([
         { argv: ['server', 'list', '--json'], targetMode: 'default-following' },
         { argv: ['--server', 'home', 'daemon', 'status', '--json'], targetMode: 'pinned' },
+        { argv: ['--version'], targetMode: null },
       ]);
     } finally {
       vi.unstubAllEnvs();

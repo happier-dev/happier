@@ -37,9 +37,9 @@ export function useForgeCiRunWorkflowV1(options: Readonly<{
   const environments = useForgeCiQueryValueV1(environmentsQuery);
   const environmentsStatus = useForgeCiQueryStatusV1(environmentsQuery);
   const environmentFailure = environmentsStatus.snapshot?.failure;
-  const environmentOptions = useMemo<ForgeCiTriggerOptionsV1>(() => environmentFailure
-    ? { kind: 'unavailable', failure: environmentFailure }
-    : environments ? { kind: 'available', values: environments.rows.map(environment => environment.name) } : { kind: 'loading' },
+  const environmentOptions = useMemo<ForgeCiTriggerOptionsV1>(() => environments
+    ? { kind: 'available', values: environments.rows.map(environment => environment.name) }
+    : environmentFailure ? { kind: 'unavailable', failure: environmentFailure } : { kind: 'loading' },
   [environments, environmentFailure]);
   useEffect(() => {
     if (current === null) return;

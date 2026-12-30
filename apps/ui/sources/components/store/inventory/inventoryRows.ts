@@ -20,7 +20,7 @@ import type { ManagedInventoryRow as InstalledRow } from './useManagedInventory'
 import { t } from '@/text';
 import type { ManagedInventoryAttention } from './inventoryAttention';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
-import { buildServiceCheckHref } from '@/components/projects/deployments/deploymentNavigation';
+import { buildDeploymentEnvironmentHref, buildServiceCheckHref } from '@/components/projects/deployments/deploymentNavigation';
 import { formatServiceCheckPeriod, readServiceCheckFacts, serviceCheckShownDefinition, serviceCheckStatusWord,
     serviceCheckTitle } from '@/components/projects/deployments/serviceCheckPresentation';
 import { isHomeMonitorEventSourceV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
@@ -31,7 +31,6 @@ export type ManagedInventoryField = typeof inventoryColumnAdapter.fields[number]
 function inventoryKindLabel(kind: InstalledRow['kind'], presentation: 'title' | 'word'): string {
     switch (kind) {
         case 'watchedService': return t('machineServices.groups.watched');
-        case 'setup': return t('capabilities.store.setupFamilyTitle');
         case 'configuredCheck': return t('capabilities.store.checksFamilyTitle');
         case 'configuredBackup': return t('projects.deployments.sectionBackups');
         default: return presentation === 'title' ? kindCopy(kind).title : storeKindWord(kind);
@@ -48,6 +47,7 @@ export type ManagedInventoryRowPresentation = Readonly<{
     facts: SettingsCollectionRowFacts<ManagedInventoryField>;
     /** A route is display/navigation context, never an execution target or an admission grant. */
     home: Readonly<{ href: string | ReturnType<typeof buildPluginDetailRoute> | ReturnType<typeof buildStoreListingRoute> | null; scope: ServerAccountScope; onMachine?: (machine: MachineAdministrationTargetV1) => string }>;
+    backupHistoryHref?: string;
     machines: readonly MachineAdministrationTargetV1[] | null;
     projects: readonly string[] | null;
     /**
@@ -217,6 +217,7 @@ function presentInventoryRowInternal(
     let context: string | null = null;
     let href: ManagedInventoryRowPresentation['home']['href'];
     let onMachine: ManagedInventoryRowPresentation['home']['onMachine'];
+    let backupHistoryHref: string | undefined;
     let statuses: readonly string[] | null = null;
     let included = false;
     let machines: readonly MachineAdministrationTargetV1[] | null = input.machine ? [input.machine] : null;
@@ -251,22 +252,26 @@ function presentInventoryRowInternal(
             machines = portable(row.machineId) ? [portable(row.machineId)!] : null;
             break;
         case 'app':
-        case 'configuredBackup':
+        case 'configuredBackup': {
+            if (row.kind === 'app' && row.native.backupConfigured === true) {
+                const { owner, serverId, projectSourceId, id } = row.native.environment;
+                if (owner.kind !== 'account' || owner.accountId !== row.scope.accountId) {
+                    context = t('storeInstalled.backupConfigured');
+                    backupHistoryHref = buildDeploymentEnvironmentHref({
+                        serverId, projectSourceId, environmentId: id, tab: 'settings', section: 'backups',
+                    });
+                }
+            }
             title = row.native.title;
             href = row.home;
             if (!input.machine) machines = serverIdentityId && row.native.runtimeTargetLink
                 ? row.native.runtimeTargetLink.machines.flatMap(machineId => portable(machineId) ?? []) : null;
             break;
+        }
         case 'watchedService':
             title = row.native.name;
             href = machinePageHref({ door: 'rail', target: { serverId: row.scope.serverId, machineId: row.machineId },
                 tab: { id: 'services', page: 'service', service: row.native.watchId } });
-            machines = portable(row.machineId) ? [portable(row.machineId)!] : null;
-            break;
-        case 'setup':
-            title = row.name;
-            context = row.itemCount > 0 ? t('machinePresets.setup.itemCount', { count: row.itemCount }) : null;
-            href = machinePageHref({ door: 'rail', target: { serverId: row.scope.serverId, machineId: row.machineId }, tab: { id: 'setup' } });
             machines = portable(row.machineId) ? [portable(row.machineId)!] : null;
             break;
         case 'configuredCheck': {
@@ -281,7 +286,7 @@ function presentInventoryRowInternal(
             ].filter(Boolean).join(' · ');
             // A switched-off Check files under the same Off filter every other kind uses.
             statuses = row.native.enabled ? null : ['off'];
-            href = buildServiceCheckHref(row);
+            href = buildServiceCheckHref({ ...row, serverId: row.scope.serverId });
             const trigger = row.native.triggers.find(candidate => candidate.id === row.triggerId);
             const home = trigger && isPluginEventAutomationTrigger(trigger) && isHomeMonitorEventSourceV1(trigger);
             const observer = row.definitionFacts.kind === 'available' ? row.definitionFacts.observerMachineId : null;
@@ -315,7 +320,7 @@ function presentInventoryRowInternal(
             break;
         }
         case 'plugin': {
-            const native = row.detail ?? projectAccountInstalledPlugin(row.native, row.liveDisplayName);
+            const native = row.detail ?? projectAccountInstalledPlugin(row.native);
             title = native.title; context = native.description;
             included = isPluginIncludedWithHappier({ installed: native });
             machines = row.installations.map(installation => ({ serverIdentityId: installation.materialization.serverIdentityId,
@@ -344,7 +349,7 @@ function presentInventoryRowInternal(
             }
             break;
     }
-    return { row, home: { href, scope: row.scope, onMachine }, machines, projects, included,
+    return { row, home: { href, scope: row.scope, onMachine }, backupHistoryHref, machines, projects, included,
         facts: { key: row.key, title, context, status: statuses?.[0] ?? null, fields: {
             kind: [row.kind], status: statuses, machine: machines?.map(machine => inventoryMachineKey(row.scope, machine)) ?? null,
             project: projects,

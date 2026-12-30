@@ -101,6 +101,36 @@ describe('sessions domain: review comment drafts', () => {
         }
     });
 
+    it.each(['session', 'workspace'] as const)('keeps %s drafts another open tab saved since this one was opened', (scope) => {
+        const draft = (id: string): ReviewCommentDraft => ({
+            id, filePath: 'src/a.ts', source: 'file', anchor: { kind: 'fileLine', startLine: 1 },
+            snapshot: { selectedLines: ['x'], beforeContext: [], afterContext: [] }, body: id, createdAt: 1,
+        });
+        // Two tabs of one Account share the stored drafts; each was opened before the other wrote.
+        const [one, two] = [createHarness(), createHarness()].map(({ get, domain }) => ({
+            upsert: scope === 'session' ? domain.upsertSessionReviewCommentDraft : domain.upsertWorkspaceReviewCommentDraft,
+            include: scope === 'session' ? domain.setSessionReviewCommentDraftIncluded : domain.setWorkspaceReviewCommentDraftIncluded,
+            remove: scope === 'session' ? domain.deleteSessionReviewCommentDraft : domain.deleteWorkspaceReviewCommentDraft,
+            read: () => scope === 'session' ? get().reviewCommentsDraftsBySessionId : get().reviewCommentsDraftsByWorkspaceCacheKey,
+        }));
+        const stored = () => {
+            const { get } = createHarness();
+            return scope === 'session' ? get().reviewCommentsDraftsBySessionId : get().reviewCommentsDraftsByWorkspaceCacheKey;
+        };
+        one!.upsert('first', draft('one'));
+        two!.upsert('second', draft('two'));
+        two!.upsert('first', draft('three'));
+        expect(stored()).toEqual({ first: [draft('one'), draft('three')], second: [draft('two')] });
+
+        one!.include('first', 'one', false);
+        expect(stored()).toEqual({ first: [{ ...draft('one'), includeInPrompt: false }, draft('three')], second: [draft('two')] });
+        one!.remove('first', 'one');
+        expect(stored()).toEqual({ first: [draft('three')], second: [draft('two')] });
+        expect(one!.read()).toEqual(stored());
+        two!.remove('second', 'two');
+        expect(stored()).toEqual({ first: [draft('three')] });
+    });
+
     it('updates whether a session review comment draft is included in the next prompt', () => {
         const { get, domain } = createHarness();
 

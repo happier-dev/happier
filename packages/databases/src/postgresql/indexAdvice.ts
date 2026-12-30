@@ -5,6 +5,7 @@ import { PostgresqlInputError, psqlInputScanner, type PostgresqlLexicalToken } f
 import type { PostgresqlExecutionOptions, PostgresqlQuery } from './operations.js';
 import { compilePostgresqlStatsV1 } from './stats.js';
 import { postgresqlWorkbenchReadSql } from './workbenchIdentity.js';
+import { postgresqlUserSchemaPredicate } from './schemaVisibility.js';
 
 /** Stats text is only a source of identifiers for this intentionally small grammar. */
 function readStatementShape(sql: string) {
@@ -103,7 +104,7 @@ export async function readPostgresqlIndexAdvice(
         AND c.relkind='r' AND c.relpersistence='p' AND NOT c.relrowsecurity AND NOT c.relhasrules
         AND NOT EXISTS (SELECT FROM pg_inherits WHERE inhparent=c.oid)
         AND c.relam=(SELECT oid FROM pg_am WHERE amname='heap')
-        AND left(n.nspname,3)<>'pg_' AND n.nspname<>'information_schema'
+        AND ${postgresqlUserSchemaPredicate('n.nspname')}
         AND has_schema_privilege(n.oid,'USAGE') AND has_table_privilege(c.oid,'SELECT')
         AND a.attnum>0 AND NOT a.attisdropped AND a.atttypid IN ('int2'::regtype,'int4'::regtype,'int8'::regtype)`,
     [shape.schema, shape.name, JSON.stringify(columns)]);

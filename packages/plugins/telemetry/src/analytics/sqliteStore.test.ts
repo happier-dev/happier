@@ -1,5 +1,7 @@
 import { expect, it } from 'vitest';
-import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
+import { DATABASE_TEST_TIMEOUT_MS } from '../../../../../scripts/testing/vitestDatabaseTimeout';
+import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
+import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1, type DaemonDatabaseRow, type DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
 import { createCaptureSqliteFixture, createCaptureSqliteWalFixture } from '../testing/sqlite.js';
 import * as capture from '../store/capture.js';
 import * as background from '../background.js';
@@ -89,7 +91,46 @@ it('keeps events in a separate database and exposes unfiltered and filtered anal
     } finally { analytics.close(); otlp.close(); }
 });
 
-it('profiles retention over multiple pages of cohorts on a WAL event database', async () => {
+it('returns every Web Vitals row in order within the daemon database reply budget', async () => {
+    const fixture = createCaptureSqliteFixture();
+    try {
+        for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
+        const limits = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1;
+        const db: typeof fixture.db = { ...fixture.db, async query<T extends DaemonDatabaseRow>(statement: string, params?: readonly DaemonDatabaseValue[]) {
+            const rows = await fixture.db.query<T>(statement, params);
+            expect(Buffer.byteLength(JSON.stringify(rows)), 'SQLite reply bytes').toBeLessThanOrEqual(limits.maximumResultBytes);
+            expect(rows.length, 'SQLite reply rows').toBeLessThanOrEqual(limits.maximumResultRows);
+            return rows;
+        } };
+        const store = createSqliteAnalyticsStore(db, () => {});
+        const partition = 'environment:shop';
+        const since = Date.UTC(2026, 11, 1);
+        const bucketMs = 86_400_000;
+        const path = '/' + 'sections/'.repeat(10) + 'product-page-1';
+        const metrics = [...TELEMETRY_ANALYTICS_SCHEMAS_V1.webVitals.metrics].sort();
+        const expected = Array.from({ length: 28 }, (_, day) => metrics.map(metric => ({
+            at: since + day * bucketMs, metric, path, deploymentId: null, samples: 1, p75: 10,
+        }))).flat();
+        expect(expected).toHaveLength(140);
+        await store.ingest(partition, [...expected].reverse().map(({ at, metric }, i) => ({
+            id: String(i), at, name: '$web_vital', path, properties: { metric, value: 10 },
+        })));
+        const query = { partition, since, until: since + 28 * bucketMs, bucketMs, groupBy: 'page' as const };
+        const all: Awaited<ReturnType<typeof store.queryWebVitals>>['rows'] = [];
+        for (let offset = 0; ; offset = all.length) {
+            const page = await store.queryWebVitals({ ...query, offset });
+            expect(page.rows.length).toBeGreaterThan(0);
+            all.push(...page.rows);
+            expect(all.length).toBeLessThanOrEqual(expected.length);
+            if (!page.hasMore) break;
+        }
+        expect(all).toEqual(expected);
+        expect(await store.queryWebVitals({ ...query, until: since + bucketMs }))
+            .toEqual({ rows: expected.slice(0, metrics.length), hasMore: false });
+    } finally { fixture.close(); }
+});
+
+it('profiles retention over multiple pages of cohorts on a WAL event database', { timeout: DATABASE_TEST_TIMEOUT_MS }, async () => {
     const fixture = await createCaptureSqliteWalFixture();
     try {
         for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);

@@ -16,6 +16,8 @@ export function projectAgentCatalogObservationSnapshot(
   const merged = mergeProviderCatalogV1({ staticModels, manualModels: [],
     probeState: transition, membershipPolicy: catalog.source === 'static+probe' ? catalog.membershipPolicy : undefined });
   return { source: 'dynamic', stale: transition.snapshot.stale,
-    observedAt: transition.snapshot.observedAt, refreshError,
+    observedAt: transition.snapshot.observedAt,
+    ...(transition.snapshot.stale ? { staleAt: transition.snapshot.staleAt } : {}),
+    refreshError,
     models: merged.rows.map(row => ({ ...row.descriptor })) };
 }

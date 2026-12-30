@@ -1,4 +1,3 @@
-import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
@@ -8,6 +7,7 @@ import {
 
 import {
   closeOpenSshLocalPortForward,
+  isOpenSshLocalPortForwardRunning,
   openSshLocalPortForward,
   resolveDefaultKnownHostsPath,
   type OpenSshAuth,
@@ -72,7 +72,7 @@ export type SshTunnelSupervisorDeps = Readonly<{
   setTimeout?: (fn: () => void, ms: number) => TimerHandle;
   clearTimeout?: (timer: TimerHandle) => void;
   isProcessAlive?: (pid: number) => boolean;
-  controlPathExists?: (path: string) => Promise<boolean>;
+  isForwardRunning?: typeof isOpenSshLocalPortForwardRunning;
   closeForward?: SshTunnelCloseForward;
   controlDir?: string;
   ownerPid?: number;
@@ -99,7 +99,7 @@ function resolveOpenSshAuth(request: SshTunnelEnsureRequest): OpenSshAuth {
     return { mode: 'keyFile', privateKeyPath: identityFile };
   }
   if (request.ssh.auth === 'password') {
-    const password = String(request.ssh.password ?? '').trim();
+    const password = request.ssh.password ?? '';
     if (!password) {
       throw new Error('password is required for password SSH tunnel auth');
     }
@@ -194,7 +194,7 @@ function createActiveFromRegistryEntry(entry: SshTunnelRegistryEntry): ActiveTun
     lastProbeAt: entry.lastProbeAt,
     leases: new Map(),
     idleTimer: null,
-    status: 'available',
+    status: 'unknown',
   };
 }
 
@@ -271,12 +271,14 @@ export function createSshTunnelSupervisor(deps: SshTunnelSupervisorDeps = {}): S
     const existing = active.get(tunnelKey);
     if (existing) {
       const health = await (deps.probeUrl ?? probeSshTunnelUrl)(existing.httpBaseUrl);
-      existing.lastProbeAt = health.checkedAt;
-      existing.status = healthToStatus(health);
-      if (isReusableTunnelHealth(health)) {
-        return existing;
+      if (active.get(tunnelKey) === existing) {
+        existing.lastProbeAt = health.checkedAt;
+        existing.status = healthToStatus(health);
+        if (isReusableTunnelHealth(health)) {
+          return existing;
+        }
+        await stopTunnel(tunnelKey);
       }
-      await stopTunnel(tunnelKey);
     }
 
     const localPort = await allocateLocalPortForRequest(request, deps);
@@ -409,13 +411,18 @@ export function createSshTunnelSupervisor(deps: SshTunnelSupervisorDeps = {}): S
         if (entry.ownerPid !== ownerPid && deps.isProcessAlive?.(entry.ownerPid)) {
           return { kind: 'retained' as const, entry };
         }
-        const hasControlPath = deps.controlPathExists
-          ? await deps.controlPathExists(entry.controlPath)
-          : existsSync(entry.controlPath);
-        if (!hasControlPath) return { kind: 'dropped' as const };
-        const health = await probeUrl(entry.httpBaseUrl);
-        if (!isReusableTunnelHealth(health)) return { kind: 'dropped' as const };
-        return { kind: 'adopted' as const, entry, checkedAt: health.checkedAt };
+        const tunnel = createActiveFromRegistryEntry(entry);
+        const running = (deps.isForwardRunning ?? isOpenSshLocalPortForwardRunning)({
+          target: tunnel.sshTarget,
+          controlPath: tunnel.controlPath,
+        });
+        if (running === false) return { kind: 'dropped' as const };
+        if (running) {
+          const health = await probeUrl(tunnel.httpBaseUrl);
+          tunnel.lastProbeAt = health.checkedAt;
+          tunnel.status = healthToStatus(health);
+        }
+        return { kind: 'adopted' as const, tunnel };
       }));
       const retained: SshTunnelRegistryEntry[] = [];
       const adopted: SshTunnelRegistryEntry[] = [];
@@ -423,8 +430,8 @@ export function createSshTunnelSupervisor(deps: SshTunnelSupervisorDeps = {}): S
         if (outcome.kind === 'retained') {
           retained.push(outcome.entry);
         } else if (outcome.kind === 'adopted') {
-          const tunnel = createActiveFromRegistryEntry({ ...outcome.entry, lastProbeAt: outcome.checkedAt });
-          active.set(outcome.entry.tunnelKey, tunnel);
+          const { tunnel } = outcome;
+          active.set(tunnel.tunnelKey, tunnel);
           adopted.push(entryFromActive(tunnel));
         }
       }

@@ -84,6 +84,24 @@ async function runBoundedConcurrent<T>(
     if (failed) throw firstError;
 }
 
+function readChosenPresenceMachine(definition: AutomationEventSourceDefinitionV1): Readonly<{ serverId: string; machineId: string }> | null {
+    if (definition.subject?.kind === 'machine') return definition.subject;
+    const config = definition.sourceConfig;
+    return config && typeof config === 'object' && !Array.isArray(config)
+        && typeof config.serverId === 'string' && typeof config.machineId === 'string'
+        ? { serverId: config.serverId, machineId: config.machineId } : null;
+}
+
+/** The Home can't read a choice kept in the private definition, so it offers every Machine's change. The change comes
+ * from the definition's own Home; the saved Home may be a local profile name and is not compared. */
+function acceptsMachinePresence(definition: AutomationEventSourceDefinitionV1, fact: MachinePresenceAutomationOccurrenceV1): boolean {
+    const chosen = readChosenPresenceMachine(definition);
+    if (chosen && chosen.machineId !== fact.machineId) return false;
+    const config = definition.sourceConfig;
+    return !(config && typeof config === 'object' && !Array.isArray(config)
+        && typeof config.afterRevision === 'number' && fact.revision <= config.afterRevision);
+}
+
 export function assembleAutomationRuntime(input: Readonly<{
     credentials: StoredCredentials | null;
     activationTargets: ResolvedContributionRegistry['activationTargets'];
@@ -162,13 +180,17 @@ export function assembleAutomationRuntime(input: Readonly<{
             });
             const parsed = AutomationEventAdmitResultV1Schema.safeParse(result);
             const disposition = parsed.success && parsed.data.results.length === 1 ? parsed.data.results[0] : undefined;
-            // Diagnostic counts may repeat after a lost admission answer; Run admission remains idempotent.
+            // For a Workflow source, Home returns `observed` when the filter rejection is already in History.
+            const observedDelta = disposition?.checkpointSafe === true
+                && (disposition.kind !== 'observed' || definition.observationOnly !== undefined) ? 1 : 0;
             const admissionStatus = projectPluginEventAdmissionSourceStatusV1({ definition, result: disposition,
-                observationReceivedAt: occurrence.observationReceivedAt, observedDelta: disposition?.checkpointSafe === true ? 1 : 0 });
+                observationReceivedAt: occurrence.observationReceivedAt, observedDelta });
             return disposition?.checkpointSafe === true
                 ? { kind: 'checkpointSafe', admissionStatus }
                 : { kind: 'unsettled', admissionStatus, reason: disposition?.kind === 'blocked'
-                    && disposition.reason === 'temporarilyUnavailable' ? 'temporarily_unavailable' : 'unsettled_admission' };
+                    && (disposition.reason === 'temporarilyUnavailable' || disposition.reason === 'noEnabledAssignment'
+                        || disposition.reason === 'controller_unavailable' || disposition.reason === 'capacity')
+                    ? 'temporarily_unavailable' : 'unsettled_admission' };
         };
         mcpEventObserver = createSep3415EventObserverManager({
             resolveTransport: mcpConfig.resolveTransport,
@@ -178,11 +200,11 @@ export function assembleAutomationRuntime(input: Readonly<{
                 mcpConfig.onStatus?.(status);
                 const adopted = mcpDefinitions.get(status.subscriptionId);
                 if (!adopted || adopted.sourceIdentity !== status.sourceIdentity) return;
-                // Until the first connection nothing has watched, so the trigger asks for attention instead of showing a pause.
-                const neverConnected = status.state === 'backingOff' && mcpEventDemand?.hasConnection(adopted.serverId) === false;
+                const initialPeerFailure = status.state === 'backingOff' && status.code === MCP_EVENT_SOURCE_UNAVAILABLE
+                    && mcpEventDemand?.hasConnection(adopted.serverId) === false;
                 return reportMcpEventStatus(adopted, status.admissionStatus ? {
                     ...status.admissionStatus, state: status.state, code: status.code ?? status.admissionStatus.code,
-                } : neverConnected ? {
+                } : initialPeerFailure ? {
                     ...mcpEventStatus(adopted), state: 'attention', code: MCP_EVENT_SOURCE_UNAVAILABLE,
                 } : {
                     ...mcpEventStatus(adopted), state: status.state,
@@ -208,7 +230,7 @@ export function assembleAutomationRuntime(input: Readonly<{
     let healthSources: Promise<ReadonlyMap<string, WorkflowTriggerHealthSourceV1> | Readonly<{ kind: 'unavailable'; code: string; cause?: unknown }>> | null = null;
     const readHealthAlertSource = async (sourceInstanceId: string): Promise<SavedHealthCheckSourceRead> => {
         if (!input.readHealthSources) return { kind: 'unavailable', code: 'health_check_source_unavailable' };
-        const current = await (healthSources ??= input.readHealthSources().catch((error: unknown) => {
+        const pending = (healthSources ??= input.readHealthSources().catch((error: unknown) => {
             if (error !== null && typeof error === 'object' && 'code' in error && typeof error.code === 'string') {
                 return { kind: 'unavailable' as const, code: error.code };
             }
@@ -216,7 +238,11 @@ export function assembleAutomationRuntime(input: Readonly<{
             // transition. Keep the cause in-process; consumers disclose only code.
             return { kind: 'unavailable' as const, code: 'internal_error', cause: error };
         }));
-        if ('kind' in current) return current;
+        const current = await pending;
+        if ('kind' in current) {
+            if (healthSources === pending) healthSources = null;
+            return current;
+        }
         const source = current.get(sourceInstanceId);
         return source ? { kind: 'available', ...source } : { kind: 'unconfigured' };
     };
@@ -496,11 +522,7 @@ export function assembleAutomationRuntime(input: Readonly<{
                 if (projection.kind !== 'available') continue;
                 for (const definition of projection.definitions) {
                     if (definition.eventRef.localId !== 'machine-offline' && definition.eventRef.localId !== 'machine-online') continue;
-                    const config = definition.sourceConfig;
-                    const selected = definition.subject?.kind === 'machine' ? definition.subject
-                        : config && typeof config === 'object' && !Array.isArray(config)
-                            && typeof config.serverId === 'string' && typeof config.machineId === 'string'
-                            ? { serverId: config.serverId, machineId: config.machineId } : null;
+                    const selected = readChosenPresenceMachine(definition);
                     if (!selected) continue;
                     const target = { serverId: selected.serverId, machineId: selected.machineId };
                     const key = JSON.stringify([target.serverId, target.machineId]);
@@ -521,11 +543,8 @@ export function assembleAutomationRuntime(input: Readonly<{
                     if (result.kind !== 'present') return;
                     const collected: MachinePresenceAutomationOccurrenceV1[] = [];
                     for (const fact of result.occurrences ?? []) {
-                        const eligible = new Set(read.definitions.filter(definition => {
-                            const config = definition.sourceConfig;
-                            return !(config && typeof config === 'object' && !Array.isArray(config)
-                                && typeof config.afterRevision === 'number' && fact.revision <= config.afterRevision);
-                        }).map(definition => definition.triggerId));
+                        const eligible = new Set(read.definitions.filter(definition => acceptsMachinePresence(definition, fact))
+                            .map(definition => definition.triggerId));
                         const definitions = fact.definitions.filter(selector => eligible.has(selector.triggerId));
                         if (definitions.length) collected.push({ ...fact, definitions });
                     }
@@ -558,14 +577,18 @@ export function assembleAutomationRuntime(input: Readonly<{
                     }
                     if (projection.kind !== 'available') return;
                     const definitions = projection.definitions.filter(definition =>
-                        definition.eventRef.pluginId === eventRef.pluginId && definition.eventRef.localId === eventRef.localId);
+                        definition.eventRef.pluginId === eventRef.pluginId && definition.eventRef.localId === eventRef.localId
+                        && acceptsMachinePresence(definition, fact));
                     if (!definitions.length) return;
-                    const result = await nativeEventAdmission({ actionId: 'automation.event.admit',
-                        caller: { kind: 'plugin', pluginId: caller.pluginId, occurrenceId, sourceCustody, materialization: caller },
+                    const observationReceivedAt = Date.now();
+                    const scope = {
+                        caller: { kind: 'plugin' as const, pluginId: caller.pluginId, occurrenceId, sourceCustody, materialization: caller },
                         signal: lifecycle.retirementSignal,
+                    };
+                    const result = await nativeEventAdmission({ ...scope, actionId: 'automation.event.admit',
                         input: { eventRef, occurrenceId: computeCanonicalDomainSeparatedDigest('happier.machine.presence.occurrence.v1',
                             [fact.serverId, fact.machineId, fact.transition, String(fact.revision)]),
-                            occurredAt: fact.occurredAt, observationReceivedAt: Date.now(),
+                            occurredAt: fact.occurredAt, observationReceivedAt,
                             payload: { serverId: fact.serverId, machineId: fact.machineId, transition: fact.transition,
                                 revision: fact.revision, observedAt: fact.occurredAt },
                             subjectContexts: [{ role: 'operand', subject: { kind: 'machine', serverId: fact.serverId, machineId: fact.machineId } }],
@@ -573,6 +596,16 @@ export function assembleAutomationRuntime(input: Readonly<{
                                 triggerId: definition.triggerId, triggerRevision: definition.triggerRevision, sourceSelectorId: definition.sourceSelectorId })) },
                     });
                     if (isActionExecuteFailure(result)) throw createActionExecuteFailureError(result);
+                    const parsed = AutomationEventAdmitResultV1Schema.safeParse(result);
+                    if (!parsed.success || parsed.data.results.length !== definitions.length) return;
+                    for (const [index, definition] of definitions.entries()) {
+                        const disposition = parsed.data.results[index];
+                        const status = projectPluginEventAdmissionSourceStatusV1({ definition, result: disposition,
+                            observationReceivedAt, observedDelta: disposition?.checkpointSafe === true ? 1 : 0 });
+                        // The occurrence is settled; a lost status line must not stop the next ones.
+                        await nativeEventAdmission({ ...scope, actionId: 'automation.event.source.status.report', input: status })
+                            .catch(() => { scope.signal.throwIfAborted(); });
+                    }
                 });
             }
         },

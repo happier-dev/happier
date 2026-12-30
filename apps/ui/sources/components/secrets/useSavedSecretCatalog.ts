@@ -94,7 +94,7 @@ export type SavedSecretCatalogProjection = Readonly<{
       approval?: SavedSecretPrivateCreationApprovalOptions,
     ) => Promise<string | null>;
     rename: (secret: SavedSecret, name?: string) => Promise<boolean>;
-    rotate: (secret: SavedSecret, value?: string) => Promise<boolean>;
+    rotate: (secret: Pick<SavedSecret, 'id'>, value?: string) => Promise<boolean>;
     delete: (secret: SavedSecret) => Promise<boolean>;
   }>;
   collisionMigrationStatus: 'not_required' | 'migrating' | 'failed';
@@ -297,7 +297,7 @@ export function useSavedSecretReferenceResolver(
   return React.useSyncExternalStore(subscribe, read, read);
 }
 
-function isPrivateSavedSecretEntry(entry: SavedSecretCatalogEntryV1): boolean {
+export function isPrivateSavedSecretEntry(entry: SavedSecretCatalogEntryV1): boolean {
   return entry.relationship === 'owner' &&
     entry.audience !== null &&
     entry.audience.accounts.length === 0 &&
@@ -431,7 +431,7 @@ export function useSavedSecretCatalog(
 
   const updateResource = React.useCallback(
     async (
-      secret: SavedSecret,
+      secret: Pick<SavedSecret, 'id'>,
       change: Readonly<{ nextName?: string; nextValue?: string }>,
     ): Promise<boolean> => {
       try {
@@ -592,7 +592,7 @@ export function useSavedSecretCatalog(
     [updateResource],
   );
   const rotatePersonal = React.useCallback(
-    async (secret: SavedSecret, directValue?: string) => {
+    async (secret: Pick<SavedSecret, 'id'>, directValue?: string) => {
       const value =
         directValue ??
         (await Modal.prompt(
@@ -701,7 +701,7 @@ export function useSavedSecretCatalog(
       input: Omit<Parameters<typeof updateSavedSecretResource>[0], 'scope'>,
     ) => {
       const { expectedRevision } = input;
-      if (!scope || !scopeIsActive || expectedRevision === undefined)
+      if (!scope || expectedRevision === undefined)
         return { ok: false as const, reason: 'unavailable' as const };
       const resolution = resolveSavedSecretReference(scope, EMPTY_MATERIALIZED_SECRETS,
         formatSharedSavedSecretRefV1(input.resourceId), { includeMaterial: false });
@@ -725,7 +725,7 @@ export function useSavedSecretCatalog(
         ? { ok: true as const }
         : projectSavedSecretResourceUpdateFailure(result.failure);
     },
-    [scope, scopeIsActive],
+    [scope],
   );
   const resolveReference = React.useCallback(
     (ref: string) => {

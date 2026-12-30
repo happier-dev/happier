@@ -3,6 +3,9 @@ import { z } from '../../zodRuntimePolicy.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { PluginContributionIdentityV1Schema } from '../../plugins/contributionIdentity.js';
 
+/** The stored error of a call whose turn ended without a result. The Agent reads it; the App shows its own sentence. */
+export const UNANSWERED_TOOL_RESULT_ERROR = 'The turn ended before a tool result was received. The operation may have taken effect.';
+
 export const ToolNormalizationProtocolSchema = lazyZodSchema(() => z.enum(['acp', 'codex', 'claude']));
 export type ToolNormalizationProtocol = z.infer<typeof ToolNormalizationProtocolSchema>;
 
@@ -51,6 +54,11 @@ export const ToolEnvelopeMetaContainerV2Schema = lazyZodSchema(() => z.looseObje
 export const ToolEnvelopeMetaContainerSchema = lazyZodSchema(() => z.looseObject({
   _happier: z.optional(ToolHappierMetaSchema),
   _happy: z.optional(ToolHappyMetaV2Schema),
+}));
+
+export const ToolTranscriptEnvelopeV2Schema = lazyZodSchema(() => z.looseObject({
+  ...ToolEnvelopeMetaContainerSchema.shape,
+  _raw: z.optional(z.unknown()),
 }));
 
 /** Historical provider tags carry no qualified contribution identity. */

@@ -21,10 +21,12 @@ type SameHome = (left: string | null | undefined, right: string | null | undefin
 
 function refuse(errorCode: string): ActionExecuteFailure { return { ok: false, errorCode, error: errorCode }; }
 
+type DocArtifactReadV1 = Pick<ReturnType<typeof DocReadResultV1Schema.parse>, 'ref' | 'artifact'>;
+
 /** Read through the existing authenticated Artifact transport; this owner never opens keys or decides grants. */
-export async function executeDocReadV1(input: unknown, context: ActionExecutorContext,
-  deps: Pick<ActionExecutorDeps, 'artifactAction' | 'discussionAction'>,
-  sameHome: SameHome = areServerProfileIdentifiersEquivalent): Promise<ActionExecuteResult> {
+async function readDocArtifactV1(input: unknown, context: ActionExecutorContext,
+  deps: Pick<ActionExecutorDeps, 'artifactAction'>, sameHome: SameHome): Promise<
+    { ok: true; doc: DocArtifactReadV1 } | ActionExecuteFailure> {
   const request = DocReadInputV1Schema.parse(input);
   const read = deps.artifactAction;
   if (!read) return refuse('unsupported_action');
@@ -44,9 +46,16 @@ export async function executeDocReadV1(input: unknown, context: ActionExecutorCo
   if (!artifactSupportsProseCollaborationV1(artifact)) return refuse('doc_kind_not_prose');
   if (request.revision && (request.revision.headerVersion !== artifact.revision.headerVersion
     || request.revision.bodyVersion !== artifact.revision.bodyVersion)) return refuse('version_mismatch');
-  const ref = { ...request.ref, serverId: context.serverId };
-  const openCommentCount = await countDocPassageThreadsV1(ref, context, deps.discussionAction, sameHome);
-  return { ok: true, result: DocReadResultV1Schema.parse({ ref, artifact, openCommentCount }) };
+  return { ok: true, doc: { ref: { ...request.ref, serverId: context.serverId }, artifact } };
+}
+
+export async function executeDocReadV1(input: unknown, context: ActionExecutorContext,
+  deps: Pick<ActionExecutorDeps, 'artifactAction' | 'discussionAction'>,
+  sameHome: SameHome = areServerProfileIdentifiersEquivalent): Promise<ActionExecuteResult> {
+  const read = await readDocArtifactV1(input, context, deps, sameHome);
+  if (!read.ok) return read;
+  const openCommentCount = await countDocPassageThreadsV1(read.doc.ref, context, deps.discussionAction, sameHome);
+  return { ok: true, result: DocReadResultV1Schema.parse({ ...read.doc, openCommentCount }) };
 }
 
 /** Count active, currently readable passage roots using C3's write-time summary and batched admission. */
@@ -152,9 +161,9 @@ export async function prepareDocEditProposalInputV1(input: unknown, context: Act
   if (!passage) return refuse('doc_passage_mismatch');
   // Stored Home labels belong to the creator's device; the opened resource supplies routing identity.
   const ref = { ...passage.ref, serverId: request.discussionRef.serverId };
-  const read = await executeDocReadV1({ ref }, context, deps, sameHome);
+  const read = await readDocArtifactV1({ ref }, context, deps, sameHome);
   if (!read.ok) return read;
-  const { artifact } = DocReadResultV1Schema.parse(read.result);
+  const { artifact } = read.doc;
   if (typeof artifact.body !== 'string') return refuse('content_unavailable');
   const { location } = locateDocPassageThreadV1({ target: passage, source: artifact.body,
     revision: artifact.revision, messages, purpose: 'propose' });

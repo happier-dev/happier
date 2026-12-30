@@ -75,8 +75,8 @@ export type VoiceBargeInSignal = Readonly<{
 }>;
 
 export type VoiceBargeInController = Readonly<{
-    /** Record that the agent began speaking the given text (feeds the echo guard). */
-    onTtsStarted: (ttsText: string | null | undefined) => void;
+    /** Record what the agent has spoken of its reply (feeds the echo guard). */
+    onTtsStarted: (ttsText: string | null | undefined, startsReply?: boolean) => void;
     /** Record that the agent stopped speaking. */
     onTtsStopped: () => void;
     onUserSpeechCandidate: (input: Readonly<{
@@ -180,8 +180,8 @@ export function createVoiceBargeInController(deps: VoiceBargeInControllerDeps): 
     };
 
     return {
-        onTtsStarted: (ttsText) => {
-            echoGuard.onTtsStarted(ttsText);
+        onTtsStarted: (ttsText, startsReply) => {
+            echoGuard.onTtsStarted(ttsText, startsReply);
         },
         onTtsStopped: () => {
             clearCandidate('false_alarm');

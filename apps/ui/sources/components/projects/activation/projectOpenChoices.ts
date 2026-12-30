@@ -1,14 +1,17 @@
 import { OpenProjectInputV1Schema, suggestProjectOpenCloneDestinationV1, type OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProjectV1';
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 import { OpenProjectDraftSelectionV1Schema, type OpenProjectDraftSelectionV1 } from '@happier-dev/protocol/projects/openProjectDraftV1';
 import { normalizeProjectSourceSubdirV1, type ProjectSourceV1, type ProjectSourceRepositorySelectorV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { isManagedWorkspaceRefV2, type WorkspaceAddressV2, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { findWorkspaceProjectCandidatesV1, resolveWorkspacePathBasenameV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { readScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import type { ScmRepositoryDiscoverMatch, ScmRepositoryDiscoverRequest } from '@happier-dev/protocol/scm/repositoryDiscovery';
+import { createWorkspaceContentPolicyForTransfer } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { buildSessionHandoffWorkspaceAction, defaultProjectWorkspaceContentSelection } from '@/sync/domains/sessionHandoff/sessionHandoffDefaults';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { resolveWorkspaceRefByAddress, resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
 
+import { isAtRoot } from '@/utils/path/browseSegments';
 import { resolveAbsolutePath } from '@/utils/path/pathUtils';
 
 export type ProjectOpenSubject =
@@ -70,6 +73,7 @@ export { projectCheckoutParentPath } from '@happier-dev/protocol/projects/openPr
 
 export function suggestProjectOpenDestination(
   state: Pick<ProjectOpenChoiceState, 'machineId' | 'machineHomeDir' | 'subject' | 'checkouts'>,
+  occupiedPaths?: readonly string[],
 ): string {
   if (!state.subject || !state.machineHomeDir) return '';
   const name = state.subject.kind === 'source'
@@ -79,7 +83,7 @@ export function suggestProjectOpenDestination(
       ? resolveWorkspacePathBasenameV1(state.subject.workspace.rootPath) : null;
   if (!name) return '';
   const clone = suggestProjectOpenCloneDestinationV1({
-    machineId: state.machineId, homeDir: state.machineHomeDir, name, checkouts: state.checkouts,
+    machineId: state.machineId, homeDir: state.machineHomeDir, name, checkouts: state.checkouts, occupiedPaths,
   });
   return `${clone.destinationParentPath}/${clone.destinationDirectoryName}`;
 }
@@ -153,17 +157,22 @@ function splitDestination(path: string, machineHomeDir?: string | null): { paren
   const trimmed = resolveAbsolutePath(path.trim(), machineHomeDir ?? undefined).replace(/[\\/]+$/u, '');
   const at = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
   if (at < 0 || at === trimmed.length - 1) return null;
-  return { parent: at === 0 ? trimmed.slice(0, 1) : trimmed.slice(0, at), name: trimmed.slice(at + 1) };
+  const throughSeparator = trimmed.slice(0, at + 1);
+  const parent = at === 0 || (at === 2 && isAtRoot(throughSeparator)) ? throughSeparator : trimmed.slice(0, at);
+  return { parent, name: trimmed.slice(at + 1) };
 }
 
 /** Retain every unfinished choice. Building this document executes nothing. */
 export function buildProjectOpenDraft(state: ProjectOpenChoiceState): OpenProjectDraftSelectionV1 {
   const subject = state.subject;
   const option = resolveProjectOpenUseOptions(state).find(candidate => candidate.use === state.use);
-  const exact = option?.from && (subject?.kind === 'workspace' || state.checkoutId === option.from.id)
-    ? workspaceAddressFromRefV2(option.from)
-    : subject?.kind === 'workspace' ? subject.workspace
-      : state.checkoutAddress?.workspaceId === state.checkoutId ? state.checkoutAddress : undefined;
+  const chosen = option?.from;
+  const exact = subject?.kind === 'source' && state.use === 'copy'
+    ? chosen ? workspaceAddressFromRefV2(chosen) : undefined
+    : chosen && (subject?.kind === 'workspace' || state.checkoutId === chosen.id)
+      ? workspaceAddressFromRefV2(chosen)
+      : subject?.kind === 'workspace' ? subject.workspace
+        : state.checkoutAddress?.workspaceId === state.checkoutId ? state.checkoutAddress : undefined;
   const source = subject?.kind === 'source' && subject.source.repository ? {
     kind: 'source' as const, id: subject.source.id, revision: subject.source.revision, selector: subject.source.repository,
     ...(subject.source.defaultRef ? { defaultRef: subject.source.defaultRef } : {}),
@@ -201,7 +210,7 @@ export function buildProjectOpenDraft(state: ProjectOpenChoiceState): OpenProjec
           includeIgnoredMode: 'exclude', ignoredIncludeGlobs: [] });
       // Copy is an explicit Sync operation, never the handoff helper's no-copy arm.
       if (!workspaceAction || workspaceAction.kind === 'none') throw new Error('project_open_copy_action_unavailable');
-      const candidate = { kind: 'sync' as const, targetPath: state.destination.trim(),
+      const candidate = { kind: 'sync' as const, targetPath: readWorkspacePathSpellingV1(state.destination) ?? '',
         workspaceAction };
       const parsed = OpenProjectDraftSelectionV1Schema.shape.materialization.safeParse(candidate);
       materialization = parsed.success ? candidate : { ...candidate, targetPath: '' };
@@ -255,7 +264,7 @@ export function buildProjectOpenInput(selection: OpenProjectDraftSelectionV1, ch
     materialization = { ...materialization, checkout: { ...materialization.checkout, displayName: editing.branch.trim(),
       ...(editing.ref !== undefined ? { baseRef: editing.ref.trim() || null } : {}) } };
   } else if (materialization?.kind === 'sync' && editing?.destination !== undefined) {
-    materialization = { ...materialization, targetPath: editing.destination.trim() };
+    materialization = { ...materialization, targetPath: readWorkspacePathSpellingV1(editing.destination) ?? '' };
   }
   const capturedSource = selection.source?.kind === 'source' ? {
     kind: 'source' as const, id: selection.source.id, revision: selection.source.revision,
@@ -277,6 +286,12 @@ export function buildProjectOpenInput(selection: OpenProjectDraftSelectionV1, ch
   if (!parsed.success) return null;
   // A cleared field means "not set": no key at all, because the attempt is retained as strict JSON.
   const { ref, subdir, ...request } = parsed.data;
+  const ready = request.materialization;
+  if (ready.kind === 'sync' && 'contentPolicy' in ready.workspaceAction) {
+    return { ...request, ...(ref ? { ref } : {}), ...(subdir ? { subdir } : {}),
+      materialization: { ...ready, workspaceAction: { ...ready.workspaceAction,
+        contentPolicy: createWorkspaceContentPolicyForTransfer(ready.workspaceAction.contentPolicy) } } };
+  }
   return { ...request, ...(ref ? { ref } : {}), ...(subdir ? { subdir } : {}) };
 }
 

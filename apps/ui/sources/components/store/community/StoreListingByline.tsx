@@ -29,6 +29,7 @@ const shownCount = (count: number) => ({ count, shown: formatHappierCapabilityCo
 const styles = StyleSheet.create(theme => ({
     row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s12, rowGap: theme.space.s8 },
     identity: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, flexShrink: 1 },
+    name: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4, flexShrink: 1 },
     counts: { color: theme.colors.text.secondary },
 }));
 
@@ -56,8 +57,10 @@ export function StoreListingByline(props: Readonly<{
     const identity = publisher ? <>
         <Avatar id={publisher.accountId ?? publisher.name} monogram={publisher.name} size={AVATAR_SIZE}
             imageUrl={creatorProfile?.avatarUrl} />
-        <Text variant="body" emphasis="semiBold" numberOfLines={1}>{publisher.name}</Text>
-        <StoreVerifiedBadge publisher={publisher} iconOnly />
+        <View style={styles.name}>
+            <Text variant="body" emphasis="semiBold" numberOfLines={1}>{publisher.name}</Text>
+            <StoreVerifiedBadge publisher={publisher} testID="store.listing.byline.verified" />
+        </View>
     </> : null;
     return (
         <View style={styles.row} testID="store.listing.byline">

@@ -1,5 +1,5 @@
 import { repositoryDirname as dirname, repositoryJoin as join, repositoryResolve as resolve } from '../repositoryPath.js';
-import { resolveGitAdminPath } from '../checkoutIdentity.js';
+import { resolveGitAdminPath, resolveGitCommonDirPath } from '../checkoutIdentity.js';
 import { readRepositoryFileSystem } from '../repositoryFileSystem.js';
 
 const pending = new Map<string, Promise<void>>();
@@ -17,7 +17,7 @@ async function repositoryKey(cwd: string): Promise<string> {
                 if (admin) {
                     const adminPath = files.commandPaths?.fromCommandPath(admin) ?? admin;
                     const relativeCommon = Buffer.from(await files.readFile(join(adminPath, 'commondir'))).toString('utf8').trim();
-                    const commandCommon = resolve(admin, relativeCommon);
+                    const commandCommon = resolveGitCommonDirPath(admin, relativeCommon);
                     common = files.commandPaths?.fromCommandPath(commandCommon) ?? commandCommon;
                 }
             } catch { /* A main checkout has a directory at .git. */ }

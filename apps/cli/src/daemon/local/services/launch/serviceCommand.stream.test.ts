@@ -10,6 +10,7 @@ import '@happier-dev/protocol';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import * as commands from './serviceCommand';
 import { machineNativeEffectAdmission } from './machineNativeEffectAdmission';
+import { prepareServiceCommandOutputRedactionForHost } from './serviceOutputRedaction';
 import { logger } from '@/ui/logger';
 
 describe('host service command stream', () => {
@@ -45,24 +46,29 @@ describe('host service command stream', () => {
         } finally { intercepted.mockRestore(); syncBuiltinESMExports(); redaction.close(); }
     });
 
-    it('sends an installed stdin prefix before binary archive bytes and measures just the archive', async () => {
-        const archive = Buffer.from([80, 71, 68, 77, 80, 0, 255, 195, 40, 128, 10, 0]);
-        const prefix = Buffer.from('installed-stdin-prefix\n');
+    it.each([false, true])('transfers raw archive bytes and masks known diagnostics with incomplete masking admitted: %s', async incomplete => {
+        const secret = 'installed-stdin-prefix';
+        const archive = Buffer.concat([Buffer.from([80, 71, 68, 77, 80, 0, 255, 195, 40, 128, 10, 0]), Buffer.from(secret)]);
+        const prefix = Buffer.from(`${secret}\n`);
         const digest = createHash('sha256').update(archive).digest('hex');
-        const redaction = createProviderRedactionLease({ values: ['installed-stdin-prefix'] });
+        const redaction = createProviderRedactionLease({ values: [secret] });
+        if (incomplete) redaction.close();
         try {
             await machineNativeEffectAdmission.run({
                 operation: { operationId: 'native-stream-stdin-prefix', kind: 'restore' }, keys: [],
             }, async context => {
                 const capture = (script: string, stdinPreamble?: Uint8Array) => commands.admitNativeServiceCommandForHost({ context,
-                    async assertCurrent() {}, async launch() { return { command: process.execPath, args: ['-e', script],
-                        env: {}, stdinPreamble, secretRedactionLease: redaction, release() {} }; } });
+                    async assertCurrent() {}, async launch() {
+                        return prepareServiceCommandOutputRedactionForHost({ command: process.execPath, args: ['-e', script],
+                            env: {}, stdinPreamble, secretRedactionLease: redaction, release() {} }, [secret], incomplete ? true : undefined);
+                    } });
                 const consumer = capture(`const parts = [];
                     process.stdin.on("data", part => parts.push(part));
                     process.stdin.on("end", () => {
                         const bytes = Buffer.concat(parts);
                         const newline = bytes.indexOf(10);
                         if (newline !== ${prefix.length - 1}) { process.exitCode = 7; return; }
+                        process.stderr.write(${JSON.stringify(`pg_restore: ${secret}`)});
                         process.stdout.write(require("node:crypto").createHash("sha256")
                             .update(bytes.subarray(newline + 1)).digest("hex"));
                     });`, prefix);
@@ -70,8 +76,10 @@ describe('host service command stream', () => {
                 const result = await commands.executeAdmittedServiceCommand(commands.admitServiceCommandStreamForHost({
                     producer, consumer,
                 }));
-                expect(result).toMatchObject({ kind: 'completed', exitCode: 0, stdout: digest,
+                expect(result).toMatchObject({ kind: 'completed', exitCode: 0, stdout: digest, stderr: 'pg_restore: [REDACTED]',
                     producer: { exitCode: 0, bytes: archive.length, checksumSha256: digest } });
+                if (incomplete) expect(result).toHaveProperty('secretMasking', 'incomplete');
+                else expect(result).not.toHaveProperty('secretMasking');
             });
         } finally { redaction.close(); }
     });

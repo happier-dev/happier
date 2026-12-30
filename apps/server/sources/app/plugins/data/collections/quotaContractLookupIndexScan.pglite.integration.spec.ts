@@ -376,8 +376,10 @@ describe('PluginCollection activation quota contract PK lookup, measured buffers
         expect(liveRun.result.collections.get(`${pluginId}\u0000tasks`)).toEqual({
             rows: 2,
             encodedBytes: expectedLiveBytes,
-            maximumRowEncodedBytes: expectedLiveMaxBytes,
         });
+        expect(liveRun.result.maximumRowEncodedBytesByContractId).toEqual(new Map([
+            [sourceContract.id, expectedLiveMaxBytes],
+        ]));
         expect([...liveRun.result.contracts.keys()].sort()).toEqual([sourceContract.id]);
         expect(liveRun.result.contracts.has(retiredContract.id)).toBe(false);
         expect(liveRun.result.contracts.has(foreignContract.id)).toBe(false);
@@ -395,8 +397,11 @@ describe('PluginCollection activation quota contract PK lookup, measured buffers
         expect(stagedRun.result.collections.get(`${pluginId}\u0000tasks`)).toEqual({
             rows: 3,
             encodedBytes: expectedLiveBytes + expectedStagedBytes,
-            maximumRowEncodedBytes: Math.max(expectedLiveMaxBytes, expectedStagedBytes),
         });
+        expect(stagedRun.result.maximumRowEncodedBytesByContractId).toEqual(new Map([
+            [sourceContract.id, expectedLiveMaxBytes],
+            [targetContract.id, expectedStagedBytes],
+        ]));
         expect([...stagedRun.result.contracts.keys()].sort()).toEqual([sourceContract.id, targetContract.id].sort());
         expect(stagedRun.result.contracts.has(retiredContract.id)).toBe(false);
         expect(stagedRun.result.contracts.has(foreignContract.id)).toBe(false);

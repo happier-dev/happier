@@ -1,4 +1,5 @@
-import { parseSessionMediaMessageMeta } from '@/sync/domains/session/media/sessionMediaMessageMeta';
+import { isWithdrawnAssistantRow } from '@/sync/domains/messages/isWithdrawnAssistantRow';
+import { readStoredSessionMediaMessageMeta } from '@/sync/domains/session/media/sessionMediaMessageMeta';
 import { sortTranscriptMessagesOldestFirst, type Message } from '@happier-dev/session-core/messages';
 
 export type TranscriptExportFormat = 'markdown' | 'json';
@@ -11,7 +12,13 @@ type TranscriptRecord = Readonly<{
     text?: string;
     attachments?: readonly Readonly<{ name: string; /** Absent when the file itself is no longer available. */ path?: string }>[];
     thinking?: true;
-    tool?: Readonly<{ name: string; input: unknown; result?: unknown; state: string }>;
+    tool?: Readonly<{
+        name: string;
+        input: unknown;
+        result?: unknown;
+        state: string;
+        outputAvailability?: Readonly<{ status: 'expired'; days: number }> | Readonly<{ status: 'omitted' | 'unreadable' }>;
+    }>;
     event?: unknown;
     children?: readonly TranscriptRecord[];
 }>;
@@ -19,10 +26,19 @@ type TranscriptRecord = Readonly<{
 export type TranscriptExportOptions = Readonly<{
     /** Subagent transcripts nested under the tool call that started them; on unless turned off. */
     includeSubagents?: boolean;
+    requestedToolOutput?: true;
 }>;
 
-function transcriptRecord(message: Message, includeSubagents: boolean): TranscriptRecord {
-    const inlineImages = parseSessionMediaMessageMeta(message.meta)?.inlineImages ?? [];
+function transcriptChildren(message: Message, includeSubagents: boolean): readonly Message[] {
+    return includeSubagents && message.kind === 'tool-call' ? message.children.filter(child => !isWithdrawnAssistantRow(child)) : [];
+}
+
+function transcriptRecord(
+    message: Message,
+    includeSubagents: boolean,
+    requestedToolOutput: boolean,
+): TranscriptRecord {
+    const inlineImages = readStoredSessionMediaMessageMeta(message.meta)?.inlineImages ?? [];
     const identity = {
         ...(inlineImages.length ? { attachments: inlineImages.map(image => ({ name: image.name, ...(image.status === 'unavailable' ? {} : { path: image.path }) })) } : {}),
         id: message.realID ?? message.id,
@@ -34,13 +50,22 @@ function transcriptRecord(message: Message, includeSubagents: boolean): Transcri
             return { ...identity, role: 'user', text: message.displayText ?? message.text };
         case 'agent-text':
             return { ...identity, role: 'assistant', text: message.text, ...(message.isThinking ? { thinking: true } : {}) };
-        case 'tool-call':
+        case 'tool-call': {
+            const { name, input, result, state, toolOutputAvailability } = message.tool;
+            const outputAvailability = toolOutputAvailability?.status === 'available'
+                ? { status: requestedToolOutput ? 'unreadable' as const : 'omitted' as const }
+                : toolOutputAvailability;
+            const children = transcriptChildren(message, includeSubagents);
             return {
                 ...identity,
                 role: 'tool',
-                tool: { name: message.tool.name, input: message.tool.input, result: message.tool.result, state: message.tool.state },
-                ...(includeSubagents && message.children.length > 0 ? { children: message.children.map((child) => transcriptRecord(child, true)) } : {}),
+                tool: {
+                    name, input, result, state,
+                    ...(outputAvailability ? { outputAvailability } : {}),
+                },
+                ...(children.length ? { children: children.map(child => transcriptRecord(child, includeSubagents, requestedToolOutput)) } : {}),
             };
+        }
         case 'agent-event':
             return { ...identity, role: 'event', event: message.event };
     }
@@ -65,7 +90,8 @@ export function serializeTranscript(
     options: TranscriptExportOptions = {},
 ): string {
     const includeSubagents = options.includeSubagents !== false;
-    const records = sortTranscriptMessagesOldestFirst([...messages]).map((message) => transcriptRecord(message, includeSubagents));
+    const records = sortTranscriptMessagesOldestFirst(messages.filter(message => !isWithdrawnAssistantRow(message)))
+        .map(message => transcriptRecord(message, includeSubagents, options.requestedToolOutput === true));
     return format === 'json'
         ? `${JSON.stringify(records, null, 2)}\n`
         : records.map(markdownBlock).join('\n\n') + (records.length ? '\n' : '');

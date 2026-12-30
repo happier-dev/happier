@@ -124,6 +124,33 @@ describe('createPluginAgentCliReadinessService', () => {
         })))).toEqual([{ launchable: [{ agentId: 'claude' }] }, { launchable: [] }]);
     });
 
+    it.each([false, true])('skips probe execution and only omits image shims from readiness (image marker: %s)', async marked => {
+        await createIsolatedEnv();
+        const root = process.env.HAPPIER_HOME_DIR!;
+        const executable = join(root, process.platform === 'win32' ? 'claude.cmd' : 'claude');
+        const marker = join(root, 'installation-started');
+        const windows = process.platform === 'win32';
+        const runner = join(root, windows ? 'npx.cmd' : 'npx');
+        await writeFile(runner, windows
+            ? '@echo off\r\necho launched>"%PROBE_MARKER%"\r\necho 2.1.71\r\n'
+            : '#!/bin/sh\nprintf launched > "$PROBE_MARKER"\necho 2.1.71\n');
+        await chmod(runner, 0o755);
+        await writeFile(executable, windows
+            ? `@echo off\r\n${marked ? 'rem ascii-harness-shim\r\n' : ''}"${runner}" -y claude\r\n`
+            : `#!/bin/sh\n${marked ? '# ascii-harness-shim\n' : ''}exec "${runner}" -y claude\n`);
+        await chmod(executable, 0o755);
+        const service = authorizedReadiness({
+            env: { ...process.env, HAPPIER_CLAUDE_PATH: executable, PROBE_MARKER: marker },
+        });
+        const request = { candidates: ['claude'], requirement: 'any' } as const;
+
+        const withVersion = await service.checkReadiness({ ...request, includeVersion: true });
+        await expect(access(marker)).rejects.toMatchObject({ code: 'ENOENT' });
+        const expected = { launchable: marked ? [] : [{ agentId: 'claude' }] };
+        expect(withVersion).toEqual(expected);
+        expect(await service.checkReadiness(request)).toEqual(expected);
+    });
+
     it('reuses an unchanged CLI version and observes an updated executable without a refresh timer', async () => {
         await createIsolatedEnv();
         const root = process.env.HAPPIER_HOME_DIR!;

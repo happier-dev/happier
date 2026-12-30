@@ -75,7 +75,6 @@ type ExternalSessionsAgentDefinition = Readonly<{
   agentId: GeneratedExternalSessionsAgentId;
   sourceKind: GeneratedExternalSessionsSourceKind;
   transcriptPaging?: ExternalSessionSourceDeclaration['transcriptPaging'];
-  sourceSchema: ExternalSessionSourceSchemaOption;
   resolveSourceKey: (source: Record<string, unknown>) => string;
   resolveLegacySourceKey: (source: Record<string, unknown>) => string;
 }>;
@@ -179,7 +178,8 @@ function resolveExternalSessionKeySegment(
   return group ? `group:${group}` : normalizeNullableString(source[segment.profileField]);
 }
 
-function resolveExternalSessionDeclarationSourceKey(
+/** Project the key of a source already parsed for this declaration. */
+export function resolveExternalSessionDeclarationSourceKey(
   declaration: ExternalSessionSourceDeclaration,
   source: Record<string, unknown>,
 ): string {
@@ -203,7 +203,6 @@ const EXTERNAL_SESSIONS_AGENT_DEFINITIONS = EXTERNAL_SESSIONS_SOURCE_DECLARATION
     agentId: declaration.agentId,
     sourceKind: declaration.sourceKind,
     transcriptPaging,
-    sourceSchema: buildExternalSessionSourceSchema(declaration),
     resolveSourceKey: (source: Record<string, unknown>) => resolveExternalSessionDeclarationSourceKey(declaration, source),
     resolveLegacySourceKey: (source: Record<string, unknown>) =>
       resolveLegacyExternalSessionDeclarationSourceKey(declaration, source),

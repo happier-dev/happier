@@ -10,22 +10,24 @@ import {
 
 import { usePhoneAskSheetFrameReport } from './PhoneAskSheetFrame';
 import { usePhoneAskSheet } from './phoneAskSheetState';
+import { usePhoneComposerDock } from './phoneComposerDock';
 
 /**
  * The phone Ask sheet (P5 §3.9, lab ask Ap): the Session screen's one composer, in place. Open, the phone cockpit
  * raises the whole Chat scene over the File page and shows it through the sheet window (`PhoneAskSheetFrame`);
  * this slot adds the grabber, reports the sheet's height and follows a downward drag. The composer, already
  * holding the quote chip the Ask saved, never moves or remounts: Send is its own, and the sheet collapses to the
- * working capsule when that submission starts.
+ * working capsule when the Session accepts the message.
  */
 export function PhoneAskSheet(
   props: Readonly<{ composer: SessionComposerModel }>,
 ): React.ReactElement {
   const sheet = usePhoneAskSheet();
+  const docked = usePhoneComposerDock();
   const report = usePhoneAskSheetFrameReport();
   const keyboard = useComposerKeyboardLayout();
   const { composer } = props;
-  const open = sheet?.phase === 'open';
+  const open = !docked && sheet?.phase === 'open';
   const close = open ? sheet.close : null;
   const drag = useSheetDrag(close);
 
@@ -35,15 +37,6 @@ export function PhoneAskSheet(
   React.useEffect(() => {
     if (open) focusRef.current();
   }, [open]);
-
-  // Send started from the sheet: hand the turn to the working capsule.
-  const sending = composer.sending;
-  const sentRef = React.useRef(sending);
-  React.useEffect(() => {
-    const started = sending && !sentRef.current;
-    sentRef.current = sending;
-    if (started && open) sheet?.sent();
-  }, [open, sending, sheet]);
 
   // The window is as tall as this slot plus the composer's keyboard lift (the composer's own geometry owner).
   const lift = keyboard?.bottomInset ?? null;
@@ -60,7 +53,7 @@ export function PhoneAskSheet(
   return (
     <Animated.View
       testID={open ? 'phone-ask-sheet.slot' : undefined}
-      onLayout={open ? onLayout : undefined}
+      onLayout={open || docked ? onLayout : undefined}
       style={open ? { transform: [{ translateY: drag.offset }] } : null}
     >
       {close ? (

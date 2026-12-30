@@ -1,5 +1,7 @@
 import { CHANNEL_STATE_COLLECTION, CHANNEL_DELIVERIES_COLLECTION, CHANNEL_STATE_INDEX_ID, CHANNEL_DELIVERIES_INDEX_ID, CHANNEL_STATE_RECORD_KIND } from '../collections.js';
 import { assertChannelsTestCollectionQueryLimit } from './collectionQueryBound.js';
+import { CHANNELS_PLUGIN_ID } from '@happier-dev/channels-protocol/v1';
+import { derivePluginCollectionIdentityTagV1, type AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { PluginCollectionInvalidation, PluginCollectionQuery } from '@happier-dev/plugin-sdk/collections';
 import { matchesTestCollectionNumericRange, parseTestCollectionQueryLimit } from '@happier-dev/plugin-sdk/testing';
 
@@ -83,9 +85,9 @@ export class MemoryCollection<TValue extends Record<string, unknown> = Record<st
     return { dispose: () => { this.listeners.delete(listener); } };
   }
 
-  resetObservation() {
-    this.changeCursor += 1;
-    for (const listener of [...this.listeners]) listener.next({ kind: 'reset', changeCursor: this.changeCursor });
+  resetObservation(changeCursor = this.changeCursor + 1) {
+    this.changeCursor = changeCursor;
+    for (const listener of [...this.listeners]) listener.next({ kind: 'reset', changeCursor });
   }
 
   private changed(previous: readonly StoredRow[], current: readonly StoredRow[]) {
@@ -109,10 +111,19 @@ export class MemoryCollection<TValue extends Record<string, unknown> = Record<st
     conflictNextDelete?: boolean;
     conflictNextBatch?: boolean;
     failForgetAt?: number;
+    accountIdentityMaterial?: AccountScopedContentCryptoMaterial;
     maxBatchRows?: number;
   }> = {}) {
     this.conflictNextDelete = options.conflictNextDelete === true;
     this.conflictNextBatch = options.conflictNextBatch === true;
+  }
+
+  async identityTag(request: Readonly<{ field: string; components: readonly string[] }>): Promise<string> {
+    const material = this.options.accountIdentityMaterial ?? null;
+    return derivePluginCollectionIdentityTagV1({
+      pluginId: CHANNELS_PLUGIN_ID, collectionId: CHANNEL_STATE_COLLECTION.id,
+      accountEncryptionMode: material === null ? 'plain' : 'e2ee', material, ...request,
+    });
   }
 
   async get(rowId: string): Promise<StoredRow<TValue> | null> {

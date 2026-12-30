@@ -32,16 +32,21 @@ import { PlanChecklistCard } from '@/components/systemTasks/planChecklist/PlanCh
 import { useScmFileViewed } from '@/components/sessions/files/comparison/useScmFileViewed';
 import { useSetting } from '@/sync/store/settingsReadHooks';
 import { usePluginUiPeopleDirectory } from './usePluginUiPeopleDirectory';
+import { usePluginUiChangedFilesDisplay } from './usePluginUiChangedFilesDisplay';
 import { isUiAccountActionForeignMachine } from '@/sync/ops/actions/accountActionDeps';
 import { useServerScopedMachine } from '@/sync/domains/state/storage';
 import { useMachineRoleOff } from '@/components/machines/security/useMachineRoleOff';
 import { useHomeChannelApps } from '@/components/plugins/homeChannelApps/useHomeChannelApps';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { useResourceGrantGroupDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
 import { createDatabaseActivityController } from '@/hooks/databases/activityController';
 import { useWorktreeDatabaseTargetChanges } from '@/hooks/databases/useWorktreeDatabaseTargetChanges';
 import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { createDatabaseStatsLastLook } from '@/sync/domains/databases/lastLook';
-import type { HostDatabaseWorkbench, HostTaskShareSheet } from '@happier-dev/plugin-ui/hostApi';
+import type { HostDatabaseWorkbench, HostTaskOwnWork, HostTaskShareSheet } from '@happier-dev/plugin-ui/hostApi';
+import { TaskPersonTop } from '@/components/sharing/tasks/TaskPersonTop';
+import { showTaskOwnWork } from '@/components/sharing/tasks/showTaskOwnWork';
 import { showTaskShareSheet } from '@/components/sharing/tasks/showTaskShareSheet';
 import { PluginUiMenuPresentation } from './pluginUiMenuPresentation';
 import type { PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
@@ -92,6 +97,9 @@ import { CORE_COLLECTION_ADD_MENU_HOST } from '@/components/ui/lists/collection/
 import { t } from '@/text';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Avatar } from '@/components/ui/avatar/Avatar';
+import { useHomeAccountProfiles } from '@/components/account/useHomeAccountProfiles';
+import { resolveAccountActorAvatar } from '@/sync/domains/account/accountActorPresentation';
+import { useSurfaceContext } from '@happier-dev/plugin-ui';
 import { SetupBlockTile } from '@/components/ui/setupBlocks/SetupBlockTile';
 import { SetupBlockGrid } from '@/components/ui/setupBlocks/SetupBlockGrid';
 import type { DictationButtonProps, StatusCellProps, VoiceMarkArtProps, SetupBlockTileProps, SetupBlockGridProps } from '@happier-dev/plugin-ui';
@@ -163,6 +171,9 @@ import {
 } from '@/components/plugins/shared/installedPluginBrandPresentation';
 
 // Item comments and Run reports load their Discussion and transcript owners only where a plugin draws one.
+const LazySessionQuestion = retryableLazy(async () => ({
+    default: (await import('./PluginSessionQuestion')).PluginSessionQuestion,
+}));
 const LazyItemDiscussionThread = retryableLazy(async () => ({
     default: (await import('@/components/discussions/ItemDiscussionThread')).ItemDiscussionThread,
 }));
@@ -539,9 +550,23 @@ const DATABASE_WORKBENCH_HOST = Object.freeze<HostDatabaseWorkbench>({
     lastLook: createDatabaseStatsLastLook,
 });
 
+type PluginAvatarPresentation = Parameters<NonNullable<PluginUiPresentationHost['renderAvatar']>>[0];
+
+function PluginAccountAvatar({ accountId, ...input }: PluginAvatarPresentation & { accountId: string }) {
+    const { accountScope } = useSurfaceContext();
+    const accountIds = React.useMemo(() => accountScope ? [accountId] : [], [accountScope, accountId]);
+    const actors = useHomeAccountProfiles(accountScope?.serverId, accountIds, accountScope?.accountId);
+    const avatar = resolveAccountActorAvatar(
+        { serverId: accountScope?.serverId ?? '', accountId }, actors.get(accountId), accountScope ?? null,
+    );
+    return <Avatar id={avatar.id} imageUrl={avatar.imageUrl ?? null} size={input.size} accessibilityLabel={input.name}
+        supporter={('supporter' in avatar && avatar.supporter) || input.supporter} testID={input.testID} />;
+}
+
 function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDirection) {
     return Object.freeze({
     useScmFileViewed,
+    useChangedFilesDisplay: usePluginUiChangedFilesDisplay,
     useScmIncludeCoAuthoredBy: function useScmIncludeCoAuthoredBy() {
         return useSetting('scmIncludeCoAuthoredBy') === true;
     },
@@ -558,6 +583,9 @@ function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDire
             });
         },
     } satisfies HostTaskShareSheet,
+    taskOwnWork: {
+        open(input) { void showTaskOwnWork(input); },
+    } satisfies HostTaskOwnWork,
     collectionAddMenu: CORE_COLLECTION_ADD_MENU_HOST,
     collectionColumns: { useShownFieldKeys: useCollectionShownFieldKeys },
     renderPassiveControlTooltip(input: Parameters<NonNullable<PluginUiPresentationHost['renderPassiveControlTooltip']>>[0]) {
@@ -757,8 +785,9 @@ function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDire
     renderQRCode(input: Readonly<{ data: string; size: number; testID?: string }>) {
         return <PluginUiPrivateQRCode data={input.data} size={input.size} testID={input.testID} />;
     },
-    /** A person's mark through the one avatar owner: the generated mark with its monogram, by name. */
-    renderAvatar(input: Readonly<{ name: string; size: number; supporter?: boolean; testID?: string }>) {
+    /** The App's Account face or its name-based mark. */
+    renderAvatar(input: PluginAvatarPresentation) {
+        if (input.accountId !== undefined) return <PluginAccountAvatar {...input} accountId={input.accountId} />;
         return <Avatar id={input.name} title size={input.size} accessibilityLabel={input.name} supporter={input.supporter} testID={input.testID} />;
     },
     });
@@ -784,6 +813,7 @@ export type PluginUiPrivatePresentationHost = Readonly<
         subscribeProjectRepositoryCatalog?: PluginUiPresentationHost['subscribeProjectRepositoryCatalog'];
         useMachineRoleOff: NonNullable<PluginUiPresentationHost['useMachineRoleOff']>;
         useHomeChannelApps: NonNullable<PluginUiPresentationHost['useHomeChannelApps']>;
+        usePluginSettingsLink: NonNullable<PluginUiPresentationHost['usePluginSettingsLink']>;
         useProjectFolderAudienceGroupNames: NonNullable<PluginUiPresentationHost['useProjectFolderAudienceGroupNames']>;
         renderActionPropertyList?: PluginUiPresentationHost['renderActionPropertyList'];
         renderActionIconButton?: PluginUiPresentationHost['renderActionIconButton'];
@@ -971,6 +1001,8 @@ export function createPluginUiPrivatePresentationHost(
     const markdownWorkspace = options?.markdownWorkspace;
     const openableSqliteTarget = options?.openableSqliteTarget;
     const readWorkbenchBackLocation = options?.readWorkbenchBackLocation;
+    const pageActionTarget = automations?.context?.externalActionTarget;
+    const pageMachineId = pageActionTarget?.kind === 'machine' ? pageActionTarget.machineId : undefined;
     return Object.freeze({
         ...presentationRenderers,
         supporterRingsEnabled: options?.supporterRingsEnabled === true,
@@ -982,6 +1014,11 @@ export function createPluginUiPrivatePresentationHost(
             const page = automations?.context?.externalActionTarget;
             return useMachineRoleOff(lifetime?.scope.serverId ?? null,
                 machine !== 'page' ? machine : page?.kind === 'machine' ? page.machineId : null, roleId);
+        },
+        usePluginSettingsLink() {
+            const router = useRouter();
+            const title = t('settingsPlugins.surfaces.navigationTitle');
+            return React.useMemo(() => ({ title, onPress: () => router.push(buildPluginsHomeRoute('settings')) }), [router, title]);
         },
         useHomeChannelApps() {
             const target = automations?.context?.externalActionTarget;
@@ -1020,6 +1057,7 @@ export function createPluginUiPrivatePresentationHost(
             databaseWorkbench: {
                 ...DATABASE_WORKBENCH_HOST,
                 ...(readWorkbenchBackLocation ? { readBackLocation: readWorkbenchBackLocation } : {}),
+                ...(pageMachineId ? { pageMachineId } : {}),
                 ...(openableSqliteTarget ? { openableSqliteTarget } : {}),
                 ...(pluginId ? {
                     useActivityRefreshIntervalMs: function useActivityRefreshIntervalMs(presented: boolean) {
@@ -1027,8 +1065,7 @@ export function createPluginUiPrivatePresentationHost(
                     },
                 } : {}),
                 useSomebodyElsesComputer: function useSomebodyElsesComputer(machine) {
-                    const page = automations.context?.externalActionTarget;
-                    const machineId = machine !== 'page' ? machine : page?.kind === 'machine' ? page.machineId : '';
+                    const machineId = machine !== 'page' ? machine : pageMachineId ?? '';
                     const scope = automations.accountLifetime?.scope;
                     return useServerScopedMachine(scope?.serverId, machineId, () => scope !== undefined && isUiAccountActionForeignMachine(scope, machineId));
                 },
@@ -1071,6 +1108,17 @@ export function createPluginUiPrivatePresentationHost(
                     <LazyRunReportCard serverId={lifetime.scope.serverId} run={input.run} fallback={input.fallback} />
                 </React.Suspense>;
             },
+            renderSessionQuestion(input: Parameters<NonNullable<PluginUiPresentationHost['renderSessionQuestion']>>[0]) {
+                const lifetime = automations.isCurrent() ? automations.accountLifetime : null;
+                if (!lifetime || input.candidates.length === 0) return null;
+                return <React.Suspense fallback={null}><LazySessionQuestion {...input} lifetime={lifetime} /></React.Suspense>;
+            },
+            renderTaskPersonTop(input: import('@happier-dev/plugin-ui/components').TaskPersonTopProps) {
+                const lifetime = automations.isCurrent() ? automations.accountLifetime : null;
+                if (!lifetime || lifetime.scope.serverId !== input.taskRef.scope.serverId
+                    || lifetime.scope.accountId !== input.taskRef.scope.accountId) return input.otherwise;
+                return <TaskPersonTop {...input} accountLifetime={lifetime} />;
+            },
             renderAnchoredDiscussionThread(input: Parameters<NonNullable<PluginUiPresentationHost['renderAnchoredDiscussionThread']>>[0]) {
                 const lifetime = automations.isCurrent() ? automations.accountLifetime : null;
                 if (!lifetime) return null;
@@ -1100,7 +1148,7 @@ export function createPluginUiPrivatePresentationHost(
             renderReviewRoundFindings(input: Parameters<NonNullable<PluginUiPresentationHost['renderReviewRoundFindings']>>[0]) {
                 return <React.Suspense fallback={<SurfaceStateCard kind="loading" size="line" title={t('common.loading')} />}>
                     <LazyReviewDetailHost reviewId={input.reviewId} serverId={markdownWorkspace.serverId} presentation="embedded"
-                        renderNewRoundOffer={input.renderNewRoundOffer} onSettled={input.onSettled}
+                        observedHead={input.observedHead} renderNewRoundOffer={input.renderNewRoundOffer} onSettled={input.onSettled}
                         {...(input.roundOrdinal === undefined ? {} : { roundOrdinal: input.roundOrdinal })} />
                 </React.Suspense>;
             },

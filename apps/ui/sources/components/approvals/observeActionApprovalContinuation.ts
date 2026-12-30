@@ -7,7 +7,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { subscribeHomeAccountChange, type HomeAccountChangeEvent } from '@/sync/runtime/orchestration/homeAccountChange';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { InvalidateSync } from '@/utils/sessions/sync';
-import { createActionApprovalContinuationObserver, resumeActionExecutionResult, type DeferredActionApprovalBinding } from './actionApprovalContinuation';
+import { createActionApprovalContinuationObserver, resumeActionExecutionResult, type ActionApprovalContinuation, type DeferredActionApprovalBinding } from './actionApprovalContinuation';
 
 /** Headless adapter for the same exact-Home Artifact observation used by mounted approvals. */
 export function observeActionApprovalContinuation(input: Readonly<{
@@ -36,6 +36,7 @@ export function observeActionApprovalContinuation(input: Readonly<{
                 || event.entityIds.some(isAccountCurrentnessEntityIdV1))) read.invalidate();
     };
     const wake = subscribeHomeAccountChange(onChange, {
+        serverIds: [input.scope.serverId],
         reconnect: { readNotCurrent: () => Boolean(input.observer.getSnapshot().approval) } });
     const observePending = () => {
         if (input.observer.getSnapshot().approval) read.invalidate();
@@ -51,6 +52,7 @@ export async function waitForDeferredActionResult(input: Readonly<{
     lifetime: ServerAccountScopeLifetime;
     signal?: AbortSignal;
     onObservedSettlement?(): void;
+    onApprovalPending?(registration: ActionApprovalContinuation): void;
     fetchArtifact(artifactId: string, signal: AbortSignal): Promise<DecryptedArtifact | null>;
 }> & DeferredActionApprovalBinding & (
     | { requestId?: string; pluginId?: never }
@@ -72,7 +74,10 @@ export async function waitForDeferredActionResult(input: Readonly<{
             aborted: () => lifetime.isCurrent()
                 ? { ok: false, errorCode: 'cancelled', error: 'cancelled' }
                 : { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' },
-            onApprovalPending: observer.requestApproval });
+            onApprovalPending: registration => {
+                observer.requestApproval(registration);
+                input.onApprovalPending?.(registration);
+            } });
     } finally {
         unobserve();
         deliver();

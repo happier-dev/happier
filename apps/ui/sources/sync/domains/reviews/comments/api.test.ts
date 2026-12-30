@@ -456,6 +456,41 @@ describe('review comments HTTP action executor', () => {
         expect(serverFetchSpy).not.toHaveBeenCalled();
     });
 
+    it.each(['plain', 'e2ee'] as const)('reports an unconfirmed %s reply after the commit response is lost', async (mode) => {
+        const { createReviewCommentsHttpActionExecutor } = await import('./api');
+        const boundary = mode === 'e2ee' ? installEncryptedMutationHttpBoundary() : undefined;
+        const execute = createReviewCommentsHttpActionExecutor({
+            resolveEventStorageContext: async () => mode === 'plain' ? { accountId: 'account-1', mode, writePolicy: plainWritePolicy }
+                : { accountId: 'account-1', mode, material: e2eeMaterial, writePolicy: predecessorWritePolicy },
+            randomBytes: countingRandomBytes(),
+        });
+        if (boundary) {
+            await execute('reviews.comments.create', {
+                projectId: 'project-1', anchor: publicationPlan.entries[0]!.anchor,
+                snapshot: publicationPlan.entries[0]!.snapshot, body: 'Root', authorIntent: 'open', clientMutationId: 'mutation-1',
+            });
+        }
+        const original = serverFetchSpy.getMockImplementation();
+        serverFetchSpy.mockImplementation(async (path: string, init: RequestInit) => {
+            if (path.endsWith('/mutations/prepare')) return original!(path, init);
+            if (boundary) await original!(path, init);
+            throw new TypeError('Connection closed before the reply response');
+        });
+        const parentCommentId = boundary?.ids()[0] ?? 'parent';
+        const input = {
+            projectId: 'project-1', parentCommentId, expectedParentServerRevision: 1,
+            body: 'Typed reply', clientMutationId: 'mutation-reply',
+        };
+        await expect(execute('reviews.comments.reply', input)).rejects.toMatchObject({
+            errorCode: 'action_outcome_unknown',
+        });
+        if (boundary) {
+            const reply = boundary.open(boundary.ids()[1]!);
+            expect(reply).toMatchObject({ body: 'Typed reply', parentCommentId,
+                transitions: [{ clientMutationId: input.clientMutationId }] });
+        }
+    });
+
     it('executes encrypted CRUD through prepared records while keeping sensitive request fields opaque', async () => {
         const { createReviewCommentsHttpActionExecutor } = await import('./api');
         const boundary = installEncryptedMutationHttpBoundary();

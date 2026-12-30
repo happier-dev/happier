@@ -1,7 +1,9 @@
 import { useAiLaunchProfiles } from '@/sync/store/useAiLaunchProfiles';
 import { useProfileCatalogSelection } from '@/sync/store/useProfileCatalog';
+import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
+import { canDeleteArtifactV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { refreshProfileCatalog } from '@/sync/engine/settings/profileCatalogEngine';
-import { getProfileCatalogSnapshot, type ProfileCatalogSnapshot } from '@/sync/store/settings/profileCatalogSnapshot';
+import type { ProfileCatalogSnapshot } from '@/sync/store/settings/profileCatalogSnapshot';
 import { useProviderSettings } from '@/providers/hooks/useProviderSettings';
 import * as React from 'react';
 import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
@@ -33,7 +35,7 @@ import {
     useSetting,
     useStorage,
 } from '@/sync/domains/state/storage';
-import { requireUpdatedProfileOperation, useAccountSettingsScope, useDeleteAiLaunchProfile, useProfileActionExecute, useProfileFavoriteIdsMutable } from '@/sync/store/settingsWriters';
+import { readReviewedProfileRemovalInput, requireUpdatedProfileOperation, useAccountSettingsScope, useDeleteAiLaunchProfile, useProfileActionExecute, useProfileFavoriteIdsMutable } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
 import { getSecretSatisfaction } from '@/utils/secrets/secretSatisfaction';
 import { getStorage } from '@/sync/domains/state/storageStore';
@@ -49,6 +51,7 @@ export type ProfilesCollection = {
     retryRead: (() => Promise<void>) | null;
     launchProfiles: ReturnType<typeof useAiLaunchProfiles>;
     profiles: ReturnType<typeof projectAiLaunchProfileForLegacyUi>[];
+    deleteEligibleProfileIds: ReadonlySet<string>;
     favoriteProfileIds: Settings['favoriteProfiles'];
     setFavoriteProfileIds: ReturnType<typeof useProfileFavoriteIdsMutable>[1];
     profileEnabledById: ReturnType<typeof readProfileEnabledById>;
@@ -76,6 +79,7 @@ export type ProfilesCollection = {
 const readInitialLoading = (snapshot: ProfileCatalogSnapshot | null) => !snapshot
     || (snapshot.catalog.status === 'loading' && snapshot.data === null);
 const readFailed = (snapshot: ProfileCatalogSnapshot | null) => snapshot?.catalog.status === 'unavailable' && snapshot.data === null;
+const readArtifacts = (snapshot: ProfileCatalogSnapshot | null) => snapshot?.artifactsById;
 
 export function useSavedPresetOffline(scope: ServerAccountScope | null): boolean {
     const activeScope = useActiveServerAccountScope(scope?.serverId ?? null, scope !== null);
@@ -91,6 +95,15 @@ export function useProfilesCollection(): ProfilesCollection {
     const retryRead = React.useMemo(() => scope ? () => refreshProfileCatalog(scope) : null, [scope]);
     const execute = useProfileActionExecute();
     const profiles = React.useMemo(() => launchProfiles.map(projectAiLaunchProfileForLegacyUi), [launchProfiles]);
+    const artifacts = useProfileCatalogSelection(scope, readArtifacts);
+    const deleteEligibleProfileIds = React.useMemo(() => new Set(launchProfiles
+        .filter(profile => {
+            if (isBuiltInAiLaunchProfileV1(profile)) return false;
+            const artifact = profile.artifactId ? artifacts?.get(profile.artifactId) : undefined;
+            if (!readReviewedProfileRemovalInput(profile.id, profile, artifact)) return false;
+            return artifact?.owner?.kind === 'team' ? canDeleteArtifactV1(artifact) : readArtifactAccessCapabilities(artifact).canManage;
+        })
+        .map(profile => profile.id)), [artifacts, launchProfiles]);
     const [favoriteProfileIds, setFavoriteProfileIds] = useProfileFavoriteIdsMutable();
     const profileEnabledByIdRaw = useSetting('profileEnabledById');
     const profileEnabledById = React.useMemo(
@@ -170,12 +183,8 @@ export function useProfilesCollection(): ProfilesCollection {
     /** The admitted Profile Action owns the user's confirmation policy. */
     const requestDelete = React.useCallback(async (profile: Readonly<{ id: string; name: string }>, operation?: Pick<UiActionOperation, 'confirmed'>): Promise<boolean> => {
         const reviewed = launchProfiles.find(entry => entry.id === profile.id);
-        const artifact = reviewed?.artifactId ? getProfileCatalogSnapshot(scope)?.artifactsById.get(reviewed.artifactId) : undefined;
-        const revision = artifact?.owner?.kind === 'team'
-            ? reviewed?.revision && { artifactId: artifact.artifactId, expectedArtifactRevision: reviewed.revision }
-            : reviewed?.profileRecordRevision;
         try {
-            const result = await deleteAiLaunchProfile(profile.id, revision, operation);
+            const result = await deleteAiLaunchProfile(profile.id, reviewed, operation);
             if (result.status === 'updated' && result.authoringMemoryCleanup) {
                 Modal.alert(t('common.error'), result.authoringMemoryCleanup.reason);
             }
@@ -185,7 +194,7 @@ export function useProfilesCollection(): ProfilesCollection {
             return false;
         }
         return true;
-    }, [deleteAiLaunchProfile, launchProfiles, scope]);
+    }, [deleteAiLaunchProfile, launchProfiles]);
 
     const openSecretModal = React.useCallback((profile: AIBackendProfile, envVarName?: string) => {
         const requiredSecretNames = getRequiredSecretEnvVarNames(profile);
@@ -261,6 +270,7 @@ export function useProfilesCollection(): ProfilesCollection {
         retryRead,
         launchProfiles,
         profiles,
+        deleteEligibleProfileIds,
         favoriteProfileIds,
         setFavoriteProfileIds,
         profileEnabledById,

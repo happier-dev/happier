@@ -6,6 +6,8 @@ import {
     type McpServerCatalogEntryV1,
 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 
+import { applyMcpServerConfigOverrideV1 } from '@happier-dev/protocol/mcp/servers/resolveMcpServerConfigForContextV1';
+
 import { McpServerDetailPage } from '@/components/settings/mcpServers/detail/McpServerDetailPage';
 import type { McpConfigurationSaveState } from '@/components/settings/mcpServers/McpServerConfigurationSection';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
@@ -19,7 +21,8 @@ import { promptUnsavedChangesAlert } from '@/utils/ui/promptUnsavedChangesAlert'
 import { useUnsavedChangesBeforeRemoveGuard } from '@/utils/navigation/useUnsavedChangesBeforeRemoveGuard';
 
 import { MCP_COLLECTION_ROUTE, mcpServerRoute } from './collection/mcpServerCollectionModel';
-import { mcpCatalogFailureMessage, useMcpServersSettings } from './useMcpServersSettings';
+import { mcpCatalogFailureMessage, useMcpServersSettings, useOtherMcpHomeId } from './useMcpServersSettings';
+import { McpServerOtherHomePage } from './detail/McpServerOtherHomePage';
 import { McpServerCatalogOperationError, requireUpdatedMcpServerCatalogMutation } from '@/sync/api/account/apiMcpServerCatalog';
 import { areAccountSettingsScopesEqual, type AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
@@ -68,8 +71,10 @@ type NavigationLike = Readonly<{
 }>;
 
 export const McpServerEditorScreen = React.memo(function McpServerEditorScreen() {
-    const { serverId: serverIdParam } = useLocalSearchParams<{ serverId?: string }>();
+    const { serverId: serverIdParam, homeId } = useLocalSearchParams<{ serverId?: string; homeId?: string }>();
+    const otherHomeId = useOtherMcpHomeId(homeId);
     const serverId = typeof serverIdParam === 'string' && serverIdParam.trim() ? serverIdParam.trim() : null;
+    if (serverId && otherHomeId) return <McpServerOtherHomePage serverId={serverId} homeId={otherHomeId} />;
     return serverId ? <McpServerSavedEditorScreen serverId={serverId} /> : <McpServerDraftScreen />;
 });
 
@@ -109,9 +114,16 @@ const McpServerSavedEditorScreen = React.memo(function McpServerSavedEditorScree
     const liveDraftRef = React.useRef({ server: draftServer });
     liveDraftRef.current = { server: draftServer };
     const changeDraftServer = React.useCallback((updater: (current: McpServerCatalogEntryV1) => McpServerCatalogEntryV1) => {
-        const next = updater(liveDraftRef.current.server);
-        liveDraftRef.current = { server: next };
+        const current = liveDraftRef.current.server;
         const base = draftBaseRef.current?.server;
+        let next = updater(current);
+        const remote = next.remote;
+        if (remote && remote.url !== current.remote?.url && base?.remote?.urlTemplate) {
+            next = remote.url.trim() === base.remote.url
+                ? { ...next, remote: { ...remote, urlTemplate: base.remote.urlTemplate } }
+                : applyMcpServerConfigOverrideV1(next, { remote: { url: remote.url } });
+        }
+        liveDraftRef.current = { server: next };
         const dirty = !base || !sameServerFields(next, base);
         dirtyFields.current = { server: dirty };
         setIsDirty(dirty);
@@ -135,7 +147,9 @@ const McpServerSavedEditorScreen = React.memo(function McpServerSavedEditorScree
                     setIsDirty(dirty);
                     liveDraftRef.current = { server: rebased.server };
                     setDraftServer(current => sameStrictJsonValue(current, rebased.server) ? current : rebased.server);
-                    setConfigurationConflict(null);
+                    // A later change elsewhere refreshes an open review; it doesn't answer it.
+                    setConfigurationConflict(current => current?.phase === 'reviewing' && !acknowledged
+                        ? { ...current, currentServer: existingServer } : null);
                     return;
                 }
             }
@@ -209,8 +223,9 @@ const McpServerSavedEditorScreen = React.memo(function McpServerSavedEditorScree
         router.replace(MCP_COLLECTION_ROUTE);
     }, [router]);
 
-    const commitDraft = React.useCallback(async (): Promise<boolean> => {
-        if (configurationConflict && (configurationConflict.phase === 'detected' || !configurationConflict.currentServer)) return false;
+    const commitDraft = React.useCallback(async (keepMine = false): Promise<boolean> => {
+        // An open conflict is answered only by Keep mine after Review; leaving a field doesn't answer it.
+        if (configurationConflict && !(keepMine && configurationConflict.phase === 'reviewing' && configurationConflict.currentServer)) return false;
         const submittedFields = { ...dirtyFields.current };
         if (!writableMcpSettings) {
             Modal.alert(t('common.error'), t('settings.mcpServersValidationFailed'));
@@ -235,10 +250,11 @@ const McpServerSavedEditorScreen = React.memo(function McpServerSavedEditorScree
                 }
             }
             if (!areAccountSettingsScopesEqual(base.scope, liveScopeRef.current)) return false;
+            // A save can answer only the comparison it started with.
+            setConfigurationConflict(current => current === configurationConflict ? null : current);
             const acknowledged = draftBaseRef.current?.server ?? submittedDraft;
             if (!sameServerFields(liveDraftRef.current.server, acknowledged)) return false;
             dirtyFields.current = { server: false };
-            setConfigurationConflict(null);
             setIsDirty(false);
             return true;
         } catch (error) {
@@ -264,11 +280,11 @@ const McpServerSavedEditorScreen = React.memo(function McpServerSavedEditorScree
         return commit.promise;
     }, []);
     React.useEffect(() => {
-        // Wait for this render's catalog rebase before saving, and settle the field's attempt from the save result.
-        if (!configurationCommit || queuedConfigurationCommit.current !== configurationCommit) return;
+        // Let the active save acknowledge its revision before the next request reads the latest draft.
+        if (!configurationCommit || queuedConfigurationCommit.current !== configurationCommit || configurationSaveState === 'saving') return;
         queuedConfigurationCommit.current = null;
-        if (!serverId || !dirtyFields.current.server || saveDisabled) {
-            configurationCommit.resolve(false);
+        if (!serverId || saveDisabled || !dirtyFields.current.server) {
+            configurationCommit.resolve(Boolean(serverId && !saveDisabled));
             return;
         }
         setConfigurationSaveState('saving');
@@ -276,7 +292,7 @@ const McpServerSavedEditorScreen = React.memo(function McpServerSavedEditorScree
             setConfigurationSaveState(saved ? 'saved' : 'idle');
             configurationCommit.resolve(saved);
         });
-    }, [commitDraft, configurationCommit, saveDisabled, serverId]);
+    }, [commitDraft, configurationCommit, configurationSaveState, saveDisabled, serverId]);
 
     const discardDraft = React.useCallback(() => {
         const next = existingServer ?? liveDraftRef.current.server;
@@ -289,7 +305,7 @@ const McpServerSavedEditorScreen = React.memo(function McpServerSavedEditorScree
 
     // Review's two answers: keep the open version (saved over the reviewed current one) or take what is
     // saved now. A server removed elsewhere has nothing to take, so the open edit is dropped and the page closes.
-    const keepMyConfiguration = React.useCallback(() => { void commitDraft(); }, [commitDraft]);
+    const keepMyConfiguration = React.useCallback(() => { void commitDraft(true); }, [commitDraft]);
     const useCurrentConfiguration = React.useCallback(() => {
         if (configurationConflict?.currentServer) {
             discardDraft();
@@ -372,7 +388,7 @@ const McpServerSavedEditorScreen = React.memo(function McpServerSavedEditorScree
         isDirtyRef,
         requestDecision: requestUnsavedChangesDecision,
         onDiscard: discardDraft,
-        onSave: commitDraft,
+        onSave: saveDisabled ? commitDraft : requestConfigurationCommit,
         onContinue: continueNavigation,
         tag: 'McpServerEditorScreen.beforeRemove',
     });

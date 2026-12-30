@@ -3,7 +3,7 @@ import type { CurrentAccountMachineInventoryItem } from '@/api/machine/resolveCu
 import { projectManagedMachineRolePurposeBindingsV1, readManagedMachineRoleCredentialConfigurationsV1,
     bindManagedMachineRoleCredentials, createManagedOpaquePresetReviewedChildPortV1, ManagedMachineControllerError,
     ManagedMachineNativeEffectGuardRefusal, projectAccountManagedProvisioners, resolveRetainedMachineProvisioner,
-    type ManagedDeleteConnections, type ManagedNativeInvocation } from '@happier-dev/cli-common/machines/managed';
+    type ManagedControlConnections, type ManagedNativeInvocation } from '@happier-dev/cli-common/machines/managed';
 import { projectConnectedAccountHostAccessScopes, type ConnectedAccountInvocationPurposeBinding } from '@happier-dev/cli-common/connectedAccounts';
 import { readHostAdmittedReviewedParentV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
@@ -14,7 +14,11 @@ import { readMachineProvisionerActionRolesV1, type MachineProvisionerContributio
 import { resolvePluginContributionHostAccessRequestsV2 } from '@happier-dev/protocol/plugins/manifest/v2';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import { readPluginActionFailureHandlerInvocation } from '@happier-dev/protocol/plugins/actions/invocation';
-import { listQualifiedConnectedAccountsV4 } from '@/api/client/qualifiedConnectedAccountApi';
+import { listQualifiedConnectedAccountsV4, readQualifiedConnectedAccountConfigurationV4 } from '@/api/client/qualifiedConnectedAccountApi';
+import { parseConnectedAccountConfigurationRecordContent } from '@happier-dev/cli-common/connectedAccounts';
+import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
+import { openConnectedAccountContent } from '@/daemon/connectedServices/accountScopedCryptoMaterial';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
@@ -152,14 +156,31 @@ function createAccountNativeInvocation(input: Readonly<{
     };
 }
 
-/** Delete may look for the owner's other connections only when the owner is the one deleting. */
-export function resolveManagedDeleteConnections(machine: ManagedMachineFullV1, input: Readonly<{
+/** A finite control may look for the owner's other connections when the owner requested it. */
+export function resolveManagedControlConnections(machine: ManagedMachineFullV1, input: Readonly<{
     credentials: StoredCredentials; serverUrl: string; context?: ActionExecutorContext;
-}>): ManagedDeleteConnections | undefined {
+}>): ManagedControlConnections | undefined {
     const requesterId = input.context?.externalActionExecutionAuthorization?.binding.accountId ?? machine.custodianAccountId;
     if (requesterId !== machine.custodianAccountId || readAccountIdFromToken(input.credentials.token) !== machine.custodianAccountId) return undefined;
-    return { listAccounts: async (service, signal) => (await runWithServerHttpBaseUrl(input.serverUrl, () => listQualifiedConnectedAccountsV4({
-        token: input.credentials.token, service, signal, requestPurpose: 'connected-accounts:purpose-binding' }))).accounts };
+    return {
+        listAccounts: async (service, signal) => (await runWithServerHttpBaseUrl(input.serverUrl, () => listQualifiedConnectedAccountsV4({
+            token: input.credentials.token, service, signal, requestPurpose: 'connected-accounts:purpose-binding' }))).accounts,
+        readConfigurationValues: async (profile, signal) => runWithServerHttpBaseUrl(input.serverUrl, async () => {
+            const row = await readQualifiedConnectedAccountConfigurationV4({
+                token: input.credentials.token, target: { kind: 'account', ref: profile.ref },
+                requestPurpose: 'connected-accounts:purpose-binding', signal,
+            });
+            if (!row || row.revisionSemantics !== 'revisioned' || row.configurationRevision !== profile.configurationRevision
+                || row.target.kind !== 'account' || !sameQualifiedConnectedAccountRef(row.target.ref, profile.ref)) return;
+            const { mode } = await resolveCliAccountContentStorageContext({
+                credentials: input.credentials, serverBaseUrl: input.serverUrl, signal, usage: 'identity',
+            });
+            const opened = await openConnectedAccountContent({ credentials: input.credentials, serverBaseUrl: input.serverUrl,
+                kind: 'configuration', accountMode: mode, envelope: row.configurationContent, signal });
+            if (opened.status !== 'opened') return;
+            return parseConnectedAccountConfigurationRecordContent(opened.value, row.configurationRevision, 'account').values;
+        }),
+    };
 }
 
 /** The Account-selected declaration is the local effect-time provider owner. */

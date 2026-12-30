@@ -7,6 +7,7 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 import { useKeyboardShortcutLabels } from '@/keyboard/shortcutLabels';
 
+import { canRestartSessionTerminalTarget } from '../sessionTerminalActions';
 import { getSplitMeasurementsForScope } from '../sessionTerminalWorkspaceRuntime';
 import type { SessionTerminalTabDescriptor } from '../presentation/describeSessionTerminal';
 import { createSessionTerminalLeafHandles } from './sessionTerminalLeafHandles';
@@ -19,42 +20,45 @@ type Run = (actionId: 'session.terminals.focus' | 'session.terminals.split' | 's
  * One terminal tab's menu (terminal lab M), shared by the desktop strip and list and the phone
  * Terminal page's chips: its items and what each does. Layout verbs go through the
  * `session.terminals.*` Actions (`run`), including restart; selection, paste and clear stay local
- * to the mounted terminal view through the scope-qualified leaf handles.
+ * to the mounted terminal view through the scope-qualified leaf handles. A list row passes its own
+ * terminal; a tab's menu acts on the tab's focused one.
  */
 export function useSessionTerminalTabMenu(input: Readonly<{
     scopeId: string;
     workspace: SessionTerminalWorkspaceV1;
     tabs: readonly SessionTerminalTabDescriptor[];
     run: Run;
+    canOpenNewShell?: boolean;
 }>) {
-    const { scopeId, workspace, tabs, run } = input;
+    const { scopeId, workspace, tabs, run, canOpenNewShell } = input;
     const presentationId = React.useId();
     const { theme } = useUnistyles();
     const shortcutLabels = useKeyboardShortcutLabels();
     const leafHandles = React.useMemo(() => createSessionTerminalLeafHandles(scopeId, presentationId), [scopeId, presentationId]);
     const glyph = React.useCallback((name: IconName) => <Icon name={name} size={TERMINAL_MENU_GLYPH_PX} color={theme.colors.text.secondary} />, [theme.colors.text.secondary]);
 
-    const items = React.useCallback((tabId: string) => {
+    const items = React.useCallback((tabId: string, requestedTerminalId?: string) => {
         const tab = workspace.tabs.find((candidate) => candidate.id === tabId);
         const descriptor = tabs.find((candidate) => candidate.tabId === tabId);
-        if (!tab || !descriptor) return [];
-        const handle = leafHandles.get(tab.focusedTerminalId);
-        const focused = tab.terminals.find((terminal) => terminal.id === tab.focusedTerminalId);
+        const terminal = tab?.terminals.find((candidate) => candidate.id === (requestedTerminalId ?? tab.focusedTerminalId));
+        if (!tab || !descriptor || !terminal) return [];
+        const handle = leafHandles.get(terminal.id);
         return buildSessionTerminalTabMenuItems({
             tab: descriptor,
-            terminalId: tab.focusedTerminalId,
+            terminalId: terminal.id,
             mounted: { find: Boolean(handle?.find), copySelection: Boolean(handle?.copySelection), paste: Boolean(handle), clear: Boolean(handle), restart: Boolean(handle) },
-            canSplit: getSplitMeasurementsForScope(scopeId, tabId) !== null,
+            canRestart: canRestartSessionTerminalTarget(terminal.target.kind),
+            canSplit: canOpenNewShell !== false && getSplitMeasurementsForScope(scopeId, tabId) !== null,
             splitShortcut: shortcutLabels['terminal.split'],
-            canOpenInDetails: focused?.target.kind === 'workspace_shell',
+            canOpenInDetails: terminal.target.kind === 'workspace_shell',
             hasOtherTabs: workspace.tabs.length > 1,
         }, glyph);
-    }, [glyph, leafHandles, scopeId, shortcutLabels, tabs, workspace.tabs]);
+    }, [canOpenNewShell, glyph, leafHandles, scopeId, shortcutLabels, tabs, workspace.tabs]);
 
-    const select = React.useCallback((tabId: string, itemId: string) => {
+    const select = React.useCallback((tabId: string, itemId: string, requestedTerminalId?: string) => {
         const tab = workspace.tabs.find((candidate) => candidate.id === tabId);
-        if (!tab) return;
-        const terminalId = tab.focusedTerminalId;
+        const terminalId = requestedTerminalId ?? tab?.focusedTerminalId;
+        if (!tab || !terminalId || !tab.terminals.some((terminal) => terminal.id === terminalId)) return;
         const handle = leafHandles.get(terminalId);
         switch (itemId) {
             case 'find': return handle?.find?.();
@@ -65,7 +69,7 @@ export function useSessionTerminalTabMenu(input: Readonly<{
                 return;
             }
             case 'splitRight':
-                if (workspace.activeTabId !== tabId) void run('session.terminals.focus', { terminalId });
+                if (workspace.activeTabId !== tabId || tab.focusedTerminalId !== terminalId) void run('session.terminals.focus', { terminalId });
                 return void run('session.terminals.split', { tabId, target: { kind: 'workspace_shell' } });
             case 'moveToOwnTab': return void run('session.terminals.detach', { terminalId });
             case 'openInDetails':

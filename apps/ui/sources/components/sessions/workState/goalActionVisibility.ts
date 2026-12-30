@@ -28,7 +28,7 @@ export function resolveGoalPauseResumeAction(goal: SessionWorkStateItem | null):
 export type GoalActionCapabilities = Readonly<{
     /** Edit the objective / set a new goal. */
     canEdit: boolean;
-    /** Pause, resume, or mark complete (provider must own goal lifecycle control). */
+    /** Pause or resume (provider must own goal lifecycle control). */
     canStop: boolean;
     /** Clear the goal. */
     canClear: boolean;

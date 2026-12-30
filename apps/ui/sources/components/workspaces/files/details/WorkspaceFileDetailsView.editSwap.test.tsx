@@ -3,7 +3,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createToolCallMessageFixture, flushHookEffects, standardCleanup } from '@/dev/testkit';
-import { createSessionFilesViewFixture, fileViewSnapshot, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
+import { createSessionFilesViewFixture, fileViewSnapshot, prepareSessionFilesViewTestkit, type FileViewRpcRequest } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 import { createSessionFileNativeTransferBoundary } from '@/components/sessions/files/sessionFileNativeTransferTestkit';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -14,6 +14,7 @@ import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAc
 import { ScmWorkingEntrySchema } from '@happier-dev/protocol/scm/workingSnapshot';
 import { ScmComparisonSchema, type ScmComparison } from '@happier-dev/protocol/scm';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { clearMachineRequestReachabilityForMachine } from '@/sync/domains/machines/reachability/machineReachability';
 import { buildWorkspaceCacheKey } from '@/sync/domains/workspaces/workspaceScope';
 import { resolveHref } from 'expo-router/build/link/href';
 import type { DestinationNavigation } from '@/components/appShell/workspace/destinationInstanceContext';
@@ -45,15 +46,19 @@ let transfer: ReturnType<typeof createSessionFileNativeTransferBoundary>;
 let actionRequests: string[];
 let readInputs: unknown[];
 let scmDiff = '';
+let workspaceRpc: ((request: FileViewRpcRequest) => unknown) | undefined;
 let capturedComparison: ScmComparison | null = null;
 let portalBoundary: ReturnType<typeof installReactDomPortalBoundaryForTests>;
 let restoreEngineLoader: () => void;
 // Compile and load the real runtime graph during collection, as the other composed File tests do.
 await prepareSessionFilesViewTestkit();
+const { readScmSnapshotCounts } = await import('@/scm/refresh/scmEntriesDemand');
 const { WorkspaceFileDetailsView } = await import('./WorkspaceFileDetailsView');
 const { ModalProvider } = await import('@/modal');
 const { SelectionToolbar } = await import('@/components/ui/code/selection/SelectionToolbar');
 const { ReviewCommentInlineComposer } = await import('@/components/ui/code/reviewComments/ReviewCommentInlineComposer');
+const { resolveCodeLineAnchor } = await import('@/components/ui/code/reviewComments/resolveCodeLineAnchor');
+const { buildCodeLinesFromUnifiedDiff } = await import('@/components/ui/code/model/buildCodeLinesFromUnifiedDiff');
 const { HunkContextMenu } = await import('@/components/ui/code/diff/hunks/HunkContextMenu');
 const { DiffViewer } = await import('@/components/ui/code/diff/DiffViewer');
 beforeEach(async () => {
@@ -74,6 +79,7 @@ beforeEach(async () => {
     actionRequests = [];
     readInputs = [];
     scmDiff = '';
+    workspaceRpc = undefined;
     capturedComparison = null;
     transfer = createSessionFileNativeTransferBoundary({ bytes: new TextEncoder().encode(svg), name: filePath });
     const read = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://session-file-views.test',
@@ -92,10 +98,10 @@ beforeEach(async () => {
             if (parsed.pathname === '/v1/machines/m1') return Response.json({ machine: read.machine });
             return await read.handle(parsed, init) ?? transfer.request(url, init);
         },
-        rpc: request => request.method === 'scm.diff.file' ? { success: true, diff: scmDiff }
+        rpc: request => workspaceRpc?.(request) ?? (request.method === 'scm.diff.file' ? { success: true, diff: scmDiff }
             : request.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE && capturedComparison ? { success: true, comparison: capturedComparison,
                 metadata: { sourceKey: capturedComparison.id, source: capturedComparison.source } }
-            : transfer.rpc(request) });
+            : transfer.rpc(request)) });
     // Each transport fixture reuses one workspace identity with different disk diffs.
     const { invalidateWorkspaceUnifiedDiffPath } = await import('@/scm/diff/fetchWorkspaceUnifiedDiffForPath');
     invalidateWorkspaceUnifiedDiffPath({ scope: fixture.scope, path: filePath });
@@ -134,6 +140,159 @@ describe('File page View → Edit swap', () => {
             expect(consumed).toBe(1);
             // The read view remains painted during boot, but native Find owns the launch.
             expect(screen.findAllByType(FindBar)).toHaveLength(0);
+        } finally { await screen.unmount(); }
+    });
+
+    it.each([
+        { path: filePath, before: svg, after: svg.replace('= 3', '= 4'), rich: false },
+        { path: 'README.md', before: '# Retry three\n', after: '# Retry four\n', rich: true },
+    ])('rereads a clean $path after an equal-count summary push', async ({ path, before, after, rich }) => {
+        const { MonacoFallbackSurface } = await import('@/components/ui/code/editor/surfaces/MonacoFallbackSurface.web');
+        const { RichMarkdownEditorPanel } = await import('@/components/ui/markdown/editor/RichMarkdownEditorPanel');
+        const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+        const { useWorkspaceScmSnapshotController } = await import('@/hooks/workspaces/scm/useWorkspaceScmSnapshotController');
+        const { SurfaceStateSizeProvider } = await import('@/components/ui/surfaces/surfaceStateSize');
+        viewport.width = 390;
+        if (rich) fixture.storage.getState().applySettingsLocal({ markdownDefaultEditMode: 'rich',
+            featureToggles: { ...fixture.storage.getState().settings.featureToggles, 'files.markdownRichEditor': true } });
+        const snapshot = fileViewSnapshot({ entries: [ScmWorkingEntrySchema.parse({
+            path, previousPath: null, kind: 'modified', includeStatus: ' ', pendingStatus: 'M',
+            hasIncludedDelta: false, hasPendingDelta: true,
+            stats: { includedAdded: 0, includedRemoved: 0, pendingAdded: 1, pendingRemoved: 1, isBinary: false },
+        })] });
+        fixture.storage.getState().updateWorkspaceScmSnapshot(fixture.scope, snapshot);
+        transfer.setPayload(new TextEncoder().encode(before), path);
+        let change: ((reply: unknown) => void) | undefined;
+        let respondSummary: (() => void) | undefined;
+        let releasePage: (() => void) | undefined;
+        let pushed = false;
+        workspaceRpc = request => {
+            if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) {
+                const payload = request.payload as { detail?: string };
+                if (!pushed) return { success: true, snapshot };
+                if (payload.detail === 'summary') return new Promise(resolve => {
+                    respondSummary = () => resolve({
+                        success: true, snapshot: readScmSnapshotCounts({ ...snapshot, fetchedAt: 2 }),
+                    });
+                });
+                // Keep the summary and the following entries reply observable independently.
+                return new Promise(resolve => {
+                    releasePage = () => resolve({ success: true, snapshot: { ...snapshot, fetchedAt: 2 } });
+                });
+            }
+            if (request.method !== RPC_METHODS.SCM_WORKSPACE_WATCH) return undefined;
+            const payload = request.payload as { observationOnly?: boolean; sinceRevision?: number };
+            if (payload.observationOnly) return new Promise(() => {});
+            if (payload.sinceRevision === undefined) return { status: 'ready', revision: 1 };
+            return new Promise(resolve => { change = resolve; });
+        };
+        function ProjectHeader() {
+            useWorkspaceScmSnapshotController(fixture.scope, { detail: 'summary', refreshOnMount: false });
+            return null;
+        }
+        const render = (presented: boolean) => <ModalProvider><SurfaceStateSizeProvider size="phone">
+            <ProjectHeader />
+            <PluginSurfaceFocusEligibilityProvider active presentationActive={presented}>
+                <WorkspaceFileDetailsView scopeId="project:summary-push" scope={fixture.scope} filePath={path}
+                    sessionIdForAugmentation={null} initialView={{ view: 'edit' }} />
+            </PluginSurfaceFocusEligibilityProvider>
+        </SurfaceStateSizeProvider></ModalProvider>;
+        const screen = await fixture.render(render(true));
+        try {
+            const editor = () => rich ? screen.findByType(RichMarkdownEditorPanel) : screen.findByType(MonacoFallbackSurface);
+            await vi.waitFor(() => expect(editor().props.value).toBe(before));
+            await vi.waitFor(() => expect(change).toBeTypeOf('function'));
+            await screen.update(fixture.wrap(render(false)));
+            const readsBefore = readInputs.length;
+            await act(async () => {
+                pushed = true;
+                transfer.setPayload(new TextEncoder().encode(after), path);
+                change?.({ status: 'changed', revision: 2 });
+            });
+            // The pushed revision must cause a real summary RPC before the file comes back.
+            await vi.waitFor(() => expect(respondSummary).toBeTypeOf('function'));
+            await screen.update(fixture.wrap(render(true)));
+            await act(async () => { respondSummary?.(); });
+            expect(fixture.storage.getState().getWorkspaceScmSnapshot(fixture.scope)).toMatchObject({
+                detail: 'summary', fetchedAt: 2, totals: snapshot.totals,
+            });
+            await vi.waitFor(() => expect(readInputs.length - readsBefore).toBe(1));
+            await vi.waitFor(() => expect(editor().props.value).toBe(after));
+        } finally {
+            await screen.unmount();
+            releasePage?.();
+        }
+    });
+
+    it('follows pushed edits in a standalone file before and after reconnect and preserves a dirty draft', async () => {
+        const { MonacoFallbackSurface } = await import('@/components/ui/code/editor/surfaces/MonacoFallbackSurface.web');
+        const { SurfaceStateSizeProvider } = await import('@/components/ui/surfaces/surfaceStateSize');
+        viewport.width = 390;
+        fixture.storage.getState().updateWorkspaceScmSnapshot(fixture.scope, null);
+        let revision = 0;
+        let statusReads = 0;
+        let attachments = 0;
+        let observation: ((reply: unknown) => void) | undefined;
+        let change: ((reply: unknown) => void) | undefined;
+        workspaceRpc = request => {
+            if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) {
+                statusReads++;
+                return { success: true, snapshot: fileViewSnapshot({ fetchedAt: statusReads }) };
+            }
+            if (request.method !== RPC_METHODS.SCM_WORKSPACE_WATCH) return undefined;
+            const payload = request.payload as { observationOnly?: boolean; sinceRevision?: number };
+            if (payload.observationOnly) {
+                attachments++;
+                return new Promise(resolve => { observation = resolve; });
+            }
+            if (payload.sinceRevision === undefined) return { status: 'ready', revision };
+            return new Promise(resolve => { change = resolve; });
+        };
+        const screen = await fixture.render(<ModalProvider><SurfaceStateSizeProvider size="phone">
+            <WorkspaceFileDetailsView scopeId="session:standalone-file" scope={fixture.scope} filePath={filePath}
+                sessionIdForAugmentation={fixture.session.id} initialView={{ view: 'edit' }} />
+        </SurfaceStateSizeProvider></ModalProvider>);
+        try {
+            const editor = () => screen.findByType(MonacoFallbackSurface);
+            const push = async (text: string) => {
+                await vi.waitFor(() => expect(change).toBeTypeOf('function'));
+                const before = readInputs.length;
+                const beforeStatus = statusReads;
+                transfer.setPayload(new TextEncoder().encode(text), filePath);
+                await act(async () => {
+                    const reply = change;
+                    change = undefined;
+                    reply?.({ status: 'changed', revision: ++revision });
+                });
+                await vi.waitFor(() => expect(readInputs.length - before).toBe(1));
+                expect(statusReads - beforeStatus).toBe(1);
+            };
+            await vi.waitFor(() => expect(editor().props.value).toBe(svg));
+            await vi.waitFor(() => expect(attachments).toBe(1));
+            const first = svg.replace('= 3', '= 4');
+            await push(first);
+            await vi.waitFor(() => expect(editor().props.value).toBe(first));
+
+            const beforeRecovery = statusReads;
+            await act(async () => {
+                observation?.({ status: 'unavailable', reason: { code: 'holder_disconnected', message: 'Connection lost' } });
+                change?.({ status: 'cancelled' });
+                change = undefined;
+            });
+            await act(async () => {
+                clearMachineRequestReachabilityForMachine({ serverId: fixture.scope.serverId, accountId: 'alice' }, fixture.scope.machineId);
+            });
+            await vi.waitFor(() => expect(attachments).toBe(2));
+            await vi.waitFor(() => expect(statusReads - beforeRecovery).toBe(1));
+            const second = svg.replace('= 3', '= 5');
+            await push(second);
+            await vi.waitFor(() => expect(editor().props.value).toBe(second));
+
+            const draft = svg.replace('= 3', '= 6');
+            await act(async () => { editor().props.onChangeText(draft); });
+            await push(svg.replace('= 3', '= 7'));
+            await vi.waitFor(() => expect(screen.findHostByTestId('file-editor-conflict-use-theirs')).toBeTruthy());
+            expect(editor().props.value).toBe(draft);
         } finally { await screen.unmount(); }
     });
 
@@ -463,8 +622,15 @@ describe('File page View → Edit swap', () => {
         } finally { await screen.unmount(); }
     });
 
-    it.each(['workingTree', 'session'] as const)('opens and saves a removed-side Changes selection comment from %s', async source => {
-        const selectedDiff = '--- a/src/retry.ts\n+++ b/src/retry.ts\n@@ -1,2 +1,2 @@\n-old first\n-old second\n+new first\n+new second\n';
+    it.each([
+        { source: 'workingTree', direction: null },
+        { source: 'session', direction: null },
+        { source: 'workingTree', direction: 'forward' },
+        { source: 'workingTree', direction: 'backward' },
+    ] as const)('opens and saves a Changes selection from $source ($direction)', async ({ source, direction }) => {
+        const selectedDiff = direction
+            ? '--- a/src/retry.ts\n+++ b/src/retry.ts\n@@ -1,5 +1,4 @@\n one\n-old two\n+new two\n three\n-old four\n five\n'
+            : '--- a/src/retry.ts\n+++ b/src/retry.ts\n@@ -1,2 +1,2 @@\n-old first\n-old second\n+new first\n+new second\n';
         scmDiff = source === 'workingTree' ? selectedDiff : '--- a/src/retry.ts\n+++ b/src/retry.ts\n@@ -1 +1 @@\n-other live text\n+unrelated live change\n';
         if (source === 'session') capturedComparison = ScmComparisonSchema.parse({ id: 'selection-comment-capture',
             source: { kind: 'session', sessionId: fixture.session.id }, repository: { rootPath: fixture.scope.rootPath }, endpoints: {},
@@ -478,18 +644,30 @@ describe('File page View → Edit swap', () => {
             featureToggles: { 'scm.writeOperations': true, 'files.reviewComments': true, 'files.diffSyntaxHighlighting': false, 'files.editor': false } });
         // The native renderer's DOM selection/geometry are the boundary; all page, comment and draft owners stay real.
         const root = document.createElement('div');
-        const line = document.createElement('div');
-        line.setAttribute('data-code-line-kind', 'remove');
-        line.setAttribute('data-code-line-old', '1');
-        line.append(document.createTextNode('old first'));
-        root.append(line);
+        const lines = buildCodeLinesFromUnifiedDiff({ unifiedDiff: selectedDiff, hideFilePrelude: true });
+        for (const code of lines.filter(line => !line.renderIsHeaderLine)) {
+            const line = document.createElement('div');
+            line.dataset.codeLineKind = code.kind;
+            if (code.oldLine !== null) line.dataset.codeLineOld = String(code.oldLine);
+            if (code.newLine !== null) line.dataset.codeLineNew = String(code.newLine);
+            line.append(document.createTextNode(code.renderCodeText));
+            root.append(line);
+        }
         document.body.append(root);
         const range = document.createRange();
-        range.selectNodeContents(line);
+        if (direction) {
+            range.setStart(root.children[1]!.firstChild!, 0);
+            range.setEnd(root.children[4]!.firstChild!, 'old four'.length);
+        } else range.selectNodeContents(root.firstElementChild!);
         range.getBoundingClientRect = () => new DOMRect(20, 30, 60, 20);
         range.getClientRects = () => [new DOMRect(20, 30, 60, 20)] as unknown as DOMRectList;
         window.getSelection()!.removeAllRanges();
-        window.getSelection()!.addRange(range);
+        if (direction === 'backward') {
+            window.getSelection()!.setBaseAndExtent(range.endContainer, range.endOffset, range.startContainer, range.startOffset);
+            const reversedRange = window.getSelection()!.getRangeAt(0);
+            reversedRange.getBoundingClientRect = range.getBoundingClientRect;
+            reversedRange.getClientRects = range.getClientRects;
+        } else window.getSelection()!.addRange(range);
         const screen = await fixture.render(<ModalProvider>
             <WorkspaceFileDetailsView scopeId="project:selection-comment" scope={fixture.scope} filePath={filePath}
                 initialView={{ view: 'changes' }} sessionIdForAugmentation={source === 'session' ? fixture.session.id : null} />
@@ -504,8 +682,14 @@ describe('File page View → Edit swap', () => {
             await act(async () => { screen.findByType(ReviewCommentInlineComposer).props.onChange('Explain the removal'); });
             await act(async () => { screen.findByType(ReviewCommentInlineComposer).props.onSave(); });
             const drafts = fixture.storage.getState().reviewCommentsDraftsByWorkspaceCacheKey[buildWorkspaceCacheKey(fixture.scope)];
-            expect(drafts).toEqual([expect.objectContaining({ source: 'diff', filePath, body: 'Explain the removal',
-                anchor: expect.objectContaining({ side: 'before', oldLine: 1 }), snapshot: expect.objectContaining({ selectedLines: ['old first'] }) })]);
+            expect(drafts).toHaveLength(1);
+            const draft = drafts![0]!;
+            expect(draft).toMatchObject({ source: 'diff', filePath, body: 'Explain the removal' });
+            expect(draft.anchor).toMatchObject(direction
+                ? { kind: 'range', side: 'after', startLine: 2, endLine: 3 }
+                : { kind: 'diffLine', side: 'before', oldLine: 1 });
+            const reopened = resolveCodeLineAnchor({ filePath, source: 'diff', lines, anchor: draft.anchor });
+            expect(reopened.lines.map(line => line.renderCodeText)).toEqual(direction ? ['new two', 'three'] : ['old first']);
         } finally { await screen.unmount(); root.remove(); window.getSelection()?.removeAllRanges(); }
     });
 

@@ -4,6 +4,7 @@ import { useUnistyles } from 'react-native-unistyles';
 
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import type { PopoverAnchor } from '@/components/ui/popover';
+import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -42,11 +43,12 @@ export type MultiSelectFieldProps = Readonly<{
     /** Controlled open state, for a surface that opens the menu from elsewhere (an empty state). */
     open?: boolean;
     onOpenChange?: (open: boolean) => void;
-    /** A different trigger than the field row (a section's "Manage members" button). */
-    renderTrigger?: (input: Readonly<{ toggle: () => void; open: boolean; disabled: boolean }>) => React.ReactNode;
+    /** A custom trigger can pass its press event to anchor the menu to the pressed control inside it. */
+    renderTrigger?: (input: Readonly<{ toggle: (event?: unknown) => void; open: boolean; disabled: boolean }>) => React.ReactNode;
 }>;
 
-const SEARCHABLE_CANDIDATE_THRESHOLD = 8;
+/** A longer list of choices opens with its search. */
+export const SEARCHABLE_CANDIDATE_THRESHOLD = 8;
 
 /** Shared draft-and-commit interaction owner for multi-select fields. */
 export const MultiSelectField = React.memo(function MultiSelectField(
@@ -54,6 +56,7 @@ export const MultiSelectField = React.memo(function MultiSelectField(
 ) {
     const { theme } = useUnistyles();
     const [localOpen, setLocalOpen] = React.useState(false);
+    const [triggerAnchor, setTriggerAnchor] = React.useState<PopoverAnchor>();
     const open = props.open ?? localOpen;
     const onOpenChange = props.onOpenChange;
     const setOpen = React.useCallback((next: boolean) => {
@@ -88,6 +91,7 @@ export const MultiSelectField = React.memo(function MultiSelectField(
             setDraft(new Set(props.selectedIds));
             return;
         }
+        setTriggerAnchor(undefined);
         if (draft) commitDraft(draft);
         setDraft(null);
     }, [commitDraft, draft, props.selectedIds, setOpen]);
@@ -148,10 +152,18 @@ export const MultiSelectField = React.memo(function MultiSelectField(
             showCategoryTitles={false}
             // A section button (Manage members) is narrower than its list; a field row is not.
             matchTriggerWidth={!props.renderTrigger}
+            popoverAnchor={triggerAnchor}
             {...(props.renderTrigger ? { placement: 'bottom' as const, popoverAnchorAlign: 'end' as const, maxWidthCap: 360 } : {})}
             search={props.searchable === true || props.candidates.length > SEARCHABLE_CANDIDATE_THRESHOLD}
             searchPlaceholder={props.searchPlaceholder}
-            trigger={({ toggle, open: isOpen }) => props.renderTrigger ? props.renderTrigger({ toggle, open: isOpen, disabled }) : (
+            trigger={({ toggle, open: isOpen }) => props.renderTrigger ? props.renderTrigger({
+                toggle: (event) => {
+                    if (!isOpen) setTriggerAnchor(resolvePressTriggerAnchor(event));
+                    toggle();
+                },
+                open: isOpen,
+                disabled,
+            }) : (
                 <Item
                     testID={props.testID}
                     title={props.title}

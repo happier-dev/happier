@@ -6,6 +6,7 @@ import {
   requireCapturedLegendListProps,
   resetChatListHarness,
 } from '@/dev/testkit/harness/chatListHarness';
+import { createToolCallMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { installChatListHarnessCommonModuleMocks } from '@/dev/testkit/harness/chatListHarnessModuleMocks';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -253,7 +254,7 @@ describe('ChatList (turn grouping mode)', () => {
 
     const messages = [
       { kind: 'user-text', id: 'u1', localId: null, createdAt: 1, text: 'u1' },
-      { kind: 'tool-call', id: 't1', localId: null, createdAt: 2, tool: { name: 'Bash' } },
+      createToolCallMessageFixture({ id: 't1', createdAt: 2, tool: { name: 'Bash' } }),
       { kind: 'agent-text', id: 'a1', localId: null, createdAt: 3, text: 'a1' },
     ];
     chatListHarnessState.sessionMessagesState = { isLoaded: true, messages };

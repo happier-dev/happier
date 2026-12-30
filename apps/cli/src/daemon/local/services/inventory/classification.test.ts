@@ -21,6 +21,17 @@ describe('classifyLocalServiceProcess', () => {
         });
     });
 
+    it('identifies the Vite executable or Node script without matching directory or argument names', () => {
+        expect(classifyLocalServiceProcess({ command: 'node /repo/vite/node_modules/typescript/bin/tsc --noEmit' }).role).toBe('type_checker');
+        expect(classifyLocalServiceProcess({ command: 'node /repo/node_modules/vite/bin/vite.js --host' })).toMatchObject({ role: 'dev_server', kind: 'vite' });
+        expect(classifyLocalServiceProcess({ command: String.raw`"C:\Program Files\nodejs\node.exe" "C:\my project\node_modules\vite\bin\vite.js"` }))
+            .toMatchObject({ role: 'dev_server', kind: 'vite' });
+        expect(classifyLocalServiceProcess({ command: 'node tsc --project /repo/vite' }).role).toBe('type_checker');
+        expect(classifyLocalServiceProcess({ command: 'vite --host' })).toMatchObject({ role: 'dev_server', kind: 'vite' });
+        for (const command of ['node --max-old-space-size=4096 /repo/node_modules/.bin/vite', 'pnpm exec vite --port 5174', 'npx vite'])
+            expect(classifyLocalServiceProcess({ command }), command).toMatchObject({ role: 'dev_server', kind: 'vite' });
+    });
+
     it('marks Chromium helpers and database/system listeners as low-signal without deleting facts', () => {
         expect(classifyLocalServiceProcess({ command: 'Google Chrome Helper --type=renderer', cwd: '/tmp' })).toMatchObject({
             lowSignal: true,

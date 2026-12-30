@@ -1,5 +1,5 @@
 import type { MachineRecipeV1 } from '@happier-dev/plugin-sdk';
-import { COOLIFY_INSTALL_SCRIPT } from './coolifyInstallScript.js';
+import { COOLIFY_CONTAINER_READY, COOLIFY_INSTALL_SCRIPT } from './coolifyInstallScript.js';
 
 /** Vendor-owned resources only; shared Docker, images and networks are retained. */
 export const coolify: Omit<MachineRecipeV1, 'id'> = {
@@ -16,9 +16,7 @@ export const coolify: Omit<MachineRecipeV1, 'id'> = {
       review: { title: { key: 'bundledPlugins.machineRecipes.text.exclusiveWebPorts', fallback: 'Exclusive web ports' }, description: { key: 'bundledPlugins.machineRecipes.text.coolifysProxyNeedsExclusiveUseOfHost', fallback: 'Coolify’s proxy needs exclusive use of host ports 80 and 443. Choose either Coolify or Dokploy on this Machine; their default proxies cannot share these ports. Other services already using these ports must be moved or removed first.' } },
       check: { body: `[ "$(uname -s)" = Linux ] || exit 2
 command -v docker >/dev/null 2>&1 || exit 1
-docker info >/dev/null 2>&1 || exit 2
-containers=$(docker container ls --all --format '{{.Names}}') || exit 2
-printf '%s\n' "$containers" | grep -Fxq coolify
+${COOLIFY_CONTAINER_READY}coolify_container_ready
 `, unsatisfiedExitCodes: [1] } },
   ],
   removeSteps: [{ id: 'remove', kind: 'script', shell: 'sh', affects: 'dockerEngine',

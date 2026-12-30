@@ -3,6 +3,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { bindManagedRunStartV1, ManagedAcquireRunStartV1Schema } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ExternalActionRequestEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -29,10 +30,16 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 
-import type { WorkflowRunNowRequest } from './useWorkflowRunNowController';
+import type { WorkflowRunNowPreparationRequest, WorkflowRunNowRequest } from './useWorkflowRunNowController';
 import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+
+const push = vi.hoisted(() => vi.fn());
+vi.mock('expo-router', async () => {
+  const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+  return createExpoRouterMock({ router: { push } }).module;
+});
 
 const executeMock = vi.hoisted(() =>
   vi.fn<
@@ -100,6 +107,24 @@ let connection:
   | Awaited<ReturnType<typeof restoreServerAccountForTest>>
   | undefined;
 
+function serveWorkflowStart(machineId: string) {
+  return createExternalActionAccountHttpBoundary({
+    serverUrl: 'https://workflow-a.test',
+    serverIdentityId: 'srv_workflow_a',
+    accountId: 'account-a',
+    machineId,
+    actionId: 'workflow.run.start',
+    tokenEpoch: 0,
+    execute: (input, { target, invocation }) =>
+      executeMock({ actionId: 'workflow.run.start', input, target, confirmed: invocation?.presentUserConfirmation !== undefined }),
+    failure: (result) => {
+      const parsed = ActionExecuteFailureSchema.safeParse(result);
+      return parsed.success ? parsed.data : null;
+    },
+  });
+}
+let workflowStartActions: Awaited<ReturnType<typeof serveWorkflowStart>>;
+
 function startInput(index = 0) {
   return WorkflowRunStartRequestV1Schema.parse(
     executeMock.mock.calls[index]?.[0].input,
@@ -139,6 +164,18 @@ function admitted(admission: 'created' | 'existing') {
 }
 
 describe('useWorkflowRunNowController', () => {
+  it.each([
+    undefined,
+    { kind: 'failed_in_run' as const, runId: '00000000-0000-4000-8000-000000000077' },
+    { kind: 'exact' as const, tests: [{ blockId: 'checkout' }, { blockId: 'pay', scope: [{ kind: 'iteration' as const, blockId: 'rows', index: 1 }] }] },
+  ])('sends which tests of a suite were chosen, and nothing about tests otherwise (%o)', async (testSelection) => {
+    executeMock.mockImplementation(async () => admitted('created'));
+    const { useWorkflowRunNowController } = await import('./useWorkflowRunNowController');
+    const hook = await renderHook(() => useWorkflowRunNowController());
+    await act(async () => { await hook.getCurrent().runNow({ runId: RUN_ID, source, project: { machineId: 'machine-1', directory: '/repo' }, ...(testSelection ? { testSelection } : {}) }); });
+    expect(startInput().testSelection).toEqual(testSelection);
+    expect(Object.hasOwn(startInput(), 'testSelection')).toBe(testSelection !== undefined);
+  });
   it('starts the exact saved recipe from palette and key with the invoking Session, and retires captured Account context', async () => {
     savedDefinitions = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
     const session = createSessionFixture({ id: 'invoking-session' });
@@ -177,6 +214,107 @@ describe('useWorkflowRunNowController', () => {
       expect(modals.length).toBeGreaterThan(0);
     } finally { release(); }
   });
+  it('starts another saved Workflow while an earlier start is unconfirmed, and repeats the earlier one unchanged', async () => {
+    savedDefinitions = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+    const session = createSessionFixture({ id: 'placement-session' });
+    homes.answer(homeA, '/v2/sessions/placement-session', { body: createPlainSessionByIdResponseFixture(session) });
+    const { createWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+    const [first, second] = ['00000000-0000-4000-8000-000000001141', '00000000-0000-4000-8000-000000001142'] as const;
+    for (const definitionId of [first, second]) await createWorkflowDefinition({ definitionId, metadata: { title: definitionId },
+      definition: createWorkflowDefinitionFixture({ defaults: {
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      } }) });
+    const { useSavedWorkflowCommands } = await import('./useSavedWorkflowCommands');
+    const hook = await renderHook(() => useSavedWorkflowCommands(false, [`workflow:${first}`, `workflow:${second}`]));
+    const press = (index: number) => act(async () => {
+      await hook.getCurrent().build({ serverId: homeA, sessionId: session.id })[index]!.action();
+    });
+    homes.answer(homeA, '/v3/automations/runs/workflow-storage', { status: 404, body: { error: 'run_not_found' } });
+    executeMock.mockImplementation(async () => { throw new Error('Start response lost'); });
+    await press(0);
+    const unconfirmed = executeMock.mock.calls.length;
+    expect(startInput().source).toMatchObject({ definitionId: first });
+
+    executeMock.mockImplementation(async ({ input }) => ({ admission: 'created', run: createWorkflowRunSummaryFixture({
+      id: WorkflowRunStartRequestV1Schema.parse(input).runId, ownerAccountId: 'account-a' }) }));
+    await press(1);
+    expect(startInput(unconfirmed).source).toMatchObject({ definitionId: second });
+    expect(startInput(unconfirmed).runId).not.toBe(startInput().runId);
+    await press(0);
+    expect(startInput(unconfirmed + 1)).toEqual(startInput());
+    await press(0);
+    expect(startInput(unconfirmed + 2).runId).not.toBe(startInput().runId);
+  });
+
+  it('says why a saved Workflow was refused although another was started meanwhile', async () => {
+    savedDefinitions = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+    const session = createSessionFixture({ id: 'placement-session' });
+    homes.answer(homeA, '/v2/sessions/placement-session', { body: createPlainSessionByIdResponseFixture(session) });
+    const { createWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+    const { WorkflowActionError } = await import('@/sync/domains/workflows/workflowActionError');
+    const ids = ['00000000-0000-4000-8000-000000001143', '00000000-0000-4000-8000-000000001144'] as const;
+    for (const definitionId of ids) await createWorkflowDefinition({ definitionId, metadata: { title: definitionId },
+      definition: createWorkflowDefinitionFixture({ defaults: {
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      } }) });
+    const { useSavedWorkflowCommands } = await import('./useSavedWorkflowCommands');
+    const hook = await renderHook(() => useSavedWorkflowCommands(false, ids.map(id => `workflow:${id}`)));
+    const command = (index: number) => hook.getCurrent().build({ serverId: homeA, sessionId: session.id })[index]!.action();
+    const slow = createDeferred<never>();
+    executeMock.mockImplementation(async ({ input }) => ({ admission: 'created', run: createWorkflowRunSummaryFixture({
+      id: WorkflowRunStartRequestV1Schema.parse(input).runId, ownerAccountId: 'account-a' }) }));
+    executeMock.mockImplementationOnce(() => slow.promise);
+    let waiting: Promise<unknown> | undefined;
+    await act(async () => { waiting = Promise.resolve(command(0)); });
+    await waitForHomeGovernance(() => expect(executeMock).toHaveBeenCalledTimes(1));
+    await act(async () => { await command(1); });
+    expect(executeMock).toHaveBeenCalledTimes(2);
+    expect(modals.some(entry => entry.type === 'alert')).toBe(false);
+    await act(async () => {
+      slow.reject(new WorkflowActionError({ message: 'Not allowed', rawCode: 'workflow_access_denied' }));
+      await waiting;
+    });
+    expect(modals.some(entry => entry.type === 'alert')).toBe(true);
+  });
+  it('opens placement from the Home command and starts the same input-free Workflow from a Session folder', async () => {
+    savedDefinitions = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+    const session = createSessionFixture({ id: 'placement-session' });
+    homes.answer(homeA, '/v2/sessions/placement-session', { body: createPlainSessionByIdResponseFixture(session) });
+    const { createWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+    const definitionId = '00000000-0000-4000-8000-000000001131';
+    const saved = await createWorkflowDefinition({ definitionId, metadata: { title: 'Release check' },
+      definition: createWorkflowDefinitionFixture({ defaults: {
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      } }) });
+    const { useSavedWorkflowCommands } = await import('./useSavedWorkflowCommands');
+    const { takeWorkflowRunPress } = await import('./workflowRunPress');
+    const hook = await renderHook(() => useSavedWorkflowCommands(false, [`workflow:${definitionId}`]));
+    const command = hook.getCurrent().build()[0]!;
+    push.mockClear();
+    const artifactReads = homes.requestsFor('/v1/artifacts/read').length;
+
+    await act(async () => { await command.action(); });
+    expect(push).toHaveBeenCalledWith({ pathname: '/workflows/[id]', params: { id: definitionId, intent: 'run' } });
+    expect(takeWorkflowRunPress(definitionId)).toBe(true);
+    expect(homes.requestsFor('/v1/artifacts/read')).toHaveLength(artifactReads);
+    expect(executeMock).not.toHaveBeenCalled();
+
+    executeMock.mockImplementation(async ({ input }) => ({ admission: 'created', run: createWorkflowRunSummaryFixture({
+      id: WorkflowRunStartRequestV1Schema.parse(input).runId, ownerAccountId: 'account-a' }) }));
+    await act(async () => { await hook.getCurrent().build({ serverId: homeA, sessionId: session.id })[0]!.action(); });
+    expect(startInput()).toMatchObject({
+      source: { kind: 'saved', definitionId, revision: saved.revision },
+    });
+    expect(executeMock.mock.calls[0]?.[0].target).toMatchObject({
+      kind: 'machine', machineId: 'machine-1', project: { directory: '/Users/tester/project' },
+    });
+
+    await act(async () => { setAccountScope({ serverId: 'server-b', accountId: 'account-b' }); });
+    push.mockClear();
+    await act(async () => { await command.action(); });
+    expect(push).not.toHaveBeenCalled();
+  });
+
   it('prepares missing saved inputs, then refuses the deleted recipe visibly without a fallback', async () => {
     savedDefinitions = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
     const session = createSessionFixture({ id: 'invoking-session' });
@@ -211,6 +349,34 @@ describe('useWorkflowRunNowController', () => {
     await waitForHomeGovernance(() => expect(modals.some(entry => entry.type === 'alert')).toBe(true));
     expect(executeMock).toHaveBeenCalledTimes(1);
   });
+  it('shows the saved Workflow title in the sheet for its assigned key', async () => {
+    savedDefinitions = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+    const { createWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+    const { resetWorkflowLibraryReadsForTests } = await import('../library/workflowLibraryReads');
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    const { ShortcutsSheet } = await import('@/keyboard/shortcutsSheet/ShortcutsSheet');
+    const { renderScreen } = await import('@/dev/testkit');
+    const definitionId = '00000000-0000-4000-8000-000000001131';
+    const title = 'Review the staging rollout';
+    await createWorkflowDefinition({ definitionId, metadata: { title },
+      definition: createWorkflowDefinitionFixture({ defaults: {
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      }, inputs: [] }) });
+    resetWorkflowLibraryReadsForTests();
+    const features = createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true } } });
+    homes.answer(homeA, '/v1/features', { body: features });
+    homes.answer(homeA, '/v1/features/authenticated', { body: features });
+    primeServerFeaturesSnapshot({ serverId: homeA, snapshot: { status: 'ready', features } });
+    const commandId = `workflow:${definitionId}`;
+    const screen = await renderScreen(<ShortcutsSheet onClose={() => {}} platform="macos" host="browser"
+      singleKeyShortcutsEnabled disabledCommandIds={[]} overrides={{ [commandId]: [{ binding: 'Ctrl+J' }] }} />);
+    try {
+      expect(screen.findByTestId(`shortcuts-sheet-row-${commandId}`)).not.toBeNull();
+      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(title));
+      expect(screen.getTextContent()).not.toContain(definitionId);
+    } finally { await screen.unmount(); }
+  });
+
   it('defers workflow definition fetches when useSavedWorkflowCommands is enabled with demanded=false, then loads on demanded=true', async () => {
     savedDefinitions = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
     const { createWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
@@ -403,6 +569,7 @@ describe('useWorkflowRunNowController', () => {
       launch: { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1, name: 'App setup', choices: {} },
       setup: { scripts: [{ body: 'echo ready', affects: 'none' }] } });
     homes.answer(homeA, '/v1/machines/presets/get', { body: { kind: 'found', preset } });
+    homes.answer(homeA, '/v1/machines/managed/actions/get', { status: 404, body: { code: 'managed_not_found' } });
     const { useWorkflowRunNowController } = await import('./useWorkflowRunNowController');
     const hook = await renderHook(() => useWorkflowRunNowController());
     await act(async () => {
@@ -502,6 +669,45 @@ describe('useWorkflowRunNowController', () => {
     await hook.unmount();
   });
 
+  it('starts without a folder on a controller-backed preset even when the Project remembers a folder', async () => {
+    const { createPlainManagedMachinePresetFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
+    const { ManagedMachineV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
+    const homeId = 'srv_workflow_a';
+    const controller = { machineId: 'managing-machine', installationId: 'managing-installation' };
+    const preset = createPlainManagedMachinePresetFixture({ id: 'local-setup', homeId, revision: 1, name: 'Local',
+      owner: { kind: 'account', accountId: 'account-a' }, controller,
+      launch: { provider: { pluginId: 'happier.machine.docker-sandboxes', localId: 'docker-sandboxes' }, schemaVersion: 1, name: 'Local', choices: {} } });
+    const machine = ManagedMachineV1Schema.parse({
+      id: 'local-guest', homeId, custodianAccountId: 'account-a', controller, enrolledMachineId: 'machine-1',
+      workflowRunId: RUN_ID, preset: { id: preset.id, revision: preset.revision, contentEncryptionMode: 'plain' },
+      allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
+      retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+      observation: { availability: 'present', power: 'running', storage: 'retained', observedAt: 1 },
+    });
+    homes.answer(homeA, '/v1/machines/managed/actions/get', { body: { machine, presetContent: { content: preset.content, recipientEnvelope: null } } });
+    homes.answer(homeA, '/v1/machines/presets/get', { body: { kind: 'found', preset } });
+    const { setWorkflowProjectSessionPlacement } = await import('@/sync/domains/workflows/workflowProjectTarget');
+    const sessionPlacement = { kind: 'preset' as const, homeId, presetId: preset.id };
+    const project = WorkflowRunsOnTargetV1Schema.parse(
+      setWorkflowProjectSessionPlacement({ machineId: controller.machineId, directory: '/manager/project' }, sessionPlacement));
+    executeMock.mockResolvedValueOnce(admitted('created'));
+    const { useWorkflowRunNowController } = await import('./useWorkflowRunNowController');
+    const { useWorkflowPlace } = await import('../editor/WorkflowProjectTargetControl');
+    const hook = await renderHook(() => ({
+      start: useWorkflowRunNowController(),
+      place: useWorkflowPlace({ target: project, machineName: 'Manager' }),
+    }));
+    expect(hook.getCurrent().place.summary).toContain('newSession.folder.noFolder');
+    expect(project.directory).toBe('/manager/project');
+    await act(async () => {
+      await hook.getCurrent().start.runNow({ runId: RUN_ID, source, project, refusal: 'inline' });
+    });
+    expect(executeMock.mock.calls[0]?.[0].target, JSON.stringify(hook.getCurrent().start.refusal)).toMatchObject({
+      machineId: 'machine-1', project: { machineId: 'machine-1', directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 },
+    });
+    await hook.unmount();
+  });
+
   it('starts a pool-targeted Run on the Machine the pool placement owner resolves, once', async () => {
     const poolId = '00000000-0000-4000-8000-0000000000aa';
     await enableMachinePools();
@@ -518,7 +724,7 @@ describe('useWorkflowRunNowController', () => {
       await hook.getCurrent().runNow({ runId: RUN_ID, source,
         project: { directory: '~', sessionPlacement: { kind: 'pool', homeId: 'srv_workflow_a', poolId, projectFiles: { kind: 'none' } } } });
     });
-    expect(resolves).toEqual([expect.objectContaining({ poolId, purpose: 'session' })]);
+    expect(resolves).toEqual([expect.objectContaining({ poolId, purpose: 'workflow' })]);
     expect(executeMock).toHaveBeenCalledTimes(1);
     expect(executeMock.mock.calls[0]?.[0].target).toEqual({ kind: 'machine', machineId: 'machine-1',
       project: { machineId: 'machine-1', directory: '~', sessionPlacement: { kind: 'machine',
@@ -573,7 +779,7 @@ describe('useWorkflowRunNowController', () => {
     await hook.unmount();
   });
   /** A Home that makes one computer per request from the setups its Pools name. */
-  async function openHomeThatMakesComputers() {
+  async function openHomeThatMakesComputers(ownsRunComputer = false) {
     const { createPlainManagedMachinePresetFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
     const { ManagedMachineV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
     const homeId = 'srv_workflow_a';
@@ -594,15 +800,20 @@ describe('useWorkflowRunNowController', () => {
     const answer = (row: Row) => ({ body: { machine: ManagedMachineV1Schema.parse(row),
       presetContent: { content: presets.find(preset => preset.id === row.preset.id)!.content, recipientEnvelope: null } } });
     homes.answer(homeA, '/v1/machines/managed/controller/admit', { select: (value) => {
-      const { requestId, input, originalActionEnvelope } = value as { requestId: string; input: { selection: { id: string } };
-        originalActionEnvelope?: { input: { agentStart?: unknown } } };
+      const { requestId, input, originalActionEnvelope } = value as { requestId: string; input: { selection: { id: string }; workflowRunId?: string };
+        originalActionEnvelope?: { input: { agentStart?: unknown; workflowRunId?: string } } };
+      const workflowRunId = ownsRunComputer ? input.workflowRunId ?? originalActionEnvelope?.input.workflowRunId : undefined;
+      if (ownsRunComputer && (!workflowRunId || requestId !== deriveWorkflowReplacementId([
+        'workflow.run.computer', workflowRunId, JSON.stringify(['preset', homeId, input.selection.id]),
+      ]))) return { status: 409, body: { code: 'request_conflict' } };
       let entry = made.find(item => item.requestId === requestId);
       if (!entry) {
         const id = `made-${made.length + 1}`;
         const row: Row = { id, homeId, custodianAccountId: 'account-a', enrolledMachineId: `machine-${made.length + 1}`,
           preset: { id: input.selection.id, revision: 3, contentEncryptionMode: 'plain' }, homePower: true, homeCreation: {}, allocation: 'bound',
           creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' },
-          wakeOnAcceptedMessage: true, observation: { availability: 'present', power: 'running', storage: 'retained', observedAt: 1 } };
+          wakeOnAcceptedMessage: true, observation: { availability: 'present', power: 'running', storage: 'retained', observedAt: 1 },
+          ...(workflowRunId ? { workflowRunId } : {}) };
         entry = { requestId, agentStart: originalActionEnvelope?.input.agentStart, row, answer: () => answer(row) };
         made.push(entry);
       }
@@ -616,13 +827,26 @@ describe('useWorkflowRunNowController', () => {
     } });
     homes.answer(homeA, '/v1/machines/managed/actions/birth.get', { body: { source: null } });
     const { useWorkflowRunNowController } = await import('./useWorkflowRunNowController');
-    const hook = await renderHook(() => useWorkflowRunNowController());
+    const open = () => renderHook(() => useWorkflowRunNowController());
+    let hook = await open();
     const poolPlace = (poolId: string) => ({ kind: 'pool' as const, homeId, poolId });
-    return { made, hook, poolA: poolPlace(poolA), poolB: poolPlace(poolB), setup: { kind: 'preset' as const, homeId, presetId: 'setup-a' },
+    return { made, get hook() { return hook; }, poolA: poolPlace(poolA), poolB: poolPlace(poolB), setup: { kind: 'preset' as const, homeId, presetId: 'setup-a' },
+      async reopen() {
+        await hook.unmount();
+        await act(async () => retireActiveServerAccountScopeLifetime());
+        hook = await open();
+      },
       /** One press and the computer it went to: the one that took the Run, or the one its refusal leads to. */
       press: async (sessionPlacement: ReturnType<typeof poolPlace> | { kind: 'preset'; homeId: string; presetId: string }, ends: 'refused' | 'starts', runId?: string) => {
         executeMock.mockReset();
-        executeMock.mockResolvedValueOnce(ends === 'starts' ? admitted('created') : { ok: false, errorCode: 'target_unavailable', error: 'refused' });
+        executeMock.mockImplementationOnce(async ({ input, target }) => {
+          if (ends === 'refused') return { ok: false, errorCode: 'target_unavailable', error: 'refused' };
+          if (!ownsRunComputer) return admitted('created');
+          const runId = WorkflowRunStartRequestV1Schema.parse(input).runId;
+          return { ...admitted('created'), run: createWorkflowRunSummaryFixture({
+            ...admitted('created').run, id: runId, machineId: target.kind === 'machine' ? target.machineId : undefined,
+          }) };
+        });
         const project = WorkflowRunsOnTargetV1Schema.parse({ directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, sessionPlacement });
         await act(async () => { await hook.getCurrent().runNow({ ...(runId ? { runId } : {}), source, refusal: 'inline', project }); });
         const target = hook.getCurrent().refusal?.machineLink?.target;
@@ -666,6 +890,38 @@ describe('useWorkflowRunNowController', () => {
     expect(await press(poolA, 'refused', RUN_ID), JSON.stringify(hook.getCurrent().refusal)).toBe('machine-2');
     expect(removed).toHaveLength(removals);
     await hook.unmount();
+  });
+  it.each([false, true])('reopens an unrecorded Start after a lost computer answer (computer deleted: %s)', async (deleted) => {
+    const home = await openHomeThatMakesComputers(true);
+    homes.answer(homeA, '/v1/machines/managed/actions/get', { select: value => 'creationRequestId' in (value as object)
+      ? { status: 404, body: { code: 'managed_not_found' } } : { status: 503, body: { code: 'admission_unavailable' } } });
+    expect(await home.press(home.setup, 'starts', RUN_ID)).toBeNull();
+    expect(executeMock).not.toHaveBeenCalled();
+    expect(home.made).toHaveLength(1);
+    expect(home.made[0]!.row.workflowRunId).toBe(RUN_ID);
+    if (deleted) {
+      Object.assign(home.made[0]!.row, gone);
+      workflowStartActions = await serveWorkflowStart('machine-2');
+    }
+
+    await home.reopen();
+    homes.answer(homeA, '/v1/machines/managed/actions/get', { select: value => {
+      const query = value as { managedId?: string; creationRequestId?: string };
+      return home.made.find(item => item.row.id === query.managedId || item.requestId === query.creationRequestId)?.answer()
+        ?? { status: 404, body: { code: 'managed_not_found' } };
+    } });
+    const machineId = await home.press(home.setup, 'starts', RUN_ID);
+    expect(executeMock, JSON.stringify(home.hook.getCurrent().refusal)).toHaveBeenCalledTimes(1);
+    expect(machineId).toBe(deleted ? 'machine-2' : 'machine-1');
+    expect(home.made).toHaveLength(deleted ? 2 : 1);
+    const latest = home.made.at(-1)!;
+    const run = startInput();
+    expect(run.runId).toBe(latest.row.workflowRunId);
+    expect(run.managedCreation).toMatchObject({ managedId: latest.row.id });
+    expect(storage.getState().workflowRunsById[workflowRunStoreKey(run.runId)]?.summary).toMatchObject({ id: run.runId, machineId });
+    if (deleted) expect(run.runId).not.toBe(RUN_ID);
+    else expect(run.runId).toBe(RUN_ID);
+    await home.hook.unmount();
   });
   it('says that a computer is still being made, and goes on with it at the next press', async () => {
     const { press, made, poolA, hook } = await openHomeThatMakesComputers();
@@ -760,6 +1016,201 @@ describe('useWorkflowRunNowController', () => {
     expect(executeMock).not.toHaveBeenCalled();
     await hook.unmount();
   });
+  it.each(['new computer', 'reused computer with foreign custody'] as const)(
+    'checks the enrolled computer for an encrypted member’s Team Preset press (%s)', async scenario => {
+    const foreign = scenario === 'reused computer with foreign custody';
+    const runId = foreign ? '00000000-0000-4000-8000-000000000221' : RUN_ID;
+    const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { useWorkflowRunNowController } = await import('./useWorkflowRunNowController');
+    retireActiveServerAccountScopeLifetime();
+    storage.setState({ profileScope: { serverId: resolveServerProfileScopeIdForIdentifier(homeA), accountId: 'account-a' } });
+    const { createPlainManagedMachinePresetFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
+    const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    const { MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1 } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetV1');
+    const { ManagedMachineV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
+    const secret = new Uint8Array(32).fill(41);
+    const { createSealingLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+    const { encodeBase64 } = await import('@/encryption/base64');
+    const { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } = await import('@happier-dev/protocol/account/encryptionMode');
+    homes.answer(homeA, 'GET /v1/account/encryption', { body: { mode: 'e2ee', updatedAt: 1 } });
+    const currentness = await createSealingLegacyAccountEncryptionCurrentnessFixture({ accountId: 'account-a', homeId: 'srv_workflow_a', secret });
+    homes.answer(homeA, '/v1/account/encryption/currentness', { body: currentness });
+    homes.answer(homeA, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, { body: currentness });
+    const credentials = { token: createAccountTokenForTests('account-a', { currentAccount: true }), secret: encodeBase64(secret, 'base64url') };
+    await connection?.dispose();
+    connection = await restoreServerAccountForTest({
+      serverUrl: 'https://workflow-a.test', serverIdentityId: 'srv_workflow_a', accountId: 'account-a',
+      credentials, request: (url, init) => homes.request(url, init),
+    });
+    setAccountScope({ serverId: 'server-a', accountId: 'account-a' });
+    await homes.switchAccount(homeA, 'account-a', credentials);
+    const { setup, hook: setupHook } = await openHomeThatMakesComputers();
+    await setupHook.unmount();
+    (await import('@/sync/api/account/apiAccountEncryptionMode')).invalidateAccountEncryptionModeCache();
+    const controller = { machineId: 'team-controller', installationId: 'team-controller-installation' };
+    const preset = createPlainManagedMachinePresetFixture({ id: setup.presetId, homeId: setup.homeId, revision: 3, name: 'Team setup',
+      launch: { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1, name: 'Team setup', choices: {} },
+      owner: { kind: 'team', teamId: 'team-1' }, controller, teamAcquireDelegated: true });
+    const reported = createDeferred<void>();
+    let acceptedRequest: string | undefined;
+    const { machine } = await answerExternalActionAccountForHome(homes, homeA, { actionId: 'machines.managed.acquire', tokenEpoch: 0,
+      ...controller, custodian: { accountId: 'account-b', displayName: 'B' }, managedAcquireDelegation: true, requesterInvocation: 'optional',
+      execute: async (input, opened) => {
+        expect(input).toMatchObject({ selection: { id: preset.id }, reuse: true });
+        expect(input).not.toHaveProperty('agentStart');
+        acceptedRequest = opened.requestId;
+        if (!foreign) await reported.promise;
+        return { managedId: 'team-computer' };
+      } });
+    const installationPublicKey = Buffer.from(machine.installationPublicKey!, 'base64').toString('base64url');
+    homes.answer(homeA, '/v1/machines/presets/get', { body: { kind: 'found', preset } });
+    homes.answer(homeA, MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1, { body: { kind: 'resolved', controller,
+      controllerAccess: { custodian: { accountId: 'account-b' }, installationPublicKey } } });
+    homes.answer(homeA, '/v1/machines/managed/actions/get', { select: input => 'creationRequestId' in (input as object)
+      ? { status: 404, body: { code: 'managed_not_found' } }
+      : { body: { machine: ManagedMachineV1Schema.parse({
+        id: 'team-computer', homeId: setup.homeId, custodianAccountId: 'account-b', enrollmentAccountId: 'account-a',
+        controller, creationRequestId: foreign ? 'previous-press' : acceptedRequest, enrolledMachineId: 'team-guest', allocation: 'bound', creationState: 'active',
+        desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+        preset: { id: preset.id, revision: 3, contentEncryptionMode: 'plain' },
+        observation: { availability: 'present', power: 'running', storage: 'retained', observedAt: 1 },
+      }), presetContent: { content: preset.content, recipientEnvelope: null } } } });
+    const { default: nacl } = await import('tweetnacl');
+    const { installationRecipientAnswerFixture, installationXWingFixture } =
+      await import('../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit');
+    const { getRandomBytes } = await import('@/platform/cryptoRandom');
+    const { makeSignedAccountResourceRecipient } = await import('@/dev/testkit/harness/accountResourceRecipient');
+    const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+    const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
+    const { signMachineInstallationBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
+    const { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { PROMPT_LIBRARY_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
+    const { WORKFLOW_RUN_START_ACTION_ID_V1: actionId } = await import('@happier-dev/protocol/actions/actionIds');
+    const { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema,
+      ExternalActionExecutionAuthorizationV1Schema } =
+      await import('@happier-dev/protocol/actions/externalActionApi');
+    const { projectExternalActionMachineRuntimeDemandV1 } = await import('@happier-dev/protocol/actions/actionSpecs');
+    const { computeExternalActionRequestEnvelopeDigestV1 } = await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
+    const { projectExternalActionEncryptionBindingV2, openExternalActionRequestV2, prepareExternalActionResponseV2 } =
+      await import('@happier-dev/protocol/actions/externalActionEncryption');
+    const { openManagedControllerActionCodecV1 } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
+    const machineId = 'team-guest';
+    const installationId = 'team-guest-installation';
+    const installedEd = nacl.sign.keyPair.fromSeed(getRandomBytes(32));
+    const installation = installationRecipientAnswerFixture(installedEd, installationId);
+    const accountId = 'account-a';
+    const signingSeed = deriveAccountSigningSeedV2(secret);
+    const { projection: custodianRecipient } = await makeSignedAccountResourceRecipient({
+      homeId: setup.homeId, accountId, recoverySecret: secret, incumbentSigningSeed: secret, pqSigningSeed: signingSeed,
+    });
+    const installationBinding = await signMachineInstallationBindingV1({
+      recoverySecret: secret, randomBytes: getRandomBytes,
+      accountMlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url'),
+      payload: { v: 1, homeId: setup.homeId, accountId, machineId, installationId,
+        installationEd25519Pk: installation.installationPublicKey, installationXWingPk: installation.installationXWingPublicKey },
+    });
+    expect(installationBinding).toBeTruthy();
+    const admittedCustodian = foreign ? 'another-account' : accountId;
+    const guest = { ...createPlainMachineRowFixture({ id: machineId, accountId: admittedCustodian }), accessClass: 'restricted',
+      installationPublicKey: encodeBase64(installedEd.publicKey), installationId,
+      access: { custodian: { accountId: admittedCustodian, displayName: 'Guest custodian' }, role: 'use', resourceMode: 'e2ee',
+        accessState: 'ready', sessionStart: 'scoped', effectiveAccessClass: 'restricted' } };
+    homes.answer(homeA, 'POST /v1/machines/read-batch', { select: async input => ({
+      body: await createMachineReadBatchResponseFixture(input, id => id === machineId ? guest : id === machine.id ? machine : null).json(),
+    }) });
+    homes.answer(homeA, `GET /v1/machines/${machineId}`, { body: { machine: guest } });
+    homes.answer(homeA, `GET /v1/machines/${machineId}/access`, { body: { machineId, custodian: guest.access.custodian,
+      access: guest.access, canManage: false, grants: [], ownDirectGrant: false, ownAccessSources: [] } });
+    homes.answer(homeA, PROMPT_LIBRARY_ROWS_ROUTE_V1, { body: { status: 'listed', rows: [] } });
+    homes.answer(homeA, '/v2/account/settings', { body: { content: null, version: 7 } });
+    homes.answer(homeA, 'GET /v1/account/entity-rows/connected-accounts/purposes', { body: { status: 'absent' } });
+    const workflowSource = { kind: 'inline', definition: { version: 1, inputs: [], defaults: {
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      teamCredentialBindings: [{
+        v: 1, slot: { kind: 'provider_model' }, teamId: 'team-1', resourceId: 'team-resource',
+        expectedResourceRevision: 4, deliveryMode: 'brokered',
+        providerModelSelection: { agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'team-model' },
+      }],
+    }, blocks: [
+      { kind: 'step', id: 'check', document: { text: 'Read the project', references: [], attachments: [] }, input: [], result: { kind: 'text' } },
+    ] } } satisfies WorkflowRunNowRequest['source'];
+    let mintIssue: unknown;
+    homes.answer(homeA, bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { select: body => {
+      const { envelope, workflowRequesterConfirmation } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+      expect(envelope.target).toMatchObject({ kind: 'machine', machineId });
+      const answer = { v: 1, token: 'home-restricted-workflow', installationRecipient: {
+        ...installation, accessClass: 'restricted', installationBinding, custodianRecipient,
+      }, binding: { serverIdentityId: setup.homeId, accountId, authentication: { kind: 'account', tokenEpoch: 0 }, actionId,
+        requestId: envelope.requestId, target: envelope.target, machineId, installationId, admittedMachineRole: 'use',
+        accountEncryptionMode: 'e2ee', custodianAccountId: accountId, restrictedTarget: true, restrictedWorkflowStart: true, workflowRequesterConfirmation,
+        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+        ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}) },
+      };
+      const verified = ExternalActionExecutionAuthorizationV1Schema.safeParse(answer);
+      if (!verified.success) mintIssue = verified.error.issues;
+      return { body: answer };
+    } });
+    const actionPath = `/v1/actions/${actionId}`;
+    homes.answer(homeA, actionPath, { select: async body => {
+      const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+      if (envelope.v !== 2 || !executionAuthorization) throw new Error('Expected the authorized encrypted Workflow');
+      const opened = await openManagedControllerActionCodecV1({ authorization: executionAuthorization, includeInvocation: true,
+        installationXWing: installationXWingFixture(installedEd.secretKey), machineId, installationId, serverIdentityId: setup.homeId });
+      expect(opened?.restrictedWorkflowBirth?.birth).toMatchObject({
+        runDataKey: expect.any(String), dataEncryptionKey: expect.any(String), questionKey: expect.any(String),
+      });
+      if (!opened?.material) throw new Error('Expected the installed Workflow transport');
+      const binding = projectExternalActionEncryptionBindingV2(executionAuthorization.binding);
+      expect(openExternalActionRequestV2({ envelope, binding, material: opened.material,
+        projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 })).toMatchObject({
+        input: { runId: RUN_ID, source: workflowSource },
+      });
+      const result = admitted('created');
+      return { body: prepareExternalActionResponseV2({ request: envelope, binding, executedMachineId: machineId, material: opened.material,
+        randomBytes: getRandomBytes, execution: { ok: true, result: { ...result, run: { ...result.run, machineId } } } }).response };
+    } });
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    expect(lifetime).toBeTruthy();
+    if (!lifetime) throw new Error('Expected the requester’s Account scope');
+    const mountPicker = () => renderHook(() => useWorkflowRunNowController(lifetime, `encrypted-team-preset:${scenario}`));
+    const picker = await mountPicker();
+    let reopened: Awaited<ReturnType<typeof mountPicker>> | undefined;
+    let refusal: unknown;
+    let pressed: ReturnType<ReturnType<typeof picker.getCurrent>['runNow']> | undefined;
+    await act(async () => {
+      pressed = picker.getCurrent().runNow({ runId, source: workflowSource, refusal: 'inline',
+        project: { directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, sessionPlacement: setup } });
+    });
+    if (foreign) {
+      await waitForHomeGovernance(() => {
+        const paths = homes.requests.map(request => request.path).join(', ');
+        expect(acceptedRequest, paths).toBeDefined();
+        expect(picker.getCurrent().refusal, paths).toMatchObject({ code: 'admission_unavailable' });
+      });
+      await expect(pressed).resolves.toBeNull();
+      expect(homes.requestsFor(bindExternalActionExecutionAuthorizationHttpPathV1(actionId))).toHaveLength(0);
+      expect(homes.requestsFor(actionPath)).toHaveLength(0);
+      await picker.unmount();
+      return;
+    }
+    // Always release the simulated computer, even if a pending assertion fails.
+    try {
+      await waitForHomeGovernance(() => expect(acceptedRequest, homes.requests.map(request => request.path).join(', ')).toBeDefined());
+      await picker.unmount();
+      reopened = await mountPicker();
+      expect(reopened.getCurrent().pendingComputer).toMatchObject({ keepOpenFor: 'Team setup' });
+      expect(homes.requestsFor(actionPath)).toHaveLength(0);
+    } finally {
+      await act(async () => { reported.resolve(); await pressed; });
+      refusal = reopened?.getCurrent().refusal;
+      await reopened?.unmount();
+    }
+    await expect(pressed, JSON.stringify({ refusal, mintIssue, paths: homes.requests.map(request => request.path) })).resolves.toMatchObject({
+      admission: 'created', run: { id: RUN_ID, machineId },
+    });
+    expect(homes.requestsFor(actionPath)).toHaveLength(1);
+  });
   it.each([['somebody else', 'e2ee'], ['somebody else', 'plain'], ['this person', 'e2ee']] as const)(
     'names the way on when a Pool\'s setup of %s makes a restricted computer (%s Account)', async (manager, mode) => {
     const byOthers = manager === 'somebody else';
@@ -794,22 +1245,55 @@ describe('useWorkflowRunNowController', () => {
     expect(made).toHaveLength(0);
     await hook.unmount();
   });
-  it.each([['restricted', 'managedMachines.creation.poolComputersRestricted'], ['full', 'machinePools.resolveMaximumReached']] as const)(
-    'says why a full Pool can\'t use its own computers again (%s access)', async (accessClass, message) => {
+  it('sends a selected Copy once folder to the managing computer before starting a preset Run', async () => {
+    const { createPlainManagedMachinePresetFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
+    const { MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1 } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetV1');
+    const homeId = 'srv_workflow_a';
+    const controller = { machineId: 'machine-1', installationId: workflowStartActions.machine.installationId! };
+    const preset = createPlainManagedMachinePresetFixture({ id: 'copy-setup', homeId, revision: 1, name: 'Local copy',
+      owner: { kind: 'account', accountId: 'account-a' }, controller,
+      launch: { provider: { pluginId: 'happier.machine.docker-sandboxes', localId: 'docker-sandboxes' }, schemaVersion: 1, name: 'Local copy', choices: {} } });
+    homes.answer(homeA, '/v1/machines/presets/get', { body: { kind: 'found', preset } });
+    homes.answer(homeA, '/v1/machines/managed/actions/get', { status: 404, body: { code: 'managed_not_found' } });
+    const starts: ExternalActionRequestEnvelopeV1[] = [];
+    workflowStartActions = await createExternalActionAccountHttpBoundary({
+      serverUrl: 'https://workflow-a.test', serverIdentityId: homeId, accountId: 'account-a', ...controller,
+      actionId: 'workflow.run.start', tokenEpoch: 0, requesterInvocation: 'optional',
+      execute: (input, { envelope }) => {
+        expect(WorkflowRunStartRequestV1Schema.parse(input).runId).toBe(RUN_ID);
+        if (envelope.v === 1) starts.push(envelope);
+        return admitted('created');
+      },
+    });
+    const installationPublicKey = Buffer.from(workflowStartActions.machine.installationPublicKey!, 'base64').toString('base64url');
+    homes.answer(homeA, MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1, { body: { kind: 'resolved', controller,
+      controllerAccess: { custodian: { accountId: 'account-a' }, installationPublicKey } } });
+    const directory = '/manager/project/selected';
+    const { setWorkflowProjectFilesSource } = await import('@/sync/domains/workflows/workflowProjectTarget');
+    const project = WorkflowRunsOnTargetV1Schema.parse(setWorkflowProjectFilesSource({
+      machineId: controller.machineId, directory: '/manager/project', sessionPlacement: { kind: 'preset', homeId, presetId: preset.id },
+    }, { id: 'selected-workspace', machineId: controller.machineId, serverId: homeId, rootPath: directory }));
+    const { useWorkflowRunNowController } = await import('./useWorkflowRunNowController');
+    const hook = await renderHook(() => useWorkflowRunNowController());
+    await act(async () => {
+      await hook.getCurrent().runNow({ runId: RUN_ID, source, project, refusal: 'inline' });
+    });
+    expect(starts, JSON.stringify(hook.getCurrent().refusal)).toMatchObject([{
+      target: { machineId: controller.machineId },
+      workflowPreparation: { acquisition: { controller }, project: { sessionPlacement: {
+        kind: 'preset', homeId, presetId: preset.id, projectFiles: { kind: 'copy_once' },
+        projectFilesSource: { target: { machineId: controller.machineId, serverId: homeId }, directory },
+      } } },
+    }]);
+    await hook.unmount();
+  });
+
+  it("says that a full Pool may start no more computers", async () => {
     const { press, made, poolA, hook } = await openHomeThatMakesComputers();
-    expect(await press(poolA, 'starts')).toBe('machine-1');
-    const computer = createMachineFixture({ id: 'machine-1', accessClass });
-    storage.setState({ machines: { [computer.id]: computer }, machineListByServerId: { [homeA]: [computer] }, machinePoolListByServerId: { [homeA]: [{
-      pool: { id: poolA.poolId, name: 'Pool', description: null, revision: 1, createdAt: 1, updatedAt: 1, members: [
-        { presetId: 'setup-a', priorityTier: 0, enabled: true, sessionsPerMachine: 1, maximumMachines: 1, machines: [{ machineId: 'machine-1', state: 'connected' }] }] },
-      availability: { state: 'known', connectedCount: 1, enabledCount: 1 } }] } });
-    Object.assign(made[0]!.row, { homeCreation: undefined, custodianAccountId: 'account-b', enrollmentAccountId: 'account-a',
-      controller: { machineId: 'their-computer', installationId: 'their-installation' } });
-    homes.answer(homeA, '/v1/machines/managed/actions/list', { select: () => ({ body: { machines: [made[0]!.answer().body] } }) });
     homes.answer(homeA, 'POST /v1/machines/pools/resolve', { body: { kind: 'unavailable', poolId: poolA.poolId, reason: 'maximum_reached' } });
-    expect(await press(poolA, 'starts', '00000000-0000-4000-8000-0000000000c1')).toBeNull();
-    expect(hook.getCurrent().refusal?.message, JSON.stringify(hook.getCurrent().refusal)).toBe(message);
-    expect(made).toHaveLength(1);
+    expect(await press(poolA, 'starts')).toBeNull();
+    expect(hook.getCurrent().refusal?.message, JSON.stringify(hook.getCurrent().refusal)).toBe('machinePools.resolveMaximumReached');
+    expect(made).toHaveLength(0);
     await hook.unmount();
   });
   it('names the reason when the Pool itself is gone', async () => {
@@ -879,20 +1363,7 @@ describe('useWorkflowRunNowController', () => {
         features: { workflows: { enabled: true } },
       }),
     });
-    const actions = await createExternalActionAccountHttpBoundary({
-      serverUrl: 'https://workflow-a.test',
-      serverIdentityId: 'srv_workflow_a',
-      accountId: 'account-a',
-      machineId: 'machine-1',
-      actionId: 'workflow.run.start',
-      tokenEpoch: 0,
-      execute: (input, { target, invocation }) =>
-        executeMock({ actionId: 'workflow.run.start', input, target, confirmed: invocation?.presentUserConfirmation !== undefined }),
-      failure: (result) => {
-        const parsed = ActionExecuteFailureSchema.safeParse(result);
-        return parsed.success ? parsed.data : null;
-      },
-    });
+    workflowStartActions = await serveWorkflowStart('machine-1');
     connection = await restoreServerAccountForTest({
       serverUrl: 'https://workflow-a.test',
       accountId: 'account-a',
@@ -904,7 +1375,7 @@ describe('useWorkflowRunNowController', () => {
       },
       request: async (url, init) =>
         (await savedDefinitions?.handle(new URL(String(url)).pathname + new URL(String(url)).search, init)) ??
-        (await actions.handle(new URL(String(url)), init)) ??
+        (await workflowStartActions.handle(new URL(String(url)), init)) ??
         homes.request(url, init),
     });
     setAccountScope({ serverId: 'server-a', accountId: 'account-a' });
@@ -1063,6 +1534,48 @@ describe('useWorkflowRunNowController', () => {
       vi.advanceTimersByTime(2_500);
     });
     expect(hook.getCurrent().stateFor(RUN_ID)).toBe('idle');
+  });
+
+  it.each(['account-a', 'another-account'])('uses only the pressing Account’s retained Preset name (catalog: %s)', async (catalogAccountId) => {
+    const profileId = 'revoked-preset';
+    const name = 'Previously visible Preset';
+    const { applyProfileCatalogSnapshot, resetProfileCatalogSnapshotsForTests } = await import('@/sync/store/settings/profileCatalogSnapshot');
+    const { ProfileRecordV1Schema } = await import('@happier-dev/protocol/profiles/profileRecordV1');
+    const { SESSION_PRESET_BODY_VERSION } = await import('@happier-dev/protocol/profiles/v2/schema');
+    const record = ProfileRecordV1Schema.parse({ v: 1, id: profileId, enabled: true, promptStack: [], secretBindings: {},
+      definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: profileId, name, createdAt: 1, updatedAt: 1 } } });
+    applyProfileCatalogSnapshot({ serverId: homeA, accountId: catalogAccountId }, {
+      status: 'ready', authority: 'inactive', source: 'destination', control: null, controlRevision: 'absent',
+      records: [{ record, revision: 1 }], diagnostics: [], referenceGuardRevision: 1,
+    }, true);
+    executeMock.mockResolvedValueOnce({
+      ok: false,
+      error: 'Preset unavailable',
+      errorCode: 'profile_launch_unavailable',
+      effectAttempted: false,
+      details: { profileId, reason: 'forbidden', name: 'Owner’s private rename' },
+    });
+    const { useWorkflowRunNowController } = await import('./useWorkflowRunNowController');
+    const hook = await renderHook(() => useWorkflowRunNowController());
+    try {
+      await act(async () => {
+        expect(await hook.getCurrent().runNow({
+          runId: RUN_ID, source, project: { machineId: 'machine-1', directory: '/repo' }, refusal: 'inline',
+        })).toBeNull();
+      });
+
+      expect(startInput().runId).toBe(RUN_ID);
+      const refusal = hook.getCurrent().refusal;
+      expect(refusal?.technicalDetails).toContainEqual(expect.objectContaining({ value: 'profile_launch_unavailable' }));
+      expect(refusal?.message).toContain('artifacts.notFoundReason');
+      expect(refusal?.message?.includes(name)).toBe(catalogAccountId === 'account-a');
+      expect(refusal?.message).not.toContain('Owner’s private rename');
+      expect(refusal?.message).not.toContain(profileId);
+      expect(storage.getState().workflowRunsById[workflowRunStoreKey(RUN_ID)]).toBeUndefined();
+    } finally {
+      await hook.unmount();
+      resetProfileCatalogSnapshotsForTests();
+    }
   });
 
   it('owns an ordinary start identity until admission settles, then permits a new explicit start', async () => {
@@ -1831,6 +2344,42 @@ describe('useWorkflowRunNowController', () => {
         .runNow({ runId: RUN_ID, source, inputs: { branch: 'new' } });
     });
     expect(startInput(2).inputs).toEqual({ branch: 'new' });
+  });
+
+  it('keeps Start actionable and keeps its question identity when the Discussion post is uncertain', async () => {
+    const { WorkflowActionError } = await import('@/sync/domains/workflows/workflowActionError');
+    const { useWorkflowRunNowController } = await import('./useWorkflowRunNowController');
+    const hook = await renderHook(() => useWorkflowRunNowController(undefined, 'discussion-question'));
+    const questions: string[] = [];
+    const prepareRequest: WorkflowRunNowPreparationRequest['prepareRequest'] = async (runId) => {
+      questions.push(runId);
+      if (questions.length === 1) {
+        throw new WorkflowActionError({
+          message: 'outcome_unknown',
+          rawCode: 'outcome_unknown',
+          rawDetails: { origin: 'discussion' },
+        });
+      }
+      return { source, confirmed: true as const, project: { machineId: 'machine-1', directory: '/home/happier/happier-dev' } };
+    };
+    const { createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { access } = createPlainMachineRowFixture({ id: 'machine-1', accountId: 'account-a' });
+    homes.answer(homeA, 'GET /v1/machines/machine-1/access', { body: { machineId: 'machine-1', custodian: access!.custodian, access,
+      canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [] } });
+    await act(async () => {
+      await hook.getCurrent().runNow({ runId: RUN_ID, prepareRequest, refusal: 'inline' });
+    });
+    expect(hook.getCurrent().pendingRunId).toBe(RUN_ID);
+    expect(hook.getCurrent().isPending(RUN_ID)).toBe(false);
+    expect(hook.getCurrent().hasUnsettledAdmission(RUN_ID)).toBe(false);
+    expect(executeMock).not.toHaveBeenCalled();
+
+    executeMock.mockResolvedValueOnce(admitted('created'));
+    await act(async () => {
+      await hook.getCurrent().runNow({ prepareRequest, refusal: 'inline' });
+    });
+    expect(questions).toEqual([RUN_ID, RUN_ID]);
+    expect(startInput().runId).toBe(RUN_ID);
   });
 
   it('owns asynchronous preparation once and refuses to dispatch after its captured Account retires', async () => {

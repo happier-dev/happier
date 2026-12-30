@@ -68,8 +68,42 @@ export function readGeneratedPluginCompiledAccountResourceIdsSync(
   pluginRootPath: string, pluginId: string, origin: 'bundled' | 'installed',
 ): readonly string[] | null {
   try {
-    const record: unknown = JSON.parse(readFileSync(join(pluginRootPath, GENERATED_PLUGIN_UI_ARTIFACTS_ROOT_RELATIVE_PATH,
-      WORKSPACE_PACKAGE_BUILD_INPUT_RECORD), 'utf8'));
+    return parseCompiledAccountResourceIds(readCompiledBuildRecord(pluginRootPath), pluginId, origin);
+  } catch {
+    return null;
+  }
+}
+
+/** Pin the exact build record during bundled discovery; only a Resource projection needs to decode it. */
+export function bindBundledPluginCompiledAccountResourceIds(
+  pluginRootPath: string, pluginId: string,
+): (() => readonly string[] | null) | undefined {
+  let raw: string | undefined;
+  try {
+    raw = readCompiledBuildRecord(pluginRootPath);
+  } catch {
+    return undefined;
+  }
+  let result: readonly string[] | null = null;
+  return () => {
+    if (raw !== undefined) {
+      result = parseCompiledAccountResourceIds(raw, pluginId, 'bundled');
+      raw = undefined;
+    }
+    return result;
+  };
+}
+
+function readCompiledBuildRecord(pluginRootPath: string): string {
+  return readFileSync(join(pluginRootPath, GENERATED_PLUGIN_UI_ARTIFACTS_ROOT_RELATIVE_PATH,
+    WORKSPACE_PACKAGE_BUILD_INPUT_RECORD), 'utf8');
+}
+
+function parseCompiledAccountResourceIds(
+  raw: string, pluginId: string, origin: 'bundled' | 'installed',
+): readonly string[] | null {
+  try {
+    const record: unknown = JSON.parse(raw);
     if (!record || typeof record !== 'object' || !('version' in record) || record.version !== 2 || !('manifest' in record)) return null;
     const buildValidated = origin === 'bundled' && 'manifestDigest' in record && typeof record.manifestDigest === 'string'
       && record.manifestDigest === digestBuildInputRecordManifest(record.manifest);

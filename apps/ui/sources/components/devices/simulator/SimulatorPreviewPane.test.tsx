@@ -4,6 +4,7 @@ import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
+import { PhoneFloatingChromeFixture } from '@/dev/testkit/fixtures/phoneFloatingChromeFixture';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import type { SimulatorPreviewViewModel } from '@/sync/domains/devices/simulator/types';
 
@@ -15,7 +16,7 @@ import { SimulatorPreviewPane } from './SimulatorPreviewPane';
 vi.mock('@/components/stream/renderers/AvccWebCodecsRenderer', () => import('@/components/stream/renderers/AvccWebCodecsRenderer.web'));
 vi.mock('react-native', async () => {
     const { createMeasuredImageMock, createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-    return createReactNativeWebMock({ Image: createMeasuredImageMock({ width: 390, height: 844 }) });
+    return createReactNativeWebMock({ Image: createMeasuredImageMock({ width: 1440, height: 720 }) });
 });
 
 vi.mock('@/text', async () => {
@@ -90,6 +91,13 @@ async function renderPane(viewModel: SimulatorPreviewViewModel, actions: Record<
 }
 
 describe('SimulatorPreviewPane', () => {
+    it('ends above the Voice bar that floats over the phone tab bar', async () => {
+        const screen = await renderScreen(<PhoneFloatingChromeFixture bar={56} voice={70}>
+            <SimulatorPreviewPane viewModel={selectedViewModel()} actions={{}} testID="simulator-preview" />
+        </PhoneFloatingChromeFixture>);
+        expect(StyleSheet.flatten(screen.findHostByTestId('simulator-preview')!.props.style).paddingBottom).toBe(126);
+    });
+
     it('qualifies retained devices after a failed inventory read without replacing the playing stream', async () => {
         const { selectSimulatorPreviewViewModel } = await import('@/sync/domains/devices/simulator/selectors');
         const { createSimulatorPreviewDaemonState, applySimulatorPreviewDaemonSnapshot } = await import('@/sync/domains/devices/simulator/runtimeState');
@@ -310,6 +318,32 @@ describe('SimulatorPreviewPane', () => {
         }
     });
 
+    it('shows the native Launch reason and exposes its operation and exit code', async () => {
+        const { Modal } = await import('@/modal');
+        const { createActionExecuteFailureError } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => undefined);
+        try {
+            const base = selectedViewModel();
+            const failure = { ok: false as const, errorCode: 'simulator_tool_failed', step: 'app_launch',
+                exitCode: 14, nativeErrorText: 'The application is not installed.' };
+            const screen = await renderPane({
+                ...base,
+                resource: { ...base.resource!, appId: 'example.app' },
+                controls: { ...base.controls, deviceOperations: ['app_launch'] },
+            }, { runDeviceOperation: async () => {
+                throw createActionExecuteFailureError({ ...failure, error: failure.errorCode, details: failure });
+            } });
+            await screen.pressByTestIdAsync('simulator-preview-bar-tools');
+            await screen.pressByTestIdAsync('simulator-preview-sidebands-app-launch');
+            expect(alert.mock.calls[0]?.[1]).toBe(failure.nativeErrorText);
+            await alert.mock.calls[0]?.[2]?.find(button => button.text === 'approvals.technicalDetails')?.onPress?.();
+            expect(alert.mock.calls[1]?.[1]).toContain('app_launch');
+            expect(alert.mock.calls[1]?.[1]).toContain('14');
+        } finally {
+            alert.mockRestore();
+        }
+    });
+
     it('keeps the stopped device chosen when switching it off gives it another id', async () => {
         const { useSimulatorPreview } = await import('@/sync/domains/devices/simulator/useSimulatorPreview');
         const base = selectedViewModel().resource!;
@@ -432,6 +466,47 @@ describe('SimulatorPreviewPane', () => {
             vi.unstubAllGlobals();
         }
     });
+    it('fits the displayed picture and its touch area when a held landscape frame gives way to portrait', async () => {
+        const landscape = selectedViewModel();
+        const screen = await renderPane(landscape);
+        const box = (id: string) => {
+            const { left, top, width, height } = StyleSheet.flatten(screen.findByTestId(id)!.props.style);
+            return { left, top, width, height };
+        };
+        const expectPictureAndTouchBoxes = (expected: ReturnType<typeof box>) => {
+            expect(box('simulator-preview-stream-picture')).toEqual(expected);
+            expect(box('simulator-preview-input-picture')).toEqual(expected);
+        };
+        const displayFrame = async (width: number, height: number) => {
+            await act(async () => {
+                screen.findHostByTestId('simulator-preview-stream-player-frame')!.props.onLoad?.({
+                    nativeEvent: { source: { width, height } },
+                });
+            });
+        };
+        const update = (stream: SimulatorPreviewViewModel['stream']) => screen.update(
+            <SimulatorPreviewPane viewModel={selectedViewModel({ stream })} actions={{}} testID="simulator-preview" />,
+        );
+        try {
+            await act(async () => {
+                screen.findByTestId('simulator-preview-stage')!.props.onLayout({
+                    nativeEvent: { layout: { x: 0, y: 0, width: 600, height: 500 } },
+                });
+            });
+            await displayFrame(1440, 720);
+            const landscapeBox = { left: 0, top: 100, width: 600, height: 300 };
+            expectPictureAndTouchBoxes(landscapeBox);
+            await update({ ...landscape.stream, phase: 'reconnecting' });
+            expect(screen.findByTestId('simulator-preview-stream-held')).toBeTruthy();
+            expectPictureAndTouchBoxes(landscapeBox);
+            await update({ ...landscape.stream, lastFrameUrl: 'data:image/jpeg;base64,BAUG' });
+            await displayFrame(720, 1440);
+            expectPictureAndTouchBoxes({ left: 175, top: 0, width: 250, height: 500 });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('says once, on the stage, when this browser cannot play the device video, with no retry that cannot help', async () => {
         vi.stubGlobal('VideoDecoder', undefined);
         try {

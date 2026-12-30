@@ -1,11 +1,26 @@
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { getActionSpec, readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions';
 import { describe, expect, it, vi } from 'vitest';
 
+import { createActionOperationRunner } from './actionOperationRunner';
+import { createActionOperationStore } from './actionOperationStore';
+import { createDeferred } from '@/testkit/async/deferred';
+import { withTempDir } from '@/testkit/fs/tempDir';
+import { WorkspaceSyncController } from '@/workspaces/sync/workspaceSyncController';
+import { createWorkspaceSyncMutagenAdapter } from '@/workspaces/sync/workspaceSyncMutagenAdapter';
+import { createWorkspaceRootOwnershipManager } from '@/workspaces/sync/workspaceSyncRootOwnership';
+import { workspaceSyncTargetBootstrap } from '@/workspaces/sync/workspaceSyncTargetBootstrap';
+import { listenWorkspaceSyncBroker } from '@/workspaces/sync/transport/workspaceSyncBroker';
+import { WorkspaceSyncBrokerClient } from '@/workspaces/sync/transport/workspaceSyncBrokerClient.testkit';
+import type { MutagenSessionSummaryV1 } from '@/workspaces/sync/transport/workspaceSyncBrokerProtocol';
 import { coordinateTrackedSessionHandoff } from './sessionHandoffCoordinator';
 import { computeWorkspaceSyncPolicyDigest } from '@/workspaces/sync/workspaceSyncTypes';
 import { createWorkspaceSyncHandoffAdapter } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
 import { admitSessionHandoffExistingState, createSessionHandoffPreflightMachineRpc } from '@/session/handoff/sessionHandoffPreflightMachineRpc';
 import type { SessionHandoffStatus } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 
 const allFilesPolicyInput = {
   v: 1 as const,
@@ -95,6 +110,67 @@ function createDeps(overrides: Record<string, unknown> = {}) {
 }
 
 describe('tracked session handoff coordinator', () => {
+  it.each(['completed', 'offline', 'lost Start reply'])('coordinates the recap with the workspace (%s)', async outcome => {
+    const operationId = 'recap-operation';
+    const action = { kind: 'copy_once' as const, contentPolicy: allFilesContentPolicy };
+    const refusal = { ok: false as const, errorCode: 'target_unavailable', error: 'The other computer is offline' };
+    const steps: string[] = [];
+    const { deps } = createDeps({
+      workspaceSyncAdapter: {
+        prepare: async () => {
+          steps.push('prepare');
+          if (outcome === 'offline') throw refusal;
+          return { kind: 'copy_once', operationId, action };
+        },
+        finalize: async () => { steps.push('finalize'); return { kind: 'copy_once', operationId }; },
+        commit: async () => { steps.push('release'); return { kind: 'copy_once', operationId }; },
+        abort: async () => { steps.push('abort'); },
+      },
+    });
+    const recap = {
+      leave: async () => { steps.push('leave'); return null; },
+      start: async () => {
+        steps.push('start');
+        if (outcome === 'lost Start reply') throw new Error('The App disconnected before acknowledging Start');
+        return { ok: true as const, result: { sessionId: 'session-1' } };
+      },
+    };
+    const result = await coordinateTrackedSessionHandoff({
+      input: { operationId, sessionId: 'session-1', targetMachineId: 'target-machine', workspaceAction: action,
+        workspaceSyncSourceRootPath: '/owner/repo', workspaceSyncTargetRootPath: '/guest/repo' },
+      signal: new AbortController().signal, ...deps, recap,
+    });
+    if (outcome === 'offline') {
+      expect(result).toMatchObject(refusal);
+      expect(steps).toEqual(['prepare']);
+    } else if (outcome === 'lost Start reply') {
+      expect(result).toMatchObject({ ok: false, errorCode: 'outcome_unknown',
+        details: { workspace: { kind: 'copied', operationId } } });
+      expect(steps).toEqual(['prepare', 'leave', 'finalize', 'start', 'release']);
+    } else {
+      expect(result).toMatchObject({ ok: true, result: { handoffId: operationId, workspace: { kind: 'copied', operationId } } });
+      expect(steps).toEqual(['prepare', 'leave', 'finalize', 'start', 'release']);
+    }
+  });
+
+  it.each([
+    ['machine_unavailable', 'machine_unavailable'],
+    ['custodian_only', 'RPC_FORBIDDEN'],
+  ])('reports target preflight failure %s as %s', async (causeCode, errorCode) => {
+    const failureCause = { phase: 'rpc.admission.machine', errorClass: 'RpcError', errorCode: causeCode, httpStatus: 403 };
+    const refusal = createRpcCallError({ error: 'Forbidden', errorCode: 'RPC_FORBIDDEN', failureCause, effectAttempted: false });
+    const rpc = createSessionHandoffPreflightMachineRpc({
+      callMachine: async () => { throw refusal; },
+    });
+    await expect(rpc({
+      credentials: { token: 'fixture', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+      machineId: 'target-machine',
+      method: RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET,
+      request: { sessionId: 'session-1', sourceMachineId: 'source-machine', targetMachineId: 'target-machine',
+        targetPath: '/repo', sourceSessionStorageMode: 'persisted' },
+    })).rejects.toMatchObject({ rpcErrorCode: errorCode, failureCause, effectAttempted: false });
+  });
+
   it('probes both peers concurrently before checking the target existing state', async () => {
     const calls: Array<{ machineId: string; method: string }> = [];
     let inFlight = 0;
@@ -160,6 +236,40 @@ describe('tracked session handoff coordinator', () => {
     expect(await coordinateTrackedSessionHandoff({ input: { ...existingInput, targetDirectory: { kind: 'managed' } },
       signal: new AbortController().signal, ...deps })).toMatchObject({ ok: false, errorCode: 'existing_session_state_unavailable' });
     expect(deps.start).not.toHaveBeenCalled();
+  });
+
+  it('refuses Stop once the replacement Session starts and completes the handoff', async () => {
+    const scope = { accountId: 'account', machineId: 'source-machine', sessionId: 'session-1' };
+    const operationId = 'late-stop';
+    const action = getActionSpec('session.handoff');
+    const store = createActionOperationStore();
+    const runner = createActionOperationRunner({ store, generateOperationId: () => operationId,
+      resolveAction: () => ({ actionId: action.id, title: action.title, operation: action.operation }) });
+    const confirming = createDeferred();
+    const acceptCustody = createDeferred();
+    const { deps } = createDeps({
+      confirmTarget: async () => {
+        confirming.resolve();
+        await acceptCustody.promise;
+        return { ok: true };
+      },
+    });
+    const input = { sessionId: scope.sessionId, targetMachineId: 'target-machine' };
+    const result = runner.observe({ actionId: action.id, requestId: operationId, scope, input, response: 'terminal',
+      cancellation: 'supported', execute: ({ signal, publishOwnerUpdate }) =>
+        coordinateTrackedSessionHandoff({ ...deps, input, signal, publishOwnerUpdate }),
+    });
+    await Promise.race([confirming.promise, result.then(() => { throw new Error('Target never started'); })]);
+    try {
+      await expect(runner.requestCancellation(scope, operationId, { assertCurrent: async () => {} }))
+        .resolves.toEqual({ kind: 'unsupported' });
+      expect(store.get(scope, operationId)?.cancellation).toBe('unsupported');
+    } finally {
+      acceptCustody.resolve();
+      await result;
+    }
+    await expect(result).resolves.toMatchObject({ ok: true, result: { status: { status: 'completed' } } });
+    expect(deps.abort).not.toHaveBeenCalled();
   });
 
   it('finishes local launch and commit when cancellation arrives after binding begins', async () => {
@@ -478,7 +588,7 @@ describe('tracked session handoff coordinator', () => {
     });
   });
 
-  it('waits for explicit user Resume and continues the parent sequence exactly once after recovery', async () => {
+  it.each([false, true])('waits for explicit user Resume and continues once (saved progress: %s)', async (savedProgress) => {
     let releaseWait: (() => void) | undefined;
     const waitForResume = new Promise<void>((resolve) => {
       releaseWait = resolve;
@@ -493,6 +603,13 @@ describe('tracked session handoff coordinator', () => {
           ...status('staging_target'),
           jobId: 'prepare_handoff-1',
           status: 'awaiting_user_resume',
+          ...(savedProgress ? { progress: {
+            updatedAtMs: 123,
+            checkpoint: 'import_session',
+            planned: { totalBytes: 4096 },
+            transferred: { bytes: 1024 },
+            resumable: true,
+          } } : {}),
         });
         await waitForResume;
         return prepared;
@@ -508,19 +625,21 @@ describe('tracked session handoff coordinator', () => {
       settled = true;
     });
 
-    await vi.waitFor(() => {
-      expect(deps.publishOwnerUpdate).toHaveBeenCalledWith({
-        progress: {
-          phase: 'awaiting_user_resume',
-          label: 'Waiting for Resume',
-        },
+    try {
+      await vi.waitFor(() => {
+        expect(deps.publishOwnerUpdate).toHaveBeenCalledWith({
+          progress: {
+            phase: 'awaiting_user_resume',
+            label: 'Waiting for Resume',
+          },
+        });
       });
-    });
-    expect(settled).toBe(false);
-    expect(deps.prepareTarget).toHaveBeenCalledTimes(1);
-    expect(calls).toEqual([]);
-
-    releaseWait?.();
+      expect(settled).toBe(false);
+      expect(deps.prepareTarget).toHaveBeenCalledTimes(1);
+      expect(calls).toEqual([]);
+    } finally {
+      releaseWait?.();
+    }
     const result = await resultPromise;
 
     expect(result.ok).toBe(true);
@@ -686,7 +805,8 @@ describe('tracked session handoff coordinator', () => {
     expect(workspaceSyncAdapter.abort).toHaveBeenCalledOnce();
   });
 
-  it('preserves retry authority when durable relationship publication has an unknown outcome', async () => {
+  it.each([false, true])('preserves retry authority for an unknown relationship publication with Stop=%s', async stop => {
+    const controller = new AbortController();
     const workspaceSyncAdapter = {
       prepare: vi.fn(async (input: { operationId: string; action: { kind: 'create_relationship' } }) => ({
         kind: input.action.kind,
@@ -695,6 +815,7 @@ describe('tracked session handoff coordinator', () => {
         action: input.action,
       })),
       finalize: vi.fn(async () => {
+        if (stop) controller.abort();
         throw Object.assign(new Error('settings outcome unknown'), { code: 'indeterminate' });
       }),
       commit: vi.fn(),
@@ -717,13 +838,21 @@ describe('tracked session handoff coordinator', () => {
         workspaceSyncSourceRootPath: '/source/repo',
         workspaceSyncTargetRootPath: '/target/repo',
       },
-      signal: new AbortController().signal,
+      signal: controller.signal,
       ...deps,
     });
 
-    expect(result).toEqual({ ok: false, errorCode: 'indeterminate', error: 'settings outcome unknown' });
+    if (stop) {
+      expect(result).toMatchObject({
+        ok: false, errorCode: 'cancelled',
+        details: { warning: 'session_handoff_cancellation_unconfirmed', interruptedCommand: 'indeterminate' },
+      });
+      expect(deps.abort).toHaveBeenCalledWith(expect.objectContaining({ machineId: 'source-machine' }));
+    } else {
+      expect(result).toEqual({ ok: false, errorCode: 'indeterminate', error: 'settings outcome unknown' });
+      expect(deps.abort).not.toHaveBeenCalled();
+    }
     expect(workspaceSyncAdapter.abort).not.toHaveBeenCalled();
-    expect(deps.abort).not.toHaveBeenCalled();
     expect(deps.commitTarget).not.toHaveBeenCalled();
   });
 
@@ -808,6 +937,166 @@ describe('tracked session handoff coordinator', () => {
     }));
   });
 
+  it.each(['created destination', 'existing destination', 'unreachable destination'] as const)(
+    'settles a Stop received during a dispatched copy at the %s',
+    async destination => withTempDir('handoff-stop-', async directory => {
+      const wasPresent = destination === 'existing destination';
+      const targetReachable = destination !== 'unreachable destination';
+      const scope = { accountId: 'account', machineId: 'source-machine', sessionId: 'session' };
+      const targetMachineId = 'target-machine';
+      const operationId = 'copy-operation';
+      const source = { id: 'source-ref', serverId: 'home', rootPath: join(directory, 'source'),
+        machineId: scope.machineId, createdAtMs: 1 };
+      const target = { ...source, id: 'target-ref', rootPath: join(directory, 'target'), machineId: targetMachineId };
+      const originalFile = join(target.rootPath, 'owned-by-user.txt');
+      const partialFile = join(target.rootPath, 'partial.txt');
+      await mkdir(source.rootPath);
+      if (wasPresent) {
+        await mkdir(target.rootPath);
+        await writeFile(originalFile, 'original destination content');
+      }
+
+      const flushIssued = createDeferred();
+      const nativeStopped = createDeferred();
+      const terminateIssued = createDeferred();
+      const answerTerminate = createDeferred();
+      const socketPath = join(directory, 'broker.sock');
+      const launchSecret = Buffer.alloc(32, 1);
+      const broker = await listenWorkspaceSyncBroker({ socketPath, launchSecret, openExternalStream: async () => {
+        throw new Error('The native manager fixture owns the transfer');
+      } });
+      const client = new WorkspaceSyncBrokerClient({ endpointPath: socketPath, brokerInstanceId: broker.brokerInstanceId,
+        launchNonce: broker.launchNonce, launchSecret, sidecarPid: process.pid });
+      let native: MutagenSessionSummaryV1 | null = null;
+      client.onCommand(async (command, signal) => {
+        if (command.t === 'list') return { sessions: native ? [native] : [], nextCursor: null };
+        if (command.t === 'get') return native;
+        if (command.t === 'create') {
+          const endpoint = (url: string): MutagenSessionSummaryV1['alpha'] => ({ protocol: 'external', host: new URL(url).hostname, path: '',
+            state: { connected: true, scanned: true, scanProblemCount: 0, transitionProblemCount: 0 } });
+          native = { identifier: 'copy-native', name: command.session.name, labels: command.session.labels,
+            alpha: endpoint(command.session.alpha), beta: endpoint(command.session.beta), mode: command.session.mode,
+            paused: true, status: 'watching', successfulCycles: 0, conflictCount: 0 };
+        } else if (command.t === 'resume' && native) {
+          native = { ...native, paused: false };
+        } else if (command.t === 'flush') {
+          const stopped = new Promise<never>((_resolve, reject) => {
+            signal.addEventListener('abort', () => { nativeStopped.resolve(); reject(signal.reason); }, { once: true });
+          });
+          await writeFile(partialFile, 'bytes already written by the native transfer');
+          flushIssued.resolve();
+          return await stopped;
+        } else if (command.t === 'terminate') {
+          terminateIssued.resolve();
+          await answerTerminate.promise;
+          native = null;
+        } else {
+          throw new Error(`Unexpected native command ${command.t}`);
+        }
+        return native;
+      });
+
+      const roots = createWorkspaceRootOwnershipManager({ lockDirectory: join(directory, 'locks') });
+      const resolveWorkspaceRef = (id: string) => [source, target].find(ref => ref.id === id) ?? null;
+      const sync = new WorkspaceSyncController({
+        localMachineId: scope.machineId, localServerId: 'home', rootOwnershipManager: roots, resolveWorkspaceRef,
+        lifecycle: { start: async () => undefined, stop: async () => undefined },
+        adapter: createWorkspaceSyncMutagenAdapter({ resolveWorkspaceRef,
+          send: (command, signal, owner) => broker.command(command, { signal, operationId: owner }) }),
+      });
+      const workspaceSyncAdapter = createWorkspaceSyncHandoffAdapter({ sync, bootstrap: async () => {
+        const boot = await workspaceSyncTargetBootstrap({ rootPath: target.rootPath, relationshipId: operationId,
+          endpointRole: 'beta', targetWorkspaceRefId: target.id, policyDigest: allFilesContentPolicy.policyDigest,
+          materializationDirectory: join(directory, 'materialization'), rootOwnershipManager: roots,
+          contentSelection: allFilesContentPolicy.selection, createIfMissing: true, targetBootstrap: 'use_existing' });
+        return { targetWorkspace: target, ownershipHandles: boot.ownershipHandles, release: async () => {
+          try {
+            if (!targetReachable) throw new Error('Other computer unreachable');
+            await boot.materializationCustody?.abort();
+          } finally {
+            await boot.release();
+          }
+        } };
+      } });
+      const store = createActionOperationStore();
+      const spec = getActionSpec('session.handoff');
+      const runner = createActionOperationRunner({ store, generateOperationId: () => operationId,
+        resolveAction: () => ({ actionId: spec.id, title: spec.title, operation: spec.operation }) });
+      let originalUsable = true;
+      const abort = vi.fn(async ({ machineId }: { machineId: string }) => {
+        if (machineId === scope.machineId) originalUsable = true;
+        if (machineId === targetMachineId) {
+          if (!targetReachable) throw new Error('Other computer unreachable');
+          return { ok: false, errorCode: 'not_found' };
+        }
+        return { handoffId: started.handoffId, status: { ...status('staging_target'), status: 'aborted' } };
+      });
+      const { deps } = createDeps({ workspaceSyncAdapter, abort, start: async () => {
+        originalUsable = false;
+        return { ok: true, result: { ...started, status: { ...started.status, recoveryActions: ['restart_on_source'] } } };
+      } });
+      const input = {
+        operationId, sessionId: scope.sessionId, targetMachineId, targetPath: target.rootPath,
+        workspaceAction: { kind: 'copy_once' as const, contentPolicy: allFilesContentPolicy },
+        workspaceSyncSourceRootPath: source.rootPath, workspaceSyncTargetRootPath: target.rootPath,
+        workspaceSyncSourceWorkspaceRefId: source.id, workspaceSyncTargetWorkspaceRefId: target.id,
+      };
+      try {
+        await client.connectControl();
+        const result = runner.observe({ actionId: spec.id, scope, requestId: 'copy-request', input,
+          response: 'terminal', cancellation: 'supported',
+          execute: ({ signal, publishOwnerUpdate }) => coordinateTrackedSessionHandoff({
+            ...deps, input, signal, publishOwnerUpdate,
+          }),
+        });
+        await Promise.race([flushIssued.promise, result.then(value => {
+          throw new Error(`Handoff settled before sending the native copy: ${JSON.stringify(value)}`);
+        })]);
+        expect(store.get(scope, operationId)?.progress).toMatchObject({ phase: 'workspace_copy' });
+        await expect(runner.requestCancellation(scope, operationId, { assertCurrent: async () => {} }))
+          .resolves.toEqual({ kind: 'requested' });
+        await nativeStopped.promise;
+        const ended = await Promise.race([
+          result.then(value => ({ kind: 'settled' as const, value })),
+          terminateIssued.promise.then(() => ({ kind: 'terminating' as const })),
+        ]);
+        if (ended.kind === 'terminating') {
+          expect(store.get(scope, operationId)?.state).toBe('running');
+          answerTerminate.resolve();
+        }
+        await expect(result).resolves.toMatchObject({ ok: false, errorCode: 'cancelled' });
+        const snapshot = store.get(scope, operationId)!;
+        expect(snapshot.state).toBe('cancelled');
+        expect(ended.kind).toBe('terminating');
+        expect(readActionOperationTerminalResultV1(snapshot)).toMatchObject({
+          ok: false, errorCode: 'cancelled', details: {
+            interruptedCommand: 'indeterminate',
+            handoffRecovery: { kind: 'session_handoff_source_stopped' },
+            ...(!targetReachable ? { warning: 'session_handoff_cancellation_unconfirmed' } : {}),
+          },
+        });
+        if (targetReachable) expect(snapshot.result).not.toHaveProperty('warning');
+        expect(abort).toHaveBeenCalledWith(expect.objectContaining({ machineId: targetMachineId }));
+        expect(originalUsable).toBe(true);
+        expect(native).toBeNull();
+        expect(deps.cleanupSource).not.toHaveBeenCalled();
+        expect(deps.prepareTarget).not.toHaveBeenCalled();
+        if (wasPresent) {
+          await expect(readFile(originalFile, 'utf8')).resolves.toBe('original destination content');
+        } else if (targetReachable) {
+          await expect(stat(target.rootPath)).rejects.toMatchObject({ code: 'ENOENT' });
+        } else {
+          await expect(stat(partialFile)).resolves.toBeDefined();
+        }
+      } finally {
+        answerTerminate.resolve();
+        await sync.shutdown();
+        await client.close();
+        await broker.close();
+      }
+    }),
+  );
+
   it('releases a prepared workspace when cancellation happens before a handoff id exists', async () => {
     const controller = new AbortController();
     const workspaceSyncAdapter = {
@@ -883,13 +1172,18 @@ describe('tracked session handoff coordinator', () => {
     expect(workspaceSyncAdapter.abort).toHaveBeenCalledTimes(step === 'copying the workspace' ? 0 : 1);
   });
 
-  it('acknowledges cancellation only after both handoff owners report aborted', async () => {
+  it('settles Stop during Importing session state even when the interrupted RPC answers with a refusal', async () => {
     const controller = new AbortController();
+    const importing = createDeferred();
     const { deps } = createDeps({
       prepareTarget: vi.fn(async () => ({ handoffId: 'handoff-1', status: status('staging_target') })),
-      observePreparedTarget: vi.fn(async (_request, signal: AbortSignal) => await new Promise<never>((_resolve, reject) => {
-        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
-      })),
+      observePreparedTarget: vi.fn(async (_request, signal: AbortSignal, onStatus: (value: SessionHandoffStatus) => void) => {
+        onStatus({ ...status('staging_target'), progress: { updatedAtMs: 1, checkpoint: 'import_session',
+          planned: {}, transferred: {}, resumable: false } });
+        importing.resolve();
+        await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+        return { ok: false, errorCode: 'target_unavailable' };
+      }),
       abort: vi.fn(async () => ({
         handoffId: 'handoff-1',
         status: { ...status('staging_target'), status: 'aborted' },
@@ -900,16 +1194,17 @@ describe('tracked session handoff coordinator', () => {
       signal: controller.signal,
       ...deps,
     });
-    await vi.waitFor(() => expect(deps.observePreparedTarget).toHaveBeenCalled());
-    const reason = new Error('cancel');
-    reason.name = 'AbortError';
-    controller.abort(reason);
+    await importing.promise;
+    expect(deps.publishOwnerUpdate).toHaveBeenCalledWith({
+      progress: { phase: 'workspace_import_session', label: 'Importing session state' },
+    });
+    controller.abort();
 
     await expect(operation).resolves.toEqual({ ok: false, errorCode: 'cancelled', error: 'cancelled' });
     expect(deps.abort).toHaveBeenCalledTimes(2);
   });
 
-  it('fails cancellation when either handoff owner does not acknowledge abort', async () => {
+  it('adds a warning when the source owner does not acknowledge Stop', async () => {
     const controller = new AbortController();
     const abort = vi.fn()
       .mockResolvedValueOnce({
@@ -936,8 +1231,9 @@ describe('tracked session handoff coordinator', () => {
 
     await expect(operation).resolves.toEqual({
       ok: false,
-      errorCode: 'session_handoff_cancellation_unconfirmed',
-      error: 'session_handoff_cancellation_unconfirmed',
+      errorCode: 'cancelled',
+      error: 'cancelled',
+      details: { warning: 'session_handoff_cancellation_unconfirmed' },
     });
     expect(abort).toHaveBeenCalledTimes(2);
   });

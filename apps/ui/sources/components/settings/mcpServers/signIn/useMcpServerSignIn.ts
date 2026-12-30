@@ -82,9 +82,15 @@ const IDLE: Local = { kind: 'idle' };
 
 function failureView(
   code: string | undefined,
-): Extract<McpSignInView, { state: 'did_not_finish' | 'no_machine_online' | 'client_refused' | 'invalid_client' }> {
+): Extract<McpSignInView, { state: 'did_not_finish' | 'https_address_required' | 'no_machine_online' | 'client_refused' | 'invalid_client' }> {
+  if (code === 'mcp_oauth_resource_requires_https') return { state: 'https_address_required' };
   if (code === 'no_machine_online' || code === 'client_refused' || code === 'invalid_client') return { state: code };
   return { state: 'did_not_finish', ...(code ? { diagnosticCode: code } : {}) };
+}
+
+/** A failure that was thrown rather than answered, for example settings that could not load. */
+function thrownFailureCode(cause: unknown): string | undefined {
+  return cause && typeof cause === 'object' && 'code' in cause && typeof cause.code === 'string' ? cause.code : undefined;
 }
 
 const EMPTY_MCP_SIGN_IN_PROFILE_SCOPE: StorageSubscriptionScope = Object.freeze({});
@@ -208,7 +214,7 @@ export function useMcpServerSignIn(
         fail('code' in response ? response.code : undefined);
         return false;
       } catch (cause) {
-        fail(cause && typeof cause === 'object' && 'code' in cause && typeof cause.code === 'string' ? cause.code : undefined);
+        fail(thrownFailureCode(cause));
         return false;
       }
     },
@@ -245,7 +251,7 @@ export function useMcpServerSignIn(
         ...(startOptions?.stepUp ? { stepUp: true } : {}),
         ...(startOptions?.client !== undefined ? { client: startOptions.client } : {}),
         ...(startOptions?.scopes !== undefined ? { scopes: startOptions.scopes } : {}),
-      });
+      }).catch((cause: unknown) => ({ ok: false as const, errorCode: thrownFailureCode(cause) }));
       if (!isLocalCurrent(starting) || !execution.isCurrent()) return;
       if (!result.ok) {
         setLocal({ kind: 'failed', view: failureView(result.errorCode), baseline: fingerprint });

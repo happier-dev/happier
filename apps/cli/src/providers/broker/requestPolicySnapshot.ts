@@ -24,7 +24,7 @@ export async function resolveTeamCredentialBrokerRequestPolicy(input: Readonly<{
     observation = { resourceRevision: resource.revision, source: resource.source, policy: resource.requestPolicy };
   }
   const share = await input.shareAdmission.admit({ teamId: input.authority.teamId, resourceId: input.authority.resourceId,
-    source: observation.source, route: 'brokered' });
+    source: observation.source, route: 'brokered', recipientAccountId: input.authority.initiator.accountId });
   const read = await resolveTeamCredentialBrokerSourceCatalogObservation({
     machineId: input.machineId, teamId: input.authority.teamId, resourceId: input.authority.resourceId,
     expectedResourceRevision: observation.resourceRevision, source: observation.source,

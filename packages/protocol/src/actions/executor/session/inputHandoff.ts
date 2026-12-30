@@ -10,7 +10,7 @@ import type { SessionInputHandoffInputV1 } from '../../../sessions/messages/sess
 import type { ActionSessionAddressV1 } from '../../sessionAddressV1.js';
 
 /** Host-only handoff intent for the ordinary Send child. */
-export const sessionInputHandoffSend = Symbol('sessionInputHandoffSend');
+export const sessionInputEnqueue = Symbol('sessionInputEnqueue');
 
 /** The Session owner orchestrates ordinary child Actions; it never inherits their consent. */
 export async function executeSessionInputHandoffV1(args: Readonly<{
@@ -50,7 +50,7 @@ export async function executeSessionInputHandoffV1(args: Readonly<{
   };
   return completeActionResult(await runSessionInputHandoffV1(input, {
     send: ({ session, input: content, idempotencyKey }) => {
-      const sendContext = { ...childContext, serverId: session.serverId, [sessionInputHandoffSend]: true };
+      const sendContext = { ...childContext, serverId: session.serverId, [sessionInputEnqueue]: true };
       return child(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
         sessionId: session.sessionId, message: content.text,
         ...(context.actionCaller?.kind === 'plugin' ? { idempotencyKey } : {}),

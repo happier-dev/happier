@@ -32,12 +32,11 @@ import type {
 type UsePetSourceActionRowsParams = Readonly<{
     selectPet: (input: PetChooseInputV1) => Promise<ActionExecuteResult>;
     detectedPetRows: readonly DetectedPet[];
-    importAccountPet: (pet: PetImportCandidate) => void | Promise<void>;
+    importAccountPet?: (pet: PetImportCandidate) => void | Promise<void>;
     importLocalPet: (pet: PetImportCandidate) => void | Promise<void>;
     localPetRows: readonly LocalDevicePetRow[];
     petsSelectedPetOverride: PetSelectedPetOverride;
     removeLocalPet: (pet: LocalDevicePetRow) => void | Promise<void>;
-    syncEnabled: boolean;
     targetMachineId: string;
     targetServerId: string;
 }>;
@@ -46,15 +45,6 @@ export function usePetSourceActionRows(params: UsePetSourceActionRowsParams): Re
     detectedPetTileRows: DetectedDevicePetSelectorItem[];
     localSelectorRows: LocalDevicePetSelectorItem[];
 }> {
-    const buildAccountImportAction = React.useCallback((pet: PetImportCandidate): ItemAction => ({
-        id: IMPORT_TO_ACCOUNT_ACTION_ID,
-        title: t('settingsPets.importToAccountTitle'),
-        subtitle: t('settingsPets.importToAccountSubtitle'),
-        icon: 'cloud-arrow-up',
-        inlineTestID: importToAccountActionTestId(pet.petId),
-        onPress: async () => params.importAccountPet(pet),
-    }), [params]);
-
     const buildDetectedPetActions = React.useCallback((pet: DetectedPet): ItemAction[] => {
         const actions: ItemAction[] = [
             {
@@ -66,9 +56,19 @@ export function usePetSourceActionRows(params: UsePetSourceActionRowsParams): Re
                 onPress: async () => params.importLocalPet(pet),
             },
         ];
-        if (params.syncEnabled) actions.push(buildAccountImportAction(pet));
+        const { importAccountPet } = params;
+        if (importAccountPet) {
+            actions.push({
+                id: IMPORT_TO_ACCOUNT_ACTION_ID,
+                title: t('settingsPets.importToAccountTitle'),
+                subtitle: t('settingsPets.importToAccountSubtitle'),
+                icon: 'cloud-arrow-up',
+                inlineTestID: importToAccountActionTestId(pet.petId),
+                onPress: async () => importAccountPet(pet),
+            });
+        }
         return actions;
-    }, [buildAccountImportAction, params]);
+    }, [params]);
 
     const renderLocalPetActions = React.useCallback((pet: LocalDevicePetRow) => (
         <ItemRowActions

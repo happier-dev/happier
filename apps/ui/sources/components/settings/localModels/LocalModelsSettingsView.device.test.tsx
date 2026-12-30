@@ -13,6 +13,7 @@ import { createMemNativeDownload } from '@/dev/testkit/mocks/modelPackFileSystem
 import { resolveModelPackManifestUrl } from '@/voice/modelPacks/manifests';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
 import { t } from '@/text';
+import { ModalProvider } from '@/modal';
 import * as backgroundTasks from '@/utils/system/fireAndForget';
 
 // The test renderer supplies no native viewport for the windowed Machine roster.
@@ -106,6 +107,50 @@ describe('LocalModelsSettingsView (native This device & speech filter)', () => {
         expect(requests).toEqual([]);
     });
 
+    it('recovers the This device shelf after a failed removal when the installer later removes that pack', async () => {
+        const [pack, other] = devicePacks;
+        if (!pack || !other) throw new Error('Expected two published device packs');
+        for (const entry of [pack, other]) {
+            filesystem.files.set(`${filesystem.root}/${entry.packId}/pack.json`, new TextEncoder().encode(JSON.stringify({
+                packId: entry.packId, kind: entry.kind, model: entry.model, version: 'v1',
+                files: [{ path: 'model.onnx', url: 'https://models.example.test/model.onnx', sizeBytes: 1,
+                    sha256: '4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a' }],
+            })));
+        }
+        await account.restore({ settings: { experiments: true }, machines: [] });
+        const screen = await renderScreen(<LocalModelsSettingsView />, { wrapper: ModalProvider });
+        await settle();
+        await screen.pressByTestIdAsync('local-models-target-device');
+        await screen.pressByTestIdAsync('local-models-target.chip');
+        await vi.waitFor(() => expect(screen.findHostByTestId('local-models-target.picker-device')?.props.accessibilityState?.selected).toBe(true));
+        await screen.pressByTestIdAsync('local-models-target.picker-device');
+
+        const row = `local-model-${pack.packId}`;
+        const refusal = 'Device refused to remove files';
+        const actionErrorIsVisible = () => screen.findAllByTestId(row)
+            .some(node => typeof node.props.subtitle === 'string' && node.props.subtitle.includes(refusal));
+        const deletion = vi.spyOn(filesystem.fs.Directory.prototype, 'delete').mockImplementationOnce(() => {
+            throw new Error(refusal);
+        });
+        await screen.pressByTestIdAsync(`${row}-more`);
+        await screen.pressByTestIdAsync('remove');
+        await vi.waitFor(() => expect(screen.findHostByTestId('web-modal-confirm')).not.toBeNull());
+        await screen.pressByTestIdAsync('web-modal-confirm');
+        await vi.waitFor(() => expect(actionErrorIsVisible()).toBe(true));
+        deletion.mockRestore();
+
+        const { removeModelPack } = await import('@/voice/modelPacks/installer.native');
+        await act(async () => { await removeModelPack({ packId: other.packId }); });
+        expect(screen.findHostByTestId(`local-model-${other.packId}-download`)).not.toBeNull();
+        expect(actionErrorIsVisible()).toBe(true);
+
+        await act(async () => { await removeModelPack({ packId: pack.packId }); });
+        expect(screen.findHostByTestId(`${row}-download`)).not.toBeNull();
+        expect(actionErrorIsVisible()).toBe(false);
+        expect(requests).toEqual([]);
+        await screen.unmount();
+    });
+
     it('manages native This device models even when no Machine is online, with zero model RPCs', async () => {
         const installedPack = devicePacks[0]!;
         const availablePack = devicePacks[1] ?? devicePacks[0]!;
@@ -169,6 +214,9 @@ describe('LocalModelsSettingsView (native This device & speech filter)', () => {
         expect(modelRequests()).toEqual([]);
         expect(read.mock.contexts.filter(file => file.uri.endsWith('/pack.json'))).toHaveLength(0);
         expect(screen.findByTestId(`local-model-${installedPack.packId}-more`)).not.toBeNull();
+        const targetChip = screen.findHostByTestId('local-models-target.chip');
+        expect(targetChip).not.toBeNull();
+        expect(screen.getTextContent(targetChip!)).toContain(t('localModels.thisDevice'));
         // Opening the chooser keeps the device observation and shows its last reported inventory.
         await screen.pressByTestIdAsync('local-models-target.chip');
         const total = t('localModels.installedUsed', {
@@ -176,7 +224,11 @@ describe('LocalModelsSettingsView (native This device & speech filter)', () => {
         });
         await vi.waitFor(() => expect(screen.findHostByTestId('local-models-target.picker-list')).not.toBeNull());
         const deviceChoice = screen.findHostByTestId('local-models-target.picker-device');
-        expect(deviceChoice).not.toBeNull();
+        expect(deviceChoice?.props.accessibilityState?.selected).toBe(true);
+        await act(async () => { reportPopoverContentLayout(screen.tree, { width: 320, height: 400 }); });
+        const machineChoice = screen.findByTestId('local-models-target.picker-option:offline-machine');
+        expect(machineChoice).not.toBeNull();
+        expect(machineChoice?.props.accessibilityState?.selected).not.toBe(true);
         expect(deviceChoice?.findAll(node => typeof node.props.children === 'string' && node.props.children.includes(total)).length)
             .toBeGreaterThan(0);
         expect(screen.findHostByTestId(`local-model-${installedPack.packId}-more`)).not.toBeNull();
@@ -205,7 +257,18 @@ describe('LocalModelsSettingsView (native This device & speech filter)', () => {
         expect(screen.findHostByTestId(`local-model-${installedPack.packId}-more`)).not.toBeNull();
         expect(modelRequests()).toEqual([]);
 
-        // Voice execution Machine stays untouched
+        await act(async () => { await account.home.setActionPolicy(serverId, 'settings.set', 'ui', 'allowed'); });
+        await screen.pressByTestIdAsync('local-models-target-device');
+        await vi.waitFor(() => expect(screen.findHostByTestId(`local-model-${installedPack.packId}-more`)).toBeNull());
+        await screen.pressByTestIdAsync('local-models-target-device');
+        await vi.waitFor(() => expect(screen.findHostByTestId(`local-model-${installedPack.packId}-more`)).not.toBeNull());
+
+        await screen.pressByTestIdAsync('local-models-target.chip');
+        await vi.waitFor(() => expect(screen.findHostByTestId('local-models-target.picker-list')).not.toBeNull());
+        await act(async () => { reportPopoverContentLayout(screen.tree, { width: 320, height: 400 }); });
+        await screen.pressByTestIdAsync('local-models-target.picker-option:offline-machine');
+        await vi.waitFor(() => expect(screen.findHostByTestId(`local-model-${installedPack.packId}-more`)).toBeNull());
+
         expect(storage.getState().settings.voice.executionMachine).toEqual({ mode: 'fixed', machineId: 'offline-machine' });
     });
 });

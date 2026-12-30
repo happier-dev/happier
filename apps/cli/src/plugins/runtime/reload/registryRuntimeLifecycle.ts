@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import type { AccountPluginDeclarationCensus } from '@/plugins/availability/accountReads';
 import { collectBlockingPluginReloadDiagnostics } from './diagnostics';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -10,6 +12,8 @@ import { loadPluginsFromState } from '@/plugins/discovery/load/installed';
 import { readGeneratedPluginUiArtifactsManifest } from '@/plugins/install/ui/generatedArtifacts';
 import {
   createPluginOptionalAccessResolver,
+  isPluginGenerationMissingOrDamaged,
+  projectRejectedPluginGeneration,
   readPreparedImmutablePluginGeneration,
   type CurrentCommittedPluginGeneration,
 } from '@/plugins/store/registry/generationStore';
@@ -135,6 +139,8 @@ async function createCandidateGenerationAuthority(params: Readonly<{
 }>): Promise<PluginRuntimeGenerationAuthority> {
   const paths = resolvePluginStorePaths({ happyHomeDir: params.happyHomeDir });
   const generations = new Map<string, CurrentCommittedPluginGeneration>();
+  const rejectedGenerations = new Map<string, ReturnType<typeof projectRejectedPluginGeneration>>();
+  const changedPluginIds = new Set(params.candidate.changedPluginIds);
   for (const [pluginId, reference] of Object.entries(params.candidate.pluginOccurrenceIds)) {
     const installation = params.candidate.installationState.plugins[pluginId];
     if (!installation) {
@@ -144,10 +150,17 @@ async function createCandidateGenerationAuthority(params: Readonly<{
       !installation.enabled
       || params.candidate.runtimeCatalog.plugins[pluginId]?.state.enabled === false
     ) continue;
-    const prepared = await readPreparedImmutablePluginGeneration({
-      paths,
-      immutableGenerationId: reference.immutableGenerationId,
-    });
+    let prepared: Awaited<ReturnType<typeof readPreparedImmutablePluginGeneration>>;
+    try {
+      prepared = await readPreparedImmutablePluginGeneration({
+        paths,
+        immutableGenerationId: reference.immutableGenerationId,
+      });
+    } catch (error) {
+      if (changedPluginIds.has(pluginId) || !isPluginGenerationMissingOrDamaged(error)) throw error;
+      rejectedGenerations.set(pluginId, projectRejectedPluginGeneration(pluginId, reference.immutableGenerationId, error));
+      continue;
+    }
     if (JSON.stringify(prepared.reference) !== JSON.stringify(reference)) {
       throw new Error(`Prepared plugin generation reference changed for '${pluginId}'`);
     }
@@ -167,7 +180,7 @@ async function createCandidateGenerationAuthority(params: Readonly<{
   return Object.freeze({
     commit: null,
     generations,
-    rejectedGenerations: new Map(),
+    rejectedGenerations,
     resolveOptionalAccess: createPluginOptionalAccessResolver(params.candidate.installationState.plugins),
     isCurrent: async () => params.isValid(),
   });
@@ -247,6 +260,9 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
   resolveComposerMediaStageTransferRpcHandler?: () => RpcHandlerInvoker | null;
   openWorktreeCheckout?: import('../invocation/services/worktreeCheckout').OpenWorktreeCheckout;
   resolveRequesterWorkspaceReader?: import('@/workspaces/projectSetup/projectSetupReadiness').ResolveRequesterWorkspaceReader;
+  publishDocumentListener?: import('@/api/api').ApiClient['publishDocumentListener'];
+  resolveRequesterSessionFile?: import('@/rpc/handlers/fileSystem/readFileExecution').ResolveRequesterSessionFile;
+  executeNativeReviewCount?: import('@/api/apiMachine').ApiMachineClient['executeNativeReviewCount'];
   worktreeReadTransfers?: import('@/transfers/worktreeReadTransfer').WorktreeReadTransfers;
   /** Fresh server/machine identity; never a retained feature snapshot. */
   resolveCurrentMachineExecutionOriginContext?: (
@@ -382,7 +398,7 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
           : await resolveCandidateContributes(candidate!, params.startupMode ?? 'normal', params.happyHomeDir,
               params.accountStorageDependencies, params.publishDaemonDeclarations ? observed => { census = observed; } : undefined,
               activeRegistry?.contributes.pluginEnablementById);
-      const changedPluginIdList = developmentCandidate
+      const directlyChangedPluginIds = developmentCandidate
         ? Object.freeze([developmentCandidate.pluginId])
         : developmentRemoval
           ? Object.freeze([developmentRemoval.pluginId])
@@ -397,6 +413,19 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
               return !arePluginEnablementsEqual(before, after);
             })
           : candidate!.changedPluginIds;
+      const changedPluginIds = new Set(directlyChangedPluginIds);
+      // A rebuilt admission graph can change a peer's declarations even when its
+      // source and enablement are unchanged. Its previous component cannot serve those declarations.
+      if (candidate && activeRegistry && candidate.changedPluginIds.length > 0
+        && candidate.runtimeRefresh !== 'mcpEventDeclarations') {
+        const previousDeclarations = new Map((activeRegistry.declarationContributes ?? activeRegistry.contributes)
+          .pluginDeclarations?.map(({ pluginId, manifest }) => [pluginId, manifest.contributes]));
+        for (const { pluginId, manifest } of candidateContributes.pluginDeclarations ?? []) {
+          const previous = previousDeclarations.get(pluginId);
+          if (previous && !isDeepStrictEqual(previous, manifest.contributes)) changedPluginIds.add(pluginId);
+        }
+      }
+      const changedPluginIdList = [...changedPluginIds];
       if (candidate?.runtimeRefresh && activeRegistry && changedPluginIdList.length === 0) {
         return Object.freeze({
           abort: async () => undefined,
@@ -418,13 +447,12 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
             candidate: candidate!,
             isValid: () => valid,
           });
-      const changedPluginIds = new Set(changedPluginIdList);
       const candidatePluginGenerations: PluginRegistryRuntimeCandidate['pluginOccurrenceIds'] =
         candidate?.pluginOccurrenceIds ?? Object.freeze({});
       const retainedPreparedPeerActivationLeases: PluginRuntimeActivationRegistryLease[] = [];
       const retainedPreparedPeerPluginIds = new Set<string>();
       for (const [pluginId, reference] of Object.entries(candidatePluginGenerations)) {
-        if (changedPluginIds.has(pluginId)) continue;
+        if (changedPluginIds.has(pluginId) || generationAuthority.rejectedGenerations.has(pluginId)) continue;
         const custody = committedPreparedActivationCustodyByPluginId.get(pluginId);
         if (
           !custody
@@ -440,6 +468,7 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
       const replacedPluginIds = new Set([
         ...changedPluginIds,
         ...retainedPreparedPeerPluginIds,
+        ...generationAuthority.rejectedGenerations.keys(),
       ]);
       // Unchanged serving slots keep their activation components. An active
       // plugin whose component cannot serve a successor (fenced by a durable
@@ -542,6 +571,9 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
             : {}),
           ...(params.openWorktreeCheckout ? { openWorktreeCheckout: params.openWorktreeCheckout } : {}),
           ...(params.resolveRequesterWorkspaceReader ? { resolveRequesterWorkspaceReader: params.resolveRequesterWorkspaceReader } : {}),
+          ...(params.publishDocumentListener ? { publishDocumentListener: params.publishDocumentListener } : {}),
+          ...(params.resolveRequesterSessionFile ? { resolveRequesterSessionFile: params.resolveRequesterSessionFile } : {}),
+          ...(params.executeNativeReviewCount ? { executeNativeReviewCount: params.executeNativeReviewCount } : {}),
           ...(params.worktreeReadTransfers ? { worktreeReadTransfers: params.worktreeReadTransfers } : {}),
           ...(params.resolveCurrentMachineExecutionOriginContext
             ? {
@@ -773,7 +805,11 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
           }
         }
       } catch (error) {
-        await disposeOnce();
+        await disposeOnce().catch((cleanupError: unknown) => {
+          logger.warnLocalFile('[PLUGIN RUNTIME] Could not dispose the rejected plugin candidate', {
+            error: projectPluginFailureText(cleanupError),
+          });
+        });
         throw error;
       }
 

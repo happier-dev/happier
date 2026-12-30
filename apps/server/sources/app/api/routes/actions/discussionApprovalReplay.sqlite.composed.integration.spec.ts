@@ -18,7 +18,11 @@ import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approva
 import { ExternalActionExecutionAuthorizationVerifyRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { DiscussionPostInputV1Schema } from '@happier-dev/protocol/discussions/actions';
+import { captureDocPassageV1, locateDocPassageV1, selectCurrentDocEditProposalsV1, selectDocPassageThreadAnchorMessageV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
+import { DocEditProposeResolvedInputV1Schema } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { createArtifact } from '@/app/artifacts/artifactWriteService';
+import { DiscussionReadResultV1Schema, DiscussionPostInputV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionAttachmentUploadRequestV1Schema, readDiscussionAttachmentAgentPublicationV1, signDiscussionAttachmentAgentUploadV1,
     verifyDiscussionAttachmentAgentUploadV1 } from '@happier-dev/protocol/discussions/attachmentsUpload';
 import { buildDiscussionAttachmentBindingsV1, buildDiscussionMutationRequestBodyV1, DISCUSSION_AGENT_POST_EVENT_V1, DiscussionMessagesResponseV1Schema } from '@happier-dev/protocol/discussions/api';
@@ -43,7 +47,7 @@ import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { StopSessionResultSchema } from '@happier-dev/protocol/sessionStop';
 import { auth } from '@/app/auth/auth';
-import { narrowCredentialAuthority } from '@/app/auth/effectiveCredentialAuthority';
+import { narrowCredentialAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { normalizeSocketHandshakeClientType } from '@/app/api/socket';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -115,10 +119,12 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
             HAPPIER_FEATURE_SESSIONS_CONVERSATIONS__ENABLED: '1', HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1' } }); }, 300_000);
     afterAll(async () => { resetInMemoryAccountSettingsContextForTests(); await database?.close(); });
 
-    it.each(['none', 'attachment-local', 'attachment-signed', 'attachment-signed-post', 'attachment-e2ee-mcp-post-terminal-daemon', 'attachment-source-mismatch', 'policy-withdrawn', 'session-access', 'participant', 'account-credential', 'home-unavailable', 'wrong-machine',
+    it.each(['none', 'attachment-local', 'attachment-signed', 'attachment-signed-post', 'attachment-e2ee-mcp-post-terminal-daemon', 'attachment-source-mismatch', 'doc-edit-proposal', 'policy-withdrawn', 'session-access', 'participant', 'account-credential', 'home-unavailable', 'wrong-machine',
         'stop-during-publication', 'stop-after-commit-lost-ack', 'stop-during-preparation-read'] as const)(
         'posts the exact signed private draft after canonical Stop only without real revocation (%s)', async revocation => {
         const e2eeMcp = revocation === 'attachment-e2ee-mcp-post-terminal-daemon';
+        const docProposal = revocation === 'doc-edit-proposal';
+        const ordinaryMcp = e2eeMcp || docProposal;
         const accountMode = e2eeMcp ? 'e2ee' as const : 'plain' as const;
         const sourceMismatch = revocation === 'attachment-source-mismatch';
         const attachmentPost = revocation === 'attachment-signed-post' || e2eeMcp || sourceMismatch;
@@ -147,7 +153,7 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
             dataEncryptionKey: machineKey ? new Uint8Array(machineKey.dataEncryptionKey) : decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] }, sessionMessageReply: { protocolVersions: [1] } } } });
         const personToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
-        const credentials: StoredCredentials = { token: e2eeMcp
+        const credentials: StoredCredentials = { token: ordinaryMcp
             ? await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' }) : personToken,
             encryption: enrolled?.cliEncryption ?? null };
         const sessionKey = await createResourceDataKey({ suite: 'self', purpose: 'session', credentials, mode: accountMode });
@@ -189,9 +195,25 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
         await db.accessKey.create({ data: { accountId: account.id, sessionId: session.id, machineId: machine.id, data: 'opaque' } });
         const authentication = createPresentUserSessionAccessAuthentication();
         const title = { v: 1 as const, title: 'Retained private Post' };
-        const firstMessage = { localId: randomUUID(), content: document('Context').v, mentionedAccountIds: [] };
+        const originalParagraph = 'Coral appears in the first paragraph.';
+        const revisedParagraph = 'Indigo appears in the first paragraph.';
+        const passage = docProposal ? await (async () => {
+            const artifact = await createArtifact({ actorUserId: account.id, artifactId: randomUUID(),
+                header: decodeBase64(encodePlainArtifactStoredContent({ kind: 'markdown', title: 'Document' })),
+                body: decodeBase64(encodePlainArtifactStoredContent({ body: originalParagraph })),
+                dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+            if (!artifact.ok) throw new Error(artifact.error);
+            return captureDocPassageV1({ ref: { kind: 'doc', serverId, artifactId: artifact.artifact.id },
+                revision: { headerVersion: artifact.artifact.headerVersion, bodyVersion: artifact.artifact.bodyVersion },
+                source: originalParagraph, range: { start: 0, end: 'Coral'.length } });
+        })() : undefined;
+        const doc = passage && { ref: passage.ref, revision: passage.revision };
+        const firstMessage = { localId: randomUUID(), content: passage
+            ? DiscussionPostInputV1Schema.shape.content.parse({ kind: 'doc_passage_comment', passage, content: document('Please suggest Indigo.').v })
+            : document('Context').v, mentionedAccountIds: [],
+            ...(doc ? { replyTarget: { kind: 'doc_passage' as const, doc } } : {}) };
         const created = await createDiscussion({ actorAccountId: account.id, authentication, request: buildDiscussionMutationRequestBodyV1({
-            kind: 'create', creationLocalId: randomUUID(), titleContent: sealSessionStoredContent({ ...discussionCrypto, payload: title }),
+            kind: 'create', creationLocalId: randomUUID(), ...(doc ? { anchor: { kind: 'doc' as const, doc } } : {}), titleContent: sealSessionStoredContent({ ...discussionCrypto, payload: title }),
             creationEqualityEvidenceV1: equality(serializeDiscussionMutationEqualityIntentV1({ kind: 'create', title, firstMessage })),
             ...(discussionKey.mode === 'e2ee' ? { dataEncryptionKey: discussionKey.dataEncryptionKey,
                 expectedOwnerContentPublicKeyFingerprint: ownerBinding!.bindingFingerprint } : {}),
@@ -206,7 +228,7 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
             ? [{ t: 'text', text: 'Unaddressed owned context' }]
             : [{ t: 'mention', participant: { kind: 'session', sessionId: session.id } }] }),
             mentionedAccountIds: [], mentionedSessionIds: e2eeMcp ? [] : [session.id] };
-        const asked = await postDiscussionMessage({ actorAccountId: account.id, authentication, discussionId,
+        const asked = docProposal ? { ok: true as const, value: { message: created.value.firstMessage } } : await postDiscussionMessage({ actorAccountId: account.id, authentication, discussionId,
             request: buildDiscussionMutationRequestBodyV1({ kind: 'post', ...question, localId: randomUUID(), authoredContent: question.content,
                 content: sealSessionStoredContent({ ...discussionCrypto, payload: question.content }),
                 requestEqualityEvidenceV1: equality(serializeDiscussionMutationEqualityIntentV1({ kind: 'post', ...question })) }) });
@@ -214,8 +236,8 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
         const addressing = { discussionId, messageId: asked.value.message.id, throughSeq: asked.value.message.seq, participantSessionId: session.id };
         const inputId = deriveDiscussionFollowInputLocalIdV1(addressing);
         const turnId = randomUUID();
-        const progress = e2eeMcp ? null : await inTx(tx => createSessionInputReplyProgressInTx(tx, { accountId: account.id, reply: { mode: 'return', discussion: addressing } }));
-        if (!e2eeMcp && !progress) throw new Error('Original Discussion return custody unavailable');
+        const progress = ordinaryMcp ? null : await inTx(tx => createSessionInputReplyProgressInTx(tx, { accountId: account.id, reply: { mode: 'return', discussion: addressing } }));
+        if (!ordinaryMcp && !progress) throw new Error('Original Discussion return custody unavailable');
         await db.sessionMessage.create({ data: { sessionId: session.id, localId: inputId, seq: 1, messageRole: 'user', content: sessionDocument(e2eeMcp ? 'Create an owned file and request its Discussion post through MCP.' : 'Original addressed input'),
             ...(progress ? { replyProgress: { ...progress, acceptedTurnId: turnId }, replyDisposition: progress.disposition, replyTargetMachineId: machine.id } : {}) } });
         await db.sessionTurn.create({ data: { sessionId: session.id, turnId, status: 'in_progress', startedAt: 1n, updatedAt: 2n,
@@ -393,7 +415,7 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
                 const executor = createExecutor(credentials);
                 const capture = createDaemonSessionAccountActionExecutor({ serverId, serverHttpBaseUrl, token: credentials.token, credentials, machineId: machine.id,
                     resolveServerFeaturesSnapshot: () => serverFeatures.refresh(),
-                    ...(!e2eeMcp ? { prepareExternalActionAuthorization: async ({ operation, sessionActionOrigin, isCallerCurrent }) => {
+                    ...(!ordinaryMcp ? { prepareExternalActionAuthorization: async ({ operation, sessionActionOrigin, isCallerCurrent }) => {
                         const target = { kind: 'machine' as const, machineId: machine.id };
                         const authorization = await prepareExternalActionRequesterAccountAuthorization({ actionId: operation.actionId, input: operation.input,
                             requestId: operation.requestId, target, machineId: machine.id, sourceMachineId: machine.id, accountId: account.id,
@@ -417,7 +439,7 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
                         sha256: createHash('sha256').update(bytes).digest('hex') },
                 } }] : [{ t: 'text', text: 'The exact privately approved answer' }] });
                 phase = 'actual signed draft capture';
-                const draft = e2eeMcp ? await (async () => {
+                const draft = ordinaryMcp ? await (async () => {
                     const witness: AgentInvocationTurnAdmissionWitness = { turnId, inputId, userMessageSeq: 1, userMessageSeqs: [1], callerPermissionMode: 'default',
                         agentStartCaller: { kind: 'session' as const, sessionId: session.id, starterDepth: 0, turnDepth: 0 },
                         causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' } };
@@ -436,8 +458,11 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
                     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
                     try {
                         await runtime.mcp.connect(serverTransport); await client.connect(clientTransport);
-                        const response = await client.callTool({ name: 'action_execute', arguments: { actionId: 'discussion.post',
-                            input: { discussionId, localId: randomUUID(), content, attachmentSources, mentionedSessionIds: [] } } });
+                        const response = await client.callTool({ name: 'action_execute', arguments: docProposal
+                            ? { actionId: 'doc.edit.propose', input: { discussionRef: { serverId, discussionId }, localId: randomUUID(),
+                                after: revisedParagraph, reason: 'Replace Coral with Indigo' } }
+                            : { actionId: 'discussion.post',
+                                input: { discussionId, localId: randomUUID(), content, attachmentSources, mentionedSessionIds: [] } } });
                         expect(response.isError ?? false, JSON.stringify(response)).toBe(false);
                         expect(JSON.stringify(response)).toContain('approval_request_created');
                         return response;
@@ -457,26 +482,31 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
                         turnId, inputId, userMessageSeq: 1, userMessageSeqs: [1], workDepth: 0, callerPermissionMode: 'default', discussionAddressing: addressing,
                         agentStartCaller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 } } },
                     { sessionId: session.id, isCurrent: async () => sessions.has(trackingKey) });
-                if (!e2eeMcp) expect(draft, JSON.stringify({ draft, httpOutcomes })).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+                if (!ordinaryMcp) expect(draft, JSON.stringify({ draft, httpOutcomes })).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
                 // Native completion and original-outcome projection are one
                 // transaction in applySessionTurnMutation. Seeding a completed
                 // turn directly bypasses its original-outcome projection.
                 // The explicit draft exists, but C2 has no native final result.
                 expect(await applySessionTurnMutation({ actorUserId: account.id, authentication, mutation: emptyFinal }))
                     .toMatchObject({ ok: true });
-                if (!e2eeMcp) expect(await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId: inputId } } }))
+                if (!ordinaryMcp) expect(await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId: inputId } } }))
                     .toMatchObject({ replyProgress: { disposition: 'return_pending', outcome: { kind: 'terminal_no_result' } } });
                 const store = createCliApprovalsArtifactStore({ credentials, serverId, serverHttpBaseUrl });
                 const open = await store.approvalsList({ serverId, status: 'open', limit: 10 });
                 expect(open.items).toHaveLength(1);
                 const artifactId = open.items[0]!.artifactId;
                 const approval = ApprovalRequestV2Schema.parse(await store.approvalsGet({ artifactId, serverId }));
-                expect(approval.discussionDraftReview).toBe(e2eeMcp ? undefined : true);
+                expect(approval.discussionDraftReview).toBe(ordinaryMcp ? undefined : true);
+                if (docProposal) {
+                    expect(approval.actionId).toBe('doc.edit.propose');
+                    expect(DocEditProposeResolvedInputV1Schema.parse(approval.actionArgs))
+                        .toMatchObject({ before: originalParagraph, after: revisedParagraph, baseRevision: doc!.revision });
+                }
                 // Production recovery records a returned approval Artifact via
                 // settleDiscussionReplyReturnPublication before review. This
                 // fixture called the Action directly and must complete that
                 // same HTTP step instead of leaving the original unbound.
-                const pendingPublication = !e2eeMcp ? await app.inject({ method: 'POST',
+                const pendingPublication = !ordinaryMcp ? await app.inject({ method: 'POST',
                     url: `/v2/sessions/${session.id}/messages/by-local-id/${encodeURIComponent(inputId)}/reply`,
                     headers: { authorization: `Bearer ${credentials.token}` }, payload: {
                         kind: 'discussion_publication', discussionId, messageId: addressing.messageId, acceptedTurnId: turnId,
@@ -490,13 +520,13 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
                 }
                 if (revocation === 'none') expect(approval.executionOriginV1).toMatchObject({ caller: { kind: 'session' } });
                 const binding = approval.executionOriginV1.externalActionExecutionAuthorization?.binding;
-                if (e2eeMcp) expect(binding, 'Ordinary MCP capture has no fabricated external authorization').toBeUndefined();
+                if (ordinaryMcp) expect(binding, 'Ordinary MCP capture has no fabricated external authorization').toBeUndefined();
                 // Project only non-secret binding facts into assertion output.
                 if (revocation === 'policy-withdrawn') {
                     expect(approval.executionOriginV1).toMatchObject({ caller: { kind: 'host' },
                         discussionReplyReturn: { requestLocalId: inputId, acceptedTurnId: turnId } });
                     expect(binding).toBeUndefined();
-                } else if (e2eeMcp) expect(approval.executionOriginV1).toMatchObject({ caller: { kind: 'session', sessionId: session.id },
+                } else if (ordinaryMcp) expect(approval.executionOriginV1).toMatchObject({ caller: { kind: 'session', sessionId: session.id },
                     sessionInputSource: { sourceSessionId: session.id, sourceInputId: inputId, sourceTurnId: turnId, via: 'action' } });
                 else expect({ source: binding?.sessionActionSource, origin: binding?.sessionActionOrigin }).toMatchObject({
                         origin: { sourceInputId: inputId, sourceTurnId: turnId }, source: { machineId: machine.id } });
@@ -504,7 +534,7 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
                 expect(await currentness({ origin: approval.executionOriginV1, request: approval,
                     reportStale: reason => initialStaleReasons.push(reason) }),
                     `Fixture signed origin current before Stop: ${JSON.stringify(initialStaleReasons)}`).toBe(true);
-                expect(await db.discussionMessage.count({ where: { discussionId } })).toBe(2);
+                expect(await db.discussionMessage.count({ where: { discussionId } })).toBe(docProposal ? 1 : 2);
                 let currentMachineId: string | null = machine.id;
                 startup = await createRequesterSessionControlRuntimeFixture({
                     happyHomeDir: configuration.happyHomeDir, activeServerDir: join(configuration.happyHomeDir, 'servers', serverId),
@@ -565,9 +595,9 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
                     expect(sessions.size).toBe(0);
                     expect(await db.session.findUniqueOrThrow({ where: { id: session.id }, select: { active: true } })).toEqual({ active: false });
                 };
-                if (!stopDuringReplay && revocation !== 'policy-withdrawn' && !attachmentPost) await stopParticipant();
+                if (!stopDuringReplay && revocation !== 'policy-withdrawn' && !attachmentPost && !docProposal) await stopParticipant();
                 phase = 'signed origin verification';
-                if (revocation !== 'policy-withdrawn') {
+                if (revocation !== 'policy-withdrawn' && !docProposal) {
                     if (!e2eeMcp) {
                     const authorization = approval.executionOriginV1.externalActionExecutionAuthorization;
                     const originalTarget = approval.executionOriginV1.target;
@@ -679,6 +709,28 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
                 const changeWhere = { accountId: account.id, kind: 'discussion', entityId: discussionId };
                 const before = await db.accountChange.findFirstOrThrow({ where: changeWhere });
                 const result = await postAsPerson();
+                if (passage) {
+                    phase = 'person reopens document thread after Post';
+                    const viewer = createExecutor({ token: personToken, encryption: null });
+                    const reopened = await viewer.execute('discussion.read', { discussionId }, {
+                        serverId, serverIdentityId: homeId, surface: 'ui', authority: 'present_user',
+                    });
+                    expect(reopened, JSON.stringify({ result, reopened, httpOutcomes })).toMatchObject({ ok: true });
+                    if (!reopened.ok) throw new Error(reopened.errorCode);
+                    const { messages } = DiscussionReadResultV1Schema.parse(reopened.result);
+                    expect(selectDocPassageThreadAnchorMessageV1(messages)?.content).toMatchObject({ kind: 'doc_passage_comment' });
+                    expect(result, JSON.stringify({ result, httpOutcomes, visibleMessages: messages.length }))
+                        .toMatchObject({ ok: true, result: { status: 'executed' } });
+                    const proposals = messages.flatMap(message => message.content && 'kind' in message.content
+                        && message.content.kind === 'doc_edit_proposal' ? [{ seq: message.seq, message, proposal: message.content.proposal }] : []);
+                    const latest = selectCurrentDocEditProposalsV1(proposals, entry => entry.proposal.target.ref.artifactId).get(passage.ref.artifactId);
+                    expect(latest).toMatchObject({ proposal: { before: originalParagraph, after: revisedParagraph },
+                        message: { docEditProposalDispositionV1: { state: 'open' } } });
+                    expect(locateDocPassageV1({ target: latest!.proposal.target, source: originalParagraph, revision: passage.revision }))
+                        .toEqual({ state: 'exact', range: { start: 0, end: originalParagraph.length } });
+                    await stopParticipant();
+                    return;
+                }
                 let repeatedSignedAttachmentResult: Awaited<ReturnType<typeof postAsPerson>> | undefined;
                 if (e2eeMcp && result?.ok && result.result && typeof result.result === 'object'
                     && 'status' in result.result && result.result.status === 'executed') {

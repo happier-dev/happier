@@ -8,6 +8,17 @@ import { createBoundedTextFileAppender, createSubprocessStderrAppender } from '.
 import { runAddedHostedSession } from './lifecycle/hostedSessionScope';
 
 describe('subprocessArtifacts', () => {
+  it('settles close when the diagnostic file cannot be opened', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'happier-stderr-directory-'));
+    try {
+      const appender = await createBoundedTextFileAppender({ filePath: directory, maxBytes: 5 });
+      appender.append('hello');
+      await appender.close();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('keeps concurrent hosted Sessions diagnostic selection and byte budgets isolated', async () => {
     const artifactsRoot = mkdtempSync(join(tmpdir(), 'happier-scoped-artifacts-'));
     try {
@@ -18,8 +29,8 @@ describe('subprocessArtifacts', () => {
       }, async () => {
         const appender = await createSubprocessStderrAppender({ agentName: 'test', pid: 123, label: name });
         if (appender) {
-          appender.append('hello');
-          appender.append('world');
+          appender.append('hello\n');
+          appender.append('world\n');
           await appender.close();
         }
         return appender;
@@ -28,6 +39,34 @@ describe('subprocessArtifacts', () => {
       expect(disabled).toBeNull();
       expect(enabled?.path).toContain(join(artifactsRoot, 'enabled', 'subprocess', 'test'));
       expect(readFileSync(enabled!.path, 'utf8')).toBe('hello\n...[truncated]\n');
+    } finally {
+      rmSync(artifactsRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('redacts stderr across chunks and flushes the unterminated line on close', async () => {
+    const artifactsRoot = mkdtempSync(join(tmpdir(), 'happier-stderr-lines-'));
+    try {
+      await runAddedHostedSession({
+        environment: { HAPPIER_DEBUG_ARTIFACTS_DIR: artifactsRoot },
+        workingDirectory: artifactsRoot, end: () => {},
+      }, async () => {
+        const appender = await createSubprocessStderrAppender({ agentName: 'test', pid: 123, label: 'acp' });
+        if (!appender) throw new Error('Expected stderr capture');
+        appender.append('Connection refused token=synthetic-');
+        appender.append('private-token\r');
+        appender.append('\n');
+        appender.append('Retry failed token=synthetic-');
+        appender.append('final-token');
+        await appender.close();
+
+        const content = readFileSync(appender.path, 'utf8');
+        expect(content.split('\r\n')).toEqual([
+          expect.stringContaining('Connection refused'),
+          expect.stringContaining('Retry failed'),
+        ]);
+        expect(content).not.toMatch(/synthetic-|private-token|final-token/);
+      });
     } finally {
       rmSync(artifactsRoot, { recursive: true, force: true });
     }

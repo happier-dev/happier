@@ -5,6 +5,7 @@ import { installBrowserClipboardBoundary, renderScreen, standardCleanup } from '
 import { formatRecoveryKeyForDisplay } from '@/auth/recovery/secretKeyBackup';
 import { resolveHomeDisplayAddressForUrl } from '@/components/settings/server/homeDisplayName';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { t } from '@/text';
 import { preparePasswordCredentialMaterialV1 } from '@/auth/password/preparePasswordCredential';
 import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
@@ -73,6 +74,29 @@ it('keeps the key masked until revealed, and forgets it again when hidden', asyn
     expect(modal.confirm).not.toHaveBeenCalled();
     await screen.pressByTestIdAsync('settings-account-recovery-key-reveal');
     expect(screen.getTextContent()).not.toContain(formatted);
+});
+
+it.each(['home', 'account_service'] as const)('masks the %s key again when its retained tab is left', async kind => {
+    const source = kind === 'account_service'
+        ? { kind, request: async () => new Response('{}'), address: null }
+        : undefined;
+    const key = formatRecoveryKeyForDisplay(source ? UNLOCKED_SECRET : LOCAL_SECRET);
+    const tab = (presented: boolean) => <AuthProvider initialCredentials={credentials}>
+        <PluginSurfaceFocusEligibilityProvider active={presented}>
+            <AccountRecoveryKeyItem recoveryEmail={null} source={source} />
+        </PluginSurfaceFocusEligibilityProvider>
+    </AuthProvider>;
+    const screen = await renderScreen(tab(true));
+    await screen.pressByTestIdAsync('settings-account-recovery-key-reveal');
+    if (source) {
+        const unlock = modal.show.mock.lastCall?.[0] as { props: { onUnlocked(secret: Uint8Array): Promise<void> } };
+        await React.act(async () => { await unlock.props.onUnlocked(UNLOCKED_SECRET.slice()); });
+    }
+    expect(screen.getTextContent()).toContain(key);
+    await screen.update(tab(false));
+    await screen.update(tab(true));
+    expect(screen.getTextContent()).not.toContain(key);
+    expect(screen.findByTestId('settings-account-recovery-key-reveal')).not.toBeNull();
 });
 
 it('copies the formatted key at the press and keeps it masked', async () => {

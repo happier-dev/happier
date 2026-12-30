@@ -2,6 +2,8 @@ import * as React from 'react';
 import { Platform, StyleSheet, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
+
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import {
     PLUGIN_HOSTED_WEB_ACCOUNT_DATA_BRIDGE_KIND_V1,
     PluginHostedWebSecurityPolicyV1Schema,
@@ -55,6 +57,7 @@ import { BrowserFrameLoading } from '@/components/browser/frame/BrowserFrameLoad
 import type { SurfaceStateAction } from '@/components/ui/surfaces/SurfaceStateCard';
 import { createInlineHostedHtmlSecurityPolicy } from '@/components/browser/adapters/HostedPluginTargetSecurity';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
+import { requiresExternalGifConsent } from '@/components/plugins/mediaSources/resolvePluginMediaSources';
 import { useScopedAccountSettingsValues } from '@/sync/store/settingsReadHooks';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import {
@@ -75,6 +78,7 @@ import {
     readPluginHostedWebUnavailableDiagnosticCode,
     type PluginHostedWebUnavailableDiagnosticCode,
 } from './PluginHostedWebUnavailable';
+import type { HostedInlineDocumentFrameUnavailableCode } from './hostedInlineDocumentFrameTypes';
 import type { PluginHostedWebSandboxPolicy } from './sandbox';
 import {
     createPluginHostedWebHostApiBridgeHandler,
@@ -551,6 +555,7 @@ export function PluginHostedWebPane(props: Readonly<{
 }>): React.ReactElement {
     const { theme, rt } = useUnistyles();
     const widgetViewportHeight = useWidgetPresentation()?.geometry?.height;
+    const layoutPresented = useLayoutPresentationActive();
     const localize = usePluginLocalizedTextResolver({ projection: props.pluginUiProjection });
     const descriptor = props.projectedContribution === undefined
         ? props.pluginUiProjection?.hostedWebById[props.contributionId]
@@ -644,8 +649,9 @@ export function PluginHostedWebPane(props: Readonly<{
     const postedGifScope = mediaRevision && props.accountLifetime?.isCurrent() ? props.accountLifetime.scope : null;
     const { settings: postedGifPrivacy } = useScopedAccountSettingsValues(postedGifScope, POSTED_GIF_PRIVACY_KEYS,
         { requireAccepted: true });
-    const postedGifInputs = React.useMemo(() => ({ mediaRevision, scope: postedGifScope, privacy: postedGifPrivacy }),
-        [mediaRevision, postedGifScope, postedGifPrivacy]);
+    const requiresGifConsent = requiresExternalGifConsent(postedGifPrivacy?.askBeforeLoadingExternalGifs);
+    const postedGifInputs = React.useMemo(() => ({ mediaRevision, scope: postedGifScope, requiresGifConsent }),
+        [mediaRevision, postedGifScope, requiresGifConsent]);
     const [postedGifContext, setPostedGifContext] = React.useState(() => ({ inputs: postedGifInputs, revision: 0 }));
     if (postedGifContext.inputs !== postedGifInputs) {
         setPostedGifContext({ inputs: postedGifInputs, revision: postedGifContext.revision + 1 });
@@ -746,10 +752,18 @@ export function PluginHostedWebPane(props: Readonly<{
         setNativeArtifactAdapterUnavailableHandle(handle);
         nativeArtifactAdoption?.dispose();
     }, [nativeArtifactAdoption, nativeArtifactHandle]);
-    const handleNativeHostedHtmlUnavailable = React.useCallback(() => {
-        setNativeInlineDocumentUnavailable(true);
+    const onArtifactCandidateFailure = props.onArtifactCandidateFailure;
+    const handleFrameLoadError = React.useCallback(() => {
+        onArtifactCandidateFailure?.('load_failed');
         lifecycle.fail('load_failed');
-    }, [lifecycle.fail]);
+    }, [lifecycle.fail, onArtifactCandidateFailure]);
+    const handleNativeHostedHtmlUnavailable = React.useCallback((code: HostedInlineDocumentFrameUnavailableCode) => {
+        if (code === 'native_inline_document_load_failed') {
+            handleFrameLoadError();
+            return;
+        }
+        setNativeInlineDocumentUnavailable(true);
+    }, [handleFrameLoadError]);
     const handleNativeArtifactLoadStart = React.useCallback(() => {
         const handle = nativeArtifactHandle;
         if (!handle || artifactCurrentnessRef.current !== handle || !handle.isCurrent()) return;
@@ -962,8 +976,7 @@ export function PluginHostedWebPane(props: Readonly<{
     const frameOrigin = (inlineDocument || hasBrowserArtifactSource ? 'null' : null)
         ?? nativeArtifactFrame?.frameOrigin
         ?? (nativeArtifactActivationPending ? nativeArtifactFrameOrigin : null)
-        ?? endpoint?.origin
-        ?? null;
+        ?? (endpoint ? (opaqueArtifactFrame ? 'null' : endpoint.origin) : null);
     // Only the bridge-routing identity belongs to the bound frame lifetime.
     // Live context facts (theme, locale, accessibility, Resource scope and
     // diagnostics) are delivered through `watchContext`; keying the guest by
@@ -1282,6 +1295,7 @@ export function PluginHostedWebPane(props: Readonly<{
             identity: bridgeIdentity,
             allowedMessageKinds: bridgeAllowedMessageKinds,
             onMessage: handleBridgeMessage,
+            canReadArtifactResources: () => hostApiBridgeHandler?.getReadyState().state === 'ready',
             attachHostMessages,
         }
         : null;
@@ -1391,6 +1405,7 @@ export function PluginHostedWebPane(props: Readonly<{
                 {...(frameDocument && bridgeIdentity && canonicalHostOrigin ? {
                     bundle: frameDocument,
                     generatedArtifact: browserArtifactDocument !== undefined,
+                    ...(browserArtifactDocument && browserArtifactHandle ? { runtimeResources: browserArtifactHandle } : {}),
                     networkOrigins: browserArtifactDocument ? designImageOrigins : props.inlineDocumentNetworkOrigins,
                     network: browserArtifactDocument ? (designImageOrigins ? undefined : 'none') : props.inlineDocumentNetwork,
                     bootstrapConfig: { identity: bridgeIdentity, frameOrigin: 'null', hostOrigin: canonicalHostOrigin },
@@ -1404,11 +1419,13 @@ export function PluginHostedWebPane(props: Readonly<{
                     onUnexpectedNavigation: handleOpaqueArtifactUnexpectedNavigation,
                 } : {})}
                 {...(nativeArtifact ? { nativeArtifact } : {})}
-                {...(desktopArtifact ? { desktopArtifact } : {})}
+                {...(desktopArtifact ? {
+                    desktopArtifact,
+                    presentationEligible: layoutPresented && !props.artifactCandidatePreparing,
+                } : {})}
                 {...(nativeArtifact || desktopArtifact ? { onNativeArtifactUnavailable: handleNativeArtifactUnavailable } : {})}
                 {...(nativeArtifact || desktopArtifact ? {
                     nativeArtifactLoadState: nativeArtifactFramePresentationState,
-                    presentationEligible: effectiveInteractionEnabled,
                     onNativeArtifactLoadStart: handleNativeArtifactLoadStart,
                     onNativeArtifactLoadEnd: handleNativeArtifactLoadEnd,
                     onNativeArtifactLoadError: handleNativeArtifactLoadError,
@@ -1424,10 +1441,8 @@ export function PluginHostedWebPane(props: Readonly<{
                     lifecycle.markLoaded();
                     props.onArtifactCandidateReady?.();
                 }}
-                onError={() => {
-                    props.onArtifactCandidateFailure?.('load_failed');
-                    lifecycle.fail('load_failed');
-                }}
+                // Native inline HTML reports its classified failure through onNativeHostedHtmlUnavailable.
+                onError={frameDocument && Platform.OS !== 'web' ? undefined : handleFrameLoadError}
                 testID="plugin-hosted-web-frame"
             />
             </View>

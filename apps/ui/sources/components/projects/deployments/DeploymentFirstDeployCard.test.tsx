@@ -6,17 +6,22 @@ import {
   createDeploymentReceiptDetailV1,
 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import type { DeploymentPlatformProvenanceV1 } from '@happier-dev/protocol/deployments/deploymentReceiptContentV1';
 import { DeploymentActionOutputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentDomainContentV1Schema, DeploymentDomainHeaderV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { t } from '@/text';
 import {
   act,
+  createDeferred,
   renderScreen,
   standardCleanup,
 } from '@/dev/testkit';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { DeploymentStepStrip } from './DeploymentStepStrip';
+import type { createDeploymentActions } from './deploymentActions';
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
@@ -36,7 +41,7 @@ vi.mock(
 
 afterEach(standardCleanup);
 
-const { DeploymentFirstDeployCardView } =
+const { DeploymentFirstDeployCardView, deploymentFirstDeployFooter } =
   await import('./DeploymentFirstDeployCard');
 type Phase = import('./DeploymentFirstDeployCard').DeploymentFirstDeployPhase;
 type Head = import('./DeploymentFirstDeployCard').DeploymentFirstDeployFramedHead;
@@ -59,7 +64,7 @@ const platform = (
     sourceManifestFingerprint: string;
     build: { location: 'provider' };
   }>,
-) => ({
+): DeploymentPlatformProvenanceV1 => ({
   targetLinkRevision: 1,
   credentialPrincipal: {
     kind: 'account' as const,
@@ -102,9 +107,11 @@ type DomainListItem = NonNullable<
 
 function mount(
   input: Readonly<{
-    history: () => readonly ReturnType<
+    history?: () => readonly ReturnType<
       typeof createDeploymentReceiptHeaderV1
     >[];
+    listHistory?: DeploymentReadTransportV1['listHistory'];
+    readReceipt?: DeploymentReadTransportV1['readReceipt'];
     receipt: ReturnType<typeof createDeploymentReceiptDetailV1>
       | ((deploymentId: string) => ReturnType<typeof createDeploymentReceiptDetailV1>);
     phases: Phase[];
@@ -112,10 +119,12 @@ function mount(
     detail?: ReturnType<typeof createDeploymentEnvironmentDetailV1>;
     domains?: readonly DomainListItem[];
     platformTitle?: string | null;
+    deploymentId?: string;
     earlier?: Readonly<{ id: string | null | undefined; onRead: (id: string | null) => void }>;
     runCaption?: React.ComponentProps<typeof DeploymentFirstDeployCardView>['runCaption'];
     onAddAddress?: () => void;
-    onCheckDomain?: (domainId: string) => void;
+    verifyDomain?: ReturnType<typeof createDeploymentActions>['verifyDomain'];
+    readDomains?: () => readonly DomainListItem[];
     /** Hosted by the Deploy an app sheet, which says the heads it hears and carries the Cancel in its footer. */
     sheet?: Readonly<{ heads: (Head | null)[]; cancel: CardProps['cancel']; answering?: boolean; answerLost?: boolean }>;
   }>,
@@ -129,15 +138,15 @@ function mount(
         value: { items: [], nextCursor: null },
       }),
       readEnvironment: async () => ({ ok: true, value: detail }),
-      listHistory: async () => ({
+      listHistory: input.listHistory ?? (async () => ({
         ok: true,
-        value: { ok: true, items: [...input.history()], nextCursor: null },
-      }),
-      readReceipt: async (_scope, _environmentId, deploymentId) => ({ ok: true,
-        value: typeof input.receipt === 'function' ? input.receipt(deploymentId) : input.receipt }),
+        value: { ok: true, items: [...(input.history?.() ?? [])], nextCursor: null },
+      })),
+      readReceipt: input.readReceipt ?? (async (_scope, _environmentId, deploymentId) => ({ ok: true,
+        value: typeof input.receipt === 'function' ? input.receipt(deploymentId) : input.receipt })),
       listDomains: async () => ({
         ok: true,
-        value: { items: [...(input.domains ?? [])], nextCursor: null },
+        value: { items: [...(input.readDomains?.() ?? input.domains ?? [])], nextCursor: null },
       }),
     },
   });
@@ -161,10 +170,11 @@ function mount(
           environmentTitle: 'Production',
         }}
         onOpenEnvironment={() => {}}
+        {...(input.deploymentId ? { deploymentId: input.deploymentId } : {})}
         {...(input.earlier ? { earlier: input.earlier } : {})}
         {...(input.runCaption ? { runCaption: input.runCaption } : {})}
         {...(input.onAddAddress ? { onAddAddress: input.onAddAddress } : {})}
-        {...(input.onCheckDomain ? { onCheckDomain: input.onCheckDomain } : {})}
+        {...(input.verifyDomain ? { verifyDomain: input.verifyDomain } : {})}
         onPhase={(phase) => {
           input.phases.push(phase);
         }}
@@ -297,6 +307,118 @@ describe('Deploy an app hand-off card (R10)', () => {
     }
   });
 
+  it('waits for a distinct successful redeploy when History recovers with only the old success', async () => {
+    const previous = createDeploymentReceiptHeaderV1({ id: 'previous', state: 'succeeded' });
+    const next = createDeploymentReceiptHeaderV1({ id: 'redeploy', state: 'succeeded' });
+    let items: readonly typeof previous[] | null = null;
+    let earlierId: string | null | undefined;
+    const phases: Phase[] = [];
+    const heads: (Head | null)[] = [];
+    const { controller, element } = mount({
+      listHistory: async () => items === null
+        ? { ok: false, failure: { code: 'deployment_read_failed', retryable: true } }
+        : { ok: true, value: { ok: true, items, nextCursor: null } },
+      receipt: createDeploymentReceiptDetailV1(),
+      phases,
+      builder: { name: 'Vercel', machine: false },
+      earlier: { get id() { return earlierId; }, onRead: id => { earlierId = id; } },
+      sheet: { answering: true, heads, cancel: null },
+    });
+    const screen = await renderScreen(element);
+    try {
+      await act(async () => { await controller.refreshDemanded(); });
+      items = [previous];
+      await act(async () => { await controller.refreshDemanded(); });
+      expect(phases).toEqual([]);
+      expect(heads.at(-1)?.cancel).toMatchObject({ disabled: true });
+
+      items = [next, previous];
+      await act(async () => { await controller.refreshDemanded(); });
+      expect(phases).toEqual(['live']);
+    } finally {
+      await screen.unmount();
+      controller.retire();
+    }
+  });
+
+  it.each([
+    { code: 'deployment_read_failed', retryable: true, state: 'error' },
+    { code: 'deployment_access_denied', retryable: false, state: 'denied' },
+  ] as const)('shows $code when neither read can find the accepted deploy', async ({ code, retryable, state }) => {
+    const previous = createDeploymentReceiptHeaderV1({ id: 'previous', state: 'succeeded' });
+    const base = createDeploymentReceiptDetailV1();
+    const accepted = createDeploymentReceiptDetailV1({
+      deployment: { ...base.deployment, id: 'accepted', state: 'failed' },
+    });
+    let historyAvailable = false;
+    let receiptAvailable = false;
+    const phases: Phase[] = [];
+    const heads: (Head | null)[] = [];
+    const { controller, element } = mount({
+      listHistory: async () => historyAvailable
+        ? { ok: true, value: { ok: true, items: [previous], nextCursor: null } }
+        : { ok: false, failure: { code, retryable } },
+      readReceipt: async (_scope, _environmentId, deploymentId) => deploymentId !== accepted.deployment.id
+        ? { ok: true, value: base }
+        : receiptAvailable ? { ok: true, value: accepted } : { ok: false, failure: { code, retryable } },
+      receipt: base,
+      phases,
+      builder: { name: 'Vercel', machine: false },
+      deploymentId: accepted.deployment.id,
+      sheet: { heads, cancel: null },
+    });
+    const screen = await renderScreen(element);
+    try {
+      await act(async () => { await controller.refreshDemanded(); });
+      expect(screen.findHostByTestId(`newApp.deploy.live.read.${state}`)).not.toBeNull();
+      expect(heads.at(-1)?.cancel ?? null).toBeNull();
+      expect(phases).toEqual([]);
+
+      const retry = screen.findHostByTestId('newApp.deploy.live.read.error.retry');
+      if (!retryable) {
+        expect(retry).toBeNull();
+        return;
+      }
+
+      historyAvailable = true;
+      await act(async () => { await retry!.props.onPress(); });
+      await vi.waitFor(() => expect(screen.findHostByTestId('newApp.deploy.live.read.error')).toBeNull());
+      expect(phases).toEqual([]);
+
+      historyAvailable = false;
+      await act(async () => { await controller.refreshDemanded(); });
+      const retryAgain = screen.findHostByTestId('newApp.deploy.live.read.error.retry');
+      expect(retryAgain).not.toBeNull();
+      receiptAvailable = true;
+      await act(async () => { await retryAgain!.props.onPress(); });
+      await vi.waitFor(() => expect(phases).toEqual(['failed']));
+      expect(screen.findHostByTestId('newApp.deploy.live.read.error')).toBeNull();
+    } finally {
+      await screen.unmount();
+      controller.retire();
+    }
+  });
+
+  it('shows the admitted redeploy failure on the first read even if History has not caught up', async () => {
+    const previous = createDeploymentReceiptHeaderV1({ id: 'previous', state: 'succeeded' });
+    const base = createDeploymentReceiptDetailV1();
+    const failure = createDeploymentReceiptDetailV1({
+      deployment: { ...base.deployment, id: 'redeploy', state: 'failed' },
+    });
+    const phases: Phase[] = [];
+    const { controller, element } = mount({
+      history: () => [previous],
+      receipt: id => id === failure.deployment.id ? failure : base,
+      phases, builder: { name: 'Vercel', machine: false },
+      deploymentId: failure.deployment.id, earlier: { id: undefined, onRead: () => {} },
+    });
+    const screen = await renderScreen(element);
+    try {
+      await act(async () => vi.waitFor(() => expect(phases.at(-1)).toBe('failed')));
+      expect(phases).not.toContain('live');
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
   it('renders the .cap4 runCaption band inside the run card (f-e6/f-e7/f-e8 AO seam)', async () => {
     const header = createDeploymentReceiptHeaderV1({
       id: 'running-cap',
@@ -335,11 +457,14 @@ describe('Deploy an app hand-off card (R10)', () => {
     const homeDetail = { ...baseDetail, environment: { ...baseDetail.environment, controllerMachineId: null } };
     const header = createDeploymentReceiptHeaderV1({ id: 'home-deploy', state: 'running', contentArtifactId: 'home-content' });
     const base = createDeploymentReceiptDetailV1();
-    const content = { sourceIntent, machines: [], images: [], machineResults: [], steps: [] };
+    const content = { sourceIntent, sourceMethod: 'gitIntegration' as const,
+      machines: [], images: [], machineResults: [], steps: [] };
+    const observedPlatform = platform();
+    const pendingPlatform = { ...observedPlatform, observation: { v: 1 as const, state: 'running' as const, observedAtMs: 1 } };
     let reported = false;
     const receipt = () => createDeploymentReceiptDetailV1({ deployment: { ...base.deployment, ...header,
       contentArtifactId: 'home-content', revision: reported ? header.revision + 1 : header.revision },
-      content: reported ? { ...content, sourceMethod: 'gitIntegration', platform: platform() } : content });
+      content: { ...content, platform: reported ? observedPlatform : pendingPlatform } });
     const { controller, element } = mount({
       history: () => [reported ? { ...header, revision: header.revision + 1 } : header], receipt, phases: [], detail: homeDetail,
       builder: { name: 'Vercel', machine: false } });
@@ -635,12 +760,12 @@ describe('Deploy an app hand-off card (R10)', () => {
       },
     });
     const pendingDomain: DomainListItem = {
-      domain: {
+      domain: DeploymentDomainHeaderV1Schema.parse({
         v: 1,
         id: 'domain-custom',
         environmentId: baseDetail.environment.id,
         targetLinkId: linkId,
-        revision: 1,
+        revision: 3,
         state: 'pending',
         contentArtifactId: 'content-custom-domain',
         contentHeaderVersion: 1,
@@ -665,24 +790,28 @@ describe('Deploy an app hand-off card (R10)', () => {
             }],
           },
         },
-      },
+      }),
       title: 'shop.fathom.dev',
-      content: {
-        hostname: 'shop.fathom.dev',
-        target: { kind: 'provider' },
-      },
-    } as unknown as DomainListItem;
-    const checkDomain = vi.fn();
+      content: DeploymentDomainContentV1Schema.parse({ hostname: 'shop.fathom.dev', target: { kind: 'provider' } }),
+    };
+    type VerifyDomain = ReturnType<typeof createDeploymentActions>['verifyDomain'];
+    const firstCheck = createDeferred<Awaited<ReturnType<VerifyDomain>>>();
+    const verified = { ...pendingDomain.domain, state: 'active' as const, revision: 4, dnsHealth: undefined };
+    let checked = false;
+    const verifyDomain = vi.fn<VerifyDomain>().mockReturnValueOnce(firstCheck.promise).mockImplementation(async () => {
+      checked = true;
+      return { ok: true, environmentId: baseDetail.environment.id, revision: baseDetail.environment.revision, domain: verified };
+    });
     const phases: Phase[] = [];
     const { controller, element } = mount({
       detail: baseDetail,
       history: () => [header],
       receipt,
-      domains: [pendingDomain],
+      readDomains: () => [checked ? { ...pendingDomain, domain: verified } : pendingDomain],
       phases,
       builder: { name: 'Vercel', machine: false },
       platformTitle: 'Vercel',
-      onCheckDomain: checkDomain,
+      verifyDomain,
     });
     const screen = await renderScreen(element);
     try {
@@ -698,8 +827,16 @@ describe('Deploy an app hand-off card (R10)', () => {
       expect(text).toContain('DNS pending');
       expect(text).toContain('Add the CNAME at your DNS host. It usually works within minutes; Happier checks it for you.');
       expect(screen.findByTestId('newApp.deploy.live.checkAgain')).not.toBeNull();
-      await screen.pressByTestIdAsync('newApp.deploy.live.checkAgain');
-      expect(checkDomain).toHaveBeenCalledWith('domain-custom');
+      const checkAgain = 'newApp.deploy.live.checkAgain';
+      await screen.pressByTestIdAsync(checkAgain);
+      expect(verifyDomain).toHaveBeenCalledWith({ environmentId: baseDetail.environment.id, domainId: pendingDomain.domain.id,
+        expectedRevision: baseDetail.environment.revision, expectedDomainRevision: pendingDomain.domain.revision });
+      await screen.pressByTestIdAsync(checkAgain);
+      expect(verifyDomain).toHaveBeenCalledTimes(1);
+      await act(async () => firstCheck.resolve({ ok: false, error: 'deployment_access_denied' }));
+      await vi.waitFor(() => expect(screen.findHostByTestId('project-deployments.outcome.refused.permission')).not.toBeNull());
+      await screen.pressByTestIdAsync(checkAgain);
+      await vi.waitFor(() => expect(screen.findByTestId(checkAgain)).toBeNull());
     } finally {
       await screen.unmount();
       controller.retire();
@@ -954,15 +1091,47 @@ describe('Cancel in the Deploy an app sheet (R6-LIVE D-1, D-2, N1)', () => {
     } finally { await sheet.screen.unmount(); sheet.controller.retire(); }
   });
 
+  it('shows why the interrupted build ended and offers another deploy in the same open sheet', async () => {
+    const sheet = await open(null, attempt('first', 'running'), true);
+    try {
+      await sheet.settle(() => expect(sheet.phases.at(-1)).toBe('deploying'));
+      const failed = { ...attempt('first', 'failed', [
+        { id: 'build', label: 'Build images', state: 'failed' }, STEPS[1],
+      ]), failure: {
+        code: 'machine_unavailable', phase: 'build', effectAttempted: false,
+        failureCause: { phase: 'deployment.controller', errorClass: 'RpcError', errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN, httpStatus: null },
+      } };
+      await sheet.push([failed]);
+      await sheet.settle(() => expect(sheet.phases.at(-1)).toBe('failed'));
+      expect(sheet.head()).toMatchObject({
+        lead: expect.stringContaining(t('projects.deployments.nothingChanged')),
+        cancel: null,
+        canRetry: true,
+      });
+      expect(sheet.head()?.lead).toContain(readDeploymentRefusalRecoveryV1(failed.failure.code, failed.failure)?.remedy);
+      expect(deploymentFirstDeployFooter('failed', sheet.head()?.canRetry)).toEqual({ primary: 'retry', secondary: 'openEnvironment' });
+    } finally { await sheet.screen.unmount(); sheet.controller.retire(); }
+  });
+
   it('says it lost the answer while no deploy is recorded, then follows the deploy once the computer records it', async () => {
+    const hostMachineId = firstDeploy().targetLinks[0]!.targetLink.machines[0]!;
+    await publishMachineInventoryForTest(scope, [
+      createMachineFixture({ id: hostMachineId, active: false, activeAt: 1 }),
+    ]);
     const sheet = await open(null, null, false, true);
     try {
       await sheet.settle(() => expect(sheet.head()).toMatchObject({ title: t('projects.deployments.stateUnknown'), cancel: null }));
       expect(sheet.phases.at(-1)).toBe('unconfirmed');
+      expect(deploymentFirstDeployFooter(sheet.phases.at(-1)!)).toMatchObject({ primary: 'openEnvironment' });
       await sheet.push([attempt('first', 'running')]);
       await sheet.settle(() => expect(sheet.phases.at(-1)).toBe('deploying'));
       expect(sheet.head()?.title).toBe(t('newApp.deploy.liveDeploying', { name: 'storefront' }));
-    } finally { await sheet.screen.unmount(); sheet.controller.retire(); }
+      expect(sheet.screen.findByTestId('newApp.deploy.live.offlineSince')).not.toBeNull();
+    } finally {
+      await sheet.screen.unmount();
+      sheet.controller.retire();
+      await publishMachineInventoryForTest(scope, []);
+    }
   });
 
   it('a Cancel the receipt already records is busy in a sheet that did not press it', async () => {

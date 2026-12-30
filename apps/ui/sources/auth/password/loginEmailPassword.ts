@@ -27,8 +27,8 @@ export type EmailPasswordLoginInput = Readonly<{
     /**
      * Sign in to an account service instead of the Home: the server mints its restricted
      * Account Directory credential. Plain Accounts ask the password route for it; E2EE Accounts
-     * redeem their unlocked key at the Account Directory Key Challenge, bound to the exact
-     * Account the unlock named (never creating one).
+     * redeem the Account Directory challenge their unlock issued, bound to the exact
+     * Account it named (never creating one).
      */
     credentialTarget?: 'account_directory';
     /** The exact feature observation the caller already verified, reused by the key redeem. */
@@ -101,6 +101,7 @@ export async function loginEmailPassword(input: EmailPasswordLoginInput): Promis
         assertCurrent();
         const unlocked = await unlockEmailPassword(request, {
             v: 1, email: input.email, authKey: encodePasswordCredentialFieldV1(keys.authKey),
+            ...(input.credentialTarget ? { credentialTarget: input.credentialTarget } : {}),
         });
         keys.authKey.fill(0);
         assertCurrent();
@@ -108,6 +109,10 @@ export async function loginEmailPassword(input: EmailPasswordLoginInput): Promis
             throw new HappyError('Password authentication failed', false, { kind: 'auth', code: 'authentication_failed' });
         }
         const { envelope } = unlocked;
+        const issuedChallenge = input.credentialTarget === 'account_directory' ? unlocked.directoryChallenge : unlocked.challenge;
+        if (!issuedChallenge) {
+            throw new HappyError('Password authentication failed', false, { kind: 'auth', code: 'authentication_failed' });
+        }
         if (envelope.v === 2 && (envelope.accountId !== unlocked.expectedAccountId
             || envelope.homeId !== unlocked.challenge.audience.serverIdentityId
             || (input.target.serverIdentityId !== undefined && envelope.homeId !== input.target.serverIdentityId)
@@ -120,8 +125,8 @@ export async function loginEmailPassword(input: EmailPasswordLoginInput): Promis
         assertCurrent();
         const { authGetTokenAtEndpoint } = await import('@/auth/flows/getToken');
         assertCurrent();
-        // Redeem the exact challenge the unlock boundary issued. It is the only
-        // one carrying this Home's server-owned record that the password was
+        // Redeem the exact challenge the unlock boundary issued for this credential. It is the
+        // only one carrying this Home's server-owned record that the password was
         // verified, so issuing a fresh one here would silently downgrade the
         // resulting credential to plain key-challenge provenance.
         const authenticated = await authGetTokenAtEndpoint({
@@ -131,10 +136,9 @@ export async function loginEmailPassword(input: EmailPasswordLoginInput): Promis
             secret,
             locator,
             expectedAccountId: unlocked.expectedAccountId,
+            issuedChallenge,
             ...(unlocked.proofSuite ? { proofSuite: unlocked.proofSuite } : {}),
             ...(input.credentialTarget === 'account_directory'
-                // The unlock challenge is Home-purpose; the directory credential is redeemed at
-                // its own Key Challenge, for the Account the unlock named and no other.
                 ? {
                     credentialTarget: 'account_directory' as const,
                     requireExistingAccount: true as const,
@@ -142,7 +146,7 @@ export async function loginEmailPassword(input: EmailPasswordLoginInput): Promis
                         ? { verifiedServerFeaturesSnapshot: input.verifiedServerFeaturesSnapshot }
                         : {}),
                 }
-                : { issuedChallenge: unlocked.challenge }),
+                : {}),
         });
         assertCurrent();
         if (envelope.v === 2 && locator) {

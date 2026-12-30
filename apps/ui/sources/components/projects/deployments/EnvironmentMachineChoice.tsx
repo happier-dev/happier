@@ -7,6 +7,7 @@ import type { MachineSetupPreparedApply } from '@/components/settings/machines/m
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { subscribeMachineWatchRecovery } from '@/sync/ops/scm/subscribeMachineWatchRecovery';
 
 import { buildDeployHostCheckTargetV1, buildDeployHostObserveTargetV1, DEPLOY_HOST_DOCKER_ITEM, readDeployHostRecipe, readDeployHostReadiness, type DeployHostReadiness } from '@happier-dev/protocol/deployments/deployHostReadiness';
 
@@ -20,12 +21,15 @@ function readHostReadinessFailure(error: unknown) {
 
 const frontDoor = createFrontDoorActionExecute();
 const HOST_RECIPE_SECTIONS = Object.freeze(['familiesById.machineRecipes']);
+type HostRefreshRequest = Readonly<{ lifetime: ServerAccountScopeLifetime; machineId: string }>;
 type HostCurrentState = Readonly<{ lifetime: ServerAccountScopeLifetime; machineId: string;
+  /** The refresh this answer belongs to; a newer one is still being read. */
+  refreshRequest: HostRefreshRequest | null;
   result: Awaited<ReturnType<typeof readMachineSetupSoftwareCurrentPlan>>; readiness: DeployHostReadiness;
   setup: MachineSetupV1 }>;
 
 /**
- * Reads current readiness once per choice. Required recipe inputs settle inline before an explicit effects
+ * Reads current readiness once per choice; a read that failed runs again when its Home or Machine reconnects. Required recipe inputs settle inline before an explicit effects
  * review, through the same Software preparation Store uses; Apply retains that exact reviewed input.
  */
 export function useDeployHostReadiness(lifetime: ServerAccountScopeLifetime | null, machineId: string | null) {
@@ -36,6 +40,14 @@ export function useDeployHostReadiness(lifetime: ServerAccountScopeLifetime | nu
   const [settledByLifetime] = React.useState(() => ({ current: new WeakMap<ServerAccountScopeLifetime, Map<string, HostCurrentState>>() }));
   const readSettled = (targetLifetime: ServerAccountScopeLifetime | null, targetMachineId: string | null) =>
     targetLifetime && targetMachineId ? settledByLifetime.current.get(targetLifetime)?.get(targetMachineId) ?? null : null;
+  const [refreshRequest, setRefreshRequest] = React.useState<HostRefreshRequest | null>(null);
+  const refresh = React.useCallback((targetLifetime: ServerAccountScopeLifetime, targetMachineId: string) => {
+    settledByLifetime.current.get(targetLifetime)?.delete(targetMachineId);
+    setReviewState(previous => previous?.current.lifetime === targetLifetime && previous.current.machineId === targetMachineId
+      ? null : previous);
+    setRefreshRequest({ lifetime: targetLifetime, machineId: targetMachineId });
+  }, [settledByLifetime]);
+  const selectedRefresh = refreshRequest?.lifetime === lifetime && refreshRequest.machineId === machineId ? refreshRequest : null;
   React.useEffect(() => {
     if (!lifetime || !machineId) return;
     const cached = readSettled(lifetime, machineId);
@@ -59,9 +71,20 @@ export function useDeployHostReadiness(lifetime: ServerAccountScopeLifetime | nu
         ? { ok: false as const, errorCode: row.errorCode, error: row.errorCode, details: { reason: row.reason } }
         : plan;
     };
+    let outcome: 'pending' | 'failed' | 'answered' = 'pending';
+    let recoveredWhilePending = false;
+    const stopRecovery = subscribeMachineWatchRecovery({ machineId, serverId, account: lifetime,
+      hasReadyWatch: () => outcome === 'answered' }, () => {
+      if (!isCurrent()) return;
+      if (outcome === 'failed') refresh(lifetime, machineId);
+      else recoveredWhilePending = true;
+    });
     const settle = (result: HostCurrentState['result'], readiness: DeployHostReadiness = 'unknown') => {
       if (!isCurrent()) return;
-      const next: HostCurrentState = { lifetime, machineId, result, readiness,
+      outcome = result.ok ? 'answered' : 'failed';
+      // The connection came back while this read was still failing on the old one.
+      if (!result.ok && recoveredWhilePending) { refresh(lifetime, machineId); return; }
+      const next: HostCurrentState = { lifetime, machineId, refreshRequest: selectedRefresh, result, readiness,
         setup: { items: [result.ok ? readDeployHostRecipe(result.plan, machineId)?.item ?? DEPLOY_HOST_DOCKER_ITEM : DEPLOY_HOST_DOCKER_ITEM] } };
       if (result.ok) {
         let byMachine = settledByLifetime.current.get(lifetime);
@@ -82,12 +105,13 @@ export function useDeployHostReadiness(lifetime: ServerAccountScopeLifetime | nu
       else settle(current, machineId ? readDeployHostReadiness(observed.plan, machineId) : 'unknown');
     }
     void observe().catch(error => settle(readHostReadinessFailure(error)));
-    return () => { controller.abort(); reviewController.current?.abort(); };
-  }, [lifetime, machineId]);
+    return () => { stopRecovery(); controller.abort(); reviewController.current?.abort(); };
+  }, [lifetime, machineId, refresh, selectedRefresh]);
   const current = state?.machineId === machineId && state.lifetime === lifetime
     ? state
     : readSettled(lifetime, machineId);
   const currentReadiness = current?.readiness ?? null;
+  const readFailed = current?.result.ok === false;
   const activeReview = reviewState?.current === current ? reviewState : null;
   const prepared = activeReview?.prepared ?? (current?.result.ok === false ? current.result : null);
   const readiness = prepared && machineId ? readDeployHostReadiness(prepared, machineId) : currentReadiness;
@@ -127,11 +151,11 @@ export function useDeployHostReadiness(lifetime: ServerAccountScopeLifetime | nu
       next = await prepareMachineSetupSoftwareApplyInput({ executeAction: frontDoor,
         context: { surface: 'ui', serverId, expectedAccountId: current.lifetime.scope.accountId, signal: controller.signal },
         homeId, machineId: current.machineId, targets: [{ homeId, machineId: current.machineId }], selectedMachineId: current.machineId,
-        currentPlan: current.result.plan, setup: current.setup, isCurrent });
+        currentPlan: current.result.plan, setup: current.setup, intent: 'edit', isCurrent });
     } catch (error) { next = readHostReadinessFailure(error); }
     if (isCurrent()) setReviewState({ current, pending: false, prepared: next });
   };
-  return { prepared, readiness,
+  return { prepared, readiness, readFailed, rereading: readFailed && current?.refreshRequest !== selectedRefresh,
     setup: editable && current ? current.setup : null, inputProjection: editable ? projection.pluginUiProjection : null,
-    setSetup, canReview, reviewing, review };
+    setSetup, canReview, reviewing, review, refresh };
 }

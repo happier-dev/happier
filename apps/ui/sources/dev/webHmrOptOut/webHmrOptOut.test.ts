@@ -49,13 +49,13 @@ describe('webHmrOptOut', () => {
         expect(res.shouldStripQueryParam).toBe(true);
     });
 
-    test('resolveWebHmrOptOutResolution enables and clears persistence when happier_hmr=1 is present', () => {
+    test('resolveWebHmrOptOutResolution enables and persists when happier_hmr=1 is present', () => {
         const res = resolveWebHmrOptOutResolution({
             url: new URL('https://example.com/?happier_hmr=1'),
             sessionValue: 'disabled',
         });
         expect(res.disabled).toBe(false);
-        expect(res.nextSessionValue).toBeNull();
+        expect(res.nextSessionValue).toBe('enabled');
         expect(res.shouldStripQueryParam).toBe(true);
     });
 
@@ -72,6 +72,16 @@ describe('webHmrOptOut', () => {
                 sessionValue: null,
             }).disabled
         ).toBe(false);
+    });
+
+    test('an automated browser gets no live updates until its tab asks for them', () => {
+        const resolve = (query: string, sessionValue: string | null) =>
+            resolveWebHmrOptOutResolution({ url: new URL(`https://example.com/${query}`), sessionValue, automated: true });
+        expect(resolve('', null).disabled).toBe(true);
+        const enabled = resolve('?happier_hmr=1', null);
+        expect(enabled.disabled).toBe(false);
+        expect(resolve('', enabled.nextSessionValue).disabled).toBe(false);
+        expect(resolve('', resolve('?happier_hmr=reset', enabled.nextSessionValue).nextSessionValue).disabled).toBe(true);
     });
 
     test('installWebHmrOptOutForWebTab persists per-tab state and strips query param', () => {
@@ -110,7 +120,7 @@ describe('webHmrOptOut', () => {
         });
         expect(stillDisabled).toBe(true);
 
-        // Enable via query param clears the tab state.
+        // Enable via query param is kept for the tab too.
         const enabled = installWebHmrOptOutForWebTab({
             url: new URL('https://example.com/?happier_hmr=1'),
             sessionStorage,
@@ -118,7 +128,7 @@ describe('webHmrOptOut', () => {
         });
         expect(enabled).toBe(false);
         expect(globalThis.__HAPPIER_WEB_HMR_OPT_OUT__).toBe(false);
-        expect(store.get('happier.web.hmrOptOut') ?? null).toBeNull();
+        expect(store.get('happier.web.hmrOptOut')).toBe('enabled');
         expect(replaced.at(-1)).toBe('https://example.com/');
     });
 

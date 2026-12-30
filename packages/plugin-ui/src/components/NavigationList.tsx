@@ -3,7 +3,7 @@ import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
 import { ScrollView, StyleSheet, View, type ViewStyle } from 'react-native';
 
-import { useOptionalHappierUiAccessibility, useOptionalHappierUiTextScale, useOptionalHappierUiTypography } from '../environment/context.js';
+import { useOptionalHappierUiAccessibility, useOptionalHappierUiTypography } from '../environment/context.js';
 import {
   HAPPIER_COLLECTION_LIST_TEXT,
   HAPPIER_COLLECTION_LIST_METRICS,
@@ -21,7 +21,7 @@ import { HappierTextField } from '../presentation/form/Fields.js';
 import { HAPPIER_SEARCH_FIELD_METRICS } from '../presentation/form/FieldBox.js';
 import { resolveHappierPageTextStyle, resolveHappierTextStepStyle } from '../presentation/layout/pageText.js';
 import type { HappierStyleProp } from '../presentation/portableTypes.js';
-import { HappierIconLabelGrowthContext, resolveHappierRowTextGrowth, useHappierHostFontScale } from '../presentation/text/hostFontScale.js';
+import { HappierIconLabelGrowthContext, useHappierRowTextGrowth } from '../presentation/text/hostFontScale.js';
 import { HappierText } from '../presentation/text/Text.js';
 import { Icon, PluginUiIconGlyph, type IconName } from './Icon.js';
 import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
@@ -143,6 +143,8 @@ export type NavigationListRowProps = Readonly<{
   mark?: ReactNode;
   /** A quiet value at the row's end (a count). */
   detail?: string;
+  /** A quiet fact under the title, for words that would take the name's width at the row's end (a status, a version). */
+  description?: string;
   /** The row the page currently shows: the plane's selected chip. */
   selected?: boolean;
   /** The row's own state, as a glyph at its end; its words join the row's accessible name. */
@@ -202,7 +204,7 @@ function NavigationListText(props: Readonly<{
 }
 
 function NavigationListScroller(props: Readonly<{ style: HappierStyleProp; children: ReactNode }>): ReactElement {
-  return <ScrollView style={props.style as never}>{props.children}</ScrollView>;
+  return <ScrollView style={props.style as never} keyboardShouldPersistTaps="handled">{props.children}</ScrollView>;
 }
 
 function NavigationListSearchField(props: Readonly<{
@@ -265,8 +267,7 @@ function NavigationListTraversal({ children }: Readonly<{ children: ReactNode }>
 function NavigationListRoot<Item>(props: NavigationListProps<Item>): ReactElement {
   const translate = usePluginTranslation();
   const title = resolveAuthorText(translate, props.title, props.titleKey) ?? '';
-  const textScale = useOptionalHappierUiTextScale();
-  const titleGrowth = resolveHappierRowTextGrowth(textScale, useHappierHostFontScale(textScale));
+  const titleGrowth = useHappierRowTextGrowth();
   // Dynamic rows mount in the List's window, so only the List can walk to a row it has not mounted.
   const isItemRow = props.isItemRow;
   const rovingFocus = useMemo(() => ({ isItemFocusable: isItemRow }), [isItemRow]);
@@ -411,9 +412,10 @@ function NavigationListRow(props: NavigationListRowProps): ReactElement {
       // described column row's, rather than the dense pointer column's (lab dbBrowse/tablesp).
       rowRole={pushes ? 'catalogRow' : 'item'}
       title={title}
-      titleNumberOfLines={1}
+      titleNumberOfLines={pushes && props.description !== undefined ? 2 : 1}
       icon={props.icon !== undefined ? <Icon name={props.icon} tone="secondary" /> : props.mark}
       detail={props.detail}
+      {...(props.description === undefined ? {} : { subtitle: props.description, subtitleNumberOfLines: 1 })}
       {...(status !== undefined ? { accessory: <Icon name={status.name} size="small" tone={status.tone} /> }
         : pushes ? { accessory: <HappierChevron direction="right" color={theme.colors.secondaryText} size={resolveHappierIconSize('small')}
           {...(props.testID === undefined ? {} : { testID: `${props.testID}-chevron` })} /> }

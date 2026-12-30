@@ -6,6 +6,10 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { AgentSessionRuntimeEventSchema, type WorkerUpdateV1 } from '@happier-dev/protocol';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { registerSessionProviderInputAdmissionRpc } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
 
 import type { Metadata } from '@/api/types';
 import { createAccountEncryptionCurrentnessFixture, createMutableApiSessionClientFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -84,10 +88,64 @@ function createRuntime() {
     updateSessionRuntimeConfig: vi.fn<RuntimeTurnOperations['updateSessionRuntimeConfig']>(async () => undefined),
     compactContext: vi.fn(async () => undefined),
     resetOrDisposeRuntime: vi.fn(async () => undefined),
-    shouldResumeAfterPermissionModeChange: vi.fn(() => true),
     isProviderNativeCommand: vi.fn((_prompt: string) => false),
   };
 }
+
+it('returns a pending prompt with the no-eligible-member refusal when the daemon reports an empty pool', async () => {
+  const abort = new AbortController();
+  const startup = createDeferred<void>();
+  const queue = createModeQueue();
+  const runtime = createRuntime();
+  const localId = 'pending-after-key-removal';
+  let pending = true;
+  const observeProviderInputSettlement = vi.fn(async () => true);
+  const session = createMutableApiSessionClientFixture<Metadata>({
+    metadata: createTestMetadata(),
+    overrides: {
+      observeProviderInputSettlement,
+      materializeNextPendingMessageSafely: async () => {
+        if (!pending) return { type: 'no_pending' };
+        pending = false;
+        queue.pushImmediate({ text: 'Send this once the pool works', localId }, { permissionMode: 'default' });
+        return { type: 'materialized', localId, seq: null, content: null };
+      },
+    },
+  });
+  const consumer = createSessionProviderInputConsumer({
+    messageQueue: queue,
+    session: createSessionProviderInputConsumerSessionAdapter(session),
+  });
+  const rpc = new RpcHandlerManager({ scopePrefix: 'session', encryptionMode: 'plain', logger: () => {} });
+  registerSessionProviderInputAdmissionRpc({ consumer, rpcHandlerRegistrar: rpc });
+  await expect(rpc.handleRequest({
+    method: `session:${SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION}`,
+    params: { action: 'enforce', reason: 'group_unavailable', serviceId: 'cursor', groupId: 'pool' },
+  })).resolves.toMatchObject({ status: 'enforced' });
+  const loop = runPermissionModePromptLoop({
+    providerName: 'Cursor', agentMessageType: 'qwen', explicitPermissionMode: undefined,
+    session, messageQueue: queue, inputConsumer: consumer, runtime,
+    permissionHandler: { setPermissionMode() {}, reset() {} },
+    createOverrideSynchronizer: () => ({ syncFromMetadata() {}, async flushPendingAfterStart() {} }),
+    messageBuffer: new MessageBuffer(), shouldExit: () => abort.signal.aborted,
+    getAbortSignal: () => abort.signal, keepAlive() {}, setThinking() {}, sendReady() {},
+    currentPermissionModeUpdatedAt: 0, setCurrentPermissionMode() {}, setCurrentPermissionModeUpdatedAt() {},
+    formatPromptErrorMessage: String, onStartupSettled: () => startup.resolve(), registerProviderAcceptedEffect() {},
+  });
+  try {
+    await startup.promise;
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(runtime.sendTurnPrompt).not.toHaveBeenCalled();
+    expect(observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'rejected_before_effect', localId, reason: 'provider_rejected_before_acceptance',
+      diagnostic: expect.objectContaining({ code: 'no_eligible_member' }),
+      retireLocalCustodyAfterDurableBlock: true,
+    }));
+  } finally {
+    abort.abort();
+    await loop;
+  }
+});
 
 function createPromptFailureObserver() {
   type OnPromptFailure = NonNullable<Parameters<typeof runPermissionModePromptLoop>[0]['onPromptFailure']>;
@@ -581,7 +639,7 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
       const log = vi.spyOn(logger, 'infoFile').mockImplementation(() => undefined);
       const runtime = createRuntime();
       const runnerLifetime = new AbortController();
-      const replacementStarted = createDeferred<void>();
+      const connectionDropped = createDeferred<void>();
       const replacement = createServer(servePrompt);
       const originalStateFile = configuration.daemonStateFile;
       const daemonStateFile = join(directory, 'daemon.state.json');
@@ -599,7 +657,6 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
         readNativeSessionId: () => 'provider-session-1',
         daemonBridge: {
           resolvePrompt: async ({ signal }) => {
-            if (replacementInputQueued) replacementStarted.resolve();
             const result = await resolveCurrentAgentRuntimeDaemonTurnContributions({
               authority, requestId: 'retained-prompt', request: { kind: 'prompt' },
               signal: replacementInputQueued ? runnerLifetime.signal : signal,
@@ -627,16 +684,20 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
             errorCode: 'agent_runtime_daemon_service_generation_not_current', actionPhase: 'agent_runtime.daemon_result' },
           { localId: 'broker-refusal', status: 200, responseCode: 'broker_unavailable',
             errorCode: 'broker_unavailable', actionPhase: 'agent_runtime.daemon_result' },
-          { localId: 'lost-reply', errorCode: 'native_agent_privileged_effect_authority_unavailable', actionPhase: 'agent_runtime.daemon_response' },
         ] as const;
         // Keep one runner and one loop. Advance the fixture only once the actual
         // Provider dispatch or the pre-turn failure completes.
         let next = 0;
         const configureNextEndpoint = async () => {
           const failure = cases[next];
-          if (!failure) return await closeEndpoint();
-          if (failure.localId === 'lost-reply') serve = (_request, response) => response.destroy();
-          else serve = (_request, response) => {
+          if (!failure) {
+            serve = (_request, response) => {
+              response.destroy();
+              connectionDropped.resolve();
+            };
+            return;
+          }
+          serve = (_request, response) => {
             response.writeHead(failure.status, { 'content-type': 'application/json' });
             response.end(JSON.stringify({ ok: false, error: {
               code: failure.responseCode, message: 'Private fixture diagnostic',
@@ -662,9 +723,8 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
             return { text: 'continue after replacement', localId: 'during-replacement' };
           },
         });
-        await Promise.race([replacementStarted.promise, running]);
-        // Let the stopped listener refuse the connection with publication still withheld.
-        await new Promise(resolve => setTimeout(resolve, 100));
+        await Promise.race([connectionDropped.promise, running]);
+        await closeEndpoint();
         expect(runtime.sendTurnPrompt).toHaveBeenCalledTimes(1);
         expect(onPromptFailure).toHaveBeenCalledTimes(cases.length);
         replacement.listen(0, '127.0.0.1');
@@ -820,6 +880,34 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
     expect(confirmUserMessageLocallyConsumed).toHaveBeenCalledWith(expect.objectContaining({ localIds: ['failed-clear'] }));
   });
 
+  it.each(['/clear', 'First prompt'])('correlates the managed server exit with %s before settlement', async text => {
+    const runtime = createRuntime();
+    const failureCause = { phase: 'managed_service.establishment', errorClass: 'Error',
+      errorCode: 'plugin_managed_server_process_exited', httpStatus: null };
+    const error = Object.assign(new PluginError({ code: 'plugin_managed_service_establishment_failed',
+      message: 'Managed server process exited (73)',
+      details: { establishmentFailure: { cause: 'process_exited', exitCode: 73 } } }), { failureCause });
+    const clear = text === '/clear';
+    if (clear) runtime.resetOrDisposeRuntime.mockRejectedValueOnce(error);
+    const onPromptFailure = vi.fn<NonNullable<Parameters<typeof runPermissionModePromptLoop>[0]['onPromptFailure']>>();
+    const { observeProviderInputSettlement } = await runSingleSpecialCommand({
+      text, localId: 'failed-open', agentMessageType: 'opencode', runtime, onPromptFailure,
+      ...(clear ? {} : { onAfterStart: async () => { throw error; } }),
+    });
+    const cause = expect.objectContaining({ phase: 'client_start', actionCause: failureCause,
+      providerErrorMessage: 'Managed server exited with code 73' });
+    expect(onPromptFailure).toHaveBeenCalledExactlyOnceWith(error, expect.objectContaining({
+      startupRejection: expect.objectContaining({ inputIds: ['failed-open'],
+        diagnostic: expect.objectContaining({ details: expect.objectContaining({ failureCause: cause }) }) }),
+    }));
+    expect(onPromptFailure).toHaveBeenCalledBefore(observeProviderInputSettlement);
+    expect(observeProviderInputSettlement).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(clear
+      ? { kind: 'accepted', localId: 'failed-open', localCommandFailure: expect.objectContaining({ failureCause: cause }) }
+      : { kind: 'rejected_before_effect', localId: 'failed-open',
+        diagnostic: expect.objectContaining({ details: expect.objectContaining({ failureCause: cause }) }) }));
+    expect(runtime.sendTurnPrompt).not.toHaveBeenCalled();
+  });
+
   it('retains safe source coordinates when runtime startup fails without exposing private error text or paths', async () => {
     const log = vi.spyOn(logger, 'infoFile').mockImplementation(() => undefined);
     const privateText = 'PRIVATE_RUNTIME_PROMPT_AND_CREDENTIAL';
@@ -864,8 +952,8 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
       const result = await runSingleSpecialCommand({
         text: privateText, localId: 'diagnostic-input', runtime, onPromptFailure,
         ...(boundary === 'daemon refusal' || boundary === 'bridge refusal' ? { resolveComposerAttachmentForDispatch: async () => {
-          if (boundary === 'bridge refusal') throw createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect');
-          throw new PluginError({ code: 'triage_account_storage_unavailable', message: privateText, retryable: true });
+          if (boundary === 'bridge refusal') throw createNativeAgentSessionEffectBoundaryError('outcome_unknown_after_dispatch');
+          throw new PluginError({ code: 'triage_account_storage_unavailable', message: privateText, retryable: false });
         } } : {}),
         ...(boundary !== 'native send' ? { promptContext: { structuredInput: {
           // Match the retained mounted Ask envelope; identifiers/locator are synthetic.
@@ -891,7 +979,7 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
           : boundary !== 'native send' ? 'composer_attachment_resolution_failed' : 'ECONNRESET',
         sourceLocations: expect.any(Array),
         ...(boundary === 'daemon refusal' || boundary === 'bridge refusal' ? { preparationCause: {
-          code: boundary === 'bridge refusal' ? 'native_agent_privileged_effect_authority_unavailable'
+          code: boundary === 'bridge refusal' ? 'native_agent_privileged_effect_outcome_unknown'
             : 'triage_account_storage_unavailable', stage: 'dispatch',
         } } : {}),
       });
@@ -904,7 +992,7 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
       if (boundary === 'structured input') {
         expect(runtime.sendTurnPrompt).not.toHaveBeenCalled();
         expect(result.observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({
-          kind: 'rejected_before_effect', reason: 'runtime_config_blocked',
+          kind: 'rejected_before_effect', reason: 'provider_rejected_before_acceptance',
           diagnostic: expect.objectContaining({ code: 'composer_attachment_resolution_unavailable' }),
         }));
       }
@@ -1396,7 +1484,7 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
     expect(transformAgentContextBeforeDispatch).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps a provider-native command before its provenance without agent context transformation', async () => {
+  it('passes a provider-native command without host provenance in its arguments', async () => {
     const session = createMutableApiSessionClientFixture<Metadata>({
       overrides: { sessionId: 'session-attributed-provider-command' },
     });
@@ -1448,7 +1536,7 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
 
     expect(transformAgentContextBeforeDispatch).not.toHaveBeenCalled();
     expect(runtime.sendTurnPrompt).toHaveBeenCalledWith(
-      `/goal fix authentication\n\n${inputContextBlock}`,
+      '/goal fix authentication',
       { localId: 'local-attributed-goal', localIds: ['local-attributed-goal'] },
     );
   });
@@ -1482,16 +1570,32 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
 
   it('settles a successful local compact command as accepted with its exact opaque local id', async () => {
     const localId = '  local-compact-accepted-opaque  ';
+    const runtime = createRuntime();
+    runtime.isProviderNativeCommand.mockReturnValue(true);
 
-    const result = await runSingleSpecialCommand({ text: '/compact retain context', localId });
+    const result = await runSingleSpecialCommand({ text: '/compact retain context', localId, runtime });
 
     expect(result.runtime.compactContext).toHaveBeenCalledWith('/compact retain context');
+    expect(result.runtime.sendTurnPrompt).not.toHaveBeenCalled();
     expect(result.observeProviderInputSettlement).toHaveBeenCalledWith({
       kind: 'accepted',
       localId,
       userMessageSeq: null,
     });
     expect(result.confirmUserMessageLocallyConsumed).toHaveBeenCalledTimes(1);
+  });
+
+  it('dispatches the advertised compact command when the runtime has no local compact operation', async () => {
+    const text = '/compact retain context';
+    const localId = 'local-native-compact';
+    const runtime = createRuntime();
+    delete (runtime as Partial<ReturnType<typeof createRuntime>>).compactContext;
+    runtime.isProviderNativeCommand.mockImplementation((prompt) => prompt === text);
+
+    const result = await runSingleSpecialCommand({ text, localId, runtime });
+
+    expect(runtime.sendTurnPrompt).toHaveBeenCalledWith(text, { localId, localIds: [localId] });
+    expect(result.enqueueAgentMessageCommitted).not.toHaveBeenCalled();
   });
 
   it('says why a compact command was refused, and holds nothing back behind it', async () => {
@@ -1882,12 +1986,13 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
     }
 
     it.each([
-      ['a resumed Agent that takes its permission only at its start', 'yolo', 'provider-session-1', 1],
-      ['the same Agent in a new Session', 'yolo', undefined, 1],
-      ['a resumed Agent when nothing was changed', 'default', 'provider-session-1', 0],
-      ['a new Session when nothing was changed', 'default', undefined, 0],
-      ['an Agent that reports nothing', undefined, 'provider-session-1', 0],
-    ] as const)('runs in its own permission: %s', async (_name, openedIn, resumeId, restarts) => {
+      ['a resumed Agent that takes its permission only at its start', 'yolo', 'provider-session-1',
+        [{ kind: 'resume', providerSessionId: 'provider-session-1', importHistory: false, admittedPermissionMode: 'default' }]],
+      ['the same Agent in a new Session', 'yolo', undefined, [{ kind: 'create', admittedPermissionMode: 'default' }]],
+      ['a resumed Agent when nothing was changed', 'default', 'provider-session-1', []],
+      ['a new Session when nothing was changed', 'default', undefined, []],
+      ['an Agent that reports nothing', undefined, 'provider-session-1', []],
+    ] as const)('runs in its own permission: %s', async (_name, openedIn, resumeId, expectedOpens) => {
       const runtime = createRuntime();
       let agentMode: string | undefined = openedIn;
       runtime.updateSessionRuntimeConfig.mockImplementation(async update => {
@@ -1905,8 +2010,7 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
       await runFirstMessage(runtime, 'first', undefined, resumeId, openedIn);
 
       expect(sentIn).toEqual([openedIn === undefined ? undefined : 'default']);
-      expect(reopened).toEqual(Array.from({ length: restarts }, () => (
-        { kind: 'resume', providerSessionId: runtime.readSessionIdentity().sessionId, importHistory: false, admittedPermissionMode: 'default' })));
+      expect(reopened).toEqual(expectedOpens);
     });
 
     it('fails alone when a resumed Agent refuses the change with an error', async () => {

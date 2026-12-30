@@ -50,16 +50,16 @@ describe.skipIf(process.platform === 'win32')('managed guest payload admission',
     return path;
   }
 
-  async function seedInstalled(version: string): Promise<void> {
+  async function seedInstalled(version: string, versionId = version): Promise<void> {
     await installVersionedPayload({
-      componentId: 'happier-cli', channel: 'stable', versionId: version,
+      componentId: 'happier-cli', channel: 'stable', versionId,
       payloadRoot: payload('installed', version), processEnv: process.env,
     });
   }
 
-  async function run(payloadRoot: string, managed = true, versionId = packageJson.version): Promise<void> {
+  async function run(payloadRoot: string, managed = true, versionId = packageJson.version, explicit = false): Promise<void> {
     const args = ['self', '__install-payload', '--component', 'happier-cli', '--channel', 'stable',
-      '--payload-root', payloadRoot, '--version', versionId, ...(managed ? ['--managed-guest'] : [])];
+      '--payload-root', payloadRoot, '--version', versionId, ...(managed ? ['--managed-guest'] : []), ...(explicit ? ['--version-explicit'] : [])];
     await handleSelfCliCommand({ args, rawArgv: ['happier', ...args], terminalRuntime: null });
   }
 
@@ -118,13 +118,38 @@ describe.skipIf(process.platform === 'win32')('managed guest payload admission',
     expect(process.exit).not.toHaveBeenCalled();
   });
 
-  it('preserves an ordinary explicit installer downgrade when --managed-guest is absent', async () => {
-    await seedInstalled('999.0.0');
+  it('repairs an ordinary installation with a broken executable and no version marker', async () => {
+    const paths = resolveInstalledFirstPartyComponentPaths({ componentId: 'happier-cli', processEnv: process.env });
+    mkdirSync(paths.currentPath, { recursive: true });
+    writeFileSync(paths.binaryPath, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
 
     await run(payload('staged', packageJson.version), false);
 
     const layout = resolveFirstPartyInstallLayout({ componentId: 'happier-cli', processEnv: process.env });
-    expect(await readInstalledVersionMarkers(layout)).toEqual({ currentVersionId: packageJson.version, previousVersionId: '999.0.0' });
+    expect((await readInstalledVersionMarkers(layout)).currentVersionId).toBe(packageJson.version);
+    expect(readFileSync(paths.binaryPath, 'utf8')).toContain(packageJson.version);
+    expect(process.exit).not.toHaveBeenCalled();
+  });
+
+  it('updates a locally supplied CLI whose executable reports an older version', async () => {
+    await seedInstalled('0.0.1', 'local-fixture');
+
+    await run(payload('staged', packageJson.version), false);
+
+    const layout = resolveFirstPartyInstallLayout({ componentId: 'happier-cli', processEnv: process.env });
+    expect((await readInstalledVersionMarkers(layout)).currentVersionId).toBe(packageJson.version);
+  });
+
+  it.each([false, true])('reports an older installer candidate (explicit: %s)', async (explicit) => {
+    await seedInstalled('999.0.0');
+
+    await run(payload('staged', packageJson.version), false, packageJson.version, explicit);
+
+    const layout = resolveFirstPartyInstallLayout({ componentId: 'happier-cli', processEnv: process.env });
+    expect((await readInstalledVersionMarkers(layout)).currentVersionId).toBe(explicit ? packageJson.version : '999.0.0');
+    expect(vi.mocked(console.log).mock.calls.flat().join(' ')).toContain(explicit
+      ? `Installing older Happier CLI ${packageJson.version} over installed 999.0.0`
+      : `Keeping installed Happier CLI 999.0.0 because ${packageJson.version} is older`);
     expect(process.exit).not.toHaveBeenCalled();
   });
 });

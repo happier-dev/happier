@@ -294,11 +294,23 @@ async function mountContinuation(caller?: 'start' | 'restart', declineActionRevi
 
 describe('Service Start setup consent', () => {
   describe.each(['start', 'restart'] as const)('%s through retained Setup', caller => {
-    it.each(['failed', 'signaled', 'declined', 'succeeded'] as const)('presents the outcome when Setup is %s', async decision => {
+    it.each(['failed', 'signaled', 'declined', 'succeeded', 'stop refused'] as const)('presents the outcome after Setup decision %s', async decision => {
       const failed = decision === 'failed' || decision === 'signaled';
       const { screen, serverId, workspace, prepares, settled, connection, serviceRequests } = await mountContinuation(caller);
       try {
         expect(serviceRequests).toHaveLength(1);
+        if (decision === 'stop refused') {
+          machineTransport.read.mockResolvedValue({ kind: 'not_found' });
+          await act(async () => { await screen.pressByTestIdAsync(`${REVIEW}-reject`); });
+          await vi.waitFor(() => {
+            expect(machineTransport.read).toHaveBeenCalledWith(expect.objectContaining({ method: 'actionOperation.cancel.v1' }));
+            const approve = screen.findByTestId(`${REVIEW}-approve`);
+            expect(approve?.props.disabled).not.toBe(true);
+          });
+          expect(settled).toEqual([]);
+          expect(screen.findByTestId(`${REVIEW}-approve`)).not.toBeNull();
+        }
+        const shouldStart = decision === 'succeeded' || decision === 'stop refused';
         if (decision === 'declined') {
           machineTransport.read.mockResolvedValue({ kind: 'requested' });
           await act(async () => { await screen.pressByTestIdAsync(`${REVIEW}-reject`); });
@@ -320,7 +332,7 @@ describe('Service Start setup consent', () => {
             });
           });
         }
-        await vi.waitFor(() => expect(settled).toEqual([decision === 'succeeded']));
+        await vi.waitFor(() => expect(settled).toEqual([shouldStart]));
         if (failed) {
           if (decision === 'signaled') {
             await act(async () => { await screen.pressByTestIdAsync('service-failure.details'); });
@@ -333,14 +345,14 @@ describe('Service Start setup consent', () => {
           const show = vi.spyOn(Modal, 'show').mockImplementation(() => 'test-modal');
           try {
             await act(async () => { await screen.pressByTestIdAsync('service-failure.action'); });
-            expect(show).toHaveBeenCalledWith(expect.objectContaining({ props: { serverId, machineId: 'devbox', operationId: 'held-setup' } }));
+            expect(show).toHaveBeenCalledWith(expect.objectContaining({ props: { serverId, operationId: 'held-setup' } }));
           } finally {
             show.mockRestore();
           }
         } else {
           expect(screen.findByTestId('service-failure')).toBeNull();
         }
-        expect(serviceRequests).toEqual(decision === 'succeeded' ? [serviceRequests[0], serviceRequests[0]] : [serviceRequests[0]]);
+        expect(serviceRequests).toEqual(shouldStart ? [serviceRequests[0], serviceRequests[0]] : [serviceRequests[0]]);
       } finally {
         await screen.unmount();
         await connection.dispose();

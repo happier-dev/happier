@@ -1,4 +1,5 @@
 import { setupDiscordNotificationDestination } from './discordActions.js';
+import { DISCORD_MESSAGE_MAXIMUM_CODE_POINTS } from './discordDelivery.js';
 import { definePlugin, type DefinedPlugin } from '@happier-dev/plugin-sdk';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { ActionContract } from '@happier-dev/plugin-sdk/actions';
@@ -73,6 +74,7 @@ const notifications = createConversationNotificationDeliveryV1({
   channelContributionId: 'alerts',
   credentialPurpose: DISCORD_BOT_CREDENTIAL_PURPOSE,
   hostAccess: ['discord-rest', DISCORD_BOT_CREDENTIAL_PURPOSE],
+  outboundTextLimit: { maximum: DISCORD_MESSAGE_MAXIMUM_CODE_POINTS, unit: 'unicodeCodePoints', formatting: 'preservesNativeUnits' },
   deliver: deliverDiscordHostMessage,
 });
 
@@ -322,7 +324,6 @@ function createDiscordPlugin() {
       inputHints: { description: { key: 'plugins.channelDiscord.text.findTheDiscordChannelHappierSendsNotifications', fallback: 'Find the Discord channel Happier sends notifications to.' }, submitLabel: { key: 'bundledPlugins.shared.search', fallback: 'Search' },
         fields: [{ path: 'connectionId', title: { key: 'bundledPlugins.shared.connection', fallback: 'Connection' }, widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'connectionId' } } },
           { path: 'query', title: { key: 'plugins.channelDiscord.text.channel', fallback: 'Channel' }, description: { key: 'plugins.channelDiscord.text.aChannelYourBotCanPostIn', fallback: 'A channel your bot can post in.' }, placeholder: '#releases', widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'destination' } } }] },
-      hostAccess: ['discord-rest', DISCORD_BOT_CREDENTIAL_PURPOSE],
       run: setupDiscordNotificationDestination,
     },
     [DISCORD_GATEWAY_WORKER_ATTEMPT_ACTION_ID]: {
@@ -499,12 +500,8 @@ function createDiscordPlugin() {
             // Anybody in the chat can write to it; Happier's allowed people are for conversations, not for this Event.
             strangersCanWrite: true,
             sourceContractVersion: DISCORD_AUTOMATION_MESSAGE_SOURCE_CONTRACT_VERSION,
-            // Discord observes through its own long-lived Gateway session. It
-            // has no ordered provider pull checkpoint, so `checkpointedPull`
-            // would falsely claim checkpoint coverage the Gateway cannot
-            // deliver (an unresumable session reports a history gap).
-            supportedObservationTransports: ['socket', 'durablePush'],
-            webhookContributionRef: { pluginId: DISCORD_PLUGIN_ID, localId: DISCORD_HOME_GATEWAY_WEBHOOK_ID },
+            // Personal Workflow Events use the bot's Gateway session. The Home webhook belongs to Channels.
+            supportedObservationTransports: ['socket'],
             sourceConfigSchema: DISCORD_AUTOMATION_MESSAGE_SOURCE_CONFIG_SCHEMA,
             setupActionRef: {
               pluginId: DISCORD_PLUGIN_ID,

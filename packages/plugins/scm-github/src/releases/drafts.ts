@@ -123,6 +123,6 @@ export async function readReleaseNotesContext(admitted: AdmittedReleaseInvocatio
     if (!read.value.draft) return { kind: 'unavailable', failure: releaseFailure('github_release_not_a_draft') };
     return { kind: 'value', value: { kind: 'releaseNotes', repository: admitted.target.repository, selector: input.selector,
         contextText: JSON.stringify({ tagName: read.value.tagName, targetCommitish: read.value.targetCommitish,
-            name: read.value.name, body: read.value.body, author: read.value.author ?? null, url: read.value.webUrl }),
+            name: read.value.name, author: read.value.author ?? null, url: read.value.webUrl }),
         ...(read.value.body === null ? {} : { proposedNotes: read.value.body }) } };
 }

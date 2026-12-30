@@ -78,6 +78,7 @@ type TestActionExecutorOverrides = Partial<Pick<
     | 'pluginPermissionGrantAction'
     | 'sessionPermissionRespond'
     | 'sessionUserActionAnswer'
+    | 'sessionStatusGet'
     | 'pluginWebhookAction'
     | 'discussionAction'
     | 'sessionList'
@@ -131,7 +132,6 @@ function createActionExecutorForTest(overrides: TestActionExecutorOverrides = {}
         }),
         sessionList: async () => ({ sessions: [] }),
         sessionActivityGet: async () => ({}),
-        sessionRecentMessagesGet: async () => ({}),
         daemonMemorySearch: async () => ({ v: 1, ok: true, hits: [] }),
         daemonMemoryGetWindow: async () => ({ v: 1, snippets: [], citations: [] }),
         daemonMemoryEnsureUpToDate: async () => ({}),
@@ -1660,6 +1660,17 @@ describe('plugin invocation ActionsService', () => {
     });
 
     it('routes user-action answers through default Ask and explicit plugin Allow', async () => {
+        const { projectSessionSummaryV1 } = await import('@happier-dev/protocol');
+        const session = projectSessionSummaryV1({
+            row: { id: 'session-bound', active: true, activeAt: 2000, createdAt: 1000, updatedAt: 2000 },
+            metadata: null, encryption: null,
+        });
+        const pendingRequest = {
+            requestId: 'question-1', turnId: 'turn-1', kind: 'user_action' as const, tool: 'AskUserQuestion',
+            arguments: { questions: [{
+                id: 'continue', question: 'Continue?', selection: 'single', options: [{ id: 'yes', label: 'Yes' }],
+            }] },
+        };
         let settings = normalizeActionsSettingsV1({ v: 1 });
         const sessionUserActionAnswer = vi.fn<NonNullable<ActionExecutorDeps['sessionUserActionAnswer']>>(
             async (_args) => ({ ok: true }),
@@ -1680,6 +1691,7 @@ describe('plugin invocation ActionsService', () => {
                 isOccurrenceCurrent: () => true,
             },
             actionExecutor: createActionExecutorForTest({
+                sessionStatusGet: async () => ({ session, pendingRequests: [pendingRequest] }),
                 sessionUserActionAnswer,
                 approvalsCreate,
                 readActionsSettings: () => settings,

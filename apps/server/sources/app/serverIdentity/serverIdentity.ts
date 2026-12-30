@@ -1,3 +1,4 @@
+import type { ServerConfigEnv } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { randomUUID } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -39,7 +40,7 @@ function isServerIdentityStorageUnavailableError(error: unknown): boolean {
         || message.includes("sqlite_busy");
 }
 
-export function readPinnedServerIdentityId(env: NodeJS.ProcessEnv = process.env): string | null {
+export function readPinnedServerIdentityId(env: ServerConfigEnv = process.env): string | null {
     const value = env[SERVER_IDENTITY_ENV_KEY]?.trim();
     return value ? assertValidServerIdentityId(value, SERVER_IDENTITY_ENV_KEY) : null;
 }
@@ -126,7 +127,7 @@ function createFileServerIdentityStore(path: string): ServerIdentityStore {
     };
 }
 
-function resolveServerIdentityStore(env: NodeJS.ProcessEnv): ServerIdentityStore {
+function resolveServerIdentityStore(env: ServerConfigEnv): ServerIdentityStore {
     if (!isSharedDatabaseConsumer(env)) return databaseServerIdentityStore;
     const recordPath = resolveServerIdentityRecordPathFromEnv(env);
     if (!recordPath) {
@@ -193,7 +194,7 @@ export async function carryServerIdentityIntoDatabaseCopy(params: Readonly<{
     }
 }
 
-async function resolveServerIdentityId(env: NodeJS.ProcessEnv): Promise<string> {
+async function resolveServerIdentityId(env: ServerConfigEnv): Promise<string> {
     const pinned = readPinnedServerIdentityId(env);
     const store = resolveServerIdentityStore(env);
     if (pinned) {
@@ -208,7 +209,7 @@ async function resolveServerIdentityId(env: NodeJS.ProcessEnv): Promise<string> 
 
 /** One persisted identity per process; all callers share cold initialization and warm reads. */
 export async function getOrCreateServerIdentityId(
-    env: NodeJS.ProcessEnv = process.env,
+    env: ServerConfigEnv = process.env,
 ): Promise<string> {
     if (cachedServerIdentityId) return cachedServerIdentityId;
     serverIdentityInFlight ??= resolveServerIdentityId(env)
@@ -233,7 +234,7 @@ export async function initializeServerIdentityCache(
 }
 
 export function readCachedServerIdentityIdForHotPath(
-    env: NodeJS.ProcessEnv = process.env,
+    env: ServerConfigEnv = process.env,
 ): string | null {
     if (cachedServerIdentityId) return cachedServerIdentityId;
     return readPinnedServerIdentityId(env);

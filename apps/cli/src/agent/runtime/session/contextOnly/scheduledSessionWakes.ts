@@ -3,10 +3,11 @@ import { join } from 'node:path';
 import { z } from 'zod/mini';
 
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
-import { ActionRequestAttributionV1Schema, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { ActionRequestAttributionV1Schema, isFromAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { SessionScheduledWakeV1Schema, SessionWakeCancelInputV1Schema, SessionWakeScheduleInputV1Schema } from '@happier-dev/protocol/actions/specs/session/control';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
-import type { SessionInputAdmissionResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { AGENT_PERMISSION_INTENTS_V1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
+import { buildTrustedHostSessionInputAdmissionV1, type SessionInputAdmissionResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import { readProtectedLocalStateFile, writeProtectedLocalStateFileAtomic } from '@/utils/fs/protectedLocalState';
@@ -14,14 +15,17 @@ import { readProtectedLocalStateFile, writeProtectedLocalStateFileAtomic } from 
 type WakeControl = NonNullable<ActionExecutorDeps['sessionWakeControl']>;
 
 const StoreSchema = z.strictObject({
-  wakes: z.array(z.extend(SessionScheduledWakeV1Schema, { actionRequestAttributionV1: z.optional(ActionRequestAttributionV1Schema) })),
+  wakes: z.array(z.extend(SessionScheduledWakeV1Schema, {
+    actionRequestAttributionV1: z.optional(ActionRequestAttributionV1Schema),
+    effectivePermissionCeiling: z.optional(z.enum(AGENT_PERMISSION_INTENTS_V1)),
+  })),
   batch: z.optional(z.strictObject({ localId: z.string(), wakeIds: z.array(z.string()) })),
 });
 type Store = z.infer<typeof StoreSchema>;
+type StoredWake = Store['wakes'][number];
 const purpose = 'session_scheduled_wakes';
-/** The Agent sees its wake; who scheduled it stays with the host. */
-const agentWake = ({ actionRequestAttributionV1: _attribution, ...wake }: Store['wakes'][number]) => wake;
-const personOf = (wake: Store['wakes'][number]) => JSON.stringify([wake.actionRequestAttributionV1?.requester, wake.actionRequestAttributionV1?.fromAnotherPerson]);
+/** The Agent sees its wake; the scheduling turn's attribution and authority stay with the host. */
+const agentWake = ({ actionRequestAttributionV1: _attribution, effectivePermissionCeiling: _ceiling, ...wake }: StoredWake) => wake;
 
 export function createScheduledSessionWakes(options: Readonly<{
   homeDir: string;
@@ -31,6 +35,7 @@ export function createScheduledSessionWakes(options: Readonly<{
   sessionId: string;
   connection: Readonly<{ readEpoch: () => number; subscribe: (listener: () => void) => () => void }>;
   onError: (cause: unknown) => void;
+  onRefusal: (localId: string, refusal: Extract<SessionInputAdmissionResultV1, { status: 'rejected' }>) => Promise<void>;
 }>) {
   const scope = JSON.stringify([options.home, options.accountId, options.sessionId]);
   const key = createHash('sha256').update(scope).digest('hex');
@@ -40,6 +45,9 @@ export function createScheduledSessionWakes(options: Readonly<{
   let failedAdmissionEpoch: number | undefined;
   let storageFailed = false;
   const changeWaiters = new Set<() => void>();
+  const batchKey = (wake: StoredWake) => JSON.stringify([
+    wake.actionRequestAttributionV1?.requester, wake.actionRequestAttributionV1?.fromAnotherPerson, wake.effectivePermissionCeiling,
+  ]);
 
   function read(): Promise<Store> {
     loaded ??= (async () => {
@@ -71,7 +79,7 @@ export function createScheduledSessionWakes(options: Readonly<{
     return result;
   }
 
-  const control: WakeControl = async ({ actionId, sessionId, input, requestId, signal, actionRequestAttributionV1 }) => {
+  const control: WakeControl = async ({ actionId, sessionId, input, requestId, signal, actionRequestAttributionV1, effectivePermissionCeiling }) => {
     if (sessionId !== options.sessionId) return { ok: false, errorCode: 'not_authenticated' };
     return await serialize(async () => {
       signal?.throwIfAborted();
@@ -96,7 +104,10 @@ export function createScheduledSessionWakes(options: Readonly<{
         return { ok: false, errorCode: 'invalid_parameters', error: 'Wake time must be in the future' };
       }
       const wake = { wakeId, scheduledAt: deadline.toISOString(), ...(request.reason ? { reason: request.reason } : {}) };
-      const wakes = [...state.wakes, { ...wake, ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}) }].sort((a, b) => Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt));
+      const stored: StoredWake = { ...wake, ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
+        ...(isFromAnotherPersonV1(actionRequestAttributionV1, options.accountId)
+          ? { effectivePermissionCeiling: effectivePermissionCeiling ?? 'default' } : {}) };
+      const wakes = [...state.wakes, stored].sort((a, b) => Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt));
       await write({ ...state, wakes });
       return wake;
     });
@@ -143,11 +154,12 @@ export function createScheduledSessionWakes(options: Readonly<{
   }
 
   async function flushDue(
-    admit: (input: Readonly<{ localId: string; text: string; actionRequestAttributionV1?: ActionRequestAttributionV1 }>) => Promise<SessionInputAdmissionResultV1>,
+    admit: (input: Readonly<{ localId: string; text: string;
+      inputAdmission: ReturnType<typeof buildTrustedHostSessionInputAdmissionV1> }>) => Promise<SessionInputAdmissionResultV1>,
     signal: AbortSignal,
   ): Promise<void> {
     await serialize(async () => {
-      if (signal.aborted || storageFailed) return;
+      if (signal.aborted || storageFailed || failedAdmissionEpoch === options.connection.readEpoch()) return;
       const state = await read();
       if (signal.aborted) return;
       let batch = state.batch;
@@ -155,8 +167,8 @@ export function createScheduledSessionWakes(options: Readonly<{
         const now = Date.now();
         const [first, ...later] = state.wakes.filter(wake => Date.parse(wake.scheduledAt) <= now);
         if (!first) return;
-        // One turn acts for one person; the next pass delivers the others.
-        const wakeIds = [first, ...later.filter(wake => personOf(wake) === personOf(first))].map(wake => wake.wakeId);
+        const key = batchKey(first);
+        const wakeIds = [first, ...later.filter(wake => batchKey(wake) === key)].map(wake => wake.wakeId);
         batch = { localId: `scheduled-session-wake:${randomUUID()}`, wakeIds };
         await write({ ...state, batch });
       }
@@ -165,25 +177,31 @@ export function createScheduledSessionWakes(options: Readonly<{
       const due = state.wakes.filter(wake => batchIds.has(wake.wakeId));
       const connectionEpoch = options.connection.readEpoch();
       try {
-        const actionRequestAttributionV1 = due[0]?.actionRequestAttributionV1;
+        const first = due[0];
         const result = await admit({ localId: batch.localId, text: `Scheduled Session wake\n${JSON.stringify(due.map(agentWake))}`,
-          ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}) });
-        if (result.status !== 'accepted' && result.status !== 'alreadyAccepted') {
+          inputAdmission: buildTrustedHostSessionInputAdmissionV1(null, first?.actionRequestAttributionV1, first?.effectivePermissionCeiling) });
+        if (result.status === 'held' || result.status === 'outcomeUnknown') {
           failedAdmissionEpoch = connectionEpoch;
           options.onError(result.code);
           return;
         }
-        failedAdmissionEpoch = undefined;
-        await write({ wakes: state.wakes.filter(wake => !batchIds.has(wake.wakeId)) });
+        if (result.status === 'rejected') await options.onRefusal(batch.localId, result);
       } catch (error) {
         failedAdmissionEpoch = connectionEpoch;
         options.onError(error);
+        return;
       }
+      failedAdmissionEpoch = undefined;
+      await write({ wakes: state.wakes.filter(wake => !batchIds.has(wake.wakeId)) });
     }).catch(error => {
       if (!storageFailed) options.onError(error);
       storageFailed = true;
     });
   }
 
-  return { control, waitForDue, flushDue };
+  // Only an open Session delivers these wakes. A replacement must take over even
+  // when the first wake has not reached its deadline.
+  const hasScheduledWake = () => serialize(async () => (await read()).wakes.length > 0);
+
+  return { control, waitForDue, flushDue, hasScheduledWake };
 }

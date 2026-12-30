@@ -22,8 +22,21 @@ type DecodedBudget = ReturnType<typeof createDecodedBudget>;
 type Decoded = Readonly<{ bytes: Uint8Array; truncated: boolean }>;
 
 const utf8Decoder = new TextDecoder();
+const utf8FilenameDecoder = new TextDecoder('utf-8', { fatal: true });
+const CP437_CHARACTERS = Array.from(
+    '\u0000☺☻♥♦♣♠•◘○◙♂♀♪♫☼►◄↕‼¶§▬↨↑↓→←∟↔▲▼ !"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~⌂ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■ ',
+);
 const INFLATE_INPUT_CHUNK_SIZE = 2048;
 const INFLATE_YIELD_INTERVAL_MS = 12;
+
+function decodeZipEntryName(bytes: Uint8Array): string {
+    try {
+        // Some ZIP writers omit the UTF-8 flag.
+        return utf8FilenameDecoder.decode(bytes);
+    } catch {
+        return Array.from(bytes, byte => CP437_CHARACTERS[byte]!).join('');
+    }
+}
 
 export class DocumentArchive {
     readonly entries: readonly ArchiveEntry[];
@@ -52,7 +65,7 @@ export class DocumentArchive {
             const next = nameEnd + this.view.getUint16(offset + 30, true) + this.view.getUint16(offset + 32, true);
             if (next > directoryEnd) throw new UnsupportedDocument();
 
-            const name = utf8Decoder.decode(bytes.subarray(nameStart, nameEnd));
+            const name = decodeZipEntryName(bytes.subarray(nameStart, nameEnd));
             const unixKind = this.view.getUint16(offset + 40, true) & 0xf000;
             const entry: ArchiveEntry = {
                 name,

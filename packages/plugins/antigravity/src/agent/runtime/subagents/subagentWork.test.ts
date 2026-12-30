@@ -269,7 +269,7 @@ describe('agy subagent work', () => {
       work.attach(PARENT, profile);
       const replayed = { sessionUpdate: 'tool_call_update', toolCallId: 'call_old', status: 'completed', title: 'Run invoke_subagent' } as const;
       expect(work.reviseToolUpdate(replayed)).toBe(replayed);
-      expect(work.needsRecordsRead()).toBe(false);
+      expect(work.hasWorkingSubagents()).toBe(false);
     });
   });
 });

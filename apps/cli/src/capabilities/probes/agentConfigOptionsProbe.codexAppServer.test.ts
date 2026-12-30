@@ -202,11 +202,15 @@ describe('probeAgentConfigOptionsBestEffort (codex app-server)', () => {
       },
     ]);
 
-    const second = await probeAgentConfigOptionsBestEffort({
+    const params = {
       agentId: 'codex',
       cwd: '/repo-invalid',
       accountSettings: { codexBackendMode: 'appServer' },
-    });
+    } as const;
+    const [second, joined] = await Promise.all([
+      probeAgentConfigOptionsBestEffort(params),
+      probeAgentConfigOptionsBestEffort(params),
+    ]);
 
     expect(second).toEqual({
       agentId: 'codex',
@@ -224,6 +228,7 @@ describe('probeAgentConfigOptionsBestEffort (codex app-server)', () => {
       ],
       source: 'dynamic',
     });
+    expect(joined).toEqual(second);
     expect(probeConfigOptionsRawMock).toHaveBeenCalledTimes(3);
   });
 });

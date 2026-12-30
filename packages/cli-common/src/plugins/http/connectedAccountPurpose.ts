@@ -63,6 +63,35 @@ export function bindHostedDeploymentBearer(input: HttpRequest, scope: Readonly<{
     return { ...request, headers: { ...request.headers, authorization: `Bearer ${bearer}` } };
 }
 
+function readStructuredNativeRefusal(body: Uint8Array) {
+    let envelope: unknown;
+    try { envelope = JSON.parse(new TextDecoder().decode(body)); }
+    catch { return undefined; }
+    if (typeof envelope !== 'object' || envelope === null || !('success' in envelope) || envelope.success !== false
+        || !('errors' in envelope) || !Array.isArray(envelope.errors)) return undefined;
+    const refusal: unknown = envelope.errors[0];
+    if (typeof refusal !== 'object' || refusal === null || !('code' in refusal)
+        || (typeof refusal.code !== 'number' && typeof refusal.code !== 'string')) return undefined;
+    return {
+        code: String(refusal.code),
+        message: 'message' in refusal && typeof refusal.message === 'string' ? refusal.message : undefined,
+    };
+}
+
+function rejectedCredential(nativeErrorCode?: string, providerMessage?: string): PluginError {
+    return new PluginError({
+        code: 'credential_unavailable',
+        details: { httpStatus: 401, ...(providerMessage === undefined ? {} : { providerMessage }) },
+        failureCause: {
+            phase: 'connected_account.http.execute',
+            errorClass: 'HttpStatusError',
+            errorCode: 'credential_unavailable',
+            httpStatus: 401,
+            ...(nativeErrorCode === undefined ? {} : { nativeErrorCode }),
+        },
+    });
+}
+
 /** Both physical hosts spend their existing admitted purpose service here. */
 export function createConnectedAccountHttpPurposeHost<
     Seed extends PluginHttpInvocationSeed, Binding extends PluginHttpServiceBinding,
@@ -190,7 +219,11 @@ export function createConnectedAccountHttpPurposeHost<
             try {
                 entered = true;
                 const response = await input.execute(prepared.injection);
-                if (response.status === 401) throw new PluginError({ code: 'credential_unavailable' });
+                if (response.status === 401) {
+                    const native = readStructuredNativeRefusal(response.body);
+                    throw rejectedCredential(native?.code,
+                        native?.message === undefined ? undefined : prepared.lease.redact(native.message));
+                }
                 return redactPluginHttpResponse(response, prepared.lease.redact);
             } catch (error) { return await sanitizeFailure(error, entered, prepared.lease.containsSensitiveValue); }
             finally { prepared.lease.close(); }
@@ -223,7 +256,7 @@ export function createConnectedAccountHttpPurposeHost<
                 }
                 entered = true;
                 response = await input.execute(material.injection, resolvedUrl);
-                if (response.status === 401) throw new PluginError({ code: 'credential_unavailable' });
+                if (response.status === 401) throw rejectedCredential();
                 const retained = response;
                 return { ...response, finalUrl: material.lease.redact(response.finalUrl),
                     headers: Object.fromEntries(Object.entries(response.headers).map(([name, value]) =>

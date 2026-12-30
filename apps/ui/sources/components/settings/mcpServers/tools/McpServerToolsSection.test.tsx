@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
+import { resolveMcpToolLoadingV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { resolveMcpToolDecisionV1 } from '@happier-dev/protocol/mcp/servers/tools/resolveMcpToolDecisionV1';
 
 import { describeMcpToolAgents, McpServerToolsSection } from './McpServerToolsSection';
@@ -58,12 +59,15 @@ const writeTools = [
   source: 'server_default' as const,
 }));
 
+const initialRevision = 4;
+const defaultLoading = resolveMcpToolLoadingV1(undefined);
+
 /** A real `mcp.servers.tools.list` result, through its strict output schema. */
 const list = MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1[
   'mcp.servers.tools.list'
 ].parse({
   serverId: 'github',
-  revision: 4,
+  revision: initialRevision,
   settings: {
     default: 'allow_read_only',
     tools: { create_issue: 'allow', delete_file: 'off' },
@@ -137,7 +141,7 @@ async function mount(
       agentNames={(ids) => ids.map((id) => NAMES[id] ?? id)}
       installedAgentIds={installedAgentIds}
       onChange={onChange}
-      loading={list.loading}
+      loading={list.loading ?? defaultLoading}
       settledTokensPerTurn={list.tokens}
       onLoadingChange={async () => null}
     />,
@@ -175,7 +179,7 @@ describe('McpServerToolsSection', () => {
     });
     const screen = await renderScreen(<McpServerToolsSection testID="projection" status="ready" list={projected}
       agentNames={ids => ids} installedAgentIds={[]} onChange={async () => null}
-      loading={projected.loading} settledTokensPerTurn={projected.tokens} onLoadingChange={async () => null} />);
+      loading={projected.loading ?? defaultLoading} settledTokensPerTurn={projected.tokens} onLoadingChange={async () => null} />);
     for (const tool of tools) {
       const decision = resolveMcpToolDecisionV1({ policy: { default: serverDefault, overrides: {} },
         toolName: tool.name, annotations: tool.annotations, permissionMode: 'default' });
@@ -274,7 +278,7 @@ describe('McpServerToolsSection', () => {
           agentNames={agentNames}
           installedAgentIds={installedAgentIds}
           onChange={onChange}
-          loading={nextList.loading}
+          loading={nextList.loading ?? defaultLoading}
           settledTokensPerTurn={nextList.tokens}
           onLoadingChange={onLoadingChange}
         />
@@ -289,7 +293,7 @@ describe('McpServerToolsSection', () => {
       const optionsBefore = defaultBefore!.props.options;
       const onChangeBefore = defaultBefore!.props.onChange;
 
-      await screen.update(element({ ...list, revision: list.revision + 1 }));
+      await screen.update(element({ ...list, revision: initialRevision + 1 }));
       const defaultAfter = screen.findAllByType(SegmentedChoiceItem).find(
         (node) => node.props.testID === 'tools:default',
       );

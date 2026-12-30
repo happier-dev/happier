@@ -316,10 +316,6 @@ export type RunnerManagedServicesExactHandleRequestPortV1 = Readonly<{
         serviceId: string;
         request: ManagedServiceRequest;
     }>): Promise<ManagedServiceResponse>;
-    isCurrent(input: Readonly<{
-        claim: RunnerManagedProviderCustodyClaimV1;
-        serviceId: string;
-    }>): Promise<boolean>;
 }>;
 
 export type RunnerManagedProviderAgentBindingMaterializationV1 =
@@ -2535,27 +2531,6 @@ export function createRunnerManagedServicesCustodyPort(input: Readonly<{
                 } catch (error) {
                     release();
                     throw error;
-                }
-            },
-            async isCurrent(currentInput) {
-                try {
-                    requireCustodyActive();
-                    const claim = normalizeClaim(currentInput.claim);
-                    const serviceId = ManagedServiceLocalIdSchema
-                        .safeParse(currentInput.serviceId);
-                    if (!serviceId.success) return false;
-                    const entry = entries.get(entryKey(
-                        claim,
-                        serviceId.data,
-                    ));
-                    if (!entry || entry.disposal.started) return false;
-                    await requireEntryExposable(entry);
-                    return !closed
-                        && entries.get(entryKey(claim, serviceId.data))
-                            === entry
-                        && !entry.disposal.started;
-                } catch {
-                    return false;
                 }
             },
         });

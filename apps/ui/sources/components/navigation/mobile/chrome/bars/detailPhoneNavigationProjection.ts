@@ -21,6 +21,9 @@ export function resolveDetailPhonePlacement<T extends PhonePlacementItem>(
         bottom: topMode ? pinned.filter(item => item.navigation.kind === 'companion') : pinned };
 }
 
+/** The bar's row with names on, in pixels: its room, what More takes, and each measured tab (a tab not drawn yet has none). */
+export type PhoneBarNames = Readonly<{ room: number; trailing: number; tabMinWidth: number; widths: ReadonlyMap<string, number> }>;
+
 /**
  * One fit rule for every phone bar (owner 11-06): Bar items that do not fit scroll, and nothing moves to
  * More on its own; only items placed in More wait there. Session's "Always swipe between sessions" alone
@@ -32,11 +35,14 @@ export function resolveDetailPhonePlacement<T extends PhonePlacementItem>(
 export function resolveDetailPhoneBarFit<T extends PhonePlacementItem>(
     placement: ReturnType<typeof resolveDetailPhonePlacement<T>>, slotCount: number | null,
     overflowBehavior: 'more' | 'scroll' = 'scroll',
-    options?: Readonly<{ activeId?: string | null }>,
+    options?: Readonly<{ activeId?: string | null; names?: PhoneBarNames | null }>,
 ) {
+    // A bar that holds its excess in More counts pixels once its names are measured; until then, slots.
+    const names = overflowBehavior === 'more' && options?.names ? options.names : null;
+    const sizeOf = (item: T) => names ? names.widths.get(item.id) ?? names.tabMinWidth : 1;
     const fitAt = (availableSize: number | null) => {
         const fit = resolveHappierBarFit(placement.bottom, placement.placements.overflow,
-            { availableSize, itemSize: 1, reserveOverflowSlot: true, overflowBehavior });
+            { availableSize, itemSize: names ? names.trailing : 1, itemSizes: placement.bottom.map(sizeOf), reserveOverflowSlot: true, overflowBehavior });
         const overflowIds = new Set(fit.overflow.map(entry => entry.id));
         return { shown: fit.shown, held: placement.bottom.slice(fit.shown.length),
             behindMore: placement.placements.ordered.filter(item => overflowIds.has(item.id)),
@@ -49,11 +55,11 @@ export function resolveDetailPhoneBarFit<T extends PhonePlacementItem>(
         // With page tabs at the top, the bottom bar holds only companions: an open page stays checked in More.
         return item && placement.topPages.length > 0 && item.navigation.kind !== 'companion' ? null : item;
     };
-    const availableSize = slotCount;
+    const availableSize = names ? names.room : slotCount;
     let fit = fitAt(availableSize);
     let visitor = visitorOf(fit.shown);
     if (visitor && availableSize !== null && fit.mode !== 'scroll') {
-        fit = fitAt(Math.max(0, availableSize - 1));
+        fit = fitAt(Math.max(0, availableSize - sizeOf(visitor)));
         visitor = visitorOf(fit.shown);
     }
     return { ...fit, shown: visitor ? [...fit.shown, visitor] : fit.shown, visitor };

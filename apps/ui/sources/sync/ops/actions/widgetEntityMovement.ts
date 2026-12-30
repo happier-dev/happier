@@ -1,7 +1,7 @@
 import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
-import { admitWidgetActionSurfaceV1, readWidgetActionSurfacePortV1, findWidgetLayoutItemV1, getWidgetLayoutItemIdV1, WidgetMoveCaptureV1Schema, WidgetInstanceActionInputSchemasV1, WidgetInstanceActionOutputSchemasV1, WidgetSurfaceReadV1Schema, WidgetTransferFailureDetailsV1Schema, type WidgetLayoutItemV1, type WidgetInstanceRefV1, type WidgetInstanceV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
+import { readWidgetActionSurfaceAdmissionV1, readWidgetActionSurfacePortV1, findWidgetLayoutItemV1, getWidgetLayoutItemIdV1, WidgetMoveCaptureV1Schema, WidgetInstanceActionInputSchemasV1, WidgetInstanceActionOutputSchemasV1, WidgetTransferFailureDetailsV1Schema, type WidgetInputBindingsV1, type WidgetLayoutItemV1, type WidgetInstanceRefV1, type WidgetInstanceV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 import type { EntityDropAdmissionV1, EntityDropEffectV1, EntityDropOutcomeV1 } from '@happier-dev/protocol/plugins/ui';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { t } from '@/text';
@@ -13,8 +13,11 @@ import { WIDGET_MOVE_UNCHANGED_CODE } from '@/components/ui/treeDragDrop/entityD
 export { widgetEntitySourceRef };
 
 export type WidgetEntityMovementAdmission = Readonly<
-    { status: 'ready'; ref: WidgetInstanceRefV1; instance: WidgetInstanceV1 | null; sourceItem: WidgetLayoutItemV1; destination: WidgetSurfaceRefV1 }
-    | { status: 'refused'; code: string; ref?: WidgetInstanceRefV1 }
+    {
+        status: 'ready'; ref: WidgetInstanceRefV1; instance: WidgetInstanceV1 | null; sourceItem: WidgetLayoutItemV1; destination: WidgetSurfaceRefV1;
+        destinationInputs?: Readonly<{ root: string | null; groups: ReadonlyMap<string, string | null> }>;
+    }
+    | { status: 'refused'; code: string; ref?: WidgetInstanceRefV1; sourceItem?: WidgetLayoutItemV1 }
 >;
 
 /** Host-bound incumbent owner; a mounted injected area binds both preview and execution together. */
@@ -26,26 +29,25 @@ export type WidgetEntityMovementPort = Readonly<{
 /** Read-only preview uses the same native ports, capture and input admission as the movement Action. */
 export async function readWidgetEntityMovementAdmission(deps: ActionExecutorDeps, ref: WidgetInstanceRefV1, surface: WidgetSurfaceRefV1, context: ActionExecutorContext): Promise<WidgetEntityMovementAdmission> {
     let observedRef: WidgetInstanceRefV1 | undefined;
-    const refused = (code: string): WidgetEntityMovementAdmission => ({ status: 'refused', code, ...(observedRef ? { ref: observedRef } : {}) });
+    const refused = (code: string): Extract<WidgetEntityMovementAdmission, { status: 'refused' }> => ({ status: 'refused', code, ...(observedRef ? { ref: observedRef } : {}) });
     if (ref.surface.accountId !== surface.accountId) return refused('account_target_mismatch');
-    const authority = await admitWidgetActionSurfaceV1(deps, ref.surface, context) ?? await admitWidgetActionSurfaceV1(deps, surface, context);
-    if (authority) return refused(authority.errorCode);
+    const same = sameStrictJsonValue(ref.surface, surface);
+    const sourceAdmission = await readWidgetActionSurfaceAdmissionV1(deps, ref.surface, context, { readPlacement: true });
+    if (!sourceAdmission.ok) return refused(sourceAdmission.errorCode);
+    const destinationAdmission = same ? sourceAdmission
+        : await readWidgetActionSurfaceAdmissionV1(deps, surface, context, { readPlacement: true });
+    if (!destinationAdmission.ok) return refused(destinationAdmission.errorCode);
+    const inventory = sourceAdmission.read;
+    const target = destinationAdmission.read;
     const source = readWidgetActionSurfacePortV1(deps, ref.surface);
-    const destination = readWidgetActionSurfacePortV1(deps, surface);
-    if (!source || !destination) return refused('unsupported_widget_surface');
-    const read = await source.read(ref.surface, context, context.signal);
-    if ('ok' in read) return refused(read.errorCode);
-    const parsed = WidgetSurfaceReadV1Schema.safeParse(read);
-    if (!parsed.success) return refused('invalid_action_output');
-    const inventory = parsed.data;
-    if (!sameStrictJsonValue(inventory.surface, ref.surface)) return refused('invalid_action_output');
+    const destination = same ? source : readWidgetActionSurfacePortV1(deps, surface);
+    if (!inventory || !target || !source || !destination) return refused('unsupported_widget_surface');
     const placement = inventory.instances.find(entry => entry.instance.id === ref.instanceId);
     const sourceItem = inventory.items ? findWidgetLayoutItemV1(inventory.items, ref.instanceId)
         : placement ? { kind: 'widget' as const, ...placement } : undefined;
     if (!sourceItem) return refused('widget_instance_not_found');
     observedRef = ref;
     if (!inventory.canEdit) return refused('widget_edit_denied');
-    const same = sameStrictJsonValue(ref.surface, surface);
     if (sourceItem.kind === 'group') return same
         ? { status: 'ready', ref, instance: null, sourceItem, destination: surface }
         : refused('unsupported_widget_transfer');
@@ -59,17 +61,30 @@ export async function readWidgetEntityMovementAdmission(deps: ActionExecutorDeps
     } else if (!same) return refused('unsupported_widget_transfer');
     if (!same) {
         if (!destination.captureMove) return refused('unsupported_widget_transfer');
-        const targetRead = await destination.read(surface, context, context.signal);
-        if ('ok' in targetRead) return refused(targetRead.errorCode);
-        const parsedTarget = WidgetSurfaceReadV1Schema.safeParse(targetRead);
-        if (!parsedTarget.success) return refused('invalid_action_output');
-        const target = parsedTarget.data;
-        if (!sameStrictJsonValue(target.surface, surface)) return refused('invalid_action_output');
         if (!target.canEdit) return refused('widget_edit_denied');
         if (target.items ? findWidgetLayoutItemV1(target.items, ref.instanceId) : target.instances.some(entry => entry.instance.id === ref.instanceId)) return refused('widget_instance_already_exists');
-        if (!deps.widgetInputs) return refused('widget_inputs_unavailable');
-        const resolved = await deps.widgetInputs.resolve({ ref: { surface, instanceId: ref.instanceId }, instance, context, admission: 'configuration', signal: context.signal });
-        if (resolved.status !== 'ready') return refused(resolved.fields[0]?.reasonCode ?? `widget_destination_${resolved.status}`);
+        const inputs = deps.widgetInputs;
+        if (!inputs) return refused('widget_inputs_unavailable');
+        const resolveInputs = async (groupBindings?: WidgetInputBindingsV1) => {
+            const resolved = await inputs.resolve({
+                ref: { surface, instanceId: ref.instanceId }, instance, context, admission: 'configuration',
+                admittedSurfaceRead: target, groupBindings, signal: context.signal,
+            });
+            return resolved.status === 'ready' ? null : resolved.fields[0]?.reasonCode ?? `widget_destination_${resolved.status}`;
+        };
+        // Geometry selects a placement after the carry reads this inventory. Resolve its contextual
+        // groups from that snapshot so the pointer and chooser both consume the same input result.
+        const [root, groups] = await Promise.all([
+            resolveInputs(),
+            Promise.all((target.items ?? []).flatMap(item =>
+                item.kind === 'group' && item.context ? [resolveInputs(item.context).then(code => [item.id, code] as const)] : [],
+            )),
+        ]);
+        if (groups.length) {
+            return { status: 'ready', ref, instance, sourceItem, destination: surface, destinationInputs: { root, groups: new Map(groups) } };
+        }
+        // Group geometry still needs the validated source placement to present an input refusal.
+        if (root !== null) return { ...refused(root), sourceItem };
     }
     return { status: 'ready', ref, instance, sourceItem, destination: surface };
 }
@@ -99,6 +114,8 @@ function describeWidgetMovementRefusal(code: string): string {
         case 'widget_group_not_found':
         case 'anchor-gone':
         case 'invalid_action_output': return t('entityDragDrop.surface.widgetLayoutChanged');
+        case 'widget_context_missing':
+        case 'widget_context_ambiguous': return t('entityDragDrop.surface.widgetNeedsInputs');
         default:
             // Input admission refuses with the unresolved field's own reason code.
             return /^(widget_(inputs?|destination|viewer|target)_|input_)/.test(code)
@@ -130,6 +147,12 @@ export function admitWidgetEntityMovement(effect: EntityDropEffectV1, admission:
     if (!move.success || !sameStrictJsonValue(move.data.ref, admission.ref)) return widgetMovementRefused('widget_instance_changed', effect.preview);
     const destination = 'to' in move.data ? move.data.to.surface : move.data.ref.surface;
     if (!sameStrictJsonValue(destination, admission.destination)) return widgetMovementRefused('widget_destination_changed', effect.preview);
+    if (admission.destinationInputs) {
+        const groupId = 'to' in move.data ? move.data.to.groupId : null;
+        const group = groupId ? admission.destinationInputs.groups.get(groupId) : undefined;
+        const code = group === undefined ? admission.destinationInputs.root : group;
+        if (code !== null) return widgetMovementRefused(code, effect.preview);
+    }
     return { status: 'allowed', effect };
 }
 

@@ -7,6 +7,7 @@ import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, PluginWebhookContributionV1Schema 
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { db } from '@/storage/db';
+import * as logging from '@/utils/logging/log';
 import { inTx } from '@/storage/inTx';
 import { getRedisClient } from '@/storage/redis/redis';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -248,6 +249,7 @@ describe('shared Home Discord Gateway', () => {
     });
 
     it('opens a replacement on a binding wake after a terminal close and stays stopped after shutdown', async () => {
+        const logs = vi.spyOn(logging, 'log');
         const bindings = [await bindDirectMessages('144000000000000011')];
         const incumbent = gatewayTransport();
         const replacement = gatewayTransport();
@@ -263,6 +265,9 @@ describe('shared Home Discord Gateway', () => {
             incumbent.closeFromProvider(4_011); // Discord's terminal sharding-required close.
             await vi.waitFor(async () => { expect(await db.globalLock.count()).toBe(0); });
             expect(openWebSocket).toHaveBeenCalledOnce();
+            expect(logs).toHaveBeenCalledWith(
+                { module: 'webhooks', reason: 'shardingRequired' }, 'Home Discord Gateway unavailable',
+            );
 
             bindings.push(await bindDirectMessages('144000000000000012'));
             await vi.waitFor(() => expect(replacement.http.openWebSocket).toHaveBeenCalledOnce());
@@ -276,6 +281,7 @@ describe('shared Home Discord Gateway', () => {
             await expect(db.globalLock.count()).resolves.toBe(0);
         } finally {
             await worker.stop();
+            logs.mockRestore();
             for (const binding of bindings) await binding.revoke();
         }
     });

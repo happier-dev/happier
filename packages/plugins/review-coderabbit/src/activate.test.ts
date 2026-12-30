@@ -113,8 +113,8 @@ describe('CodeRabbit native review contract (CLI 0.9.5 documented agent events)'
   });
 
   it('preserves the host process diagnostic beside native findings', async () => {
-    const result = await runFixture({ records: [finding, { ...complete, findings: 1 }], processFailure: hostProcessDiagnostic });
-    expect(result.events.at(-1)?.kind).toBe('run-complete');
+    const result = await runFixture({ records: [finding], processFailure: hostProcessDiagnostic });
+    expect(result.events.at(-1)).toMatchObject({ kind: 'run-complete', diagnostic: hostProcessDiagnostic });
     expect(result.output).toMatchObject({
       reviewOutcome: 'partial',
       findings: [expect.objectContaining({ title: 'Validate redirect' })],
@@ -198,6 +198,23 @@ describe('CodeRabbit native review contract (CLI 0.9.5 documented agent events)'
     expect(result.spawn).toHaveBeenCalledWith(expect.objectContaining({ args: ['review', '--agent', '--dir', '/workspace', '--uncommitted', '--include-untracked', '--gate', 'major', '--config', 'review.md', 'team.md'] }), expect.anything());
   });
 
+  it('publishes the proposed edit with credentials redacted', async () => {
+    const codegenInstructions = [
+      'Replace tokenCount=8 with tokenCount=16 and keep author=alice.',
+      'AUTH_TOKEN=fixture-auth GITHUB_TOKEN=fixture-github CUSTOM_SECRET=fixture-custom&fixture-suffix',
+      'dbPassword=fixture-password apiKey=fixture-key USER_CREDENTIAL=fixture-user --api-key fixture-flag',
+      'dbpassword=fixture-compact ' + 'PROVIDER_'.repeat(16) + 'TOKEN=fixture-long-key',
+      'CUSTOM_SECRET="part"fixture-quoted-tail',
+    ].join('\n');
+    const result = await runFixture({
+      records: [{ ...finding, codegenInstructions }, { ...complete, findings: 1 }],
+    });
+    const suggestion = result.output.findings?.[0]?.suggestion;
+    expect(suggestion).toContain('Replace tokenCount=8 with tokenCount=16 and keep author=alice.');
+    expect(suggestion).not.toContain('fixture-');
+    expect(suggestion).toContain('--api-key [REDACTED]');
+  });
+
   it('retains findings with partial coverage on exit 1', async () => {
     const result = await runFixture({ records: [finding, { ...complete, findings: 1, outcome: 'failed', unreviewedFileCount: 2, message: 'Two files could not be reviewed.' }], exitCode: 1 });
     expect(result.events.at(-1)?.kind).toBe('run-complete');
@@ -262,6 +279,8 @@ describe('CodeRabbit native review contract (CLI 0.9.5 documented agent events)'
     const auth = await runFixture({ records: [{ type: 'error', errorType: 'auth', code: 'reauthentication_required', retryable: false }], exitCode: 1 });
     const terminal = auth.events.at(-1);
     expect(terminal).toMatchObject({ kind: 'run-failed', diagnostic: { code: 'coderabbit_auth', details: { source: 'auth_error' } } });
+    expect(auth.output.overviewMarkdown).toMatch(/connected account[^.]*reconnect[^.]*in Happier/i);
+    expect(auth.output.overviewMarkdown).toMatch(/machine[^.]*coderabbit auth login/i);
     expect(readSessionRuntimeFailureCause(terminal?.kind === 'run-failed' ? terminal.diagnostic : undefined))
       .toMatchObject({ phase: 'turn', failureReason: 'authentication_required' });
   });

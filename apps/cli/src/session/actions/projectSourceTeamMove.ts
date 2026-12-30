@@ -5,7 +5,7 @@ import { AccountApiTokensListActionOutputV1Schema } from '@happier-dev/protocol/
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { type DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
-import { createProjectSourceTeamMovePreparationV1, selectProjectSourceTeamMoveApiTokensV1, moveFailure } from '@happier-dev/deployments';
+import { createProjectSourceTeamMovePreparationV1, moveFailure } from '@happier-dev/deployments';
 
 type Request = Parameters<NonNullable<ActionExecutorDeps['prepareHostReviewedChildren']>>[0];
 /** CLI supplies its existing Account readers; review facts and child operands have one domain owner. */
@@ -34,10 +34,10 @@ export async function prepareCliProjectSourceTeamMove(request: Request, host: Re
         isSameHome: (left, right) => host.isSameHomeId(left) && host.isSameHomeId(right),
         readArtifactContents: host.readArtifactContents,
         readDefaults: (sourceId, context) => readProjectDeploymentDefaultsForHost(host, sourceId, context, PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1),
-        readApiTokens: async (environmentIds, context) => {
+        readApiTokens: async context => {
             const response = await deps.accountApiTokensListAction!({ input: { includeChildren: true }, context, signal: context.signal });
             const failure = readActionFailureEnvelope(response);
-            return failure ?? selectProjectSourceTeamMoveApiTokensV1(AccountApiTokensListActionOutputV1Schema.parse(response).tokens, environmentIds);
+            return failure ?? AccountApiTokensListActionOutputV1Schema.parse(response).tokens;
         },
     });
     const children = await preparation.prepareHostReviewedChildren(request);

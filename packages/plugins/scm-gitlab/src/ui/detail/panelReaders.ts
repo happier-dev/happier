@@ -19,6 +19,7 @@ import {
   GitlabPipelinesResultV1Schema,
   GitlabRawDiffResultV1Schema,
 } from '../../triage/detail/contracts.js';
+import { selectGitlabCurrentPipeline } from '../../triage/detail/projection.js';
 import type {
   GitlabProjectedActivityEventRowV1,
   GitlabProjectedApprovalRuleV1,
@@ -45,6 +46,7 @@ import {
   type GitlabPagedStateV1,
   type GitlabReadStateV1,
 } from './panelState.js';
+import type { GitlabConfirmedDiscussionV1 } from './mutations.js';
 import { dispatchFailure, ROUTE_UNAVAILABLE, UNREADABLE_RESULT, useGitlabRoutingToken,
   type ExecuteResult } from './readBoundary.js';
 export { useGitlabRoutingToken } from './readBoundary.js';
@@ -105,7 +107,9 @@ function useGitlabPagedWalk<TRow>(
   enabled: boolean,
   disabledFailure: TriageSourceFailureV1,
   options: Readonly<{ retainOnRefresh?: boolean; retainAcrossLeave?: boolean; active?: boolean }> = {},
-): GitlabPagedControllerV1<TRow> {
+): GitlabPagedControllerV1<TRow> & Readonly<{
+  updateRows: (update: (rows: readonly TRow[]) => readonly TRow[]) => void;
+}> {
   const [state, dispatch] = useReducer(
     gitlabPagedReducer<TRow>,
     undefined,
@@ -235,7 +239,10 @@ function useGitlabPagedWalk<TRow>(
     startWalk(pageSignal, options.retainOnRefresh === true);
   }, [options.retainOnRefresh, startWalk, state.pending]);
 
-  return useMemo(() => ({ state, loadMore, refresh }), [loadMore, refresh, state]);
+  const updateRows = useCallback((update: (rows: readonly TRow[]) => readonly TRow[]) => {
+    dispatch({ kind: 'updateRows', update });
+  }, []);
+  return useMemo(() => ({ state, loadMore, refresh, updateRows }), [loadMore, refresh, state, updateRows]);
 }
 
 type PagedResultShape<TRow> = Readonly<{
@@ -369,9 +376,13 @@ export function useGitlabActivityEvents(
 
 /* --------------------------------------------------------------- discussions */
 
+export type GitlabDiscussionsControllerV1 = GitlabPagedControllerV1<GitlabProjectedDiscussionRowV1> & Readonly<{
+  applyConfirmedResolution: (discussion: GitlabConfirmedDiscussionV1) => void;
+}>;
+
 export function useGitlabDiscussions(
   input: TriageDetailSurfaceInputV1,
-): GitlabPagedControllerV1<GitlabProjectedDiscussionRowV1> {
+): GitlabDiscussionsControllerV1 {
   const action = useMemo(
     () => ({
       pluginId: GITLAB_PLUGIN_ID,
@@ -409,7 +420,16 @@ export function useGitlabDiscussions(
     return { kind: 'page' as const, page: toPage(parsed.data) };
   }, [execute, instance, localRef, routingToken]);
 
-  return useGitlabPagedWalk(readPage, routingToken !== null, ROUTE_UNAVAILABLE);
+  const { state, loadMore, refresh, updateRows } = useGitlabPagedWalk(readPage, routingToken !== null, ROUTE_UNAVAILABLE);
+  const applyConfirmedResolution = useCallback(({ id, resolved }: GitlabConfirmedDiscussionV1) => {
+    updateRows(rows => {
+      const row = rows.find(row => row.id === id);
+      return row === undefined || row.resolved === resolved
+        ? rows
+        : rows.map(candidate => candidate === row ? { ...candidate, resolved } : candidate);
+    });
+  }, [updateRows]);
+  return useMemo(() => ({ state, loadMore, refresh, applyConfirmedResolution }), [state, loadMore, refresh, applyConfirmedResolution]);
 }
 
 /* ------------------------------------------------------------------- changes */
@@ -474,11 +494,12 @@ export type GitlabRawDiffStateV1 =
 /**
  * The explicit raw-evidence reader. Unlike the structured `/diffs` walk it does
  * nothing when the panel activates; `load` is the named user request §4.6a
- * requires. The active panel signal supplies cancellation on tab leave.
+ * requires. The active panel signal supplies cancellation on tab leave, and
+ * refreshing releases the shared result so the open file can request it again.
  */
 export function useGitlabRawDiff(
   input: TriageDetailSurfaceInputV1,
-): Readonly<{ state: GitlabRawDiffStateV1; load: () => void }> {
+): Readonly<{ state: GitlabRawDiffStateV1; load: () => void; reset: () => void }> {
   const action = useMemo(
     () => ({ pluginId: GITLAB_PLUGIN_ID, localId: GITLAB_TRIAGE_DETAIL_ACTION_IDS.readRawDiff }),
     [],
@@ -488,19 +509,27 @@ export function useGitlabRawDiff(
   const routingToken = useGitlabRoutingToken(input);
   const { active, activeSignal } = useTabPanelActivity();
   const [state, setState] = useState<GitlabRawDiffStateV1>({ kind: 'idle' });
+  const inFlight = useRef<AbortController | null>(null);
+  const reset = useCallback(() => {
+    inFlight.current?.abort();
+    inFlight.current = null;
+    setState({ kind: 'idle' });
+  }, []);
 
   useEffect(() => {
-    if (active) return undefined;
-    setState({ kind: 'idle' });
-    return undefined;
-  }, [active]);
+    if (!active) reset();
+  }, [active, reset]);
 
   const load = useCallback(() => {
-    if (!active || state.kind === 'loading') return;
+    if (!active || activeSignal.aborted || inFlight.current !== null) return;
     if (routingToken === null) {
       setState({ kind: 'unavailable', failure: ROUTE_UNAVAILABLE });
       return;
     }
+    const request = new AbortController();
+    const leave = () => request.abort();
+    inFlight.current = request;
+    activeSignal.addEventListener('abort', leave, { once: true });
     setState({ kind: 'loading' });
     void (async () => {
       const execution = await execute({
@@ -508,8 +537,10 @@ export function useGitlabRawDiff(
         instance,
         localRef,
         routingToken,
-      }, { signal: activeSignal }) as ExecuteResult;
-      if (activeSignal.aborted) return;
+      }, { signal: request.signal }) as ExecuteResult;
+      activeSignal.removeEventListener('abort', leave);
+      if (inFlight.current === request) inFlight.current = null;
+      if (request.signal.aborted) return;
       if (execution.status !== 'success') {
         setState({
           kind: 'unavailable',
@@ -532,9 +563,9 @@ export function useGitlabRawDiff(
         truncated: parsed.data.truncated,
       });
     })();
-  }, [active, activeSignal, execute, instance, localRef, routingToken, state.kind]);
+  }, [active, activeSignal, execute, instance, localRef, routingToken]);
 
-  return useMemo(() => ({ state, load }), [load, state]);
+  return useMemo(() => ({ state, load, reset }), [load, reset, state]);
 }
 
 /* ----------------------------------------------------------------- pipelines */
@@ -547,7 +578,7 @@ export type GitlabPipelinesRollupV1 = Readonly<{
 }>;
 
 export type GitlabPipelinesControllerV1 = GitlabPagedControllerV1<GitlabProjectedPipelineRowV1>
-  & Readonly<{ rollup: GitlabPipelinesRollupV1 }>;
+  & Readonly<{ rollup: GitlabPipelinesRollupV1; currentRollup: GitlabPipelinesRollupV1 | 'empty' | null }>;
 
 /**
  * The pipeline walk plus the rollup of its newest pipeline.
@@ -559,7 +590,7 @@ export type GitlabPipelinesControllerV1 = GitlabPagedControllerV1<GitlabProjecte
  */
 export function useGitlabPipelines(
   input: TriageDetailSurfaceInputV1,
-  mounted?: Readonly<{ active: boolean }>,
+  mounted?: Readonly<{ active: boolean; headSha: string | null }>,
 ): GitlabPipelinesControllerV1 {
   const action = useMemo(
     () => ({ pluginId: GITLAB_PLUGIN_ID, localId: GITLAB_TRIAGE_DETAIL_ACTION_IDS.listPipelines }),
@@ -568,7 +599,11 @@ export function useGitlabPipelines(
   const { execute } = useExecutePluginAction(action);
   const { instance, localRef } = useTriageDetailRequest(input);
   const routingToken = useGitlabRoutingToken(input);
-  const [rollup, setRollup] = useState<GitlabPipelinesRollupV1>({});
+  const [first, setFirst] = useState<Readonly<{
+    rollup: GitlabPipelinesRollupV1;
+    page: GitlabPagedPageV1<GitlabProjectedPipelineRowV1> | null;
+  }>>({ rollup: {}, page: null });
+  const headSha = mounted?.headSha ?? null;
 
   const readPage: PageReader<GitlabProjectedPipelineRowV1> = useCallback(async (
     continuation,
@@ -580,7 +615,7 @@ export function useGitlabPipelines(
       localRef,
       routingToken: routingToken ?? '',
       limit: GITLAB_PIPELINES_PAGE_SIZE_V1,
-      ...(continuation === null ? {} : { continuation }),
+      ...(continuation !== null ? { continuation } : headSha === null ? {} : { headSha }),
     }, { signal }) as ExecuteResult;
     if (execution.status !== 'success') {
       return {
@@ -593,22 +628,30 @@ export function useGitlabPipelines(
     if (parsed.data.kind === 'unavailable') {
       return { kind: 'failed' as const, failure: dispatchFailure(execution, 'gitlab-detail-read-failed', parsed.data.failure) };
     }
-    const page = parsed.data;
-    if (continuation === null) {
-      const { failingCount, runningCount, passingCount, rollupPipelineId } = page;
-      setRollup({
+    const page = toPage(parsed.data);
+    if (continuation === null && !signal.aborted) {
+      const { failingCount, runningCount, passingCount, rollupPipelineId } = parsed.data;
+      setFirst({ page, rollup: {
         ...(failingCount === undefined ? {} : { failingCount }),
         ...(runningCount === undefined ? {} : { runningCount }),
         ...(passingCount === undefined ? {} : { passingCount }),
         ...(rollupPipelineId === undefined ? {} : { rollupPipelineId }),
-      });
+      } });
     }
-    return { kind: 'page' as const, page: toPage(page) };
-  }, [execute, instance, localRef, routingToken]);
+    return { kind: 'page' as const, page };
+  }, [execute, headSha, instance, localRef, routingToken]);
 
   const controller = useGitlabPagedWalk(readPage, routingToken !== null, ROUTE_UNAVAILABLE, mounted === undefined
     ? {} : { active: mounted.active, retainAcrossLeave: true });
-  return useMemo(() => ({ ...controller, rollup }), [controller, rollup]);
+  return useMemo(() => {
+    const { page, rollup } = first;
+    const pipeline = controller.state.kind !== 'ready' || page === null ? null : selectGitlabCurrentPipeline({
+      rows: page.rows, omittedRowCount: page.omittedRowCount, hasMore: page.continuation !== null || page.incomplete !== null,
+    }, headSha);
+    const currentRollup: GitlabPipelinesControllerV1['currentRollup'] = pipeline === 'empty' ? 'empty'
+      : pipeline !== null && pipeline.id === rollup.rollupPipelineId ? rollup : null;
+    return { ...controller, rollup, currentRollup };
+  }, [controller, first, headSha]);
 }
 
 /* ----------------------------------------------------------------- approvals */

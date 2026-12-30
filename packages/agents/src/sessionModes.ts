@@ -1,4 +1,4 @@
-import type { AgentId, BundledAgentId, CanonicalAgentId } from './types.js';
+import type { AgentId, BundledAgentId, CanonicalAgentId, PermissionMode } from './types.js';
 import { AGENT_IDS } from './generated/agentIds.js';
 import { mergeAuthoredWithGeneratedAgentFacts, readBundledAgentFact } from './definitions/generatedFacts.js';
 import type { AgentSessionModeDescriptor } from '@happier-dev/protocol/plugins/contributions/v2';
@@ -8,6 +8,7 @@ import { resolveAgentIdFromSessionMetadata } from './resolveAgentIdFromSessionMe
 import { readAcpSessionModeIntentFromMetadata } from './session/state/bindings/sessionModeIntent.js';
 import { readSessionModesMetadataLocal } from './session/controls/sessionModesRead.js';
 import type { SessionMetadata } from '@happier-dev/protocol';
+import { resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
 export type { AgentSessionModeDescriptor } from '@happier-dev/protocol/plugins/contributions/v2';
 
 export type AgentSessionModesKind = 'none' | 'acpPolicyPresets' | 'acpAgentModes' | 'staticAgentModes';
@@ -106,10 +107,22 @@ export function readSessionModeActionCatalog(
   return observed.availableModes.filter(option => resolveSessionAgentModeId(descriptor, option.id, permissionMode) !== null);
 }
 
+export type SessionModeKind = 'plan' | 'ask-first';
+
+export function applySessionModePermissionCeiling(
+  permissionMode: PermissionMode,
+  sessionModeKind: SessionModeKind | null | undefined,
+): PermissionMode {
+  if (sessionModeKind === 'plan' && permissionMode !== 'read-only') return 'plan';
+  if (sessionModeKind !== 'ask-first') return permissionMode;
+  const resolved = resolveEffectivePermissionMode({ currentMode: permissionMode, admittedPermissionCeiling: 'default' });
+  return resolved.ok ? resolved.effectiveMode : permissionMode;
+}
+
 export function resolveSessionModeKind(
   metadata: SessionMetadata | null | undefined,
   readDescriptor?: (agentId: string) => AgentSessionModeDescriptor | null | undefined,
-): 'plan' | null {
+): SessionModeKind | null {
   if (!metadata) return null;
   const intent = readAcpSessionModeIntentFromMetadata(metadata);
   const observed = readSessionModesMetadataLocal(metadata);
@@ -118,6 +131,9 @@ export function resolveSessionModeKind(
   const routingId = normalizeBundledAgentRoutingId(agentId);
   const retained = readDescriptor?.(routingId);
   const descriptor = retained === undefined ? getAgentSessionModeDescriptor(routingId) : retained;
+  if (intent?.modeId === 'ask-first' && descriptor?.source === 'provider-native' && descriptor.semantics === 'agent-modes') {
+    return 'ask-first';
+  }
   const planModeId = descriptor?.planModeId;
   if (!planModeId) return null;
   if (intent?.modeId === planModeId) return 'plan';

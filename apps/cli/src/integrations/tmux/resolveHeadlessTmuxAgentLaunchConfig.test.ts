@@ -65,6 +65,15 @@ describe('headless tmux Agent launch configuration', () => {
     });
   });
 
+  it('keeps the root prompt and Preset in the child, with JSON handled by the launcher', async () => {
+    await expect(resolveHeadlessTmuxAgentLaunchConfig([
+      '--tmux', '--prompt', 'say "hello"', '--launch-profile', 'fixture', '--json', '--', '--json',
+    ], true)).resolves.toMatchObject({
+      childArgs: ['--prompt', 'say "hello"', '--launch-profile', 'fixture',
+        '--happy-starting-mode', 'remote', '--', '--json'],
+    });
+  });
+
   it('preserves explicit remote mode and rejects terminal mode at the host launch boundary', async () => {
     await expect(resolveHeadlessTmuxAgentLaunchConfig(['--happy-starting-mode', 'remote'])).resolves.toEqual({
       agent: 'claude',

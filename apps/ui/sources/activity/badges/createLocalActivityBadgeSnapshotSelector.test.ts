@@ -3,6 +3,7 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 
 import { createStorageStoreMock } from '@/dev/testkit/mocks/storage';
 import { createSessionAccessFixture, createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { ABSENT_SESSION_FOLLOW_FACTS_V1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { buildActivityOverviewSummaryFromSource } from '@/activity/source/buildActivityOverviewFromSource';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization';
@@ -199,6 +200,30 @@ describe('createLocalActivityBadgeSnapshotSelector', () => {
         const after = selector(settled);
         expect(after.localBadgeState.count).toBe(0);
         expect(selector({ ...settled, lastSyncAt: 2_000 })).toBe(after);
+    });
+
+    it('counts a request held only by the Team default, without a rule made by hand', () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(1_000);
+        const session = createSessionFixture({ id: 'team-default-source', serverId: 'server1', active: true, activeAt: 950, updatedAt: 950,
+            access: createSessionAccessFixture('edit'),
+            viewer: createSessionViewerFixture({ follow: { ...ABSENT_SESSION_FOLLOW_FACTS_V1,
+                defaultRelationships: { assigned: false, direct: false, team: true, group: false } } }),
+            agentState: { controlledByUser: null, requests: { request_1: {
+                tool: 'Read', kind: 'user_action', arguments: {}, createdAt: 950,
+            } } } });
+        const state = createStorageState({ sessions: {},
+            sessionListRowsByServerId: { server1: { [session.id]: buildSessionListRenderableFromSession(session) } },
+            ordinarySessionListMembershipByServerId: {}, sessionListIndexByServerId: {} });
+        const selector = createLocalActivityBadgeSnapshotSelector({
+            accountSettingsByServerId: { server1: accountSettingsParse({}) }, friendRequestCount: 0,
+            hasNonNumericInboxAttention: false, localSettings: localSettingsDefaults,
+            personalSessionListMembershipByServerId: { server1: [] },
+            ruleSessionMembershipByServerId: { server1: [session.id] },
+            personalFollowRulesByServerId: { server1: { status: 'ready', accountId: 'account1', rules: [],
+                defaultPreferences: { assigned: false, direct: false, team: true, group: false } } },
+        });
+        expect(selector(state).localBadgeState.count).toBe(1);
     });
 
     it('recounts rule-only requests after held Section assignment changes without unrelated invalidation', () => {
@@ -518,56 +543,27 @@ describe('createLocalActivityBadgeSnapshotSelector', () => {
             lastViewedSessionSeq: 5,
             seq: 50,
             updatedAt: 2_000,
-            pendingUserActionRequestCount: 1,
-            pendingRequestObservedAt: 2_000,
             metadata: { path: '/repo', host: 'local' },
         });
-        const first = selector(createStorageState({
-            sessions: { session1: session },
-            sessionListIndexByServerId: {
-                server1: [{ type: 'session', sessionId: 'session1', serverId: 'server1', serverName: undefined }],
-            },
-            sessionMessages: {
-                session1: createSessionMessages({ messagesVersion: 1 }),
-            },
-        }));
-
-        const second = selector(createStorageState({
+        const pending = createPermissionMessage(2_000);
+        const answered: Message = pending.kind === 'tool-call' ? {
+            ...pending,
+            tool: { ...pending.tool, state: 'completed', completedAt: 2_002,
+                permission: { id: 'request-permission', status: 'approved', kind: 'permission' } },
+        } : pending;
+        const read = (message: Message, messagesVersion: number) => selector(createStorageState({
             sessions: { session1: session },
             sessionListIndexByServerId: {
                 server1: [{ type: 'session', sessionId: 'session1', serverId: 'server1', serverName: undefined }],
             },
             sessionMessages: {
                 session1: createSessionMessages({
-                    messageIdsOldestFirst: ['message6'],
-                    messagesById: {
-                        message6: {
-                            kind: 'tool-call',
-                            id: 'message6',
-                            localId: null,
-                            createdAt: 2_001,
-                            children: [],
-                            tool: {
-                                id: 'request1',
-                                name: 'AskUserQuestion',
-                                state: 'error',
-                                input: { q: 'continue?' },
-                                createdAt: 2_001,
-                                startedAt: 2_001,
-                                completedAt: 2_002,
-                                description: null,
-                                permission: {
-                                    id: 'request1',
-                                    status: 'canceled',
-                                    kind: 'user_action',
-                                },
-                            },
-                        },
-                    },
-                    messagesVersion: 2,
+                    messageIdsOldestFirst: [message.id], messagesById: { [message.id]: message }, messagesVersion,
                 }),
             },
         }));
+        const first = read(pending, 1);
+        const second = read(answered, 2);
 
         expect(first.localBadgeState.count).toBe(1);
         expect(second).not.toBe(first);

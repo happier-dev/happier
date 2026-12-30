@@ -9,7 +9,7 @@ import { ManagedSessionDirectoryIntentV1Schema } from '../sessions/creation/sess
 
 import { StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
-import { workflowMetricAnomalyPolicyShape, workflowPercentChangePolicyShape, workflowThresholdPolicyShape } from './workflowMetricAnomalyV1.js';
+import { workflowMetricAnomalyPolicyShape, workflowPercentChangePolicyShape, workflowThresholdPolicyShape, isWorkflowMetricSevereThresholdStricter } from './workflowMetricAnomalyV1.js';
 import type { WorkflowBlock } from './workflowV1.js';
 import { WorkflowBlockIdProtocolSchema } from './workflowBlockIdProtocol.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
@@ -114,6 +114,22 @@ export function selectWorkflowLexicalScope(
   return { kind: 'invalid', code: 'invalid_reference_scope' };
 }
 
+/** Select the loop and the first occurrence included in a trailing count. */
+export function selectWorkflowLoopTrailingScope(
+  levels: readonly WorkflowLexicalScope[],
+  scope: WorkflowReferenceScope,
+): Readonly<{ levelIndex: number; previous: boolean }> | undefined {
+  if (scope.kind === 'previous_iteration') {
+    const selected = selectWorkflowLexicalScope(levels, scope);
+    if (selected.kind === 'previous_iteration') return { levelIndex: selected.levelIndex, previous: true };
+  } else if (scope.kind === 'current') {
+    for (let levelIndex = levels.length - 1; levelIndex >= 0; levelIndex -= 1) {
+      if (levels[levelIndex]!.loop) return { levelIndex, previous: false };
+    }
+  }
+  return undefined;
+}
+
 /**
  * Authored producer reference. This exists before any invocation row does, so
  * it names the authored block plus the scope that selects which occurrence of
@@ -133,6 +149,8 @@ export const WorkflowAuthoredResultReferenceSchema = lazyZodSchema(() => z.stric
   producer: WorkflowAuthoredProducerRefSchema,
   path: WorkflowResultPathSchema,
   optional: z.optional(z.literal(true)),
+  // The Step requires this entire result in its rendered prompt.
+  preserveInPrompt: z.optional(z.literal(true)),
 }));
 export type WorkflowAuthoredResultReference = z.infer<typeof WorkflowAuthoredResultReferenceSchema>;
 
@@ -154,6 +172,13 @@ export const WorkflowAuthoredWorkspaceReferenceSchema = lazyZodSchema(() => z.st
 }));
 export type WorkflowAuthoredWorkspaceReference = z.infer<typeof WorkflowAuthoredWorkspaceReferenceSchema>;
 
+const WorkflowAuthoredSessionReferenceSchema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('session'),
+  producer: WorkflowAuthoredProducerRefSchema,
+  field: z.optional(z.literal('sessionId')),
+}));
+type WorkflowAuthoredSessionReference = z.infer<typeof WorkflowAuthoredSessionReferenceSchema>;
+
 /** Count consecutive matching results in the nearest loop's committed history. */
 export const WorkflowLoopTrailingCountReferenceSchema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('loop_trailing_count'),
@@ -163,7 +188,10 @@ export const WorkflowLoopTrailingCountReferenceSchema = lazyZodSchema(() => z.st
 }));
 export type WorkflowLoopTrailingCountReference = z.infer<typeof WorkflowLoopTrailingCountReferenceSchema>;
 
+export const WORKFLOW_SESSION_ATTENTION_EVENT_V1 = { kind: 'sessionLifecycle', event: 'userActionRequired' } as const;
+
 export type WorkflowTriggerEventIdentityV1 = AutomationQualifiedPluginContributionRefV1
+  | typeof WORKFLOW_SESSION_ATTENTION_EVENT_V1
   | Readonly<{ kind: 'action'; phase: AutomationActionRunEvidenceV1['phase'] }>;
 
 export const WorkflowActionTriggerEventIdentityV1Schema = lazyZodSchema(() => z.strictObject({
@@ -171,6 +199,10 @@ export const WorkflowActionTriggerEventIdentityV1Schema = lazyZodSchema(() => z.
 }));
 export const WorkflowTriggerEventIdentityV1Schema = lazyZodSchema(() => z.union([
   asProtocolZod(PluginContributionIdentityV1Schema), WorkflowActionTriggerEventIdentityV1Schema,
+  z.strictObject({
+    kind: z.literal(WORKFLOW_SESSION_ATTENTION_EVENT_V1.kind),
+    event: z.literal(WORKFLOW_SESSION_ATTENTION_EVENT_V1.event),
+  }),
 ]));
 
 export type WorkflowTriggerEventReferenceV1 = Readonly<{ kind: 'trigger_event'; event: WorkflowTriggerEventIdentityV1; path: (string | number)[] }>;
@@ -193,10 +225,12 @@ export type WorkflowValueReference =
   | Readonly<{ kind: 'input'; name: string; path?: (string | number)[] }>
   | WorkflowAuthoredResultReference
   | WorkflowAuthoredWorkspaceReference
+  | WorkflowAuthoredSessionReference
   | WorkflowLoopTrailingCountReference
   | Readonly<{ kind: 'discussion_context'; scope: 'addressing_message' | 'so_far' }>
   | Readonly<{ kind: 'session_context'; recentTurns: number }>
-  | Readonly<{ kind: 'session_context_field'; field: 'usage.tokensUsed' | 'goal.tokenBudget' }>
+  | Readonly<{ kind: 'session_context_field'; field: 'usage.tokensUsed' | 'goal.tokenBudget' | 'goal.currentRevision' }>
+  | Readonly<{ kind: 'session_context_field'; field: 'goal.revision'; producer: WorkflowAuthoredProducerRef }>
   | Readonly<{ kind: 'item'; field: 'value' | 'index' | 'position' | 'count'; path?: (string | number)[] }>
   | Readonly<{ kind: 'iteration'; field: 'index' | 'position' | 'count' | 'stopReason' }>
   | Readonly<{ kind: 'metric_series_range'; granularity: 'hour' | 'day' | 'week';
@@ -219,6 +253,13 @@ export const WorkflowInputReferenceV1Schema = z.strictObject({
   kind: z.literal('input'), name: WorkflowInputNameSchema, path: z.optional(WorkflowResultPathSchema),
 });
 
+export const WORKFLOW_SESSION_CONTEXT_FIELD_TYPES_V1 = {
+  'usage.tokensUsed': 'number',
+  'goal.tokenBudget': 'number',
+  'goal.currentRevision': 'string',
+  'goal.revision': 'string',
+} as const satisfies Readonly<Record<Extract<WorkflowValueReference, { kind: 'session_context_field' }>['field'], 'number' | 'string'>>;
+
 export const WorkflowValueReferenceSchema: z.ZodMiniType<WorkflowValueReference> = lazyZodSchema(() => (z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('literal'), value: StrictJsonValueSchema }),
   WorkflowInputReferenceV1Schema,
@@ -226,10 +267,15 @@ export const WorkflowValueReferenceSchema: z.ZodMiniType<WorkflowValueReference>
   z.strictObject({ kind: z.literal('step_failure'), field: z.enum(WORKFLOW_STEP_FAILURE_FIELDS) }),
   WorkflowAuthoredResultReferenceSchema,
   WorkflowAuthoredWorkspaceReferenceSchema,
+  WorkflowAuthoredSessionReferenceSchema,
   WorkflowLoopTrailingCountReferenceSchema,
   z.strictObject({ kind: z.literal('discussion_context'), scope: z.enum(['addressing_message', 'so_far']) }),
   z.strictObject({ kind: z.literal('session_context'), recentTurns: z.number().check(z.int(), z.nonnegative(), z.int()) }),
-  z.strictObject({ kind: z.literal('session_context_field'), field: z.enum(['usage.tokensUsed', 'goal.tokenBudget']) }),
+  z.discriminatedUnion('field', [
+    z.strictObject({ kind: z.literal('session_context_field'), field: z.enum(['usage.tokensUsed', 'goal.tokenBudget', 'goal.currentRevision']) }),
+    z.strictObject({ kind: z.literal('session_context_field'), field: z.literal('goal.revision'),
+      producer: WorkflowAuthoredProducerRefSchema }),
+  ]),
   z.strictObject({ kind: z.literal('item'), field: z.enum(['value', 'index', 'position', 'count']),
     path: z.optional(WorkflowResultPathSchema._zod.def.innerType) }).check(z.superRefine((reference, ctx) => {
       if (reference.path !== undefined && reference.field !== 'value') {
@@ -258,17 +304,19 @@ export const WorkflowPercentChangeConditionV1Schema = z.strictObject({
   ...workflowPercentChangePolicyShape,
 });
 
-export const WorkflowSeriesConditionV1Schema = z.discriminatedUnion('kind', [
-  WorkflowMetricAnomalyConditionV1Schema, WorkflowPercentChangeConditionV1Schema,
-]);
+const workflowThresholdConditionShape = { ...workflowMetricConditionShape, ...workflowThresholdPolicyShape };
+const WorkflowThresholdConditionV1Schema = z.strictObject(workflowThresholdConditionShape).check(
+  z.refine(isWorkflowMetricSevereThresholdStricter, { path: ['severeThreshold'], message: 'The second limit must be stricter' }),
+);
+const workflowSeriesConditionSchemas = [
+  WorkflowMetricAnomalyConditionV1Schema, WorkflowPercentChangeConditionV1Schema, WorkflowThresholdConditionV1Schema,
+] as const;
+export const WorkflowSeriesConditionV1Schema = z.discriminatedUnion('kind', workflowSeriesConditionSchemas);
 export type WorkflowSeriesCondition = Readonly<z.infer<typeof WorkflowSeriesConditionV1Schema>>;
-export const WorkflowHostedSeriesConditionV1Schema = z.discriminatedUnion('kind', [
-  WorkflowMetricAnomalyConditionV1Schema, WorkflowPercentChangeConditionV1Schema,
-  z.strictObject({ ...workflowMetricConditionShape, ...workflowThresholdPolicyShape }),
-]);
-export type WorkflowHostedSeriesCondition = Readonly<z.infer<typeof WorkflowHostedSeriesConditionV1Schema>>;
+
+const workflowSeriesConditionKinds = new Set<string>(workflowSeriesConditionSchemas.map(schema => schema.shape.kind._zod.def.values[0]));
 export function isWorkflowSeriesCondition(condition: WorkflowCondition | undefined): condition is WorkflowSeriesCondition {
-  return condition?.kind === 'anomaly' || condition?.kind === 'percent_change';
+  return condition !== undefined && workflowSeriesConditionKinds.has(condition.kind);
 }
 
 export type WorkflowCondition =
@@ -284,7 +332,26 @@ export type WorkflowCondition =
   | Readonly<{ kind: 'any'; conditions: readonly WorkflowCondition[] }>
   | Readonly<{ kind: 'not'; condition: WorkflowCondition }>;
 
-function createWorkflowConditionSchema(stored = false): z.ZodMiniType<WorkflowCondition> {
+function createWorkflowDraftSeriesConditionSchemas(emptyNumber: z.ZodMiniType<number>) {
+  const draftNumber = (schema: z.ZodMiniType<number>) => z.union([schema, emptyNumber]);
+  const changeFields = {
+    minAbsoluteChange: draftNumber(workflowMetricAnomalyPolicyShape.minAbsoluteChange),
+    minPercentChange: draftNumber(workflowMetricAnomalyPolicyShape.minPercentChange),
+  };
+  const cooldownMs = draftNumber(workflowMetricConditionShape.cooldownMs);
+  return [
+    z.extend(WorkflowMetricAnomalyConditionV1Schema, {
+      ...changeFields, cooldownMs, robustScoreThreshold: draftNumber(workflowMetricAnomalyPolicyShape.robustScoreThreshold),
+    }),
+    z.extend(WorkflowPercentChangeConditionV1Schema, {
+      ...changeFields, cooldownMs, percentThreshold: draftNumber(workflowPercentChangePolicyShape.percentThreshold),
+    }),
+    z.strictObject({ ...workflowThresholdConditionShape, cooldownMs, threshold: draftNumber(workflowThresholdPolicyShape.threshold) }),
+  ] as const;
+}
+
+function createWorkflowConditionSchema(stored = false, emptyNumber?: z.ZodMiniType<number>): z.ZodMiniType<WorkflowCondition> {
+  const series = emptyNumber === undefined ? workflowSeriesConditionSchemas : createWorkflowDraftSeriesConditionSchemas(emptyNumber);
   const exists = z.strictObject({ kind: z.literal('exists'), value: WorkflowValueReferenceSchema });
   const compare = z.strictObject({
     kind: z.literal('compare'),
@@ -295,7 +362,7 @@ function createWorkflowConditionSchema(stored = false): z.ZodMiniType<WorkflowCo
   const all = z.strictObject({ kind: z.literal('all'), conditions: z.array(z.unknown()).check(z.minLength(1)) });
   const any = z.strictObject({ kind: z.literal('any'), conditions: z.array(z.unknown()).check(z.minLength(1)) });
   const not = z.strictObject({ kind: z.literal('not'), condition: z.unknown() });
-  const leaves = [exists, compare, WorkflowMetricAnomalyConditionV1Schema, WorkflowPercentChangeConditionV1Schema] as const;
+  const leaves = [exists, compare, ...series] as const;
   const canonicalShallow = z.discriminatedUnion('kind', [...leaves, all, any, not]);
   const shallow = stored ? createStoredReadSchema(canonicalShallow) : canonicalShallow;
   // Conditions have no authored depth cap. Parse their recursive edges with an
@@ -364,6 +431,10 @@ function createWorkflowConditionSchema(stored = false): z.ZodMiniType<WorkflowCo
 export const WorkflowConditionSchema = defineStoredReadProjection(createWorkflowConditionSchema(),
   () => createWorkflowConditionSchema(true));
 
+export function createWorkflowDraftConditionSchema(emptyNumber: z.ZodMiniType<number>): z.ZodMiniType<WorkflowCondition> {
+  return createWorkflowConditionSchema(false, emptyNumber);
+}
+
 /**
  * Conversation continuity is authored separately from workspace continuity and
  * from dataflow: reusing a conversation never implies reusing a workspace, and
@@ -395,16 +466,16 @@ export function collectWorkflowConditionValueReferences(
   const pending: WorkflowCondition[] = [condition];
   while (pending.length > 0) {
     const current = pending.pop()!;
+    if (isWorkflowSeriesCondition(current)) {
+      collected.push(current.series);
+      continue;
+    }
     switch (current.kind) {
       case 'exists':
         collected.push(current.value);
         break;
       case 'compare':
         collected.push(current.left, current.right);
-        break;
-      case 'anomaly':
-      case 'percent_change':
-        collected.push(current.series);
         break;
       case 'all':
       case 'any':

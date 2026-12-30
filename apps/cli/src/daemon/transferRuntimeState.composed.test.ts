@@ -1,10 +1,13 @@
 import { createServer } from 'node:http';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { arch, tmpdir } from 'node:os';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os, { arch, tmpdir } from 'node:os';
+
+import { resolvePersonalHomeRuntimeArtifactPaths, resolvePersonalHomeRuntimeLayout } from '@happier-dev/cli-common/firstPartyRuntime';
+import type { CliUpdateFacts } from '@happier-dev/protocol/machines/cliUpdateFacts';
 import { join } from 'node:path';
 import { Server } from 'socket.io';
 import { io } from 'socket.io-client';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { ApiMachineClient } from '@/api/apiMachine';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
@@ -18,6 +21,7 @@ import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import { createDeferred } from '@/testkit/async/deferred';
+import { writeStartupReceiptFromEnvironment } from '../../../server/sources/app/runtime/startupReceipt';
 import { createDaemonServerWorkBudget, createDaemonServerWorkScheduler } from './serverWork';
 import { bootstrapMachineSyncRuntime, retireMachineSyncRuntimeAttempt } from './machine/bootstrapMachineSyncRuntime';
 import type { BootstrapMachineSyncRuntimeResult } from './machine/bootstrapMachineSyncRuntime';
@@ -29,20 +33,61 @@ import { createDaemonTransferRuntimeState, createDaemonTransferRuntimeStatePubli
 import { buildMachineDisplayMetadata } from '../../../ui/sources/sync/domains/machines/machineDisplayRenderable';
 
 describe('lazy transfer declaration through Machine publication', () => {
-  it('publishes the initial declaration through the real bootstrap connected edge before any lazy listener event', async () => {
+  it.each([
+    { mode: 'plain', refuses: false },
+    { mode: 'plain', refuses: true },
+    { mode: 'e2ee', refuses: false },
+    { mode: 'e2ee', refuses: true },
+  ] as const)('publishes the initial declaration and isolates Home placement in $mode mode (refusal: $refuses)', async ({ mode, refuses }) => {
     const homeDir = await mkdtemp(join(tmpdir(), 'happier-transfer-bootstrap-'));
-    const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'transfer-test-home' } } });
+    const localHome = vi.spyOn(os, 'homedir').mockReturnValue(homeDir);
+    const installHome = async (channel: 'stable' | 'alpha', homeServerIdentityId: string) => {
+      const env = channel === 'stable' ? { HAPPIER_SERVER_LIGHT_DATA_DIR: join(homeDir, 'configured-home-data') } : {};
+      const layout = resolvePersonalHomeRuntimeLayout({ channel, homeDir, env });
+      await mkdir(layout.dataDir, { recursive: true });
+      await mkdir(layout.configDir, { recursive: true });
+      await writeFile(join(layout.configDir, 'server.env'), Object.entries(env).map(([key, value]) => `${key}=${value}`).join('\n'));
+      const { startupReceiptPath } = resolvePersonalHomeRuntimeArtifactPaths(layout);
+      if (channel === 'stable') {
+        await writeStartupReceiptFromEnvironment({
+          HAPPIER_SERVER_STARTUP_RECEIPT_PATH: startupReceiptPath,
+          HAPPIER_SERVER_STARTUP_RECEIPT_NONCE: 'startup-test',
+        }, { server: { address: () => ({ address: '127.0.0.1', port: 4321, family: 'IPv4' }) } }, null, homeServerIdentityId);
+      } else {
+        await writeFile(startupReceiptPath, JSON.stringify({
+          nonce: 'startup-test', pid: process.pid, host: '127.0.0.1', port: 4321,
+          personalHomeReadiness: { authenticated: true, homeServerIdentityId, accountCount: 1, sessionCount: 0 },
+        }));
+      }
+      return startupReceiptPath;
+    };
+    const matchingReceipt = await installHome('stable', 'srv_transfer_test_home');
+    await installHome('alpha', 'srv_another_home');
+    const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_transfer_test_home' } } });
     const http = createServer((_request, response) => {
       response.setHeader('content-type', 'application/json');
       response.end(JSON.stringify(features));
     });
     const sockets = new Server(http, { path: '/v1/updates/' });
-    const machine: Machine = { id: 'bootstrap-transfer-machine', encryptionMode: 'plain',
-      metadata: null, metadataVersion: 0, daemonState: { status: 'running' }, daemonStateVersion: 0 };
+    const machine: Machine = {
+      id: 'bootstrap-transfer-machine', metadata: null, metadataVersion: 0,
+      daemonState: { status: 'running' }, daemonStateVersion: 0,
+      ...(mode === 'plain' ? { encryptionMode: 'plain' as const }
+        : { encryptionKey: new Uint8Array(32).fill(7), encryptionVariant: 'legacy' as const }),
+    };
     const codec = createMachineContentCodec(machine);
     let connected = false;
     let observed: unknown;
     const metadataPublished = createDeferred<ReturnType<typeof StoredMachinePublishedMetadataV1Schema.parse>>();
+    const metadataRequests: object[] = [];
+    let metadataVersion = 0;
+    let metadata: object = {};
+    let changed: (() => void) | undefined;
+    let latestVersion: string | null = null;
+    const readCliUpdateFacts = (): CliUpdateFacts => ({
+      currentVersion: '0.3.0', latestVersion, channel: 'stable', installSource: 'other',
+      updateCommand: null, canUpdateRemotely: false, lastUpdate: null,
+    });
     let version = 0;
     sockets.on('connection', socket => {
       connected = true;
@@ -50,9 +95,16 @@ describe('lazy transfer declaration through Machine publication', () => {
       socket.on('machine-update-operation-protocol-capabilities', (_raw, acknowledge) => acknowledge({ v: 1, result: 'success', revision: 1 }));
       socket.on('machine-update-metadata', (raw: unknown, acknowledge: (answer: unknown) => void) => {
         const request = MachineUpdateMetadataRequestSchema.parse(raw);
-        const metadata = StoredMachinePublishedMetadataV1Schema.parse(codec.decodeStored(request.metadata));
-        acknowledge({ result: 'success', version: 1, metadata: request.metadata });
-        metadataPublished.resolve(metadata);
+        const opened = codec.decodeStored(request.metadata) as object;
+        metadataRequests.push(opened);
+        if (refuses && Reflect.get(opened, 'hostsHome') === true) {
+          acknowledge({ result: 'error', message: 'Invalid parameters' });
+          return;
+        }
+        metadata = opened;
+        metadataVersion += 1;
+        acknowledge({ result: 'success', version: metadataVersion, metadata: request.metadata });
+        metadataPublished.resolve(StoredMachinePublishedMetadataV1Schema.parse(opened));
       });
       socket.on('machine-update-state', (raw: unknown, acknowledge: (answer: unknown) => void) => {
         const request = MachineUpdateStateRequestSchema.parse(raw);
@@ -93,6 +145,9 @@ describe('lazy transfer declaration through Machine publication', () => {
         connectedServiceQuotasLoopHandle: null,
         daemonServerWorkScheduler: createDaemonServerWorkScheduler({ budget: createDaemonServerWorkBudget({ maxConcurrentWrites: 1 }) }),
         getServerFeaturesSnapshot: () => ({ status: 'ready', features }),
+        resolveCurrentServerIdentityId: () => 'srv_transfer_test_home',
+        readCliUpdateFacts,
+        watchCliUpdateRecord: (listener) => { changed = listener; return () => { changed = undefined; }; },
       }));
       await expect.poll(() => isMachineDaemonFiniteTransferApplicationSupported(observed), { timeout: 15_000 }).toBe(true);
       expect(connected).toBe(true);
@@ -108,7 +163,22 @@ describe('lazy transfer declaration through Machine publication', () => {
       expect(resolveAcpPlatformFitV1(launch, {
         platform: display.platform ?? null, arch: display.arch ?? null,
       })).toMatchObject({ kind: 'can_run', via: 'npm' });
+      await expect.poll(() => metadataRequests.length).toBe(2);
+      expect(metadataRequests[0]).not.toHaveProperty('hostsHome');
+      expect(metadataRequests[1]).toEqual({ ...metadataRequests[0], hostsHome: true });
+      expect(metadata).toEqual(metadataRequests[refuses ? 0 : 1]);
+
+      // A receipt for another live Home cannot keep this Home's positive fact alive.
+      await rm(matchingReceipt);
+      latestVersion = '0.3.1';
+      changed?.();
+      await expect.poll(() => metadata, { timeout: 15_000 }).toMatchObject({ cliUpdate: { latestVersion } });
+      await expect.poll(() => metadata).not.toHaveProperty('hostsHome');
+      expect(metadataRequests).toHaveLength(refuses ? 3 : 4);
+      expect(metadataRequests[2]).toMatchObject({ host: '127.0.0.1', cliUpdate: { latestVersion } });
+      if (refuses) expect(metadataRequests[2]).not.toHaveProperty('hostsHome');
     } finally {
+      localHome.mockRestore();
       if (runtime) await retireMachineSyncRuntimeAttempt(runtime);
       else await client.shutdown();
       await new Promise<void>(resolve => sockets.close(() => resolve()));

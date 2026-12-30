@@ -33,14 +33,19 @@ async function hasExecutableOnPath(executable: string): Promise<boolean> {
 
 /**
  * The single copy owner for the headless browser handoff. A coding machine, VPS
- * or CI host has no browser to open, which is normal: the caller keeps waiting
- * on its callback and the user finishes the sign-in from any other browser.
+ * or CI host has no browser to open, which is normal. A sign-in that the CLI
+ * polls from its Home can be finished in any browser.
  */
 export const BROWSER_NOT_OPENED_NOTE = 'No browser opened. This is normal on a headless or remote computer.';
 export const COPY_LINK_INTO_BROWSER_PROMPT = 'Copy this link into any browser:';
 
-export function describeBrowserHandoffFallback(url: string): readonly string[] {
-    return [BROWSER_NOT_OPENED_NOTE, COPY_LINK_INTO_BROWSER_PROMPT, url];
+/** For a sign-in that returns to a port on this computer: only a browser that reaches that port can finish it. */
+export function describeBrowserHandoffFallback(url: string, callbackPort: string): readonly string[] {
+    return [
+        BROWSER_NOT_OPENED_NOTE,
+        `Open this link in a browser on this computer. To use another computer, first forward its port ${callbackPort} to this one:`,
+        url,
+    ];
 }
 
 /**
@@ -81,12 +86,13 @@ export async function openBrowser(url: string): Promise<boolean> {
             return false;
         }
 
-        logger.debug(`[browser] Attempting to open URL: ${url}`);
+        // The address can carry a sign-in secret, and so can the opener's error.
+        logger.debug('[browser] Opening a link in the browser');
         await open(url);
         logger.debug('[browser] Browser opened successfully');
         return true;
     } catch (error) {
-        logger.debug('[browser] Failed to open browser:', error);
+        logger.debug('[browser] Failed to open browser', { code: (error as NodeJS.ErrnoException | null)?.code });
         return false;
     }
 }

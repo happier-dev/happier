@@ -8,7 +8,7 @@ import { LocalServiceStartApprovalReviewV1Schema } from '@happier-dev/protocol/l
 import { ProjectServiceRelocateInputV1Schema } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { HostReviewedChildrenPlanV1Schema } from '@happier-dev/protocol/actions/executor/hostReviewedChildrenV1';
-import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import type { ApprovalRequest, StoredApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { ProjectExecutionChoiceV1 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
@@ -85,7 +85,7 @@ type Destination =
  * request's own strict Action input; it decides nothing and grants no setup consent.
  */
 export function readProjectCommandApproval(
-  approval: Pick<ApprovalRequest, 'actionId' | 'actionArgs'> & Partial<Pick<ApprovalRequest, 'preview'>>,
+  approval: Pick<ApprovalRequest, 'actionId' | 'actionArgs'> & Partial<Pick<StoredApprovalRequestV2, 'preview' | 'executionOriginV1'>>,
 ): ProjectCommandApprovalPresentation | null {
   if (approval.actionId === 'projects.service.relocate') {
     const move = ProjectServiceRelocateInputV1Schema.safeParse(approval.actionArgs);
@@ -131,7 +131,7 @@ export function readProjectCommandApproval(
       sourceMachineId: workspace.machineId,
       command: formatProjectInvocation({ tool: executable, args: argv }),
       cwd,
-      destination: readDestination(choice),
+      destination: readDestination(choice, workspace.machineId, approval.executionOriginV1?.machineId),
     };
   }
   if (approval.actionId === 'projects.prepare') {
@@ -167,7 +167,7 @@ export function readProjectCommandApproval(
       serverId: workspace.serverId,
       sourceMachineId: workspace.machineId,
       name,
-      destination: readDestination(choice),
+      destination: readDestination(choice, workspace.machineId, approval.executionOriginV1?.machineId),
     };
   }
   return null;
@@ -204,7 +204,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-function readDestination(choice: ProjectExecutionChoiceV1 | undefined): Destination {
+function readDestination(choice: ProjectExecutionChoiceV1 | undefined, sourceMachineId?: string, admittedMachineId?: string): Destination {
+  if (!choice && admittedMachineId && admittedMachineId !== sourceMachineId) {
+    return { kind: 'machine', machineId: admittedMachineId };
+  }
   if (!choice || choice.kind === 'primary') return { kind: 'primary' };
   return choice.destination.kind === 'machine'
     ? { kind: 'machine', machineId: choice.destination.machineId }

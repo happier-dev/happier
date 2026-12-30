@@ -3,6 +3,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { V2SessionRecordSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { SESSION_MANAGED_TARGET_BUSY_CODE } from '@happier-dev/protocol/spawnSession';
 
 import { createMachineFixture, createPlainAccountEncryptionCurrentnessFixture, createPlainSessionByIdResponseFixture, createSessionFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -346,6 +347,21 @@ describe('KeepOrLetGoSheet', () => {
         await dismissal.unmount();
         expect(onClose).toHaveBeenCalledTimes(1);
         expect(serverWrites()).toHaveLength(1);
+    });
+
+    it('shows why Keep could not restore a Session to an occupied sandbox', async () => {
+        const [id] = sessionIds(1);
+        leavingPayload = seedSessions([id!]);
+        keepResponse = () => Response.json({ error: SESSION_MANAGED_TARGET_BUSY_CODE }, { status: 409 });
+
+        const screen = await renderSheet(<KeepOrLetGoSheet onClose={vi.fn()} />);
+        await flush();
+        await screen.pressByTestIdAsync('keep-stack-keep');
+        await flush();
+
+        expect(serverWrites().map(({ url }) => new URL(url).pathname)).toEqual([`/v2/sessions/${id}/retention/keep`]);
+        expect(screen.findByTestId(`keep-stack-card-${id}`)).not.toBeNull();
+        expect(screen.getTextContent()).toContain('The shared sandbox already has a Session');
     });
 
     it('returns the card with the limit when the pin is refused, offering Plus only where plans show', async () => {

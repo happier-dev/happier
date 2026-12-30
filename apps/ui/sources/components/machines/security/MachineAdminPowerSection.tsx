@@ -59,6 +59,7 @@ export type MachineAdminPowerControls = Readonly<{
   onDraftUsername: (name: string) => void;
   onSave: () => void;
   onRetry?: () => void;
+  onAskCheck?: () => void;
   withdrawalPending?: boolean;
   withdrawalNeedsConsole?: boolean;
   onDiscard: () => void;
@@ -119,7 +120,7 @@ export function MachineAdminPowerSection(
   }> | null>(null);
   // A saved or changed-elsewhere policy ends the draft; the pushed metadata is the truth from then on.
   React.useEffect(() => {
-    if (save.kind === 'saved' || save.kind === 'conflict' || save.kind === 'withdrawalNeedsConsole') setDraft(null);
+    if (save.kind === 'saved' || save.kind === 'conflict' || save.kind === 'withdrawalNeedsConsole' || save.kind === 'askNeedsConsole') setDraft(null);
   }, [save.kind]);
   // A save that kept the Machine's issue means Preauthorized is saved even before the pushed metadata says so.
   const savedIssue = save.kind === 'saved' ? save.preauthorizationIssue ?? null : null;
@@ -176,8 +177,10 @@ export function MachineAdminPowerSection(
           (saved?.mode === 'ask' ? saved.administratorUsername : ''),
       }));
     },
-    onDraftUsername: (username) =>
-      setDraft((prev) => ({ mode: prev?.mode ?? 'ask', username })),
+    onDraftUsername: (username) => {
+      reset();
+      setDraft((prev) => ({ mode: prev?.mode ?? 'ask', username }));
+    },
     onSave: () => {
       const next = draft ? draftAdminAccess(draft.mode, draft.username) : null;
       if (saved && next && !adminAccessEqual(saved, next))
@@ -192,6 +195,10 @@ export function MachineAdminPowerSection(
     })(),
     withdrawalPending,
     withdrawalNeedsConsole,
+    onAskCheck: props.canManage && props.online === true && saved?.mode === 'ask'
+      && !draft && save.kind !== 'saving' && !isElevationPlatformUnsupported(observation)
+      ? () => { void submit(saved, saved, props.metadataVersion); }
+      : undefined,
     onDiscard: () => {
       reset();
       setDraft(null);
@@ -414,8 +421,22 @@ export function MachineAdminPowerView(
         controls={controls}
         changed={changed}
         canSave={next !== null && changed}
+        canManage={props.canManage}
         explained={props.preauthorization !== null}
       />
+      {props.canManage && controls.onAskCheck && controls.save.kind !== 'askNeedsConsole' ? (
+        <ItemGroup surface="none">
+          <SectionButtonRow>
+            <RoundButton
+              testID="machine-security-admin-ask-check"
+              size="small"
+              display="secondary"
+              title={t('machineDetailPage.security.checkAgain')}
+              onPress={controls.onAskCheck}
+            />
+          </SectionButtonRow>
+        </ItemGroup>
+      ) : null}
     </View>
   );
 }
@@ -532,6 +553,7 @@ function AdminAccessSaveFoot(
     controls: MachineAdminPowerControls;
     changed: boolean;
     canSave: boolean;
+    canManage: boolean;
     /** The Preauthorized card already says where a just-saved choice stands. */
     explained: boolean;
   }>,
@@ -540,6 +562,33 @@ function AdminAccessSaveFoot(
   const machine = props.machineName;
   const showPendingWithdrawal = save.kind === 'idle' && props.controls.withdrawalPending;
   const showWithdrawalConsole = save.kind === 'withdrawalNeedsConsole' || (save.kind === 'idle' && props.controls.withdrawalNeedsConsole);
+  const withdrawalPath = save.kind === 'withdrawalNeedsConsole' ? save.path : undefined;
+  if (save.kind === 'askNeedsConsole') {
+    if (!props.canManage) return null;
+    const { onAskCheck } = props.controls;
+    const names = { machine, choice: t(`${s}.ask`) };
+    return (
+      <ItemGroup surface="none">
+        <SurfaceStateCard
+          testID="machine-security-admin-ask-setup"
+          kind="warning"
+          layout="inline"
+          title={save.command ? t(`${s}.askSetupCommand`, names) : t(`${s}.askSetupFallback`, names)}
+          reason={save.command ? t(`${s}.askSetupSudoScope`) : undefined}
+          body={save.command ? (
+            <View testID="machine-security-admin-ask-command">
+              <CodeBlockView code={save.command} language="shell" showHeaderRow={false} wrap showCopyButton />
+            </View>
+          ) : undefined}
+          action={onAskCheck ? {
+            label: t('machineDetailPage.security.checkAgain'),
+            testID: 'machine-security-admin-ask-check',
+            onPress: onAskCheck,
+          } : undefined}
+        />
+      </ItemGroup>
+    );
+  }
   if (save.kind === 'saved' && props.explained && save.preauthorizationIssue) return null;
   if (
     showPendingWithdrawal ||
@@ -574,7 +623,9 @@ function AdminAccessSaveFoot(
             { machine },
           )}
           diagnosticCode={save.kind === 'failed' ? save.code : null}
-          reason={showWithdrawalConsole ? t(`${s}.withdrawalConsole`) : save.kind === 'failed' ? save.message : undefined}
+          reason={showWithdrawalConsole
+            ? withdrawalPath ? t(`${s}.withdrawalConsoleFile`, { path: withdrawalPath }) : t(`${s}.withdrawalConsole`)
+            : save.kind === 'failed' ? save.message : undefined}
           action={!showWithdrawalConsole && (showPendingWithdrawal || save.kind === 'failed' && !needsConsole) && props.controls.onRetry ? {
             label: t('common.retry'),
             ...(props.controls.withdrawalPending ? { testID: 'machine-security-admin-withdrawal-retry' } : {}),
@@ -600,25 +651,25 @@ function AdminAccessSaveFoot(
           }
         />
       ) : null}
-      <SectionButtonRow
-        testID="machine-security-admin-save-row"
-      >
-        <RoundButton
-          testID="machine-security-admin-save"
-          size="small"
-          title={t(`${s}.save`)}
-          disabled={!props.canSave || save.kind === 'saving'}
-          loading={save.kind === 'saving' && save.approval === null}
-          onPress={props.controls.onSave}
-        />
-        <RoundButton
-          testID="machine-security-admin-discard"
-          size="small"
-          display="secondary"
-          title={t(`${s}.discard`)}
-          onPress={props.controls.onDiscard}
-        />
-      </SectionButtonRow>
+      {save.kind === 'saving' && save.checkingAsk ? null : (
+        <SectionButtonRow testID="machine-security-admin-save-row">
+          <RoundButton
+            testID="machine-security-admin-save"
+            size="small"
+            title={t(`${s}.save`)}
+            disabled={!props.canSave || save.kind === 'saving'}
+            loading={save.kind === 'saving' && save.approval === null}
+            onPress={props.controls.onSave}
+          />
+          <RoundButton
+            testID="machine-security-admin-discard"
+            size="small"
+            display="secondary"
+            title={t(`${s}.discard`)}
+            onPress={props.controls.onDiscard}
+          />
+        </SectionButtonRow>
+      )}
     </ItemGroup>
   );
 }

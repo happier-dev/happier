@@ -14,15 +14,16 @@ import { useSetting } from '@/sync/domains/state/storage';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import { listApprovalProfileConnections } from '@/sync/engine/settings/approvalProfileConnections';
 import { t } from '@/text';
+import { joinList } from '@/utils/text/joinList';
 
 import type { ApprovalProfileWriter } from '../approvalProfileWrites';
 import { buildActionSettingsEntry, type ActionSettingsContributedAction } from '../buildActionSettingsEntries';
 import { useActionSettingsAvailability } from '../useActionSettingsAvailability';
+import { nameApprovalProfileParts } from './describeApprovalProfile';
 import { resolveApprovalProfileActionChoice } from './approvalProfileActionChoice';
-import { acknowledgeSavedApprovalProfileDraft, discardApprovalProfileDraft, haveSameApprovalProfileRules, listApprovalProfileDraftChanges, pickApprovalProfileDraftRules, useApprovalProfileDraft,
+import { beginApprovalProfileDraftSave, discardApprovalProfileDraft, finishApprovalProfileDraftSave, haveSameApprovalProfileRules, listApprovalProfileDraftChanges, pickApprovalProfileDraftRules, useApprovalProfileDraft,
     type ApprovalProfileDraft } from './approvalProfileDrafts';
 
-const NAMED_ACTIONS = 3;
 const RANK = { off: 0, ask_first: 1, allowed: 2 } as const;
 
 /**
@@ -38,7 +39,7 @@ export const ApprovalProfileDraftBar = React.memo(function ApprovalProfileDraftB
 }>) {
     const scope = useStorage((state) => state.settingsScope, { settingsScope: true });
     const draft = useApprovalProfileDraft(scope, props.profileRow.id);
-    const settled = draft !== null && haveSameApprovalProfileRules(draft.profile, props.profileRow.profile);
+    const settled = draft !== null && !draft.saving && haveSameApprovalProfileRules(draft.profile, props.profileRow.profile);
     // The saved profile already says this (saved here, or the same change made elsewhere): nothing is left to save.
     React.useEffect(() => {
         if (settled && scope) discardApprovalProfileDraft(scope, props.profileRow.id, draft);
@@ -49,7 +50,8 @@ export const ApprovalProfileDraftBar = React.memo(function ApprovalProfileDraftB
     if (!draft || settled || !scope) return null;
     const notice = { ...props, draft,
         discard: () => discardApprovalProfileDraft(scope, props.profileRow.id, draft),
-        acknowledgeSave: () => acknowledgeSavedApprovalProfileDraft(scope, draft),
+        beginSave: () => beginApprovalProfileDraftSave(scope, draft),
+        finishSave: (saved: boolean) => finishApprovalProfileDraftSave(scope, draft, saved),
     };
     // Only a change to an owned profile's credential rules can affect its connections.
     if (props.profileRow.access !== 'owner' || !affectsCredentials) return <DraftNotice {...notice} reach={NO_REACH} />;
@@ -61,10 +63,12 @@ export const ApprovalProfileDraftBar = React.memo(function ApprovalProfileDraftB
 type DraftReach = Readonly<{
     status: 'loading' | 'read' | 'unread';
     connections: number;
+    /** The connections by name; empty when one of them can't be named here. */
+    names: readonly string[];
     embeds: number;
     embedParents: readonly string[];
 }>;
-const NO_REACH: DraftReach = { status: 'read', connections: 0, embeds: 0, embedParents: [] };
+const NO_REACH: DraftReach = { status: 'read', connections: 0, names: [], embeds: 0, embedParents: [] };
 
 function ConnectedDraftNotice(props: Omit<React.ComponentProps<typeof DraftNotice>, 'reach'>) {
     const { listError, phase, tokens } = useApiTokenSettingsControllerState(useApiTokenSettingsScopeController());
@@ -75,6 +79,7 @@ function ConnectedDraftNotice(props: Omit<React.ComponentProps<typeof DraftNotic
         return {
             status: listError !== null || phase === 'error' ? 'unread' : phase === 'ready' ? 'read' : 'loading',
             connections: connections.length,
+            names: connections.every((token) => token.label) ? connections.map((token) => token.label) : [],
             embeds: parents.reduce((total, token) => total + token.activeChildCount, 0),
             embedParents: parents.map((token) => token.label),
         };
@@ -85,11 +90,12 @@ function ConnectedDraftNotice(props: Omit<React.ComponentProps<typeof DraftNotic
 function DraftNotice(props: Readonly<React.ComponentProps<typeof ApprovalProfileDraftBar> & {
     draft: ApprovalProfileDraft;
     discard: () => void;
-    acknowledgeSave: () => void;
+    beginSave: () => boolean;
+    finishSave: (saved: boolean) => void;
     reach: DraftReach;
 }>) {
     const { draft, profileRow, reach } = props;
-    const [saving, setSaving] = React.useState(false);
+    const { saving } = draft;
     const availability = useActionSettingsAvailability();
     const scmRemoteConfirmPolicy = useSetting('scmRemoteConfirmPolicy');
     const changes = React.useMemo(() => listApprovalProfileDraftChanges(draft), [draft]);
@@ -120,35 +126,41 @@ function DraftNotice(props: Readonly<React.ComponentProps<typeof ApprovalProfile
 
     // Embed keys end with any change to the rules, narrowing included, so this is said before Save, never after.
     const stopsEmbeds = reach.status === 'unread' ? t('approvalProfilePage.stopsEmbedsUnknown')
-        : reach.embeds > 0 ? t('approvalProfilePage.stopsEmbeds', { names: reach.embedParents.join(', '), count: reach.embeds }) : null;
+        : reach.embeds > 0 ? t('approvalProfilePage.stopsEmbedsTitle', { names: joinList(reach.embedParents), count: reach.embeds }) : null;
+    const afterEmbeds = [t('approvalProfilePage.stopsEmbedsAfter'), reach.names.length > 0
+        ? t('approvalProfilePage.staysConnected', { names: nameApprovalProfileParts(reach.names), count: reach.names.length }) : null].filter(Boolean).join(' ');
 
     const save = useEventCallback(async () => {
         const name = profileRow.profile.name;
         const titles = widened();
         const opensDefault = changes.defaultChanged && draft.profile.unlistedDefault !== 'off';
         if (titles.length > 0 || opensDefault) {
-            const shown = titles.slice(0, NAMED_ACTIONS).join(', ');
-            const names = titles.length > NAMED_ACTIONS
-                ? t('approvalProfilePage.widenNamesMore', { names: shown, count: titles.length - NAMED_ACTIONS }) : shown;
-            const confirmed = await Modal.confirm(t('approvalProfilePage.widenTitle'), [
+            const names = nameApprovalProfileParts(titles);
+            // The count only names the whole change while the default stays off.
+            const confirmed = await Modal.confirm(opensDefault ? t('approvalProfilePage.widenTitle') : t('approvalProfilePage.widenTitleCount', { count: titles.length }), [
                 titles.length > 0 ? t('approvalProfilePage.widenBody', { names, profile: name }) : null,
                 opensDefault ? t('approvalProfilePage.widenDefault') : null,
-                reach.connections > 0 || reach.status === 'unread' ? t('approvalProfilePage.widenConnections') : null,
+                reach.names.length > 0 ? t('approvalProfilePage.widenConnectionsNamed', { names: nameApprovalProfileParts(reach.names) })
+                    : reach.connections > 0 || reach.status === 'unread' ? t('approvalProfilePage.widenConnections') : null,
                 stopsEmbeds,
+                reach.embeds > 0 && reach.status !== 'unread' ? t('approvalProfilePage.stopsEmbedsAfter') : null,
             ].filter(Boolean).join(' '), { confirmText: t('approvalProfilePage.widenConfirm') });
             if (!confirmed) return;
         }
-        setSaving(true);
+        if (!props.beginSave()) return;
+        let saved = false;
         try {
             // Only the rules come from the draft. Keep metadata saved while it was open.
             const result = await props.write({ profileChange: { kind: 'update', id: profileRow.id, expectedRevision: profileRow.revision,
                 profile: toApprovalProfileContentV1({ ...profileRow.profile, ...pickApprovalProfileDraftRules(draft.profile) }) } });
-            if (result.ok) props.acknowledgeSave();
+            saved = result.ok;
         } finally {
-            setSaving(false);
+            props.finishSave(saved);
         }
     });
 
+    // What a save ends comes first, in place of what changed (lab r4 `p-embeds`).
+    const stopsNamed = reach.status !== 'unread' && reach.embeds > 0;
     const cancel = { label: t('common.cancel'), testID: 'settings-actions:approval-profile-draft:cancel', disabled: saving, onPress: props.discard };
     if (changedElsewhere && !saving) {
         return (
@@ -165,8 +177,8 @@ function DraftNotice(props: Readonly<React.ComponentProps<typeof ApprovalProfile
         <AttentionBanner
             testID="settings-actions:approval-profile-draft"
             iconName="warning-circle"
-            title={t('approvalProfilePage.unsaved')}
-            description={[[
+            title={stopsNamed ? stopsEmbeds! : t('approvalProfilePage.unsaved')}
+            description={stopsNamed ? afterEmbeds : [[
                 changes.added.length > 0 ? t('approvalProfilePage.added', { count: changes.added.length }) : null,
                 changes.changed.length > 0 ? t('approvalProfilePage.changed', { count: changes.changed.length }) : null,
                 changes.reset.length > 0 ? t('approvalProfilePage.reset', { count: changes.reset.length }) : null,

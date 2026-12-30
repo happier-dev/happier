@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import type { Server, Socket } from 'socket.io';
 import { decodePeerTcpTunnelBinaryFrameV2, encodePeerTcpTunnelBinaryFrameV2,
-    PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, type PeerTcpTunnelRelayEnvelope } from '@happier-dev/protocol';
+    PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, PeerTcpTunnelRelayEnvelopeSchema, type PeerTcpTunnelRelayEnvelope } from '@happier-dev/protocol';
 import { getSocketRooms } from '@/app/api/socketRooms';
 import { createPeerTcpTunnelRelayBridge } from '@/app/api/socket/peer/mediation/tunnel/relayBridge';
 import { createPeerTcpTunnelRelayCoordinator } from '@/app/api/socket/peer/mediation/tunnel/relayCoordinator';
@@ -15,27 +15,35 @@ export function createPreviewRelayDeliveryBoundary(input: Readonly<{
     env: NodeJS.ProcessEnv; machineId: string; custodianAccountId: string; installationId: string;
 }>) {
     const requests: string[] = [];
-    const machine = Object.assign(new EventEmitter(), {
+    // What the worker sends arrives on `incoming`; the Home's own `emit` goes out to the worker.
+    const incoming = new EventEmitter();
+    const machine = {
         id: 'relay_worker_socket', connected: true,
         data: { userId: input.custodianAccountId, clientType: 'machine-scoped',
             machineId: input.machineId, verifiedMachineInstallationId: input.installationId },
         rooms: new Set(getSocketRooms({ userId: input.custodianAccountId, clientType: 'machine-scoped', machineId: input.machineId })),
-    });
+        on: incoming.on.bind(incoming), once: incoming.once.bind(incoming), off: incoming.off.bind(incoming),
+        emit(event: string, payload: unknown) { io.to(machine.id).emit(event, payload); },
+    };
     const reply = new TextEncoder().encode('HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 24\r\n\r\n<html>guest bytes</html>');
     const replied = new Set<string>();
     const io = Object.assign(new EventEmitter(), {
         sockets: { sockets: new Map([[machine.id, machine as unknown as Socket]]),
             adapter: { rooms: new Map([...machine.rooms].map(room => [room, new Set([machine.id])])) } },
         to(room: string) {
-            return { emit(event: string, envelope: PeerTcpTunnelRelayEnvelope) {
-                if (room !== machine.id || event !== PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT || envelope.v !== 2) return;
+            return { emit(event: string, payload: unknown) {
+                if (room !== machine.id || event !== PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT) return;
+                const parsed = PeerTcpTunnelRelayEnvelopeSchema.safeParse(payload);
+                if (!parsed.success) throw parsed.error;
+                const envelope = parsed.data;
+                if (envelope.v !== 2) return;
                 const decoded = decodePeerTcpTunnelBinaryFrameV2({ frame: envelope.frame, maxHeaderBytes: 65536, maxPayloadBytes: 65536 });
                 if (!decoded.ok || decoded.header.kind !== 'data' || !decoded.header.substreamId) return;
                 requests.push(new TextDecoder().decode(decoded.payload));
                 const { tunnelId, substreamId } = decoded.header;
                 if (replied.has(substreamId)) return;
                 replied.add(substreamId);
-                setImmediate(() => machine.emit(event, {
+                setImmediate(() => incoming.emit(event, {
                     v: 2, scopeUserId: input.custodianAccountId,
                     sender: { kind: 'machine', machineId: input.machineId },
                     recipient: envelope.sender, encoding: 'binary_frame_v2',

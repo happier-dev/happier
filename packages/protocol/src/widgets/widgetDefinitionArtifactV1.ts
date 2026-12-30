@@ -12,6 +12,7 @@ export const WIDGET_DEFINITION_ARTIFACT_KIND_V1 = 'widget-definition.v1';
 export type WidgetDefinitionArtifactV1 = WorkBoardArtifactV1;
 export type WidgetDefinitionArtifactTransportV1 = Pick<WorkBoardArtifactTransportV1, 'create' | 'update' | 'delete'> & Readonly<{
     read(artifactId: string, options?: Readonly<{ signal?: AbortSignal }>): Promise<WidgetDefinitionArtifactV1 | null>;
+    readHeader(artifactId: string, options?: Readonly<{ signal?: AbortSignal }>): Promise<Pick<WidgetDefinitionArtifactV1, 'artifactId' | 'ownerAccountId' | 'header'> | null>;
     list(options: Readonly<{ limit: number; cursor?: string; coarseKind?: ArtifactCoarseKindV1; signal?: AbortSignal }>): Promise<Readonly<{
         items: readonly Readonly<{ artifactId: string; ownerAccountId?: string; header: Readonly<Record<string, unknown>>; headerVersion: number }>[];
         nextCursor?: string;
@@ -136,8 +137,8 @@ export function createWidgetDefinitionArtifactPortV1(transport: WidgetDefinition
         },
         async summaries(artifactIds, signal) {
             const rows = await Promise.all([...new Set(artifactIds)].map(async artifactId => {
-                check(signal); const artifact = await transport.read(artifactId, { signal }); check(signal);
-                return artifact ? readOwnedSummary(artifact.artifactId, artifact.ownerAccountId, artifact.header) : null;
+                check(signal); const artifact = await transport.readHeader(artifactId, { signal }); check(signal);
+                return artifact?.artifactId === artifactId ? readOwnedSummary(artifactId, artifact.ownerAccountId, artifact.header) : null;
             }));
             return rows.filter(summary => summary !== null);
         },

@@ -12,7 +12,6 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { t } from '@/text';
-import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -20,10 +19,9 @@ import { ApiTokenRow } from '../ApiTokenRow';
 import type { ApiTokenSettingsToken } from '../apiTokenSettingsController';
 import { useApiTokenGrantNames, useApiTokenGrantProfileNames } from '../grant/useApiTokenGrantCatalogs';
 import { useApiTokenOperations } from '../useApiTokenOperations';
-import { useApiTokenSettingsClock } from '../useApiTokenSettingsClock';
 import { useApiTokenSettingsControllerState } from '../useApiTokenSettingsControllerState';
 import { API_TOKENS_CONNECT_PATH, apiTokenRowHref, resolveSelectedApiTokenId } from './apiTokensCollection';
-import { useApiTokenSettingsScopeController } from './ApiTokenSettingsScope';
+import { useApiTokenSettingsNow, useApiTokenSettingsScopeController } from './ApiTokenSettingsScope';
 
 /**
  * The API tokens rail beside a token's detail: Connect an assistant, then every root token with its access line, "+" to create
@@ -40,7 +38,7 @@ export const ApiTokensCollectionRail = React.memo(function ApiTokensCollectionRa
     const selectedId = resolveSelectedApiTokenId(pathname);
     const names = useApiTokenGrantNames(state.tokens.some(token => token.grant.automationIds?.length === 1));
     const profileNameOf = useApiTokenGrantProfileNames(state.tokens.map(token => token.grant));
-    const nowMs = useApiTokenSettingsClock(state.tokens, useHostActivelyViewed());
+    const nowMs = useApiTokenSettingsNow();
     const operations = useApiTokenOperations(controller);
     const busy = state.phase === 'loading' || state.createPending || state.operation !== null;
 
@@ -48,8 +46,12 @@ export const ApiTokensCollectionRail = React.memo(function ApiTokensCollectionRa
     const open = React.useCallback((token: ApiTokenSettingsToken) => {
         const href = apiTokenRowHref(token);
         // Switching tokens replaces the open detail; an embed opens in its own collection.
-        const result = runGuardedNavigation(() => (token.embedConfig !== null ? router.push(href) : router.replace(href)));
-        if (result !== true) fireAndForget(result, { tag: 'ApiTokensCollectionRail.open' });
+        if (token.embedConfig === null) {
+            const result = runGuardedNavigation(() => router.replace(href));
+            if (result !== true) fireAndForget(result, { tag: 'ApiTokensCollectionRail.open' });
+        } else {
+            router.push(href);
+        }
     }, [router]);
     const openConnect = React.useCallback(() => {
         const result = runGuardedNavigation(() => router.replace(API_TOKENS_CONNECT_PATH));

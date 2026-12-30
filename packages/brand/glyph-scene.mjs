@@ -669,13 +669,28 @@ function cellLevel(out, grid, x, y) {
 
 // While the app loads, the Loading mark is grey: the Happier mark as the logo prints, drawn from the theme's ink roles
 // (the app passes them in; this package does not know the theme). When the app is ready the brand's colour flows into
-// it (`GlyphTone.colour` 0..1). In light the grey body is the primary ink deepened toward black and washed a step more
-// than the colour mark's, the mirror of dark's lift toward white (`markBodyLift`), so it stands off the paper as far
-// as dark's stands off the night (the owner's light depth, 2026-12-05: body 1.95:1 on the page, glyphs 9.3:1 on it).
-const markGreyLight = { deepen: 0.65, wash: 0.24 };
+// it (`GlyphTone.colour` 0..1). Grey means greyscale, the logo before colour (owner, 2026-12-27, lab
+// loading-mark-logo-1227 C + H2): in light the body is the logo's own plate, solid, from its lit corner to its deep one
+// and shaded toward that deep end rather than the page; the glyphs over it take the page's colour, as the logo's do.
+// Halo dots around it stay ink on the paper. When colour comes, the plate clears first (`logoPlateHandoff`): the wash
+// and the glyphs reach the colour mark's in the first part of the window, and the colour follows, so no dull mix of
+// the dark plate and the colours shows.
+const logoPlate = { lit: [0x3b, 0x38, 0x43], deep: [0x18, 0x17, 0x1c] };
+const logoPlateHandoff = { clearEnd: 0.35, colourFrom: 0.15 };
+/** The plate's clear (wash, shade end) for a colour progress. */
+const plateClear = (progress) => smooth(progress / logoPlateHandoff.clearEnd);
+/** How far the plate's glyphs have turned from the page's colour to their ink. */
+const plateGlyph = (progress) => Math.min(1, progress / logoPlateHandoff.clearEnd);
+/** The colour's own progress once the plate has started clearing. */
+const plateColour = (progress) => clamp((progress - logoPlateHandoff.colourFrom) / (1 - logoPlateHandoff.colourFrom));
 /** How far ahead of the far side the lit side takes colour, along the body's run (warm first, blue last). */
 const colourSweep = 0.7;
 const mixRgb = (a, b, k) => [Math.round(mix(a[0], b[0], k)), Math.round(mix(a[1], b[1], k)), Math.round(mix(a[2], b[2], k))];
+/** Moves `into` toward `to` by `k` in place (sRGB): a glyph ink easing to the grey mark's own, with no OKLab on frames. */
+const mixInto = (into, to, k) => {
+    if (!(k > 0)) return;
+    into[0] = Math.round(mix(into[0], to[0], k)); into[1] = Math.round(mix(into[1], to[1], k)); into[2] = Math.round(mix(into[2], to[2], k));
+};
 // Grey → colour (owner 12-11): blended in OKLab with the lightness leading and the chroma rising on the target's own hue,
 // so the middle is a pale version of the colour arriving, never the dark, brown or khaki middle an sRGB mix passes.
 /** How strongly the lightness leads: it has moved `1 − (1 − k)^lead` of the way while the hue has moved `k`. */
@@ -871,15 +886,16 @@ function greyPalette(theme, ink) {
     const tertiary = [ink.tertiary[0], ink.tertiary[1], ink.tertiary[2]];
     const canvas = [ink.canvas[0], ink.canvas[1], ink.canvas[2]];
     const light = theme === 'light';
-    const deep = mixRgb(primary, [0, 0, 0], markGreyLight.deepen);
     known[theme] = {
         ...PLANET_PALETTES[theme],
         background: canvas,
-        body: light ? [[0, deep], [1, deep]] : [[0, primary], [0.45, secondary], [1, mixRgb(tertiary, canvas, 0.35)]],
+        body: light ? [[0, [...logoPlate.lit]], [1, [...logoPlate.deep]]] : [[0, primary], [0.45, secondary], [1, mixRgb(tertiary, canvas, 0.35)]],
         halo: light ? [[0, primary], [0.5, secondary], [1, tertiary]] : [[0, secondary], [0.5, tertiary], [1, mixRgb(tertiary, canvas, 0.45)]],
-        rose: light ? secondary : tertiary,
+        rose: light ? [...logoPlate.lit] : tertiary,
         rim: primary,
-        markWash: light ? markGreyLight.wash : markBodyWash,
+        markWash: light ? 1 : markBodyWash,
+        markGlyph: light ? canvas : undefined,
+        plateShade: light ? [...logoPlate.deep] : undefined,
     };
     return known[theme];
 }
@@ -894,15 +910,22 @@ function tonedPalette(theme, tone) {
     const colour = PLANET_PALETTES[theme];
     const cached = getTonedStopCache(theme, tone.ink, grey, colour);
     const pSmooth = smooth(progress);
-    const base = progress * (1 + colourSweep);
+    // A logo plate clears first and the colour follows; a sphere takes colour and wash on one clock.
+    const plate = grey.plateShade;
+    const p = plate ? plateColour(progress) : progress;
+    const clear = plate ? plateClear(progress) : pSmooth;
+    const base = p * (1 + colourSweep);
     const palette = {
         ...colour,
         background: blendCachedLabPair(cached.background, pSmooth),
-        body: resampleCachedStops(cached.body, progress),
-        halo: resampleCachedStops(cached.halo, progress),
+        body: resampleCachedStops(cached.body, p),
+        halo: resampleCachedStops(cached.halo, p),
         rose: blendCachedLabPair(cached.rose, smooth(base - 0.5 * colourSweep)),
         rim: blendCachedLabPair(cached.rim, smooth(base)),
-        markWash: mix(grey.markWash, markBodyWash, pSmooth),
+        markWash: mix(grey.markWash, markBodyWash, clear),
+        markGlyph: grey.markGlyph,
+        markGlyphProgress: plate ? plateGlyph(progress) : progress,
+        plateShade: plate ? mixRgb(plate, colour.background, clear) : undefined,
     };
     tonedPalettes.set(tone.ink, { theme, progress, palette });
     return palette;
@@ -1042,6 +1065,9 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
     const washMinDepth = mark > 0 && mark < 1 ? edge / 3 : -edge;
     const glyphMinDepth = mark * edge / 8;
     let colour = 0;
+    // First open takes colour per cell (`look`): a logo plate's cell clears first and its colour follows.
+    const cellPlate = look && palette.plateShade !== undefined;
+    let cellClear = 0, cellGlyph = 0;
     const shadeMixedAt = (rx, ry, i, j, targetOut, minLight) => {
         if (colour <= 0) return shadePlanetDot(rx, ry, i, j, sample, targetOut, minLight);
         if (colour >= 1) return shadePlanetDot(rx, ry, i, j, coloured, targetOut, minLight);
@@ -1079,6 +1105,8 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
     const assemblyFrontVal = assembly === 1 ? 1 : assemblyFront(assembly);
     const palBg = palette.background;
     const colBg = colourPalette?.background;
+    // The grey mark's own glyph ink (light: the page's colour on the logo's plate), only as far as the body is the mark.
+    const markGlyph = mark > 0 ? palette.markGlyph : undefined;
     const markIsOne = mark === 1;
     const markIsZero = mark === 0;
     const sdf = markIsOne ? markSdfField() : null;
@@ -1313,6 +1341,11 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
                 cellLook.wash = 1;
                 look(fx, fy, cellLook);
                 colour = clamp(cellLook.colour);
+                if (cellPlate) {
+                    cellClear = plateClear(colour);
+                    cellGlyph = plateGlyph(colour);
+                    colour = plateColour(colour);
+                }
                 presence = clamp(cellLook.presence);
                 if (presence <= 0) continue;
             }
@@ -1382,7 +1415,7 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
                     rgba[n4 + 1] = bodyRgb[1];
                     rgba[n4 + 2] = bodyRgb[2];
                 }
-                const washVal = mix(glyphWash, mix(greyWash, markBodyWash, colour), mark) * appearance * presence * (look ? clamp(cellLook.wash) : 1);
+                const washVal = mix(glyphWash, mix(greyWash, markBodyWash, cellPlate ? cellClear : colour), mark) * appearance * presence * (look ? clamp(cellLook.wash) : 1);
                 washArr[n] = washVal;
                 rgba[n4 + 3] = Math.round(255 * washVal * initialOpacity);
             }
@@ -1619,14 +1652,20 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
             }
             // A mark's glyphs stand clear of its outline, so its clipped body draws the edge; the disc's sit on its limb.
             if (depth > glyphMinDepth && amount >= 0.04) {
+                // The plate's glyphs (the page's colour) turn to their ink as the plate clears: along the body's run,
+                // lit side first.
+                const glyphProgress = markGlyph ? (cellPlate ? cellGlyph : palette.markGlyphProgress ?? 0) : 0;
+                const onPlate = markGlyph ? mark * (1 - (glyphProgress > 0 ? smooth(glyphProgress * (1 + colourSweep) - clamp(0.44 + ry * 0.6 - rx * 0.12) * colourSweep) : 0)) : 0;
                 if (colour > 0 && colour < 1) {
                     // Between grey and colour the glyph takes each end's own ink, blended: an ink derived from the
                     // blended body would turn a dull middle into a dark glyph on paper.
                     glyphInk(cellInkGrey, theme, palBg, shadeInkGrey);
+                    mixInto(shadeInkGrey, markGlyph, onPlate);
                     glyphInk(cellInkFull, theme, colBg, shadeInkFull);
                     blendTone(shadeInkGrey, shadeInkFull, colour, ink);
                 } else {
                     glyphInk(shade.rgb, theme, colour >= 1 ? colBg : palBg, ink);
+                    if (colour <= 0) mixInto(ink, markGlyph, onPlate);
                 }
                 lightArr[n] = amount;
                 baseArr[n] = base;
@@ -1955,6 +1994,23 @@ function sampleStepTravellers(out, layer, time, palette) {
     }
 }
 
+/** Whether the front paints a cover sprite in the cell containing this point. */
+export function frontGlyphCoversPoint(layer, cell, dpr, point) {
+    const { shape, rect, origin, mode, cover } = layer;
+    if (mode !== 'decode' || !cover || !rect) return false;
+    const cw = Math.max(1, Math.round(cell[0] * dpr)), ch = Math.max(1, Math.round(cell[1] * dpr));
+    const i = Math.floor(point.x * dpr / cw), j = Math.floor(point.y * dpr / ch);
+    const x = (i + 0.5) * cw / dpr, y = (j + 0.5) * ch / dpr;
+    if (x < rect.x || x >= rect.x + rect.width || y < rect.y || y >= rect.y + rect.height) return false;
+    const ox = origin?.x ?? rect.x + rect.width / 2, oy = origin?.y ?? rect.y + rect.height / 2;
+    return frontCellEdge(shape, x, y, ox, Math.abs(y - oy), layer.front, layer.ragged, i, j) >= 0;
+}
+
+function frontCellEdge(shape, x, y, ox, absDy, front, ragged, i, j) {
+    return shape === 'horizontal' ? front - y + (cellHash(i, j) - 0.5) * ragged
+        : frontEdge(shape, Math.abs(x - ox), absDy, front, ragged, i, j);
+}
+
 function sampleFront(out, grid, layer, time, palette) {
     const { rect, origin, shape, front, band, ragged, alpha, ink, mode, inkMap, cover, climbProgress, sparse } = layer;
     const area = rect ?? { x: 0, y: 0, width: out.width / out.dpr, height: out.height / out.dpr };
@@ -1990,8 +2046,7 @@ function sampleFront(out, grid, layer, time, palette) {
             const mapped = inkMap && j < inkMap.rows && i < inkMap.cols ? inkMap.rgba[(j * inkMap.cols + i) * 4 + 3] / 255 : 0;
             const inkWeight = inkMap ? mapped : 1;
             if (inkWeight === 0 && !cover) continue;
-            const edge = shape === 'horizontal' ? front - y + (cellHash(i, j) - 0.5) * ragged
-                : frontEdge(shape, Math.abs(x - ox), absDy, front, ragged, i, j);
+            const edge = frontCellEdge(shape, x, y, ox, absDy, front, ragged, i, j);
             if (mode === 'decode' && cover && edge >= 0) writeSprite(out, x * out.dpr, y * out.dpr, 20, cover, (cover[3] ?? 255) / 255);
             if (inkWeight === 0) continue;
             if (climbProgress !== undefined && inkWeight > 0 && cellHash(i, j) < 0.42) {

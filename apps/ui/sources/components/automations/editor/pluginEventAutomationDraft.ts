@@ -5,15 +5,23 @@ import { McpSep3415AutomationEventSourceConfigV1Schema, SEP3415_MCP_EVENTS_PLUGI
 import type { PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 import { PluginWebhookEndpointIdV1Schema, resolvePluginWebhookEndpointAuthoringSetupV1, type PluginWebhookEndpointAuthoringSetupV1, type PluginWebhookEndpointIdV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import type { DaemonContributionRegistryProjectionAutomationEligibleEventV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import type { PluginEventAutomationSetupResultV1 } from '@happier-dev/protocol/automations/event-setup-result';
+import { GITHUB_EVENT_SETUP_ACTIONS_V1, type PluginEventAutomationSetupResultV1 } from '@happier-dev/protocol/automations/event-setup-result';
 
 import type { FreshPluginMachineExecutionOriginV1 } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
 import {
     arePluginContributionIdentitiesEqual,
+    resolveUniquePluginEventAutomationEligibleEvent,
 } from '@/sync/domains/automations/pluginEventAutomationCurrentness';
 
 import { validatePluginEventAutomationSetupResult } from './pluginEventAutomationSetupResult';
 import { resolvePluginEventAutomationObserverMaterialization } from './pluginEventAutomationObservationBinding';
+
+export function isGithubDeploymentWatchSetup(event: DaemonContributionRegistryProjectionAutomationEligibleEventV1): boolean {
+    return arePluginContributionIdentitiesEqual(event.setupAction.identity, {
+        pluginId: GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId,
+        localId: GITHUB_EVENT_SETUP_ACTIONS_V1.deploymentReview,
+    });
+}
 
 /**
  * The one observation transport this draft was authored for. The pull and
@@ -89,7 +97,6 @@ function isExactEligibleEventForDraft(
 ): boolean {
     const setupActionRef = eligibleEvent.event.automation.source.setupActionRef;
     return supportsPluginEventAutomationObservationTransport(eligibleEvent, draft.observation.kind)
-        && arePluginContributionIdentitiesEqual(eligibleEvent.event.identity, draft.eventRef)
         && eligibleEvent.event.occurrenceId === draft.expectedEventOccurrenceId
         && arePluginContributionIdentitiesEqual(eligibleEvent.setupAction.identity, draft.setupActionRef)
         && eligibleEvent.setupAction.occurrenceId === draft.expectedSetupActionOccurrenceId
@@ -229,10 +236,8 @@ export function resolveCurrentPluginEventAutomationEligibleEvent(params: Readonl
     eligibleEvents: readonly DaemonContributionRegistryProjectionAutomationEligibleEventV1[];
     draft: PluginEventAutomationAuthoringDraft;
 }>): DaemonContributionRegistryProjectionAutomationEligibleEventV1 | null {
-    const matches = params.eligibleEvents.filter((candidate) => (
-        isExactEligibleEventForDraft(candidate, params.draft)
-    ));
-    return matches.length === 1 ? matches[0]! : null;
+    const current = resolveUniquePluginEventAutomationEligibleEvent(params.eligibleEvents, params.draft.eventRef);
+    return current && isExactEligibleEventForDraft(current, params.draft) ? current : null;
 }
 
 /** One strict projection serves the plural editor and definition writers. */
@@ -272,7 +277,7 @@ export function buildConfiguredPluginEventAutomationTriggerInput(params: Pick<Pl
     enabled: boolean;
     observationTransport: AutomationPluginEventObservationTransportInput;
 }>): (AutomationPluginEventDefinitionTrigger & Readonly<{ enabled: boolean }>) | null {
-    let sourceConfig = params.source.sourceConfig;
+    let sourceConfig: unknown = params.source.sourceConfig;
     if (params.eventRef.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1) {
         const parsed = McpSep3415AutomationEventSourceConfigV1Schema.safeParse(sourceConfig);
         if (parsed.success && parsed.data.delivery !== undefined) {

@@ -16,9 +16,11 @@ type SessionCockpitShellProps = Readonly<{
     surface: SessionMobileSurface;
     safeAreaPadding?: boolean;
     jumpToSeq?: number | null;
+    jumpToSeqAtOrBefore?: boolean;
     jumpToMessageId?: string | null;
     initialAttachmentDrafts?: readonly AttachmentDraft[] | null;
     terminalTabAvailable?: boolean;
+    terminalDecisionPending?: boolean;
     routeServerId?: string | null;
     routeHydrationState?: SessionRouteHydrationState | null;
 }>;
@@ -38,9 +40,11 @@ export const SessionCockpitShell = React.memo((props: SessionCockpitShellProps) 
                 initialSurface={props.surface}
                 safeAreaPadding={props.safeAreaPadding}
                 jumpToSeq={props.jumpToSeq}
+                jumpToSeqAtOrBefore={props.jumpToSeqAtOrBefore}
                 jumpToMessageId={props.jumpToMessageId}
                 initialAttachmentDrafts={props.initialAttachmentDrafts}
                 terminalTabAvailable={props.terminalTabAvailable}
+                terminalDecisionPending={props.terminalDecisionPending}
                 routeServerId={props.routeServerId}
                 routeHydrationState={props.routeHydrationState}
             />

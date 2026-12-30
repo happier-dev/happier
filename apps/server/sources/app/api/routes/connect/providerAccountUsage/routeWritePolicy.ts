@@ -14,6 +14,7 @@ import { areAccountScopedWritesAllowedForFencedRow, type AccountScopedWrite } fr
 import {
     persistProviderAccountUsageObservation,
     readProviderAccountUsageObservationBasis,
+    settleProviderAccountUsageRefresh,
 } from "./recordStorage";
 import type {
     LegacyQuotaCompatibilityProjection,
@@ -35,6 +36,7 @@ export type ProviderAccountUsageWritePolicyParams = Readonly<{
     status: Exclude<ProviderAccountUsageStatus, "refresh_requested">;
     fetchedAt: number;
     staleAfterMs: number;
+    addressedRefreshRequestedAt?: number;
     materialFingerprint?: string;
     snapshot?: ProviderAccountUsageSnapshotV1;
     sealedPayload?: SealedProviderAccountUsageSnapshotV1;
@@ -257,9 +259,6 @@ async function writeProviderAccountUsageRecordWithPolicyInClient(
         const nextFetchedAt = isNewer ? params.fetchedAt : (existingFetchedAt ?? params.fetchedAt);
         const nextErrorAt = advancesFailure ? refreshErrorAt
             : existingErrorAt !== undefined && existingErrorAt > nextFetchedAt ? existingErrorAt : undefined;
-        const clearsRefreshRequest = existing.refreshRequestedAt !== undefined
-            && Math.max(nextFetchedAt, nextErrorAt ?? -1) >= existing.refreshRequestedAt;
-        const preservesRefreshRequest = existing.refreshRequestedAt !== undefined && !clearsRefreshRequest;
         const previousSubscription = existing.snapshot?.subscription;
         const incomingSubscription = params.snapshot?.subscription;
         const mergedSubscription = mergeProviderAccountSubscription(previousSubscription, incomingSubscription);
@@ -292,9 +291,24 @@ async function writeProviderAccountUsageRecordWithPolicyInClient(
                 nextLegacyQuotaProjections,
             );
         const sameFingerprint = incomingFingerprint !== undefined && existingFingerprint === incomingFingerprint;
-        if (!isNewer && !subscriptionAdvanced && !advancesFailure && !clearsRefreshRequest
-            && !(sameFingerprint && compatibilityProjectionChanged)) {
-            return sameFingerprint ? "noop" : "stale";
+        const refreshRequestedAt = existing.refreshRequestedAt;
+        const clearsRefreshRequest = refreshRequestedAt !== undefined
+            && (params.addressedRefreshRequestedAt !== undefined
+                ? params.addressedRefreshRequestedAt === refreshRequestedAt
+                : Math.max(nextFetchedAt, nextErrorAt ?? -1) >= refreshRequestedAt);
+        const preservesRefreshRequest = refreshRequestedAt !== undefined && !clearsRefreshRequest;
+        const nextStatus = nextErrorAt !== undefined ? "error"
+            : isNewer || existing.status === "refresh_requested" ? params.status : existing.status;
+        if (!isNewer && !subscriptionAdvanced && !advancesFailure && !(sameFingerprint && compatibilityProjectionChanged)) {
+            if (!clearsRefreshRequest) return sameFingerprint ? "noop" : "stale";
+            if (nextStatus === existing.status) {
+                await params.beforeWrite?.();
+                if (!await settleProviderAccountUsageRefresh({
+                    accountId: params.accountId, recordId: params.recordId, refreshRequestedAt,
+                }, params.client)) continue;
+                publishUsageRecordChange(params.client, { accountId: params.accountId, recordId: params.recordId });
+                return "written";
+            }
         }
         // Recency chooses the observation once. A failure or independent facet
         // can advance without replacing newer provider data or its clocks.
@@ -314,8 +328,7 @@ async function writeProviderAccountUsageRecordWithPolicyInClient(
             : basePayload && !sameFingerprint && mergedSealedSubscription !== basePayload.subscription ? undefined
                 : acceptsIncomingPayload ? incomingFingerprint : existingFingerprint;
         let nextWrite: UpsertProviderAccountUsageRecordParams = buildWriteParams(params, {
-            status: nextErrorAt !== undefined ? "error"
-                : isNewer || existing.status === "refresh_requested" ? params.status : existing.status,
+            status: nextStatus,
             fetchedAt: nextFetchedAt,
             staleAfterMs: isNewer ? params.staleAfterMs : (existing.staleAfterMs ?? params.staleAfterMs),
             snapshot: baseSnapshot ? {

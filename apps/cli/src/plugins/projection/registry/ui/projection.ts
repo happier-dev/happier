@@ -19,10 +19,8 @@ import type {
 } from '@happier-dev/protocol';
 import { normalizePluginUiInlineSurfaceBindingV1 } from '@happier-dev/protocol/plugins/contributions/ui/surfaceRegistry';
 import { normalizePluginSessionHeaderActionDescriptorV1 } from '@happier-dev/protocol/plugins/contributions/ui/sessionHeaderActions';
-import { PLUGIN_UI_HOST_API_VERSION_V1 } from '@happier-dev/protocol/plugins/ui/hostApiDefinition';
 import { deriveGeneratedHostedWebAssetPolicyV1 } from '@happier-dev/protocol/plugins/ui/hostedWebAssetPolicy';
 import type { PluginUiArtifactsManifestEntryV2, PluginUiChannelV1, PluginUiPlatformV1 } from '@happier-dev/protocol/plugins/ui';
-import { createPluginSessionInfoSectionRendererIdV1 } from '@happier-dev/protocol/plugins/contributions/ui/sessionInfoSections';
 
 import { definePluginProjectionFamilyV2 } from '@/plugins/projection/families';
 import type {
@@ -37,7 +35,7 @@ import {
     findGeneratedReactNativeArtifactEntry,
 } from './generatedUiArtifactOwners';
 import type { StablePluginDeclarativeModel } from '@/plugins/runtime/invocation/services/declarativeModel';
-import { generatedUiArtifactCompatibilityFailure } from './artifactCompatibility';
+import { generatedUiArtifactCompatibilityFailure, generatedUiArtifactDefaultHostCompatibilityFailure } from './artifactCompatibility';
 import { resolveDeclarativeProjectionModels } from './declarativeModels';
 
 type PluginUiProjectedEntryCandidate = Readonly<Record<string, unknown> & {
@@ -258,7 +256,7 @@ function projectSessionInfoSections(
             || contribution.identity.pluginId !== pluginId
             || contribution.identity.localId !== contribution.definition.id) continue;
         const definition = contribution.definition;
-        const rendererId = createPluginSessionInfoSectionRendererIdV1(definition.id);
+        const rendererId = definition.id;
         const model = declarativeHostRuntime?.modelsByRendererKey?.[`${pluginId}\0${rendererId}`];
         if (!model?.visible) continue;
         const binding = normalizePluginUiInlineSurfaceBindingV1({
@@ -363,10 +361,7 @@ function projectGeneratedHostedWebRenderers(
         const graphValid = Boolean(
             artifact
             && hostedWebPolicy
-            && generatedUiArtifactCompatibilityFailure({
-                entry: artifact,
-                hostRuntime: { hostUiApiVersion: PLUGIN_UI_HOST_API_VERSION_V1 },
-            }) === null,
+            && generatedUiArtifactDefaultHostCompatibilityFailure(artifact) === null,
         );
         const failure = !graphValid
             ? 'hosted_web_static_artifact_missing'

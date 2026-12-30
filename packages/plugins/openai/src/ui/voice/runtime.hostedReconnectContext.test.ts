@@ -1,4 +1,4 @@
-import type { RealtimeVoiceProviderRuntime, VoiceConnectionMediaHost } from '@happier-dev/plugin-sdk/voice/client';
+import { VoiceRealtimeJsonValueSchema, type RealtimeVoiceProviderRuntime, type VoiceConnectionMediaHost } from '@happier-dev/plugin-sdk/voice/client';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -18,7 +18,10 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-it('carries completed Hosted turns, not earlier Actions, across a same-lease reconnect', async () => {
+it.each([
+  { playedMs: 100, heard: 'First check passed.' },
+  { playedMs: 0, heard: '' },
+])('carries only the heard Hosted reply across a same-lease reconnect after $playedMs ms of playback', async ({ playedMs, heard }) => {
   const spoken = ['Open the Atlas project', 'and its last test?'];
   const modelRequests: Message[][] = [];
   const claims: string[] = [];
@@ -53,6 +56,9 @@ it('carries completed Hosted turns, not earlier Actions, across a same-lease rec
         yield { text: 'Atlas is open.' };
       } else if (modelRequests.length === 3) {
         yield { text: 'Noted.' };
+      } else if (modelRequests.length === 4) {
+        yield { text: 'First check passed.' };
+        yield { text: ' The second check is still running.' };
       } else {
         yield { text: 'Its last test passed.' };
       }
@@ -109,6 +115,7 @@ it('carries completed Hosted turns, not earlier Actions, across a same-lease rec
     await driver.open({
       signal, onTransport() {}, onRemoteClose() {},
       onControl(event) {
+        driver.onReceived?.(VoiceRealtimeJsonValueSchema.parse(event));
         controls.push(event as Readonly<Record<string, unknown>>);
         decoded.push(...leaf.protocol.decodeControl(event));
       },
@@ -171,6 +178,23 @@ it('carries completed Hosted turns, not earlier Actions, across a same-lease rec
     type: 'response.output_text.done', text: 'Noted.',
   })));
 
+  const [cutOffQuestion] = leaf.encodeTextTurn('What comes next?');
+  await first.driver.sendControl(cutOffQuestion!);
+  await first.driver.sendControl({ type: 'response.create' });
+  const queued = await vi.waitFor(() => {
+    const turn = first.controls.find(frame => frame.type === 'response.output_audio_transcript.done'
+      && frame.transcript === 'First check passed. The second check is still running.');
+    expect(turn?.item_id).toEqual(expect.any(String));
+    return turn!;
+  });
+  const truncate = leaf.encodePostCancelControls?.({ itemId: String(queued.item_id), playedMs });
+  for (const control of truncate ?? []) await first.driver.sendControl(control);
+  const acknowledgement = await vi.waitFor(() => {
+    const frame = first.controls.find(event => event.type === 'conversation.item.truncated');
+    expect(frame).toMatchObject({ item_id: queued.item_id, audio_end_ms: playedMs });
+    return frame;
+  });
+
   // A network drop ends the socket. The same attempt reconnects with its admitted lease.
   await first.driver.close({ code: 'remote_close' });
   // A typed turn sent into the dropped socket is refused by the transport, so it
@@ -181,8 +205,8 @@ it('carries completed Hosted turns, not earlier Actions, across a same-lease rec
   const beforeReconnect = wire.mock.calls.length;
   const second = await connect('reconnect');
   expect(leaf.encodeToolResults([toolResult])[0]).not.toHaveProperty('item.image');
-  expect(conversationFramesSince(beforeReconnect).map(frame => frame.type)).toEqual(Array(4).fill('conversation.item.create'));
-  expect(modelRequests).toHaveLength(3);
+  const replay = conversationFramesSince(beforeReconnect);
+  expect(modelRequests).toHaveLength(4);
   await second.speak();
   await vi.waitFor(() => expect(second.controls).toContainEqual(expect.objectContaining({
     type: 'response.output_audio_transcript.done', transcript: 'Its last test passed.',
@@ -192,18 +216,22 @@ it('carries completed Hosted turns, not earlier Actions, across a same-lease rec
   expect(hostedConversation.start).toHaveBeenCalledTimes(1);
   expect(claims).toEqual(['lease', 'lease']);
   // The model sees each earlier turn with the authority it had before the drop.
-  const followUp = modelRequests[3]!;
+  const followUp = modelRequests[4]!;
   expect(followUp).toEqual([
     { role: 'user', content: 'Open the Atlas project' },
     { role: 'assistant', content: 'Atlas is open.' },
     { role: 'user', content: 'Use the staging branch' },
     { role: 'assistant', content: 'Noted.' },
+    { role: 'user', content: 'What comes next?' },
+    ...(heard ? [{ role: 'assistant', content: heard }] : []),
     { role: 'user', content: 'and its last test?' },
   ]);
+  expect(acknowledgement).toMatchObject({ transcript: heard });
+  expect(replay.map(frame => frame.type)).toEqual(Array(heard ? 6 : 5).fill('conversation.item.create'));
   // Earlier Actions are not replayed or offered again.
   expect(followUp.some(message => message.role === 'tool' || 'tool_calls' in message)).toBe(false);
   expect(second.controls.some(event => event.type === 'response.function_call_arguments.done')).toBe(false);
-  expect(modelRequests).toHaveLength(4);
+  expect(modelRequests).toHaveLength(5);
 
   const finishCompletion = Promise.withResolvers<void>();
   hostedConversation.complete.mockReturnValueOnce(finishCompletion.promise);
@@ -218,6 +246,156 @@ it('carries completed Hosted turns, not earlier Actions, across a same-lease rec
   const beforeStart = wire.mock.calls.length;
   const fresh = await connect('initial');
   expect(conversationFramesSince(beforeStart)).toEqual([]);
-  expect(modelRequests).toHaveLength(4);
+  expect(modelRequests).toHaveLength(5);
   await fresh.driver.close({ code: 'user_stop' });
+});
+
+it.each([60, 180])('continues a Hosted conversation after %i completed spoken exchanges', async (exchanges) => {
+  // 15 words in each direction at a combined 150 words/minute.
+  const exchangeMs = 12_000;
+  const question = (n: number) => `For item ${n}, could you check the notes and tell me what still needs attention?`;
+  const answer = (n: number) => `Item ${n} is ready for review, and the remaining step is to confirm the owner.`;
+  let elapsed = performance.now();
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => elapsed);
+  cleanup.push(() => clock.mockRestore());
+
+  const claims: string[] = [];
+  let ended = Promise.withResolvers<void>();
+  let exchange = 0;
+  let latestRequest: Message[] = [];
+  const reservedSeconds = Math.max(1_200, exchanges * exchangeMs / 1_000 + 60);
+  const expiresAtMs = Date.now() + reservedSeconds * 1_000;
+  const bridge = createVoiceRealtimeBridge({
+    verifyLease: token => token === 'hosted-token' ? { leaseId: 'lease', exp: expiresAtMs / 1_000 } : null,
+    async claimLease({ leaseId }) {
+      claims.push(leaseId);
+      ended = Promise.withResolvers<void>();
+      return { ok: true, reservedSeconds };
+    },
+    async heartbeatLease() {},
+    async closeLease() { ended.resolve(); },
+    stt: (emit: (event: SttEvent) => void) => ({
+      append() {
+        queueMicrotask(() => {
+          emit({ type: 'start' });
+          emit({ type: 'final', text: question(exchange) });
+        });
+      },
+      commit() {},
+      close() {},
+    }),
+    async *llm(messages) {
+      latestRequest = structuredClone(messages);
+      yield { usage: { input: 10, output: 5, cached: 0 } };
+      yield { text: answer(exchange) };
+    },
+    async *tts() { yield new Uint8Array(4_800); },
+  });
+  bridge.server.listen(0, '127.0.0.1');
+  await once(bridge.server, 'listening');
+  cleanup.push(() => { bridge.close(); bridge.server.closeAllConnections(); });
+  const endpointUrl = `ws://127.0.0.1:${(bridge.server.address() as AddressInfo).port}/v1/realtime`;
+
+  const hostedConversation = {
+    start: vi.fn(async () => ({
+      allowed: true as const, token: 'hosted-token', leaseId: 'lease', bindingNonce: 'nonce', endpointUrl, expiresAtMs,
+    })),
+    complete: vi.fn(async () => {}),
+    abort: vi.fn(async () => {}),
+  };
+  const sockets: WebSocket[] = [];
+  vi.stubGlobal('WebSocket', class extends WebSocket {
+    constructor(url: string, protocols?: string | string[]) {
+      super(url, protocols);
+      sockets.push(this);
+    }
+  });
+  const register = vi.fn();
+  activateHappierHostedVoice({ voiceProviders: { register } });
+  const leaf: RealtimeVoiceProviderRuntime = register.mock.calls[0]![1];
+  const signal = new AbortController().signal;
+  const media = {
+    createPcmConnection: vi.fn((_input: Parameters<VoiceConnectionMediaHost['createPcmConnection']>[0]) => ({
+      enqueueOutput: () => true,
+      waitForOutputDrain: vi.fn(),
+      clearOutput: vi.fn(),
+      connection: { state: () => 'open' },
+      captureOutputPlayback: () => ({ waitForDrain: async () => 'drained' as const }),
+    })),
+    createWebRtcConnection: vi.fn(),
+  };
+  const connect = async (reason: 'initial' | 'reconnect') => {
+    const prepared = await leaf.protocol.prepare({
+      controlSessionId: 'voice', attemptId: 1, reason, request: null, platform: 'web',
+      providerConfig: {
+        model: { kind: 'pinned', id: 'gpt-realtime' }, voice: 'marin', instructions: null,
+        turnDetection: 'server_vad', inputTranscriptionModel: null,
+      },
+      credentials: { phase: 'prepare', mediated: null, raw: null }, hostedConversation, signal,
+    });
+    if (prepared.kind !== 'prepared') throw new Error(`prepare ${reason}: ${JSON.stringify(prepared)}`);
+    await leaf.createConnection({ session: prepared.session, attemptId: 1, media, tools: [], execution: { kind: 'direct_media' } });
+    const { driver, onInputChunk } = media.createPcmConnection.mock.lastCall![0];
+    const remoteClose = Promise.withResolvers<{ reason: string; error?: unknown }>();
+    let transcribed = Promise.withResolvers<void>();
+    let reply = Promise.withResolvers<string>();
+    const withSocket = <T>(next: Promise<T>) => Promise.race([
+      next,
+      remoteClose.promise.then(({ reason, error }) => { throw error ?? new Error(reason); }),
+    ]);
+    await driver.open({
+      signal,
+      onTransport() {},
+      onRemoteClose(reason, error) { remoteClose.resolve({ reason, error }); },
+      onControl(event) {
+        driver.onReceived?.(VoiceRealtimeJsonValueSchema.parse(event));
+        const frame = event as { type: string; transcript?: string };
+        if (frame.type === 'conversation.item.input_audio_transcription.completed') transcribed.resolve();
+        if (frame.type === 'response.output_audio_transcript.done') reply.resolve(frame.transcript ?? '');
+      },
+    });
+    const socket = sockets.at(-1)!;
+    if (reason === 'reconnect') {
+      // The pong follows the replay frames on this socket. Keep the ingress
+      // clock fixed through replay and advance it again only for live speech.
+      const replayArrived = withSocket(once(socket, 'pong'));
+      socket.ping();
+      await replayArrived;
+    }
+    return {
+      async speak() {
+        exchange++;
+        elapsed += exchangeMs;
+        transcribed = Promise.withResolvers<void>();
+        reply = Promise.withResolvers<string>();
+        onInputChunk('AQI=');
+        await withSocket(transcribed.promise);
+        await driver.sendControl({ type: 'response.create' });
+        expect(await withSocket(reply.promise)).toBe(answer(exchange));
+      },
+      async drop() {
+        socket.terminate();
+        await remoteClose.promise;
+        await ended.promise;
+      },
+      close: () => driver.close({ code: 'user_stop' }),
+    };
+  };
+
+  let connection = await connect('initial');
+  for (let n = 0; n < exchanges; n++) await connection.speak();
+  for (let reconnect = 0; reconnect < (exchanges === 60 ? 2 : 1); reconnect++) {
+    await connection.drop();
+    connection = await connect('reconnect');
+    await connection.speak();
+    expect(latestRequest.filter(message => message.role === 'user' || message.role === 'assistant')).toHaveLength(exchange * 2 - 1);
+    expect(latestRequest.slice(-3)).toEqual([
+      { role: 'user', content: question(exchange - 1) },
+      { role: 'assistant', content: answer(exchange - 1) },
+      { role: 'user', content: question(exchange) },
+    ]);
+  }
+  expect(hostedConversation.start).toHaveBeenCalledTimes(1);
+  expect(claims).toEqual(exchanges === 60 ? ['lease', 'lease', 'lease'] : ['lease', 'lease']);
+  await connection.close();
 });

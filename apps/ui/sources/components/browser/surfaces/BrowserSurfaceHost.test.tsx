@@ -142,6 +142,7 @@ const browserActionModal = vi.hoisted(() => {
             return 'browser-client-action-confirmation';
         }),
         hide: vi.fn(),
+        alert: vi.fn(),
         confirmFallback: vi.fn(async () => true),
         confirm: () => {
             if (confirm === null) throw new Error('Browser client Action confirmation was not shown');
@@ -207,6 +208,7 @@ vi.mock('@/modal', async () => {
         spies: {
             show: browserActionModal.show as never,
             hide: browserActionModal.hide,
+            alert: browserActionModal.alert,
             confirm: browserActionModal.confirmFallback,
         },
     }).module;
@@ -477,7 +479,8 @@ const BROWSER_CLIENT_ACTION_ARTIFACT_GRAPH = PluginUiArtifactsManifestEntryV2Sch
     hostUiApiRange: '^1.0.0',
 });
 
-function createBrowserClientActionFixture(handler: PluginClientActionHandler): Readonly<{
+function createBrowserClientActionFixture(handler: PluginClientActionHandler,
+    placement: 'toolbar' | 'detailsPanel' | 'contextMenu' = 'toolbar'): Readonly<{
     activation: PluginUiClientExecutableActivation;
     pluginUiProjection: PluginUiProjectionModel;
     pluginBrowserProjection: PluginBrowserProjectionModel;
@@ -597,7 +600,7 @@ function createBrowserClientActionFixture(handler: PluginClientActionHandler): R
                 }),
                 qualifiedActionId: `${BROWSER_CLIENT_ACTION_PLUGIN_ID}/${BROWSER_CLIENT_ACTION_ID}`,
                 targetId: target.targetId,
-                placement: 'toolbar' as const,
+                placement,
                 display: Object.freeze({ title: 'Refresh preview', iconToken: 'browser' }),
                 order: 10,
             }),
@@ -632,6 +635,7 @@ beforeEach(async () => {
     browserActionHttp = null;
     browserActionModal.show.mockClear();
     browserActionModal.hide.mockClear();
+    browserActionModal.alert.mockClear();
     browserActionModal.confirmFallback.mockClear();
     browserActionModal.reset();
     const { invalidateAccountEncryptionModeCache } = await import(
@@ -1269,6 +1273,13 @@ describe('BrowserSurfaceHost', () => {
         browserPreviewBoundary.response = { protocolVersion: 1, status: 'existing', preview,
             snapshot: { v: 1, machineId: 'machine_1', generatedAt: 1, refreshState: 'idle',
                 resources: [resource], previews: [preview], diagnostics: [] } };
+        const releasePreviewAccess = createDeferred<void>();
+        browserActionHttp = async input => {
+            if (new URL(String(input)).pathname !== '/v1/local-services/preview/preview_1/access') return null;
+            await releasePreviewAccess.promise;
+            return Response.json({ v: 1, kind: 'server_preview', previewId: resource.previewId,
+                machineId: resource.machineId, accessUrl: preview.accessUrl, expiresAt: Date.now() + 60_000 });
+        };
         const launchpadRows = [{ id: 'localService:preview_1', section: 'running', sourceKind: 'localService',
             title: 'Preview', subtitle: 'localhost:5173', detail: 'vite', target,
             currentUrl: preview.accessUrl, disabledReason: null, lastSeenAt: 1, launchMode: 'currentView' }] as const;
@@ -1297,12 +1308,18 @@ describe('BrowserSurfaceHost', () => {
             expect(browserPanelPane!.scopeState?.details.isOpen).toBe(false);
             expect(browserPanelPane!.scopeState?.right).toMatchObject({ isOpen: true, activeTabId: 'browser' });
             await screen.update(workspace('workspace'));
-            await act(async () => { await vi.waitFor(() => expect(screen.findByType('iframe').props.src).toBe(preview.accessUrl)); });
+            expect(screen.findByTestId('browser-view-details-surface-view-loading')).not.toBeNull();
+            // Let the admission update commit before waiting for its rendered result.
+            await act(async () => { releasePreviewAccess.resolve(); });
+            await vi.waitFor(() => expect(screen.findByType('iframe').props.src).toBe(preview.accessUrl));
             expect(browserPanelPane!.scopeState?.details.tabs).toHaveLength(1);
-        } finally { await screen.unmount(); }
+        } finally {
+            releasePreviewAccess.resolve();
+            await screen.unmount();
+        }
     });
 
-    it.each(['standalone', 'from supplied launchpad rows', 'with launchpad'] as const)('moves the open Service to Ended from the existing Machine watch without Reload (%s)', async mode => {
+    it.each(['standalone', 'from supplied launchpad rows', 'with launchpad', 'restart and restore'] as const)('updates the open Service from the existing Machine watch (%s)', async mode => {
         const { BrowserDetailsSurface } = await import('./browserDetailsSurfaceRenderer');
         const { BrowserShell } = await import('../BrowserShell');
         const { DaemonLocalServicePreviewSnapshotResponseV1Schema } = await import('@happier-dev/protocol/local/services/preview/v1');
@@ -1313,12 +1330,21 @@ describe('BrowserSurfaceHost', () => {
         } } });
         const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
         expect((await getServerFeaturesSnapshot({ force: true })).status).toBe('ready');
+        const restarting = mode === 'restart and restore';
+        const stableTarget = restarting ? { ...target, targetId: 'service_web' } : target;
         const resource: LocalServicePreviewResourceV1 = { previewId: target.targetId,
             sessionId: target.sessionId, machineId: target.machineId, owner: { kind: 'session', id: target.sessionId },
             target: { scheme: 'http', host: 'localhost', port: 5173 },
-            initialPath: { pathname: '/', search: '' }, display: target.display, originMode: 'host', browserTarget: target };
+            initialPath: { pathname: '/', search: '' }, display: target.display, originMode: 'host', browserTarget: stableTarget };
         const preview = { previewId: resource.previewId, resource, accessUrl: 'https://preview.happier.test/',
             expiresAt: Date.now() + 60_000, diagnostics: [] };
+        const nextResource = { ...resource, previewId: 'preview_2' };
+        const nextPreview = { ...preview, previewId: nextResource.previewId, resource: nextResource,
+            accessUrl: 'https://preview-two.example.test/' };
+        browserActionHttp = async input => new URL(String(input)).pathname === '/v1/local-services/preview/preview_2/access'
+            ? Response.json({ v: 1, kind: 'server_preview', previewId: nextResource.previewId,
+                machineId: nextResource.machineId, accessUrl: nextPreview.accessUrl, expiresAt: Date.now() + 60_000 })
+            : null;
         const firstWatch = createDeferred<unknown>();
         const parkedWatch = createDeferred<unknown>();
         let ended = false;
@@ -1338,7 +1364,8 @@ describe('BrowserSurfaceHost', () => {
                 previewReads++;
                 return DaemonLocalServicePreviewSnapshotResponseV1Schema.parse({ protocolVersion: 1,
                     snapshot: { v: 1, machineId: target.machineId, generatedAt: ended ? 2 : 1,
-                        refreshState: 'idle', resources: ended ? [] : [resource], previews: ended ? [] : [preview], diagnostics: [] } });
+                        refreshState: 'idle', resources: ended ? restarting ? [nextResource] : [] : [resource],
+                        previews: ended ? restarting ? [nextPreview] : [] : [preview], diagnostics: [] } });
             }
             if (input.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH) {
                 const request = DaemonLocalServiceInventoryWatchRequestV1Schema.parse(input.payload);
@@ -1359,7 +1386,8 @@ describe('BrowserSurfaceHost', () => {
             browserFeatureDecision: enabledBrowserDecision, keepAliveAboveRouter: false } as const;
         const renderSurface = (visible: boolean) => <BrowserDetailsSurface {...sharedScope}
             launchpadRows={mode === 'from supplied launchpad rows' ? [] : undefined}
-            resource={{ kind: 'browserSurface', target, browserSessionId: 'stop-browser', viewId: 'stop-view', currentUrl: preview.accessUrl }}
+            resource={{ kind: 'browserSurface', target: stableTarget, browserSessionId: 'stop-browser',
+                viewId: 'stop-view', currentUrl: restarting ? '/saved?tab=one#section' : preview.accessUrl }}
             presentationSlotId="stop-preview" active={visible} visible={visible} testID="pushed-ended" />;
         const renderSurfaces = (launchpad: boolean, details: boolean | null) => <>
             {launchpad && <BrowserDetailsSurface {...sharedScope}
@@ -1368,7 +1396,7 @@ describe('BrowserSurfaceHost', () => {
             {details !== null && renderSurface(details)}
         </>;
         const hasLaunchpad = mode === 'with launchpad';
-        const screen = await renderScreen(renderSurfaces(hasLaunchpad, hasLaunchpad ? null : true));
+        let screen = await renderScreen(renderSurfaces(hasLaunchpad, hasLaunchpad ? null : true));
         try {
             if (hasLaunchpad) {
                 await vi.waitFor(() => expect(watches).toBe(1));
@@ -1383,6 +1411,15 @@ describe('BrowserSurfaceHost', () => {
             const probes = fetchProbe.mock.calls.length;
             ended = true;
             await act(async () => firstWatch.resolve({ protocolVersion: 1, changed: true, snapshot: launcher() }));
+            if (restarting) {
+                const expectCurrentRegistration = () => expect(screen.findByType('iframe').props.src)
+                    .toBe('https://preview-two.example.test/saved?tab=one#section');
+                await vi.waitFor(expectCurrentRegistration);
+                await screen.unmount();
+                screen = await renderScreen(renderSurfaces(false, true));
+                await vi.waitFor(expectCurrentRegistration);
+                return;
+            }
             await vi.waitFor(() => expect(screen.findHostByTestId('pushed-ended-view-unavailable-diagnostic-preview_ended')).not.toBeNull());
             expect(screen.findAllByType('iframe')).toHaveLength(0);
             const details = screen.findAllByType(BrowserShell).find(shell => shell.props.testID === 'pushed-ended');
@@ -1501,7 +1538,7 @@ describe('BrowserSurfaceHost', () => {
         } finally { await screen.unmount(); vi.unstubAllGlobals(); }
     });
 
-    it.each(['refused', 'openAgain', 'services'] as const)('restores an ended preview with its last location and running-Service recovery without a retained inventory row (%s)', async (entry) => {
+    it.each(['refused', 'openAgain', 'services', 'launchpad'] as const)('restores an ended preview with its last location and running-Service recovery without a retained inventory row (%s)', async (entry) => {
         const { createBrowserWorkspaceOpeningFixture } = await import('@/dev/testkit/fixtures/browserWorkspaceOpening');
         const { createBrowserRuntimeActionExecutor } = await import('@/sync/domains/browser/actions/runtimeActionExecutor');
         const { createLocalServicesRuntimeActionExecutor } = await import('@/sync/domains/local/services/actions/runtimeActionExecutor');
@@ -1516,13 +1553,14 @@ describe('BrowserSurfaceHost', () => {
         browserPreviewBoundary.emptySnapshot = true;
         const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
         const { BrowserShell } = await import('@/components/browser/BrowserShell');
+        const { BrowserLaunchpad } = await import('../launchpad/BrowserLaunchpad');
         browserFeatures = createRootLayoutFeaturesResponse({ features: { browser: {
             enabled: true, viewTargets: { enabled: true }, internal: { enabled: true },
         } } });
         browserPreviewBoundary.accessRefusal = { status: 404, error: 'preview_not_found' };
         expect((await getServerFeaturesSnapshot({ force: true })).status).toBe('ready');
         const declaration = { workspaceRefId: 'workspace_1', selection: { kind: 'manifest', name: 'web' } } as const;
-        const restoredTarget = { kind: target.kind, targetId: target.targetId, machineId: target.machineId, display: target.display,
+        const restoredTarget = { kind: target.kind, targetId: 'service_web', machineId: target.machineId, display: target.display,
             serviceTarget: { kind: 'managed_service', managedServiceId: 'instance_old',
             machineId: 'machine_1', cwd: '/repo', declaration } } as const;
         const launcherSnapshot: import('@/sync/domains/local/services/launch').LocalServiceLauncherSnapshot = {
@@ -1546,13 +1584,16 @@ describe('BrowserSurfaceHost', () => {
             openDetailsTab: (tab, options) => pane!.openDetailsTab(tab, options),
         }, { runtimeActionExecute: args => runtimeActionExecute(args),
             isActionEnabled: (id, context) => isActionEnabledByActionsSettings(id, openingSettings, context) });
+        const serviceTarget = { ...restoredTarget.serviceTarget, managedServiceId: 'instance_new' };
         const resource: LocalServicePreviewResourceV1 = {
-            previewId: 'preview_1', sessionId: 'session_1', machineId: 'machine_1',
-            owner: { kind: 'session', id: 'session_1' },
+            previewId: 'preview_1', machineId: 'machine_1', serviceTarget,
+            owner: { kind: 'user', id: 'account-1' },
             target: { scheme: 'http', host: 'localhost', port: 5173 },
             initialPath: { pathname: '/', search: '' }, display: target.display,
-            originMode: 'host', browserTarget: restoredTarget,
+            originMode: 'host', browserTarget: { ...restoredTarget, serviceTarget },
         };
+        browserActionHttp = async input => new URL(String(input)).pathname === '/v1/local-services/preview/service_web/access'
+            ? Response.json({ error: 'preview_not_found' }, { status: 404 }) : null;
         const preview = { previewId: resource.previewId, resource, accessUrl: 'https://preview.happier.test/current-registration', expiresAt: null, diagnostics: [] };
         browserPreviewBoundary.response = { protocolVersion: 1, status: 'existing', preview,
             snapshot: { v: 1, machineId: resource.machineId, generatedAt: 100, refreshState: 'idle',
@@ -1568,11 +1609,17 @@ describe('BrowserSurfaceHost', () => {
                 pluginAccountLifetime: accountLifetime,
                 browserFeatureDecision: enabledBrowserDecision, onOpenTarget: opener.open });
             const current = pane.scopeState?.details.tabs[0];
-            return current ? renderer.render({ tab: current, descriptor: {
+            return <>{current ? renderer.render({ tab: current, descriptor: {
                 surfaceId: 'restored-ended-preview', resourceKey: 'restored-ended-preview',
                 scope: { kind: 'global' }, region: 'details', status: 'available',
             }, scope: { kind: 'global' }, region: 'details', active: true,
-            callbacks: { replaceTab: pane.replaceDetailsTab } }) : null;
+            callbacks: { replaceTab: pane.replaceDetailsTab } }) : null}
+                {entry === 'launchpad' && <BrowserLaunchpad rows={launchpadRows} platform="web"
+                    refreshStatus="idle" browserFeatureDecision={enabledBrowserDecision}
+                    onOpenTarget={opener.open} localServicePreviewServerId={serverId}
+                    previewAccountLifetime={previewController.accountLifetime} previewCredentialKey={previewController.credentialKey ?? undefined}
+                    testID="reopen-launchpad" />}
+            </>;
         }
         let screen = await renderScreen(<AppPaneProvider><Workspace /></AppPaneProvider>);
         try {
@@ -1606,7 +1653,16 @@ describe('BrowserSurfaceHost', () => {
                 fallback: createBrowserRuntimeActionExecutor({}),
             });
             if (entry !== 'refused') browserPreviewBoundary.accessRefusal = null;
-            if (entry === 'services') {
+            const other = createBrowserViewDetailsTab({ target: externalTarget });
+            if (entry === 'launchpad' || entry === 'services') {
+                await act(async () => pane!.openDetailsTab(other, { intent: 'pinned' }));
+                expect(pane!.scopeState?.details.activeTabKey).toBe(other.key);
+            }
+            if (entry === 'launchpad') {
+                const serviceRow = launchpadRows.find(row => row.serviceRow)?.serviceRow;
+                expect(serviceRow).toBeDefined();
+                await screen.pressByTestIdAsync(`reopen-launchpad-service:${serviceRow!.id}-open`);
+            } else if (entry === 'services') {
                 const service = selectRunningServiceForEndedPreview(launchpadRows, restoredTarget);
                 expect(service).not.toBeNull();
                 await act(async () => {
@@ -1635,13 +1691,17 @@ describe('BrowserSurfaceHost', () => {
                 // Registration can reuse the preview and the workspace tab. Both entry points
                 // must retry admission at that retained view rather than strand or close it.
                 await vi.waitFor(() => expect(previewController?.state.previewIds).toContain(resource.previewId));
+                expect(pane!.scopeState?.details.tabs.map(item => item.key)).toEqual(
+                    entry === 'openAgain' ? [tab.key] : [tab.key, other.key],
+                );
+                expect(pane!.scopeState?.details.activeTabKey).toBe(tab.key);
                 expect(Object.values(screen.findByType(BrowserShell).props.state.viewsById)[0]).toMatchObject({ lastError: null });
                 await vi.waitFor(() => expect(screen.findAllByType('iframe')).toHaveLength(1));
                 await act(async () => screen.findByType('iframe').props.onLoad());
                 expect(Object.values(screen.findByType(BrowserShell).props.state.viewsById)[0]).toMatchObject({
                     loadingState: 'ready', lastError: null,
                 });
-                expect(pane!.scopeState?.details.tabs).toHaveLength(1);
+                expect(pane!.scopeState?.details.tabs).toHaveLength(entry === 'openAgain' ? 1 : 2);
             }
         } finally { opener.dispose(); await screen.unmount(); resetLocalServicePreviewStoreForTests(); }
     });
@@ -1660,7 +1720,7 @@ describe('BrowserSurfaceHost', () => {
             ? await new Promise<never>(() => {}) : null;
         const renderer = createBrowserViewDetailsSurfaceRenderer({ platform: 'web', keepAliveAboveRouter: true,
             machineId: target.machineId, serverId: scope.serverId, browserFeatureDecision: enabledBrowserDecision });
-        const tab = createBrowserViewDetailsTab({ target, browserSessionId: 'retained-cold-preview' });
+        const tab = { ...createBrowserViewDetailsTab({ target, browserSessionId: 'retained-cold-preview' }), isPinned: true, isPreview: false };
         const render = (shown: boolean) => <RetainedPresentationSlotsProvider>{shown ? renderer.render({ tab,
             descriptor: { surfaceId: 'retained-cold-preview', resourceKey: 'retained-cold-preview',
                 scope: { kind: 'global' }, region: 'details', status: 'available' },
@@ -1691,7 +1751,7 @@ describe('BrowserSurfaceHost', () => {
         } finally { await screen.unmount(); resetLocalServicePreviewStoreForTests(); }
     });
 
-    it.each([false, true])('bootstraps a cold relay document and persists its title and location without reloading (collectors enabled=%s)', async (collectorsEnabled) => {
+    it.each([false, true])('persists the cold relay document title and location and reloads with fresh admission (collectors enabled=%s)', async (collectorsEnabled) => {
         const { BrowserShell } = await import('../BrowserShell');
         const { createBrowserViewDetailsSurfaceRenderer } = await import('./browserDetailsSurfaceRenderer');
         const { createBrowserViewDetailsTab } = await import('./browserSurfaceDetailsTabModel');
@@ -1731,6 +1791,13 @@ describe('BrowserSurfaceHost', () => {
         };
         // Access is resolved through the real viewer-Home HTTP boundary. A registration
         // fixture with an accessUrl would pre-seed currentUrl and hide this cold-start seam.
+        let admissions = 0;
+        browserActionHttp = async input => {
+            if (new URL(String(input)).pathname !== '/v1/local-services/preview/preview_1/access') return null;
+            admissions += 1;
+            return Response.json({ v: 1, kind: 'server_preview', previewId: target.targetId, machineId: target.machineId,
+                accessUrl: `https://preview.happier.test/?previewToken=viewer-${admissions}`, expiresAt: Date.now() + 60_000 });
+        };
         const previewState = createLocalServicePreviewState();
         const renderer = createBrowserViewDetailsSurfaceRenderer({ platform: 'web', keepAliveAboveRouter: false,
             localServicePreviewState: previewState, browserFeatureDecision: enabledBrowserDecision });
@@ -1792,6 +1859,14 @@ describe('BrowserSurfaceHost', () => {
             expect(screen.findByType('iframe').props.src).toBe(initialSrc);
             expect(pane!.scopeState?.details.tabs).toHaveLength(1);
             expect(pane!.scopeState?.details.tabs[0].key).toBe(tab.key);
+            expect(admissions).toBe(1);
+            await screen.pressByTestIdAsync('browser-view-details-surface-reload');
+            await vi.waitFor(() => expect(admissions).toBe(2));
+            const reloaded = new URL(screen.findByType('iframe').props.src);
+            expect(reloaded.pathname).toBe('/details');
+            expect(reloaded.searchParams.get('qa93')).toBe('1');
+            expect(reloaded.searchParams.get('previewToken')).toBe('viewer-2');
+            expect(reloaded.hash).toBe('#section');
             await screen.unmount();
             screen = await renderScreen(<AppPaneProvider><Workspace /></AppPaneProvider>, {
                 createNodeMock: node => node.type === 'iframe' ? { contentWindow: frame } : null,
@@ -1846,6 +1921,43 @@ describe('BrowserSurfaceHost', () => {
             resetLocalServicePreviewStoreForTests();
         }
     });
+    it('retries the first Services read from the mounted launchpad', async () => {
+        const { useBrowserSurfaceHostProps } = await import('./useBrowserSurfaceHostProps');
+        const { resetLocalServiceLauncherStoreForTests } = await import('@/sync/domains/local/services/launch/sharedStore');
+
+        const serverId = getActiveServerAccountScope()!.serverId;
+        let reads = 0;
+        const snapshotClient: import('@/sync/domains/local/services/launch/useLocalServiceLauncherState').LocalServiceLauncherSnapshotClient = async () => {
+            if (++reads === 1) return { ok: false, reason: 'request_failed' };
+            return { ok: true, snapshot: {
+                v: 1, machineId: 'machine_services_retry', sessionId: 'services-retry-session', updatedAt: 1_000,
+                targets: [{ id: 'managed:retry-web', source: 'managed_service', title: 'Recovered Web Service',
+                    sourceClass: { kind: 'managed_service', managedServiceId: 'retry-web' },
+                    machineId: 'machine_services_retry', sessionId: 'services-retry-session', state: 'available',
+                    serviceState: 'running', endpointUrl: 'http://localhost:5173/',
+                    confidence: 'high', actions: ['register_preview'], browserTarget: target }],
+            } };
+        };
+        const previewState = createLocalServicePreviewState();
+        function LaunchpadHost() {
+            const props = useBrowserSurfaceHostProps({ scope: 'sessionDetails', platform: 'web', sessionId: 'services-retry-session',
+                machineId: 'machine_services_retry', serverId, launcherSnapshotClient: snapshotClient, localServicePreviewState: previewState });
+            return <BrowserSurfaceHost {...props} keepAliveAboveRouter={false} testID="services-retry"
+                policy={{ browserEnabled: true, viewTargetsEnabled: true, diagnosticsEnabled: false, contextEnabled: false }} />;
+        }
+        resetLocalServiceLauncherStoreForTests();
+        const screen = await renderScreen(<LaunchpadHost />);
+        try {
+            await flushHookEffects();
+            expect(reads, screen.getTextContent()).toBe(1);
+            expect(screen.findByTestId('services-retry-launchpad-error'), screen.getTextContent()).toBeTruthy();
+            await screen.pressByTestIdAsync('services-retry-launchpad-error-action');
+            await vi.waitFor(() => expect(screen.findByTestId('services-retry-launchpad-error')).toBeNull());
+            expect(reads).toBe(2);
+            expect(screen.getTextContent()).toContain('Recovered Web Service');
+        } finally { await screen.unmount(); resetLocalServiceLauncherStoreForTests(); }
+    });
+
     it('settles Browser navigation facts through the real retained binder and keeps reload current', async () => {
         const { RetainedPresentationSlotBinder, RetainedPresentationSlotsProvider } = await import('@/components/ui/presentation/retainedPresentationSlots');
         const { SessionViewerControllerProvider } = await import('@/components/sessions/viewer/SessionViewerControllerProvider');
@@ -1978,6 +2090,49 @@ describe('BrowserSurfaceHost', () => {
         }
     });
 
+    it.each(['detailsPanel', 'contextMenu'] as const)('presents a Browser Action refusal once from %s', async (placement) => {
+        const { PluginError } = await import('@happier-dev/plugin-sdk');
+        const composition = getInstalledPluginUiClientExecutableComposition();
+        const handler = vi.fn(async () => {
+            throw new PluginError({ code: 'preview_refresh_refused', message: 'Preview refresh refused',
+                details: { requestId: 'refused-browser-request' } });
+        });
+        const fixture = createBrowserClientActionFixture(handler, placement);
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('Expected the Browser Account');
+        await composition.unload();
+        try {
+            await composition.reconcile([fixture.activation]);
+            const screen = await renderScreen(<BrowserSurfaceHost
+                browserSessionId="browser_session_default" platform="web"
+                initialBrowserState={openBrowserTarget(createBrowserViewState(), target, {
+                    platform: 'web', currentUrl: 'https://preview.happier.test/',
+                })}
+                localServicePreviewState={createLocalServicePreviewState()}
+                policy={{ browserEnabled: true, viewTargetsEnabled: true, diagnosticsEnabled: false, contextEnabled: false }}
+                pluginUiProjection={fixture.pluginUiProjection} pluginUiInteractionEnabled
+                pluginAccountLifetime={accountLifetime} pluginBrowserProjection={fixture.pluginBrowserProjection}
+                pluginBrowserActionContext={{ machineId: target.machineId, serverId: accountLifetime.scope.serverId, sessionId: target.sessionId }}
+                testID="browser-surface" />);
+            try {
+                const action = `browserAction:${BROWSER_CLIENT_ACTION_PLUGIN_ID}:${BROWSER_CLIENT_ACTION_ID}`;
+                if (placement === 'contextMenu') {
+                    await screen.pressByTestIdAsync('browser-surface-plugin-action-contextMenu-trigger');
+                }
+                await screen.pressByTestIdAsync(`browser-surface-plugin-action-${placement}-${action}`);
+                await vi.waitFor(() => expect(browserActionModal.shown()).toBe(true));
+                await act(async () => browserActionModal.confirm());
+                await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(1));
+                await vi.waitFor(() => expect(browserActionModal.alert).toHaveBeenCalledTimes(1));
+                const detailsButton = browserActionModal.alert.mock.calls[0]?.[2]?.find((button: { quiet?: boolean }) => button.quiet);
+                expect(detailsButton).toBeDefined();
+                detailsButton.onPress();
+                expect(browserActionModal.alert.mock.calls[1]?.[1]).toEqual(expect.stringContaining('preview_refresh_refused'));
+                expect(browserActionModal.alert.mock.calls[1]?.[1]).toEqual(expect.stringContaining('refused-browser-request'));
+            } finally { await screen.unmount(); }
+        } finally { await composition.unload(); }
+    });
+
     it('does not enter a client Action handler when no Account lifetime is captured', async () => {
         const composition = getInstalledPluginUiClientExecutableComposition();
         const handler = vi.fn(async () => ({ shouldNotRun: true }));
@@ -2101,6 +2256,7 @@ describe('BrowserSurfaceHost', () => {
                 });
 
                 expect(handler).not.toHaveBeenCalled();
+                expect(browserActionModal.alert).not.toHaveBeenCalled();
             } finally {
                 await screen.unmount();
             }
@@ -2451,7 +2607,6 @@ describe('BrowserSurfaceHost', () => {
                     state: createBrowserRecordingState(),
                     recordingCapabilities,
                     enabled: true,
-                    nowMs: () => 10_000,
                 }}
                 testID="browser-surface"
             />,
@@ -2487,7 +2642,6 @@ describe('BrowserSurfaceHost', () => {
                     state: createBrowserRecordingState(),
                     recordingCapabilities,
                     enabled: true,
-                    nowMs: () => 10_000,
                 }}
                 testID="browser-surface"
             />,
@@ -3298,6 +3452,11 @@ describe('BrowserSurfaceHost', () => {
         expect((await getServerFeaturesSnapshot({ force: true })).status).toBe('ready');
         const onViewTargetChange = vi.fn();
         const registeredUrl = 'https://preview.happier.test/current-registration';
+        const admittedUrl = 'https://preview.happier.test/current-registration?previewToken=viewer';
+        browserActionHttp = async input => new URL(String(input)).pathname === '/v1/local-services/preview/preview_1/access'
+            ? Response.json({ v: 1, kind: 'server_preview', previewId: target.targetId,
+                machineId: target.machineId, accessUrl: admittedUrl, expiresAt: Date.now() + 60_000 })
+            : null;
         const resource: LocalServicePreviewResourceV1 = {
             previewId: 'preview_1',
             sessionId: 'session_1',
@@ -3354,14 +3513,17 @@ describe('BrowserSurfaceHost', () => {
             />,
         );
 
+        // The launchpad opens a Service for the Account it has read; that read finishes after the first render.
+        const { BrowserLaunchpad } = await import('../launchpad/BrowserLaunchpad');
+        await vi.waitFor(() => expect(screen.findByType(BrowserLaunchpad).props.previewAccountLifetime).not.toBeNull());
         await act(async () => {
             await screen.pressByTestIdAsync('browser-surface-launchpad-card:localService:preview_1');
         });
 
         await vi.waitFor(() => expect(screen.findByTestId('browser-surface-launchpad')).toBeNull());
-        // Blurred address field names a relay preview by the service it exposes, keeping the path.
-        expect(screen.findByTestId('browser-surface-address')?.props.value).toBe('localhost:5173/current-registration');
-        expect(screen.findByType('iframe').props.src).toBe(registeredUrl);
+        // The address names the Service before the new page reports its location.
+        expect(screen.findByTestId('browser-surface-address')?.props.value).toBe('localhost:5173');
+        await vi.waitFor(() => expect(screen.findByType('iframe').props.src).toBe(admittedUrl));
         expect(onViewTargetChange).toHaveBeenCalledWith({
             browserSessionId: 'browser_session_default',
             viewId: 'browser_view:preview_1',
@@ -3394,8 +3556,14 @@ describe('BrowserSurfaceHost', () => {
             snapshot: { v: 1, machineId: resource.machineId, generatedAt: 100, refreshState: 'idle',
                 resources: [resource], previews: [preview], diagnostics: [] } };
         const opens: unknown[] = [];
+        const admittedUrl = `${registeredUrl}?previewToken=viewer`;
         browserActionHttp = async (input) => {
-            if (new URL(String(input)).pathname === '/v1/actions/browser.view.open') opens.push(input);
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/actions/browser.view.open') opens.push(input);
+            if (path === '/v1/local-services/preview/preview_1/access') {
+                return Response.json({ v: 1, kind: 'server_preview', previewId: resource.previewId,
+                    machineId: resource.machineId, accessUrl: admittedUrl, expiresAt: Date.now() + 60_000 });
+            }
             return null;
         };
         const localServiceTargets = project ? [{ id: 'managed:project-web', source: 'managed_service',
@@ -3435,11 +3603,17 @@ describe('BrowserSurfaceHost', () => {
                 testID="browser-surface" />,
         );
         const addressId = project ? 'browser-view-details-surface-address' : 'browser-surface-address';
-        await act(async () => { screen.changeTextByTestId(addressId, 'localhost:5173'); });
+        await act(async () => { screen.changeTextByTestId(addressId, '127.0.0.1:5173/docs?tab=one#section'); });
         await act(async () => {
             (screen.findByTestId(addressId)?.props as { onSubmitEditing?: () => void }).onSubmitEditing?.();
         });
-        await vi.waitFor(() => expect(screen.findByType('iframe').props.src).toBe(registeredUrl));
+        await vi.waitFor(() => {
+            const frame = new URL(screen.findByType('iframe').props.src);
+            expect(frame.origin).toBe('https://preview.happier.test');
+            expect(frame.pathname).toBe('/docs');
+            expect(frame.searchParams.get('tab')).toBe('one');
+            expect(frame.hash).toBe('#section');
+        });
         expect(opens).toEqual([]);
         expect(browserRecentsState.read(serverAccountScopeKeySuffix(getActiveServerAccountScope()!)))
             .toEqual([expect.objectContaining({ target: previewTarget })]);
@@ -3498,26 +3672,34 @@ describe('BrowserSurfaceHost', () => {
         expect(screen.findByTestId('browser-surface-address')?.props.value).toBe('docs.happier.test');
     });
 
-    it('admits picker-derived selected context independently of the diagnostics picker policy', async () => {
+    it('admits extension page and selected contexts through the Session runtime', async () => {
         const { BrowserShell } = await import('@/components/browser/BrowserShell');
         const { storage } = await import('@/sync/domains/state/storage');
-        const { BrowserDiagnosticsElementPickerResultV1Schema} = await import('@happier-dev/protocol/browser/diagnostics/v1');
-        const { createBrowserContextState, createBrowserAnnotationCaptureProvider } = await import('@/sync/domains/browser/context');
+        const { createBrowserAnnotationCaptureProvider } = await import('@/sync/domains/browser/context');
         const previous = storage.getState().settings.actionsSettingsV1;
-        const selectedContextCapabilities: BrowserContextCapabilities = { ...annotationContextCapabilities,
-            supportedContextKinds: [...annotationContextCapabilities.supportedContextKinds, 'browserSelectedElement'] };
+        const { useSessionBrowserContextRuntime } = await import('@/components/sessions/browser/sessionBrowserContextRuntime');
+        const onAttachUnavailable = vi.fn();
         browserFeatures = createRootLayoutFeaturesResponse({ features: { browser: {
             enabled: true, internal: { enabled: true }, viewTargets: { enabled: true },
             diagnostics: { enabled: true }, context: { enabled: true },
         } } });
-        const initialBrowserState = openBrowserTarget(createBrowserViewState(), externalTarget, {
-            browserSessionId: 'browser_session_default', platform: 'desktop', currentUrl: 'https://docs.happier.test/',
-            targetPolicyDecision: allowedExternalPolicy, desktopWebViewAvailability: annotationDesktopWebView,
-        });
+        const { applyBrowserControlEvent } = await import('@/sync/domains/browser/control');
+        const initialBrowserState = applyBrowserControlEvent(createBrowserViewState(), BrowserEventV1Schema.parse({
+            kind: 'viewOpened', eventId: 'extension-context-view', occurredAt: 1,
+            browserSessionId: 'browser_session_default', viewId: 'extension-context-view', target: externalTarget,
+            platform: 'desktop', currentUrl: 'https://docs.happier.test/', adapterKind: 'userBrowserExtension',
+            engineKind: 'streamedSurface', adapterCapabilities: {
+                adapterKind: 'userBrowserExtension', supportedTargetKinds: ['externalUrl'],
+                supportedRenderEngines: ['streamedSurface'],
+                navigation: { canNavigate: true, canReload: true, canStop: true },
+                diagnosticsFidelityByFamily: {},
+                contextKinds: ['browserPageReference', 'browserSelectedElement'],
+                inputRouting: 'pmsControlSideband', supportsStreamingDisplay: true,
+            },
+        }));
         const view = Object.values(initialBrowserState.viewsById)[0];
         if (!view) throw new Error('Expected the browser view');
-        const initialContextState = createBrowserContextState();
-        let contextState = initialContextState;
+        let readContextState: () => import('@/sync/domains/browser/context').BrowserContextState;
         // Pixels are a native boundary; the real capture provider,
         // annotation adapter, registry, diagnostics runtime and Action executor remain in process.
         const captureScreenshot = vi.fn(async () => ({ ok: true as const, snapshot: {
@@ -3526,47 +3708,70 @@ describe('BrowserSurfaceHost', () => {
         storage.setState({ settings: { ...storage.getState().settings, actionsSettingsV1: normalizeActionsSettingsV1({
             v: 1, actions: { 'browser.context.captureSelectedElement': { enabled: false } },
         }) } });
-        const screen = await renderScreen(<BrowserSurfaceHost browserSessionId="browser_session_default" platform="desktop"
-            initialBrowserState={initialBrowserState}
-            policy={{ browserEnabled: true, viewTargetsEnabled: true, diagnosticsEnabled: true, contextEnabled: true }}
-            browserContext={{ state: contextState, readState: () => contextState, contextCapabilities: selectedContextCapabilities,
-                accountScope: getActiveServerAccountScope(),
-                browserDiagnosticsEnabled: true, attachmentsUploadsEnabled: true,
-                annotationCaptureProvider: createBrowserAnnotationCaptureProvider({ captureScreenshot }),
-                onStateChange: next => { contextState = next; }, nowMs: () => 10_100,
-            }} browserFeatureDecision={enabledBrowserDecision} desktopWebViewAvailability={annotationDesktopWebView}
-            testID="picker-annotation-policy" />);
+        const accountScope = getActiveServerAccountScope();
+        let pickerRequests = 0;
+        browserActionHttp = async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            const machineResponse = createPlainMachineReadHttpResponseFixture(path, init, accountScope?.accountId ?? 'account-1');
+            if (machineResponse) return machineResponse;
+            if (path !== '/v1/actions/browser.diagnostics.elementPicker.start') return null;
+            const envelope = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init?.body)));
+            const request = BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS['browser.diagnostics.elementPicker.start'].parse(envelope.input);
+            pickerRequests += 1;
+            return Response.json({ v: 1, actionId: 'browser.diagnostics.elementPicker.start', requestId: envelope.requestId,
+                execution: { ok: true, result: { ...request, browserSessionId: undefined, action: undefined,
+                    diagnosticsInteractionEnabled: undefined, navigationGeneration: pickerRequests === 2
+                        ? request.navigationGeneration + 1 : request.navigationGeneration, audited: true, status: 'selected',
+                    selectorPath: '#allowed-element', rect: { x: 1, y: 1, width: 5, height: 5 },
+                    componentName: 'PayButton', sourceLocation: { file: 'src/Pay.tsx', line: 8 },
+                } } });
+        };
+        const annotationCaptureProvider = createBrowserAnnotationCaptureProvider({ captureScreenshot });
+        function SessionBrowserHost() {
+            const runtime = useSessionBrowserContextRuntime({
+                enabled: true, accountScope, attachmentsUploadsEnabled: true,
+                annotationCaptureProvider, onAttachUnavailable, nowMs: () => 10_100,
+            });
+            readContextState = () => runtime!.browserShellContext.readState!();
+            return <BrowserSurfaceHost browserSessionId="browser_session_default" platform="desktop"
+                initialBrowserState={initialBrowserState}
+                policy={{ browserEnabled: true, viewTargetsEnabled: true, diagnosticsEnabled: true, contextEnabled: true }}
+                browserContext={runtime?.browserShellContext} browserFeatureDecision={enabledBrowserDecision}
+                pluginBrowserActionContext={{ sessionId: 'session_1', machineId: 'machine_1', serverId: accountScope?.serverId }}
+                desktopWebViewAvailability={annotationDesktopWebView} testID="picker-annotation-policy" />;
+        }
+        const screen = await renderScreen(<SessionBrowserHost />);
+        await screen.pressByTestIdAsync('picker-annotation-policy-attach-page');
+        await vi.waitFor(() => expect(Object.values(readContextState!().itemsById)).toEqual(expect.arrayContaining([
+            expect.objectContaining({ kind: 'browserPageReference', sourceViewId: view.viewId }),
+        ])));
+        const stateAfterPageAttach = readContextState!();
         const diagnostics = () => screen.findByType(BrowserShell).props.browserDiagnostics;
         expect(diagnostics().interaction.state).toBe('disabled');
         await act(async () => { diagnostics().interaction.onEnableInteraction(); });
-        const pick = async (selectorPath: string, navigationGeneration = view.navigationGeneration) => {
+        const pick = async () => {
             await act(async () => { diagnostics().interaction.onStartElementPicker(); });
-            await vi.waitFor(() => expect(diagnostics().bridge?.elementPickerRequest).toBeDefined());
-            const request = diagnostics().bridge.elementPickerRequest;
-            await act(async () => {
-                diagnostics().bridge.onElementPickerResult(BrowserDiagnosticsElementPickerResultV1Schema.parse({
-                    v: 1, pickerRequestId: request.pickerRequestId, viewId: view.viewId,
-                    navigationGeneration, tier: 'injectedPage', audited: true,
-                    status: 'selected', selectorPath, rect: { x: 1, y: 1, width: 5, height: 5 },
-                    componentName: 'PayButton', sourceLocation: { file: 'src/Pay.tsx', line: 8 },
-                }));
-                await flushHookEffects({ cycles: 4, turns: 4 });
-            });
+            await flushHookEffects({ cycles: 4, turns: 4 });
         };
         try {
-            await pick('#refused-element');
+            await pick();
             expect(captureScreenshot).not.toHaveBeenCalled();
-            expect(contextState).toBe(initialContextState);
+            expect(readContextState!()).toBe(stateAfterPageAttach);
             storage.setState({ settings: { ...storage.getState().settings, actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {} }) } });
-            await pick('#stale-element', view.navigationGeneration + 1);
+            await pick();
             expect(captureScreenshot).not.toHaveBeenCalled();
-            expect(contextState).toBe(initialContextState);
-            await pick('#allowed-element');
-            await vi.waitFor(() => expect(Object.values(contextState.itemsById)).toMatchObject([
-                { kind: 'browserSelectedElement', selectorPath: '#allowed-element',
-                    componentName: 'PayButton', sourceLocation: { file: 'src/Pay.tsx', line: 8 } },
-            ]));
+            expect(readContextState!()).toBe(stateAfterPageAttach);
+            await pick();
+            await vi.waitFor(() => expect(Object.values(readContextState!().itemsById)).toEqual(expect.arrayContaining([
+                expect.objectContaining({ kind: 'browserPageReference', sourceViewId: view.viewId }),
+                expect.objectContaining({ kind: 'browserSelectedElement', selectorPath: '#allowed-element',
+                    componentName: 'PayButton', sourceLocation: { file: 'src/Pay.tsx', line: 8 } }),
+            ])));
+            expect(readContextState!().attachmentOrder).toHaveLength(2);
             expect(captureScreenshot).not.toHaveBeenCalled();
+            expect(onAttachUnavailable).toHaveBeenCalledWith(expect.objectContaining({
+                ok: false, errorCode: 'runtime_action_disabled', error: expect.stringContaining('browser_context_annotation_stale'),
+            }));
         } finally {
             await screen.unmount();
             storage.setState({ settings: { ...storage.getState().settings, actionsSettingsV1: previous } });

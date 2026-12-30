@@ -34,13 +34,15 @@ import { Button, Text, defineUiSurface } from '@happier-dev/plugin-ui';
 import { useTriagePostMutationRow } from '../../ui/detail/useTriagePostMutationRow.js';
 import { TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1, TriageReobserveEntryInputV1Schema } from '../../actions/reobserveEntryProtocol.js';
 import { useLinkedPullRequestStatus } from './useLinkedPullRequestStatus.js';
+import { useTriageSessionPullRequestStatusV1 } from '../sessionPullRequestStatus.js';
+import { TRIAGE_SESSION_PULL_REQUEST_STATUS_RESOURCE_LOCAL_ID_V1 } from '../sessionPullRequestResourceId.js';
 import { useTriageScmPullRequestCardV1 } from '../scmPullRequestCard.js';
 import { TriageScmPullRequestCard } from '../../ui/scmPullRequestCard.js';
 import { projectTriageSessionLinkedEntrySummary } from './linkedEntrySummary.js';
 import { useTriageSessionLinkCandidates } from './useSessionLinkCandidates.js';
 import type { TriagePullRequestStatusV1 } from '@happier-dev/triage-protocol/v1';
 import { SESSION_PULL_REQUEST_RELATIONS_ACTION_ID_V1, type SessionPullRequestBindingResultV1 } from '@happier-dev/channels-protocol/v1';
-import { testkitEntryRef, testkitObservation, testkitSnapshot } from '../../corpus/testkit/observations.test-support.js';
+import { testkitEntryRef, testkitObservation, testkitPresentOutcome, testkitSnapshot } from '../../corpus/testkit/observations.test-support.js';
 import { acquireTriageListWindow, refreshTriageListWindow, setTriageListWindowLens } from '../../ui/window/mountedWindow.js';
 import { createTriageEphemeralSharedScopeFixture } from '../../ui/window/ephemeralSharedScope.test-support.js';
 import { foldTriageListWindow, TRIAGE_LIST_DEFAULT_LENS_V1 } from '../../projection/listWindow.js';
@@ -225,6 +227,7 @@ function createCockpitAdapter(
     dataClient: PluginUiDataClient | null,
     sharedScope?: PluginUiEphemeralSharedScope | (() => PluginUiEphemeralSharedScope),
     watchResource?: PluginUiResourceClient['watchResource'],
+    sibling?: ReactElement,
 ): PluginUiSemanticSurfaceAdapter<typeof renderSessionLinkedEntriesSurface> {
     // Overlays mounted, so the link picker a press opens is observable like the host's.
     const rnwAdapter = createPluginUiRnwSemanticSurfaceAdapter({ overlays: true });
@@ -245,11 +248,16 @@ function createCockpitAdapter(
                         } };
                     }, [context.hostApi, scope]);
                     React.useEffect(() => () => resourceStore.dispose(), [resourceStore]);
+                    const cockpit = mountInput.surface(context) as ReactElement<{
+                        children: React.ReactNode; dataClient?: PluginUiDataClient; ephemeralSharedScope?: PluginUiEphemeralSharedScope;
+                        resourceStoreGeneration?: unknown; resourceStore?: PluginUiResourceStore;
+                    }>;
                     return cloneElement(
-                        mountInput.surface(context) as ReactElement<{ dataClient?: PluginUiDataClient; ephemeralSharedScope?: PluginUiEphemeralSharedScope; resourceStoreGeneration?: unknown; resourceStore?: PluginUiResourceStore }>,
+                        cockpit,
                         { ...(dataClient === null ? {} : { dataClient }),
                             resourceStore,
                             ...(scope === undefined ? {} : { ephemeralSharedScope: scope, resourceStoreGeneration: scope }) },
+                        sibling === undefined ? cockpit.props.children : <>{cockpit.props.children}{sibling}</>,
                     );
             }
             return await rnwAdapter.mount({
@@ -280,7 +288,11 @@ async function mountCockpit(
     unlinkResult: unknown = null,
     accountReachable = true,
     openSurfaceError: unknown = null,
-    statusFixture?: Readonly<{ scope: PluginUiEphemeralSharedScope; readStatus: () => Promise<TriagePullRequestStatusV1> }>,
+    statusFixture?: Readonly<{
+        scope: PluginUiEphemeralSharedScope; readStatus: () => Promise<TriagePullRequestStatusV1 | null>;
+        sibling?: ReactElement; onStatusWatch?: () => void;
+        unbound?: boolean; readSourceStatus?: (input: unknown) => Promise<TriagePullRequestStatusV1>;
+    }>,
     sourceOccurrencePresent = true,
     listEntries?: () => Promise<unknown>,
     sourceLinks?: () => Promise<unknown>,
@@ -297,6 +309,8 @@ async function mountCockpit(
     let fixture!: PluginUiTestkit;
     let resourceReady: ((digest: string) => void) | undefined;
     const firstResource = new Promise<string>(resolve => { resourceReady = resolve; });
+    let statusReady: ((digest: string) => void) | undefined;
+    const firstStatus = new Promise<string>(resolve => { statusReady = resolve; });
     const readRelations = async () => {
         actionCalls.push({ action: 'sessions/read-source-links-v1', input: { v: 1, sessionId: 'sessionId' in target ? target.sessionId : SESSION_ID } });
         const result = TriageReadSourceSessionLinksResultV1Schema.parse(await (sourceLinks ?? harness.readRelations)());
@@ -348,7 +362,8 @@ async function mountCockpit(
             authorPlugin: { id: PLUGIN_ID, version: '0.0.0' },
             surface,
             surfaceContext,
-            adapter: createCockpitAdapter(accountReachable ? harness.client : null, sourceScope ?? statusFixture?.scope),
+            adapter: createCockpitAdapter(accountReachable ? harness.client : null, sourceScope ?? statusFixture?.scope,
+                undefined, statusFixture?.sibling),
             handlers: {
                 confirm: async () => true,
                 presentActionFailure: async ({ failure }) => { navigationFailures.push(failure); return {
@@ -368,14 +383,18 @@ async function mountCockpit(
                         const status = await statusFixture.readStatus();
                         const bytes = new TextEncoder().encode(JSON.stringify({ kind: 'ready',
                             sessionId: 'sessionId' in target ? target.sessionId : SESSION_ID,
-                            pullRequests: [{ bindingId: 'binding-1', revision: 1,
+                            pullRequests: statusFixture.unbound ? [] : [{ bindingId: 'binding-1', revision: 1,
                                 link: { provider: 'github', repository: 'example/repository', number: 42,
                                     url: 'https://github.com/example/repository/pull/42' },
                                 watch: { policy: { mode: 'notify', archiveAfterMerge: false },
                                     reason: null, fixAttemptLimit: 3, roundsStarted: 0, watchingMachine: null }, latestUpdate: null,
-                                nativeStatus: { kind: 'current', value: status, checkedAtMs: status.observedAtMs } }],
+                                nativeStatus: status === null
+                                    ? { kind: 'unavailable', failure: { class: 'transient', code: 'offline' } }
+                                    : { kind: 'current', value: status, checkedAtMs: status.observedAtMs } }],
                         }));
-                        return { contentType: 'application/json', digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}`, bytes };
+                        const digest = `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+                        statusReady?.(digest);
+                        return { contentType: 'application/json', digest, bytes };
                     }
                     const text = await TRIAGE_SESSION_LINKS_RESOURCE_RUNTIME.read(createTestResourceInvocationContext({
                         context: { kind: 'session', sessionId: 'sessionId' in target ? target.sessionId : SESSION_ID },
@@ -389,9 +408,19 @@ async function mountCockpit(
                     resourceReady?.(digest);
                     return { contentType: 'application/json', digest, bytes };
                 },
-                ...(observeResource ? { watchResource: async () => ({ digest: await firstResource }) } : {}),
+                ...(observeResource || statusFixture?.onStatusWatch ? { watchResource: async ({ resource }) => {
+                    if (typeof resource !== 'string' && 'localId' in resource && resource.localId === TRIAGE_SESSION_PULL_REQUEST_STATUS_RESOURCE_LOCAL_ID_V1
+                        && statusFixture?.onStatusWatch) {
+                        statusFixture.onStatusWatch();
+                        return { digest: await firstStatus };
+                    }
+                    return { digest: await firstResource };
+                } } : {}),
                 executeAction: async ({ action, input }) => {
                     actionCalls.push({ action: String(action), input });
+                    if (String(action) === 'entries/read-pull-request-status-v1' && statusFixture?.readSourceStatus !== undefined) {
+                        return await statusFixture.readSourceStatus(input) as never;
+                    }
                     if (String(action) === TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1 && readExactEntry !== undefined) return await readExactEntry(input) as never;
                     if (String(action) === 'sessions/unlink-entry-v1' && executeUnlink !== undefined) return await executeUnlink(input) as never;
                     if (String(action) === 'sessions/read-source-links-v1') {
@@ -790,7 +819,7 @@ describe('expanded PR status from the exact linked source observation', () => {
         expect(parseTriageRouteSubPathV1(surfaceOpens[0]?.subPath).selection).toEqual(rows[0]!.entryRef);
     });
 
-    it('offers no Refresh for a PR status while the Machine that reads it is off', async () => {
+    it('offers Refresh for an unavailable linked PR with an eligible Machine, even when its Resource is already warm', async () => {
         const scope = createTriageEphemeralSharedScopeFixture();
         const link = linkRow();
         const observation = testkitObservation({ entryRef: link.entryRef, outcome: {
@@ -820,20 +849,71 @@ describe('expanded PR status from the exact linked source observation', () => {
             snapshot: { status: 'ready', rows: [queryRow('link-pr', link.linkedAtMs)] },
             rowsById: new Map([['link-pr', link]]),
         });
-        for (const machine of [false, 'off'] as const) {
+        let reads = 0;
+        let watches = 0;
+        let renders = 0;
+        function WarmStatus() {
+            renders += 1;
+            const result = useTriageSessionPullRequestStatusV1(snapshot => snapshot.value?.kind === 'ready' ? snapshot.value.pullRequests[0]?.nativeStatus.kind : undefined);
+            return <Text value={`Shared PR: ${result.value}`} />;
+        }
+        for (const machine of [false, 'off', 'warm'] as const) {
             const fixture = await mountCockpit(harness, { kind: 'session', sessionId: SESSION_ID }, null, true, null, { scope, readStatus: async () => {
-                throw new Error('The source is temporarily unavailable.');
-            } }, true, undefined, async () => ({ kind: 'complete', links: [{
+                if (machine !== 'warm') throw new Error('The source is temporarily unavailable.');
+                reads += 1;
+                return null;
+            }, ...(machine === 'warm' ? { sibling: <WarmStatus />, onStatusWatch: () => { watches += 1; } } : {}) },
+            true, undefined, async () => ({ kind: 'complete', links: [{
                 entryRef: link.entryRef, sessionId: SESSION_ID, linkedAtMs: link.linkedAtMs, displayPath: link.displayPathAtLink,
-            }] }), undefined, machine);
+            }] }), undefined, machine === 'off' ? 'off' : false);
+            if (machine === 'warm') await expect(fixture.getByText('Shared PR: unavailable')).resolves.toBeDefined();
+            const beforeExpansion = { reads, watches, renders };
             await openRow(fixture, 'Key settings modals by route');
-            await act(async () => { await Promise.resolve(); });
+            if (machine === 'warm') {
+                expect(beforeExpansion).toMatchObject({ reads: 1, watches: 1 });
+                expect({ reads, watches, renders }).toEqual(beforeExpansion);
+            }
             // The row and what is known of it stay either way.
             await expect(fixture.getByText('PR status is unavailable.')).resolves.toBeDefined();
             const refresh = (await fixture.queryAllByRole('button')).filter((button) => button.name === 'Refresh');
             expect(refresh).toHaveLength(machine === 'off' ? 0 : 1);
             await act(async () => { await fixture.dispose(); });
         }
+    });
+
+    it('reads an unbound merge request from its exact configured source only while expanded', async () => {
+        const scope = createTriageEphemeralSharedScopeFixture();
+        const entryRef = { ...linkRow().entryRef, kindId: 'merge-request' };
+        const sourceInstanceId = '11111111-1111-4111-8111-111111111111';
+        const sourceInstanceRowId = 'configured-forge-row';
+        const locator = { v: 1 as const, displayPath: 'example/repository!42',
+            webUrl: 'https://gitlab.example.com/example/repository/-/merge_requests/42' };
+        const harness = createDataHarness({ snapshot: { status: 'ready', rows: [] } });
+        const sourceRead = 'entries/read-pull-request-status-v1';
+        let checkName = 'Pipeline';
+        const fixture = await mountCockpit(harness, { kind: 'session', sessionId: SESSION_ID }, null, true, null, {
+            scope, unbound: true, readStatus: async () => null,
+            readSourceStatus: async () => ({
+                kind: 'status', observedAtMs: 100, branch: null, merge: null, review: null, facts: [],
+                checks: { state: 'complete', passed: 0, failed: 1, pending: 0, total: 1, incomplete: false,
+                    rows: [{ id: 'pipeline', name: checkName, state: 'failed' }] },
+            }),
+        }, true, undefined, async () => ({ kind: 'complete', links: [{
+            entryRef, sessionId: SESSION_ID, linkedAtMs: 10, displayPath: locator.displayPath,
+            sourceInstanceId, sourceInstanceRowId, locator,
+        }] }));
+        expect(actionCalls.filter(call => call.action === sourceRead)).toEqual([]);
+        expect(actionCalls.filter(call => call.action === 'resources/session-pull-request-status-v1')).toEqual([]);
+        await openRow(fixture, locator.displayPath);
+        await expect(fixture.getByText('Pipeline')).resolves.toBeDefined();
+        expect(actionCalls.filter(call => call.action === sourceRead)).toEqual([{
+            action: sourceRead, input: { v: 1, entryRef, sourceInstanceId, sourceInstanceRowId, lastKnownLocator: locator },
+        }]);
+        await openRow(fixture, locator.displayPath);
+        checkName = 'Updated pipeline';
+        await openRow(fixture, locator.displayPath);
+        await expect(fixture.getByText('Updated pipeline')).resolves.toBeDefined();
+        expect(actionCalls.filter(call => call.action === sourceRead)).toHaveLength(2);
     });
 
     it('loads only on expansion and retains source facts across collapse and failed refresh, then recovers', async () => {
@@ -1327,6 +1407,23 @@ describe('the mounted Session cockpit', () => {
         expect(document.body.textContent).toContain('reconnect-request');
     });
 
+    it('refreshes a failed Channels read beside a readable issue link', async () => {
+        const harness = createDataHarness({ snapshot: { status: 'ready', rows: [], hasMore: false } });
+        let unavailable = true;
+        const fixture = await mountCockpit(harness, { kind: 'session', sessionId: SESSION_ID },
+            null, true, null, undefined, true, undefined, async () => ({ kind: 'complete',
+                links: [{ entryRef: { ...linkRow().entryRef, kindId: 'issue' }, sessionId: SESSION_ID, linkedAtMs: 10, displayPath: 'Readable issue' }],
+            }), undefined, false, false, renderSessionLinkedEntriesSurface, undefined, undefined,
+            async () => ({ kind: 'relations', links: [],
+                failures: unavailable ? [{ sessionId: SESSION_ID, code: 'unavailable' }] : [] }));
+        await expect(fixture.getByText('Readable issue')).resolves.toBeDefined();
+        await expect(fixture.getByText('Pull request links could not be read')).resolves.toBeDefined();
+        unavailable = false;
+        await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Refresh' })); });
+        await expect(fixture.queryByText('Pull request links could not be read')).resolves.toBeUndefined();
+        await expect(fixture.getByText('Readable issue')).resolves.toBeDefined();
+    });
+
     it('offers sign-in when a native link read fails before any rows are available', async () => {
         const harness = createDataHarness({ snapshot: { status: 'ready', rows: [], hasMore: false } });
         const code = 'connected_service_credential_reconnect_required';
@@ -1391,13 +1488,15 @@ describe('the mounted Session cockpit', () => {
         expect(document.body.textContent).not.toContain('source-request');
     });
 
-    it('offers complete-lane candidates when an unrelated configured source is unavailable', async () => {
+    it('keeps unreadable candidates hidden during a refresh of retained Session links', async () => {
         const scope = createTriageEphemeralSharedScopeFixture();
         const observation = testkitObservation({ entryRef: testkitEntryRef() });
         const instanceId = observation.sourceInstanceId;
         const lane = { sourceInstanceId: instanceId, source: observation.entryRef.source,
             health: { kind: 'walkFinished' as const }, exhausted: true };
-        const window = foldTriageListWindow({ observations: [observation], lanes: [lane],
+        const issue = testkitObservation({ entryRef: { ...observation.entryRef, kindId: 'issue', entryId: '77' },
+            outcome: testkitPresentOutcome({ snapshot: testkitSnapshot({ title: 'Cached issue' }) }) });
+        const window = foldTriageListWindow({ observations: [observation, issue], lanes: [lane],
             activeSourceInstanceIds: [instanceId], configuredSourcesStatus: 'complete',
             lens: TRIAGE_LIST_DEFAULT_LENS_V1, assembledAtMs: Date.now() });
         const listEntries = async () => ({ v: 1,
@@ -1408,34 +1507,41 @@ describe('the mounted Session cockpit', () => {
         const lease = acquireTriageListWindow(seedHost, scope);
         const probe = defineUiSurface(() => {
             const result = useTriageSessionLinkCandidates(SESSION_ID, '');
-            return <Text value={JSON.stringify({ status: result.status,
-                candidates: result.candidates.map(candidate => candidate.entry.title),
-                unavailableSources: result.sourceHealth?.filter(lane => lane.health.kind !== 'complete').map(lane => lane.displayLabel),
-            })} />;
+            return <>
+                {result.candidates.map(candidate => <Text key={candidate.entry.title} value={candidate.entry.title} />)}
+                <Button title="Refresh links" onPress={() => { void result.refresh(); }} />
+            </>;
         });
-        let partial = false;
-        const relation = () => ({ kind: partial ? 'partial' : 'complete', links: [], lanes: [
-            { source: observation.entryRef.source, sourceInstanceId: instanceId, displayLabel: 'Example forge',
-                kindIds: ['pull-request'], health: { kind: 'complete' } },
-            ...(partial ? [{ source: { pluginId: 'acme.ledger', localId: 'acme-ledger' },
-                sourceInstanceId: '22222222-2222-4222-8222-222222222222', displayLabel: 'acme/ledger',
-                health: { kind: 'unavailable' } }] : []),
-        ] });
+        let readable = false;
+        let release!: () => void;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        let reads = 0;
+        const relation = async () => {
+            if (++reads > 1) await held;
+            return { kind: readable ? 'complete' : 'partial', links: [
+                { entryRef: { ...observation.entryRef, entryId: '88' }, sessionId: SESSION_ID, linkedAtMs: 10, displayPath: 'Existing link' },
+            ], lanes: [
+                { source: observation.entryRef.source, sourceInstanceId: instanceId, displayLabel: 'Example forge',
+                    kindIds: ['pull-request'], health: { kind: 'complete' } },
+                { source: observation.entryRef.source, sourceInstanceId: instanceId, displayLabel: 'Example forge',
+                    kindIds: ['issue'], health: { kind: readable ? 'complete' : 'unavailable' } },
+            ] };
+        };
         try {
             await refreshTriageListWindow('manual', seedHost, scope);
             const harness = createDataHarness({ snapshot: { status: 'ready', rows: [], hasMore: false } });
             const fixture = await mountCockpit(harness, { kind: 'session', sessionId: SESSION_ID }, null, true, null,
                 undefined, true, listEntries, async () => relation(), () => scope, false, true, probe);
-            await expect(fixture.getByText(JSON.stringify({ status: 'ready',
-                candidates: ['Replace the duplicated normalizer'], unavailableSources: [] }))).resolves.toBeDefined();
-            partial = true;
-            const bytes = new TextEncoder().encode(JSON.stringify(TriageReadSourceSessionLinksResultV1Schema.parse(relation())));
-            await act(async () => { fixture.invalidateResource('session-links-v1', `sha256:${createHash('sha256').update(bytes).digest('hex')}`); });
-            await expect(fixture.getByText(JSON.stringify({ status: 'partial',
-                candidates: ['Replace the duplicated normalizer'], unavailableSources: ['acme/ledger'] }))).resolves.toBeDefined();
-            expect(actionCalls.filter(call => call.action === 'sessions/read-source-links-v1')).toHaveLength(2);
-            expect(actionCalls.filter(call => call.action === 'sessions/link-entry-v1')).toHaveLength(0);
-        } finally { await act(async () => { lease.release(); }); }
+            await expect(fixture.getByText('Replace the duplicated normalizer')).resolves.toBeDefined();
+            await expect(fixture.queryByText('Cached issue')).resolves.toBeUndefined();
+            await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Refresh links' })); });
+            expect(reads).toBe(2);
+            await expect(fixture.getByText('Replace the duplicated normalizer')).resolves.toBeDefined();
+            await expect(fixture.queryByText('Cached issue')).resolves.toBeUndefined();
+            readable = true;
+            await act(async () => { release(); });
+            await expect(fixture.getByText('Cached issue')).resolves.toBeDefined();
+        } finally { release(); await act(async () => { lease.release(); }); }
     });
     it('shares one live relation snapshot with the picker and reacquires once on qualified invalidation', async () => {
         const harness = createDataHarness({ snapshot: { status: 'ready', rows: [], hasMore: false } });
@@ -1573,7 +1679,7 @@ describe('the mounted Session cockpit', () => {
 
     describe('the link picker over a partial relation read', () => {
         /** One PR is in the retained window; `readableKinds` are the kinds the one healthy source could read for links. */
-        async function mountPartialPicker(readableKinds: readonly string[], linkResult: unknown = null): Promise<PluginUiTestkit> {
+        async function mountPartialPicker(readableKinds: readonly string[], linkResult: unknown = null, coldListFailure?: () => boolean): Promise<PluginUiTestkit> {
             const scope = createTriageEphemeralSharedScopeFixture();
             const link = linkRow();
             const observation = testkitObservation({ entryRef: link.entryRef, outcome: {
@@ -1593,25 +1699,43 @@ describe('the mounted Session cockpit', () => {
                     })),
                 },
             };
-            const relation = async () => ({ kind: 'partial', links: [], lanes: [
+            const relation = async () => ({ kind: coldListFailure === undefined ? 'partial' : 'complete', links: [], lanes: [
                 { source: link.entryRef.source, sourceInstanceId: observation.sourceInstanceId, displayLabel: 'Example forge',
                     kindIds: [...readableKinds], health: { kind: 'complete' } },
-                { source: { pluginId: 'acme.ledger', localId: 'acme-ledger' }, sourceInstanceId: '22222222-2222-4222-8222-222222222222',
-                    displayLabel: 'acme/ledger', kindIds: ['issue'],
-                    health: { kind: 'failed', failure: { class: 'unsupportedContract', code: 'sessionLinksSourceNotAdmitted' } } },
+                ...(coldListFailure === undefined ? [{ source: { pluginId: 'acme.ledger', localId: 'acme-ledger' },
+                    sourceInstanceId: '22222222-2222-4222-8222-222222222222', displayLabel: 'acme/ledger', kindIds: ['issue'],
+                    health: { kind: 'failed', failure: { class: 'unsupportedContract', code: 'sessionLinksSourceNotAdmitted' } } }] : []),
             ] });
             // The picker is the Popover's content: mounted on its own, the pane's linked rows and header are not around it.
             const picker = defineUiSurface(() => <LinkEntryPicker sessionId={SESSION_ID} label="Link a PR or issue" onLinked={() => undefined} />);
             const harness = createDataHarness({ snapshot: { rows: [], hasMore: false, status: 'ready' } });
             return await mountCockpit(harness, { kind: 'session', sessionId: SESSION_ID }, linkResult, true, null,
                 { scope, readStatus: async () => { throw new Error('No status read is expected here.'); } }, true,
-                async () => listResult, relation, undefined, false, true, picker);
+                async () => {
+                    if (coldListFailure?.()) throw new PluginError({ code: 'unavailable', retryable: true, message: 'Source unavailable',
+                        details: { requestId: 'candidate-read-1' } });
+                    return listResult;
+                }, relation, undefined, false, true, picker);
         }
 
         /** The open picker asks the list window for entries; let that read and the relation read settle. */
         const settlePicker = async (): Promise<void> => {
             for (let turn = 0; turn < 3; turn += 1) await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 0); }); });
         };
+
+        it('recovers a failed first candidate read in the open picker', async () => {
+            let fail = true;
+            const fixture = await mountPartialPicker([linkRow().entryRef.kindId], null, () => fail);
+            await settlePicker();
+            const linkReads = actionCalls.filter(call => call.action === 'sessions/read-source-links-v1').length;
+            await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Details' })); });
+            await expect(fixture.getByText('unavailable candidate-read-1')).resolves.toBeDefined();
+            fail = false;
+            await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Refresh' })); });
+            await settlePicker();
+            await expect(fixture.getByText('Key settings modals by route')).resolves.toBeDefined();
+            expect(actionCalls.filter(call => call.action === 'sessions/read-source-links-v1')).toHaveLength(linkReads);
+        });
 
         it('shows a typed link refusal in Details and settles without replaying the mutation', async () => {
             const fixture = await mountPartialPicker([linkRow().entryRef.kindId], new PluginError({
@@ -1918,6 +2042,52 @@ describe('undoing a link from the mounted cockpit', () => {
         expect(harness.identityRequests).toHaveLength(0);
         expect(harness.deletes).toHaveLength(0);
 
+    });
+
+    it('unlinks the selected rows together, names the one that failed and keeps it selected', async () => {
+        const refOf = (entryId: string) => ({ ...linkRow().entryRef, entryId });
+        const relation = (entryId: string) => ({ entryRef: refOf(entryId), sessionId: SESSION_ID,
+            sourceInstanceId: '11111111-1111-4111-8111-111111111111', linkedAtMs: 1_000, displayPath: `example/repository#${entryId}` });
+        let linked = ['41', '42', '43'].map(relation);
+        const asked: unknown[] = [];
+        let refused = '42';
+        const harness = createDataHarness({ snapshot: { rows: [], hasMore: false, status: 'ready' } });
+        const fixture = await mountCockpit(harness, { kind: 'session', sessionId: SESSION_ID }, null, true, null,
+            undefined, true, undefined, async () => ({ kind: 'complete', links: linked }),
+            undefined, false, false, renderSessionLinkedEntriesSurface, async input => {
+                const { entryRef, sourceInstanceId } = input as { entryRef: { entryId: string }; sourceInstanceId?: string };
+                asked.push([entryRef.entryId, sourceInstanceId]);
+                if (entryRef.entryId === refused) return { v: 1, status: 'failed' };
+                linked = linked.filter(row => row.entryRef.entryId !== entryRef.entryId);
+                return { v: 1, status: 'unlinked' };
+            });
+        await fixture.findByRole('button', { name: 'example/repository#41' });
+        // Nothing is offered for a selection that does not exist.
+        expect(document.querySelector('[data-testid="triage-session-links-selection"]')).toBeNull();
+        const row = document.querySelector('[role="button"][data-testid^="triage-session-link:"], button[data-testid^="triage-session-link:"]')!;
+        await act(async () => {
+            row.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true, cancelable: true }));
+            row.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true, cancelable: true }));
+        });
+        await fixture.getByText('3 selected');
+        await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Unlink' })); });
+        await act(async () => { await Promise.resolve(); });
+
+        expect(asked).toEqual(['41', '42', '43'].map(entryId => [entryId, '11111111-1111-4111-8111-111111111111']));
+        await expect(fixture.queryByRole('button', { name: 'example/repository#41' })).resolves.toBeUndefined();
+        await expect(fixture.queryByRole('button', { name: 'example/repository#43' })).resolves.toBeUndefined();
+        await fixture.getByText('1 selected');
+        expect(document.querySelector('[data-testid="triage-session-links-selection.failure"]')?.textContent)
+            .toContain('example/repository#42');
+        await fixture.getByText('This link could not be removed.');
+
+        // The one that failed is still chosen, so pressing Unlink again asks for it alone.
+        refused = '';
+        await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Unlink' })); });
+        await act(async () => { await Promise.resolve(); });
+        expect(asked).toHaveLength(4);
+        await expect(fixture.queryByText('This link could not be removed.')).resolves.toBeUndefined();
+        expect(linked).toEqual([]);
     });
 
     it('says a refused removal failed instead of showing the link as gone', async () => {

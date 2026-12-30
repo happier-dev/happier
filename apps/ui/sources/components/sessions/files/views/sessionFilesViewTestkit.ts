@@ -19,7 +19,7 @@ import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStore
 import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
 import { isFilesystemActionId, type FilesystemActionId } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { ACTION_ID_FAMILIES_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ManagedMachineActionOutputSchemasV1, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 
@@ -131,6 +131,7 @@ export async function createSessionFilesViewFixture(input: Readonly<{
     rpc?: (request: FileViewRpcRequest) => unknown | Promise<unknown>;
     request?: NonNullable<Parameters<typeof restoreServerAccountForTest>[0]['request']>;
     machineCarrierOrigin?: string;
+    sendMessage?: (payload: unknown) => Promise<import('@happier-dev/protocol/sessions/messages/sessionInputAdmission').SessionMessageSendResultV1>;
 }> = {}) {
     const { createSessionFixture, renderScreen, flushHookEffects } = await import('@/dev/testkit');
     const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
@@ -151,8 +152,11 @@ export async function createSessionFilesViewFixture(input: Readonly<{
     const capturedFileActionId = ACTION_ID_FAMILIES_V1.scm_git.find(
         actionId => getActionSpec(actionId).bindings?.rpcMethod === RPC_METHODS.SCM_DIFF_FILE,
     );
-    type FileViewActionId = FilesystemActionId | NonNullable<typeof capturedFileActionId>
-        | typeof ACTION_ID_FAMILIES_V1.scm_diff_summary[number];
+    const blameFileActionId = ACTION_ID_FAMILIES_V1.scm_git.find(
+        actionId => getActionSpec(actionId).bindings?.rpcMethod === RPC_METHODS.SCM_BLAME_FILE,
+    );
+    type FileViewActionId = FilesystemActionId | NonNullable<typeof capturedFileActionId | typeof blameFileActionId>
+        | typeof ACTION_ID_FAMILIES_V1.scm_diff_summary[number] | typeof SESSION_MESSAGE_SEND_ACTION_ID_V1;
     const actionIssuers = new Map<FileViewActionId, ActionIssuer>();
     const emissions: FileViewTransport['emissions'] = [];
     const dispatch = (request: FileViewRpcRequest) => {
@@ -177,6 +181,7 @@ export async function createSessionFilesViewFixture(input: Readonly<{
             issuer = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId, accountId,
                 machineId: machineId, actionId, tokenEpoch: 0,
                 execute: (actionInput, context) => {
+                    if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && input.sendMessage) return input.sendMessage(actionInput);
                     const { machineId: targetId = context.target.machineId, ...payload } = actionInput as Record<string, unknown> & { machineId?: string };
                     return dispatch({ targetId, method: getActionSpec(actionId).bindings?.rpcMethod ?? actionId, payload });
                 } });
@@ -205,8 +210,9 @@ export async function createSessionFilesViewFixture(input: Readonly<{
         const handled = await input.request?.(url, init);
         if (handled && handled.status !== 404) return handled;
         const fileViewAction = /^\/v1\/actions\/([^/]+)(?:\/execution-authorization)?$/.exec(path)?.[1];
-        if (fileViewAction && (isFilesystemActionId(fileViewAction) || fileViewAction === capturedFileActionId
-            || (ACTION_ID_FAMILIES_V1.scm_diff_summary as readonly string[]).includes(fileViewAction)) && machine) {
+        if (fileViewAction && (isFilesystemActionId(fileViewAction) || fileViewAction === capturedFileActionId || fileViewAction === blameFileActionId
+            || (ACTION_ID_FAMILIES_V1.scm_diff_summary as readonly string[]).includes(fileViewAction)
+            || (fileViewAction === SESSION_MESSAGE_SEND_ACTION_ID_V1 && input.sendMessage)) && machine) {
             // The admitted Account carrier: the Home issues the authorization and the Machine executes the Action.
             const issuer = await issuerFor(fileViewAction as FileViewActionId);
             const issued = await issuer?.handle(requestUrl, init);

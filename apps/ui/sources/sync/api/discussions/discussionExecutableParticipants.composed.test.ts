@@ -14,7 +14,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { DiscussionInviteRequestV1Schema, DiscussionParticipantPolicySetRequestV1Schema, DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { DiscussionMessageV1Schema, DiscussionSummaryV1Schema } from '@happier-dev/protocol/discussions/models';
-import { DiscussionModelParticipantLaunchV1Schema, projectDiscussionModelParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
+import { DiscussionModelParticipantLaunchV1Schema, DiscussionReservedParticipantLaunchV1Schema, projectDiscussionModelParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { bindDiscussionActionHttpRequestV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
@@ -28,6 +28,12 @@ import { DiscussionAccessGrantSetRequestV1Schema } from '@happier-dev/protocol/d
 import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import { encodeBase64 } from '@/encryption/base64';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { buildCrewArtifactHeaderV1, CrewArtifactV1Schema } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
+import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { deriveDocCommentDiscussionCreationLocalIdV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 
 installAgentInputCommonModuleMocks({ modal: async () =>
@@ -55,6 +61,7 @@ let boundModelSessionId: string | null = null;
 const spawnParseIssues: unknown[] = [];
 let stopAnswer: ((request: SocketRpcRequestPayload) => unknown) | null = null;
 const stopRequests: SocketRpcRequestPayload[] = [];
+let resumeAnswer: (() => unknown) | null = null;
 // Directory preflight and ordinary Stop use native RPC.
 installDisconnectedServerSocketBoundary(socket => {
     vi.mocked(socket.connect).mockImplementation(() => {
@@ -68,6 +75,10 @@ installDisconnectedServerSocketBoundary(socket => {
         if (request.method === `machine-a:${RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT}`) {
             return { ok: true, result: createExistingSessionDirectoryPreflightResult(request.params) };
         }
+        if (resumeAnswer && (request.method === `machine-a:${RPC_METHODS.SPAWN_HAPPY_SESSION}`
+            || request.method === `machine-a:${RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE}`)) {
+            return { ok: true, result: resumeAnswer() };
+        }
         if (stopAnswer && (request.method === `machine-a:${RPC_METHODS.STOP_SESSION}` || request.method.endsWith(':killSession'))) {
             stopRequests.push(request);
             return { ok: true, result: await stopAnswer(request) };
@@ -76,8 +87,22 @@ installDisconnectedServerSocketBoundary(socket => {
     });
 });
 
+/** A start with a Role reads the person's own saved changes to it; Alice has none. */
+function answerOwnRoleChanges(serverId: string) {
+    const catalog = createPromptLibraryCatalogBoundary();
+    for (const [method, path] of [['GET', PROMPT_LIBRARY_ROWS_ROUTE_V1],
+        ['GET', `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/role-overrides`], ['POST', `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/role-overrides`]] as const) {
+        homes.answer(serverId, `${method} ${path}`, { select: async (_body, request) => {
+            const response = await catalog.handle(path, request.init);
+            if (!response) throw new Error('Expected the Prompt Library request');
+            return { status: response.status, body: await response.json() };
+        } });
+    }
+}
+
 /** Alice's own Machine at her Home, which signs each start and hands it to that Machine. */
 async function installOwnMachine(serverId: string) {
+    answerOwnRoleChanges(serverId);
     const { machine: row, machineProjection } = await answerExternalActionAccountForHome(homes, serverId, {
         machineId: 'machine-a', installationId: 'installation-a', actionId: 'session.spawn_new', tokenEpoch: 0,
         // A start on Alice's own Machine carries her invocation only when it has something to say there.
@@ -104,9 +129,10 @@ async function answerModelSpawn(input: unknown): Promise<SessionSpawnNewResultV1
     onSpawnRequest?.();
     await spawnResponseGate;
     if (spawnResultOverride) return spawnResultOverride;
-    boundModelSessionId = 'owned-model-session';
+    const sessionId = parsed.data.creationKey === 'second-mention-slot' ? 'second-owned-model-session' : 'owned-model-session';
+    if (parsed.data.creationKey !== 'second-mention-slot') boundModelSessionId = sessionId;
     return SessionSpawnNewResultV1Schema.parse({
-        type: 'success', disposition: 'created', sessionId: boundModelSessionId,
+        type: 'success', disposition: 'created', sessionId,
         executionTarget: { serverId: spawnServerId, machineId: 'machine-a' },
         organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' },
     });
@@ -122,7 +148,7 @@ const initial = getStorage().getState();
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 beforeEach(async () => { await homes.reset(); spawnRequests.length = 0; spawnParseIssues.length = 0; spawnResultOverride = null; boundModelSessionId = null;
     spawnResponseGate = null; onSpawnRequest = null;
-    stopAnswer = null; stopRequests.length = 0;
+    stopAnswer = null; stopRequests.length = 0; resumeAnswer = null;
     const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
     await prepareSessionDraftPersistenceStorage(); });
 afterEach(async () => {
@@ -261,6 +287,7 @@ it.each(['create', 'reconciliation'] as const)('retains unrelated Home state and
             ? { status: 409, body: { error: 'discussion_content_unavailable' } }
             : { body: { discussions: [], nextCursor: null } } });
         homes.answer(serverId, 'POST /v1/discussions', { select: () => {
+            if (dispatched) return { status: 409, body: { error: 'discussion_content_unavailable' } };
             dispatched = true;
             return { dispatchThenFail: true };
         } });
@@ -306,7 +333,7 @@ it.each(['first comment', 'reply'] as const)('admits the selected Session before
     const content = { v: 1 as const, parts: [{ t: 'mention' as const, participant: { kind: 'session' as const, sessionId: 'bob-session' } }] };
     const localId = 'doc-root';
     const created = await client.create({ creationLocalId: deriveDocCommentDiscussionCreationLocalIdV1({ ref: passage.ref, localId }),
-        messageLocalId: localId, title: 'Document comments', content: { kind: 'doc_passage_comment', passage,
+        messageLocalId: localId, title: 'Document comments', expectedItemEncryptionMode: 'plain', content: { kind: 'doc_passage_comment', passage,
             content: entry === 'first comment' ? content : { v: 1, parts: [{ t: 'text', text: 'Review' }] } } });
     expect(created).toMatchObject({ kind: 'succeeded' });
     if (created.kind !== 'succeeded') throw new Error(JSON.stringify(created));
@@ -343,7 +370,7 @@ it('retains a Session-addressed draft when its explicit invitation is refused', 
     const passage = { ref: { kind: 'doc' as const, artifactId: 'doc', serverId }, revision: { headerVersion: 1, bodyVersion: 1 },
         range: { start: 0, end: 5 }, quote: 'again' };
     const created = await client.create({ messageLocalId: 'root', creationLocalId: deriveDocCommentDiscussionCreationLocalIdV1({ ref: passage.ref, localId: 'root' }),
-        title: 'Review', content: { kind: 'doc_passage_comment', passage, content: { v: 1, parts: [{ t: 'text', text: 'Review' }] } } });
+        title: 'Review', expectedItemEncryptionMode: 'plain', content: { kind: 'doc_passage_comment', passage, content: { v: 1, parts: [{ t: 'text', text: 'Review' }] } } });
     if (created.kind !== 'succeeded') throw new Error(JSON.stringify(created));
     const discussionId = created.value.discussion.id;
     homes.answer(serverId, `/v1/discussions/${discussionId}/participants`, { body: { discussionId, ownerAccountId: 'alice', access: 'owner', grants: [], participants: [] } });
@@ -359,6 +386,7 @@ it('keeps a message that names somebody outside the Discussion, and sends it onc
     const scope = { serverId, accountId: 'alice' };
     const discussionId = 'discussion-a', invited: string[] = [];
     answerDiscussionRead(serverId);
+    homes.answer(serverId, `/v1/discussions/${discussionId}/access/grants`, { body: { discussionId, ownerAccountId: 'alice', access: 'owner', grants: [] } });
     homes.answer(serverId, `PUT /v1/discussions/${discussionId}/access/grants`, { select: input => {
         const { principal, accessLevel } = DiscussionAccessGrantSetRequestV1Schema.parse(input);
         if (principal.kind !== 'account' || accessLevel !== 'edit') throw new Error('Expected the invite sheet access');
@@ -386,6 +414,49 @@ it('keeps a message that names somebody outside the Discussion, and sends it onc
     expect(repository.getSnapshot().mutations['names-cara']).toMatchObject({ status: 'observed_success' });
 });
 
+it.each([
+    { reader: 'the missing Session reader', addedMeanwhile: false },
+    { reader: 'nobody whose access was already given meanwhile', addedMeanwhile: true },
+])('shares the Discussion with $reader and retries the same addressed message', async ({ addedMeanwhile }) => {
+    const serverId = await homes.addHome({ conversationsEnabled: true, name: 'Review', serverUrl: 'https://session-reader.test', accountId: 'alice', currentAccount: true });
+    const scope = { serverId, accountId: 'alice' };
+    const discussionId = 'discussion-a';
+    const participant = { kind: 'session' as const, sessionId: 'review-session' };
+    const path = `/v1/discussions/${discussionId}`;
+    let shared = false;
+    answerDiscussionRead(serverId);
+    homes.answer(serverId, `${path}/access/grants`, { select: () => ({ body: { discussionId, ownerAccountId: 'alice', access: 'owner',
+        grants: shared ? [{ principal: { kind: 'account', accountId: 'cara' }, accessLevel: 'edit',
+            createdByAccountId: 'alice', createdAt: 1, display: { name: 'Cara' } }] : [] } }) });
+    homes.answer(serverId, `${path}/participants`, { body: { discussionId, ownerAccountId: 'alice', access: 'owner', grants: [],
+        participants: [{ participant, answerPolicy: 'when_addressed', createdAt: 1 }] } });
+    homes.answer(serverId, `PUT ${path}/access/grants`, { select: input => {
+        expect(DiscussionAccessGrantSetRequestV1Schema.parse(input)).toEqual({ principal: { kind: 'account', accountId: 'cara' }, accessLevel: 'view' });
+        shared = true;
+        return { body: { discussionId, ownerAccountId: 'alice', access: 'owner', grants: [], changed: true } };
+    } });
+    homes.answer(serverId, `POST ${path}/messages`, { select: input => {
+        const request = DiscussionPostRequestV1Schema.parse(input);
+        if (!shared) return { status: 403, body: { error: 'discussion_access_forbidden', missingAccountIds: ['cara'] } };
+        return { body: { messageSeq: 2, message: DiscussionMessageV1Schema.parse({ id: 'message-2', discussionId, seq: 2, localId: request.localId,
+            authorAccountId: 'alice', accountActor: { v: 1, accountId: 'alice', profile: null }, producerV1: null, content: request.content,
+            mentionedAccountIds: [], createdAt: 2 }) } };
+    } });
+    const repository = createDiscussionRepository({ scope, address: { serverId }, client: createDiscussionClient({ scope, availability: 'available' }) });
+    const address = { kind: 'discussion' as const, discussionId };
+    await repository.post({ discussionId, localId: 'addressed', content: { v: 1, parts: [{ t: 'mention', participant }] },
+        mentionedSessionIds: [participant.sessionId], draftSubmission: { scope, address, currentness: { address, mutationIds: {} } } });
+    expect(shared).toBe(false);
+    expect(repository.getSnapshot().mutations.addressed).toMatchObject({ status: 'failed',
+        errorCode: 'discussion_access_forbidden', missingAccountIds: ['cara'] });
+    // The person gave Cara "Can edit" by hand after the refusal; the offer must not lower it.
+    if (addedMeanwhile) shared = true;
+    expect(await repository.inviteMissingAndRetry('addressed')).toMatchObject({ kind: 'succeeded', value: { message: { localId: 'addressed' } } });
+    const attempts = homes.requestsFor(`${path}/messages`).filter(request => request.method === 'POST');
+    expect(attempts.map(request => request.input)).toEqual([attempts[0]?.input, attempts[0]?.input]);
+    expect(homes.requestsFor(`${path}/access/grants`).filter(request => request.method === 'PUT')).toHaveLength(addedMeanwhile ? 0 : 1);
+});
+
 it('invites an executable Session choice through the real captured-Home Action and HTTP owner', async () => {
     const serverId = await homes.addHome({ conversationsEnabled: true, name: 'Review', serverUrl: 'https://review.test', accountId: 'alice', currentAccount: true });
     const path = '/v1/discussions/discussion-a/participants/invite';
@@ -408,7 +479,7 @@ it('invites an executable Session choice through the real captured-Home Action a
     expect(await repository.inviteExecutableParticipant({ discussionId: 'discussion-a',
         selection: { kind: 'session', session: { serverId, sessionId: 'another-session' } },
     })).toEqual({ kind: 'failed', errorCode: 'outcome_unknown', requestId: expect.any(String),
-        failureCause: expect.objectContaining({ phase: 'discussion.invite', errorCode: 'outcome_unknown' }) });
+        failureCause: { phase: 'discussion.home_request', errorClass: 'TypeError', errorCode: null, httpStatus: null } });
 });
 
 it('changes answer policy through the captured-Home client, real Action executor and repository', async () => {
@@ -475,7 +546,7 @@ it('reconciles an unknown model reservation with the retained explicit slot befo
         .toEqual(Array.from({ length: 2 }, () => ({ participant: { kind: 'model', participantSlotId: 'retained-slot', launch } })));
 });
 
-it.each(['success', 'repeated', 'failed', 'pending', 'unknown', 'approval', 'removed', 'bound', 'edited', 'birth_edited', 'unmounted', 'disabled', 'unavailable', 'retired', 'context', 'superseded'] as const)(
+it.each(['crew', 'crew-no-machine', 'success', 'repeated', 'multiple', 'multiple-passage', 'failed', 'pending', 'unknown', 'approval', 'removed', 'bound', 'edited', 'birth_edited', 'unmounted', 'disabled', 'unavailable', 'retired', 'context', 'superseded'] as const)(
     'offers a reserved model slot in the actual composer and starts it only on Send before posting a real Session mention (%s)', async scenario => {
     await loadSyncSingletonForTests();
     const serverUrl = 'https://model-mention.test';
@@ -485,7 +556,40 @@ it.each(['success', 'repeated', 'failed', 'pending', 'unknown', 'approval', 'rem
     connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId: 'srv_model_mention', accountId: 'alice', credentials: { token },
         request: createSessionReadBatchFetchBoundary(homes.request) });
     spawnServerId = serverId;
-    await installOwnMachine(serverId);
+    const isCrew = scenario === 'crew' || scenario === 'crew-no-machine';
+    if (scenario === 'crew-no-machine') answerOwnRoleChanges(serverId);
+    else await installOwnMachine(serverId);
+    if (scenario === 'crew') {
+        const sessionId = 'owned-model-session';
+        const sessionPath = `/v2/sessions/${sessionId}`;
+        const sessionAnswer = { select: () => boundModelSessionId === sessionId
+            ? { body: createPlainSessionByIdResponseFixture(createSessionFixture({ id: sessionId, serverId, active: true,
+                metadata: { path: '/workspace', host: 'model-machine', machineId: 'machine-a', flavor: 'codex' } })) }
+            : { status: 404, body: { error: 'Session not found' } } };
+        homes.answer(serverId, sessionPath, sessionAnswer);
+        homes.answer(serverId, `${sessionPath}?accessProjectionVersion=1`, sessionAnswer);
+    }
+    if (isCrew) {
+        // The Role names no Agent, so the start reads the Account's catalog for its default one.
+        homes.answer(serverId, ACP_CATALOG_ROWS_ROUTE_V1, { body: AcpCatalogRowReadResponseV1Schema.parse({
+            status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, definitions: [] } } }) });
+        const crew = CrewArtifactV1Schema.parse({ name: 'Review Crew',
+            members: [{ rowId: 'reviewer', as: 'session', roleId: 'assistant', job: 'Review' }] });
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'alice', encryptionMode: 'plain' });
+        artifacts.replaceStoredRow({
+            id: 'review-crew', ownerAccountId: 'alice', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
+            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, header: encodePlainArtifactStoredContent(buildCrewArtifactHeaderV1(crew)),
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify(crew) }),
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        });
+        for (const route of ['/v1/artifacts/review-crew', '/v1/artifacts/read']) {
+            homes.answer(serverId, route, { select: async (_input, { url, init }) => {
+                const address = new URL(url);
+                const response = await artifacts.handle(address.pathname + address.search, init);
+                return response ? { status: response.status, body: await response.json() } : undefined;
+            } });
+        }
+    }
     const scope = { serverId, accountId: 'alice' };
     const thread = answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });
     const client = createDiscussionClient({ scope, availability: 'available' });
@@ -494,25 +598,50 @@ it.each(['success', 'repeated', 'failed', 'pending', 'unknown', 'approval', 'rem
     if (created.kind !== 'succeeded') throw new Error(JSON.stringify(created));
     const discussionId = created.value.discussion.id;
     const path = `/v1/discussions/${discussionId}`;
-    const launch = DiscussionModelParticipantLaunchV1Schema.parse({ executionTarget: { serverId, machineId: 'machine-a' },
+    const launch = DiscussionReservedParticipantLaunchV1Schema.parse(isCrew ? {
+        kind: 'crew_member', crewId: 'review-crew', crewRowId: 'reviewer',
+        display: { name: 'Reviewer', modelId: 'gpt-6-luna', agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+    } : { executionTarget: { serverId, machineId: 'machine-a' },
         directory: { kind: 'path', path: '/workspace' },
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
         configuration: { mode: { value: null, updatedAtMs: 1 }, model: { value: 'gpt-6-luna', updatedAtMs: 1 },
             permissionIntent: { value: 'read-only', updatedAtMs: 1 }, options: {} } });
     const model = { participant: { kind: 'model' as const, participantSlotId: 'saved-mention-slot' }, launch,
-        sessionId: null, answerPolicy: 'reads_only' as const, createdAt: 1 };
+        sessionId: null, answerPolicy: 'when_addressed' as const, createdAt: 1 };
     const roster = DiscussionParticipantsListResponseV1Schema.parse({ discussionId, ownerAccountId: 'alice', access: 'owner', grants: [], participants: [model] });
+    const secondModel = { ...model, participant: { kind: 'model' as const, participantSlotId: 'second-mention-slot' } };
+    const throughPassage = scenario === 'multiple-passage';
+    const multiple = scenario === 'multiple' || throughPassage;
+    const additionalModels = multiple ? [secondModel] : [];
     let currentPolicy: (typeof roster.participants)[number]['answerPolicy'] = model.answerPolicy;
     let loseInvite = false;
     const currentModel = () => ({ ...model, sessionId: boundModelSessionId, answerPolicy: currentPolicy });
-    homes.answer(serverId, `${path}/participants`, { select: () => ({ body: { ...roster, participants: [currentModel()] } }) });
+    const currentModels = () => [currentModel(), ...additionalModels.map(reserved => ({
+        ...reserved, sessionId: spawnRequests.some(request => request.creationKey === reserved.participant.participantSlotId)
+            ? 'second-owned-model-session' : null,
+    }))];
+    homes.answer(serverId, `${path}/participants`, { select: () => ({ body: { ...roster, participants: currentModels() } }) });
     homes.answer(serverId, `POST ${path}/participants/invite`, { select: input => {
-        expect(DiscussionInviteRequestV1Schema.parse(input)).toEqual({ participant: { ...model.participant, launch }, answerPolicy: currentPolicy });
+        const request = DiscussionInviteRequestV1Schema.parse(input);
+        const reserved = request.participant.kind === 'model' && request.participant.participantSlotId === secondModel.participant.participantSlotId
+            ? secondModel : currentModel();
+        expect(request).toEqual({ participant: { ...reserved.participant, launch }, answerPolicy: currentPolicy });
         if (loseInvite) { loseInvite = false; return { dispatchThenFail: true }; }
         return { body: { discussionId, ownerAccountId: 'alice', access: 'owner', grants: [], changed: false,
-            modelParticipant: currentModel() } };
+            modelParticipant: reserved } };
     } });
-    const repository = createDiscussionRepository({ scope, address: { serverId }, client });
+    let repository: ReturnType<typeof createDiscussionRepository>;
+    if (throughPassage) {
+        const { resolveServerCredentialAccountScope } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+        const resolution = await resolveServerCredentialAccountScope(serverId);
+        if (resolution.kind !== 'bound') throw new Error(`Passage Home credentials: ${resolution.kind}`);
+        const { scope: passageScope } = resolution;
+        const { getDiscussionRepository } = await import('@/sync/ops/discussions/discussionRepositoryRegistry');
+        repository = getDiscussionRepository({ scope: passageScope, address: { serverId: passageScope.serverId },
+            client: createDiscussionClient({ scope: passageScope, availability: 'available' }) });
+    } else {
+        repository = createDiscussionRepository({ scope, address: { serverId }, client });
+    }
     await repository.refreshDiscussion(discussionId);
     const { DiscussionComposer } = await import('@/components/discussions/DiscussionComposer');
     const { AgentInput } = await import('@/components/sessions/agentInput');
@@ -521,6 +650,7 @@ it.each(['success', 'repeated', 'failed', 'pending', 'unknown', 'approval', 'rem
     const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
     const { renderScreen, act } = await import('@/dev/testkit');
     let posted: Promise<unknown> | undefined;
+    let mentionOutcome: unknown;
     let disabled = false;
     let available = true;
     let currentDiscussionId = discussionId;
@@ -540,12 +670,13 @@ it.each(['success', 'repeated', 'failed', 'pending', 'unknown', 'approval', 'rem
                     '@/components/discussions/prepareDiscussionParticipantMentions');
                 const result = await prepareDiscussionParticipantMentions({ document, discussionId: currentDiscussionId, repository,
                     inviteExecutable: management.inviteExecutable, isCurrent });
+                mentionOutcome = result;
                 return result.kind === 'ready' ? result.content : null;
             },
             onSend: content => { posted = repository.post({ discussionId, localId: 'model-question', content }); },
         });
     }
-    const throughDetails = ['success', 'repeated', 'failed', 'pending', 'unknown', 'approval', 'removed', 'bound'].includes(scenario);
+    const throughDetails = ['crew', 'success', 'repeated', 'multiple', 'failed', 'pending', 'unknown', 'approval', 'removed', 'bound'].includes(scenario);
     const { DiscussionDetailsView } = throughDetails
         ? await import('@/components/discussions/DiscussionDetailsView') : { DiscussionDetailsView: null };
     const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
@@ -559,38 +690,56 @@ it.each(['success', 'repeated', 'failed', 'pending', 'unknown', 'approval', 'rem
         homes.answer(serverId, '/v1/features/authenticated', { body: features });
         primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
     }
-    const element = () => DiscussionDetailsView ? React.createElement(DiscussionDetailsView, {
-        target: { kind: 'discussion', address: { serverId }, discussionId }, active: true, standaloneSurface: true,
-    }) : React.createElement(Harness);
-    const screen = await renderScreen(element(), throughDetails ? { wrapper: AppPaneProvider } : {});
+    const { ArtifactPassageThreadReply } = throughPassage
+        ? await import('@/components/artifacts/ArtifactPassageThreadReply') : { ArtifactPassageThreadReply: null };
+    const element = () => {
+        if (ArtifactPassageThreadReply) return React.createElement(ArtifactPassageThreadReply, {
+            serverId, discussionId, resolveAccountLabel: () => null, resolveSessionLabel: () => null, onOpen: () => {},
+        });
+        return DiscussionDetailsView ? React.createElement(DiscussionDetailsView, {
+            target: { kind: 'discussion', address: { serverId }, discussionId }, active: true, standaloneSurface: true,
+        }) : React.createElement(Harness);
+    };
+    const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+    const screen = await renderScreen(throughPassage
+        ? React.createElement(InjectedAuthProvider, { credentials: connection.credentials, authenticatedDisplay: true, children: element() })
+        : element(), throughDetails || throughPassage ? { wrapper: AppPaneProvider } : {});
     const entered = createDeferred<void>();
     const release = createDeferred<void>();
     let unmounted = false;
     try {
         const input = () => screen.root.findByType(AgentInput);
-        await vi.waitFor(() => expect(screen.root.findAllByType(AgentInput)).toHaveLength(1));
+        await vi.waitFor(() => expect(screen.root.findAllByType(AgentInput),
+            JSON.stringify({ summary: repository.getSnapshot().threads[discussionId]?.summary?.id,
+                composers: screen.root.findAllByType(DiscussionComposer).length })).toHaveLength(1));
         const suggestions = await input().props.autocompleteSuggestions('@', new AbortController().signal);
         const selected = suggestions.find((item: { structuredInput?: { ref?: string } }) => item.structuredInput?.ref?.includes('saved-mention-slot'));
         expect(selected, JSON.stringify(suggestions)).toBeDefined();
-        expect(selected.label).toContain('gpt-6-luna');
+        expect(selected.label).toContain(isCrew ? 'Reviewer' : 'gpt-6-luna');
         homes.answer(serverId, `${path}/participants`, { select: () => ({ body: DiscussionParticipantsListResponseV1Schema.parse({ ...roster,
             participants: [...Array.from({ length: 24 }, (_, index) => ({ participant: { kind: 'session', sessionId: `unrelated-session-${index}` },
-                answerPolicy: 'when_addressed', createdAt: 1 })), currentModel()],
+                answerPolicy: 'when_addressed', createdAt: 1 })), ...currentModels()],
         }) }) });
-        const narrowed = await input().props.autocompleteSuggestions('@gpt-6-luna', new AbortController().signal);
-        expect(narrowed).toMatchObject([{ structuredInput: { ref: selected.structuredInput.ref } }]);
+        const narrowed = await input().props.autocompleteSuggestions(isCrew ? '@Reviewer' : '@gpt-6-luna', new AbortController().signal);
+        expect(narrowed).toEqual(expect.arrayContaining([expect.objectContaining({ structuredInput: expect.objectContaining({ ref: selected.structuredInput.ref }) })]));
+        expect(narrowed).toHaveLength(multiple ? 2 : 1);
+        const second = narrowed.find((item: { structuredInput?: { ref?: string } }) => item.structuredInput?.ref?.includes('second-mention-slot'));
+        if (multiple) expect(second).toBeDefined();
         expect(await input().props.autocompleteSuggestions('@file:gpt-6-luna', new AbortController().signal)).toEqual([]);
         expect(await input().props.autocompleteSuggestions('/gpt-6-luna', new AbortController().signal)).toEqual([]);
         expect(spawnRequests).toEqual([]);
         expect(homes.requestsFor(`${path}/participants/invite`)).toEqual([]);
         await act(async () => {
-            const text = scenario === 'repeated' ? `${selected.text} ${selected.text}` : selected.text;
+            const extra = multiple ? [second!, selected] : scenario === 'repeated' ? [selected] : [];
+            const text = [selected, ...extra].map(mention => mention.text).join(' ');
+            let start = 0;
             input().props.onChangeText(text);
-            input().props.onStructuredInputMentionsChange([
-                { ...selected.structuredInput, tokenText: selected.text, start: 0, end: selected.text.length },
-                ...(scenario === 'repeated' ? [{ ...selected.structuredInput, tokenText: selected.text,
-                    start: selected.text.length + 1, end: text.length }] : []),
-            ]);
+            input().props.onStructuredInputMentionsChange([selected, ...extra].map(mention => {
+                const end = start + mention.text.length;
+                const range = { ...mention.structuredInput, tokenText: mention.text, start, end };
+                start = end + 1;
+                return range;
+            }));
         });
         expect(spawnRequests).toEqual([]);
         expect(input().props.disabled, JSON.stringify(homes.requests.map(request => request.path))).toBe(false);
@@ -651,7 +800,14 @@ it.each(['success', 'repeated', 'failed', 'pending', 'unknown', 'approval', 'rem
         await act(async () => { await sending; });
         // Under Ask, the person's own Send is confirmed in place and then goes on.
         expect(vi.mocked(Modal.confirm).mock.calls.length - confirmsBefore).toBe(scenario === 'approval' ? 1 : 0);
-        if (!['success', 'repeated', 'bound', 'approval'].includes(scenario)) {
+        if (scenario === 'crew-no-machine') {
+            expect(mentionOutcome).toMatchObject({ kind: 'refused', outcome: { kind: 'failed', errorCode: 'target_unavailable' } });
+            expect(input().props.value).toBe(selected.text);
+            expect(thread.messages).toHaveLength(1);
+            expect(spawnRequests).toEqual([]);
+            return;
+        }
+        if (!multiple && !['success', 'crew', 'repeated', 'bound', 'approval'].includes(scenario)) {
             expect(thread.messages).toHaveLength(1);
             if (scenario !== 'retired' && !unmounted) expect(input().props.value).toBe(scenario === 'edited' || scenario === 'birth_edited' ? `${selected.text} newer question` : selected.text);
             if (throughDetails) {
@@ -664,7 +820,7 @@ it.each(['success', 'repeated', 'failed', 'pending', 'unknown', 'approval', 'rem
             if (scenario === 'failed' || scenario === 'pending' || scenario === 'unknown') {
                 expect(spawnRequests).toHaveLength(scenario === 'unknown' ? 0 : 1);
                 spawnResultOverride = null;
-                currentPolicy = 'when_addressed';
+                currentPolicy = 'watches_and_speaks_up';
                 homes.answer(serverId, `${path}/participants`, { select: () => ({ body: { ...roster, participants: [currentModel()] } }) });
                 await act(async () => { await input().props.onSend(); });
                 await posted;
@@ -672,26 +828,135 @@ it.each(['success', 'repeated', 'failed', 'pending', 'unknown', 'approval', 'rem
                 expect(spawnRequests).toHaveLength(scenario === 'unknown' ? 1 : 2);
                 if (spawnRequests.length === 2) expect(spawnRequests[1].creationKey).toBe(spawnRequests[0].creationKey);
                 expect(homes.requestsFor(`${path}/participants/invite`).map(request => DiscussionInviteRequestV1Schema.parse(request.input)))
-                    .toEqual(['reads_only', 'when_addressed'].map(answerPolicy => ({ participant: { ...model.participant, launch }, answerPolicy })));
+                    .toEqual(['when_addressed', 'watches_and_speaks_up'].map(answerPolicy => ({ participant: { ...model.participant, launch }, answerPolicy })));
                 expect(thread.messages).toHaveLength(2);
             } else expect(spawnRequests).toHaveLength(scenario === 'birth_edited' || scenario === 'unmounted' ? 1 : 0);
             return;
         }
         await posted;
         await vi.waitFor(() => expect(thread.messages).toHaveLength(2));
-        expect(spawnRequests).toHaveLength(scenario === 'bound' ? 0 : 1);
+        expect(spawnRequests).toHaveLength(scenario === 'bound' ? 0 : multiple ? 2 : 1);
+        if (multiple) expect(spawnRequests.map(request => request.creationKey)).toEqual(
+            [model.participant.participantSlotId, secondModel.participant.participantSlotId]);
         expect(spawnParseIssues).toEqual([]);
+        if (scenario === 'crew') {
+            expect(spawnRequests[0]).toMatchObject({ executionTarget: { machineId: 'machine-a' }, directory: { kind: 'managed' } });
+            expect(homes.requestsFor(`${path}/participants/invite`).map(request => request.input)).toEqual([
+                { participant: { ...model.participant, launch }, answerPolicy: currentPolicy },
+            ]);
+        }
         for (const request of spawnRequests) expect(request).toMatchObject({
-            discussionParticipant: { discussionId, participantSlotId: model.participant.participantSlotId }, initialTriggers: [],
+            discussionParticipant: { discussionId, participantSlotId: request.creationKey }, initialTriggers: [],
         });
         for (const request of spawnRequests) expect(request.initialInput).toBeUndefined();
+        const mention = (sessionId: string, label = 'gpt-6-luna') => ({ t: 'mention', participant: { kind: 'session', sessionId }, label });
         expect(thread.messages.at(-1)?.content).toEqual({ t: 'plain', v: { v: 1, parts: [
-            { t: 'mention', participant: { kind: 'session', sessionId: scenario === 'bound' ? 'already-bound-session' : 'owned-model-session' } },
-            ...(scenario === 'repeated' ? [{ t: 'text', text: ' ' }, { t: 'mention', participant: { kind: 'session', sessionId: 'owned-model-session' } }] : []),
+            mention(scenario === 'bound' ? 'already-bound-session' : 'owned-model-session', isCrew ? 'Reviewer' : undefined),
+            ...(multiple ? [{ t: 'text', text: ' ' }, mention('second-owned-model-session', 'gpt-6-luna 2')] : []),
+            ...(scenario === 'repeated' || multiple ? [{ t: 'text', text: ' ' }, mention('owned-model-session')] : []),
         ] } });
         expect(thread.messages).toHaveLength(2);
     } finally { release.resolve(); if (!unmounted) await screen.unmount(); }
 });
+
+it.each(['ask', 'waiting retry', 'starting', 'running', 'colleague', 'colleague waiting', 'refusal', 'waiting refusal'] as const)(
+    'handles a bound crew Session through the ordinary restart path (%s)', async scenario => {
+        await loadSyncSingletonForTests();
+        const accountId = scenario.startsWith('colleague') ? 'bob' : 'alice';
+        const serverUrl = 'https://crew-restart.test';
+        const serverId = await homes.addHome({ conversationsEnabled: true, name: 'Crew restart', serverUrl,
+            serverIdentityId: 'srv_crew_restart', accountId, currentAccount: true });
+        const token = homes.findByServerUrl(serverUrl)?.token;
+        if (!token) throw new Error('Missing fixture Account token');
+        connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId: 'srv_crew_restart', accountId,
+            credentials: { token }, request: createSessionReadBatchFetchBoundary(homes.request) });
+        spawnServerId = serverId;
+        if (accountId === 'alice') await installOwnMachine(serverId);
+
+        const scope = { serverId, accountId };
+        const thread = answerDiscussionThreadForTests(homes, serverId, { accountId, loseCreate: false, loseFirstRejoin: false });
+        const client = createDiscussionClient({ scope, availability: 'available' });
+        const repository = createDiscussionRepository({ scope, address: { serverId }, client });
+        const created = await client.create({ creationLocalId: 'crew-thread', messageLocalId: 'crew-root',
+            title: 'Review', content: { v: 1, parts: [{ t: 'text', text: 'Review' }] } });
+        if (created.kind !== 'succeeded') throw new Error(JSON.stringify(created));
+        const discussionId = created.value.discussion.id;
+        const path = `/v1/discussions/${discussionId}`;
+        const sessionId = 'owned-model-session';
+        // The Home has committed and bound the Session. Only a terminal launch
+        // settles the failed turn, which is absent while the original runner starts.
+        const firstStartFailed = scenario !== 'starting' && scenario !== 'running';
+        const launch = DiscussionReservedParticipantLaunchV1Schema.parse({
+            kind: 'crew_member', crewId: 'review-crew', crewRowId: 'reviewer', display: { name: 'Reviewer', agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        });
+        const slot = { participant: { kind: 'model', participantSlotId: 'reviewer-slot' }, sessionId,
+            answerPolicy: 'when_addressed', createdAt: 1 };
+        const roster = DiscussionParticipantsListResponseV1Schema.parse({
+            discussionId, ownerAccountId: 'alice', access: accountId === 'alice' ? 'owner' : 'edit', grants: [],
+            participants: [accountId === 'alice' ? { ...slot, launch } : { ...slot, crewInvitation: true, invitedByAccountId: 'alice', display: { name: 'Reviewer', agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' } } }],
+        });
+        homes.answer(serverId, `${path}/participants`, { body: roster });
+        let active = scenario === 'running';
+        let archivedAt = firstStartFailed ? 2 : null;
+        const sessionPath = `/v2/sessions/${sessionId}`;
+        const sessionAnswer = { select: () => ({ body: createPlainSessionByIdResponseFixture(createSessionFixture({
+            id: sessionId, serverId, active, archivedAt,
+            metadata: { path: '/workspace', host: 'model-machine', machineId: 'machine-a', flavor: 'codex' },
+            ...(scenario !== 'starting' ? { latestTurnStatus: 'failed', lastRuntimeIssue: {
+                v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+                code: 'agent_session_error', occurredAt: 2,
+                failureCause: { phase: 'client_start', failureReason: 'unclassified_provider_error', providerErrorCode: 1 },
+            } } : {}),
+        })) }) };
+        homes.answer(serverId, sessionPath, sessionAnswer);
+        homes.answer(serverId, `${sessionPath}?accessProjectionVersion=1`, sessionAnswer);
+        homes.answer(serverId, `POST ${sessionPath}/unarchive`, { select: () => {
+            archivedAt = null;
+            return { body: { archivedAt } };
+        } });
+        const refuse = scenario === 'refusal' || scenario === 'waiting refusal';
+        const resume = vi.fn(() => {
+            if (refuse) return { type: 'error', errorCode: 'agent_cli_not_ready', errorMessage: 'Agent runtime unavailable' };
+            active = true;
+            return { type: 'success', sessionId };
+        });
+        resumeAnswer = resume;
+        const content = { v: 1 as const, parts: [{ t: 'mention' as const, participant: { kind: 'session' as const, sessionId }, label: 'Reviewer' }] };
+        const localId = 'crew-ask';
+        const waiting = scenario === 'waiting retry' || scenario === 'waiting refusal' || scenario === 'colleague waiting';
+        if (waiting) {
+            thread.messages.push(DiscussionMessageV1Schema.parse({ ...thread.messages[0], id: 'waiting-ask', seq: 2, localId, authorAccountId: accountId,
+                content: { t: 'plain', v: content }, participantDeliveryV1: [{ participantSessionId: sessionId, disposition: 'held', code: 'session_input_target_unavailable' }] }));
+            await repository.refreshDiscussion(discussionId);
+            const message = repository.getSnapshot().threads[discussionId]?.messages.find(row => row.id === 'waiting-ask');
+            expect(message?.participantDeliveryV1).toMatchObject([{ disposition: 'held' }]);
+            if (!message) throw new Error('Missing waiting ask');
+            expect(repository.canRetryDelivery(message, roster)).toBe(accountId === 'alice');
+            if (scenario === 'colleague waiting') return;
+        }
+
+        if (scenario === 'running') {
+            getStorage().getState().applySessions([createSessionFixture({ id: sessionId, serverId, active: true })]);
+        }
+        const readCount = () => homes.requestsFor(sessionPath).length + homes.requestsFor(`${sessionPath}?accessProjectionVersion=1`).length;
+        const readsBeforeAsk = readCount();
+        const address = { kind: 'discussion' as const, discussionId };
+        const outcome = waiting ? await repository.retryDelivery(discussionId, 'waiting-ask')
+            : await repository.post({ discussionId, localId, content,
+                draftSubmission: { scope, address, currentness: { address, mutationIds: {} } } });
+        expect(resume, JSON.stringify(outcome)).toHaveBeenCalledTimes(firstStartFailed && accountId === 'alice' ? 1 : 0);
+        if (refuse) {
+            expect(outcome).toMatchObject({ kind: 'failed', errorCode: 'agent_cli_not_ready' });
+            expect(homes.requestsFor(`${path}/messages`).filter(request => request.input)).toEqual([]);
+            expect(thread.messages).toHaveLength(waiting ? 2 : 1);
+            if (waiting) expect(repository.getSnapshot().threads[discussionId]?.messages.at(-1)?.localId).toBe(localId);
+        } else {
+            expect(outcome).toMatchObject({ kind: 'succeeded', value: { message: { localId } } });
+            expect(thread.messages.filter(message => message.localId === localId)).toHaveLength(1);
+            if (waiting) expect(thread.messages.at(-1)?.id).toBe('waiting-ask');
+        }
+        if (scenario === 'running' || accountId === 'bob') expect(readCount() - readsBeforeAsk).toBe(0);
+    });
 
 it.each(['stopped', 'already_stopped', 'active', 'unknown', 'not_found', 'unreadable', 'requested', 'ambiguous', 'detached', 'archive_conflict', 'archive_unavailable', 'account_retired'] as const)(
     'uses ordinary Stop confirmation for participant removal (%s)', async confirmation => {
@@ -780,7 +1045,7 @@ it.each(['stopped', 'already_stopped', 'active', 'unknown', 'not_found', 'unread
     }
     expect(stopRequests[0], JSON.stringify({ outcome, effects })).toMatchObject({ method: `machine-a:${RPC_METHODS.STOP_SESSION}` });
     if (confirmation === 'archive_conflict' || confirmation === 'archive_unavailable') {
-        const code = confirmation === 'archive_conflict' ? 'session_active' : 'unknown_error';
+        const code = confirmation === 'archive_conflict' ? 'session_active' : 'service_unavailable';
         expect(outcome, JSON.stringify({ outcome, effects })).toMatchObject({ kind: 'failed', errorCode: code });
         expect(effects).toEqual(['remove', 'stop', 'archive']);
         expect(archivedAt).toBeNull();

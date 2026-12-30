@@ -1,4 +1,3 @@
-// @happier-test-preparation source
 import '../../../packages/cli-common/registerSourceRuntime.mjs';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -216,6 +215,8 @@ test('the Plugin UI compiler key ignores unrelated lockfile, install-marker and 
   await write('pnpm-workspace.yaml', 'packages: [apps/*, packages/*]\n');
   for (const app of ['ui', 'cli', 'stack']) await write(`apps/${app}/package.json`, JSON.stringify({ name: `@fixture/${app}`, scripts: {} }));
   await write('apps/ui/scripts/prepareSourcePluginUiArtifacts.mjs', 'export const compiler = 1;');
+  const webPublisher = 'apps/stack/scripts/build/build_source_web_ui.mjs';
+  await write(webPublisher, 'export const publication = 1;');
   const { readSourcePluginUiCompilerIdentity } = await import('./prepareSourcePluginUiArtifacts.mjs');
   const key = async () => JSON.stringify((await readSourcePluginUiCompilerIdentity({ compilerRepo: fixture.root })).identity);
   const baseline = await key();
@@ -226,6 +227,8 @@ test('the Plugin UI compiler key ignores unrelated lockfile, install-marker and 
   await write('node_modules/.happier-stack-dependencies-ready', JSON.stringify({ identity: 'install-2', inputs: [] }));
   for (const app of ['ui', 'cli', 'stack']) await write(`apps/${app}/package.json`, JSON.stringify({ name: `@fixture/${app}`, scripts: { added: 'true' } }));
   assert.equal(await key(), baseline, 'unrelated install and host manifest edits keep the compiler key');
+  await write(webPublisher, 'export const publication = 2;');
+  assert.equal(await key(), baseline, 'presentation of finished web artifacts does not invalidate compiler output');
   await write(protocolSubpaths, 'export const hostSubpaths = ["@happier-dev/protocol/additional"];');
   assert.equal(await key(), baseline, 'Protocol external decisions are graph inputs, not part of the shared compiler key');
   await write(contributionCatalog, 'export const catalog = "v2";');

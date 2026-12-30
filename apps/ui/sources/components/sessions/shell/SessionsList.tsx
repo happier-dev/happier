@@ -29,7 +29,9 @@ import {
     type SessionListCorpusStorage,
     type SessionListViewFilterController,
 } from './search/useSessionListViewFilterController';
-import { isLaunchUsable, whenLaunchUsable } from '@/boot/launchCurtain';
+import { isLaunchUsable, useMarkLaunchDestinationBodyMounted, whenLaunchUsable } from '@/boot/launchCurtain';
+import { useArrivalOnAnotherPage } from '@/components/ui/motion/stepMotion/StepMotionStage';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { preloadEnrichedMarkdownRuntime } from '@/components/markdown/enriched/preloadEnrichedMarkdownRuntime';
 import { SessionListViewportDemandPublisher, useSessionListViewStateFromPaneState } from './useSessionListViewState';
 import {
@@ -37,9 +39,9 @@ import {
     useSessionListScrollRetention,
 } from './scroll/useSessionListScrollRetention';
 import { buildSessionListRetentionKey } from './scroll/sessionListRetentionKey';
-import { useSessionListPaneCommands, useVisibleSessionListPaneState, type VisibleSessionListPaneState } from '@/hooks/session/useVisibleSessionListPaneState';
+import { useSessionListPaneCommands, type VisibleSessionListPaneState } from '@/hooks/session/useVisibleSessionListPaneState';
 import { useSessionListLayoutChoice } from '@/hooks/session/sessionListLayoutIntent';
-import { buildSessionListCollapseContextKey } from '@/sync/domains/session/listing/sessionListCollapseState';
+import { useSessionListPaneProjection } from './useSessionListPaneProjection';
 import { sync } from '@/sync/sync';
 import { useSessionDraftCollectionObservation } from '@/components/sessions/drafts/useSessionDraftCollectionObservation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -68,8 +70,9 @@ import {
 import { SessionListRowFactsProvider } from './sessionListRowFacts';
 import { BoardsInboxBoundary } from '@/components/boards/BoardsInboxBoundary';
 import { SessionListSurfaceDataActiveProvider } from './surface/sessionListSurfaceDataActive';
-import { getMyWorkKindOptions, supportsMyWorkSources, widenToAllAccessible, type SessionListViewContext } from './search/sessionListViewFilters';
+import { supportsMyWorkSources, widenToAllAccessible, type SessionListViewContext } from './search/sessionListViewFilters';
 import type { SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import { hasSessionListHomeSelectionGap } from './sessionListViewEmptyStateModel';
 import {
     registerSessionListRouteRemovalRelease,
     type SessionListRouteRemovalNavigation,
@@ -163,6 +166,8 @@ export function SessionsListViewWithFilterController(props: Readonly<{
      * own rows above it, so an empty column still reads as My work.
      */
     emptyBody?: React.ReactNode;
+    /** The phone's first-run body draws its own frame when the list is empty. */
+    firstRunBody?: React.ReactNode;
 }>) {
     const attentionInteraction = useSessionListAttentionInteractionOwner();
     React.useEffect(() => {
@@ -198,6 +203,7 @@ export function SessionsListViewWithFilterController(props: Readonly<{
                 surfaceOwnership={props.surfaceOwnership}
                 leading={props.leading}
                 emptyBody={props.emptyBody}
+                firstRunBody={props.firstRunBody}
             />
             </SessionListAttentionInteractionContext.Provider>
         );
@@ -233,27 +239,17 @@ function SessionsListViewWithResolvedPaneState(props: Readonly<{
     const attentionInteractionHeld = useSessionListAttentionInteractionHeld(attentionInteraction);
     const surfaceOwnership = normalizeSessionListSurfaceOwnership(props.surfaceOwnership);
     const sourceScopeKey = props.filterController.retentionScopeKey;
-    const layout = useSessionListLayoutChoice();
-    const collapseContextKey = buildSessionListCollapseContextKey(props.filterController, layout);
     const retentionIdentity = React.useMemo(() => ({
         storageKind: props.storageKind,
         pathname: props.pathname,
         sourceScopeKey,
     }), [props.pathname, props.storageKind, sourceScopeKey]);
-    const paneState = useVisibleSessionListPaneState(props.storageKind, {
-        collapseContextKey,
+    const paneState = useSessionListPaneProjection(props.storageKind, props.filterController, {
         pathname: props.pathname,
         sessionListSurfaceDataActive: surfaceOwnership.dataActive,
         attentionInteractionHeld: surfaceOwnership.interactive && attentionInteractionHeld,
-        queryHomes: props.filterController.pagingHomes,
-        organizationFilterHomes: props.filterController.homeOptions,
-        emptyQuerySelectionComplete: props.filterController.emptyQuerySelectionComplete,
         corpusStorage: props.corpusStorage,
-        workFilter: props.filterController.displayFilters,
-        workKindOptions: getMyWorkKindOptions(props.filterController),
         discoverAvailableKinds: isSessionListKindSwitchAvailable(surfaceOwnership, props.filterController.fixedShow),
-        spaceMembership: props.filterController.spaceMembership,
-        filterControlsRequired: props.filterController.filterControlsRequired,
     });
     React.useEffect(() => {
         if (!surfaceOwnership.dataActive) return;
@@ -358,6 +354,7 @@ type SessionsListViewContentProps = Readonly<{
     surfaceOwnership?: Partial<SessionListSurfaceOwnership>;
     leading?: React.ReactNode;
     emptyBody?: React.ReactNode;
+    firstRunBody?: React.ReactNode;
 }>;
 
 function SessionsListViewContent(props: SessionsListViewContentProps) {
@@ -388,7 +385,7 @@ function VisibleSessionsListViewContent(
     const styles = sessionListStyles;
     const maxWidthStyle = useLayoutMaxWidthStyle();
     const show = props.filterController.displayFilters.show;
-    const runsPresentation = show.length === 1 && show[0] === 'runs';
+    const runsPresentation = props.filterController.fixedShow === 'runs';
     const contentContainerStyle = React.useMemo(
         () => [styles.contentContainer, runsPresentation ? null : maxWidthStyle],
         [maxWidthStyle, runsPresentation, styles.contentContainer],
@@ -664,7 +661,8 @@ function VisibleSessionsListViewContent(
         [filterSummaryLabel, props.filterController.resetFilters],
     );
 
-    const showReachabilityLine = props.emptyBody == null && queryVisibleSessionCount > 0;
+    const showReachabilityLine = props.emptyBody == null && queryVisibleSessionCount > 0
+        && !hasSessionListHomeSelectionGap(queryPresentationState?.presentation);
     const reachabilityLine = React.useMemo(() => (
         showReachabilityLine ? (
             <HomeReachabilityGate variant="line" relevantServerIds={queryPresentationState?.selectedHomeServerIds}>
@@ -676,6 +674,18 @@ function VisibleSessionsListViewContent(
     const listLeading = React.useMemo(() => !scrollsLeading ? undefined : (
         <>{props.leading}{reachabilityLine}</>
     ), [props.leading, reachabilityLine, scrollsLeading]);
+
+    const presented = useLayoutPresentationActive();
+    // Only work itself takes the place of the first run. A source that failed to answer does not hide it.
+    const hasWork = queryVisibleSessionCount > 0 || mixedRows.entries.length > 0;
+    const firstRunTabDecided = presented && Boolean(props.firstRunBody) && hasWork;
+    useArrivalOnAnotherPage(firstRunTabDecided);
+    useMarkLaunchDestinationBodyMounted(firstRunTabDecided);
+    const firstRunPending = isMyWorkFirstAnswerPending(sources)
+        || [...unboundHomes.values()].some(home => home.kind === 'resolving');
+    if (props.firstRunBody && !hasWork && !firstRunPending) {
+        return <>{props.firstRunBody}</>;
+    }
 
     return (
         <SessionSectionDraftContext.Provider value={viewState.sectionDraftController}>

@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { ProviderUsageSourceV1Schema } from '@happier-dev/protocol/providers/contributions';
+import { ProviderUsageParseResultV1Schema, type ProviderUsageSourceV1 } from '@happier-dev/protocol/providers/contributions';
 import { createProviderErrorV1, type ProviderErrorCodeV1 } from '@happier-dev/protocol/providers/errors';
+import { acquireProviderConnectionUsageV1 } from '@happier-dev/protocol/providers/acquireProviderConnectionUsageV1';
 import { DaemonProviderUsageRefreshResponseV1Schema } from '@happier-dev/protocol/rpc';
 import { formatUsageCost } from '@happier-dev/protocol/usage/usageFormatting';
 
@@ -10,19 +11,15 @@ import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { t } from '@/text';
 import { presentProviderConnectionUsage } from '@/sync/domains/connectedServices/accountUsage/presentProviderConnectionUsage';
 
+import { OPENROUTER_PROVIDER_CONTRIBUTION } from '../../../../../../packages/plugins/openrouter/src/provider/contribution';
+import { parseOpenRouterKeyUsage } from '../../../../../../packages/plugins/openrouter/src/provider/usage/parsers';
+
 import { ProviderConnectionUsageSectionView } from './ProviderConnectionUsageSection';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 
-const keySource = ProviderUsageSourceV1Schema.parse({
-    id: 'key-usage', endpointTemplateId: 'chat', path: '/api/v1/key', parser: 'key',
-});
-const creditSource = ProviderUsageSourceV1Schema.parse({
-    id: 'account-credits', endpointTemplateId: 'chat', path: '/api/v1/credits', parser: 'credits',
-    billingCredential: { slotId: 'managementKey', title: 'Management key', keyUrl: 'https://example.com/keys',
-        destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } },
-});
+const [keySource, creditSource] = OPENROUTER_PROVIDER_CONTRIBUTION.usageSources;
 
 /** A refresh that answered, with one failed source per entry, exactly as the daemon reports it. */
 function failedRefresh(failures: Readonly<Record<string, ProviderErrorCodeV1>>) {
@@ -51,7 +48,7 @@ async function renderSection(
         <ItemList>
             <ProviderConnectionUsageSectionView
                 providerName="OpenRouter" websiteUrl="https://openrouter.ai" presentation={presentation} refreshing={false} failed={false}
-                refresh={refresh} onOpenApproval={null} isBillingKeySaved={() => true}
+                refresh={refresh} onOpenApproval={null} isBillingKeySaved={slotId => presentation.billingSlots.some(slot => slot.slotId === slotId && slot.bound)}
                 onChooseBillingKey={onChooseBillingKey} onChooseApiKey={onChooseApiKey}
             />
         </ItemList>,
@@ -118,7 +115,7 @@ describe('ProviderConnectionUsageSectionView failure recovery', () => {
         expect(actionTitle(screen, KEY_ACTION)).toBe('Retry');
         expect(actionTitle(screen, CREDITS_ACTION)).toBe('Replace');
         await screen.pressByTestIdAsync(CREDITS_ACTION);
-        expect(onChooseBillingKey).toHaveBeenCalledWith('managementKey', undefined);
+        expect(onChooseBillingKey).toHaveBeenCalledWith('managementKey', 'repair');
         await screen.pressByTestIdAsync(KEY_ACTION);
         expect(refresh).toHaveBeenCalledOnce();
         expect(onChooseApiKey).not.toHaveBeenCalled();
@@ -161,7 +158,72 @@ describe('ProviderConnectionUsageSectionView failure recovery', () => {
 });
 
 describe('ProviderConnectionUsageSectionView without a machine', () => {
-    async function renderUnchecked(sources: readonly (typeof keySource)[]) {
+    const asOf = 'provider-connection-usage:as-of';
+    const allowance = 'provider-connection-usage:meter:key-allowance';
+    const addManagementKey = 'provider-connection-usage:billing-key:managementKey.choose';
+
+    async function renderRefresh(data: Record<string, number | null> | null) {
+        const sources = [keySource, creditSource];
+        const result = await acquireProviderConnectionUsageV1({
+            providerId: OPENROUTER_PROVIDER_CONTRIBUTION.id, identity: {}, sources, now: () => 1_000, staleAfterMs: 60_000,
+            async read(source) {
+                if (source.id === creditSource.id) return { status: 'not_configured' };
+                if (data === null) return { status: 'error', error: createProviderErrorV1('provider_contribution_unavailable', {}) };
+                const { meters } = ProviderUsageParseResultV1Schema.parse(parseOpenRouterKeyUsage({ data }));
+                return { status: 'observed', subject: 'key', meters };
+            },
+        });
+        expect(result).toMatchObject({ status: 'success', sources: [
+            { sourceId: keySource.id, status: data === null ? 'error' : 'ok' },
+            { sourceId: creditSource.id, status: 'not_configured' },
+        ] });
+        return renderSection(presentProviderConnectionUsage({
+            sources,
+            isBillingSlotBound: () => false,
+            view: {
+                result,
+                snapshotsBySourceId: Object.fromEntries(result.status === 'success'
+                    ? result.sources.flatMap(source => source.status === 'ok' ? [[source.sourceId, source.snapshot]] : []) : []),
+                stateBySourceId: {},
+            },
+        }));
+    }
+
+    it('shows key spend with an optional Management key for the unread Account balance', async () => {
+        const { screen, onChooseBillingKey } = await renderRefresh({ usage: 4, limit: 10, limit_remaining: 7 });
+        expect(screen.findByTestId(asOf)).not.toBeNull();
+        expect(screen.getTextContent()).toContain(formatUsageCost(4, 'USD'));
+        expect(String(screen.findByTestId(allowance)?.props.accessibilityLabel)).toContain(formatUsageCost(7, 'USD'));
+        expect(screen.getTextContent()).toContain(t('settingsProvidersCollection.usage.billingKeyMissing'));
+        await screen.pressByTestIdAsync(addManagementKey);
+        expect(onChooseBillingKey).toHaveBeenCalledWith('managementKey', undefined);
+    });
+
+    it('shows the failed key read with Retry and still offers to add a Management key', async () => {
+        const { screen, refresh } = await renderRefresh(null);
+        expect(screen.findByTestId(asOf)).toBeNull();
+        expect(screen.getTextContent()).toContain(t('settingsProvidersCollection.usage.keyFailed'));
+        expect(screen.findByTestId(addManagementKey)).not.toBeNull();
+        await screen.pressByTestIdAsync(KEY_ACTION);
+        expect(refresh).toHaveBeenCalledOnce();
+    });
+
+    it('shows spend for an uncapped key without inventing a remaining allowance', async () => {
+        const { screen } = await renderRefresh({ usage: 4, limit: null, limit_remaining: null });
+        expect(screen.findByTestId(asOf)).not.toBeNull();
+        expect(screen.getTextContent()).toContain(formatUsageCost(4, 'USD'));
+        expect(String(screen.findByTestId(allowance)?.props.accessibilityLabel)).toContain(t('common.unavailable'));
+    });
+
+    it('gives a single reason and no timestamp when an uncapped key has no figures', async () => {
+        const { screen } = await renderRefresh({ limit: null, limit_remaining: null });
+        expect(screen.findByTestId(asOf)).toBeNull();
+        expect(screen.findByTestId('provider-connection-usage:unavailable')).not.toBeNull();
+        expect(screen.findByTestId(allowance)).toBeNull();
+        expect(screen.findByTestId(addManagementKey)).not.toBeNull();
+    });
+
+    async function renderUnchecked(sources: readonly ProviderUsageSourceV1[]) {
         const presentation = presentProviderConnectionUsage({ sources, isBillingSlotBound: () => false, view: null });
         return renderScreen(
             <ItemList>

@@ -1,8 +1,10 @@
-import { APPROVAL_REQUESTER_NOT_ASKABLE_MESSAGE_V1, ApprovalExecutionOriginV1Schema, ApprovalRequestOriginV1Schema, isApprovalRequesterConfirmationBoundToOriginV1, type ApprovalRequesterConfirmationV1, type ApprovalExecutionOriginCallerV1, type ApprovalExecutionOriginV1, type ApprovalRequest, type ApprovalRequestOriginV1 } from '../../approvals/approvalRequestV1.js';
+import { APPROVAL_REQUESTER_NOT_ASKABLE_MESSAGE_V1, ApprovalExecutionOriginV1Schema, ApprovalRequestOriginV1Schema, isApprovalRequesterConfirmationBoundToOriginV1, isOwnEncryptedSessionApprovalProposalV1, type ApprovalRequesterConfirmationV1, type ApprovalExecutionOriginCallerV1, type ApprovalExecutionOriginV1, type ApprovalRequest, type ApprovalRequestOriginV1 } from '../../approvals/approvalRequestV1.js';
+import { isSharedRequesterActionV1 } from '../actionRequestAttributionV1.js';
 import type { ActionExecuteResult } from '../actionExecutionResult.js';
-import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, isOriginalAccountAskActionIdV1, isSessionMessageApprovalActionV1, type ActionId } from '../actionIds.js';
+import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isSessionSpawnNewActionIdV1, isOriginalAccountAskActionIdV1, isSessionMessageApprovalActionV1, type ActionId } from '../actionIds.js';
 import { SESSION_AGENT_TRANSITION_ACTION_ID_V1 } from '../sessionAgentTransitionActionIdsV1.js';
 import { deriveWorkflowSessionInputLocalIdV2 } from '../../sessions/messages/sessionInputAdmission.js';
+import { requiresLiveApprovalInput } from '../specs/definition.js';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '../actionSpecs.js';
 import { bindSessionStateFieldBasisToApprovalInputV1 } from '../sessionStateFieldActions.js';
 import type { ActionCaller, ActionExecutorContext } from './types.js';
@@ -26,6 +28,7 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '../externalActionE
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { MachineServiceLogsReadInputV1Schema } from '../../local/services/nativeLogsV1.js';
 import { isPresentUserHostInvocation } from '../invocationAuthority.js';
+import { DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { isDaemonIndependentSessionRead } from '../originalExecution.js';
 import { isMachinePresetFiniteOperationActionIdV1 } from '../../machines/managed/machinePresetActionIdsV1.js';
 
@@ -100,19 +103,20 @@ export function resolveApprovalOriginForRequest(
 export function projectActionApprovalOrigin(
   actionId: ActionId,
   origin: ApprovalRequestOriginV1 | null,
+  input: unknown,
   observationOnly = false,
 ): ApprovalRequestOriginV1 | null {
-  if (!origin || getActionSpec(actionId).approvalInputCustody !== 'live_only'
+  if (!origin || !requiresLiveApprovalInput(getActionSpec(actionId), input)
     && !(observationOnly && actionId === 'plugins.settings.set')) return origin;
   const { toolInput: _privateInput, ...provenance } = origin;
   return provenance;
 }
 
-export function projectActionObservationContext(actionId: ActionId, context: ActionExecutorContext): ActionExecutorContext {
-  if (getActionSpec(actionId).approvalInputCustody !== 'live_only' && actionId !== 'plugins.settings.set'
+export function projectActionObservationContext(actionId: ActionId, input: unknown, context: ActionExecutorContext): ActionExecutorContext {
+  if (!requiresLiveApprovalInput(getActionSpec(actionId), input) && actionId !== 'plugins.settings.set'
     || !context.approvalOrigin) return context;
   return { ...context, approvalOrigin: projectActionApprovalOrigin(actionId,
-    resolveApprovalOriginForRequest(context.approvalOrigin, null), true) };
+    resolveApprovalOriginForRequest(context.approvalOrigin, null), input, true) };
 }
 
 export function resolveApprovalRequestingSessionId(
@@ -247,6 +251,12 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
     (stepSessionBinding ? undefined : params.context.externalActionExecutionAuthorization) ?? requesterStart;
   const contextTarget = requesterStart?.binding.target ?? params.context.externalActionTarget;
   const keepExactEnvelope = inputAuthorization?.binding.actionId === params.actionId && Boolean(params.context.originalActionEnvelope);
+  const envelope = params.context.originalActionEnvelope;
+  const proposalKeyEvidence = params.requesterConfirmation && caller.kind === 'session' && inputAuthorization && !keepExactEnvelope
+    && !inputAuthorization.invocationTransportKey && isOwnEncryptedSessionApprovalProposalV1(inputAuthorization.binding)
+    && envelope?.v === 2 && !envelope.invocationKeys && !envelope.managedCreationCodec ? envelope
+    : !envelope && params.actionId === DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1
+      ? params.context.prepareDeploymentSaveApprovalKeyEvidence?.(params.input) : undefined;
   let externalAuthorization = inputAuthorization;
   if (inputAuthorization?.invocationTransportKey && !keepExactEnvelope) {
     const { invocationTransportKey: _key, ...authorization } = inputAuthorization;
@@ -381,32 +391,41 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
       ? normalizeId(params.context.actionCaller.materialization?.machineId) : '');
   // Capture the host's admitted execution Machine now. Other Machine provenance
   // alone does not select a target, and a contextual Session does not replace it.
-  const executionTarget = originalAccountAsk ? undefined : externalTarget
+  const cliSessionStartTarget = isSessionSpawnNewActionIdV1(params.actionId)
+    && surface === 'cli' && caller.kind === 'host' && !externalAuthorization && !externalCredential
+    && params.context.requesterReviewRequired && machineId && machineId === normalizeId(inputExecutionTarget.machineId)
+    ? { kind: 'machine' as const, machineId } : undefined;
+  const executionTarget = originalAccountAsk ? undefined : cliSessionStartTarget ?? externalTarget
     ?? (machineId && normalizeId(params.context.defaultSessionMachineId)
       ? { kind: 'machine' as const, machineId } : undefined);
-  // Approval replay restores only a Workflow leaf's depth; a Session-origin
-  // stamp travels in its own signed root, not in this approval origin.
   const admittedWorkflowLeafDepth = params.context.actionCaller?.kind === 'workflowRun'
     ? readAdmittedAgentStartV1(params.actionId, params.context, inputRecord)?.workDepth : undefined;
   const requestId = normalizeId(params.context.actionRequestId) || normalizeId(inputRecord.creationKey);
   const workflowInput = params.context.workflowSessionInput;
-  // An approved message replays as the step that asked, so it keeps that step's record.
+  // Replay can reopen the accepted step's custody and Role references by its existing invocation record.
   const workflowInvocationRecordId = caller.kind === 'workflowRun' && workflowInput?.purpose === 'invocation'
     && workflowInput.runId === caller.runId && (isSessionMessageApprovalActionV1(params.actionId) || params.actionId === SESSION_AGENT_TRANSITION_ACTION_ID_V1
       || params.actionId === EXECUTION_RUN_SEND_ACTION_ID_V1
-        && requestId === `${deriveWorkflowSessionInputLocalIdV2(workflowInput)}:execution-run-send`)
+        && requestId === `${deriveWorkflowSessionInputLocalIdV2(workflowInput)}:execution-run-send`
+      || params.actionId === EXECUTION_RUN_START_ACTION_ID_V1 && !!params.context.workflowRoleReferences?.length
+        && requestId === `${deriveWorkflowSessionInputLocalIdV2(workflowInput)}:execution-run-start`)
     ? workflowInput.invocationRecordId : undefined;
   // The turn a message starts runs at its step's depth.
   const workflowLeafDepth = isSessionMessageApprovalActionV1(params.actionId) && workflowInvocationRecordId !== undefined
     ? workflowInput?.workDepth : admittedWorkflowLeafDepth;
+  // A scoped start replayed by the App still carries the admitted child's depth.
+  const agentStartWorkDepth = params.context.scopedRequesterSessionStart
+    ? params.context.agentStartWorkDepth : workflowLeafDepth;
   const candidate = {
     v: 1,
     authority,
     surface,
     ...(params.context.callerSurface ? { callerSurface: params.context.callerSurface } : {}),
     ...(params.context.approvalProfileId === undefined ? {} : { approvalProfileId: params.context.approvalProfileId }),
+    ...(params.context.approvalProfileTeamOrGroupDerived === undefined ? {}
+      : { approvalProfileTeamOrGroupDerived: params.context.approvalProfileTeamOrGroupDerived }),
     ...(params.approvalProfileSource ? { approvalProfileSource: params.approvalProfileSource } : {}),
-    ...(workflowLeafDepth === undefined ? {} : { agentStartWorkDepth: workflowLeafDepth }),
+    ...(agentStartWorkDepth === undefined ? {} : { agentStartWorkDepth }),
     ...(workflowInvocationRecordId === undefined ? {} : { workflowInvocationRecordId }),
     caller,
     ...(grantCallerMaterialization ? { pluginPermissionGrantCallerMaterializationV1: grantCallerMaterialization } : {}),
@@ -433,8 +452,9 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
     // Replay resumes that same root, so retain exactly what its context holds.
     // A readable envelope repeats the input, so live-only input stays with the waiting invocation.
     ...(externalAuthorization?.binding.actionId === params.actionId && params.context.originalActionEnvelope
-      && !(params.context.originalActionEnvelope.v === 1 && getActionSpec(params.actionId).approvalInputCustody === 'live_only')
+      && !(params.context.originalActionEnvelope.v === 1 && requiresLiveApprovalInput(getActionSpec(params.actionId), params.admittedInput ?? params.input))
       ? { originalActionEnvelope: params.context.originalActionEnvelope } : {}),
+    ...(proposalKeyEvidence ? { proposalKeyEvidence } : {}),
     ...(externalActionInputSignature ? { externalActionInputSignature } : {}),
     ...(targetSessionId ? { sessionId: targetSessionId } : {}),
     ...(params.context.sessionTargetsV1 ? { sessionTargetsV1: params.context.sessionTargetsV1 } : {}),
@@ -479,6 +499,20 @@ export function resolveApprovalResultPublicationMachineIdV1(
   origin: Pick<ApprovalExecutionOriginV1, 'requesterSessionMachineId' | 'machineId'>,
 ): string | undefined {
   return origin.requesterSessionMachineId ?? origin.machineId;
+}
+
+/**
+ * The App can follow a signed request's Session under its own Account. For another person's request, only the asking
+ * computer can publish using the retained requester. An older unsigned request may also have a transport fallback.
+ */
+export function resolveAppApprovalResultPublicationRouteV1(origin: ApprovalExecutionOriginV1) {
+  const { requesterSessionMachineId, externalActionExecutionAuthorization } = origin;
+  if (externalActionExecutionAuthorization && (!requesterSessionMachineId
+    || !isSharedRequesterActionV1({ actionRequestAttributionV1: origin.actionRequestAttributionV1, runtimeAccountId: origin.accountId }))) {
+    return undefined;
+  }
+  const machineId = resolveApprovalResultPublicationMachineIdV1(origin);
+  return machineId ? { machineId, isAskingComputer: requesterSessionMachineId !== undefined } : undefined;
 }
 
 export function isApprovalActionId(actionId: ActionId): boolean {

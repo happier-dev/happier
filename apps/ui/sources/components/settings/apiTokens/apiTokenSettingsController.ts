@@ -1,8 +1,10 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { EMBED_SESSION_BINDING_REQUIRED_ERROR, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListActionOutputV1Schema, formatAccountApiTokenCredentialV1, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensUpdateActionOutputV1Schema, parseAccountApiTokenBearerV1, type AccountApiTokenSummaryV1, type AccountApiTokensUpdateActionInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
-import { ApiTokenGrantV1Schema, isApiTokenGrantRestrictedV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { ApiTokenGrantV1Schema, isApiTokenDeploymentVersionAnswerGrantV1, isApiTokenGrantRestrictedV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { EmbedConfigV1 } from '@happier-dev/protocol/embed';
 import { withApiTokenApprovalSettingsV1 } from '@happier-dev/protocol/auth/apiTokenChildStatementV1';
+import { issuesApiTokenContentRoot } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { isApiTokenStatementCurrentV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 
 import {
@@ -17,7 +19,7 @@ import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { captureServerRequestAuthorityForServerAccountScope, type ServerAccountRequestAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { isCurrentAccountRemoteAssistantGrantProven, readCurrentAccountApiTokenOwnGrant } from '@/sync/api/account/apiTokens';
 import { fetchAccountEncryptionCurrentness, AccountEncryptionCurrentnessReadinessError } from '@/sync/api/account/apiAccountEncryptionMode';
-import { issuesApiTokenContentRoot, prepareApiTokenEncryptionAccess } from '@/sync/ops/account/prepareApiTokenEncryptionAccess';
+import { prepareApiTokenEncryptionAccess } from '@/sync/ops/account/prepareApiTokenEncryptionAccess';
 import { HappyError } from '@/utils/errors/errors';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -56,6 +58,7 @@ export type ApiTokenSettingsErrorCode =
     | 'api_token_required'
     | 'credential_authentication_evidence_limit'
     | 'credential_authentication_evidence_unavailable'
+    | 'team_authentication_required'
     | 'outcome_unknown'
     | 'grant_incomplete'
     | 'approval_profile_changed'
@@ -130,6 +133,7 @@ export type ApiTokenSettingsState = Readonly<{
         acknowledged: boolean;
     }> | null;
     operation: 'revoke' | 'revokeAll' | null;
+    /** The token targeted by the current revocation or its error. */
     operationTokenId: string | null;
     operationError: ApiTokenSettingsErrorCode | null;
     operationNotice: 'revoked' | 'revokedAll' | null;
@@ -169,7 +173,7 @@ export type ApiTokenSettingsController = Readonly<{
     refreshEncryptionAvailability(): Promise<void>;
     setCreateDraft(draft: ApiTokenSettingsState['createDraft']): void;
     resetCreateDraft(): void;
-    createToken(): Promise<void>;
+    createToken(input?: Readonly<{ draft: ApiTokenSettingsState['createDraft']; expiresAt: string | null }>): Promise<void>;
     /** Adopts a human approval's show-once result for its captured Home, without another mint. */
     adoptCreatedToken(input: Readonly<{
         result: unknown;
@@ -259,6 +263,7 @@ function normalizeActionErrorCode(errorCode: unknown): ApiTokenSettingsErrorCode
         case 'api_token_required':
         case 'credential_authentication_evidence_limit':
         case 'credential_authentication_evidence_unavailable':
+        case 'team_authentication_required':
         case 'outcome_unknown':
         case 'grant_incomplete':
         case 'approval_profile_changed':
@@ -582,7 +587,7 @@ export function createApiTokenSettingsController(
             return await use({ credentials, currentness, serverId, serverUrl: profile.serverUrl,
                 serverIdentityId: profile.serverIdentityId, accountId: lifetime.scope.accountId }, authority.request);
         } finally {
-            await authority.release();
+            await releaseCompletedServerRequest(authority);
         }
     };
 
@@ -646,6 +651,7 @@ export function createApiTokenSettingsController(
         const recoveryTokenId = state.recoveryTokenId
             && result.value.tokens.some((token) => token.tokenId === state.recoveryTokenId)
             ? state.recoveryTokenId : null;
+        const recovered = state.recoveryTokenId !== null && recoveryTokenId === null && state.createError === 'outcome_unknown';
         const opened = await openApiTokens(lifetime, result.value.tokens);
         if (opened === null) {
             if (retired || !lifetime.isCurrent()) return false;
@@ -655,6 +661,7 @@ export function createApiTokenSettingsController(
                 isRefreshing: false,
                 listError: 'unavailable',
                 recoveryTokenId,
+                createError: recovered ? null : state.createError,
             });
             return false;
         }
@@ -665,6 +672,7 @@ export function createApiTokenSettingsController(
             tokens: opened.tokens,
             labelFailure: opened.labelFailure,
             recoveryTokenId,
+            createError: recovered ? null : state.createError,
             isRefreshing: false,
             listError: null,
         });
@@ -743,11 +751,12 @@ export function createApiTokenSettingsController(
             publish({ ...state, createDraft: { ...draft }, createError: null });
         },
         resetCreateDraft() {
-            publish({ ...state, createDraft: DEFAULT_DRAFT, createError: null });
+            publish({ ...state, createDraft: DEFAULT_DRAFT, createError: null,
+                operationError: state.operationError === 'team_authentication_required' ? null : state.operationError });
         },
-        async createToken() {
+        async createToken(input) {
             if (retired || activeRequest || creation || state.recoveryTokenId) return;
-            const draft = state.createDraft;
+            const draft = input?.draft ?? state.createDraft;
             const label = draft.label.trim();
             if (!label) { publish({ ...state, createError: 'label_required' }); return; }
             // A limited token sends exactly the grant chosen, and only one the protocol accepts.
@@ -763,7 +772,7 @@ export function createApiTokenSettingsController(
             // Account's list without adopting a server-returned row.
             const limited = grant !== null && isApiTokenGrantRestrictedV1(grant) && draft.embedConfig === undefined ? grant : null;
             const stated = grant && draft.embedConfig ? withApiTokenApprovalSettingsV1(grant) : limited;
-            const expiresAt = resolveApiTokenExpiryInstant(draft.expiryPreset, dependencies.now());
+            const expiresAt = input ? input.expiresAt : resolveApiTokenExpiryInstant(draft.expiryPreset, dependencies.now());
             let finish!: () => void;
             const settled = new Promise<void>(resolve => { finish = resolve; });
             const attempt = {
@@ -773,14 +782,16 @@ export function createApiTokenSettingsController(
                 dismissed: false,
                 tokenId: randomUUID(),
                 // Full access carries the Account's key when chosen. An Embed or limited token gets a key of its own.
-                encrypted: limited ? state.encryptionAvailability === 'ready' : draft.encryptionAccess === true,
+                encrypted: (grant === null || !isApiTokenDeploymentVersionAnswerGrantV1(grant))
+                    && (limited ? state.encryptionAvailability === 'ready' : draft.encryptionAccess === true),
             };
             creation = attempt;
             // A mutation is admitted: the optional availability read no longer
             // has a consumer and must not publish over the attempt.
             availabilityRequest?.abort();
             availabilityRequest = null;
-            publish({ ...state, createPending: true, createError: null });
+            publish({ ...state, createPending: true, createError: null,
+                operationError: state.operationError === 'team_authentication_required' ? null : state.operationError });
             let prepared: (Awaited<ReturnType<typeof prepareApiTokenEncryptionAccess>>
                 & Readonly<{ account: Pick<EncryptionContext, 'serverIdentityId' | 'accountId'> }>) | null = null;
             try {
@@ -827,6 +838,7 @@ export function createApiTokenSettingsController(
                 if (!result.value) {
                     publish({ ...state, createPending: false,
                         createError: result.error,
+                        operationError: result.error === 'team_authentication_required' ? result.error : state.operationError,
                         recoveryTokenId: result.error === 'outcome_unknown' ? attempt.tokenId : null });
                     return;
                 }
@@ -914,7 +926,7 @@ export function createApiTokenSettingsController(
             });
             if (result.error === 'scope_retired' || retired) return false;
             if (!result.value?.revoked) {
-                publish({ ...state, operation: null, operationTokenId: null, operationError: result.error ?? 'not_revoked' });
+                publish({ ...state, operation: null, operationTokenId: tokenId, operationError: result.error ?? 'not_revoked' });
                 return false;
             }
             publish({
@@ -924,7 +936,7 @@ export function createApiTokenSettingsController(
                 operationTokenId: null,
                 operationError: null,
                 operationNotice: 'revoked',
-                recoveryTokenId: state.recoveryTokenId === tokenId ? null : state.recoveryTokenId,
+                ...(state.recoveryTokenId === tokenId ? { recoveryTokenId: null, createError: state.createError === 'outcome_unknown' ? null : state.createError } : {}),
             });
             return true;
         },
@@ -948,7 +960,7 @@ export function createApiTokenSettingsController(
                 operation: null,
                 operationError: null,
                 operationNotice: 'revokedAll',
-                recoveryTokenId: null,
+                ...(state.recoveryTokenId ? { recoveryTokenId: null, createError: state.createError === 'outcome_unknown' ? null : state.createError } : {}),
             });
             return result.value.revokedCount;
         },
@@ -1015,7 +1027,7 @@ export function createApiTokenSettingsController(
             publish({ ...state, accessEdit: null });
         },
         clearOperationFeedback() {
-            publish({ ...state, operationError: null, operationNotice: null });
+            publish({ ...state, operationTokenId: state.operation ? state.operationTokenId : null, operationError: null, operationNotice: null });
         },
         retire() {
             if (retired) return;

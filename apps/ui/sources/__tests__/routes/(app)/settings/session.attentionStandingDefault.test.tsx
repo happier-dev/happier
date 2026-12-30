@@ -4,11 +4,10 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderSettingsView, standardCleanup } from '@/dev/testkit';
+import { renderWithBoundAccountSettings } from '@/dev/testkit/harness/renderWithBoundAccountSettings';
 import 'fake-indexeddb/auto';
-import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storageStore';
 import { installSessionSettingsEntryModuleMocks, resetSessionSettingsEntryState } from './sessionSettingsEntryTestHelpers';
@@ -39,12 +38,8 @@ async function renderStandingItem() {
         sessionListAttentionPlacementV1: attentionPlacementMode,
         sessionListAttentionStandingDefaultV1: attentionStandingDefault,
     }) });
-    const binding = await resolveServerCredentialAccountScope(account.scope.serverId);
-    expect(binding).toMatchObject({ kind: 'bound', scope: account.scope });
     const mod = await import('@/app/(app)/settings/session');
-    const credentials = account.credentials;
-    const wrapper = ({ children }: React.PropsWithChildren) => <InjectedAuthProvider credentials={credentials}>{children}</InjectedAuthProvider>;
-    const screen = await renderSettingsView(React.createElement(mod.default), { wrapper });
+    const screen = await renderWithBoundAccountSettings(renderSettingsView, React.createElement(mod.default), account);
     return screen.findAllByType(Item).find((node: any) =>
         node.props?.testID === 'settings-session-attentionStandingDefault-item');
 }

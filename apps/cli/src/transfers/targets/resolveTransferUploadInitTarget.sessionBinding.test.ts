@@ -1,8 +1,16 @@
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { TransferSessionStore } from '@happier-dev/transfers/node';
+import type { RpcHandler } from '@/api/rpc/types';
+import { createSessionAttachmentNativeRegistrar } from '@/rpc/handlers/fileSystem/sessionAttachmentIntake';
+import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
+import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
+import { registerTransferUploadRpcHandlers } from '../rpc/registerTransferUploadRpcHandlers';
 
 import { createTransferUploadInitTargetResolver } from './resolveTransferUploadInitTarget';
 
@@ -39,6 +47,49 @@ describe('attachment upload Session binding', () => {
   afterEach(async () => {
     tempEnv.restore();
     await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
+  });
+
+  it('issues an empty folder attachment after creating its directories on the selected target', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-folder-target-')));
+    directories.push(root);
+    const controller = join(root, 'controller');
+    const target = join(root, 'target');
+    await mkdir(controller);
+    await mkdir(target);
+    const source = { ...localWorkspaceSource, kind: 'target' as const, id: 'target:test',
+      mkdir: async (path: string, options?: { recursive?: boolean }) => {
+        await mkdir(join(target, relative(controller, path)), options);
+      },
+    };
+    const handlers = new Map<string, RpcHandler>();
+    const store = new TransferSessionStore({ ttlMs: 1000 });
+    const sessionAttachment = { sessionId: 'hosted', uploadLocation: 'workspace' as const };
+    const { registrar } = createSessionAttachmentNativeRegistrar({
+      delegate: { registerHandler: (method, handler) => { handlers.set(method, handler); } },
+      configuration: { sessionAttachment, sessionRpcTransferMaxBytes: null }, store,
+    });
+    try {
+      registerTransferUploadRpcHandlers(registrar, {
+        workingDirectory: controller, store, sessionAttachment,
+        attachmentUpload: { resolveSessionWorkingDirectory: async () => controller },
+      });
+      const initialized = await runWithWorkspaceSource(source, () => handlers.get(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT)!({
+        t: 'session_attachment_upload_v1', sessionId: 'hosted', messageLocalId: 'm1',
+        fileName: 'project', relativePath: 'picked/project', directoryEntries: ['empty/nested'], sizeBytes: 0,
+        uploadLocation: 'workspace', workspaceRelativeDir: '.uploads',
+        vcsIgnoreStrategy: 'none', vcsIgnoreWritesEnabled: false,
+      }));
+      expect(initialized).toMatchObject({ success: true });
+      const finalized = await handlers.get(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE)!({
+        uploadId: initialized.uploadId,
+      });
+      expect(finalized).toMatchObject({ success: true, attachmentHandle: { id: initialized.uploadId } });
+      const folder = join('.uploads', 'messages', 'hosted', 'm1', 'picked', 'project', 'empty', 'nested');
+      expect((await stat(join(target, folder))).isDirectory()).toBe(true);
+      await expect(stat(join(controller, '.uploads'))).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await store.dispose();
+    }
   });
 
   it('refuses a foreign Session and a caller-selected root outside the hosted Session', async () => {

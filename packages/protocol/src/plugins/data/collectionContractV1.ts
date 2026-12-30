@@ -214,6 +214,8 @@ function validateQueryValue(value: PluginCollectionUiQueryValueV1, parameterKind
     return;
   }
   if (value.value === null) return;
+  if (expectedKind === 'instant' && typeof value.value === 'string'
+    && isCanonicalPluginCollectionIndexedInstantV1(value.value)) return;
   const actualKind = typeof value.value === 'number' ? 'finiteNumber' : typeof value.value;
   if (actualKind !== expectedKind) throw new Error('UI query literal does not match its index field.');
 }
@@ -369,6 +371,9 @@ export function preparePluginAccountCollectionContractV1(input: Readonly<{
     }
     if (getPluginCollectionScalarKindV1({ schema, field: relation.field }) !== 'string') {
       throw new Error(`Relation "${relation.id}" must use a string identity field.`);
+    }
+    if (relation.kind === 'collection' && relation.onDelete === 'nullify' && schema.required?.includes(relation.field)) {
+      throw new Error(`Relation "${relation.id}" cannot nullify schema-required field "${relation.field}".`);
     }
   }
   const indexes = contribution.indexes

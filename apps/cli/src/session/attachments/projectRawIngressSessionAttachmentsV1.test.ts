@@ -1,13 +1,23 @@
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { createServer } from 'node:http';
 import { Server } from 'socket.io';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { computeCanonicalDomainSeparatedHexDigest } from '@happier-dev/protocol';
+import { computeCanonicalDomainSeparatedHexDigest, SessionPendingMessageComposerAdmissionPrepareResponseV1Schema } from '@happier-dev/protocol';
 import { RawIngressStructuredInputV1Schema, readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { readAgentInputImageReferences } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createAgentInputFilesService } from './createAgentInputFilesService';
 import { verifySessionStructuredImageInput } from './resolveTrustedSessionAttachmentLocalImagePaths';
+import { readSessionAttachmentDescriptorsV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
+import { registerPermissionModeMessageQueueBinding } from '@/agent/runtime/permissions/bindModeQueue';
+import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
+import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt, type PermissionModeQueuedPromptMode } from '@/agent/runtime/permissions/queuedPrompt';
+import { prepareSessionInputForProviderDispatch } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
+import { buildCodexAppServerTurnInput } from '@happier-dev/plugins-codex/agent/runtime/appServer/turnInput';
+import { bindHostedSessionWorkingDirectory, runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import type { UserMessage } from '@/api/types';
 import { SessionAttachmentHandleV1Schema } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { buildSessionMediaCategoryDirectory, buildSessionMediaFilePath } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
@@ -217,6 +227,33 @@ function createTranscriptIntake(params: Readonly<{
   });
 }
 
+async function buildQueuedCodexTurn(directory: string, message: UserMessage) {
+  const signal = new AbortController().signal;
+  const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(() => 'mode', {
+    batcher: combinePermissionModeQueuedPrompts,
+  });
+  const sessionId = 'session-1';
+  registerPermissionModeMessageQueueBinding({ session: {
+    sessionId, onUserMessage: handler => { handler(message); }, updateMetadata() {},
+  }, queue, getCurrentPermissionMode: () => 'default', setCurrentPermissionMode() {} });
+  expect(queue.size()).toBe(1);
+  const batch = await queue.waitForMessagesAndGetAsString();
+  if (!batch) throw new Error('Pending input was not queued');
+  return runInHostedSessionScope({}, async () => {
+    bindHostedSessionWorkingDirectory(directory);
+    const prepared = await prepareSessionInputForProviderDispatch({ prompt: batch.message,
+      transformedUserText: batch.message.text, localId: batch.message.localId ?? null,
+      signal, providerNativeCommand: false, services: { sessionId },
+    });
+    const inputFiles = createAgentInputFilesService({ directory, sessionId, signal });
+    const images = readAgentInputImageReferences(prepared.structuredInput);
+    for (const image of images ?? []) {
+      expect(await inputFiles.readVerifiedImage(image, { signal })).toMatchObject({ mimeType: 'image/png' });
+    }
+    return buildCodexAppServerTurnInput({ text: prepared.requiredPrompt, structuredInput: prepared.structuredInput });
+  });
+}
+
 describe('issued Session attachments at target intake', () => {
   it('refuses attachment filesystem effects without a Home admission receipt', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-attachment-intake-custody-'));
@@ -310,14 +347,23 @@ describe('issued Session attachments at target intake', () => {
       await rm(directory, { recursive: true, force: true });
     }
   });
+  const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=', 'base64');
   it.each([
-    { name: 'notes.txt', bytes: Buffer.from('real target attachment\n'), mimeType: null, text: '' },
-    { name: 'pixel.png', bytes: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=', 'base64'), mimeType: 'image/png', text: 'Read this' },
-  ])('projects real uploaded $name bytes with text "$text" and refuses forged or other-Session handles', async ({ name, bytes, mimeType, text }) => {
+    { folder: 'default text', name: 'notes.txt', bytes: Buffer.from('real target attachment\n'), mimeType: null, text: '',
+      uploadLocation: 'workspace', workspaceRelativeDir: '.happier/uploads' },
+    ...[
+      { folder: 'default', uploadLocation: 'workspace', workspaceRelativeDir: '.happier/uploads' },
+      { folder: 'custom', uploadLocation: 'workspace', workspaceRelativeDir: 'project-media' },
+      { folder: 'temporary', uploadLocation: 'os_temp', workspaceRelativeDir: '.happier/uploads' },
+    ].map(location => ({ ...location, name: 'pixel.png', bytes: pixel, mimeType: 'image/png', text: 'Read this' })),
+  ])('takes uploads from the $folder folder through target intake and Pending dispatch', async ({
+    name, bytes, mimeType, text, uploadLocation, workspaceRelativeDir,
+  }) => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-issued-intake-'));
     const { rpc, filesystemEffectAdmission, call, dispose, diagnostic } = await createAttachmentRpcBoundary(directory);
     let intake: ReturnType<typeof createTranscriptIntake> | null = null;
     let received: unknown = null;
+    let absoluteUploadPath: string | undefined;
     const registration = registerSessionHandlers(rpc, directory, {
       sessionId: 'session-1',
       filesystemEffectAdmission,
@@ -337,7 +383,7 @@ describe('issued Session attachments at target intake', () => {
       const init = await call(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT, {
         t: 'session_attachment_upload_v1', sessionId: 'session-1', messageLocalId: 'target-input',
         fileName: name, sizeBytes: bytes.length,
-        uploadLocation: 'workspace', workspaceRelativeDir: '.happier/uploads',
+        uploadLocation, workspaceRelativeDir,
         vcsIgnoreStrategy: 'none', vcsIgnoreWritesEnabled: false,
       }) as { success: boolean; uploadId: string };
       expect(init.success, diagnostic(init, 'file.upload.init')).toBe(true);
@@ -347,6 +393,7 @@ describe('issued Session attachments at target intake', () => {
         success: boolean; path: string; attachmentHandle: unknown;
       };
       expect(finalized.success).toBe(true);
+      absoluteUploadPath = resolve(directory, finalized.path);
       const handle = SessionAttachmentHandleV1Schema.parse(finalized.attachmentHandle);
       const structuredInput = RawIngressStructuredInputV1Schema.parse({ v: 1, sessionAttachments: [handle] });
       const projected = projectRawIngressSessionAttachmentsV1({
@@ -364,18 +411,8 @@ describe('issued Session attachments at target intake', () => {
       if (mimeType) expect(admitted.structuredInput).toMatchObject({ imageInputs: [{
         path: finalized.path, mimeType, sha256: createHash('sha256').update(bytes).digest('hex'),
       }] });
-      if (mimeType) {
-        const retained = readAdmittedHappierStructuredInputV1FromMeta(JSON.parse(JSON.stringify(admitted.meta)));
-        expect(retained.status).toBe('admitted');
-        if (retained.status !== 'admitted') throw new Error('Uploaded input was not retained');
-        const image = retained.structuredInput.imageInputs![0]!;
-        expect(await verifySessionStructuredImageInput({ cwd: directory, sessionId: 'session-1',
-          image, maxBytes: bytes.length })).toMatchObject({ status: 'verified', bytes, mimeType });
-        expect(await verifySessionStructuredImageInput({ cwd: directory, sessionId: 'session-1',
-          image: { ...image, sha256: '0'.repeat(64) }, maxBytes: bytes.length })).toEqual({ status: 'untrusted' });
-      }
       expect(projected.text).toBe(text);
-      expect(await readFile(join(directory, finalized.path))).toEqual(bytes);
+      expect(await readFile(absoluteUploadPath)).toEqual(bytes);
       const published = projected.meta.happier as { payload: { attachments: { attachmentHandle: { id: string } }[] } };
       published.payload.attachments[0].attachmentHandle.id = 'mutated-presentation';
       expect(registration.resolveSessionAttachment(handle)?.handle.id).toBe(handle.id);
@@ -393,29 +430,74 @@ describe('issued Session attachments at target intake', () => {
           return { ...payload, text: `${payload.text}\n[configured hook]` };
         },
       });
-      expect(await call(SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_PREPARE_V1, {
-        localId: 'target-input', text, structuredInput,
-      })).toMatchObject({ ok: true, text: projected.text, sessionAttachmentMetadata: {
+      const prepared = SessionPendingMessageComposerAdmissionPrepareResponseV1Schema.parse(
+        await call(SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_PREPARE_V1, {
+          localId: 'target-input', text, structuredInput,
+        }),
+      );
+      expect(prepared).toMatchObject({ ok: true, text: projected.text, sessionAttachmentMetadata: {
         key: 'happier', envelope: admitted.meta.happier,
       } });
       expect(await call(SESSION_RPC_METHODS.SESSION_USER_MESSAGE_SEND, { localId: 'target-input',
         text, meta: { happierStructuredInputV1: structuredInput } })).toEqual({ ok: true });
       expect(received).toMatchObject({ meta: admitted.meta, text: `${projected.text}\n[configured hook]` });
       if (mimeType) {
-        let queuedReceived: unknown = null;
+        if (!prepared.ok || !prepared.sessionAttachmentMetadata) throw new Error('Missing prepared Pending attachment');
+        // Replay the prepared metadata stored in the original Pending record.
+        const { key, envelope } = prepared.sessionAttachmentMetadata;
+        const meta: Record<string, unknown> = JSON.parse(JSON.stringify({
+          [key]: envelope, happierStructuredInputV1: prepared.structuredInput,
+        }));
+        const message: UserMessage = { role: 'user', localId: 'target-input', pendingProviderAction: 'send',
+          content: { type: 'text', text: prepared.text }, meta };
+        const delivered: { input?: Awaited<ReturnType<typeof buildQueuedCodexTurn>> } = {};
         const queued = createTranscriptIntake({
           getMetadataSnapshot: () => createTestMetadata({ path: directory }),
           admitSessionUserMessage: async request => {
-            queuedReceived = request;
+            delivered.input = await buildQueuedCodexTurn(directory, {
+              ...message, localId: request.localId, content: { type: 'text', text: request.text }, meta: request.meta,
+            });
             return { status: 'accepted', localId: request.localId };
           },
         });
-        // The original Pending input carries a prepared descriptor, not a
-        // volatile issued handle or a caller-supplied image allowlist.
-        await queued.enqueueSessionUserMessage({ localId: 'queued-image', text: projected.text, meta: projected.meta });
-        expect(queuedReceived).toMatchObject({ meta: { happierStructuredInputV1: { imageInputs: [{
-          path: finalized.path, mimeType, sha256: createHash('sha256').update(bytes).digest('hex'),
-        }] } } });
+        await queued.enqueueSessionUserMessage({ localId: 'target-input', text: prepared.text, meta });
+        const nativeInput = delivered.input;
+        if (!nativeInput) throw new Error('Pending input was not dispatched');
+        if (workspaceRelativeDir === '.happier/uploads' && uploadLocation === 'workspace') {
+          expect(nativeInput.filter(item => item.type !== 'text')).toEqual([{ type: 'localImage', path: finalized.path }]);
+          const retained = readAdmittedHappierStructuredInputV1FromMeta(meta);
+          if (retained.status !== 'admitted') throw new Error('Missing admitted input');
+          const image = retained.structuredInput.imageInputs![0]!;
+          expect(await verifySessionStructuredImageInput({ cwd: directory, sessionId: 'session-1',
+            image, maxBytes: bytes.length })).toMatchObject({ status: 'verified', bytes, mimeType });
+          expect(await verifySessionStructuredImageInput({ cwd: directory, sessionId: 'session-1',
+            image: { ...image, sha256: '0'.repeat(64) }, maxBytes: bytes.length })).toEqual({ status: 'untrusted' });
+        } else {
+          expect(nativeInput.filter(item => item.type !== 'text')).toEqual([
+            { type: 'image', url: `data:${mimeType};base64,${bytes.toString('base64')}` },
+          ]);
+
+          const [descriptor] = readSessionAttachmentDescriptorsV1(meta);
+          if (!descriptor) throw new Error('Missing kept attachment descriptor');
+          const { sha256: _digest, ...withoutDigest } = descriptor;
+          const withoutDescriptor = { ...meta };
+          delete withoutDescriptor[key];
+
+          const changed = Buffer.from(bytes);
+          const lastByte = changed.length - 1;
+          changed.writeUInt8(changed.readUInt8(lastByte) ^ 1, lastByte);
+          await writeFile(absoluteUploadPath, changed);
+          expect((await buildQueuedCodexTurn(directory, message)).map(item => item.type)).toEqual(['text']);
+          await writeFile(absoluteUploadPath, bytes);
+
+          for (const invalid of [withoutDigest, { ...descriptor, sizeBytes: bytes.length + 1 }]) {
+            const invalidMeta = { ...meta, [key]: { kind: 'attachments.v1', payload: { attachments: [invalid] } } };
+            expect((await buildQueuedCodexTurn(directory, { ...message, meta: invalidMeta })).map(item => item.type)).toEqual(['text']);
+          }
+          expect((await buildQueuedCodexTurn(directory, { ...message, meta: withoutDescriptor })).map(item => item.type)).toEqual(['text']);
+          expect((await buildQueuedCodexTurn(directory, { ...message, meta: {},
+            content: { type: 'text', text: `Read ${finalized.path}` } })).map(item => item.type)).toEqual(['text']);
+        }
       }
       // The production transformer cannot succeed if its issued-store binding is missing.
       await expect(createTranscriptIntake({}).preparePendingMessageComposerAdmission({ localId: 'unbound',
@@ -459,6 +541,7 @@ describe('issued Session attachments at target intake', () => {
     } finally {
       await registration.dispose();
       await dispose();
+      if (uploadLocation === 'os_temp' && absoluteUploadPath) await rm(absoluteUploadPath, { force: true });
       await rm(directory, { recursive: true, force: true });
     }
   });

@@ -1,12 +1,13 @@
 import { acceptsRecipientOperationResponseContentType, projectRecipientOperationCredentialHeaders, projectRecipientOperationResponseBody } from '@happier-dev/cli-common/plugins/http';
-import { ConnectedAccountSourceReconnectRequiredError, createPurposeTargetResolver } from '@happier-dev/cli-common/connectedAccounts';
+import { ConnectedAccountSourceReconnectRequiredError, createPurposeTargetResolver } from '@happier-dev/cli-common/connectedAccounts/purposeBinding';
 import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { runtimeFetchManualResponse } from '@/utils/system/runtimeFetch';
 import { readProviderValidationIssues, type ProviderValidationIssue } from './providerValidationFailure';
-import { materializeRecipientOperationRequestV1, normalizeRecipientContractV1, type RecipientContractV1 } from '@happier-dev/protocol/plugins/recipientContractV1';
+import { materializeRecipientOperationRequestV1FromOperation, normalizeRecipientContractV1, type RecipientContractV1 } from '@happier-dev/protocol/plugins/recipientContractV1';
 import { resolveVoiceCredentialOperationAuthorization, type VoiceCredentialAccessPhase, type VoiceCredentialOperationAuthorization, type VoiceCredentialOperationSelectedSource, type VoiceProviderContribution } from '@happier-dev/protocol/plugins/contributions/voice';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { QualifiedConnectedAccountPurposeBindingTargetV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
+import { buildQualifiedConnectedAccountLocalSubjectId } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeIdentity';
 import {
   classifyVoiceProviderHttpFailure,
@@ -22,8 +23,6 @@ import { getConnectedAccountCatalogValue } from '@/sync/store/settings/connected
 import { awaitSavedSecretCatalogMetadata } from '@/sync/engine/settings/savedSecretCatalogEngine';
 import { readSavedSecretReferenceInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import { resolveUiConnectedAccountAppRuntime } from '@/sync/ops/connectedAccounts/connectedAccountAppRuntime';
-import { createUiConnectedAccountMetadataSource } from '@/sync/ops/connectedAccounts/connectedAccountFormOptions';
 import { refreshConnectedAccountCatalog } from '@/sync/engine/settings/connectedAccountCatalogEngine';
 import { createAbortRacer } from '@/voice/agent/voiceAgentAbort';
 import {
@@ -36,6 +35,7 @@ import {
 } from '@/utils/system/readBoundedResponseBody';
 
 import {
+  projectVoiceCredentialAccessReviewRequirement,
   resolveAccountVoiceCredential,
   resolveAccountVoiceCredentialSourceSelection,
 } from './accountVoiceCredential';
@@ -50,6 +50,7 @@ export type VoiceAccountOperationAttemptService =
      * request and never materializes the selected secret.
      */
     inspectAvailability(): Promise<void>;
+    readRetainedCredentialIdentity(): Promise<string | null>;
   }>;
 
 type AccountVoiceResponseFailureKind =
@@ -117,6 +118,10 @@ async function materializeAppConnectedAccountHeaders(input: Readonly<{
 }>) {
   const account = await captureLazyActionAccountContext(input.settingsScope.serverId, input.signal, undefined, input.settingsScope);
   try {
+    const [{ createUiConnectedAccountMetadataSource }, { resolveUiConnectedAccountAppRuntime }] = await Promise.all([
+      import('@/sync/ops/connectedAccounts/connectedAccountFormOptions'),
+      import('@/sync/ops/connectedAccounts/connectedAccountAppRuntime'),
+    ]);
     const metadata = createUiConnectedAccountMetadataSource(account);
     const service = input.target.kind === 'account' ? input.target.account.service : input.target.service;
     const declaration = await metadata.resolveService(service, input.signal);
@@ -207,6 +212,11 @@ type AccountCredentialAuthorityLease = Readonly<{
   isCurrent(): boolean;
 }>;
 
+/** Whether the catalogs behind this authority had answered when it was captured. */
+function isAuthoritySettled(resolution: AccountCredentialAuthorityResolution): boolean {
+  return resolution.state === 'resolved' && resolution.authority.savedSecret?.status !== 'temporarily_unavailable';
+}
+
 /** Join the catalog producers before capturing an invocation's credential authority. */
 export async function awaitAccountVoiceCredentialResolution(input: Readonly<{
   signal: AbortSignal;
@@ -227,7 +237,7 @@ export async function awaitAccountVoiceCredentialResolution(input: Readonly<{
 
 function captureAccountCredentialAuthority(
   contribution: PluginContributionIdentityV1,
-  providerId: string,
+  providerSettingsId: string | null,
   credentialSlotId: string,
   purpose: QualifiedConnectedAccountPurposeV1,
   machineId: string | null,
@@ -239,9 +249,9 @@ function captureAccountCredentialAuthority(
     credentialSlotId,
     machineId,
   );
-  const providerEnvelope = (state.settings.voiceSettingsV1 as Readonly<{
-    providers?: Readonly<Record<string, unknown>>;
-  }> | undefined)?.providers?.[providerId] ?? null;
+  const providerEnvelope = providerSettingsId === null
+    ? null
+    : state.settings.voiceSettingsV1.providers[providerSettingsId] ?? null;
   const purposes = state.settingsScope
     ? getConnectedAccountCatalogValue(state.settingsScope, 'purposes')
     : null;
@@ -271,7 +281,7 @@ function captureAccountCredentialAuthority(
 
 function resolveAccountCredentialAuthority(
   contribution: PluginContributionIdentityV1,
-  providerId: string,
+  providerSettingsId: string | null,
   credentialSlotId: string,
   purpose: QualifiedConnectedAccountPurposeV1,
   machineId: string | null,
@@ -281,7 +291,7 @@ function resolveAccountCredentialAuthority(
       state: 'resolved' as const,
       authority: captureAccountCredentialAuthority(
         contribution,
-        providerId,
+        providerSettingsId,
         credentialSlotId,
         purpose,
         machineId,
@@ -306,7 +316,7 @@ function isSameAccountCredentialAuthority(
 
 function createAccountCredentialAuthorityLease(input: Readonly<{
   contribution: PluginContributionIdentityV1;
-  providerId: string;
+  providerSettingsId: string | null;
   credentialSlotId: string;
   purpose: QualifiedConnectedAccountPurposeV1;
   machineId: string | null;
@@ -319,7 +329,7 @@ function createAccountCredentialAuthorityLease(input: Readonly<{
   const accountScopeLifetime = captureActiveServerAccountScopeLifetime();
   const resolution = resolveAccountCredentialAuthority(
     input.contribution,
-    input.providerId,
+    input.providerSettingsId,
     input.credentialSlotId,
     input.purpose,
     input.machineId,
@@ -336,7 +346,7 @@ function createAccountCredentialAuthorityLease(input: Readonly<{
       ) return false;
       const current = resolveAccountCredentialAuthority(
         input.contribution,
-        input.providerId,
+        input.providerSettingsId,
         input.credentialSlotId,
         input.purpose,
         input.machineId,
@@ -363,9 +373,98 @@ export function createAccountVoiceCredentialAuthorityLease(input: Readonly<{
 }>): Readonly<{ isCurrent(): boolean }> {
   const lease = createAccountCredentialAuthorityLease({
     ...input,
+    providerSettingsId: input.providerId,
     machineId: input.machineId ?? null,
   });
   return Object.freeze({ isCurrent: lease.isCurrent });
+}
+
+async function openAccountVoiceSavedSecret(input: Readonly<{
+  authority: AccountCredentialAuthority;
+  lease: AccountCredentialAuthorityLease;
+  signal: AbortSignal;
+  materializeSecret?: () => Promise<string | null> | string | null;
+}>): Promise<string> {
+  const { savedSecret, settingsScope } = input.authority;
+  if (!savedSecret || savedSecret.status !== 'ready' || !settingsScope) {
+    throw operationError('voice_account_operation_unauthorized');
+  }
+  if (input.signal.aborted || !input.lease.isCurrent()) {
+    throw operationError('voice_account_operation_cancelled');
+  }
+
+  let sourceCredential: string | null;
+  if (savedSecret.kind === 'shared_resource') {
+    if (savedSecret.revision === null) throw operationError('credential_unavailable');
+    const context = await captureLazyActionAccountContext(settingsScope.serverId, input.signal, undefined, settingsScope);
+    try {
+      const read = await readSavedSecretReferenceInContext(context, savedSecret.ref, input.signal, {
+        expectedRevision: savedSecret.revision,
+        requireManage: false,
+        isCurrent: input.lease.isCurrent,
+      });
+      if (!read.ok) throw operationError('voice_account_operation_cancelled');
+      sourceCredential = read.value;
+    } finally {
+      context.dispose();
+    }
+  } else {
+    const materializeSecret = input.materializeSecret ?? (() => {
+      const secret = resolveSavedSecretReference(settingsScope, storage.getState().settings.secrets, savedSecret.ref).secret;
+      return secret ? sync.decryptSecretValue(secret.encryptedValue) : null;
+    });
+    sourceCredential = await materializeSecret();
+  }
+  if (!sourceCredential) throw operationError('credential_unavailable');
+  return sourceCredential;
+}
+
+/** The first-party speech host uses the same Account Saved Secret as Realtime. */
+export function captureAccountVoiceSpeechCredential(input: Readonly<{
+  providerId: string;
+  contribution: PluginContributionIdentityV1;
+  declaration: Extract<VoiceProviderContribution, { kind: 'speech' }>;
+  isCurrent(): boolean;
+}>) {
+  const slot = input.declaration.credentials?.slot;
+  const captureLease = () => slot ? createAccountCredentialAuthorityLease({
+    providerSettingsId: input.providerId,
+    contribution: input.contribution,
+    credentialSlotId: slot.id,
+    purpose: { consumer: input.contribution, purpose: slot.purpose },
+    machineId: null,
+    isCurrent: input.isCurrent,
+  }) : null;
+  let lease = captureLease();
+  const assertCurrent = (signal: AbortSignal) => {
+    if (signal.aborted || !input.isCurrent()) throw operationError('voice_account_operation_cancelled');
+    if (lease?.resolution.state === 'indeterminate') throw operationError(CREDENTIAL_SNAPSHOT_INDETERMINATE_CODE);
+    if (lease && !lease.isCurrent()) throw operationError('voice_account_operation_cancelled');
+  };
+  const readApiKey = async (signal: AbortSignal) => {
+    if (lease && !isAuthoritySettled(lease.resolution)) {
+      await awaitAccountVoiceCredentialResolution({ signal });
+      lease = captureLease();
+    }
+    assertCurrent(signal);
+    if (!lease) return null;
+    if (lease.resolution.state !== 'resolved') {
+      throw operationError(CREDENTIAL_SNAPSHOT_INDETERMINATE_CODE);
+    }
+    const { authority } = lease.resolution;
+    if (authority.source.selection.kind === 'none' && input.declaration.credentials?.requirement.kind === 'optional') {
+      return null;
+    }
+    if (authority.source.selection.kind !== 'savedSecret' || authority.savedSecret?.status !== 'ready') {
+      throw operationError('credential_unavailable');
+    }
+    // Another person's key needs their approval, which only a Machine checks.
+    if (projectVoiceCredentialAccessReviewRequirement(authority.savedSecret) !== 'linked') {
+      throw operationError('machine_unavailable');
+    }
+    return await openAccountVoiceSavedSecret({ authority, lease, signal });
+  };
+  return Object.freeze({ readApiKey, assertCurrent });
 }
 
 async function readBoundedBody(
@@ -449,13 +548,16 @@ export function createAccountVoiceOperationService(input: Readonly<{
     consumer: input.contribution,
     purpose: input.declaration.credentials!.slot.purpose,
   });
+  // The host binds mediated preparation to the attempt's admitted provider
+  // settings and recipient. Renewal still checks its live credential source.
+  const providerSettingsId = input.phase === 'prepare' ? null : input.providerId;
   const operationAuthorities = new Map<string, AccountOperationCredentialAuthority>(
     recipientContract.operations.map((operation) => [
       operation.id,
       (() => {
         const lease = createAccountCredentialAuthorityLease({
           contribution: input.contribution,
-          providerId: input.providerId,
+          providerSettingsId,
           credentialSlotId,
           // Source selection belongs to the credential slot. The operation's
           // distinct purpose is consumed only by the recipient materializer.
@@ -473,8 +575,7 @@ export function createAccountVoiceOperationService(input: Readonly<{
   const isAuthorityCurrent = (
     operationAuthority: AccountOperationCredentialAuthority,
   ): boolean => operationAuthority.lease.isCurrent();
-  const needsResolution = [...operationAuthorities.values()].some(({ resolution }) =>
-    resolution.state !== 'resolved' || resolution.authority.savedSecret?.status === 'temporarily_unavailable');
+  const needsResolution = [...operationAuthorities.values()].some(({ resolution }) => !isAuthoritySettled(resolution));
   let readiness: Promise<void> | undefined;
   const ensureAuthorityReady = async () => {
     if (!needsResolution) return;
@@ -483,7 +584,7 @@ export function createAccountVoiceOperationService(input: Readonly<{
     }).then(() => {
       for (const operation of recipientContract.operations) {
         const lease = createAccountCredentialAuthorityLease({
-          contribution: input.contribution, providerId: input.providerId, credentialSlotId,
+          contribution: input.contribution, providerSettingsId, credentialSlotId,
           purpose: credentialBindingPurpose, machineId: null, isCurrent: input.isCurrent,
         });
         operationAuthorities.set(operation.id, { resolution: lease.resolution, lease });
@@ -545,6 +646,19 @@ export function createAccountVoiceOperationService(input: Readonly<{
   };
   return Object.freeze({
     inspectAvailability,
+    async readRetainedCredentialIdentity() {
+      await ensureAuthorityReady();
+      const admission = operationAuthorities.values().next().value;
+      if (!admission || admission.resolution.state !== 'resolved' || !admission.lease.isCurrent()) return null;
+      const { source, savedSecret } = admission.resolution.authority;
+      if (source.selection.kind === 'connectedAccount') {
+        const { target } = source.selection;
+        return target.kind === 'account' ? buildQualifiedConnectedAccountLocalSubjectId(target.account) : null;
+      }
+      if (source.selection.kind !== 'savedSecret' || savedSecret?.status !== 'ready'
+        || !savedSecret.fingerprint) return null;
+      return savedSecret.fingerprint;
+    },
     async request(request) {
       const operationSignal = composeAccountOperationSignal(input.signal, request.signal);
       let selectedOperationAuthority: AccountOperationCredentialAuthority | null = null;
@@ -554,11 +668,12 @@ export function createAccountVoiceOperationService(input: Readonly<{
         if (operationSignal.signal.aborted || !input.isCurrent()) {
           throw operationError('voice_account_operation_cancelled');
         }
-        let materialized: ReturnType<typeof materializeRecipientOperationRequestV1>;
+        const requestedOperation = recipientContract.operations.find((operation) => operation.id === request.operationId);
+        if (!requestedOperation) throw operationError('voice_account_operation_unauthorized');
+        let materialized: ReturnType<typeof materializeRecipientOperationRequestV1FromOperation>;
         try {
-          materialized = materializeRecipientOperationRequestV1({
-            contract: recipientContract,
-            operationId: request.operationId,
+          materialized = materializeRecipientOperationRequestV1FromOperation({
+            operation: requestedOperation,
             parameters: request.parameters,
           });
         } catch {
@@ -628,37 +743,12 @@ export function createAccountVoiceOperationService(input: Readonly<{
           credentialHeaders = appMaterial.headers;
           sourceCredentials = appMaterial.sourceCredentials;
         } else {
-          const { savedSecret, settingsScope } = accountAuthority;
-          if (!savedSecret || savedSecret.status !== 'ready' || !settingsScope) {
-            throw operationError('voice_account_operation_unauthorized');
-          }
-          if (!isAuthorityCurrent(operationAuthority)) {
-            throw operationError('voice_account_operation_cancelled');
-          }
-          let sourceCredential: string | null;
-          if (savedSecret.kind === 'shared_resource') {
-            if (savedSecret.revision === null) throw operationError('credential_unavailable');
-            // Home admits use of this exact revision immediately before provider dispatch.
-            const context = await captureLazyActionAccountContext(settingsScope.serverId, operationSignal.signal, undefined, settingsScope);
-            try {
-              const read = await readSavedSecretReferenceInContext(context, savedSecret.ref, operationSignal.signal, {
-                expectedRevision: savedSecret.revision,
-                requireManage: false,
-                isCurrent: () => isAuthorityCurrent(operationAuthority),
-              });
-              if (!read.ok) throw operationError('voice_account_operation_cancelled');
-              sourceCredential = read.value;
-            } finally {
-              context.dispose();
-            }
-          } else {
-            const materializeSecret = input.materializeSecret ?? (() => {
-              const secret = resolveSavedSecretReference(settingsScope, storage.getState().settings.secrets, savedSecret.ref).secret;
-              return secret ? sync.decryptSecretValue(secret.encryptedValue) : null;
-            });
-            sourceCredential = await materializeSecret();
-          }
-          if (!sourceCredential) throw operationError('credential_unavailable');
+          const sourceCredential = await openAccountVoiceSavedSecret({
+            authority: accountAuthority,
+            lease: operationAuthority.lease,
+            signal: operationSignal.signal,
+            materializeSecret: input.materializeSecret,
+          });
           credentialHeaders = Object.freeze({
             [operation.request.credential.name]: operation.request.credential.format === 'bearer'
               ? `Bearer ${sourceCredential}`

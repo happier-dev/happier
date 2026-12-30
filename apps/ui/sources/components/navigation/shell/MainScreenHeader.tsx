@@ -21,6 +21,7 @@ import {
   type PageCreateAction,
 } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import { COMPACT_SEARCH_FIELD_CLOSE_BUTTON_SIZE_PX, CompactSearchField } from '@/components/ui/forms/CompactSearchField';
+import { KeyboardShortcutHint } from '@/components/ui/keyboard/KeyHint';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
@@ -203,10 +204,17 @@ export const MainScreenHeader = React.memo(function MainScreenHeader(
       placeholder={search.placeholder}
       autoFocus={!standingOpen && searchState.focusOnOpen}
       onKeyPress={searchState.onKeyPress}
+      onBlur={standingOpen ? undefined : (event) => searchState.onBlur(event, headRef.current)}
       {...(search.onSubmitEditing === undefined ? {} : { onSubmitEditing: search.onSubmitEditing })}
       // The field ends with what narrows it (a funnel), then its close (My work's field, owner 11-11). A field that
-      // stands open has nothing to close: the shared field offers to clear its query instead.
-      trailing={standingOpen ? search.trailing : (
+      // stands open has nothing to close: empty, it says the key that reaches it, as a Collection's field does; with
+      // a query the shared field offers to clear it instead.
+      trailing={standingOpen ? search.value.length > 0 ? search.trailing : (
+        <>
+          <KeyboardShortcutHint label={SEARCH_FOCUS_KEY} testID={`${search.testID}:shortcut`} />
+          {search.trailing}
+        </>
+      ) : (
         <>
           {search.trailing}
           <IconButton

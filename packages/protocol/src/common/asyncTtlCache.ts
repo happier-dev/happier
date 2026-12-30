@@ -41,6 +41,11 @@ export class AsyncTtlCache<T> {
     if (pending) this.#retire(key, pending);
   }
 
+  /** Drops stored values past their time. A read that is refreshing one goes on. */
+  deleteExpired(nowMs = Date.now()): void {
+    for (const [key, entry] of this.#cache) if (!this.isFresh(entry, nowMs)) this.#cache.delete(key);
+  }
+
   clear(): void {
     this.#cache.clear();
     for (const [key, pending] of this.#inflight) this.#retire(key, pending);

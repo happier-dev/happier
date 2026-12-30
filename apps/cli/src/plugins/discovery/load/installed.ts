@@ -24,6 +24,7 @@ export type LoadedPlugin = Readonly<{
   generatedUiArtifactsManifest?: PluginUiArtifactsManifestV2;
   /** Descriptive build input of the adopted Account graph, never activation authority. */
   compiledAccountResourceIds?: readonly string[];
+  readCompiledAccountResourceIds?: () => readonly string[] | null;
   manifest: CanonicalPluginManifest;
   admissionDiagnostics?: readonly PluginCompatibilityDiagnostic[];
   sourceSpec: PluginSourceSpecV1;

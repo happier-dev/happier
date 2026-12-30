@@ -32,6 +32,9 @@ export function sessionDisplayTitle(source: SessionDisplayNameSource | null, ser
     return isSessionTitleReadable(source) ? title : resolveLockedSessionTitle(source, title);
 }
 
+/** The title of one projected source. A projection's other arguments aren't this title's Home. */
+export const projectSessionDisplayTitle = (source: SessionDisplayNameSource | null): string | null => sessionDisplayTitle(source);
+
 /** A source byline may use a title only while its shared or Account-owned title view is readable. */
 export function readableSessionDisplayTitle(source: SessionDisplayNameSource | null): string | null {
     return source && isSessionTitleReadable(source) ? sessionDisplayTitle(source) : null;
@@ -50,5 +53,5 @@ export function readSessionDisplayTitle(address: Readonly<{ sessionId: string; s
 export function useSessionDisplayTitles(addresses: ReadonlyArray<Readonly<{ sessionId: string; serverId?: string | null }>>): readonly (string | null)[] {
     useSessionContentDemand(addresses.flatMap(({ sessionId, serverId }) => sessionId && serverId ? [{ sessionId, serverId }] : []),
         { tag: 'sessions.readTitles', hydrate: 'unsettled', contentDemand: 'list-display' });
-    return useSessionDisplayNameProjections(addresses, sessionDisplayTitle);
+    return useSessionDisplayNameProjections(addresses, projectSessionDisplayTitle);
 }

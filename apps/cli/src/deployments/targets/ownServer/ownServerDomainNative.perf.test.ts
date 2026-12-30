@@ -186,6 +186,7 @@ describe('ownServerDomainNative performance (A6)', () => {
                 } as any, {
                     installationId: 'inst-1',
                     affectedServices: ['web'],
+                    environmentOwner: { kind: 'account', accountId: 'owner' },
                     signal: new AbortController().signal,
                     context: {} as any,
                     docker: { engineId: 'eng-1', run: async () => ({ exitCode: 0, stdout: '', stderr: '' }) } as any,

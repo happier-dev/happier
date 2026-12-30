@@ -1,7 +1,8 @@
 import type { TeamCredentialQuotaReadResult } from '../providers/brokerRouteGrantV1.js';
 import type { ProviderAccountUsageSnapshotV1 } from './providerAccountUsagePrimitives.js';
-import type { ConnectedServiceQuotaMeterV1 } from './connectedServiceSchemas.js';
-import { isConnectedServiceQuotaCreditMeter } from './connectedServiceQuotaLimitSelection.js';
+import { buildQualifiedConnectedAccountLocalSubjectId, type QualifiedConnectedAccountRef } from './qualifiedConnectedAccountPersistence.js';
+import type { ConnectedServiceAuthGroupMemberStateV1, ConnectedServiceQuotaLimitSelectionV1, ConnectedServiceQuotaMeterV1 } from './connectedServiceSchemas.js';
+import { isConnectedServiceQuotaCreditMeter, resolveConnectedServiceQuotaMeterLimitIdentity, selectConnectedServiceQuotaMetersForLimitSelection } from './connectedServiceQuotaLimitSelection.js';
 import { readConnectedServiceLimitCategoryV1 } from './connectedServiceLimitCategory.js';
 import { resolveConnectedServiceQuotaMeterLabel } from './connectedServiceQuotaMeterLabel.js';
 import { hasConnectedServiceQuotaObservationTime, resolveConnectedServiceQuotaFreshUntilMs } from './quotaObservationTime.js';
@@ -217,6 +218,7 @@ export function selectComparableConnectedServiceQuotaMeters(
 
 export type ComparableQuotaReading = Readonly<{
     meterId: string;
+    providerLimitId?: string;
     label: string;
     windowDurationMs: number | null;
     remainingPct: number;
@@ -237,6 +239,7 @@ export function readComparableQuota(meters: readonly ConnectedServiceQuotaMeterV
         const resetPassed = resetsAt !== null && resetsAt <= nowMs;
         return [{
             meterId,
+            ...(meter.providerLimitId ? { providerLimitId: meter.providerLimitId } : {}),
             label: resolveConnectedServiceQuotaMeterLabel(meterId, meter.label),
             windowDurationMs: meter.windowDurationMs ?? null,
             remainingPct,
@@ -248,7 +251,7 @@ export function readComparableQuota(meters: readonly ConnectedServiceQuotaMeterV
     });
 }
 
-type QuotaWindow = Pick<ComparableQuotaReading, 'meterId' | 'label' | 'windowDurationMs' | 'remainingPct' | 'resetsAt'>;
+type QuotaWindow = Pick<ComparableQuotaReading, 'meterId' | 'providerLimitId' | 'label' | 'windowDurationMs' | 'remainingPct' | 'resetsAt'>;
 export type ComparableQuotaContribution = QuotaWindow & Readonly<{ observations: number }>;
 export type ComparableQuotaFreshness = Readonly<{ capturedAtMs: number; staleAfterMs: number }>;
 
@@ -274,12 +277,12 @@ export function mergeComparableQuotaWindows(
 ) {
     const windows = new Map<string, QuotaWindow & { sum: number; observations: number; estimated: boolean }>();
     for (const reading of readings) {
-        const { meterId, label, windowDurationMs, remainingPct, resetsAt } = reading;
+        const { meterId, providerLimitId, label, windowDurationMs, remainingPct, resetsAt } = reading;
         const key = JSON.stringify([meterId, label, windowDurationMs]);
         const observations = reading.observations ?? 1;
         const old = windows.get(key);
         if (!old) {
-            windows.set(key, { meterId, label, windowDurationMs, remainingPct, resetsAt,
+            windows.set(key, { meterId, ...(providerLimitId ? { providerLimitId } : {}), label, windowDurationMs, remainingPct, resetsAt,
                 sum: remainingPct * observations, observations, estimated: reading.estimated === true });
             continue;
         }
@@ -298,35 +301,73 @@ export function mergeComparableQuotaWindows(
     }));
 }
 
-/**
- * An account the vendor refused is not read again before its reset, so its reading still shows what was left before.
- * The refusal names no window; it is the one that ends nearest to the reset.
- */
-export function projectQuotaRefusedUntil<T extends Readonly<{ meters: readonly ConnectedServiceQuotaMeterV1[] }>>(
-    snapshot: T, untilMs: number | null | undefined, nowMs: number,
-): T {
-    if (!untilMs || untilMs <= nowMs) return snapshot;
-    const distance = (reading: ComparableQuotaReading) => reading.resetsAt === null ? Infinity : Math.abs(reading.resetsAt - untilMs);
-    const nearest = readComparableQuota(snapshot.meters, nowMs).reduce<ComparableQuotaReading | undefined>((best, reading) =>
-        best && distance(best) <= distance(reading) ? best : reading, undefined);
-    if (!nearest) return snapshot;
-    const refused = selectComparableConnectedServiceQuotaMeters(snapshot.meters).find(({ meterId }) => meterId === nearest.meterId);
-    return { ...snapshot, meters: snapshot.meters.map(meter => meter === refused ? { ...meter,
-        used: meter.limit ?? meter.used, ...(meter.remaining == null ? {} : { remaining: 0 }),
-        remainingPct: 0, usedPct: 100, utilizationPct: 100, isExhausted: true, resetsAt: untilMs, resetAtMs: untilMs } : meter) };
+/** Until when the vendor refuses an account, and which of its limits it named. */
+export type QuotaRefusal = Readonly<{ untilMs: number; providerLimitId?: string }>;
+
+/** What a pool keeps about an account the vendor refused. The name belongs to the last failure, so only a used-up limit has one here. */
+export function readQuotaRefusal(state: Readonly<Pick<ConnectedServiceAuthGroupMemberStateV1,
+    'quotaExhaustedUntilMs' | 'lastFailureKind' | 'lastFailureProviderLimitId'>>): QuotaRefusal | null {
+    const { quotaExhaustedUntilMs: untilMs, lastFailureKind, lastFailureProviderLimitId: providerLimitId } = state;
+    if (!untilMs) return null;
+    return { untilMs, ...(lastFailureKind === 'usage_limit' && providerLimitId ? { providerLimitId } : {}) };
 }
 
+/**
+ * An account the vendor refused is not read again before its reset, so its reading still shows what was left before.
+ * The refusal takes the limit it names. Without a name this reading uses, it is the window that ends nearest to the reset.
+ */
+export function projectQuotaRefusals<T extends Readonly<{ meters: readonly ConnectedServiceQuotaMeterV1[] }>>(
+    snapshot: T, refusals: readonly QuotaRefusal[], nowMs: number,
+): T {
+    const untilByLimit = new Map<string | undefined, number>();
+    for (const { untilMs, providerLimitId } of refusals) {
+        if (untilMs > Math.max(nowMs, untilByLimit.get(providerLimitId) ?? 0)) untilByLimit.set(providerLimitId, untilMs);
+    }
+    // The same refusal can be known elsewhere without its name.
+    const unnamedUntilMs = untilByLimit.get(undefined);
+    if ([...untilByLimit].some(([name, untilMs]) => name !== undefined && untilMs === unnamedUntilMs)) untilByLimit.delete(undefined);
+    let projected = snapshot;
+    for (const [providerLimitId, untilMs] of untilByLimit) {
+        const named = projected.meters.filter(meter => providerLimitId !== undefined
+            && (resolveConnectedServiceQuotaMeterLimitIdentity(meter) === providerLimitId || meter.meterId === providerLimitId));
+        const candidates = named.length > 0 ? named : projected.meters;
+        const distance = (reading: ComparableQuotaReading) => reading.resetsAt === null ? Infinity : Math.abs(reading.resetsAt - untilMs);
+        const nearest = readComparableQuota(candidates, nowMs).reduce<ComparableQuotaReading | undefined>((best, reading) =>
+            best && distance(best) <= distance(reading) ? best : reading, undefined);
+        const refused = nearest && selectComparableConnectedServiceQuotaMeters(candidates).find(({ meterId }) => meterId === nearest.meterId);
+        if (!refused) continue;
+        projected = { ...projected, meters: projected.meters.map(meter => meter === refused ? { ...meter,
+            used: meter.limit ?? meter.used, ...(meter.remaining == null ? {} : { remaining: 0 }),
+            remainingPct: 0, usedPct: 100, utilizationPct: 100, isExhausted: true, resetsAt: untilMs, resetAtMs: untilMs } : meter) };
+    }
+    return projected;
+}
+
+/**
+ * A custodian projects each qualified account once across its admitted shares.
+ * A refusal is placed among all limits of the account before the chosen ones are kept.
+ */
 export function projectComparableQuotaContribution(
     sources: readonly Readonly<{
+        account: QualifiedConnectedAccountRef;
         snapshot: Pick<ProviderAccountUsageSnapshotV1, 'state' | 'fetchedAtMs' | 'staleAfterMs'>;
         meters: readonly ConnectedServiceQuotaMeterV1[];
-        /** Until when the vendor refuses this account of a pool, from the pool's own state. */
-        quotaExhaustedUntilMs?: number | null;
+        /** The vendor's refusal of this account of a pool, from the pool's own state. */
+        quotaRefusal?: QuotaRefusal | null;
     }>[],
     nowMs: number,
+    quotaLimitSelection?: ConnectedServiceQuotaLimitSelectionV1,
 ): Readonly<{ windows: ComparableQuotaContribution[]; freshness?: ComparableQuotaFreshness }> {
-    const readings = sources.map(({ snapshot, meters, quotaExhaustedUntilMs }) => {
-        const windows = readComparableQuota(projectQuotaRefusedUntil({ meters }, quotaExhaustedUntilMs, nowMs).meters, nowMs);
+    const byAccount = new Map<string, Pick<typeof sources[number], 'snapshot' | 'meters'> & { refusals: QuotaRefusal[] }>();
+    for (const source of sources) {
+        const key = buildQualifiedConnectedAccountLocalSubjectId(source.account);
+        const account = byAccount.get(key) ?? { snapshot: source.snapshot, meters: source.meters, refusals: [] };
+        if (source.quotaRefusal) account.refusals.push(source.quotaRefusal);
+        byAccount.set(key, account);
+    }
+    const readings = Array.from(byAccount.values(), ({ snapshot, meters, refusals }) => {
+        const windows = readComparableQuota(selectConnectedServiceQuotaMetersForLimitSelection(
+            projectQuotaRefusals({ meters }, refusals, nowMs).meters, quotaLimitSelection), nowMs);
         const { state, fetchedAtMs, staleAfterMs } = snapshot;
         const freshness = state === 'loaded_data' && hasConnectedServiceQuotaObservationTime(fetchedAtMs)
             && resolveConnectedServiceQuotaFreshUntilMs(fetchedAtMs, staleAfterMs) !== null

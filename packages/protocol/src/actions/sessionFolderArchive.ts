@@ -2,6 +2,14 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { pluginJsonValuesEqual } from '../plugins/contributions/jsonSchemaValues.js';
 import { RPC_METHODS } from '../rpc/methods.js';
+import type { ExternalActionExecutionAuthorizationBindingV1 } from './externalActionApi.js';
+
+export function readAdmittedSessionStopRpcV1(binding: ExternalActionExecutionAuthorizationBindingV1 | undefined,
+  effectActionId: string | undefined, method: string, params: unknown) {
+  const route = binding?.sessionStopAdmission;
+  return route && effectActionId === 'session.stop' && method === `${route.machineId}:${RPC_METHODS.STOP_SESSION}`
+    && readSessionStopChildTargetV1(params)?.sessionId === route.sessionId ? route : undefined;
+}
 
 const id = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 export const SessionSectionRefV1Schema = lazyZodSchema(() => z.strictObject({ folderId: id }));

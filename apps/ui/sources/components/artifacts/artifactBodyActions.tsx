@@ -2,8 +2,13 @@ import * as React from 'react';
 
 /** What a file body can do beyond reading it: open it full screen once its viewer is ready, and download it. */
 export type ArtifactBodyActions = Readonly<{
+  /** What the file is, its size and its pages, said once: in the document's own facts. */
+  facts?: string;
+  /** What a page snapshot said about itself on its day: the page's own words. */
+  sentence?: string;
   openFullScreen: (() => void) | null;
-  download: () => void;
+  /** `null`: the body has no download of its own (a page is saved from the row). */
+  download: (() => void) | null;
   downloading: boolean;
 }>;
 

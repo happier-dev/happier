@@ -15,6 +15,7 @@ vi.mock('react-native', async () => {
 
 const { View } = await import('react-native');
 const { PhoneAskSheet } = await import('./PhoneAskSheet');
+const { PhoneAskSheetFrame } = await import('./PhoneAskSheetFrame');
 const { PhoneAskSheetProvider, usePhoneAskSheetState, usePhoneAskSheet } =
   await import('./phoneAskSheetState');
 const { useAskSessionReveal } =
@@ -22,7 +23,7 @@ const { useAskSessionReveal } =
 type SessionComposerModel =
   import('@/components/sessions/composer/sessionComposerModel').SessionComposerModel;
 
-type Harness = Readonly<{ reveal: () => void; phase: () => string | null }>;
+type Harness = Readonly<{ reveal: () => void; accept: () => void; phase: () => string | null }>;
 
 const contentNodes = new Set<object>();
 /** The composer's rendered content: one node identity for as long as it stays mounted. */
@@ -69,11 +70,27 @@ function FilePageAsk(
 ) {
   const reveal = useAskSessionReveal();
   const sheet = usePhoneAskSheet();
-  props.harness.current = { reveal, phase: () => sheet?.phase ?? null };
+  props.harness.current = { reveal, accept: () => sheet?.sent(), phase: () => sheet?.phase ?? null };
   return null;
 }
 
 describe('PhoneAskSheet', () => {
+  it('reserves the full docked frame, including space for the keyboard and bottom chrome', async () => {
+    const reportDockedHeight = vi.fn();
+    const screen = await renderScreen(
+      <PhoneAskSheetFrame raised={false} docked onDockedHeightChange={reportDockedHeight}>
+        <View />
+      </PhoneAskSheetFrame>,
+    );
+    try {
+      const dock = screen.tree.findAllByProps({ testID: 'phone-office-composer' })[0]!;
+      await act(async () => dock.props.onLayout?.({ nativeEvent: { layout: { height: 236 } } }));
+      expect(reportDockedHeight).toHaveBeenLastCalledWith(236);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('turns the one Session composer slot into the Ask sheet in place, collapses on Send, and never remounts it', async () => {
     contentNodes.clear();
     const focus = vi.fn();
@@ -107,8 +124,13 @@ describe('PhoneAskSheet', () => {
     ).toBeGreaterThan(0);
     expect(focus).toHaveBeenCalledTimes(1);
 
-    // The composer's own Send starts: the sheet gives way to the working capsule's phase.
     await screen.update(<Cockpit sending focus={focus} harness={harness} />);
+    expect(harness.current!.phase()).toBe('open');
+    expect(sheetCount()).toBeGreaterThan(0);
+    await screen.update(<Cockpit sending={false} focus={focus} harness={harness} />);
+    expect(harness.current!.phase()).toBe('open');
+
+    await act(async () => harness.current!.accept());
     expect(harness.current!.phase()).toBe('working');
     expect(sheetCount()).toBe(0);
     expect(contentCount()).toBe(1);

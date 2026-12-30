@@ -50,8 +50,8 @@ export async function readSessionPublicVisualNetworkConsequence(options: Readonl
             const encryption = authority.context.encryption?.getSessionEncryption(options.sessionId) ?? null;
             const contentContext: SessionStoredContentContext = session.encryptionMode === 'plain'
                 ? { mode: 'plain' } : { mode: 'e2ee', encryption };
-            if (contentContext.mode === 'e2ee' && !encryption) return { status: 'unavailable' as const };
-            const messages: PublishedSessionVisualMessage[] = [];
+            const transcriptPages: Awaited<ReturnType<typeof fetchSessionMessagesPage>>['messages'][] = [];
+            let hasVisualReference = false;
             let beforeSeq: number | undefined;
             for (;;) {
                 let rawPage: unknown;
@@ -74,22 +74,28 @@ export async function readSessionPublicVisualNetworkConsequence(options: Readonl
                     // Omission means the producer did not prove reference availability;
                     // explicit null means it proved this row has no admitted visual.
                     if (message.surfaceItemReference === undefined) return { status: 'unavailable' as const };
+                    hasVisualReference ||= message.surfaceItemReference !== null;
                 }
-                const openedMessages = await Promise.all(page.messages.map((message) => openSessionStoredContent(contentContext, message.content)));
+                transcriptPages.push(page.messages);
+                if (page.hasMore === false) break;
+                if (page.hasMore !== true || page.nextBeforeSeq == null || (beforeSeq !== undefined && page.nextBeforeSeq >= beforeSeq)) {
+                    return { status: 'unavailable' as const };
+                }
+                beforeSeq = page.nextBeforeSeq;
+            }
+            if (!hasVisualReference) return { status: 'ready' as const, visualCount: 0, networkVisualCount: 0, policies: [] };
+            if (contentContext.mode === 'e2ee' && !encryption) return { status: 'unavailable' as const };
+            const messages: PublishedSessionVisualMessage[] = [];
+            for (const page of transcriptPages) {
+                const openedMessages = await Promise.all(page.map(message => openSessionStoredContent(contentContext, message.content)));
                 assertCurrent();
-                for (let index = 0; index < page.messages.length; index += 1) {
-                    const message = page.messages[index]!;
+                for (const [index, message] of page.entries()) {
                     const opened = openedMessages[index]!;
                     if (opened.status !== 'ready') return { status: 'unavailable' as const };
                     messages.push({ id: message.id, seq: message.seq, localId: message.localId ?? null, createdAt: message.createdAt,
                         publishedSessionId: options.sessionId, raw: opened.value, reference: message.surfaceItemReference ?? null,
                         ...(message.messageRole ? { messageRole: message.messageRole } : {}), visualReadable: true });
                 }
-                if (page.hasMore === false) break;
-                if (page.hasMore !== true || page.nextBeforeSeq == null || (beforeSeq !== undefined && page.nextBeforeSeq >= beforeSeq)) {
-                    return { status: 'unavailable' as const };
-                }
-                beforeSeq = page.nextBeforeSeq;
             }
             const projection = readPublishedSessionVisualMessages(messages);
             // Every acknowledgement of an item; one published again after its removal has a new record identity.
@@ -126,11 +132,19 @@ export async function readSessionPublicVisualNetworkConsequence(options: Readonl
                     const item = opened[index];
                     if (read.status !== 'ok' || item?.status !== 'ready') return { status: 'unavailable' as const };
                     // The public page shows this record only where the acknowledgement names it.
-                    const recordId = parseSessionSystemRecordRevision(read.value.revision)?.id;
-                    const shown = revisions.filter(revision => parseSessionSystemRecordRevision(revision)?.id === recordId);
-                    if (shown.length === 0 || !shown.every(revision =>
-                        isSessionSystemRecordRevisionAtLeastAcknowledged(read.value.revision, revision))) return { status: 'unavailable' as const };
-                    const occurrences = shown.length;
+                    const record = parseSessionSystemRecordRevision(read.value.revision);
+                    if (!record) return { status: 'unavailable' as const };
+                    let occurrences = 0;
+                    for (const revision of revisions) {
+                        const acknowledged = parseSessionSystemRecordRevision(revision);
+                        if (!acknowledged) return { status: 'unavailable' as const };
+                        if (acknowledged.id !== record.id) continue;
+                        if (!isSessionSystemRecordRevisionAtLeastAcknowledged(read.value.revision, revision)) {
+                            return { status: 'unavailable' as const };
+                        }
+                        occurrences += 1;
+                    }
+                    if (occurrences === 0) continue;
                     if (item.value.destination !== 'transcript' && item.value.destination !== 'both') return { status: 'unavailable' as const };
                     visualCount += occurrences;
                     const policy = publicItemNetwork(item.value);

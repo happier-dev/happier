@@ -8,6 +8,7 @@ import { settingsParse } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storage';
 import { saveAndUseAccountVoiceCredential } from '@/voice/credentials/accountVoiceCredential';
 import { refreshSavedSecretCatalog } from '@/sync/engine/settings/savedSecretCatalogEngine';
+import { BUILT_IN_LOCAL_NEURAL_VOICE_PROVIDER_ID } from '@happier-dev/protocol/sessions/instructions/sessionVoicePreferenceV1';
 import 'fake-indexeddb/auto';
 // The actual settings HTTP operation needs no vendor conversation SDK start.
 vi.mock('@elevenlabs/client/web', () => ({ Conversation: { startSession: () => { throw new Error('Unexpected ElevenLabs conversation start'); } } }));
@@ -168,6 +169,52 @@ describe('the shared realtime voice catalog', () => {
     expect(audio.remove).toHaveBeenCalledOnce();
     vi.unstubAllGlobals();
   });
+  it('surfaces the typed refusal when a local preview cannot start', async () => {
+    const { Modal } = await import('@/modal');
+    const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+    vi.stubGlobal('navigator', { userActivation: { isActive: false } });
+    try {
+      account.replaceSettings(settingsParse({ ...account.settings, actionsSettingsV1: { v: 1,
+        actions: { 'settings.invoke': { enabled: true } }, approvalWaivedSurfaces: { 'settings.invoke': ['ui'] } } }));
+      const providerId = BUILT_IN_LOCAL_NEURAL_VOICE_PROVIDER_ID;
+      const { writeLocalConversationVoiceSettings, readLocalConversationVoiceSettings } = await import('@/sync/domains/settings/voiceSettings');
+      const current = account.settings.voice;
+      const config = readLocalConversationVoiceSettings(current);
+      account.replaceVoice(writeLocalConversationVoiceSettings({ ...current, providerId: 'local_conversation' }, {
+        ...config, tts: { ...config.tts, provider: 'local_neural' },
+      }));
+      const picker = await renderHook(() => useRealtimeCatalogPreview(providerId));
+      await act(async () => picker.getCurrent().playPreview({ id: 'af_heart', name: 'Heart', previewAvailable: true }));
+      expect(alert).toHaveBeenCalledExactlyOnceWith(t('common.error'), t('settingsVoice.local.testTtsFailed'));
+      expect(picker.getCurrent().previewingId).toBeNull();
+    } finally { alert.mockRestore(); vi.unstubAllGlobals(); }
+  });
+
+  it.each([true, false])('offers credential repair only for a credential failure (%s)', async (missingCredential) => {
+    if (missingCredential) {
+      account.replaceSettings(settingsParse({ voice: { providerId: runtime.entry.providerId } }));
+    }
+    runtime.fetch.mockRejectedValue(new Error('Transient catalog transport failure'));
+    const onCredentialRepair = vi.fn();
+    const onRetry = vi.fn();
+    const picker = await renderHook(() => {
+      const controls = useRealtimeVoiceCatalog({ providerId: runtime.entry.providerId, catalogAvailable: true,
+        credentialUsable: true, targetKey: 'catalog-recovery-' + missingCredential });
+      const items = useRealtimeCatalogMenuItems({
+        catalog: controls.catalog, credentialUsable: true, credentialUnavailableDetail: '',
+        previewingId: null, onPreview: () => {}, onCredentialRepair, onRetry,
+      });
+      return { ...controls, ...items };
+    });
+    await act(async () => picker.getCurrent().requestCatalog());
+    await waitForTestEvent(picker.subscribe, picker.getCurrent, value => value.catalog.phase === 'error');
+    const [row] = picker.getCurrent().statusRows;
+    const action = row?.rightElement as React.ReactElement<{ onPress: () => void }>;
+    action.props.onPress();
+    expect(onCredentialRepair).toHaveBeenCalledTimes(missingCredential ? 1 : 0);
+    expect(onRetry).toHaveBeenCalledTimes(missingCredential ? 0 : 1);
+  });
+
   it('says one sentence and offers one Retry when the catalog cannot load, instead of a bare text row', async () => {
     const onRetry = vi.fn();
     const items = await renderHook(() => useRealtimeCatalogMenuItems({

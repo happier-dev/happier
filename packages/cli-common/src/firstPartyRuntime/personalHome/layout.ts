@@ -1,9 +1,11 @@
+import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { normalize, posix, resolve, win32 } from 'node:path';
 
-import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import { PUBLIC_RELEASE_RING_IDS, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 
-import { resolveRelayRuntimeDefaults } from '../relayRuntime.js';
+import { resolveRelayRuntimeDefaults, type RelayRuntimeDefaults } from '../relayRuntime.js';
+import { parseEnvText } from '../parseEnvText.js';
 import { expandHomeDirPath } from '../../path/expandHomeDirPath.js';
 import {
   resolveManagedServerLightPathEnvValue,
@@ -96,6 +98,47 @@ export function resolvePersonalHomeRuntimeLayout(params: HomeRuntimeLayoutOption
     authKeyringPath: api.resolve(api.join(dataDir, 'server-auth-keyring.json')),
     backupsDir: api.resolve(api.join(dataDir, 'backups')), derivedDataDir: api.resolve(api.join(dataDir, 'derived')), logsDir,
     irohEndpointKeyPath: resolveHomeIrohEndpointKeyPath(params), mode, platform });
+}
+
+export async function readConfiguredPersonalHomeRuntimeLayout(params: Readonly<{
+  homeDir: string;
+  platform: NodeJS.Platform;
+  defaults: RelayRuntimeDefaults;
+  allowMissingConfiguration?: boolean;
+}>): Promise<PersonalHomeRuntimeLayout> {
+  const { defaults, homeDir, platform } = params;
+  const api = platform === 'win32' ? win32 : posix;
+  const text = await readFile(api.join(defaults.configDir, 'server.env'), 'utf8').catch((error: NodeJS.ErrnoException) => {
+    if (params.allowMissingConfiguration && error.code === 'ENOENT') return '';
+    throw error;
+  });
+  return resolvePersonalHomeRuntimeLayout({
+    homeDir, platform, mode: defaults.mode, channel: defaults.channel,
+    env: parseEnvText(text),
+  });
+}
+
+/** Managed service definitions start the server in the install root, including older definitions. */
+export function resolveServingPersonalHomeRuntimeLayout(params: Readonly<{
+  env?: HomeRuntimeLayoutOptions['env'];
+  workingDirectory: string;
+  homeDir?: string;
+  platform?: NodeJS.Platform;
+}>): PersonalHomeRuntimeLayout {
+  const platform = params.platform ?? process.platform;
+  const homeDir = params.homeDir ?? homedir();
+  const api = platform === 'win32' ? win32 : posix;
+  const pathKey = (path: string) => platform === 'win32' ? api.resolve(path).toLowerCase() : api.resolve(path);
+  const workingDirectory = pathKey(params.workingDirectory);
+  for (const mode of ['user', 'system'] as const) {
+    for (const channel of PUBLIC_RELEASE_RING_IDS) {
+      const defaults = resolveRelayRuntimeDefaults({ platform, homeDir, mode, channel });
+      if (pathKey(defaults.installRoot) === workingDirectory) {
+        return resolvePersonalHomeRuntimeLayout({ ...params, platform, homeDir, mode, channel });
+      }
+    }
+  }
+  return resolvePersonalHomeRuntimeLayout(params);
 }
 
 export function resolvePersonalHomeRuntimeArtifactPaths(layout: PersonalHomeRuntimeLayout): PersonalHomeRuntimeArtifactPaths {

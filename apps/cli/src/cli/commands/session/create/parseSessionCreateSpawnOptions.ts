@@ -6,7 +6,15 @@ import { SessionMcpSelectionAuthoringV1Schema } from '@happier-dev/protocol/mcp/
 import { SessionSpawnNewInputV2BaseSchema, type SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { AcpConfigOptionOverridesV1, ConnectedServiceBindingsV2, SpawnConfigOptionValue } from '@happier-dev/protocol';
 
-import { invalidCommandArguments, readCommandPositionals, readFlagValue, readRawFlagValue, hasFlag } from '@/cli/commands/shared/argvFlags';
+import {
+  argvBeforeOptionTerminator,
+  hasFlag,
+  invalidCommandArguments,
+  readCommandPositionals,
+  readFlagValue,
+  readRawFlagValue,
+  readRepeatedFlagValues,
+} from '@/cli/commands/shared/argvFlags';
 import { resolveRequestedSessionDirectoryIntent } from '@/agent/runtime/resolveRequestedSessionDirectory';
 import {
   parseConnectedServicesLaunchAuth,
@@ -15,6 +23,7 @@ import {
 import { readProviderConnectionFlag } from '../shared/readProviderConnectionFlag';
 import { assertSessionCommandArguments } from '../shared/assertSessionCommandArguments';
 import { readSessionTargetFlags } from '../shared/readSessionTargetFlags';
+import { readSessionWaitTimeoutSecondsFlag } from '../shared/sessionWaitAction';
 
 /**
  * CLI argv projection only. `normalizeSessionCreateSpawnRequest` owns its
@@ -57,20 +66,9 @@ export type ParsedSessionCreateSpawnOptions = Readonly<{
   backendTargetKey: string | null;
   spawnAttemptId: string | null;
   resumeSpawnAttempt: boolean;
+  waitTimeoutSeconds: number | undefined;
   spawnRequest: SessionCreateSpawnRequest;
 }>;
-
-function readRepeatedFlagValues(argv: readonly string[], flag: string): string[] {
-  const values: string[] = [];
-  for (let index = 0; index < argv.length; index += 1) {
-    if (argv[index] !== flag) continue;
-    const raw = argv[index + 1];
-    if (typeof raw !== 'string') continue;
-    const trimmed = raw.trim();
-    if (trimmed.length > 0) values.push(trimmed);
-  }
-  return values;
-}
 
 function parseConfigOptionValue(raw: string): SpawnConfigOptionValue {
   const trimmed = raw.trim();
@@ -143,7 +141,7 @@ function readParsedJsonFlag<T>(
 }
 
 function parseEnvironmentVariables(argv: readonly string[]): Record<string, string> | null {
-  const values = readRepeatedFlagValues(argv, '--env');
+  const values = readRepeatedFlagValues(argv, '--env', { preserveWhitespace: true });
   if (values.length === 0) return null;
   const environmentVariables: Record<string, string> = {};
   for (const raw of values) {
@@ -167,7 +165,6 @@ function parseTranscriptStorage(raw: string): 'persisted' | 'direct' {
 
 function rejectRetiredSessionCreateFlags(argv: readonly string[]): void {
   for (const raw of argv) {
-    if (raw === '--') return;
     if (raw === '--host' || raw.startsWith('--host=')) {
       throw invalidCommandArguments(
         'Invalid session create argument: --host is no longer accepted; select the configured root server and use --machine-id.',
@@ -192,8 +189,11 @@ function rejectRetiredSessionCreateFlags(argv: readonly string[]): void {
 }
 
 export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedSessionCreateSpawnOptions {
-  rejectRetiredSessionCreateFlags(argv);
-  assertSessionCommandArguments(argv, {
+  const optionArgs = argvBeforeOptionTerminator(argv);
+  const promptTail = argv.slice(optionArgs.length + 1);
+  const promptArgv = promptTail.length > 1 ? [...optionArgs, '--', promptTail.join(' ')] : argv;
+  rejectRetiredSessionCreateFlags(optionArgs);
+  const argumentPolicy = {
     usage: 'Usage: happier session create [options]',
     startIndex: 1,
     booleanFlags: ['--json', '--wait', '--follow', '--jsonl', '--resume-spawn-attempt'],
@@ -208,33 +208,14 @@ export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedS
       '--skill', '--no-skill', '--mcp', '--no-mcp', '--startup-instructions-json', '--agent-args-json',
     ],
     maxPositionals: 1,
-    inlineValueFlags: [
-      '--path', '--title', '--message', '--prompt', '--backend', '--agent', '--model',
-      '--provider-connection', '--permission-mode', '--mode', '--launch-profile', '--profile',
-      '--project-context-json', '--approval-profile',
-      '--machine-id', '--server-id', '--spawn-attempt-id', '--transcript-storage', '--timeout',
-      '--reasoning-effort', '--config-overrides-json', '--auth', '--connected-services', '--auth-json',
-      '--connected-services-json', '--mcp-selection-json', '--terminal-json',
-      '--startup-instructions-json', '--agent-args-json',
-    ],
-  });
-  if (readFlagValue(argv, '--timeout') !== null && !hasFlag(argv, '--wait')) {
+  };
+  assertSessionCommandArguments(promptArgv, argumentPolicy);
+  const wait = hasFlag(argv, '--wait');
+  if (readFlagValue(argv, '--timeout') !== null && !wait) {
     throw Object.assign(new Error('--timeout requires --wait.'), { code: 'invalid_arguments' });
   }
-  const [positionalInitialPrompt = ''] = readCommandPositionals(argv, {
-    startIndex: 1,
-    valueFlags: [
-      '--path', '--title', '--message', '--prompt', '--backend', '--agent', '--model',
-      '--provider-connection', '--permission-mode', '--mode', '--launch-profile', '--profile',
-      '--project-context-json', '--approval-profile',
-      '--machine-id', '--server-id', '--spawn-attempt-id', '--transcript-storage',
-      '--timeout',
-      '--config-option', '--reasoning-effort', '--config-overrides-json', '--env', '--auth',
-      '--connected-services', '--auth-json', '--connected-services-json', '--mcp-selection-json',
-      '--terminal-json',
-      '--skill', '--no-skill', '--mcp', '--no-mcp', '--startup-instructions-json', '--agent-args-json',
-    ],
-  });
+  const waitTimeoutSeconds = wait ? readSessionWaitTimeoutSecondsFlag(argv) : undefined;
+  const [positionalInitialPrompt = ''] = readCommandPositionals(promptArgv, argumentPolicy);
   const { backendRaw, backendTargetKey, machineId, requestedDirectory } = readSessionTargetFlags(argv);
   const path = resolveRequestedSessionDirectoryIntent({ requestedDirectory });
   const title = (readFlagValue(argv, '--title') ?? '').trim();
@@ -331,6 +312,7 @@ export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedS
     backendTargetKey,
     spawnAttemptId,
     resumeSpawnAttempt,
+    waitTimeoutSeconds,
     spawnRequest: {
       directory: path,
       backendTargetKey,

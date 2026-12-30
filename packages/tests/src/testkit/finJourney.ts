@@ -16,6 +16,7 @@ import { enrollProjectDaemonHome } from './daemon/projectDaemon';
 import { fakeClaudeFixturePath } from './fakeClaude';
 import { fetchJson } from './http';
 import { startHttpRequestRecordingProxy } from './httpRequestRecordingProxy';
+import { startInterruptibleTcpProxy } from './network/interruptibleTcpProxy';
 import { reserveAvailablePort } from './network/reserveAvailablePort';
 import { withWorkspaceSourceRuntime } from './process/tsxImportHook';
 import { startServerLight, resolveServerStartLaunchSpec, type TestDbProvider } from './process/serverLight';
@@ -31,6 +32,7 @@ export async function startFinJourneyFixture(params: Readonly<{
   dbProvider?: TestDbProvider;
   serverEnv?: Record<string, string | undefined>;
   requestObservation?: Omit<Parameters<typeof startHttpRequestRecordingProxy>[0], 'targetBaseUrl'>;
+  interruptibleHome?: boolean;
 }>) {
   const dbProvider = params.dbProvider ?? 'sqlite';
   const port = await reserveAvailablePort();
@@ -38,15 +40,19 @@ export async function startFinJourneyFixture(params: Readonly<{
   const requestProxy = params.requestObservation
     ? await startHttpRequestRecordingProxy({ targetBaseUrl: `http://127.0.0.1:${port}`, ...params.requestObservation })
     : undefined;
+  const homeConnection = params.interruptibleHome ? await startInterruptibleTcpProxy(requestProxy?.baseUrl ?? `http://127.0.0.1:${port}`) : undefined;
+  const stopIngress = async () => {
+    try { await homeConnection?.close(); } finally { await requestProxy?.stop(); }
+  };
   // Native requester custody resolves this Home through its published descriptor.
   const serverEnv = { ...process.env, NODE_OPTIONS: sourceOptions, HAPPIER_E2E_PROVIDER_USE_SERVER_SOURCE_ENTRYPOINT: '1',
     HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD: '1', ...params.serverEnv,
-    HAPPIER_PUBLIC_SERVER_URL: requestProxy?.baseUrl ?? `http://127.0.0.1:${port}` };
+    HAPPIER_PUBLIC_SERVER_URL: homeConnection?.baseUrl ?? requestProxy?.baseUrl ?? `http://127.0.0.1:${port}` };
   // The published ingress is also the Home audience used by UI key challenges.
   const startedServer = await startServerLight({ testDir: params.testDir, dbProvider, port,
     extraEnv: { ...serverEnv, HAPPIER_CANONICAL_SERVER_URL: serverEnv.HAPPIER_PUBLIC_SERVER_URL } })
-    .catch(async error => { await requestProxy?.stop(); throw error; });
-  const server = requestProxy ? { ...startedServer, baseUrl: requestProxy.baseUrl } : startedServer;
+    .catch(async error => { await stopIngress(); throw error; });
+  const server = { ...startedServer, baseUrl: serverEnv.HAPPIER_PUBLIC_SERVER_URL };
   const daemons: StartedDaemon[] = [];
   try {
     const features = await fetchJson<unknown>(`${server.baseUrl}/v1/features`);
@@ -149,16 +155,16 @@ export async function startFinJourneyFixture(params: Readonly<{
       });
       if (!output) throw new Error('FIN Home owner claim did not return its structured result');
     }
-    return { server, serverId, sourceOptions, actionServerApiUrl: server.baseUrl, requestProxy,
+    return { server, serverId, sourceOptions, actionServerApiUrl: server.baseUrl, requestProxy, homeConnection,
       createAccount, enrollDaemon, claimHomeOwner,
       async stop() {
         try { await Promise.all(daemons.map(daemon => daemon.stop())); } finally {
-          try { await server.stop(); } finally { await requestProxy?.stop(); }
+          try { await server.stop(); } finally { await stopIngress(); }
         }
       },
     };
   } catch (error) {
-    try { await server.stop(); } finally { await requestProxy?.stop(); }
+    try { await server.stop(); } finally { await stopIngress(); }
     throw error;
   }
 }

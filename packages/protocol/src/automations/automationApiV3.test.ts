@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES } from '../crypto/accountMlDsa65.js';
 import { projectAutomationSessionLifecycleStructuralTrigger } from './automationTriggerDefinition.js';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from './automationTriggerDefinitionStoredContent.js';
 import { AutomationTriggerIdSchema } from './automationTriggerIdentity.js';
@@ -38,6 +39,29 @@ it('accepts a revision-pinned Home delivery arm without a fixed expiry', () => {
   expect(schema.safeParse({ ...arm, hostedEscrowKeys: { recipientSeed: 'client-seed' } }).success).toBe(false);
   expect(schema.safeParse({ ...arm, armingDelegation: { accountSignature: 'arm-signature' } }).success).toBe(false);
   expect(schema.safeParse({ ...arm, recipientBindingDigest: 'A'.repeat(43) }).success).toBe(false);
+});
+
+it('retains the exact signed Broker rental input and binds the permission to the armed Workflow', () => {
+  const accountKey = Buffer.alloc(ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, 7).toString('base64url');
+  const armingGrantId = '39a83d13-855f-48ae-be88-d67404f2f47d';
+  const descriptor = { v: 1, homeServerIdentityId: 'srv_home', canonicalServerUrl: 'https://home.example',
+    revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example' }] };
+  const brokerRental = {
+    brokerId: 'broker-1', permission: { permissionId: armingGrantId, permissionDigest: 'A'.repeat(43) },
+    permissionReceiptPublicKey: accountKey,
+    triggerId: 'schedule', triggerRevision: 0, presetId: 'preset', intervalStartsAt: timestamp,
+    input: { kind: 'rental-start', entries: [{ entryDigest: 'B'.repeat(42) + 'A', providerId: 'provider' }],
+      renterSigningPublicKey: accountKey, funding: { kind: 'home', size: 'small' }, retention: { kind: 'scheduled-run', durationMs: 60_000 },
+      home: descriptor, sealedOperand: { keyId: 'key-1', ciphertext: 'sealed' } },
+  };
+  const request = { v: 1, homeId: 'srv_home', automationId: 'automation', templateVersion: 1,
+    issuerMode: 'private_provision_broker', armingGrantId, resources: [], brokerRental };
+  expect(Api.AutomationArmingGrantV1Schema.parse(request)).toEqual(request);
+  expect(Api.AccountArmedWorkflowGrantV1Schema.parse({ ...request, accountId: 'account', tokenEpoch: 0,
+    recipientBindingDigest: 'A'.repeat(43) })).toMatchObject({ brokerRental });
+  expect(Api.AutomationArmingGrantV1Schema.safeParse({ ...request,
+    armingGrantId: '291cc497-790c-48af-a22f-b4f3bc7692c0' }).success).toBe(false);
+  expect(Api.AutomationArmingGrantV1Schema.safeParse({ ...request, homeId: 'srv_other' }).success).toBe(false);
 });
 
 it('prepares the hosted Channels arm without generating client cryptographic material', async () => {
@@ -114,6 +138,18 @@ it('admits only Workflow recipes at current definition mutation boundaries while
     expect(schema.safeParse({ ...input, executionRecipe: recipe }).success).toBe(false);
   }
   expect(Api.AutomationDefinitionDetailSchema.safeParse({ ...listDefinition, executionRecipe: recipe, triggers: [] }).success).toBe(true);
+});
+
+it.each([
+  { cloudGrowth: { siteId: 'site', jobKind: 'seo_crawl', baseUrl: 'https://example.test' } },
+  { cloudDataView: { dataViewId: 'view', revision: 1 } },
+])('accepts a cloud target only through reconciliation, not PATCH (%j)', target => {
+  const update = { expectedTemplateVersion: 2, ...target };
+  expect(Api.AutomationDefinitionReconcileRequestSchema.safeParse({
+    ...update, name: 'Cloud schedule', description: null, enabled: true,
+    assignments: [], triggers: [], removedTriggers: [],
+  }).success).toBe(true);
+  expect(Api.AutomationDefinitionPatchRequestSchema.safeParse(update).success).toBe(false);
 });
 
 const scheduleInput = {
@@ -987,7 +1023,12 @@ describe('Automation versioned API schemas', () => {
     expect(Api.AutomationV3WorkerAssignmentsResponseSchema.safeParse({ ...assignments,
       assignments: [{ ...assignments.assignments[0], executionRecipeVersion: 1 }] }).success).toBe(false);
     expect(Api.AutomationV3SettingsSchema.parse(settings)).toEqual(settings);
-    expect(Api.AutomationV3SettingsUpdateRequestSchema.parse(settings)).toEqual(settings);
+    for (const update of [settings, { maxActiveRunsPerMachine: 2 }, { runRetention: 'keepForever' }]) {
+      expect(Api.AutomationV3SettingsUpdateRequestSchema.parse(update)).toEqual(update);
+    }
+    for (const update of [{}, { runRetention: 'invented' }, { runRetention: 'keepForever', extra: true }]) {
+      expect(Api.AutomationV3SettingsUpdateRequestSchema.safeParse(update).success).toBe(false);
+    }
     expect(Api.DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE).toBe(4);
     expect(Api.DEFAULT_AUTOMATION_V3_RUN_RETENTION).toBe('thirtyDays');
 

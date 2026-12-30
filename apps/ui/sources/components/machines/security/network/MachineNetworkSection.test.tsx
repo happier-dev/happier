@@ -767,6 +767,22 @@ describe('Machine → Network: how people reach its services and ways in (P-M4)'
     return { ...presentMachineNetwork({ facts: next, read, reachable: true }), read, approval: null, refresh: vi.fn(async () => {}) };
   };
 
+  it('offers one retained domain-route configuration when Nothing public leaves ingress observations empty', async () => {
+    const caddy = { provider: { kind: 'builtin' as const, id: 'caddy' }, config: {}, credentialRefs: [] };
+    const ambiguous = { provider: { kind: 'builtin' as const, id: 'tailscaleServe' }, config: {}, credentialRefs: [] };
+    const onDraft = vi.fn();
+    const read = { kind: 'settled' } as const;
+    const network = { ...model(read, true), ...presentMachineNetwork({
+      facts: { posture, observation, selections: [caddy, ambiguous, ambiguous] }, read, reachable: true,
+    }) };
+    const screen = await render(network, true, { kind: 'idle' }, { onDraft });
+    const choice = findTestInstanceByTypeWithProps(screen, Item, { testID: 'machine-network-ingress-caddy' });
+    expect(choice?.props.subtitle).toContain('machineDetailPage.network.stateUnknown');
+    choice?.props.onPress();
+    expect(onDraft).toHaveBeenCalledWith({ ...posture, defaultServiceIngress: { kind: 'provider', selection: caddy } });
+    expect(findTestInstanceByTypeWithProps(screen, Item, { testID: 'machine-network-ingress-tailscaleServe' })).toBeFalsy();
+  });
+
   it('lets the owner choose a ready provider with its one saved configuration, drafting exactly that selection', async () => {
     const onDraft = vi.fn();
     const screen = await render(withCapabilities([cloudflare]), true, { kind: 'idle' }, { onDraft });
@@ -827,6 +843,16 @@ describe('Machine → Network: how people reach its services and ways in (P-M4)'
     expect(await manageAction(await render(network, true, { kind: 'review', plan }))).toBeNull();
   });
 
+  it('keeps the successful membership change beside administrator cleanup guidance', async () => {
+    const path = '/var/lib/happier/join.key';
+    const result = { status: 'applied' as const, machineId: 'shop-prod', metadataVersion: 4, posture,
+      selections: [], observation, credentialCleanup: 'recoveryRequired' as const, credentialCleanupPath: path };
+    const screen = await render(model({ kind: 'settled' }, true), true, { kind: 'settled', result });
+    const card = findTestInstanceByTypeWithProps(screen, SurfaceStateCard, { testID: 'machine-network-settled' });
+    expect(card?.props.title).toBe(t('machineDetailPage.network.applied', { machine: 'shop-prod' }));
+    expect(card?.props.reason).toBe(t('machineDetailPage.network.credentialCleanup', { path }));
+  });
+
   it('shows a settings-only SSH save as a warning with the firewall apply step', async () => {
     const screen = await render(model({ kind: 'settled' }, true), true, {
       kind: 'settled',
@@ -870,6 +896,25 @@ describe('Machine → Network: how people reach its services and ways in (P-M4)'
     for (const change of [onDraft, onPrepareChange, onApply]) expect(change).not.toHaveBeenCalled();
   });
 
+  it('lets a manager reach Firewall Setup after saving and observing an SSH closure', async () => {
+    const read = { kind: 'settled' } as const;
+    const onOpenSetup = vi.fn();
+    const onPrepareChange = vi.fn();
+    const networkFacts: MachineNetworkFacts = {
+      ...facts,
+      posture: { ...posture, management: { ...posture.management, publicSsh: { kind: 'closed' } } },
+      observation: { ...observation, management: { ...observation.management, publicSsh: 'closed' } },
+    };
+    const screen = await render(
+      { ...model(read, true), ...presentMachineNetwork({ facts: networkFacts, read, reachable: true }) },
+      true, { kind: 'idle' }, { onPrepareChange }, vi.fn(), onOpenSetup,
+    );
+
+    await screen.pressByTestIdAsync('machine-network-reopen-ssh-setup');
+    expect(onOpenSetup).toHaveBeenCalledOnce();
+    expect(onPrepareChange).not.toHaveBeenCalled();
+  });
+
   it('says a failed apply was rolled back and verified, from the firewall owner\'s closed result', async () => {
     const absent = { kind: 'absent' as const };
     const recovery = { rules: absent, unit: absent, table: null, boot: { present: true, enabled: true, running: true } };
@@ -888,11 +933,25 @@ describe('Machine → Network: how people reach its services and ways in (P-M4)'
   it.each([
     ['local_admin_api_accessible', 'machineDetailPage.network.tailscaleSocketReachable'],
     ['local_admin_api_containment_unavailable', 'machineDetailPage.network.tailscaleSocketUnverified'],
-  ])('says why a separate Agent user stops the Join (%s) and what an administrator can do', async (errorCode, reason) => {
+    ['ssh_open_port_conflict', 'machineDetailPage.network.sshOpenPortConflict'],
+  ])('says why a review was refused (%s) and what to do about it', async (errorCode, reason) => {
     const screen = await render(model({ kind: 'settled' }, true), true,
       { kind: 'failed', plan: null, failure: { ok: false, errorCode, error: errorCode } });
     const card = findTestInstanceByTypeWithProps(screen, SurfaceStateCard, { testID: 'machine-network-review-failed' });
     expect(card?.props.reason).toBe(reason);
+  });
+
+  it('leads to the administrator access a refused change is missing', async () => {
+    const onCancel = vi.fn();
+    const onOpenSecurity = vi.fn();
+    const screen = await render(model({ kind: 'settled' }, true), true,
+      { kind: 'failed', plan, failure: { ok: false, errorCode: 'mode_none', error: 'mode_none' } }, { onCancel }, onOpenSecurity);
+    const card = findTestInstanceByTypeWithProps(screen, SurfaceStateCard, { testID: 'machine-network-review-failed' });
+    expect(card?.props.reason).toBe('machineDetailPage.network.changeNeedsAdmin');
+    expect(card?.props.action.label).toBe(t('machineDetailPage.security.grade.recoverAdminAccess'));
+    await card?.props.action.onPress();
+    expect(onOpenSecurity).toHaveBeenCalledOnce();
+    expect(onCancel).toHaveBeenCalledOnce();
   });
 
   it('names a refused provider default in words and keeps the choice to pick another', async () => {

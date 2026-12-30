@@ -278,6 +278,7 @@ export type RuntimeProviderServices = Readonly<{
     identity: RuntimeProviderIdentity,
     trigger: 'detail_open' | 'picker_open' | 'manual_refresh',
     scope?: RuntimeProviderOperationScope,
+    onObservation?: (state: ProviderRuntimeStateFileV1) => void,
   ): Promise<ProviderErrorV1 | null>;
   runtimeStore: ProviderRuntimeStateStore;
   probeInfrastructure: Readonly<{
@@ -506,7 +507,7 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
     }),
   });
   const healthProbeService = createProviderHealthProbeService({
-    refresh: (request) => catalogService.refresh(request),
+    refresh: (request) => catalogService.refreshWithObservation(request),
   });
   const scheduler = createProviderProbeScheduler();
   const draftProbeService = createProviderDraftProbeService({
@@ -1307,7 +1308,7 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
       throw error;
     }
     if (!ownedByRefresh) {
-      void pending.finally(() => {
+      return pending.finally(() => {
         if (!ownedByRefresh) release();
       });
     }
@@ -1321,7 +1322,7 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
     waiterLifetime: ProviderProbeWaiterLifetime | undefined,
     operationLifetime: RuntimeProviderOperationScope['lifetime'],
   ) => runScheduledProbeWithSecretMaterial(catalog, operationScope, trigger, waiterLifetime, operationLifetime, {
-    refresh: (request, lifetime) => catalogService.refresh({
+    refresh: (request, lifetime) => catalogService.refreshWithObservation({
       ...request,
       ...(lifetime?.signal ? { signal: lifetime.signal } : {}),
       ...(lifetime ? { wallDeadlineAtMs: lifetime.wallDeadlineAtMs } : {}),
@@ -1677,6 +1678,7 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
     identity: Readonly<{ connectionId: string; machineId: string }>,
     trigger: 'detail_open' | 'picker_open' | 'manual_refresh',
     scope?: RuntimeProviderOperationScope,
+    onObservation?: (state: ProviderRuntimeStateFileV1) => void,
     admittedCatalog?: SavedResolution,
   ): Promise<ProviderErrorV1 | null> => {
     let catalogUsable = false;
@@ -1721,6 +1723,10 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
           undefined,
           admittedScope.lifetime,
         );
+        if (onObservation) {
+          const observation = catalogService.readCommittedObservation(catalogRefresh);
+          if (observation) onObservation(observation);
+        }
         if (catalogRefresh.status === 'error') return catalogRefresh.error;
       }
       // From here onward the projection has a usable catalog. Health remains an
@@ -1749,13 +1755,17 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
         dnsEvidenceByConnectionId: resolvedDnsEvidenceByConnectionId,
         lifetime: { wallDeadlineAtMs: operationScope.lifetime.wallDeadlineAtMs },
       };
-      await runResolvedHealthProbe(
+      const healthRefresh = await runResolvedHealthProbe(
         health.value,
         admittedScope,
         trigger,
         undefined,
         admittedScope.lifetime,
       );
+      if (onObservation) {
+        const observation = catalogService.readCommittedObservation(healthRefresh);
+        if (observation) onObservation(observation);
+      }
       return null;
     } catch {
       return catalogUsable ? null : providerProbeUnavailable(identity).error;
@@ -1778,7 +1788,7 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
       if (!operationScope) throw new TypeError('Provider model-load catalog refresh requires an operation scope');
       return scheduler.runCatalogFresh(
         createResolvedProviderProbeObservationIdentity(request),
-        (sharedSignal) => catalogService.refresh({
+        (sharedSignal) => catalogService.refreshWithObservation({
           ...request,
           signal: sharedSignal,
           operationScope: { ...operationScope, lifetime: { ...operationScope.lifetime, signal: sharedSignal } },
@@ -1956,7 +1966,7 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
         const resolved = await resolveSavedFromAdmittedContext(identity, connection.value, 'catalog', admittedScope);
         if (!resolved.ok) return { status: 'error', error: resolved.error };
         const error = await awaitWithinProviderOperation(
-          scheduleDemandRefresh(identity, 'manual_refresh', admittedScope, resolved.value), operationScope.lifetime,
+          scheduleDemandRefresh(identity, 'manual_refresh', admittedScope, undefined, resolved.value), operationScope.lifetime,
         );
         if (error) return { status: 'error', error };
         return projectModels(identity, projectResolvedCatalogContext(identity, resolved.value, await runtimeStore.read()));
@@ -1972,12 +1982,12 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
       if (context.catalogFingerprint !== null && context.catalogRuntimeRecord?.state.snapshot == null
         && projection.rows.length === 0) {
         const error = await awaitWithinProviderOperation(
-          scheduleDemandRefresh(identity, 'picker_open', admittedScope, resolved.value), operationScope.lifetime,
+          scheduleDemandRefresh(identity, 'picker_open', admittedScope, undefined, resolved.value), operationScope.lifetime,
         );
         if (error) return { status: 'error', error };
         return projectModels(identity, projectProviderCatalogContextRuntimeState(context, await runtimeStore.read()));
       }
-      void scheduleDemandRefresh(identity, 'picker_open', admittedScope, resolved.value);
+      void scheduleDemandRefresh(identity, 'picker_open', admittedScope, undefined, resolved.value);
       return projectModels(identity, context, projection);
     },
   })(request, signal);
@@ -2081,7 +2091,7 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
     if (!authorization.authorized) return { status: 'error' as const,
       error: createProviderErrorV1(authorization.errorCode, identity) };
     if (context.catalogFingerprint !== null && (!('resolution' in input) || input.refreshOnDetailOpen !== false)) {
-      void scheduleDemandRefresh(identity, 'detail_open', operationScope, resolvedCatalog);
+      void scheduleDemandRefresh(identity, 'detail_open', operationScope, undefined, resolvedCatalog);
     }
     const probeObservationIdentity = createProviderProbeObservationIdentityV1({
       ...identity,

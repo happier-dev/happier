@@ -17,6 +17,8 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { ApprovalProfileV1 } from '@happier-dev/protocol/actions';
 
+import { builtInApprovalProfileTitle } from './builtInApprovalProfileTitle';
+
 export const APPROVAL_PROFILE_ACCOUNT_OPTION_ID = 'account_settings';
 export const APPROVAL_PROFILE_INHERIT_OPTION_ID = 'inherit';
 export const APPROVAL_PROFILE_NONE_OPTION_ID = 'none';
@@ -67,9 +69,13 @@ export function buildApprovalProfileChoices(mode: ApprovalProfileChoiceMode, pro
         result.push({ id: APPROVAL_PROFILE_ACCOUNT_OPTION_ID, testID: `${testID}:${APPROVAL_PROFILE_ACCOUNT_OPTION_ID}`,
             title: t('workflows.triggers.guided.profile.applies.yourSettings') });
     }
-    for (const profile of profiles) {
+    const builtInTitle = builtInApprovalProfileTitle(selectedId);
+    const choices = selectedId && builtInTitle && !profiles.some(profile => profile.id === selectedId)
+        ? [...profiles, { id: selectedId, name: builtInTitle }] : profiles;
+    for (const profile of choices) {
+        const name = builtInApprovalProfileTitle(profile.id) ?? profile.name;
         const title = machineDefault?.profile?.id === profile.id
-            ? t('workflows.triggers.guided.profile.machineDefaultNamed', { profile: profile.name }) : profile.name;
+            ? t('workflows.triggers.guided.profile.machineDefaultNamed', { profile: name }) : name;
         result.push({ id: profile.id, testID: `${testID}:${profile.id}`, title });
     }
     return selectedId == null ? result : result.map((choice) => ({ ...choice, checked: choice.id === selectedId }));
@@ -96,7 +102,7 @@ export function approvalProfileChoiceTitle(mode: ApprovalProfileChoiceMode, valu
     defaultChoices?: ApprovalProfileDefaultChoices): string {
     const id = approvalProfileChoiceId(mode, value);
     if (id === APPROVAL_PROFILE_INHERIT_OPTION_ID && defaultChoices) return defaultChoices.inherit.detail;
-    return buildApprovalProfileChoices(mode, profiles, '', machineDefault, defaultChoices).find(choice => choice.id === id)?.title
+    return buildApprovalProfileChoices(mode, profiles, '', machineDefault, defaultChoices, id).find(choice => choice.id === id)?.title
         ?? t('workflows.triggers.guided.profile.deletedName');
 }
 
@@ -123,7 +129,7 @@ export function approvalProfileChipLabel(params: Readonly<{
             : { label: fieldName, chosen: false };
     }
     const profile = params.profiles.find(row => row.id === params.value);
-    return { label: profile?.name ?? (params.ready ? t('workflows.triggers.guided.profile.deletedName') : t('common.loading')), chosen: true };
+    return { label: builtInApprovalProfileTitle(params.value) ?? profile?.name ?? (params.ready ? t('workflows.triggers.guided.profile.deletedName') : t('common.loading')), chosen: true };
 }
 
 /** The profile owner's typed read drives both the picker and its missing-reference warning. */
@@ -167,14 +173,15 @@ export function ApprovalProfileSelect(props: Choice & Readonly<{
     const selectedId = unsetLabel === undefined ? approvalProfileChoiceId(props.mode, props.value) : null;
     // Every place a profile is chosen (Machine, Team defaults, Automations, the composer, Sessions, Workflows) can also open
     // the chosen one or make a new one, from this one list.
-    const chosen = typeof props.value === 'string' ? displayProfiles.find((profile) => profile.id === props.value) ?? null : null;
+    const builtIn = builtInApprovalProfileTitle(props.value) !== null;
+    const chosen = !builtIn && typeof props.value === 'string' ? displayProfiles.find((profile) => profile.id === props.value) ?? null : null;
     const items = React.useMemo(() => [
         ...buildApprovalProfileChoices(props.mode, displayProfiles, props.testID, machineDefault, defaultChoices, selectedId),
         ...(chosen && authorsHere ? [{ id: EDIT_CHOSEN_ID, testID: `${props.testID}:edit`, title: t('approvalProfilePage.editNamed', { name: chosen.name }) }] : []),
         ...(props.source.ready && authorsHere ? [{ id: NEW_PROFILE_ID, testID: `${props.testID}:new`, title: t('workflows.triggers.guided.profile.add') }] : []),
     ], [props.mode, displayProfiles, props.testID, machineDefault, defaultChoices, selectedId, chosen, props.source.ready, authorsHere]);
-    const displayReady = props.source.ready || props.source.selectedDescriptor !== undefined;
-    const missing = displayReady && typeof props.value === 'string'
+    const displayReady = builtIn || props.source.ready || props.source.selectedDescriptor !== undefined;
+    const missing = !builtIn && displayReady && typeof props.value === 'string'
         && !displayProfiles.some(profile => profile.id === props.value);
     const disabled = props.disabled === true || (!props.source.ready && !props.source.requestCatalog);
     const select = (id: string) => {

@@ -11,6 +11,9 @@ import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createActionToolExecutorBridge } from './createActionToolExecutorBridge';
+import { bindSessionToolActions } from '@/mcp/runtime/sessionToolActions';
+import { REVIEW_APPLY_ACTION_ID_V1, SESSION_TOOLS_CALL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ReviewCommentV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createBotTemplateActionExecuteV1 } from '@happier-dev/protocol/bots/templates/botTemplateOperations';
@@ -31,6 +34,50 @@ vi.mock('@/session/transport/rpc/machineRpc', async importOriginal => ({
 }));
 
 describe('createActionToolExecutorBridge composed host policy', () => {
+  it('carries the read-only fixer refusal from Review Apply through the Agent tool call', async () => {
+    const sessionId = 'fixing-session';
+    const finding = { id: 'finding', title: 'Handle missing input', summary: 'Check the input.', severity: 'high', category: 'correctness' };
+    const comment = ReviewCommentV1Schema.parse({
+      v: 1, id: 'comment', threadId: 'comment', accountId: 'account', sessionId, runId: 'review',
+      workspace: { machineId: 'machine', path: '/repo' }, findingId: finding.id, findingIdentity: 'a'.repeat(64),
+      body: finding.summary, bodyVersion: 1, edits: [], flags: {}, dispositions: {}, transitions: [],
+      anchor: { kind: 'file', filePath: 'reader.ts' }, snapshot: { kind: 'none', capturedAt: 1 },
+      author: { kind: 'agent', agentId: 'codex', sessionId }, state: 'open', reviewTriageStatus: 'accept',
+      serverRevision: 7, createdAt: 1, updatedAt: 1,
+    });
+    const bridge = createActionToolExecutorBridge({
+      surface: 'agent', defaultSessionServerId: 'home', defaultSessionMachineId: 'machine',
+      resolveCallerPermissionMode: () => 'default',
+      resolveReviewCommentActor: () => ({ kind: 'agent', agentId: 'codex', sessionId }),
+      executor: { execute: (id, input, context) => executor.execute(id, input, {
+        ...context, serverId: 'home', authority: 'account_automation', actionCaller: { kind: 'host' },
+        actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [REVIEW_APPLY_ACTION_ID_V1]: ['agent'] } }),
+      }) },
+    });
+    const sessionTools = bindSessionToolActions({
+      bridge: {
+        list: async () => ({ tools: [], warnings: [] }),
+        call: async () => { throw new Error('Review Apply is a Happier Action'); },
+      },
+      execute: bridge.executeActionByToolName, sessionId,
+    });
+    const executor = createActionExecutor({
+      ...sessionTools,
+      resolveSessionReference: async () => ({ kind: 'unique', address: { serverId: 'home', sessionId } }),
+      reviewCommentAction: async () => ({ items: [comment], cursor: null }),
+      readReviewFixSessionWorkspaceWrites: async () => ({ ok: true, result: 'deny' }),
+      sessionSendMessage: async () => { throw new Error('The read-only Session must not receive the fix'); },
+    });
+    const args = { sessionId, reviews: [{ runId: 'review', findings: [finding] }] };
+    const refusal = { ok: false, errorCode: 'review_fix_requires_workspace_writes',
+      error: 'Choose a Session or Role that can change files to implement the findings.' };
+    expect(await bridge.executeActionByToolName('action_execute', { actionId: REVIEW_APPLY_ACTION_ID_V1, input: args }, sessionId))
+      .toMatchObject(refusal);
+    expect(await bridge.executeActionByToolName('action_execute', {
+      actionId: SESSION_TOOLS_CALL_ACTION_ID_V1, input: { source: 'happier', tool: REVIEW_APPLY_ACTION_ID_V1, args },
+    }, sessionId)).toMatchObject(refusal);
+  });
+
   it.each([
     { actionId: 'session.message.send', input: { sessionId: 'other-session', message: 'Continue' } },
     { actionId: 'session.handoff', input: { sessionId: 'source-session', targetMachineId: 'other-machine', workspaceAction: { kind: 'none' } } },

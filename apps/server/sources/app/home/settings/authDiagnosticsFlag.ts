@@ -1,15 +1,10 @@
-import { readServerConfig, type ServerConfigEnv } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
+import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 
 import { log } from '@/utils/logging/log';
 
-import { readHomeConfigFlag } from './homeConfigOverlay';
-import { readHomeConfigSnapshot } from './homeSettings';
-import { readRuntimeHomeBaseEnv } from './startupHomeEnv';
-import type { HomeSettingsRecord } from './startupHomeSettingsRead';
-
 /**
- * Authentication and socket-message diagnostic toggles share one refreshed Home snapshot.
+ * Authentication, socket messages and producer tracing share one refreshed Home snapshot.
  *
  * Every authenticated request and transcript message consults them without a Home read per event.
  * This server instance reads it once at startup and applies its own committed writes directly.
@@ -23,7 +18,9 @@ import type { HomeSettingsRecord } from './startupHomeSettingsRead';
  */
 const authEntry = SERVER_CONFIG.HAPPIER_AUTH_DECORATOR_DIAGNOSTIC_LOGS;
 const socketEntry = SERVER_CONFIG.HAPPIER_SOCKET_MESSAGE_DIAGNOSTIC_LOGS;
-let admitted: Readonly<{ revision: number; authEnabled: boolean; socketEnabled: boolean }> | null = null;
+const traceEntry = SERVER_CONFIG.HAPPIER_WEB_LATENCY_TRACE;
+type DiagnosticsFlags = Readonly<{ revision: number; authEnabled: boolean; socketEnabled: boolean; traceEnabled: boolean }>;
+let admitted: DiagnosticsFlags | null = null;
 
 export function readAuthDiagnosticsLogsEnabled(): boolean {
     return admitted?.authEnabled ?? readServerConfig(process.env, authEntry);
@@ -33,23 +30,20 @@ export function readSocketMessageDiagnosticsLogsEnabled(): boolean {
     return admitted?.socketEnabled ?? readServerConfig(process.env, socketEntry);
 }
 
-export function applyCommittedDiagnosticsFlags(
-    { revision, values }: HomeSettingsRecord,
-    base: ServerConfigEnv = readRuntimeHomeBaseEnv() ?? process.env,
-): void {
-    if (admitted && revision < admitted.revision) return;
-    admitted = {
-        revision,
-        authEnabled: readHomeConfigFlag(base, values, authEntry),
-        socketEnabled: readHomeConfigFlag(base, values, socketEntry),
-    };
+export function readWebLatencyTraceEnabled(): boolean {
+    return admitted?.traceEnabled ?? (process.env[traceEntry.key] === '1');
+}
+
+export function applyCommittedDiagnosticsFlags(flags: DiagnosticsFlags): void {
+    if (admitted && flags.revision < admitted.revision) return;
+    admitted = flags;
 }
 
 /** Load the startup snapshot without opening secrets. Keep the previous value on failure. */
 export async function refreshAuthDiagnosticsLogsFlag(): Promise<void> {
     try {
-        const snapshot = await readHomeConfigSnapshot(process.env);
-        applyCommittedDiagnosticsFlags(snapshot.record, snapshot.base);
+        const { readCommittedHomeDiagnosticsFlags } = await import('./homeSettings');
+        applyCommittedDiagnosticsFlags(await readCommittedHomeDiagnosticsFlags());
     } catch (error) {
         log({ module: 'home-settings', level: 'warn' },
             `Diagnostics flags refresh failed; keeping the previous value (${error instanceof Error ? error.name : 'error'})`);

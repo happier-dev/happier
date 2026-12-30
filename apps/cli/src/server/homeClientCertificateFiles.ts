@@ -8,6 +8,7 @@ import { readExplicitServerTlsOrigin } from '@happier-dev/protocol/server/urls/s
 
 import { HttpStatusError } from '@/api/client/httpStatusError';
 import { resolveAbsolutePathFromWorkingDirectory } from '@/utils/path/expandHomeDirPath';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 export type HomeClientCertificateFiles = Readonly<{
   origin: string;
@@ -16,7 +17,7 @@ export type HomeClientCertificateFiles = Readonly<{
 }>;
 
 const unavailableReasons = {
-  missing: 'The configured Home certificate or private key file is missing.',
+  missing: 'This Home needs a certificate, and this computer has none it can use: none is set up, or its file is missing.',
   unreadable: 'The configured Home certificate or private key cannot be read by this user.',
   invalid_chain: 'The configured Home certificate chain is invalid.',
   invalid_key: 'The configured Home private key cannot be used.',
@@ -33,11 +34,17 @@ export function formatHomeCertificateFailureReason(reason: HomeClientCertificate
 }
 
 /** The reason with the way to repair it. Some reasons already name theirs: a dropped connection says nothing against the files. */
-export function describeHomeCertificateFailure(reason: HomeClientCertificateFailureReason, serverId: string): string {
+export function describeHomeCertificateFailure(
+  reason: HomeClientCertificateFailureReason,
+  serverId: string | undefined,
+  options?: Readonly<{ restartServiceAfterChoosingFiles: boolean }>,
+): string {
   const message = formatHomeCertificateFailureReason(reason);
-  if (reason === 'managed_identity_unavailable' || reason === 'handshake_closed') return message;
-  return `${message} Replace the certificate and key files, or choose others with `
-    + `\`happier server set --server-id ${serverId} --client-certificate <pem> --client-key <pem>\`.`;
+  if (serverId === undefined || reason === 'managed_identity_unavailable' || reason === 'handshake_closed') return message;
+  const repair = reason === 'missing' ? 'Choose the certificate and key files with ' : 'Replace the certificate and key files, or choose others with ';
+  return `${message} ${repair}`
+    + `\`${readCliToolName()} server set --server-id ${serverId} --client-certificate <pem> --client-key <pem>\``
+    + (options?.restartServiceAfterChoosingFiles ? ' and then restart the service.' : '.');
 }
 
 export const HOME_GATEWAY_REFUSAL_REASON = 'gateway_refusal';
@@ -47,7 +54,7 @@ export function describeHomeGatewayRefusal(status: number): string {
     + 'Check this computer’s client certificate and ask the gateway operator to check its logs and confirm that it trusts yours.';
 }
 
-export function describeHomeCertificateActionFailure(cause: ActionFailureCauseV1 | undefined, serverId: string): string | undefined {
+export function describeHomeCertificateActionFailure(cause: ActionFailureCauseV1 | undefined, serverId: string | undefined): string | undefined {
   if (cause?.errorCode === 'home_readiness_refused' && 'nativeErrorReason' in cause
     && cause.nativeErrorReason === HOME_GATEWAY_REFUSAL_REASON && cause.httpStatus !== null) {
     return describeHomeGatewayRefusal(cause.httpStatus);
@@ -84,18 +91,26 @@ export class HomeClientCertificateUnavailableError extends Error {
   }
 }
 
-export function readProtectedHomeConnectionFailure(error: unknown): HomeClientCertificateUnavailableError | undefined {
+export function readProtectedHomeConnectionFailure(
+  error: unknown,
+  certificateConfigured = true,
+): HomeClientCertificateUnavailableError | undefined {
   let cause = error;
   let handshakeClosed = false;
   while (cause instanceof Error) {
     if ('code' in cause && typeof cause.code === 'string') {
       switch (cause.code) {
         case 'ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED':
+          return new HomeClientCertificateUnavailableError(certificateConfigured ? 'rejected' : 'missing');
+        case 'ERR_SSL_TLSV1_ALERT_CERTIFICATE_REQUIRED':
+          if (!certificateConfigured) return new HomeClientCertificateUnavailableError('missing');
+          break;
         case 'ERR_SSL_SSLV3_ALERT_BAD_CERTIFICATE':
         case 'ERR_SSL_SSLV3_ALERT_CERTIFICATE_EXPIRED':
         case 'ERR_SSL_SSLV3_ALERT_CERTIFICATE_REVOKED':
         case 'ERR_SSL_TLSV1_ALERT_UNKNOWN_CA':
-          return new HomeClientCertificateUnavailableError('rejected');
+          if (certificateConfigured) return new HomeClientCertificateUnavailableError('rejected');
+          break;
         case 'UND_ERR_SOCKET':
         case 'ECONNRESET':
           // A gateway can drop a TLS connection without returning an alert
@@ -107,7 +122,7 @@ export function readProtectedHomeConnectionFailure(error: unknown): HomeClientCe
     if (cause === cause.cause) break;
     cause = cause.cause;
   }
-  return handshakeClosed ? new HomeClientCertificateUnavailableError('handshake_closed') : undefined;
+  return certificateConfigured && handshakeClosed ? new HomeClientCertificateUnavailableError('handshake_closed') : undefined;
 }
 
 export function readHomeHttpsOrigin(value: string | URL): string | null {
@@ -129,15 +144,21 @@ export function prepareHomeClientCertificateFiles(
   return { origin, certificatePath: absoluteCertificate, keyPath: absoluteKey };
 }
 
+export function readDeclaredHomeCertificateOrigin(value: unknown): string | undefined {
+  return typeof value === 'object' && value !== null && 'origin' in value
+    && typeof value.origin === 'string' && readHomeHttpsOrigin(value.origin) === value.origin
+    ? value.origin : undefined;
+}
+
 export function parseHomeClientCertificateFiles(value: unknown): HomeClientCertificateFiles | undefined {
   if (value === undefined) return undefined;
-  if (typeof value !== 'object' || value === null || !('origin' in value) || typeof value.origin !== 'string'
-    || readHomeHttpsOrigin(value.origin) !== value.origin
+  const origin = readDeclaredHomeCertificateOrigin(value);
+  if (!origin || typeof value !== 'object' || value === null
     || !('certificatePath' in value) || typeof value.certificatePath !== 'string' || !isAbsolute(value.certificatePath)
     || !('keyPath' in value) || typeof value.keyPath !== 'string' || !isAbsolute(value.keyPath)) {
     throw new HomeClientCertificateUnavailableError('invalid_configuration');
   }
-  return { origin: value.origin, certificatePath: value.certificatePath, keyPath: value.keyPath };
+  return { origin, certificatePath: value.certificatePath, keyPath: value.keyPath };
 }
 
 async function readCredentialFile(path: string, signal?: AbortSignal): Promise<Buffer | null> {

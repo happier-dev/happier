@@ -33,6 +33,7 @@ import { createDaemonExternalActionTargetResolver } from './daemonExternalAction
 import { executeExternalAction } from './executeExternalAction';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -103,6 +104,7 @@ it('retains the encrypted scoped requester through Home issuance and refuses to 
       if (!usageSourceAction) throw new Error('Expected the installed CLI Sources port');
       const contexts: Array<{ accountId: string; accountEncryptionMode: string }> = [];
       const result = await executeExternalAction({
+        receivingCustody: testAccountActionCustody,
         actionId, envelope, executionAuthorization: authorization, principal, currentMachineId: machine.id,
         currentAccountId: installed.id, currentServerId: serverId, currentInstallationId: installationId,
         currentServerHttpBaseUrl: origin, externalActionMachineRequestPrivateKey: installation.secretKey,

@@ -1,5 +1,8 @@
+import { prepareArtifactHeaderForBodyV1 } from '@happier-dev/protocol/artifacts/artifactHeaderRestorationV1';
+import { buildWidgetDefinitionArtifactHeaderV1, WidgetDefinitionV1Schema } from '@happier-dev/protocol/widgets';
+import { readArtifactPublishedAs } from '@/components/store/publish/storePublication';
 import { describe, expect, it } from 'vitest';
-import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ArtifactActionOutputSchemasV1, ArtifactHeaderMetadataV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import {
   ARTIFACT_HTML_BUNDLE_MIME_V1,
   artifactHtmlBundleFromBodyV1,
@@ -92,6 +95,33 @@ describe('the artifact network writer', () => {
       hostMethods: ['notify'],
       networkOrigins: ['https://status.example.com'],
     });
+  });
+
+  it('keeps the existing Store listing when reopening a widget after a Network save', async () => {
+    const definition = WidgetDefinitionV1Schema.parse({
+      v: 1, id: 'release-status', name: 'Release status',
+      sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' },
+      inputs: { fields: [] }, inputSchema: { type: 'object', additionalProperties: false },
+      provenance: { source: { kind: 'authored' } },
+      body: { kind: 'html', source: artifactHtmlBundleFromBodyV1('<h1>Release status</h1>') },
+    });
+    const listing = { indexUrl: 'https://store.example.com', listingId: 'published-status' };
+    const opened = {
+      ...openHtml({}),
+      header: { ...buildWidgetDefinitionArtifactHeaderV1(definition), publishedAs: listing },
+      body: JSON.stringify(definition),
+    };
+    const updates = recordUpdates();
+    const policy = { network: 'none', networkOrigins: [] } as const;
+    expect(await writeArtifactNetworkPolicy({
+      opened, resource: await readArtifactPublicNetworkResource({ opened, scope }),
+      request: updates.request, isCurrent: () => true, policy,
+    })).toEqual({ kind: 'ready', policy });
+    const saved = updates.payloads[0]!;
+    const header = ArtifactHeaderMetadataV1Schema.parse(prepareArtifactHeaderForBodyV1(saved.header, saved.body));
+    expect(await readArtifactPublicNetworkResource({ opened: { ...opened, header, body: saved.body }, scope }))
+      .toEqual({ policy });
+    expect(readArtifactPublishedAs(header)).toEqual(listing);
   });
 
   it('turns the saved document network off through its explicit Network editor writer', async () => {

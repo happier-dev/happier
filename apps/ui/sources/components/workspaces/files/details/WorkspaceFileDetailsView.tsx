@@ -1,3 +1,4 @@
+import { OFFICE_ACTION_REFS } from '@happier-dev/plugins-document-previews/action-ids';
 import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import { DEFAULT_CODE_EDITOR_CHANGE_DEBOUNCE_MS } from '@/components/ui/code/editor/codeEditorTypes';
 import { FILE_PREVIEW_MAX_BYTES } from '@/components/ui/media/imagePreviewCache';
@@ -10,8 +11,12 @@ import { Platform, ScrollView, View } from 'react-native';
 
 import { buildFilePageMenuActions, FilePageHeader, FilePageToolbar, useRetainedMenuActions } from '@/components/workspaces/files/file/FilePageHeader';
 import { FilePagePluginViewerHeader } from '@/components/workspaces/files/file/FilePagePluginViewerHeader';
+import { OfficeComputerAwayState } from '@/components/workspaces/files/file/OfficeComputerAway';
+import { WorkspaceConnectedEditor } from '@/components/workspaces/files/file/connectedEditor/WorkspaceConnectedEditor';
+import { OfficeFileActivity } from '@/components/workspaces/files/file/OfficeFileActivity';
 import { resolveFilePageEditControl } from '@/components/workspaces/files/file/filePageModel';
 import { FileCodeSkeleton, FilePartialFooter, FileReadingLine, FileTooLargeState, formatFilePageBytes } from '@/components/workspaces/files/file/FilePageStates';
+import { FloatingChromeClearedFrame } from '@/components/ui/layout/FloatingChromeClearedFrame';
 import { resolveFilePageMediaFacts, type FilePageMediaInfo } from '@/components/workspaces/files/file/filePageMediaFacts';
 import type { FileDisplayMode } from '@/components/workspaces/files/file/filePageModel';
 import type { FileMenuContext } from '@/components/workspaces/files/file/fileMenus';
@@ -40,7 +45,6 @@ import { CheckoutUnreachableState, describeCheckoutUnreachable, useCheckoutReach
 import { FileContentPanel, resolveFileCodeGeometry } from '@/components/workspaces/files/file/FileContentPanel';
 import { FileChangesSection, type FileChangesDiffSurface } from '@/components/workspaces/files/file/changes/FileChangesRegions';
 import { useFileChangesReview } from '@/components/workspaces/files/file/changes/useFileChangesReview';
-import { useFileChangesRollback } from '@/components/workspaces/files/file/changes/useFileChangesActions';
 import { createSessionCommitDetailsTab, type SessionScmReviewComparison } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
 import { createProjectCommitDetailsTab } from '@/components/projects/detail/projectDetailsTabBuilders';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
@@ -61,7 +65,7 @@ import { FileEditorNoticeLine } from '@/components/workspaces/files/file/editor/
 import { buildEditorChangeMarkers } from '@/components/ui/code/editor/editorChangeMarkers';
 import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { FileEditorCompareBody } from '@/components/workspaces/files/file/editor/FileEditorCompareBody';
-import { useFilePageAttribution } from '@/components/workspaces/files/file/useFilePageAttribution';
+import { resolveFilePageSettledAttribution, useFilePageAttribution } from '@/components/workspaces/files/file/useFilePageAttribution';
 import { FileBlameNote, useFileBlameRegion } from '@/components/workspaces/files/file/blame/FileBlameRegion';
 import type { FileFindSeed } from '@/components/appShell/panes/fileFindSeedHandoff';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -91,6 +95,7 @@ import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
 import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
 import { ScrollEdgeIndicators } from '@/components/ui/scroll/ScrollEdgeIndicators';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import { AppPaneContext } from '@/components/appShell/panes/AppPaneContext';
 import { useDestinationFocus } from '@/components/appShell/workspace/DestinationInstanceHost';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import {
@@ -98,6 +103,7 @@ import {
     WorkspaceFileViewerPreferencesV1Schema,
 } from '@happier-dev/protocol/account/settings/workspaceFileViewerPreferencesV1';
 import { ScopeActionOutputSchemas } from '@happier-dev/protocol/actions/scopeActionFamily';
+import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { OpenableContentStatResultV1 } from '@happier-dev/protocol/plugins/openableContent';
@@ -136,7 +142,7 @@ import { selectWorkspaceFilePaneFacts, useWorkspaceFileView } from './workspaceF
 import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
 import { resolveFilePageHeaderModel } from '../file/filePageModel';
 import { registerFileViewActionOwner, type FileViewActionOwner } from '@/sync/ops/actions/scopeActionFamily';
-import type { WorkspaceFileLinkView } from '@/utils/url/sessionFileDeepLink';
+import { readWorkspaceFileLinkView, type WorkspaceFileLinkView } from '@/utils/url/sessionFileDeepLink';
 import type { UseFilePreviewSourceInput } from '@/components/ui/media/useFilePreviewSource';
 import { buildWorkspacePreviewIdentity } from '@/components/ui/media/buildWorkspacePreviewIdentity';
 import { buildWorkspaceFileReferenceAnchorKey } from '@/utils/workspaceFileReferences/resolveWorkspaceFileReference';
@@ -144,12 +150,16 @@ import { extractSelectedDiffLineKeysFromPatch } from '@/scm/scmPatchSelection';
 import type { DetailsSurfaceRenderInputV1 } from '@/components/appShell/panes/details/surfaces';
 import type { DetailsTab, DetailsTabState } from '@/components/appShell/panes/details/workspace/detailsWorkspaceTypes';
 import {
-    PluginDetailsViewerChoiceChrome,
     createPluginDetailsDestinationTab,
     usePluginDetailsDestinationLaunchStaging,
+    type PluginDetailsFilePageRender,
     type PluginDetailsViewerChoiceModel,
 } from '@/components/appShell/panes/details/surfaces/pluginDetailsDestination';
-import { createWorkspaceFileOpenableContentBinding, deriveWorkspaceFileOpenableContentKind, type PluginSurfaceOpenableContentBinding } from '@/components/plugins/surfaces/pluginSurfaceOpenableContent';
+import { usePluginDetailsViewerChoiceMenu } from '@/components/appShell/panes/details/surfaces/pluginDetailsViewerChoice';
+import type { PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
+import { createWorkspaceFileOpenableContentBinding, deriveWorkspaceFileOpenableContentKind, readMountedDatabaseWorkbenchOpenableTarget, type PluginSurfaceOpenableContentBinding } from '@/components/plugins/surfaces/pluginSurfaceOpenableContent';
+import { resolvePluginSurfaceTarget, usePluginSurfaceInstallationId, usePluginSurfaceProjectContext } from '@/components/plugins/surfaces/pluginSurfaceContext';
+import type { ProjectWidgetAreaContextV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 import { workspaceFileSystemTargetFromScope } from '@/sync/ops/workspaceFileSystem/workspaceTarget';
 import { resolvePluginSurfaceDestinationLabel } from '@/components/plugins/surfaces/pluginSurfaceDestinations';
 import type { PluginSurfaceScopedLaunchFacts } from '@/components/plugins/surfaces/pluginSurfaceLaunchAuthority';
@@ -198,11 +208,13 @@ export type WorkspaceFileOpenableContentViewerHost = Readonly<{
     platform: LocalServicePreviewPlatform;
     details: DetailsSurfaceRenderInputV1;
     scopedLaunchFacts: PluginSurfaceScopedLaunchFacts;
+    projectContext?: ProjectWidgetAreaContextV1 | null;
 }>;
 
 export type WorkspaceFileDetailsViewProps = Readonly<{
     scopeId: string;
     scope: WorkspaceScopeBase | null;
+    requiresManagedTarget?: true;
     filePath: string;
     initialView?: WorkspaceFileLinkView;
     /** The comparison the rendered tab was opened on (its link or opener). */
@@ -289,7 +301,7 @@ function resolveViewerPluginDetail(label: string, displayName: string | undefine
     return label.toLocaleLowerCase().includes(name.toLocaleLowerCase()) ? undefined : name;
 }
 
-function createWorkspaceFileViewerChoiceChromeModel(input: Readonly<{
+function createWorkspaceFileViewerChoiceMenuModel(input: Readonly<{
     model: WorkspaceFileViewerChoiceModel;
     projection: PluginUiProjectionModel | null | undefined;
     selectedPluginViewerId: string | null;
@@ -357,22 +369,30 @@ function stageWorkspaceFilePluginViewer(input: Readonly<{
     canSelect: boolean;
     selectCandidate: (candidateId: string, details: DetailsSurfaceRenderInputV1) => Promise<void>;
     localizePluginText: PluginLocalizedTextResolver;
-    header?: (context: Readonly<{ details: DetailsSurfaceRenderInputV1 }>) => React.ReactNode;
+    renderFrame: (context: Readonly<{ details: DetailsSurfaceRenderInputV1 }>, selected: WorkspaceFileViewerMatch, render: PluginDetailsFilePageRender) => React.ReactNode;
 }>): boolean {
     const replaceTab = input.currentDetails.callbacks.replaceTab;
     if (!replaceTab) return false;
     const pathSelected = input.selected.match.selector === 'relativePath';
     if (!pathSelected && !input.binding) return false;
     const selectedPluginViewerId = input.selected.candidate.entry.id;
+    const filePosition = readWorkspaceFileLinkView(input.originalBuiltinTab.resource).filePosition;
+    const selectedPosition = filePosition?.pluginId === input.selected.candidate.placement.pluginId
+        ? filePosition.position : undefined;
     const receipt = input.stage({
         placement: input.selected.candidate.placement,
         targetKind: input.host.targetKind,
+        // Each file keeps its own tab: a singleton viewer would otherwise replace the one already open.
+        tabKey: input.originalBuiltinTab.key,
         scopedLaunchFacts: input.host.scopedLaunchFacts,
         input: pathSelected ? undefined : input.binding?.ref,
         binding: pathSelected ? Object.freeze({ openableWorkspaceFile: Object.freeze({
             target: workspaceFileSystemTargetFromScope(input.scope), path: input.filePath.replaceAll('\\', '/'),
-        }) }) : Object.freeze({ openableContent: input.binding ?? undefined }),
-        viewerChoice: (context) => createWorkspaceFileViewerChoiceChromeModel({
+        }) }) : Object.freeze({
+            openableContent: input.binding ?? undefined,
+            ...(selectedPosition === undefined ? {} : { fileViewerPosition: selectedPosition }),
+        }),
+        viewerChoice: (context) => createWorkspaceFileViewerChoiceMenuModel({
             model: input.model,
             projection: input.host.projection,
             selectedPluginViewerId,
@@ -381,7 +401,7 @@ function stageWorkspaceFilePluginViewer(input: Readonly<{
             details: context.details,
             localizePluginText: input.localizePluginText,
         }),
-        ...(input.header ? { header: input.header } : {}),
+        renderFrame: (context, render) => input.renderFrame(context, input.selected, render),
         unavailableFallback: (fallback) => {
             fallback.details.callbacks.replaceTab?.(
                 fallback.details.tab.key,
@@ -396,10 +416,9 @@ function stageWorkspaceFilePluginViewer(input: Readonly<{
         createPluginDetailsDestinationTab({
             destination: receipt.resource.destination,
             ...(receipt.resource.instanceKey === undefined ? {} : { instanceKey: receipt.resource.instanceKey }),
-            title: resolvePluginSurfaceDestinationLabel(
-                input.selected.candidate.placement,
-                input.localizePluginText,
-            ),
+            tabKey: receipt.tabKey,
+            // The tab names its file; the viewer switch in the header names the viewer.
+            title: input.originalBuiltinTab.title,
         }),
         {
             intent: detailsTabIntent(input.originalBuiltinTabState),
@@ -412,9 +431,13 @@ function stageWorkspaceFilePluginViewer(input: Readonly<{
 function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
     scope: WorkspaceScopeBase | null;
     filePath: string;
+    fileRootPath?: string;
+    breadcrumbRoot?: string | null;
+    onOpenFolder?: (folderPath: string) => void;
     sessionId?: string | null;
     workspaceRefId?: string | null;
     host: WorkspaceFileOpenableContentViewerHost | undefined;
+    writable: boolean;
     /** The built-in editor holds the body (or is about to): the selected plugin viewer waits until it is done. */
     builtinBodyRequired?: boolean;
     /** Ask the built-in tab to open straight into its editor (Edit in the plugin viewer's header). */
@@ -422,11 +445,13 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
     builtinViewer?: 'default' | 'text';
     isBinaryContent?: boolean;
     candidates: readonly WorkspaceFileViewerCandidate[];
+    excludedViewerPluginId?: string;
     pathMatches: readonly WorkspaceFileViewerMatch[];
     onPathViewerUnavailable: () => void;
     selectBuiltinViewer: (viewer: 'default' | 'text') => void;
     onRevealInFilesTree?: (path: string) => void;
-}>): React.ReactElement | null {
+    renderHeader: (viewerMenu?: readonly PageHeaderMenuAction[]) => React.ReactElement;
+}>): React.ReactElement {
     const viewerPreferences = useSetting('workspaceFileViewerPreferencesV1');
     const settingsReady = useSettingsReady();
     const accountScope = useActiveServerAccountScope(props.scope?.serverId ?? null);
@@ -437,11 +462,16 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
             projection: host?.projection,
             locale: pluginLocale,
     });
-    const { candidates, pathMatches, onPathViewerUnavailable } = props;
+    const { candidates, excludedViewerPluginId, pathMatches, onPathViewerUnavailable } = props;
     const pathSelected = pathMatches.length > 0;
-    const preferences = React.useMemo(() => (
-        readWorkspaceFileViewerPreferences(viewerPreferences)
-    ), [viewerPreferences]);
+    const preferences = React.useMemo(() => {
+        const saved = readWorkspaceFileViewerPreferences(viewerPreferences);
+        if (!excludedViewerPluginId) return saved;
+        // A viewer that cannot address this file should stay out of this tab, including when it was saved elsewhere.
+        return { ...saved, selections: Object.fromEntries(Object.entries(saved.selections).filter(([, choice]) => (
+            choice.kind !== 'plugin' || choice.pluginId !== excludedViewerPluginId
+        ))) };
+    }, [excludedViewerPluginId, viewerPreferences]);
     const filenameMetadata = React.useMemo(() => deriveWorkspaceFileOpenableContentKind(props.filePath, undefined, props.isBinaryContent),
         [props.filePath, props.isBinaryContent]);
     const extension = filenameMetadata.extension;
@@ -455,9 +485,13 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
     const hasViewerDemand = hasExtensionDefault || hasSnapshotDemand;
     const binding = React.useMemo(() => (
         props.scope && host && hasViewerDemand
-            ? createWorkspaceFileOpenableContentBinding({ target: workspaceFileSystemTargetFromScope(props.scope), filePath: props.filePath })
+            ? createWorkspaceFileOpenableContentBinding({
+                target: workspaceFileSystemTargetFromScope(props.scope), filePath: props.filePath,
+                writable: props.writable && accountScope !== null, accountId: accountScope?.accountId,
+                retainOpenedEdition: resolveFileViewerKind({ path: props.filePath }).labelKey === 'files.kind.office',
+            })
             : null
-    ), [hasViewerDemand, host?.targetKind, props.filePath, props.scope]);
+    ), [accountScope?.accountId, hasViewerDemand, host?.targetKind, props.filePath, props.scope, props.writable]);
     const [stat, setStat] = React.useState<OpenableContentStatResultV1 | null>(null);
 
     React.useEffect(() => {
@@ -479,6 +513,11 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
     const viewerMetadata = stat?.status === 'ready' ? stat : filenameMetadata;
     const metadataSource = stat?.status === 'ready' ? 'snapshot' : 'filename';
     const viewerCandidates = hasSnapshotDemand && stat === null ? EMPTY_WORKSPACE_FILE_VIEWER_CANDIDATES : candidates;
+    const originalBuiltinTabState = host?.details.tab ?? null;
+    const originalBuiltinTab = React.useMemo(() => (
+        originalBuiltinTabState ? toBuiltinDetailsTab(originalBuiltinTabState) : null
+    ), [originalBuiltinTabState]);
+    const filePosition = React.useMemo(() => readWorkspaceFileLinkView(originalBuiltinTab?.resource).filePosition, [originalBuiltinTab]);
     const choiceModel = React.useMemo(() => (
             resolveWorkspaceFileViewerChoiceModel({
                 metadata: viewerMetadata,
@@ -488,49 +527,70 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
                 projection: host?.projection,
                 pathMatches,
                 builtinViewer: props.builtinViewer,
+                filePosition,
             })
-    ), [host?.projection, metadataSource, pathMatches, preferences, props.builtinViewer, viewerCandidates, viewerMetadata]);
-    const originalBuiltinTabState = host?.details.tab ?? null;
-    const originalBuiltinTab = React.useMemo(() => (
-        originalBuiltinTabState ? toBuiltinDetailsTab(originalBuiltinTabState) : null
-    ), [originalBuiltinTabState]);
+    ), [filePosition, host?.projection, metadataSource, pathMatches, preferences, props.builtinViewer, viewerCandidates, viewerMetadata]);
     const scope = props.scope;
     const textContent = stat?.status === 'ready' && stat.contentClass === 'text';
-    const sizeBytes = stat?.status === 'ready' ? stat.sizeBytes : null;
-    const { requestEdit, onRevealInFilesTree, filePath } = props;
-    const header = React.useCallback((context: Readonly<{ details: DetailsSurfaceRenderInputV1 }>) => (scope ? (
-        <FilePagePluginViewerHeader scope={scope} filePath={filePath} sizeBytes={sizeBytes}
+    const { requestEdit, onRevealInFilesTree, filePath, fileRootPath, breadcrumbRoot, onOpenFolder } = props;
+    const renderFrame = React.useCallback((context: Readonly<{ details: DetailsSurfaceRenderInputV1 }>,
+        selected: WorkspaceFileViewerMatch, render: PluginDetailsFilePageRender) => {
+        if (!scope) return render.frame(null, render.viewer());
+        const office = selected.identity.pluginId === OFFICE_ACTION_REFS.inspect.pluginId;
+        const connectedOffice = office && selected.match.selector !== 'relativePath';
+        const renderPage = (activityFact?: React.ReactNode) => (
+            <FilePagePluginViewerHeader scope={scope} filePath={filePath} fileRootPath={fileRootPath}
+            breadcrumbRoot={breadcrumbRoot} onOpenFolder={onOpenFolder}
+            knownSize={binding?.knownSize} active={context.details.active}
+            activityFact={activityFact} head={render.head}
+            viewerChoiceMenu={render.viewerChoiceMenu}
+            renderPage={chrome => connectedOffice && binding && host ? <WorkspaceConnectedEditor
+                key={context.details.tab.key}
+                binding={binding} scope={scope} host={host} sessionId={props.sessionId}
+                workspaceRefId={props.workspaceRefId} filePath={filePath} render={render} chrome={chrome}
+                onLeave={context.details.callbacks.closeTab ? () => context.details.callbacks.closeTab?.(context.details.tab.key) : undefined} />
+                : render.frame(chrome.header([]), render.viewer(undefined, undefined, true))}
             sessionId={props.sessionId} workspaceRefId={props.workspaceRefId} targetKind={host?.targetKind}
             onRevealInFilesTree={onRevealInFilesTree}
-            onEdit={textContent && requestEdit && originalBuiltinTab && originalBuiltinTabState ? () => {
-                requestEdit();
+            readOpenedEdition={binding?.readOpenedEdition}
+            watchOpenedEdition={binding?.watchOpenedEdition}
+            onOpenLatest={binding?.readOpenedEdition && originalBuiltinTab && originalBuiltinTabState ? () => {
                 context.details.callbacks.replaceTab?.(context.details.tab.key, originalBuiltinTab,
                     { intent: detailsTabIntent(originalBuiltinTabState) });
+            } : undefined}
+            onEdit={textContent && requestEdit && originalBuiltinTab && originalBuiltinTabState ? () => {
+                context.details.callbacks.replaceTab?.(context.details.tab.key, originalBuiltinTab,
+                    { intent: detailsTabIntent(originalBuiltinTabState) });
+                requestEdit();
             } : undefined} />
-    ) : null), [scope, filePath, sizeBytes, textContent, requestEdit, onRevealInFilesTree, originalBuiltinTab, originalBuiltinTabState,
-        props.sessionId, props.workspaceRefId, host?.targetKind]);
+        );
+        return office && host?.targetKind === 'session' && props.sessionId
+            ? <OfficeFileActivity scope={scope} sessionId={props.sessionId} path={filePath}>{renderPage}</OfficeFileActivity>
+            : renderPage();
+    }, [binding, scope, filePath, fileRootPath, breadcrumbRoot, onOpenFolder, textContent, requestEdit, onRevealInFilesTree,
+        originalBuiltinTab, originalBuiltinTabState, props.sessionId, props.workspaceRefId, host]);
 
     const selectCandidate = React.useCallback(async (
         candidateId: string,
         currentDetails: DetailsSurfaceRenderInputV1,
     ) => {
         if (candidateId === 'text') {
-            props.selectBuiltinViewer('text');
             if (originalBuiltinTab && originalBuiltinTabState) currentDetails.callbacks.replaceTab?.(currentDetails.tab.key, originalBuiltinTab,
                     { intent: detailsTabIntent(originalBuiltinTabState) });
+            props.selectBuiltinViewer('text');
             return;
         }
         if (pathSelected) {
             const choice = findWorkspaceFileViewerChoice(choiceModel, candidateId);
             if (!host || !scope || !originalBuiltinTab || !originalBuiltinTabState || !choice) return;
             if (choice.kind === 'builtin') {
-                props.selectBuiltinViewer('default');
                 currentDetails.callbacks.replaceTab?.(currentDetails.tab.key, originalBuiltinTab,
                     { intent: detailsTabIntent(originalBuiltinTabState) });
+                props.selectBuiltinViewer('default');
             } else if (choice.kind === 'plugin') {
                 if (!stageWorkspaceFilePluginViewer({ stage, host, binding: null, scope, filePath, selected: choice.candidate,
                     model: choiceModel, currentDetails, originalBuiltinTab, originalBuiltinTabState, canSelect: true,
-                    selectCandidate, localizePluginText, header })) onPathViewerUnavailable();
+                    selectCandidate, localizePluginText, renderFrame })) onPathViewerUnavailable();
             }
             return;
         }
@@ -575,12 +635,12 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
         }
 
         if (choice.kind === 'builtin') {
-            props.selectBuiltinViewer('default');
             currentDetails.callbacks.replaceTab?.(
                 currentDetails.tab.key,
                 originalBuiltinTab,
                 { intent: detailsTabIntent(originalBuiltinTabState) },
             );
+            props.selectBuiltinViewer('default');
             return;
         }
         props.selectBuiltinViewer('default');
@@ -596,7 +656,7 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
             canSelect: true,
             selectCandidate,
             localizePluginText,
-            header,
+            renderFrame,
         });
     }, [
         accountScope,
@@ -604,7 +664,7 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
         choiceModel,
         filePath,
         host,
-        header,
+        renderFrame,
         localizePluginText,
         originalBuiltinTab,
         originalBuiltinTabState,
@@ -644,11 +704,11 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
             canSelect: pathSelected || settingsReady,
             selectCandidate,
             localizePluginText,
-            header,
+            renderFrame,
         });
         if (pathSelected && !staged) onPathViewerUnavailable();
     }, [
-        header,
+        renderFrame,
         binding,
         choiceModel,
         filePath,
@@ -665,24 +725,19 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
         stage,
     ]);
 
-    if (!host || !choiceModel || choiceModel.selected.kind === 'plugin') return null;
-    // One entry point per choice (lab FV2b): while the built-in view shows, its binary identity card carries the quiet
-    // "Open as text" link, so the band does not repeat it; once the text shows, the band is the way back to Default.
-    const bandModel = choiceModel.selected.kind === 'text' ? choiceModel
-        : { ...choiceModel, choices: choiceModel.choices.filter((choice) => choice.kind !== 'text') };
-    // A choice of one is no choice: the band appears only when the file has another way to open (FV2b, gap 18).
-    if (bandModel.choices.length < 2) return null;
-    const viewerChoice = createWorkspaceFileViewerChoiceChromeModel({
-        model: bandModel,
-        projection: host.projection,
-        selectedPluginViewerId: null,
-        // Default only writes the Account preference when a plugin viewer could own the file; otherwise it is the tab's.
-        canSelect: settingsReady || !hasViewerDemand,
-        selectCandidate,
-        details: host.details,
-        localizePluginText,
-    });
-    return <PluginDetailsViewerChoiceChrome model={viewerChoice} />;
+    const viewerChoice = host && choiceModel.selected.kind !== 'plugin' && choiceModel.choices.length > 1
+        ? createWorkspaceFileViewerChoiceMenuModel({
+            model: choiceModel,
+            projection: host.projection,
+            selectedPluginViewerId: null,
+            // Default only writes the Account preference when a plugin viewer could own the file; otherwise it is the tab's.
+            canSelect: settingsReady || !hasViewerDemand,
+            selectCandidate,
+            details: host.details,
+            localizePluginText,
+        }) : null;
+    const viewerMenu = usePluginDetailsViewerChoiceMenu(viewerChoice);
+    return props.renderHeader(viewerMenu);
 }
 
 type WorkspaceFileDetailsPersistedDraft = WorkspaceFileEditorDraft;
@@ -713,6 +768,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     const tabKey = workspaceFileDetailsTabKey(props.filePath, props.initialView?.rootPath, props.scopeId);
     const pane = useAppPaneScope(props.scopeId, React.useCallback((scopeState: PaneScopeState | null) => selectWorkspaceFilePaneFacts(scopeState, tabKey), [tabKey]));
     const paneFacts = pane.scopeState;
+    const paneContext = React.useContext(AppPaneContext);
     const destinationFocused = useDestinationFocus();
     const getAskTargetContext = useAskSelectionTargetContext(React.useCallback(() => ({ openDetailsTab: pane.openDetailsTab }), [pane.openDetailsTab]));
     const editorAccountScope = useActiveServerAccountScope(props.scope?.serverId ?? null);
@@ -752,6 +808,8 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     const rememberReadingLine = React.useCallback((scrollLine: number) => patchFileView({ scrollLine }), [patchFileView]);
     const readingMemory = React.useMemo(() => ({ identity: `${props.scopeId}:${tabKey}`, line: fileView.scrollLine, active: isActive, remember: rememberReadingLine }), [props.scopeId, tabKey, fileView.scrollLine, isActive, rememberReadingLine]);
     const persistedDraft = evidenceOnly ? null : readWorkspaceFileEditorDraft(paneFacts?.tabState, editorAccountScope?.accountId ?? null);
+    const readPersistedDraft = React.useCallback(() => paneContext?.getSnapshot().getReadState().scopes[props.scopeId]?.details.tabState[tabKey],
+        [paneContext, props.scopeId, tabKey]);
     // Mirrors the editor state (declared below, after the content it needs) for the loader's diff request.
     const [diffWhileEditing, setDiffWhileEditing] = React.useState(persistedDraft?.isEditingFile === true);
     const persistDraft = React.useCallback((draft: WorkspaceFileDetailsPersistedDraft | null, options?: Readonly<{ persist?: boolean }>) => {
@@ -792,14 +850,17 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     });
 
     // This file's own change row and the checkout's facts; never the whole changed-file list (QA-BREADTH B3).
-    const { snapshot: scmSnapshot, entry: fileEntry, entryKnown: fileEntryKnown } = useWorkspaceScmFileSnapshot(scope, filePath);
+    const { snapshot: scmSnapshot, fetchedAt: scmFetchedAt, entry: fileEntry, entryKnown: fileEntryKnown, loadNextChangedPath } =
+        useWorkspaceScmFileSnapshot(scope, filePath, isActive && !evidenceOnly);
     const commitSelectionPaths = useWorkspaceScmCommitSelectionPaths(scope);
     const commitSelectionPatches = useWorkspaceScmCommitSelectionPatches(scope);
     const inFlightScmOperation = useWorkspaceScmInFlightOperation(scope);
     const hasConflicts = scmSnapshot?.hasConflicts === true;
     // The Review list's order, so a reviewed file's Next file is the one the list shows after it.
     const changedPaths = React.useMemo(() => scmSnapshot ? selectScmChangedPaths(scmSnapshot) : undefined, [scmSnapshot]);
-    const snapshotSignature = React.useMemo(() => scmSnapshot ? buildScmFileDiffSnapshotSignature(scmSnapshot, fileEntry) : null, [scmSnapshot, fileEntry]);
+    const snapshotSignature = React.useMemo(() => scmSnapshot
+        ? buildScmFileDiffSnapshotSignature({ ...scmSnapshot, fetchedAt: scmFetchedAt ?? scmSnapshot.fetchedAt }, fileEntry)
+        : null, [scmSnapshot, scmFetchedAt, fileEntry]);
 
     const initialViewKey = JSON.stringify([filePath, props.initialView?.view, props.initialView?.viewer, props.initialView?.blame, props.deepLinkAnchor]);
     const launchViewPending = React.useRef(true);
@@ -875,12 +936,37 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     );
     const viewerHost = props.openableContentViewer;
     const formFactor = resolvePluginUiRuntimeFormFactor({ deviceType: useDeviceType() });
-    const viewerCandidates = React.useMemo(() => isActive && viewerHost?.projection
+    const projectedViewers = React.useMemo(() => isActive && viewerHost?.projection
         ? resolveWorkspaceFileViewerCandidates({
             projection: viewerHost.projection, platform: viewerHost.platform, targetKind: viewerHost.targetKind, formFactor,
         })
         : EMPTY_WORKSPACE_FILE_VIEWER_CANDIDATES,
     [formFactor, isActive, viewerHost?.platform, viewerHost?.projection, viewerHost?.targetKind]);
+    const databaseViewer = React.useMemo(() => {
+        const { extension } = deriveWorkspaceFileOpenableContentKind(filePath);
+        return projectedViewers.find(candidate => candidate.entry.identity.pluginId === DATABASE_PLUGIN_ID_V1
+            && isWorkspaceFileViewerExtensionDefault(candidate, extension));
+    }, [filePath, projectedViewers]);
+    const viewerServerId = viewerHost?.scopedLaunchFacts.serverId;
+    const viewerSessionId = viewerHost?.targetKind === 'session' ? props.sessionIdForAugmentation : undefined;
+    const viewerProject = usePluginSurfaceProjectContext({ serverId: viewerServerId, sessionId: viewerSessionId,
+        projectRefId: viewerHost?.targetKind === 'project' ? props.workspaceRefId : null,
+        projectContext: viewerHost?.projectContext, enabled: databaseViewer !== undefined })?.target;
+    const checkout = viewerProject?.checkout;
+    const viewerInstallationId = usePluginSurfaceInstallationId(checkout?.serverId ?? viewerServerId,
+        databaseViewer ? checkout?.machineId ?? viewerHost?.scopedLaunchFacts.machineId : null);
+    const viewerKind = viewerHost?.targetKind ?? null;
+    const viewerCandidates = React.useMemo(() => {
+        if (!databaseViewer) return projectedViewers;
+        const resolution = resolvePluginSurfaceTarget({ targetKind: viewerKind, sessionId: viewerSessionId,
+            project: viewerProject, installationId: viewerInstallationId });
+        const canMount = resolution.resolved && readMountedDatabaseWorkbenchOpenableTarget({
+            pluginId: DATABASE_PLUGIN_ID_V1, target: resolution.target, account: editorAccountScope ?? undefined,
+            file: { target: workspaceFileSystemTargetFromScope(scope), path: filePath },
+            requiresManagedTarget: props.requiresManagedTarget,
+        });
+        return canMount ? projectedViewers : projectedViewers.filter(candidate => candidate !== databaseViewer);
+    }, [databaseViewer, editorAccountScope, filePath, projectedViewers, props.requiresManagedTarget, scope, viewerInstallationId, viewerKind, viewerProject, viewerSessionId]);
     const [unavailablePathViewer, setUnavailablePathViewer] = React.useState<string | null>(null);
     const onPathViewerUnavailable = React.useCallback(() => setUnavailablePathViewer(filePath), [filePath]);
     const requestedView = props.initialView?.view;
@@ -895,7 +981,8 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         : EMPTY_WORKSPACE_FILE_VIEWER_MATCHES,
     [canOpenPathViewer, fileEntry?.stats.isBinary, filePath, viewerCandidates]);
     const readForEdit = fileView.mode === 'edit' && !evidenceOnly;
-    const { fileContent, diffContent, setDiffContent, isLoading, isDiffLoading, error, fileWriteSupported, setFileWriteSupported, staleSince, lastOwnWriteHash, tooLarge, refreshAll, readFileForSave, publishSavedFile } = useWorkspaceFileDetailsLoading({
+    const clearPreviewSlice = React.useCallback(() => patchFileView({ previewSlice: undefined }), [patchFileView]);
+    const { fileContent, diffContent, isLoading, isDiffLoading, error, fileWriteSupported, setFileWriteSupported, staleSince, lastOwnWriteHash, tooLarge, refreshAll, readFileForSave, publishSavedFile } = useWorkspaceFileDetailsLoading({
         scope, filePath, diffMode,
         accountId: editorAccountScope?.accountId ?? null,
         fileEntryKind: fileEntry?.kind ?? null,
@@ -903,6 +990,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         isBinaryContent: fileEntry?.stats.isBinary,
         fileHasIncludedDelta: fileEntry?.hasIncludedDelta,
         previewSlice: fileView.previewSlice,
+        onCompletePreview: clearPreviewSlice,
         readForEdit,
         readAsText: builtinViewer === 'text',
         maxImagePreviewBytes: typeof filesImagePreviewMaxBytes === 'number' ? filesImagePreviewMaxBytes : null,
@@ -912,7 +1000,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         includeFile: displayMode !== 'diff',
         snapshotSignature,
         isActive: isActive && !evidenceOnly && (builtinViewer !== undefined || pathMatches.length === 0),
-        refreshFingerprint: `${lineSelectionFingerprint ?? 'none'}:${scmSnapshot?.fetchedAt ?? 'none'}`,
+        refreshFingerprint: `${lineSelectionFingerprint ?? 'none'}:${scmFetchedAt ?? 'none'}`,
     });
     const canLoadEditableText = builtinViewer !== 'text' && fileEntry?.stats.isBinary !== true
         && fileContent?.isBinary !== true && Boolean(tooLarge || fileContent?.partial);
@@ -959,43 +1047,32 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     const effectiveLineSelectionEnabled = lineSelectionEnabled && commitSelectionModeActive;
     const displayedSelectedLineKeys = commitSelectionModeActive ? selectedLineKeys : appliedSelectedLineKeys;
 
-    const selectionResetKey = React.useMemo(
-        () => [
-            diffMode,
-            diffContent ?? '',
-            lineSelectionFingerprint ?? '',
-        ].join('\n'),
-        [diffContent, diffMode, lineSelectionFingerprint],
-    );
-    const previousSelectionResetRef = React.useRef<{
-        key: string;
-        diffContent: string | null;
+    const previousSelectionDiff = React.useRef<{
+        mode: typeof diffMode;
+        content: typeof diffContent;
+        fingerprint: typeof lineSelectionFingerprint;
     } | null>(null);
     React.useEffect(() => {
-        const previous = previousSelectionResetRef.current;
-        if (previous === null) {
-            previousSelectionResetRef.current = { key: selectionResetKey, diffContent };
-            return;
-        }
-        if (previous.key === selectionResetKey) return;
-        previousSelectionResetRef.current = { key: selectionResetKey, diffContent };
-        if (previous.diffContent === null && diffContent !== null) {
-            return;
-        }
+        const previous = previousSelectionDiff.current;
+        previousSelectionDiff.current = { mode: diffMode, content: diffContent, fingerprint: lineSelectionFingerprint };
+        if (previous === null || (
+            previous.mode === diffMode && previous.fingerprint === lineSelectionFingerprint
+            && (previous.content === null || previous.content === diffContent)
+        )) return;
         setSelectedLineKeys(new Set());
         setCommitSelectionModeActive(false);
         setRangeSelectionActive(false);
         setReviewCommentModeActive(false);
-    }, [diffContent, selectionResetKey]);
+    }, [diffContent, diffMode, lineSelectionFingerprint]);
 
     React.useEffect(() => {
-        if (!lineSelectionCanStart) {
+        if (!lineSelectionCanStart && !(isDiffLoading && diffContent === null)) {
             setSelectedLineKeys(new Set());
             setCommitSelectionModeActive(false);
             setRangeSelectionActive(false);
             setReviewCommentModeActive(false);
         }
-    }, [lineSelectionCanStart]);
+    }, [diffContent, isDiffLoading, lineSelectionCanStart]);
 
     const language = getFileLanguageFromPath(filePath);
     // Binary bytes under a text-looking name (`firmware.bin`) are a binary file, not a "Text file" (FV2b).
@@ -1101,7 +1178,8 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         filesEditorAutoSave: filesEditorAutoSave === true,
         filesEditorFormatOnSave,
         filesEditorChangeDebounceMs: DEFAULT_CODE_EDITOR_CHANGE_DEBOUNCE_MS,
-        mountedRef, refreshAll, readFileForSave, publishSavedFile, persistedDraft: persistedDraft ?? null, persistDraft,
+        mountedRef, refreshAll, readFileForSave, publishSavedFile, persistedDraft, persistDraft,
+        readPersistedDraft: !evidenceOnly && paneContext ? readPersistedDraft : undefined,
         initialEditing: !evidenceOnly && fileView.mode === 'edit', onStopEditing: stopEditing,
         panePersistenceFailed: pane.persistenceFailed, agentName: editorAttribution.agentName,
         requestApproval: approval.requestApproval,
@@ -1251,32 +1329,6 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     const fileViewActionOwner = React.useRef<FileViewActionOwner | null>(null);
     const presentedDetailsFilePath = paneFacts?.presentedFilePath ?? null;
     const isDetailsFileSurface = props.openableContentViewer !== undefined || presentation === 'panel';
-    fileViewActionOwner.current = {
-        // A retained destination keeps its local File tab selected, but cannot own current-File commands.
-        // A Project can show a Code reader and a Details file together. The
-        // active Details file owns current-file commands, as it does in Sessions.
-        tabId: tabKey, active: isActive && destinationFocused
-            && (presentedDetailsFilePath === null || (isDetailsFileSurface && presentedDetailsFilePath === filePath)), serverId: scope?.serverId ?? null,
-        accountId: editorAccountScope?.accountId ?? null,
-        mode: isEditorSelected ? 'edit' : headerModel.modes.find(option => option.displayMode === displayMode)?.id ?? 'view',
-        changesScope: fileView.changesScope, blame: fileView.blame ?? false,
-        availableModes: [...headerModel.modes.map(option => option.id), ...(headerModel.editUnavailableReason === null ? ['edit' as const] : [])],
-        blameAvailable: !evidenceOnly && scmSnapshot?.capabilities?.readBlame === true,
-        changesScopeAvailable: !evidenceOnly && scope !== null,
-        get search() { return codeIntelligence.search; },
-        set: async patch => {
-            if (evidenceOnly && ((patch.mode !== undefined && patch.mode !== 'changes') || patch.changesScope !== undefined || patch.blame === true)) return false;
-            if (patch.mode === 'edit') handleStartEditingFile();
-            else if (patch.mode) {
-                const option = headerModel.modes.find(option => option.id === patch.mode);
-                if (!option) return false;
-                if (!await applyDisplayMode(option.displayMode)) return false;
-            }
-            const { mode: _mode, ...viewPatch } = patch;
-            if (Object.keys(viewPatch).length > 0) patchFileView(viewPatch);
-            return true;
-        },
-    };
     // Main Code and Details can hold the same path independently; closing one
     // must leave the other surface's existing registration in place.
     const fileViewSurface = isDetailsFileSurface ? 'details' : 'screen';
@@ -1335,13 +1387,13 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     }, [initialViewKey, isActive, fileContent, hasRenderableDiff, persistedDraft?.isEditingFile,
         headerModel.editUnavailableReason, scmSnapshot?.capabilities?.readBlame]);
 
-    const onStageFile = React.useCallback(() => {
+    const onStageFile = useEventCallback(() => {
         void handleStage(true);
-    }, [handleStage]);
+    });
 
-    const onUnstageFile = React.useCallback(() => {
+    const onUnstageFile = useEventCallback(() => {
         void handleStage(false);
-    }, [handleStage]);
+    });
 
     const onApplySelectedLines = React.useCallback(async () => {
         setRangeSelectionActive(false);
@@ -1360,15 +1412,18 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     const onStartLineSelection = React.useCallback(() => {
         if (!lineSelectionCanStart) return;
         setReviewCommentModeActive(false);
+        patchFileView({ mode: 'diff' });
         setDisplayMode('diff');
         if (!lineSelectionEnabled) {
-            setDiffContent(null);
-            setDiffMode(hasPendingDelta ? 'pending' : 'included');
+            const side = hasPendingDelta ? 'pending' : 'included';
+            // The chosen side's first diff takes over this selection as soon as it loads.
+            previousSelectionDiff.current = { mode: side, content: null, fingerprint: lineSelectionFingerprint };
+            setDiffMode(side);
         }
         setSelectedLineKeys(new Set(appliedSelectedLineKeys));
         setCommitSelectionModeActive(true);
         setRangeSelectionActive(false);
-    }, [appliedSelectedLineKeys, hasPendingDelta, lineSelectionCanStart, lineSelectionEnabled]);
+    }, [appliedSelectedLineKeys, hasPendingDelta, lineSelectionCanStart, lineSelectionEnabled, lineSelectionFingerprint, patchFileView, setDiffMode]);
 
     const onStartRangeSelection = React.useCallback(() => {
         if (!lineSelectionEnabled || !commitSelectionModeActive) return;
@@ -1427,7 +1482,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         reducedMotion,
     });
     // Track's agent caret and wash (P5 §3.10): where this Session's agent writes in this file now.
-    const trackPresence = useTrackPresenceForPath(filePath);
+    const trackPresence = useTrackPresenceForPath(filePath, scope.rootPath);
     const trackPresenceText = trackPresence && !trackPresence.region && !fileContent?.isBinary ? fileContent?.content : undefined;
     const agentPresence = React.useMemo(() => {
         if (!trackPresence) return null;
@@ -1452,7 +1507,6 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     }, [displayMode, isActive, isEditorSelected, readyEditorHandle, trackPresence?.reveal?.behavior, trackRevealLine, trackRevealSeq]);
     const [liveMomentAt, setLiveMomentAt] = React.useState<number | null>(null);
     React.useEffect(() => { if (liveMoment) setLiveMomentAt(Date.now()); }, [liveMoment]);
-    const attributionUpdatedAt = Math.max(editorAttribution.updatedAt ?? 0, liveMomentAt ?? 0) || null;
 
     // ── The page's chrome: one header, one `⋯` list, one share owner (P3 §3.2, §3.3) ──
     const phonePage = surfaceSize === 'phone';
@@ -1461,29 +1515,14 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     const unavailableReason = describeCheckoutUnreachable(checkoutReachability);
     const heldText = fileContent && !fileContent.isBinary && !fileContent.partial ? fileContent.content : null;
     const cachedContent = React.useMemo(() => {
-        if (machineReachable || !fileContent) return null;
+        if (!fileContent) return null;
         const bytes = reconstructWorkspaceFileTextBytes({ text: fileContent.content,
             complete: !fileContent.isBinary && !fileContent.partial, encoding: fileContent.encoding });
         return bytes ? { bytes, fileName, mimeType: fileContent.binaryMime ?? fileViewer.mimeType ?? 'text/plain' } : null;
-    }, [fileContent, fileName, fileViewer.mimeType, machineReachable]);
-    const share = useFilePageSharing({
-        scope, filePath, accountScope: editorAccountScope, sessionId, fileRootPath: props.initialView?.rootPath,
-        workspaceRefId: props.workspaceRefId, targetKind: props.targetKind ?? props.openableContentViewer?.targetKind,
-        machineReachable,
-        unavailableReason,
-        cachedContent,
-        sourceFacts: [filePathDir.split('/').filter(Boolean).join(' › '),
-            typeof fileContent?.binarySizeBytes === 'number' ? formatFilePageBytes(fileContent.binarySizeBytes) : null,
-            checkoutReachability.machineName ? t('files.pane.page.fromMachine', { machine: checkoutReachability.machineName }) : null,
-        ].filter(Boolean).join(' · '),
-    });
-    const openInDefaultApp = share.originalFile?.open ?? share.openInDefaultApp;
+    }, [fileContent, fileName, fileViewer.mimeType]);
     const fileDetails = useFilePageDetailsActions({ path: filePath, kind: fileViewer.kind, kindLabel: t(fileViewer.labelKey as never) as string, language, content: fileContent });
     const effectiveWrapLines = fileView.wrap ?? wrapLinesInDiffs;
     const isBinaryContent = fileContent?.isBinary === true;
-    const offerWholeTurnRollback = useFileChangesRollback(isActive && !evidenceOnly
-        && (fileView.changesScope?.kind === 'turn' || (!fileView.changesScope && initialChanges?.kind === 'turnCheckpoint'))
-        ? sessionAddress : null, scope.rootPath);
     // P5's Changes owner, once per page: the Changes body draws it, and its comparison arm is the only
     // whole-file Discard / Restore (View, Changes and the deleted tab alike; no HEAD-arm fallback, RV-B M8).
     const changesReview = useFileChangesReview({
@@ -1499,11 +1538,26 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         agentName: editorAttribution.agentName,
         hasUnsavedEdits: () => editorDirty,
         onReplacedUnsavedEdits: cancelEditingFile,
-        offerWholeTurnRollback,
+        rollbackAddress: isActive ? sessionAddress : null,
+        accountId: editorAccountScope?.accountId,
         workspaceRefId: props.workspaceRefId,
         getAskTargetContext,
         changedPaths,
+        loadNextChangedPath,
     });
+    const share = useFilePageSharing({
+        scope, filePath, accountScope: editorAccountScope, sessionId, fileRootPath: props.initialView?.rootPath,
+        workspaceRefId: props.workspaceRefId, targetKind: props.targetKind ?? props.openableContentViewer?.targetKind,
+        ...(displayMode === 'diff' ? { changesScope: changesReview.changesScope, view: 'changes' } : {}),
+        machineReachable,
+        unavailableReason,
+        cachedContent,
+        sourceFacts: [filePathDir.split('/').filter(Boolean).join(' › '),
+            typeof fileContent?.binarySizeBytes === 'number' ? formatFilePageBytes(fileContent.binarySizeBytes) : null,
+            checkoutReachability.machineName ? t('files.pane.page.fromMachine', { machine: checkoutReachability.machineName }) : null,
+        ].filter(Boolean).join(' · '),
+    });
+    const openInDefaultApp = share.originalFile?.open ?? share.openInDefaultApp;
     // The peek names who made the change: the agent, and its turn when the marks come from one turn (ED3 "Claude, turn 3").
     const peekTurnNumber = changesReview.scopeKind === 'turn' ? changesReview.turnNumber : null;
     const peekAttribution = editorAttribution.agentName
@@ -1518,8 +1572,9 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     // P7: one controller per File page; regions handed to this page (header fact, note, card, ⋯ commands).
     const codeIntelligence = useFilePageCodeIntelligence({
         scopeId: props.scopeId, scope, filePath, language,
-        enabled: fileViewer.kind === 'code' && !fileContent?.isBinary && !fileContent?.partial && fileEntry?.kind !== 'deleted' && Boolean(fileContent),
-        outlineEnabled: (fileViewer.kind === 'code' || fileViewer.kind === 'markdown') && !fileContent?.isBinary
+        enabled: (fileViewer.kind === 'code' || (fileViewer.kind === 'html' && displayMode === 'file')) && !fileContent?.isBinary
+            && !fileContent?.partial && fileEntry?.kind !== 'deleted' && Boolean(fileContent),
+        outlineEnabled: (fileViewer.kind === 'code' || fileViewer.kind === 'markdown' || (fileViewer.kind === 'html' && displayMode === 'file')) && !fileContent?.isBinary
             && !fileContent?.partial && fileEntry?.kind !== 'deleted' && Boolean(fileContent),
         active: isActive, editing: isEditorSelected, liveValue, getUnsaved: () => editorState.readSnapshot().dirty, editorHandleRef,
         displayedText: isEditorSelected ? undefined : fileContent?.content,
@@ -1533,10 +1588,32 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         },
     });
     bindCodeIntelligenceEditor.current = codeIntelligence.bindEditor;
-    // The phone key row offers Suggest / Expand / Shrink once this page's controller reports the server can answer them.
-    const editorAccessoryWithLanguage = React.useMemo(
-        () => editorAccessory ? { ...editorAccessory, languageIntelligence: codeIntelligence.controller } : null,
-        [editorAccessory, codeIntelligence.controller]);
+    fileViewActionOwner.current = {
+        // A retained destination keeps its local File tab selected, but cannot own current-File commands.
+        // A Project can show a Code reader and a Details file together. The
+        // active Details file owns current-file commands, as it does in Sessions.
+        tabId: editorState.documentId, legacyTabId: tabKey, active: isActive && destinationFocused
+            && (presentedDetailsFilePath === null || (isDetailsFileSurface && presentedDetailsFilePath === filePath)), serverId: scope?.serverId ?? null,
+        accountId: editorAccountScope?.accountId ?? null,
+        mode: isEditorSelected ? 'edit' : headerModel.modes.find(option => option.displayMode === displayMode)?.id ?? 'view',
+        changesScope: evidenceOnly ? undefined : changesReview.changesScope, blame: fileView.blame ?? false,
+        availableModes: [...headerModel.modes.map(option => option.id), ...(headerModel.editUnavailableReason === null ? ['edit' as const] : [])],
+        blameAvailable: !evidenceOnly && scmSnapshot?.capabilities?.readBlame === true,
+        changesScopeAvailable: !evidenceOnly && scope !== null,
+        get search() { return codeIntelligence.search; },
+        set: async patch => {
+            if (evidenceOnly && ((patch.mode !== undefined && patch.mode !== 'changes') || patch.changesScope !== undefined || patch.blame === true)) return false;
+            if (patch.mode === 'edit') handleStartEditingFile();
+            else if (patch.mode) {
+                const option = headerModel.modes.find(option => option.id === patch.mode);
+                if (!option) return false;
+                if (!await applyDisplayMode(option.displayMode)) return false;
+            }
+            const { mode: _mode, ...viewPatch } = patch;
+            if (Object.keys(viewPatch).length > 0) patchFileView(viewPatch);
+            return true;
+        },
+    };
     // Gutter marks come from the diff of the Changes scope the person selected (this turn, the session or
     // uncommitted), the same one the Changes body shows, seeded once per saved version and scope; the engine
     // then carries them through the person's edits (P4-R9).
@@ -1580,7 +1657,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
             copyLink: share.copyLink,
             mentionInComposer: share.mentionInComposer,
             saveAsArtifact: share.saveAsArtifact,
-            download: fileEntry?.kind !== 'deleted' ? () => share.download() : undefined,
+            download: fileEntry?.kind !== 'deleted' ? share.download : undefined,
             shareFile: share.shareFile,
             openInDefaultApp: share.openInDefaultApp,
             originalFile: share.originalFile,
@@ -1590,17 +1667,20 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     const menuActions = useRetainedMenuActions(buildFilePageMenuActions(menuContext, phonePage ? 'phone' : 'page',
         { details: fileDetails, wrapChecked: effectiveWrapLines, downloadBusy: share.busy }));
     const loadingEditorText = readForEdit && isLoading && (!fileContent || Boolean(fileContent.partial));
-    const pageEditControl = resolveFilePageEditControl({
-        fileEditorEnabled: editorSurfaceEnabled && !loadingEditorText && !isBinaryContent && headerModel.editUnavailableReason === null,
+    const filePageEditEnabled = editorSurfaceEnabled && !loadingEditorText && !isBinaryContent && headerModel.editUnavailableReason === null;
+    // Only a mounted key row carries Save: both editor bodies (code and Markdown) mount it in Edit (B1-PE-03).
+    const keyRowCarriesSave = editorAccessory !== null && displayMode === 'file' && isEditorSelected;
+    const machineUnreachable = checkoutReachability.unreachable;
+    const pageEditControl = React.useMemo(() => resolveFilePageEditControl({
+        fileEditorEnabled: filePageEditEnabled,
         isEditingFile: isEditorSelected,
         editor: editorHeader,
         onStart: requestStartEditingFile,
         onSave: saveFileEdits,
         onCancel: cancelEditingFile,
-        machineUnreachable: checkoutReachability.unreachable,
-        // Only a mounted key row carries Save: both editor bodies (code and Markdown) mount it in Edit (B1-PE-03).
-        keyRowCarriesSave: editorAccessory !== null && displayMode === 'file' && isEditorSelected,
-    });
+        machineUnreachable,
+        keyRowCarriesSave,
+    }), [filePageEditEnabled, isEditorSelected, editorHeader, requestStartEditingFile, saveFileEdits, cancelEditingFile, machineUnreachable, keyRowCarriesSave]);
     // A PDF (lab FV5): the viewer owns its pages, scale and Find; the page remembers zoom and place per file
     // and shows the facts the viewer reports (page count, the phone's "3 of 14").
     const pdfBody = displayMode === 'file' && fileContent?.isBinary === true && fileViewer.kind === 'pdf';
@@ -1632,17 +1712,36 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         // Phones show the page in the bottom toolbar, so only one thing floats.
         showPagePill: !phonePage,
     }), [filePath, patchFileView, pdfPosition, pdfZoom, phonePage, reportFindOpen]);
-    const pageFindAvailable = (displayMode === 'diff' ? typeof diffContent === 'string' : pdfBody || (typeof fileContent?.content === 'string' && !isBinaryContent))
+    // An SVG or HTML preview draws a picture of the text, with nothing to search in it; its Source has Find.
+    const showsTextPreview = displayMode === 'markdown' && (fileViewer.kind === 'svg' || fileViewer.kind === 'html') && heldText !== null;
+    const pageFindAvailable = !showsTextPreview && (displayMode === 'diff' ? typeof changesReview.unifiedDiff === 'string' : pdfBody || (typeof fileContent?.content === 'string' && !isBinaryContent))
         && headerModel.findAvailable !== false;
     const pageFind = React.useMemo(
         () => pageFindAvailable ? { onOpen: () => findRuntime.open(findSurfaceId) } : null,
         [pageFindAvailable, findRuntime, findSurfaceId],
+    );
+    const editorAccessoryWithLanguage = React.useMemo(
+        () => editorAccessory ? { ...editorAccessory, onFind: pageFind?.onOpen, languageIntelligence: codeIntelligence.controller } : null,
+        [editorAccessory, pageFind, codeIntelligence.controller],
     );
 
     const previewTooLarge = error === t('files.fileTooLargeToPreview');
     // Captured Changes owns its loading/error states; current working-tree reads serve other views.
     const showingCapturedChanges = displayMode === 'diff' && !changesReview.live;
     const fatalError = !showingCapturedChanges && Boolean(error) && !previewTooLarge && !diffContent && !fileContent && !tooLarge;
+    // A file its computer couldn't give opens by itself once that computer answers again.
+    const waitsForMachine = React.useRef(false);
+    React.useEffect(() => {
+        if (checkoutReachability.unreachable) {
+            waitsForMachine.current = fatalError;
+        } else if (waitsForMachine.current) {
+            waitsForMachine.current = false;
+            onRefresh();
+        }
+    }, [checkoutReachability.unreachable, fatalError, onRefresh]);
+    const machineAwayState = fileViewer.labelKey === 'files.kind.office'
+        ? <OfficeComputerAwayState reachability={checkoutReachability} />
+        : <CheckoutUnreachableState reachability={checkoutReachability} testID="file-details-unreachable" />;
 
     // One preview identity for the body and the Media stage it opens (P2 §3.3): the stage reuses these bytes.
     // SVG is held text on this page. Its stage consumes those same bytes through the preview owner,
@@ -1672,7 +1771,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     [fileContent]);
     const blameRegion = useFileBlameRegion({
         scope: blameScope, path: filePath, content: blameContent,
-        enabled: fileView.blame === true,
+        enabled: fileView.blame === true && !showingCapturedChanges,
         active: isActive,
         readBlame: scmSnapshot?.capabilities?.readBlame === true,
         sessionAddress, compact: phonePage,
@@ -1700,7 +1799,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     const onMediaInfo = React.useCallback((info: FilePageMediaInfo) => setMediaInfo({ path: filePath, info }), [filePath]);
     // The non-code body (image, SVG preview, PDF, media, binary identity) and its "View full screen" control.
     const showsViewerBody = (displayMode === 'file' && isBinaryFile)
-        || (displayMode === 'markdown' && (fileViewer.kind === 'svg' || fileViewer.kind === 'html') && heldText !== null);
+        || showsTextPreview;
     const viewerStageRef = React.useRef<FileViewerStageHandle | null>(null);
     const stageViewable = showsViewerBody && (fileViewer.kind === 'image' || fileViewer.kind === 'svg' || fileViewer.kind === 'pdf' || fileViewer.kind === 'video');
     const pageExpand = React.useMemo(() => stageViewable ? { onOpen: () => viewerStageRef.current?.open() } : null, [stageViewable]);
@@ -1802,12 +1901,17 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                     <FileViewerFindSurface key={readingMemory.identity} surfaceId={findSurfaceId} active={readingFindActive} focusRootRef={findFocusRoot}
                         initialFind={{ query: fileView.findQuery ?? '', open: fileView.findOpen === true }} onRememberFind={rememberFind}
                         onOpenChange={reportFindOpen}
-                        content={{ path: filePath, mode: displayMode, text: displayMode === 'diff' ? (surface ? surface.unifiedDiff : diffContent) : fileContent?.isBinary ? null : fileContent?.content ?? null }}
+                        content={{
+                            path: filePath, mode: displayMode,
+                            text: displayMode === 'diff' ? (surface ? surface.unifiedDiff : diffContent) : fileContent?.isBinary ? null : fileContent?.content ?? null,
+                            partial: displayMode === 'diff' ? null : partial,
+                        }}
                         findSeed={props.findSeed} onFindSeedConsumed={props.onFindSeedConsumed}>
                     {(find) => (
                     <FileContentPanel
                         readingMemory={displayMode === 'diff' ? undefined : readingMemory}
                         workspaceScope={scope}
+                        fileLinkTarget={evidenceOnly ? undefined : share.linkTarget}
                         find={find}
                         liveMoment={displayMode === 'file' ? liveMoment : null}
                         agentPresence={agentPresence}
@@ -1873,89 +1977,97 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
             ) : null}
         </View>
     );
+    const renderHeader = (viewerMenu?: readonly PageHeaderMenuAction[]) => (
+        <FilePageHeader
+            // The Code page's own bar already names the file and its folders (until it hosts this header).
+            fileName={fileName}
+            filePath={filePath}
+            breadcrumbRoot={props.breadcrumbRoot}
+            onOpenFolder={openFolder}
+            writing={deleted ? null : editorAttribution.writing}
+            attribution={deleted ? null : resolveFilePageSettledAttribution(editorAttribution, liveMomentAt)}
+            deletion={deleted ? {
+                agentName: editorAttribution.agentName,
+                at: editorAttribution.updatedAt,
+                onRestore: changesReview.menuChanges.discardAll,
+            } : null}
+            statusPill={deleted ? { label: t('detailsSurface.file.statusDeleted') } : null}
+            modes={headerModel.modes}
+            find={pageFind}
+            expand={pageExpand}
+            accessory={pdfBody && !phonePage ? (
+                <PdfZoomMenu testID="file-pdf-zoom" zoom={pdfZoom} percent={null} onZoomChange={pdfControl.onZoomChange} />
+            ) : null}
+            edit={pageEditControl}
+            menuActions={viewerMenu?.length ? [...menuActions, ...viewerMenu] : menuActions}
+            // PDF Find only borrows the toolbar's edge, so the header stays as it was (lab FV5fp: ⋯ only).
+            toolbarBelow={toolbarSeat}
+            displayMode={displayMode}
+            onDisplayMode={onDisplayMode}
+            diffMode={diffMode}
+            onDiffMode={setDiffMode}
+            hasPendingDelta={hasPendingDelta}
+            hasIncludedDelta={hasIncludedDelta}
+            isUntrackedFile={fileEntry?.kind === 'untracked'}
+            scmWriteEnabled={scmWriteEnabled && Boolean(scope)}
+            includeExcludeEnabled={includeExcludeEnabled && Boolean(scope)}
+            virtualSelectionEnabled={virtualSelectionEnabled && Boolean(scope)}
+            isSelectedForCommit={isSelectedForCommit}
+            lineSelectionEnabled={lineSelectionEnabled && Boolean(scope)}
+            lineSelectionActive={commitSelectionModeActive}
+            rangeSelectionActive={rangeSelectionActive}
+            // Review comments land on lines: a picture or a PDF body has none to comment on.
+            reviewCommentsEnabled={reviewCommentsEnabled && !showsViewerBody}
+            commentModeActive={reviewCommentModeActive}
+            selectedLineCount={commitSelectionModeActive ? selectedLineKeys.size : 0}
+            isApplyingStage={isApplyingStage}
+            inFlightScmOperation={inFlightScmOperation}
+            onStageFile={onStageFile}
+            onUnstageFile={onUnstageFile}
+            onApplySelectedLines={onApplySelectedLines}
+            onClearSelection={onClearSelection}
+            onStartRangeSelection={onStartRangeSelection}
+            onToggleCommentMode={onToggleReviewCommentMode}
+            fileEditorEnabled={editorSurfaceEnabled && !isBinaryFile && !deleted}
+            isEditingFile={isEditorSelected}
+            editor={editorHeader}
+            onStartEditingFile={requestStartEditingFile}
+            onCancelEditingFile={cancelEditingFile}
+            onSaveEditingFile={saveFileEdits}
+            statusLabel={headerStatusLabel}
+            diffStat={headerDiffStat}
+            summaryFacts={headerSummaryFacts}
+            providerFacts={codeIntelligence.headerFacts}
+            notice={headerNotice}
+        />
+    );
     return (
-        <View ref={findFocusRoot} style={styles.container}>
+        <FloatingChromeClearedFrame
+            ref={findFocusRoot}
+            style={styles.container}
+            enabled={Platform.OS === 'web' && !phonePage && partial !== null && displayMode !== 'diff'}
+        >
             <View
                 style={{
                     width: '100%',
                     ...(constrainWidth ? { maxWidth: layout.maxWidth, alignSelf: 'center' } : { maxWidth: '100%' }),
                 }}
             >
-                <FilePageHeader
-                    // The Code page's own bar already names the file and its folders (until it hosts this header).
-                    fileName={fileName}
-                    filePath={filePath}
-                    breadcrumbRoot={props.breadcrumbRoot}
-                    onOpenFolder={openFolder}
-                    writing={deleted ? null : editorAttribution.writing}
-                    attribution={deleted ? null : editorAttribution.agentName || attributionUpdatedAt !== null ? {
-                        agentName: editorAttribution.agentName,
-                        requesterName: editorAttribution.requesterName,
-                        updatedAt: attributionUpdatedAt,
-                    } : null}
-                    deletion={deleted ? {
-                        agentName: editorAttribution.agentName,
-                        at: editorAttribution.updatedAt,
-                        onRestore: changesReview.menuChanges.discardAll,
-                    } : null}
-                    statusPill={deleted ? { label: t('detailsSurface.file.statusDeleted') } : null}
-                    modes={headerModel.modes}
-                    find={pageFind}
-                    expand={pageExpand}
-                    accessory={pdfBody && !phonePage ? (
-                        <PdfZoomMenu testID="file-pdf-zoom" zoom={pdfZoom} percent={null} onZoomChange={pdfControl.onZoomChange} />
-                    ) : null}
-                    edit={pageEditControl}
-                    menuActions={menuActions}
-                    // PDF Find only borrows the toolbar's edge, so the header stays as it was (lab FV5fp: ⋯ only).
-                    toolbarBelow={toolbarSeat}
-                    displayMode={displayMode}
-                    onDisplayMode={onDisplayMode}
-                    diffMode={diffMode}
-                    onDiffMode={setDiffMode}
-                    hasPendingDelta={hasPendingDelta}
-                    hasIncludedDelta={hasIncludedDelta}
-                    isUntrackedFile={fileEntry?.kind === 'untracked'}
-                    scmWriteEnabled={scmWriteEnabled && Boolean(scope)}
-                    includeExcludeEnabled={includeExcludeEnabled && Boolean(scope)}
-                    virtualSelectionEnabled={virtualSelectionEnabled && Boolean(scope)}
-                    isSelectedForCommit={isSelectedForCommit}
-                    lineSelectionEnabled={lineSelectionEnabled && Boolean(scope)}
-                    lineSelectionActive={commitSelectionModeActive}
-                    rangeSelectionActive={rangeSelectionActive}
-                    // Review comments land on lines: a picture or a PDF body has none to comment on.
-                    reviewCommentsEnabled={reviewCommentsEnabled && !showsViewerBody}
-                    commentModeActive={reviewCommentModeActive}
-                    selectedLineCount={commitSelectionModeActive ? selectedLineKeys.size : 0}
-                    isApplyingStage={isApplyingStage}
-                    inFlightScmOperation={inFlightScmOperation}
-                    onStageFile={onStageFile}
-                    onUnstageFile={onUnstageFile}
-                    onApplySelectedLines={onApplySelectedLines}
-                    onClearSelection={onClearSelection}
-                    onStartRangeSelection={onStartRangeSelection}
-                    onToggleCommentMode={onToggleReviewCommentMode}
-                    fileEditorEnabled={editorSurfaceEnabled && !isBinaryFile && !deleted}
-                    isEditingFile={isEditorSelected}
-                    editor={editorHeader}
-                    onStartEditingFile={requestStartEditingFile}
-                    onCancelEditingFile={cancelEditingFile}
-                    onSaveEditingFile={saveFileEdits}
-                    statusLabel={headerStatusLabel}
-                    diffStat={headerDiffStat}
-                    summaryFacts={headerSummaryFacts}
-                    providerFacts={codeIntelligence.headerFacts}
-                    notice={headerNotice}
-                />
                 {isActive && props.openableContentViewer && openableContentViewerEligible ? (
                     <WorkspaceFileOpenableContentViewerControls
+                        renderHeader={renderHeader}
                         sessionId={sessionId} workspaceRefId={props.workspaceRefId}
                         scope={scope}
                         filePath={filePath}
+                        fileRootPath={props.initialView?.rootPath}
+                        breadcrumbRoot={props.breadcrumbRoot}
+                        onOpenFolder={openFolder}
                         host={props.openableContentViewer}
+                        writable={!evidenceOnly}
                         builtinViewer={builtinViewer}
                         isBinaryContent={fileContent?.isBinary ?? fileEntry?.stats.isBinary}
                         candidates={viewerCandidates}
+                        excludedViewerPluginId={viewerCandidates !== projectedViewers ? DATABASE_PLUGIN_ID_V1 : undefined}
                         pathMatches={pathMatches}
                         onPathViewerUnavailable={onPathViewerUnavailable}
                         selectBuiltinViewer={selectBuiltinViewer}
@@ -1963,7 +2075,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                         requestEdit={requestEditFromViewer}
                         onRevealInFilesTree={props.onRevealInFilesTree}
                     />
-                ) : null}
+                ) : renderHeader()}
                 {props.reviewCommentsBinding?.notice}
             </View>
 
@@ -1977,21 +2089,22 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                 }}
             >
                 {fatalError && !isEditingFile ? (
-                    <FileErrorState filePath={filePath} error={error} onRetry={onRefresh} />
+                    checkoutReachability.unreachable ? machineAwayState
+                        : <FileErrorState filePath={filePath} error={error} onRetry={onRefresh} />
                 ) : tooLarge && !fileContent && !isEditingFile && !bodyLoading && displayMode !== 'diff' ? (
                     <FileTooLargeState
                         sizeBytes={tooLarge.sizeBytes}
                         sliceBytes={tooLarge.maxPreviewBytes}
                         onShowFirst={() => patchFileView({ previewSlice: 'head' })}
                         onShowLast={() => patchFileView({ previewSlice: 'tail' })}
-                        onDownload={() => { void share.download(); }}
+                        onDownload={share.download}
                     />
                 ) : previewTooLarge && !fileContent && !isEditingFile && displayMode !== 'diff' ? (
                     // Over the budget and not readable as text: the whole file goes through Download.
-                    <FileTooLargeState sizeBytes={null} onDownload={() => { void share.download(); }} />
+                    <FileTooLargeState sizeBytes={null} onDownload={share.download} />
                 ) : bodyLoading ? (
                     // Nothing of this file is held yet and its machine isn't answering: say what it waits for.
-                    checkoutReachability.unreachable ? <CheckoutUnreachableState reachability={checkoutReachability} testID="file-details-unreachable" />
+                    checkoutReachability.unreachable ? machineAwayState
                         : textKind && displayMode !== 'markdown' ? (
                             <View style={{ flex: 1 }}>
                                 <FileReadingLine machineName={checkoutReachability.machineName} />
@@ -2065,7 +2178,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                         sizeBytes={fileContent?.binarySizeBytes ?? null}
                         isActive={isActive}
                         findSurfaceId={findSurfaceId}
-                        onDownload={() => { void share.download(); }}
+                        onDownload={share.download}
                         onOpenAsText={openAsText}
                         {...(openInDefaultApp ? { onOpenInDefaultApp: openInDefaultApp } : {})}
                         onImageInfo={onImageInfo}
@@ -2076,7 +2189,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                     />
                 ) : displayMode === 'diff' && scope ? (
                     <FileChangesSection review={changesReview} scope={scope} filePath={filePath}
-                        keyboardActive={isActive} liveChangeKind={fileEntry?.kind ?? null}
+                        keyboardActive={isActive} area={diffMode} signature={snapshotSignature} previousPath={fileEntry?.previousPath} liveChangeKind={fileEntry?.kind ?? null}
                         ask={{ scopeId: props.scopeId, sessionId: sessionId || null, active: isActive, rootRef: changesBodyRef, lineRange: lineRangeAsk,
                             onCommentRange: reviewCommentsEnabled ? onCommentSelectedRange : undefined,
                             onPhoneBarShownChange: reportSelectionBarShown }}>
@@ -2111,7 +2224,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
             </View>
             {partial && displayMode !== 'diff' ? (
                 <FilePartialFooter slice={partial.slice} sliceBytes={partial.length} totalBytes={partial.totalBytes}
-                    onDownload={() => { void share.download(); }} />
+                    onDownload={share.download} />
             ) : null}
             {codeIntelligence.layer}
             {phoneToolbar ? (
@@ -2130,7 +2243,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                     bottomInset={safeAreaInsets.bottom}
                 />
             ) : null}
-        </View>
+        </FloatingChromeClearedFrame>
     );
 }
 

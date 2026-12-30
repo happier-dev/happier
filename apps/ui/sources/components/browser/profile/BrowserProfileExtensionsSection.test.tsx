@@ -60,12 +60,12 @@ afterEach(async () => {
 const machineId = 'machine-a';
 const profileId = 'work';
 const extensionId = 'a'.repeat(32);
-const record = (enabled: boolean) => ({
-  id: extensionId,
+const record = (enabled: boolean, id = extensionId) => ({
+  id,
   name: 'Passwords',
   version: '1.4.2',
   enabled,
-  source: { kind: 'webStore' as const, extensionId },
+  source: { kind: 'webStore' as const, extensionId: id },
   directory: '/browser/extensions/passwords',
   permissions: ['storage'],
   hostPermissions: [],
@@ -224,6 +224,47 @@ it('lists the profile, turns an extension off through the restart confirmation, 
     await act(async () => refetch.resolve());
     await waitForHomeGovernance(() => expect(switchValue(screen)).toBe(false));
   } finally {
+    await screen.unmount();
+    dispose();
+  }
+});
+
+it('keeps each extension disabled until its own change completes', async () => {
+  const otherId = 'b'.repeat(32);
+  const changes = new Map([
+    [extensionId, createDeferred<void>()],
+    [otherId, createDeferred<void>()],
+  ]);
+  const enabled = new Set(changes.keys());
+  const entry = (id: string) => ({ profileId, restartRequired: false, extension: record(enabled.has(id), id) });
+  const { screen, inputs, dispose } = await setup({
+    'browser.extensions.list': () => ({ status: 'ready', entries: [...changes.keys()].map(entry) }),
+    'browser.extensions.disable': async (input) => {
+      const id = String(input.extensionId);
+      await changes.get(id)!.promise;
+      enabled.delete(id);
+      return { status: 'updated', restartRequired: true, entry: entry(id) };
+    },
+  });
+  const toggle = (id: string) => screen.findHostByTestId('profile.extensions.row.' + id + '.enabled')!;
+  try {
+    await waitForHomeGovernance(() => expect(toggle(otherId)?.props.value).toBe(true));
+    await act(async () => toggle(extensionId).props.onValueChange(false));
+    await act(async () => toggle(otherId).props.onValueChange(false));
+    await waitForHomeGovernance(() => {
+      expect(inputs.filter(({ actionId }) => actionId === 'browser.extensions.disable')).toHaveLength(2);
+    });
+    expect(toggle(extensionId).props.disabled).toBe(true);
+    expect(toggle(otherId).props.disabled).toBe(true);
+    await act(async () => changes.get(otherId)!.resolve());
+    await waitForHomeGovernance(() => expect(toggle(otherId).props.value).toBe(false));
+    expect(toggle(extensionId).props.disabled).toBe(true);
+    expect(toggle(otherId).props.disabled).toBe(false);
+    await act(async () => changes.get(extensionId)!.resolve());
+    await waitForHomeGovernance(() => expect(toggle(extensionId).props.value).toBe(false));
+    expect(toggle(extensionId).props.disabled).toBe(false);
+  } finally {
+    await act(async () => { for (const change of changes.values()) change.resolve(); });
     await screen.unmount();
     dispose();
   }

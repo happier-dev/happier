@@ -1,3 +1,5 @@
+import type { RefObject } from 'react';
+import type { View } from 'react-native';
 import type { BoardItemRefV1 } from '@happier-dev/protocol/boards/workBoardV1';
 
 import type { InboxItemFocus } from '@/components/inbox/inboxItemFocus';
@@ -12,6 +14,8 @@ export type BoardCardOpenTarget =
 export type BoardCardSecondaryAction = 'review' | 'run';
 /** A card's secondary action, or the task card's button for one Session linked to it. */
 export type BoardCardAction = BoardCardSecondaryAction | Readonly<{ session: Readonly<{ serverId: string; sessionId: string }> }>;
+/** `anchorRef` is the pressed control; Run now settles when its start sheet stands there. */
+export type BoardCardActionHandler = (card: BoardCard, action: BoardCardAction, anchorRef?: RefObject<View | null>) => void | Promise<void>;
 
 /**
  * Where pressing a card goes. A card never answers a permission or a hold: work that needs the person

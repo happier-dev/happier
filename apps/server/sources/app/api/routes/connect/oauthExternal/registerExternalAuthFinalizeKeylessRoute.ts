@@ -1,3 +1,4 @@
+import { withPreparedIdentityConnection } from "@/app/auth/providers/accountIdentityLifecycle";
 import { createHash, randomUUID } from "node:crypto";
 import * as privacyKit from "privacy-kit";
 import { z } from "zod/mini";
@@ -66,6 +67,7 @@ export function registerExternalAuthFinalizeKeylessRoute(app: Fastify) {
                 pending: z.string().check(z.minLength(1)),
                 proof: z.string().check(z.minLength(1)),
                 username: z.optional(z.string().check(z.minLength(1))),
+                provisionPlain: z.optional(z.literal(true)),
                 termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
             }),
             response: {
@@ -134,7 +136,7 @@ export function registerExternalAuthFinalizeKeylessRoute(app: Fastify) {
         }
         if (
             isAccountDirectory
-            && !await isCurrentAccountDirectoryOAuthTarget(parsedValue)
+            && !await isCurrentAccountDirectoryOAuthTarget(parsedValue, requestHomeEnv)
         ) {
             await deleteOAuthPendingBestEffort(pendingKey);
             return reply.code(400).send({ error: "invalid-pending" });
@@ -258,7 +260,7 @@ export function registerExternalAuthFinalizeKeylessRoute(app: Fastify) {
         ) {
             return reply.code(403).send({ error: "signup-provider-disabled" });
         }
-        const finalizeExistingIdentity = async (
+        const completeExistingIdentitySignIn = async (
             identity: Readonly<{ accountId: string }>,
         ) => {
             const existingAccount = await db.account.findUnique({
@@ -287,129 +289,135 @@ export function registerExternalAuthFinalizeKeylessRoute(app: Fastify) {
                 if (refreshed === "not-eligible") return reply.code(403).send({ error: "not-eligible" });
                 return reply.code(409).send({ error: "restore-required" });
             }
-            let preparedIdentityConnection: Awaited<ReturnType<typeof prepareExternalIdentityConnection>>;
-            try {
-                preparedIdentityConnection = await prepareExternalIdentityConnection({
-                    providerId,
-                    reference: parsedValue.securityBinding?.provider,
-                    ctx: Context.create(identity.accountId),
-                    profile: pendingProfile,
-                    accessToken,
-                    refreshToken,
-                    usernamePolicyEnv: requestHomeEnv,
-                });
-            } catch (error) {
-                if (error instanceof Error && error.message === "not-eligible") {
-                    await db.repeatKey.deleteMany({ where: { key: pendingKey } });
-                    return reply.code(403).send({ error: "not-eligible" });
-                }
-                throw error;
-            }
-            const preparation = isAccountDirectory
-                ? await prepareSameServiceHomeEntry({})
-                : null;
-            if (
-                preparation?.status === "not_dual_role"
-                && preparation.reason === "server_identity_mismatch"
-            ) {
-                throw new Error("Same-service Home descriptor identity mismatch");
-            }
-            const finalized = await inTx(async (tx) => {
-                await acquireTeamOAuthAdmissionAccountsInTx(tx, {
-                    accountIds: [identity.accountId], provider: parsedValue.securityBinding?.provider,
-                    connection: parsedValue.securityBinding?.connection,
-                    admission: parsedValue.securityBinding?.admission, intent: "exclusive",
-                });
-                await requireCurrentOAuthPendingRuntimeInTx(tx, bindingInput);
-                if (!isAccountDirectory
-                    && !isTeamOwnedConnectionAdmission(parsedValue.securityBinding)
-                    && !await isEffectiveHomeAuthMethodActionEnabledInTx(tx, {
-                        env: requestHomeEnv,
-                        methodId: providerId,
-                        actionId: "login",
-                        mode: "keyless",
-                    })) return null;
-                const invitationSource = isTeamAdmission
-                    && parsedValue.securityBinding?.admission?.kind === "team_invitation"
-                    ? parsedValue.securityBinding.admission
+            const preparedIdentityConnection = await prepareExternalIdentityConnection({
+                providerId,
+                reference: parsedValue.securityBinding?.provider,
+                ctx: Context.create(identity.accountId),
+                profile: pendingProfile,
+                accessToken,
+                refreshToken,
+                usernamePolicyEnv: requestHomeEnv,
+            });
+            const finalized = await withPreparedIdentityConnection(preparedIdentityConnection, async () => {
+                const preparation = isAccountDirectory
+                    ? await prepareSameServiceHomeEntry({ env: requestHomeEnv })
                     : null;
-                const claimedInvitation = invitationSource
-                    ? await claimTeamInvitationPostAuthContinuationInTx(tx, {
-                        reference: pending.key,
-                        expectedValue: pending.value,
-                        accountId: identity.accountId,
-                        invitation: invitationSource,
-                    })
-                    : null;
-                const consumed = invitationSource
-                    ? claimedInvitation !== null
-                    : await consumeValidOAuthPendingInTx(tx, pending);
-                if (!consumed) return null;
-                await preparedIdentityConnection.connectInTx(tx);
-                if (isTeamAdmission && preparedIdentityConnection.verifiedMailbox) {
-                    await upsertVerifiedMailboxEvidenceInTx(tx, {
-                        accountId: identity.accountId,
-                        email: preparedIdentityConnection.verifiedMailbox,
-                    });
+                if (
+                    preparation?.status === "not_dual_role"
+                    && preparation.reason === "server_identity_mismatch"
+                ) {
+                    throw new Error("Same-service Home descriptor identity mismatch");
                 }
-                const teamAdmission = isTeamAdmission
-                    ? await requireTeamOAuthAdmissionInTx(tx, {
-                        env: requestHomeEnv,
-                        accountId: identity.accountId,
-                        provider: parsedValue.securityBinding?.provider,
+                return await inTx(async (tx) => {
+                    await acquireTeamOAuthAdmissionAccountsInTx(tx, {
+                        accountIds: [identity.accountId], provider: parsedValue.securityBinding?.provider,
                         connection: parsedValue.securityBinding?.connection,
-                        admission: parsedValue.securityBinding?.admission,
-                    })
-                    : undefined;
-                if (claimedInvitation && !teamAdmission?.invitationRequired) {
-                    if (!await discardClaimedTeamInvitationPostAuthContinuationInTx(tx, claimedInvitation)) return null;
-                }
-                if (preparation) {
-                    await ensureSameServiceHomeEntryInTx(tx, {
-                        accountId: identity.accountId,
-                        preparation,
+                        admission: parsedValue.securityBinding?.admission, intent: "exclusive",
                     });
-                }
-                const authenticationEvidence = teamAdmission?.authenticationEvidence ?? (parsedValue.securityBinding?.provider
-                    ? await readOAuthAuthenticationEvidenceInTx(tx, {
-                        accountId: identity.accountId,
-                        providerId,
-                        runtimeFingerprint: parsedValue.securityBinding.provider.runtimeFingerprint,
-                        ...(parsedValue.securityBinding.provider.context.kind === "team" && parsedValue.securityBinding.connection?.id
-                            ? { teamConnectionId: parsedValue.securityBinding.connection.id }
+                    await requireCurrentOAuthPendingRuntimeInTx(tx, bindingInput);
+                    if (!isAccountDirectory
+                        && !isTeamOwnedConnectionAdmission(parsedValue.securityBinding)
+                        && !await isEffectiveHomeAuthMethodActionEnabledInTx(tx, {
+                            env: requestHomeEnv,
+                            methodId: providerId,
+                            actionId: "login",
+                            mode: "keyless",
+                        })) return null;
+                    const invitationSource = isTeamAdmission
+                        && parsedValue.securityBinding?.admission?.kind === "team_invitation"
+                        ? parsedValue.securityBinding.admission
+                        : null;
+                    const claimedInvitation = invitationSource
+                        ? await claimTeamInvitationPostAuthContinuationInTx(tx, {
+                            reference: pending.key,
+                            expectedValue: pending.value,
+                            accountId: identity.accountId,
+                            invitation: invitationSource,
+                        })
+                        : null;
+                    const consumed = invitationSource
+                        ? claimedInvitation !== null
+                        : await consumeValidOAuthPendingInTx(tx, pending);
+                    if (!consumed) return null;
+                    await preparedIdentityConnection.connectInTx(tx);
+                    if (isTeamAdmission && preparedIdentityConnection.verifiedMailbox) {
+                        await upsertVerifiedMailboxEvidenceInTx(tx, {
+                            accountId: identity.accountId,
+                            email: preparedIdentityConnection.verifiedMailbox,
+                        });
+                    }
+                    const teamAdmission = isTeamAdmission
+                        ? await requireTeamOAuthAdmissionInTx(tx, {
+                            env: requestHomeEnv,
+                            accountId: identity.accountId,
+                            provider: parsedValue.securityBinding?.provider,
+                            connection: parsedValue.securityBinding?.connection,
+                            admission: parsedValue.securityBinding?.admission,
+                        })
+                        : undefined;
+                    if (claimedInvitation && !teamAdmission?.invitationRequired) {
+                        if (!await discardClaimedTeamInvitationPostAuthContinuationInTx(tx, claimedInvitation)) return null;
+                    }
+                    if (preparation) {
+                        await ensureSameServiceHomeEntryInTx(tx, {
+                            accountId: identity.accountId,
+                            preparation,
+                        });
+                    }
+                    const authenticationEvidence = teamAdmission?.authenticationEvidence ?? (parsedValue.securityBinding?.provider
+                        ? await readOAuthAuthenticationEvidenceInTx(tx, {
+                            accountId: identity.accountId,
+                            providerId,
+                            runtimeFingerprint: parsedValue.securityBinding.provider.runtimeFingerprint,
+                            ...(parsedValue.securityBinding.provider.context.kind === "team" && parsedValue.securityBinding.connection?.id
+                                ? { teamConnectionId: parsedValue.securityBinding.connection.id }
+                                : {}),
+                        })
+                        : undefined);
+                    if (parsedValue.securityBinding && !authenticationEvidence) throw new Error("invalid-pending");
+                    const token = await auth.createTokenInTx(
+                        tx,
+                        identity.accountId,
+                        undefined,
+                        { signIn: "new", signInMethod: providerId,
+                            kind: isAccountDirectory
+                                ? "account_directory"
+                                : "account",
+                            authority: "present_user",
+                            authenticationEvidence,
+                        },
+                    );
+                    return {
+                        token,
+                        ...(claimedInvitation && teamAdmission?.invitationRequired
+                            ? { teamInvitationContinuation: claimedInvitation.continuation }
                             : {}),
-                    })
-                    : undefined);
-                if (parsedValue.securityBinding && !authenticationEvidence) throw new Error("invalid-pending");
-                const token = await auth.createTokenInTx(
-                    tx,
-                    identity.accountId,
-                    undefined,
-                    { signIn: "new", signInMethod: providerId,
-                        kind: isAccountDirectory
-                            ? "account_directory"
-                            : "account",
-                        authority: "present_user",
-                        authenticationEvidence,
-                    },
-                );
-                return {
-                    token,
-                    ...(claimedInvitation && teamAdmission?.invitationRequired
-                        ? { teamInvitationContinuation: claimedInvitation.continuation }
-                        : {}),
-                };
-            }, { isolationLevel: "Serializable" /* Keyless identity linking composes current provider policy, Team admission and directory preferences. */ });
+                    };
+                }, { isolationLevel: "Serializable" /* Keyless identity linking composes current provider policy, Team admission and directory preferences. */ });
+            });
             if (!finalized) {
                 return reply.code(400).send({ error: "invalid-pending" });
             }
             return reply.send({ success: true, ...finalized });
         };
+        const finalizeExistingIdentity = (identity: Readonly<{ accountId: string }>) =>
+            completeExistingIdentitySignIn(identity).catch(async (error: unknown) => {
+                if (error instanceof Error && error.message === "not-eligible") {
+                    await db.repeatKey.deleteMany({ where: { key: pendingKey } });
+                    return reply.code(403).send({ error: "not-eligible" });
+                }
+                throw error;
+            });
+        const provisionsDirectoryPlain = isAccountDirectory && request.body.provisionPlain === true;
         if (existingIdentity) {
+            if (provisionsDirectoryPlain) return reply.code(403).send({ error: "not-eligible" });
             return await finalizeExistingIdentity(existingIdentity);
         }
 
-        if (isAccountDirectory) {
+        const directoryPreparation = provisionsDirectoryPlain
+            ? await prepareSameServiceHomeEntry({ env: requestHomeEnv })
+            : null;
+        if (isAccountDirectory && directoryPreparation?.status !== "ready") {
             await db.repeatKey.deleteMany({ where: { key: pendingKey } });
             return reply.code(403).send({
                 error: "keyed-authentication-required",
@@ -472,7 +480,7 @@ export function registerExternalAuthFinalizeKeylessRoute(app: Fastify) {
                 preferredUsername: desiredUsername,
                 usernamePolicyEnv: requestHomeEnv,
             });
-            const account = await inTx(async (tx) => {
+            const account = await withPreparedIdentityConnection(identityConnection, () => inTx(async (tx) => {
                 await acquireTeamOAuthAdmissionAccountsInTx(tx, {
                     accountIds: [accountId], provider: parsedValue.securityBinding?.provider,
                     connection: parsedValue.securityBinding?.connection,
@@ -517,6 +525,8 @@ export function registerExternalAuthFinalizeKeylessRoute(app: Fastify) {
                     usernamePolicyEnv: requestHomeEnv,
                     identityConnection,
                     verifiedMailbox: identityConnection.verifiedMailbox,
+                    directoryPreparation,
+                    requireSameServiceHomeEntry: provisionsDirectoryPlain,
                     ...(isTeamAdmission ? {
                         teamOAuthAdmission: {
                             env: requestHomeEnv,
@@ -544,12 +554,12 @@ export function registerExternalAuthFinalizeKeylessRoute(app: Fastify) {
                         : undefined;
                 if (parsedValue.securityBinding && !authenticationEvidence) throw new Error("invalid-pending");
                 const token = await auth.createTokenInTx(tx, account.id, undefined, { signIn: "new", signInMethod: providerId,
-                    kind: "account",
+                    kind: isAccountDirectory ? "account_directory" : "account",
                     authority: "present_user",
                     authenticationEvidence,
                 });
                 return { token };
-            }, { isolationLevel: "Serializable" /* Keyless provisioning composes current provider policy, Team admission and directory preferences. */ });
+            }, { isolationLevel: "Serializable" /* Keyless provisioning composes current provider policy, Team admission and directory preferences. */ }));
             if (!account) return reply.code(400).send({ error: "invalid-pending" });
             return reply.send({ success: true, token: account.token });
         } catch (error) {
@@ -557,6 +567,7 @@ export function registerExternalAuthFinalizeKeylessRoute(app: Fastify) {
                 return reply.code(403).send({ error: "not-eligible" });
             }
             if (error instanceof Error && error.message === PROVIDER_ALREADY_LINKED_ERROR) {
+                if (provisionsDirectoryPlain) return reply.code(403).send({ error: "not-eligible" });
                 const racedIdentity = await db.accountIdentity.findFirst({
                     where: { provider: providerId, providerUserId },
                     select: { accountId: true },

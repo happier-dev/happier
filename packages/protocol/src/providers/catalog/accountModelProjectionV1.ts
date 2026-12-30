@@ -159,7 +159,7 @@ export function projectAccountProviderModelsV1(input: AccountProviderModelProjec
       && providerCatalogPermitsUnlistedModelIdV1({ manualModelPolicy: source.catalog.manualModelPolicy,
         agentSupportsFreeformModelIds: agent.supportsFreeformModelIds })
       ? [{ descriptor: { id: current.modelId, name: current.modelId },
-          sources: { manual: false, static: false, probe: false }, stale: true }] : [];
+          sources: { manual: false, static: false, probe: false }, stale: true, selectionRecovery: true as const }] : [];
     catalogs.push({ agentTargetKey: request.agentTargetKey, connectionId: connection.id,
       providerName: source.name, connectionName: connection.displayName,
       connectionRole: connection.role, connectionDisplayNameMode: connection.displayNameMode,
@@ -175,7 +175,8 @@ export function projectAccountProviderModelsV1(input: AccountProviderModelProjec
           ref: { agentTargetKey: request.agentTargetKey, providerConnectionId: connection.id, modelId: row.descriptor.id },
           descriptor: projectProviderModelReasoningForAgent(row.descriptor, agent, protocol),
           sources: row.sources, confidence: 'account_unverified',
-          presentation: { compatibility, endpointHealth: null, catalog: { stale: row.stale === true }, loadState: 'unknown' },
+          presentation: { compatibility, endpointHealth: null, catalog: { stale: row.stale === true,
+            ...('selectionRecovery' in row ? { selectionRecovery: row.selectionRecovery } : {}) }, loadState: 'unknown' },
         };
       }),
     });
@@ -188,9 +189,6 @@ export function projectAccountProviderModelsV1(input: AccountProviderModelProjec
     defaultSelection: input.defaultsByAgentTargetKey?.[request.agentTargetKey]?.ref,
     includeBrowsableRows: input.observedCatalogs !== undefined,
   });
-  // A source whose models only that Machine could list stays, so the person can name one.
-  const unlisted = input.machine ? catalogs.filter(catalog => catalog.connectionId === request.sourceConnectionId
-    && catalog.authorization.authorized && catalog.rows.length === 0) : [];
   const projectGroup = (connectionId: ProviderConnectionId, rows: readonly ProviderPickerCatalogRow[]) => {
     const catalog = catalogs.find(candidate => candidate.connectionId === connectionId)!;
     const connection = input.catalog.connections.find(candidate => candidate.id === connectionId)!;
@@ -198,7 +196,8 @@ export function projectAccountProviderModelsV1(input: AccountProviderModelProjec
     return DaemonProviderModelProjectionGroupV1Schema.parse({ connectionId, providerName: catalog.providerName, connectionName: catalog.connectionName,
       connectionRole: catalog.connectionRole, connectionDisplayNameMode: catalog.connectionDisplayNameMode,
       connectionRevision: connection.revision, modelLoadAction: 'machine_required',
-      ...(unlisted.some(catalog => catalog.connectionId === connectionId) ? { catalogObserved: false } : {}),
+      ...(input.machine && request.sourceConnectionId === connectionId && catalog.authorization.authorized && catalog.rows.length === 0
+        ? { catalogObserved: false } : {}),
       authorization: error ? { authorized: false, error } : { authorized: true },
       manualModelPolicy: catalog.manualModelPolicy, supportsFreeformModelIds: agent.supportsFreeformModelIds,
       suppressedConnectedServiceIds: [...agent.authIsolation.suppressConnectedServiceIds],
@@ -209,8 +208,7 @@ export function projectAccountProviderModelsV1(input: AccountProviderModelProjec
       })),
     });
   };
-  const groups = [...projection.groups, ...unlisted.map(catalog => ({ ...catalog, rows: [] }))]
-    .map(group => projectGroup(group.connectionId, group.rows));
+  const groups = projection.groups.map(group => projectGroup(group.connectionId, group.rows));
   return { status: 'success', agentTargetKey: request.agentTargetKey, groups,
     currentSelectionRecovery: resolveProviderCurrentSelectionRecoveryV1({ currentSelection: request.currentSelection,
       settings: input.catalog, projectedGroups: groups,

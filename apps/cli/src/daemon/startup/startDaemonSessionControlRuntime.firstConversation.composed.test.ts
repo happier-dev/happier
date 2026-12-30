@@ -52,7 +52,10 @@ function retainBoundaryCleanup() {
 const workspaceRead = { relativePath: 'first-conversation.txt', text: 'Owned first-conversation workspace' };
 const conversationAgent = createFirstConversationAgentFixture('UI_CODEX_FIRST_INPUT', { workspaceRead });
 
-it.each(['owner', 'owner attachment', 'member use', 'member manage'] as const)(
+it.each([
+  'owner', 'owner attachment', 'member use', 'member manage',
+  ...(process.platform === 'win32' ? [] : ['notes ', ' notes'] as const),
+] as const)(
   'processes the first public Session input through admitted daemon services only for %s', async actor => {
   retainBoundaryCleanup();
   const home = 'srv_first_conversation';
@@ -73,14 +76,19 @@ it.each(['owner', 'owner attachment', 'member use', 'member manage'] as const)(
           status: 'ready', context: 'Mounted entry context' })) };
       } });
     }` } };
+  const workspaceName = actor === 'notes ' || actor === ' notes' ? actor : undefined;
+  const agent = workspaceName
+    ? createFirstConversationAgentFixture('UI_CODEX_FIRST_INPUT', { workspaceRead, nativeStartupExec: true })
+    : conversationAgent;
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true,
-    actor === 'owner attachment' ? mountedAgent : conversationAgent, undefined, {
+    actor === 'owner attachment' ? mountedAgent : agent, undefined, {
+    unassociatedDirectoryName: workspaceName,
     externalActionAccountId: 'requester', homeServerIdentityId: home, ordinaryAccountSession: true,
     machineRpcMethods: [RPC_METHODS.SESSION_SPAWN_NEW],
     resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: home, machineId: 'machine' }),
     agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
   });
-  const owner = actor === 'owner' || actor === 'owner attachment';
+  const owner = actor === 'owner' || actor === 'owner attachment' || workspaceName !== undefined;
   boundary.database = createInstalledMachineRpcDatabaseBoundary({ machineId: 'machine', ownerAccountId: 'requester',
     installation: h.f.installation, members: [{ accountId: 'member', accessLevel: actor === 'member use' ? 'view' : 'admin' }] });
   await writeFile(join(h.cwd, workspaceRead.relativePath), workspaceRead.text);
@@ -102,6 +110,7 @@ it.each(['owner', 'owner attachment', 'member use', 'member manage'] as const)(
     } },
     onPending: input => { pending = UserMessageSchema.parse({ ...UserMessageSchema.parse(input.message), localId: input.localId }); },
   });
+  if (workspaceName) expect(created).toBeDefined();
   if (!created) {
     expect(pending).toBeUndefined();
     expect(h.nativeEffects()).toBe(0);

@@ -82,6 +82,9 @@ export function openDockerEngineEvents(launch: HostAuthorizedPluginExecLaunch, p
         const request = httpRequest({ method: 'GET', host: 'docker',
             path: `/events?filters=${encodeURIComponent(JSON.stringify({ type: ['container'] }))}`,
             createConnection: () => socket });
+        // A failed dial may close the child before HTTP finishes attaching or
+        // after it detaches its socket listeners.
+        socket.on('error', error => request.destroy(error));
         const onStreamError = (error: unknown) => {
             if (closed) return;
             closed = true;
@@ -99,7 +102,7 @@ export function openDockerEngineEvents(launch: HostAuthorizedPluginExecLaunch, p
         signal.addEventListener('abort', onAbort, { once: true });
         try {
             await new Promise<void>((resolve, reject) => {
-                request.once('error', reject);
+                request.on('error', reject);
                 void process.handle.waitForExit().then(() => reject(new Error('docker_events_disconnected')), reject);
                 request.once('response', response => {
                     if (response.statusCode !== 200) { response.resume(); reject(new Error('docker_events_unavailable')); return; }
@@ -117,6 +120,7 @@ export function openDockerEngineEvents(launch: HostAuthorizedPluginExecLaunch, p
                     });
                     response.once('error', onStreamError);
                     response.once('end', () => { if (!closed) disconnected(); });
+                    request.off('error', reject);
                     request.on('error', onStreamError);
                     void process.handle.waitForExit().then(() => { if (!closed) disconnected(); }, onStreamError);
                     resolve();
@@ -136,24 +140,51 @@ export function openDockerEngineEvents(launch: HostAuthorizedPluginExecLaunch, p
 type Registration = Readonly<{
     ids: readonly string[];
     events: DockerEngineEventSource;
+    inspectOnExit?: true;
     inspect(ids: readonly string[], signal: AbortSignal): Promise<readonly unknown[] | null>;
     /** Derive the one safe comparison fact before raw Config/HostConfig are discarded. */
     configurationMatches?(container: unknown): boolean | undefined;
     /** Project masked detail facts before raw Config/HostConfig are discarded. */
     configurationDetails?(container: unknown): NonNullable<MachineServiceNativeRuntimeFactsV1['configurationDetails']>[number] | undefined;
     changed(rows: readonly unknown[] | null): void;
+    connected?(): void;
 }>;
 
 type Engine = ReturnType<typeof createEngine>;
-const engines = new Map<string, Engine>();
+const engines = new Map<string | symbol, Engine>();
+const coldEngineConnection = Symbol('cold Docker connection');
 
 /** Existing live/settling observation custody, not configured Docker contexts. */
 export function readObservedDockerEngineIds(): readonly string[] {
-    return [...engines.keys()];
+    return [...engines.keys()].filter((id): id is string => typeof id === 'string');
 }
 
 /** One connection, changed-id batch and outage-only recovery owner per actual engine. */
 export function observeDockerEngine(engineId: string, registration: Registration) {
+    return addEngineRegistration(engineId, registration);
+}
+
+/** Wait for the first Engine response when cold discovery has no Engine ID.
+ * Reuse the observation owner's reconnect policy. No inventory runs during the outage. */
+export async function waitForColdDockerEngineConnection(
+    launch: HostAuthorizedPluginExecLaunch, signal: AbortSignal,
+): Promise<void> {
+    signal.throwIfAborted();
+    const connected = Promise.withResolvers<void>();
+    const abort = () => connected.reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    const registration = addEngineRegistration(coldEngineConnection, {
+        ids: [], events: openDockerEngineEvents(launch, launch.args),
+        async inspect() { return []; }, changed() {}, connected: connected.resolve,
+    });
+    try { await connected.promise; }
+    finally {
+        signal.removeEventListener('abort', abort);
+        await registration.dispose();
+    }
+}
+
+function addEngineRegistration(engineId: string | symbol, registration: Registration) {
     let engine = engines.get(engineId);
     if (!engine) {
         engine = createEngine(() => engines.delete(engineId));
@@ -165,7 +196,7 @@ export function observeDockerEngine(engineId: string, registration: Registration
 function createEngine(retired: () => void) {
     const registrations = new Map<Registration, { ready(): void; value?: string; waiting: Set<() => void> }>();
     const byContainer = new Map<string, Set<Registration>>();
-    const pending = new Set<string>();
+    const pending = new Set<Registration>();
     // Docker emits transition time on health_status events, not in Health.Log probes.
     const healthTransitions = new Map<string, { status: string; since: number }>();
     let stream: Subscription | undefined;
@@ -229,14 +260,15 @@ function createEngine(retired: () => void) {
         queueMicrotask(() => {
             scheduled = false;
             if (!stream || closed || !pending.size) return;
-            const ids = [...pending];
+            // A narrow readiness watch must not replace another watch's full snapshot.
+            const affected = [...pending];
             pending.clear();
+            const ids = [...new Set(affected.flatMap(registration => registration.ids))];
             const current = connection;
             const source = registrations.keys().next().value;
             if (!source || !current) return;
             inspectingSource = source;
-            const affected = new Set(ids.flatMap(id => [...(byContainer.get(id) ?? [])]));
-            const requested = [...affected].flatMap(registration => {
+            const requested = affected.flatMap(registration => {
                 const retained = registrations.get(registration);
                 const waiting = [...(retained?.waiting ?? [])];
                 retained?.waiting.clear();
@@ -264,13 +296,16 @@ function createEngine(retired: () => void) {
                             Config: { Labels: {
                             'com.docker.compose.project': labels['com.docker.compose.project'],
                             'com.docker.compose.service': labels['com.docker.compose.service'],
-                        } }, State: { Status: state.Status, Pid: state.Pid, StartedAt: state.StartedAt,
+                            'com.docker.compose.container-number': labels['com.docker.compose.container-number'],
+                            'com.docker.compose.oneoff': labels['com.docker.compose.oneoff'],
+                        } }, State: { Status: state.Status, Pid: state.Pid, StartedAt: state.StartedAt, ExitCode: state.ExitCode,
                             ...(record(state.Health) ? { Health: { Status: state.Health.Status,
                                 ...(transition && transition.status === state.Health.Status ? { Since: transition.since } : {}) } } : {}) },
                         NetworkSettings: { Ports: network.Ports,
                             ...(record(network.Networks) ? { Networks: Object.fromEntries(Object.keys(network.Networks).map(name => [name, {}])) } : {}) },
                         RestartCount: row.RestartCount,
-                        HostConfig: { RestartPolicy: { Name: policy.Name, MaximumRetryCount: policy.MaximumRetryCount } } } }] as const];
+                        HostConfig: { RestartPolicy: { Name: policy.Name, MaximumRetryCount: policy.MaximumRetryCount },
+                            NanoCpus: host.NanoCpus, CpuQuota: host.CpuQuota, CpuPeriod: host.CpuPeriod } } }] as const];
                     }));
                     for (const registration of affected) {
                         publish(registration, registration.ids.flatMap(id => {
@@ -308,9 +343,12 @@ function createEngine(retired: () => void) {
             else if (healthTransitions.get(value.Actor.ID)?.status !== status) healthTransitions.delete(value.Actor.ID);
         } else if (['start', 'die', 'restart', 'destroy'].includes(value.Action)) healthTransitions.delete(value.Actor.ID);
         for (const registration of affected) {
-            // Do not hide die/restart behind a later running inspect.
-            if (['die', 'restart', 'destroy'].includes(value.Action)) publish(registration, null);
-            for (const id of registration.ids) pending.add(id);
+            // Liveness watches must see a crash even if the next inspect sees a restart.
+            // Completion waits need that inspect to read the exit status.
+            if ((value.Action === 'die' && !registration.inspectOnExit) || value.Action === 'restart' || value.Action === 'destroy') {
+                publish(registration, null);
+            }
+            pending.add(registration);
         }
         schedule();
     };
@@ -332,7 +370,10 @@ function createEngine(retired: () => void) {
                 streamSource = source;
                 stopRecovery();
                 recoveryAttempt = 0;
-                for (const registration of registrations.keys()) for (const id of registration.ids) pending.add(id);
+                for (const registration of registrations.keys()) {
+                    registration.connected?.();
+                    if (registration.ids.length) pending.add(registration);
+                }
                 schedule();
             } catch (error) {
                 if (!closed) {
@@ -349,33 +390,34 @@ function createEngine(retired: () => void) {
             const initial = new Promise<void>(resolve => { ready = resolve; });
             const retained = { ready, waiting: new Set<() => void>() };
             registrations.set(registration, retained);
+            if (registration.ids.length) pending.add(registration);
             for (const id of registration.ids) {
-                pending.add(id);
                 const readers = byContainer.get(id) ?? new Set<Registration>();
                 readers.add(registration);
                 byContainer.set(id, readers);
             }
             if (closed) void closing.catch(() => publish(registration, null));
-            else if (stream) schedule();
+            else if (stream) { registration.connected?.(); schedule(); }
             else if (!recovery) void connect();
             else publish(registration, null);
             let disposed = false;
             let disposal: Promise<void> | undefined;
             return { ready: initial, async refresh() {
-                if (disposed || !stream) return;
+                if (disposed || !stream || !registration.ids.length) return;
                 const refreshed = new Promise<void>(resolve => { retained.waiting.add(resolve); });
-                for (const id of registration.ids) pending.add(id);
+                pending.add(registration);
                 schedule();
                 await refreshed;
             }, dispose() { return disposal ??= (async () => {
                 disposed = true;
                 registrations.delete(registration);
+                pending.delete(registration);
                 for (const resolve of retained.waiting) resolve();
                 retained.waiting.clear();
                 for (const id of registration.ids) {
                     const readers = byContainer.get(id);
                     readers?.delete(registration);
-                    if (!readers?.size) { byContainer.delete(id); pending.delete(id); healthTransitions.delete(id); }
+                    if (!readers?.size) { byContainer.delete(id); healthTransitions.delete(id); }
                 }
                 ready();
                 if (registrations.size) {

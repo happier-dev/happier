@@ -15,7 +15,6 @@ import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/ca
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
 import { auth } from '@/app/auth/auth';
-import { requireTeamArtifactCustodyHandoffInTx, TeamArtifactKeyHandoffRequiredError } from '@/app/artifacts/artifactTeamCustody';
 import { issueKeyChallengeV2, readAccountContinuationProof } from '@/app/auth/keyChallengeV2';
 import { PasswordHashOverloadedError } from '@/app/auth/password/passwordHashAdmission';
 import {
@@ -27,12 +26,12 @@ import { inTx, type Tx } from '@/storage/inTx';
 import { readAccountRecoveryHistoryInTx, readCurrentAccountPqBindingInTx, readRotatedAccountPqBindingProofInTx } from './accountContentKeyAdmission';
 import { acquireAccountSessionOwnerMetadataFenceInTx, AccountSessionOwnerMetadataFenceAccountNotFoundError } from './accountSessionOwnerMetadataFence';
 import { completeAccountContentRootUpgradeInTx } from './completeAccountContentRootUpgrade';
+import { publishSessionRecipientReadinessAfterTx } from './accountEncryptionCurrentness';
 
 export class AccountRecoveryRotationRevisionConflict extends Error {}
 
 type RotationResult = AccountRecoveryRotationResponseV1
-    | Readonly<{ status: TeamArtifactKeyHandoffRequiredError['code']; items: TeamArtifactKeyHandoffRequiredError['items'] }>
-    | Readonly<{ status: 'unavailable' | Exclude<AccountRecoveryRotationErrorCodeV1, 'not_found' | TeamArtifactKeyHandoffRequiredError['code']> }>;
+    | Readonly<{ status: 'unavailable' | Exclude<AccountRecoveryRotationErrorCodeV1, 'not_found'> }>;
 
 type RotationPrincipal = Readonly<{ accountId: string; tokenEpoch: number; signInId: string }>;
 
@@ -76,12 +75,7 @@ export async function applyAccountRecoveryRotation(
             throw error;
         }
     }
-    try {
-        return await inTx(tx => applyAccountRecoveryRotationInTx(tx, principal, request, env, verifiedPasswordDigest));
-    } catch (error) {
-        if (error instanceof TeamArtifactKeyHandoffRequiredError) return { status: error.code, items: error.items };
-        throw error;
-    }
+    return inTx(tx => applyAccountRecoveryRotationInTx(tx, principal, request, env, verifiedPasswordDigest));
 }
 
 async function applyAccountRecoveryRotationInTx(
@@ -162,9 +156,6 @@ async function applyAccountRecoveryRotationInTx(
         || !await verifyAccountRecoveryRotationBindingV1({ binding: facts, possessionSignature }, { homeId, accountId, ed25519Pk: locator })
         || !await proof.consumeInTx(tx)) return { status: 'invalid_proof' };
 
-    // Retain recipient envelopes for historical reads. A handoff refusal rolls back the mutation and challenge consumption.
-    await requireTeamArtifactCustodyHandoffInTx(tx, accountId);
-
     if (passwordEnvelope !== null && password.revision !== null
         && !await replacePasswordEnvelopeForRecoveryRotationInTx(tx, { accountId, password, envelope: passwordEnvelope })) {
         throw new AccountRecoveryRotationRevisionConflict();
@@ -180,10 +171,11 @@ async function applyAccountRecoveryRotationInTx(
     await tx.authPairingSession.deleteMany({ where: { accountId, flow: 'direct_qr' } });
     await tx.accountAuthRequest.deleteMany({ where: { responseAccountId: accountId } });
     await tx.terminalAuthRequest.deleteMany({ where: { responseAccountId: accountId } });
-    await auth.revokeAllAccountCredentialsInTx(tx, accountId);
+    await auth.revokeAllAccountCredentialsInTx(tx, accountId, { preserveEmbedSetup: true });
     // The Q11 owner linearizes write-mode admission against the same Account fence.
     if (!await completeAccountContentRootUpgradeInTx(tx, accountId, undefined, 'recovery_rotation')) {
         throw new AccountRecoveryRotationRevisionConflict();
     }
+    publishSessionRecipientReadinessAfterTx(tx, accountId);
     return { status: 'rotated' };
 }

@@ -180,7 +180,9 @@ async function executeScopedPluginSettingsAdministrationActionCore(
                     : 'plugin_settings_unavailable', details);
         }
         const nextRevision = formatPluginSettingsAdministrationRevision(result.status === 'ready' ? result.snapshot.revision : result.revision);
-        return complete(isSecret ? { localId, custody: 'account', target: { kind: 'account' }, revision: nextRevision, application: { kind: 'live' } }
+        return complete(isSecret ? { localId, custody: 'account', target: { kind: 'account' },
+            revision: nextRevision, application: { kind: 'live' },
+            ...(result.cleanup ? { cleanup: result.cleanup } : {}) }
             : { scope, target: publicTarget, localId, revision: nextRevision, application: { kind: 'live' } });
     } catch {
         return fail('plugin_settings_target_not_current');

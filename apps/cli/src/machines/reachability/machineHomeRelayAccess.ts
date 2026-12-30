@@ -1,5 +1,6 @@
 import { normalizeRelayAccessCanonicalPublicServerUrl, readLocalRelayAccessConfig,
   writeLocalRelayAccessConfig } from '@happier-dev/cli-common/relayAccess';
+import { proxyTargetMatchesInternalServerUrl } from '@happier-dev/cli-common/tailscale';
 import { projectRelayAccessConfigV1, type RelayAccessTaskSnapshotV1 } from '@happier-dev/protocol/system/tasks/relayAccessConfigV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -29,8 +30,9 @@ export async function readMachineHomeRelayTarget(input: Readonly<{
   const identity = await observeServerFeaturesSnapshot({ serverUrl: upstream, signal });
   if (readServerIdentityIdFromFeaturesSnapshot(identity) !== homeIdentity) return null;
   const record = await readLocalRelayAccessConfig(homeDir);
-  const currentRoute = record?.route;
-  if (currentRoute && (currentRoute.ownerId !== homeIdentity || currentRoute.upstream !== upstream)) return null;
+  const currentRoute = record?.route && { ownerId: homeIdentity, ...record.route };
+  if (currentRoute && (currentRoute.ownerId !== homeIdentity || !URL.canParse(currentRoute.upstream)
+    || !proxyTargetMatchesInternalServerUrl(new URL(currentRoute.upstream), upstream))) return null;
   const hostname = demand.hostname ?? currentRoute?.hostname ?? new URL(upstream).hostname;
   if (!URL.canParse(`https://${hostname}`) || new URL(`https://${hostname}`).hostname !== hostname.toLowerCase()) return null;
   return { route: { ownerId: homeIdentity, upstream, hostname, httpsPort: 443, path: '/' },
@@ -53,7 +55,8 @@ export async function applyMachineHomeRelayAccess(input: Readonly<{
   homeDir: string;
 }>) {
   const { target, selection, providers, homeDir } = input;
-  const current = await readLocalRelayAccessConfig(homeDir);
+  const saved = await readLocalRelayAccessConfig(homeDir);
+  const current = saved?.route ? { ...saved, route: { ownerId: target.route.ownerId, ...saved.route } } : saved;
   if (!sameStrictJsonValue(current, target.currentSelection ? { selection: target.currentSelection,
     ...(target.currentRoute ? { route: target.currentRoute } : {}) } : null)) {
     return { ok: false as const, errorCode: 'plan_changed', error: 'plan_changed', effectAttempted: false };

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -64,7 +64,6 @@ function createAgentActionExecutor(params: Readonly<{
     }),
     sessionList: async () => ({ sessions: [] }),
     sessionActivityGet: async () => ({}),
-    sessionRecentMessagesGet: async () => ({}),
     daemonMemorySearch: async () => ({ v: 1, ok: true, hits: [] }),
     daemonMemoryGetWindow: async () => ({ v: 1, snippets: [], citations: [] }),
     daemonMemoryEnsureUpToDate: async () => ({}),
@@ -142,8 +141,11 @@ async function writeDescriptorOnlyPluginManifest(projectRoot: string): Promise<v
 
 describe('Plugin authoring Actions', () => {
   it('runs the external scaffold → typecheck/test/doctor journey through the real Agent Action caller', async () => {
-    const workspaceRoot = await mkdtemp(join(tmpdir(), 'happier-plugin-authoring-action-'));
-    const targetDir = join(workspaceRoot, 'external-plugin');
+    const root = await mkdtemp(join(tmpdir(), 'happier-plugin-authoring-action-'));
+    const workspaceRoot = join(root, 'session');
+    const launcherDir = join(root, 'launcher');
+    const relativeTarget = 'external-plugin';
+    const targetDir = join(workspaceRoot, relativeTarget);
     const spawnCalls: PluginAuthorToolchainSpawnInput[] = [];
     const controlPluginDevelopment = vi.fn(async () => ({
       kind: 'status' as const,
@@ -157,9 +159,12 @@ describe('Plugin authoring Actions', () => {
     };
     const executor = createAgentActionExecutor({ workspaceRoot, services, approvalsCreate });
 
+    const previousCwd = process.cwd();
     try {
+      await Promise.all([mkdir(workspaceRoot), mkdir(launcherDir)]);
+      process.chdir(launcherDir);
       await expect(executor.execute('plugins.scaffold', {
-        targetDir,
+        targetDir: relativeTarget,
         id: 'acme.external-author',
         name: 'External Author',
         template: 'session-agent',
@@ -171,6 +176,8 @@ describe('Plugin authoring Actions', () => {
           plugin: { pluginId: 'acme.external-author' },
         },
       });
+      await expect(access(join(launcherDir, relativeTarget))).rejects.toMatchObject({ code: 'ENOENT' });
+      process.chdir(previousCwd);
       await expect(readFile(join(targetDir, 'package.json'), 'utf8')).resolves.toContain('happier-plugin-acme-external-author');
       await expect(readFile(join(targetDir, 'src', 'agent', 'sessionAgent.ts'), 'utf8'))
         .resolves.toContain('export const createSessionAgentRuntime');
@@ -235,7 +242,8 @@ describe('Plugin authoring Actions', () => {
         args: ['--test', 'test/index.test.mjs'],
       }));
     } finally {
-      await rm(workspaceRoot, { recursive: true, force: true });
+      process.chdir(previousCwd);
+      await rm(root, { recursive: true, force: true });
     }
   });
 

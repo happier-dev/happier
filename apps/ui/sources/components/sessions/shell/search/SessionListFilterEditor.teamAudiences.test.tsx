@@ -42,13 +42,14 @@ import {
 import { setActiveServerId, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { resetTeamsDirectoryEngineForTests } from '@/sync/engine/teams/teamsDirectoryEngine';
 import { resetTeamActionClientForTests } from '@/sync/ops/teams/teamActionClient';
-import { applyTeamGroupsPage, invalidateTeamGroupsForTeam, resetTeamsSnapshotsForTests } from '@/sync/store/teams/teamsSnapshots';
+import { t } from '@/text';
+import { applyTeamGroupsPage, getTeamGroupsSnapshot, invalidateTeamGroupsForTeam, resetTeamsSnapshotsForTests } from '@/sync/store/teams/teamsSnapshots';
 
 import {
     buildCollectionConditionEditorLabels,
     buildCollectionConditionMenu,
 } from '@happier-dev/plugin-ui/components';
-import { useSessionListFilter, type SessionListFilterEditorProps } from './SessionListFilterEditor';
+import { SessionListFilterEditor, useSessionListFilter, type SessionListFilterEditorProps } from './SessionListFilterEditor';
 import {
     buildSessionListFilterQueryHomes,
     createSessionListViewFilterDefaults,
@@ -197,21 +198,21 @@ afterEach(async () => {
 });
 
 describe('SessionListFilterEditor Team audiences', () => {
-    it('reports a selected Team deletion only after the complete directory omits it', async () => {
+    it('keeps a saved Team when the active directory omits it', async () => {
         const serverId = await addTeamsHome();
         runtimeFetchMock.mockImplementation(async (request: Readonly<{ url?: string }>) => {
             if (request.url?.endsWith('/v1/teams/list')) {
-                return new Response(JSON.stringify({ items: [], nextCursor: null }), { status: 200 });
+                return new Response(JSON.stringify({ items: [team()], nextCursor: null }), { status: 200 });
             }
             throw new Error(`Unexpected request: ${request.url ?? 'unknown'}`);
         });
-        const removeAuthoritativelyDeletedSelections = vi.fn();
+        const updateFilters = vi.fn();
         const filters = createSessionListViewFilterDefaults({
             homeServerIds: [serverId],
-            audiences: { include: [{ serverId, kind: 'team', teamId: 'deleted-team' }], exclude: [] },
+            audiences: { include: [{ serverId, kind: 'team', teamId: 'archived-team' }], exclude: [] },
         });
 
-        await renderScreen(
+        const screen = await renderScreen(
             <SharedWithPicker
                 filters={filters}
                 includeInactive
@@ -223,8 +224,7 @@ describe('SessionListFilterEditor Team audiences', () => {
                 tags={[]}
                 teamAudienceContext={{ kind: 'global' }}
                 labels={labels}
-                updateFilters={vi.fn()}
-                removeAuthoritativelyDeletedSelections={removeAuthoritativelyDeletedSelections}
+                updateFilters={updateFilters}
                 setIncludeInactive={vi.fn()}
                 setSource={vi.fn()}
                 resetFilters={vi.fn()}
@@ -232,21 +232,80 @@ describe('SessionListFilterEditor Team audiences', () => {
             />,
         );
 
+        // Wait for the active directory request before checking what its answer left selected.
         await vi.waitFor(() => {
-            expect(removeAuthoritativelyDeletedSelections).toHaveBeenCalledWith({
-                deletedAudiences: [{ serverId, kind: 'team', teamId: 'deleted-team' }],
-            });
+            expect(runtimeFetchMock.mock.calls.map(([request]) => new URL(request.url).pathname)).toContain('/v1/teams/list');
         });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Acme'));
+        expect(screen.getTextContent()).toContain(t('common.unavailable'));
+        expect(screen.getTextContent()).not.toContain('archived-team');
+        expect(updateFilters).not.toHaveBeenCalled();
+        const stepId = `session-list-audience-team:${JSON.stringify([serverId, 'team', 'archived-team'])}`;
+        await screen.pressByTestIdAsync(`session-list-filter-editor:session-list-filters:option:${stepId}`);
+        const teamOptionId = `audience:${JSON.stringify([serverId, 'team', 'archived-team'])}`;
+        await screen.pressByTestIdAsync(`session-list-filter-editor:${stepId}:option:${teamOptionId}`);
+        expect(updateFilters).toHaveBeenCalledWith(expect.objectContaining({
+            audiences: { include: [], exclude: [] },
+        }));
     });
 
-    it('retains a selected Group until its stale roster refresh answers', async () => {
+    it('loads the name of a saved Group without opening its Team', async () => {
+        const serverId = await addTeamsHome();
+        runtimeFetchMock.mockImplementation(async (request: Readonly<{ url?: string }>) => {
+            if (request.url?.endsWith('/v1/teams/list')) {
+                return Response.json({ items: [team()], nextCursor: null });
+            }
+            if (request.url?.endsWith('/v1/teams/groups/list')) {
+                return Response.json({ items: [group()], nextCursor: null });
+            }
+            throw new Error(`Unexpected request: ${request.url ?? 'unknown'}`);
+        });
+        const props: SessionListFilterEditorProps = {
+            filters: createSessionListViewFilterDefaults({ homeServerIds: [serverId] }),
+            includeInactive: true,
+            queryEnabled: true,
+            followingAvailable: true,
+            sourceAvailable: false,
+            homes: [{ serverId, label: 'Home A' }],
+            audiences: [],
+            tags: [],
+            teamAudienceContext: { kind: 'global' },
+            labels,
+            updateFilters: vi.fn(),
+            setIncludeInactive: vi.fn(),
+            setSource: vi.fn(),
+            resetFilters: vi.fn(),
+            disableTransitions: true,
+        };
+        const screen = await renderScreen(<SessionListFilterEditor {...props} />);
+        expect(runtimeFetchMock).not.toHaveBeenCalled();
+
+        const selectedGroup = { serverId, kind: 'group' as const, teamId: 'team-1', groupId: 'group-1' };
+        await screen.update(<SessionListFilterEditor
+            {...props}
+            filters={{ ...props.filters, audiences: { include: [selectedGroup], exclude: [] } }}
+        />);
+        await vi.waitFor(() => expect(screen.getTextContent().replace(/\s/g, '')).toContain('Developers'));
+        expect(props.updateFilters).not.toHaveBeenCalled();
+    });
+
+    it('keeps a saved archived Group by name when the active roster refresh omits it', async () => {
         const serverId = await addTeamsHome();
         const scope = { serverId, accountId: 'account' };
         const address = { serverId, teamId: 'team-1' };
+        const activeQuery = teamGroupsQueryKeyV1({ v: 1, teamId: 'team-1', archived: 'active' });
         applyTeamGroupsPage({
             scope,
             address,
-            queryKey: teamGroupsQueryKeyV1({ v: 1, teamId: 'team-1', archived: 'active' }),
+            queryKey: teamGroupsQueryKeyV1({ v: 1, teamId: 'team-1', archived: 'archived' }),
+            items: [{ ...group(), archivedAt: 1 }],
+            nextCursor: null,
+            observedAt: 1,
+        });
+        applyTeamGroupsPage({
+            scope,
+            address,
+            queryKey: activeQuery,
             items: [],
             nextCursor: null,
             observedAt: 1,
@@ -285,7 +344,6 @@ describe('SessionListFilterEditor Team audiences', () => {
                 teamAudienceContext={{ kind: 'team', team: address }}
                 labels={labels}
                 updateFilters={retained.updateFilters}
-                removeAuthoritativelyDeletedSelections={retained.removeAuthoritativelyDeletedSelections}
                 setIncludeInactive={vi.fn()}
                 setSource={vi.fn()}
                 resetFilters={retained.resetFilters}
@@ -305,10 +363,16 @@ describe('SessionListFilterEditor Team audiences', () => {
         await act(async () => {
             pendingGroups.resolve(new Response(JSON.stringify({ items: [], nextCursor: null }), { status: 200 }));
         });
-        await vi.waitFor(() => {
-            expect(buildSessionListFilterQueryHomes(currentFilters, {
-                storage: 'active', includeInactive: true, mountedHomeServerIds: [serverId],
-            })[0].query.audiences).toEqual({ include: [{ kind: 'team', teamId: 'team-1' }], exclude: [] });
+        await vi.waitFor(() => expect(getTeamGroupsSnapshot(scope, address, activeQuery)?.stale).toBe(false));
+        expect(buildSessionListFilterQueryHomes(currentFilters, {
+            storage: 'active', includeInactive: true, mountedHomeServerIds: [serverId],
+        })[0].query.audiences).toEqual({ include: [{ kind: 'group', teamId: 'team-1', groupId: 'group-1' }], exclude: [] });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Developers'));
+
+        await screen.pressByTestIdAsync(`session-list-filter-editor:session-list-filters:option:${groupOptionId}`);
+        expect(currentFilters.audiences).toEqual({
+            include: [{ ...address, kind: 'team' }],
+            exclude: [],
         });
     });
 
@@ -342,7 +406,6 @@ describe('SessionListFilterEditor Team audiences', () => {
                 teamAudienceContext={{ kind: 'global' }}
                 labels={labels}
                 updateFilters={updateFilters}
-                removeAuthoritativelyDeletedSelections={vi.fn()}
                 setIncludeInactive={vi.fn()}
                 setSource={vi.fn()}
                 resetFilters={vi.fn()}
@@ -393,7 +456,6 @@ describe('SessionListFilterEditor Team audiences', () => {
                 teamAudienceContext={{ kind: 'global' }}
                 labels={labels}
                 updateFilters={vi.fn()}
-                removeAuthoritativelyDeletedSelections={vi.fn()}
                 setIncludeInactive={vi.fn()}
                 setSource={vi.fn()}
                 resetFilters={vi.fn()}
@@ -408,7 +470,6 @@ describe('SessionListFilterEditor Team audiences', () => {
         const serverId = await addTeamsHome();
         runtimeFetchMock.mockRejectedValue(new Error('offline'));
         const updateFilters = vi.fn();
-        const removeAuthoritativelyDeletedSelections = vi.fn();
         const filters = createSessionListViewFilterDefaults({
             homeServerIds: [serverId],
             audiences: { include: [{ serverId, kind: 'group', teamId: 'team-1', groupId: 'group-1' }], exclude: [] },
@@ -426,7 +487,6 @@ describe('SessionListFilterEditor Team audiences', () => {
                 teamAudienceContext={{ kind: 'global' }}
                 labels={labels}
                 updateFilters={updateFilters}
-                removeAuthoritativelyDeletedSelections={removeAuthoritativelyDeletedSelections}
                 setIncludeInactive={vi.fn()}
                 setSource={vi.fn()}
                 resetFilters={vi.fn()}
@@ -449,118 +509,7 @@ describe('SessionListFilterEditor Team audiences', () => {
             expect(screen.findByTestId(`session-list-filter-editor:${teamStepId}:option:${groupOptionId}`))
                 .not.toBeNull();
         });
-        expect(removeAuthoritativelyDeletedSelections).not.toHaveBeenCalled();
-    });
-
-    it('prunes an invisibly retained Group only after its Team roster answers completely without it', async () => {
-        const serverId = await addTeamsHome();
-        runtimeFetchMock.mockImplementation(async (request: Readonly<{ url?: string }>) => {
-            if (request.url?.endsWith('/v1/teams/list')) {
-                return new Response(JSON.stringify({ items: [team()], nextCursor: null }), { status: 200 });
-            }
-            if (request.url?.endsWith('/v1/teams/groups/list')) {
-                return new Response(JSON.stringify({ items: [], nextCursor: null }), { status: 200 });
-            }
-            throw new Error(`Unexpected request: ${request.url ?? 'unknown'}`);
-        });
-        const updateFilters = vi.fn();
-        const removeAuthoritativelyDeletedSelections = vi.fn();
-        const filters = createSessionListViewFilterDefaults({
-            homeServerIds: [serverId],
-            audiences: { include: [{ serverId, kind: 'group', teamId: 'team-1', groupId: 'deleted-group' }], exclude: [] },
-        });
-        await renderScreen(
-            <SharedWithPicker
-                filters={filters}
-                includeInactive
-                queryEnabled
-                followingAvailable
-                sourceAvailable={false}
-                homes={[{ serverId, label: 'Home A' }]}
-                audiences={[{ serverId, kind: 'outside_teams', label: 'Personal & direct' }]}
-                tags={[]}
-                teamAudienceContext={{ kind: 'global' }}
-                labels={labels}
-                updateFilters={updateFilters}
-                removeAuthoritativelyDeletedSelections={removeAuthoritativelyDeletedSelections}
-                setIncludeInactive={vi.fn()}
-                setSource={vi.fn()}
-                resetFilters={vi.fn()}
-                disableTransitions
-            />,
-        );
-
-        await vi.waitFor(() => {
-            expect(removeAuthoritativelyDeletedSelections).toHaveBeenCalledWith({
-                deletedAudiences: [{ serverId, kind: 'group', teamId: 'team-1', groupId: 'deleted-group' }],
-            });
-        });
-    });
-
-    it('uses already-complete Group snapshots for every selected Team without mounting another observer', async () => {
-        const serverId = await addTeamsHome();
-        const scope = { serverId, accountId: 'account' };
-        for (const teamId of ['team-1', 'team-2']) {
-            applyTeamGroupsPage({
-                scope,
-                address: { serverId, teamId },
-                queryKey: teamGroupsQueryKeyV1({ v: 1, teamId, archived: 'active' }),
-                items: [],
-                nextCursor: null,
-                observedAt: 1,
-            });
-        }
-        runtimeFetchMock.mockImplementation(async (request: Readonly<{ url?: string }>) => {
-            if (request.url?.endsWith('/v1/teams/list')) {
-                return new Response(JSON.stringify({
-                    items: [teamWithId('team-1', 'Acme'), teamWithId('team-2', 'Beta')],
-                    nextCursor: null,
-                }), { status: 200 });
-            }
-            if (request.url?.endsWith('/v1/teams/groups/list')) {
-                return new Response(JSON.stringify({ items: [], nextCursor: null }), { status: 200 });
-            }
-            throw new Error(`Unexpected request: ${request.url ?? 'unknown'}`);
-        });
-        const removeAuthoritativelyDeletedSelections = vi.fn();
-        const filters = createSessionListViewFilterDefaults({
-            homeServerIds: [serverId],
-            audiences: { include: [
-                { serverId, kind: 'group', teamId: 'team-1', groupId: 'removed-a' },
-                { serverId, kind: 'group', teamId: 'team-2', groupId: 'removed-b' },
-            ], exclude: [] },
-        });
-
-        await renderScreen(
-            <SharedWithPicker
-                filters={filters}
-                includeInactive
-                queryEnabled
-                followingAvailable
-                sourceAvailable={false}
-                homes={[{ serverId, label: 'Home A' }]}
-                audiences={[]}
-                tags={[]}
-                teamAudienceContext={{ kind: 'global' }}
-                labels={labels}
-                updateFilters={vi.fn()}
-                removeAuthoritativelyDeletedSelections={removeAuthoritativelyDeletedSelections}
-                setIncludeInactive={vi.fn()}
-                setSource={vi.fn()}
-                resetFilters={vi.fn()}
-                disableTransitions
-            />,
-        );
-
-        await vi.waitFor(() => {
-            expect(removeAuthoritativelyDeletedSelections).toHaveBeenCalledWith({
-                deletedAudiences: [
-                    { serverId, kind: 'group', teamId: 'team-1', groupId: 'removed-a' },
-                    { serverId, kind: 'group', teamId: 'team-2', groupId: 'removed-b' },
-                ],
-            });
-        });
-        expect(runtimeFetchMock.mock.calls.filter((call) => call[0]?.url?.endsWith('/groups/list'))).toHaveLength(0);
+        expect(updateFilters).not.toHaveBeenCalled();
     });
 
     it('presents Team directory loading and explicit continuation through SelectionList pagination', async () => {
@@ -591,7 +540,6 @@ describe('SessionListFilterEditor Team audiences', () => {
                 teamAudienceContext={{ kind: 'global' }}
                 labels={labels}
                 updateFilters={vi.fn()}
-                removeAuthoritativelyDeletedSelections={vi.fn()}
                 setIncludeInactive={vi.fn()}
                 setSource={vi.fn()}
                 resetFilters={vi.fn()}
@@ -648,7 +596,6 @@ describe('SessionListFilterEditor Team audiences', () => {
                 teamAudienceContext={{ kind: 'team', team: { serverId, teamId: 'team-1' } }}
                 labels={labels}
                 updateFilters={vi.fn()}
-                removeAuthoritativelyDeletedSelections={vi.fn()}
                 setIncludeInactive={vi.fn()}
                 setSource={vi.fn()}
                 resetFilters={vi.fn()}

@@ -14,7 +14,7 @@ conversation.
 and the assistant can act on real sessions through typed actions rather than by
 guessing at free-form speech.
 
-In 0.3 development, ask Voice to notify you when a specific Session or Run finishes or needs you, and ask it to hang up after saving that one-time notification.
+In 0.3 development, ask Voice to notify you when a specific Session or Run finishes or needs you, and ask it to hang up after saving that one-time notification. If you have no phone set up for alerts or alerts are off, Voice can stay on the call and tell you when the work finishes.
 
 **Settings → Voice** opens onto four groups matching that split — **Dictation**,
 **Voice conversations**, **Privacy & data**, and **Advanced**. This page uses those
@@ -118,6 +118,14 @@ In **Settings → Background tasks**, you can opt into **Dictation cleanup** and
 
 In 0.3 development builds, Voice Action tools use the same session-messaging schemas and approval rules as the CLI and app. Send shares information; Ask can wait inline on that send operation, while asking to get back later requests approval before sending and returns the answer to the session bound to that Voice conversation (switching the visible session does not change that destination). **Voice agent can approve requests** is on by default in Local Voice and realtime modes that expose host approval tools; turning it off during a call requires a tap for any pending request not yet decided. While a coding session waits for a permission decision, Voice can still answer unrelated questions and read Inbox for a briefing.
 
+Say "Go through my questions" to answer what your agents ask, in the order the Inbox shows it. Voice reads one question,
+repeats your answer, and sends it when you confirm. Say "skip" to leave a question open, or "later" with a time to be
+reminded. When two Sessions ask the same question, Voice names the Session with the question and again before you confirm,
+if you share Session titles with Voice. "Check them all together" opens the remaining answers on screen, where you send them in one go. Approvals and
+permissions are not part of this.
+
+From a Home call with no bound Session to receive the answer, ask Voice to wait for the answer in the call. When Session titles are shared with Voice, it names the recipient as it passes along a message it will wait for.
+
 When a tap is required, Voice points you to the request card. Starting Voice audio through an Action requires a connected app to answer the request.
 
 When you ask Voice to open or message a Session by name, include its Home to search only that Home. Voice needs to read the relevant Session lists before it can confirm the name identifies one Session. Delivery mute suppresses a sender's future effects for its receiver, whereas the microphone **Mute** control suspends recording. An explicit reply or pass names the original admitted request rather than selecting a fresh destination; pass means the addressee has nothing to add, whereas silence and observation timeouts do not. See [CLI reply modes](/apps/cli-sessions#reply-modes-03-development) and [Matching selection](/extending/happier-tools#session-messaging-03-development).
@@ -145,7 +153,8 @@ shelf, then known failed and ready work from Inbox. Ask Voice what needs attenti
 to hear the Account Inbox's overview. Brief reports incomplete information
 and follows your Voice sharing settings, using the Session labels shown in the app
 and plain remainders such as “and 17 more.” Attaching Voice to a Session does not
-narrow Brief to that Session. Identical entries appear as a counted group;
+narrow Brief to that Session. The Brief card’s **Stop** ends its own answer and
+disappears when that answer ends or you move on. Identical entries appear as a counted group;
 expand it to open each occurrence. In 0.3 development, Local Voice and
 realtime modes with host approval tools can approve or deny the requests they
 present on your behalf, unless you turn off
@@ -179,7 +188,13 @@ A few settings apply whichever conversation mode you chose:
 ### Language
 
 Recognition language, reply language and the output voice are different choices.
-Dictation has its own language setting. A conversation service may couple recognition
+Dictation has its own language setting. In 0.3 development, Local conversations
+use **Language** in **Hear** when you choose the device recognizer. The system
+voice uses **Reply in** for spoken replies. A speech model on the Voice computer
+can fall back to a model that supports the selected language. A fallback that
+needs a whole recording uses push-to-talk.
+
+A conversation service may couple recognition
 and replies rather than support an independent reply preference; choose only the
 controls that service actually offers. An attached Codex conversation keeps its
 session-owned language policy.
@@ -263,8 +278,9 @@ conversation started this way stays open with the microphone closed until you ho
 again or unmute. Dragging away, cancelling the gesture or ending the conversation
 sends no held turn. On a keyboard, hold Space or Enter on the focused mark; Escape
 cancels. In a running conversation, holding does not change your Mute choice.
+Holding while Voice thinks or speaks interrupts it.
 
-Happier Voice and OpenAI Realtime support Hold, with automatic or manual turns.
+Happier Voice, **Your own stack** and OpenAI Realtime support Hold, with automatic or manual turns.
 For other services the setting says that the service doesn't support it. Tapping still starts or ends Voice, and the shortcut remains a toggle:
 the keyboard owner currently does not admit a held-key release. Dictation and
 your unsent draft stay independent.
@@ -272,7 +288,9 @@ your unsent draft stay independent.
 ### Type to Voice and choose when it speaks
 
 In 0.3 development, the Voice card has a text field. Send a message there during a
-conversation, or at rest to start one with the microphone closed.
+conversation, or at rest to start one with the microphone closed. At rest, open the
+card by pressing and holding the Orb, with Arrow Up while the Orb has focus, or with
+**Open Voice glance** in the command palette.
 
 **Spoken replies** under **Settings → Voice → Conversations → During the
 conversation** decides when Voice speaks: **Automatic** speaks when you talk and
@@ -308,6 +326,9 @@ In 0.3 development, Happier asks you to review hosted processing before you firs
 select a hosted Voice mode or use one saved to your Account. The notice explains
 what providers can process outside Happier’s end-to-end encryption. The app
 remembers your acknowledgement on your Account.
+To take it back, choose **Withdraw** beside **Hosted voice processing** in
+**Settings → Voice → Privacy & data**. A running hosted call or Dictation ends, on
+your other devices too, and Happier asks again before the next one.
 
 **Settings → Voice → Privacy & data** holds three related things: the processing
 disclosure for the providers you have currently selected for conversations, Dictation
@@ -372,6 +393,14 @@ titles and other metadata. A conversation's messages load when you open that
 conversation as a session. Search uses titles and messages already loaded on
 this device; it does not fetch unopened conversations' messages.
 
+When you continue a conversation, Voice can use recent turns from the current
+stretch with the same service, connection, and credential. A different provider,
+connection, or key begins a new stretch. Local Voice stays in History and its
+words stay out of cloud calls. Starting a new conversation, forgetting Voice
+memory, clearing History, or turning memory off starts without that context.
+An App note in a populated conversation tells you when the service could not
+use earlier words.
+
 Export reads the owned conversations' history and saves JSON. Clearing History
 permanently deletes the discovered owned Voice conversations through ordinary
 session deletion, including their messages. Transcripts written into unrelated
@@ -384,8 +413,11 @@ session instead: the Voice History carrier. It is shared rather than per-provide
 moving between realtime providers between conversations keeps adding to the same
 history.
 
-In 0.3 development, this older shared carrier is no longer a Voice History
-search or export source. Clearing Voice History does not delete it.
+Voice History includes the shared carrier. Search uses its title and messages
+already loaded on this device. Export reads its stored messages. Clearing Voice
+History permanently deletes the carrier and its messages. A targetless realtime
+call already in progress stays connected. Its next completed turn starts a
+fresh transcript.
 
 ### An agent-backed conversation
 
@@ -435,7 +467,7 @@ This gives you a neutral default for global voice use, while still letting sessi
 
 In 0.3 development, select **Happier Voice** in **Settings → Voice → Voice conversations** when your server offers it. Each call reserves time from your Account allowance and ends at the reserved deadline. The server counts the connected time reported by the bridge.
 
-You can have one Happier Voice call at a time, unless your server allows more. If you start one while another runs on a different device or tab, Voice shows **In use elsewhere**. Choose **Move here** to end that call and start one on this device. The other device stops within about 15 seconds and shows **Voice ended**. The ended call counts only the time it ran. Modes that use your own provider account do not have this limit.
+You can have one Happier Voice call at a time, unless your server allows more. If your Home allows one call at a time, idle Voice controls show **In use elsewhere** when a Happier Voice call runs on another device or tab signed in to the same Account on that Home. Choose **Move here** to end that call and start one on this device. The notice clears when the Home sees that the call has ended. The other device stops within about 15 seconds and shows **Voice ended**. The ended call counts only the time it ran. Modes that use your own provider account do not have this limit.
 
 If the hosted speech provider denies access or rejects the selected voice, Happier Voice ends the call and shows **Speech synthesis failed**. The bridge stops counting connected time when it ends the call.
 
@@ -490,6 +522,8 @@ When creating a restricted ElevenLabs API key for Happier, enable:
 
 Your ElevenLabs API key is stored as a **Saved Secret** in your Happier account settings rather than as an ordinary settings field, so you do not need to re-enter it every time.
 
+Removing or replacing a key in Voice settings clears or changes that binding. The previous key stays in Saved Secrets, where you can delete it when it’s no longer in use.
+
 Saved Secrets are account data: they synchronize to your other signed-in devices, and how they are protected depends on your account's encryption mode.
 
 - On an **E2EE account**, the value is encrypted on your device before it is sent. Happier's sync server stores ciphertext it cannot read.
@@ -521,7 +555,11 @@ This mode is development-only on web, iOS, and Android and is not yet available 
 
 Happier does not fall back from one source, key, account, or provider to another. If the selected source is unavailable, the conversation fails with a setup or authentication error so you can fix that source explicitly.
 
+When an OpenAI Realtime call reconnects, it carries forward completed dialogue as text. If the short-lived token expired, Voice requests a new one from the original credential source. If that source changed, start a new call with the selected credential.
+
 For a compatible WebSocket service, choose **Add provider**, then **Custom endpoint** in [Providers](/agents/provider-integrations). Choose **OpenAI Realtime compatible**. Enter the endpoint’s full HTTPS URL or a loopback HTTP URL. Bind an API key to the connection and enable the provider for your Account. In OpenAI Realtime voice settings, choose **Custom Realtime endpoint** and select that **Provider connection**. Happier uses the bound key at that endpoint when the conversation starts.
+
+When you use your own OpenAI key, you can share pictures with Realtime models that OpenAI documents as accepting image input. For your own address, open the linked connection under **Settings → Providers**, open **Models**, and add or edit the exact Realtime model ID. Set **Image input** to **Supported** only if this model can receive pictures at this address. The share prompt names the model and the connection. When a custom call reconnects, it carries forward your typed words and leaves earlier pictures and marks behind.
 
 ## Codex Realtime
 
@@ -577,6 +615,14 @@ Local voice settings also include agent selection, machine targeting, resumabili
 and working-directory policy when you use **Agent** mode. The current 0.3 pipeline
 runs that agent through the selected machine's daemon; it has no separate Voice
 chat-completions service.
+
+In 0.3 development, Local Voice in **Agent** mode continues your last conversation
+by default. When you start again after ending a call, the agent receives recent
+turns from that conversation. A saved choice for **Remember past conversations**
+still applies. Turn it off under **Settings → Voice → Privacy & data** to keep
+earlier turns out of subsequent calls. You can still open the conversation in
+Voice History. Use **Forget everything now** to clear what the agent can restore
+from earlier calls, including when you turn remembering back on later.
 
 ### Agent and model lists are machine-aware
 
@@ -661,12 +707,20 @@ and follow your answer. The decision is attributed to the Voice agent acting for
 With the setting on, when you ask Voice yourself for something that deletes, publishes or can't be undone,
 it first says what it is about to do, then does it. For Git that includes how many
 files, the branch and the repository, or the remote it pushes to. Speak while it says
-this to stop it; nothing happens then. Asked to discard all your changes, it also says how
-many of the files are new, because those are deleted. If your voice service can't say Happier's exact
+this to stop it; nothing happens then. If your voice service can't say Happier's exact
 words, or you don't share the names with Voice, it asks you first.
 
-To be asked first instead, open **Settings → Actions**, choose the action and set **Voice** to **Ask first**.
-Voice then asks each time and waits for your spoken yes. **Read back** is the default for these actions.
+**Read back** is the default for these actions. To make Voice wait for a spoken yes each time,
+open **Settings → Actions**, choose the action and set **Voice** to **Ask first**.
+
+Say “Discard my changes in the readme” to discard one changed file in the active Session's repository.
+Voice asks for approval when you name one file or ask to discard everything. With **Voice** set to
+**Allowed** for **Discard changes**, it doesn't ask. It reads back what it found first when it can say it in full.
+The approval names the file or lists the files and warns when new files will be deleted.
+Say **Yes** when spoken approvals are on, or tap the card. If the name matches several changed files
+or none, give Voice the path you mean. Start with `./` for a file at the root of the repository.
+Name the Session if the changes are in another repository. In a call started from the top bar,
+Voice can use the Session open on your screen if you share that context. Otherwise tell Voice which Session to use.
 
 A call you start from the top bar belongs to no Session. Say "commit this" there and Voice uses the Session you have
 open, if you let it see what is on your screen. The branch and repository it names tell you where the commit goes.
@@ -696,6 +750,10 @@ cannot approve or deny it there. Tap the request in the app, or switch to **Loca
 voice** to decide through the Voice agent. The setting does not add approval tools
 or authority to the native Codex agent.
 
+In **0.3 development** builds, a Codex session using an account shared through
+**Let them use it** can still use chat. For that session, choose another Voice
+service.
+
 ## See and use a Browser tab or Computer
 
 In **0.3 development** builds that include visual assistance, start a Voice call
@@ -708,9 +766,11 @@ hold the Voice mark for one turn, release to send, or drag away to cancel.
 Open a managed tab with Browser automation available, then choose the tab under
 **Share Browser tab** in Glance. Review where its page text and structure can be
 processed. With **See only**, Voice can read the tab. If you ask it to make a
-change, it offers to switch to **See and use it**. Choose **Change sharing** in
-Glance and share the same tab with that option to allow supported browser actions,
-such as filling fields in order.
+change, supported Voice calls ask to switch that tab to **See and use it**.
+With **Voice can approve requests** enabled, let the question finish, then say
+yes while the request is open. You can also approve on the Voice card or choose
+**Change sharing** in Glance. Say no to leave the tab in **See only**.
+After you approve, Voice looks again before attempting the step.
 Voice then works in that tab without asking for each step, unless you set
 those Actions to **Ask**. Before it sends a form, it shows you the form and asks. It can't tell
 when a button outside a form sends something. Opening another tab asks too.
@@ -723,19 +783,30 @@ use the same one. While you use the tab yourself, Voice waits; sharing it again 
 When Voice first reads a new page in the same tab, its next reply can act on what it
 just read. If the tab changes before you confirm sharing, choose it again.
 
+With **Happier Voice**, or **Local Voice** with a model that supports pictures through a direct
+provider connection, you can ask where something is on the page. Voice then draws on a still
+picture of the tab. Its marks stay until it draws on a newer picture, the page changes, Voice clicks,
+types or scrolls on it, you choose **Interact**, or sharing or the call ends. **Undo** takes back one
+mark at a time.
+
 ### Share and mark up a Computer picture
 
 Open **Computer** for a connected machine and select a window or display. Once
 the viewer has access, use its Voice sharing control and review the source,
 access level, and processing destination. **See** lets Voice view the selected
 source. **Use** also allows input where supported. If you ask Voice to click
-or type on a **See** share, it offers to share the source again with **See and use**.
+or type on a **See** share, supported Voice calls ask for **See and use** on
+the same window or display. Use the same spoken or on-screen approval as for
+a Browser tab. A new source needs its own sharing decision.
 A shared display can include notifications. You and Voice can point or draw on the
 same held picture in the viewer. Choose **Done** to finish marking it, then ask
 Voice about the picture.
-The marks belong to that question and are cleared after the answer. When Voice can
-receive pictures, blurred areas are covered before the picture is sent, and
-notes or text that touch a blurred area stay behind with it. A blurred
+Your marks and Voice's marks stay on the held picture until removed, the picture
+changes, or you stop sharing. In Auto, Voice can take a fresh picture when only
+its own marks are present. Ask Voice to look again for a new picture even when
+you've drawn on the current one. A crop or cover holds the current picture. When Voice can receive
+pictures, blurred areas are covered before the picture is sent, and notes
+or text that touch a blurred area stay behind with it. A blurred
 area stays covered for follow-up questions too, until you leave the held picture,
 change the blur, or stop sharing. If the picture is unavailable, Voice can still
 answer the spoken question.
@@ -752,25 +823,29 @@ If the session's model can't read pictures, the share question says so and only 
 words go out. If a picture can't be taken, Voice still sends your words and tells you.
 
 The standalone Local Voice agent can read text from a shared source. When its
-selected model supports pictures through a direct provider connection, the share
-question names that model. The spoken question carries the shared picture with
-your crop, marks and covers. Each question can carry the drawing still on screen.
+selected model can receive pictures through an Agent Session or a direct provider
+connection, the share question names that destination. The spoken question carries the shared picture with
+your crop, marks and covers. With the App and Computer up to date, ask Local Voice to draw on an
+uncropped, uncovered picture or to move or remove its marks in your next question.
 Voice history keeps the words and the reply. If your model or computer can't send pictures, the share
 question says **text only**.
 
 After Voice sends input, it can use a fresh picture to check the effect. Glance
 shows refusals and unconfirmed input. Choose **Stop sharing** to end access.
+A picture already sent through an installed Agent in Local Voice stays in that
+Agent's conversation context after you choose **Stop sharing**.
 
 Desktop Guidance can show those marks in a native overlay when the shared
 picture lines up with a window or display on the same Mac that runs the Happier
-desktop app. Use **Point** or **Draw** in Computer to mark up the native overlay.
+desktop app. Turn on **Settings → Voice → Conversations → Point with the cursor** on
+that Mac first. Use **Point** or **Draw** in Computer to mark up the native overlay.
 The Computer viewer shows in-app markup when the overlay is unavailable.
 
 In 0.3 development builds, you can ask standalone Voice to record the shared
 window, for a specific duration or until you say "stop recording" or stop it in the
 Computer viewer. It also stops when you stop sharing or end Voice. When it finishes, the clip is ready to play
 in the Computer viewer. You can also ask Voice to send the last finished recording, or the
-picture you marked, to a session with your question. A card in the Voice section shows the session, the item (a clip with
+picture you asked for or marked, to a session with your question. A card in the Voice section shows the session, the item (a clip with
 its length) and your words, and nothing is sent until you tap **Send**. While it waits, you can go on talking, mute or end
 the call. Voice then tells you the answer, or what went wrong. If the connection is lost before the answer arrives, Voice
 can't confirm the message and asks you to check that session before you send again.
@@ -817,8 +892,11 @@ Session: "tell me when Blue notes is done". Voice tells you once, at the next qu
 moment after the work ends, whether it finished, failed or was stopped. While a
 watch speaks for a Session or a Run, Voice does not also read out its other updates.
 Say "stop watching" or end the call to end it. **Stop sharing** leaves these watches
-on, because they share nothing. A call has one watch at a time, so a new one replaces
-the last. A Session watch ends after an hour, and Voice says so. If Voice can't watch
+on, because they share nothing. A call can watch a Session or Run alongside shared
+Computer or Browser content. You can watch multiple Sessions and Runs in the
+same call. Ask “what are you watching?” to hear the current list. Say
+“stop watching” and name the item to end only that watch. A Session watch ends
+after an hour, and Voice says so. If Voice can't watch
 something, it tells you.
 
 ### Review your Voice sharing settings
@@ -833,13 +911,25 @@ look at a window or display. If you ask it to click or type, it offers to switch
 the share to **See and use** before taking action.
 That option allows input where the selected source supports it.
 
-**Visual observation** defaults to **Automatic**. With **Automatic** or
-**One picture per turn**, a spoken turn in Happier Voice can include a picture
+These choices belong to the device and to the account you use on it. Your phone and
+your Mac can differ, and so can two accounts on one Mac. A device starts from the
+choice you made earlier for the whole account, until you change it there.
+
+In the Mac desktop app, **Point with the cursor** is off until you turn it on. Voice's
+marks then appear on the shared window of that Mac, and you can point or draw there.
+When it is off, the marks stay on the picture inside Happier. Other devices don't
+show this setting.
+
+**Visual observation** defaults to **Automatic**. A spoken turn in Happier Voice
+can then include a picture
 of the Computer window, display, or managed Browser tab you shared. If you
 marked a held Computer picture, Voice can use that picture with your marks.
 A typed message includes the picture in the same way. When you share nothing, no
-picture is sent. Areas you blurred stay covered. Continuous **Live Watch** is
-unavailable.
+picture is sent. Areas you blurred stay covered.
+
+With **Live Watch**, what you say goes without a picture, unless you marked one.
+Choosing it doesn't start a watch. To follow part of the screen,
+[mark a region and choose **Watch region**](#watch-part-of-a-computer-picture).
 
 Use **Settings → Voice → Privacy & data** to review provider processing and
 choose which context Voice can use, including **Current UI context** where
@@ -880,6 +970,24 @@ Use **Local voice** with **Conversation mode** set to **Agent**.
 Go to **Settings → Voice → Privacy & data → Voice history**. That covers conversations
 that had no target session; anything voice wrote into a real session lives in that
 session.
+
+### I want to list Voice conversations from the terminal
+
+In 0.3 development, run this from a terminal signed in to the Home that owns the
+conversations. It works with the app closed.
+
+```bash
+happier actions invoke ui.voice_global.conversations.list --input-json '{}'
+```
+
+Use `--server-id` to choose between signed-in Homes. To read one conversation
+and any blocked inputs, pass its returned address as `conversationSessionAddress`.
+
+Terminal Dictation controls need the signed-in app open. Focus the field and
+run `happier actions invoke ui.current_context.read --input-json '{}'` to get its
+command IDs. Invoke `ui.voice_global.dictation.cancel`, `.finish`, `.dismiss` or
+`.retry` with the matching `commandId`. Starting Dictation from the terminal
+asks you to review it in the app before the microphone opens.
 
 ## Troubleshooting
 

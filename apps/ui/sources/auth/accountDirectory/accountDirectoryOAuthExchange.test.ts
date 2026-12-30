@@ -4,22 +4,46 @@ import { installLocalStorageMock, installWebLockManagerMock, type LocalStorageMo
 import {
     ACCOUNT_DIRECTORY_AUTH_CREDENTIALS_STORAGE_KEY,
     PENDING_ACCOUNT_DIRECTORY_AUTH_STORAGE_KEY,
+    captureAccountDirectoryCredentialCustody,
     TokenStorage,
 } from '@/auth/storage/tokenStorage';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import sodium from '@/encryption/libsodium.lib';
+import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
+import { Modal } from '@/modal';
+import type { SecretKeyBackupModal } from '@/components/account/SecretKeyBackupModal';
+import type { ComponentProps } from 'react';
 import { createExternalOAuthFinalizeContinuationV1, ExternalOAuthFinalizeAuthRequestSchema } from '@happier-dev/protocol/auth/externalOAuth';
 import { createKeyChallengeProofSigningInputV3 } from '@happier-dev/protocol/auth/keyChallenge';
 import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
 import { adoptHomeProfile } from '@/sync/domains/server/serverProfiles';
 import { IrohError } from '@happier-dev/iroh-native';
+import type { HomeCertificateBindingResolution } from '@/sync/runtime/homeClientCertificates/types';
+
 installTokenStorageWebPlatformMocks();
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+const certificate = vi.hoisted(() => ({ origin: '', prepared: [] as string[] }));
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
+    homeClientCertificateNative: {
+        async prepareBinding(origin: string): Promise<HomeCertificateBindingResolution> {
+            certificate.prepared.push(origin);
+            return origin === certificate.origin
+                ? { status: 'ready', bindingId: 'directory-binding' } : { status: 'unbound' };
+        },
+        async startEndpoint() { return { handle: 'directory-listener', port: 49176, capability: 'directory-admission' }; },
+        async stopEndpoint() {},
+        async isEndpointListening() { return true; },
+    },
+}));
 const boundary = vi.hoisted(() => ({ request: vi.fn<(endpoint: string, path: string, init?: RequestInit) => Promise<Response>>() }));
 vi.mock('@/utils/system/runtimeFetch', () => {
     // Named first so the getter's `this` is this object, not vi.mock's Partial<unknown> factory type.
     const mocked = {
-        runtimeFetch: (input: RequestInfo | URL, init?: RequestInit) => {
+        runtimeFetch: async (input: RequestInfo | URL, init?: RequestInit, onIssued?: () => void) => {
             const url = new URL(input instanceof Request ? input.url : String(input));
+            onIssued?.();
             return boundary.request(url.origin, `${url.pathname}${url.search}`, init);
         },
         resetRuntimeFetch: () => {},
@@ -43,7 +67,49 @@ describe('Account Directory OAuth exchange custody', () => {
         boundary.request.mockReset();
         boundary.request.mockImplementation(fixture.request);
     });
-    afterEach(() => { vi.unstubAllGlobals(); restoreLocks(); restore(); });
+    afterEach(() => {
+        certificate.origin = '';
+        certificate.prepared.length = 0;
+        vi.unstubAllGlobals();
+        vi.mocked(Modal.show).mockReset();
+        vi.mocked(Modal.confirm).mockReset();
+        restoreLocks();
+        restore();
+    });
+
+    it('uses the public Account Service certificate for both legs of a provider sign-in', async () => {
+        const { service } = fixture;
+        const canonicalServerUrl = 'https://canonical-directory.test';
+        certificate.origin = service.endpointUrl;
+        boundary.request.mockImplementation(async (endpoint, path, init) => {
+            if (endpoint !== 'http://127.0.0.1:49176'
+                || new Headers(init?.headers).get('x-happier-home-client-certificate-admission') !== 'directory-admission') {
+                return Response.json({ error: 'client_certificate_required' }, { status: 403 });
+            }
+            if (path.includes('/params?')) return Response.json({
+                url: 'https://github.com/login/oauth/authorize', purpose: 'account_directory', credentialTarget: 'account_directory',
+                endpointUrl: service.endpointUrl, endpointServerIdentityId: service.serverIdentityId,
+                canonicalServerUrl, expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            });
+            if (path === '/v1/features') return Response.json({
+                ...service.snapshot.features,
+                capabilities: { ...service.snapshot.features.capabilities, server: { canonicalServerUrl } },
+            });
+            return fixture.request(service.endpointUrl, path, init);
+        });
+        const started = await accountDirectoryAuthClient.startOAuth({
+            endpointUrl: service.endpointUrl, endpointServerIdentityId: service.serverIdentityId,
+            canonicalServerUrl, providerId: 'github', mode: 'keyless',
+            entryIntent: { kind: 'refresh' }, returnTo: '/settings/account',
+        });
+        const result = await accountDirectoryAuthClient.exchangeOAuth({
+            providerId: 'github', purpose: 'account_directory', credentialTarget: 'account_directory',
+            endpointUrl: service.endpointUrl, serverIdentityId: service.serverIdentityId, canonicalServerUrl,
+            pendingKey: 'server-pending', mode: 'keyless', pending: started.pending,
+        });
+        expect(result).toMatchObject({ kind: 'authenticated' });
+        expect(certificate.prepared).toEqual([service.endpointUrl, service.endpointUrl]);
+    });
     it('stops after native self transport rejects the exact descriptor instead of offering retry', async () => {
         vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async () => { throw new IrohError('invalid_descriptor', 'Rejected descriptor'); } });
         await adoptHomeProfile({
@@ -65,7 +131,7 @@ describe('Account Directory OAuth exchange custody', () => {
         const input = { endpointUrl: fixture.service.endpointUrl, endpointServerIdentityId: fixture.service.serverIdentityId,
             canonicalServerUrl: fixture.service.canonicalServerUrl, providerId: 'github', mode: 'keyless' as const,
             entryIntent: { kind: 'enter' as const, target: { kind: 'automatic' as const } }, returnTo: '/setup/wizard',
-            transport: { runtimeOrigin: 'http://127.0.0.1:43210' },
+            transport: { runtimeOrigin: 'https://connection.directory.example.test' },
         };
         const started = await accountDirectoryAuthClient.startOAuth(input);
         expect(boundary.request.mock.calls.map(([endpoint]) => endpoint)).toEqual([input.transport.runtimeOrigin]);
@@ -74,7 +140,7 @@ describe('Account Directory OAuth exchange custody', () => {
             serverIdentityId: input.endpointServerIdentityId,
         });
         expect(stored).toEqual(started.pending);
-        expect(JSON.stringify(stored)).not.toContain('127.0.0.1');
+        expect(JSON.stringify(stored)).not.toContain(input.transport.runtimeOrigin);
     });
     it('returns from the browser to the exact link opened signed out, with the Home address it names', async () => {
         const entry = `/?${new URLSearchParams({
@@ -361,7 +427,7 @@ describe('Account Directory OAuth exchange custody', () => {
         expect(result).toEqual({ kind: status === 403 ? 'invalid' : 'retryable' });
     });
 
-    it('transfers keyed OAuth material into the exact session without exposing it in return navigation', async () => {
+    it.each([true, false])('keeps keyed OAuth material only for confirmed creation (%s)', async (accountCreated) => {
         const input = await storedInput();
         const secret = new Uint8Array(32).fill(23);
         const record = { ...input.pending!, mode: 'keyed' as const, proof: undefined, secret: encodeBase64(secret, 'base64url') };
@@ -395,6 +461,8 @@ describe('Account Directory OAuth exchange custody', () => {
                 if (!sodium.crypto_sign_verify_detached(decodeBase64(parsed.data.signature), transcript, locator)) {
                     return new Response(JSON.stringify({ error: 'invalid-signature' }), { status: 400 });
                 }
+                const accepted = await fixture.request(endpoint, path, init);
+                return Response.json({ ...await accepted.json(), ...(accountCreated ? { accountCreated: true } : {}) });
             }
             return fixture.request(endpoint, path, init);
         });
@@ -404,8 +472,133 @@ describe('Account Directory OAuth exchange custody', () => {
         const { consumeAccountServiceOAuthReturn } = await import('@/sync/ops/accountDirectory/consumeAccountServiceOAuthReturn');
         const consumed = await consumeAccountServiceOAuthReturn(exchanged.destination.params, { invokingSurface: '/setup/wizard', signal: new AbortController().signal });
         if (consumed.kind !== 'consumed') throw new Error('Return failed');
-        expect(consumed.input.session.takeKeyAuthSecret()).toEqual(secret);
+        expect(consumed.input.session.takeKeyAuthSecret()).toEqual(accountCreated ? secret : null);
         expect(consumed.input.session.takeKeyAuthSecret()).toBeNull();
+        const custody = captureAccountDirectoryCredentialCustody(record);
+        expect(await custody.readXWingPublicKey?.()).toEqual(accountCreated
+            ? await deriveAccountXWingDraft11PublicKey(deriveAccountContentRootV2(secret)) : null);
+    });
+
+    it.each([
+        { scenario: 'lost reply with an Account', answer: 'lost', accountExists: true, probes: 1, disclosed: false, kind: 'authenticated' },
+        { scenario: 'lost reply without an Account', answer: 'lost', accountExists: false, probes: 1, disclosed: false, kind: 'failed', code: 'token-exchange-failed' },
+        { scenario: 'lost reply and unreachable probe', answer: 'lost', accountExists: true, probes: 1, disclosed: true, kind: 'failed', code: 'token-exchange-failed', probeUnavailable: true },
+        { scenario: 'the browser sent the request twice and the Account exists', answer: 'invalid-pending', accountExists: true, probes: 1, disclosed: false, kind: 'authenticated' },
+        { scenario: 'the proof counts as used and the Account exists', answer: 'invalid-signature', accountExists: true, probes: 1, disclosed: false, kind: 'authenticated' },
+        { scenario: 'the sign-in ran out before an Account was made', answer: 'invalid-pending', accountExists: false, probes: 1, disclosed: false, kind: 'failed', code: 'invalid-pending' },
+        { scenario: 'credential saving fails', answer: 'created', probes: 0, disclosed: true, kind: 'failed', code: 'credential-storage-failed', failSave: true },
+        { scenario: 'page leaves after submission', answer: 'created', probes: 0, disclosed: true, kind: 'cancelled', leavePage: true },
+        { scenario: 'created with an unusable answer', answer: 'invalid', probes: 0, disclosed: true, kind: 'failed', code: 'invalid-response' },
+        { scenario: 'typed refusal', answer: 'refused', probes: 0, disclosed: false, kind: 'failed', code: 'not-eligible' },
+        { scenario: 'ordinary success', answer: 'created', probes: 0, disclosed: false, kind: 'authenticated' },
+    ])('protects the generated key when $scenario', async ({
+        answer, accountExists, probes, disclosed, kind, code, probeUnavailable, failSave, leavePage,
+    }) => {
+        fixture = createDirectoryHttpFixture({ sameServiceHome: true });
+        const input = await storedInput();
+        const controller = new AbortController();
+        const target = { endpoint: input.endpointUrl, serverIdentityId: input.serverIdentityId };
+        let signingPublicKey: string | undefined;
+        let finalizations = 0;
+        let existingAccountProbes = 0;
+        let homeSilent = probeUnavailable;
+        const shownKeys: Uint8Array[] = [];
+        vi.mocked(Modal.show).mockImplementation((modal) => {
+            const { secret, onSaved } = modal.props as ComponentProps<typeof SecretKeyBackupModal>;
+            if (!(secret instanceof Uint8Array) || !onSaved) throw new Error('Expected the generated key bytes and a save step');
+            shownKeys.push(secret.slice());
+            queueMicrotask(() => { void onSaved(); });
+            return 'recovery-key';
+        });
+        if (failSave) {
+            storage.setItemMock.mockImplementation((key, value) => {
+                if (key.includes(ACCOUNT_DIRECTORY_AUTH_CREDENTIALS_STORAGE_KEY)) throw new Error('credential storage unavailable');
+                storage.store.set(key, value);
+            });
+        }
+        boundary.request.mockImplementation(async (endpoint, path, init) => {
+            if (path === '/v1/auth/challenge' || path === '/v1/auth/account-directory/challenge') {
+                return Response.json({
+                    challengeId: path.includes('account-directory') ? 'existing-account-proof' : 'oauth-proof',
+                    nonce: 'cHJvb2Y', issuedAt: new Date().toISOString(),
+                    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                    audience: { origin: input.canonicalServerUrl, serverIdentityId: input.serverIdentityId },
+                });
+            }
+            if (path === '/v1/auth/external/github/finalize') {
+                finalizations += 1;
+                const body = ExternalOAuthFinalizeAuthRequestSchema.parse(JSON.parse(String(init?.body)));
+                expect(body.contentPublicKey).toBeTruthy();
+                expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toEqual(input.pending);
+                signingPublicKey = body.publicKey;
+                if (answer === 'lost') throw new TypeError('Network request failed');
+                if (answer === 'invalid-pending' || answer === 'invalid-signature') return Response.json({ error: answer }, { status: 400 });
+                if (answer === 'refused') return Response.json({ error: 'not-eligible' }, { status: 403 });
+                if (leavePage) {
+                    controller.abort();
+                    init?.signal?.throwIfAborted();
+                }
+                return Response.json({ accountCreated: true, ...(answer === 'invalid' ? {} : { token: fixture.directoryToken }) });
+            }
+            if (path === '/v1/auth/account-directory') {
+                existingAccountProbes += 1;
+                const body = JSON.parse(String(init?.body));
+                expect(body.requireExistingAccount).toBe(true);
+                if (body.proofSuite !== 'ed25519') {
+                    return Response.json({ error: 'Invalid signature' }, { status: 401 });
+                }
+                expect(body.publicKey).toBe(signingPublicKey);
+                if (homeSilent) throw new TypeError('Network request failed');
+                return accountExists
+                    ? Response.json({ success: true, token: fixture.directoryToken })
+                    : Response.json({ error: 'account-not-found' }, { status: 401 });
+            }
+            return fixture.request(endpoint, path, init);
+        });
+        const result = await accountDirectoryAuthClient.exchangeOAuth({
+            ...input, provisioningMode: 'e2ee', signal: controller.signal,
+        });
+        expect(result).toMatchObject({ kind, ...(code ? { code } : {}),
+            ...(probeUnavailable ? { retryable: false } : answer === 'lost' && !accountExists ? { retryable: true } : {}) });
+        expect(finalizations).toBe(1);
+        expect(existingAccountProbes).toBe(probes);
+        expect(shownKeys).toHaveLength(disclosed ? 1 : 0);
+        expect(Modal.confirm).not.toHaveBeenCalled();
+        if (disclosed) {
+            expect(encodeBase64(deriveAccountSigningPublicKey(shownKeys[0]!))).toBe(signingPublicKey);
+            expect(vi.mocked(Modal.show).mock.calls[0]?.[0].props).toMatchObject({ secret: new Uint8Array(32) });
+        }
+        if (probeUnavailable) {
+            expect(vi.mocked(Modal.show).mock.calls[0]?.[0].props).toMatchObject({ description: expect.any(String) });
+            expect(await TokenStorage.accountDirectoryAuthCredentials.get(target)).toBeNull();
+
+            // The Home answers when the person comes back with the key from the card.
+            homeSilent = false;
+            fixture.state.mode = 'e2ee';
+            expect(await accountDirectoryAuthClient.loginWithKey({
+                endpointUrl: input.endpointUrl, endpointServerIdentityId: input.serverIdentityId,
+                canonicalServerUrl: input.canonicalServerUrl, secret: shownKeys[0]!,
+                verifiedServerFeaturesSnapshot: fixture.service.snapshot,
+            })).toEqual({ token: fixture.directoryToken });
+            expect(await TokenStorage.accountDirectoryAuthCredentials.get(target)).toEqual({ token: fixture.directoryToken });
+            expect(finalizations).toBe(1);
+        }
+        if (result.kind === 'authenticated') {
+            const { consumeAccountServiceOAuthReturn } = await import('@/sync/ops/accountDirectory/consumeAccountServiceOAuthReturn');
+            const consumed = await consumeAccountServiceOAuthReturn(result.destination.params, {
+                invokingSurface: '/setup/wizard', signal: new AbortController().signal,
+            });
+            if (consumed.kind !== 'consumed') throw new Error('Return failed');
+            const secret = consumed.input.session.takeKeyAuthSecret();
+            expect(secret).not.toBeNull();
+            expect(encodeBase64(deriveAccountSigningPublicKey(secret!))).toBe(signingPublicKey);
+            expect(consumed.input.session.takeKeyAuthSecret()).toBeNull();
+            secret?.fill(0);
+        } else {
+            expect(TokenStorage.readAccountDirectoryOAuthReturn({
+                ...target, intent: input.pending!.entryIntent, invokingSurface: '/setup/wizard',
+            })).toBeNull();
+        }
     });
 
     it('does not resume recorded intent against a subsequently replaced Account credential', async () => {

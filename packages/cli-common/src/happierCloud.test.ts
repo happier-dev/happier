@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { BuildDefaultProfileError, DEFAULT_HAPPIER_CLOUD_SERVER_URL, resolveBuildDefaultProfile, resolveDefaultWebappUrl } from './happierCloud.js';
+import { BuildDefaultProfileError, DEFAULT_HAPPIER_CLOUD_SERVER_URL, isHappierCloudAlphaWebapp, resolveBuildDefaultProfile, resolveDefaultWebappUrl } from './happierCloud.js';
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -13,13 +13,12 @@ describe('build default profile', () => {
     };
     vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON', JSON.stringify(cloud));
     vi.stubEnv('EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL', channel);
-    const expected = channel === 'alpha' ? {
-      accountService: { url: 'https://api-alpha.happier.dev' },
-      home: { url: 'https://api-alpha.happier.dev', webappUrl: 'https://alpha.happier.dev' },
-      personalHome: { value: 'offer' },
-    } : cloud;
-    expect(resolveBuildDefaultProfile()).toEqual(expected);
-    expect(resolveDefaultWebappUrl(expected.home.url)).toBe(expected.home.webappUrl);
+    // Happier Cloud takes no new Accounts in the alpha yet, so an alpha build starts with a Home of one's own.
+    expect(resolveBuildDefaultProfile()).toEqual(channel === 'alpha' ? { personalHome: { value: 'offer' } } : cloud);
+    expect(resolveDefaultWebappUrl(cloud.home.url)).toBe(channel === 'alpha' ? cloud.home.url : cloud.home.webappUrl);
+    // Typed by hand, the alpha's Happier Cloud still opens in its own App.
+    expect(resolveDefaultWebappUrl('https://api-alpha.happier.dev')).toBe('https://alpha.happier.dev');
+    expect(isHappierCloudAlphaWebapp('https://alpha.happier.dev')).toBe(true);
   });
 
   it('has no hosted defaults in unconfigured source builds', () => {

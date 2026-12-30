@@ -9,6 +9,7 @@ import {
     readUiAiLaunchProfilesForLegacyUi,
     readUiAiLaunchProfiles,
     readUiVisibleProfileCatalogSnapshot,
+    readUiSelectedProfileCatalogProfile,
     removeAiLaunchProfile,
     removeAiLaunchProfileFromAccountSettings,
     replaceAiLaunchProfile,
@@ -30,6 +31,22 @@ const future = { v: 99, id: 'future', opaque: { untouched: true } };
 const malformed = { v: 2, id: '', malformed: true };
 
 describe('AI launch profile UI collection', () => {
+    it.each(['deepseek', 'zai', 'minimax', 'minimax-cn', 'openai'])('selects the favorite %s without a private attachment', async (id) => {
+        const catalog = await loadProfileCatalogV1({
+            mode: 'plain', material: null,
+            readPage: async () => ({ status: 'listed', rows: [], diagnostics: [], nextCursor: null, complete: true,
+                referenceGuardRevision: 'absent', transferControl: { status: 'absent' } }),
+            readReferenceGuard: async () => ({ status: 'ready', revision: 'absent' }),
+            readTransfer: async () => ({ status: 'absent' }), readSource: async () => ({}),
+        });
+        const settings = { favoriteProfiles: [id] };
+        const visible = readUiVisibleProfileCatalogSnapshot({ catalog, artifactsById: new Map() }, settings, { lastUsedProfile: null });
+        expect(readUiSelectedProfileCatalogProfile(visible, settings, id)).toMatchObject({
+            id, environmentVariables: expect.arrayContaining([expect.objectContaining({ name: expect.stringMatching(/_MODEL$/u) })]),
+            envVarRequirements: [expect.objectContaining({ kind: 'secret', required: true })],
+        });
+    });
+
     it('offers the read-only Code and Work Presets on a new Account', async () => {
         const catalog = await loadProfileCatalogV1({
             mode: 'plain',

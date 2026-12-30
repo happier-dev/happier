@@ -9,11 +9,13 @@ export function createSessionModeOverrideSynchronizer(params: Readonly<{
   session: { getMetadataSnapshot: () => Metadata | null };
   runtime: { setSessionMode: (modeId: string) => Promise<RuntimeConfigUpdateOutcomeV1 | void> };
   isStarted: () => boolean;
+  applyModeClear?: (updatedAt: number, previousModeId: string) => Promise<RuntimeConfigUpdateOutcomeV1 | void> | undefined | false;
 }>): {
   syncFromMetadata: () => void;
+  hasPendingClearAt: (updatedAt: number) => boolean;
   flushPendingAfterStart: () => Promise<void>;
 } {
-  let lastAppliedUpdatedAt = 0;
+  let lastApplied = { modeId: '', updatedAt: 0 };
   let pending: { modeId: string; updatedAt: number } | null = null;
   let applyingPromise: Promise<void> | null = null;
   let lastAttemptedUpdatedAt = 0;
@@ -25,25 +27,29 @@ export function createSessionModeOverrideSynchronizer(params: Readonly<{
     if (!params.isStarted()) return Promise.resolve();
 
     const next = pending;
-    if (next.modeId.trim().length === 0) {
-      lastAppliedUpdatedAt = next.updatedAt;
-      if (pending && pending.updatedAt <= lastAppliedUpdatedAt) pending = null;
+    if (next.updatedAt <= lastApplied.updatedAt) {
+      pending = null;
       return Promise.resolve();
     }
 
-    const runtimeModeId = next.modeId;
+    const update = next.modeId.trim()
+      ? params.runtime.setSessionMode(next.modeId)
+      : params.applyModeClear?.(next.updatedAt, lastApplied.modeId);
+    if (update === false) return Promise.resolve();
+    if (!update) {
+      lastApplied = next;
+      if (pending && pending.updatedAt <= lastApplied.updatedAt) pending = null;
+      return Promise.resolve();
+    }
+
     const attempt =
       next.updatedAt === lastAttemptedUpdatedAt
         ? lastAttemptNumber + 1
         : 1;
-    if (next.updatedAt <= lastAppliedUpdatedAt) {
-      pending = null;
-      return Promise.resolve();
-    }
     lastAttemptedUpdatedAt = next.updatedAt;
     lastAttemptNumber = attempt;
     logger.debug('[SessionModeOverrideSync] Applying session mode override', {
-      modeId: runtimeModeId,
+      modeId: next.modeId || null,
       updatedAt: next.updatedAt,
       attempt,
     });
@@ -55,16 +61,15 @@ export function createSessionModeOverrideSynchronizer(params: Readonly<{
         attempt,
       });
     };
-    applyingPromise = params.runtime
-      .setSessionMode(runtimeModeId)
+    applyingPromise = update
       .then((outcome) => {
         if (!isRuntimeConfigUpdateOutcomeApplied(outcome)) {
           reportNotApplied();
           return;
         }
-        // Only advance lastAppliedUpdatedAt on success so failures can retry.
-        lastAppliedUpdatedAt = next.updatedAt;
-        if (pending && pending.updatedAt <= lastAppliedUpdatedAt) pending = null;
+        // Only advance the applied revision on success so failures can retry.
+        lastApplied = next;
+        if (pending && pending.updatedAt <= lastApplied.updatedAt) pending = null;
       })
       .catch(reportNotApplied)
       .finally(() => {
@@ -81,7 +86,7 @@ export function createSessionModeOverrideSynchronizer(params: Readonly<{
     const snapshot = params.session.getMetadataSnapshot();
     const next = computePendingSessionModeOverrideApplication({
       metadata: snapshot,
-      lastAppliedUpdatedAt,
+      lastAppliedUpdatedAt: lastApplied.updatedAt,
     });
     if (!next) return;
 
@@ -99,11 +104,15 @@ export function createSessionModeOverrideSynchronizer(params: Readonly<{
     if (!params.isStarted()) return;
 
     const next = pending;
-    if (next.updatedAt <= lastAppliedUpdatedAt) return;
+    if (next.updatedAt <= lastApplied.updatedAt) return;
     await applyPendingIfPossible();
   };
 
-  return { syncFromMetadata, flushPendingAfterStart };
+  return {
+    syncFromMetadata,
+    flushPendingAfterStart,
+    hasPendingClearAt: updatedAt => pending?.updatedAt === updatedAt && !pending.modeId.trim(),
+  };
 }
 
 export const createAcpSessionModeOverrideSynchronizer = createSessionModeOverrideSynchronizer;

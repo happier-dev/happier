@@ -7,6 +7,7 @@ import {
     type AccountErasureResponseV1,
     type AccountErasureRequestV1,
 } from '@happier-dev/protocol/auth/accountErasure';
+import { ARTIFACT_KEY_HANDOFF_REQUIRED_V1, readArtifactKeyHandoffItemsV1, type TeamArtifactCustodyLossV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { projectAccountErasureDeploymentActionDetailsV1 } from '@happier-dev/protocol/home/governance';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ManagedResourceDependencyV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
@@ -23,16 +24,26 @@ export class AccountErasureManagedResourcesReviewRequiredError extends HappyErro
         Object.setPrototypeOf(this, AccountErasureManagedResourcesReviewRequiredError.prototype);
     }
 }
+export class AccountErasureTeamItemsReviewRequiredError extends HappyError {
+    constructor(readonly items: readonly TeamArtifactCustodyLossV1[]) {
+        super(ARTIFACT_KEY_HANDOFF_REQUIRED_V1, true, { status: 409, kind: 'server', code: ARTIFACT_KEY_HANDOFF_REQUIRED_V1 });
+        Object.setPrototypeOf(this, AccountErasureTeamItemsReviewRequiredError.prototype);
+    }
+}
 export type DeleteCurrentAccountOptions = Readonly<{
     managedResourceDispositions?: AccountErasureRequestV1['managedResourceDispositions'];
+    rentalPress?: AccountErasureRequestV1['rentalPress'];
     storeCancellationAcknowledged?: true;
+    reviewedTeamArtifactIds?: readonly string[];
     signal?: AbortSignal;
     request?: ServerFetch;
 }>;
 export async function deleteCurrentAccount(credentials: Pick<AuthCredentials, 'token'>, options?: DeleteCurrentAccountOptions): Promise<AccountErasureResponseV1> {
     const input = AccountErasureRequestV1Schema.parse({ confirmation: ACCOUNT_ERASURE_CONFIRMATION_V1,
+        ...(options?.reviewedTeamArtifactIds?.length ? { reviewedTeamArtifactIds: options.reviewedTeamArtifactIds } : {}),
         ...(options?.storeCancellationAcknowledged ? { storeCancellationAcknowledged: true } : {}),
-        ...(options?.managedResourceDispositions ? { managedResourceDispositions: options.managedResourceDispositions } : {}) });
+        ...(options?.managedResourceDispositions ? { managedResourceDispositions: options.managedResourceDispositions } : {}),
+        ...(options?.rentalPress ? { rentalPress: options.rentalPress } : {}) });
     const response = await (options?.request ?? serverFetch)(
         ACCOUNT_ERASURE_HTTP_PATH_V1,
         {
@@ -51,6 +62,10 @@ export async function deleteCurrentAccount(credentials: Pick<AuthCredentials, 't
         const parsed = AccountErasureErrorV1Schema.safeParse(payload);
         if (response.status === 409 && parsed.success && parsed.data.error === 'account_erasure_managed_resources_review_required') {
             throw new AccountErasureManagedResourcesReviewRequiredError(parsed.data.resources);
+        }
+        if (response.status === 409 && parsed.success && parsed.data.error === ARTIFACT_KEY_HANDOFF_REQUIRED_V1) {
+            const items = readArtifactKeyHandoffItemsV1(parsed.data.error, parsed.data);
+            if (items.length) throw new AccountErasureTeamItemsReviewRequiredError(items);
         }
         const transient = readTransientAvailabilityFailure(payload && typeof payload === 'object' ? Reflect.get(payload, 'error') : undefined);
         const deploymentConflict = response.status === 409

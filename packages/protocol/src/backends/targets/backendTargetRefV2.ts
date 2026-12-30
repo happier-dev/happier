@@ -1,6 +1,7 @@
 import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { projectZodProtocolSchema } from '../../plugins/actions/internalProtocolZodAdapter.js';
+import { readBuiltInAcpRegistryDefinitionIdV1 } from '../../registries/registrySourceIdentityV1.js';
 
 import {
   BackendTargetKeySchema,
@@ -99,8 +100,9 @@ export const PersistedBackendTargetRefV2Schema = lazyZodSchema(() => z.union([
 ]));
 export type PersistedBackendTargetRefV2 = z.infer<typeof PersistedBackendTargetRefV2Schema>;
 
-function isBackendTargetKeyV2(value: string): boolean {
-  if (/^backend:[^:]+(?::configured:[^:]+)?$/.test(value)) {
+export function isBackendTargetKeyV2(value: string): boolean {
+  if (value.startsWith('backend:')) {
+    if (!/^backend:[^:]+(?::configured:[^:]+)?$/.test(value)) return false;
     const [backendId, configuredBackendId] = value.slice('backend:'.length).split(':configured:');
     return BackendTargetRefV2Schema.safeParse({
       kind: 'backend',
@@ -266,7 +268,7 @@ export function readBackendTargetRefV2(input: BackendTargetRefV2Input): BackendT
 /** An Agent somebody set up on their own Account; nobody else has it. */
 export function isConfiguredBackendTargetV2(value: unknown): boolean {
   try {
-    return readBackendTargetRefV2(value as BackendTargetRefV2Input).sourceKind === 'configured';
+    return readBackendTargetRefV2(value as BackendTargetRefV2Input).configuredBackendId !== undefined;
   } catch {
     return false;
   }
@@ -340,6 +342,14 @@ export function normalizeBackendTargetRefV2InputToV2(input: unknown): unknown {
 
 function convertBackendTargetRefV1ToV2(input: BackendTargetRefV1): BackendTargetRefV2 {
   if (input.kind === 'builtInAgent') {
+    // Released 0.2 records identify Goose as bundled. Its replacement keeps
+    // the same intent through the account's exact ACP Registry definition.
+    if (input.agentId === 'goose') {
+      const definitionId = readBuiltInAcpRegistryDefinitionIdV1(input.agentId);
+      return BackendTargetRefV2Schema.parse({
+        kind: 'backend', backendId: definitionId, configuredBackendId: definitionId, sourceKind: 'configured',
+      });
+    }
     // V1 still uses `builtInAgent.agentId` as the only non-configured carrier on some
     // compatibility surfaces, including plugin backend ids. Preserve that input shape
     // here, but do not treat it as proof that the backend is a built-in catalog agent.

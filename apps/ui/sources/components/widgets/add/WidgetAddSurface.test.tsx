@@ -331,6 +331,21 @@ describe('WidgetAddSurface', () => {
         expect(rec.submits[0]!.draft.size).toBe('small');
     });
 
+    it.each([false, true])('announces an embedded setup completion once (pending approval: %s)', async (approvalPending) => {
+        accessibilityBoundary.os = 'ios';
+        const result = () => ({ ok: true as const, ...(approvalPending ? { approvalPending: true as const } : {}) });
+        const screen = await renderPanel({ sections: [{ id: 'plugins', title: 'Analytics',
+            entries: [widgetEntry(SIGNUPS, recorder(), { result })] }] });
+        await act(async () => { screen.pressByTestId(`add.entry.${SIGNUPS.key}`); });
+        await flushHookEffects({ cycles: 2 });
+        accessibilityBoundary.announce.mockClear();
+        await screen.pressByTestIdAsync('add.detail.submit');
+        await flushHookEffects({ cycles: 3 });
+        expect(accessibilityBoundary.announce.mock.calls).toEqual([[
+            approvalPending ? 'widgetAdd.areaApprovalPending' : 'widgetAdd.justAdded(widget=Signups this week)',
+        ]]);
+    });
+
     it('says pending approval and refusal in place, in the reserved line and on the row, without leaving the pane', async () => {
         const rec = recorder();
         let next: WidgetSetupSubmitResult = { ok: false, message: 'widgetAdd.addFailed' };
@@ -504,7 +519,8 @@ describe('WidgetAddSurface', () => {
         expect(screen.findAllByTestId(`${id}.added`)).toHaveLength(0);
     });
 
-    it('picks a Session on Home from the sessions source, listing one the viewer cannot read without letting it be chosen', async () => {
+    /** The Session summary's setup on a Home whose list holds one Session the viewer can read and one they can't. */
+    async function renderSessionSummaryChoices() {
         await homes.reset();
         const serverId = await homes.addHome({ name: 'Picker', serverUrl: 'https://picker.test', accountId: 'me' });
         homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
@@ -546,6 +562,11 @@ describe('WidgetAddSurface', () => {
         await flushHookEffects({ cycles: 4 });
         const field = () => screen.findAllByType(HappierInputField).find(node => node.props.field.path === 'session')!;
         await vi.waitFor(() => expect(field().props.options).toHaveLength(2));
+        return { screen, rec, home, field };
+    }
+
+    it('picks a Session on Home from the sessions source, listing one the viewer cannot read without letting it be chosen', async () => {
+        const { screen, rec, home, field } = await renderSessionSummaryChoices();
         const items = field().props.options as ReadonlyArray<{ label: string; description?: string; disabled?: boolean }>;
         expect(items.map(item => [item.label, item.description, item.disabled === true])).toEqual([
             ['Fix settings modal remount', 'Needs you', false],
@@ -564,11 +585,7 @@ describe('WidgetAddSurface', () => {
     });
 
     it('moves the focus to the first input still needed when ↵ or ⌘↵ cannot add yet', async () => {
-        const summary = selectBuiltinWidgetCandidates().find((candidate) => candidate.definition?.kind === 'builtin' && candidate.definition.id === 'session_summary')!;
-        const rec = recorder();
-        const screen = await renderPanel({ serverId: 'home', sections: [{ id: 'builtins', title: 'Built in', entries: [widgetEntry(summary, rec)] }] });
-        await act(async () => { screen.pressByTestId(`add.entry.${summary.key}`); });
-        await flushHookEffects({ cycles: 3 });
+        const { screen, rec } = await renderSessionSummaryChoices();
         const choicesOpen = () => screen.findAllHostsByTestId('add.detail.field.session.control').some(node => node.props.role === 'radiogroup');
         expect(choicesOpen()).toBe(false);
         await act(async () => { screen.findByTestId('add.search')!.props.onKeyPress({ nativeEvent: { key: 'Enter' }, preventDefault: () => {} }); });

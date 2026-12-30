@@ -140,7 +140,19 @@ export const OPEN_CODE_CONNECTED_ACCOUNT_DECLARATIONS = Object.freeze(
 export const OPEN_CODE_CONNECTED_ACCOUNT_SERVICE_IDS = Object.freeze(
   OPEN_CODE_CONNECTED_ACCOUNT_DECLARATIONS.map(({ service }) => buildQualifiedPluginContributionKey(service)),
 );
+export const OPEN_CODE_NATIVE_PROVIDERS = Object.freeze([
+  ...new Set(OPEN_CODE_CONNECTED_ACCOUNT_DESCRIPTORS.flatMap(openCodeAccountProviders)),
+]);
+export type OpenCodeNativeProvider = typeof OPEN_CODE_NATIVE_PROVIDERS[number];
+
+export function openCodeNativeAccountApiKeyEnvironmentKey(provider: OpenCodeNativeProvider): string | undefined {
+  // Copilot uses the selected GitHub token in native OAuth's refresh slot.
+  if (provider === 'github-copilot') return undefined;
+  return `HAPPIER_OPENCODE_CONNECTED_${provider.toUpperCase().replaceAll('-', '_')}_API_KEY`;
+}
+
 export const OPEN_CODE_NATIVE_AUTH_ENV_KEYS = Object.freeze([
+  ...OPEN_CODE_NATIVE_PROVIDERS.map(openCodeNativeAccountApiKeyEnvironmentKey).filter(key => key !== undefined),
   'OPENCODE_AUTH_CONTENT',
   META_API_KEY_ENV_KEY,
   // Where OpenCode sends an Anthropic or OpenAI key when its config names no address.
@@ -165,11 +177,6 @@ export const OPEN_CODE_REQUEST_AUTH_USES = Object.freeze(
     },
   }]) satisfies readonly ConnectedAccountRequestAuthUseV1[],
 );
-export const OPEN_CODE_NATIVE_PROVIDERS = Object.freeze([
-  ...new Set(OPEN_CODE_CONNECTED_ACCOUNT_DESCRIPTORS.flatMap(openCodeAccountProviders)),
-]);
-export type OpenCodeNativeProvider = typeof OPEN_CODE_NATIVE_PROVIDERS[number];
-
 export function isOpenCodeNativeProvider(value: unknown): value is OpenCodeNativeProvider {
   return OPEN_CODE_NATIVE_PROVIDERS.some((provider) => provider === value);
 }

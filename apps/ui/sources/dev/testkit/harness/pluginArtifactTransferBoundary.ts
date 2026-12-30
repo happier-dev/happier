@@ -1,8 +1,11 @@
 import {
-    DaemonPluginUiArtifactBytesReadRequestSchema,
     DaemonPluginUiArtifactBytesReadResponseSchema,
+    DaemonPluginUiArtifactDownloadRequestV1Schema,
+    PLUGIN_UI_ARTIFACT_JSON_TRANSFER_NAME,
+    PLUGIN_UI_ARTIFACT_ZIP_TRANSFER_NAME,
     type DaemonPluginUiArtifactBytesReadRequest,
 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { writeZipEntriesV1 } from '@happier-dev/protocol/archives/zipEntriesV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DIRECT_ROUTE_GRANT_TTL_MS } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantCachePolicyV1';
 import { MachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
@@ -63,12 +66,13 @@ export function createPluginArtifactTransferBoundary(readArtifact: (
                 return { success: true };
             }
             if (method === RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE) {
-                const payload = request.payload;
-                if (!payload || typeof payload !== 'object' || !('t' in payload) || payload.t !== 'plugin_ui_artifact_download_v1'
-                    || !('request' in payload)) throw new Error('Expected an Artifact finite-transfer request');
-                const artifactRequest = DaemonPluginUiArtifactBytesReadRequestSchema.parse(payload.request);
-                const response = DaemonPluginUiArtifactBytesReadResponseSchema.parse(await readArtifact({ ...request, payload: artifactRequest }));
-                const bytes = new TextEncoder().encode(JSON.stringify(response));
+                const payload = DaemonPluginUiArtifactDownloadRequestV1Schema.parse(request.payload);
+                const response = DaemonPluginUiArtifactBytesReadResponseSchema.parse(await readArtifact({ ...request, payload: payload.request }));
+                const zip = payload.format === 'zip' && response.ok;
+                const bytes = zip
+                    ? await writeZipEntriesV1(response.files.map(file => ({ path: file.relativePath, bytes: Buffer.from(file.bytesBase64, 'base64') })),
+                        { compression: 'deflate' })
+                    : new TextEncoder().encode(JSON.stringify(response));
                 const hash = createTransferManifestHasher();
                 hash.update(bytes);
                 const transferId = `plugin-artifact-fixture-${++nextTransferId}`;
@@ -76,7 +80,8 @@ export function createPluginArtifactTransferBoundary(readArtifact: (
                 const manifestHash = hash.digestManifestHash();
                 transfers.set(transferId, { bytes, manifestHash, authorizationToken });
                 const expiresAt = Date.now() + DIRECT_ROUTE_GRANT_TTL_MS.finiteTransferCarrier;
-                return { success: true, transferId, name: 'plugin-ui-artifact.json', sizeBytes: bytes.length, expiresAt,
+                return { success: true, transferId, name: zip ? PLUGIN_UI_ARTIFACT_ZIP_TRANSFER_NAME : PLUGIN_UI_ARTIFACT_JSON_TRANSFER_NAME,
+                    sizeBytes: bytes.length, expiresAt,
                     endpointCandidates: [{ kind: 'http',
                         url: `http://127.0.0.1:46001/machine-transfers/direct/${Buffer.from(transferId).toString('base64url')}`,
                         authorizationToken, expiresAt }] };

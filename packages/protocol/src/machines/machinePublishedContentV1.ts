@@ -2,10 +2,12 @@ import { z } from '../zodRuntimePolicy.js';
 
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '../json/strictJsonValue.js';
-import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
+import { RequesterAccountKeyProofV1Schema } from '../crypto/accountKeyProofCreationV1.js';
+import { ED25519_SIGNATURE_BYTES } from '../crypto/ed25519.js';
+import { canonicalMachineInstallationKeySchema, MachineInstallationPublicKeySchema } from './identity/installationKeySchemas.js';
 import { MachineOwnerShareStatementEnvelopeV1Schema } from './machineOwnerShareStatementSchemaV1.js';
 import { CliUpdateFactsSchema } from './cliUpdateFacts.js';
-import { MachineInstallationPublicKeySchema } from './identity/installationKeySchemas.js';
 import { MachineDaemonPublicReleaseChannelLabelSchema, MachineDaemonStartupSourceSchema } from './ownership/daemonOwnership.js';
 import { IrohEndpointDescriptorV1Schema } from '../connectivity/iroh/endpointDescriptorV1.js';
 import { LocalServiceMachineSummaryV1Schema } from '../local/services/inventory/v1.js';
@@ -31,18 +33,23 @@ import {
   ORGANIZATION_POLICY_LOCKED_FIELDS, OrganizationPolicyLimitsV3Schema, type OrganizationPolicyLoadResult,
 } from '../organizationPolicy/organizationPolicyV1.js';
 
+import { DeploymentAppMachineBindingV1Schema } from '../deployments/deploymentTelemetryV1.js';
+export { DeploymentAppMachineBindingV1Schema, type DeploymentAppMachineBindingV1 } from '../deployments/deploymentTelemetryV1.js';
+
+const IrohEndpointProofV1Schema = z.union([
+  RequesterAccountKeyProofV1Schema,
+  z.strictObject({ installationSignature: canonicalMachineInstallationKeySchema(ED25519_SIGNATURE_BYTES) }),
+]);
+const OptionalIrohEndpointProofV1Schema = defineStoredReadProjection(
+  z.optional(IrohEndpointProofV1Schema),
+  () => z.catch(z.optional(IrohEndpointProofV1Schema), undefined),
+);
+
 /** Install facts only: paths, sign-in and launch admission remain private/demanded reads. */
 export const MachinePublishedAgentInventoryV1Schema = lazyZodSchema(() => z.strictObject({
   checkedAt: z.number().check(z.int(), z.nonnegative()),
   installedAgentIds: z.array(z.string().check(z.minLength(1))),
 }));
-
-/** Authored service coordinates stay inside the Account-mode Machine content envelope. */
-export const DeploymentAppMachineBindingV1Schema = lazyZodSchema(() => z.strictObject({
-  serviceName: z.string().check(z.minLength(1)),
-  port: z.number().check(z.int(), z.minimum(1), z.maximum(65535)),
-}));
-export type DeploymentAppMachineBindingV1 = z.infer<typeof DeploymentAppMachineBindingV1Schema>;
 
 /** Machine-wide display facts from the same process snapshot that admits launches. */
 export const OrganizationPolicyMachineSummaryV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
@@ -88,6 +95,8 @@ export const MachinePublishedMetadataV1Schema = lazyZodSchema(() => z.strictObje
   serviceWatchesV1: z.optional(MachineServiceWatchesV1Schema),
   reachabilityPosture: z.optional(MachineReachabilityPostureV1Schema),
   accessProviderSelections: z.optional(z.array(AccessProviderSelectionV1Schema)),
+  /** The daemon confirmed that its bound Home runs on the same computer. Absence means unknown. */
+  hostsHome: z.optional(z.boolean()),
   host: z.string(),
   platform: z.string(),
   happyCliVersion: z.string(),
@@ -192,7 +201,10 @@ export const MachinePublishedDaemonStateV1Schema = lazyZodSchema(() => z.strictO
         voice_media: z.optional(PeerFlowSchema),
       })),
     })),
-    iroh: z.optional(z.strictObject({ endpoint: IrohEndpointDescriptorV1Schema })),
+    iroh: z.optional(z.strictObject({
+      endpoint: IrohEndpointDescriptorV1Schema,
+      endpointProof: OptionalIrohEndpointProofV1Schema,
+    })),
   })),
   workspaceSync: z.optional(MachinePublishedWorkspaceSyncV1Schema),
   localServices: z.optional(LocalServiceMachineSummaryV1Schema),
@@ -207,6 +219,7 @@ export const MachinePublishedDaemonStateV1Schema = lazyZodSchema(() => z.strictO
 export const StoredMachinePublishedMetadataV1Schema = lazyZodSchema(() => z.extend(createStoredReadSchema(MachinePublishedMetadataV1Schema), {
   // A malformed owner statement never grants access or hides the rest of the Machine's metadata.
   ownerShareStatement: z.catch(MachinePublishedMetadataV1Schema.shape.ownerShareStatement, undefined),
+  hostsHome: z.catch(MachinePublishedMetadataV1Schema.shape.hostsHome, undefined),
   // The released UI treats a malformed optional update projection as absent.
   cliUpdate: z.catch(z.optional(createStoredReadSchema(CliUpdateFactsSchema)), undefined),
   agentInventory: z.catch(z.optional(createStoredReadSchema(MachinePublishedAgentInventoryV1Schema)), undefined),

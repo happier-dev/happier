@@ -1,4 +1,5 @@
 import { usePropertyCommit } from './propertyCommit.js';
+import { useOptionalPluginHostApi } from '../hostApi/context.js';
 import type { PluginUiActionBinding } from '@happier-dev/plugin-sdk/ui';
 import { Avatar } from './Avatar.js';
 import { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactElement, type ReactNode, type RefObject } from 'react';
@@ -107,7 +108,8 @@ export type PopoverProps = Readonly<{
   triggerComposerStatus?: Pick<ComposerStatusBadgeProps, 'tone' | 'emphasis'>;
   /**
    * Draws a caret after a plain `text` trigger, so a title that opens a menu reads as one ("Entry ⌄" in
-   * a table's column header). Labelled appearances (`control`, `primary`) are buttons and never take it.
+   * a table's column header). A `control` takes it where its words alone don't say that they open a choice (the
+   * place a new task goes to, "Happier tasks ⌄").
    */
   triggerDisclosure?: boolean;
   /**
@@ -168,7 +170,12 @@ type TriggerControl = Readonly<{
   triggerControlRef?: ((node: HappierFocusable | null) => void) | undefined;
 }>;
 
-type PopoverPresentationProps = PopoverProps & TriggerControl & Readonly<{
+type BusyMenuTrigger = Readonly<{
+  /** A pending trigger refuses activation, keeps keyboard focus on web, and uses custom trigger content as supplied. */
+  triggerBusy?: boolean;
+}>;
+
+type PopoverPresentationProps = PopoverProps & TriggerControl & BusyMenuTrigger & Readonly<{
   /** Private composition flag: menus ask the incumbent host to focus their first item. */
   autoFocusOnOpen?: boolean;
   triggerMode?: OverlayTriggerMode;
@@ -192,7 +199,8 @@ const groupLabelStyle = {
 } as const;
 
 /** A text trigger's words and caret on one line, the caret kept close like a sorted title's arrow. */
-const disclosureTriggerStyle = { flexDirection: 'row', alignItems: 'center', gap: 3, minWidth: 0 } as const;
+/** Words and caret: words longer than the trigger's room end in an ellipsis before the caret, never past the column. */
+const disclosureTriggerStyle = { flexDirection: 'row', alignItems: 'center', gap: 3, minWidth: 0, maxWidth: '100%' } as const;
 
 /** A status trigger: marks, words and caret on one line, the words free to shrink before the caret does. */
 const statusTriggerStyle = { flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 } as const;
@@ -252,6 +260,7 @@ function PopoverPresentation({
   triggerDetail,
   triggerMarks,
   triggerContent,
+  triggerBusy,
   contentAccessibilityLabel: requestedContentAccessibilityLabel,
   floatingRole: _floatingRole,
   children,
@@ -393,6 +402,7 @@ function PopoverPresentation({
         onLongPress={triggerMode === 'context' ? openContextMenu : undefined}
         onContextMenu={triggerMode === 'context' ? openContextMenu : undefined}
         disabled={disabled}
+        busy={triggerBusy}
         readOnly={fieldReadOnly}
         selected={open}
         expanded={open}
@@ -418,7 +428,7 @@ function PopoverPresentation({
           // Like Happier's page field trigger: it hugs its choice beside a label, and under a label
           // on a narrow row it takes the row's width up to the field box's own maximum.
           // The field box inside draws the ring.
-          ...(fieldTrigger ? { alignSelf: 'stretch', alignItems: 'stretch', ...HAPPIER_FOCUS_RING_DELEGATED_STYLE } : {}),
+          ...(fieldTrigger ? { alignSelf: fieldTrigger.density === 'chip' ? 'flex-start' : 'stretch', alignItems: 'stretch', ...HAPPIER_FOCUS_RING_DELEGATED_STYLE } : {}),
           ...(!fieldTrigger && iconOnly ? iconChrome(state).frame : {}),
           opacity: state.disabled ? 0.45 : state.pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacity : 1,
           ...happierInteractionTransitionStyle(state, ['opacity']),
@@ -443,11 +453,12 @@ function PopoverPresentation({
             <HappierFieldBoxTrigger
               boxRef={fieldBoxRef}
               span="column"
+              {...(fieldTrigger.density === undefined ? {} : { density: fieldTrigger.density })}
               colors={{
                 borderColor: palette.controlBorder,
                 focusRing: state.focused ? theme.colors.focus : null,
-                backgroundColor: palette.fieldBackground,
-                edge: settleHappierRaisedEdge(palette.controlEdge, { focused: state.focused }),
+                backgroundColor: fieldTrigger.density === 'chip' ? theme.colors.control : palette.fieldBackground,
+                edge: fieldTrigger.density === 'chip' ? null : settleHappierRaisedEdge(palette.controlEdge, { focused: state.focused }),
               }}
               leading={fieldTrigger.leading}
               trailing={<>
@@ -519,11 +530,13 @@ function PopoverPresentation({
               icon: <PluginUiIconGlyph name={triggerIcon} size={resolveHappierIconSize('small')} color={buttonFace.foreground} />,
             }),
           children: triggerContent ?? trigger,
+          keepContentWhileBusy: triggerBusy === true && triggerContent !== undefined,
+          ...(triggerDisclosure && triggerAppearance === 'control' ? { opensChoice: { open } } : {}),
         }) : triggerDisclosure && !iconOnly ? (
           <View style={disclosureTriggerStyle}>
             {/* Composed content (an identity block) keeps the disclosure caret beside it, as plain words do. */}
             {triggerContent ?? (
-              <HappierText accessible={false} variant={triggerTextVariant} tone={triggerTextTone} numberOfLines={1}>
+              <HappierText accessible={false} variant={triggerTextVariant} tone={triggerTextTone} numberOfLines={1} style={statusWordsStyle}>
                 {trigger}
               </HappierText>
             )}
@@ -563,6 +576,8 @@ export function Popover(props: PopoverProps): ReactElement {
 }
 
 type MenuItemBase = Readonly<{
+  /** Accessible explanation and passive hover text for a disabled choice. */
+  disabledReason?: string | undefined;
   /** Executed by the host menu on selection; no raw onSelect execution fallback. */
   action?: PluginUiActionBinding<string>;
   id: string;
@@ -698,7 +713,7 @@ type MenuContentProps =
       groups: readonly MenuGroup[];
     }>;
 
-export type MenuProps = Omit<PopoverProps, 'children' | 'floatingRole'> & MenuContentProps & Readonly<{
+export type MenuProps = Omit<PopoverProps, 'children' | 'floatingRole'> & MenuContentProps & BusyMenuTrigger & Readonly<{
   /** One controlled selected id per named radio group; radio rows never own checks locally. */
   radioGroups?: readonly MenuRadioGroup[];
   /** Draws each named group's heading above its rows (a Filters menu of labelled checkbox groups). */
@@ -707,7 +722,7 @@ export type MenuProps = Omit<PopoverProps, 'children' | 'floatingRole'> & MenuCo
    * A controlled query that finds rows by label and supporting text; absent menus have no search field. `when: 'long'`
    * shows the field only once the menu's rows no longer fit at a glance (the shared add-menu threshold).
    */
-  search?: Readonly<{ value: string; onValueChange(value: string): void; when?: 'always' | 'long'; placeholder?: string }>;
+  search?: Readonly<{ value: string; onValueChange(value: string): void; when?: 'always' | 'long'; placeholder?: string; filter?: false }>;
   onSelect(id: string, selection?: Pick<PluginUiPopoverContentControls, 'anchorRef'>): void;
 }>;
 
@@ -759,7 +774,7 @@ function MenuRows({
     () => resolveHappierMenuRadioGroups({ items: sourceContent.items, radioGroups }),
     [sourceContent.items, radioGroups],
   );
-  const query = search?.value;
+  const query = search?.filter === false ? undefined : search?.value;
   const content = useMemo(() => {
     if (query === undefined || query.trim() === '') return sourceContent;
     const matches = (item: MenuItem) => matchesHappierMenuQuery({
@@ -860,6 +875,7 @@ function MenuRows({
         accessibilityLabel={item.action?.accessibilityLabel ?? [item.label, item.subtitle, item.price ?? item.meta].filter(Boolean).join(' · ')}
         checked={checked}
         highlighted={restingHighlight && index === selectedIndex}
+        disabledReason={item.disabledReason}
         disabled={item.disabled || (item.action !== undefined && controls.commitActionBinding === undefined)}
         tabIndex={!item.disabled && index === selectedIndex ? 0 : -1}
         onKeyDown={(key) => onItemKey(key, index)}
@@ -1031,7 +1047,9 @@ function MenuPresentation({
   triggerCount,
   ...popover
 }: MenuProps & MenuSheetProps & TriggerControl & Readonly<{ kind: MenuPresentationKind }>): ReactElement {
-  const write = usePropertyCommit();
+  const hostApi = useOptionalPluginHostApi();
+  const write = usePropertyCommit(hostApi?.version().methods.includes('notify') && typeof hostApi.notify === 'function'
+    ? message => hostApi.notify(message, { severity: 'warning' }) : undefined);
   const preparationLifetime = useRef<AbortController | null>(null);
   useLayoutEffect(() => () => {
     preparationLifetime.current?.abort();
@@ -1352,6 +1370,6 @@ export function DropdownTriggerInternal(props: MenuProps & TriggerControl): Reac
 }
 
 /** Context menus use the same selection owner, opened by click, right-click, or native long press. */
-export function ContextMenu(props: MenuProps): ReactElement {
+export function ContextMenu(props: MenuProps & Pick<MenuSheetProps, 'sheet'>): ReactElement {
   return <MenuPresentation {...props} kind="context" />;
 }

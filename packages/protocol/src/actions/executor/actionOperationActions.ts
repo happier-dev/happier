@@ -8,7 +8,7 @@ import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '../../machines/managed/actionIdsV1
 import { readActionOperationTaskQuestionV1 } from '../operations/taskQuestionV1.js';
 import { ACTION_OPERATION_TASK_RESPOND_ACTION_ID_V1 } from '../operations/actionIdsV1.js';
 import { TERMINAL_STREAM_MAX_READ_BYTES, TerminalStreamReadRequestSchema, TerminalStreamReadResponseSchema,
-  type TerminalStreamReadResponse } from '../../terminal/stream.js';
+  type TerminalStreamReadRequest, type TerminalStreamReadResponse } from '../../terminal/stream.js';
 import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2, ActionOperationListV1ResponseSchema,
   ActionOperationGetV1ResponseSchema, ActionOperationCancelV1ResponseSchema,
   type ActionOperationSnapshotV1 } from '../operations/v1.js';
@@ -36,7 +36,7 @@ export async function executeActionOperationActionV1(args: Readonly<{
   signal?: AbortSignal;
   transport: ActionOperationMachineTransportV1;
   openOutput?: (target: QualifiedActionOperationV1 & Readonly<{ operation: ActionOperationSnapshotV1 }>) => Promise<void>;
-  copyOutput?: (output: TerminalStreamReadOkResponse) => Promise<void | ActionExecuteFailure>;
+  copyOutput?: (output: TerminalStreamReadOkResponse, followingPages: readonly TerminalStreamReadOkResponse[]) => Promise<void | ActionExecuteFailure>;
 }>): Promise<unknown> {
   const copyInput = args.actionId === 'projects.execution.output.copy'
     ? ActionOperationActionInputSchemasV1['projects.execution.output.copy'].parse(args.input) : undefined;
@@ -139,24 +139,47 @@ export async function executeActionOperationActionV1(args: Readonly<{
   const { selection: _selection, ...readOperands } = 'selection' in input ? input : { ...input, selection: undefined };
   const readInput = ActionOperationActionInputSchemasV1['projects.execution.output.read'].parse(readOperands);
   const { serverId: _serverId, machineId: _machineId, operationId: _operationId, ...cursor } = readInput;
-  const rawOutput = await invoke({
-    // Operation custody and execution destination are separate qualified addresses.
-    serverId: attachment.serverId, machineId: attachment.machineId,
-    method: RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES,
-    payload: TerminalStreamReadRequestSchema.parse({ ...cursor, terminalId: attachment.terminalId,
-      ...(selection?.kind === 'bytes' ? { maxBytes: Math.min(selection.endByteOffset - readInput.byteOffset,
-        cursor.maxBytes ?? TERMINAL_STREAM_MAX_READ_BYTES) } : {}) }),
-    ...(args.signal ? { signal: args.signal } : {}),
-  });
-  const outputFailure = readActionFailureEnvelope(rawOutput, { treatReturnedErrorEnvelopeAsFailure: true });
-  if (outputFailure) return outputFailure;
-  const output = TerminalStreamReadResponseSchema.parse(rawOutput);
-  if (!output.ok) return { ok: false, errorCode: output.code, error: output.message };
-  if (output.terminalId !== attachment.terminalId) return failure('operation_output_scope_mismatch');
-  if (args.actionId === 'projects.execution.output.read') return output;
+  const terminalId = attachment.terminalId;
+  const readPage = async (position: Omit<TerminalStreamReadRequest, 'terminalId'>) => {
+    const raw = await invoke({
+      // Operation custody and execution destination are separate qualified addresses.
+      serverId: attachment.serverId, machineId: attachment.machineId,
+      method: RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES,
+      payload: TerminalStreamReadRequestSchema.parse({ ...position, terminalId }),
+      ...(args.signal ? { signal: args.signal } : {}),
+    });
+    const outputFailure = readActionFailureEnvelope(raw, { treatReturnedErrorEnvelopeAsFailure: true });
+    if (outputFailure) return outputFailure;
+    const output = TerminalStreamReadResponseSchema.parse(raw);
+    if (!output.ok) return { ok: false as const, errorCode: output.code, error: output.message };
+    return output.terminalId === terminalId ? output : failure('operation_output_scope_mismatch');
+  };
+  const output = await readPage({ ...cursor,
+    ...(selection?.kind === 'bytes' ? { maxBytes: Math.min(selection.endByteOffset - readInput.byteOffset,
+      cursor.maxBytes ?? TERMINAL_STREAM_MAX_READ_BYTES) } : {}) });
+  if (!output.ok || args.actionId === 'projects.execution.output.read') return output;
+
+  const followingPages: TerminalStreamReadOkResponse[] = [];
+  if (!selection && cursor.maxBytes === undefined && cursor.creditBytes !== 0) {
+    const end = output.availableByteOffset;
+    let page = output;
+    let requestedOffset = cursor.byteOffset;
+    while (page.nextByteOffset < end) {
+      if (page.nextByteOffset <= requestedOffset) return failure('operation_output_unavailable');
+      requestedOffset = page.nextByteOffset;
+      if (args.signal?.aborted) return failure('cancelled');
+      const next = await readPage({ ...cursor, byteOffset: requestedOffset,
+        controlCursor: page.nextControlCursor ?? cursor.controlCursor, holdForOutput: false,
+        maxBytes: Math.min(end - requestedOffset, TERMINAL_STREAM_MAX_READ_BYTES) });
+      if (!next.ok) return next;
+      page = next;
+      followingPages.push(page);
+    }
+  }
   const selected = selection?.kind === 'bytes'
     ? selectOperationOutput(output, { ...readInput, selection }) : { output };
-  if (!args.copyOutput) return { kind: 'bytes', ...selected };
-  const copied = await args.copyOutput(selected.output);
-  return readActionFailureEnvelope(copied) ?? { kind: 'copied', ...selected };
+  const receipt = followingPages.length ? { ...selected, followingPages } : selected;
+  if (!args.copyOutput) return { kind: 'bytes', ...receipt };
+  const copied = await args.copyOutput(selected.output, followingPages);
+  return readActionFailureEnvelope(copied) ?? { kind: 'copied', ...receipt };
 }

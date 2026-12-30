@@ -30,6 +30,7 @@ import {
 import { GITHUB_AUTOMATION_EVENT_LOCAL_IDS } from './githubAutomationEvents.js';
 import { PLUGIN_MANIFEST } from './manifest.js';
 import { parseGithubAutomationRepositoryEventSourceConfig } from './observations/githubAutomationEventObserver.js';
+import { readGithubPullRequestChecksHead } from './observations/githubChecksSource.js';
 
 const GITHUB_ACCOUNT = {
   service: {
@@ -119,8 +120,13 @@ describe('GitHub Automation Event source setup', () => {
   it('names the events whose text anybody can write in a public repository', () => {
     const open = PLUGIN_MANIFEST.contributes.events?.map(event => PluginEventContributionV1Schema.parse(event))
       .flatMap(event => event.kind === 'event' && event.automation?.source.strangersCanWrite ? [event.id] : []);
-    expect(open?.sort()).toEqual([GITHUB_AUTOMATION_EVENT_LOCAL_IDS.issueLabeled, GITHUB_AUTOMATION_EVENT_LOCAL_IDS.issueOpened,
-      GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle, GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestOpened].sort());
+    expect(open?.sort()).toEqual([
+      GITHUB_AUTOMATION_EVENT_LOCAL_IDS.issueAssigned,
+      GITHUB_AUTOMATION_EVENT_LOCAL_IDS.issueLabeled,
+      GITHUB_AUTOMATION_EVENT_LOCAL_IDS.issueOpened,
+      GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle,
+      GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestOpened,
+    ].sort());
   });
 
   it('uses exactly the selected purpose binding when repository-only enrollment omits the account', async () => {
@@ -159,10 +165,11 @@ describe('GitHub Automation Event source setup', () => {
     const context = { ...base, services: { ...base.services, actions: { ...base.services.actions,
       getCurrentExecutionRouting: async () => ({ serverIdentityId: 'home-1', machineId: 'selected-watcher', pluginId: GITHUB_PLUGIN_ID }),
     } } };
-    const selection = { monitoringMachineId: 'selected-watcher', deliveryMode: 'polling', pollingIntervalMs: 150000 };
+    const selection = { deliveryMode: 'polling', pollingIntervalMs: 150000 };
     const result = await setupGithubDeploymentReviewEventSource({ repository: 'acme/widgets', credentialRef: GITHUB_ACCOUNT,
       deploymentReview: selection }, context);
-    expect(result.sourceConfig).toMatchObject({ deploymentReview: selection });
+    expect(result).toMatchObject({ webhookDelivery: 'disabled',
+      sourceConfig: { deploymentReview: { ...selection, monitoringMachineId: 'selected-watcher' } } });
     expect(http.request).toHaveBeenCalledTimes(1);
   });
 
@@ -739,7 +746,7 @@ describe('GitHub pull request checks, run check now', () => {
     sourceSelectorId: '00000000-0000-4000-8000-000000000009' };
   const providerTime = Date.parse('2026-08-10T12:00:00Z');
 
-  function harness(input: Readonly<{ conclusion: 'FAILURE' | 'SUCCESS' | null; admission?: unknown; eventLocalId?: string; known?: boolean }>) {
+  function harness(input: Readonly<{ conclusion: 'FAILURE' | 'SUCCESS' | null; admission?: unknown; eventLocalId?: string; known?: boolean; checks?: readonly { id: string; name: string }[] }>) {
     const source = {
       ...selector,
       eventRef: { pluginId: GITHUB_PLUGIN_ID, localId: input.eventLocalId ?? GITHUB_AUTOMATION_EVENT_LOCAL_IDS.checksFailed },
@@ -754,9 +761,10 @@ describe('GitHub pull request checks, run check now', () => {
     const admissions: PluginActionInputById['automation.event.admit'][] = [];
     const request = vi.fn(async () => jsonResponse({ data: { repository: { pullRequest: {
       headRefOid: sha, commits: { nodes: [{ commit: { oid: sha, statusCheckRollup: { contexts: {
-        nodes: [{ __typename: 'CheckRun', id: 'check-1', name: 'build', status: input.conclusion === null ? 'IN_PROGRESS' : 'COMPLETED',
+        nodes: (input.checks ?? [{ id: 'check-1', name: 'build' }]).map(check => ({
+          __typename: 'CheckRun', ...check, status: input.conclusion === null ? 'IN_PROGRESS' : 'COMPLETED',
           conclusion: input.conclusion, isRequired: true, detailsUrl: null, startedAt: null,
-          completedAt: input.conclusion === null ? null : '2026-08-10T12:00:00Z', checkSuite: { createdAt: '2026-08-10T12:00:00Z' } }],
+          completedAt: input.conclusion === null ? null : '2026-08-10T12:00:00Z', checkSuite: { createdAt: '2026-08-10T12:00:00Z' } })),
         pageInfo: { hasNextPage: false, endCursor: null },
       } } } }] },
     } } } }));
@@ -804,6 +812,42 @@ describe('GitHub pull request checks, run check now', () => {
       eventRef: { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.checksFailed },
       payload: { checks: { headSha: sha, state: 'failed' } } });
     expect(h.admissions[0]!.occurrenceId).toContain(`:pull-request:7:head:${sha}:checks:all:`);
+  });
+
+  it('publishes the stable failed-check list on completed readings, including distinct attempts of the same job', async () => {
+    const eventLocalId = GITHUB_AUTOMATION_EVENT_LOCAL_IDS.checksCompleted;
+    const event = PLUGIN_MANIFEST.contributes.events?.find(({ id }) => id === eventLocalId);
+    if (!event?.payloadSchema) throw new Error('Expected the checks-completed event schema');
+    const accepts = compilePluginJsonSchema(event.payloadSchema);
+    const build = { id: 'check-a', name: 'build' };
+    const lint = { id: 'check-b', name: 'lint' };
+    const buildRerun = { id: 'check-c', name: 'build' };
+    const readings = [];
+    const occurrenceIds: string[] = [];
+    for (const checks of [[build], [lint, build], [build, lint], [buildRerun]]) {
+      const reading = harness({ conclusion: 'FAILURE', eventLocalId, checks });
+      await expect(reading.run()).resolves.toMatchObject({ kind: 'started' });
+      readings.push(reading.admissions[0]!.payload);
+      occurrenceIds.push(reading.admissions[0]!.occurrenceId);
+    }
+    const lookup = (check: typeof build) => ({ key: `github-check-run:${check.id}`, name: check.name });
+    expect(readings).toEqual([
+      expect.objectContaining({ checks: expect.objectContaining({ failedChecks: [lookup(build)] }) }),
+      expect.objectContaining({ checks: expect.objectContaining({ failedChecks: [lookup(build), lookup(lint)] }) }),
+      expect.objectContaining({ checks: expect.objectContaining({ failedChecks: [lookup(build), lookup(lint)] }) }),
+      expect.objectContaining({ checks: expect.objectContaining({ failedChecks: [lookup(buildRerun)] }) }),
+    ]);
+    expect(readings[2]).toEqual(readings[1]);
+    expect(occurrenceIds[2]).toBe(occurrenceIds[1]);
+    expect(occurrenceIds[3]).not.toBe(occurrenceIds[0]);
+    for (const payload of readings) expect(accepts(payload)).toBe(true);
+    const first = readings[0];
+    if (!first || typeof first !== 'object' || !('checks' in first)) throw new Error('Expected checks event payload');
+    // The Workflow that reviews this head reads it from the same object.
+    expect(readGithubPullRequestChecksHead(eventLocalId, first.checks)).toMatchObject({ headSha: sha, pullRequestNumber: 7 });
+    const { failedChecks: _failedChecks, ...retainedChecks } = first.checks as Record<string, unknown>;
+    const retainedPayload = { ...first, checks: retainedChecks };
+    expect(accepts(retainedPayload)).toBe(true);
   });
 
   it('starts nothing and names the current state when the trigger does not match it', async () => {

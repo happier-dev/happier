@@ -31,7 +31,6 @@ import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntime
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { environmentSecretBindingIdentityV1, type EnvironmentVariableBindingV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
@@ -145,8 +144,7 @@ function AdoptionBody(props: Props & Partial<Pick<CustomModalInjectedProps, 'set
       {...(openEnvironment ? { primary: { label: t('machineServices.adopt.openEnvironment'), testID: 'machine-service-adopt.open',
         onPress: () => {
           onClose();
-          const result = runGuardedNavigation(() => router.push(openEnvironment as never));
-          if (result !== true) fireAndForget(result, { tag: 'MachineServiceAdoption.open' });
+          router.push(openEnvironment as never);
         } } } : {})}
     />
   ) : (
@@ -185,16 +183,11 @@ function AdoptionBody(props: Props & Partial<Pick<CustomModalInjectedProps, 'set
   const body = state.kind === 'adopted' ? (
     <ItemGroup testID="machine-service-adopt.adopted">
       <Item mode="info" subtitleLines={0} icon={icon('check-circle')}
-        title={t('machineServices.adopt.adoptedTitle', { service: service.name, environment: environmentName.trim() })}
+        title={t('machineServices.adopt.adoptedTitle', { service: service.name, environment: state.environmentName })}
         subtitle={t('machineServices.adopt.adoptedBody')} />
     </ItemGroup>
   ) : currentReview === null ? (
-    state.kind === 'failed' ? (
-      <SurfaceStateCard testID="machine-service-adopt.read-failed" kind="error" size="line"
-        title={t('machineServices.adopt.readFailed', { service: service.name })}
-        reason={failureReason(state.code, service.name, props.machineName, failurePresentation?.reason)} diagnosticCode={failureDiagnostic || state.code}
-        action={{ label: t('machineServices.adopt.readAgain'), onPress: () => { void adoption.review([]); } }} />
-    ) : (
+    state.kind === 'failed' ? null : (
       <SurfaceStateCard testID="machine-service-adopt.reading" kind="loading" size="line"
         title={t('machineServices.adopt.reading', { service: service.name })} />
     )
@@ -302,14 +295,19 @@ function AdoptionBody(props: Props & Partial<Pick<CustomModalInjectedProps, 'set
           onOpenApproval={() => {
             const artifactId = state.approval!.artifactId;
             onClose();
-            const result = runGuardedNavigation(() => router.push(buildApprovalHref(artifactId, props.serverId) as never));
-            if (result !== true) fireAndForget(result, { tag: 'MachineServiceAdoption.approval' });
+            router.push(buildApprovalHref(artifactId, props.serverId) as never);
           }} />
       ) : null}
       {state.kind === 'partial' ? (
         <AttentionBanner testID="machine-service-adopt.partial" tone="warning" placement="inline"
           title={t('machineServices.adopt.partialTitle')} description={t('machineServices.adopt.partialBody', { service: service.name })}
           details={[state.errorCode]} />
+      ) : null}
+      {state.kind === 'failed' && state.step === 'review' ? (
+        <SurfaceStateCard testID="machine-service-adopt.read-failed" kind="error" size="line"
+          title={t('machineServices.adopt.readFailed', { service: service.name })}
+          reason={failureReason(state.code, service.name, props.machineName, failurePresentation?.reason)} diagnosticCode={failureDiagnostic || state.code}
+          {...(!currentReview ? { action: { label: t('machineServices.adopt.readAgain'), onPress: () => { void adoption.review([]); } } } : {})} />
       ) : null}
       {state.kind === 'failed' && state.step === 'apply' ? (
         <SurfaceStateCard testID="machine-service-adopt.failed" kind="error" size="line"

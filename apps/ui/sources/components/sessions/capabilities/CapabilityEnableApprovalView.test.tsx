@@ -189,7 +189,7 @@ describe('CapabilityEnableApproval', () => {
     expect(card.has('capability-enable-settled')).toBe(true);
     const elsewhere = await mount({ approvalStatus: 'approved' });
     expect(elsewhere.text()).toContain(
-      'capabilities.session.ask.answeredElsewhere',
+      'pendingNavigation.answeredElsewhere',
     );
     expect(elsewhere.has('capability-enable-session')).toBe(false);
     expect(elsewhere.has('capability-enable-undo-session')).toBe(false);

@@ -85,6 +85,7 @@ export type BuildReplaySeededSpawnRecipeParams = Readonly<{
   candidateLimit?: number;
   maxTextChars?: number;
   summaryRunner?: LlmTaskRunnerChoiceV1 | null;
+  summaryExecution?: Parameters<typeof resolveReplaySeedDraft>[0]['summaryExecution'];
   /**
    * Media continuity references workspace paths that only exist on the machine
    * that will run the child. A creator that cannot prove the child runs on this
@@ -122,6 +123,7 @@ export async function buildReplaySeededSpawnRecipe(
     candidateLimit: params.candidateLimit ?? configuration.replaySeedCandidateLimit,
     ...(typeof params.maxTextChars === 'number' ? { maxTextChars: params.maxTextChars } : {}),
     summaryRunner: params.summaryRunner ?? null,
+    summaryExecution: params.summaryExecution,
     ...(params.deps?.runReplaySummaryForDialog
       ? { deps: { runReplaySummaryForDialog: params.deps.runReplaySummaryForDialog } }
       : {}),

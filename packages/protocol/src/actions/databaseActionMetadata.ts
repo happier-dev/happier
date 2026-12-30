@@ -31,15 +31,15 @@ const returnedDatabaseFailureSchema = z.looseObject({
     cause: z.optional(z.looseObject({ source: z.string(), code: z.string(), message: z.string() })),
 });
 
-/** The stored proof that an approved database change left nothing behind. */
+/** The stored proof that an approved database transaction did not commit. */
 export function readDatabaseChangeNotAppliedV1(details: unknown) {
     return databaseChangeNotAppliedDetailsSchema.safeParse(details).data;
 }
 
 /**
  * A database Action returns its refusal as a result, so its approval would read as done. This names that result as the
- * failure it is. The operation owner rolls a refused row edit back; refused SQL is proven undone only by a PostgreSQL
- * SQLSTATE, because MySQL commits some statements on their own.
+ * failure it is. A PostgreSQL SQLSTATE can establish a transaction did not commit: MySQL commits some statements on their own,
+ * and what its triggers write to tables without transactions survives the rollback of a row edit.
  */
 export function projectReturnedDatabaseFailureV1(qualifiedActionId: string, input: unknown, value: unknown):
     Readonly<{ errorCode: string; error: string; details?: Readonly<{ databaseChange: 'not_applied' }> }> | undefined {
@@ -48,10 +48,9 @@ export function projectReturnedDatabaseFailureV1(qualifiedActionId: string, inpu
     if (!parsed.success) return undefined;
     const { status, code, reason, cause } = parsed.data;
     if (status === 'outcome_unknown') return { errorCode: 'outcome_unknown', error: 'outcome_unknown' };
-    const refused = !cause || cause.source === 'engine';
-    const notApplied = qualifiedActionId === database.DATABASE_EDITS_APPLY_ACTION_ID_V1 ? refused
-        : qualifiedActionId === database.DATABASE_STATEMENT_RUN_ACTION_ID_V1 && readRecord(input).mode === 'write'
-            && refused && cause !== undefined && /^[0-9A-Z]{5}$/u.test(cause.code);
+    const changesRows = qualifiedActionId === database.DATABASE_EDITS_APPLY_ACTION_ID_V1
+        || qualifiedActionId === database.DATABASE_STATEMENT_RUN_ACTION_ID_V1 && readRecord(input).mode === 'write';
+    const notApplied = changesRows && cause?.source === 'engine' && /^[0-9A-Z]{5}$/u.test(cause.code);
     return { errorCode: code, error: cause?.message || reason || code,
         ...(notApplied ? { details: { databaseChange: 'not_applied' as const } } : {}) };
 }
@@ -133,7 +132,8 @@ const databaseActionDeclarations = {
         readOnly: { op: 'eq', path: 'mode', value: 'read' },
         // Choosing Write and pressing Run is the person's yes; an Agent or a script still gets the question.
         confirmationWhen: { presentUserUi: false, default: { op: 'eq', path: 'mode', value: 'write' } },
-        confirmation: { title: { key: 'bundledPlugins.shared.runTheseDatabaseChangesQuestion', fallback: 'Run these database changes?' }, body: { key: 'bundledPlugins.shared.runsTheSqlInAWriteTransaction', fallback: 'Runs the SQL in a write transaction.' }, inputFields: [
+        confirmation: { title: { key: 'bundledPlugins.shared.runTheseDatabaseChangesQuestion', fallback: 'Run these database changes?' }, body: { key: 'bundledPlugins.shared.runsTheSqlInAWriteTransaction', fallback: 'Runs the SQL in a write transaction. MySQL keeps schema changes even if a later statement fails.' }, inputFields: [
+            ...singleStatementFields,
             { path: 'statements.[].sql', title: 'SQL' }, { path: 'statements.[].parameters.[].value', title: { key: 'bundledPlugins.shared.parameters', fallback: 'Parameters' } },
         ],
         // A read asks only for a saved connection or by the person's own setting. It then says that it reads.
@@ -288,7 +288,9 @@ const databaseActionDeclarations = {
         ...write, dangerLevel: 'destructive', changesAccount: true, approvalScope: 'environment', title: 'Delete an actor’s product events',
         confirmation: { title: { key: 'bundledPlugins.shared.deleteThisActorsProductEventsQuestion', fallback: 'Delete this actor’s product events?' } },
     },
+    [database.TELEMETRY_GOAL_RATE_READ_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: { key: 'bundledPlugins.shared.readTheProductFunnel', fallback: 'Read the product funnel' } },
     [database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: { key: 'bundledPlugins.shared.readTheProductFunnel', fallback: 'Read the product funnel' } },
+    [database.TELEMETRY_VERSION_COMPARISON_READ_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: 'Read visitor test results' },
     [database.TELEMETRY_FUNNEL_SET_ACTION_ID_V1]: {
         ...write, title: 'Save the product funnel',
         confirmationWhen: { presentUserUi: false },

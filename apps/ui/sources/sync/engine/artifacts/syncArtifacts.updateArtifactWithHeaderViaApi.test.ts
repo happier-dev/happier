@@ -247,6 +247,59 @@ describe('updateArtifactWithHeaderViaApi', () => {
     });
     expect(editorPrivateKey).toEqual(privateKey);
   });
+  it.each(['plain', 'e2ee'] as const)('names what an Agent checked on the %s version it saves, and later on the current one', async mode => {
+    const artifactId = '22222222-2222-4222-8222-222222222223';
+    const encryption = await Encryption.create(new Uint8Array(32).fill(25));
+    const dataKey = new Uint8Array(32).fill(26);
+    const provenanceDataKey = new Uint8Array(32).fill(27);
+    const cache: ArtifactDataKeyCache = new Map(mode === 'plain' ? [] : [[artifactId, { envelope: 'own-copy', dataKey, provenanceEnvelope: 'own-details-copy', provenanceDataKey }]]);
+    const maker = { kind: 'agent', accountId: 'owner', sessionId: 'maker' } as const;
+    const source = { machineId: 'laptop', sha: 'a'.repeat(64), sessionId: 'maker', path: 'sale/index.html' };
+    let current: DecryptedArtifact = { id: artifactId, ownerAccountId: 'owner', access: 'owner', title: 'Sale page', rawHeader: { title: 'Sale page' },
+      header: { title: 'Sale page' }, body: 'Before', provenance: { savedBy: maker, source }, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+      storageMode: mode, isDecrypted: true };
+    const writes: ArtifactUpdateRequest[] = [];
+    const { updateArtifactWithHeaderViaApi } = await import('./syncArtifacts');
+    const save = (input: Pick<Parameters<typeof updateArtifactWithHeaderViaApi>[0], 'body' | 'checks' | 'savedBy'>) => updateArtifactWithHeaderViaApi({
+      credentials: { token: createAccountTokenForTests('owner') }, artifactId, header: { title: 'Sale page' }, ...input, encryption, artifactDataKeys: cache,
+      expectedRevision: { headerVersion: current.headerVersion, bodyVersion: current.bodyVersion! },
+      request: async (path, init) => {
+        if (init?.method !== 'POST') throw new Error(`Unexpected read ${path}`);
+        const write = JSON.parse(String(init.body)) as ArtifactUpdateRequest;
+        writes.push(write);
+        return Response.json({ success: true, headerVersion: current.headerVersion + 1, bodyVersion: current.bodyVersion! + (write.body === undefined ? 0 : 1) });
+      },
+      getArtifact: () => current, updateArtifact: row => { current = row; } });
+    const stored = async () => await openArtifactPrivateRevisionMetadata({ mode, artifactId, bodyVersion: current.bodyVersion!,
+      provenance: writes.at(-1)?.provenance, dataKey: provenanceDataKey });
+    const links = { name: 'Every link opens', outcome: 'failed' } as const;
+    const phone = { name: 'Opened on a phone', outcome: 'passed' } as const;
+
+    await save({ body: 'After', savedBy: maker, checks: [links] });
+    expect(await stored()).toEqual({ savedBy: maker, source, checks: { by: maker, at: expect.any(Number), items: [links] } });
+    // Saved for the same version again: all of them are replaced, and everything else about the version stays.
+    const fixer = { ...maker, sessionId: 'fixer' };
+    await save({ savedBy: fixer, checks: [phone] });
+    expect(writes.at(-1)).not.toHaveProperty('body');
+    expect(await stored()).toEqual({ savedBy: maker, source, checks: { by: fixer, at: expect.any(Number), items: [phone] } });
+    expect(current).toMatchObject({ bodyVersion: 2, provenance: await stored() });
+    // A header save that names none leaves them, and the next version starts without.
+    await save({ savedBy: maker });
+    expect(writes.at(-1)).not.toHaveProperty('provenance');
+    expect(current.provenance?.checks?.items).toEqual([phone]);
+    await save({ body: 'Next', savedBy: maker });
+    expect(await stored()).toEqual({ savedBy: maker, source });
+
+    // Nobody named: a Skill keeps who wrote it, but that person didn't check this, and a new version has no checks.
+    await save({ savedBy: fixer, checks: [phone] });
+    current = { ...current, provenance: { ...current.provenance!, skillCreator: maker } };
+    const skill = current.provenance;
+    await save({ savedBy: null, checks: [links] });
+    expect(writes.at(-1)).not.toHaveProperty('provenance');
+    expect(current.provenance).toEqual(skill);
+    await save({ body: 'Without an author', savedBy: null });
+    expect(await stored()).toEqual({ savedBy: maker, source, skillCreator: maker });
+  });
   it('skips E2EE provenance initialization when savedBy is explicitly null while preserving it for ordinary document writes', async () => {
     const artifactId = '22222222-2222-4222-8222-222222222222';
     const ownerSecret = new Uint8Array(32).fill(25);

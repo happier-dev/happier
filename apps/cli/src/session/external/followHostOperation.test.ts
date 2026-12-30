@@ -337,17 +337,25 @@ describe('createExternalSessionFollowHostOperation', () => {
         }
     });
 
-    it('keeps the first replay cutoff when the source appends while older pages are read', async () => {
+    it.each(['benign', 'required'] as const)('handles a %s transcript diagnostic on an older replay page', async severity => {
         const order: string[] = [];
         const release = vi.fn(async () => undefined);
         const pageTranscript = vi.fn(async (request: Readonly<{ cursor?: string }>) => {
             order.push('replay');
             return {
-                items: [],
+                items: [{
+                    id: request.cursor ? 'older-item' : 'newer-item',
+                    raw: { role: 'user', content: { type: 'text', text: 'Readable transcript' } },
+                }],
                 nextCursor: request.cursor ? null : 'older-page',
                 tailCursor: request.cursor ? 'appended-tail' : 'captured-tail',
                 hasMore: !request.cursor,
                 truncated: false,
+                ...(request.cursor ? { diagnostics: [{
+                    code: severity === 'required' ? 'malformed_record_skipped' : 'unsupported_record_skipped',
+                    severity,
+                    count: 1,
+                }] } : {}),
             };
         });
         mocks.resolveOccurrenceBoundExternalSessionFollowSurface.mockResolvedValue({
@@ -375,6 +383,7 @@ describe('createExternalSessionFollowHostOperation', () => {
             } as never,
         });
 
+        const listener = vi.fn(async (_event: HostExternalTranscriptFollowEvent) => {});
         const result = await operation.execute({
             pluginId: 'synthetic.non-bundled',
             contributionId: 'codex',
@@ -384,13 +393,25 @@ describe('createExternalSessionFollowHostOperation', () => {
             ref,
             source,
             options: { initialReplay: true, admissionDeadlineAtMs: Date.now() + 30_000 },
-            listener: async () => undefined,
+            listener,
             isCurrent: () => true,
         });
 
-        expect(result).toMatchObject({ status: 'following', startingCursor: 'captured-tail' });
-        expect(order).toEqual(['attach', 'replay', 'replay']);
-        if (result.status === 'following') await result.subscription.dispose();
+        try {
+            expect(order).toEqual(['attach', 'replay', 'replay']);
+            if (severity === 'required') {
+                expect(listener).not.toHaveBeenCalled();
+                expect(result).toMatchObject({ status: 'unavailable', code: 'plugin_external_follow_resync_required', retryable: false });
+            } else {
+                expect(result).toMatchObject({ status: 'following', startingCursor: 'captured-tail' });
+                expect(listener.mock.calls.map(([event]) => event)).toMatchObject([
+                    { kind: 'data', items: [{ id: 'older-item' }], nextCursor: 'older-page' },
+                    { kind: 'data', items: [{ id: 'newer-item' }], nextCursor: 'captured-tail' },
+                ]);
+            }
+        } finally {
+            if (result.status === 'following') await result.subscription.dispose();
+        }
         expect(release).toHaveBeenCalledOnce();
     });
 
@@ -468,7 +489,7 @@ describe('createExternalSessionFollowHostOperation', () => {
             isCurrent: () => true,
         });
 
-        expect(result).toMatchObject({ status: 'following', startingCursor: 'replay-tail' });
+        expect(result).toMatchObject({ status: 'following', startingCursor: 'live-tail' });
         expect(followLeaseManager.requestTranscriptRefresh).toHaveBeenCalledOnce();
         expect(readAfterTranscript).toHaveBeenCalledWith(expect.objectContaining({
             cursor: 'replay-tail',
@@ -1317,7 +1338,7 @@ describe('createExternalSessionFollowHostOperation', () => {
         });
     });
 
-    it('drains complete continuation pages only after each listener acknowledgement', async () => {
+    it('resumes from the supplied cursor and drains complete continuation pages only after each listener acknowledgement', async () => {
         const readAfterTranscript = vi.fn(async ({ cursor }: Readonly<{ cursor: string }>) => cursor === 'cursor-3'
             ? { outcome: 'already_current' as const }
             : {
@@ -1347,17 +1368,17 @@ describe('createExternalSessionFollowHostOperation', () => {
         const listener = vi.fn(async (event: HostExternalTranscriptFollowEvent) => {
             if (event.kind === 'data' && event.fromCursor === 'cursor-1') await firstAcknowledgement;
         });
-        const result = await operation.execute({
+        const opening = operation.execute({
             pluginId: 'synthetic.non-bundled', contributionId: 'codex', occurrenceId: resource.occurrenceId,
             sessionId: 'linked-session-1', machineId: 'machine-1', ref, source,
             options: { cursor: 'cursor-1' }, listener, isCurrent: () => true,
         });
-        const refresh = followLeaseManager.requestTranscriptRefresh({ sessionId: 'linked-session-1', resource });
         await vi.waitFor(() => expect(listener).toHaveBeenCalledOnce());
         expect(listener).toHaveBeenCalledWith(expect.objectContaining({ kind: 'data', fromCursor: 'cursor-1', nextCursor: 'cursor-2' }));
         expect(readAfterTranscript).toHaveBeenCalledOnce();
         acknowledge();
-        await refresh;
+        const result = await opening;
+        expect(result).toMatchObject({ status: 'following', startingCursor: 'cursor-3' });
         expect(readAfterTranscript.mock.calls.map(([input]) => input.cursor)).toEqual(['cursor-1', 'cursor-2']);
         expect(listener).toHaveBeenNthCalledWith(2, expect.objectContaining({ kind: 'data', fromCursor: 'cursor-2', nextCursor: 'cursor-3' }));
         await followLeaseManager.requestTranscriptRefresh({ sessionId: 'linked-session-1', resource });
@@ -1423,8 +1444,6 @@ describe('createExternalSessionFollowHostOperation', () => {
             isCurrent: () => true,
         });
 
-        await followLeaseManager.requestTranscriptRefresh({ sessionId: 'linked-session-1', resource });
-
         expect(listener).toHaveBeenCalledOnce();
         expect(listener).toHaveBeenCalledWith({
             kind: 'resyncRequired',
@@ -1475,7 +1494,6 @@ describe('createExternalSessionFollowHostOperation', () => {
             ref, source, options: { cursor: 'cursor-1' }, listener, isCurrent: () => true,
         });
 
-        await followLeaseManager.requestTranscriptRefresh({ sessionId: 'linked-session-1', resource });
         expect(listener).toHaveBeenCalledWith(expect.objectContaining({
             kind: 'data', fromCursor: 'cursor-1', nextCursor: 'cursor-2', items: [],
         }));
@@ -1535,7 +1553,7 @@ describe('createExternalSessionFollowHostOperation', () => {
             machineId: 'machine-1',
             ref,
             source,
-            options: { cursor: 'cursor-1' },
+            options: {},
             listener,
             isCurrent: () => true,
         });
@@ -1624,7 +1642,7 @@ describe('createExternalSessionFollowHostOperation', () => {
                 machineId: 'machine-1',
                 ref,
                 source,
-                options: { cursor: 'cursor-1' },
+                options: {},
                 listener,
                 isCurrent: () => true,
             });
@@ -1697,7 +1715,7 @@ describe('createExternalSessionFollowHostOperation', () => {
             machineId: 'machine-1',
             ref,
             source,
-            options: { cursor: 'cursor-1' },
+            options: {},
             listener,
             isCurrent: () => true,
         } as Parameters<typeof operation.execute>[0]);
@@ -1761,12 +1779,7 @@ describe('createExternalSessionFollowHostOperation', () => {
             listener,
             isCurrent: () => true,
         });
-        writeFollowStatus.mockClear();
 
-        await expect(followLeaseManager.requestTranscriptRefresh({
-            sessionId: 'linked-session-1',
-            resource,
-        })).resolves.toEqual({ requested: true, coalesced: false });
         await expect(followLeaseManager.requestTranscriptRefresh({
             sessionId: 'linked-session-1',
             resource,
@@ -1784,6 +1797,7 @@ describe('createExternalSessionFollowHostOperation', () => {
             },
         ]]);
         expect(writeFollowStatus.mock.calls.map(readPublishedFollowStatus)).toEqual([
+            { status: 'active', reason: 'viewer_attached' },
             {
                 status: 'paused',
                 reason: 'follow_refresh_resync_required',
@@ -1850,7 +1864,7 @@ describe('createExternalSessionFollowHostOperation', () => {
             machineId: 'machine-1',
             ref,
             source,
-            options: { cursor: 'cursor-accepted' },
+            options: {},
             listener,
             isCurrent: () => true,
         });

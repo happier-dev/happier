@@ -18,6 +18,7 @@ import type {
     ConnectedAccountAttemptConfigurationAdmission,
 } from './authenticationAttemptOwner.js';
 import { cloneStrictPluginJsonValue } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
+import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import type { ConnectedAccountSourceCustodyV1 } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { PluginConnectedAccountAuthenticationModeV2Schema, requiresConnectedAccountConfigurationRevisionV1, type PluginConnectedAccountConfigurationFieldV2 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 
@@ -502,7 +503,7 @@ function descriptorFields(
 }
 
 export type ConnectedAccountConfigurationOwner = Readonly<{
-    /** Validate built-in discovery output against the captured Account configuration basis. */
+    /** Validate discovery output. An unchanged saved Account configuration needs no staged replacement. */
     stageAccountConfiguration(input: Readonly<{
         snapshot: PluginConnectedAccountRuntimeConfiguration;
         replacement: Readonly<{
@@ -510,7 +511,7 @@ export type ConnectedAccountConfigurationOwner = Readonly<{
             secretValues?: Readonly<Record<string, string>>;
             fields?: readonly PluginConnectedAccountConfigurationFieldV2[];
         }>;
-    }>): Promise<Omit<ConnectedAccountConfigurationRecord, 'revision'>>;
+    }>): Promise<Omit<ConnectedAccountConfigurationRecord, 'revision'> | undefined>;
     inspect(input: Readonly<{
         target: ConnectedAccountConfigurationTarget;
         mode: PluginConnectedAccountAuthenticationModeV2;
@@ -522,7 +523,7 @@ export type ConnectedAccountConfigurationOwner = Readonly<{
         mode: PluginConnectedAccountAuthenticationModeV2;
         expectedRevision: string | null;
         values: Readonly<Record<string, unknown>>;
-        secretValues: Readonly<Record<string, string>>;
+        secretValues: Readonly<Record<string, string | null>>;
         prepareScopeChange?: PrepareConnectedAccountScopeChange;
         occurrenceId: string;
         sourceCustody: ConnectedAccountSourceCustodyV1;
@@ -861,7 +862,7 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
                 secretValues?: Readonly<Record<string, string>>;
                 fields?: readonly PluginConnectedAccountConfigurationFieldV2[];
             }>;
-        }>): Promise<Omit<ConnectedAccountConfigurationRecord, 'revision'>> {
+        }>): Promise<Omit<ConnectedAccountConfigurationRecord, 'revision'> | undefined> {
             const metadata = snapshotMetadata.get(input.snapshot);
             if (!metadata
                 || metadata.target.kind === 'service'
@@ -882,6 +883,11 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
             });
             if (normalized.missingFieldIds.length > 0) {
                 throw invalid(`Required configuration fields are missing: ${normalized.missingFieldIds.join(', ')}`);
+            }
+            if (metadata.target.kind === 'account'
+                && pluginJsonValuesEqual(normalized.values, input.snapshot.values)
+                && pluginJsonValuesEqual(normalized.secretValues, metadata.secretValues)) {
+                return undefined;
             }
             return Object.freeze({
                 values: normalized.values,
@@ -920,7 +926,7 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
             mode: PluginConnectedAccountAuthenticationModeV2;
             expectedRevision: string | null;
             values: Readonly<Record<string, unknown>>;
-            secretValues: Readonly<Record<string, string>>;
+            secretValues: Readonly<Record<string, string | null>>;
             prepareScopeChange?: PrepareConnectedAccountScopeChange;
             occurrenceId: string;
             sourceCustody: ConnectedAccountSourceCustodyV1;
@@ -955,27 +961,18 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
                     secretValues: current?.secretValues ?? Object.freeze({}),
                 },
             });
-            if (!await isTargetRevisionCurrent(
-                service,
-                runtimeIdentity,
-                target,
-                input.expectedRevision,
-            )) {
-                return Object.freeze({
-                    status: 'conflict' as const,
-                    code: 'connected_account_configuration_changed',
-                });
-            }
-            const secretFields = new Set(
+            const secretFields = new Map(
                 descriptorFields(effective.mode)
                     .filter((field) => field.secret === true)
-                    .map((field) => field.id),
+                    .map((field) => [field.id, field]),
             );
-            const replacements = cloneOwnRecord(
+            const changes = cloneOwnRecord(
                 input.secretValues,
                 (entry, fieldId) => {
+                    const field = secretFields.get(fieldId);
+                    if (entry === null && target.kind === 'account' && field && field.required !== true) return null;
                     if (
-                        !secretFields.has(fieldId)
+                        !field
                         || typeof entry !== 'string'
                         || entry.length === 0
                         || entry.length > MAX_SECRET_VALUE_LENGTH
@@ -986,6 +983,9 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
                 },
             );
             await assertRuntimeCurrent(service, runtimeIdentity);
+            const replacements = Object.fromEntries(
+                Object.entries(changes).filter((entry): entry is [string, string] => entry[1] !== null),
+            );
             let values = preview.values;
             let scopeChange: AdmittedScopeChange | undefined;
             const scopeField = effective.mode.configuration?.scopeSelectionFieldId;
@@ -1009,6 +1009,10 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
             }
             const result = await (async (): Promise<ConfigurationPersistenceReplaceResult> => {
                 if (target.kind !== 'service') {
+                    const secretValues = { ...current?.secretValues, ...replacements };
+                    for (const [fieldId, change] of Object.entries(changes)) {
+                        if (change === null) delete secretValues[fieldId];
+                    }
                     return params.replace({
                         target,
                         expectedRevision: input.expectedRevision,
@@ -1018,15 +1022,12 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
                                 Object.fromEntries(
                                     Object.entries(current?.secretRefs ?? {})
                                         .filter(([fieldId]) => !Object.prototype.hasOwnProperty.call(
-                                            replacements,
+                                            changes,
                                             fieldId,
                                         )),
                                 ),
                             ),
-                            secretValues: Object.freeze({
-                                ...(current?.secretValues ?? {}),
-                                ...replacements,
-                            }),
+                            secretValues: Object.freeze(secretValues),
                         }),
                         ...(scopeChange ? { scopeChange } : {}),
                         ...runtimeIdentity,
@@ -1071,17 +1072,7 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
                     'Configuration persistence returned an invalid committed record',
                 );
             }
-            if (!await isTargetRevisionCurrent(
-                service,
-                runtimeIdentity,
-                target,
-                committed.revision,
-            )) {
-                return Object.freeze({
-                    status: 'conflict' as const,
-                    code: 'connected_account_configuration_changed',
-                });
-            }
+            await assertRuntimeCurrent(service, runtimeIdentity);
             const snapshot = createSnapshot({
                 target,
                 mode: effective.mode,

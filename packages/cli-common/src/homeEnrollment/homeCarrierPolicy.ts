@@ -1,3 +1,4 @@
+import { HomeApplicationOriginV1Schema, isHomeApplicationTransportDowngrade } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import { isLoopbackHostname, normalizeHostnameForLoopbackCheck } from '@happier-dev/protocol/server/urls/loopbackHostname';
 import type { HomeConnectionDescriptorV1, IrohEndpointDescriptorV1 } from '@happier-dev/protocol';
 
@@ -60,6 +61,11 @@ export type HomeCarrierPolicyInput<
   preferredTransport: HomeCarrierPreferredTransport;
   /** A browser may prefer a declared application origin after verifying it. */
   probeApplicationOrigin?: (runtimeOrigin: string) => Promise<void>;
+  /**
+   * Settles once an origin whose first probe failed answers after all. It runs while Iroh is being
+   * acquired: a dial to a restarting Home waits out its own limit long after the origin is back.
+   */
+  waitForApplicationOrigin?: (runtimeOrigin: string, failure: unknown, signal: AbortSignal) => Promise<'verified' | 'unavailable'>;
   acquireIroh(input: Readonly<{
     descriptor: HomeConnectionDescriptorV1;
     endpoint: IrohEndpointDescriptorV1;
@@ -113,42 +119,32 @@ export async function drainRetainedHomeCarrierReleases(): Promise<void> {
  * The descriptor-declared application origin this policy may carry bytes over.
  *
  * Approval follows the protocol's Home application-origin policy — HTTPS, or HTTP to a
- * loopback host (`HomeApplicationOriginV1Schema`) — rather than a stricter second rule here.
+ * loopback or private network host (`HomeApplicationOriginV1Schema`).
  * Requiring `https:` silently left every loopback-HTTP Home, which is the only shape a local
  * or self-hosted Home publishes, with no application carrier at all: enrollment against it
  * could never resolve a transport.
  *
- * A public HTTPS ingress still wins over a loopback entry regardless of declaration order,
- * because loopback reaches only the machine running this process; loopback is the last resort
- * for a Home that publishes no independent ingress. Loopback membership is the shared
- * predicate's call, so a plaintext origin on any other host stays refused outright.
+ * Prefer a reachable HTTPS ingress. Managed guests may use HTTPS or Iroh.
  */
 export function resolveDescriptorApplicationOrigin(
-  descriptor: Pick<HomeConnectionDescriptorV1, 'endpoints'>,
+  descriptor: Pick<HomeConnectionDescriptorV1, 'endpoints'> & Partial<Pick<HomeConnectionDescriptorV1, 'canonicalServerUrl'>>,
   placement: 'local' | 'remote' = 'local',
 ): string | null {
+  let privateOrigin: string | null = null;
   let loopbackOrigin: string | null = null;
   for (const endpoint of descriptor.endpoints) {
-    if (endpoint.kind !== 'https') continue;
-    let parsed: URL;
-    try {
-      parsed = new URL(endpoint.url);
-    } catch {
-      // Invalid descriptor values are normally rejected at the schema boundary;
-      // this owner still refuses to manufacture a fallback from them.
-      continue;
-    }
-    if (parsed.username || parsed.password) continue;
+    if (endpoint.kind !== 'https' || !HomeApplicationOriginV1Schema.safeParse(endpoint.url).success) continue;
+    if (descriptor.canonicalServerUrl && isHomeApplicationTransportDowngrade(descriptor.canonicalServerUrl, endpoint.url)) continue;
+    const parsed = new URL(endpoint.url);
     const loopback = isLoopbackHostname(parsed.hostname);
-    if (placement === 'remote' && (loopback || normalizeHostnameForLoopbackCheck(parsed.hostname) === '0.0.0.0')) continue;
-    if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && loopback)) continue;
-    parsed.search = '';
-    parsed.hash = '';
+    if (placement === 'remote' && (parsed.protocol !== 'https:' || loopback
+      || normalizeHostnameForLoopbackCheck(parsed.hostname) === '0.0.0.0')) continue;
     const origin = parsed.toString().replace(/\/+$/u, '');
-    if (!loopback) return origin;
-    loopbackOrigin ??= origin;
+    if (loopback) loopbackOrigin ??= origin;
+    else if (parsed.protocol === 'https:') return origin;
+    else privateOrigin ??= origin;
   }
-  return loopbackOrigin;
+  return privateOrigin ?? loopbackOrigin;
 }
 
 export type RemoteHomeApplicationCarrier =
@@ -204,6 +200,7 @@ export async function acquireHomeCarrierByPolicy<
     (candidate): candidate is HomeIrohEndpointDescriptorV1 => candidate.kind === 'iroh',
   );
   let applicationOrigin = resolveDescriptorApplicationOrigin(input.descriptor);
+  let unansweredOrigin: Readonly<{ runtimeOrigin: string; failure: unknown }> | undefined;
   if (input.applicationCarrierEligibility === 'standard_only') {
     return applicationOrigin
       ? { kind: 'https', runtimeOrigin: applicationOrigin }
@@ -233,12 +230,27 @@ export async function acquireHomeCarrierByPolicy<
       if (!classification.fallbackAllowed) {
         return { kind: 'fail_closed', error, fallbackAllowed: false, classification };
       }
+      unansweredOrigin = { runtimeOrigin: applicationOrigin, failure: error };
       applicationOrigin = null;
     }
   }
 
+  const originWait = new AbortController();
   try {
-    const acquired = await input.acquireIroh({ descriptor: input.descriptor, endpoint });
+    const acquisition = input.acquireIroh({ descriptor: input.descriptor, endpoint });
+    if (unansweredOrigin && input.waitForApplicationOrigin) {
+      const { runtimeOrigin, failure } = unansweredOrigin;
+      const originAnswered = await Promise.race([
+        acquisition.then(() => false, () => false),
+        input.waitForApplicationOrigin(runtimeOrigin, failure, originWait.signal)
+          .then(outcome => outcome === 'verified' || acquisition.then(() => false, () => false)),
+      ]);
+      if (originAnswered) {
+        void acquisition.then(late => createOwnedHomeCarrierRelease(late.release)()).catch(() => undefined);
+        return { kind: 'https', runtimeOrigin };
+      }
+    }
+    const acquired = await acquisition;
     const release = createOwnedHomeCarrierRelease(acquired.release);
     if (
       acquired.homeServerIdentityId !== input.descriptor.homeServerIdentityId
@@ -270,5 +282,7 @@ export async function acquireHomeCarrierByPolicy<
         : { kind: 'unavailable', error };
     }
     return { kind: 'fail_closed', error, fallbackAllowed: false, classification };
+  } finally {
+    originWait.abort();
   }
 }

@@ -1,5 +1,6 @@
 import type { parser } from '@lezer/markdown';
 import type { MarkdownBlock } from '../parseMarkdown';
+import { markdownLineContentEnd } from '../markdownLineContent';
 import { parseMarkdownBlockContent, parseMarkdownCodeSources, type MarkdownCodeSource } from '../parseMarkdownBlock';
 import { parseMarkdownSpans } from '../parseMarkdownSpans';
 
@@ -81,6 +82,31 @@ function defineLazySourceOffsets<T extends { readonly sourceOffsets: readonly nu
     }) as T;
 }
 
+export function mapMarkdownContainerSource(
+    block: MarkdownContainerBlock,
+    offset: (position: number) => number,
+): MarkdownContainerBlock {
+    const sourceStart = offset(block.sourceStart);
+    if (block.type === 'quote') {
+        return { ...block, sourceStart, children: block.children.map(child => mapMarkdownContainerSource(child, offset)) };
+    }
+    if (block.type === 'list') {
+        return { ...block, sourceStart, items: block.items.map(item => ({
+            ...item,
+            sourceStart: offset(item.sourceStart),
+            children: item.children.map(child => mapMarkdownContainerSource(child, offset)),
+        })) };
+    }
+    if (block.type === 'code') {
+        return defineLazySourceOffsets<Extract<MarkdownContainerBlock, { type: 'code' }>>(
+            { type: block.type, block: block.block, sourceStart }, () => block.sourceOffsets.map(offset),
+        );
+    }
+    return defineLazySourceOffsets<Extract<MarkdownContainerBlock, { type: 'prose' }>>(
+        { type: block.type, markdown: block.markdown, sourceStart }, () => block.sourceOffsets.map(offset),
+    );
+}
+
 export function containsMarkdownCode(node: SyntaxNode): boolean {
     if (node.name === 'FencedCode' || node.name === 'CodeBlock') return true;
     for (let child = node.firstChild; child; child = child.nextSibling) {
@@ -108,7 +134,7 @@ function mapFencedCodeContentOffsets(source: ProseSourceSpec, contentLength: num
     let lineIndex = 0;
     while (outPos < contentLength && lineStart <= text.length) {
         const nl = text.indexOf('\n', lineStart);
-        const lineEnd = nl === -1 ? text.length : nl;
+        const lineEnd = markdownLineContentEnd(text, nl === -1 ? text.length : nl);
         let strip = 0;
         while (strip < fenceIndent && lineStart + strip < lineEnd && text.charCodeAt(lineStart + strip) === 32) {
             strip += 1;

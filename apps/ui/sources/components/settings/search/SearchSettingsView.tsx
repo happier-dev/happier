@@ -10,7 +10,6 @@ import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaem
 import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
 import { AgentCatalogIdentityIcon } from '@/agents/presentation/AgentCatalogIdentityIcon';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
-import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
@@ -41,7 +40,7 @@ import { t } from '@/text';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 
-type ConversationSearchSettings = MemorySettingsV1['conversationSearch'];
+type IndexExternalSettings = MemorySettingsV1['conversationSearch']['indexExternal'];
 
 /** Until the machine's settings are read, the first section's row says what is missing; it answers for the rest. */
 const SEARCH_SECTIONS_AFTER_READY = [
@@ -80,6 +79,7 @@ export const SearchSettingsView = React.memo(function SearchSettingsView() {
     memoryStatus,
     fetchSettings,
     writeSettings,
+    action,
     resolveWritableTarget,
     refreshStatus,
   } = useMachineMemorySettings({ enabled: true });
@@ -89,20 +89,17 @@ export const SearchSettingsView = React.memo(function SearchSettingsView() {
   const indexing =
     ready && memorySearchAvailable && settings.enabled && indexExternal.enabled;
 
-  const writeConversationSearch = React.useCallback(
-    (next: ConversationSearchSettings) => {
-      void writeSettings({ ...settings, conversationSearch: next });
-    },
-    [settings, writeSettings],
-  );
   const writeIndexExternal = React.useCallback(
-    (patch: Partial<ConversationSearchSettings['indexExternal']>) => {
-      writeConversationSearch({
-        ...conversationSearch,
-        indexExternal: { ...indexExternal, ...patch },
-      });
+    (update: (current: IndexExternalSettings) => IndexExternalSettings) => {
+      void writeSettings(current => ({
+        ...current,
+        conversationSearch: {
+          ...current.conversationSearch,
+          indexExternal: update(current.conversationSearch.indexExternal),
+        },
+      }));
     },
-    [conversationSearch, indexExternal, writeConversationSearch],
+    [writeSettings],
   );
 
   // The Agent rows are read from the machine only while they are shown.
@@ -117,7 +114,7 @@ export const SearchSettingsView = React.memo(function SearchSettingsView() {
     sections: DAEMON_AGENT_CATALOG_SECTIONS,
   });
   const projectionInputs = projection.inputs;
-  const { execute: executeAction, ready: actionReady, isCurrent, approval } = useMountedActionExecution(serverId);
+  const { execute: executeAction, ready: actionReady, isCurrent, approval } = action;
   const backendEnabledByTargetKey = useSetting('backendEnabledByTargetKey');
   const agents = React.useMemo<
     ReadonlyArray<
@@ -238,6 +235,13 @@ export const SearchSettingsView = React.memo(function SearchSettingsView() {
         // instead of folding into the navigation overflow, where "choose a machine" has no visible chooser.
         actionsPlacement="page"
       />
+      {approval.approvalPending ? (
+        <ActionApprovalPendingNotice
+          testID="search-settings-approval"
+          message={t('secrets.catalog.approvalPending')}
+          onOpenApproval={approval.openApproval}
+        />
+      ) : null}
       <SettingSection
         section={SEARCH_SETTINGS.sectionRefs.modes}
         answersFor={ready && memorySearchAvailable ? undefined : SEARCH_SECTIONS_AFTER_READY}
@@ -258,10 +262,13 @@ export const SearchSettingsView = React.memo(function SearchSettingsView() {
                   testID="search-settings-standard"
                   value={conversationSearch.standardSearch.enabled}
                   onValueChange={(value) => {
-                    writeConversationSearch({
-                      ...conversationSearch,
-                      standardSearch: { enabled: Boolean(value) },
-                    });
+                    void writeSettings(current => ({
+                      ...current,
+                      conversationSearch: {
+                        ...current.conversationSearch,
+                        standardSearch: { enabled: Boolean(value) },
+                      },
+                    }));
                   }}
                 />
               ) : access === 'pending' ? (
@@ -316,7 +323,7 @@ export const SearchSettingsView = React.memo(function SearchSettingsView() {
                   value={settings.enabled && indexExternal.enabled}
                   disabled={!settings.enabled}
                   onValueChange={(value) =>
-                    writeIndexExternal({ enabled: Boolean(value) })
+                    writeIndexExternal(current => ({ ...current, enabled: Boolean(value) }))
                   }
                 />
               }
@@ -330,9 +337,9 @@ export const SearchSettingsView = React.memo(function SearchSettingsView() {
                     options={historyOptions}
                     value={historyWindowId(indexExternal.historyDays)}
                     onChange={(id) =>
-                      writeIndexExternal({
-                        historyDays: id === 'all' ? null : Number(id),
-                      })
+                      writeIndexExternal(current => ({
+                        ...current, historyDays: id === 'all' ? null : Number(id),
+                      }))
                     }
                     testIDPrefix="search-settings-history"
                   />
@@ -345,9 +352,9 @@ export const SearchSettingsView = React.memo(function SearchSettingsView() {
                       testID="search-settings-tool-output"
                       value={indexExternal.includeToolOutput}
                       onValueChange={(value) =>
-                        writeIndexExternal({
-                          includeToolOutput: Boolean(value),
-                        })
+                        writeIndexExternal(current => ({
+                          ...current, includeToolOutput: Boolean(value),
+                        }))
                       }
                     />
                   }
@@ -427,17 +434,9 @@ export const SearchSettingsView = React.memo(function SearchSettingsView() {
                     testID={`search-settings-agent:${agent.id}`}
                     value={indexExternal.agents.includes(agent.id)}
                     onValueChange={(value) =>
-                      writeIndexExternal({
-                        agents: value
-                          ? [
-                              ...indexExternal.agents.filter(
-                                (id) => id !== agent.id,
-                              ),
-                              agent.id,
-                            ]
-                          : indexExternal.agents.filter(
-                              (id) => id !== agent.id,
-                            ),
+                      writeIndexExternal(current => {
+                        const otherAgents = current.agents.filter(id => id !== agent.id);
+                        return { ...current, agents: value ? [...otherAgents, agent.id] : otherAgents };
                       })
                     }
                   />
@@ -471,13 +470,6 @@ export const SearchSettingsView = React.memo(function SearchSettingsView() {
               subtitleLines={0}
               showChevron={false}
             />
-            {approval.approvalId && serverId ? (
-              <ActionApprovalPendingNotice
-                testID="search-settings-clear-approval"
-                message={t('secrets.catalog.approvalPending')}
-                onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(approval.approvalId!)}?serverId=${encodeURIComponent(serverId)}`)}
-              />
-            ) : null}
             {/* Destructive, so it sits last; the Action owns approval. */}
             <SettingRow
               testID="search-settings-clear-index-item"

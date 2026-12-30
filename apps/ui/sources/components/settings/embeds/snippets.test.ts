@@ -19,6 +19,7 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const baseInput: EmbedSnippetsInput = {
     happierUrl: 'https://app.happier.dev',
     serverUrl: 'https://api.happier.dev',
+    accountMode: 'plain',
     hasListingOrganization: true,
     organizationLabel: 'folder Leads · tag inbound',
     createAllowed: true,
@@ -83,6 +84,7 @@ describe('embed snippets', () => {
     it.each([
         { status: 409, reason: 'session_key_pending', forwarded: 'session_key_pending' },
         { status: 401, reason: 'invalid_token', forwarded: 'credential_rejected' },
+        { status: undefined, reason: 'new_chat_disabled', forwarded: 'new_chat_disabled' },
     ])('forwards the typed reason from the generated endpoint through the host callback ($reason)', async ({ status, reason, forwarded }) => {
         const snippets = buildEmbedSnippetsV1({ ...baseInput, newChat: false });
         const refusal = new HappierTransportError('Home refused to mint a credential', { status, code: reason });

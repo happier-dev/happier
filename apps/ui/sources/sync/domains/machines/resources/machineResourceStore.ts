@@ -1,10 +1,11 @@
 import type { MachineVitalsSnapshotV1, MachineVitalsWatchResultV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsRpcV1';
-import type { MachineVitalsHistoryV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsHistoryV1';
+import type { MachineVitalsHistoryResultV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsHistoryV1';
 import type { MachineVitalsHostFactsV1, MachineVitalsSampleV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsSampleV1';
 import { appendMachineVitalsSeriesV1, projectMachineVitalsSeriesV1, projectMachineResourceSummaryV1, type MachineResourceSummaryV1, type MachineResourceAttentionV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
 import { projectMachineDaemonRpcFailure, type MachineDaemonRpcFailure } from '../machineDaemonRpcErrors';
 
+import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { createSharedSubscriptionStore, type SharedSubscriptionWatchOutcome } from '@/sync/runtime/subscriptions/sharedSubscriptionStore';
 import { subscribeMachineRpcRecovery } from '@/sync/runtime/orchestration/serverScopedRpc/subscribeMachineRpcRecovery';
 import { isMachineResourceStateStale } from './machineResourceAvailability';
@@ -30,11 +31,11 @@ export type MachineResourceState = Readonly<{
     failure?: MachineDaemonRpcFailure;
 }>;
 export type MachineResourceStoreInput = MachineResourceKey & Readonly<{ view: MachineVitalsView }>;
-export type MachineResourceHistoryState = Readonly<{ status: MachineResourceState['status']; history: MachineVitalsHistoryV1 | null; errorCode?: string; failure?: MachineDaemonRpcFailure }>;
+export type MachineResourceHistoryState = Readonly<{ status: MachineResourceState['status']; history: MachineVitalsHistoryResultV1 | null; errorCode?: string; failure?: MachineDaemonRpcFailure }>;
 export type MachineResourceClients = Readonly<{
     snapshotClient: (input: MachineVitalsReadInput) => Promise<MachineResourceRpcResult<MachineVitalsSnapshotV1>>;
     watchClient: (input: MachineVitalsWatchInput) => Promise<MachineResourceRpcResult<MachineVitalsWatchResultV1>>;
-    historyClient: (input: MachineVitalsHistoryReadInput) => Promise<MachineResourceRpcResult<MachineVitalsHistoryV1>>;
+    historyClient: (input: MachineVitalsHistoryReadInput) => Promise<MachineResourceRpcResult<MachineVitalsHistoryResultV1>>;
     streamClient?: typeof openMachineVitalsStream;
 }>;
 
@@ -53,7 +54,7 @@ type ResourceUpdate =
 type HistoryInput = Omit<MachineVitalsHistoryReadInput, 'signal'>;
 
 function machineKey(input: MachineResourceKey): string { return JSON.stringify([input.serverId ?? null, input.expectedAccountId ?? null, input.machineId]); }
-function historyKey(input: HistoryInput): string { return JSON.stringify([machineKey(input), input.serviceId ?? null, input.range]); }
+function historyKey(input: HistoryInput): string { return JSON.stringify([machineKey(input), input.serviceId ?? null, input.replica ?? null, input.range]); }
 /** Children have already been reconciled; a changed live tail must never be deep-walked here. */
 function retainState<T extends object>(previous: T, next: T): T {
     const keys = Object.keys(next) as (keyof T)[];
@@ -177,6 +178,12 @@ function applyUpdate(state: MachineResourceState, update: ResourceUpdate, now: n
     return result;
 }
 
+function canWatchFinite(state: MachineResourceState): boolean {
+    return !state.failure?.recovery && (state.status === 'ready' || state.status === 'slow'
+        || (state.status === 'error' && state.errorCode === MACHINE_RPC_TIMEOUT_ERROR_CODE))
+        && (state.snapshot?.state === 'reporting' || (state.snapshot?.state === 'unavailable' && state.snapshot.reason !== 'monitoring_off'));
+}
+
 export function createMachineResourceStore(clients: MachineResourceClients, nowMs: () => number = Date.now) {
     const unsupported = new Set<string>();
     const daemonVersions = new Map<string, number | null | undefined>();
@@ -230,9 +237,7 @@ export function createMachineResourceStore(clients: MachineResourceClients, nowM
         retainState: true, watchAfterRefresh: true,
         subscribeRecovery: subscribeMachineRpcRecovery,
         shouldWatch: state => clients.streamClient !== undefined && state.status === 'loading'
-            || !state.failure?.recovery && (state.status === 'ready' || state.status === 'slow'
-            || (state.status === 'error' && state.errorCode === MACHINE_RPC_TIMEOUT_ERROR_CODE))
-            && (state.snapshot?.state === 'reporting' || (state.snapshot?.state === 'unavailable' && state.snapshot.reason !== 'monitoring_off')),
+            || canWatchFinite(state),
         refresh: async ({ input, state, snapshotClient, signal, subscriberCount }): Promise<MachineResourceState> => {
             if (unsupported.has(machineKey(input))) return retainState(state, { ...state, status: 'not_reported' });
             if (!daemonVersions.has(machineKey(input)) && input.daemonStateVersion !== undefined) daemonVersions.set(machineKey(input), input.daemonStateVersion);
@@ -305,7 +310,7 @@ export function createMachineResourceStore(clients: MachineResourceClients, nowM
                             await store.read(input, { nowMs });
                         }
                         if (signal?.aborted || unsupported.has(machineKey(input))
-                            || getHeldState(input).snapshot?.state !== 'reporting') return { status: 'unavailable' };
+                            || !canWatchFinite(getHeldState(input))) return { status: 'unavailable' };
                     }
                     else result = projectMachineDaemonRpcFailure({ errorCode: stream.reasonCode });
                 }
@@ -322,6 +327,7 @@ export function createMachineResourceStore(clients: MachineResourceClients, nowM
                 }
                 if (signal?.aborted) return { status: 'unavailable' };
                 if (!result.ok) {
+                    if (isDemoUnavailable(result)) return { status: 'unavailable' };
                     if (result.reason === 'older_happier') {
                         markUnsupported(input, result);
                         return { status: 'unavailable' };
@@ -347,7 +353,7 @@ export function createMachineResourceStore(clients: MachineResourceClients, nowM
             return { dispatched, outcome };
         },
     });
-    const histories = createSharedSubscriptionStore<HistoryInput, MachineResourceHistoryState, MachineVitalsHistoryV1, MachineResourceClients['historyClient']>({
+    const histories = createSharedSubscriptionStore<HistoryInput, MachineResourceHistoryState, MachineVitalsHistoryResultV1, MachineResourceClients['historyClient']>({
         emptyState: EMPTY_MACHINE_RESOURCE_HISTORY_STATE, createState: () => EMPTY_MACHINE_RESOURCE_HISTORY_STATE,
         normalizeInput: input => ({ ...input, serverId: input.serverId ?? null }),
         storeKey: historyKey,

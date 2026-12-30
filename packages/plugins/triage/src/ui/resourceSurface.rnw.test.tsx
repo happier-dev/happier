@@ -6,7 +6,18 @@ import { afterEach, expect, it } from 'vitest';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { renderSurface } from './surface.js';
-import { TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1 } from '../actions/resolveResourceProtocol.js';
+import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
+import type { TriageDataActionContext } from '../actions/dataContext.js';
+import { createTriageResolveResourceActionHandler } from '../actions/resolveResource.js';
+import { TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1, TriageResolveResourceActionInputV1Schema } from '../actions/resolveResourceProtocol.js';
+import { createTriageReobserveEntryActionHandler } from '../actions/reobserveEntry.js';
+import { TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1, TriageReobserveEntryInputV1Schema } from '../actions/reobserveEntryProtocol.js';
+import { TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1, TriageMountedUiInputV1Schema } from '../actions/mountedUiProtocol.js';
+import { CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../corpus/collections/ids.js';
+import { toCorpusStoredValue } from '../corpus/collections/rowCodec.js';
+import { createTestkitCorpusCollections } from '../corpus/testkit/corpusCollections.test-support.js';
+import { invokeTriageMountedUiAction } from './mountedActions.js';
+import { createTriageEphemeralSharedScopeFixture } from './window/ephemeralSharedScope.test-support.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const mounted: PluginUiTestkit[] = [];
@@ -60,6 +71,81 @@ it('settles an unavailable resource and offers its exact external URL', async ()
   expect(opened).toEqual([url]);
   expect(resolutions).toEqual([{ v: 1, resource: { kind: 'pullRequest', url } }]);
   expect(locations).toEqual([`resource/${encodeURIComponent(JSON.stringify({ kind: 'pullRequest', url }))}`]);
+});
+
+it('shows how to connect a repository and reads the PR after retry', async () => {
+  const { collections, control } = createTestkitCorpusCollections();
+  const { configuredInstance, descriptor, getResult } = createTriageSourceV1Fixture();
+  if (getResult.kind !== 'present') throw new Error('Expected a present fixture');
+  const source = configuredInstance.instance.source;
+  const resource = { kind: 'pullRequest' as const, url: getResult.locator.webUrl! };
+  const scope = createTriageEphemeralSharedScopeFixture();
+  const resolveResource = createTriageResolveResourceActionHandler();
+  const reobserve = createTriageReobserveEntryActionHandler();
+  const resolveHandle = { handle: 'resolve' };
+  const getHandle = { handle: 'get' };
+  // Only Account storage, hosted source contribution handles and source replies are supplied by the test.
+  const sourceContext = {
+    services: {
+      storage: { account: { collection: () => collections.sourceInstances } },
+      targetedContributions: { observeForSelf: () => ({
+        readCurrent: async () => ({ contributions: [{
+          contributor: { pluginId: source.pluginId, contributionId: source.localId },
+          descriptor, operations: { resolveResource: resolveHandle, get: getHandle },
+        }] }),
+        dispose: () => {},
+      }) },
+      actions: { executeAdmittedTargetedOperation: async (operation: unknown) => {
+        if (operation === resolveHandle) return {
+          kind: 'resolved', localRef: getResult.localRef, locator: getResult.locator,
+        };
+        if (operation === getHandle) return getResult;
+        throw new Error('Unexpected source operation');
+      } },
+    },
+  };
+  let fixture!: PluginUiTestkit;
+  await act(async () => {
+    fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'resource-disconnected', mountNonce: 'resource-1' },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.triage', localId: 'triage' }, container: 'appPage' }, target: { kind: 'app' } }),
+      launchInput: { resource },
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true, ephemeralSharedScope: scope }),
+      handlers: {
+        replacePageLocation: ({ subPath }) => subPath,
+        executeAction: async ({ action, input }) => {
+          const id = typeof action === 'string' ? action : action.localId;
+          const signal = new AbortController().signal;
+          const context = { ...sourceContext, signal } as unknown as TriageDataActionContext;
+          if (id === TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1) {
+            return resolveResource(TriageResolveResourceActionInputV1Schema.parse(input), context);
+          }
+          if (id === TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1) {
+            return reobserve(TriageReobserveEntryInputV1Schema.parse(input), context);
+          }
+          if (id === TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1) {
+            const mountedInput = TriageMountedUiInputV1Schema.parse(input);
+            return invokeTriageMountedUiAction(scope, mountedInput.mountId, mountedInput.operation, signal);
+          }
+          throw new Error(`Unexpected action: ${id}`);
+        },
+      },
+    });
+  });
+  mounted.push(fixture);
+  const retry = await fixture.getByRole('button', { name: 'Retry' });
+  await expect(fixture.getByRole('button', { name: 'Open source' })).resolves.toBeDefined();
+  expect(document.body.textContent).toContain('Connect the repository in PRs & Issues');
+
+  control.sourceInstances.seed(toCorpusStoredValue({
+    instanceTag: 'a'.repeat(43), sourceQualifiedId: `${source.pluginId}/${source.localId}`,
+    lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active, configuredAtMs: 1, configured: configuredInstance,
+  }));
+  await act(async () => { await fixture.press(retry); });
+  expect(document.body.textContent).toContain(getResult.snapshot.title);
+  expect(document.body.textContent).not.toContain('Connect the repository in PRs & Issues');
 });
 
 it('shows the resource resolver refusal code and request ID beside recovery controls', async () => {

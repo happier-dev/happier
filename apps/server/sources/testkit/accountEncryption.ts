@@ -45,7 +45,6 @@ import { db } from "@/storage/db";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { observePrismaReads } from "@/testkit/observePrismaReads";
 import { readAccountSettingsEncryptionMigrationInventoryInTx } from "@/app/accountSettings/migrateAccountSettingsEncryptionInTx";
-import { updateAccountEncryptionMode } from "@/app/api/routes/account/updateAccountEncryptionMode";
 
 export function createSignedAccountContentBinding(
     recipientPublicKey: Uint8Array = tweetnacl.box.keyPair().publicKey,
@@ -238,24 +237,6 @@ type HistoryContractTransport = Readonly<{
         Promise<Readonly<{ statusCode: number; json(): unknown }>>;
     trackAccount?(accountId: string): void;
 }>;
-
-/** Null snapshots retain a recorded mode and therefore are not an empty legacy inventory. */
-export async function exerciseNullOnlySettingsHistoryLegacyTransitionContract(
-    options: Pick<HistoryContractTransport, "trackAccount"> = {},
-): Promise<void> {
-    const account = await db.account.create({ data: { ...createSignedAccountContentBinding(),
-        encryptionMode: "e2ee", settings: null, settingsVersion: 3 } });
-    options.trackAccount?.(account.id);
-    const snapshot = await db.accountSettingsSnapshot.create({ data: {
-        accountId: account.id, version: 2, encryptionMode: "e2ee", contentKind: "empty", settingsDbValue: null,
-    } });
-    const result = await updateAccountEncryptionMode({ accountId: account.id, mode: "plain" });
-    expect(result.status).toBe("migration_required");
-    const current = await db.account.findUniqueOrThrow({ where: { id: account.id },
-        select: { encryptionMode: true, settings: true, settingsVersion: true, seq: true } });
-    expect(current).toEqual({ encryptionMode: "e2ee", settings: null, settingsVersion: 3, seq: account.seq });
-    expect(await db.accountSettingsSnapshot.findUniqueOrThrow({ where: { id: snapshot.id } })).toEqual(snapshot);
-}
 
 /** The same HTTP/storage contract runs on isolated SQLite and native database fixtures. */
 export async function exerciseSettingsHistoryEncryptionMigrationContract(transport: HistoryContractTransport): Promise<void> {

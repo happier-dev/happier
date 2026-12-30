@@ -20,6 +20,8 @@ import type { WorktreeCheckout } from './worktreeCheckout';
 import { readInlineFilesystemWriteLimit } from './writeFileForRpc';
 
 export type FilesystemEffectChannel = Readonly<{
+  /** Settles once the worker process ended; false when that could not be observed. */
+  workerExit?: Promise<boolean>;
   privateUploadAdmission?: FiniteCarrierAdmission;
   request: (request: unknown) => Promise<unknown>;
   dispose: () => Promise<void>;
@@ -37,6 +39,7 @@ const envelopeSchema = z.discriminatedUnion('ok', [
  * admission, retry, timeout or identity owner. */
 export function createFilesystemEffectChannel(input: Readonly<{
   output: Readable; input: Writable; signal?: AbortSignal; dispose: () => Promise<void>;
+  workerExit?: Promise<boolean>;
   privateUploadAdmission?: FiniteCarrierAdmission;
   onDirectoryPreflightRefused?: (diagnostic: DirectoryPreflightRefusal) => void;
 }>): FilesystemEffectChannel {
@@ -75,6 +78,7 @@ export function createFilesystemEffectChannel(input: Readonly<{
   input.output.on('error', fail);
   input.input.on('error', fail);
   return {
+    workerExit: input.workerExit,
     privateUploadAdmission: input.privateUploadAdmission,
     request(request) {
       const result = tail.then(async () => {
@@ -140,6 +144,7 @@ z.strictObject({ success: z.literal(true), sha256: z.string(), finalized: z.stri
 
 export type NativeFilesystemImport = Pick<DirectTransferImportSessionManager,
   'openTrustedImportSession' | 'finalizeImportTransferSession' | 'abortImportTransferSession'> & Readonly<{
+    workerExit?: Promise<boolean>;
     writeImportTransferChunk: (input: Parameters<DirectTransferImportSessionManager['writeImportTransferChunk']>[0]) => Promise<
       Awaited<ReturnType<DirectTransferImportSessionManager['writeImportTransferChunk']>> & Readonly<{ expiresAt?: number }>>;
   }>;
@@ -148,6 +153,7 @@ export type NativeFilesystemImport = Pick<DirectTransferImportSessionManager,
  * Its byte and commit callbacks call this exact retained native process. */
 export function createFilesystemEffectImportAdapter(channel: FilesystemEffectChannel, stageId?: string): NativeFilesystemImport {
   return {
+    workerExit: channel.workerExit,
     async openTrustedImportSession(input, _scope, _stagingDirectory, finite) {
       return uploadOpenSchema.parse(await channel.request({ kind: 'upload.open', input,
         ...(stageId ? { stageId } : {}), ...(finite !== undefined ? { finite } : {}) }));

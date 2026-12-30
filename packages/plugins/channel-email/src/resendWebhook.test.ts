@@ -31,9 +31,9 @@ const credentialRef = { service: { pluginId: emailPlugin.manifest.id, localId: '
 const resendAddress = 'always-on@account.resend.app';
 const otherAddress = 'another@example.com';
 
-function payload() {
+function payload(sourceMessageId = messageId) {
   const body = new TextEncoder().encode(JSON.stringify({
-    type: 'email.received', data: { email_id: emailId, message_id: messageId },
+    type: 'email.received', data: { email_id: emailId, message_id: sourceMessageId },
   }));
   return {
     v: 1,
@@ -65,19 +65,44 @@ describe('Resend inbound webhook', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it.each(['', '  '])('uses the mailbox for a cleared Resend address (%j)', async resendReceivingAddress => {
+    const fixture = await createEmailTransportFixture();
+    try {
+      const setup = { ...config, credentialRef, resendInbound: true };
+      const omittedAddress = await fixture.invoke(EMAIL_CHANNEL_ACTION_IDS.setup, setup);
+      expect(omittedAddress).toMatchObject({ recommendedTransport: 'durablePush' });
+      await expect(fixture.invoke(EMAIL_CHANNEL_ACTION_IDS.setup, { ...setup, resendReceivingAddress }))
+        .resolves.toEqual(omittedAddress);
+    } finally { await fixture.dispose(); }
+  });
+
+  it('rejects a malformed nonblank Resend receiving address', async () => {
+    const fixture = await createEmailTransportFixture();
+    try {
+      await expect(fixture.invoke(EMAIL_CHANNEL_ACTION_IDS.setup, {
+        ...config, credentialRef, resendInbound: true, resendReceivingAddress: 'not an address',
+      })).rejects.toMatchObject({ code: 'email_configuration_invalid' });
+    } finally { await fixture.dispose(); }
+  });
+
   it.each([
     { to: mailbox, dmarc: 'pass', currentEndpoint: true, acknowledged: true, admitted: true },
     { to: mailbox, dmarc: 'pass', currentEndpoint: true, acknowledged: true, admitted: true, birthMessage: true },
+    { to: mailbox, dmarc: 'pass', currentEndpoint: true, acknowledged: true, admitted: false, unsupported: 'longId' },
+    { to: mailbox, dmarc: 'pass', currentEndpoint: true, acknowledged: true, admitted: false, unsupported: 'unreadable' },
     { to: resendAddress, receivedFor: otherAddress, recipient: resendAddress, dmarc: 'pass', currentEndpoint: true, acknowledged: true, admitted: true },
     { to: mailbox, receivedFor: resendAddress.toUpperCase(), recipient: resendAddress, dmarc: 'pass', currentEndpoint: true, acknowledged: true, admitted: true },
     { to: mailbox, receivedFor: resendAddress, recipient: resendAddress, dmarc: 'fail', currentEndpoint: true, acknowledged: false, admitted: false },
+    { to: mailbox, dmarc: null, currentEndpoint: true, acknowledged: false, admitted: false },
+    { to: mailbox, dmarc: 'pass', mismatchedReceipt: true, currentEndpoint: true, acknowledged: false, admitted: false },
     { to: mailbox, receivedFor: resendAddress, recipient: resendAddress, dmarc: 'pass', trustedMailbox: false, currentEndpoint: true, acknowledged: true, admitted: false },
     { to: mailbox, receivedFor: otherAddress, recipient: resendAddress, dmarc: 'pass', currentEndpoint: true, acknowledged: false, admitted: false },
     { to: mailbox, dmarc: 'pass', currentEndpoint: false, acknowledged: false, admitted: false },
-  ])('settles transport and Channels admission separately ($to, $receivedFor, $dmarc, $currentEndpoint, birth=$birthMessage)', async ({ to, receivedFor, recipient, dmarc, trustedMailbox = true, currentEndpoint, acknowledged, admitted, birthMessage = false }) => {
+  ])('settles transport and Channels admission separately ($to, $receivedFor, $dmarc, $currentEndpoint, mismatchedReceipt=$mismatchedReceipt, birth=$birthMessage, unsupported=$unsupported)', async ({ to, receivedFor, recipient, dmarc, mismatchedReceipt = false, trustedMailbox = true, currentEndpoint, acknowledged, admitted, birthMessage = false, unsupported }) => {
     const kit = await createPluginTestkit({ manifest: emailPlugin.manifest, module: emailPlugin });
     try {
-      const requestPayload = payload();
+      const sourceMessageId = unsupported === 'longId' ? `<${'a'.repeat(501)}@example.com>` : messageId;
+      const requestPayload = payload(sourceMessageId);
       const state = new MemoryCollection<Record<string, JsonValue>>();
       const providerConfig = { ...config, resendInbound: true, ...(recipient === undefined ? {} : { resendReceivingAddress: recipient }) };
       const materializationRef = { pluginId: emailPlugin.manifest.id, machineId: 'fixture-machine', materializationId: 'fixture-email' };
@@ -141,13 +166,16 @@ describe('Resend inbound webhook', () => {
       });
       const request = vi.fn(async () => ({
         status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({
-          object: 'email', id: emailId, from: 'alice@example.com', to: [to], message_id: messageId,
+          object: 'email', id: mismatchedReceipt ? '99999999-2222-3333-4444-555555555555' : emailId,
+          from: 'alice@example.com', to: [to], message_id: sourceMessageId,
           ...(receivedFor === undefined ? {} : { received_for: [receivedFor] }),
-          authentication: { dmarc }, headers: { 'authentication-results': 'forged; dmarc=pass' },
+          authentication: dmarc === null ? null : { dmarc }, headers: { 'authentication-results': 'forged; dmarc=pass' },
         })),
       }));
       const materialize = vi.fn(async (..._args: unknown[]) => ({ kind: 'environment', env: { HAPPIER_EMAIL_RESEND_API_KEY: 're_test' } }));
-      const raw = trustedMailbox ? incoming : Buffer.from(incoming.toString('utf8').replace('dmarc=pass', 'dmarc=fail'));
+      const original = incoming.toString('utf8').replace(messageId, sourceMessageId);
+      const raw = unsupported === 'unreadable' ? Buffer.from(`X-Oversized: ${'A'.repeat(1024 * 1024)}\r\n\r\nbody`)
+        : Buffer.from(trustedMailbox ? original : original.replace('dmarc=pass', 'dmarc=fail'));
       const fetchRaw = vi.fn(async () => ({
         result: { kind: 'raw', mimeBase64: raw.toString('base64'), receivedAtMs: 1_797_000_000_000 },
       }));
@@ -168,7 +196,12 @@ describe('Resend inbound webhook', () => {
           },
         } as unknown as PluginServices,
       } as PluginInvocationContext;
-      await expect(receive(requestPayload, context)).resolves.toEqual({ kind: 'settled', disposition: acknowledged ? 'accepted' : 'ignored' });
+      const result = await receive(requestPayload, context);
+      if (mismatchedReceipt) {
+        expect(result).toEqual({ kind: 'deadLetter', code: 'email_resend_invalid_configuration' });
+      } else {
+        expect(result).toEqual({ kind: 'settled', disposition: acknowledged ? 'accepted' : 'ignored' });
+      }
       expect(request).toHaveBeenCalledTimes(currentEndpoint ? 1 : 0);
       const obligations = [...state.rows.values()].filter(row => row.value['record-kind'] === 'ingress-obligation');
       if (currentEndpoint) expect(request).toHaveBeenCalledWith(expect.objectContaining({
@@ -178,6 +211,21 @@ describe('Resend inbound webhook', () => {
       if (currentEndpoint) expect(materialize).toHaveBeenCalledWith('email-mailbox', expect.anything(),
         expect.objectContaining({ expectedAccount: credentialRef }));
       expect(fetchRaw).toHaveBeenCalledTimes(acknowledged ? 1 : 0);
+      if (unsupported !== undefined) {
+        expect(captured).toMatchObject([{ entry: { observation: {
+          kind: 'routableNonAdmission', reason: 'unsupportedContent',
+          shell: unsupported === 'longId' ? { endpoint: thread } : { actor: { principalId: null } },
+        } } }]);
+        if (unsupported === 'longId') {
+          expect(obligations.map(row => row.value)).toMatchObject([{
+            'binding-id': 'fixture-binding', terminal: true,
+            payload: { nonAdmission: { reason: 'unsupportedContent' } },
+          }]);
+        } else {
+          expect(obligations).toEqual([]);
+        }
+        return;
+      }
       if (acknowledged) {
         expect(captured).toEqual([expect.objectContaining({ connectionId: connection.connectionId, authorityEpoch: 1,
           entry: { eventCandidate: null, observation: { kind: 'fullText', observation: expect.objectContaining({

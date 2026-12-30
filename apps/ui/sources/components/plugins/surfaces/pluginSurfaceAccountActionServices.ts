@@ -4,6 +4,7 @@ import type { TargetedContributionManifestDeclaration } from '@happier-dev/cli-c
 import { createTargetedContributionsService, projectAdmittedTargetedContributionSnapshot, requireAdmittedTargetedOperationExecutionBinding, resolveAdmittedTargetedOperationInput, validateTargetedOperationInput, validateTargetedOperationResult } from '@happier-dev/cli-common/plugins/registration';
 import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
 import { createHomeMediaService } from '@happier-dev/cli-common/plugins/registration';
+import { createPluginSurfaceDesignBuildsService } from './pluginSurfaceDesignBuildsService';
 import { readHeldAccountSettings } from '@/sync/domains/settings/actionsSettings';
 import { getCachedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
@@ -16,11 +17,14 @@ import { createPluginSurfaceTargetedDeclarationSource } from './pluginSurfaceTar
 import { observePluginSurfaceActionRead } from './pluginSurfaceActionReadObservation';
 import type { DispatchPluginSurfaceActionInput } from './pluginSurfaceActionDispatch';
 import type { PluginSourceCustodyV1 } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
+import type { ReviewedDatabaseLoginShare } from './reviewedDatabaseLoginShare';
+import type { ReviewedDatabaseReadOnlyShare } from './reviewedDatabaseReadOnlyShare';
 import { createPluginSurfaceAccountNetworkServices } from './pluginSurfaceAccountNetworkServices';
 import { createUiConnectedAccountActionServices } from '@/sync/ops/connectedAccounts/connectedAccountActionServices';
 import type { ConnectedAccountInvocationPurposeBinding } from '@happier-dev/cli-common/connectedAccounts';
 import type { ManagedBootstrapCredentialInvocationBinding } from '@happier-dev/protocol/actions/executor/types';
 import { createManagedBootstrapCredentialByteService, createManagedNativeObservationWait } from '@happier-dev/cli-common/machines/managed';
+import { createUiCloudSocialScheduleBroker } from '@/sync/ops/actions/socialScheduleBroker';
 import { captureActionAccountTransport } from '@/sync/ops/actions/actionAccountContext';
 import { observeHostedAnalyticsChanges } from '@/sync/api/deployments/observeHostedAnalyticsChanges';
 import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -55,6 +59,10 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
     surface: NonNullable<DispatchPluginSurfaceActionInput['invocationSurface']>;
     actionId?: string;
     actionInput?: unknown;
+    sessionId?: string;
+    reviewedDatabaseLoginShare?: ReviewedDatabaseLoginShare;
+    reviewedDatabaseReadOnlyShare?: ReviewedDatabaseReadOnlyShare;
+    socialSchedulePress?: true;
     connectedAccountPurposeBinding?: ConnectedAccountInvocationPurposeBinding;
     managedBootstrapCredential?: ManagedBootstrapCredentialInvocationBinding;
     occurrenceId: string;
@@ -183,6 +191,8 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
                     }
                     return input.execute(action, value, {
                         signal, isCurrent, requiredReadOnly: true, readObservation: observation,
+                        machineAvailability: options?.machineAvailability,
+                        ...(options?.machineId === undefined ? {} : { machineId: options.machineId }),
                     });
                 },
             });
@@ -265,6 +275,8 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
 
     const network = createPluginSurfaceAccountNetworkServices({ pluginId: input.pluginId, accountLifetime: input.accountLifetime,
         signal: invocation.signal, isCurrent,
+        reviewedDatabaseLoginShare: input.reviewedDatabaseLoginShare,
+        reviewedDatabaseReadOnlyShare: input.reviewedDatabaseReadOnlyShare,
         connectedAccounts: () => connectedAccounts });
     let connectedAccounts: PluginAccountActionContext['services']['connectedAccounts'];
     try {
@@ -423,6 +435,7 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
         },
     };
     const services: PluginAccountActionContext['services'] = {
+        designBuilds: createPluginSurfaceDesignBuildsService(input.accountLifetime.scope, invocation.signal),
         homeMedia: createHomeMediaService({
             surface: input.surface,
             readAskBeforeLoadingExternalGifs: () => readHeldAccountSettings(input.accountLifetime.scope)?.askBeforeLoadingExternalGifs,
@@ -463,7 +476,9 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
             pluginId: input.pluginId, accountLifetime: input.accountLifetime, readAvailability: () => availability,
             signal: invocation.signal, isCurrent,
         }) },
-        actions: { execute, observe, executeAdmittedTargetedOperation, observeAdmittedTargetedOperation }, targetedContributions,
+        actions: { execute, observe, executeAdmittedTargetedOperation, observeAdmittedTargetedOperation,
+            ...(input.socialSchedulePress ? { cloudSocialSchedule: createUiCloudSocialScheduleBroker(input.accountLifetime.scope, invocation.signal) } : {}),
+        }, targetedContributions,
     };
     let disposal: Promise<void> | null = null;
     return { services, signal: invocation.signal,

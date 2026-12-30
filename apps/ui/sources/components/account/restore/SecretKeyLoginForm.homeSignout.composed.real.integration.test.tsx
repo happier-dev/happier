@@ -60,6 +60,7 @@ let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
 const requests: Array<{ origin: string; path: string; method: string; status: number }> = [];
 // Match vitest.integration.config.ts rather than cutting off Sync's real arrival.
 const integrationTimeout = 120_000;
+const currentnessPath = '/v1/account/encryption/currentness';
 
 beforeAll(async () => {
     database = await createLightSqliteHarness({ tempDirPrefix: 'happier-r36-restore-', initAuth: true, initEncrypt: true, initFiles: true,
@@ -88,7 +89,7 @@ afterEach(async () => {
 });
 afterAll(async () => { await app?.close(); await database?.close(); });
 
-async function openRestoreHome(mode: 'plain' | 'e2ee') {
+async function openRestoreHome(mode: 'plain' | 'e2ee', saveUnavailable = false) {
     database.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: mode });
     storage = installLocalStorageMock();
     vi.stubGlobal('window', { location: { origin: 'https://borrowed-ui-r36.test', hostname: 'borrowed-ui-r36.test' },
@@ -102,7 +103,11 @@ async function openRestoreHome(mode: 'plain' | 'e2ee') {
     // schemas, proof verification, SQLite, profile store, Auth and Sync remain wired.
     setRuntimeFetch(async (input, init) => {
         const url = new URL(String(input));
-        const method = (init?.method ?? 'GET') as 'GET' | 'POST' | 'PATCH';
+        const method = (init?.method ?? 'GET') as 'GET' | 'POST' | 'PATCH' | 'PUT';
+        if (saveUnavailable && method === 'PUT' && url.pathname === currentnessPath) {
+            requests.push({ origin: url.origin, path: url.pathname, method, status: 503 });
+            return Response.json({ error: 'unavailable' }, { status: 503 });
+        }
         if (url.origin !== homeUrl) {
             requests.push({ origin: url.origin, path: url.pathname, method, status: 503 });
             return Response.json({ error: 'unavailable' }, { status: 503 });
@@ -114,7 +119,7 @@ async function openRestoreHome(mode: 'plain' | 'e2ee') {
         if (url.pathname === '/v1/features' && result.statusCode === 200) FeaturesResponseSchema.parse(result.json());
         if (url.pathname === '/v1/auth/challenge' && result.statusCode === 200) KeyChallengeV2IssueResponseSchema.parse(result.json());
         requests.push({ origin: url.origin, path: url.pathname, method, status: result.statusCode });
-        return new Response(result.body, { status: result.statusCode, headers: { 'Content-Type': 'application/json' } });
+        return new Response(result.statusCode === 204 ? null : result.body, { status: result.statusCode, headers: { 'Content-Type': 'application/json' } });
     });
     const home = await adoptHomeProfile({ descriptor: { v: 1, homeServerIdentityId: homeIdentity,
         canonicalServerUrl: homeUrl, revision: 1, endpoints: [{ kind: 'https', url: homeUrl }] },
@@ -229,7 +234,7 @@ it.each([
         expect(currentness.mode).toBe('plain');
     }
     expect(retained).toEqual({ token: retained!.token, secret: restoredKey,
-        ...(mode === 'plain' ? { custody: 'historical' } : { encryptionOffAtMs: expect.any(Number) }) });
+        encryptionOffAtMs: expect.any(Number), ...(mode === 'plain' ? { custody: 'historical' } : {}) });
     expect(getCurrentAuth()?.credentials).toEqual(retained);
     expect(getActiveServerSnapshot().serverId).toBe(homeIdentity);
     expect(requests.filter(request => request.path === '/v1/auth/challenge' || request.path === '/v1/auth'))
@@ -256,7 +261,7 @@ it.each([
         expect(screen!.findByTestId('restore-manual-secret-error'),
             JSON.stringify({ requests, pending: screen!.findByTestId('restore-manual-submit')?.props.loading })).not.toBeNull();
     }, { timeout: integrationTimeout });
-    expect(screen.findByTestId('restore-manual-secret-error')?.props.children).toBe('errors.authenticationFailed');
+    expect(screen.findByTestId('restore-manual-secret-error')?.props.children).toBe('errors.recoveryKeyDoesNotOpenAccount');
     expect(requests.filter(request => request.path === '/v1/auth')).toEqual([
         { origin: homeUrl, path: '/v1/auth', method: 'POST', status: 401 },
         { origin: homeUrl, path: '/v1/auth', method: 'POST', status: 401 },
@@ -337,3 +342,45 @@ it.each([
     expect(navigation.dismissTo).not.toHaveBeenCalled();
     expect(screen.findByTestId('restore-manual-secret-error')?.props.children).toBe('connect.recoveryKeyContactHomeOperator');
 });
+
+it.each(['accepted', 'declined', 'save unavailable'] as const)(
+    'restores a Plain Account on a fresh browser after the previous question was %s',
+    async outcome => {
+        const home = await openRestoreHome('plain', outcome === 'save unavailable');
+        const secret = nacl.randomBytes(32);
+        const key = encodeBase64(secret, 'base64url');
+        const issued = await authGetTokenAtEndpoint({ endpointUrl: homeUrl, serverId: home.id,
+            serverIdentityId: homeIdentity, secret });
+        const read = async () => (await app.inject({ method: 'GET', url: currentnessPath,
+            headers: { authorization: `Bearer ${issued.token}` } })).json();
+        expect(await read()).not.toHaveProperty('encryptionOffStatement');
+
+        const submit = async () => {
+            screen = await renderScreen(<AuthProvider initialCredentials={null}><Screen /></AuthProvider>);
+            await act(async () => { screen!.changeTextByTestId('restore-manual-secret-input', key); });
+            await screen.pressByTestIdAsync('restore-manual-submit');
+        };
+        modal.confirm.mockClear().mockResolvedValue(outcome !== 'declined');
+        await submit();
+        await vi.waitFor(() => expect(modal.confirm).toHaveBeenCalledOnce());
+        if (outcome !== 'declined') {
+            await vi.waitFor(() => expect(navigation.dismissTo).toHaveBeenCalledWith('/'));
+        }
+        const writes = requests.filter(row => row.path === currentnessPath && row.method === 'PUT');
+        expect(writes.map(row => row.status)).toEqual(outcome === 'accepted' ? [204] : outcome === 'declined' ? [] : [503]);
+        if (outcome === 'accepted') expect((await read()).encryptionOffStatement).toEqual(expect.any(String));
+        else expect(await read()).not.toHaveProperty('encryptionOffStatement');
+        await screen!.unmount();
+        screen = undefined;
+        await disconnectActiveServerConnection();
+        storage.restore();
+        await openRestoreHome('plain');
+        expect(await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: home.id })).toBeNull();
+
+        navigation.dismissTo.mockClear();
+        modal.confirm.mockClear().mockResolvedValue(true);
+        await submit();
+        await vi.waitFor(() => expect(navigation.dismissTo).toHaveBeenCalledWith('/'));
+        expect(modal.confirm).toHaveBeenCalledTimes(outcome === 'accepted' ? 0 : 1);
+    }, integrationTimeout,
+);

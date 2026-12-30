@@ -6,12 +6,6 @@ import { createCodexNativeAppServerClient } from '../../../../../../../packages/
 import { connectManagedJsonRpcTestClient } from '@/testkit/process/managedJsonRpc';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 
-// Isolate the native OS-user startup lock while retaining its real file-lock behavior.
-vi.mock('node:os', async importOriginal => {
-    const actual = await importOriginal<typeof import('node:os')>();
-    return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: process.env.TMPDIR || actual.userInfo().homedir }) };
-});
-
 describe('Codex native startup failure publication', () => {
     it.skipIf(process.platform !== 'linux')('publishes the real Linux overlong Unix path refusal through native startup', async () => {
         const directory = await mkdtemp('/tmp/codex-path-refusal-');
@@ -52,6 +46,7 @@ describe('Codex native startup failure publication', () => {
         { scope: 'run', observed: { kind: 'signal', signal: 'SIGKILL' }, nativeSignal: 'SIGKILL' },
     ] as const)('retains sanitized native process termination during $scope startup', async ({ scope, observed, ...termination }) => {
         const sentinel = 'PRIVATE_NATIVE_STDERR_SENTINEL';
+        const nativeMessage = 'Could not open the native database.';
         const warn = vi.fn();
         await withCodexNativeAttachFixture(async ({ openConfiguredSession, openConfiguredRun }) => {
             const failure: unknown = await (scope === 'session' ? openConfiguredSession() : openConfiguredRun())
@@ -60,13 +55,13 @@ describe('Codex native startup failure publication', () => {
                 ...termination, stderrPresent: true, stderrTruncated: false };
             expect(failure).toMatchObject({ code: 'agent_startup_transport_failed', startupFailure });
             expect(warn).toHaveBeenCalledWith('Codex native startup failed', expect.objectContaining({ startupFailure }));
-            expect(String(failure)).toContain('process_exited');
+            expect(String(failure)).toContain(nativeMessage);
             expect(String(failure)).not.toContain(sentinel);
             expect(JSON.stringify(failure)).not.toContain(sentinel);
             expect(JSON.stringify(warn.mock.calls)).not.toContain(sentinel);
         }, {
             nativeProcessResult: { termination: { observed, requestedBy: { kind: 'none' } },
-                stdout: new Uint8Array(), stderr: new TextEncoder().encode(sentinel),
+                stdout: new Uint8Array(), stderr: new TextEncoder().encode(`${nativeMessage}\ntoken=${sentinel}`),
                 stdoutTruncated: false, stderrTruncated: false },
             logger: { debug() {}, warn },
             skills: { pluginRoot: '/fixture', skillsRoot: '/fixture/skills', items: [], nativeDisables: [] },

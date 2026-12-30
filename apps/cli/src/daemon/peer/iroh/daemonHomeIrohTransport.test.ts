@@ -176,8 +176,10 @@ describe('prepareDaemonHomeIrohTransport', () => {
     { canonicalPath: '/a', localPath: '/a/', declaredAddress: true },
     { canonicalPath: '/a', localPath: '/b', declaredAddress: false },
     { canonicalPath: '/a', localPath: '/', declaredAddress: false },
-  ])('scopes the startup exception to the full declared address (%j)', async ({ canonicalPath, localPath, declaredAddress }) => {
-    const origin = descriptor.canonicalServerUrl;
+    { canonicalPath: '/a', localPath: '/a', declaredAddress: false, localAlias: 'https://127.0.0.1:48235' },
+  ])('scopes the startup exception to the full declared address (%j)', async ({ canonicalPath, localPath, declaredAddress, localAlias }) => {
+    const origin = localAlias ? 'https://localhost:48235' : descriptor.canonicalServerUrl;
+    const localServerUrl = (localAlias ?? origin) + localPath;
     const canonicalServerUrl = origin + canonicalPath;
     const bridge = 'http://127.0.0.1:48234';
     const contacted: string[] = [];
@@ -188,7 +190,7 @@ describe('prepareDaemonHomeIrohTransport', () => {
       runtime: { ensureHomeTunnel },
       profile: {
         serverUrl: canonicalServerUrl,
-        localServerUrl: origin + localPath,
+        localServerUrl,
         homeConnectionDescriptor: { ...descriptor, canonicalServerUrl,
           endpoints: [{ kind: 'https', url: canonicalServerUrl }, ...descriptor.endpoints] },
       },
@@ -212,7 +214,7 @@ describe('prepareDaemonHomeIrohTransport', () => {
       })).rejects.toMatchObject({ probe: { failure: { reason: 'missing' } } });
     }
     expect(ensureHomeTunnel).toHaveBeenCalledTimes(declaredAddress ? 1 : 0);
-    expect(contacted[0]?.replace(/\/$/u, '')).toBe((origin + localPath).replace(/\/$/u, ''));
+    expect(contacted[0]?.replace(/\/$/u, '')).toBe(localServerUrl.replace(/\/$/u, ''));
   });
 
   it('keeps certificate loss on the selected HTTPS route', async () => {
@@ -243,6 +245,100 @@ describe('prepareDaemonHomeIrohTransport', () => {
       expect(ensureHomeTunnel).not.toHaveBeenCalled();
     } finally {
       await result.release();
+    }
+  });
+
+  it('uses the saved HTTPS route before Iroh and never probes the announced HTTP route', async () => {
+    const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
+      'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
+    try {
+      await withTempDir('happier-daemon-https-proxy-', async homeDir => {
+        envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined,
+          HAPPIER_SERVER_URL: undefined, HAPPIER_LOCAL_SERVER_URL: undefined,
+          HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
+        reloadConfiguration();
+        const proxy = 'https://proxy.example.test';
+        const privateOrigin = 'http://home.local:3005';
+        const bridge = 'http://127.0.0.1:48123';
+        const profile = await addServerProfile({ name: 'Proxy Home', serverUrl: proxy, webappUrl: proxy, use: true });
+        await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: profile.id, observation: 'exact',
+          descriptor: { ...descriptor, canonicalServerUrl: privateOrigin,
+            endpoints: [{ kind: 'https', url: privateOrigin }, ...descriptor.endpoints] } });
+        const contacted: string[] = [];
+        const transport = await prepareDaemonHomeIrohTransport({
+          profile: await getServerProfile(profile.id), applicationCarrierEligibility: 'automatic', token: 'fixture-account-token',
+          runtime: { available: true, ensureHomeTunnel: async () => ({
+            runtimeOrigin: bridge, observedPath: 'direct', release: async () => {},
+          }) } as never,
+          probe: async ({ serverUrl }) => {
+            contacted.push(serverUrl);
+            return serverUrl === proxy ? { status: 'server_unreachable' } : { status: 'ready' };
+          },
+          publishRuntimeOrigin: () => () => {},
+        });
+        try {
+          expect(transport.carrier).toBe('iroh');
+          expect(contacted[0]).toBe(proxy);
+          expect(contacted).toContain(bridge);
+          expect(contacted).not.toContain(privateOrigin);
+        } finally {
+          await transport.release();
+        }
+      });
+    } finally {
+      envScope.restore();
+      reloadConfiguration();
+    }
+  });
+
+  it.each(['saved', 'invocation'] as const)('uses the %s forward and keeps the HTTPS enrollment address', async forwardSource => {
+    const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
+      'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
+    try {
+      await withTempDir('happier-daemon-home-forward-', async homeDir => {
+        envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined,
+          HAPPIER_SERVER_URL: undefined, HAPPIER_LOCAL_SERVER_URL: undefined,
+          HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
+        reloadConfiguration();
+        const proxy = 'https://proxy.example.test';
+        const announcedUrl = 'http://home.local:3005';
+        const forward = 'http://127.0.0.1:48540';
+        const profile = await addServerProfile({
+          name: 'Proxy Home', serverUrl: proxy, webappUrl: proxy, use: true,
+          ...(forwardSource === 'saved' ? { localServerUrl: forward } : {}),
+        });
+        expect(await adoptServerProfileHomeConnectionDescriptor({
+          expectedProfileId: profile.id, observation: 'exact',
+          descriptor: { ...descriptor, canonicalServerUrl: announcedUrl,
+            endpoints: [{ kind: 'https', url: announcedUrl }, ...descriptor.endpoints] },
+        })).toMatchObject({ outcome: 'updated' });
+        if (forwardSource === 'invocation') envScope.patch({ HAPPIER_LOCAL_SERVER_URL: forward });
+        reloadConfiguration();
+        expect(configuration.apiServerUrl).toBe(forward);
+
+        const contacted: string[] = [];
+        const transport = await prepareDaemonHomeIrohTransport({
+          runtime: null, profile: await resolveCurrentDaemonHomeProfile(), applicationCarrierEligibility: 'standard_only',
+          token: 'fixture-account-token',
+          probe: async ({ serverUrl }) => {
+            contacted.push(serverUrl);
+            return { status: 'ready' };
+          },
+        });
+        try {
+          expect.soft(resolveServerHttpBaseUrl()).toBe(forward);
+          expect(await resolveCurrentCliHomeTarget()).toMatchObject({
+            applicationUrl: proxy, canonicalAuthUrl: announcedUrl,
+          });
+          expect(contacted).toContain(forward);
+          expect(contacted).not.toContain(announcedUrl);
+        } finally {
+          await transport.release();
+        }
+      });
+    } finally {
+      envScope.restore();
+      reloadConfiguration();
     }
   });
 
@@ -1040,6 +1136,74 @@ describe('prepareDaemonHomeIrohTransport', () => {
       expectedServerIdentityId: descriptor.homeServerIdentityId });
     expect(transport.carrier).toBe('standard');
     await transport.release();
+  });
+
+  it('returns over the declared address as soon as a restarted Home answers there, not when the Iroh dial gives up', async () => {
+    vi.useFakeTimers();
+    // Fix the retry jitter so this outage always reaches the same first successful probe.
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    try {
+      const httpsUrl = 'https://public-home.example.test';
+      const startedAt = Date.now();
+      let homeReadyAt = startedAt;
+      const lateRelease = vi.fn(async () => undefined);
+      // The peer is gone with the Home; the native dial only ends at its own idle limit.
+      const ensureHomeTunnel = vi.fn(async () => {
+        await new Promise(resolve => setTimeout(resolve, 30_000));
+        return { runtimeOrigin: 'http://127.0.0.1:48123', observedPath: 'direct' as const, release: lateRelease };
+      });
+      let firstAnswerAt: number | undefined;
+      const probe = vi.fn(async () => {
+        if (Date.now() < homeReadyAt) {
+          return { status: 'server_unreachable' as const, errorMessage: 'connect ECONNREFUSED' };
+        }
+        firstAnswerAt ??= Date.now();
+        return { status: 'ready' as const };
+      });
+      const transport = await prepareDaemonHomeIrohTransport({
+        runtime: { ensureHomeTunnel },
+        profile: { serverUrl: httpsUrl, homeConnectionDescriptor: { ...descriptor, canonicalServerUrl: httpsUrl,
+          endpoints: [...descriptor.endpoints, { kind: 'https', url: httpsUrl }] } },
+        token: 'account-token',
+        probe,
+        publishRuntimeOrigin: () => () => {},
+      });
+
+      homeReadyAt = Date.now() + 6_000;
+      probe.mockClear();
+      firstAnswerAt = undefined;
+      let returnedAfterMs = Number.POSITIVE_INFINITY;
+      const outageStartedAt = Date.now();
+      const returned = transport.reacquire().then(readiness => {
+        returnedAfterMs = Date.now() - outageStartedAt;
+        return readiness;
+      });
+      await vi.advanceTimersByTimeAsync(31_000);
+
+      await expect(returned).resolves.toEqual({ status: 'ready' });
+      expect(transport.carrier).toBe('standard');
+      expect(returnedAfterMs).toBeLessThan(12_000);
+      expect(firstAnswerAt).toBe(outageStartedAt + returnedAfterMs);
+      // Growing pauses, not a tight loop against a Home that many computers are waiting for.
+      expect(probe.mock.calls.length).toBeLessThanOrEqual(7);
+      expect(lateRelease).toHaveBeenCalledOnce();
+
+      // A Home that stays away is asked no more often than by the connection owner's own tries.
+      homeReadyAt = Number.POSITIVE_INFINITY;
+      const firstTry = transport.reacquire();
+      await vi.advanceTimersByTimeAsync(31_000);
+      await expect(firstTry).resolves.toMatchObject({ status: 'server_unreachable' });
+      probe.mockClear();
+      const secondTry = transport.reacquire();
+      await vi.advanceTimersByTimeAsync(29_000);
+      expect(probe).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(2_000);
+      await expect(secondTry).resolves.toMatchObject({ status: 'server_unreachable' });
+      await transport.release();
+    } finally {
+      random.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it('keeps the selected Iroh lease published until a verified replacement is installed', async () => {

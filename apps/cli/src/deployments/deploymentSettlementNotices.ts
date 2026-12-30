@@ -86,6 +86,10 @@ export function createBackupSettlementNotices(host: BackupNoticeHost) {
     const degradedWriters = input.degradedWriters?.length ? [...new Set(input.degradedWriters)] : undefined;
     const incomplete = input.outcome === 'succeeded' && !!input.missingServices?.length;
     const recovered = input.outcome === 'succeeded' && !degradedWriters && !incomplete;
+    const status = recovered ? 'recovered' : incomplete ? 'incomplete' : input.missedSchedule ? 'missed'
+      : input.outcome === 'outcome_unknown' ? 'not confirmed' : 'failed';
+    const backupStatus = input.outcome === 'succeeded' && !incomplete && degradedWriters
+      ? 'backup made' : `${BACKUP_WORK[input.check]} ${status}`;
     const code = incomplete ? 'backup_source_not_running' : input.outcome === 'failed' && input.failureCode ? deploymentBackupFailureCodeV1(input.failureCode) : undefined;
     const reason = code ? readDeploymentRefusalRecoveryV1(code, { missingServices: input.missingServices })?.remedy : undefined;
     try {
@@ -100,9 +104,7 @@ export function createBackupSettlementNotices(host: BackupNoticeHost) {
         page: { kind: 'host', page: 'environment', targetLinkId: input.targetLinkId,
           environment: { serverId: host.serverId, projectSourceId: environment.environment.projectSourceId,
             environmentId: environment.environment.id } },
-        title: `${subjectName}: ${degradedWriters ? 'backup made, but not everything started again'
-          : `${BACKUP_WORK[input.check]} ${recovered ? 'recovered' : incomplete ? 'incomplete' : input.missedSchedule ? 'missed'
-            : input.outcome === 'outcome_unknown' ? 'not confirmed' : 'failed'}`}`,
+        title: `${subjectName}: ${backupStatus}${degradedWriters ? ', but not everything started again' : ''}`,
         type: 'update', healthPhase: recovered ? 'recovered' : 'open', resolved: false,
         ...((input.outcome === 'failed' || incomplete) && input.retryTarget && input.configRevision !== undefined
           ? { recoveryChoices: [{ actionId: DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1,
@@ -188,7 +190,10 @@ export function createDeploymentSettlementNotices(host: OwnServerDeploymentTarge
         readDeploymentNoticeSubject(host, environment, signal),
         deliveryRead,
       ]);
-      const rollbackChoice = rollbackHistory ? deploymentNoticeRollbackChoice(environment, receipt, history) : null;
+      // The scan skips the failed receipt's body. Reuse its settled activation
+      // evidence when the history stream confirms it is the latest attempt.
+      const noticeHistory = rollbackHistory?.isLatestReceipt() ? [receipt, ...history] : history;
+      const rollbackChoice = rollbackHistory ? deploymentNoticeRollbackChoice(environment, receipt, noticeHistory) : null;
       const deploymentLabel = projectDeploymentReceiptHistoryEntryV1(receipt).historyTitle;
       const healthyIncumbent = link.activeDeploymentId !== undefined && link.members.length > 0 && link.members.every(member =>
         receipt.content.machineResults.some(row => row.machineId === member.machineId && row.installationId === member.installationId

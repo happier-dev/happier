@@ -196,8 +196,6 @@ export function createAgentIsolationOperationContext(input: Readonly<{
   daemonObservation?: AgentIsolationDaemonObservation | null;
   signal: AbortSignal;
   providerEnvironmentKeys?: readonly string[];
-  onPrepareLaunch?: () => void;
-  onOperationRuntimeSelfRetired?: () => void;
   readMaterial(): AgentLaunchOperationMaterialization | undefined;
 }> & (Readonly<{
   memberIdentity: AgentIsolationMemberNativeIdentity;
@@ -250,11 +248,10 @@ export function createAgentIsolationOperationContext(input: Readonly<{
       ...(input.daemonObservation ? { daemonObservation: input.daemonObservation } : {}),
       localTransport: { agentUid: identity.agentUid, agentGid: identity.agentGid },
       launch: { managedHappierBinaryPath, runtimeHome: projected.runtimeHome,
-        providerEnvironmentKeys: input.providerEnvironmentKeys,
+        providerEnvironmentKeys: material.providerEnvironmentKeys ?? input.providerEnvironmentKeys,
         environment: projected.environment, selectedEnvironmentKeys: Object.keys(projected.environment),
         selectedMaterials: projected.selectedMaterials,
-        ...(projected.accountSettingsApplication ? { accountSettingsApplication: projected.accountSettingsApplication } : {}),
-        ...(input.onOperationRuntimeSelfRetired ? { onOperationRuntimeSelfRetired: input.onOperationRuntimeSelfRetired } : {}) } };
+        ...(projected.accountSettingsApplication ? { accountSettingsApplication: projected.accountSettingsApplication } : {}) } };
   };
   const onNativeLaunchFailure = member ? memberLaunchFailureRecovery(input) : undefined;
   return { requesterIdentity, managedHappierBinaryPath, ...(onNativeLaunchFailure ? { onNativeLaunchFailure } : {}),
@@ -264,7 +261,6 @@ export function createAgentIsolationOperationContext(input: Readonly<{
     read: () => read(),
     async prepareLaunch({ requesterIdentity, signal, sessionMcpContext, mcpLaunchMaterial }) {
       signal?.throwIfAborted(); input.signal.throwIfAborted();
-      input.onPrepareLaunch?.();
       if (requesterIdentity?.kind !== 'isolated') unavailable();
       if (member) requireAgentIsolationMaterialNativeIdentity(member, { ...requesterIdentity,
         homeServerIdentityId: input.requesterIdentity.homeServerIdentityId });

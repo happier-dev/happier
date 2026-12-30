@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { statSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename } from 'node:path';
 
-import { ensureSshAskpassScriptPath } from './sshAskpass.js';
+import { ensureSshAskpassScriptPath, SSH_PASSWORD_ENV } from './sshAskpass.js';
 
 describe('ensureSshAskpassScriptPath', () => {
   it('creates a user-scoped executable script under tmpdir and returns a stable path', () => {
@@ -26,5 +27,15 @@ describe('ensureSshAskpassScriptPath', () => {
     expect(basename(path)).toBe('askpass.cmd');
     const stat = statSync(path);
     expect(stat.isFile()).toBe(true);
+    // cmd.exe inserts %NAME% before it looks for & | < > ^, so the password would be read as commands.
+    expect(readFileSync(path, 'utf8')).not.toContain(`%${SSH_PASSWORD_ENV}%`);
   });
+
+  it.runIf(process.platform === 'win32').each(['a&b', 'a|b', 'a<b>c', 'a^b', 'a!b!', '%PATH%', 'two words', 'off'])(
+    'hands OpenSSH the exact password on Windows: %s', (password) => {
+      const printed = execFileSync('cmd.exe', ['/d', '/c', ensureSshAskpassScriptPath('win32')], {
+        env: { ...process.env, [SSH_PASSWORD_ENV]: password }, encoding: 'utf8',
+      });
+      expect(printed).toBe(`${password}\r\n`);
+    });
 });

@@ -4,7 +4,7 @@ import { placeDesignBlock } from './designBlocks.js';
 import { importDesignHtml } from './designMarkup.js';
 import { createDesignPackageAssetV1 } from './designPackageV1.js';
 import { applyDesignParameters, planDesignPlacementParameterEdit, planDesignPlacementParameterReset, projectDesignPlacementParameters } from './designParameters.js';
-import { DesignWorkV1Schema, editDesignWorkLayers } from './designWorkV1.js';
+import { DesignLayerEditV1Schema, DesignWorkV1Schema, editDesignWorkLayers } from './designWorkV1.js';
 
 const png = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 0]);
 const original = createDesignPackageAssetV1('image/png', png);
@@ -88,9 +88,27 @@ describe('applyDesignParameters', () => {
                 expect.objectContaining({ text: 'Legal' }),
                 expect.objectContaining({ text: 'compact' }),
                 expect.objectContaining({ attributes: { 'data-design-target': frames[row * 2 + 1]!.frameId } }),
-                expect.objectContaining({ attributes: { 'data-design-param': 'visible' }, styles: { display: row ? 'grid' : 'none' } }),
+                expect.objectContaining({ attributes: expect.objectContaining({ 'data-design-param': 'visible' }), styles: { display: row ? 'grid' : 'none' } }),
                 expect.objectContaining({ assetId: original.assetId, attributes: expect.objectContaining({ alt: 'Original image' }) }),
             ]));
+        }
+    });
+
+    it.each(['grid', 'flex', undefined])('restores display %s when a later Fill shows a hidden layer', display => {
+        let work = template();
+        work.parameters = work.parameters!.filter(parameter => parameter.key === 'visible');
+        let frameId = 'og';
+        work.frames[frameId]!.layerTree = importDesignHtml(
+            `<section data-design-param="visible"${display ? ` style="display:${display}"` : ''}><p>Badge</p></section>`,
+        );
+        for (const [visible, expected] of [[false, 'none'], [true, display]] as const) {
+            const [filled] = applyDesignParameters(work, media, { frameIds: [frameId], rows: [{ values: { visible } }] });
+            frameId = filled!.frames[0]!.frameId;
+            work = DesignWorkV1Schema.parse(JSON.parse(JSON.stringify(filled!.work)));
+            const { layerTree } = work.frames[frameId]!;
+            const layer = layerTree.nodes[layerTree.roots[0]!];
+            if (layer?.kind !== 'element') throw new Error('Expected the visibility target');
+            expect(layer.styles.display).toBe(expected);
         }
     });
 
@@ -186,29 +204,78 @@ describe('placed Design parameters', () => {
             const { operations } = planDesignPlacementParameterEdit(work, 'og', root, key, visible);
             work = editDesignWorkLayers(work, 'og', operations, revision + 1).work;
             expect(currentDisplay()).toBe(expected);
+            if (!visible) {
+                const restored = applyDesignParameters(DesignWorkV1Schema.parse(JSON.parse(JSON.stringify(work))), media, {
+                    frameIds: ['og'], rows: [{ values: { [key]: true } }],
+                })[0]!;
+                const placedLayer = restored.work.frames[restored.frames[0]!.frameId]!.layerTree.nodes[root];
+                expect(placedLayer?.kind === 'element' && placedLayer.styles.display).toBe(display);
+            }
         }
     });
 });
 
-// An empty source image has no asset that the reversible asset writer can restore.
-describe('placed image reset availability', () => {
-    it('does not mark a filled empty-image slot edited or offer an ineffective reset', () => {
-        const source = template();
-        const placed = placeDesignBlock({ id: 'hero', title: 'Hero', revision: 1,
-            layerTree: importDesignHtml('<img data-design-param="hero" alt="">'),
-            parameters: [{ key: 'hero', kind: 'image', label: 'Hero' }] }, 'library', id => `placed-${id}`);
-        const root = placed.layerTree.roots[0]!;
-        const unfilled = DesignWorkV1Schema.parse({ ...source, parameters: placed.parameters,
-            frames: { ...source.frames, og: { ...source.frames.og, layerTree: placed.layerTree } } });
-        const key = placed.parameters[0]!.key;
-        const [filled] = applyDesignParameters(unfilled, media, { frameIds: ['og'], rows: [{ values: {
-            [key]: { kind: 'asset', assetId: original.assetId, alt: 'New artwork' },
-        } }] });
-        const { work, frames } = filled!;
-        const frameId = frames[0]!.frameId;
-        expect(projectDesignPlacementParameters(work, frameId, root)).toMatchObject([
-            { value: { kind: 'asset', assetId: original.assetId }, edited: false },
-        ]);
-        expect(planDesignPlacementParameterReset(work, frameId, root, key).operations).toEqual([]);
-    });
+it('fills an empty placement, undoing, redoing and resetting its image through reopened Works', () => {
+    const source = template();
+    const placed = placeDesignBlock({ id: 'hero', title: 'Hero', revision: 1,
+        layerTree: importDesignHtml('<img data-design-param="hero" alt="">'),
+        parameters: [{ key: 'hero', kind: 'image', label: 'Hero' }] }, 'library', id => `placed-${id}`);
+    const root = placed.layerTree.roots[0]!;
+    const reopen = (work: unknown) => DesignWorkV1Schema.parse(JSON.parse(JSON.stringify(work)));
+    const frameId = 'og';
+    const unfilled = reopen({ ...source, parameters: placed.parameters,
+        frames: { ...source.frames, og: { ...source.frames.og, layerTree: placed.layerTree } } });
+    const key = placed.parameters[0]!.key;
+    const value = { kind: 'asset', assetId: original.assetId, alt: 'New artwork' };
+    const plan = planDesignPlacementParameterEdit(unfilled, frameId, root, key, value, media);
+    const commit = (work: typeof unfilled, operations: typeof plan.operations) =>
+        editDesignWorkLayers(work, frameId, DesignLayerEditV1Schema.array().parse(JSON.parse(JSON.stringify(operations))),
+            work.frames[frameId]!.frameRevision + 1);
+    const filled = commit(unfilled, plan.operations);
+    const opened = reopen(filled.work);
+    expect(projectDesignPlacementParameters(opened, frameId, root)).toMatchObject([
+        { value: { kind: 'asset', assetId: original.assetId }, edited: true },
+    ]);
+    const image = (work: typeof unfilled) => work.frames[frameId]!.layerTree.nodes[root];
+    const undone = commit(opened, filled.inverse);
+    expect(image(reopen(undone.work))).toEqual(image(unfilled));
+    const redone = commit(reopen(undone.work), undone.inverse);
+    expect(image(reopen(redone.work))).toEqual(image(opened));
+    const reset = planDesignPlacementParameterReset(redone.work, frameId, root, key);
+    const resetWork = reopen(commit(redone.work, reset.operations).work);
+    expect(image(resetWork)).toEqual(image(unfilled));
+    expect(projectDesignPlacementParameters(resetWork, frameId, root)).toMatchObject([{ value: undefined, edited: false }]);
+});
+
+it.each(['reset', 'edit'] as const)('uses the placement caption on a later Fill after a field %s and after Undo', operation => {
+    const source = template();
+    const placed = placeDesignBlock({ id: 'hero', title: 'Hero', revision: 1,
+        layerTree: importDesignHtml('<article><h1 data-design-param="caption">Template</h1><p data-design-param="credit">Studio</p></article>'),
+        parameters: [
+            { key: 'caption', kind: 'text', label: 'Caption', required: true, defaultValue: 'Template' },
+            { key: 'credit', kind: 'text', label: 'Credit', defaultValue: 'Studio' },
+        ] }, 'library', id => `placed-${id}`);
+    const frameId = 'og';
+    const root = placed.layerTree.roots[0]!;
+    const [caption, credit] = placed.parameters.map(parameter => parameter.key);
+    const reopen = (work: unknown) => DesignWorkV1Schema.parse(JSON.parse(JSON.stringify(work)));
+    const unfilled = reopen({ ...source, parameters: placed.parameters,
+        frames: { ...source.frames, og: { ...source.frames.og, layerTree: placed.layerTree } } });
+    const fill = (work: typeof unfilled, values: Record<string, string>, selected: string) =>
+        reopen(applyDesignParameters(work, media, { frameIds: [selected], rows: [{ values }] })[0]!.work);
+    const filled = fill(unfilled, { [caption!]: 'Personal', [credit!]: 'Designer' }, frameId);
+    const sheet = filled.roots[0]!;
+    const commit = (work: typeof unfilled, operations: Parameters<typeof editDesignWorkLayers>[2]) =>
+        editDesignWorkLayers(work, sheet, operations, work.frames[sheet]!.frameRevision + 1);
+    const plan = operation === 'reset'
+        ? planDesignPlacementParameterReset(filled, sheet, root, caption!)
+        : planDesignPlacementParameterEdit(filled, sheet, root, caption!, 'New headline');
+    const changed = commit(filled, plan.operations);
+    const expected = operation === 'reset' ? 'Template' : 'New headline';
+    const captions = (work: typeof unfilled) =>
+        projectDesignPlacementParameters(work, work.roots[0]!, root).map(field => field.value);
+    const saved = reopen(changed.work);
+    expect(captions(saved)).toEqual([expected, 'Designer']);
+    expect(captions(fill(saved, {}, sheet))).toEqual([expected, 'Designer']);
+    expect(captions(fill(reopen(commit(saved, changed.inverse).work), {}, sheet))).toEqual(['Personal', 'Designer']);
 });

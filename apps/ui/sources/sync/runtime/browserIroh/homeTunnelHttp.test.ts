@@ -1,3 +1,5 @@
+import { getEventListeners } from 'node:events';
+import { setImmediate } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -24,7 +26,7 @@ type StreamCall = 'read' | 'write' | 'finishWrite' | 'cancel' | 'close';
  * HTTP/1.1 bytes rather than against a mocked parser.
  */
 function createFakeHomeStream(
-    options: Readonly<{ remoteEndpointId?: string }> = {},
+    options: Readonly<{ remoteEndpointId?: string; onParkedRead?: () => void }> = {},
 ): Readonly<{
     stream: BrowserIrohStream;
     push: (payload: string | Uint8Array) => void;
@@ -74,6 +76,7 @@ function createFakeHomeStream(
             if (ended) return { bytes: new Uint8Array(), done: true };
             return await new Promise((resolve) => {
                 pendingRead = { maxBytes, resolve };
+                options.onParkedRead?.();
             });
         },
         write: async (bytes) => {
@@ -533,6 +536,50 @@ describe('sync/runtime/browserIroh/homeTunnelHttp', () => {
         const end = await reader.read();
         expect(end.done).toBe(true);
         expect(fake.countOf('close')).toBe(1);
+    });
+
+    it.each(['Home', 'persistent'] as const)('retains only active abort listeners for a long %s response', async (kind) => {
+        const parkedRead = createDeferred<void>();
+        const fake = createFakeHomeStream({ onParkedRead: () => parkedRead.resolve() });
+        const controller = new AbortController();
+        const registrations = vi.spyOn(AbortSignal.prototype, 'addEventListener');
+        let response: Response;
+        let signal: AbortSignal;
+        const chunks = 2_048;
+        fake.push(`HTTP/1.1 200 OK\r\nContent-Length: ${chunks + 1}\r\n\r\n`);
+        try {
+            response = kind === 'Home'
+                ? (await requesterFor(fake)('https://home.example.test/stream', { signal: controller.signal })).response
+                : await createBrowserIrohHttpConnectionRequester({ stream: fake.stream, expectedRemoteEndpointId: HOME_ENDPOINT_ID })
+                    .request('https://home.example.test/stream', { signal: controller.signal });
+            // Request derives its own signal from the caller signal.
+            signal = registrations.mock.contexts.filter(context => context !== controller.signal).at(-1) as AbortSignal;
+        } finally {
+            registrations.mockRestore();
+        }
+        const reader = response.body!.getReader();
+        const countListeners = () => getEventListeners(signal, 'abort').length;
+        const before = countListeners();
+        for (let chunk = 0; chunk < chunks; chunk += 1) {
+            fake.push('x');
+            await reader.read();
+        }
+        // The stream delivers a chunk before the underlying pull finishes.
+        await setImmediate();
+        const after = countListeners();
+        const reason = new Error('stop parked response');
+        const reading = expect(reader.read()).rejects.toBe(reason);
+        await parkedRead.promise;
+        const parked = countListeners();
+        controller.abort(reason);
+        try {
+            await reading;
+        } finally {
+            fake.end();
+        }
+        expect(fake.countOf('cancel')).toBe(1);
+        expect(fake.countOf('close')).toBe(1);
+        expect([before, after, parked - after, countListeners()]).toEqual([1, 1, kind === 'Home' ? 2 : 1, 0]);
     });
 
     it('decodes a chunked response through its trailer termination', async () => {

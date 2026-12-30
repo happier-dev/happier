@@ -21,7 +21,6 @@ import type { PreflightCatalogCleanupScope } from './preflightCatalogCleanupScop
 import { resolveAgentProbeVariant } from './resolveAgentProbeVariant';
 import { probeConfiguredAcpBackend } from './probeConfiguredAcpBackend';
 import { startAcpProbeSession } from './startAcpProbeSession';
-import { resolveProviderOwnedPreflightControlsProbeDecision } from './providerOwnedPreflightControlsProbePolicy';
 import { resolvePreflightSessionControlsProbeAdapter } from './resolvePreflightSessionControlsProbeAdapter';
 import { runPreflightSessionControlsProbe } from './runPreflightSessionControlsProbe';
 import { withPreflightSessionControlsProbeEnvironment } from './preflightSessionControlsProbeEnvironment';
@@ -37,11 +36,11 @@ export type ProbedAgentModesResult = Readonly<AgentSessionModesProbeObservation 
 
 const DEFAULT_PROBE_MODES_TIMEOUT_MS = 15_000;
 const PROBE_MODES_SUCCESS_TTL_MS = 24 * 60 * 60_000;
-const PROBE_MODES_FAILURE_TTL_MS = 60_000;
+const PROBE_MODES_FALLBACK_TTL_MS = 60_000;
 
 const agentModesProbeCache = new AsyncTtlCache<ProbedAgentModesResult>({
   successTtlMs: PROBE_MODES_SUCCESS_TTL_MS,
-  errorTtlMs: PROBE_MODES_FAILURE_TTL_MS,
+  errorTtlMs: 0,
 });
 const ProbeNonEmptyStringSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 const ProbeDescriptionSchema = lazyZodSchema(() => z.string());
@@ -178,9 +177,11 @@ export async function probeAgentModesBestEffort(params: {
   signal?: AbortSignal;
   deadlineSignal?: AbortSignal;
   cleanupScope?: PreflightCatalogCleanupScope;
+  bypassCache?: boolean;
   backendTarget?: BackendTargetRefV1;
   runtimeDescriptorV1?: RuntimeDescriptorV1;
   runtimeKindOverride?: string;
+  homeServerIds?: PreflightSessionControlsProbeParams['homeServerIds'];
   cwd: string;
   timeoutMs?: number;
   accountSettings?: Readonly<Record<string, unknown>> | null;
@@ -189,12 +190,14 @@ export async function probeAgentModesBestEffort(params: {
   machineAdmission?: SavedSecretOperationContextV1['machineAdmission'];
   secretSources?: Parameters<typeof probeConfiguredAcpBackend>[0]['secretSources'];
   pluginSettings?: AgentCliSessionCommandPluginSettingsV1;
+  withholdAccount?: boolean;
   credentials?: StoredCredentials | null;
   env?: NodeJS.ProcessEnv;
   materializedEnv?: Readonly<Record<string, string>>;
   acquireEnvironment?: PreflightSessionControlsProbeParams['acquireEnvironment'];
   commandArgsSuffix?: readonly string[];
   modelId?: string;
+  configOptionOverrides?: PreflightSessionControlsProbeParams['configOptionOverrides'];
   connectedServiceSelectionCacheKey?: string | null;
   profileCacheKey?: string | null;
 }): Promise<ProbedAgentModesResult> {
@@ -207,6 +210,8 @@ export async function probeAgentModesBestEffort(params: {
     runtimeCacheKey: params.runtimeCacheKey,
     runtimeDescriptorV1: params.runtimeDescriptorV1,
     runtimeKindOverride: params.runtimeKindOverride,
+    homeServerIds: params.homeServerIds,
+    configOptionOverrides: params.configOptionOverrides,
     probeKind: 'modes',
     backendTarget: params.backendTarget,
     accountSettings: params.accountSettings,
@@ -225,12 +230,12 @@ export async function probeAgentModesBestEffort(params: {
   });
 
   const cached = agentModesProbeCache.get(cacheKey);
-  if (cached?.kind === 'success' && agentModesProbeCache.isFresh(cached, nowMs)) return cached.value;
+  if (!params.bypassCache && cached?.kind === 'success' && agentModesProbeCache.isFresh(cached, nowMs)) return cached.value;
 
   return await agentModesProbeCache.runDedupe(cacheKey, async () => {
     const cached2 = agentModesProbeCache.get(cacheKey);
     const nowMs2 = Date.now();
-    if (cached2?.kind === 'success' && agentModesProbeCache.isFresh(cached2, nowMs2)) return cached2.value;
+    if (!params.bypassCache && cached2?.kind === 'success' && agentModesProbeCache.isFresh(cached2, nowMs2)) return cached2.value;
 
     const fallback = buildStatic(params.agentId);
     const preflightAdapter = await resolvePreflightSessionControlsProbeAdapter(params.agentId, params.catalogEntry).catch(() => null);
@@ -238,7 +243,7 @@ export async function probeAgentModesBestEffort(params: {
     // transport may differ from the Agent's interactive CLI.
     if (!preflightAdapter?.probeModesRaw && shouldFailClosedForMissingCli({ ...params, env })) {
       const unavailable = buildUnavailable(params.agentId);
-      agentModesProbeCache.setError(cacheKey, { nowMs: nowMs2, ttlMs: PROBE_MODES_FAILURE_TTL_MS });
+      agentModesProbeCache.setError(cacheKey);
       return unavailable;
     }
 
@@ -260,7 +265,11 @@ export async function probeAgentModesBestEffort(params: {
           commandArgsSuffix: params.commandArgsSuffix,
           runtimeDescriptorV1: params.runtimeDescriptorV1,
           runtimeKindOverride: params.runtimeKindOverride,
+          homeServerIds: params.homeServerIds,
+          configOptionOverrides: params.configOptionOverrides,
           probeKind: 'modes',
+          withholdAccount: params.withholdAccount,
+          bypassCache: params.bypassCache,
           cwd,
           timeoutMs,
           accountSettings: params.accountSettings ?? null,
@@ -275,17 +284,13 @@ export async function probeAgentModesBestEffort(params: {
         adapter: preflightAdapter,
         probeOnce: probePreflightModesOnce,
       });
-      const decision = resolveProviderOwnedPreflightControlsProbeDecision({
-        probeResult,
-        emptySuccess: 'unavailable',
-      });
-      if (decision.kind === 'success') {
-        const res: ProbedAgentModesResult = { ...fallback, availableModes: decision.value, source: 'dynamic' };
+      if (probeResult.kind === 'success') {
+        const res: ProbedAgentModesResult = { ...fallback, availableModes: probeResult.value, source: 'dynamic' };
         agentModesProbeCache.setSuccess(cacheKey, res, { nowMs: nowMs2, ttlMs: PROBE_MODES_SUCCESS_TTL_MS });
         return res;
       }
       const res = buildUnavailable(params.agentId);
-      agentModesProbeCache.setError(cacheKey, { nowMs: nowMs2, ttlMs: PROBE_MODES_FAILURE_TTL_MS });
+      agentModesProbeCache.setError(cacheKey);
       return res;
     }
 
@@ -312,7 +317,7 @@ export async function probeAgentModesBestEffort(params: {
           agentModesProbeCache.setSuccess(cacheKey, res, { nowMs: nowMs2, ttlMs: PROBE_MODES_SUCCESS_TTL_MS });
           return res;
         }
-        agentModesProbeCache.setSuccess(cacheKey, fallback, { nowMs: nowMs2, ttlMs: PROBE_MODES_FAILURE_TTL_MS });
+        agentModesProbeCache.setSuccess(cacheKey, fallback, { nowMs: nowMs2, ttlMs: PROBE_MODES_FALLBACK_TTL_MS });
         return fallback;
       }
 
@@ -320,11 +325,11 @@ export async function probeAgentModesBestEffort(params: {
         agentModesProbeCache.setSuccess(cacheKey, fallback, { nowMs: nowMs2, ttlMs: PROBE_MODES_SUCCESS_TTL_MS });
         return fallback;
       }
-      agentModesProbeCache.setSuccess(cacheKey, fallback, { nowMs: nowMs2, ttlMs: PROBE_MODES_FAILURE_TTL_MS });
+      agentModesProbeCache.setSuccess(cacheKey, fallback, { nowMs: nowMs2, ttlMs: PROBE_MODES_FALLBACK_TTL_MS });
       return fallback;
     } catch (error) {
       if (error instanceof AcpCatalogUnavailableError) throw error;
-      agentModesProbeCache.setSuccess(cacheKey, fallback, { nowMs: nowMs2, ttlMs: PROBE_MODES_FAILURE_TTL_MS });
+      agentModesProbeCache.setSuccess(cacheKey, fallback, { nowMs: nowMs2, ttlMs: PROBE_MODES_FALLBACK_TTL_MS });
       return fallback;
     }
   });

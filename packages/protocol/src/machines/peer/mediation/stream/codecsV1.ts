@@ -1,17 +1,27 @@
 import { lazyZodSchema } from '../../../../lazyZodSchema.js';
 import { z } from '../../../../zodRuntimePolicy.js';
 
-import { readCanonicalPaddedBase64DecodedLength } from '../../../../crypto/base64.js';
+import { getValidatedPaddedBase64DecodedLength, readCanonicalPaddedBase64DecodedLength } from '../../../../crypto/base64.js';
 
 const PositiveIntSchema = lazyZodSchema(() => z.number().check(z.int(), z.positive()));
-const NonNegativeIntSchema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative()));
-const Base64Schema = lazyZodSchema(() => z.string().check(z.superRefine((value, context) => {
+export const MachineLiveStreamBase64PayloadSchema = lazyZodSchema(() => z.string().check(z.superRefine((value, context) => {
   if (readCanonicalPaddedBase64DecodedLength(value) !== null) return;
   context.addIssue({
     code: "custom",
     message: 'Invalid base64 payload',
   });
 })));
+
+export function getMachineLiveStreamPayloadSizeAfterBase64Check(
+  encoded: string,
+  issues: z.core.$RefinementCtx['issues'],
+  field: 'payloadBase64' | 'payload',
+): number {
+  // The field check has already validated the alphabet and padding. Preserve
+  // the size issue reported alongside an invalid Base64 field.
+  if (issues.some((issue) => issue.code === 'custom' && issue.path?.[0] === field)) return 0;
+  return getValidatedPaddedBase64DecodedLength(encoded);
+}
 
 export function getMachineLiveStreamPayloadDecodedByteLength(payloadBase64: string): number {
   return readCanonicalPaddedBase64DecodedLength(payloadBase64) ?? 0;
@@ -57,48 +67,6 @@ export const MachineLiveStreamCodecNegotiationResultV1Schema = lazyZodSchema(() 
     }),
 ]));
 
-export const MachineLiveStreamPayloadV2Schema = lazyZodSchema(() => z.looseObject({
-    v: z.literal(1),
-    streamId: z.string().check(z.minLength(1)),
-    sequence: PositiveIntSchema,
-    timestampMs: NonNegativeIntSchema,
-    codecId: MachineLiveStreamCodecIdV1Schema,
-    payloadKind: z.enum(['image_frame', 'mjpeg_frame', 'h264_avcc']),
-    payloadEncoding: z.literal('binary_base64'),
-    payloadBase64: Base64Schema,
-    payloadSizeBytes: NonNegativeIntSchema,
-    keyframe: z.optional(z.boolean()),
-    width: z.optional(PositiveIntSchema),
-    height: z.optional(PositiveIntSchema),
-    orientation: z.optional(z.enum(['portrait', 'portraitUpsideDown', 'landscapeLeft', 'landscapeRight'])),
-    scale: z.optional(z.number().check(z.positive())),
-    pixelRatio: z.optional(z.number().check(z.positive())),
-    droppedFrames: z.optional(NonNegativeIntSchema),
-  }).check(z.superRefine((payload, ctx) => {
-    const decodedBytes = getMachineLiveStreamPayloadDecodedByteLength(payload.payloadBase64);
-    if (decodedBytes !== payload.payloadSizeBytes) {
-      ctx.addIssue({
-        code: "custom",
-        path: ['payloadSizeBytes'],
-        message: 'Live-stream payload advisory size must match decoded payload bytes',
-      });
-    }
-    if (payload.codecId === 'h264.avcc' && payload.payloadKind !== 'h264_avcc') {
-      ctx.addIssue({
-        code: "custom",
-        path: ['payloadKind'],
-        message: 'H.264 AVCC codec requires h264_avcc payloads',
-      });
-    }
-    if (payload.payloadKind === 'h264_avcc' && payload.codecId !== 'h264.avcc') {
-      ctx.addIssue({
-        code: "custom",
-        path: ['codecId'],
-        message: 'h264_avcc payloads require h264.avcc codec',
-      });
-    }
-  })));
-
 export type MachineLiveStreamCodecIdV1 = z.infer<typeof MachineLiveStreamCodecIdV1Schema>;
 export type MachineLiveStreamCodecNegotiationRequestV1 = z.infer<
   typeof MachineLiveStreamCodecNegotiationRequestV1Schema
@@ -106,7 +74,6 @@ export type MachineLiveStreamCodecNegotiationRequestV1 = z.infer<
 export type MachineLiveStreamCodecNegotiationResultV1 = z.infer<
   typeof MachineLiveStreamCodecNegotiationResultV1Schema
 >;
-export type MachineLiveStreamPayloadV2 = z.infer<typeof MachineLiveStreamPayloadV2Schema>;
 
 const MACHINE_LIVE_STREAM_AVCC_CHUNK_TYPES_BY_TAG_V1 = new Map<number, MachineLiveStreamAvccChunkTypeV1>(
   Object.entries(MACHINE_LIVE_STREAM_AVCC_ENVELOPE_TAGS_V1).map(([type, tag]) => [
@@ -157,17 +124,6 @@ export function negotiateMachineLiveStreamCodecV1(input: Readonly<{
 
   const commonCodec = firstCommonCodec(sourceCodecs, viewerCodecs);
   return commonCodec ? { ok: true, codecId: commonCodec } : { ok: false, reasonCode: 'no_common_codec' };
-}
-
-export function validateMachineLiveStreamPayloadCodecV1(input: Readonly<{
-  negotiatedCodecId: MachineLiveStreamCodecIdV1;
-  payload: unknown;
-}>): Readonly<{ ok: true } | { ok: false; reasonCode: 'invalid_payload' | 'codec_not_negotiated' }> {
-  const parsed = MachineLiveStreamPayloadV2Schema.safeParse(input.payload);
-  if (!parsed.success) return { ok: false, reasonCode: 'invalid_payload' };
-  return parsed.data.codecId === input.negotiatedCodecId
-    ? { ok: true }
-    : { ok: false, reasonCode: 'codec_not_negotiated' };
 }
 
 export type MachineLiveStreamAvccChunk = Readonly<{

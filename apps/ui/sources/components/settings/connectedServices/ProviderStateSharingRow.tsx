@@ -6,7 +6,7 @@ import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { SegmentedChoiceItem, type SegmentedChoiceOption } from '@/components/ui/lists/SegmentedChoiceItem';
 import { getPreferredLanguage, t } from '@/text';
-import type { AgentCore } from '@happier-dev/agents';
+import type { PluginAgentCapabilitiesV2 } from '@happier-dev/protocol/plugins/contributions/v2';
 import type { AgentId } from '@/agents/catalog/catalog';
 import type {
     ConnectedServicesProviderConfigSharingModeV1,
@@ -29,7 +29,7 @@ const UNSUPPORTED_PROVIDER_STATE_SHARING_CAPABILITY: ConnectedServicesProviderSt
 };
 
 type ConnectedServicesProviderStateSharingCapability = NonNullable<
-    NonNullable<AgentCore['connectedServices']>['providerStateSharing']
+    PluginAgentCapabilitiesV2['providerStateSharing']
 >;
 type ConnectedServicesProviderStateSharingUnavailableReason = NonNullable<
     | ConnectedServicesProviderStateSharingCapability['config']['unavailableReason']
@@ -38,7 +38,6 @@ type ConnectedServicesProviderStateSharingUnavailableReason = NonNullable<
 
 type ProviderStateSharingRowsProps = Readonly<{
     agentId: AgentId;
-    agentTitle: string;
     capability?: ConnectedServicesProviderStateSharingCapability | null;
     settings: ConnectedServicesProviderStateSharingSettingsV1;
 }>;

@@ -6,12 +6,15 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createTestSessionTranscriptSource, wrapWithSessionTranscriptSource } from '@/dev/testkit/sessionTranscriptSource';
 import { createSessionFileNativeTransferBoundary } from '@/components/sessions/files/sessionFileNativeTransferTestkit';
 import { createSessionFilesViewFixture, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 import { transferMachine } from '@/components/sessions/files/sessionFileTransferTestkit';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { SessionMediaInlineImages } from './SessionMediaInlineImages';
+import { SessionMessageMedia } from './SessionMessageMedia';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { TranscriptListShell } from '@/components/sessions/transcript/viewport/shell/TranscriptListShell';
 import { resolveMainTranscriptListShellFrame } from '@/components/sessions/transcript/viewport/shell/transcriptListShellCapabilities';
 import { createWebDomScrollObservation } from '@/components/sessions/transcript/viewport/driver/webDomObservation';
@@ -74,8 +77,8 @@ beforeAll(prepareSessionFilesViewTestkit);
 beforeEach(async () => {
     rejectDownloads = false;
     fileSystem.files.clear();
-    transfer = createSessionFileNativeTransferBoundary();
     const serverIdentityId = 'srv_session_media_images';
+    transfer = createSessionFileNativeTransferBoundary({ owner: { homeId: serverIdentityId, accountId: 'alice' } });
     const boundary = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://session-file-views.test', serverIdentityId,
         accountId: 'alice', machineId: 'm1', actionId: 'daemon.filesystem.download', tokenEpoch: 0,
         execute: (input, { target }) => {
@@ -113,6 +116,91 @@ afterEach(async () => {
 });
 
 describe('SessionMediaInlineImages', () => {
+    it('previews and opens path media from the mounted Home while another Home is active', async () => {
+        const mountedMachines = fixture.storage.getState().machineListByServerId[fixture.scope.serverId];
+        const active = await createSessionFilesViewFixture({
+            serverUrl: 'https://other-session-file-views.test', serverIdentityId: 'srv_other_session_media',
+            sessionId: 'other-session', machineId: 'other-machine', machine: null, machineCarrierOrigin: transfer.origin,
+            request: async (url, init) => new URL(String(url)).origin === transfer.origin
+                ? transfer.request(url, init) : new Response(null, { status: 404 }),
+        });
+        try {
+            // The test Home bootstrap replaces the visible Session map. Retain the mounted Home's hydrated records.
+            fixture.storage.setState(state => ({
+                isDataReady: true,
+                sessions: { ...state.sessions, [fixture.session.id]: fixture.session },
+                machineListByServerId: { ...state.machineListByServerId, [fixture.scope.serverId]: mountedMachines },
+            }));
+            expect(getActiveServerSnapshot().serverId).toBe(active.scope.serverId);
+            expect(fixture.storage.getState().machineListByServerId[active.scope.serverId] ?? []).toEqual([]);
+            const image = '.happier/uploads/artifacts/picture.png';
+            const video = '.happier/uploads/artifacts/recording.webm';
+            const sessionMedia = parseSessionMediaMessageMeta({ kind: 'session_media.v1', payload: { media: [
+                { id: 'picture', role: 'output', category: 'tool-artifact', mediaKind: 'image', mimeType: 'image/png',
+                    name: 'picture.png', path: image, sizeBytes: 3, origin: { source: 'tool-output' } },
+                { id: 'recording', role: 'output', category: 'tool-artifact', mediaKind: 'video', mimeType: 'video/webm',
+                    name: 'recording.webm', path: video, sizeBytes: 3, origin: { source: 'tool-output' } },
+            ] } });
+            const { WorkspaceProvider } = await import('@/components/appShell/workspace/WorkspaceProvider');
+            const { resolveCompactAppDestinations, hrefForDestinationRef, resolveDestinationRefFromHref } =
+                await import('@/components/appShell/destinations/compactAppDestinationCatalog');
+            const { useTranscriptFileLinks } = await import('@/components/sessions/transcript/useTranscriptFileLinks');
+            const source = createTestSessionTranscriptSource({ sessionId: fixture.session.id, serverId: fixture.scope.serverId,
+                workspacePath: fixture.scope.rootPath, navigate: () => {},
+                interaction: { canOpenFiles: true, canSendMessages: false, canApprovePermissions: false } });
+            const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: true, workflows: false, friends: false } });
+            let navigation: import('@/components/appShell/workspace/WorkspaceNavigationContext').WorkspaceNavigationContextValue | undefined;
+            function MountedMedia() {
+                const links = useTranscriptFileLinks({ sessionId: fixture.session.id, workspacePath: fixture.scope.rootPath, canOpenFiles: true });
+                return <SessionMessageMedia sessionId={fixture.session.id} serverId={links.sessionAddress?.serverId}
+                    sessionMedia={sessionMedia} attachments={null} onOpenPath={links.openPath} canOpenFiles canPreviewMedia />;
+            }
+            const screen = await fixture.render(<WorkspaceProvider enabled catalog={catalog}>{owner => {
+                navigation = owner;
+                return wrapWithSessionTranscriptSource(<MountedMedia />, source);
+            }}</WorkspaceProvider>);
+            await vi.waitFor(() => {
+                const picture = screen.findByTestId(`message-session-media-inline-image-preview:${image}`);
+                expect(picture?.type).toBe('ExpoImage');
+                expect(fileSystem.files.get(picture?.props.source.uri)).toEqual([97, 98, 99]);
+                expect(screen.root.findAllByType('VideoView')).toHaveLength(1);
+            });
+            const { Modal } = await import('@/modal');
+            vi.mocked(Modal.show).mockClear();
+            screen.pressByTestId(`message-session-media-inline-image:${image}`);
+            const items = vi.mocked(Modal.show).mock.lastCall?.[0]?.props?.items;
+            expect(items).toHaveLength(2);
+            const { SessionStoredImageThumbnail } = await import('./SessionStoredImageThumbnail');
+            const toolPicture = await fixture.render(<SessionStoredImageThumbnail sessionId={fixture.session.id}
+                serverId={fixture.scope.serverId} machineId={null} storage="session"
+                media={sessionMedia!.inlineImages} mediaPreviewEnabled testID="tool-picture" />);
+            await vi.waitFor(() => expect(toolPicture.findByTestId(`tool-picture-inline-image-preview:${image}`)?.type).toBe('ExpoImage'));
+            toolPicture.pressByTestId(`tool-picture-inline-image:${image}`);
+            expect(vi.mocked(Modal.show).mock.lastCall?.[0]?.props?.items?.[0]?.targetSession)
+                .toEqual({ sessionId: fixture.session.id, serverId: fixture.scope.serverId });
+            await toolPicture.unmount();
+            for (const [index, path] of [image, video].entries()) {
+                expect(items[index].targetSession).toEqual({ sessionId: fixture.session.id, serverId: fixture.scope.serverId });
+                expect(items[index].source.source).toMatchObject({ kind: 'session', serverId: fixture.scope.serverId, filePath: path });
+                await act(async () => items[index].openFile());
+                await vi.waitFor(() => {
+                    const opened = Object.values(navigation?.state.tabs ?? {}).flatMap(tab => {
+                        const href = hrefForDestinationRef(catalog, tab.target);
+                        const target = href ? resolveDestinationRefFromHref(catalog, href) : null;
+                        if (!target) return [];
+                        const query = new URLSearchParams(target.params);
+                        return query.has('fileView') ? [[query.get('serverId'), query.get('path')]] : [];
+                    });
+                    expect(opened).toContainEqual([fixture.scope.serverId, path]);
+                });
+            }
+            expect(getActiveServerSnapshot().serverId).toBe(active.scope.serverId);
+            await screen.unmount();
+        } finally {
+            await active.dispose();
+        }
+    });
+
     it.each([
         ['video', 'policy_revoked'], ['video', 'session_closed'], ['video', 'user_stopped'], ['video', undefined], ['image', 'policy_revoked'],
     ] as const)(

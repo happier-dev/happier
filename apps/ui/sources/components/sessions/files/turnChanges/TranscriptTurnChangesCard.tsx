@@ -57,6 +57,7 @@ export const TranscriptTurnChangesCard = React.memo(function TranscriptTurnChang
         [canOpen, props.sessionId, props.serverId, props.repositoryRelative, repositoryRoot, openedRepositoryRoot]);
     const openFile = React.useCallback((path: string) => {
         if (!canOpenFileLinks) return;
+        if (props.filesDestination === 'workspace') { openPath(path); return; }
         fireAndForget((async () => {
             const anchor = props.firstHunkAnchors?.[path];
             const options = { view: 'changes' as const, changesScope: { kind: 'turn' as const, turnId: props.turnId },
@@ -75,15 +76,15 @@ export const TranscriptTurnChangesCard = React.memo(function TranscriptTurnChang
             setOpenedRepositoryRoot(fileRoot);
             openPath(path, { ...options, rootPath: fileRoot });
         })(), { tag: 'TranscriptTurnChangesCard.openFile' });
-    }, [canOpenFileLinks, openPath, openedRepositoryRoot, props.firstHunkAnchors, props.repositoryRelative, props.serverId, props.sessionId, props.turnId, rootPath]);
+    }, [canOpenFileLinks, openPath, openedRepositoryRoot, props.filesDestination, props.firstHunkAnchors, props.repositoryRelative, props.serverId, props.sessionId, props.turnId, rootPath]);
     const walkThrough = React.useMemo(() => {
-        if (!navigate || !canOpen) return null;
+        if (!navigate || !canOpen || props.filesDestination === 'workspace') return null;
         const href = buildSessionDetailsHref({
             sessionId: props.sessionId, serverId: props.serverId ?? null,
             details: { kind: 'scmReview', comparison: { kind: 'turnCheckpoint', turnId: props.turnId }, view: 'walkthrough' },
         });
         return () => navigate(href);
-    }, [canOpen, navigate, props.serverId, props.sessionId, props.turnId]);
+    }, [canOpen, navigate, props.filesDestination, props.serverId, props.sessionId, props.turnId]);
     // A copied Session brings the sandbox's changes back to its recorded source folder, reviewed first.
     const returnSource = useSessionProjectFilesReturnSource(props.sessionId, props.serverId);
     const sourceMachineName = useServerScopedMachineLabel(returnSource?.serverId ?? null, returnSource?.machineId ?? null);

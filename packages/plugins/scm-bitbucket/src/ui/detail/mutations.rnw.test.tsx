@@ -47,6 +47,8 @@ let completedMutations = 0;
 let readResults: Readonly<Record<string, JsonValue>> = {};
 /** Further proposals the linked review returns after the fixture's own one. */
 let extraProposals: readonly Readonly<Record<string, JsonValue>>[] = [];
+/** Replaces the proposals' answer: none linked, or a read that failed. */
+let proposalsRead: 'linked' | 'none' | 'failed' = 'linked';
 
 /** One Bitbucket comment page, at whichever resolution the case needs. */
 function commentsResult(
@@ -126,6 +128,8 @@ async function mountDetail(
           recorded.push({ action, input });
           if (nextActionError !== null) throw nextActionError;
           if (action === 'reviews.comments.list') {
+            if (proposalsRead === 'failed') throw new Error('The proposals could not be read.');
+            if (proposalsRead === 'none') return { items: [], cursor: null } as JsonValue;
             const revision = FIXTURE.detailInput.observation.snapshot.reviewRevision;
             if (revision === undefined) throw new Error('fixture must expose a review revision');
             return {
@@ -175,6 +179,7 @@ async function mountDetail(
 afterEach(async () => {
   recorded.splice(0);
   extraProposals = [];
+  proposalsRead = 'linked';
   readResults = {};
   embeddedReview = false;
   nextActionError = null;
@@ -297,6 +302,22 @@ describe('the mounted Bitbucket Cloud pull-request writes', () => {
     expect(submitted.input.publicationPlan.entries.map((entry) => entry.happierCommentId)).toEqual(['review-comment-1']);
     expect(submitted.input.publicationPlan.verdict.body).toContain('Looks right once the invariant is named.');
     expect(submitted.input.publicationPlan.verdict.body).toContain('Reviewed with Happier');
+  });
+
+  it.each(['none', 'failed'] as const)('offers no reply control without a proposal, and says only when the read failed (%s)', async (answer) => {
+    proposalsRead = answer;
+    readResults = { [BITBUCKET_TRIAGE_DETAIL_ACTION_IDS.listComments]: commentsResult([{ id: '9001', resolution: 'unresolved' }]) };
+    const detail = await mountDetail({
+      ...FIXTURE.detailInput,
+      linkedSessions: [{ sessionId: 'session-review-1', displayTitle: 'Review this pull request' }],
+    } as unknown as JsonValue);
+    await detail.press(await detail.getByRole('tab', { name: 'Activity' }));
+    const said = () => document.body.textContent?.includes('Proposed review comments are unavailable') ?? false;
+    await act(async () => { await expect.poll(said).toBe(answer === 'failed'); });
+    expect(document.body.textContent).toContain('Please rename this');
+    expect(detail.controls.presentation('Post reply')).toBeUndefined();
+    await expect(detail.queryByText('Reply with a review proposal')).resolves.toBeUndefined();
+    await expect(detail.queryByText('No proposed review comment is linked to this entry yet.')).resolves.toBeUndefined();
   });
 
   it('reads the pull request again and holds every publish control after an unreadable answer', async () => {
@@ -605,7 +626,7 @@ describe('the mounted Bitbucket comment-resolution writes', () => {
     return detail;
   }
 
-  it('offers Resolve on an open thread and sends that exact comment', async () => {
+  it('updates the same comment and offers the opposite action after each confirmation', async () => {
     nextResult = { kind: 'applied', resolution: 'resolved' } as unknown as JsonValue;
     const detail = await openComments([{ id: '9001', resolution: 'unresolved' }]);
 
@@ -627,6 +648,20 @@ describe('the mounted Bitbucket comment-resolution writes', () => {
     }]);
     await expect(detail.queryByText('Resolved. Bitbucket confirmed this thread is resolved.'))
       .resolves.toBeDefined();
+    await expect(detail.getByText('#9001 · Resolved')).resolves.toBeDefined();
+    expect(detail.controls.presentation('Resolve')).toBeUndefined();
+    expect(detail.controls.presentation('Reopen')).toBeDefined();
+
+    nextResult = { kind: 'applied', resolution: 'unresolved' };
+    await act(async () => detail.controls.press('Reopen'));
+
+    await expect(detail.getByText('#9001 · Open')).resolves.toBeDefined();
+    expect(detail.controls.presentation('Reopen')).toBeUndefined();
+    expect(detail.controls.presentation('Resolve')).toBeDefined();
+    expect(recordedWrites().at(-1)).toMatchObject({
+      action: { localId: BITBUCKET_TRIAGE_MUTATION_ACTION_IDS.unresolveComment },
+      input: { commentId: '9001' },
+    });
   });
 
   it('offers Reopen, and only Reopen, on a thread that already reads resolved', async () => {

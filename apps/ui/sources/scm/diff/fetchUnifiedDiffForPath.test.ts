@@ -29,6 +29,12 @@ describe('fetchUnifiedDiffForPath', () => {
         expect(requests).toBe(1);
     });
 
+    it.each(['document binary files here', 'git binary patch'])('preserves an added line containing %s', async (line) => {
+        const diff = patch.replace('+after', `+${line}`);
+        const request = { ...input(), loadDiff: async () => ({ success: true, diff }) };
+        expect(await fetchUnifiedDiffForPath(request)).toEqual({ success: true, diff });
+    });
+
     it('explicit refresh replaces the cached patch even before the snapshot advances', async () => {
         let version = 0;
         const request = { ...input(), loadDiff: async () => ({ success: true, diff: patch.replace('after', `after${++version}`) }) };

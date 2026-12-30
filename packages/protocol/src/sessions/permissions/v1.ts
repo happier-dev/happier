@@ -5,6 +5,7 @@ import { PluginContributionLocalIdSchema } from '../../plugins/contributionIdent
 import { PluginIdSchema } from '../../plugins/pluginId.js';
 import { AgentPermissionIntentV1Schema } from '../../runtime/permissionIntentV1.js';
 import { SessionIdSchema, TurnIdSchema } from '../idsV1.js';
+import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
 import { NativePermissionChoiceAnswerV1Schema, NativePermissionChoicesV1Schema, NativePermissionChoiceAvailabilityV1Schema } from './respondRpcParamsV1.js';
 import { asProtocolZod } from "../../plugins/actions/internalProtocolZodAdapter.js";
 
@@ -196,6 +197,8 @@ const SessionPermissionRemotePendingPermissionRequestV1Schema = lazyZodSchema(()
    * permission by (sessionId, turnId, requestId), never by requestId alone.
    */
   turnId: TurnIdSchema,
+  // The host-accepted input that started this turn, when the live owner knows it.
+  startingInputId: z.optional(PendingLocalIdSchema),
   createdAtMs: z.number().check(z.int(), z.nonnegative()),
   allowedScopes: SessionPermissionRemoteAllowedScopesV1Schema,
   agentRequestSummary: SessionPermissionRemotePermissionSummaryV1Schema,
@@ -205,6 +208,8 @@ const SessionPermissionRemotePendingUserActionRequestV1Schema = lazyZodSchema(()
   kind: z.literal('user_action'),
   requestId: SessionPermissionRequestIdV1Schema,
   turnId: TurnIdSchema,
+  // The host-accepted input that started this turn, when the live owner knows it.
+  startingInputId: z.optional(PendingLocalIdSchema),
   createdAtMs: z.number().check(z.int(), z.nonnegative()),
   agentRequestSummary: SessionPermissionRemoteUserActionSummaryV1Schema,
 }));
@@ -406,4 +411,15 @@ export const SessionPermissionRemoteGrantRevokeOutputV1Schema = lazyZodSchema(()
   }),
 ]));
 export type SessionPermissionRemoteGrantRevokeOutputV1 = z.infer<typeof SessionPermissionRemoteGrantRevokeOutputV1Schema>;
+/** Stable causes stored in the existing terminal permission reason. */
+export const PLAN_WRITE_REFUSED_REASON_V1 = 'plan_write_refused';
+export const READ_ONLY_WRITE_REFUSED_REASON_V1 = 'read_only_write_refused';
+export type WorkspaceWriteRefusalReasonV1 =
+  | typeof PLAN_WRITE_REFUSED_REASON_V1
+  | typeof READ_ONLY_WRITE_REFUSED_REASON_V1;
+
+export function readWorkspaceWriteRefusalReasonV1(value: unknown): WorkspaceWriteRefusalReasonV1 | undefined {
+  return value === PLAN_WRITE_REFUSED_REASON_V1 || value === READ_ONLY_WRITE_REFUSED_REASON_V1 ? value : undefined;
+}
+
 export * from './questionV1.js';

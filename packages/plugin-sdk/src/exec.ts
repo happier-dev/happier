@@ -66,6 +66,8 @@ export interface SystemToolsService {
 }
 
 export interface ExecService {
+    /** Whether this host can send Ctrl-C through an Exec process's launch handle. */
+    readonly supportsProcessInterrupt?: true;
     readonly agentCli: AgentCliReadinessService;
     readonly systemTools: SystemToolsService;
     /** Read selected inherited values from this invocation's captured Session
@@ -73,6 +75,8 @@ export interface ExecService {
      * this does not widen the environment automatically inherited by children.
      */
     readEnvironment?(keys: readonly string[]): Readonly<Record<string, string>>;
+    /** Prepare the managed Chrome executable on the Machine running this invocation. */
+    prepareManagedBrowser?(options?: Readonly<{ signal?: AbortSignal }>): Promise<string>;
     /** Prepare one transient Unix transport leaf for this held native identity.
      * The returned qualifier prepares its native-owned alias parent on server
      * launch; clients retain their original qualifier and use nativeProxy.

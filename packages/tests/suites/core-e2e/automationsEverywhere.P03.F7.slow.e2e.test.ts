@@ -51,8 +51,9 @@ describe('Shared approval profiles: contributed target admission', () => {
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } });
     expect(spawned.ok, JSON.stringify(spawned)).toBe(true);
     if (!spawned.ok) throw new Error(spawned.errorCode);
-    const session = SessionSpawnNewActionResultV1Schema.parse(spawned.result);
-    if (session.type !== 'success') throw new Error('Contributed profile Session did not start');
+    const spawnResult = SessionSpawnNewActionResultV1Schema.parse(spawned.result);
+    if (spawnResult.type !== 'success') throw new Error('Contributed profile Session did not start');
+    const session = spawnResult;
     const action = { pluginId: 'acme.approval-profile-deploy', localId: 'deploy' };
     const actionId = formatQualifiedPluginActionId(action);
     const pluginRoot = join(testDir, 'deploy-plugin');
@@ -105,10 +106,21 @@ describe('Shared approval profiles: contributed target admission', () => {
     const invoke = () => fixture!.executeSessionMcpAction(actor,
       { sessionId: session.sessionId, logPath: agent.logPath }, 'action.invoke', input);
     async function pickProfile(approvalProfileId: string) {
-      const stored = await fetchSessionV2(fixture!.server.baseUrl, actor.credentials.token, session.sessionId);
-      expect(await actor.executeAsPerson('session.approval_profile.set', { sessionId: session.sessionId,
-        serverId: fixture!.serverId, expectedMetadataRevision: stored.metadataVersion, approvalProfileId }))
-        .toMatchObject({ ok: true });
+      // The App picks against the Session it shows. The finished turn may still write Session metadata: the App then
+      // keeps the person's choice, shows the newer Session and lets the person apply it again.
+      const readRevision = async () => (await fetchSessionV2(fixture!.server.baseUrl, actor.credentials.token,
+        session.sessionId)).metadataVersion;
+      await actor.withPersonActionClient(async execute => {
+        for (let expectedMetadataRevision = await readRevision(); ;) {
+          const picked = await execute('session.approval_profile.set', { sessionId: session.sessionId,
+            serverId: fixture!.serverId, expectedMetadataRevision, approvalProfileId });
+          if (picked.ok) return;
+          expect(picked, JSON.stringify(picked)).toMatchObject({ errorCode: 'conflict' });
+          const currentRevision = await readRevision();
+          expect(currentRevision, 'A refused choice names a Session that did change').toBeGreaterThan(expectedMetadataRevision);
+          expectedMetadataRevision = currentRevision;
+        }
+      });
     }
     await pickProfile(profiles[0]!);
     const asked = await invoke();

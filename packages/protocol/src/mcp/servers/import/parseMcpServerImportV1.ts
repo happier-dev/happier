@@ -38,10 +38,22 @@ function decodeConfig(value: string): unknown {
     return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(decodeBase64(value, 'base64url')));
 }
 
+export function readMcpServerInstallLinkRefusalV1(server: McpServerCatalogEntryV1) {
+    if (server.remote?.auth && server.transport !== 'http') return 'invalid-install-auth';
+    if (server.remote?.urlTemplate) return 'invalid-install-url-template';
+    if (server.stdio?.cwd) return 'invalid-install-working-directory';
+    return null;
+}
+
+export function canEncodeMcpServerInstallLinkV1(server: McpServerCatalogEntryV1): boolean {
+    return readMcpServerInstallLinkRefusalV1(server) === null;
+}
+
 /** Share configuration and required value names; never serialize value refs or sign-in state. */
 export function encodeMcpServerInstallLinkV1(server: McpServerCatalogEntryV1, webappUrl: string): string {
     const auth = McpServerCatalogEntryV1Schema.shape.remote._zod.def.innerType.shape.auth.parse(server.remote?.auth);
-    if (auth && server.transport !== 'http') throw new Error('invalid-install-auth');
+    const refusal = readMcpServerInstallLinkRefusalV1(server);
+    if (refusal) throw new Error(refusal);
     const payload = { name: server.name, ...(server.title ? { title: server.title } : {}), transport: server.transport,
         ...(server.transport === 'stdio' ? { command: server.stdio!.command, args: server.stdio!.args } : { url: server.remote!.url }),
         ...(auth ? { auth } : {}),
@@ -217,8 +229,22 @@ function parseRegistryServer(raw: unknown): ParseMcpServerImportV1Result {
     const server = readMcpRegistryServerV1(raw);
     const selected = selectMcpRegistryServerTransportV1(server);
     const supplied: Record<string, ValueRefV1> = {};
-    for (const input of selected.inputs) supplied[input.name] = { t: 'literal', v: input.value ?? input.default ?? input.choices?.[0]
-        ?? `\${input:${mcpImportValueInputIdV1(server.name, input.target, input.name)}}` };
+    const inputs = new Map<string, ImportedMcpInputDefinitionV1>();
+    for (const input of selected.inputs) {
+        if (input.value !== undefined && input.variables) {
+            for (const [name, variable] of Object.entries(input.variables)) {
+                const inputId = mcpImportValueInputIdV1(server.name, input.target, name);
+                supplied[name] = { t: 'literal', v: `\${input:${inputId}}` };
+                const suggestedValue = variable.value ?? variable.default ?? variable.choices?.[0];
+                inputs.set(inputId, { inputId, title: name, secret: variable.secret, suggestedEnvVarName: envToken(input.name),
+                    ...(variable.description ? { description: variable.description } : {}),
+                    ...(suggestedValue !== undefined ? { suggestedValue } : {}) });
+            }
+            continue;
+        }
+        supplied[input.name] = { t: 'literal', v: input.value ?? input.default ?? input.choices?.[0]
+            ?? `\${input:${mcpImportValueInputIdV1(server.name, input.target, input.name)}}` };
+    }
     const mapped = mapMcpRegistryServerV1({ server, id: 'import-preview', name: 'import_preview', nowMs: 0, inputs: supplied });
     if (!mapped.ok) throw new Error('unresolved-server-json-arguments');
     const entry = mapped.entry;
@@ -227,7 +253,6 @@ function parseRegistryServer(raw: unknown): ParseMcpServerImportV1Result {
         if (value === null) throw new Error('unresolved-server-json-value');
         return value;
     };
-    const inputs = new Map<string, ImportedMcpInputDefinitionV1>();
     const draft = parseServer(server.name, { title: server.title, description: server.description,
         ...(entry.stdio ? { command: entry.stdio.command, args: entry.stdio.args } : { url: entry.remote!.url, transport: entry.transport,
             headers: Object.fromEntries(Object.entries(entry.remote!.headers).map(([key, ref]) => [key, render(ref)])) }),

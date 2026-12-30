@@ -6,6 +6,10 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
 import type { sync as syncInstance } from '@/sync/sync';
 import { createDeferred, renderScreen } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { selectActiveTestHomeForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
+import { deleteServerFeaturesSnapshot, primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import type { Modal } from '@/modal';
 import * as serverScopedMachineRpc from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { t } from '@/text';
@@ -13,6 +17,7 @@ import {
     applyComposerPresentationTransaction,
     createComposerPresentationHostHandlers,
     createComposerPresentationTransactionApplier,
+    readMountedComposerPickedAttachments,
     readComposerPresentationSnapshot,
 } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import {
@@ -88,6 +93,7 @@ const participantAccountBindingState = vi.hoisted(() => ({
     }>>(),
 }));
 const pluginSurfaceHostSpy = vi.hoisted(() => vi.fn());
+const participantFeatureFixture = vi.hoisted(() => ({ useHomeSnapshots: false }));
 
 const issueAttachmentCatalogEntry = {
     id: 'acme.issues/issue',
@@ -425,18 +431,23 @@ vi.mock('@/components/plugins/surfaces/PluginContextualResourceStoreProvider', (
         children: (snapshot: null) => React.ReactNode;
     }>) => <>{props.children(null)}</>,
 }));
-vi.mock('@/components/sessions/model/useSessionMachineTarget', () => ({
+vi.mock('@/components/sessions/model/useSessionMachineTarget', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/components/sessions/model/useSessionMachineTarget')>(),
     useSessionMachineTarget: () => ({ machineId: 'machine-1' }),
 }));
-vi.mock('@/hooks/server/useFeatureEnabled', () => ({
-    useFeatureEnabled: (featureId: string) => featureId === 'attachments.uploads',
-}));
+vi.mock('@/hooks/server/useFeatureEnabled', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/hooks/server/useFeatureEnabled')>();
+    return {
+        useFeatureEnabled: (...args: Parameters<typeof actual.useFeatureEnabled>) => participantFeatureFixture.useHomeSnapshots
+            ? actual.useFeatureEnabled(...args)
+            : args[0] === 'attachments.uploads',
+    };
+});
 vi.mock('@/components/sessions/files/useSessionFileUploadAvailability', () => ({
     useSessionFileUploadAvailability: () => true,
 }));
-vi.mock('@/components/sessions/attachments/AttachmentFilePicker', () => ({
-    AttachmentFilePicker: () => null,
-}));
+vi.mock('@/components/sessions/attachments/AttachmentFilePicker', () =>
+    import('@/components/sessions/attachments/AttachmentFilePicker.web'));
 vi.mock('@/sync/domains/scope/useServerCredentialAccountScopes', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/sync/domains/scope/useServerCredentialAccountScopes')>(),
     useServerCredentialAccountScopeBindings: (serverIds: readonly string[]) => new Map(serverIds.map(serverId => {
@@ -566,6 +577,61 @@ describe('SessionParticipantComposer', () => {
         expect(sessionExecutionRunSendSpy).not.toHaveBeenCalled();
     });
 
+    it.each([true, false])('uses the Run Home for the picker and drop/paste intake (Run uploads enabled: %s)', async (runUploadsEnabled) => {
+        const { SessionParticipantComposer } = await import('./SessionParticipantComposer');
+        const focusedHome = await selectActiveTestHomeForTests('https://focused-attachments.test');
+        const runHome = await upsertServerProfile({ serverUrl: 'https://run-attachments.test', name: 'Run Home' });
+        for (const [serverId, enabled] of [[focusedHome.id, !runUploadsEnabled], [runHome.id, runUploadsEnabled]] as const) {
+            primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready',
+                features: createRootLayoutFeaturesResponse({ features: { attachments: { uploads: { enabled } } } }),
+            } });
+        }
+        participantFeatureFixture.useHomeSnapshots = true;
+        const scope = { serverId: runHome.id, accountId: 'account-1', sessionId: 's1', occurrenceId: 'run-home-attachments' };
+        const screen = await renderScreen(<SessionParticipantComposer
+            sessionId={scope.sessionId}
+            serverId={scope.serverId}
+            canSendMessages
+            recipient={{ kind: 'execution_run', runId: 'run_1' }}
+            draftOccurrenceId={scope.occurrenceId}
+        />);
+        try {
+            const readInput = () => agentInputSpy.mock.lastCall?.[0] as {
+                extraActionChips: readonly AgentInputExtraActionChip[];
+                onAttachmentsAdded?: (files: readonly File[]) => void;
+            };
+            const picker = screen.tree.root.findAllByType('input');
+            const attach = readInput().extraActionChips.find(chip => chip.key === 'attachments-add');
+            if (runUploadsEnabled) {
+                expect(attach).toBeDefined();
+                expect(picker).toHaveLength(1);
+                const intake = readInput().onAttachmentsAdded;
+                expect(intake).toBeTypeOf('function');
+                const pick = new File(['pick'], 'picked.txt');
+                const drop = new File(['drop'], 'dropped.txt');
+                const paste = new File(['paste'], 'pasted.txt');
+                await act(async () => {
+                    picker[0].props.onChange({ target: { files: [pick], value: pick.name } });
+                    intake?.([drop]);
+                    intake?.([paste]);
+                });
+                expect(readSessionAttachmentDrafts(scope).map(draft => draft.source))
+                    .toEqual([pick, drop, paste].map(file => ({ kind: 'web', file })));
+            } else {
+                expect(attach).toBeUndefined();
+                expect(picker).toHaveLength(0);
+                expect(readInput().onAttachmentsAdded).toBeUndefined();
+                expect(readSessionAttachmentDrafts(scope)).toEqual([]);
+            }
+        } finally {
+            await screen.unmount();
+            participantFeatureFixture.useHomeSnapshots = false;
+            clearSessionAttachmentDrafts(scope);
+            deleteServerFeaturesSnapshot({ serverId: runHome.id });
+            deleteServerFeaturesSnapshot({ serverId: focusedHome.id });
+        }
+    });
+
     it('uploads an immediately attached file through the ordinary Session transfer owner before admitting the exact Run input', async () => {
         const { SessionParticipantComposer } = await import('./SessionParticipantComposer');
         syncSubmitMessageSpy.mockImplementation(async (...args) => {
@@ -618,6 +684,60 @@ describe('SessionParticipantComposer', () => {
                 recipient: { kind: 'execution_run', runId: 'run_1' },
             }),
         );
+    });
+
+    it('keeps a replacement picture after the original upload is accepted', async () => {
+        const { SessionParticipantComposer } = await import('./SessionParticipantComposer');
+        const { replaceComposerPicture } = await import('@/components/sessions/composer/replaceComposerPicture');
+        const scope = { serverId: 'server-1', accountId: 'account-1' };
+        const draftScope = { ...scope, sessionId: 's1', occurrenceId: 'marked-picture' };
+        activeScopeState.value = scope;
+        const upload = createDeferred<{
+            success: true;
+            path: string;
+            sizeBytes: number;
+            sha256: string;
+            attachmentHandle: { v: 1; sessionId: string; id: string };
+        }>();
+        sessionAttachmentsUploadFileSpy.mockReturnValueOnce(upload.promise);
+        const replacement = { kind: 'memory', name: 'marked.png', mimeType: 'image/png', bytes: new Uint8Array([9, 8, 7]) } as const;
+        const readAttachments = () => readMountedComposerPickedAttachments({ scope, ref: participantComposerRef, editable: false });
+        const submitted = vi.fn(async (submission: ParticipantComposerPreparedSubmission) => {
+            expect.soft(readAttachments()?.getDraftsSnapshot()).toEqual([{
+                id: pictureId, source: replacement, sourceRevision: expect.any(String), status: 'pending',
+            }]);
+            submission.onOutboundHandoff();
+        });
+        const composer = () => <SessionParticipantComposer sessionId="s1" serverId="server-1" canSendMessages
+            recipient={null} initialLocalId="marked-picture" draftOccurrenceId="marked-picture" submitPreparedMessage={submitted} />;
+        const screen = await renderScreen(composer());
+        const input = agentInputSpy.mock.lastCall?.[0] as {
+            onAttachmentsAdded(files: readonly File[]): void;
+            onSend(): Promise<void>;
+        };
+        const original = new File(['picture'], 'original.png', { type: 'image/png' });
+        await act(async () => { input.onAttachmentsAdded([original]); });
+        const attachments = readAttachments()!;
+        const pictureId = attachments.getDraftsSnapshot()[0]!.id;
+        await act(async () => { void input.onSend(); await flushHookEffects({ cycles: 4, turns: 2 }); });
+        expect(sessionAttachmentsUploadFileSpy).toHaveBeenCalledWith(expect.objectContaining({
+            file: expect.objectContaining({ kind: 'web', file: original }),
+        }));
+        await act(async () => {
+            expect(replaceComposerPicture({ ...attachments, kind: 'picked', attachmentId: pictureId }, { source: replacement })).toBe(true);
+        });
+        await act(async () => {
+            upload.resolve({ success: true, path: '.happier/uploads/messages/marked-picture/original.png',
+                sizeBytes: original.size, sha256: 'original-sha', attachmentHandle: { v: 1, sessionId: 's1', id: 'original-handle' } });
+            await flushHookEffects({ cycles: 4, turns: 2 });
+        });
+        expect(submitted).toHaveBeenCalledTimes(1);
+        await screen.unmount();
+        const reopened = await renderScreen(composer());
+        expect(readAttachments()?.getDraftsSnapshot()).toMatchObject([{ id: pictureId, source: replacement, status: 'pending' }]);
+        await reopened.unmount();
+        activeScopeState.value = null;
+        clearSessionAttachmentDrafts(draftScope);
     });
 
     it('settles a scoped upload silently when its composer is withdrawn', async () => {
@@ -972,6 +1092,85 @@ describe('SessionParticipantComposer', () => {
         expect(readSessionAttachmentDrafts(firstOccurrence)).toEqual([]);
         clearSessionAttachmentDrafts(firstOccurrence);
         clearSessionAttachmentDrafts(secondOccurrence);
+    });
+
+    it('keeps a staged file removable when its destination accepts text only', async () => {
+        const { SessionParticipantComposer } = await import('./SessionParticipantComposer');
+        const scope = { serverId: 'server-1', accountId: 'account-1', sessionId: 's1', occurrenceId: 'text-only-draft' };
+        const submitPreparedMessage = vi.fn(async (_submission: ParticipantComposerPreparedSubmission) => undefined);
+        const composer = (attachmentsEnabled: boolean) => <SessionParticipantComposer
+            sessionId="s1"
+            serverId="server-1"
+            canSendMessages
+            recipient={null}
+            draftOccurrenceId={scope.occurrenceId}
+            attachmentsEnabled={attachmentsEnabled}
+            submitPreparedMessage={submitPreparedMessage}
+        />;
+        const input = () => agentInputSpy.mock.lastCall?.[0] as {
+            onAttachmentsAdded?: (files: readonly File[]) => void;
+            onChangeText: (text: string) => void;
+            onSend: () => Promise<void>;
+            extraActionChips: readonly AgentInputExtraActionChip[];
+            attachmentRowItems: readonly { label: string; onRemove?: () => void }[];
+        };
+        const screen = await renderScreen(composer(true));
+        expect(input().extraActionChips.some(chip => chip.key === 'attachments-add')).toBe(true);
+        await act(async () => {
+            input().onChangeText('Inspect the diff');
+            input().onAttachmentsAdded?.([new File(['notes'], 'notes.txt', { type: 'text/plain' })]);
+        });
+        expect(readSessionAttachmentDrafts(scope)).toHaveLength(1);
+
+        await screen.update(composer(false));
+        await act(async () => { await input().onSend(); });
+        expect(submitPreparedMessage).not.toHaveBeenCalled();
+        expect(input().onAttachmentsAdded).toBeUndefined();
+        expect(input().extraActionChips.some(chip => chip.key === 'attachments-add')).toBe(false);
+        expect(input().attachmentRowItems).toEqual([expect.objectContaining({ label: 'notes.txt', onRemove: expect.any(Function) })]);
+        expect(readSessionAttachmentDrafts(scope)).toHaveLength(1);
+
+        await act(async () => { input().attachmentRowItems[0]?.onRemove?.(); });
+        await act(async () => { await input().onSend(); });
+        await vi.waitFor(() => expect(submitPreparedMessage).toHaveBeenCalledOnce());
+        expect(submitPreparedMessage.mock.calls[0]?.[0].draft.text).toBe('Inspect the diff');
+        expect(readSessionAttachmentDrafts(scope)).toEqual([]);
+    });
+
+    it('lets the person remove a staged plugin attachment from a text-only destination', async () => {
+        const { SessionParticipantComposer } = await import('./SessionParticipantComposer');
+        const composer = (attachmentsEnabled: boolean) => <SessionParticipantComposer
+            sessionId="s1" serverId="server-1" canSendMessages recipient={null} attachmentsEnabled={attachmentsEnabled}
+        />;
+        const screen = await renderScreen(composer(true));
+        const staged = await seedParticipantComposerSemanticSnapshot();
+        expect(staged.attachments).toHaveLength(1);
+        await screen.update(composer(false));
+
+        await act(async () => {
+            const result = createIssueAttachmentTransactionApplier().apply({
+                ref: participantComposerRef,
+                admittedContributor: {
+                    identity: { pluginId: 'acme.issues', localId: 'composer-control' },
+                    occurrenceId: 'issues-generation-1',
+                },
+                transaction: {
+                    expectedRevision: staged.revision,
+                    operations: [{
+                        kind: 'attachment.add', attachmentLocalId: 'issue',
+                        value: { key: '49', value: { issueId: 49 }, presentation: { label: 'Issue #49' } },
+                    }],
+                },
+            });
+            expect(result).toMatchObject({ status: 'invalidOperation', reason: 'attachments_unsupported' });
+        });
+        expect(readComposerPresentationSnapshot(participantComposerRef)?.attachments).toHaveLength(1);
+        const input = agentInputSpy.mock.lastCall?.[0] as {
+            attachmentRowItems: readonly { label: string; onRemove?: () => void }[];
+        };
+        expect(input.attachmentRowItems).toEqual([expect.objectContaining({ label: 'Issue #42', onRemove: expect.any(Function) })]);
+        await act(async () => input.attachmentRowItems[0]?.onRemove?.());
+        expect(readComposerPresentationSnapshot(participantComposerRef)?.attachments).toEqual([]);
     });
 
     it('reuses the mounted draft identity across an outcome-unknown retry', async () => {

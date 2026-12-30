@@ -1,7 +1,7 @@
 import { ConnectedServiceCredentialRevisionV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { readConnectedServiceLimitCategoryV1 } from '@happier-dev/protocol/connect/connected-service-limit-category';
-import { SessionRuntimeUsageLimitDetailsV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { readSessionRuntimeFailureCause, SessionRuntimeUsageLimitDetailsV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import type { ConnectedAccountServiceKey } from '@happier-dev/protocol';
 
@@ -239,22 +239,51 @@ export function readConnectedServiceRuntimeFailureFromDiagnostic(
   return sanitizeConnectedServiceRuntimeFailureClassification(providerFailure);
 }
 
-/** Bind terminal usage evidence to the exact account this runtime admitted. */
+export type ConnectedServiceFailureSelection =
+  | Pick<Extract<ConnectedServiceChildSelection, { kind: 'profile' }>, 'kind' | 'serviceId' | 'profileId' | 'credentialRevision'>
+  | Pick<Extract<ConnectedServiceChildSelection, { kind: 'group' }>, 'kind' | 'serviceId' | 'groupId' | 'activeProfileId' | 'credentialRevision'>
+    & Readonly<{ generation: number | null }>;
+
+/** Bind terminal usage or sign-in evidence to the exact account this runtime admitted. */
 export function classifySelectedConnectedServiceRuntimeFailure(
   diagnostic: unknown,
-  selections: Iterable<
-    Pick<Extract<ConnectedServiceChildSelection, { kind: 'profile' }>, 'kind' | 'serviceId' | 'profileId' | 'credentialRevision'>
-    | Pick<Extract<ConnectedServiceChildSelection, { kind: 'group' }>, 'kind' | 'serviceId' | 'groupId' | 'activeProfileId' | 'credentialRevision'>
-      & Readonly<{ generation: number | null }>
-  >,
+  selections: Iterable<ConnectedServiceFailureSelection>,
   agentServiceIds: readonly ConnectedAccountServiceKey[],
+  options?: Readonly<{ allowScopedSignInRefusal?: boolean }>,
 ): ConnectedServiceRuntimeFailureClassification | null {
   const declared = readConnectedServiceRuntimeFailureFromDiagnostic(diagnostic);
-  if (!isRecord(diagnostic) || !isRecord(diagnostic.details)
-    || (declared && (declared.kind !== 'usage_limit' || declared.profileId !== null || declared.groupId !== null
-      || declared.connectedServiceRecovery === 'unavailable'))) return declared;
+  if (!isRecord(diagnostic) || !isRecord(diagnostic.details)) return declared;
 
   const details = diagnostic.details;
+  const cause = options?.allowScopedSignInRefusal ? readSessionRuntimeFailureCause(diagnostic) : null;
+  const providerAccessWithdrawn = cause?.phase === 'authentication' && cause.failureReason === 'authentication_required';
+  const declaredProfileRefusal = declared?.kind === 'auth_expired' && declared.groupId === null;
+  if (cause?.httpStatus === 401
+    && (declared ? declaredProfileRefusal && providerAccessWithdrawn
+      : cause.phase === 'authentication' || agentServiceIds.length === 1)) {
+    // The catalog may offer several sign-in methods. Bind the refusal only to
+    // the admitted profile, preserving any exact identity in the provider report.
+    const [selection, ambiguous] = Array.from(selections).filter(entry =>
+      agentServiceIds.includes(entry.serviceId) && (!declared || declared.serviceId === entry.serviceId));
+    if (selection?.kind === 'profile' && !ambiguous
+      && (declared?.profileId == null || declared.profileId === selection.profileId)
+      && (declared?.expectedCredentialRevision == null || declared.expectedCredentialRevision === selection.credentialRevision)) {
+      return sanitizeConnectedServiceRuntimeFailureClassification({
+        ...declared,
+        kind: 'auth_expired',
+        limitCategory: 'auth_invalid',
+        serviceId: selection.serviceId,
+        profileId: selection.profileId,
+        groupId: null,
+        expectedCredentialRevision: selection.credentialRevision,
+        source: 'structured_provider_error',
+        ...(providerAccessWithdrawn ? { providerAccessWithdrawn: true } : {}),
+      });
+    }
+    return declared;
+  }
+  if (declared && (declared.kind !== 'usage_limit' || declared.groupId !== null
+    || declared.connectedServiceRecovery === 'unavailable')) return declared;
   const usage = SessionRuntimeUsageLimitDetailsV1Schema.safeParse(details.usageLimit);
   if (!usage.success || usage.data.limitCategory !== 'usage_limit') return declared;
 
@@ -265,7 +294,10 @@ export function classifySelectedConnectedServiceRuntimeFailure(
     ?? (agentServiceIds.length === 1 ? agentServiceIds[0] : undefined);
   if (!serviceId || !agentServiceIds.includes(serviceId)) return declared;
   const [selection, ambiguous] = Array.from(selections).filter(selection => selection.serviceId === serviceId);
-  if (!selection || ambiguous) return declared;
+  if (!selection || ambiguous
+    || (declared?.profileId && (declared.serviceId !== serviceId
+      || declared.profileId !== (selection.kind === 'group' ? selection.activeProfileId : selection.profileId)))
+    || (declared?.expectedCredentialRevision && declared.expectedCredentialRevision !== selection.credentialRevision)) return declared;
   // Terminal text describes the failure but cannot prove the selected member's current allowance.
   const requiresQuotaReading = limit.quotaScope === 'unknown'
     || (details.usageLimitEvidence === 'terminal_text'
@@ -288,4 +320,22 @@ export function classifySelectedConnectedServiceRuntimeFailure(
     action: limit.action,
     source: requiresQuotaReading ? 'stable_provider_message' : 'structured_provider_error',
   });
+}
+
+/** Whether this running Session is the source of a connected-account failure report. */
+export function hasConnectedServiceInputReportSource({
+  selections, modelSourceRefusal, issue, declaredServiceIds,
+}: Readonly<{
+  selections: readonly ConnectedServiceChildSelection[];
+  modelSourceRefusal?: ConnectedServiceRuntimeFailureClassification;
+  issue?: SessionRuntimeIssueV1;
+  declaredServiceIds: () => readonly ConnectedAccountServiceKey[];
+}>): boolean {
+  if (selections.some(selection => selection.kind === 'group') || modelSourceRefusal?.groupId) return true;
+  if (!issue) return selections.length > 0 || Boolean(modelSourceRefusal?.profileId);
+  const classification = classifySelectedConnectedServiceRuntimeFailure(
+    { details: { usageLimit: issue.usageLimit } }, selections, declaredServiceIds(),
+  );
+  return classification?.quotaScope === 'account'
+    || (issue.usageLimit?.limitCategory === 'usage_limit' && modelSourceRefusal?.quotaScope === 'account');
 }

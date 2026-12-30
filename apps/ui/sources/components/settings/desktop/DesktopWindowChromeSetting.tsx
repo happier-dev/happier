@@ -3,13 +3,33 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SettingRow } from '@/components/settings/shell/SettingRow';
 import { DESKTOP_SETTINGS } from './desktopSettings';
 import { Switch } from '@/components/ui/forms/Switch';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { useDesktopWindowChromePolicy } from '@/hooks/ui/useDesktopWindowChromePolicy';
-import type { DesktopWindowChromePolicy } from '@/utils/platform/desktopWindowBridge';
+import { getDesktopWindowChromePolicy, type DesktopWindowChromePolicy } from '@/utils/platform/desktopWindowBridge';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { t } from '@/text';
 
 export function DesktopWindowChromeSetting() {
     const policy = useDesktopWindowChromePolicy();
+    if (policy.readFailed) {
+        return (
+            <ItemGroup>
+                <SettingRow
+                    testID="settings-desktop-native-title-bar"
+                    setting={DESKTOP_SETTINGS.settings.nativeTitleBar}
+                    subtitle={t('common.requestFailed')}
+                    rightElement={(
+                        <TextLinkButton
+                            testID="settings-desktop-native-title-bar-retry"
+                            label={t('common.retry')}
+                            onPress={() => { void getDesktopWindowChromePolicy(); }}
+                        />
+                    )}
+                    showChevron={false}
+                />
+            </ItemGroup>
+        );
+    }
     return policy.canSetNativeTitleBar === true ? <NativeTitleBarSetting policy={policy} /> : null;
 }
 

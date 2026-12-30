@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
-import type { FeatureId } from '@happier-dev/protocol/features/catalog';
-import { getFeatureBuildPolicyDecision } from '@/sync/domains/features/featureBuildPolicy';
+import { isChangelogHistoryEnabled } from '@/changelog/releaseNotes/featureGate';
 import {
     getLastViewedReleaseId,
     setLastViewedReleaseId,
@@ -10,11 +9,10 @@ import {
 } from '@/changelog';
 import { setLegacyChangelogAutoSeenBaseline } from '@/changelog/releaseNotes/storage';
 
-const CHANGELOG_FEATURE_ID = 'app.ui.changelog' as const satisfies FeatureId;
 const subscribeDisabled = () => () => {};
 
 export function useChangelog() {
-    const enabled = getFeatureBuildPolicyDecision(CHANGELOG_FEATURE_ID) !== 'deny';
+    const enabled = isChangelogHistoryEnabled();
     // MMKV reads are synchronous - no need for useEffect
     const latestReleaseId = enabled ? getLatestReleaseId() : null;
 

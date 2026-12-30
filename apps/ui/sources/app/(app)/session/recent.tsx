@@ -2,11 +2,11 @@ import { WorkspaceRouteEntry } from '@/components/appShell/workspace/createWorks
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { Redirect, useIsFocused } from '@/components/appShell/workspace/destinationRoute';
+import { Redirect } from '@/components/appShell/workspace/destinationRoute';
 
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
 import { SessionsList } from '@/components/sessions/shell/SessionsList';
-import { resolveFocusedSessionListSurfaceOwnership } from '@/components/sessions/shell/surface/sessionListSurfaceOwnership';
+import { useRouteSessionListSurfaceOwnership } from '@/components/sessions/shell/surface/sessionListSurfaceOwnership';
 import { SessionListLayoutIntentProvider } from '@/hooks/session/sessionListLayoutIntent';
 import { useDestinationPageTitle } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { t } from '@/text';
@@ -37,8 +37,7 @@ export function LegacyRecentSessionsRoute() {
 
 function RecentSessionsPage() {
     useDestinationPageTitle(t('settingsSession.sessionList.layoutRecentActivityTitle'));
-    const isFocused = useIsFocused();
-    const surfaceOwnership = resolveFocusedSessionListSurfaceOwnership(isFocused);
+    const surfaceOwnership = useRouteSessionListSurfaceOwnership();
     const styles = stylesheet;
 
     return (

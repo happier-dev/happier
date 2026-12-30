@@ -59,14 +59,25 @@ describe('invalidatePersistentVoiceTranscript', () => {
     expect(account.kv.readRequests()).toHaveLength(kvRequests);
   });
 
-  it('does not read or write memory for an ephemeral Forget', async () => {
+  it('advances remembered history past the previous epoch when Forget is used with Remember off', async () => {
     const { settingsParse } = await import('@/sync/domains/settings/settings');
-    const account = await createVoiceSettingsAccountTestHarness(settingsParse({}));
+    const raw = { voice: { adapters: { local_conversation: {
+      agent: { transcript: { persistenceMode: 'persistent', epoch: 2 } },
+    } } } };
+    const account = await createVoiceSettingsAccountTestHarness(settingsParse(raw), { rawSettings: raw });
     onTestFinished(account.dispose);
+    const { readLocalConversationVoiceSettings, writeLocalConversationVoiceSettings } = await import('@/sync/domains/settings/voiceSettings');
+    const local = readLocalConversationVoiceSettings(account.settings.voice);
     const { invalidatePersistentVoiceTranscript } = await import('./invalidatePersistentVoiceTranscript');
-    expect(await invalidatePersistentVoiceTranscript(account.scope)).toBeNull();
-    expect(account.writes).toEqual([]);
-    expect(account.kv.readRequests()).toEqual([]);
+    const { readPersistentVoiceTranscriptEpoch } = await import('./voiceTranscriptMemory');
+    expect(await invalidatePersistentVoiceTranscript(account.scope)).toBe(3);
+    account.replaceVoice(writeLocalConversationVoiceSettings(account.settings.voice, { ...local,
+      agent: { ...local.agent, transcript: { ...local.agent.transcript, persistenceMode: 'ephemeral' } },
+    }));
+    const { resetVoiceAgentPersistenceState } = await import('./resetVoiceAgentPersistenceState');
+    await resetVoiceAgentPersistenceState({ stop: async () => {} });
+    account.replaceVoice(writeLocalConversationVoiceSettings(account.settings.voice, local));
+    expect(await readPersistentVoiceTranscriptEpoch()).toBe(4);
   });
 
   it('reconciles concurrent Forget intents through the existing row CAS', async () => {

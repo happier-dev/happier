@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import * as actionCatalog from '@happier-dev/protocol/actions/actionCatalog';
 
 const { transportHook } = vi.hoisted(() => ({
-  transportHook: { onCall: null as null | (() => void) },
+  transportHook: { onCall: null as null | (() => void), waitForSettings: null as null | Promise<void> },
 }));
 
 vi.mock('@/mcp/runtime/mcpExecutionSource', async (importOriginal) => {
@@ -14,17 +14,20 @@ vi.mock('@/mcp/runtime/mcpExecutionSource', async (importOriginal) => {
 });
 
 vi.mock('./mcp/loadFreshMcpAccountSettingsContext', () => ({
-  loadFreshMcpAccountSettingsContext: async () => ({
-    source: 'network' as const,
-    settings: {} as never,
-    settingsVersion: 1,
-    loadedAtMs: Date.now(),
-    settingsSecretsReadKeys: [],
-    whenRefreshed: null,
-    scopeKey: 'test-scope',
-    mcpServerCatalog: { status: 'ready' as const, authority: 'active' as const, revision: 1, catalog: { v: 1 as const, servers: [], bindings: [] }, diagnostics: [] },
-    operationContext: { isCurrent: async () => true },
-  }),
+  loadFreshMcpAccountSettingsContext: async () => {
+    await transportHook.waitForSettings;
+    return {
+      source: 'network' as const,
+      settings: {} as never,
+      settingsVersion: 1,
+      loadedAtMs: Date.now(),
+      settingsSecretsReadKeys: [],
+      whenRefreshed: null,
+      scopeKey: 'test-scope',
+      mcpServerCatalog: { status: 'ready' as const, authority: 'active' as const, revision: 1, catalog: { v: 1 as const, servers: [], bindings: [] }, diagnostics: [] },
+      operationContext: { isCurrent: async () => true },
+    };
+  },
 }));
 
 vi.mock('@/session/services/resolveSessionTransportContext', () => ({
@@ -97,77 +100,40 @@ describe('toolsAccount & sessionToolActions cost contracts (CM-B7)', () => {
     expect(res).toEqual({ builtInTools: [], customTools: [], warnings: [] });
   });
 
-  it('overlaps resolveSessionTransportContext with resolveCustomToolsRuntimeContext and calls getServerFeaturesSnapshot once in connectAccountToolScript', async () => {
-    let releaseContext!: () => void;
-    const contextGate = new Promise<void>(resolve => { releaseContext = resolve; });
+  it('looks up a script Session while settings load and skips tool setup if the Session is missing', async () => {
+    let releaseSettings!: () => void;
+    transportHook.waitForSettings = new Promise<void>(resolve => { releaseSettings = resolve; });
+    const readFeatures = vi.fn(async () => ({
+      status: 'ready' as const,
+      features: { features: { sessions: { codeMode: { enabled: true } } }, capabilities: {} },
+    }));
+    const resolveCustomHappierToolsContext = vi.fn(async () => { throw new Error('unexpected tool setup'); });
     let transportStarted = false;
-    let featuresCalls = 0;
-    let cleanedUp = false;
-
-    transportHook.onCall = () => {
-      transportStarted = true;
-    };
-
+    transportHook.onCall = () => { transportStarted = true; };
+    const pending = connectAccountToolScript(
+      { sessionId: 'sess-123', directory: '/tmp', json: true },
+      new AbortController().signal,
+      {
+        readCredentials: async () => ({
+          token: 'tok',
+          encryption: { type: 'legacy', secret: new Uint8Array(32) },
+        }),
+        initializeBackendApiContext: async () => ({
+          api: { getServerFeaturesSnapshot: readFeatures } as never,
+          machineId: 'machine-1',
+        }),
+        resolveCustomHappierToolsContext,
+      },
+    );
+    void pending.catch(() => {});
     try {
-      const pending = connectAccountToolScript(
-        { sessionId: 'sess-123', directory: '/tmp', json: true },
-        new AbortController().signal,
-        {
-          readCredentials: async () => ({
-            token: 'tok',
-            encryption: { type: 'legacy', secret: new Uint8Array(32) },
-          }),
-          initializeBackendApiContext: async () => ({
-            api: {
-              getServerFeaturesSnapshot: async () => {
-                featuresCalls += 1;
-                return {
-                  status: 'ready',
-                  features: {
-                    features: { sessions: { codeMode: { enabled: true } } },
-                    capabilities: {},
-                  },
-                };
-              },
-            } as never,
-            machineId: 'machine-1',
-          }),
-          bootstrapAccountSettingsContext: async () => ({
-            source: 'network',
-            settings: {} as never,
-            settingsVersion: 1,
-            loadedAtMs: Date.now(),
-            settingsSecretsReadKeys: [],
-            whenRefreshed: null,
-          }),
-          resolveCustomHappierToolsContext: async () => {
-            await contextGate;
-            return {
-              mcpServers: {},
-              warnings: [],
-              cleanup: () => { cleanedUp = true; },
-              sanitizeDiagnosticText: (value) => value,
-              createDiagnosticStreamingSanitizer: () => ({
-                push: (chunk) => String(chunk),
-                flush: () => '',
-                pushBytes: (chunk) => chunk,
-                flushBytes: () => new Uint8Array(),
-              }),
-            };
-          },
-        },
-      );
-
-      for (let i = 0; i < 20 && !transportStarted; i += 1) {
-        await new Promise(resolve => setTimeout(resolve, 10));
-      }
-      // resolveSessionTransportContext started before resolveCustomToolsRuntimeContext settled!
-      expect(transportStarted).toBe(true);
-      releaseContext();
-      await expect(pending).rejects.toThrow();
-      expect(featuresCalls).toBe(1);
-      expect(cleanedUp).toBe(true);
+      await vi.waitFor(() => expect(transportStarted).toBe(true));
+      await expect(pending).rejects.toMatchObject({ code: 'session_not_found' });
+      expect(readFeatures).toHaveBeenCalledTimes(1);
+      expect(resolveCustomHappierToolsContext).not.toHaveBeenCalled();
     } finally {
+      releaseSettings();
+      transportHook.waitForSettings = null;
       transportHook.onCall = null;
     }
   });

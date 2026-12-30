@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { useWorkspaceScmSnapshotController } from '@/hooks/workspaces/scm/useWorkspaceScmSnapshotController';
+import { useWorkspaceScmSnapshotController, type WorkspaceScmSnapshotControllerError } from '@/hooks/workspaces/scm/useWorkspaceScmSnapshotController';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 
 import { resolveRepoWorktreeSelection, type RepoWorktreeSelectionResolution } from './resolveRepoWorktreeSelection';
@@ -13,18 +13,20 @@ export function useResolvedRepoWorktreeSelection(params: Readonly<{
     refreshOnMount?: boolean;
 }>): RepoWorktreeSelectionResolution & Readonly<{
     availableWorktrees: ReadonlyArray<Readonly<{ id?: string; path: string; isPrunable?: boolean }>> | null;
+    discoveryError: WorkspaceScmSnapshotControllerError | null;
+    refreshDiscovery: () => Promise<void>;
 }> {
     const requested = resolveRepoWorktreeSelection(params);
     // The default checkout is already resolved. Its presented surface supplies repository facts;
     // only a requested worktree needs discovery before that surface can settle its selection.
     const needsDiscovery = requested.requestedWorktreeId !== null || requested.requestedRootPath !== params.defaultRootPath;
-    const { snapshot } = useWorkspaceScmSnapshotController(params.scope, {
+    const { snapshot, error: discoveryError, refresh: refreshDiscovery } = useWorkspaceScmSnapshotController(params.scope, {
         refreshOnMount: params.refreshOnMount !== false && needsDiscovery,
         detail: 'summary',
     });
-    const availableWorktrees = snapshot?.repo?.isRepo === true
-        ? (snapshot.repo.worktrees ?? [])
-        : null;
+    const availableWorktrees = React.useMemo(() =>
+        snapshot ? (snapshot.repo.isRepo ? snapshot.repo.worktrees ?? [] : []) : null,
+    [snapshot]);
 
     return React.useMemo(() => ({
         ...resolveRepoWorktreeSelection({
@@ -34,5 +36,7 @@ export function useResolvedRepoWorktreeSelection(params: Readonly<{
             availableWorktrees,
         }),
         availableWorktrees,
-    }), [availableWorktrees, params.defaultRootPath, params.requestedRootPath, params.requestedWorktreeId]);
+        discoveryError,
+        refreshDiscovery,
+    }), [availableWorktrees, discoveryError, params.defaultRootPath, params.requestedRootPath, params.requestedWorktreeId, refreshDiscovery]);
 }

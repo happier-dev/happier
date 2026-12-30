@@ -37,6 +37,9 @@ import { applyProviderCatalogSnapshot, beginProviderCatalogLoad, resetProviderCa
 import { connectedServicesModuleState, installConnectedServicesCommonModuleMocks } from '../connectedServicesTestHelpers';
 import { useConnectedServicesIndex } from './useConnectedServicesIndex';
 import { useConnectedServicesAgentUses } from './useConnectedServicesAgents';
+import { SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import type { MultiProviderPoolV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
+import { buildConnectedServicesGatewayRoute, buildCredentialsSecretRoute, buildMultiProviderPoolSettingsRoute } from '../collection/connectedServicesCollectionRoutes';
 import { ConnectedServicesSettingsView } from '../ConnectedServicesSettingsView';
 import { ConnectedServicesSettingsLayout } from '../collection/ConnectedServicesSettingsLayout';
 import { ConnectedServicesRailView } from '../collection/ConnectedServicesRail';
@@ -86,11 +89,15 @@ let beforeNextPurposeRead: (() => Promise<void>) | undefined;
 let providerCatalog: ProviderConnectionsCatalogV1 | null = null;
 let providerRevision = 1;
 let catalogReadGate: Promise<void> | null = null;
+let refuseProviderRead = false;
+let secretResources: ReturnType<typeof SharedSavedSecretListOutputV1Schema.parse>['resources'] = [];
 let purposeReads = 0;
 let qualifiedAccountsAvailable = false;
 
 beforeEach(() => {
     connectedServicesModuleState.searchParams = { view: 'all' };
+    refuseProviderRead = false;
+    secretResources = [];
     providerRowHomes.length = 0;
     savedConnections = [gateway]; gatewayGrants = { accountGrants: [], machineGrants: [] }; providerCatalog = null; providerRevision = 1; catalogReadGate = null;
     rowStatus = 'absent'; content = null; mutations.length = 0; machineRpc.mockReset();
@@ -115,6 +122,7 @@ const runtime = installSessionPaneRuntimeTestHarness({
     request: async (url, init) => {
         const path = new URL(String(url)).pathname;
         if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: source }, version: 7 });
+        if (path === '/v1/account/saved-secrets/resources') return Response.json({ resources: secretResources });
         if (path === '/v1/account/saved-secrets/resources/materials') return Response.json({ resources: [] });
         if (path === PROFILE_TRANSFER_ROUTE_V1) return Response.json({ status: 'absent' });
         if (path === '/v2/account/settings/history') return Response.json({ snapshots: [] });
@@ -124,7 +132,11 @@ const runtime = installSessionPaneRuntimeTestHarness({
             providerCatalog = mutation.content.v; providerRevision += 1;
             return Response.json({ status: 'updated', revision: providerRevision, cursor: providerRevision });
         }
-        if (path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) { providerRowHomes.push(new URL(String(url)).origin); await catalogReadGate; }
+        if (path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) {
+            providerRowHomes.push(new URL(String(url)).origin);
+            await catalogReadGate;
+            if (refuseProviderRead) return Response.json({ error: 'unavailable' }, { status: 503 });
+        }
         if (path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) return Response.json({ status: 'present', revision: providerRevision,
             content: { t: 'plain', v: providerCatalog ?? { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ...gatewayGrants, connections: savedConnections } } });
         if (path === '/v1/account/entity-rows/connected-accounts/purposes') {
@@ -771,6 +783,138 @@ describe('Connected Services index purpose source admission', () => {
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-services-account:happier.agent.codex/openai-codex:work')).not.toBeNull());
         await screen.unmount();
     });
+    async function renderCredentialsOverview(Wrapper = createIndexWrapper(null)) {
+        const [{ DestinationInstanceContext }, { WorkspaceRouteOutlet }] = await Promise.all([
+            import('@/components/appShell/workspace/destinationInstanceContext'),
+            import('@/components/appShell/workspace/WorkspaceRouteOutlet'),
+        ]);
+        const push = vi.fn();
+        const screen = await renderScreen(
+            <DestinationInstanceContext.Provider value={{
+                tabId: 'services-overview',
+                ref: { kind: 'settings', params: { view: 'all' } },
+                pathname: '/settings/connected-services',
+                focused: true, isFocused: () => true, visible: true,
+                navigation: { push, replace: vi.fn(), back: vi.fn() },
+            }}>
+                <WorkspaceRouteOutlet.Provider value={<ConnectedServicesSettingsView />}>
+                    <ConnectedServicesSettingsLayout />
+                </WorkspaceRouteOutlet.Provider>
+            </DestinationInstanceContext.Provider>,
+            { wrapper: Wrapper },
+        );
+        const resize = (width: number) => act(async () => {
+            const layout = screen.findHostByTestId('settings-connected-services-layout');
+            layout!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width, height: 800 } } });
+        });
+        await resize(390);
+        return { screen, push, resize };
+    }
+
+    it('retries the Gateway catalog and opens the recovered Gateway on first-run Credentials', async () => {
+        refuseProviderRead = true;
+        const publishFeatures = (enabled: boolean) => primeServerFeaturesSnapshot({
+            serverId: runtime.serverId, snapshot: { status: 'ready',
+                features: createRootLayoutFeaturesResponse({ features: { providers: { enabled } } }) },
+        });
+        publishFeatures(true);
+        const { screen, push } = await renderCredentialsOverview();
+        try {
+            expect(screen.findHostByTestId('connected-services-index:first-run-connect')).not.toBeNull();
+            await vi.waitFor(() => expect(providerRowHomes.length).toBeGreaterThan(0));
+            const retry = 'connected-services-index:gateways-unavailable.retry';
+            await vi.waitFor(() => expect(screen.findHostByTestId(retry)).not.toBeNull());
+            refuseProviderRead = false;
+            await screen.pressByTestIdAsync(retry);
+            const row = `connected-services-index:gateway:${gateway.id}`;
+            await vi.waitFor(() => expect(screen.findHostByTestId(row)).not.toBeNull());
+            await screen.pressByTestIdAsync(row);
+            expect(push).toHaveBeenLastCalledWith(
+                buildConnectedServicesGatewayRoute({ connectionId: gateway.id, serverId: runtime.serverId }));
+            await act(async () => { publishFeatures(false); });
+            expect(screen.findHostByTestId(row)).toBeNull();
+            expect(screen.findHostByTestId(retry)).toBeNull();
+        } finally { await screen.unmount(); }
+    });
+
+    it('opens a saved Secret on first-run Credentials before a service is connected', async () => {
+        const ref = 'happier:shared-secret:v1:deploy-key';
+        secretResources = SharedSavedSecretListOutputV1Schema.parse({ resources: [{
+            ref, source: 'shared_resource', relationship: 'owner', name: 'Deploy key', kind: 'apiKey',
+            encryptionMode: 'plain', owner: null, ownerAccountId: 'account-a',
+            accessSources: [], audience: null, revision: 1, materialStatus: 'ready',
+            capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+        }] }).resources;
+        const { screen, push, resize } = await renderCredentialsOverview();
+        try {
+            expect(screen.findHostByTestId('connected-services-index:first-run-connect')).not.toBeNull();
+            const row = `credentials-secret:${ref}`;
+            await vi.waitFor(() => expect(screen.findHostByTestId(row)).not.toBeNull());
+            await screen.pressByTestIdAsync(row);
+            expect(push).toHaveBeenLastCalledWith(buildCredentialsSecretRoute({ ref }));
+            await resize(1440);
+            const railRow = `connected-services-rail:secret:${ref}`;
+            await vi.waitFor(() => expect(screen.findAllHostsByTestId(railRow)).toHaveLength(1));
+            expect(screen.findHostByTestId(row)).toBeNull();
+        } finally { await screen.unmount(); }
+    });
+
+    describe('stacked Credentials pools', () => {
+        const pool: MultiProviderPoolV1 = {
+            id: 'work', label: 'Work rotation', legs: [{ group: { service, groupId: 'work' } }], models: [],
+        };
+        const secondary: MultiProviderPoolV1 = { ...pool, id: 'personal', label: 'Personal rotation' };
+
+        async function openOverview(pools: MultiProviderPoolV1[]) {
+            primeServerFeaturesSnapshot({ serverId: runtime.serverId, snapshot: { status: 'ready',
+                features: createRootLayoutFeaturesResponse({
+                    features: { connectedServices: { accountGroups: { enabled: true }, quotas: { enabled: false } } },
+                }),
+            } });
+            const Wrapper = createIndexWrapper(null);
+            storage.getState().applyProfile(AccountProfileSchema.parse({ id: 'account-a', connectedServicesV2: [{
+                serviceId: 'openai-codex', profiles: [{ profileId: 'work', status: 'connected', kind: 'oauth' }],
+            }] }));
+            const state = storage.getState();
+            state.applySettings(
+                { ...state.settings, multiProviderPoolsV1: pools, defaultMultiProviderPoolIdV1: pools[0]?.id ?? null },
+                (state.settingsVersion ?? 0) + 1,
+            );
+            return renderCredentialsOverview(Wrapper);
+        }
+
+        it('opens the selected saved pool separately from the default pool', async () => {
+            const { screen, push } = await openOverview([pool, secondary]);
+            try {
+                expect(screen.getTextContent()).toContain(pool.label);
+                const row = screen.findByTestId(`connected-services-index:multi-provider-pool:${secondary.id}`);
+                expect(row).toBeTruthy();
+                await screen.pressByTestIdAsync(`connected-services-index:multi-provider-pool:${secondary.id}`);
+                expect(push).toHaveBeenLastCalledWith(buildMultiProviderPoolSettingsRoute(secondary.id));
+            } finally { await screen.unmount(); }
+        });
+
+        it('opens a new draft before and after the first pool is saved', async () => {
+            const { screen, push } = await openOverview([]);
+            try {
+                const add = 'connected-services-index:new-pool';
+                await screen.pressByTestIdAsync(add);
+                expect(push).toHaveBeenLastCalledWith(buildMultiProviderPoolSettingsRoute('add'));
+                await act(async () => {
+                    const state = storage.getState();
+                    state.applySettings(
+                        { ...state.settings, multiProviderPoolsV1: [pool], defaultMultiProviderPoolIdV1: pool.id },
+                        (state.settingsVersion ?? 0) + 1,
+                    );
+                });
+                expect(screen.getTextContent()).toContain(pool.label);
+                push.mockClear();
+                await screen.pressByTestIdAsync(add);
+                expect(push).toHaveBeenCalledWith(buildMultiProviderPoolSettingsRoute('add'));
+            } finally { await screen.unmount(); }
+        });
+    });
+
     it('retains the Gateway place and exact refusal on a fresh catalog failure, then recovers Add', async () => {
         let releaseRead!: () => void;
         catalogReadGate = new Promise<void>(resolve => { releaseRead = resolve; });

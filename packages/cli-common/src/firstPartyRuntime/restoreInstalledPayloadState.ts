@@ -153,24 +153,22 @@ export async function restoreInstalledPayloadStateAfterFailure(params: Readonly<
  * writes or removes it, so another channel's update — or a later one after a crash — can never
  * touch this transaction's recovery launchers.
  */
-export type ActivationStateSnapshot = Readonly<{
-  layout: FirstPartyInstallLayout;
-  payload: InstalledPayloadStateSnapshot;
+type ShimActivationStateSnapshot = Readonly<{
   setAsideDir: string;
   shims: ReadonlyArray<Readonly<{ shimPath: string; setAsidePath: string | null }>>;
   defaultReleaseChannelStatePath: string;
   defaultReleaseChannelState: string | null;
 }>;
 
+export type ActivationStateSnapshot = ShimActivationStateSnapshot & Readonly<{
+  layout: FirstPartyInstallLayout;
+  payload: InstalledPayloadStateSnapshot;
+}>;
+
 function resolveShimSetAsideDir(layout: FirstPartyInstallLayout, transactionId: string): string {
   return joinPathForPathShape(layout.shimDir, '.update-rollback', transactionId);
 }
 
-/**
- * Capture before activating. The caller holds the install root's lock and the home-wide activation
- * lock. If moving any shim aside fails, every shim already moved is put back before the error is
- * rethrown, so a failed capture leaves the launchers exactly as they were.
- */
 export async function captureActivationStateForUpdate(params: Readonly<{
   componentId: FirstPartyComponentId;
   channel: PublicReleaseRingId;
@@ -178,13 +176,8 @@ export async function captureActivationStateForUpdate(params: Readonly<{
 }>): Promise<ActivationStateSnapshot> {
   const layout = resolveFirstPartyInstallLayout({ componentId: params.componentId, releaseRing: params.channel, processEnv: params.processEnv });
   const { currentVersionId, previousVersionId } = await readInstalledVersionMarkers(layout);
-  const defaultReleaseChannelStatePath = resolveDefaultManagedReleaseChannelStatePath({ processEnv: params.processEnv });
-  const defaultReleaseChannelState = await readFile(defaultReleaseChannelStatePath, 'utf8').catch(() => null);
-
-  // The same resolution the activation performs, so exactly the shims it rewrites are captured.
-  const targets = await resolveDesiredShimTargets({
-    componentId: params.componentId,
-    channel: params.channel,
+  const shims = await captureShimActivationState({
+    layout,
     processEnv: params.processEnv,
     defaultReleaseChannelOverride: await resolveDefaultReleaseChannelAfterInstall({
       componentId: params.componentId,
@@ -192,6 +185,33 @@ export async function captureActivationStateForUpdate(params: Readonly<{
       selectAsDefault: false,
       processEnv: params.processEnv,
     }),
+  });
+  return {
+    ...shims,
+    layout,
+    payload: { currentVersionId, previousVersionId, currentPathWasPresent: currentVersionId !== null },
+  };
+}
+
+/**
+ * Capture before activating, under the install root and home-wide activation locks.
+ * If moving any shim aside fails, put back the shims already moved before returning the error.
+ */
+export async function captureShimActivationState(params: Readonly<{
+  layout: FirstPartyInstallLayout;
+  defaultReleaseChannelOverride: PublicReleaseRingId;
+  processEnv?: NodeJS.ProcessEnv;
+}>): Promise<ShimActivationStateSnapshot> {
+  const { layout, processEnv, defaultReleaseChannelOverride } = params;
+  const defaultReleaseChannelStatePath = resolveDefaultManagedReleaseChannelStatePath({ processEnv: params.processEnv });
+  const defaultReleaseChannelState = await readFile(defaultReleaseChannelStatePath, 'utf8').catch(() => null);
+
+  // The same resolution the activation performs, so exactly the shims it rewrites are captured.
+  const targets = await resolveDesiredShimTargets({
+    componentId: layout.componentId,
+    channel: layout.channel,
+    processEnv,
+    defaultReleaseChannelOverride,
   });
   const setAsideDir = resolveShimSetAsideDir(layout, randomUUID());
 
@@ -224,8 +244,6 @@ export async function captureActivationStateForUpdate(params: Readonly<{
   }
 
   return {
-    layout,
-    payload: { currentVersionId, previousVersionId, currentPathWasPresent: currentVersionId !== null },
     setAsideDir,
     shims,
     defaultReleaseChannelStatePath,
@@ -239,6 +257,16 @@ export async function captureActivationStateForUpdate(params: Readonly<{
  * a restore that did not complete.
  */
 export async function restoreActivationStateAfterUpdate(snapshot: ActivationStateSnapshot): Promise<void> {
+  return await restoreShimActivationState(
+    snapshot,
+    async () => await restoreInstalledPayloadState({ layout: snapshot.layout, snapshot: snapshot.payload }),
+  );
+}
+
+export async function restoreShimActivationState(
+  snapshot: ShimActivationStateSnapshot,
+  restorePayload?: () => Promise<void>,
+): Promise<void> {
   const failures: unknown[] = [];
   const attempt = async (operation: () => Promise<void>): Promise<void> => {
     try {
@@ -249,7 +277,7 @@ export async function restoreActivationStateAfterUpdate(snapshot: ActivationStat
     }
   };
 
-  await attempt(async () => await restoreInstalledPayloadState({ layout: snapshot.layout, snapshot: snapshot.payload }));
+  if (restorePayload) await attempt(restorePayload);
 
   for (const { shimPath, setAsidePath } of snapshot.shims) {
     await attempt(async () => {
@@ -282,6 +310,6 @@ export async function restoreActivationStateAfterUpdate(snapshot: ActivationStat
  * Commit, or after a completed restore: this transaction's set-aside launchers are no longer
  * needed. Best-effort — a Windows `.exe` still running stays until it exits; nothing else is touched.
  */
-export async function discardActivationStateSnapshot(snapshot: ActivationStateSnapshot): Promise<void> {
+export async function discardActivationStateSnapshot(snapshot: ShimActivationStateSnapshot): Promise<void> {
   await rm(snapshot.setAsideDir, { recursive: true, force: true }).catch(() => undefined);
 }

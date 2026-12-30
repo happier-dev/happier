@@ -3,7 +3,7 @@ import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
-import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
+import { REVIEW_COMMENT_SUGGESTION_REASONS_EXTENSION_V1, type ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import type { ActionActorV1 } from '@happier-dev/protocol/actions/actionActorV1';
 import {
   createSessionFilesViewFixture,
@@ -19,6 +19,7 @@ import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactSt
 // The Review page's quiet states (U8 R3 B3–B5): what it says with no score, no findings, and a finding it can't show.
 installSessionFilesViewBoundaries({ platformOS: 'web' });
 await prepareSessionFilesViewTestkit();
+const { ReviewDetailHost } = await import('./ReviewDetailHost');
 let fixture:
   | Awaited<ReturnType<typeof createSessionFilesViewFixture>>
   | undefined;
@@ -37,6 +38,7 @@ async function renderReview(
     onPrincipalResolve?: (body: unknown) => void;
     metadataResponse?: () => Response;
     round?: Readonly<Record<string, unknown>>;
+    earlierRound?: Readonly<Record<string, unknown>>;
     presentation?: 'embedded';
   }>,
 ) {
@@ -74,6 +76,7 @@ async function renderReview(
     body: JSON.stringify({
       v: 1,
       rounds: [
+        ...(params.earlierRound ? [params.earlierRound] : []),
         {
           ordinal: 1,
           state: params.state,
@@ -97,7 +100,6 @@ async function renderReview(
   fixture.artifacts.replaceStoredRow(
     createPlainArtifactHttpFixture(artifact, 'alice'),
   );
-  const { ReviewDetailHost } = await import('./ReviewDetailHost');
   return await fixture.render(
     <ReviewDetailHost
       artifact={artifact} presentation={params.presentation}
@@ -249,16 +251,34 @@ it('shows the saved finding alongside the failed Review verdict', async () => {
   } finally { await screen.unmount(); }
 });
 
-it('says in words why a round without a usable result failed, and leads to its run', async () => {
+it('shows why the selected round failed despite an earlier pending finding and leads to its run', async () => {
   const { router } = await import('expo-router');
   const { createWorkflowRunRoute } = await import('@/sync/domains/workflows/workflowRunRoute');
-  const screen = await renderReview({ reviewId: 'failed-invalid-output', state: 'failed', comments: [], round: {
-    runs: [{ kind: 'workflow', runId: 'review-workflow-run' }],
-    reviewerOutcomes: [{ reviewerId: 'step-1-reviewer-1', outcome: 'failed',
-      reason: { run: 'failed', errorCode: 'invalid_output' } }],
-  } });
+  const reviewId = 'failed-invalid-output';
+  const finding = buildReviewCommentFixture({ id: 'earlier-pending', reviewId, accountId: 'alice', roundOrdinal: 1,
+    findingIdentity: 'a'.repeat(64), finding: { id: 'f1', title: 'Validate input before use', summary: 'Reject invalid input.',
+      severity: 'high', category: 'correctness' } });
+  const screen = await renderReview({
+    reviewId, state: 'failed', comments: [finding],
+    earlierRound: { ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: ['step-1-reviewer-1'], runs: [] },
+    round: {
+      ordinal: 2, startedAt: 3, finishedAt: 4,
+      runs: [{ kind: 'workflow', runId: 'review-workflow-run' }],
+      reviewerOutcomes: [{ reviewerId: 'step-1-reviewer-1', outcome: 'failed',
+        reason: { run: 'failed', errorCode: 'invalid_output' } }],
+    },
+    metadataResponse: () => Response.json({
+      review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
+        state: 'failed', currentRoundOrdinal: 2, startedAt: 1, finishedAt: 4, createdAt: 1, updatedAt: 4,
+        counts: { total: 1, needsDecision: 1 } },
+      human: { reviewId, roundOrdinal: 2, requests: [], verdicts: [], needsYou: { reviewId, roundOrdinal: 2,
+        reason: 'review_needs_you', needsYou: true, requestedVerdict: false, pendingDecisions: true, canSubmitVerdict: false } },
+    }),
+  });
   try {
-    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('session.startFailure.cause.invalid_output')));
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(finding.finding?.title));
+    expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.glanceFailed'));
+    expect(screen.getTextContent()).toContain(t('session.startFailure.cause.invalid_output'));
     expect(screen.getTextContent()).not.toContain('invalid_output');
     await screen.pressByTestIdAsync('review-detail:failed-run');
     expect(vi.mocked(router.push)).toHaveBeenCalledWith(
@@ -285,9 +305,11 @@ it('leads from the failed round\'s own reason to the sign-in of the Agent that n
 });
 
 it.each([
-  { stopped: 'its usage limit', offers: true, reason: { run: 'failed', runtimeIssue: { code: 'usage_limit', source: 'usage_limit' } } },
+  { stopped: 'its usage limit', offers: true, reason: { run: 'failed', errorCode: 'execution_run_failed',
+    error: 'Execution failed', runtimeIssue: { code: 'usage_limit_reached', source: 'usage_limit' } } },
   { stopped: 'its sign-in', offers: true, reason: { run: 'failed', errorCode: 'provider_endpoint_auth_required' } },
   { stopped: 'its computer', offers: false, reason: { run: 'failed', errorCode: 'machine_offline' } },
+  { stopped: 'its gateway computer', offers: false, reason: { run: 'failed', errorCode: 'provider_gateway_machine_offline' } },
   { stopped: 'its result', offers: false, reason: { run: 'failed', errorCode: 'invalid_output' } },
 ] as const)('leads to another model for a reviewer stopped by $stopped: $offers', async ({ stopped, offers, reason }) => {
   const screen = await renderReview({ reviewId: `stopped-by-${stopped.replaceAll(' ', '-')}`, state: 'failed', comments: [], round: {
@@ -296,6 +318,9 @@ it.each([
   } });
   try {
     await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:failed-run')).not.toBeNull());
+    if ('runtimeIssue' in reason && reason.runtimeIssue?.source === 'usage_limit') {
+      expect(screen.getTextContent()).toContain(t('session.usageLimitRecovery.banner.title'));
+    }
     expect(screen.findHostByTestId('review-detail:failed-change-model') !== null).toBe(offers);
     if (offers) {
       const { Modal } = await import('@/modal');
@@ -414,4 +439,44 @@ it('says which commit fixed a resolved finding on its row (lab detail-fixed: "Fi
   } finally {
     await screen.unmount();
   }
+});
+
+it('keeps an earlier fix checked only on the saved Review version that was confirmed', async () => {
+  const reviewId = 'checked-review-version';
+  const checkedCommit = 'a'.repeat(40);
+  const verifier = { kind: 'workflow' as const, runId: 'workflow', executionRunId: 'checker' };
+  const reviewerIds = ['step-1-reviewer-1'];
+  const checked: ReviewCommentV1 = {
+    ...buildReviewCommentFixture({
+      id: 'checked-finding', reviewId, accountId: 'alice', state: 'resolved', reviewTriageStatus: 'accept',
+      roundOrdinal: 1, findingIdentity: 'c'.repeat(64), serverRevision: 3,
+      finding: { id: 'finding', title: 'Validate input before use', summary: 'Reject invalid input.',
+        severity: 'high', category: 'correctness' },
+      appearances: [{ roundOrdinal: 1, runId: 'reviewer-run', reviewerId: reviewerIds[0]! }],
+      transitions: [{ transitionId: 'resolve', fromState: 'open', toState: 'resolved', transitionedAt: 2,
+        transitionedBy: { kind: 'user', userId: 'alice' }, serverRevision: 2 }],
+      dispositions: { 'workflow:workflow:executionRun:checker': 'suggest_ignore' },
+    }),
+    dispositionNotes: { 'workflow:workflow:executionRun:checker': { by: verifier, at: 3, reason: 'Validated the fix.' } },
+    extensions: { [REVIEW_COMMENT_SUGGESTION_REASONS_EXTENSION_V1]: {
+      'workflow:workflow:executionRun:checker': { at: 3, value: { kind: 'already_fixed' },
+        checkedFinding: { comparison: { id: 'a'.repeat(64), commit: checkedCommit }, expectedServerRevision: 2, bodyVersion: 1 } },
+    } },
+  };
+  const screen = await renderReview({
+    reviewId, state: 'completed', comments: [checked],
+    earlierRound: { ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds, runs: [], reviewedHead: checkedCommit },
+    round: { ordinal: 2, startedAt: 4, finishedAt: 5, reviewedHead: 'b'.repeat(40) },
+  });
+  const fixedChecked = t('reviewWalkthrough.detail.fixedChecked');
+  const notFound = t('reviewWalkthrough.detail.notFoundInRound', { round: 2 });
+  try {
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(notFound));
+    expect(screen.getTextContent()).not.toContain(fixedChecked);
+    await screen.pressByTestIdAsync('review-detail:round:1');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(fixedChecked));
+    await screen.pressByTestIdAsync('review-detail:round:2');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(notFound));
+    expect(screen.getTextContent()).not.toContain(fixedChecked);
+  } finally { await screen.unmount(); }
 });

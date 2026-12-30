@@ -9,6 +9,7 @@ import type {
 
 import {
     areRememberedEngineSelectionsEquivalent,
+    buildRememberedEngineSelectionScopeKey,
     readRememberedEngineSelection,
     upsertRememberedEngineSelection,
     type RememberedEngineSelectionsByScopeV1,
@@ -66,8 +67,8 @@ function isSnapshotCurrent(
         && isAccountScopeLifetimeCurrent(current);
 }
 
-function shouldCommitRememberedEngineSelection(params: DeferredRememberedEngineSelectionSnapshot): boolean {
-    if (!params.enabled) return false;
+function updateRememberedEngineSelection(params: DeferredRememberedEngineSelectionSnapshot): RememberedEngineSelectionsByScopeV1 | null {
+    if (!params.enabled) return null;
 
     const nextSelectionsByScope = upsertRememberedEngineSelection({
         selectionsByScope: params.selectionsByScope,
@@ -89,7 +90,7 @@ function shouldCommitRememberedEngineSelection(params: DeferredRememberedEngineS
         backendTarget: params.backendTarget,
     });
 
-    return !areRememberedEngineSelectionsEquivalent(currentSelection, nextSelection);
+    return areRememberedEngineSelectionsEquivalent(currentSelection, nextSelection) ? null : nextSelectionsByScope;
 }
 
 export function useDeferredRememberedEngineSelection(
@@ -97,7 +98,7 @@ export function useDeferredRememberedEngineSelection(
 ): (backendTarget: PersistedBackendTargetRefV2, selection: RememberedEngineSelectionInput) => void {
     const latestParamsRef = React.useRef(params);
     latestParamsRef.current = params;
-    const pendingSnapshotRef = React.useRef<DeferredRememberedEngineSelectionSnapshot | null>(null);
+    const pendingSnapshotsRef = React.useRef(new Map<string, DeferredRememberedEngineSelectionSnapshot>());
     const timerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
     const clearPendingCommit = React.useCallback(() => {
@@ -105,7 +106,7 @@ export function useDeferredRememberedEngineSelection(
             clearTimeout(timerRef.current);
             timerRef.current = null;
         }
-        pendingSnapshotRef.current = null;
+        pendingSnapshotsRef.current.clear();
     }, []);
 
     const flushPendingCommit = React.useCallback(() => {
@@ -113,20 +114,18 @@ export function useDeferredRememberedEngineSelection(
             clearTimeout(timerRef.current);
             timerRef.current = null;
         }
-        const snapshot = pendingSnapshotRef.current;
-        pendingSnapshotRef.current = null;
-        if (!snapshot) return;
         const latest = latestParamsRef.current;
-        if (!isSnapshotCurrent(snapshot, latest)) return;
-        if (!shouldCommitRememberedEngineSelection(snapshot)) return;
-
-        snapshot.commit(upsertRememberedEngineSelection({
-            selectionsByScope: snapshot.selectionsByScope,
-            serverId: snapshot.serverId,
-            backendTarget: snapshot.backendTarget,
-            selection: snapshot.selection,
-            updatedAt: Date.now(),
-        }));
+        let next: RememberedEngineSelectionsByScopeV1 | null = null;
+        for (const snapshot of pendingSnapshotsRef.current.values()) {
+            if (!isSnapshotCurrent(snapshot, latest)) continue;
+            next = updateRememberedEngineSelection({
+                ...snapshot,
+                enabled: latest.enabled,
+                selectionsByScope: next ?? latest.selectionsByScope,
+            }) ?? next;
+        }
+        pendingSnapshotsRef.current.clear();
+        if (next !== null) latest.commit(next);
     }, []);
 
     const rememberEngineSelection = React.useCallback((
@@ -139,14 +138,21 @@ export function useDeferredRememberedEngineSelection(
             backendTarget,
             selection,
         };
-        if (!isAccountScopeLifetimeCurrent(snapshot)
-            || !shouldCommitRememberedEngineSelection(snapshot)) {
+        if (!isAccountScopeLifetimeCurrent(snapshot) || !snapshot.enabled) {
             clearPendingCommit();
             return;
         }
 
-        clearPendingCommit();
-        pendingSnapshotRef.current = snapshot;
+        const key = buildRememberedEngineSelectionScopeKey(snapshot);
+        const pending = pendingSnapshotsRef.current;
+        if (!updateRememberedEngineSelection(snapshot)) {
+            pending.delete(key);
+            if (pending.size === 0) clearPendingCommit();
+            return;
+        }
+
+        if (timerRef.current) clearTimeout(timerRef.current);
+        pending.set(key, snapshot);
         timerRef.current = setTimeout(
             flushPendingCommit,
             latest.delayMs ?? REMEMBERED_ENGINE_SELECTION_WRITE_DELAY_MS,
@@ -154,10 +160,10 @@ export function useDeferredRememberedEngineSelection(
     }, [clearPendingCommit, flushPendingCommit]);
 
     React.useEffect(() => {
-        const pending = pendingSnapshotRef.current;
-        if (pending && !isSnapshotCurrent(pending, params)) {
-            clearPendingCommit();
+        for (const [key, snapshot] of pendingSnapshotsRef.current) {
+            if (!isSnapshotCurrent(snapshot, params)) pendingSnapshotsRef.current.delete(key);
         }
+        if (pendingSnapshotsRef.current.size === 0) clearPendingCommit();
         const retirement = params.accountLifetime?.onRetire(clearPendingCommit);
         return () => retirement?.dispose();
     }, [clearPendingCommit, params.accountLifetime, params.accountSettingsScope]);

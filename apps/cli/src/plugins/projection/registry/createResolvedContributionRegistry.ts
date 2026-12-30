@@ -185,7 +185,7 @@ export function createResolvedContributionRegistry(inputs: ResolvedContributionI
     );
     const inputAgents = inputs.agents ?? [];
     const providers = Object.freeze((inputs.providers ?? []).map(provider => (
-        provider.definition.connectedAccounts?.length
+        provider.definition.connectedAccounts?.length && provider.connectedAccountDeclarations === undefined
             ? Object.freeze({ ...provider, connectedAccountDeclarations: resolveProviderConnectedAccountDeclarationsV1(provider) })
             : provider
     )).sort((left, right) =>

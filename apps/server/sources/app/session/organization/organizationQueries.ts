@@ -9,7 +9,6 @@ import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
 import { getDbProviderFromEnv, resolveDbSqlDialect } from "@/config/databaseProvider";
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
-import { buildSessionAccessWhere } from "@/app/session/access/sessionAccessWhere";
 import { SESSION_ACCESS_SESSION_BATCH_SIZE } from "@/app/session/access/sessionAccess";
 import {
     createSessionOrganizationSnapshot,
@@ -77,50 +76,6 @@ export async function fetchSessionOrganizationPinnedSessionIds(
         tx,
         await createVisibleUnarchivedOrganizationSessionWhere(tx, accountId, authentication),
     ));
-}
-
-export async function fetchSessionFolderAssignmentsForSessions(params: Readonly<{
-    accountId: string;
-    sessionIds: readonly string[];
-    authentication: SessionAccessAuthentication;
-}>): Promise<SessionFolderAssignmentRecord[]> {
-    if (params.sessionIds.length === 0) return [];
-
-    return await captureReadSnapshot(async (tx) => {
-        const sessionWhere = await buildSessionAccessWhere({ tx, accountId: params.accountId, capability: 'readTranscript', mode: 'effective_access_v1', authentication: params.authentication });
-        const ids = [...new Set(params.sessionIds)].sort();
-        const assignments: SessionFolderAssignmentRecord[] = [];
-        for (let offset = 0; offset < ids.length; offset += SESSION_ACCESS_SESSION_BATCH_SIZE) {
-            assignments.push(...await tx.sessionFolderAssignment.findMany({
-                where: {
-                    accountId: params.accountId,
-                    sessionId: { in: ids.slice(offset, offset + SESSION_ACCESS_SESSION_BATCH_SIZE) },
-                    session: sessionWhere,
-                },
-                orderBy: { sessionId: "asc" },
-                select: { sessionId: true, folderId: true },
-            }));
-        }
-        return assignments;
-    });
-}
-
-export function createSessionFolderAssignmentSessionWhere(params: Readonly<{
-    accountId: string;
-    folderIds: readonly string[];
-    archived: boolean;
-    cursorWhere?: Prisma.SessionWhereInput;
-}>): Prisma.SessionWhereInput {
-    return {
-        archivedAt: params.archived ? { not: null } : null,
-        ...(params.cursorWhere ?? {}),
-        sessionFolderAssignments: {
-            some: {
-                accountId: params.accountId,
-                folderId: { in: [...params.folderIds] },
-            },
-        },
-    };
 }
 
 function createFolderAssignmentWhere(sessionWhere: Prisma.SessionWhereInput, params: Readonly<{
@@ -312,8 +267,7 @@ type PostgresOrgAccountBundleRow = Readonly<{
     orderEntries: readonly PostgresOrgOrderEntryJson[] | null;
 }>;
 
-type PostgresOrgSingleStatementSnapshotRow = PostgresOrgAccountBundleRow & Readonly<{
-    hasTeamMemberships: boolean;
+type PostgresOrgSingleStatementSnapshotRow = Omit<PostgresOrgAccountBundleRow, 'orderEntries'> & Readonly<{
     pins: readonly PostgresOrgPinJson[] | null;
     folderAssignments: readonly PostgresOrgFolderAssignmentJson[] | null;
     tagAssignments: readonly PostgresOrgTagAssignmentJson[] | null;
@@ -391,9 +345,6 @@ async function tryReadPostgresSingleStatementOrganizationSnapshot(params: Readon
                 a."encryptionMode",
                 a."contentPublicKey",
                 a."contentPublicKeySig",
-                EXISTS (
-                    SELECT 1 FROM "TeamMembership" tm WHERE tm."accountId" = a."id"
-                ) AS "hasTeamMemberships",
                 (SELECT c."version" FROM "SessionOrganizationCheckpoint" c WHERE c."accountId" = a."id") AS "checkpointVersion",
                 CASE WHEN $2::boolean THEN COALESCE(
                     (SELECT jsonb_agg(jsonb_build_object(
@@ -434,18 +385,6 @@ async function tryReadPostgresSingleStatementOrganizationSnapshot(params: Readon
                      WHERE l."accountId" = a."id" AND l."archivedAt" IS NULL),
                     '[]'::jsonb
                 ) ELSE '[]'::jsonb END AS "labels",
-                COALESCE(
-                    (SELECT jsonb_agg(jsonb_build_object(
-                        'scopeKind', o."scopeKind",
-                        'scopeKey', o."scopeKey",
-                        'itemKind', o."itemKind",
-                        'itemKey', o."itemKey",
-                        'sortKey', o."sortKey"
-                    ) ORDER BY o."scopeKind" ASC, o."scopeHash" ASC, o."sortKey" ASC)
-                     FROM "SessionOrganizationOrderEntry" o
-                     WHERE o."accountId" = a."id"),
-                    '[]'::jsonb
-                ) AS "orderEntries",
                 COALESCE(
                     (SELECT jsonb_agg(jsonb_build_object(
                         'sessionId', p."sessionId",
@@ -513,7 +452,9 @@ async function tryReadPostgresSingleStatementOrganizationSnapshot(params: Readon
                     '[]'::jsonb
                 ) ELSE NULL END AS "sessionAppearances"
              FROM "Account" a
-             WHERE a."id" = $1`,
+             WHERE a."id" = $1
+               AND NOT EXISTS (SELECT 1 FROM "TeamMembership" tm WHERE tm."accountId" = a."id")
+               AND NOT EXISTS (SELECT 1 FROM "SessionOrganizationOrderEntry" o WHERE o."accountId" = a."id")`,
             params.accountId,
             params.request.includeFolders,
             params.request.includeTags,
@@ -530,27 +471,8 @@ async function tryReadPostgresSingleStatementOrganizationSnapshot(params: Readon
         );
     }, { singleStatementRead: true });
 
-    if (!Array.isArray(rows)) return null;
-    const row = rows[0];
-    if (!row) {
-        return createSessionOrganizationSnapshot({
-            version: 0,
-            pins: [],
-            folders: [],
-            folderAssignments: [],
-            tags: [],
-            tagAssignments: [],
-            orderEntries: [],
-            labels: [],
-            ...(params.request.includeSessionAppearances ? { sessionAppearances: [] } : {}),
-            ...(params.request.includeAttentionStandings ? { attentionStandings: [] } : {}),
-        });
-    }
-    if (typeof row.encryptionMode !== 'string') return null;
-    const rawOrderEntries = Array.isArray(row.orderEntries) ? row.orderEntries : [];
-    if (row.hasTeamMemberships || rawOrderEntries.length > 0) {
-        return null;
-    }
+    const row = rows?.[0];
+    if (!row || typeof row.encryptionMode !== 'string') return null;
 
     const accountCurrentness = deriveAccountEncryptionCurrentnessFromRow({
         publicKey: row.publicKey,

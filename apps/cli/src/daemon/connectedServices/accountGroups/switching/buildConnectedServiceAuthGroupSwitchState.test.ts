@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { ConnectedServiceAuthGroupPolicyV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 
 import { ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore } from '../quotas/ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore';
+import { buildConnectedServiceAuthGroupRuntimeStateFromMeters } from '../quotas/projection';
 import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, selectConnectedServiceAuthGroupCandidate } from '../selection/selectConnectedServiceAuthGroupCandidate';
 import { createProviderAccountUsageStore } from '../../accountUsage/store';
 import { buildConnectedServiceAuthGroupSwitchStateFromAccountUsage } from './buildConnectedServiceAuthGroupSwitchStateFromAccountUsage';
@@ -42,14 +43,13 @@ describe('buildConnectedServiceAuthGroupSwitchState', () => {
   });
 
   it('preserves the failure reset when a healthy snapshot reports the next quota window', () => {
-    expect(mergePersistedMemberRuntimeState({
-      providerResetsAtMs: 20_000,
-      quotaSnapshot: {
-        staleAfterMs: 60_000,
-        capturedAtMs: 11_000,
-        effectiveRemainingPercent: 60,
-      },
-    }, {
+    const reading = buildConnectedServiceAuthGroupRuntimeStateFromMeters({
+      capturedAtMs: 11_000,
+      staleAfterMs: 60_000,
+      meters: [{ meterId: 'weekly', label: 'Weekly', used: null, limit: null, unit: 'unknown',
+        utilizationPct: 40, remainingPct: 60, resetsAt: 20_000, status: 'ok', details: {} }],
+    });
+    expect(mergePersistedMemberRuntimeState(reading, {
       providerResetsAtMs: 10_000,
       lastFailureKind: 'usage_limit',
       lastFailureProviderLimitId: 'weekly',

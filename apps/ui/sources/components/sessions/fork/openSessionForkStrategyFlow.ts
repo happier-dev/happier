@@ -77,7 +77,7 @@ export function openSessionForkStrategyFlow(params: OpenSessionForkStrategyFlowP
     const state = storage.getState();
     const machine = params.machineId ? resolveServerScopedMachine(state, params.serverId, params.machineId) : null;
     const availability = resolveSessionForkStrategyAvailability({
-        byRecap: forksSessionByRecap({ session: state.sessions[params.sessionId], machine }),
+        byRecap: forksSessionByRecap({ session: params.forkSupportSource, machine }),
         session: params.forkSupportSource,
         forkPoint: params.forkPoint,
         sourceMessageRole: params.sourceMessageRole,

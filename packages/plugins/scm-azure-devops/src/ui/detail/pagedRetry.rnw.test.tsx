@@ -1,17 +1,28 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { act } from 'react';
-import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { definePlugin, type JsonValue } from '@happier-dev/plugin-sdk';
 import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
+import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { Button, defineUiSurface, Tabs } from '@happier-dev/plugin-ui';
+import {
+  TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1,
+  TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1,
+  TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1,
+  TRIAGE_SOURCE_DETAIL_SURFACE_ROLE_V1,
+  TriageDetailSurfaceInputV1JsonSchema,
+} from '@happier-dev/triage-protocol/v1';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
 import { TriageActivityAgentProvider, TriageEvidenceDisclosureProvider, TriagePostMutationCompletionProvider } from '@happier-dev/triage-sources/ui';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { AZURE_DEVOPS_PLUGIN_ID } from '../../azureDevopsContracts.js';
 import { AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS } from '../../triage/detailActions.js';
+import { AZURE_DEVOPS_TRIAGE_CONTRIBUTION_ID, AZURE_DEVOPS_TRIAGE_DESCRIPTOR } from '../../triage/descriptor.js';
+import { TriageDetailTabbedBody } from '../../../../triage/src/ui/detail/body.js';
+import { planTriageDetailTabsV1 } from '../../../../triage/src/ui/detail/tabs.js';
 
 import { renderSurface } from '../renderSurface.js';
 
@@ -129,6 +140,73 @@ async function mountDetail(panel?: string, policies?: JsonValue, commits?: JsonV
   return fixture;
 }
 
+async function mountChecksInTriage(pushed: boolean, readPolicies: () => JsonValue): Promise<PluginUiTestkit> {
+  const { workflowSubject, detailTabs } = AZURE_DEVOPS_TRIAGE_DESCRIPTOR.kinds[0];
+  const plan = planTriageDetailTabsV1({ workflowSubject, entryTabs: detailTabs, fixPullRequest: null });
+  if (plan.kind !== 'tabs') throw new Error('Expected Azure detail tabs');
+  const context = createSurfaceContextFixture();
+  const contributor = {
+    pluginId: AZURE_DEVOPS_PLUGIN_ID, contributionId: AZURE_DEVOPS_TRIAGE_CONTRIBUTION_ID,
+    occurrenceId: 'azure-source-occurrence', sourceCustody: { kind: 'development', registeredRootId: 'azure-source-root' },
+  } as const;
+  const source = {
+    contributor,
+    point: { pointId: TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1,
+      protocol: { id: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1, version: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1 } },
+    role: TRIAGE_SOURCE_DETAIL_SURFACE_ROLE_V1, presentation: 'content',
+  } as const;
+  // The RNW host admits a declarative stub and mounts the native Azure renderer at that boundary.
+  const renderer = { pluginId: AZURE_DEVOPS_PLUGIN_ID, localId: 'fixture-detail' };
+  const manifest = definePlugin({ id: renderer.pluginId, version: '1.0.0', ui: {
+    renderers: [{ id: renderer.localId, kind: 'declarative', root: { kind: 'text', text: 'Azure fixture' } }],
+  } }).manifest;
+  let renderContext!: RenderContext;
+  let fixture!: PluginUiTestkit;
+  await act(async () => {
+    fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'fixture-checks-frame', mountNonce: 'fixture-checks-mount' },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surfaceContext: context,
+      surface: defineUiSurface((value) => {
+        renderContext = value;
+        return <RefreshPage><TriageDetailTabbedBody
+          tabs={plan.tabs} pushed={pushed} tabSelection={{ value: 'checks', onChange() {} }}
+          entry={{ surface: source, input: FIXTURE.detailInput, instanceKey: 'azure-pr' }}
+          fixPullRequest={null} overviewTail={null} fallback={null} /></RefreshPage>;
+      }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ targetedSurfaces: {
+        readCurrentMounts: () => [{
+          ...source, kind: 'targetedSurface', target: context.targetedContributions!.target,
+          inputSchema: TriageDetailSurfaceInputV1JsonSchema, rendererChain: [renderer],
+          selectedRenderer: { identity: renderer, availability: { state: 'available', reason: 'available', diagnostics: [] },
+            renderer: { kind: 'declarative', contributionId: renderer.localId, model: {
+              identity: { pluginId: renderer.pluginId, localId: renderer.localId, qualifiedId: `${renderer.pluginId}/${renderer.localId}`,
+                occurrenceId: contributor.occurrenceId },
+              visible: true, requiredHostMethods: [], declarativeInventory: { actions: [], destinations: [], settings: [], uiQueries: [] },
+              root: { kind: 'text', path: 'root', order: 0, text: 'Azure fixture' },
+            } } },
+          executionOrigin: { serverIdentityId: 'srv_example', materializationRef: {
+            machineId: 'machine-example', materializationId: 'materialization-a', pluginId: renderer.pluginId,
+          } },
+          resourceCapability: { readable: true, dynamic: true },
+          contributorTargetedContributions: { target: { pluginId: contributor.pluginId,
+            occurrenceId: contributor.occurrenceId, sourceCustody: contributor.sourceCustody }, points: [] },
+        }],
+        readContributorManifest: () => manifest,
+        renderAdmittedContent: ({ launchInput }) => renderSurface({
+          ...renderContext, plugin: { id: renderer.pluginId, version: '1.0.0' }, launchInput,
+        }),
+      } }),
+      handlers: {
+        executeAction: async ({ action }) => typeof action !== 'string'
+          && action.localId === AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS.readPolicies ? readPolicies() : PAGE_REFUSED,
+      },
+    });
+  });
+  mounted.push(fixture);
+  return fixture;
+}
+
 async function openFiles(detail: PluginUiTestkit): Promise<void> {
   await act(async () => {
     await detail.press(await detail.getByRole('tab', { name: 'Files' }));
@@ -156,6 +234,63 @@ afterEach(async () => {
   changesAnswers = [];
   threadsAnswer = undefined;
   for (const fixture of mounted.splice(0)) await fixture.dispose();
+});
+
+describe('the mounted Azure DevOps Checks panel', () => {
+  it.each([false, true])('puts all policy sections inside one scroller (pushed: %s)', async (pushed) => {
+    const detail = await mountChecksInTriage(pushed, () => ({
+      kind: 'policies',
+      statuses: [{ id: 'status-1', contextName: 'First check', state: 'succeeded' }],
+      evaluations: Array.from({ length: 42 }, (_, index) => ({
+        evaluationId: `policy-${index}`, status: 'approved', displayName: `Policy ${index}`,
+        isBlocking: false, isBuildValidation: index === 41,
+      })),
+      evaluationsPartial: false, omittedRowCount: 0, projectionTruncated: false,
+    }));
+    await expect(detail.getByText('First check')).resolves.toBeDefined();
+    await expect(detail.getByText('Policy 41')).resolves.toBeDefined();
+
+    const scrollers = (label: string): Element[] => {
+      const leaf = Array.from(document.querySelectorAll('*')).find(
+        node => node.childElementCount === 0 && node.textContent === label,
+      );
+      const ancestors: Element[] = [];
+      for (let node = leaf?.parentElement; node; node = node.parentElement) {
+        if (['auto', 'scroll'].includes(getComputedStyle(node).overflowY)) ancestors.push(node);
+      }
+      return ancestors;
+    };
+    const first = scrollers('First check');
+    expect(first).toHaveLength(1);
+    expect(scrollers('Policy 41')).toEqual(first);
+  });
+
+  it('recovers cold Checks through page refresh and retains checks on a warm failure', async () => {
+    let reads = 0;
+    const detail = await mountChecksInTriage(false, () => {
+      reads += 1;
+      return reads === 2 ? {
+        kind: 'policies',
+        statuses: [{ id: 'status-1', contextName: 'CI/build', state: 'succeeded' }],
+        evaluations: [],
+        evaluationsPartial: false, omittedRowCount: 0, projectionTruncated: false,
+      } : PAGE_REFUSED;
+    });
+    const refresh = async () => {
+      await act(async () => detail.press(await detail.getByRole('button', { name: 'Refresh page' })));
+    };
+
+    await expect(detail.getByText('The policies are unavailable')).resolves.toBeDefined();
+    expect(reads).toBe(1);
+    await refresh();
+    expect(reads).toBe(2);
+    await expect(detail.getByText('CI/build')).resolves.toBeDefined();
+    await expect(detail.queryByRole('button', { name: 'Re-read the policies from Azure DevOps' })).resolves.toBeUndefined();
+    await refresh();
+    expect(reads).toBe(3);
+    await expect(detail.getByText('CI/build')).resolves.toBeDefined();
+    await expect(detail.getByText('Showing what was read so far')).resolves.toBeDefined();
+  });
 });
 
 describe('the mounted Azure DevOps Files walk after a refused page', () => {
@@ -236,6 +371,21 @@ describe('the mounted Azure DevOps Files walk after a refused page', () => {
     expect(signals.at(-1)?.aborted).toBe(false);
     await act(async () => { await detail.retire(); });
     expect(signals.every((signal) => signal.aborted)).toBe(true);
+  });
+  it('says once what the merged Activity could not show, and never how much was read or shown', async () => {
+    const detail = await mountDetail('activity', undefined, undefined, {
+      visible: () => true,
+      readIterations: async () => ({ ...ITERATIONS_RESULT as object, omittedRowCount: 1 }) as JsonValue,
+      readActivity: localId => localId === AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS.listCommits
+        ? { kind: 'commits', rows: [{ commitId: 'abc12345', comment: 'Guard the count.', author: 'Mara', authoredAtMs: 100 }], omittedRowCount: 2, projectionTruncated: false }
+        : localId === AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS.readThreads
+          ? { kind: 'threads', rows: [], omittedRowCount: 3, projectionTruncated: false } : undefined,
+    });
+    await expect(detail.getByText('Guard the count.')).resolves.toBeDefined();
+    const text = document.body.textContent ?? '';
+    expect(text.split('Entries that couldn’t be shown').length - 1).toBe(1);
+    expect(text).toContain('Entries that couldn’t be shown: 6.');
+    expect(text).not.toMatch(/\(s\) (?:read|shown)/u);
   });
   it('reads commits, iterations and review threads as one chronological stream', async () => {
     threadsAnswer = {

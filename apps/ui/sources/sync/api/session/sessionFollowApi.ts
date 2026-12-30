@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID } from '@happier-dev/protocol/sessions/follow/changes';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { parseSessionFollowActionResponse, resolveSessionFollowActionRequest } from '@happier-dev/protocol/sessions/follow/actionTransport';
@@ -5,7 +6,7 @@ import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/proto
 import { SessionFollowErrorCodeV1Schema, type SessionFollowErrorCodeV1, type SetSessionFollowRequest, GetSessionFollowResponseSchema, SetSessionFollowResponseSchema, RemoveSessionFollowResponseSchema, SessionAutoFollowPreferencesResponseSchema, ReplaceSessionVoiceInclusionsResponseSchema, SESSION_FOLLOW_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/api';
 import { SessionFollowSourcesErrorCodeV1Schema, type SessionFollowSourcesErrorCodeV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
-import { EXPLICIT_SESSION_UNFOLLOW_STATE_V1, projectSessionFollowFactsV1, type SessionAutoFollowPreferencesV1, type SessionFollowFactsV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
+import { EXPLICIT_SESSION_UNFOLLOW_STATE_V1, projectSessionFollowFactsV1, type SessionAutoFollowPreferencesPatchV1, type SessionFollowFactsV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { resolveSessionEffectiveNotificationV1 } from '@happier-dev/protocol/sessions/personal/eventEligibility';
 import type { SessionFollowActionIdV1, SessionFollowActionOutputV1 } from '@happier-dev/protocol/sessions/follow/actions';
 import { FollowPreviewActionInputV1Schema, FollowRuleSetActionInputV1Schema, SessionFollowActionInputSchemasV1 } from '@happier-dev/protocol/sessions/follow/actions';
@@ -37,7 +38,7 @@ import {
     type ResolvedHttpConditionalScope,
 } from '@/sync/api/httpConditionalCache';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
-import type { FollowListRequestV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowListV1';
+import { followListIncludesRulesV1, type FollowListRequestV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowListV1';
 import { FollowReceiverRefV1Schema, FollowSourceRefV1Schema, type FollowDeliveryMuteScopeV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -54,13 +55,14 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { createServerRequestForResolvedServerScope, runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { readSessionSnapshotForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
-import { resolveServerAccountRequestContext } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerAccountRequestContext';
+import { isHomeKnownUnreachable, resolveServerAccountRequestContext, ServerScopedTransportUnavailableError } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerAccountRequestContext';
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isActionEffectResult } from '@/sync/domains/scope/actionAccountScopeError';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { readServerUnreachableFetchCode, SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { HappyError } from '@/utils/errors/errors';
 
 type PersonalFollowActionExecute = (actionId: ActionId, input: unknown) => Promise<ActionExecuteResult>;
@@ -70,10 +72,12 @@ type SessionFollowApiError = SessionFollowSourcesErrorCodeV1 | SessionFollowRule
 
 export type SessionFollowApiResult<T, TError extends SessionFollowApiError = SessionFollowApiError> =
     | Readonly<{ kind: 'ok'; value: T }>
-    | Readonly<{ kind: 'failed'; error: TError | 'credential_scope_denied' | 'unavailable';
+    | Readonly<{ kind: 'failed'; error: TError | 'credential_scope_denied' | 'unavailable' | typeof SERVER_UNREACHABLE_ERROR_CODE;
         actionFailure?: ActionExecuteFailure }>;
 
 const UNAVAILABLE = Object.freeze({ kind: 'failed', error: 'unavailable' } as const);
+const HOME_UNREACHABLE = Object.freeze({ kind: 'failed', error: SERVER_UNREACHABLE_ERROR_CODE } as const);
+type FollowRequestFailure = typeof UNAVAILABLE | typeof HOME_UNREACHABLE;
 
 type ResolvedFollowRequestContext = Awaited<ReturnType<typeof resolveServerAccountRequestContext>>;
 type ScopedFollowRequestContext = Extract<ResolvedFollowRequestContext, { scope: 'scoped' }>;
@@ -92,9 +96,9 @@ async function withCurrentFollowRequest<T>(params: Readonly<{
         signal: AbortSignal;
         isCurrent: () => boolean;
     }>) => Promise<T>;
-}>): Promise<T | typeof UNAVAILABLE> {
+}>): Promise<T | FollowRequestFailure> {
     if (!params.serverId.trim() || params.signal?.aborted) return UNAVAILABLE;
-    return runWithServerAccountScopeRequestGuard<T | typeof UNAVAILABLE>({
+    return runWithServerAccountScopeRequestGuard<T | FollowRequestFailure>({
         scope: { serverId: params.serverId }, signal: params.signal,
         staleError: () => new Error('Follow request retired'),
     }, async ({ activeScope, signal, isCurrent, check }) => {
@@ -108,10 +112,14 @@ async function withCurrentFollowRequest<T>(params: Readonly<{
             if (areServerProfileIdentifiersEquivalent(context.targetServerId, activeScope.serverId)
                 && context.targetAccountId !== activeScope.accountId) return UNAVAILABLE;
             return await params.operation({ context, signal, isCurrent });
-        } catch {
+        } catch (error) {
+            if (isCurrent() && (readServerUnreachableFetchCode(error)
+                || (error instanceof ServerScopedTransportUnavailableError && isHomeKnownUnreachable(params.serverId)))) {
+                return HOME_UNREACHABLE;
+            }
             return UNAVAILABLE;
         } finally {
-            if (context?.scope === 'scoped') await context.release?.();
+            if (context?.scope === 'scoped') await releaseCompletedServerRequest(context);
         }
     });
 }
@@ -265,7 +273,7 @@ function publishPersonalFollowSettlement(address: SessionAddress, facts: Session
 
 /** Shared Follow operation for the Action port and already scoped UI reads. */
 export async function executeSessionFollowAction<TActionId extends SessionFollowActionIdV1>(
-    { actionId, input, serverId, signal, expectedAccountId, sourceSessionId, readInputs }: Readonly<{
+    { actionId, input, serverId, signal, expectedAccountId, sourceSessionId, readInputs, previewPurpose }: Readonly<{
         actionId: TActionId;
         input: unknown;
         serverId: string;
@@ -273,6 +281,7 @@ export async function executeSessionFollowAction<TActionId extends SessionFollow
         expectedAccountId?: string;
         sourceSessionId?: string;
         readInputs?: SessionFollowReadInputs;
+        previewPurpose?: 'selection';
     }>,
 ): Promise<SessionFollowApiResult<SessionFollowActionOutputV1[TActionId]>> {
     if (signal?.aborted) return UNAVAILABLE;
@@ -328,7 +337,11 @@ export async function executeSessionFollowAction<TActionId extends SessionFollow
                 let census: Awaited<ReturnType<typeof readRules>> | undefined;
                 try {
                     census = await readRules();
-                    rules = { status: 'ready', accountId: context.targetAccountId, rules: census.rules };
+                    rules = {
+                        status: 'ready',
+                        accountId: context.targetAccountId,
+                        rules: previewPurpose === 'selection' ? [] : census.rules,
+                    };
                 } catch (error) {
                     if (!isCurrent()) return UNAVAILABLE;
                     rules = { status: 'unavailable', reason: classifyAccountStorageReadFailure(error, requestSignal) };
@@ -381,7 +394,7 @@ export async function executeSessionFollowAction<TActionId extends SessionFollow
                 const list = SessionFollowActionInputSchemasV1['follow.list'].parse(input);
                 if (list.direction === 'followers') return { kind: 'ok', value: parseSessionFollowActionResponse(actionId, input, payload) };
                 const receiver = FollowReceiverRefV1Schema.parse(list.receiver);
-                const census = list.cursor === undefined && list.sourceKinds === undefined ? await readRules() : null;
+                const census = followListIncludesRulesV1(list) ? await readRules() : null;
                 if (census) {
                     // Same-Account disclosure borrows the held observation (P03 R3 amendment b).
                     const current = await readStorage('identity');
@@ -448,8 +461,9 @@ export async function readAccountSessionDeliveryMutedScopes(
 }
 
 export const sessionFollowAction = async (args: Parameters<NonNullable<ActionExecutorDeps['sessionFollowAction']>>[0]
-    & Readonly<{ sourceSessionId?: string }>, readInputs?: SessionFollowReadInputs) => {
-    const result = await executeSessionFollowAction({ actionId: args.actionId, input: args.input, serverId: args.serverId ?? '', signal: args.signal, sourceSessionId: args.sourceSessionId, readInputs });
+    & Readonly<{ sourceSessionId?: string; previewPurpose?: 'selection' }>, readInputs?: SessionFollowReadInputs) => {
+    const result = await executeSessionFollowAction({ actionId: args.actionId, input: args.input, serverId: args.serverId ?? '',
+        signal: args.signal, sourceSessionId: args.sourceSessionId, readInputs, previewPurpose: args.previewPurpose });
     return result.kind === 'ok' ? result.value : {
         ok: false,
         errorCode: result.error === 'unavailable' ? 'network_error' : result.error,
@@ -490,6 +504,7 @@ export async function executeUiSessionFollowAction<TActionId extends SessionFoll
         return { kind: 'ok' as const, value: parse(result.result) };
     } catch (failure) {
         const code = failure instanceof HappyError ? failure.code : undefined;
+        if (code === SERVER_UNREACHABLE_ERROR_CODE || readServerUnreachableFetchCode(failure)) return HOME_UNREACHABLE;
         if (code === 'credential_scope_denied') return { kind: 'failed' as const, error: code };
         const actionInput = SessionFollowActionInputSchemasV1[actionId].safeParse(input);
         if (actionInput.success && 'source' in actionInput.data && actionInput.data.source?.kind === 'rule') {
@@ -525,9 +540,12 @@ export function sessionFollowRemove(address: SessionAddress, execute?: PersonalF
 export async function replaceSessionVoiceInclusions(
     serverId: string,
     sessionIds: readonly string[],
+    options?: Readonly<{ expectedAccountId?: string; signal?: AbortSignal }>,
 ): Promise<SessionFollowApiResult<Readonly<{ changed: boolean; sessionIds: string[] }>>> {
     return await withCurrentFollowRequest({
         serverId,
+        expectedAccountId: options?.expectedAccountId,
+        signal: options?.signal,
         operation: async ({ context, signal, isCurrent }) => {
             const send = createServerRequestForResolvedServerScope({
                 context,
@@ -572,6 +590,6 @@ export function sessionAutoFollowPreferencesGet(serverId: string) {
     return executeUiSessionFollowAction('follow.preferences.get', {}, serverId, SessionAutoFollowPreferencesResponseSchema.parse);
 }
 
-export function sessionAutoFollowPreferencesSet(serverId: string, preferences: SessionAutoFollowPreferencesV1) {
+export function sessionAutoFollowPreferencesSet(serverId: string, preferences: SessionAutoFollowPreferencesPatchV1) {
     return executeUiSessionFollowAction('follow.preferences.set', preferences, serverId, SessionAutoFollowPreferencesResponseSchema.parse);
 }

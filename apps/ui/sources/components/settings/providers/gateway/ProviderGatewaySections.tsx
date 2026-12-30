@@ -22,7 +22,7 @@ import {
   useProjectedConnectedServicesRegistry,
   useProjectedPluginLocalizedTextResolver,
 } from '@/components/appShell/plugins/AppShellPluginUiProjection';
-import { ConnectedAccountPurposeTargetChooser, useSoleConnectedAccountPurposeTarget } from '@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser';
+import { ConnectedAccountPurposeTargetChooser, useSoleConnectedAccountPurposeTarget, type AddressedConnectedAccountInventory } from '@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser';
 import { ConnectedServiceMark, formatAgentNames } from '@/components/settings/connectedServices/ConnectedServiceMark';
 import { resolveQualifiedConnectedServiceRegistryDisplayName } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -38,8 +38,9 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { getQualifiedConnectedServiceRegistryEntry, readConnectedAccountStatusConsent } from '@/sync/domains/connectedServices/connectedServiceRegistry';
-import { useProfile } from '@/sync/store/hooks';
+import { getConnectedServiceRegistrySnapshot, getQualifiedConnectedServiceRegistryEntry, readConnectedAccountStatusConsent, type ConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import { useQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountTargetPresentations';
+import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
 
 type PurposeDeclaration = ProviderGatewayFamilyDeclaration;
@@ -79,6 +80,7 @@ export function resolveProviderGatewayChosenMachine(
 }
 
 export type ProviderGatewaySectionsProps = Readonly<{
+  accountBinding: ServerCredentialAccountScopeBinding | null;
   /** Plugin that authored the localized vendor-slot titles. */
   localizedTextPluginId: string;
   declarations: readonly PurposeDeclaration[];
@@ -129,9 +131,7 @@ export type { ProviderGatewayFamilyFacts } from '@/providers/connection/gatewayC
 const NO_FAMILY_FACTS: Readonly<Record<string, ProviderGatewayFamilyFacts>> = Object.freeze({});
 const NO_PURPOSES: ReadonlySet<string> = new Set();
 
-function selectConnectedServiceKeys(profile: Readonly<{ connectedAccountsV4?: readonly Readonly<{ ref: Readonly<{ service: Parameters<typeof buildQualifiedPluginContributionKey>[0] }> }>[] | null }>): string {
-  return Array.from(new Set((profile.connectedAccountsV4 ?? []).map((account) => buildQualifiedPluginContributionKey(account.ref.service)))).sort().join('\n');
-}
+const NO_PRESENTATION_TARGETS = Object.freeze([]);
 
 type GatewayFamilyKey = Readonly<{ purpose: string; service: Parameters<typeof buildQualifiedPluginContributionKey>[0];
   status?: 'available' | 'unavailable' }>;
@@ -191,11 +191,20 @@ export const ProviderGatewaySections = React.memo(
     const [helperMenuOpen, setHelperMenuOpen] =
       React.useState<HelperRole | null>(null);
     const [knowOpen, setKnowOpen] = React.useState(false);
-    const connectedServiceKeyList = useProfile(selectConnectedServiceKeys, ['connectedAccountsV4']);
-    const connectedServiceKeys = React.useMemo(
-      () => new Set(connectedServiceKeyList ? connectedServiceKeyList.split('\n') : []),
-      [connectedServiceKeyList],
-    );
+    const { accountBinding } = props;
+    const { accounts, groups, resolved, refresh } = useQualifiedConnectedAccountTargetPresentations({
+      binding: accountBinding, targets: NO_PRESENTATION_TARGETS, readAccounts: true,
+    });
+    const addressedAccounts = React.useMemo<AddressedConnectedAccountInventory>(() => ({
+      lifetime: accountBinding, accounts: resolved ? accounts : undefined, groups,
+    }), [accountBinding, accounts, groups, resolved]);
+    const focusedRegistry = useProjectedConnectedServicesRegistry();
+    const registry = React.useMemo(() => accountBinding ? getConnectedServiceRegistrySnapshot(accountBinding.scope) : focusedRegistry,
+      [accountBinding, focusedRegistry]);
+    const connectedServiceKeys = React.useMemo(() => new Set([
+      ...accounts.map(account => buildQualifiedPluginContributionKey(account.ref.service)),
+      ...groups.map(group => buildQualifiedPluginContributionKey(group.ref.service)),
+    ]), [accounts, groups]);
     const families = React.useMemo(
       () => partitionProviderGatewayFamilies(props.declarations, props.slots, connectedServiceKeys),
       [connectedServiceKeys, props.declarations, props.slots],
@@ -315,7 +324,7 @@ export const ProviderGatewaySections = React.memo(
         >
           {/* The anchor holds every row, so ItemGroup sees one child: the rows take their dividers here. */}
           {props.onPreselectSlot && !props.disabled && !slotChosen.current && !providerGatewayHasSource(props.declarations, props.slots)
-            ? <GatewayDraftStartingChoice declarations={props.declarations} onChoose={onPreselectSlot} />
+            ? <GatewayDraftStartingChoice declarations={props.declarations} registry={registry} addressedAccounts={addressedAccounts} onChoose={onPreselectSlot} />
             : null}
           <SettingAnchor setting={PROVIDER_GATEWAY_SETTINGS.settings.slots}><>{families.shown.map((declaration, index) => (
             <RowArrivalReveal
@@ -326,6 +335,9 @@ export const ProviderGatewaySections = React.memo(
             >
               <GatewaySlotRow
                 declaration={declaration}
+                registry={registry}
+                addressedAccounts={addressedAccounts}
+                onReload={accountBinding ? refresh : undefined}
                 localizedTextPluginId={props.localizedTextPluginId}
                 value={props.slots[declaration.purpose] ?? null}
                 hasAccount={connectedServiceKeys.has(buildQualifiedPluginContributionKey(declaration.service))}
@@ -340,6 +352,8 @@ export const ProviderGatewaySections = React.memo(
           {families.folded.length > 0 ? (
             <GatewayAddMoreRow
               declarations={families.folded}
+              registry={registry}
+              addressedAccounts={addressedAccounts}
               localizedTextPluginId={props.localizedTextPluginId}
               familyFacts={familyFacts}
               disabled={props.disabled}
@@ -536,14 +550,16 @@ export const ProviderGatewaySections = React.memo(
 
 function GatewayDraftStartingChoice(props: Readonly<{
   declarations: readonly PurposeDeclaration[];
+  registry: ConnectedServiceRegistrySnapshot;
+  addressedAccounts: AddressedConnectedAccountInventory;
   onChoose: ProviderGatewaySectionsProps['onChangeSlot'];
 }>) {
-  const registry = useProjectedConnectedServicesRegistry();
+  const { registry } = props;
   const available = React.useMemo(
     () => props.declarations.filter(declaration => !('status' in declaration) || declaration.status === 'available'),
     [props.declarations],
   );
-  const choice = useSoleConnectedAccountPurposeTarget(available, registry);
+  const choice = useSoleConnectedAccountPurposeTarget(available, registry, props.addressedAccounts);
   const { onChoose } = props;
   React.useEffect(() => {
     if (choice && readConnectedAccountStatusConsent(choice.declaration.service, registry) === null) {
@@ -560,6 +576,9 @@ function GatewayDraftStartingChoice(props: Readonly<{
 const GatewaySlotRow = React.memo(function GatewaySlotRow(
   props: Readonly<{
     declaration: PurposeDeclaration;
+    registry: ConnectedServiceRegistrySnapshot;
+    addressedAccounts: AddressedConnectedAccountInventory;
+    onReload?: () => void;
     localizedTextPluginId: string;
     value: QualifiedConnectedAccountPurposeBindingTargetV1 | null;
     hasAccount: boolean;
@@ -571,8 +590,7 @@ const GatewaySlotRow = React.memo(function GatewaySlotRow(
     showDivider?: boolean;
   }>,
 ) {
-  const { declaration } = props;
-  const registry = useProjectedConnectedServicesRegistry();
+  const { declaration, registry } = props;
   const localizePluginText = useProjectedPluginLocalizedTextResolver();
   const serviceKey = buildQualifiedPluginContributionKey(declaration.service);
   // The row names the service (lab GW1 "ChatGPT", "Claude"); the section already says each one
@@ -643,6 +661,9 @@ const GatewaySlotRow = React.memo(function GatewaySlotRow(
       showDivider={props.showDivider}
       localizedTextPluginId={props.localizedTextPluginId}
       declaration={serviceDeclaration}
+      registry={registry}
+      addressedAccounts={props.addressedAccounts}
+      onReload={props.onReload}
       acceptsBorrowedAccounts
       value={props.value}
       icon={mark}
@@ -672,6 +693,8 @@ const GatewayFamilyMark = React.memo(function GatewayFamilyMark(props: Readonly<
 const GatewayAddMoreRow = React.memo(function GatewayAddMoreRow(
   props: Readonly<{
     declarations: readonly PurposeDeclaration[];
+    registry: ConnectedServiceRegistrySnapshot;
+    addressedAccounts: AddressedConnectedAccountInventory;
     localizedTextPluginId: string;
     familyFacts: Readonly<Record<string, ProviderGatewayFamilyFacts>>;
     disabled: boolean;
@@ -682,7 +705,7 @@ const GatewayAddMoreRow = React.memo(function GatewayAddMoreRow(
 ) {
   const { theme } = useUnistyles();
   const [open, setOpen] = React.useState(false);
-  const registry = useProjectedConnectedServicesRegistry();
+  const { registry } = props;
   const localizePluginText = useProjectedPluginLocalizedTextResolver();
   const names = formatAgentNames(props.declarations.map((declaration) =>
     resolveQualifiedConnectedServiceRegistryDisplayName(registry, declaration.service, t, localizePluginText)));
@@ -712,6 +735,8 @@ const GatewayAddMoreRow = React.memo(function GatewayAddMoreRow(
         <GatewaySlotRow
           key={`${buildQualifiedPluginContributionKey(declaration.service)}/${declaration.purpose}`}
           declaration={declaration}
+          registry={registry}
+          addressedAccounts={props.addressedAccounts}
           localizedTextPluginId={props.localizedTextPluginId}
           value={null}
           hasAccount={false}

@@ -2,6 +2,10 @@ import { groupArtifactsByOwner } from '@/components/artifacts/owner/groupArtifac
 import type { RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
 import { t } from '@/text';
 
+export function readRoleOwnership(entry: RoleCatalogEntry) {
+    return { yours: entry.source !== 'shared', teamId: entry.owner?.kind === 'team' ? entry.owner.teamId : null };
+}
+
 export type RoleOriginGroup = Readonly<{ id: string; title: string; entries: readonly RoleCatalogEntry[] }>;
 
 /** Roles under where they come from (Built-in, Yours, a Team, Plugins), in the order Settings lists them. */
@@ -15,7 +19,7 @@ export function groupRolesByOrigin(entries: readonly RoleCatalogEntry[]) {
         else authored.push(entry);
     }
     const ownerGroups = groupArtifactsByOwner(authored, entry => ({
-        yours: entry.source === 'user', teamId: entry.owner?.kind === 'team' ? entry.owner.teamId : null,
+        ...readRoleOwnership(entry),
         teamName: entry.ownerDisplayName,
     }));
     return { ownerGroups, groups: [

@@ -6,6 +6,7 @@ import { useWorkflowSourcePeople } from '@/components/workflows/useWorkflowSourc
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
 import {
+  isWorkflowRunStopPending,
   resolveWorkStatusTone,
   WORK_STATUS_PILL_VARIANT,
 } from '@/components/work/status/resolveWorkStatusTone';
@@ -36,11 +37,26 @@ import {
 type SharedRunsState = Readonly<{
   runs: readonly WorkflowMachineControlRun[];
   nextCursor: string | undefined;
+  cancelRequestedRunIds: ReadonlySet<string>;
 }>;
 const EMPTY: SharedRunsState = Object.freeze({
   runs: Object.freeze([]),
   nextCursor: undefined,
+  cancelRequestedRunIds: new Set<string>(),
 });
+
+function applySharedRunsPage(
+  previous: SharedRunsState,
+  page: Awaited<ReturnType<typeof listMachineControlWorkflowRuns>>,
+  append: boolean,
+): SharedRunsState {
+  const runs = append ? [...previous.runs, ...page.runs] : page.runs;
+  // Only a complete listing can distinguish a settled Run from a Run on a later page.
+  const cancelRequestedRunIds = page.nextCursor === undefined && previous.cancelRequestedRunIds.size > 0
+    ? new Set(runs.filter(run => previous.cancelRequestedRunIds.has(run.id)).map(run => run.id))
+    : previous.cancelRequestedRunIds;
+  return { runs, nextCursor: page.nextCursor, cancelRequestedRunIds };
+}
 
 /**
  * Other people's Workflow and Automation Runs on a Machine this Account owns, each stoppable by
@@ -73,7 +89,7 @@ export const MachineSharedWorkflowRunsSection = React.memo(
           ...(signal ? { signal } : {}),
         });
         if (signal?.aborted || !shouldContinue()) return;
-        setState({ runs: page.runs, nextCursor: page.nextCursor });
+        setState(previous => applySharedRunsPage(previous, page, false));
       },
       [lifetime, machineId, shouldContinue],
     );
@@ -111,10 +127,7 @@ export const MachineSharedWorkflowRunsSection = React.memo(
               accountLifetime: lifetime,
             });
             if (!shouldContinue()) return;
-            setState((previous) => ({
-              runs: [...previous.runs, ...page.runs],
-              nextCursor: page.nextCursor,
-            }));
+            setState(previous => applySharedRunsPage(previous, page, true));
           } finally {
             if (shouldContinue()) setLoadingMore(false);
           }
@@ -134,11 +147,17 @@ export const MachineSharedWorkflowRunsSection = React.memo(
         if (!confirmed || !shouldContinue()) return;
         setStoppingRunId(run.id);
         try {
-          await stopWorkflowRunAsMachineOwner({
+          const receipt = await stopWorkflowRunAsMachineOwner({
             runId: run.id,
             machineId,
             accountLifetime: lifetime,
           });
+          if (receipt.intent === 'cancel_requested' && shouldContinue()) {
+            setState(previous => ({
+              ...previous,
+              cancelRequestedRunIds: new Set([...previous.cancelRequestedRunIds, run.id]),
+            }));
+          }
         } catch (error) {
           if (error instanceof WorkflowActionError && isActionApprovalDeclinedErrorCode(error.rawCode)) return;
           // A Run that ended or left this Machine since the read answers with the owner's typed refusal.
@@ -171,7 +190,8 @@ export const MachineSharedWorkflowRunsSection = React.memo(
               key={run.id}
               run={run}
               name={name}
-              stopping={stoppingRunId === run.id}
+              stopSubmitting={stoppingRunId === run.id}
+              cancelRequested={state.cancelRequestedRunIds.has(run.id)}
               onStop={() => {
                 void stop(run, name);
               }}
@@ -196,7 +216,8 @@ const SharedRunRow = React.memo(function SharedRunRow(
   props: Readonly<{
     run: WorkflowMachineControlRun;
     name: string;
-    stopping: boolean;
+    stopSubmitting: boolean;
+    cancelRequested: boolean;
     onStop: () => void;
   }>,
 ) {
@@ -210,10 +231,8 @@ const SharedRunRow = React.memo(function SharedRunRow(
     readNextRefresh,
     Number.isFinite(startedAtMs),
   );
-  const status = resolveWorkStatusTone({
-    kind: 'workflow_run',
-    facts: readWorkflowRunWorkStatusFacts({ state: props.run.state }, { viewerCanAct: false }),
-  });
+  const facts = readWorkflowRunWorkStatusFacts(props.run, { viewerCanAct: false, cancelRequested: props.cancelRequested });
+  const status = resolveWorkStatusTone({ kind: 'workflow_run', facts });
   const stopLabel = t('machineDetailPage.sharedRunStopA11y', { name: props.name });
   return (
     <Item
@@ -252,8 +271,8 @@ const SharedRunRow = React.memo(function SharedRunRow(
             accessibilityLabel={stopLabel}
             tooltip={stopLabel}
             onPress={props.onStop}
-            disabled={props.stopping}
-            busy={props.stopping}
+            disabled={props.stopSubmitting || isWorkflowRunStopPending(facts)}
+            busy={props.stopSubmitting}
           />
         </View>
       }

@@ -149,9 +149,10 @@ const assignTokenColors = (tokenColors: unknown, overrides: Record<string, strin
                 ? [entry.scope]
                 : [];
 
-        const syntaxToken = scopes.map(mapTokenColorScopeToSyntaxToken).find((tokenId): tokenId is string => tokenId !== null);
-        if (syntaxToken) {
-            setOverride(overrides, syntaxToken, color);
+        // One string may hold several scopes, separated by commas.
+        for (const scope of scopes.flatMap(value => value.split(','))) {
+            const syntaxToken = mapTokenColorScopeToSyntaxToken(scope);
+            if (syntaxToken) setOverride(overrides, syntaxToken, color);
         }
     }
 };
@@ -240,9 +241,11 @@ const buildThemeProfileOverridesFromVsCodeTheme = (theme: Record<string, unknown
     const inputForeground = pickString(colors, ['input.foreground', 'foreground']) ?? textPrimary;
     const inputPlaceholder = pickString(colors, ['input.placeholderForeground']) ?? textTertiary;
     const activeForeground = pickString(colors, ['textLink.foreground', 'focusBorder', 'checkbox.selectBorder']) ?? (mode === 'dark' ? '#C4A7E7' : '#0969DA');
-    const successForeground = pickString(colors, ['gitDecoration.addedResourceForeground', 'testing.iconPassed', 'charts.green']) ?? (mode === 'dark' ? '#9CCFD8' : '#1F883D');
+    const importedSuccessForeground = pickString(colors, ['gitDecoration.addedResourceForeground', 'testing.iconPassed', 'charts.green']);
+    const successForeground = importedSuccessForeground ?? (mode === 'dark' ? '#9CCFD8' : '#1F883D');
     const warningForeground = pickString(colors, ['notificationsWarningIcon.foreground', 'editorWarning.foreground', 'gitDecoration.modifiedResourceForeground']) ?? (mode === 'dark' ? '#F6C177' : '#9A6700');
-    const dangerForeground = pickString(colors, ['errorForeground', 'editorError.foreground', 'problemsErrorIcon.foreground']) ?? (mode === 'dark' ? '#EB6F92' : '#CF222E');
+    const importedDangerForeground = pickString(colors, ['errorForeground', 'editorError.foreground', 'problemsErrorIcon.foreground']);
+    const dangerForeground = importedDangerForeground ?? (mode === 'dark' ? '#EB6F92' : '#CF222E');
     const infoForeground = pickString(colors, ['notificationsInfoIcon.foreground']) ?? activeForeground;
 
     const overrides = createEmptyOverrides();
@@ -329,17 +332,15 @@ const buildThemeProfileOverridesFromVsCodeTheme = (theme: Record<string, unknown
     setOverride(overrides, 'versionControl.removed.foreground', dangerForeground);
     setOverride(overrides, 'versionControl.added.background', pickString(colors, ['gitDecoration.addedResourceForeground']) ?? successForeground);
     setOverride(overrides, 'versionControl.removed.background', pickString(colors, ['gitDecoration.deletedResourceForeground']) ?? dangerForeground);
-    setOverride(overrides, 'diff.added.background', pickString(colors, ['diffEditor.insertedTextBackground']) ?? successForeground);
-    setOverride(overrides, 'diff.added.foreground', successForeground);
-    setOverride(overrides, 'diff.removed.background', pickString(colors, ['diffEditor.removedTextBackground']) ?? dangerForeground);
-    setOverride(overrides, 'diff.removed.foreground', dangerForeground);
+    setOverride(overrides, 'diff.added.background', pickString(colors, ['diffEditor.insertedTextBackground']));
+    setOverride(overrides, 'diff.added.foreground', importedSuccessForeground);
+    setOverride(overrides, 'diff.removed.background', pickString(colors, ['diffEditor.removedTextBackground']));
+    setOverride(overrides, 'diff.removed.foreground', importedDangerForeground);
     setOverride(overrides, 'diff.hunk.background', pickString(colors, ['diffEditor.unchangedRegionBackground']) ?? surfaceElevated);
     setOverride(overrides, 'diff.hunk.foreground', activeForeground);
     setOverride(overrides, 'diff.context.foreground', textSecondary);
-    setOverride(overrides, 'diff.inlineAdded.background', successForeground);
-    setOverride(overrides, 'diff.inlineAdded.foreground', successForeground);
-    setOverride(overrides, 'diff.inlineRemoved.background', dangerForeground);
-    setOverride(overrides, 'diff.inlineRemoved.foreground', dangerForeground);
+    setOverride(overrides, 'diff.inlineAdded.foreground', importedSuccessForeground);
+    setOverride(overrides, 'diff.inlineRemoved.foreground', importedDangerForeground);
     setOverride(overrides, 'permission.default', textSecondary);
     setOverride(overrides, 'permission.acceptEdits', successForeground);
     setOverride(overrides, 'permission.bypass', dangerForeground);

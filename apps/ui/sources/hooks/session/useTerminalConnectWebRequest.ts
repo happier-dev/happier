@@ -1,56 +1,51 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
-import { getPendingTerminalConnect } from '@/sync/domains/pending/pendingTerminalConnect';
+import { isSameTerminalConnectRequest } from '@/sync/domains/pending/pendingTerminalConnect.shared';
 import { clearTerminalConnectWebBootstrapHash, readTerminalConnectWebBootstrapHash } from '@/utils/path/terminalConnectWebBootstrap';
 import { hasTerminalConnectWebQueryInput, parseTerminalConnectUrl, TERMINAL_CONNECT_WEB_PATH, type ParsedTerminalConnectUrl } from '@/utils/path/terminalConnectUrl';
-import { usePendingTerminalConnect } from './usePendingTerminalConnect';
 
-function scrubResumableRequest(request: ParsedTerminalConnectUrl) {
-    if (Platform.OS !== 'web' || typeof window === 'undefined') return;
-    const pending = getPendingTerminalConnect();
-    // Custody reads are Home-scoped. Keep the input until the target is focused and resumable.
-    if (request.compatibility || (pending?.publicKeyB64Url === request.publicKeyB64Url
-        && pending.serverIdentityId === request.serverIdentityId
-        && pending.pairing?.secretB64Url === request.pairing?.secretB64Url)) {
-        window.history.replaceState(null, '', window.location.pathname);
-        clearTerminalConnectWebBootstrapHash();
-    }
+function webHashUrl(hash: string): string {
+    return new URL(`${TERMINAL_CONNECT_WEB_PATH}#${hash.replace(/^#/, '')}`, window.location.href).href;
 }
 
-/** Web-only input/bootstrap adapter. Continuation and approval have no browser-location dependency. */
-export function useTerminalConnectWebRequest(routeHash: string | undefined) {
-    const processedInputRef = React.useRef<string | undefined>(undefined);
-    const [request, setRequest] = React.useState<ParsedTerminalConnectUrl | null>(null);
-    const [hashProcessed, setHashProcessed] = React.useState(false);
-    const pending = usePendingTerminalConnect(hashProcessed && request === null && !routeHash && !processedInputRef.current);
+/** Web input adapter. The continuation owns the question after intake. */
+export function useTerminalConnectWebRequest(routerHash: string | undefined) {
+    // Undefined is before the first browser read. Null is an address without fresh input.
+    const [input, setInput] = React.useState<string | null>();
     React.useEffect(() => {
         if (Platform.OS !== 'web' || typeof window === 'undefined') return;
-        if (hashProcessed && (!routeHash || processedInputRef.current === routeHash)) return;
-        const search = window.location.search;
-        processedInputRef.current = routeHash || window.location.hash
-            || (hasTerminalConnectWebQueryInput(search) ? search : undefined);
-        let sourceUrl = routeHash
-            ? new URL(`${TERMINAL_CONNECT_WEB_PATH}#${routeHash}`, window.location.href).href
-            : window.location.href;
-        let parsed = parseTerminalConnectUrl(sourceUrl);
-        if (!parsed && !processedInputRef.current) {
-            try {
-                const hash = window.sessionStorage ? readTerminalConnectWebBootstrapHash(window.sessionStorage) : null;
-                if (hash) {
-                    processedInputRef.current = hash;
-                    sourceUrl = new URL(`${TERMINAL_CONNECT_WEB_PATH}${hash.startsWith('#') ? hash : `#${hash}`}`, window.location.href).href;
-                    parsed = parseTerminalConnectUrl(sourceUrl);
-                }
-            } catch {
-                // The visible URL remains authoritative when browser storage is unavailable.
+        const read = (hash: string | undefined) => {
+            const { href, search } = new URL(window.location.href);
+            let source: string | undefined;
+            if (hash) source = webHashUrl(hash);
+            else if (hasTerminalConnectWebQueryInput(search)) source = href;
+            else {
+                try {
+                    const stashed = readTerminalConnectWebBootstrapHash(window.sessionStorage);
+                    if (stashed) source = webHashUrl(stashed);
+                } catch { /* The browser denies storage. */ }
             }
+            setInput(source ?? null);
+        };
+        read(routerHash || new URL(window.location.href).hash);
+        const readOpened = () => {
+            if (window.location.hash) read(window.location.hash);
+        };
+        window.addEventListener('hashchange', readOpened);
+        return () => window.removeEventListener('hashchange', readOpened);
+    }, [routerHash]);
+    const request = React.useMemo(() => input ? parseTerminalConnectUrl(input) : undefined, [input]);
+    const scrubIfResumable = React.useCallback((captured: ParsedTerminalConnectUrl) => {
+        if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+        // The continuation may have taken custody after a different link reached the browser.
+        const { hash, href, pathname, search } = new URL(window.location.href);
+        if (isSameTerminalConnectRequest(parseTerminalConnectUrl(href), captured)) {
+            window.history.replaceState(null, '', hash ? pathname + search : pathname);
         }
-        if (parsed) scrubResumableRequest(parsed);
-        setRequest(parsed);
-        setHashProcessed(true);
-    }, [hashProcessed, routeHash]);
-    const scrubIfResumable = React.useCallback(() => {
-        if (request) scrubResumableRequest(request);
-    }, [request]);
-    return { request: request ?? pending, hashProcessed, scrubIfResumable, hasDirectInput: Boolean(request || processedInputRef.current || routeHash) };
+        clearTerminalConnectWebBootstrapHash(hash => isSameTerminalConnectRequest(parseTerminalConnectUrl(webHashUrl(hash)), captured));
+        // Compatibility problems have no durable request, so the owner keeps their presentation.
+        setInput(previous => previous && isSameTerminalConnectRequest(parseTerminalConnectUrl(previous), captured)
+            ? null : previous);
+    }, []);
+    return { request, hashProcessed: input !== undefined, scrubIfResumable };
 }

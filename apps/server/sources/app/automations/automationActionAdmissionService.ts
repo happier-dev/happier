@@ -27,7 +27,7 @@ export async function selectProtectedSessionSendAutomations(input: Readonly<{
         role: 'operand', subject: { kind: 'session', serverId: input.serverIdentityId, sessionId: input.sessionId },
     }];
     const needsPrivateMatching = rows.some(row => {
-        if (!('actionIds' in row) || !row.actionIds.includes(input.actionId)) return false;
+        if (!('actionIds' in row)) return false;
         // Only the signed Session is known here. Other subject facts still belong to the private matcher.
         if (row.subjectKind !== 'session' || !row.subjectKey) return true;
         const sharedWorkflow = row.ownerAccountId === input.accountId ? undefined : row.workflowId;
@@ -44,6 +44,15 @@ export async function isCurrentRestrictedSpawnBeforeActionSelectionInTx(tx: Tx, 
 }>): Promise<boolean> {
     const byId = new Map<string, RestrictedSpawnBeforeActionSelectionV1[number]>(input.selection.map(ref => [ref.triggerId, ref]));
     if (byId.size !== input.selection.length) return false;
+    const decode = (row: Parameters<typeof decodeAutomationActionTriggerConfiguration>[0]) => {
+        try {
+            return decodeAutomationActionTriggerConfiguration(row);
+        } catch {
+            return undefined;
+        }
+    };
+    const isBefore = (definition: ReturnType<typeof decode>) => definition !== undefined
+        && !('consentFor' in definition) && definition.phase === 'before' && definition.actionIds.includes(input.actionId);
     for (const ids of portableQueryChunks({ values: [...byId.keys()], bindingsPerValue: 1, fixedBindings: 6 })) {
         const triggers = await tx.automationTrigger.findMany({
             where: { id: { in: [...ids] }, kind: 'action', enabled: true, deletedAt: null,
@@ -51,17 +60,25 @@ export async function isCurrentRestrictedSpawnBeforeActionSelectionInTx(tx: Tx, 
             select: { id: true, automationId: true, revision: true, ...automationActionTriggerConfigurationSelect },
         });
         if (triggers.length !== ids.length) return false;
+        const sources: { automationId: string; triggerId: string }[] = [];
         for (const trigger of triggers) {
             const ref = byId.get(trigger.id);
             if (!ref || trigger.automationId !== ref.automationId || trigger.revision !== ref.triggerRevision) return false;
-            try {
-                const definition = decodeAutomationActionTriggerConfiguration(trigger);
-                if ('consentFor' in definition || definition.phase !== 'before'
-                    || !definition.actionIds.includes(input.actionId)) return false;
-            } catch {
-                return false;
-            }
+            const definition = decode(trigger);
+            if (definition && 'consentFor' in definition) sources.push(definition.consentFor);
+            else if (!isBefore(definition)) return false;
         }
+        if (sources.length === 0) continue;
+        const sourceRows = await tx.automationTrigger.findMany({
+            where: { id: { in: sources.map(source => source.triggerId) }, kind: 'action', enabled: true,
+                deletedAt: null, reachesOthers: true, automation: { enabled: true, deletedAt: null } },
+            select: { id: true, automationId: true, ...automationActionTriggerConfigurationSelect },
+        });
+        const bySourceId = new Map(sourceRows.map(row => [row.id, row]));
+        if (sources.some(source => {
+            const row = bySourceId.get(source.triggerId);
+            return row?.automationId !== source.automationId || !isBefore(decode(row));
+        })) return false;
     }
     return true;
 }
@@ -139,7 +156,7 @@ export async function admitAutomationActionOccurrencesV1(params: Readonly<{
         return { results: input.triggers.map(({ automationId, triggerId }, position) => {
             const result = admitted[occurrenceIndexes[position]!]!;
             return result.kind === 'ineligible'
-                ? { automationId, triggerId, kind: 'skipped', reason: result.reason }
+                ? { automationId, triggerId, kind: 'skipped', reason: result.reason === 'featureDisabled' ? 'feature_disabled' : result.reason }
                 : { automationId, triggerId, kind: result.kind, runId: result.run.id };
         }) };
     }));

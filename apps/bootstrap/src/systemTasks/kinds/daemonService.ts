@@ -16,7 +16,9 @@ import {
 import { normalizeBootstrapChannel } from '../taskRuntime.js';
 import { reportCliAcquisitionProgress } from '../cliAcquisitionProgress.js';
 import { disconnectRelayService, readDaemonStatus, readInstalledDaemonStatus, controlInstalledDaemonService, resolveAppManagedRelayService } from '../localDaemonCli.js';
-import { describeUnservedCliChoiceFailure, readLocalHappierCliChoiceFacts } from '../happierCli.js';
+import { describeUnservedCliChoiceFailure, readLocalHappierCliChoiceFacts, type LocalHappierCliChoiceFacts } from '../happierCli.js';
+
+const NO_CLI_CHOICE: LocalHappierCliChoiceFacts = { mode: null, otherCli: null };
 
 function resolveReleaseRingFromChannel(channel: unknown) {
   const normalized = String(channel ?? '').trim();
@@ -37,7 +39,7 @@ const daemonServiceServersDeps: DaemonServiceServersKindDeps = {
   hasLocalCli: (releaseRing) => resolveExplicitOrInstalledLocalFirstPartyCommand({
     componentId: 'happier-cli', processEnv: process.env, envVarNames: DEFAULT_HAPPIER_CLI_ENV_VAR_NAMES, releaseRing,
   }) !== null,
-  happierHomeDir: () => resolveHappyHomeDirFromEnvironment(process.env),
+  happierHomeDir: (releaseRing) => resolveHappyHomeDirFromEnvironment(process.env, releaseRing),
   readServices: readCurrentHappierServices,
   readStatus: async (target, context) => await readInstalledDaemonStatus({
     releaseRing: target.releaseRing, service: target.service, signal: context?.signal,
@@ -49,7 +51,7 @@ export function createDaemonServiceStatusHandler() {
   return systemTasks.createExecutionRunnerFromKind({ run: readDaemonServiceTaskStatus });
 }
 
-async function readDaemonServiceTaskStatus(ctx: InteractiveSystemTaskContext) {
+async function readDaemonServiceTaskStatus(ctx: InteractiveSystemTaskContext, installedPin?: HappierService) {
   const params = systemTasks.parseDaemonServiceTaskParams(ctx.params);
   const target = resolveTarget(params);
   let services: readonly HappierService[];
@@ -62,7 +64,7 @@ async function readDaemonServiceTaskStatus(ctx: InteractiveSystemTaskContext) {
   try {
     status = await readDaemonStatus({
       ...target, signal: ctx.signal, onProgress: reportCliAcquisitionProgress(ctx.emit), readServices: async () => services,
-    });
+    }, installedPin);
   } catch (error) {
     throw describeUnservedCliChoiceFailure(error, {
       ...(target.releaseRing ? { releaseRing: target.releaseRing } : {}), processEnv: process.env,
@@ -78,7 +80,9 @@ async function readDaemonServiceTaskStatus(ctx: InteractiveSystemTaskContext) {
     managedServiceInstalled: managed.length > 0 ? true : inventory.serviceRowsComplete ? false : null,
     runningManagedServiceCount: managed.some((entry) => entry.status === null) ? null : managed.filter((entry) => entry.status?.daemonRunning).length,
     serviceRows: inventory.serviceRows, serviceRowsComplete: inventory.serviceRowsComplete,
-    cliChoice: readLocalHappierCliChoiceFacts(process.env),
+    // An alpha always runs its own CLI beside the person's `happier`, so it names neither that CLI nor
+    // a command that would change it.
+    cliChoice: target.releaseRing === 'alpha' ? NO_CLI_CHOICE : readLocalHappierCliChoiceFacts(process.env),
   };
 }
 
@@ -115,18 +119,26 @@ function createManagedServiceHandler(action: ServiceAction | 'autostart', makeKi
       if (action === 'autostart' && !params.autostart) throw new systemTasks.SystemTaskExecutionError('invalid_params', 'An explicit autostart mode is required.');
       const target = resolveTarget(params);
       let services: readonly HappierService[];
-      if (target.relayUrl) {
+      if (target.relayUrl && !params.serviceServerId) {
         services = [await resolveAppManagedRelayService({ ...target, relayUrl: target.relayUrl, signal: ctx.signal })];
       } else {
         try {
+          const releaseRing = target.releaseRing ?? 'stable';
           services = await readAppManagedDaemonServices({
-            happierHomeDir: resolveHappyHomeDirFromEnvironment(process.env), releaseRing: target.releaseRing ?? 'stable',
+            happierHomeDir: resolveHappyHomeDirFromEnvironment(process.env, releaseRing), releaseRing,
           });
         } catch (error) {
           if (isCancellation(error, ctx)) throw error;
           throw new systemTasks.SystemTaskExecutionError('service_inventory_unavailable', `This computer's background services could not be read: ${error instanceof Error ? error.message : String(error)}`);
         }
       }
+      const installedPin = params.serviceServerId
+        ? services.find((service) => service.targetMode === 'pinned' && service.instanceId === params.serviceServerId)
+        : undefined;
+      if (params.serviceServerId && !installedPin) {
+        throw new systemTasks.SystemTaskExecutionError('daemon_service_not_installed', 'This Home has no installed background service.');
+      }
+      if (installedPin) services = [installedPin];
       if (services.length === 0) {
         if (action !== 'stop' && !(action === 'start' && params.onDemandOnly)) throw new systemTasks.SystemTaskExecutionError('daemon_service_not_installed', 'No managed background service is installed on this computer.');
         return { ...EMPTY_SERVICE_STATUS, managedServiceInstalled: false, runningManagedServiceCount: 0, serviceRows: [], serviceRowsComplete: true };
@@ -146,23 +158,25 @@ function createManagedServiceHandler(action: ServiceAction | 'autostart', makeKi
         } catch (error) {
           if (isCancellation(error, ctx)) throw error;
           let message = error instanceof Error ? error.message : String(error);
-          // A failed command may still have changed the service. Observe it before moving on.
-          try {
-            const observed = await deps.readStatus(params, ctx);
-            const settled = action === 'stop' ? !observed.daemonRunning
-              : action === 'autostart' ? observed.serviceInstalled && observed.serviceAutostart === params.autostart
-                : observed.serviceInstalled && observed.daemonRunning && !observed.needsAuth;
-            if (settled) continue;
-          }
-          catch (readError) {
-            if (isCancellation(readError, ctx)) throw readError;
-            message += `; status could not be read: ${readError instanceof Error ? readError.message : String(readError)}`;
+          // A running daemon can confirm a start, but cannot confirm a restart.
+          if (action !== 'restart') {
+            try {
+              const observed = await deps.readStatus(params, ctx);
+              const settled = action === 'stop' ? !observed.daemonRunning
+                : action === 'autostart' ? observed.serviceInstalled && observed.serviceAutostart === params.autostart
+                  : observed.serviceInstalled && observed.daemonRunning && !observed.needsAuth;
+              if (settled) continue;
+            }
+            catch (readError) {
+              if (isCancellation(readError, ctx)) throw readError;
+              message += `; status could not be read: ${readError instanceof Error ? readError.message : String(readError)}`;
+            }
           }
           failures.push(`${service.label}: ${message}`);
         }
       }
       if (failures.length > 0) throw new systemTasks.SystemTaskExecutionError('daemon_service_control_failed', `Background service ${action} failed: ${failures.join('; ')}`);
-      return await readDaemonServiceTaskStatus(ctx);
+      return await readDaemonServiceTaskStatus(ctx, installedPin);
     },
   });
 }

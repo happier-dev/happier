@@ -56,7 +56,7 @@ describe('materializeConfiguredAcpEnvironment', () => {
     }], externalAcquisitions: new Map([[secretId, { status: 'ready', value: 'admitted-token' }]]) });
     expect(materializeConfiguredAcpEnvironment({ backend: { ...backend(secretId), env: {
       ACP_TOKEN: { t: 'template', template: 'Bearer {token}', vars: { token: { t: 'savedSecret', secretId } } },
-    } }, accountSettings: {}, processEnv: {}, savedSecretMaterializer: materializer })).toEqual({ ACP_TOKEN: 'Bearer admitted-token' });
+    } }, accountSettings: {}, processEnv: {}, savedSecretMaterializer: materializer })).toEqual({ env: { ACP_TOKEN: 'Bearer admitted-token' }, secretValues: ['admitted-token'] });
   });
   it.each([
     ['secret-acp', 'repair_required'], ['happier:shared-secret:v1:resource_1', 'deleted'],
@@ -160,6 +160,6 @@ describe('materializeConfiguredAcpEnvironment', () => {
           content: { v: 1, name: 'Shared ACP token', kind: 'token', value: 'shared-acp-token' },
         }),
       }],
-    }))).toEqual({ ACP_TOKEN: 'shared-acp-token' });
+    }))).toEqual({ env: { ACP_TOKEN: 'shared-acp-token' }, secretValues: ['shared-acp-token'] });
   });
 });

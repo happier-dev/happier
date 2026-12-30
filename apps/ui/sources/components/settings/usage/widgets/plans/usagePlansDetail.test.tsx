@@ -384,7 +384,7 @@ it.each([...new Set((['30days', '90days', 'year', 'all'] as const).map(period =>
     .toEqual([[[day, 7], [recentDay, 40], [currentDay, 60]], [[day, 35], [recentDay, 40], [currentDay, 60]]]);
   expect(fromSummaries.series[0].points[0].annotation).toContain(t('usage.board.plans.dailyHistoryReset', {
     time: formatUsageCalendarDate(day + 10 * HOUR, 0,
-      { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }), value: '35',
+      { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }), value: '35',
   }));
   // Compaction may supply daily facts but never an exact observation witness for a reset action.
   const allCompacted = projectProviderAccountUsageQuotaReadV1({ input, current, daySummaries: summaries, nowMs,
@@ -636,6 +636,36 @@ it('presents an already exhausted window as used up in chart and list projection
     expect(screen.findByTestId('spent.headline.beforeReset')).toBeNull();
     await screen.unmount();
   }
+});
+
+it.each([
+  { size: 'tall', primary: 32.5, weekly: null, expected: null },
+  { size: 'tall', primary: 32.5, weekly: 35, expected: 'within' },
+  { size: 'tall', primary: 45, weekly: null, expected: 'above' },
+  { size: 'large', primary: 30, weekly: null, expected: null },
+  { size: null, primary: null, weekly: null, expected: null },
+] as const)('qualifies the pace target for $size with short usage $primary and weekly usage $weekly', async ({ size, primary, weekly, expected }) => {
+  const now = Date.now();
+  const fixture = quotaRead('work', now, [
+    { meterId: 'five-hour', label: 'Five hours', usedPct: primary ?? 10, resetAtMs: now + 2.5 * HOUR, windowDurationMs: 5 * HOUR },
+    { meterId: 'weekly', label: 'Weekly', usedPct: weekly ?? 10, resetAtMs: now + 3.5 * DAY, windowDurationMs: 7 * DAY },
+  ]);
+  const projected = projectProviderAccountUsageQuotaReadV1({ input: { source: fixture.source }, current: fixture.current!, nowMs: now });
+  const read = { ...projected, pace: projected.pace.filter(row => row.meterId === 'five-hour' ? primary !== null : weekly !== null),
+    targets: [{ id: 'personal', scope: { kind: 'personal' as const }, utilizationFraction: 0.75 }] };
+  const { UsageProjectionsWidget } = await import('../UsageProjectionsWidget');
+  const body = <UsageProjectionsWidget {...bodyProps([read])} id="usage_projections" testID="pace-target" />;
+  const screen = await renderScreen(wrap(size === null ? body : <WidgetPresentationProvider value={{ size,
+    footprint: { columns: 2, columnSpan: 2, rowSpan: 2, width: 'full', height: 'regular' },
+    geometry: { width: 1000, height: 600 } }}>
+    {body}
+  </WidgetPresentationProvider>));
+  const note = screen.findByTestId('pace-target.target');
+  if (expected === 'above') expect(note?.props.children).toBe(t('usage.board.plans.targetAbove', { percent: 75, windows: 'Account work · Five hours' }));
+  else if (expected === 'within') expect(note?.props.children).toBe(t('usage.board.plans.targetWithin', { percent: 75 }));
+  else expect(note !== null).toBe(false);
+  expect(screen.findHostByTestId('pace-target.projections')).toBeTruthy();
+  expect(screen.findByTestId('pace-target.burnUp') !== null).toBe(primary !== null);
 });
 
 it('reveals exact projected percent points without rounding the admitted projection headline', async () => {

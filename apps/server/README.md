@@ -356,7 +356,7 @@ For a full guide, see `apps/docs/content/docs/deployment/observability.mdx`.
 - **full**: run `pnpm run start` (uses `sources/main.ts` → `startServer('full')`)
 - **light**: run `pnpm run start:light` (uses `sources/main.light.ts` → `startServer('light')`)
 
-For local development, `pnpm run dev:light` is the easiest entrypoint for the light flavor (it creates the local dirs and runs `prisma migrate deploy` against embedded Postgres (PGlite) before starting).
+For local development, `pnpm run dev:light` creates the local directories, runs migrations for the selected database provider, and starts the light flavor. The default provider is SQLite.
 
 ### Local development
 

@@ -1,10 +1,15 @@
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { useWorkspaceScmTabState } from '@/components/workspaces/scm/useWorkspaceScmTabState';
 import * as React from 'react';
+import { Modal } from '@/modal';
+import type { SelectedCommitReview } from '@/components/sessions/files/comparison/filesComparison';
+import { captureScmComparisonForSession } from '@/sync/ops/scmDiffSummary/generate';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { View } from 'react-native';
 
 import { WorkspaceRightPanelGitView } from '@/components/projects/scm/WorkspaceRightPanelGitView';
-import { WorkspaceScmReviewDetailsView, type WorkspaceScmReviewDetailsViewProps } from '@/components/projects/panes/details/views/WorkspaceScmReviewDetailsView';
+import { WorkspaceScmReviewDetailsView, workspaceScmReviewRouteKey, type WorkspaceScmReviewDetailsViewProps } from '@/components/projects/panes/details/views/WorkspaceScmReviewDetailsView';
 import { SessionListQueryHomeIdentityRefusal } from '@/components/sessions/shell/SessionListQueryHomeIdentityRefusal';
 import { useScmReviewTabState } from '@/components/sessions/files/comparison/useSessionScmReviewTabState';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
@@ -43,7 +48,7 @@ function ProjectReviewSurface(props: WorkspaceScmReviewDetailsViewProps) {
     return <>
         {roster.identityConflictServerId ? <SessionListQueryHomeIdentityRefusal
             serverId={roster.identityConflictServerId} testID="project-review-evidence.home-identity" /> : null}
-        <WorkspaceScmReviewDetailsView {...props} evidenceSessions={evidenceSessions} />
+        <WorkspaceScmReviewDetailsView {...props} evidenceSessions={evidenceSessions} onLoadMoreEvidenceSessions={roster.loadMore} />
     </>;
 }
 
@@ -66,9 +71,9 @@ export const ProjectGitSurface = React.memo((props: WorkspaceScopeBase & Readonl
     const { activeGitSubTab, setActiveGitSubTab } = useWorkspaceScmTabState({
         scopeState: { right: { tabState: { git: pane.scopeState.gitTabState } } }, setRightTabState: pane.setRightTabState,
     });
+    const reviewHost = props.workspace ? tryBuildWorkspaceCacheKey(props) ?? '' : JSON.stringify([props.serverId, props.machineId, props.rootPath]);
     const { persistedReviewTabState, setPersistedReviewTabState } = useScmReviewTabState(
-        props.workspace ? tryBuildWorkspaceCacheKey(props) ?? '' : JSON.stringify([props.serverId, props.machineId, props.rootPath]),
-        { patchDetailsTabState: pane.patchDetailsTabState },
+        reviewHost, { patchDetailsTabState: pane.patchDetailsTabState },
         SESSION_DETAILS_SCM_REVIEW_TAB_KEY, pane.scopeState.reviewTabState);
     const mode = persistedReviewTabState?.projectChangesMode === 'git' ? 'git' : 'review';
     // Review | Git leads the review's own comparison bar (one line of chrome); in Git it heads Git's pane.
@@ -79,6 +84,45 @@ export const ProjectGitSurface = React.memo((props: WorkspaceScopeBase & Readonl
         testIDPrefix="project-changes-mode" segmentSizing="content" />, [gitLabel, mode, reviewLabel, setPersistedReviewTabState]);
     const showInGit = React.useCallback(() => { setPersistedReviewTabState({ projectChangesMode: 'git' }); setActiveGitSubTab('commit'); },
         [setActiveGitSubTab, setPersistedReviewTabState]);
+    const { binding: reviewBinding } = useServerCredentialAccountScopeBinding(props.serverId);
+    const reviewRouteKey = workspaceScmReviewRouteKey(routeResource);
+    const openReviewAllChanges = props.onOpenReviewAllChanges;
+    const openVisibleReview = React.useCallback((selected?: SelectedCommitReview) => {
+        const open = (comparison: { kind: 'workingTree'; area?: 'included'; comparisonId?: string }) => {
+            setPersistedReviewTabState({
+                workspaceReviewHost: reviewHost,
+                workspaceReviewRouteKey: reviewRouteKey,
+                workspaceReviewTarget: { comparison, view: 'files' },
+            });
+            openReviewAllChanges();
+        };
+        if (!selected) {
+            open({ kind: 'workingTree' });
+            return;
+        }
+        if (!reviewBinding?.isCurrent()) {
+            Modal.alert(t('common.error'), t('scmComparison.unsupportedReason'));
+            return;
+        }
+        const { commitSelection, ...source } = selected;
+        const capture = async () => {
+            const result = await captureScmComparisonForSession({
+                machineId: props.machineId,
+                workspace: props.workspace,
+                scope: reviewBinding.scope,
+                shouldContinue: reviewBinding.isCurrent,
+                input: { cwd: props.rootPath, source, ...(commitSelection ? { commitSelection } : {}) },
+            });
+            if (!reviewBinding.isCurrent()) return;
+            if (!result.success || result.comparison.inventory.state !== 'complete') {
+                const error = result.success ? result.comparison.inventory.reasons[0] : result.error;
+                Modal.alert(t('common.error'), error || t('scmComparison.unsupportedReason'));
+                return;
+            }
+            open({ ...source, comparisonId: result.comparison.id });
+        };
+        fireAndForget(capture(), { tag: 'ProjectGitSurface.captureSelectedReview' });
+    }, [props.machineId, props.rootPath, props.workspace, openReviewAllChanges, reviewBinding, reviewHost, reviewRouteKey, setPersistedReviewTabState]);
     return (
         <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
             {mode === 'git' ? modeSwitch : null}
@@ -96,7 +140,7 @@ export const ProjectGitSurface = React.memo((props: WorkspaceScopeBase & Readonl
             workspace={props.workspace}
             onOpenFile={props.onOpenFile}
             onOpenFilePinned={props.onOpenFilePinned}
-            onOpenReviewAllChanges={props.onOpenReviewAllChanges}
+            onOpenReviewAllChanges={openVisibleReview}
             onOpenStashDetails={props.onOpenStashDetails}
             onOpenCommit={props.onOpenCommit}
             onSelectWorkspacePath={props.onSelectWorkspacePath}

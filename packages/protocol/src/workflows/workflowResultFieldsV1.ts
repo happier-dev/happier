@@ -1,5 +1,6 @@
-import type { PluginJsonSchemaV2 } from '../plugins/contributions/jsonSchema.js';
-import { resolveWorkflowDecisionModeResultContractV1, type WorkflowBlock, type WorkflowResultContract } from './workflowV1.js';
+import { isJsonObject, type JsonValue } from '../json/strictJsonValue.js';
+import type { PluginJsonSchemaV2, PluginJsonValueV2 } from '../plugins/contributions/jsonSchema.js';
+import { resolveWorkflowDecisionModeResultContractV1, type WorkflowBlock, type WorkflowResultContract, type WorkflowStep } from './workflowV1.js';
 
 /**
  * The finite named-field projection of a result contract (04 §6.1).
@@ -18,6 +19,121 @@ import { resolveWorkflowDecisionModeResultContractV1, type WorkflowBlock, type W
  * by the builder: the projection is exact, so `build(project(x))` equals `x`
  * for every projectable contract.
  */
+const workflowCodeResultReservedFields = [
+  { name: 'outcome', types: ['string'], description: 'a string' },
+  { name: 'decision', types: ['string'], description: 'a string' },
+  { name: 'fingerprint', types: ['string', 'number', 'null'], description: 'a string, number, or null' },
+  { name: 'summary', types: ['string', 'null'], description: 'a string or null' },
+] as const;
+
+function readCodeResultValueType(value: unknown): string {
+  return value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
+}
+
+function codeResultAllowsType(allowed: readonly string[], type: string): boolean {
+  return allowed.includes(type === 'integer' ? 'number' : type);
+}
+
+export function findInvalidWorkflowCodeResultFields(readType: (field: string) => string | undefined) {
+  return workflowCodeResultReservedFields.filter(({ name, types }) => {
+    const fieldType = readType(name);
+    return fieldType !== undefined && !codeResultAllowsType(types, fieldType);
+  });
+}
+
+export function readWorkflowCodeResultValueError(value: unknown): string | undefined {
+  if (readCodeResultValueType(value) !== 'object') {
+    return 'Code step output must be a JSON object.';
+  }
+  const record = value as Record<string, unknown>;
+  const [invalid] = findInvalidWorkflowCodeResultFields(name => {
+    const field = record[name];
+    return field === undefined ? undefined : readCodeResultValueType(field);
+  });
+  return invalid && `Code step output field "${invalid.name}" must be ${invalid.description} when present.`;
+}
+
+/** Proves exclusions from local constraints and alternatives. Other schema relationships stay with runtime validation. */
+function schemaExcludesCodeResult(
+  schema: PluginJsonSchemaV2,
+  excludes: (schema: PluginJsonSchemaV2) => boolean,
+): boolean {
+  if (schema.$ref !== undefined) return false;
+  const branchExcludes = (branch: PluginJsonSchemaV2) => schemaExcludesCodeResult(branch, excludes);
+  return excludes(schema)
+    || schema.allOf?.some(branchExcludes) === true
+    || schema.anyOf?.every(branchExcludes) === true
+    || schema.oneOf?.every(branchExcludes) === true;
+}
+
+function schemaKeywordsExcludeCodeResult(
+  schema: PluginJsonSchemaV2,
+  allowedTypes: readonly string[],
+  rejectsLiteral: (value: PluginJsonValueV2) => boolean,
+): boolean {
+  return (schema.type !== undefined && !codeResultAllowsType(allowedTypes, schema.type))
+    || (schema.const !== undefined && rejectsLiteral(schema.const))
+    || schema.enum?.every(rejectsLiteral) === true;
+}
+
+function requiredCodeResultFieldIsIncompatible(
+  schema: PluginJsonSchemaV2,
+  { name, types }: (typeof workflowCodeResultReservedFields)[number],
+): boolean {
+  const property = schema.properties?.[name];
+  return schema.$ref === undefined && property !== undefined && schema.required?.includes(name) === true
+    && schemaExcludesCodeResult(property, branch => schemaKeywordsExcludeCodeResult(
+      branch, types, value => !codeResultAllowsType(types, readCodeResultValueType(value)),
+    ));
+}
+
+export function findInvalidWorkflowCodeResultDeclaration(
+  schema: PluginJsonSchemaV2,
+): readonly Readonly<{ path: readonly string[]; message: string }>[] {
+  const invalidFields = workflowCodeResultReservedFields.filter(field => {
+    const type = schema.properties?.[field.name]?.type;
+    return (type !== undefined && !codeResultAllowsType(field.types, type))
+      || requiredCodeResultFieldIsIncompatible(schema, field);
+  });
+  if (invalidFields.length > 0) {
+    return invalidFields.map(({ name, description }) => ({
+      path: ['properties', name],
+      message: `Code step output field "${name}" must be ${description} when present.`,
+    }));
+  }
+  if (schemaExcludesCodeResult(schema, branch => (
+    schemaKeywordsExcludeCodeResult(branch, ['object'], value => readWorkflowCodeResultValueError(value) !== undefined)
+    || (branch !== schema && workflowCodeResultReservedFields.some(field => requiredCodeResultFieldIsIncompatible(branch, field)))
+  ))) {
+    return [{ path: [], message: 'Code step output schema must allow a JSON object with valid Code result fields.' }];
+  }
+  return [];
+}
+
+const DEFAULT_WORKFLOW_CODE_RESULT_CONTRACT = {
+  kind: 'json',
+  schema: { type: 'object', additionalProperties: true },
+} as const satisfies WorkflowResultContract;
+
+/** Legacy Text and omitted declarations both describe Code's open object output. */
+export function resolveWorkflowCodeResultContract(block: Extract<WorkflowBlock, { kind: 'code' }>) {
+  const declared = block.output?.kind === 'text' ? undefined : block.output;
+  return { effective: declared ?? DEFAULT_WORKFLOW_CODE_RESULT_CONTRACT, declared };
+}
+
+const DECISION_RESULT_FIELD = 'decision';
+
+export function workflowCodeDecisionOutput(block: WorkflowBlock | undefined) {
+  return block?.kind === 'code' && block.output?.kind === 'decision' ? block.output : undefined;
+}
+
+/** Older review clients can submit the chosen word itself. Code records the same object as its worker. */
+export function storeWorkflowCodeResult(block: WorkflowBlock, value: JsonValue | undefined): JsonValue | undefined {
+  return typeof value === 'string' && workflowCodeDecisionOutput(block) !== undefined
+    ? { [DECISION_RESULT_FIELD]: value }
+    : value;
+}
+
 export const WORKFLOW_RESULT_FIELD_TYPES = [
   'boolean',
   'text',
@@ -187,8 +303,7 @@ export function projectWorkflowResultFields(
   };
 }
 
-/** The result fields a downstream block can reference, including a stored tool-free decision. */
-export function projectWorkflowBlockResultFields(
+function projectWorkflowBlockAnswerFields(
   block: WorkflowBlock,
 ): WorkflowResultFieldsProjection | null {
   if (block.kind === 'step' && block.decisionMode !== undefined) {
@@ -201,8 +316,70 @@ export function projectWorkflowBlockResultFields(
     });
     return { kind: 'fields', fields, closed: true };
   }
+  const codeDecision = workflowCodeDecisionOutput(block);
+  if (codeDecision !== undefined) return { kind: 'fields', closed: true, fields: [
+    { name: DECISION_RESULT_FIELD, type: 'choice', required: true, choices: codeDecision.decisions },
+    { name: 'reason', type: 'text', required: false },
+  ] };
   if (block.kind === 'step' || block.kind === 'wait') return projectWorkflowResultFields(block.result);
-  return block.kind === 'code' ? projectWorkflowResultFields(block.output) : null;
+  if (block.kind !== 'code') return null;
+  return projectWorkflowResultFields(resolveWorkflowCodeResultContract(block).effective);
+}
+
+const IMAGE_RESULT_VALUE = 'value';
+export const WORKFLOW_IMAGE_RESULT_COUNT_FIELD = 'consumedImageCount';
+
+export function workflowBlockResultValuePath(block: WorkflowBlock): readonly string[] {
+  return block.kind === 'step' && block.imageInputs?.length ? [IMAGE_RESULT_VALUE] : [];
+}
+
+/** Records the validated answer with its image receipt when the step has image references. */
+export function storeWorkflowStepResult(step: WorkflowStep, value: JsonValue, consumedImageCount = 0): JsonValue {
+  return workflowBlockResultValuePath(step).length === 0 ? value : imageReceipt(value, consumedImageCount);
+}
+
+function imageReceipt(value: JsonValue, consumedImageCount: number): JsonValue {
+  return { [IMAGE_RESULT_VALUE]: value, [WORKFLOW_IMAGE_RESULT_COUNT_FIELD]: consumedImageCount };
+}
+
+function readImageReceipt(stored: JsonValue): { value: JsonValue; consumedImageCount: number } | undefined {
+  if (!isJsonObject(stored) || !Object.hasOwn(stored, IMAGE_RESULT_VALUE)) return undefined;
+  const count = stored[WORKFLOW_IMAGE_RESULT_COUNT_FIELD];
+  if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) return undefined;
+  return { value: stored[IMAGE_RESULT_VALUE]!, consumedImageCount: count };
+}
+
+/** Reads the answer for Review and preserves its observed image count on edits. */
+export function readWorkflowStepResult(step: WorkflowStep, stored: JsonValue): {
+  value: JsonValue;
+  consumedImageCount?: number;
+} {
+  return (workflowBlockResultValuePath(step).length > 0 ? readImageReceipt(stored) : undefined) ?? { value: stored };
+}
+
+/** Native completion settles the image receipt around the latest published answer. */
+export function settlePublishedWorkflowStepImageReceipt(stored: JsonValue, count: number): JsonValue {
+  const receipt = readImageReceipt(stored);
+  return imageReceipt(receipt ? receipt.value : stored, count);
+}
+
+type WorkflowBlockResultFieldsProjection = Readonly<{ valuePath: readonly string[] }> & (
+  | Exclude<WorkflowResultFieldsProjection, { kind: 'fields' }>
+  | Readonly<{
+      kind: 'fields';
+      fields: readonly (WorkflowResultField & Readonly<{ path: readonly string[] }>)[];
+      closed: boolean;
+    }>
+);
+
+/** Reference paths into the recorded result, as distinct from the answer contract. */
+export function projectWorkflowBlockResultFields(block: WorkflowBlock): WorkflowBlockResultFieldsProjection | null {
+  const projection = projectWorkflowBlockAnswerFields(block);
+  if (projection === null) return null;
+  const valuePath = workflowBlockResultValuePath(block);
+  return projection.kind === 'fields'
+    ? { ...projection, valuePath, fields: projection.fields.map(field => ({ ...field, path: [...valuePath, field.name] })) }
+    : { ...projection, valuePath };
 }
 
 /**

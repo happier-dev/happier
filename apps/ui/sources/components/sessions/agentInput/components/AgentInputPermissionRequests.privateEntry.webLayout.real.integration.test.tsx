@@ -65,6 +65,8 @@ vi.mock('@/components/tools/shell/approvals/ApprovalPromptCard', async () => {
 installWebLayoutBridge({ sizeChangesOnly: true });
 await import('@/components/tools/shell/approvals/ApprovalPromptCard');
 const { AgentInputPermissionRequests } = await import('./AgentInputPermissionRequests');
+const { SessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/SessionTranscriptSourceContext');
+const { createReadOnlySessionTranscriptSource } = await import('@/components/sessions/transcript/source/readOnlySessionTranscriptSource');
 
 let root: Root | null = null;
 let host: HTMLElement | null = null;
@@ -78,6 +80,7 @@ afterEach(async () => {
 type Approvals = React.ComponentProps<typeof AgentInputPermissionRequests>['approvalRequests'];
 const openRequests = (...ids: string[]) => ids.map((id) => ({ artifact: { id }, approval: { status: 'open' } })) as unknown as Approvals;
 const NO_LOCATIONS = new Map();
+const SOURCE = createReadOnlySessionTranscriptSource({ sessionId: 's1', messages: [], agentState: null, metadata: null, reducerState: null });
 const noop = () => {};
 /** Boxes that share an edge can differ by a fraction of a pixel. */
 const SUBPIXEL = 0.5;
@@ -93,10 +96,10 @@ async function renderTray(room: Readonly<{ share: number; ceiling: number }>, ap
         document.body.appendChild(host);
         root = createRoot(host);
     }
-    await act(async () => { root!.render(<AppPaneProvider><AgentInputPermissionRequests sessionId="s1" permissionRequests={[]}
+    await act(async () => { root!.render(<AppPaneProvider><SessionTranscriptSourceProvider source={SOURCE}><AgentInputPermissionRequests sessionId="s1" permissionRequests={[]}
         approvalRequests={approvals} permissionLocationsById={NO_LOCATIONS} metadata={null} canApprovePermissions
         maxHeightPx={room.share} maxHeightCeilingPx={room.ceiling}
-        onContentSizeChange={noop} onLayout={noop} onScroll={noop} /></AppPaneProvider>); });
+        onContentSizeChange={noop} onLayout={noop} onScroll={noop} /></SessionTranscriptSourceProvider></AppPaneProvider>); });
     return await measure();
 }
 const measure = () => measureWebLayout(host!, { viewport: { width: 390, height: 844 }, settle: (replay) => act(replay) });

@@ -1,9 +1,14 @@
+import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { Platform } from 'react-native';
 import { PEER_MEDIATION_RECEIPTS } from '@happier-dev/protocol/machines/peer/mediation/receipts';
 
+import { createMachineLiveStreamSocketTransport } from '@/sync/domains/machines/peer/mediation/stream/socketTransport';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
+import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { AvccWebCodecsRenderer } from '@/components/stream/renderers/AvccWebCodecsRenderer.web';
+import { SimulatorStreamView } from '../SimulatorStreamView';
 import {
     type MachineLiveStreamCapsV1,
     type MachineLiveStreamFrameV1,
@@ -16,6 +21,9 @@ import {
     type SimulatorRelayTransport,
     type UseSimulatorRelayIngestionInput,
 } from './useSimulatorRelayIngestion';
+
+vi.mock('@/components/stream/renderers/AvccWebCodecsRenderer',
+    () => import('@/components/stream/renderers/AvccWebCodecsRenderer.web'));
 
 const STREAM_ID = 'stream_1';
 const SOURCE = 'machine_source';
@@ -100,11 +108,11 @@ function imageFrame(
 function createFakeTransport(): {
     transport: SimulatorRelayTransport;
     sent: MachineLiveStreamRelayEnvelopeV1[];
-    deliver: (envelope: unknown) => void;
+    deliver: (envelope: MachineLiveStreamRelayEnvelopeV1) => void;
     listenerCount: () => number;
 } {
     const sent: MachineLiveStreamRelayEnvelopeV1[] = [];
-    const listeners = new Set<(envelope: unknown) => void>();
+    const listeners = new Set<(envelope: MachineLiveStreamRelayEnvelopeV1) => void>();
     return {
         sent,
         deliver: (envelope) => {
@@ -149,7 +157,169 @@ function baseInput(transport: SimulatorRelayTransport): UseSimulatorRelayIngesti
     };
 }
 
+function avccFrame(sequence: number, envelopes: readonly (readonly number[])[]): MachineLiveStreamFrameV1 {
+    const bytes = envelopes.flatMap(envelope => [0, 0, 0, envelope.length, ...envelope]);
+    return { ...imageFrame(sequence), codecId: 'h264.avcc',
+        payloadKind: sequence === 1 ? 'image_keyframe' : 'image_delta',
+        payloadBase64: btoa(String.fromCharCode(...bytes)), payloadSizeBytes: bytes.length };
+}
+
 describe('useSimulatorRelayIngestion', () => {
+    it('decodes the bundled setup and keyframe before a delta delivered in the same commit', async () => {
+        const fake = createFakeTransport();
+        const calls: string[] = [];
+        const drawImage = vi.fn();
+        const canvas = { getContext: () => ({ drawImage }) };
+        const frame = { displayWidth: 240, displayHeight: 420, close: vi.fn() };
+        let draw!: (decoded: typeof frame) => void;
+        class EncodedChunk {
+            readonly type: string;
+            constructor({ type }: { type: string }) { this.type = type; }
+        }
+        vi.stubGlobal('EncodedVideoChunk', EncodedChunk);
+        vi.stubGlobal('VideoDecoder', class {
+            constructor({ output }: { output: typeof draw }) { draw = output; }
+            configure() { calls.push('configure'); }
+            decode(chunk: EncodedChunk) { calls.push(chunk.type); }
+            close() {}
+        });
+        function Viewer() {
+            const stream = useSimulatorRelayIngestion({
+                ...baseInput(fake.transport), sourceCodecs: ['h264.avcc'], viewerSocketId: 'viewer',
+                viewerCapabilities: { platform: 'web', renderers: ['webcodecs'], supportedCodecs: ['h264.avcc'], degradedReasonCodes: [] },
+            }).playerStatesBySimulatorId[SIMULATOR_ID];
+            return stream?.avccChunks ? <AvccWebCodecsRenderer
+                chunks={stream.avccChunks} onDecoded={stream.onFrameDecoded} onConsumed={stream.onAvccConsumed}
+                testID="avcc" /> : null;
+        }
+        const screen = await renderScreen(<Viewer />, { createNodeMock: ({ type }) => type === 'canvas' ? canvas : null });
+        const acknowledgements = () => fake.sent.flatMap(({ message }) =>
+            message.kind === 'control' && message.control.kind === 'ack' ? [message.control.nextSequence] : []);
+        await act(async () => {
+            fake.deliver(frameEnvelope(avccFrame(1, [[1, 1, 0x64, 0, 0x28], [2, 0x65]])));
+            fake.deliver(frameEnvelope(avccFrame(2, [[3, 0x41]])));
+            fake.deliver(frameEnvelope({ ...imageFrame(3), payloadKind: 'metadata' }));
+        });
+        expect(calls).toEqual(['configure', 'key']);
+        expect(acknowledgements()).toEqual([]);
+        await act(async () => draw(frame));
+        expect(drawImage).toHaveBeenCalledOnce();
+        expect(calls).toEqual(['configure', 'key', 'delta']);
+        expect(acknowledgements()).toEqual([2]);
+        await act(async () => draw(frame));
+        expect(drawImage).toHaveBeenCalledTimes(2);
+        expect(acknowledgements()).toEqual([2, 4]);
+        await screen.unmount();
+    });
+
+    it.each(['configure', 'runtime'] as const)('retries the browser preview after a terminal %s failure', async (failure) => {
+        const fake = createFakeTransport();
+        const calls: string[] = [];
+        const drawImage = vi.fn();
+        const frame = { displayWidth: 240, displayHeight: 420, close: vi.fn() };
+        let draw!: (decoded: typeof frame) => void;
+        let fail!: (error: Error) => void;
+        let opens = 0;
+        let finishRetry!: () => void;
+        vi.stubGlobal('EncodedVideoChunk', class {
+            readonly type: string;
+            constructor({ type }: { type: string }) { this.type = type; }
+        });
+        vi.stubGlobal('VideoDecoder', class {
+            constructor({ output, error }: { output: typeof draw; error: typeof fail }) {
+                draw = output;
+                fail = error;
+            }
+
+            configure() {
+                if (failure === 'configure' && opens === 1) throw new Error('Unsupported configuration');
+                calls.push('configure');
+            }
+
+            decode({ type }: { type: string }) { calls.push(type); }
+            close() {}
+        });
+
+        const input: UseSimulatorRelayIngestionInput = {
+            ...baseInput(fake.transport), sourceCodecs: ['h264.avcc'], viewerSocketId: 'viewer',
+            viewerCapabilities: { platform: 'web', renderers: ['webcodecs'], supportedCodecs: ['h264.avcc'], degradedReasonCodes: [] },
+            openRelay: async ({ streamId }) => {
+                if (++opens === 2) await new Promise<void>(resolve => { finishRetry = resolve; });
+                return { ok: true, streamId };
+            },
+        };
+        function Viewer() {
+            const relay = useSimulatorRelayIngestion(input);
+            const playerState = relay.playerStatesBySimulatorId[SIMULATOR_ID];
+            return playerState ? <SimulatorStreamView
+                testID="simulator-stream"
+                resource={{
+                    v: 1, simulatorId: SIMULATOR_ID, platform: 'android', deviceId: 'device_1', displayName: 'Test device',
+                    capture: {
+                        status: 'available', sourceId: SOURCE, supportedCodecs: ['h264.avcc'], inputMode: 'exclusive',
+                        streamControls: { requestKeyframe: false, snapshot: false, setQuality: false, setFps: false, setScale: false },
+                    },
+                }}
+                controls={{
+                    canWatch: true, canControl: false, canRequestKeyframe: false, canSetQuality: false, supportedInputKinds: [],
+                }}
+                playerState={playerState}
+                onRetry={relay.retry}
+            /> : null;
+        }
+        const canvas = { getContext: () => ({ drawImage }) };
+        const screen = await renderScreen(<Viewer />, { createNodeMock: ({ type }) => type === 'canvas' ? canvas : null });
+        await act(async () => fake.deliver(frameEnvelope(avccFrame(1, [[1, 1, 0x64, 0, 0x28], [2, 0x65]]))));
+        if (failure === 'runtime') {
+            await act(async () => draw(frame));
+            await act(async () => fake.deliver(frameEnvelope(avccFrame(2, [[3, 0x41]]))));
+            expect(calls).toEqual(['configure', 'key', 'delta']);
+            await act(async () => fail(new Error('Decoder closed')));
+        }
+        expect(screen.findByTestId('simulator-stream-unavailable')).toBeTruthy();
+        calls.length = 0;
+        drawImage.mockClear();
+        await act(async () => screen.pressByTestId('simulator-stream-unavailable-action'));
+        expect(opens).toBe(2);
+        expect(screen.findByTestId('simulator-stream-connecting')).toBeTruthy();
+        expect(calls).toEqual([]);
+        expect(drawImage).not.toHaveBeenCalled();
+
+        await act(async () => finishRetry());
+        await act(async () => fake.deliver(frameEnvelope(avccFrame(1, [[1, 1, 0x4d, 0, 0x29], [2, 0x65]]))));
+        expect(calls).toEqual(['configure', 'key']);
+        await act(async () => draw(frame));
+        expect(drawImage).toHaveBeenCalledOnce();
+        expect(screen.findByTestId('simulator-stream-picture')).toBeTruthy();
+        expect(screen.findByTestId('simulator-stream-unavailable')).toBeNull();
+        await screen.unmount();
+    });
+
+    it('stops a failed decoder immediately and stops again after a late accepted open', async () => {
+        const fake = createFakeTransport();
+        const reason = { reasonCode: 'webcodecs_decoder_error' };
+        let finish!: () => void;
+        const hook = await renderHook(() => useSimulatorRelayIngestion({
+            ...baseInput(fake.transport), viewerSocketId: 'viewer',
+            openRelay: async ({ streamId }) => {
+                await new Promise<void>(resolve => { finish = resolve; });
+                return { ok: true, streamId };
+            },
+        }));
+        await act(async () => hook.getCurrent().playerStatesBySimulatorId[SIMULATOR_ID]?.onDecoderFailure?.(reason));
+        const controlKinds = () => fake.sent.flatMap(envelope =>
+            envelope.message.kind === 'control' ? [envelope.message.control.kind] : [envelope.message.kind]);
+        expect(controlKinds()).toEqual(['stop']);
+        await act(async () => {
+            fake.deliver(frameEnvelope(imageFrame(1)));
+            fake.deliver({ v: 1, sourceMachineId: SOURCE, targetMachineId: TARGET,
+                message: { kind: 'control', control: { v: 1, streamId: STREAM_ID, kind: 'grant_expiring', expiresAtMs: Date.now() } } });
+            finish();
+        });
+        expect(controlKinds()).toEqual(['stop', 'stop']);
+        expect(hook.getCurrent().playerStatesBySimulatorId[SIMULATOR_ID]).toMatchObject({ phase: 'error', diagnostic: reason });
+        await hook.unmount();
+    });
     it('retains the source admission cause through relay opening and player settlement', async () => {
         const fake = createFakeTransport();
         const failureCause = { phase: 'computer.source.view', errorClass: 'Error' as const, errorCode: 'ECONNREFUSED', httpStatus: null };
@@ -172,10 +342,13 @@ describe('useSimulatorRelayIngestion', () => {
         }));
         expect(opens).toBe(1);
         expect(hook.getCurrent().playerStatesBySimulatorId[SIMULATOR_ID]?.selectedCodec).toBe('h264.avcc');
+        await act(async () => fake.deliver(frameEnvelope(avccFrame(2, [[3, 0x41]]))));
+        expect(hook.getCurrent().playerStatesBySimulatorId[SIMULATOR_ID]?.avccChunks).toHaveLength(1);
         await act(async () => hook.getCurrent().playerStatesBySimulatorId[SIMULATOR_ID]?.onDecoderFailure?.({ reasonCode: 'webcodecs_webview_load_failed' }));
         expect(hook.getCurrent().playerStatesBySimulatorId[SIMULATOR_ID]).toMatchObject({ phase: 'error', diagnostic: { reasonCode: 'webcodecs_webview_load_failed' } });
         await act(async () => hook.getCurrent().playerStatesBySimulatorId[SIMULATOR_ID]?.onDecoderRecoveryRequired?.());
         expect(opens).toBe(2);
+        expect(hook.getCurrent().playerStatesBySimulatorId[SIMULATOR_ID]?.avccChunks).toBeUndefined();
         await hook.unmount();
         expect(fake.listenerCount()).toBe(0);
     });
@@ -314,18 +487,30 @@ describe('useSimulatorRelayIngestion', () => {
         await hook.unmount();
     });
 
-    it('does not advertise H264 when the browser lacks the encoded chunk constructor', async () => {
+    it.each(['Retry', 'hide and show'])('settles an incompatible H264 stream after %s', async (reopen) => {
         // Native/browser globals are the platform SDK boundary, not negotiation policy.
         Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
         vi.stubGlobal('VideoDecoder', class {});
         vi.stubGlobal('EncodedVideoChunk', undefined);
         const fake = createFakeTransport();
         const startDaemonRelay = vi.fn(baseInput(fake.transport).startDaemonRelay!);
-        const hook = await renderHook(() => useSimulatorRelayIngestion({
-            ...baseInput(fake.transport), sourceCodecs: ['h264.avcc'], startDaemonRelay,
-        }));
-        expect(hook.getCurrent().playerStatesBySimulatorId[SIMULATOR_ID]?.phase).toBe('error');
-        expect(startDaemonRelay).not.toHaveBeenCalled();
+        const hook = await renderHook(({ enabled }) => useSimulatorRelayIngestion({
+            ...baseInput(fake.transport), enabled, sourceCodecs: ['h264.avcc'], startDaemonRelay,
+        }), { initialProps: { enabled: true } });
+        const expectIncompatible = () => expect(hook.getCurrent().playerStatesBySimulatorId[SIMULATOR_ID])
+            .toMatchObject({ phase: 'error', diagnostic: { reasonCode: 'no_common_codec' } });
+        try {
+            expectIncompatible();
+            for (let attempt = 0; attempt < 2; attempt++) {
+                if (reopen === 'Retry') await act(async () => { hook.getCurrent().retry(); });
+                else {
+                    await hook.rerender({ enabled: false });
+                    await hook.rerender({ enabled: true });
+                }
+                expectIncompatible();
+            }
+            expect(startDaemonRelay).not.toHaveBeenCalled();
+        } finally { await hook.unmount(); }
     });
 
     it('renews the signed stream grant without starting another capture and stops renewing after close', async () => {
@@ -493,6 +678,16 @@ describe('useSimulatorRelayIngestion', () => {
         expect(hook.getCurrent().playerStatesBySimulatorId[SIMULATOR_ID]).toBe(held);
         expect(held?.decodedFrames).toBe(1);
         expect(fake.sent.at(-1)).toMatchObject({ message: { kind: 'control', control: { kind: 'ack', nextSequence: 3 } } });
+
+        const changePayload = Buffer.from(JSON.stringify({ v: 1, kind: 'recordingChanged' }));
+        await act(async () => fake.deliver(frameEnvelope({
+            ...imageFrame(3), payloadKind: 'metadata',
+            payloadBase64: changePayload.toString('base64'), payloadSizeBytes: changePayload.length,
+        })));
+        expect(hook.getCurrent().playerStatesBySimulatorId[SIMULATOR_ID]).toMatchObject({
+            phase: 'playing', recordingChangeSequence: 3, lastFrameUrl: held?.lastFrameUrl, decodedFrames: 1,
+        });
+        expect(fake.sent.at(-1)).toMatchObject({ message: { kind: 'control', control: { kind: 'ack', nextSequence: 4 } } });
         await hook.unmount();
     });
 
@@ -549,9 +744,16 @@ describe('useSimulatorRelayIngestion', () => {
         const fake = createFakeTransport();
         const hook = await renderHook(() => useSimulatorRelayIngestion(baseInput(fake.transport)));
 
+        const transport = createMachineLiveStreamSocketTransport({
+            emit: vi.fn(),
+            deliver: fake.deliver,
+            resolveContent: async () => ({ mode: 'plain' }),
+            isCurrent: () => true,
+            onError: vi.fn(),
+        });
         await act(async () => {
-            fake.deliver({ not: 'a valid envelope' });
-            fake.deliver(null);
+            transport.receive({ not: 'a valid envelope' });
+            transport.receive(null);
         });
 
         const stream = hook.getCurrent().playerStatesBySimulatorId[SIMULATOR_ID];

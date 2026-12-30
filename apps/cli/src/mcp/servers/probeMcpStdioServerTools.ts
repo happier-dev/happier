@@ -1,6 +1,7 @@
 import type { Tool, Transport } from "@/mcp/sdk/server";
 import type { Readable, Stream } from 'node:stream';
-import type { McpToolAnnotationsV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
+import type { McpServerToolsSnapshotV1, McpToolAnnotationsV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
+import type { McpEventListFailure, McpRemoteTestFailure } from '@happier-dev/protocol/mcp/servers/daemonRpcV1';
 import { readMcpToolVisibilityV1, type McpToolVisibilityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolVisibilityV1';
 
 import type { McpServerConfig } from '@/agent';
@@ -20,23 +21,25 @@ export type McpServerProbeTool = Readonly<{
   inputSchema: Tool['inputSchema']; visibility?: McpToolVisibilityV1;
 }>;
 export type McpServerProbeResult = Readonly<{
-  tools: readonly McpServerProbeTool[]; protocolVersion?: string;
+  tools: readonly McpServerProbeTool[]; protocolVersion?: string; eventListFailure?: McpEventListFailure;
   serverInfo?: Readonly<{ name: string; version?: string }>; instructions?: string; stderrTail?: string;
-}>;
+}> & Pick<McpServerToolsSnapshotV1, 'events'>;
 
 export class McpServerProbeError extends Error {
   readonly code: 'mcp_tool_catalog_unavailable' | 'mcp_sign_in_required';
   readonly phase: 'connect' | 'list_tools';
   readonly stderrTail: string | undefined;
   readonly spawnFailure: StdioMcpServerStartupFailure | undefined;
+  readonly remoteFailure: McpRemoteTestFailure | undefined;
 
-  constructor(cause: unknown, phase: 'connect' | 'list_tools', stderrTail: string | undefined, spawnFailure?: StdioMcpServerStartupFailure, authenticationRequired = false) {
+  constructor(cause: unknown, phase: 'connect' | 'list_tools', stderrTail: string | undefined, spawnFailure?: StdioMcpServerStartupFailure, authenticationRequired = false, remoteFailure?: McpRemoteTestFailure) {
     super(cause instanceof Error ? cause.message : String(cause), { cause });
     this.name = 'McpServerProbeError';
     this.code = authenticationRequired ? 'mcp_sign_in_required' : 'mcp_tool_catalog_unavailable';
     this.phase = phase;
     this.stderrTail = stderrTail;
     this.spawnFailure = spawnFailure;
+    this.remoteFailure = remoteFailure;
   }
 }
 
@@ -45,6 +48,7 @@ export async function probeMcpStdioServerTools(params: Readonly<{
   baseEnv?: ProcessEnvInput;
   connectTimeoutMs?: number;
   listToolsTimeoutMs?: number;
+  discoverBridgedEvents?: boolean;
   signal?: AbortSignal;
   assertCurrent?: () => Promise<void>;
   sanitizeDiagnosticText?: (value: string) => string;
@@ -129,12 +133,22 @@ export async function probeMcpStdioServerTools(params: Readonly<{
     const server = client.getServerVersion();
     const instructions = client.getInstructions();
     const protocolVersion = transport.protocolVersion;
+    const eventDiscovery = params.discoverBridgedEvents ? await (async () => {
+      const [{ discoverMcpEventsForTest }, { createMcpClientSep3415Transport }] = await Promise.all([
+        import('@/mcp/events/mcpTestEventDiscovery'),
+        import('@/mcp/events/sep3415EventObserver'),
+      ]);
+      return await discoverMcpEventsForTest({
+        transport: createMcpClientSep3415Transport(client), signal: params.signal,
+      }, true);
+    })() : undefined;
     await close();
     finishStderr();
     params.signal?.throwIfAborted();
     await params.assertCurrent?.();
     const diagnostic = stderrTail();
-    return { tools, ...(protocolVersion === undefined ? {} : { protocolVersion }),
+    return { tools, ...eventDiscovery,
+      ...(protocolVersion === undefined ? {} : { protocolVersion }),
       ...(server === undefined ? {} : { serverInfo: { name: server.name, version: server.version } }),
       ...(instructions === undefined ? {} : { instructions }), ...(diagnostic ? { stderrTail: diagnostic } : {}) };
   } catch (error) {

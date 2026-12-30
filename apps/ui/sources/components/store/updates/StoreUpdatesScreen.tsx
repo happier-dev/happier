@@ -1,5 +1,6 @@
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { useInstalledUpdates } from '@/updates/useInstalledUpdates';
+import { useStoreProjectScope } from '@/components/settings/plugins/model/useStoreProjectScope';
 import { ManagedInventoryCoverage } from '@/components/store/inventory/ManagedInventoryCoverage';
 import { InventoryPaging } from '@/components/store/inventory/ManagedInventoryDirectory';
 import * as React from 'react';
@@ -46,7 +47,7 @@ const KIND_TITLE: Readonly<Record<StoreUpdateKind, () => string>> = {
 };
 const UPDATE_PAGE_LAYOUT = { estimatedRowHeight: HAPPIER_COLLECTION_LIST_METRICS.catalogRow.minHeight };
 
-const LAST_CHECK_TIME = Object.freeze({ hour: '2-digit', minute: '2-digit' } as const);
+const LAST_CHECK_TIME = Object.freeze({ hour: 'numeric', minute: '2-digit' } as const);
 
 function formatTime(ms: number): string {
   return formatWithCachedDateTimeFormatter(ms, undefined, LAST_CHECK_TIME);
@@ -61,24 +62,34 @@ export function StoreUpdatesScreen(): React.ReactNode {
   const scope = useAccountSettingsScope();
   const focused = useOptionalScreenIsFocused() !== false;
   const layoutPresented = useLayoutPresentationActive();
-  const presented = focused && layoutPresented;
+  const { project, projectPending } = useStoreProjectScope();
+  const presented = focused && layoutPresented && !projectPending;
   // The execution Machine can carry an Account-wide check. Only an explicit Machine scopes the inventory.
   const selectedMachine = useStoreMachineScope(false);
+  const projectKey = project?.projectKey ?? null;
   const externalActionTarget = useStoreActionTarget(undefined, false, scope ?? undefined);
   const query = React.useMemo<StoreInstalledInput>(
-    () => ({ scope, machine: selectedMachine ? { serverIdentityId: selectedMachine.serverId, machineId: selectedMachine.machineId } : null, projectKey: null }),
-    [scope, selectedMachine],
+    () => ({ scope, machine: selectedMachine ? { serverIdentityId: selectedMachine.serverId, machineId: selectedMachine.machineId } : null, projectKey }),
+    [scope, selectedMachine, projectKey],
   );
   const { view, check, checkNow, execution, app, mcpServer, skill, agent, browserExtension, plugin, theme } =
     useInstalledUpdates(query, presented, externalActionTarget);
-  const copies = useStoreCopyUpdates(execution, JSON.stringify([scope, externalActionTarget]), presented && scope !== null);
+  const homeScope = projectKey === null && selectedMachine === null;
+  const homePresented = presented && homeScope;
+  const copies = useStoreCopyUpdates(execution, JSON.stringify([scope, externalActionTarget]), homePresented && scope !== null);
   const checking = check.checking || copies.checking;
-  const count = usePublishStoreUpdatesCount(presented, check.checking ? null : view.count,
-    copies.loaded && !copies.checking && copies.answered === copies.tracked ? copies.entries.length : null);
+  const copyCount = !homeScope ? 0
+    : copies.loaded && !copies.inventoryFailed && !copies.checking && copies.answered === copies.tracked ? copies.entries.length : null;
+  usePublishStoreUpdatesCount(homePresented, check.checking ? null : view.count, copyCount);
   const unchecked = view.unchecked + copies.unchecked;
-  const failed = check.failed || unchecked > 0;
+  const checkFailed = check.failed || unchecked > 0;
+  const failed = checkFailed || copies.inventoryFailed;
   const nothingWaiting = view.sections.length === 0 && copies.entries.length === 0;
   const checkAll = React.useCallback(() => { void checkNow(); void copies.checkNow(); }, [checkNow, copies.checkNow]);
+  const retryFailed = React.useCallback(() => {
+    if (copies.inventoryFailed) copies.retryInventory();
+    if (checkFailed) checkAll();
+  }, [checkAll, checkFailed, copies.inventoryFailed, copies.retryInventory]);
   const refreshBrowserExtensions = browserExtension.continuation;
   const families = {
     app: { kind: 'app', result: app }, mcpServer: { kind: 'mcpServer', result: mcpServer },
@@ -92,7 +103,7 @@ export function StoreUpdatesScreen(): React.ReactNode {
 
   const loading =
     nothingWaiting &&
-    [app, mcpServer, skill, agent, browserExtension, plugin, theme].some((family) => family.coverage === 'loading');
+    (copies.inventoryLoading || [app, mcpServer, skill, agent, browserExtension, plugin, theme].some((family) => family.coverage === 'loading'));
   const coverageKinds = STORE_UPDATE_KINDS.filter((kind): kind is keyof typeof families => kind in families);
   const coverageFamilies = coverageKinds.map(kind => families[kind]);
   const unresolved = coverageKinds.flatMap(kind => {
@@ -130,7 +141,8 @@ export function StoreUpdatesScreen(): React.ReactNode {
                 }
                 icon="arrow-clockwise"
                 loading={checking}
-                disabled={checking || !execution.ready}
+                // A check before the copies are read would leave them out and still say when it checked.
+                disabled={projectPending || checking || copies.inventoryLoading || !execution.ready}
                 onPress={checkAll}
               />
             ) : null}</>
@@ -170,12 +182,11 @@ export function StoreUpdatesScreen(): React.ReactNode {
                       </>
                     ) : undefined
                   }
-                  diagnosticCode={
-                    unchecked > 0 ? undefined : (check.code ?? undefined)
-                  }
+                  diagnosticCode={check.machineFailures?.map(({ machineId, kind, errorCode }) =>
+                    `${machineId} · ${kind} · ${errorCode}`).join('\n') || (unchecked > 0 ? undefined : (check.code ?? undefined))}
                   action={{
                     label: t('capabilities.store.retry'),
-                    onPress: checkAll,
+                    onPress: retryFailed,
                     testID: 'store.updates.checkFailed.retry',
                   }}
                 />
@@ -192,7 +203,7 @@ export function StoreUpdatesScreen(): React.ReactNode {
                 <UpdatesEmpty
                   tracked={view.tracked + copies.tracked}
                   awaiting={view.awaiting}
-                  current={count === 0}
+                  current={!check.checking && view.count === 0 && copyCount === 0}
                 />
               </View>
             ) : (
@@ -226,7 +237,7 @@ export function StoreUpdatesScreen(): React.ReactNode {
                     items={copies.entries}
                     keyForItem={(copy) => copy.artifactId}
                     pageLayout={UPDATE_PAGE_LAYOUT}
-                    renderItem={(copy) => <StoreCopyUpdateRow copy={copy} go={rowHost.go} />}
+                    renderItem={(copy) => <StoreCopyUpdateRow copy={copy} go={rowHost.go} serverId={scope.serverId} />}
                   />
                 </ItemGroup>
               ) : null}</>

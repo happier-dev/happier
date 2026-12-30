@@ -88,6 +88,7 @@ export async function runRetentionSweep(params: {
                 batchSize: rule.scheduledMaintenance ? Math.min(batchLimit, remainingCandidates) : batchLimit,
                 dryRun: !rule.scheduledMaintenance && !enforceExpiry && !enforceStandingWindow && params.policy.dryRun,
                 maxDeletesPerRulePerRun: batchLimit,
+                remainingDeletes,
                 maxCandidatesPerRulePerRun: Math.min(params.policy.batchSize, remainingCandidates),
                 shouldContinue: () => readClockMs() < deadline,
                 now,
@@ -102,7 +103,10 @@ export async function runRetentionSweep(params: {
             roundMadeProgress ||= result.deleted > 0 || candidatesExamined > 0;
 
             const hasMore = result.hasMore ?? result.deleted >= batchLimit;
-            if (!hasMore) {
+            if (result.stopReason === 'row_budget') {
+                detail.stopReason = result.stopReason;
+                active.delete(rule.id);
+            } else if (!hasMore) {
                 detail.stopReason = 'exhausted';
                 active.delete(rule.id);
             } else if (detail.deleted >= params.policy.maxDeletesPerRulePerRun) {
@@ -113,7 +117,7 @@ export async function runRetentionSweep(params: {
                 active.delete(rule.id);
             }
         }
-        if (!roundMadeProgress) {
+        if (!roundMadeProgress && readClockMs() < deadline) {
             for (const id of active) details[id]!.stopReason = 'stalled';
             active.clear();
         }

@@ -73,7 +73,7 @@ test('F2 mounted Console stops native SQL, reviews writes and restores history',
     await expect.poll(activeQueryCount).toBe('1');
     await page.getByRole('button', { name: 'Stop', exact: true }).click();
     await expect.poll(activeQueryCount).toBe('0');
-    await expect(page.getByText('Stopped. Nothing was changed.', { exact: true })).toBeVisible();
+    await expect(page.getByText('Stopped.', { exact: true })).toBeVisible();
 
     // A bad second statement must not run when only the first is selected.
     await replaceSql("SELECT 'selected-only' AS result;\nSELECT FROM");
@@ -126,5 +126,40 @@ test('F3 mounted staged edits review old to new, insert and delete before Apply'
     await expect.poll(() => fixture.sql('dbw_selected',
       "SELECT string_agg(id || ':' || note, ',' ORDER BY id) FROM ui_stage"))
       .toBe('first:after,third:inserted');
+  });
+});
+
+test('F3 stages Browse edits at 200,000, 1 million and 5 million characters', async ({ page }) => {
+  await withWorkbench(page, 'f3-large-row-values', async fixture => {
+    const sizes = [200_000, 1_000_000, 5_000_000];
+    for (const size of sizes) {
+      await fixture.sql('dbw_selected', `INSERT INTO ui_stage VALUES ('text-${size}', repeat('x', ${size}))`);
+    }
+    await page.getByRole('grid', { name: 'Tables', exact: true }).getByLabel('ui_stage', { exact: true }).click();
+    for (const size of sizes) {
+      await page.getByText(`text-${size}`, { exact: true }).click();
+      await page.getByRole('button', { name: 'Show full value for note' }).click();
+      await focusMonacoEditor(page.locator('body'), expect);
+      await page.evaluate(() => performance.clearMeasures('browse-edit-frame'));
+      for (let key = 0; key < 7; key++) {
+        await page.evaluate(() => {
+          document.addEventListener('keydown', () => {
+            const start = performance.now();
+            requestAnimationFrame(() => {
+              performance.measure('browse-edit-frame', { start, end: performance.now() });
+            });
+          }, { capture: true, once: true });
+        });
+        await page.keyboard.press('a');
+        await page.waitForFunction(count => performance.getEntriesByName('browse-edit-frame').length === count, key + 1);
+      }
+      const samples = await page.evaluate(() => performance.getEntriesByName('browse-edit-frame').map(entry => entry.duration));
+      console.info('Browse keydown to next animation frame (ms)', { characters: size, samples });
+      await expect(page.locator('.monaco-editor .view-lines')).toContainText('aaaaaaax');
+      await page.getByRole('button', { name: 'Stage row', exact: true }).click();
+      await expect(page.getByRole('button', { name: 'Review', exact: true })).toBeVisible();
+    }
+    await page.getByRole('button', { name: 'Review', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Review 3 changes', exact: true })).toBeVisible();
   });
 });

@@ -4,7 +4,6 @@ import { promisify } from 'node:util';
 import type { Prisma } from '@prisma/client';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { PLUGIN_ACCOUNT_STORAGE_KEY_PREFIX } from '@/app/kv/accountScopedKv';
 import type { PolarOrder } from '@/app/billing/polarClient';
 import { recordVerifiedPolarOrdersInTx, recordVerifiedPolarTeamOrders } from '@/app/billing/revenueLedger';
 import { db } from '@/storage/db';
@@ -14,7 +13,6 @@ import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 
-import { inspectPluginAccountDataForEncryptionTransitionInTx } from '../accountEncryptionTransitionCensus';
 import { pagePluginCollectionCandidatePreparationSource } from './candidatePreparation';
 import {
     materializePluginCollectionContractsFromManifestTx,
@@ -519,7 +517,7 @@ describe('W22-3 collections & revenue ledger batched UPDATEs and serialized inte
         expect(largePayers - smallPayers).toBeLessThanOrEqual(0);
     });
 
-    it('serializes interactive-tx ops (maxConcurrentTxOps === 1) across sharingResourceService, candidatePreparation, and accountEncryptionTransitionCensus with exact parity', async () => {
+    it('serializes interactive-tx ops (maxConcurrentTxOps === 1) across sharingResourceService and candidatePreparation with exact parity', async () => {
         // 1. sharingResourceService.listSharedCollectionResources (multi-arm account + team + group merge)
         const sharePluginId = `example.share.serial.${randomUUID().slice(0, 8)}`;
         const shareCollectionId = 'notes';
@@ -791,32 +789,6 @@ describe('W22-3 collections & revenue ledger batched UPDATEs and serialized inte
             revision: 1,
             alreadyStaged: false,
             projection: { id: 'task-1', status: 'open' },
-        });
-
-        // 3. accountEncryptionTransitionCensus.inspectPluginAccountDataForEncryptionTransitionInTx
-        const emptyAccount = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', seq: 0 } });
-        const emptyCensus = await measureTxAndSqlTelemetry('accountEncryptionTransitionCensus.empty', () =>
-            inTx((tx) => inspectPluginAccountDataForEncryptionTransitionInTx(tx, emptyAccount.id)),
-        );
-        expect(emptyCensus.maxConcurrentTxOps, JSON.stringify(emptyCensus.overlaps)).toBe(1);
-        expect(emptyCensus.result).toEqual({ status: 'empty' });
-
-        await db.userKVStore.create({
-            data: {
-                accountId: candAccount.id,
-                key: `${PLUGIN_ACCOUNT_STORAGE_KEY_PREFIX}${candPluginId}:k1`,
-                value: new Uint8Array([1, 2, 3]),
-            },
-        });
-        const nonemptyCensus = await measureTxAndSqlTelemetry('accountEncryptionTransitionCensus.nonempty', () =>
-            inTx((tx) => inspectPluginAccountDataForEncryptionTransitionInTx(tx, candAccount.id)),
-        );
-        expect(nonemptyCensus.maxConcurrentTxOps, JSON.stringify(nonemptyCensus.overlaps)).toBe(1);
-        expect(nonemptyCensus.result).toEqual({
-            status: 'nonempty',
-            accountStorage: true,
-            collections: 'live',
-            hasLiveCollection: true,
         });
     });
 });

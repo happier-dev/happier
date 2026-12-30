@@ -47,6 +47,11 @@ describe('seedMemoryDecisionFromMessage', () => {
     ).toBe('Use Postgres for the queue now');
   });
 
+  it('skips an example nested inside a longer fence and keeps the original quote', () => {
+    const answer = ['````markdown', '```sh', 'Do not seed from this example.', '```', '````', 'Keep the old schedule.'].join('\n');
+    expect(seed(answer)).toEqual({ sourceMessageRef: source, text: 'Keep the old schedule', quote: answer });
+  });
+
   it('keeps a list item or quote as prose and keeps a question mark', () => {
     expect(seed('- Should we drop retries? Maybe.').text).toBe(
       'Should we drop retries?',

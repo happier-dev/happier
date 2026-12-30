@@ -25,6 +25,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         sharing: ({ item }: { item: string }) => `${item} wird geteilt…`,
         hidden: ({ item }: { item: string }) => `${item} ist auf deiner öffentlichen Seite ausgeblendet.`,
         shared: ({ item }: { item: string }) => `${item} wird auf deiner öffentlichen Seite geteilt.`,
+        enabledWithoutContent: ({ item }: { item: string }) => `Das Teilen von ${item} ist aktiviert. Füge unter Details Inhalte hinzu und wende die Änderungen an, damit sie sichtbar werden.`,
         failedHide: ({ item }: { item: string }) => `${item} konnte nicht ausgeblendet werden. Deine öffentliche Seite ist unverändert.`,
         failedShare: ({ item }: { item: string }) => `${item} konnte nicht geteilt werden. Deine öffentliche Seite ist unverändert.`,
         uncertain: ({ item }: { item: string }) => `Unklar, ob die Änderung an ${item} gespeichert wurde. Prüfe deine Seite, bevor du es erneut versuchst.`,
@@ -79,7 +80,6 @@ export const publicIdentity: PublicIdentityTranslations = {
       removeRepository: ({ name }: { name: string }) => `${name} entfernen`,
       addRepository: "Repository hinzufügen",
       repositoryPlaceholder: "owner/repository oder seine Adresse",
-      repositoryPrivate: "Dieses Repository ist nicht öffentlich und kann nicht auf deiner Seite erscheinen.",
       add: "Hinzufügen",
       pageTitle: "Deine Seite",
       periodDescription: "Alle Zahlen, der Kalender, Badges und Karte decken dieselben Tage ab.",
@@ -230,12 +230,12 @@ export const publicIdentity: PublicIdentityTranslations = {
       loadFailedBody: 'Es hat sich nichts geändert. Versuche es gleich noch einmal.',
       retry: 'Erneut versuchen',
       actionFailed: 'Das hat nicht geklappt. Es hat sich nichts geändert.',
-      actionUncertain: 'Der Dienst hat nicht geantwortet. Deine Seite unten zeigt den aktuellen Stand.',
+      actionUncertain: 'Die Änderung konnte nicht bestätigt werden. Prüfe dein Profil, bevor du es erneut versuchst.',
       reasons: {
         feature_disabled: 'Öffentliche Profile sind auf diesem Dienst ausgeschaltet.',
         username_required: 'Wähle zuerst einen Benutzernamen.',
         report_contact_unconfigured:
-          'Dieser Dienst hat noch keinen Kontakt für Meldungen festgelegt, daher können keine Seiten veröffentlicht werden. Frag den Betreiber.',
+          'Dieser Dienst hat noch keinen Kontakt für Meldungen festgelegt, daher können keine Seiten veröffentlicht werden. Ein Eigentümer kann ihn in den Homeeinstellungen ergänzen: Suche dort nach „report“.',
         public_ingress_unconfigured:
           'Dieser Dienst hat noch keine öffentliche Adresse festgelegt, daher können keine Seiten veröffentlicht werden. Frag den Betreiber.',
         not_published: 'Deine Seite ist nicht veröffentlicht.',
@@ -250,7 +250,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         invalid_snapshot: 'Deine Nutzung konnte nicht zum Teilen vorbereitet werden. Versuche es erneut.',
         usage_query_result_invalid: 'Deine Nutzung kam unvollständig zurück. Versuche es erneut.',
         project_visibility_unavailable:
-          'Es ließ sich nicht bestätigen, dass ein Projekt öffentlich ist. Es bleibt von deiner Seite ausgeschlossen.',
+          'Es ließ sich nicht bestätigen, dass ein Projekt öffentlich ist. Das prüft einer deiner Rechner: Verbinde einen, der beim Git-Dienst des Projekts (z. B. GitHub) angemeldet ist, und versuche es erneut, oder schalte Projekte unter Öffentliche Daten aus.',
         preparation_unavailable: 'Dieses Gerät kann deine Seite gerade nicht vorbereiten.',
       },
     },

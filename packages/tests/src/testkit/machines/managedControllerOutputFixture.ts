@@ -86,6 +86,12 @@ else process.exit(23);
   let machine: ManagedMachineFullV1 = inspected;
   const home = createServer((request, response) => {
     void (async () => {
+      if (request.method === 'GET' && request.url === '/v1/features') {
+        response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+          capabilities: { guestCli: { source: 'public-release', line: '0.3', channel: 'stable' } },
+        }));
+        return;
+      }
       if (request.method !== 'POST') { response.writeHead(404).end(); return; }
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(Buffer.from(chunk));
@@ -197,15 +203,15 @@ export const managedControllerOutputCases = new Map<ActionId, ControllerCase>([
     expectedIntentRevision: 1, controller: f.controller, reviewedPendingEffects: true }) }],
   ['machines.managed.retire', { input: f => ({ homeId: f.homeId, managedId: 'output-managed-inspect',
     expectedIntentRevision: 1, manualResponsibility: true }) }],
-  // The real Lima resize producer inspects the native guest and rejects disk
-  // shrink as its declared unsupported result, without mutating a real VM.
+  // The controller inspects the Lima guest and refuses disk shrink before
+  // stopping the guest or invoking the native resize role.
   ['machines.managed.resize', { input: f => ({ homeId: f.homeId, managedId: 'output-managed-inspect',
     size: { diskBytes: (f.launch.diskGiB - 1) * 1024 ** 3 } }), execute: async (f, input) => {
       const output = await f.invoke('machines.managed.resize', input);
       const resize = ManagedMachineActionOutputSchemasV1['machines.managed.resize'].parse(output);
       if ('presetContent' in resize || resize.result.kind !== 'unsupported' || resize.result.dimension !== 'diskBytes'
-        || resize.result.code !== 'lima_disk_shrink_unsupported') {
-        throw new Error('Lima did not reach its native disk-shrink output producer');
+        || resize.result.code !== 'resize_shrink_unsupported') {
+        throw new Error('The controller did not refuse an unsupported Lima disk shrink');
       }
       return output;
     } }],

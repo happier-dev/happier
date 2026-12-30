@@ -167,8 +167,12 @@ it.each([
         expect(showedSaving).toBe(true);
         await screen.unmount();
         // Reopening the real tool view restores the request-owned receipt.
-        const reopened = await renderWithSessionTranscriptSource(view(true), source);
+        const stoppedSource = createTestSessionTranscriptSource({ sessionId: session.id, serverId,
+            interaction: { canApprovePermissions: false, canSendMessages: false, permissionDisabledReason: 'inactive' },
+            actions: createAppSessionTranscriptActions(session.id, serverId) });
+        const reopened = await renderWithSessionTranscriptSource(view(true), stoppedSource);
         expect(reopened.findHostByTestId('permission-footer.always-allow-retry')).not.toBeNull();
+        expect(reopened.findHostByTestId('permission-footer.standing')).toBeNull();
         await reopened.pressByTestIdAsync('permission-footer.always-allow-retry');
         await waitForHomeGovernance(() => {
             expect(reopened.findHostByTestId('permission-footer.always-allow-retry')).toBeNull();

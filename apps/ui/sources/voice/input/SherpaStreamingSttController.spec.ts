@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vite
 import { createDeferred, type Deferred } from '@/dev/testkit';
 import { createHash } from 'node:crypto';
 import { parseModelPackManifest } from '@happier-dev/protocol/modelPacks/manifest';
+import { getDefaultModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
 import { createMemFs } from '@/dev/testkit/mocks/modelPackFileSystem';
 import { VOICE_RUNTIME_STT_PCM_FORMAT } from '@happier-dev/protocol/voice/runtimeConfig';
 import type { SherpaNativeModule, SherpaNativeStreamingFinalResult } from '@happier-dev/sherpa-native';
@@ -149,6 +150,43 @@ describe('SherpaStreamingSttController (native shared capture)', () => {
       configuration: { mode: 'conversation', input: true, output: true, aec: 'required', capture: 'host_managed' },
     }));
     expect(captureHarness.capture.getSnapshot().subscriberCount).toBe(1);
+  });
+
+  it.each(['conversation', 'dictation'] as const)('checks the %s recognition language before opening native capture', async capturePurpose => {
+    const packId = getDefaultModelPackId('stt_sherpa');
+    if (!packId) throw new Error('Expected the published English streaming pack');
+    const englishPackUri = `file:///docs/happier/voice/modelPacks/${packId}`;
+    const manifest = { ...installedManifest, packId };
+    runtime.fs!.files.set(`${englishPackUri}/pack.json`, new TextEncoder().encode(JSON.stringify({ manifest })));
+    for (const file of manifest.files) runtime.fs!.files.set(`${englishPackUri}/${file.path}`, packBytes);
+    const getSettings = (language: string | null) => ({
+      voice: {
+        providerId: 'local_direct',
+        dictation: { language: capturePurpose === 'dictation' ? language : 'fr' },
+        providers: { local_direct: { schemaVersion: 1, config: { stt: {
+          provider: 'local_neural', localNeural: { assetId: packId, language: capturePurpose === 'conversation' ? language : 'fr' },
+        } } } },
+      },
+    });
+    const { createSherpaStreamingSttController } = await import('./SherpaStreamingSttController');
+    const micSession = createMicSession();
+    const sink = createSink();
+    let language: string | null = 'fr';
+    const controller = createSherpaStreamingSttController({ getSettings: () => getSettings(language) });
+    await controller.start({ capturePurpose, micSession, sink });
+
+    expect(sink.onError).toHaveBeenCalledWith(expect.objectContaining({ reason: 'model_incompatible' }));
+    expect(micSession.ensureActive).not.toHaveBeenCalled();
+    expect(sherpaStreamingCreate).not.toHaveBeenCalled();
+    expect(captureHarness.nativeModule.start).not.toHaveBeenCalled();
+
+    for (const allowed of ['en-US', null]) {
+      language = allowed;
+      await controller.start({ capturePurpose, micSession, sink });
+      expect(sherpaStreamingCreate).toHaveBeenLastCalledWith(expect.objectContaining({ language: allowed }));
+      await controller.stop();
+    }
+    expect(sink.onError).toHaveBeenCalledTimes(1);
   });
 
   it('finishes admitted final-word PCM and admits Dictation on hardware without AEC', async () => {
@@ -535,13 +573,20 @@ describe('SherpaStreamingSttController (native shared capture)', () => {
     });
   });
 
-  it('keeps a finalized empty utterance a successful empty transcript', async () => {
-    // Silence is not a failure: the job finalized, it simply had nothing to say.
+  it('keeps a blank endpoint and final empty after a revisable partial', async () => {
+    sherpaStreamingPushFrame
+      .mockResolvedValueOnce({ text: 'Yes', isEndpoint: false })
+      .mockResolvedValueOnce({ text: '', isEndpoint: true });
     sherpaStreamingFinish.mockResolvedValueOnce({ status: 'finalized', text: '' });
+    const sink = createSink();
+    const onEndpointSignal = vi.fn();
     const { createSherpaStreamingSttController } = await import('./SherpaStreamingSttController');
-    const controller = createSherpaStreamingSttController({ getSettings: () => localNeuralSettings() });
-    await controller.start({ micSession: createMicSession(), sink: createSink() });
-
+    const controller = createSherpaStreamingSttController({ getSettings: () => localNeuralSettings(), onEndpointSignal });
+    await controller.start({ micSession: createMicSession(), sink });
+    await emitAudioFrame();
+    await emitAudioFrame();
+    expect(sink.onPartial).toHaveBeenCalledWith('Yes');
+    expect(onEndpointSignal).not.toHaveBeenCalled();
     await expect(controller.stop()).resolves.toEqual({ finalText: '' });
   });
 

@@ -17,7 +17,7 @@ export async function sweepRemovedAgentInstalls(input: Readonly<{
     input.signal?.throwIfAborted();
     if (!await input.isCurrent()) return;
     if (definitions.get(install.definitionId) === install.version) continue;
-    await removeManagedAcpInstall({ accountId: input.accountId, definitionId: install.definitionId, version: install.version, env: input.env,
+    await removeManagedAcpInstall({ accountId: input.accountId, definitionId: install.definitionId, installId: install.installId, env: input.env,
       signal: input.signal, isDefinitionInUse: async definitionId =>
         !await input.isCurrent() || await input.isDefinitionInUse(definitionId) });
   }

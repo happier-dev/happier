@@ -8,7 +8,6 @@ import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } f
 import type { MachineAgentInventoryItem } from '@happier-dev/protocol/capabilities';
 import { BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID } from '@happier-dev/protocol/connect/generatedBuiltInLegacyConnectedAccountCompatibility';
 import { createConnectServiceOptionId } from '@/components/sessions/new/components/buildNewSessionConnectedServicesSelectionListModel';
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { t } from '@/text';
 
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -67,7 +66,12 @@ describe('Machine agent setup pane', () => {
 });
 
 describe('Machine agent Connect handoff', () => {
-    it.each(['connect', 'connect after focusing another Home', 'refused native sign-in selection'] as const)('%s on the originating Home and Machine', async (path) => {
+    it.each([
+        { path: 'connect', agent: installed, serviceId: 'openai-codex' },
+        { path: 'connect after focusing another Home', agent: installed, serviceId: 'openai-codex' },
+        { path: 'add a Gemini API key', agent: { ...installed, agentId: 'gemini', title: 'Gemini',
+            signIn: { status: 'unknown', loginSupport: 'unsupported' } }, serviceId: 'gemini' },
+    ] as const)('$path on the originating Home and Machine', async ({ path, agent, serviceId }) => {
         await homes.reset();
         const original = await homes.addHome({ name: 'Original', serverUrl: 'https://agent-connect-original.test', accountId: 'original-account', currentAccount: true });
         const other = await homes.addHome({ name: 'Other', serverUrl: 'https://agent-connect-other.test', accountId: 'other-account' });
@@ -75,39 +79,23 @@ describe('Machine agent Connect handoff', () => {
         connections.push(await restoreServerAccountForTest({ serverUrl: 'https://agent-connect-original.test',
             accountId: 'original-account', configureSocket: configureConnectedServerSocketBoundary,
             additionalRequestOrigins: ['https://agent-connect-other.test'], request: homes.request }));
-        if (path === 'refused native sign-in selection') {
-            await homes.setActionPolicy(original, 'connectedServices.accounts.purposeDefault.set', 'ui', 'off');
-        }
         const scope = { serverId: original, accountId: 'original-account' };
         const machine = createHydratedPlainMachineFixture({ id: 'chosen-machine', accountId: 'original-account', machine: { active: false, activeAt: 1 } });
         storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [original]: [machine] } });
         const binding = await renderHook(() => useServerCredentialAccountScopeBinding(original));
         await vi.waitFor(() => expect(binding.getCurrent().binding?.scope).toEqual(scope));
         const screen = await renderScreen(<AgentSetupForm serverId={original} machineId={machine.id}
-            machineName="Chosen" agentId="codex" layout="full" testID="agent-connect" />);
-        const serviceId = path === 'refused native sign-in selection'
-            ? buildQualifiedPluginContributionKey(BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID['openai-codex'].service)
-            : 'openai-codex';
+            machineName="Chosen" agentId={agent.agentId} layout="full" testID="agent-connect" />);
         await act(async () => { machineAgentInventoryStore.publish(serverAccountScopedResourceKey(scope, 'machine-agents', machine.id), {
-            status: 'ready', items: [installed], lastCheckedAt: 1,
-            connectedServicesByAgentId: { codex: [{ serviceId, title: 'ChatGPT', connected: false, healthy: false, profileLabel: null }] },
+            status: 'ready', items: [agent], lastCheckedAt: 1,
+            connectedServicesByAgentId: { [agent.agentId]: [{ serviceId, title: serviceId === 'gemini' ? 'Gemini' : 'ChatGPT',
+                connected: false, healthy: false, profileLabel: null }] },
         }); });
-        if (path === 'refused native sign-in selection') {
-            await vi.waitFor(() => expect(screen.findByTestId('agent-connect.openTerminal'), screen.getTextContent()).not.toBeNull());
-            vi.mocked(Modal.alert).mockClear();
-            vi.mocked(Modal.show).mockClear();
-            try {
-                await screen.pressByTestIdAsync('agent-connect.openTerminal');
-                await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith(t('common.error'),
-                    t('actionConfirmations.turnedOffUnnamedMessage'), expect.any(Array)));
-                expect(Modal.show).not.toHaveBeenCalled();
-            } finally {
-                await screen.unmount();
-                await binding.unmount();
-            }
-            return;
+        if (serviceId === 'gemini') {
+            await vi.waitFor(() => expect(screen.findByTestId('agent-connect.changeSignIn'), screen.getTextContent()).not.toBeNull());
+            await screen.pressByTestIdAsync('agent-connect.changeSignIn');
         }
-        const connectChoiceId = `agent-connect.way.${createConnectServiceOptionId('openai-codex')}`;
+        const connectChoiceId = `agent-connect.way.${createConnectServiceOptionId(serviceId)}`;
         await vi.waitFor(() => expect(screen.findByTestId(connectChoiceId), screen.getTextContent()).not.toBeNull());
         await screen.pressByTestIdAsync(connectChoiceId);
         // A retained form keeps its own operand while navigation focuses a different Home.
@@ -122,7 +110,7 @@ describe('Machine agent Connect handoff', () => {
         expect(Modal.show).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({ request: expect.objectContaining({
             scope,
             initialMachineTarget: { serverIdentityId: original, machineId: machine.id },
-            service: BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID['openai-codex'].service,
+            service: BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID[serviceId].service,
         }) }) }));
         const modal = vi.mocked(Modal.show).mock.calls.at(-1)![0];
         if (!modal.component) throw new Error('Expected the connected account sheet');

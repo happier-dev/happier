@@ -50,7 +50,20 @@ export const BugReportComposerView = React.memo(function BugReportComposerView(p
     [linkedProviders],
   );
   const activeServer = useActiveServerSnapshot();
-  const [sessionTarget, setSessionTarget] = React.useState(props.initialSessionTarget ?? null);
+  const routeTarget = props.initialSessionTarget ?? null;
+  const [selection, setSelection] = React.useState({ routeTarget, sessionTarget: routeTarget });
+  const setSessionTarget = (sessionTarget: BugReportSessionTarget | null) => {
+    setSelection({ routeTarget, sessionTarget });
+  };
+  // A retained report keeps the person's selection until navigation changes the route's target.
+  if (
+    selection.routeTarget?.serverId !== routeTarget?.serverId
+    || (selection.routeTarget?.accountId ?? null) !== (routeTarget?.accountId ?? null)
+    || selection.routeTarget?.sessionId !== routeTarget?.sessionId
+  ) {
+    setSessionTarget(routeTarget);
+  }
+  const { sessionTarget } = selection;
   const isSessionVisible = useSessionRecordingVisibility(sessionTarget !== null);
   const selectedServer = sessionTarget ? getServerProfileById(sessionTarget.serverId) : null;
   const draftServer = sessionTarget ? selectedServer : getServerProfileById(activeServer.serverId);
@@ -206,11 +219,7 @@ export const BugReportComposerView = React.memo(function BugReportComposerView(p
         onPreviewDiagnostics={model.handlePreviewDiagnostics}
         previewDisabled={model.previewDisabled}
       />
-      <BugReportConsentSection
-        acceptedPrivacyNotice={model.acceptedPrivacyNotice}
-        onAcceptedPrivacyNoticeChange={model.setAcceptedPrivacyNotice}
-        errorText={model.includeDiagnostics ? model.fieldErrors.privacy : undefined}
-      />
+      <BugReportConsentSection />
       <ItemGroup surface="none">
         <SectionContentRow showDivider={false}>
           <View style={submitRowStyle}>

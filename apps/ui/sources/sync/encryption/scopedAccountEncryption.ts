@@ -18,6 +18,7 @@ import {
     getServerProfileById,
     resolveServerProfileScopeIdForIdentifier,
 } from '@/sync/domains/server/serverProfiles';
+import { SERVER_PEER_LIVENESS_WINDOW_MS } from '@/sync/runtime/connectivity/serverReachabilityTuning';
 import { homeAdmissionCarrierVerdict, readHomeAdmissionExplicitRefusal, readHomeAdmissionRequestRejection, type HomeAdmissionReadObservation } from '@/sync/runtime/connectivity/homeAdmissionReadiness';
 import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 import { parseToken } from '@/utils/auth/parseToken';
@@ -120,6 +121,12 @@ export function resolveSessionContentReader<TAccountReader extends object>(encry
     if (encryption || !serverId) return encryption;
     const owner = owners.get(resolveServerProfileScopeIdForIdentifier(serverId));
     return owner && isOwnerCurrent(owner) ? owner.historicalReader : null;
+}
+
+export function resolveKeptSavedSecretOwnerKeys(serverId: string, credentials: AuthCredentials, signal?: AbortSignal) {
+    const owner = owners.get(resolveServerProfileScopeIdForIdentifier(serverId));
+    if (!owner || !isOwnerCurrent(owner) || owner.credentialScopeKey !== resolveAuthCredentialsScopeKey(credentials)) return;
+    return owner.historicalReader?.readSavedSecretOwnerKeys(signal);
 }
 
 /** Enrollment borrows the admitted identity for this sign-in and key material. */
@@ -274,6 +281,8 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
                         usage: 'identity',
                         ...(seedSocketBootWitness ? { seedSocketBootWitness: true } : {}),
                         ...(onAdmission?.signal ? { signal: onAdmission.signal } : {}),
+                        // Opening the Home waits for this read; one that drops packets never answers it.
+                        ...(onAdmission ? { timeoutMs: SERVER_PEER_LIVENESS_WINDOW_MS } : {}),
                     });
                     onAdmission?.publish({ kind: 'ready' });
                     return identity;

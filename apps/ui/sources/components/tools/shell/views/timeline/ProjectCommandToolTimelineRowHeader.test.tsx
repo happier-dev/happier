@@ -3,7 +3,8 @@ import { act } from 'react-test-renderer';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 
 import { installSessionSubagentCommonModuleMocks } from '@/components/sessions/agents/sessionSubagentTestHelpers';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import type { ToolCallMessage } from '@happier-dev/session-core/messages';
+import { makeToolCall, renderScreen, standardCleanup } from '@/dev/testkit';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -16,6 +17,8 @@ installSessionSubagentCommonModuleMocks({
   // Real English copy: the row's words are the contract under test.
   text: () => vi.importActual<typeof import('@/text')>('@/text'),
 });
+const { createTranscriptFindModel } =
+  await import('@/components/sessions/transcript/find/useTranscriptFind');
 const { ProjectCommandToolTimelineRowHeader } =
   await import('./ProjectCommandToolTimelineRowHeader');
 const { readTranscriptProjectCommandCall } =
@@ -96,6 +99,72 @@ const header = {
 };
 
 describe('agent Project command tool rows', () => {
+  it('matches and highlights the displayed Activity Feed invocation', async () => {
+    const tool = makeToolCall(runTool);
+    const message: ToolCallMessage = {
+      kind: 'tool-call', id: 'run', localId: null, createdAt: 1, children: [], tool,
+    };
+    const model = createTranscriptFindModel({
+      readCorpus: () => ({
+        messages: [message],
+        displayContexts: new Map([[message.id, { toolViewTimelineChromeMode: 'activity_feed' }]]),
+        history: { isLoaded: true, hasOlder: false, isLoadingOlder: false },
+      }),
+      loadPage: null,
+      jumpToTarget: async () => ({ status: 'not-found', reason: 'unsupported' }),
+      reveal: async () => {},
+    });
+    try {
+      const invocation = 'happier project script run test';
+      model.setQuery(invocation);
+      await model.settled();
+      const row = model.rowStore.getSnapshot(message.id);
+      expect(row?.ranges('tool-title')).toEqual([
+        expect.objectContaining({ start: 'Ran '.length, end: 'Ran '.length + invocation.length }),
+      ]);
+      const screen = await renderScreen(
+        <ProjectCommandToolTimelineRowHeader
+          header={{ ...header, findRanges: row?.ranges }}
+          call={readTranscriptProjectCommandCall(tool)!}
+          tool={tool}
+          serverId="home"
+        />,
+      );
+      expect(screen.getTextContent()).toContain(`Ran ${invocation}`);
+      expect(screen.findByTestId('find-match-current')?.props.children).toBe(invocation);
+    } finally {
+      model.dispose();
+    }
+  });
+
+  it('shows a completed observation while the task is still active', async () => {
+    actionOperationStore.mergeSnapshots({
+      serverId: 'home',
+      snapshots: [{ ...accepted, revision: 2, state: 'running', startedAt: 5 }],
+    });
+    const tool = { ...waitTool, state: 'completed' as const };
+    const screen = await renderScreen(
+      <>
+        <ProjectCommandToolTimelineRowHeader
+          header={header}
+          call={readTranscriptProjectCommandCall(runTool)!}
+          tool={runTool}
+          serverId="home"
+        />
+        <ProjectCommandToolTimelineRowHeader
+          header={header}
+          call={readTranscriptProjectCommandCall(tool)!}
+          tool={tool}
+          serverId="home"
+        />
+      </>,
+    );
+    expect(screen.getTextContent()).toContain('Running on hz-build-1');
+    expect(screen.getTextContent()).toContain('Waited for test');
+    expect(screen.findByTestId('project-command-tool.live')).toBeNull();
+    await screen.unmount();
+  });
+
   it('reads the accepted run and its wait from the one live operation', async () => {
     const screen = await renderScreen(
       <>

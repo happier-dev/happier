@@ -1,7 +1,12 @@
+import { CODEX_REALTIME_SHARED_ACCOUNT_UNAVAILABLE } from '@happier-dev/protocol/voice/realtime/agentSession';
 import type { VoiceMachineError, VoiceMachineErrorKind } from './voiceConversationRuntimeTypes';
+import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { INPUT_STOPPED_BEFORE_READ } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { HOSTED_VOICE_LLM_PROVIDER_UNAVAILABLE, isHostedVoiceConversationStopCause } from '@happier-dev/protocol/voice/hostedVoice';
+import { PROVIDER_CREDIT_REQUIRED_DESCRIPTION_KEY } from '@/providers/connection/errorPresentation';
 import { t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
+import { sessionInputFailureLabelKeys } from '@/components/sessions/pending/sessionInputFailureLabel';
 import { readLegacyExecutionRunFailureMessage } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
@@ -56,6 +61,7 @@ export const VOICE_MACHINE_ERROR_TRANSLATION_KEYS = {
 export const VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS = {
     ...HOSTED_VOICE_START_COPY,
     ...HOSTED_VOICE_STOP_COPY,
+    [CODEX_REALTIME_SHARED_ACCOUNT_UNAVAILABLE]: 'settingsVoice.local.machineErrors.codex_realtime_shared_account_unavailable',
     voice_context_limit: 'settingsVoice.local.machineErrors.conversation_full',
     voice_audio_buffer_limit: 'settingsVoice.local.machineErrors.audio_buffer_limit',
     voice_provider_token_limit: 'session.usageLimitRecovery.banner.title',
@@ -69,18 +75,25 @@ export const VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS = {
     empty_transcript: 'voiceAssistant.dictationNoSpeech',
     audio_user_gesture_required: 'settingsVoice.local.machineErrors.audio_user_gesture_required',
     voice_agent_target_session_inactive: 'settingsVoice.local.machineErrors.target_session_inactive',
-    voice_agent_target_session_offline: 'settingsVoice.local.machineErrors.target_session_offline',
     voice_agent_target_machine_offline: 'voice.readiness.execution_machine_incompatible',
     execution_machine_incompatible: 'voice.readiness.execution_machine_incompatible',
     execution_machine_missing: 'voice.readiness.execution_machine_missing',
     execution_machine_unknown: 'voice.readiness.execution_machine_unknown',
     usage_limit: 'session.usageLimitRecovery.banner.title',
+    billing_error: PROVIDER_CREDIT_REQUIRED_DESCRIPTION_KEY,
     scoped_session_encryption_unavailable: 'session.sharing.failedToDecrypt',
     session_encryption_not_found: 'session.sharing.failedToDecrypt',
     machine_offline: 'settingsProviders.errors.machineOfflineTitle',
+    model_incompatible: 'voice.readiness.model_incompatible',
+    runtime_unavailable: 'voice.readiness.model_incompatible',
     daemon_streaming_stt_model_not_installed: 'voice.readiness.model_missing',
     daemon_streaming_stt_pack_missing: 'voice.readiness.model_missing',
     daemon_voice_inference_model_not_installed: 'voice.readiness.model_missing',
+    local_neural_pack_missing: 'voice.readiness.model_missing',
+    stt_language_unavailable: 'voice.readiness.language_unavailable',
+    stt_model_not_installed: 'voice.readiness.model_missing',
+    voice_missing: 'voice.readiness.model_missing',
+    voice_inference_tts_voice_unavailable: 'voice.readiness.model_missing',
     daemon_streaming_stt_machine_unreachable: 'settingsProviders.errors.machineUnavailableDescription',
     daemon_voice_inference_machine_unreachable: 'settingsProviders.errors.machineUnavailableDescription',
     daemon_streaming_stt_runtime_unavailable: 'settingsVoice.local.daemonInference.states.runtimeUnavailable',
@@ -95,6 +108,8 @@ export const VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS = {
     voice_agent_startup_instructions_unsupported: 'settingsVoice.local.machineErrors.agent_selection_unavailable',
     execution_run_protocol_unsupported: 'settingsVoice.local.machineErrors.agent_selection_unavailable',
     [SERVER_UNREACHABLE_ERROR_CODE]: 'settingsPlugins.targetSelection.unreachableThisHome',
+    stt_speech_endpoint_unreachable: 'voiceAssistant.dictationErrors.speechEndpointUnreachable',
+    speech_endpoint_unreachable: 'voiceAssistant.dictationErrors.speechEndpointUnreachable',
     stt_provider_unavailable: 'settingsProviders.errors.unreachableDescription',
     stt_machine_offline: 'settingsProviders.errors.machineUnavailableDescription',
     stt_machine_unavailable: 'settingsProviders.errors.machineUnavailableDescription',
@@ -106,6 +121,9 @@ export const VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS = {
     plugin_voice_provider_operation_failed: 'settingsVoice.local.machineErrors.provider_response_invalid',
     source_runtime_reload_required: 'session.startFailure.cause.SOURCE_RUNTIME_RELOAD_REQUIRED',
     observation_unavailable: 'hunkReview.imageUnreadable',
+    outcome_unknown: 'errors.scmOutcomeUnknown',
+    session_access_forbidden: sessionInputFailureLabelKeys.session_access_forbidden,
+    [INPUT_STOPPED_BEFORE_READ]: 'session.runtimeFailure.inputStopped',
 } as const;
 
 export type VoiceMachineErrorTranslationKey =
@@ -123,16 +141,20 @@ export function resolveVoiceMachineErrorTranslationKey(
     kind: VoiceMachineErrorKind,
     reason?: string,
 ): VoiceMachineErrorTranslationKey {
+    // A start whose answer was lost: Retry joins that same start.
+    if (isActionOutcomeUnknownErrorCodeV1(reason) || reason === 'VOICE_CONVERSATION_SPAWN_PENDING') return VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS.outcome_unknown;
     // Capture retains the public error code; Send retains the safe message.
     const copyReason = reason?.toLowerCase();
-    if (copyReason === 'observation_unavailable') return VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS[copyReason];
-    if ((copyReason === 'machine_offline'
+    if (copyReason === 'observation_unavailable' || copyReason === INPUT_STOPPED_BEFORE_READ) return VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS[copyReason];
+    if ((copyReason === 'session_access_forbidden' || copyReason === 'machine_offline'
+        || (kind === 'tts_failed' && copyReason === 'speech_endpoint_unreachable')
         || ((kind === 'provider_error' || kind === 'tts_failed') && copyReason?.startsWith('daemon_'))
+        || (kind === 'feature_unavailable' && copyReason === CODEX_REALTIME_SHARED_ACCOUNT_UNAVAILABLE)
         || kind === 'session_unavailable' || kind === 'execution_machine_unavailable'
         || kind === 'service_temporarily_unavailable' || kind === 'provider_setup_required'
         || (kind === 'transport_disconnect' && copyReason === 'voice_capture_recovered')
         || (kind === 'provider_error' && (copyReason === 'empty_transcript'
-            || copyReason === 'usage_limit' || copyReason === 'too_many_sessions' || copyReason === 'rate_limited'
+            || copyReason === 'usage_limit' || copyReason === 'billing_error' || copyReason === 'too_many_sessions' || copyReason === 'rate_limited'
             || copyReason === SERVER_UNREACHABLE_ERROR_CODE
             || copyReason?.startsWith('stt_')
             || copyReason === 'voice_response_incomplete'

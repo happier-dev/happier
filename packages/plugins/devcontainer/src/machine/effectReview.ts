@@ -8,7 +8,7 @@ import type { DevcontainerEffectReviewV1 } from '@happier-dev/plugin-sdk/machine
 import { MANAGED_PREPARED_INPUT_UNAVAILABLE_V1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { DevcontainerImageIdSchema, DevcontainerLaunchSchema, DevcontainerReviewQuerySchema } from './schemas.js';
 import type { DevcontainerLaunch } from './schemas.js';
-import { containedDevcontainerPath as contained, devcontainerNativeFlags, materializeDevcontainerConfiguration } from './configuration.js';
+import { containedDevcontainerPath as contained, DevcontainerReviewRefusal, devcontainerNativeFlags, materializeDevcontainerConfiguration, readDevcontainerConfiguration } from './configuration.js';
 
 type NativeReviewInput = Readonly<{ exec: Pick<ExecService, 'run'>; docker: ManagedExecutableRef;
   devcontainer?: ManagedExecutableRef; signal: AbortSignal; environment?: Readonly<Record<string, string>> }>;
@@ -179,18 +179,12 @@ export async function readDevcontainerEffectReview(input: NativeReviewInput, raw
   if (!workspaceFolder || !configPath || !input.devcontainer) fail('invalid_request');
   const lockPath = join(dirname(configPath), basename(configPath).startsWith('.') ? '.devcontainer-lock.json' : 'devcontainer-lock.json');
   const [configSettled, lockSettled] = await Promise.allSettled([
-    optionalSource(workspaceFolder, configPath),
+    contained(workspaceFolder, configPath).then(readDevcontainerConfiguration),
     optionalSource(workspaceFolder, lockPath),
   ]);
   if (configSettled.status === 'rejected') throw configSettled.reason;
-  const configSource = configSettled.value;
-  if (configSource === undefined) fail('native_observation_unavailable');
-  // Reuse the repository's Devcontainer JSONC display parser, without making
-  // raw configuration an evaluator or acquisition authority. The native CLI
-  // owns resolved effects; its public read output omits its internal raw peer.
-  let authoredConfiguration: Record<string, unknown>;
-  try { authoredConfiguration = record((await import('json5')).default.parse<unknown>(configSource)); }
-  catch { return fail('native_observation_unavailable'); }
+  // The native CLI owns resolved effects. Its public read output omits the authored configuration.
+  const { source: configSource, configuration: authoredConfiguration } = configSettled.value;
   if (lockSettled.status === 'rejected') throw lockSettled.reason;
   const lockSource = lockSettled.value;
   let lockedFeatures: Record<string, unknown> = {};
@@ -238,19 +232,21 @@ export async function readDevcontainerEffectReview(input: NativeReviewInput, raw
     return rawTemplate && (peer !== authoredConfiguration || canonical(command) === canonical(configuration[hook]))
       ? peer[hook] : command;
   };
-  // Native readers own mount/configuration parsing. Opaque mount expressions
-  // cannot establish a container-only filesystem and remain unavailable.
-  const requireChildMounts = (value: unknown) => {
+  // The native CLI can keep explicit strings even after merging mounts.
+  // A string can identify a refused bind. Other opaque strings remain unavailable.
+  const requireChildMounts = (value: unknown, field: 'mounts' | 'volumes') => {
     if (value === undefined) return;
     if (!Array.isArray(value)) fail('native_observation_unavailable');
-    for (const mount of value) {
-      if (!isRecord(mount)) fail('native_observation_unavailable');
-      if (mount.type === 'bind') fail('invalid_request');
-      if (mount.type !== 'volume' && mount.type !== 'tmpfs') fail('native_observation_unavailable');
+    for (const [index, mount] of value.entries()) {
+      const explicitBind = typeof mount === 'string' && mount.split(',').reverse().find(option => option.startsWith('type=')) === 'type=bind';
+      if (explicitBind || record(mount).type === 'bind') {
+        throw new DevcontainerReviewRefusal(`This configuration mounts a folder from the computer (${field}, entry ${index + 1}). Happier’s containers can’t do that. Remove it and try again.`);
+      }
+      if (!isRecord(mount) || (mount.type !== 'volume' && mount.type !== 'tmpfs')) fail('native_observation_unavailable');
     }
   };
   const hooks = (source: Record<string, unknown>, title: string) => {
-    requireChildMounts(source.mounts);
+    requireChildMounts(source.mounts, 'mounts');
     if (source.runArgs !== undefined && (!Array.isArray(source.runArgs)
       || source.runArgs.some(arg => typeof arg !== 'string' || /^(?:--(?:mount|volume|volumes-from)(?:=|$)|-[^-]*v)/u.test(arg)))) {
       fail('native_observation_unavailable');
@@ -379,7 +375,7 @@ export async function readDevcontainerEffectReview(input: NativeReviewInput, raw
     // Validate mount policies synchronously across services before spawning passive inspections.
     for (const [, value] of serviceEntries) {
       const service = record(value);
-      requireChildMounts(service.volumes);
+      requireChildMounts(service.volumes, 'volumes');
       if (service.volumes_from !== undefined) fail('native_observation_unavailable');
     }
     const inspectedServices = await mapWithConcurrency(

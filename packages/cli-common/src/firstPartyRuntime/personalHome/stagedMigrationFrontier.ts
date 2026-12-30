@@ -7,6 +7,10 @@ import {
 } from '../sqliteMigrationCatalog.js';
 import { resolveManagedServerRuntimePaths } from '../serverRuntimeArtifactLayout.js';
 import {
+    PERSONAL_HOME_UPDATER_FORWARD_RECOVERY_CAPABILITY,
+    PERSONAL_HOME_UPDATER_FORWARD_RECOVERY_CAPABILITY_ENV,
+} from '../serverRuntimeContract.js';
+import {
     parseEnvText,
     renderPrismaCompatibleSqliteDatabaseUrl,
     resolveSelfHostServerMigrationPlan,
@@ -195,6 +199,8 @@ function createMigrationEnv(params: Readonly<{
     env.HAPPIER_SERVER_LIGHT_DB_DIR = pathApi.dirname(params.databasePath);
     env.HAPPIER_SQLITE_MIGRATIONS_DIR = params.migrationsDir;
     env.HAPPIER_SQLITE_AUTO_MIGRATE = '0';
+    // A failed migration can discard this verified stage while the active Home stays intact.
+    env[PERSONAL_HOME_UPDATER_FORWARD_RECOVERY_CAPABILITY_ENV] = PERSONAL_HOME_UPDATER_FORWARD_RECOVERY_CAPABILITY;
     return env;
 }
 

@@ -17,7 +17,6 @@ describe("w87 Server lifecycle memory leak closure pass #5", () => {
         let closedTransports = 0;
 
         const dispatch = createExternalProviderBrokerDispatcher({
-            enabled: () => true,
             env: {
                 HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: "test-key",
                 HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: Buffer.alloc(32, 7).toString("base64url"),

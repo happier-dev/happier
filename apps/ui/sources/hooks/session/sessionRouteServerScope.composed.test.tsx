@@ -14,13 +14,14 @@ import { isUserFacingSession } from '@/sync/domains/session/listing/isUserFacing
 import { projectSessionBlockedSurfacePresentation, resolveSessionBlockedSurfaceState } from '@/components/sessions/shell/sessionBlockedSurfaceState';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { resolveNativeAppLinkHref } from '@/utils/url/nativeAppLink';
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 installSessionActionRpcBoundary(() => ({ ok: true }));
 await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storage');
-const { getServerProfileById, setServerProfileIdentityForUrl, resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+const { getActiveServerSnapshot, getServerProfileById, setServerProfileIdentityForUrl, resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
 const { createSessionRouteServerScope } = await import('./sessionRouteServerScope');
 const { useHydrateSessionForRoute, useReadSessionRouteHydration } = await import('./useHydrateSessionForRoute');
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
@@ -72,6 +73,32 @@ describe('Session route Home alias resolution', () => {
         const reads = homes.requests.filter(request => new URL(request.path, request.serverUrl).pathname === '/v2/sessions/own-session');
         expect(reads.length).toBeGreaterThan(0);
         expect(reads.every(request => request.serverUrl === 'https://session-route.test')).toBe(true);
+    });
+
+    it('opens the popup’s qualified Session link on its Home while another signed-in Home is active', async () => {
+        const homeBUrl = 'https://popup-session-home.test';
+        const homeBProfileId = await homes.addHome({ name: 'Popup Session Home', serverUrl: homeBUrl,
+            serverIdentityId: 'srv_home_b', accountId: 'account-b', active: false });
+        const homeB = resolveServerProfileScopeIdForIdentifier(homeBProfileId);
+        const id = 'known-session';
+        expect(resolveServerProfileScopeIdForIdentifier(getActiveServerSnapshot().serverId)).toBe(serverId);
+        installSessionActionFixture({ homes, storage, serverId: homeBProfileId, session: { id, serverId: homeB, encryptionMode: 'plain' } });
+        storage.setState({ sessions: {}, sessionListRowsByServerId: {}, sessionListIndexByServerId: {} });
+        const href = resolveNativeAppLinkHref('happier:///session/known-session?serverId=srv_home_b');
+        expect(href).toBe('/session/known-session?serverId=srv_home_b');
+        const location = new URL(href!, 'https://app.test');
+        const routeId = location.pathname.slice('/session/'.length);
+        const options = { homeServerIds: [serverId, homeB] };
+        expect(createSessionRouteServerScope({ id: routeId }, undefined, options).serverId).toBeNull();
+        const scope = createSessionRouteServerScope({ id: routeId, serverId: location.searchParams.get('serverId') }, undefined, options);
+        expect(scope.serverId).toBe(homeB);
+
+        hook = await renderHook(() => useHydrateSessionForRoute(routeId, 'popup-route', { ...scope.hydrationOptions, hydrateMessages: false }));
+
+        await vi.waitFor(() => expect(hook!.getCurrent()).toMatchObject({ kind: 'available', sessionId: id, serverId: homeB }));
+        const reads = homes.requests.filter(request => new URL(request.path, request.serverUrl).pathname === `/v2/sessions/${id}`);
+        expect(reads.map(request => request.serverUrl)).toContain(homeBUrl);
+        expect(reads.every(request => request.serverUrl === homeBUrl)).toBe(true);
     });
 });
 

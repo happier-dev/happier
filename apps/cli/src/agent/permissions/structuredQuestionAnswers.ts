@@ -2,7 +2,7 @@ import type {
     InteractionTransientQuestionAnswerV1,
     InteractionTransientQuestionV1,
 } from '@happier-dev/protocol/plugins/interactions/transientV1';
-import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
+import { buildAgentRequestSemanticSummary, resolveAgentQuestionAnswerId } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { StructuredQuestionAnswersV1Schema, isStructuredQuestionSelectionCountValid, type StructuredQuestionAnswerDetailsV1, type StructuredQuestionAnswersV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
 
 export type QuestionAnswerWireValue = string | readonly string[];
@@ -13,7 +13,7 @@ function resolveChoiceSelection(
     question: Extract<InteractionTransientQuestionV1, { type: 'singleChoice' | 'multipleChoice' }>,
     allowCustom = question.allowCustom,
 ) {
-    const value = raw.trim();
+    const value = question.isSecret ? raw : raw.trim();
     const byId = question.choices.find((choice) => choice.id === value);
     if (byId) return Object.freeze({ kind: 'choice', choiceId: byId.id });
     const byLabel = question.choices.filter((choice) => choice.label === value);
@@ -46,8 +46,9 @@ export function normalizeQuestionAnswers(
         if (detail?.note !== undefined && !question.allowNote) return null;
         const note = detail?.note === undefined ? {} : { note: detail.note };
         if (question.type === 'text') {
-            if (values.length !== 1) return null;
-            output[question.id] = Object.freeze({ kind: 'text', value: values[0]!, ...note });
+            const text = detail?.freeText === undefined ? values : [...values, detail.freeText];
+            if (text.length !== 1) return null;
+            output[question.id] = Object.freeze({ kind: 'text', value: text[0]!, ...note });
             continue;
         }
         if (detail?.freeText !== undefined && !question.allowCustom) return null;
@@ -81,13 +82,23 @@ export function normalizeQuestionAnswers(
 function keyByQuestionId<T>(questions: readonly InteractionTransientQuestionV1[], entries: Readonly<Record<string, T>>): Readonly<Record<string, T>> | null {
     const keyed = Object.create(null) as Record<string, T>;
     for (const [name, value] of Object.entries(entries)) {
-        const byPrompt = questions.some((question) => question.id === name) ? [] : questions.filter((question) => question.prompt === name);
-        const id = byPrompt.length === 1 ? byPrompt[0]!.id : name;
+        const id = resolveAgentQuestionAnswerId(questions, name);
         if (Object.prototype.hasOwnProperty.call(keyed, id)) return null;
         keyed[id] = value;
     }
     return keyed;
 }
+
+export type LiveQuestionAnswer = Readonly<{
+    answers: StructuredQuestionAnswersV1;
+    answerDetails?: StructuredQuestionAnswerDetailsV1;
+}>;
+
+type QuestionAnswerSettlement = Readonly<{
+    structuredAnswersV1: StructuredQuestionAnswersV1;
+    answerDetails?: StructuredQuestionAnswerDetailsV1;
+    secretAnsweredQuestionIds?: readonly string[];
+}>;
 
 /** Adapt the incumbent persisted/legacy form to the same native answer owner. */
 export function normalizeStructuredQuestionPermissionAnswers(input: Readonly<{
@@ -96,7 +107,7 @@ export function normalizeStructuredQuestionPermissionAnswers(input: Readonly<{
     questionV1?: unknown;
     answers: QuestionAnswersWire;
     answerDetails?: StructuredQuestionAnswerDetailsV1;
-}>): Readonly<{ answers: StructuredQuestionAnswersV1; answerDetails?: StructuredQuestionAnswerDetailsV1 }> | null {
+}>): (LiveQuestionAnswer & Readonly<{ completion: QuestionAnswerSettlement }>) | null {
     const questions = readStructuredQuestionPermissionQuestions(input);
     if (questions.length === 0) return null;
     const rawAnswers = keyByQuestionId(questions, input.answers);
@@ -112,7 +123,29 @@ export function normalizeStructuredQuestionPermissionAnswers(input: Readonly<{
             : answerDetails?.[id] ? [] : [selection.value])];
     }));
     const parsed = StructuredQuestionAnswersV1Schema.safeParse(answers);
-    return parsed.success ? { answers: parsed.data, ...(answerDetails === undefined ? {} : { answerDetails }) } : null;
+    if (!parsed.success) return null;
+    const details = Object.fromEntries(Object.entries(answerDetails ?? {}).flatMap(([id, detail]) => {
+        if (normalized[id]?.kind !== 'text' || detail.freeText === undefined) return [[id, detail] as const];
+        // Text fields store their answer in the array. Keep only the separate note here.
+        return detail.note === undefined ? [] : [[id, { note: detail.note }] as const];
+    }));
+    const marked = new Set(questions.filter(question => question.isSecret).map(question => question.id));
+    const secretAnsweredQuestionIds = Object.keys(parsed.data).filter(id => marked.has(id));
+    const ordinaryAnswers = marked.size > 0
+        ? Object.fromEntries(Object.entries(parsed.data).filter(([id]) => !marked.has(id)))
+        : parsed.data;
+    const ordinaryDetails = marked.size > 0
+        ? Object.fromEntries(Object.entries(details).filter(([id]) => !marked.has(id)))
+        : details;
+    return {
+        answers: parsed.data,
+        ...(Object.keys(details).length > 0 ? { answerDetails: details } : {}),
+        completion: {
+            structuredAnswersV1: ordinaryAnswers,
+            ...(Object.keys(ordinaryDetails).length > 0 ? { answerDetails: ordinaryDetails } : {}),
+            ...(secretAnsweredQuestionIds.length > 0 ? { secretAnsweredQuestionIds } : {}),
+        },
+    };
 }
 
 /** The same normalized form drives answers and the manager's question offer. */
@@ -124,7 +157,9 @@ export function readStructuredQuestionPermissionQuestions(input: Readonly<{
     const semantic = buildAgentRequestSemanticSummary({ kind: 'user_action', ...input });
     return semantic.questions.map((question) => {
         const common = { id: question.answerKey, prompt: question.question, required: question.required,
-            ...(question.allowNote === undefined ? {} : { allowNote: question.allowNote }) };
+            ...(question.description === undefined ? {} : { description: question.description }),
+            ...(question.allowNote === undefined ? {} : { allowNote: question.allowNote }),
+            ...(question.isSecret ? { isSecret: true } : {}) };
         return question.selection === 'text' || (question.selection === 'single' && question.choices.length === 0)
             ? { ...common, type: 'text' }
             : { ...common, type: question.selection === 'multiple' ? 'multipleChoice' : 'singleChoice',

@@ -1,5 +1,5 @@
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
-import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { extname, isAbsolute, posix, relative, resolve, sep } from 'node:path';
 
 import { WorkspaceFaviconResolveRequestV1Schema } from '@happier-dev/protocol/workspace/favicon/v1';
 import type { WorkspaceFaviconMimeTypeV1, WorkspaceFaviconResolveResponseV1 } from '@happier-dev/protocol';
@@ -141,7 +141,7 @@ async function resolveFaviconForRoot(params: Readonly<{
     });
     if (!content) continue;
     for (const linkedPath of readIconLinksFromSource(content)) {
-      for (const normalized of normalizeWorkspaceRelativeIconHref(linkedPath)) {
+      for (const normalized of normalizeWorkspaceRelativeIconHref(linkedPath, sourceFile)) {
         const resolved = await readWorkspaceFaviconCandidate({
           ...params,
           relativePath: prefixWorkspaceRelativePath(params.rootRelativePath, normalized),
@@ -176,7 +176,7 @@ function readIconLinksFromSource(content: string): string[] {
   return out;
 }
 
-function normalizeWorkspaceRelativeIconHref(input: string): string[] {
+function normalizeWorkspaceRelativeIconHref(input: string, sourceFile: string): string[] {
   const trimmed = input.trim();
   if (!trimmed || trimmed.includes('\0')) return [];
   if (/^[a-z][a-z\d+.-]*:/i.test(trimmed) || trimmed.startsWith('//')) return [];
@@ -187,7 +187,9 @@ function normalizeWorkspaceRelativeIconHref(input: string): string[] {
   if (withoutQuery.startsWith('/') || withoutQuery.startsWith('\\')) {
     return [`public/${relativePath}`, relativePath];
   }
-  return [relativePath];
+  return sourceFile.endsWith('.html')
+    ? [posix.join(posix.dirname(sourceFile), relativePath.replaceAll('\\', '/'))]
+    : [relativePath];
 }
 
 async function readWorkspacePackageRoots(params: Readonly<{
@@ -331,6 +333,7 @@ async function readWorkspaceFaviconCandidate(params: Readonly<{
     const stats = await currentWorkspaceSource().stat(validation.path);
     if (!stats.isFile() || stats.size > MAX_FAVICON_BYTES) return null;
     const buffer = await currentWorkspaceSource().readFile(validation.path);
+    if (buffer.length === 0) return null;
     return {
       success: true,
       found: true,

@@ -1,8 +1,10 @@
-import type { HttpService } from '@happier-dev/cli-common/plugins/http';
+import type { HostedDeploymentRoleIo } from '@happier-dev/plugin-sdk/deployment-targets';
 import type { DeploymentTargetHostedOptionsInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { DeploymentTargetRoleV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { VERCEL_DEPLOYMENT_HOSTED_HTTP_SCOPE_V1, VERCEL_DEPLOYMENT_TARGET_KEY_V1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
+
+import { RAILWAY_DEPLOYMENT_TARGET_KEY_V1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 
 const targets = {
     [VERCEL_DEPLOYMENT_TARGET_KEY_V1]: {
@@ -15,7 +17,7 @@ const targets = {
             readStatusIntervalMs: module.readVercelDeploymentStatusIntervalMs,
         })),
     },
-    'happier.deploy.railway/railway': {
+    [RAILWAY_DEPLOYMENT_TARGET_KEY_V1]: {
         origin: 'https://backboard.railway.com', purpose: 'cloud-api',
         contributionId: 'runtime', inspectActionId: 'targets-inspect-v1',
         load: () => import('@happier-dev/plugins-deploy-railway/hosted').then(module => ({
@@ -37,7 +39,7 @@ const targets = {
     },
     'happier.deploy.cloudflare/cloudflare-workers': {
         origin: 'https://api.cloudflare.com', purpose: 'deploy.manage',
-        contributionId: 'workers', inspectActionId: 'workers-inspect',
+        contributionId: 'workers', inspectActionId: 'workers-inspect', publicHostSuffix: 'workers.dev',
         load: () => import('@happier-dev/plugins-deploy-cloudflare/hosted').then(module => ({
             run: module.runCloudflareWorkersHostedDeployment,
             readOptions: module.readCloudflareWorkersHostedTargetOptions,
@@ -55,13 +57,11 @@ export type PlatformDeploymentTarget = Readonly<{
     contributionId: string;
     inspectActionId: string;
     targetKind: string;
+    /** Where this provider serves its apps; one of them may be asked, without the sign-in, whether it answers. */
+    publicHostSuffix?: string;
 }>;
 
-export type PlatformTargetRoleIo = Readonly<{
-    http: Pick<HttpService, 'request'>;
-    signal: AbortSignal;
-    now(): number;
-}>;
+export type PlatformTargetRoleIo = HostedDeploymentRoleIo;
 
 export type PlatformTargetRole = DeploymentTargetRoleV1 | 'options';
 
@@ -83,8 +83,10 @@ export function readPlatformDeploymentContributionKey(pluginId: string, localId:
 }
 
 export function readPlatformDeploymentTarget(key: PlatformDeploymentTargetKey): PlatformDeploymentTarget {
-    const { origin, purpose, contributionId, inspectActionId } = targets[key];
-    return { origin, purpose, contributionId, inspectActionId, targetKind: key.slice(key.indexOf('/') + 1) };
+    const target = targets[key];
+    const { origin, purpose, contributionId, inspectActionId } = target;
+    return { origin, purpose, contributionId, inspectActionId, targetKind: key.slice(key.indexOf('/') + 1),
+        ...('publicHostSuffix' in target ? { publicHostSuffix: target.publicHostSuffix } : {}) };
 }
 
 export async function platformTargetSupportsRole(key: PlatformDeploymentTargetKey, role: string): Promise<boolean> {

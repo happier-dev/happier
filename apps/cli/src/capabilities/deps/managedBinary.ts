@@ -14,7 +14,7 @@ type ManagedBinaryState = Readonly<{
   lastInstallLogPath: string | null;
 }>;
 
-type LatestVersionCheck =
+export type LatestVersionCheck =
   | Readonly<{ ok: true; latestVersion: string | null; label: string | null }>
   | Readonly<{ ok: false; errorMessage: string }>;
 

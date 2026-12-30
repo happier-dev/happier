@@ -359,7 +359,7 @@ export async function applyTeamGroupContributionsBatchInTx(
             nativeContribution: boolean;
             initialExternal: Set<string>;
             externalBindingIds: Set<string>;
-            newlyMinted: boolean;
+            lastTransitionIndex?: number;
         };
         const stateByPair = new Map<string, MutableState>();
         const pairList = [...uniquePairs.values()];
@@ -388,106 +388,49 @@ export async function applyTeamGroupContributionsBatchInTx(
                     nativeContribution: row.nativeContribution,
                     initialExternal: new Set(ext),
                     externalBindingIds: ext,
-                    newlyMinted: false,
                 });
             }
         }
 
-        const results: TeamGroupContributionResult[] = [];
-        const removedGroupIds = new Set<string>();
-        let needsActivationTime = false;
-
-        for (const item of input.items) {
+        const changes = input.items.map((item, index) => {
             const key = pairKey(item.teamGroupId, item.teamMembershipId);
-            const state = stateByPair.get(key);
-            if (item.desired === "present") {
-                if (!state || !state.present) {
-                    needsActivationTime = true;
-                    const nextState: MutableState = state
-                        ? {
-                            ...state,
-                            present: true,
-                            nativeContribution: item.contribution.kind === "native",
-                            externalBindingIds: item.contribution.kind === "external"
-                                ? new Set([item.contribution.externalGroupBindingId])
-                                : new Set<string>(),
-                            newlyMinted: true,
-                        }
-                        : {
-                            existedInDb: false,
-                            present: true,
-                            initialNative: false,
-                            nativeContribution: item.contribution.kind === "native",
-                            initialExternal: new Set<string>(),
-                            externalBindingIds: item.contribution.kind === "external"
-                                ? new Set([item.contribution.externalGroupBindingId])
-                                : new Set<string>(),
-                            newlyMinted: true,
-                        };
-                    stateByPair.set(key, nextState);
-                    results.push({ outcome: "added", membershipRetained: true });
-                    continue;
-                }
-                if (item.contribution.kind === "native") {
-                    if (state.nativeContribution) {
-                        results.push({ outcome: "unchanged", membershipRetained: true });
-                    } else {
-                        state.nativeContribution = true;
-                        results.push({ outcome: "contribution_added", membershipRetained: true });
-                    }
-                    continue;
-                }
-                const bindingId = item.contribution.externalGroupBindingId;
-                if (state.externalBindingIds.has(bindingId)) {
-                    results.push({ outcome: "unchanged", membershipRetained: true });
-                } else {
-                    state.externalBindingIds.add(bindingId);
-                    results.push({ outcome: "contribution_added", membershipRetained: true });
-                }
-                continue;
+            let state = stateByPair.get(key);
+            if (!state) {
+                state = {
+                    existedInDb: false,
+                    present: false,
+                    initialNative: false,
+                    nativeContribution: false,
+                    initialExternal: new Set(),
+                    externalBindingIds: new Set(),
+                };
+                stateByPair.set(key, state);
             }
 
-            // desired === "absent"
-            if (!state || !state.present) {
-                results.push({ outcome: "unchanged", membershipRetained: false });
-                continue;
-            }
-            let changed = false;
+            const desired = item.desired === "present";
+            let changed: boolean;
             if (item.contribution.kind === "native") {
-                if (state.nativeContribution) {
-                    state.nativeContribution = false;
-                    changed = true;
-                }
+                changed = state.nativeContribution !== desired;
+                state.nativeContribution = desired;
             } else {
                 const bindingId = item.contribution.externalGroupBindingId;
-                if (state.externalBindingIds.has(bindingId)) {
-                    state.externalBindingIds.delete(bindingId);
-                    changed = true;
-                }
+                changed = state.externalBindingIds.has(bindingId) !== desired;
+                if (desired) state.externalBindingIds.add(bindingId);
+                else state.externalBindingIds.delete(bindingId);
             }
-            if (state.nativeContribution || state.externalBindingIds.size > 0) {
-                results.push({
-                    outcome: changed ? "contribution_removed" : "unchanged",
-                    membershipRetained: true,
-                });
-            } else {
-                state.present = false;
-                removedGroupIds.add(item.teamGroupId);
-                results.push({ outcome: "removed", membershipRetained: false });
-            }
-        }
+            const present = state.nativeContribution || state.externalBindingIds.size > 0;
+            if (state.present !== present) state.lastTransitionIndex = index;
+            state.present = present;
+            return { state, outcome: changed ? desired ? "contribution_added" : "contribution_removed" : "unchanged" } as const;
+        });
 
+        // A roster batch changes the effective membership only at its transaction boundary.
+        const removedGroupIds = new Set<string>();
+        const needsActivationTime = [...stateByPair.values()].some(state => !state.existedInDb && state.present);
         const activationNow = needsActivationTime ? await readTransactionDatabaseTime(tx) : null;
         const mintedHorizon = activationNow ? mintSessionAccessStartsAt(input.historyAccess, activationNow) : null;
 
         const membershipsToDelete: Array<{ teamGroupId: string; teamMembershipId: string }> = [];
-        const membershipsToRecreate: Array<{
-            teamId: string;
-            teamGroupId: string;
-            teamMembershipId: string;
-            nativeContribution: boolean;
-            sessionAccessStartsAt: Date | null;
-        }> = [];
         const membershipsToCreate: Array<{
             teamId: string;
             teamGroupId: string;
@@ -512,46 +455,13 @@ export async function applyTeamGroupContributionsBatchInTx(
             const pair = uniquePairs.get(key)!;
             if (!state.existedInDb && !state.present) continue;
             if (state.existedInDb && !state.present) {
-                // Deleting TeamGroupMembership cascades or we delete external contributions first.
-                for (const bindingId of state.initialExternal) {
-                    externalToDelete.push({
-                        teamGroupId: pair.teamGroupId,
-                        teamMembershipId: pair.teamMembershipId,
-                        externalGroupBindingId: bindingId,
-                    });
-                }
+                // Its external contributions go with it (onDelete: Cascade).
                 membershipsToDelete.push(pair);
+                removedGroupIds.add(pair.teamGroupId);
                 continue;
             }
             if (!state.existedInDb && state.present) {
                 membershipsToCreate.push({
-                    teamId: input.teamId,
-                    teamGroupId: pair.teamGroupId,
-                    teamMembershipId: pair.teamMembershipId,
-                    nativeContribution: state.nativeContribution,
-                    sessionAccessStartsAt: mintedHorizon,
-                });
-                for (const bindingId of state.externalBindingIds) {
-                    externalToCreate.push({
-                        teamGroupId: pair.teamGroupId,
-                        teamMembershipId: pair.teamMembershipId,
-                        externalGroupBindingId: bindingId,
-                    });
-                }
-                continue;
-            }
-            // existedInDb && present
-            if (state.newlyMinted) {
-                // Removed and re-added within the same batch: mint fresh horizon by deleting then recreating.
-                for (const bindingId of state.initialExternal) {
-                    externalToDelete.push({
-                        teamGroupId: pair.teamGroupId,
-                        teamMembershipId: pair.teamMembershipId,
-                        externalGroupBindingId: bindingId,
-                    });
-                }
-                membershipsToDelete.push(pair);
-                membershipsToRecreate.push({
                     teamId: input.teamId,
                     teamGroupId: pair.teamGroupId,
                     teamMembershipId: pair.teamMembershipId,
@@ -601,8 +511,7 @@ export async function applyTeamGroupContributionsBatchInTx(
                 where: { OR: [...chunk] },
             });
         }
-        const allCreates = [...membershipsToCreate, ...membershipsToRecreate];
-        for (const chunk of portableQueryChunks({ values: allCreates, bindingsPerValue: 5 })) {
+        for (const chunk of portableQueryChunks({ values: membershipsToCreate, bindingsPerValue: 5 })) {
             await tx.teamGroupMembership.createMany({ data: [...chunk] });
         }
         for (const chunk of portableQueryChunks({ values: nativeTrueUpdates, bindingsPerValue: 2, fixedBindings: 1 })) {
@@ -651,6 +560,11 @@ export async function applyTeamGroupContributionsBatchInTx(
             });
         }
 
-        return results;
+        return changes.map(({ state, outcome }, index): TeamGroupContributionResult => {
+            if (state.lastTransitionIndex === index && state.existedInDb !== state.present) {
+                return { outcome: state.present ? "added" : "removed", membershipRetained: state.present };
+            }
+            return { outcome, membershipRetained: state.present };
+        });
     });
 }

@@ -2,10 +2,11 @@ import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/ar
 import { describe, expect, it, vi } from 'vitest';
 
 import type {
-    SessionBoardActionRecoveryEvidenceV1,
     SessionBoardApprovalRequestCreatedResultV1,
     SessionSurfaceItemV1,
 } from '@happier-dev/protocol/sessions/board';
+import { SessionBoardMutationV1Schema } from '@happier-dev/protocol/sessions/board';
+import { realBoardActions } from '../sessionBoardActionsTestkit';
 import { SessionSurfaceItemV1Schema } from '@happier-dev/protocol/sessions/board/item';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import type {
@@ -429,52 +430,31 @@ describe('useSessionBoardHostedHtmlEditor', () => {
     });
 
     it.each([
-        ['committed', 'item-rev-1', '<main>final</main>', 'saved'],
-        ['not committed', null, null, 'retryable'],
-        ['conflict', 'item-rev-1', '<main>someone else</main>', 'conflict'],
-    ] as const)('reconciles an unknown create after a canonical refresh when it is %s', async (_name, revision, observedHtml, expected) => {
-        const submittedItem = buildSessionBoardHostedHtmlItem({ title: 'Dashboard', html: '<main>final</main>' })!;
-        const mutationRequest = {
-            operation: 'upsert_item' as const,
-            itemId: 'interactive-1',
-            expectedItemRevision: null,
-            itemContent: { t: 'plain' as const, v: submittedItem },
-            placement: {
-                expectedLayoutRevision: null,
-                layoutContent: {
-                    t: 'plain' as const,
-                    v: { v: 1 as const, tabs: [{ id: 'overview', title: 'Overview', items: [{ itemId: 'interactive-1', width: 'medium' as const }] }] },
-                },
-            },
-        };
-        const recovery: SessionBoardActionRecoveryEvidenceV1 = {
-            v: 1,
-            actionId: 'session.board.item.upsert',
-            serverId: 'home-1',
-            sessionId: 'session-1',
-            requestBody: JSON.stringify(mutationRequest),
-            mutationRequest,
-            intent: {
-                sessionId: 'session-1',
-                itemId: 'interactive-1',
-                expectedItemRevision: null,
-                item: submittedItem,
-                placement: { tabId: 'overview', tabTitle: 'Overview', width: 'medium' },
-            },
-        };
+        ['committed', 'saved'],
+        ['not committed', 'retryable'],
+        ['different body', 'conflict'],
+        ['different policy', 'conflict'],
+    ] as const)('reconciles an unknown create after a canonical refresh when it is %s', async (scenario, expected) => {
+        const writes: SessionSurfaceItemV1[] = [];
+        const port = realBoardActions(async (_path, init) => {
+            if (init?.method !== 'PUT') return Response.json({ record: null });
+            const mutation = SessionBoardMutationV1Schema.parse(JSON.parse(String(init.body)));
+            if (mutation.operation !== 'upsert_item' || mutation.itemContent.t !== 'plain') {
+                throw new Error('Expected a plain item upsert');
+            }
+            writes.push(SessionSurfaceItemV1Schema.parse(mutation.itemContent.v));
+            return new Response('acknowledgement lost');
+        }, undefined, { serverId: 'home-1', sessionId: 'session-1' });
         let observation: NonNullable<Parameters<typeof useSessionBoardHostedHtmlEditor>[0]['recoveryObservation']> = {
-            state: 'settled',
-            revision: null,
-            item: null,
+            state: 'settled', revision: null, item: null,
         };
         const onSaved = vi.fn();
         const requestRecoveryRefresh = vi.fn();
-        const stored = actions({ status: 'outcome_unknown', recovery });
         const hook = await renderHook(() => useSessionBoardHostedHtmlEditor({
             sessionId: 'session-1', itemId: 'interactive-1',
             expectedItemRevision: null, initialTitle: '', initialHtml: '',
             placement: { tabId: 'overview', tabTitle: 'Overview', width: 'medium' },
-            reachable: true, actions: stored.port, onSaved,
+            reachable: true, actions: port, onSaved,
             recoveryObservation: observation,
             requestRecoveryRefresh,
         }));
@@ -485,19 +465,22 @@ describe('useSessionBoardHostedHtmlEditor', () => {
         expect(await hook.getCurrent().save()).toBe(false);
         await hook.rerender();
         expect(hook.getCurrent().status.kind).toBe('outcomeUnknown');
-        expect(requestRecoveryRefresh).toHaveBeenCalledTimes(1);
+        expect(requestRecoveryRefresh).toHaveBeenCalledOnce();
         expect(await hook.getCurrent().save()).toBe(false);
-        expect(stored.upserts).toHaveLength(1);
+        expect(writes).toHaveLength(1);
 
         observation = { state: 'refreshing', revision: null, item: null };
         await hook.rerender();
-        observation = {
-            state: 'settled',
-            revision,
-            item: observedHtml === null
-                ? null
-                : buildSessionBoardHostedHtmlItem({ title: 'Dashboard', html: observedHtml }),
-        };
+        const stored = writes[0];
+        if (stored?.source.kind !== 'hostedHtml') throw new Error('Expected hosted HTML');
+        const { requestedCapabilities, ...source } = stored.source;
+        expect(requestedCapabilities?.network).toBe('none');
+        const item = scenario === 'not committed' ? null
+            : scenario === 'different body' ? buildSessionBoardHostedHtmlItem({
+                title: 'Dashboard', html: '<main>changed</main>', baseItem: stored,
+            })
+            : scenario === 'different policy' ? { ...stored, source } : stored;
+        observation = { state: 'settled', revision: item ? 'item-rev-1' : null, item };
         await hook.rerender();
 
         if (expected === 'saved') {

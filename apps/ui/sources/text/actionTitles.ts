@@ -63,7 +63,8 @@ function describeAddressRequest(actionArgs: unknown): string {
     if (!review) return t('approvals.addressRequest.stored');
     if (review.reach === 'redirect') return t('approvals.addressRequest.redirect', { address: review.address, to: review.to });
     if (review.reach === 'tailnet' || review.reach === 'temporary') return t(`approvals.addressRequest.${review.reach}`, { service: review.service });
-    return t(`approvals.addressRequest.${review.reach}`, { address: review.address, service: review.service ?? t('approvals.addressRequest.app') });
+    const description = t(`approvals.addressRequest.${review.reach}`, { address: review.address, service: review.service ?? t('approvals.addressRequest.app') });
+    return review.viaNamedTunnel ? `${description} · Cloudflare Tunnel` : description;
 }
 
 /** Lines the Workflow step catalog already names. */

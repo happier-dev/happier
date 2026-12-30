@@ -65,14 +65,14 @@ export type AgentDisplayPopulationMember = string | Readonly<{ agentId: string; 
  * The colour every surface draws an Agent in: its identity hue when the catalog declares one, otherwise a fallback
  * hue handed out once in the population's rank order (largest weight first, id as tie-break), so the result never
  * depends on listing order. Qualified bundled spellings count as their routing id. Unattributed usage and an unranked unknown keep the neutral; once the fallback hues are
- * taken, the host's ramp (`overflow`, 1-based rank among assigned Agents) colours the long tail.
+ * taken, the host's ramp (`overflow`, zero-based within the overflow Agents) colours the long tail.
  */
 export function createAgentDisplayColors(input: Readonly<{
     dark: boolean;
     population: Iterable<AgentDisplayPopulationMember>;
     /** The admitted identity hue for this theme, or null. Defaults to the bundled catalog. */
     identityColor?: (agentId: string) => string | null;
-    overflow: (rank: number) => string;
+    overflow: (index: number) => string;
 }>): (agentId: string) => string {
     const mode = input.dark ? 'dark' : 'light';
     const neutral = getNeutralAgentIdentityColor(input);
@@ -88,13 +88,14 @@ export function createAgentDisplayColors(input: Readonly<{
         (weights.get(right)! - weights.get(left)!) || (left < right ? -1 : left > right ? 1 : 0));
     const assigned = new Map<string, string>();
     const taken = new Set<number>();
+    let overflowIndex = 0;
     for (const id of ranked) {
         if (isUnattributedUsageAgentId(id)) continue;
         let color = identity(id);
         if (color === null) {
             let slot = agentDisplayFallbackSlot(id);
             while (taken.has(slot) && taken.size < AGENT_DISPLAY_FALLBACK_HUES.length) slot = (slot + 1) % AGENT_DISPLAY_FALLBACK_HUES.length;
-            if (taken.has(slot)) color = input.overflow(assigned.size + 1);
+            if (taken.has(slot)) color = input.overflow(overflowIndex++);
             else {
                 taken.add(slot);
                 color = AGENT_DISPLAY_FALLBACK_HUES[slot]![mode];

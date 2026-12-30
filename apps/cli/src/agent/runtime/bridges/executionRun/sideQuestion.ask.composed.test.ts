@@ -109,7 +109,12 @@ it.each([
   const reads: Array<{ path: string; authorization: string | undefined; rows?: number }> = [];
   const observations: unknown[] = [];
   const parentTurnMutations: unknown[] = [];
+  const sessionSignIn = { v: 2 as const, bindingsByServiceId: {
+    'happier.agent.codex/openai-codex': { source: 'connected' as const, selection: 'profile' as const, profileId: 'side-question-session-sign-in' },
+  } };
   await withAdmittedSessionRun({ directOwner: true, resume: true, fork: true,
+    parentModel: { modelId: 'applied-session-model' }, parentConnectedServices: sessionSignIn, agentNativeHome: true,
+    connectedAccounts: request => ({ FIXTURE_SIGN_IN: JSON.stringify(request.connectedServices) }),
     ...(summarize ? { accountSettings: { sessionReplaySummaryRunnerV1: {
       v: 1, modelSelection: { agentTargetKey: 'agent:test.c42.attribution/agent', providerConnectionId: null, modelId: 'summary-model' },
       permissionMode: 'read_only',
@@ -171,6 +176,8 @@ it.each([
         await Promise.race([native.waitForInputs(expectedInputCount), bridge.waitForTerminal(started.runId)]);
         expect(native.inputs, JSON.stringify(bridge.getPublic(started.runId).error)).toHaveLength(expectedInputCount);
         expect(bridge.get(started.runId)?.admittedAccountId).toBe(accountId);
+        expect(native.opens.at(-1)).toMatchObject({ configuration: { model: { value: 'applied-session-model' } },
+          launchEnvironment: { values: { FIXTURE_SIGN_IN: JSON.stringify(sessionSignIn) } } });
         // The summary Run is a child of the same question.
         expect(fixture.nativeOpen.mock.calls.map(([opened]) => Object.hasOwn(opened.launchEnvironment!.values, 'EXAMPLE_HOST_VALUE')))
           .toEqual(Array.from({ length: expectedInputCount }, () => true));

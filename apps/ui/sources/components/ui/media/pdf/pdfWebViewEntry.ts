@@ -17,6 +17,7 @@ declare global {
         __pdfOpen(): Promise<void>;
         __pdfFind(query: string, matchCase?: boolean): void;
         __pdfStep(direction: 1 | -1): void;
+        __pdfStepZoom(direction: -1 | 1): void;
         __pdfZoom(zoom: PdfZoom, anchor?: { x: number; y: number }): void;
         __pdfGoToPage(page: number): void;
         __pdfRestore(position: PdfViewPosition | null): void;
@@ -52,9 +53,13 @@ const find = createPdfFindModel({ reveal: match => { viewer?.revealMatch(match);
 const unsubscribe = find.subscribe(() => {
     const snapshot = find.getSnapshot();
     viewer?.setFindMatches(snapshot.matches, snapshot.current);
-    if (snapshot.status.kind === 'results' || snapshot.status.kind === 'searching') {
-        send({ type: 'find', current: snapshot.status.current ?? 0, total: snapshot.status.total, complete: snapshot.status.kind === 'results' });
-    } else if (snapshot.status.kind === 'idle') send({ type: 'find', current: 0, total: 0, complete: true });
+    const { status } = snapshot;
+    if (status.kind === 'results') {
+        send({ type: 'find', current: status.current ?? 0, total: status.total, complete: true,
+            ...(status.coverage === 'complete' ? {} : { coverage: status.coverage }) });
+    } else if (status.kind === 'searching') {
+        send({ type: 'find', current: status.current ?? 0, total: status.total, complete: false });
+    } else if (status.kind === 'idle') send({ type: 'find', current: 0, total: 0, complete: true });
 });
 const container = () => {
     const element = document.getElementById('pdf-pages');
@@ -117,6 +122,7 @@ window.__pdfOpen = async () => {
 };
 window.__pdfFind = (query, matchCase = false) => { find.setOptions({ regex: false, matchCase }); find.setQuery(query); };
 window.__pdfStep = direction => find.step(direction);
+window.__pdfStepZoom = direction => viewer?.stepZoom(direction);
 window.__pdfZoom = (next, anchor) => { zoom = next; if (viewer) viewer.setScale(scaleFor(), anchor); emit('happier-pdf-zoom', next); };
 window.__pdfGoToPage = page => viewer?.goToPage(page);
 window.__pdfRestore = next => { restorePosition = next; };

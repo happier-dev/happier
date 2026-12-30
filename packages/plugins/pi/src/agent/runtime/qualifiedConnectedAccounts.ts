@@ -388,6 +388,7 @@ export async function preparePiQualifiedConnectedAccounts(input: Readonly<{
     if (openaiCodex) {
       requestAuthPurposes['openai-codex'] =
         PI_REQUEST_AUTH_DECLARED_PURPOSES['openai-codex'];
+      nativeModelServices.set('openai-codex', buildQualifiedPluginContributionKey(openaiCodex.service));
     }
     for (let index = 0; index < nativeTasks.length; index += 1) {
       const { declaration } = nativeTasks[index]!;
@@ -419,6 +420,9 @@ export async function preparePiQualifiedConnectedAccounts(input: Readonly<{
       if (outcome.baseUrl) {
         nativeModels[outcome.providerId] = { ...nativeModels[outcome.providerId], baseUrl: outcome.baseUrl };
       }
+    }
+    if (claudeSubscription && requestAuthPurposes.anthropic) {
+      nativeModelServices.set('anthropic', buildQualifiedPluginContributionKey(claudeSubscription.service));
     }
     if (requiresExplicitModel && input.request) {
       const model = readNonBlank(selectedModel?.value);

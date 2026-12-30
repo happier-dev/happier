@@ -3,7 +3,7 @@ import type { SystemTaskResult } from '@happier-dev/protocol/system/tasks/spec';
 
 import { getSystemTasksRunner as getDefaultSystemTaskRunner } from '@/components/systemTasks/systemTasksRuntime';
 import { useSystemTaskSnapshot } from '@/components/systemTasks/useSystemTaskSnapshot';
-import type { SystemTaskRunState, SystemTaskRunner } from '@/components/systemTasks/types';
+import type { SystemTaskRunner } from '@/components/systemTasks/types';
 import { isSystemTaskBridgeUnavailableError, readSystemTaskStartErrorMessage } from '@/components/systemTasks/systemTaskStartError';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { t } from '@/text';
@@ -20,13 +20,14 @@ import {
 import { useThisComputerSetupTask } from '@/components/systemTasks/useThisComputerSetupTask';
 import { matchesThisComputerSetupScope } from '@/components/systemTasks/thisComputerSetup/thisComputerSetupScope';
 import { useAppAccountIdentity } from './useThisComputerConnection';
+import { isDaemonOnActiveRelay } from '@/sync/domains/server/relayDrift/relayDriftModel';
 import { readThisComputerServiceRows, type ThisComputerServiceRow } from '@/sync/domains/server/relayDrift/thisComputerConnection';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { MACHINE_ADD_LOCAL_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { LOCAL_DAEMON_SERVICE_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/localDaemonService';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, getActiveServerSnapshot } from '@/sync/domains/server/serverProfiles';
 
 export type LocalCliUpdateStatus = Readonly<{
     currentVersion: string;
@@ -54,6 +55,8 @@ export type LocalCliChoiceFacts = Readonly<{
 }>;
 
 export type LocalDaemonStatusData = Readonly<{
+    serviceTargetMode?: ThisComputerServiceRow['serviceTargetMode'] | null;
+    serviceServerId?: string | null;
     serviceInstalled: boolean;
     daemonRunning: boolean;
     needsAuth: boolean;
@@ -149,6 +152,8 @@ export function readLocalDaemonStatusData(result: SystemTaskResult | null): Loca
     }
 
     return {
+        serviceTargetMode: data.serviceTargetMode === 'pinned' || data.serviceTargetMode === 'default-following' ? data.serviceTargetMode : null,
+        serviceServerId: readNonEmptyString(data.serviceServerId),
         serviceInstalled: data.serviceInstalled === true,
         daemonRunning: data.daemonRunning === true,
         needsAuth: data.needsAuth === true,
@@ -171,16 +176,24 @@ export function readLocalDaemonStatusData(result: SystemTaskResult | null): Loca
     };
 }
 
-/**
- * Reads this computer's status once and shares it with every surface describing this computer —
- * for a change made outside the app's own controls (the tray's native Start / Restart / Stop). A
- * read that fails leaves the last shared status in place.
- */
-export async function refreshLocalDaemonStatus(runner: SystemTaskRunner, options: Readonly<{
+type LocalDaemonStatusRefreshOptions = Readonly<{
     scope?: LocalDaemonServiceScope;
     signal?: AbortSignal;
     isCurrent?: () => boolean;
-}> = {}): Promise<void> {
+}>;
+
+/** Publishes a follow-up status read without replacing the outcome of the service operation. */
+export async function refreshLocalDaemonStatus(runner: SystemTaskRunner, options: LocalDaemonStatusRefreshOptions = {}): Promise<void> {
+    try {
+        await readAndPublishLocalDaemonStatus(runner, options);
+    } catch (error) {
+        if (!options.signal?.aborted) {
+            console.warn('Failed to refresh this computer:', error instanceof Error ? error.name : typeof error);
+        }
+    }
+}
+
+async function readAndPublishLocalDaemonStatus(runner: SystemTaskRunner, options: LocalDaemonStatusRefreshOptions): Promise<void> {
     if (runner.mode === 'unavailable') return;
     throwIfAborted(options.signal);
     if (options.isCurrent?.() === false) return;
@@ -212,7 +225,7 @@ export async function refreshLocalDaemonStatus(runner: SystemTaskRunner, options
     const status = readLocalDaemonStatusData(result);
     throwIfAborted(options.signal);
     if (options.isCurrent?.() === false) return;
-    if (status) publishLocalDaemonStatus(runner, status);
+    publishLocalDaemonStatus(runner, status, options.isCurrent ? undefined : read.key);
 }
 
 function readErrorMessage(result: SystemTaskResult): string | null {
@@ -239,7 +252,7 @@ export function useLocalDaemonControl(options: Readonly<{
     const setupTask = useThisComputerSetupTask({ runner, authRequestApproval: setupApproval });
     const [bridgeUnavailable, setBridgeUnavailable] = React.useState(false);
     const isUnavailable = runner.mode === 'unavailable' || bridgeUnavailable;
-    const [statusTaskId, setStatusTaskId] = React.useState<string | null>(null);
+    const [statusTask, setStatusTask] = React.useState<Readonly<{ taskId: string; homeGeneration: number }> | null>(null);
     const executeAction = React.useMemo(() => createFrontDoorActionExecute(undefined, { homeRuntimeRunner: runner }), [runner]);
     // One status and one CLI-update run for every surface describing this computer (S-10).
     const subscribeShared = React.useCallback((listener: () => void) => subscribeLocalDaemonSharedState(runner, listener), [runner]);
@@ -247,9 +260,10 @@ export function useLocalDaemonControl(options: Readonly<{
     const shared: LocalDaemonSharedState<LocalDaemonStatusData> = React.useSyncExternalStore(subscribeShared, readShared, readShared);
     const lastStatus = shared.status;
     const [lastErrorMessage, setLastErrorMessage] = React.useState<string | null>(null);
-    const autoRefreshRequestedRef = React.useRef(false);
+    const autoRefreshRequestedHome = React.useRef<number | null>(null);
 
-    const statusSnapshot = useSystemTaskSnapshot(runner, statusTaskId);
+    const statusSnapshot = useSystemTaskSnapshot(runner,
+        statusTask?.homeGeneration === activeServerSnapshot.generation ? statusTask.taskId : null);
     const activeScope = getActiveServerAccountScope();
     const startTaskId = activeScope && shared.serviceStart
         && activeScope.accountId === shared.serviceStart.scope.accountId
@@ -280,19 +294,25 @@ export function useLocalDaemonControl(options: Readonly<{
      */
     const readStatus = React.useCallback(async (
         scope?: LocalDaemonServiceScope,
+        publish = false,
     ): Promise<LocalDaemonStatusData | null> => {
         if (isUnavailable) {
             return null;
         }
         let result: SystemTaskResult;
+        const homeGeneration = getActiveServerSnapshot().generation;
         const read = startCoalescedLocalDaemonStatusRead(runner, scope);
         try {
             const taskId = await read.taskIdPromise;
-            setBridgeUnavailable(false);
-            setLastErrorMessage(null);
-            setStatusTaskId(taskId);
+            if (homeGeneration === getActiveServerSnapshot().generation) {
+                setBridgeUnavailable(false);
+                setLastErrorMessage(null);
+                setStatusTask({ taskId, homeGeneration });
+            }
             result = await read.resultPromise;
         } catch (error) {
+            if (publish && homeGeneration !== getActiveServerSnapshot().generation) return null;
+            if (publish) publishLocalDaemonStatus(runner, null, read.key);
             const message = readSystemTaskStartErrorMessage(error);
             const unavailable = isSystemTaskBridgeUnavailableError(error);
             setBridgeUnavailable(unavailable);
@@ -304,6 +324,8 @@ export function useLocalDaemonControl(options: Readonly<{
             void read.release(false);
         }
         const nextStatus = readLocalDaemonStatusData(result);
+        if (publish && homeGeneration !== getActiveServerSnapshot().generation) return null;
+        if (publish) publishLocalDaemonStatus(runner, nextStatus, read.key);
         if (nextStatus) {
             setLastErrorMessage(null);
             return nextStatus;
@@ -316,7 +338,7 @@ export function useLocalDaemonControl(options: Readonly<{
     }, [isUnavailable, runner]);
 
     const runAction = React.useCallback(async (
-        actionId: 'machines.local.service.status' | 'machines.local.service.start' | 'machines.local.service.update' | 'machines.add.local.start',
+        actionId: 'machines.local.service.status' | 'machines.local.service.start' | 'machines.local.service.restart' | 'machines.local.service.update' | 'machines.add.local.start',
         input: Readonly<{ reconsiderCli?: boolean; purpose?: 'relay_repair' }> = {},
     ): Promise<string | null> => {
         if (isUnavailable) {
@@ -350,6 +372,8 @@ export function useLocalDaemonControl(options: Readonly<{
         await runAction('machines.local.service.start');
     }, [runAction]);
 
+    const restartDaemonService = React.useCallback(() => runAction('machines.local.service.restart'), [runAction]);
+
     /**
      * R17: one update of the managed CLI through the CLI's own acquisition owner (`cli.update.v1`),
      * shared by every surface that offers it; the result is re-read and published to all of them.
@@ -375,45 +399,45 @@ export function useLocalDaemonControl(options: Readonly<{
         if (options.enabled === false || isUnavailable) {
             return;
         }
-        if (autoRefreshRequestedRef.current) {
-            return;
-        }
-        autoRefreshRequestedRef.current = true;
-        void readStatus().then((status) => {
-            if (status) publishLocalDaemonStatus(runner, status);
-        }).catch(() => {});
-    }, [options.enabled, isUnavailable, readStatus, runner]);
+        if (autoRefreshRequestedHome.current === activeServerSnapshot.generation) return;
+        autoRefreshRequestedHome.current = activeServerSnapshot.generation;
+        void readStatus(undefined, true).catch(() => {});
+    }, [activeServerSnapshot.generation, options.enabled, isUnavailable, readStatus]);
 
     const cliUpdateRunning = shared.cliUpdate.starting
         || shared.cliUpdate.rereading
         || (cliUpdateSnapshot != null && cliUpdateSnapshot.result == null);
-    const activeTaskSnapshot = React.useMemo<SystemTaskRunState | null>(() => {
-        const snapshot = repairSnapshot?.result ? null : repairSnapshot
-            ?? (commandLineSnapshot?.result ? null : commandLineSnapshot)
-            ?? (startSnapshot?.result ? null : startSnapshot)
-            ?? (cliUpdateSnapshot?.result ? null : cliUpdateSnapshot);
-        return snapshot ?? null;
-    }, [cliUpdateSnapshot, commandLineSnapshot, repairSnapshot, startSnapshot]);
-
-    const activeTaskTitle = React.useMemo(() => {
+    const activeTask = React.useMemo(() => {
         if (repairSnapshot && repairSnapshot.result == null) {
-            return t('machine.repairBackgroundServiceProgressTitle');
+            return { snapshot: repairSnapshot, title: t('machine.repairBackgroundServiceProgressTitle'), actionId: MACHINE_ADD_LOCAL_CANCEL_ACTION_ID_V1 };
         }
         if (commandLineSnapshot && commandLineSnapshot.result == null) {
-            return t('machine.thisComputer.cliChoice.change');
+            return { snapshot: commandLineSnapshot, title: t('machine.thisComputer.cliChoice.change'), actionId: MACHINE_ADD_LOCAL_CANCEL_ACTION_ID_V1 };
         }
         if (startSnapshot && startSnapshot.result == null) {
-            return t('machine.daemon');
+            return { snapshot: startSnapshot, title: t('machine.daemon'), actionId: LOCAL_DAEMON_SERVICE_CANCEL_ACTION_ID_V1 };
         }
         if (cliUpdateSnapshot && cliUpdateSnapshot.result == null) {
-            return t('machine.thisComputer.cli.progressTitle');
+            return { snapshot: cliUpdateSnapshot, title: t('machine.thisComputer.cli.progressTitle'), actionId: LOCAL_DAEMON_SERVICE_CANCEL_ACTION_ID_V1 };
         }
         return null;
     }, [cliUpdateSnapshot, commandLineSnapshot, repairSnapshot, startSnapshot]);
 
     const isBusy = runner.getActiveSetupTask() !== null || shared.setup.rereading
-        || (activeTaskSnapshot != null && activeTaskSnapshot.result == null) || cliUpdateRunning;
-    const canStart = !isUnavailable && !isBusy && lastStatus?.serviceInstalled === true && lastStatus.daemonRunning !== true && lastStatus.needsAuth !== true;
+        || activeTask !== null || cliUpdateRunning;
+    const selectedService = lastStatus?.serviceRows?.find(row => {
+        if (row.serviceTargetMode !== lastStatus.serviceTargetMode) return false;
+        if (row.serviceTargetMode === 'pinned') return Boolean(lastStatus.serviceServerId && row.serviceServerId === lastStatus.serviceServerId);
+        return isDaemonOnActiveRelay({
+            activeRelayUrl: activeServerSnapshot.serverUrl,
+            activeLocalRelayUrl: activeServerSnapshot.activeLocalRelayUrl,
+            daemonRelayUrl: row.relayUrl,
+        }) === true;
+    });
+    const canStart = !isUnavailable && !isBusy && (lastStatus?.serviceRows
+        ? selectedService?.actions.includes('start') === true
+        // Older task runners do not report the service inventory.
+        : lastStatus?.serviceInstalled === true && lastStatus.daemonRunning !== true && lastStatus.needsAuth !== true);
     const canRepair = !isUnavailable && !isBusy && Boolean(activeServerSnapshot.serverUrl);
     const canUpdateCli = !isUnavailable && !isBusy
         && lastStatus?.cliUpdate?.managed === true
@@ -427,9 +451,9 @@ export function useLocalDaemonControl(options: Readonly<{
 
     return {
         activeRelayUrl: activeServerSnapshot.serverUrl,
-        activeTaskSnapshot,
+        activeTaskSnapshot: activeTask?.snapshot ?? null,
         statusTaskSnapshot: statusSnapshot,
-        activeTaskTitle,
+        activeTaskTitle: activeTask?.title ?? null,
         canInstall,
         canRepair,
         canStart,
@@ -448,33 +472,24 @@ export function useLocalDaemonControl(options: Readonly<{
         installBackgroundService: repairBackgroundService,
         repairBackgroundService,
         startDaemonService,
+        restartDaemonService,
+        failedRestartSnapshot: startSnapshot?.result?.ok === false
+            && runner.getTaskSpec?.(startSnapshot.taskId)?.kind === 'daemon.service.restart.v1' ? startSnapshot : null,
         updateCli,
         status: lastStatus,
         isBusy,
         isUnavailable,
         cancel: React.useCallback(() => {
-            const setupTaskId = repairSnapshot && repairSnapshot.result == null
-                ? repairSnapshot.taskId
-                : commandLineSnapshot && commandLineSnapshot.result == null
-                    ? commandLineSnapshot.taskId
-                    : null;
-            const serviceTaskId = startSnapshot && startSnapshot.result == null
-                ? startSnapshot.taskId
-                : cliUpdateSnapshot && cliUpdateSnapshot.result == null
-                    ? cliUpdateSnapshot.taskId
-                    : null;
-            if (!setupTaskId && !serviceTaskId) {
-                return;
-            }
+            if (!activeTask) return;
             const serverId = activeServerSnapshot.serverId;
-            const actionId = setupTaskId ? MACHINE_ADD_LOCAL_CANCEL_ACTION_ID_V1 : LOCAL_DAEMON_SERVICE_CANCEL_ACTION_ID_V1;
-            const input = setupTaskId ? { taskId: setupTaskId } : { serverId, taskId: serviceTaskId };
+            const { actionId, snapshot: { taskId } } = activeTask;
+            const input = actionId === MACHINE_ADD_LOCAL_CANCEL_ACTION_ID_V1 ? { taskId } : { serverId, taskId };
             void executeAction(actionId, input, {
                 surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId,
                 ...(appAccountId ? { expectedAccountId: appAccountId } : {}),
             }).then(result => requireActionSuccess(result)).catch((error: unknown) => {
                 setLastErrorMessage(readSystemTaskStartErrorMessage(error) ?? t('settings.systemTaskStartFailed'));
             });
-        }, [activeServerSnapshot.serverId, appAccountId, cliUpdateSnapshot, commandLineSnapshot, executeAction, repairSnapshot, startSnapshot]),
+        }, [activeServerSnapshot.serverId, activeTask, appAccountId, executeAction]),
     };
 }

@@ -86,6 +86,8 @@ export function SimulatorViewerBar(
     /** Power the open device off (distinct from closing the viewer). */
     onPowerOff: () => void;
     powerOffPending: boolean;
+    /** Present only while this device is recorded: throw the recording away instead of saving it. */
+    onDiscardRecording?: () => void;
     testID: string;
   }>,
 ): React.ReactElement | null {
@@ -142,6 +144,17 @@ export function SimulatorViewerBar(
             title: t('simulatorPreview.viewer.hideControls'),
             category: 'view',
             testID: `${props.testID}-hide-controls`,
+          },
+        ]
+      : []),
+    ...(props.onDiscardRecording
+      ? [
+          {
+            id: 'discard-recording',
+            title: t('browserPresence.recording.discard'),
+            destructive: true,
+            category: 'recording',
+            testID: `${props.testID}-discard-recording`,
           },
         ]
       : []),
@@ -253,6 +266,7 @@ export function SimulatorViewerBar(
                 if (target?.state === 'stopped') props.onStartDevice(simulatorId);
                 else actions.selectDevice?.(simulatorId);
               }
+              else if (id === 'discard-recording') props.onDiscardRecording?.();
               else if (id === 'power-off') props.onPowerOff();
             }}
             matchTriggerWidth={false}

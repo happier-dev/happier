@@ -6,6 +6,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { ImageRefSchema } from '../common/imageRef.js';
 import { AccountDisplayProfileV1Schema } from '../account/accountDisplayProfileV1.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
+import { TeamSeatPurchaseReferenceV1Schema } from './teamSeatsV1.js';
 import { TeamSeatsRequiredDetailsV1Schema } from './errors.js';
 import {
   SessionHistoryAccessSchema,
@@ -209,6 +210,7 @@ export const TeamInvitationCreateInputV1Schema = lazyZodSchema(() => z.strictObj
   requestKey: z.string().check(z.minLength(1), z.maxLength(200)),
   /** A Team owner's yes to the seat's charge when the person joins, given where its price was shown. From anyone else the seat waits for an owner. */
   approveSeat: z.optional(z.literal(true)),
+  purchaseShown: z.optional(TeamSeatPurchaseReferenceV1Schema),
 }).check(z.superRefine((input, context) => {
   if (input.role === 'guest' && input.historyAccess !== 'from_membership') {
     context.addIssue({

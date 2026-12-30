@@ -67,6 +67,7 @@ describe("resolveAuthFeature (auth.methods)", () => {
         const feature = resolveAuthFeature({
             AUTH_ANONYMOUS_SIGNUP_ENABLED: "1",
             HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "0",
+            HAPPIER_SERVER_IDENTITY_ID: "srv_disabled_key_challenge",
         } as NodeJS.ProcessEnv);
 
         const keyChallenge = getMethod(feature, "key_challenge");
@@ -77,7 +78,8 @@ describe("resolveAuthFeature (auth.methods)", () => {
         const signupMethods = feature?.capabilities?.auth?.signup?.methods ?? [];
         const anonymous = signupMethods.find((m: any) => String(m?.id ?? "").toLowerCase() === "anonymous") ?? null;
         expect(anonymous?.enabled).toBe(false);
-        expect(feature?.capabilities?.auth?.keyChallenge?.v2).toBe(false);
+        expect(feature?.features?.auth?.login?.keyChallenge?.enabled).toBe(false);
+        expect(feature?.capabilities?.auth?.keyChallenge?.v2).toBe(true);
     });
 
     it("disables mTLS provisioning when keyless auto-provision eligibility is not satisfied", () => {
@@ -144,6 +146,20 @@ describe("resolveAuthFeature (auth.methods)", () => {
         ]));
         const misconfig = feature?.capabilities?.auth?.misconfig ?? [];
         expect(misconfig).not.toEqual(expect.arrayContaining([expect.objectContaining({ code: "auth_mtls_keyless_unavailable" })]));
+    });
+
+    it("tells the operator when the encryption settings leave no kind of account to create", () => {
+        const misconfigFor = (keylessAccounts?: string) => resolveAuthFeature({
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "plaintext_only",
+            HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: keylessAccounts,
+        } as NodeJS.ProcessEnv)?.capabilities?.auth?.misconfig ?? [];
+
+        expect(misconfigFor("0")).toEqual([expect.objectContaining({
+            code: "auth_no_account_mode",
+            envVars: ["HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED"],
+        })]);
+        expect(misconfigFor()).toEqual([]);
+        expect(misconfigFor("1")).toEqual([]);
     });
 
     it("enables keyless OAuth provisioning on optional servers regardless of DEFAULT_ACCOUNT_MODE", () => {

@@ -144,7 +144,11 @@ describe("Automation conversation target verification", () => {
             select: {
                 id: true,
                 scopeSessionId: true,
+                cloudJobKind: true,
                 targetType: true,
+                armedWorkflowGrant: true,
+                account: { select: { encryptionMode: true } },
+                assignments: { where: { enabled: true }, take: 2, select: { machineId: true } },
             },
         });
     });
@@ -213,7 +217,7 @@ describe("Automation conversation target verification", () => {
         expect(mocks.loadAutomation).not.toHaveBeenCalled();
     });
 
-    it("lists a bounded ID keyset of every Account Automation without selecting target content", async () => {
+    it("lists a bounded ID keyset of eligible Account Automations without selecting target content", async () => {
         mocks.listAutomations.mockResolvedValue([
             listedRow({ id: "automation-1", name: "Current target" }),
             listedRow({ id: "automation-2", name: "x".repeat(129) }),
@@ -244,6 +248,7 @@ describe("Automation conversation target verification", () => {
             where: {
                 accountId: "account-1",
                 deletedAt: null,
+                cloudJobKind: null,
                 id: { gt: "automation-0" },
             },
             orderBy: { id: "asc" },
@@ -284,7 +289,7 @@ describe("Automation conversation target verification", () => {
             input: { cursor: null },
         })).resolves.toEqual({ items: [], nextCursor: null });
         expect(mocks.listAutomations).toHaveBeenCalledWith(expect.objectContaining({
-            where: { accountId: "account-1", deletedAt: null },
+            where: { accountId: "account-1", deletedAt: null, cloudJobKind: null },
             take: 101,
         }));
     });

@@ -1,6 +1,7 @@
 import type { ManagedMachineBirthSourceV1 } from '@happier-dev/protocol/machines/managed/birthSourceV1';
 import { ManagedGetOutputV1Schema, ManagedMachineBirthResultV1Schema, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { isManagedPowerAsleepV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -58,14 +59,18 @@ export type ManagedCreationScopeRule = Readonly<{
     binding: ManagedCreationScopeBinding;
     effect: 'stop' | 'delete';
     afterMs?: number;
+    ended: boolean;
     waiting: boolean;
 }>;
-export function readManagedCreationScopeRule(machine: Pick<ManagedMachineV1, 'creationScopeRetention'>,
+export function readManagedCreationScopeRule(machine: Pick<ManagedMachineV1, 'allocation' | 'creationScopeRetention' | 'observation'>,
     birth?: ManagedCreationScopeSource | null): ManagedCreationScopeRule | null {
     const scope = machine.creationScopeRetention;
     if (!scope?.source || birth && !sameStrictJsonValue(scope.source, birth)) return null;
+    const ended = scope.endedAt !== undefined;
+    const complete = machine.allocation === 'confirmed-absent'
+        || scope.effect === 'stop' && isManagedPowerAsleepV1(machine.observation?.power);
     return { binding: { source: scope.source }, effect: scope.effect,
-        ...(scope.afterMs === undefined ? {} : { afterMs: scope.afterMs }), waiting: scope.endedAt !== undefined };
+        ...(scope.afterMs === undefined ? {} : { afterMs: scope.afterMs }), ended, waiting: ended && !complete };
 }
 
 /** Acquisition owns the choice; birth owns its source. This joins their acknowledged Home projection. */
@@ -83,7 +88,8 @@ export async function bindNewManagedMachineCreationScope(input: Readonly<{
     const current = () => input.isCurrent() && !input.signal.aborted;
     const incomplete = (code: string): ManagedCreationScopeBindingResult => ({ kind: 'incomplete', code });
     if (!current()) return incomplete('continuation_retired');
-    if (input.draft.archiveEffect === 'keep' && !input.existingBinding) return { kind: 'kept' };
+    const effect = input.draft.archiveEffect;
+    if (effect === 'keep' && !input.machine.creationScopeRetention && !input.existingBinding) return { kind: 'kept' };
     const execute = input.executeAction ?? createFrontDoorActionExecute();
     const context = { surface: 'ui' as const, authority: 'present_user' as const,
         serverId: input.scope.serverId, expectedAccountId: input.scope.accountId, signal: input.signal };
@@ -95,7 +101,7 @@ export async function bindNewManagedMachineCreationScope(input: Readonly<{
         if (machine.homeId !== input.draft.selection.homeId || machine.id !== input.machine.id || machine.creationState !== 'active'
             || machine.allocation !== 'bound' || !machine.enrolledMachineId
             || !sameStrictJsonValue(machine.controller, input.machine.controller)) return incomplete('managed_target_scope_changed');
-        const effect = input.draft.archiveEffect;
+        if (effect === 'keep' && !machine.creationScopeRetention) return { kind: 'kept' };
         const selected = readManagedCreationScopeRule(machine, input.source);
         if (selected?.effect === effect) return { kind: 'bound', binding: selected.binding };
         const actionId = 'machines.managed.retention.update';

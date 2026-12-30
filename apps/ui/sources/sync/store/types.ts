@@ -50,8 +50,9 @@ export interface SettingsDomainSlice {
     applySettings: (settings: Settings, version: number, remoteAlertPolicyStatus?: PushTokensRemoteAlertProjectionV2['accountRemoteAlerts']['status']) => void;
     activateSettingsScope: (scope: AccountSettingsScope, legacyScopes?: readonly AccountSettingsScope[]) => Promise<void>;
     clearSettingsScope: () => void;
-    applySettingsForScope: (scope: AccountSettingsScope, settings: Settings, version: number, remoteAlertPolicyStatus?: PushTokensRemoteAlertProjectionV2['accountRemoteAlerts']['status']) => void;
-    applySettingsLocal: (settings: Partial<Settings>) => void;
+    /** Returns false if this device could not store them. */
+    applySettingsForScope: (scope: AccountSettingsScope, settings: Settings, version: number, remoteAlertPolicyStatus?: PushTokensRemoteAlertProjectionV2['accountRemoteAlerts']['status'], pendingSettings?: Partial<Settings>) => boolean;
+    applySettingsLocal: (settings: Partial<Settings>, pendingOnDevice?: boolean, pendingSettings?: Partial<Settings>) => void;
     applyLocalSettings: (settings: Partial<LocalSettings>, options?: { source?: SettingsAnalyticsSource; persist?: boolean }) => void;
 }
 
@@ -75,7 +76,7 @@ export interface SessionsDomainSlice extends ActiveSessionMachineState, Pick<Ses
      * cache miss. Written only by `deleteSession`. See `SessionsDomain` for the full note.
      */
     /** Session id → the Home whose carrier was retired, or `true` when no Home was addressed. */
-    deletedSessionIds: Record<string, string | true>;
+    deletedSessionIds: SessionsDomain['deletedSessionIds'];
     sessionListRenderableDelta: SessionListRenderableDelta;
     sessionListRowsByServerId: Readonly<Record<string, Readonly<Record<string, SessionListRenderableSession>>>>;
     ordinarySessionListMembershipByServerId: Readonly<Record<string, readonly string[] | undefined>>;
@@ -133,11 +134,9 @@ export interface SessionsDomainSlice extends ActiveSessionMachineState, Pick<Ses
     upsertSessionReviewCommentDraft: (sessionId: string, draft: ReviewCommentDraft) => void;
     setSessionReviewCommentDraftIncluded: (sessionId: string, commentId: string, included: boolean) => void;
     deleteSessionReviewCommentDraft: (sessionId: string, commentId: string, expectedDraft?: ReviewCommentDraft) => void;
-    clearSessionReviewCommentDrafts: (sessionId: string) => void;
     upsertWorkspaceReviewCommentDraft: (workspaceCacheKey: string, draft: ReviewCommentDraft) => void;
     setWorkspaceReviewCommentDraftIncluded: (workspaceCacheKey: string, commentId: string, included: boolean) => void;
     deleteWorkspaceReviewCommentDraft: (workspaceCacheKey: string, commentId: string, expectedDraft?: ReviewCommentDraft) => void;
-    clearWorkspaceReviewCommentDrafts: (workspaceCacheKey: string) => void;
     markSessionOptimisticThinking: (sessionId: string) => void;
     clearSessionOptimisticThinking: (sessionId: string) => void;
     markSessionResuming: (sessionId: string) => void;
@@ -215,15 +214,7 @@ export interface ProjectDomainSlice {
         error: import('../runtime/orchestration/projectManager').ProjectScmSnapshotError | null,
         serverId?: string | null,
     ) => void;
-    publishSessionProjectScmSnapshots: (
-        publishes: ReadonlyArray<Readonly<{
-            sessionId: string;
-            serverId?: string | null;
-            snapshot: ScmWorkingSnapshot;
-            status: ScmStatus | null;
-            options?: import('../runtime/orchestration/projectManager').ScmSnapshotPublicationOptions;
-        }>>,
-    ) => void;
+    publishSessionProjectScmSnapshots: SessionsDomain['publishSessionProjectScmSnapshots'];
     getSessionProjectScmCommitSelectionPaths: (sessionId: string, serverId?: string | null) => string[];
     markSessionProjectScmCommitSelectionPaths: (sessionId: string, paths: string[], serverId?: string | null) => void;
     unmarkSessionProjectScmCommitSelectionPaths: (sessionId: string, paths: string[], serverId?: string | null) => void;
@@ -301,7 +292,7 @@ export interface FeedDomainSlice {
     feedTail: string | null;
     feedHasMore: boolean;
     feedLoaded: boolean;
-    applyFeedItems: (items: FeedItem[]) => void;
+    applyFeedItems: (items: FeedItem[], fetchedThrough?: string) => void;
     clearFeed: () => void;
 }
 

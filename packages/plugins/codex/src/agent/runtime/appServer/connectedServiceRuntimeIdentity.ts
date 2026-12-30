@@ -5,6 +5,8 @@ import {
 } from '../../auth/services/runtime/auth/generationRequest.js';
 import type { CodexEnvironmentAuthTokens } from '../../cli/auth/environment.js';
 import { createHash } from 'node:crypto';
+import { CODEX_OPENAI_API_KEY_SERVICE_ID } from '../connectedAccountKeys.js';
+import { ConnectedServiceCredentialRevisionV1Schema } from '@happier-dev/plugin-sdk/connected-accounts';
 
 const HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY = 'HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON';
 
@@ -42,24 +44,65 @@ function trimString(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+function readSelections(env: Readonly<Record<string, string | undefined>>): readonly unknown[] {
+  const raw = env[HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY];
+  if (!raw) return [];
+  try {
+    const selections: unknown = JSON.parse(raw);
+    return Array.isArray(selections) ? selections : [];
+  } catch {
+    return [];
+  }
+}
+
 function resolveCodexConnectedServiceCredentialRevisionFromEnv(
   env: Readonly<Record<string, string | undefined>>,
 ): string | null {
-  const raw = env[HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY];
-  if (!raw) return null;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return null;
-  }
-  if (!Array.isArray(parsed)) return null;
-  for (const item of parsed) {
+  for (const item of readSelections(env)) {
     const record = readRecord(item);
     if (!readCodexConnectedServiceRefreshSelection(item)) continue;
     return trimString(record?.credentialRevision);
   }
   return null;
+}
+
+type CodexOpenAiApiKeyOperationIdentity = Readonly<{
+  serviceId: typeof CODEX_OPENAI_API_KEY_SERVICE_ID;
+  profileId: string | null;
+  groupId: string | null;
+  generation: number | null;
+  credentialRevision: string | null;
+}>;
+
+export type CodexProviderOperationIdentity =
+  | CodexConnectedServiceRuntimeIdentity
+  | CodexOpenAiApiKeyOperationIdentity;
+
+export function readCodexOpenAiApiKeyOperationIdentity(
+  env: Readonly<Record<string, string | undefined>>,
+): CodexOpenAiApiKeyOperationIdentity {
+  const serviceId = CODEX_OPENAI_API_KEY_SERVICE_ID;
+  // Personal materialization supplies this selection. Team keys are admitted separately.
+  for (const selection of readSelections(env)) {
+    const record = readRecord(selection);
+    if (record?.serviceId !== serviceId) continue;
+    const revision = ConnectedServiceCredentialRevisionV1Schema.safeParse(record.credentialRevision);
+    if (record.kind === 'profile') {
+      const profileId = trimString(record.profileId);
+      if (profileId) {
+        return { serviceId, profileId, groupId: null, generation: null, credentialRevision: revision.data ?? null };
+      }
+    }
+    if (record.kind !== 'group') continue;
+    const profileId = trimString(record.activeProfileId);
+    const groupId = trimString(record.groupId);
+    const generation = record.generation;
+    if (profileId && groupId && typeof generation === 'number' && Number.isSafeInteger(generation)
+      && generation >= 0 && revision.success) {
+      return { serviceId, profileId, groupId, generation, credentialRevision: revision.data };
+    }
+  }
+  return { serviceId, profileId: null, groupId: null, generation: null, credentialRevision: null };
 }
 
 export function computeCodexAccessTokenFingerprint(accessToken: string | null | undefined): string | null {

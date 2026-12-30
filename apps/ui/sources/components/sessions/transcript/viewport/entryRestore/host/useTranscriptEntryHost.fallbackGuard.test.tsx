@@ -119,7 +119,6 @@ function createStableMembers(overrides?: {
         applySessionOpenLatchEffectsRef: { current: () => {} },
         attemptEntryRestoreRef: { current: () => {} },
         closeEntryViewportOwnership: vi.fn(),
-        composerInsetHeightRef: { current: 0 },
         currentSessionIdRef: { current: 's1' },
         decomposedItems: items,
         disposeEntryRestoreTransactionForExitRef: { current: () => {} },
@@ -128,6 +127,7 @@ function createStableMembers(overrides?: {
         executeViewportCommand: overrides?.executeViewportCommand ?? vi.fn(() => true),
         firstListPaintObservedRef: { current: true },
         hasNativeContentMeasurementForCurrentSession: vi.fn(() => false),
+        hasMoreOlderRef: { current: true },
         initialFillAbortRef: { current: null },
         invalidateViewportAnchorCapture: vi.fn(),
         isScrollable: vi.fn(() => false),
@@ -204,16 +204,17 @@ function buildDeps(members: ReturnType<typeof createStableMembers>): EntryHostDe
 }
 
 describe('useTranscriptEntryHost fallback guard', () => {
-    it('finishes an empty web entry when the saved target is conclusively absent', async () => {
+    it.each(['not_found', 'retryable_error'] as const)('finishes a short measured web entry after a saved target lookup returns %s', async (status) => {
         const originalPlatformOS = Platform.OS;
         Object.defineProperty(Platform, 'OS', { value: 'web', configurable: true });
         const members = createStableMembers({
+            items: [{ kind: 'message', id: 'newest', messageId: 'newest', createdAt: 30, seq: 30 }],
             sessionEntryViewportRef: { current: {
                 sessionId: 's1', entryKind: 'anchored', shouldFollowBottom: false, offsetY: 120,
                 anchor: { kind: 'message', messageId: 'missing', itemId: 'missing', itemOffsetPx: 0, seq: 20, capturedAtMs: 1000 },
                 sourceLastUpdatedAt: 1000, effects: [],
             } },
-            resolveWebScrollMetrics: () => ({ clientHeight: 600, scrollHeight: 0, scrollTop: 0, element: {} as HTMLElement }),
+            resolveWebScrollMetrics: () => ({ clientHeight: 600, scrollHeight: 600, scrollTop: 0, element: {} as HTMLElement }),
         });
         members.resolveEntryRestoreOwnerAnchor.mockReturnValue({ kind: 'message', messageId: 'missing', itemId: 'missing', itemOffsetPx: 0, seq: 20 });
         members.resolveSeqForViewportAnchor = vi.fn(() => 20);
@@ -223,7 +224,7 @@ describe('useTranscriptEntryHost fallback guard', () => {
             webOpenPhaseDeadlineDelayMs: 10_000,
         });
         members.sessionOpenLatch.onInitialFillSettled({ sessionId: 's1', nowMs: Date.now() });
-        syncMockState.loadTargetWindowMessages.mockResolvedValue({ status: 'not_found', targetPresent: false });
+        syncMockState.loadTargetWindowMessages.mockResolvedValue({ status, targetPresent: false });
         try {
             const hook = await renderHook((deps: EntryHostDeps) => useTranscriptEntryHost(deps), { wrapper: TranscriptHostTestProvider,
                 initialProps: { ...buildDeps(members), isLoaded: true, listLayoutHeight: 600 },

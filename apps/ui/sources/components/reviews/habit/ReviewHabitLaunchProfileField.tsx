@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { listBuiltInSessionPresets, readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibilityV1';
 
 import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
 import { Item } from '@/components/ui/lists/Item';
@@ -17,7 +18,8 @@ export function ReviewHabitLaunchProfileField(props: Readonly<{
     const { profiles, status } = useHomeAiLaunchProfileCatalog(scope);
     const items = React.useMemo(() => [
         { id: 'all', title: t('common.all') },
-        ...profiles.map(profile => ({ id: `profile:${profile.id}`, title: profile.name })),
+        ...listBuiltInSessionPresets().map(profile => ({ id: `profile:${profile.id}`, title: profile.name })),
+        ...profiles.flatMap(profile => readBuiltInSessionPreset(profile.id) ? [] : [{ id: `profile:${profile.id}`, title: profile.name }]),
     ], [profiles]);
     const selectedId = props.profileId ? `profile:${props.profileId}` : 'all';
     const label = t('settings.profiles');

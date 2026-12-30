@@ -4,7 +4,7 @@ import { AccountEncryptionModeSchema } from '../features/payload/capabilities/en
 import { z } from '../zodRuntimePolicy.js';
 import { AccountApiTokenLabelSourceV1Schema, ApiTokenApprovalProfileBindingV1Schema, ApiTokenGrantReadV1Schema, ApiTokenGrantV1Schema } from './apiTokenGrantSchemaV1.js';
 import { EmbedConfigV1Schema } from '../embed/embedConfigV1.js';
-import { EmbedSessionRecipientBindingSchema, EmbedSessionRecipientStateV1Schema } from '../embed/embedSessionRecipientBindingV1.js';
+import { EmbedSessionRecipientBindingSchema, EmbedSessionRecipientStateV1Schema } from '../embed/embedSessionRecipientBindingSchemasV1.js';
 import { DeploymentDeploySemanticInputV1Schema } from '../deployments/deploymentDeployIntentV1.js';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { ContentPublicKeyFingerprintSchema } from '../machines/identity/contentPublicKeyFingerprint.js';
@@ -87,6 +87,8 @@ export const AccountApiTokenSummaryV1Schema = lazyZodSchema(() => z.strictObject
   parentTokenId: z.nullable(AccountApiTokenIdV1Schema),
   activeChildCount: z.number().check(z.int(), z.nonnegative()),
   embedConfig: z.nullable(EmbedConfigV1Schema),
+  /** The saved Embed has no bearer credential after Account recovery. */
+  keyMissing: z.optional(z.literal(true)),
   /** An Embed's or limited token's own key for current encrypted Sessions; absent when it has none. */
   embedSessionRecipient: z.optional(EmbedSessionRecipientStateV1Schema),
 }));
@@ -412,7 +414,7 @@ export const AccountApiTokensServerErrorV1Schema = lazyZodSchema(() => z.strictO
     SESSION_EMBED_KEY_PENDING_ERROR, EMBED_SESSION_BINDING_REQUIRED_ERROR,
     'approval_profile_changed', 'approval_profile_unavailable', 'approval_profile_not_owner_exclusive',
     'credential_authentication_evidence_limit',
-    'credential_authentication_evidence_unavailable',
+    'credential_authentication_evidence_unavailable', 'team_authentication_required',
     'database_transaction_conflict_exhausted', 'database_transaction_timeout', 'database_connection_unavailable',
   ]),
   statusCode: z.optional(z.literal(503)),

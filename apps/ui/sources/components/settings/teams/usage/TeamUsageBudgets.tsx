@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { UsageMeterGrid, UsageMeterRow } from '@happier-dev/plugin-ui/presentation';
-import { sameTeamUsageBudgetSubjectV1, type TeamUsageBudgetChangeV1, type TeamUsageBudgetV1 } from '@happier-dev/protocol/teams/teamUsageBudgetV1';
+import { sameTeamUsageBudgetSubjectV1, type TeamUsageBudgetChangeV1, type TeamUsageBudgetSubjectV1, type TeamUsageBudgetV1 } from '@happier-dev/protocol/teams/teamUsageBudgetV1';
 import type { TeamSharedUsageMemberV1 } from '@happier-dev/protocol/teams/teamUsageSharingV1';
 
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -29,12 +29,15 @@ import {
   teamUsageBudgetEditLines,
   teamUsageBudgetSubjectId,
   teamUsageBudgetText,
+  teamUsageProjectName,
   type TeamUsageBudgetEditLine,
   type TeamUsageBudgetMonth,
   type TeamUsageBudgetUse,
 } from './teamUsageBudgetModel';
 import { teamUsageBudgetMoney } from './teamUsageBudgetMoney';
 import { useTeamPeople, type TeamUsagePeople } from './teamUsagePeople';
+
+type ProjectKeys = Extract<TeamUsageBudgetSubjectV1, { kind: 'project' }>['keys'];
 
 const AVATAR = 22;
 const FIELD_WIDTH = 160;
@@ -124,17 +127,19 @@ export function TeamUsageBudgets(props: TeamUsagePeople & Readonly<{
     if (!failure) setDrafts(null);
   };
   const lineOf = (budget: TeamUsageBudgetV1) => lines.find((line) => sameTeamUsageBudgetSubjectV1(line.subject, budget.subject));
-  const projectLabel = (name: string | null | undefined, accountIds: readonly string[]) => name
-    ?? (!names ? '…' : accountIds.some((id) => names[id]?.projects === 'unreadable') ? t('teams.usage.shared.namesUnreadable') : t('teams.usage.shared.namesWaiting'));
+  const projectLabel = (line: TeamUsageBudgetEditLine | undefined, keys: ProjectKeys) => line?.name ?? line?.repository
+    ?? (keys.some((key) => teamUsageProjectName(names, key)) ? t('usage.board.work.unknownProject')
+      : !names ? '…' : keys.some(({ accountId }) => names[accountId]?.projects === 'unreadable') ? t('teams.usage.shared.namesUnreadable') : t('teams.usage.shared.namesWaiting'));
   const useOf = (budget: TeamUsageBudgetV1): TeamUsageBudgetUse | null | undefined => {
-    const sharing = readTeamUsageBudgetUse(budget, monthMembers ?? members, names, month);
+    const subject = budget.subject.kind === 'project' ? lineOf(budget)?.subject ?? budget.subject : budget.subject;
+    const sharing = readTeamUsageBudgetUse({ ...budget, subject }, monthMembers ?? members, month);
     // Who shares is known before the month is; only the amounts wait for it.
     if (monthMembers || sharing.kind !== 'used') return sharing;
     return onRetryMonth ? undefined : null;
   };
-  const fieldLabel = (line: TeamUsageBudgetEditLine, accountIds: readonly string[]) => {
+  const fieldLabel = (line: TeamUsageBudgetEditLine, keys: ProjectKeys) => {
     const budget = budgets.find((entry) => sameTeamUsageBudgetSubjectV1(entry.subject, line.subject));
-    return budget && useOf(budget)?.kind === 'not_shared' ? t('teams.usage.budget.projectGone') : projectLabel(line.name, accountIds);
+    return budget && useOf(budget)?.kind === 'not_shared' ? t('teams.usage.budget.projectGone') : projectLabel(line, keys);
   };
   const meter = (budget: TeamUsageBudgetV1) => {
     const { subject, monthlyUsd } = budget;
@@ -152,7 +157,7 @@ export function TeamUsageBudgets(props: TeamUsagePeople & Readonly<{
         </View>
       );
       return <TeamUsageBudgetMeter key={id} id={id} monthlyUsd={monthlyUsd} month={month} use={use}
-        label={projectLabel(lineOf(budget)?.name, subject.keys.map((key) => key.accountId))} />;
+        label={projectLabel(lineOf(budget), subject.keys)} />;
     }
     return <TeamUsageBudgetMeter key={id} id={id} monthlyUsd={monthlyUsd} month={month} use={use}
       label={subject.kind === 'team' ? t('teams.usage.budget.wholeTeam') : people.name(subject.accountId)} />;
@@ -217,7 +222,7 @@ function budgetFields(input: Readonly<{
   lines: readonly TeamUsageBudgetEditLine[];
   drafts: Readonly<Record<string, string>>;
   disabled: boolean;
-  projectLabel: (line: TeamUsageBudgetEditLine, accountIds: readonly string[]) => string;
+  projectLabel: (line: TeamUsageBudgetEditLine, keys: ProjectKeys) => string;
   onChange: (id: string, text: string) => void;
   /** Every Project is listed, not only the leading ones. */
   all: boolean;
@@ -234,9 +239,9 @@ function budgetFields(input: Readonly<{
         const { id, subject } = line;
         const text = drafts[id] ?? teamUsageBudgetText(line);
         const title = subject.kind === 'team' ? t('teams.usage.budget.wholeTeam') : subject.kind === 'member' ? people.name(subject.accountId)
-          : projectLabel(line, subject.keys.map((key) => key.accountId));
+          : projectLabel(line, subject.keys);
         return (
-          <Item key={id} title={title} {...(line.repository ? { subtitle: line.repository } : {})} accessoryLayout="adaptive" showChevron={false}
+          <Item key={id} title={title} {...(line.name && line.repository ? { subtitle: line.repository } : {})} accessoryLayout="adaptive" showChevron={false}
             {...(subject.kind === 'member' ? { leftElement: people.avatar(subject.accountId, AVATAR) } : {})}
             rightElement={(
               <FieldTextInput testID={`team-usage-budget-field-${id}`} value={text} onChangeText={(next) => onChange(id, next)} style={styles.field}

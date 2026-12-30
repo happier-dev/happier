@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import type { Prisma } from '@prisma/client';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { seedSqliteUsageHistory } from '@/testkit/seedSqliteUsageHistory';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -44,10 +45,19 @@ it('prunes twenty one-row batches without recounting the day already proven by p
             });
             return Reflect.get(target, property, receiver);
         } });
-        for (let batch = 0; batch < 20; batch++) {
-            expect((await pruneProviderAccountUsageSummaryDetail({ accountId: account.id, recordId: latest.recordId,
-                dayStartAtMs, cutoff: new Date(dayStartAtMs + 86_400_000), limit: 1, dryRun: false }, boundary)).deleted).toBe(1);
+        let summaryUpdates = 0;
+        const stop = observeSqliteRequests({ before({ model, action }) {
+            if (model === 'ProviderAccountUsageDaySummary' && (action === 'updateMany' || action === 'updateOne')) summaryUpdates++;
+        } });
+        try {
+            for (let batch = 0; batch < 20; batch++) {
+                expect((await pruneProviderAccountUsageSummaryDetail({ accountId: account.id, recordId: latest.recordId,
+                    dayStartAtMs, cutoff: new Date(dayStartAtMs + 86_400_000), limit: 1, dryRun: false }, boundary)).deleted).toBe(1);
+            }
+        } finally {
+            stop();
         }
+        expect(summaryUpdates).toBe(20);
         expect(recounts).toBe(0);
         expect(frontierReads).toBe(0);
         expect(await tx.providerAccountUsageHistory.count({ where: { accountId: account.id } })).toBe(0);

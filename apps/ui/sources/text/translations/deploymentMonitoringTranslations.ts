@@ -1,6 +1,7 @@
 import type { SupportedLanguage } from '../_all';
 import { plural } from './englishPlural';
 import { homeCheckTranslations } from './homeCheckTranslations';
+import { metricCheckTranslations } from './metricCheckTranslations';
 
 type Count = { count: number };
 type Time = { time: string };
@@ -10,6 +11,7 @@ type PersonChecks = Person & Count;
 /** Monitoring (MONITOR-LAB-1115 B) and the Check history bars (A): the page, its glance line, rows and the Check page facts. */
 const en = {
   homeCheck: homeCheckTranslations.en,
+  ...metricCheckTranslations('en'),
   title: 'Monitoring',
   description: 'Whether everything you run is up and answering.',
   needsYou: 'Needs you',
@@ -26,8 +28,15 @@ const en = {
   collectorHistory24h: 'Collector history · 24 h',
   waiting: 'Waiting for the first check',
   staleState: ({ time }: Time) => `Not checked since ${time}`,
+  lastResponse: ({ value }: { value: string }) => `Last response ${value}`,
+  lastResult: ({ value }: { value: string }) => `Last result: ${value}`,
   staleByline: ({ machine }: { machine: string }) =>
     `${machine} runs this check and is offline`,
+  roleOffByline: ({ machine }: { machine: string }) => `${machine} doesn’t run checks`,
+  roleOffChecks: ({ machine, role }: { machine: string; role: string }) =>
+    `${machine} doesn’t run checks while its ${role} role is off.`,
+  roleOffEvents: ({ machine, role }: { machine: string; role: string }) =>
+    `${machine} doesn’t watch for this while its ${role} role is off.`,
   failingSince: ({ time }: Time) => `since ${time}`,
   answersIn: ({ latency, usual }: { latency: string; usual: string }) =>
     `Answers in ${latency}; usually ${usual}`,
@@ -81,6 +90,7 @@ const en = {
   keyFlowReading: 'Reading telemetry…',
   keyFlowUnavailable: 'Telemetry could not be read. It returns when the collector is online.',
   addCheckCollectorOwnership: 'Connect one of your Machines, then try adding the check again.',
+  addCheckServiceAddressRequired: 'This service has no address another computer can check.',
   notChecked: 'Not checked',
   addACheck: 'Add a check',
   keyFlowNoRequests: 'No requests',
@@ -123,6 +133,7 @@ export const deploymentMonitoringTranslations = {
   en,
   ca: {
     homeCheck: homeCheckTranslations['ca'],
+    ...metricCheckTranslations('ca'),
     title: 'Monitoratge',
     description: 'Si tot el que executes funciona i respon.',
     needsYou: 'Et necessita',
@@ -139,8 +150,15 @@ export const deploymentMonitoringTranslations = {
     collectorHistory24h: 'Historial del col·lector · 24 h',
     waiting: 'Esperant la primera comprovació',
     staleState: ({ time }: Time) => `Sense comprovar des de les ${time}`,
+    lastResponse: ({ value }: { value: string }) => `Darrera resposta ${value}`,
+    lastResult: ({ value }: { value: string }) => `Darrer resultat: ${value}`,
     staleByline: ({ machine }: { machine: string }) =>
       `${machine} fa aquesta comprovació i està fora de línia`,
+    roleOffByline: ({ machine }: { machine: string }) => `${machine} no fa comprovacions`,
+    roleOffChecks: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} no fa comprovacions mentre el seu rol «${role}» està desactivat.`,
+    roleOffEvents: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} no vigila això mentre el seu rol «${role}» està desactivat.`,
     failingSince: ({ time }: Time) => `des de les ${time}`,
     answersIn: ({ latency, usual }: { latency: string; usual: string }) =>
       `Respon en ${latency}; normalment ${usual}`,
@@ -195,6 +213,7 @@ export const deploymentMonitoringTranslations = {
     keyFlowReading: 'Llegint la telemetria…',
     keyFlowUnavailable: 'No s’ha pogut llegir la telemetria. Tornarà quan el col·lector estigui en línia.',
     addCheckCollectorOwnership: 'Connecta una de les teves màquines i torna a provar d’afegir la comprovació.',
+    addCheckServiceAddressRequired: 'Aquest servei no té cap adreça que un altre ordinador pugui comprovar.',
     notChecked: 'Sense comprovar',
     addACheck: 'Afegeix una comprovació',
     keyFlowNoRequests: 'Cap petició',
@@ -233,6 +252,7 @@ export const deploymentMonitoringTranslations = {
   },
   de: {
     homeCheck: homeCheckTranslations['de'],
+    ...metricCheckTranslations('de'),
     title: 'Überwachung',
     description: 'Ob alles, was du betreibst, läuft und antwortet.',
     needsYou: 'Braucht dich',
@@ -249,8 +269,15 @@ export const deploymentMonitoringTranslations = {
     collectorHistory24h: 'Collector-Verlauf · 24 h',
     waiting: 'Wartet auf die erste Prüfung',
     staleState: ({ time }: Time) => `Nicht geprüft seit ${time}`,
+    lastResponse: ({ value }: { value: string }) => `Letzte Antwort ${value}`,
+    lastResult: ({ value }: { value: string }) => `Letztes Ergebnis: ${value}`,
     staleByline: ({ machine }: { machine: string }) =>
       `${machine} führt diese Prüfung aus und ist offline`,
+    roleOffByline: ({ machine }: { machine: string }) => `${machine} führt keine Prüfungen aus`,
+    roleOffChecks: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} führt keine Prüfungen aus, solange die Rolle „${role}“ dort aus ist.`,
+    roleOffEvents: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} achtet nicht darauf, solange die Rolle „${role}“ dort aus ist.`,
     failingSince: ({ time }: Time) => `seit ${time}`,
     answersIn: ({ latency, usual }: { latency: string; usual: string }) =>
       `Antwortet in ${latency}; sonst ${usual}`,
@@ -305,6 +332,7 @@ export const deploymentMonitoringTranslations = {
     keyFlowReading: 'Telemetrie wird gelesen…',
     keyFlowUnavailable: 'Die Telemetrie konnte nicht gelesen werden. Sie ist wieder da, sobald der Collector online ist.',
     addCheckCollectorOwnership: 'Verbinde einen deiner Rechner und versuche dann erneut, die Prüfung hinzuzufügen.',
+    addCheckServiceAddressRequired: 'Dieser Dienst hat keine Adresse, die ein anderer Rechner prüfen kann.',
     notChecked: 'Nicht geprüft',
     addACheck: 'Prüfung hinzufügen',
     keyFlowNoRequests: 'Keine Anfragen',
@@ -343,6 +371,7 @@ export const deploymentMonitoringTranslations = {
   },
   es: {
     homeCheck: homeCheckTranslations['es'],
+    ...metricCheckTranslations('es'),
     title: 'Monitorización',
     description: 'Si todo lo que ejecutas está activo y responde.',
     needsYou: 'Te necesita',
@@ -359,8 +388,15 @@ export const deploymentMonitoringTranslations = {
     collectorHistory24h: 'Historial del colector · 24 h',
     waiting: 'Esperando la primera comprobación',
     staleState: ({ time }: Time) => `Sin comprobar desde las ${time}`,
+    lastResponse: ({ value }: { value: string }) => `Última respuesta ${value}`,
+    lastResult: ({ value }: { value: string }) => `Último resultado: ${value}`,
     staleByline: ({ machine }: { machine: string }) =>
       `${machine} hace esta comprobación y está sin conexión`,
+    roleOffByline: ({ machine }: { machine: string }) => `${machine} no hace comprobaciones`,
+    roleOffChecks: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} no hace comprobaciones mientras su rol «${role}» está desactivado.`,
+    roleOffEvents: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} no vigila esto mientras su rol «${role}» está desactivado.`,
     failingSince: ({ time }: Time) => `desde las ${time}`,
     answersIn: ({ latency, usual }: { latency: string; usual: string }) =>
       `Responde en ${latency}; normalmente ${usual}`,
@@ -415,6 +451,7 @@ export const deploymentMonitoringTranslations = {
     keyFlowReading: 'Leyendo la telemetría…',
     keyFlowUnavailable: 'No se pudo leer la telemetría. Volverá cuando el colector esté en línea.',
     addCheckCollectorOwnership: 'Conecta una de tus máquinas y vuelve a intentar añadir la comprobación.',
+    addCheckServiceAddressRequired: 'Este servicio no tiene una dirección que otro ordenador pueda comprobar.',
     notChecked: 'Sin comprobar',
     addACheck: 'Añade una comprobación',
     keyFlowNoRequests: 'Sin peticiones',
@@ -453,6 +490,7 @@ export const deploymentMonitoringTranslations = {
   },
   fr: {
     homeCheck: homeCheckTranslations['fr'],
+    ...metricCheckTranslations('fr'),
     title: 'Surveillance',
     description: 'Si tout ce que vous faites tourner est en ligne et répond.',
     needsYou: 'Vous attend',
@@ -469,8 +507,15 @@ export const deploymentMonitoringTranslations = {
     collectorHistory24h: 'Historique du collecteur · 24 h',
     waiting: 'En attente de la première vérification',
     staleState: ({ time }: Time) => `Non vérifié depuis ${time}`,
+    lastResponse: ({ value }: { value: string }) => `Dernière réponse ${value}`,
+    lastResult: ({ value }: { value: string }) => `Dernier résultat : ${value}`,
     staleByline: ({ machine }: { machine: string }) =>
       `${machine} effectue cette vérification et est hors ligne`,
+    roleOffByline: ({ machine }: { machine: string }) => `${machine} n’effectue pas de vérifications`,
+    roleOffChecks: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} n’effectue pas de vérifications tant que son rôle « ${role} » est désactivé.`,
+    roleOffEvents: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} ne surveille pas cela tant que son rôle « ${role} » est désactivé.`,
     failingSince: ({ time }: Time) => `depuis ${time}`,
     answersIn: ({ latency, usual }: { latency: string; usual: string }) =>
       `Répond en ${latency} ; habituellement ${usual}`,
@@ -527,6 +572,7 @@ export const deploymentMonitoringTranslations = {
     keyFlowReading: 'Lecture de la télémétrie…',
     keyFlowUnavailable: 'La télémétrie n’a pas pu être lue. Elle revient quand le collecteur est en ligne.',
     addCheckCollectorOwnership: 'Connecte l’une de tes Machines, puis réessaie d’ajouter la vérification.',
+    addCheckServiceAddressRequired: 'Ce service n’a pas d’adresse qu’un autre ordinateur puisse vérifier.',
     notChecked: 'Non vérifié',
     addACheck: 'Ajouter une vérification',
     keyFlowNoRequests: 'Aucune requête',
@@ -565,6 +611,7 @@ export const deploymentMonitoringTranslations = {
   },
   it: {
     homeCheck: homeCheckTranslations['it'],
+    ...metricCheckTranslations('it'),
     title: 'Monitoraggio',
     description: 'Se tutto ciò che esegui è attivo e risponde.',
     needsYou: 'Ti serve',
@@ -581,8 +628,15 @@ export const deploymentMonitoringTranslations = {
     collectorHistory24h: 'Cronologia del collector · 24 h',
     waiting: 'In attesa del primo controllo',
     staleState: ({ time }: Time) => `Non controllato dalle ${time}`,
+    lastResponse: ({ value }: { value: string }) => `Ultima risposta ${value}`,
+    lastResult: ({ value }: { value: string }) => `Ultimo risultato: ${value}`,
     staleByline: ({ machine }: { machine: string }) =>
       `${machine} esegue questo controllo ed è offline`,
+    roleOffByline: ({ machine }: { machine: string }) => `${machine} non esegue controlli`,
+    roleOffChecks: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} non esegue controlli finché il suo ruolo «${role}» è disattivato.`,
+    roleOffEvents: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} non sorveglia questo evento finché il suo ruolo «${role}» è disattivato.`,
     failingSince: ({ time }: Time) => `dalle ${time}`,
     answersIn: ({ latency, usual }: { latency: string; usual: string }) =>
       `Risponde in ${latency}; di solito ${usual}`,
@@ -637,6 +691,7 @@ export const deploymentMonitoringTranslations = {
     keyFlowReading: 'Lettura della telemetria…',
     keyFlowUnavailable: 'Impossibile leggere la telemetria. Tornerà quando il collector sarà online.',
     addCheckCollectorOwnership: 'Collega una delle tue macchine, poi riprova ad aggiungere il controllo.',
+    addCheckServiceAddressRequired: 'Questo servizio non ha un indirizzo che un altro computer possa controllare.',
     notChecked: 'Non controllato',
     addACheck: 'Aggiungi un controllo',
     keyFlowNoRequests: 'Nessuna richiesta',
@@ -675,6 +730,7 @@ export const deploymentMonitoringTranslations = {
   },
   ja: {
     homeCheck: homeCheckTranslations['ja'],
+    ...metricCheckTranslations('ja'),
     title: 'モニタリング',
     description: '動かしているものすべてが稼働し、応答しているか。',
     needsYou: '対応が必要',
@@ -691,8 +747,15 @@ export const deploymentMonitoringTranslations = {
     collectorHistory24h: 'コレクターの履歴 · 24 時間',
     waiting: '最初のチェックを待っています',
     staleState: ({ time }: Time) => `${time} 以降チェックされていません`,
+    lastResponse: ({ value }: { value: string }) => `前回の応答 ${value}`,
+    lastResult: ({ value }: { value: string }) => `前回の結果：${value}`,
     staleByline: ({ machine }: { machine: string }) =>
       `${machine} がこのチェックを実行していますがオフラインです`,
+    roleOffByline: ({ machine }: { machine: string }) => `${machine}はチェックを実行しません`,
+    roleOffChecks: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine}は「${role}」ロールがオフの間、チェックを実行しません。`,
+    roleOffEvents: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine}は「${role}」ロールがオフの間、これを監視しません。`,
     failingSince: ({ time }: Time) => `${time} から`,
     answersIn: ({ latency, usual }: { latency: string; usual: string }) =>
       `${latency} で応答（通常 ${usual}）`,
@@ -745,6 +808,7 @@ export const deploymentMonitoringTranslations = {
     keyFlowReading: 'テレメトリを読み込み中…',
     keyFlowUnavailable: 'テレメトリを読み込めませんでした。コレクターがオンラインになると戻ります。',
     addCheckCollectorOwnership: '自分のマシンを接続してから、もう一度チェックを追加してください。',
+    addCheckServiceAddressRequired: 'このサービスには、別のコンピューターからチェックできるアドレスがありません。',
     notChecked: '未チェック',
     addACheck: 'チェックを追加',
     keyFlowNoRequests: 'リクエストなし',
@@ -783,6 +847,7 @@ export const deploymentMonitoringTranslations = {
   },
   pl: {
     homeCheck: homeCheckTranslations['pl'],
+    ...metricCheckTranslations('pl'),
     title: 'Monitorowanie',
     description: 'Czy wszystko, co uruchamiasz, działa i odpowiada.',
     needsYou: 'Wymaga uwagi',
@@ -799,8 +864,15 @@ export const deploymentMonitoringTranslations = {
     collectorHistory24h: 'Historia kolektora · 24 h',
     waiting: 'Czeka na pierwsze sprawdzenie',
     staleState: ({ time }: Time) => `Nie sprawdzano od ${time}`,
+    lastResponse: ({ value }: { value: string }) => `Ostatnia odpowiedź ${value}`,
+    lastResult: ({ value }: { value: string }) => `Ostatni wynik: ${value}`,
     staleByline: ({ machine }: { machine: string }) =>
       `${machine} wykonuje to sprawdzenie i jest offline`,
+    roleOffByline: ({ machine }: { machine: string }) => `${machine} nie wykonuje sprawdzeń`,
+    roleOffChecks: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} nie wykonuje sprawdzeń, dopóki jej rola „${role}” jest wyłączona.`,
+    roleOffEvents: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} nie obserwuje tego, dopóki jej rola „${role}” jest wyłączona.`,
     failingSince: ({ time }: Time) => `od ${time}`,
     answersIn: ({ latency, usual }: { latency: string; usual: string }) =>
       `Odpowiada w ${latency}; zwykle ${usual}`,
@@ -853,6 +925,7 @@ export const deploymentMonitoringTranslations = {
     keyFlowReading: 'Odczytywanie telemetrii…',
     keyFlowUnavailable: 'Nie udało się odczytać telemetrii. Wróci, gdy kolektor będzie online.',
     addCheckCollectorOwnership: 'Połącz jedną ze swoich maszyn i spróbuj ponownie dodać kontrolę.',
+    addCheckServiceAddressRequired: 'Ta usługa nie ma adresu, który można sprawdzić z innego komputera.',
     notChecked: 'Niesprawdzone',
     addACheck: 'Dodaj kontrolę',
     keyFlowNoRequests: 'Brak żądań',
@@ -891,6 +964,7 @@ export const deploymentMonitoringTranslations = {
   },
   pt: {
     homeCheck: homeCheckTranslations['pt'],
+    ...metricCheckTranslations('pt'),
     title: 'Monitorização',
     description: 'Se tudo o que executa está ativo e a responder.',
     needsYou: 'Precisa de si',
@@ -907,8 +981,15 @@ export const deploymentMonitoringTranslations = {
     collectorHistory24h: 'Histórico do coletor · 24 h',
     waiting: 'À espera da primeira verificação',
     staleState: ({ time }: Time) => `Sem verificação desde as ${time}`,
+    lastResponse: ({ value }: { value: string }) => `Última resposta ${value}`,
+    lastResult: ({ value }: { value: string }) => `Último resultado: ${value}`,
     staleByline: ({ machine }: { machine: string }) =>
       `${machine} faz esta verificação e está offline`,
+    roleOffByline: ({ machine }: { machine: string }) => `${machine} não faz verificações`,
+    roleOffChecks: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} não faz verificações enquanto a função “${role}” estiver desativada.`,
+    roleOffEvents: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} não vigia isto enquanto a função “${role}” estiver desativada.`,
     failingSince: ({ time }: Time) => `desde as ${time}`,
     answersIn: ({ latency, usual }: { latency: string; usual: string }) =>
       `Responde em ${latency}; normalmente ${usual}`,
@@ -963,6 +1044,7 @@ export const deploymentMonitoringTranslations = {
     keyFlowReading: 'A ler a telemetria…',
     keyFlowUnavailable: 'Não foi possível ler a telemetria. Volta quando o coletor estiver online.',
     addCheckCollectorOwnership: 'Conecte uma das suas máquinas e tente adicionar a verificação novamente.',
+    addCheckServiceAddressRequired: 'Este serviço não tem um endereço que outro computador possa verificar.',
     notChecked: 'Não verificado',
     addACheck: 'Adicionar uma verificação',
     keyFlowNoRequests: 'Sem pedidos',
@@ -1001,6 +1083,7 @@ export const deploymentMonitoringTranslations = {
   },
   ru: {
     homeCheck: homeCheckTranslations['ru'],
+    ...metricCheckTranslations('ru'),
     title: 'Мониторинг',
     description: 'Всё ли, что у вас запущено, работает и отвечает.',
     needsYou: 'Нужно ваше внимание',
@@ -1017,8 +1100,15 @@ export const deploymentMonitoringTranslations = {
     collectorHistory24h: 'История коллектора · 24 ч',
     waiting: 'Ожидает первой проверки',
     staleState: ({ time }: Time) => `Не проверялось с ${time}`,
+    lastResponse: ({ value }: { value: string }) => `Последний ответ ${value}`,
+    lastResult: ({ value }: { value: string }) => `Последний результат: ${value}`,
     staleByline: ({ machine }: { machine: string }) =>
       `${machine} выполняет эту проверку и сейчас не в сети`,
+    roleOffByline: ({ machine }: { machine: string }) => `${machine} не выполняет проверки`,
+    roleOffChecks: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} не выполняет проверки, пока роль «${role}» на ней выключена.`,
+    roleOffEvents: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} не следит за этим, пока роль «${role}» на ней выключена.`,
     failingSince: ({ time }: Time) => `с ${time}`,
     answersIn: ({ latency, usual }: { latency: string; usual: string }) =>
       `Отвечает за ${latency}; обычно ${usual}`,
@@ -1072,6 +1162,7 @@ export const deploymentMonitoringTranslations = {
     keyFlowReading: 'Чтение телеметрии…',
     keyFlowUnavailable: 'Не удалось прочитать телеметрию. Она вернётся, когда коллектор будет в сети.',
     addCheckCollectorOwnership: 'Подключите одну из своих машин и попробуйте добавить проверку снова.',
+    addCheckServiceAddressRequired: 'У этого сервиса нет адреса, который можно проверить с другого компьютера.',
     notChecked: 'Не проверено',
     addACheck: 'Добавить проверку',
     keyFlowNoRequests: 'Нет запросов',
@@ -1110,6 +1201,7 @@ export const deploymentMonitoringTranslations = {
   },
   'zh-Hans': {
     homeCheck: homeCheckTranslations['zh-Hans'],
+    ...metricCheckTranslations('zh-Hans'),
     title: '监控',
     description: '你运行的一切是否在线并正常响应。',
     needsYou: '需要你处理',
@@ -1126,8 +1218,15 @@ export const deploymentMonitoringTranslations = {
     collectorHistory24h: '收集器历史 · 24 小时',
     waiting: '等待第一次检查',
     staleState: ({ time }: Time) => `自 ${time} 起未检查`,
+    lastResponse: ({ value }: { value: string }) => `上次响应 ${value}`,
+    lastResult: ({ value }: { value: string }) => `上次结果：${value}`,
     staleByline: ({ machine }: { machine: string }) =>
       `${machine} 负责此检查，目前离线`,
+    roleOffByline: ({ machine }: { machine: string }) => `${machine} 不运行检查`,
+    roleOffChecks: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} 的“${role}”角色已关闭，因此不运行检查。`,
+    roleOffEvents: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} 的“${role}”角色已关闭，因此不监视此事件。`,
     failingSince: ({ time }: Time) => `自 ${time} 起`,
     answersIn: ({ latency, usual }: { latency: string; usual: string }) =>
       `${latency} 响应；通常 ${usual}`,
@@ -1180,6 +1279,7 @@ export const deploymentMonitoringTranslations = {
     keyFlowReading: '正在读取遥测…',
     keyFlowUnavailable: '无法读取遥测。收集器上线后会恢复。',
     addCheckCollectorOwnership: '连接你的一台机器，然后重试添加检查。',
+    addCheckServiceAddressRequired: '此服务没有可供其他计算机检查的地址。',
     notChecked: '未检查',
     addACheck: '添加检查',
     keyFlowNoRequests: '没有请求',
@@ -1218,6 +1318,7 @@ export const deploymentMonitoringTranslations = {
   },
   'zh-Hant': {
     homeCheck: homeCheckTranslations['zh-Hant'],
+    ...metricCheckTranslations('zh-Hant'),
     title: '監控',
     description: '你執行的一切是否在線並正常回應。',
     needsYou: '需要你處理',
@@ -1234,8 +1335,15 @@ export const deploymentMonitoringTranslations = {
     collectorHistory24h: '收集器歷史 · 24 小時',
     waiting: '等待第一次檢查',
     staleState: ({ time }: Time) => `自 ${time} 起未檢查`,
+    lastResponse: ({ value }: { value: string }) => `上次回應 ${value}`,
+    lastResult: ({ value }: { value: string }) => `上次結果：${value}`,
     staleByline: ({ machine }: { machine: string }) =>
       `${machine} 負責此檢查，目前離線`,
+    roleOffByline: ({ machine }: { machine: string }) => `${machine} 不執行檢查`,
+    roleOffChecks: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} 的「${role}」角色已關閉，因此不執行檢查。`,
+    roleOffEvents: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} 的「${role}」角色已關閉，因此不監視此事件。`,
     failingSince: ({ time }: Time) => `自 ${time} 起`,
     answersIn: ({ latency, usual }: { latency: string; usual: string }) =>
       `${latency} 回應；通常 ${usual}`,
@@ -1288,6 +1396,7 @@ export const deploymentMonitoringTranslations = {
     keyFlowReading: '正在讀取遙測…',
     keyFlowUnavailable: '無法讀取遙測。收集器上線後會恢復。',
     addCheckCollectorOwnership: '連接你的一台機器，然後重試新增檢查。',
+    addCheckServiceAddressRequired: '此服務沒有可供其他電腦檢查的位址。',
     notChecked: '未檢查',
     addACheck: '新增檢查',
     keyFlowNoRequests: '沒有請求',

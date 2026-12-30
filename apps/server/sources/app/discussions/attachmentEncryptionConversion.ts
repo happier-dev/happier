@@ -161,21 +161,16 @@ export async function prepareDiscussionAttachmentAccountEncryptionConversions(in
         });
     }
 
-    const preparedEntries = await Promise.all(
-        conversionCandidates.map(async (candidate) => ({
-            key: candidate.key,
-            prepared: await preparePrivateBinaryConversion({
-                accountId: input.accountId,
-                source: candidate.source,
-                target: candidate.target,
-                stage: candidate.stage,
-                expectedContentSha256: candidate.expectedContentSha256,
-                open: openDiscussionAttachmentBytes,
-            }),
-        })),
-    );
-    for (const { key, prepared } of preparedEntries) {
-        if (prepared) result.set(key, prepared);
+    for (const candidate of conversionCandidates) {
+        const prepared = await preparePrivateBinaryConversion({
+            accountId: input.accountId,
+            source: candidate.source,
+            target: candidate.target,
+            stage: candidate.stage,
+            expectedContentSha256: candidate.expectedContentSha256,
+            open: openDiscussionAttachmentBytes,
+        });
+        if (prepared) result.set(candidate.key, prepared);
     }
     return result;
 }

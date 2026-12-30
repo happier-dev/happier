@@ -6,8 +6,9 @@ import type { VoiceCredentialSourceSelection } from '@happier-dev/protocol/accou
 import type { Settings } from '@/sync/domains/settings/settings';
 import type { SavedSecretReferenceResolution } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { projectVoiceProviderCredentialReadiness, type VoiceProviderCredentialReadinessProjection, type VoiceProviderRegistryEntry } from '@/voice/registry/providerRegistry';
+import { getBundledDirectSpeech } from '@/voice/registry/internalContributions';
 import { resolveVoiceProviderCredentialFact, type VoiceCredentialReadinessFact } from '@/voice/registry/readiness';
-import { resolveAccountVoiceCredentialSourceSelection, resolveAccountVoiceCredentialStatus, resolveSelectedVoiceCredentialRawGrants, type AccountVoiceCredentialStatus } from './accountVoiceCredential';
+import { projectVoiceCredentialAccessReviewRequirement, resolveAccountVoiceCredentialSourceSelection, resolveAccountVoiceCredentialStatus, resolveSelectedVoiceCredentialRawGrants, type AccountVoiceCredentialStatus } from './accountVoiceCredential';
 import type { VoiceConnectedAccountTargetEligibility } from './sourceEligibility';
 
 export type VoiceRawCredentialReadiness = Readonly<{
@@ -19,13 +20,6 @@ export type VoiceRawCredentialReadiness = Readonly<{
 }>;
 
 type VoiceSelectedSource = VoiceCredentialSourceSelection & Readonly<{ connectedAccountEligibility: VoiceConnectedAccountTargetEligibility }>;
-
-/** A person's own selected Saved Secret is already approved by linking it. */
-export function projectVoiceCredentialAccessReviewRequirement(
-  credential: AccountVoiceCredentialStatus,
-): 'linked' | 'approval_required' {
-  return credential.savedSecret?.entry?.relationship === 'owner' ? 'linked' : 'approval_required';
-}
 
 /** Page, Settings Action and speech/dictation share this selected-credential composition. */
 export function projectVoiceCredentialReadiness(input: Readonly<{
@@ -72,7 +66,10 @@ export function projectVoiceCredentialReadiness(input: Readonly<{
   let credential: VoiceCredentialReadinessFact = declaration.kind === 'speech' ? projected?.status ?? 'ready'
     : resolveVoiceProviderCredentialFact({ sourceKind: entry.source.kind, projectedCredential: projected,
       hasAccountCredentialSlot: Boolean(entry.accountCredentialSlot), hasAccountCredentialReference: savedSecret.status === 'ready' });
-  if (credential === 'ready' && declaration.kind === 'speech' && sourceSelection.kind !== 'none'
+  if (credential === 'ready' && !input.machineId && sourceSelection.kind === 'savedSecret' && getBundledDirectSpeech(entry)) {
+    // Another person's key is used only through a Machine, which holds the approval.
+    if (projectVoiceCredentialAccessReviewRequirement(savedSecret.savedSecret) !== 'linked') credential = 'machine_required';
+  } else if (credential === 'ready' && declaration.kind === 'speech' && sourceSelection.kind !== 'none'
     && resolveSelectedVoiceCredentialRawGrants({ declaration, contribution, selection: sourceSelection,
       access: { realm: 'daemon', phase: 'speech' } }).length > 0) {
     const raw = input.rawAuthorization;

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { readableMessageText } from '@/components/sessions/transcript/messageDisplayText';
-import { Animated, View } from 'react-native';
+import { Animated, Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Icon } from '@/components/ui/icons/Icon';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -29,7 +29,7 @@ import {
 } from '@happier-dev/plugin-ui/presentation';
 import type { UserMessageHistoryEntriesSnapshot } from '@/hooks/session/useUserMessageHistoryEntries';
 import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
-import { isEscapeKeyEvent } from '@/keyboard/escape';
+import { ESCAPE_LAYER_PRIORITIES, isEscapeKeyEvent, useEscapeLayer } from '@/keyboard/escape';
 import { formatKeybindingLabel } from '@/keyboard/bindings';
 import { resolveKeyboardPlatform } from '@/keyboard/runtime';
 import { t } from '@/text';
@@ -57,7 +57,8 @@ function describeRow(row: PromptPickerRow, labels: RowLabels): readonly MetaPart
     const tokens = row.tokens.map((text): MetaPart => ({ text, token: true }));
     if (row.kind === 'builtIn') return [{ text: t('agentInput.promptPicker.builtIn') }, ...tokens];
     const place = row.document.folderId ? labels.folderNames.get(row.document.folderId) : row.document.tags[0];
-    return [{ text: t('agentInput.promptPicker.library') }, ...tokens, ...(place ? [{ text: place }] : [])];
+    // Where a row comes from leads its line: the person or Team who shared it, else the person's own Library.
+    return [{ text: row.document.ownerDisplayName ?? t('agentInput.promptPicker.library') }, ...tokens, ...(place ? [{ text: place }] : [])];
 }
 
 const squash = (text: string) => text.replace(/\s+/g, ' ').replace(/(?:…|\.{3})$/, '').trim().toLowerCase();
@@ -158,9 +159,8 @@ function markArguments(markdown: string): string {
 }
 
 function PreviewText(props: Readonly<{ text: string; markdown: boolean }>) {
-    const text = promptPreviewDisplayText(props.text);
-    if (props.markdown) return <MarkdownView profile="widget" markdown={markArguments(text)} />;
-    return <Text selectable style={styles.previewText}>{text}</Text>;
+    if (props.markdown) return <MarkdownView profile="widget" markdown={markArguments(promptPreviewDisplayText(props.text))} />;
+    return <Text selectable style={styles.previewText}>{readableMessageText(props.text)}</Text>;
 }
 
 export function PromptPickerSkeletonRow(props: Readonly<{ testID?: string }>) {
@@ -189,13 +189,24 @@ export function PromptPickerSaveRow(props: Readonly<{
     const motion = useOverlayMotionAnimation({ visible: true, preset: SAVE_ROW_MOTION });
     const time = formatRelativeTimeShort(props.row.entry.createdAtMs, props.nowMs);
     const submit = form.canSave ? () => { void form.save(); } : undefined;
+    const nameRef = React.useRef<React.ElementRef<typeof FieldTextInput>>(null);
+    useEscapeLayer({
+        enabled: Platform.OS === 'web',
+        priority: ESCAPE_LAYER_PRIORITIES.inputEditing,
+        allowEditableTarget: true,
+        onEscape: event => {
+            if ((event as { target?: unknown }).target !== nameRef.current) return false;
+            props.onCancel();
+            return true;
+        },
+    });
     return <Animated.View style={[styles.row, styles.saveRow, motion.style]} testID={`prompt-picker-save:${props.row.id}`}>
         <View style={[styles.lead, styles.saveLead]}>
             <Icon name="chat" size={METRICS.glyphPx} color={theme.colors.text.secondary} />
         </View>
         <View style={styles.body}>
             <View style={styles.saveLine}>
-                <FieldTextInput testID="prompt-picker-save-name" accessibilityLabel={t('committedMessageActions.name')}
+                <FieldTextInput ref={nameRef} testID="prompt-picker-save-name" accessibilityLabel={t('committedMessageActions.name')}
                     value={form.title} onChangeText={form.setTitle} autoFocus selectTextOnFocus returnKeyType="done"
                     onSubmitEditing={submit} style={styles.saveField}
                     onKeyPress={(event) => {

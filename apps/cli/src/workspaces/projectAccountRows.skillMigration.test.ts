@@ -25,6 +25,8 @@ import { applyReachRulesChangeV1 } from '@happier-dev/protocol/reach/reachRulesC
 import { resolveSessionCapabilitiesV1 } from '@happier-dev/protocol/reach/resolveSessionCapabilitiesV1';
 import { createSessionOwnerMetadataV1, SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { resolveSessionProjectPromptStack } from '@/agent/prompting/coding/sessionProjectPromptStack';
+import { resolveCliVoicePromptStackBlocks } from '@/agent/prompts/library/resolveCliVoicePromptStackBlocks';
+import { readCliMemoryInheritedContext } from '@/session/actions/readCliMemoryInheritedContext';
 import { ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordSchemaV1';
 import { resolveRunnerSkills } from '@/prompts/skills/runtime/resolveRunnerSkills';
 import { publishRunnerSkillNotice } from '@/prompts/skills/runtime/publishRunnerSkillNotice';
@@ -154,6 +156,22 @@ for (const failure of ['ready', 'preserved', 'shared', 'first-launch', 'first-sh
       await runWithServerHttpBaseUrl(base, async () => {
         setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
           settingsVersion: 7, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
+        if (failure === 'ready') {
+          const voiceBlocks = await resolveCliVoicePromptStackBlocks({
+            credentials, serverId, sessionId: 'session', machineId: 'machine', directory: '/repo',
+            sessionMetadata: { workspaceId: 'checkout', projectId: 'project', machineId: 'machine', path: '/repo' },
+            accountEntries: [], profileEntries: [],
+          });
+          expect(voiceBlocks.join('\n')).toContain('name: generic');
+          expect(voiceBlocks.join('\n')).not.toContain('name: skill');
+          expect(effects).toEqual([]);
+
+          // Choosing where a memory goes only reads the Project; the next Session start adds the skill rule.
+          const inherited = await readCliMemoryInheritedContext({ credentials, serverId, context: { surface: 'cli' },
+            snapshot: { revision: 1, machineId: 'machine', metadata: { workspaceId: 'checkout', projectId: 'project', path: '/repo' } } });
+          expect(inherited.projectEntries.map(({ id }) => id)).toEqual(['old-skill', 'generic']);
+          expect(effects).toEqual([]);
+        }
         if (failure === 'first-launch' || failure === 'first-shared' || failure === 'private-first-launch'
           || failure === 'provided-reach' || failure === 'rules-conflict') {
           await refreshActivePromptLibraryCatalog({ credentials });
@@ -213,14 +231,25 @@ for (const failure of ['ready', 'preserved', 'shared', 'first-launch', 'first-sh
           if (failure !== 'rules-conflict') return;
         }
         if (failure === 'ready') {
+          const readCount = artifactReads.length;
+          const migratedEntry = { ...entry('old-session-entry', 'previous-skill'), skillMigrationV1: true };
+          const reopened = await prepareSessionStackSkillMigration({ work: { promptStack: [migratedEntry] } }, { credentials });
+          const readsOnReopen = artifactReads.slice(readCount);
           const readsBeforeStartup = artifactReads.length;
           const preparation = await prepareSessionStackSkillMigration({ work: { promptStack: [
-            entry('skill-first', 'skill'), entry('generic', 'generic'), entry('skill-repeat', 'skill'),
+            migratedEntry, entry('skill-first', 'skill'), entry('generic', 'generic'), entry('skill-repeat', 'skill'),
           ] } }, { credentials });
           expect(preparation).toMatchObject({ status: 'ready', migration: { skillIds: new Set(['skill']) } });
           expect(artifactReads.slice(readsBeforeStartup)).toEqual([
             { projection: 'headers', artifactIds: ['skill', 'generic'] },
           ]);
+          expect(reopened).toEqual({ status: 'ready' });
+          expect(readsOnReopen).toEqual([]);
+          await expect(resolveSessionProjectPromptStack({ credentials, serverId, machineId: 'machine', directory: '/repo',
+            metadata: { workspaceId: 'checkout', projectId: 'project', path: '/repo' } })).resolves.toMatchObject({
+            projectKey: 'project', skillMigration: { status: 'ready' },
+          });
+          expect(effects).toEqual(['rules']);
         }
         const read = await readProjectAccountRows({ credentials, serverId, publication: 'installed' });
         if (failure === 'shared') {
@@ -342,7 +371,14 @@ for (const failure of ['ready', 'preserved', 'shared', 'first-launch', 'first-sh
             expect(selected.skills.items[1]).toMatchObject({ selected: false, reason: 'session_removed',
               decidedBy: { ruleId: 'profile-rule' } });
             const firstSelection = metadata.skillSelectionV1;
+            const readsBeforeReopen = artifactReads.length;
             const repeatedPreparation = await prepareSessionStackSkillMigration(metadata, { credentials });
+            expect(artifactReads.slice(readsBeforeReopen)).toEqual(expect.arrayContaining([
+              { projection: 'headers', artifactIds: expect.arrayContaining(['skill', 'account-skill', 'profile-skill']) },
+            ]));
+            expect(artifactReads.slice(readsBeforeReopen)).not.toContainEqual({
+              projection: 'headers', artifactIds: ['skill', 'generic'],
+            });
             await applyStartupMetadataUpdateToSession({ session: { updateMetadata: updater => { metadata = updater(metadata); } },
               next: createTestMetadata(), mode: 'start', permissionModeOverride: null,
               stackSkillMigration: repeatedPreparation.status === 'ready' ? repeatedPreparation.migration : undefined });

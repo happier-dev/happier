@@ -62,7 +62,7 @@ export function createWorkBoardWidgetActionPortV1(port: Pick<WorkBoardArtifactPo
         throw error;
       }
     },
-    async apply(surface, intent, _context, signal) {
+    async apply(surface, intent, context, signal) {
       try {
         if (surface.owner.kind !== 'workBoard') return failure('widget_placement_unsupported');
         if (intent.kind === 'group_create' || intent.kind === 'group_add' || intent.kind === 'group_ungroup'
@@ -105,7 +105,7 @@ export function createWorkBoardWidgetActionPortV1(port: Pick<WorkBoardArtifactPo
           case 'inputs_reset': domain = { ...target, kind: 'widget_inputs_reset', ...(intent.paths ? { paths: [...intent.paths] } : {}) }; break;
           case 'network': domain = { ...target, kind: 'widget_network', network: intent.network }; break;
         }
-        const result = await port.apply(domain, signal);
+        const result = await port.apply(domain, signal, context);
         const board = result.boards.find(board => board.id === target.boardId)!;
         const item = ordered(board, surface).find(item => item.instance.id === instanceId);
         return { ok: true, result: { ref: callerRef, instance: item?.instance ?? null,

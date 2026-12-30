@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { z } from '../../zodRuntimePolicy.js';
 import { createActionExecutor, type ActionExecutorDeps } from '../actionExecutor.js';
+import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '../actionExecutionResult.js';
 import { createWorkflowActionExecutor, normalizeWorkflowActionThrownError, type WorkflowActionFailureDiagnosticV1 } from './workflowAccountActions.js';
 import { createWorkflowDefinitionActions, type WorkflowDefinitionArtifactOperations } from './workflowDefinitions.js';
 import { createWorkflowAccountRunActionOwner } from './workflowRunActions.js';
@@ -44,6 +45,23 @@ function executor(invalidStoredHeader = false, readFailure?: unknown,
 }
 
 describe('workflow Action refusal classification', () => {
+  it('keeps the plugin runtime refusal when a Workflow start cannot load the Task action', () => {
+    const code = 'plugin_account_execution_artifact_unavailable';
+    const recovery = 'Update Happier to install the bundled plugin’s Account runtime, then try again.';
+    const details = { name: 'PluginError', code, message: recovery, actionHandlerInvocation: 'notStarted' };
+    const pluginFailure = createActionExecuteFailureError({
+      ok: false, errorCode: code, error: recovery, effectAttempted: false, details,
+    });
+
+    const result = normalizeWorkflowActionThrownError(pluginFailure, undefined, true, 'workflow.run.start');
+
+    expect(WorkflowActionFailureV1Schema.parse(result)).toMatchObject({
+      ok: false, errorCode: code, error: recovery, effectAttempted: false,
+      failureCause: { phase: 'workflow.run.start', errorCode: code },
+    });
+    expect(result).not.toHaveProperty('details');
+  });
+
   it.each([
     { name: 'initial malformed repository source', code: 'invalid_input', phase: 'workflow.definition.get', details: {
       code: 'workflow_document_invalid_yaml', issues: [], yamlLocation: { line: 5, column: 1 },
@@ -52,6 +70,8 @@ describe('workflow Action refusal classification', () => {
     } },
     { name: 'repository filesystem CAS refusal', code: 'currentness_conflict', phase: 'workflow.definition.update',
       details: { errorCode: 'hash_mismatch' } },
+    { name: 'a checker that cannot be kept read-only', code: 'role_policy_unenforceable', phase: 'workflow.run.start',
+      details: { code: 'role_policy_unenforceable', blockId: 'check', field: 'checker' } },
   ])('retains $name through the real Workflow failure normalizer', ({ code, phase, details }) => {
     const result = normalizeWorkflowActionThrownError(Object.assign(new Error(code), { code, details }), undefined, true, phase);
     expect(WorkflowActionFailureV1Schema.parse(result)).toMatchObject({ ok: false, errorCode: code, details });
@@ -61,6 +81,27 @@ describe('workflow Action refusal classification', () => {
     }), undefined, true, phase);
     expect(malformed).toMatchObject({ ok: false, errorCode: 'storage_unavailable' });
     expect(malformed).not.toHaveProperty('details');
+  });
+  it('keeps the existing typed Workflow refusal when a direct start includes a private choice name', () => {
+    const code = 'target_unavailable';
+    const details = { code, reason: 'profile_unavailable' };
+    const named = { ...details, name: 'Release checklist' };
+    expect(ActionExecuteFailureSchema.parse({ ok: false, errorCode: code, error: code, details: named }))
+      .toHaveProperty('details.name', named.name);
+    const result = normalizeWorkflowActionThrownError(Object.assign(new Error(code), { code, details: named }),
+      undefined, true, 'workflow.run.start');
+    expect(WorkflowActionFailureV1Schema.parse(result)).toMatchObject({ ok: false, errorCode: code, details });
+    expect(result).not.toHaveProperty('details.name');
+  });
+  it('explains the Copy once refusal in public direct Run failures', () => {
+    const code = 'target_unavailable';
+    const details = { code, reason: 'workspace_unavailable', errorCode: 'project_files_copy_unavailable' };
+    const result = normalizeWorkflowActionThrownError(Object.assign(new Error(code), { code, details }),
+      undefined, true, 'workflow.run.start');
+    expect(WorkflowActionFailureV1Schema.parse(result)).toMatchObject({ ok: false, errorCode: code, details });
+    expect(result.error).toContain('Copy once');
+    expect(result.error).toContain('Git clone');
+    expect(result.error).toContain('No folder');
   });
   it.each([
     [z.string(), 42, ''],

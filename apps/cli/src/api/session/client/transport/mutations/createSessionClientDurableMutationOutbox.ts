@@ -39,6 +39,7 @@ import {
     markAuthoritativeSessionClientDurableMutationDeadLettersRecovered,
     parseDaemonSessionClientDurableMutation,
     parseRuntimeSessionClientDurableMutation,
+    readUnconfirmedRuntimeTurnBegin,
     recoverAuthoritativeSessionClientDurableMutationDeadLetters,
     resolveSessionClientDurableMutationDeadLetterIdentity,
     resolveSessionClientDurableMutationReferencedPrerequisiteMaxEntries,
@@ -70,6 +71,7 @@ import {
 import { createSerializedWorkQueueDiagnostics } from '@/utils/serializedWorkQueueDiagnostics';
 import type {
     AgentStateRequestSettlementMutationV1,
+    DaemonSessionStopHoldMutation,
     DaemonUsageLimitRecoveryFieldMutation,
     DaemonWorkStateFieldMutation,
     PersistedTranscriptMessageAppendMutationV1,
@@ -137,6 +139,8 @@ function isRequiredTurnBegin(mutation: OutboxMutation, turnId: string | undefine
 }
 
 type GenericSessionClientDurableMutationOutbox = Readonly<{
+    enqueueStopHold(mutation: DaemonSessionStopHoldMutation): Promise<void>;
+    hasPendingStopHold(): boolean;
     enqueueAcceptedPendingSettlement(operation: AcceptedPendingSettlement): Promise<void>;
     enqueueAgentStateRequestSettlement(mutation: AgentStateRequestSettlementMutationV1, onPersisted?: () => void): Promise<Readonly<{ persisted: boolean; delivered: boolean }>>;
     enqueueSessionTurnMutation(mutation: SessionTurnMutationV1, options?: Readonly<{
@@ -249,6 +253,8 @@ type CreateGenericSessionClientDurableMutationOutboxParams = Readonly<{
     sessionId: string;
     persistenceContext?: SessionClientDurableMutationPersistenceContext;
     initialRegisteredSessionStateFieldMutations?: readonly RegisteredSessionStateFieldMutationV1[];
+    stopHoldAccountId?: string;
+    deliverStopHold?: (mutation: DaemonSessionStopHoldMutation) => Promise<boolean>;
     flushOnReady?: boolean;
     supportsSocketDelivery?: boolean;
     isDeliveryActive?: () => boolean;
@@ -613,7 +619,7 @@ function readQueuedMutationObservedAt(mutation: QueuedSessionClientDurableMutati
     if (mutation.kind === 'transcript_message_append') {
         return Number.isFinite(mutation.payload.updatedAt) ? mutation.payload.updatedAt : mutation.createdAt;
     }
-    if (mutation.kind === 'agent_state_request_settlement') return mutation.createdAt;
+    if (mutation.kind === 'agent_state_request_settlement' || mutation.kind === 'daemon_session_stop_hold') return mutation.createdAt;
     const observedAt = mutation.payload.observedAt;
     return Number.isFinite(observedAt) ? observedAt : mutation.createdAt;
 }
@@ -895,6 +901,12 @@ function createGenericSessionClientDurableMutationOutbox(
                 if (!reopenedOutbox && options?.awaitDelivery) throw new Error('Accepted Turn publication is unavailable');
                 await reopenedOutbox?.enqueueSessionTurnMutation(mutation, options);
             },
+            enqueueStopHold: async (mutation) => {
+                const handle = await resolveReopened();
+                if (!handle) throw new Error('Stop hold journal is closed');
+                await handle.enqueueStopHold(mutation);
+            },
+            hasPendingStopHold: () => reopenedHandle?.hasPendingStopHold() ?? false,
             enqueueSessionEnd: async (mutation) => { await (await resolveReopened())?.enqueueSessionEnd(mutation); },
             enqueueTranscriptMessage: async (mutation, opts) => (
                 await (await resolveReopened())?.enqueueTranscriptMessage(mutation, opts)
@@ -1022,6 +1034,12 @@ function createGenericSessionClientDurableMutationOutbox(
                     handle.isDeliveryActive?.() !== false && handle.deliverTranscriptMessageMutation !== undefined),
                 isShuttingDown: () => [...handles.values()]
                     .some((handle) => handle.isShuttingDown?.() === true),
+                deliverStopHold: async (mutation) => {
+                    const handle = [...handles.values()].find(candidate =>
+                        candidate.stopHoldAccountId === mutation.accountId
+                        && candidate.isDeliveryActive?.() !== false && candidate.deliverStopHold !== undefined);
+                    return await handle?.deliverStopHold?.(mutation) ?? false;
+                },
                 deliverAgentStateRequestSettlement: async (mutation) => {
                     const deliver = [...handles.values()].reverse().find(handle =>
                         handle.isDeliveryActive?.() !== false && handle.deliverAgentStateRequestSettlement !== undefined
@@ -1081,6 +1099,11 @@ function createGenericSessionClientDurableMutationOutbox(
                 ...operation, signal: AbortSignal.any([operation.signal, deliveryWaitAbort.signal]),
             });
         },
+        enqueueStopHold: async (mutation) => {
+            if (handleClosed) throw new Error('Stop hold journal is closed');
+            await sharedEntry.outbox.enqueueStopHold(mutation);
+        },
+        hasPendingStopHold: () => sharedEntry.outbox.hasPendingStopHold(),
         enqueueAgentStateRequestSettlement: async (mutation, onPersisted) => {
             if (handleClosed) return { persisted: false, delivered: false };
             return await sharedEntry.outbox.enqueueAgentStateRequestSettlement(mutation, onPersisted);
@@ -1319,9 +1342,14 @@ export function createRuntimeSessionClientDurableMutationOutbox(params: Readonly
 export type ExactDaemonSessionTurnEndMutationV1 = ExactSessionTurnEndMutationV1;
 
 export type DaemonSessionClientDurableMutationOutbox = Readonly<{
+    enqueueStopHold(mutation: DaemonSessionStopHoldMutation): Promise<void>;
+    hasPendingStopHold(): boolean;
     enqueueExactTurnEnd(mutation: ExactDaemonSessionTurnEndMutationV1): Promise<void>;
-    enqueueUsageLimitRecovery(mutation: DaemonUsageLimitRecoveryFieldMutation): Promise<void>;
-    enqueueWorkState(mutation: DaemonWorkStateFieldMutation, opts?: Readonly<{ signal?: AbortSignal }>): Promise<void>;
+    enqueueUsageLimitRecovery(
+        mutation: DaemonUsageLimitRecoveryFieldMutation,
+        awaitDeliverySignal?: AbortSignal,
+    ): Promise<void>;
+    enqueueWorkState(mutation: DaemonWorkStateFieldMutation, opts?: Readonly<{ signal?: AbortSignal }>): Promise<unknown>;
     enqueueTranscriptMessage(
         mutation: TranscriptMessageAppendMutationV1,
         opts?: TranscriptMessageAdmissionOptions,
@@ -1354,7 +1382,9 @@ export function createDaemonSessionClientDurableMutationOutbox(params: Readonly<
     deliverUsageLimitRecovery?: (
         mutation: DaemonUsageLimitRecoveryFieldMutation,
     ) => Promise<boolean | Readonly<{ delivered: boolean; settlement: 'applied' | 'superseded' }>>;
-    deliverWorkState?: (mutation: DaemonWorkStateFieldMutation) => Promise<boolean>;
+    deliverWorkState?: (mutation: DaemonWorkStateFieldMutation) => Promise<RegisteredSessionStateFieldDeliveryResult>;
+    stopHoldAccountId?: string;
+    deliverStopHold?: (mutation: DaemonSessionStopHoldMutation) => Promise<boolean>;
     deliverTranscriptMessage?: (
         mutation: TranscriptMessageAppendMutationV1,
     ) => Promise<boolean>;
@@ -1382,8 +1412,8 @@ export function createDaemonSessionClientDurableMutationOutbox(params: Readonly<
                     if (mutation.fieldId === 'runtime.workState'
                         && mutation.source === 'daemon'
                         && mutation.deliveryClass === 'durable_required') {
-                        const delivered = await params.deliverWorkState?.(mutation as DaemonWorkStateFieldMutation) ?? false;
-                        return { delivered, settlement: 'applied' as const };
+                        const result = await params.deliverWorkState?.(mutation as DaemonWorkStateFieldMutation) ?? false;
+                        return typeof result === 'boolean' ? { delivered: result, settlement: 'applied' as const } : result;
                     }
                     if (
                         mutation.fieldId !== 'runtime.usageLimitRecovery'
@@ -1403,19 +1433,37 @@ export function createDaemonSessionClientDurableMutationOutbox(params: Readonly<
             : {}),
     });
     return {
+        enqueueStopHold: (mutation) => journal.enqueueStopHold(mutation),
+        hasPendingStopHold: () => journal.hasPendingStopHold(),
         async enqueueExactTurnEnd(mutation) {
             const queued = createQueuedSessionTurnMutation(mutation as SessionTurnMutationV1);
             if (parseDaemonSessionClientDurableMutation(queued, params.sessionId).mutations.length !== 1) {
                 throw new Error('Daemon mutation custody accepts only an exact end for the expected session turn');
             }
+            // Home refuses the end of a turn it has not seen start. A host that died before its start was
+            // confirmed left it in its journal, and the next host would send it later: a turn without an end.
+            const begin = await readUnconfirmedRuntimeTurnBegin({
+                activeServerDir: configuration.activeServerDir, sessionId: params.sessionId, turnId: mutation.turnId,
+            });
+            if (begin) await journal.enqueueSessionTurnMutation(begin);
             await journal.enqueueSessionTurnMutation(mutation as SessionTurnMutationV1);
         },
-        async enqueueUsageLimitRecovery(mutation) {
+        async enqueueUsageLimitRecovery(mutation, awaitDeliverySignal) {
             const queued = createQueuedRegisteredSessionStateFieldMutation(mutation);
             if (parseDaemonSessionClientDurableMutation(queued, params.sessionId).mutations.length !== 1) {
                 throw new Error('Daemon mutation custody accepts only daemon-authored usage-limit recovery fields');
             }
-            await journal.enqueueRegisteredSessionStateFieldMutation(mutation);
+            if (awaitDeliverySignal) {
+                const result = await journal.enqueueRegisteredSessionStateFieldMutationAndWaitForDelivery(
+                    mutation, { signal: awaitDeliverySignal },
+                );
+                awaitDeliverySignal.throwIfAborted();
+                if (result.status !== 'applied' && result.status !== 'unchanged' && result.status !== 'superseded') {
+                    throw new Error(`daemon_usage_limit_recovery_delivery_${result.status}`);
+                }
+            } else {
+                await journal.enqueueRegisteredSessionStateFieldMutation(mutation);
+            }
         },
         async enqueueWorkState(mutation, opts) {
             const queued = createQueuedRegisteredSessionStateFieldMutation(mutation);
@@ -1429,6 +1477,7 @@ export function createDaemonSessionClientDurableMutationOutbox(params: Readonly<
             if (result.status !== 'applied' && result.status !== 'unchanged' && result.status !== 'superseded') {
                 throw new Error(`daemon_work_state_delivery_${result.status}`);
             }
+            return 'committedProjection' in result ? result.committedProjection : undefined;
         },
         async enqueueTranscriptMessage(mutation, opts) {
             const queued = createQueuedTranscriptMessage(mutation);
@@ -2262,6 +2311,11 @@ function createGenericSessionClientDurableMutationOutboxInstance(
     }
 
     async function deliver(mutation: QueuedSessionClientDurableMutation): Promise<DurableMutationDeliveryOutcome> {
+        if (mutation.kind === 'daemon_session_stop_hold') {
+            return { delivered: await runWithServerHttpBaseUrl(serverUrl, async () =>
+                await params.deliverStopHold?.(mutation.payload) ?? false) };
+        }
+
         if (mutation.kind === 'agent_state_request_settlement') {
             if (!params.deliverAgentStateRequestSettlement) throw new Error('Request settlement delivery owner is unavailable');
             return await params.deliverAgentStateRequestSettlement(mutation.payload);
@@ -3446,6 +3500,15 @@ function createGenericSessionClientDurableMutationOutboxInstance(
             });
             await settled;
         },
+        async enqueueStopHold(mutation) {
+            if (mutation.sessionId !== params.sessionId) throw new Error('Stop hold belongs to another Session');
+            const result = await enqueue({ kind: 'daemon_session_stop_hold', mutationId: mutation.hold.requestId,
+                payload: mutation, createdAt: mutation.hold.requestedAtMs, attempts: 0, nextAttemptAt: 0 },
+            { awaitFlush: false, retainOnPersistenceFailure: false });
+            if (!result.persisted) throw new Error('Stop hold journal admission failed');
+        },
+        hasPendingStopHold: () => mutations.some(mutation => mutation.kind === 'daemon_session_stop_hold')
+            || inFlightMutations.some(mutation => mutation.kind === 'daemon_session_stop_hold'),
         async enqueueAgentStateRequestSettlement(mutation, onPersisted) {
             if (mutation.sessionId !== params.sessionId) throw new Error('Request settlement belongs to another Session');
             return await enqueue({ kind: 'agent_state_request_settlement', mutationId: mutation.mutationId,

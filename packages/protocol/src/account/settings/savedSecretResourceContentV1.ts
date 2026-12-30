@@ -1,5 +1,10 @@
+import { yieldToEventLoop } from '../../crypto/yieldToEventLoop.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import tweetnacl from 'tweetnacl';
+import { hmac } from '@noble/hashes/hmac.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { makeOwnedResourceIdV1, mayRecognizeOwnedResourceIdV1, recognizesOwnedResourceIdV1 } from '../../crypto/keyDerivation.js';
+import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 export { parseSavedSecretPasskeyImportV1, type SavedSecretPasskeyImportResultV1 } from './savedSecretPasskeyImportV1.js';
@@ -11,6 +16,12 @@ export {
   HostedWorkerSecretPinV1Schema,
   isHostedWorkerConsentAllowedOnE2eeAccount,
   isHomeCloudSessionConsent,
+  HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1,
+  isHostedDeploymentSavedSecretConsentV1,
+  isBrokerHostedSavedSecretConsentV1,
+  readBrokerSavedSecretConsentV1,
+  type BrokerHostedSavedSecretConsentV1,
+  type SavedSecretBrokerEntryV1,
   type HomeCloudSessionCredentialCopyV1,
   type HostedWorkerSecretServiceV1,
   type HostedWorkerSecretPurposeV1,
@@ -19,19 +30,18 @@ export {
 } from './savedSecretResourceContentSchemaV1.js';
 
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
-import { sealEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
+import type { PluginWebhookEndpointIdV1 } from '../../plugins/webhooks/endpointV1.js';
+import type { HomeCloudSessionEmailEndpointV1 } from './savedSecretResourceContentSchemaV1.js';
+export type { HomeCloudSessionEmailEndpointV1 } from './savedSecretResourceContentSchemaV1.js';
 import {
   AccountRecipientKeyUnavailableError,
   resolveResourceSealRecipientV1,
+  type VerifyResourceRecipientV1,
   sealAccountRecipientDataKey,
   type OwnAccountSealActorV1,
 } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import type { ItemRecipientAdmissionV1 } from '../../teams/itemShareRecordV1.js';
-import { computeContentPublicKeyFingerprint } from '../../machines/identity/contentPublicKeyFingerprint.js';
-import type {
-  SavedSecretResourceEnvelopeCensusRecipientV1,
-  SavedSecretResourceRecipientEnvelopeV1,
-} from './savedSecretCatalogV1.js';
+import type { SavedSecretResourceEnvelopeCensusRecipientV1 } from './savedSecretCatalogV1.js';
 import {
   formatSharedSavedSecretRefV1,
 } from './savedSecretReferenceV1.js';
@@ -44,6 +54,8 @@ import {
   SavedSecretExternalSourceV1Schema,
   type SavedSecretExternalSourceV1,
   isHomeCloudSessionConsent,
+  projectSavedSecretBrokerMarkerV1,
+  matchesSavedSecretBrokerMarkerV1,
   type HomeCloudSessionCredentialCopyV1,
   type HostedWorkerSecretConsentV1,
   SavedSecretResourceSourceV1Schema,
@@ -73,52 +85,6 @@ export type {
 export { describeSavedSecretResourceContentV1, SavedSecretStorageDescriptorV1Schema,
   type SavedSecretStorageDescriptorV1 } from './savedSecretResourceContentSchemaV1.js';
 
-/**
- * Seal one verified recipient's existing resource DEK. Audience/census policy
- * remains with the caller that owns it; this is the canonical envelope codec.
- */
-export function sealSavedSecretResourceRecipientEnvelopeV1(params: Readonly<{
-  resourceDataKey: Uint8Array;
-  recipientContentPublicKey: Uint8Array;
-  /** A verified census may retain its authoritative binding rather than recomputing it. */
-  recipientContentPublicKeyFingerprint?: string;
-  randomBytes: (length: number) => Uint8Array;
-}>): SavedSecretResourceRecipientEnvelopeV1 {
-  if (!(params.recipientContentPublicKey instanceof Uint8Array)
-    || params.recipientContentPublicKey.length !== tweetnacl.box.publicKeyLength) {
-    throw new Error('saved_secret_recipient_content_public_key_unavailable');
-  }
-  return {
-    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-      purpose: 'saved-secret',
-      suite: 'legacy',
-      dataKey: params.resourceDataKey,
-      recipientPublicKey: params.recipientContentPublicKey,
-      randomBytes: params.randomBytes,
-    }), 'base64'),
-    recipientContentPublicKeyFingerprint: params.recipientContentPublicKeyFingerprint
-      ?? computeContentPublicKeyFingerprint(params.recipientContentPublicKey),
-  };
-}
-
-/** The resource census owns recipient authority/readiness; only owed ready envelopes are sealed. */
-export function prepareSavedSecretResourceRecipientEnvelopesV1(params: Readonly<{
-  recipients: readonly SavedSecretResourceEnvelopeCensusRecipientV1[];
-  resourceDataKey: Uint8Array;
-  randomBytes: (length: number) => Uint8Array;
-}>): readonly Readonly<{ recipientAccountId: string; encryptedDataKey: string; recipientContentPublicKeyFingerprint: string }>[] {
-  return params.recipients.flatMap(recipient => recipient.readiness.status !== 'available'
-    || recipient.envelopeStatus === 'prepared' ? [] : [{
-      recipientAccountId: recipient.account.accountId,
-      ...sealSavedSecretResourceRecipientEnvelopeV1({
-        resourceDataKey: params.resourceDataKey,
-        recipientContentPublicKey: decodeBase64(recipient.readiness.contentPublicKey, 'base64'),
-        recipientContentPublicKeyFingerprint: recipient.readiness.contentPublicKeyFingerprint,
-        randomBytes: params.randomBytes,
-      }),
-    }]);
-}
-
 /** Client custody identifies the actor even when it cannot supply a current key. */
 export type AccountResourceSealActorV1 = OwnAccountSealActorV1 & Readonly<{
   sealOwnDataKey?: (dataKey: Uint8Array) => Promise<string | undefined>;
@@ -136,6 +102,7 @@ export async function sealSavedSecretResourceRecipientEnvelopesV1(params: Readon
   purpose: 'saved-secret' | 'private-label' | 'machine-preset';
   homeId?: string | null;
   freshKey?: boolean;
+  verifyRecipient?: VerifyResourceRecipientV1;
   actor: AccountResourceSealActorV1 | null;
   /** The Home names who is owed a key. This decides who may have it, so an unrecorded recipient stays owed. */
   admits: ItemRecipientAdmissionV1;
@@ -151,7 +118,8 @@ export async function sealSavedSecretResourceRecipientEnvelopesV1(params: Readon
       throw new AccountRecipientKeyUnavailableError(!row.signedXWingRecipient && row.readiness.status === 'unavailable'
         ? row.readiness.reason : 'encryption_setup_required');
     }
-    const recipient = await resolveResourceSealRecipientV1({ ...row, homeId: params.homeId, accountId, actor: params.actor });
+    if (prepared.length > 0) await yieldToEventLoop();
+    const recipient = await resolveResourceSealRecipientV1({ ...row, homeId: params.homeId, accountId, actor: params.actor }, params.verifyRecipient);
     if (!recipient) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
     const ownEnvelope = isOwnAccount && params.freshKey && params.purpose === 'machine-preset'
       ? await params.actor?.sealOwnDataKey?.(params.resourceDataKey) : undefined;
@@ -168,14 +136,43 @@ export async function sealSavedSecretResourceRecipientEnvelopesV1(params: Readon
   return prepared;
 }
 
+export function makeOwnedSavedSecretIdV1(ownKey: Uint8Array, randomBytes: (length: number) => Uint8Array): string {
+  return makeOwnedResourceIdV1('saved-secret', ownKey, randomBytes);
+}
+
+export const mayRecognizeOwnedSavedSecretIdV1 = mayRecognizeOwnedResourceIdV1;
+
+export function recognizesOwnedSavedSecretIdV1(ownKey: Uint8Array, resourceId: string): boolean {
+  return recognizesOwnedResourceIdV1('saved-secret', ownKey, resourceId);
+}
+
+function savedSecretOwnerProofInput(resourceId: string, content: unknown): Uint8Array {
+  return new TextEncoder().encode(createCanonicalJsonSigningInput(['happier:saved-secret:content:v1', resourceId, content]));
+}
+
+function validSavedSecretOwnerProof(
+  resourceId: string, content: unknown, ownerProof: unknown, ownerKeys: readonly Uint8Array[],
+): boolean {
+  if (typeof ownerProof !== 'string') return false;
+  const proof = decodeBase64(ownerProof, 'base64url');
+  const input = savedSecretOwnerProofInput(resourceId, content);
+  return ownerKeys.some(key => tweetnacl.verify(proof, hmac(sha256, key, input)));
+}
+
+type SavedSecretOwnerKeys = Readonly<{
+  /** Current Account key first, followed by authenticated predecessor keys. */
+  ownerKeys?: readonly Uint8Array[];
+}>;
+
 const EncryptedSavedSecretResourcePayloadV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   resourceId: z.string(),
   mode: z.literal('e2ee'),
   content: SavedSecretResourceContentV1Schema,
+  ownerProof: z.optional(z.unknown()),
 }));
 
-type SealSavedSecretResourceStoredContentV1Params =
+type SealSavedSecretResourceStoredContentV1Params = (
   | Readonly<{
       resourceId: string;
       mode: 'plain';
@@ -189,17 +186,29 @@ type SealSavedSecretResourceStoredContentV1Params =
       randomBytes: (length: number) => Uint8Array;
       /** The person allows this one key for scheduled and Cloud starts, so their Home gets a copy it can read. */
       allowHomeUse?: boolean;
-    }>;
+    }>) & SavedSecretOwnerKeys;
 
 export function sealSavedSecretResourceStoredContentV1(
   params: SealSavedSecretResourceStoredContentV1Params,
 ): SavedSecretResourceStoredContentV1 {
   formatSharedSavedSecretRefV1(params.resourceId);
   const content = SavedSecretResourceContentV1Schema.parse(params.content);
+  const entry = content.v === 1 || content.v === 4 ? content.brokerEntry : undefined;
+  const ref = entry?.signedEntry.entry.ref;
+  if (ref && (!('savedSecret' in ref) || ref.savedSecret !== params.resourceId)) {
+    throw new Error('Broker entry is for another Saved Secret');
+  }
+  const broker = entry ? { broker: projectSavedSecretBrokerMarkerV1(entry) } : {};
+  const ownerKey = params.ownerKeys?.[0];
+  const ownerProof = ownerKey
+    ? encodeBase64(hmac(sha256, ownerKey, savedSecretOwnerProofInput(params.resourceId, JSON.parse(JSON.stringify(content)))), 'base64url')
+    : undefined;
 
   if (params.mode === 'plain') {
-    return { t: 'plain', v: content, storage: describeSavedSecretResourceContentV1(content) };
+    return SavedSecretResourceStoredContentV1Schema.parse({ t: 'plain', v: content,
+      ...(ownerProof ? { ownerProof } : {}), storage: describeSavedSecretResourceContentV1(content), ...broker });
   }
+  if (content.v === 4 || (entry && params.allowHomeUse)) throw new Error('Invalid Broker Saved Secret storage');
   if (params.resourceDataKey.length !== tweetnacl.secretbox.keyLength) {
     throw new Error(`Invalid resource DEK length: ${params.resourceDataKey.length}`);
   }
@@ -213,6 +222,7 @@ export function sealSavedSecretResourceStoredContentV1(
     resourceId: params.resourceId,
     mode: 'e2ee',
     content,
+    ownerProof,
   }));
   if (plaintext.byteLength > SAVED_SECRET_RESOURCE_MAX_ENCRYPTED_PAYLOAD_UTF8_BYTES_V1) {
     throw new Error('Saved Secret resource encrypted payload exceeds the maximum size');
@@ -222,12 +232,12 @@ export function sealSavedSecretResourceStoredContentV1(
   combined.set(nonce);
   combined.set(boxed, nonce.length);
   if (params.allowHomeUse && content.v !== 1) throw new Error('Only a key that is saved here can be allowed for the Home');
-  return { t: 'encrypted', c: encodeBase64(combined, 'base64'), storage: describeSavedSecretResourceContentV1(content),
+  return { t: 'encrypted', c: encodeBase64(combined, 'base64'), storage: describeSavedSecretResourceContentV1(content), ...broker,
     ...(params.allowHomeUse && content.v === 1 ? { homeCopy: {
       consent: { service: 'always_on' as const, purpose: 'cloud_session' as const }, value: content.value } } : {}) };
 }
 
-type OpenSavedSecretResourceStoredContentV1Params =
+type OpenSavedSecretResourceStoredContentV1Params = (
   | Readonly<{
       resourceId: string;
       mode: 'plain';
@@ -238,18 +248,24 @@ type OpenSavedSecretResourceStoredContentV1Params =
       mode: 'e2ee';
       storedContent: unknown;
       resourceDataKey: Uint8Array;
-    }>;
+    }>) & SavedSecretOwnerKeys;
 
 export function openSavedSecretResourceStoredContentV1(
   params: OpenSavedSecretResourceStoredContentV1Params,
 ): SavedSecretResourceContentV1 | null {
   try {
     formatSharedSavedSecretRefV1(params.resourceId);
+    const ownerKeys = params.ownerKeys ?? [];
+    const recognized = ownerKeys.some(key => recognizesOwnedSavedSecretIdV1(key, params.resourceId));
     const storedContent = createStoredReadSchema(SavedSecretResourceStoredContentV1Schema).safeParse(params.storedContent);
     if (!storedContent.success) return null;
 
     if (params.mode === 'plain') {
-      return storedContent.data.t === 'plain' ? storedContent.data.v : null;
+      if (storedContent.data.t !== 'plain') return null;
+      const raw = params.storedContent;
+      if (recognized && !(raw && typeof raw === 'object' && 'v' in raw
+        && validSavedSecretOwnerProof(params.resourceId, raw.v, storedContent.data.ownerProof, ownerKeys))) return null;
+      return storedContent.data.v;
     }
     if (
       storedContent.data.t !== 'encrypted'
@@ -276,7 +292,12 @@ export function openSavedSecretResourceStoredContentV1(
     ) {
       return null;
     }
-    return payload.data.content;
+    if (recognized && !validSavedSecretOwnerProof(params.resourceId, decoded.content, payload.data.ownerProof, ownerKeys)) return null;
+    const content = payload.data.content;
+    if (content.v === 4 || !matchesSavedSecretBrokerMarkerV1(storedContent.data.broker, content.v === 1 ? content.brokerEntry : undefined)) {
+      return null;
+    }
+    return content;
   } catch {
     return null;
   }
@@ -294,10 +315,13 @@ export function prepareSavedSecretResourceUpdateContentV1(params: Readonly<{
   accountMode: 'plain' | 'e2ee';
   storedContent: unknown;
   resourceDataKey?: Uint8Array | null;
+  /** Owner row identity for replacing an unavailable plain value with a newly supplied value. */
+  replacement?: Pick<SavedSecretResourceContentV1, 'name' | 'kind'>;
   nextName?: string;
   nextValue?: string;
   nextSource?: SavedSecretExternalSourceV1;
   cloudSessionCredential?: HomeCloudSessionCredentialCopyV1;
+  cloudSessionEmailEndpoint?: HomeCloudSessionEmailEndpointV1 & Readonly<{ endpointId: PluginWebhookEndpointIdV1 }>;
   withdrawHostedWorkerConsent?: HostedWorkerSecretConsentV1;
   /**
    * The person allows this encrypted key for scheduled and Cloud starts, in this save. Every save without it ends that
@@ -308,17 +332,28 @@ export function prepareSavedSecretResourceUpdateContentV1(params: Readonly<{
   toMode?: 'plain' | 'e2ee';
   /** The update Action stops here: it neither encrypts a Home-managed value unasked nor hands an encrypted one to the Home. */
   refuseStorage?: (reason: SavedSecretStorageRefusalV1) => never;
-}>): Readonly<{
+}> & SavedSecretOwnerKeys): Readonly<{
   content: SavedSecretResourceContentV1;
   mode: 'plain' | 'e2ee';
   toMode?: 'plain' | 'e2ee';
   allowHomeUse?: true;
 }> | null {
-  const current = params.resourceMode === 'plain'
-    ? openSavedSecretResourceStoredContentV1({ resourceId: params.resourceId, mode: 'plain', storedContent: params.storedContent })
-    : params.resourceDataKey ? openSavedSecretResourceStoredContentV1({ resourceId: params.resourceId, mode: 'e2ee',
-        storedContent: params.storedContent, resourceDataKey: params.resourceDataKey }) : null;
+  const ownerKeys = params.accountMode === 'e2ee' ? params.ownerKeys : undefined;
+  const common = { resourceId: params.resourceId, storedContent: params.storedContent, ownerKeys };
+  const opened = params.resourceMode === 'plain'
+    ? openSavedSecretResourceStoredContentV1({ ...common, mode: 'plain' })
+    : params.resourceDataKey ? openSavedSecretResourceStoredContentV1({ ...common, mode: 'e2ee',
+        resourceDataKey: params.resourceDataKey }) : null;
+  const current = opened ?? (
+    params.replacement && params.resourceMode === 'plain' && params.nextValue !== undefined
+    && ownerKeys?.some(key => recognizesOwnedSavedSecretIdV1(key, params.resourceId))
+      ? { v: 1 as const, ...params.replacement, value: params.nextValue }
+      : null
+  );
   if (!current) return null;
+  if ((current.v === 4 || (current.v === 1 && current.brokerEntry))
+    && (params.nextValue !== undefined || params.nextSource !== undefined
+      || params.allowHomeUse || (params.toMode && params.toMode !== params.resourceMode))) return null;
   // Imported RP/credential identity belongs to the source export. Ordinary
   // edits may rename it or convert custody, never remap or flatten the key.
   if (current.v === 2 && current.source.kind === 'passkey'
@@ -338,12 +373,20 @@ export function prepareSavedSecretResourceUpdateContentV1(params: Readonly<{
   // An encrypted key loses its Allow with any save, so withdrawing it changes nothing else.
   if (withdrawal && updated.v !== 3 && !(updated.v === 1 && params.resourceMode === 'e2ee' && isHomeCloudSessionConsent(withdrawal))) return null;
   if (params.cloudSessionCredential && (updated.v !== 3 || params.accountMode !== 'e2ee' || withdrawal)) return null;
+  const email = params.cloudSessionEmailEndpoint;
+  if (email && (updated.v !== 3 || params.resourceMode !== 'plain' || withdrawal)) return null;
   const next = updated.v === 3 ? { ...updated,
     ...(withdrawal ? { hostedWorkerConsents: updated.hostedWorkerConsents.filter(consent =>
       consent.service !== withdrawal.service || consent.purpose !== withdrawal.purpose) } : {}),
     ...(params.cloudSessionCredential ? { cloudSessionCredential: params.cloudSessionCredential } : {}),
+    ...(email ? { cloudSessionEmailEndpoints: { ...updated.cloudSessionEmailEndpoints,
+      [email.endpointId]: { mailbox: email.mailbox, receivingAddress: email.receivingAddress },
+    } } : {}),
   } : updated;
-  if (next.v === 3 && withdrawal && isHomeCloudSessionConsent(withdrawal)) delete next.cloudSessionCredential;
+  if (next.v === 3 && withdrawal && isHomeCloudSessionConsent(withdrawal)) {
+    delete next.cloudSessionCredential;
+    delete next.cloudSessionEmailEndpoints;
+  }
   const content = SavedSecretResourceContentV1Schema.safeParse({ ...next,
     ...(params.nextName === undefined ? {} : { name: params.nextName }),
   });
@@ -357,6 +400,7 @@ export function prepareSavedSecretResourceUpdateContentV1(params: Readonly<{
   if (params.allowHomeUse && (mode !== 'e2ee' || content.data.v !== 1 || withdrawal)) return null;
   return { content: content.data, mode,
     ...(params.toMode !== undefined || mode !== params.resourceMode || params.cloudSessionCredential
+      || (email && params.accountMode === 'e2ee')
       || (params.accountMode === 'e2ee' && (withdrawal ? isHomeCloudSessionConsent(withdrawal) : renameOnly && mode === 'plain')) ? { toMode: mode } : {}),
     ...(params.allowHomeUse ? { allowHomeUse: true as const } : {}),
   };

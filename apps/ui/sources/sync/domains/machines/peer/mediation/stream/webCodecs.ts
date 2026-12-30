@@ -23,7 +23,8 @@ export type LiveStreamWebCodecsAdapter = Readonly<{
         type: 'keyframe' | 'delta';
         payload: Uint8Array;
         timestampUs?: number;
-    }>) => Promise<void>;
+        /** `false`: skipped, the browser takes deltas only after a key frame. */
+    }>) => Promise<void | false>;
     close: () => void;
 }>;
 
@@ -64,7 +65,7 @@ type BrowserCanvasSurface = {
 };
 
 type PendingDecode = {
-    resolve: () => void;
+    resolve: (skipped?: false) => void;
     reject: (error: Error) => void;
 };
 
@@ -89,12 +90,12 @@ export function resolveBrowserLiveStreamWebCodecsSupport(scope: unknown = global
 export function createBrowserLiveStreamWebCodecsAdapter(input: Readonly<{
     scope?: unknown;
     getCanvas?: () => BrowserCanvasSurface | null;
-    onDecoderError?: (reasonCode: 'webcodecs_decoder_error') => void;
+    onDecoderError?: (reasonCode: 'webcodecs_decoder_error' | 'webcodecs_decode_failed') => void;
     /** The picture's own size, told with the first decoded frame and again when it changes. */
     onFrameSize?: (size: Readonly<{ width: number; height: number }>) => void;
 }> = {}): LiveStreamWebCodecsAdapter {
     const scope = input.scope ?? globalThis;
-    let decoder: BrowserVideoDecoder | null = null;
+    let decoder: { instance: BrowserVideoDecoder; description?: Uint8Array } | null = null;
     let encodedVideoChunkCtor: BrowserEncodedVideoChunkConstructor | null = null;
     let cachedCanvas: BrowserCanvasSurface | null = null;
     let cachedContext: CanvasRenderingContext2D | null = null;
@@ -119,7 +120,7 @@ export function createBrowserLiveStreamWebCodecsAdapter(input: Readonly<{
     const close = (): void => {
         if (!decoder) return;
         try {
-            decoder.close();
+            decoder.instance.close();
         } finally {
             decoder = null;
             encodedVideoChunkCtor = null;
@@ -177,6 +178,7 @@ export function createBrowserLiveStreamWebCodecsAdapter(input: Readonly<{
     };
 
     const handleDecoderError = (): void => {
+        decoder = null;
         input.onDecoderError?.('webcodecs_decoder_error');
         rejectPendingDecodes(new Error('webcodecs_decoder_error'));
     };
@@ -190,16 +192,21 @@ export function createBrowserLiveStreamWebCodecsAdapter(input: Readonly<{
             const webCodecsScope = getWebCodecsScope(scope);
             const VideoDecoderCtor = webCodecsScope.VideoDecoder as BrowserVideoDecoderConstructor;
             const chunkCtor = webCodecsScope.EncodedVideoChunk as BrowserEncodedVideoChunkConstructor;
+            const activeDescription = decoder?.description;
+            if (activeDescription?.length === description.length
+                && activeDescription.every((byte, index) => byte === description[index])) return {};
             close();
             encodedVideoChunkCtor = chunkCtor;
-            decoder = new VideoDecoderCtor({
+            const instance = new VideoDecoderCtor({
                 output: handleOutputFrame,
                 error: handleDecoderError,
             });
-            decoder.configure({
+            decoder = { instance };
+            instance.configure({
                 codec: buildMachineLiveStreamAvcCodecStringV1(description),
                 description,
             });
+            decoder.description = description;
             return {};
         },
         decode: async ({ type, payload, timestampUs }) => {
@@ -210,14 +217,14 @@ export function createBrowserLiveStreamWebCodecsAdapter(input: Readonly<{
             }
 
             const EncodedVideoChunkCtor = encodedVideoChunkCtor;
-            await new Promise<void>((resolveDecode, rejectDecode) => {
+            return await new Promise<void | false>((resolveDecode, rejectDecode) => {
                 const pending: PendingDecode = {
                     resolve: resolveDecode,
                     reject: rejectDecode,
                 };
                 const slot = pendingDecodes.push(pending) - 1;
                 try {
-                    decoder?.decode(new EncodedVideoChunkCtor({
+                    decoder?.instance.decode(new EncodedVideoChunkCtor({
                         type: type === 'keyframe' ? 'key' : 'delta',
                         timestamp: timestampUs ?? 0,
                         data: payload,
@@ -230,7 +237,13 @@ export function createBrowserLiveStreamWebCodecsAdapter(input: Readonly<{
                             pendingHead = 0;
                         }
                     }
+                    if (type === 'delta' && error instanceof Error && error.name === 'DataError') {
+                        resolveDecode(false);
+                        return;
+                    }
                     rejectDecode(error instanceof Error ? error : new Error('webcodecs_decode_failed'));
+                    input.onDecoderError?.('webcodecs_decode_failed');
+                    close();
                 }
             });
         },

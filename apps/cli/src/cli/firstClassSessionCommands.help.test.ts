@@ -71,7 +71,9 @@ describe('first-class CLI session command help', () => {
         terminalRuntime: null,
       });
 
-      expect(output.text()).toContain('happier history <session-id-or-prefix-or-tag> [--machine-id <machineId>]');
+      expect(output.text()).toMatch(
+        /^happier history <session-id-or-prefix-or-tag> \[--server-id <serverId>\] \[--machine-id <machineId>\]/,
+      );
       expect(output.text()).toContain('([--tail N|--limit N]');
       expect(output.text()).toContain('| --follow [--jsonl])');
     } finally {

@@ -60,13 +60,13 @@ function pageRows(): readonly CapturedPageRow[] {
     return (legendListState.data ?? []) as readonly CapturedPageRow[];
 }
 
-async function renderPage() {
+async function renderPage(sourceGroups = groups) {
     legendListState.data = null;
     await renderScreen(
         <ProviderModelManager
             scope={{ kind: 'agent', agentTargetKey: 'agent:happier.agent.claude/claude' }}
             nativeModels={[{ id: 'opus', name: 'Opus', hidden: false }]}
-            groups={groups}
+            groups={sourceGroups}
             showHidden
             grouping={grouping}
             onSetVisibility={() => {}}
@@ -117,15 +117,17 @@ async function renderConnectionPage(modelCount: number) {
 }
 
 describe('ProviderModelManagerPage', () => {
-    it('retains an off-source sheet when there are no native or listed Provider models', async () => {
+    it('keeps an explicitly hidden large source on its existing Browse route', async () => {
         legendListState.data = null;
+        const onOpenConnection = vi.fn();
         await renderScreen(
             <ProviderModelManager
                 scope={{ kind: 'agent', agentTargetKey: 'agent:happier.agent.claude/claude' }}
                 nativeModels={[]}
-                groups={groups}
+                groups={connectionGroups(MODEL_ROWS_PER_SEGMENT + 1)}
                 showHidden={false}
                 grouping={{ ...grouping, isSourceShown: () => false }}
+                onOpenConnection={onOpenConnection}
                 onSetVisibility={() => {}}
                 onRequestClose={() => {}}
                 page={{ header: <></>, title: '' }}
@@ -136,6 +138,15 @@ describe('ProviderModelManagerPage', () => {
         const header = await renderScreen(source!.render());
         expect(header.getTextContent()).toContain('Custom · Work');
         expect(pageRows().map(row => row.key)).not.toContain('models:empty');
+
+        const controls = await renderScreen(pageRows().find(row => row.key === 'models:controls')!.render());
+        expect(controls.findByTestId('provider-model-manager.filter')).toBeNull();
+        const footer = await renderScreen(pageRows().find(row => row.key === `models:source-footer:source:${connectionId}`)!.render());
+        const browse = footer.findAllByTestId(`provider-model-manager.browse:source:${connectionId}`)
+            .find(node => typeof node.props.onPress === 'function');
+        expect(browse).toBeDefined();
+        await React.act(async () => { browse!.props.onPress(); });
+        expect(onOpenConnection).toHaveBeenCalledWith(connectionId);
     });
 
     it('keeps a short connection list free of a filter toolbar: its actions sit with the summary line', async () => {
@@ -154,13 +165,54 @@ describe('ProviderModelManagerPage', () => {
         expect(controls.findByTestId('connection-list-action')).not.toBeNull();
     });
 
-    it('carries no filter or toolbar on a grouped agent page: its bulk operations live in the page header', async () => {
-        const controls = await renderPage();
+    it('keeps individually short sources free of a filter when their combined count exceeds one segment', async () => {
+        const shortGroups = connectionGroups(10);
+        const controls = await renderPage([
+            ...shortGroups,
+            { ...shortGroups[0]!, connectionId: ProviderConnectionIdSchema.parse('pc_other') },
+        ]);
 
         expect(pageRows().map((row) => row.key)).not.toContain('models:summary');
         expect(controls.findByTestId('provider-model-manager.filter')).toBeNull();
         expect(controls.findByTestId('provider-model-manager.show-all')).toBeNull();
         expect(controls.findByTestId('provider-model-manager.menu.trigger')).toBeNull();
+    });
+
+    it('renders only the pinned rows and Browse for a 400-model source on first view', async () => {
+        const agentTargetKey = 'agent:happier.agent.claude/claude';
+        const secondConnectionId = ProviderConnectionIdSchema.parse('pc_other');
+        await renderScreen(
+            <ProviderModelManager
+                scope={{ kind: 'agent', agentTargetKey }}
+                nativeModels={[]}
+                groups={[
+                    ...connectionGroups(400),
+                    { ...groups[0]!, connectionId: secondConnectionId },
+                ]}
+                showHidden
+                grouping={{
+                    ...grouping,
+                    defaultRef: { providerConnectionId: connectionId, modelId: 'm101' },
+                    favoriteRefs: [{ agentTargetKey, providerConnectionId: connectionId, modelId: 'm208' }],
+                }}
+                onSetVisibility={() => {}}
+                onRequestClose={() => {}}
+                page={{ header: <></>, title: '' }}
+            />,
+        );
+
+        const firstView = pageRows();
+        const gatewayRows = firstView.filter(row => row.key.startsWith(`models:rows:source:${connectionId}:`));
+        expect(gatewayRows).toHaveLength(1);
+        const pins = await renderScreen(gatewayRows[0]!.render());
+        expect(pins.getTextContent()).toContain('Model 101');
+        expect(pins.getTextContent()).toContain('Model 208');
+        expect(pins.getTextContent()).not.toContain('Model 399');
+        const browse = firstView.find(row => row.key === `models:source-footer:source:${connectionId}`);
+        expect(browse).toBeDefined();
+        const footer = await renderScreen(browse!.render());
+        expect(footer.getTextContent()).toContain('Browse 400 models');
+        expect(firstView[firstView.indexOf(browse!) + 1]?.key).toBe(`models:source:source:${secondConnectionId}`);
     });
 
     it('explains the three row controls once, above the source sheets of an agent list', async () => {

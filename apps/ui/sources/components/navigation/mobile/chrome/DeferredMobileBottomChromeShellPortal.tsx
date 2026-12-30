@@ -6,7 +6,7 @@ import { usePresentedDetailNavigationChrome } from '@/components/appShell/rightS
 import { useGlobalSearchParams, usePathname } from '@/components/appShell/workspace/destinationRoute';
 import { useWorkspaceNavigationActive } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { parseSessionPaneUrlState } from '@/components/sessions/panes/url/sessionPaneUrlState';
-import { useSurfaceAnchorPathname } from '@/components/sessions/shell/surface/sessionSurfaceAnchorPathname';
+import { useSurfaceRouteAnchor } from '@/components/sessions/shell/surface/sessionSurfaceAnchorPathname';
 import { isMobileWorkspaceCockpitEnabled } from '@/components/workspaceCockpit/mobileWorkspaceExperience';
 import { useSessionCockpitBottomChromeHeightSetter } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { useSetting } from '@/sync/domains/state/storage';
@@ -40,7 +40,7 @@ function ShellBottomChromePreloadReservation(): null {
     const auth = useAuth();
     const deviceType = useDeviceType();
     const pathname = usePathname();
-    const anchorPathname = useSurfaceAnchorPathname(pathname);
+    const { anchorPathname } = useSurfaceRouteAnchor(pathname);
     const params = useGlobalSearchParams<Record<string, string | string[]>>();
     const mobileWorkspaceExperience = useSetting('mobileWorkspaceExperienceV1');
     const detailNavigation = usePresentedDetailNavigationChrome();

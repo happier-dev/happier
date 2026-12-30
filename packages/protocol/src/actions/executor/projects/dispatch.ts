@@ -1,14 +1,14 @@
 import { PROJECT_SOURCE_READ_PUBLISHED_SETUP_ROLE_V1 } from '../../specs/projectSourcesActionIdsV1.js';
 import { createProjectFromStarter } from './starters.js';
 import { PROJECT_STARTER_CREATE_ACTION_ID_V1 } from '../../specs/projectStartersActionIdsV1.js';
-import type { ProjectStarterCreateInputV1 } from '../../../projects/starters/createV1.js';
+import { ProjectStarterCreateInputV1Schema, type ProjectStarterCreateInputV1 } from '../../../projects/starters/createV1.js';
 import { PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1 } from '../../specs/projectSourcesActionIdsV1.js';
 import { readSourceSetupRequirementsV1 } from '../../../projects/projectSetupChangeV1.js';
 import { ArtifactActionOutputSchemasV1 } from '../../../artifacts/artifactActionsV1.js';
 import { createActionExecuteFailureError } from '../../actionExecutionResult.js';
 import { isWorkspaceActionId } from '../../workspaceActionFamily.js';
 import { completeActionResult } from '../resultProjection.js';
-import { isProjectActionIdV1, isProjectFiniteActionIdV1, PROJECT_SETUP_SET_ACTION_ID_V1, PROJECT_SETUP_SET_CHILD_ACTION_IDS_V1 } from '../../projectActionIdsV1.js';
+import { isProjectActionIdV1, isProjectFiniteActionIdV1, PROJECT_SETUP_SET_ACTION_ID_V1, PROJECT_SETUP_SET_CHILD_ACTION_IDS_V1, TEST_INBOX_ADDRESS_CREATE_ACTION_ID_V1, TEST_INBOX_CODE_READ_ACTION_ID_V1 } from '../../projectActionIdsV1.js';
 import { isProjectSetupSetChildInputV1 } from '../../../projects/projectSetupSetV1.js';
 import { isProjectDefinitionActionId } from '../../projectDefinitionActionFamily.js';
 import type { ProjectContextUpdateInputV1Schema } from '../../../projects/projectContextV1.js';
@@ -16,7 +16,8 @@ import { OpenProjectResultV1Schema, type OpenProjectInputV1Schema } from '../../
 import { prepareApprovalRequest } from '../approvalPreparation.js';
 import { computeActionReviewDigestV1 } from '../../decisionAuthority.js';
 import { isPresentUserHostInvocation, isHomeAdmittedPresentUserHostInvocation } from '../../invocationAuthority.js';
-import { projectNativeJsonValueForTransport } from '../../../json/strictJsonValue.js';
+import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../../../json/strictJsonValue.js';
+import type { ProjectSessionDefaultsV1 } from '../../../projects/projectSessionDefaultsV1.js';
 import { invokeHostReviewedChildV1, readHostAdmittedReviewedParentV1 } from '../deploymentRoleChild.js';
 import { isRpcError, readRpcErrorCode, RPC_ERROR_CODES } from '../../../rpc/errors.js';
 import { isPluginError } from '../../../plugins/errors.js';
@@ -78,7 +79,8 @@ export async function dispatchProjectsDispatch1(inv: Pick<CoreInvocation, 'actio
       } }) };
   }
   if (actionId === PROJECT_STARTER_CREATE_ACTION_ID_V1) {
-    const input = parsed.data as AdmittedActionInputById[typeof PROJECT_STARTER_CREATE_ACTION_ID_V1];
+    const input = ProjectStarterCreateInputV1Schema.safeParse(parsed.data).data;
+    if (!input) return { ok: false, errorCode: 'action_operation_unavailable', error: 'action_operation_unavailable' };
     return createProjectFromStarter(input,
       (childId, childInput) => ctx.hostReviewedChild?.invoke({ action: childId, role: childId, input: projectNativeJsonValueForTransport(childInput) })
         ?? Promise.resolve({ ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' }));
@@ -97,6 +99,14 @@ export async function dispatchProjectsDispatch1(inv: Pick<CoreInvocation, 'actio
           return completeActionResult(await deps.projectsPagesList(input, ctx));
         }
 
+        if (actionId === TEST_INBOX_ADDRESS_CREATE_ACTION_ID_V1) {
+          return { ok: true, result: { address: `qa-${globalThis.crypto.randomUUID()}@example.test` } };
+        }
+        if (actionId === TEST_INBOX_CODE_READ_ACTION_ID_V1
+          && !ctx.executionRunWorkflowRunId && ctx.actionCaller?.kind !== 'workflowRun'
+          && (ctx.actionCaller?.kind === 'session' || (ctx.surface !== 'cli' && ctx.surface !== 'rpc' && ctx.surface !== 'api'))) {
+          return { ok: false, errorCode: 'test_inbox_workflow_required', error: 'test_inbox_workflow_required' };
+        }
         if (isProjectActionIdV1(actionId)) {
           if (!deps.projectAction) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
           const reviewedParent = isProjectFiniteActionIdV1(actionId)
@@ -181,7 +191,7 @@ export async function dispatchProjectsDispatch2(inv: Pick<CoreInvocation, 'actio
 
         if (actionId === 'projects.visibility.set') {
           if (!deps.projectsVisibilitySet) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:projects.visibility.set' };
-          return completeActionResult(await deps.projectsVisibilitySet(data as AdmittedActionInputById['projects.visibility.set'], ctx));
+          return { ok: true, result: await deps.projectsVisibilitySet(data as AdmittedActionInputById['projects.visibility.set'], ctx) };
         }
 
         if (actionId === 'projects.organization.update') {
@@ -223,39 +233,51 @@ export async function dispatchProjectsDispatch2(inv: Pick<CoreInvocation, 'actio
   return null;
 }
 
-export async function readProjectSourceProfileChange(
+type ProjectDefaultsApprovalFacts = Pick<ActionExecutorContext, 'approvalProfileChange' | 'projectSessionDefaultsPermissionChange'>;
+
+function compareProjectDefaultsForApproval(
+  defaults: ProjectSessionDefaultsV1 | null | undefined,
+  current: ProjectSessionDefaultsV1 | null | undefined,
+): ProjectDefaultsApprovalFacts {
+  return {
+    ...(defaults?.approvalProfileId !== current?.approvalProfileId && { approvalProfileChange: true }),
+    ...((defaults?.startAsPresetId !== current?.startAsPresetId
+      || !sameStrictJsonValue(defaults?.permissionModeByAgentTargetKey ?? {}, current?.permissionModeByAgentTargetKey ?? {})) && { projectSessionDefaultsPermissionChange: true }),
+  };
+}
+
+export async function readProjectSourceDefaultsApprovalFacts(
   input: z.infer<typeof ProjectSourcesUpdateInputV1Schema>,
   readSource: ActionExecutorDeps['projectSourcesRead'],
   context: ActionExecutorContext,
-): Promise<Pick<ActionExecutorContext, 'approvalProfileChange'> | ActionExecuteFailure> {
+): Promise<ProjectDefaultsApprovalFacts | ActionExecuteFailure> {
   const patch = input.patch.sessionDefaults;
   if (!patch) return {};
-  const replacement = patch.defaults?.approvalProfileId;
   // The leaf CAS guarantees there is no incumbent when this creation succeeds.
-  if (patch.expectedRevision === 'absent') return { approvalProfileChange: replacement !== undefined };
+  if (patch.expectedRevision === 'absent') return compareProjectDefaultsForApproval(patch.defaults, undefined);
   if (!readSource) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:projects.sources.read' };
   const current = await readSource({ serverId: input.serverId, sourceId: input.sourceId },
     { ...context, onTransportIssued: undefined });
   if ('errorCode' in current) return current;
   if (!current.ok) return { ok: false, errorCode: current.error, error: current.error };
-  return { approvalProfileChange: current.sessionDefaults?.revision !== patch.expectedRevision
-    || replacement !== current.sessionDefaults?.defaults?.approvalProfileId };
+  return current.sessionDefaults?.revision === patch.expectedRevision
+    ? compareProjectDefaultsForApproval(patch.defaults, current.sessionDefaults.defaults) : { approvalProfileChange: true };
 }
 
 /** The personal sibling of the Source default above: same patch, read from the person's own Project row. */
-export async function readProjectOrganizationProfileChange(
+export async function readProjectOrganizationDefaultsApprovalFacts(
   input: z.infer<typeof ProjectOrganizationUpdateInputV1Schema>,
   readDefaults: ActionExecutorDeps['projectsSessionDefaultsGet'],
   context: ActionExecutorContext,
-): Promise<Pick<ActionExecutorContext, 'approvalProfileChange'>> {
+): Promise<ProjectDefaultsApprovalFacts> {
   const patch = input.sessionDefaults;
   if (!patch) return {};
-  const replacement = patch.defaults?.approvalProfileId;
-  if (patch.expectedRevision === 'absent') return { approvalProfileChange: replacement !== undefined };
+  if (patch.expectedRevision === 'absent') return compareProjectDefaultsForApproval(patch.defaults, undefined);
   const current = await readDefaults?.({ projectRef: input.projectRef }, { ...context, onTransportIssued: undefined });
   const row = current && !('ok' in current) ? current.personalDefaultsRow : null;
   // An unreadable or moved row cannot show that the profile stays the same.
-  return { approvalProfileChange: row?.revision !== patch.expectedRevision || replacement !== row?.defaults?.approvalProfileId };
+  return row?.revision === patch.expectedRevision
+    ? compareProjectDefaultsForApproval(patch.defaults, row.defaults) : { approvalProfileChange: true };
 }
 
 /** The person's own record of whom they share a Project with is kept with the change itself. */

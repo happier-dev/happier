@@ -5,6 +5,10 @@ description: Observe and interact with sessions through host-owned services.
 
 Use `context.services.sessions` for host-mediated session access. The root service can list, resolve, and watch session summaries. `sessions.current` exposes the current invocation session when available; `sessions.get(id)` returns a bounded service for another authorized session.
 
+In 0.3 development builds, pass `context.signal` with
+`await sessions.get(id, { signal: context.signal })` to cancel the Session
+lookup with the invocation. A cancelled lookup throws `plugin_operation_aborted`.
+
 In 0.3 development builds, use `sessions.watch({ sessionId }, listener)` when
 you need only one Session's summary. The host reads and delivers changes for
 that Session under the same access rules. Dispose the watch when it is no
@@ -39,6 +43,13 @@ if (sent.status === 'rejected') {
 `SessionHandle.watch(...)` separately observes summary changes, message events
 (including structured message parts), and activity events. Those observed
 event shapes are not additional `send(...)` variants.
+
+In 0.3 development, consumers that read the transcript with their own cursor
+can pass `{ includeMessages: false }` as the second argument. The watch emits
+activity and a `changed` event on attachment and on updates such as committed
+output, permission changes, Session activity and reconnects. Session activity
+supplies the ephemeral wakes. The consumer reads transcript pages with its own
+cursor. A wake can keep the same Session sequence.
 
 The published handle also exposes `listSystemRecords`, `upsertSystemRecord`,
 `readSystemRecord`, and `deleteSystemRecord`. Publication does not make plugin

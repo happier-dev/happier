@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { computePluginUiArtifactFileSetSha256DigestV1 } from '@happier-dev/protocol/plugins/ui';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { cleanupStagedNpmCompatiblePluginArchive, stageNpmCompatiblePluginArchive } from '../archive/stage';
 import { createTestNpmTarball, sriSha512, type TestTarEntry } from '../testkit/npmTarball';
 import { cleanupStagedNpmArtifactCandidate, stageDownloadedNpmArtifactCandidate } from './stage';
 import type { DownloadedNpmArtifactCandidate } from './types';
@@ -278,10 +279,60 @@ async function createCandidateFixture(overrides: FixtureOverrides = {}): Promise
 }
 
 describe('stageDownloadedNpmArtifactCandidate', () => {
+  it.each(['en', 'sv'])('stages the same multi-file Hosted Web artifact with %s collation', async (locale) => {
+    const artifactId = 'panel-web';
+    const entry = 'hosted-web/panel-web/index.html';
+    const files = [
+      { relativePath: 'hosted-web/panel-web/\u00e4.css', bytes: Buffer.from('body { color: red; }\n') },
+      { relativePath: entry, bytes: Buffer.from('<!doctype html><link rel="stylesheet" href="\u00e4.css">\n') },
+    ];
+    const overrides = {
+      uiArtifactBytes: files[1]!.bytes,
+      uiArtifactsBody: JSON.stringify({ version: 2, entries: [{
+        artifactId, tier: 'hostedWeb', entry,
+        files: files.map(({ relativePath, bytes }) => uiArtifactFile(relativePath, bytes)),
+        digest: computePluginUiArtifactFileSetSha256DigestV1(files),
+        builtWith: { staging: 'staticDirectory' },
+        hostUiApiRange: '^1.0.0',
+      }] }),
+    };
+    const cssPath = `package/dist/happier-plugin-ui/${files[0]!.relativePath}`;
+    const fixture = await createCandidateFixture({
+      ...overrides, extraEntries: [{ name: cssPath, body: files[0]!.bytes }],
+    });
+    const changed = await createCandidateFixture({
+      ...overrides, extraEntries: [{ name: cssPath, body: Buffer.from('body { color: tan; }\n') }],
+    });
+    const stageArchive = ({ candidate, stagingParentPath }: typeof fixture) => stageNpmCompatiblePluginArchive({
+      archivePath: candidate.artifactPath,
+      byteLength: candidate.byteLength,
+      integrity: candidate.source.integrity,
+      archiveDigestSha256: candidate.archiveDigestSha256,
+      stagingParentPath,
+    });
+    const localeCompare = String.prototype.localeCompare;
+    const collation = vi.spyOn(String.prototype, 'localeCompare').mockImplementation(function (this: string, other) {
+      return localeCompare.call(this, other, locale);
+    });
+    try {
+      const npm = await stageDownloadedNpmArtifactCandidate(fixture);
+      const archive = await stageArchive(fixture);
+      if (npm.ok) await cleanupStagedNpmArtifactCandidate(npm.candidate);
+      if (archive.ok) await cleanupStagedNpmCompatiblePluginArchive(archive.candidate);
+      await expect(stageArchive(changed)).resolves.toMatchObject({
+        ok: false, rejection: { code: 'ui_artifact_digest_mismatch' },
+      });
+      expect({ npm, archive }).toMatchObject({ npm: { ok: true }, archive: { ok: true } });
+    } finally {
+      collation.mockRestore();
+    }
+  });
+
   it('admits an npm-scoped happier plugin through archive staging', async () => {
-    const fixture = await createCandidateFixture({ packageName: '@happier-dev/plugins-asciinema', manifestId: 'happier.asciinema' });
+    const packageName = '@happier-dev/plugins-stage-fixture';
+    const fixture = await createCandidateFixture({ packageName, manifestId: 'happier.npm-stage-fixture' });
     const result = await stageDownloadedNpmArtifactCandidate({
-      candidate: { ...fixture.candidate, source: { ...fixture.candidate.source, packageName: '@happier-dev/plugins-asciinema' } },
+      candidate: { ...fixture.candidate, source: { ...fixture.candidate.source, packageName } },
       stagingParentPath: fixture.stagingParentPath,
     });
     expect(result).toMatchObject({ ok: true });

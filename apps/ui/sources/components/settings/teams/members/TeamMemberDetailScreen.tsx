@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { TeamLeaveAction } from './TeamLeaveAction';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import {
     type TeamActionIdV1,
@@ -619,7 +620,8 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
 
     const management = membership.management;
     const canOpenSource = management.kind !== 'native' && context.team.capabilities.manageAuthentication;
-    const hasLifecycleActions = membership.capabilities.suspend
+    const canLeave = membership.accountId === context.scope.accountId && context.team.capabilities.leave;
+    const hasLifecycleActions = canLeave || membership.capabilities.suspend
         || membership.capabilities.reactivate
         || membership.capabilities.remove;
     // An admin finds no Remove on an owner's page: the row it would stand in says who has it.
@@ -734,7 +736,7 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
                     <Item
                         testID="team-member-seat-pending"
                         title={t('teams.billing.requestedTitle')}
-                        subtitle={t('teams.billing.requestedChange')}
+                        subtitle={t('teams.billing.waitsOnSeats')}
                         subtitleLines={0}
                         mode="info"
                         showChevron={false}
@@ -805,7 +807,9 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
                                 : membership.role === 'guest'
                                     ? t('teams.billing.footnoteGuest')
                                     : t('teams.billing.footnoteSeat')}
-                        trailing={membership.capabilities.remove ? (
+                        trailing={canLeave ? (
+                            <TeamLeaveAction context={context} testID="team-member-leave" presentation="button" />
+                        ) : membership.capabilities.remove ? (
                             <RoundButton
                                 testID="team-member-remove"
                                 size="small"

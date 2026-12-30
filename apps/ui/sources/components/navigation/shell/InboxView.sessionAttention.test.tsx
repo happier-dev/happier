@@ -203,6 +203,8 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
     router: { push: pushSpy, replace: replaceSpy },
 }).module);
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: key => key }));
+vi.mock('@/components/ui/popover/Popover', async original =>
+    (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(original));
 vi.mock('expo-image', () => ({ Image: 'Image' }));
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('@/track/tracking', () => ({ tracking: null }));
@@ -244,13 +246,22 @@ describe('InboxView session attention', () => {
 
         expect(tree!.findAllByTestId('inbox.session_attention.session-1')).toHaveLength(1);
         expect(tree!.findAllByType(PermissionPromptCard)).toHaveLength(1);
-        expect(tree!.findAllByType(UserActionPromptCard)).toHaveLength(1);
+        expect(screen.findByTestId('inbox.question.ask_1.choice:0')).not.toBeNull();
 
         const text = screen.getTextContent();
         expect(text).toContain('Repo session');
         expect(text).toContain('Rebound workstation');
         expect(text).toContain('repo');
         expect(text).not.toContain('status.permissionRequired');
+    });
+
+    it('groups approvals before one Oldest section through the Inbox content', async () => {
+        const { InboxStatesSpecimen } = await import('@/components/dev/inbox/InboxStatesSpecimen');
+        const specimen = await renderAttentionScreen(<InboxStatesSpecimen scene="questionsOldest" />);
+        const sections = specimen.tree.root.findAll(node => typeof node.type === 'string'
+            && ['inbox.type.approval', 'inbox.type.oldest'].includes(node.props.testID));
+        expect(sections.map(section => section.props.testID)).toEqual(['inbox.type.approval', 'inbox.type.oldest']);
+        expect(specimen.getTextContent()).toContain('inbox.work.showFirst.oldestSection');
     });
 
     it('hides retained attention titles, paths and requests when content readiness is unknown', async () => {
@@ -321,8 +332,8 @@ describe('InboxView session attention', () => {
         const header = 'inbox.session_attention.server-a.session-1';
         expect(screen.findHostByTestId(header)?.props['aria-current']).toBeUndefined();
         await screen.tree.pressByTestIdAsync(header);
-        expect(pushSpy).not.toHaveBeenCalled();
-        expect(replaceSpy.mock.calls[0]?.[0]).toEqual(createInboxItemRoute(focusedItem, 'needs_you'));
+        // One step after the list, so Back returns to it.
+        expect(pushSpy.mock.calls).toEqual([[createInboxItemRoute(focusedItem, 'needs_you')]]);
         await screen.update(<AppPaneProvider><InboxView focusedItem={focusedItem} /></AppPaneProvider>);
         await renderer.act(async () => screen.findHostByTestId('inbox.layout')!.props.onLayout({ nativeEvent: { layout: { width: 1384, height: 800 } } }));
         expect(screen.findHostByTestId(header)?.props['aria-current']).toBe('page');
@@ -338,7 +349,7 @@ describe('InboxView session attention', () => {
             expect(next).toHaveBeenCalledTimes(1);
             expect(next).toHaveBeenLastCalledWith({
                 excluding: null,
-                excludingAnsweredRequests: { address: paneSession, requestIds: new Set(['pane-request']) },
+                excludingAnsweredRequests: { address: paneSession, occurrences: [{ ...paneSession, requestId: 'pane-request' }] },
                 afterAnswer: true,
                 openItem: expect.any(Function),
             });
@@ -349,7 +360,7 @@ describe('InboxView session attention', () => {
             const nextItem = { kind: 'session', serverId: 'server-a', id: 'session-2' } as const;
             await renderer.act(async () => { next.mock.lastCall![0].openItem!(nextItem); });
             expect(replaceSpy).toHaveBeenLastCalledWith(createInboxItemRoute(nextItem, 'needs_you'));
-            expect(pushSpy).not.toHaveBeenCalled();
+            expect(pushSpy).toHaveBeenCalledTimes(1);
         } finally { unregister(); }
     });
 
@@ -378,7 +389,7 @@ describe('InboxView session attention', () => {
         it('selects the first item where it opens beside the list', async () => {
             await renderWithKeys(1384);
             await renderer.act(async () => arrowDown());
-            expect(replaceSpy).toHaveBeenCalledTimes(1);
+            expect(pushSpy).toHaveBeenCalledTimes(1);
         });
 
         it('offers the key hints only beside the detail pane and only over rows to move through', async () => {

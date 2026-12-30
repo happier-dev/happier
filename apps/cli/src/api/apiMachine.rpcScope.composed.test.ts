@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { access, chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { constants as fsConstants } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
@@ -19,7 +19,13 @@ import { configuration } from '@/configuration';
 import { registerSessionHandlers } from '@/rpc/handlers/registerSessionHandlers';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import { createManagedConnectionSupervisor, DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
-import { callSocketRpc, createHappierSocket } from '@happier-dev/sync-client';
+import { callSocketRpc, createHappierSocket, socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
+import { WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES } from '@happier-dev/protocol/machines/workspaceFiles';
+import { ScmFileAtRevisionResponseSchema, ScmFileReadResponseSchema } from '@happier-dev/protocol/scm';
+import { decodeBase64, decrypt, encodeBase64, encrypt } from '@/api/encryption';
+import { deliverScmFileAtRevision } from '@/scm/actions/deliverScmFileAtRevision';
+import { executeScmActionOperation } from '@/scm/actions/executeScmActionOperation';
+import { createTestGitScmBackendRegistry } from '@/scm/rpc/__tests__/testRpcHarness';
 import { createDeferred } from '@/testkit/async/deferred';
 import { logger } from '@/ui/logger';
 import { createActionOperationRunner } from '@/daemon/actionOperations/actionOperationRunner';
@@ -68,6 +74,7 @@ import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRu
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createMachineSetupNativeBackend } from '@happier-dev/cli-common/machineSetup';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const installedDatabase = vi.hoisted(() => ({ current: null as ReturnType<typeof createInstalledMachineRpcDatabaseBoundary> | null }));
 const nativeDiffBoundary = vi.hoisted(() => ({ executable: null as string | null, logPath: null as string | null }));
@@ -121,6 +128,7 @@ const { registerSocketRpcHandlers }: {
 const forwarderModulePath = '../../../server/sources/app/api/socket/rpc/forwardRpcCall';
 const { forwardRpcCall }: {
     forwardRpcCall: (params: Readonly<{
+        scope: 'machine';
         io: Server; targetUserId: string; method: string; callParams: unknown; traceId: string; timeoutMs: null;
         machineAdmission?: RpcRequest['machineAdmission']; callerAuthority?: RpcRequest['callerAuthority'];
     }>) => Promise<unknown>;
@@ -142,6 +150,89 @@ async function readNativePrerequisiteAccess(path: string, mode: number): Promise
         throw error;
     }
 }
+
+it('delivers revision images through the encrypted Machine relay within the workspace reply budget', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-revision-image-'));
+    const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
+    onTestFinished(async () => {
+        await lifecycle.stop();
+        await rm(root, { recursive: true, force: true });
+    });
+    const path = 'image.bmp';
+    const small = Buffer.from([0, 255, 128]);
+    const image = Buffer.alloc(8 * 1024 * 1024, 255);
+    image.fill(0, 0, 4096);
+    image.write('BM');
+    image.writeUInt32LE(image.length, 2);
+    image.writeUInt32LE(4096, 10);
+    image.writeUInt32LE(40, 14);
+    image.writeInt32LE(1024, 18);
+    image.writeInt32LE(2047, 22);
+    image.writeUInt16LE(1, 26);
+    image.writeUInt16LE(32, 28);
+    runScmExecutable(root, 'git', ['init', '-q']);
+    runScmExecutable(root, 'git', ['config', 'user.name', 'Test']);
+    runScmExecutable(root, 'git', ['config', 'user.email', 'test@example.test']);
+    const commit = async (bytes: Buffer) => {
+        await writeFile(join(root, path), bytes);
+        runScmExecutable(root, 'git', ['add', '--', path]);
+        runScmExecutable(root, 'git', ['commit', '-qm', 'image']);
+        return runScmExecutable(root, 'git', ['rev-parse', `HEAD:${path}`]).trim();
+    };
+    const imageBlob = await commit(image);
+    const smallBlob = await commit(small);
+
+    const scopePrefix = 'machine-1';
+    const encryptionKey = new Uint8Array(32).fill(7);
+    const encryptionVariant = 'legacy';
+    const manager = new RpcHandlerManager({ scopePrefix, encryptionKey, encryptionVariant, logger: () => undefined });
+    const registry = createTestGitScmBackendRegistry();
+    registerScmHandlers(manager, root, { registry, machineId: scopePrefix,
+        deliverFileAtRevision: (request, response, signal) =>
+            deliverScmFileAtRevision({ request, response, signal, lifecycle }),
+    });
+    const method = RPC_METHODS.SCM_FILE_READ;
+    const relay = await createInstalledMachineRpcRelay({ manager, machineId: scopePrefix,
+        transportOwnerAccountId: 'account-1', methods: [method] });
+    const content: SocketRpcContent = { mode: 'e2ee', cipher: {
+        encryptRaw: async (value, version) => encodeBase64(encrypt(encryptionKey, encryptionVariant, value, version)),
+        decryptRaw: async value => decrypt(encryptionKey, encryptionVariant, decodeBase64(value)),
+    } };
+    const request = (blobId: string) => ({ cwd: root, path, selector: { blobId }, maxBytes: image.length });
+    const read = async (blobId: string) => {
+        const callId = randomBytes(16).toString('hex');
+        const params = await socketRpcCodec.encodeParams(content, request(blobId),
+            { method: `${scopePrefix}:${method}`, callId });
+        const result = await relay.invoke(method, params, {});
+        const response = ScmFileReadResponseSchema.parse(await socketRpcCodec.decodeResult(content, { ok: true, result }, callId));
+        return { response, wireBytes: Buffer.byteLength(JSON.stringify(result), 'utf8') };
+    };
+
+    const inline = await read(smallBlob);
+    expect(inline.response).toMatchObject({ success: true, contentBase64: small.toString('base64') });
+    const inProcess = ScmFileAtRevisionResponseSchema.parse(await executeScmActionOperation({
+        actionId: 'scm.file.read', input: request(imageBlob), workingDirectory: root, registry,
+    }));
+    expect(inProcess.success && Buffer.from(inProcess.contentBase64, 'base64').equals(image)).toBe(true);
+    const large = await read(imageBlob);
+    expect(await read(smallBlob)).toEqual(inline);
+    const replyBytes = Buffer.byteLength(JSON.stringify(large.response), 'utf8');
+    console.info({ replyBytes, wireBytes: large.wireBytes, replyBudget: WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES });
+    expect.soft(replyBytes).toBeLessThanOrEqual(WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES);
+    const sha256 = createHash('sha256').update(image).digest('hex');
+    const prepared = 'prepared' in large.response && large.response.prepared;
+    expect(prepared).toMatchObject({
+        name: path, sizeBytes: image.length, manifestHash: `sha256:${sha256}`,
+    });
+    expect(lifecycle.getState().publishedTransferCount).toBe(1);
+    if (!prepared) throw new Error('Expected file export');
+    const downloaded = await lifecycle.requestPayloadFile({
+        envelope: null, transferId: prepared.transferId, endpointCandidates: prepared.endpointCandidates,
+        destinationPath: join(root, 'downloaded.bmp'), expectedSizeBytes: prepared.sizeBytes,
+        expectedManifestHash: prepared.manifestHash,
+    });
+    expect((await readFile(downloaded.destinationPath)).equals(image)).toBe(true);
+});
 
 describe('installed Machine filesystem requester custody', () => {
     it('preserves observed native RunAs and credentialed owner SCM through Home CALL without daemon hook effects', async context => {
@@ -397,7 +488,7 @@ describe('installed Machine filesystem requester custody', () => {
                 v: 1, bootstrapOperationId: relationship.relationshipId, owner: { kind: 'relationship', relationshipId: relationship.relationshipId },
                 transientRelationship: relationship,
                 targetWorkspaceRefId: 'destination', endpointRole: 'beta', policyDigest: contentPolicy.policyDigest,
-                targetBootstrap: 'use_existing', createIfMissing: false,
+                targetBootstrap: 'use_existing', createIfMissing: false, seedRequestKey: 'a'.repeat(64),
             })).resolves.toMatchObject({ state: 'ready' });
             const request = { relationshipId: relationship.relationshipId, workspaceRefId: 'destination', path: 'owned.txt', maxBytes: 1024 };
             await expect(relay.invokeUi(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_FILE_READ, request))
@@ -537,6 +628,7 @@ describe('installed Machine filesystem requester custody', () => {
             filesystemActionExecute: f.machine.createFilesystemActionExecutor(f.serverId) });
         f.machine.setRPCHandlers({ spawnSession: async () => { throw new Error('No Session spawn expected'); },
             stopSession: async () => true, requestShutdown() {} }, { externalActionIngressOwner: {
+            receivingCustody: testAccountActionCustody,
             currentServerId: f.serverId,
             executor: { execute: (id, input, context) => executor.execute(id, input, { ...context, serverId: f.serverId, actionsSettings }) },
             resolveTarget: async () => ({ kind: 'machine', machineId: 'machine' }),
@@ -676,7 +768,7 @@ describe('installed Machine filesystem requester custody', () => {
         try {
             await transport.transport.connect();
             const before = f.admissionChecks();
-            await expect(forwardRpcCall({ io: sockets, targetUserId: 'requester', method,
+            await expect(forwardRpcCall({ scope: 'machine', io: sockets, targetUserId: 'requester', method,
                 callParams: { rootPath: f.directory, path }, traceId: 'admit-once', timeoutMs: null,
                 callerAuthority: 'present_user', machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'requester',
                     machineId: 'machine', installationId: f.installation.installationId, role: 'manage', encryptionMode: 'plain' },
@@ -1142,7 +1234,7 @@ describe('Machine RPC retired transport diagnostics', () => {
         };
         try {
             await connect();
-            const response = forwardRpcCall({ io: sockets, targetUserId: 'account-1', method,
+            const response = forwardRpcCall({ scope: 'machine', io: sockets, targetUserId: 'account-1', method,
                 callParams: {}, traceId: 'spawn-settlement', timeoutMs: null });
             await entered.promise;
             // A replacement can become active before the accepted request finishes while
@@ -1211,7 +1303,7 @@ describe('Machine RPC retired transport diagnostics', () => {
                 return transport.transport;
             },
         });
-        const forward = () => forwardRpcCall({ io: sockets, targetUserId: 'account-1', method,
+        const forward = () => forwardRpcCall({ scope: 'machine', io: sockets, targetUserId: 'account-1', method,
             callParams: { secret: 'private-params-never-log' }, traceId, timeoutMs: null });
         try {
             await supervisor.start();

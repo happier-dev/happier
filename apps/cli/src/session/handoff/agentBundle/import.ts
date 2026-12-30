@@ -6,6 +6,7 @@ import type { ImportedSessionHandoffBundle, SessionHandoffAgentBundle } from '..
 import { projectSessionMetadataForAgentHandoff, type HandoffAvailabilityRequestV1, type HandoffImportResultV1 } from '@happier-dev/agents/runtime/surfaces';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
+import { VENDOR_HANDOFF_UNSUPPORTED } from '@happier-dev/agents/session/controls/vendorHandoffPolicy';
 import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { CurrentCatalogAgentExecutionSurfaces } from '@/agent/runtime/bridges/session/sessionBridgeContract';
 
@@ -115,8 +116,12 @@ export async function readSessionHandoffBundleRefusal(
   bundle: Readonly<{ agentId: string; format: string }>,
 ): Promise<Readonly<{ errorCode: string; error: string }> | null> {
   const runtime = await getSessionHostBridge().resolveCurrentExecutionSurfacesForCatalogAgent(bundle.agentId);
+  const handoff = runtime?.executionSurfaces.handoff;
+  if (!handoff) {
+    return { errorCode: VENDOR_HANDOFF_UNSUPPORTED, error: 'The Agent on the receiving computer cannot open this conversation.' };
+  }
   try {
-    const availability = await runtime?.executionSurfaces.handoff?.evaluateAvailability?.({
+    const availability = await handoff.evaluateAvailability?.({
       operation: 'importBundle', bundleFormat: bundle.format,
     });
     return availability?.available === false
@@ -154,6 +159,13 @@ export async function readSessionHandoffGuestRefusal(
   conversation: Pick<HandoffAvailabilityRequestV1, 'metadata' | 'bundleFormat'> = {},
 ): Promise<Readonly<{ ok: false; errorCode: string; error: string }> | null> {
   if (!isSessionHandoffGuest(context)) return null;
+  // The Home decides the access for this move. A Restricted computer gets nothing of the guest's Account, so the
+  // Session couldn't go on there; a recap start brings what it needs.
+  if (operation === 'importBundle'
+    && context?.callerInputAuthorization?.binding.handoffPreflight?.workspaceTargetAdmission?.machineAdmission.effectiveAccessClass === 'restricted') {
+    return { ok: false, errorCode: SESSION_HANDOFF_GUEST_UNSUPPORTED,
+      error: 'That computer is shared with you as Restricted, so the Agent\'s own conversation can\'t move there. Move the Session in the Happier app without files: it goes on there from a recap.' };
+  }
   const placement = resolveMachineAgentExecutionPlacementV1({ policy: agentIsolation?.read() ?? { enabled: false }, platform: process.platform });
   const admission = context?.machineAdmission;
   // Whoever works as the user everybody's Agents run as reaches everybody's files there: that is Manage access.

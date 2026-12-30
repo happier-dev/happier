@@ -20,6 +20,8 @@ export type ResolveRoleSelectionV1Input = Readonly<{
   runOverrides?: readonly RoleOverrideV1[];
   defaultEngine?: RoleEngineV1;
   availableAgentTargetKeys?: readonly string[];
+  /** The available targets that can be kept from changing files, when the host knows it. */
+  readOnlyAgentTargetKeys?: readonly string[];
 }>;
 export type RoleSelectionRefusalV1 = Readonly<{ code: 'role_target_unavailable' | 'role_source_incomplete' | 'target_unavailable';
   roleId: string; agentTargetKey?: string; reason?: 'engine_unavailable'; roleLeftOut?: RoleLeftOutV1 }
@@ -38,22 +40,38 @@ export function resolveRolesSnapshotV1(input: Pick<ResolveRoleSelectionV1Input,
   }));
 }
 
+/** A retained Role provides its write policy without consulting the Account Role source. */
+export function readSessionWorkspaceWriteRoleSourceIdV1(metadata: unknown): string | undefined {
+  const sessionRoles = readSessionRolesV1(metadata);
+  if (!sessionRoles?.roleId || sessionRoles.sessionRoles[sessionRoles.roleId]) return undefined;
+  return sessionRoles.roleId;
+}
+
 /** Roles may tighten the authored Session ceiling, never relax it or change permission intent. */
 export function readSessionWorkspaceWritesV1(
   metadata: unknown,
   layers: Omit<ResolveRoleSelectionV1Input, 'roleId' | 'sessionRoles'> = {},
 ): 'allow' | 'deny' | undefined {
+  const policy = readSessionWorkspaceWritesPolicyV1(metadata, layers);
+  return policy === null ? 'deny' : policy;
+}
+
+/** An unselected Role contributes no policy. An unreadable selection returns null. */
+export function readSessionWorkspaceWritesPolicyV1(
+  metadata: unknown,
+  layers: Omit<ResolveRoleSelectionV1Input, 'roleId' | 'sessionRoles'> = {},
+): 'allow' | 'deny' | undefined | null {
   const authored = metadata && typeof metadata === 'object' ? Reflect.get(metadata, 'workspaceWrites') : undefined;
-  if (authored !== undefined && authored !== 'allow') return 'deny';
   const sessionRoles = readSessionRolesV1(metadata);
-  if (!sessionRoles) {
-    if (metadata && typeof metadata === 'object' && 'work' in metadata
-      && metadata.work && typeof metadata.work === 'object' && 'sessionRolesV1' in metadata.work) return 'deny';
-    return undefined;
+  if (!sessionRoles && metadata && typeof metadata === 'object' && 'work' in metadata
+    && metadata.work && typeof metadata.work === 'object' && 'sessionRolesV1' in metadata.work) return null;
+  let workspaceWrites: 'allow' | 'deny' | undefined;
+  if (sessionRoles?.roleId) {
+    const role = resolveRoleSelectionV1({ ...layers, roleId: sessionRoles.roleId, sessionRoles });
+    if (!role.ok) return null;
+    workspaceWrites = role.selection.workspaceWrites;
   }
-  if (!sessionRoles.roleId) return undefined;
-  const role = resolveRoleSelectionV1({ ...layers, roleId: sessionRoles.roleId, sessionRoles });
-  return role.ok ? role.selection.workspaceWrites : 'deny';
+  return authored !== undefined && authored !== 'allow' ? 'deny' : workspaceWrites;
 }
 
 /** Resolve the strict declaration, including disabled Roles that remain editable. */
@@ -108,7 +126,9 @@ export function resolveRoleDefinitionV1(input: ResolveRoleSelectionV1Input): Res
         : buildBackendTargetKeyV2({ kind: 'backend', backendId: target.backendId });
     };
     const callerFamily = family(defaultEngine.agentTargetKey);
-    const alternative = input.availableAgentTargetKeys?.find((key) => family(key) !== callerFamily);
+    const alternative = input.availableAgentTargetKeys?.find((key) => family(key) !== callerFamily
+      // A Hands-off opinion from an Agent that can't be held to it would refuse the whole start.
+      && (selection.workspaceWrites !== 'deny' || input.readOnlyAgentTargetKeys?.includes(key) !== false));
     if (alternative) defaultEngine = { agentTargetKey: alternative };
   }
   const parsed = ResolvedRoleV1Schema.safeParse({

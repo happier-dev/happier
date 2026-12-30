@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type {
@@ -112,6 +112,33 @@ describe('CODEX_PREFLIGHT_SESSION_CONTROLS', () => {
     }
   });
 
+  it.each([
+    { model: 'configured-model', effort: 'high', configuredValue: 'high', catalogValue: 'medium' },
+    { model: 'configured-model', effort: 'xhigh', configuredValue: 'medium', catalogValue: 'medium' },
+    { model: null, effort: 'high', configuredValue: 'medium', catalogValue: 'high' },
+  ])('projects the configured Thinking value onto the applicable model ($model, $effort)', async ({
+    model, effort, configuredValue, catalogValue,
+  }) => {
+    const modelOptions = { supportedReasoningEfforts: ['medium', 'high'], defaultReasoningEffort: 'medium' };
+    const fixture = createPreflightContext({
+      request: async method => method === 'config/read' ? { config: { model, model_reasoning_effort: effort } }
+        : method === 'model/list' ? { data: [
+          { id: 'catalog-model', isDefault: true, ...modelOptions },
+          { id: 'configured-model', ...modelOptions },
+        ] } : {},
+    });
+    const result = await CODEX_PREFLIGHT_SESSION_CONTROLS.probeModels({
+      ...fixture.context,
+      includeConfiguredDefaultModel: true,
+    });
+    const availableModels = Array.isArray(result) ? result : result?.availableModels;
+    expect(availableModels).toEqual([
+      expect.objectContaining({ id: 'default' }),
+      expect.objectContaining({ id: 'catalog-model', modelOptions: [expect.objectContaining({ currentValue: catalogValue })] }),
+      expect.objectContaining({ id: 'configured-model', modelOptions: [expect.objectContaining({ currentValue: configuredValue })] }),
+    ]);
+  });
+
   it('reads native skills before a first turn through the declared app-server scope', async () => {
     const fixture = createPreflightContext({
       request: async (method) => {
@@ -167,8 +194,11 @@ describe('CODEX_PREFLIGHT_SESSION_CONTROLS', () => {
     expect(await contribution.probeCatalogs?.(fixture.context)).toEqual({ commands: nativeCommands, skills: null });
     expect(fixture.catalogRequests).toEqual([{
       executable: { kind: 'managedDependency', id: 'codex-acp' }, args: [],
-      ...(methodId === undefined ? {} : { authenticationMethodId: methodId }),
     }]);
+    const catalogs = contribution.catalogs;
+    expect(catalogs && 'kind' in catalogs && catalogs.kind === 'acp'
+      ? catalogs.selectAuthentication?.({ initializeResult: {}, probe: fixture.context }) : undefined)
+      .toEqual(methodId === undefined ? null : { methodId });
     expect(fixture.requests).toEqual([]);
   });
 
@@ -261,7 +291,6 @@ describe('CODEX_PREFLIGHT_SESSION_CONTROLS', () => {
           'HAPPIER_CODEX_APP_SERVER_RPC_LOG_ROTATE_COUNT',
         ],
       },
-      { executable: { kind: 'managedDependency', id: 'codex-acp' }, args: [] },
     ]);
     expect(CODEX_PREFLIGHT_SESSION_CONTROLS).not.toHaveProperty('failureCacheStrategy');
     expect(CODEX_PREFLIGHT_SESSION_CONTROLS).not.toHaveProperty('connectedServiceAuth');
@@ -304,8 +333,37 @@ describe('CODEX_PREFLIGHT_SESSION_CONTROLS', () => {
       ],
     }]);
     expect(fixture.requests.map(({ method }) => method).sort())
-      .toEqual(['collaborationMode/list', 'initialize', 'model/list']);
+      .toEqual(['initialize', 'model/list']);
     expect(fixture.notifications).toEqual([{ method: 'initialized', params: undefined }]);
+  });
+
+  it.each([
+    { stalled: 'collaborationMode/list', probe: 'probeModels', expected: [{ id: 'default' }, { id: 'fixture-model' }] },
+    { stalled: 'model/list', probe: 'probeModes', expected: [{ id: 'plan', name: 'Plan' }, { id: 'default', name: 'Default' }] },
+  ] as const)('settles $probe while $stalled is unresponsive', async ({ stalled, probe, expected }) => {
+    let release!: (response: JsonValue) => void;
+    const pending = new Promise<JsonValue>(resolve => { release = resolve; });
+    const fixture = createPreflightContext({ request: async method => {
+      if (method === 'initialize') return {};
+      if (method === stalled) return pending;
+      if (method === 'model/list') return { data: [{ id: 'fixture-model' }] };
+      if (method === 'collaborationMode/list') return { data: [
+        { name: 'Plan', mode: 'plan', model: null, reasoning_effort: 'medium' },
+        { name: 'Default', mode: 'default', model: null, reasoning_effort: null },
+      ] };
+      throw new Error(`Unexpected request: ${method}`);
+    } });
+    let result: Awaited<ReturnType<typeof CODEX_PREFLIGHT_SESSION_CONTROLS[typeof probe]>> | undefined;
+    const task = CODEX_PREFLIGHT_SESSION_CONTROLS[probe](fixture.context).then(value => { result = value; });
+    try {
+      await vi.waitFor(() => expect(result).toMatchObject(expected));
+      expect(fixture.requests.map(({ method }) => method)).toEqual([
+        'initialize', probe === 'probeModels' ? 'model/list' : 'collaborationMode/list',
+      ]);
+    } finally {
+      release([]);
+      await task;
+    }
   });
 
   it('checks passive realtime eligibility in the same bounded app-server scope', async () => {

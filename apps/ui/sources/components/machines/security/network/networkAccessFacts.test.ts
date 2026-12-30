@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { MachineReachabilityObservationV1Schema, MachineReachabilityPostureV1Schema } from '@happier-dev/protocol/machines/reachability/machineReachabilityPostureV1';
 import { buildNetworkConsoleConfirmationChange, projectMachineNetworkAccessFacts } from './networkAccessFacts';
+import { projectMachineNetworkExposureFacts } from './networkExposureFacts';
 import { presentNetworkHeadline } from './networkSurface';
 import { relayAccessProviderDescriptorsById } from '@happier-dev/cli-common/relayAccess/catalog';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -67,12 +68,57 @@ describe('Network admitted access facts', () => {
         independentRecovery: { kind: 'providerConsole', evidence: 'userAttested', confirmedAtMs: 1_793_610_000_000 } } } });
   });
 
-  it('preserves every actual SSH endpoint and source rather than substituting the saved port', () => {
-    const result = projectMachineNetworkAccessFacts({ posture, selections: [], observation });
-    expect(result?.ssh).toEqual({ state: 'open', desired: posture.management.publicSsh,
-      endpoints: observation.nativeFirewall?.status === 'available' ? observation.nativeFirewall.retainedSshEndpoints : null });
-    expect(result?.ssh.endpoints?.map(endpoint => endpoint.port)).toEqual([2205, 2222]);
-    expect(result?.ssh.desired).toBe(posture.management.publicSsh);
+  it('reports only permitted external SSH listeners in the headline and Internet ports', () => {
+    const nativeFirewall = observation.nativeFirewall;
+    if (nativeFirewall?.status !== 'available') throw new Error('Expected native firewall facts');
+    const [external] = nativeFirewall.retainedSshEndpoints;
+    const mixed = MachineReachabilityObservationV1Schema.parse({
+      ...observation,
+      privateNetworks: [{
+        provider: { kind: 'builtin', id: 'tailscale' }, networkIdentity: 'work', displayName: 'Work', dnsName: null,
+        state: 'ready', addresses: ['100.101.7.12'], interfaceName: 'tailscale0', sourceRanges: [], magicDnsEnabled: false,
+      }],
+      nativeFirewall: { ...nativeFirewall, retainedSshEndpoints: [external,
+        { ...external, port: 2222, sourceCidrs: [] },
+        { ...external, interfaceName: 'tailscale0', hostAddress: '100.101.7.12', port: 2223 }],
+      },
+    });
+    const facts = { posture, selections: [], observation: mixed };
+    expect(projectMachineNetworkAccessFacts(facts)?.ssh).toEqual({ state: 'open',
+      desired: posture.management.publicSsh, endpoints: [external] });
+    expect(presentNetworkHeadline(facts)).toEqual({ kind: 'open', ports: [2205], ssh: true, services: null });
+    expect(projectMachineNetworkExposureFacts({ machineId: 'machine', facts, environments: [], domains: [],
+      domainEnvironmentId: null, services: [] }).ports.map(({ audience, port }) => ({ audience, port })))
+      .toEqual([{ audience: 'internet', port: 2205 }, { audience: 'privateNetwork', port: 2223 }]);
+  });
+
+  it('lists an SSH port on a secondary interface once when its audience is unknown', () => {
+    const endpoint = { hostAddress: '198.51.100.15', port: 2222, interfaceName: 'eth1', sourceCidrs: ['0.0.0.0/0'] };
+    const mixed = MachineReachabilityObservationV1Schema.parse({
+      ...observation,
+      privateNetworks: [{
+        provider: { kind: 'builtin', id: 'tailscale' }, networkIdentity: 'work', displayName: 'Work', dnsName: null,
+        state: 'ready', addresses: ['100.101.7.12'], interfaceName: 'tailscale0', sourceRanges: [], magicDnsEnabled: false,
+      }],
+      nativeFirewall: { status: 'available', ownedTable: 'present', externalInterfaces: ['eth0'], privateInterfaces: [],
+        retainedSshEndpoints: [
+          { ...endpoint, hostAddress: '100.101.7.12', interfaceName: 'tailscale0' },
+          { ...endpoint, port: 22 },
+          endpoint,
+          { ...endpoint, hostAddress: '198.51.100.16' },
+          { ...endpoint, hostAddress: '203.0.113.15', port: 22, interfaceName: 'eth0' },
+        ],
+      },
+    });
+    const facts = { posture, selections: [], observation: mixed };
+    expect(presentNetworkHeadline(facts)).toMatchObject({ kind: 'open', ports: [22] });
+    const exposure = projectMachineNetworkExposureFacts({ machineId: 'machine', facts, environments: [], domains: [],
+      domainEnvironmentId: null, services: [] });
+    expect(exposure.ports.map(({ audience, port }) => ({ audience, port }))).toEqual([
+      { audience: 'privateNetwork', port: 2222 },
+      { audience: 'internet', port: 22 },
+      { audience: 'unknown', port: 2222 },
+    ]);
   });
 
   it('keeps missing native evidence unknown, and closed SSH distinct from a stale retained listener', () => {
@@ -113,12 +159,11 @@ describe('Network admitted access facts', () => {
         inboundPorts: [{ port: 443, protocol: 'tcp', exposure: 'public' }], remedies: ['configure'] },
     ] });
     const result = projectMachineNetworkAccessFacts({ posture: saved, selections: [], observation: native });
-    expect(result?.defaultIngress?.capability).toBe(native.ingress[1]);
-    expect(result?.defaultIngress?.capability?.state).toBe('needsSetup');
-    expect(result?.defaultIngress?.selection).toBe(saved.defaultServiceIngress.kind === 'provider' ? saved.defaultServiceIngress.selection : null);
-    expect(projectMachineNetworkAccessFacts({ posture, selections: [], observation: native })?.defaultIngress)
-      .toEqual({ selection: null, capability: null });
-    expect(projectMachineNetworkAccessFacts({ posture: saved, selections: [], observation })?.defaultIngress?.capability).toBeNull();
+    expect(result?.ingressChoices[0]?.capability).toBe(native.ingress[1]);
+    expect(result?.ingressChoices[0]?.selection).toBe(saved.defaultServiceIngress.kind === 'provider' ? saved.defaultServiceIngress.selection : null);
+    expect(projectMachineNetworkAccessFacts({ posture, selections: [], observation: native })?.ingressChoices
+      .every(choice => choice.selection === null)).toBe(true);
+    expect(projectMachineNetworkAccessFacts({ posture: saved, selections: [], observation })?.ingressChoices[0]?.capability).toBeNull();
   });
 
   it('uses native ports in the existing headline without promoting capability requirements or SSH closure to complete service exposure', () => {

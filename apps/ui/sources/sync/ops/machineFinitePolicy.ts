@@ -17,7 +17,8 @@ import type { z } from 'zod/mini';
 import { parseMachinePublishedMetadataV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 
 import { apiSocket } from '../api/session/apiSocket';
-import { getActiveServerSnapshot } from '../domains/server/serverRuntime';
+import type { ServerAccountScope } from '../domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent, getActiveServerSnapshot } from '../domains/server/serverRuntime';
 import { storage } from '../domains/state/storage';
 import { MachineMetadataSchema } from '../domains/state/storageTypes';
 import { serverFetch } from '../http/client';
@@ -172,17 +173,24 @@ export async function machineWorkerPolicySet(machineId: string, input: unknown, 
     return mutateMachineFinitePolicyV1(input, createMachineMetadataFieldPort(machineId, { ...options, fresh: true }), options);
 }
 
-type EditableMachineMetadata = z.infer<typeof MachineMetadataUpdateInputSchema>['patch'];
+type MachineMetadataUpdateInput = z.infer<typeof MachineMetadataUpdateInputSchema>;
 
 /** Rename and Windows launch mode share one field-scoped, atomic update. */
 export async function machineUpdateMetadata(
     machineId: string,
-    patch: EditableMachineMetadata,
+    patch: MachineMetadataUpdateInput['patch'],
     expectedVersion: number,
-    signal?: AbortSignal,
+    options?: Readonly<{ signal?: AbortSignal; expectedFields?: MachineMetadataUpdateInput['expectedFields']; expectedScope?: ServerAccountScope }>,
 ): Promise<{ version: number }> {
-    const observed = storage.getState().machines[machineId]?.metadata;
-    if (!observed) throw Object.assign(new Error('Machine metadata unavailable'), { code: 'machine_metadata_unavailable' });
+    const { expectedFields, expectedScope, signal } = options ?? {};
+    const { machines, profileScope } = storage.getState();
+    if (expectedScope && (profileScope?.accountId !== expectedScope.accountId
+        || !areServerProfileIdentifiersEquivalent(profileScope.serverId, expectedScope.serverId)
+        || !areServerProfileIdentifiersEquivalent(getActiveServerSnapshot().serverId, expectedScope.serverId))) {
+        throw Object.assign(new Error('Machine metadata unavailable'), { code: 'machine_metadata_unavailable' });
+    }
+    const observed = machines[machineId];
+    if (!observed?.metadata) throw Object.assign(new Error('Machine metadata unavailable'), { code: 'machine_metadata_unavailable' });
     const editsDisplayName = patch.displayName !== undefined;
     const editsLaunchMode = patch.windowsRemoteSessionLaunchMode !== undefined;
     const project = (metadata: Record<string, unknown>) => ({
@@ -190,6 +198,17 @@ export async function machineUpdateMetadata(
         ...(editsLaunchMode ? { windowsRemoteSessionLaunchMode: metadata.windowsRemoteSessionLaunchMode,
             windowsRemoteSessionConsole: metadata.windowsRemoteSessionConsole } : {}),
     });
+    const observedFields = project(observed.metadata);
+    const expectedPolicy = {
+        ...observedFields,
+        ...(editsDisplayName && expectedFields?.displayName !== undefined ? { displayName: expectedFields.displayName ?? undefined } : {}),
+        ...(editsLaunchMode && expectedFields?.windowsRemoteSession ? {
+            windowsRemoteSessionLaunchMode: expectedFields.windowsRemoteSession.launchMode ?? undefined,
+            windowsRemoteSessionConsole: expectedFields.windowsRemoteSession.legacyConsole ?? undefined,
+        } : {}),
+    };
+    const hasExpectedFields = (!editsDisplayName || expectedFields?.displayName !== undefined)
+        && (!editsLaunchMode || expectedFields?.windowsRemoteSession !== undefined);
     const policy = {
         ...(editsDisplayName ? { displayName: patch.displayName?.trim() || undefined } : {}),
         ...(editsLaunchMode ? { windowsRemoteSessionLaunchMode: patch.windowsRemoteSessionLaunchMode ?? undefined,
@@ -201,7 +220,8 @@ export async function machineUpdateMetadata(
         onRefusal: failure => { refusal = failure; },
     });
     const result = await mutateMachineMetadataFieldV1({
-        expectedMetadataVersion: expectedVersion, expectedPolicy: project(observed), policy, comparison: 'field',
+        expectedMetadataVersion: expectedVersion, expectedPolicy, policy,
+        comparison: hasExpectedFields || observed.metadataVersion === expectedVersion ? 'field' : 'revision',
     }, port, {
         project,
         apply: (metadata, next) => ({ ...metadata, ...next }),

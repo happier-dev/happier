@@ -4,10 +4,12 @@ import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plu
 import type { PluginUiSurfacePlacementProjection } from '@/sync/domains/plugins/ui/projection';
 import {
   getRightSidebarBuiltinTab,
+  getRightSidebarTabLabel,
   resolveRightSidebarActiveTab,
   resolveRightSidebarTabSelection,
   resolveRightSidebarMobileSurface,
   resolveRightSidebarTabs,
+  resolveSessionRightSidebarTabs,
   resolveRightSidebarTabPlacement,
 } from './rightSidebarTabRegistry';
 import { resolveRightSidebarMobileProjection } from './rightSidebarMobileProjection';
@@ -16,8 +18,8 @@ import { createPluginProjectContextFixture } from '@/dev/testkit/fixtures/plugin
 
 describe('right-sidebar catalog defaults', () => {
   it('pins Resources after Terminal for a Session with a controlling Machine', () => {
-    const tabs = resolveRightSidebarTabs({ scope: 'session', terminalTabAvailable: true, sessionResourcesAvailable: true });
-    const machineTabs = tabs.filter(tab => tab.railGroup === 'machine');
+    const tabs = resolveSessionRightSidebarTabs({ terminalTabAvailable: true, sessionResourcesAvailable: true });
+    const machineTabs = tabs.filter(tab => tab.owner === 'builtin' && tab.railGroup === 'machine');
     expect(resolveNavigationPlacements(machineTabs).pinned.map(tab => tab.id)).toEqual(['terminal', 'resources']);
     expect(resolveRightSidebarTabs({ scope: 'session', terminalTabAvailable: true }).some(tab => tab.id === 'resources')).toBe(false);
     expect(resolveRightSidebarTabs({ scope: 'project', sessionResourcesAvailable: true }).some(tab => tab.id === 'resources')).toBe(false);
@@ -43,10 +45,33 @@ describe('right-sidebar catalog defaults', () => {
   });
   it('pins the Session essentials before code and machine groups without changing Git-first selection', () => {
     const tabs = resolveRightSidebarTabs({ scope: 'session', browserFeatureEnabled: true, terminalTabAvailable: true, boardFeatureEnabled: true, sessionSharingAvailable: true, sessionProjectCheckoutAvailable: true, codeIntelligenceAvailable: true });
-    expect(resolveNavigationPlacements(tabs.map(({ id, defaultPlacement, allowedPlacements }) => ({ id, defaultPlacement, allowedPlacements }))).pinned.map(tab => tab.id)).toEqual(['info', 'agents', 'collaboration', 'connections', 'git', 'files', 'terminal']);
+    expect(resolveNavigationPlacements(tabs).pinned.map(tab => tab.id)).toEqual(['companion', 'info', 'agents', 'collaboration', 'connections', 'git', 'files', 'terminal']);
     expect(getRightSidebarBuiltinTab('info').allowedPlacements).toEqual(['pinned', 'overflow']);
     expect(resolveRightSidebarTabSelection({ activeTabId: null, tabs, projectionPhase: 'current', scope: 'session' })).toMatchObject({ kind: 'available', tab: { id: 'git' } });
     expect(resolveRightSidebarTabSelection({ activeTabId: 'removed', tabs, projectionPhase: 'current', scope: 'session' })).toMatchObject({ kind: 'available', tab: { id: 'git' } });
+  });
+
+  it('keeps saved rail order and placements when Overview becomes available', () => {
+    expect(getRightSidebarTabLabel(getRightSidebarBuiltinTab('companion'))).toBe('Overview');
+    const tabs = resolveRightSidebarTabs({ scope: 'session', terminalTabAvailable: true }).filter(tab => tab.navigation.kind !== 'page');
+    const saved = { orderedIds: ['terminal', 'info', 'git'], placements: { git: 'overflow' as const } };
+    const added = resolveNavigationPlacements(tabs, saved);
+    expect(added.ordered.slice(0, 3).map(tab => tab.id)).toEqual(saved.orderedIds);
+    expect(added.pinned.slice(0, 3).map(tab => tab.id)).toEqual(['terminal', 'info', 'companion']);
+    expect(added.overflow.map(tab => tab.id)).toContain('git');
+
+    const hidden = resolveNavigationPlacements(tabs, {
+      orderedIds: ['info', 'companion', 'terminal'],
+      placements: { companion: 'hidden' },
+    });
+    expect(hidden.pinned.slice(0, 2).map(tab => tab.id)).toEqual(['info', 'terminal']);
+    expect(hidden.hidden.map(tab => tab.id)).toEqual(['companion']);
+    expect(resolveNavigationPlacements(tabs, { ...saved, placements: { companion: 'overflow' } })
+      .overflow.map(tab => tab.id)).toContain('companion');
+
+    const withoutGit = tabs.filter(tab => tab.id !== 'git');
+    expect(resolveRightSidebarTabSelection({ activeTabId: null, tabs: withoutGit, projectionPhase: 'current' }))
+      .toMatchObject({ kind: 'available', tab: { id: 'companion' } });
   });
 
   it('uses only explicit held content for automatic candidates and retains Discussion defaults', () => {

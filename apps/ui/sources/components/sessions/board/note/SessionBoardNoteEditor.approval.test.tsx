@@ -44,13 +44,16 @@ const { useSessionBoardMutationApproval } = await import('../sessionBoardMutatio
 const { SessionBoardNoteEditorCard } = await import('./SessionBoardNoteEditorCard');
 const { resolveSessionBoardFailurePresentation } = await import('../sessionBoardFailurePresentation');
 
+const { Modal } = await import('@/modal');
+const { t } = await import('@/text');
+
 const revision = 'ssr1.AAAACHN5c3JlY18xAAAAAQ';
 
 describe('mounted Board note confirmation', () => {
     beforeEach(async () => { standardCleanup(); await homes.reset(); });
     afterEach(() => standardCleanup());
 
-    it.each(['approve', 'cancel', 'unknown'] as const)('retires the draft only after the real %s outcome applies the saved note', async (outcome) => {
+    it.each(['approve', 'cancel', 'unknown', 'disabled'] as const)('retires the draft only after the real %s outcome applies the saved note', async (outcome) => {
         const serverId = await homes.addHome({ name: 'Home', serverUrl: 'https://board-approval.example', accountId: 'alice' });
         // The substituted source editor is the one shown; the default formatted editor needs a browser document.
         storage.getState().applySettingsLocal({ markdownDefaultEditMode: 'raw' });
@@ -70,7 +73,7 @@ describe('mounted Board note confirmation', () => {
         let approvalArtifacts = 0;
         const confirmations: Array<(confirmed: boolean) => void> = [];
         const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
-            'session.board.item.upsert': { approvalRequiredSurfaces: ['ui'] },
+            'session.board.item.upsert': outcome === 'disabled' ? { enabled: false } : { approvalRequiredSurfaces: ['ui'] },
         } });
         // Home HTTP and the person's confirmation are the substituted boundaries.
         // Board codecs, mounted custody, acknowledgement recovery and draft retirement stay real.
@@ -99,11 +102,24 @@ describe('mounted Board note confirmation', () => {
                 reachable actions={actions} requestApprovalContinuation={approval.request}
                 onSaved={controller.onNoteSaved} onCancel={controller.closeNoteDraft} /> : null;
         }
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
         try {
             const screen = await renderScreen(<Board />);
             await act(async () => { await controller.run({ kind: 'add', intent: 'note' }); });
             await act(async () => { screen.changeTextByTestId('session-board-note-editor-title', 'Shipping'); });
             await screen.pressByTestIdAsync('session-board-note-editor-save');
+            if (outcome === 'disabled') {
+                await waitForHomeGovernance(async () => {
+                    expect(alert).toHaveBeenCalledWith(expect.any(String), t('actionConfirmations.turnedOffMessage'),
+                        expect.arrayContaining([expect.objectContaining({ text: t('actionConfirmations.openActionSettings'), onPress: expect.any(Function) })]));
+                });
+                expect(screen.findByTestId('session-board-note-editor-save')?.props.disabled).toBe(false);
+                expect(screen.tree.root.findByType('EmbeddedEditor').props.value).toBe('The saved note');
+                expect(mutations).toHaveLength(0);
+                expect(confirmations).toHaveLength(0);
+                await screen.unmount();
+                return;
+            }
             await waitForHomeGovernance(async () => { await act(async () => {}); expect(confirmations).toHaveLength(1); });
             expect(controller.noteDraft).not.toBeNull();
             expect(mutations).toHaveLength(0);
@@ -138,6 +154,9 @@ describe('mounted Board note confirmation', () => {
                 if (outcome === 'unknown') expect(screen.findByTestId('session-board-note-editor-save')?.props.disabled).toBe(true);
             }
             await screen.unmount();
-        } finally { for (const settle of confirmations) settle(false); }
+        } finally {
+            alert.mockRestore();
+            for (const settle of confirmations) settle(false);
+        }
     });
 });

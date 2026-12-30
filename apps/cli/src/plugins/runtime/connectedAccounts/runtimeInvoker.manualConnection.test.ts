@@ -252,10 +252,27 @@ describe('manual Connected Account production invocation', () => {
             snapshot: { source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1,
                 loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(capturedCredentials) },
         }) : undefined;
+        const attemptBoundary = createConnectedAccountAttemptTransactionApiBoundary();
+        let simulateReadOutageAfterCommit = false;
+        let configurationCommitted = false;
+        const attemptApi: typeof attemptBoundary = {
+            ...attemptBoundary,
+            read: async (input) => {
+                if (simulateReadOutageAfterCommit && configurationCommitted) {
+                    throw new Error('Home temporarily unavailable after saving configuration');
+                }
+                return attemptBoundary.read(input);
+            },
+            replace: async (input) => {
+                const committed = await attemptBoundary.replace(input);
+                if (simulateReadOutageAfterCommit) configurationCommitted = true;
+                return committed;
+            },
+        };
         const durableTransactions = createQualifiedConnectedAccountAttemptTransactionAdapters({ credentials: capturedCredentials,
             getAccountEncryptionMode: async () => fixture.accountMode ?? 'plain', getMachineId: () => machineId,
             requestCurrentness,
-            now: () => now, api: createConnectedAccountAttemptTransactionApiBoundary() });
+            now: () => now, api: attemptApi });
         const persistence = createQualifiedConnectedAccountDaemonPersistence({
             credentials: capturedCredentials, getAccountEncryptionMode: async () => fixture.accountMode ?? 'plain',
             attemptTransactions: durableTransactions, ...(operationContext ? { operationContext } : {}),
@@ -314,8 +331,12 @@ describe('manual Connected Account production invocation', () => {
                 if (!attemptId) throw new Error('First-connect configuration has no attempt');
                 // A person's own OAuth client or server settings enter through the real
                 // first-connect configuration flow, not an invented service configuration.
-                const saved = await configuration.replaceForControl({ target: { kind: 'attempt', attemptId, service, modeId: mode.id },
-                    mode, expectedRevision: null, values: fixture.configuration ?? {}, secretValues: {}, occurrenceId, sourceCustody });
+                configurationCommitted = false;
+                simulateReadOutageAfterCommit = fixture.oauth === true && !fixture.publicClient;
+                const saved = await configuration.replaceForControl({
+                    target: { kind: 'attempt', attemptId, service, modeId: mode.id },
+                    mode, expectedRevision: null, values: fixture.configuration ?? {}, secretValues: {}, occurrenceId, sourceCustody,
+                }).finally(() => { simulateReadOutageAfterCommit = false; });
                 if (saved.status !== 'committed' || !saved.snapshot.revision) throw new Error('First-connect configuration was not saved');
                 result = await attempts.execute({ operation: 'continueConnect', attemptId,
                     expectedConfigurationRevision: saved.snapshot.revision });

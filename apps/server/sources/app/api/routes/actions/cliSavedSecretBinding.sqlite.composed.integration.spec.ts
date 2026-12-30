@@ -23,6 +23,7 @@ import { createFilesystemEffectAdmission } from '../../../../../../cli/src/rpc/h
 import { resetInMemoryAccountSettingsContextForTests } from '../../../../../../cli/src/settings/accountSettings/bootstrapAccountSettingsContext';
 import { createDaemonControlApp } from '../../../../../../cli/src/daemon/controlServer';
 import { updateSettings, writeDaemonState, writeStoredCredentialsForServerId } from '../../../../../../cli/src/persistence';
+import { testAccountActionCustody } from '../../../../../../cli/src/rpc/handlers/externalAction.testkit';
 
 afterEach(() => { vi.restoreAllMocks(); resetInMemoryAccountSettingsContextForTests(); });
 
@@ -105,7 +106,7 @@ it('materializes a CLI Saved Secret binding through its own Account without daem
                 const control = createDaemonControlApp({ getChildren: () => [], machineId: home.machineId,
                     controlToken: 'private-binding-control', stopSession: async () => { throw new Error('No stop'); },
                     spawnSession: async () => { throw new Error('No spawn'); }, requestShutdown() {}, onHappySessionWebhook() {},
-                    externalActionApi: { currentServerId: configuration.activeServerId, currentAccountId: home.accountId,
+                    externalActionApi: { receivingCustody: testAccountActionCustody, currentServerId: configuration.activeServerId, currentAccountId: home.accountId,
                         executor: host, resolveTarget: ingress!.externalActionIngressOwner.resolveTarget,
                         verifyPat: async () => { throw new Error('CLI uses Account credentials'); },
                         resolveInstallationId: () => home.installationId,

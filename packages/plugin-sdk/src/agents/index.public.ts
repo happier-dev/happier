@@ -55,3 +55,4 @@ export { buildAgentTargetKeyV2 } from '../agents.js';
 export { AgentTargetKeyV2Schema } from '../agents.js';
 export { resolveModelDisplayName } from '../agents.js';
 export { projectAgentCapabilitiesV2FromDefinition } from '../agents.js';
+export { CLAUDE_CLI_DIRECTORY_FLAGS, countClaudeCliOptionValues } from './claudeArgv.js';

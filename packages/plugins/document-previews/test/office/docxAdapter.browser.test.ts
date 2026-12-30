@@ -1,0 +1,360 @@
+import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
+import { basename, delimiter, dirname, extname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { build, type BuildOptions, type OutputFile } from 'esbuild';
+import { unzipSync, zipSync } from 'fflate';
+import { expect, test } from 'vitest';
+
+import { hostedWebModuleAssets, hostedWebModuleOutputNames } from '../../../../plugin-sdk/src/ui/build/hostedWebModuleAssets.js';
+import { buildWebAppContentSecurityPolicy } from '../../../../protocol/src/webAppCsp.js';
+import type { OfficeAdapter, OfficeMissingFont, OfficeSelection } from '../../src/office/viewer/adapter.js';
+
+declare global {
+    interface Window {
+        word: { adapter: OfficeAdapter; selection: OfficeSelection | null; fonts?: readonly OfficeMissingFont[]; violations: { directive: string; uri: string; source: string; line: number }[] };
+    }
+}
+
+const requireTests = createRequire(new URL('../../../../tests/package.json', import.meta.url));
+const { chromium }: typeof import('@playwright/test') = requireTests('@playwright/test');
+const requireUi = createRequire(new URL('../../../../../apps/ui/package.json', import.meta.url));
+
+async function withWordBrowser(
+    fixtures: Record<string, Uint8Array>,
+    run: (page: import('@playwright/test').Page, external: readonly string[]) => Promise<void>,
+) {
+    const adapterFile = fileURLToPath(new URL('../../src/office/viewer/docx.ts', import.meta.url));
+    const configureZod = fileURLToPath(new URL('../../../../plugin-sdk/src/ui/configureZodLocale.ts', import.meta.url));
+    const outdir = resolve(dirname(adapterFile), 'word-browser');
+    const assets = new Map<string, OutputFile>();
+    const config: BuildOptions = {
+        bundle: true, write: false, format: 'esm', conditions: ['happier-source'],
+        target: ['es2022'], outdir, ...hostedWebModuleOutputNames,
+        alias: { react: dirname(requireUi.resolve('react/package.json')), 'react-dom': dirname(requireUi.resolve('react-dom/package.json')) },
+        nodePaths: process.env.NODE_PATH?.split(delimiter),
+        define: { 'process.env.NODE_ENV': '"production"' },
+    };
+    const plugin = hostedWebModuleAssets(async entry => (await build({
+        ...config, entryPoints: { worker: entry }, plugins: [plugin],
+    })).outputFiles!, outdir, assets);
+    const bundle = await build({ ...config, splitting: true, plugins: [plugin], stdin: {
+        sourcefile: 'entry.ts', resolveDir: dirname(adapterFile), loader: 'ts', contents: `
+            import ${JSON.stringify(configureZod)};
+            import { createOfficeAdapter } from ${JSON.stringify(adapterFile)};
+            const adapter = createOfficeAdapter(document.getElementById('word'), {
+                signal: new AbortController().signal, beforeLabel: 'Before', onMissingFonts: families => { window.word.fonts = families; },
+            });
+            window.word = { adapter, selection: null, violations: [] };
+            adapter.onSelect(selection => { window.word.selection = selection; });
+            addEventListener('securitypolicyviolation', event => {
+                window.word.violations.push({ directive: event.violatedDirective, uri: event.blockedURI,
+                    source: event.sourceFile, line: event.lineNumber });
+            });
+        `,
+    } });
+    const output = new Map([...bundle.outputFiles!, ...assets.values()].map(file => [basename(file.path), file.contents]));
+    const css = [...output.keys()].filter(file => file.endsWith('.css')).map(file => `<link rel="stylesheet" href="/${file}">`).join('');
+    const entry = bundle.outputFiles!.find(file => basename(file.path).startsWith('stdin') && file.path.endsWith('.js'));
+    if (!entry) throw new Error('Word entry is missing');
+    const engine = [...output.keys()].find(file => file.startsWith('docx_edit_bg') && file.endsWith('.wasm'));
+    const html = `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">${css}
+        <meta name="happier-deferred-preload" content="/${engine}">
+        <style>#word { position: relative; height: min(80vh, 760px); width: 100%; }</style>
+        <div id="word"></div><script type="module" src="/${basename(entry.path)}"></script>`;
+    const csp = buildWebAppContentSecurityPolicy({ html, pathname: '/' });
+    const mime: Record<string, string> = { '.css': 'text/css', '.js': 'text/javascript', '.wasm': 'application/wasm', '.woff2': 'font/woff2' };
+    const server = createServer((request, response) => {
+        const name = basename(request.url ?? '/');
+        if (!name) {
+            response.setHeader('content-type', 'text/html');
+            response.setHeader('content-security-policy', csp.enforced);
+            response.end(html);
+        } else if (output.has(name)) {
+            response.setHeader('content-type', mime[extname(name)] ?? 'application/octet-stream');
+            response.end(output.get(name));
+        } else if (Object.hasOwn(fixtures, name)) {
+            response.end(fixtures[name]);
+        } else {
+            response.writeHead(404).end();
+        }
+    });
+    await new Promise<void>(ready => server.listen(0, '127.0.0.1', ready));
+    let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
+    try {
+        browser = await chromium.launch();
+        const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('Word test server unavailable');
+        const origin = `http://127.0.0.1:${address.port}`;
+        const external: string[] = [];
+        await page.route('**/*', route => {
+            if (new URL(route.request().url()).origin === origin) return route.continue();
+            external.push(route.request().url());
+            return route.abort();
+        });
+        await page.goto(origin);
+        await run(page, external);
+    } finally {
+        await browser?.close();
+        await new Promise<void>(done => server.close(() => done()));
+    }
+}
+
+test('a letter opens after its engine took longer to download than the library waits for its worker', async () => {
+    const letter = await wordFixture('<w:p><w:r><w:t>Orders must be received by 27 March.</w:t></w:r></w:p>');
+    await withWordBrowser({ 'letter.docx': letter }, async page => {
+        let release!: () => void;
+        const arrived = new Promise<void>(done => { release = done; });
+        await page.route('**/docx_edit_bg*', async route => { await arrived; await route.continue(); });
+        await page.clock.install();
+        const asked = page.waitForRequest('**/docx_edit_bg*');
+        const opened = page.evaluate(async () => {
+            await window.word.adapter.open(new Uint8Array(await (await fetch('/letter.docx')).arrayBuffer()));
+            return true;
+        }).catch(error => String(error));
+        await asked;
+        await page.clock.fastForward(90_000);
+        release();
+        expect(await opened).toBe(true);
+    });
+}, 180_000);
+
+test('a phone shows the letter in its own size, opens it without pointing at anything, and saves the file\'s own paper', async () => {
+    const letter = await wordFixture('<w:p><w:r><w:t>Dear shop owners, our spring collection is out of the kiln. There are six new pieces, and you find them on the next page.</w:t></w:r></w:p><w:p><w:r><w:t>Orders must be received by 27 March.</w:t></w:r></w:p>');
+    const papers = (bytes: Uint8Array) => new TextDecoder().decode(unzipSync(bytes)['word/document.xml']).match(/<w:(?:pgSz|pgMar)[^>]*>/gu);
+    await withWordBrowser({ 'letter.docx': letter }, async page => {
+        await page.setViewportSize({ width: 390, height: 780 });
+        await page.evaluate(async () => {
+            await window.word.adapter.open(new Uint8Array(await (await fetch('/letter.docx')).arrayBuffer()));
+        });
+        const paragraphs = await page.evaluate(() => window.word.adapter.paragraphs?.());
+        const place = { format: 'docx', paragraph: 1, text: paragraphs![1] } as const;
+        await page.evaluate(place => window.word.adapter.mark([{ place, kind: 'change' }]), place);
+        const mark = page.locator('.office-docx-mark').first();
+        await expect.poll(async () => !!await mark.boundingBox()).toBe(true);
+        // The paper fills the screen: a word of the file keeps its size, so the long paragraph wraps.
+        const drawn = (await mark.boundingBox())!;
+        expect(drawn.height).toBeGreaterThan(13);
+        expect(await page.evaluate(() => window.word.selection)).toBeNull();
+        await page.mouse.click(drawn.x + 5, drawn.y + drawn.height / 2);
+        await expect.poll(() => page.evaluate(() => window.word.selection?.place)).toEqual(place);
+        await page.evaluate(place => window.word.adapter.edit({ kind: 'replaceText', place, text: 'Send us your order by 27 March.' }), place);
+        const saved = Uint8Array.from(await page.evaluate(async () => [...await window.word.adapter.save()]));
+        expect(papers(saved)).toEqual(papers(letter));
+        expect(new TextDecoder().decode(unzipSync(saved)['word/document.xml'])).toContain('27 March');
+    });
+}, 60_000);
+
+async function wordFixture(paragraphs: string, extraStyle = '') {
+    const original = unzipSync(await readFile(new URL('./fixtures/word-section-marks.docx', import.meta.url)));
+    const path = 'word/document.xml';
+    original[path] = new TextEncoder().encode(new TextDecoder().decode(original[path]).replace(/<w:p>.*?<\/w:p>/u, paragraphs));
+    if (extraStyle) {
+        const styles = 'word/styles.xml';
+        original[styles] = new TextEncoder().encode(new TextDecoder().decode(original[styles]).replace('</w:styles>', extraStyle + '</w:styles>'));
+    }
+    return zipSync(original);
+}
+
+test('a Word field starts at the painted text column in both sections of a letter', async () => {
+    const bytes = unzipSync(await readFile(new URL('./fixtures/word-section-marks.docx', import.meta.url)));
+    const path = 'word/document.xml';
+    const later = 'Later section text.';
+    bytes[path] = new TextEncoder().encode(new TextDecoder().decode(bytes[path]).replace(
+        /<\/w:p>(?=<w:sectPr\b)/u, `</w:p><w:p><w:r><w:t>${later}</w:t></w:r></w:p>`,
+    ));
+    await withWordBrowser({ 'sections.docx': zipSync(bytes) }, async page => {
+        await page.setViewportSize({ width: 690, height: 900 });
+        await page.evaluate(async () => {
+            const response = await fetch('/sections.docx');
+            await window.word.adapter.open(new Uint8Array(await response.arrayBuffer()));
+        });
+        const paragraphs = await page.evaluate(() => window.word.adapter.paragraphs?.());
+        expect(paragraphs).toEqual(['Trial sentence before.', '', later]);
+        const textOffsets: number[] = [];
+        for (const paragraph of [0, 2]) {
+            const place = { format: 'docx', paragraph, text: paragraphs![paragraph] } as const;
+            await page.evaluate(async place => {
+                await window.word.adapter.goTo(place);
+                window.word.adapter.mark([{ place, kind: 'change' }]);
+            }, place);
+            const mark = page.locator(`.office-docx-mark[data-paragraph="${paragraph}"]`).first();
+            await expect.poll(async () => !!await mark.boundingBox()).toBe(true);
+            const drawn = await mark.boundingBox();
+            const viewport = await page.locator('#word').boundingBox();
+            if (!drawn || !viewport) throw new Error('The rendered letter has no visible text rectangle');
+            await page.mouse.click(drawn.x + 5, drawn.y + drawn.height / 2);
+            await expect.poll(() => page.evaluate(() => window.word.selection?.place)).toEqual(place);
+            const field = await page.evaluate(() => window.word.selection?.look?.rect);
+            const textX = drawn.x - viewport.x;
+            textOffsets.push(textX);
+            expect(Math.abs((field?.x ?? NaN) - textX)).toBeLessThanOrEqual(1);
+            expect(field?.width).toBeGreaterThan(drawn.width * 2);
+        }
+        expect(Math.abs(textOffsets[0] - textOffsets[1])).toBeGreaterThan(1);
+    });
+}, 60_000);
+
+test('Word marks and selects all the fragments of the second equal paragraph and reopens its typed result', async () => {
+    const paragraph = 'The same sentence wraps over more than one line. '.repeat(5).trim();
+    const text = `<w:p><w:r><w:rPr><w:rFonts w:ascii="Happier Missing Trial Face" w:hAnsi="Happier Missing Trial Face" w:eastAsia="Happier Unused Asia Face"/></w:rPr><w:t>${paragraph}</w:t></w:r></w:p>`;
+    const serif = `<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:b/><w:color w:val="8D2F56"/><w:sz w:val="36"/></w:rPr><w:t>${paragraph}</w:t></w:r></w:p>`;
+    const short = 'Trial sentence before.';
+    const indented = `<w:p><w:pPr><w:ind w:left="720" w:right="1440"/></w:pPr><w:r><w:t>${short}</w:t></w:r></w:p>`;
+    const unusedStyle = '<w:style w:type="character" w:styleId="UnusedTrial"><w:rPr><w:rFonts w:ascii="Happier Unused Style Face" w:hAnsi="Happier Unused Style Face"/></w:rPr></w:style>';
+    await withWordBrowser({ 'fixture.docx': await wordFixture(text + serif + indented, unusedStyle) }, async (page, external) => {
+        const place = { format: 'docx', paragraph: 1, text: paragraph } as const;
+        await page.evaluate(async place => {
+            const response = await fetch('/fixture.docx');
+            await window.word.adapter.open(new Uint8Array(await response.arrayBuffer()));
+            window.word.adapter.mark([{ place, kind: 'change', current: true }]);
+        }, place);
+        await expect.poll(() => page.evaluate(() => window.word.fonts)).toContainEqual({ wanted: 'Happier Missing Trial Face', shown: 'Liberation Sans' });
+        const reported = await page.evaluate(() => window.word.fonts?.map(font => typeof font === 'string' ? font : font.wanted));
+        expect(reported).not.toContain('Happier Unused Asia Face');
+        expect(reported).not.toContain('Happier Unused Style Face');
+        const marks = page.locator('.office-docx-mark[data-paragraph="1"]');
+        await expect.poll(() => marks.count()).toBeGreaterThan(0);
+        const second = await marks.first().boundingBox();
+        if (!second) throw new Error('The mark has no visible rectangle');
+        await page.mouse.click(second.x + 12, second.y + second.height / 2);
+        await expect.poll(() => page.evaluate(() => window.word.selection?.place)).toEqual(place);
+        // One mark covers every line the person's selection covers.
+        const lines = await page.evaluate(() => window.word.selection!.rects);
+        expect(lines.length).toBeGreaterThan(1);
+        expect(second.height).toBeCloseTo(Math.max(...lines.map(line => line.y + line.height)) - Math.min(...lines.map(line => line.y)), 0);
+        expect(await page.evaluate(() => window.word.selection?.look)).toMatchObject({
+            fontFamily: expect.stringMatching(/Times New Roman|Liberation Serif/iu),
+            fontSize: 24, fontWeight: 700, color: expect.stringMatching(/^#8d2f56$|^rgb\(141, 47, 86\)$/iu), align: 'center',
+        });
+        const shortPlace = { format: 'docx', paragraph: 2, text: short } as const;
+        await page.evaluate(place => window.word.adapter.mark([{ place, kind: 'change' }]), shortPlace);
+        const shortMark = page.locator('.office-docx-mark[data-paragraph="2"]').first();
+        const shortBox = await shortMark.boundingBox();
+        if (!shortBox) throw new Error('The short mark has no visible rectangle');
+        await page.mouse.click(shortBox.x + 12, shortBox.y + shortBox.height / 2);
+        await expect.poll(() => page.evaluate(() => window.word.selection?.place)).toEqual(shortPlace);
+        const shortSelection = await page.evaluate(() => window.word.selection);
+        expect(shortSelection?.look?.rect?.width).toBeGreaterThan(shortBox.width * 2);
+        const [pageBox, viewerBox] = await Promise.all([
+            page.locator('.layout-page-mirror[data-page-index="0"]').boundingBox(),
+            page.locator('#word').boundingBox(),
+        ]);
+        if (!pageBox || !viewerBox) throw new Error('The rendered page has no rectangle');
+        // The first section has default 1,440-twip margins. The indents are 720/1,440 twips.
+        expect(shortSelection?.look?.rect?.x).toBeCloseTo(pageBox.x - viewerBox.x + pageBox.width * (1440 + 720) / 12240, 0);
+        expect(shortSelection?.look?.rect?.width).toBeCloseTo(pageBox.width * (12240 - 1440 - 1440 - 720 - 1440) / 12240, 0);
+        expect(shortSelection?.rects[0].width).toBeCloseTo(shortBox.width, 0);
+        await page.setViewportSize({ width: 1040, height: 900 });
+        await expect.poll(async () => {
+            const resizedPage = await page.locator('.layout-page-mirror[data-page-index="0"]').boundingBox();
+            const resizedViewer = await page.locator('#word').boundingBox();
+            const field = await page.evaluate(() => window.word.selection?.look?.rect);
+            if (!resizedPage || !resizedViewer || !field || field.x === shortSelection?.look?.rect?.x) return;
+            return Math.abs(field.x - (resizedPage.x - resizedViewer.x + resizedPage.width * (1440 + 720) / 12240));
+        }).toBeLessThan(1);
+        const edited = await page.evaluate(async place => {
+            const adapter = window.word.adapter;
+            await adapter.edit({ kind: 'replaceText', place, text: place.text.replace('same', 'edited') });
+            await adapter.open(await adapter.save());
+            await adapter.goTo(place);
+            return adapter.paragraphs?.();
+        }, place);
+        expect(edited?.slice(0, 2)).toEqual([paragraph, paragraph.replace('same', 'edited')]);
+        expect(external).toEqual([]);
+        expect(await page.evaluate(() => window.word.violations)).toEqual([]);
+        await page.evaluate(() => window.word.adapter.dispose());
+    });
+}, 60_000);
+
+test('a changed paragraph is followed by its earlier words, and the rest of the letter moves down for them', async () => {
+    const line = (text: string) => `<w:p><w:r><w:rPr><w:rFonts w:ascii="Liberation Serif" w:hAnsi="Liberation Serif"/></w:rPr><w:t>${text}</w:t></w:r></w:p>`;
+    const later = 'We hope to see you there.';
+    const old = 'The market is closed on Monday, and stalls have to be cleared by noon on the Sunday before. '.repeat(2).trim();
+    const letter = await wordFixture(line('Dear neighbours,') + line('Thank you for your letter.') + line('We are closed on Monday, the holiday. Come and see us on Tuesday!') + line(later));
+    await withWordBrowser({ 'letter.docx': letter }, async page => {
+        const place = { format: 'docx', paragraph: 2, text: 'We are closed on Monday, the holiday. Come and see us on Tuesday!' } as const;
+        await page.evaluate(async () => {
+            await window.word.adapter.open(new Uint8Array(await (await fetch('/letter.docx')).arrayBuffer()));
+        });
+        // The greeting is no paragraph a reader counts.
+        expect(await page.evaluate(place => window.word.adapter.nameParagraph?.(place), place)).toEqual({ nth: 2, of: 3 });
+        const next = page.locator('.office-docx-mark[data-paragraph="3"]').first();
+        const laterPlace = { format: 'docx', paragraph: 3, text: later } as const;
+        await page.evaluate(place => window.word.adapter.mark([{ place, kind: 'consequence' }]), laterPlace);
+        await expect.poll(async () => !!await next.boundingBox()).toBe(true);
+        const untouched = (await next.boundingBox())!;
+        await page.evaluate(([place, laterPlace, old]) => window.word.adapter.mark([
+            { place, kind: 'change', current: true, before: null, beforeText: old }, { place: laterPlace, kind: 'consequence' },
+        ]), [place, laterPlace, old] as const);
+        const before = page.getByTestId('office-paragraph-before');
+        await expect.poll(async () => await before.isVisible() && (await next.boundingBox())!.y > untouched.y + 20).toBe(true);
+        expect(await before.innerText()).toMatch(/^Before\s+The market is closed/u);
+        const changed = page.locator('.office-docx-mark[data-paragraph="2"]').last();
+        const [now, was, pushed] = await Promise.all([changed.boundingBox(), before.boundingBox(), next.boundingBox()]);
+        expect(was!.y).toBeGreaterThanOrEqual(now!.y + now!.height);
+        expect(was!.y + was!.height).toBeLessThanOrEqual(pushed!.y + 1);
+        expect(Math.abs(was!.x - now!.x)).toBeLessThanOrEqual(1);
+        await page.evaluate(place => window.word.adapter.mark([{ place, kind: 'consequence' }]), laterPlace);
+        await expect.poll(async () => (await next.boundingBox())!.y).toBeCloseTo(untouched.y, 0);
+        await page.evaluate(() => window.word.adapter.dispose());
+    });
+}, 60_000);
+
+test('Word keeps the letter painted at the same scroll position while opening newer bytes', async () => {
+    const pages = ['Opening paragraph', 'Second page paragraph', 'Closing paragraph'];
+    const documentPages = (values: string[]) => values.map((text, index) =>
+        `<w:p>${index ? '<w:pPr><w:pageBreakBefore/></w:pPr>' : ''}<w:r><w:t>${text}</w:t></w:r></w:p>`).join('');
+    const edited = ['Opening paragraph', 'Second page revised', 'Closing paragraph'];
+    const [before, after] = await Promise.all([wordFixture(documentPages(pages)), wordFixture(documentPages(edited))]);
+    await withWordBrowser({ 'before.docx': before, 'after.docx': after }, async page => {
+        const { frames, position, paragraphs, initialCanvases } = await page.evaluate(async () => {
+            const adapter = window.word.adapter;
+            const read = async (name: string) => new Uint8Array(await (await fetch(name)).arrayBuffer());
+            const [before, after] = await Promise.all([read('/before.docx'), read('/after.docx')]);
+            await adapter.open(before);
+            await adapter.goTo({ format: 'docx', paragraph: 1, text: 'Second page paragraph' });
+            const selectors = { page: 'canvas', scroll: '.docx-editor__scroll-container' };
+            const visible = (element: HTMLElement) => element.checkVisibility({ visibilityProperty: true });
+            const scroller = () => [...document.querySelectorAll<HTMLElement>(selectors.scroll)].find(visible);
+            const position = scroller()?.scrollTop;
+            const initialCanvases = [...document.querySelectorAll<HTMLCanvasElement>(selectors.page)].map(canvas => ({
+                parent: canvas.parentElement?.className,
+                box: canvas.getBoundingClientRect().toJSON(),
+                pixelWidth: canvas.width,
+                pixelHeight: canvas.height,
+                visible: visible(canvas),
+                inScroll: scroller()?.contains(canvas),
+            }));
+            const frames: { painted: boolean; scroll: number | undefined }[] = [];
+            let frame = 0;
+            function sample() {
+                const scroll = scroller();
+                const viewport = scroll?.getBoundingClientRect();
+                const painted = !!scroll && !!viewport && [...scroll.querySelectorAll<HTMLCanvasElement>(selectors.page)].some(canvas => {
+                    if (!visible(canvas)) return false;
+                    const box = canvas.getBoundingClientRect();
+                    return box.width > 300 && box.height > 150 && box.bottom > viewport.top && box.top < viewport.bottom;
+                });
+                frames.push({ painted, scroll: scroll?.scrollTop });
+                frame = requestAnimationFrame(sample);
+            }
+            frame = requestAnimationFrame(sample);
+            try {
+                await adapter.open(after);
+                await new Promise(requestAnimationFrame);
+                return { frames, position, paragraphs: await adapter.paragraphs?.(), initialCanvases };
+            } finally {
+                cancelAnimationFrame(frame);
+            }
+        });
+        expect(position).toBeGreaterThan(0);
+        expect(frames.length).toBeGreaterThan(0);
+        expect(frames.filter(frame => !frame.painted || frame.scroll !== position), JSON.stringify(initialCanvases)).toEqual([]);
+        expect(paragraphs?.slice(0, 3)).toEqual(edited);
+        expect(await page.getByRole('button', { name: /document outline/i }).count()).toBe(0);
+        await page.evaluate(() => window.word.adapter.dispose());
+    });
+}, 60_000);

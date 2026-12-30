@@ -41,7 +41,9 @@ import {
   TELEMETRY_EVENTS_PROPERTIES_LIST_ACTION_ID_V1,
   TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1,
   TELEMETRY_EVENTS_TREND_ACTION_ID_V1,
+  TELEMETRY_GOAL_RATE_READ_ACTION_ID_V1,
   TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
+  TELEMETRY_VERSION_COMPARISON_READ_ACTION_ID_V1,
   TELEMETRY_FUNNEL_SET_ACTION_ID_V1,
   TELEMETRY_ANALYTICS_SCHEMAS_V1,
   TELEMETRY_METRICS_READ_ACTION_ID_V1,
@@ -115,7 +117,9 @@ const TELEMETRY_ANALYTICS_ACTION_IDS = {
   live: TELEMETRY_EVENTS_LIVE_ACTION_ID_V1,
   export: TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1,
   deleteActor: TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1,
+  goalRate: TELEMETRY_GOAL_RATE_READ_ACTION_ID_V1,
   funnelRead: TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
+  versionComparison: TELEMETRY_VERSION_COMPARISON_READ_ACTION_ID_V1,
   funnelSet: TELEMETRY_FUNNEL_SET_ACTION_ID_V1,
 } as const satisfies Partial<Record<keyof typeof TELEMETRY_ANALYTICS_SCHEMAS_V1, string>>;
 export type TelemetryAnalyticsRead = keyof typeof TELEMETRY_ANALYTICS_ACTION_IDS;
@@ -440,12 +444,13 @@ export function createTelemetryCaptureReads(
         windowMs,
       };
     },
-    costsReference(selection: TelemetryAppLlmCallSelection, windowMs: number): PluginUiTelemetryCaptureReadReferenceV1 | null {
+    costsReference(selection: TelemetryAppLlmCallSelection, windowMs: number, timeZoneOffsetMinutes: number): PluginUiTelemetryCaptureReadReferenceV1 | null {
       return {
         hostRead: 'telemetry.capture',
         input: {
           action: parseQualifiedPluginActionId(TELEMETRY_COSTS_READ_ACTION_ID_V1)!,
-          input: { source: source(environment), ...selection, granularity: telemetryCostsGranularity(windowMs), groupByRoute: true },
+          input: { source: source(environment), ...selection, granularity: telemetryCostsGranularity(windowMs),
+            timeZoneOffsetMinutes, groupByRoute: true },
         },
         windowMs,
       };
@@ -552,21 +557,6 @@ export function createTelemetryCaptureReads(
       const page = settle(schema.safeParse(raw));
       return { items: page.items, nextCursor: page.nextCursor ?? null };
     },
-    /** Retained individual calls for the LLM calls view; each row keeps its own Trace detail operand. */
-    async appLlmCalls(
-      selection: TelemetryAppLlmCallSelection,
-      since: number,
-      until: number,
-      before: DatabaseCaptureCursorV1 | null,
-      signal?: AbortSignal,
-    ) {
-      const input = { source: source(environment), page: { limit: PAGE_LIMIT, ...(before ? { before } : {}) },
-        ...window(since, until), appLlmCalls: selection };
-      const result = settle(DatabaseCaptureTracesListResultV1Schema.safeParse(
-        await call(DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1, input, signal),
-      ));
-      return { items: result.items, nextCursor: result.nextCursor ?? null };
-    },
     async readFindingDismissal(input: FindingDismissal, signal: AbortSignal) {
       const result = settle(DatabaseFindingReadResultV1ProtocolSchema.safeParse(
         await call(DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1, input, signal),
@@ -653,7 +643,9 @@ const HOSTED_ANALYTICS_OPERATIONS: Readonly<Partial<Record<TelemetryAnalyticsRea
   breakdown: 'breakdown',
   retention: 'retention',
   live: 'live',
+  goalRate: 'goalRate',
   funnelRead: 'funnel',
+  versionComparison: 'versionComparison',
 };
 
 async function defaultQueryHostedAnalytics(
@@ -750,7 +742,6 @@ export function createHostedAnalyticsReads(
     async productOverview(input, signal) {
       return HostedAnalyticsOverviewResultV1Schema.parse(await executeQuery('overview', input, signal));
     },
-    appLlmCalls: unsupported,
     readFindingDismissal: unsupported,
     dismissFinding: unsupported,
     trace: unsupported,

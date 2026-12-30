@@ -11,11 +11,17 @@ import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { hashArtifactBinaryContent } from '@/sync/domains/artifacts/artifactBinaryContent';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { storage } from '@/sync/domains/state/storageStore';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 
-const transport = vi.hoisted(() => ({ download: vi.fn() }));
+const transport = vi.hoisted(() => ({ download: vi.fn(), save: vi.fn() }));
+vi.mock('@/sync/runtime/files/saveFileBytes', async importOriginal => ({
+    ...await importOriginal<typeof import('@/sync/runtime/files/saveFileBytes')>(),
+    saveFileBytes: transport.save,
+}));
 // Machine byte transfer is the boundary; the Action executor, source admission and Artifact writer remain real.
 vi.mock('@/sync/domains/transfers/runtime/transferRuntime', async importOriginal => ({
     ...await importOriginal<typeof import('@/sync/domains/transfers/runtime/transferRuntime')>(),
@@ -75,6 +81,7 @@ describe('Artifact surface pending approvals', () => {
         served = undefined;
         machineRoute = undefined;
         transport.download.mockReset();
+        transport.save.mockReset();
     });
 
     it('runs an explicitly confirmed deletion once without creating a second approval', async () => {
@@ -126,6 +133,68 @@ describe('Artifact surface pending approvals', () => {
         const stale = await client.updateArtifact({ ...update, body: 'Stale overwrite' });
         expect(stale).toMatchObject({ ok: false, failure: { code: 'version_mismatch' } });
         expect(artifacts.readPlainBody(artifactId)).toBe(update.body);
+    });
+
+    it.each(['built-in', 'plugin', 'plugin, to share it', 'offline plugin, to share it'] as const)('saves the bytes at the repository root shown by the %s Session File page', async viewer => {
+        const { useFilePageSharing } = await import('@/components/workspaces/files/file/useFilePageSharing');
+        const { serverId, artifacts } = await serveArtifactAccount('https://file-copy-repository-root.test');
+        const offline = viewer === 'offline plugin, to share it';
+        const machine = createMachineFixture({ id: 'source-machine', ...(offline ? { active: false, activeAt: 0 } : {}) });
+        if (offline) await publishMachineInventoryForTest({ serverId, accountId: 'owner-1' }, [machine]);
+        const session = createSessionFixture({ id: 'source-session', serverId,
+            metadata: { ...createSessionFixture().metadata!, path: '/repo/subdir', machineId: machine.id } });
+        storage.setState({ sessions: { [session.id]: session }, machineListByServerId: { [serverId]: [machine] } });
+        const shownBytes = 'Repository notes';
+        transport.download.mockImplementation(async (request: {
+            rootPath: string;
+            destination: { writeBytes(bytes: Uint8Array): Promise<void> };
+        }) => {
+            const bytes = new TextEncoder().encode(request.rootPath === '/repo' ? shownBytes : 'Subdirectory notes');
+            await request.destination.writeBytes(bytes);
+            return { ok: true, name: 'note.txt', sizeBytes: bytes.length };
+        });
+        function FilePageShare() {
+            const share = useFilePageSharing({
+                scope: { serverId, machineId: machine.id, rootPath: '/repo' },
+                accountScope: { serverId, accountId: 'owner-1' },
+                filePath: 'note.txt', fileRootPath: '/repo', sessionId: session.id, targetKind: 'session',
+                machineReachable: true, unavailableReason: '', sourceFacts: '',
+            });
+            return React.createElement('button', { testID: 'file-page-save', onPress: share.saveAsArtifact });
+        }
+        const { FilePagePluginViewerHeader } = await import('@/components/workspaces/files/file/FilePagePluginViewerHeader');
+        const { FilePageHeader } = await import('@/components/workspaces/files/file/FilePageHeader');
+        const { DocumentShareSheet } = await import('@/components/sharing/documents/DocumentShareSheet');
+        const sharing = viewer === 'plugin, to share it' || offline;
+        const shown = new TextEncoder().encode(shownBytes);
+        const page = viewer !== 'built-in' ? React.createElement(FilePagePluginViewerHeader, {
+            scope: { serverId, machineId: machine.id, rootPath: '/repo' },
+            filePath: 'note.txt', fileRootPath: '/repo', sessionId: session.id, targetKind: 'session',
+            ...(sharing ? { readOpenedEdition: () => ({ bytes: shown, sha256: hashArtifactBinaryContent(shown), mimeType: 'text/plain' }) } : {}),
+        }) : React.createElement(FilePageShare);
+        const screen = await renderScreen(React.createElement(ModalProvider, null, page));
+        try {
+            if (viewer !== 'built-in') {
+                const save = screen.findByType(FilePageHeader).props.menuActions.find((item: { id: string }) => item.id === (sharing ? 'share' : 'saveAsArtifact'));
+                if (offline) {
+                    const download = screen.findByType(FilePageHeader).props.menuActions.find((item: { id: string }) => item.id === 'download');
+                    expect(download.disabled).not.toBe(true);
+                    expect(save.disabled).not.toBe(true);
+                    await act(async () => { await download.onSelect(); });
+                    expect(transport.save).toHaveBeenCalledWith(expect.objectContaining({ bytes: shown }));
+                }
+                await act(async () => { await save.onSelect(); });
+            } else {
+                await screen.pressByTestIdAsync('file-page-save');
+            }
+            await vi.waitFor(() => expect(screen.findByTestId('save-as-artifact-save')?.props.disabled).toBe(false));
+            await screen.pressByTestIdAsync('save-as-artifact-save');
+            await vi.waitFor(() => expect(artifacts.list()).toHaveLength(1));
+            expect(artifacts.readPlainBody(artifacts.list()[0]!.id)).toBe(shownBytes);
+            if (offline) expect(transport.download).not.toHaveBeenCalled();
+            // Who gets the copy is asked by the one share window, in place of the page of the copy.
+            if (sharing) await vi.waitFor(() => expect(screen.findByType(DocumentShareSheet).props.artifactId).toBe(artifacts.list()[0]!.id));
+        } finally { await screen.unmount(); }
     });
 
     it.each(['session', 'workspace', 'workspace-with-session'] as const)('prefills a private %s file copy and publishes the edited title and path through the real UI composition', async sourceKind => {

@@ -17,7 +17,7 @@ afterEach(() => vi.restoreAllMocks());
 
 it('retains the Environment of a pre-stop backup failure, a restore refusal and a successful verify', async () => {
     await withTempDir('backup-operation-environment-', async root => {
-        const identity = identityStore.readOrCreateInstallationIdentitySync(join(root, 'identity.json'));
+        const identity = await identityStore.readOrCreateInstallationIdentity(join(root, 'identity.json'));
         vi.spyOn(identityStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(identity);
         const serverId = 'home';
         const machineId = 'machine';
@@ -91,7 +91,7 @@ it('retains the Environment of a pre-stop backup failure, a restore refusal and 
 
 it('projects an unexpected backup failure with its native step', async () => {
     const identity = await withTempDir('backup-admission-', async root =>
-        identityStore.readOrCreateInstallationIdentitySync(join(root, 'identity.json')));
+        await identityStore.readOrCreateInstallationIdentity(join(root, 'identity.json')));
     vi.spyOn(identityStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     vi.spyOn(identityStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(identity);
     const backup = createDeploymentBackupActionForHost({
@@ -108,7 +108,7 @@ it('projects an unexpected backup failure with its native step', async () => {
 
 it('names a failed backup as a backup and keeps the service that was not running', async () => {
     const identity = await withTempDir('backup-failure-', async root =>
-        identityStore.readOrCreateInstallationIdentitySync(join(root, 'identity.json')));
+        await identityStore.readOrCreateInstallationIdentity(join(root, 'identity.json')));
     vi.spyOn(identityStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     vi.spyOn(identityStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(identity);
     const run = (error: Error) => createDeploymentBackupActionForHost({ serverId: 'home', machineId: 'machine', assertCurrent: async () => {},
@@ -126,7 +126,7 @@ it('names a failed backup as a backup and keeps the service that was not running
 
 it('preserves the receipt owner’s typed unavailability through restore and backup history', async () => {
     await withTempDir('backup-history-refusal-', async root => {
-        const identity = identityStore.readOrCreateInstallationIdentitySync(join(root, 'identity.json'));
+        const identity = await identityStore.readOrCreateInstallationIdentity(join(root, 'identity.json'));
         // Installation identity is the filesystem boundary; receipt scope and reads remain real.
         vi.spyOn(identityStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(identityStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(identity);

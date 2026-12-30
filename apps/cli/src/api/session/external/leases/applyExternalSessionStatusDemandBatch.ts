@@ -292,7 +292,7 @@ export async function applyExternalSessionStatusDemandBatch(params: Readonly<{
         (outcome): outcome is Extract<(typeof loadedOutcomes)[number], Readonly<{ kind: 'admit' }>> =>
             outcome.kind === 'admit',
     );
-    let resolvedByAdmittedIndex: Array<ExternalSessionObservationLinkInput | null> = [];
+    let resolvedByAdmittedIndex: Awaited<ReturnType<typeof resolveExternalSessionObservationLinkInputsBatch>> = [];
     if (admittedOutcomes.length > 0) {
         if (params.resolveLinkInput) {
             const resolveLinkInput = params.resolveLinkInput;
@@ -341,12 +341,13 @@ export async function applyExternalSessionStatusDemandBatch(params: Readonly<{
             continue;
         }
         if (outcome.kind !== 'admit') continue;
-        const resolved = resolvedByAdmittedIndex[admittedCursor++]!;
+        const resolution = resolvedByAdmittedIndex[admittedCursor++]!;
+        const resolved = resolution === 'connected_profile_unavailable' ? null : resolution;
         resolvedInputs.push({
             sessionId: outcome.sessionId,
             linkGeneration: outcome.linkGeneration,
             resolved,
-            demanded: true,
+            demanded: resolved !== null,
         });
     }
     if (resolvedInputs.length > 0) {

@@ -1,10 +1,10 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { LocalServicePublicExposureAudienceV1 } from '@happier-dev/protocol/local/services/public/v1';
 
 import { db } from '@/storage/db';
-import * as inTxModule from '@/storage/inTx';
+import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { isLocalServicePublicAudienceEligible } from './peopleAudience';
+import { isLocalServicePublicAudienceEligible, readLocalServicePublicAudienceMembership } from './peopleAudience';
 
 /**
  * W34-J Pass 5 cost contract (Flow #32 Server — Local Services Public Audience):
@@ -17,11 +17,16 @@ import { isLocalServicePublicAudienceEligible } from './peopleAudience';
  */
 describe('isLocalServicePublicAudienceEligible cost contract (SQLite)', () => {
     let harness: LightSqliteHarness;
+    let writeTransactions = 0;
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: 'happier-w34j-people-audience-',
             initAuth: false,
+            env: { HAPPIER_SQL_TELEMETRY: '1' },
+            onSqliteStatementAttempt: sql => {
+                if (/^BEGIN IMMEDIATE\b/i.test(sql)) writeTransactions += 1;
+            },
         });
     }, 180_000);
 
@@ -55,62 +60,32 @@ describe('isLocalServicePublicAudienceEligible cost contract (SQLite)', () => {
             ...peers.map((accountId) => ({ kind: 'account' as const, accountId })),
         ];
 
-        let queryCount = 0;
-        const originalInTx = inTxModule.inTx;
-        const txSpy = vi.spyOn(inTxModule, 'inTx').mockImplementation(async (callback: any, options?: any) => {
-            return await originalInTx(async (tx: any) => {
-                const countModelCalls = (model: any) => new Proxy(model, {
-                    get(target, prop, receiver) {
-                        const value = Reflect.get(target, prop, receiver);
-                        if (typeof value !== 'function') return value;
-                        return (...args: unknown[]) => {
-                            queryCount += 1;
-                            return value.apply(target, args);
-                        };
-                    },
-                });
-                const wrappedTx = new Proxy(tx, {
-                    get(target, prop, receiver) {
-                        const value = Reflect.get(target, prop, receiver);
-                        if (
-                            typeof prop === 'string'
-                            && !prop.startsWith('$')
-                            && value
-                            && typeof value === 'object'
-                        ) {
-                            return countModelCalls(value);
-                        }
-                        return value;
-                    },
-                });
-                return await callback(wrappedTx);
-            }, options);
-        });
+        writeTransactions = 0;
+        const eligible = await captureSqlTelemetry(() => isLocalServicePublicAudienceEligible({
+            actorAccountId: actor.id,
+            ownerAccountId: actor.id,
+            audience: eligibleAudience,
+        }));
+        expect(eligible.result).toBe(true);
+        expect(eligible.summary!.ormCount).toBeGreaterThan(0);
+        expect(eligible.summary!.ormCount).toBeLessThanOrEqual(8);
+        const creationWriteTransactions = writeTransactions;
 
-        try {
-            queryCount = 0;
-            const eligible = await isLocalServicePublicAudienceEligible({
-                actorAccountId: actor.id,
-                ownerAccountId: actor.id,
-                audience: eligibleAudience,
-            });
-            const eligibleQueries = queryCount;
-            expect(eligible).toBe(true);
-            // BEFORE (N+1 loop over 25 principals): ~51 Prisma model queries.
-            // AFTER (single canonical batch call): <= 8 Prisma model queries.
-            expect(eligibleQueries).toBeLessThanOrEqual(8);
+        const ineligible = await captureSqlTelemetry(() => isLocalServicePublicAudienceEligible({
+            actorAccountId: actor.id,
+            ownerAccountId: actor.id,
+            audience: [...eligibleAudience, { kind: 'account', accountId: stranger.id }],
+        }));
+        expect(ineligible.result).toBe(false);
+        expect(ineligible.summary!.ormCount).toBeLessThanOrEqual(8);
 
-            // Correctness control: a single ineligible stranger in the batch still rejects.
-            queryCount = 0;
-            const ineligible = await isLocalServicePublicAudienceEligible({
-                actorAccountId: actor.id,
-                ownerAccountId: actor.id,
-                audience: [...eligibleAudience, { kind: 'account', accountId: stranger.id }],
-            });
-            expect(ineligible).toBe(false);
-            expect(queryCount).toBeLessThanOrEqual(8);
-        } finally {
-            txSpy.mockRestore();
+        writeTransactions = 0;
+        const audience = [{ kind: 'team' as const, teamId: team.id }];
+        for (const [viewerAccountId, inAudience] of [[peers[0]!, true], [stranger.id, false]] as const) {
+            await expect(readLocalServicePublicAudienceMembership({
+                sharerAccountId: actor.id, audience, viewerAccountId,
+            })).resolves.toEqual({ inAudience });
         }
+        expect({ creation: creationWriteTransactions, viewing: writeTransactions }).toEqual({ creation: 0, viewing: 0 });
     });
 });

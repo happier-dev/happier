@@ -6,6 +6,7 @@ import { HAPPIER_MENU_ROW_TEXT, HAPPIER_STATE_LINE_METRICS } from '@happier-dev/
 
 import { CapabilityRow, type CapabilityRowProps } from '@/components/capabilities/row/CapabilityRow';
 import { presentCapabilityStatus } from '@/components/capabilities/status/capabilityStatusPresentation';
+import { McpPendingSignInActions } from '@/components/settings/mcpServers/signIn/McpPendingSignInActions';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
@@ -19,6 +20,8 @@ import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { resolveMachineAvailabilityReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -166,9 +169,30 @@ export function SessionCapabilitiesContent(
   const groupsUnknown =
     !hasRows && model.state !== 'ready' && model.state !== 'resolving';
 
+  const machineError = model.accountPreview?.machineError;
+  const machinePreviewReason = machineError
+    ? resolveMachineAvailabilityReasonCopy(machineError, props.machineName)
+      ?? resolveActionExecutionErrorMessage({ code: machineError }, '', { closedCodesOnly: true })
+    : model.accountPreview?.machineSelected === false ? t('settings.mcpServersNoMachineSelected') : undefined;
+
   const body = (
     <View testID={`${props.testID}:lists`}>
-      {model.state === 'error' ? (
+      {model.accountPreview && !model.accountPreview.portableOnly ? (
+        <View style={stateLineStyle}>
+          <SurfaceStateCard
+            testID={`${props.testID}:machine-preview`}
+            kind="unavailable"
+            size="line"
+            lineDensity={embedded ? 'menu' : undefined}
+            title={t('capabilities.session.sheet.machineCheckUnavailable')}
+            reason={machinePreviewReason}
+            {...(machineError && props.onRetry ? { action: {
+              label: t('capabilities.status.fix.tryAgain'),
+              onPress: props.onRetry,
+            } } : {})}
+          />
+        </View>
+      ) : model.state === 'error' ? (
         <View style={stateLineStyle}>
           <SurfaceStateCard
             testID={`${props.testID}:error`}
@@ -387,6 +411,8 @@ export function SessionCapabilitiesContent(
         {props.onOpen && props.kind === 'mcp' ? (
           <Item testID={`${props.testID}:open:mcp`}
             title={t('capabilities.session.mcpServers')}
+            subtitle={props.openUnavailableReason ?? undefined}
+            disabled={Boolean(props.openUnavailableReason)}
             density="compact"
             onPress={() => props.onOpen?.('mcp')} />
         ) : props.onOpen ? (
@@ -429,14 +455,18 @@ export function SessionCapabilitiesContent(
               onPress={() => props.onOpen?.('skills')}
               testID={`${props.testID}:open:skills`}
             /> : null}
-            {props.kind !== 'mcp' && props.openUnavailableReason ? <Text variant="meta">{props.openUnavailableReason}</Text> : null}
             {props.kind === 'skills' ? null : <TextLinkButton
               size="meta"
               tone="strong"
               label={t('capabilities.session.mcpServers')}
+              disabled={Boolean(props.openUnavailableReason)}
+              accessibilityLabel={props.openUnavailableReason
+                ? `${t('capabilities.session.mcpServers')}: ${props.openUnavailableReason}`
+                : undefined}
               onPress={() => props.onOpen?.('mcp')}
               testID={`${props.testID}:open:mcp`}
             />}
+            {props.openUnavailableReason ? <Text variant="meta">{props.openUnavailableReason}</Text> : null}
           </View>
         ) : null}
       </View>
@@ -488,13 +518,9 @@ const SessionCapabilityRow = React.memo(function SessionCapabilityRow(
   const removalState = sessionCapabilityRowRemovalState(row);
   const rowAction = row.action;
   const toggleState = rowAction.kind === 'turn_on' ? rowAction.state : removalState === null ? null : 'off';
-  const action = props.switchControl ? (
-    <Switch testID={`${props.testID}:switch`} accessibilityLabel={row.title} value={!row.dimmed}
-      disabled={toggleState === null || row.readOnlyReason !== null}
-      onValueChange={() => { if (toggleState !== null) void set(toggleState); }} />
-  ) : (
+  const action = (
     <>
-      {rowAction.kind === 'turn_on' ? (
+      {!props.switchControl && rowAction.kind === 'turn_on' ? (
         <TextLinkButton
           tone="strong"
           label={t('capabilities.status.fix.turnOn')}
@@ -505,7 +531,9 @@ const SessionCapabilityRow = React.memo(function SessionCapabilityRow(
           testID={`${props.testID}:turn-on`}
         />
       ) : null}
-      {fix?.fix && fixLabel ? (
+      {row.pendingSignIn ? (
+        <McpPendingSignInActions testID={`${props.testID}:signing`} {...row.pendingSignIn} />
+      ) : fix?.fix && fixLabel ? (
         <TextLinkButton
           tone="strong"
           label={fixLabel}
@@ -513,7 +541,11 @@ const SessionCapabilityRow = React.memo(function SessionCapabilityRow(
           testID={`${props.testID}:fix`}
         />
       ) : null}
-      {removalState !== null ? (
+      {props.switchControl ? (
+        <Switch testID={`${props.testID}:switch`} accessibilityLabel={row.title} value={!row.dimmed}
+          disabled={toggleState === null || row.readOnlyReason !== null}
+          onValueChange={() => { if (toggleState !== null) void set(toggleState); }} />
+      ) : removalState !== null ? (
         <IconButton
           iconName="x"
           size={24}

@@ -6,6 +6,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import { stripMarkdown } from '@/utils/sessions/messageUtils';
 
 const stylesheet = StyleSheet.create((theme) => ({
     chip: {
@@ -40,7 +41,7 @@ export const ExecutionRunContextChip = React.memo((props: Readonly<{
     /** The source conversation's title; null while it is unknown. */
     title: string | null;
     messageCount: number;
-    /** The selected messages as text, when this surface has them. */
+    /** The selected messages as the Agent receives them (Markdown), when this surface has them. */
     quote?: string | null;
     testID?: string;
 }>) => {
@@ -49,13 +50,15 @@ export const ExecutionRunContextChip = React.memo((props: Readonly<{
     const label = props.title
         ? t('sessionConversation.context.fromConversation', { title: props.title, count: props.messageCount })
         : t('sessionConversation.context.fromUntitled', { count: props.messageCount });
+    const quote = React.useMemo(() => props.quote?.split(/\n{2,}/)
+        .map(paragraph => stripMarkdown(paragraph)).filter(Boolean).join('\n'), [props.quote]);
     return (
         <View testID={props.testID} style={styles.chip}>
             <View style={styles.header}>
                 <Icon name="chat-circle" size={14} color={theme.colors.text.secondary} />
                 <Text numberOfLines={1} style={styles.headerText}>{label}</Text>
             </View>
-            {props.quote ? <Text numberOfLines={6} style={styles.quote}>{props.quote}</Text> : null}
+            {quote ? <Text numberOfLines={6} style={styles.quote}>{quote}</Text> : null}
         </View>
     );
 });

@@ -8,6 +8,7 @@ import { isBrowserInlineDocumentUrl } from '@/sync/domains/browser/adapters/nati
 import type { BrowserFrameMessageReceipt } from '@/components/browser/frame/types';
 
 import { validatePluginHostedWebBridgeMessage } from './bridge';
+import type { HostedHtmlVisualSnapshotResponseHandler } from './hostedHtmlVisualSnapshotCapture';
 
 /**
  * Direct native/Wry frame adapters have no browser focus-token owner. They
@@ -22,6 +23,7 @@ export type PluginHostedWebNativeBridgeConfig = Readonly<{
     expectedOrigin: string;
     identity: PluginUiHostApiWireIdentityV1;
     allowedMessageKinds: ReadonlySet<string>;
+    onVisualSnapshotResponse?: HostedHtmlVisualSnapshotResponseHandler;
     onMessage: (
         envelope: PluginHostedWebBridgeEnvelopeV1,
         receipt: BrowserFrameMessageReceipt,
@@ -78,6 +80,8 @@ export function createPluginHostedWebNativeMessageBridge(input: Readonly<{
             ? 'null'
             : physicalMessageOrigin;
         if (!messageOrigin) return;
+        if (input.physicalFrameOrigin !== undefined && messageOrigin === input.bridge.expectedOrigin
+            && input.bridge.onVisualSnapshotResponse?.(message)) return;
         const result = validatePluginHostedWebBridgeMessage({
             message,
             origin: messageOrigin,

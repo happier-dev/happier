@@ -6,6 +6,8 @@ import isolationPreviews from '../../../../../../packages/tests/fixtures/machine
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/database-protocol';
+import { storage } from '@/sync/domains/state/storage';
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
 
 import { presentExecutionRunFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
@@ -36,6 +38,26 @@ describe('action operation detail presentation', () => {
             error: { errorCode: 'REMOTE_RATE_LIMITED', error: 'REMOTE_RATE_LIMITED' },
         })));
         expect(failure?.reason).toBe(t('projects.open.githubRateLimited'));
+    });
+
+    it('says that another change holds the Machine when a setup was not started because of it', () => {
+        const failure = presentFailure(ActionOperationSnapshotV1Schema.parse(operation({
+            actionId: 'machines.setup.apply', state: 'failed', settledAt: 2_000,
+            error: { errorCode: 'effect_in_progress', error: 'effect_in_progress' },
+        })));
+        expect(failure?.reason).not.toBe(t('inbox.actionOperations.failureGeneric'));
+        expect(failure?.reason).toBe(t('errors.machineChangeInProgress'));
+    });
+
+    it.each([
+        ['unsupported_sshd_configuration', 'alwaysOnLookAfter.repair.refusals.sshSettings'],
+        ['mode_none', 'projects.deployments.review.domainSetup.administratorOff'],
+    ] as const)('says why the server refused repair over SSH (%s), in the words of its own sheet', (code, key) => {
+        const failure = presentFailure(ActionOperationSnapshotV1Schema.parse(operation({
+            actionId: 'machines.setup.apply', state: 'failed', settledAt: 2_000, error: { errorCode: code, error: code },
+        })));
+        expect(failure?.reason).toBe(t(key, { machine: t('machine.thisMachineInSentence') }));
+        expect(failure?.technicalLines).toContainEqual(expect.objectContaining({ key: 'failure-code', value: code }));
     });
 
     it('says why a Project could not be opened, in the words of the Open dialog', () => {
@@ -234,6 +256,15 @@ describe('action operation detail presentation', () => {
             error: { errorCode: 'machine_restart_blocked', error: 'machine_restart_blocked: terminal' } }));
         expect(presentFailure(snapshot)?.reason).toBe(
             t('machineDetailPage.security.restartBlockedReason', { reasons: t('machineDetailPage.security.blocked.terminal') }));
+    });
+    it('says in Activity when the Home could not confirm an automatic restart', () => {
+        const reason = 'required_fact_unavailable';
+        const failure = { errorCode: reason, error: reason };
+        const snapshot = ActionOperationSnapshotV1Schema.parse(operation({ actionId: 'machines.reboot', state: 'failed', settledAt: 2_000,
+            result: { kind: 'unavailable', reason }, error: { ...failure,
+                failureCause: { phase: 'reboot.confirm_dispatch', errorClass: 'Error', errorCode: reason, httpStatus: null } } }));
+        expect(presentFailure(snapshot)?.reason).toBe('This Home could not confirm the automatic restart.');
+        expect(presentFailure({ ...snapshot, error: failure })?.reason).toBe('The action did not finish.');
     });
     it.each([
         ['projects.script.run', 'script', 'project_command_step_failed'],
@@ -499,6 +530,33 @@ describe('action operation detail presentation', () => {
             expect(failure?.technicalLines).toContainEqual(expect.objectContaining({ value: 'SEO can only crawl public site addresses (10.0.0.4).' }));
         } finally {
             setPreferredLanguageFromSettings(previous);
+        }
+    });
+
+    it('locates the saved database after reloading a refused Session Action', async () => {
+        await preloadTranslations('fr');
+        const language = getPreferredLanguage();
+        const machineDisplayById = storage.getState().machineDisplayById;
+        const code = 'database_target_unavailable';
+        const message = 'This database is saved on another computer. The Session must run there.';
+        const persisted = JSON.stringify(operation({
+            actionId: DATABASE_STATEMENT_RUN_ACTION_ID_V1, state: 'failed', settledAt: 2_000,
+            error: { errorCode: code, error: message },
+            result: { ok: false, code, message, details: { machineId: 'database-computer' } },
+        }));
+        const afterReload = () => presentFailure(ActionOperationSnapshotV1Schema.parse(JSON.parse(persisted)))?.reason;
+        try {
+            setPreferredLanguageFromSettings('fr');
+            storage.setState({ machineDisplayById: {} });
+            expect.soft(afterReload()).toBe('Cette base de données est enregistrée sur un autre ordinateur. La session doit s’y exécuter.');
+            storage.setState({ machineDisplayById: { 'database-computer': {
+                id: 'database-computer', updatedAt: 1, active: false, activeAt: 1, metadataVersion: 1,
+                metadata: { displayName: 'Studio Laptop', host: 'database.local' },
+            } } });
+            expect(afterReload()).toBe('Cette base de données est enregistrée sur Studio Laptop. La session doit s’y exécuter.');
+        } finally {
+            storage.setState({ machineDisplayById });
+            setPreferredLanguageFromSettings(language);
         }
     });
 

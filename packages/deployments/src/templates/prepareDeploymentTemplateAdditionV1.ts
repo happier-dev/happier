@@ -1,35 +1,58 @@
 import type { DeploymentTemplateInstantiationPreparationInputV1 } from './prepareDeploymentTemplateInstantiationV1.js';
 
-const resourceKinds = ['volumes', 'networks', 'configs', 'secrets'] as const;
+export const deploymentTemplateResourceKinds = ['volumes', 'networks', 'configs', 'secrets'] as const;
 const object = (value: unknown): value is Record<string, unknown> =>
     value !== null && typeof value === 'object' && !Array.isArray(value);
 
-/** Add allocates one namespace from the current Compose and bindings; preview and apply derive the same names. */
-export function prepareDeploymentTemplateAdditionV1(input: DeploymentTemplateInstantiationPreparationInputV1): DeploymentTemplateInstantiationPreparationInputV1 {
-    if (input.intent !== 'add' && !input.reservedVariableNames?.length) return input;
+export function deploymentTemplateServiceName(name: string, ordinal: number): string {
+    return ordinal === 1 ? name : `${name}-${ordinal}`;
+}
+
+/** Add allocates a namespace once. Later updates use its ordinal with the same rewrite. */
+export function prepareDeploymentTemplateAdditionV1(
+    input: DeploymentTemplateInstantiationPreparationInputV1,
+    installedOrdinal?: number,
+): { input: DeploymentTemplateInstantiationPreparationInputV1; ordinal: number } | null {
+    if (installedOrdinal === 1 || (installedOrdinal === undefined && input.intent !== 'add' && !input.reservedVariableNames?.length)) {
+        return { input, ordinal: 1 };
+    }
     const { template, current } = input;
     const currentSource = current?.source ?? {};
     const services = Object.keys(object(input.source.services) ? input.source.services : {});
     const variables = template.variables.map(variable => variable.key);
-    const occupiedServices = new Set(Object.keys(object(currentSource.services) ? currentSource.services : {}));
-    const occupiedVariables = new Set([...(current?.content.bindings ?? []).filter(binding => binding.purpose === 'variable').map(binding => binding.name),
-        ...(input.reservedVariableNames ?? [])]);
-    const selectedVolumes = new Set(input.volumeBindings?.map(binding => binding.source));
-    const resources = Object.fromEntries(resourceKinds.map(kind => [kind, Object.entries(object(input.source[kind]) ? input.source[kind] : {})
-        // An external resource is intentionally shared; its existing name remains authoritative.
-        .filter(([name, value]) => !(kind === 'volumes' && selectedVolumes.has(name)) && (!object(value) || !value.external)).map(([name]) => name)])) as Record<typeof resourceKinds[number], string[]>;
-    const occupiedResources = Object.fromEntries(resourceKinds.map(kind => [kind,
-        new Set(Object.keys(object(currentSource[kind]) ? currentSource[kind] : {}))])) as Record<typeof resourceKinds[number], Set<string>>;
-    const available = (ordinal: number) => services.every(name => !occupiedServices.has(ordinal === 1 ? name : `${name}-${ordinal}`))
-        && variables.every(name => !occupiedVariables.has(ordinal === 1 ? name : `${name}_${ordinal}`))
-        && resourceKinds.every(kind => resources[kind].every(name => !occupiedResources[kind].has(ordinal === 1 ? name : `${name}-${ordinal}`)));
-    if (available(1)) return input;
-    let ordinal = 2;
-    while (!available(ordinal)) ordinal++;
-    const serviceNames = new Map(services.map(name => [name, `${name}-${ordinal}`]));
+    const resources = deploymentTemplateResourceKinds.map(kind => {
+        const fixed = new Set(kind === 'volumes' ? input.volumeBindings?.map(binding => binding.source) : []);
+        const definitions = input.source[kind];
+        const names: string[] = [];
+        for (const [name, value] of Object.entries(object(definitions) ? definitions : {})) {
+            if (fixed.has(name) || (object(value) && value.external)) fixed.add(name);
+            else names.push(name);
+        }
+        const incumbent = currentSource[kind];
+        return { kind, fixed, names, occupied: new Set(Object.keys(object(incumbent) ? incumbent : {})) };
+    });
+    const resourcesAvailable = (candidate: number, adding: boolean) => resources.every(({ fixed, names, occupied }) =>
+        names.every(name => {
+            const rewritten = deploymentTemplateServiceName(name, candidate);
+            return !fixed.has(rewritten) && (!adding || !occupied.has(rewritten));
+        }));
+    let ordinal = installedOrdinal ?? 1;
+    if (installedOrdinal === undefined) {
+        const occupiedServices = new Set(Object.keys(object(currentSource.services) ? currentSource.services : {}));
+        const occupiedVariables = new Set([...(current?.content.bindings ?? []).filter(binding => binding.purpose === 'variable').map(binding => binding.name),
+            ...(input.reservedVariableNames ?? [])]);
+        const available = (candidate: number) => services.every(name => !occupiedServices.has(deploymentTemplateServiceName(name, candidate)))
+            && variables.every(name => !occupiedVariables.has(candidate === 1 ? name : `${name}_${candidate}`))
+            && resourcesAvailable(candidate, true);
+        while (!available(ordinal)) ordinal++;
+        if (ordinal === 1) return { input, ordinal };
+    } else if (!resourcesAvailable(ordinal, false)) {
+        return null;
+    }
+    const serviceNames = new Map(services.map(name => [name, deploymentTemplateServiceName(name, ordinal)]));
     const variableNames = new Map(variables.map(name => [name, `${name}_${ordinal}`]));
-    const resourceNames = Object.fromEntries(resourceKinds.map(kind => [kind,
-        new Map(resources[kind].map(name => [name, `${name}-${ordinal}`]))])) as Record<typeof resourceKinds[number], Map<string, string>>;
+    const resourceNames = Object.fromEntries(resources.map(({ kind, names }) => [kind,
+        new Map(names.map(name => [name, deploymentTemplateServiceName(name, ordinal)]))])) as Record<typeof deploymentTemplateResourceKinds[number], Map<string, string>>;
     const service = (name: string) => serviceNames.get(name) ?? name;
     const variable = (name: string) => variableNames.get(name) ?? name;
     const interpolate = (value: string) => value.replace(/\$\$|\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?=[:}?+\-])|([A-Za-z_][A-Za-z0-9_]*))/g,
@@ -49,7 +72,7 @@ export function prepareDeploymentTemplateAdditionV1(input: DeploymentTemplateIns
             : object(entry) && typeof entry.source === 'string' ? { ...entry, source: names.get(entry.source) ?? entry.source } : entry)
             : renameKeys(value, names);
     const source = Object.fromEntries(Object.entries(input.source).map(([key, value]) => [key, strings(value)]));
-    for (const kind of resourceKinds) {
+    for (const kind of deploymentTemplateResourceKinds) {
         const definitions = source[kind];
         if (object(definitions)) source[kind] = Object.fromEntries(Object.entries(definitions).map(([name, value]) => [
             resourceNames[kind].get(name) ?? name,
@@ -76,7 +99,7 @@ export function prepareDeploymentTemplateAdditionV1(input: DeploymentTemplateIns
         for (const field of ['links', 'volumes_from']) if (Array.isArray(rewritten[field])) {
             rewritten[field] = rewritten[field].map(entry => typeof entry === 'string' ? shortReference(entry, serviceNames) : entry);
         }
-        for (const kind of resourceKinds) if (rewritten[kind] !== undefined) {
+        for (const kind of deploymentTemplateResourceKinds) if (rewritten[kind] !== undefined) {
             rewritten[kind] = references(rewritten[kind], resourceNames[kind], entry => shortReference(entry, resourceNames[kind]));
         }
         if (typeof rewritten.container_name === 'string') rewritten.container_name = `${rewritten.container_name}-${ordinal}`;
@@ -96,7 +119,7 @@ export function prepareDeploymentTemplateAdditionV1(input: DeploymentTemplateIns
             ...(template.data.logicalBackup.username ? { username: variable(template.data.logicalBackup.username) } : {}),
             ...(template.data.logicalBackup.path ? { path: interpolate(template.data.logicalBackup.path) } : {}),
         } } : {}) } : undefined;
-    return { ...input, source, template: { ...template,
+    const rewrittenInput: DeploymentTemplateInstantiationPreparationInputV1 = { ...input, source, template: { ...template,
         compose: { ...template.compose, services: template.compose.services.map(service),
             ...(template.compose.primaryService ? { primaryService: service(template.compose.primaryService) } : {}) },
         variables: template.variables.map(entry => ({ ...entry, key: variable(entry.key),
@@ -120,4 +143,5 @@ export function prepareDeploymentTemplateAdditionV1(input: DeploymentTemplateIns
             ? { ...binding, name: variable(binding.name), source: { ...binding.source, key: variable(binding.source.key) } }
             : { ...binding, name: variable(binding.name) }),
     ...(input.replace ? { replace: input.replace.map(variable) } : {}) };
+    return { input: rewrittenInput, ordinal };
 }

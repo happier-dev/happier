@@ -37,6 +37,7 @@ export const FoundMachineGroup = React.memo(function FoundMachineGroup(props: Re
   body: FoundMachineBody<unknown>;
   /** The latest read failed; shown even over last-known rows while the machine is online. */
   failed: boolean;
+  scanning: boolean;
   /** The typed cause the failed read returned: said in plain words when it is a known kind, always kept under Details. */
   cause?: string | null;
   /** Rows are retained from an earlier read. */
@@ -94,7 +95,7 @@ export const FoundMachineGroup = React.memo(function FoundMachineGroup(props: Re
           title={copy.scanFailed}
           {...(isUnreachableCause(props.cause) ? { reason: t('capabilities.detail.scanUnreachable') } : {})}
           diagnosticCode={props.cause ?? null}
-          action={{ label: copy.tryAgain, onPress: props.onTryAgain }}
+          action={{ label: copy.tryAgain, onPress: props.onTryAgain, disabled: props.scanning, busy: props.scanning }}
         />
       ) : null}
       {body.kind === 'empty' ? (

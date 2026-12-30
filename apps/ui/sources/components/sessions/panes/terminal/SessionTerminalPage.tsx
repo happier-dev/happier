@@ -31,12 +31,14 @@ import { useOpenSessionTerminalUrl } from '@/components/sessions/terminal/useOpe
 import { SessionTerminalLivePill } from '@/components/sessions/terminal/strip/SessionTerminalLivePill';
 import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import { useSessionTerminalWorkspace } from '@/components/sessions/terminal/useSessionTerminalWorkspace';
+import { presentTerminalActionFailure } from '@/components/sessions/terminal/terminalActionFailure';
 import { useOpenTerminalJump } from '@/components/sessions/terminal/jump/useOpenTerminalJump';
 import { parseSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { t } from '@/text';
 import { toTestIdSafeValue } from '@/utils/ui/toTestIdSafeValue';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { SessionTerminalList } from '@/components/sessions/terminal/strip/SessionTerminalList';
+import { useSessionShellAvailability } from '@/hooks/machine/useMachineShellAvailability';
 import { useAppPaneContext } from '@/components/appShell/panes/AppPaneProvider';
 import { selectSessionTerminalWorkspaceHost } from '@/components/sessions/terminal/sessionTerminalWorkspace';
 
@@ -63,15 +65,18 @@ export const SessionTerminalPage = React.memo(function SessionTerminalPage(props
     const serverId = parseSessionPaneScopeId(props.scopeId)?.address?.serverId ?? null;
     const context = useSessionTerminalDescribeContext(props.sessionId, serverId);
     const machineTarget = useSessionMachineTarget(props.sessionId, serverId);
+    const { canOpenNewShell } = useSessionShellAvailability({ active: true, machineId: machineTarget?.machineId ?? null,
+        serverId, sessionId: props.sessionId });
     const onOpenUrl = useOpenSessionTerminalUrl(props.scopeId, props.sessionId, serverId, workspace, machineTarget?.machineId ?? null);
     const tabs = useSessionTerminalTabDescriptors({ sessionId: props.sessionId, scopeId: props.scopeId, workspace, context });
-    const onAction = React.useCallback((actionId: SessionTerminalAction, input: Readonly<Record<string, unknown>>) => {
-        void execute(actionId, input);
-    }, [execute]);
     const openJump = useOpenTerminalJump();
     const onOpenJump = React.useMemo(() => openJump ? () => openJump({ sessionId: props.sessionId, serverId, scopeId: props.scopeId }) : undefined, [openJump, props.scopeId, props.sessionId, serverId]);
-    const run = React.useCallback((actionId: Parameters<typeof execute>[0], input?: Readonly<Record<string, unknown>>) => execute(actionId, input), [execute]);
-    const tabMenu = useSessionTerminalTabMenu({ scopeId: props.scopeId, workspace, tabs, run });
+    const run = React.useCallback(async (actionId: Parameters<typeof execute>[0], input?: Readonly<Record<string, unknown>>) => {
+        const result = await execute(actionId, input);
+        if (!result.ok) presentTerminalActionFailure(result);
+        return result;
+    }, [execute]);
+    const tabMenu = useSessionTerminalTabMenu({ scopeId: props.scopeId, workspace, tabs, run, canOpenNewShell });
     const renderTerminal = React.useCallback((member: SessionTerminalMemberV1, descriptor: SessionTerminalDescriptor, focused: boolean) => (
         <SessionEmbeddedTerminalPane
             key={member.id}
@@ -93,7 +98,8 @@ export const SessionTerminalPage = React.memo(function SessionTerminalPage(props
             renderTerminals={renderTerminals}
             tabs={tabs}
             context={context}
-            onAction={onAction}
+            onAction={run}
+            canOpenNewShell={canOpenNewShell}
             tabMenu={tabMenu}
             onOpenJump={onOpenJump}
             onOpenUrl={onOpenUrl}
@@ -108,8 +114,9 @@ export const SessionTerminalPageView = React.memo(function SessionTerminalPageVi
     workspace: SessionTerminalWorkspaceV1;
     tabs: readonly SessionTerminalTabDescriptor[];
     context: SessionTerminalDescribeContext;
+    canOpenNewShell?: boolean;
     onAction: (actionId: SessionTerminalAction, input: Readonly<Record<string, unknown>>) => void;
-    tabMenu?: Readonly<{ items: (tabId: string) => readonly DropdownMenuItem[]; select: (tabId: string, itemId: string) => void }> | null;
+    tabMenu?: Pick<ReturnType<typeof useSessionTerminalTabMenu>, 'items' | 'select'> | null;
     onOpenJump?: () => void;
     onOpenUrl?: (url: string, terminalId: string) => void;
     renderTerminal: (member: SessionTerminalMemberV1, descriptor: SessionTerminalDescriptor, focused: boolean) => React.ReactNode;
@@ -123,7 +130,7 @@ export const SessionTerminalPageView = React.memo(function SessionTerminalPageVi
     const { theme } = useUnistyles();
     const { workspace, tabs, context, onAction } = props;
     const testId = (suffix: string) => (props.testIdPrefix ? `${props.testIdPrefix}-${suffix}` : undefined);
-    const [menu, setMenu] = React.useState<Readonly<{ tabId: string | null; anchor: PopoverAnchor | undefined }> | null>(null);
+    const [menu, setMenu] = React.useState<Readonly<{ tabId: string | null; terminalId?: string; anchor: PopoverAnchor | undefined }> | null>(null);
 
     const activeTab = workspace.tabs.find((tab) => tab.id === workspace.activeTabId) ?? null;
     const activeDescriptor = tabs.find((tab) => tab.tabId === activeTab?.id) ?? null;
@@ -160,13 +167,14 @@ export const SessionTerminalPageView = React.memo(function SessionTerminalPageVi
     const { onOpenJump, tabMenu } = props;
     const menuItems = !menu ? [] : [
         ...(onOpenJump ? [buildTerminalJumpMenuItem((name) => <Icon name={name} size={TERMINAL_MENU_GLYPH_PX} color={theme.colors.text.secondary} />)] : []),
-        ...(menu.tabId !== null && tabMenu ? tabMenu.items(menu.tabId) : []),
+        ...(menu.tabId !== null && tabMenu ? tabMenu.items(menu.tabId, menu.terminalId) : []),
     ];
     const selectMenuItem = (itemId: string) => {
         const tabId = menu?.tabId ?? null;
+        const terminalId = menu?.terminalId;
         setMenu(null);
         if (itemId === 'jump') onOpenJump?.();
-        else if (tabId !== null) tabMenu?.select(tabId, itemId);
+        else if (tabId !== null) tabMenu?.select(tabId, itemId, terminalId);
     };
 
     const openShell = React.useCallback(() => {
@@ -245,14 +253,14 @@ export const SessionTerminalPageView = React.memo(function SessionTerminalPageVi
                             interactiveTargetGapPx={0}
                         />
                     ) : null}
-                    <IconButton
+                    {props.canOpenNewShell !== false ? <IconButton
                         testID={testId('new-shell')}
                         accessibilityLabel={t('terminalWorkspace.actions.newShell')}
                         onPress={openShell}
                         iconName="plus"
                         size={32}
                         interactiveTargetGapPx={0}
-                    />
+                    /> : null}
                 </View>
             </View>
             {place || nextHalf ? (
@@ -279,7 +287,7 @@ export const SessionTerminalPageView = React.memo(function SessionTerminalPageVi
                 {props.renderTerminals === false && tabs.length > 0 ? (
                     <SessionTerminalList tabs={tabs} activeTabId={workspace.activeTabId} focusedTerminalId={focusedMember?.id ?? null}
                         onActivateTab={activateChip} onFocusTerminal={focusTerminal} note={props.listNote}
-                        onTabMenu={(tabId, event) => setMenu({ tabId, anchor: resolvePointerMenuAnchor(event) })}
+                        onTabMenu={(tabId, event, terminalId) => setMenu({ tabId, terminalId, anchor: resolvePointerMenuAnchor(event) })}
                         testIdPrefix={props.testIdPrefix ? `${props.testIdPrefix}-list` : undefined} />
                 ) : focusedMember && focusedDescriptor && props.renderTerminals !== false ? workspace.tabs.flatMap(tab => tab.terminals.map(member => {
                     const descriptor = tabs.find(item => item.tabId === tab.id)?.members.find(item => item.terminalId === member.id);
@@ -296,7 +304,7 @@ export const SessionTerminalPageView = React.memo(function SessionTerminalPageVi
                             title={t('terminalWorkspace.states.empty')}
                             iconName="terminal"
                             scene="noTerminal"
-                            action={{ label: t('terminalWorkspace.states.emptyAction'), onPress: openShell, testID: testId('empty-new-shell') }}
+                            action={props.canOpenNewShell !== false ? { label: t('terminalWorkspace.states.emptyAction'), onPress: openShell, testID: testId('empty-new-shell') } : undefined}
                         />
                     </View>
                 )}

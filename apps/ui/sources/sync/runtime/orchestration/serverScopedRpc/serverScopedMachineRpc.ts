@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { uiRequestOrigin } from '@/sync/http/requestOrigin';
 import { dispatchDemoRpc } from '@/sync/runtime/demoDispatchSlots';
 import {
@@ -8,7 +9,7 @@ import {
 } from '@happier-dev/sync-client';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { MACHINE_RPC_UNREACHABLE_ERROR_CODE, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { isRpcError, MACHINE_RPC_UNREACHABLE_ERROR_CODE, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 
 import { createRpcCallError } from '@/sync/runtime/rpcErrors';
 import { apiSocket } from '@/sync/api/session/apiSocket';
@@ -56,6 +57,7 @@ import {
     recordMachineRequestSucceeded,
     type MachineReachabilityScope,
 } from '@/sync/domains/machines/reachability/machineReachability';
+import { readMachineAvailabilityReason } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { parseToken } from '@/utils/auth/parseToken';
 import { readAccountE2eeCustody } from '@/auth/storage/tokenStorage';
@@ -232,12 +234,15 @@ async function withMachineRpcTimeout<T>(
         timeoutMs: number;
         totalTimeoutMs?: number;
     }>,
+    onLateResult?: (value: T) => void,
 ): Promise<T> {
     if (!(params.timeoutMs > 0)) {
         return await promise;
     }
     return await new Promise<T>((resolve, reject) => {
+        let timedOut = false;
         const timeoutId = setTimeout(() => {
+            timedOut = true;
             reject(createMachineRpcTimeoutError({
                 scope: params.scope,
                 method: params.method,
@@ -248,7 +253,8 @@ async function withMachineRpcTimeout<T>(
         promise.then(
             (value) => {
                 clearTimeout(timeoutId);
-                resolve(value);
+                if (timedOut) onLateResult?.(value);
+                else resolve(value);
             },
             (error) => {
                 clearTimeout(timeoutId);
@@ -271,6 +277,7 @@ function createMachineRpcTimeoutBudget(params: Readonly<{
         async runWithinTimeout<T>(
             scope: MachineRpcTimeoutScope,
             operation: (timeoutMs: number) => Promise<T>,
+            onLateResult?: (value: T) => void,
         ): Promise<T> {
             const timeoutMs = resolveRemainingTimeoutMs();
             if (timeoutMs <= 0) {
@@ -290,6 +297,7 @@ function createMachineRpcTimeoutBudget(params: Readonly<{
                         timeoutMs,
                         totalTimeoutMs: params.timeoutMs,
                     },
+                    onLateResult,
                 );
             } catch (error) {
                 // A subordinate read uses this same deadline and can settle its
@@ -383,9 +391,12 @@ async function machineRpcWithServerTransport<R, A>(
                     forceScoped: preferScoped,
                     timeoutMs,
                 }),
+            (lateContext) => {
+                if (lateContext.scope === 'scoped') void releaseCompletedServerRequest(lateContext);
+            },
         );
         if (params.signal?.aborted && context.scope === 'scoped') {
-            await context.release?.();
+            await releaseCompletedServerRequest(context);
         }
         throwIfMachineRpcAborted(params.method, params.signal);
 
@@ -473,7 +484,7 @@ async function machineRpcWithServerTransport<R, A>(
             socketLifetime.detachDisconnect = undefined;
             try { socketLifetime.client?.disconnect(); }
             finally {
-                try { if (!carrierCustodyTransferred) await context.release?.(); }
+                try { if (!carrierCustodyTransferred) await releaseCompletedServerRequest(context); }
                 finally { releaseRequestLease(); }
             }
         };
@@ -927,7 +938,8 @@ export async function machineRpcWithServerScope<R, A>(params: ServerScopedMachin
         const witnessedError = requestMayHaveEffects || readRpcRequestDisposition(error) === null
             ? markRpcRequestDisposition(error, requestMayHaveEffects ? 'outcomeUnknown' : 'notSent')
             : error;
-        if (requestEvidence.scope && isMachineRequestReachabilityFailure(error)) {
+        if (requestEvidence.scope && isMachineRequestReachabilityFailure(error)
+            && !(isRpcError(error) && readMachineAvailabilityReason(error.details) === 'machine_operation_capability_unconfirmed')) {
             recordMachineRequestFailed({
                 ...requestEvidence.scope,
                 machineId: effectiveParams.machineId,

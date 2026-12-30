@@ -17,6 +17,16 @@ import { authorizeResolvedProjectExecLaunchForHost, type HostAuthorizedPluginExe
 import { spawnPlacedSessionWorkspaceProcess } from '@/subprocess/supervision/sessionHolder';
 import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
 import { resolveSessionHostCwd } from '@/subprocess/supervision/sessionTargetRelay';
+import { readExecutionGitRevision } from '@/scm/readExecutionGitRevision';
+import { createHostScmCommandRunner, runWithRequesterScmCommandRunner } from '@/scm/runtime';
+import {
+    CommandSuccessExitCodesV1Schema,
+    isAcceptedCommandExitCodeV1,
+    parseWorkflowReadingReportV1,
+    type WorkflowRunnerReadingV1,
+} from '@happier-dev/protocol/workflows/commandOutputV1';
+import { WorkflowReadingReportDeclarationV1Schema, type WorkflowReadingReportDeclarationV1 }
+    from '@happier-dev/protocol/workflows/workflowReportDeclarationV1';
 import { reportRequesterMaterialCleanupFailure } from '@/daemon/connectedServices/purposeBindings/requesterOperationMaterial';
 
 interface BashRequest {
@@ -32,6 +42,8 @@ interface BashRequest {
     timeout?: number;
     /** Opt-in caller-owned UTF-8 suffix budget; legacy callers retain full capture. */
     outputTailMaxBytes?: number;
+    successExitCodes?: readonly number[];
+    report?: WorkflowReadingReportDeclarationV1;
 }
 
 interface BashResponse {
@@ -43,6 +55,7 @@ interface BashResponse {
     error?: string;
     stdoutTruncated?: boolean;
     stderrTruncated?: boolean;
+    report?: WorkflowRunnerReadingV1;
 }
 
 function captureEvidence(output: { stdoutTruncated?: boolean; stderrTruncated?: boolean; code?: string | number }) {
@@ -177,6 +190,18 @@ export function registerBashHandler(
 
         let nativeOperation: Awaited<ReturnType<ApiMachineClient['prepareNativeOperation']>> | undefined;
         let nativeLaunch: HostAuthorizedPluginExecLaunch | undefined;
+        const runner = data.report !== undefined && WorkflowReadingReportDeclarationV1Schema.safeParse(data.report).success
+            ? context?.machineAdmission?.machineId : undefined;
+        let revision: string | undefined;
+        const settle = (result: BashResponse): BashResponse => {
+            if (!runner || result.exitCode === undefined || result.exitCode < 0 || result.errorCode) return result;
+            const acceptedCodes = CommandSuccessExitCodesV1Schema.safeParse(data.successExitCodes).data;
+            const reading = !isAcceptedCommandExitCodeV1(result.exitCode, acceptedCodes)
+                ? { kind: 'unavailable' as const, reason: 'command_failed' as const }
+                : parseWorkflowReadingReportV1(result.stdout ?? '', result.stdoutTruncated);
+            return { ...result, report: { reading, runner, ...(revision === undefined ? {} : { revision }),
+                environment: `${process.platform}/${process.arch}` } };
+        };
         try {
             // Legacy callers retain their default budget; Action callers explicitly select
             // zero and supply the containing operation's cancellation signal.
@@ -227,17 +252,27 @@ export function registerBashHandler(
                         errorCode: error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : unavailable.errorCode,
                         error: unavailable.error };
                 }
-                return await executeArgvRequest([nativeLaunch.command, ...nativeLaunch.args], {
+                const reportCwd = nativeLaunch.cwd;
+                if (runner && reportCwd) {
+                    const readRevision = createHostScmCommandRunner({
+                        agentIsolation: nativeOperation.agentIsolation,
+                        isCurrent: signal => !signal.aborted,
+                    });
+                    revision = await runWithRequesterScmCommandRunner(readRevision,
+                        () => readExecutionGitRevision(reportCwd, context.signal));
+                }
+                return settle(await executeArgvRequest([nativeLaunch.command, ...nativeLaunch.args], {
                     ...options, cwd: nativeLaunch.launcherCwd ?? nativeLaunch.cwd, env: { ...nativeLaunch.env },
                     inputBytes: nativeLaunch.stdinPreamble === undefined ? options.inputBytes
                         : options.inputBytes === undefined ? nativeLaunch.stdinPreamble
                         : Buffer.concat([nativeLaunch.stdinPreamble, options.inputBytes]),
-                }, opts.executionBudgetRegistry, attribution, opts.admissionDrain);
+                }, opts.executionBudgetRegistry, attribution, opts.admissionDrain));
             }
 
             if (argv) {
+                if (runner && cwd) revision = await readExecutionGitRevision(cwd, context?.signal);
                 logger.debug('Shell argv request executing...', { cwd: options.cwd, timeout: options.timeout, argc: argv.length });
-                return await executeArgvRequest(argv, options, opts?.executionBudgetRegistry, attribution, opts?.admissionDrain);
+                return settle(await executeArgvRequest(argv, options, opts?.executionBudgetRegistry, attribution, opts?.admissionDrain));
             }
 
             if (typeof data.command !== 'string' || data.command.length === 0) {
@@ -250,6 +285,7 @@ export function registerBashHandler(
                 };
             }
 
+            if (runner && cwd) revision = await readExecutionGitRevision(cwd, context?.signal);
             logger.debug('Shell command executing...', { cwd: options.cwd, timeout: options.timeout });
             // `execFileWithDeadline` with `shell: true` is `exec` with the budget owned here
             // instead of by `child_process`. `exec` shares `execFile`'s timeout kill, which
@@ -278,7 +314,7 @@ export function registerBashHandler(
                 stdoutLen: result.stdout.length,
                 stderrLen: result.stderr.length
             });
-            return result;
+            return settle(result);
         } catch (error) {
             const execError = error as NodeJS.ErrnoException & {
                 stdout?: string;
@@ -335,7 +371,7 @@ export function registerBashHandler(
                 stdoutLen: result.stdout.length,
                 stderrLen: result.stderr.length
             });
-            return result;
+            return settle(result);
         } finally {
             // The capture owner has observed physical close before releasing
             // native input custody, including nonzero exit and cancellation.

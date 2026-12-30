@@ -121,6 +121,30 @@ describe('evaluateConnectedServiceAuthGroupQuotaLifecycle', () => {
     expect(evaluate(60_000)).toEqual({ edge: { phase: 'no_edge' }, nextState: { status: 'unblocked' } });
   });
 
+  it('leaves the reset undated when a pool exclusion only has a cooldown', () => {
+    const nowMs = 1_000_000;
+    const group = createGroup();
+    const evaluation = evaluateConnectedServiceAuthGroupQuotaLifecycle({
+      mode: 'live_account_usage_change',
+      group: {
+        ...group,
+        members: group.members.map(member => ({
+          ...member,
+          state: { lastFailureKind: 'capacity', lastObservedAtMs: nowMs },
+        })),
+      },
+      changedProfileId: 'primary',
+      changedGroupGeneration: group.generation,
+      previousState: { status: 'unblocked' },
+      snapshotsByProfileId: snapshotMap(...group.members.map(({ profileId }) =>
+        createUsageSnapshot({ profileId, nowMs, remainingPct: 90 }))),
+      activeSessionIds: ['session-1'],
+      nowMs,
+    });
+
+    expect(evaluation.edge).toMatchObject({ phase: 'blocked', resetAtMs: null });
+  });
+
   it('emits one blocked edge and one recovered edge for live fresh stable account-usage evidence', () => {
     const nowMs = 1_000_000;
     const resetAtMs = nowMs + 600_000;

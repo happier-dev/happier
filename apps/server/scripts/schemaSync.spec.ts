@@ -304,6 +304,7 @@ describe("schemaSync", () => {
             "TeamCredentialActivityEvent",
             "TeamCredentialGroupGrant",
             "TeamCredentialMemberGrant",
+            "TeamCredentialAccountGrant",
             "SessionTeamCredentialBinding",
             "TeamCredentialUsageLimit",
         ]) {
@@ -471,25 +472,6 @@ model AutomationEventSourceStatus {
         const mysql = generateMySqlSchemaFromPostgres(master);
         expect(mysql).toContain("reporterMaterializationId String @db.VarChar(256)");
         expect(mysql.match(/reporterSourceCustody\s+Json/g)).toHaveLength(2);
-    });
-
-    it("keeps final Account-transition Automation staging types on MySQL", () => {
-        const generated = readFileSync(join(serverRoot, "prisma/mysql/schema.prisma"), "utf8");
-        const stageStateModel = /^model\s+AccountEncryptionTransitionAutomationStageState\s+\{[\s\S]*?^\}\s*$/m
-            .exec(generated)?.[0];
-        const stageModel = /^model\s+AccountEncryptionTransitionAutomationStage\s+\{[\s\S]*?^\}\s*$/m
-            .exec(generated)?.[0];
-        expect(stageStateModel).toBeDefined();
-        expect(stageModel).toBeDefined();
-        expect(stageStateModel).toContain("transitionId              String @db.VarChar(36)");
-        expect(stageModel).toContain("id                 String @db.VarChar(36)");
-        expect(stageModel).toContain("transitionId       String @db.VarChar(36)");
-        expect(stageModel).toContain("participantKind    String @db.VarChar(32)");
-        expect(stageModel).toContain("participantId      String @db.VarChar(256)");
-        expect(stageModel).toContain("automationId       String? @db.VarChar(256)");
-        expect(stageModel).toContain("sourceContent      String @db.LongText");
-        expect(stageModel).toContain("targetContent      String? @db.LongText");
-        expect(stageModel).not.toMatch(/^\s*(?:sourceContent|targetContent)\s+String\??\s*$/m);
     });
 
     it("keeps the signed-claim receipt columns at their final widths in MySQL", () => {
@@ -712,9 +694,15 @@ model WorkflowRunInvocation {
     id              String @id
     contentEnvelope String
 }
+
+model AutomationTriggerDisposition {
+    id                          String @id
+    missedIssueEvidenceEnvelope String?
+}
 `;
 
         const mysql = generateMySqlSchemaFromPostgres(master);
+        expect(mysql).toMatch(/^\s*missedIssueEvidenceEnvelope\s+String\?\s+@db\.LongText$/mu);
         expect(mysql).toMatch(/^\s*workflowAcceptedSnapshotEnvelope\s+String\?\s+@db\.LongText$/mu);
         expect(mysql).toMatch(/^\s*workflowCheckpointEnvelope\s+String\?\s+@db\.LongText$/mu);
         expect(mysql).toMatch(/^\s*contentEnvelope\s+String\s+@db\.LongText$/mu);
@@ -967,6 +955,15 @@ model ConnectedServiceAuthGroup {
         const mysql = generateMySqlSchemaFromPostgres(master);
         expect(mysql).toContain("policyJson String @db.LongText");
         expect(mysql).toContain("stateJson  String? @db.LongText");
+    });
+
+    it("keeps the MySQL column types of the repair credential migration", () => {
+        const master = readFileSync(join(serverRoot, "prisma", "schema.prisma"), "utf-8");
+        const model = generateMySqlSchemaFromPostgres(master).match(/^model MachineRepairCredential \{[\s\S]*?^\}/m)?.[0] ?? "";
+
+        expect(model).toMatch(/^\s*address\s+String @db\.Text$/m);
+        expect(model).toMatch(/^\s*hostKey\s+String\? @db\.Text$/m);
+        expect(model).toMatch(/^\s*sealedKey\s+String @db\.Text$/m);
     });
 
     it("generates provider schemas from the canonical SessionTurn storage contract", () => {

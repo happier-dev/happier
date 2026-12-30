@@ -24,7 +24,7 @@ export type CrewRowDragContext = Readonly<{
     scope: EntityDragScopeV1 | null;
     editorId: string;
     rows: CrewRows;
-    depthLimit: number;
+    depthLimit: number | null;
     drop: (rowId: string, instruction: MoveInstruction) => Promise<CrewActionFailure | null>;
 }>;
 
@@ -85,13 +85,13 @@ export function useCrewRowDrag(context: CrewRowDragContext, rowId: string, title
         listDestinations: item => {
             if (item.kind !== 'crew-row' || item.editorId !== context.editorId) return [];
             if (crewBranch(context.rows, item.rowId).some(entry => entry.row.rowId === rowId)) return [];
-            if (context.rows.ordered[0]?.depth !== 0) return PLACES.map(place => ({ destination: place, label: labels[place](title) }));
+            if (!context.rows.lead) return PLACES.map(place => ({ destination: place, label: labels[place](title) }));
             const own = context.rows.byId.get(rowId)?.row;
             return own && acceptsCrewChildren(own) ? [{ destination: 'inside', label: title, group: t('crews.reportTo') }] : [];
         },
         resolve: dropContext => {
             const moved = dropContext.item.kind === 'crew-row' ? context.rows.byId.get(dropContext.item.rowId) : undefined;
-            if (dropContext.destination === 'inside' && moved && (moved.row.parentRowId ?? context.rows.ordered[0]?.row.rowId) === rowId)
+            if (dropContext.destination === 'inside' && moved && (moved.row.parentRowId ?? context.rows.lead?.rowId) === rowId)
                 return blocked('same-position', t('crews.cannotMove'));
             const instruction = resolve(dropContext);
             if (!instruction || !isMove(instruction)) {

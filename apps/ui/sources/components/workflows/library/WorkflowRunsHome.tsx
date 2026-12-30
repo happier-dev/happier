@@ -68,7 +68,7 @@ export const WorkflowRunResult = React.memo(function WorkflowRunResult(
   props: Readonly<{ row: WorkflowRunCollectionRow; serverId: string | null | undefined; testID?: string }>,
 ) {
   const { status } = props.row;
-  const computerStart = useWorkflowRunComputerStart(props.serverId, props.row.run.summary, status?.state === 'queued');
+  const computerStart = useWorkflowRunComputerStart(props.serverId, props.row.run.summary, status !== null);
   const label = computerStart ?? readRunResultLabel(props.row);
   if (label === null) return null;
   const variant = WORK_STATUS_PILL_VARIANT[status?.tone ?? 'neutral'];
@@ -110,7 +110,7 @@ export const WorkflowRunsHome = React.memo(function WorkflowRunsHome(props: Read
   const { active = true, titled = true, onChrome } = props;
   const focused = useIsFocused();
   const presented = useLayoutPresentationActive();
-  const model = useWorkflowRunCollection(focused && presented && active);
+  const model = useWorkflowRunCollection(presented && active, focused && active);
   const phone = onChrome !== undefined;
   const header = useWorkflowRunCollectionHeader(
     model,
@@ -353,14 +353,12 @@ export function WorkflowRunsPage(props: Readonly<{
   const failed = model.runs.status === 'failed' && model.rows.length === 0;
   const empty = failed ? (
     <WorkflowRunsReadFailure testID="workflow-runs:failed" runs={model.runs} size={failureSize} />
-  ) : model.binding.searchQuery.trim().length > 0 ? (
+  ) : model.noMatchTitle !== null ? (
     <EmptyState
       testID="workflow-runs:noMatch"
       layout="inline"
       iconName="magnifying-glass"
-      title={t('workflows.destination.noMatch', {
-        query: model.binding.searchQuery.trim(),
-      })}
+      title={model.noMatchTitle}
     />
   ) : model.runs.status === 'loaded' ? (
     <EmptyState
@@ -418,6 +416,9 @@ export function WorkflowRunsPage(props: Readonly<{
             preferredListRatio={1}
             empty={empty}
           />
+          {model.runs.status === 'failed' && model.rows.length > 0 ? (
+            <WorkflowRunsReadFailure testID="workflow-runs:failed" runs={model.runs} size="line" />
+          ) : null}
           <SelectionActionBarReserve store={collection.selectionStore!} />
         </PageContentColumn>
       </CoreCollectionScope>

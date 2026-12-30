@@ -1,3 +1,4 @@
+import { WORKFLOW_CONTROL_ICON } from '../controls/agentInputControlRegistry';
 import type { AgentInputExtraActionChip } from '../agentInputContracts';
 import { createExecutionRunStartContentChip } from '@/components/sessions/runs/launcher/executionRunStartChips';
 import type { AgentInputContentPopoverRenderArgs } from '../components/AgentInputContentPopover';
@@ -18,7 +19,7 @@ export function createWorkflowRunActionChip(params: Readonly<{
     renderContent: (args: AgentInputContentPopoverRenderArgs) => ReactNode;
 }>): AgentInputExtraActionChip {
     const chip = createExecutionRunStartContentChip({ ...params,
-        key: 'workflow-start-definition', controlId: 'workflow', placementId: 'workflow', icon: 'git-branch' });
+        key: 'workflow-start-definition', controlId: 'workflow', placementId: 'workflow', icon: WORKFLOW_CONTROL_ICON });
     return { ...chip, controlId: 'workflow', onIntent: params.onIntent,
         currentUiContextCommandScope: params.currentUiContextCommandScope,
         // Wide enough for the list beside its preview (lab T4-R); narrower windows keep the list alone.

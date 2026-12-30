@@ -50,7 +50,7 @@ import type { OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProj
 /**
  * Dev-only specimen of Project → Deployments (lab d1/d3) drawn through the real page over a fixture network
  * boundary: two Environments, a short receipt history and the serving receipt in `?receipt=<state>`.
- * `?state=empty|error|loading` shows the page states. `?cancellable=true|false` is the receipt read's cancel fact
+ * `?state=empty|error|loading` shows the page states, `?state=map|map-one|map-many` an app with declared links. `?cancellable=true|false` is the receipt read's cancel fact
  * (absent: an older server that does not say). It proves composition only; the loaded page is judged
  * on the QA Account's real Environments.
  */
@@ -386,6 +386,23 @@ const SPECIMEN_DOMAINS = [
   { id: 'admin', hostname: 'admin.happier.dev', target: { service: 'admin', containerPort: 8080 }, basicAuth: { username: 'ops' }, state: 'warning' as const },
   { id: 'status', hostname: 'status.happier.dev', target: { service: 'status', containerPort: 3001 }, tls: { kind: 'custom' as const }, state: 'failed' as const },
 ];
+/** `?state=map|map-one|map-many`: what an app's template declares, for the Environment's connection map. */
+const SPECIMEN_CONNECTIONS: Readonly<Record<string, Readonly<{
+  services: readonly string[]; databases: Readonly<Record<string, 'postgres' | 'redis'>>;
+  volumes: readonly (readonly [service: string, target: string])[];
+  /** Which service each address names; null names none. */
+  domains: Readonly<Record<string, string | null>>;
+}>>> = {
+  map: { services: ['web', 'worker', 'postgres', 'redis'], databases: { postgres: 'postgres', redis: 'redis' },
+    volumes: [['web', '/app/uploads'], ['web', '/app/.cache/images'], ['postgres', '/var/lib/postgresql/data']],
+    domains: { api: 'web', www: 'web', admin: 'web', hooks: 'worker', status: null } },
+  'map-one': { services: ['web'], databases: {}, volumes: [], domains: { api: 'web' } },
+  'map-many': { services: ['web', 'admin', 'status', 'worker', 'scheduler', 'mailer', 'search', 'imgproxy', 'websocket-gateway', 'postgres', 'redis', 'clickhouse'],
+    databases: { postgres: 'postgres', redis: 'redis' },
+    volumes: [['web', '/app/uploads'], ['search', '/meili_data'], ['postgres', '/var/lib/postgresql/data'], ['redis', '/data'],
+      ['clickhouse', '/var/lib/clickhouse'], ['clickhouse', '/var/log/clickhouse-server']],
+    domains: { api: 'web', www: 'web', admin: 'admin', hooks: 'worker', status: 'status' } },
+};
 const specimenDnsComparison = { expectedIpv4: '192.0.2.10', answered: { A: ['192.0.2.20'], AAAA: [] } };
 // `dns-mismatch-long`: the name answers several records of both families, the longest answer a row has to hold.
 const specimenLongDnsComparison = { expectedIpv4: '192.0.2.10',
@@ -559,6 +576,7 @@ function transportFor(
 ): DeploymentReadTransportV1 {
   const base = createDeploymentEnvironmentDetailV1();
   const railpack = state === 'railpack';
+  const connections = SPECIMEN_CONNECTIONS[state] ?? null;
   const railway = railwayTabs(tabs);
   const incumbentServes = receiptState === 'running' || receiptState === 'queued' || receiptState === 'skipped';
   const baseHeader = createDeploymentEnvironmentHeaderV1({
@@ -574,6 +592,12 @@ function transportFor(
   const staging = createDeploymentEnvironmentDetailV1({
     content: { ...base.content, name: 'Staging', bindings: SPECIMEN_BINDINGS,
       ...(state === 'gone' ? { retainPreviousDeployments: 0 } : {}),
+      ...(connections ? { template: {
+        templateRef: { sourceId: 'apps', itemId: 'shop', version: '1', ref: { kind: 'content' as const, digest: `sha256:${'a'.repeat(64)}` } },
+        definition: { kind: 'repository' as const, ref: 'main' }, services: [...connections.services],
+        data: Object.entries(connections.databases).map(([service, engine]) => ({ engine, service, variables: {} })),
+        volumes: connections.volumes.map(([service, target], index) => ({ id: `volume-${index}`, service, target, persistent: true, backup: true })),
+      }, ...(state === 'map-one' ? { bindings: [] } : {}) } : {}),
       // `?state=needs-values`: a stored Compose file names two values nothing supplies yet.
       ...(state === 'needs-values' ? { definition: { kind: 'stored' as const, contentRevision: 1,
         composeDigest: `sha256:${'a'.repeat(64)}`, profiles: [], services: [],
@@ -654,7 +678,11 @@ function transportFor(
   // `?state=images`: an image-only Compose deploy (nginx + postgres pulled, nothing built): its receipts record no steps
   // and no commit subject, and its log writes only the source lines (DR4 D3–D5).
   const imagesOnly = state === 'images';
-  const delivered = (receipt: (typeof receiptFixtures)[number]) => telemetry || railpack || imagesOnly ? { ...receipt, content: { ...receipt.content,
+  const delivered = (receipt: (typeof receiptFixtures)[number]) => telemetry || railpack || imagesOnly || connections ? { ...receipt, content: { ...receipt.content,
+    ...(connections && receipt.content.ownServer?.approvedInputBasis ? {
+      images: connections.services.map(service => ({ ...SPECIMEN_IMAGES[0]!, service })),
+      ownServer: { ...receipt.content.ownServer,
+        approvedInputBasis: { ...receipt.content.ownServer.approvedInputBasis, services: [...connections.services] } } } : {}),
     ...(imagesOnly ? { steps: [], commitSubject: undefined,
       images: SPECIMEN_IMAGES.map(image => ({ ...image, registryReference: image.registryReference
         ?? `docker.io/library/nginx:alpine@${image.manifestDigest}` })),
@@ -675,7 +703,17 @@ function transportFor(
   const latestAttempt = receipts[receiptState === 'skipped' ? 1 : 0]!;
   const never = new Promise<never>(() => {});
   return {
-    listDomains: fixtures.listDomains,
+    listDomains: !connections ? fixtures.listDomains : async (...query) => {
+      const read = await fixtures.listDomains(...query);
+      if (!read.ok) return read;
+      return { ...read, value: { ...read.value, items: read.value.items.flatMap((item) => {
+        const service = connections.domains[item.domain.id.slice('domain-'.length)];
+        if (service === undefined) return [];
+        const { target } = item.content;
+        return [{ ...item, content: { ...item.content, target: !service ? { kind: 'provider' as const }
+          : target.kind === undefined || target.kind === 'native' ? { ...target, service } : target } }];
+      }) } };
+    },
     observeEnvironmentHealth: (scope, detail, publish, options) =>
       fixtures.observeEnvironmentHealth(scope, onMachine(detail, machineId), publish, options),
     listEnvironments: async () =>
@@ -779,9 +817,7 @@ function specimenRestore(restore: string) {
           sourceFormat: 'postgresCustom', repository: { repository: 's3:https://backups.example.com/staging' },
           destination: { service: 'postgres', adapter: 'postgres-v1', database: 'shop', environmentId, revision: 1,
             stagingDatabase: 'shop_restore', recoveryDatabase: 'shop_recovery', databaseExists: true,
-            hasMeaningfulData: restore !== 'empty', writerServices: ['web', 'worker'] },
-          ...(restore === 'empty' ? {} : { safetyBackup: { kind: 'verified',
-            manifests: [specimenManifest(environmentId, 'e', new Date(Date.now()).toISOString())] } }) },
+            hasMeaningfulData: restore !== 'empty', writerServices: ['web', 'worker'] } },
         configuration: SPECIMEN_BACKUP_CONFIGURATION(environmentId),
       } } } as never;
     }
@@ -801,7 +837,7 @@ const SPECIMEN_SECRET_SAVES: Readonly<Record<string, Readonly<{ recipients: read
 
 /**
  * The Action owner's answers, by `?deploy=`: `unsupported` (the own-server producer cannot build), `denied`,
- * `offline`, `start-first` (the Compose file can't run two releases at once), `started` (accepted, the rail shows it) or `conflict`. A held review is not drawn here: it opens
+ * `offline`, `start-first` (the Compose file can't run two releases at once), `started` (accepted, the rail shows it), `unknown` (its answer never arrived) or `conflict`. A held review is not drawn here: it opens
  * the real approval page, which only a real request has.
  */
 function specimenActions(deploy: string, restore: string | undefined, tabs: string | undefined) {
@@ -877,7 +913,8 @@ function specimenActions(deploy: string, restore: string | undefined, tabs: stri
       if (deploy === 'started') return { ok: true as const, kind: 'pending' as const } as never;
       return refusal(deploy === 'denied' ? 'deployment_access_denied'
         : deploy === 'start-first' ? 'deployment_start_first_unavailable'
-        : deploy === 'offline' ? 'machine_unavailable' : 'deployment_conflict');
+        : deploy === 'offline' ? 'machine_unavailable'
+        : deploy === 'unknown' ? 'outcome_unknown' : 'deployment_conflict');
     },
     prepareCreate: async () => {
       await pause();
@@ -1134,6 +1171,15 @@ export function DeploymentsSpecimen(
       metadata: { ...createMachineMetadataFixture(), host: 'hetzner-fsn1', displayName: 'hetzner-fsn1' },
     })]);
   }, [props.telemetry, machineId]);
+  // The connection map names the computer its services run on; an Account without Machines gets one by that name.
+  const linked = SPECIMEN_CONNECTIONS[props.state] !== undefined;
+  React.useEffect(() => {
+    if (!linked || machineId) return;
+    void publishMachineInventoryForTest({ serverId: 'home', accountId: ACCOUNT }, [createMachineFixture({
+      id: 'machine-a', active: true, activeAt: Date.now(),
+      metadata: { ...createMachineMetadataFixture(), host: 'hetzner-fsn1', displayName: 'hetzner-fsn1' },
+    })]);
+  }, [linked, machineId]);
   const telemetryInvoke = React.useMemo(() => props.telemetry
     ? createTelemetryCaptureFixtureInvoke(props.telemetry === 'offline' || props.telemetry === 'waiting' ? props.telemetry : 'populated')
     : null, [props.telemetry]);
@@ -1180,6 +1226,8 @@ export function DeploymentsSpecimen(
         cancel={actions.cancel} />
     </ItemGroup>
   </ListPresentationProvider>;
+  // A Deploy press answered by the fixture has no Home to prepare a checkout on: the press goes straight to its answer.
+  const pressAnswer = props.deploy !== undefined && !SPECIMEN_SECRET_SAVES[props.deploy];
   const view = (
     <ProjectDeploymentsView
       controller={controller}
@@ -1187,7 +1235,7 @@ export function DeploymentsSpecimen(
       demand={SHOWN}
       accountId={ACCOUNT}
       serverId="home"
-      lifetime={props.state === 'reader' ? null : declarations ? binding : SPECIMEN_LIFETIME as never}
+      lifetime={props.state === 'reader' || pressAnswer ? null : declarations ? binding : SPECIMEN_LIFETIME as never}
       sourceId="source-app"
     />
   );

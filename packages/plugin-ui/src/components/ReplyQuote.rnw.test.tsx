@@ -50,4 +50,24 @@ describe('external author reply quotes', () => {
     expect(parseFloat(getComputedStyle(reply).borderLeftWidth)).toBeGreaterThan(0);
     mounted.unmount();
   });
+
+  it('keeps the author and every line of a quote that something is made from, with its one control', () => {
+    const context = createSurfaceContext();
+    const words = 'It is the **delivery price**.\nIt was lower before 2 March.';
+    // Formatting is the App's one Markdown owner's: the quote hands it the words instead of printing their marks.
+    const presentation = { renderMarkdown: ({ value, testID }: { value: string; testID?: string }) =>
+      <span data-testid={testID}>{value.replaceAll('**', '')}</span> };
+    const mounted = mountThroughReactNativeWeb(<PluginUiProvider hostApi={createHostApiStub(context)} context={context} presentationHost={presentation as never}>
+      <publicComponents.ReplyQuote testID="kept" kind="message" form="full" source={{ state: 'available', label: 'Pasqual', text: words }}
+        trailing={<publicComponents.Button title="Leave out" onPress={() => undefined} />} />
+    </PluginUiProvider>);
+    const quote = mounted.container.querySelector('[data-testid="kept"]') as HTMLElement;
+    expect(quote.textContent).toContain('Pasqual');
+    const shown = mounted.container.querySelector('[data-testid="kept.text"]') as HTMLElement;
+    expect(shown.textContent).toBe(words.replaceAll('**', ''));
+    // The whole words: no line clamp cuts them.
+    expect(getComputedStyle(shown).webkitLineClamp || 'none').toMatch(/^(none|unset|)$/);
+    expect(quote.querySelector('[role="button"]')?.textContent).toContain('Leave out');
+    mounted.unmount();
+  });
 });

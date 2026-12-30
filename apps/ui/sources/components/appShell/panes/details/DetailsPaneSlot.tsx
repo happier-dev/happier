@@ -2,11 +2,15 @@ import * as React from 'react';
 import { PaneHeaderScrollScope } from '@/components/appShell/panes/paneHeaderScroll';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
+import { HappierBreadcrumb, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
+import { Icon } from '@/components/ui/icons/Icon';
+import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { PluginUiPresentationActivityProvider } from '@happier-dev/plugin-ui/advanced';
 import type { PluginUiDetailsPaneHost, PluginUiDetailsPanePresentation } from '@happier-dev/plugin-ui/advanced';
 
 import { useClaimedStackHeaderActions } from '@/components/navigation/stackHeaderActions';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { PaneHeader } from '../PaneHeader';
@@ -22,6 +26,7 @@ export type DetailsPaneSlotBinding = PluginUiDetailsPaneHost;
 /** The pane's frame: what docks or undocks the pane and titles it. Changes rarely. */
 type DetailsPaneSlotFrame = Readonly<{
     title?: string;
+    breadcrumb?: PluginUiDetailsPanePresentation['breadcrumb'];
     /** The facts line: one string, or separate facts the header wraps between (never inside one). */
     subtitle?: string | readonly string[];
     /** Why the item asks for the person, leading the facts line (`PaneHeaderLine.attention`). */
@@ -66,13 +71,14 @@ type DetailsPaneSlotStore = Readonly<{
 function sameFrame(left: DetailsPaneSlotFrame | null, right: DetailsPaneSlotFrame | null): boolean {
     if (left === right) return true;
     if (left === null || right === null) return false;
-    return left.title === right.title && sameSubtitle(left.subtitle, right.subtitle) && left.testID === right.testID
+    return left.title === right.title && sameHeaderFacts(left.subtitle, right.subtitle)
+        && sameHeaderFacts(left.breadcrumb, right.breadcrumb) && left.testID === right.testID
         && left.companion === right.companion && left.hostsPluginNavigation === right.hostsPluginNavigation && left.subtitleAttention?.text === right.subtitleAttention?.text
         && left.subtitleAttention?.tone === right.subtitleAttention?.tone && left.titlePresentation === right.titlePresentation;
 }
 
 /** A detail re-creates its facts array per render; equal facts must not republish the frame. */
-function sameSubtitle(left: DetailsPaneSlotFrame['subtitle'], right: DetailsPaneSlotFrame['subtitle']): boolean {
+function sameHeaderFacts(left: DetailsPaneSlotFrame['subtitle'], right: DetailsPaneSlotFrame['subtitle']): boolean {
     if (left === right) return true;
     if (typeof left !== 'object' || typeof right !== 'object') return false;
     return left.length === right.length && left.every((fact, index) => fact === right[index]);
@@ -116,6 +122,7 @@ function createDetailsPaneSlotStore(): DetailsPaneSlotStore {
             onClose = input.onClose;
             setFrame({
                 ...(input.title === undefined ? {} : { title: input.title }),
+                ...(input.breadcrumb === undefined ? {} : { breadcrumb: input.breadcrumb }),
                 ...(input.subtitle === undefined ? {} : { subtitle: input.subtitle }),
                 ...(input.subtitleAttention === undefined ? {} : { subtitleAttention: input.subtitleAttention }),
                 ...(input.titlePresentation === undefined ? {} : { titlePresentation: input.titlePresentation }),
@@ -181,6 +188,8 @@ const DetailsPaneSlotBodyView = React.memo(function DetailsPaneSlotBodyView(prop
 }>) {
     const body = React.useSyncExternalStore(props.store.subscribeBody, props.store.getBody, props.store.getBody);
     const phone = useDeviceType() === 'phone';
+    // The page behind a detail that fills the width is covered; the detail itself is on screen while this pane is.
+    const presented = useLayoutPresentationActive();
     // The retained phone sheet owns the same route controls as a freshly pushed detail's Back row.
     const routeActions = useClaimedStackHeaderActions({
         scopeOnly: true,
@@ -189,6 +198,7 @@ const DetailsPaneSlotBodyView = React.memo(function DetailsPaneSlotBodyView(prop
     const actions = routeActions == null ? body?.actions : <>{body?.actions}{routeActions}</>;
     const testID = props.frame.testID ?? 'details-pane';
     return (
+        <PluginUiPresentationActivityProvider active={presented}>
         <View ref={props.store.setFocusRoot} style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
             <PaneHeaderScrollScope>
             {props.frame.title ? (
@@ -201,6 +211,10 @@ const DetailsPaneSlotBodyView = React.memo(function DetailsPaneSlotBodyView(prop
                     // The name wraps rather than cuts off the words that tell two entries apart (lab c7). Beside a
                     // list it keeps two lines; a phone sheet is the whole page, so it wraps whole (lab p7Issues/issuep).
                     titleNumberOfLines={phone ? null : 2}
+                    overline={props.frame.breadcrumb?.length ? <HappierBreadcrumb
+                        items={props.frame.breadcrumb.map((label, index) => ({ key: String(index), label }))}
+                        separator={<Icon name="caret-right" size={12} color={styles.crumb.color} />}
+                        renderLabel={(item) => <Text variant="meta" numberOfLines={1} style={styles.crumb}>{item.label}</Text>} /> : undefined}
                     title={props.frame.title}
                     {...(props.frame.titlePresentation === 'crumb' ? { titleTextStyle: styles.crumbTitle } : {})}
                     {...(body?.subtitleLeading === undefined && typeof props.frame.subtitle !== 'object' && props.frame.subtitleAttention === undefined
@@ -219,6 +233,7 @@ const DetailsPaneSlotBodyView = React.memo(function DetailsPaneSlotBodyView(prop
             <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>{body?.children}</View>
             </PaneHeaderScrollScope>
         </View>
+        </PluginUiPresentationActivityProvider>
     );
 });
 
@@ -320,6 +335,7 @@ export function DetailCompanionPane(props: Readonly<{
 const styles = StyleSheet.create((theme) => ({
     // Pushed over the page's content, on the page's ground.
     pushed: { ...StyleSheet.absoluteFill, zIndex: 1, backgroundColor: theme.colors.surface.base },
+    crumb: { flexShrink: 1, color: theme.colors.text.secondary },
     // A crumb title ("› New task") reads at the facts line's size in secondary ink after its leading control.
     crumbTitle: { ...happierPageTextMetrics('pageDescription'), ...Typography.default(), color: theme.colors.text.secondary },
 }));

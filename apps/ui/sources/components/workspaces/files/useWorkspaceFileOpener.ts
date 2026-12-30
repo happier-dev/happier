@@ -39,6 +39,19 @@ export type WorkspaceFileOpenOptions = Readonly<Pick<WorkspaceFileOpenInput, 'an
 /** True accepts (including deferred approval); false cannot open; null is cancelled or already presented. */
 export type WorkspaceFileOpen = (target: WorkspaceFileOpenTarget, options?: WorkspaceFileOpenOptions) => Promise<boolean | null>;
 
+/** A repository row with no workspace-relative path still has a working-tree diff. */
+export function useRepositoryTreeWorkingTreeNavigation(target: WorkspaceFileTarget | null) {
+    const { open } = useWorkspaceFileOpener();
+    return React.useMemo(() => target ? {
+        resolve: (path: string, rootPath: string): WorkspaceFileOpenInput => ({
+            target, path, rootPath, view: 'changes', changesScope: { kind: 'workingTree' },
+        }),
+        open: ({ target, path, rootPath, view, changesScope }: WorkspaceFileOpenInput, intent: 'preview' | 'pinned') => {
+            void open({ ...target, path }, { rootPath, view, changesScope, intent });
+        },
+    } : undefined, [open, target]);
+}
+
 /**
  * Every file entry point enters the same Action policy and mounted navigation owner, except a Details page's
  * open of a file of its own Session, which the pane's Details admission places like the page's other links.
@@ -116,7 +129,7 @@ export function useWorkspaceFileOpener() {
             ...(options?.present === undefined ? {} : { present: options.present }),
             ...(options?.present === false && instanceKey ? { tabId: instanceKey } : {}),
             ...(options?.find ? { find: options.find } : {}),
-        }, ...(options?.signal ? { signal: options.signal } : {}) }, openApproval);
+        }, ...(options?.signal ? { signal: options.signal } : {}) }, openApproval, path);
         const opened = result.ok && !ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success;
         if (opened) options?.onOpened?.();
         const origin = options?.origin;

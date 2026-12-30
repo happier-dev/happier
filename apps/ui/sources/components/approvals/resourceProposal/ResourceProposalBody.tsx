@@ -2,18 +2,18 @@ import * as React from 'react';
 import { Animated, Easing, Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
-import type { ProcessOwnerRefV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
+import type { MachineProcessesStartAgainResultV1, ProcessOwnerRefV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 import type {
   StorageItemV1,
   StorageReasonV1,
 } from '@happier-dev/protocol/storage/storageV1';
 
 import { useMotionPreferences } from '@/components/instrument/motion/useMotionPreferences';
+import { describeProcessStartAgainFailure } from '@/components/machines/processes/describeProcessStartAgainFailure';
 import { useMachineTabCompactLayout } from '@/components/machines/page/useMachineTabCompactLayout';
 import { PileBar } from '@/components/machines/storage/PileBar';
 import { StorageRestoreRecovery, useTrackedRestoreRefusals } from '@/components/machines/storage/StorageRestoreRecovery';
 import { StorageVerdictPill } from '@/components/machines/storage/StorageItemRow';
-import { StorageVolumeRow } from '@/components/machines/storage/StorageVolumes';
 import {
   describeStorageLosses,
   describeStorageVerdict,
@@ -29,12 +29,11 @@ import { StatusPill } from '@/components/ui/status/StatusPill';
 import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { selectStorageVolumeForPaths } from '@/components/machines/storage/storageViewModel';
-import { useMachineStorageSummary } from '@/sync/domains/machines/storage/useMachineStorageSummary';
 import { t } from '@/text';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { describeEndedOwner, describeProcessTitle } from '@/components/machines/processes/processOwnerIdentity';
 
+import { ResourceProposalVolume } from './ResourceProposalVolume';
 import type {
   ResourceProposalVerdict,
   ResourceProposalModel,
@@ -149,10 +148,10 @@ const ProposalRow = React.memo(function ProposalRow(
     onToggle?: (key: string) => void;
     onConfirmKeep?: (key: string) => void;
     /** Settled: invoke the Action again for this skipped item (a new UI invocation, re-checked). */
-    onRetry?: ((key: string) => unknown) | null;
+    onRetry?: ResourceProposalController['retryItem'];
     /** Stopped: the process owner's Start again. */
     onStartAgain?: ((key: string) => unknown) | null;
-    startedAgain?: boolean;
+    startAgainResult?: MachineProcessesStartAgainResultV1;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -254,17 +253,30 @@ const ProposalRow = React.memo(function ProposalRow(
   } else if (!row.selectable) {
     lead = <Icon name="lock" size={14} color={theme.colors.text.tertiary} />;
   }
-  const rowAction = skipped && props.onRetry ? (
+  const { startAgainResult } = props;
+  const startAgainMessage = startAgainResult?.status === 'started'
+    ? t('resourceProposal.startedAgain')
+    : startAgainResult?.status === 'already_wakes_on_next_message'
+      ? t('machineProcesses.results.resumesOnMessage')
+      : null;
+  const rowAction = skipped && props.onRetry && !(revealLoss && row.needsConfirm) ? (
     <HappierPressable testID={`resource-proposal-retry-${row.item.key}`} accessibilityRole="button" 
-      onPress={() => { void props.onRetry?.(row.item.key); }}>
+      onPress={async () => {
+        if (await props.onRetry?.(row.item.key) === 'confirm_keep') setRevealLoss(true);
+      }}>
       <Text style={styles.link}>{t('resourceProposal.tryAgain')}</Text>
     </HappierPressable>
   ) : props.outcome?.status === 'done' && props.onStartAgain ? (
-    props.startedAgain ? <Text style={styles.onDisk}>{t('resourceProposal.startedAgain')}</Text> : (
-      <HappierPressable testID={`resource-proposal-start-again-${row.item.key}`} accessibilityRole="button" 
-        onPress={() => { void props.onStartAgain?.(row.item.key); }}>
-        <Text style={styles.link}>{t('resourceProposal.startAgain')}</Text>
-      </HappierPressable>
+    startAgainMessage ? <Text style={styles.onDisk}>{startAgainMessage}</Text> : (
+      <>
+        {startAgainResult ? (
+          <Text style={styles.lossText}>{describeProcessStartAgainFailure(startAgainResult, t('machineProcesses.results.startAgainFailed', { name: title }))}</Text>
+        ) : null}
+        <HappierPressable testID={`resource-proposal-start-again-${row.item.key}`} accessibilityRole="button"
+          onPress={() => { void props.onStartAgain?.(row.item.key); }}>
+          <Text style={styles.link}>{t('resourceProposal.startAgain')}</Text>
+        </HappierPressable>
+      </>
     )
   ) : null;
   const subtitle = [path, skippedReason ?? reasonText]
@@ -328,7 +340,7 @@ const ProposalRow = React.memo(function ProposalRow(
             </View>
           </View>
         }
-        bottomElementOutsidePressable={Boolean(rowAction)}
+        bottomElementOutsidePressable={Boolean(rowAction || (skipped && revealLoss && row.needsConfirm))}
         // Try again / Start again belong to the row's words: they start under its title, not under its glyph.
         bottomElementInset="text"
         bottomElement={
@@ -353,7 +365,13 @@ const ProposalRow = React.memo(function ProposalRow(
                     size="small"
                     display="secondary"
                     title={t('resourceProposal.includeAnyway')}
-                    onPress={() => props.onConfirmKeep?.(row.item.key)}
+                    disabled={!skipped && row.facts === null && row.reason === null}
+                    onPress={() => {
+                      if (skipped && props.onRetry) {
+                        setRevealLoss(false);
+                        void props.onRetry(row.item.key, row);
+                      } else props.onConfirmKeep?.(row.item.key);
+                    }}
                   />
                 </View>
               ) : null}
@@ -402,36 +420,6 @@ const NotIncludedRow = React.memo(function NotIncludedRow(
           </View>
         </View>
       }
-    />
-  );
-});
-
-/** The volume the items live on, with the selection as its hatched ghost "after the Trash empties". */
-const ProposalVolume = React.memo(function ProposalVolume(
-  props: Readonly<{
-    machineId: string;
-    serverId: string | null;
-    paths: readonly string[];
-    selectedBytes: number;
-    compact: boolean;
-    permanent: boolean;
-  }>,
-) {
-  const storage = useMachineStorageSummary({
-    readOnce: true,
-    machineId: props.machineId,
-    serverId: props.serverId,
-  });
-  const volume = React.useMemo(
-    () => selectStorageVolumeForPaths(storage.summary?.volumes ?? [], props.paths),
-    [props.paths, storage.summary],
-  );
-  if (!volume) return null;
-  return (
-    <StorageVolumeRow
-      volume={{ ...volume, pileBytes: props.selectedBytes }}
-      compact={props.compact}
-      after={props.permanent ? 'cleanup' : 'trashEmpties'}
     />
   );
 });
@@ -493,7 +481,7 @@ function pileNote(controller: ResourceProposalController): string | null {
       if (model.actionId !== 'machines.processes.kill') return t('resourceProposal.note.processes');
       // Only a Session has a conversation to keep, so the promise needs every listed process to belong to one.
       return t(controller.rows.every(row => (row.facts?.process?.owner ?? row.item.owner)?.kind === 'session')
-        ? 'machineProcesses.kill.treeBody' : 'machineProcesses.kill.workTreeBody');
+        ? 'machineProcesses.kill.treeBody' : 'machineProcesses.kill.workTreesBody');
     }
     return model.storageMode === 'delete'
       ? t('machineStorage.review.whereDeleteNote')
@@ -531,7 +519,7 @@ function ResourceProposalItemRows(props: Readonly<{
   outcomes?: ReadonlyMap<string, ResourceProposalOutcome> | null;
   retried?: ReadonlyMap<string, ResourceProposalOutcome>;
   controls?: Pick<React.ComponentProps<typeof ProposalRow>,
-    'interactive' | 'arrive' | 'onToggle' | 'onConfirmKeep' | 'onRetry' | 'onStartAgain'> & Readonly<{ startedAgain: ReadonlySet<string> }>;
+    'interactive' | 'arrive' | 'onToggle' | 'onConfirmKeep' | 'onRetry' | 'onStartAgain'> & Pick<ResourceProposalController, 'startAgainResults'>;
 }>) {
   const { theme } = useUnistyles();
   const { model, rows, compact, controls } = props;
@@ -542,7 +530,7 @@ function ResourceProposalItemRows(props: Readonly<{
         interactive={controls?.interactive ?? false} arrive={controls?.arrive ?? false} compact={compact}
         showDivider={index < rows.length - 1 || props.showNotIncluded && model.notIncluded.length > 0}
         onToggle={controls?.onToggle} onConfirmKeep={controls?.onConfirmKeep} onRetry={controls?.onRetry}
-        onStartAgain={controls?.onStartAgain} startedAgain={controls?.startedAgain.has(row.item.key)} />)}
+        onStartAgain={controls?.onStartAgain} startAgainResult={controls?.startAgainResults.get(row.item.key)} />)}
     </View>
     {props.showNotIncluded && model.notIncluded.length > 0 ? <View>
       <View style={styles.leftOutHead}>
@@ -575,7 +563,7 @@ export const ResourceProposalBody = React.memo(function ResourceProposalBody(
   const { controller } = props;
   const layout = useMachineTabCompactLayout();
   const compact = layout.compact;
-  const { model, display, rows } = controller;
+  const { model, display, rows, serverId } = controller;
   // Kept here, above the early returns: the receipt changes shape when everything is back, and a refused item's success must outlive that.
   const refusals = useTrackedRestoreRefusals(controller.restoreOutcomes, {
     entries: [controller, ...controller.retryReceipts].flatMap((holder) => holder.restoreEntries),
@@ -726,19 +714,19 @@ export const ResourceProposalBody = React.memo(function ResourceProposalBody(
       <ResourceProposalItemRows model={model} rows={visibleRows} compact={compact}
         showNotIncluded={display.kind === 'ask'} outcomes={outcomes} retried={controller.retried}
         controls={{ interactive, arrive: props.arrive, onToggle: controller.toggle, onConfirmKeep: controller.confirmKeep,
-          onRetry: controller.retryItem, onStartAgain: controller.startAgain, startedAgain: controller.startedAgain }} />
-      {model.kind === 'processes' && display.kind === 'ask' ? (
-        <ResourceProposalProcessesContext machineId={model.machineId} serverId={model.serverId}
+          onRetry: controller.retryItem, onStartAgain: controller.startAgain, startAgainResults: controller.startAgainResults }} />
+      {serverId && model.kind === 'processes' && display.kind === 'ask' ? (
+        <ResourceProposalProcessesContext machineId={model.machineId} serverId={serverId}
           proposedRefs={new Set(model.items.map((item) => item.key))} selectedBytes={controller.selectedBytes} />
       ) : null}
-      {model.kind === 'storage' && display.kind === 'ask' ? (
-        <ProposalVolume
+      {serverId && model.kind === 'storage' && display.kind === 'ask' ? (
+        <ResourceProposalVolume
           machineId={model.machineId}
-          serverId={model.serverId}
-          paths={model.items.map((item) => item.path)}
-          selectedBytes={controller.selectedBytes}
+          serverId={serverId}
+          check={controller.check}
+          rows={controller.rows}
           compact={compact}
-          permanent={model.storageMode === 'delete'}
+          mode={model.storageMode ?? 'trash'}
         />
       ) : null}
       {display.kind === 'stopped' ? (

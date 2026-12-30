@@ -39,10 +39,10 @@ export function useRecordingSurface(editor: RecordingEditor, input: Readonly<{
     mediaFailure?: Readonly<{ onRetry: () => void }> | null;
 }>): RecordingSurface {
     const { media, aspectRatio } = input;
-    const { authoring, clock, frame, frameSource, effective, playing, session, setSession, setCommitFailed, setControls } = editor;
+    const { authoring, clock, initialTimeMs, frame, frameSource, effective, playing, session, setSession, setCommitFailed, setControls } = editor;
     const trimmed = effective.trim.startMs !== 0 || effective.trim.endMs !== effective.durationMs;
     const clipSeconds = (effective.trim.endMs - effective.trim.startMs) / 1000;
-    const player = React.useMemo(() => media.renderPlayer(setControls), [media, setControls]);
+    const player = React.useMemo(() => media.renderPlayer(setControls, initialTimeMs / 1000), [media, setControls, initialTimeMs]);
     return {
         frameSession: frame && frameSource ? (
             <RecordingFrameSessionLeaf

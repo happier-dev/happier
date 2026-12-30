@@ -299,18 +299,10 @@ describe('W30-I UI widgets, Live Activity, activity source & feed cost contracts
         expect(objectKeysSpy).toHaveBeenCalledTimes(0);
     });
 
-    it('U4: syncFeed uses O(1) Set lookup across pages and feed domain skips full sort on single newest live pushes', async () => {
-        // Part A: fetchAndApplyFeed O(N + M) vs O(N * M)
+    it('U4: syncFeed stops at the completed read boundary and feed domain skips full sort on single newest live pushes', async () => {
+        // Part A: Fetch only pages needed to reach the prior completed feed read.
         const total = 450;
         const allServerItems = Array.from({ length: total }, (_, idx) => makeFeedItem(total - idx));
-        const existingRaw = allServerItems.slice(250); // 200 existing items (counters 200..1)
-        let existingIdReads = 0;
-        const existingProxied = existingRaw.map((item) => new Proxy(item, {
-            get(target, prop, receiver) {
-                if (prop === 'id') existingIdReads += 1;
-                return Reflect.get(target, prop, receiver);
-            },
-        }));
 
         const request = vi.fn<ServerFetch>(async (path) => {
             const { searchParams } = new URL(path, 'https://server.example.test');
@@ -330,8 +322,7 @@ describe('W30-I UI widgets, Live Activity, activity source & feed cost contracts
         let applied: FeedItem[] = [];
         await fetchAndApplyFeed({
             credentials: { token: 'tok', secret: 'sec' },
-            getFeedItems: () => existingProxied,
-            getFeedHead: () => existingRaw[0]!.cursor,
+            getFeedHead: () => '0-200',
             assumeUsers: async () => {},
             getUsers: () => ({}),
             applyFeedItems: (items) => { applied = items; },
@@ -340,8 +331,7 @@ describe('W30-I UI widgets, Live Activity, activity source & feed cost contracts
         });
 
         expect(applied.length).toBeGreaterThanOrEqual(250);
-        // Cost contract: each existing item's id read ONCE to build Set (200 reads, not 200 * 250 = 50,000!)
-        expect(existingIdReads).toBeLessThanOrEqual(existingRaw.length);
+        expect(request).toHaveBeenCalledTimes(3);
 
         // Part B: createFeedDomain skips O(N log N) sort on single-item newest live pushes & unchanged echoes
         type State = ReturnType<typeof createFeedDomain> & { friendsLoaded: boolean };
@@ -349,7 +339,7 @@ describe('W30-I UI widgets, Live Activity, activity source & feed cost contracts
             friendsLoaded: true,
             ...createFeedDomain<State>({ get, set }),
         }));
-        store.getState().applyFeedItems(Array.from({ length: 300 }, (_, i) => makeFeedItem(i + 1)));
+        store.getState().applyFeedItems(Array.from({ length: 300 }, (_, i) => makeFeedItem(i + 1)), '0-300');
 
         const sortSpy = vi.spyOn(Array.prototype, 'sort');
         for (let nextCounter = 301; nextCounter <= 320; nextCounter += 1) {
@@ -363,6 +353,6 @@ describe('W30-I UI widgets, Live Activity, activity source & feed cost contracts
         // Cost contract: 0 full sorts across 20 newest single-item pushes + 1 unchanged echo
         expect(sortSpy).toHaveBeenCalledTimes(0);
         expect(store.getState().feedItems[0]?.counter).toBe(320);
-        expect(store.getState().feedHead).toBe('0-320');
+        expect(store.getState().feedHead).toBe('0-300');
     });
 });

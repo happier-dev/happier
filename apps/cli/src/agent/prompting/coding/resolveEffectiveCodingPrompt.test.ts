@@ -1,7 +1,6 @@
-import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { describe, expect, it } from 'vitest';
 
-import { BUILT_IN_ROLES_V1, deriveBoxPublicKeyFromSeed, renderSessionRoleBlockV1,
+import { accountSettingsParse, BUILT_IN_ROLES_V1, deriveBoxPublicKeyFromSeed, MEMORY_RECALL_GUIDANCE_REQUIRED_ACTION_IDS, renderSessionRoleBlockV1,
   resolveRoleSelectionV1, snapshotSessionRolesAtSpawnV1 } from '@happier-dev/protocol';
 import { createSessionRoleContext } from '@/session/roles/sessionRoleContext';
 
@@ -14,9 +13,14 @@ import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/pr
 import { buildMemoryRecallGuidanceBlockV1 } from '@happier-dev/protocol/prompts/memoryRecallGuidanceV1';
 import { PromptStackEntryV1Schema } from '@happier-dev/protocol/prompts/library/promptStacksV1';
 import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readSessionInputPromptUserTextV1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
 import { HAPPIER_VISUAL_SUGGESTION_GUIDANCE } from '@/agent/tools/happierTools/runtime/visualActionPromptGuidance';
+import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { writeMemorySettingsToDisk } from '@/settings/memorySettings';
 
 import {
   resolveAgentCompositionPromptText,
@@ -84,6 +88,71 @@ function createCredentials(): DataKeyCredentials {
 }
 
 describe('resolveEffectiveCodingPromptText', () => {
+  it('uses the installed Claude question declaration while honoring the response options preference', async () => {
+    const input = {
+      toolDelivery: 'native_mcp' as const,
+      profileId: null,
+      memoryRecallGuidanceEnabled: false,
+    };
+    const claude = await resolveEffectiveCodingPromptText({ ...input, agentId: 'claude' });
+    expect(claude).toMatch(/if .*AskUserQuestion.*available/i);
+    expect(claude).toContain('optional next steps');
+    expect(claude).toContain('<options>');
+    expect(claude).toContain('required output format');
+    expect(claude).not.toContain('# Plan mode with options');
+    expect(claude).toMatch(/tracked decision.*session_needs_you_raise/i);
+
+    const other = await resolveEffectiveCodingPromptText({ ...input, agentId: 'codex' });
+    expect(other).toContain('# Plan mode with options');
+    expect(other).not.toContain('AskUserQuestion');
+
+    const disabled = await resolveEffectiveCodingPromptText({
+      ...input, agentId: 'claude', settings: { codingPromptBehaviorV1: { responseOptions: 'disabled' } },
+    });
+    expect(disabled).not.toContain('<options>');
+    expect(disabled).not.toContain('# Asking the user');
+    expect(disabled).toContain('session_needs_you_raise');
+  });
+
+  it('delivers one Session helper block after the shared base on the shell bridge', async () => {
+    const result = await resolveEffectiveCodingPromptPlan({ settings: {}, profileId: null,
+      toolDelivery: 'shell_bridge', toolDeliverySessionId: 'session', toolDeliveryDirectory: '/repo',
+      memoryRecallGuidanceEnabled: false });
+    expect(result.plan.blocks.slice(0, 2)).toMatchObject([
+      { id: 'coding.base' }, { id: 'coding.working_with_helpers', scope: 'session' },
+    ]);
+    expect(result.plan.blocks.filter(block => block.id === 'coding.working_with_helpers')).toHaveLength(1);
+  });
+
+  it('gives a selected Crew the same helper block while keeping its callable assignments', async () => {
+    const result = await resolveEffectiveCodingPromptPlan({ settings: {}, profileId: null,
+      toolDelivery: 'native_mcp', memoryRecallGuidanceEnabled: false,
+      roleContext: { role: { ...BUILT_IN_ROLES_V1.orchestrator, roleId: 'orchestrator' },
+        crewRows: [{ rowId: 'implementation', as: 'session', label: 'Implementer', job: 'Implement the fix' }] } });
+    expect(result.plan.blocks.filter(block => block.id === 'coding.working_with_helpers')).toHaveLength(1);
+    const role = result.plan.blocks.find(block => block.id === 'session.role_instructions')?.text;
+    expect(role).toMatch(/Implement the fix.+session\.spawn_new/u);
+    expect(role).not.toMatch(/native subagent|end your turn|choose a session for ongoing work/i);
+  });
+
+  it('inserts one Session helper block after the personal base', async () => {
+    const { plan } = await resolveEffectiveCodingPromptPlan({ settings: {}, profileId: null,
+      toolDelivery: 'native_mcp', baseOverride: 'BASE', memoryRecallGuidanceEnabled: false });
+    expect(plan.blocks.slice(0, 2)).toMatchObject([
+      { id: 'coding.base', text: 'BASE' }, { id: 'coding.working_with_helpers', scope: 'session' },
+    ]);
+    expect(plan.blocks.filter(block => block.id === 'coding.working_with_helpers')).toHaveLength(1);
+  });
+
+  it.each([
+    { toolDelivery: 'unsupported', baseOverride: 'BASE' },
+    { toolDelivery: 'native_mcp', baseOverride: null },
+  ] as const)('omits helper guidance for $toolDelivery with base $baseOverride', async args => {
+    const result = await resolveEffectiveCodingPromptPlan({ settings: {}, profileId: null,
+      memoryRecallGuidanceEnabled: false, ...args });
+    expect(result.plan.blocks.some(block => block.id === 'coding.working_with_helpers')).toBe(false);
+  });
+
   it.each([undefined, 'Custom instructions', null])('retains the reaction guidance in a Session prompt with base %s', async baseOverride => {
     const args = { profileId: null, settings: {}, toolDelivery: 'unsupported' as const,
       memoryRecallGuidanceEnabled: false, baseOverride };
@@ -101,6 +170,7 @@ describe('resolveEffectiveCodingPromptText', () => {
     expect(result.text).not.toContain('memory_search');
     expect(result.text).not.toContain('session.board.item.upsert');
     expect(result.text).not.toContain('action_execute');
+    expect(result.plan.blocks.some(block => block.id === 'coding.working_with_helpers')).toBe(false);
     expect(result.text).toContain('Linked workspace files');
   });
 
@@ -174,6 +244,19 @@ describe('resolveEffectiveCodingPromptText', () => {
     expect(grok).toContain('session_tasks_set');
     // Todos disabled for the Session: no plan guidance at all.
     expect((await plan('claude', { disableTodos: true })).text).not.toContain('## Plan steps');
+  });
+
+  it('keeps Claude native plan guidance with Happier tools disabled only while native Todos are enabled', async () => {
+    const plan = (disableTodos: boolean) => resolveEffectiveCodingPromptPlan({
+      toolDelivery: 'native_mcp', settings: {}, profileId: null, memoryRecallGuidanceEnabled: false,
+      agentId: 'claude', disableTodos, sessionMetadata: { mcpSelectionV1: { happierToolsEnabled: false } },
+    });
+    const native = (await plan(false)).text;
+    expect(native).toContain('keep your own plan or todo list current');
+    expect(native).not.toContain('session_tasks_set');
+    expect(native).not.toContain('## Session status');
+    expect(native).not.toContain('## Ask for a decision');
+    expect((await plan(true)).text).not.toContain('## Plan steps');
   });
 
   it('keeps unreproducible prepared plugin plans inspectable in a native user echo', async () => {
@@ -443,7 +526,6 @@ describe('resolveEffectiveCodingPromptText', () => {
       readArtifact: async (ref) => {
         return artifactById[ref.artifactId] ?? null;
       },
-      executionRunsFeatureEnabled: false,
     });
 
     artifactById.d1 = createPromptDocArtifactRecord({ artifactId: 'd1', markdown: 'Current coding text', recipientPublicKey: publicKey });
@@ -459,11 +541,10 @@ describe('resolveEffectiveCodingPromptText', () => {
       readArtifact: async (ref) => {
         return artifactById[ref.artifactId] ?? null;
       },
-      executionRunsFeatureEnabled: false,
     });
 
-    expect(first).toContain('BASE\n\nHello from coding\n\nHello from profile');
-    expect(second).toContain('BASE\n\nCurrent coding text\n\nHello from profile');
+    expect(first).toContain('Hello from coding\n\nHello from profile');
+    expect(second).toContain('Current coding text\n\nHello from profile');
     expect(second).not.toContain('Hello from coding');
   });
 
@@ -510,6 +591,30 @@ describe('resolveEffectiveCodingPromptText', () => {
     expect(blocks[2]?.text).toContain('Keep the summary short.');
   });
 
+  it.each([
+    { agentId: 'pi', toolDelivery: 'native_extension' },
+    { agentId: 'claude', toolDelivery: 'native_mcp' },
+  ] as const)('uses the Agent memory Action policy in $agentId Session instructions', async ({ agentId, toolDelivery }) => {
+    await withConfiguredDaemonTestHome({ prefix: 'coding-memory-policy-', env: { HAPPIER_ACTIONS_SETTINGS_V1: undefined } }, async () => {
+      try {
+        await writeMemorySettingsToDisk({ enabled: true });
+        for (const disabledSurface of ['agent', 'mcp'] as const) {
+          const rawSettings = { actionsSettingsV1: { v: 1, actions: Object.fromEntries(
+            MEMORY_RECALL_GUIDANCE_REQUIRED_ACTION_IDS.map(actionId => [actionId, { disabledSurfaces: [disabledSurface] }]),
+          ) } };
+          const settings = accountSettingsParse(rawSettings);
+          setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKeyForToken('coding-memory-policy'),
+            source: 'network', settingsVersion: disabledSurface === 'agent' ? 1 : 2, settings, rawSettings,
+            settingsSecretsReadKeys: [], loadedAtMs: 1 });
+          const text = await resolveEffectiveCodingPromptText({ agentId, toolDelivery, settings, profileId: null });
+          expect(text.includes('If the user asks you to remember or find something from past conversations')).toBe(disabledSurface === 'mcp');
+        }
+      } finally {
+        resetActiveAccountSettingsSnapshotForTests();
+      }
+    });
+  });
+
   it('appends memory recall guidance when explicitly enabled', async () => {
     const machineKey = new Uint8Array(32).fill(9);
     const publicKey = deriveBoxPublicKeyFromSeed(machineKey);
@@ -527,7 +632,6 @@ describe('resolveEffectiveCodingPromptText', () => {
       settings: {},
       profileId: null,
       baseOverride: 'BASE',
-      executionRunsFeatureEnabled: false,
       memoryRecallGuidanceEnabled: true,
       readArtifact: async () => null,
     });
@@ -555,7 +659,6 @@ describe('resolveEffectiveCodingPromptText', () => {
       settings: {},
       profileId: null,
       baseOverride: 'BASE',
-      executionRunsFeatureEnabled: false,
       agentId: 'codex',
       readArtifact: async () => null,
     });
@@ -572,7 +675,6 @@ describe('resolveEffectiveCodingPromptText', () => {
       settings: {},
       profileId: null,
       baseOverride: 'BASE',
-      executionRunsFeatureEnabled: false,
       readArtifact: async () => null,
       toolPromptContributions: [
         {
@@ -713,7 +815,6 @@ describe('resolveEffectiveCodingPromptText', () => {
       settings: {},
       profileId: null,
       baseOverride: null,
-      executionRunsFeatureEnabled: false,
       agentId: 'codex',
       toolDelivery: 'shell_bridge',
       toolDeliverySessionId: 's1',
@@ -733,7 +834,6 @@ describe('resolveEffectiveCodingPromptText', () => {
       credentials,
       settings: {},
       profileId: null,
-      executionRunsFeatureEnabled: false,
       toolDelivery: 'unsupported',
       readArtifact: async () => null,
     });
@@ -757,7 +857,6 @@ describe('resolveEffectiveCodingPromptText', () => {
         },
       },
       profileId: null,
-      executionRunsFeatureEnabled: false,
       toolDelivery: 'shell_bridge',
       toolDeliverySessionId: 's1',
       toolDeliveryDirectory: '/tmp/worktree',
@@ -788,7 +887,6 @@ describe('resolveEffectiveCodingPromptText', () => {
         },
       },
       profileId: null,
-      executionRunsFeatureEnabled: false,
       toolDelivery: 'shell_bridge',
       toolDeliverySessionId: 's1',
       toolDeliveryDirectory: '/tmp/worktree',
@@ -816,7 +914,6 @@ describe('resolveEffectiveCodingPromptText', () => {
         },
       },
       profileId: null,
-      executionRunsFeatureEnabled: false,
       readArtifact: async () => null,
     });
 
@@ -882,7 +979,6 @@ describe('resolveEffectiveCodingPromptText launch-profile coding prompt override
       settings: settingsWithProfile({ sessionTitleUpdates: 'disabled', responseOptions: 'disabled' }),
       currentProfile: currentProfileWithOverrides({ sessionTitleUpdates: 'disabled', responseOptions: 'disabled' }),
       profileId: 'focused',
-      executionRunsFeatureEnabled: false,
       readArtifact: async () => null,
     });
 
@@ -897,7 +993,6 @@ describe('resolveEffectiveCodingPromptText launch-profile coding prompt override
       settings: settingsWithProfile({ responseOptions: 'disabled' }),
       currentProfile: currentProfileWithOverrides({ responseOptions: 'disabled' }),
       profileId: 'focused',
-      executionRunsFeatureEnabled: false,
       readArtifact: async () => null,
     });
 
@@ -910,7 +1005,6 @@ describe('resolveEffectiveCodingPromptText launch-profile coding prompt override
       credentials: createCredentials(),
       settings: settingsWithProfile({ sessionTitleUpdates: 'disabled', responseOptions: 'disabled' }),
       profileId: null,
-      executionRunsFeatureEnabled: false,
       readArtifact: async () => null,
     });
 
@@ -924,7 +1018,6 @@ describe('resolveEffectiveCodingPromptText launch-profile coding prompt override
       settings: settingsWithProfile({ sessionTitleUpdates: 'initial' }),
       currentProfile: currentProfileWithOverrides({ sessionTitleUpdates: 'initial' }),
       profileId: 'focused',
-      executionRunsFeatureEnabled: false,
       toolDelivery: 'shell_bridge',
       toolDeliverySessionId: 's1',
       toolDeliveryDirectory: '/tmp/worktree',
@@ -947,7 +1040,6 @@ describe('resolveEffectiveCodingPromptText launch-profile coding prompt override
       settings: settingsWithProfile({ sessionTitleUpdates: 'disabled' }),
       currentProfile: currentProfileWithOverrides({ sessionTitleUpdates: 'disabled' }),
       profileId: 'focused',
-      executionRunsFeatureEnabled: false,
       toolDelivery: 'shell_bridge',
       toolDeliverySessionId: 's1',
       toolDeliveryDirectory: '/tmp/worktree',
@@ -965,7 +1057,6 @@ describe('resolveEffectiveCodingPromptText launch-profile coding prompt override
       settings: settingsWithProfile({ sessionTitleUpdates: 'initial' }),
       currentProfile: currentProfileWithOverrides({ sessionTitleUpdates: 'initial' }),
       profileId: 'focused',
-      executionRunsFeatureEnabled: false,
       toolDelivery: 'native_extension',
       readArtifact: async () => null,
     });
@@ -978,7 +1069,6 @@ describe('resolveEffectiveCodingPromptText launch-profile coding prompt override
       credentials: createCredentials(),
       settings: {},
       profileId: null,
-      executionRunsFeatureEnabled: false,
       toolDelivery: 'native_mcp',
       codeMode: { bootstrap: true, scriptRunner: false, onDemandServers: ['github', 'linear'] },
       readArtifact: async () => null,
@@ -991,7 +1081,6 @@ describe('resolveEffectiveCodingPromptText launch-profile coding prompt override
       credentials: createCredentials(),
       settings: {},
       profileId: null,
-      executionRunsFeatureEnabled: false,
       toolDelivery: 'native_mcp',
       codeMode: { bootstrap: true, scriptRunner: true, onDemandServers: ['github'] },
       readArtifact: async () => null,
@@ -1003,7 +1092,6 @@ describe('resolveEffectiveCodingPromptText launch-profile coding prompt override
       credentials: createCredentials(),
       settings: {},
       profileId: null,
-      executionRunsFeatureEnabled: false,
       toolDelivery: 'native_mcp',
       codeMode: { bootstrap: false, scriptRunner: false },
       readArtifact: async () => null,

@@ -1,10 +1,14 @@
 import { lazyZodSchema } from '../../../../lazyZodSchema.js';
 import { z } from '../../../../zodRuntimePolicy.js';
 
-import { readCanonicalPaddedBase64DecodedLength } from '../../../../crypto/base64.js';
 import { createCanonicalJsonSigningInput } from '../../../../crypto/canonicalJson.js';
 import { MachineLiveStreamControlSidebandV1Schema } from './controlV1.js';
-import { MachineLiveStreamCodecIdV1Schema, getMachineLiveStreamPayloadDecodedByteLength } from './codecsV1.js';
+import {
+  MachineLiveStreamBase64PayloadSchema,
+  MachineLiveStreamCodecIdV1Schema,
+  getMachineLiveStreamPayloadSizeAfterBase64Check,
+} from './codecsV1.js';
+import { MachineLiveStreamCapsV1Schema, MachineLiveStreamCapsV1Shape } from './relayCapsV1.js';
 import { MachineLiveStreamSourceAdmissionBindingV1Schema } from './sourceAdmissionV1.js';
 import { SocketRpcSessionBrowserAuthorizationContextSchema } from '../../../../sessions/access/sessionBrowserAccessV1.js';
 export {
@@ -17,37 +21,18 @@ export {
 } from './sourceAdmissionV1.js';
 
 export { getMachineLiveStreamPayloadDecodedByteLength } from './codecsV1.js';
+export {
+  MachineLiveStreamCapsV1Schema,
+  MachineLiveStreamRelayCapsV1Schema,
+  type MachineLiveStreamRelayCaps,
+} from './relayCapsV1.js';
 
 export const MACHINE_LIVE_STREAM_SOCKET_EVENT = 'machines.liveStream.v1' as const;
 export const MACHINE_LIVE_STREAM_RELAY_AUTHORIZATION_AUDIENCE_V1 = 'happier-live-stream-relay-authorization' as const;
 
 const PositiveIntSchema = lazyZodSchema(() => z.number().check(z.int(), z.positive()));
 const NonNegativeIntSchema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative()));
-const Base64Schema = lazyZodSchema(() => z.string().check(z.superRefine((value, context) => {
-  if (readCanonicalPaddedBase64DecodedLength(value) !== null) return;
-  context.addIssue({
-    code: "custom",
-    message: 'Invalid base64 payload',
-  });
-})));
 const Base64UrlSchema = lazyZodSchema(() => z.string().check(z.regex(/^[A-Za-z0-9_-]+$/)));
-
-const MachineLiveStreamCapsV1Shape = {
-  maxBitrateBps: z.optional(PositiveIntSchema),
-  maxFramesPerSecond: z.optional(PositiveIntSchema),
-  maxFrameBytes: z.optional(PositiveIntSchema),
-  maxDurationMs: z.optional(PositiveIntSchema),
-  maxTotalBytes: z.optional(PositiveIntSchema),
-} as const;
-
-export const MachineLiveStreamCapsV1Schema = lazyZodSchema(() => z.looseObject(MachineLiveStreamCapsV1Shape));
-
-export const MachineLiveStreamRelayCapsV1Schema = lazyZodSchema(() => z.looseObject({
-    ...MachineLiveStreamCapsV1Shape,
-    maxConcurrentStreamsPerAccount: z.optional(PositiveIntSchema),
-    maxConcurrentStreamsPerSocket: z.optional(PositiveIntSchema),
-    maxConcurrentStreamsPerMachine: z.optional(PositiveIntSchema),
-  }));
 
 export const MachineLiveStreamRouteKindV1Schema = lazyZodSchema(() => z.enum(['loopback_direct', 'server_relay']));
 export const MachineLiveStreamPayloadKindV1Schema = lazyZodSchema(() => z.enum(['image_delta', 'image_keyframe', 'metadata']));
@@ -231,11 +216,11 @@ export const MachineLiveStreamFrameV1Schema = lazyZodSchema(() => z.looseObject(
     timestampMs: NonNegativeIntSchema,
     payloadKind: MachineLiveStreamPayloadKindV1Schema,
     payloadEncoding: z.literal('binary_base64'),
-    payloadBase64: Base64Schema,
+    payloadBase64: MachineLiveStreamBase64PayloadSchema,
     payloadSizeBytes: NonNegativeIntSchema,
     codecId: z.optional(MachineLiveStreamCodecIdV1Schema),
   }).check(z.superRefine((frame, ctx) => {
-    const decodedBytes = getMachineLiveStreamPayloadDecodedByteLength(frame.payloadBase64);
+    const decodedBytes = getMachineLiveStreamPayloadSizeAfterBase64Check(frame.payloadBase64, ctx.issues, 'payloadBase64');
     if (decodedBytes === frame.payloadSizeBytes) return;
     ctx.addIssue({
       code: "custom",
@@ -354,7 +339,7 @@ export const MachineLiveStreamDecodedEnvelopeV1Schema = lazyZodSchema(() => z.st
     ]),
   }));
 
-const EncryptedStreamPayloadSchema = lazyZodSchema(() => z.strictObject({ t: z.literal('encrypted'), c: Base64Schema }));
+const EncryptedStreamPayloadSchema = lazyZodSchema(() => z.strictObject({ t: z.literal('encrypted'), c: MachineLiveStreamBase64PayloadSchema }));
 export const MachineLiveStreamWireFrameV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   streamId: z.string().check(z.minLength(1)),
@@ -365,12 +350,12 @@ export const MachineLiveStreamWireFrameV1Schema = lazyZodSchema(() => z.strictOb
   payloadSizeBytes: NonNegativeIntSchema,
   codecId: z.optional(MachineLiveStreamCodecIdV1Schema),
   payload: z.discriminatedUnion('t', [
-    z.strictObject({ t: z.literal('plain'), v: Base64Schema }),
+    z.strictObject({ t: z.literal('plain'), v: MachineLiveStreamBase64PayloadSchema }),
     EncryptedStreamPayloadSchema,
   ]),
 }).check(z.superRefine((frame, ctx) => {
   const encoded = frame.payload.t === 'plain' ? frame.payload.v : frame.payload.c;
-  if (getMachineLiveStreamPayloadDecodedByteLength(encoded) === frame.payloadSizeBytes) return;
+  if (getMachineLiveStreamPayloadSizeAfterBase64Check(encoded, ctx.issues, 'payload') === frame.payloadSizeBytes) return;
   ctx.addIssue({ code: "custom", path: ['payloadSizeBytes'],
     message: 'Live-stream transport size must match payload bytes' });
 })));
@@ -404,4 +389,3 @@ export type MachineLiveStreamControlV1 = z.infer<typeof MachineLiveStreamControl
 export type MachineLiveStreamRelayEnvelopeV1 = z.infer<typeof MachineLiveStreamDecodedEnvelopeV1Schema>;
 export type MachineLiveStreamWireEnvelopeV1 = z.infer<typeof MachineLiveStreamRelayEnvelopeV1Schema>;
 export type MachineLiveStreamWireFrameV1 = z.infer<typeof MachineLiveStreamWireFrameV1Schema>;
-export type MachineLiveStreamRelayCaps = z.infer<typeof MachineLiveStreamRelayCapsV1Schema>;

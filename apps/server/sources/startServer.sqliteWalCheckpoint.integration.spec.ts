@@ -45,7 +45,6 @@ const shutdownMocks = vi.hoisted(() => {
             await runPhase(snapshot.filter(([name]) => !name.startsWith("keepAlive:")));
         }),
         awaitShutdown: vi.fn(async () => {}),
-        keepAlive: vi.fn(async (_name: string, callback: () => Promise<unknown>) => await callback()),
     };
 });
 
@@ -92,7 +91,6 @@ vi.mock("@/utils/process/shutdown", () => ({
     awaitShutdown: shutdownMocks.awaitShutdown,
     initiateShutdown: shutdownMocks.initiateShutdown,
     isShutdown: vi.fn(() => false),
-    keepAlive: shutdownMocks.keepAlive,
     onShutdown: shutdownMocks.onShutdown,
     shutdownSignal: new AbortController().signal,
 }));
@@ -211,74 +209,53 @@ describe("startServer sqlite WAL checkpoint shutdown ordering", () => {
         ]);
     }, 120_000);
 
-    it("warns when the sqlite database file exceeds the configured boot threshold", async () => {
+    it.each([
+        { source: "saved Home threshold", saved: 4, deployment: undefined },
+        { source: "deployment override", saved: 10, deployment: "4" },
+    ])("warns for both sqlite files using the $source before maintenance starts", async ({ saved, deployment }) => {
         const tmpDir = await mkdtemp(join(tmpdir(), "happier-sqlite-size-"));
         try {
             const dbPath = join(tmpDir, "happier.sqlite");
             await writeFile(dbPath, "12345", "utf8");
-            startServerHarness.prepareImport({
-                SERVER_ROLE: "api",
-                REDIS_URL: undefined,
-                HAPPY_DB_PROVIDER: "sqlite",
-                HAPPIER_DB_PROVIDER: "sqlite",
-                HAPPIER_SERVER_DB_SIZE_WARN_BYTES: "4",
-                DATABASE_URL: `file:${dbPath}`,
-                HAPPY_SERVER_LIGHT_DATA_DIR: undefined,
-                HAPPIER_SERVER_LIGHT_DATA_DIR: undefined,
-            });
-
-            const { startServer } = await import("./startServer");
-            const { log } = await import("@/utils/logging/log");
-
-            await startServer("light");
-
-            expect(log).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    module: "sqlite",
-                    level: "warn",
-                    path: dbPath,
-                    sizeBytes: 5,
-                    thresholdBytes: 4,
-                }),
-                expect.stringContaining("SQLite database file is larger than the configured warning threshold"),
-            );
-        } finally {
-            await rm(tmpDir, { recursive: true, force: true });
-        }
-    }, 120_000);
-
-    it("warns when the sqlite WAL file exceeds the configured boot threshold", async () => {
-        const tmpDir = await mkdtemp(join(tmpdir(), "happier-sqlite-wal-size-"));
-        try {
-            const dbPath = join(tmpDir, "happier.sqlite");
-            await writeFile(dbPath, "1", "utf8");
             await writeFile(`${dbPath}-wal`, "12345", "utf8");
             startServerHarness.prepareImport({
                 SERVER_ROLE: "api",
                 REDIS_URL: undefined,
                 HAPPY_DB_PROVIDER: "sqlite",
                 HAPPIER_DB_PROVIDER: "sqlite",
-                HAPPIER_SERVER_DB_SIZE_WARN_BYTES: "4",
+                HAPPIER_SERVER_DB_SIZE_WARN_BYTES: deployment,
                 DATABASE_URL: `file:${dbPath}`,
                 HAPPY_SERVER_LIGHT_DATA_DIR: undefined,
                 HAPPIER_SERVER_LIGHT_DATA_DIR: undefined,
             });
 
+            const { db } = await import("@/storage/db");
+            vi.spyOn(db.homeSettings, "findUnique").mockResolvedValueOnce({
+                id: "home",
+                revision: 1,
+                values: { HAPPIER_SERVER_DB_SIZE_WARN_BYTES: saved },
+                encryptedSecrets: null,
+                updatedAt: new Date(0),
+            });
             const { startServer } = await import("./startServer");
             const { log } = await import("@/utils/logging/log");
 
             await startServer("light");
 
-            expect(log).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    module: "sqlite",
-                    level: "warn",
-                    path: `${dbPath}-wal`,
-                    sizeBytes: 5,
-                    thresholdBytes: 4,
-                }),
-                expect.stringContaining("SQLite WAL file is larger than the configured warning threshold"),
-            );
+            const logMock = vi.mocked(log).mock;
+            const warnings = logMock.calls.flatMap((args, index) => {
+                const [entry] = args;
+                return entry?.module === "sqlite" && entry.level === "warn"
+                    ? [{ args, order: logMock.invocationCallOrder[index]! }]
+                    : [];
+            });
+            expect(warnings.map(({ args }) => args)).toEqual([
+                [expect.objectContaining({ path: dbPath, sizeBytes: 5, thresholdBytes: 4 }),
+                    expect.stringContaining("SQLite database file is larger than the configured warning threshold")],
+                [expect.objectContaining({ path: `${dbPath}-wal`, sizeBytes: 5, thresholdBytes: 4 }),
+                    expect.stringContaining("SQLite WAL file is larger than the configured warning threshold")],
+            ]);
+            expect(warnings[1]!.order).toBeLessThan(sqliteWalCheckpointMocks.startWorker.mock.invocationCallOrder[0]!);
         } finally {
             await rm(tmpDir, { recursive: true, force: true });
         }

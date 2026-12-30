@@ -18,6 +18,7 @@ import { WorkspaceScmBranchPopover } from '@/components/workspaces/scm/branches/
 import { machineScmBranchCheckout, machineScmBranchCreate } from '@/sync/ops/scm/machineScm';
 import { t } from '@/text';
 import { useSetting } from '@/sync/domains/state/storage';
+import { useMachineField } from '@/sync/store/hooks';
 import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import { seedAndOpenProjectDraft } from '../activation/projectOpenDraftSeed';
 import { useNavigateToProjectOpen } from '../activation/projectOpenPresentation';
@@ -63,8 +64,13 @@ export function WorkspaceSourceControlBranchMenu(props: WorkspaceSourceControlBr
     const canCreate = !props.workspace && snapshot?.capabilities?.writeBranchCreate === true && writeEnabled && !disabled;
     const canCreateWorktrees = !props.workspace && snapshot?.capabilities?.worktreeCreate === true && writeEnabled && !disabled;
     const canLaunchWorktreeSession = !props.workspace && snapshot?.repo.isRepo === true;
+    const canOpenWorktree = Boolean(props.onSelectWorkspacePath);
 
     const [open, setOpen] = React.useState(false);
+    const homeDir = useMachineField(props.machineId, 'metadata', 'homeDir', {
+        enabled: open && canLaunchWorktreeSession,
+        serverId,
+    });
     const [includeRemotes, setIncludeRemotes] = React.useState(false);
 
     const worktreeRows = React.useMemo(() => {
@@ -115,6 +121,7 @@ export function WorkspaceSourceControlBranchMenu(props: WorkspaceSourceControlBr
             canCheckout,
             canCreateWorktrees,
             canLaunchWorktreeSession,
+            canOpenWorktree,
             canReadBranches,
             currentBranch,
             includeRemotes,
@@ -122,6 +129,7 @@ export function WorkspaceSourceControlBranchMenu(props: WorkspaceSourceControlBr
             hasMachineTarget: true,
             worktreeRows,
             checkIconColor: theme.colors.text.secondary,
+            homeDir,
         });
         if (props.onRequestCreateWorktreeFromAnotherBranch) {
             return built;
@@ -141,8 +149,10 @@ export function WorkspaceSourceControlBranchMenu(props: WorkspaceSourceControlBr
         canCheckout,
         canCreateWorktrees,
         canLaunchWorktreeSession,
+        canOpenWorktree,
         canReadBranches,
         currentBranch,
+        homeDir,
         includeRemotes,
         loading,
         props.onRequestCreateWorktreeFromAnotherBranch,

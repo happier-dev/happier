@@ -1,6 +1,7 @@
-import { SPAWN_SESSION_ERROR_DETAIL_KINDS, type SpawnSessionErrorDetail, type SpawnSessionErrorDetailKind } from '../spawnSession.js';
+import { SPAWN_SESSION_ERROR_DETAIL_KINDS, readSpawnSessionRefusalCode, type SpawnSessionErrorDetail, type SpawnSessionErrorDetailKind } from '../spawnSession.js';
 import { SessionSpawnChildExitV1Schema, SessionSpawnLaunchErrorV1Schema } from '../creation/sessionSpawnLaunchErrorV1.js';
 import { SessionRuntimeFailureCauseV1Schema, SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '../control/runtimeIssueV1.js';
+import { readUnsentDirectShareWithdrawalV1 } from '../control/runtimeIssueMetadataV1.js';
 import { SpawnFailureV1Schema } from '../../machines/processes/spawnFailureV1.js';
 import { ProviderErrorV1Schema } from '../../providers/errors.js';
 import { ConnectedServiceUxDiagnosticCurrentV1Schema, type ConnectedServiceUxDiagnosticV1 } from '../../connect/connectedServiceUxDiagnostics.js';
@@ -74,7 +75,7 @@ export function projectPendingDeliveryFailureCauseV1(detail: SpawnSessionErrorDe
       const providerErrorCode = failureCause?.providerErrorCode;
       const { providerErrorMessage: _message, providerErrorCode: _code, ...typedFailureCause } = failureCause ?? {};
       return {
-        kind: detail.kind, code: detail.code,
+        kind: detail.kind, code: detail.teamCredential ? readSpawnSessionRefusalCode(detail) ?? detail.code : detail.code,
         ...(detail.subtype ? { subtype: detail.subtype } : {}),
         ...(detail.rpcErrorCode ? { rpcErrorCode: detail.rpcErrorCode } : {}),
         ...(detail.connectionPhase ? { connectionPhase: detail.connectionPhase } : {}),
@@ -90,8 +91,10 @@ export function projectPendingDeliveryFailureCauseV1(detail: SpawnSessionErrorDe
     }
     case K.SPAWN_FAILURE:
       return { kind: detail.kind, reason: detail.reason, ...(detail.errno ? { errno: detail.errno } : {}) };
-    case K.PROVIDER_ERROR:
-      return { kind: detail.kind, providerError: detail.providerError };
+    case K.PROVIDER_ERROR: {
+      const { sourceProfileId: _sourceProfileId, ...providerError } = detail.providerError;
+      return { kind: detail.kind, providerError };
+    }
     case K.CONNECTED_SERVICE_RESUME_UNREACHABLE:
     case K.CONNECTED_SERVICE_UX_DIAGNOSTIC:
       return { kind: detail.kind, uxDiagnostic: projectUxDiagnostic(detail.uxDiagnostic) };
@@ -107,6 +110,18 @@ export const PendingDeliveryFailureV1Schema = lazyZodSchema(() => z.strictObject
 }));
 export type PendingDeliveryFailureV1 = z.infer<typeof PendingDeliveryFailureV1Schema>;
 
+/** The retained cause as the issue that readers of the refused input's outcome present. */
+export function projectPendingDeliveryFailureRuntimeIssueV1(
+  cause: PendingDeliveryFailureV1['errorDetail'], occurredAt: number,
+): SessionRuntimeIssueV1 | undefined {
+  if (cause?.kind !== K.LAUNCH_ERROR) return undefined;
+  const { code, failureCause } = cause;
+  return { v: 1, scope: 'primary_session', status: 'failed', source: 'dependency_failure', occurredAt,
+    // A runner that ended before it was ready can carry the refusal that ended it.
+    code: readSpawnSessionRefusalCode({ kind: K.LAUNCH_ERROR, code, message: code, ...(failureCause ? { failureCause } : {}) }) ?? code,
+    ...(failureCause ? { failureCause } : {}) };
+}
+
 /** Read-only custody eligibility; recovery mutations still check current server state. */
 export const PendingDeliveryRecoveryV1Schema = lazyZodSchema(() => z.strictObject({
   canSendAsNew: z.boolean(),
@@ -116,10 +131,10 @@ export type PendingDeliveryRecoveryV1 = z.infer<typeof PendingDeliveryRecoveryV1
 export type PendingDeliveryDetailV1 = 'custody_observed' | 'awaiting_acceptance';
 
 export type PendingDeliveryStatusV1 =
-  | Readonly<{ status: 'queued' }>
-  | Readonly<{ status: 'delivering'; detail?: PendingDeliveryDetailV1 }>
+  | Readonly<{ status: 'queued'; runtimeIssueV1?: SessionRuntimeIssueV1 }>
+  | Readonly<{ status: 'delivering'; detail?: PendingDeliveryDetailV1; runtimeIssueV1?: SessionRuntimeIssueV1 }>
   | Readonly<{ status: 'external_handoff' }>
-  | Readonly<{ status: 'blocked'; reason: PendingDeliveryBlockedReason; runtimeIssueV1?: SessionRuntimeIssueV1 }>
+  | Readonly<{ status: 'blocked'; reason: PendingDeliveryBlockedReason; disposition?: 'rejected_before_effect'; runtimeIssueV1?: SessionRuntimeIssueV1 }>
   | Readonly<{ status: 'discarded'; reason: string | null; runtimeIssueV1?: SessionRuntimeIssueV1 }>;
 
 const PENDING_DELIVERY_RESOLVED_REASONS_V1 = ['provider_accepted', 'materialized', 'manual_handled'] as const;
@@ -170,6 +185,13 @@ function readPendingDeliveryRuntimeIssue(issueValue: unknown): { runtimeIssueV1?
   return issue.success ? { runtimeIssueV1: issue.data } : {};
 }
 
+function readPendingDeliveryDisposition(
+  value: unknown, issue: SessionRuntimeIssueV1 | undefined,
+): { disposition?: 'rejected_before_effect' } {
+  return (value && typeof value === 'object' && 'disposition' in value && value.disposition === 'rejected_before_effect')
+    || readUnsentDirectShareWithdrawalV1(issue) ? { disposition: 'rejected_before_effect' } : {};
+}
+
 export function normalizePendingDeliveryStatusV1(fields: PendingDeliveryStatusPersistedFieldsV1): PendingDeliveryStatusV1 {
   if (fields.status === 'discarded') {
     const reason = readNonEmptyString(fields.discardedReason);
@@ -184,36 +206,38 @@ export function normalizePendingDeliveryStatusV1(fields: PendingDeliveryStatusPe
   }
 
   if (fields.deliveryState === 'delivering') {
-    return { status: 'delivering', detail: 'awaiting_acceptance' };
+    return { status: 'delivering', detail: 'awaiting_acceptance', ...readPendingDeliveryRuntimeIssue(fields.deliveryFailure) };
   }
   if (fields.deliveryState === 'external_handoff') {
     return { status: 'external_handoff' };
   }
 
   if (fields.deliveryState === 'blocked') {
+    const failure = readPendingDeliveryRuntimeIssue(fields.deliveryFailure);
     return { status: 'blocked', reason: normalizePendingDeliveryBlockedReason(fields.deliveryBlockedReason) ?? 'unknown',
-      ...readPendingDeliveryRuntimeIssue(fields.deliveryFailure) };
+      ...failure, ...readPendingDeliveryDisposition(fields.deliveryFailure, failure.runtimeIssueV1) };
   }
 
-  return { status: 'queued' };
+  return { status: 'queued', ...readPendingDeliveryRuntimeIssue(fields.deliveryFailure) };
 }
 
 export function parsePendingDeliveryStatusV1(value: unknown): PendingDeliveryStatusV1 | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
   if (record.status === 'queued') {
-    return { status: 'queued' };
+    return { status: 'queued', ...readPendingDeliveryRuntimeIssue(record.runtimeIssueV1) };
   }
   if (record.status === 'delivering') {
     const detail = readPendingDeliveryDetailV1(record.detail);
-    return detail ? { status: 'delivering', detail } : { status: 'delivering' };
+    return { status: 'delivering', ...(detail ? { detail } : {}), ...readPendingDeliveryRuntimeIssue(record.runtimeIssueV1) };
   }
   if (record.status === 'external_handoff') {
     return { status: 'external_handoff' };
   }
   if (record.status === 'blocked') {
+    const failure = readPendingDeliveryRuntimeIssue(record.runtimeIssueV1);
     return { status: 'blocked', reason: normalizePendingDeliveryBlockedReason(record.reason) ?? 'unknown',
-      ...readPendingDeliveryRuntimeIssue(record.runtimeIssueV1) };
+      ...failure, ...readPendingDeliveryDisposition(record, failure.runtimeIssueV1) };
   }
   if (record.status === 'discarded') {
     return { status: 'discarded', reason: readNonEmptyString(record.reason),
@@ -324,6 +348,10 @@ export type PendingClaimCustody = Readonly<{
   custodyLocalIds?: readonly string[];
   acceptedCustodyLocalIds?: readonly string[];
 }>;
+
+export const PendingTogetherClaimSchema = lazyZodSchema(() => z.object({
+  togetherWithLocalId: z.optional(PendingLocalIdSchema),
+}));
 
 export const PendingClaimCustodySchema = lazyZodSchema(() => z.object({
   custodyLocalIds: z.optional(z.array(PendingLocalIdSchema)),

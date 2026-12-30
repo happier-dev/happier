@@ -117,6 +117,10 @@ function Thumb({ reference }: { reference: DesignReference }) {
 
 type WindowTarget = Readonly<{ displayId: string; pid: number; windowId: number | string; title: string }>;
 
+function windowTargetKey(window: WindowTarget) {
+    return JSON.stringify([window.displayId, window.pid, window.windowId]);
+}
+
 export function pinnedRegistryInput({ sourceId, itemId, version }: DesignRegistryItem) {
     if (!version) throw new Error(say('plugins.design.ui.thisListingHasNoPinned', 'This listing has no pinned version yet.'));
     return { sourceId, itemId, version };
@@ -134,6 +138,7 @@ export type DesignSystemCreateProps = Readonly<{
     initialReferences?: readonly DesignReference[];
     presentFailure?: PresentDesignFailure;
     onClose(): void;
+    onBrowseRegistry?(): void;
     onBlended(outcome: DesignBlendOutcome): void;
 }>;
 
@@ -191,7 +196,7 @@ function Drawer({ kind, props, machineId, sourceSession, onAdd, onFiles }: {
     const addRegistry = async (item: DesignRegistryItem) => {
         try {
             const input = { kind: 'registry' as const, ...pinnedRegistryInput(item) };
-            onAdd([{ id: `registry-${item.sourceId}-${item.itemId}`, kind: 'registry', name: item.title, detail: say('plugins.design.ui.registry3', 'Registry · {sourceId}', { sourceId: registry.sourceTitle(item.sourceId) }), input }]);
+            onAdd([{ id: `registry-${JSON.stringify([input.sourceId, input.itemId, input.version])}`, kind: 'registry', name: item.title, detail: say('plugins.design.ui.registry3', 'Registry · {sourceId}', { sourceId: registry.sourceTitle(item.sourceId) }), input }]);
         } catch (error) {
             const reason = await refusalText(error, say('plugins.design.ui.thisListingCouldNotBe', 'This listing could not be added.'));
             if (!signal.aborted) setMessage(reason);
@@ -205,9 +210,9 @@ function Drawer({ kind, props, machineId, sourceSession, onAdd, onFiles }: {
             return onAdd([repoReference(checkout.label, checkout.checkout)]);
         }
         if (kind === 'window') {
-            const window = windows?.find(entry => `${entry.pid}:${entry.windowId}` === picked);
-            if (!window || !machineId) { setMessage(say('plugins.design.ui.pickOneWindowToRead', 'Pick one window to read.')); return; }
-            return onAdd([{ id: `window-${picked}`, kind: 'window', name: window.title, detail: say('plugins.design.ui.appOneWindowSeeOnly', 'App · one window · see only'),
+            const window = windows?.find(entry => windowTargetKey(entry) === picked);
+            if (!window || !machineId || !sourceSession) { setMessage(say('plugins.design.ui.pickOneWindowToRead', 'Pick one window to read.')); return; }
+            return onAdd([{ id: `window-${JSON.stringify([machineId, windowTargetKey(window)])}`, sourceSession, kind: 'window', name: window.title, detail: say('plugins.design.ui.appOneWindowSeeOnly', 'App · one window · see only'),
                 input: { kind: 'window', machineId, displayId: window.displayId, pid: window.pid, windowId: window.windowId } }]);
         }
         if (kind === 'registry') {
@@ -238,7 +243,7 @@ function Drawer({ kind, props, machineId, sourceSession, onAdd, onFiles }: {
             {kind === 'window' && windows ? (
                 <div className="dss-opt" role="group" aria-label={say('plugins.design.ui.openWindows', 'Open windows')}>
                     {windows.length ? windows.map(window => {
-                        const key = `${window.pid}:${window.windowId}`;
+                        const key = windowTargetKey(window);
                         return <button key={key} type="button" aria-pressed={picked === key} onClick={() => setPicked(key)}><DesignIcon name="desktop" /><span>{window.title}</span></button>;
                     }) : <button type="button" disabled><span>{say('plugins.design.ui.noWindowsAreOpenOn', 'No windows are open on this Machine.')}</span></button>}
                 </div>
@@ -284,6 +289,7 @@ type SourceRun = {
     references: readonly DesignReference[];
     reads: Readonly<Record<string, DesignReadState>>;
     sessionAddress?: ActionSessionAddressV1;
+    windowReads: Map<string, Promise<DesignEvidenceV1>>;
     order: number;
     synthesis: 'waiting' | 'running' | 'done' | 'blocked';
 };
@@ -299,10 +305,13 @@ export function DesignSystemCreate(props: DesignSystemCreateProps) {
     const [synthesis, setSynthesis] = useState<'waiting' | 'running' | 'done' | 'blocked'>('waiting');
     const [blendError, setBlendError] = useState<string>();
     const run = useRef<SourceRun | null>(null);
-    const [sourceSessions, setSourceSessions] = useState<readonly SourceSession[]>();
+    const [sessionPage, setSessionPage] = useState<{ sessions: readonly SourceSession[]; nextCursor: string | null }>();
+    const [requestedCursor, setRequestedCursor] = useState<string>();
+    const sourceSessions = sessionPage?.sessions;
     const [sessionError, setSessionError] = useState<string>();
     const [selectedSessionId, setSelectedSessionId] = useState('');
-    const needsSession = references.some(reference => reference.kind === 'website' || reference.kind === 'window');
+    const needsSession = references.some(reference => reference.kind === 'website'
+        || (reference.kind === 'window' && !reference.sourceSession));
     const windowDrawerOpen = open === 'window';
     const listsSessions = needsSession || windowDrawerOpen;
     const sessionScopeLabel = project ? say('plugins.design.ui.inThisProject', 'in this Project') : say('plugins.design.ui.onThisHome', 'on this Home');
@@ -312,25 +321,34 @@ export function DesignSystemCreate(props: DesignSystemCreateProps) {
     const sourceMachine = chosenSource?.machineId;
     const windowMachine = !props.machineId || sourceMachine === props.machineId ? sourceMachine : undefined;
 
+    const shouldReadSessions = (listsSessions && !sessionPage && !sessionError) || requestedCursor !== undefined;
     useEffect(() => {
-        if (!listsSessions || sourceSessions) return;
+        if (!shouldReadSessions) return;
         const controller = new AbortController();
         const active = AbortSignal.any([signal, controller.signal]);
         void (async () => {
             try {
-                const result = SessionListActionResultV1Schema.parse(await executeAction('session.list', project ? { project } : {}, { signal: active }));
+                const result = SessionListActionResultV1Schema.parse(await executeAction('session.list', {
+                    ...(project ? { project } : {}), ...(requestedCursor === undefined ? {} : { cursor: requestedCursor }),
+                }, { signal: active }));
                 if (active.aborted) return;
                 setSessionError(undefined);
-                setSourceSessions('view' in result ? [] : result.sessions.flatMap(row =>
+                const sessions = 'view' in result ? [] : result.sessions.flatMap(row =>
                     'serverId' in row && row.serverId === serverId
                         ? [{ address: { serverId: row.serverId, sessionId: row.id }, title: row.title ?? row.id,
-                            ...('machineId' in row && typeof row.machineId === 'string' && row.machineId ? { machineId: row.machineId } : {}) }] : []));
+                            ...('machineId' in row && typeof row.machineId === 'string' && row.machineId ? { machineId: row.machineId } : {}) }] : []);
+                setSessionPage(previous => ({
+                    sessions: requestedCursor === undefined ? sessions : [...(previous?.sessions ?? []), ...sessions],
+                    nextCursor: 'view' in result ? null : result.nextCursor ?? null,
+                }));
             } catch (error) {
                 if (!active.aborted) setSessionError(errorMessage(error, say('plugins.design.ui.couldNotListSessions', 'Could not list Sessions {sessionScopeLabel}.', { sessionScopeLabel })));
+            } finally {
+                if (!active.aborted) setRequestedCursor(undefined);
             }
         })();
         return () => controller.abort();
-    }, [executeAction, listsSessions, project, serverId, sessionScopeLabel, signal, sourceSessions]);
+    }, [executeAction, project, requestedCursor, serverId, sessionScopeLabel, shouldReadSessions, signal]);
 
     useEffect(() => () => run.current?.controller.abort(), []);
 
@@ -412,13 +430,29 @@ export function DesignSystemCreate(props: DesignSystemCreateProps) {
             finishReads(active);
             return;
         }
-        publish({ status: 'running' });
         try {
-            const address = reference.kind === 'website' || reference.kind === 'window' ? active.sessionAddress : undefined;
+            const address = reference.kind === 'window' ? reference.sourceSession ?? active.sessionAddress
+                : reference.kind === 'website' ? active.sessionAddress : undefined;
             const input = address ? { ...reference.input, sessionId: address.sessionId } : reference.input;
-            const evidence = await readDesignSourceEvidence(executeAction, input, {
-                signal: active.signal, ...(address ? { sessionAddress: address } : {}),
-            });
+            const read = () => {
+                active.signal.throwIfAborted();
+                publish({ status: 'running' });
+                return readDesignSourceEvidence(executeAction, input, {
+                    signal: active.signal, ...(address ? { sessionAddress: address } : {}),
+                });
+            };
+            let pending: Promise<DesignEvidenceV1>;
+            if (reference.kind === 'window' && address) {
+                // Capture and style queries use the selected target on this Session.
+                const key = JSON.stringify([address.serverId, address.sessionId]);
+                const previous = active.windowReads.get(key);
+                if (previous) publish({ status: 'pending' });
+                pending = previous ? previous.catch(() => undefined).then(read) : read();
+                active.windowReads.set(key, pending);
+            } else {
+                pending = read();
+            }
+            const evidence = await pending;
             if (active.signal.aborted) return;
             publish({ status: 'done', evidence, order: ++active.order });
         } catch (error) {
@@ -434,7 +468,7 @@ export function DesignSystemCreate(props: DesignSystemCreateProps) {
         if (signal.aborted || (needsSession && !chosenSession)) return;
         run.current?.controller.abort();
         const controller = new AbortController();
-        const active: SourceRun = { controller, signal: AbortSignal.any([signal, controller.signal]), references, reads: {}, order: 0, synthesis: 'waiting',
+        const active: SourceRun = { controller, signal: AbortSignal.any([signal, controller.signal]), references, reads: {}, windowReads: new Map(), order: 0, synthesis: 'waiting',
             ...(chosenSession ? { sessionAddress: chosenSession } : {}) };
         run.current = active;
         setReads(active.reads);
@@ -448,7 +482,8 @@ export function DesignSystemCreate(props: DesignSystemCreateProps) {
         if (!active || active.signal.aborted) return;
         active.references = active.references.filter(reference => reference.id !== id);
         setReferences(active.references);
-        finishReads(active);
+        if (active.references.length === 0) stop();
+        else finishReads(active);
     };
     const retry = (id: string) => {
         const active = run.current;
@@ -515,13 +550,25 @@ export function DesignSystemCreate(props: DesignSystemCreateProps) {
         );
     }
 
+    const nextSessionCursor = sessionPage?.nextCursor;
     const sessionPicker = listsSessions ? (
-                        sessionError ? <p role="alert">{sessionError}</p> : !sourceSessions ? <p role="status">{say('plugins.design.ui.findingSessions', 'Finding Sessions {sessionScopeLabel}…', { sessionScopeLabel })}</p>
-                            : sourceSessions.length === 0 ? <p role="status">{say('plugins.design.ui.openASessionToRead', 'Open a Session {sessionScopeLabel} to read the website or window.', { sessionScopeLabel })}</p>
-                            : <label>{say('plugins.design.ui.sourceSession', 'Source Session')} <select aria-label={say('plugins.design.ui.sourceSession', 'Source Session')} value={chosenSession?.sessionId ?? ''} onChange={event => setSelectedSessionId(event.target.value)}>
-                                {!chosenSession ? <option value="">{say('plugins.design.ui.chooseASession', 'Choose a Session')}</option> : null}
-                                {sourceSessions.map(session => <option key={session.address.sessionId} value={session.address.sessionId}>{session.title}</option>)}
-                            </select></label>
+        <>
+            {sessionError ? <p role="alert">{sessionError}</p> : null}
+            {sessionError && !sessionPage ? <button type="button" className="dce-btn secondary"
+                onClick={() => setSessionError(undefined)}>{say('plugins.design.ui.retry', 'Retry')}</button> : null}
+            {sourceSessions?.length ? (
+                <label>{say('plugins.design.ui.sourceSession', 'Source Session')} <select aria-label={say('plugins.design.ui.sourceSession', 'Source Session')} value={chosenSession?.sessionId ?? ''} onChange={event => setSelectedSessionId(event.target.value)}>
+                    {!chosenSession ? <option value="">{say('plugins.design.ui.chooseASession', 'Choose a Session')}</option> : null}
+                    {sourceSessions.map(session => <option key={session.address.sessionId} value={session.address.sessionId}>{session.title}</option>)}
+                </select></label>
+            ) : sessionError || nextSessionCursor ? null : sourceSessions
+                ? <p role="status">{say('plugins.design.ui.openASessionToRead', 'Open a Session {sessionScopeLabel} to read the website or window.', { sessionScopeLabel })}</p>
+                : <p role="status">{say('plugins.design.ui.findingSessions', 'Finding Sessions {sessionScopeLabel}…', { sessionScopeLabel })}</p>}
+            {nextSessionCursor ? <button type="button" className="dce-btn secondary" disabled={requestedCursor !== undefined} onClick={() => {
+                if (chosenSession) setSelectedSessionId(chosenSession.sessionId);
+                setRequestedCursor(nextSessionCursor);
+            }}>{requestedCursor === undefined ? say('plugins.design.ui.loadMore', 'Load more') : say('plugins.design.ui.loading2', 'Loading…')}</button> : null}
+        </>
     ) : null;
     return (
         <>
@@ -583,6 +630,7 @@ export function DesignSystemCreate(props: DesignSystemCreateProps) {
                     {windowDrawerOpen ? null : sessionPicker}
                 </div>
                 <div className="dss-mf">
+                    {props.onBrowseRegistry ? <button type="button" className="dce-btn secondary" onClick={props.onBrowseRegistry}>{say('plugins.design.ui.addFromRegistry', 'Add from registry')}</button> : null}
                     {phone ? null : <><span className="sp" /><button type="button" className="dce-btn ghost" onClick={props.onClose}>{say('plugins.design.ui.cancel', 'Cancel')}</button></>}
                     <button type="button" className={`dce-btn primary${phone ? ' wide' : ''}`} disabled={!references.length || (needsSession && !chosenSession)} onClick={start}><DesignIcon name="wand" />{label}</button>
                     {phone ? <span className="dim"><DesignIcon name="lock" /><span>{say('plugins.design.ui.nothingIsSavedUntilYouSave', 'Nothing is saved until you save')}</span></span> : null}

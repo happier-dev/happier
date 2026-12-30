@@ -8,6 +8,7 @@ import { fail } from '@happier-dev/cli-common/output';
 import { resolveShellBridgeActionSurfaceV1 as resolveToolsCommandSurface } from '@/cli/actions/shellBridgeActionSurface';
 import type { callSessionMcpToolByTarget } from './toolsSessionMcp';
 import { hasSessionMcpContext, supportsSessionMcpLocalTransport } from '@/mcp/runtime/sessionMcpLocalContext';
+import { invalidCommandArguments } from './shared/argvFlags';
 
 type ActionExecutionResultModule = typeof import('@happier-dev/protocol/actions/actionExecutionResult');
 type ActionIdsModule = typeof import('@happier-dev/protocol/actions/actionIds');
@@ -117,24 +118,23 @@ export async function handleToolsCommand(args: string[], overrides?: Partial<Too
   const kind = resolveCommandKind(args);
   const subcommand = String(args[0] ?? '').trim();
   const surface = resolveToolsCommandSurface(args);
-  const explicitSessionId = getFlagValue(args, '--session-id');
-  const ambientSessionMcp = !explicitSessionId && hasSessionMcpContext();
-  const useSessionMcp = (surface === 'agent' && (supportsSessionMcpLocalTransport() || hasSessionMcpContext())) || ambientSessionMcp;
+  const ambientSessionMcp = hasSessionMcpContext();
+  const agentUsesSessionMcp = surface === 'agent' && (supportsSessionMcpLocalTransport() || ambientSessionMcp);
+  const selectsSessionMcp = (sessionId: string | null) => agentUsesSessionMcp || (!sessionId && ambientSessionMcp);
 
   try {
     if (subcommand === 'run') {
-      if (surface === 'agent' && !useSessionMcp) {
+      if (surface === 'agent' && !agentUsesSessionMcp) {
         process.exitCode = Math.max(Number(process.exitCode ?? 0), 1);
         await writeJsonStdout({ ok: false, error: { code: 'session_requester_unavailable',
           message: 'Session tool transport is unavailable.' }, calls: [] });
         return;
       }
       const { runToolsScript, refuseToolsScript } = await import('./toolsRun');
-      await runToolsScript({ argv: args.slice(1), signal, connect: async scriptSignal => {
-        if (!useSessionMcp) {
+      await runToolsScript({ argv: args.slice(1), signal, connect: async (scriptSignal, scope) => {
+        if (!selectsSessionMcp(scope.sessionId)) {
           const { connectAccountToolScript } = await import('./toolsAccount');
-          return connectAccountToolScript({ sessionId: explicitSessionId,
-            directory: getFlagValue(args, '--directory') ?? process.cwd(), json }, scriptSignal, overrides);
+          return connectAccountToolScript({ ...scope, json }, scriptSignal, overrides);
         }
         const { connectSessionToolScript } = await import('./toolsSessionMcp');
         const connection = await connectSessionToolScript(scriptSignal);
@@ -149,11 +149,18 @@ export async function handleToolsCommand(args: string[], overrides?: Partial<Too
       return;
     }
 
+    const useSessionMcp = selectsSessionMcp(getFlagValue(args, '--session-id'));
     if (subcommand === 'search' || subcommand === 'describe' || (subcommand === 'list' && args.includes('--query'))) {
       const operation = subcommand === 'describe' ? 'describe' : 'search';
       const query = getFlagValue(args, '--query') ?? (args[1] && !args[1].startsWith('-') ? args[1] : null);
       const input = operation === 'search' ? (query ? { query } : {})
         : { source: requireFlagValue(args, '--source'), tool: requireFlagValue(args, '--tool') };
+      if (operation === 'search' && args.includes('--limit')) {
+        const { SessionToolsSearchInputV1Schema } = await import('@happier-dev/protocol/actions/specs/sessionTools');
+        const result = SessionToolsSearchInputV1Schema.safeParse({ ...input, limit: Number(requireFlagValue(args, '--limit')) });
+        if (!result.success) throw new Error('Invalid --limit. Enter a positive integer.');
+        Object.assign(input, result.data);
+      }
       const activeSignal = signal ?? new AbortController().signal;
       const result = await (async () => {
         if (useSessionMcp || (surface === 'agent' && hasSessionMcpContext())) {
@@ -248,7 +255,12 @@ export async function handleToolsCommand(args: string[], overrides?: Partial<Too
       const source = requireFlagValue(args, '--source');
       const toolName = requireFlagValue(args, '--tool');
       const argsJson = requireFlagValue(args, '--args-json');
-      const parsedArgs = JSON.parse(argsJson);
+      let parsedArgs: unknown;
+      try {
+        parsedArgs = JSON.parse(argsJson);
+      } catch {
+        throw invalidCommandArguments(TOOLS_USAGE, 'Invalid JSON for --args-json.');
+      }
       let qualifiedAction = false;
       if (source === 'happier') {
         const [{ ActionIdSchema }, { parseQualifiedPluginActionId }] = await Promise.all([
@@ -287,6 +299,13 @@ export async function handleToolsCommand(args: string[], overrides?: Partial<Too
         result = { ...result, ...projectActionFailureForAgentV1(result) };
       }
 
+      const isError = source !== 'happier'
+        && result.ok
+        && typeof result.result === 'object'
+        && result.result !== null
+        && 'isError' in result.result
+        && result.result.isError === true;
+
       if (json) {
         if (result.ok) {
           await printJsonEnvelope({
@@ -295,10 +314,10 @@ export async function handleToolsCommand(args: string[], overrides?: Partial<Too
             data: {
               source,
               tool: toolName,
-              isError: false,
+              isError,
               output: result.result,
             },
-          }, { exitCode: 0 });
+          }, { exitCode: isError ? 1 : 0 });
         } else {
           const candidates = 'candidates' in result && Array.isArray(result.candidates)
             ? result.candidates
@@ -325,6 +344,7 @@ export async function handleToolsCommand(args: string[], overrides?: Partial<Too
 
       if (!result.ok) throw new Error(result.error);
       await writeJsonStdout(result.result, { pretty: true });
+      if (isError) process.exitCode = Math.max(Number(process.exitCode ?? 0), 1);
       return;
     }
 

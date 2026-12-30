@@ -28,13 +28,15 @@ import { WelcomeActionAdmissionContext, WelcomeActionList } from '@/components/o
 import { WelcomeActionCard } from '@/components/onboarding/preAuth/WelcomeActionCard';
 import { useStepBackOverride } from '@/components/onboarding/unauthShell/stepBack';
 import { describeAccountPostAuthResultReason, describeAccountServiceFailure } from './accountServiceFailurePresentation';
-import { resolveDirectoryHomeDisplayAddress, resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveDirectoryHomeDisplayAddress, resolveDirectoryHomeDisplayLabel, resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
-import { useOptionalCurrentUiContextReader, usePublishCurrentUiContext } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
+import { usePublishCurrentUiContext } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import type { CurrentUiContextAccountHomeContinuationCommand, CurrentUiContextMountedEnrichment } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import type { AccountHomeContinuationInputV1 } from '@happier-dev/protocol/actions';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+import { invalidateAllServerReachabilitySupervisors } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
 type HomeContinuationStep = Omit<Extract<AccountHomeContinuationInputV1, { operation: 'choose' }>, 'commandId'>
     | Omit<Exclude<AccountHomeContinuationInputV1, { operation: 'choose' }>, 'commandId'>;
@@ -50,7 +52,9 @@ export function AccountServiceContinuation(props: Readonly<{
     input: AccountPostAuthInput;
     result: AccountPostAuthResult;
     onResult: (result: AccountPostAuthResult, input?: AccountPostAuthInput) => void | Promise<void>;
-    onBack: () => void;
+    onBack: () => void | Promise<void>;
+    openHomeOption?: React.ReactNode;
+    onHomeOpened?: () => Promise<void>;
     onReauthenticate?: (input: AccountPostAuthInput) => void | Promise<void>;
     onOpenHomeAuthentication?: (
         input: AccountPostAuthInput,
@@ -76,7 +80,6 @@ export function AccountServiceContinuation(props: Readonly<{
     };
     const hasAuthenticatedHomeAccount = auth.isAuthenticated && auth.credentialAuthorityKind === 'account';
     const mountedAction = useMountedActionExecution(hasAuthenticatedHomeAccount ? activeHome.serverId : null);
-    const currentContext = useOptionalCurrentUiContextReader();
     const [openUnavailable, setOpenUnavailable] = React.useState(false);
     const [pairingLink, setPairingLink] = React.useState<string | null>(null);
     const [approvalStopped, setApprovalStopped] = React.useState(false);
@@ -106,7 +109,7 @@ export function AccountServiceContinuation(props: Readonly<{
 
     const back = async () => {
         if (ownsPending && pending) await cancelPendingDirectoryHomeEnrollment(pending);
-        props.onBack();
+        await props.onBack();
     };
     const shellBack = useStepBackOverride(props.result.kind === 'choose_home' && recoveryView === 'key' ? () => { void back(); } : undefined);
     const retry = async (input = props.input) => { await props.onResult(await resumeAccountServicePostAuth(input, props.result)); };
@@ -128,17 +131,21 @@ export function AccountServiceContinuation(props: Readonly<{
     // internal "Account Service" concept. The verified presentation name is the
     // authority; its address is the only honest fallback.
     const serviceDisplayName = verifiedAccountServiceName ?? toServerUrlDisplay(props.input.service.endpointUrl);
-    const homeName = props.input.session.snapshot.homes.find((home) => home.homeServerIdentityId === target)?.label
-        ?? (targetProfile?.kind === 'resolved' ? resolveHomeDisplayLabel(targetProfile.profile, targetProfile.profile.id) : t('common.homeProductName'));
+    const targetDirectoryHome = props.input.session.snapshot.homes.find((home) => home.homeServerIdentityId === target);
+    const homeName = targetDirectoryHome ? resolveDirectoryHomeDisplayLabel(targetDirectoryHome)
+        : targetProfile?.kind === 'resolved' ? resolveHomeDisplayLabel(targetProfile.profile, targetProfile.profile.id) : t('common.homeProductName');
     const openHomeGenerationRef = React.useRef(0);
     React.useEffect(() => () => {
         openHomeGenerationRef.current += 1;
     }, []);
     const paired = material ? async (value: Parameters<typeof supplyAccountServiceHomeMaterial>[2]) => {
         const result = await supplyAccountServiceHomeMaterial(props.input, material, value);
-        setRecoveryView('key');
-        setPairingLink(null);
-        await props.onResult(result);
+        try {
+            await props.onResult(result);
+        } finally {
+            setPairingLink(null);
+            setRecoveryView('key');
+        }
     } : undefined;
 
     const expired = failure?.code.source === 'home' && failure.code.code === 'expired';
@@ -199,7 +206,8 @@ export function AccountServiceContinuation(props: Readonly<{
         // Original input cancellation and actual unmount still withdraw interest.
         if (generation !== openHomeGenerationRef.current || props.input.signal?.aborted) return 'cancelled';
         // Welcome's root gate applies its protected destination after the exact Home signs in.
-        if (!signInEntry) resolvePostAuthLanding({ replace: router.replace });
+        if (props.onHomeOpened) await props.onHomeOpened();
+        else if (!signInEntry) resolvePostAuthLanding({ replace: router.replace });
         return 'opened';
     };
     const scanOrPaste: SurfaceStateAction = { label: t('connect.scanExistingHomeQrTitle'), onPress: () => setRecoveryView('scan') };
@@ -247,9 +255,11 @@ export function AccountServiceContinuation(props: Readonly<{
             commands.push({ title, ...(description ? { description } : {}), command });
         };
         if (props.result.kind === 'choose_home') {
-            for (const home of props.result.homes) add(home.label,
-                { operation: 'choose', homeServerIdentityId: home.homeServerIdentityId },
-                resolveDirectoryHomeDisplayAddress(home.homeServerIdentityId, home.canonicalServerUrl));
+            for (const home of props.result.homes) {
+                const label = resolveDirectoryHomeDisplayLabel(home);
+                const address = resolveDirectoryHomeDisplayAddress(home.homeServerIdentityId, home.canonicalServerUrl);
+                add(label, { operation: 'choose', homeServerIdentityId: home.homeServerIdentityId }, label === address ? undefined : address);
+            }
         }
         if (restartable || noHomes) add(t('common.refresh'), { operation: 'refresh' });
         else if (canRetry) add(t('common.retry'), { operation: 'retry' });
@@ -257,27 +267,17 @@ export function AccountServiceContinuation(props: Readonly<{
         if (failure?.recovery === 'relink_home') add(t('settingsAccount.accountServiceLinkThisHome'), { operation: 'relink' });
         if (canOpenEnrolledHome) add(t('settingsAccount.accountServiceOAuth.actions.openHome', { homeName }), { operation: 'open' });
         return { entity: { kind: 'account.home_continuation', label: serviceDisplayName }, commands };
-    }, [hasAuthenticatedHomeAccount, mountedAction.binding, mountedAction.ready, recoveryView, props.input, props.result, props.onResult,
+    }, [hasAuthenticatedHomeAccount, mountedAction.binding, mountedAction.ready, recoveryView, props.input, props.result, props.onResult, props.onHomeOpened,
         auth.refreshFromActiveServer, restartable, noHomes, canRetry, approvalStopped,
         failure?.recovery, canOpenEnrolledHome, homeName, serviceDisplayName]);
-    const currentPublication = usePublishCurrentUiContext(enrichment);
-    const requestStep = async (step: HomeContinuationStep) => {
-        if (!hasAuthenticatedHomeAccount) {
-            await run('account-home-bootstrap', () => performStep(step));
-            return;
-        }
-        if (!mountedAction.ready) return;
-        const ownedCommand = enrichment?.commands?.find(({ command }) => command.kind === 'accountHomeContinuation'
-            && command.operation === step.operation
-            && (step.operation !== 'choose' || (command.operation === 'choose' && command.homeServerIdentityId === step.homeServerIdentityId)))?.command;
-        if (!ownedCommand) return;
-        if (!await currentPublication.activateCurrent(props.input.signal)) return;
-        const descriptor = currentContext?.readCurrentUiContext()?.commands.find(({ id }) => {
-            const command = currentContext.resolveCurrentUiCommand(id)?.command;
-            return command === ownedCommand;
-        });
-        if (!descriptor) return;
-        await mountedAction.execute('account.home_continuation.invoke', { ...step, commandId: descriptor.id }, { signal: props.input.signal });
+    usePublishCurrentUiContext(enrichment);
+    const requestStep = (step: HomeContinuationStep) => run('account-home-bootstrap', () => performStep(step));
+    // The Home's last known state is only renewed at its next scheduled try, up to a minute later, and an attempt is
+    // refused on it: each press asks the Home again. An attempt that is still running goes on with that answer, so
+    // presses never add a second one; the card stays pressable and says it is trying.
+    const pressRetry = () => {
+        fireAndForget(invalidateAllServerReachabilitySupervisors(), { tag: 'AccountServiceContinuation.retry.reachability' });
+        fireAndForget(requestStep({ operation: 'retry' }), { tag: 'AccountServiceContinuation.retry' });
     };
     const refresh: SurfaceStateAction = { label: t('common.refresh'), onPress: () => requestStep({ operation: 'refresh' }) };
     const backAction: SurfaceStateAction = { label: t('common.back'), onPress: back };
@@ -306,6 +306,8 @@ export function AccountServiceContinuation(props: Readonly<{
     } else if (material) {
         content = <View>
             <SecretKeyEntryForm description={t('welcome.accountKeyDescription', { service: homeName })}
+                initialError={material.reason === 'invalid_material'
+                    ? describeAccountPostAuthResultReason(material, { signInToHome: false, homeName }) : undefined}
                 submitTitle={t('welcome.accountKeySubmit')} onBack={() => { void back(); }}
                 secondaryAction={{ label: scanOrPaste.label, onPress: () => { void scanOrPaste.onPress(); } }}
                 onSubmit={async ({ secret, locator }) => {
@@ -332,13 +334,15 @@ export function AccountServiceContinuation(props: Readonly<{
             }}>
                 {props.result.homes.map((home) => {
                     const address = resolveDirectoryHomeDisplayAddress(home.homeServerIdentityId, home.canonicalServerUrl);
+                    const label = resolveDirectoryHomeDisplayLabel(home);
+                    const subtitle = [label === address ? null : address, home.preferred ? t('settingsAccount.accountServicePreferredHome') : null]
+                        .filter(Boolean).join(' · ');
                     return <WelcomeActionCard key={home.homeServerIdentityId}
                         testID={`account-service-choose-home-${home.homeServerIdentityId}`}
-                        title={home.label}
-                        subtitle={home.preferred ? `${address} · ${t('settingsAccount.accountServicePreferredHome')}` : address}
+                        title={label}
+                        subtitle={subtitle || undefined}
                         iconName="house"
-                        disabled={hasAuthenticatedHomeAccount && !mountedAction.ready}
-                        onPress={() => requestStep({ operation: 'choose', homeServerIdentityId: home.homeServerIdentityId })} />;
+                        onPress={async () => { await requestStep({ operation: 'choose', homeServerIdentityId: home.homeServerIdentityId }); }} />;
                 })}
                 {shellBack ? null : <WelcomeActionCard testID="account-service-choose-home-back" title={t('common.back')}
                     iconName="arrow-left" presentation="pill" escape onPress={back} />}
@@ -361,7 +365,7 @@ export function AccountServiceContinuation(props: Readonly<{
                 if (result) await props.onResult(result);
             }) }, backAction]
             : restartable ? [{ label: t('settingsAccount.accountServiceOAuth.actions.startAgain'), onPress: refresh.onPress }]
-            : canRetry ? [{ label: t('common.retry'), onPress: () => requestStep({ operation: 'retry' }) }]
+            : canRetry ? [{ label: t('common.retry'), onPress: pressRetry }]
             : failure?.recovery === 'reauthenticate_account' && props.onReauthenticate
                 ? [{ label: t('common.continue'), onPress: () => run('reauthenticate', () => props.onReauthenticate!(props.input)) }]
             : failure?.recovery === 'relink_home' ? [{ label: t('settingsAccount.accountServiceLinkThisHome'), onPress: () => requestStep({ operation: 'relink' }) }]
@@ -373,7 +377,7 @@ export function AccountServiceContinuation(props: Readonly<{
             : noHomes ? [refresh, scanOrPaste]
             : explicitTargetNotLinked ? (signInToHome ? [signInToHome, scanOrPaste] : [scanOrPaste])
             : [backAction];
-        content = <View><SurfaceStateCard testID={`account-service-continuation-${props.result.kind}`}
+        content = <View>{canOpenEnrolledHome ? props.openHomeOption : null}<SurfaceStateCard testID={`account-service-continuation-${props.result.kind}`}
             kind={failure ? 'error' : successful ? 'success' : 'warning'}
             iconName={explicitTargetNotLinked && props.input.signInProvider
                 ? oauthProviderIconName(props.input.signInProvider.id, props.input.signInProvider.presentation)
@@ -389,6 +393,7 @@ export function AccountServiceContinuation(props: Readonly<{
             {...(props.result.kind === 'approval_required'
                 ? { detail: `${homeName} · ${formatEnrollmentExpiry(props.result.expiresAtMs)}` }
                 : {})}
+            {...(canRetry && busy ? { live: { text: t('status.tryingAgain'), busy: true } } : {})}
             accessibilitySemantics={failure ? 'alert' : 'status'}
             action={action}
             {...(secondaryAction ? { secondaryAction } : {})} />

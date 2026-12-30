@@ -1,5 +1,13 @@
+import { REVIEW_AND_CONVERGE_BUILTIN_ID } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createSessionTurnLifecycle } from "@happier-dev/agent-session-host/sessionTurnLifecycle";
+import type { SessionTurnFactsV1 } from "@happier-dev/protocol/sessions/turns/sessionTurnMutationV1";
+import { AgentSessionRuntimeEventV1Schema } from "@happier-dev/protocol/runtime/agentSessionV1";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { serializeAutomationStoredDefinitionExecutionRecipeV1 } from "@happier-dev/protocol";
 import {
@@ -13,9 +21,19 @@ import {
 } from "@happier-dev/protocol/automations/automationTriggerDefinition";
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from "@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent";
 
+import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkflowRecipe";
+import { materializeWorkflowAcceptedSnapshotFixture } from "@/testkit/workflowAcceptedSnapshot";
+import { sealWorkflowRunAcceptedEnvelopesV1 } from "@happier-dev/protocol/workflows";
+import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from "@happier-dev/protocol/automations/automationWorkflowRecipeV2";
+import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
 import { expireSessionPublisherCandidates } from "@/app/presence/sessionPublisherPresence";
 import { applySessionTurnMutation, updateSessionAgentState } from "@/app/session/sessionWriteService";
 import { ingestNativeUsageEvents, ingestUsageEvent } from "@/app/usage/ingestUsageEvent";
+import { seedCountedUsageEvents } from "@/app/usage/counted/usageCount.testkit";
+import { settleUsageCount } from "@/app/usage/counted/usageCount";
+import { queryUsageAnalytics } from "@/app/usage/usageQueryService";
+import { UsageAnalyticsQueryRequestSchema } from "@happier-dev/protocol/usage/usageAnalyticsContracts";
+import { projectUsagePageCost } from "@happier-dev/protocol/usage/usageCostFacts";
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from "@happier-dev/agents/agent-ids";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { db } from "@/storage/db";
@@ -35,9 +53,13 @@ const authentication = createPresentUserSessionAccessAuthentication();
 
 describe("Session lifecycle U2 additional events (SQLite integration)", () => {
     let harness: LightSqliteHarness;
+    let statements: string[] | undefined;
 
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-u2-lifecycle-" });
+        harness = await createLightSqliteHarness({
+            tempDirPrefix: "happier-u2-lifecycle-",
+            onSqliteStatementAttempt: sql => statements?.push(sql),
+        });
     });
 
     beforeEach(() => harness.resetEnv({ HAPPIER_SERVER_IDENTITY_ID: serverId }));
@@ -47,10 +69,11 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
     });
 
     async function createSourceSession(params: Readonly<{
-        initiator?: "user" | "workflow";
+        initiator?: "user" | "agent_session" | "workflow";
         originRunId?: string;
         accountId?: string;
         projectKey?: string;
+        turnId?: string;
     }> = {}) {
         const suffix = randomUUID();
         const account = params.accountId ? { id: params.accountId } : await db.account.create({
@@ -61,7 +84,7 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
             data: { accountId: account.id, tag: `u2-source-${suffix}`, encryptionMode: "plain", metadata: "{}", projectKey: params.projectKey },
             select: { id: true, accountId: true, projectKey: true, runtimeMachineTarget: true, launchProfileDigest: true },
         });
-        const turnId = `turn-${suffix}`;
+        const turnId = params.turnId ?? `turn-${suffix}`;
         await applySessionTurnMutation({
             actorUserId: account.id,
             authentication,
@@ -87,12 +110,10 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
 
     async function createLifecycleTrigger(params: Awaited<ReturnType<typeof createSourceSession>> & Readonly<{
         events: AutomationSessionLifecycleEvent[];
+        workflowDefinitionId?: string;
         filter?: AutomationSessionLifecycleTrigger["filter"];
-        subject?: AutomationSessionLifecycleTrigger["subject"];
-        policy?:
-            | { kind: "firstMatch" }
-            | { kind: "nextMatches"; count: number }
-            | { kind: "everyMatch" };
+        subject?: AutomationSessionLifecycleTrigger["subject"] | null;
+        policy?: AutomationSessionLifecycleTrigger["policy"];
     }>) {
         const recipe = serializeAutomationStoredDefinitionExecutionRecipeV1({
             v: 1,
@@ -115,6 +136,7 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
                 name: `U2 ${params.events.join(",")}`,
                 enabled: true,
                 targetType: "new_session",
+                workflowDefinitionId: params.workflowDefinitionId,
                 templateCiphertext: recipe.serialized,
                 templateVersion: 1,
             },
@@ -129,7 +151,9 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         });
         const definition: AutomationSessionLifecycleTrigger = {
             kind: "sessionLifecycle",
-            subject: params.subject ?? { kind: "session", serverId, sessionId: params.sessionId },
+            ...(params.subject === null ? {} : {
+                subject: params.subject ?? { kind: "session", serverId, sessionId: params.sessionId },
+            }),
             events: params.events,
             policy: params.policy ?? { kind: "everyMatch" },
             ...(params.filter === undefined ? {} : { filter: params.filter }),
@@ -155,7 +179,7 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         });
     }
 
-    it("admits content-free Runs for all 7 U2 session lifecycle signal events and decodes causes cleanly", async () => {
+    it("admits content-free Runs for all session lifecycle signal events and decodes causes cleanly", async () => {
         const current = await createSourceSession();
         const triggersByEvent = new Map<AutomationSessionLifecycleEvent, Awaited<ReturnType<typeof createLifecycleTrigger>>>();
         for (const event of AUTOMATION_SESSION_LIFECYCLE_SIGNAL_EVENTS_V1) {
@@ -180,7 +204,7 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
                     kind: "sessionLifecycle",
                     event,
                     sourceSessionId: current.sessionId,
-                    ...(event === "turnTestsFailed" || event === "planProposed"
+                    ...(event === "turnTestsFailed" || event === "planProposed" || event === "turnCommitted"
                         ? { sourceTurnId: current.turnId } : {}),
                     occurredAt: baseOccurredAt + i * 1_000,
                     signalId: `sig-${event}-1`,
@@ -203,7 +227,7 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
                 evidence: {
                     event,
                     sourceSessionId: current.sessionId,
-                    ...(event === "turnTestsFailed" || event === "planProposed"
+                    ...(event === "turnTestsFailed" || event === "planProposed" || event === "turnCommitted"
                         ? { sourceTurnId: current.turnId } : {}),
                     policy: { kind: "everyMatch" },
                 },
@@ -340,30 +364,237 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         });
     }
 
+    it("skips only the Improve Run Account's Review habit on the shared Session", async () => {
+        const current = await createSourceSession();
+        const starter = await db.account.create({
+            data: { publicKey: randomUUID(), encryptionMode: "plain" },
+        });
+        await db.sessionGrant.create({
+            data: {
+                principalKind: "account", sessionId: current.sessionId, accountId: starter.id,
+                createdByAccountId: current.accountId, accessLevel: "edit",
+            },
+        });
+        const colleagueHabit = await createLifecycleTrigger({
+            ...current, events: ["turnCommitted"], workflowDefinitionId: REVIEW_AND_CONVERGE_BUILTIN_ID,
+        });
+        const starterHabit = await createLifecycleTrigger({
+            ...current, accountId: starter.id, events: ["turnCommitted"], workflowDefinitionId: REVIEW_AND_CONVERGE_BUILTIN_ID,
+        });
+        const starterSubscriber = await createLifecycleTrigger({
+            ...current, accountId: starter.id, events: ["turnCommitted"],
+        });
+        const { machineId } = await db.automationAssignment.findFirstOrThrow({
+            where: { automationId: starterHabit.automationId },
+            select: { machineId: true },
+        });
+        const runId = randomUUID();
+        const origin = { kind: "direct", originSessionId: current.sessionId } as const;
+        const acceptedSnapshot = await materializeWorkflowAcceptedSnapshotFixture({
+            definition: { version: 1, inputs: [], defaults: {}, blocks: [
+                { kind: "wait", id: "answer", document: { text: "Answer", references: [], attachments: [] }, result: { kind: "text" } },
+            ] },
+            context: {
+                source: { kind: "inline" }, inputs: {}, machineId, executionTarget: { kind: "session" },
+                workspaceTarget: { project: { machineId, directory: "/repo", checkoutRootPath: "/repo" } },
+                origin, authorization: { principal: { kind: "host" } },
+            },
+        });
+        const { acceptedEnvelope } = sealWorkflowRunAcceptedEnvelopesV1({
+            mode: "plain", accountId: starter.id, runId, acceptedSnapshot,
+        });
+        const now = new Date();
+        await db.automationRun.create({
+            data: {
+                id: runId, accountId: starter.id, linkedAccountId: starter.id, originKind: origin.kind, causeKind: null, state: "running",
+                originSessionId: current.sessionId, scheduledAt: now, dueAt: now, workflowCustodyState: "pending",
+                workflowAcceptedSnapshotEnvelope: acceptedEnvelope,
+            },
+        });
+        await finishTurn(current, current.turnId, {});
+
+        let facts: SessionTurnFactsV1 = { initiator: "user", workDepth: 2 };
+        const lifecycle = createSessionTurnLifecycle({
+            classifyTurnFailure: () => { throw new Error("Unexpected turn failure"); },
+            readTurnFacts: () => facts,
+            session: {
+                sessionId: current.sessionId,
+                enqueueSessionTurnMutation: async (mutation) => {
+                    // The Session host adds the commit it found in the repository when the turn ends.
+                    const result = await applySessionTurnMutation({
+                        actorUserId: current.accountId, authentication,
+                        mutation: mutation.action === "complete"
+                            ? { ...mutation, automationLifecycleFacts: { ...mutation.automationLifecycleFacts, committed: true } }
+                            : mutation,
+                    });
+                    expect(result).toMatchObject({ ok: true, didApply: true });
+                },
+            },
+        });
+        let sequence = 0;
+        async function commitTurn(turnId: string, turnFacts: SessionTurnFactsV1) {
+            facts = turnFacts;
+            const observe = (event: Record<string, unknown>) => lifecycle.observeRuntimeEvent(AgentSessionRuntimeEventV1Schema.parse({
+                sessionId: current.sessionId, turnId, sequence: ++sequence, emittedAtMs: Date.now(), ...event,
+            }));
+            observe({ kind: "turn-start", startedBy: "host" });
+            observe({ kind: "turn-complete" });
+            await lifecycle.drainAcceptedLifecycle();
+        }
+
+        try {
+            await commitTurn("improve-commit", {
+                initiator: "workflow", workDepth: 2,
+                workflowInvocation: { runId, invocationRecordId: "inv-correction", turnPurpose: "improve_fix" },
+            });
+            expect(await readFiredTurnIds(colleagueHabit.id)).toEqual(["improve-commit"]);
+            await vi.waitFor(async () => expect(await readFiredTurnIds(starterSubscriber.id)).toEqual(["improve-commit"]));
+            expect(await readFiredTurnIds(starterHabit.id)).toEqual([]);
+
+            await commitTurn("ordinary-workflow-commit", {
+                initiator: "workflow", workDepth: 2,
+                workflowInvocation: { runId, invocationRecordId: "inv-ordinary" },
+            });
+            await commitTurn("outside-commit", { initiator: "user", workDepth: 2 });
+            const laterCommits = ["ordinary-workflow-commit", "outside-commit"];
+            const allCommits = ["improve-commit", ...laterCommits];
+            expect((await readFiredTurnIds(colleagueHabit.id)).sort()).toEqual(allCommits);
+            await vi.waitFor(async () => {
+                expect((await readFiredTurnIds(starterHabit.id)).sort()).toEqual(laterCommits);
+                expect((await readFiredTurnIds(starterSubscriber.id)).sort()).toEqual(allCommits);
+            });
+        } finally {
+            lifecycle.dispose();
+        }
+    });
+
     it("starts once each time a finished turn takes the context past the chosen share", async () => {
         const current = await createSourceSession();
         const trigger = await createLifecycleTrigger({
             ...current, events: ["contextNearLimit"],
             filter: { v: 1, all: [{ field: "/contextUsagePercent", op: "gte", value: 80 }] },
         });
-        for (const [index, contextUsagePercent] of [70, 81, 90, 30, 95].entries()) {
-            await finishTurn(current, index === 0 ? current.turnId : `turn-${index}`, { contextUsagePercent });
+        for (const [index, contextUsagePercent] of [70, 81, undefined, 90, null, 92, 30, 95].entries()) {
+            await finishTurn(current, index === 0 ? current.turnId : `turn-${index}`,
+                contextUsagePercent === undefined ? {} : { contextUsagePercent });
         }
-        expect(await readFiredTurnIds(trigger.id)).toEqual(["turn-1", "turn-4"]);
+        expect(await readFiredTurnIds(trigger.id)).toEqual(["turn-1", "turn-7"]);
+    });
+
+    it("requires the changed-files condition in the threshold-crossing turn", async () => {
+        const current = await createSourceSession();
+        const trigger = await createLifecycleTrigger({
+            ...current, events: ["contextNearLimit"],
+            filter: { v: 1, all: [
+                { field: "/contextUsagePercent", op: "gte", value: 80 },
+                { field: "/changedFiles", op: "eq", value: true },
+            ] },
+        });
+        await finishTurn(current, current.turnId, { contextUsagePercent: 70, changedFiles: true });
+        await finishTurn(current, "missed-crossing", { contextUsagePercent: 85, changedFiles: false });
+        await finishTurn(current, "late-match", { contextUsagePercent: 88, changedFiles: true });
+        expect(await readFiredTurnIds(trigger.id)).toEqual([]);
+        await finishTurn(current, "reset-after-miss", { contextUsagePercent: 70, changedFiles: true });
+        await finishTurn(current, "first-crossing", { contextUsagePercent: 85, changedFiles: true });
+        for (const [index, changedFiles] of [false, true, false, true].entries()) {
+            await finishTurn(current, `steady-${index}`, { contextUsagePercent: 85, changedFiles });
+        }
+        expect(await readFiredTurnIds(trigger.id)).toEqual(["first-crossing"]);
+        await finishTurn(current, "below-level", { contextUsagePercent: 70, changedFiles: true });
+        await finishTurn(current, "second-crossing", { contextUsagePercent: 85, changedFiles: true });
+        expect(await readFiredTurnIds(trigger.id)).toEqual(["first-crossing", "second-crossing"]);
     });
 
     it("starts for what a finished turn did to a pull request", async () => {
         const current = await createSourceSession();
         const any = await createLifecycleTrigger({ ...current, events: ["sessionPrUpdated"] });
+        const opened = await createLifecycleTrigger({
+            ...current, events: ["sessionPrUpdated"],
+            filter: { v: 1, all: [{ field: "/prAction", op: "eq", value: "opened" }] },
+        });
         const merged = await createLifecycleTrigger({
             ...current, events: ["sessionPrUpdated"],
             filter: { v: 1, all: [{ field: "/prAction", op: "eq", value: "merged" }] },
         });
+        const updated = await createLifecycleTrigger({
+            ...current, events: ["sessionPrUpdated"],
+            filter: { v: 1, all: [{ field: "/prAction", op: "eq", value: "updated" }] },
+        });
         await finishTurn(current, current.turnId, { prAction: "opened" });
         await finishTurn(current, "turn-quiet", { contextUsagePercent: 20 });
         await finishTurn(current, "turn-merged", { prAction: "merged" });
-        expect(await readFiredTurnIds(any.id)).toEqual([current.turnId, "turn-merged"]);
-        expect(await readFiredTurnIds(merged.id)).toEqual(["turn-merged"]);
+        await finishTurn(current, "turn-opened-and-merged", { prAction: "merged", prActions: ["opened", "merged"] });
+
+        const turnId = "turn-opened-a-updated-b";
+        const lifecycle = createSessionTurnLifecycle({ classifyTurnFailure: () => { throw new Error("Unexpected turn failure"); }, session: {
+            sessionId: current.sessionId,
+            enqueueSessionTurnMutation: async (mutation) => {
+                const result = await applySessionTurnMutation({ actorUserId: current.accountId, authentication, mutation });
+                expect.soft(result.ok).toBe(true);
+            },
+        } });
+        let sequence = 0;
+        const observe = (event: Record<string, unknown>) => lifecycle.observeRuntimeEvent(AgentSessionRuntimeEventV1Schema.parse({
+            sessionId: current.sessionId, turnId, sequence: ++sequence, emittedAtMs: Date.now(), ...event,
+        }));
+        try {
+            observe({ kind: "turn-start", startedBy: "host" });
+            observe({ kind: "tool-call", toolName: "Bash", toolCallId: "open-a", input: { command: "gh pr create --fill" } });
+            observe({ kind: "tool-result", toolCallId: "open-a", output: { stdout: "https://github.com/team/repo/pull/41", exitCode: 0 } });
+            observe({ kind: "tool-call", toolName: "Bash", toolCallId: "edit-b", input: {
+                command: "gh pr edit https://github.com/team/repo/pull/42 --add-label ready",
+            } });
+            observe({ kind: "tool-result", toolCallId: "edit-b", output: { stdout: "", exitCode: 0 } });
+            observe({ kind: "turn-complete" });
+            await lifecycle.drainAcceptedLifecycle();
+        } finally {
+            lifecycle.dispose();
+        }
+        expect(await readFiredTurnIds(any.id)).toEqual([current.turnId, "turn-merged", "turn-opened-and-merged", turnId]);
+        expect(await readFiredTurnIds(opened.id)).toEqual([current.turnId, "turn-opened-and-merged", turnId]);
+        expect(await readFiredTurnIds(merged.id)).toEqual(["turn-merged", "turn-opened-and-merged"]);
+        expect(await readFiredTurnIds(updated.id)).toEqual([turnId]);
+    });
+
+    it("admits a single Run when a committed-turn completion is retried", async () => {
+        const current = await createSourceSession();
+        const trigger = await createLifecycleTrigger({ ...current, events: ["turnCommitted"] });
+        const turnId = current.turnId;
+        const mutation = {
+            v: 1, sessionId: current.sessionId, mutationId: `complete-${turnId}`, action: "complete", turnId,
+            observedAt: Date.now(), automationLifecycleFacts: { committed: true },
+        } as const;
+        const complete = () => applySessionTurnMutation({ actorUserId: current.accountId, authentication, mutation });
+        expect((await complete()).ok).toBe(true);
+        expect((await complete()).ok).toBe(true);
+        await finishTurn(current, "turn-without-commit", {});
+        const runs = await db.automationRun.findMany({
+            where: { triggerId: trigger.id },
+            select: { ...automationRunCauseSelect, triggerEvidenceEnvelope: true },
+        });
+        expect(runs).toHaveLength(1);
+        expect(decodeAutomationRunCause(runs[0]!)).toMatchObject({
+            kind: "trigger", triggerKind: "sessionLifecycle",
+            evidence: { event: "turnCommitted", sourceSessionId: current.sessionId, sourceTurnId: turnId },
+        });
+        expect(runs[0]?.triggerEvidenceEnvelope).toBeNull();
+    });
+
+    it.each(["user", "agent_session"] as const)("attempts no additional Home SQL for a %s turn with no commit subscriber", async (initiator) => {
+        const quiet = await createSourceSession({ initiator });
+        const committed = await createSourceSession({ accountId: quiet.accountId, initiator });
+        const counts = [];
+        for (const [current, facts] of [[quiet, {}], [committed, { committed: true }]] as const) {
+            statements = [];
+            try {
+                await finishTurn(current, current.turnId, facts);
+                counts.push(statements.length);
+            } finally {
+                statements = undefined;
+            }
+        }
+        expect(counts[0]).toBeGreaterThan(0);
+        expect(counts[1]).toBe(counts[0]);
     });
 
     it("starts for a finished turn whose tests failed", async () => {
@@ -372,6 +603,186 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         await finishTurn(current, current.turnId, { testsFailed: true });
         await finishTurn(current, "turn-passed", { contextUsagePercent: 20 });
         expect(await readFiredTurnIds(trigger.id)).toEqual([current.turnId]);
+    });
+
+    it("admits a run only for a turn with an executed failing test", async () => {
+        const current = await createSourceSession();
+        const trigger = await createLifecycleTrigger({
+            ...current,
+            events: ["parentTurnCompleted"],
+            filter: { v: 1, all: [{ field: "/testsFailed", op: "eq", value: true }] },
+        });
+        const directory = await mkdtemp(join(tmpdir(), "happier-test-signal-"));
+        const lifecycle = createSessionTurnLifecycle({
+            classifyTurnFailure: () => { throw new Error("Unexpected turn failure"); },
+            session: {
+                sessionId: current.sessionId,
+                enqueueSessionTurnMutation: async (mutation) => {
+                    // The fixture already opened the initial turn.
+                    if (mutation.action === "begin" && mutation.turnId === current.turnId) return;
+                    const result = await applySessionTurnMutation({ actorUserId: current.accountId, authentication, mutation });
+                    expect.soft(result.ok).toBe(true);
+                },
+            },
+        });
+        let sequence = 0;
+        function observe(turnId: string, event: Record<string, unknown>) {
+            lifecycle.observeRuntimeEvent(AgentSessionRuntimeEventV1Schema.parse({
+                sessionId: current.sessionId, turnId, sequence: ++sequence, emittedAtMs: Date.now(), ...event,
+            }));
+        }
+        async function runTurn(turnId: string, commands: readonly (readonly [string, number, (() => Promise<void>)?])[]) {
+            observe(turnId, { kind: "turn-start", startedBy: "host" });
+            for (const [index, [command, expectedExitCode, beforeCommand]] of commands.entries()) {
+                await beforeCommand?.();
+                const toolCallId = `${turnId}-${index}`;
+                observe(turnId, { kind: "tool-call", toolName: "Bash", toolCallId, input: { command } });
+                const result = spawnSync("sh", ["-c", command], { cwd: directory, encoding: "utf8" });
+                if (result.error) throw result.error;
+                expect(result.status).toBe(expectedExitCode);
+                observe(turnId, {
+                    kind: "tool-result", toolCallId, isError: result.status !== 0,
+                    output: { stdout: result.stdout, stderr: result.stderr, exitCode: result.status },
+                });
+            }
+            observe(turnId, { kind: "turn-complete" });
+            await lifecycle.drainAcceptedLifecycle();
+        }
+
+        try {
+            await writeFile(join(directory, "previous.txt"), "Tests  1 failed | 2 passed (3)\n");
+            await writeFile(join(directory, "sample.test.cjs"), 'require("node:test")("sample", () => { throw new Error("failed check"); });\n');
+            const runner = "node --test sample.test.cjs";
+            await runTurn(current.turnId, [[`false && ${runner}; cat previous.txt`, 0]]);
+            expect.soft(await readFiredTurnIds(trigger.id)).toEqual([]);
+
+            const failedTurnId = "turn-failed-tests";
+            await writeFile(join(directory, "build.cjs"), 'console.log("build complete");\n');
+            await runTurn(failedTurnId, [[`echo lint-ok; ${runner}`, 1], [`false && ${runner}; echo done`, 0], ["node --version --test", 0], ["node build.cjs --test", 0]]);
+            expect.soft(await readFiredTurnIds(trigger.id)).toEqual([failedTurnId]);
+
+            await writeFile(join(directory, "passing.test.cjs"),
+                'require("node:test")("sample", () => { console.log("1 failed"); });\n');
+            await runTurn("turn-passing-other-tests", [[runner, 1], ["node --test passing.test.cjs", 0]]);
+            const repairSample = () => writeFile(join(directory, "sample.test.cjs"),
+                'require("node:test")("sample", () => {});');
+            const breakSample = () => writeFile(join(directory, "sample.test.cjs"),
+                'require("node:test")("sample", () => { throw new Error("failed check"); });');
+            await runTurn("turn-repaired-tests", [[runner, 1], [`echo lint-ok; ${runner}`, 0, repairSample]]);
+            await breakSample();
+            await runTurn("turn-passing-diagnostic", [["node --test passing.test.cjs", 0]]);
+
+            await writeFile(join(directory, "package.json"), JSON.stringify({ scripts: { build: "node build.cjs" } }));
+            await runTurn("turn-test-before-build", [[`${runner}; npm run build`, 0]]);
+
+            const gitSetup = spawnSync("git", ["-c", "init.templateDir=", "init", "--quiet"], {
+                cwd: directory, encoding: "utf8",
+            });
+            if (gitSetup.error) throw gitSetup.error;
+            expect(gitSetup.status, gitSetup.stderr).toBe(0);
+            const commit = "GIT_AUTHOR_NAME=Happier GIT_AUTHOR_EMAIL=happier@example.test "
+                + "GIT_COMMITTER_NAME=Happier GIT_COMMITTER_EMAIL=happier@example.test "
+                + "git commit --no-gpg-sign --allow-empty --quiet -m probe";
+            await runTurn("turn-test-before-commit", [[`${runner}; ${commit}`, 0]]);
+
+            await writeFile(join(directory, "previous.txt"), "# pass 2\n# fail 1\n");
+            await writeFile(join(directory, "build.cjs"), "process.exitCode = 1;\n");
+            await runTurn("turn-skipped-after-replay", [[`cat previous.txt; npm run build && ${runner}`, 1]]);
+            await runTurn("turn-skipped-in-chain", [[`cat previous.txt && npm run build && ${runner}`, 1]]);
+            for (const [source, replay] of [
+                ["absolute", "/bin/cat previous.txt"],
+                ["wrapped", "env cat previous.txt"],
+                ["copied", "tee /dev/null < previous.txt"],
+            ] as const) {
+                await runTurn(`turn-skipped-after-${source}`, [[`${replay} && false && ${runner}`, 1]]);
+            }
+
+            await runTurn("turn-repaired-before-build-fails", [
+                [`${runner} && npm run build`, 1],
+                [`${runner} && npm run build`, 1, repairSample],
+            ]);
+            await writeFile(join(directory, "quiet-reporter.cjs"), [
+                'module.exports = async function* (events) {',
+                '    for await (const event of events) {',
+                '        if (event.type === "test:summary" && !event.data.file && event.data.counts.failed > 0) {',
+                '            yield "# fail " + event.data.counts.failed + "\\n";',
+                '        }',
+                '    }',
+                '};',
+            ].join("\n"));
+            const quietRunner = "node --test --test-reporter=./quiet-reporter.cjs quiet.test.cjs";
+            const writeFailingTest = () => writeFile(join(directory, "quiet.test.cjs"),
+                'require("node:test")("quiet", () => { throw new Error("failed check"); });\n');
+            const repairTest = () => writeFile(join(directory, "quiet.test.cjs"),
+                'require("node:test")("quiet", () => {});\n');
+            await runTurn("turn-quiet-rerun", [[quietRunner, 1, writeFailingTest], [quietRunner, 0, repairTest]]);
+            const conditional = `${quietRunner} && echo done`;
+            await runTurn("turn-quiet-rerun-in-chain", [[conditional, 1, writeFailingTest], [conditional, 0, repairTest]]);
+            const unrelatedStatus = `${quietRunner}; echo done`;
+            await runTurn("turn-quiet-rerun-with-unrelated-status", [
+                [unrelatedStatus, 0, writeFailingTest], [unrelatedStatus, 0, repairTest],
+            ]);
+            expect(await readFiredTurnIds(trigger.id)).toEqual([
+                failedTurnId, "turn-passing-other-tests", "turn-test-before-build", "turn-test-before-commit",
+                "turn-quiet-rerun-with-unrelated-status",
+            ]);
+        } finally {
+            lifecycle.dispose();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
+    it("admits Runs for foreground test and PR facts, and ignores Git tool text", async () => {
+        const current = await createSourceSession();
+        const test = await createLifecycleTrigger({ ...current, events: ["turnTestsFailed"] });
+        const pr = await createLifecycleTrigger({ ...current, events: ["sessionPrUpdated"] });
+        const commit = await createLifecycleTrigger({ ...current, events: ["turnCommitted"] });
+        const lifecycle = createSessionTurnLifecycle({
+            classifyTurnFailure: () => { throw new Error("Unexpected turn failure"); },
+            session: {
+                sessionId: current.sessionId,
+                enqueueSessionTurnMutation: async (mutation) => {
+                    if (mutation.action === "begin" && mutation.turnId === current.turnId) return;
+                    const result = await applySessionTurnMutation({ actorUserId: current.accountId, authentication, mutation });
+                    expect.soft(result.ok).toBe(true);
+                },
+            },
+        });
+        let sequence = 0;
+        function observe(event: Record<string, unknown>) {
+            lifecycle.observeRuntimeEvent(AgentSessionRuntimeEventV1Schema.parse({
+                sessionId: current.sessionId, sequence: ++sequence, emittedAtMs: Date.now(), ...event,
+            }));
+        }
+        function run(scope: { turnId: string } | { sidechainId: string }, command: string, stdout: string, exitCode: number) {
+            const toolCallId = `tool-${sequence}`;
+            observe({ ...scope, kind: "tool-call", toolName: "Bash", toolCallId, input: { command } });
+            observe({ ...scope, kind: "tool-result", toolCallId, output: { stdout, exitCode }, isError: exitCode !== 0 });
+        }
+
+        try {
+            const child = { sidechainId: "native-child" };
+            observe({ kind: "turn-start", turnId: current.turnId, startedBy: "host" });
+            run(child, "pytest", "1 failed in 0.02s", 1);
+            run(child, "gh pr create --fill", "https://github.com/team/repo/pull/42", 0);
+            run(child, "git commit -m work", "[main 456abcd] work", 0);
+            observe({ kind: "turn-complete", turnId: current.turnId });
+
+            const foreground = { turnId: "foreground-results" };
+            observe({ ...foreground, kind: "turn-start", startedBy: "host" });
+            run(foreground, "pytest", "1 failed in 0.02s", 1);
+            run(child, "pytest", "1 passed in 0.02s", 0);
+            run(foreground, "gh pr create --fill", "https://github.com/team/repo/pull/43", 0);
+            run(foreground, "git commit -m work", "[main 234abcd] work", 0);
+            observe({ ...foreground, kind: "turn-complete" });
+            await lifecycle.drainAcceptedLifecycle();
+
+            expect.soft(await readFiredTurnIds(test.id)).toEqual([foreground.turnId]);
+            expect.soft(await readFiredTurnIds(pr.id)).toEqual([foreground.turnId]);
+            expect.soft(await readFiredTurnIds(commit.id)).toEqual([]);
+        } finally {
+            lifecycle.dispose();
+        }
     });
 
     it("starts for a proposed plan and leaves an ordinary permission request alone", async () => {
@@ -390,6 +801,37 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         }
         expect(await readFiredTurnIds(plan.id)).toEqual([current.turnId]);
         expect(await readFiredTurnIds(needsYou.id)).toEqual([current.turnId, current.turnId]);
+    });
+
+    it.each([
+        { turnId: "turn-7", admitted: ["turn-7"] },
+        { turnId: "turn-8", admitted: [] },
+    ])("admits a Needs you trigger bound to turn 7 when the source is $turnId only if it matches", async ({ turnId, admitted }) => {
+        const current = await createSourceSession({ turnId });
+        const policy = { kind: "currentTurn", sourceTurnId: "turn-7" } as const;
+        const events = ["userActionRequired"] as const;
+        const exactTurn = await createLifecycleTrigger({
+            ...current, events: turnId === policy.sourceTurnId ? ["parentTurnCompleted"] : [...events], policy,
+        });
+        if (turnId === policy.sourceTurnId) {
+            const saved = await updateAutomationTrigger({
+                accountId: current.accountId, automationId: exactTurn.automationId, triggerId: exactTurn.id,
+                expectedRevision: exactTurn.revision,
+                trigger: { kind: "sessionLifecycle", subject: { kind: "session", serverId, sessionId: current.sessionId },
+                    events: [...events], policy },
+            });
+            expect(saved?.triggers[0]).toMatchObject({ sessionLifecyclePolicyKind: "currentTurn", sourceTurnId: "turn-7" });
+        }
+        const recurring = await createLifecycleTrigger({ ...current, events: ["userActionRequired"] });
+
+        await expect(updateSessionAgentState({
+            actorUserId: current.accountId, sessionId: current.sessionId, expectedVersion: 0,
+            agentStateCiphertext: "{}",
+            userActionRequiredOccurrences: [{ requestId: "write", requestKind: "permission", sourceTurnId: turnId, occurredAt: Date.now() }],
+        })).resolves.toMatchObject({ ok: true });
+
+        expect(await readFiredTurnIds(exactTurn.id)).toEqual(admitted);
+        expect(await readFiredTurnIds(recurring.id)).toEqual([turnId]);
     });
 
     it("starts once when recorded usage takes a Session's cost to the chosen amount", async () => {
@@ -426,13 +868,133 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         expect(await runs()).toBe(1);
     });
 
+    function createCostAlert(current: Awaited<ReturnType<typeof createSourceSession>>, costUsd: number) {
+        return createLifecycleTrigger({
+            ...current, events: ["costThresholdReached"],
+            filter: { v: 1, all: [{ field: "/costUsd", op: "gte", value: costUsd }] },
+        });
+    }
+
+    function costUsage(current: Awaited<ReturnType<typeof createSourceSession>>, externalKey: string) {
+        return {
+            sessionId: current.sessionId, turnId: current.turnId, observedAt: Date.now(), agentId: "claude",
+            modelId: "test-model", source: "provider", scope: "turn_delta", externalKey, isCumulative: false,
+            tokens: { input: 10, output: 10, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 20 },
+            cost: { reportedUsd: 6, estimatedUsd: null, currency: "USD", costSource: "provider_reported" },
+        } as const;
+    }
+
+    it("starts the $5 and $10 alerts once each on two $6 usage steps", async () => {
+        const current = await createSourceSession();
+        const five = await createCostAlert(current, 5);
+        const ten = await createCostAlert(current, 10);
+        const runs = (triggerId: string) => db.automationRun.count({ where: { triggerId } });
+        const firstReceipt = await ingestUsageEvent(current.accountId, costUsage(current, "step-one"));
+        expect(firstReceipt.status).toBe(200);
+        await vi.waitFor(async () => expect(await runs(five.id)).toBe(1), { timeout: 10_000 });
+        expect(await runs(ten.id)).toBe(0);
+        const secondReceipt = await ingestUsageEvent(current.accountId, costUsage(current, "step-two"));
+        expect(secondReceipt.status).toBe(200);
+        expect(secondReceipt).not.toEqual(firstReceipt);
+        await settleUsageCount(current.accountId);
+        const { amountUsd } = projectUsagePageCost(await queryUsageAnalytics(current.accountId, UsageAnalyticsQueryRequestSchema.parse({
+            costMode: "auto", filters: { sessionIds: [current.sessionId] }, includeSeries: false,
+        })), "auto");
+        expect(amountUsd).toBe(12);
+        await vi.waitFor(async () => expect(await runs(ten.id)).toBe(1), { timeout: 10_000 });
+        expect(await runs(five.id)).toBe(1);
+    });
+
+    it("uses the edited amount for the same cost trigger without resetting first-match consumption", async () => {
+        const current = await createSourceSession();
+        const recurring = await createCostAlert(current, 5);
+        const firstMatch = await createLifecycleTrigger({
+            ...current, events: ["costThresholdReached"], policy: { kind: "firstMatch" },
+            filter: { v: 1, all: [{ field: "/costUsd", op: "gte", value: 5 }] },
+        });
+        const runs = (triggerId: string) => db.automationRun.count({ where: { triggerId } });
+        const spend = async (externalKey: string) => {
+            expect((await ingestUsageEvent(current.accountId, costUsage(current, externalKey))).status).toBe(200);
+        };
+        const edit = async (
+            trigger: Pick<typeof recurring, "automationId" | "id" | "revision">,
+            policy: AutomationSessionLifecycleTrigger["policy"],
+            op: "gt" | "gte",
+        ) => {
+            const edited = await updateAutomationTrigger({
+                accountId: current.accountId, automationId: trigger.automationId, triggerId: trigger.id,
+                expectedRevision: trigger.revision,
+                enabled: true,
+                trigger: {
+                    kind: "sessionLifecycle",
+                    subject: { kind: "session", serverId, sessionId: current.sessionId },
+                    events: ["costThresholdReached"], policy,
+                    filter: { v: 1, all: [{ field: "/costUsd", op, value: 10 }] },
+                },
+            });
+            expect(edited?.triggers[0]).toMatchObject({ id: trigger.id, revision: trigger.revision + 1 });
+            return { ...trigger, revision: trigger.revision + 1 };
+        };
+
+        await spend("before-edit");
+        await vi.waitFor(async () => {
+            expect(await runs(recurring.id)).toBe(1);
+            expect(await runs(firstMatch.id)).toBe(1);
+        }, { timeout: 10_000 });
+        await db.automationRun.updateMany({
+            where: { triggerId: { in: [recurring.id, firstMatch.id] } },
+            data: { state: "succeeded", workflowCustodyState: "settled" },
+        });
+
+        const recurringAtTen = await edit(recurring, { kind: "everyMatch" }, "gte");
+        await edit(firstMatch, { kind: "firstMatch" }, "gte");
+        await spend("raised-amount");
+        await vi.waitFor(async () => expect(await runs(recurring.id)).toBe(2), { timeout: 10_000 });
+        expect(await runs(firstMatch.id)).toBe(1);
+
+        await edit(recurringAtTen, { kind: "everyMatch" }, "gt");
+        const fresh = await createCostAlert(current, 10);
+        await spend("same-amount-already-above");
+        await vi.waitFor(async () => expect(await runs(fresh.id)).toBe(1), { timeout: 10_000 });
+        expect(await runs(recurring.id)).toBe(2);
+        expect(await runs(firstMatch.id)).toBe(1);
+    });
+
+    it("does not start a newly enabled cost alert when recorded usage is replayed", async () => {
+        const current = await createSourceSession();
+        const control = await createCostAlert(current, 5);
+        const newlyEnabled = await createCostAlert(current, 5);
+        await db.automationTrigger.update({ where: { id: newlyEnabled.id }, data: { enabled: false } });
+        const runs = (triggerId: string) => db.automationRun.count({ where: { triggerId } });
+        const usage = costUsage(current, "first-spend");
+        const receipt = await ingestUsageEvent(current.accountId, usage);
+        expect(receipt.status).toBe(200);
+        await vi.waitFor(async () => expect(await runs(control.id)).toBe(1), { timeout: 10_000 });
+        const disabled = await updateAutomationTrigger({
+            accountId: current.accountId, automationId: control.automationId, triggerId: control.id,
+            expectedRevision: control.revision, enabled: false,
+        });
+        expect(disabled?.triggers[0]?.enabled).toBe(false);
+        const updated = await updateAutomationTrigger({
+            accountId: current.accountId, automationId: newlyEnabled.automationId, triggerId: newlyEnabled.id,
+            expectedRevision: newlyEnabled.revision, enabled: true,
+        });
+        expect(updated?.triggers[0]?.enabled).toBe(true);
+        expect(await ingestUsageEvent(current.accountId, usage)).toEqual(receipt);
+        // The Agent's computer receives its receipt without waiting for cost admission.
+        await new Promise(resolve => setTimeout(resolve, 500));
+        expect(await runs(newlyEnabled.id)).toBe(0);
+        expect((await ingestUsageEvent(current.accountId, costUsage(current, "fresh-spend"))).status).toBe(200);
+        await vi.waitFor(async () => expect(await runs(newlyEnabled.id)).toBe(1), { timeout: 10_000 });
+    });
+
     async function linkedNativeCostRows(source: Awaited<ReturnType<typeof createSourceSession>>, observedAt: number, prefix = "native") {
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: source.accountId, metadata: "{}" } });
         const subject = {
             kind: "native" as const, machineId: machine.id, agent: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.claude,
             sourceRootKey: "test-root", nativeSessionKey: source.suffix,
         };
-        await db.usageEvent.create({
+        await seedCountedUsageEvents({
             data: { accountId: source.accountId, sessionId: source.sessionId, machineId: machine.id,
                 agentId: "claude", source: "claude-runtime", scope: "turn_delta", isCumulative: false,
                 observedAt: new Date(), metadata: { captureOrigin: "runtime", accountingSubject: subject } },
@@ -516,42 +1078,121 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         }]);
     });
 
-    it("admits a Session idle trigger enabled after placement preflight and before publisher expiry", async () => {
+    it.each([
+        { usePool: false, existingDemand: false, sharedRecipient: false },
+        { usePool: true, existingDemand: false, sharedRecipient: false },
+        { usePool: true, existingDemand: true, sharedRecipient: false },
+        { usePool: true, existingDemand: true, sharedRecipient: true },
+    ])("admits a Session idle trigger enabled after placement preflight and before expiry ($usePool, $existingDemand, $sharedRecipient)", async ({ usePool, existingDemand, sharedRecipient }) => {
         await db.automationTrigger.updateMany({
             where: { kind: "sessionLifecycle", sessionLifecycleEventsJson: { contains: JSON.stringify("sessionIdle") } },
             data: { enabled: false },
         });
         const source = await createSourceSession();
-        const trigger = await createLifecycleTrigger({ ...source, events: ["sessionIdle"] });
+        const requester = sharedRecipient ? await db.account.create({
+            data: { publicKey: randomUUID(), encryptionMode: "plain" },
+        }) : { id: source.accountId };
+        if (sharedRecipient) {
+            await db.sessionGrant.create({
+                data: { principalKind: "account", sessionId: source.sessionId, accountId: requester.id,
+                    createdByAccountId: source.accountId, accessLevel: "view" },
+            });
+        }
+        const trigger = await createLifecycleTrigger({
+            ...source, accountId: requester.id, events: ["sessionIdle"], policy: { kind: "firstMatch" },
+            ...(sharedRecipient ? { subject: null } : {}),
+        });
+        const existingTrigger = existingDemand ? await createLifecycleTrigger({ ...source, events: ["sessionIdle"] }) : undefined;
+        const installedMachine = existingTrigger ? await db.automationAssignment.findFirstOrThrow({
+            where: { automationId: existingTrigger.automationId },
+            select: { machineId: true },
+        }) : undefined;
+        const installationId = randomUUID();
+        if (sharedRecipient && installedMachine) {
+            await db.machine.update({
+                where: { id: installedMachine.machineId },
+                data: { installationId },
+            });
+        }
+        const machineId = randomUUID();
+        if (usePool) {
+            await db.machine.create({ data: { id: machineId, accountId: requester.id, installationId: randomUUID(),
+                active: true, metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, "base64")) } });
+            const pool = await db.machinePool.create({ data: { id: randomUUID(), accountId: requester.id, name: "Idle Pool",
+                members: { create: { machineId, priorityTier: 0 } } } });
+            const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
+                ...createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "~", prompt: "Check idle Session" }),
+                poolTarget: { homeId: serverId, poolId: pool.id },
+            });
+            if (recipe.kind !== "available") throw new Error("Pool recipe unavailable");
+            await db.automationAssignment.deleteMany({ where: { automationId: trigger.automationId } });
+            await db.automation.update({ where: { id: trigger.automationId }, data: { targetType: null, templateCiphertext: recipe.serialized } });
+        }
         await db.automationTrigger.update({ where: { id: trigger.id }, data: { enabled: false } });
         const observedFence = new Date(Date.now() - 15 * 60_000);
         await db.session.update({
             where: { id: source.sessionId },
-            data: { active: true, lastActiveAt: observedFence },
+            data: {
+                active: true, lastActiveAt: observedFence,
+                ...(sharedRecipient && installedMachine ? {
+                    runtimeMachineTarget: { homeId: serverId, machineId: installedMachine.machineId, installationId },
+                } : {}),
+            },
         });
 
-        const pause = pauseSqliteRequest(({ model, action }) => model === "AutomationTrigger" && action === "findFirst", "after");
+        const pause = pauseSqliteRequest(({ model, action }) => model === "AutomationTrigger"
+            && action === (existingDemand ? "findMany" : "findFirst"), "after");
+        const readMachinePresence = vi.fn(async ({ accountId }: { accountId: string }) => ({
+            state: "known" as const,
+            machineIds: new Set(accountId === requester.id ? [machineId] : []),
+        }));
         const expiry = expireSessionPublisherCandidates({
             candidates: [{ sessionId: source.sessionId, observedFence }],
-            poolTransport: { readMachinePresence: async () => ({ state: "known", machineIds: new Set<string>() }) },
+            poolTransport: { readMachinePresence },
         });
         try {
             await Promise.race([pause.reached, expiry.then(() => { throw new Error("Expiry skipped placement preflight"); })]);
             const updated = await updateAutomationTrigger({
-                accountId: source.accountId, automationId: trigger.automationId, triggerId: trigger.id,
+                accountId: requester.id, automationId: trigger.automationId, triggerId: trigger.id,
                 expectedRevision: trigger.revision, enabled: true,
             });
             expect(updated?.triggers[0]?.enabled).toBe(true);
         } finally {
             pause.restore();
-            await expiry;
+            await expect(expiry).resolves.toMatchObject([{ status: "expired", sessionId: source.sessionId }]);
         }
 
-        const runs = await db.automationRun.findMany({ where: { triggerId: trigger.id }, select: automationRunCauseSelect });
+        if (existingTrigger && installedMachine) {
+            await expect(db.automationRun.findMany({
+                where: { triggerId: existingTrigger.id },
+                select: { accountId: true, state: true, errorCode: true, assignments: { select: { machineId: true } } },
+            })).resolves.toEqual([{
+                accountId: source.accountId, state: "queued", errorCode: null, assignments: [installedMachine],
+            }]);
+        }
+        if (sharedRecipient) {
+            await vi.waitFor(async () => expect(await db.automationRun.count({ where: { triggerId: trigger.id } })).toBe(1));
+        }
+        const runs = await db.automationRun.findMany({ where: { triggerId: trigger.id }, select: {
+            ...automationRunCauseSelect, accountId: true, state: true, errorCode: true, assignments: { select: { machineId: true } },
+        } });
         expect(runs.map(decodeAutomationRunCause)).toMatchObject([{
             kind: "trigger", triggerId: trigger.id, triggerKind: "sessionLifecycle",
             evidence: { event: "sessionIdle", sourceSessionId: source.sessionId, sourceTurnId: source.turnId },
         }]);
+        expect(runs).toMatchObject([{ accountId: requester.id, state: "queued", errorCode: null }]);
+        if (usePool) {
+            expect(runs[0]?.assignments).toEqual([{ machineId }]);
+            expect(readMachinePresence).toHaveBeenCalledExactlyOnceWith({ accountId: requester.id, machineIds: [machineId] });
+        }
+        expect(await db.automationTrigger.findUnique({ where: { id: trigger.id } }))
+            .toMatchObject({ remainingOccurrences: 0 });
+        if (existingTrigger) {
+            await expect(expireSessionPublisherCandidates({ candidates: [{ sessionId: source.sessionId, observedFence }] }))
+                .resolves.toMatchObject([{ status: "stale" }]);
+            expect(await db.automationRun.count({ where: { triggerId: existingTrigger.id } })).toBe(1);
+            expect(await db.automationRun.count({ where: { triggerId: trigger.id } })).toBe(1);
+        }
     });
 
     it("FD3-4 reads idle demand once per publisher expiry transaction and skips candidate reads without demand", async () => {

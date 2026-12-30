@@ -29,33 +29,36 @@ export type AcpLaunchParams = Readonly<{
   cwd?: string;
 }>;
 
-export function getAcpManagedInstallId(definition: Pick<AcpLaunchDefinition, 'id' | 'launch'>, accountId: string): string {
-  if (definition.launch.kind === 'command') throw new Error('Command definitions have no managed installation');
-  return managedAcpInstallId({ accountId, definitionId: definition.id, version: definition.launch.version });
-}
-
-function buildInstallable(definition: AcpLaunchDefinition, source: InstallableDependencyDescriptor['source'], accountId: string): InstallableDependencyDescriptor {
-  const key = `dep.${getAcpManagedInstallId(definition, accountId)}` as const;
+function buildInstallable(title: string, source: InstallableDependencyDescriptor['source'], installId: string): InstallableDependencyDescriptor {
+  const key = `dep.${installId}` as const;
   return InstallableDependencyDescriptorSchema.parse({
     id: key, key, kind: 'dep', version: '1', capabilityId: key,
-    display: { name: definition.title }, description: definition.title, source,
+    display: { name: title }, description: title, source,
     binary: { commands: ['agent'], systemFirst: false, managedFallback: true },
     defaultPolicy: { autoInstallWhenNeeded: true, autoUpdateMode: 'off' },
     consent: { install: 'not_required', update: 'required' }, stability: { experimental: false, supported: true },
   });
 }
 
-export function getAcpArchiveInstallableDescriptor(definition: AcpLaunchDefinition, accountId: string): InstallableDependencyDescriptor | null {
-  return definition.launch.kind === 'archive' ? buildInstallable(definition, {
-    kind: 'pinned_archive', version: definition.launch.version, assetsByPlatform: definition.launch.assetsByPlatform,
-  }, accountId) : null;
+export function getAcpArchiveInstallableDescriptor(
+  definition: AcpLaunchDefinition, accountId: string, fit: AcpPlatformFitV1,
+): InstallableDependencyDescriptor | null {
+  const { launch } = definition;
+  if (launch.kind !== 'archive' || fit.kind !== 'can_run' || !fit.target) return null;
+  const asset = launch.assetsByPlatform[fit.target];
+  if (!asset) return null;
+  const installId = managedAcpInstallId({ accountId, definitionId: definition.id, version: launch.version, archiveSha256: asset.sha256 ?? null });
+  return buildInstallable(definition.title, {
+    kind: 'pinned_archive', version: launch.version, assetsByPlatform: { [fit.target]: asset },
+  }, installId);
 }
 
 export function getAcpNpmRuntimeSpec(definition: AcpLaunchDefinition, accountId: string): AgentCliRuntimeDescriptor | null {
   const launch = definition.launch;
   if (launch.kind !== 'npm') return null;
   return {
-    id: getAcpManagedInstallId(definition, accountId), title: definition.title, binaryName: 'agent', sourcePreferenceDefault: 'managed-first',
+    id: managedAcpInstallId({ accountId, definitionId: definition.id, version: launch.version }),
+    title: definition.title, binaryName: 'agent', sourcePreferenceDefault: 'managed-first',
     managedInstall: { kind: 'managed_package', packageName: `${launch.package}@${launch.version}`, binaryName: 'agent',
       packageBinarySetup: { kind: 'npm_package_bin', packageName: launch.package, version: launch.version,
         managedAcpDefinition: { definitionId: definition.id, title: definition.title }, ...(launch.bin ? { bin: launch.bin } : {}) } },
@@ -65,7 +68,7 @@ export function getAcpNpmRuntimeSpec(definition: AcpLaunchDefinition, accountId:
 
 export function getAcpUvRuntimeSpec(definition: AcpLaunchDefinition, accountId: string): ManagedUvAgentSpec | null {
   const launch = definition.launch;
-  return launch.kind === 'uv' ? { id: getAcpManagedInstallId(definition, accountId), definitionId: definition.id,
+  return launch.kind === 'uv' ? { id: managedAcpInstallId({ accountId, definitionId: definition.id, version: launch.version }), definitionId: definition.id,
     title: definition.title, package: launch.package, version: launch.version, ...(launch.command ? { command: launch.command } : {}) } : null;
 }
 
@@ -94,18 +97,19 @@ export async function resolveAcpLaunch(params: AcpLaunchParams): Promise<AcpLaun
     const spec = getAcpUvRuntimeSpec(params.definition, params.accountId ?? '')!;
     const command = await resolveManagedUvAgentCommand(spec, params.env);
     return command ? { kind: 'ready', command, args: launch.args, env: {}, runtimeEnv: buildManagedUvAgentEnvironment(spec, params.env) }
-      : { kind: 'needs_install', installable: buildInstallable(params.definition, {
+      : { kind: 'needs_install', installable: buildInstallable(params.definition.title, {
         kind: 'managed_package', packageName: launch.package, version: launch.version, packageManager: 'managed_uv',
-      }, params.accountId ?? '') };
+      }, spec.id) };
   }
   if (launch.kind === 'npm') {
-    const command = resolveAgentCliCommandForRuntime(getAcpNpmRuntimeSpec(params.definition, params.accountId ?? '')!, { processEnv: params.env, sourcePolicy: 'managed_only' });
+    const spec = getAcpNpmRuntimeSpec(params.definition, params.accountId ?? '')!;
+    const command = resolveAgentCliCommandForRuntime(spec, { processEnv: params.env, sourcePolicy: 'managed_only' });
     return command ? { kind: 'ready', command: command.command, args: launch.args, env: {} }
-      : { kind: 'needs_install', installable: buildInstallable(params.definition, {
+      : { kind: 'needs_install', installable: buildInstallable(params.definition.title, {
         kind: 'managed_package', packageName: launch.package, version: launch.version, packageManager: 'managed_js_runtime',
-      }, params.accountId ?? '') };
+      }, spec.id) };
   }
-  const descriptor = getAcpArchiveInstallableDescriptor(params.definition, params.accountId ?? '')!;
+  const descriptor = getAcpArchiveInstallableDescriptor(params.definition, params.accountId ?? '', fit)!;
   const adapter = await getRuntimeInstallableAdapterForDescriptor(descriptor, { ownerId: descriptor.id }, archiveHost(params));
   const command = await adapter.resolveLaunchCommand?.({ env: params.env });
   if (!command?.ok) return { kind: 'needs_install', installable: descriptor };
@@ -115,6 +119,7 @@ export async function resolveAcpLaunch(params: AcpLaunchParams): Promise<AcpLaun
 
 export type AcpLaunchInstallParams = AcpLaunchParams & Readonly<{
   signal?: AbortSignal; onProgress?: Parameters<typeof installAgentCliForRuntime>[0]['onProgress']; intent?: 'install' | 'update'; force?: boolean;
+  canReplaceExistingCurrent?: () => boolean;
 }>;
 export type AcpLaunchInstallResult = Readonly<{ ok: true; checksum?: 'verified' | 'not_published' }>
   | Readonly<{ ok: false; errorMessage: string; errorCode?: string; failureCause?: ActionFailureCauseV1; logPath: string | null }>;
@@ -136,6 +141,7 @@ export async function installAcpLaunch(params: AcpLaunchInstallParams,
     const platform = resolvePlatformFromNodePlatform(params.platform ?? '');
     if (!platform) return { ok: false, errorMessage: 'Unsupported npm install platform', logPath: null };
     const result = await installAgentCliForRuntime({ runtimeSpec, platform, env: params.env, sourcePolicy: 'managed_only',
+      canReplaceExistingCurrent: params.canReplaceExistingCurrent,
       skipIfInstalled: !params.force && resolution.kind === 'ready', intent: params.intent, signal: params.signal, onProgress: params.onProgress, deps: deps.installerDeps });
     if (!result.ok) return result;
   } else if (params.definition.launch.kind === 'uv') {
@@ -143,9 +149,11 @@ export async function installAcpLaunch(params: AcpLaunchInstallParams,
       env: params.env, signal: params.signal, onProgress: params.onProgress,
       runCommand: deps.installerDeps?.execFileWithDeadline ?? executeInstallCommand });
   } else if (params.definition.launch.kind === 'archive') {
-    const descriptor = getAcpArchiveInstallableDescriptor(params.definition, params.accountId ?? '')!;
+    const fit = resolveAcpPlatformFitV1(params.definition.launch, params);
+    const descriptor = getAcpArchiveInstallableDescriptor(params.definition, params.accountId ?? '', fit)!;
     const adapter = await getRuntimeInstallableAdapterForDescriptor(descriptor, { ownerId: descriptor.id }, archiveHost(params));
     const result = await adapter.installOrUpgrade({ env: params.env, signal: params.signal, onProgress: params.onProgress,
+      canReplaceExistingCurrent: params.canReplaceExistingCurrent,
       managedAcpDefinition: { definitionId: params.definition.id, title: params.definition.title },
     });
     if (!result.ok) return result;
@@ -164,7 +172,7 @@ export async function ensureAcpLaunchForSession(params: AcpLaunchParams & Readon
   if (resolution.kind === 'needs_install') {
     const policy = resolveEffectiveInstallablePolicy({ descriptor: resolution.installable, settings: params.settings ?? {}, machineId: params.machineId });
     if (!policy.autoInstallWhenNeeded) throw new Error('Configured ACP automatic installation is disabled');
-    const archive = getAcpArchiveInstallableDescriptor(params.definition, params.accountId ?? '');
+    const archive = resolution.installable.source.kind === 'pinned_archive' ? resolution.installable : null;
     const npm = getAcpNpmRuntimeSpec(params.definition, params.accountId ?? '');
     const uv = getAcpUvRuntimeSpec(params.definition, params.accountId ?? '');
     // Session first-use has no daemon live-use authority to repair retained bytes.

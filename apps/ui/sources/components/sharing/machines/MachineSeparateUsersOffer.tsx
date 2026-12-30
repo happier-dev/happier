@@ -6,7 +6,6 @@ import {
   MachineAgentIsolationPreviewResultV1Schema,
   MachineAgentIsolationSetResultV1Schema,
   type MachineAgentIsolationPreviewResultV1,
-  type MachineAgentIsolationStatusV1,
 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ProjectWorkspaceForgetOutputV1Schema } from '@happier-dev/protocol/projects/projectWorkspaceActionsV1';
@@ -20,7 +19,6 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ActionOperationSudoQuestion } from '@/components/inbox/actionOperations/ActionOperationSudoQuestion';
 import { AgentIsolationEffectsGroup } from '@/components/inbox/actionOperations/agentIsolationEffects';
-import { requestActionOperationStop } from '@/components/inbox/actionOperations/requestActionOperationStop';
 import { useActionOperationStopControl } from '@/components/inbox/actionOperations/useActionOperationStopControl';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useMachinesDoor } from '@/components/machines/page/machinesDoor';
@@ -45,14 +43,8 @@ type ReadyPreview = Extract<
 function setupFailureMessage(setup: MachineElevatedNotAppliedResultV1 | undefined, fallback: string): string {
   if (setup?.reasonCode === 'mode_none') return t('machines.sharing.fallback.adminDisabled');
   if (setup?.reasonCode === 'managed_cli_unavailable') return t('machines.sharing.fallback.managedCliRequired');
+    if (setup?.reasonCode === 'platform_unsupported') return t('machines.sharing.fallback.prerequisites.unsupported_platform');
   return setup ? resolveActionExecutionErrorMessage({ code: setup.reasonCode, failure: setup.failure }, fallback) : fallback;
-}
-
-function daemonGroupRefreshMessage(status: MachineAgentIsolationStatusV1): string | undefined {
-  const prerequisite = status.kind === 'unavailable' ? status.prerequisite : undefined;
-  if (prerequisite?.reason === 'native_effect_pending' && prerequisite.requiredFact === 'daemon_group_refresh') {
-    return prerequisite.detail;
-  }
 }
 
 type Phase = Readonly<
@@ -124,10 +116,14 @@ export function useSeparateUsersChange(
   // Until the password is accepted nothing has changed, so the person can still take the change back.
   const withdrawable = question && asking?.snapshot.cancellation === 'supported' ? asking : null;
   const stop = useActionOperationStopControl(withdrawable);
-  const left = React.useRef(withdrawable);
-  left.current = withdrawable;
-  // Leaving the review (its Close) is the same as Cancel: a question nobody can see is not left waiting.
-  React.useEffect(() => () => { if (left.current) void requestActionOperationStop(left.current).catch(() => {}); }, []);
+  const applyController = React.useRef<AbortController | null>(null);
+  const attendedQuestion = React.useRef(question);
+  attendedQuestion.current = question;
+  // Close withdraws a password request through the Apply that opened it.
+  // After admission the Machine owns the setup and finishes it.
+  React.useEffect(() => () => {
+    if (attendedQuestion.current) applyController.current?.abort();
+  }, []);
 
   const review = React.useCallback(async () => {
     lifetime.current?.abort();
@@ -150,7 +146,9 @@ export function useSeparateUsersChange(
         ? t(workspaceFailure.code === 'ENOENT' ? 'errors.machineIsolationWorkspaceMissing' : 'errors.machineIsolationWorkspaceUnavailable',
             { path: workspaceFailure.path })
         : setupFailureMessage(setup, fallback);
-      setPhase({ kind: 'settled', tone: 'unavailable', message, workspaceFailure });
+      setPhase({ kind: 'settled', tone: 'unavailable', message, workspaceFailure,
+        ...(status.code === 'unsupported_platform' || setup?.reasonCode === 'platform_unsupported'
+          || setup?.reasonCode === 'native_check_unsupported' ? { reviewAgain: false } : {}) });
     } else
       setPhase({
         kind: 'settled',
@@ -163,6 +161,8 @@ export function useSeparateUsersChange(
   const apply = React.useCallback(
     async (preview: ReadyPreview) => {
       const requestId = randomUUID();
+      const controller = new AbortController();
+      applyController.current = controller;
       setPhase({ kind: 'applying', preview, requestId });
       // Confirmation admits finite setup. Its own policy publication can
       // retire this offer while the Machine still owns the operation.
@@ -170,8 +170,10 @@ export function useSeparateUsersChange(
         ? t('machines.sharing.fallback.failed')
         : t('machineDetailPage.security.admin.agentsRunAsFailed');
       const result = await guestExecution
-        .applySeparateUsers(preview, undefined, target, requestId)
+        .applySeparateUsers(preview, controller.signal, target, requestId)
         .catch(() => null);
+      if (applyController.current === controller) applyController.current = null;
+      if (controller.signal.aborted) return;
       if (!result?.ok) {
         setPhase({ kind: 'settled', tone: 'error', message: resolveActionExecutionErrorMessage(result, failed) });
         return;
@@ -193,12 +195,14 @@ export function useSeparateUsersChange(
       const value = settled.data;
       // Each typed result keeps its own recovery: a changed plan is reviewed again, never re-applied blind.
       if ((value.kind === 'accepted' || value.kind === 'unchanged') && value.status.kind === 'unavailable') {
-        const message = daemonGroupRefreshMessage(value.status);
+        const prerequisite = value.status.prerequisite;
+        const canReviewAgain = prerequisite?.reason === 'native_effect_pending' &&
+          prerequisite.requiredFact === 'daemon_group_refresh' && prerequisite.detail;
         setPhase({
           kind: 'settled',
           tone: 'unavailable',
-          message: message ?? describeAgentIsolationUnavailable(value.status),
-          ...(message ? { reviewAgain: true } : {}),
+          message: describeAgentIsolationUnavailable(value.status),
+          ...(canReviewAgain ? { reviewAgain: true } : {}),
         });
       } else if (value.kind === 'accepted')
         setPhase({
@@ -235,7 +239,7 @@ export function useSeparateUsersChange(
         setPhase({
           kind: 'settled',
           tone: value.code === 'outcome_unknown' ? 'warning' : 'error',
-          reviewAgain: value.code === 'outcome_unknown',
+          ...(value.code === 'outcome_unknown' ? { reviewAgain: true } : {}),
           message:
             value.code === 'outcome_unknown'
               ? t('machines.sharing.fallback.unknown', { machine })
@@ -319,15 +323,16 @@ export function SeparateUsersChangeStep(
     const { question } = change;
     return (
       <View testID={`${testID}-review`}>
+        {/* It waits for the person, not the other way round: the question leads and the pressed button is gone. */}
+        {change.asking && question ? (
+          <ActionOperationSudoQuestion key={question.id} operation={change.asking} machineName={machine} />
+        ) : null}
         <AgentIsolationEffectsGroup
           enabled={change.enabled}
           plan={preview.plan}
           metadataVersion={preview.metadataVersion}
           {...(props.titled === false ? {} : { title: t(REVIEW_TITLE_KEYS[change.target], { machine }) })}
         />
-        {change.asking && question ? (
-          <ActionOperationSudoQuestion key={question.id} operation={change.asking} />
-        ) : null}
         <ItemGroup surface="none">
           <RoundButtonSizeScope size="small">
             <View style={styles.sectionActions}>
@@ -338,7 +343,7 @@ export function SeparateUsersChangeStep(
                 disabled={applying && (!change.withdraw || change.withdrawing)}
                 onPress={change.withdraw ?? change.reset}
               />
-              <RoundButton
+              {change.asking && question ? null : <RoundButton
                 testID={`${testID}-confirm`}
                 title={t(CONFIRM_KEYS[change.target])}
                 loading={applying}
@@ -346,7 +351,7 @@ export function SeparateUsersChangeStep(
                 onPress={() => {
                   void change.apply(preview);
                 }}
-              />
+              />}
             </View>
           </RoundButtonSizeScope>
         </ItemGroup>
@@ -381,9 +386,9 @@ export function SeparateUsersChangeStep(
       {...(recovery?.workspaceFailure
         ? { reason: t('errors.machineIsolationWorkspaceRecovery') } : {})}
       accessibilitySemantics="status"
-      {...(phase.reviewAgain ||
+      {...(phase.reviewAgain !== false && (phase.reviewAgain ||
       phase.tone === 'error' ||
-      phase.tone === 'unavailable'
+      phase.tone === 'unavailable')
         ? {
             action: {
               disabled: recovery?.forgettingWorkspace,

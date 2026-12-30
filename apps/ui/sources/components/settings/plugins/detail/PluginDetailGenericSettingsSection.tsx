@@ -44,6 +44,7 @@ import {
     type ScopedPluginSettingsMutation,
     type ScopedPluginSettingsScope,
     type ScopedPluginSettingsTarget,
+    type ScopedPluginSettingsWriteResult,
 } from '@/sync/domains/plugins/settings/scopedPluginSettingsAdapter';
 import {
     projectScopedPluginSettingsField,
@@ -87,6 +88,12 @@ const stylesheet = StyleSheet.create(() => ({
 
 const ACCOUNT_PLUGIN_SETTINGS_SCOPE: ScopedPluginSettingsScope = Object.freeze({ kind: 'account' });
 const DAEMON_PLUGIN_SETTINGS_SCOPE: ScopedPluginSettingsScope = Object.freeze({ kind: 'daemon' });
+
+export function presentAccountPluginSecretCleanupWarning(result: ScopedPluginSettingsWriteResult | null): void {
+    if (result?.cleanup === 'incomplete') {
+        Modal.alert(t('common.warning'), t('settingsPlugins.accountDataErase.savedSecretKept'));
+    }
+}
 
 function compareSettingsFields(
     left: PluginProjectionEditableSettingField,
@@ -194,7 +201,8 @@ export function PluginSettingTextField(props: Readonly<{
 }>) {
     const styles = stylesheet;
     const isSecret = isRedactedField(props.field);
-    const multiline = props.field.control === 'textarea';
+    const multiline = props.field.control === 'textarea'
+        || (props.field.control === 'json' && props.field.valueType === 'string');
     const testID = `settings.plugins.detail.${props.pluginId}.settings.${props.group.id}.${props.field.key}.input`;
     const saveLabel = t(props.saveFailed ? 'common.retry' : 'common.save');
     const placeholder = localizedPresentationText(props.field.presentation?.placeholder) || undefined;
@@ -522,6 +530,7 @@ function PluginSettingAccountSecretField(props: Readonly<{
                 || operationIdRef.current !== operationId
                 || !accountScopeIsCurrent()
             ) return;
+            presentAccountPluginSecretCleanupWarning(result);
             if (result?.status === 'declined') {
                 setSaving(false);
                 return;
@@ -611,14 +620,14 @@ function PluginSettingAccountSecretField(props: Readonly<{
  * presentation metadata only: the URL is never copied beside secret custody.
  */
 function readManagedServiceSecretCanonicalOrigin(params: Readonly<{
-    group: PluginProjectionEditableSettingsGroup;
+    contribution: PluginProjectionEditableSettingsGroup;
     field: PluginProjectionEditableSettingField;
     values: Readonly<Record<string, unknown>>;
     perActiveServerIdentityId: string | null;
 }>): string | null {
     const endpointSettingId = params.field.managedServiceOrigin?.endpointSettingId;
     if (!endpointSettingId) return null;
-    const endpointField = params.group.fields.find((field) => field.key === endpointSettingId);
+    const endpointField = params.contribution.fields.find((field) => field.key === endpointSettingId);
     if (!endpointField) return null;
     const endpoint = readManagedServiceEndpointUrl(readScopedPluginSettingsDeclaredFieldValue({
         values: params.values,
@@ -650,6 +659,7 @@ type ManagedServiceSecretPresentationState =
 export function PluginSettingDaemonSecretField(props: Readonly<{
     pluginId: string;
     group?: PluginProjectionEditableSettingsGroup;
+    contribution?: PluginProjectionEditableSettingsGroup;
     field: PluginProjectionEditableSettingField;
     values?: Readonly<Record<string, unknown>>;
     perActiveServerIdentityId?: string | null;
@@ -678,14 +688,14 @@ export function PluginSettingDaemonSecretField(props: Readonly<{
     }>) => React.ReactNode;
 }>) {
     const hasManagedServiceOrigin = Boolean(props.field.managedServiceOrigin);
-    const canonicalOrigin = React.useMemo(() => hasManagedServiceOrigin && props.group
+    const canonicalOrigin = React.useMemo(() => hasManagedServiceOrigin && props.contribution
         ? readManagedServiceSecretCanonicalOrigin({
-            group: props.group,
+            contribution: props.contribution,
             field: props.field,
             values: props.values ?? {},
             perActiveServerIdentityId: props.perActiveServerIdentityId ?? null,
         })
-        : null, [hasManagedServiceOrigin, props.field, props.group, props.perActiveServerIdentityId, props.values]);
+        : null, [hasManagedServiceOrigin, props.field, props.contribution, props.perActiveServerIdentityId, props.values]);
     const originIsReady = !hasManagedServiceOrigin || canonicalOrigin !== null;
     const endpointSettingsLoading = hasManagedServiceOrigin && props.endpointSettingsLoading === true;
     const targetKey = props.target
@@ -1120,13 +1130,11 @@ function PluginDetailHostFeaturePolicyBridge(props: Readonly<{
             : ({ scopeKind: 'runtime' } as const);
         return {
             ...props.policyContext,
-            isFeatureEnabled: (featureId: string) => isFeatureId(featureId)
-                && resolveRuntimeFeatureDecisionFromSnapshot({
-                    featureId,
-                    settings,
-                    snapshot,
-                    scope,
-                })?.state === 'enabled',
+            isFeatureEnabled: (featureId: string) => {
+                if (!isFeatureId(featureId)) return undefined;
+                const decision = resolveRuntimeFeatureDecisionFromSnapshot({ featureId, settings, snapshot, scope });
+                return decision && decision.state !== 'unknown' ? decision.state === 'enabled' : undefined;
+            },
         };
     }, [props.policyContext, runtimeSnapshot, scopedSnapshot, serverId, settings]);
     return <>{props.children(policyContext)}</>;
@@ -1179,7 +1187,8 @@ export function PluginDetailGenericSettingsSection(props: PluginDetailGenericSet
 
     if (accountGroups.length === 0 && daemonGroups.length === 0) return null;
     const needsHostFeaturePolicy = !props.policyContext?.isFeatureEnabled && groups.some((group) =>
-        group.fields.some((field) => expressionUsesHostFeature(field.availability?.when)),
+        group.fields.some((field) => expressionUsesHostFeature(field.availability?.when)
+            || expressionUsesHostFeature(field.availability?.disabledWhen)),
     );
     const renderSections = (policyContext: PluginUiPolicyEvaluationContext | undefined) => (
         <>
@@ -1305,11 +1314,12 @@ function PluginDetailScopedSettingsSection(props: PluginDetailGenericSettingsSec
     const asDisclosures = props.presentation?.kind === 'disclosures';
     const orderedSections = React.useMemo(() => sortedGroups.flatMap((group) => {
         if (group.presentation.sections.length === 0) {
-            return [{ ...group, fields: [...group.fields].sort(compareSettingsFields) }];
+            return [{ ...group, contribution: group, fields: [...group.fields].sort(compareSettingsFields) }];
         }
         const fieldById = new Map(group.fields.map((field) => [field.key, field] as const));
         return group.presentation.sections.map((section) => ({
             ...group,
+            contribution: group,
             id: `${group.id}/${section.id}`,
             title: localizedPresentationText(section.title),
             description: localizedPresentationText(section.description) || null,
@@ -1345,6 +1355,7 @@ function PluginDetailScopedSettingsSection(props: PluginDetailGenericSettingsSec
     );
     const unavailable = !props.target || (props.scope.kind === 'account' && !scopedOperationsAvailable);
     const showsSectionStatus = !observeOnly && !hasAccountSavedSecretFields
+        && sortedGroups.some(group => group.fields.length > 0)
         && (unavailable || (!hasHydratedCurrentScope && (loading || loadError !== null)));
     const publishSetupObservation = props.onSetupObservation;
     React.useLayoutEffect(() => {
@@ -1546,6 +1557,7 @@ function PluginDetailScopedSettingsSection(props: PluginDetailGenericSettingsSec
                                     key={`${field.key}:${secretLifetimeIdentity}`}
                                     pluginId={props.pluginId}
                                     group={group}
+                                    contribution={group.contribution}
                                     field={field}
                                     values={values}
                                     perActiveServerIdentityId={props.perActiveServerIdentityId ?? null}

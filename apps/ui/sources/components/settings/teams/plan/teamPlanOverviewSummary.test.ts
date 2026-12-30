@@ -7,6 +7,8 @@ import type { TeamUsageResponseV1 } from '@happier-dev/protocol/plans/accountPla
 
 import {
   teamMemberUsageLine,
+  teamProviderHoursByMember,
+  teamPlanMembers,
   teamSeatsOverviewSummary,
   teamUsageMemberMetrics,
   teamUsageOverviewSummary,
@@ -88,6 +90,18 @@ describe('Team use by member', () => {
     expect(teamUsageMemberMetrics(cloud, 'en')).toEqual(['hosted_ingress_events', 'voice_seconds', 'sandbox_credits']);
     expect(teamMemberUsageLine(cloud, 'jun', 'en')).toBe('Cloud computers 12.5 h');
     expect(teamMemberUsageLine(cloud, 'chloe', 'en')).toBe('Inbound events 3,900 · Voice minutes 30');
+  });
+
+  it('keeps the hours on the Team’s own providers apart from the plan’s', () => {
+    const own: TeamUsageResponseV1 = { ...usage, members: [...usage.members,
+      { accountId: 'jun', meters: [{ metric: 'sandbox_credits', reserved: 0, settled: 2_000 }], teamProviderStandardHoursThisMonth: 3.25 },
+      { accountId: 'lea', meters: [], teamProviderStandardHoursThisMonth: 40 }] };
+    expect(teamProviderHoursByMember(own)).toEqual([{ accountId: 'lea', hours: 40 }, { accountId: 'jun', hours: 3.25 }]);
+    expect(teamProviderHoursByMember(usage)).toEqual([]);
+    // Only on the Team's provider: no row of zeros among the people who used the plan.
+    expect(teamPlanMembers(own).map(({ accountId }) => accountId)).toEqual(['chloe', 'omar', 'jun']);
+    expect(teamMemberUsageLine(own, 'jun', 'en')).toBe('Cloud computers 2 h · On the Team’s own providers 3.3 h');
+    expect(teamMemberUsageLine(own, 'lea', 'en')).toBe('On the Team’s own providers 40 h');
   });
 
   it('says so when a member used none of the pool', () => {

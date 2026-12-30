@@ -8,15 +8,20 @@ import type { createWorkflowMaterializationHostV1 } from './workflowMaterializat
 /** CLI crypto/transport adapts the shared atomic definition and admission owners. */
 export function createWorkflowDefinitionActions(params: Readonly<{
   artifactStore: WorkflowDefinitionArtifactOperations;
+  allocateDefinitionId?: Parameters<typeof createSharedWorkflowDefinitionActions>[0]['allocateDefinitionId'];
+  referenceServerId?: string;
   saveWorkflowSchedule?: Parameters<typeof createSharedWorkflowDefinitionActions>[0]['saveWorkflowSchedule'];
   removeWorkflowTriggers?: Parameters<typeof createSharedWorkflowDefinitionActions>[0]['removeWorkflowTriggers'];
   resolveMaterializer?: ReturnType<typeof createWorkflowMaterializationHostV1>;
   readPluginWorkflows?: WorkflowPluginSourceReaderV1;
+  readReadingActionDefinition?: Parameters<typeof createSharedWorkflowDefinitionActions>[0]['readReadingActionDefinition'];
   readWorkflowTriggerSummaries?: Parameters<typeof createSharedWorkflowDefinitionActions>[0]['readWorkflowTriggerSummaries'];
   readWorkflowTriggerEvents?: Parameters<typeof createSharedWorkflowDefinitionActions>[0]['readWorkflowTriggerEvents'];
 }>) {
   return createSharedWorkflowDefinitionActions({
     artifactStore: params.artifactStore,
+    allocateDefinitionId: params.allocateDefinitionId,
+    referenceServerId: params.referenceServerId,
     encodeListCursor: encodeAccountArtifactListCursor,
     readPluginWorkflows: params.readPluginWorkflows ?? (async (workflow) => {
       const [{ readPluginWorkflowSources }, { readCurrentContributionRegistry }] = await Promise.all([
@@ -25,6 +30,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
       ]);
       return readPluginWorkflowSources(readCurrentContributionRegistry(), workflow);
     }),
+    ...(params.readReadingActionDefinition ? { readReadingActionDefinition: params.readReadingActionDefinition } : {}),
     ...(params.readWorkflowTriggerSummaries ? { readWorkflowTriggerSummaries: params.readWorkflowTriggerSummaries } : {}),
     ...(params.readWorkflowTriggerEvents ? { readWorkflowTriggerEvents: params.readWorkflowTriggerEvents } : {}),
     ...(params.saveWorkflowSchedule ? { saveWorkflowSchedule: params.saveWorkflowSchedule } : {}),

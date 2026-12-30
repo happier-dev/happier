@@ -433,6 +433,78 @@ describe('Codex public Agent External Sessions contribution', () => {
     } finally { contentReadClock.nativeProxyAvailable = true; await rm(home, { recursive: true, force: true }); }
   });
 
+  it.each(['paginated', 'self-contained'] as const)('previews the exact content search hit in %s history', async mode => {
+    const home = await mkdtemp(join(tmpdir(), 'codex-rollout-preview-'));
+    const remoteSessionId = '11111111-1111-1111-1111-111111111111';
+    try {
+      const sessions = join(home, 'sessions');
+      await mkdir(sessions);
+      const rolloutPath = join(sessions, `rollout-${remoteSessionId}.jsonl`);
+      const message = (role: 'user' | 'assistant', text: string) => jsonl({
+        type: 'response_item', payload: { type: 'message', role,
+          content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }] },
+      });
+      await writeFile(rolloutPath, jsonl({ type: 'session_meta', payload: { id: remoteSessionId, cwd: '/fixture',
+        ...(mode === 'paginated' ? { history_mode: 'paginated' } : {}) } })
+        + message('user', 'searchable older prompt') + message('assistant', 'newer answer'));
+
+      const history = { items: [{ turnId: 'native-turn', startedAtMs: 1, completedAtMs: 2,
+        item: { id: 'native-item', type: 'agentMessage', text: 'inherited history' } }] };
+      const contribution = createCodexExternalSessionsContribution({ env: { CODEX_HOME: home } });
+      const request = { ...invocation({ exec: createThreadListingExec([], [], history) }),
+        source: { kind: 'codexHome', home: 'user', homePath: home } };
+      const search = await contribution.listCandidates({ ...request, maxItems: 10,
+        searchTarget: 'content', searchTerm: 'searchable older prompt',
+        ripgrep: { run: async () => ({ exitCode: 0, stdout: `${rolloutPath}\0`, stderr: '' }) } });
+      const hit = search.ok ? search.value.candidates.find(candidate => candidate.remoteSessionId === remoteSessionId)?.match : undefined;
+      if (!hit) throw new Error(`Expected a content hit: ${JSON.stringify(search)}`);
+
+      const read = { ...request, remoteSessionId, direction: 'older' as const, maxItems: 1 };
+      const ordinary = await contribution.pageTranscript(read);
+      expect(JSON.stringify(ordinary)).toContain(mode === 'paginated' ? 'inherited history' : 'newer answer');
+
+      const first = await contribution.pageTranscript({ ...read, sourceItemId: hit.sourceItemId });
+      if (!first.ok) throw new Error(JSON.stringify(first));
+      expect(first.value.items).toMatchObject([{ raw: { content: { data: { message: 'newer answer' } } } }]);
+      expect(first.value).toMatchObject({ hasMore: true, truncated: mode === 'paginated' });
+      if (!first.value.nextCursor) throw new Error('Expected an older preview page');
+      const older = await contribution.pageTranscript({ ...read, sourceItemId: hit.sourceItemId, cursor: first.value.nextCursor });
+      if (!older.ok) throw new Error(JSON.stringify(older));
+      expect(older.value.items).toMatchObject([{ id: hit.sourceItemId, raw: { content: { text: 'searchable older prompt' } } }]);
+      expect(older.value).toMatchObject({ hasMore: false, truncated: mode === 'paginated' });
+      for (const page of [first.value, older.value]) {
+        if (mode === 'paginated') expect(page.tailCursor).toBeNull();
+        else expect(page.tailCursor).toEqual(expect.any(String));
+      }
+    } finally { await rm(home, { recursive: true, force: true }); }
+  });
+
+  it('budgets visible native transcript text when a prompt includes a large inline image', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'codex-inline-history-'));
+    try {
+      const text = { type: 'text', text: 'Inspect this image' };
+      const image = { type: 'image', url: `data:image/png;base64,${Buffer.alloc(410 * 1024).toString('base64')}` };
+      const item = { id: 'prompt', type: 'userMessage', content: [text, image] };
+      const history = { items: [{ turnId: 'turn', startedAtMs: 1, completedAtMs: 2, item }] };
+      const maxSerializedBytes = 512 * 1024;
+      const contribution = createCodexExternalSessionsContribution({ env: { CODEX_HOME: home } });
+      const request = { ...invocation({ exec: createThreadListingExec([], [], history), maxSerializedBytes }),
+        source: { kind: 'codexHome', home: 'user', homePath: home }, remoteSessionId: 'native-thread',
+        direction: 'older' as const, maxItems: 10 };
+
+      const page = await contribution.pageTranscript(request);
+      expect(page).toMatchObject({ ok: true, value: { items: [{ raw: { role: 'user',
+        content: { text: expect.stringContaining('Inspect this image') } } }] } });
+      const serialized = JSON.stringify(page);
+      expect(serialized).toContain('preview unavailable');
+      expect(serialized).not.toContain('data:image/png;base64,');
+      expect(Buffer.byteLength(serialized)).toBeLessThanOrEqual(maxSerializedBytes);
+
+      item.content = [{ type: 'text', text: 'x'.repeat(maxSerializedBytes) }];
+      await expect(contribution.pageTranscript(request)).resolves.toMatchObject({ ok: false, code: 'agent_error' });
+    } finally { await rm(home, { recursive: true, force: true }); }
+  });
+
   it.each(['page', 'follow'] as const)('preserves an actionable record-limit failure for %s reads', async operation => {
     const home = await mkdtemp(join(tmpdir(), 'codex-record-limit-'));
     try {

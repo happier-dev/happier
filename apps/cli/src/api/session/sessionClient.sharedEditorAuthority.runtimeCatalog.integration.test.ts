@@ -1,9 +1,17 @@
+import { socketRpcCodec } from '@happier-dev/sync-client';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createAccountScopedCryptoMaterialSnapshotV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol';
+import { readSessionWorkStatePrimaryGoalV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
+import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
+import { resolveSessionRpcContent } from '@/session/transport/rpc/sessionRpc';
+import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import type { StoredCredentials } from '@/persistence';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createTestApiSessionClient } from '@/testkit/backends/createTestApiSessionClient';
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createMockSession, createPlainSessionFixture, createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createMockSession, createPlainSessionFixture, createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createApiSessionSocketStub, createSessionRuntimeActivityHomeStub, createSessionTranscriptHomeStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
 import { decodeBase64, decrypt, encodeBase64, encrypt } from '../encryption';
@@ -54,7 +62,7 @@ vi.mock('@/utils/proxy/resolveHomeTransportForUrl', async (importOriginal) => {
             return (input, init) => {
                 const url = input instanceof Request ? input.url : String(input);
                 return new URL(url).origin === unreachablePublisherHome
-                    ? fetchUnreachablePublisherHome(input, init)
+                    ? fetchUnreachablePublisherHome(url, init)
                     : observe(input, init);
             };
         },
@@ -306,6 +314,143 @@ describe('ApiSessionClient shared-editor metadata authority', () => {
         // another accepted resource. No extra read is introduced by the repair.
         expect(patches.every(patch => patch.teamCredentialBindings === undefined)).toBe(true);
         expect(fetchSessionByIdCompatMock).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['plain', 'e2ee'] as const)('reopens other-device conditions and concurrent native Goal facts during an active turn (%s)', async mode => {
+        const credentials: StoredCredentials = { token: 'owner-token',
+            encryption: mode === 'plain' ? null : { type: 'legacy', secret: SESSION_KEY } };
+        const metadata = createTestMetadata({ machineId: 'goal-machine' });
+        const session = mode === 'plain'
+            ? createPlainSessionFixture({ id: 'live-goal', metadata, metadataLayoutVersion: 1 })
+            : createMockSession({ id: 'live-goal', metadata, metadataLayoutVersion: 1, encryptionMode: mode,
+                encryptionKey: SESSION_KEY, encryptionVariant: 'legacy' });
+        const tuple = buildSessionMetadataEnvelopeFields({
+            writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }), credentials, accountEncryptionMode: mode,
+            metadata, agentState: null, ...(mode === 'plain' ? { storedContentMode: mode }
+                : { storedContentMode: mode, encryptionKey: SESSION_KEY, encryptionVariant: 'legacy' }),
+        });
+        const row = createSessionRecordFixture({ id: session.id, active: true, encryptionMode: mode, metadataLayoutVersion: 1,
+            metadata: tuple.sharedMetadata.ciphertext, metadataVersion: session.metadataVersion, ownerMetadata: tuple.ownerMetadata,
+            agentState: tuple.agentState, agentStateVersion: session.agentStateVersion, share: null });
+        const material = mode === 'e2ee' ? createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: mode,
+            material: { type: 'legacy', secret: SESSION_KEY } }) : null;
+        const currentness = createAccountEncryptionCurrentnessFixture({ mode, contentKeyFingerprint: material
+            ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) : null });
+        fetchSessionByIdCompatMock.mockImplementation(async () => ({ ...row }));
+        let releaseCommit: () => void = () => undefined;
+        let observeNextCommit: (() => void) | undefined;
+        patchSessionMetadataEnvelopeTupleMock.mockImplementation(async ({ patch: raw }) => {
+            const patch = SessionMetadataTuplePatchV1Schema.parse(raw);
+            if (patch.mode !== 'owner') throw new Error('Expected owner tuple patch');
+            if (observeNextCommit) {
+                const entered = observeNextCommit;
+                observeNextCommit = undefined;
+                await new Promise<void>(release => { releaseCommit = release; entered(); });
+            }
+            expect(patch.sharedMetadata.expectedVersion).toBe(row.metadataVersion);
+            row.metadata = patch.sharedMetadata.ciphertext;
+            row.ownerMetadata = patch.ownerMetadata;
+            row.metadataVersion += 1;
+            if (patch.agentState) {
+                row.agentState = patch.agentState.ciphertext;
+                row.agentStateVersion = (row.agentStateVersion ?? 0) + 1;
+            }
+            return { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: row.metadataVersion },
+                agentState: { version: row.agentStateVersion } };
+        });
+        const home = createSessionRuntimeActivityHomeStub({ machineId: 'goal-machine' });
+        const transcript = createSessionTranscriptHomeStub();
+        mockIo.mockImplementation(() => createApiSessionSocketStub({
+            emitWithAck: (event, payload) => home.answer(event, payload) ?? transcript.answer(event, payload) ?? { result: 'success' },
+        }));
+        const features = FeaturesResponseSchema.parse({ features: {},
+            capabilities: { session: { runtimeActivity: { protocolVersion: 2 },
+                pendingInput: { protocolVersion: 3 }, publisherAuthority: { protocolVersion: 1 } } } });
+        vi.stubGlobal('fetch', vi.fn(async () => Response.json(features)));
+        const serverUrl = 'https://shared-editor.example.test';
+        const client = new ApiSessionClient(credentials.token, session, {
+            localMachineId: 'goal-machine', metadataAuthority: { kind: 'owner', credentials },
+            transport: { serverId: 'shared-editor-home', serverUrl,
+                createSessionSocketTransport: ({ sessionId, machineId }) =>
+                    createSessionScopedSocketConnection({ token: credentials.token, serverUrl, sessionId, machineId }) },
+            getAccountEncryptionCurrentness: async () => currentness,
+            getServerFeaturesSnapshot: () => ({ status: 'ready', features }),
+            initialRegisteredSessionStateFieldMutations: [createInitialHostRuntimeActivityMutation({
+                sessionId: session.id, agentRuntimeApplicability: 'supported',
+            })],
+        });
+        clients.add(client);
+        await client.updateRuntimeActivityProjection({ runtimeActivityState: 'active', runtimeActivityActiveCount: 1 });
+
+        const publisher = createNativeAgentSessionWorkStateService({
+            session: client, pluginId: 'acme.agent', contributionId: 'runtime', agentId: 'runtime', occurrenceId: 'occurrence-1',
+            declarations: [{ id: 'goals', itemKinds: ['goal'] }], isCurrent: () => true,
+        }).publisher('goals');
+        const nativeGoal = { localId: 'goal-1', kind: 'goal', origin: 'vendor', status: 'active',
+            title: 'Private objective', updatedAtMs: 1, tokensUsed: 2, timeUsedSeconds: 1 } as const;
+        expect(await publisher.publish({ sourceSequence: 1, observedAtMs: 1, items: [nativeGoal] })).toMatchObject({ status: 'applied' });
+        const reopen = () => readSessionWorkStatePrimaryGoalV1(readSessionWorkStateV1FromMetadata(
+            tryDecryptSessionOwnerMetadataView({ credentials, rawSession: { ...row }, accountEncryptionMode: mode,
+                recipientEnvelopeReadiness: currentness.recipientEnvelopeReadiness })));
+        const before = reopen();
+        expect(before).toMatchObject({ revision: expect.any(String), status: 'active', tokensUsed: 2 });
+        const conditions = [{ id: 'check', name: 'Private condition', kind: 'qualitative', words: 'The service returns a successful response.',
+            mustStay: false, proof: 'person' }] as const;
+        const content = mode === 'plain' ? resolveSessionRpcContent({ mode })
+            : resolveSessionRpcContent({ mode, ctx: { encryptionKey: SESSION_KEY, encryptionVariant: 'legacy' } });
+        const method = `${session.id}:${SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS}`;
+        const callId = 'ab'.repeat(16);
+        const params = await socketRpcCodec.encodeParams(content, { conditions, expectedRevision: before?.revision }, { method, callId });
+        const providerCommit = new Promise<void>(entered => { observeNextCommit = entered; });
+        const providerUpdate = publisher.publish({ sourceSequence: 2, observedAtMs: 2,
+            items: [{ ...nativeGoal, status: 'paused', updatedAtMs: 2, tokensUsed: 82, timeUsedSeconds: 21 }] });
+        // Wait at the Home write boundary so the Goal RPC is sent during the provider commit.
+        await Promise.race([providerCommit, providerUpdate.then(() => { throw new Error('Provider did not commit'); })]);
+        const conditionEdit = client.rpcHandlerManager.handleRequest({
+            method, params, callerAuthority: 'present_user',
+        }, undefined, 'authenticated_home_socket');
+        releaseCommit();
+        const [published, receipt] = await Promise.all([providerUpdate, conditionEdit]);
+        expect(published).toMatchObject({ status: 'applied' });
+        const result = await socketRpcCodec.decodeResult(content, { ok: true, result: receipt }, callId);
+        expect(result).toMatchObject({ workState: { items: [{ conditions }] } });
+        expect(reopen()).toMatchObject({ title: 'Private objective', conditions, status: 'paused', tokensUsed: 82,
+            timeUsedSeconds: 21, revision: expect.any(String) });
+        expect(reopen()?.revision).not.toBe(before?.revision);
+        const revision = reopen()?.revision;
+        const answer = { conditionId: conditions[0].id, revision, answer: 'yes' };
+        const authorization = { kind: 'session.write', sessionId: session.id } as const;
+        async function sendAnswer(callerAuthority: 'present_user' | 'account_automation', stamp: string | undefined, index: string) {
+            const callId = index.repeat(32);
+            const params = await socketRpcCodec.encodeParams(content, { conditionAnswer: answer }, { method, callId });
+            const receipt = await client.rpcHandlerManager.handleRequest({ method, params, callerAuthority, authorization,
+                ...(stamp ? { actingAccountId: stamp } : {}) }, undefined, 'authenticated_home_socket');
+            return await socketRpcCodec.decodeResult(content, { ok: true, result: receipt }, callId);
+        }
+        expect(await sendAnswer('present_user', 'answering-account', 'a')).toMatchObject({ workState: { items: expect.any(Array) } });
+        expect(reopen()?.conditionAnswers).toMatchObject([{ conditionId: conditions[0].id, revision, verdict: 'met',
+            person: { accountId: 'answering-account', answeredAt: expect.any(Number), answer: 'yes' } }]);
+        const saved = reopen();
+        expect(await sendAnswer('account_automation', 'answering-account', 'b')).toMatchObject({ errorCode: 'goal_person_answer_requires_present_person' });
+        expect(await sendAnswer('account_automation', undefined, 'd')).toMatchObject({ errorCode: 'goal_person_answer_requires_present_person' });
+        expect(await sendAnswer('present_user', undefined, 'e')).toMatchObject({ errorCode: 'goal_person_answer_requires_present_person' });
+        expect(reopen()).toEqual(saved);
+        const editId = 'c'.repeat(32);
+        const edited = [{ ...conditions[0], words: 'Both services return 200.' }];
+        const editParams = await socketRpcCodec.encodeParams(content, { conditions: edited, expectedRevision: revision }, { method, callId: editId });
+        const editReceipt = await client.rpcHandlerManager.handleRequest({ method, params: editParams,
+            callerAuthority: 'present_user', authorization }, undefined, 'authenticated_home_socket');
+        expect(await socketRpcCodec.decodeResult(content, { ok: true, result: editReceipt }, editId))
+            .toMatchObject({ workState: { items: expect.any(Array) } });
+        const reopened = reopen();
+        expect(reopened?.conditionAnswers ?? []).toEqual([]);
+        expect(reopened).toMatchObject({ conditions: edited, conditionHistory: [
+            { answer: { conditionId: conditions[0].id, revision, person: {
+                accountId: 'answering-account', answeredAt: expect.any(Number), answer: 'yes',
+            } } },
+        ] });
+        expect(await sendAnswer('present_user', 'answering-account', 'f')).toMatchObject({ errorCode: 'goal_revision_conflict' });
+        if (mode === 'e2ee') expect(JSON.stringify(row)).not.toContain('answering-account');
     });
 
     it('publishes cold layout-1 pending requests and their settlement through the owner tuple', async () => {
@@ -654,7 +799,7 @@ describe('ApiSessionClient shared-editor metadata authority', () => {
             decodeBase64(request.patch.sharedMetadata.ciphertext),
         )).toHaveProperty('actionConfirmationsV1.requests');
         const actionState = (client.getMetadataSnapshot() as Record<string, unknown>)
-            .actionConfirmationsV1 as { requests: Record<string, { turnId: string }> };
+            .actionConfirmationsV1 as { requests: Record<string, { turnId: string; createdAt: number }> };
         const requestId = Object.keys(actionState.requests)[0];
         if (!requestId) throw new Error('Expected one Action confirmation request');
         await expect(client.respondToSessionActionConfirmation({
@@ -667,17 +812,16 @@ describe('ApiSessionClient shared-editor metadata authority', () => {
             accountId: 'authorized-approver',
             relationship: 'sharedApprover',
         })).resolves.toBe('invalid');
-        await expect(client.respondToSessionActionConfirmation({
-            id: requestId,
-            turnId: 'turn-1',
-            approved: true,
-            decision: 'approved',
-        }, {
-            kind: 'accountUser',
-            accountId: 'authorized-approver',
-            relationship: 'sharedApprover',
-        })).resolves.toBe('resolved');
+        const requestCreatedAt = actionState.requests[requestId]!.createdAt;
+        const response = { id: requestId, turnId: 'turn-1', approved: true, decision: 'approved', requestCreatedAt };
+        const actor = { kind: 'accountUser', accountId: 'authorized-approver', relationship: 'sharedApprover' } as const;
+        await expect(client.respondToSessionActionConfirmation({ ...response, requestCreatedAt: requestCreatedAt + 1 }, actor))
+            .resolves.toBe('not_found');
+        await expect(client.respondToSessionActionConfirmation(response, actor)).resolves.toBe('resolved');
         await expect(confirmation).resolves.toMatchObject({ decision: 'approve' });
+        await expect(client.respondToSessionActionConfirmation(response, actor)).resolves.toBe('not_found');
+        await expect(client.respondToSessionActionConfirmation({ ...response, requestCreatedAt: requestCreatedAt + 1 }, actor))
+            .resolves.toBe('not_found');
         const completed = ((client.getMetadataSnapshot() as Record<string, unknown>)
             .actionConfirmationsV1 as { completedRequests: Record<string, Record<string, unknown>> })
             .completedRequests[requestId];

@@ -5,7 +5,9 @@ import {
   type TailscaleSecureAccessTaskResult,
 } from '@happier-dev/cli-common/tailscale';
 import {
+  assertRelayAccessCanBeReplaced,
   createRelayAccessConfigureTaskKind,
+  type RelayAccessConfigureKindDeps,
   parseSystemTaskSshConfig,
   type RelayAccessTaskTarget,
 } from '@happier-dev/cli-common/systemTasks';
@@ -45,8 +47,9 @@ type SecureAccessTailscaleParams = Readonly<{
 type SecureAccessTailscaleDeps = Readonly<{
   inspectState: (params: SecureAccessTailscaleParams, options?: TailscaleReadinessInspectionOptions) => Promise<TailscaleReadinessState>;
   relayAccess: Readonly<{
+    readConfig: RelayAccessConfigureKindDeps['readConfig'];
     getProvider: (provider: RelayAccessConfig['provider']) => RelayAccessProvider;
-    writeConfig: (params: Readonly<{ target: RelayAccessTaskTarget; config: RelayAccessConfig | null }>) => Promise<void>;
+    writeConfig: RelayAccessConfigureKindDeps['writeConfig'];
     createExecutionContext: (params: Readonly<{ target: RelayAccessTaskTarget; upstreamUrl: string | null }>) => RelayAccessExecutionContext;
   }>;
 } & TailscaleReadinessRuntimeDeps<SecureAccessTailscaleParams>>;
@@ -74,7 +77,11 @@ export function createSecureAccessTailscaleHandler(overrides?: Partial<SecureAcc
     let state = yield* runTailscaleReadinessFlow(parsed, deps, context);
 
     if (state.shareableHttpsUrl) {
-      await deps.relayAccess.writeConfig({ target: parsed.target, config });
+      const { port, pathname } = new URL(state.shareableHttpsUrl);
+      const address = { httpsPort: Number(port || 443), path: pathname };
+      await assertRelayAccessCanBeReplaced(deps.relayAccess, parsed.target, config, address);
+      await deps.relayAccess.writeConfig({ target: parsed.target, config,
+        route: { hostname: new URL(parsed.upstreamUrl).hostname, ...address, upstream: parsed.upstreamUrl } });
       yield {
         type: 'progress',
         stepId: 'tailscale.verifyUrl',
@@ -100,12 +107,8 @@ export function createSecureAccessTailscaleHandler(overrides?: Partial<SecureAcc
     };
 
     const secureAccessResult = await createRelayAccessConfigureTaskKind({
-      writeConfig: async (params) => {
-        await deps.relayAccess.writeConfig({
-          target: params.target,
-          config: params.config,
-        });
-      },
+      readConfig: deps.relayAccess.readConfig,
+      writeConfig: deps.relayAccess.writeConfig,
       getProvider: deps.relayAccess.getProvider,
       createExecutionContext: deps.relayAccess.createExecutionContext,
     }).run({
@@ -248,6 +251,7 @@ export function createSecureAccessTailscaleHandler(overrides?: Partial<SecureAcc
 
 function createSecureAccessTailscaleDeps(overrides?: Partial<SecureAccessTailscaleDeps>): SecureAccessTailscaleDeps {
   const relayAccess = overrides?.relayAccess ?? {
+    readConfig: async () => null,
     getProvider: getRelayAccessProvider,
     writeConfig: async () => undefined,
     createExecutionContext: (params: Readonly<{ target: RelayAccessTaskTarget; upstreamUrl: string | null }>) => ({
@@ -467,7 +471,8 @@ function appendServePathToHttpsUrl(baseUrl: string | null, servePath: string): s
     if (parsed.protocol !== 'https:') {
       return null;
     }
-    parsed.pathname = servePath;
+    // The status already carries the path a Home is mounted at.
+    if (servePath !== '/') parsed.pathname = servePath;
     parsed.search = '';
     parsed.hash = '';
     const rendered = parsed.toString();

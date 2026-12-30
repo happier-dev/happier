@@ -61,11 +61,9 @@ describe('shared live stream gesture mapping', () => {
         expect(mapper.map(event('end', 40, 10, 600), context('trackpad', false)).actions).toMatchObject([{kind: 'drag', from: {x: 0.5, y: 0.5}, to: preview.trail[1]}]);
     });
 
-    it('maps a two-finger tap to right click and two-finger translation to wheel without moving the pointer', () => {
+    it('maps two-finger trackpad translation to wheel without moving the pointer', () => {
         const mapper = createLiveStreamGestureMapper();
         const touches = [{ x: 50, y: 50 }, { x: 90, y: 50 }];
-        mapper.map(event('start', 50, 50, 0, touches), context('trackpad'));
-        expect(mapper.map(event('end', 50, 50, 30), context('trackpad')).actions).toMatchObject([{ kind: 'tap', button: 'right', point: { x: 0.5, y: 0.5 } }]);
         mapper.map(event('start', 50, 50, 100, touches), context('trackpad'));
         const scroll = mapper.map(event('move', 50, 80, 150, [{ x: 50, y: 80 }, { x: 90, y: 80 }]), context('trackpad'));
         expect(scroll.actions).toMatchObject([{ kind: 'wheel', deltaX: 0, deltaY: -30 }]);

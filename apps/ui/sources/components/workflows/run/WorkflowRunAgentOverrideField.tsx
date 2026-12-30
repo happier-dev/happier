@@ -1,8 +1,6 @@
 import * as React from 'react';
 import type { WorkflowReplayAgentOverrideV1} from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import {
-    readRoleEffortFromSessionConfigOptionOverridesV1,
-    roleEffortToSessionConfigOptionOverridesV1,
     sessionSelectionToRoleEngineV1,
     type RoleEngineSessionSelectionV1,
 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
@@ -13,7 +11,7 @@ import { FieldItem } from '@/components/ui/forms/FieldItem';
 import { readAuthoredSessionModelRef } from '@/sync/domains/teams/teamCredentialProviderModelSelection';
 import { t } from '@/text';
 
-/** The step's engine choice a replay swaps: a Role, or an Agent with its model and effort. */
+/** The step's engine choice a replay swaps: a Role, or an Agent with its model and options. */
 export type WorkflowRunAgentChoice = Omit<WorkflowReplayAgentOverrideV1, 'sourceKey' | 'blockId'>;
 
 /** Only the explicit engine-group choice is editable; admission owns its resolution. */
@@ -52,11 +50,10 @@ export function WorkflowRunAgentOverrideField(props: Readonly<{
             } }}
             onChangeSelection={(next) => {
                 if (props.disabled || !next.agentTarget) return;
-                const effort = readRoleEffortFromSessionConfigOptionOverridesV1(next.sessionConfigOptionOverrides);
                 props.onChange({ agentTarget: next.agentTarget,
                     ...(next.modelSelection !== undefined ? { modelSelection: next.modelSelection } : {}),
                     ...(next.teamCredentialBindings !== undefined ? { teamCredentialBindings: next.teamCredentialBindings } : {}),
-                    ...(effort ? { sessionConfigOptionOverrides: roleEffortToSessionConfigOptionOverridesV1(effort)! } : {}),
+                    ...(next.sessionConfigOptionOverrides !== undefined ? { sessionConfigOptionOverrides: next.sessionConfigOptionOverrides } : {}),
                 });
             }} />
     </FieldItem>;

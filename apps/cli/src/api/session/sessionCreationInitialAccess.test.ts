@@ -11,7 +11,7 @@ import { deriveEd25519KeyPair, signEd25519Message } from '@happier-dev/protocol/
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import type { ResourceCurrentAccountRecipientV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { decodeBase64, encodeBase64, encrypt, getRandomBytes } from '@/api/encryption';
-import { addSessionInitialAccessShareStatement, buildSessionInitialAccessCreateFields, prepareSessionInitialAccessDataKeyEnvelopes } from './sessionCreationInitialAccess';
+import { addSessionInitialAccessShareStatement, buildSessionInitialAccessCreateFields, materializeSessionInitialAccessCreateFields, prepareSessionInitialAccessDataKeyEnvelopes } from './sessionCreationInitialAccess';
 
 const holder = tweetnacl.box.keyPair();
 const credentials = { token: 'token', encryption: { type: 'dataKey' as const, publicKey: holder.publicKey, machineKey: holder.secretKey } };
@@ -86,6 +86,34 @@ describe('Session envelope scope refusal', () => {
       token: 'token', serverHttpBaseUrl: 'http://envelopes.test',
     })).rejects.toMatchObject({ code, status: 403 });
   });
+});
+
+it('names every ineligible Account from the existing encrypted recipient preparation calls', async () => {
+  const subjects = ['first-reader', 'second-reader'].map(accountId => ({ kind: 'account' as const, accountId }));
+  const post = vi.spyOn(axios, 'post').mockResolvedValue({
+    status: 400,
+    data: { error: 'session_access_subject_ineligible' },
+  });
+  try {
+    const preparation = materializeSessionInitialAccessCreateFields({
+      fields: { primaryTeamId: null, initialAccess: { grants: subjects.map(subject => ({
+        subject, accessLevel: 'view', canApprovePermissions: false,
+      })) } },
+      sessionEncryptionMode: 'e2ee',
+      sessionDataKey: sessionKey,
+      token: 'token',
+      serverHttpBaseUrl: 'http://envelopes.test',
+    });
+    await expect(preparation).rejects.toMatchObject({
+      code: 'session_access_subject_ineligible', ineligibleSubjects: subjects,
+    });
+    expect(post.mock.calls.map(([, body]) => body)).toEqual([
+      { recipientAccountId: 'first-reader', primaryTeamId: null },
+      { recipientAccountId: 'second-reader', primaryTeamId: null },
+    ]);
+  } finally {
+    post.mockRestore();
+  }
 });
 
 describe('Session creation recipient pass key binding', () => {

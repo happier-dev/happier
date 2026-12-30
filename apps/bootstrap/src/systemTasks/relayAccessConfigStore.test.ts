@@ -17,7 +17,7 @@ describe('relayAccessConfigStore', () => {
     const store = createRelayAccessConfigStore({ resolveHappyHomeDir: () => '/unused-local-home', ssh: {
       runRemoteText, copyLocalFileToRemote: async () => undefined,
     } });
-    expect(await store.readConfig({ target: { kind: 'ssh', ssh } })).toEqual(config);
+    expect(await store.readConfig({ target: { kind: 'ssh', ssh } })).toEqual({ selection: config });
     expect(runRemoteText).toHaveBeenCalledWith(expect.objectContaining({ ssh }));
   });
 
@@ -38,7 +38,7 @@ describe('relayAccessConfigStore', () => {
 
       const persisted = await readFile(join(happyHomeDir, 'relay', 'access', 'local.json'), 'utf8');
       expect(JSON.parse(persisted)).toEqual(config);
-      expect(await store.readConfig({ target: { kind: 'local' } })).toEqual(config);
+      expect(await store.readConfig({ target: { kind: 'local' } })).toEqual({ selection: config });
     } finally {
       await rm(rootDir, { recursive: true, force: true });
     }
@@ -60,7 +60,7 @@ describe('relayAccessConfigStore', () => {
 
       const persisted = await readFile(join(happyHomeDir, 'relay', 'access', 'local.json'), 'utf8');
       expect(JSON.parse(persisted)).toEqual(config);
-      expect(await store.readConfig({ target: { kind: 'local' } })).toEqual(config);
+      expect(await store.readConfig({ target: { kind: 'local' } })).toEqual({ selection: config });
     } finally {
       await rm(happyHomeDir, { recursive: true, force: true });
     }
@@ -115,7 +115,7 @@ describe('relayAccessConfigStore', () => {
     }
   });
 
-  it.each(['local', 'ssh'] as const)('reads the canonical configuration on the addressed %s host and rejects undeclared fields', async (transport) => {
+  it.each(['local', 'ssh'] as const)('reads the canonical configuration on the addressed %s host and refuses one it cannot read', async (transport) => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'hsetup-relay-access-read-'));
     const config = selection('lan', { url: 'http://192.0.2.20:3005' });
     const localConfigPath = join(happyHomeDir, 'relay', 'access', 'local.json');
@@ -128,7 +128,7 @@ describe('relayAccessConfigStore', () => {
       ssh: {
         runRemoteText: async ({ ssh: addressedSsh, remoteCommand }) => {
           expect(addressedSsh).toEqual(ssh);
-          return { status: 0, stdout: remoteCommand.startsWith('cat ') ? remoteConfig : '', stderr: '' };
+          return { status: 0, stdout: remoteCommand.includes('; then cat ') ? remoteConfig : '', stderr: '' };
         },
         copyLocalFileToRemote: async ({ ssh: addressedSsh, localPath }) => {
           expect(addressedSsh).toEqual(ssh);
@@ -140,17 +140,24 @@ describe('relayAccessConfigStore', () => {
       await mkdir(join(happyHomeDir, 'relay', 'access'), { recursive: true });
       // Different local bytes prove an SSH read cannot silently use the local Home.
       await writeFile(localConfigPath, 'not JSON');
-      expect(await store.readConfig({ target })).toBeNull();
+      if (transport === 'ssh') expect(await store.readConfig({ target })).toBeNull();
+      else await expect(store.readConfig({ target })).rejects.toMatchObject({ code: 'relay_access_record_unreadable' });
       await store.writeConfig({ target, config });
-      expect(await store.readConfig({ target })).toEqual(config);
+      expect(await store.readConfig({ target })).toEqual({ selection: config });
+      const save = async (record: unknown) => {
+        if (transport === 'ssh') remoteConfig = JSON.stringify(record);
+        else await writeFile(localConfigPath, JSON.stringify(record));
+      };
+      // The App saves the route beside the selection.
+      const route = { ownerId: 'srv_home', hostname: 'home.example.test', httpsPort: 8443, path: '/', upstream: 'http://127.0.0.1:3005' };
+      await save({ ...config, route });
+      expect(await store.readConfig({ target })).toEqual({ selection: config, route });
       for (const undeclared of [
         { ...config, unreviewed: true },
         { ...config, config: { url: 'http://192.0.2.20:3005', unreviewed: true } },
       ]) {
-        const undeclaredConfig = JSON.stringify(undeclared);
-        if (transport === 'ssh') remoteConfig = undeclaredConfig;
-        else await writeFile(localConfigPath, undeclaredConfig);
-        expect(await store.readConfig({ target })).toBeNull();
+        await save(undeclared);
+        await expect(store.readConfig({ target })).rejects.toMatchObject({ code: 'relay_access_record_unreadable' });
       }
     } finally {
       await rm(happyHomeDir, { recursive: true, force: true });

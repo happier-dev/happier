@@ -9,7 +9,7 @@ import { createDiscordGatewaySession } from '../../channel-discord/src/discordGa
 import { parseDiscordMessageDispatch } from '../../channel-discord/src/discordMessage.js';
 import { mapDiscordMessageToSocketIngress } from '../../channel-discord/src/discordObservation.js';
 import { activate as activateSlack, PLUGIN_MANIFEST as slackManifest } from '../../channel-slack/src/index.js';
-import { mapSlackEventToIngress } from '../../channel-slack/src/slackObservation.js';
+import { mapSlackMessageCallbackToIngress, readSlackMessageCallback } from '../../channel-slack/src/slackObservation.js';
 import { ChannelFileValueV1Schema } from './channelAttachment.js';
 import { createChannelsJourneyFixture } from './testkit/channelsJourney.js';
 import { createCurrentConversationConnectionFixture } from './testkit/currentConnectionFixture.js';
@@ -134,12 +134,16 @@ async function attachmentJourney(kind: Provider, options: { failure?: Failure; t
   return { admissions, transferred, downloads, metadataReads: () => metadataReads,
     async receive() {
       if (kind === 'Slack') {
-        const observation = mapSlackEventToIngress({ identity: { teamId: 'T1', appId: 'A1', botUserId: 'U1', botId: 'B1', label: 'Happier' },
-          channel: { id: 'D1', isIm: true, isMpim: false, isPrivate: true, isArchived: false },
-          payload: { type: 'event_callback', team_id: 'T1', api_app_id: 'A1', event_id: 'Ev1', event: {
+        const identity = { teamId: 'T1', appId: 'A1', botUserId: 'U1', botId: 'B1', label: 'Happier' };
+        const callback = readSlackMessageCallback({ type: 'event_callback', team_id: 'T1', api_app_id: 'A1', event_id: 'Ev1', event: {
             type: 'message', subtype: 'file_share', channel: 'D1', user: 'U2', ts: `${Math.floor(receivedAt / 1000)}.000001`, text,
             files: [{ id: 'F1', name: 'lead.txt', mimetype: 'text/plain', size: byteLength }],
-          } } });
+        } }, identity);
+        if (!callback) throw new Error('Missing Slack message callback');
+        const observation = mapSlackMessageCallbackToIngress({
+          callback, identity, transport: 'socket',
+          channel: { id: 'D1', isIm: true, isMpim: false, isPrivate: true, isArchived: false },
+        });
         if (!observation) throw new Error('Missing Slack observation');
         await journey.ingest({ connectionId, authorityEpoch: 1, entry: { observation, eventCandidate: null } });
         return;

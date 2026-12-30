@@ -62,6 +62,32 @@ happier relay host restart
 
 To update, rerun `happier relay host install` to fetch and apply the latest version in that channel.
 
+### Upgrading a 0.2 managed Home to 0.3
+
+1. On the host, use your 0.2 CLI to run `happier relay host stop` with the mode and channel you used to install the Home. Stop any other server process that uses the same database.
+2. While the Home is stopped, make a private filesystem backup of its configuration and data. For a user install, copy `~/.happier/self-host` (under `%USERPROFILE%` on Windows). For a system install, copy `/opt/happier`, `/etc/happier`, and `/var/lib/happier` (on the system drive for a 0.2 Windows installation). Follow any channel suffix or custom paths in `server.env`. Copy the SQLite database and its sidecar files, stored files, and master secret together. If you configured an external database, back it up with that database's tools as well. Limit access to the backup and store it off the host.
+3. Install the 0.3 CLI and run `happier relay host install` on the same host with the same mode and channel. For example, rerun `happier relay host install --mode system` for a stable system installation. The updater reuses your configuration and data, runs database migrations, and starts the service. Check `happier relay host status` and sign in at the address you used before.
+4. If the upgrade stops, keep the data and recovery files and retry the same command with the 0.3 CLI. Recover forward once the upgrade applies a migration that blocks older server versions.
+
+The preview release tag is frozen. To update a Home in the preview lane in place, use the 0.3 CLI and a verified 0.3 server release archive for your platform. Extract the complete archive and run `happier relay host install --channel preview --server-binary <path-to-extracted-server>` with your original mode.
+
+If your 0.2 standalone `hstack self-host` installation used custom install paths or a custom service name, update it using 0.3 hstack with the same mode, channel, and `HAPPIER_SELF_HOST_*` path and service overrides. Set `HAPPIER_STACK_SELF_HOST_FORWARD=0` for `hstack self-host update` so it uses those overrides.
+
+Happier 0.2 has no `happier home backup` command. The filesystem copy is an operator backup you can restore offline with your original configuration and matching runtime. `happier home restore` expects a Personal Home backup archive.
+
+### Moving a managed Home to another computer
+
+These steps are for a Home installed with `happier relay host install`. For a Home made with `happier home create`, use `happier home relocate`.
+
+They cover a user install on Linux that keeps the same home folder path and the same address. The configuration contains full paths, so another user name or folder needs changes in `server.env`.
+
+1. Update the old computer's Home to the version you will install on the new one.
+2. On the new computer, install the same Happier version and run `happier relay host install` with the mode, channel, host, and port you used on the old one.
+3. On both computers, run `happier relay host stop` with that mode and channel. Keep the old Home stopped from now on, and keep its files until the new one works.
+4. On the new computer, rename `~/.happier/self-host`. Then copy the whole `~/.happier/self-host` folder from the old computer to the same place, for example over SSH. A preview install uses `~/.happier/self-host-preview` instead. Keep its owner and permissions. It contains the database, stored files, configuration, and the Home's master secret, so don't send it through a shared folder or chat.
+5. In a terminal on the new computer itself, run `happier relay host restart` with the same mode and channel, then `happier relay host status`. The restart takes over the copied configuration. A restart sent over SSH from another computer's Happier doesn't.
+6. Point the Home's address at the new computer and sign in. Have your recovery key ready. Check that your Sessions are there before you delete the old copy.
+
 ### Connecting the CLI to a local relay
 
 After installing a local relay, save or activate its matching profile:
@@ -156,8 +182,9 @@ Personal Home data is plaintext at rest on its host — use a computer or host y
 
 - **Data-safe uninstall:** `happier relay host uninstall` removes the service registration, runtime binaries, and logs, while preserving the Home's SQLite database, files, master secret, configuration, and local backups. Reinstalling reconnects to the same Home with sessions and trusted devices intact.
 - **Explicit erase:** deleting Home data is a separate step (`happier home erase`). It shows the affected Home, exact paths, and a size estimate while running, then requires explicit confirmation (`--yes` for noninteractive runs) and rechecks those facts before stopping the Home and deleting. Erase never runs as a side effect of uninstall, logout, or profile removal, and never creates an automatic backup.
-- **Backups and restore:** `happier home backup` creates and verifies a plaintext archive of the database, files, master secret, and Home configuration; `happier home verify-backup` re-checks an archive; `happier home restore PATH` restores a verified archive with forward-only migrations and automatic rollback on failure. Each command also accepts `--ssh user@host`. Store backups somewhere you trust — they contain readable conversations, the master secret, and trusted-device state. See [CLI](/apps/cli) for the full command reference.
-- **Interrupted updates:** the App and `happier relay host install` say why the update stopped and that your data was kept. Try again to finish it: Happier installs the newest version of the same channel, so a release that fixes the problem is picked up. When it can't look up releases, for example offline, it finishes the version the update already downloaded. It never goes back to older Home data.
+- **Backups and restore:** `happier home backup` creates and verifies a plaintext archive of the database, files, master secret, and Home configuration; `happier home verify-backup` re-checks an archive; `happier home restore PATH` restores a verified archive with forward-only migrations and automatic rollback on failure. On a replacement computer with only the CLI installed, local restore installs the Home runtime using the identity and address in the backup. Each command also accepts `--ssh user@host`. Store backups somewhere you trust — they contain readable conversations, the master secret, and trusted-device state. See [CLI](/apps/cli) for the full command reference.
+- **Interrupted updates:** the App and `happier relay host install` say why the update stopped and that your data was kept. Try again to finish it: Happier installs the newest version of the same channel, so a release that fixes the problem is picked up. When it can't look up releases, for example offline, it finishes the version the update already downloaded.
+- **Going back after a failed update:** when an update fails before the new version was started, Happier puts the previous version back by itself and tells you why the update failed. Once the new version was started but didn't answer, the App offers **Go back to version …** beside **Install or update**, and `happier relay host status` names the same way: `happier relay host install --go-back`. It puts back the previous version with the copy of your data made right before the update, so everything saved in the Home since that time is lost; Happier says from when the copy is and asks first. Your current data is kept until the previous version answers, so a failed attempt loses nothing. After the new version has answered, the update is finished and there is no going back. A Home with a PGlite database keeps no such copy and can only try again, a Home can't go back to 0.2 this way, and a Home on another computer goes back there, not over SSH.
 - **Local transcript search:** Personal Home transcript search uses a rebuildable local plaintext index (FTS5) served by this runtime. E2EE Homes are never searched server-side, and standard relay and Happier Cloud behavior is unchanged. See [Search recovery](/organize/search#when-a-group-cant-answer) for the fallback when the Home index is unavailable.
 
 ### Account lifecycle upgrade boundary

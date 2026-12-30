@@ -23,7 +23,7 @@ export function resolveConnectedServiceQuotaMeterLimitIdentity(
  * keeps an account usable.
  */
 export function isConnectedServiceQuotaCreditMeter(
-  meter: Pick<ConnectedServiceQuotaMeterV1, 'unit' | 'details'>,
+  meter: Partial<Pick<ConnectedServiceQuotaMeterV1, 'unit' | 'details'>>,
 ): boolean {
   return meter.unit === 'credits' && meter.details?.limitCategory === undefined;
 }
@@ -42,8 +42,8 @@ export function hasConnectedServiceQuotaCreditHeadroom(meter: ConnectedServiceQu
 }
 
 /** Reads the provider's exhaustion evidence, retaining unknown when a meter has no measurement. */
-export function readConnectedServiceQuotaMeterExhaustion(meter: Pick<ConnectedServiceQuotaMeterV1,
-  'isExhausted' | 'remaining' | 'remainingPct' | 'usedPct' | 'utilizationPct' | 'unit' | 'details' | 'status'>): boolean | undefined {
+export function readConnectedServiceQuotaMeterExhaustion(meter: Partial<Pick<ConnectedServiceQuotaMeterV1,
+  'isExhausted' | 'remaining' | 'remainingPct' | 'usedPct' | 'utilizationPct' | 'unit' | 'details' | 'status'>>): boolean | undefined {
   const remaining = finiteOrNull(meter.remaining);
   const remainingPct = finiteOrNull(meter.remainingPct);
   const utilizationPct = finiteOrNull(meter.utilizationPct);

@@ -23,7 +23,7 @@ const recordSchema = z.discriminatedUnion('v', [
     z.object({ v: z.literal(1), key: z.string(), drafts: z.array(z.object({ id: z.string(), source: sourceSchema })) }),
     z.object({ v: z.literal(2), key: z.string(), drafts: z.array(z.object({ id: z.string() })) }),
 ]);
-const sourceRecordSchema = z.object({ key: z.string(), id: z.string(), source: sourceSchema });
+const sourceRecordSchema = z.object({ key: z.string(), id: z.string(), source: sourceSchema, sourceRevision: z.optional(z.string()) });
 type SavedFile = z.infer<typeof fileSchema>;
 type SavedSource = z.infer<typeof sourceSchema>;
 
@@ -153,7 +153,7 @@ export async function readAttachmentDraftRecord(key: string, scope: ServerAccoun
     if (!secret) throw new Error('Attachment recovery key is unavailable');
     const record = recordSchema.parse(openRecord(raw, secret));
     if (record.key !== key) throw new Error('Attachment recovery record belongs to another draft');
-    let drafts: readonly { id: string; source: SavedSource }[];
+    let drafts: readonly { id: string; source: SavedSource; sourceRevision?: string }[];
     if (record.v === 1) {
         drafts = record.drafts;
     } else if (Platform.OS === 'web') {
@@ -180,7 +180,7 @@ export async function readAttachmentDraftRecord(key: string, scope: ServerAccoun
         try {
             const source = await restoreSource(draft.source);
             savedSources.set(source, draft.source);
-            return { id: draft.id, source, status: 'pending' as const };
+            return { id: draft.id, source, ...(draft.sourceRevision ? { sourceRevision: draft.sourceRevision } : {}), status: 'pending' as const };
         }
         catch {
             // Keep the occurrence visible and unsendable; never reinterpret a missing file as an empty image.
@@ -191,7 +191,7 @@ export async function readAttachmentDraftRecord(key: string, scope: ServerAccoun
                     ...(draft.source.kind === 'capture' ? { savedFile: { kind: 'capture', captureRef: draft.source.captureRef, content: draft.source.content } } : {}),
                     ...(draft.source.kind === 'native' ? { savedFile: { kind: 'native', uri: draft.source.uri } } : {}) };
             savedSources.set(source, draft.source);
-            return { id: draft.id, source, status: 'error' as const, errorCode: 'attachment_source_missing',
+            return { id: draft.id, source, ...(draft.sourceRevision ? { sourceRevision: draft.sourceRevision } : {}), status: 'error' as const, errorCode: 'attachment_source_missing',
                 error: t('attachments.alerts.sourceMissingBody') };
         }
     }));
@@ -203,8 +203,9 @@ export async function writeAttachmentDraftRecord(key: string, scope: ServerAccou
     const hasWarmProjection = persistedSources.has(storageKey);
     const previous = persistedSources.get(storageKey) ?? new Map<string, AttachmentUploadSource>();
     if (drafts.length === 0) {
-        await deleteDraftRecords(storageKey);
+        // Native removal can lose the manifest before a source deletion fails.
         persistedSources.delete(storageKey);
+        await deleteDraftRecords(storageKey);
         return;
     }
     // Queued writes can reach the same final draft after an earlier write finishes.
@@ -224,7 +225,7 @@ export async function writeAttachmentDraftRecord(key: string, scope: ServerAccou
         const source = await saveSource(draft.source);
         return [
             sourceKey(storageKey, draft.id),
-            JSON.stringify(encryptSecretString(JSON.stringify({ key, id: draft.id, source }), secret)),
+            JSON.stringify(encryptSecretString(JSON.stringify({ key, id: draft.id, source, sourceRevision: draft.sourceRevision }), secret)),
         ] as const;
     }))).filter((entry): entry is readonly [string, string] => entry !== null);
     const record = { v: 2, key, drafts: drafts.map(draft => ({ id: draft.id })) };

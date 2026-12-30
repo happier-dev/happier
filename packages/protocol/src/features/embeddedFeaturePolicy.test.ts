@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { evaluateFeatureBuildPolicy } from './buildPolicy.js';
+import { evaluateFeatureBuildPolicy, parseFeatureBuildPolicy } from './buildPolicy.js';
 import {
   mergeFeatureBuildPolicies,
   resolveEmbeddedFeatureBuildPolicy,
@@ -35,5 +35,13 @@ describe('embedded feature build policy', () => {
     const base = resolveEmbeddedFeatureBuildPolicy('production');
     const merged = mergeFeatureBuildPolicies(base, { allow: ['voice'], deny: ['voice'] });
     expect(evaluateFeatureBuildPolicy(merged, 'voice')).toBe('deny');
+  });
+
+  it('keeps a supplied allowlist of unknown features restrictive on either side of the merge', () => {
+    const neutral = resolveEmbeddedFeatureBuildPolicy('production');
+    const unknownOnly = parseFeatureBuildPolicy({ allowRaw: 'misspelled-feature' });
+    expect(evaluateFeatureBuildPolicy(mergeFeatureBuildPolicies(neutral, unknownOnly), 'voice')).toBe('deny');
+    expect(evaluateFeatureBuildPolicy(mergeFeatureBuildPolicies(unknownOnly, neutral), 'voice')).toBe('deny');
+    expect(evaluateFeatureBuildPolicy(mergeFeatureBuildPolicies(neutral, neutral), 'voice')).toBe('neutral');
   });
 });

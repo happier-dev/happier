@@ -28,11 +28,11 @@ export function getHostedWorkerRolesFromEnv(env: NodeJS.ProcessEnv): ReadonlySet
     return new Set(roles);
 }
 
-import { readServerConfig, readServerConfigRaw } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
+import { readServerConfig, readServerConfigRaw, type ServerConfigEnv } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { getDbProviderFromEnv, resolveDefaultDbProvider } from './databaseProvider';
 
-export function resolveServerFlavorFromEnv(env: NodeJS.ProcessEnv, fallback: ServerFlavor): ServerFlavor {
+export function resolveServerFlavorFromEnv(env: ServerConfigEnv, fallback: ServerFlavor): ServerFlavor {
     const raw = readServerConfig(env, SERVER_CONFIG.HAPPIER_SERVER_FLAVOR)?.trim().toLowerCase();
     return raw === "light" || raw === "full" ? raw : fallback;
 }
@@ -41,7 +41,7 @@ export function getFilesBackendFromEnv(env: NodeJS.ProcessEnv, fallback: FilesBa
     return readServerConfig(env, SERVER_CONFIG.HAPPIER_FILES_BACKEND) ?? fallback;
 }
 
-export function getSocketAdapterFromEnv(env: NodeJS.ProcessEnv, fallback: SocketAdapter): SocketAdapter {
+export function getSocketAdapterFromEnv(env: ServerConfigEnv, fallback: SocketAdapter): SocketAdapter {
     const entry = SERVER_CONFIG.HAPPIER_SOCKET_ADAPTER;
     if (readServerConfigRaw(env, entry)) {
         // This caller supplies the flavor's fallback; a malformed explicit adapter cannot enable legacy Redis.

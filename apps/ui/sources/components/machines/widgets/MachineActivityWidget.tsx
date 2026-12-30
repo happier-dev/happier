@@ -1,4 +1,5 @@
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { startOfLocalDayMs } from '@/utils/time/localDay';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import * as React from 'react';
 import { View } from 'react-native';
@@ -182,12 +183,6 @@ function OfflineActivityState(props: Readonly<{ serverId: string; machineId: str
     lastSeenAt={activity?.activeAt ?? null} testID={props.testID} />;
 }
 
-function startOfDay(at: number): number {
-  const date = new Date(at);
-  date.setHours(0, 0, 0, 0);
-  return date.getTime();
-}
-
 function ActivityContent(
   props: Readonly<{
     size: WidgetSizeV1;
@@ -254,7 +249,7 @@ function ActivityContent(
     );
   if (answered.length === 0) {
     if (props.allOffline)
-      return <MachineWidgetState kind="offline" machineName={t('machines.widgets.body.activity.allMachines')} lastSeenAt={null} testID={props.testID} />;
+      return <MachineWidgetState kind="offline" title={t('newSession.allMachinesOffline')} testID={props.testID} />;
     if (single?.offline)
       return (
         <OfflineActivityState
@@ -320,7 +315,7 @@ function ActivityContent(
     );
   }
 
-  const today = startOfDay(Date.now());
+  const today = startOfLocalDayMs(Date.now());
   const todayCount = receipts.filter(
     (receipt) => receipt.entry.at >= today,
   ).length;
@@ -333,14 +328,12 @@ function ActivityContent(
     undoable,
   });
   const shown = receipts.slice(0, ROWS[size]);
-  const openActivity = () => open({ id: 'guard', page: 'activity' });
   const list = (rows: readonly ActivityReceipt[]) => (
     <View accessibilityRole="list">
       {rows.map((receipt) => (
         <ActivityEntryRow
           key={`${receipt.target.machineId}:${receipt.entry.id}`}
           receipt={receipt}
-          onOpen={openActivity}
         />
       ))}
     </View>
@@ -419,7 +412,7 @@ function groupByDay(
 }>[] {
   const groups: { dayStart: number; receipts: ActivityReceipt[] }[] = [];
   for (const receipt of receipts) {
-    const dayStart = startOfDay(receipt.entry.at);
+    const dayStart = startOfLocalDayMs(receipt.entry.at);
     const last = groups[groups.length - 1];
     if (last && last.dayStart === dayStart) last.receipts.push(receipt);
     else groups.push({ dayStart, receipts: [receipt] });
@@ -431,15 +424,16 @@ const ACTIVITY_WEEKDAY = Object.freeze({ weekday: 'long' } as const);
 
 function describeDay(dayStart: number, today: number): string {
   if (dayStart === today) return t('machines.widgets.body.activity.todayGroup');
-  if (dayStart === startOfDay(today - 1))
+  if (dayStart === startOfLocalDayMs(today - 1))
     return t('machines.widgets.body.activity.yesterdayGroup');
   return formatWithCachedDateTimeFormatter(dayStart, undefined, ACTIVITY_WEEKDAY);
 }
 
 /** One receipt through the one Activity row; its way back runs on its own machine (Resume, Start again, Undo). */
 const ActivityEntryRow = React.memo(function ActivityEntryRow(
-  props: Readonly<{ receipt: ActivityReceipt; onOpen: () => void }>,
+  props: Readonly<{ receipt: ActivityReceipt }>,
 ) {
+  const open = useOpenMachinePage(props.receipt.target);
   const wayBack = useGuardWayBack(props.receipt.target);
   return (
     <MachineActivityRow
@@ -449,7 +443,7 @@ const ActivityEntryRow = React.memo(function ActivityEntryRow(
       onWayBack={wayBack.run}
       readOnly={props.receipt.readOnly}
       recipient={props.receipt.recipient}
-      onPress={props.onOpen}
+      onPress={() => open({ id: 'guard', page: 'activity' })}
       {...(props.receipt.place ? { place: props.receipt.place } : {})}
     />
   );

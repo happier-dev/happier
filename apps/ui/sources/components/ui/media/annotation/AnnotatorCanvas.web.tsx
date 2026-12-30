@@ -20,7 +20,8 @@ import { AnnotatorMarkMenu } from './AnnotatorMarkMenu';
 import { MarkShape } from './MarkShape.web';
 import { resolveToolCursor } from './annotatorCursors';
 import { rasterizeBlurPreview } from './flattenImage';
-import { constrainPoint, dragHandle, framedSelectionHandles, resizeRect, SELECTION_HALO, selectionFrame, translateMark, type MarkHandle } from './markEditing';
+import { clipImageRect } from './imageMarkDisclosure';
+import { constrainPoint, dragHandle, framedSelectionHandles, resizeCropFromHandleTravel, SELECTION_HALO, selectionFrame, translateMark, type MarkHandle } from './markEditing';
 import {
   ANNOTATOR_GEOMETRY,
   BOX_HANDLES,
@@ -874,7 +875,7 @@ function AnnotationAnnouncer(props: Readonly<{ annotator: ImageAnnotator }>) {
 
 /** The rect a crop drag proposes: a dragged edge or corner, or a fresh rectangle. Past its far side it flips. */
 function cropDragRect(drag: Extract<Drag, { kind: 'crop' }>, point: ImagePointV1): ImageRectV1 {
-  const rect = drag.handle ? resizeRect(drag.start, drag.handle, point) : rectFromPoints(drag.from, point);
+  const rect = drag.handle ? resizeCropFromHandleTravel(drag.start, drag.handle, drag.from, point) : rectFromPoints(drag.from, point);
   return { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) };
 }
 
@@ -1073,10 +1074,12 @@ const BlurPreview = React.memo(function BlurPreview(
       if (url) URL.revokeObjectURL(url);
     };
   }, [mark.rect, mark.size, source]);
-  const { x, y, width, height } = mark.rect;
+  const region = clipImageRect(mark.rect, source);
+  const { x, y, width, height } = region;
+  if (!width || !height) return null;
   return (
     <g data-mark-id={mark.id}>
-      <path d={rectanglePath(mark.rect)} fill={props.wash} fillOpacity={0.35} />
+      <path d={rectanglePath(region)} fill={props.wash} fillOpacity={0.35} />
       {raster ? (
         <image
           href={raster}
@@ -1089,7 +1092,7 @@ const BlurPreview = React.memo(function BlurPreview(
         />
       ) : (
         <path
-          d={rectanglePath(mark.rect)}
+          d={rectanglePath(region)}
           fill="none"
           stroke={props.outline}
           strokeWidth={1.5 * props.scale}

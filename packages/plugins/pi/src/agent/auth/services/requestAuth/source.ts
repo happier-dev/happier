@@ -306,10 +306,28 @@ function classifyFailure(structured, exact) {
   return structured || exact;
 }
 
-async function reportFailure(failure, exactStatus, material, signal) {
+function readEpochSecondsResetAtMs(seconds) {
+  const millis = seconds * 1000;
+  return seconds > 0 && Number.isSafeInteger(millis) ? millis : undefined;
+}
+
+function readCodexRetryAfterMs(headers) {
+  const value = new Headers(headers).get("retry-after");
+  if (!value) return undefined;
+  const seconds = Number(value);
+  const retryAfterMs = Number.isFinite(seconds)
+    ? Math.trunc(seconds * 1000)
+    : Date.parse(value) - Date.now();
+  // Keep the remaining evidence reportable when Retry-After exceeds the wire bound.
+  return Number.isSafeInteger(retryAfterMs) && retryAfterMs >= 0
+    && retryAfterMs <= 7 * 24 * 60 * 60 * 1000 ? retryAfterMs : undefined;
+}
+
+async function reportFailure(failure, exactStatus, material, signal, timing) {
   const evidence = {
     ...(exactStatus === null ? {} : { httpStatus: exactStatus }),
     ...(failure.providerCode ? { providerCode: failure.providerCode } : {}),
+    ...timing,
     limitCategory: failure.category,
     quotaScope: failure.quotaScope,
     evidenceSource: failure.evidenceSource,
@@ -375,13 +393,32 @@ function wrapProviderStream(providerId, purpose, baseStream) {
           }
 
           let response = null;
+          let resetAtMs;
           let responseEventEscaped = false;
           const attemptOptions = {
             ...options,
             apiKey: accessToken,
             headers: mergeAttemptHeaders(providerId, options.headers, material.headers),
             maxRetries: 0,
-            ...(providerId === "openai-codex" ? { transport: "sse" } : {}),
+            ...(providerId === "openai-codex" ? {
+              transport: "sse",
+              fetch: async (...args) => {
+                const upstream = await (options.fetch ?? globalThis.fetch)(...args);
+                if (upstream.status === 429) {
+                  // Pi's terminal message rounds this timestamp to a duration.
+                  try {
+                    const body = await upstream.clone().json();
+                    const epochSeconds = body?.error?.resets_at;
+                    if (typeof epochSeconds === "number") {
+                      resetAtMs = readEpochSecondsResetAtMs(epochSeconds);
+                    }
+                  } catch {
+                    // Let Pi handle the original response and report its status.
+                  }
+                }
+                return upstream;
+              },
+            } : {}),
             onPayload: replayPayload,
             onResponse: async (observed, responseModel) => {
               response = observed;
@@ -419,9 +456,38 @@ function wrapProviderStream(providerId, purpose, baseStream) {
           )
             ? structuredTerminal
             : null;
+          const refusal = PROVIDER_LIMIT_EVIDENCE.anthropicSubscriptionRefusal;
+          const subscriptionHeaders = providerId === "anthropic" && observedStatus === refusal.status
+            ? new Headers(response.headers) : null;
+          const subscriptionRefusal = !responseEventEscaped
+            && subscriptionHeaders?.get(refusal.header) === refusal.rejected;
+          if (subscriptionRefusal) {
+            resetAtMs = readEpochSecondsResetAtMs(Number(subscriptionHeaders.get(refusal.resetHeader)));
+            const envelope = readStructuredTerminalEnvelope(terminalError.error.errorMessage);
+            terminalError = {
+              ...terminalError,
+              error: {
+                ...terminalError.error,
+                // Pi's transient retry matches text. Give Happier the structured refusal so
+                // the existing connected-account owner can recover the turn.
+                errorMessage: "Provider request failed without a safe automatic continuation.",
+                happierRequestAuthProviderDiagnostic: JSON.stringify({
+                  status: observedStatus,
+                  headers: { [refusal.header]: refusal.rejected },
+                  resetAtMs,
+                  error: envelope?.providerError,
+                }),
+              },
+            };
+          }
           const exact = parseExactTerminalEvidence(providerId, terminalError);
           const structuredFailure =
-            matchedStructuredTerminal?.failure
+            (subscriptionRefusal ? {
+              category: refusal.category,
+              quotaScope: refusal.quotaScope,
+              evidenceSource: { kind: "structured" },
+            } : null)
+            || matchedStructuredTerminal?.failure
             || structuredResponseFailure
             || null;
           const structuredHttpStatus =
@@ -437,12 +503,32 @@ function wrapProviderStream(providerId, purpose, baseStream) {
             && !responseEventEscaped
             && hasReportableEvidence
           ) {
+            if (providerId === "openai-codex" && failure === exact && resetAtMs !== undefined) {
+              // Pi's message rounds the reset. Keep it alongside the vendor's exact timestamp.
+              terminalError = {
+                ...terminalError,
+                error: {
+                  ...terminalError.error,
+                  happierRequestAuthProviderDiagnostic: JSON.stringify({
+                    status: observedStatus,
+                    message: terminalError.error.errorMessage,
+                    resetAtMs,
+                  }),
+                },
+              };
+            }
             try {
               outcome = await reportFailure(
                 failure,
                 structuredHttpStatus ?? failure.httpStatus ?? null,
                 material,
                 options.signal,
+                {
+                  resetAtMs,
+                  ...(providerId === "openai-codex" && observedStatus === 429
+                    ? { retryAfterMs: readCodexRetryAfterMs(response.headers) }
+                    : {}),
+                },
               );
             } catch {
               // Preserve the exact upstream terminal failure when reporting is unavailable.

@@ -297,6 +297,20 @@ describe('an Embed\'s visitor and a stopped cloud computer', () => {
         await chat.home.close();
     });
 
+    it('tells the visitor that nobody can answer while the owner\'s own computer is off, and nothing more once it is on', async () => {
+        const chat = await open();
+        // The person's own computer: no cloud computer behind it that a message could start.
+        await db.managedMachine.delete({ where: { id: chat.row.id } });
+        await chat.send(chat.visitor);
+        expect(await chat.holdFor(chat.visitor)).toBe('waits_for_person');
+        expect(await chat.holdFor(chat.person)).toBeUndefined();
+        // It came on, so the start that waits is on its way.
+        await db.machine.update({ where: { id: chat.guest.id }, data: { active: true, lastActiveAt: new Date() } });
+        expect(await chat.goesOutOnceOn()).toBe(true);
+        expect(await chat.holdFor(chat.visitor)).toBeUndefined();
+        await chat.home.close();
+    });
+
     it('takes the choice from the Embed\'s own key only', async () => {
         const chat = await open();
         const embedConfig = { v: 1, ui: { attachments: true }, newChat: null, organization: { folderId: null, tagIds: [] }, style: null, visitorsMayStartComputer: true };

@@ -101,7 +101,7 @@ export async function replayReviewJourney(journey, run, options = {}) {
     { WorkflowRunWaitSnapshotV1Schema }, { isTerminalAutomationRunStateV3 },
   ] = await Promise.all([
     fromRepo('apps/stack/scripts/utils/dev_targets/service_placement.mjs'),
-    fromRepo('apps/stack/scripts/utils/dev_targets/qa_browser.mjs'),
+    fromRepo('apps/stack/scripts/utils/dev_targets/qa_browser_session.mjs'),
     fromRepo('apps/stack/scripts/stack/stack_environment.mjs'),
     fromRepo('packages/tests/src/testkit/uiE2e/authenticateAndStartDaemon.ts'),
     fromRepo('packages/tests/src/testkit/uiE2e/cliJson.ts'),

@@ -7,6 +7,10 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { CLAUDE_PLUGIN } from '@happier-dev/plugins-claude/manifest';
 import { projectAgentPreflightSessionControlsCatalogEntry } from '@/plugins/projection/registry/agentCatalogEntryHooks';
 import { installEmptyProjectAccountRowsHttpBoundary } from '@/testkit/http/projectAccountRows';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { SessionMcpSelectionV1Schema } from '@happier-dev/protocol/mcp/servers/sessionSelectionV1';
+import axios from 'axios';
 import retained from '../../../../../../packages/protocol/fixtures/0.2-retained-skill-path.json';
 import retainedFrontmatter from '../../../../../../packages/protocol/fixtures/0.2-retained-skill-frontmatter.json';
 import { PromptBundleBodyV1Schema, readSkillBundleContentV1, validatePromptBundleBodyV1AgainstSchemaId } from '@happier-dev/protocol/prompts/library/promptBundleSchemas';
@@ -30,7 +34,16 @@ import { readRequiredRunSkillFailure, resolveRunnerSkills, type ResolveRunnerSki
 import { prepareGeminiNativeMcpShaping } from '../../../../../../packages/plugins/gemini/src/agent/mcp/shaping';
 import { resolveHappierSkillIdentity } from './resolveHappierSkillIdentity';
 import { prepareSessionSkillPlan } from './prepareSessionSkillPlan';
+import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
+import { prepareSessionInputForProviderDispatch } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
+import { buildOpenCodePromptParts } from '../../../../../../packages/plugins/opencode/src/agent/runtime/server/promptParts';
 import { publishRunnerSkillNotice } from './publishRunnerSkillNotice';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { resolveMergedContributionRegistry } from '@/plugins/projection/registry/merged';
 import { createSkillActionExecuteV1 } from '@happier-dev/protocol/prompts/library/skills/skillActionOperations';
 import { SKILL_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
 import type { PromptLibraryArtifactStore, PromptLibraryStoredArtifact } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
@@ -429,6 +442,79 @@ describe('runner skill resolution', () => {
     expect(retired.unavailable).toBe(true);
     expect(retired.delivery).toBeUndefined();
   });
+  it('masks a library skill using the requester launch directories on a cold Machine', async () => {
+    const f = await fixture();
+    const extra = join(f.home, 'extra');
+    const native = join(extra, '.claude', 'skills', 'sample');
+    await mkdir(native, { recursive: true });
+    const nativeSkill = join(native, 'SKILL.md');
+    await writeFile(nativeSkill, '---\nname: sample\n---\nNative');
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'skill-directory-requester' })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null };
+    const settings = { claudeRemoteAdvancedOptionsJson: JSON.stringify({ additionalDirectories: [extra] }) };
+    let admitRequesterSettings = true;
+    const home = createServer((request, response) => {
+      response.setHeader('content-type', 'application/json');
+      if (request.headers.authorization !== `Bearer ${token}`
+        || (!admitRequesterSettings && request.url === '/v1/account/plugin-settings/happier.agent.claude')) {
+        response.statusCode = 403;
+        response.end(JSON.stringify({ error: 'forbidden' }));
+      } else if (request.url === '/v1/account/encryption') {
+        response.end(JSON.stringify({ mode: 'plain', updatedAt: 1 }));
+      } else if (request.url === '/v1/account/plugin-settings/happier.agent.claude') {
+        response.end(JSON.stringify({ status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, values: settings } } }));
+      } else {
+        response.statusCode = 404;
+        response.end(JSON.stringify({ error: 'not_found' }));
+      }
+    });
+    home.listen(0, '127.0.0.1');
+    await once(home, 'listening');
+    try {
+      const address = home.address();
+      if (!address || typeof address === 'string') throw new Error('Missing fixture Home address');
+      const serverHttpBaseUrl = `http://127.0.0.1:${address.port}`;
+      // Keep the existing Project rows stub and send these Account GETs to the fixture Home.
+      const { default: axios } = await import('axios');
+      const homeHttp = axios.create();
+      vi.mocked(axios.get).mockImplementation((url, config) => homeHttp.get(url, config));
+      const runtime = await createAdmittedPluginRuntimeFixture({
+        controller: pluginReloadController, happyHomeDir: f.home,
+        runtimeOptions: {
+          contributes: await resolveMergedContributionRegistry({ happyHomeDir: f.home, pluginIds: ['happier.agent.claude'] }),
+          accountSettingsRecordAdapter: { bindOperation: async () => ({
+            readRecord: async () => ({ status: 'present', revision: 1, values: {
+              claudeRemoteAdvancedOptionsJson: JSON.stringify({ additionalDirectories: [join(f.home, 'installed-account')] }),
+            } }),
+            writeRecord: async () => ({ status: 'unavailable' }),
+          }) },
+        },
+      });
+      try {
+        const contributes = readAgentCatalogSnapshot({ agentId: 'claude' });
+        expect(contributes.catalogEntriesById.claude?.resolveNativeSkillDirectories).toBeUndefined();
+        const prepare = () => runWithServerHttpBaseUrl(serverHttpBaseUrl, () => {
+          const operationContext = createInvocationSavedSecretOperationContextV1({
+            credentials, serverHttpBaseUrl,
+            snapshot: { ...f.input.accountSnapshot!, scopeKey: resolveAccountSettingsScopeKeyForToken(token) },
+            isCurrent: async () => true,
+          });
+          return resolveRunnerSkills({ ...f.input, credentials, operationContext, agentId: 'claude', contributes }, {
+            artifacts: f.artifacts, ensureSessionDir: request => f.store.ensureSkillSessionDir(request),
+          });
+        });
+        const result = await prepare();
+        expect.soft(result.plan.items).toContainEqual(expect.objectContaining({
+          skillId: 'library', state: 'masked_by_native', maskedBy: { path: nativeSkill },
+        }));
+        admitRequesterSettings = false;
+        expect(await prepare()).toMatchObject({ unavailable: true, plan: { items: [] } });
+      } finally { await runtime.dispose(); }
+    } finally {
+      await new Promise<void>((resolve, reject) => home.close(error => error ? reject(error) : resolve()));
+    }
+  });
+
   it('uses Agent-owned effective launch directories for native masking and disables', async () => {
     const f = await fixture();
     const extra = join(f.home, 'extra');
@@ -483,6 +569,88 @@ describe('runner skill resolution', () => {
     expect(result.delivery?.items).toContainEqual(expect.objectContaining({ skillId, name: 'check' }));
     expect(await readFile(join(result.delivery!.skillsRoot, 'check', 'SKILL.md'), 'utf8')).toContain('Plugin instructions');
   });
+  it('sends the explicitly selected indexed library skill with the first OpenCode input', async () => {
+    const { input, artifacts } = await fixture();
+    const skills = await resolveRunnerSkills({
+      ...input,
+      agentId: 'opencode',
+      contributes: undefined,
+      sessionMetadata: { skillSelectionV1: {
+        v: 1, forceIncludeSkillIds: ['library'], forceExcludeSkillIds: [], excludeNativeSkillNames: [],
+      } },
+    }, { artifacts });
+    expect(skills.indexItems).toContainEqual(expect.objectContaining({ skillId: 'library', name: 'sample' }));
+    const skillMention = {
+      kind: MENTION_KIND_V1.skill, ref: buildMentionRefForKindV1(MENTION_KIND_V1.skill, 'library'),
+      token: '$sample', start: 0, end: 7,
+    };
+    const listSkills = vi.fn(async () => ({ supported: true, skills: [] }));
+    const prepare = (ref: string) => prepareSessionInputForProviderDispatch({
+      prompt: { text: '$sample review', localId: 'first-input', structuredInput: { v: 1, mentions: [{ ...skillMention, ref }] } },
+      transformedUserText: '$sample review',
+      providerNativeCommand: false,
+      signal: new AbortController().signal,
+      localId: 'first-input',
+      services: { catalogs: {
+        readIndexedSkill: (id) => skills.readIndexedSkill?.(id),
+        listSkills,
+      } },
+    });
+    const prepared = await prepare(skillMention.ref);
+    const parts = await buildOpenCodePromptParts({ text: prepared.requiredPrompt, structuredInput: prepared.structuredInput });
+    expect(parts).toEqual([{ type: 'text', text: expect.stringContaining('Full body') }]);
+    expect(listSkills).not.toHaveBeenCalled();
+    await expect(prepare(buildMentionRefForKindV1(MENTION_KIND_V1.skill, 'different-id')))
+      .rejects.toMatchObject({ code: 'mention_reference_unresolved' });
+    expect(listSkills).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses explicit Run Skills and inherits pending parent Skill conversion for an MCP-only Run', async () => {
+    const { input, artifacts, store } = await fixture();
+    const { credentials: _credentials, accountSnapshot, operationContext: _context, ...common } = input;
+    if (!accountSnapshot) throw new Error('Missing fixture Account');
+    const accountId = 'skill-run-requester';
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null };
+    const serverHttpBaseUrl = 'https://skill-run-requester.test';
+    const get = vi.mocked(axios.get);
+    const post = vi.mocked(axios.post);
+    const getAccount = get.getMockImplementation()!;
+    const postAccount = post.getMockImplementation()!;
+    get.mockImplementation(async (url, config) => url.endsWith('/v1/account/encryption/currentness')
+      ? { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } }
+      : getAccount(url, config));
+    post.mockImplementation(async (url, data, config) => {
+      if (!url.endsWith('/v1/artifacts/read')) return postAccount(url, data, config);
+      expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+      return artifactReadResponse(data, id => id === 'off' ? {
+        id, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
+        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        header: encodePlainArtifactStoredContent(bundle('off', 'off').header),
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+      } : null);
+    });
+    const operationContext = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createInvocationSavedSecretOperationContextV1({
+      credentials, serverHttpBaseUrl,
+      snapshot: { ...accountSnapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(token) },
+      isCurrent: async () => true,
+    }));
+    const sessionMetadata = {
+      work: { promptStack: [{ id: 'legacy-skill', enabled: true, placement: 'system_append',
+        ref: { kind: 'bundle', artifactId: 'off' } }] },
+    };
+    const prepare = (runId: string, capabilitySelection: ResolveRunnerSkillsInput['capabilitySelection']) =>
+      resolveRunnerSkills({ ...common, ownerKey: `session/runs/${runId}`, sessionMetadata,
+        run: { kind: 'requester', operationContext }, capabilitySelection },
+      { artifacts, ensureSessionDir: request => store.ensureSkillSessionDir(request) });
+    const inherited = await prepare('inherit', { mcp: SessionMcpSelectionV1Schema.parse({ forceIncludeServerIds: ['server'] }) });
+    expect(inherited.delivery?.items.map(item => item.skillId).sort()).toEqual(['library', 'off']);
+    const overridden = await prepare('explicit', { skills: {
+      v: 1, forceIncludeSkillIds: [], forceExcludeSkillIds: ['off'], excludeNativeSkillNames: [],
+    } });
+    expect(overridden.delivery?.items.map(item => item.skillId)).toEqual(['library']);
+  });
+
   it('uses the retained requester skill-rules revision before reading any skill content', async () => {
     const f = await fixture();
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'skills-requester' })).toString('base64url')}.signature`;
@@ -824,13 +992,17 @@ describe('runner skill resolution', () => {
     const startSkills: StartSkills = { chosen: [{ skillId: 'chosen', name: 'chosen', digest: 'version' }, { skillId: 'by-rule', name: 'by-rule', digest: 'version', rule: true },
       { skillId: 'also-by-rule', name: 'also-by-rule', digest: 'version', rule: true }], incomplete: true,
       contents: new Map(['chosen', 'by-rule', 'also-by-rule'].map(content)) };
-    const prepare = (forced: Partial<Record<'forceIncludeSkillIds' | 'forceExcludeSkillIds', string[]>> | null, ownerKey = 'session/runs/run') => resolveRunnerSkills({
+    const prepare = (forced: Partial<Record<'forceIncludeSkillIds' | 'forceExcludeSkillIds', string[]>> | null,
+      ownerKey = 'session/runs/run', mcp?: ReturnType<typeof SessionMcpSelectionV1Schema.parse>) => resolveRunnerSkills({
       ...common, ownerKey, sessionMetadata: null, run: { kind: 'sealed', startSkills },
-      ...(forced ? { capabilitySelection: { skills: { v: 1, forceIncludeSkillIds: [], forceExcludeSkillIds: [], excludeNativeSkillNames: [], ...forced } } } : {}) },
+      ...(forced ? { capabilitySelection: { skills: { v: 1, forceIncludeSkillIds: [], forceExcludeSkillIds: [], excludeNativeSkillNames: [], ...forced } } }
+        : mcp ? { capabilitySelection: { mcp } } : {}) },
       { ensureSessionDir: value => store.ensureSkillSessionDir(value) });
     const session = await prepare(null, input.ownerKey);
     expect([...session.selectedIds!].sort()).toEqual(['also-by-rule', 'by-rule', 'chosen']);
     expect(session.incomplete).toBe(true);
+    const mcpOnly = await prepare(null, 'session/runs/mcp-only', SessionMcpSelectionV1Schema.parse({ forceIncludeServerIds: ['server'] }));
+    expect(mcpOnly.delivery?.items.map(item => item.skillId).sort()).toEqual(['also-by-rule', 'by-rule', 'chosen']);
     const run = await prepare({ forceIncludeSkillIds: ['chosen'], forceExcludeSkillIds: ['also-by-rule'] });
     expect(run.delivery?.items.map(item => item.skillId).sort()).toEqual(['by-rule', 'chosen']);
     expect((await prepare({})).delivery?.items.map(item => item.skillId).sort()).toEqual(['also-by-rule', 'by-rule']);

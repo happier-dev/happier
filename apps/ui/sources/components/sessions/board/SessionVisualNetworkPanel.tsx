@@ -20,6 +20,7 @@ import { parseSessionVisualNetworkOrigins, type SessionVisualNetworkChoice } fro
 export function SessionVisualNetworkPanel(props: Readonly<{
     /** The network the visual holds now; `null` when its stored policy cannot be read. */
     current: SessionVisualNetworkChoice | null;
+    networkOffNote?: string | undefined;
     onSave: (choice: SessionVisualNetworkChoice) => Promise<WidgetSetupSubmitResult>;
     onClose: () => void;
     testID: string;
@@ -70,8 +71,8 @@ export function SessionVisualNetworkPanel(props: Readonly<{
             hint={t('sessionBoard.item.network.hint')}
             testID={props.testID}
             onCancel={props.onClose}
-            // Sharing a public link stays possible with None; beside chosen sites the same line would misread.
-            note={state === 'pending' ? t('widgetAdd.areaApprovalPending') : mode === 'none' ? t('sessionBoard.item.network.shareOffNote') : null}
+            note={state === 'pending' ? t('widgetAdd.areaApprovalPending')
+                : mode === 'none' ? props.networkOffNote ?? t('sessionBoard.item.network.shareOffNote') : null}
             error={state === 'failed' ? failure ?? t('sessionBoard.item.network.failed') : null}
             primary={state === 'pending'
                 ? { label: t('common.done'), onPress: props.onClose }

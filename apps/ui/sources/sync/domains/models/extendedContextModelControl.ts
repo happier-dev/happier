@@ -3,10 +3,12 @@ import type { SessionConfigOptionControl } from '@/sync/domains/sessionControl/c
 
 import type { ModelOption } from './modelOptions';
 
+type ExtendedContextModel = Pick<ModelOption, 'value' | 'extendedContextModelId'>;
+
 export const EXTENDED_CONTEXT_MODEL_TOGGLE_OPTION_ID = 'extended_context_model';
 
 export function buildExtendedContextModelControl(params: Readonly<{
-    model: ModelOption | null | undefined;
+    model: ExtendedContextModel | null | undefined;
     effectiveModelId: string | null | undefined;
 }>): SessionConfigOptionControl | null {
     const extendedContextModelId = params.model?.extendedContextModelId;
@@ -26,7 +28,7 @@ export function buildExtendedContextModelControl(params: Readonly<{
 }
 
 export function resolveExtendedContextModelIdForToggle(params: Readonly<{
-    model: ModelOption | null | undefined;
+    model: ExtendedContextModel | null | undefined;
     enabled: boolean;
 }>): string | null {
     if (!params.model?.extendedContextModelId) return null;

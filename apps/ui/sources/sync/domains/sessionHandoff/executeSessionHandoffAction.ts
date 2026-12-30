@@ -6,12 +6,19 @@ import { SESSION_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/acti
 import { projectSessionHandoffFailureDetails } from '@happier-dev/protocol/actions/specs/session/lifecycle';
 import type { OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
-import { SessionHandoffSourceStoppedV1Schema } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
+import { SessionHandoffCancellationDetailsV1Schema, SessionHandoffSourceStoppedV1Schema } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
+import { MachineAvailabilityDiagnosticV1Schema, type MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 
 /** The receiving Machine's typed refusal of a bare handoff that its isolation policy would sandbox (CLI `sessionHandoff/handlers.ts`). */
 export const SESSION_HANDOFF_SANDBOX_PRESET_REQUIRED = 'handoff_target_requires_sandbox_preset';
 /** The receiving Machine's Agent can't open what this Session would send. Decided before anything starts. */
 export const SESSION_HANDOFF_AGENT_VERSION_UNSUPPORTED = 'handoff_target_agent_version_unsupported';
+
+export function isSessionHandoffExistingStateRefusal(
+  errorCode: string | null | undefined,
+): errorCode is 'existing_session_state_unavailable' | 'existing_session_state_unsupported' {
+  return errorCode === 'existing_session_state_unavailable' || errorCode === 'existing_session_state_unsupported';
+}
 
 type ExecuteAction = (actionId: 'session.handoff', input: unknown, context?: ActionExecutorContext) => Promise<ActionExecuteResult>;
 
@@ -36,8 +43,10 @@ export type ExecuteSessionHandoffActionResult =
       errorCode?: string;
       failureCause?: ActionFailureCauseV1;
       effectAttempted?: boolean;
-      details?: Extract<OpenProjectResultV1, { kind: 'refused' }>;
+      details?: Extract<OpenProjectResultV1, { kind: 'refused' }> |
+        Readonly<{ diagnostic: MachineAvailabilityDiagnosticV1; machineDisplayName?: string }>;
       recovery?: ReturnType<typeof SessionHandoffSourceStoppedV1Schema.parse>;
+      cancellation?: ReturnType<typeof SessionHandoffCancellationDetailsV1Schema.parse>;
       workspacePreparation?: Extract<WorkspaceSyncPrepareBetweenResultV1, { ok: false }>;
     }>;
 
@@ -64,17 +73,26 @@ export async function executeSessionHandoffAction(
   );
   if (!actionResult.ok) {
     const handoffDetails = projectSessionHandoffFailureDetails(SESSION_HANDOFF_ACTION_ID_V1, actionResult);
+    const cancellation = actionResult.errorCode === 'cancelled'
+      ? SessionHandoffCancellationDetailsV1Schema.safeParse(handoffDetails).data
+      : undefined;
     const recovery = SessionHandoffSourceStoppedV1Schema.safeParse(readRecord(actionResult.details).handoffRecovery).data;
     const detail = args.workspaceAction?.kind === 'linked_workspace'
       ? WorkspaceSyncPrepareBetweenResultV1Schema.safeParse(actionResult.details)
       : null;
+    const carried = readRecord(actionResult.details);
+    const diagnostic = actionResult.errorCode === 'target_unavailable'
+      ? MachineAvailabilityDiagnosticV1Schema.safeParse(carried.diagnostic ?? actionResult.details).data : undefined;
     return {
       ok: false,
       error: normalizeNonEmptyString(actionResult.error) ?? 'failed_to_start_session_handoff',
       ...(actionResult.failureCause ? { failureCause: actionResult.failureCause } : {}),
       ...(actionResult.effectAttempted === undefined ? {} : { effectAttempted: actionResult.effectAttempted }),
       ...(handoffDetails && 'kind' in handoffDetails ? { details: handoffDetails } : {}),
+      ...(diagnostic ? { details: { diagnostic,
+        ...(typeof carried.machineDisplayName === 'string' ? { machineDisplayName: carried.machineDisplayName } : {}) } } : {}),
       ...(recovery ? { recovery } : {}),
+      ...(cancellation ? { cancellation } : {}),
       ...(normalizeNonEmptyString(actionResult.errorCode) ? { errorCode: actionResult.errorCode } : {}),
       ...(detail?.success && !detail.data.ok ? { workspacePreparation: detail.data } : {}),
     };

@@ -79,6 +79,52 @@ it('streams Activity receipts through the consumed hook without acquiring a Guar
     await hook.unmount();
 });
 
+it('reopens a parked Today watch at local midnight without a journal change', async () => {
+    const serverId = await home.addHome({ name: 'Guard viewer day', serverUrl: 'https://guard-viewer-day.test',
+        serverIdentityId: 'srv_guard_viewer_day', accountId: 'owner', currentAccount: true });
+    const query = { serverId, machineId: 'machine', expectedAccountId: 'owner', range: 'today', filter: 'all' } as const;
+    const dayStartMs = new Date(2026, 11, 27).getTime();
+    const midnight = new Date(2026, 11, 28).getTime();
+    const list = { entries: [], counts: { stopped: 0, cleanedUp: 0, needsLook: 0, others: 0 }, asOf: midnight };
+    const parked = createDeferred<void>();
+    network.rpc.mockImplementation(async ({ method, payload, signal }: {
+        method: string; payload: { dayStartMs?: number; since?: number }; signal?: AbortSignal;
+    }) => {
+        if (method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST) {
+            expect(payload.dayStartMs).toBe(dayStartMs);
+            return list;
+        }
+        expect(method).toBe(RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH);
+        if (payload.dayStartMs === undefined) return { changed: true, since: 2, list };
+        if (payload.since === undefined) {
+            expect(payload.dayStartMs).toBe(midnight);
+            return { changed: true, since: 2, list };
+        }
+        expect(payload).toMatchObject({ dayStartMs, since: 2 });
+        return new Promise((_resolve, reject) => {
+            signal?.addEventListener('abort', () => reject(new Error('Watch cancelled')), { once: true });
+            parked.resolve();
+        });
+    });
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(midnight - 1);
+    try {
+        const machine = createAnsweredMachineFixture({ id: 'machine', activeAt: Date.now(), isShared: false });
+        const publish = (record: typeof machine) => storage.setState({
+            machines: {}, machineListByServerId: { [serverId]: [record] }, machineListStatusByServerId: { [serverId]: 'idle' },
+        });
+        publish(machine);
+        expect(await guardRpc.watchMachineGuardActivityViaMachineRpc(query)).toEqual({ ok: true, value: { changed: true, since: 2, list } });
+        expect(network.rpc.mock.calls.at(-1)?.[0].payload).not.toHaveProperty('dayStartMs');
+        publish({ ...machine, operationProtocolCapabilities: { guardActivityViewerDay: { protocolVersions: [1] } } });
+        expect(await guardRpc.fetchMachineGuardActivityViaAction(query)).toEqual({ ok: true, value: list });
+        const pending = guardRpc.watchMachineGuardActivityViaMachineRpc({ ...query, since: 2 });
+        await parked.promise;
+        await vi.advanceTimersByTimeAsync(1);
+        expect(await pending).toEqual({ ok: true, value: { changed: true, since: 2, list } });
+    } finally { vi.useRealTimers(); }
+});
+
 it('distinguishes unavailable transport from missing Guard operations across reads, watches and Keep running', async () => {
     const serverId = await home.addHome({ name: 'Guard predecessor', serverUrl: 'https://guard-predecessor.test',
         serverIdentityId: 'srv_guard_predecessor', accountId: 'owner', currentAccount: true });
@@ -98,7 +144,8 @@ it('distinguishes unavailable transport from missing Guard operations across rea
     const failureCause = { phase: 'dispatch' as const, errorClass: 'RpcError' as const, errorCode: RPC_ERROR_CODES.FORBIDDEN, httpStatus: 403 };
     network.rpc.mockRejectedValue(new RpcError('Forbidden', RPC_ERROR_CODES.FORBIDDEN, failureCause));
     const failure = { ok: false, reason: 'request_failed', errorCode: RPC_ERROR_CODES.FORBIDDEN, failureCause };
-    expect(await guardRpc.fetchMachineGuardViewViaAction(input)).toEqual(failure);
+    // The Action names its request, so a failure can be found again in the logs.
+    expect(await guardRpc.fetchMachineGuardViewViaAction(input)).toEqual({ ...failure, requestId: expect.any(String) });
     expect(await guardRpc.watchMachineGuardViaMachineRpc(input)).toEqual(failure);
 });
 

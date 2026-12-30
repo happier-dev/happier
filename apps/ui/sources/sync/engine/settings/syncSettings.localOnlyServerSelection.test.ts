@@ -97,6 +97,7 @@ function opened(input: AccountSettingsV2UpdateRequest): unknown {
         material: { type: 'dataKey', machineKey }, ciphertext: input.content.c })?.value : input.content?.v;
 }
 function run(requested: Partial<Settings> = {}, latest = true) {
+    pending = { ...pending, ...requested };
     return syncSettings({ credentials, encryption, settingsScope: scope, pendingSettings: requested,
         ...(latest ? { getPendingSettings: () => pending } : {}),
         clearPendingSettings: next => { pending = next; cleared.push(next); },
@@ -199,7 +200,7 @@ describe('syncSettings local-only settings through the real captured Home and st
         expect(settingsRequests().map(request => request.method)).toEqual(['GET']);
     });
     it('clears only committed pending keys after the actual Settings acknowledgement', async () => {
-        pending = { analyticsOptOut: true, sessionListIdentityDisplay: 'avatar' };
+        afterPost = () => { pending = { ...pending, sessionListIdentityDisplay: 'avatar' }; return { success: true, version: 5 }; };
         await run({ analyticsOptOut: true });
         expect(pending).toEqual({ sessionListIdentityDisplay: 'avatar' });
         expect(opened(posts[0]!)).toMatchObject({ analyticsOptOut: true });

@@ -242,10 +242,10 @@ export function HappierLiveStreamInputLayer(props: Readonly<{
         dispatchMapped(mapperRef.current!.map({ phase, point: readEventPoint(event), at: readTimestampMs(event),
             touches: readMultiTouch(event) }, latestContext.current));
     }, [dispatchMapped, inputAccepted]);
-    const handleGrant = React.useCallback((event: GestureResponderEvent) => {
+    const handleGrant = React.useCallback(() => {
         captureRef.current?.focus();
-        handleInput('start', event);
-    }, [handleInput]);
+    }, []);
+    const handleStart = React.useCallback((event: GestureResponderEvent) => handleInput('start', event), [handleInput]);
     const handleMove = React.useCallback((event: GestureResponderEvent) => handleInput('move', event), [handleInput]);
     const handleRelease = React.useCallback((event: GestureResponderEvent) => handleInput('end', event), [handleInput]);
     const handleCancel = React.useCallback((event: GestureResponderEvent) => handleInput('cancel', event), [handleInput]);
@@ -414,6 +414,7 @@ export function HappierLiveStreamInputLayer(props: Readonly<{
             }}
             onLayout={handleLayout}
             onResponderGrant={handleGrant}
+            onResponderStart={handleStart}
             onResponderMove={handleMove}
             onResponderRelease={handleRelease}
             onResponderTerminate={handleCancel}

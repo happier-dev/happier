@@ -10,6 +10,8 @@ import {
 export {
   extractFirstScannedSshKnownHostLine,
   parseSshKnownHostLine,
+  parseKnownHostsText,
+  splitKnownHostsHostToken,
   resolveSshKnownHostTrust,
   type ParsedSshKnownHostLine,
   type ResolvedSshHostTrust,

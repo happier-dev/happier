@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { BrokerEntrySuccessV1Schema, BrokerSavedSecretReportPurposeV1Schema, computeBrokerEntryDigestV1, SignedBrokerEntryV1Schema } from '../../broker/brokerEntryV1.js';
 import { SavedSecretPasskeySourceV1Schema } from './savedSecretPasskeySourceV1.js';
 export { SavedSecretPasskeySourceV1Schema, type SavedSecretPasskeySourceV1 } from './savedSecretPasskeySourceV1.js';
 export { parseSavedSecretPasskeyImportV1, type SavedSecretPasskeyImportResultV1 } from './savedSecretPasskeyImportV1.js';
@@ -12,6 +13,7 @@ import {
 import { SecretStringV1Schema } from '../../crypto/settingsSecretStringSchemasV1.js';
 import { SavedSecretSchema } from '../../profiles/backendProfileSchema.js';
 import { PluginIdSchema } from '../../plugins/pluginId.js';
+import { PluginWebhookEndpointIdV1Schema } from '../../plugins/webhooks/endpointV1.js';
 import { PluginContributionIdentityV1Schema } from '../../plugins/contributionIdentity.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { PluginSecretSourceFieldV1Schema } from '../../plugins/contributions/secretSources.js';
@@ -95,11 +97,10 @@ export const HostedWorkerSecretPurposeV1Schema = z.enum([
   'voice_mint',
   'webhook_ingress',
   'channel_status_notice',
-  'telegram_automation_result',
+  ...BrokerSavedSecretReportPurposeV1Schema.options,
   'cloud_machine_wake',
   'cloud_session',
   'api_deploy',
-  'data_view_query',
   'hosted_home_provision',
   'growth_gsc_sync',
   'growth_x_publish',
@@ -135,6 +136,37 @@ export function isHostedWorkerConsentAllowedOnE2eeAccount(consent: HostedWorkerS
       || consent.purpose.startsWith('growth_'));
 }
 
+export const HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1 = { service: 'always_on', purpose: 'api_deploy' } as const;
+
+export function isHostedDeploymentSavedSecretConsentV1(consent: HostedWorkerSecretConsentV1): boolean {
+  return consent.service === HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1.service
+    && consent.purpose === HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1.purpose;
+}
+
+type BrokerSavedSecretReportPurposeV1 = z.infer<typeof BrokerSavedSecretReportPurposeV1Schema>;
+export type BrokerHostedSavedSecretConsentV1 = Readonly<{
+  service: typeof HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1.service;
+  purpose: typeof HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1.purpose | BrokerSavedSecretReportPurposeV1;
+}>;
+
+export function isBrokerHostedSavedSecretConsentV1(consent: HostedWorkerSecretConsentV1): consent is BrokerHostedSavedSecretConsentV1 {
+  return isHostedDeploymentSavedSecretConsentV1(consent)
+    || (consent.service === HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1.service
+      && BrokerSavedSecretReportPurposeV1Schema.safeParse(consent.purpose).success);
+}
+
+/** Apply the same purpose default to signed entries and their catalog marker. */
+export function readBrokerSavedSecretConsentV1(ref: Readonly<{ purpose?: BrokerSavedSecretReportPurposeV1 }>): BrokerHostedSavedSecretConsentV1 {
+  return { service: HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1.service,
+    purpose: ref.purpose ?? HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1.purpose };
+}
+
+export const HomeCloudSessionEmailEndpointV1Schema = lazyZodSchema(() => z.strictObject({
+  mailbox: z.string().check(z.minLength(1)),
+  receivingAddress: z.string().check(z.minLength(1)),
+}));
+export type HomeCloudSessionEmailEndpointV1 = Readonly<z.infer<typeof HomeCloudSessionEmailEndpointV1Schema>>;
+
 export function isHomeCloudSessionConsent(consent: HostedWorkerSecretConsentV1): boolean {
   return consent.service === 'always_on' && consent.purpose === 'cloud_session';
 }
@@ -152,6 +184,30 @@ export const HostedWorkerSecretPinV1Schema = lazyZodSchema(() => z.strictObject(
 }));
 export type HostedWorkerSecretPinV1 = Readonly<z.infer<typeof HostedWorkerSecretPinV1Schema>>;
 
+const SavedSecretBrokerDigestV1Schema = lazyZodSchema(() => z.pick(BrokerEntrySuccessV1Schema, { entryDigest: true }));
+const SavedSecretBrokerMarkerV1Schema = lazyZodSchema(() => z.extend(SavedSecretBrokerDigestV1Schema, {
+  purpose: z.optional(BrokerSavedSecretReportPurposeV1Schema),
+}));
+
+export const SavedSecretBrokerEntryV1Schema = lazyZodSchema(() => z.extend(SavedSecretBrokerDigestV1Schema, {
+  signedEntry: SignedBrokerEntryV1Schema,
+}).check(z.refine(({ entryDigest, signedEntry }) => 'savedSecret' in signedEntry.entry.ref
+  && computeBrokerEntryDigestV1(signedEntry.entry) === entryDigest)));
+export type SavedSecretBrokerEntryV1 = Readonly<z.infer<typeof SavedSecretBrokerEntryV1Schema>>;
+
+export function projectSavedSecretBrokerMarkerV1(entry: SavedSecretBrokerEntryV1) {
+  const { ref } = entry.signedEntry.entry;
+  return { entryDigest: entry.entryDigest, ...('savedSecret' in ref && ref.purpose ? { purpose: ref.purpose } : {}) };
+}
+
+export function matchesSavedSecretBrokerMarkerV1(
+  marker: z.infer<typeof SavedSecretBrokerMarkerV1Schema> | undefined,
+  entry: SavedSecretBrokerEntryV1 | undefined,
+): boolean {
+  const expected = entry ? projectSavedSecretBrokerMarkerV1(entry) : undefined;
+  return marker?.entryDigest === expected?.entryDigest && marker?.purpose === expected?.purpose;
+}
+
 const InlineSavedSecretResourceContentV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   name: SavedSecretSchema.shape.name,
@@ -162,6 +218,7 @@ const InlineSavedSecretResourceContentV1Schema = lazyZodSchema(() => z.strictObj
    * A hosted worker read is authorized ONLY when the exact `(service, purpose)` pair is listed here.
    */
   hostedWorkerConsents: z.optional(z.array(HostedWorkerSecretConsentV1Schema)),
+  brokerEntry: z.optional(SavedSecretBrokerEntryV1Schema),
   /** Legacy boolean field kept optional for backwards-compatible parsing of older rows. */
   allowHostedWorkerUse: z.optional(z.boolean()),
   createdByPlugin: CreatedByPluginSchema,
@@ -169,6 +226,9 @@ const InlineSavedSecretResourceContentV1Schema = lazyZodSchema(() => z.strictObj
 
 export const SavedSecretResourceContentV1Schema = lazyZodSchema(() => z.union([
   InlineSavedSecretResourceContentV1Schema,
+  z.strictObject({ v: z.literal(4), name: SavedSecretSchema.shape.name,
+    kind: SavedSecretSchema.shape.kind._zod.def.innerType,
+    brokerEntry: z.optional(SavedSecretBrokerEntryV1Schema), createdByPlugin: CreatedByPluginSchema }),
   z.strictObject({ v: z.literal(2), name: SavedSecretSchema.shape.name,
     kind: SavedSecretSchema.shape.kind._zod.def.innerType, source: SavedSecretExternalSourceV1Schema,
     createdByPlugin: CreatedByPluginSchema }),
@@ -179,6 +239,7 @@ export const SavedSecretResourceContentV1Schema = lazyZodSchema(() => z.union([
     source: z.strictObject({ kind: z.literal('qualified-connected-account'), ref: asProtocolZod(QualifiedConnectedAccountRefSchema) }),
     hostedWorkerConsents: z.array(HostedWorkerSecretConsentV1Schema),
     cloudSessionCredential: z.optional(HomeCloudSessionCredentialCopyV1Schema),
+    cloudSessionEmailEndpoints: z.optional(z.record(PluginWebhookEndpointIdV1Schema, HomeCloudSessionEmailEndpointV1Schema)),
     /**
      * Happier made this entry itself to hold the person's Allow for Cloud Sessions, so the Home removes it with that
      * Allow. The Home drops the mark when the person renames the entry; no one can add it to an existing one.
@@ -195,8 +256,13 @@ export const SavedSecretResourceContentV1Schema = lazyZodSchema(() => z.union([
       message: 'Cloud Session consent requires an always-on qualified Connected Account',
     });
   }
-  if (content.v === 3 && content.cloudSessionCredential && !content.hostedWorkerConsents.some(isHomeCloudSessionConsent)) {
-    context.addIssue({ code: 'custom', path: ['cloudSessionCredential'], message: 'Cloud Session consent is required' });
+  if (content.v === 3 && !content.hostedWorkerConsents.some(isHomeCloudSessionConsent)) {
+    if (content.cloudSessionCredential) {
+      context.addIssue({ code: 'custom', path: ['cloudSessionCredential'], message: 'Cloud Session consent is required' });
+    }
+    if (content.cloudSessionEmailEndpoints) {
+      context.addIssue({ code: 'custom', path: ['cloudSessionEmailEndpoints'], message: 'Cloud Session consent is required' });
+    }
   }
   const issue = inspectAccountSettingValueBounds(
     content,
@@ -210,7 +276,7 @@ export type SavedSecretResourceContentV1 = Readonly<
 >;
 
 export function describeSavedSecretResourceContentV1(content: SavedSecretResourceContentV1): SavedSecretStorageDescriptorV1 {
-  if (content.v === 1) return { kind: 'value' };
+  if (content.v === 1 || content.v === 4) return { kind: 'value' };
   if (content.v === 3) return { kind: 'connectedAccount' };
   return content.source.kind === 'passkey' ? { kind: 'passkey' }
     : { kind: 'external', provider: content.source.contribution };
@@ -242,15 +308,22 @@ export const SavedSecretResourceStoredContentV1Schema = lazyZodSchema(() => z.di
   z.strictObject({
     t: z.literal('plain'),
     v: SavedSecretResourceContentV1Schema,
+    ownerProof: z.optional(z.unknown()),
     storage: z.optional(SavedSecretStorageDescriptorV1Schema),
+    broker: z.optional(SavedSecretBrokerMarkerV1Schema),
   }),
   z.strictObject({
     t: z.literal('encrypted'),
     c: CanonicalPaddedBase64Schema,
     storage: z.optional(SavedSecretStorageDescriptorV1Schema),
     homeCopy: z.optional(SavedSecretHomeCopyV1Schema),
+    broker: z.optional(SavedSecretBrokerMarkerV1Schema),
   }),
-]));
+]).check(z.refine(content => {
+  if (content.t === 'encrypted') return !(content.broker && content.homeCopy);
+  if (content.v.v === 1 && content.v.brokerEntry) return false;
+  return matchesSavedSecretBrokerMarkerV1(content.broker, content.v.v === 4 ? content.v.brokerEntry : undefined);
+})));
 
 export type SavedSecretResourceStoredContentV1 = Readonly<
   z.infer<typeof SavedSecretResourceStoredContentV1Schema>

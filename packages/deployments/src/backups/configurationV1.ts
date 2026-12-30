@@ -3,6 +3,7 @@ import { isRecord } from '@happier-dev/protocol/common/records';
 import { readDeploymentBackupManagedTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { parseDeploymentComposeSourceV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { isBackupVaultDestinationRefV1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
 
 import { readSQLiteRuntimeAvailabilityV1, type SQLiteRuntimeUnavailableV1 } from './sqliteRuntime.js';
 import type { DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
@@ -65,12 +66,22 @@ export async function readDeploymentDataOutsideBackupV1(content: Pick<Deployment
     sources: DeploymentBackupConfigurationV1['sources']): Promise<DeploymentDataOutsideBackupV1> {
     const data = content.template?.data ?? [];
     const copied = new Set(sources.map(source => source.service));
-    const databases = data.map(row => row.service).filter(service => !copied.has(service));
-    // A database is named once, by its service, and its dump stands for the volume beneath it.
-    const named = new Set([...databases, ...sources.flatMap(source => source.kind === 'dump' ? [source.service] : [])]);
+    const dumps = new Set(sources.flatMap(source => source.kind === 'dump' ? [source.service] : []));
     const seen = new Set(sources.flatMap(source => source.kind === 'volume' ? [source.volume] : []));
+    const catalogVolumes = content.template?.volumes ?? [];
+    const databases = data.map(row => row.service).filter(service => {
+        if (dumps.has(service)) return false;
+        const mounts = catalogVolumes.filter(volume => volume.service === service);
+        return mounts.length ? mounts.some(volume => !seen.has(volume.id)) : !copied.has(service);
+    });
+    // The database label stands for its catalog mounts. Other mounts on that service are independent.
+    const named = new Set([...databases, ...dumps]);
     const volumes = (await readDefinitionVolumes(content)).filter(({ service, volume }) => {
-        if (named.has(service) || seen.has(volume)) return false;
+        if (seen.has(volume)) return false;
+        if (named.has(service)) {
+            const mounts = catalogVolumes.filter(entry => entry.service === service);
+            if (!mounts.length || mounts.some(entry => entry.id === volume)) return false;
+        }
         seen.add(volume);
         return true;
     });
@@ -144,14 +155,22 @@ export function prepareDeploymentBackupRetentionV1(input: Readonly<{ currentBack
 }
 
 /**
- * Whether a copy is where this Environment backs up now. The saved backup credentials open only that place, so a copy
- * made before the destination changed can't be read; without a saved destination there is nothing to compare with.
+ * Whether a copy matches the Environment's current backup place. Without a saved destination there is nothing to compare.
  */
 export function isDeploymentBackupInSavedPlaceV1(copy: Pick<DeploymentBackupConfigurationV1, 'destinationRef' | 'config'>,
     saved: DeploymentEnvironmentBackupV1 | undefined): boolean {
     if (!saved || 'notNeeded' in saved) return true;
     return sameStrictJsonValue({ destinationRef: copy.destinationRef, config: copy.config },
         { destinationRef: saved.destinationRef, config: saved.config });
+}
+
+/**
+ * A recorded Vault can use the requester's Vault reader after the backup place changes.
+ * Other copies need matching saved destination settings. Actual read access is decided when the repository opens.
+ */
+export function canOpenRecordedDeploymentBackupV1(copy: Pick<DeploymentBackupConfigurationV1, 'destinationRef' | 'config'>,
+    saved: DeploymentEnvironmentBackupV1 | undefined): boolean {
+    return isBackupVaultDestinationRefV1(copy.destinationRef) || isDeploymentBackupInSavedPlaceV1(copy, saved);
 }
 
 /** The Action host supplies its current configuration and authored-backup Automation lookup, not caller booleans. */

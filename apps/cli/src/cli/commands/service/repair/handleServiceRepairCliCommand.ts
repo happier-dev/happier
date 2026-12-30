@@ -5,7 +5,7 @@ import type { BackgroundServiceRepairPlan } from '@/diagnostics/backgroundServic
 import { resolveDoctorRepairReport } from '@/diagnostics/doctorRepair';
 import type { DoctorRepairReport } from '@/diagnostics/doctorRepair/types';
 import { assertDaemonServiceModeSupported } from '@/daemon/service/assertDaemonServiceModeSupported';
-import { resolveDaemonServiceCliRuntimeFromEnv } from '@/daemon/service/cli';
+import { resolveDaemonServiceCliRuntimeFromEnv, uninstallSelectedDaemonService } from '@/daemon/service/cli';
 import type { DoctorSnapshot } from '@/ui/doctorSnapshot';
 import { formatReleaseChannel } from '@/ui/format/releaseChannel';
 import { bold, muted } from '@/ui/format/styles';
@@ -14,6 +14,7 @@ import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { isInteractiveTerminal } from '@/terminal/prompts/promptInput';
 
 import { assertRepairPlanSystemUserAvailable, resolveBackgroundServiceRepairSystemUser } from './repairSystemUser';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 function printMigrationBanner(params: Readonly<{ report: DoctorRepairReport }>): void {
   const activeProfile = params.report.authProfiles.find((p) => p.isActive);
@@ -197,9 +198,9 @@ function buildDoctorRepairJsonSnapshot(snapshot: DoctorSnapshot | null): Readonl
   };
 }
 
-async function printPlannedServiceRemovals(plan: BackgroundServiceRepairPlan): Promise<void> {
-  const { renderPlannedServiceRemovals } = await import('./sections/renderPlannedServiceRemovals');
-  const lines = renderPlannedServiceRemovals(plan);
+async function printPlannedServiceActions(plan: BackgroundServiceRepairPlan): Promise<void> {
+  const { renderPlannedServiceActions } = await import('./sections/renderPlannedServiceRemovals');
+  const lines = renderPlannedServiceActions(plan);
   if (lines.length > 0) console.log(['', ...lines].join('\n'));
 }
 
@@ -254,17 +255,12 @@ export async function handleServiceRepairCliCommand(params: Readonly<{
   if (parsed.modeExplicit && parsed.mode === 'system' && runtimePreview.platform === 'linux' && runtimePreview.uid !== 0) {
     throw new Error('Root privileges are required for system mode automatic startup repair');
   }
-  const { report, plan, snapshot, runtime } = await resolveDoctorRepairReport({
+  const { report, plan, planMatchesTarget, snapshot, runtime } = await resolveDoctorRepairReport({
     preferredMode: parsed.mode,
     systemUser,
     onMigration,
     targetServerId,
   });
-  const requiresRootForPlan = runtime.platform === 'linux'
-    && runtime.uid !== 0
-    && plan.actions.some((action) => action.kind === 'remove-service'
-      ? action.service.mode === 'system'
-      : action.mode === 'system');
   // The legacy ownership-note block has been superseded: its information is now
   // conveyed (accurately, per finding) by the Currently running section and the
   // per-finding prompts. The JSON compat envelope keeps a `warning` field for
@@ -277,7 +273,6 @@ export async function handleServiceRepairCliCommand(params: Readonly<{
     selectedReleaseChannelLabel: currentCliReleaseChannel,
   });
   const invocationContext = parsed.asJson ? undefined : {
-    activeServerId: configuration.activeServerId,
     happierHomeDir: configuration.happyHomeDir,
   };
   const pluginRecoveryCommand = `${report.currentCli.invoker} daemon start --plugin-recovery`;
@@ -320,47 +315,19 @@ export async function handleServiceRepairCliCommand(params: Readonly<{
     ].join('\n'));
     return;
   }
-  if (parsed.execute && targetServerId && targetServerId !== runtime.instanceId) {
+  if (parsed.execute && !planMatchesTarget) {
     throw new Error('Target-scoped repair execution is only supported for the active server profile');
   }
 
-  if (parsed.asJson) {
-    if (!parsed.execute) {
-      await writeJsonStdout({
-        ok: true,
-        executed: false,
-        report,
-        schemaVersion: 2,
-        defaultFollowingMatchesSelectedReleaseChannel,
-        existingServices: plan.existingServices,
-        actions: plan.actions,
-        manualWarnings: plan.manualWarnings,
-        warning: ownershipWarningText,
-        ...repairSnapshotJson,
-      }, { pretty: true });
-      return;
-    }
-
-    if (requiresRootForPlan) {
-      throw new Error('Root privileges are required to apply system mode automatic startup repair actions');
-    }
-    assertRepairPlanSystemUserAvailable({ plan, systemUser });
-
-    const { applyBackgroundServiceRepairPlan } = await import('@/diagnostics/backgroundServiceRepair');
-    const result = await applyBackgroundServiceRepairPlan(plan, {
-      platform: runtime.platform,
-      systemUser,
-      uid: runtime.uid,
-      userHomeDir: runtime.userHomeDir,
-      happierHomeDir: runtime.happierHomeDir,
-    });
+  if (parsed.asJson && !parsed.execute) {
     await writeJsonStdout({
       ok: true,
-      executed: true,
+      executed: false,
       report,
       schemaVersion: 2,
       defaultFollowingMatchesSelectedReleaseChannel,
-      executedActions: result.executedActions,
+      existingServices: plan.existingServices,
+      actions: plan.actions,
       manualWarnings: plan.manualWarnings,
       warning: ownershipWarningText,
       ...repairSnapshotJson,
@@ -370,75 +337,112 @@ export async function handleServiceRepairCliCommand(params: Readonly<{
 
   if (!parsed.execute) {
     const { renderDoctorRepairReport } = await import('./renderDoctorRepairReport');
-    if (parsed.reportOnly) {
-      // --report-only is streamed by the installer in non-interactive
-      // contexts (`curl | bash`). Include the CTA footer so users who can't
-      // answer prompts know there's a follow-up command to run.
-      if (onMigration) printMigrationBanner({ report });
-      console.log(renderDoctorRepairReport(report, { includeInteractiveFooter: true, invocationContext }).join('\n'));
-      await printPlannedServiceRemovals(plan);
-      return;
-    }
-
     if (onMigration) printMigrationBanner({ report });
-    console.log(renderDoctorRepairReport(report, { invocationContext }).join('\n'));
-    await printPlannedServiceRemovals(plan);
-    if (report.findings.length === 0 || !isInteractiveTerminal()) {
+    console.log(renderDoctorRepairReport(report, { includeInteractiveFooter: parsed.reportOnly, invocationContext }).join('\n'));
+    if (parsed.reportOnly || !isInteractiveTerminal()) {
+      await printPlannedServiceActions(plan);
       return;
     }
 
     const { runGuidedRepair } = await import('./runGuidedRepair');
     const shouldApply = await runGuidedRepair({
       findings: report.findings,
+      removeInstalledService: async (entry) => {
+        const installed = plan.existingServices.find((service) => service.path === entry.path);
+        if (!installed) return false;
+        await uninstallSelectedDaemonService(runtime, installed);
+        return true;
+      },
       currentCli: {
         releaseChannel: report.currentCli.releaseChannel,
         version: report.currentCli.version,
         invoker: report.currentCli.invoker,
       },
+      confirmAutomaticStartupPlan: plan.actions.length > 0 ? async () => {
+        await printPlannedServiceActions(plan);
+        const { promptConfirmYesNo } = await import('@/terminal/prompts/promptConfirmYesNo');
+        return promptConfirmYesNo(bold('Apply this automatic startup repair plan?'), { default: 'no' });
+      } : undefined,
     });
     if (!shouldApply) {
       return;
     }
   }
 
-  if (requiresRootForPlan) {
+  const unappliedFindings = parsed.execute ? report.findings.filter((finding) => !finding.autoApplyWithoutPrompt) : [];
+  const planNeedsConfirmation = unappliedFindings.some((finding) =>
+    finding.kind === 'channel_switch_recommended' || finding.kind.startsWith('automatic_startup_'));
+  const installerApproved = parsed.execute && planNeedsConfirmation && !onMigration
+    && (await import('@/daemon/service/installer')).resolveDaemonServiceInstallerStrategyFromEnv(process.env) === 'replace-all';
+  const heldActions = planNeedsConfirmation && !onMigration && !installerApproved ? plan.actions : [];
+  const approvedPlan = heldActions.length > 0 ? { ...plan, actions: [] } : plan;
+
+  if (runtime.platform === 'linux' && runtime.uid !== 0 && approvedPlan.actions.some((action) =>
+    action.kind === 'remove-service' ? action.service.mode === 'system' : action.mode === 'system')) {
     throw new Error('Root privileges are required to apply system mode automatic startup repair actions');
   }
-  assertRepairPlanSystemUserAvailable({ plan, systemUser });
+  assertRepairPlanSystemUserAvailable({ plan: approvedPlan, systemUser });
 
-  if (onMigration && parsed.execute) {
+  if (onMigration && parsed.execute && !parsed.asJson) {
     // `--migrate --yes` ran headlessly (self-update / install-payload promotion).
     // Print a banner so the user sees why these service actions are happening.
     printMigrationBanner({ report });
   }
-  if (parsed.execute) await printPlannedServiceRemovals(plan);
+  if (parsed.execute && !parsed.asJson) await printPlannedServiceActions(approvedPlan);
 
   const { applyBackgroundServiceRepairPlan } = await import('@/diagnostics/backgroundServiceRepair');
-  const result = await applyBackgroundServiceRepairPlan(plan, {
+  const result = await applyBackgroundServiceRepairPlan(approvedPlan, {
     platform: runtime.platform,
     systemUser,
     uid: runtime.uid,
     userHomeDir: runtime.userHomeDir,
     happierHomeDir: runtime.happierHomeDir,
   });
+  const lingerNotice = result.lingerRefused
+    ? (await import('@/daemon/service/userServiceLinger')).describeUserServiceLingerRefusal() : undefined;
+  if (parsed.asJson) {
+    await writeJsonStdout({
+      ok: true,
+      executed: true,
+      report,
+      schemaVersion: 2,
+      defaultFollowingMatchesSelectedReleaseChannel,
+      actions: approvedPlan.actions,
+      executedActions: result.executedActions,
+      ...(heldActions.length > 0 ? { heldActions } : {}),
+      manualWarnings: plan.manualWarnings,
+      warning: lingerNotice ?? ownershipWarningText,
+      ...repairSnapshotJson,
+    }, { pretty: true });
+    return;
+  }
   // Only print this summary when something was actually applied. A zero
   // count is misleading after an interactive walk where dispatched actions
   // (service restart, daemon takeover, etc.) ran outside the plan path.
   if (result.executedActions.length > 0) {
     console.log(chalk.green('✓'), `Applied ${result.executedActions.length} automatic startup repair action(s).`);
   }
+  if (lingerNotice) console.log(lingerNotice);
 
-  // Only meaningful in `--yes` (non-interactive) mode: list findings that
-  // need the user to be prompted but couldn't be (because --yes applies
-  // only `autoApplyWithoutPrompt=true` findings). In interactive mode the
-  // user just walked through every finding via the guided walk, so this
-  // message would lie ("run `happier doctor repair`" — they just did).
-  if (parsed.execute) {
-    const unappliedFindings = report.findings.filter((f) => f.autoApplyWithoutPrompt === false);
-    if (unappliedFindings.length > 0) {
-      console.log('');
-      const noun = unappliedFindings.length === 1 ? 'finding needs' : 'findings need';
-      console.log(chalk.yellow(`${unappliedFindings.length} ${noun} interactive confirmation — run \`happier doctor repair\` to address ${unappliedFindings.length === 1 ? 'it' : 'them'}.`));
+  if (parsed.execute && plan.manualWarnings.length > 0) {
+    console.log(['', ...plan.manualWarnings].join('\n'));
+  }
+
+  const outstandingFindings = unappliedFindings.filter((finding) =>
+    finding.kind !== 'automatic_startup_foreign_home' && (
+      !installerApproved
+      || (finding.kind !== 'channel_switch_recommended' && !finding.kind.startsWith('automatic_startup_'))
+    ));
+  if (outstandingFindings.length > 0) {
+    console.log('');
+    const noun = outstandingFindings.length === 1 ? 'finding needs' : 'findings need';
+    console.log(chalk.yellow(`${outstandingFindings.length} ${noun} interactive confirmation — run \`${readCliToolName()} doctor repair\` to address ${outstandingFindings.length === 1 ? 'it' : 'them'}.`));
+    const { formatFindingHeader } = await import('./prompts/_copy');
+    for (const finding of outstandingFindings) {
+      for (const line of formatFindingHeader(finding)) console.log(line);
+    }
+    if (heldActions.length > 0) {
+      console.log('The entire automatic startup plan was left pending because it needs confirmation.');
     }
   }
 }

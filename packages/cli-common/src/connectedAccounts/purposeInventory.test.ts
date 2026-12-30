@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { projectConnectedAccountActionFormOptions, type ConnectedAccountPurposeTeamResource } from './purposeInventory.js';
 
 describe('Team Connected Account Action-form options', () => {
-  it('keeps Direct delivery selectable when the broker allowance is exhausted', () => {
+  it('offers the catalog delivery choices when a broker is unavailable, restored or out of allowance', () => {
     const service = { pluginId: 'acme.agent', localId: 'account' };
     const direct = { source: 'team_resource' as const, resourceId: 'resource', deliveryMode: 'direct' as const,
       disclosedMember: { service, accountId: 'shared-account' } };
@@ -15,10 +15,15 @@ describe('Team Connected Account Action-form options', () => {
       sourcePresentation: { kind: 'connected_service', service },
     };
     const options = (entry: ConnectedAccountPurposeTeamResource) => projectConnectedAccountActionFormOptions({
-      inventory: [], serviceRefs: [service], teamResources: [entry],
+      inventory: [], serviceRefs: [service], teamResources: [entry], selectOption: option => option,
     });
-    expect(options(resource)).toEqual([{ value: { teamId: resource.teamId, selection: direct }, label: 'Shared account' }]);
-    expect(options({ ...resource, readiness: { kind: 'available' } })).toHaveLength(2);
+    const directOption = { value: { teamId: resource.teamId, selection: direct }, label: 'Shared account' };
+    const available = { ...resource, readiness: { kind: 'available' as const } };
+    expect.soft(options({ ...available, connectedServiceSelections: [direct] })).toEqual([directOption]);
+    expect(options(available)).toEqual([directOption, {
+      value: { teamId: resource.teamId, selection: brokered }, label: 'Shared account',
+    }]);
+    expect(options(resource)).toEqual([directOption]);
     expect(options({ ...resource, readiness: { kind: 'source_unavailable' } })).toEqual([]);
   });
 });

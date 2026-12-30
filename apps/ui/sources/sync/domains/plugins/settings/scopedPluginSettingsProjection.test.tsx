@@ -2,8 +2,13 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
+import { PluginSettingsContributionV2Schema } from '@happier-dev/protocol';
+import { projectPluginSettingsContributionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+
+import { CLAUDE_AGENT_SETTINGS_CONTRIBUTION } from '../../../../../../../packages/plugins/claude/src/agentSettings/definition';
+import { resolveClaudeNativeLaunchSettings } from '../../../../../../../packages/plugins/claude/src/agent/runtime/launchSettings';
 import { createDeferred, renderScreen } from '@/dev/testkit';
-import type { PluginProjectionEditableSettingField } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
+import { mapV2EditableSettingsGroup, type PluginProjectionEditableSettingField } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 
 import type {
@@ -15,6 +20,7 @@ import type {
 import { createAccountScopedPluginSettingsTransport, createScopedPluginSettingsAdapter } from './scopedPluginSettingsAdapter';
 import {
     commitScopedPluginSettingsField,
+    projectScopedPluginSettingsFields,
     type ScopedPluginSettingsProjection,
     type ScopedPluginSettingsProjectionState,
     useScopedPluginSettingsProjection,
@@ -22,7 +28,7 @@ import {
 
 const TARGET = Object.freeze({
     kind: 'daemon' as const,
-    serverIdentityId: 'server-identity-1',
+    serverIdentityId: 'srv_settings_test',
     machineId: 'machine-1',
     serverId: 'server-1',
 });
@@ -600,6 +606,60 @@ describe('useScopedPluginSettingsProjection', () => {
         });
     });
 
+    it('recovers the mounted daemon Settings watch after a parked RPC is lost', async () => {
+        const parked = createDeferred<never>();
+        const recoveredPark = createDeferred<never>();
+        const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
+        const { watchMachinePluginSettingsChanges } = await import('@/sync/ops/machineContributionRegistryProjection');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');
+        const rpcModule = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
+        let registrations = 0;
+        let endpoint = 'Before';
+        let revision = '0';
+        const rpc = vi.spyOn(rpcModule, 'machineRpcWithServerScope').mockImplementation(
+            createServerScopedMachineRpcBoundaryMock(async input => {
+                if (input.method !== RPC_METHODS.DAEMON_PLUGIN_SETTINGS_WATCH) throw new Error('Unexpected RPC');
+                if (!('knownRevision' in (input.payload as Record<string, unknown>))) {
+                    registrations += 1;
+                    return { status: 'ready', revision };
+                }
+                return registrations === 1 ? parked.promise : recoveredPark.promise;
+            }).machineRpcWithServerScope,
+        );
+        const read = vi.fn<ScopedPluginSettingsAdapter['read']>(async () => ready({ endpoint }, revision));
+        const adapter: ScopedPluginSettingsAdapter = {
+            read,
+            write: vi.fn<ScopedPluginSettingsAdapter['write']>(),
+            watch: (input) => watchMachinePluginSettingsChanges(TARGET.machineId, {
+                ...input, serverId: TARGET.serverId, serverIdentityId: TARGET.serverIdentityId,
+            }),
+        };
+        let observed: ScopedPluginSettingsProjection | null = projectionSlot();
+        const screen = await renderScreen(<GenericSettingsHarness adapter={adapter} onProjection={next => { observed = next; }} />);
+        try {
+            await vi.waitFor(() => {
+                expect(observed?.state.values.endpoint).toBe('Before');
+                expect(rpc).toHaveBeenCalledTimes(2);
+            });
+            await act(async () => parked.reject(new Error('Daemon transport closed')));
+            await flush();
+            expect(registrations).toBe(1);
+
+            endpoint = 'Changed during reconnect';
+            revision = '1';
+            await act(async () => publishHomeAccountChange(TARGET.serverId, undefined, { source: 'connected' }));
+            await vi.waitFor(() => expect(observed?.state.values.endpoint).toBe(endpoint));
+            expect(registrations).toBe(2);
+            expect(read).toHaveBeenCalledTimes(2);
+        } finally {
+            await screen.unmount();
+            recoveredPark.reject(new Error('Test disposed'));
+            await recoveredPark.promise.catch(() => {});
+            rpc.mockRestore();
+        }
+    });
+
     it('shares one record watch and refreshes mounted generic and declarative consumers after an external mutation', async () => {
         let externalValue = 'Before';
         let externalRevision = '0';
@@ -711,6 +771,67 @@ describe('useScopedPluginSettingsProjection', () => {
             values: { endpoint: 'https://changed.example.test' },
             revision: { kind: 'daemon', value: '1' },
         });
+    });
+
+    it('saves Claude advanced options as JSON text and applies them on the next launch', async () => {
+        const key = 'claudeRemoteAdvancedOptionsJson';
+        const pluginId = 'happier.agent.claude';
+        const definition = PluginSettingsContributionV2Schema.parse(CLAUDE_AGENT_SETTINGS_CONTRIBUTION);
+        const group = mapV2EditableSettingsGroup(projectPluginSettingsContributionV2({ pluginId, definition }));
+        const declaredFields = group.fields.filter(field => field.key === key);
+        const fields = projectScopedPluginSettingsFields(declaredFields);
+        let values: Readonly<Record<string, unknown>> = { [key]: '{old draft' };
+        let revision = 1;
+        const transport = createAccountScopedPluginSettingsTransport({
+            async readRecord() { return { status: 'present', revision, values }; },
+            async writeRecord(input) {
+                values = input.values;
+                return { status: 'updated', revision: ++revision };
+            },
+        });
+        const adapter = createScopedPluginSettingsAdapter({
+            accountRead: transport.read,
+            accountWrite: transport.write,
+            daemonGet: async () => { throw new Error('Wrong scope'); },
+            daemonSet: async () => { throw new Error('Wrong scope'); },
+        });
+        const launch = () => resolveClaudeNativeLaunchSettings({
+            settings: { snapshot: async () => ({ values }) },
+            launchEnv: {},
+            includeAdvancedOptions: true,
+        });
+        let projection: ScopedPluginSettingsProjection | null = projectionSlot();
+        function ClaudeSettings() {
+            projection = useScopedPluginSettingsProjection({
+                pluginId, scope: { kind: 'account' }, target: ACCOUNT_TARGET,
+                accountLifetime: CURRENT_TEST_ACCOUNT_LIFETIME, fields, declaredFields,
+                perActiveServerIdentityId: null, enabled: true, adapter,
+            });
+            return null;
+        }
+        await renderScreen(<ClaudeSettings />);
+        await flush();
+        const field = () => projection!.fieldModels[0]!;
+        const save = async (draft: string) => {
+            await act(async () => { await field().commit({ draft }); });
+        };
+
+        expect(field().draft).toBe('{old draft');
+        await save('{new draft');
+        expect(field()).toMatchObject({ draft: '{new draft', error: 'failed' });
+        expect(values[key]).toBe('{old draft');
+
+        const valid = '{ "maxBudgetUsd": 4.5 }';
+        await save(valid);
+        expect(values[key]).toBe(valid);
+        await expect(launch()).resolves.toMatchObject({ advancedOptions: { maxBudgetUsd: 4.5 } });
+
+        await save('[]');
+        expect(field().error).toBe('failed');
+        expect(values[key]).toBe(valid);
+        await save('');
+        expect(values[key]).toBe('');
+        await expect(launch()).resolves.toMatchObject({ advancedOptions: {} });
     });
 
     it('refuses the captured declaration source before Account CAS when the same record is replaced during its read', async () => {

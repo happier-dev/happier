@@ -1,4 +1,3 @@
-// @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFile, spawnSync } from 'node:child_process';
@@ -24,6 +23,8 @@ async function createPnpmRevisionFixture(t, { prisma = false } = {}) {
   t.after(async () => { await setSourceRevisionTreeWritable(fixture.root); await fixture.cleanup(); });
   const repoDir = fixture.path('repo');
   const env = { ...process.env, HAPPIER_STACK_HOME_DIR: fixture.path('stack-home') };
+  // pnpm refuses to change a lockfile where CI is set, and this one writes it.
+  delete env.CI;
   const gitIn = (...args) => promisify(execFile)('git', ['-C', repoDir, ...args]);
   const pnpm = args => {
     const invocation = resolvePnpmCommandInvocation(args, { preferPath: true });
@@ -107,7 +108,7 @@ async function createPnpmRevisionFixture(t, { prisma = false } = {}) {
     "  if (fs.existsSync(pkg)) { fs.mkdirSync(path.join(pkg, 'lib/module/web'), { recursive: true }); fs.writeFileSync(path.join(pkg, 'lib/module/web/streamingReveal.js'), 'export {};'); }",
     "}",
   ].join('\n'));
-  pnpm(['install', '--offline', '--ignore-scripts']);
+  pnpm(['install', '--offline', '--ignore-scripts', '--no-frozen-lockfile']);
   await gitIn('add', '-A');
   await gitIn('commit', '--quiet', '-m', 'rev');
   return { fixture, repoDir, env, pnpm, write, serverManifest };
@@ -187,7 +188,7 @@ test('a base installs its revision\'s lockfile, never another lane\'s uncommitte
   const { repoDir, env, pnpm, write, serverManifest } = context;
   // Another lane edits a dependency and installs it; nothing is committed.
   await write('apps/server/package.json', serverManifest('dep-two'));
-  pnpm(['install', '--offline', '--ignore-scripts']);
+  pnpm(['install', '--offline', '--ignore-scripts', '--no-frozen-lockfile']);
   await publishCheckoutInstall({ repoDir, env });
   assert.equal(loadFixtureDep(repoDir), 'uncommitted');
 
@@ -296,7 +297,7 @@ test('a new installation says why it was needed: the install inputs and runtime 
     { outcome: first.preparation.outcome, missReason: first.preparation.missReason, comparedWith: first.preparation.comparedWith },
     { outcome: 'installed', missReason: 'no-installation', comparedWith: null });
   await context.write('apps/server/package.json', context.serverManifest('dep-two'));
-  context.pnpm(['install', '--offline', '--ignore-scripts']);
+  context.pnpm(['install', '--offline', '--ignore-scripts', '--no-frozen-lockfile']);
   await promisify(execFile)('git', ['-C', repoDir, 'commit', '--quiet', '-am', 'dep-two']);
   const second = await install('second');
   assert.equal(second.preparation.outcome, 'installed');
@@ -329,7 +330,7 @@ test('a base generates its server clients with its own revision\'s Prisma, not t
   const { repoDir, env, pnpm, write, serverManifest } = context;
   // The checkout moved to Prisma 7 (installed, uncommitted); the revision pins Prisma 6.
   await write('apps/server/package.json', serverManifest('dep-one', '7.0.0'));
-  pnpm(['install', '--offline', '--ignore-scripts']);
+  pnpm(['install', '--offline', '--ignore-scripts', '--no-frozen-lockfile']);
   await publishCheckoutInstall({ repoDir, env });
   const { baseDir } = await prepareHeadBase(context, 'prisma');
   assert.equal(await readFile(join(baseDir, 'apps/server/generated/default-client/prisma-version'), 'utf8'), '6.0.0');
@@ -342,7 +343,7 @@ test('a revision bundle capture generates with its revision\'s own installation 
   const older = (await promisify(execFile)('git', ['-C', repoDir, 'rev-parse', 'HEAD'])).stdout.trim();
   // HEAD moved to Prisma 7 and the checkout installed it; the older revision pins Prisma 6.
   await write('apps/server/package.json', serverManifest('dep-one', '7.0.0'));
-  pnpm(['install', '--offline', '--ignore-scripts']);
+  pnpm(['install', '--offline', '--ignore-scripts', '--no-frozen-lockfile']);
   await promisify(execFile)('git', ['-C', repoDir, 'commit', '--quiet', '-am', 'prisma 7']);
   await publishCheckoutInstall({ repoDir, env });
   const treesRoot = fixture.path('trees');
@@ -381,7 +382,7 @@ test('a full-tree descriptor lets a mirror install the selected workspace depend
   const archivePath = fixture.path('revision.tar.gz');
   await writeSourceRevisionArchive({ repoDir, revision: revision.base, outputPath: archivePath });
   await write('apps/server/package.json', serverManifest('dep-two'));
-  pnpm(['install', '--offline', '--ignore-scripts']);
+  pnpm(['install', '--offline', '--ignore-scripts', '--no-frozen-lockfile']);
   await rm(join(repoDir, '.git'), { recursive: true });
 
   const root = await resolveRevisionDependencyRoot({ repoDir, descriptor, treesRoot,
@@ -440,7 +441,7 @@ test('a mirror captures runtime and web inputs with the revision installation ob
   const archivePath = fixture.path('revision.tar.gz');
   await writeSourceRevisionArchive({ repoDir, revision: descriptor.revision, outputPath: archivePath });
   await write('apps/server/package.json', serverManifest('dep-two'));
-  pnpm(['install', '--offline', '--ignore-scripts']);
+  pnpm(['install', '--offline', '--ignore-scripts', '--no-frozen-lockfile']);
   await publishCheckoutInstall(context);
   await rm(join(repoDir, '.git'), { recursive: true });
   let requests = 0;
@@ -512,7 +513,7 @@ for (const ui of ['--no-ui', '--ui=export']) {
     assert.ok(admitted, 'the producer reached its finite worker');
     // The shared checkout changes while that worker is queued on host admission.
     await write('apps/server/package.json', serverManifest('dep-two'));
-    pnpm(['install', '--offline', '--ignore-scripts']);
+    pnpm(['install', '--offline', '--ignore-scripts', '--no-frozen-lockfile']);
     await publishCheckoutInstall({ repoDir, env });
     const outputDir = fixture.path('queued-shared');
     await mkdir(outputDir);
@@ -536,7 +537,7 @@ test('an older revision bundle generates its root-layout Prisma client inside th
   const { fixture, repoDir, env, pnpm, write, serverManifest } = context;
   const older = (await promisify(execFile)('git', ['-C', repoDir, 'rev-parse', 'HEAD'])).stdout.trim();
   await write('apps/server/package.json', serverManifest('dep-one', '7.0.0'));
-  pnpm(['install', '--offline', '--ignore-scripts']);
+  pnpm(['install', '--offline', '--ignore-scripts', '--no-frozen-lockfile']);
   await promisify(execFile)('git', ['-C', repoDir, 'commit', '--quiet', '-am', 'prisma 7']);
   await publishCheckoutInstall({ repoDir, env });
   const treesRoot = fixture.path('trees');

@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isDeploymentBrokerGrantResourceIdV1, type DeploymentBrokerGrantCloseV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 
@@ -49,8 +50,8 @@ export function DeploymentBrokerGrantWithdrawRow(props: Readonly<{
             await withdrawBrokerGrant(close);
             setState({ kind: 'withdrawn' });
         } catch (error) {
-            const errorCode = readErrorCode(error);
-            setState(errorCode === 'approval_canceled' ? { kind: 'idle' } : { kind: 'failed', failure: { ok: false, errorCode, error: errorCode } });
+            const failure = normalizeActionExecutorThrownError(error);
+            setState(failure.errorCode === 'approval_canceled' ? { kind: 'idle' } : { kind: 'failed', failure: { ok: false, ...failure } });
         }
     };
     if (state.kind === 'withdrawn') {
@@ -91,9 +92,4 @@ export async function offerPendingBrokerGrantCloses(closeBrokerGrants: CloseBrok
 function presentWithdrawFailure(failure: ActionExecuteFailure): string {
     if (failure.errorCode === 'broker_operation_outcome_uncertain') return t('projects.deployments.platformLink.grantWithdrawUnconfirmed');
     return presentActionFailureOutcome(failure, 'deployment', t('common.requestFailed')).reason ?? t('common.requestFailed');
-}
-
-function readErrorCode(error: unknown): string {
-    const code = typeof error === 'object' && error !== null && 'code' in error ? (error as { code: unknown }).code : undefined;
-    return typeof code === 'string' && code ? code : 'request_failed';
 }

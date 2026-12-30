@@ -16,19 +16,24 @@ import { Typography } from '@/constants/Typography';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
-type QuestionMember = Readonly<{ runId: string; reviewerLabel: string; followUp: ReviewFollowUpAvailability }>;
+type QuestionMember = Readonly<{
+    runId: string;
+    reviewerContentKey?: string;
+    reviewerLabel: string;
+    followUp: ReviewFollowUpAvailability;
+}>;
 export type ReviewQuestionTarget<Member extends QuestionMember> = Readonly<{ member: Member; question: ReviewQuestion }>;
 
 /** The same retained reviewer questions on the Run page and the native Review page. */
 export function ReviewQuestions<Member extends QuestionMember>(props: Readonly<{
     questions: readonly ReviewQuestionTarget<Member>[];
     multiReviewer: boolean;
-    canAct: boolean;
+    canAnswer: (member: Member) => boolean;
     onAnswer: (target: ReviewQuestionTarget<Member>) => void;
 }>) {
     const { theme } = useUnistyles();
     return <>{props.questions.map(({ member, question }) => (
-        <View key={`${member.runId}:${question.id}`} testID={`review-question:${question.id}`} style={styles.question}>
+        <View key={`${member.reviewerContentKey ?? member.runId}:${question.id}`} testID={`review-question:${question.id}`} style={styles.question}>
             <Icon name="question" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
             <View style={styles.questionBody}>
                 <Text style={styles.questionEyebrow}>
@@ -36,7 +41,7 @@ export function ReviewQuestions<Member extends QuestionMember>(props: Readonly<{
                 </Text>
                 <Text selectable style={styles.questionText}>
                     {question.text}
-                    {props.canAct && member.followUp.available && question.status === 'open' ? <>
+                    {props.canAnswer(member) && member.followUp.available && question.status === 'open' ? <>
                         {'  '}
                         <Text testID={`review-question-answer:${question.id}`} accessibilityRole="button"
                             onPress={() => props.onAnswer({ member, question })} style={styles.inlineLinkText}>
@@ -49,7 +54,7 @@ export function ReviewQuestions<Member extends QuestionMember>(props: Readonly<{
     ))}</>;
 }
 
-/** The existing reviewer reply dock; its Session address always comes from its mounted target. */
+/** The reviewer reply dock uses the mounted target and the reviewer’s follow-up availability. */
 export function ReviewFollowUpDock(props: Readonly<{
     sessionId: string | null;
     serverId: string | null;
@@ -61,7 +66,7 @@ export function ReviewFollowUpDock(props: Readonly<{
     onSend: (messageMarkdown: string) => Promise<boolean>;
 }>) {
     return <View style={styles.dock}>
-        {props.followUp.available ? props.sessionId ? <>
+        {props.followUp.available ? <>
             <React.Suspense fallback={null}>
                 <LazyReviewFollowUpComposer testID="review-findings-follow-up" sessionId={props.sessionId} serverId={props.serverId}
                     accountLifetime={props.accountLifetime} draftRunId={props.draftRunId}
@@ -72,7 +77,7 @@ export function ReviewFollowUpDock(props: Readonly<{
                 {props.members.length > 1 ? t('runPage.review.followUpsGoToAll', { count: props.members.length })
                     : t('runPage.review.followUpsGoTo', { reviewer: props.members[0]!.reviewerLabel })}
             </Text>
-        </> : null : <Text testID="review-findings-follow-up-unavailable" style={styles.caption}>{props.followUp.reason}</Text>}
+        </> : <Text testID="review-findings-follow-up-unavailable" style={styles.caption}>{props.followUp.reason}</Text>}
     </View>;
 }
 

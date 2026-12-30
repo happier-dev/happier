@@ -18,12 +18,6 @@ import { canonicalSessionDraftAddressV2, type SessionDraftAddressV2 } from '@hap
 import { isMachineProjectionChangeKindV1, readAutomationRunSummaryAutomationIdV1, isAutomationTriggerDispositionChangeEntityIdV1, readWorkflowRunChangeHintV1, type WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
 import { log } from '@/log';
 
-export type TodoSocketUpdate = Readonly<{
-    key: string;
-    value: string | null;
-    version: number;
-}>;
-
 export type PlannedChangesApplyResult =
     | Readonly<{
         status: 'complete';
@@ -69,7 +63,6 @@ export async function applyPlannedChangeActions(params: {
         /** Refresh exactly these listed rows by id; the list membership is not re-read. */
         sessionRows?: (sessionIds: readonly string[]) => Promise<void>;
         sessionFolderAssignments?: (sessionIds: string[]) => Promise<void>;
-        todos?: () => Promise<void>;
         pets?: () => Promise<void>;
         /** Withdraw pre-change material synchronously, then await the owned refresh. */
         savedSecretResources?: () => Promise<void>;
@@ -94,8 +87,6 @@ export async function applyPlannedChangeActions(params: {
     invalidateMessagesForSession: (sessionId: string) => Promise<void>;
     repairSessionTranscriptRevision?: (repair: PlannedChangeActions['sessionTranscriptRepairs'][number]) => Promise<void>;
     invalidateScmStatusForSession: (sessionId: string) => void;
-    applyTodoSocketUpdates: (changes: TodoSocketUpdate[]) => Promise<void>;
-    kvBulkGet: (credentials: AuthCredentials, keys: string[]) => Promise<{ values: TodoSocketUpdate[] }>;
     convergePendingForSession?: (sessionId: string) => Promise<void>;
     materializeSessionDraft?: (address: SessionDraftAddressV2, revision: number) => Promise<void>;
     materializeAuthoringMemory?: (key: string) => Promise<void>;
@@ -550,33 +541,6 @@ export async function applyPlannedChangeActions(params: {
         });
     }
 
-    if (planned.kv.type === 'refresh-feature' && planned.kv.feature === 'todos') {
-        tasks.push(() => params.invalidate.todos?.() ?? Promise.resolve());
-    }
-
-    if (planned.kv.type === 'bulk-keys' && planned.kv.feature === 'todos') {
-        const keys = planned.kv.keys;
-        tasks.push(async () => {
-            const todoKeys = keys.filter((key: string) => key.startsWith('todo.'));
-            if (todoKeys.length === 0) {
-                return;
-            }
-
-            try {
-                const bulk = await params.kvBulkGet(params.credentials, todoKeys);
-                if (params.shouldContinue?.() === false) return;
-                if (bulk.values.length !== todoKeys.length) {
-                    await (params.invalidate.todos?.() ?? Promise.resolve());
-                    return;
-                }
-                await params.applyTodoSocketUpdates(bulk.values.map((value): TodoSocketUpdate => ({ key: value.key, value: value.value, version: value.version })));
-            } catch {
-                if (params.shouldContinue?.() === false) return;
-                await (params.invalidate.todos?.() ?? Promise.resolve());
-            }
-        });
-    }
-
     // Retire queued actions, but drain started work before releasing the resume slot.
     await runTasksWithLimit(tasks.map(task => async () => {
         if (params.shouldContinue?.() === false) return;
@@ -763,9 +727,6 @@ export async function applyPlannedChangeActions(params: {
                     blockedChanges: planned.changes.length - processedChanges,
                 };
             }
-            safeAdvanceCursor = classification.cursor;
-            processedChanges += 1;
-            continue;
         }
 
         if (

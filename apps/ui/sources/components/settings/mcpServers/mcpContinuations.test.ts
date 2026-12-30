@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { act, renderHook, standardCleanup } from '@/dev/testkit';
+import * as React from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createMcpServerActionExecuteV1, MCP_SERVER_ACTION_INPUT_SCHEMAS_V1, MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
 import { commitMcpServerCatalogMutationV1, loadMcpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
@@ -10,7 +11,17 @@ import { createRegistryHostV1, BUILT_IN_REGISTRY_SOURCES_V1, checkRegistryUpstre
     REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, type RegistryHttpV1 } from '@happier-dev/protocol/registries';
 import { MCP_REGISTRY_V01_READ_FIXTURE } from '../../../../../../packages/protocol/src/registries/formats/fixtures/mcpRegistryV01Fixture';
 import { useMcpFoundAdoption } from './found/useMcpFoundAdoption';
+import { McpServerUpdateSection } from './detail/McpServerUpdateSection';
 import { useMcpServerUpdate } from './detail/useMcpServerUpdate';
+
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock();
+});
+vi.mock('react-native-unistyles', async () => {
+    const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
+    return createUnistylesMock();
+});
 
 afterEach(standardCleanup);
 
@@ -28,11 +39,15 @@ function harness(initial: McpServerCatalogV1 = { v: 1, servers: [], bindings: []
     let upstreamMode: 'ready' | 'failed' | 'removed' = 'ready';
     let latestVersion = '2.0.0';
     let newRequired = false;
+    let requireUrlTenant = false;
     let wired = true;
     const calls: Array<{ id: string; input: unknown }> = [];
     const sources = () => sourceRemoved ? [] : BUILT_IN_REGISTRY_SOURCES_V1;
     const record = (version: string) => ({ ...MCP_REGISTRY_V01_READ_FIXTURE, server: {
-        ...MCP_REGISTRY_V01_READ_FIXTURE.server, version, remotes: [{ type: 'streamable-http', url: 'https://updated.example.test/mcp', headers: [
+        ...MCP_REGISTRY_V01_READ_FIXTURE.server, version, remotes: [{ type: 'streamable-http',
+            url: requireUrlTenant ? 'https://updated.example.test/{tenant}/mcp' : 'https://updated.example.test/mcp',
+            ...(requireUrlTenant ? { variables: { tenant: { isRequired: true } } } : {}),
+            headers: [
             { name: 'Authorization', isRequired: true, isSecret: true },
             ...(newRequired ? [{ name: 'X-Tenant', isRequired: true }] : []),
         ] }],
@@ -82,7 +97,7 @@ function harness(initial: McpServerCatalogV1 = { v: 1, servers: [], bindings: []
         agentsBackendsList: unexpectedBoundary, agentsModelsList: unexpectedBoundary, sessionSendMessage: unexpectedBoundary,
         sessionPermissionRespond: unexpectedBoundary, sessionUserActionAnswer: unexpectedBoundary, sessionModeSet: unexpectedBoundary,
         sessionModesList: unexpectedBoundary, sessionTargetPrimarySet: unexpectedBoundary, sessionTargetTrackedSet: unexpectedBoundary,
-        sessionList: unexpectedBoundary, sessionActivityGet: unexpectedBoundary, sessionRecentMessagesGet: unexpectedBoundary,
+        sessionList: unexpectedBoundary, sessionActivityGet: unexpectedBoundary,
         daemonMemorySearch: unexpectedBoundary, daemonMemoryGetWindow: unexpectedBoundary, daemonMemoryEnsureUpToDate: unexpectedBoundary,
         resetGlobalVoiceAgent: () => { throw new Error('Unexpected host effect'); },
         isActionEnabled: () => !disabled,
@@ -97,7 +112,7 @@ function harness(initial: McpServerCatalogV1 = { v: 1, servers: [], bindings: []
         get writes() { return writes; }, get readsAfterWrite() { return readsAfterWrite; }, readCatalog,
         calls, disable: () => { disabled = true; }, retire: () => { current = false; },
         removeSource: () => { sourceRemoved = true; }, setUpstream: (value: typeof upstreamMode) => { upstreamMode = value; },
-        setLatest: (version: string) => { latestVersion = version; }, requireTenant: () => { newRequired = true; }, miswire: () => { wired = false; } };
+        setLatest: (version: string) => { latestVersion = version; }, requireTenant: () => { newRequired = true; }, requireUrlTenant: () => { requireUrlTenant = true; }, miswire: () => { wired = false; } };
 }
 
 const found = DetectedMcpServerV1Schema.parse({ provider: 'claude', name: 'one', transport: 'stdio', stdio: { command: 'tool', args: [] },
@@ -176,6 +191,39 @@ describe('Found adoption continuation', () => {
 });
 
 describe('saved MCP upstream continuation', () => {
+    it('keeps the tenant field editable and refuses a cleared value before applying a registry update', async () => {
+        const owner = harness(saved);
+        owner.requireUrlTenant();
+        function Update() {
+            const update = useMcpServerUpdate({ server: saved.servers[0]!, catalogRevision: owner.revision,
+                execution: owner.execution, reload: () => {} });
+            return React.createElement(McpServerUpdateSection, { testID: 'mcp.update', update, scope: null, secrets: [] });
+        }
+        const screen = await renderScreen(React.createElement(Update));
+        await screen.pressByTestIdAsync('mcp.update.review');
+        const field = () => screen.findAllByTestId('mcp.update.review.panel.field.tenant')
+            .find(node => typeof node.props.onChangeText === 'function');
+        const apply = () => screen.findAllByTestId('mcp.update.review.panel.apply')
+            .find(node => typeof node.props.onPress === 'function')!;
+        await vi.waitFor(() => expect(field()).toBeDefined());
+        expect(apply().props.disabled).toBe(true);
+        const mountedField = field()!;
+        await act(async () => { mountedField.props.onChangeText('f'); });
+        expect(field()?.props.value).toBe('f');
+        expect(field()).toBe(mountedField);
+        await act(async () => { field()!.props.onChangeText('first-team'); });
+        expect(field()?.props.value).toBe('first-team');
+        expect(apply().props.disabled).toBe(false);
+        await act(async () => { field()!.props.onChangeText('   '); });
+        expect(field()?.props.value).toBe('   ');
+        expect(apply().props.disabled).toBe(true);
+        expect(owner.writes).toBe(0);
+        await act(async () => { field()!.props.onChangeText('final-team'); });
+        await screen.pressByTestIdAsync('mcp.update.review.panel.apply');
+        await vi.waitFor(() => expect(owner.writes).toBe(1));
+        expect(owner.catalog.servers[0]?.remote?.urlTemplate?.vars).toMatchObject({ tenant: { t: 'literal', v: 'final-team' } });
+    });
+
     it('reviews the pinned version, asks new inputs, and preserves user refs, name, tools and rules when Update is admitted', async () => {
         const owner = harness(saved); owner.requireTenant();
         // Hold the reviewed row stable to observe the apply outcome independently of store notification.

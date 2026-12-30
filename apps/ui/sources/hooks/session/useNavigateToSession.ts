@@ -22,7 +22,7 @@ type NavigateToSessionOptions = Readonly<{
     messageId?: string;
     /** Preserve an admitted notification's Session subroute. */
     suffix?: string;
-    query?: Readonly<Record<string, string | number | boolean | null | undefined>>;
+    query?: Parameters<typeof buildScopedSessionRouteHref>[0]['query'];
     /** Voice must establish the Home before changing its primary Session target. */
     requireActiveHome?: boolean;
 }>;

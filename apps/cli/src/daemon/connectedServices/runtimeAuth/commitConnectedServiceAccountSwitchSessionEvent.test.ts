@@ -54,6 +54,25 @@ describe('commitConnectedServiceAccountSwitchSessionEvent', () => {
     expect(first?.eventId).toBe(second?.eventId);
   });
 
+  it('retains the running guest account on each refused deferred selection', async () => {
+    const mutationCustody = createCustody();
+    const refusal = {
+      type: 'connected_service_account_switch_attempt', ok: false, action: 'restart_requested',
+      attemptedContinuityMode: 'restart', outcome: 'failed', errorCode: 'restart_failed',
+    };
+    for (const selectionUpdatedAt of [1, 2]) {
+      await commitConnectedServiceAccountSwitchSessionEvent({
+        mutationCustody, sessionId: 'guest-session', event: { ...refusal,
+          guestSelectionRefusal: { selectionUpdatedAt, serviceId: 'happier.agent.codex/openai-codex', profileId: 'retained' } },
+      });
+    }
+    const [first, second] = mutationCustody.stageTranscriptEvent.mock.calls.map(([event]) => event);
+    expect(first?.data).toMatchObject({ guestSelectionRefusal: {
+      selectionUpdatedAt: 1, serviceId: 'happier.agent.codex/openai-codex', profileId: 'retained',
+    } });
+    expect(second?.eventId).not.toBe(first?.eventId);
+  });
+
   it('commits one terminal resume notice per pool generation across switch and reconciliation reports', async () => {
     const custody = createCustody();
     const refusal = {
@@ -87,17 +106,20 @@ describe('commitConnectedServiceAccountSwitchSessionEvent', () => {
     const events = [
       {
         type: 'connected_service_account_switch_deferred',
+        occurrenceId: 'original-switch',
         policy: 'defer_until_turn_boundary',
         awaitingBoundary: true,
         timeoutMs: 30_000,
       },
       {
         type: 'connected_service_account_switch_deferral_completed',
+        occurrenceId: 'original-switch',
         policy: 'defer_until_turn_boundary',
         reason: 'completed_at_boundary',
       },
       {
         type: 'connected_service_account_switch_deferral_superseded',
+        occurrenceId: 'original-switch',
         policy: 'defer_until_idle',
       },
       {
@@ -129,9 +151,9 @@ describe('commitConnectedServiceAccountSwitchSessionEvent', () => {
     }
 
     expect(mutationCustody.stageTranscriptEvent.mock.calls.map(([input]) => input.eventId)).toEqual([
-      'connected-service-account-switch-deferral:defer_until_turn_boundary:awaiting-boundary:30000',
-      'connected-service-account-switch-deferral-completed:defer_until_turn_boundary:completed_at_boundary',
-      'connected-service-account-switch-deferral-superseded:defer_until_idle',
+      'connected-service-account-switch-deferral:original-switch',
+      'connected-service-account-switch-deferral-completed:original-switch:completed_at_boundary',
+      'connected-service-account-switch-deferral-superseded:original-switch',
       'connected-service-account-switch-attempt:failed:hot_applied:manual:hot_apply:failed:none:auth_invalid',
       'agent-state-sharing-degraded:pi:enabled:disabled:state_sharing_unavailable',
     ]);
@@ -215,6 +237,7 @@ describe('commitConnectedServiceAccountSwitchSessionEvent', () => {
       sessionId: 'sess-1',
       event: {
         type: 'connected_service_account_switch_deferred',
+        occurrenceId: 'original-switch',
         policy: 'defer_until_idle',
         awaitingBoundary: false,
         timeoutMs: 30_000,

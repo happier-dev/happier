@@ -14,6 +14,11 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { createHomeKeySignIn, signHomeKeyChallenge } from "@/testkit/homeKeySignIn";
 import { createInferredTailscaleAddress } from "@/testkit/inferredTailscaleAddress";
 import { registerKeyChallengeAuthRoute } from "./registerKeyChallengeAuthRoute";
+import { registerAuthPingRoute } from "./registerAuthPingRoute";
+import { enableAuthentication } from "../../utils/enableAuthentication";
+import { registerHomeSettingsRoutes } from "../home/homeSettingsRoutes";
+import { homeDomainActionPathForMethod } from "../actions/homeDomainActionRoute";
+import { createDisabledAuthEmailDelivery } from "@/app/auth/email/authEmailAdapters";
 import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
@@ -1145,22 +1150,44 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
         }
     });
 
-    it("refuses a challenge issued before the Home got its address", async () => {
-        harness.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: "" });
+    it("keeps existing tokens and requires a fresh key challenge when Reach saves the first sign-in address", async () => {
+        harness.resetEnv({ HAPPIER_CANONICAL_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined });
         const app = createTestApp();
+        enableAuthentication(app);
+        registerAuthPingRoute(app);
         registerKeyChallengeAuthRoute(app);
+        registerHomeSettingsRoutes(app, { authEmailDelivery: createDisabledAuthEmailDelivery() });
         await app.ready();
         try {
             const signing = tweetnacl.sign.keyPair();
             await db.account.create({ data: {
-                publicKey: privacyKit.encodeHex(ownedBytes(signing.publicKey)), encryptionMode: "plain",
+                publicKey: privacyKit.encodeHex(ownedBytes(signing.publicKey)), encryptionMode: "plain", homeRole: "owner",
             } });
-            const payload = await createHomeKeySignIn(app, { signing });
-            harness.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: "https://server-a.example.test" });
-            const response = await app.inject({ method: "POST", url: "/v1/auth", payload });
-            expect(response.statusCode).toBe(401);
+            const redeem = (payload: object) => app.inject({ method: "POST", url: "/v1/auth", payload });
+            const signedIn = await redeem(await createHomeKeySignIn(app, { signing }));
+            expect(signedIn.statusCode).toBe(200);
+            const headers = { authorization: `Bearer ${signedIn.json().token}` };
+            const ping = () => app.inject({ method: "GET", url: "/v1/auth/ping", headers });
+            expect((await ping()).statusCode).toBe(200);
+            const open = await createHomeKeySignIn(app, { signing });
+
+            const address = "https://server-a.example.test";
+            const saved = await app.inject({
+                method: "POST", url: homeDomainActionPathForMethod("home.settings.set", "POST"), headers,
+                payload: { expectedRevision: 0, values: { HAPPIER_PUBLIC_SERVER_URL: address } },
+            });
+            expect(saved.statusCode, saved.body).toBe(200);
+            expect((await ping()).statusCode).toBe(200);
+            expect((await redeem(open)).statusCode).toBe(401);
+
+            const issued = await app.inject({ method: "POST", url: "/v1/auth/challenge", payload: {} });
+            expect(issued.statusCode, issued.body).toBe(200);
+            const challenge = issued.json() as KeyChallengeV2IssueResponse;
+            expect(challenge.audience.origin).toBe(address);
+            expect((await redeem(signHomeKeyChallenge(challenge, { signing }))).statusCode).toBe(200);
         } finally {
             await app.close();
+            await db.homeSettings.deleteMany({});
             harness.resetEnv();
         }
     });
@@ -1459,6 +1486,62 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             });
         } finally {
             vi.useRealTimers();
+            await app.close();
+            harness.resetEnv();
+        }
+    });
+
+    it("renews a kept sign-in with the Account key after the Home's signing keys were replaced, and no ended one", async () => {
+        const app = createTestApp();
+        registerKeyChallengeAuthRoute(app);
+        await app.ready();
+        try {
+            const signing = tweetnacl.sign.keyPair();
+            const contentPublicKey = tweetnacl.box.keyPair().publicKey;
+            const keys = { signing, contentPublicKey, contentPublicKeySig: createContentKeyBinding(signing.secretKey, contentPublicKey) };
+            const earlierKeys = await privacyKit.createPersistentTokenGenerator({ service: "handy", seed: "signing-keys-before-they-were-replaced" });
+            const signInBeforeReplacement = async () => {
+                const signedIn = await app.inject({ method: "POST", url: "/v1/auth", payload: await createHomeKeySignIn(app, keys) });
+                expect(signedIn.statusCode).toBe(200);
+                const token: string = signedIn.json().token;
+                const { sub, iss: _iss, iat: _iat, nbf: _nbf, exp: _exp, jti: _jti, ...extras } = JSON.parse(
+                    Buffer.from(token.split(".")[1]!, "base64url").toString("utf8")) as Record<string, unknown> & { sub: string; sid: string };
+                const bearer = await earlierKeys.new({ user: sub, extras });
+                await expect(auth.verifyTokenForRoute(bearer)).resolves.toBeNull();
+                return { accountId: sub, signInId: extras.sid, token, bearer, extras };
+            };
+            const renew = async (accountId: string, bearer: string, key = signing) => await app.inject({
+                method: "POST", url: "/v1/auth", headers: { authorization: `Bearer ${bearer}` },
+                payload: await createHomeKeySignIn(app, { ...keys, signing: key, expectedAccountId: accountId, requireExistingAccount: true }),
+            });
+
+            const device = await signInBeforeReplacement();
+            const { accountId } = device;
+            const signIns = await db.accountSignIn.count({ where: { accountId } });
+            expect((await renew(accountId, device.bearer, tweetnacl.sign.keyPair())).statusCode).toBe(401);
+            const renewed = await renew(accountId, device.bearer);
+            expect(renewed.statusCode).toBe(200);
+            await expect(auth.verifyTokenForRoute(renewed.json().token)).resolves.toMatchObject({
+                userId: accountId, authTokenKind: "account", signIn: { id: device.signInId },
+            });
+            expect(await db.accountSignIn.count({ where: { accountId } })).toBe(signIns);
+
+            // Signed out from another device first, then the signing keys were replaced.
+            const ended = await signInBeforeReplacement();
+            await db.accountSignIn.delete({ where: { id: ended.signInId } });
+            expect((await renew(accountId, ended.bearer)).statusCode).toBe(401);
+            expect((await renew(accountId, ended.token)).statusCode).toBe(401);
+
+            // A bearer that names no sign-in, as Happier 0.2 issued them, can't show it wasn't ended.
+            const { sid: _sid, ...withoutSignIn } = device.extras;
+            expect((await renew(accountId, await earlierKeys.new({ user: accountId, extras: withoutSignIn }))).statusCode).toBe(401);
+            expect((await renew(accountId, await earlierKeys.new({ user: accountId }))).statusCode).toBe(401);
+
+            // "Sign out everywhere" raises the epoch the bearer was issued under.
+            await db.account.update({ where: { id: accountId }, data: { tokenEpoch: { increment: 1 } } });
+            expect((await renew(accountId, device.bearer)).statusCode).toBe(401);
+            expect((await renew(accountId, "hap_not-a-sign-in")).statusCode).toBe(401);
+        } finally {
             await app.close();
             harness.resetEnv();
         }

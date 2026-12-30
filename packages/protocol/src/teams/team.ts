@@ -11,7 +11,9 @@ export {
   type SessionHistoryAccessV1,
   type TeamRoleV1,
 };
+import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { ManagedDefaultsV1Schema, ManagedSessionDefaultsV1Schema } from './managedDefaults.js';
+import { LeveledSettingChoicesV1Schema } from './leveledSettingChoicesV1.js';
 import { TeamUsageBudgetChangeV1Schema } from './teamUsageBudgetV1.js';
 import { BrowserUserBrowserExtensionPolicyV1Schema } from '../browser/permissions/v1.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -41,7 +43,7 @@ export const TEAM_PRINCIPAL_ROLES_V1: readonly TeamRoleV1[] = Object.freeze(['ow
  * guest exclusion, which is the failure the ratified decision exists to prevent.
  */
 export function isTeamPrincipalRoleV1(role: TeamRoleV1): boolean {
-  return role !== 'guest';
+  return TEAM_PRINCIPAL_ROLES_V1.includes(role);
 }
 
 /** Shared audience vocabulary; each resource reads its own independent Team preference. */
@@ -74,6 +76,8 @@ export type TeamAdmissionModeV1 = z.infer<typeof TeamAdmissionModeV1Schema>;
  */
 export const TEAM_DEFAULT_SESSION_HISTORY_ACCESS_V1: SessionHistoryAccessV1 = 'from_membership';
 
+export const TeamManagedDefaultsRevisionV1Schema = lazyZodSchema(() => z.number().check(z.int(), z.minimum(0)));
+
 /**
  * The complete Team policy projection: closed enums with named downstream
  * consumers and managed Session defaults. Group default entries retain their
@@ -98,6 +102,10 @@ export const TeamPolicyV1Schema = lazyZodSchema(() => z.strictObject({
   authenticationPolicyStatus: z.optional(z.enum(['available', 'repair_required'])),
   managedDefaults: z.optional(z.nullable(ManagedDefaultsV1Schema)),
   managedDefaultsStatus: z.optional(z.enum(['available', 'repair_required'])),
+  /** Only settings-aware Team reads and sparse saves request the revision. */
+  managedDefaultsRevision: z.optional(TeamManagedDefaultsRevisionV1Schema),
+  /** Whether this projection shows every Group choice or only this viewer's effective Groups. */
+  managedDefaultsGroupReadScope: z.optional(z.enum(['all', 'applicable'])),
   userBrowserExtension: z.optional(BrowserUserBrowserExtensionPolicyV1Schema),
   /** Home-administered Session defaults, readable as a preselect by Team members. */
   homeDefaults: z.optional(z.nullable(ManagedSessionDefaultsV1Schema)),
@@ -226,6 +234,30 @@ export type TeamAuthenticationPolicyComparisonBasisV1 = z.infer<
   typeof TeamAuthenticationPolicyComparisonBasisV1Schema
 >;
 
+export function countTeamManagedDefaultsEditsV1(input: Readonly<{
+  managedDefaults?: unknown;
+  managedTeamDefaults?: unknown;
+  managedGroupDefaults?: unknown;
+  managedSettings?: unknown;
+  managedFixedSetting?: unknown;
+}>): number {
+  return Number(input.managedDefaults !== undefined)
+    + Number(input.managedTeamDefaults !== undefined)
+    + Number(input.managedGroupDefaults !== undefined)
+    + Number(input.managedSettings !== undefined)
+    + Number(input.managedFixedSetting !== undefined);
+}
+
+const TeamFixedSettingEditV1Schema = lazyZodSchema(() => {
+  const basis = { settingId: z.string().check(z.minLength(1)), expectedRevision: TeamManagedDefaultsRevisionV1Schema };
+  return z.discriminatedUnion('mode', [
+    z.strictObject({ ...basis, mode: z.literal('fixed'), value: StrictJsonValueSchema }),
+    z.strictObject({ ...basis, mode: z.literal('member_choice') }),
+  ]);
+});
+const LegacyTeamManagedDefaultsWriteV1Schema = lazyZodSchema(() =>
+  z.extend(ManagedDefaultsV1Schema, { team: ManagedSessionDefaultsV1Schema }));
+
 export const TeamPolicySetInputV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   teamId: TeamIdV1Schema,
@@ -241,14 +273,24 @@ export const TeamPolicySetInputV1Schema = lazyZodSchema(() => z.strictObject({
   usageBudgets: z.optional(z.array(TeamUsageBudgetChangeV1Schema).check(z.minLength(1))),
   previousAuthenticationPolicy: z.optional(TeamAuthenticationPolicyComparisonBasisV1Schema),
   authenticationPolicy: z.optional(z.nullable(TeamAuthenticationPolicyV1Schema)),
-  managedDefaults: z.optional(z.nullable(ManagedDefaultsV1Schema)),
+  managedDefaults: z.optional(z.nullable(LegacyTeamManagedDefaultsWriteV1Schema)),
+  managedFixedSetting: z.optional(TeamFixedSettingEditV1Schema),
+  managedTeamDefaults: z.optional(ManagedSessionDefaultsV1Schema),
   managedGroupDefaults: z.optional(z.strictObject({
     teamGroupId: TeamIdV1Schema,
     defaults: z.nullable(ManagedSessionDefaultsV1Schema),
   })),
+  managedSettings: z.optional(z.strictObject({
+    target: z.discriminatedUnion('kind', [
+      z.strictObject({ kind: z.literal('team') }),
+      z.strictObject({ kind: z.literal('group'), groupId: TeamIdV1Schema }),
+    ]),
+    settings: LeveledSettingChoicesV1Schema,
+    expectedRevision: TeamManagedDefaultsRevisionV1Schema,
+  })),
 }).check(z.superRefine((input, context) => {
-  if (input.managedDefaults !== undefined && input.managedGroupDefaults !== undefined) {
-    context.addIssue({ code: 'custom', message: 'Choose a Team replacement or a Group patch', path: ['managedGroupDefaults'] });
+  if (countTeamManagedDefaultsEditsV1(input) > 1) {
+    context.addIssue({ code: 'custom', message: 'Choose one member defaults edit', path: ['managedDefaults'] });
   }
   if ((input.authenticationPolicy !== undefined) !== (input.previousAuthenticationPolicy !== undefined)) {
     context.addIssue({
@@ -265,17 +307,20 @@ export const TeamPolicySetInputV1Schema = lazyZodSchema(() => z.strictObject({
     || input.userBrowserExtension !== undefined
     || input.autoApproveSeats !== undefined
     || input.usageBudgets !== undefined
-    || input.managedDefaults !== undefined
-    || input.managedGroupDefaults !== undefined
+    || countTeamManagedDefaultsEditsV1(input) > 0
     || input.authenticationPolicy !== undefined, { message: 'Team policy patch changes nothing' })));
 export type TeamPolicySetInputV1 = z.infer<typeof TeamPolicySetInputV1Schema>;
 
-/** `teams.get`, `teams.archive`, `teams.restore`, `teams.logo.remove`. */
+/** `teams.archive`, `teams.restore`, `teams.logo.remove`. */
 export const TeamRefInputV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   teamId: TeamIdV1Schema,
 }));
 export type TeamRefInputV1 = z.infer<typeof TeamRefInputV1Schema>;
+
+export const TeamGetInputV1Schema = lazyZodSchema(() => z.extend(TeamRefInputV1Schema, {
+  includeManagedDefaultsRevision: z.optional(z.literal(true)),
+}));
 
 /**
  * The client/navigation/cache identity. Home-local persistence and server API

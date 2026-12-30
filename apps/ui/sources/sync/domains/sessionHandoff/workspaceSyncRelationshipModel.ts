@@ -1,5 +1,5 @@
 import { createWorkspaceRefResolverV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
-import { deriveWorkspaceSyncTopology, resolveWorkspaceSyncTransferRoute } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
+import { deriveWorkspaceSyncTopology, resolveWorkspaceSyncHandoffRoute, resolveWorkspaceSyncRelationshipTransferDirection } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import { WorkspaceSyncRelationshipV1Schema, type WorkspaceSyncRelationshipV1, type WorkspaceSyncStatusV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -8,8 +8,9 @@ import {
     normalizeWorkspaceScopeBase,
     type WorkspaceScopeBase,
 } from '@/sync/domains/workspaces/workspaceScope';
-import { resolvePathRelativeToRoot } from '@/utils/path/resolvePathRelativeToRoot';
+import { getPathRemainderWithinBase } from '@happier-dev/protocol/sessions/control/handoff/workspaceTransferSourcePathSafety';
 import { leafFolderName } from '@/utils/path/pathUtils';
+import { shortenPathsToDistinctEndings } from '@/utils/worktree/workspaceHandles';
 import { resolveWorkspaceRefById, workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
 
 export type WorkspaceSyncRelationshipModel = Readonly<{
@@ -114,10 +115,45 @@ export function describeWorkspaceSyncEndpoint(
         workspaceRefId,
         workspaceRef,
         label: workspaceRef?.label?.trim() || workspaceRef?.rootPath || workspaceRefId,
-        // Titles name a folder by its own name; its machine tells same-named folders apart. A destructive choice keeps the full `label`.
         name: workspaceRef?.label?.trim() || leafFolderName(workspaceRef?.rootPath) || workspaceRefId,
         machineName: machineName?.trim() || null,
     };
+}
+
+/**
+ * Names folders by the end of their path when their names collide. Path comparisons also use
+ * path endings for unlabeled folders, even when their leaf names already differ.
+ */
+export function nameWorkspaceSyncFoldersApart(
+    endpoints: readonly WorkspaceSyncRelationshipEndpoint[],
+    style: 'short' | 'path' = 'path',
+): ReadonlyMap<string, string> {
+    const folders = endpoints.map(({ workspaceRefId, workspaceRef, label }) => {
+        const ownLabel = workspaceRef?.label?.trim();
+        const name = ownLabel || leafFolderName(workspaceRef?.rootPath) || workspaceRefId;
+        return { workspaceRefId, path: workspaceRef?.rootPath.trim(), label, ownLabel, name };
+    });
+    const endings = shortenPathsToDistinctEndings(folders.flatMap(({ path }) => path ? [path] : []));
+    return new Map(folders.map(({ workspaceRefId, path, label, ownLabel, name }) => {
+        const fallback = style === 'short' ? name : ownLabel || label;
+        const shared = path && folders.some(folder => folder.path !== path && folder.name === name);
+        const distinct = path && (shared || (style === 'path' && !ownLabel)) ? endings.get(path) : undefined;
+        return [workspaceRefId, distinct ?? fallback];
+    }));
+}
+
+export function nameWorkspaceSyncRelationshipEndpoints(
+    alpha: WorkspaceSyncRelationshipEndpoint,
+    beta: WorkspaceSyncRelationshipEndpoint,
+): Pick<WorkspaceSyncRelationshipSummary, 'alpha' | 'beta'> {
+    if (alpha.name !== beta.name) return { alpha, beta };
+    const names = nameWorkspaceSyncFoldersApart([alpha, beta], 'short');
+    const named = (endpoint: WorkspaceSyncRelationshipEndpoint): WorkspaceSyncRelationshipEndpoint => ({
+        ...endpoint,
+        name: names.get(endpoint.workspaceRefId) ?? endpoint.name,
+        label: alpha.label === beta.label ? endpoint.workspaceRef?.rootPath ?? endpoint.label : endpoint.label,
+    });
+    return { alpha: named(alpha), beta: named(beta) };
 }
 
 const EMPTY_ENDPOINT_REFS: ReadonlyMap<string, WorkspaceRefV1 | null> = new Map();
@@ -164,8 +200,10 @@ export function projectWorkspaceSyncRelationshipSummaries(input: Readonly<{
         ...(input.serverId ? { serverId: input.serverId } : {}),
         relationshipId: relationship.relationshipId,
         relationship,
-        alpha: describeEndpoint(relationship.alphaWorkspaceRefId),
-        beta: describeEndpoint(relationship.betaWorkspaceRefId),
+        ...nameWorkspaceSyncRelationshipEndpoints(
+            describeEndpoint(relationship.alphaWorkspaceRefId),
+            describeEndpoint(relationship.betaWorkspaceRefId),
+        ),
         status: statusesByRelationshipId.get(relationship.relationshipId) ?? null,
     }));
 }
@@ -173,7 +211,7 @@ export function projectWorkspaceSyncRelationshipSummaries(input: Readonly<{
 function endpointMatchesScope(
     endpoint: WorkspaceSyncRelationshipEndpoint,
     scope: WorkspaceScopeBase,
-    options?: Readonly<{ allowScopeDescendantOfEndpointRoot?: boolean }>,
+    endpointRole: 'source' | 'target',
 ): boolean {
     const endpointScope = endpoint.workspaceRef
         ? normalizeWorkspaceScopeBase(endpoint.workspaceRef)
@@ -182,18 +220,14 @@ function endpointMatchesScope(
         && endpointScope.serverId === scope.serverId
         && endpointScope.machineId === scope.machineId
         && (
-            options?.allowScopeDescendantOfEndpointRoot
-                ? resolvePathRelativeToRoot({ path: scope.rootPath, root: endpointScope.rootPath }) !== null
+            endpointRole === 'source'
+                ? getPathRemainderWithinBase(scope.rootPath, endpointScope.rootPath) !== null
                 : endpointScope.rootPath === scope.rootPath
         );
 }
 
-/**
- * Existing handoff choices must match both concrete endpoints. A Git worktree
- * source session may run below its WorkspaceRef root; all-files sources and the
- * requested target root remain exact. One-way modes preserve their alpha-to-beta
- * direction; only the bidirectional mode can be selected with source and target reversed.
- */
+/** Describes explicit link choices for the selected folder. The Protocol
+ * handoff resolver validates the route when a choice is selected. */
 export function selectWorkspaceSyncRelationshipSummariesForHandoff(
     summaries: readonly WorkspaceSyncRelationshipSummary[],
     scopes: Readonly<{ source: WorkspaceScopeBase; target: WorkspaceScopeBase }>,
@@ -205,15 +239,17 @@ export function selectWorkspaceSyncRelationshipSummariesForHandoff(
     return summaries.filter((summary) => {
         if (!summary.relationship.enabled) return false;
         if (!summary.alpha.workspaceRef || !summary.beta.workspaceRef) return false;
-        const allowSourceDescendant = summary.relationship.contentPolicy.selection === 'git_worktree';
-
-        const forward = endpointMatchesScope(summary.alpha, source, { allowScopeDescendantOfEndpointRoot: allowSourceDescendant })
-            && endpointMatchesScope(summary.beta, target);
+        const forward = endpointMatchesScope(summary.alpha, source, 'source')
+            && endpointMatchesScope(summary.beta, target, 'target');
         if (forward) return true;
 
-        return summary.relationship.mode === 'keep_both_in_sync'
-            && endpointMatchesScope(summary.beta, source, { allowScopeDescendantOfEndpointRoot: allowSourceDescendant })
-            && endpointMatchesScope(summary.alpha, target);
+        return endpointMatchesScope(summary.beta, source, 'source')
+            && endpointMatchesScope(summary.alpha, target, 'target')
+            && resolveWorkspaceSyncRelationshipTransferDirection({
+                relationship: summary.relationship,
+                sourceWorkspaceRefId: summary.beta.workspaceRefId,
+                targetWorkspaceRefId: summary.alpha.workspaceRefId,
+            }) !== null;
     });
 }
 
@@ -230,47 +266,46 @@ export function isWorkspaceSyncHandoffAgainstOneWayLink(
     const source = normalizeWorkspaceScopeBase(scopes.source);
     const target = normalizeWorkspaceScopeBase(scopes.target);
     return source !== null && target !== null && oneWay.some((summary) => summary.relationship.enabled
-        && endpointMatchesScope(summary.alpha, target)
-        && endpointMatchesScope(summary.beta, source, { allowScopeDescendantOfEndpointRoot: true }));
+        && endpointMatchesScope(summary.alpha, target, 'target')
+        && endpointMatchesScope(summary.beta, source, 'source'));
 }
 
-/** Uses the Protocol topology owner for the linked route; this UI projection
- * only maps the selected Machine/path scopes to exact current WorkspaceRefs. */
-export function selectWorkspaceSyncLinkedHandoffChoice(
+export function resolveWorkspaceSyncHandoffChoice(
     summaries: readonly WorkspaceSyncRelationshipSummary[],
-    scopes: Readonly<{ source: WorkspaceScopeBase; target: WorkspaceScopeBase }>,
+    input: Pick<Parameters<typeof resolveWorkspaceSyncHandoffRoute>[0],
+        'serverId' | 'sourceMachineId' | 'sourceSessionPath' | 'targetMachineId' | 'targetRootPath' | 'relationshipId'
+    >,
+    workspaceRefs: readonly WorkspaceRefV1[] = workspaceRefsForSummaries(summaries),
+) {
+    if (summaries.length === 0) return null;
+    const result = resolveWorkspaceSyncHandoffRoute({
+        ...input,
+        context: workspaceRefResolutionContextV1(),
+        workspaceRefs,
+        relationships: summaries.map(summary => summary.relationship),
+    });
+    return result.ok ? result : null;
+}
+
+type WorkspaceSyncHandoffChoice = NonNullable<ReturnType<typeof resolveWorkspaceSyncHandoffChoice>>;
+
+export function projectWorkspaceSyncLinkedHandoffChoice(
+    summaries: readonly WorkspaceSyncRelationshipSummary[],
+    choice: WorkspaceSyncHandoffChoice | null,
 ): WorkspaceSyncLinkedHandoffChoice | null {
-    const source = normalizeWorkspaceScopeBase(scopes.source);
-    const target = normalizeWorkspaceScopeBase(scopes.target);
-    if (!source || !target || source.serverId !== target.serverId) return null;
-    const endpoints = [...new Map(summaries.flatMap((summary) => [summary.alpha, summary.beta])
-        .filter((endpoint) => endpoint.workspaceRef !== null
-            && normalizeWorkspaceScopeBase(endpoint.workspaceRef)?.serverId === source.serverId)
-        .map((endpoint) => [endpoint.workspaceRefId, endpoint] as const)).values()];
-    const sourceEndpoints = endpoints.filter((endpoint) => endpointMatchesScope(endpoint, source, { allowScopeDescendantOfEndpointRoot: true }));
-    const targetEndpoints = endpoints.filter((endpoint) => endpointMatchesScope(endpoint, target));
-    const relationships = [...new Map(summaries.map((summary) => [summary.relationshipId, summary.relationship] as const)).values()];
-    const workspaceRefs = endpoints.flatMap((endpoint) => endpoint.workspaceRef ? [endpoint.workspaceRef] : []);
-    const choices = sourceEndpoints.flatMap((sourceEndpoint) => targetEndpoints.flatMap((targetEndpoint) => {
-        const route = resolveWorkspaceSyncTransferRoute({
-            context: workspaceRefResolutionContextV1(),
-            serverId: source.serverId,
-            workspaceRefs,
-            relationships,
-            sourceWorkspaceRefId: sourceEndpoint.workspaceRefId,
-            targetWorkspaceRefId: targetEndpoint.workspaceRefId,
-        });
-        if (!route.ok || route.kind !== 'via_hub') return [];
-        const hub = endpoints.find((endpoint) => endpoint.workspaceRefId === route.hubWorkspaceRefId);
-        return [{
-            sourceWorkspaceRefId: sourceEndpoint.workspaceRefId,
-            targetWorkspaceRefId: targetEndpoint.workspaceRefId,
-            hubMachineName: hub?.machineName ?? hub?.label ?? route.controllerMachineId,
-            routeLabel: [sourceEndpoint.label, hub?.label ?? route.hubWorkspaceRefId, targetEndpoint.label].join(' → '),
-            relationshipIds: route.relationships.map(({ relationshipId }) => relationshipId),
-        }];
-    }));
-    return choices.length === 1 ? choices[0]! : null;
+    if (choice?.route.kind !== 'via_hub') return null;
+    const { source, target, route } = choice;
+    const endpoints = summaries.flatMap(summary => [summary.alpha, summary.beta]);
+    const endpoint = (id: string) => endpoints.find(entry => entry.workspaceRef?.id === id);
+    const hub = endpoint(route.hubWorkspaceRefId);
+    return {
+        sourceWorkspaceRefId: source.id,
+        targetWorkspaceRefId: target.id,
+        hubMachineName: hub?.machineName ?? hub?.label ?? route.controllerMachineId,
+        routeLabel: [endpoint(source.id)?.label ?? source.rootPath, hub?.label ?? route.hubWorkspaceRefId,
+            endpoint(target.id)?.label ?? target.rootPath].join(' → '),
+        relationshipIds: route.relationships.map(({ relationshipId }) => relationshipId),
+    };
 }
 
 export type WorkspaceSyncSetAttention = Readonly<{

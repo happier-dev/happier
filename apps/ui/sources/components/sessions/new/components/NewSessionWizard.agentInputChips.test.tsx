@@ -1,9 +1,11 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { ManagedMachineV1Schema, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { clearMachineRequestReachabilityForTest } from '@/sync/domains/machines/reachability/machineReachability';
 
+import { getResolvedBackendCatalogEntries } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { renderScreen } from '@/dev/testkit';
 import { createAccountTokenForTests, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
@@ -66,6 +68,29 @@ describe('NewSessionWizard real AgentInput composition', () => {
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('managedPower.resourceAbsent'));
         expect(screen.getTextContent()).not.toContain('newSession.machineOfflineInlineTitle');
         expect(screen.getTextContent()).not.toContain('newSession.machineOfflineInlineBody');
+    });
+
+    it('offers only the allowed configured ACP permissions in the wizard', async () => {
+        const props = buildProps();
+        const entry = getResolvedBackendCatalogEntries({
+            enabledAgentIds: [],
+            acpCatalogSnapshot: { status: 'ready', revision: 1, record: AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{
+                id: 'custom-backend', name: 'custom-backend', title: 'Custom Backend',
+                launch: { kind: 'command', command: 'custom-acp', args: [] }, env: {}, createdAt: 1, updatedAt: 1,
+            }] }) },
+        }).find((candidate) => candidate.kind === 'configuredBackend')!;
+        props.sectionPresentation = { permissions: 'list' };
+        const handlePermissionModeChange = vi.fn();
+        props.agent = { ...props.agent, agentType: entry.agentId, selectedBackendEntry: entry,
+            allowedPermissionModes: ['default', 'read-only'], handlePermissionModeChange };
+        const { screen } = await renderWizard(props);
+        const { Item } = await import('@/components/ui/lists/Item');
+        const choices = screen.findAllByType(Item).filter(node => node.props.onPress);
+        const readOnly = choices.find(node => node.props.title === getPermissionModeLabelForAgentType(entry.agentId, 'read-only'));
+        expect(readOnly).toBeDefined();
+        expect(choices.some(node => node.props.title === getPermissionModeLabelForAgentType(entry.agentId, 'yolo'))).toBe(false);
+        await act(async () => { readOnly?.props.onPress?.(); });
+        expect(handlePermissionModeChange).toHaveBeenCalledWith('read-only');
     });
 
     it.each(['list', 'dropdown'] as const)('shows the managed permission value instead of %s choices', async (presentation) => {
@@ -262,14 +287,28 @@ describe('NewSessionWizard real AgentInput composition', () => {
         expect(refresh).toHaveBeenCalledOnce();
     });
 
-    it('renders the canonical environment preview from the inline profile list', async () => {
-        const { ProfilesList } = await import('@/components/profiles/ProfilesList');
-        const { EnvironmentVariablesPreviewPanel } = await import('./EnvironmentVariablesPreviewPanel');
+    it('offers Presets, Crews and Roles in its Start as section, listed or as one row', async () => {
         const props = buildProps();
+        props.profiles.onPressProfile = vi.fn();
+        props.profiles.roleSelection = { value: null, onChange: vi.fn() };
+        props.profiles.crewSelection = { value: null, onChange: vi.fn(), keepRunningAsBot: false, onKeepRunningAsBotChange: vi.fn(),
+            selectedCrew: null, selectedCrewMark: null, selectedCrewFailed: false, retrySelectedCrew: vi.fn(), project: null };
         const { screen } = await renderWizard(props);
-        const list: React.ComponentProps<typeof ProfilesList> = screen.findByType<typeof ProfilesList>(ProfilesList).props;
-        await act(async () => { list.onViewEnvironmentVariables?.(profile); });
-        expect(props.profiles.openProfileEnvVarsPreview).not.toHaveBeenCalled();
-        expect(screen.findByType(EnvironmentVariablesPreviewPanel).props.profileName).toBe('Work');
+        // The list is part of the page: it names each kind and leaves the keyboard where it was.
+        for (const title of ['newSession.startAs.presetsTitle', 'newSession.startAs.crewsTitle', 'newSession.startAs.rolesTitle']) {
+            expect(screen.getTextContent()).toContain(title);
+        }
+        await screen.pressByTestIdAsync(`start-as-row:preset:${profile.id}`);
+        expect(props.profiles.onPressProfile).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: profile.id }));
+        await screen.unmount();
+
+        const compact = buildProps();
+        compact.sectionPresentation = { profiles: 'dropdown' };
+        compact.profiles.startAsLabel = 'Reviewer';
+        const { NewSessionWizardPopoverItem } = await import('./NewSessionWizardAdaptiveSelection');
+        const { screen: row } = await renderWizard(compact);
+        // One row names what the Session starts as, a Role or a Crew as well as a Preset.
+        expect(row.findAllByType(NewSessionWizardPopoverItem)
+            .find((item) => item.props.testID === 'new-session-profile-dropdown-trigger')?.props.title).toBe('Reviewer');
     });
 });

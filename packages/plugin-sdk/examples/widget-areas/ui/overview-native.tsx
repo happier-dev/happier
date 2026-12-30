@@ -8,7 +8,10 @@ function Overview({ launchInput }: RenderContext) {
     const [directoryDraft, setDirectoryDraft] = React.useState(directory);
     const [filter, setFilter] = React.useState<'files' | 'folders'>('files');
     const context = React.useMemo(() => ({ directory, filter }), [directory, filter]);
-    const useDirectory = () => setDirectory(directoryDraft);
+    const directoryMissing = directoryDraft.trim().length === 0;
+    const useDirectory = () => {
+        if (!directoryMissing) setDirectory(directoryDraft);
+    };
     const inspected = inspectedItemSchema.safeParse(launchInput);
     return (
         <Screen>
@@ -25,6 +28,7 @@ function Overview({ launchInput }: RenderContext) {
                         ? `Session · ${inspected.data.address.sessionId}` : `Sample · ${inspected.data.reference.title}`} /> : null}
                     <TextField label="Directory on the serving machine" value={directoryDraft} onChange={setDirectoryDraft}
                         autoCapitalize="none" autoCorrect={false} required onSubmitEditing={useDirectory} />
+                    {directoryMissing ? <Text value="Enter a directory." tone="danger" /> : null}
                     <Button title="Use directory" onPress={useDirectory} />
                     <Select label="Count" presentation="segmented" value={filter}
                         options={[{ value: 'files', label: 'Files' }, { value: 'folders', label: 'Folders' }]}

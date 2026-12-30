@@ -22,6 +22,19 @@ import {
 } from './read.js';
 
 describe('readAiLaunchProfileCollection', () => {
+  it('keeps the released Goose default and compatibility through Profile transfer', () => {
+    const raw = { profiles: [{ id: 'work', name: 'Work', defaultBackendTargetKey: 'agent:goose',
+      compatibilityByTargetKey: { 'agent:goose': false }, createdAt: 1, updatedAt: 2 }] };
+    const transfer = prepareLegacyProfileRecordsV1(raw);
+    expect(transfer.status).toBe('complete');
+    for (const result of [readAiLaunchProfileCollection(raw.profiles), readAiLaunchProfileRecords(transfer.records)]) {
+      const entry = result.entries[0];
+      if (entry?.kind !== 'legacy') throw new Error('Expected released legacy Profile');
+      expect(entry.profile.defaultBackendTargetKey)
+        .toBe('agent:happier.agent.custom-acp/custom-acp:definition:registry-f6f3c5c8f04a-goose');
+      expect(isProfileCompatibleWithBackendTarget(entry.profile, entry.profile.defaultBackendTargetKey!)).toBe(false);
+    }
+  });
   it('retains the predecessor backend preference through collection, transfer and opened rows', () => {
     const raw = { profiles: [{ id: 'work', name: 'Work', defaultBackendTargetKey: 'acpBackend:review', compatibilityByTargetKey: { 'agent:custom-acp': true }, createdAt: 1, updatedAt: 2 }] };
     const collection = readAiLaunchProfileCollection(raw.profiles);
@@ -278,11 +291,24 @@ describe('readAiLaunchProfileCollection', () => {
       requiresMachineLoginTargetKey: normalizeBackendTargetKeyV2Input('agent:claude'),
     } }, enabled: false, secretBindings: { PRIVATE_TOKEN: 'anthropic-secret' }, promptStack: [{ id: 'private-stack' }] });
     expect(result.records.find((record) => record.id === 'minimax')).toMatchObject({ definition: { kind: 'legacy', profile: {
-      id: 'minimax', name: 'MiniMax (M3)', environmentVariables: expect.arrayContaining([
+      id: 'minimax', name: 'MiniMax (M3.1 Flash)', environmentVariables: expect.arrayContaining([
         { name: 'ANTHROPIC_BASE_URL', value: '${MINIMAX_BASE_URL:-https://api.minimax.io/anthropic}' },
         { name: 'ANTHROPIC_AUTH_TOKEN', value: '${MINIMAX_AUTH_TOKEN}' }]),
     } }, enabled: false, secretBindings: { MINIMAX_AUTH_TOKEN: 'minimax-secret' } });
     expect(hasProfileTransferSourceV1({ profileEnabledById: { minimax: false, 'minimax-cn': true } })).toBe(false);
+  });
+
+  it.each([['minimax', 'MINIMAX'], ['minimax-cn', 'MINIMAX_CN']])('restores all released model defaults for %s', (id, prefix) => {
+    const result = prepareLegacyProfileRecordsV1({ secretBindingsByProfileId: {
+      [id]: { [`${prefix}_AUTH_TOKEN`]: 'saved-minimax' },
+    } });
+    expect(result.records[0]).toMatchObject({ id, definition: { kind: 'legacy', profile: {
+      environmentVariables: expect.arrayContaining([
+        { name: 'ANTHROPIC_MODEL', value: '${' + prefix + '_MODEL:-MiniMax-M3.1-Flash}' },
+        ...['OPUS', 'SONNET', 'HAIKU'].map(tier => ({ name: `ANTHROPIC_DEFAULT_${tier}_MODEL`,
+          value: '${' + prefix + '_' + tier + '_MODEL:-MiniMax-M3.1-Flash}' })),
+      ]),
+    } }, secretBindings: { [`${prefix}_AUTH_TOKEN`]: 'saved-minimax' } });
   });
 
   it('does not invent a literal credential source for an implicit historical builtin private attachment', () => {
@@ -401,6 +427,26 @@ describe('readAiLaunchProfileCollection', () => {
       enabled: true, promptStack: [], secretBindings: {} }], { artifactsById: new Map([['published', artifact]]) });
     expect(mismatched.entries[0]?.kind).toBe('opaque');
     expect(mismatched.diagnostics).toEqual([{ index: 0, reason: 'identity_mismatch' }]);
+  });
+
+  it('opens each attached or shared-only artifact once and reports a malformed attachment once', () => {
+    const bodyReads: string[] = [];
+    const artifact = (id: string, body: string) => ({
+      artifactId: id, access: 'view' as const, header: { kind: 'launch-profile.v1', profileId: id, name: id },
+      get body() { bodyReads.push(id); return body; },
+    });
+    const good = (id: string) => artifact(id, JSON.stringify({
+      kind: 'launch-profile.v1', profile: { v: 2, id, name: id, createdAt: 1, updatedAt: 1 },
+    }));
+    const artifactsById = new Map([['attached', good('attached')], ['broken', artifact('broken', '{')], ['shared', good('shared')]]);
+    const records = ['attached', 'broken'].map(id => ({
+      v: 1, id, definition: { kind: 'artifact', artifactId: id }, enabled: true, promptStack: [], secretBindings: {},
+    }));
+    const result = readAiLaunchProfileRecords(records, { artifactsById, includeShared: true });
+    expect(result.entries.flatMap(entry => entry.kind === 'opaque' ? [] : [entry.profile.id])).toEqual(['attached', 'shared']);
+    expect(bodyReads).toEqual(['attached', 'attached', 'broken', 'broken', 'shared', 'shared']);
+    expect(result.diagnostics).toHaveLength(1);
+    expect(result.diagnostics[0]).toMatchObject({ index: 1 });
   });
 
   it('never downgrades a future or malformed versioned row to a legacy profile just because id and name exist', async () => {

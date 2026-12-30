@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import * as privacyKit from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { PluginManifestV2Schema, serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol';
+import { createManagedPolicyProofV1, encodeManagedPolicyProofV1, MANAGED_POLICY_PROOF_HEADER, PluginManifestV2Schema, serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol';
 import {
     projectAutomationSessionLifecycleStructuralTrigger,
     type AutomationSessionLifecycleTrigger,
@@ -16,6 +16,9 @@ import {
 } from '@happier-dev/protocol/machines/machineStoredContent';
 
 import { encodeAutomationSessionLifecycleConfiguration } from '@/app/automations/automationSessionLifecycleConfigurationCodec';
+import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { auth } from '@/app/auth/auth';
 import { createAccountSignInInTx } from '@/app/auth/accountSignIns';
 import { eventRouter } from '@/app/events/eventRouter';
 import type { ClientConnection } from '@/app/events/eventPayloadTypes';
@@ -117,6 +120,7 @@ describe('W9-2 — Owned finalisation reportManagedIntent publisher scan dedupli
     async function seedInstalledMachine(accountId: string, prefix: string) {
         const machineId = `${prefix}-${randomUUID()}`;
         const installationId = randomUUID();
+        const keys = tweetnacl.sign.keyPair();
         await db.machine.create({
             data: {
                 id: machineId,
@@ -131,10 +135,10 @@ describe('W9-2 — Owned finalisation reportManagedIntent publisher scan dedupli
                 }),
                 dataEncryptionKey: PLAIN_DATA_KEY_BYTES,
                 installationId,
-                installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+                installationPublicKey: new Uint8Array(keys.publicKey),
             },
         });
-        return { machineId, installationId };
+        return { machineId, installationId, keys };
     }
 
     async function seedBoundPublisherSession(params: Readonly<{
@@ -213,10 +217,15 @@ describe('W9-2 — Owned finalisation reportManagedIntent publisher scan dedupli
     async function seedManagedMachineWithSubmittedIntent(params: Readonly<{
         custodianAccountId: string;
         enrolledMachineId: string;
-        intent: 'delete' | 'stop';
+        intent: 'delete' | 'stop' | 'start' | 'rebuild';
     }>) {
         const controller = await seedInstalledMachine(params.custodianAccountId, 'native-controller');
         const provider = { pluginId: 'fixture.machine', localId: 'sandbox' } as const;
+        const resource = {
+            contributionRef: provider,
+            schemaVersion: 1,
+            value: { id: `native-${randomUUID()}` },
+        };
         const managed = await db.managedMachine.create({
             data: {
                 homeId: TEST_SERVER_ID,
@@ -231,11 +240,7 @@ describe('W9-2 — Owned finalisation reportManagedIntent publisher scan dedupli
                     name: 'Sandbox',
                     choices: {},
                 },
-                resource: {
-                    contributionRef: provider,
-                    schemaVersion: 1,
-                    value: { id: `native-${randomUUID()}` },
-                },
+                resource,
                 retention: { kind: 'until-delete' },
                 wakeOnAcceptedMessage: false,
                 allocation: 'bound',
@@ -261,7 +266,7 @@ describe('W9-2 — Owned finalisation reportManagedIntent publisher scan dedupli
                 },
             },
         });
-        return { managedId: managed.id, report };
+        return { managedId: managed.id, report, resource, controllerKeys: controller.keys };
     }
 
     async function attachParentTurnCancelledPoolWorkflowTrigger(params: Readonly<{
@@ -356,8 +361,8 @@ describe('W9-2 — Owned finalisation reportManagedIntent publisher scan dedupli
         harness = await createLightSqliteHarness({
             tempDirPrefix: 'happier-w9-2-delete-finalisation-',
             sqliteConnectionLimit: 2,
-            initAuth: false,
-            initEncrypt: false,
+            initAuth: true,
+            initEncrypt: true,
             initFiles: false,
             onSqliteStatementAttempt: (sql) => {
                 observedSql.push(sql);
@@ -450,6 +455,65 @@ describe('W9-2 — Owned finalisation reportManagedIntent publisher scan dedupli
         expect(serializeManagedInputRuntime({ ...row, managedResource: { ...row.managedResource!, allocation: 'bound',
             admittedInput: { submittedEffect: { ...report, intent: 'rebuild' } } } }))
             .toMatchObject({ state: null, nativeReady: false });
+    });
+
+    it.each([
+        { intent: 'start', observedAt: 200, ended: true },
+        { intent: 'start', observedAt: 50, ended: false },
+        { intent: 'rebuild', observedAt: 200, ended: false },
+    ] as const)('settles guest custody only on a fresh terminal absence ($intent at $observedAt)', async ({ intent, observedAt, ended }) => {
+        const accountId = await seedPlainAccount('owner');
+        const guest = await seedInstalledMachine(accountId, 'absent-guest');
+        const other = await seedInstalledMachine(accountId, 'alternate');
+        const signInId = await inTx(tx => createAccountSignInInTx(tx, { accountId, kind: 'terminal' }));
+        await db.machine.update({ where: { id: guest.machineId }, data: { signInId, active: false } });
+        const ops = createPluginAvailabilityOperations();
+        const pluginId = 'com.example.cloud';
+        await ops.claimCollectionWriters({ accountId, publisher: guest, input: { manifest: PluginManifestV2Schema.parse({
+            schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: 'Cloud', engines: { happier: '^1.0.0' }, contributes: {},
+        }) } });
+        const now = new Date();
+        const assigned = [{ machineId: guest.machineId, priority: 0 }, { machineId: other.machineId, priority: 1 }];
+        const sole = await db.automationRun.create({ data: {
+            accountId, originKind: 'direct', causeKind: null, state: 'running', scheduledAt: now, dueAt: now, startedAt: now,
+            claimedByMachineId: guest.machineId, claimedAt: now, leaseExpiresAt: now, attempt: 1,
+            workflowCustodyState: 'pending', workflowAcceptedSnapshotEnvelope: '{}', workflowCheckpointEnvelope: '{}',
+            assignments: { create: assigned.slice(0, 1) },
+            workflowInvocations: { create: { id: randomUUID(), sequence: 0n, parentRecordId: null, memberOrdinal: 0n,
+                attempt: 0n, lifecycle: 'running', contentEnvelope: '{}' } },
+        } });
+        const alternate = await db.automationRun.create({ data: {
+            accountId, originKind: 'direct', causeKind: null, state: 'queued', scheduledAt: now, dueAt: now, workflowCustodyState: 'pending', workflowAcceptedSnapshotEnvelope: '{}', assignments: { create: assigned },
+        } });
+        const { managedId, report, resource, controllerKeys } = await seedManagedMachineWithSubmittedIntent({
+            custodianAccountId: accountId, enrolledMachineId: guest.machineId, intent,
+        });
+        const parked = { observedAt: 100, availability: 'present', power: 'stopped' };
+        await db.managedMachine.update({ where: { id: managedId }, data: { desired: intent, observation: parked } });
+        const path = '/v1/machines/managed/controller/report-intent';
+        const observation = { observedAt, availability: 'absent' } as const;
+        const body = { ...report, observation, result: { kind: 'refused', code: 'provider_unavailable' } };
+        const proof = createManagedPolicyProofV1({ correlation: report, purpose: { kind: 'retention' },
+            resource, custodianAccountId: accountId, path, body, privateKey: controllerKeys.secretKey });
+        const token = await auth.createToken(accountId, undefined, { signIn: { none: 'readiness' }, kind: 'terminal', authority: 'account_automation' });
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const response = await app.inject({ method: 'POST', url: path, payload: body, headers: {
+                authorization: `Bearer ${token}`, [MANAGED_POLICY_PROOF_HEADER]: encodeManagedPolicyProofV1(proof),
+            } });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json().machine).toMatchObject({ allocation: ended ? 'confirmed-absent' : 'bound',
+                observation: observedAt < parked.observedAt ? parked : observation });
+        }, { authentication: 'real' });
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: alternate.id } }))
+            .toMatchObject({ state: 'queued', errorCode: null });
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: sole.id } })).toMatchObject(ended
+            ? { state: 'outcome_uncertain', errorCode: 'workflow_machine_ended', workflowCustodyState: 'settled' }
+            : { state: 'running', errorCode: null, workflowCustodyState: 'pending' });
+        expect(await db.machine.findUniqueOrThrow({ where: { id: guest.machineId } }))
+            .toMatchObject({ signInId: ended ? null : signInId });
+        expect(await db.accountSignIn.count({ where: { id: signInId, accountId } })).toBe(ended ? 0 : 1);
+        const declarations = (await ops.readIntent({ accountId, input: { pluginId } })).machineDeclarations ?? [];
+        expect(declarations.map(declaration => declaration.machineId)).toEqual(ended ? [] : [guest.machineId]);
     });
 
     it.each([

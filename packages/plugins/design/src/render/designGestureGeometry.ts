@@ -63,7 +63,13 @@ const SIMPLE_TRANSLATE =
   /^(-?(?:\d+(?:\.\d+)?|\.\d+)px|0)(?:\s+(-?(?:\d+(?:\.\d+)?|\.\d+)px|0))?(?:\s+(-?(?:\d+(?:\.\d+)?|\.\d+)px|0))?$/u;
 
 /** Keep translate independent of the authored transform/rotate/scale. Preserve CSS lengths such as percentages. */
-export function designPositionPatch(styles: Styles, dx: number, dy: number, axes?: DesignParentAxes): Record<string, string> {
+export function designPositionPatch(
+  styles: Styles,
+  dx: number,
+  dy: number,
+  axes?: DesignParentAxes,
+  sizeDelta?: Pick<DesignBox, 'width' | 'height'>,
+): Record<string, string> {
   if (axes) {
     // Drop floating-point noise from quarter turns before deciding which CSS axes need a change.
     const x = axes.a * dx + axes.c * dy;
@@ -80,6 +86,19 @@ export function designPositionPatch(styles: Styles, dx: number, dy: number, axes
   if (dy && anchored && styles.top && styles.top !== 'auto' && (!styles.bottom || styles.bottom === 'auto')) {
     position.top = offset(styles.top, dy);
     dy = 0;
+  }
+  if (sizeDelta && anchored) {
+    // A trailing inset locates the far edge. On a leading-edge resize that edge's delta is zero, whatever the zoom rounds.
+    if (styles.right && styles.right !== 'auto' && (!styles.left || styles.left === 'auto')) {
+      const rightDelta = Number((dx + sizeDelta.width).toFixed(6));
+      if (rightDelta) position.right = offset(styles.right, -rightDelta);
+      dx = 0;
+    }
+    if (styles.bottom && styles.bottom !== 'auto' && (!styles.top || styles.top === 'auto')) {
+      const bottomDelta = Number((dy + sizeDelta.height).toFixed(6));
+      if (bottomDelta) position.bottom = offset(styles.bottom, -bottomDelta);
+      dy = 0;
+    }
   }
   if (dx || dy) {
     const raw = styles.translate;

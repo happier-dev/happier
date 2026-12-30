@@ -105,13 +105,13 @@ describe('custom provider authoring state', () => {
             endpoints: [
                 {
                     protocol: 'openai-responses', enabled: true, baseUrl: 'https://gateway.example/v1',
-                    requiresApiKey: true, credentialStyle: 'bearer', credentialHeader: '',
+                    credentialStyle: 'bearer', credentialHeader: '',
                     publicHeadersText: 'X-Tenant: engineering', probePathsText: '/models\n/fallback-models',
                     probeParser: 'openai-models',
                 },
                 {
                     protocol: 'anthropic', enabled: true, baseUrl: 'https://gateway.example/anthropic',
-                    requiresApiKey: true, credentialStyle: 'x-api-key', credentialHeader: '',
+                    credentialStyle: 'x-api-key', credentialHeader: '',
                     publicHeadersText: '', probePathsText: '/model-catalog',
                     probeParser: 'openai-models',
                 },

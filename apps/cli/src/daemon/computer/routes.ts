@@ -196,19 +196,26 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
       if (standaloneVoice && !privateSelectionRead && !requestedSourceId) {
         return failure('computer_target_selection_required');
       }
-      const recoverySource = recovery && requestedSourceId
-        ? input.registry.list().find(entry => entry.computer && computerSourceIdentityKeyV1(entry.computer.sourceIdentity) === computerSourceIdentityKeyV1(sourceIdentity)
-          && entry.computer.desktopKey === desktopKey && entry.sourceId === requestedSourceId)?.computer
-        : undefined;
+      // An open share keeps the driver that opened it; a newly chosen default applies from the next share.
+      const findOpenSource = () => {
+        if (requestedProvider) return selected(requestedProvider);
+        const openSources = input.registry.list().flatMap(entry => entry.computer
+          && computerSourceIdentityKeyV1(entry.computer.sourceIdentity) === computerSourceIdentityKeyV1(sourceIdentity)
+          && entry.computer.desktopKey === desktopKey ? [entry.computer] : []);
+        return openSources.find(source => source.sourceId === requestedSourceId)
+          ?? openSources.find(source => source.provider === resolveComputerProviderId({ settings })) ?? openSources[0];
+      };
+      const choosesNext = list || actionId === 'computer.target.select';
+      const namedProvider = requestedProvider ?? (choosesNext ? undefined : findOpenSource()?.provider);
       let provider: ComputerProviderIdV1;
       let executablePath: string | undefined;
       try {
         if (recovery) {
           // Selection reads bind the later Action without re-evaluating availability.
           // A retained source also owns stop/status after its provider is removed.
-          provider = resolveComputerProviderId({ provider: requestedProvider ?? recoverySource?.provider, settings });
+          provider = resolveComputerProviderId({ provider: namedProvider, settings });
         } else {
-          ({ provider, executablePath } = await resolveComputerProvider({ provider: requestedProvider, settings, executablePath: input.executablePath }));
+          ({ provider, executablePath } = await resolveComputerProvider({ provider: namedProvider, settings, executablePath: input.executablePath }));
         }
       } catch (error) { return computerNativeFailure(error, actionId); }
       const createDriver = async (connection: Awaited<ReturnType<typeof resolveConnection>>) => {
@@ -250,7 +257,8 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
       if (actionId === 'computer.target.select') {
         const request = ComputerTargetSelectRequestV1Schema.parse(parsed.data);
         const access = resolveComputerAccess(request.access);
-        const existing = selected(provider);
+        // What this choice replaces: the named driver's share, or the open one even when another driver opened it.
+        const existing = findOpenSource();
         const select = (source: import('./source').ComputerCaptureSource) => {
           // Choosing the window for this Session's agent, in the picker or on its request, is the person's yes to its first look
           // or click. A choice on the Machine's own page is for watching, until it is shared with Voice.
@@ -259,7 +267,7 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
           return selection(provider);
         };
         if (request.target && conflictingSelection(sourceIdentity, provider, request.target)) return failure('computer_target_in_use');
-        if (request.target && existing && !existing.status().uncertain && !existing.isClosed()
+        if (request.target && existing?.provider === provider && !existing.status().uncertain && !existing.isClosed()
           && access === existing.access && computerTargetKey(request.target) === computerTargetKey(existing.target)) return select(existing);
         let connection: Awaited<ReturnType<typeof resolveConnection>>;
         let driver: Awaited<ReturnType<typeof createManagedComputerDriver>>;
@@ -287,12 +295,12 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
         finally { await driver.close(); }
         context.signal?.throwIfAborted();
         if (conflictingSelection(sourceIdentity, provider, target)) return failure('computer_target_in_use');
-        if (selected(provider) !== existing) return failure('computer_target_selection_changed');
-        if (existing && !existing.isClosed() && !existing.status().uncertain
+        if (findOpenSource() !== existing) return failure('computer_target_selection_changed');
+        if (existing?.provider === provider && !existing.isClosed() && !existing.status().uncertain
           && access === existing.access && computerTargetKey(target) === computerTargetKey(existing.target)) return select(existing);
         if (existing) {
           try { await closeSource(existing); } catch (error) { return computerNativeFailure(error, actionId); }
-          if (selected(provider) !== existing) return failure('computer_target_selection_changed');
+          if (findOpenSource() !== existing) return failure('computer_target_selection_changed');
           input.registry.unregister(existing.sourceId);
         }
         // Native enumeration may await: recheck the single owning registry before replacement.
@@ -332,7 +340,8 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
       }
       if (requiresConsent
         && context.authority !== 'present_user' && !source.consentGranted()) {
-        if (!context.bypassApprovals) return failure('computer_consent_required');
+        if (!context.bypassApprovals) return failure('computer_consent_required',
+          'The person has not allowed Agents to use this window yet. Ask them to choose it for this Session, or to approve the first look.');
         source.grantConsent();
       }
       const identity = { target: source.target, sourceId, provider };
@@ -356,7 +365,9 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
           if (source.sourceIdentity.kind === 'machine-person') return { ...identity, status: 'captured',
             captureId: observed.captureId, geometry: observed.geometry,
             frame: { mimeType: 'image/png', base64: observed.png.toString('base64') } };
-          return media?.ok ? { ...identity, status: 'captured', captureId: observed.captureId, geometry: observed.geometry, media: media.media }
+          const targetLabel = source.title.trim() || source.appName?.trim();
+          return media?.ok ? { ...identity, status: 'captured', captureId: observed.captureId, geometry: observed.geometry,
+            ...(targetLabel ? { targetLabel } : {}), media: media.media }
             : { ...identity, status: 'failed', code: media?.disabledReason ?? 'capture_failed' };
         }
         if (actionId === 'computer.input') {

@@ -4,50 +4,67 @@ import {
   publishPresentationNotice,
   retirePresentationNotice,
 } from '@/components/sessions/presentation/presentationNotices';
-import { summarizeReplaceResults, type WorkspaceReplaceCloseOutcome, type WorkspaceReplaceModel } from '@/sync/domains/workspaces/files/workspaceFileReplace';
+import { summarizeReplaceResults, type WorkspaceReplaceCloseOutcome, type WorkspaceReplaceModel, type WorkspaceReplaceSummary } from '@/sync/domains/workspaces/files/workspaceFileReplace';
+import { randomUUID } from '@/platform/randomUUID';
 import { t } from '@/text';
 
-const NOTICE_KEY = 'universal-search:replace-undo';
+function formatReplaceUndoTitle(changed: number): string {
+  return changed > 0
+    ? t('universalSearch.replace.undoneExceptChanged', { count: changed })
+    : t('universalSearch.replace.undoneTitle');
+}
 
-function publishClosedOutcome(outcome: WorkspaceReplaceCloseOutcome, machine: string) {
-  // A deferred approval is known custody in its durable Artifact, not an unknown write or a failed Undo.
-  if (outcome.approval) return;
-  const summary = summarizeReplaceResults(outcome.results);
+export function formatReplaceResult(summary: WorkspaceReplaceSummary) {
+  const replaced = summary.replacedFiles > 0
+    ? t('universalSearch.replace.replacedTitle', { matches: summary.replacedMatches, files: summary.replacedFiles })
+    : null;
+  const title = summary.undoChanged > 0 || (!replaced && summary.restored > 0)
+    ? formatReplaceUndoTitle(summary.undoChanged)
+    : replaced ?? t('universalSearch.replace.nothingReplaced');
   const details = [
+    summary.undoChanged > 0 ? replaced : null,
     summary.changed ? t('universalSearch.replace.summaryChanged', { count: summary.changed }) : null,
     summary.failed ? t('universalSearch.replace.summaryFailed', { count: summary.failed }) : null,
     summary.skipped ? t('universalSearch.replace.summarySkipped', { count: summary.skipped }) : null,
     summary.cancelled ? t('universalSearch.replace.summaryCancelled', { count: summary.cancelled }) : null,
   ].filter(Boolean).join(' ');
-  if (!outcome.error && !summary.replacedFiles && !details) return;
+  return { title, details };
+}
+
+function publishClosedOutcome(outcome: WorkspaceReplaceCloseOutcome, machine: string) {
+  // A deferred approval is known custody in its durable Artifact, not an unknown write or a failed Undo.
+  if (outcome.approval) return;
+  const summary = summarizeReplaceResults(outcome.results);
+  const { title, details } = formatReplaceResult(summary);
+  const restoredAfterClose = outcome.operation === 'restore' && outcome.restored > 0;
+  const sticky = Boolean(outcome.error || summary.replacedFiles || summary.undoChanged || details);
+  if (!sticky && !restoredAfterClose) return;
   const undo = outcome.undo;
+  const key = `universal-search:replace-undo:${randomUUID()}`;
   publishPresentationNotice({
-    key: NOTICE_KEY,
+    key,
     severity: outcome.error || summary.failed ? 'error' : 'info',
-    sticky: true,
+    sticky,
     message: outcome.error === 'outcome_unknown'
       ? t('universalSearch.replace.outcomeUnknown', { machine })
-      : outcome.error ? t('universalSearch.replace.applyFailed', { machine })
-        : [summary.replacedFiles
-          ? t('universalSearch.replace.replacedTitle', { matches: summary.replacedMatches, files: summary.replacedFiles })
-          : t('universalSearch.replace.nothingReplaced'), details].filter(Boolean).join(' '),
+      : outcome.error ? t(outcome.operation === 'restore' ? 'universalSearch.replace.undoFailed' : 'universalSearch.replace.applyFailed', { machine })
+        : [title, details].filter(Boolean).join(' '),
     ...(undo ? { undo: {
       label: t('universalSearch.replace.undo'),
       run: () => {
         void undo(approval => {
-          publishPresentationNotice({ key: NOTICE_KEY, severity: 'info', sticky: true,
+          publishPresentationNotice({ key, severity: 'info', sticky: true,
             message: t('approvals.waitingForYou'), approval });
         }).then((result) => {
-          if (!result) { retirePresentationNotice(NOTICE_KEY); return; }
+          if (!result) { retirePresentationNotice(key); return; }
           if (result.approval) return;
           publishPresentationNotice({
-            key: NOTICE_KEY,
+            key,
             severity: result.error ? 'error' : 'info',
             message: result.error === 'outcome_unknown'
               ? t('universalSearch.replace.outcomeUnknown', { machine })
               : result.error ? t('universalSearch.replace.undoFailed', { machine })
-                : result.changed > 0 ? t('universalSearch.replace.undoneExceptChanged', { count: result.changed })
-                  : t('universalSearch.replace.undoneTitle'),
+                : formatReplaceUndoTitle(result.changed),
           });
         });
       },
@@ -62,14 +79,16 @@ function publishClosedOutcome(outcome: WorkspaceReplaceCloseOutcome, machine: st
  */
 export function useReplaceUndoOnClose(
   model: WorkspaceReplaceModel,
-  machineLabel: string,
+  machineNameById: ReadonlyMap<string, string>,
 ): void {
-  const latest = React.useRef({ model, machineLabel });
-  latest.current = { model, machineLabel };
+  const latest = React.useRef({ model, machineNameById });
+  latest.current = { model, machineNameById };
   React.useEffect(
     () => () => {
-      const { model: closing, machineLabel: machine } = latest.current;
-      void closing.settleOnClose().then(outcome => { if (outcome) publishClosedOutcome(outcome, machine); });
+      const { model: closing, machineNameById: names } = latest.current;
+      void closing.settleOnClose().then(outcome => {
+        if (outcome) publishClosedOutcome(outcome, names.get(outcome.machineId) ?? t('universalSearch.thisMachine'));
+      });
     },
     [],
   );

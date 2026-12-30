@@ -1,3 +1,7 @@
+import {
+  changeQuietReportChoice, describeQuietReportChoice, HELPER_QUIET_REPORT_SETTING_ANCHOR, HELPER_QUIET_REPORT_SETTING_ID,
+  executeLeveledTeamSettingDeclaration, executeQuietReportHomeSetting, executeQuietReportProjectSetting, prepareQuietReportSettingIntent, readQuietReportAccountChoice, readQuietReportHomeContext,
+} from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import { z } from 'zod/mini';
 import { ActionPolicyInputSchemas, isActionPolicyActionId, readActionAudiencePolicy,
     applyActionPolicyMutation, type ActionPolicyActionId, type ActionPolicySetResult } from '@happier-dev/protocol/actions';
@@ -11,6 +15,7 @@ import { SettingsDeclarationActionInputSchemasV1, SettingsDeclarationActionOutpu
 import { projectSettingsDeclarationDescriptorV1, projectSettingsDeclarationDiscoveryV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarationDiscovery';
 import { readSettingsCatalogSearchText } from '@happier-dev/protocol/actions/settings/settingsCatalogSearch';
 import { AccountSettingMutationV1Schema, applyAccountSettingMutationV1 } from '@happier-dev/protocol/account/settings/accountSettingMutationV1';
+import { SessionReminderPresetConflictError } from '@happier-dev/protocol/account/settings/sessionReminderPresetsV1';
 import { captureSettingMutationV1, restoreSettingMutationV1 } from '@happier-dev/protocol/actions/settings/settingMutationReversal';
 import { ACCOUNT_SETTING_DEFINITIONS } from '@happier-dev/protocol/account/settings/accountSettings';
 import type { AutomationV3Settings } from '@happier-dev/protocol/automations/automationApiV3';
@@ -19,6 +24,7 @@ import type { FeatureId } from '@happier-dev/protocol/features/catalog';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { loadSettingsPagePresentation } from '@/components/settings/catalog/loadSettingsPagePresentation';
 import { readVoiceSettingsDeclaration } from '@/voice/settings/voiceContributedSettingsDeclarations';
 import { readDeclaredSettingHref } from '@/components/settings/catalog/settingAnchorHref';
@@ -60,7 +66,6 @@ import { invokeCurrentUiContextSettingCommand } from '@/components/appShell/curr
 
 type SettingsDeclarationOwner = Readonly<{
     host: SettingsHost;
-    tauriDesktop: boolean;
     /** Exact Home captured by the Settings invocation, independent of focused UI state. */
     serverId?: string;
     /** Captured trusted owner scope, never a caller-supplied settings target. */
@@ -79,7 +84,7 @@ type SettingsDeclarationOwner = Readonly<{
         change: (change: ApprovalProfileArtifactChangeV1, signal?: AbortSignal) => ReturnType<typeof executeApprovalProfileArtifactChangeV1>;
     }>;
     setClientEncryptionRequirement?: (enabled: boolean) => Promise<'updated' | 'needs_e2ee'>;
-    writeAccountSettings: (delta: SettingsWriteDelta, actionRequestId?: string) => Promise<void>;
+    writeAccountSettings: (delta: SettingsWriteDelta, options?: RawSettingsMutationOptions) => Promise<void>;
     mutateAccountSettings: (mutate: (raw: Readonly<Record<string, unknown>>) => Record<string, unknown>, options?: RawSettingsMutationOptions)
         => Promise<void | OneShotAccountSettingsMutationResult<void>>;
     /** Keeps the person's own change on this device until the Home has it; false when it must go to the Home directly. */
@@ -173,7 +178,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
         const pageGate = owner.readPageGate(pageId);
         const pageUnavailableReason = pageGate ? resolveSettingsPageGateUnavailableReason(pageGate, {
             devModeEnabled: pageGate.requiresDevMode ? owner.readLocalSettings().devModeEnabled : false,
-            tauriDesktop: owner.tauriDesktop,
+            host: owner.host,
             features: Object.fromEntries(await Promise.all(readSettingsPageGateFeatureIds(pageGate)
                 .map(async featureId => [featureId, await owner.isFeatureEnabled(featureId)] as const))),
         }) : undefined;
@@ -323,6 +328,70 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             );
         }
         const parsed = SettingsDeclarationActionInputSchemasV1[actionId].parse(input);
+        if (parsed.anchor === HELPER_QUIET_REPORT_SETTING_ANCHOR && actionId !== 'settings.invoke') {
+            const intent = prepareQuietReportSettingIntent(parsed);
+            if (!intent.ok) return intent;
+            const { target, value, expectedRevision } = intent;
+            if (!currentOwner() || target && !owner.accountScope) return refuse('setting_not_bound');
+            if (target && owner.accountScope && target.serverId !== context?.serverIdentityId
+                && !areServerProfileIdentifiersEquivalent(owner.accountScope.serverId, target.serverId)) {
+                return refuse('setting_target_mismatch');
+            }
+            const execute = owner.mutationServices?.executeSettingsOwnerAction;
+            if (target) {
+                if (!execute || !owner.readAccountSettingsSnapshot) return refuse('setting_not_bound');
+                const current = await owner.readAccountSettingsSnapshot();
+                if (!currentOwner()) return refuse('setting_not_bound');
+                const memberSettings = readQuietReportAccountChoice(current.raw);
+                if (target.kind === 'home') {
+                    return executeQuietReportHomeSetting({ execute, context: context ?? {}, actionId, value, memberSettings,
+                        expectedRevision: typeof expectedRevision === 'number' ? expectedRevision : undefined });
+                }
+                if (target.kind === 'project') {
+                    return executeQuietReportProjectSetting({ execute, context: context ?? {}, actionId, target, value, expectedRevision, memberSettings });
+                }
+                return executeLeveledTeamSettingDeclaration({ execute, context: context ?? {}, actionId, target, value, memberSettings,
+                    expectedRevision: typeof expectedRevision === 'number' ? expectedRevision : undefined });
+            }
+            const readHomeContext = () => readQuietReportHomeContext(execute, context ?? {});
+            const describe = async (choices: ReturnType<typeof readQuietReportAccountChoice>, version: number,
+                home?: Awaited<ReturnType<typeof readHomeContext>>) => describeQuietReportChoice(choices, { settingsVersion: version }, {
+                ...(home ?? (choices && Object.hasOwn(choices, HELPER_QUIET_REPORT_SETTING_ID) ? {} : await readHomeContext())),
+                memberDefaults: { settings: choices },
+            });
+            if (actionId === 'settings.get') {
+                if (!owner.readAccountSettingsSnapshot) return refuse('setting_conditional_mutation_unsupported');
+                const current = await owner.readAccountSettingsSnapshot();
+                return currentOwner() ? describe(readQuietReportAccountChoice(current.raw), current.version) : refuse('setting_not_bound');
+            }
+            const expectedSettingsVersion = typeof expectedRevision === 'number' ? expectedRevision : undefined;
+            try {
+                const home = value === undefined ? await readHomeContext() : {};
+                const written = await owner.mutateAccountSettings(raw => {
+                    throwIfAborted(context?.signal);
+                    if (!currentOwner()) throw new RejectedSettingMutation();
+                    const current = readQuietReportAccountChoice(raw);
+                    if (changeQuietReportChoice(current, value) === current) return { ...raw };
+                    const next = { ...raw };
+                    if (value === undefined) delete next[HELPER_QUIET_REPORT_SETTING_ID];
+                    else next[HELPER_QUIET_REPORT_SETTING_ID] = value;
+                    return next;
+                }, { observeOutcome: true, signal: context?.signal,
+                    ...(expectedSettingsVersion === undefined ? {} : { expectedSettingsVersion, rebaseOnConflict: false }) });
+                if (!written) return refuse('setting_conditional_mutation_unsupported');
+                if (written.status === 'invalid') return refuse('account_settings_mutation_invalid');
+                if (written.status === 'conflict') return refuse('account_settings_mutation_conflict');
+                if (written.status === 'outcomeUnknown') return refuse('account_settings_mutation_outcome_unknown');
+                return describe(value === undefined ? undefined : { [HELPER_QUIET_REPORT_SETTING_ID]: value }, written.settingsVersion, home);
+            } catch (error) {
+                if (error instanceof RejectedSettingMutation) return refuse(error.errorCode);
+                throw error;
+            }
+        }
+        if ('expectedRevision' in parsed && parsed.expectedRevision !== undefined) return refuse('setting_conditional_mutation_unsupported');
+        const versionedKeyedRead = 'includeVersion' in parsed && parsed.includeVersion === true;
+        const conditionalKeyedWrite = 'expectedSettingsVersion' in parsed && parsed.expectedSettingsVersion !== undefined
+            || 'reversal' in parsed && parsed.reversal !== undefined;
         if (parsed.anchor === 'machines.administrationTarget') {
             if (actionId !== 'settings.get' && actionId !== 'settings.set') return refuse('setting_reset_unsupported');
             if (!currentOwner() || !owner.accountScope) return refuse('setting_not_bound');
@@ -330,12 +399,12 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             const key = MachineAdministrationSelectionKeyV1Schema.safeParse('key' in parsed ? parsed.key : undefined);
             if (!key.success) return refuse('setting_key_required');
             if (actionId === 'settings.get') {
-                if ('includeVersion' in parsed && parsed.includeVersion) return refuse('setting_conditional_mutation_unsupported');
+                if (versionedKeyedRead) return refuse('setting_conditional_mutation_unsupported');
                 const selected = readMachineAdministrationTargetSelection(owner.accountScope, key.data);
                 return selected.available ? { anchor: parsed.anchor, value: selected.target } : refuse('setting_not_bound');
             }
             const requested = SettingsDeclarationActionInputSchemasV1['settings.set'].parse(input);
-            if (requested.reversal || requested.expectedSettingsVersion !== undefined) return refuse('setting_conditional_mutation_unsupported');
+            if (conditionalKeyedWrite) return refuse('setting_conditional_mutation_unsupported');
             const target = z.nullable(MachineAdministrationTargetV1Schema).safeParse(requested.value);
             if (!target.success) return refuse('invalid_setting_value');
             throwIfAborted(context?.signal);
@@ -349,13 +418,13 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             const key = MachineStorageViewSettingKeySchema.safeParse('key' in parsed ? parsed.key : undefined);
             if (!key.success) return refuse('setting_key_required');
             if (actionId === 'settings.get') {
-                if ('includeVersion' in parsed && parsed.includeVersion) return refuse('setting_conditional_mutation_unsupported');
+                if (versionedKeyedRead) return refuse('setting_conditional_mutation_unsupported');
                 return { anchor: parsed.anchor, value: readMachineStorageViewSetting(key.data) };
             }
             const requested = SettingsDeclarationActionInputSchemasV1['settings.set'].parse(input);
             const change = MachineStorageViewSettingChangeSchema.safeParse(requested.value);
             if (!change.success) return refuse('invalid_setting_value');
-            if (requested.reversal || requested.expectedSettingsVersion !== undefined) return refuse('setting_conditional_mutation_unsupported');
+            if (conditionalKeyedWrite) return refuse('setting_conditional_mutation_unsupported');
             throwIfAborted(context?.signal);
             if (!currentOwner()) return refuse('setting_not_bound');
             writeMachineStorageViewSetting(key.data, change.data);
@@ -368,6 +437,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             const key = MachineOfflineAlertSettingKeySchema.safeParse('key' in parsed ? parsed.key : undefined);
             if (!key.success) return refuse('setting_key_required');
             if (actionId === 'settings.get') {
+                if (versionedKeyedRead) return refuse('setting_conditional_mutation_unsupported');
                 const settings = await owner.readAccountSettings();
                 if (!currentOwner()) return refuse('setting_not_bound');
                 return { anchor: parsed.anchor, value: readMachineOfflineAlertSetting(settings, key.data) };
@@ -375,7 +445,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             const requested = SettingsDeclarationActionInputSchemasV1['settings.set'].parse(input);
             const change = MachineOfflineAlertSettingChangeSchema.safeParse(requested.value);
             if (!change.success) return refuse('invalid_setting_value');
-            if (requested.reversal || requested.expectedSettingsVersion !== undefined) return refuse('setting_conditional_mutation_unsupported');
+            if (conditionalKeyedWrite) return refuse('setting_conditional_mutation_unsupported');
             try {
                 await owner.mutateAccountSettings(raw => {
                     throwIfAborted(context?.signal);
@@ -397,13 +467,13 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             const key = machineDirectConnectionStorage.key.safeParse('key' in parsed ? parsed.key : undefined);
             if (!key.success) return refuse('setting_key_required');
             if (actionId === 'settings.get') {
-                if ('includeVersion' in parsed && parsed.includeVersion) return refuse('setting_conditional_mutation_unsupported');
+                if (versionedKeyedRead) return refuse('setting_conditional_mutation_unsupported');
                 const settings = await owner.readAccountSettings();
                 if (!currentOwner()) return refuse('setting_not_bound');
                 return { anchor: parsed.anchor, value: machineDirectConnectionStorage.read(settings, key.data) };
             }
             const requested = SettingsDeclarationActionInputSchemasV1['settings.set'].parse(input);
-            if (requested.reversal || requested.expectedSettingsVersion !== undefined) return refuse('setting_conditional_mutation_unsupported');
+            if (conditionalKeyedWrite) return refuse('setting_conditional_mutation_unsupported');
             const change = machineDirectConnectionStorage.value.safeParse(requested.value);
             if (!change.success) return refuse('invalid_setting_value');
             try {
@@ -425,10 +495,12 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             const key = MachineTerminalHostSettingKeySchema.safeParse('key' in parsed ? parsed.key : undefined);
             if (!key.success) return refuse('setting_key_required');
             if (actionId === 'settings.get') {
+                if (versionedKeyedRead) return refuse('setting_conditional_mutation_unsupported');
                 const settings = await owner.readAccountSettings();
                 return { anchor: parsed.anchor, value: readMachineTerminalHostSetting(settings, key.data) };
             }
             const requested = SettingsDeclarationActionInputSchemasV1['settings.set'].parse(input);
+            if (conditionalKeyedWrite) return refuse('setting_conditional_mutation_unsupported');
             const change = MachineTerminalHostSettingChangeSchema.safeParse(requested.value);
             if (!change.success) return refuse('invalid_setting_value');
             try {
@@ -453,6 +525,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             const key = machinePreference.key.safeParse('key' in parsed ? parsed.key : undefined);
             if (!key.success) return refuse('setting_key_required');
             if (actionId === 'settings.get') {
+                if (versionedKeyedRead) return refuse('setting_conditional_mutation_unsupported');
                 const settings = await owner.readAccountSettings();
                 const output = SettingsDeclarationActionOutputSchemasV1['settings.get'].safeParse({
                     anchor: parsed.anchor, value: machinePreference.read(settings, key.data),
@@ -460,6 +533,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
                 return output.success ? output.data : refuse('invalid_action_output');
             }
             const requested = SettingsDeclarationActionInputSchemasV1['settings.set'].parse(input);
+            if (conditionalKeyedWrite) return refuse('setting_conditional_mutation_unsupported');
             const change = machinePreference.value.safeParse(requested.value);
             if (!change.success) return refuse('invalid_setting_value');
             try {
@@ -492,7 +566,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
         const versionedRead = actionId === 'settings.get' && SettingsDeclarationActionInputSchemasV1['settings.get'].parse(input).includeVersion === true;
         const settingWrite = actionId === 'settings.set' ? SettingsDeclarationActionInputSchemasV1['settings.set'].parse(input) : undefined;
         const resetRequest = actionId === 'settings.reset' ? SettingsDeclarationActionInputSchemasV1[actionId].parse(input) : undefined;
-        const { expected: resetExpected, key: resetKey, ...resetInput } = resetRequest ?? {};
+        const { expected: resetExpected, key: resetKey, expectedRevision: _expectedRevision, ...resetInput } = resetRequest ?? {};
         const conditionalWrite = resetExpected !== undefined || settingWrite?.expectedSettingsVersion !== undefined || settingWrite?.reversal !== undefined;
         if ((versionedRead || conditionalWrite) && (ref.storage?.scope !== 'account'
             || !('key' in ref.storage || 'kind' in ref.storage && ref.storage.kind === 'owner'))) {
@@ -689,6 +763,8 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
         if (actionId === 'settings.set') {
             if (!access.writable) return refuse('setting_read_only');
             const requested = SettingsDeclarationActionInputSchemasV1['settings.set'].parse(input);
+            const ownPress = isOwnPress(context);
+            const analyticsSource = ownPress ? 'ui' as const : undefined;
             if (readBuiltInSettingDeclarationV1(ref.anchor)?.storage?.prerequisite === 'ui_account_encryption_requirement') {
                 if (typeof requested.value !== 'boolean') return refuse('invalid_setting_value');
                 if (resetExpected !== undefined || requested.reversal || requested.expectedSettingsVersion !== undefined) return refuse('setting_conditional_mutation_unsupported');
@@ -746,7 +822,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
                         const settings = settingsParse(next.raw);
                         projected = 'key' in binding ? binding.invertBoolean ? !settings[binding.key] : settings[binding.key] : binding.read(settings);
                         return { ...next.raw };
-                    }, { observeOutcome: true, signal: context?.signal,
+                    }, { observeOutcome: true, signal: context?.signal, analyticsSource,
                         ...(requested.expectedSettingsVersion === undefined ? {} : { expectedSettingsVersion: requested.expectedSettingsVersion, rebaseOnConflict: false }),
                         ...(reversal?.kind === 'capture' ? { capture: transition => {
                             const captured = captureSettingMutationV1(transition.before, mutationFor(transition.before), transition.applied);
@@ -780,7 +856,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
                 });
                 return receipt.success ? { ...response, reversal: receipt.data } : response;
             }
-            const mayWait = isOwnPress(context) && isAccountSettingAllowedToWait(ref.anchor);
+            const mayWait = ownPress && isAccountSettingAllowedToWait(ref.anchor);
             // Scalar choice descriptors remain useful even when a local domain owner also
             // accepts a strict compound intent (for example theme mode plus profile selection).
             const structuredLocalIntent = 'kind' in binding && binding.kind === 'localOwner'
@@ -841,9 +917,10 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
                         throwIfAborted(context?.signal);
                         const settings = settingsParse(raw);
                         return { ...raw, ...normalizeVoiceSettingsLocalDelta(reduce(settings, raw), settings) };
-                    });
+                    }, { analyticsSource });
                     if (!result || result.status === 'applied') clearAutomaticVoiceMachine(parsedValue.value);
                 } catch (error) {
+                    if (error instanceof SessionReminderPresetConflictError) return refuse('account_settings_mutation_conflict');
                     if (error instanceof RejectedSettingMutation) return refuse('invalid_setting_value');
                     throw error;
                 }
@@ -857,7 +934,9 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             if (binding.scope === 'account') {
                 // The key and scalar value were admitted by the typed declaration and its exact canonical schema.
                 const delta = { [binding.key]: scalarValue } as SettingsWriteDelta;
-                if (!mayWait || !owner.applyOwnAccountSetting?.(() => delta)) await owner.writeAccountSettings(delta, context?.actionRequestId ?? undefined);
+                if (!mayWait || !owner.applyOwnAccountSetting?.(() => delta)) {
+                    await owner.writeAccountSettings(delta, { actionRequestId: context?.actionRequestId ?? undefined, analyticsSource });
+                }
             } else {
                 owner.writeLocalSettings({ [binding.key]: scalarValue } as Partial<LocalSettings>);
             }

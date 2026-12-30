@@ -1,4 +1,4 @@
-import { archiveSessionWithPendingState, isAcceptedPendingSessionStop, resolveSessionStopFailureMessage } from '../sessionStopArchiveFlow';
+import { archiveSessionWithPendingState, projectSelectedSessionStop, resolveSessionStopFailureMessage } from '../sessionStopArchiveFlow';
 import { resolveSessionArchiveAddress } from '@/sync/domains/session/listing/sessionArchiveState';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { runTasksWithLimit } from '@/sync/runtime/orchestration/runTasksWithLimit';
@@ -9,6 +9,7 @@ import {
     createSessionBulkActionProgressTracker,
 } from './sessionBulkActionProgress';
 import {
+    DEFAULT_SESSION_BULK_ACTION_CONCURRENCY,
     SESSION_BULK_ACTION_IDS,
     type SessionBulkActionExecutionContext,
     type SessionBulkActionExecutionResult,
@@ -39,12 +40,11 @@ export {
     type SessionBulkTagChange,
 } from './sessionBulkActionTypes';
 
-const DEFAULT_CONCURRENCY_LIMIT = 4;
 const DEFAULT_STOP_ERROR_MESSAGE = 'Failed to stop session';
 const DEFAULT_ARCHIVE_ERROR_MESSAGE = 'Failed to archive session';
 
 function normalizeConcurrencyLimit(value: number | undefined): number {
-    if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_CONCURRENCY_LIMIT;
+    if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_SESSION_BULK_ACTION_CONCURRENCY;
     return Math.max(1, Math.trunc(value));
 }
 
@@ -63,13 +63,14 @@ function normalizeTags(tags: readonly string[] | undefined): string[] {
 function createTargetResult(
     target: SessionBulkActionTarget,
     status: SessionBulkActionTargetResult['status'],
-    params?: Readonly<{ reasonCode?: string; reason?: string }>,
+    params?: Pick<SessionBulkActionTargetResult, 'reasonCode' | 'reason' | 'failureCause'>,
 ): SessionBulkActionTargetResult {
     return {
         target,
         status,
         reasonCode: params?.reasonCode,
         reason: params?.reason,
+        ...(params?.failureCause ? { failureCause: params.failureCause } : {}),
     };
 }
 
@@ -99,6 +100,8 @@ function buildExecutionResult(params: Readonly<{
 }>): SessionBulkActionExecutionResult {
     const succeeded = params.results.filter((entry) => entry.status === 'succeeded');
     const failed = params.results.filter((entry) => entry.status === 'failed');
+    const pending = params.results.filter((entry) => entry.status === 'pending');
+    const unconfirmed = params.results.filter((entry) => entry.status === 'unconfirmed');
     const skipped = params.results.filter((entry) => entry.status === 'skipped');
     const cancelled = params.results.filter((entry) => entry.status === 'cancelled');
 
@@ -108,6 +111,8 @@ function buildExecutionResult(params: Readonly<{
         results: params.results,
         succeeded,
         failed,
+        pending,
+        unconfirmed,
         skipped,
         cancelled,
         progress: params.progress,
@@ -127,27 +132,14 @@ function buildEmptyExecutionResult(actionId: SessionBulkActionId): SessionBulkAc
 export function groupSessionBulkTargetsByServer(
     targets: readonly SessionBulkActionTarget[],
 ): SessionBulkServerGroup[] {
-    const groups: SessionBulkServerGroup[] = [];
-    const indexByServerId = new Map<string, number>();
-
+    const groups = new Map<string | null, { serverId: string | null; targets: SessionBulkActionTarget[] }>();
     for (const target of targets) {
         const serverId = target.serverId ?? null;
-        const key = serverId ?? '__local__';
-        const existingIndex = indexByServerId.get(key);
-        if (existingIndex !== undefined) {
-            const existing = groups[existingIndex];
-            groups[existingIndex] = {
-                serverId: existing.serverId,
-                targets: [...existing.targets, target],
-            };
-            continue;
-        }
-
-        indexByServerId.set(key, groups.length);
-        groups.push({ serverId, targets: [target] });
+        const group = groups.get(serverId);
+        if (group) group.targets.push(target);
+        else groups.set(serverId, { serverId, targets: [target] });
     }
-
-    return groups;
+    return [...groups.values()];
 }
 
 function flattenByServerGroup(targets: readonly SessionBulkActionTarget[]): SessionBulkActionTarget[] {
@@ -180,6 +172,8 @@ async function executeNetworkTargets(params: Readonly<{
             const result = await params.runTarget(target);
             if (result.status === 'succeeded') {
                 tracker.succeed();
+            } else if (result.status === 'pending' || result.status === 'unconfirmed') {
+                tracker.defer(result.status);
             } else if (result.status === 'skipped') {
                 tracker.skip();
             } else if (result.status === 'cancelled') {
@@ -229,6 +223,7 @@ async function executeBatchedNetworkTargets(params: Readonly<{
     const settle = (result: SessionBulkActionTargetResult) => {
         resultByTarget.set(result.target, result);
         if (result.status === 'succeeded') tracker.succeed();
+        else if (result.status === 'pending' || result.status === 'unconfirmed') tracker.defer(result.status);
         else if (result.status === 'skipped') tracker.skip();
         else if (result.status === 'cancelled') tracker.cancel();
         else tracker.fail();
@@ -409,7 +404,7 @@ async function executeStopAction(params: Readonly<{
         targets: params.targets,
         context: params.context,
         runTarget: async (target) => {
-            if (target.active === false) {
+            if (target.active === false && target.canStopAfterPresenceExpiry !== true) {
                 return createTargetResult(target, 'skipped', {
                     reasonCode: 'session_inactive',
                     reason: 'Session is already inactive',
@@ -418,13 +413,36 @@ async function executeStopAction(params: Readonly<{
             if (target.canStop !== true) {
                 return createPermissionDeniedResult(target);
             }
-            // As the single stop reads it: an accepted stop that still winds down is done, and a refusal has its sentence.
             const stopped = await stopSession(target);
-            if (isAcceptedPendingSessionStop(stopped)) return createTargetResult(target, 'succeeded');
-            const fallback = params.context.stopErrorMessage ?? DEFAULT_STOP_ERROR_MESSAGE;
-            return resultFromMutation(target,
-                stopped.success ? stopped : { ...stopped, message: resolveSessionStopFailureMessage(stopped, fallback) }, fallback);
+            const outcome = projectSelectedSessionStop(target, stopped);
+            if (outcome.status === 'done') {
+                return createTargetResult(target, 'succeeded', outcome.holdFailure ? {
+                    reasonCode: outcome.holdFailure,
+                    reason: resolveSessionStopFailureMessage(
+                        { ...stopped, code: outcome.holdFailure },
+                        params.context.stopErrorMessage ?? DEFAULT_STOP_ERROR_MESSAGE,
+                    ),
+                    failureCause: stopped.failureCause,
+                } : undefined);
+            }
+            return createTargetResult(target, outcome.status === 'refused' ? 'failed' : outcome.status, {
+                reasonCode: outcome.code,
+                reason: outcome.status === 'refused'
+                    ? resolveSessionStopFailureMessage(stopped, params.context.stopErrorMessage ?? DEFAULT_STOP_ERROR_MESSAGE)
+                    : outcome.reason,
+                failureCause: outcome.failureCause,
+            });
         },
+    });
+}
+
+export function captureSessionBulkArchiveTargets(targets: readonly SessionBulkActionTarget[]): readonly SessionBulkActionTarget[] {
+    // Capture every Home before runTasksWithLimit can await an earlier target.
+    const activeServerId = getActiveServerSnapshot().serverId;
+    return targets.map(target => {
+        const address = normalizeSessionAddress(target.serverId === undefined ? activeServerId : target.serverId, target.sessionId);
+        const captured = address ? resolveSessionArchiveAddress(address) : null;
+        return captured ? { ...target, serverId: captured.serverId } : target;
     });
 }
 
@@ -432,13 +450,7 @@ async function executeArchiveAction(params: Readonly<{
     targets: readonly SessionBulkActionTarget[];
     context: SessionBulkActionExecutionContext;
 }>): Promise<SessionBulkActionExecutionResult> {
-    // Capture every Home before runTasksWithLimit can await an earlier target.
-    const activeServerId = getActiveServerSnapshot().serverId;
-    const targets = params.targets.map(target => {
-        const address = normalizeSessionAddress(target.serverId === undefined ? activeServerId : target.serverId, target.sessionId);
-        const captured = address ? resolveSessionArchiveAddress(address) : null;
-        return captured ? { ...target, serverId: captured.serverId } : target;
-    });
+    const targets = captureSessionBulkArchiveTargets(params.targets);
     const archiveSession = requireOperation(params.context.archiveSession, 'archiveSession');
     const stopSession = params.context.stopSession;
     const stopSessionAndMaybeArchive = params.context.stopSessionAndMaybeArchive;
@@ -458,7 +470,7 @@ async function executeArchiveAction(params: Readonly<{
                 return createPermissionDeniedResult(target);
             }
 
-            if (target.active === true) {
+            if (target.active === true || target.hasRecoverableTerminalHost === true) {
                 if (!stopSession || !stopSessionAndMaybeArchive) {
                     return createTargetResult(target, 'failed', {
                         reasonCode: 'missing_active_archive_adapter',
@@ -480,7 +492,7 @@ async function executeArchiveAction(params: Readonly<{
                     hideInactiveSessions: params.context.hideInactiveSessions === true,
                     isPinned: target.pinned === true,
                     archiveAfterStop: 'always',
-                    stopSession: () => stopSession(target),
+                    stopSession: (stopIntent) => stopSession(target, stopIntent),
                     archiveSession: (operation) => archiveSession(target, operation),
                     stopErrorMessage: params.context.stopErrorMessage ?? DEFAULT_STOP_ERROR_MESSAGE,
                     archiveErrorMessage: params.context.archiveErrorMessage ?? DEFAULT_ARCHIVE_ERROR_MESSAGE,
@@ -532,6 +544,20 @@ async function executeReadStateAction(params: Readonly<{
     targets: readonly SessionBulkActionTarget[];
     context: SessionBulkActionExecutionContext;
 }>): Promise<SessionBulkActionExecutionResult> {
+    const markSessionsRead = params.context.markSessionsRead;
+    if (params.actionId === SESSION_BULK_ACTION_IDS.markRead && markSessionsRead) {
+        return executeBatchedNetworkTargets({
+            actionId: params.actionId,
+            targets: params.targets,
+            context: params.context,
+            failureFallback: 'Failed to update session read state',
+            skipReason: target => target.readState ? null : {
+                reasonCode: 'read_state_unavailable',
+                reason: 'Session read state is unavailable',
+            },
+            runGroup: markSessionsRead,
+        });
+    }
     const setManualReadState = requireOperation(params.context.setManualReadState, 'setManualReadState');
     const readState: SessionBulkReadState = params.actionId === SESSION_BULK_ACTION_IDS.markRead ? 'read' : 'unread';
     return executeNetworkTargets({

@@ -41,7 +41,7 @@ describe('peer TCP tunnel frame accounting', () => {
             initialWindowBytes: 8,
         });
 
-        expect(accounting?.markHalfClosed({ direction: 'client_to_daemon' })).toEqual({ ok: true });
+        accounting?.markHalfClosed({ direction: 'client_to_daemon' });
         expect(accounting?.acceptData({
             direction: 'client_to_daemon',
             sequence: 0,

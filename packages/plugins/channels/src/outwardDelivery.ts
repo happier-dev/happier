@@ -1,4 +1,4 @@
-import { matchesConversationBindingEndpoint } from './bindingEndpoints.js';
+import { matchesConversationBindingEndpoint, resolveConversationReplyEndpoint } from './bindingEndpoints.js';
 import { classifySupervisorFailure, type SupervisorFailureClassification } from './supervisorFailure.js';
 import type {
   ConversationDeliveryLinkPreviewPolicyV1,
@@ -26,6 +26,7 @@ import {
   ConversationStartSourceV1Schema,
   ConversationProviderConnectionInputV1Schema,
   ConversationOutboundTextLimitV1Schema,
+  normalizeConversationStartedThreadResultV1,
   ConversationPermissionMediationSourceCurrentnessInputV1Schema,
   ConversationPermissionMediationSourceCurrentnessResultV1Schema,
   ConversationResolvedEndpointV1Schema,
@@ -47,6 +48,7 @@ import type { ConversationConnectionDeletionStateV1, ConversationConnectionTrans
 import {
   PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
   type PluginAccountCollectionForDefinition,
+  type PluginCollectionRow,
 } from '@happier-dev/plugin-sdk/collections';
 import {
   MAX_PLUGIN_TRANSCRIPT_ACTIVITIES_PER_RESOURCE_V1,
@@ -199,7 +201,7 @@ export type ConversationOutwardDeliveryRecord = Readonly<{
   createdAt: number;
   obligation: ConversationStoredOutwardDeliveryObligation;
   custody: ConversationDeliveryCustody;
-}>;
+}> & CollectionKeyCopyAuthorship;
 
 export type ConversationOutwardDeliveryLookup =
   | Readonly<{ kind: 'rejoined'; record: ConversationOutwardDeliveryRecord }>
@@ -369,11 +371,12 @@ export function validateConversationOutwardDeliveryBeforeCustody(input: Readonly
 }
 
 type JsonRecord = Readonly<Record<string, JsonValue>>;
+type CollectionKeyCopyAuthorship = Pick<PluginCollectionRow<JsonRecord>, 'keyCopyNotAccountMade'>;
 export type StoredCollectionRow = Readonly<{
   rowId: string;
   revision: number;
   value: JsonValue;
-}>;
+}> & CollectionKeyCopyAuthorship;
 export type ChannelStateCollection = Pick<
   PluginAccountCollectionForDefinition<ConversationCollectionsModule['CHANNEL_STATE_COLLECTION']>,
   'get'
@@ -848,6 +851,7 @@ function readConversationOutwardDeliveryRecord(input: Readonly<{
       createdAt,
       obligation,
       custody,
+      ...(row.keyCopyNotAccountMade ? { keyCopyNotAccountMade: true as const } : {}),
     };
   }
   if (parsedContent === undefined || !parsedContent.success) return null;
@@ -883,6 +887,7 @@ function readConversationOutwardDeliveryRecord(input: Readonly<{
     createdAt,
     obligation,
     custody,
+    ...(row.keyCopyNotAccountMade ? { keyCopyNotAccountMade: true as const } : {}),
   };
 }
 
@@ -1164,20 +1169,25 @@ export async function resolveConversationOutwardDeliveryCustodyInAccountCollecti
   }
   await input.assertExecutionPlacement?.(record.obligation.connectionId);
   assertDeliveryResolutionCurrent(input);
+  let resolvedEndpoint: ConversationResolvedEndpointV1 | undefined;
   if (record.obligation.newThread !== undefined && input.resolution === 'accepted') {
-    const endpoint = input.endpoint ?? record.custody.endpoint;
+    const enteredEndpoint = input.endpoint?.kind === 'thread'
+      ? { ...input.endpoint, audience: record.obligation.endpoint.audience }
+      : input.endpoint;
+    const endpoint = enteredEndpoint ?? record.custody.endpoint;
     if (endpoint === undefined || endpoint.kind !== 'thread' || endpoint.parentId !== record.obligation.endpoint.id
-      || (record.custody.endpoint !== undefined && input.endpoint !== undefined
-        && !areConversationEndpointIdentitiesEqual(record.custody.endpoint, input.endpoint))) {
+      || (record.custody.endpoint !== undefined && enteredEndpoint !== undefined
+        && !areConversationEndpointIdentitiesEqual(record.custody.endpoint, enteredEndpoint))) {
       throw resolutionError('channels_delivery_resolve_endpoint_required', 'Accepting a started conversation requires its created thread endpoint.');
     }
+    resolvedEndpoint = record.custody.endpoint ?? endpoint;
   } else if (input.endpoint !== undefined) {
     throw resolutionError('channels_delivery_resolve_endpoint_invalid', 'Only a started conversation acceptance can supply a created endpoint.');
   }
   const transition = resolveConversationDeliveryCustody({
       custody: record.custody,
       resolution: input.resolution,
-      ...(input.endpoint === undefined ? {} : { endpoint: input.endpoint }),
+      ...(resolvedEndpoint === undefined ? {} : { endpoint: resolvedEndpoint }),
     });
   if (transition.kind !== 'resolved') {
     throw resolutionError(
@@ -1546,7 +1556,7 @@ export function createConversationOutwardDeliveryCollectionStore(
       const existing = await readDelivery({ collections, custodyId: cas.custodyId, signal: undefined });
       if (existing.kind === 'unavailable') return existing;
       if (existing.kind === 'invalid') return { kind: 'invalid', reason: 'invalidRow' };
-      if (existing.kind === 'missing' || existing.record.revision !== cas.expectedRevision) {
+      if (existing.kind === 'missing' || existing.record.revision !== cas.expectedRevision || existing.record.keyCopyNotAccountMade) {
         return { kind: 'conflict' };
       }
       const obligation = compactConversationOutwardDeliveryObligation({
@@ -1651,6 +1661,7 @@ export function createConversationOutwardDeliveryCollectionScanner(
         const records: ConversationOutwardDeliveryRecord[] = [];
         let nextRetryAt: number | undefined;
         for (const row of page.rows) {
+          if (row.keyCopyNotAccountMade) continue;
           const record = readConversationOutwardDeliveryRecord({
             collections,
             row: row as unknown as StoredCollectionRow,
@@ -1794,6 +1805,7 @@ async function settleConversationOutwardDeliveriesForDeletion(input: Readonly<{
     | Readonly<{ kind: 'alreadySettled' }>
     | Readonly<{ kind: 'needsSettlement' }>
     | Readonly<{ kind: 'blocked'; reason: 'externalEffectMayExist' | 'invalidRow' }> => {
+    if (row.keyCopyNotAccountMade) return { kind: 'alreadySettled' };
     const record = readConversationOutwardDeliveryRecord({ collections, row });
     if (record === null || !recordMatchesScope(record)) {
       return { kind: 'blocked', reason: 'invalidRow' };
@@ -1854,6 +1866,7 @@ async function settleConversationOutwardDeliveriesForDeletion(input: Readonly<{
       return { kind: 'pending' };
     }
     for (const row of page.rows) {
+      if (row.keyCopyNotAccountMade) continue;
       const record = readConversationOutwardDeliveryRecord({
         collections,
         row: row as unknown as StoredCollectionRow,
@@ -3071,6 +3084,7 @@ function renderConversationPendingPermissionRequest(
 async function createConversationPermissionWaitOutwardDeliveryObligation(input: Readonly<{
   current: CurrentConversationPermissionWaitMediationSource;
   request: ConversationPendingPermissionRequest;
+  replyContext?: ConversationDeliveryReplyContextV1;
 }>): Promise<ConversationOutwardDeliveryObligation | null> {
   const { request } = input;
   const provisional: ConversationOutwardDeliveryObligation = {
@@ -3083,8 +3097,9 @@ async function createConversationPermissionWaitOutwardDeliveryObligation(input: 
       turnId: request.turnId,
       requestId: request.requestId,
     },
-    endpoint: input.current.endpoint,
+    endpoint: resolveConversationReplyEndpoint(input.current.endpoint, input.replyContext),
     content: { text: renderConversationPendingPermissionRequest(request) },
+    ...(input.replyContext === undefined ? {} : { replyContext: input.replyContext }),
     // The existing custody HMAC is length-prefixed over the exact source
     // tuple. Reusing it makes the provider key bounded, opaque, and immune to
     // delimiter collisions in provider-native request identifiers.
@@ -3118,6 +3133,7 @@ export async function acceptConversationPermissionWaitOutwardDelivery(input: Rea
   store: ConversationOutwardDeliveryStore;
   source: ConversationPermissionWaitMediationSource;
   request: ConversationPendingPermissionRequest;
+  replyContext?: ConversationDeliveryReplyContextV1;
   signal: AbortSignal;
 }>): Promise<ConversationPermissionWaitOutwardDeliveryAcceptance> {
   const current = await readCurrentConversationPermissionWaitMediationSource({
@@ -3135,6 +3151,7 @@ export async function acceptConversationPermissionWaitOutwardDelivery(input: Rea
   const obligation = await createConversationPermissionWaitOutwardDeliveryObligation({
     current,
     request: input.request,
+    ...(input.replyContext === undefined ? {} : { replyContext: input.replyContext }),
   });
   if (obligation === null) return { kind: 'unavailable', reason: 'stateCorrupt' };
   return await admitConversationOutwardDeliveryReady({
@@ -3383,17 +3400,6 @@ async function readConversationOutwardDeliveryCurrentness(input: Readonly<{
   return currentness;
 }
 
-/** External-effect evidence cannot bind a returned thread to a different mailbox. */
-export function normalizeConversationStartedThreadResult(
-  obligation: ConversationStoredOutwardDeliveryObligation,
-  result: ConversationDeliveryResultV1,
-): ConversationDeliveryResultV1 {
-  if (obligation.newThread === undefined || (result.kind !== 'delivered' && result.kind !== 'outcomeUnknown')
-    || result.endpoint === undefined
-    || (result.endpoint.kind === 'thread' && result.endpoint.parentId === obligation.endpoint.id)) return result;
-  return { kind: 'outcomeUnknown', ...(result.providerMessageIds === undefined ? {} : { providerMessageIds: result.providerMessageIds }) };
-}
-
 /** Invocation-local evidence only; rejoining terminal custody is not a new settlement. */
 type ConversationOutwardDeliveryAttemptSettlement = Readonly<{
   custodyId: string;
@@ -3423,6 +3429,7 @@ export type ConversationOutwardDeliveryResult =
     failureCause?: SupervisorFailureClassification;
     reason:
       | 'obligationConflict'
+      | 'keyCopyNotAccountMade'
       | 'attemptInProgress'
       | 'notDue'
       | 'custodyChangedBeforeAttempt'
@@ -3560,6 +3567,7 @@ export async function deliverConversationOutwardDelivery(input: Readonly<{
     ensured = { kind: 'rejoined', record: input.retainedRecord };
   }
 
+  if (ensured.record.keyCopyNotAccountMade) return { kind: 'notAttempted', reason: 'keyCopyNotAccountMade' };
   if (isConversationDeliveryAutomaticTerminal(ensured.record.custody)) {
     return { kind: 'settled', custody: ensured.record.custody };
   }
@@ -3651,7 +3659,7 @@ export async function deliverConversationOutwardDelivery(input: Readonly<{
   const settled = settleConversationDeliveryAttempt({
     custody: claimed.record.custody,
     attemptId: input.attemptId,
-    result: normalizeConversationStartedThreadResult(claimed.record.obligation, providerResult),
+    result: normalizeConversationStartedThreadResultV1(claimed.record.obligation, providerResult),
     now: input.now(),
   });
   if (settled.kind === 'staleAttempt') {
@@ -3736,7 +3744,7 @@ export async function reconcileConversationOutwardDeliveryAttempt(input: Readonl
   }>) => Promise<ConversationDeliveryResultV1 & Readonly<{ failureCause?: SupervisorFailureClassification }>>;
 }>): Promise<ConversationOutwardDeliveryRecoveryResult> {
   if (input.signal.aborted) return { kind: 'notAttempted', reason: 'cancelled' };
-  if (input.record.custody.state !== 'attempting' || input.record.custody.attemptId === undefined) {
+  if (input.record.keyCopyNotAccountMade || input.record.custody.state !== 'attempting' || input.record.custody.attemptId === undefined) {
     return { kind: 'notAttempted', reason: 'notAttempting' };
   }
   if (!hasRetainedConversationOutwardDeliveryContent(input.record.obligation)) {
@@ -3767,7 +3775,7 @@ export async function reconcileConversationOutwardDeliveryAttempt(input: Readonl
   const settled = settleConversationDeliveryAttempt({
     custody: input.record.custody,
     attemptId: input.record.custody.attemptId,
-    result: normalizeConversationStartedThreadResult(input.record.obligation, providerResult),
+    result: normalizeConversationStartedThreadResultV1(input.record.obligation, providerResult),
     now: input.now(),
   });
   if (settled.kind === 'staleAttempt') {

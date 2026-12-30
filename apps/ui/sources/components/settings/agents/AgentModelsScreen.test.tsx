@@ -20,7 +20,6 @@ import {
   openProviderConnectionsContentV1,
 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { PROVIDER_MODEL_SETTINGS_ACTION_ID_BY_OPERATION_V1 } from '@happier-dev/protocol/providers/providerActionsV1';
-import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import {
   CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1,
   ConnectedAccountCatalogRowMutationV1Schema,
@@ -161,6 +160,85 @@ describe('AgentModelsScreen provider settings safety', () => {
     await waitForHomeGovernance(() => expect(stored.catalog.modelPickerVisibilityByConnectionId?.[ProviderConnectionIdSchema.parse('pc_a')]).toBe(true));
     await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Off source model'));
   });
+  it('finds a nonfavorite seventeenth model by filter and Browse and hides it for only the addressed Agent', async () => {
+    const agentTargetKey = 'agent:happier.agent.codex/codex';
+    const otherAgentTargetKey = 'agent:happier.agent.pi/pi';
+    const modelName = 'Seventeenth model';
+    const siblingMatch = 'Sibling seventeenth result';
+    const modelId = 'model-17';
+    const base = createModelPageCatalog();
+    const connection = {
+      ...base.connections[0]!,
+      source: { kind: 'custom', template: buildCustomProviderTemplate({
+        ...createCustomProviderDraft('openai-responses'), name: 'Acme', baseUrl: 'https://acme.example/v1',
+        requiresApiKey: true, catalog: 'manual',
+      }) },
+    };
+    const earlierModels = Array.from({ length: 16 }, (_, index) => ({
+      id: 'model-' + (index + 1), name: 'Earlier model ' + (index + 1), addedAt: 1,
+    }));
+    const catalog = ProviderConnectionsCatalogV1Schema.parse({
+      ...base,
+      connections: [connection, { ...connection, id: 'pc_sibling', displayName: 'Sibling source' }],
+      manualModelsByConnectionId: {
+        pc_a: [...earlierModels, { id: modelId, name: modelName, addedAt: 1 }],
+        pc_sibling: [...earlierModels, { id: modelId, name: siblingMatch, addedAt: 1 }],
+      },
+    });
+    serverId = (await account.restore({
+      catalog,
+      machines: [],
+      waivedActions: Object.values(PROVIDER_MODEL_SETTINGS_ACTION_ID_BY_OPERATION_V1),
+    })).serverId;
+    await account.home.selectHomes([serverId]);
+    await account.selectMachine(serverId, null, 'agents');
+    const { installProviderConnectionsCatalogHttpBoundary } = await import('@/dev/testkit/harness/providerSettingsHarness');
+    const stored = installProviderConnectionsCatalogHttpBoundary({ home: account.home, serverId, catalog });
+    const { AgentModelsScreen } = await import('./AgentModelsScreen');
+    const { Switch } = await import('@/components/ui/forms/Switch');
+    const screen = await renderScreen(<AgentModelsScreen agentTargetKey={agentTargetKey} runtimeAgentId={null} />);
+    const browseId = 'provider-model-manager.browse:source:pc_a';
+    await waitForHomeGovernance(() => expect(screen.findByTestId(browseId)).not.toBeNull());
+    expect(screen.getTextContent()).not.toContain(modelName);
+
+    const filter = screen.findAllByTestId('provider-model-manager.filter').find(node => typeof node.props.onChangeText === 'function');
+    expect(filter).toBeDefined();
+    await act(async () => { filter!.props.onChangeText('seventeenth'); });
+    expect(screen.getTextContent()).toContain(modelName);
+    expect(screen.getTextContent()).toContain(siblingMatch);
+    expect(screen.getTextContent()).not.toContain('Earlier model 1');
+    await act(async () => { filter!.props.onChangeText(''); });
+    expect(screen.getTextContent()).not.toContain(modelName);
+
+    const browse = screen.findAllByTestId(browseId).find(node => typeof node.props.onPress === 'function');
+    expect(browse).toBeDefined();
+    await act(async () => { browse!.props.onPress(); });
+    expect(routerPush).not.toHaveBeenCalled();
+    expect(screen.findByTestId(browseId)).toBeNull();
+    expect(screen.getTextContent()).toContain(modelName);
+    expect(screen.getTextContent()).toContain('Earlier model 1');
+    expect(screen.getTextContent()).not.toContain(siblingMatch);
+    expect(screen.findByTestId('provider-model-manager.browse:source:pc_sibling')).not.toBeNull();
+
+    const modelToggle = (page: typeof screen) =>
+      page.findAllByType(Switch).find(node => node.props.accessibilityLabel?.includes(modelName));
+    const toggle = modelToggle(screen);
+    expect(toggle?.props.value).toBe(true);
+    await act(async () => { toggle!.props.onValueChange(false); });
+    const key = serializeModelVisibilityRefV1(ModelVisibilityRefV1Schema.parse({
+      scope: 'agent', agentTargetKey, providerConnectionId: 'pc_a', modelId,
+    }));
+    await waitForHomeGovernance(() => expect(stored.catalog.modelVisibilityByRef).toEqual({ [key]: 'hidden' }));
+    await waitForHomeGovernance(() => expect(modelToggle(screen)?.props.value).toBe(false));
+
+    const other = await renderScreen(<AgentModelsScreen agentTargetKey={otherAgentTargetKey} runtimeAgentId={null} />);
+    await waitForHomeGovernance(() => expect(other.findByTestId(browseId)).not.toBeNull());
+    const otherFilter = other.findAllByTestId('provider-model-manager.filter').find(node => typeof node.props.onChangeText === 'function');
+    expect(otherFilter).toBeDefined();
+    await act(async () => { otherFilter!.props.onChangeText(modelName); });
+    expect(modelToggle(other)?.props.value).toBe(true);
+  });
+
   afterEach(async () => {
     standardCleanup();
     await account.reset();
@@ -213,7 +291,7 @@ describe('AgentModelsScreen provider settings safety', () => {
     );
   });
 
-    it('uses the canonical Administration exact target instead of the active-server fallback', async () => {
+    it('uses the selected Home’s Machine and explains when its Account catalog is unavailable', async () => {
         const selectedServerId = await account.addHome({ name: 'Selected Agent Home', serverUrl: 'https://agent-models-selected.test',
             accountId: 'account-a', serverIdentityId: 'srv_agent_models_selected', active: false });
         await account.publishMachines(selectedServerId, [{ ...providerHarness.state.machines[0]!, id: 'machine-selected' }]);
@@ -239,6 +317,7 @@ describe('AgentModelsScreen provider settings safety', () => {
         const { areServerProfileIdentifiersEquivalent } = await import('@/sync/domains/server/serverProfiles');
         expect(areServerProfileIdentifiersEquivalent(projectionRequest!.serverId, selectedServerId)).toBe(true);
         expect(areServerProfileIdentifiersEquivalent(projectionRequest!.serverId, serverId)).toBe(false);
+        expect(screen.getTextContent()).toContain('Providers are not available');
     });
   it('refuses unresolved selected-Home data instead of revealing the active Account catalog', async () => {
     const foreignServerId = await account.addHome({ name: 'Unresolved Agent Home',
@@ -396,8 +475,13 @@ describe('AgentModelsScreen provider settings safety', () => {
       ),
     ).toHaveLength(readsBefore);
   });
-  it.each(['none', 'online', 'offline'] as const)(
-    'keeps Account models, visibility and favorite/default markers available with an %s machine selection', async (machineState) => {
+  it.each([
+    { machineState: 'none', response: 'confirmed' },
+    { machineState: 'online', response: 'confirmed' },
+    { machineState: 'offline', response: 'confirmed' },
+    { machineState: 'none', response: 'lost' },
+  ] as const)(
+    'keeps Account models visible with Machine $machineState and a $response default save response', async ({ machineState, response }) => {
     // An online Machine's observed Models resolve through the spawn form's field options, which read the
     // execution-run backend capability once; nothing else reaches the Machine.
     const observedMachineModelReads = machineState === 'online'
@@ -453,6 +537,7 @@ describe('AgentModelsScreen provider settings safety', () => {
           favoriteModelSelectionsV1: [{ selection }],
         },
         waivedActions: ['providers.defaults.set'],
+        loseAccountSettingsReply: method => method === 'POST' && response === 'lost',
       })
     ).serverId;
     await account.home.selectHomes([serverId]);
@@ -480,22 +565,10 @@ describe('AgentModelsScreen provider settings safety', () => {
     expect(
       storage.getState().settings.currentFavoriteModelSelectionsV1,
     ).toHaveLength(1);
-    let settingsVersion = 1;
-    account.home.answer(serverId, 'POST /v2/account/settings', {
-      select: (input) => {
-        const mutation = AccountSettingsV2UpdateRequestSchema.parse(input);
-        expect(mutation.expectedVersion).toBe(settingsVersion);
-        expect(mutation.content?.t).toBe('plain');
-        settingsVersion += 1;
-        account.home.answer(serverId, 'GET /v2/account/settings', {
-          body: {
-            version: settingsVersion,
-            content: mutation.content,
-          },
-        });
-        return { body: { success: true, version: settingsVersion } };
-      },
-    });
+    const writes = () => account.home.requestsFor('/v2/account/settings').filter(request => request.method === 'POST');
+    const before = writes().length;
+    const { Modal } = await import('@/modal');
+    const alert = response === 'lost' ? vi.spyOn(Modal, 'alert').mockImplementation(() => undefined) : null;
     const { AgentModelsScreen } = await import('./AgentModelsScreen');
     const screen = await renderScreen(
       <AgentModelsScreen
@@ -546,6 +619,14 @@ describe('AgentModelsScreen provider settings safety', () => {
         modelId: 'model-b',
       }),
     );
+    expect(writes()).toHaveLength(before + 1);
+    if (alert) {
+      try {
+        expect(alert).not.toHaveBeenCalled();
+      } finally {
+        alert.mockRestore();
+      }
+    }
     expect(providerHarness.state.requests.filter(request => (
       request.method !== RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION
       && request.method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
@@ -1163,6 +1244,18 @@ describe('AgentModelsScreen provider settings safety', () => {
       ?.props.actions.map((action: PageHeaderMenuAction) => action.id)).toEqual(['hideAll', 'reset']);
   });
 
+  it('shows Providers unavailable when disabled before a catalog is loaded', async () => {
+    await account.publishFeatures(serverId, createRootLayoutFeaturesResponse({ features: { providers: { enabled: false } } }));
+    const { resetProviderCatalogSnapshotsForTests } = await import('@/sync/store/settings/providerCatalogSnapshot');
+    resetProviderCatalogSnapshotsForTests();
+    const { AgentModelsScreen } = await import('./AgentModelsScreen');
+    const { Item } = await import('@/components/ui/lists/Item');
+    const screen = await renderScreen(<AgentModelsScreen agentTargetKey="agent:happier.agent.codex/codex" runtimeAgentId={null} />);
+    expect(screen.findByTestId('settings.agents.models.header')).not.toBeNull();
+    expect(screen.getTextContent()).toContain('Providers are not available');
+    expect(screen.findAllByType(Item).some(row => row.props.loading === true)).toBe(false);
+  });
+
   it('waits for the initial Account catalog before showing an unreadable-catalog diagnostic', async () => {
     const { AgentModelsScreen } = await import('./AgentModelsScreen');
     const { Item } = await import('@/components/ui/lists/Item');
@@ -1180,9 +1273,16 @@ describe('AgentModelsScreen provider settings safety', () => {
     // Withdraw the prior test's hydrated snapshot, then hold only HTTP delivery open.
     resetProviderCatalogSnapshotsForTests();
     expect(getProviderCatalogSnapshot(scope)).toBeNull();
-    const screen = await renderScreen(
-      <AgentModelsScreen agentTargetKey="agent:happier.agent.codex/codex" runtimeAgentId={null} />,
-    );
+    const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
+    const page = (visible: boolean) => <DestinationInstanceContext.Provider value={{
+      tabId: 'agent-models', ref: { kind: 'settings', params: {} }, pathname: '/settings/agents',
+      stackOwned: true, focused: false, visible, isFocused: () => false,
+    }}><AgentModelsScreen agentTargetKey="agent:happier.agent.codex/codex" runtimeAgentId={null} /></DestinationInstanceContext.Provider>;
+    const before = account.home.requestsFor(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1).length;
+    const screen = await renderScreen(page(false));
+    await act(async () => {});
+    expect(account.home.requestsFor(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1)).toHaveLength(before);
+    await screen.update(page(true));
     expect(getProviderCatalogSnapshot(scope)?.status).toBe('loading');
     expect(screen.findAllByType(Item).some(row => row.props.loading === true)).toBe(true);
     expect(screen.getTextContent()).not.toContain('Provider needs attention');

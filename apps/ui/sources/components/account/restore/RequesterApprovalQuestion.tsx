@@ -26,7 +26,7 @@ export function requesterDeviceNotAddedTitle(deviceLabel: string | null): string
         : t('connect.requesterDeviceNotAddedTitleUnnamed');
 }
 
-/** The same fact as a sentence in a notice line ("Marta’s phone wasn’t added. Its code works until 9:22 PM."). */
+/** The confirmed decision as a sentence in the notice shown after leaving the sheet. */
 export function requesterDeviceNotAddedSentence(deviceLabel: string | null): string {
     return deviceLabel
         ? t('connect.requesterDeviceNotAddedNamed', { device: deviceLabel })
@@ -34,10 +34,8 @@ export function requesterDeviceNotAddedSentence(deviceLabel: string | null): str
 }
 
 /**
- * A new device's question (Plan 06 F5, connect lab `fam=phone`): "Add Marta’s phone?" on the connect family sheet with
- * the phone at the end of the line, Add phone / Don't add, Adding while the approval runs, and each problem with its
- * one way on beside Go to Home. The device is the one that made the code (its admitted invite); the Home is named by
- * its owner. Success is not drawn here: the approver closes back to where it was with one Added line.
+ * The connect family sheet shows the device label reported by the invite and the Home it would join.
+ * Once the Home confirms the decision, the sheet closes and the previous screen shows the outcome.
  */
 export function RequesterApprovalQuestion(props: Readonly<{
     stage: RequesterApprovalStage;
@@ -45,7 +43,7 @@ export function RequesterApprovalQuestion(props: Readonly<{
     homeLabel: string;
     expiresAtMs: number | null;
     onAdd: () => Promise<void> | void;
-    onDontAdd: () => void;
+    onDontAdd: () => Promise<void> | void;
     /** The sheet's close; absent while the Home is committing the approval. */
     onClose?: () => void;
     onTryAgain: () => Promise<void> | void;
@@ -68,9 +66,7 @@ export function RequesterApprovalQuestion(props: Readonly<{
         title = undefined;
         subtitle = undefined;
     } else if (stage.kind === 'ready') {
-        // The primary names what the title asks about: the phone when the code named it, the device when it did not.
-        // The press resolves when the approval settles, so the shared button carries its activity meanwhile.
-        primary = { testID: 'restore-enrollment-approve', label: props.deviceLabel ? t('connect.addRequesterDevice') : t('connect.addRequesterDeviceUnnamed'), onPress: props.onAdd, iconName: null };
+        primary = { testID: 'restore-enrollment-approve', label: t('connect.addRequesterDeviceUnnamed'), onPress: props.onAdd, iconName: null };
         secondary = { testID: 'restore-enrollment-cancel', label: t('connect.dontAddRequesterDevice'), onPress: props.onDontAdd };
     } else if (stage.kind === 'adding') {
         // Lab: the primary says Adding… and nothing else is offered until the Home answers.

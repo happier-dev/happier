@@ -1,15 +1,19 @@
-import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { readReviewFixWorkspaceWriteRefusalV1 } from '@happier-dev/protocol/reviews/reviewApplyV1';
+import { GUEST_CLI_LIBATOMIC_INSTALL_COMMANDS, GUEST_CLI_LIBATOMIC_MISSING, formatGuestCliLibatomicFailure } from '@happier-dev/protocol/ssh/commandFailure';
+import { createProviderErrorV1, createSavedSecretProviderErrorV1, providerErrorFromRpcFailure } from '@happier-dev/protocol/providers/errors';
 import { describeProviderRefusalV1, describeUnreadableConnectionKeyV1 } from '@happier-dev/protocol/providers/refusalTextV1';
-import { AccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, AccountModeDowngradeUnverifiedError, admitReportedSessionMode } from '@happier-dev/sync-client';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { describe, expect, it } from 'vitest';
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { createDeploymentEnvironmentOwnerDeployRefusalV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { MANAGED_DELETE_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { projectPluginUiOpenSurfaceFailureCauseV1, PluginUiPresentActionFailureRequestV1Schema, type PluginUiActionFailureV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SESSION_MANAGED_TARGET_BUSY_CODE, SPAWN_SESSION_ERROR_DETAIL_KINDS } from '@happier-dev/protocol/spawnSession';
 import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
 import { HappyError } from '@/utils/errors/errors';
@@ -19,18 +23,152 @@ import { actionTargetUnavailable } from '@happier-dev/protocol/actions/actionExe
 import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { presentRecordedApprovalFailure } from '@/components/tools/shell/approvals/approvalFailurePresentation';
 import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
+import { resolveResumeFailurePresentation } from '@/sync/domains/session/resume/resolveResumeFailurePresentation';
 
 import { presentActionExecutionFailure, presentPluginSettingSaveFailure, resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessage, resolveActionExecutionFailureTitle } from './resolveActionExecutionFailureMessage';
-import { resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
+import { resolveSessionSpawnErrorDetailFailureMessage, resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
 
 describe('Action failure presentation', () => {
+    it('localizes a read-only fixer refusal from standalone Review Apply', async () => {
+        await preloadTranslations('de');
+        const previous = getPreferredLanguage();
+        const refusal = readReviewFixWorkspaceWriteRefusalV1('deny')!;
+        try {
+            setPreferredLanguageFromSettings('de');
+            const reason = resolveActionExecutionFailureMessage({
+                ok: false, errorCode: refusal.code, error: refusal.message, effectAttempted: false,
+            }, 'Fallback', { closedCodesOnly: true });
+            expect(reason).toBe(t('workflows.problem.reviewFixRequiresWorkspaceWrites'));
+            expect(reason).not.toBe(refusal.message);
+        } finally {
+            setPreferredLanguageFromSettings(previous);
+        }
+    });
+
+    it('explains the recorded refusal to create a public link for a Review', () => {
+        const errorCode = 'artifact_kind_not_shareable';
+
+        expect(presentRecordedApprovalFailure({ errorCode, error: errorCode })).toEqual({
+            code: errorCode,
+            reason: t('shareSheet.documents.errors.unavailable'),
+        });
+    });
+
+    it.each([
+        ['managed_start_failed', 'This machine couldn’t start.'],
+        ['controller_unavailable', t('managedMachines.controller.requiredUnnamed')],
+    ])('presents the settled managed wake refusal %s after HTTP projection', (nativeErrorReason, message) => {
+        const errorCode = 'target_unavailable';
+        const failure = projectExternalActionHttpFailureV1(ExternalActionHttpErrorSchema.parse({
+            error: 'invalid_request', code: errorCode,
+            failureCause: { phase: 'machines.managed.wake', errorClass: 'Error', errorCode, httpStatus: null, nativeErrorReason },
+        }));
+
+        expect(presentActionExecutionFailure(failure, t('common.requestFailed'), { closedCodesOnly: true }).reason).toBe(message);
+    });
+
+    it('explains how to send a Board digest when its test cannot open the requester’s settings', () => {
+        const errorCode = 'requester_account_material_unavailable';
+        const failure = { ok: false, errorCode, error: errorCode, effectAttempted: false,
+            details: { requirement: 'requester_account_settings' },
+            failureCause: { phase: 'requester.settings', errorClass: 'Error', errorCode, httpStatus: null,
+                nativeErrorReason: REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } };
+        const options = { boardDigestTest: true };
+        expect(resolveActionExecutionFailureMessage(failure, 'Fallback', options))
+            .toMatch(/open your notification settings.*one of your own computers/i);
+        expect(resolveActionExecutionFailureMessage({
+            ...failure, failureCause: { ...failure.failureCause, nativeErrorReason: 'requester_account_settings' },
+        }, 'Fallback', options)).toBe(resolveActionExecutionFailureMessage(failure, 'Fallback'));
+    });
+
+    it('names the missing Saved Secret in Resume and Action alerts for the requester', () => {
+        const name = 'RELEASE_TOKEN';
+        const providerError = createSavedSecretProviderErrorV1('reference_forbidden', { sourceProfileId: 'original-preset' });
+        const errorCode = providerError.code;
+        const details = { errorDetail: { kind: 'provider_error', providerError: {
+            ...providerError, missingPresetSecret: { requirementName: name },
+        } } };
+        const failure = { ok: false, errorCode, error: errorCode, details };
+        const expected = t('newSession.startSecretUnavailable', { name });
+        expect(resolveActionExecutionFailureMessage(failure, 'Fallback')).toBe(expected);
+        expect(resolveActionExecutionFailureMessage(failure, 'Fallback', { closedCodesOnly: true })).toBe(expected);
+        expect(resolveResumeFailurePresentation({ errorCode, errorMessage: errorCode, details }, 'Fallback'))
+            .toMatchObject({ kind: 'alert', errorCode, message: expected });
+        expect(resolveActionExecutionFailureMessage(failure, 'Fallback', { closedCodesOnly: true, detailsAudience: 'recipient' }))
+            .not.toContain(name);
+    });
+
+    it('uses the preset archive recovery for the item share refusal', () => {
+        const failure = { ok: false as const, errorCode: 'share_record_unavailable' };
+        expect(resolveActionExecutionFailureMessage({ ...failure, details: { actionId: 'machines.presets.archive' } }, 'Fallback'))
+            .toBe(t('machinePresets.archiveShareRecordUnavailable'));
+        expect(resolveActionExecutionFailureMessage(failure, 'Fallback'))
+            .toBe(t('teams.credentials.share.memberCheckFailed'));
+    });
+    it('tells readers where the machine owner can enable Local tools', () => {
+        expect(resolveActionExecutionFailureMessage({
+            ok: false, errorCode: RPC_ERROR_CODES.MACHINE_ROLE_INACTIVE, details: { roleId: 'devices' },
+        }, 'Fallback')).toBe('Local tools are off on this machine. Its owner can turn them on in Security → Roles.');
+    });
+
+    it.each([MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1])('uses neutral provider availability text for %s', phase => {
+        const errorCode = 'provider_unavailable';
+        expect(resolveActionExecutionFailureMessage({ ok: false, errorCode, error: errorCode,
+            failureCause: { phase, errorClass: 'ManagedMachineControllerError', errorCode, httpStatus: null },
+        }, 'Fallback')).toBe(t('session.providerEndpointFailure.unavailable'));
+    });
+
+    it('names the Upstream URL for an older Relay Action refusal', () => {
+        const failure = { ok: false, errorCode: 'invalid_access_provider_selection', error: 'missing_upstream_url', effectAttempted: false };
+        expect(resolveActionExecutionFailureMessage(failure, 'Fallback', { closedCodesOnly: true }))
+            .toBe('Enter an Upstream URL to continue.');
+    });
+
+    it('shows the sandbox refusal when a Session spawn tries to rejoin an archived Session', () => {
+        const code = SESSION_MANAGED_TARGET_BUSY_CODE;
+        const expected = 'The shared sandbox already has a Session';
+        const launchError = { kind: 'launch_error' as const, code,
+            message: 'The shared sandbox already has a Session. Retry to acquire an available sandbox.' };
+        expect(resolveSessionSpawnNewResultFailureMessage({ type: 'error', code: 'spawn_failed', retryable: false, launchError }))
+            .toBe(expected);
+        const errorDetail = { kind: SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_MANAGED_TARGET_BUSY, code } as const;
+        expect(resolveSessionSpawnErrorDetailFailureMessage(errorDetail)).toBe(expected);
+        expect(resolveResumeFailurePresentation({ errorDetail }, 'Fallback')).toMatchObject({ errorCode: code, message: expected });
+    });
+
+    it('keeps the guest package manager command when localizing a library refusal', async () => {
+        await preloadTranslations('de');
+        const previous = getPreferredLanguage();
+        const command = GUEST_CLI_LIBATOMIC_INSTALL_COMMANDS['apt-get'];
+        const result = normalizeActionExecutorThrownError(Object.assign(new Error(formatGuestCliLibatomicFailure(command)), {
+            code: GUEST_CLI_LIBATOMIC_MISSING,
+        }));
+
+        try {
+            setPreferredLanguageFromSettings('de');
+            const reason = presentActionExecutionFailure({ ok: false, ...result }).reason;
+            expect(reason).toBe(t('setupOnboarding.remoteSshChecklist.guestCliLibatomicInstall', { command }));
+            expect(reason).toContain(command);
+        } finally {
+            setPreferredLanguageFromSettings(previous);
+        }
+    });
+
     it('explains a refused Team reasoning effort for direct and Action writes', () => {
         const code = 'reasoning_effort_not_allowed';
         const expected = t('teams.credentials.share.reasoningEffortNotAllowed');
         const fallback = t('common.requestFailed');
         expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: code }, fallback)).toBe(expected);
         expect(resolveActionExecutionErrorMessage(new RpcError(code, code), fallback, { closedCodesOnly: true })).toBe(expected);
+    });
+
+    it('explains a Thinking level the selected model does not offer', () => {
+        const code = 'session_config_option_choice_not_offered';
+        expect(resolveActionExecutionErrorMessage(new RpcError(code, code), t('common.requestFailed'), { closedCodesOnly: true }))
+            .toBe(t('errors.thinkingLevelNotOffered'));
     });
 
     it('says a plugin Action is turned off and where to change it, also behind a host code of denied', () => {
@@ -91,10 +229,23 @@ describe('Action failure presentation', () => {
             .toBe(t('session.startFailure.cause.admission_unavailable'));
     });
 
+    it('says that stopped work was stopped, without pointing to details the surface may not draw', () => {
+        expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: 'cancelled', error: 'cancelled' }, 'Fallback'))
+            .toBe(t('voiceSurface.actionCanceled'));
+    });
+
     it('says to take over a conversation begun outside first, not that it is gone', () => {
         const said = resolveActionExecutionFailureMessage({ ok: false, errorCode: 'session_input_target_unavailable', error: 'x',
             failureCause: { phase: 'session.message.target_takeover', errorClass: 'Error', errorCode: 'takeover_required', httpStatus: null } }, 'fallback');
         expect(said).toMatch(/take it over first/i);
+    });
+
+    it.each(['action_outcome_unknown', 'database_transaction_timeout'])('says that nothing was sent when the read before the send ended in %s', errorCode => {
+        const said = (phase: string) => resolveActionExecutionFailureMessage({ ok: false, errorCode: 'session_input_target_unavailable', error: 'x',
+            failureCause: { phase, errorClass: 'Error', errorCode, httpStatus: null } }, 'Fallback');
+        expect(said('session.message.input_schema')).toBe(t('session.pendingMessages.admissionRejected.targetUnavailable'));
+        // The send itself is another matter: it may have arrived.
+        expect(said('session.message.send')).not.toBe(t('session.pendingMessages.admissionRejected.targetUnavailable'));
     });
 
     it('says an API token is gone when the Home no longer has the selected one', () => {
@@ -188,12 +339,31 @@ describe('Action failure presentation', () => {
             .toBe(t('errors.sessionNotFound'));
     });
 
-    it('says how to repair a computer whose key is not confirmed yet, for any Action', () => {
+    it('says how to repair a computer whose key is not confirmed yet, for any Action', async () => {
         const failure = (recovery: string) => ({ ok: false, errorCode: 'installation_key_unbound', error: 'installation_key_unbound',
             details: { machineId: 'machine-7', recovery } });
         const shown = resolveActionExecutionFailureMessage(failure('restart_daemon'), 'Request failed.');
         expect(shown).toContain('recovery key');
         expect(shown).toContain('pair the computer again');
+        // On somebody else's computer only its owner can restart it: the person is told to wait, then whom to ask.
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const shareFrom = (displayName: string) => storage.getState().applyMachines([createMachineFixture({ id: 'machine-7', isShared: true,
+            access: { role: 'use', resourceMode: 'e2ee', accessState: 'ready', custodian: { accountId: 'account-owner', displayName } } })], true);
+        try {
+            shareFrom('Ada');
+            const mismatch = { ...failure('restart_daemon'), errorCode: 'installation_key_mismatch', error: 'installation_key_mismatch' };
+            for (const refused of [failure('restart_daemon'), mismatch]) {
+                const guest = resolveActionExecutionFailureMessage(refused, 'Request failed.');
+                expect(guest).toBe(t('deploymentRecovery.installationKeyUnboundGuest', { owner: 'Ada' }));
+                expect(guest).toContain('Ada');
+                expect(guest).not.toContain('pair the computer again');
+            }
+            shareFrom('');
+            expect(resolveActionExecutionFailureMessage(failure('restart_daemon'), 'Request failed.'))
+                .toBe(t('deploymentRecovery.installationKeyUnboundGuest', { owner: null }));
+        } finally {
+            storage.getState().applyMachines([], true);
+        }
         // Telemetry setup has its own repair and keeps its caller's sentence.
         expect(resolveActionExecutionFailureMessage(failure('telemetry_setup'), 'Request failed.')).toBe('Request failed.');
     });
@@ -229,6 +399,21 @@ describe('Action failure presentation', () => {
         expect(resolveActionExecutionFailureMessage({ ok: false, ...failure }, 'fallback'))
             .toBe(t('server.homes.accountModeDowngradeUnverifiedTitle'));
     });
+    it('uses the locked Session copy for a Session mode refusal', () => {
+        let refusal: unknown;
+        try {
+            admitReportedSessionMode({ reported: 'plain', dataEncryptionKey: null, admittedE2ee: true, openedOwnerRecord: null });
+        } catch (error) {
+            refusal = error;
+        }
+        expect(refusal).toBeInstanceOf(AccountModeDowngradeUnverifiedError);
+        const failure = normalizeActionExecutorThrownError(refusal);
+        expect(failure.errorCode).toBe(ACCOUNT_MODE_DOWNGRADE_UNVERIFIED);
+        expect(resolveActionExecutionFailureMessage({ ok: false, ...failure }, 'fallback'))
+            .toBe(t('session.access.unavailable'));
+        expect(resolveActionExecutionErrorMessage(refusal, 'fallback', { closedCodesOnly: true }))
+            .toBe(t('session.access.unavailable'));
+    });
     it('names the command when a computer, not this device, waits for the encryption change to be confirmed', () => {
         const failure = projectExternalActionHttpFailureV1(ExternalActionHttpErrorSchema.parse({
             error: 'invalid_request', code: 'account_mode_downgrade_unverified', requestId: 'request-unconfirmed' }));
@@ -259,6 +444,19 @@ describe('Action failure presentation', () => {
             ...refusal,
             details: { ...refusal.details, reason: 'model_not_granted' },
         }, 'fallback')).toBe('fallback');
+    });
+
+    it('names the requested model when the Agent refuses it', () => {
+        const activeSelection = { agentTargetKey: 'agent:happier.agent.opencode/opencode', providerConnectionId: null, modelId: 'running-model' };
+        const requestedSelection = { ...activeSelection, modelId: 'example/requested-model' };
+        const message = resolveActionExecutionFailureMessage({
+            ok: false, errorCode: 'apply_failed', error: 'apply_failed', details: {
+                ok: false, status: 'apply_failed', activeSelection, requestedSelection,
+                failureCause: { phase: 'turn_start', failureReason: 'model_selection_invalid', code: 'provider_model_not_found' },
+            },
+        }, 'fallback');
+        expect(message).toContain(requestedSelection.modelId);
+        expect(message).not.toContain(activeSelection.modelId);
     });
 
     it.each(['restart_required', 'superseded', 'apply_failed', 'publication_failed_rolled_back', 'reconciliation_required', 'owner_unavailable'] as const)(
@@ -309,8 +507,8 @@ describe('Action failure presentation', () => {
     });
 
     it.each([
-        ['database_editing_off', 'plugins.database.access.editingOff'],
-        ['database_not_an_editor', 'plugins.database.access.viewOnly'],
+        ['database_editing_off', 'plugins.database.failure.database_editing_off'],
+        ['database_not_an_editor', 'plugins.database.failure.database_not_an_editor'],
     ] as const)('explains code-only Database Workbench refusal %s', (errorCode, reasonKey) => {
         expect(presentActionExecutionFailure({ ok: false, errorCode, error: errorCode })).toMatchObject({
             reason: t(reasonKey),
@@ -469,6 +667,21 @@ describe('Action failure presentation', () => {
         }, fallback)).toBe(t('teams.directory.createOff'));
     });
 
+    it('localizes a Session launch refusal when its computer is offline', async () => {
+        await preloadTranslations('de');
+        const previous = getPreferredLanguage();
+        const providerError = providerErrorFromRpcFailure(new Error('Socket not connected'));
+        const failure = completeSpawnActionResult({ type: 'error', code: 'spawn_failed', retryable: true, providerError });
+
+        try {
+            setPreferredLanguageFromSettings('de');
+            expect(failure).toMatchObject({ ok: false, details: { providerError: { code: 'machine_offline' } } });
+            expect(resolveActionExecutionFailureMessage(failure, 'Fallback')).toContain(t('errors.machineNotAnswering'));
+        } finally {
+            setPreferredLanguageFromSettings(previous);
+        }
+    });
+
     it('shows the typed spawn cause from the canonical terminal Action failure', () => {
         const failure = completeSpawnActionResult({ type: 'error', code: 'spawn_failed', retryable: true,
             launchError: { kind: 'launch_error', code: 'admission_unavailable', message: 'admission_unavailable' } });
@@ -569,6 +782,11 @@ describe('Action failure presentation', () => {
         expect(resolveActionExecutionFailureMessage({ ...failure, errorCode: 'action_forbidden' }, 'fallback'))
             .toBe(t('errors.permissionDenied'));
     });
+    it('presents a generic aborted Action request with localized failure copy', () => {
+        const error = new DOMException('signal is aborted without reason', 'AbortError');
+        const result = { ok: false as const, ...normalizeActionExecutorThrownError(error) };
+        expect(resolveActionExecutionErrorMessage(result, 'Fallback')).toBe(t('common.requestFailed'));
+    });
     it('explains how to retry a question answer when the Home could not be reached', () => {
         const options = { retryIntent: 'send-question-answer' } as const;
         const offline = new HappyError('server_unreachable', true, { code: 'server_unreachable', kind: 'network' });
@@ -580,6 +798,12 @@ describe('Action failure presentation', () => {
         expect(resolveActionExecutionErrorMessage(offline, 'fallback')).toBe(t('settingsPlugins.targetSelection.unreachableThisHome'));
         expect(resolveActionExecutionErrorMessage(endpointOffline, 'fallback')).toBe(t('settingsPlugins.targetSelection.unreachableThisHome'));
         expect(resolveActionExecutionErrorMessage(unconfirmed, 'fallback', options)).toBe(t('errors.scmOutcomeUnknown'));
+    });
+    it('uses the Home outage copy when an adapter throws the bare Home refusal', () => {
+        expect(resolveActionExecutionErrorMessage(new Error('server_unreachable'), 'fallback'))
+            .toBe(t('settingsPlugins.targetSelection.unreachableThisHome'));
+        expect(resolveActionExecutionErrorMessage({ errorCode: 'action_failed', errorMessage: 'server_unreachable' }, 'fallback'))
+            .toBe(t('settingsPlugins.targetSelection.unreachableThisHome'));
     });
     it('explains a carrier refusal for any Action and offers question-specific recovery when requested', () => {
         const refusal = new ServerScopedTransportUnavailableError();
@@ -610,9 +834,15 @@ describe('Action failure presentation', () => {
             { consumer: 'plugin action', errorCode: 'credential_unavailable', message: 'Sign in to the provider.',
                 remediation: { kind: 'retry' as const }, expected: `Sign in to the provider. ${t('errors.tryAgain')}` },
             { consumer: 'Account erasure', errorCode: 'action_forbidden', expected: t('errors.permissionDenied') },
+            { consumer: 'Browser locator matching multiple visible elements', errorCode: 'selector_ambiguous', expected: t('errors.browserSelectorAmbiguous') },
             { consumer: 'Browser form approval', errorCode: 'reviewed_form_changed', expected: t('errors.reviewedFormChanged') },
+            { consumer: 'Review in a non-repository folder', errorCode: 'NOT_REPOSITORY',
+                expected: `${t('files.sourceControlOperations.preflightReasons.notRepository')} ${t('reviewWalkthrough.detail.chooseRepositoryFolder')}` },
+            { consumer: 'Review with an unavailable workspace', errorCode: 'workspace_unavailable',
+                expected: t('errors.workspaceUnavailableOnMachine') },
             { consumer: 'Review of nothing', errorCode: 'no_changes_in_scope', expected: t('reviewWalkthrough.detail.noChangesToReview') },
             { consumer: 'Browser under a person', errorCode: 'human_interrupted', expected: t('errors.personHadControl') },
+            { consumer: 'Browser page the Agent has to read again', errorCode: 'stale_navigation', expected: t('errors.agentMustLookAgain') },
             { consumer: 'provider CLI', errorCode: 'managed_cli_unavailable', expected: t('errors.machineManagedCliUnavailable') },
             { consumer: 'file save', errorCode: 'file_save_failed', expected: t('files.fileWriteFailed') },
         ];
@@ -776,11 +1006,11 @@ describe('Action failure presentation', () => {
         expect(resolveActionExecutionErrorMessage({ code: 'outcome_unknown' }, 'Fallback', { safeToRetry: true }))
             .toBe(t('errors.tryAgain'));
     });
-    it('asks for another try when an Account Settings write gets no answer, never the engine text', () => {
+    it('reports uncertainty when an Account Settings write gets no answer', () => {
         const unsettled = { ok: false, errorCode: 'account_settings_mutation_outcome_unknown',
             error: 'Account Settings mutation did not settle: outcomeUnknown' };
-        expect(resolveActionExecutionErrorMessage(unsettled, 'Fallback')).toBe(t('errors.tryAgain'));
-        expect(resolveActionExecutionFailureMessage(unsettled, 'Fallback')).toBe(t('errors.tryAgain'));
+        expect(resolveActionExecutionErrorMessage(unsettled, 'Fallback')).toBe(t('settingsProviders.errors.mutationOutcomeUnknownDescription'));
+        expect(resolveActionExecutionFailureMessage(unsettled, 'Fallback')).toBe(t('settingsProviders.errors.mutationOutcomeUnknownDescription'));
     });
     it('asks for another try when a computer was still taking over the Account and nothing started', () => {
         const refused = { ok: false, errorCode: 'requester_account_context_unavailable', error: 'requester_account_context_retired' };
@@ -856,6 +1086,13 @@ describe('Action failure presentation', () => {
         }
         expect(resolveActionExecutionErrorMessage({ code: refused.errorCode }, 'Could not add domain'))
             .toBe(t('errors.machineAdminAccessRequired'));
+    });
+
+    it('distinguishes a template release version bump from a stale reviewed revision', () => {
+        expect(resolveActionExecutionErrorMessage({ code: 'bot_template_release_version_required' }, 'Share failed'))
+            .toBe(t('botTemplates.releaseVersionRequired'));
+        expect(resolveActionExecutionErrorMessage({ code: 'version_mismatch' }, 'Share failed'))
+            .toBe(t('artifacts.browser.conflict.title'));
     });
 
     it('keeps dashboard deletion refusals distinct from a generic delete failure', () => {
@@ -993,6 +1230,15 @@ describe('Action failure presentation', () => {
             expect(resolveActionExecutionErrorMessage({ code: errorCode }, 'Operation failed')).toBe(t(key));
         }
     });
+    it.each([
+        ['home_policy_widening_unconfirmed', undefined, 'homeGovernance.signInPolicy.admissionTitle'],
+        ['team_seats_required', undefined, 'teams.billing.title'],
+        ['team_seat_request_conflict', { error: 'team_seat_request_conflict', details: { reason: 'seat_price_confirmation_required' } }, 'teams.billing.title'],
+    ] as const)('names the page where a person settles %s', (errorCode, details, page) => {
+        const failure = { ok: false as const, errorCode, error: errorCode, ...(details ? { details } : {}) };
+        expect(resolveActionExecutionFailureMessage(failure, 'Fallback')).toContain(t(page));
+        expect(presentActionExecutionFailure(failure, 'Fallback', { closedCodesOnly: true }).reason).toContain(t(page));
+    });
     it('asks for the Team sign-in when the Home refuses a Session read for it, never the raw code', () => {
         const failure: PluginUiActionFailureV1 = { ok: false, errorCode: 'team_authentication_required', error: 'team_authentication_required' };
         expect(resolveActionExecutionFailureMessage(failure, 'fallback')).toBe(t('session.access.authenticationRequired'));
@@ -1010,6 +1256,7 @@ describe('Action failure presentation', () => {
         const refused = (reason: string) => resolveActionExecutionFailureMessage({ ok: false, errorCode: 'session_team_credential_binding_rejected',
             error: 'Team credential binding refused during Session creation', details: { reason } }, 'fallback');
         expect(refused('access_removed')).toBe(t('session.startFailure.teamCredentialBinding.access_removed'));
+        expect(refused('model_not_allowed')).toBe(t('session.pendingMessages.admissionRejected.modelNotGranted'));
         expect(refused('team_visibility_required')).toBe(t('session.startFailure.teamCredentialBinding.runTeamVisibilityRequired'));
     });
 
@@ -1056,4 +1303,18 @@ describe('Action failure presentation', () => {
         expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: 'unsupported_method', error: 'x', failureCause }, 'fallback'))
             .toBe('This plugin destination can’t open temporarily.');
     });
+});
+
+it.each([
+    'native_adapter_activation_failed',
+    'native_adapter_unavailable',
+    'native_adapter_unsupported',
+    'native_adapter_retired',
+    'native_adapter_reference_mismatch',
+])('explains native plugin failure %s without foreign prose', errorCode => {
+    const failure = presentActionExecutionFailure({ ok: false, errorCode, error: 'foreign diagnostic prose' },
+        t('common.requestFailed'), { closedCodesOnly: true });
+    expect(failure.reason).toMatch(/plugin/i);
+    expect(failure.reason).not.toContain('foreign diagnostic prose');
+    expect(failure.technicalDetails).toContainEqual(expect.objectContaining({ key: 'code', value: errorCode }));
 });

@@ -12,6 +12,8 @@ export type ToolViewExpandedDetailLevelSetting = ToolViewExpandedDetailLevel | '
  * Applies only while the person's global setting is `default`; per-tool overrides are read by the caller first.
  */
 const TOOL_DETAIL_DEFAULTS: Readonly<Record<string, Readonly<{ collapsed: ToolViewDetailLevel; expanded: ToolViewExpandedDetailLevel }>>> = {
+    AskUserQuestion: { collapsed: 'summary', expanded: 'summary' },
+    ExitPlanMode: { collapsed: 'summary', expanded: 'summary' },
     Script: { collapsed: 'compact', expanded: 'summary' },
     SendUserFile: { collapsed: 'summary', expanded: 'summary' },
 };
@@ -21,8 +23,11 @@ export function resolveToolViewDetailLevelDefaultForChromeMode(params: {
     setting: ToolViewDetailLevelSetting;
     toolName?: string;
 }): ToolViewDetailLevel {
-    // Files the agent hands to the person are its reply, so neither the general setting nor Compact density hides them.
-    if (params.toolName === 'SendUserFile') return 'summary';
+    // Files the agent hands to the person are its reply, and a question with its answer is a turn of the conversation, so
+    // neither the general setting nor Compact density hides them.
+    if (params.toolName === 'SendUserFile' || params.toolName === 'AskUserQuestion') return 'summary';
+    // A plan, its answer and the way to its Tasks are a turn of the conversation too.
+    if (params.toolName === 'ExitPlanMode') return 'summary';
     if (params.setting === 'default') {
         const toolDefaults = params.toolName ? TOOL_DETAIL_DEFAULTS[params.toolName] : undefined;
         if (toolDefaults) return toolDefaults.collapsed;

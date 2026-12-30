@@ -17,6 +17,7 @@ import {
 } from './executor';
 import { resolveLocalServiceActionEligibility } from './policy';
 import { selectVisibleMachineProjectServices } from '../launch/machineServiceDisclosure';
+import { hasOwnLocalServiceSessionPlacement, readAdmittedLocalServiceSessionId } from '../credentialAdmission';
 import type { TerminateDetectedService } from './terminate';
 import type { LocalServiceInventoryRegistry } from '../inventory/registry';
 import { buildLocalServicePreviewBrowserTarget, listLocalServicePreviewResources,
@@ -76,17 +77,30 @@ async function resolveActionTarget(input: Readonly<{
     if (target.machineId !== input.machineId) {
         return { reasonCode: 'wrong_machine' };
     }
-    const admission = input.execution?.ingress?.machineAdmission;
+    const ingress = input.execution?.ingress;
+    const admission = ingress?.machineAdmission;
     const requesterOnly = admission?.role === 'use' && admission.actorAccountId !== admission.custodianAccountId;
-    if (requesterOnly && target.kind === 'inventory_entry') return { reasonCode: 'unknown_inventory_entry' };
+    if (requesterOnly && target.kind === 'inventory_entry' && input.request.action !== 'terminate_detected') {
+        return { reasonCode: 'unknown_inventory_entry' };
+    }
     if (input.request.undoKey) {
         if (input.request.action !== 'forget' || target.kind !== 'inventory_entry'
             || target.inventoryEntryId !== input.request.undoKey) return { reasonCode: 'wrong_target_kind' };
         return { kind: 'undo_forget', undoKey: input.request.undoKey };
     }
     if (target.kind === 'inventory_entry') {
+        if (requesterOnly) {
+            if (!target.sessionId) {
+                return { reasonCode: 'unknown_inventory_entry' };
+            }
+            const admittedSessionId = readAdmittedLocalServiceSessionId(ingress);
+            // A signed Account Action bypasses the raw Services ingress and arrives with its own custody.
+            const ownSession = admittedSessionId === target.sessionId || (!admittedSessionId
+                && ingress?.callerInputAuthorization && await hasOwnLocalServiceSessionPlacement(ingress, target.sessionId));
+            if (!ownSession) return { reasonCode: 'unknown_inventory_entry' };
+        }
         const snapshot = input.inventoryRegistry.getSnapshot();
-        const entry = snapshot.entries.find((candidate) => (
+        const entry = requesterOnly ? undefined : snapshot.entries.find((candidate) => (
             candidate.id === target.inventoryEntryId
             && candidate.machineId === input.machineId
         ));
@@ -225,7 +239,7 @@ export function createLocalServiceActionRoutes(input: Readonly<{
                 && target.kind === 'managed_service' && resource.serviceTarget?.managedServiceId === target.handle.instanceId);
         const browserTarget = preview ? buildLocalServicePreviewBrowserTarget(preview) : undefined;
         const locator = destination ?? (browserTarget ? { serverId: context.serverId ?? configuration.activeServerId,
-            machineId: browserTarget.machineId, targetId: browserTarget.targetId } : null);
+            machineId: browserTarget.machineId, targetId: browserTarget.targetId, sessionId: browserTarget.sessionId } : null);
         const destinationUrl = locator && buildLocalServiceDeclarationPreviewLandingUrlV1(configuration.webappUrl, locator);
         if (destinationUrl) return LocalServiceCopyUrlResultV1Schema.parse({ ...receipt, destinationUrl });
         // Rows without a private destination can still copy their displayed listener in the app.

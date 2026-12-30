@@ -8,7 +8,8 @@ const homes = {
 
 it.each(Object.entries(homes))('gives every server its own two keys, the same after a restart, on a Home with %s', (_name, env) => {
     const keys = (secret: string, managedId: string) => {
-        const { login, host } = deriveHostedServerSshKeys(env(secret), managedId);
+        const { active: { login, host }, previous } = deriveHostedServerSshKeys(env(secret), managedId);
+        expect(previous).toEqual([]);
         return [login.publicKey, host.publicKey];
     };
     const first = keys('secret-one', 'computer-1');

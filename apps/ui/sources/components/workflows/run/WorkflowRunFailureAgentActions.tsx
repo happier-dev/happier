@@ -6,6 +6,9 @@ import { InvestigationAgentActionButtons, type InvestigationAgentActionButtonMod
 import { defaultInvestigateAction } from '@/components/inbox/detail/healthNoticeInvestigation';
 import { InvestigationOutcomeBanner } from '@/components/inbox/detail/InvestigationOutcomeBanner';
 import { useInvestigateFailure } from '@/hooks/inbox/useInvestigateFailure';
+import { useInvestigationSessionResult } from '@/hooks/inbox/useInvestigationSessionResult';
+import { useWorkflowAccountLifetime } from '../workflowAccountScope';
+import { OperationsOutcomeGroup } from './OperationsOutcomeGroup';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { workflowRunStyles as styles } from './workflowRunStyles';
@@ -26,7 +29,14 @@ export function WorkflowRunFailureAgentActions(props: Readonly<{
 }>) {
     // A Run's own Investigate ("Investigate this Run") stands for the Account's task default on this page, so the page
     // offers Investigate once (DESIGN-ACCEPT-7 NF-10); with no Run action of its own, the default launches.
-    const investigation = useInvestigateFailure(props.subject, { agentActions: 'subjectOnly' });
+    const accountLifetime = useWorkflowAccountLifetime();
+    const investigation = useInvestigateFailure(props.subject, { agentActions: 'subjectOnly', accountLifetime });
+    const started = investigation.outcome?.kind === 'started' ? investigation.outcome : null;
+    const linked = useInvestigationSessionResult(investigation.owner,
+        investigation.catalogOutcome === null || started ? props.subject : null, started);
+    const result = React.useMemo(() => linked ? {
+        subject: props.subject, finding: { kind: 'investigate' as const, ...linked }, produced: linked.produced,
+    } : null, [linked, props.subject]);
     const compact = useDeviceType() === 'phone';
     const fallback: readonly InvestigationAgentActionButtonModel[] = [defaultInvestigateAction()];
     const investigate = (
@@ -55,5 +65,6 @@ export function WorkflowRunFailureAgentActions(props: Readonly<{
             pending={investigation.pending}
             onChoosePlacement={investigation.investigateWithPlacement}
         /> : null}
+        {result ? <OperationsOutcomeGroup input={result} testID={`${props.testIDPrefix}-investigation`} /> : null}
     </>;
 }

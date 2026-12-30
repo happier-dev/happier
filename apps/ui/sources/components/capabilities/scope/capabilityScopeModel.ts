@@ -188,7 +188,7 @@ function describeGeneralScope(read: ScopeRead, place: ScopePlace, names: WhereIt
     return `${t('capabilities.scopeSection.onOn', { machines: joinList(onNames) })} · ${t('capabilities.scopeSection.notOn', { machines: joinList(offNames) })}`;
   }
   const decided = read.general[0]?.decidedBy ?? null;
-  if (decided === null) return t('capabilities.where.off');
+  if (decided === null) return t(hasEnabled ? 'capabilities.where.everywhere' : 'capabilities.where.off');
   const enabled = read.general[0]!.enabled;
   if (decided.target === 'allMachines')
     return enabled

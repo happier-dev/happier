@@ -246,6 +246,33 @@ describe('WorkflowContinuityControls continuation disclosure', () => {
     expect(screen.findByTestId('editor-conversation-waiting-note')).toBeNull();
   });
 
+  it('pins the displayed inherited Session when Continue is pressed with an eligible step', async () => {
+    const inherited: WorkflowConversationSelection = {
+      kind: 'existing_session', sessionId: 'session-a', machineId: 'machine',
+    };
+    const draft = createWorkflowEditorDraft({
+      draftId: 'continue-inherited',
+      blocks: [stepBlock('producer-b', 'Check the build'), stepBlock('consumer', 'Review')],
+    });
+    let pinned: WorkflowConversationSelection | undefined;
+    function Controls({ conversation }: { conversation: WorkflowConversationSelection }) {
+      const [own, setOwn] = React.useState(pinned);
+      return <WorkflowContinuityControls
+        draft={draft} consumerBlockId="consumer" conversation={own} workspace={undefined}
+        inherited={{ conversation, workspace: undefined }} layout="track" testIDPrefix="inherit"
+        onChangeConversation={(value) => { pinned = value; setOwn(value); }}
+      />;
+    }
+    const screen = await renderScreen(<Controls conversation={inherited} />);
+    await screen.pressByTestIdAsync('inherit-conversation:continue');
+    expect(pinned).toEqual(inherited);
+    await screen.unmount();
+    const reopened = await renderScreen(<Controls conversation={{ ...inherited, sessionId: 'session-c' }} />);
+    expect(reopened.findHostByTestId('inherit-conversation:continue')?.props.accessibilityState?.checked).toBe(true);
+    expect(pinned).toEqual(inherited);
+    await reopened.unmount();
+  });
+
   it('lets a recorded Session be replaced even when it is the only Continue target', async () => {
     const restore = withPopoverWebGlobals();
     try {

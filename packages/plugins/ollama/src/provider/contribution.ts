@@ -70,6 +70,7 @@ export const OLLAMA_PROVIDER_CONTRIBUTION = {
     { id: 'next-edit', mode: 'next-edit-codec', codec: 'rewrite-window-v1', endpointTemplateId: 'ollama-native', path: '/api/generate', wireFormat: 'ollama-generate' }],
   managedRuntime: {
     kind: 'managed',
+    sharing: 'connectionMachine',
     endpointTemplateIds: [
       'ollama-native',
       'ollama-openai-chat',
@@ -152,7 +153,7 @@ export const OLLAMA_CLOUD_PROVIDER_CONTRIBUTION = {
       destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' },
     }],
   },
-  usageSources: [{ id: 'balance', endpointTemplateId: 'ollama-native', path: '/api/balance', parser: 'ollama-cloud-balance' }],
+  usageSources: [{ id: 'balance', endpointTemplateId: 'ollama-native', path: '/api/balance', parser: 'ollama-cloud-balance', requiresMachineInBrowser: true }],
   catalog: {
     source: 'probe',
     manualModelPolicy: 'allowed',

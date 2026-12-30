@@ -12,6 +12,7 @@ import type { AuthoredExecutableParticipantSelectionV1 } from '@happier-dev/prot
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
+import { buildAskSelectionQuote } from '@/components/ui/code/selection/askSelectionModel';
 
 type Draft = Pick<DiscussionSecondOpinionStartInputV1, 'title' | 'question' | 'reviewers' | 'participants'>;
 type Preview = Extract<DiscussionSecondOpinionStartResultV1, { status: 'preview' }>;
@@ -46,7 +47,10 @@ export function createDiscussionSecondOpinionController(options: Readonly<{
     availability: SessionCollaborationAvailability;
     source: DiscussionSecondOpinionStartInputV1['source'];
     draft: Draft;
+    selectedQuote?: Readonly<{ text: string; format: 'code' | 'rendered' }>;
 }>) {
+    const selection = options.selectedQuote;
+    const selectedQuote = selection?.format === 'code' ? buildAskSelectionQuote(selection) : selection?.text;
     let availability = options.availability;
     const client = createDiscussionClient({ scope: options.scope, get availability() { return availability; } });
     let snapshot: DiscussionSecondOpinionSnapshot = {
@@ -151,14 +155,15 @@ export function createDiscussionSecondOpinionController(options: Readonly<{
             if (snapshot.working || !snapshot.preview || retainedDiscuss) return;
             const project = snapshot.draft.reviewers.length > 1 ? options.project ?? undefined : undefined;
             retainedAsk = DiscussionSecondOpinionStartInputV1Schema.parse({ ...snapshot.draft, source: snapshot.source, retry: snapshot.retry,
-                intent: 'ask', confirmedPreview: snapshot.preview.preview, ...(project ? { project } : {}) });
+                intent: 'ask', confirmedPreview: snapshot.preview.preview, ...(selectedQuote !== undefined ? { selectedQuote } : {}),
+                ...(project ? { project } : {}) });
             publish({ submitted: true });
             return runAsk(retainedAsk, options.signal);
         },
         async discuss(signal?: AbortSignal) {
             if (snapshot.working || !snapshot.preview || retainedAsk || snapshot.discussion || snapshot.draft.reviewers.length !== 0) return;
             const prepared = prepareAnchoredDiscussionCreateV1({ source: snapshot.source, title: snapshot.draft.title,
-                quote: snapshot.preview.sourceText, creationLocalId: snapshot.retry.creationLocalId,
+                quote: snapshot.preview.sourceText, selectedQuote, creationLocalId: snapshot.retry.creationLocalId,
                 quoteLocalId: snapshot.retry.quoteLocalId, participants: snapshot.draft.participants });
             const { firstMessage, ...creation } = prepared;
             const question = snapshot.draft.question.trim();

@@ -2,8 +2,10 @@ import type { MachineSetupUpdatesRolloutInputV1 } from '@happier-dev/protocol/ma
 import type { MachineSetupEffectPlanV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import type { WorkflowFailurePolicy } from '@happier-dev/protocol/workflows/workflowV1';
 
+import type { MachineAppsAndTools } from '@/updates/buildMachineUpdateGroups';
+
 import type { MachineUpdatesScope } from '../security/machineUpdatesActions';
-import type { MachineUpdatesPageEntry } from '../security/useMachineUpdatesPage';
+import { isMachineUpdatesCheckUnavailable, type MachineUpdatesPageEntry } from '../security/useMachineUpdatesPage';
 
 export type FleetMachine = Readonly<{
   machineId: string;
@@ -21,12 +23,13 @@ export type FleetUpdatesRow = FleetMachine &
     all: number | null;
     held?: number;
     restartNeeded: boolean;
+    appsAndTools?: MachineAppsAndTools['summary'];
     /** When the Machine's last native update check completed (epoch ms); null when it never reported one. */
     checkedAt: number | null;
   }>;
 
-function readOnlineUpdateObservation(online: boolean | null, entry: MachineUpdatesPageEntry | undefined) {
-  return online === true ? entry?.observation ?? null : null;
+function readCurrentUpdateObservation(online: boolean | null, observation: MachineUpdatesPageEntry['observation']) {
+  return online === true && !isMachineUpdatesCheckUnavailable(observation?.status) ? observation : null;
 }
 
 function hasPendingUpdates(security: number | null | undefined, all: number | null | undefined): boolean {
@@ -39,7 +42,7 @@ export function countFleetMachinesWithUpdates(
 ): number {
   let count = 0;
   for (const [index, entry] of entries.entries()) {
-    const observation = readOnlineUpdateObservation(online[index] ?? null, entry);
+    const observation = readCurrentUpdateObservation(online[index] ?? null, entry.observation);
     if (hasPendingUpdates(observation?.pendingSecurity, observation?.pendingAll)) count += 1;
   }
   return count;
@@ -48,27 +51,26 @@ export function countFleetMachinesWithUpdates(
 export function readFleetUpdatesRow(
   machine: FleetMachine,
   entry: MachineUpdatesPageEntry | undefined,
+  appsAndTools?: MachineAppsAndTools['summary'],
 ): FleetUpdatesRow {
-  // An offline Machine's last answer is not today's count (lab fUpd: "—", never zero); when it last checked stays
-  // true, so the row keeps it ("As of 14:02").
-  const observation = readOnlineUpdateObservation(machine.online, entry);
-  const held = observation?.heldPackages?.length;
-  return {
-    ...machine,
-    ...readMachineUpdateFacts(observation),
-    ...(held ? { held } : {}),
-    checkedAt: entry?.observation?.checkedAt ?? null,
-  };
+  return { ...machine, ...readMachineUpdateFacts(entry?.observation ?? null, machine.online),
+    ...(appsAndTools ? { appsAndTools } : {}) };
 }
 
-export type MachineUpdateFacts = Pick<FleetUpdatesRow, 'security' | 'all' | 'restartNeeded' | 'checkedAt'>;
+export type MachineUpdateFacts = Pick<FleetUpdatesRow, 'security' | 'all' | 'held' | 'restartNeeded' | 'checkedAt'>;
 
-/** One online Machine's pushed update observation as counts; unknown stays null. */
-export function readMachineUpdateFacts(observation: MachineUpdatesPageEntry['observation']): MachineUpdateFacts {
+/** The latest usable facts and, independently, the time the Machine last checked. */
+export function readMachineUpdateFacts(
+  observation: MachineUpdatesPageEntry['observation'],
+  online: boolean | null = true,
+): MachineUpdateFacts {
+  const current = readCurrentUpdateObservation(online, observation);
+  const held = current?.heldPackages?.length;
   return {
-    security: observation?.pendingSecurity ?? null,
-    all: observation?.pendingAll ?? null,
-    restartNeeded: observation?.rebootNeeded === true,
+    security: current?.pendingSecurity ?? null,
+    all: current?.pendingAll ?? null,
+    ...(held ? { held } : {}),
+    restartNeeded: current?.rebootNeeded === true,
     checkedAt: observation?.checkedAt ?? null,
   };
 }

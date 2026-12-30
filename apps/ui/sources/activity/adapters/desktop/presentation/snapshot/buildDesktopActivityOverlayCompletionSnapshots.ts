@@ -35,13 +35,15 @@ export function buildDesktopActivityOverlayCompletionSnapshots(params: Readonly<
                 sessionId: viewModel.sessionId,
             }))
             : (uniqueCandidateBySessionId.get(viewModel.sessionId) ?? undefined);
-        if (!isRecentActivityCompletion(candidate?.lastTurnCompletedAt, params.nowMs)) continue;
+        const completedAtMs = candidate?.lastTurnCompletedAt;
+        if (!isRecentActivityCompletion(completedAtMs, params.nowMs)) continue;
         const serverId = candidate?.address?.serverId
             ?? candidate?.serverId
             ?? viewModel.serverId
             ?? null;
 
         out.push({
+            completedAtMs,
             sessionId: viewModel.sessionId,
             serverId,
             title: viewModel.title,

@@ -11,9 +11,11 @@ import * as React from 'react';
 import {
   Button,
   CompositionStrip,
+  ContentInset,
   EmptyState,
   Action,
   HappierPressable,
+  HappierSkeletonBlock,
   Icon,
   IconButton,
   Item,
@@ -24,6 +26,7 @@ import {
   Select,
   StackedSeriesChart,
   Stack,
+  SurfaceState,
   Text,
   usePluginTheme,
   useSeriesAreaWash,
@@ -40,12 +43,12 @@ import type {
   SeoKpiId,
   SeoPeriod,
 } from './model.js';
-import { pagePath } from './model.js';
+import { formatCompact, pagePath } from './model.js';
 import { SeoStateText, SeverityDot } from './parts.js';
-import { sourceSetup } from './sources.js';
+import { formatCount, formatPercent, sourceSetup } from './sources.js';
 
 export type SeoDevice = 'all' | 'desktop' | 'mobile';
-export type SeoOverviewHistory =
+type SeoSearchHistory =
   | Readonly<{ kind: 'loading' }>
   | Readonly<{ kind: 'offline'; machine: string; lastSeen: string | null }>
   | Readonly<{
@@ -60,6 +63,11 @@ export type SeoOverviewHistory =
       days: readonly SeoChartDay[];
       markers: readonly SeoDeployMarker[];
       finalThrough: string | null;
+    }>;
+
+export type SeoOverviewHistory =
+  | Exclude<SeoSearchHistory, { kind: 'ready' }>
+  | (Extract<SeoSearchHistory, { kind: 'ready' }> & Readonly<{
       offlineCrawlMachine?: string;
       /** Null until the first crawl finishes. */
       health: SeoHealth | null;
@@ -69,7 +77,7 @@ export type SeoOverviewHistory =
       /** The site crawls again after each deploy of its Environment. */
       crawlsAfterDeploy?: boolean;
       crawls: readonly SeoCrawlRow[];
-    }>;
+    }>);
 
 export type SeoOverviewProps = Readonly<{
   period: SeoPeriod;
@@ -90,6 +98,7 @@ export type SeoOverviewProps = Readonly<{
   }> | null;
   onOpenDeployDiff: (crawlId: string) => void;
   renderDeploySearchImpact?: (crawlId: string) => React.ReactNode;
+  unplottedSearchDeploys?: readonly { id: string; title: string }[];
   onOpenAudit: () => void;
   onOpenIssue: (issueId: string) => void;
   onOpenCrawl: (crawlId: string) => void;
@@ -99,6 +108,8 @@ export type SeoOverviewProps = Readonly<{
 
 const DEFAULT_PLOTTED: readonly SeoKpiId[] = ['clicks', 'impressions'];
 const CHART_HEIGHT = 220;
+/** The Environment's summary draws the same lines on a plot half as high. */
+const SUMMARY_CHART_HEIGHT = 112;
 const SPARK_HEIGHT = 24;
 /** The room a version chip is centred in over its deploy's hairline. */
 const MARKER_SLOT = 72;
@@ -109,7 +120,7 @@ function FilterBar(props: SeoOverviewProps) {
   const text = usePluginTranslation();
   const offline = props.history.kind === 'offline';
   return (
-    <Row gap="small" align="center" wrap>
+    <ContentInset><Row gap="small" align="center" wrap>
       <Select
         label={text('plugins.seo.ui.period', 'Period')}
         presentation="segmented"
@@ -158,7 +169,7 @@ function FilterBar(props: SeoOverviewProps) {
           value={text('plugins.seo.ui.comparedWith2', 'Compared with {period}', { period: props.comparedWith })}
         />
       ) : null}
-    </Row>
+    </Row></ContentInset>
   );
 }
 
@@ -202,6 +213,7 @@ function Sparkline(
         size="inline"
         viewportHeight={SPARK_HEIGHT}
         strokeWidth={1}
+        fitLine
         showAxis={false}
         showLegend={false}
         showGrid={false}
@@ -212,24 +224,28 @@ function Sparkline(
   );
 }
 
-/** One measure: its number, its change, its sparkline; pressing it plots or unplots it on the chart below. */
 /** One measure's figure: its name, its number and change, and its 28-day hairline. Shared by the tiles and the Environment card. */
-export function SeoKpiFigure(props: Readonly<{ kpi: SeoKpi | null; label: string; plotted: boolean }>) {
+export function SeoKpiFigure(props: Readonly<{ kpi: SeoKpi | null; label: string; plotted: boolean; loading?: boolean | undefined }>) {
+  const theme = usePluginTheme();
   const { kpi } = props;
   return (
     <>
       <Text variant="meta" tone="secondary" value={props.label} />
       <Row gap="xsmall" align="baseline">
+        {props.loading && !kpi ? (
+          <HappierSkeletonBlock color={theme.colors.divider} width={56} height={16} style={{ alignSelf: 'center' }} />
+        ) : null}
         <Text
           variant="title"
           tone={props.plotted ? 'neutral' : 'secondary'}
-          value={kpi?.value ?? '—'}
+          // While it is read, the number keeps its line and its place under its name.
+          value={kpi?.value ?? (props.loading ? '\u00a0' : '—')}
         />
         {kpi?.change ? (
           <Text
             variant="meta"
             tone={kpi.improved === false ? 'danger' : 'secondary'}
-            value={`${kpi.improved === false ? '↓' : '↑'} ${kpi.change}`}
+            value={kpi.improved === null ? kpi.change : `${kpi.improved ? '↑' : '↓'} ${kpi.change}`}
           />
         ) : null}
       </Row>
@@ -242,17 +258,31 @@ export function SeoKpiFigure(props: Readonly<{ kpi: SeoKpi | null; label: string
   );
 }
 
+/** One measure: its number, its change, its sparkline; pressing it plots or unplots it on the chart below. */
 function KpiTile(
   props: Readonly<{
     kpi: SeoKpi | null;
     label: string;
     plotted: boolean;
-    onToggle: () => void;
+    onToggle?: (() => void) | undefined;
   }>,
 ) {
   const text = usePluginTranslation();
   const theme = usePluginTheme();
   const { kpi } = props;
+  const testID = `seo-kpi-${kpi?.id ?? props.label}`;
+  const style = {
+    flexGrow: 1,
+    flexBasis: 0,
+    minWidth: 140,
+    padding: theme.spacing.medium,
+    gap: theme.spacing.xsmall,
+  };
+  if (!props.onToggle) return (
+    <Stack testID={testID} style={style}>
+      <SeoKpiFigure kpi={kpi} label={props.label} plotted />
+    </Stack>
+  );
   return (
     <HappierPressable
       onPress={props.onToggle}
@@ -260,14 +290,8 @@ function KpiTile(
       checked={props.plotted}
       disabled={!kpi}
       accessibilityLabel={text('plugins.seo.ui.plotted', '{measure}, plotted', { measure: kpi ? `${props.label} ${kpi.value}` : props.label })}
-      testID={`seo-kpi-${kpi?.id ?? props.label}`}
-      style={{
-        flexGrow: 1,
-        flexBasis: 0,
-        minWidth: 140,
-        padding: theme.spacing.medium,
-        gap: theme.spacing.xsmall,
-      }}
+      testID={testID}
+      style={style}
     >
       {/* The plotted mark spans this tile's content only, so two plotted neighbours read as two tiles (lab R3). */}
       <Stack
@@ -291,7 +315,7 @@ const kpiLabel = (id: SeoKpiId, text: PluginTranslate): string =>
 
 /** The deploy popover's three lines: version and title with ↗, commit and time, then what the deploy did. */
 export function SeoDeployPopoverBody(
-  props: Readonly<{ marker: SeoDeployMarker; onOpen: () => void; children?: React.ReactNode }>,
+  props: Readonly<{ marker: SeoDeployMarker; onOpen?: (() => void) | undefined; children?: React.ReactNode }>,
 ) {
   const text = usePluginTranslation();
   const { marker } = props;
@@ -305,11 +329,11 @@ export function SeoDeployPopoverBody(
         <Text variant="label" emphasis="semiBold" value={marker.version} />
         {marker.title ? <Text variant="label" value={marker.title} /> : null}
         <Stack grow />
-        <IconButton
+        {props.onOpen ? <IconButton
           accessibilityLabel={text('plugins.seo.ui.openDeployDiff', 'Open deploy diff')}
           icon={<Icon name="external" size="small" />}
           onPress={props.onOpen}
-        />
+        /> : null}
       </Row>
       <Text
         variant="meta"
@@ -324,7 +348,8 @@ export function SeoDeployPopoverBody(
               tone={marker.critical > 0 ? 'danger' : 'neutral'}
               value={String(marker.critical)}
             />
-            <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.criticalIssues', 'critical issues')} />
+            <Text variant="meta" tone="secondary" value={marker.critical === 1
+              ? text('plugins.seo.ui.criticalIssue', 'critical issue') : text('plugins.seo.ui.criticalIssues', 'critical issues')} />
           </Stack>
         ) : null}
         {marker.impressionsChange ? (
@@ -350,7 +375,7 @@ function DeployMarkers(
     markers: readonly SeoDeployMarker[];
     openId: string | null;
     onOpenChange: (id: string | null) => void;
-    onOpenDiff: (id: string) => void;
+    onOpenDiff?: ((id: string) => void) | undefined;
     onOpenSearchImpact?: ((crawlId: string) => void) | undefined;
   }>,
 ) {
@@ -404,7 +429,7 @@ function DeployMarkers(
               >
                 <SeoDeployPopoverBody
                   marker={marker}
-                  onOpen={() => props.onOpenDiff(marker.id)}
+                  onOpen={props.onOpenDiff ? () => props.onOpenDiff?.(marker.id) : undefined}
                 >
                   {props.onOpenSearchImpact ? (
                     <Button title={text('plugins.seo.ui.searchImpact', 'Search impact')} variant="plain" size="small" onPress={() => {
@@ -427,11 +452,16 @@ function SearchChart(
     days: readonly SeoChartDay[];
     plotted: readonly SeoKpiId[];
     markers: readonly SeoDeployMarker[];
-    onOpenDiff: (id: string) => void;
+    /** The Environment's summary: a lower plot that names its own lines, without the exact values' Details. */
+    summary?: boolean;
+    /** The days are still being read: the plot keeps its room. */
+    pending?: boolean;
+    onOpenDiff?: ((id: string) => void) | undefined;
     onOpenSearchImpact?: ((crawlId: string) => void) | undefined;
   }>,
 ) {
-  const text = usePluginTranslation();
+  const words = useSeoWords();
+  const { text } = words;
   const theme = usePluginTheme();
   const wash = useSeriesAreaWash();
   const [openId, setOpenId] = React.useState<string | null>(null);
@@ -491,7 +521,7 @@ function SearchChart(
       return day ? [{ label: day.label, bucket }] : [];
     });
   }, [props.days]);
-  if (series.length === 0) return <Stack style={{ height: CHART_HEIGHT + MARKER_BAND }} />;
+  if (series.length === 0) return <Stack style={{ height: (props.summary ? SUMMARY_CHART_HEIGHT : CHART_HEIGHT) + MARKER_BAND }} />;
   return (
     <Stack style={{ paddingTop: props.markers.length > 0 ? MARKER_BAND : 0 }}>
     <StackedSeriesChart
@@ -499,17 +529,18 @@ function SearchChart(
       label={text('plugins.seo.ui.clicksAndImpressions', 'Clicks and impressions')}
       series={series}
       variant="area"
-      size="full"
-      viewportHeight={CHART_HEIGHT}
+      size={props.summary ? 'tile' : 'full'}
+      viewportHeight={props.summary ? SUMMARY_CHART_HEIGHT : CHART_HEIGHT}
+      pending={props.pending ?? false}
       showScaleValues
       scaleGutter={40}
-      showLegend={false}
+      showLegend={props.summary ?? false}
       showGrid
       axisTicks={ticks}
       valueFormatter={(value) =>
         value >= 1000
-          ? `${Math.round(value / 1000)}k`
-          : String(Math.round(value))
+          ? formatCompact(Math.round(value / 1000) * 1000, words.locale)
+          : formatCount(value, words.locale)
       }
       testID="seo-overview-chart"
       renderPlotOverlay={(plot) => (
@@ -527,7 +558,50 @@ function SearchChart(
   );
 }
 
-function SearchCard(props: SeoOverviewProps) {
+const NO_MARKERS: readonly SeoDeployMarker[] = [];
+
+/** A site's search on its Environment: four numbers and their two lines. The rest of SEO is one press away. */
+export function SearchSummary(props: Readonly<{ history: Exclude<SeoSearchHistory, { kind: 'offline' }>; action: React.ReactNode }>) {
+  const text = usePluginTranslation();
+  const theme = usePluginTheme();
+  const { history } = props;
+  const loading = history.kind === 'loading';
+  const ready = history.kind === 'ready' ? history : null;
+  const measured = ready?.days.some(day => day.clicks !== null || day.impressions !== null);
+  return (
+    <ItemGroup testID="seo-search-card" title={text('plugins.seo.ui.search', 'Search')} action={props.action}>
+      {history.kind === 'failed' ? (
+        <Action.Failure title={history.title} execution={history.failure} onRetry={history.onRetry} />
+      ) : ready && !measured ? (
+        <SurfaceState kind="empty" size="line"
+          title={text('plugins.seo.ui.noSearchDataForSite', 'No search data for this site yet.')} />
+      ) : (
+        // The numbers and lines stand on the page's text edge. The deploys are this page's own history, not marked here again.
+        <ContentInset>
+          <Stack gap="large" style={{ paddingVertical: theme.spacing.medium }}>
+            <Row gap="large" wrap>
+              {KPI_IDS.map((id) => (
+                <Stack key={id} gap="xsmall" testID={`seo-kpi-${id}`} style={{ flexGrow: 1, flexBasis: 0, minWidth: 140 }}>
+                  <SeoKpiFigure label={kpiLabel(id, text)} plotted loading={loading} kpi={ready?.kpis.find((kpi) => kpi.id === id) ?? null} />
+                </Stack>
+              ))}
+            </Row>
+            <SearchChart summary pending={loading} days={ready?.days ?? []} plotted={DEFAULT_PLOTTED} markers={NO_MARKERS} />
+          </Stack>
+        </ContentInset>
+      )}
+    </ItemGroup>
+  );
+}
+
+export function SearchCard(props: Readonly<{
+  history: SeoSearchHistory;
+  onOpenDeployDiff?: SeoOverviewProps['onOpenDeployDiff'];
+  renderDeploySearchImpact?: SeoOverviewProps['renderDeploySearchImpact'];
+  unplottedSearchDeploys?: SeoOverviewProps['unplottedSearchDeploys'];
+  /** Search Console isn't connected: only the deploys another source can compare, no empty tiles or chart. */
+  deploysOnly?: boolean;
+}>) {
   const text = usePluginTranslation();
   const theme = usePluginTheme();
   const [plotted, setPlotted] =
@@ -535,7 +609,8 @@ function SearchCard(props: SeoOverviewProps) {
   const [impactId, setImpactId] = React.useState<string | null>(null);
   const { history } = props;
   const ready = history.kind === 'ready' ? history : null;
-  const impactMarker = ready?.markers.find(marker => marker.id === impactId);
+  const impactLabel = ready?.markers.find(marker => marker.id === impactId)?.version
+    ?? props.unplottedSearchDeploys?.find(deploy => deploy.id === impactId)?.title;
   const toggle = (id: SeoKpiId) =>
     setPlotted((current) =>
       current.includes(id)
@@ -544,53 +619,61 @@ function SearchCard(props: SeoOverviewProps) {
     );
   return (
     <ItemGroup testID="seo-search-card">
-      <Row gap="none" wrap>
+      {props.deploysOnly ? null : <Row gap="none" wrap>
         {KPI_IDS.map((id) => (
           <KpiTile
             key={id}
             label={kpiLabel(id, text)}
             kpi={ready?.kpis.find((kpi) => kpi.id === id) ?? null}
             plotted={ready !== null && plotted.includes(id)}
-            onToggle={() => toggle(id)}
+            onToggle={DEFAULT_PLOTTED.includes(id) ? () => toggle(id) : undefined}
           />
         ))}
-      </Row>
+      </Row>}
       {history.kind !== 'offline' ? <Stack gap="small" style={{ padding: theme.spacing.medium }}>
         {history.kind === 'ready' ? (
           <>
-            <SearchChart
-              days={history.days}
-              plotted={plotted}
-              markers={history.markers}
-              onOpenDiff={props.onOpenDeployDiff}
-              onOpenSearchImpact={props.renderDeploySearchImpact ? setImpactId : undefined}
-            />
-            <Row gap="medium" align="center" wrap>
-              {history.finalThrough ? (
-                <Text
-                  variant="meta"
-                  tone="secondary"
-                  value={text('plugins.seo.ui.finalDataThrough', 'Final data through {date}', { date: history.finalThrough })}
-                />
-              ) : null}
-              <Stack grow />
-              <Text variant="meta" tone="secondary" value={`│ ${text('plugins.seo.ui.deploy', 'Deploy')}`} />
-              <Row gap="xsmall" align="center">
-                <SeverityDot severity="Critical" />
-                <Text
-                  variant="meta"
-                  tone="secondary"
-                  value={text('plugins.seo.ui.deployWithCriticalIssues', 'Deploy with critical issues')}
-                />
+            {props.unplottedSearchDeploys?.length ? <Stack gap="xsmall">
+              {props.unplottedSearchDeploys?.map(deploy => (
+                <Button key={deploy.id} title={text('plugins.seo.ui.searchImpact2', 'Search impact · {version}', { version: deploy.title })}
+                  variant="plain" size="small" onPress={() => setImpactId(deploy.id)} />
+              ))}
+            </Stack> : null}
+            {!props.deploysOnly ? <>
+              <SearchChart
+                days={history.days}
+                plotted={plotted}
+                markers={history.markers}
+                onOpenDiff={props.onOpenDeployDiff}
+                onOpenSearchImpact={props.renderDeploySearchImpact ? setImpactId : undefined}
+              />
+              <Row gap="medium" align="center" wrap>
+                {history.finalThrough ? (
+                  <Text
+                    variant="meta"
+                    tone="secondary"
+                    value={text('plugins.seo.ui.finalDataThrough', 'Final data through {date}', { date: history.finalThrough })}
+                  />
+                ) : null}
+                <Stack grow />
+                <Text variant="meta" tone="secondary" value={`│ ${text('plugins.seo.ui.deploy', 'Deploy')}`} />
+                <Row gap="xsmall" align="center">
+                  <SeverityDot severity="Critical" />
+                  <Text
+                    variant="meta"
+                    tone="secondary"
+                    value={text('plugins.seo.ui.deployWithCriticalIssues', 'Deploy with critical issues')}
+                  />
+                </Row>
               </Row>
-            </Row>
-            {impactMarker && props.renderDeploySearchImpact ? (
-              <Stack gap="small">
+            </> : null}
+            {impactId && impactLabel && props.renderDeploySearchImpact ? (
+              <Stack gap="small" style={{ paddingTop: theme.spacing.medium }}>
                 <Row gap="small" align="center" wrap>
-                  <Text variant="label" emphasis="semiBold" value={text('plugins.seo.ui.searchImpact2', 'Search impact · {version}', { version: impactMarker.version })} />
+                  <Text variant="label" emphasis="semiBold" value={text('plugins.seo.ui.searchImpact2', 'Search impact · {version}', { version: impactLabel })} />
                   <Button title={text('plugins.seo.ui.closeSearchImpact', 'Close search impact')} variant="plain" size="small" onPress={() => setImpactId(null)} />
                 </Row>
-                {props.renderDeploySearchImpact(impactMarker.id)}
+                {props.renderDeploySearchImpact(impactId)}
               </Stack>
             ) : null}
           </>
@@ -619,15 +702,17 @@ function HealthSection(
   const { health, healthRead, offlineCrawlMachine } = props.ready;
   const running = props.running;
   if (!health && offlineCrawlMachine !== undefined) return <OfflineHealth machine={offlineCrawlMachine} />;
+  // Until a crawl has finished, the page head's Crawl now is the one action and the description the one explanation.
+  const beforeFirstCrawl = !health && !healthRead;
   return (
     <ItemGroup
       title={text('plugins.seo.ui.siteHealth', 'Site health')}
       description={
-        running
+        running && !beforeFirstCrawl
           ? text('plugins.seo.ui.fromTheLastFinishedCrawl', 'From the last finished crawl. A new one is running.')
           : props.ready.healthLine
       }
-      action={offlineCrawlMachine === undefined ? (
+      action={offlineCrawlMachine === undefined && !beforeFirstCrawl ? (
         <Button
           title={text('plugins.seo.ui.recrawl', 'Re-crawl')}
           variant="plain"
@@ -643,7 +728,8 @@ function HealthSection(
         <Item
           title={
             running.done !== null && running.total !== null
-              ? text('plugins.seo.ui.ofPages', '{label} · {done} of {total} pages', { label: running.label, done: running.done, total: running.total })
+              ? running.total === 1 ? text('plugins.seo.ui.of1Page', '{label} · {done} of 1 page', { label: running.label, done: running.done })
+                : text('plugins.seo.ui.ofPages', '{label} · {done} of {total} pages', { label: running.label, done: running.done, total: running.total })
               : `${running.label}…`
           }
           busy
@@ -666,7 +752,7 @@ function HealthSection(
             <Text
               variant="body"
               tone="secondary"
-              value={`${((health.indexable / Math.max(1, health.total)) * 100).toFixed(1)}%`}
+              value={formatPercent(health.indexable / Math.max(1, health.total), words.locale)}
             />
           </Row>
           <CompositionStrip
@@ -707,12 +793,7 @@ function HealthSection(
         <LoadingState title={text('plugins.seo.ui.readingTheLatestCrawl', 'Reading the latest crawl')} rows={2} />
       ) : healthRead?.kind === 'failed' ? (
         <Action.Failure layout="centered" title={text('plugins.seo.ui.theLatestCrawlCouldNot', 'The latest crawl could not be read')} execution={healthRead.failure} onRetry={healthRead.onRetry} />
-      ) : (
-        <Item
-          title={text('plugins.seo.ui.noFinishedCrawlYet', 'No finished crawl yet')}
-          subtitle={text('plugins.seo.ui.healthShowsAfterTheFirst', 'Health shows after the first crawl.')}
-        />
-      )}
+      ) : null}
       {health?.top.map((issue) => (
         <Item
           key={issue.id}
@@ -758,7 +839,7 @@ function CrawlsSection(
   return (
     <ItemGroup
       title={text('plugins.seo.ui.crawlsAndDeploys', 'Crawls and deploys')}
-      description={props.ready.crawlsAfterDeploy ? text('plugins.seo.ui.eachDeployStartsACrawl', 'Each deploy starts a crawl.') : undefined}
+      description={props.ready.crawlsAfterDeploy ? text('plugins.seo.ui.eachDeployStartsACrawl', 'Set to crawl after each deploy.') : undefined}
       testID="seo-crawls"
     >
       {props.ready.crawls.map((crawl) => (
@@ -810,12 +891,15 @@ export function SeoOverview(props: SeoOverviewProps) {
         />
       ) : null}
       {history.kind === 'ready' && history.days.length === 0 && props.onConnectSearch ? (
-        <EmptyState
-          size="pane"
-          layout="line"
-          title={sourceSetup(text).gsc.line}
-          action={<Button title={sourceSetup(text).gsc.action} variant="secondary" size="small" onPress={props.onConnectSearch} />}
-        />
+        <>
+          <EmptyState
+            size="pane"
+            layout="line"
+            title={sourceSetup(text).gsc.line}
+            action={<Button title={sourceSetup(text).gsc.action} variant="secondary" size="small" onPress={props.onConnectSearch} />}
+          />
+          {props.unplottedSearchDeploys?.length ? <SearchCard {...props} deploysOnly /> : null}
+        </>
       ) : (
         <>
           <FilterBar {...props} />

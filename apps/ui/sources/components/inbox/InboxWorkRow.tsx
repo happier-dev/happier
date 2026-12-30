@@ -2,7 +2,7 @@ import * as React from 'react';
 import { HappierWorkRowShell, HappierWorkSummary, isHappierWorkSummaryMultiline, joinHappierFacts, useHappierPageSection, type HappierWorkRowShellProps, type HappierWorkSummaryProps } from '@happier-dev/plugin-ui/presentation';
 import { WORK_HOST, useWorkTheme } from '@/components/work/workTheme';
 import { ListSelectionMark } from '@/components/ui/selection/SelectionCheckGlyph';
-import { useInboxRowSelection } from './InboxSelection';
+import { InboxRowControls, useInboxRowSelection } from './InboxSelection';
 import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
 
 /**
@@ -26,12 +26,15 @@ export const InboxWorkRow = React.memo(function InboxWorkRow(props: Readonly<{
      * accessible label; a failure is said by the row's mark.
      */
     narrow?: boolean;
+    wrapNoticeCopy?: true;
     accessibilityLabel?: string; selected?: boolean; onPress: () => void; trailingAccessory?: React.ReactNode;
     /** Actions beneath the row's text, on its text column: a phone row's answer (lab coordination `P4-Ap`). */
     belowAccessory?: React.ReactNode;
     accessibilityLiveRegion?: 'none' | 'polite' | 'assertive';
     accessibilityActions?: HappierWorkRowShellProps['accessibilityActions'];
     onAccessibilityAction?: HappierWorkRowShellProps['onAccessibilityAction'];
+    /** A picked row that goes on below this one: its host fills all of it. */
+    hostFill?: boolean;
     /** Passed by the page sheet: the hairline under every row but the last. */
     showDivider?: boolean;
     /** The page the row's press opens (a Session): open-in-tab/split and drag carry it while the row is not selecting. */
@@ -52,16 +55,17 @@ export const InboxWorkRow = React.memo(function InboxWorkRow(props: Readonly<{
     const selecting = selection.isSelectionMode;
     const onPress = (event?: unknown) => { if (!selection.selectOnPress(event)) props.onPress(); };
     return <WorkspaceDestinationRow href={props.href ?? null} dragSource={!selecting}><HappierWorkRowShell testID={props.testID} accessibilityLabel={label} selected={props.selected}
-        checked={selecting ? selection.isSelected : undefined} controlRef={selection.pressableRef}
+        checked={selecting ? selection.isSelected : undefined} hostFill={props.hostFill} controlRef={selection.pressableRef}
         onLongPress={selection.onLongPress} onKeyDown={selection.onPressableKeyDown}
         onFocusChange={focused => { if (focused) selection.onFocus(); }}
-        onPress={onPress} trailingAccessory={props.trailingAccessory} trailingMeta={density === 'page' && !props.narrow ? props.time : undefined}
-        belowAccessory={props.belowAccessory} accessibilityActions={props.accessibilityActions}
+        onPress={onPress} trailingAccessory={props.trailingAccessory ? <InboxRowControls>{props.trailingAccessory}</InboxRowControls> : undefined} trailingMeta={density === 'page' && !props.narrow ? props.time : undefined}
+        belowAccessory={props.belowAccessory ? <InboxRowControls>{props.belowAccessory}</InboxRowControls> : undefined} accessibilityActions={props.accessibilityActions}
         onAccessibilityAction={props.onAccessibilityAction} density={density} showDivider={props.showDivider}
         multiline={isHappierWorkSummaryMultiline({ facts, factsTail: props.narrow ? props.time : undefined, byline: props.byline })} theme={theme} host={WORK_HOST}>
         <HappierWorkSummary testID={`${props.testID}.summary`} title={props.title} phase={props.phase ?? 'attention'}
             mark={selecting ? <ListSelectionMark selected={selection.isSelected} /> : props.mark} facts={facts} factsTail={props.narrow ? props.time : undefined} byline={props.byline} trailingState={props.narrow ? null : status} trailingTime={density === 'pane' && !props.narrow ? props.time : undefined}
             accessibilityLabel={label} accessibilityLiveRegion={props.accessibilityLiveRegion} density={density} attentionMark={false}
-            titleLines={props.narrow && density === 'page' ? 2 : 1} theme={theme} host={WORK_HOST} />
+            titleLines={props.wrapNoticeCopy || (props.narrow && density === 'page') ? 2 : 1}
+            wrapFacts={props.wrapNoticeCopy} theme={theme} host={WORK_HOST} />
     </HappierWorkRowShell></WorkspaceDestinationRow>;
 });

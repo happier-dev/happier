@@ -71,7 +71,7 @@ async function observeRemovedAlias(input: Readonly<{
 /** One explicit Storage operation; native effects and unknown settlement remain
  * owned by the existing engine-admission and process-custody owners. */
 export function createStorageDockerPruneForHost(host: Readonly<{
-    credentials: StoredCredentials; serverId: string; serverHttpBaseUrl: string; machineId: string;
+    credentials: StoredCredentials; serverId: string; readServerHttpBaseUrl(): string; machineId: string;
     installationId: string; happyHomeDir: string; assertInstalledCurrent(): Promise<void>;
 }>) {
     return async (input: MachineStorageDockerPruneInputV1, options: Readonly<{
@@ -105,8 +105,8 @@ export function createStorageDockerPruneForHost(host: Readonly<{
             return { stdout: Buffer.from(result.stdout).toString('utf8'), exitCode: result.termination.observed.exitCode };
         };
         const identity = createNativeComposeImageIdentity({ run, directory: async () => scratch });
-        const readImage = async (reference: string) => {
-            try { return await identity.readLocalImage(reference); }
+        const readInventory = async <T>(read: () => Promise<T>) => {
+            try { return await read(); }
             catch (error) {
                 // Only the CONFIG owner's explicit unavailable/mismatch facts
                 // become inventory refusal; authority, cancellation, filesystem
@@ -119,8 +119,8 @@ export function createStorageDockerPruneForHost(host: Readonly<{
                 throw error;
             }
         };
-        const readAliasImage = async (reference: string) => {
-            try { return await readImage(reference); }
+        const readAlias = async <T>(reference: string, read: (reference: string) => Promise<T>) => {
+            try { return await readInventory(() => read(reference)); }
             catch (error) {
                 if (error !== null && typeof error === 'object' && 'code' in error
                     && error.code === 'storage_native_inventory_unavailable'
@@ -153,20 +153,20 @@ export function createStorageDockerPruneForHost(host: Readonly<{
                 const selected = input.selection.kind === 'explicit' ? input.selection.images : null;
                 if (input.selection.kind === 'explicit' && input.selection.buildCacheIds.length) return {
                     kind: 'unsupported', reason: 'build_cache_custody_unavailable', removed, kept };
-                const ids = new Set<string>();
-                for (const reference of proofByReference.keys()) {
-                    const image = await readAliasImage(reference);
-                    if (image) ids.add(image.nativeId);
+                const configById = new Map<string, string>();
+                for (const [reference, proof] of proofByReference) {
+                    const id = await readAlias(reference, identity.readLocalImageId);
+                    if (id && !configById.has(id)) configById.set(id, proof.image.configDigest);
                 }
                 // Native IDs and tagless objects are expectations, never a
                 // substitute for exact deployment-owned expired aliases.
-                if (selected?.some(row => !ids.has(row.nativeId))) return {
+                if (selected?.some(row => !configById.has(row.nativeId))) return {
                     kind: 'unsupported', reason: 'image_custody_unavailable', removed, kept };
-                for (const id of ids) {
+                for (const [id, configDigest] of configById) {
                     const reviewed = selected?.find(row => row.nativeId === id);
                     if (selected && !reviewed) continue;
                     await assertCurrent();
-                    const image = await readImage(id);
+                    const image = await readInventory(() => identity.readLocalImage(id, { configDigest }));
                     if (!image || image.nativeId !== id) return { kind: 'changed', removed, kept };
                     if (!image.repoTags.some(reference => proofByReference.has(reference))) return { kind: 'changed', removed, kept };
                     const keys = image.variants.map(imageKey);
@@ -210,9 +210,9 @@ export function createStorageDockerPruneForHost(host: Readonly<{
                             // Native identity and container custody are observed
                             // after the full HTTP header recheck, not before it.
                             if ((await readEngine()).id !== engine.id) return { kind: 'changed', removed, kept };
-                            const fresh = await readImage(id);
+                            const fresh = await readInventory(() => identity.readLocalImage(id, { previous: image }));
                             if (!fresh || fresh.nativeId !== id || !custody.permits(fresh)) return { kind: 'changed', removed, kept };
-                            const selectedReference = await readAliasImage(reference);
+                            const selectedReference = await readAlias(reference, alias => identity.readLocalImage(alias, { previous: image }));
                             if (!selectedReference || selectedReference.nativeId !== id
                                 || selectedReference.variants.length !== 1
                                 || selectedReference.variants.some(value => imageKey(value) !== imageKey(proof.image) || protectedKeys.has(imageKey(value)))) {

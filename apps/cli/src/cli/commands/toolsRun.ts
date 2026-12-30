@@ -22,7 +22,7 @@ export type { ScriptToolConnection, ScriptToolOperation, ScriptToolResult };
 /** Runs only inside the explicit CLI invocation. The Session host handles tool admission over MCP. */
 export async function runToolsScript(params: Readonly<{
   argv: readonly string[];
-  connect: (signal: AbortSignal) => Promise<ScriptToolConnection>;
+  connect: (signal: AbortSignal, scope: Readonly<{ sessionId: string | null; directory: string }>) => Promise<ScriptToolConnection>;
   signal?: AbortSignal;
 }>): Promise<void> {
   const lifetime = new AbortController();
@@ -48,7 +48,10 @@ export async function runToolsScript(params: Readonly<{
     const code = values.code ?? (positionals[0] === '-' ? await text(addAbortSignal(signal, process.stdin))
       : await readFile(positionals[0]!, { encoding: 'utf8', signal }));
     signal.throwIfAborted();
-    connection = await params.connect(signal);
+    connection = await params.connect(signal, {
+      sessionId: values['session-id']?.trim() || null,
+      directory: values.directory?.trim() || process.cwd(),
+    });
     const broker = createCodeModeBroker({ connection, signal });
     calls = broker.calls;
     const result = await runCodeModeInProcess({ code, broker, console: scriptConsole, signal });

@@ -9,14 +9,15 @@ import type { AdmittedBackgroundServicePlugin } from '@/plugins/runtime/lifecycl
 import { createRuntimeBundledActivationSourceResolver } from '@/plugins/runtime/bundledActivationSource';
 import { createDaemonPluginDevelopmentRootsOwner } from '@/plugins/daemon/developmentRoots';
 import type { StablePluginConnectedAccountsOwner } from '@/plugins/runtime/invocation/services/connectedAccounts';
+import { createHostScmHostingProviderRuntimeServices } from '@/scm/hostingProviders/runtimeServices';
 import { createPluginScmBackendRegistryFromRuntimeRegistry } from '@/scm/pluginBackends/runtimeRegistry';
 import { createScmBackendRegistry } from '@/scm/registry';
 import { activateScmRuntimeContributionsOnDemand } from '@/scm/scmBackendCatalog';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { materializeProjectCheckout, type MaterializedProjectCheckout } from './materializeProjectCheckout';
 import { readProjectCloneSource } from './readProjectCloneSource';
-import { privateProjectCheckoutRefusal, resolvePrivateProjectCheckoutRoot } from './privateProjectCheckout';
-import { inspectWorkspaceLocationWithScmWorkspace } from '@/scm/workspace/workspaceLocationInspection';
+import { isPrivateProjectCheckoutRoot, privateProjectCheckoutRefusal, resolvePrivateProjectCheckoutRoot } from './privateProjectCheckout';
+import { inspectWorkspaceLocationOutcome } from '@/scm/workspace/workspaceLocationInspection';
 
 export type WorkspaceCheckoutEffect = Readonly<{
   request: OpenProjectInputV1;
@@ -123,11 +124,13 @@ export async function createWorkspaceEffectScmRegistry(input: AdmittedScmEffect,
     .catch(async error => { await developmentRoots?.stop(); throw error; });
   const dispose = async () => { try { await loaded.dispose(); } finally { await developmentRoots?.stop(); } };
   try {
-    const projected = createPluginScmBackendRegistryFromRuntimeRegistry({ contributes,
-      scmBackendsById: loaded.scmBackendsById, scmBackendRegistrations: loaded.scmBackendRegistrations,
+    const hosting = { contributes,
       scmHostingProvidersById: loaded.scmHostingProvidersById, envAllowedNamesByPluginId: loaded.envAllowedNamesByPluginId,
-      resolveConnectedAccountPurposeBindingOwner: () => context.connectedAccounts ?? null });
-    return { registry: createScmBackendRegistry(projected.backends), dispose };
+      resolveConnectedAccountPurposeBindingOwner: () => context.connectedAccounts ?? null };
+    const projected = createPluginScmBackendRegistryFromRuntimeRegistry({ ...hosting,
+      scmBackendsById: loaded.scmBackendsById, scmBackendRegistrations: loaded.scmBackendRegistrations });
+    return { registry: createScmBackendRegistry(projected.backends),
+      hostingProviderServices: createHostScmHostingProviderRuntimeServices(hosting), dispose };
   } catch (error) { await dispose(); throw error; }
 }
 
@@ -137,7 +140,10 @@ export async function createWorkspaceEffectScmRegistry(input: AdmittedScmEffect,
 export async function executeWorkspaceCheckoutEffect(input: WorkspaceCheckoutEffect,
   context: WorkspaceCheckoutEffectContext): Promise<MaterializedProjectCheckout> {
   const request = OpenProjectInputV1Schema.parse(input.request);
-  const expectedRoot = resolvePrivateProjectCheckoutRoot(input.workspaceRoot, input.workspaceRefId);
+  const attachmentRoot = request.source.kind === 'workspace' && request.materialization.kind === 'attach'
+    && input.existingRootPath !== undefined
+    && isPrivateProjectCheckoutRoot(input.workspaceRoot, input.existingRootPath) ? input.existingRootPath : undefined;
+  const expectedRoot = attachmentRoot ?? resolvePrivateProjectCheckoutRoot(input.workspaceRoot, input.workspaceRefId);
   // Physical readback belongs to the member that owns the private checkout.
   // The daemon receives this result only through its captured admitted child.
   const verified = async (checkout: MaterializedProjectCheckout): Promise<MaterializedProjectCheckout> => {
@@ -149,19 +155,18 @@ export async function executeWorkspaceCheckoutEffect(input: WorkspaceCheckoutEff
   const clone = request.source.kind === 'repository' && request.materialization.kind === 'clone'
     && request.materialization.destinationDirectoryName === input.workspaceRefId
     && request.materialization.destinationParentPath === input.workspaceRoot;
-  const attach = request.source.kind === 'workspace' && request.materialization.kind === 'attach'
-    && input.existingRootPath === expectedRoot;
   const worktree = request.source.kind === 'workspace' && request.materialization.kind === 'worktree'
     && request.materialization.targetPath === expectedRoot
-    && input.existingRootPath === resolvePrivateProjectCheckoutRoot(input.workspaceRoot, request.source.workspaceId);
-  if (!clone && !attach && !worktree) {
+    && input.existingRootPath !== undefined && isPrivateProjectCheckoutRoot(input.workspaceRoot, input.existingRootPath);
+  if (!clone && !attachmentRoot && !worktree) {
     throw privateProjectCheckoutRefusal('workspace_private_checkout_review_required');
   }
   context.signal.throwIfAborted();
   let scm: Awaited<ReturnType<typeof createWorkspaceEffectScmRegistry>> | undefined;
   const registry = async () => scm ??= await createWorkspaceEffectScmRegistry(input, context);
   try {
-    if (attach || worktree) {
+    let noRepository = false;
+    if (attachmentRoot || worktree) {
       const sourceRoot = input.existingRootPath!;
       if (await realpath(sourceRoot) !== sourceRoot) throw privateProjectCheckoutRefusal();
       const gitPath = join(sourceRoot, '.git');
@@ -174,20 +179,29 @@ export async function executeWorkspaceCheckoutEffect(input: WorkspaceCheckoutEff
       const linked = metadata && (!metadata.isDirectory() || await lstat(join(gitPath, 'commondir')).then(() => true, error => {
         if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return false; throw error;
       }));
-      if (linked) {
-        // SCM owns Git's administrative references. Linked worktrees may share
-        // that member's private repository, never a host or another member's.
-        const inspected = await inspectWorkspaceLocationWithScmWorkspace({ candidatePath: sourceRoot,
-          registry: (await registry()).registry, signal: context.signal });
-        const repository = inspected?.checkoutDiscovery.find(entry => entry.kind === 'git_worktree')?.repositoryIdentityPath;
-        if (!repository || !isCanonicalAbsolutePathInsideRoot(input.workspaceRoot, await realpath(repository)))
-          throw privateProjectCheckoutRefusal('workspace_git_metadata_shared');
+      if (linked || (attachmentRoot && !request.cloneSource && input.contributions.scmBackends?.length)) {
+        const inspection = await registry().then(({ registry: scmRegistry }) => scmRegistry.listBackends().length > 0
+          ? inspectWorkspaceLocationOutcome({ candidatePath: sourceRoot, registry: scmRegistry, signal: context.signal }) : null
+        ).catch(error => {
+          if (linked) throw error;
+          context.signal.throwIfAborted();
+          return null;
+        });
+        if (linked) {
+          // SCM owns Git's administrative references. Linked worktrees may share
+          // that member's private repository, never a host or another member's.
+          const repository = inspection?.kind === 'inspected'
+            ? inspection.location.checkoutDiscovery.find(entry => entry.kind === 'git_worktree')?.repositoryIdentityPath : undefined;
+          if (!repository || !isCanonicalAbsolutePathInsideRoot(input.workspaceRoot, await realpath(repository)))
+            throw privateProjectCheckoutRefusal('workspace_git_metadata_shared');
+        }
+        noRepository = inspection?.kind === 'not_a_repository';
       }
     }
-    if (attach) {
+    if (attachmentRoot) {
       const checkout = await verified(await materializeProjectCheckout({ materialization: { kind: 'attach' }, sourceDirectory: expectedRoot,
         sourceRootPath: expectedRoot, subdir: request.subdir, signal: context.signal }));
-      if (!request.cloneSource) return checkout;
+      if (!request.cloneSource) return noRepository ? { ...checkout, noRepository: true } : checkout;
       return { ...checkout, cloneSource: await readProjectCloneSource({ directory: checkout.directory,
         registry: (await registry()).registry, signal: context.signal }) };
     }

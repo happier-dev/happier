@@ -4,7 +4,7 @@ import { hasResourceAccessLevelV1, ResourceContributedAccessLevelV1Schema, type 
     type ResourceRecipientCensusRowV1, type ResourceRecipientKeyEnvelopeCommitResponseV1, type ResourceRecipientReadinessSummaryV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG,
     readEncryptedDataKeyEnvelopeV1Base64Tag, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { summarizeResourceRecipientReadinessV1, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { isResourceRecipientEnvelopeOwedV1, summarizeResourceRecipientReadinessV1, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { readCurrentAccountResourceRecipientsInTx, type AccountResourceRecipientAdmission, type AccountResourceRecipientRefusal, type CurrentAccountResourceRecipient } from '@/app/encryption/accountContentKeyAdmission';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { isTeamPrincipalRoleV1, TEAM_PRINCIPAL_ROLES_V1, type TeamRoleV1 } from '@happier-dev/protocol/teams';
@@ -31,7 +31,7 @@ export interface ResourceGrantAccessFacts {
     accountGrants: readonly Readonly<{ accountId: string; accessLevel: ResourceContributedAccessLevelV1; account: Readonly<{ status: AccountStatus }> }>[];
     teamGrants: readonly Readonly<{ teamId?: string; accessLevel: ResourceContributedAccessLevelV1; team: Readonly<{ archivedAt: Date | null; memberships: readonly (Member & { role: TeamRoleV1 })[] }> }>[];
     groupGrants: readonly Readonly<{ teamGroupId?: string; accessLevel: ResourceContributedAccessLevelV1; teamGroup: Readonly<{
-        archivedAt: Date | null; team: Readonly<{ archivedAt: Date | null }>;
+        teamId?: string; archivedAt: Date | null; team: Readonly<{ archivedAt: Date | null }>;
         memberships: readonly Readonly<{ teamMembership: Member }>[];
     }> }>[];
 }
@@ -184,10 +184,12 @@ export function resolveResourceGrantTeamIdsFromFacts(row: Pick<ResourceGrantAcce
 
 /** Database projection of the same grant policy below, for candidate lists and aggregate counts.
  * The actor and lifecycle predicates must match the SAME membership row.
+ * Membership of a Team that refuses the caller's credential opens nothing.
  * Resource adapters still own visibility and final private-content admission.
  */
-export function resourceGrantArmWheres<AccountId extends string | { notIn: string[] }>(accountId: AccountId, sharedWithTeamId?: string) {
-    const member = { ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE, accountId };
+export function resourceGrantArmWheres<AccountId extends string | { notIn: string[] }>(accountId: AccountId, sharedWithTeamId?: string,
+    refusedTeamIds: readonly string[] = []) {
+    const member = { ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE, accountId, ...(refusedTeamIds.length ? { teamId: { notIn: [...refusedTeamIds] } } : {}) };
     return {
         account: { accountId, account: EFFECTIVE_TEAM_MEMBERSHIP_WHERE.account },
         team: { ...(sharedWithTeamId === undefined ? {} : { teamId: sharedWithTeamId }),
@@ -213,8 +215,8 @@ export type ResourceGrantPrincipalArm = 'account' | 'team' | 'group';
  */
 export function resourceGrantPageAccessArms<Where extends object>(actorAccountId: string,
     grantedThrough: (arm: ResourceGrantPrincipalArm, grantWhere: ReturnType<typeof resourceGrantArmWheres>[ResourceGrantPrincipalArm]) => Where,
-    sharedWithTeamId?: string): Readonly<{ owned: Readonly<{ accountId: string }>; received: readonly (Where & Readonly<{ accountId: { not: string } }>)[] }> {
-    const grants = resourceGrantArmWheres(actorAccountId, sharedWithTeamId);
+    sharedWithTeamId?: string, refusedTeamIds?: readonly string[]): Readonly<{ owned: Readonly<{ accountId: string }>; received: readonly (Where & Readonly<{ accountId: { not: string } }>)[] }> {
+    const grants = resourceGrantArmWheres(actorAccountId, sharedWithTeamId, refusedTeamIds);
     return { owned: { accountId: actorAccountId }, received: (['account', 'team', 'group'] as const).map(arm =>
         ({ accountId: { not: actorAccountId }, ...grantedThrough(arm, grants[arm]) })) };
 }
@@ -230,7 +232,7 @@ export function mergeResourceGrantArmPages<Row extends Readonly<{ id: string }>>
 export function resourceGrantMembershipSqlPredicate(input: Readonly<{
     actorAccountId: string | ReturnType<typeof prismaRuntime.sql>;
     membershipAlias: string; accountAlias: string; teamAlias: string;
-    principal: 'team' | 'member';
+    principal: 'team' | 'member'; refusedTeamIds?: readonly string[];
 }>): ReturnType<typeof prismaRuntime.sql> {
     const provider = getDbProviderFromEnv(process.env, 'postgres');
     const sql = prismaRuntime.sql;
@@ -243,7 +245,8 @@ export function resourceGrantMembershipSqlPredicate(input: Readonly<{
     const membership = sql`${column(input.membershipAlias, 'accountId')} = ${input.actorAccountId}
         AND ${column(input.membershipAlias, 'status')} = ${status(member.status, 'TeamMembershipStatus')}
         AND ${column(input.accountAlias, 'status')} = ${status(member.account.status, 'AccountStatus')}
-        AND ${column(input.teamAlias, 'archivedAt')} IS NULL`;
+        AND ${column(input.teamAlias, 'archivedAt')} IS NULL${input.refusedTeamIds?.length
+            ? sql` AND ${column(input.membershipAlias, 'teamId')} NOT IN (${prismaRuntime.join([...input.refusedTeamIds])})` : prismaRuntime.empty}`;
     if (input.principal === 'member') return membership;
     const roles = prismaRuntime.join(TEAM_PRINCIPAL_ROLES_V1.map(role =>
         provider === 'postgres' || provider === 'pglite' ? sql`CAST(${role} AS ${identifier('TeamRole')})` : sql`${role}`));
@@ -256,7 +259,7 @@ export function resourceGrantMembershipSqlPredicate(input: Readonly<{
  */
 function resourceGrantSqlArms(input: Readonly<{
     actorAccountId: string; resourceTablePrefix: string; resourceIdColumn: string;
-    minimumAccess?: ResourceContributedAccessLevelV1;
+    minimumAccess?: ResourceContributedAccessLevelV1; refusedTeamIds?: readonly string[];
 }>, correlated: boolean) {
     const provider = getDbProviderFromEnv(process.env, 'postgres');
     const mysql = provider === 'mysql';
@@ -275,9 +278,9 @@ function resourceGrantSqlArms(input: Readonly<{
     const actor = input.actorAccountId;
     const resourceId = column('a', 'id');
     const memberMatches = resourceGrantMembershipSqlPredicate({ actorAccountId: actor,
-        membershipAlias: 'm', accountAlias: 'c', teamAlias: 't', principal: 'member' });
+        membershipAlias: 'm', accountAlias: 'c', teamAlias: 't', principal: 'member', refusedTeamIds: input.refusedTeamIds });
     const teamMemberMatches = resourceGrantMembershipSqlPredicate({ actorAccountId: actor,
-        membershipAlias: 'm', accountAlias: 'c', teamAlias: 't', principal: 'team' });
+        membershipAlias: 'm', accountAlias: 'c', teamAlias: 't', principal: 'team', refusedTeamIds: input.refusedTeamIds });
     const grantedId = column('g', input.resourceIdColumn);
     const grant = identifier(`${input.resourceTablePrefix}Grant`);
     const accessLevel = column('g', 'accessLevel');
@@ -546,7 +549,7 @@ export async function validateResourceGrantPrincipalsInTx(tx: Tx, input: Readonl
 
 /** Batched Account form of the one share-eligibility rule, for grant previews. */
 export async function validateResourceGrantAccountPrincipalsInTx(tx: Tx, input: Readonly<{
-    actorAccountId: string; ownerAccountId: string; accountIds: readonly string[];
+    actorAccountId: string; ownerAccountId: string | null; accountIds: readonly string[];
 }>): Promise<ReadonlyMap<string, ResourceGrantPrincipalError | null>> {
     const resolutions = await resolveShareAccountSubjectsInTx(tx, { actorAccountId: input.actorAccountId,
         resourceOwnerAccountId: input.ownerAccountId, subjectAccountIds: input.accountIds, hasExistingGrant: false });
@@ -590,34 +593,39 @@ function admittedOtherRecipient(account: ResourceRecipientReadAccount, current: 
     return account.encryptionMode === 'e2ee' && recipient?.recipientAccountId === account.id ? recipient : undefined;
 }
 
-export type ResourceRecipientEnvelopeUse = 'ordinary_read' | 'current_only';
-
 /** Carry the stored recipient bytes after the resource owner has admitted the caller. */
 export function projectResourceRecipientEnvelope(account: ResourceRecipientReadAccount, envelope: ResourceStoredRecipientEnvelope,
     readiness?: AccountRecipientEnvelopeReadiness,
     currentRecipient?: CurrentAccountResourceRecipient,
-    use: ResourceRecipientEnvelopeUse = 'current_only',
-    suite?: 'other'): Uint8Array<ArrayBuffer> | null {
+    suite?: 'other' | 'owner'): Uint8Array<ArrayBuffer> | null {
     const tag = readEncryptedDataKeyEnvelopeV1Tag(envelope.encryptedDataKey);
-    if (suite === 'other' && tag !== ENCRYPTED_DATA_KEY_OTHER_TAG) return null;
-    const recipient = tag === ENCRYPTED_DATA_KEY_OTHER_TAG ? admittedOtherRecipient(account, currentRecipient) : undefined;
-    if (recipient && use === 'ordinary_read' && currentRecipient?.signedXWingRecipient.binding.v === 2) {
-        // The adapter selected this stored envelope by the admitted Account. The
-        // client matches historical custody through its authenticated recovery history.
+    if (suite === 'owner' && account.encryptionMode === 'e2ee' && tag === ENCRYPTED_DATA_KEY_SELF_TAG) {
+        // Only the owner can open this copy. They may still need a predecessor root.
         return new Uint8Array(envelope.encryptedDataKey);
     }
-    const classical = tag === ENCRYPTED_DATA_KEY_LEGACY_TAG
+    if (tag === ENCRYPTED_DATA_KEY_OTHER_TAG && currentRecipient?.signedXWingRecipient.binding.v === 2
+        && admittedOtherRecipient(account, currentRecipient)) {
+        // The adapter selected the admitted Account's copy. Authenticated recovery history
+        // lets that Account open it while a new copy is still owed.
+        return new Uint8Array(envelope.encryptedDataKey);
+    }
+    return projectCurrentResourceRecipientEnvelope(account, envelope, readiness, currentRecipient, suite !== 'other');
+}
+
+/** Credit an exact current copy. Only legacy-compatible custody checks include the classical suite. */
+export function projectCurrentResourceRecipientEnvelope(account: ResourceRecipientReadAccount, envelope: ResourceStoredRecipientEnvelope,
+    readiness?: AccountRecipientEnvelopeReadiness,
+    currentRecipient?: CurrentAccountResourceRecipient,
+    allowLegacy = false,
+    allowOwnerSelf = false): Uint8Array<ArrayBuffer> | null {
+    const tag = readEncryptedDataKeyEnvelopeV1Tag(envelope.encryptedDataKey);
+    const recipient = tag === ENCRYPTED_DATA_KEY_OTHER_TAG || (allowOwnerSelf && tag === ENCRYPTED_DATA_KEY_SELF_TAG)
+        ? admittedOtherRecipient(account, currentRecipient) : undefined;
+    const classical = allowLegacy && tag === ENCRYPTED_DATA_KEY_LEGACY_TAG
         ? readiness ?? deriveAccountRecipientEnvelopeReadinessFromRow(account) : undefined;
     const fingerprint = recipient?.bindingFingerprint
         ?? (classical?.status === 'available' ? classical.binding.contentPublicKeyFingerprint : undefined);
     return fingerprint === envelope.recipientContentPublicKeyFingerprint ? new Uint8Array(envelope.encryptedDataKey) : null;
-}
-
-/** A receipt or owed census credits only the active suite and exact current recipient. */
-export function projectCurrentResourceRecipientEnvelope(account: ResourceRecipientReadAccount, envelope: ResourceStoredRecipientEnvelope,
-    readiness?: AccountRecipientEnvelopeReadiness,
-    currentRecipient?: CurrentAccountResourceRecipient): Uint8Array<ArrayBuffer> | null {
-    return projectResourceRecipientEnvelope(account, envelope, readiness, currentRecipient, 'current_only', 'other');
 }
 
 type ResourceCensusAccount = Readonly<{
@@ -805,16 +813,26 @@ export async function applyResourceRecipientKeyEnvelopesInTx<Envelope extends Re
     input: Readonly<{ resourceId: string; recipientKeyEnvelopes: readonly Envelope[];
         /** Only the owner may replace their own wrap; every other caller leaves it out. */
         actorAccountId?: string;
-        ownerSelfRefreshAccountId?: string }>,
+        ownerSelfRefreshAccountId?: string;
+        /** Holder key repair uses the resource's current census of the admitted recipients. */
+        readRecipientCensusInTx?: (accountIds: readonly string[]) => Promise<readonly ResourceRecipientCensusRowV1[]> }>,
 ): Promise<ResourceRecipientKeyEnvelopeCommitResponseV1> {
     const facts = input.recipientKeyEnvelopes.length ? await adapter.readAccessFactsInTx(tx, input.resourceId) : null;
-    return applyAdmittedResourceRecipientKeyEnvelopesInTx(tx, adapter, {
-        ...input,
-        admittedRecipientAccountIds: new Set(input.recipientKeyEnvelopes.flatMap(({ recipientAccountId }) =>
-            facts?.encryptionMode === 'e2ee'
-                && (facts.ownerAccountId !== recipientAccountId || facts.ownerAccountId === input.actorAccountId)
-                && resolveResourceGrantAccessFromFacts(facts, recipientAccountId) !== null ? [recipientAccountId] : [])),
-    });
+    const admittedRecipientAccountIds = new Set(input.recipientKeyEnvelopes.flatMap(({ recipientAccountId }) =>
+        facts?.encryptionMode === 'e2ee'
+            && (facts.ownerAccountId !== recipientAccountId || facts.ownerAccountId === input.actorAccountId)
+            && resolveResourceGrantAccessFromFacts(facts, recipientAccountId) !== null ? [recipientAccountId] : []));
+    if (input.readRecipientCensusInTx && facts?.ownerAccountId !== input.actorAccountId) {
+        const otherAccountIds = [...admittedRecipientAccountIds].filter(accountId => accountId !== input.actorAccountId);
+        if (otherAccountIds.length) {
+            const census = await input.readRecipientCensusInTx(otherAccountIds);
+            const owed = new Set(census.filter(recipient => isResourceRecipientEnvelopeOwedV1(recipient)).map(recipient => recipient.recipientAccountId));
+            for (const accountId of otherAccountIds) {
+                if (!owed.has(accountId)) admittedRecipientAccountIds.delete(accountId);
+            }
+        }
+    }
+    return applyAdmittedResourceRecipientKeyEnvelopesInTx(tx, adapter, { ...input, admittedRecipientAccountIds });
 }
 
 /** Revalidate the exact current recipient binding for the resource owner's admitted audience. */

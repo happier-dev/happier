@@ -1,4 +1,4 @@
-import type { AgentCliSessionCommandPluginSettingsV1, AgentConnectedAccountResumeReachabilityInputV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentCliSessionCommandPluginSettingsV1, AgentConnectedAccountResumeReachabilityInputV1, AgentPreflightSessionControlsProbeInputV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { RuntimeDescriptorV1 } from '@happier-dev/protocol';
 import type { PreflightCatalogCleanupScope } from './preflightCatalogCleanupScope';
 import type { BackendTargetRefV1 } from '@happier-dev/protocol';
@@ -7,7 +7,7 @@ import type { ProbedCatalogOptionValue } from '@happier-dev/protocol/capabilitie
 export type PreflightSessionControlsProbeFailureCacheStrategy = 'cooldown' | 'retry';
 export type PreflightSessionControlsProbeKind = 'models' | 'modes' | 'configOptions' | 'passiveRealtimeSetup' | 'catalogs';
 
-export type PreflightSessionControlsProbeParams = Readonly<{
+export type PreflightSessionControlsProbeParams = Pick<AgentPreflightSessionControlsProbeInputV1, 'homeServerIds'> & Readonly<{
   backendTarget?: BackendTargetRefV1;
   runtimeDescriptorV1?: RuntimeDescriptorV1;
   runtimeKindOverride?: string;
@@ -18,6 +18,8 @@ export type PreflightSessionControlsProbeParams = Readonly<{
   timeoutMs: number;
   accountSettings?: Readonly<Record<string, unknown>> | null;
   pluginSettings?: AgentCliSessionCommandPluginSettingsV1;
+  /** The admitted requester lacks access to the custodian’s settings and credentials. */
+  withholdAccount?: boolean;
   configOptionOverrides?: Readonly<Record<string, ProbedCatalogOptionValue>>;
   env?: NodeJS.ProcessEnv;
   /** Host-only materialization, requested by native acquisition rather than static callbacks. */

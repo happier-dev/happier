@@ -8,6 +8,7 @@ import {
   type VisualTheme,
 } from '@/theme/visualTheme';
 import { readDesktopHostKind } from '@/utils/platform/desktopHostIdentity';
+import { resolveWebDeploymentBaseUrl } from '@/utils/web/resolveWebDeploymentBaseUrl';
 
 const preferenceField = 'themePreference' satisfies keyof LocalSettings;
 
@@ -35,8 +36,8 @@ export function resolveLaunchShellTheme(
 }
 
 /**
- * The HTML shell's theme (`public/index.html`, inlined there by `tools/launch/buildLaunchShellTheme.mjs`): runs in
- * the head before the first frame and marks the document `data-launch-theme`, which the shell's canvas colour,
+ * The HTML shell's theme (`public/index.html`, inlined there by `tools/launch/buildLaunchShellTheme.mjs`): runs
+ * before the first frame and marks the document `data-launch-theme`, which the shell's canvas colour,
  * and the Loading mark's poster follow. It keeps the browser chrome colour for that theme and
  * preloads that theme's poster for reduced motion, the one launch that shows it.
  */
@@ -53,7 +54,18 @@ export function applyLaunchShellTheme(): void {
     stored,
     matchMedia('(prefers-color-scheme: dark)').matches,
   );
-  document.documentElement.dataset.launchTheme = theme;
+  const root = document.documentElement;
+  root.dataset.launchTheme = theme;
+  // Expo writes its base URL into the favicon link before the shell runs.
+  const favicon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+  const basePath = favicon ? new URL('.', favicon.href).pathname : '';
+  const base = resolveWebDeploymentBaseUrl(basePath);
+  root.style.setProperty('--launch-poster-light', `url("${base}/launch-planet-light.png")`);
+  root.style.setProperty('--launch-poster-dark', `url("${base}/launch-planet-dark.png")`);
+  for (const link of document.querySelectorAll<HTMLLinkElement>('link[data-launch-asset]')) {
+    link.href = `${base}/${link.dataset.launchAsset}`;
+  }
+  const posterUrl = `${base}/launch-planet-${theme}.png`;
   for (const meta of document.querySelectorAll<HTMLMetaElement>(
     'meta[name="theme-color"][data-launch-theme]',
   )) {
@@ -63,13 +75,14 @@ export function applyLaunchShellTheme(): void {
   const poster = document.createElement('link');
   poster.setAttribute('rel', 'preload');
   poster.setAttribute('as', 'image');
-  poster.setAttribute('href', `/launch-planet-${theme}.png`);
+  poster.setAttribute('href', posterUrl);
   // Only reduced motion shows the poster: everyone else opens on the empty canvas and sees the live mark appear in.
   poster.setAttribute('media', '(prefers-reduced-motion: reduce)');
   document.head.appendChild(poster);
+  showLaunchShell(posterUrl);
 }
 
-export function showLaunchShell(): void {
+function showLaunchShell(posterUrl: string): void {
   const { pathname } = location;
   // Embed previews and native auxiliary windows own their canvas, including transparent presenters.
   if (pathname.startsWith('/embed/') || (pathname.startsWith('/desktop/') && readDesktopHostKind() !== null)) return;
@@ -78,5 +91,5 @@ export function showLaunchShell(): void {
   root.classList.add('launch-shell', 'launch-planet');
   const picture = new Image();
   picture.onload = () => root.classList.add('launch-planet-arrived');
-  picture.src = `/launch-planet-${root.dataset.launchTheme}.png`;
+  picture.src = posterUrl;
 }

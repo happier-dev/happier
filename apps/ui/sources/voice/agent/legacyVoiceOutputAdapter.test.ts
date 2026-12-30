@@ -50,7 +50,7 @@ describe('createLegacyVoiceOutputAdapter', () => {
     expect(adapter.ingest(1, {
       t: 'done',
       assistantText: 'Hello world',
-      actions: [{ t: 'sendSessionMessage', args: { message: 'Do it' } }],
+      actions: [{ t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Do it' } }],
     })).toEqual([
       { v: 1, kind: 'speech_segment', turnId: 'stream-1', seq: 0, segmentId: 'stream-1:legacy:segment:0', text: 'Hello ' },
       {
@@ -59,7 +59,7 @@ describe('createLegacyVoiceOutputAdapter', () => {
         turnId: 'stream-1',
         seq: 1,
         effectId: 'stream-1:legacy:1:0',
-        action: { t: 'sendSessionMessage', args: { message: 'Do it' } },
+        action: { t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Do it' } },
       },
       { v: 1, kind: 'turn_final', turnId: 'stream-1', seq: 2, text: 'Hello world' },
     ]);

@@ -1,6 +1,5 @@
 import * as React from 'react';
 import type { Session } from '@/sync/domains/state/storageTypes';
-import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useSessionReachableMachineTarget } from '@/components/sessions/model/useSessionMachineReachability';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { useSessionHandoffAction } from '@/sync/domains/sessionHandoff/useSessionHandoffAction';
@@ -11,8 +10,7 @@ export function useInboxSessionHandoff(session: Session | null) {
     const scopedSession = serverId ? session : null;
     const sessionId = scopedSession?.id ?? '';
     const reachableMachineId = useSessionReachableMachineTarget(sessionId, serverId)?.machineId ?? null;
-    const sessionHandoffFeatureEnabled = useFeatureEnabled('sessions.handoff');
     const execute = React.useMemo(() => createFrontDoorActionExecute(), []);
     return useSessionHandoffAction({ sessionId, session: scopedSession, serverId, reachableMachineId,
-        sessionHandoffFeatureEnabled, execute, placement: 'session_action_menu' });
+        execute, placement: 'session_action_menu' });
 }

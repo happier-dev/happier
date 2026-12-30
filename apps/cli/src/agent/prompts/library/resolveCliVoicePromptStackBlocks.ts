@@ -22,7 +22,8 @@ import { migrateRetainedSessionWorkContextV1, SessionPromptStackV1Schema,
 import { isActionEnabledWithSessionMemory } from '@happier-dev/protocol/actions/actionSurfaceAvailability';
 import { MEMORY_WRITE_ACTION_IDS_V1 } from '@happier-dev/protocol/prompts/library/memoryActionsV1';
 import { renderSessionRoleBlockV1, type SessionRolePromptContextV1 } from '@happier-dev/protocol/prompts/roles/renderSessionRoleBlockV1';
-import { resolveSessionProjectPromptStack } from '@/agent/prompting/coding/sessionProjectPromptStack';
+import { readSessionProjectPromptContext, type SessionProjectPromptStackInput } from '@/agent/prompting/coding/sessionProjectPromptStack';
+import { readSessionProjectKeyProjection } from '@/session/metadata/readSessionProjectKeyProjection';
 import { resolveCliMemoryRecallGuidanceEnabled } from './resolveCliMemoryRecallGuidanceEnabled';
 import type { VoicePromptPreparation } from '@/agent/voice/agent/voiceAgentTypes';
 import { isVoiceConversationSystemSessionMetadata } from '@happier-dev/protocol/voice/sessionBinding';
@@ -91,9 +92,11 @@ async function observePreparation<T>(step: PromptPreparationStep, read: () => Pr
   catch (error) { recordPromptPreparationFailure(step, error); throw error; }
 }
 
+type PreparedCliVoicePromptStackInput = CliVoicePromptStackInput & Pick<SessionProjectPromptStackInput, 'admittedProjectKey'>;
+
 async function withPreparedVoiceTarget<T>(
   request: CliVoicePromptStackInput | undefined,
-  prepare: (input?: CliVoicePromptStackInput) => Promise<T>,
+  prepare: (input?: PreparedCliVoicePromptStackInput) => Promise<T>,
 ): Promise<T> {
   const operation = request?.operationContext;
   if (operation && (!request?.credentials || !sameStoredCredentials(operation.credentials, request.credentials)
@@ -102,7 +105,7 @@ async function withPreparedVoiceTarget<T>(
   const assertOperationCurrent = async () => {
     if (operation && !await operation.isCurrent(input?.signal)) throw unavailable('lifetime');
   };
-  const runPreparation = (args?: CliVoicePromptStackInput) => args?.serverUrl
+  const runPreparation = (args?: PreparedCliVoicePromptStackInput) => args?.serverUrl
     ? runWithServerHttpBaseUrl(args.serverUrl, () => prepare(args)) : prepare(args);
   // A native host snapshot may describe the hidden control carrier, not its target.
   // Resolve that carrier through the same current target owner as callers without a snapshot.
@@ -226,14 +229,14 @@ async function withPreparedVoiceTarget<T>(
       roleContext = await observePreparation('role', () => operation ? runWithServerHttpBaseUrl(operation.serverHttpBaseUrl, readRole) : readRole());
     }
     const accountId = readAccountIdFromToken(args.credentials!.token) ?? args.scope?.accountId;
-    args = { ...args, sessionId: targetId, sessionMetadata: metadata, roleContext,
+    return await runPreparation({ ...args, sessionId: targetId, sessionMetadata: metadata, roleContext,
+      admittedProjectKey: readSessionProjectKeyProjection(target.rawSession),
       // The shared part names no computer or folder, and this caller's own belong to another Session: no Project then.
       ...(target.isSharedPart && targetId !== input.sessionId ? { projectEntries: [] } : {}),
       machineId: typeof metadata.machineId === 'string' ? metadata.machineId : args.machineId,
       directory: typeof metadata.path === 'string' ? metadata.path : args.directory,
       scope: accountId ? { ...args.scope, serverId: args.serverId ?? configuration.activeServerId,
-        accountId, sessionId: targetId, profileId: undefined } : null };
-    return await runPreparation(args);
+        accountId, sessionId: targetId, profileId: undefined } : null });
   };
   if (!isCarrier) {
     const prepared = await prepareBinding(null);
@@ -265,7 +268,7 @@ async function withPreparedVoiceTarget<T>(
   }
 }
 
-async function resolveBlocks(input?: CliVoicePromptStackInput) {
+async function resolveBlocks(input?: PreparedCliVoicePromptStackInput) {
   let preparedInput = input;
   if (input?.sessionMetadata && isVoiceConversationSystemSessionMetadata(input.sessionMetadata)) {
     const binding = readTargetBinding(Reflect.get(input.sessionMetadata, 'voiceConversationBindingV1'));
@@ -283,9 +286,10 @@ async function resolveBlocks(input?: CliVoicePromptStackInput) {
     const work = migrateRetainedSessionWorkContextV1(Reflect.get(metadata, 'work'));
     const project = input.projectEntries !== undefined ? { entries: input.projectEntries, projectKey: null }
       : input.credentials && input.machineId
-        ? await observePreparation('project', () => resolveSessionProjectPromptStack({ credentials: input.credentials!, metadata,
+        ? await observePreparation('project', () => readSessionProjectPromptContext({ credentials: input.credentials!, metadata,
             signal: input.signal, machineId: input.machineId!, directory: input.directory,
-            serverId: input.serverId ?? undefined, operationContext: input.operationContext }))
+            serverId: input.serverId ?? undefined, operationContext: input.operationContext,
+            admittedProjectKey: input.admittedProjectKey }))
         : (() => { throw unavailable('project'); })();
     preparedInput = { ...input, profileId: null, projectEntries: project.entries,
       scope: input.scope && input.projectEntries === undefined && project.projectKey

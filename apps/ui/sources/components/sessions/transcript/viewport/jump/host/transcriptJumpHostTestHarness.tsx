@@ -168,6 +168,7 @@ export function createTranscriptJumpHostTestHarness(options: Readonly<{
     const getMessage = (id: string) => messages.current[id]
         ?? getStorage().getState().sessionMessages[currentSessionId.current]?.messagesById[id];
     const resolveSeq = (id: string) => getMessage(id)?.seq ?? null;
+    const renderedRows = ref<readonly ChatTranscriptListItem[]>([]);
     const windowFacts = ref<ReturnType<typeof useTranscriptJumpWindowFacts> | null>(null);
     const resolveTargetWindowItemSeq = (item: { id: string }) => {
         const row = rows.current.find(candidate => candidate.id === item.id);
@@ -181,14 +182,15 @@ export function createTranscriptJumpHostTestHarness(options: Readonly<{
         return true;
     };
     const driver: TranscriptViewportDriverDeps = {
-        listRef, listDataRef: rows, listContentHeightRef: ref(1000), listLayoutHeightRef: ref(500),
+        listRef, listDataRef: renderedRows, listContentHeightRef: ref(1000), listLayoutHeightRef: ref(500),
         lastPinOffsetForIntentRef: lastPinOffset, lastNativeRestoreIndexCommandRef: lastNativeRestore,
         nativeMountSettleStable: true, telemetryPlatform: 'ios', webDomObservation: createWebDomScrollObservation(),
         resolveRendererDataTarget(command) {
             if (command.kind !== 'jump-to-seq') return null;
-            const index = resolveJumpIndex.current(command.seq, command.routeMessageId,
-                command.transcriptBlockIndex, command.role);
-            if (index == null) return null;
+            const index = command.itemId === undefined ? resolveJumpIndex.current(command.seq, command.routeMessageId,
+                command.transcriptBlockIndex, command.role) : null;
+            const itemId = command.itemId ?? (index === null ? undefined : rows.current[index]?.id);
+            if (itemId === undefined) return null;
             const projection = resolveTranscriptRenderWindowProjection({
                 items: rows.current, sessionId: currentSessionId.current, listOrientation: 'standard',
                 targetWindowState: sync.getSessionTargetWindowState(currentSessionId.current),
@@ -199,7 +201,8 @@ export function createTranscriptJumpHostTestHarness(options: Readonly<{
                 } : {}),
                 createWindowGapItem: (gap): ChatTranscriptListItem => ({ ...gap, kind: 'transcript-window-gap' }),
             });
-            return projection.indexMap.resolveRendererTargetForItemId(rows.current[index]!.id);
+            renderedRows.current = projection.listData;
+            return projection.indexMap.resolveRendererTargetForItemId(itemId);
         },
         resolveWebScrollMetrics: () => metrics.current
             ? { ...metrics.current, scrollTop: metrics.current.element.scrollTop }
@@ -225,6 +228,7 @@ export function createTranscriptJumpHostTestHarness(options: Readonly<{
         executeViewportCommand: execute, executeViewportCommandWithAnimation: execute,
         forkedTranscriptEnabled: false, hasMoreOlderRef: ref(false), observeOlderLoadResult: emptyEffects,
         invalidateViewportAnchorCapture: emptyEffects, isLoaded: true, isTranscriptPresented: true, isPinnedRef: isPinned,
+        isJumpSeqLoaded: seq => windowFacts.current?.isSeqLoaded(seq) ?? false,
         jumpToSeq: null, lastPinOffsetForIntentRef: lastPinOffset, lastNativeRestoreIndexCommandRef: lastNativeRestore,
         lastRouteJumpProtectionClearingWebMovementAtMsRef: ref(Number.NEGATIVE_INFINITY),
         lastScrollOffsetForIntentRef: ref(null), lifecycleHost,
@@ -255,6 +259,7 @@ export function createTranscriptJumpHostTestHarness(options: Readonly<{
         const source = useSessionTranscriptSource();
         source.history.useState();
         const committedWindowFacts = useTranscriptJumpWindowFacts({
+            forkMessageMetadataById: deps.forkMessageMetadataById,
             getMessageById: getMessage,
             messagesById: deps.messagesById,
             sessionId: deps.sessionId,
@@ -292,6 +297,6 @@ export function createTranscriptJumpHostTestHarness(options: Readonly<{
             return hook.rerender(next);
         } };
     }
-    return { base, props, render, useOwner, rows, messages, native, renderer, listRef, metrics, lifecycleHost,
+    return { base, props, render, useOwner, rows, renderedRows, messages, native, renderer, listRef, metrics, lifecycleHost,
         viewport, settledRoutes, bottomFollow, scrollPin, scheduler, currentSessionId, wantsPinned, isPinned };
 }

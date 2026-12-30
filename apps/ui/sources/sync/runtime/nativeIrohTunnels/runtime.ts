@@ -59,17 +59,21 @@ export function createIrohHomeTunnelRuntime(params: Readonly<{
         for (const listener of recoveryListeners) listener(event);
     }
 
-    function retirePublication(leaseId: string, published: PublishedIrohHomeLease): void {
+    function retirePublication(leaseId: string, published: PublishedIrohHomeLease): boolean {
         if (leaseId === activeLeaseId) activeLeaseId = null;
-        releaseActiveServerRuntimeOrigin({ target: published.target, leaseId });
+        return releaseActiveServerRuntimeOrigin({ target: published.target, leaseId });
     }
 
-    // Native events carry transport facts only. This UI owner attaches the
+    // Tunnel lifecycle events carry transport facts only. This UI owner attaches the
     // existing Home/active-generation publication target and is the sole
     // place where a carrier event can affect runtimeOrigin.
     let unsubscribeLifecycle = supervisor.subscribe((event) => {
         const leaseId = event.lease.leaseId;
         const published = publicationsByLeaseId.get(leaseId);
+        if (event.type === 'stopping') {
+            if (published) releaseActiveServerRuntimeOrigin({ target: published.target, leaseId });
+            return;
+        }
         const target = captureActiveServerRuntimeTarget();
         const isCurrentLease = activeLeaseId === leaseId
             && published?.target.serverId === target.serverId
@@ -84,18 +88,18 @@ export function createIrohHomeTunnelRuntime(params: Readonly<{
             });
             return;
         }
-        if (event.type === 'degraded' || event.type === 'closed') {
-            const releasedPublication = published
-                ? releaseActiveServerRuntimeOrigin({ target: published.target, leaseId: event.lease.leaseId })
-                : false;
-            if (event.type === 'closed' || releasedPublication) {
-                notifyRecoveryRequired({
-                    leaseId,
-                    homeServerIdentityId: event.lease.homeServerIdentityId,
-                    reason: event.type === 'closed' ? 'terminal' : 'degraded',
-                    activePublication: isCurrentLease,
-                });
-            }
+        // A degraded listener redials the same Home on the next local request.
+        // Keep it available to the existing reachability and socket retries.
+        if (event.type === 'closed' && published) {
+            releaseActiveServerRuntimeOrigin({ target: published.target, leaseId });
+        }
+        if (event.type === 'closed' || (event.type === 'degraded' && isCurrentLease)) {
+            notifyRecoveryRequired({
+                leaseId,
+                homeServerIdentityId: event.lease.homeServerIdentityId,
+                reason: event.type === 'closed' ? 'terminal' : 'degraded',
+                activePublication: isCurrentLease,
+            });
         }
     });
 
@@ -123,10 +127,11 @@ export function createIrohHomeTunnelRuntime(params: Readonly<{
         }
     }
 
-    async function releaseActiveHomeTunnels(): Promise<void> {
+    async function releaseActiveHomeTunnels(): Promise<ActiveServerRuntimeTarget | null> {
         const errors: unknown[] = [];
+        let withdrawnTarget: ActiveServerRuntimeTarget | null = null;
         for (const [leaseId, published] of [...publicationsByLeaseId]) {
-            retirePublication(leaseId, published);
+            if (retirePublication(leaseId, published)) withdrawnTarget = published.target;
             try {
                 await published.release();
                 if (publicationsByLeaseId.get(leaseId) === published) {
@@ -138,6 +143,7 @@ export function createIrohHomeTunnelRuntime(params: Readonly<{
         }
         if (errors.length === 1) throw errors[0];
         if (errors.length > 1) throw new AggregateError(errors, 'Failed to release every active Iroh Home tunnel.');
+        return withdrawnTarget;
     }
 
     async function acquireHomeRuntimeOrigin(
@@ -159,7 +165,7 @@ export function createIrohHomeTunnelRuntime(params: Readonly<{
             verification: input.verification,
             ...(input.probeReadinessOnce ? { probeReadinessOnce: true } : {}),
         };
-        const lease = await supervisor.ensureTunnel(request);
+        const lease = await supervisor.ensureTunnel(request, input.signal);
         if (disposed) {
             // Disposal began while this admitted start was settling. The late
             // handle is released instead of returned; a failed stop stays owned
@@ -193,7 +199,7 @@ export function createIrohHomeTunnelRuntime(params: Readonly<{
         };
     }
 
-    return {
+    const runtime: IrohHomeTunnelRuntime = {
         acquireHomeRuntimeOrigin,
 
         async ensureHomeTunnel(input) {
@@ -203,8 +209,11 @@ export function createIrohHomeTunnelRuntime(params: Readonly<{
             await releaseStalePublicationLeases(target);
             // Resolves only after the shared supervisor verified health, authenticated
             // reachability, and Home identity against the lease's exact runtime origin.
-            const lease = await acquireHomeRuntimeOrigin(input);
-            const published = publishActiveServerRuntimeOrigin({
+            return await runtime.publishHomeTunnel(await acquireHomeRuntimeOrigin(input), target);
+        },
+
+        async publishHomeTunnel(lease, target) {
+            const published = !disposed && supervisor.canUseTunnel(lease.key, lease.leaseId, lease.runtimeOrigin) && publishActiveServerRuntimeOrigin({
                 target,
                 leaseId: lease.leaseId,
                 runtimeOrigin: lease.runtimeOrigin,
@@ -346,6 +355,7 @@ export function createIrohHomeTunnelRuntime(params: Readonly<{
 
         listTunnels: () => supervisor.listTunnels(),
     };
+    return runtime;
 }
 
 let singletonRuntime: IrohHomeTunnelRuntime | null = null;

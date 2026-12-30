@@ -20,7 +20,7 @@ describe('OpenCode fork descriptor', () => {
     })).resolves.toEqual({
       environmentVariables: {
         HAPPIER_OPENCODE_BACKEND_MODE: 'server',
-        HAPPIER_OPENCODE_SERVER_URL: 'http://127.0.0.1:49196/',
+        HAPPIER_OPENCODE_SERVER_URL: 'http://127.0.0.1:49196/path',
         HAPPIER_OPENCODE_SERVER_URL_EXPLICIT: '1',
       },
     });

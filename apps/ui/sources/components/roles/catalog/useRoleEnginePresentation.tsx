@@ -1,4 +1,6 @@
+import { canKeepBackgroundRunFromWritingV1 } from '@happier-dev/protocol/plugins/contributions/agentSessionCapabilities';
 import * as React from 'react';
+import { readBundledAgentPresentation } from '@happier-dev/agents/presentation';
 import type { RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 
@@ -10,7 +12,8 @@ import { isKnownUnavailableDefaultTarget, readPurposeDefaultTargets, resolveRunn
 import { usePreferredAuthoringPlacement } from '@/components/sessions/authoring/controls/usePreferredAuthoringPlacement';
 import { useConnectedAccountCatalog } from '@/sync/store/settings/useConnectedAccountCatalog';
 import { resolvePreferredBackendTarget } from '@/agents/backendCatalog/resolvePreferredBackendTarget';
-import { useActiveServerAccountScope, useSetting } from '@/sync/domains/state/storage';
+import { useScopedAccountSetting } from '@/sync/store/settingsReadHooks';
+import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { useLastUsedBackendSelection } from '@/hooks/session/useLastUsedBackendSelection';
 import { useAcpCatalog } from '@/sync/store/useAcpCatalog';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
@@ -107,11 +110,13 @@ export type RoleEnginePresentation = Readonly<{
  * Names a role's engine with the Agent catalog's own identity (title and mark). It reads only the
  * Account's enabled agents, so a picker can name every role at once.
  */
-export function useRoleEngineCatalog(serverId?: string | null) {
-    const scope = useActiveServerAccountScope(serverId);
-    const catalogAvailable = serverId === undefined || scope !== null;
-    const { snapshot } = useAcpCatalog(serverId === undefined ? undefined : scope);
-    const backendEnabledByTargetKey = useSetting('backendEnabledByTargetKey');
+export function useRoleEngineCatalog(serverId?: string | null, accountScope?: ServerAccountScope) {
+    const activeScope = useActiveServerAccountScope(serverId, accountScope === undefined);
+    const scope = accountScope ?? activeScope;
+    const requestScope = accountScope ?? (serverId === undefined ? undefined : scope);
+    const catalogAvailable = requestScope !== null;
+    const { snapshot } = useAcpCatalog(requestScope);
+    const backendEnabledByTargetKey = useScopedAccountSetting(accountScope, 'backendEnabledByTargetKey');
     const ready = catalogAvailable && snapshot?.catalog.status === 'ready' && !snapshot.stale;
     const entries = React.useMemo(() => {
         // Bundled and installed identities do not depend on the configured Account row.
@@ -131,30 +136,33 @@ export function useRoleEngineCatalog(serverId?: string | null) {
 type RoleEngineDefaultsInput = Pick<ReturnType<typeof useRoleEngineCatalog>, 'entries' | 'ready' | 'scope'> & Readonly<{
     enabled?: boolean;
     machineId?: string | null;
+    loadInventory?: boolean;
 }>;
 
 export function useDefaultRoleEngineEntry(input: RoleEngineDefaultsInput): ResolvedBackendCatalogEntry | null {
     return useRoleEngineDefaults(input).entry;
 }
 
-export function useRoleEngineDefaults({ entries, ready, scope, enabled = true, machineId }: RoleEngineDefaultsInput) {
+export function useRoleEngineDefaults({ entries, ready, scope, enabled = true, machineId, loadInventory = true }: RoleEngineDefaultsInput) {
     const { lastUsedAgent, lastUsedBackendTarget } = useLastUsedBackendSelection();
     const purposeBindings = useConnectedAccountCatalog('purposes', scope).value;
     const purposeTargets = React.useMemo(() => readPurposeDefaultTargets(entries, purposeBindings), [entries, purposeBindings]);
     const builtInDefault = enabled && purposeTargets.length === 0 && !lastUsedAgent && !lastUsedBackendTarget;
     const preferredPlacement = usePreferredAuthoringPlacement({ scope, directory: null,
         ...(builtInDefault && machineId === undefined ? {} : { machineId: null }) });
-    const preferredAgents = useMachineAgents({ serverId: scope?.serverId, machineId: preferredPlacement.machineId }).agents;
+    const preferredAgents = useMachineAgents({ serverId: scope?.serverId, machineId: preferredPlacement.machineId, load: loadInventory }).agents;
     // For a chosen placement, read the held inventory only. The chooser owns loading it.
     const chosenAgents = useObservedMachineAgents({ serverId: scope?.serverId, machineId: enabled ? machineId : null }).agents;
     const observedAgents = machineId === undefined ? preferredAgents : chosenAgents;
     return React.useMemo(() => {
-        if (!enabled) return { entry: null, availableAgentTargetKeys: [] };
+        if (!enabled) return { entry: null, availableAgentTargetKeys: [], readOnlyAgentTargetKeys: [] };
         const availableAgentTargetKeys = entries.flatMap(({ backendTargetKey }) =>
             isKnownUnavailableDefaultTarget(observedAgents, backendTargetKey) ? [] : [backendTargetKey]);
+        const readOnlyAgentTargetKeys = entries.flatMap(({ backendTargetKey, agentCatalogEntry }) =>
+            canKeepBackgroundRunFromWritingV1(agentCatalogEntry.capabilities) ? [backendTargetKey] : []);
         // Without an explicit preference, wait for the configured rows before choosing.
         if (entries.length === 0 || (!ready && lastUsedBackendTarget == null && purposeTargets.length === 0)) {
-            return { entry: null, availableAgentTargetKeys };
+            return { entry: null, availableAgentTargetKeys, readOnlyAgentTargetKeys };
         }
         const preferred = resolvePreferredBackendTarget({
             availableBackendTargets: purposeTargets.length > 0 ? purposeTargets : entries.map((entry) => entry.backendTarget),
@@ -165,15 +173,17 @@ export function useRoleEngineDefaults({ entries, ready, scope, enabled = true, m
             ? resolveRunnableDefaultTarget({ entries, target: preferred, observedAgents }) : null;
         const target = observed?.runnable ?? (machineId && observed?.cannotRun ? null : preferred);
         const key = target && resolveBackendTargetKeyV2(target);
-        return { entry: entries.find((entry) => entry.backendTargetKey === key) ?? null, availableAgentTargetKeys };
+        return { entry: entries.find((entry) => entry.backendTargetKey === key) ?? null, availableAgentTargetKeys, readOnlyAgentTargetKeys };
     }, [builtInDefault, enabled, entries, lastUsedAgent, lastUsedBackendTarget, machineId, observedAgents, purposeTargets, ready]);
 }
 
 /**
- * `namesDefault: false` is for work that already ran: it names only a recorded Agent, never the one a new session would
- * start with today, and asks no machine.
+ * A recorded engine can still name its bundled Agent if today's launch catalog omits it.
  */
-export function useRoleEnginePresentation(serverId?: string | null, { namesDefault = true }: Readonly<{ namesDefault?: boolean }> = {}): (engine: RoleEngineV1 | undefined, iconSize?: number) => RoleEnginePresentation {
+export function useRoleEnginePresentation(serverId?: string | null,
+    { namesDefault: suggestDefault = true, recorded = false }: Readonly<{ namesDefault?: boolean; recorded?: boolean }> = {},
+): (engine: RoleEngineV1 | undefined, iconSize?: number) => RoleEnginePresentation {
+    const namesDefault = suggestDefault && !recorded;
     const { entries, ready, scope, snapshot } = useRoleEngineCatalog(serverId);
     const settled = ready || (serverId !== undefined && scope === null)
         || snapshot?.catalog.status === 'unavailable' || snapshot?.catalog.status === 'partial';
@@ -195,8 +205,10 @@ export function useRoleEnginePresentation(serverId?: string | null, { namesDefau
             };
         }
         const entry = entriesByTargetKey.get(resolveRoleEngineTargetKey(engine.agentTargetKey)) ?? null;
-        const choice = describeRoleEngineChoice(entry?.agentId ?? null, engine, scope);
-        const parts = [entry?.title ?? null, choice.model, choice.effort]
+        const recordedAgentId = recorded && !entry ? readRoleEngineAgentId(engine.agentTargetKey) : null;
+        const title = entry?.title ?? (recordedAgentId ? readBundledAgentPresentation(recordedAgentId)?.name : null);
+        const choice = describeRoleEngineChoice(entry?.agentId ?? recordedAgentId, engine, scope);
+        const parts = [title, choice.model, choice.effort]
             .filter((part): part is string => Boolean(part));
         const label = parts.length > 0 ? joinHappierFacts(...parts) : null;
         const choiceParts = [choice.model, choice.effort].filter((part): part is string => Boolean(part));
@@ -206,8 +218,8 @@ export function useRoleEnginePresentation(serverId?: string | null, { namesDefau
             icon: entry ? (
                 <AgentCatalogIdentityIcon entry={entry.agentCatalogEntry} machineId={null} serverId={null} current={false} size={iconSize} />
             ) : null,
-            unavailable: entry === null && settled,
+            unavailable: !title && settled,
             pending: false,
         };
-    }, [defaultEntry, entriesByTargetKey, namesDefault, scope, settled]);
+    }, [defaultEntry, entriesByTargetKey, namesDefault, recorded, scope, settled]);
 }

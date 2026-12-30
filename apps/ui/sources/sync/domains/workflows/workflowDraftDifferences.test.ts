@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import type { WorkflowActionFieldBindingV1, WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { listWorkflowDraftDifferences } from './workflowDraftDifferences';
@@ -27,6 +28,28 @@ const initialPublish = publish('Initial');
 const local = createWorkflowEditorDraft({ draftId: 'local', name: 'Release notes', blocks: [review, initialPublish] });
 
 describe('listWorkflowDraftDifferences', () => {
+    it('shows added and removed descriptions only when document details are compared', () => {
+        expect(listWorkflowDraftDifferences(local, local, { local: undefined, current: 'Notes' }).description)
+            .toEqual({ local: '', current: 'Notes' });
+        expect(listWorkflowDraftDifferences(local, local, { local: 'Notes', current: undefined }).description)
+            .toEqual({ local: 'Notes', current: '' });
+        expect(listWorkflowDraftDifferences(local, local).description).toBeUndefined();
+    });
+
+    it('shows an authored result field reorder only on the affected step', () => {
+        const issues = { type: 'string' } as const;
+        const commits = { type: 'number' } as const;
+        const draft = (properties: Record<string, typeof issues | typeof commits>) => createWorkflowEditorDraft({
+            draftId: 'draft', blocks: [{ kind: 'group', id: 'group', body: [{
+                ...review, result: { kind: 'json', schema: { type: 'object', properties } },
+            }] }],
+        });
+        const before = draft({ issues, commits });
+        const after = draft({ commits, issues });
+        expect(listWorkflowDraftDifferences(after, before).blocks).toMatchObject([{ blockId: 'review', kind: 'changed' }]);
+        expect(listWorkflowDraftDifferences(before, before).blocks).toEqual([]);
+    });
+
     it('shows prompt text and workflow-reference changes as before and after values', () => {
         const current = { ...local, blocks: [{ ...review,
             document: { ...review.document, text: 'Check the release', references: [] } }, initialPublish] };
@@ -34,7 +57,7 @@ describe('listWorkflowDraftDifferences', () => {
             blockId: 'review', label: 'Review', kind: 'changed',
             fields: [{ target: { kind: 'prompt' }, local: 'Review the changes', current: 'Check the release' }],
         });
-        const child = { kind: 'workflow' as const, id: 'child', name: 'Release checklist', workflowRef: 'builtin:review' };
+        const child = { kind: 'workflow' as const, id: 'child', name: 'Release checklist', workflowRef: 'builtin:review', input: {} };
         expect(listWorkflowDraftDifferences({ ...local, blocks: [child] },
             { ...local, blocks: [{ ...child, workflowRef: 'builtin:release' }] }).blocks).toContainEqual({
             blockId: 'child', label: 'Release checklist', kind: 'changed',
@@ -43,9 +66,9 @@ describe('listWorkflowDraftDifferences', () => {
     });
 
     it('shows changed reference destinations even when their inline token stays the same, and preserves recipes with duplicate names', () => {
-        const document = { ...review.document, references: [{ token: '@source', ref: 'artifact:before' }] };
+        const document = { ...review.document, references: [{ kind: MENTION_KIND_V1.artifact, token: '@source', ref: 'artifact:before' }] };
         const left = { ...local, blocks: [{ ...review, document }] };
-        const right = { ...local, blocks: [{ ...review, document: { ...document, references: [{ token: '@source', ref: 'artifact:after' }] } }] };
+        const right = { ...local, blocks: [{ ...review, document: { ...document, references: [{ kind: MENTION_KIND_V1.artifact, token: '@source', ref: 'artifact:after' }] } }] };
         expect(listWorkflowDraftDifferences(left, right).blocks[0]?.fields).toEqual([{ target: { kind: 'references' },
             local: '@source · artifact:before', current: '@source · artifact:after' }]);
         const recipe = (scheduledAt: number) => ({ name: 'Daily review',

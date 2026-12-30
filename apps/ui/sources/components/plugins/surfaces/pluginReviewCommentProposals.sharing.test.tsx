@@ -30,6 +30,9 @@ describe('Review proposal Resource sharing', () => {
         const next = buildReviewCommentFixture({ ...first, id: 'next', threadId: 'next' });
         const opened = buildReviewCommentFixture({ ...first, id: 'already-open', threadId: 'already-open', state: 'open' });
         const resolved = buildReviewCommentFixture({ ...first, id: 'resolved', threadId: 'resolved', state: 'resolved' });
+        const updated = buildReviewCommentFixture({ ...first, body: 'Updated finding', serverRevision: 2 });
+        let firstPageFinding = first;
+        let refreshFails = false;
         const requests: URL[] = [];
         let releaseInitial!: () => void;
         const initialResponse = new Promise<void>(resolve => { releaseInitial = resolve; });
@@ -47,7 +50,8 @@ describe('Review proposal Resource sharing', () => {
                 requests.push(requestUrl);
                 if (!requestUrl.searchParams.has('cursor')) {
                     await initialResponse;
-                    return Response.json({ items: [first, opened, resolved].map(storePlainReviewCommentFixture), cursor: 'next-page' });
+                    if (refreshFails) return Response.json({ error: 'offline' }, { status: 503 });
+                    return Response.json({ items: [firstPageFinding, opened, resolved].map(storePlainReviewCommentFixture), cursor: 'next-page' });
                 }
                 if (continuationFails) { continuationFails = false; return Response.json({ error: 'offline' }, { status: 503 }); }
                 return Response.json({ items: [storePlainReviewCommentFixture(next)], cursor: null });
@@ -88,6 +92,21 @@ describe('Review proposal Resource sharing', () => {
             expect(reads.get('overview')?.proposals.map(comment => comment.id)).toEqual(['first', 'already-open']);
             expect(summary?.map(comment => comment.id)).toEqual(['first', 'already-open', 'resolved']);
 
+            const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+            firstPageFinding = updated;
+            refreshFails = true;
+            await act(async () => publishHomeAccountChange(serverId, [reviewId], {
+                changeKinds: ['artifact'], artifactKinds: ['review.v1'],
+            }));
+            await vi.waitFor(() => expect(reads.get('publication')?.status).toBe('failed'));
+            expect(reads.get('publication')?.proposals[0]?.body).toBe(first.body);
+            refreshFails = false;
+            await act(async () => { reads.get('publication')?.loadMore?.(); });
+            await vi.waitFor(() => expect(reads.get('publication')).toMatchObject({
+                status: 'ready', proposals: [{ body: updated.body }, { id: 'already-open' }],
+            }));
+            expect(requests.map(request => request.searchParams.get('cursor'))).toEqual([null, null, null]);
+
             await act(async () => { reads.get('publication')?.loadMore?.(); });
             await vi.waitFor(() => expect(reads.get('publication')?.status).toBe('failed'));
             expect(reads.get('publication')?.proposals.map(comment => comment.id)).toEqual(['first', 'already-open']);
@@ -97,7 +116,7 @@ describe('Review proposal Resource sharing', () => {
             expect(reads.get('overview')?.proposals.map(comment => comment.id)).toEqual(['first', 'already-open', 'next']);
             expect(summary?.map(comment => comment.id)).toEqual(['first', 'already-open', 'resolved', 'next']);
             expect(reads.get('publication')?.loadMore).toBeUndefined();
-            expect(requests.map(request => request.searchParams.get('cursor'))).toEqual([null, 'next-page', 'next-page']);
+            expect(requests.map(request => request.searchParams.get('cursor'))).toEqual([null, null, null, 'next-page', 'next-page']);
         } finally {
             releaseInitial();
             act(() => tree?.unmount());

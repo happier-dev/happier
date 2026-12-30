@@ -7,6 +7,11 @@ import { TeamMembershipHistoryInputV1Schema, type TeamMembershipHistoryActionIdV
     type TeamMembershipHistoryTargetV1 } from '@happier-dev/protocol/teams/membershipHistoryPreparationV1';
 
 import { SessionAccessApiError, type SessionAccessRequestOptions } from '@/sync/api/session/sessionAccessApi';
+import { readOwnTransferableSessionKey } from '@/sync/api/session/refreshOwnSessionDataKey';
+import { readServedSessionKeyRows } from '@/sync/api/session/servedSessionKeyRow';
+import { readSessionAccessRole } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { createTaskLimiter } from '@/sync/runtime/orchestration/runTasksWithLimit';
+import { loadSyncTuning } from '@/sync/runtime/syncTuning';
 import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import {
@@ -73,7 +78,9 @@ export async function executeMembershipHistoryActionForScope(options: Readonly<{
         const outcome = await prepareMembershipHistoryEnvelopesDetached(request);
         return { status: outcome.status, preparedCount: outcome.preparedCount, skippedCount: outcome.skippedCount,
             repairRequiredCount: outcome.repairRequiredSessions.length,
-            sessionKeyUnprovenCount: outcome.sessionKeyUnprovenSessions.length, recipientUnavailableReason: outcome.recipientUnavailableReason,
+            sessionKeyUnprovenCount: outcome.sessionKeyUnprovenSessions.length,
+            missingTeamShareStatementCount: outcome.missingTeamShareStatementCount,
+            recipientUnavailableReason: outcome.recipientUnavailableReason,
             exceptions: outcome.exceptions };
     } catch (error) {
         if (error instanceof SessionAccessApiError) {
@@ -258,6 +265,7 @@ export async function prepareMembershipHistoryEnvelopesForScope(
         skippedCount: 0,
         repairRequiredSessions: [],
         sessionKeyUnprovenSessions: [],
+        missingTeamShareStatementCount: 0,
         recipientUnavailableReason: null,
         exceptions: null,
     });
@@ -270,6 +278,8 @@ export async function prepareMembershipHistoryEnvelopesForScope(
             // empty page would claim there is no work when the work is simply unreachable here.
             if (!encryption) throw new SessionAccessApiError('session_data_key_unavailable');
             const transport = createMembershipEnvelopeTransport(bound);
+            const { authority, guard } = bound;
+            const limitRequest = createTaskLimiter(loadSyncTuning().resumeConcurrencyLimit);
             return await prepareMembershipHistorySessionDataKeyEnvelopes({
                 actor: { accountId: bound.authority.scope.accountId,
                     readXWingPublicKey: async () => await encryption.readOwnAccountXWingPublicKey?.() },
@@ -280,6 +290,27 @@ export async function prepareMembershipHistoryEnvelopesForScope(
                 },
                 transport,
                 encryption,
+                recoverOwnDataKeys: async (sessionIds, isCurrent) => {
+                    const check = () => {
+                        if (!isCurrent()) throw new SessionAccessApiError('scope_changed');
+                    };
+                    const recovered = new Map<string, Uint8Array>();
+                    const rows = await readServedSessionKeyRows({
+                        authority, sessionIds, signal: guard.signal, assertCurrent: check,
+                    }).catch(() => { check(); return null; });
+                    if (!rows) return recovered;
+                    await Promise.all([...rows].map(async ([sessionId, { detail }]) => {
+                        if (detail?.status !== 200 || detail.body.session.encryptionMode !== 'e2ee') return;
+                        const { session } = detail.body;
+                        if (readSessionAccessRole(session, { allowLegacy: true }) !== 'owner') return;
+                        const opened = await limitRequest(() => {
+                            check();
+                            return readOwnTransferableSessionKey({ authority, sessionId, session, check, signal: guard.signal });
+                        }).catch(() => { check(); return null; });
+                        if (opened) recovered.set(sessionId, opened.dataKey);
+                    }));
+                    return recovered;
+                },
                 isHostScopeCurrent: bound.guard.isCurrent,
                 ...(options.onProgress ? { onProgress: options.onProgress } : {}),
             });

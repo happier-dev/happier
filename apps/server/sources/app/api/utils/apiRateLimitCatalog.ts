@@ -26,7 +26,11 @@ export function resolveApiHotEndpointRateLimit(
         opts?.keyGenerator ??
         (defaults.keyMode === "ip"
             ? createApiRateLimitKeyGenerator(env, { strategy: "ip-only" })
-            : createApiRateLimitKeyGenerator(env, { scope: "route", perSignIn: defaults.keyMode === "sign-in" }));
+            : createApiRateLimitKeyGenerator(env, {
+                scope: "route",
+                perSignIn: defaults.keyMode === "sign-in",
+                keySignedBearersOnApiTokenRoutes: id === "changes" || id === "sessions.list",
+            }));
 
     return resolveRouteRateLimit(env, {
         maxEnvKey: keys.maxEnvKey,

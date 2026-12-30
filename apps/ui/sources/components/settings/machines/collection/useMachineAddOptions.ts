@@ -23,6 +23,10 @@ export type MachineAddOption = Readonly<{
 
 const EMPTY_GROUPS: readonly ActiveSelectionMachineGroup[] = Object.freeze([]);
 
+export function selectPresetHomeGroups(groups: readonly ActiveSelectionMachineGroup[]) {
+    return groups.filter(group => group.status !== 'signedOut');
+}
+
 /**
  * What the Machines collection's "+" offers (lab `add-flows` MS): add a machine — its draft, whose
  * form offers only the ways this device can run (`useMachineAddPaths`) — and create a machine pool on a
@@ -34,7 +38,7 @@ export function useMachineAddOptions(
 ): readonly MachineAddOption[] {
     const canAddMachine = useMachineAddPaths().length > 0;
     const pool = useMachinePoolAddOption(groups, existingProjections);
-    const presetServerIdsKey = groups.filter(group => group.status !== 'signedOut').map(group => group.serverId).join('\u0000');
+    const presetServerIdsKey = selectPresetHomeGroups(groups).map(group => group.serverId).join('\u0000');
 
     return React.useMemo(() => {
         const options: MachineAddOption[] = [];

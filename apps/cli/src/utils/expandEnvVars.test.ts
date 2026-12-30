@@ -132,6 +132,13 @@ describe('expandEnvironmentVariables', () => {
         });
     });
 
+    it('reuses a default assigned to an empty sibling variable', () => {
+        expect(expandEnvironmentVariables({
+            TARGET: '${SIBLING:=default-value}-${SIBLING}',
+            SIBLING: '',
+        }, {})).toMatchObject({ TARGET: 'default-value-default-value' });
+    });
+
     it('supports nested defaults in := assignments', () => {
         const envVars = {
             TARGET: '${MISSING_VAR:=${FALLBACK_VAR:-default-value}}-${MISSING_VAR}',

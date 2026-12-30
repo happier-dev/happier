@@ -294,8 +294,10 @@ describe('Channels core manifest', () => {
     ]);
   });
 
-  it('keeps the C1 implementation and verification boundary on public SDK seams', async () => {
-    const sourceUrls = await listPluginSourceUrls(new URL('./', import.meta.url));
+  it('keeps the shipped implementation on public SDK seams', async () => {
+    // Tests and their testkit play the host, whose encryption lives in the private package. They never ship.
+    const sourceUrls = (await listPluginSourceUrls(new URL('./', import.meta.url)))
+      .filter(({ pathname }) => !pathname.includes('/src/testkit/') && !/\.test\.tsx?$/u.test(pathname));
     const packageJson = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')) as Readonly<{
       dependencies?: Readonly<Record<string, string>>;
       devDependencies?: Readonly<Record<string, string>>;

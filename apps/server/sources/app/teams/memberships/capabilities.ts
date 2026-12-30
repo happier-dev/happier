@@ -1,4 +1,6 @@
 import { AccountStatus, TeamMembershipStatus, TeamRole } from "@/storage/enums.generated";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import type { Tx } from "@/storage/inTx";
 // Type-only, so this leaf domain rule stays off the protocol package's runtime graph
 // while still being unable to drift from the published projection shape.
 import type {
@@ -22,11 +24,13 @@ type MembershipCapabilityInput = Readonly<{
     teamArchivedAt: Date | null;
 }>;
 
+const TEAM_MANAGER_ROLES: readonly TeamRole[] = [TeamRole.owner, TeamRole.admin];
+
 function resolveMembershipCapabilityBasis(input: MembershipCapabilityInput) {
     const current = input.accountStatus === AccountStatus.active
         && input.membershipStatus === TeamMembershipStatus.active;
     const archived = input.teamArchivedAt !== null;
-    const manages = input.role === TeamRole.owner || input.role === TeamRole.admin;
+    const manages = TEAM_MANAGER_ROLES.includes(input.role);
     return { current, archived, manages, administersTeam: current && manages && !archived };
 }
 
@@ -43,6 +47,29 @@ export function resolveTeamMembershipCredentialCapabilities(input: MembershipCap
             && (basis.manages || input.role === TeamRole.member),
         manageCredentials: basis.administersTeam,
     };
+}
+
+export async function readTeamCredentialManagerIdsInTx(tx: Tx, teamId: string): Promise<string[]> {
+    return (await readTeamCredentialManagerIdsByTeamInTx(tx, [teamId])).get(teamId) ?? [];
+}
+
+export async function readTeamCredentialManagerIdsByTeamInTx(tx: Tx, teamIds: readonly string[]): Promise<Map<string, string[]>> {
+    const managers = new Map<string, string[]>();
+    for (const chunk of portableQueryChunks({ values: [...new Set(teamIds)], bindingsPerValue: 1, fixedBindings: TEAM_MANAGER_ROLES.length })) {
+        const memberships = await tx.teamMembership.findMany({
+            where: { teamId: { in: [...chunk] }, role: { in: [...TEAM_MANAGER_ROLES] } },
+            select: { teamId: true, accountId: true, role: true, status: true,
+                account: { select: { status: true } }, team: { select: { archivedAt: true } } },
+        });
+        for (const { teamId, accountId, role, status, account, team } of memberships) {
+            if (!resolveTeamMembershipCredentialCapabilities({ role, membershipStatus: status,
+                accountStatus: account.status, teamArchivedAt: team.archivedAt }).manageCredentials) continue;
+            const ids = managers.get(teamId) ?? [];
+            ids.push(accountId);
+            managers.set(teamId, ids);
+        }
+    }
+    return managers;
 }
 
 const NONE: TeamMembershipCapabilities = {

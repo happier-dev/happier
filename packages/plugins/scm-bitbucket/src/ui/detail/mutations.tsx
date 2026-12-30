@@ -405,7 +405,11 @@ function BitbucketReviewPublicationControls({
   );
 }
 
-/** Reply publication belongs to the Comments plane and selects only provider ids rendered there. */
+/**
+ * Reply publication belongs to the Comments plane and selects only provider ids rendered there. Without a proposal
+ * there is nothing to post and no control; a failed or further read of the proposals is said on its own, and what the
+ * last reply answered stays, because the proposal it posted leaves the list.
+ */
 export function BitbucketReviewCommentReplyControls({
   input,
   comments,
@@ -417,6 +421,7 @@ export function BitbucketReviewCommentReplyControls({
   const read = useProposals(input);
   const { proposals } = read;
   const [proposalId, setProposalId] = React.useState<string | null>(null);
+  const [answered, setAnswered] = React.useState(false);
   const action = useTriageReviewPublicationActionV1({
     forgeName: 'Bitbucket', readAnswer: readPublicationAnswer, onPublished: ({ complete }) => { if (complete) setProposalId(null); },
   });
@@ -442,36 +447,40 @@ export function BitbucketReviewCommentReplyControls({
     { baseRevision: null, headRevision: null, proposals: [proposal], verdict: null },
   );
   const payload = request === null ? null : { ...request, parentCommentId };
-  if (eligibleComments.length === 0) return null;
+  const offered = proposals.length > 0;
+  const readSpeaks = read.status === 'failed' || read.loadMore !== undefined;
+  if (eligibleComments.length === 0 || (!offered && !answered && !readSpeaks)) return null;
   return (
     <Stack gap="small">
-      <Text variant="label" valueKey="plugins.bitbucket.ui.mutations.review.replyTitle" fallback="Reply with a review proposal" />
-      <TriageReviewProposalReadState read={read} />
-      {proposals.length > 0 ? (
-        <Form.Select
-          label={text('plugins.bitbucket.ui.mutations.review.replyProposal', 'Reply proposal')}
-          options={proposals.map((candidate) => ({ value: candidate.id, label: candidate.body }))}
-          {...(proposalId === null ? {} : { value: proposalId })}
-          onChange={(value) => { if (typeof value === 'string') setProposalId(value); }}
-        />
+      {offered ? <Text variant="label" valueKey="plugins.bitbucket.ui.mutations.review.replyTitle" fallback="Reply with a review proposal" /> : null}
+      {readSpeaks ? <TriageReviewProposalReadState read={read} /> : null}
+      {offered ? (
+        <>
+          <Form.Select
+            label={text('plugins.bitbucket.ui.mutations.review.replyProposal', 'Reply proposal')}
+            options={proposals.map((candidate) => ({ value: candidate.id, label: candidate.body }))}
+            {...(proposalId === null ? {} : { value: proposalId })}
+            onChange={(value) => { if (typeof value === 'string') setProposalId(value); }}
+          />
+          <Form.Select
+            label={text('plugins.bitbucket.ui.mutations.review.replyComment', 'Comment to reply to')}
+            options={eligibleComments.map((comment) => ({
+              value: comment.id,
+              label: `${comment.author ?? text('plugins.bitbucket.ui.someone', 'Someone')}: ${comment.body}`,
+            }))}
+            {...(parentCommentId === null ? {} : { value: parentCommentId })}
+            onChange={(value) => { if (typeof value === 'string') setParentCommentId(value); }}
+          />
+          <Action.Control
+            title={text('plugins.bitbucket.ui.mutations.reviewReply.publish', 'Post reply')}
+            variant="secondary"
+            disabled={payload === null || action.mustReload}
+            action={REPLY_REVIEW_COMMENT_ACTION}
+            controller={action.controllerFor(() => payload, () => setAnswered(true))}
+          />
+        </>
       ) : null}
-      <Form.Select
-        label={text('plugins.bitbucket.ui.mutations.review.replyComment', 'Comment to reply to')}
-        options={eligibleComments.map((comment) => ({
-          value: comment.id,
-          label: `${comment.author ?? text('plugins.bitbucket.ui.someone', 'Someone')}: ${comment.body}`,
-        }))}
-        {...(parentCommentId === null ? {} : { value: parentCommentId })}
-        onChange={(value) => { if (typeof value === 'string') setParentCommentId(value); }}
-      />
-      <Action.Control
-        title={text('plugins.bitbucket.ui.mutations.reviewReply.publish', 'Post reply')}
-        variant="secondary"
-        disabled={payload === null || action.mustReload}
-        action={REPLY_REVIEW_COMMENT_ACTION}
-        controller={action.controllerFor(() => payload)}
-      />
-      {action.outcome}
+      {offered || answered ? action.outcome : null}
     </Stack>
   );
 }
@@ -740,15 +749,27 @@ function projectSettledCommentResolution(
 export function BitbucketCommentResolutionControls({
   input,
   comment,
+  onResolutionApplied,
 }: Readonly<{
   input: TriageDetailSurfaceInputV1;
   comment: BitbucketProjectedCommentRowV1;
+  onResolutionApplied: (commentId: string, resolution: BitbucketProjectedCommentRowV1['resolution']) => void;
 }>): React.ReactElement | null {
   const text = usePluginTranslation();
   const completeMutation = useTriagePostMutationCompletion();
   const { instance, localRef } = useTriageDetailRequest(input);
   const [resolveExecution, setResolveExecution] = React.useState<PluginActionExecution<unknown>>({ status: 'idle' });
   const [reopenExecution, setReopenExecution] = React.useState<PluginActionExecution<unknown>>({ status: 'idle' });
+
+  const applyConfirmedResolution = (settled: PluginActionExecution<unknown>) => {
+    if (settled.status === 'success') {
+      const parsed = BitbucketCommentResolutionResultV1Schema.safeParse(settled.result);
+      if (parsed.success && parsed.data.kind === 'applied') {
+        onResolutionApplied(comment.id, parsed.data.resolution);
+      }
+    }
+    void completeTriagePostMutationIfNeeded(completeMutation, settled, bitbucketCommentWriteMayHaveChangedProviderStateV1);
+  };
 
   const runResolve: PluginUiActionControlController = {
     prepare() {
@@ -758,7 +779,7 @@ export function BitbucketCommentResolutionControls({
     onSettled(execution) {
       const settled = projectPluginActionControlExecutionV1(execution, text);
       setResolveExecution(settled);
-      void completeTriagePostMutationIfNeeded(completeMutation, settled, bitbucketCommentWriteMayHaveChangedProviderStateV1);
+      applyConfirmedResolution(settled);
     },
   };
   const runReopen: PluginUiActionControlController = {
@@ -769,7 +790,7 @@ export function BitbucketCommentResolutionControls({
     onSettled(execution) {
       const settled = projectPluginActionControlExecutionV1(execution, text);
       setReopenExecution(settled);
-      void completeTriagePostMutationIfNeeded(completeMutation, settled, bitbucketCommentWriteMayHaveChangedProviderStateV1);
+      applyConfirmedResolution(settled);
     },
   };
 

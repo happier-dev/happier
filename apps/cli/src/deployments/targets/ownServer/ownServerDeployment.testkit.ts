@@ -1,5 +1,6 @@
+import { dockerLogFrame, dockerLogHeaders } from '@/daemon/local/services/launch/dockerLogBoundary.testkit';
 import { createHash, randomUUID } from 'node:crypto';
-import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { watch } from 'node:fs';
@@ -10,6 +11,7 @@ type DockerImageFixture = Readonly<{ image: DeploymentImageV1; archive: string; 
     archiveDirectory: string; manifest: string; configuration: string; containerd?: boolean }>;
 export type OwnServerDockerInvocation = Readonly<{
     args: readonly string[];
+    requestPath?: string;
     cwd: string;
     environmentKeys: readonly string[];
     dockerHostMatchesExpected?: boolean;
@@ -55,7 +57,12 @@ export async function createOwnServerDockerBoundary(directory: string, options?:
     const failuresPath = join(directory, 'docker-failures.jsonl');
     await writeFile(failuresPath, '');
     const require = createRequire(import.meta.url);
-    await writeFile(executablePath, `#!${process.execPath}\nconst tar = require(${JSON.stringify(require.resolve('tar'))});\nconst yaml = require(${JSON.stringify(require.resolve('yaml'))});\n` + String.raw`
+    await writeFile(executablePath, `#!${process.execPath}
+// A test starts this program hundreds of times, and most calls need neither package.
+const whenUsed = id => new Proxy({}, { get: (_, key) => require(id)[key] });
+const tar = whenUsed(${JSON.stringify(require.resolve('tar'))});
+const yaml = whenUsed(${JSON.stringify(require.resolve('yaml'))});
+` + String.raw`
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -76,6 +83,7 @@ while (rootOffset < nativeArgs.length) {
     break;
 }
 const args = nativeArgs.slice(rootOffset);
+const directServiceCommand = args[0] === 'exec' && args[1] === '--env' && args[2]?.startsWith('HAPPIER_COMMAND_ID=');
 function appendFixtureLog(name, entry) {
     // Observers can finish while the test removes the fixture. Never recreate
     // its logs after the owning temporary directory has started closing.
@@ -195,8 +203,9 @@ const globalEnvFile = args.includes('--env-file') ? args[args.indexOf('--env-fil
 const nativeEnvironment = { ...(globalEnvFile ? parseEnvironment(globalEnvFile) : {}), ...process.env,
     ...(args.includes('--project-name') ? { COMPOSE_PROJECT_NAME: projectName } : {}) };
 const interpolate = (value, environment = nativeEnvironment) => typeof value === 'string'
-    ? value.replace(/\$\$|\$\{([A-Z_][A-Z0-9_]*)(?::\?[^}]*)?\}/g, (token, name) => {
+    ? value.replace(/\$\$|\$\{([A-Z_][A-Z0-9_]*)(?::\?[^}]*|:-([^}]*))?\}/g, (token, name, fallback) => {
         if (token === '$$') return '$';
+        if (fallback !== undefined) return environment[name] || fallback;
         if (token.includes(':?') && !environment[name]) {
             // compose-go MissingRequiredError: retain its native diagnostic at
             // the process boundary, including an arbitrary private reason.
@@ -272,7 +281,9 @@ const ensureNetworks = (model, project) => {
             Labels: { 'com.docker.compose.project': project, 'com.docker.compose.network': key }, Containers: {} });
     }
 };
-if (args[0] === 'system' && args[1] === 'dial-stdio') {
+if (args[0] === 'system' && args[1] === 'dial-stdio' && state.nativeInventoryUnavailable) {
+    process.exitCode = 1;
+} else if (args[0] === 'system' && args[1] === 'dial-stdio') {
     // The production owner consumes Engine HTTP events over this native transport.
     // Mock only that native transport, retaining real HTTP framing and processes.
     let ready = false;
@@ -300,6 +311,39 @@ if (args[0] === 'system' && args[1] === 'dial-stdio') {
     const watcher = fs.watch(__dirname, (_, file) => { if (String(file) === 'docker-state.json') changed(); });
     process.stdin.once('data', request => {
         const url = new URL(request.toString().split(' ')[1], 'http://docker');
+        const logId = /^\/containers\/([a-f0-9]{64})\/logs$/.exec(url.pathname)?.[1];
+        if (logId) {
+            if (url.searchParams.get('stdout') !== '1' || url.searchParams.get('stderr') !== '1') {
+                throw new Error('fixture_log_requires_both_channels');
+            }
+            appendFixtureLog('docker-invocations.jsonl', { args: nativeArgs, cwd: process.cwd(),
+                environmentKeys: Object.keys(process.env), files: [], requestPath: url.pathname });
+            watcher.close();
+            const frame = ${dockerLogFrame.toString()};
+            const emit = () => {
+                const current = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+                if (!current.containers.some(row => row.Id === logId)) {
+                    process.stdout.end('HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n');
+                } else {
+                    process.stdout.write(${JSON.stringify(dockerLogHeaders)});
+                    const output = current.logs?.[logId] ?? { stdout: 's0 deployment diagnostic\n', stderr: '' };
+                    if (output.stdout) process.stdout.write(frame('stdout', output.stdout));
+                    if (output.stderr) process.stdout.write(frame('stderr', output.stderr));
+                    process.stdout.end();
+                }
+                process.stdin.destroy();
+            };
+            if (state.holdLogs) {
+                let emitted = false;
+                const release = () => {
+                    if (emitted || JSON.parse(fs.readFileSync(statePath, 'utf8')).holdLogs) return;
+                    emitted = true; pending.close(); emit();
+                };
+                const pending = fs.watch(__dirname, (_, file) => { if (String(file) === 'docker-state.json') release(); });
+                release();
+            } else emit();
+            return;
+        }
         if (url.pathname === '/system/df') {
             if (JSON.stringify(url.searchParams.getAll('type').sort()) !== JSON.stringify(['build-cache', 'image', 'volume'])) {
                 throw new Error('fixture_requires_storage_only_disk_usage');
@@ -484,7 +528,7 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
     if (files.length !== 1) throw new Error('fixture_compose_file_required');
     if (args.includes('--variables')) {
         const variables = {};
-        files[0].content.replace(/\$\$|\$\{([A-Z_][A-Z0-9_]*)(?::\?[^}]*)?\}/g, (token, name) => {
+        files[0].content.replace(/\$\$|\$\{([A-Z_][A-Z0-9_]*)(?::[?-][^}]*)?\}/g, (token, name) => {
             if (name) variables[name] = { required: token.includes(':?') };
             return token;
         });
@@ -641,14 +685,17 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
     ensureNetworks(model, project);
     const incarnation = state.recreateContainerIds ? '/up-' + (state.incarnation = (state.incarnation || 0) + 1) : '';
     const retainedVolumeMounts = state.retainContainersForVolumeNameOnlyChanges === true;
-    const selected = retainedVolumeMounts && args.includes('--no-deps') ? args.slice(args.indexOf('--pull') + 2) : undefined;
+    const scaleIndex = args.indexOf('--scale');
+    const scale = scaleIndex < 0 ? undefined : args[scaleIndex + 1].split('=');
+    const selected = scale ? [args.at(-1)]
+        : retainedVolumeMounts && args.includes('--no-deps') ? args.slice(args.indexOf('--pull') + 2) : undefined;
     state.containers = [...state.containers.filter(row => row.Config.Labels['com.docker.compose.project'] !== project
         || selected && !selected.includes(row.Config.Labels['com.docker.compose.service'])),
         ...Object.entries(model.services).flatMap(([service, definition]) => {
         if (selected && !selected.includes(service)) return [];
         const image = imageFor(definition.image);
         if (!image || definition.build !== undefined || definition.pull_policy !== 'never') throw new Error('fixture_unpinned_image');
-        return Array.from({ length: definition.deploy?.replicas ?? 1 }, (_, replica) => {
+        return Array.from({ length: service === scale?.[0] ? Number(scale[1]) : definition.scale ?? definition.deploy?.replicas ?? 1 }, (_, replica) => {
             const volumeIdentity = (definition.volumes || []).filter(mount => mount.type === 'volume')
                 .map(mount => model.volumes[mount.source].name).join('/');
             const id = hash(project + '/' + service + '/' + definition.image + (replica ? '/'+replica : '') + volumeIdentity
@@ -660,12 +707,15 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
                 && row.Config.Labels['com.docker.compose.container-number'] === String(replica + 1));
             // Compose v5.6 retains a container when only the top-level volume
             // name changes, unless recreation is explicit.
-            const retained = retainedVolumeMounts && (!args.includes('--force-recreate') || state.retainStaleVolumeBinding === volumeIdentity)
+            const retained = args.includes('--no-recreate') ? replaced
+                : retainedVolumeMounts && (!args.includes('--force-recreate') || state.retainStaleVolumeBinding === volumeIdentity)
                 ? state.containers.find(row =>
                 row.Config.Labels['com.docker.compose.project'] === project
                 && row.Config.Labels['com.docker.compose.service'] === service
                 && row.Config.Labels['com.docker.compose.container-number'] === String(replica + 1)
                 && row.Image === image.nativeId) : undefined;
+            const configuredRestart = definition.deploy?.restart_policy?.condition ?? definition.restart ?? 'no';
+            const restart = configuredRestart === 'any' ? 'always' : configuredRestart === 'none' ? 'no' : configuredRestart;
             return { Id: retained ? retained.Id : id, Name: '/' + project + '-' + service + '-' + (replica + 1), Image: image.nativeId,
             Config: { Labels: { 'com.docker.compose.project': project, 'com.docker.compose.service': service,
                 'com.docker.compose.project.working_dir': args[args.indexOf('--project-directory') + 1],
@@ -675,10 +725,10 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
                 Env: Object.entries(definition.environment || {}).map(([name, value]) => name + '=' + value),
                 StopTimeout: definition.stop_grace_period === undefined ? undefined
                     : Number(String(definition.stop_grace_period).replace(/s$/, '')) },
-            HostConfig: { RestartPolicy: { Name: definition.restart || 'no', MaximumRetryCount: 0 },
+            HostConfig: { RestartPolicy: retained?.HostConfig.RestartPolicy ?? { Name: restart, MaximumRetryCount: 0 },
                 Memory: 0, CpuShares: 0 },
             State: { Status: state.imageExit?.[image.image.configDigest] ? 'exited'
-                : args.includes('--no-start') ? retained?.State.Status ?? 'created' : 'running',
+                : args.includes('--no-start') ? retained?.State.Status ?? previous?.State.Status ?? 'created' : 'running',
                 ExitCode: state.imageExit?.[image.image.configDigest] ?? 0,
                 Health: definition.healthcheck?.disable ? undefined
                     : { Status: state.imageHealth[image.image.configDigest] || state.health[service] || 'healthy' } },
@@ -820,6 +870,16 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
         const watcher = fs.watch(__dirname, (_, file) => { if (String(file) === 'docker-state.json') release(); });
         release();
     } else finish();
+} else if (args[0] === 'update' && args[1]?.startsWith('--restart=')) {
+    const selected = state.containers.filter(row => args.slice(2).includes(row.Id));
+    if (selected.length !== args.length - 2) throw new Error('fixture_missing_update_container');
+    for (const row of selected) row.HostConfig.RestartPolicy.Name = args[1].slice('--restart='.length);
+    save();
+} else if (args[0] === 'container' && args[1] === 'start') {
+    const selected = state.containers.filter(row => args.slice(2).includes(row.Id));
+    if (selected.length !== args.length - 2) throw new Error('fixture_missing_start_container');
+    for (const row of selected) row.State.Status = 'running';
+    save();
 } else if (args[0] === 'restart') {
     const selected = state.containers.filter(row => args.slice(1).includes(row.Id));
     if (!selected.length || selected.length !== args.length - 1) throw new Error('fixture_missing_restart_container');
@@ -841,17 +901,23 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
         writeOperation(started.output);
     }
     process.exitCode = started.exitCode;
-} else if (args[0] === 'compose' && (args.includes('exec') || args.includes('run'))) {
+} else if (args[0] === 'exec' && args[2] === '/bin/sh' && args[3] === '-c'
+    && args[5] === 'happier-stop' && state.commandOutcome?.stopWithoutShell) {
+    process.stderr.write('exec: "/bin/sh": executable file not found');
+    process.exitCode = 127;
+} else if (directServiceCommand || (args[0] === 'compose' && (args.includes('exec') || args.includes('run')))) {
     const mode = args.includes('exec') ? 'exec' : 'run';
     const offset = args.indexOf(mode);
     const shell = mode === 'exec' && args[offset + 1] === '-it' && args[offset + 3] === '/bin/sh'
         && args.length === offset + 4;
-    if (!shell && (!args.includes('-T') || args.includes('-it') || mode === 'run'
+    if (!directServiceCommand && !shell && (!args.includes('-T') || args.includes('-it') || mode === 'run'
         && (!args.includes('--rm') || !args.includes('--no-deps') || args.includes('--no-build')
             || args[args.indexOf('--pull') + 1] !== 'never'))) throw new Error('fixture_unsafe_finite_command');
     const outcome = state.commandOutcome || {};
     const runModel = mode === 'run' ? loadNativeModel(files[0]) : undefined;
-    let serviceIndex = mode === 'run' ? args.indexOf('--no-deps') + 1 : offset + 2;
+    let serviceIndex = directServiceCommand ? offset + 3 : mode === 'run' ? args.indexOf('--no-deps') + 1 : offset + 2;
+    const nativeContainer = directServiceCommand ? state.containers.find(row => row.Id === args[serviceIndex] && row.State.Status === 'running') : undefined;
+    if (directServiceCommand && !nativeContainer) throw new Error('fixture_missing_service_command_container');
     const environmentOverrides = new Map();
     while (args[serviceIndex] === '--env') {
         const name = args[serviceIndex + 1];
@@ -890,7 +956,7 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
     if (outcome.environmentKey) {
         const project = args[args.indexOf('--project-name') + 1];
         const service = args[serviceIndex];
-        const container = state.containers.find(row => row.Config.Labels['com.docker.compose.project'] === project
+        const container = nativeContainer ?? state.containers.find(row => row.Config.Labels['com.docker.compose.project'] === project
             && row.Config.Labels['com.docker.compose.service'] === service && row.State.Status === 'running');
         const value = environmentOverrides.has(outcome.environmentKey) ? environmentOverrides.get(outcome.environmentKey)
             : mode === 'exec' ? container?.Config.Env.find(entry => entry.startsWith(outcome.environmentKey + '='))
@@ -930,8 +996,13 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
         release();
     } else complete();
 } else if (args[0] === 'ps') {
+    if (state.nativeInventoryUnavailable) {
+        process.stderr.write('Cannot connect to the Docker daemon');
+        process.exit(1);
+    }
     const filters = args.flatMap((arg, index) => arg === '--filter' ? [args[index + 1]] : []);
     const includesNetwork = filters.some(filter => filter.startsWith('network='));
+    const statuses = filters.filter(filter => filter.startsWith('status=')).map(filter => filter.slice('status='.length));
     const relays = includesNetwork ? Object.values(state.privateRelays || {}).flatMap(relay => {
         const network = state.networks.find(row => row.Id === relay.networkId);
         return network ? [{ Id: relay.id, Mounts: [], State: { Running: relay.running },
@@ -939,8 +1010,9 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
             NetworkSettings: { Networks: { [network.Name]: { NetworkID: network.Id } } } }] : [];
     }) : [];
     const rows = [...state.containers, ...(state.nativeCaddy && includesNetwork ? [state.nativeCaddy] : []), ...relays];
-    write(rows.filter(row => (args.includes('--all') || row.State.Status === 'running' || row.State.Running === true) && filters.every(filter => {
-        if (filter.startsWith('status=')) return row.State.Status === filter.slice('status='.length);
+    write(rows.filter(row => (args.includes('--all') || row.State.Status === 'running' || row.State.Running === true)
+        && (!statuses.length || statuses.includes(row.State.Status)) && filters.every(filter => {
+        if (filter.startsWith('status=')) return true;
         if (filter.startsWith('volume=')) return row.Mounts.some(mount => mount.Name === filter.slice('volume='.length));
         if (filter.startsWith('id=')) return row.Id === filter.slice('id='.length);
         if (filter.startsWith('network=')) return Object.entries(row.NetworkSettings.Networks).some(([name, attachment]) =>
@@ -1022,7 +1094,7 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
     });
 } else if (args[0] === 'stats') {
     for (const row of state.containers.filter(row => args.includes(row.Id) && row.State.Status === 'running')) {
-        write(JSON.stringify({ ID: row.Id, CPUPerc: '--', MemUsage: state.accounting ? state.accounting.memoryBytes+'B / --' : '-- / --' })+'\n');
+        write(JSON.stringify({ ID: row.Id, CPUPerc: state.cpuPercent === undefined ? '--' : state.cpuPercent+'%', MemUsage: state.accounting ? state.accounting.memoryBytes+'B / --' : '-- / --' })+'\n');
     }
 } else if (args[0] === 'inspect' && args[1] === '--type' && args[2] === 'container') {
     const emit = () => {
@@ -1116,8 +1188,11 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
         process.stderr.write('Docker could not remove the candidate\n');
         process.exitCode = 1; return;
     }
-    if (args.includes('--volumes')) throw new Error('fixture_volume_removal_denied');
     const rmResult = withStateLock(current => {
+        if (args.includes('--volumes') && current.containers.some(row =>
+            args.includes(row.Id) && !row.Config?.Labels?.['happier.operation'])) {
+            throw new Error('fixture_volume_removal_denied');
+        }
         if (!args.includes('--force') && current.containers.some(row => args.includes(row.Id) && row.State.Status === 'running')) {
             return { blocked: true };
         }
@@ -1256,6 +1331,11 @@ else throw new Error('fixture_unexpected_docker_command:' + JSON.stringify(args)
             const state = JSON.parse(await readFile(statePath, 'utf8')) as Record<string, unknown>;
             state.loseImageRemovalAcknowledgement = lose; await writeState(state);
         },
+        async setNativeInventoryUnavailable(unavailable: boolean) {
+            const state = JSON.parse(await readFile(statePath, 'utf8')) as Record<string, unknown>;
+            state.nativeInventoryUnavailable = unavailable;
+            await writeState(state);
+        },
         async setImageAliasInventoryUnavailable(unavailable: boolean) {
             const state = JSON.parse(await readFile(statePath, 'utf8')) as Record<string, unknown>;
             state.imageAliasInventoryUnavailable = unavailable; await writeState(state);
@@ -1383,6 +1463,7 @@ else throw new Error('fixture_unexpected_docker_command:' + JSON.stringify(args)
         },
         async setCommandOutcome(outcome: Readonly<{ stdout?: string; stderr?: string; exitCode?: number; environmentKey?: string; hold?: boolean;
             loseExitAcknowledgement?: boolean;
+            stopWithoutShell?: boolean;
             expectedEnvironmentValue?: string;
             expectedRunImageConfigDigest?: string;
             expectedServiceValues?: Readonly<{ environment?: Readonly<Record<string, string>>; labels?: Readonly<Record<string, string>>;
@@ -1479,9 +1560,17 @@ else throw new Error('fixture_unexpected_docker_command:' + JSON.stringify(args)
             return state.networks.filter(network => project === undefined || network.Labels['com.docker.compose.project'] === project)
                 .map(network => network.Id);
         },
-        async stopCurrentContainers() {
-            const state = JSON.parse(await readFile(statePath, 'utf8')) as { containers: Array<{ State: { Status: string } }> };
-            for (const row of state.containers) row.State.Status = 'exited';
+        async setCpuPercent(cpuPercent: number) {
+            const state = JSON.parse(await readFile(statePath, 'utf8')) as Record<string, unknown>;
+            await writeState({ ...state, cpuPercent });
+        },
+        async stopCurrentContainers(service?: string) {
+            const state = JSON.parse(await readFile(statePath, 'utf8')) as { containers: Array<{
+                Config: { Labels: Record<string, string> }; State: { Status: string };
+            }> };
+            for (const row of state.containers) {
+                if (service === undefined || row.Config.Labels['com.docker.compose.service'] === service) row.State.Status = 'exited';
+            }
             await writeState(state);
         },
         async holdOperationConstruction() {
@@ -1576,7 +1665,10 @@ else throw new Error('fixture_unexpected_docker_command:' + JSON.stringify(args)
                     const read = async () => {
                         try {
                             const relay = await readPrivateRelay(hostname);
-                            if (relay?.running) resolve(join(relay.directory, 'forward.sock'));
+                            if (relay?.running) {
+                                const path = join(relay.directory, 'forward.sock');
+                                if ((await stat(path).catch(() => undefined))?.isSocket()) resolve(path);
+                            }
                         } catch (error) {
                             reject(error);
                         }
@@ -1608,7 +1700,7 @@ else throw new Error('fixture_unexpected_docker_command:' + JSON.stringify(args)
             return (await readFile(invocationsPath, 'utf8')).trim().split('\n').filter(Boolean)
                 .map(line => JSON.parse(line) as OwnServerDockerInvocation);
         },
-        async changeNativeHealth(service: string, health: 'healthy' | 'unhealthy' | 'not_reported') {
+        async changeNativeHealth(service: string, health: 'starting' | 'healthy' | 'unhealthy' | 'not_reported') {
             const state = JSON.parse(await readFile(statePath, 'utf8')) as { health: Record<string, string> };
             state.health[service] = health;
             await writeState(state);

@@ -87,19 +87,7 @@ describe('getOrCreateSessionByTag creation placement transport', () => {
       data: {
         created: true,
         organizationPlacement,
-        session: {
-          id: 'session-1',
-          seq: 0,
-          createdAt: 1,
-          updatedAt: 1,
-          active: true,
-          activeAt: 1,
-          metadata: '{}',
-          metadataVersion: 0,
-          agentState: null,
-          agentStateVersion: 0,
-          dataEncryptionKey: null,
-        },
+        session: createSessionRecordFixture({ id: 'session-1', encryptionMode: 'plain' }),
       },
     } as never);
 

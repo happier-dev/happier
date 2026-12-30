@@ -95,7 +95,7 @@ export const HomePeopleCollectionRail = React.memo(function HomePeopleCollection
         && binding.state.projection.capabilities.manageAccounts;
     const [query, setQuery] = React.useState('');
     const roster = useHomeAccountRoster(scope, canList);
-    const search = useHomeAccountSearch(scope, query, canList);
+    const search = useHomeAccountSearch(scope, query, canList, { hidePreviousRowsOnFailure: true });
     // On a Home that sells plans, its owner sees each person's plan (the Billing page's rule): one plan read per loaded page.
     const features = useHomeConsoleFeatures(props.serverId);
     const billingOn = canList && binding.kind === 'bound' && binding.state.kind === 'ready'
@@ -176,6 +176,7 @@ export const HomePeopleCollectionRail = React.memo(function HomePeopleCollection
                     failure={rosterFailure}
                     fallback={t('homeGovernance.overviewPage.peopleFailed')}
                     reload={roster.reload}
+                    retry={roster.retry}
                     serverId={props.serverId}
                 />
             ));

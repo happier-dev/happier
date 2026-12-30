@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { optional } from 'zod/mini';
 import { HostedTermsAcceptanceSchema } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
-import { growthCloudImportPageSchema, growthIndexNowResultSchema, growthIndexNowRetryInputSchema, growthPlacementAdmissionRefusalSchema, growthPlacementRevisionSchema,
+import { growthBingObservationSchema, growthCloudImportPageSchema, growthIndexNowResultSchema, growthIndexNowRetryInputSchema, growthPlacementAdmissionRefusalSchema, growthPlacementRevisionSchema,
     growthPlacementWriteResultSchema, growthRowKindSchema, growthSeoCrawlAdmissionSchema, growthSiteEraseResultSchema,
     growthSiteRowSelectionSchema, growthSiteRowsCountSchema, growthSiteRowsPageSchema, growthSpeedInputSchema, growthSpeedRefusalSchema, growthSpeedResultSchema } from '@happier-dev/protocol/growth/growthPlacementV1';
 
@@ -12,6 +12,7 @@ import { HostedGrowthPlacementPlanError } from '@/app/plans/accountPlanEntitleme
 import {
     createHostedGrowthStore,
     growthPlacementDestinationSchema,
+    growthPlacementMachineNotFoundSchema,
     growthPlacementRecordSchema,
     growthPlacementResultSchema,
     growthPlacementTransferSchema,
@@ -71,7 +72,7 @@ export function growthPlacementRoutes(app: Fastify): void {
             return reply.code(202).send({ ok: true, automationId: run.automationId, runId: run.id });
         } catch (error) {
             if (error instanceof AutomationRunTargetUnavailableError) {
-                return reply.code(409).send({ ok: false, error: error.code === 'seo_crawl_definition_changed'
+                return reply.code(409).send({ ok: false, error: error.code === 'seo_crawl_definition_changed' || error.code === 'feature_disabled'
                     ? error.code : 'placement_conflict' });
             }
             if (error instanceof AutomationDisabledError) {
@@ -158,6 +159,18 @@ export function growthPlacementRoutes(app: Fastify): void {
         return reply.code(200).send({ count });
     });
 
+    app.post('/v1/growth/sites/:siteId/placement/bing-observation', {
+        preHandler: app.authenticate,
+        schema: {
+            params: z.strictObject({ siteId: z.string().min(1) }),
+            body: z.strictObject({ revision: growthPlacementRevisionSchema, observation: growthBingObservationSchema }),
+            response: { 200: growthPlacementWriteResultSchema.options[0], 409: growthPlacementWriteResultSchema.options[1] },
+        },
+    }, async (request, reply) => {
+        const result = await createHostedGrowthStore(request.userId).writeBingObservation(
+            request.params.siteId, request.body.revision, request.body.observation);
+        return reply.code(result.ok ? 200 : 409).send(result);
+    });
     app.post('/v1/growth/sites/:siteId/placement/cloud-import-page', {
         preHandler: app.authenticate,
         schema: {
@@ -192,14 +205,13 @@ export function growthPlacementRoutes(app: Fastify): void {
             params: z.strictObject({ siteId: z.string().min(1) }),
             body: z.strictObject({ destination: machineDestination }),
             response: { 200: growthPlacementResultSchema.options[0],
-                404: z.object({ ok: z.literal(false), error: z.literal('machine_not_found') }),
+                404: growthPlacementMachineNotFoundSchema,
                 409: growthPlacementResultSchema.options[1] },
         },
     }, async (request, reply) => {
-        if (!await db.machine.findFirst({ where: { id: request.body.destination.machineId, accountId: request.userId },
-            select: { id: true } })) return reply.code(404).send({ ok: false, error: 'machine_not_found' });
         const result = await createHostedGrowthStore(request.userId).createPlacement(
             request.params.siteId, request.body.destination);
+        if (!result.ok && result.error === 'machine_not_found') return reply.code(404).send(result);
         return reply.code(result.ok ? 200 : 409).send(result);
     });
 
@@ -216,13 +228,13 @@ export function growthPlacementRoutes(app: Fastify): void {
             response: {
                 200: growthPlacementResultSchema.options[0],
                 403: growthPlacementAdmissionRefusalSchema,
-                404: z.object({ ok: z.literal(false), error: z.literal('machine_not_found') }),
+                404: growthPlacementMachineNotFoundSchema,
                 409: growthPlacementResultSchema.options[1],
             },
         },
     }, async (request, reply) => {
-        const { machineId } = request.body.destination;
-        if (machineId !== undefined && !await db.machine.findFirst({
+        const { kind, machineId } = request.body.destination;
+        if (kind === 'cloud' && machineId !== undefined && !await db.machine.findFirst({
             where: { id: machineId, accountId: request.userId },
             select: { id: true },
         })) return reply.code(404).send({ ok: false, error: 'machine_not_found' });
@@ -231,6 +243,7 @@ export function growthPlacementRoutes(app: Fastify): void {
         try {
             const result = await store.moveSitePlacement({ siteId: request.params.siteId, ...request.body,
                 termsAcceptance: isPresentUserAuthTokenKind(request.authTokenKind) ? request.body.termsAcceptance : undefined });
+            if (!result.ok && result.error === 'machine_not_found') return reply.code(404).send(result);
             if (!result.ok) return reply.code(409).send(result);
             return reply.code(200).send(result);
         } catch (error) {

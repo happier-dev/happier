@@ -156,6 +156,11 @@ function withFocusedGroup(details: PaneDetailsState, targetGroupId?: string | nu
                 ?? ROOT_GROUP_ID;
 }
 
+function asDestinationGroupTab(tab: DetailsTabState): ReturnType<typeof asGroupTab> {
+    const groupTab = asGroupTab(tab);
+    return tab.presentation ? { ...groupTab, preview: false } : groupTab;
+}
+
 function removePreviewTabsFromGroup(
     details: PaneDetailsState,
     groupId: string,
@@ -181,7 +186,7 @@ function removePreviewTabsFromGroup(
         const id = group.tabKeys[index]!;
         const tab = getOwnDetailsWorkspaceRecordEntry(details.tabsByKey, id);
         if (!tab) continue;
-        groupTabs[id] = tab.presentation ? { ...asGroupTab(tab), preview: false } : asGroupTab(tab);
+        groupTabs[id] = asDestinationGroupTab(tab);
     }
     const previewResult = removeGroupPreviewTabs(asTabGroup(group), groupTabs, exceptTabKey);
     const removedKeys = previewResult.removedTabIds;
@@ -359,24 +364,20 @@ export function applyOpenDetailsTab(
         if (
             details.isOpen === true
             && details.focusedGroupId === existingGroupId
+            && (details.maximizedGroupId === null || details.maximizedGroupId === existingGroupId)
             && existingGroup.activeTabKey === params.tab.key
             && arePaneStateJsonValuesEqual(existing, nextTabState)
         ) {
             return details;
         }
-        return cleanupDetailsState({
+        return cleanupDetailsState(applySetActiveDetailsTab({
             ...details,
             isOpen: true,
-            focusedGroupId: existingGroupId,
             tabsByKey: {
                 ...details.tabsByKey,
                 [params.tab.key]: nextTabState,
             },
-            groupsById: {
-                ...details.groupsById,
-                [existingGroupId]: asDetailsGroup(activateGroupTab(asTabGroup(existingGroup), params.tab.key)),
-            },
-        });
+        }, params.tab.key));
     }
 
     if (params.openAs === 'preview') {
@@ -750,12 +751,12 @@ export function applySplitDetailsGroup(
 
 export function applyMoveDetailsTabToGroup(
     detailsState: PaneDetailsState,
-    params: Readonly<{ tabKey: string; targetGroupId: string }>,
+    params: Readonly<{ tabKey: string; targetGroupId: string; beforeTabKey?: string | null }>,
 ): PaneDetailsState {
     const sourceGroupId = findGroupIdByTabKey(detailsState, params.tabKey);
     if (!sourceGroupId) return detailsState;
     if (!getOwnDetailsWorkspaceRecordEntry(detailsState.groupsById, params.targetGroupId)) return detailsState;
-    if (sourceGroupId === params.targetGroupId) {
+    if (sourceGroupId === params.targetGroupId && params.beforeTabKey === undefined) {
         return applySetActiveDetailsTab(detailsState, params.tabKey);
     }
 
@@ -772,10 +773,10 @@ export function applyMoveDetailsTabToGroup(
         for (let index = 0; index < targetGroup.tabKeys.length; index += 1) {
             const id = targetGroup.tabKeys[index]!;
             const tab = getOwnDetailsWorkspaceRecordEntry(details.tabsByKey, id);
-            if (tab) groupTabs[id] = asGroupTab(tab);
+            if (tab) groupTabs[id] = asDestinationGroupTab(tab);
         }
     }
-    const moved = moveGroupTab(asTabGroup(sourceGroup), asTabGroup(targetGroup), asGroupTab(movingTab), groupTabs);
+    const moved = moveGroupTab(asTabGroup(sourceGroup), asTabGroup(targetGroup), asGroupTab(movingTab), groupTabs, params.beforeTabKey);
     let nextTabsByKey: Readonly<Record<string, DetailsTabState>> = details.tabsByKey;
     let nextTabState: Readonly<Record<string, unknown>> = details.tabState;
     if (moved.replacedPreviewTabIds.length > 0) {

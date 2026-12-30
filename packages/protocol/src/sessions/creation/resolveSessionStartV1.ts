@@ -11,12 +11,14 @@ import type { ResolvedRoleV1 } from '../../prompts/roles/rolesV1.js';
 import type { RoleSelectionRefusalV1 } from '../../prompts/roles/resolveRoleSelectionV1.js';
 import { readRoleEngineSessionModelSelectionV1 } from '../../prompts/roles/roleArtifactV1.js';
 import { qualifiedPurposeKey } from '../../connect/connectedAccountPurposeBindings.js';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '../../providers/catalog/reasoningEffort.js';
 import type { SessionModelSelection } from '../../providers/selection/schemas.js';
 import { mergeSessionCapabilitySelectionsV1, type SessionCapabilitySelectionV1 } from '../../reach/sessionCapabilitySelectionV1.js';
 import { resolvePermissionPrivilegeOrdinal } from '../../actions/permissionPrivilege.js';
 import { parseAgentPermissionIntentV1Alias, type AgentPermissionIntentV1 } from '../../runtime/permissionIntentV1.js';
 import type { AgentSessionConfigurationSnapshotV1 } from '../../runtime/agentSessionConfigurationV1.js';
-import { prepareTargetKeyedManagedSessionDefaults, type ManagedSessionDefaultsContext } from '../../teams/managedDefaults.js';
+import { isManagedSessionStartChoiceSourceV1, prepareTargetKeyedManagedSessionDefaults, type LeveledSettingNearerLayerV1, type ManagedDefaultDecision, type ManagedSessionDefaultsContext } from '../../teams/managedDefaults.js';
+import type { LeveledSettingChoicesV1 } from '../../teams/leveledSettingsV1.js';
 import type { ManagedConnectedServiceDefaultV1, ManagedSessionPlacementV1 } from '../../teams/managedSessionDefaultsV1.js';
 import type { ProjectSessionDefaultsContextSelectionV1 } from '../../projects/projectSessionDefaultsSelectionV1.js';
 import type { SecretReferenceOverlayV1 } from '../../profiles/secretReferenceOverlayV1.js';
@@ -24,11 +26,12 @@ import { isLaunchProfileV2, type AiLaunchProfile } from '../../profiles/read.js'
 import { getProfileDefaultBackendTarget, isProfileCompatibleWithBackendTarget, type ProfileCompatibilitySummary } from '../../profiles/profileCompatibility.js';
 import { resolveLaunchProfilePlacementDirectoryIntentV1, type LaunchProfileCheckoutPreferenceV1 } from '../../profiles/launchPreferencesV1.js';
 import type { TranscriptToolCalls } from '../metadata/transcriptToolCalls.js';
-import { resolveSessionSetupConnectedServicesV1, type SessionStartConnectedServiceFactsV1, type SessionStartConnectedServiceOverridesV1 } from './sessionStartConnectedServicesV1.js';
+import { resolveSessionSetupConnectedServicesV1, type SessionStartConnectedServiceFactsV1, type SessionStartConnectedServiceOverridesV1, type SessionStartConnectedAccountLayersV1 } from './sessionStartConnectedServicesV1.js';
 import type { SessionSetupBodyV1, SessionPresetStartsAsV1Schema } from './sessionSetupBodyV1.js';
 import type { SessionDirectoryIntentV1 } from './sessionDirectoryIntentV1.js';
 import type { SessionPlacementSelectionV1, SessionSpawnPresetPlacementV1 } from './sessionPlacementSelectionV1.js';
 import type { SessionExecutionTargetV1 } from './sessionExecutionTargetV1.js';
+import type { SessionStartComposerSourcesV1, SessionStartProvenanceV1 } from './sessionStartProvenanceV1.js';
 import type { z } from '../../zodRuntimePolicy.js';
 
 /** Computed by the caller's Agent catalog. key includes a configured definition when present. */
@@ -120,6 +123,7 @@ type StartChoicesV1 = Readonly<{
   checkout?: LaunchProfileCheckoutPreferenceV1;
   placement?: ManagedSessionPlacementV1 | SessionSpawnPresetPlacementV1 | Extract<SessionPlacementSelectionV1, { kind: 'in_place' }>;
   connectedServices?: readonly ManagedConnectedServiceDefaultV1[];
+  settings?: LeveledSettingChoicesV1;
 }>;
 
 type StartSelectionSourceV1 = 'composer' | 'preset' | 'row' | 'role' | 'parent' | 'project' | 'account';
@@ -137,13 +141,16 @@ export function readSessionStartTargetChoiceV1<Target>(layers: Readonly<{
     ['role', layers.role], ['parent', layers.parent]);
 }
 
+function permissionIntent(value: string | undefined): AgentPermissionIntentV1 | undefined {
+  return parseAgentPermissionIntentV1Alias(value ?? '') ?? undefined;
+}
+
 /** Select the authored permission intent before the managed owner applies locks and defaults. */
 export function readSessionStartPermissionChoiceV1(layers: Readonly<{
   composer?: string; preset?: string; row?: string; parent?: string;
 }>): StartSelectionV1<AgentPermissionIntentV1> | undefined {
-  const intent = (value: string | undefined) => parseAgentPermissionIntentV1Alias(value ?? '') ?? undefined;
-  return choice(['composer', intent(layers.composer)], ['preset', intent(layers.preset)],
-    ['row', intent(layers.row)], ['parent', intent(layers.parent)]);
+  return choice(['composer', permissionIntent(layers.composer)], ['preset', permissionIntent(layers.preset)],
+    ['row', permissionIntent(layers.row)], ['parent', permissionIntent(layers.parent)]);
 }
 
 /** Whether a new Session works in the folder itself or in a new worktree of it. */
@@ -163,14 +170,18 @@ function fixedPlacement(setup: Setup | undefined): ManagedSessionPlacementV1 | u
 
 export type ResolveSessionStartV1Input = Readonly<{
   composer: StartChoicesV1;
+  composerSources?: SessionStartComposerSourcesV1;
   initialTriggers?: readonly SessionInitialTriggerV1[];
   suppressInheritedAutomations?: boolean;
   preset?: SessionStartPresetV1;
+  presetSource?: 'project' | 'personal-project';
   row?: SessionStartRowV1;
-  role?: Readonly<{ ok: true; selection: ResolvedRoleV1 }> | Readonly<{ ok: false; refusal: RoleSelectionRefusalV1 }>;
+  role?: Readonly<{ ok: true; selection: ResolvedRoleV1; settings?: LeveledSettingChoicesV1 }> | Readonly<{ ok: false; refusal: RoleSelectionRefusalV1 }>;
   /** The existing inheritance owner supplies only the facets this start is entitled to inherit. */
   parent?: StartChoicesV1;
   managed: ManagedSessionDefaultsContext;
+  /** Choices authored for the work, such as a Workflow step and its enclosing Workflow. */
+  nearerSettings?: readonly LeveledSettingNearerLayerV1[];
   account: StartChoicesV1;
   projectContext?: ProjectSessionDefaultsContextSelectionV1;
   secretReferences?: SecretReferenceOverlayV1;
@@ -178,7 +189,7 @@ export type ResolveSessionStartV1Input = Readonly<{
   routingFor(targetKey: string): SessionStartRoutingV1 | undefined;
   /** Placement hosts can declare a target before its receiving catalog opens. */
   deferredRouting?: boolean;
-  useSetupConnectedServices?: boolean;
+  setupConnectedAccounts?: SessionStartConnectedAccountLayersV1;
   connectedServiceOverrides?: SessionStartConnectedServiceOverridesV1;
 }>;
 
@@ -193,13 +204,10 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
   // A workspace ceiling travels even before the receiving Machine chooses an Agent.
   const workspaceWrites = [composer.configuration, preset?.configuration, row?.configuration]
     .some(configuration => configuration?.workspaceWrites === 'deny') ? 'deny' as const : undefined;
-  const presetTarget = preset && getProfileDefaultBackendTarget(preset);
-  const rowTarget = row && getProfileDefaultBackendTarget(row);
-  const declaredTarget = readSessionStartTargetChoiceV1<SessionStartRoutingV1 | string>({
-    composer: composer.target, preset: presetTarget ? buildBackendTargetKeyV2(presetTarget) : undefined,
-    row: rowTarget ? buildBackendTargetKeyV2(rowTarget) : undefined,
-    role: role?.engine?.agentTargetKey, parent: parent?.target,
-  });
+  const setupTargetKey = (setup: Setup | undefined) => {
+    const target = setup && getProfileDefaultBackendTarget(setup);
+    return target ? buildBackendTargetKeyV2(target) : undefined;
+  };
   const routingFor = (key: string) => {
     const routing = input.routingFor(key);
     if (routing || !input.deferredRouting) return routing;
@@ -208,27 +216,39 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
     const target = parseBackendTargetKeyV2(parsed.data);
     return target.kind === 'agent' ? { target, key: parsed.data } : undefined;
   };
-  const explicitTarget = typeof declaredTarget?.value === 'string'
-    ? routingFor(declaredTarget.value) : declaredTarget?.value;
-  if (declaredTarget && !explicitTarget) return { ok: false as const, refusal: {
-    code: 'target_unavailable' as const,
-    reason: declaredTarget.source === 'role' ? 'engine_unavailable' as const : 'selection_unavailable' as const,
-    ...(typeof declaredTarget.value === 'string' ? { agentTargetKey: declaredTarget.value } : {}),
-    ...(role ? { roleId: role.roleId } : {}),
-  } };
-  const placement = choice(['composer', composer.placement ?? (composer.executionTarget
-    ? { kind: 'machine' as const, target: composer.executionTarget } : undefined)], ['preset', fixedPlacement(preset)],
-  ['row', fixedPlacement(row)], ['parent', parent?.executionTarget ? { kind: 'machine' as const, target: parent.executionTarget } : undefined]);
+  const authoredSettings = Object.fromEntries(input.nearerSettings?.map(({ source, settings }) => [source, { settings }]) ?? []);
   const managed = prepareTargetKeyedManagedSessionDefaults({ ...input.managed,
     agentTargetKey: account.target?.key ?? '',
-    explicitChoices: {
-      ...(explicitTarget ? { defaultAgentTarget: explicitTarget.target } : {}),
-      ...(placement ? { placement: placement.value } : {}),
+    nearerChoices: {
+      ...authoredSettings,
+      request: {
+        defaultAgentTarget: composer.target?.target,
+        placement: composer.placement ?? (composer.executionTarget && { kind: 'machine' as const, target: composer.executionTarget }),
+        settings: composer.settings ?? authoredSettings.request?.settings,
+      },
+      preset: { defaultAgentTargetKey: setupTargetKey(preset), placement: fixedPlacement(preset), settings: preset?.settings },
+      'crew-row': { defaultAgentTargetKey: setupTargetKey(row), placement: fixedPlacement(row), settings: row?.settings },
+      role: { defaultAgentTargetKey: role?.engine?.agentTargetKey, settings: input.role?.settings },
+      parent: {
+        defaultAgentTarget: parent?.target?.target,
+        placement: parent?.executionTarget && { kind: 'machine' as const, target: parent.executionTarget },
+        settings: parent?.settings,
+      },
     },
   });
-  const selectedRouting = managed.agentTarget.value
-    ? routingFor(managed.targetKey) ?? explicitTarget
-    : undefined;
+  const accountPlacement = account.executionTarget && { kind: 'machine' as const, target: account.executionTarget };
+  const placement = managed.placement.value === undefined && accountPlacement
+    ? { ...managed.placement, value: accountPlacement } : managed.placement;
+  const targetSource = managed.agentTarget.source;
+  const declaredRouting = targetSource === 'request' ? composer.target
+    : targetSource === 'parent' ? parent?.target : undefined;
+  const selectedRouting = targetSource === 'none' ? undefined : routingFor(managed.targetKey) ?? declaredRouting;
+  if (isManagedSessionStartChoiceSourceV1(targetSource) && !selectedRouting) return { ok: false as const, refusal: {
+    code: 'target_unavailable' as const,
+    reason: targetSource === 'role' ? 'engine_unavailable' as const : 'selection_unavailable' as const,
+    agentTargetKey: managed.targetKey,
+    ...(role ? { roleId: role.roleId } : {}),
+  } };
   const resolveCapabilities = (sameParentTarget: boolean) => mergeSessionCapabilitySelectionsV1(composer.capabilitySelection,
     mergeSessionCapabilitySelectionsV1(preset?.capabilitySelection, mergeSessionCapabilitySelectionsV1(row?.capabilitySelection,
       mergeSessionCapabilitySelectionsV1(sameParentTarget ? parent?.capabilitySelection : undefined, account.capabilitySelection))));
@@ -240,6 +260,8 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
     member?: Pick<ManagedSessionDefaultsContext, 'memberDefaults' | 'memberApprovalProfileSource'>;
     modelSelection?: SessionModelSelection | null;
     setupConnectedServiceFacts?: SessionStartConnectedServiceFactsV1;
+    admittedQuietReport?: Parameters<typeof managed.complete>[0]['admittedQuietReport'];
+    quietReportDefaults?: ManagedSessionDefaultsContext;
   }> = {}) => {
     const installed = facts.installedAgentTargets;
     const installedDefault = managed.agentTarget.value || !installed ? undefined
@@ -274,62 +296,94 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
       ? namesTarget(setup) ? null : undefined
       : setup?.preferredModelSelection && routingFor(setup.preferredModelSelection.ref.agentTargetKey)?.key === key
         ? setup.preferredModelSelection : undefined;
-    const roleModel = role?.engine && routingFor(role.engine.agentTargetKey)?.key === key
-      ? readRoleEngineSessionModelSelectionV1(role.engine, sameParentTarget ? parent?.modelSelection : undefined) : undefined;
-    const model = choice(['composer', facts.modelSelection === undefined ? composer.modelSelection : facts.modelSelection], ['preset', eligibleSetupModel(preset)],
-      ['row', eligibleSetupModel(row)], ['role', roleModel], ['parent', sameParentTarget ? parent?.modelSelection : undefined]);
-    const permission = readSessionStartPermissionChoiceV1({ composer: composer.permissionMode,
-      preset: setUpPermission(preset) ?? preset?.legacyPermissionMode, row: setUpPermission(row),
-      parent: sameParentTarget ? parent?.permissionMode : undefined });
-    const approval = choice(['composer', composer.approvalProfileId], ['preset', preset?.approvalProfileId], ['row', row?.approvalProfileId]);
+    const roleEngine = role?.engine && routingFor(role.engine.agentTargetKey)?.key === key ? role.engine : undefined;
+    const roleModel = roleEngine && readRoleEngineSessionModelSelectionV1(roleEngine, sameParentTarget ? parent?.modelSelection : undefined);
+    const keyedChoices = (model: SessionModelSelection | null | undefined, permission: AgentPermissionIntentV1 | undefined,
+      approvalProfileId?: string | null, connectedServices?: readonly ManagedConnectedServiceDefaultV1[]) => ({
+      approvalProfileId,
+      ...(model === undefined ? {} : { modelByAgentTargetKey: { [key]: model } }),
+      ...(permission === undefined ? {} : { permissionModeByAgentTargetKey: { [key]: permission } }),
+      ...(connectedServices?.length ? { connectedServicesByAgentTargetKey: { [key]: connectedServices } } : {}),
+    });
     const setupConnectedServices = resolveSessionSetupConnectedServicesV1({
-      ...(input.useSetupConnectedServices ? { preset: preset?.connectedAccounts, row: row?.connectedAccounts } : {}),
+      layers: input.setupConnectedAccounts,
       facts: facts.setupConnectedServiceFacts, overrides: input.connectedServiceOverrides,
     });
-    const connectedServices = new Map<string, ManagedConnectedServiceDefaultV1>();
-    for (const layer of [sameParentTarget ? parent?.connectedServices : undefined,
-      setupConnectedServices.bindings, composer.connectedServices]) {
-      for (const binding of layer ?? []) connectedServices.set(qualifiedPurposeKey(binding.purpose), binding);
-    }
-    const active = managed.complete({
+    const setupBindings = (source: 'request' | 'preset' | 'crew-row') =>
+      setupConnectedServices.bindings.filter(binding => setupConnectedServices.sourceFor(binding) === source);
+    const decisions = managed.complete({
       accountTargetKey: key,
       member: facts.member,
-      choices: {
-        ...(approval ? { approvalProfileId: approval.value } : {}),
-        ...(permission ? { permissionModeByAgentTargetKey: { [key]: permission.value } } : {}),
-        ...(model ? { modelByAgentTargetKey: { [key]: model.value } } : {}),
-        ...(connectedServices.size ? { connectedServicesByAgentTargetKey: { [key]: [...connectedServices.values()] } } : {}),
+      admittedQuietReport: facts.admittedQuietReport,
+      quietReportDefaults: facts.quietReportDefaults,
+      nearerChoices: {
+        request: keyedChoices(facts.modelSelection === undefined ? composer.modelSelection : facts.modelSelection,
+          composer.permissionMode, composer.approvalProfileId, [...setupBindings('request'), ...composer.connectedServices ?? []].reverse()),
+        preset: keyedChoices(eligibleSetupModel(preset), permissionIntent(setUpPermission(preset)) ?? preset?.legacyPermissionMode, preset?.approvalProfileId,
+          setupBindings('preset')),
+        'crew-row': keyedChoices(eligibleSetupModel(row), permissionIntent(setUpPermission(row)), row?.approvalProfileId, setupBindings('crew-row')),
+        role: keyedChoices(roleModel, undefined),
+        parent: sameParentTarget ? keyedChoices(parent?.modelSelection, parent?.permissionMode, undefined, parent?.connectedServices) : undefined,
       },
     });
+    const active = { ...decisions, placement };
     const connected = setupConnectedServices.complete(active.connectedServices,
       new Set(composer.connectedServices?.map(binding => qualifiedPurposeKey(binding.purpose))));
     if (!connected.ok) return connected;
-    const provenance = {
-      profileId: preset?.id,
-      target: declaredTarget?.source ?? (active.agentTarget.value ? active.agentTarget.source : 'account'),
-      model: active.model.source === 'explicit' ? model?.source : active.model.source,
-      permission: active.permissionMode.source === 'explicit' ? permission?.source : active.permissionMode.source,
-      approval: active.approvalProfileId.source === 'explicit' ? approval?.source : active.approvalProfileId.source,
-      placement: active.placement.source === 'explicit' ? placement?.source : active.placement.source,
-    };
     // The parent's folder exists only on the parent's own Machine.
     const startsOnParentMachine = active.placement.value?.kind === 'machine'
       && active.placement.value.target.machineId === parent?.executionTarget?.machineId;
-    const directory = composer.directory ?? resolveLaunchProfilePlacementDirectoryIntentV1(preset?.placement)
-      ?? resolveLaunchProfilePlacementDirectoryIntentV1(row?.placement) ?? (startsOnParentMachine ? parent?.directory : undefined) ?? account.directory;
+    // A managed folder exists on every computer, a path only on its own.
+    const accountFolderFits = account.directory?.kind === 'managed' || !account.executionTarget || (placement.value?.kind === 'machine'
+      && placement.value.target.machineId === account.executionTarget.machineId
+      && placement.value.target.serverId === account.executionTarget.serverId);
+    const directory = choice(['composer', composer.directory],
+      ['preset', resolveLaunchProfilePlacementDirectoryIntentV1(preset?.placement)],
+      ['row', resolveLaunchProfilePlacementDirectoryIntentV1(row?.placement)],
+      ['parent', startsOnParentMachine ? parent?.directory : undefined], ['account', accountFolderFits ? account.directory : undefined]);
     // Only what the start itself asks for: its Machine refuses that when it can't, and follows a saved choice when it can.
     const { transcriptStorage } = composer;
-    const configuration = choice(['composer', composer.configuration], ['preset', setUpConfiguration(preset)], ['row', setUpConfiguration(row)],
+    const configuration = choice<AgentSessionConfigurationSnapshotV1 | null>(
+      ['composer', composer.configuration], ['preset', setUpConfiguration(preset)], ['row', setUpConfiguration(row)],
       ['parent', sameParentTarget ? parent?.configuration : undefined], ['account', account.configuration]);
+    const startSource = (source: ManagedDefaultDecision<unknown>['source'] | StartSelectionSourceV1) =>
+      source === 'request' ? 'composer' : source === 'crew-row' ? 'row'
+        : source === 'preset' ? input.presetSource ?? source : source;
+    const submittedSource = (field: keyof SessionStartComposerSourcesV1, source: SessionStartProvenanceV1['target']) =>
+      source === 'composer' ? input.composerSources?.[field] ?? source : source;
+    const provenance: SessionStartProvenanceV1 = {
+      ...(preset ? { profileId: preset.id } : {}),
+      target: submittedSource('target', (active.agentTarget.value ? startSource(active.agentTarget.source) : undefined) ?? 'account'),
+      model: submittedSource('model', active.model.value === undefined && account.modelSelection !== undefined
+        ? 'account' : startSource(active.model.source)),
+      permission: submittedSource('permission', active.permissionMode.value === undefined && account.permissionMode !== undefined
+        ? 'account' : startSource(active.permissionMode.source)),
+      approval: active.approvalProfileId.value === undefined && account.approvalProfileId !== undefined
+        ? 'account' : startSource(active.approvalProfileId.source),
+      placement: placement.value === accountPlacement && accountPlacement ? 'account' : startSource(placement.source),
+      ...(directory ? { directory: submittedSource('directory', startSource(directory.source)) } : {}),
+      ...(configuration ? { configuration: startSource(configuration.source) } : {}),
+    };
     const unset = { value: null, updatedAtMs: 0 };
-    const effectiveConfiguration: AgentSessionConfigurationSnapshotV1 | null | undefined = workspaceWrites
-      ? { ...(configuration?.value ?? { mode: unset, model: unset, permissionIntent: unset, options: {} }), workspaceWrites }
-      : configuration?.value;
-    return { ok: true as const, role, provenance, managed: active, connected, fields: {
+    const configured = configuration?.value;
+    const effort = roleEngine?.effort;
+    const useRoleEffort = effort !== undefined && configured !== null
+      && (configuration?.source === 'parent' || configuration?.source === 'account'
+        || configured?.options[PROVIDER_REASONING_EFFORT_OPTION_ID] === undefined);
+    const effectiveConfiguration: AgentSessionConfigurationSnapshotV1 | null | undefined = workspaceWrites || useRoleEffort
+      ? {
+        ...(configured ?? { mode: unset, model: unset, permissionIntent: unset, options: {} }),
+        ...(workspaceWrites ? { workspaceWrites } : {}),
+        ...(useRoleEffort ? { options: {
+          ...configured?.options,
+          [PROVIDER_REASONING_EFFORT_OPTION_ID]: { value: effort, updatedAtMs: 0 },
+        } } : {}),
+      } : configured;
+    return { ok: true as const, role, provenance, managed: active, quietReport: active.quietReport, connected, fields: {
       agentTarget: target.target, modelSelection: active.model.value === undefined ? account.modelSelection : active.model.value,
       configuration: effectiveConfiguration, permissionMode: active.permissionMode.value ?? account.permissionMode,
       approvalProfileId: active.approvalProfileId.value === undefined ? account.approvalProfileId : active.approvalProfileId.value,
-      directory, sessionPlacement: active.placement.value, transcriptStorage,
+      directory: directory?.value, sessionPlacement: active.placement.value, transcriptStorage,
       checkout: readSessionStartCheckoutChoiceV1({ composer: composer.checkout, preset: preset?.checkout, row: row?.checkout })?.value,
       capabilitySelection: resolveCapabilities(sameParentTarget), projectContext: input.projectContext,
       initialToolCalls: preset?.toolCalls ?? row?.toolCalls,
@@ -340,7 +394,7 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
       secretReferenceOverlay: input.secretReferences,
     } };
   };
-  return { ok: true as const, agentTarget: managed.agentTarget.value ?? account.target?.target, placement: managed.placement,
+  return { ok: true as const, agentTarget: managed.agentTarget.value ?? account.target?.target, placement,
     readCapabilitySelectionWithoutParent: () => resolveCapabilities(false), workspaceWrites, complete };
 }
 

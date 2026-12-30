@@ -12,4 +12,3 @@ export * from "./databaseDriverMetrics";
 export * from "./sessionWriteMetrics";
 export * from "./sessionBindingMetrics";
 export * from "./usageMetrics";
-export * from "./voiceProviderIdentityBackfillMetrics";

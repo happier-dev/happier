@@ -70,12 +70,12 @@ async function readSavedTakeaways(context: PluginInvocationContext) {
 /** What next week's posts can build on: how recent posts did, their words, campaigns and phrasing. Saves nothing. */
 export async function readProposalContext(request: ReturnType<typeof learningInput.parse>, context: PluginInvocationContext) {
     const campaigns = new Map<string, { accounts: Map<string, QualifiedConnectedAccountRef>; lists: Set<string>; posts: Set<string> }>();
-    const report = await readAccountLearning(request, context, ({ account, campaign = '', keywordListIds, parts }) => {
+    const report = await readAccountLearning(request, context, ({ account, campaign = '', keywordListIds, parts }, recordedPartCount) => {
         const known = campaigns.get(campaign) ?? { accounts: new Map(), lists: new Set(), posts: new Set() };
         campaigns.set(campaign, known);
         known.accounts.set(JSON.stringify([account.service.pluginId, account.service.localId, account.accountId]), account);
         keywordListIds?.forEach(id => known.lists.add(id));
-        known.posts.add(parts.map(part => part.text).join('\n\n'));
+        known.posts.add(parts.slice(0, recordedPartCount).map(part => part.text).join('\n\n'));
     });
     if (isPluginActionApprovalRequestCreated(report)) return report;
     const saved = report.posts > 0 ? await readSavedTakeaways(context) : undefined;
@@ -123,7 +123,7 @@ export const proposalsWorkflow: Omit<PluginWorkflowContributionV1, 'id'> = {
                     kind: 'step', id: 'write', name: 'Write the proposals',
                     document: document([
                         'Propose three to five social posts for next week. The values are: how recent posts did, the campaigns with their networks, keywords and recent posts, and the drafts that already wait.',
-                        'Takeaways can include the latest saved report from each learning schedule, including the person’s edits, followed by today’s report. Follow the person’s conclusions and use the numbers from today’s report.',
+                        'Takeaways can include the latest saved report from each learning schedule, including the person’s edits, followed by today’s report. Follow the person’s conclusions and use the numbers from today’s report. A report whose heading names a campaign counts for that campaign only.',
                         'Build on what did well and vary the angle. Do not repeat a recent post or a waiting draft.',
                         'Use only facts found in these posts. Do not invent features, numbers, dates or links. Missing metrics mean unknown, not zero.',
                         'Write in the language and voice of the recent posts, use a campaign’s keywords where they fit naturally, and stay within the length limit of every network that campaign posts to.',

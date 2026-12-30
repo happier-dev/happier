@@ -118,6 +118,7 @@ export const AgentSignInTerminal = React.memo(function AgentSignInTerminal(props
                     if (opening) fireAndForget(opening, { tag: 'AgentSignInTerminal.openUrl' });
                 },
                 onCheckAgain: () => { fireAndForget(signIn.checkAgain(), { tag: 'AgentSignInTerminal.checkAgain' }); },
+                ...(!signIn.terminalId ? { onRetryStart: () => { fireAndForget(signIn.restart(), { tag: 'AgentSignInTerminal.restart' }); } } : {}),
                 onCopyDeviceCode: () => {
                     if (deviceCode) fireAndForget(signIn.copyTerminalDeviceCode(deviceCode.terminalId, deviceCode.code), { tag: 'AgentSignInTerminal.copyDeviceCode', logError: false });
                 },

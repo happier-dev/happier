@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
 import type { VoiceFileRecording } from '@happier-dev/audio-stream-native';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { createOptionalVoiceFileRecording } from '@/voice/runtime/optionalAudioStreamNative';
 
 import {
@@ -93,6 +94,7 @@ export function createNativeMicSession(options: CreateNativeMicSessionOptions = 
             if (attachedEpoch !== lifecycleEpoch || activeTrack !== track) return;
             detachTrackListeners();
             if (stream === activeStream) stream = null;
+            fireAndForget(releaseStream(activeStream), { tag: 'voice_mic_release_ended_stream' });
             if (!options.onFailure) return;
             void resolveEndedMicrophoneKind().then((kind) => {
                 if (attachedEpoch !== lifecycleEpoch || stream) return;

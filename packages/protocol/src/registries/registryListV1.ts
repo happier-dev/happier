@@ -24,5 +24,14 @@ export class RegistryFetchErrorV1 extends Error {
   }
 }
 
+/** A typed refusal of one entry is that entry's answer; every other failure still ends the whole read. */
+export async function settleRegistryEntryV1<T>(read: () => T | Promise<T>): Promise<T | RegistryFetchErrorV1> {
+  try { return await read(); }
+  catch (error) {
+    if (!(error instanceof RegistryFetchErrorV1)) throw error;
+    return error;
+  }
+}
+
 /** In-process handoff for a configured Skill whose placement needs a Machine. */
 export class RegistrySkillMachineFallbackV1 extends RegistryFetchErrorV1 {}

@@ -38,7 +38,7 @@ import type { PendingMessage, Session } from '@/sync/domains/state/storageTypes'
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { buildPendingChangedSessionPatch, readPendingChangedRecipient } from './pendingChangedSessionPatch';
-import { buildCacheOnlyDurableMessageProjectionPatch } from './durableMessageProjection';
+import { buildCacheOnlyDurableMessageProjectionPatch, shouldRefreshViewerAfterNewMessage } from './durableMessageProjection';
 import {
     getSessionSurfaceVisibilitySnapshot,
     getRouteAnchorSessionAddress,
@@ -59,6 +59,8 @@ import { storage } from '@/sync/domains/state/storage';
 import { publishMachineWorkSummaryChanged } from '@/sync/store/domains/machines';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { invalidateHostedVoiceBalance } from '@/sync/domains/voice/hostedVoiceBalanceResource';
 import {
     normalizeSessionAddress,
     sessionAddressKey,
@@ -74,7 +76,6 @@ import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccou
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import type { SessionListLatestMessageUpdateConsumer } from '@/sync/runtime/sessionListLatestMessage';
 import { resolveSessionLiveConsumption } from '@/sync/runtime/sessionLiveConsumption';
-import { classifySessionEventDelivery } from '@happier-dev/protocol/sessions';
 import { scmStatusSync } from '@/scm/scmStatusSync';
 import { ingestWorkspaceMutationMessages } from '@/scm/refresh/workspaceMutationIngestionRuntime';
 import { deliverHiddenSessionScmMutationSignal } from '@/sync/engine/sessions/hiddenSessionScmMutationSignal';
@@ -103,7 +104,7 @@ import {
     settleReceivedSessionMessages,
     trackSessionMessageMaterialization,
 } from '@/sync/engine/sessions/sessionMessageMaterializationBarrier';
-import { settingsDefaults } from '@/sync/domains/settings/settings';
+import { settingsDefaults, type Settings } from '@/sync/domains/settings/settings';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import {
     isUiSessionEncryptionModeAllowed,
@@ -188,8 +189,9 @@ function readNewAgentRequests(
     body: SessionStateUpdate,
     previous: Pick<Session, 'agentStateVersion' | 'metadataLayoutVersion'> | undefined,
 ) {
-    if (!body.newAgentRequests?.length || !body.agentState) return undefined;
-    if (!previous) return body.newAgentRequests;
+    const requests = body.newAgentRequests;
+    if (!requests?.length || !body.agentState) return undefined;
+    if (!previous) return requests;
     const incoming = {
         agentStateVersion: body.agentState.version,
         metadataLayoutVersion: body.metadataLayoutVersion,
@@ -197,7 +199,7 @@ function readNewAgentRequests(
     if (!classifySessionTupleApplyCurrentness(previous, incoming).agentStateCurrent) return undefined;
     return incoming.agentStateVersion !== previous.agentStateVersion
         || (incoming.metadataLayoutVersion ?? 0) > (previous.metadataLayoutVersion ?? 0)
-        ? body.newAgentRequests
+        ? requests
         : undefined;
 }
 
@@ -205,13 +207,19 @@ type AgentRequestNotice = Omit<Parameters<typeof notifyActivityAgentRequest>[0],
 
 function describeAgentRequests(
     requests: NonNullable<SessionStateUpdate['newAgentRequests']>,
+    createdAtById: SessionStateUpdate['newAgentRequestCreatedAtById'],
     openedState?: Session['agentState'],
 ): AgentRequestNotice[] {
     return requests.map(({ requestId, sourceTurnId, requestKind }) => {
         const request = openedState?.requests?.[requestId];
+        const sameTurn = request?.turnId === sourceTurnId;
+        const committedTime = createdAtById && Object.hasOwn(createdAtById, requestId) ? createdAtById[requestId] : undefined;
+        const requestCreatedAt = committedTime ?? (sameTurn ? request?.createdAt ?? undefined : undefined);
         return {
             requestId, turnId: sourceTurnId, requestKind,
-            ...(request?.turnId === sourceTurnId ? { toolName: request.tool, toolArgs: request.arguments } : {}),
+            ...(requestCreatedAt !== undefined ? { requestCreatedAt } : {}),
+            ...(sameTurn && (requestCreatedAt === undefined || request.createdAt === requestCreatedAt)
+                ? { toolName: request.tool, toolArgs: request.arguments } : {}),
         };
     });
 }
@@ -428,6 +436,14 @@ function flushQueuedSocketSessionApplies(applySessions: ApplySessions, sessionId
     socketSessionApplyCoalescer.flushSessionIds(sessionIds);
 }
 
+/**
+ * Queued updates are whole Sessions built before a read settled. Applied after it, they would put
+ * back what the read replaced (unread, for example), so a completed read applies them first.
+ */
+export function applyQueuedSocketSessionUpdates(sessionIds: readonly string[]): void {
+    socketSessionApplyCoalescer.flushSessionIds(sessionIds);
+}
+
 function applySessionsAfterFlushingQueued(applySessions: ApplySessions, sessions: SessionApplyCoalescerSession[]): void {
     flushQueuedSocketSessionApplies(applySessions, sessions.map((session) => session.id));
     applySessions(sessions);
@@ -603,17 +619,9 @@ const transcriptStreamSegmentSocketQueueController = createTranscriptStreamSegme
 export function handleTranscriptStreamSegmentSocketUpdate(
     entry: Omit<TranscriptStreamSegmentSocketQueueEntry, 'rawMessageNormalizationState'>,
 ): Promise<void> {
-    if (!entry.shouldContinue()) return Promise.resolve();
-    const liveSegments = resolveSessionLiveConsumption(entry.update.sessionId, entry.sourceServerId).isFullContentConsumer;
-    if (classifySessionEventDelivery({
-        event: entry.update.type === 'transcript-stream-segment-delta' ? 'delta' : 'checkpoint',
-        consumption: { durableBodies: liveSegments, liveSegments },
-    }).delivery === 'skip') {
-        transcriptStreamSegmentSocketQueueController.drop(entry.update.sessionId);
-        return Promise.resolve();
-    }
     return transcriptStreamSegmentSocketQueueController.handle({ ...entry,
-        rawMessageNormalizationState: getSocketRawMessageNormalizationState(entry.update.sessionId, entry.sourceServerId),
+        // Allocated only for the segments the controller admits.
+        get rawMessageNormalizationState() { return getSocketRawMessageNormalizationState(entry.update.sessionId, entry.sourceServerId); },
     });
 }
 
@@ -849,6 +857,7 @@ function hasSafeCacheOnlySessionProjectionFields(updateBody: any): boolean {
         updateBody.viewer !== undefined
         || updateBody.currentStorageState !== undefined
         || typeof updateBody.lastViewedSessionSeq === 'number'
+        || updateBody.remainingNativeRequestCountsV1 !== undefined
         || typeof updateBody.pendingPermissionRequestCount === 'number'
         || typeof updateBody.pendingUserActionRequestCount === 'number'
         || typeof updateBody.pendingRequestObservedAt === 'number'
@@ -884,7 +893,7 @@ function buildCacheOnlySessionProjectionPatch(params: Readonly<{
     onRuntimeActivityResyncRequired?: SessionRuntimeActivityResyncHandler;
 }>): Partial<SessionListRenderableSession> {
     const { renderable, updateBody, updateSeq, updateCreatedAt } = params;
-    const viewer = resolveSessionViewerProjectionUpdate(updateBody.viewer, renderable.viewer);
+    const viewer = resolveSessionViewerProjectionUpdate(updateBody.viewer, renderable.viewer, updateBody.remainingNativeRequestCountsV1, updateBody);
     const nextSessionSeq = computeNextSessionSeqFromUpdate({
         currentSessionSeq: renderable.seq ?? 0,
         updateType: 'update-session',
@@ -1206,6 +1215,7 @@ export async function handleSocketUpdate(params: {
     settingsSecretsKey?: Uint8Array | null;
     settingsSecretsReadKeys?: ReadonlyArray<Uint8Array | null | undefined>;
     settingsScope?: AccountSettingsScope | null;
+    getPendingSettings?: () => Partial<Settings>;
     sourceServerId?: string | null;
     shouldContinue?: () => boolean;
     onAccountChangeWake?: (wake: Extract<ApiUpdateContainer['body'], { t: 'account-change' | 'account-settings-changed' }>) => void;
@@ -1229,17 +1239,15 @@ export async function handleSocketUpdate(params: {
     onTurnFailed?: (sessionId: string, cause: string | null) => void;
     onMessageGapDetected: (sessionId: string, info: { prevMaterializedMaxSeq: number; messageSeq: number | null }) => void;
     assumeUsers: (userIds: string[]) => Promise<void>;
-    applyTodoSocketUpdates: (changes: any[]) => Promise<void>;
     invalidateMachines: (machineId?: string) => void;
     invalidateSessions: () => void;
     /** Read and place known Session rows through the canonical batch row owner instead of re-reading the list. */
-    refreshSessionRows?: (sessionIds: readonly string[]) => void;
+    refreshSessionRows?: (sessionIds: readonly string[], isStillNeeded?: () => boolean) => void;
     invalidateArtifacts: (artifactIds: readonly string[]) => void;
     invalidateFriends: () => void;
     invalidateFeed: () => void;
     invalidateAutomations: (options?: AutomationRefreshOptions) => void;
     invalidateAutomationsCoalesced?: (options?: AutomationRefreshOptions) => void;
-    invalidateTodos: () => void;
     onTaskLifecycleEvent?: (sessionId: string, event: import('@/sync/engine/sessions/taskLifecycle').TaskLifecycleEvent) => void;
     /** Exact-target Pending refresh: the receipt for a Run-scoped `pending-changed` body. */
     refreshPendingForRecipient?: (sessionId: string, recipient: NonNullable<PendingMessage['recipient']>) => Promise<void>;
@@ -1272,7 +1280,6 @@ export async function handleSocketUpdate(params: {
         onTurnFailed,
         onMessageGapDetected,
         assumeUsers,
-        applyTodoSocketUpdates,
         invalidateMachines,
         invalidateSessions,
         refreshSessionRows,
@@ -1281,7 +1288,6 @@ export async function handleSocketUpdate(params: {
         invalidateFeed,
         invalidateAutomations,
         invalidateAutomationsCoalesced,
-        invalidateTodos,
         onTaskLifecycleEvent,
         refreshPendingForRecipient,
         log,
@@ -1296,6 +1302,7 @@ export async function handleSocketUpdate(params: {
         encryption,
         sessionContentReader: params.sessionContentReader,
         credentials: params.credentials ?? null,
+        getPendingSettings: params.getPendingSettings,
         readAccountMode: params.readAccountMode,
         settingsSecretsKey: params.settingsSecretsKey,
         settingsSecretsReadKeys: params.settingsSecretsReadKeys,
@@ -1323,7 +1330,6 @@ export async function handleSocketUpdate(params: {
         onTurnFailed,
         onMessageGapDetected,
         assumeUsers,
-        applyTodoSocketUpdates,
         invalidateMachines,
         invalidateSessions,
         refreshSessionRows,
@@ -1332,7 +1338,6 @@ export async function handleSocketUpdate(params: {
         invalidateFeed,
         invalidateAutomations,
         invalidateAutomationsCoalesced,
-        invalidateTodos,
         onTaskLifecycleEvent,
         refreshPendingForRecipient,
         log,
@@ -1350,6 +1355,7 @@ export async function handleUpdateContainer(params: {
     settingsSecretsKey?: Uint8Array | null;
     settingsSecretsReadKeys?: ReadonlyArray<Uint8Array | null | undefined>;
     settingsScope?: AccountSettingsScope | null;
+    getPendingSettings?: () => Partial<Settings>;
     sourceServerId?: string | null;
     shouldContinue?: () => boolean;
     onAccountChangeWake?: (wake: Extract<ApiUpdateContainer['body'], { t: 'account-change' | 'account-settings-changed' }>) => void;
@@ -1373,17 +1379,16 @@ export async function handleUpdateContainer(params: {
     onTurnFailed?: (sessionId: string, cause: string | null) => void;
     onMessageGapDetected: (sessionId: string, info: { prevMaterializedMaxSeq: number; messageSeq: number | null }) => void;
     assumeUsers: (userIds: string[]) => Promise<void>;
-    applyTodoSocketUpdates: (changes: any[]) => Promise<void>;
     invalidateMachines: (machineId?: string) => void;
     invalidateSessions: () => void;
     /** Read and place known Session rows through the canonical batch row owner instead of re-reading the list. */
-    refreshSessionRows?: (sessionIds: readonly string[]) => void;
+    /** A caller may say when a read that settled meanwhile already answered it. */
+    refreshSessionRows?: (sessionIds: readonly string[], isStillNeeded?: () => boolean) => void;
     invalidateArtifacts: (artifactIds: readonly string[]) => void;
     invalidateFriends: () => void;
     invalidateFeed: () => void;
     invalidateAutomations: (options?: AutomationRefreshOptions) => void;
     invalidateAutomationsCoalesced?: (options?: AutomationRefreshOptions) => void;
-    invalidateTodos: () => void;
     onTaskLifecycleEvent?: (sessionId: string, event: import('@/sync/engine/sessions/taskLifecycle').TaskLifecycleEvent) => void;
     refreshPendingForRecipient?: (sessionId: string, recipient: NonNullable<PendingMessage['recipient']>) => Promise<void>;
     log: { log: (message: string) => void };
@@ -1417,7 +1422,6 @@ export async function handleUpdateContainer(params: {
         onTurnFailed,
         onMessageGapDetected,
         assumeUsers,
-        applyTodoSocketUpdates,
         invalidateMachines,
         invalidateSessions,
         refreshSessionRows,
@@ -1426,7 +1430,6 @@ export async function handleUpdateContainer(params: {
         invalidateFeed,
         invalidateAutomations,
         invalidateAutomationsCoalesced,
-        invalidateTodos,
         onTaskLifecycleEvent,
         refreshPendingForRecipient,
         log,
@@ -1443,14 +1446,15 @@ export async function handleUpdateContainer(params: {
     const getSessionApplyBaseForSource = (sessionId: string) => {
         const session = getSocketSessionApplyBase(sessionId);
         return session && (!projectionServerId || areServerProfileIdentifiersEquivalent(
-            session.serverId ?? getActiveServerSnapshot().serverId, projectionServerId,
+            session.serverId || getActiveServerSnapshot().serverId, projectionServerId,
         )) ? session : undefined;
     };
     const messageSessionId = updateData.body.t === 'new-message' || updateData.body.t === 'message-updated'
         ? updateData.body.sid : null;
-    const requiresContentCarrier = messageSessionId !== null
+    const messageHasFullContentConsumer = messageSessionId !== null
+        && isSessionFullContentConsumerActiveForRealtime(messageSessionId, sourceServerId);
+    const requiresContentCarrier = messageHasFullContentConsumer
         && 'delivery' in updateData.body && updateData.body.delivery !== 'hint'
-        && isSessionFullContentConsumerActiveForRealtime(messageSessionId, sourceServerId)
         && Boolean(getSessionApplyBaseForSource(messageSessionId));
     const shouldContinueMessage = () => {
         if (!shouldContinue()) return false;
@@ -1484,7 +1488,14 @@ export async function handleUpdateContainer(params: {
     }
 
     if (updateData.body.t === 'new-message') {
-        if (isPlainSessionBlockedByClientRequirement(updateData.body.sid)) return;
+        const { sid, message } = updateData.body;
+        if (isPlainSessionBlockedByClientRequirement(sid)) return;
+        if (!messageHasFullContentConsumer && refreshSessionRows) {
+            const row = getSessionProjection(sid);
+            if (row && shouldRefreshViewerAfterNewMessage(row, message)) {
+                refreshSessionRows([sid], () => shouldRefreshViewerAfterNewMessage(getSessionProjection(sid), message));
+            }
+        }
         const getSessionMaterializedMaxSeqForGapDetection = (sessionId: string) =>
             Math.max(
                 getSessionMaterializedMaxSeq(sessionId),
@@ -1539,7 +1550,7 @@ export async function handleUpdateContainer(params: {
             invalidateScmStatus: (sessionId) => scmStatusSync.invalidateFromMutation(sessionId, sourceServerId),
             isSessionMessagesLoaded,
             isSessionActivelyViewed: (sessionId) => isSessionSurfaceVisible(sessionId, sourceServerId),
-            isSessionFullContentConsumerActive: (sessionId) => isSessionFullContentConsumerActiveForRealtime(sessionId, sourceServerId),
+            isSessionFullContentConsumerActive: () => messageHasFullContentConsumer,
             getSessionMaterializedMaxSeq: getSessionMaterializedMaxSeqForGapDetection,
             markSessionMaterializedMaxSeq,
             markSessionKnownRemoteSeq,
@@ -1620,7 +1631,7 @@ export async function handleUpdateContainer(params: {
             invalidateScmStatus: (sessionId) => scmStatusSync.invalidateFromMutation(sessionId, sourceServerId),
             isSessionMessagesLoaded,
             isSessionActivelyViewed: (sessionId) => isSessionSurfaceVisible(sessionId, sourceServerId),
-            isSessionFullContentConsumerActive: (sessionId) => isSessionFullContentConsumerActiveForRealtime(sessionId, sourceServerId),
+            isSessionFullContentConsumerActive: () => messageHasFullContentConsumer,
             getSessionMaterializedMaxSeq: getSessionMaterializedMaxSeqForGapDetection,
             markSessionMaterializedMaxSeq,
             markSessionKnownRemoteSeq,
@@ -1713,16 +1724,17 @@ export async function handleUpdateContainer(params: {
         // on the queued session (`getSocketSessionApplyBase`), so deferring it would let a newer
         // `pending-changed` apply first and then be overwritten by this older, smaller count.
         // Only the ROW RETIREMENT has to wait for the messages it is the receipt for.
-        const state = storage.getState();
-        const session = getSocketSessionApplyBase(sessionId);
+        const session = getSessionApplyBaseForSource(sessionId);
+        const counts = updateData.body.remainingNativeRequestCountsV1;
         if (!session) {
             const address = getProjectionAddress(sessionId);
             const cachedRenderable = address ? readSessionListRenderable(address) : undefined;
             if (address && cachedRenderable) {
+                const viewer = resolveSessionViewerProjectionUpdate(undefined, cachedRenderable.viewer, counts);
                 applySessionListRenderablePatches([
                     {
                         address,
-                        patch: pendingPatch,
+                        patch: viewer === cachedRenderable.viewer ? pendingPatch : { ...pendingPatch, viewer },
                     },
                 ]);
                 requestVisibleCacheOnlySessionHydration({
@@ -1745,6 +1757,7 @@ export async function handleUpdateContainer(params: {
             enqueueSocketSessionApplyGuarded(applySessions, [{
                 ...session,
                 ...pendingPatch,
+                viewer: resolveSessionViewerProjectionUpdate(undefined, session.viewer, counts),
             }], shouldContinue);
             // Publish the receipt frontier before yielding or starting its recipient refresh.
             flushQueuedSocketSessionApplies(applySessions, [sessionId]);
@@ -1771,8 +1784,11 @@ export async function handleUpdateContainer(params: {
         }
     } else if (updateData.body.t === 'update-session') {
         const state = storage.getState();
-        const session = getSocketSessionApplyBase(updateData.body.id);
+        const session = getSessionApplyBaseForSource(updateData.body.id);
         const metadataOmitted = updateData.body.metadataDocument === 'omitted';
+        const hasInlineMetadata = updateData.body.metadata != null;
+        const metadataRowVisible = (metadataOmitted || hasInlineMetadata)
+            && isSessionListRowVisible(updateData.body.id, sourceServerId);
         const projectionAddress = getProjectionAddress(updateData.body.id);
         const projection = session ?? (projectionAddress ? readSessionListRenderable(projectionAddress) : undefined);
         const observed = projection?.[SESSION_LIST_DOCUMENT_ADMISSION];
@@ -1784,7 +1800,7 @@ export async function handleUpdateContainer(params: {
         }) > 0;
         if (metadataObservationAdvances) {
             markSessionStateHydrationDeferred?.(updateData.body.id);
-            if (projection && (isSessionListRowVisible(updateData.body.id, sourceServerId)
+            if (projection && (metadataRowVisible
                 || isCacheOnlySessionHydrationAnchorActive(updateData.body.id, sourceServerId))) {
                 hydrateSessionById?.(updateData.body.id, 'socket-update-owner-metadata');
             }
@@ -1854,6 +1870,8 @@ export async function handleUpdateContainer(params: {
             const hasStatePayload = Boolean(updateData.body.metadata || updateData.body.agentState);
             const contentDemanded = isCacheOnlySessionHydrationAnchorActive(updateData.body.id, sourceServerId);
             const sessionEncryption = sessionContentReader?.getSessionEncryption(updateData.body.id) ?? null;
+            const shouldHydrateMetadata = hasInlineMetadata && (contentDemanded || (metadataRowVisible
+                && (cachedRenderable.encryptionMode === 'plain' || sessionEncryption !== null)));
             if (!metadataOmitted && contentDemanded && hasStatePayload && sessionEncryption && updateData.body.metadata == null) {
                 if (!shouldContinue()) return;
                 requestTargetedSessionHydration({
@@ -1883,7 +1901,7 @@ export async function handleUpdateContainer(params: {
                     onRuntimeActivityResyncRequired,
                     onResponsibilityResyncRequired,
                     hydrateState: {
-                        metadata: contentDemanded && updateData.body.metadata != null,
+                        metadata: shouldHydrateMetadata,
                         agentState: false,
                     },
                 });
@@ -1902,12 +1920,12 @@ export async function handleUpdateContainer(params: {
                 urgent: requests !== undefined,
                 shouldContinue,
             });
-            if (requests) announceAgentRequests(address, describeAgentRequests(requests));
-            if ((!contentDemanded && hasStatePayload) || updateData.body.agentState != null) {
+            if (requests) announceAgentRequests(address, describeAgentRequests(requests, updateData.body.newAgentRequestCreatedAtById));
+            if ((hasInlineMetadata && !shouldHydrateMetadata) || updateData.body.agentState != null) {
                 markSessionStateHydrationDeferred?.(updateData.body.id);
             }
             // Undemanded encrypted metadata is re-read for this row alone by the row owner.
-            if (!contentDemanded && updateData.body.metadata != null) requestTargetedSessionHydration({
+            if (hasInlineMetadata && !shouldHydrateMetadata) requestTargetedSessionHydration({
                 sessionId: updateData.body.id,
                 sourceServerId,
                 reason: 'socket-update-missing-session',
@@ -1944,8 +1962,8 @@ export async function handleUpdateContainer(params: {
             : sessionContentReader?.getSessionEncryption(updateData.body.id) ?? null;
         const shouldHydrateMetadata =
             clientAllowsSessionContent
-            && isCacheOnlySessionHydrationAnchorActive(updateData.body.id, sourceServerId)
-            && updateData.body.metadata != null
+            && hasInlineMetadata
+            && (metadataRowVisible || isCacheOnlySessionHydrationAnchorActive(updateData.body.id, sourceServerId))
             && (
                 sessionEncryptionMode === 'plain'
                 || sessionEncryption != null
@@ -1982,7 +2000,7 @@ export async function handleUpdateContainer(params: {
         const resolvedUpdate = shouldHydrateSessionState
             ? await buildUpdatedSessionFromSocketUpdate({
                 session,
-                getCurrentSession: () => getSocketSessionApplyBase(session.id) ?? session,
+                getCurrentSession: () => getSessionApplyBaseForSource(session.id) ?? session,
                 updateBody: updateData.body,
                 updateSeq: updateData.seq,
                 updateCreatedAt: updateData.createdAt,
@@ -2005,7 +2023,7 @@ export async function handleUpdateContainer(params: {
                 }),
             };
         if (!shouldContinue()) return;
-        const currentSession = getSocketSessionApplyBase(updateData.body.id) ?? session;
+        const currentSession = getSessionApplyBaseForSource(updateData.body.id) ?? session;
         const sourceRequestTuple = {
             ...resolvedUpdate.nextSession,
             metadataLayoutVersion: updateData.body.metadataLayoutVersion,
@@ -2014,6 +2032,9 @@ export async function handleUpdateContainer(params: {
         const tupleApplyCurrentness = classifySessionTupleApplyCurrentness(currentSession, sourceRequestTuple);
         let nextSession = reconcileSessionLifecycleProjection(currentSession,
             reconcileSessionTupleProjection(currentSession, resolvedUpdate.nextSession));
+        const currentViewer = resolveSessionViewerProjectionUpdate(updateData.body.viewer, currentSession.viewer,
+            updateData.body.remainingNativeRequestCountsV1, updateData.body);
+        if (nextSession.viewer !== currentViewer) nextSession = { ...nextSession, viewer: currentViewer };
         if (updateData.body.metadataDocument === 'omitted') {
             const admission = observeSessionListDocumentVersions(nextSession[SESSION_LIST_DOCUMENT_ADMISSION], {
                 metadataVersion: updateData.body.metadataVersion, metadataLayoutVersion: updateData.body.metadataLayoutVersion,
@@ -2113,7 +2134,7 @@ export async function handleUpdateContainer(params: {
             onTurnFailed?.(updateData.body.id, nextSession.lastRuntimeIssue?.code ?? null);
         }
         if (requests) {
-            announceAgentRequests(address, describeAgentRequests(requests, shouldHydrateAgentState ? agentState : undefined));
+            announceAgentRequests(address, describeAgentRequests(requests, updateData.body.newAgentRequestCreatedAtById, shouldHydrateAgentState ? agentState : undefined));
         } else if (!updateData.body.newAgentRequests && shouldHydrateAgentState && tupleApplyCurrentness.agentStateCurrent
             && currentSession.agentState && (!previousRenderable || previousRenderable.agentStateVersion <= currentSession.agentStateVersion)) {
             announceAgentRequests(address, deriveNewAgentRequests(currentSession.agentState.requests, agentState?.requests));
@@ -2173,7 +2194,7 @@ export async function handleUpdateContainer(params: {
                 storage.getState().applySettings(settings, version, accountUpdate.remoteAlertPolicyStatus);
             },
             applySettingsForScope: (scope, settings, version) =>
-                shouldContinue() ? storage.getState().applySettingsForScope(scope, settings, version, accountUpdate.remoteAlertPolicyStatus) : undefined,
+                shouldContinue() ? storage.getState().applySettingsForScope(scope, settings, version, accountUpdate.remoteAlertPolicyStatus, params.getPendingSettings?.()) : undefined,
             getLocalSettings: () => storage.getState().settings,
             log,
         });
@@ -2518,9 +2539,6 @@ export async function handleUpdateContainer(params: {
             credentials: params.credentials,
             cursor: updateData.seq,
             shouldContinue,
-            applyTodoSocketUpdates,
-            invalidateTodosSync: invalidateTodos,
-            log,
         });
     } else if (applyAutomationSocketUpdate({
         updateType: updateData.body.t,
@@ -2793,6 +2811,15 @@ export function handleEphemeralSocketUpdate(params: {
     const updateData = parseEphemeralUpdate(update);
     if (!updateData) return Promise.resolve();
     if (!shouldContinue()) return Promise.resolve();
+
+    if (updateData.type === 'hosted-voice-conversation-changed') {
+        const account = captureActiveServerAccountScopeLifetime();
+        if (account && sourceServerId && account.scope.accountId === sourceAccountId
+            && areServerProfileIdentifiersEquivalent(account.scope.serverId, sourceServerId)) {
+            invalidateHostedVoiceBalance(account);
+        }
+        return Promise.resolve();
+    }
 
     if (updateData.type === 'local-service-public-preview-changed') {
         if (sourceServerId && sourceAccountId) {

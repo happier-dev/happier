@@ -1,15 +1,14 @@
 import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isAgentCurrentSessionPermissionActionIdV1, isWorkflowReviewSessionScopeAction, SESSION_OPEN_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, type ActionId } from '../actionIds.js';
 import type { ActionSpec } from '../specs/definition.js';
 import { isSessionStateFieldActionId } from '../sessionStateFieldActions.js';
-import { readAccountChangeRefusalV1 } from '../actionRequestAttributionV1.js';
+import { isUnapprovedWorkForAnotherPersonV1, readAccountChangeRefusalV1 } from '../actionRequestAttributionV1.js';
 import { normalizeSessionTargetV1, type SessionTargetV1 } from '../sessionTargetV1.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import type { ActionContextualDefaults } from '../contextualDefaults.js';
 import { resolveActionAgentStartContextV1 } from './agentStartAdmission.js';
 import { readActionCallerLedSubtreeSessionIds } from './sessionLedSubtree.js';
 import type { ActionExecuteFailure, ActionExecutorContext, ActionExecutorDeps } from './types.js';
-import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from '../../zodRuntimePolicy.js';
+import type { ActionCurrentSessionScopeFailureDetailsV1 } from '../actionExecutionResult.js';
 import type { AgentStartContextV1 } from '../../account/settings/admitAgentStartV1.js';
 import { isWorkflowSessionScopeTargetV1 } from '../../workflows/workflowSessionScopeV1.js';
 import { resolveActionWorkflowSessionScopeV1 } from './workflowSessionScope.js';
@@ -18,6 +17,7 @@ import { SessionInputSourceSessionV1Schema } from '../../sessions/messages/sessi
 import { DiscussionDetailsResultV1Schema, DiscussionReadResultV1Schema } from '../../discussions/actions.js';
 import { isSessionBoardActionIdV1 } from '../../sessions/board/actionIds.js';
 import { isHeadlessSessionOpenResumeInputV1 } from '../sessionOpenDestination.js';
+import { VOICE_CONVERSATION_LIST_ACTION_ID_V1 } from '../voiceConversationActionIdsV1.js';
 
 /** An addressed source read consumes current Discussion disclosure admission, never its anchor alone. */
 async function admitsAddressedDiscussionSourceRead(
@@ -56,14 +56,7 @@ async function admitsAddressedDiscussionSourceRead(
   } catch { return false; }
 }
 
-/** Content-free causes owned by the current-Session scope guard, never authority. */
-export const ActionCurrentSessionScopeFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
-  cause: z.enum(['default_session_unavailable', 'current_session_only', 'session_scope_unavailable',
-    'action_scope_restricted', 'caller_context_unavailable', 'caller_identity_mismatch',
-    'subtree_observation_unavailable', 'target_outside_led_subtree']),
-  retryable: z.optional(z.literal(true)),
-}));
-export type ActionCurrentSessionScopeFailureDetailsV1 = Readonly<z.infer<typeof ActionCurrentSessionScopeFailureDetailsV1Schema>>;
+export { ActionCurrentSessionScopeFailureDetailsV1Schema, type ActionCurrentSessionScopeFailureDetailsV1 } from '../actionExecutionResult.js';
 
 export function isAutonomousSessionListSurface(surface: unknown): boolean {
   return surface === 'agent' || surface === 'mcp' || surface === 'plugin';
@@ -176,16 +169,43 @@ function hasMountedUiPluginOrigin(context: ActionExecutorContext | undefined): b
     && (caller.contributionLocalId?.trim() ?? '').length > 0;
 }
 
+export function resolveVoiceConversationListSessionScopeFailure(
+  actionId: string,
+  input: unknown,
+  context: Pick<ActionExecutorContext, 'sessionListAccess' | 'defaultSessionId' | 'actionCaller'> | undefined,
+): ActionExecuteFailure | null {
+  if (actionId !== VOICE_CONVERSATION_LIST_ACTION_ID_V1) return null;
+  const sessionId = readRecord(readRecord(input).conversationSessionAddress).sessionId;
+  const callerSessionId = context?.actionCaller?.kind === 'session' ? context.actionCaller.sessionId : context?.defaultSessionId;
+  if (context?.sessionListAccess === 'unavailable'
+    || ((context?.sessionListAccess === 'current_session' || context?.sessionListAccess === 'led_subtree')
+      && (!callerSessionId || sessionId !== callerSessionId))) {
+    return { ok: false, errorCode: 'session_unavailable', error: 'session_unavailable' };
+  }
+  return null;
+}
+
 /** Shared admission for hosts that cannot supply an authorized Session-list corpus. */
 export function resolveActionSessionListAccessFailure(
   actionId: ActionId,
   context: ActionExecutorContext | undefined,
+  input?: unknown,
 ): ActionExecuteFailure | null {
   if (actionId !== 'session.list') return null;
+  if (readRecord(input).project === 'current') {
+    if (context?.sessionListAccess !== undefined || context && isUnapprovedWorkForAnotherPersonV1(context)) {
+      return { ok: false, errorCode: 'session_list_project_filter_unsupported', error: 'session_list_project_filter_unsupported' };
+    }
+    if (context?.actionCaller?.kind !== 'session' || !context.actionCaller.sessionId.trim()) {
+      return { ok: false, errorCode: 'session_list_project_caller_required', error: 'session_list_project_caller_required' };
+    }
+    return null;
+  }
   if (!isAutonomousSessionListSurface(context?.surface)) return null;
   if (hasMountedUiPluginOrigin(context)) return null;
-  // A connected assistant lists for its Account. Home admits the call and refuses it to a target-restricted key.
-  if (context?.surface === 'mcp' && context.externalActionCredential && context.actionCaller?.kind === 'host'
+  // A connected assistant, or an MCP client that uses this computer's own sign-in, lists for its Account.
+  // Home admits the read and narrows it to a restricted key's Sessions.
+  if (context?.surface === 'mcp' && (context.actionCaller?.kind ?? 'host') === 'host'
     && context.sessionListAccess === undefined) return null;
 
   const defaultSessionId = context?.defaultSessionId?.trim() ?? '';

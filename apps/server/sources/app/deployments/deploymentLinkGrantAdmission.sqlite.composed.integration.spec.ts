@@ -530,7 +530,8 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
             expect(envRead.targetLinks.map(l => l.id)).toEqual([linkA.id]);
             expect(envRead.environment.deployerPrincipals).toEqual([]);
             expect(envRead.environment.dataEditors).toEqual([]);
-            expect(envRead.environment.telemetryMachineId).toBeNull();
+            // The running app is shared, so its issues can be read where they are collected.
+            expect(envRead.environment.telemetryMachineId).toBe(buildMachine.id);
             expect(envRead.environment.buildMachineId).toBeUndefined();
             expect(envRead.environment.ingress).toBeUndefined();
             expect(envRead.controller).toBeUndefined();
@@ -2710,6 +2711,69 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
                 expect(mint.json()).toMatchObject({ error: 'artifact_kind_not_shareable' });
                 expect(await db.artifactSignedInLink.count({ where: { artifactId } })).toBe(0);
             });
+        });
+
+        it.each([
+            { role: 'owner', mayManage: true },
+            { role: 'member', mayManage: false },
+        ] as const)('uses the signed-in Team $role’s Environment permission for direct grants and folder placement', async ({ role, mayManage }) => {
+            const owner = await e2eeAccount();
+            const recipient = await e2eeAccount();
+            const folderReader = await e2eeAccount();
+            const sharingTeam = await db.team.create({ data: { name: 'Sharing team' } });
+            await db.teamMembership.createMany({ data: [
+                { teamId: sharingTeam.id, accountId: owner.id, role: 'owner' },
+                { teamId: sharingTeam.id, accountId: recipient.id, role: 'member' },
+                { teamId: sharingTeam.id, accountId: folderReader.id, role: 'member' },
+            ] });
+            const team = await db.team.create({ data: {
+                name: 'Deployment team',
+                authenticationPolicy: { v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId: 'key_challenge' }] },
+            } });
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role } });
+            const machine = await createMachine(owner.id, `inst-${crypto.randomUUID()}`, team.id);
+            const source = await db.projectSource.create({ data: {
+                id: crypto.randomUUID(), name: 'Service', owner: { kind: 'team', teamId: team.id },
+                attachments: [], audience: [], revision: 1, createdByAccountId: owner.id,
+            } });
+            const { linkContent } = await seedDeployedEnvironment({ owner, teamId: team.id, sourceId: source.id, machine, label: 'Service' });
+            const folder = await db.artifactSharedFolder.create({ data: { accountId: owner.id, name: 'Shared deployments' } });
+            await db.artifactSharedFolderGrant.create({ data: {
+                folderId: folder.id, principalKind: 'account', accountId: folderReader.id, accessLevel: 'view', createdByAccountId: owner.id,
+            } });
+            const token = await auth.createToken(owner.id, undefined, {
+                signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+                authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }],
+            });
+
+            await withAuthenticatedTestApp(artifactsRoutes, async app => {
+                const artifactId = linkContent.id;
+                const url = `/v1/artifacts/${artifactId}`;
+                const headers = { authorization: `Bearer ${token}`, ...protocolHeaders };
+                const direct = await app.inject({
+                    method: 'PUT', url: `${url}/access/grants`, headers,
+                    payload: { artifactId, principal: { kind: 'account', accountId: recipient.id }, accessLevel: 'view' },
+                });
+                expect(direct.statusCode, direct.body).toBe(mayManage ? 200 : 403);
+                if (!mayManage) expect(direct.json()).toEqual({ error: 'artifact_access_forbidden' });
+
+                const payload = { folderId: folder.id };
+                const preview = await app.inject({ method: 'POST', url: `${url}/folder/preview?includeAccessDowngrade=1`, headers, payload });
+                const apply = await app.inject({ method: 'PUT', url: `${url}/folder`, headers, payload });
+                const status = mayManage ? 200 : 403;
+                expect({ preview: preview.statusCode, apply: apply.statusCode }, JSON.stringify([preview.json(), apply.json()]))
+                    .toEqual({ preview: status, apply: status });
+                if (mayManage) {
+                    expect(preview.json()).toMatchObject({ currentFolderId: null, accessGained: [{ accountId: folderReader.id }] });
+                    expect(apply.json()).toMatchObject({ folder: { id: folder.id } });
+                } else {
+                    const refusal = { error: 'artifact_folder_item_sharing_restricted' };
+                    expect(preview.json()).toEqual(refusal);
+                    expect(apply.json()).toEqual(refusal);
+                }
+                expect(await db.artifact.findUnique({ where: { id: artifactId }, select: { sharedFolderId: true } }))
+                    .toEqual({ sharedFolderId: mayManage ? folder.id : null });
+            }, { authentication: 'real' });
         });
 
         it('threads request credential context into Link grant set/remove under a restricted Team sign-in policy (F3)', async () => {

@@ -1,7 +1,11 @@
 import type { PortableStartOmissionV1 } from '@happier-dev/protocol/artifacts/portableStartArtifactsV1';
-import type { PortableCrewV1 } from '@happier-dev/protocol/artifacts/portableCrewV1';
+import type { PortableCrewOmittedRoleRowV1, PortableCrewV1 } from '@happier-dev/protocol/artifacts/portableCrewV1';
+import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import type { SetupNeedsV1 } from '@happier-dev/protocol/sessions/creation/setupNeedsV1';
 import {
+  CommunityIndexSlugV1Schema,
+  StorePublishedAsV1Schema,
+  type StorePublishedAsV1,
   projectRegistryAssetPackListingV1,
   type CommunityIndexPublishInputV1,
   type HappierCatalogV1,
@@ -27,6 +31,7 @@ export type StorePublication = Readonly<{
     /** The private Crew this copy was read from. */
     crewId: string;
     copy: PortableCrewV1;
+    omittedRoleRows?: readonly PortableCrewOmittedRoleRowV1[];
     roles: number;
     presets: number;
     rows: number;
@@ -36,6 +41,15 @@ export type StorePublication = Readonly<{
     omissions: readonly PortableStartOmissionV1[];
   }>;
 }>;
+
+export function readArtifactPublishedAs(header: Readonly<Record<string, unknown>>): StorePublishedAsV1 | undefined {
+  const metadata = header.metadata;
+  const candidate = metadata && typeof metadata === 'object' && 'publishedAs' in metadata
+    ? (metadata as Record<string, unknown>).publishedAs
+    : header.publishedAs;
+  const parsed = StorePublishedAsV1Schema.safeParse(candidate);
+  return parsed.success ? parsed.data : undefined;
+}
 
 export const STORE_PUBLISH_LICENCES = ['ccBy', 'cc0', 'mit', 'custom'] as const;
 export type StorePublishLicence = (typeof STORE_PUBLISH_LICENCES)[number];
@@ -57,14 +71,15 @@ export type StorePublishDraft = Readonly<{
 
 /** The listing's address follows its title, in the index's slug alphabet. */
 export function deriveStoreListingSlug(title: string): string {
-  return title
-    .normalize('NFKD')
-    .replace(/[̀-ͯ]/g, '')
-    .toLowerCase()
+  const normalized = title.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase();
+  const slug = normalized
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 64)
     .replace(/-+$/, '');
+  // Keep different localized titles distinct when their letters cannot appear in the slug.
+  if (!/(?![a-z])\p{Letter}/u.test(normalized) && CommunityIndexSlugV1Schema.safeParse(slug).success) return slug;
+  return `item-${computeSha256HexDigest(title.normalize('NFC'))}`;
 }
 
 export function storePublishLicenceName(
@@ -97,20 +112,32 @@ export function storePublishFailureMessage(failure: CommunityIndexPublisherFailu
       used: formatAppDataBytes(failure.quota.usedBytes, { kind: 'storage' }),
       limit: formatAppDataBytes(failure.quota.limitBytes, { kind: 'storage' }),
     });
+  // Only the verification check answers this one, never a publisher's own request.
+  if (failure.code === 'community_index_publication_changed')
+    return t('capabilities.store.community.publish.errors.failed');
   const code = failure.code === 'community_index_not_found' ? 'not_found' : failure.code;
   return t(`capabilities.store.community.publish.errors.${code}`);
 }
 
-/** Comma-separated tags, trimmed, lower-cased and once each. */
-export function readStoreListingTags(value: string): string[] {
-  return [
-    ...new Set(
-      value
-        .split(',')
-        .map((tag) => tag.trim().toLowerCase())
-        .filter(Boolean),
-    ),
-  ];
+/** Keep exact saved tags at comma boundaries and normalize newly typed tags. */
+export function readStoreListingTags(value: string, savedTags: readonly string[] = []): string[] {
+  // A saved tag can span more than one comma-separated segment.
+  const longestFirst = [...savedTags].sort((a, b) => b.length - a.length);
+  const tags = new Set<string>();
+  const retained = new Set<string>();
+  let remaining = value.trim();
+  while (remaining) {
+    const saved = longestFirst.find(tag => remaining.startsWith(tag)
+      && (remaining.length === tag.length || remaining.slice(tag.length).trimStart().startsWith(',')));
+    const separator = remaining.indexOf(',', saved?.length ?? 0);
+    const tag = saved ?? (separator < 0 ? remaining : remaining.slice(0, separator)).trim().toLowerCase();
+    if (tag) tags.add(tag);
+    if (saved) retained.add(saved);
+    if (separator < 0) break;
+    remaining = remaining.slice(separator + 1).trimStart();
+  }
+  const retainedNames = new Set([...retained].map(tag => tag.toLowerCase()));
+  return [...tags].filter(tag => retained.has(tag) || !retainedNames.has(tag));
 }
 
 /** The listing the person confirmed, or null while a required fact is still missing. */
@@ -119,12 +146,11 @@ export function buildStorePublishInput(
   publication: StorePublication,
 ): CommunityIndexPublishInputV1 | null {
   const title = draft.title.trim();
-  const slug = deriveStoreListingSlug(title);
   const license = storePublishLicenceName(draft);
   const publisherByline = draft.byline.trim();
-  if (!title || !slug || !license || !publisherByline) return null;
+  if (!title || !license || !publisherByline) return null;
   return {
-    slug,
+    slug: deriveStoreListingSlug(title),
     kind: publication.registryKind,
     title,
     summary: draft.summary.trim(),

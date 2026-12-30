@@ -21,6 +21,20 @@ function scopedUsageInferenceId(row: ScopedUsageEventRow): string | undefined {
     return evidence?.accounting?.inferenceId;
 }
 
+function rememberReplyReplay(replays: Map<string, ScopedUsageEventRow>, row: ScopedUsageEventRow,
+    identity = scopedUsageInferenceId(row)): void {
+    if (!identity || !row.sessionId || readScopedUsageAccountingEvidence(row).accounting?.path !== 'runtime') return;
+    const previous = replays.get(identity);
+    const order = previous ? row.createdAt.getTime() - previous.createdAt.getTime() || row.id.localeCompare(previous.id) : -1;
+    if (order < 0) replays.set(identity, row);
+}
+
+function withReplySession(row: ScopedUsageEventRow, replay: ScopedUsageEventRow | undefined): ScopedUsageEventRow {
+    if (!replay || row.sessionId !== null && row.sessionId !== replay.sessionId) return row;
+    return { ...row, sessionId: row.sessionId ?? replay.sessionId, turnId: row.turnId ?? replay.turnId,
+        projectKey: row.projectKey ?? replay.projectKey, workspaceId: row.workspaceId ?? replay.workspaceId };
+}
+
 function contribution(row: ScopedUsageEventRow, tokens: UsageAnalyticsTokens = row.tokens, cost = row.cost,
     contributingEventIds: readonly string[] = [row.id]): ScopedUsageContribution {
     const { accounting } = readScopedUsageAccountingEvidence(row);
@@ -96,7 +110,7 @@ type UsageDiagnostic = Readonly<{
     reasons: Set<UsageAccountingCoverageReason>;
 }>;
 
-function createUsageDiagnostics() {
+function createUsageDiagnostics(preserveOtherReasons = false) {
     const diagnostics = new Map<string, UsageDiagnostic>();
     return {
         note(row: ScopedUsageEventRow, reason: UsageAccountingCoverageReason) {
@@ -107,20 +121,28 @@ function createUsageDiagnostics() {
             }
             diagnostic.reasons.add(reason);
         },
-        apply(rows: ScopedUsageContribution[], ranks: ReadonlyMap<string, number>) {
+        apply(rows: ScopedUsageContribution[], ranks: Map<string, number>) {
             const marked = new Set<string>();
+            const moved = new Set<string>();
             for (const row of rows) {
                 const diagnostic = diagnostics.get(row.id);
                 if (!diagnostic) continue;
-                row.coverageReasons = [...diagnostic.reasons];
+                if (diagnostic.row.sessionId !== row.sessionId) {
+                    moved.add(row.id);
+                    continue;
+                }
+                row.coverageReasons = preserveOtherReasons
+                    ? [...new Set([...(row.coverageReasons ?? []), ...diagnostic.reasons])] : [...diagnostic.reasons];
                 marked.add(row.id);
             }
             for (const [id, { row, reasons }] of diagnostics) {
                 if (marked.has(id)) continue;
                 const carrier = contribution({
-                    ...row, requestCount: 0, contextUsedTokens: null, contextWindowTokens: null,
+                    ...row, id: moved.has(id) ? `${id}:diagnostic` : id,
+                    requestCount: 0, contextUsedTokens: null, contextWindowTokens: null,
                 }, createEmptyUsageTokens(), createEmptyUsageCost(row.cost.currency), []);
-                rows.push({ ...carrier, coverageReasons: [...reasons] });
+                ranks.set(carrier.id, ranks.get(id)!);
+                rows.push({ ...carrier, originEventId: id, coverageReasons: [...reasons] });
             }
             if (rows.length > 1 && diagnostics.size > marked.size) {
                 rows.sort((left, right) => ranks.get(left.id)! - ranks.get(right.id)!);
@@ -132,7 +154,7 @@ function createUsageDiagnostics() {
 type UsageDiagnostics = ReturnType<typeof createUsageDiagnostics>;
 
 function resolveUsagePopulation(rows: ScopedUsageContribution[], diagnostics: UsageDiagnostics,
-    ranks: ReadonlyMap<string, number>): ResolvedScopedUsageContributions {
+    ranks: Map<string, number>): ResolvedScopedUsageContributions {
     diagnostics.apply(rows, ranks);
     const coverageReasons = [...new Set(rows.flatMap(row => row.coverageReasons ?? []))];
     return { totalContributions: rows, bucketAttributions: rows, coverageReasons };
@@ -312,7 +334,8 @@ function subtractAcpTurnMeasurements(current: UsageMeasurements, covered: UsageM
 
 /** The canonical one-shot accounting fold shared by scalar and batch reads. */
 function* foldRetainedUsageContributions(rows: readonly ScopedUsageEventRow[],
-    ranks: Map<string, number>, shouldYield: () => boolean, sessionMembership?: UsageSessionMembership): FoldSteps<ResolvedScopedUsageContributions> {
+    ranks: Map<string, number>, shouldYield: () => boolean, sessionMembership?: UsageSessionMembership,
+    countedAttribution = false): FoldSteps<ResolvedScopedUsageContributions> {
     const isInScope = (row: Pick<ScopedUsageEventRow, 'sessionId'>) => sessionMembership?.(row.sessionId) ?? true;
     const rank = (id: string) => ranks.get(id) ?? Infinity;
     const compare = (left: ScopedUsageEventRow, right: ScopedUsageEventRow) =>
@@ -355,6 +378,7 @@ function* foldRetainedUsageContributions(rows: readonly ScopedUsageEventRow[],
     let acpTurnCheckpoints: Map<string, { counter: AcpTurnCounter; contributionIndexes: number[] }> | undefined;
     let intervalStartIndex = 0;
     let reportedCoverageStartIndex = 0;
+    const diagnostics = createUsageDiagnostics(true);
     const snapshotReasons = new Set<UsageAccountingCoverageReason>();
     const uncorrelatedSources = new Set<string | null>();
     let hasInScopeUncorrelatedTurn = false;
@@ -424,7 +448,10 @@ function* foldRetainedUsageContributions(rows: readonly ScopedUsageEventRow[],
             acpTurnCheckpoints?.clear();
         }
         if (reset) reportedCoverageStartIndex = intervalStartIndex;
-        if (reset && !witnessedReset && isInScope(row)) snapshotReasons.add('counter_discontinuity');
+        if (reset && !witnessedReset && isInScope(row)) {
+            if (countedAttribution) diagnostics.note(row, 'counter_discontinuity');
+            else snapshotReasons.add('counter_discontinuity');
+        }
         const baselineTokens: UsageAnalyticsTokens = previousTokenSnapshot && !reset ? previousTokenSnapshot.tokens : createEmptyUsageTokens();
         const missingBaseline = hasTokenSnapshot && !previousTokenSnapshot
             && row.tokens.total !== null
@@ -504,7 +531,7 @@ function* foldRetainedUsageContributions(rows: readonly ScopedUsageEventRow[],
             }
             const total = contribution({ ...row, id: totalId, modelId: null, turnId: null }, createEmptyUsageTokens(),
                 { ...cost, estimatedUsd: 0, reportedTotalContributionIds: coveredIds }, hasResidual ? [] : [row.id]);
-            const item = { ...total, ...repeats, coverageReasons };
+            const item = { ...total, ...repeats, coverageReasons, ...(hasResidual ? { originEventId: row.id } : {}) };
             base.push(item);
         } else if (hasMeasuredIncrease || usageHasAnyValue(tokens, cost)
             || tokens.input !== null && previousTokenSnapshot?.tokens.input == null
@@ -559,8 +586,7 @@ function* foldRetainedUsageContributions(rows: readonly ScopedUsageEventRow[],
     // Attach reasons to those owned entries; only the merged population needs
     // an output sort, not each identical output shape of every subject.
     for (const row of base) row.coverageReasons = [...new Set([...globalReasons, ...row.coverageReasons ?? []])];
-    const coverageReasons = [...new Set(base.flatMap(row => row.coverageReasons ?? []))];
-    return { totalContributions: base, bucketAttributions: base, coverageReasons };
+    return resolveUsagePopulation(base, diagnostics, ranks);
 }
 
 const tokenFacets = Object.keys(UsageObservationTokensSchema.shape) as (keyof ScopedUsageEventRow['tokens'])[];
@@ -849,22 +875,28 @@ function continueReopenedCounters(rows: readonly ScopedUsageEventRow[], ranks: R
 }
 
 /** Retain the invocation cost and scope. The thread fold decides all token increments. */
-function prepareThreadReportedTotals(ordered: readonly ScopedUsageEventRow[], ranks: Map<string, number>) {
+function* prepareThreadReportedTotals(ordered: readonly ScopedUsageEventRow[], ranks: Map<string, number>,
+    shouldYield: () => boolean): FoldSteps<Map<string, ScopedUsageContribution>> {
     const totals = new Map<string, ScopedUsageContribution>();
     const finals = ordered.filter(row => row.scope === 'session_final' && row.cost.reportedUsd !== null);
     if (finals.length === 0) return totals;
-    const { totalContributions } = complete(foldRetainedUsageContributions(ordered, ranks, never));
-    const contributions = new Map(totalContributions.map(row => [row.id, row]));
+    const { totalContributions } = yield* foldRetainedUsageContributions(ordered, ranks, shouldYield);
+    const contributions = new Map<string, ScopedUsageContribution>();
+    for (const row of totalContributions) {
+        contributions.set(row.id, row);
+        if (shouldYield()) yield;
+    }
     for (const { id } of finals) {
         const total = contributions.get(`${id}:reported`) ?? contributions.get(id);
         if (total?.cost.reportedTotalContributionIds) totals.set(id, total);
+        if (shouldYield()) yield;
     }
     return totals;
 }
 
 /** Reuse the retained links, substituting the admitted presentation of a reconciled response. */
 function connectThreadReportedTotals(rows: ScopedUsageContribution[], raw: readonly ScopedUsageEventRow[],
-    totals: ReturnType<typeof prepareThreadReportedTotals>, ranks: ReadonlyMap<string, number>) {
+    totals: ReadonlyMap<string, ScopedUsageContribution>, ranks: ReadonlyMap<string, number>) {
     if (totals.size === 0) return;
     const byId = new Map(rows.filter(row => !row.cost.reportedTotalContributionIds).map(row => [row.id, row]));
     const byResponse = new Map<string, ScopedUsageContribution[]>();
@@ -961,21 +993,98 @@ function normalizeThreadCheckpoint(row: ThreadUsageObservation, counter: UsageCo
     return { checkpoint, level, snapshot: counter.last, reset };
 }
 
+function sameTokenReading(left: UsageObservationTokens, right: UsageObservationTokens): boolean {
+    return left.total !== null && left.total === right.total
+        && tokenFacets.every(facet => left[facet] === null || right[facet] === null || left[facet] === right[facet]);
+}
+
+/** An opening checkpoint names one reply only when the live counter proves the entire interval is that reply. */
+function* readThreadReplyOwners(ordered: readonly ScopedUsageEventRow[],
+    sums: ReadonlyMap<string, NonNullable<ReturnType<typeof readUsageSum>>>, shouldYield: () => boolean) {
+    const replays = new Map<string, ScopedUsageEventRow>();
+    const packedReplies = new Map<string, string>();
+    for (const [id, sum] of sums) {
+        if (sum.role === 'replies' && sum.records === 1 && sum.counted === 1) {
+            const [only, extra] = usageSumReplyKeys(sum);
+            if (only && !extra) packedReplies.set(id, only);
+        }
+        if (shouldYield()) yield;
+    }
+    let openingNative: ScopedUsageEventRow | undefined;
+    let openingReply: ScopedUsageEventRow | undefined;
+    let openingIdentity: string | undefined;
+    let nativeMeasured = false;
+    let liveCheckpoint = false;
+    let singleLiveReply = true;
+    for (const row of ordered) {
+        if (shouldYield()) yield;
+        const identity = scopedUsageInferenceId(row);
+        const { accounting } = readScopedUsageAccountingEvidence(row);
+        if (accounting?.path === 'native' && row.tokens.total !== null && !liveCheckpoint) {
+            const sum = sums.get(row.id);
+            if (!nativeMeasured && !openingReply && row.scope === 'session_cumulative' && row.isCumulative
+                && (!sum || sum.records === 1)) openingNative = row;
+            else openingNative = undefined;
+            nativeMeasured = true;
+        }
+        if (accounting?.path !== 'runtime') continue;
+        rememberReplyReplay(replays, row, identity);
+        if (liveCheckpoint || row.tokens.total === null) continue;
+        if (isScopedUsageTurnDelta(row)) {
+            if (!identity || openingIdentity !== undefined && openingIdentity !== identity) singleLiveReply = false;
+            if (identity) {
+                openingIdentity = identity;
+                openingReply ??= row;
+            }
+        } else if (row.scope === 'session_cumulative' && row.isCumulative) {
+            liveCheckpoint = true;
+            const last = accounting.lastRequest;
+            if (!openingNative || !openingReply || !singleLiveReply || !last || accounting.forked
+                || !sameTokenReading(row.tokens, last) || !sameTokenReading(row.tokens, openingReply.tokens)
+                || !sameTokenReading(row.tokens, openingNative.tokens)) openingIdentity = undefined;
+        }
+    }
+    const opening = liveCheckpoint && openingNative && openingIdentity ? {
+        id: openingNative.id, replay: replays.get(openingIdentity),
+    } : undefined;
+    const packed = packedReplies.size ? new Map<string, ScopedUsageEventRow>() : undefined;
+    if (packed) for (const [identity, row] of replays) {
+        rememberReplyReplay(packed, row, usageSumReplyKey(identity));
+        if (shouldYield()) yield;
+    }
+    return { replays, packed, packedReplies, opening };
+}
+
 function* foldNativeThread(rows: readonly ScopedUsageEventRow[], ranks: Map<string, number>,
-    diagnostics: UsageDiagnostics, reconciledEvidenceIds: Set<string>, shouldYield: () => boolean): FoldSteps<ScopedUsageContribution[]> {
+    diagnostics: UsageDiagnostics, reconciledEvidenceIds: Set<string>, shouldYield: () => boolean,
+    countedAttribution: boolean): FoldSteps<ScopedUsageContribution[]> {
     const ordered = [...rows].sort((left, right) => ranks.get(left.id)! - ranks.get(right.id)!);
-    const reportedTotals = prepareThreadReportedTotals(ordered, ranks);
+    const reportedTotals = yield* prepareThreadReportedTotals(ordered, ranks, shouldYield);
     const checkpoints = new Map<ThreadUsageSource, ReturnType<typeof createCheckpointBounds>>([
         ['native', createCheckpointBounds(ordered)],
         ['runtime', createCheckpointBounds(ordered)],
     ]);
     const exactFloor = new UsageSeries();
     const admitted = new UsageSeries();
-    const sums = new Map(ordered.flatMap(row => {
+    const sums = new Map<string, NonNullable<ReturnType<typeof readUsageSum>>>();
+    const summedReplies = new Set<string>();
+    const packedKeyLists = new Set<string>();
+    for (const row of ordered) {
         const sum = readUsageSum(row.metadata);
-        return sum ? [[row.id, sum] as const] : [];
-    }));
-    const replayExact = createExactUsageReplay(diagnostics, new Set([...sums.values()].flatMap(usageSumReplyKeys)));
+        if (sum) {
+            sums.set(row.id, sum);
+            if (sum.replyKeys && !packedKeyLists.has(sum.replyKeys)) {
+                packedKeyLists.add(sum.replyKeys);
+                for (const key of usageSumReplyKeys(sum)) {
+                    summedReplies.add(key);
+                    if (shouldYield()) yield;
+                }
+            }
+        }
+        if (shouldYield()) yield;
+    }
+    const owners = countedAttribution ? yield* readThreadReplyOwners(ordered, sums, shouldYield) : undefined;
+    const replayExact = createExactUsageReplay(diagnostics, summedReplies);
     const counters = new Map<ThreadUsageSource, UsageCounter>();
     const sourceIncrements = createSameSourceUsageIncrements();
     const result: ScopedUsageContribution[] = [];
@@ -1050,11 +1159,16 @@ function* foldNativeThread(rows: readonly ScopedUsageEventRow[], ranks: Map<stri
         for (const bounds of checkpoints.values()) {
             if (bounds.maximum) maximum.includeSeriesMaximum(bounds.maximum);
         }
-        const details = isExact ? row : {
+        const measurement = isExact ? row : {
             ...row, turnId: null,
             modelId: row.scope === 'session_cumulative' && row.accountingEvidence?.accounting?.historyComplete === true
                 ? row.modelId : null,
         };
+        const identity = owners && path === 'native' ? scopedUsageInferenceId(row) : undefined;
+        const packed = owners?.packedReplies.get(row.id);
+        const replay = packed ? owners?.packed?.get(packed) : identity ? owners?.replays.get(identity)
+            : owners?.opening?.id === row.id ? owners.opening.replay : undefined;
+        const details = replay ? withReplySession(measurement, replay) : measurement;
         let admittedMeasurement = false;
         let repeats: ReturnType<typeof repeatsCountedUsage>;
         const firstOutput = result.length;
@@ -1084,9 +1198,11 @@ function* foldNativeThread(rows: readonly ScopedUsageEventRow[], ranks: Map<stri
                 if (!primary) ranks.set(id, ranks.get(row.id)!);
                 const cost = { ...increase.cost, billingContext: row.cost.billingContext,
                     costSource: increase.cost.costSource === 'none' && kind === costKind ? row.cost.costSource : increase.cost.costSource };
-                result.push(contribution({ ...details, ...(primary ? repeats : undefined), id, requestCount: primary && (keepDetail || !isExact) ? row.requestCount : 0 },
+                const increment = contribution({ ...details, ...(primary ? repeats : undefined), id,
+                    requestCount: primary && (keepDetail || !isExact) ? row.requestCount : 0 },
                     tokens, primary ? withAdmittedUsageEstimate(observed, ownIncrement, tokens, cost, keepDetail) : cost,
-                    primary && (keepDetail || hasIncrease && !isExact) ? [row.id] : []));
+                    primary && (keepDetail || hasIncrease && !isExact) ? [row.id] : []);
+                result.push(primary ? increment : { ...increment, originEventId: row.id });
             }
         }
         if (scoped) {
@@ -1094,6 +1210,7 @@ function* foldNativeThread(rows: readonly ScopedUsageEventRow[], ranks: Map<stri
             const totalId = hasIncrement ? `${row.id}:reported` : row.id;
             ranks.set(totalId, ranks.get(row.id)!);
             const total = { ...scoped, ...repeats, id: totalId, coverageReasons: undefined,
+                ...(hasIncrement ? { originEventId: row.id } : {}),
                 contributingEventIds: hasIncrement ? [] : [row.id] };
             reportedTotals.set(row.id, total);
             result.push(total);
@@ -1168,15 +1285,16 @@ export function foldReleasedUsageContributions(legacy: readonly ScopedUsageEvent
 
 /** Choose the accounting contract only after Home's admission has scoped the rows. */
 function* foldScopedUsageSeries(rows: readonly ScopedUsageEventRow[],
-    ranks: Map<string, number>, shouldYield: () => boolean, sessionMembership?: UsageSessionMembership): FoldSteps<ResolvedScopedUsageContributions> {
+    ranks: Map<string, number>, shouldYield: () => boolean, sessionMembership?: UsageSessionMembership,
+    countedAttribution = false): FoldSteps<ResolvedScopedUsageContributions> {
     const first = rows[0] && readKeyedUsageThread(rows[0]);
     if (!first || !rows.every(row => readKeyedUsageThread(row) === first)
         || !rows.some(row => threadUsageSource(row) !== threadUsageSource(rows[0]!))) {
-        return yield* foldRetainedUsageContributions(rows, ranks, shouldYield, sessionMembership);
+        return yield* foldRetainedUsageContributions(rows, ranks, shouldYield, sessionMembership, countedAttribution);
     }
     const diagnostics = createUsageDiagnostics();
     const reconciledEvidenceIds = new Set<string>();
-    const contributions = yield* foldNativeThread(rows, ranks, diagnostics, reconciledEvidenceIds, shouldYield);
+    const contributions = yield* foldNativeThread(rows, ranks, diagnostics, reconciledEvidenceIds, shouldYield, countedAttribution);
     const resolved = resolveUsagePopulation(contributions, diagnostics, ranks);
     return reconciledEvidenceIds.size ? { ...resolved, reconciledEvidenceIds } : resolved;
 }
@@ -1187,10 +1305,11 @@ export function foldScopedUsageContributions(stored: readonly ScopedUsageEventRo
 }
 
 export function* foldScopedUsageContributionsSteps(stored: readonly ScopedUsageEventRow[],
-    ranks: Map<string, number>, shouldYield: () => boolean, sessionMembership?: UsageSessionMembership): FoldSteps<ResolvedScopedUsageContributions> {
+    ranks: Map<string, number>, shouldYield: () => boolean, sessionMembership?: UsageSessionMembership,
+    countedAttribution = false): FoldSteps<ResolvedScopedUsageContributions> {
     const rows = continueReopenedCounters(withoutRepeatedUsageSums(stored), ranks);
     const boundary = rows.find(row => row.scope === usageRetentionBoundaryScope);
-    if (!boundary) return yield* foldScopedUsageSeries(rows, ranks, shouldYield, sessionMembership);
+    if (!boundary) return yield* foldScopedUsageSeries(rows, ranks, shouldYield, sessionMembership, countedAttribution);
 
     const live = rows.filter(row => row !== boundary);
     const baseline = boundary.isCumulative ? { ...boundary, scope: 'session_cumulative' } : undefined;
@@ -1217,7 +1336,7 @@ export function* foldScopedUsageContributionsSteps(stored: readonly ScopedUsageE
         withheld.add(ranks.get(checkpoint.id));
         diagnostics.note(checkpoint, 'missing_baseline');
     }
-    const folded = yield* foldScopedUsageSeries(baseline ? [...live, baseline] : live, ranks, shouldYield, sessionMembership);
+    const folded = yield* foldScopedUsageSeries(baseline ? [...live, baseline] : live, ranks, shouldYield, sessionMembership, countedAttribution);
     const contributions = folded.totalContributions.filter(row => !withheld.has(ranks.get(row.id)))
         .map(row => row.cost.reportedTotalId && withheld.has(ranks.get(row.cost.reportedTotalId))
             ? { ...row, cost: { ...row.cost, reportedTotalId: undefined } } : row);

@@ -1,6 +1,6 @@
 import type { ActionId, ActionSurfaces } from '../actions/index.js';
 
-export type MemoryRecallGuidanceSurface = keyof Pick<ActionSurfaces, 'mcp' | 'voice'>;
+export type MemoryRecallGuidanceSurface = keyof Pick<ActionSurfaces, 'agent' | 'mcp' | 'voice'>;
 
 export const MEMORY_RECALL_GUIDANCE_REQUIRED_ACTION_IDS = [
   'memory.search',

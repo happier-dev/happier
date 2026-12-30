@@ -7,6 +7,7 @@ import { readActionFailureCauseV1 } from './actionExecutionResult.js';
 import { readActionFailurePresentationV1, type ActionFailurePresentationV1 } from './actionFailurePresentation.js';
 
 const PREFIXES = ['mcp__happier__', 'happier__', 'happier_'] as const;
+const ACTION_EXECUTE_WIRE_NAME = formatMcpToolWireNameV1('happier', 'action_execute');
 
 export function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
     return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -39,10 +40,17 @@ function readShellBridgeCall(value: unknown, includeCustomMcp = false): Readonly
     return { source: bridge.source, tool: bridge.tool, json: bridge.json, rawToolName: meta.rawToolName };
 }
 
-/** Consume the canonicalizer's typed annotation, never reparse an arbitrary shell command. */
+/** Read the recorded Action identity from the tool name or its normalized transport annotation. */
 export function readHappierActionToolName(toolName: string, input: unknown): string {
-    const bridge = readShellBridgeCall(input);
-    return bridge && toolName === bridge.rawToolName ? `happier__${bridge.tool}` : toolName;
+    // ACP can store a generic call as "other" while preserving the MCP name in its title.
+    const parsed = maybeParseJson(input);
+    if (toolName === 'other' && isRecord(parsed)) {
+        const acp = parsed._acp;
+        if (isRecord(acp) && acp.kind === 'other' && acp.title === ACTION_EXECUTE_WIRE_NAME
+            && resolveToolEnvelopeMeta(parsed)?.protocol === 'acp') return ACTION_EXECUTE_WIRE_NAME;
+    }
+    const bridge = readShellBridgeCall(parsed);
+    return bridge && (toolName === bridge.rawToolName || toolName === bridge.tool) ? `happier__${bridge.tool}` : toolName;
 }
 
 /** Normalizers preserve operands at the top level; `_raw` is only a truncated preview. */
@@ -87,6 +95,7 @@ export function readHappierActionExecuteActionId<T extends string>(
 /** Only documented executor and MCP text/structured envelopes are candidates. */
 export function readHappierActionToolResultCandidates(result: unknown, input?: unknown, options?: Readonly<{
     includeCustomMcpShellResults?: true;
+    mcpText?: 'primary' | 'combined';
 }>): readonly unknown[] {
     const normalized = maybeParseJson(result);
     const parsed = readHappierActionToolPayload(normalized);
@@ -106,12 +115,14 @@ export function readHappierActionToolResultCandidates(result: unknown, input?: u
     if (blocks?.length) {
         const texts: string[] = [];
         for (const block of blocks) {
+            if (!options?.mcpText && isRecord(block) && block.type === 'image') continue;
             if (!isRecord(block) || block.type !== 'text' || typeof block.text !== 'string') return candidates;
             texts.push(block.text);
         }
-        candidates.push(maybeParseJson(texts.join('')));
-        // An Action result can carry its payload and its automation notices as separate blocks.
-        if (texts.length > 1) for (const text of texts) candidates.push(maybeParseJson(text));
+        if (texts.length === 0) return candidates;
+        candidates.push(maybeParseJson(options?.mcpText === 'primary' ? texts[0] : texts.join('')));
+        // Candidate searches can also inspect each Action payload and notice individually.
+        if (!options?.mcpText && texts.length > 1) for (const text of texts) candidates.push(maybeParseJson(text));
     }
     const bridge = readShellBridgeCall(input, options?.includeCustomMcpShellResults);
     if (bridge?.json) {
@@ -139,6 +150,7 @@ export type HappierActionToolFailure = Readonly<{
     messageTrust?: ActionFailurePresentationV1['messageTrust'];
     /** The typed failure code: the Action's `errorCode`, or a spawn error's launch code. */
     code: string;
+    featureId?: string;
     /** The typed cause or reason the failure's `details` name, when it names one. */
     cause: string | null;
     /** The executor's own words for it (`error`, or the run's `error.message`), when it gave any. */
@@ -188,7 +200,10 @@ export function readHappierActionToolFailure(toolName: string, input: unknown, r
             if (presentation) return { code: candidate.errorCode.trim(), cause: null,
                 outcome: presentation.outcome, message: presentation.message, messageTrust: presentation.messageTrust };
             const failureCause = readActionFailureCauseV1(candidate.failureCause);
-            return { code: candidate.errorCode.trim(),
+            const details = candidate.details;
+            const featureId = candidate.errorCode === 'feature_disabled' && isRecord(details) && typeof details.featureId === 'string'
+                ? details.featureId : undefined;
+            return { code: candidate.errorCode.trim(), ...(featureId === undefined ? {} : { featureId }),
                 cause: readFailureCause(candidate.details, candidate.errorCode.trim()) ?? ('kind' in failureCause ? null : failureCause.errorCode),
                 message: readFailureMessage(candidate.error) };
         }

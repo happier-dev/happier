@@ -23,7 +23,7 @@ function harness(attach?: () => Promise<unknown>, controls?: Map<string, Surface
             return command.method === 'Target.closeTarget' ? { success: true } : {};
         }),
         dispatchPageCommand: vi.fn(async command => {
-            if (command.method === 'Page.getFrameTree') return { frameTree: { frame: { id: command.targetId, url: 'https://example.test/popup' } } };
+            if (command.method === 'Page.getFrameTree') return { frameTree: { frame: { id: command.targetId, loaderId: 'document-loader', url: 'https://example.test/popup' } } };
             if (command.method === 'Runtime.evaluate') return { result: { value: 'complete' } };
             if (command.method === 'Page.getNavigationHistory') return { currentIndex: 0, entries: [{ id: 1, title: 'Popup' }] };
             return {};
@@ -63,7 +63,7 @@ describe('browser sidecar popup adoption', () => {
         vi.mocked(h.transport.dispatchPageCommand).mockImplementation(async command => {
             methods.push(command.method);
             if (command.method === 'Page.getFrameTree') return { frameTree: { frame: {
-                id: 'popup-target', url: 'https://example.test/popup',
+                id: 'popup-target', loaderId: 'popup-loader', url: 'https://example.test/popup',
             } } };
             if (command.method === 'Runtime.evaluate') return readiness;
             if (command.method === 'Page.getNavigationHistory') return history;
@@ -113,8 +113,12 @@ describe('browser sidecar popup adoption', () => {
         expect(h.adapter.resolvePageHandle(opened)).toEqual({ targetId: 'popup-target', sessionId: 'session:popup-target' });
         expect(h.lifecycle).toContainEqual({ type: 'bound', browserSessionId: 'browser', viewId: opened.viewId });
         expect(h.transport.dispatchBrowserCommand).toHaveBeenCalledWith({ method: 'Target.attachToTarget', params: { targetId: 'popup-target', flatten: true } });
-        expect(await h.adapter.dispatchCommand({ kind: 'navigate', commandId: 'navigate-child', browserSessionId: 'browser', viewId: opened.viewId,
-            url: 'https://example.test/next' })).toMatchObject({ status: 'dispatched' });
+        const navigation = h.adapter.dispatchCommand({ kind: 'navigate', commandId: 'navigate-child', browserSessionId: 'browser', viewId: opened.viewId,
+            url: 'https://example.test/next' });
+        h.emit({ method: 'Page.frameNavigated', sessionId: 'session:popup-target', params: {
+            frame: { id: 'popup-target', loaderId: 'next-loader', url: 'https://example.test/next' },
+        } });
+        expect(await navigation).toMatchObject({ status: 'dispatched' });
         expect(await h.adapter.dispatchCommand({ kind: 'closeView', commandId: 'close-child', browserSessionId: 'browser', viewId: opened.viewId })).toMatchObject({ status: 'dispatched' });
         expect(h.adapter.resolvePageHandle(opened)).toBeNull();
         // A closed view stays listed as closed, so a reader learns why it is gone.

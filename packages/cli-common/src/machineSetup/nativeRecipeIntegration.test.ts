@@ -145,6 +145,45 @@ it.each(['provided', 'unrelated', 'no-package', 'late-package'] as const)('reche
     expect(configured).toBe(scenario === 'provided');
 });
 
+it.skipIf(process.platform !== 'linux').each([true, false])(
+    'starts a stopped declared Fail2ban service with unchanged jail bytes (live verification: %s)', async healthy => {
+        const root = await mkdtemp(join(process.env.TMPDIR || '/tmp', 'setup-stopped-fail2ban-'));
+        roots.push(root);
+        const path = join(root, 'happier.local');
+        const bytes = '[happier-sshd]\nmaxretry = 4\nfindtime = 600\nbantime = 3600\n';
+        await writeFile(path, bytes, { mode: 0o600 });
+        const before = await lstat(path);
+        let running = false, verified = false;
+        const backend = createMachineSetupNativeBackend({ platform: 'linux', readNativeInit: async () => 'systemd', run: async command => {
+            if (command.executable === 'getent') return { code: 0, stdout: command.args.includes('passwd')
+                ? `fixture:x:${before.uid}:${before.gid}::${root}:/bin/sh\n` : `fixture:x:${before.gid}:\n`, stderr: '' };
+            if (command.executable === 'systemctl') {
+                if (command.args[0] === 'show') return { code: 0, stdout:
+                    `LoadState=loaded\nUnitFileState=enabled\nActiveState=${running ? 'active' : 'inactive'}\n`, stderr: '' };
+                expect(command.args).toEqual(['restart', '--', 'fail2ban.service']);
+                running = true;
+                return { code: 0, stdout: '', stderr: '' };
+            }
+            expect(command.executable).toBe('fail2ban-client');
+            if (!running) return { code: 255, stdout: '', stderr: 'Failed to access socket path' };
+            verified = true;
+            const value = command.args.at(-1) === 'maxretry' ? (healthy ? 4 : 9) : command.args.at(-1) === 'findtime' ? 600 : 3600;
+            return { code: 0, stdout: `${value}\n`, stderr: '' };
+        } });
+        const steps: MachineRecipeStepV1[] = [{ id: 'jail', kind: 'file', path, owner: 'fixture', group: 'fixture', mode: 0o600,
+            content: { kind: 'iniKeys', sections: { 'happier-sshd': { maxretry: '4', findtime: '600', bantime: '3600' } } },
+            probe: { kind: 'fail2ban', jails: { 'happier-sshd': { maxRetry: 4, findTimeSeconds: 600, banTimeSeconds: 3600 } } },
+            onChange: { serviceStepId: 'fail2ban', action: 'restart' } },
+            { id: 'fail2ban', kind: 'serviceUnit', unit: 'fail2ban.service', running: true }];
+        const plan = await checkMachineSetupEffectPlan({ basis, steps, backend });
+        expect(await applyMachineSetupEffectPlan({ plan, backend })).toMatchObject(healthy
+            ? { status: 'applied' } : { status: 'failed', stepId: 'jail' });
+        expect(findMachineSetupBlockingObservationV1(plan)).toBeUndefined();
+        expect(running && verified).toBe(true);
+        expect((await lstat(path)).ino).toBe(before.ino);
+        expect(await readFile(path, 'utf8')).toBe(bytes);
+    });
+
 describe.skipIf(process.getuid?.() !== 0)('native file activation through the executor', () => {
     it('applies the bundled journal recipe on a fresh host and retains its shared config directory on removal', async () => {
         const root = await mkdtemp('/run/happier-recipe-integration-'); roots.push(root);

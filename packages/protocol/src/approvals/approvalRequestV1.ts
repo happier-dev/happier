@@ -1,3 +1,4 @@
+import { isDiscussionTaskReturnLocalId } from '../discussions/content.js';
 import { ApprovedLaunchProfileV1Schema, readNestedSessionStartKindV1, readStartLaunchProfileIdV1 } from '../profiles/launchProfileRevisionV1.js';
 import { AdmittedPresetSecretBindingsV1Schema } from '../profiles/secretReferenceOverlayV1.js';
 import { isWorkspaceSyncRelationshipWriteActionId } from '../actions/actionIds.js';
@@ -37,24 +38,28 @@ import type { ActionId } from '../actions/actionIds.js';
 import type { ActionExecutorContext } from '../actions/executor/types.js';
 import { ActionCallerSurfaceV1Schema } from '../actions/actionSettings.js';
 import { ActionRequestAttributionV1Schema, isSharedRequesterActionV1, type ActionRequestAttributionV1 } from '../actions/actionRequestAttributionV1.js';
-import { ActionFailureCauseV1Schema, ActionOperationCredentialUseV1Schema } from '../actions/actionExecutionResult.js';
+import { ActionFailureCauseV1Schema, ActionOperationCredentialUseV1Schema, type ActionFailureCauseV1 } from '../actions/actionExecutionResult.js';
 import { SessionMessageRefV1Schema } from '../sessions/messages/sessionMessageRefV1.js';
 import { WorkflowInvocationRecordIdSchema } from '../workflows/workflowIdsV1.js';
 import { DiscussionReplyReturnV1Schema } from '../workflows/workflowDiscussionPublicationV1.js';
 import { DiscussionIdSchema } from '../discussions/references.js';
 import { ReviewCommentActorRefV1Schema } from '../reviews/comments/v1.js';
 import { SessionMessageAccountActorV1Schema } from '../sessions/messages/sessionMessageAccountActorV1.js';
+import { requiresLiveApprovalInput } from '../actions/specs/definition.js';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '../actions/actionSpecs.js';
 import {
   ExternalActionTargetV1Schema,
   ExternalActionExecutionAuthorizationV1Schema,
   ExternalActionRequestEnvelopeSchema,
+  ExternalActionRequestEnvelopeV2Schema,
+  type ExternalActionExecutionAuthorizationBindingV1,
   isExternalActionResolvedTargetAllowedV1,
   isExternalActionMachineWorkflowActionIdV1,
   isExternalActionDeploymentWorkflowActionIdV1,
 } from '../actions/externalActionApi.js';
 import { isExternalActionAuthorizationBoundToEnvelope } from '../actions/externalActionExecutionAuthorization.js';
-export { isRequesterAppSessionStartV1, isRequesterAppWorkflowStartV1, resolveApprovalExecutor, type ApprovalExecutor } from './resolveApprovalExecutor.js';
+import { APPROVAL_REQUEST_CREATE_ACTION_ID_V1 } from '../actions/actionIds.js';
+export { isRequesterAppSessionAccessV1, isRequesterAppSessionStartV1, isRequesterAppWorkflowStartV1, resolveApprovalExecutor, type ApprovalExecutor } from './resolveApprovalExecutor.js';
 export { liveCliApprovalOriginScope, readLiveCliApprovalOriginScope, LIVE_CLI_APPROVAL_DECIDE_METHOD, isLiveCliApprovalOriginMethod } from './liveCliOrigin.js';
 import { AutomationRunCauseSchema } from '../automations/automationRunCause.js';
 import { AgentPermissionIntentV1Schema } from '../runtime/permissionIntentV1.js';
@@ -155,7 +160,7 @@ export const ApprovalDecisionV2Schema = lazyZodSchema(() => (<T extends z.ZodMin
   authority: z.optional(z.literal('present_user')),
   decidingAccountId: z.optional(SessionMessageAccountActorV1Schema.shape.accountId),
   /** Host-stamped delegated decision modality; absence preserves historical unknown. `settings`: nobody looked at the Ask. */
-  decidedVia: z.optional(z.enum(['voice', 'settings'])),
+  decidedVia: z.optional(z.enum(['voice', 'settings', 'agent'])),
   narrowedInput: zMini.optional(StrictJsonValueSchema),
 })));
 
@@ -280,6 +285,13 @@ export const ApprovalPublicExecutionOriginCallerV1Schema = lazyZodSchema(() => z
 ]));
 export type ApprovalExecutionOriginCallerV1 = z.infer<typeof ApprovalExecutionOriginCallerV1Schema>;
 
+export function isOwnEncryptedSessionApprovalProposalV1(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
+  return binding.actionId === APPROVAL_REQUEST_CREATE_ACTION_ID_V1 && 'authentication' in binding
+    && (binding.authentication.kind === 'account' || binding.authentication.kind === 'terminal')
+    && binding.sessionActionOrigin !== undefined
+    && binding.accountEncryptionMode === 'e2ee' && binding.accountId === binding.custodianAccountId;
+}
+
 /**
  * A host child of the admitted root (Guard Undo's way back, a Second opinion
  * step) opens its own Ask under its own derived ID. The installation signature
@@ -311,6 +323,8 @@ export const ApprovalExecutionOriginV1Schema = lazyZodSchema(() => z.strictObjec
   callerSurface: z.optional(ActionCallerSurfaceV1Schema),
   /** Original admitted preference reference; replay must not inherit the deciding caller's selection. */
   approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
+  /** Whether the admitted profile may only tighten Account policy. */
+  approvalProfileTeamOrGroupDerived: z.optional(z.boolean()),
   /** The admitted Workflow profile was the reason this Action asked. The Run retains its typed cause. */
   approvalProfileSource: z.optional(WorkflowApprovalProfileSourceV1Schema),
   /** No longer written or read. Requests stored while outside events were restricted by default still hold it. */
@@ -338,6 +352,8 @@ export const ApprovalExecutionOriginV1Schema = lazyZodSchema(() => z.strictObjec
   externalActionExecutionAuthorization: zMini.optional(ExternalActionExecutionAuthorizationV1Schema),
   /** Exact signed invocation input retained only while finite daemon replay still needs it. */
   originalActionEnvelope: zMini.optional(ExternalActionRequestEnvelopeSchema),
+  /** The encrypted create invocation can prove Account keys for this proposal alone. */
+  proposalKeyEvidence: zMini.optional(ExternalActionRequestEnvelopeV2Schema),
   externalActionInputSignature: z.optional(z.string().check(z.regex(/^[A-Za-z0-9_-]{86}$/u))),
   sessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   /** Original host corpus binding; current resource admission remains mandatory. */
@@ -563,7 +579,7 @@ export type ApprovalExecutionOriginV1 = z.infer<typeof ApprovalExecutionOriginV1
 
 /** Retire exact replay inputs when the approval becomes a receipt. */
 export function settleApprovalExecutionOriginReplayInputsV1(origin: ApprovalExecutionOriginV1): ApprovalExecutionOriginV1 {
-  const { originalActionEnvelope: _envelope, externalActionExecutionAuthorization, ...receipt } = origin;
+  const { originalActionEnvelope: _envelope, proposalKeyEvidence: _keyEvidence, externalActionExecutionAuthorization, ...receipt } = origin;
   if (!externalActionExecutionAuthorization) return receipt;
   const { invocationTransportKey: _key, ...authorization } = externalActionExecutionAuthorization;
   return { ...receipt, externalActionExecutionAuthorization: authorization };
@@ -655,7 +671,14 @@ export function classifySignedProviderSecretBindV1(params: Readonly<{
 export function resolveApprovalRequesterConfirmationV1(params: Readonly<{
   context?: ActionExecutorContext; actionId: ActionId; input: unknown; required: boolean;
 }>): Readonly<{ ok: true; requesterConfirmation: ApprovalRequesterConfirmationV1 | null }>
-  | Readonly<{ ok: false; errorCode: 'approval_requester_unavailable'; error: typeof APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1 }> {
+  | Readonly<{ ok: false; errorCode: 'approval_requester_unavailable'; error: typeof APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1;
+    failureCause: ActionFailureCauseV1 }> {
+  const refuse = () => ({
+    ok: false,
+    errorCode: 'approval_requester_unavailable',
+    error: APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1,
+    failureCause: { phase: params.actionId, errorClass: 'Error', errorCode: 'approval_requester_unavailable', httpStatus: null },
+  } as const);
   const caller = readInitiatingActionCallerV1(params.context?.actionCaller);
   // A Workflow's origin Session and daemon custody do not identify a person.
   const context = params.context;
@@ -669,17 +692,13 @@ export function resolveApprovalRequesterConfirmationV1(params: Readonly<{
       && context.executionRunWorkflowRunId === caller.runId && context.signExternalActionApprovalInput !== undefined
       && isOwnAccountDeploymentWorkflowApprovalV1({ authorization: context.externalActionExecutionAuthorization,
         actionId: params.actionId, requestId: context.actionRequestId, runId: caller.runId, accountId: context.runtimeAccountId });
-    if (!accountWorkflowAsk) return {
-      ok: false, errorCode: 'approval_requester_unavailable', error: APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1,
-    };
+    if (!accountWorkflowAsk) return refuse();
   }
   // A detached Workflow Agent has no Session persona to bind requester
   // confirmation. This owner runs only when an approval is being prepared.
   if (params.context?.executionRunWorkflowRunId && !params.context.defaultSessionId) {
     // A detached Agent's root is its native contribution.
-    if (caller?.kind === 'plugin') {
-      return { ok: false, errorCode: 'approval_requester_unavailable', error: APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1 };
-    }
+    if (caller?.kind === 'plugin') return refuse();
   }
   if (!params.required) return { ok: true, requesterConfirmation: null };
   // The Session's own Account decides an Ask caused by an external sender; no Happier requester exists to confirm it.
@@ -690,7 +709,7 @@ export function resolveApprovalRequesterConfirmationV1(params: Readonly<{
     ? buildApprovalRequesterConfirmationV1({ ...params, context: params.context }) : null;
   return requesterConfirmation
     ? { ok: true, requesterConfirmation }
-    : { ok: false, errorCode: 'approval_requester_unavailable', error: APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1 };
+    : refuse();
 }
 
 export function isApprovalRequesterConfirmationBoundToOriginV1(
@@ -735,7 +754,7 @@ export async function admitApprovalRequesterDecisionV1(params: Readonly<{
     const accountWorkflowAsk = origin?.caller.kind === 'workflowRun' && authorization?.success
       && isOwnAccountDeploymentWorkflowApprovalV1({ authorization: authorization.data,
         actionId: origin.actionId, requestId: origin.requestId, runId: origin.caller.runId, accountId: origin.accountId });
-    if (!['executed', 'failed', 'rejected', 'canceled'].includes(request.status)
+    if (!isApprovalRequestV2TerminalStatus(request.status)
       && origin?.caller.kind === 'workflowRun' && !origin.actionRequestAttributionV1?.requester && !starter && !accountWorkflowAsk) {
       return { ok: false, errorCode: 'approval_requester_unavailable', error: APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1 };
     }
@@ -760,7 +779,7 @@ export async function admitApprovalRequesterDecisionV1(params: Readonly<{
     // Retained shared/unknown requests cannot infer a replacement approver;
     // attribution-absent history and settled observation retain their custody.
     if (context.requesterApprovalDecision
-      || !['executed', 'failed', 'rejected', 'canceled'].includes(request.status)
+      || !isApprovalRequestV2TerminalStatus(request.status)
         && origin?.actionRequestAttributionV1 && !externalSenderAsk && !providerSecretAsk
         && (!origin.accountId || isSharedRequesterActionV1({
           actionRequestAttributionV1: origin.actionRequestAttributionV1, runtimeAccountId: origin.accountId,
@@ -780,7 +799,7 @@ export async function admitApprovalRequesterDecisionV1(params: Readonly<{
     || !isApprovalRequesterConfirmationBoundToOriginV1(subject, origin)
     || !actionId.success
     || context.runtimeAccountId !== undefined && context.runtimeAccountId !== subject.executionAccountId
-    || !['executed', 'failed', 'rejected', 'canceled'].includes(request.status)
+    || !isApprovalRequestV2TerminalStatus(request.status)
       && computeActionInputApprovalDigestV1(actionId.data, request.actionArgs) !== subject.inputDigest
     || context.signal?.aborted || !await proof.isCurrent().catch(() => false) || context.signal?.aborted) {
     return { ok: false, errorCode: 'approval_stale', error: 'approval_stale' };
@@ -1156,7 +1175,7 @@ export function resolveApprovalRequestAppExecutionPlacement(approval: ApprovalRe
   const retainedLiveResult = spec?.approvalResultCustody === 'live_only'
     && resolveActionApprovalFlow(approval.approval ?? spec.approval) === 'blocking';
   if (!spec || !input?.success || spec.workspaceWrite === true
-    || spec.approvalInputCustody === 'live_only' || retainedLiveResult) return null;
+    || requiresLiveApprovalInput(spec, approval.actionArgs) || retainedLiveResult) return null;
   const placement = resolveActionExecutionPlacementForInput(spec, input.data,
     approval.v === 2 ? approval.executionOriginV1.caller : undefined,
     approval.v === 2 ? approval.executionOriginV1.surface
@@ -1188,6 +1207,17 @@ export function requiresExactDaemonApprovalReplay(approval: ApprovalRequest): bo
     || executor.kind === 'unavailable' && executor.reason !== 'legacy_request';
 }
 
+
+/** A return draft is reviewed in its originating Session's ordinary approval. */
+export function isDiscussionTaskReturnApproval(approval: ApprovalRequest): boolean {
+  if (approval.v !== 2 || !approval.discussionDraftReview || approval.requesterConfirmation
+    || approval.actionId !== 'discussion.post' || approval.executionOriginV1.caller.kind !== 'session'
+    || !isDiscussionTaskReturnLocalId(approval.executionOriginV1.requestId)) return false;
+  if (isApprovalRequestV2TerminalStatus(approval.status)) return true;
+  const args = getActionSpec('discussion.post').inputSchema.safeParse(approval.actionArgs);
+  return args.success && typeof args.data === 'object' && args.data !== null && 'discussionId' in args.data
+    && 'localId' in args.data && args.data.localId === approval.executionOriginV1.requestId;
+}
 
 /** Session and accepted Workflow publication custody share this replay classification. */
 export function isSessionDiscussionApprovalPublicationV1(approval: ApprovalRequest): boolean {

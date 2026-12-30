@@ -1,0 +1,116 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+
+import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
+import { renderHook } from '@/dev/testkit/hooks/renderHook';
+import { captureBrowserPagePictureViaMachineRpc } from '@/sync/domains/browser/control/machineRpc';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+
+import { useDeploymentPagePictures } from './useDeploymentPagePictures';
+
+const rpc = vi.hoisted(() => vi.fn());
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope: rpc }));
+afterEach(async () => { await standardCleanup(); rpc.mockReset(); });
+
+const lifetime: ServerAccountScopeLifetime = {
+    scope: { serverId: 'home', accountId: 'account' },
+    isCurrent: () => true,
+    onRetire: () => ({ dispose() {} }),
+};
+const first = 'https://example.test/first';
+const second = 'https://example.test/second';
+const third = 'https://example.test/third';
+const fourth = 'https://example.test/fourth';
+const hidden = 'https://example.test/hidden';
+
+it('requests visible pictures serially, keeps successful pictures in memory and aborts on leaving', async () => {
+    const outstanding: Array<{ address: string; signal: AbortSignal; finish(result: unknown): void }> = [];
+    rpc.mockImplementation(({ payload, signal }) => new Promise(resolve => {
+        outstanding.push({ address: payload.url, signal, finish: resolve });
+    }));
+    const hook = await renderHook(
+        ({ machineId, addresses }) => useDeploymentPagePictures(lifetime, machineId, addresses),
+        { initialProps: { machineId: null as string | null, addresses: [hidden] } },
+    );
+    try {
+        await flushHookEffects();
+        expect(outstanding).toEqual([]);
+        expect(hook.getCurrent().size).toBe(0);
+        const addresses = [first, second, first, third, fourth];
+        await hook.rerender({ machineId: 'machine', addresses });
+        await flushHookEffects();
+        expect(outstanding.map(call => call.address)).toEqual([first]);
+        outstanding[0]!.finish({ ok: true, pngBase64: 'iVBORw0KGgo=', title: 'First' });
+        await flushHookEffects();
+        expect(hook.getCurrent().get(first)).toEqual({ uri: 'data:image/png;base64,iVBORw0KGgo=', title: 'First' });
+        expect(outstanding.map(call => call.address)).toEqual([first, second]);
+        outstanding[1]!.finish({ ok: false, errorCode: 'cdp_request_timeout' });
+        await flushHookEffects();
+        expect(hook.getCurrent().get(second)).toBeNull();
+        expect(outstanding.map(call => call.address)).toEqual([first, second, third]);
+        await hook.rerender({ machineId: 'machine', addresses: [third, fourth] });
+        await flushHookEffects();
+        expect(hook.getCurrent().has(first)).toBe(false);
+        expect(outstanding[2]?.signal.aborted).toBe(false);
+        await hook.rerender({ machineId: 'machine', addresses: [first, third, fourth] });
+        await flushHookEffects();
+        expect(hook.getCurrent().get(first)).toEqual({ uri: 'data:image/png;base64,iVBORw0KGgo=', title: 'First' });
+    } finally { await hook.unmount(); }
+    expect(outstanding[2]?.signal.aborted).toBe(true);
+    outstanding[2]?.finish({ ok: false, errorCode: 'cancelled' });
+    await flushHookEffects();
+    expect(outstanding.map(call => call.address)).toEqual([first, second, third]);
+});
+
+it('preserves the typed timeout and Machine refusal without returning transport messages', async () => {
+    rpc.mockRejectedValueOnce(Object.assign(new Error('Machine request timed out'), { code: MACHINE_RPC_TIMEOUT_ERROR_CODE }));
+    rpc.mockResolvedValueOnce({ errorCode: RPC_ERROR_CODES.FORBIDDEN, error: 'Machine admission rejected' });
+    const input = { ...lifetime.scope, machineId: 'machine', url: first, signal: new AbortController().signal };
+    await expect(captureBrowserPagePictureViaMachineRpc(input)).resolves.toEqual({ ok: false, errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE });
+    await expect(captureBrowserPagePictureViaMachineRpc(input)).resolves.toEqual({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+});
+
+it('stages each saved choice after Today, reuses the visible revision and cancels before moving on', async () => {
+    const { usePageChangePictures } = await import('./usePageChangePictures');
+    const pending: Array<{ payload: unknown; signal: AbortSignal; finish(result: unknown): void }> = [];
+    rpc.mockImplementation(({ payload, signal }) => new Promise(resolve => { pending.push({ payload, signal, finish: resolve }); }));
+    const address = 'https://site.test/shop';
+    const tags = [['https://home.test/v1/deployments/environments/prod/versions/answer', 'https://home.test/visitor.js']];
+    const variants = [{
+        id: 'b', name: 'Change', entries: [{ id: 'ink', hidden: false, device: 'both', partKind: null, partName: null,
+            payload: { kind: 'css', text: 'main { color: red }' }, by: { kind: 'person' } }],
+    }] as const;
+    const hook = await renderHook(({ visible, revision }) => usePageChangePictures(lifetime, 'machine', {
+        environmentId: 'prod', key: 'change', revision, pageAddress: address, versions: variants,
+    }, visible), { initialProps: { visible: false, revision: 1 } });
+    try {
+        expect(pending).toHaveLength(0);
+        await hook.rerender({ visible: true, revision: 1 });
+        expect(pending.map(call => call.payload)).toEqual([{ url: address, pageEditor: { kind: 'tags' } }]);
+        pending[0]!.finish({ ok: true, pngBase64: 'iVBORw0KGgo=', title: null, installedTags: tags });
+        await flushHookEffects();
+        expect(pending[1]?.payload).toMatchObject({ url: address, pageEditor: { kind: 'version', rules: { services: [{
+            mode: 'answers', answers: expect.arrayContaining([expect.objectContaining({ method: 'POST' })]),
+        }] } } });
+        expect(hook.getCurrent().today).toEqual({ uri: 'data:image/png;base64,iVBORw0KGgo=' });
+        await hook.rerender({ visible: false, revision: 1 });
+        expect(pending[1]?.signal.aborted).toBe(true);
+        await hook.rerender({ visible: true, revision: 1 });
+        expect(pending).toHaveLength(2);
+        pending[1]!.finish({ ok: false, errorCode: 'cancelled' });
+        await flushHookEffects();
+        expect(pending[2]?.payload).toEqual(pending[1]?.payload);
+        pending[2]!.finish({ ok: false, errorCode: 'page_preview_unavailable' });
+        await flushHookEffects();
+        expect(hook.getCurrent().versions.get('b')).toBeNull();
+        await hook.rerender({ visible: false, revision: 1 });
+        await hook.rerender({ visible: true, revision: 1 });
+        expect(pending).toHaveLength(3);
+        await hook.rerender({ visible: true, revision: 2 });
+        expect(hook.getCurrent().today).toBeNull();
+        expect(pending[3]?.payload).toEqual(pending[0]?.payload);
+    } finally { await hook.unmount(); }
+    expect(pending[3]?.signal.aborted).toBe(true);
+    pending[3]?.finish({ ok: false, errorCode: 'cancelled' });
+});

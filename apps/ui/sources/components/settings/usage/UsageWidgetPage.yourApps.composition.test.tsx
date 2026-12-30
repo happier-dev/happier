@@ -1,12 +1,15 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { buildDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import type { UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import type { UsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
 import { renderScreen, standardCleanup, flushHookEffects, createDeferred } from '@/dev/testkit';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createTelemetryCollectorActionBoundary } from '@/dev/testkit/harness/telemetryCollectorActionBoundary';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -27,7 +30,7 @@ import { useUsageAppEnvironments } from './useUsageAppEnvironments';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { UsageFilterBar } from './UsageFilterBar';
 import { UsageCostFactsWidget } from './widgets/UsageCostFactsWidget';
-import { HappierDataMetric, HappierProvenanceChip, UsageBreakdownsBody } from '@happier-dev/plugin-ui/presentation';
+import { HappierDataMetric, HappierPressable, HappierProvenanceChip, UsageBreakdownsBody } from '@happier-dev/plugin-ui/presentation';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import {
@@ -199,15 +202,19 @@ async function mountUsagePageWithApps(
   items: readonly ReturnType<typeof operand>[],
   costMode?: 'reported',
   beforeEnvironmentResponse?: () => Promise<void | Response>,
+  options?: { secondEnvironment?: boolean; collectorUnavailable?: (environmentId: string) => boolean },
 ) {
     const serverIdentityId = 'srv_usage_apps_page';
     const callCount = items.reduce((sum, item) => sum + item.callCount, 0);
     const reportedCostCallCount = items.reduce((sum, item) => sum + (item.reportedCost ? item.callCount : 0), 0);
     const collector = createTelemetryCollectorActionBoundary({ machineId: 'collector-1', accountId: 'account-a',
-      serverIdentityId, readCosts: (input) => ({ ok: true, source: input.source, since: input.since,
+      serverIdentityId, readCosts: (input) => input.source.kind === 'environment' && options?.collectorUnavailable?.(input.source.environmentId)
+        ? { ok: false, status: 'unavailable', code: 'collector_unavailable', reason: 'Collector unavailable' }
+        : ({ ok: true, source: input.source, since: input.since,
         until: input.until, items: [...items],
         coverage: { callCount, tokenCategoryCallCount: callCount, reportedCostCallCount, lostObservations: 0, reason: null } }) });
     daemonRpc.mockImplementation(collector.answerDaemonRpc);
+    const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
     const mountedHome = await serveActionHomes({
       homes: [
         {
@@ -248,12 +255,22 @@ async function mountUsagePageWithApps(
                 }),
                 name: 'Production',
               },
+              ...(options?.secondEnvironment ? [{
+                ...createDeploymentEnvironmentHeaderV1({
+                  id: 'env-staging',
+                  serverId: serverIdentityId,
+                  projectSourceId: 'source-billing',
+                  telemetryMachineId: 'collector-1',
+                }),
+                name: 'Staging',
+              }] : []),
             ],
           });
         }
         const collected = collector.handle(request);
         if (collected) return collected;
         return (
+          artifacts.handle(request.url.toString(), { method: request.method }) ??
           createEmptyAccountBootstrapHttpResponse(request.path, {
             method: request.method,
           }) ??
@@ -273,6 +290,8 @@ async function mountUsagePageWithApps(
     const credentials = (await TokenStorage.getCredentialsForServerUrl(
       server.serverUrl,
     ))!;
+    // A widget registers its usage demand only after its lazy body mounts.
+    await import('./widgets/UsageWidgetBody');
     const screen = await renderScreen(
       <InjectedAuthProvider credentials={credentials}>
         <MainAppTabStateProvider>
@@ -486,6 +505,58 @@ describe('Usage Sources: Agents or Your apps', () => {
     expect(screen.findByTestId('usage-page.appsNothingRecorded') ?? null).toBeNull();
   });
 
+  it('refreshes the retained Environment inventory only for the Home that changed', async () => {
+    let empty = true;
+    const { screen, sources, mountedHome } = await mountUsagePageWithApps([], undefined, async () =>
+      empty ? Response.json({ ok: true, nextCursor: null, coverage: 'complete', projectSources: [], items: [] }) : undefined);
+    const authority = captureActiveServerAccountScopeLifetime()!;
+    const reads = () => mountedHome.httpRequests.filter(request => request.path === '/v1/deployments/environments');
+    const hasApps = () => sources()?.options.some(option => option.id === USAGE_SOURCES_SHOW_APPS);
+    await openSources(screen);
+    await waitForHomeGovernance(() => expect(reads()).toHaveLength(1));
+    await flushHookEffects({ cycles: 20, turns: 20 });
+    expect(hasApps()).toBe(false);
+    await screen.pressByTestIdAsync('usage-filters.sources');
+    const { entityId } = buildDeploymentAccountChangeV1({ environmentId: 'env-prod', projectSourceId: 'source-billing', revision: 1 });
+    empty = false;
+    await act(async () => { publishHomeAccountChange('another-home', [entityId], { changeKinds: ['account'] }); });
+    await screen.pressByTestIdAsync('usage-filters.sources');
+    await flushHookEffects();
+    expect(hasApps()).toBe(false);
+    expect(reads()).toHaveLength(1);
+    await screen.pressByTestIdAsync('usage-filters.sources');
+    await act(async () => { publishHomeAccountChange(authority.scope.serverId, [entityId], { changeKinds: ['account'] }); });
+    await flushHookEffects();
+    expect(reads()).toHaveLength(1);
+    await screen.pressByTestIdAsync('usage-filters.sources');
+    await waitForHomeGovernance(() => expect(hasApps()).toBe(true));
+    expect(reads()).toHaveLength(2);
+  });
+
+  it('drills from an Environment cost row into the Environment filter and clears it again', async () => {
+    const { screen, filters, sources, costFacts } = await mountUsagePageWithApps(
+      [operand('gpt-5-mini', 1, { amount: 4, currency: 'USD' })], 'reported', undefined, { secondEnvironment: true });
+    await openSources(screen);
+    await waitForHomeGovernance(() => expect(sources()?.options.map(option => option.id)).toContain(USAGE_SOURCES_SHOW_APPS));
+    await screen.pressByTestIdAsync(`usage-filters.sources:sources.show:${USAGE_SOURCES_SHOW_APPS}`);
+    await screen.pressByTestIdAsync('usage-filters.sources');
+    const source = usageAppCallsSourceId('env-prod');
+    const drill = () => screen.findAllByType(UsageBreakdownsBody)[0]?.props.model.blocks[0];
+    const drillId = () => `${drill()?.testID}.drill.${source}`;
+    await waitForHomeGovernance(() => expect(drill()?.rows).toHaveLength(2));
+    await screen.pressByTestIdAsync(drillId());
+    await waitForHomeGovernance(() => {
+      expect(JSON.parse(routed.scope!).sources).toEqual([source]);
+      expect(filters().find(filter => filter.field === 'environments')?.selected).toEqual(['env-prod']);
+      expect(drill()?.rows).toHaveLength(1);
+      expect(costFacts()?.shownQuery.sources).toEqual([source]);
+      expect(screen.findAllByType(HappierPressable).find(row => row.props.testID === drillId())?.props.selected).toBe(true);
+    });
+    await screen.pressByTestIdAsync(drillId());
+    await waitForHomeGovernance(() =>
+      expect(JSON.parse(routed.scope!).sources).toEqual([source, usageAppCallsSourceId('env-staging')]));
+  });
+
   it('attributes reported Costs to the provider after Show switches to Your apps', async () => {
     const { screen, sources } = await mountUsagePageWithApps(
       [operand('gpt-5-mini', 1, { amount: 4, currency: 'USD' })], 'reported',
@@ -518,7 +589,10 @@ describe('Usage Sources: Agents or Your apps', () => {
 
   it('says once, with its scene and a way to the apps, when the shown apps recorded no model call in the period', async () => {
     viewport.width = 390;
-    const { screen, sources, mountedHome } = await mountUsagePageWithApps([]);
+    let unavailable = true;
+    const { screen, sources, mountedHome, costFacts } = await mountUsagePageWithApps([], undefined, undefined, {
+      secondEnvironment: true, collectorUnavailable: id => id === 'env-staging' && unavailable,
+    });
     restorePopoverGlobals = withPopoverWebGlobals();
     await screen.pressByTestIdAsync('usage-filters.scope');
     const environmentRequests = () => mountedHome.httpRequests.filter(request => request.path === '/v1/deployments/environments');
@@ -528,7 +602,14 @@ describe('Usage Sources: Agents or Your apps', () => {
     await waitForHomeGovernance(() => expect(sources()?.options.map((option) => option.id)).toContain(USAGE_SOURCES_SHOW_APPS));
     expect(environmentRequests()).toHaveLength(1);
     await screen.pressByTestIdAsync(`usage-filters.scope:sources.show:${USAGE_SOURCES_SHOW_APPS}`);
-    await flushHookEffects({ cycles: 40 });
+    await waitForHomeGovernance(() => expect(costFacts()?.accounting?.coverage?.reasons).toContain('incomplete_history'));
+    expect.soft(screen.findByTestId('usage-page.appsNothingRecorded') ?? null).toBeNull();
+    expect.soft(screen.findByTestId('usage-page.cards')?.props.accessibilityElementsHidden).toBe(false);
+    await waitForHomeGovernance(() =>
+      expect(screen.getTextContent()).toContain(t('usage.board.page.coverageReason_incomplete_history')));
+
+    unavailable = false;
+    await act(async () => { invalidateUsageQueryResources(); });
     await waitForHomeGovernance(() => {
       const empty = screen.findAllByType(EmptyState).find((state) => state.props.testID === 'usage-page.appsNothingRecorded');
       expect(empty?.props).toEqual(expect.objectContaining({ scene: 'searchWaiting',

@@ -1,15 +1,25 @@
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
+import { setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { usePluginUiPeopleDirectory } from '@/components/plugins/surfaces/usePluginUiPeopleDirectory';
 import { installRealActionExecutorModuleLoader, serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { teamGroupFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { getStorage } from '@/sync/domains/state/storage';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { Modal } from '@/modal';
 import { t } from '@/text';
 import { presentSharePrincipal } from '@/components/sharing/sharePrincipalPresentation';
 import { useSessionAccessDirectory } from './useSessionAccessDirectory';
+
+// The person's answer comes from the modal host; Action policy and admission run for real.
+vi.mock('@/modal', async () => {
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock({ confirmResult: false }).module;
+});
 
 // Navigation is the boundary a press crosses; the testkit's router module records where it leads.
 const routerPush = vi.hoisted(() => vi.fn());
@@ -20,6 +30,74 @@ vi.mock('expo-router', async () => {
 import type { SessionAccessCandidateRowModel } from './sessionAccessEditorTypes';
 
 describe('shared directory viewer presentation', () => {
+    it('keeps the active people search and continues its page after a superseded response', async () => {
+        const oldSearch = createDeferred<Response>();
+        const user = (id: string, name: string) => ({
+            id, firstName: name, lastName: null, username: id, avatar: null, bio: null, status: 'friend', publicKey: null,
+        });
+        const page = (users: readonly ReturnType<typeof user>[], nextCursor: string | null = null) =>
+            Response.json({ users, nextCursor });
+        const home = await serveAccountHomes({
+            homes: [{ key: 'people', serverUrl: 'https://people-directory.test', accountId: 'owner' }],
+            route: request => {
+                if (request.path !== '/v1/user/search') return undefined;
+                const query = request.url.searchParams.get('query');
+                if (query === 'ada') return oldSearch.promise;
+                if (query === 'grace') return request.url.searchParams.has('cursor')
+                    ? page([user('grace-hopper', 'Grace Hopper')])
+                    : page([user('grace-jones', 'Grace Jones')], 'next-page');
+                return page(Array.from({ length: 10 }, (_, index) => user(`person-${index}`, `Person ${index}`)), 'first-page');
+            },
+        });
+        const scope = { serverId: home.homes.people!.id, accountId: 'owner' };
+        const hook = await renderHook(({ query }: { query: string }) => usePluginUiPeopleDirectory({ scope, enabled: true, query }),
+            { initialProps: { query: '' } });
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().people.some(person => person.accountId === 'person-9')).toBe(true));
+            await hook.rerender({ query: 'ada' });
+            await vi.waitFor(() => expect(home.requests.some(request => request.url.searchParams.get('query') === 'ada')).toBe(true));
+            await hook.rerender({ query: 'grace' });
+            await vi.waitFor(() => expect(hook.getCurrent().people.some(person => person.accountId === 'grace-jones')).toBe(true));
+            await act(async () => { oldSearch.resolve(page([user('ada-lovelace', 'Ada Lovelace')])); });
+            expect(hook.getCurrent().people.some(person => person.accountId === 'ada-lovelace')).toBe(false);
+            await act(async () => { hook.getCurrent().continuation?.load(); });
+            await vi.waitFor(() => expect(hook.getCurrent().people.map(person => person.accountId))
+                .toEqual(['grace-jones', 'grace-hopper']));
+            expect(hook.getCurrent().continuation).toBeUndefined();
+        } finally {
+            oldSearch.resolve(page([]));
+            await hook.unmount();
+            await home.dispose();
+        }
+    });
+
+    it('keeps the viewer in searches by name or handle', async () => {
+        const home = await serveAccountHomes({
+            homes: [{ key: 'people', serverUrl: 'https://people-directory.test', accountId: 'owner',
+                profile: { firstName: 'Avery', lastName: 'Owner', username: 'avery-builds' } }],
+            route: request => request.path === '/v1/user/search' ? Response.json({ users: [], nextCursor: null }) : undefined,
+        });
+        const scope = { serverId: home.homes.people!.id, accountId: 'owner' };
+        const { profileScope, profile } = getStorage().getState();
+        const hook = await renderHook(({ query }: { query: string }) => usePluginUiPeopleDirectory({ scope, enabled: true, query }),
+            { initialProps: { query: '' } });
+        try {
+            const viewer = { accountId: 'owner', name: 'Avery Owner' };
+            await vi.waitFor(() => expect(hook.getCurrent().people).toEqual([expect.objectContaining(viewer)]));
+            for (const [query, matches] of [['OWN', true], ['@avery-b', true], ['avery-b', true], ['wner', false], ['ann', false]] as const) {
+                await hook.rerender({ query });
+                await vi.waitFor(() => {
+                    expect(hook.getCurrent().status).toBe('ready');
+                    expect(hook.getCurrent().people).toEqual(matches ? [expect.objectContaining(viewer)] : []);
+                });
+            }
+        } finally {
+            await hook.unmount();
+            getStorage().setState({ profileScope, profile });
+            await home.dispose();
+        }
+    });
+
     it('discovers Teams and Groups for a newly opened draft through the real Action front door', async () => {
         const releaseLoader = await installRealActionExecutorModuleLoader();
         const team = teamSummaryFixture();
@@ -215,10 +293,16 @@ describe('shared directory viewer presentation', () => {
             await hook.unmount();
         } finally { await home.dispose(); }
     });
-    it('batches 10 concurrent Team Group directory reads into one /v1/teams/groups/list-batch request when advertised', async () => {
+    it.each([
+        { name: 'batches ten allowed Team Group reads into one request', ask: false },
+        { name: 'sends no Team Group reads when Ask first is declined', ask: true },
+    ])('$name', async ({ ask }) => {
         const releaseLoader = await installRealActionExecutorModuleLoader();
         const teams = Array.from({ length: 10 }, (_, index) =>
-            teamSummaryFixture({ id: `team-batch-${index + 1}`, name: `Batch Team ${index + 1}` }));
+            ({
+                ...teamSummaryFixture({ id: `team-batch-${index + 1}`, name: `Batch Team ${index + 1}` }),
+                authenticationQualification: { ok: true },
+            }));
         const features = createRootLayoutFeaturesResponse();
         features.features.teams.enabled = true;
         features.capabilities.teams = {
@@ -227,7 +311,12 @@ describe('shared directory viewer presentation', () => {
             credentialResources: { externalApi: { available: false, reason: 'feature_disabled' } },
         } as typeof features.capabilities.teams;
         const home = await serveAccountHomes({
-            homes: [{ key: 'batch', serverUrl: 'https://batch-groups.test', accountId: 'owner' }],
+            homes: [{
+                key: 'batch', serverUrl: 'https://batch-groups.test', accountId: 'owner', currentAccount: true,
+                settings: ask ? { actionsSettingsV1: setActionApprovalOverride({
+                    settings: { v: 1, actions: {} }, actionId: 'teams.groups.list', surface: 'ui', approvalRequired: true,
+                }) } : {},
+            }],
             route: request => {
                 if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(features);
                 if (request.path === '/v1/teams/list') return Response.json({ items: teams, nextCursor: null });
@@ -262,14 +351,29 @@ describe('shared directory viewer presentation', () => {
             }));
             await vi.waitFor(() => expect(hook.getCurrent().activeTeamContexts).toHaveLength(10));
             let groups: readonly SessionAccessCandidateRowModel[] = [];
-            await act(async () => {
-                groups = await hook.getCurrent().sections.find(section => section.kind === 'group')!
-                    .resolveCandidates!('', new AbortController().signal);
-            });
-            expect(groups).toHaveLength(10);
-            expect(home.requests.filter(request => request.path === '/v1/teams/groups/list-batch')).toHaveLength(1);
-            expect(home.requests.filter(request => request.path === '/v1/teams/groups/list')).toHaveLength(0);
-            await hook.unmount();
+            vi.mocked(Modal.confirm).mockClear();
+            const groupsSection = () => hook.getCurrent().sections.find(section => section.kind === 'group')!;
+            const groupReads = () => home.httpRequests.filter(request =>
+                request.path === '/v1/teams/groups/list' || request.path === '/v1/teams/groups/list-batch');
+            try {
+                await act(async () => {
+                    groups = await groupsSection().resolveCandidates!('', new AbortController().signal);
+                });
+                if (ask) {
+                    expect(groupReads().map(request => request.path)).toEqual([]);
+                    expect(Modal.confirm).toHaveBeenCalled();
+                    expect(groups).toEqual([]);
+                    expect(groupsSection()).toMatchObject({
+                        status: 'error', error: { code: 'approval_canceled', retryable: false },
+                    });
+                } else {
+                    expect(Modal.confirm).not.toHaveBeenCalled();
+                    expect(groupReads().map(request => request.path)).toEqual(['/v1/teams/groups/list-batch']);
+                    expect(groups.map(row => row.principal.ref)).toEqual(teams.map(team => ({
+                        kind: 'group', teamId: team.id, groupId: `group-${team.id}`,
+                    })));
+                }
+            } finally { await hook.unmount(); }
         } finally { await home.dispose(); releaseLoader(); }
     });
 });

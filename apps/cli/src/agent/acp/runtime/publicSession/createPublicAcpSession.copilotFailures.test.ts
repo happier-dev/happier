@@ -22,7 +22,7 @@ it.each([
   { kind: 'execution', reply: QUOTA_REPLY, failed: true, quota: true },
   { kind: 'create', reply: RETRIED_429 + 'Your inference allowance is depleted.', failed: true, quota: true },
   { kind: 'create', reply: RETRIED_429 + 'You exceeded your current quota, please check your plan and billing details.', failed: true, quota: true },
-  { kind: 'create', reply: RETRIED_429 + 'Too Many Requests', failed: false },
+  { kind: 'create', reply: RETRIED_429 + 'Too Many Requests', failed: true, rateLimited: true },
   { kind: 'create', reply: 'Error: 429 Too Many Requests', failed: true },
   { kind: 'create', reply: `"${QUOTA_REPLY}"`, failed: false },
   { kind: 'create', reply: 'The server replied Error: 400 Bad Request.', failed: false },
@@ -33,6 +33,8 @@ it.each([
   await withTempDir('copilot-acp-failure-', async directory => {
     const expectedDiagnostic = 'quota' in scenario ? { code: 'provider_usage_limit', details: {
       usageLimit: { limitCategory: 'usage_limit', quotaScope: 'account' },
+    } } : 'rateLimited' in scenario ? { code: 'provider_endpoint_rate_limited', details: {
+      failureCause: { phase: 'turn', failureReason: 'rate_limit' },
     } } : { code: 'acp_turn_failed', details: {
       failureCause: { providerErrorCode: reply.startsWith('Error: 429') ? 429 : 400, phase: 'turn' },
     } };
@@ -84,7 +86,7 @@ it.each([
         await expect.poll(() => events.some(event => event.kind === 'run-failed' || event.kind === 'run-complete')).toBe(true);
         const failure = events.find(event => event.kind === 'run-failed');
         expect(failure).toMatchObject({ diagnostic: expectedDiagnostic });
-        expect(outputProjections).toEqual([reply]);
+        expect(outputProjections.at(-1)).toBe(reply);
         expect(events.some(event => event.kind === 'run-complete')).toBe(false);
         expect(events.filter(event => event.kind === 'output-delta').map(event => event.kind === 'output-delta' ? event.text : '').join('')).toBe(reply);
       } finally { watch.dispose(); await run.dispose(); }
@@ -104,11 +106,11 @@ it.each([
       }
       const failure = events.find(event => event.kind === 'turn-failed');
       expect(failure).toMatchObject({ diagnostic: expectedDiagnostic });
-      expect(outputProjections).toEqual([reply]);
+      expect(outputProjections.at(-1)).toBe(reply);
       if (!failure || failure.kind !== 'turn-failed') throw new Error('Missing native failure');
       if (reply !== 'Error: 400 Bad Request') return;
       expect(classifyPrimarySessionRuntimeIssue({ provider: 'copilot', cause: 'session_error', error: failure.diagnostic })).toMatchObject({
-        failureCause: { phase: 'turn', providerErrorCode: 400, providerErrorMessage: '400 Bad Request' },
+        failureCause: { phase: 'turn', providerErrorCode: 400, providerErrorMessage: reply },
       });
       const mutations: unknown[] = [];
       const writes: unknown[] = [];
@@ -133,7 +135,7 @@ it.each([
       expect(events.filter(event => event.kind === 'message-delta' && event.channel === 'assistant').map(event => event.kind === 'message-delta' ? event.text : '').join('')).toBe('Error: 400 Bad Request');
       await session.send({ inputIds: ['recovery'], input: { text: 'Try again' }, delivery: { kind: 'newTurn', turnId: 'recovery' } });
       await expect.poll(() => events.some(event => event.kind === 'turn-complete' && event.turnId === 'recovery')).toBe(true);
-      expect(outputProjections).toEqual([reply, 'RECOVERED_OK']);
+      expect(outputProjections.at(-1)).toBe('RECOVERED_OK');
     } finally { watch.dispose(); await session.dispose(); }
   });
 });

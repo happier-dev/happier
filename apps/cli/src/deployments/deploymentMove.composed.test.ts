@@ -7,6 +7,39 @@ import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { createDeploymentMoveFixture } from './deploymentMove.testkit';
 
 afterEach(() => vi.unstubAllEnvs());
+
+it('retries a newly provisioned repository after its PR merges without publishing the base again', async () => {
+  const fixture = await createDeploymentMoveFixture({ attach: true, create: true });
+  const { remote, forge, detail, initial, executeMove, input } = fixture;
+  const apply = { ...input, mode: 'apply' as const };
+  try {
+    fixture.setWorkspaceAttachmentRefused(true);
+    const opened = await executeMove(apply);
+    if (!opened.ok) throw new Error(opened.errorCode);
+    const partial = DeploymentMoveToRepositoryResultV1Schema.parse(opened.result);
+    expect(partial).toMatchObject({ kind: 'partial', phase: 'source', errorCode: 'project_account_rows_conflict' });
+    if (partial.kind !== 'partial' || !partial.continuation) throw new Error('Expected the original pull request');
+    expect(detail.content.definition).toEqual(initial);
+
+    const { pullRequest, headCommit } = partial.continuation;
+    const baseRef = `refs/heads/${pullRequest.baseBranch}`;
+    const baseCommit = runScmExecutable(remote.remotePath, 'git', ['rev-parse', baseRef]);
+    // Merge on the forge so the local checkout's base stays behind the PR merge.
+    const mergedCommit = runScmExecutable(remote.remotePath, 'git',
+      ['commit-tree', `${headCommit}^{tree}`, '-p', baseCommit, '-p', headCommit, '-m', 'Merge exported definition']);
+    runScmExecutable(remote.remotePath, 'git', ['update-ref', baseRef, mergedCommit]);
+    forge.setPullRequest({ ...pullRequest, state: 'merged', mergeCommitSha: mergedCommit });
+    fixture.setWorkspaceAttachmentRefused(false);
+    const retried = await executeMove({ ...apply, continuation: partial.continuation });
+    expect(retried, JSON.stringify(retried)).toMatchObject({ ok: true, result: { kind: 'switched', commitSha: mergedCommit } });
+    expect(detail.content.definition).toMatchObject({ kind: 'repository', ref: mergedCommit });
+    expect(forge.httpRequests.filter(({ method, path }) => method === 'POST' && path.endsWith('/pulls'))).toHaveLength(1);
+    expect(runScmExecutable(remote.remotePath, 'git', ['rev-parse', baseRef])).toBe(mergedCommit);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
 it.each([{ edited: false, cold: false, storedChanged: false, attach: false, create: false },
   { edited: true, cold: false, storedChanged: false, attach: false, create: false },
   { edited: true, cold: true, storedChanged: false, attach: false, create: false },

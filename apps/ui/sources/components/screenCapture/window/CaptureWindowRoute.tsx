@@ -50,7 +50,13 @@ export const CaptureWindowRoute = React.memo(function CaptureWindowRoute() {
 function ActiveCaptureWindowRoute({ held }: Readonly<{ held: CaptureWindowCapture }>) {
     const actions = useCaptureWindowActions(held.signal ?? undefined);
     const [closed, setClosed] = React.useState<string | null>(null);
-    const [discardedRecording, setDiscardedRecording] = React.useState(false);
+    // The Undo time of an explicit Discard ends with the presentation it was pressed in.
+    const [discardedIn, setDiscardedIn] = React.useState<AbortSignal | null>(null);
+    const discardStop = React.useRef<Readonly<{
+        signal: AbortSignal;
+        result: ReturnType<typeof actions.stopRecording>;
+    }> | null>(null);
+    const discardedRecording = discardedIn !== null && discardedIn === held.signal;
     const [displays, setDisplays] = React.useState<readonly NativeCaptureWindowDisplay[]>([]);
     const [shortcutLabel, setShortcutLabel] = React.useState<string | undefined>();
     React.useEffect(() => { setClosed(null); }, [held.signal]);
@@ -93,25 +99,36 @@ function ActiveCaptureWindowRoute({ held }: Readonly<{ held: CaptureWindowCaptur
     const presentControl = React.useCallback((frame: CaptureRect, glassRadius: number) => {
         void presentCaptureWindow(frame, { activate: false, glassRadius, displayScale });
     }, [displayScale]);
-    const finishDiscard = React.useCallback(async () => {
-        if (actions.state.status === 'pending') return;
+    const discardCapture = React.useCallback(async () => {
         const captureRef = capture?.captureRef ?? recording?.snapshot.sourceRef;
         if (captureRef) {
             const result = await actions.discard(captureRef);
             if (!result.ok) return;
         }
-        setDiscardedRecording(false);
+        setDiscardedIn(null);
         close(captureRef ?? null);
     }, [actions, capture?.captureRef, close, recording?.snapshot.sourceRef]);
+    const finishDiscard = async () => {
+        const stop = discardStop.current;
+        if (!stop || stop.signal !== held.signal) return;
+        const result = await stop.result;
+        if (!result.ok || stop.signal.aborted || discardStop.current !== stop) return;
+        discardStop.current = null;
+        await discardCapture();
+    };
     if (!display) return null;
     if (actions.state.status === 'settled' && !actions.state.result.ok) {
         const failure = actions.state.result;
         return <BlockedWindow display={display}
             state={{ kind: 'failed', recording: recording !== null, diagnostic: failure.errorCode ?? null,
                 ...(failure.error ? { reason: failure.error } : {}), onTryAgain: () => {
-                    if (actions.retry() === null) void finishDiscard();
+                    const retry = actions.retry();
+                    const stop = discardStop.current;
+                    if (!retry) void discardCapture();
+                    else if (stop && stop.signal === held.signal) discardStop.current = { signal: stop.signal, result: retry };
                 } }}
-            onClose={() => void finishDiscard()} />;
+            // Leaving an error keeps the recording; only Discard and its Try again remove it.
+            onClose={() => void hideCaptureWindow()} />;
     }
     if (discardedRecording || (recording && held.status === 'recording')) {
         const workArea = workAreaOf(display);
@@ -130,11 +147,14 @@ function ActiveCaptureWindowRoute({ held }: Readonly<{ held: CaptureWindowCaptur
                 onResume={() => { if (recording) void actions.resumeRecording(recording.operationRef); }}
                 onStop={() => { if (recording) void actions.stopRecording(recording.operationRef); }}
                 onDiscard={() => {
-                    if (!recording) return;
-                    setDiscardedRecording(true);
-                    void actions.stopRecording(recording.operationRef);
+                    if (!recording || !held.signal) return;
+                    discardStop.current = { signal: held.signal, result: actions.stopRecording(recording.operationRef) };
+                    setDiscardedIn(held.signal);
                 }}
-                onUndoDiscard={() => setDiscardedRecording(false)}
+                onUndoDiscard={() => {
+                    discardStop.current = null;
+                    setDiscardedIn(null);
+                }}
                 onDiscardHoldEnded={finishDiscard}
                 onClose={() => {
                     if (discardedRecording) void finishDiscard();
@@ -219,7 +239,9 @@ function ActiveCaptureWindowRoute({ held }: Readonly<{ held: CaptureWindowCaptur
                 state={{ kind: 'failed', recording: recording !== null, diagnostic: held.errorCode, ...(held.failureReason ? { reason: held.failureReason } : {}),
                     onTryAgain: () => void held.retry(),
                     onAttachRecent: () => showRecentCapturePicker((entry) => openRecentInCaptureWindow(entry, held.targetSession, { signal: held.signal ?? undefined })),
-                    ...(partial ? { onDiscard: finishDiscard } : {}) }}
+                    ...(partial ? { onDiscard: () => {
+                        if (actions.state.status !== 'pending') void discardCapture();
+                    } } : {}) }}
                 onClose={() => close(null)}
             />
         );

@@ -32,7 +32,7 @@ import { useWidgetInstanceNetworkEditor } from '@/components/widgets/surface/use
 import type { UiSurfaceNetworkRequestV1 } from '@happier-dev/protocol/plugins/contributions/ui/hostedHtmlCapabilitiesV1';
 import { getWidgetSizeFootprintV1 } from '@happier-dev/protocol/widgets';
 
-import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
+import { useIsFocused, useIsPresented } from '@/components/appShell/workspace/destinationRoute';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useWidgetAreaRuntime } from '@/components/widgets/surface/WidgetAreaPluginUi';
 import { useCoarsePrimaryPointer } from '@/components/sessions/transcript/messageActions/rowActionRevealHost';
@@ -96,6 +96,13 @@ import { renderWidgetSizeMenuSection, stepWidgetSizeControl, type WidgetSizeCont
 type WidgetAreaWrite = (operation: Parameters<WidgetAreaLayout<WidgetSurfaceContext>['write']>[0],
     repairInputInSetup?: true) => Promise<WidgetAreaWriteOutcome>;
 
+type WidgetAreaChoice = Readonly<{
+    area: 'main' | 'aside';
+    label: string;
+    title: string;
+    placements: readonly WidgetPlacementV1[];
+}>;
+
 /**
  * How an area lays its widgets out (lab `dashboards` dlayout Q8): a plugin page area is Home's
  * grid — half | full, cards by default; a Project aside is a column like the Companion — order
@@ -113,12 +120,23 @@ const ADD_LINE_PX = 2 * HAPPIER_EMPTY_SLOT_METRICS.paddingPx + happierPageTextMe
 /** The settled empty line's height (its description step), held while a page-section area loads. */
 const EMPTY_LINE_PX = happierPageTextMetrics('sectionDescription').lineHeight;
 
+type ReadyWidgetArea = Extract<WidgetAreaLayout<WidgetSurfaceContext>['state'], { status: 'ready' }>;
+
+export function useWidgetAreaScopeCurrent(ready: ReadyWidgetArea | null, accountLifetime: WidgetAreaPort['accountLifetime'], shared?: boolean): boolean {
+    const viewer = useActiveServerAccountScope(undefined, accountLifetime === undefined && shared === undefined);
+    return shared ?? (ready !== null && (accountLifetime ? accountLifetime.isCurrent()
+        : !!viewer && areServerProfileIdentifiersEquivalent(viewer.serverId, ready.surface.serverId)
+            && (viewer.accountId === ready.surface.accountId || ready.admittedViewer?.serverId === viewer.serverId && ready.admittedViewer.accountId === viewer.accountId)));
+}
+
 export type WidgetAreaProps = Readonly<{
     /**
      * The area's operations, bound by the host to its identity and the page's current context;
      * `null` where the host has no area to bind (then `unavailable` says why).
      */
     port: WidgetAreaPort | null;
+    /** Several visual areas may share a document and its movement destination. */
+    sharedMovement?: Readonly<{ scopeCurrent: boolean; admission: ReturnType<typeof useWidgetMovementAdmission> }>;
     /** What the page fills on its own ("This page", "This project", "This checkout"). */
     context: WidgetSurfaceContext;
     /** Host-local values for rendered bodies; editing, layout reads and writes keep the saved instance. */
@@ -170,7 +188,7 @@ export type WidgetAreaProps = Readonly<{
          * One Add that serves both areas of a dashboard (stacked and on a phone): the gallery offers the
          * areas, each with its own title, and adds into the chosen one through the same layout write.
          */
-        areaChoice?: readonly Readonly<{ area: 'main' | 'aside'; label: string; title: string }>[] }>;
+        areaChoice?: readonly WidgetAreaChoice[] }>;
     testID: string;
 }>;
 
@@ -221,6 +239,7 @@ const WidgetAreaWithLayout = React.memo(function WidgetAreaWithLayout(props: Wid
     const loadingFrame = useWidgetAreaFrame(GEOMETRY_PLACEMENT[props.geometry]).style;
     const addAnchorRef = React.useRef<React.ComponentRef<typeof View> | null>(null);
     const [addOpen, setAddOpen] = React.useState(false);
+    const closeAdd = React.useCallback(() => setAddOpen(false), []);
     // What the last change came to, said where it belongs (never a line that pushes the area down):
     // a refused change on the card it was for, with Retry, until a later change succeeds; one held
     // for someone's approval as the header's quiet meta. A refused add stays on its gallery tile.
@@ -263,19 +282,22 @@ const WidgetAreaWithLayout = React.memo(function WidgetAreaWithLayout(props: Wid
     // group and the handle of every group, on every pointer, including a group with one remaining
     // child. Other widgets keep the existing touch DnD route.
     const hasGroup = ready?.items.some(item => item.kind === 'group'
-        && (props.area === undefined || (item.area ?? 'main') === props.area)) === true;
+        && (props.dashboard?.areaChoice?.some(choice => choice.area === (item.area ?? 'main'))
+            ?? (props.area === undefined || (item.area ?? 'main') === props.area))) === true;
     const coarsePrimaryPointer = useCoarsePrimaryPointer();
     const canOrganize = canAdd && (hasGroup || (ready?.placements.length ?? 0) > 1 && (Platform.OS !== 'web' || coarsePrimaryPointer));
-    const accountLifetime = props.port.accountLifetime;
-    const viewer = useActiveServerAccountScope(undefined, accountLifetime === undefined);
     const focused = useIsFocused();
-    const current = ready !== null && focused && (accountLifetime ? accountLifetime.isCurrent()
-        : !!viewer && areServerProfileIdentifiersEquivalent(viewer.serverId, ready.surface.serverId)
-            && (viewer.accountId === ready.surface.accountId || ready.admittedViewer?.serverId === viewer.serverId && ready.admittedViewer.accountId === viewer.accountId));
-    const movement = useWidgetMovementAdmission(current ? ready?.surface ?? null : null, ready?.placements, props.port.movement);
-    const drop = useSessionSurfaceEntityDrag(current && ready ? {
-        scope: ready.surface, title: props.surfaceName, getItem: () => null, isCurrent: () => current,
-        admitWidgetMovement: movement.admit, ...(props.port.movement ? { widgetMovement: props.port.movement } : {}),
+    const visible = useIsPresented();
+    const scopeCurrent = useWidgetAreaScopeCurrent(ready, props.port.accountLifetime, props.sharedMovement?.scopeCurrent);
+    const current = focused && scopeCurrent;
+    // Both visible split panes participate in the same carry while only one owns commands.
+    const dragCurrent = visible && scopeCurrent;
+    const localMovement = useWidgetMovementAdmission(!props.sharedMovement && dragCurrent ? ready?.surface ?? null : null,
+        ready?.placements, props.port.movement);
+    const movement = props.sharedMovement?.admission ?? localMovement;
+    const drop = useSessionSurfaceEntityDrag(dragCurrent && ready ? {
+        scope: ready.surface, title: props.surfaceName, getItem: () => null, isCurrent: () => dragCurrent,
+        admitWidgetMovement: movement.admit, waitForWidgetAdmission: movement.waitForAdmission, ...(props.port.movement ? { widgetMovement: props.port.movement } : {}),
         target: { acceptedKinds: ['widget-area-instance', 'home-section', 'work-board-widget', 'session-board-item', 'companion-item', 'widget-layout-group'],
             listDestinations: () => [{ destination: { anchorId: null, placement: 'after' },
                 label: t('widgetFrame.moveIntoGroupNamed', { group: props.area ? t(props.area === 'main' ? 'projects.widgets.mainArea' : 'projects.widgets.sideArea') : props.surfaceName }),
@@ -291,7 +313,7 @@ const WidgetAreaWithLayout = React.memo(function WidgetAreaWithLayout(props: Wid
         const outcome = await layoutWrite(operation);
         const describe = (result: Exclude<WidgetAreaWriteOutcome, { kind: 'approvalPending' }>): AreaNotice | null =>
             result.kind === 'refused'
-                ? { kind: 'failed', ...('instanceId' in operation ? { instanceId: operation.instanceId } : {}), errorCode: result.errorCode,
+                ? { kind: 'failed', ...('instanceId' in operation ? { instanceId: operation.instanceId } : {}), errorCode: result.errorCode, errorMessage: result.error,
                     ...(repairInputInSetup && result.errorCode === 'widget_inputs_invalid'
                         ? {} : { retry: () => write(operation, repairInputInSetup) }) }
                 : null;
@@ -316,9 +338,8 @@ const WidgetAreaWithLayout = React.memo(function WidgetAreaWithLayout(props: Wid
         }] : []),
         ...(canAdd ? [{ key: `${chromeKey}:add`, title: t('widgetAdd.areaAdd', { surface: props.surfaceName }),
             invoke: (value?: import('@happier-dev/protocol/plugins/ui').PluginUiJsonValueV1) => setAddOpen(typeof value === 'boolean' ? value : !addOpen) }] : []),
-        ...(addOpen ? [{ key: `${chromeKey}:close`, title: `${t('common.close')}: ${props.surfaceName}`, invoke: () => setAddOpen(false) }] : []),
+        ...(addOpen ? [{ key: `${chromeKey}:close`, title: `${t('common.close')}: ${props.surfaceName}`, invoke: closeAdd }] : []),
     ] : [], { unbound: 'local' });
-    const closeAdd = React.useCallback(() => { void chromeCommands.invoke(`${chromeKey}:close`); }, [chromeCommands, chromeKey]);
     const organizeControl = canOrganize ? <RoundButton size="small" display="secondary" testID={`${props.testID}.organize`}
         title={t(organizing ? 'common.done' : 'entityDragDrop.organize.title')}
         onPress={() => { void chromeCommands.invoke(`${chromeKey}:organize`); }} /> : null;
@@ -332,7 +353,7 @@ const WidgetAreaWithLayout = React.memo(function WidgetAreaWithLayout(props: Wid
             {props.dashboard ? null : <WidgetAreaHeader
                 title={props.title}
                 meta={notice?.kind === 'pending' ? t('widgetAdd.areaApprovalPending')
-                    : areaFailure ? resolveActionExecutionErrorMessage({ errorCode: areaFailure.errorCode }, t('widgetAdd.areaWriteFailed')) : props.meta}
+                    : areaFailure ? resolveActionExecutionErrorMessage(areaFailure, t('widgetAdd.areaWriteFailed')) : props.meta}
                 testID={props.testID}
                 // The Add keeps its place while the layout first loads, so nothing moves on arrival.
                 add={state.status === 'loading' || canAdd ? (
@@ -392,14 +413,14 @@ const WidgetAreaWithLayout = React.memo(function WidgetAreaWithLayout(props: Wid
                     isShared={ready.isShared} othersCanWrite={ready.othersCanWrite} admittedViewer={ready.admittedViewer}
                     isCurrent={ready.isCurrent}
                     isReadPending={ready.isReadPending}
-                    current={current} organizing={organizing && canOrganize} admitWidgetMovement={movement.admit} write={write}
-                    movementSourceItem={movement.sourceItem}
+                    current={current} dragCurrent={dragCurrent} organizing={organizing && canOrganize} admitWidgetMovement={movement.admit} write={write}
+                    movementSourceItem={movement.sourceItem} waitForWidgetAdmission={movement.waitForAdmission}
                     failed={notice?.kind === 'failed' ? notice : null}
                     pendingInstanceId={notice?.kind === 'pending' ? notice.instanceId ?? null : null} />
             ) : null}
             {props.display !== 'add' && ready?.readFailure ? readFailureNotice : null}
             {areaFailure && props.dashboard ? <SurfaceStateCard testID={`${props.testID}.writeFailed`} kind="error" size="line" layout="inline"
-                title={resolveActionExecutionErrorMessage({ errorCode: areaFailure.errorCode }, t('widgetAdd.areaWriteFailed'))}
+                title={resolveActionExecutionErrorMessage(areaFailure, t('widgetAdd.areaWriteFailed'))}
                 diagnosticCode={areaFailure.errorCode}
                 {...(areaFailure.retry ? { action: { label: t('common.retry'), onPress: () => { void areaFailure.retry?.(); } } } : {})} /> : null}
             {props.display !== 'widgets' && props.dashboard && canAdd ? (
@@ -469,7 +490,7 @@ function WidgetAreaHeader(props: Readonly<{ title: string; meta?: string | undef
 
 type AreaNotice =
     | Readonly<{ kind: 'pending'; artifactId: string; /** The card the write changes, when it is one (a remove, a resize). */ instanceId?: string }>
-    | Readonly<{ kind: 'failed'; instanceId?: string; errorCode: string; retry?: () => Promise<WidgetAreaWriteOutcome> }>;
+    | Readonly<{ kind: 'failed'; instanceId?: string; errorCode: string; errorMessage?: string; retry?: () => Promise<WidgetAreaWriteOutcome> }>;
 
 type PlacementsProps = WidgetAreaProps & Readonly<{
     failed: Extract<AreaNotice, { kind: 'failed' }> | null;
@@ -482,6 +503,7 @@ type PlacementsProps = WidgetAreaProps & Readonly<{
     items: readonly WidgetLayoutItemV1[];
     /** The carried widget's placement on its own surface, for a group's width admission. */
     movementSourceItem?: WidgetLayoutItemV1 | undefined;
+    waitForWidgetAdmission: () => Promise<void> | undefined;
     canEdit: boolean;
     isShared: boolean;
     /** From the same read: someone besides the owner can change this surface. */
@@ -490,6 +512,7 @@ type PlacementsProps = WidgetAreaProps & Readonly<{
     isCurrent: () => boolean;
     isReadPending: () => boolean;
     current: boolean;
+    dragCurrent: boolean;
     organizing: boolean;
     admitWidgetMovement(effect: EntityDropEffectV1): EntityDropAdmissionV1;
     write: WidgetAreaWrite;
@@ -567,7 +590,7 @@ function WidgetAreaPlacements(props: PlacementsProps): React.ReactElement {
         const candidate = readWidgetDescriptor(runtime.pluginUiProjection, instance.definition, localize);
         return candidate ? [candidate] : [];
     }), [instances, runtime.pluginUiProjection, localize]);
-    const descriptors = useWidgetInstanceDescriptors(props.surface, instances, installed);
+    const descriptors = useWidgetInstanceDescriptors(props.surface, instances, installed, props.port?.accountLifetime);
     const byId = React.useMemo(() => new Map(widgets.map((entry, index): [string, AreaWidget] => [entry.instance.id, {
         placement: { instance: entry.instance, ...(entry.size ? { size: entry.size } : {}), ...(entry.frameStyle ? { frameStyle: entry.frameStyle } : {}), ...(entry.area ? { area: entry.area } : {}) },
         size: normalizeWidgetSizeForSurfaceV1(props.surface.owner.kind, entry.size, descriptors[index]?.sizeDeclaration),
@@ -725,7 +748,7 @@ function WidgetAreaGroup(props: PlacementsProps & Readonly<{
         operations: props.operations, showWidth: true, geometry: { phone, columns: props.columns }, testID,
         rename: props.canEdit ? async (title) => {
             const outcome = await write({ actionId: 'widgets.item.rename', instanceId: group.id, displayName: title ?? null });
-            if (outcome.kind === 'refused') throw Object.assign(new Error(outcome.errorCode), { code: outcome.errorCode });
+            if (outcome.kind === 'refused') throw Object.assign(new Error(outcome.error ?? outcome.errorCode), { code: outcome.errorCode, errorMessage: outcome.error });
         } : undefined,
         setInputs: props.canEdit ? (bindings: WidgetInputBindingsV1) => runAcknowledgedWidgetSetupCommand(
             () => write({ actionId: 'widgets.group.inputs.set', instanceId: group.id, bindings }, true), t('widgetAdd.saveFailed'),
@@ -734,11 +757,11 @@ function WidgetAreaGroup(props: PlacementsProps & Readonly<{
     const labels = menu.readings;
     // The whole group lifts by its grip and is a drop target: into it, or beside it (lab wgdnd B).
     const carried = useWidgetCarriedIdentity({ kind: 'group', mark: WIDGET_GROUP_ICON, childCount: group.children.length });
-    const drop = useSessionSurfaceEntityDrag(props.current && props.canEdit ? {
-        scope: props.surface, title: name, ...carried, isCurrent: () => props.current && props.canEdit,
+    const drop = useSessionSurfaceEntityDrag(props.dragCurrent && props.canEdit ? {
+        scope: props.surface, title: name, ...carried, isCurrent: () => props.dragCurrent && props.canEdit,
         getItem: () => props.items.some(item => item.kind === 'group' && item.id === group.id) ? { kind: 'widget-layout-group',
             scope: { serverId: props.surface.serverId, accountId: props.surface.accountId }, ref: { surface: props.surface, instanceId: group.id } } : null,
-        admitWidgetMovement: props.admitWidgetMovement, ...(props.port?.movement ? { widgetMovement: props.port.movement } : {}),
+        admitWidgetMovement: props.admitWidgetMovement, waitForWidgetAdmission: props.waitForWidgetAdmission, ...(props.port?.movement ? { widgetMovement: props.port.movement } : {}),
         getWidgetAreaTarget: () => ({ surface: props.surface, area: props.area, groupId: null, itemId: group.id,
             itemIds: props.items.filter(item => props.surface.owner.kind !== 'project' || (item.area ?? 'main') === (props.area ?? 'main')).map(getWidgetLayoutItemIdV1) }),
         pointerDestination: (bounds, pointer) => resolveWidgetGroupPointerDestination(group.id, bounds, pointer),
@@ -748,7 +771,7 @@ function WidgetAreaGroup(props: PlacementsProps & Readonly<{
     } : null);
     const carriedStyle = useSessionSurfaceCarriedStyle(drop);
     // The handle belongs to the bar: in view mode a hover pointer lifts the group by its header.
-    const grip = props.current && props.canEdit && props.organizing ? <SessionSurfaceEntityDragHandle drag={drop} title={name} testID={`${testID}.move`} /> : null;
+    const grip = props.dragCurrent && props.canEdit && props.organizing ? <SessionSurfaceEntityDragHandle drag={drop} title={name} testID={`${testID}.move`} /> : null;
     // "add one" in the empty slot opens this area's Add aimed at the group.
     const slotAnchorRef = React.useRef<View | null>(null);
     const [slotAddOpen, setSlotAddOpen] = React.useState(false);
@@ -788,7 +811,7 @@ function WidgetAreaGroup(props: PlacementsProps & Readonly<{
             {menu.overlays}
             {slotAddOpen ? (
                 <WidgetAreaAddPopover anchorRef={slotAnchorRef} surface={props.surface} {...(props.area ? { area: props.area } : {})} placements={props.placements}
-                    context={props.context} surfaceName={props.surfaceName} groupId={group.id} write={write}
+                    context={props.context} surfaceName={props.surfaceName} group={group} write={write}
                     onRequestClose={() => { void slotCommands.invoke('close'); }} testID={`${testID}.slotAdd`} />
             ) : null}
         </View>
@@ -849,18 +872,18 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
     // Proximity admits the body once. Loaded content stays mounted on scroll return,
     // and no longer subscribes to scroll eligibility after that admission.
     const [opened, setOpened] = React.useState(false);
-    const { near, measured, measure } = useMeasuredNearViewport(opened ? null : tracker, sectionRef, focused, instance.id);
+    const { near, measured, measure } = useMeasuredNearViewport(opened ? null : tracker, sectionRef, props.dragCurrent, instance.id);
     const demandBuiltinId = instance.definition.kind === 'builtin' ? instance.definition.id
         : candidate?.authoredDefinition?.body.kind === 'builtin' ? candidate.authoredDefinition.body.id : undefined;
     // Collapsed cards wait until expanded; admitted bodies retain their content
     // under withdrawn presentation so expanding shows it at once.
     if (near && !collapsed && !opened) setOpened(true);
-    const shown = props.current && focused && opened && !collapsed;
+    const shown = props.dragCurrent && opened && !collapsed;
     useWidgetFramePlacementDemand(instance.id, demandBuiltinId, measured ? shown : null);
     const lastBodyHeight = useWidgetBodyLastHeight();
     // A hidden retained page keeps the body and ⋯ it last showed (demand withdraws with presentation and
     // with `shown`), so a hide tears nothing down and a show rebuilds nothing.
-    const active = usePresentedValue(props.current && focused && opened);
+    const active = usePresentedValue(props.dragCurrent && opened);
     const chromeCurrent = usePresentedValue(props.current);
     const focusEligible = usePluginSurfaceFocusEligibility();
     const currentUiEligible = usePluginSurfaceCurrentUiContextEligibility();
@@ -914,7 +937,8 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
         t('widgetAdd.saveFailed'),
     ), [instance.id, write]);
     const edit = useWidgetInputsEditor({
-        instance, candidate, scope: surface, context: itemContext, audience: props.isShared ? 'shared' : 'personal',
+        instance, candidate, scope: surface, admittedViewer: props.admittedViewer ?? undefined, context: itemContext, audience: props.isShared ? 'shared' : 'personal',
+        othersCanWrite: props.othersCanWrite,
         ...(props.canEdit ? { setInputs: saveInputs, patchInputs: true } : {}), testID,
     });
     // An HTML widget's guest frame reaches only what its network choice allows; editors change it through this area's write.
@@ -922,7 +946,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
         ...(props.canEdit ? { setNetwork: (value: UiSurfaceNetworkRequestV1) => runAcknowledgedWidgetSetupCommand(
             () => write({ actionId: 'widgets.item.network.set', instanceId: instance.id, network: value }), t('sessionBoard.item.network.failed')) } : {}) });
     const definition = useWidgetDefinitionFlows({ instance, size: placement.size, scope: surface, title: resolveWidgetInstanceTitle(instance, candidate),
-        admittedViewer: props.admittedViewer ?? undefined, isCurrent: props.isCurrent,
+        admittedViewer: props.admittedViewer ?? undefined, isCurrent: props.isCurrent, othersCanWrite: props.othersCanWrite,
         providedContext: widgetProvidedContext(itemContext), anchorRef: edit.anchorRef, editInputs: edit.editInputs, testID });
     const title = resolveWidgetInstanceTitle(instance, candidate);
     const disclosureKey = `${stableJsonStringify(surface)}:${instance.id}:disclosure`;
@@ -936,10 +960,11 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
     const carried = useWidgetCarriedIdentity({ kind: 'widget', mark: candidate?.icon ?? 'squares-four',
         source: groupNamesFollowed ? bodyCaption ?? undefined : followed?.value ?? bodyCaption ?? bindingLabel ?? sourceName, size });
     // A readable copy can be mentioned; movement still admits edit permission at its Action owner.
-    const drag = useSessionSurfaceEntityDrag(props.current ? {
-        scope: surface, title, ...carried, isCurrent: () => props.current && findWidgetLayoutItemV1(props.layoutItems, instance.id) !== undefined,
+    const drag = useSessionSurfaceEntityDrag(props.dragCurrent ? {
+        scope: surface, title, ...carried, isCurrent: () => props.dragCurrent && findWidgetLayoutItemV1(props.layoutItems, instance.id) !== undefined,
         getItem: () => ({ kind: 'widget-area-instance', scope: { serverId: surface.serverId, accountId: surface.accountId }, ref: { surface, instanceId: instance.id } }),
         admitWidgetMovement: props.admitWidgetMovement,
+        waitForWidgetAdmission: props.waitForWidgetAdmission,
         ...(props.port?.movement ? { widgetMovement: props.port.movement } : {}),
         getWidgetAreaTarget: () => ({ surface, area: props.area, groupId: parent?.group.id ?? null, itemId: instance.id,
             itemIds: parent ? parent.group.children.map(child => child.instance.id) : props.movementSiblings.map(getWidgetLayoutItemIdV1) }),
@@ -961,7 +986,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
             const displayName = next.length > 0 && next !== candidate?.title ? next : null;
             if ((displayName ?? undefined) === instance.displayName) return;
             const outcome = await write({ actionId: 'widgets.item.rename', instanceId: instance.id, displayName });
-            if (outcome.kind === 'refused') throw Object.assign(new Error(outcome.errorCode), { code: outcome.errorCode });
+            if (outcome.kind === 'refused') throw Object.assign(new Error(outcome.error ?? outcome.errorCode), { code: outcome.errorCode, errorMessage: outcome.error });
         } } : {}),
     });
 
@@ -976,7 +1001,8 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
         onSet: size => { void write({ actionId: 'widgets.item.size.set', instanceId: instance.id, size }); },
         ...(sizeLimit ? { unavailable: sizeLimit } : {}),
     } : undefined;
-    const menu = chromeCurrent ? (
+    const showGrip = props.dragCurrent && props.canEdit && props.organizing;
+    const menu = chromeCurrent || showGrip ? (
         <View
             ref={edit.anchorRef}
             collapsable={false}
@@ -985,6 +1011,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
             {/* The frame shows the ⋯ and grip: a card always, a plain widget on hover or focus (WidgetFrame). */}
             <SessionSurfaceEntityDragHandle drag={drag} title={title} testID={`${testID}.move`}
                 renderTrigger={({ toggle, grip }) => {
+                if (!chromeCurrent) return <View style={styles.header}>{grip}</View>;
                 // Group destinations walk the whole layout and fit each group: they are built only when the menu opens.
                 const menuParts = (groupActions: readonly ItemAction[]): Parameters<typeof orderWidgetMenu>[0] => ({
                     instance: buildWidgetInstanceActions({ ...(props.canEdit ? { editInputs: edit.editInputs, onRename: renaming.begin } : {}),
@@ -1022,7 +1049,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
                         onPress: () => { menuFocus.leaving(); void write({ actionId: 'widgets.item.remove', instanceId: instance.id }); } }] : [],
                 });
                 return <View style={styles.header}>
-                    {props.canEdit && props.organizing ? grip : null}
+                    {showGrip ? grip : null}
                     <ItemRowActions
                 currentUiContext
                 title={title}
@@ -1051,7 +1078,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
         // Host lifecycle can withdraw executable demand while retaining its room.
         children: active ? (
             // Fills the frame's body room so a state replacing the body sits balanced in the card.
-            <PluginSurfaceFocusEligibilityProvider active={focusEligible && !collapsed} presentationActive={!collapsed}
+            <PluginSurfaceFocusEligibilityProvider active={focusEligible && !collapsed} presentationActive={shown}
                 currentUiContextActive={currentUiEligible && !collapsed}>
             <View testID={`${testID}.bodyHeight`} onLayout={onBodyLayout} style={{ flexGrow: 1 }}>
             <WidgetFrameBodyCaptionContext.Provider value={setBodyCaption}>
@@ -1097,7 +1124,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
             </View>
             </PluginSurfaceFocusEligibilityProvider>
         ) : <View testID={`${testID}.deferred`} style={{ minHeight: lastBodyHeight.read() }} />,
-    }), [active, collapsed, focusEligible, currentUiEligible, lastBodyHeight, candidate, definition.about, edit.onRepairInputs, groupNamesFollowed, instance, onBodyLayout, values.lend, bodyInstance, scopeSaidByPage, providedContext, context.projectContext, groupContext, runtime, surface, testID, size, props.admittedViewer, accountLifetime, props.othersCanWrite, props.isCurrent, props.isReadPending]);
+    }), [active, shown, collapsed, focusEligible, currentUiEligible, lastBodyHeight, candidate, definition.about, edit.onRepairInputs, groupNamesFollowed, instance, onBodyLayout, values.lend, bodyInstance, scopeSaidByPage, providedContext, context.projectContext, groupContext, runtime, surface, testID, size, props.admittedViewer, accountLifetime, props.othersCanWrite, props.isCurrent, props.isReadPending]);
 
     if (switchedOff) return null;
     return (
@@ -1134,7 +1161,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
                 // A change to this card that was refused stays on it, with Retry, until one succeeds.
                 // The reason is the one failure presenter's (the same copy an Add refusal gets); a code it does not map keeps the static line.
                 // A change that waits for someone's approval says so on the card it changes, as an add says Adding….
-                footer={props.failed ? { kind: 'refreshFailed', reason: resolveActionExecutionErrorMessage({ errorCode: props.failed.errorCode }, t('widgetAdd.areaWriteFailed')),
+                footer={props.failed ? { kind: 'refreshFailed', reason: resolveActionExecutionErrorMessage(props.failed, t('widgetAdd.areaWriteFailed')),
                     ...(props.failed.retry ? { onRetry: props.failed.retry } : {}) }
                     : props.pending ? { kind: 'pending', reason: t('widgetAdd.areaApprovalPending') } : null}
             />
@@ -1160,26 +1187,28 @@ function WidgetAreaAddPopover(props: Readonly<{
     context: WidgetSurfaceContext;
     surfaceName: string;
     /** Adds into this group (its empty slot) instead of at the end of the area. */
-    groupId?: string;
+    group?: Pick<WidgetLayoutGroupV1, 'id' | 'width'>;
     /** Overrides the gallery title (a dashboard area names its dashboard and area). */
     title?: string;
-    areaChoice?: readonly Readonly<{ area: 'main' | 'aside'; label: string; title: string }>[];
+    areaChoice?: readonly WidgetAreaChoice[];
     write: WidgetAreaWrite;
     onRequestClose: () => void;
     testID: string;
 }>): React.ReactElement {
     const { write } = props;
     const [chosenArea, setChosenArea] = React.useState(props.area);
-    const area = props.areaChoice ? chosenArea : props.area;
-    const chosen = props.areaChoice?.find((option) => option.area === area);
-    const instances = React.useMemo(() => props.placements.map((placement) => placement.instance), [props.placements]);
+    const chosen = props.areaChoice?.find((option) => option.area === chosenArea);
+    const area = chosen?.area ?? props.area;
+    const placements = chosen?.placements ?? props.placements;
+    const instances = React.useMemo(() => placements.map((placement) => placement.instance), [placements]);
     const labels = React.useMemo(() => AREA_LABELS(props.surfaceName), [props.surfaceName]);
+    const groupId = props.group?.id;
     const addInstance = React.useCallback((instance: WidgetInstanceV1, size?: WidgetSizeV1) => runAcknowledgedWidgetSetupCommand(
         () => write({ actionId: 'widgets.item.add', instance, ...(area ? { area } : {}), ...(size ? { size } : {}),
-            ...(props.groupId ? { groupId: props.groupId } : {}) }), t('widgetAdd.addFailed'),
-    ), [area, props.groupId, write]);
+            ...(groupId ? { groupId } : {}) }), t('widgetAdd.addFailed'),
+    ), [area, groupId, write]);
     const { sections, pendingSections } = useAccountWidgetAddSections({ scope: props.surface, instances, addInstance, labels, context: props.context,
-        ...(area ? { area } : {}), testID: props.testID });
+        ...(area ? { area } : {}), ...(props.group ? { groupWidth: props.group.width } : {}), testID: props.testID });
     const destination = props.areaChoice && area ? (
         <SegmentedTabBar
             tabs={props.areaChoice.map((option) => ({ id: option.area, label: option.label }))}

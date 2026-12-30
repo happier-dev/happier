@@ -4,6 +4,7 @@ import { z } from "zod/mini";
 
 import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
+import type { HomeConnectionDescriptorContinuityStore } from "@/app/features/homeConnectionDescriptorContinuity";
 import type { AuthEmailDelivery } from "@/app/auth/email/authEmailDelivery";
 import { readAuthEmailReadinessFacts } from "@/app/auth/email/resolveAuthEmailDelivery";
 import { listHomeAdministrationEventsInTx } from "@/app/home/audit/homeAdministrationEvents";
@@ -37,7 +38,10 @@ const FORBIDDEN_STATUS = homeGovernanceErrorHttpStatusV1("home_governance_forbid
  * the test send need `manageHomeSettings` (owners). Every decision is made by the owners these
  * routes call; the routes only authenticate, validate and map results.
  */
-export function registerHomeSettingsRoutes(app: Fastify, deps: Readonly<{ authEmailDelivery: AuthEmailDelivery }>): void {
+export function registerHomeSettingsRoutes(app: Fastify, deps: Readonly<{
+    authEmailDelivery: AuthEmailDelivery;
+    homeConnectionDescriptorContinuityStore?: HomeConnectionDescriptorContinuityStore | null;
+}>): void {
     const SETTINGS_RATE_LIMIT = { rateLimit: resolveApiHotEndpointRateLimit(process.env, "account.settings") };
     const MAIL_TEST_RATE_LIMIT = { rateLimit: resolveApiHotEndpointRateLimit(process.env, "home.mailDelivery.test") };
     app.post(
@@ -73,7 +77,11 @@ export function registerHomeSettingsRoutes(app: Fastify, deps: Readonly<{ authEm
         },
         async (request, reply) => {
             if (request.validationError) return await reply.code(400).send({ error: "invalid_home_input" as const });
-            const outcome = await setHomeSettings({ actorAccountId: request.userId, write: request.body });
+            const outcome = await setHomeSettings({
+                actorAccountId: request.userId,
+                write: request.body,
+                homeConnectionDescriptorContinuityStore: deps.homeConnectionDescriptorContinuityStore,
+            });
             switch (outcome.status) {
                 case "forbidden":
                     return await reply.code(FORBIDDEN_STATUS).send({ error: "home_governance_forbidden" as const });

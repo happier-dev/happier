@@ -5,6 +5,7 @@ import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { readRetainedSessionMachineBinding } from '@/app/session/messages/sessionInputAdmission';
 import type { SessionManagerSetResultV1, SessionManagerOptionsV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
+import { narrowWorkflowStepFollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/followPolicyEditorV1';
 import { FollowPolicyV1Schema, type FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { resolveEffectiveSessionAccessForSessionsInTx, type EffectiveSessionAccess } from '@/app/session/access/sessionAccess';
 import { mayInjectSessionContextInTx, mayInjectSessionContextForDestinationsInTx } from '@/app/session/access/sessionContextInjection';
@@ -78,6 +79,7 @@ export type SessionManagerSetResult = SessionManagerSetResultV1;
 
 const SOURCE_SELECT = {
     ...SESSION_FOLLOW_SOURCE_FRONTIER_SELECT, id: true, updatedAt: true, archivedAt: true,
+    originKind: true, originSessionId: true,
 } as const;
 
 function seedCurrentState(source: Parameters<typeof readCurrentSourceSessionFollowFrontier>[0]) {
@@ -97,7 +99,9 @@ type ManagerAdmission = Readonly<{ ok: true }> | Extract<SessionManagerSetResult
 function evaluateManagerEndpointAdmission(accountActive: boolean, access: readonly (EffectiveSessionAccess | null | undefined)[],
     sessionId: string, managerSessionId: string | null): ManagerAdmission {
     if (!accountActive || access.some(value => value?.capabilities.readTranscript !== true)) return forbidden('read');
-    if (access.some(value => value?.capabilities.submitAgentInput !== true)) return forbidden('input');
+    // The worker is the first endpoint. Detach only needs read access to the observed lead.
+    if (access.some((value, endpoint) => (endpoint === 0 || managerSessionId !== null)
+        && value?.capabilities.submitAgentInput !== true)) return forbidden('input');
     if (managerSessionId === sessionId) return { ok: false, error: 'manager_cycle' };
     return { ok: true };
 }
@@ -244,7 +248,10 @@ async function mutateSessionManagerInTx(tx: Tx, input: SessionManagerSetInput, c
     if (input.managerSessionId === null) {
         await tx.sessionFollowEdge.deleteMany({ where: { relation: 'manager', sourceSessionId: input.sessionId } });
     } else {
-        const policy = input.policy ?? (await readAccountFollowCreationPreferencesInTx(tx, input.accountId)).managerPolicy;
+        const selectedPolicy = input.policy ?? (await readAccountFollowCreationPreferencesInTx(tx, input.accountId)).managerPolicy;
+        const policy = createdChild && child.originKind === 'run_step' && child.originSessionId === input.managerSessionId
+            ? narrowWorkflowStepFollowPolicyV1(selectedPolicy)
+            : selectedPolicy;
         const policyJson = JSON.stringify(FollowPolicyV1Schema.parse(policy));
         const lead = await tx.session.findUniqueOrThrow({ where: { id: input.managerSessionId }, select: { accountId: true } });
         const setByAnotherPerson = input.setByAnotherPerson === true || input.accountId !== lead.accountId;

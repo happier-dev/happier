@@ -7,6 +7,8 @@ import { withConfiguredDaemonTestHome } from '../testkit/fakeDaemonLifecycle.tes
 import type { TrackedSession } from '../types';
 import { readProcessIdentityByPid } from '../processIdentity';
 import { createOnChildExited } from './onChildExited';
+import { publishOrphanedStartupSessionEnds } from './publishOrphanedStartupSessionEnds';
+import { readOrphanedDeadPlainRunnerMarkers } from './reattachFromMarkers';
 import { createStopSession } from './stopSession';
 import { waitForExistingSessionExitIfStopRequested } from './waitForExistingSessionExitIfStopRequested';
 import { waitForTrackedRunnerProcessesExit } from './waitForTrackedRunnerProcessesExit';
@@ -16,6 +18,80 @@ import { listSessionMarkers, writeSessionMarker } from '../sessionRegistry';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 describe('Stop of an already-dead tracked runner', () => {
+  it.each(['recycled PID', 'same process', 'unknown start'] as const)(
+    'settles only a proven ended adopted runner (%s)', async mode => {
+      await withConfiguredDaemonTestHome({ prefix: 'stop-adopted-generation-' }, async ({ homeDir }) => {
+        const child = spawn(process.execPath, ['-e', "process.send('ready'); setInterval(() => {}, 1000)"], {
+          stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+        });
+        const exited = once(child, 'exit');
+        try {
+          await once(child, 'message');
+          const pid = child.pid!;
+          const observed = await readProcessIdentityByPid(pid, { fields: [] });
+          if (observed?.processStartTimeMs === undefined) throw new Error('Runner generation unavailable');
+          const reused = mode === 'recycled PID';
+          const processStartTimeMs = mode === 'unknown start' ? undefined
+            : observed.processStartTimeMs - (reused ? 60_000 : 0);
+          const sessionId = 'adopted-runner';
+          const trackingKey = legacyPidSessionTrackingKey(pid);
+          const tracked: TrackedSession = { trackingKey, pid, startedBy: 'daemon', happySessionId: sessionId, processStartTimeMs };
+          await writeSessionMarker({
+            trackingKey, pid, happySessionId: sessionId, startedBy: 'daemon', cwd: homeDir, processStartTimeMs,
+          });
+          const sessions = new Map([[trackingKey, tracked]]);
+          const onExit = createOnChildExited({
+            trackedSessionsByKey: sessions,
+            spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(),
+            getApiMachineForSessions: () => null,
+          });
+          const stop = createStopSession({
+            trackedSessionsByKey: sessions,
+            areTrackedRunnersExited: ({ runners }) => waitForTrackedRunnerProcessesExit({
+              runners, timeoutMs: 0, pollIntervalMs: 0,
+            }),
+            waitForTrackedRunnersExit: async ({ runners }) => {
+              await waitForExistingSessionExitIfStopRequested({
+                sessionId, trackedSessionsByKey: sessions, expectedRunners: runners,
+                timeoutMs: 0, pollIntervalMs: 0, onExitObserved: onExit,
+              });
+              return !sessions.has(trackingKey);
+            },
+          });
+
+          const result = await stop(sessionId, reused ? undefined : { beforeSignalExactTrackedRunner: () => false });
+          if (reused) {
+            expect(result).toEqual({ status: 'stopped' });
+            expect(sessions.size).toBe(0);
+            expect(await listSessionMarkers()).toEqual([expect.objectContaining({ trackingKey, processStartTimeMs })]);
+            const orphans = await readOrphanedDeadPlainRunnerMarkers();
+            expect(orphans).toEqual([expect.objectContaining({ sessionId, trackingKey, processStartTimeMs })]);
+            expect(await publishOrphanedStartupSessionEnds({
+              serverId: configuration.activeServerId, orphanedDeadDaemonSessions: orphans,
+              apiMachine: {
+                captureMachineSessionTerminal: async () => ({ v: 1, status: 'already_inactive', sessionId }),
+                finalizeMachineSessionTerminal: async () => { throw new Error('Already inactive Session was finalized again'); },
+                enqueueDaemonTerminalExactTurnEnd: async () => { throw new Error('Unexpected turn end'); },
+              },
+            })).toEqual([]);
+            expect(await listSessionMarkers()).toEqual([]);
+          } else {
+            expect(result).toMatchObject({ status: 'incomplete', reason: 'runner_signal_incomplete' });
+            expect(sessions.get(trackingKey)).toBe(tracked);
+            expect(await listSessionMarkers()).toEqual([expect.objectContaining({ trackingKey })]);
+          }
+          expect(child.exitCode).toBeNull();
+          expect(child.signalCode).toBeNull();
+          expect(process.kill(pid, 0)).toBe(true);
+        } finally {
+          if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+          await exited;
+        }
+      });
+    },
+  );
+
   it.each([
     ['capture', 'archived'], ['capture', 'not_found'], ['capture', 'unsupported'],
     ['finalize', 'archived'], ['finalize', 'not_found'], ['finalize', 'unsupported'],

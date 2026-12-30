@@ -1,4 +1,4 @@
-import type { MachineProvisionerNativeCauseV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { MANAGED_PREPARED_INPUT_UNAVAILABLE_V1, type MachineProvisionerNativeCauseV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { cuaLocalNativeImage, type CuaNativeClient } from './nativeClient.js';
 import { createCuaLocalSandbox } from './localSandbox.js';
 import type { CuaPowerIntent } from './nativePower.js';
@@ -9,7 +9,7 @@ type SpaceResource = Extract<CuaLocalResourceV1, { kind: 'space' }>;
 export type CuaLocalSpaceCreate =
     | Readonly<{ kind: 'bound'; resource: SpaceResource }>
     | Readonly<{ kind: 'unknown'; recovery: SpaceResource; nativeCause?: MachineProvisionerNativeCauseV1 }>
-    | Readonly<{ kind: 'unavailable'; reason: 'native_size_units_unrepresentable' | 'image_disk_mismatch' }>;
+    | Readonly<{ kind: 'unavailable'; reason: 'native_size_units_unrepresentable' | 'image_disk_mismatch' | typeof MANAGED_PREPARED_INPUT_UNAVAILABLE_V1 }>;
 export type CuaLocalSpaceCleanup = Readonly<{
     kind: 'deleted' | 'incomplete'; resource: SpaceResource;
     sandbox: 'absent' | 'unknown'; registry: 'removed' | 'present' | 'unknown';
@@ -57,8 +57,8 @@ export function createCuaLocalSpace(native: CuaNativeClient) {
                 const created = await sandbox.create(launch, name, imageDiskBytes, signal);
                 if (created.kind === 'unavailable') return created;
                 if (created.kind !== 'bound') return { kind: 'unknown', recovery: resource, nativeCause: created.nativeCause };
-                const registered = await native.json(['--embedded', 'spaces', 'add', created.resource.sandboxId], signal);
-                const parsed = registered.kind === 'success' ? CuaNativeSpaceSchema.safeParse(registered.value) : undefined;
+                const registered = await native.json(['--embedded', 'spaces', 'add', created.resource.sandboxId], signal).catch(() => undefined);
+                const parsed = registered?.kind === 'success' ? CuaNativeSpaceSchema.safeParse(registered.value) : undefined;
                 return parsed?.success && parsed.data.id === resource.spaceId && parsed.data.provider === 'local'
                     ? { kind: 'bound', resource }
                     : { kind: 'unknown', recovery: resource };
@@ -73,7 +73,8 @@ export function createCuaLocalSpace(native: CuaNativeClient) {
             const prepared = preparedOperationId !== undefined;
             if (preparedOperationId !== undefined) {
                 const checkpoint = await native.preparedCheckpoint(preparedOperationId, launch, signal);
-                if (checkpoint.kind !== 'present' || !checkpoint.pinned) return { kind: 'unknown', recovery: resource };
+                if (checkpoint.kind === 'absent') return { kind: 'unavailable', reason: MANAGED_PREPARED_INPUT_UNAVAILABLE_V1 };
+                if (checkpoint.kind === 'unknown' || !checkpoint.pinned) return { kind: 'unknown', recovery: resource };
             }
             const imageId = cuaLocalNativeImage(launch, 'space');
             // A prepared checkpoint already owns CPU/memory/disk; restore it.
@@ -92,10 +93,10 @@ export function createCuaLocalSpace(native: CuaNativeClient) {
             // Registry presence cannot qualify selected compute: inspect the same
             // exact sandbox, never create again. `spaces create` answers a row
             // without an image, so the qualification reads the registry listing.
-            const inspected = await inspectSpace(resource, signal);
+            const inspected = await inspectSpace(resource, signal).catch(() => undefined);
             // A restored Space records the checkpoint's original base image,
             // not the checkpoint:NAME create argument (v0.27.5 native registry).
-            return inspected.existence === 'present' && inspected.power === 'running' && inspected.registry === 'present' && inspected.imageId === launch.imageId
+            return inspected?.existence === 'present' && inspected.power === 'running' && inspected.registry === 'present' && inspected.imageId === launch.imageId
                 ? { kind: 'bound', resource }
                 : { kind: 'unknown', recovery: resource };
         },

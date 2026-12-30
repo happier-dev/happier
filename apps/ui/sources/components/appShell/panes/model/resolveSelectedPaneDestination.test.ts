@@ -5,6 +5,7 @@ import {
     type PluginUiTargetKindV1,
 } from '@happier-dev/protocol/plugins/ui';
 import { EMPTY_PLUGIN_UI_PROJECTION, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+import type { PluginUiContributionOriginV1 } from '@/sync/domains/plugins/ui/projectionOrigins';
 
 import { resolveSelectedPaneDestination } from './resolveSelectedPaneDestination';
 
@@ -43,7 +44,7 @@ function createProjection(
     };
 }
 
-function createAppSidebarTabProjection(): PluginUiProjectionModel {
+function createAppSidebarTabProjection(hostOrigin?: PluginUiContributionOriginV1): PluginUiProjectionModel {
     const binding = normalizePluginUiDestinationBindingV1({
         pluginId: 'acme.inspector',
         destinationId: 'inspector-panel',
@@ -62,6 +63,7 @@ function createAppSidebarTabProjection(): PluginUiProjectionModel {
         target: binding.target,
         renderer: { kind: 'hostedWeb', contributionId: 'inspector-renderer' },
         display: { developerFallback: 'Inspector' },
+        ...(hostOrigin ? { hostOrigin } : {}),
         availability: { state: 'available' as const, reason: 'available', diagnostics: [] },
         headerActions: [],
     };
@@ -97,6 +99,44 @@ describe('resolveSelectedPaneDestination', () => {
             projectionPhase: 'current',
             selectedDestination,
         })).toMatchObject({ kind: 'unavailable' });
+    });
+
+    it('admits a current App tab while its Project checkout has no projection', () => {
+        const input = {
+            targetKind: 'project',
+            projection: null,
+            projectionPhase: 'unavailable',
+            runtimeAdmission: { platform: 'web', formFactor: 'tablet' },
+        } as const;
+        const origin = { phase: 'current', machineId: 'live-app-machine', serverId: 'home',
+            interactionEnabled: true, executionOrigin: null } as const;
+        const appProjection = createAppSidebarTabProjection(origin);
+        const selectedDestination = {
+            kind: 'plugin' as const,
+            destination: { pluginId: 'acme.inspector', localId: 'inspector-panel' },
+        };
+
+        expect(resolveSelectedPaneDestination({ ...input, container: 'rightSidebarTab', appProjection, selectedDestination }))
+            .toMatchObject({ kind: 'available', placement: appProjection.surfacePlacementsById['surfacePlacement:acme.inspector:inspector-panel'] });
+        expect(resolveSelectedPaneDestination({ ...input, container: 'rightPane', appProjection, selectedDestination }))
+            .toEqual({ kind: 'unavailable', reason: 'pane_destination_projection_unavailable' });
+        expect(resolveSelectedPaneDestination({
+            ...input, container: 'rightSidebarTab', appProjection,
+            selectedDestination: { kind: 'plugin', destination: { pluginId: 'acme.review', localId: 'review' } },
+        })).toEqual({ kind: 'unavailable', reason: 'pane_destination_projection_unavailable' });
+        expect(resolveSelectedPaneDestination({
+            ...input, container: 'rightSidebarTab', appProjection: createAppSidebarTabProjection({ ...origin, phase: 'establishing' }), selectedDestination,
+        })).toEqual({ kind: 'unresolved' });
+    });
+
+    it('keeps a scoped sidebar selection unavailable when there is no App or scope projection', () => {
+        expect(resolveSelectedPaneDestination({
+            container: 'rightSidebarTab',
+            targetKind: 'project',
+            projection: null,
+            projectionPhase: 'unavailable',
+            selectedDestination: { kind: 'plugin', destination: { pluginId: 'acme.inspector', localId: 'inspector-panel' } },
+        })).toEqual({ kind: 'unavailable', reason: 'pane_destination_projection_unavailable' });
     });
 
     it('uses the supplied scope target rather than recasting every pane as app', () => {

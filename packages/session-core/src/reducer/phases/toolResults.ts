@@ -10,7 +10,7 @@ export function toToolResultUpdate(c: Readonly<{
     content: unknown;
     is_error: boolean;
     permissions?: ToolResultUpdate['permissions'];
-}>, source: Pick<TracedMessage, 'id' | 'seq' | 'rowUpdatedAt' | 'toolOutputAvailability'>): ToolResultUpdate {
+}>, source: Pick<TracedMessage, 'id' | 'seq' | 'rowUpdatedAt' | 'toolOutputAvailability' | 'isAuthoritativeUpdate'>): ToolResultUpdate {
     return {
         tool_use_id: c.tool_use_id,
         content: c.content,
@@ -20,6 +20,7 @@ export function toToolResultUpdate(c: Readonly<{
         ...(source.toolOutputAvailability ? { toolOutputAvailability: source.toolOutputAvailability } : {}),
         sourceMessageId: source.id,
         ...(source.rowUpdatedAt !== undefined ? { rowUpdatedAt: source.rowUpdatedAt } : {}),
+        ...(source.isAuthoritativeUpdate === true ? { isAuthoritativeUpdate: true } : {}),
     };
 }
 
@@ -68,6 +69,41 @@ export function markSidechainParentsChanged(state: ReducerState, sidechainId: st
     const declaringParents = readTranscriptIndex(state).parentsByDeclaredSidechainId.get(sidechainId);
     if (declaringParents) {
         for (const parent of declaringParents) changed.add(parent.id);
+    }
+}
+
+export function applySidechainToolResult(
+    state: ReducerState,
+    source: TracedMessage,
+    sidechainId: string,
+    content: Extract<Extract<TracedMessage, { role: 'agent' }>['content'][number], { type: 'tool-result' }>,
+    contentIndex: number,
+    changed: Set<string>,
+): void {
+    const toolUseId = content.tool_use_id;
+    const toolResult = toToolResultUpdate(content, source);
+    const owner = resolveSidechainToolMessage(state, toolUseId, sidechainId);
+    if (!owner) {
+        bufferOrphanToolResult({
+            state,
+            toolUseId,
+            result: {
+                key: `${source.id}:${contentIndex}`,
+                sidechainId,
+                createdAt: source.createdAt,
+                meta: source.meta,
+                toolResult,
+            },
+        });
+    }
+    const mirror = resolveSidechainPermissionMirror(state, toolUseId);
+    for (const messageId of [owner?.messageId, mirror]) {
+        if (!messageId) continue;
+        const message = state.messages.get(messageId);
+        if (!message) continue;
+        applyToolResultUpdateToReducerMessage({
+            message, messageId, toolResult, resultCreatedAt: source.createdAt, meta: source.meta, changed,
+        });
     }
 }
 

@@ -557,6 +557,9 @@ async function reconcileCheckpointRows(input: Readonly<{
   const collection = requireGithubAccountStorage(input.context).collection(
     GITHUB_AUTOMATION_EVENT_CHECKPOINT_COLLECTION,
   );
+  const limit = typeof collection.batch === 'function'
+    ? Math.min(PLUGIN_COLLECTION_MUTATION_BATCH_MAX_ROWS_V1, (await collection.limits({ signal: input.context.signal })).maxBatchRows)
+    : PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1;
   let cursor: string | undefined;
   let complete = true;
   while (true) {
@@ -565,7 +568,7 @@ async function reconcileCheckpointRows(input: Readonly<{
     const page = await collection.query({
       index: GITHUB_AUTOMATION_EVENT_CHECKPOINT_INDEX_ID.byAutomationEventSource,
       order: 'asc',
-      limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
+      limit,
       ...(cursor === undefined ? {} : { cursor }),
     }, { signal: input.context.signal });
     input.context.signal.throwIfAborted();

@@ -5,7 +5,7 @@ import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { TaskResourceV1Schema, TaskResourcesListResponseV1Schema, TaskResourceMutateRequestV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { TaskResourceSelectionV1Schema, TaskResourceV1Schema, TaskResourcesListResponseV1Schema, TaskResourceMutateRequestV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
 
 const homes = createHomeGovernanceHarness();
 // The confirmation dialog is a platform boundary; Action admission and dispatch stay real.
@@ -29,7 +29,231 @@ async function restoreHome(serverId: string, serverUrl: string) {
     expect(captureActiveServerAccountScopeLifetime()?.scope).toEqual({ serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'owner' });
 }
 
+async function openDiscussionTaskInventory() {
+    const url = 'https://discussion-tasks.test';
+    const serverId = await homes.addHome({ name: 'Discussion Tasks', serverUrl: url, accountId: 'owner', currentAccount: true });
+    await restoreHome(serverId, url);
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected Discussion Account lifetime');
+    const { useDiscussionLinkedTasks } = await import('@/components/discussions/useDiscussionWork');
+    const { publishActivePluginCollectionChanges } = await import('@/sync/api/plugins/data/pluginCollectionChangeWatch');
+    const { buildTaskResourceChangeEntityIdV1 } = await import('@happier-dev/protocol/actions/internalTaskActions');
+    const reads: (string[] | null)[] = [];
+    let cursor = 50;
+    let fail = false;
+    let legacySelection = false;
+    let hold: Promise<void> | undefined;
+    const task = (id: string, title: string, discussionId: string, ownerAccountId = 'owner') => ({
+        ownerAccountId, taskId: id, access: 'owner', encryptionMode: 'plain', encryptedDataKey: null, version: cursor,
+        content: { t: 'plain', v: { id, title, done: false, createdAt: 1, updatedAt: cursor, discussion: { serverId, discussionId } } },
+    });
+    let rows = [task('linked', 'Linked Task', 'open'), task('elsewhere', 'Elsewhere', 'other')];
+    homes.answer(serverId, 'GET /v1/tasks', { select: (_input, request) => {
+        const query = new URL(request.url).searchParams.get('selection');
+        const selection = query ? TaskResourceSelectionV1Schema.parse(JSON.parse(query)) : null;
+        reads.push(selection?.tasks.map(address => address.taskId) ?? null);
+        const bodyAfter = hold;
+        hold = undefined;
+        if (fail) return { status: 503, body: {} };
+        return {
+            bodyAfter,
+            body: TaskResourcesListResponseV1Schema.parse({
+                tasks: selection && !legacySelection ? rows.filter(row => selection.tasks.some(address =>
+                    address.ownerAccountId === row.ownerAccountId && address.taskId === row.taskId)) : rows,
+                ...(selection && !legacySelection ? { selectionApplied: true } : {}),
+                unavailableTasks: [{ ownerAccountId: 'colleague', taskId: 'withheld', error: 'task_content_unavailable', reason: 'recipient_key_pending' }],
+            }),
+        };
+    } });
+    homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
+    const mount = (accountLifetime = lifetime) => renderHook(() => useDiscussionLinkedTasks({ accountLifetime, enabled: true,
+        discussion: { serverId, discussionId: 'open' } }));
+    const publish = (taskId: string) => act(async () => {
+        publishActivePluginCollectionChanges([{ cursor: ++cursor, kind: 'kv', changedAt: cursor,
+            entityId: buildTaskResourceChangeEntityIdV1({ ownerAccountId: 'owner', taskId }) }], undefined, lifetime.scope);
+    });
+    return {
+        serverId, reads, mount, publish, captureActiveServerAccountScopeLifetime,
+        relink() { rows[0] = task('linked', 'Linked Task', 'other'); return publish('linked'); },
+        remove() { rows = rows.filter(row => row.taskId !== 'linked'); },
+        answerLinked(title: string, id = 'linked', owner = 'owner') {
+            rows = [...rows.filter(row => row.taskId !== id), task(id, title, 'open', owner)];
+        },
+        fail(value: boolean) { fail = value; },
+        legacy() { legacySelection = true; },
+        holdNext(response: Promise<void>) { hold = response; },
+    };
+}
+
 describe('internal Task Action captured Account authority', () => {
+    it('does not expose a withheld Task or a readable Task attached to another Discussion', async () => {
+        const work = await openDiscussionTaskInventory();
+        const hook = await work.mount();
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().status).toBe('ready'));
+            expect(hook.getCurrent().tasks).toEqual([
+                expect.objectContaining({ title: 'Linked Task', mine: true }),
+            ]);
+        } finally { await hook.unmount(); }
+    });
+
+    it('evicts a Task when an admitted Task change moves it out of the open Discussion', async () => {
+        const work = await openDiscussionTaskInventory();
+        const hook = await work.mount();
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().tasks.map(task => task.title)).toContain('Linked Task'));
+            await work.relink();
+            await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ status: 'ready', tasks: [] }));
+            expect(work.reads).toEqual([null, ['linked']]);
+        } finally { await hook.unmount(); }
+    });
+
+    it.each(['change', 'reopen'] as const)('leaves a failed first inventory unavailable until a %s', async retry => {
+        const work = await openDiscussionTaskInventory();
+        work.fail(true);
+        let hook = await work.mount();
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().status).toBe('unavailable'));
+            expect(work.reads).toEqual([null]);
+            work.fail(false);
+            if (retry === 'reopen') {
+                await hook.unmount();
+                hook = await work.mount();
+            } else {
+                await work.publish('linked');
+            }
+            await vi.waitFor(() => expect(hook.getCurrent().tasks.map(task => task.title)).toEqual(['Linked Task']));
+            expect(work.reads).toEqual([null, null]);
+        } finally { await hook.unmount(); }
+    });
+
+    it('re-reads every affected Task when a second change supersedes an in-flight reply', async () => {
+        const work = await openDiscussionTaskInventory();
+        const hook = await work.mount();
+        let release!: () => void;
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().status).toBe('ready'));
+            work.holdNext(new Promise<void>(resolve => { release = resolve; }));
+            work.answerLinked('Superseded reply');
+            await work.publish('linked');
+            await vi.waitFor(() => expect(work.reads).toEqual([null, ['linked']]));
+            work.answerLinked('Newest reply');
+            work.answerLinked('Other changed Task', 'elsewhere');
+            await work.publish('elsewhere');
+            expect(work.reads).toEqual([null, ['linked']]);
+            expect(hook.getCurrent().tasks.map(task => task.title)).toEqual(['Linked Task']);
+            await act(async () => { release(); });
+            await vi.waitFor(() => expect(hook.getCurrent().tasks.map(task => task.title).sort())
+                .toEqual(['Newest reply', 'Other changed Task']));
+            expect(work.reads).toEqual([null, ['linked'], ['linked', 'elsewhere']]);
+        } finally { release?.(); await hook.unmount(); }
+    });
+
+    it('refreshes missed changes on the next opening after a reconnect with no Discussion open', async () => {
+        const work = await openDiscussionTaskInventory();
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        let hook = await work.mount();
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().status).toBe('ready'));
+            await hook.unmount();
+            work.remove();
+            publishHomeAccountChange(work.serverId, undefined, { source: 'connected', changesCatchUp: true });
+            expect(work.reads).toEqual([null]);
+            hook = await work.mount();
+            await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ status: 'ready', tasks: [] }));
+            expect(work.reads).toEqual([null, null]);
+        } finally { await hook.unmount(); }
+    });
+
+    it.each(['open', 'closed'] as const)('shows a Team Task after this Account joins the Team with the Discussion %s', async discussion => {
+        const work = await openDiscussionTaskInventory();
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        let hook = await work.mount();
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().tasks.map(task => task.title)).toEqual(['Linked Task']));
+            if (discussion === 'closed') await hook.unmount();
+            work.answerLinked('Team Task', 'team-task', 'colleague');
+            await act(async () => { publishHomeAccountChange(work.serverId, ['self'], { changeKinds: ['account'] }); });
+            expect(work.reads).toEqual([null]);
+            await act(async () => { publishHomeAccountChange(work.serverId, ['teams'], { changeKinds: ['account'] }); });
+            if (discussion === 'closed') {
+                expect(work.reads).toEqual([null]);
+                hook = await work.mount();
+            }
+            await vi.waitFor(() => expect(hook.getCurrent().tasks.map(task => task.title).sort()).toEqual(['Linked Task', 'Team Task']));
+            expect(work.reads).toEqual([null, null]);
+        } finally { await hook.unmount(); }
+    });
+
+    it('evicts a Task absent from a selected reply and preserves other readable Tasks', async () => {
+        const work = await openDiscussionTaskInventory();
+        work.answerLinked('Second readable Task', 'elsewhere');
+        const hook = await work.mount();
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().tasks).toHaveLength(2));
+            work.remove();
+            await work.publish('linked');
+            await vi.waitFor(() => expect(hook.getCurrent().tasks.map(task => task.title)).toEqual(['Second readable Task']));
+            expect(work.reads).toEqual([null, ['linked']]);
+        } finally { await hook.unmount(); }
+    });
+
+    it('keeps the linked Tasks on screen when a later read fails, and reads the whole list with the next change', async () => {
+        const work = await openDiscussionTaskInventory();
+        const hook = await work.mount();
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().status).toBe('ready'));
+            work.fail(true);
+            await work.publish('linked');
+            await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ status: 'unavailable', tasks: [{ title: 'Linked Task' }] }));
+            work.fail(false);
+            work.answerLinked('Renamed meanwhile');
+            await work.publish('elsewhere');
+            await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ status: 'ready', tasks: [{ title: 'Renamed meanwhile' }] }));
+            expect(work.reads).toEqual([null, ['linked'], null]);
+        } finally { await hook.unmount(); }
+    });
+
+    it('uses the existing broad read after a Home refuses selection', async () => {
+        const work = await openDiscussionTaskInventory();
+        work.legacy();
+        const hook = await work.mount();
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().status).toBe('ready'));
+            work.answerLinked('Updated on older Home');
+            await work.publish('linked');
+            await vi.waitFor(() => expect(hook.getCurrent().tasks.map(task => task.title)).toEqual(['Updated on older Home']));
+            work.remove();
+            await work.publish('linked');
+            await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ status: 'ready', tasks: [] }));
+            expect(work.reads).toEqual([null, ['linked'], null, null]);
+        } finally { await hook.unmount(); }
+    });
+
+    it('drops an in-flight inventory at Account retirement and gives the next Account its own read', async () => {
+        const work = await openDiscussionTaskInventory();
+        let release!: () => void;
+        work.holdNext(new Promise<void>(resolve => { release = resolve; }));
+        const retired = await work.mount();
+        try {
+            await vi.waitFor(() => expect(work.reads).toEqual([null]));
+            await act(async () => { await homes.switchAccount(work.serverId, 'successor', { currentAccount: true }); });
+            const lifetime = work.captureActiveServerAccountScopeLifetime();
+            expect(lifetime?.scope.accountId).toBe('successor');
+            if (!lifetime) throw new Error('Expected successor Account lifetime');
+            work.answerLinked('Successor Task', 'linked', 'successor');
+            const successor = await work.mount(lifetime);
+            try {
+                await vi.waitFor(() => expect(successor.getCurrent().tasks.map(task => task.title)).toEqual(['Successor Task']));
+                await act(async () => { release(); });
+                expect(retired.getCurrent()).toEqual({ status: 'idle', tasks: [] });
+                expect(successor.getCurrent().tasks.map(task => task.title)).toEqual(['Successor Task']);
+                expect(work.reads).toEqual([null, null]);
+            } finally { await successor.unmount(); }
+        } finally { release(); await retired.unmount(); }
+    });
+
     it('lists tasks using the admitted Home and Account while another Home is active', async () => {
         const activeServerId = await homes.addHome({ name: 'Active Home', serverUrl: 'https://task-active.test', accountId: 'owner', currentAccount: true });
         await restoreHome(activeServerId, 'https://task-active.test');

@@ -78,12 +78,12 @@ export async function executeScmCommit(input: {
         run: async () => {
             input.setScmOperationBusy(true);
             try {
-                const scope = resolveCommitScopeForStrategy(input.scmCommitStrategy, {
-                    selectedPaths: input.commitSelectionPaths,
-                });
                 const includePatches = isAtomicCommitStrategy(input.scmCommitStrategy)
                     && input.commitSelectionPatches.length > 0;
-                const requestScope = includePatches ? undefined : scope;
+                const requestScope = resolveCommitScopeForStrategy(input.scmCommitStrategy, {
+                    selectedPaths: input.commitSelectionPaths,
+                    hasPatches: includePatches,
+                });
                 const createCommit = () => sessionScmCommitCreate(input.sessionId, {
                     message: input.commitMessage,
                     ...(requestScope ? { scope: requestScope } : {}),

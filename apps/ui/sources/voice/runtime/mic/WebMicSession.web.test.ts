@@ -291,9 +291,12 @@ describe('WebMicSession', () => {
         expect(retryTrack.addEventListener).toHaveBeenCalled();
     });
 
-    it('normalizes browser permission denial into the standard mic_permission_denied error', async () => {
+    it.each([
+        ['NotAllowedError', 'mic_permission_denied'],
+        ['NotFoundError', 'mic_unavailable'],
+    ])('normalizes browser microphone acquisition failure %s', async (name, code) => {
         const deniedGetUserMedia = vi.fn(async () => {
-            throw { name: 'NotAllowedError' };
+            throw new DOMException('Unable to open the input', name);
         });
 
         const session = createWebMicSession({
@@ -302,7 +305,7 @@ describe('WebMicSession', () => {
             document: documentLike as unknown as Document,
         });
 
-        await expect(session.ensureActive()).rejects.toThrow('mic_permission_denied');
+        await expect(session.ensureActive()).rejects.toThrow(code);
         expect(deniedGetUserMedia).toHaveBeenCalledTimes(1);
     });
 

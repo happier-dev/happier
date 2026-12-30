@@ -24,10 +24,13 @@ export type WorkflowRunInvocationHistoryRead = Readonly<{
 export function useWorkflowRunInvocationHistory(
   runId: string | null,
   accountLifetime?: ServerAccountScopeLifetime | null,
+  /** `includeContent`: a page that shows every row's own result reads them with the index, in the same request. */
+  options?: Readonly<{ includeContent?: true }>,
 ): WorkflowRunInvocationHistoryRead {
   const activeLifetime = useActiveServerAccountScopeLifetime();
   const lifetime = accountLifetime === undefined ? activeLifetime : accountLifetime;
   const visible = useDestinationVisibility();
+  const includeContent = options?.includeContent;
   const [attempt, setAttempt] = React.useState(0);
   const [failure, setFailure] = React.useState<unknown>(null);
   const [pending, setPending] = React.useState(false);
@@ -51,6 +54,7 @@ export function useWorkflowRunInvocationHistory(
         runId,
         accountLifetime: lifetime,
         signal: controller.signal,
+        ...(includeContent ? { includeContent } : {}),
       })
         .catch((error: unknown) => {
           if (isCurrent()) setFailure(error);
@@ -64,7 +68,7 @@ export function useWorkflowRunInvocationHistory(
         unsubscribe();
       };
     },
-    [runId, lifetime, attempt, visible],
+    [runId, lifetime, attempt, visible, includeContent],
   );
   const retry = React.useCallback(() => setAttempt((value) => value + 1), []);
   return { attempt, pending, failure, retry, reportFailure: setFailure };

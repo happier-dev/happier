@@ -4,8 +4,8 @@ import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/cl
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod/mini';
-import { createFiniteUploadSender } from '@happier-dev/transfers/node';
-import { bindPreparedUploadEnvelope, bindTransferEnvelope, selectTransferEnvelopeFormat, uploadInChunks, type FiniteCarrierAdmission, type TransferEnvelope } from '@happier-dev/transfers';
+import { createFiniteUploadSender, TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE } from '@happier-dev/transfers/node';
+import { bindPreparedUploadEnvelope, bindTransferEnvelope, createPreparedMachineTransferRpcRequester, uploadInChunks, type FiniteCarrierAdmission, type PreparedMachineTransferRpc, type TransferEnvelope } from '@happier-dev/transfers';
 import {
   FilesystemUploadOutputSchema, FilesystemDownloadOutputSchema, FilesystemCopyOutputSchema,
   type FilesystemUploadOutput, type FilesystemDownloadOutput, type FilesystemTransferActionId,
@@ -18,7 +18,7 @@ import { MACHINE_CARRIER_UNAVAILABLE_CODE, MachineCarrierError, machineCarrierUn
 import { logger } from '@/ui/logger';
 import type { FiniteTransferMachineTunnel } from '@/workspaces/sync/workspaceSyncMachineCarrierStream';
 import { requestDirectPeerTransferToFile } from './directPeerTransport';
-import { encodeDirectPeerTransferPathKey } from './directPeerTransport/protocol';
+import { DirectTransferImportFinalizeRecoveryFailureResponseSchema, encodeDirectPeerTransferPathKey } from './directPeerTransport/protocol';
 import { createFileTransferPayloadSource, resolveTransferPayloadManifestHash } from './transferPayloadSource';
 import { readJsonResponseWithBodyLimit } from './directPeerTransport/requestTransfer';
 import { resolveDirectPeerTransferOpenBodyMaxBytes } from './transferRuntimeConfig';
@@ -47,14 +47,31 @@ function bindDownloadEnvelope(admission: FiniteCarrierAdmission | undefined): Tr
   return envelope;
 }
 
+type CopyCarrier = Readonly<{
+  endpoint: (url: string) => string;
+  bind: (operationId: string) => Readonly<{ finiteAdmission?: FiniteCarrierAdmission; request?: typeof fetch }>;
+  close?: () => Promise<void>;
+}>;
+
 /** Headless finite-file adapter. Admission and lifecycle remain the remote Action owner. */
 export function createPreparedFilesystemTransferClient(params: Readonly<{
   openMachineTunnel: (input: Readonly<{ targetMachineId: string; serverId?: string; signal?: AbortSignal }>) => Promise<FiniteTransferMachineTunnel>;
+  resolvePreparedCopyRpc?: (request: Readonly<{ targetMachineId: string; serverId?: string; signal?: AbortSignal }>) =>
+    Promise<Readonly<{ homeId: string; accountId: string; invoke: PreparedMachineTransferRpc }> | undefined>;
   executeAction: (actionId: FilesystemTransferActionId | 'daemon.filesystem.copy' | 'action.operations.get', input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>;
 }>) {
-  const openCopyTunnel = async (leg: 'source' | 'destination', request: Parameters<typeof params.openMachineTunnel>[0]) => {
+  const openCopyCarrier = async (leg: 'source' | 'destination', request: Parameters<typeof params.openMachineTunnel>[0]): Promise<CopyCarrier> => {
+    const rpc = await params.resolvePreparedCopyRpc?.(request);
+    if (rpc) return {
+      endpoint: url => url,
+      bind: operationId => ({
+        finiteAdmission: { homeId: rpc.homeId, accountId: rpc.accountId, grantId: operationId },
+        request: createPreparedMachineTransferRpcRequester({ resolveOperationId: () => operationId, invoke: rpc.invoke }),
+      }),
+    };
     try {
-      return await params.openMachineTunnel(request);
+      const tunnel = await params.openMachineTunnel(request);
+      return { endpoint: url => carrierUrl(url, tunnel.localPort), bind: () => ({ finiteAdmission: tunnel.finiteAdmission }), close: tunnel.close };
     } catch (error) {
       if (error instanceof MachineCarrierError && error.code === MACHINE_CARRIER_UNAVAILABLE_CODE && 'failureCause' in error) {
         request.signal?.throwIfAborted();
@@ -92,10 +109,9 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
               errorCode: confirmedReceiverFailure ? errorCode ?? 'indeterminate' : 'indeterminate' }
           : { success: false, status: input.signal?.aborted ? 'cancelled' : 'failed', error, ...(errorCode ? { errorCode } : {}) };
       try {
-        const format = selectTransferEnvelopeFormat();
         tunnel = await params.openMachineTunnel({ targetMachineId: input.targetMachineId,
           ...(input.serverId ? { serverId: input.serverId } : {}), ...(input.signal ? { signal: input.signal } : {}) });
-        const earlyEnvelope = bindTransferEnvelope(tunnel.finiteAdmission, format);
+        const earlyEnvelope = bindTransferEnvelope(tunnel.finiteAdmission);
         if (earlyEnvelope.format === 'unavailable') return failure('Machine transfer carrier is unavailable', earlyEnvelope.errorCode, true);
         file = await open(input.sourcePath, 'r');
         const stat = await file.stat();
@@ -119,7 +135,7 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
         if (!candidate) throw new Error('Prepared upload endpoints are unavailable');
         const url = carrierUrl(candidate.url, tunnel.localPort);
         preparedAbortEndpoint = appendEndpoint(url, 'abort');
-        const envelope = bindPreparedUploadEnvelope({ requiredFormat: format, recipientPublicKeyBase64: receipt.prepared.recipientPublicKeyBase64,
+        const envelope = bindPreparedUploadEnvelope({ recipientPublicKeyBase64: receipt.prepared.recipientPublicKeyBase64,
           admission: tunnel.finiteAdmission });
         if (envelope.format === 'unavailable') throw machineCarrierUnavailableError();
         const result = await uploadPreparedFile({ file, prepared: receipt.prepared, endpoint: url, signal: input.signal, envelope,
@@ -248,8 +264,8 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
   };
   const copyEntry = async (input: (Omit<FilesystemPreparedCopyInput, 'kind'> | Omit<FilesystemTargetCopyInput, 'kind'>) & Readonly<{ signal?: AbortSignal }>): Promise<FilesystemCopyOutput | ActionApprovalRequestCreatedResult> => {
     let stagingDirectory: string | undefined;
-    let sourceTunnel: FiniteTransferMachineTunnel | undefined;
-    let destinationTunnel: Awaited<ReturnType<typeof openCopyTunnel>> | undefined;
+    let sourceCarrier: CopyCarrier | undefined;
+    let destinationCarrier: CopyCarrier | undefined;
     let sourceReceipt: Extract<FilesystemDownloadOutput, { success: true; status: 'accepted' }> | undefined;
     let copyReceipt: Extract<FilesystemCopyOutput, { success: true; status: 'accepted' }> | undefined;
     let retainImports = false;
@@ -258,12 +274,12 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
       const custody = createHappierTempDir({ purpose: 'filesystem-entry-copy' });
       stagingDirectory = custody;
       const destinationId = randomUUID();
-      const [admissionOutcome, sourceTunnelOutcome] = await Promise.allSettled([
+      const [admissionOutcome, sourceCarrierOutcome] = await Promise.allSettled([
         invoke('daemon.filesystem.download', { rootPath: input.source.rootPath, path: input.source.path,
           asZip: false, format: 'entry_tree', destination: { destinationId } }, input.source.machineId, input.source.serverId, input.signal),
-        openCopyTunnel('source', { serverId: input.source.serverId, targetMachineId: input.source.machineId, signal: input.signal }),
+        openCopyCarrier('source', { serverId: input.source.serverId, targetMachineId: input.source.machineId, signal: input.signal }),
       ]);
-      if (sourceTunnelOutcome.status === 'fulfilled') sourceTunnel = sourceTunnelOutcome.value;
+      if (sourceCarrierOutcome.status === 'fulfilled') sourceCarrier = sourceCarrierOutcome.value;
       if (admissionOutcome.status === 'rejected') throw admissionOutcome.reason;
       const admission = admissionOutcome.value;
       const approval = ActionApprovalRequestCreatedResultSchema.safeParse(admission);
@@ -277,9 +293,8 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
       if ('kind' in input.source && input.source.kind === 'entry_tree' && (input.source.sizeBytes !== receipt.prepared.sizeBytes
         || `sha256:${input.source.sha256.toLowerCase()}` !== receipt.prepared.manifestHash.toLowerCase()
         || JSON.stringify(input.source.entryTree) !== JSON.stringify(receipt.entryTree))) throw new Error('Prepared entry source identity changed');
-      if (sourceTunnelOutcome.status === 'rejected') throw sourceTunnelOutcome.reason;
-      const { localPort: sourcePort, finiteAdmission } = sourceTunnelOutcome.value;
-      const sourceEnvelope = bindDownloadEnvelope(finiteAdmission);
+      if (sourceCarrierOutcome.status === 'rejected') throw sourceCarrierOutcome.reason;
+      const sourceRoute = sourceCarrierOutcome.value;
       const payloads = [{ transferId: receipt.entryTree.operationId, sizeBytes: receipt.prepared.sizeBytes, manifestHash: receipt.prepared.manifestHash }, ...receipt.entryTree.blobs];
       const payloadByTransferId = new Map(payloads.map(payload => [payload.transferId, payload]));
       const sourceFiles = new Map<string, string>();
@@ -296,10 +311,11 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
           const payload = payloads[index]!;
           const destinationPath = join(custody, `payload-${index}`);
           const candidates = receipt.prepared.endpointCandidates.map(candidate => ({ ...candidate, kind: 'http' as const,
-            url: payloadEndpoint(carrierUrl(candidate.url, sourcePort), payload.transferId) }));
+            url: payloadEndpoint(sourceRoute.endpoint(candidate.url), payload.transferId) }));
           try {
+            const { finiteAdmission, request } = sourceRoute.bind(payload.transferId);
             await requestDirectPeerTransferToFile({ transferId: payload.transferId, endpointCandidates: candidates, destinationPath,
-              envelope: sourceEnvelope,
+              envelope: bindDownloadEnvelope(finiteAdmission), ...(request ? { fetchFn: request } : {}),
               expectedSizeBytes: payload.sizeBytes, expectedManifestHash: payload.manifestHash, signal: downloadSignal });
             sourceFiles.set(payload.transferId, destinationPath);
           } catch (error) {
@@ -316,8 +332,9 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
       sourceClosed = true;
       const sourceCandidate = receipt.prepared.endpointCandidates[0];
       if (!sourceCandidate) throw new Error('Entry export endpoints are unavailable');
-      const acknowledged = ChunkSchema.parse(await postJson(appendEndpoint(carrierUrl(sourceCandidate.url, sourcePort), 'complete'),
-        { success: true, destinationId, sizeBytes: receipt.prepared.sizeBytes, manifestHash: receipt.prepared.manifestHash }, undefined, 'POST', sourceCandidate.authorizationToken));
+      const acknowledged = ChunkSchema.parse(await postJson(appendEndpoint(sourceRoute.endpoint(sourceCandidate.url), 'complete'),
+        { success: true, destinationId, sizeBytes: receipt.prepared.sizeBytes, manifestHash: receipt.prepared.manifestHash },
+        undefined, 'POST', sourceCandidate.authorizationToken, false, sourceRoute.bind(receipt.prepared.transferId).request));
       if (!acknowledged.success) return { success: false, status: 'unknown', error: 'Source completion is unconfirmed', errorCode: 'indeterminate' };
       const source = { ...input.source, kind: 'entry_tree' as const, sourceId: 'sourceId' in input.source ? input.source.sourceId : receipt.prepared.transferId,
         sizeBytes: receipt.prepared.sizeBytes, sha256: receipt.prepared.manifestHash.slice('sha256:'.length), entryTree: receipt.entryTree };
@@ -331,9 +348,8 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
       if (!('manifest' in accepted.prepared) || accepted.sourceId !== source.sourceId) throw new Error('Entry destination custody is unavailable');
       const imports = [{ transferId: receipt.entryTree.operationId, prepared: accepted.prepared.manifest }, ...accepted.prepared.blobs];
       if (imports.length !== payloads.length || new Set(imports.map(record => record.transferId)).size !== payloads.length) throw new Error('Entry import commitment changed');
-      destinationTunnel = await openCopyTunnel('destination', { serverId: input.destination.serverId, targetMachineId: input.destination.machineId, signal: input.signal });
-      const destinationFormat = selectTransferEnvelopeFormat();
-      const destinationPort = destinationTunnel.localPort;
+      destinationCarrier = await openCopyCarrier('destination', { serverId: input.destination.serverId, targetMachineId: input.destination.machineId, signal: input.signal });
+      const destinationRoute = destinationCarrier;
       // Pre-validate every import commitment and envelope before launching bounded concurrent uploads.
       const preparedUploads = imports.map(record => {
         const sourcePath = sourceFiles.get(record.transferId);
@@ -341,10 +357,11 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
         if (!sourcePath || !descriptor || record.prepared.expectedSizeBytes !== descriptor.sizeBytes) throw new Error('Entry payload identity changed');
         const candidate = record.prepared.endpointCandidates[0];
         if (!candidate) throw new Error('Entry import endpoints are unavailable');
-        const envelope = bindPreparedUploadEnvelope({ requiredFormat: destinationFormat, recipientPublicKeyBase64: record.prepared.recipientPublicKeyBase64,
-          admission: destinationTunnel!.finiteAdmission });
+        const { finiteAdmission, request } = destinationRoute.bind(record.prepared.uploadId);
+        const envelope = bindPreparedUploadEnvelope({ recipientPublicKeyBase64: record.prepared.recipientPublicKeyBase64,
+          admission: finiteAdmission });
         if (envelope.format === 'unavailable') throw machineCarrierUnavailableError();
-        return { record, sourcePath, endpoint: carrierUrl(candidate.url, destinationPort), envelope };
+        return { record, sourcePath, endpoint: destinationRoute.endpoint(candidate.url), envelope, request };
       });
       const uploadAbort = new AbortController();
       const uploadSignal = input.signal ? AbortSignal.any([input.signal, uploadAbort.signal]) : uploadAbort.signal;
@@ -352,7 +369,6 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
       let firstUploadError: unknown;
       let hasUploadError = false;
       let firstUploadFailure: Extract<Awaited<ReturnType<typeof uploadPreparedFile>>, { success: false }> | undefined;
-      let anyIndeterminate = false;
       const uploadWorkers = Math.min(ENTRY_TREE_PAYLOAD_CONCURRENCY, preparedUploads.length);
       await Promise.all(Array.from({ length: uploadWorkers }, async () => {
         while (!hasUploadError && !firstUploadFailure) {
@@ -362,18 +378,19 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
           const file = await open(item.sourcePath, 'r');
           try {
             const uploaded = await uploadPreparedFile({ file, prepared: item.record.prepared, endpoint: item.endpoint, signal: uploadSignal,
-              envelope: item.envelope,
-              abort: async () => await postJson(appendEndpoint(item.endpoint, 'abort')) });
+              envelope: item.envelope, request: item.request,
+              abort: async () => await postJson(appendEndpoint(item.endpoint, 'abort'), undefined, undefined, 'POST', undefined, false, item.request) });
             if (!uploaded.success) {
-              if (uploaded.errorCode === 'indeterminate') anyIndeterminate = true;
-              if (!firstUploadFailure) {
+              if (uploaded.errorCode === 'indeterminate') retainImports = true;
+              if (!hasUploadError && !firstUploadFailure) {
                 firstUploadFailure = uploaded;
                 uploadAbort.abort();
               }
               return;
             }
           } catch (error) {
-            if (!hasUploadError) {
+            // Cancelling the siblings can throw from their in-flight requests.
+            if (!hasUploadError && (!firstUploadFailure || error instanceof CredentialRequestRedirectError)) {
               hasUploadError = true;
               firstUploadError = error;
               uploadAbort.abort();
@@ -384,9 +401,18 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
           }
         }
       }));
-      if (anyIndeterminate) retainImports = true;
       if (hasUploadError) throw firstUploadError;
       if (firstUploadFailure) {
+        if (firstUploadFailure.errorCode === TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE) {
+          // Entry apply requires every import to succeed, even if a sibling's reply was lost.
+          retainImports = false;
+          return withActionFailureDiagnostic({
+            success: false as const,
+            status: 'failed' as const,
+            error: 'The copy failed before anything changed at the destination. The original is still there. Try the copy again.',
+            errorCode: firstUploadFailure.errorCode,
+          }, { phase: 'daemon.filesystem.copy', causeKind: 'native_failure', error: new Error(firstUploadFailure.error) });
+        }
         return carryActionFailureDiagnostic({
           success: false,
           status: retainImports ? 'unknown' : input.signal?.aborted ? 'cancelled' : 'failed',
@@ -410,24 +436,25 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
         { phase: 'daemon.filesystem.copy', causeKind: 'native_failure', error });
     } finally {
       try {
-        if (sourceReceipt && !sourceClosed && sourceTunnel) {
+        if (sourceReceipt && !sourceClosed && sourceCarrier) {
           const candidate = sourceReceipt.prepared.endpointCandidates[0];
-          if (candidate) await postJson(appendEndpoint(carrierUrl(candidate.url, sourceTunnel.localPort), 'complete'), {
+          if (candidate) await postJson(appendEndpoint(sourceCarrier.endpoint(candidate.url), 'complete'), {
             success: false, destinationId: sourceReceipt.destinationId, error: 'The containing copy did not complete',
             ...(input.signal?.aborted ? { errorCode: 'cancelled' } : {}),
-          }, undefined, 'POST', candidate.authorizationToken).catch(() => undefined);
+          }, undefined, 'POST', candidate.authorizationToken, false, sourceCarrier.bind(sourceReceipt.prepared.transferId).request).catch(() => undefined);
         }
         if (copyReceipt && !retainImports) {
           const records = 'manifest' in copyReceipt.prepared ? [copyReceipt.prepared.manifest, ...copyReceipt.prepared.blobs.map(record => record.prepared)] : [copyReceipt.prepared];
-          if (destinationTunnel) {
-            const port = destinationTunnel.localPort;
-            await Promise.all(records.map(record => { const candidate = record.endpointCandidates[0];
-              return candidate ? postJson(appendEndpoint(carrierUrl(candidate.url, port), 'abort')).catch(() => undefined) : Promise.resolve(); }));
-          }
+          const carrier = destinationCarrier;
+          if (carrier) await Promise.all(records.map(record => {
+            const candidate = record.endpointCandidates[0];
+            return candidate ? postJson(appendEndpoint(carrier.endpoint(candidate.url), 'abort'),
+              undefined, undefined, 'POST', undefined, false, carrier.bind(record.uploadId).request).catch(() => undefined) : Promise.resolve();
+          }));
         }
       } finally {
-        await settleFilesystemTransferCleanup('daemon.filesystem.copy.cleanup.source_carrier', () => sourceTunnel?.close());
-        await settleFilesystemTransferCleanup('daemon.filesystem.copy.cleanup.destination_carrier', () => destinationTunnel?.close());
+        await settleFilesystemTransferCleanup('daemon.filesystem.copy.cleanup.source_carrier', () => sourceCarrier?.close?.());
+        await settleFilesystemTransferCleanup('daemon.filesystem.copy.cleanup.destination_carrier', () => destinationCarrier?.close?.());
         await settleFilesystemTransferCleanup('daemon.filesystem.copy.cleanup.staging',
           () => stagingDirectory && removeHappierTempDirAsync(stagingDirectory),
           'Private copy bytes may remain in the temporary directory');
@@ -440,16 +467,17 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
 async function uploadPreparedFile(input: Readonly<{ file: Awaited<ReturnType<typeof open>>;
   prepared: Extract<FilesystemUploadOutput, { success: true; status: 'accepted' }>['prepared']; endpoint: string; signal?: AbortSignal;
   envelope: TransferEnvelope;
+  request?: typeof fetch;
   abort: (input: Readonly<{ uploadId: string }>) => Promise<unknown> }>) {
   const sender = createFiniteUploadSender(input.prepared, input.envelope.admission);
   return await uploadInChunks({ totalBytes: input.prepared.expectedSizeBytes, signal: input.signal,
     init: async () => ({ success: true, ...input.prepared }),
     readBytes: async (offset, length) => { const bytes = Buffer.alloc(length); const { bytesRead } = await input.file.read(bytes, 0, length, offset); return bytes.subarray(0, bytesRead); },
     prepareChunk: async ({ index, bytes }) => ({ index, ...await sender.prepareChunk(index, bytes) }),
-    sendChunk: async (chunk, signal) => ChunkSchema.parse(await postJson(appendEndpoint(input.endpoint, `chunks/${chunk.index}`), { payloadBase64: chunk.payloadBase64, encryptedDataKeyEnvelopeBase64: chunk.encryptedDataKeyEnvelopeBase64 }, signal ?? undefined, 'PUT')),
+    sendChunk: async (chunk, signal) => ChunkSchema.parse(await postJson(appendEndpoint(input.endpoint, `chunks/${chunk.index}`), { payloadBase64: chunk.payloadBase64, encryptedDataKeyEnvelopeBase64: chunk.encryptedDataKeyEnvelopeBase64 }, signal ?? undefined, 'PUT', undefined, false, input.request)),
     finalize: async (_, signal) => {
       const start = await sender.prepareFinalize();
-      try { return FinalizeSchema.parse(await postJson(appendEndpoint(input.endpoint, 'finalize'), start, signal ?? undefined, 'POST', undefined, true)); }
+      try { return FinalizeSchema.parse(await postJson(appendEndpoint(input.endpoint, 'finalize'), start, signal ?? undefined, 'POST', undefined, true, input.request)); }
       catch (error) {
         if (error instanceof CredentialRequestRedirectError) throw error;
         const normalized = normalizeActionExecutorThrownError(error, 'daemon.filesystem.upload');
@@ -472,17 +500,19 @@ function carrierUrl(endpoint: string, port: number): string {
 function appendEndpoint(endpoint: string, suffix: string): string {
   const url = new URL(endpoint); url.pathname = `${url.pathname}/${suffix}`; return url.toString();
 }
-async function postJson(url: string, body?: unknown, signal?: AbortSignal, method = 'POST', token?: string, acceptFinalizeRefusal = false): Promise<unknown> {
-  const response = await fetchWithCredentialRedirectRefusal(url, { method, headers: {
+async function postJson(url: string, body?: unknown, signal?: AbortSignal, method = 'POST', token?: string, acceptFinalizeRefusal = false, request = fetchWithCredentialRedirectRefusal): Promise<unknown> {
+  const response = await request(url, { method, headers: {
     ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...(token ? { authorization: `Bearer ${token}` } : {}) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }), ...(signal ? { signal } : {}) });
   const preCommitRefusal = acceptFinalizeRefusal && (response.status === 400 || response.status === 404 || response.status === 409);
-  if (!response.ok && !preCommitRefusal) throw new Error(`Prepared transfer HTTP request failed (${response.status})`);
+  const recoveryRefusal = acceptFinalizeRefusal && response.status === 500;
+  if (!response.ok && !preCommitRefusal && !recoveryRefusal) throw new Error(`Prepared transfer HTTP request failed (${response.status})`);
   const contentType = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
   if (contentType !== 'application/json') throw new Error('Prepared transfer response is not JSON');
   const decoded = await readJsonResponseWithBodyLimit({ response, maxBodyBytes: resolveDirectPeerTransferOpenBodyMaxBytes(),
     onInvalidJson: () => new Error('Prepared transfer response is invalid JSON'),
     onOverLimit: () => new Error('Prepared transfer response exceeds the canonical metadata budget') });
+  if (recoveryRefusal) return DirectTransferImportFinalizeRecoveryFailureResponseSchema.parse(decoded);
   if (preCommitRefusal) {
     const failure = FinalizeSchema.parse(decoded);
     if (failure.success) throw new Error('Prepared transfer refusal returned a successful result');

@@ -1,8 +1,10 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { workspaceAddressFromRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
@@ -12,10 +14,13 @@ import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 import * as persistence from '@/persistence';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
 import { seedCurrentLocalPathPluginFixture } from '@/plugins/store/registry/currentState.testkit';
+import { readBundledPluginAvailabilityHttpFixture } from '@/plugins/testkit/bundledPluginAvailabilityHttpFixture';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { executeContributedAction } from '@/plugins/runtime/invocation/actions/executeContributedAction';
 import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { openLocalWorktreeCheckout } from '@/rpc/handlers/fileSystem/worktreeCheckout';
+import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
+import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { createPlainProjectAccountRefRow, projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
 import { createPackedTestConnectedAccountsRuntime } from './packedTestConnectedAccounts';
 import { createDaemonPluginRuntimeOwner } from './runtimeOwner';
@@ -28,9 +33,13 @@ afterEach(() => {
 });
 
 describe('daemon plugin runtime owner worktree checkout composition', () => {
-  it('wires openWorktreeCheckout through initial boot and registry replacement so online repo reads admit the checkout', async () => {
+  it.each([
+    { name: 'admits a checkout and opens a transfer at boot and after registry replacement', reader: 'transfer' },
+    { name: 'reads a checkout as the person who asked', reader: 'member', files: [null, 'hello from requester checkout'] },
+    { name: 'returns no files for a checkout unavailable to the requester', reader: 'unavailable', files: null },
+    { name: 'reads as the computer owner and keeps a missing file in position', reader: 'owner', files: [null, 'hello from admitted checkout'] },
+  ] as const)('$name', async scenario => {
     vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'never');
-    vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(null);
 
     const root = await mkdtemp(join(tmpdir(), 'happier-daemon-worktree-checkout-'));
     const happyHomeDir = join(root, 'home');
@@ -39,18 +48,32 @@ describe('daemon plugin runtime owner worktree checkout composition', () => {
     const pluginId = 'acme.daemon-worktree-checkout';
     const machineId = 'machine-checkout-1';
     const workspaceId = 'ws-checkout-1';
-    const requesterId = 'account-checkout-1';
+    const custodianAccountId = 'account-checkout-1';
+    const requesterId = scenario.reader === 'member' || scenario.reader === 'unavailable'
+      ? 'account-checkout-guest' : custodianAccountId;
+    vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(scenario.reader === 'transfer' ? null : {
+      token: `e30.${Buffer.from(JSON.stringify({ sub: custodianAccountId })).toString('base64url')}.fixture`,
+      encryption: null,
+    });
     const serverId = configuration.activeServerId;
     const actionId = buildQualifiedPluginContributionKey({ pluginId, localId: 'read-repo' });
     const target = { kind: 'machine' as const, machineId };
     const releaseOrigin = publishServerHttpRuntimeOrigin('https://worktree-owner.test', 'https', undefined, serverId);
 
-    const rows = [
-      createPlainProjectAccountRefRow({ id: workspaceId, serverId, machineId, rootPath: checkoutRoot, createdAtMs: 1 }),
-    ];
-    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) =>
-      projectAccountRowsReadHttpResponse(rows, String(url), body),
-    );
+    const projectKey = 'checkout-project';
+    const ref = { id: workspaceId, serverId, machineId, rootPath: checkoutRoot, createdAtMs: 1, projectKey };
+    const rows = [createPlainProjectAccountRefRow(ref)];
+    const input = {
+      workspaceId,
+      machineId,
+      ...(scenario.reader === 'transfer' ? {} : { checkout: { workspace: workspaceAddressFromRefV1(ref), projectKey } }),
+    };
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      const availability = readBundledPluginAvailabilityHttpFixture(new URL(String(url)).pathname, body);
+      return availability === undefined
+        ? projectAccountRowsReadHttpResponse(rows, String(url), body)
+        : { status: 200, data: availability };
+    });
 
     const requestId = 'req-worktree-checkout-1';
     const proof = ExternalActionExecutionAuthorizationV1Schema.parse({
@@ -58,7 +81,7 @@ describe('daemon plugin runtime owner worktree checkout composition', () => {
       token: 'verified-fixture',
       binding: {
         accountId: requesterId,
-        custodianAccountId: requesterId,
+        custodianAccountId,
         authentication: { kind: 'account', tokenEpoch: 0 },
         accountEncryptionMode: 'plain',
         serverIdentityId: serverId,
@@ -66,13 +89,13 @@ describe('daemon plugin runtime owner worktree checkout composition', () => {
         installationId: 'install-1',
         actionId,
         requestId,
-        admittedMachineRole: 'use',
+        admittedMachineRole: scenario.reader === 'owner' ? 'manage' : 'use',
         target,
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({
           v: 1,
           requestId,
           target,
-          input: { workspaceId, machineId },
+          input,
         }),
       },
     });
@@ -117,6 +140,13 @@ describe('daemon plugin runtime owner worktree checkout composition', () => {
       },
     );
 
+    const requesterRoot = join(root, 'requester-checkout');
+    const requesterPath = (path: string) => join(requesterRoot, relative(checkoutRoot, path));
+    const requesterSource = {
+      ...localWorkspaceSource,
+      stat: (path: string) => localWorkspaceSource.stat(requesterPath(path)),
+      readFile: (path: string) => localWorkspaceSource.readFile(requesterPath(path)),
+    };
     const controller = createPluginReloadController({ happyHomeDir });
     const owner = createDaemonPluginRuntimeOwner({
       happyHomeDir,
@@ -126,13 +156,27 @@ describe('daemon plugin runtime owner worktree checkout composition', () => {
       resolveCurrentMachineId: () => machineId,
       worktreeReadTransfers,
       openWorktreeCheckout,
+      async resolveRequesterWorkspaceReader() {
+        return {
+          kind: 'member',
+          async read(workspace, read) {
+            if (scenario.reader === 'unavailable') {
+              throw createActionExecuteFailureError({
+                ok: false, errorCode: 'project_workspace_unavailable', error: 'project_workspace_unavailable',
+              });
+            }
+            expect(workspace.rootPath).toBe(checkoutRoot);
+            return runWithWorkspaceSource(requesterSource, read);
+          },
+        };
+      },
     });
 
     const invoke = () =>
       executeContributedAction({
         runtimeRegistry: controller.getState().activeRegistry!,
         actionId,
-        input: { workspaceId, machineId },
+        input,
         approvalContext: {
           surface: 'ui',
           authority: 'present_user',
@@ -146,6 +190,8 @@ describe('daemon plugin runtime owner worktree checkout composition', () => {
     try {
       await mkdir(checkoutRoot, { recursive: true });
       await writeFile(join(checkoutRoot, 'README.md'), 'hello from admitted checkout', 'utf8');
+      await mkdir(requesterRoot, { recursive: true });
+      await writeFile(join(requesterRoot, 'README.md'), 'hello from requester checkout', 'utf8');
       await mkdir(join(pluginRoot, '.happier-plugin'), { recursive: true });
       await writeFile(
         join(pluginRoot, '.happier-plugin', 'plugin.json'),
@@ -176,7 +222,9 @@ describe('daemon plugin runtime owner worktree checkout composition', () => {
                   hostAccess: ['checkout'],
                   inputSchema: {
                     type: 'object',
-                    properties: { workspaceId: { type: 'string' }, machineId: { type: 'string' } },
+                    properties: {
+                      workspaceId: { type: 'string' }, machineId: { type: 'string' }, checkout: { type: 'object' },
+                    },
                     required: ['workspaceId', 'machineId'],
                     additionalProperties: false,
                   },
@@ -197,6 +245,12 @@ describe('daemon plugin runtime owner worktree checkout composition', () => {
         join(pluginRoot, 'daemon.mjs'),
         `export function activate(api) {
           api.actions.register('read-repo', async (input, ctx) => {
+            if (input.checkout) {
+              const files = await ctx.services.worktreeEnvironment.readFiles({
+                ...input.checkout, paths: ['missing.md', 'README.md'],
+              });
+              return { content: JSON.stringify(files?.map(file => file === undefined ? null : Buffer.from(file).toString('utf8')) ?? null) };
+            }
             const admit = ctx.services?.worktreeEnvironment?.admitCheckout;
             if (!admit) throw Object.assign(new Error('checkout admission unavailable'), { code: 'source_unavailable' });
             const checkout = await admit({ workspaceId: input.workspaceId, machineId: input.machineId, access: 'read' });
@@ -222,6 +276,13 @@ describe('daemon plugin runtime owner worktree checkout composition', () => {
       expect(controller.getState().activeRegistry?.pluginDiagnosticsByPluginId[pluginId] ?? []).toEqual([]);
 
       const initialResult = await invoke();
+      if (scenario.reader !== 'transfer') {
+        expect(initialResult, JSON.stringify(initialResult)).toMatchObject({
+          matched: true,
+          result: { ok: true, result: { content: JSON.stringify(scenario.files) } },
+        });
+        return;
+      }
       expect(initialResult, JSON.stringify(initialResult)).toMatchObject({
         matched: true,
         result: { ok: true, result: { content: 'hello from admitted checkout' } },

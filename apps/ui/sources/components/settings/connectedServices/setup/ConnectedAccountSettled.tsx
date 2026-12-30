@@ -10,6 +10,7 @@ import { Typography } from '@/constants/Typography';
 import { useQualifiedConnectedAccountGroups } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountGroups';
 import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import { presentQualifiedConnectedAccountTarget } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
+import { isConnectedAccountKeyCheckedAtFirstUse } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { selectConnectedMetadataLabels, useConnectedMetadataCatalog } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
 import { useConnectedAccountPurposeDefaults } from '@/hooks/server/connectedServices/useConnectedAccountPurposeDefaults';
@@ -126,7 +127,9 @@ export function ConnectedAccountSettled(props: Readonly<{
     ) : null;
     return <>
         <ConnectedAccountActionApprovalNotice execution={execution} testID="connected-services-settle-approval-pending" />
-        <ConnectedAccountSettledView identity={identity} includedApiKey={props.completion?.includesApiKey ?? profile?.includesApiKey} offer={offer}
+        <ConnectedAccountSettledView identity={identity}
+            keyCheckedAtFirstUse={profile !== null && isConnectedAccountKeyCheckedAtFirstUse(account.service, profile.authenticationModeId)}
+            includedApiKey={props.completion?.includesApiKey ?? profile?.includesApiKey} offer={offer}
             hasTeamShares={sharedPool !== null && sharedPool === shareRead} primaryAction={primaryAction} onDismiss={onDismiss} testID={props.testID} />
     </>;
 }
@@ -140,6 +143,8 @@ export function ConnectedAccountSettledView(props: Readonly<{
     onDismiss: () => void;
     /** The connection also created an API key (a Muse device sign-in mints one): said once, as a fact. */
     includedApiKey?: boolean;
+    /** The key was only saved: the provider answers at its first use, so nothing is called connected yet. */
+    keyCheckedAtFirstUse?: boolean;
     testID?: string;
 }>) {
     const { theme } = useUnistyles();
@@ -154,7 +159,7 @@ export function ConnectedAccountSettledView(props: Readonly<{
             <Icon name="check-circle" size={15} color={theme.colors.state.success.foreground} />
             <Text style={styles.text}>
                 <Text style={styles.strong}>
-                    {identity
+                    {props.keyCheckedAtFirstUse ? t('connectedServicesSettings.keySavedCheckedAtFirstUse') : identity
                         ? t('connectedServicesSettings.settleConnectedAs', { identity })
                         : t('connectedServicesSettings.settleConnected')}
                 </Text>

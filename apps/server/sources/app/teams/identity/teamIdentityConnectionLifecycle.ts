@@ -24,6 +24,17 @@ import { applyTeamSessionAuthenticationContextEffectsInTx } from "../memberships
 import { isExactGitHubIdentityInstallationBinding } from "./githubIdentityInstallationBinding";
 import { acquireTeamIdentityConnectionMutationAdmissionInTx } from "./teamIdentityAdministrationAuthority";
 
+export async function readHomeWorkosOrganizationReferencesInTx(tx: Tx) {
+    const connections = await tx.teamIdentityConnection.findMany({
+        where: { teamId: null, providerInstance: { kind: "workos_sso" } }, select: { externalReference: true },
+    });
+    return connections.flatMap(({ externalReference }) => {
+        const parsed = TeamIdentityConnectionExternalReferenceV1Schema.safeParse(externalReference);
+        if (!parsed.success || parsed.data.kind !== "workos_sso" || parsed.data.organizationId === null) return [];
+        return [{ ...parsed.data, organizationId: parsed.data.organizationId }];
+    });
+}
+
 export type TeamIdentityConnectionState =
     | "unavailable"
     | "prohibited"
@@ -864,8 +875,9 @@ export async function removeTeamWorkosSsoConfigurationInTx<TeamId extends string
                 externalReference: {
                     v: 1,
                     kind: "workos_sso",
-                    organizationId: input.organizationId,
+                    organizationId: current.view.externalReference.organizationId,
                     connectionId: null,
+                    brokerOrganization: current.view.externalReference.brokerOrganization,
                 },
                 firstEnabledAt: null,
                 lastObservation: null,

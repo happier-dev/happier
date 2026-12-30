@@ -20,6 +20,20 @@ describe('Team identity connection return URL', () => {
         expect(ordinary.pathname).toBe(url.pathname);
         expect(ordinary.search).toBe('');
     });
+    it.each([
+        [undefined, '/directory'],
+        ['source/exact', '/directory/source%2Fexact'],
+    ] as const)('returns Directory Sync to the exact Team directory (%s)', (sourceId, suffix) => {
+        const input = {
+            env: { HAPPIER_WEBAPP_URL: 'https://app.example.test/base?discard=true#discard' },
+            homeServerIdentityId: 'home/exact', teamId: 'team/exact', connectionId: 'connection/exact',
+            directory: { sourceId },
+            purpose: 'workos_admin_portal' as const,
+        };
+        const url = new URL(resolveTeamIdentityConnectionReturnUrl(input)!);
+        expect(url.pathname).toBe(`/base/settings/teams/home%2Fexact/team%2Fexact/authentication${suffix}`);
+        expect([...url.searchParams]).toEqual([['purpose', 'workos_admin_portal']]);
+    });
     it('binds nonsecret Portal intent to the exact Home, Team and connection without changing ordinary return routes', () => {
         const input = {
             env: { HAPPIER_WEBAPP_URL: 'https://app.example.test/base?discard=true#discard' },

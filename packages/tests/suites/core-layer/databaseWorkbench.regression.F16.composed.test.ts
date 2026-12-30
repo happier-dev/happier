@@ -1,7 +1,6 @@
-// @happier-test-preparation host-native
 import { randomUUID } from 'node:crypto';
 import { createServer, request as requestHttp } from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect, it } from 'vitest';
@@ -33,6 +32,7 @@ import { projectWorkflowPluginSourceV1 } from '@happier-dev/protocol/workflows/w
 import { createOwnServerDockerBoundary } from '../../../../apps/cli/src/deployments/targets/ownServer/ownServerDeployment.testkit';
 import { regressionCompareResultSchema } from '../../../plugins/telemetry/src/regressionSchemas';
 import { TELEMETRY_REGRESSION_WORKFLOW_ID_V1 } from '../../../plugins/telemetry/src/regressionWorkflow';
+import { redactArtifactTextValuesDeep, redactCredentialShapedValuesDeep } from '../../src/testkit/artifactSecretSafety';
 import { startDatabaseWorkbenchFixture } from '../../src/testkit/databaseWorkbench';
 import { applyTrustedLocalPluginFixture } from '../../src/testkit/externalSessionLiveLifecycleFixture';
 import { fetchJson } from '../../src/testkit/http';
@@ -44,6 +44,20 @@ import { runFreshDeploymentSourceSmoke } from '../../src/scenarios/deployments.s
 import { waitFor } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'core' });
+
+function comparisonDiagnostic(value: unknown): string {
+  return JSON.stringify(redactArtifactTextValuesDeep(redactCredentialShapedValuesDeep(value)));
+}
+
+function parseComparison(value: unknown, context: string) {
+  const compared = regressionCompareResultSchema.safeParse(value);
+  if (!compared.success) {
+    throw new Error(`${context} result failed validation ${comparisonDiagnostic({
+      issues: compared.error.issues.map(({ path, code }) => ({ path, code })), result: value,
+    })}`);
+  }
+  return compared.data;
+}
 
 // P7 §10: falsify the existing unattended consent path separately, before
 // interpreting any failure in the complete deployment journey below.
@@ -64,12 +78,12 @@ it('P7-F16 an approved scheduled Run adds one once trigger to its own saved Work
       trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: Date.now() } },
     }, { presentUserConfirmation: { actionId: WORKFLOW_TRIGGER_ADD_ACTION_ID } });
     expect(armed.ok, JSON.stringify(armed)).toBe(true);
-    if (!armed.ok) throw new Error(`F16 control arming refused (${armed.errorCode})`);
+    if (!armed.ok) throw new Error(`F16 control arming refused (${JSON.stringify(armed)})`);
     const control = WorkflowActionOutputSchemasV1[WORKFLOW_TRIGGER_ADD_ACTION_ID].parse(armed.result);
     async function completedRun(automationId: string) {
       const arrival = await owner.execute('workflow.run.list', { origin: 'automation' });
       expect(arrival.ok, JSON.stringify(arrival)).toBe(true);
-      if (!arrival.ok) throw new Error(`F16 Run read refused (${arrival.errorCode})`);
+      if (!arrival.ok) throw new Error(`F16 Run read refused (${JSON.stringify(arrival)})`);
       const runs = WorkflowActionOutputSchemasV1['workflow.run.list'].parse(arrival.result).runs.filter(row =>
         row.origin.kind === 'automation' && row.origin.automationId === automationId);
       const settled = runs.find(row => row.state === 'failed' || row.state === 'succeeded');
@@ -103,13 +117,13 @@ it('P7-F16 an approved scheduled Run adds one once trigger to its own saved Work
       trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: Date.now() } },
     }, { presentUserConfirmation: { actionId: WORKFLOW_TRIGGER_ADD_ACTION_ID } });
     expect(started.ok, JSON.stringify(started)).toBe(true);
-    if (!started.ok) throw new Error(`F16 approved arming refused (${started.errorCode})`);
+    if (!started.ok) throw new Error(`F16 approved arming refused (${JSON.stringify(started)})`);
     const schedule = WorkflowActionOutputSchemasV1[WORKFLOW_TRIGGER_ADD_ACTION_ID].parse(started.result);
     await waitFor(() => completedRun(schedule.set.automationId), { failFast: true,
       context: 'F16 unattended automationRun adds a once schedule under existing consent' });
     const listed = await owner.execute('workflow.trigger.list', { workflow: definitionId });
     expect(listed.ok, JSON.stringify(listed)).toBe(true);
-    if (!listed.ok) throw new Error(`F16 trigger read refused (${listed.errorCode})`);
+    if (!listed.ok) throw new Error(`F16 trigger read refused (${JSON.stringify(listed)})`);
     const sets = WorkflowActionOutputSchemasV1['workflow.trigger.list'].parse(listed.result).sets;
     expect(sets).toHaveLength(1);
     expect(sets[0]?.automationId).toBe(schedule.set.automationId);
@@ -122,6 +136,12 @@ it('P7-F16 an approved scheduled Run adds one once trigger to its own saved Work
 // Account credentials, Home/Postgres, enrolled daemon, deployment receipts,
 // exporter-token admission, retained metrics, Workflow worker and Session run real.
 it('P7-F16 a deployment schedules one check that treats a repeated release as one cohort and starts a diagnosis Session', async () => {
+  // The source daemon loads the bundled Account Action from its package-local graph.
+  const { prepareSourceCliPluginUiArtifacts } = await import('../../../../apps/cli/scripts/prepareSourcePluginUiArtifacts.mjs');
+  expect(await prepareSourceCliPluginUiArtifacts({
+    repoRoot: repoRootDir(), workspaceNames: ['plugins-telemetry'],
+  })).toMatchObject({ pluginFailures: [] });
+
   const testDir = run.testDir('dbw-regression-f16-journey');
   const docker = await createOwnServerDockerBoundary(join(testDir, 'docker-boundary'));
   const image = await docker.registerImage('checkout', 'f16');
@@ -145,11 +165,11 @@ it('P7-F16 a deployment schedules one check that treats a repeated release as on
         { kind: 'action', id: 'control', actionId: 'workflow.starters.list', input: {} },
       ] } }, project, trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: Date.now() } },
     }, { presentUserConfirmation: { actionId: WORKFLOW_TRIGGER_ADD_ACTION_ID } });
-    if (!control.ok) throw new Error(`F16 G1 arming refused (${control.errorCode})`);
+    if (!control.ok) throw new Error(`F16 G1 arming refused (${JSON.stringify(control)})`);
     const controlSet = WorkflowActionOutputSchemasV1[WORKFLOW_TRIGGER_ADD_ACTION_ID].parse(control.result);
     async function runs(automationId: string) {
       const read = await account.execute('workflow.run.list', { origin: 'automation' });
-      if (!read.ok) throw new Error(`F16 Run read refused (${read.errorCode})`);
+      if (!read.ok) throw new Error(`F16 Run read refused (${JSON.stringify(read)})`);
       return WorkflowActionOutputSchemasV1['workflow.run.list'].parse(read.result).runs.filter(row =>
         row.origin.kind === 'automation' && row.origin.automationId === automationId);
     }
@@ -164,21 +184,21 @@ it('P7-F16 a deployment schedules one check that treats a repeated release as on
     // disk reserve explicitly so fleet disk occupancy does not select the
     // default product policy for this regression journey.
     const resources = await account.execute('machines.resources.policy.get', machine.target);
-    if (!resources.ok) throw new Error(`F16 Machine resource policy read refused (${resources.errorCode})`);
+    if (!resources.ok) throw new Error(`F16 Machine resource policy read refused (${JSON.stringify(resources)})`);
     const resourcePolicy = MachineResourcesPolicyGetResultV1Schema.parse(resources.result);
     if (resourcePolicy.status !== 'ready') throw new Error(`F16 Machine resource policy unavailable (${resourcePolicy.status})`);
     const reserve = await account.executeReviewed('machines.resources.policy.set', {
       ...machine.target, expectedRevision: resourcePolicy.revision,
       patch: { alerts: { disk: { threshold: { freeFraction: 0.01 } } } },
     }, { presentUserConfirmation: { actionId: 'machines.resources.policy.set' } });
-    if (!reserve.ok) throw new Error(`F16 Machine disk reserve refused (${reserve.errorCode})`);
+    if (!reserve.ok) throw new Error(`F16 Machine disk reserve refused (${JSON.stringify(reserve)})`);
     expect(MachineResourcesPolicyMutationResultV1Schema.parse(reserve.result)).toMatchObject({ status: 'applied' });
 
     await applyTrustedLocalPluginFixture({ daemonPort: machine.daemon.state.httpPort,
       controlToken: machine.daemon.state.controlToken, pluginRoot: join(repoRootDir(), 'packages/plugins/telemetry'),
       pluginId: 'happier.telemetry', interactionId: 'f16-install-collector' });
     const roles = await account.execute('machines.roles.get', { serverId: fixture.serverId, machineId });
-    if (!roles.ok) throw new Error(`F16 role read refused (${roles.errorCode})`);
+    if (!roles.ok) throw new Error(`F16 role read refused (${JSON.stringify(roles)})`);
     const policy = MachineRolesGetResultV1Schema.parse(roles.result);
     if (policy.status !== 'ready') throw new Error(`F16 roles unavailable (${policy.status})`);
     expect(await account.executeReviewed('machines.roles.set', { serverId: fixture.serverId, machineId,
@@ -196,7 +216,7 @@ it('P7-F16 a deployment schedules one check that treats a repeated release as on
       protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
       controllerMachineId: machineId, buildMachineId: machineId,
     }, { ...onMachine, presentUserConfirmation: { actionId: 'deployments.environments.create' } });
-    if (!created.ok) throw new Error(`F16 Environment create refused (${created.errorCode})`);
+    if (!created.ok) throw new Error(`F16 Environment create refused (${JSON.stringify(created)})`);
     const environment = DeploymentEnvironmentCreateResultV1Schema.parse(created.result);
     if (!environment.ok) throw new Error(`F16 Environment unavailable (${environment.error})`);
     const environmentId = environment.environmentId;
@@ -206,7 +226,7 @@ it('P7-F16 a deployment schedules one check that treats a repeated release as on
       requestKey: randomUUID(), targetId: 'own-server', role: 'runtime',
       machines: [{ machineId, installationId: identity.installationId }],
     }, { ...onMachine, presentUserConfirmation: { actionId: 'deployments.targets.link' } });
-    if (!linked.ok) throw new Error(`F16 target link refused (${linked.errorCode})`);
+    if (!linked.ok) throw new Error(`F16 target link refused (${JSON.stringify(linked)})`);
     const linkResult = DeploymentActionOutputSchemasV1['deployments.targets.link'].parse(linked.result);
     if (!linkResult.ok) throw new Error(`F16 target unavailable (${linkResult.error})`);
     const target = linkResult;
@@ -217,7 +237,19 @@ it('P7-F16 a deployment schedules one check that treats a repeated release as on
     async function deploy() {
       const result = await account.executeReviewed('deployments.deploy', { ...address, targetLinkId: target.targetLinkId },
         { ...onMachine, presentUserConfirmation: { actionId: 'deployments.deploy' } });
-      if (!result.ok) throw new Error(`F16 native deploy refused (${JSON.stringify(result)})`);
+      if (!result.ok) {
+        // The worker clears this run's folder, so the refusal carries what the daemon says about its collector,
+        // and whether it was only still starting. A deploy that passes later stays a refusal here.
+        await delay(20_000);
+        const later = await account.executeReviewed('deployments.deploy', { ...address, targetLinkId: target.targetLinkId },
+          { ...onMachine, presentUserConfirmation: { actionId: 'deployments.deploy' } });
+        const logs = join(machine.homeDir, 'logs');
+        const lines = (await Promise.all((await readdir(logs)).filter(name => name.endsWith('.log'))
+          .map(name => readFile(join(logs, name), 'utf8')))).join('\n').split('\n')
+          .filter(line => /telemetry|collector|background service|\b429\b/i.test(line)).slice(-40).map(line => line.slice(0, 300));
+        throw new Error(`F16 native deploy refused (${JSON.stringify(result)}); 20 s later: ${
+          later.ok ? 'accepted' : later.errorCode}; daemon:\n${lines.join('\n')}`);
+      }
       const receipt = DeploymentActionOutputSchemasV1['deployments.deploy'].parse(result.result);
       if (!receipt.ok || !('deploymentId' in receipt)) throw new Error('F16 settled native deployment required');
       expect(receipt.state).toBe('succeeded');
@@ -228,7 +260,7 @@ it('P7-F16 a deployment schedules one check that treats a repeated release as on
     }
     async function configureRelease(imageReference: string) {
       const currentEnvironment = await account.execute('deployments.environments.get', address);
-      if (!currentEnvironment.ok) throw new Error(`F16 release Environment read refused (${currentEnvironment.errorCode})`);
+      if (!currentEnvironment.ok) throw new Error(`F16 release Environment read refused (${JSON.stringify(currentEnvironment)})`);
       const current = DeploymentActionOutputSchemasV1['deployments.environments.get'].parse(currentEnvironment.result);
       if (!current.ok) throw new Error(`F16 release Environment unavailable (${current.error})`);
       const updated = await account.executeReviewed('deployments.environments.update', {
@@ -298,22 +330,24 @@ it('P7-F16 a deployment schedules one check that treats a repeated release as on
       action: { pluginId: eventRef.pluginId, localId: `${eventRef.localId}/setup` },
       input: DeploymentReceiptEventSetupV1Schema.parse({ v: 1, ...address, targetLinkId: target.targetLinkId }),
     }, onMachine);
-    if (!setup.ok) throw new Error(`F16 Event setup refused (${setup.errorCode})`);
+    if (!setup.ok) throw new Error(`F16 Event setup refused (${JSON.stringify(setup)})`);
     const source = PluginEventAutomationSetupResultV1Schema.parse(setup.result);
     const armed = await account.execute(WORKFLOW_TRIGGER_ADD_ACTION_ID, { workflow: definitionId, project,
       actionApproval: 'automatic', inputs: { environment: address,
       folder: { id: 'f16-folder', createdAtMs: 1, serverId: address.serverId, machineId, rootPath: machine.workspaceDir },
-      diagnosis: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } },
+      diagnosis: { kind: 'model', launch: { executionTarget: { serverId: address.serverId, machineId },
+        directory: { kind: 'path', path: machine.workspaceDir },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } } },
       trigger: { kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId: source.sourceInstanceId,
         sourceContractVersion: source.sourceContractVersion, sourceConfig: source.sourceConfig,
         displayLabel: source.displayLabel, filter: null, maximumObservationAgeMs: null,
         observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef } },
     }, { ...onMachine, presentUserConfirmation: { actionId: WORKFLOW_TRIGGER_ADD_ACTION_ID } });
-    if (!armed.ok) throw new Error(`F16 Event arm refused (${armed.errorCode})`);
+    if (!armed.ok) throw new Error(`F16 Event arm refused (${JSON.stringify(armed)})`);
     const saved = WorkflowActionOutputSchemasV1[WORKFLOW_TRIGGER_ADD_ACTION_ID].parse(armed.result);
     async function readTriggerSet() {
       const result = await account.execute('workflow.trigger.list', { workflow: definitionId });
-      if (!result.ok) throw new Error(`F16 trigger read refused (${result.errorCode})`);
+      if (!result.ok) throw new Error(`F16 trigger read refused (${JSON.stringify(result)})`);
       const sets = WorkflowActionOutputSchemasV1['workflow.trigger.list'].parse(result.result).sets;
       expect(sets).toHaveLength(1);
       expect(sets[0]?.automationId).toBe(saved.set.automationId);
@@ -433,11 +467,11 @@ it('P7-F16 a deployment schedules one check that treats a repeated release as on
     const scheduled = await account.execute('workflow.run.wait', {
       runId: schedulingRunId, conditions: ['terminal', 'attention'], timeoutSeconds: observationDelayMs / 1000,
     });
-    if (!scheduled.ok) throw new Error(`F16 scheduling Run wait refused (${scheduled.errorCode})`);
+    if (!scheduled.ok) throw new Error(`F16 scheduling Run wait refused (${JSON.stringify(scheduled)})`);
     const scheduling = WorkflowActionOutputSchemasV1['workflow.run.wait'].parse(scheduled.result);
     async function readInvocations(runId: string) {
       const detail = await account.execute('workflow.run.invocations.list', { runId, includeContent: true });
-      if (!detail.ok) throw new Error(`F16 invocation read refused (${detail.errorCode})`);
+      if (!detail.ok) throw new Error(`F16 invocation read refused (${JSON.stringify(detail)})`);
       return WorkflowActionOutputSchemasV1['workflow.run.invocations.list'].parse(detail.result);
     }
     if (scheduling.observation !== 'terminal' || scheduling.run.state !== 'succeeded') {
@@ -451,7 +485,7 @@ it('P7-F16 a deployment schedules one check that treats a repeated release as on
       })}`);
     }
     const armedReceipt = await account.execute('deployments.receipts.get', { ...address, deploymentId: armedId });
-    if (!armedReceipt.ok) throw new Error(`F16 scheduled receipt read refused (${armedReceipt.errorCode})`);
+    if (!armedReceipt.ok) throw new Error(`F16 scheduled receipt read refused (${JSON.stringify(armedReceipt)})`);
     const finished = DeploymentActionOutputSchemasV1['deployments.receipts.get'].parse(armedReceipt.result);
     if (!finished.ok || finished.deployment.settledAtMs === undefined) throw new Error('F16 finished receipt unavailable');
     const scheduledAt = finished.deployment.settledAtMs + observationDelayMs;
@@ -478,22 +512,31 @@ it('P7-F16 a deployment schedules one check that treats a repeated release as on
     let diagnosisSessionId: string | undefined;
     await waitFor(async () => {
       for (const candidate of await runs(saved.set.automationId)) {
+        if (candidate.origin.kind !== 'automation' || candidate.origin.cause?.kind !== 'trigger'
+          || candidate.origin.cause.triggerId !== once.triggerId) continue;
+        expect(candidate.origin.cause).toMatchObject({ triggerKind: 'schedule', evidence: { scheduledFor: scheduledAt } });
         const history = await readInvocations(candidate.id);
         const comparison = history.invocationDetails?.find(row => row.progress.execution?.kind === 'action'
           && row.progress.execution.actionId === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1);
-        if (!comparison || candidate.origin.kind !== 'automation' || candidate.origin.cause?.kind !== 'trigger'
-          || candidate.origin.cause.triggerId !== once.triggerId) continue;
-        expect(candidate.origin.cause).toMatchObject({ triggerKind: 'schedule', evidence: { scheduledFor: scheduledAt } });
-        if (comparison.progress.result === undefined) continue;
-        const compared = regressionCompareResultSchema.parse(comparison.progress.result);
+        if (candidate.state === 'failed' || candidate.state === 'interrupted') {
+          throw new Error(`F16 comparison Run ${candidate.id} stopped ${comparisonDiagnostic({
+            state: candidate.state, error: candidate.errorCode, comparison: comparison && {
+              lifecycle: comparison.index.lifecycle, reason: comparison.progress.reason, result: comparison.progress.result,
+            },
+            invocations: history.invocationDetails?.map(({ index, progress }) => ({
+              blockId: progress.invocationPath.blockId, lifecycle: index.lifecycle, reason: progress.reason,
+            })).filter(row => row.reason !== undefined),
+          })}`);
+        }
+        if (comparison?.index.lifecycle !== 'completed') continue;
+        const compared = parseComparison(comparison.progress.result, `F16 stored comparison ${comparison.index.id}`);
         expect(compared, compared.status === 'inconclusive' ? compared.reasons.join(', ') : undefined)
           .toMatchObject({ status: 'comparable', liveDeploymentId: liveId,
             previousDeploymentId: baselineId, changePercent: expect.any(Number),
-            before: { measurements: { window: { until: finished.deployment.settledAtMs } } } });
+            before: { measurements: { window: { until: finished.deployment.startedAtMs ?? finished.deployment.settledAtMs } } } });
         const diagnosis = history.invocationDetails?.find(row => row.progress.execution?.kind === 'session');
         if (diagnosis?.progress.execution?.kind !== 'session') continue;
         diagnosisSessionId = diagnosis.progress.execution.sessionId;
-        expect(candidate.state, JSON.stringify(candidate)).not.toBe('failed');
         return candidate.state === 'succeeded';
       }
       return false;
@@ -505,20 +548,13 @@ it('P7-F16 a deployment schedules one check that treats a repeated release as on
     const transcript = await account.execute('session.transcript.get', {
       sessionId: diagnosisSessionId, roles: ['user'], includeStructuredPayload: true,
     });
-    if (!transcript.ok) throw new Error(`F16 diagnosis transcript refused (${transcript.errorCode})`);
+    if (!transcript.ok) throw new Error(`F16 diagnosis transcript refused (${JSON.stringify(transcript)})`);
     const diagnosisInput = SessionTranscriptGetResultSchema.parse(transcript.result);
     if (!diagnosisInput.ok || 'projection' in diagnosisInput) throw new Error('F16 diagnosis transcript unavailable');
     const prompt = diagnosisInput.items.map(item => item.text ?? '').join('\n');
     expect(prompt).toContain('/checkout');
     expect(prompt).toContain(baselineId);
     expect(prompt).toContain(liveId);
-    // Both checks of the slow release report the one condition of this measure.
-    const inbox = await account.execute('inbox.get', {});
-    if (!inbox.ok) throw new Error(`F16 Inbox read refused (${inbox.errorCode})`);
-    const regressionTitle = 'F16 checkout: checkout POST /checkout p95 regressed after a deployment';
-    expect(AppShellActionOutputSchemas['inbox.get'].parse(inbox.result)).toMatchObject({
-      items: expect.arrayContaining([expect.objectContaining({ title: regressionTitle })]) });
-    expect(JSON.stringify(inbox.result).split(`"title":${JSON.stringify(regressionTitle)}`)).toHaveLength(2);
     console.info('P7-F16 once trigger fired; comparison and diagnosis Session completed');
     // The comparison/condition/Session branch must add no further schedule.
     expect((await readTriggers()).filter(row => row.kind === 'schedule')).toHaveLength(2);
@@ -537,10 +573,23 @@ it('P7-F16 a deployment schedules one check that treats a repeated release as on
     ]);
     const settledRunIds = (await runs(saved.set.automationId)).map(row => row.id).sort();
     expect(settledRunIds).toHaveLength(4); // two deploy branches and two finite checks
+    // Both checks of the slow release report the one condition of this measure.
+    const inbox = await account.execute('inbox.get', {});
+    if (!inbox.ok) throw new Error(`F16 Inbox read refused (${JSON.stringify(inbox)})`);
+    const inboxPage = AppShellActionOutputSchemas['inbox.get'].parse(inbox.result);
+    if (inboxPage.status !== 'ready' && inboxPage.status !== 'partial') {
+      throw new Error(`F16 Inbox page unavailable (${inboxPage.status})`);
+    }
+    // The notice subject includes the Project name when the Project is readable.
+    const regressionTitleSuffix = 'F16 checkout: checkout POST /checkout p95 regressed after a deployment';
+    const notices = inboxPage.items.filter(item => item.producer === 'notice');
+    expect(notices.filter(item => item.title.endsWith(regressionTitleSuffix)),
+      `F16 Inbox notices ${comparisonDiagnostic({ coverage: inboxPage.coverage, titles: notices.map(item => item.title) })}`)
+      .toHaveLength(1);
     const disarmed = await account.execute('workflow.trigger.update', { automationId: saved.set.automationId,
       expectedRevision: spent.revision, patch: { enabled: false },
     }, { presentUserConfirmation: { actionId: 'workflow.trigger.update' } });
-    if (!disarmed.ok) throw new Error(`F16 disarm refused (${disarmed.errorCode})`);
+    if (!disarmed.ok) throw new Error(`F16 disarm refused (${JSON.stringify(disarmed)})`);
     expect(WorkflowActionOutputSchemasV1['workflow.trigger.update'].parse(disarmed.result).set.enabled).toBe(false);
 
     // Model the approved app fix at the substituted image boundary, then deploy
@@ -560,8 +609,8 @@ it('P7-F16 a deployment schedules one check that treats a repeated release as on
         input: { ...address, serviceName: 'checkout', windowMs: requestedWindowMs,
           measure: { kind: 'route', routes: [{ method: 'POST', route: '/checkout' }], statistic: 'p95' } },
       }, onMachine);
-      if (!result.ok) throw new Error(`F16 direct comparison refused (${result.errorCode})`);
-      const comparison = regressionCompareResultSchema.parse(result.result);
+      if (!result.ok) throw new Error(`F16 direct comparison refused (${JSON.stringify(result)})`);
+      const comparison = parseComparison(result.result, 'F16 direct comparison');
       expect(comparison, comparison.status === 'inconclusive' ? comparison.reasons.join(', ') : undefined)
         .toMatchObject({ liveDeploymentId: fixedId, previousDeploymentId: liveId });
       return comparison;
@@ -659,4 +708,4 @@ it('P7-F16 a deployment schedules one check that treats a repeated release as on
       try { await stopWorkload?.(); } finally { await fixture.stop(); }
     }
   }
-});
+}, 1_200_000);

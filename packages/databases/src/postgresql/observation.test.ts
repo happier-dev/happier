@@ -10,7 +10,7 @@ describe('canonical PostgreSQL observation boundary', () => {
    const result = createPostgresqlObservationNormalizer()('SELECT $1', { '1': 'private-value' });
    expect(result.fingerprint).toBe(createHash('sha256').update(result.shape!).digest('hex'));
    expect(result.parameterIdentity).toBe(createHmac('sha256', key)
-    .update('{"literals":[],"parameters":{"1":"private-value"}}').digest('hex'));
+    .update('[{"bind":"private-value"}]').digest('hex'));
   } finally { vi.unstubAllGlobals(); }
  });
  it.each([
@@ -55,6 +55,27 @@ describe('canonical PostgreSQL observation boundary', () => {
   expect(normalize('SELECT name FROM users WHERE id = ? LIMIT 10').parameterIdentity).toBeUndefined();
   expect(normalize('SELECT name FROM users').parameterIdentity).toBeTruthy();
   expect(normalize('SELECT name FROM users').parameterIdentity).toBe(normalize('SELECT name FROM users').parameterIdentity);
+ });
+ it('compares boolean and null literals and requires all referenced wire binds', () => {
+  const normalize = createPostgresqlObservationNormalizer();
+  const truth = normalize('SELECT TRUE');
+  expect(truth.shape).toBe(normalize('SELECT FALSE').shape);
+  expect(truth.parameterIdentity).toBeTruthy();
+  expect(normalize('SELECT true').parameterIdentity).toBe(truth.parameterIdentity);
+  expect(normalize('SELECT FALSE').parameterIdentity).not.toBe(truth.parameterIdentity);
+  expect(normalize('SELECT NULL').parameterIdentity).not.toBe(truth.parameterIdentity);
+
+  const first = { ordinal: 1, format: 'text', value: '7' };
+  const boolean = { ordinal: 2, typeOid: 16, format: 'text', value: 't' };
+  const nil = { ordinal: 2, format: 'null', value: null };
+  const sql = 'SELECT $1, $2';
+  expect(normalize(sql, { '1': first }).parameterIdentity).toBeUndefined();
+  const complete = normalize(sql, { '1': first, '2': nil }).parameterIdentity;
+  expect(complete).toBeTruthy();
+  expect(normalize(sql, { '1': first, '2': nil }).parameterIdentity).toBe(complete);
+  expect(normalize('SELECT $2, $1', { '1': first, '2': nil }).parameterIdentity).not.toBe(complete);
+  expect(normalize(sql, { '1': first, '2': boolean }).parameterIdentity)
+   .not.toBe(normalize(sql, { '1': first, '2': { ...boolean, value: 'f' } }).parameterIdentity);
  });
  it('admits only eligible loopback non-required-TLS URLs and returns the original authority byte span', () => {
   const original = 'postgresql://user:p%40ss@[::1]:5439/db?sslmode=prefer&application_name=test';

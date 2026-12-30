@@ -1,5 +1,6 @@
+import { sameStrictJsonValue, type JsonValue } from '../json/strictJsonValue.js';
 import type { InputFieldHint, InputFieldHintDescriptor, InputHints, InputHintsDescriptor } from './inputFields.js';
-import { evaluateInputPredicate, readInputPath } from './inputPredicates.js';
+import { evaluateInputPredicate, readInputPath, type InputPredicate } from './inputPredicates.js';
 import { readRecord } from './inputRecords.js';
 export {
   inputOptionValueKey,
@@ -48,10 +49,60 @@ export function resolveEffectiveInputFields<TText = string, TField extends Input
   return out;
 }
 
+export function fixedInputVisibility(path: string): InputPredicate {
+  const truthy = { op: 'truthy', path } as const;
+  return { op: 'and', all: [truthy, { op: 'not', predicate: truthy }] };
+}
+
+export function isFixedInputField(field: Pick<InputFieldHint, 'path' | 'visibleWhen'>): boolean {
+  const condition = field.visibleWhen;
+  if (condition?.op !== 'and' || condition.all.length !== 2) return false;
+  const [yes, no] = condition.all;
+  return yes?.op === 'truthy' && yes.path === field.path
+    && no?.op === 'not' && no.predicate.op === 'truthy' && no.predicate.path === field.path;
+}
+
+export function isAutoCompletedFixedInputField(field: Pick<InputFieldHint, 'path' | 'visibleWhen' | 'defaultValue'>): boolean {
+  return field.defaultValue !== undefined && isFixedInputField(field);
+}
+
+/** Completes schema-owned operands when their arm is selected, including after a draft edit. */
+export function completeFixedInputFields(
+  fields: readonly InputFieldHint[],
+  input: Record<string, JsonValue>,
+): Record<string, JsonValue>;
+export function completeFixedInputFields(
+  fields: readonly InputFieldHint[],
+  input: Record<string, unknown>,
+): Record<string, unknown>;
+export function completeFixedInputFields(
+  fields: readonly InputFieldHint[],
+  input: Record<string, unknown>,
+): Record<string, unknown> {
+  let completed = input;
+  for (const field of fields) {
+    if (!isAutoCompletedFixedInputField(field)) continue;
+    const value = !field.requiredWhen || evaluateInputPredicate(field.requiredWhen, input) ? field.defaultValue : undefined;
+    if (!sameStrictJsonValue(readInputPath(completed, field.path), value)) {
+      completed = editInputPath(completed, field.path, value, value === undefined);
+    }
+  }
+  return completed;
+}
+
 export function writeInputPath(
   input: Readonly<Record<string, unknown>>,
   path: string,
   value: unknown,
+): Record<string, unknown> {
+  return editInputPath(input, path, value, false);
+}
+
+function editInputPath(
+  input: Readonly<Record<string, unknown>>,
+  path: string,
+  value: unknown,
+  remove: boolean,
 ): Record<string, unknown> {
   const segments = path.split('.').map((segment) => segment.trim()).filter(Boolean);
   if (segments.length === 0) return { ...input };
@@ -59,7 +110,10 @@ export function writeInputPath(
   const write = (source: Readonly<Record<string, unknown>>, index: number): Record<string, unknown> => {
     const segment = segments[index]!;
     if (index === segments.length - 1) {
-      return { ...source, [segment]: value };
+      if (!remove) return { ...source, [segment]: value };
+      const next = { ...source };
+      delete next[segment];
+      return next;
     }
     const current = source[segment];
     return { ...source, [segment]: writeChild(current, index + 1) };
@@ -88,9 +142,9 @@ export function seedInputByFieldHints(
 ): Record<string, unknown> {
   let seeded = { ...input };
   for (const field of spec.inputHints?.fields ?? []) {
-    if (field.defaultValue !== undefined && readInputPath(seeded, field.path) === undefined) {
-      seeded = writeInputPath(seeded, field.path, field.defaultValue);
-    }
+    if (field.defaultValue === undefined || readInputPath(seeded, field.path) !== undefined) continue;
+    if (field.requiredWhen && isFixedInputField(field) && !evaluateInputPredicate(field.requiredWhen, seeded)) continue;
+    seeded = writeInputPath(seeded, field.path, field.defaultValue);
   }
   return seeded;
 }
@@ -114,7 +168,7 @@ export function normalizeInputByFieldHints(
 ): Record<string, unknown> {
   const fields = spec.inputHints?.fields ?? [];
 
-  let normalized = input;
+  let normalized = completeFixedInputFields(fields.filter(field => field.requiredWhen !== undefined), input);
   for (const field of fields) {
     normalized = normalizeFieldMaxSelections(normalized, field);
   }

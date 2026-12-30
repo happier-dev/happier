@@ -84,6 +84,28 @@ afterEach(async () => {
 });
 
 describe('Prompt document editor personal organization', () => {
+    it('opens the document while its personal folders catalog is still loading', async () => {
+        let finishCatalog!: () => void;
+        const held = new Promise<void>(resolve => { finishCatalog = resolve; });
+        const catalog = createPromptLibraryCatalogBoundary();
+        fixture = await createPlainArtifactHomeFixture('https://prompt-doc-held-catalog.test', {
+            handleRequest: async (path, init) => {
+                if (path.startsWith('/v1/account/entity-rows/prompt-library')) await held;
+                return catalog.handle(path, init);
+            },
+        });
+        await seedDocument('owned', 'Owned', null, []);
+        const screen = await renderScreen(<PromptDocEditorScreen artifactId="owned" />);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('promptDoc.title')?.props.value).toBe('Owned'));
+            expect(screen.findAllByType('TextInput').find(node => node.props.multiline === true)?.props.value).toBe('Visible content');
+            expect(fixture.requests.filter(request => request.path.startsWith('/v1/account/entity-rows/prompt-library'))).toHaveLength(1);
+        } finally {
+            await act(async () => { finishCatalog(); });
+            await screen.unmount();
+        }
+    });
+
     it('retains and reopens the chosen folder when native document confirmation is canceled', async () => {
         const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'folders', value: { v: 1,
             folders: [{ id: 'ops', name: 'Ops' }],

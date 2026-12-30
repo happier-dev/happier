@@ -14,6 +14,7 @@ import { resolveRunnerMcpMaterialV1 } from '@happier-dev/protocol/ephemeralRunne
 import { runnerArtifactTargetForPlatform } from '@happier-dev/protocol/ephemeralRunner/runnerArtifact';
 import { ProviderModelBindingSourceV1Schema } from '@happier-dev/protocol/providers/binding-compatibility';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { StopSessionResultSchema } from '@happier-dev/protocol/sessionStop';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1, SessionPendingAdmissionSettlementRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1';
 import tweetnacl from 'tweetnacl';
@@ -40,6 +41,7 @@ import { seedCurrentLocalPathPluginFixture } from '@/plugins/store/registry/curr
 import { ApiSessionClient } from '@/api/session/sessionClient';
 import { sessionMcpAgentTransport } from '@/mcp/runtime/sessionMcpClient.testkit';
 import { createReadyNotificationDispatcher } from '@/agent/runtime/notifications/createReadyNotificationDispatcher';
+import type { requireCliIrohNative } from '@/packagedRuntime/installables/resolveCliIrohNative';
 import { decodeBase64, decrypt, encrypt } from '@/api/encryption';
 import { openSessionStoredContent, sealSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
 import {
@@ -48,28 +50,43 @@ import {
 } from '@/providers/broker/providerBrokerPrivateProtocol';
 import type { StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol';
 
+type NativeEndpointCreateRequest = Parameters<Awaited<ReturnType<typeof requireCliIrohNative>>['createEndpoint']>[0];
+
 const boundary = vi.hoisted(() => ({
   io: vi.fn(),
   brokerOpen: vi.fn(),
   tunnelRetire: vi.fn(async () => undefined),
   tunnelClose: vi.fn(async () => undefined),
-  startAttemptAcceptor: vi.fn(async () => undefined),
-  stopAttemptAcceptor: vi.fn(async () => undefined),
-  stopActiveTunnels: vi.fn(async () => undefined),
-  irohShutdown: vi.fn(async () => undefined),
+  nativeEndpointCreate: vi.fn(async (_request: NativeEndpointCreateRequest) => ({
+    endpointId: 'a'.repeat(64), endpointHandle: 'runner-endpoint',
+  })),
+  nativeAcceptorStart: vi.fn(async () => undefined),
+  nativeAcceptorStop: vi.fn(async () => undefined),
+  nativeEndpointShutdown: vi.fn(async () => undefined),
 }));
 
 vi.mock('socket.io-client', () => ({ io: boundary.io }));
 
-vi.mock('@/daemon/peer/iroh/daemonMachineIrohRuntime', () => ({
-  createDaemonMachineIrohRuntime: vi.fn(async () => ({
-    available: true as const,
-    endpoint: { endpointId: 'a'.repeat(64) },
-    startAttemptAcceptor: boundary.startAttemptAcceptor,
-    stopAttemptAcceptor: boundary.stopAttemptAcceptor,
-    stopActiveTunnels: boundary.stopActiveTunnels,
-    shutdown: boundary.irohShutdown,
-  })),
+vi.mock('@/packagedRuntime/installables/resolveCliIrohNative', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/packagedRuntime/installables/resolveCliIrohNative')>(),
+  resolveCliIrohNative: async () => ({
+    available: true,
+    native: {
+      createEndpoint: boundary.nativeEndpointCreate,
+      getEndpointStatus: async () => {
+        const relayUrls = boundary.nativeEndpointCreate.mock.lastCall?.[0].relayUrls ?? [];
+        return {
+          endpointId: 'a'.repeat(64),
+          active: true,
+          relayUrls,
+          directAddresses: relayUrls.length ? [] : ['127.0.0.1:7777'],
+        };
+      },
+      startMachineAcceptor: boundary.nativeAcceptorStart,
+      stopMachineAcceptor: boundary.nativeAcceptorStop,
+      shutdownEndpoint: boundary.nativeEndpointShutdown,
+    },
+  }),
 }));
 
 vi.mock('@/daemon/peer/iroh/providerBrokerMachineCarrierTunnelOpen', () => ({
@@ -96,10 +113,10 @@ afterEach(async () => {
   boundary.brokerOpen.mockReset();
   boundary.tunnelRetire.mockClear();
   boundary.tunnelClose.mockClear();
-  boundary.startAttemptAcceptor.mockClear();
-  boundary.stopAttemptAcceptor.mockClear();
-  boundary.stopActiveTunnels.mockClear();
-  boundary.irohShutdown.mockClear();
+  boundary.nativeEndpointCreate.mockClear();
+  boundary.nativeAcceptorStart.mockClear();
+  boundary.nativeAcceptorStop.mockClear();
+  boundary.nativeEndpointShutdown.mockClear();
   await Promise.all(temporaryRoots.splice(0).map(async (root) => {
     await rm(root, { recursive: true, force: true });
   }));
@@ -286,6 +303,7 @@ export const sampleAgentRuntimeFactory = () => ({
         },
         async dispose() {
           globalThis.__HAPPIER_RUNNER_PRODUCTION_TEST_EVENTS__?.push('dispose');
+          await globalThis.__HAPPIER_RUNNER_PRODUCTION_TEST_DISPOSE__?.();
           listener = null;
         },
         sessionId: request.sessionId,
@@ -303,10 +321,17 @@ export const sampleAgentRuntimeFactory = () => ({
 }
 
 describe('production Ephemeral Runner composition', () => {
-  it.each(['plain', 'e2ee'] as const)('reaches restricted tools and ordinary Session writes from the %s production factory', async (mode) => {
+  it.each([
+    { mode: 'plain', relayPolicy: undefined },
+    { mode: 'e2ee', relayPolicy: 'disabled' },
+  ] as const)('reaches restricted tools and ordinary Session writes from the $mode production factory', async ({ mode, relayPolicy }) => {
     const root = await mkdtemp(join(tmpdir(), 'happier-runner-production-composition-'));
     const agentEvents: string[] = [];
     vi.stubGlobal('__HAPPIER_RUNNER_PRODUCTION_TEST_EVENTS__', agentEvents);
+    const firstDispose = Promise.withResolvers<void>();
+    const failFirstDispose = vi.fn(async () => {});
+    if (mode === 'e2ee') failFirstDispose.mockImplementationOnce(() => firstDispose.promise);
+    vi.stubGlobal('__HAPPIER_RUNNER_PRODUCTION_TEST_DISPOSE__', failFirstDispose);
     let endTurn!: () => void;
     vi.stubGlobal('__HAPPIER_RUNNER_PRODUCTION_TEST_TURN_END__', new Promise<void>((resolve) => { endTurn = resolve; }));
     const agentWorkingDirectories: string[] = [];
@@ -314,6 +339,9 @@ describe('production Ephemeral Runner composition', () => {
     const agentMcpServers: Array<Readonly<Record<string, Parameters<typeof sessionMcpAgentTransport>[0]>> | undefined> = [];
     vi.stubGlobal('__HAPPIER_RUNNER_PRODUCTION_TEST_MCP__', agentMcpServers);
     vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
+    vi.stubEnv('HAPPIER_IROH_RELAY_POLICY', relayPolicy);
+    vi.stubEnv('HAPPIER_IROH_RELAY_URLS', undefined);
+    const homeRelayUrl = 'https://machine-relay.example.test/';
     const sessionKey = new Uint8Array(32).fill(21);
     const machineContentKey = new Uint8Array(32).fill(9);
     const sessionCrypto = mode === 'plain'
@@ -340,6 +368,7 @@ describe('production Ephemeral Runner composition', () => {
         canonicalServerUrl: 'https://home.example.test',
         revision: 1,
         endpoints: [{ kind: 'https', url: 'https://home.example.test' }],
+        machineRelayUrls: [homeRelayUrl],
       },
       activation: {
         id: '00000000-0000-4000-8000-000000000013',
@@ -766,6 +795,13 @@ describe('production Ephemeral Runner composition', () => {
           machineId: 'machine-1',
           capabilities: expect.objectContaining({
             finiteTransferRpc: { protocolVersions: [1] },
+            irohMachineEndpoint: {
+              protocolVersions: [1],
+              endpointId: 'a'.repeat(64),
+              ...(relayPolicy === 'disabled'
+                ? { directAddresses: ['127.0.0.1:7777'] }
+                : { relayUrls: [homeRelayUrl] }),
+            },
             sessionInputAdmission: { protocolVersions: [1, 2, PENDING_INPUT_PROTOCOL_VERSION_V3] },
             sessionFollow: { contextV1: true },
             // Published only because the composition installed the real
@@ -774,6 +810,11 @@ describe('production Ephemeral Runner composition', () => {
           }),
         }),
       ));
+      if (relayPolicy === 'disabled') {
+        expect(boundary.nativeEndpointCreate).toHaveBeenCalledWith(
+          expect.objectContaining({ relayPolicy: 'disabled' }),
+        );
+      }
 
       expect(featureReads).toEqual({ authenticated: 1, public: 0 });
 
@@ -912,13 +953,35 @@ describe('production Ephemeral Runner composition', () => {
         ownerActivityDelivery: 'home_required',
       });
 
-      await Promise.race([
-        runtime.stop(),
-        new Promise<never>((_resolve, reject) => {
-          const timer = setTimeout(() => reject(new Error('Runner production stop did not settle')), 10_000);
-          timer.unref?.();
-        }),
-      ]);
+      if (mode === 'e2ee') {
+        const requestStop = async (callId: string) => {
+          const method = `machine-1:${RPC_METHODS.STOP_SESSION}`;
+          const params = await socketRpcCodec.encodeParams(rpcContent, { sessionId: 'session-1' }, { method, callId });
+          const reply = await new Promise<unknown>((resolve) => {
+            machineSocket.trigger(SOCKET_RPC_EVENTS.REQUEST, {
+              method,
+              params,
+              authorization: { kind: 'session.write', sessionId: 'session-1' },
+            }, resolve);
+          });
+          return StopSessionResultSchema.parse(await socketRpcCodec.decodeResult(rpcContent, { ok: true, result: reply }, callId));
+        };
+
+        // Both replies must arrive while Agent disposal is still pending.
+        await expect(Promise.all([requestStop('b'.repeat(32)), requestStop('c'.repeat(32))])).resolves.toEqual([
+          { status: 'requested' },
+          { status: 'requested' },
+        ]);
+        await vi.waitFor(() => expect(failFirstDispose).toHaveBeenCalledOnce());
+        const firstStop = expect(runtime.stop()).rejects.toThrow('agent disposal failed once');
+        firstDispose.reject(new Error('agent disposal failed once'));
+        await firstStop;
+
+        await expect(requestStop('d'.repeat(32))).resolves.toEqual({ status: 'requested' });
+        await vi.waitFor(() => expect(failFirstDispose).toHaveBeenCalledTimes(2));
+      } else {
+        await runtime.stop();
+      }
       await expect(Promise.race([
         runtime.terminal,
         new Promise<never>((_resolve, reject) => {
@@ -928,12 +991,12 @@ describe('production Ephemeral Runner composition', () => {
       ])).resolves.toEqual({ status: 'completed' });
       expect(boundary.tunnelRetire).toHaveBeenCalledOnce();
       expect(boundary.tunnelClose).toHaveBeenCalledOnce();
-      expect(boundary.startAttemptAcceptor).toHaveBeenCalledOnce();
-      expect(boundary.stopAttemptAcceptor).toHaveBeenCalledOnce();
-      expect(boundary.stopActiveTunnels).toHaveBeenCalledOnce();
-      expect(boundary.irohShutdown).toHaveBeenCalledOnce();
+      expect(boundary.nativeAcceptorStart).toHaveBeenCalledOnce();
+      expect(boundary.nativeAcceptorStop).toHaveBeenCalledOnce();
+      expect(boundary.nativeEndpointShutdown).toHaveBeenCalledOnce();
       expect(agentEvents).toContain('dispose');
     } finally {
+      firstDispose.resolve();
       controller.abort();
       await Promise.race([
         runtime?.stop().catch(() => undefined) ?? Promise.resolve(),

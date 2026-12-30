@@ -14,16 +14,14 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { useOptionalScreenIsFocused } from '@/utils/navigation/useOptionalScreenIsFocused';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { MachineManagedInventorySection } from './MachineManagedInventorySection';
 
 const NO_OPEN = () => {};
 const OVERVIEW_INVENTORY_KINDS = [
   'app', 'browserExtension', 'mcpServer', 'skill', 'agent', 'provider', 'plugin',
-  'software', 'watchedService', 'setup', 'configuredBackup',
+  'software', 'watchedService', 'configuredBackup',
 ] as const satisfies readonly ManagedInventoryKind[];
 
 /** Which of the block's sections a host shows (Agents & tools' filter). */
@@ -91,9 +89,7 @@ export function MachineInventoryBlock(
         },
       },
     });
-    const result = runGuardedNavigation(() => router.push(href as never));
-    if (result !== true)
-      fireAndForget(result, { tag: 'MachineInventoryBlock.openInInstalled' });
+    router.push(href as never);
   }, [machine, props.scope, router]);
   const shown = props.sections ?? ALL_SECTIONS;
   const kindSections = React.useMemo<readonly ManagedInventoryKindSection[]>(() => [

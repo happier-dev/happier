@@ -1,13 +1,10 @@
 import * as React from 'react';
 import { ACCOUNT_CLOUD_MACHINE_DEFAULT_ACCESS_PATH_V1, CloudMachineDefaultAccessV1Schema, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
-import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { ManagedMachinePresetAcquireOriginDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
-import { storage, useMachineListForServerSelection } from '@/sync/domains/state/storage';
-import type { Machine } from '@/sync/domains/state/storageTypes';
-import { useMachinePoolView } from '@/sync/engine/machines/useMachinePoolProjections';
+import { storage } from '@/sync/domains/state/storage';
 import { serverFetch } from '@/sync/http/client';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 
@@ -69,21 +66,7 @@ function readPresetManagedBySomebodyElse(preset: PresetOrigin, controllerShared:
         { controllerShared, managesPool });
 }
 
-/**
- * Whether the computer this Preset makes starts without this Account's key, so it runs no Workflow until its page gave it
- * full access. `null` until the Account's encryption is read.
- */
-export function useStartsWithoutAccountKey(serverId: string | null, preset: PresetOrigin | undefined): boolean | null {
-    const controllerId = preset?.controller?.machineId;
-    const controllerShared = useMachineListForServerSelection(controllerId ? serverId : null,
-        React.useCallback((machines: readonly Machine[]) => machines.find(({ id }) => id === controllerId)?.isShared, [controllerId]));
-    const poolView = useMachinePoolView(serverId ?? '', serverId && preset?.teamAcquireDelegated ? preset.controllerPoolId : undefined);
-    const byOthers = preset !== undefined && readPresetManagedBySomebodyElse(preset, controllerShared, poolView?.access?.canManage === true);
-    const mode = useAccountEncryptionMode({ enabled: byOthers });
-    return !byOthers ? false : mode === null ? null : mode === 'e2ee';
-}
-
-/** The same answer after a refused creation; an Account that can't be read counts as no. */
+/** Explains a Full access refusal using the currently selected Preset and Account. */
 export async function readStartsWithoutAccountKey(scope: ServerAccountScope, preset: PresetOrigin, signal: AbortSignal): Promise<boolean> {
     const state = storage.getState();
     const managesPool = state.machinePoolListByServerId[scope.serverId]?.find(({ pool }) => pool.id === preset.controllerPoolId)?.access?.canManage === true;

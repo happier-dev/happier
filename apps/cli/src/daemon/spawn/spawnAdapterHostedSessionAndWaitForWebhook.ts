@@ -3,10 +3,12 @@ import type { TerminalHostHandle } from '@happier-dev/agents';
 import { classifySpawnFailure, spawnFailureMessage, type SpawnFailureLimitsReader } from '@/processes/spawnFailure/classifySpawnFailure';
 
 import { createDefaultTerminalHostAdapterInventory } from '@/integrations/terminal/host/defaultAdapters';
+import type { TerminalHostAdapter } from '@/integrations/terminal/host/_types';
 import { resolveTerminalHostCreationFailure, resolveTerminalHostUnavailableSpawnErrorDetail } from '@/integrations/terminal/host/errors';
 import { buildHappyCliSubprocessLaunchSpec, type HappyCliSubprocessLaunchOptions } from '@/utils/spawnHappyCLI';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { buildTerminalMetadataFromHostHandle } from '@/terminal/runtime/terminalMetadata';
+import { createTerminalLaunchSpec, TERMINAL_ENV_PASSTHROUGH_KEYS } from '@/terminal/host/launchSpec';
 import type { ResolvedTerminalRequest } from '@/terminal/runtime/terminalConfig';
 import {
   createTerminalAttachmentId,
@@ -30,6 +32,7 @@ import type { SessionTrackingKey, TrackedSessionMap } from '@/daemon/sessions/se
 
 export async function spawnAdapterHostedSessionAndWaitForWebhook(params: Readonly<{
   terminalRequest: ResolvedTerminalRequest;
+  admittedAgentManagerAdapter?: TerminalHostAdapter;
   startingMode?: 'terminal' | 'remote';
   directory: string;
   trackedSpawnOptions: SpawnSessionOptions;
@@ -72,19 +75,22 @@ export async function spawnAdapterHostedSessionAndWaitForWebhook(params: Readonl
     return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST, errorMessage: 'Unknown backend target' };
   }
 
-  const inventory = await createDefaultTerminalHostAdapterInventory({
+  const inventory = hostKind === 'agent_manager' ? null : await createDefaultTerminalHostAdapterInventory({
     happyHomeDir: params.happyHomeDir,
     preference: hostKind,
-    ...(hostKind === 'herdr' ? { herdrSessionName: params.terminalRequest.herdr.sessionName,
-      herdrSocketPath: params.terminalRequest.herdr.socketPath } : {}),
+    ...(hostKind === 'herdr' ? {
+      herdrSessionName: params.terminalRequest.herdr.sessionName,
+      herdrSocketPath: params.terminalRequest.herdr.socketPath,
+      herdrBinary: params.terminalRequest.herdr.binary,
+    } : {}),
   });
-  const adapter = inventory.adapters[hostKind];
+  const adapter = hostKind === 'agent_manager' ? params.admittedAgentManagerAdapter : inventory?.adapters[hostKind];
   if (!adapter) {
     await cleanupUnstartedLaunch(params);
     return {
       type: 'error',
       errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
-      errorMessage: (hostKind === 'zellij' ? inventory.zellijUnavailableMessage : undefined)
+      errorMessage: (hostKind === 'zellij' ? inventory?.zellijUnavailableMessage : undefined)
         ?? `${displayName} hosting requires a supported ${displayName} installation on this machine.`,
       errorDetail: { kind: 'terminal_host_unavailable', host: hostKind, reason: 'installation_unavailable' },
     };
@@ -136,16 +142,31 @@ export async function spawnAdapterHostedSessionAndWaitForWebhook(params: Readonl
     ? params.terminalRequest.herdr.sessionName
     : `happier-${agentCommand}-${Date.now()}`;
   let handle: TerminalHostHandle | null = null;
+  let submittingHost = false;
   try {
-    handle = await adapter.createOrAttachHost({
-      sessionName,
-      workingDirectory: params.directory,
-      spawnArgv: [effectiveLaunchSpec.filePath, ...effectiveLaunchSpec.args],
-      spawnEnv: effectiveSpawnEnv,
-      // Hosts strip these names from the launch too, so a name the launch sets itself can't be listed.
-      unsetEnvKeys: params.unsetEnvKeys?.filter(key => !setNames.has(key.toUpperCase())),
-      isolatedEnv: true,
-    });
+    const spawnArgv = [effectiveLaunchSpec.filePath, ...effectiveLaunchSpec.args];
+    const preparedLaunch = hostKind === 'zellij'
+      ? await createTerminalLaunchSpec({
+        workingDirectory: params.directory, spawnArgv, spawnEnv: effectiveSpawnEnv,
+        envPassthroughKeys: TERMINAL_ENV_PASSTHROUGH_KEYS, reportNativeSpawn: true,
+      })
+      : undefined;
+    try {
+      submittingHost = true;
+      handle = await adapter.createOrAttachHost({
+        sessionName,
+        workingDirectory: params.directory,
+        spawnArgv: preparedLaunch?.argv ?? spawnArgv,
+        spawnEnv: effectiveSpawnEnv,
+        ...(preparedLaunch ? { preparedLaunch } : {}),
+        // Hosts strip these names from the launch too, so a name the launch sets itself can't be listed.
+        unsetEnvKeys: params.unsetEnvKeys?.filter(key => !setNames.has(key.toUpperCase())),
+        isolatedEnv: true,
+      });
+    } finally {
+      // The launch-spec owner reports cleanup failures beside the native outcome.
+      await preparedLaunch?.discard().catch(() => undefined);
+    }
     const createdHandle = { ...handle, attachmentId };
     const liveness = await adapter.evaluateLiveness(createdHandle);
     if (!liveness.panePid) throw new Error(`${displayName} did not report the launched runner PID`);
@@ -196,6 +217,9 @@ export async function spawnAdapterHostedSessionAndWaitForWebhook(params: Readonl
     return spawnResult;
   } catch (error) {
     let failure = resolveTerminalHostCreationFailure(error);
+    if (!submittingHost && failure.creationDisposition === 'created_or_uncertain') {
+      failure = { creationDisposition: 'not_created', cleanupIncomplete: false };
+    }
     if (handle) {
       try {
         await adapter.dispose(handle);

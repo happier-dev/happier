@@ -19,7 +19,8 @@ export function renderArtifactHtmlViewer(root: HTMLElement, bundle: ArtifactHtml
     iframe.setAttribute('referrerpolicy', 'no-referrer');
     iframe.setAttribute('credentialless', '');
     iframe.title = title;
-    iframe.style.cssText = 'border:0;width:100%;min-height:80vh;background:white';
+    // No paper of its own: a page that follows light and dark stands on the reader's, a light page brings its white.
+    iframe.style.cssText = 'border:0;width:100%;min-height:80vh';
     iframe.srcdoc = buildArtifactHtmlSrcdoc(bundle, root.ownerDocument, options);
     root.replaceChildren(iframe);
 }

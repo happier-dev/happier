@@ -109,11 +109,20 @@ declare module '*.js' {
     // engines/work-loop.js: one incident all the way round, whole or as the small track (Software factory, /why, use cases).
     export function workLoopHTML(opts?: { compact?: boolean; id?: string }): string;
     export function mountWorkLoop(host: Element): void;
-    // engines/home-tree-html.js: the home page's tree, its rows of logos and the sprite they point into.
+    // engines/home-tree-html.js and engines/tree-mark.js: the home page's tree, its rows of logos and the sprite they point into.
     export const WORKS_WITH: { href: string; items: { name: string; mark: string }[] }[];
     export const TREE_MARKS_URL: string;
     export function treeMarksSVG(): string;
     export function homeTreeHTML(): string;
+    // home/html.js and home/mount.js: Home's scenes, prerendered, then started when they come near.
+    export function scenesHTML(): string;
+    export function mountScenes(root?: ParentNode): void;
+    export function draw(section: Element, html: (words: { id: string; more: string }) => string): void;
+    // A live scene (home/scenes, scenes/<page>): its settled markup, and what moves it in its section.
+    export const html: string;
+    export function mount(section: Element): void;
+    // scenes/scene.js: a scene made of plain HTML, and the loop that moves it.
+    export function timeline(scene: { el: Element; len?: number; still?: number; frame: (t: number, dt: number) => void }): { t: number; redraw: () => void };
     // engines/machine-providers.js (`where`) and engines/model-providers.js (`kind`) name their lists alike.
     export const PROVIDERS: { id: string; name: string; mark: string; where: 'local' | 'server' | 'cloud'; kind: 'frontier' | 'aggregator' | 'local' }[];
     export const OWN_COMPUTERS: { id: string; name: string; mark: string }[];
@@ -140,4 +149,36 @@ declare module '*.js' {
     export const BROWSERS: WorksWithItem[];
     export const SOCIAL: WorksWithItem[];
     export const ANY_ASSISTANT: WorksWithItem;
+    export const ANY_SPEECH: WorksWithItem;
+    export const HOME_HOSTS: WorksWithItem[];
+    export const HOME_MONITORING: WorksWithItem[];
+    export const PICTURES: WorksWithItem[];
+    export const TERMINALS: WorksWithItem[];
+    // engines/model-providers.js, engines/home-tree-html.js, engines/tree-mark.js: more models and the second sheet of logos
+    export const ALSO_MODELS: WorksWithItem[];
+    export const MORE_MARKS_URL: string;
+    export function moreMarksSVG(): string;
+    export function markURL(id: string): string | undefined;
+    // scenes/features-hub: one small drawing per feature page, and the words that find it
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export const EMBLEMS: Record<string, any>;
+    export function emblemHTML(slug: string): string;
+    export function symbolsHTML(slugs: string[]): string;
+    export function spyHTML(items: readonly { slug: string; label: string; hint: string }[]): string;
+    // scenes/integrations/choir.js: one singer for every name on /integrations
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export function choirHTML(groups: readonly any[], urlOf: (id: string) => string | undefined): string;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export function fits(...args: any[]): any;
+    // scenes/stories/cards.js: a use case's world as a small picture
+    export const CARD: number;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export const MOMENTS: Record<string, any>;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export function cardBox(story: any, moment?: any): number[];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export function cardSay(story: any, moment?: any): any;
+    export function cardURL(slug: string): string;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export function cardSVG(card: any): string;
 }

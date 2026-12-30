@@ -4,7 +4,7 @@ import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { resolveDirectJavaScriptRuntimeCommand } from './managedJavaScriptRuntime.js';
+import { resolveDirectJavaScriptRuntimeCommand, resolveHappierScriptRuntimeCommand } from './managedJavaScriptRuntime.js';
 
 function makeExecutableFile(path: string, content: string): void {
   writeFileSync(path, content, 'utf8');
@@ -43,6 +43,15 @@ describe('resolveDirectJavaScriptRuntimeCommand', () => {
         },
         currentExecPath: join(root, 'happier.exe'),
       })).toBe(nodePath);
+      // Windows cannot spawn a .cmd file directly, whether the wrapper was found or named explicitly.
+      for (const processEnv of [
+        { PATH: '', HAPPIER_HOME_DIR: homeDir },
+        { PATH: '', HAPPIER_JS_RUNTIME_PATH: wrapperPath },
+      ]) {
+        expect(resolveHappierScriptRuntimeCommand({
+          isBunRuntime: true, processEnv, currentExecPath: join(root, 'happier.exe'),
+        })).toBe(nodePath);
+      }
     } finally {
       Object.defineProperty(process, 'platform', originalPlatformDescriptor);
       rmSync(root, { recursive: true, force: true });

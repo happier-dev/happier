@@ -209,7 +209,9 @@ export type LinkedIdentityManagementV1 = z.infer<typeof LinkedIdentityManagement
 const AccountEnvelopeRepairCandidatesV1Schema = lazyZodSchema(() => z.object({
   artifacts: z.boolean(),
   tasks: z.boolean(),
+  discussions: z.optional(z.boolean()),
   savedSecrets: z.boolean(),
+  collections: z.optional(z.boolean()),
   machinePresets: z.boolean(),
   teamLabels: z.boolean(),
   sessionMetadataUpgrades: z.optional(z.boolean()),

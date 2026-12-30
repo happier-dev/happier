@@ -4,14 +4,16 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 
+import { WorkflowTriggerBlock } from './WorkflowTriggerBlock';
 import { WorkflowTriggerSection } from './WorkflowTriggerSection';
-import { createWorkflowTriggerIncompleteSeed } from './workflowTriggerStarts';
+import { createWorkflowTriggerIncompleteSeed, REPOSITORY_PULL_REQUEST_EVENT_REF } from './workflowTriggerStarts';
 
 afterEach(standardCleanup);
 
@@ -46,6 +48,26 @@ it.each(['schedule', 'session:turnEnds'])('opens the Settings of a newly added %
   if (start === 'schedule') expect(screen.findHostByTestId('add-start-trigger-runs-on')).not.toBeNull();
 });
 
+it.each(['card', 'sentence'] as const)('sets up a pull request trigger of a repository file with the repository of its checkout (%s)', async (presentation) => {
+  const prefix = presentation === 'sentence' ? 'repo-sentence-add-trigger-menu' : 'repo-triggers-add-menu';
+  function Editor() {
+    const [draft, setDraft] = React.useState<React.ComponentProps<typeof WorkflowTriggerSection>['draft']>({ adds: [], updates: {}, removes: [] });
+    return <WorkflowTriggerSection testIDPrefix="repo" set={null} {...(presentation === 'sentence' ? { presentation } : {})}
+      startContext={{ repositoryFile: { githubRepository: 'acme/shop' } }}
+      draft={draft} onChangeDraft={setDraft} status="ready" onRetry={() => {}}
+      whereTarget={{ machineId: 'target-machine', directory: '/work' }} whereSummary={null} inputs={[]} />;
+  }
+  const screen = await renderScreen(<Editor />);
+  const menu = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === prefix)!;
+  expect(menu().props.items.map((item: { title: string }) => item.title)).toEqual([
+    t('workflows.triggers.card.schedule'), t('workflows.destination.repository.pullRequestStart')]);
+  await act(async () => { menu().props.onOpenChange(true); });
+  await act(async () => { menu().props.onSelect(menu().props.items[1].id); });
+  const block = screen.findAllByType(WorkflowTriggerBlock)[0]!;
+  expect(block.props.initialEventSeed).toEqual({ eventRef: REPOSITORY_PULL_REQUEST_EVENT_REF, setupInput: { repository: 'acme/shop' } });
+  expect(screen.getTextContent()).toContain(t('workflows.destination.repository.pullRequestNote'));
+});
+
 const literal = (value: JsonValue) => ({ kind: 'literal' as const, value });
 const savedQuery = { ownerAccountId: 'data-owner', rowId: 'paid-query', revision: 3 };
 const statement = { operation: 'statement.run', mode: 'read', savedQuery, parameters: [] };
@@ -55,6 +77,7 @@ it.each([
   ['a saved question', 'schedule', DATABASE_STATEMENT_RUN_ACTION_ID_V1, Object.fromEntries(Object.entries(statement).map(([key, value]) => [key, literal(value)]))],
   ['a saved question run by an event', 'session:turnEnds', DATABASE_STATEMENT_RUN_ACTION_ID_V1, Object.fromEntries(Object.entries(statement).map(([key, value]) => [key, literal(value)]))],
   ['a saved question behind Run an Action', 'schedule', 'action.invoke', { action: literal({ pluginId: 'happier.database', localId: 'statement/run' }), input: literal(statement) }],
+  ['a Board digest', 'schedule', REPORTS_BOARD_DIGEST_ACTION_ID_V1, { boardId: literal('board-1') }],
   ['a saved View', 'schedule', 'happier.analytics-views/actions/read', { artifactId: literal('paid-view') }],
   ['the numbers an alert watches', 'schedule', 'happier.analytics-views/actions/read-series', { viewRef: literal(viewRef),
     range: { kind: 'metric_series_range', granularity: 'day', seasonality: 'none', previewDays: 30 } }],
@@ -154,7 +177,8 @@ it('names an unresolved Folder starter after closing its setup (LAB-PARITY D8)',
   } })!;
   const screen = await renderScreen(
     <WorkflowTriggerSection testIDPrefix="folder" set={null} draft={{ adds: [], updates: {}, removes: [] }}
-      onChangeDraft={vi.fn()} status="ready" onRetry={vi.fn()} stepsUnsaved whereTarget={null} whereSummary={null}
+      onChangeDraft={vi.fn()} status="ready" onRetry={vi.fn()} stepsUnsaved
+      whereTarget={{ machineId: 'target-machine', directory: '/work' }} whereSummary={null}
       inputs={[]} incomplete={{ state: incomplete, onChange: vi.fn() }} />,
   );
   const clientId = incomplete.pending[0]!.clientId;
@@ -254,10 +278,17 @@ it.each(['sentence', 'card'] as const)('shows unsaved Folder activation beside a
       whereTarget={null} whereSummary={null} inputs={[]} />;
   }
   const screen = await renderScreen(<Editor />);
+  const headline = t('workflows.triggers.summary.eventClause.folderFileArrived');
   if (presentation === 'sentence') {
+    const start = screen.findAll(node => node.props.testID === 'staged-sentence-trigger:new:inbox-start'
+      && typeof node.props.label === 'string')[0];
+    expect(start?.props.label).toBe(headline);
     await screen.pressByTestIdAsync('staged-sentence-trigger:new:inbox-detail');
   }
   const row = 'staged-trigger:new:inbox';
+  const start = screen.findAll(node => node.props.testID === `${row}-starts`
+    && typeof node.props.onSelect === 'function')[0];
+  expect(start?.props.selectedLabel).toBe(headline);
   const toggle = () => screen.findAll(node => node.props.testID === `${row}-toggle`
     && typeof node.props.onValueChange === 'function')[0]!;
   expect(toggle().props.value).toBe(true);

@@ -117,7 +117,11 @@ export type SessionOrganizationDomain = {
     deleteSessionOrganizationTagOptimistic: (serverId: string, tagId: string) => string;
     upsertSessionOrganizationLabelOptimistic: (serverId: string, label: UiSessionOrganizationLabel) => string;
     deleteSessionOrganizationLabelOptimistic: (serverId: string, labelKind: UiSessionOrganizationLabel['labelKind'], scopeKey: string) => string;
-    applySessionOrganizationOrderEntriesOptimistic: (serverId: string, entries: readonly SessionOrganizationOrderEntry[]) => string;
+    applySessionOrganizationOrderEntriesOptimistic: (
+        serverId: string,
+        entries: readonly SessionOrganizationOrderEntry[],
+        scope: Pick<SessionOrganizationOrderEntry, 'scopeKind' | 'scopeKey'>,
+    ) => string;
     confirmSessionOrganizationFolderDelete: (serverId: string, recordId: string, deletedFolderIds: readonly string[], assignmentTargetFolderId: string | null, assignmentTargetFolderKey?: string | null) => void;
     reconcileSessionOrganizationTagDelete: (serverId: string, tagId: string) => void;
     rollbackSessionOrganizationOptimistic: (recordId: string) => void;
@@ -550,19 +554,27 @@ function replaceRequestedTagAssignments(
     for (const sessionId of requestedSessionIds ?? []) {
         entries.set(buildSessionOrganizationSessionKey(serverId, sessionId), { sessionId, tagIds: [] });
     }
-    for (const assignment of assignments) {
-        entries.set(buildSessionOrganizationSessionKey(serverId, assignment.sessionId), assignment);
-    }
     const requestedTags = new Set(
         (requestedTagIds ?? [])
             .map((tagId) => String(tagId ?? '').trim())
             .filter(Boolean),
     );
+    for (const assignment of assignments) {
+        const key = buildSessionOrganizationSessionKey(serverId, assignment.sessionId);
+        if (entries.has(key) || requestedTags.size === 0) {
+            entries.set(key, assignment);
+            continue;
+        }
+        // A tag-only hit contains only memberships in the requested tag set.
+        // Preserve the order of existing memberships that still hold.
+        const returnedTags = new Set(assignment.tagIds);
+        const retainedTags = (current[key]?.tagIds ?? []).filter(tagId =>
+            !requestedTags.has(tagId) || returnedTags.delete(tagId));
+        entries.set(key, { sessionId: assignment.sessionId, tagIds: [...retainedTags, ...returnedTags] });
+    }
     if (requestedTags.size > 0) {
-        const returnedKeys = new Set(assignments.map((assignment) => buildSessionOrganizationSessionKey(serverId, assignment.sessionId)));
         for (const [key, assignment] of Object.entries(current)) {
             if (key !== buildSessionOrganizationSessionKey(serverId, assignment.sessionId)
-                || returnedKeys.has(key)
                 || entries.has(key)) continue;
             const filtered = assignment.tagIds.filter((tagId) => !requestedTags.has(tagId));
             if (filtered.length !== assignment.tagIds.length) {
@@ -820,6 +832,53 @@ function rebaseRemainingOptimisticRecords<S extends SessionOrganizationDomain>(
     } as Partial<S>;
 }
 
+function reconcileFolderAssignmentRead(
+    state: SessionOrganizationDomain,
+    serverId: string,
+    read: (current: Record<string, SessionOrganizationFolderAssignmentEntry>) => Record<string, SessionOrganizationFolderAssignmentEntry>,
+) {
+    const map = 'sessionOrganizationFolderAssignmentsBySessionKey';
+    const current = state[map];
+    let optimisticRecords = state.sessionOrganizationOptimisticRecords;
+    const pending = new Map<string, {
+        oldest: SessionOrganizationOptimisticRecord;
+        baseline: SessionOrganizationFolderAssignmentEntry | undefined;
+    }>();
+    // Records are inserted in write order. Follow each chain back from the visible assignment.
+    // A reply already superseded by a newer confirmed value no longer owns the visible row.
+    for (const record of Object.values(optimisticRecords).reverse()) {
+        const optimistic = record.after[map];
+        if (record.serverId !== serverId || !optimistic) continue;
+        for (const [key, assignment] of Object.entries(optimistic)) {
+            const later = pending.get(key);
+            if (!sameStrictJsonValue(later ? later.baseline : current[key], assignment)) continue;
+            pending.set(key, { oldest: record, baseline: record.before[map]?.[key] });
+        }
+    }
+    if (!pending.size) return { folderAssignments: read(current), optimisticRecords };
+
+    const baseline = { ...current };
+    for (const [key, { baseline: assignment }] of pending) {
+        if (assignment) baseline[key] = assignment;
+        else delete baseline[key];
+    }
+    // Scoped reads determine which assignments to clear from the confirmed folders.
+    const refreshed = read(baseline);
+    if (refreshed === baseline) return { folderAssignments: current, optimisticRecords };
+
+    const visible = { ...refreshed };
+    for (const [key, { oldest, baseline: previous }] of pending) {
+        visible[key] = current[key]!;
+        if (sameStrictJsonValue(previous, refreshed[key])) continue;
+        if (optimisticRecords === state.sessionOrganizationOptimisticRecords) optimisticRecords = { ...optimisticRecords };
+        optimisticRecords[oldest.id] = {
+            ...oldest,
+            before: { ...oldest.before, [map]: setRecordValue(oldest.before[map] ?? {}, key, refreshed[key]) },
+        };
+    }
+    return { folderAssignments: finalizeReplacedRecord(current, visible), optimisticRecords };
+}
+
 export function createSessionOrganizationDomain<S extends SessionOrganizationDomain>({
     set,
     get,
@@ -829,16 +888,16 @@ export function createSessionOrganizationDomain<S extends SessionOrganizationDom
 }): SessionOrganizationDomain {
     const applyFolderAssignments = (serverId: string, assignments: readonly SessionFolderAssignment[]) => {
         set((state) => {
-            const nextAssignments = mergeRecordEntries(
-                state.sessionOrganizationFolderAssignmentsBySessionKey,
-                assignments.map((assignment) => [
-                    buildSessionOrganizationSessionKey(serverId, assignment.sessionId),
-                    assignment,
-                ] as const),
+            const { folderAssignments, optimisticRecords } = reconcileFolderAssignmentRead(state, serverId, current =>
+                mergeRecordEntries(current, assignments.map(assignment => [
+                    buildSessionOrganizationSessionKey(serverId, assignment.sessionId), assignment,
+                ] as const)),
             );
-            if (nextAssignments === state.sessionOrganizationFolderAssignmentsBySessionKey) return state;
+            if (folderAssignments === state.sessionOrganizationFolderAssignmentsBySessionKey
+                && optimisticRecords === state.sessionOrganizationOptimisticRecords) return state;
             return {
-                sessionOrganizationFolderAssignmentsBySessionKey: nextAssignments,
+                sessionOrganizationFolderAssignmentsBySessionKey: folderAssignments,
+                sessionOrganizationOptimisticRecords: optimisticRecords,
             } as Partial<S>;
         });
     };
@@ -937,13 +996,9 @@ export function createSessionOrganizationDomain<S extends SessionOrganizationDom
                         uiSnapshot.folders.map((folder) => [folder.folderId, folder] as const),
                         (folder) => folder.folderId,
                     );
-                const folderAssignments = replaceRequestedAssignments(
-                    state.sessionOrganizationFolderAssignmentsBySessionKey,
-                    serverId,
-                    options?.assignmentSessionIds,
-                    options?.folderIds,
-                    uiSnapshot.folderAssignments,
-                    options?.includeAllFolderAssignments,
+                const { folderAssignments, optimisticRecords } = reconcileFolderAssignmentRead(state, serverId, current =>
+                    replaceRequestedAssignments(current, serverId, options?.assignmentSessionIds, options?.folderIds,
+                        uiSnapshot.folderAssignments, options?.includeAllFolderAssignments),
                 );
                 const tags = options?.includeTags === false
                     ? state.sessionOrganizationTagsByTagKey
@@ -998,6 +1053,7 @@ export function createSessionOrganizationDomain<S extends SessionOrganizationDom
                     && appearanceSupport === state.sessionOrganizationSessionAppearancesSupportedByServerId
                     && folders === state.sessionOrganizationFoldersByFolderKey
                     && folderAssignments === state.sessionOrganizationFolderAssignmentsBySessionKey
+                    && optimisticRecords === state.sessionOrganizationOptimisticRecords
                     && tags === state.sessionOrganizationTagsByTagKey
                     && tagAssignments === state.sessionOrganizationTagAssignmentsBySessionKey
                     && labels === state.sessionOrganizationLabelsByLabelKey
@@ -1014,6 +1070,7 @@ export function createSessionOrganizationDomain<S extends SessionOrganizationDom
                     sessionOrganizationSessionAppearancesSupportedByServerId: appearanceSupport,
                     sessionOrganizationFoldersByFolderKey: folders,
                     sessionOrganizationFolderAssignmentsBySessionKey: folderAssignments,
+                    sessionOrganizationOptimisticRecords: optimisticRecords,
                     sessionOrganizationTagsByTagKey: tags,
                     sessionOrganizationTagAssignmentsBySessionKey: tagAssignments,
                     sessionOrganizationOrderEntriesByScopeKey: orderEntries,
@@ -1069,19 +1126,13 @@ export function createSessionOrganizationDomain<S extends SessionOrganizationDom
         setSessionOrganizationFolderAssignmentOptimistic: (serverId, sessionId, folderId) => {
             const key = buildSessionOrganizationSessionKey(serverId, sessionId);
             const state = get();
-            const afterAssignments = setRecordValue(
-                state.sessionOrganizationFolderAssignmentsBySessionKey,
-                key,
-                { sessionId, folderId },
-            );
+            const previous = state.sessionOrganizationFolderAssignmentsBySessionKey[key];
+            const assignment = { sessionId, folderId };
+            const afterAssignments = setRecordValue(state.sessionOrganizationFolderAssignmentsBySessionKey, key, assignment);
             const record = createOptimisticRecord({
                 serverId,
-                before: {
-                    sessionOrganizationFolderAssignmentsBySessionKey: state.sessionOrganizationFolderAssignmentsBySessionKey,
-                },
-                after: {
-                    sessionOrganizationFolderAssignmentsBySessionKey: afterAssignments,
-                },
+                before: { sessionOrganizationFolderAssignmentsBySessionKey: previous ? { [key]: previous } : {} },
+                after: { sessionOrganizationFolderAssignmentsBySessionKey: { [key]: assignment } },
             });
             set((current) => ({
                 ...addOptimisticRecord(current, record),
@@ -1202,13 +1253,13 @@ export function createSessionOrganizationDomain<S extends SessionOrganizationDom
             }) as Partial<S>);
             return record.id;
         },
-        applySessionOrganizationOrderEntriesOptimistic: (serverId, entries) => {
+        applySessionOrganizationOrderEntriesOptimistic: (serverId, entries, scope) => {
             const state = get();
             const afterOrderEntries = replaceOrderEntries(
                 state.sessionOrganizationOrderEntriesByScopeKey,
                 serverId,
                 entries,
-                { orderScopes: entries[0] ? [{ scopeKind: entries[0].scopeKind, scopeKey: entries[0].scopeKey }] : [] },
+                { orderScopes: [scope] },
             );
             const record = createOptimisticRecord({
                 serverId,

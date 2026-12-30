@@ -21,7 +21,7 @@ import { ProfilesList } from '@/components/profiles/ProfilesList';
 import { useDeleteAiLaunchProfile, useProfileFavoriteIdsMutable } from '@/sync/store/settingsWriters';
 import { SecretRequirementModal, type SecretRequirementModalResult } from '@/components/secrets/requirements';
 import { useUsableSavedSecrets } from '@/components/secrets/useSavedSecretCatalog';
-import { getSecretSatisfaction } from '@/utils/secrets/secretSatisfaction';
+import { getStrictProfileSecretSatisfaction } from '@/utils/secrets/strictProfileSecretSource';
 import { useMachineEnvPresence } from '@/hooks/machine/useMachineEnvPresence';
 import { getActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { PopoverScope } from '@/components/ui/popover';
@@ -78,6 +78,7 @@ export default React.memo(function ProfilePickerScreen() {
         || secretRequirementResultId.trim(),
     );
     const spawnServerId = resolveSpawnServerRouteParam(params.spawnServerId);
+    const machineEnvPresenceServerId = spawnServerId ?? getActiveServerId();
     const profilePreviewRequest = React.useRef<AbortController | null>(null);
     useFocusEffect(React.useCallback(() => () => {
         profilePreviewRequest.current?.abort();
@@ -255,7 +256,7 @@ export default React.memo(function ProfilePickerScreen() {
             if (result.action === 'cancel') return;
 
             if (result.action === 'useMachine') {
-                // Explicit choice: prefer machine key (do not auto-apply defaults in parent).
+                // There is no Preset binding for this requirement.
                 setParamsOnPreviousAndClose({ profileId: profile.id, secretId: '' });
                 return;
             }
@@ -287,16 +288,17 @@ export default React.memo(function ProfilePickerScreen() {
                 secretEnvVarName: requiredSecretName,
                 secretEnvVarNames: requiredSecretNames,
                 machineId: machineId ?? null,
+                machineServerId: machineEnvPresenceServerId,
                 defaultSecretId: secretBindingsByProfileId[profile.id]?.[requiredSecretName] ?? null,
                 defaultSecretIdByEnvVarName: secretBindingsByProfileId[profile.id] ?? null,
                 allowManage: true,
-                allowSessionOnly: true,
+                strictLaunch: true,
                 onResolve: handleResolve,
             },
             onRequestClose: () => handleResolve({ action: 'cancel' }),
             closeOnBackdrop: true,
         });
-    }, [dataId, machineId, params.draftId, params.newSessionHostDraftId, roundTripBackendParams, router, secretBindingsByProfileId, setParamsOnPreviousAndClose, setSecretBindingsByProfileId, spawnServerId]);
+    }, [dataId, machineEnvPresenceServerId, machineId, params.draftId, params.newSessionHostDraftId, roundTripBackendParams, router, secretBindingsByProfileId, setParamsOnPreviousAndClose, setSecretBindingsByProfileId, spawnServerId]);
 
     const handleProfilePress = React.useCallback(async (profile: AIBackendProfile) => {
         profilePreviewRequest.current?.abort();
@@ -328,7 +330,7 @@ export default React.memo(function ProfilePickerScreen() {
             }
         }
 
-        const satisfaction = getSecretSatisfaction({
+        const satisfaction = getStrictProfileSecretSatisfaction({
             profile,
             secrets,
             defaultBindings: secretBindingsByProfileId[profileId] ?? null,
@@ -340,14 +342,14 @@ export default React.memo(function ProfilePickerScreen() {
         if (requiredSecretNames.length === 1) {
             const only = requiredSecretNames[0]!;
             const item = satisfaction.items.find((i) => i.envVarName === only) ?? null;
-            if (item?.satisfiedBy === 'defaultSaved' && item.savedSecretId) {
+            if (satisfaction.isSatisfied && item?.satisfiedBy === 'defaultSaved' && item.savedSecretId) {
                 setParamsOnPreviousAndClose({ profileId, secretId: item.savedSecretId });
                 return;
             }
         }
 
         if (!satisfaction.isSatisfied) {
-            const missing = satisfaction.items.find((i) => i.required && !i.isSatisfied)?.envVarName ?? null;
+            const missing = satisfaction.items.find((i) => !i.isSatisfied)?.envVarName ?? null;
             if (missing) {
                 await openSecretModal(profile, missing);
                 return;
@@ -367,20 +369,22 @@ export default React.memo(function ProfilePickerScreen() {
         return Array.from(names);
     }, [profiles]);
 
-    const activeServerId = getActiveServerId();
-    const machineEnvPresenceServerId = spawnServerId ?? activeServerId;
     const machineEnvPresence = useMachineEnvPresence(machineId ?? null, allRequiredSecretNames, { ttlMs: 5 * 60_000, serverId: machineEnvPresenceServerId });
 
     const getSecretMachineEnvOverride = React.useCallback((profile: AIBackendProfile) => {
-        const required = getRequiredSecretEnvVarNames(profile);
-        if (required.length === 0) return null;
-        if (!machineId) return null;
-        if (!machineEnvPresence.isPreviewEnvSupported) return null;
+        const satisfaction = getStrictProfileSecretSatisfaction({
+            profile,
+            secrets,
+            defaultBindings: secretBindingsByProfileId[profile.id] ?? null,
+            machineEnvReadyByName: Object.fromEntries(
+                Object.entries(machineEnvPresence.meta ?? {}).map(([name, value]) => [name, value?.isSet === true]),
+            ),
+        });
         return {
-            isReady: required.every((name) => Boolean(machineEnvPresence.meta[name]?.isSet)),
+            isReady: satisfaction.isSatisfied,
             isLoading: machineEnvPresence.isLoading,
         };
-    }, [machineEnvPresence.isLoading, machineEnvPresence.isPreviewEnvSupported, machineEnvPresence.meta, machineId]);
+    }, [machineEnvPresence.isLoading, machineEnvPresence.meta, secretBindingsByProfileId, secrets]);
 
     const handleDefaultEnvironmentPress = React.useCallback(() => {
         setParamsOnPreviousAndClose({ profileId: '' });
@@ -426,6 +430,7 @@ export default React.memo(function ProfilePickerScreen() {
     }, [openProfileCreate]);
 
     const handleDeleteProfile = React.useCallback((profile: AIBackendProfile) => {
+        const reviewed = profiles.find(entry => entry.id === profile.id);
         Modal.alert(
             t('profiles.delete.title'),
             t('profiles.delete.message', { name: profile.name }),
@@ -436,7 +441,7 @@ export default React.memo(function ProfilePickerScreen() {
                     style: 'destructive',
                     onPress: async () => {
                         try {
-                            await deleteAiLaunchProfile(profile.id);
+                            await deleteAiLaunchProfile(profile.id, reviewed, { confirmed: true });
                             if (selectedId === profile.id) setParamsOnPreviousAndClose({ profileId: '' });
                         } catch (error) {
                             Modal.alert(
@@ -448,7 +453,7 @@ export default React.memo(function ProfilePickerScreen() {
                 },
             ],
         );
-    }, [deleteAiLaunchProfile, selectedId, setParamsOnPreviousAndClose]);
+    }, [deleteAiLaunchProfile, profiles, selectedId, setParamsOnPreviousAndClose]);
 
     const handleBackPress = React.useCallback(() => {
         navigation.goBack();
@@ -487,33 +492,19 @@ export default React.memo(function ProfilePickerScreen() {
                     includeAddProfileRow
                     onAddProfilePress={handleAddProfile}
                     machineId={machineId ?? null}
-                    getSecretOverrideReady={(profile) => {
-                        const requiredSecretNames = getRequiredSecretEnvVarNames(profile);
-                        if (requiredSecretNames.length === 0) return false;
-                        const satisfaction = getSecretSatisfaction({
-                            profile,
-                            secrets,
-                            defaultBindings: secretBindingsByProfileId[profile.id] ?? null,
-                            machineEnvReadyByName: null,
-                        });
-                        if (!satisfaction.isSatisfied) return false;
-                        const required = satisfaction.items.filter((i) => i.required);
-                        if (required.length == 0) return false;
-                        return required.some((i) => i.satisfiedBy !== 'machineEnv');
-                    }}
                     getSecretMachineEnvOverride={getSecretMachineEnvOverride}
                     onEditProfile={(p) => openProfileEdit(p.id)}
                     onDuplicateProfile={(p) => openProfileDuplicate(p.id)}
                     onDeleteProfile={handleDeleteProfile}
                     onSecretBadgePress={(profile) => {
-                        const missing = getSecretSatisfaction({
+                        const missing = getStrictProfileSecretSatisfaction({
                             profile,
                             secrets,
                             defaultBindings: secretBindingsByProfileId[profile.id] ?? null,
                             machineEnvReadyByName: machineEnvPresence.meta
                                 ? Object.fromEntries(Object.entries(machineEnvPresence.meta).map(([k, v]) => [k, Boolean(v?.isSet)]))
                                 : null,
-                        }).items.find((i) => i.required && !i.isSatisfied)?.envVarName ?? null;
+                        }).items.find((i) => !i.isSatisfied)?.envVarName ?? null;
                         openSecretModal(profile, missing ?? (getRequiredSecretEnvVarNames(profile)[0] ?? ''));
                     }}
                 />

@@ -7,7 +7,9 @@ import type { ApprovalPresentationContext, PreNormalizedActionSpec } from './def
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1, DiscussionCreateInputV1Schema, type DiscussionActionInputSchemasV1, type DiscussionActionOutputSchemasV1 } from '../../discussions/actions.js';
 import type { DiscussionActionIdV1 } from '../../discussions/actionIds.js';
 import { DISCUSSION_HTTP_PATHS_V1 } from '../../discussions/api.js';
-import { readDiscussionMessagePartsV1 } from '../../discussions/content.js';
+import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
+import { isDiscussionTaskReturnLocalId, readDiscussionMessagePartsV1, readDiscussionReturnedEditions, readReturnedTaskEditionPart } from '../../discussions/content.js';
+import { SessionExecutionTargetV1Schema } from '../../sessions/creation/sessionExecutionTargetV1.js';
 import { DISCUSSION_ARCHIVE_CLI_PROJECTION, DISCUSSION_CREATE_CLI_PROJECTION, DISCUSSION_GET_CLI_PROJECTION, DISCUSSION_LIST_CLI_PROJECTION, DISCUSSION_POST_CLI_PROJECTION, DISCUSSION_READ_CLI_PROJECTION, DISCUSSION_READ_STATE_SET_CLI_PROJECTION, DISCUSSION_RENAME_CLI_PROJECTION, DISCUSSION_RESTORE_CLI_PROJECTION } from './discussionCli.js';
 
 function isMountedCanvasDiscussionWithoutInvitations(input: unknown): boolean {
@@ -26,12 +28,12 @@ function isCanvasDiscussionWithoutMentions(input: unknown): boolean {
   return !readDiscussionMessagePartsV1(DiscussionCreateInputV1Schema.parse(input).firstMessage.content).some(part => part.t === 'mention');
 }
 
-/** The person's own answer on a design comment. Mentioning a Session starts work, so that still asks. */
-function isMountedCanvasCommentReplyWithoutSessions(input: unknown): boolean {
+/** The person's own written answer in a mounted page. Naming a Session to work on it still asks. */
+function isMountedReplyWithoutSessions(input: unknown): boolean {
   const parsed = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.reply'].safeParse(input);
   if (!parsed.success) return false;
   const { content, mentionedSessionIds } = parsed.data;
-  return 'kind' in content && content.kind === 'canvas_node_comment' && !mentionedSessionIds?.length
+  return (!('kind' in content) || content.kind === 'canvas_node_comment') && !mentionedSessionIds?.length
     && !readDiscussionMessagePartsV1(content).some(part => part.t === 'mention' && part.participant.kind === 'session');
 }
 
@@ -46,17 +48,27 @@ function presentDiscussionReply(input: unknown, context?: ApprovalPresentationCo
   } : {}) };
 }
 
-/** What a second opinion does, for the person approving it: who is asked, about what, and who can read the source from then on. */
-function presentSecondOpinion(input: unknown) {
-  const { question, title, source, reviewers, participants, confirmedPreview } = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.second_opinion.start'].parse(input);
+/** The approval shows who is asked, who joins the Discussion, and who gains access to the source. */
+function presentSecondOpinion(input: unknown, context?: ApprovalPresentationContext) {
+  const { question, title, source, selectedQuote, reviewers, participants, confirmedPreview } = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.second_opinion.start'].parse(input);
+  if (context?.settlement) return { question };
   const sessions = reviewers.flatMap(({ selection }) => selection.kind === 'session' ? [selection.session.sessionId] : []);
-  const started = reviewers.flatMap<unknown>(({ selection }) => selection.kind === 'agent' ? [selection.choice] : selection.kind === 'model' ? [selection.launch] : []);
+  const started = reviewers.flatMap<unknown>(({ selection }) => {
+    if (selection.kind === 'model') return [selection.launch];
+    if (selection.kind !== 'agent') return [];
+    const { executionTarget, directory } = selection.placement;
+    return [{ ...selection.choice, executionTarget, ...(directory.kind === 'path' ? { folderPath: directory.path } : {}) }];
+  });
+  const addedPeople = confirmedPreview?.additionalDiscussionAccountIds ?? [];
   const newReaders = confirmedPreview ? [...new Set([...confirmedPreview.missingDiscussionSourceAccountIds,
     ...confirmedPreview.reviewers.flatMap(reviewer => reviewer.missingSourceAccountIds)])] : [];
+  const quote = selectedQuote ?? (source.kind === 'doc_passage' ? source.passage.quote : undefined);
   return { question, title,
-    ...(source.kind === 'session' ? { sourceSession: source.message.session.sessionId } : { sourceDoc: source.passage.ref.artifactId, quote: source.passage.quote }),
+    ...(source.kind === 'session' ? { sourceSession: source.message.session.sessionId } : { sourceDoc: source.passage.ref.artifactId }),
+    ...(quote !== undefined ? { quote } : {}),
     ...(sessions.length > 0 ? { reviewerSessions: sessions } : {}), ...(started.length > 0 ? { reviewers: started } : {}),
     ...(participants?.length ? { participants } : {}),
+    ...(addedPeople.length > 0 ? { addedPeople: addedPeople.map(accountId => ({ kind: 'account' as const, accountId })) } : {}),
     ...(newReaders.length > 0 ? { newReaders: newReaders.map(accountId => ({ kind: 'account' as const, accountId })) } : {}) };
 }
 
@@ -139,10 +151,31 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
       { path: 'retry', title: 'Retained retry identities', widget: 'json', required: true },
       { path: 'confirmedPreview', title: 'Confirmed access preview', widget: 'json' },
     ] },
-    approvalPresentation: { projectInput: presentSecondOpinion,
-      referenceForField: (path, value) => typeof value !== 'string' ? undefined
-        : path === 'sourceSession' || path.startsWith('reviewerSessions') ? { kind: 'session', id: value }
-          : path === 'sourceDoc' ? { kind: 'artifact', id: value } : undefined,
+    approvalPresentation: { projectInput: presentSecondOpinion, retainInputOnSettlement: true,
+      inputSchema: lazyZodSchema(() => {
+        const { question, title, participants } = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.second_opinion.start'].shape;
+        return z.strictObject({
+          question,
+          title: z.optional(title),
+          sourceSession: z.optional(z.string()),
+          sourceDoc: z.optional(z.string()),
+          quote: z.optional(z.string()),
+          reviewerSessions: z.optional(z.array(z.string())),
+          reviewers: z.optional(z.array(z.json())),
+          participants,
+          addedPeople: participants,
+          newReaders: participants,
+        });
+      }),
+      referenceForField: (path, value) => {
+        if (path === 'reviewers.[].executionTarget') {
+          const target = SessionExecutionTargetV1Schema.safeParse(value);
+          if (target.success) return { kind: 'machine', id: target.data.machineId, serverId: target.data.serverId, unavailableWithoutName: true };
+        }
+        if (typeof value !== 'string') return undefined;
+        if (path === 'sourceSession' || path.startsWith('reviewerSessions')) return { kind: 'session', id: value };
+        return path === 'sourceDoc' ? { kind: 'artifact', id: value } : undefined;
+      },
       inputHints: { fields: [
         { path: 'question', title: 'Question', widget: 'textarea' },
         { path: 'sourceSession', title: 'About an answer in', widget: 'text' },
@@ -150,7 +183,10 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
         { path: 'quote', title: 'Passage', widget: 'textarea' },
         { path: 'reviewerSessions', title: 'Asks', widget: 'json' },
         { path: 'reviewers', title: 'Starts and asks', widget: 'json' },
+        { path: 'reviewers.[].executionTarget', title: 'Computer', widget: 'text' },
+        { path: 'reviewers.[].folderPath', title: 'Folder path', widget: 'text' },
         { path: 'participants', title: 'People asked', widget: 'json' },
+        { path: 'addedPeople', title: 'Added to the Discussion', widget: 'json' },
         { path: 'newReaders', title: 'Can read the source from now on', widget: 'json' },
         { path: 'title', title: 'Discussion title', widget: 'text' },
       ] } },
@@ -190,6 +226,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
         { path: 'cursor', title: 'Page cursor', widget: 'text' },
         { path: 'limit', title: 'Page size', widget: 'integer' },
         { path: 'anchorTask', title: 'Task reference', widget: 'json' },
+        { path: 'scope', title: 'Show', widget: 'select', options: [{ value: 'myWork', label: 'Only my work' }] },
       ],
     },
     outputSchema: DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1['discussion.list'],
@@ -321,6 +358,35 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'discussion.post', executionPlacement: 'account', approvalPolicy: { uiConfirmation: 'direct' }, approval: {result: 'optional',flow: 'deferred'},
+    approvalNarrowing: {
+      narrow(original, choice) {
+        const post = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.post'].safeParse(original);
+        const { reviewedAudience, omittedEditionIds, ...extra } = readRecord(choice);
+        if (!post.success || !('discussionId' in post.data) || !isDiscussionTaskReturnLocalId(post.data.localId)
+          || typeof reviewedAudience !== 'string') return null;
+        // The approval owner persists the validated operands and replays this narrowing on read.
+        const content = post.data.content;
+        const editions = new Set(readDiscussionReturnedEditions(content).map(edition => edition.artifactId));
+        const rechecking = Object.keys(extra).length > 0;
+        const retained = rechecking ? DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.post'].safeParse({ ...extra, reviewedAudience }) : null;
+        if (retained && (!retained.success || omittedEditionIds !== undefined)) return null;
+        const retainedIds = retained?.success ? new Set(readDiscussionReturnedEditions(retained.data.content).map(edition => edition.artifactId)) : null;
+        const omissions = retainedIds ? [...editions].filter(id => !retainedIds.has(id)) : omittedEditionIds ?? [];
+        if (!Array.isArray(omissions) || omissions.some(id => typeof id !== 'string' || !editions.has(id))) return null;
+        const omitted = new Set<string>(omissions);
+        const narrowed = omitted.size && 'parts' in content
+          ? { ...content, parts: content.parts.filter(part => {
+              const edition = readReturnedTaskEditionPart(part);
+              return !edition || !omitted.has(edition.artifactId);
+            }) }
+          : content;
+        const { reviewedAudience: _originalReceipt, ...preview } = readRecord({ ...post.data, content: narrowed });
+        if (rechecking && !sameStrictJsonValue(preview, extra)) return null;
+        const reviewed = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.post'].safeParse({ ...preview, reviewedAudience });
+        if (!reviewed.success || readRecord(reviewed.data).reviewedAudience !== reviewedAudience) return null;
+        return reviewed.data;
+      },
+    },
     titleKey: "actionPresentation.titles.session_discussion_post",
     title: 'Post a discussion message',
     description: 'Post one authored message to a human discussion. To ask @Bot in a room, include a mention part in content with the participant’s exact Session id. The room’s answer policy controls delivery. Every currently admitted Discussion reader sees the message. An Agent posts under its own authenticated execution Account with visible “via agent” attribution; it never posts as the person who asked. Pair attachment leaves in content with attachmentSources: [{blobId,path}], using absolute file paths on the invoking Machine. The host verifies size and SHA-256 and uploads through the same admitted writer.',
@@ -451,7 +517,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'discussion.reply', executionPlacement: 'account',
-    approvalPolicy: { uiConfirmation: 'direct', mountedHostedUiDirect: isMountedCanvasCommentReplyWithoutSessions }, approval: { result: 'optional', flow: 'deferred' },
+    approvalPolicy: { uiConfirmation: 'direct', mountedHostedUiDirect: isMountedReplyWithoutSessions }, approval: { result: 'optional', flow: 'deferred' },
     title: 'Reply in a discussion',
     description: 'Reply to one committed message in this Discussion through the same admitted message writer. A reply to an Agent-produced message can address that participant and start a turn, subject to its answer policy and current delivery admission. Replying grants no source access or additional authority. Attachment leaves accept attachmentSources: [{blobId,path}], using absolute file paths on the invoking Machine and the same verified upload as discussion.post.',
     safety: 'danger', sideEffectClass: 'danger', changesAccount: false, placements: [],
@@ -660,8 +726,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     cli: { acceptsServerId: true, commands: [{ path: ['discussions', 'access', 'grants', 'set'], positionals: ['discussionId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'discussion.access.grants.remove', executionPlacement: 'account', approval: { result: 'optional', flow: 'deferred' },
-    irreversible: true,
+    id: 'discussion.access.grants.remove', executionPlacement: 'account', approvalPolicy: { uiConfirmation: 'direct' }, approval: { result: 'optional', flow: 'deferred' },
     title: 'Remove discussion sharing',
     description: 'Remove an explicit resource grant through the same shared resource grant owner and current access checks.',
     safety: 'danger', sideEffectClass: 'write', changesAccount: true, placements: [],

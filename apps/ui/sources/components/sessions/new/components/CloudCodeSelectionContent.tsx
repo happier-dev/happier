@@ -7,21 +7,15 @@ import type { SessionProjectFilesSourceV1 } from '@happier-dev/protocol/sessions
 import { ProjectsListOutputV1Schema } from '@happier-dev/protocol/projects/projectListProjectionV1';
 import { MANAGED_GITHUB_APP_CLONE_SOURCES_LIST_ACTION_ID_V1, ManagedGitHubAppCloneSourcesOutputV1Schema,
     type GitHubAppCloneSelectionV1 } from '@happier-dev/protocol/identity/githubApps';
-import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { ScmCredentialFreeRepositorySelectorV1Schema } from '@happier-dev/protocol/scm/repositoryClone';
-import { GITHUB_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
-import { GITHUB_REPOSITORY_DIRECTORY_ACTION_ID_V1, GithubRepositoryDirectoryResultV1Schema,
-    GITHUB_SCM_HOSTING_PROVIDER_ID } from '@happier-dev/plugins-scm-github/repository-directory';
 import { SelectionList, resolvePopoverSelectionListHeightBehavior, type SelectionListSectionDescriptor, type SelectionListStep } from '@/components/ui/selectionList';
-import { SelectionListSectionFailure } from '@/components/ui/selectionList/selectionListSectionFailure';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { t } from '@/text';
-import { useActiveServerAccountScope, useLaunchSelectionMachines, useProfile } from '@/sync/store/hooks';
+import { useActiveServerAccountScope, useLaunchSelectionMachines } from '@/sync/store/hooks';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import { selectConnectedMetadataLabels, useConnectedMetadataCatalog } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
-import { useScopedConnectedAccounts } from '@/hooks/server/connectedServices/useScopedConnectedAccounts';
+import { filterConnectedGithubAccounts, githubRepositorySelector, readGithubRepositoryDirectory, repositoryDirectoryFailure, useConnectedGithubAccounts } from '@/components/projects/sources/githubRepositoryDirectory';
 import { presentQualifiedConnectedAccountTarget } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 import { useProjectSources } from '@/components/projects/sources/useProjectSources';
 import { useProjectAccountWorkspaceRefs } from '@/sync/domains/workspaces/projectAccountRows';
@@ -70,11 +64,6 @@ const styles = StyleSheet.create((theme) => ({
 
 type PickerRenderProps = CloudCodePickerProps & Readonly<{ maxHeight: number; onRequestClose: () => void }>;
 
-function directoryFailure(code: string | undefined) {
-    const cause = code ?? 'repository_directory_unavailable';
-    return new SelectionListSectionFailure({ hint: t('errors.errorWithCode', { message: t('common.error'), code: cause }), causeKey: cause });
-}
-
 function CloudCodeAddressEntry(props: Readonly<{ scope: ServerAccountScope; onResolved: (choice: CloudCodeRepositoryChoice) => void }>) {
     const [address, setAddress] = React.useState('');
     const onResolved = React.useCallback((source: ScmCredentialFreeRepositorySelectorV1) => props.onResolved({
@@ -118,16 +107,10 @@ export function CloudCodeSelectionContent(props: PickerRenderProps) {
 }
 
 function CloudCodeSelectionBody(props: PickerRenderProps & Readonly<{ activeScope: ServerAccountScope | null; profileMatchesTarget: boolean }>) {
-    const profileAccounts = useProfile(profile => profile.connectedAccountsV4 ?? [], ['connectedAccountsV4']);
     const { present } = useConnectedAccountIdentityPrivacy();
     const scope = props.activeScope;
-    const backgroundAccounts = useScopedConnectedAccounts(scope, Boolean(scope && !props.profileMatchesTarget));
-    // Signed-out accounts keep their number, so a name here is the same as in Settings.
-    const listedAccounts = props.profileMatchesTarget ? profileAccounts : backgroundAccounts.accounts;
-    const connectedAccounts = React.useMemo(() => scope ? listedAccounts.filter(account => account.status === 'connected'
-        && account.ref.service.pluginId === GITHUB_CONNECTED_ACCOUNT_SERVICE.pluginId
-        && account.ref.service.localId === GITHUB_CONNECTED_ACCOUNT_SERVICE.localId) : [],
-        [listedAccounts, scope]);
+    const { listed: listedAccounts, connected: connectedAccounts, background: backgroundAccounts } =
+        useConnectedGithubAccounts(scope, props.profileMatchesTarget);
     const labelsByKey = useConnectedMetadataCatalog(scope, selectConnectedMetadataLabels, { enabled: connectedAccounts.length > 0 });
     const [branchNeeded, setBranchNeeded] = React.useState<CloudCodeRepositoryChoice | null>(null);
     const [pendingBranch, setPendingBranch] = React.useState('');
@@ -138,6 +121,10 @@ function CloudCodeSelectionBody(props: PickerRenderProps & Readonly<{ activeScop
         setBranchNeeded(null);
         props.onSelectRepository(choice);
     };
+    const chooseFolder = props.onSelectFolder && ((choice: CloudCodeFolderChoice) => {
+        setBranchNeeded(null);
+        props.onSelectFolder?.(choice);
+    });
     const projectAccountStep = (choice: CloudCodeRepositoryChoice): SelectionListStep | undefined => {
         if (choice.gitAccount || choice.gitHubApp || choice.source.provider.kind !== 'github' || !scope) return undefined;
         const selectedIdentity = normalizeScmHostingRepositoryIdentity({ kind: choice.source.provider.kind,
@@ -146,87 +133,97 @@ function CloudCodeSelectionBody(props: PickerRenderProps & Readonly<{ activeScop
             kind: 'github', deployment: 'https://github.com', repository: nameWithOwner });
         return { id: `project-account:${choice.id}`, title: choice.label, sections: [{
             kind: 'dynamic', id: `project-sources:${choice.id}`,
-            resolverKey: JSON.stringify([scope, choice.source, connectedAccounts.map(account => account.ref)]),
+            resolverKey: JSON.stringify([scope, choice.source,
+                props.profileMatchesTarget ? connectedAccounts.map(account => account.ref) : null]),
             retryLabel: t('common.retry'),
-            async resolve(_input, signal) {
-                if (!props.profileMatchesTarget && backgroundAccounts.status !== 'ready') {
-                    throw directoryFailure(backgroundAccounts.errorCode ?? 'profile_unavailable');
-                }
+            async resolve(_input, signal, publish) {
+                const background = props.profileMatchesTarget ? null : await backgroundAccounts.read(scope, signal);
+                if (signal.aborted || (!props.profileMatchesTarget && background === null)) return { options: [] };
+                let failure: unknown = background && background.status !== 'ready'
+                    ? repositoryDirectoryFailure(background.errorCode ?? 'profile_unavailable') : undefined;
+                const listed = background?.accounts ?? listedAccounts;
+                const connected = background ? filterConnectedGithubAccounts(listed) : connectedAccounts;
                 const context = { surface: 'ui' as const, authority: 'present_user' as const,
                     actionCaller: { kind: 'host' as const }, signal };
-                const accountMatches = await Promise.all(connectedAccounts.map(async account => {
-                    const matches: Readonly<{ label: string; value: CloudCodeRepositoryChoice }>[] = [];
+                const execute = scopedHomeActionExecutor(scope);
+                type Match = Readonly<{ label: string; value: CloudCodeRepositoryChoice }>;
+                async function keepReadMatches(read: (matches: Match[]) => Promise<void>): Promise<Match[]> {
+                    const matches: Match[] = [];
+                    try { await read(matches); }
+                    catch (error) { failure ??= error; }
+                    return matches;
+                }
+                const accountMatches = Promise.all(connected.map(account => keepReadMatches(async matches => {
                     let cursor: string | undefined;
                     do {
-                        const result = await scopedHomeActionExecutor(scope)(ACTION_INVOKE_ACTION_ID_V1, {
-                            action: { pluginId: GITHUB_CONNECTED_ACCOUNT_SERVICE.pluginId, localId: GITHUB_REPOSITORY_DIRECTORY_ACTION_ID_V1 },
-                            input: { credentialRef: account.ref, query: choice.source.repository.nameWithOwner,
-                                ...(cursor ? { cursor } : {}) },
-                        }, context);
-                        if (signal.aborted) return [];
-                        if (!result.ok) throw directoryFailure(result.errorCode);
-                        const parsed = GithubRepositoryDirectoryResultV1Schema.safeParse(result.result);
-                        if (!parsed.success) throw new Error('github_repository_directory_invalid');
-                        if (parsed.data.kind === 'failed') throw directoryFailure(parsed.data.code);
-                        if (parsed.data.partial) throw directoryFailure('github_repository_directory_partial');
+                        const page = await readGithubRepositoryDirectory({ scope, credentialRef: account.ref,
+                            query: choice.source.repository.nameWithOwner, cursor }, signal);
+                        if (!page || signal.aborted) return;
                         const label = presentQualifiedConnectedAccountTarget({
-                            target: { kind: 'account', account: account.ref }, accounts: listedAccounts,
+                            target: { kind: 'account', account: account.ref }, accounts: listed,
                             groups: [], labelsByKey, serviceTitle: t('settings.github'), presentIdentity: present,
                             serviceNamedBySurface: true,
                         }).primaryLabel;
-                        for (const repository of parsed.data.repositories) {
-                            if (sameScmHostingRepositoryIdentity(selectedIdentity, githubIdentity(repository.repositoryKey))) {
+                        for (const repository of page.repositories) {
+                            if (sameScmHostingRepositoryIdentity(selectedIdentity, githubIdentity(repository.source.repository.nameWithOwner))) {
                                 matches.push({ label, value: { ...choice, branch: choice.branch ?? repository.defaultBranch,
                                     gitAccount: account.ref } });
                             }
                         }
-                        cursor = parsed.data.nextCursor ?? undefined;
+                        if (page.partial) throw repositoryDirectoryFailure('github_repository_directory_partial');
+                        cursor = page.nextCursor ?? undefined;
                     } while (cursor);
-                    return matches;
-                }));
-                const installationsResult = await scopedHomeActionExecutor(scope)(MANAGED_GITHUB_APP_CLONE_SOURCES_LIST_ACTION_ID_V1,
-                    { kind: 'installations' }, context);
-                if (signal.aborted) return { options: [] };
-                if (!installationsResult.ok) throw directoryFailure(installationsResult.errorCode);
-                const installations = ManagedGitHubAppCloneSourcesOutputV1Schema.safeParse(installationsResult.result);
-                if (!installations.success || installations.data.kind !== 'installations') throw new Error('github_app_installation_directory_invalid');
-                const appMatches = await Promise.all(installations.data.installations.map(async installation => {
-                    const matches: Readonly<{ label: string; value: CloudCodeRepositoryChoice }>[] = [];
-                    let page: number | undefined;
-                    do {
-                        const result = await scopedHomeActionExecutor(scope)(MANAGED_GITHUB_APP_CLONE_SOURCES_LIST_ACTION_ID_V1,
-                            { kind: 'repositories', installationId: installation.id,
-                                search: choice.source.repository.nameWithOwner, ...(page ? { page } : {}) }, context);
-                        if (signal.aborted) return [];
-                        if (!result.ok) throw directoryFailure(result.errorCode);
-                        const parsed = ManagedGitHubAppCloneSourcesOutputV1Schema.safeParse(result.result);
-                        if (!parsed.success || parsed.data.kind !== 'repositories') throw new Error('github_app_repository_directory_invalid');
-                        for (const repository of parsed.data.repositories) {
-                            if (sameScmHostingRepositoryIdentity(selectedIdentity, githubIdentity(repository.nameWithOwner))) {
-                                matches.push({ label: installation.githubOrganizationLogin,
-                                    value: { ...choice, branch: choice.branch ?? repository.defaultBranch,
-                                        gitHubApp: { installationId: installation.id, repositoryId: repository.id } } });
+                })));
+                const appMatches = keepReadMatches(async matches => {
+                    const installationsResult = await execute(MANAGED_GITHUB_APP_CLONE_SOURCES_LIST_ACTION_ID_V1,
+                        { kind: 'installations' }, context);
+                    if (signal.aborted) return;
+                    if (!installationsResult.ok) throw repositoryDirectoryFailure(installationsResult.errorCode);
+                    const installations = ManagedGitHubAppCloneSourcesOutputV1Schema.safeParse(installationsResult.result);
+                    if (!installations.success || installations.data.kind !== 'installations') throw new Error('github_app_installation_directory_invalid');
+                    const installedMatches = await Promise.all(installations.data.installations.map(installation => keepReadMatches(async matches => {
+                        let page: number | undefined;
+                        do {
+                            const result = await execute(MANAGED_GITHUB_APP_CLONE_SOURCES_LIST_ACTION_ID_V1,
+                                { kind: 'repositories', installationId: installation.id,
+                                    search: choice.source.repository.nameWithOwner, ...(page ? { page } : {}) }, context);
+                            if (signal.aborted) return;
+                            if (!result.ok) throw repositoryDirectoryFailure(result.errorCode);
+                            const parsed = ManagedGitHubAppCloneSourcesOutputV1Schema.safeParse(result.result);
+                            if (!parsed.success || parsed.data.kind !== 'repositories') throw new Error('github_app_repository_directory_invalid');
+                            for (const repository of parsed.data.repositories) {
+                                if (sameScmHostingRepositoryIdentity(selectedIdentity, githubIdentity(repository.nameWithOwner))) {
+                                    matches.push({ label: installation.githubOrganizationLogin,
+                                        value: { ...choice, branch: choice.branch ?? repository.defaultBranch,
+                                            gitHubApp: { installationId: installation.id, repositoryId: repository.id } } });
+                                }
                             }
-                        }
-                        page = parsed.data.nextPage ?? undefined;
-                    } while (page);
-                    return matches;
-                }));
+                            page = parsed.data.nextPage ?? undefined;
+                        } while (page);
+                    })));
+                    matches.push(...installedMatches.flat());
+                });
+                const [accounts, apps] = await Promise.all([accountMatches, appMatches]);
                 if (signal.aborted) return { options: [] };
-                const matches = [...accountMatches.flat(), ...appMatches.flat()];
-                if (matches.length <= 1) {
+                const matches = [...accounts.flat(), ...apps];
+                if (!failure && matches.length <= 1) {
                     const resolved = matches[0]?.value ?? choice;
                     chooseRepository(resolved);
                     if (resolved.branch) props.onRequestClose();
                     return { options: [] };
                 }
-                return { options: [
+                const result = { options: [
                     ...matches.map((match, index) => ({ id: `project-source:${choice.id}:${index}`,
                         label: match.label, subtitle: match.value.source.repository.nameWithOwner,
                         onSelect: () => chooseRepository(match.value) })),
                     { id: `project-public:${choice.id}`, label: t('projects.sources.useWithoutGitHubAccount'),
                         onSelect: () => chooseRepository(choice) },
                 ] };
+                if (failure) {
+                    publish?.(result);
+                    throw failure;
+                }
+                return result;
             },
         }] };
     };
@@ -243,18 +240,14 @@ function CloudCodeSelectionBody(props: PickerRenderProps & Readonly<{ activeScop
                     ...(page ? { page } : {}), ...(query.trim() ? { search: query.trim() } : {}) },
                 { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, signal });
             if (signal.aborted) return { options: [] };
-            if (!result.ok) throw directoryFailure(result.errorCode);
+            if (!result.ok) throw repositoryDirectoryFailure(result.errorCode);
             const parsed = ManagedGitHubAppCloneSourcesOutputV1Schema.safeParse(result.result);
             if (!parsed.success || parsed.data.kind !== 'repositories') throw new Error('github_app_repository_directory_invalid');
             const options = parsed.data.repositories.flatMap(repository => {
-                const source = ScmCredentialFreeRepositorySelectorV1Schema.safeParse({
-                    provider: { id: GITHUB_SCM_HOSTING_PROVIDER_ID, kind: 'github', displayName: t('settings.github'), baseUrl: 'https://github.com' },
-                    repository: { nameWithOwner: repository.nameWithOwner,
-                        ...(repository.defaultBranch ? { defaultBranch: repository.defaultBranch } : {}) }, protocol: 'https',
-                });
-                if (!source.success) return [];
+                const source = githubRepositorySelector(repository.nameWithOwner, repository.defaultBranch);
+                if (!source) return [];
                 const choice: CloudCodeRepositoryChoice = { id: `app:${installation.id}:${repository.id}`,
-                    label: repository.nameWithOwner, source: source.data, branch: repository.defaultBranch,
+                    label: repository.nameWithOwner, source, branch: repository.defaultBranch,
                     gitHubApp: { installationId: installation.id, repositoryId: repository.id } };
                 return [{ id: choice.id, label: choice.label, onSelect: () => chooseRepository(choice) }];
             });
@@ -275,12 +268,13 @@ function CloudCodeSelectionBody(props: PickerRenderProps & Readonly<{ activeScop
                 { kind: 'installations' },
                 { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, signal });
             if (signal.aborted) return { options: [] };
-            if (!result.ok) throw directoryFailure(result.errorCode);
+            if (!result.ok) throw repositoryDirectoryFailure(result.errorCode);
             const parsed = ManagedGitHubAppCloneSourcesOutputV1Schema.safeParse(result.result);
             if (!parsed.success || parsed.data.kind !== 'installations') throw new Error('github_app_installation_directory_invalid');
             return { options: parsed.data.installations.map(installation => ({ id: `app-installation:${installation.id}`,
                 label: `${installation.githubOrganizationLogin} · ${installation.owner.kind === 'home' ? t('common.home') : t('tools.agentTeamView.team')}`,
                 openStep: { id: `app-installation:${installation.id}`, title: installation.githubOrganizationLogin,
+                    inputPlaceholder: t('common.search'),
                     sections: [appRepositoriesSection(installation)] } })) };
         },
     };
@@ -292,7 +286,7 @@ function CloudCodeSelectionBody(props: PickerRenderProps & Readonly<{ activeScop
                 { serverId: scope.serverId, includeUnlisted: true },
                 { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, signal });
             if (signal.aborted) return { options: [] };
-            if (!result.ok) throw directoryFailure(result.errorCode);
+            if (!result.ok) throw repositoryDirectoryFailure(result.errorCode);
             const page = ProjectsListOutputV1Schema.parse(result.result);
             return { options: page.items.flatMap(item => {
                 if (!item.machineId || item.forge) return [];
@@ -301,7 +295,7 @@ function CloudCodeSelectionBody(props: PickerRenderProps & Readonly<{ activeScop
                     subtitle: `${item.machineId} · ${item.rootPath}`, workspaceRef,
                     source: { target: { serverId: item.serverId, machineId: item.machineId }, directory: item.rootPath } };
                 return [{ id: `folder:${choice.id}`, label: choice.label, subtitle: choice.subtitle,
-                    onSelect: () => props.onSelectFolder?.(choice) }];
+                    onSelect: () => chooseFolder?.(choice) }];
             }) };
         },
     };
@@ -315,26 +309,13 @@ function CloudCodeSelectionBody(props: PickerRenderProps & Readonly<{ activeScop
         async resolve(input, signal) {
             if (!scope) return { options: [] };
             const query = search ?? input;
-            const result = await scopedHomeActionExecutor(scope)(ACTION_INVOKE_ACTION_ID_V1, {
-                action: { pluginId: GITHUB_CONNECTED_ACCOUNT_SERVICE.pluginId, localId: GITHUB_REPOSITORY_DIRECTORY_ACTION_ID_V1 },
-                input: { credentialRef: account.ref, ...(query.trim() ? { query: query.trim() } : {}), ...(cursor ? { cursor } : {}) },
-            }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, signal });
-            if (signal.aborted) return { options: [] };
-            if (!result.ok) throw directoryFailure(result.errorCode);
-            const parsed = GithubRepositoryDirectoryResultV1Schema.safeParse(result.result);
-            if (!parsed.success) throw new Error('github_repository_directory_invalid');
-            if (parsed.data.kind === 'failed') throw directoryFailure(parsed.data.code);
-            const page = parsed.data;
-            const options = page.repositories.flatMap(repository => {
-                const source = ScmCredentialFreeRepositorySelectorV1Schema.safeParse({
-                    provider: { id: GITHUB_SCM_HOSTING_PROVIDER_ID, kind: 'github', displayName: t('settings.github'), baseUrl: 'https://github.com' },
-                    repository: { nameWithOwner: repository.repositoryKey, ...(repository.defaultBranch ? { defaultBranch: repository.defaultBranch } : {}) },
-                    protocol: 'https',
-                });
-                if (!source.success) return [];
-                const choice: CloudCodeRepositoryChoice = { id: `${index}:${repository.repositoryId}`, label: repository.repositoryKey,
-                    source: source.data, branch: repository.defaultBranch, gitAccount: account.ref };
-                return [{ id: `github:${choice.id}`, label: choice.label, onSelect: () => chooseRepository(choice) }];
+            const page = await readGithubRepositoryDirectory({ scope, credentialRef: account.ref, query, cursor }, signal);
+            if (!page) return { options: [] };
+            const options = page.repositories.map(repository => {
+                const choice: CloudCodeRepositoryChoice = { id: `${index}:${repository.repositoryId}`,
+                    label: repository.source.repository.nameWithOwner,
+                    source: repository.source, branch: repository.defaultBranch, gitAccount: account.ref };
+                return { id: `github:${choice.id}`, label: choice.label, onSelect: () => chooseRepository(choice) };
             });
             return { options: page.nextCursor ? [...options, { id: `github-more:${index}`, label: t('common.more'),
                 openStep: { id: `github-more:${index}:${page.nextCursor}`, title: t('settings.github'), disableInputFilter: true,
@@ -345,12 +326,16 @@ function CloudCodeSelectionBody(props: PickerRenderProps & Readonly<{ activeScop
         labels: { projects: t('tabs.projects'), github: t('settings.github'), address: t('projects.sources.address'),
             noFolder: t('promptLibrary.surface.noFolder') },
         onSelectRepository: chooseRepository, onPasteAddress: () => setShowAddress(true),
-        onSelectFolder: props.onSelectFolder,
-        onSelectNoFolder: props.onSelectNoFolder ? () => { props.onSelectNoFolder?.(); props.onRequestClose(); } : undefined,
+        onSelectFolder: chooseFolder,
+        onSelectNoFolder: props.onSelectNoFolder ? () => {
+            setBranchNeeded(null);
+            props.onSelectNoFolder?.();
+            props.onRequestClose();
+        } : undefined,
         projectStep: projectAccountStep,
     });
     const rootStep = React.useMemo((): SelectionListStep => addressChoice && projectAccountStep(addressChoice) || ({
-        id: 'cloud-code', title: t('projects.sources.repositoryTitle'), sections: [
+        id: 'cloud-code', inputPlaceholder: t('common.search'), title: t('projects.sources.repositoryTitle'), sections: [
             staticSections[0]!,
             ...(scope && !props.profileMatchesTarget && props.onSelectFolder ? [backgroundHomeFoldersSection] : []),
             ...(scope && !props.profileMatchesTarget && backgroundAccounts.status !== 'ready' ? [{
@@ -393,7 +378,15 @@ function CloudCodeSelectionBody(props: PickerRenderProps & Readonly<{ activeScop
             accessibilityLabel={t('projects.sources.defaultRef')}
             value={branchNeeded ? pendingBranch : props.selected?.branch ?? ''} onChangeText={(branch) => {
                 if (branchNeeded) setPendingBranch(branch);
-                else props.onChangeBranch(branch);
+                else {
+                    const selected = props.selected;
+                    if (selected && !branch.trim()) {
+                        const name = selected.source.repository.nameWithOwner;
+                        setBranchNeeded({ ...selected, id: name, label: name, branch: null });
+                        setPendingBranch(branch);
+                    }
+                    props.onChangeBranch(branch.trim() ? branch : '');
+                }
             }}
             onSubmitEditing={() => {
                 if (branchNeeded && pendingBranch.trim()) { props.onSelectRepository({ ...branchNeeded, branch: pendingBranch.trim() });

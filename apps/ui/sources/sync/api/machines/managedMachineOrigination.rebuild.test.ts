@@ -215,7 +215,8 @@ describe('managed Machine rebuild origination', () => {
         const result = await executeManagedMachineNativeAction({ account, actionId, input,
             context: { surface: 'ui', authority: 'present_user', actionRequestId: 'reviewed-rebuild-invocation' } });
         // A refusal before dispatch says so (the transport's pre-effect admission owner).
-        expect(result).toEqual(revoked ? { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable', effectAttempted: false }
+        // The refusal also carries a private symbol for the transport; its public fields are compared.
+        expect(Object.fromEntries(Object.entries(result))).toEqual(revoked ? { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable', effectAttempted: false }
             : { ok: true, result: approval });
     });
 });

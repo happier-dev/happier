@@ -6,7 +6,7 @@ import type { SessionListRowPlacement } from './sessionListQueryController';
 
 type SessionListQueryInvalidationTarget = Readonly<{
     /** `'structural'` re-reads only a corpus whose server-side selection a row write can move. */
-    invalidate(scope?: 'structural' | 'recover', rowFacets?: SessionListRowMembershipFacets): Promise<void>;
+    invalidate?(scope?: 'structural' | 'recover', rowFacets?: SessionListRowMembershipFacets): Promise<void>;
     retire(sessionId: string): void;
     place?(rows: readonly SessionListRowPlacement[], readSortKey: (sessionId: string) => number | null): boolean;
 }>;
@@ -41,14 +41,24 @@ export function invalidateSessionListQueryHome(serverId: string): Promise<void> 
     const pending: Array<Promise<void>> = [];
     for (const readControllers of mountedSessionListQueryReaders) {
         const target = readControllers().get(serverId);
-        if (target) pending.push(target.invalidate());
+        if (target?.invalidate) pending.push(target.invalidate());
     }
     return Promise.all(pending).then(() => undefined);
 }
 
+function subscribeSessionListQueryReader(readControllers: SessionListQueryInvalidationReader): () => void {
+    mountedSessionListQueryReaders.add(readControllers);
+    return () => { mountedSessionListQueryReaders.delete(readControllers); };
+}
+
+export function subscribeSessionListQueryRetirement(serverId: string, retire: (sessionId: string) => void): () => void {
+    const targets = new Map([[serverId, { retire }]]);
+    return subscribeSessionListQueryReader(() => targets);
+}
+
 /**
- * Retires one committed-deleted/revoked Session from the mounted filtered-list
- * membership of exactly that Home (every Home when the retirement addressed none),
+ * Retires one committed-deleted/revoked Session from the mounted Session lists
+ * of exactly that Home (every Home when the retirement addressed none),
  * leaving a same-id Session on another Home untouched.
  */
 export function retireSessionListQueryAddress(serverId: string | null, sessionId: string): void {
@@ -76,7 +86,7 @@ export function placeSessionListQueryRows(
         const target = readControllers().get(serverId);
         if (!target) continue;
         if (rows.length > 0) target.place?.(rows, readSortKey);
-        if (unplaceableSessionIds.length > 0) void target.invalidate();
+        if (unplaceableSessionIds.length > 0) void target.invalidate?.();
     }
 }
 
@@ -117,14 +127,15 @@ export function resolveSessionListQueryInvalidationForAccountChange(
  */
 export function subscribeSessionListQueryHomeInvalidation(
     readControllers: SessionListQueryInvalidationReader,
+    serverIds?: readonly string[],
 ): () => void {
-    mountedSessionListQueryReaders.add(readControllers);
+    const unsubscribeReader = subscribeSessionListQueryReader(readControllers);
     const unsubscribeAccountChanges = subscribeHomeAccountChange((event) => {
         const invalidation = resolveSessionListQueryInvalidationForAccountChange(event);
         if (invalidation === 'none') return;
         const target = readControllers().get(event.serverId);
         if (invalidation === 'recover') {
-            if (target) void target.invalidate('recover');
+            void target?.invalidate?.('recover');
             return;
         }
         // Each mounted corpus hears the same event; the Home's reads start a new generation once.
@@ -132,15 +143,15 @@ export function subscribeSessionListQueryHomeInvalidation(
             invalidationsCounted.add(event);
             advanceReadEpoch(event.serverId);
         }
-        if (!target) return;
+        if (!target?.invalidate) return;
         const rowFacets = event.sessionListRowFacets;
         void (invalidation !== 'structural' ? target.invalidate()
             : rowFacets ? target.invalidate('structural', rowFacets) : target.invalidate('structural'));
         // A primary reconnect reaches the controllers, whose `'recover'` re-reads only a corpus the outage left
         // without a current answer (the classifier above); ready corpora wait for the catch-up's exact wakes.
-    }, { reconnect: 'refresh' });
+    }, { reconnect: 'refresh', serverIds, sessionListRows: true });
     return () => {
         unsubscribeAccountChanges();
-        mountedSessionListQueryReaders.delete(readControllers);
+        unsubscribeReader();
     };
 }

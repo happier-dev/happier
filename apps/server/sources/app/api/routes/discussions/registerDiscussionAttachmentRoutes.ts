@@ -1,7 +1,7 @@
 import { Readable } from 'node:stream';
 import { rm } from 'node:fs/promises';
 import { z } from 'zod/mini';
-import { DISCUSSION_HTTP_PATHS_V1, DiscussionErrorResponseV1Schema, type DiscussionAgentPublisherPublicationV1 } from '@happier-dev/protocol/discussions/api';
+import { DISCUSSION_HTTP_PATHS_V1, DiscussionPostSlotNoticeQueryV1Schema, projectDiscussionPostResponseV1, DiscussionErrorResponseV1Schema, type DiscussionAgentPublisherPublicationV1 } from '@happier-dev/protocol/discussions/api';
 import { DiscussionAttachmentReadRequestV1Schema, DiscussionAttachmentReadResponseV1Schema,
     DiscussionAttachmentRemovedV1Schema } from '@happier-dev/protocol/discussions/attachments';
 import { readDiscussionAttachmentAgentPublicationV1, verifyDiscussionAttachmentAgentUploadV1,
@@ -12,10 +12,11 @@ import { TransferSessionStore, createTransferSessionLifecycle, readFiniteTransfe
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { assertPrivateStorageAvailable, PrivateStorageUnavailableError } from '@/storage/blob/files';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
+import { isInternalTaskReferenceV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { resolveDiscussionCreationModeV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
 import { readDiscussionCreationItemInTx } from '@/app/discussions/docPassages';
 import { resolveDiscussionContextInTx } from '@/app/discussions/access';
-import { createDiscussion, postDiscussionMessage, createDiscussionInTx, postPreparedDiscussionMessageInTx,
+import { admitTaskDiscussionCreationInTx, createDiscussion, postDiscussionMessage, createDiscussionInTx, postPreparedDiscussionMessageInTx,
     prepareDiscussionCreationMutationAccounts, prepareDiscussionPostMutationAccounts } from '@/app/discussions/mutations';
 import { reconcileDiscussionCreationIdentityRace } from '@/app/discussions/createIdentityReconciliation';
 import { hasCurrentSessionActionRpcSourceBinding } from '@/app/api/socket/sessionScopedBinding';
@@ -103,15 +104,25 @@ async function admitUpload(accountId: string, authentication: SessionAccessAuthe
         if (metadata.operation === 'create') {
             const account = await tx.account.findUnique({ where: { id: accountId }, select: { encryptionMode: true, status: true } });
             if (!account || account.status !== 'active') throw new DiscussionUploadRefusal('discussion_post_denied');
-            const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(account);
-            if (mode.status !== 'ready') throw new DiscussionUploadRefusal('discussion_content_unavailable');
-            const item = await readDiscussionCreationItemInTx(tx, { actorAccountId: accountId, authentication, request: metadata.input });
-            if (!item.ok) throw new DiscussionUploadRefusal(item.error);
-            const storageMode = resolveDiscussionCreationModeV1(mode.mode, item.value.encryptionMode);
+            const { anchor } = metadata.input;
+            let ownerAccountId = accountId;
+            let storageMode: 'plain' | 'e2ee';
+            if (anchor?.kind === 'task' && isInternalTaskReferenceV1(anchor.entry)) {
+                const task = await admitTaskDiscussionCreationInTx(tx, { actorAccountId: accountId, authentication, ref: anchor.entry });
+                if (!task.ok) throw new DiscussionUploadRefusal(task.error);
+                ownerAccountId = task.value.address.ownerAccountId;
+                storageMode = task.value.access.encryptionMode;
+            } else {
+                const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(account);
+                if (mode.status !== 'ready') throw new DiscussionUploadRefusal('discussion_content_unavailable');
+                const item = await readDiscussionCreationItemInTx(tx, { actorAccountId: accountId, authentication, request: metadata.input });
+                if (!item.ok) throw new DiscussionUploadRefusal(item.error);
+                storageMode = resolveDiscussionCreationModeV1(mode.mode, item.value.encryptionMode);
+            }
             const envelope = storageMode === 'plain' ? 'plain' : 'encrypted';
             if (envelope !== metadata.input.titleContent.t || envelope !== metadata.input.firstMessage.content.t)
                 throw new DiscussionUploadRefusal('discussion_encryption_mode_mismatch');
-            return accountId;
+            return ownerAccountId;
         }
         const context = await resolveDiscussionContextInTx(tx, { discussionId: metadata.input.discussionId, accountId, authentication });
         if (!context) throw new DiscussionUploadRefusal('discussion_post_denied');
@@ -156,7 +167,7 @@ export function registerDiscussionAttachmentRoutes(app: Fastify,
         }, async (request, reply) => {
             const result = await readDiscussionAttachment({ ...request.params, ...request.query, actorAccountId: request.userId,
                 authentication: readSessionAccessAuthenticationFromRequest(request) });
-            return result.ok ? reply.send(result.value) : reply.code(statusForFailure(result.error)).send({ error: result.error });
+            return result.ok ? reply.send(result.value) : reply.code(statusForFailure(result.error)).send(discussionFailureBody(result));
         });
         routes.delete(DISCUSSION_HTTP_PATHS_V1.attachment, {
             preHandler: [scoped.authenticate, requireRouteActionAuthority(DISCUSSION_ATTACHMENT_REMOVE_ACTION_ID_V1, 'account')],
@@ -169,7 +180,9 @@ export function registerDiscussionAttachmentRoutes(app: Fastify,
                 authentication: readSessionAccessAuthenticationFromRequest(request) });
             return result.ok ? reply.send(result.value) : reply.code(statusForFailure(result.error)).send({ error: result.error });
         });
-        routes.post(DISCUSSION_HTTP_PATHS_V1.upload, { preHandler: scoped.authenticate, config: { rateLimit }, errorHandler }, async (request, reply) => {
+        routes.post(DISCUSSION_HTTP_PATHS_V1.upload, { preHandler: scoped.authenticate, config: { rateLimit }, errorHandler,
+            schema: { querystring: DiscussionPostSlotNoticeQueryV1Schema },
+        }, async (request, reply) => {
             const prepared: PreparedDiscussionAttachmentWrite[] = [];
             const uploadIds: string[] = [];
             let stageId: string | null = null;
@@ -240,7 +253,7 @@ export function registerDiscussionAttachmentRoutes(app: Fastify,
                         const target = destination;
                         const segment = target?.attachments[index];
                         if (!target || !segment || canceled) throw new DiscussionUploadRefusal('discussion_invalid_content');
-                        const opened = await lifecycle.openUploadTransferSession({ target: {
+                        const opened = await lifecycle.openUploadTransferSession<unknown>({ target: {
                             destPath: ownerAccountId, destDisplayPath: segment.blobId, overwrite: false,
                             expectedSizeBytes: segment.storedSizeBytes,
                             finalizeUpload: async ({ tempPath, sizeBytes, sha256 }) => {
@@ -258,6 +271,9 @@ export function registerDiscussionAttachmentRoutes(app: Fastify,
                                     // Preparation retains only lengths/digests after persisting this file.
                                     prepared.push(candidate);
                                     return { success: true, path: segment.blobId, sizeBytes };
+                                } catch (error) {
+                                    if (!(error instanceof PrivateStorageUnavailableError)) throw error;
+                                    return { success: true, path: segment.blobId, sizeBytes, result: error };
                                 } finally { await rm(tempPath, { force: true }); }
                             },
                         } });
@@ -274,23 +290,28 @@ export function registerDiscussionAttachmentRoutes(app: Fastify,
                             }
                             const finalized = await lifecycle.finalizeUploadTransferSession({ uploadId: opened.uploadId });
                             if (!finalized.success) throw new Error('Discussion upload incomplete');
-                            if (target.operation === 'encryption-conversion') conversionResult = finalized.finalized.result;
+                            const result = finalized.finalized.result;
+                            if (result instanceof PrivateStorageUnavailableError) throw result;
+                            if (target.operation === 'encryption-conversion') conversionResult = result;
                         } finally { releaseUpload?.(); }
                     },
                 });
                 if (canceled) throw new DiscussionUploadRefusal('discussion_invalid_content');
                 if (metadata.operation === 'encryption-conversion') response = { statusCode: 200, body: conversionResult };
                 else {
-                    const result = metadata.agent && agentPublication
-                        ? await publishAgentUpload({ accountId: request.userId, authentication,
-                            publication: agentPublication, preparedAttachments: prepared })
-                        : metadata.operation === 'create'
-                        ? await createDiscussion({ actorAccountId: request.userId, authentication, request: metadata.input, preparedAttachments: prepared })
-                        : await (() => {
-                            const { discussionId, ...postRequest } = metadata.input;
-                            return postDiscussionMessage({ actorAccountId: request.userId, authentication, discussionId,
-                                request: postRequest, preparedAttachments: prepared });
-                        })();
+                    const actor = { actorAccountId: request.userId, authentication, preparedAttachments: prepared };
+                    const result = await (async () => {
+                        if (metadata.agent && agentPublication) {
+                            return publishAgentUpload({ accountId: request.userId, authentication,
+                                publication: agentPublication, preparedAttachments: prepared });
+                        }
+                        if (metadata.operation === 'create') return createDiscussion({ ...actor, request: metadata.input });
+                        const { discussionId, ...postRequest } = metadata.input;
+                        const post = await postDiscussionMessage({ ...actor, discussionId, request: postRequest });
+                        reply.header('Vary', 'Accept');
+                        return post.ok ? { ...post, value: projectDiscussionPostResponseV1(post.value, request.headers.accept,
+                            request.query.slotNotice === '1') } : post;
+                    })();
                     response = result.ok ? { statusCode: 200, body: result.value }
                         : { statusCode: statusForFailure(result.error), body: discussionFailureBody(result) };
                 }

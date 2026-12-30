@@ -7,8 +7,6 @@
 //   attachStepMorph(el, { from: '1', to: 'terminal', size: 30 })  -> { play(delay?), finish(), destroy() }
 //     el    the slot: a positioned box `size` px square (the canvases are placed at its top left; flights spill a little past it)
 //     from  the numeral (any short text), to: a DOT_ICONS name or icon markup, size: the icon's css px
-//   armStepMorphs(list, { size, stagger })  every child with data-step-icon="<name>" gets one; they play in order, once,
-//     when the list first comes into view. data-step-from overrides the numeral (default: its position, from 1).
 import { dotIconDots, DOT_ICONS, dotInk } from './doticon.js';
 import { isDark, reduced, onTheme } from './lab-shim.js';
 
@@ -129,20 +127,4 @@ export function attachStepMorph(el, { from = '1', to, size = 30 } = {}) {
   if (still()) finish(); else { paintNumeral(1); icon.style.opacity = '0'; paintIcon(); }
   onTheme((t) => { theme = t; quietCache = ''; if (state === 'done') paintIcon(); else if (state === 'playing') finish(); else { paintNumeral(1); paintIcon(); } });
   return { play, finish, destroy() { clearTimeout(playTimer); playTimer = 0; if (raf) cancelAnimationFrame(raf); raf = 0; document.removeEventListener('visibilitychange', onVis); icon.remove(); fx.remove(); state = 'gone'; }, get state() { return state; } };
-}
-
-/** Every child of `list` with data-step-icon gets a morph; they play in order, once, when the list first comes into view. */
-export function armStepMorphs(list, { size, stagger = 170 } = {}) {
-  if (!list) return [];
-  const sz = size ?? (matchMedia('(max-width: 680px)').matches ? 26 : 30);
-  const items = [...list.querySelectorAll('[data-step-icon]')];
-  const morphs = items.map((li, i) => {
-    let slot = li.querySelector('[data-step-slot]'); // the page places the slot (left, top) in its own CSS; it is `size` px square
-    if (!slot) { slot = document.createElement('span'); slot.className = 'stepslot'; slot.dataset.stepSlot = ''; slot.setAttribute('aria-hidden', 'true'); li.prepend(slot); }
-    Object.assign(slot.style, { position: 'absolute', width: sz + 'px', height: sz + 'px' });
-    return attachStepMorph(slot, { from: li.dataset.stepFrom || String(i + 1), to: li.dataset.stepIcon, size: sz });
-  });
-  const io = new IntersectionObserver((es) => { if (!es.some((e) => e.isIntersecting)) return; io.disconnect(); morphs.forEach((m, i) => m.play(i * stagger)); }, { threshold: 0.35 });
-  io.observe(list);
-  return morphs;
 }

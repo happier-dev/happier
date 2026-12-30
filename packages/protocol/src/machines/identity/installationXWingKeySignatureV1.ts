@@ -12,8 +12,12 @@ function signingInput({ installationId, installationXWingPublicKey }: Installati
 }
 
 /** An installation names its own X-Wing key, so whoever knows its Ed25519 key needs no Home's word for the other. */
-export function signMachineInstallationXWingKeyV1(key: InstallationXWingKeyV1, installationPrivateKey: Uint8Array): string {
-    return encodeCanonicalBase64Url(signEd25519Message(signingInput(key), installationPrivateKey));
+export function signMachineInstallationXWingKeyV1(
+    key: InstallationXWingKeyV1,
+    installationPrivateKey: Uint8Array,
+    signMessage = signEd25519Message,
+): string {
+    return encodeCanonicalBase64Url(signMessage(signingInput(key), installationPrivateKey));
 }
 
 export function verifyMachineInstallationXWingKeyV1(key: InstallationXWingKeyV1 & Readonly<{

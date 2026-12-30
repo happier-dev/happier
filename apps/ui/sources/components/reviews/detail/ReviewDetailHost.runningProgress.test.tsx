@@ -3,6 +3,9 @@ import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { freezeActionCompletionContractV1, prepareActionCompletionV1, readActionCompletionRunObservationV1, resumeActionCompletionV1 } from '@happier-dev/protocol/actions/actionCompletion';
 import { reviewStartCompletion } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
+import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ExecutionRunGetRequestSchema, ExecutionRunGetResponseSchema, ExecutionRunPublicStateSchema, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ReviewStartInputSchema, reviewReviewerIdsForStartV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { buildReviewStepsWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import { WorkflowProgressEnvelopeV1Schema, type WorkflowInvocationLifecycleV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -11,6 +14,7 @@ import { sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnv
 
 import { createSessionFilesViewFixture, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 import { standardCleanup } from '@/dev/testkit';
+import { EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE } from '@/dev/testkit/fixtures/executionRunCapabilitiesDescribe';
 import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
@@ -38,7 +42,7 @@ const reviewerBlockIds = buildReviewStepsWorkflowV1(reviewInput, reviewRound).de
 
 type NativeRun = Parameters<typeof readActionCompletionRunObservationV1>[0];
 /** A step by the native run it waited for (that run decides how the step ends), or by a lifecycle of its own. */
-type ReviewerStep = Readonly<{ native: NativeRun }> | Readonly<{ lifecycle: WorkflowInvocationLifecycleV1 }>;
+type ReviewerStep = Readonly<{ native: NativeRun }> | Readonly<{ lifecycle: WorkflowInvocationLifecycleV1; /** The native run it waits for. */ awaits?: string }>;
 const finished = (evidence: Readonly<Record<string, unknown>>) => ({ native: { run: { status: 'succeeded' },
   latestToolResult: { reviewedFingerprint: null, commentIds: [], materialization: { kind: 'complete' }, ...evidence } } }) as const satisfies ReviewerStep;
 const published = finished({ reviewOutcome: 'complete' });
@@ -69,6 +73,9 @@ async function reviewerStep(reviewer: number, step: ReviewerStep, revision: stri
     memberOrdinal: String(reviewer), lifecycle, contentRevision: revision });
   const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'action',
     invocationPath: { blockId: reviewerBlockIds[reviewer]!, scope: [] }, attempt: '0', logicalInvocationRecordId: id,
+    ...('awaits' in step && step.awaits ? { execution: { kind: 'action', actionId: REVIEW_START_ACTION_ID_V1, actionRequestId: `request-${id}`, localInputId: `input-${id}`, input: {},
+      output: { intent: 'review', sessionId: null, results: [{ key: reviewerIds[reviewer], ok: true, result: { runId: step.awaits } }] },
+      awaitedRuns: [{ key: reviewerIds[reviewer], runId: step.awaits }] } } : {}),
     ...('result' in ended ? { result: ended.result } : {}) });
   return { index, envelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
     binding: { v: 1, purpose: 'invocation_progress', accountId: 'alice', runId, recordId: id, sequence: index.sequence,
@@ -78,10 +85,26 @@ async function reviewerStep(reviewer: number, step: ReviewerStep, revision: stri
 type StoredSteps = readonly Awaited<ReturnType<typeof reviewerStep>>[];
 
 /** `null` steps: the run's steps can't be read. */
-async function openRunningReview(initial: StoredSteps | null) {
+async function openRunningReview(initial: StoredSteps | null, readRun?: (runId: string) => ExecutionRunPublicState,
+  answerQuestion?: () => void, questionOfferByRun = new Map<string, NonNullable<ReturnType<typeof ExecutionRunGetResponseSchema.parse>['questionOffers']>[number]>()) {
   let steps = initial;
   const operations: (string | undefined)[] = [];
-  fixture = await createSessionFilesViewFixture({ serverUrl: 'https://running-review-progress.test', request: async (url, init) => {
+  fixture = await createSessionFilesViewFixture({ serverUrl: 'https://running-review-progress.test',
+    ...(answerQuestion ? { settings: { actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'execution.run.permission.respond': ['ui'] } } } } : {}),
+    rpc: request => {
+    if (request.method === RPC_METHODS.CAPABILITIES_DESCRIBE) return EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE;
+    if (answerQuestion && request.method === RPC_METHODS.DAEMON_EXECUTION_RUN_PERMISSION_RESPOND) {
+      answerQuestion();
+      return { ok: true };
+    }
+    return readRun && request.method === SESSION_RPC_METHODS.EXECUTION_RUN_GET
+      ? (() => {
+        const input = ExecutionRunGetRequestSchema.parse(request.payload);
+        const run = readRun(input.runId);
+        return { run, ...(input.includeStructured && questionOfferByRun.has(input.runId)
+          ? { questionOffers: [questionOfferByRun.get(input.runId)] } : {}) };
+      })() : undefined;
+  }, request: async (url, init) => {
     const path = new URL(String(url)).pathname;
     if (path === '/v1/reviews/comments') return Response.json({ items: [], cursor: null });
     if (path !== '/v3/automations/runs/workflow-storage') return Response.json({}, { status: 404 });
@@ -98,7 +121,7 @@ async function openRunningReview(initial: StoredSteps | null) {
   const { getStorage } = await import('@/sync/domains/state/storage');
   const { workflowRunRowFromSummary } = await import('@/sync/store/domains/workflowRuns');
   const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
-  getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: 'alice', state: 'running' }))]);
+  getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: 'alice', state: 'running', machineId: 'm1' }))]);
   const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Code review', isDecrypted: true,
     header: { kind: 'review.v1', v: 1, reviewId, title: 'Code review' },
     body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'running', startedAt: 1, finishedAt: null, reviewerIds,
@@ -114,7 +137,11 @@ async function openRunningReview(initial: StoredSteps | null) {
   const serverId = fixture.scope.serverId;
   // A reviewer's row goes by its own native run once its step recorded one, else by its place in the round.
   const rowText = (reviewer: number) => textOf(`review-detail:run:native-${reviewerIds[reviewer]}`) || textOf(`review-detail:run:${reviewerIds[reviewer]}`);
+  const { notifyExecutionRunActivity } = await import('@/sync/runtime/executionRuns/executionRunActivityBus');
   return { screen, t, textOf, rowText, operations,
+    runReads: () => fixture!.requests.filter(request => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_GET).length,
+    /** The Machine says this native run moved on. */
+    wakeRun: (native: string) => act(async () => notifyExecutionRunActivity({ serverId, machineId: 'm1' }, { runId: native })),
     openRuns: () => act(async () => screen.findByType(ReviewDetailView).props.onSelectTab('runs')),
     /** The run writes its steps and wakes the Account, as a running Review does. */
     write: async (next: StoredSteps | null) => {
@@ -123,6 +150,31 @@ async function openRunningReview(initial: StoredSteps | null) {
     },
   };
 }
+
+it('answers a waiting reviewer from a round that stores only its Workflow run', async () => {
+  const nativeRunId = 'native-question';
+  const nativeRun = ExecutionRunPublicStateSchema.parse({ runId: nativeRunId, callId: 'call', sidechainId: 'side', intent: 'review',
+    backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'default', retentionPolicy: 'resumable',
+    runClass: 'bounded', ioMode: 'streaming', status: 'running', startedAtMs: 1 });
+  const reply = ExecutionRunGetResponseSchema.parse({ run: nativeRun,
+    questionOffers: [{ requestId: 'native-request', questions: [{ id: 'path', prompt: 'Which path should the worker take?',
+      type: 'singleChoice', required: true, allowCustom: false,
+      choices: [{ id: 'direct', label: 'Direct' }, { id: 'scenic', label: 'Scenic' }] }] }] });
+  const offers = new Map([[nativeRunId, reply.questionOffers![0]!]]);
+  const { screen, wakeRun } = await openRunningReview([
+    await reviewerStep(0, { lifecycle: 'waiting_for_approval', awaits: nativeRunId }, '1'),
+    await reviewerStep(1, published, '1'),
+  ], () => nativeRun, () => { offers.delete(nativeRunId); }, offers);
+  try {
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Which path should the worker take?'));
+    await screen.pressByTestIdAsync('ask-user-question.option:0:1');
+    await screen.pressByTestIdAsync('ask-user-question.submit');
+    await vi.waitFor(() => expect(fixture!.requests.filter(request => request.method === RPC_METHODS.DAEMON_EXECUTION_RUN_PERMISSION_RESPOND))
+      .toMatchObject([{ targetId: 'm1', payload: { runId: nativeRunId, requestId: 'native-request', answers: { path: ['scenic'] } } }]));
+    await wakeRun(nativeRunId);
+    await vi.waitFor(() => expect(screen.getTextContent()).not.toContain('Which path should the worker take?'));
+  } finally { await screen.unmount(); }
+});
 
 const progress = (done: number) => ['reviewWalkthrough.detail.glanceRunningProgress', { done, total: 2 }] as const;
 
@@ -135,6 +187,68 @@ it('counts a running Review\'s reviewers from its Workflow run as each one ends,
     await openRuns();
     expect(rowText(0)).toContain(t('reviewWalkthrough.collection.stateCompleted'));
     expect(rowText(1)).not.toContain(t('reviewWalkthrough.collection.stateCompleted'));
+  } finally { await screen.unmount(); }
+});
+
+it('says how far a reviewer\'s own tool is, beside its name and on its row, and moves on with it', async () => {
+  let index = 3;
+  const opened = await openRunningReview([await reviewerStep(0, { ...running, awaits: 'native-slices' }, '1'), await reviewerStep(1, { ...running, awaits: 'native-prompt' }, '1')],
+    native => ExecutionRunPublicStateSchema.parse({ runId: native, callId: 'call', sidechainId: 'side', intent: 'review',
+      backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'default', retentionPolicy: 'resumable',
+      runClass: 'bounded', ioMode: 'streaming', status: 'running', startedAtMs: 1,
+      ...(native === 'native-slices' ? { reviewProgress: { kind: 'slice', phase: 'start', index, total: 12 } } : {}) }));
+  const { screen, t, textOf, rowText, openRuns, runReads, wakeRun } = opened;
+  const at = (part: number) => t('reviewWalkthrough.detail.reviewerProgress', { index: part, total: 12 });
+  try {
+    await vi.waitFor(() => expect(textOf(`review-detail:participant:${reviewerIds[0]}`)).toContain(at(3)));
+    expect(textOf('review-detail:glance')).toBe(t(...progress(0)));
+    await openRuns();
+    await vi.waitFor(() => expect(rowText(0)).toContain(at(3)));
+    // A reviewer whose tool names no position keeps its plain state.
+    expect(rowText(1)).not.toContain('12');
+    const before = runReads();
+    index = 4;
+    await wakeRun('native-slices');
+    await vi.waitFor(() => expect(rowText(0)).toContain(at(4)));
+    // One change is one read of that one run.
+    expect(runReads()).toBe(before + 1);
+  } finally { await screen.unmount(); }
+});
+
+it('says under a running Hunt\'s verdict how far each reviewer\'s own tool is', async () => {
+  const needsYou = { reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: false, requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false };
+  const positions: Record<string, number> = { 'native-slices': 3, 'native-scan': 40 };
+  fixture = await createSessionFilesViewFixture({ serverUrl: 'https://running-hunt.test', rpc: request => {
+    if (request.method === RPC_METHODS.CAPABILITIES_DESCRIBE) return EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE;
+    if (request.method !== SESSION_RPC_METHODS.EXECUTION_RUN_GET) return undefined;
+    const { runId: native } = ExecutionRunGetRequestSchema.parse(request.payload);
+    return { run: ExecutionRunPublicStateSchema.parse({ runId: native, callId: 'call', sidechainId: 'side', intent: 'review',
+      backendTarget: { kind: 'builtInAgent', agentId: native === 'native-scan' ? 'codex' : 'claude' }, permissionMode: 'default',
+      retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'streaming', status: 'running', startedAtMs: 1,
+      reviewProgress: { kind: 'scan', index: positions[native]!, total: 900 } }) };
+  }, request: async url => new URL(String(url)).pathname === '/v1/reviews/get' ? Response.json({
+    review: { reviewId, projectSourceId: null, workflowId: null, workflowRunId: runId, subjectKind: 'repository', sourceKind: 'workflow', state: 'running',
+      currentRoundOrdinal: 1, startedAt: 1, finishedAt: null, createdAt: 1, updatedAt: 2, counts: { total: 0, needsDecision: 0 } },
+    human: { reviewId, roundOrdinal: 1, requests: [], verdicts: [], needsYou } })
+    : new URL(String(url)).pathname === '/v1/reviews/comments' ? Response.json({ items: [], cursor: null }) : Response.json({}, { status: 404 }) });
+  // A Hunt starts all its reviewers in one step, so that step names every native run.
+  const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'action',
+    invocationPath: { blockId: 'review', scope: [] }, attempt: '0', logicalInvocationRecordId: rootId, execution: { kind: 'action',
+      actionId: REVIEW_START_ACTION_ID_V1, actionRequestId: 'request', localInputId: 'input', input: {},
+      output: { intent: 'review', sessionId: null, results: [] },
+      awaitedRuns: [{ key: 'first', runId: 'native-slices' }, { key: 'second', runId: 'native-scan' }] } });
+  const { readRunningReviewerRuns } = await import('../runningReviewerProgress');
+  const { WorkflowRunReview } = await import('@/components/workflows/run/WorkflowRunReview');
+  const { t } = await import('@/text');
+  expect(readRunningReviewerRuns([{ lifecycle: 'completed', progress }, { lifecycle: 'superseded', progress }], 'm1')).toEqual([]);
+  const runningReviewers = readRunningReviewerRuns([{ lifecycle: 'running', progress }], 'm1');
+  const screen = await fixture.render(<WorkflowRunReview runId={runId} scope={{ serverId: fixture.scope.serverId, accountId: 'alice' }} enabled reviewId={reviewId} workflowId={null}
+    runningReviewers={runningReviewers} />);
+  try {
+    await vi.waitFor(() => {
+      expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.reviewerProgress', { name: 'Claude', index: 3, total: 900 }));
+      expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.reviewerProgress', { name: 'Codex', index: 40, total: 900 }));
+    });
   } finally { await screen.unmount(); }
 });
 

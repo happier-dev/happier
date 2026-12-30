@@ -56,6 +56,7 @@ import {
 } from './observations/githubIssueCommentPollRuntime.js';
 import {
   createGithubRepositorySourceConfig,
+  githubRepositoryApiPath,
   isGithubConnectedAccountRef,
   parseGithubChannelProviderConfig,
   readGithubPositiveDecimal,
@@ -65,6 +66,7 @@ import {
   GITHUB_CONNECTED_ACCOUNT_SERVICE,
   GITHUB_WEBHOOK_CONTRIBUTION_ID,
 } from './observations/githubProviderContracts.js';
+import { GithubCommentPermissionUnavailableError } from './observations/githubIssueCommentPermission.js';
 import { parseGithubRepositorySetupInput } from './observations/githubRepositorySetupInput.js';
 import { parseGithubChannelEndpoint as parseEndpointId } from './observations/githubChannelEndpoint.js';
 import { GithubPullRequestUpdateHistoryGapError } from './observations/githubPullRequestUpdates.js';
@@ -100,16 +102,9 @@ function userUrl(): string {
   return 'https://api.github.com/user';
 }
 
-function issueUrl(repository: GithubRepositorySourceConfigV1, issueNumber: number): string {
+function issueUrl(repositoryId: string, issueNumber: number): string {
   return new URL(
-    `/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/issues/${issueNumber}`,
-    'https://api.github.com',
-  ).toString();
-}
-
-function commentUrl(repository: GithubRepositorySourceConfigV1, issueNumber: number): string {
-  return new URL(
-    `/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/issues/${issueNumber}/comments`,
+    `${githubRepositoryApiPath(repositoryId)}/issues/${issueNumber}`,
     'https://api.github.com',
   ).toString();
 }
@@ -117,7 +112,7 @@ function commentUrl(repository: GithubRepositorySourceConfigV1, issueNumber: num
 /** The repository issue-comment collection this Channel observes, read once. */
 function repositoryIssueCommentsProbeUrl(repository: GithubRepositorySourceConfigV1): string {
   const url = new URL(
-    `/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/issues/comments`,
+    `${githubRepositoryApiPath(repository.repositoryId)}/issues/comments`,
     'https://api.github.com',
   );
   url.searchParams.set('per_page', '1');
@@ -167,9 +162,7 @@ async function readConfiguredIdentityWithClient(
  * resource is a configuration problem, an exhausted limit is a throttle, and
  * anything GitHub did not decide stays retryable.
  */
-function providerFailureForGithubResponse(response: GithubApiResponseV1): ConversationProviderFailureV1 {
-  const nowMs = Date.now();
-  const failure = classifyGithubResponseFailure(response, nowMs);
+function providerFailureForGithubFailure(failure: GithubResponseFailureV1, nowMs: number): ConversationProviderFailureV1 {
   const retryAfterMs = readBoundedGithubRetryAfterMs(failure, nowMs);
   if (retryAfterMs !== null) {
     return {
@@ -215,9 +208,12 @@ function readBoundedGithubRetryAfterMs(failure: GithubResponseFailureV1, nowMs: 
 }
 
 function providerFailure(error: unknown): ConversationProviderFailureV1 {
-  if (error instanceof GithubApiResponseError) return providerFailureForGithubResponse(error.response);
-  if (error instanceof GithubIssueCommentPollResponseError) {
-    return providerFailureForGithubResponse(error.response);
+  if (error instanceof GithubCommentPermissionUnavailableError) {
+    return providerFailureForGithubFailure(error.failure, error.observedAtMs);
+  }
+  if (error instanceof GithubApiResponseError || error instanceof GithubIssueCommentPollResponseError) {
+    const nowMs = Date.now();
+    return providerFailureForGithubFailure(classifyGithubResponseFailure(error.response, nowMs), nowMs);
   }
   if (isPluginError(error)) {
     if (error.code === 'plugin_service_unavailable') return { kind: 'notReady', reason: 'network' };
@@ -399,7 +395,7 @@ export async function resolveGithubChannelEndpoint(
     if (issueNumber === null) return ConversationEndpointResolveResultV1Schema.parse({ kind: 'resolved', candidates: [] });
     const client = await createGithubChannelApiClient(context, credentialRef, config);
     if ('kind' in client) return ConversationEndpointResolveResultV1Schema.parse(client);
-    const response = await client.request({ url: issueUrl(config.repository, issueNumber) });
+    const response = await client.request({ url: issueUrl(config.repository.repositoryId, issueNumber) });
     if (response.status !== 200) throw new GithubApiResponseError(response);
     const issue = parseGithubIssue(decodeGithubJsonResponse(response));
     if (issue.number !== issueNumber) throw new RangeError('GitHub issue identity did not match the resolved number');
@@ -541,9 +537,10 @@ export async function deliverGithubChannelMessage(
       kind: 'notDelivered', retry: client.reason === 'network' ? 'safe' : 'never',
     });
   }
+  const endpointUrl = issueUrl(config.repository.repositoryId, endpoint.issueNumber);
   let revalidated: GithubApiResponseV1;
   try {
-    revalidated = await client.request({ url: issueUrl(config.repository, endpoint.issueNumber) });
+    revalidated = await client.request({ url: endpointUrl });
   } catch (error) {
     rethrowConversationProviderLifecycleFailureV1(error, context.signal);
     // This is the endpoint GET, not a comment POST, so GitHub has no message
@@ -570,7 +567,7 @@ export async function deliverGithubChannelMessage(
   }
   try {
     const response = await client.request({
-      url: commentUrl(config.repository, endpoint.issueNumber),
+      url: `${endpointUrl}/comments`,
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       // GitHub has no request-level mention suppression switch. Acceptance

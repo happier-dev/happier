@@ -30,12 +30,13 @@ import { observePrismaReads } from '@/testkit/observePrismaReads';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { withSqliteReadSnapshot } from '@/storage/prisma';
 import { buildWidgetSurfaceArtifactHeaderV1, buildWidgetSurfaceArtifactIdV1, readWidgetSurfaceArtifactHeaderV1 } from '@happier-dev/protocol/widgets';
-import { artifactReadWithoutCurrentCensusV1, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessGrantsListResponseV1Schema, ArtifactHttpReadV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactReadHeadersBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ARTIFACT_SHARED_WITH_OTHERS_HTTP_PROJECTION_V1, ARTIFACT_SHARED_WITH_OTHERS_HTTP_CONTENT_TYPE_V1, artifactReadWithoutCurrentCensusV1, type ArtifactAccessGrantSetStorageInputV1, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessGrantsListResponseV1Schema, ArtifactHttpReadV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactReadHeadersBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
-import { encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DESIGN_WORK_ARTIFACT_KIND_V1, encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 
 describe("Artifact document grants (real SQLite)", () => {
     let harness: LightSqliteHarness;
@@ -88,6 +89,130 @@ describe("Artifact document grants (real SQLite)", () => {
                 && typeof args.query === 'string' && /\bCOUNT\(\*\) AS n FROM "Artifact"/i.test(args.query)) await after();
         } });
     }
+
+    const audienceAccept = ARTIFACT_SHARED_WITH_OTHERS_HTTP_PROJECTION_V1;
+
+    it('projects sharedWithOthers to the owner and wakes selected reads when a direct share changes', async () => {
+        const owner = await plainAccount();
+        const reader = await plainAccount();
+        await makeShareEligibleForTest(owner.id, reader.id);
+        const artifact = await plainArtifact(owner.id);
+        const url = `/v1/artifacts/${artifact.id}`;
+        const ownerHeaders = { ...protocolHeaders, 'x-test-user-id': owner.id, accept: audienceAccept };
+        const emitted = vi.spyOn(eventRouter, 'emitUpdate');
+        try {
+            await withAuthenticatedTestApp(artifactsRoutes, async app => {
+                const exact = (headers = ownerHeaders) => app.inject({ method: 'GET', url, headers });
+                const selected = (headers = ownerHeaders, projection?: 'headers') => app.inject({
+                    method: 'POST', url: '/v1/artifacts/read', headers: { ...headers,
+                        'content-type': ARTIFACT_SHARED_WITH_OTHERS_HTTP_CONTENT_TYPE_V1,
+                        [artifactReadWithoutCurrentCensusV1.headerName]: artifactReadWithoutCurrentCensusV1.headerValue },
+                    payload: { artifactIds: [artifact.id], projection },
+                });
+                const setShare = (method: 'PUT' | 'DELETE') => app.inject({ method, url: `${url}/access/grants`,
+                    headers: ownerHeaders, payload: { artifactId: artifact.id,
+                        principal: { kind: 'account', accountId: reader.id }, ...(method === 'PUT' ? { accessLevel: 'view' } : {}) },
+                });
+                const initial = await exact();
+                expect(initial.statusCode, initial.body).toBe(200);
+                expect.soft(initial.json()).toMatchObject({ sharedWithOthers: false });
+                expect.soft((await selected(ownerHeaders, 'headers')).json().items[0].artifact).toMatchObject({ sharedWithOthers: false });
+                const added = await setShare('PUT');
+                expect(added.statusCode, added.body).toBe(200);
+                expect.soft((await exact()).json()).toMatchObject({ sharedWithOthers: true });
+                expect.soft((await selected()).json().items[0].artifact).toMatchObject({ sharedWithOthers: true });
+                const list = await app.inject({ method: 'GET', url: '/v1/artifacts?limit=5', headers: ownerHeaders });
+                expect.soft(list.json()).toContainEqual(expect.objectContaining({ id: artifact.id, sharedWithOthers: true }));
+                const conditional = await app.inject({ method: 'GET', url, headers: { ...ownerHeaders, 'if-none-match': String(initial.headers.etag) } });
+                expect.soft(conditional.statusCode).toBe(200);
+                expect.soft(String(conditional.headers.vary).toLowerCase()).toContain('accept');
+                const readerHeaders = { ...ownerHeaders, 'x-test-user-id': reader.id };
+                const foreign = await exact(readerHeaders);
+                expect(foreign.statusCode, foreign.body).toBe(200);
+                expect(foreign.json()).not.toHaveProperty('sharedWithOthers');
+                expect((await selected(readerHeaders, 'headers')).json().items[0].artifact).not.toHaveProperty('sharedWithOthers');
+                const readerList = await app.inject({ method: 'GET', url: '/v1/artifacts?limit=5', headers: readerHeaders });
+                expect(readerList.json()).toContainEqual(expect.objectContaining({ id: artifact.id }));
+                expect(readerList.json().find((row: { id: string }) => row.id === artifact.id)).not.toHaveProperty('sharedWithOthers');
+                expect((await exact({ ...ownerHeaders, accept: 'application/json' })).json()).not.toHaveProperty('sharedWithOthers');
+                const legacySelected = await app.inject({ method: 'POST', url: '/v1/artifacts/read', headers: ownerHeaders,
+                    payload: { artifactIds: [artifact.id], projection: 'headers' } });
+                expect(legacySelected.json().items[0].artifact).not.toHaveProperty('sharedWithOthers');
+                const removed = await setShare('DELETE');
+                expect(removed.statusCode, removed.body).toBe(200);
+                expect.soft((await selected(ownerHeaders, 'headers')).json().items[0].artifact).toMatchObject({ sharedWithOthers: false });
+            });
+            const ownerWakes = emitted.mock.calls.map(([event]) => event).filter(event => {
+                const body = event.payload.body;
+                return event.userId === owner.id && body.t === 'account-change'
+                    && body.changeKinds?.includes('artifact') && body.entityIds?.includes(artifact.id);
+            });
+            expect(ownerWakes).toHaveLength(2);
+        } finally { emitted.mockRestore(); }
+    });
+
+    it('uses the effective Team, folder and live link audience for sharedWithOthers', async () => {
+        const owner = await plainAccount();
+        const member = await plainAccount();
+        const team = await db.team.create({ data: { name: 'Artifact audience' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
+        const teamArtifact = await plainArtifact(owner.id);
+        const folderArtifact = await plainArtifact(owner.id);
+        const publicArtifact = await plainArtifact(owner.id);
+        const inviteArtifact = await plainArtifact(owner.id);
+        await db.artifactGrant.create({ data: { principalKind: 'team', artifactId: teamArtifact.id, teamId: team.id,
+            accessLevel: 'view', createdByAccountId: owner.id } });
+        const folder = await db.artifactSharedFolder.create({ data: { accountId: owner.id, name: 'Shared prompts' } });
+        await db.artifactSharedFolderGrant.create({ data: { principalKind: 'team', folderId: folder.id, teamId: team.id,
+            accessLevel: 'view', createdByAccountId: owner.id } });
+        await db.artifact.update({ where: { id: folderArtifact.id }, data: { sharedFolderId: folder.id,
+            kind: encodeArtifactKindV1({ kind: 'prompt', kindHint: null }) } });
+        const publication = await db.publicSessionShare.create({ data: { artifactId: publicArtifact.id, createdByUserId: owner.id,
+            keyDerivation: 'fragment_v1', tokenHash: crypto.getRandomValues(new Uint8Array(32)) } });
+        const invite = await db.artifactSignedInLink.create({ data: { artifactId: inviteArtifact.id, createdByUserId: owner.id,
+            tokenHash: crypto.getRandomValues(new Uint8Array(32)) } });
+        const ids = [teamArtifact.id, folderArtifact.id, publicArtifact.id, inviteArtifact.id];
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const read = async () => {
+                const response = await app.inject({ method: 'GET', url: '/v1/artifacts?limit=5',
+                    headers: { ...protocolHeaders, 'x-test-user-id': owner.id, accept: audienceAccept } });
+                expect(response.statusCode, response.body).toBe(200);
+                const rows = new Map<string, boolean>(response.json().map((row: { id: string; sharedWithOthers: boolean }) => [row.id, row.sharedWithOthers]));
+                return ids.map(id => rows.get(id));
+            };
+            expect.soft(await read()).toEqual([false, false, true, true]);
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: member.id, role: 'member' } });
+            await db.publicSessionShare.update({ where: { id: publication.id }, data: { expiresAt: new Date(0) } });
+            await db.artifactSignedInLink.delete({ where: { artifactId: invite.artifactId } });
+            expect.soft(await read()).toEqual([true, true, false, false]);
+        });
+    });
+
+    it('reads sharedWithOthers in a grouped page for encrypted Artifacts', async () => {
+        const { owner, ids } = await encryptedHintArtifacts(Array.from({ length: 50 }, () => 'v1:other:markdown'));
+        const reader = await artifactRecipient();
+        await db.artifactGrant.createMany({ data: ids.map(artifactId => ({ principalKind: 'account', artifactId,
+            accountId: reader.id, accessLevel: 'view', createdByAccountId: owner.id })) });
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const count = async (limit: number, accept: string) => {
+                const { result, summary } = await captureSqlTelemetry(() => app.inject({ method: 'GET', url: `/v1/artifacts?limit=${limit}`,
+                    headers: { ...protocolHeaders, 'x-test-user-id': owner.id, accept } }));
+                expect(result.statusCode, result.body).toBe(200);
+                const rows = result.json();
+                expect(rows).toHaveLength(limit);
+                if (accept === audienceAccept) expect.soft(rows.every((row: { sharedWithOthers?: boolean }) => row.sharedWithOthers === true)).toBe(true);
+                if (!summary) throw new Error('Expected request SQL telemetry');
+                return { sql: summary.sqlCount, orm: summary.ormCount };
+            };
+            const old5 = await count(5, 'application/json');
+            const old50 = await count(50, 'application/json');
+            const new5 = await count(5, audienceAccept);
+            const new50 = await count(50, audienceAccept);
+            console.info('Artifact audience page queries', { old5, old50, new5, new50 });
+            expect(new5).toEqual(new50);
+            expect(new5.orm).toBe(old5.orm + 1);
+        });
+    });
 
     it.each(['workflow-definition.v1', 'bot_template.v1'])('returns the admitted %s grant roster without a response access reload', async kind => {
         const owner = await plainAccount();
@@ -250,6 +375,44 @@ describe("Artifact document grants (real SQLite)", () => {
         expect(await db.artifactGrant.findMany({ where: { artifactId: workflow.id } })).toEqual(before);
     });
 
+    it.each([
+        { kind: 'bot_template.v1', adminStatus: 403 },
+        { kind: 'workflow-definition.v1', adminStatus: 200 },
+    ])('reviews an audience only for those who may see who has a $kind', async ({ kind, adminStatus }) => {
+        const owner = await plainAccount();
+        const manager = await plainAccount();
+        const reader = await plainAccount();
+        await makeShareEligibleForTest(owner.id, [manager.id, reader.id]);
+        await makeShareEligibleForTest(manager.id, reader.id);
+        const artifact = await plainArtifact(owner.id);
+        await db.artifact.update({ where: { id: artifact.id }, data: { kind: encodeArtifactKindV1({ kind: 'other', kindHint: kind }) } });
+        for (const [accountId, accessLevel] of [[manager.id, 'admin'], [reader.id, 'view']] as const) {
+            await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: artifact.id, accountId, accessLevel, createdByAccountId: owner.id } });
+        }
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const read = async (actorAccountId: string, audience?: readonly unknown[]) => await app.inject({ method: 'GET',
+                url: `/v1/artifacts/${artifact.id}/access/grants${audience ? `?requestedAudience=${encodeURIComponent(JSON.stringify(audience))}` : ''}`,
+                headers: { 'x-test-user-id': actorAccountId, ...protocolHeaders } });
+            for (const audience of [[], [{ kind: 'account', accountId: reader.id }]]) {
+                const reviewed = await read(manager.id, audience);
+                expect(reviewed.statusCode, reviewed.body).toBe(adminStatus);
+                if (adminStatus === 403) {
+                    expect(reviewed.json()).toMatchObject({ error: 'artifact_access_forbidden' });
+                    expect(reviewed.body).not.toContain(reader.id);
+                }
+                const byOwner = await read(owner.id, audience);
+                expect(byOwner.statusCode, byOwner.body).toBe(200);
+                expect(byOwner.json()).toMatchObject({ missingAudience: [] });
+                expect(byOwner.json().grants).toHaveLength(2);
+            }
+            // The share sheet's own list still opens for the admin.
+            const sheet = await read(manager.id);
+            expect(sheet.statusCode, sheet.body).toBe(200);
+            expect(sheet.json()).toMatchObject({ access: 'admin' });
+            expect(sheet.body.includes(reader.id)).toBe(adminStatus === 200);
+        });
+    });
+
     it('names a Team as missing while its owner is alone in it, until the Team or a folder above holds it', async () => {
         const owner = await plainAccount();
         const team = await db.team.create({ data: { name: 'Just me so far' } });
@@ -333,6 +496,69 @@ describe("Artifact document grants (real SQLite)", () => {
             principal: outside,
             accessLevel: 'view' }))).toMatchObject({ ok: true });
         expect(await admitted()).toBe(false);
+    });
+
+    it('asks only for new durable Design build readers outside each source and the prior approved audience', async () => {
+        const owner = await plainAccount();
+        const editor = await plainAccount();
+        const sourceTeam = await db.team.create({ data: { name: 'Capture Team' } });
+        const designTeam = await db.team.create({ data: { name: 'Design Team' } });
+        await db.teamMembership.createMany({ data: [sourceTeam, designTeam].flatMap(team => [
+            { teamId: team.id, accountId: owner.id, role: 'owner' as const },
+            { teamId: team.id, accountId: editor.id, role: 'member' as const },
+        ]) });
+        const artifact = await plainArtifact(owner.id);
+        await db.artifact.update({ where: { id: artifact.id }, data: { kind: encodeArtifactKindV1({ kind: 'other', kindHint: DESIGN_WORK_ARTIFACT_KIND_V1 }) } });
+        await db.publicSessionShare.create({ data: { artifactId: artifact.id, createdByUserId: owner.id,
+            keyDerivation: 'fragment_v1', tokenHash: crypto.getRandomValues(new Uint8Array(32)) } });
+        await db.artifactGrant.createMany({ data: [
+            { artifactId: artifact.id, principalKind: 'account', accountId: editor.id, accessLevel: 'edit', createdByAccountId: owner.id },
+            { artifactId: artifact.id, principalKind: 'team', teamId: designTeam.id, accessLevel: 'view', createdByAccountId: owner.id },
+        ] });
+        const ownerReader = { kind: 'account' as const, accountId: owner.id };
+        const editorReader = { kind: 'account' as const, accountId: editor.id };
+        const designTeamReader = { kind: 'team' as const, teamId: designTeam.id };
+        const check = (approvedAudience?: readonly ArtifactAccessGrantSetStorageInputV1['principal'][]) =>
+            inTx(tx => isArtifactAudienceContainedInTx(tx, {
+                destination: 'designBuild', artifactId: artifact.id, actorAccountId: editor.id,
+                admittedSourceAudiences: [[ownerReader, editorReader, { kind: 'team', teamId: sourceTeam.id }], [ownerReader, editorReader, designTeamReader]],
+                approvedAudience,
+            }));
+        expect(await check()).toEqual({ kind: 'widened', readers: [{ principal: designTeamReader, name: 'Design Team' }] });
+        expect(await check([designTeamReader])).toEqual({ kind: 'contained' });
+        await db.artifactGrant.deleteMany({ where: { artifactId: artifact.id, teamId: designTeam.id } });
+        expect(await check()).toEqual({ kind: 'contained' });
+    });
+
+    it('counts the Team owner, a group and a later direct reader of a Design build independently', async () => {
+        const editor = await plainAccount();
+        const other = await db.account.create({ data: { encryptionMode: 'plain', username: `build-${crypto.randomUUID()}` } });
+        const team = await db.team.create({ data: { name: 'Design owner' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: editor.id, role: 'owner' } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel('Design observers') } });
+        const artifact = await plainArtifact(editor.id);
+        await db.artifact.update({ where: { id: artifact.id }, data: { accountId: null, ownerTeamId: team.id, teamEncryptionMode: 'plain',
+            kind: encodeArtifactKindV1({ kind: 'other', kindHint: DESIGN_WORK_ARTIFACT_KIND_V1 }) } });
+        await db.artifactGrant.create({ data: { artifactId: artifact.id, principalKind: 'group', teamGroupId: group.id,
+            accessLevel: 'view', createdByAccountId: editor.id } });
+        const teamReader = { kind: 'team' as const, teamId: team.id };
+        const groupReader = { kind: 'group' as const, teamId: team.id, groupId: group.id };
+        const check = (approvedAudience?: readonly ArtifactAccessGrantSetStorageInputV1['principal'][]) =>
+            inTx(tx => isArtifactAudienceContainedInTx(tx, {
+                destination: 'designBuild', artifactId: artifact.id, actorAccountId: editor.id,
+                admittedSourceAudiences: [[{ kind: 'account', accountId: editor.id }]], approvedAudience,
+            }));
+        expect(await check()).toEqual({ kind: 'widened', readers: [
+            { principal: teamReader, name: 'Design owner' },
+            { principal: groupReader, name: null, groupName: { kind: 'available', label: { content: { t: 'plain', v: 'Design observers' }, recipientEnvelope: null } } },
+        ] });
+        const approved = [teamReader, groupReader];
+        expect(await check(approved)).toEqual({ kind: 'contained' });
+        await db.artifactGrant.create({ data: { artifactId: artifact.id, principalKind: 'account', accountId: other.id,
+            accessLevel: 'view', createdByAccountId: editor.id } });
+        expect(await check(approved)).toEqual({ kind: 'widened', readers: [
+            { principal: { kind: 'account', accountId: other.id }, name: other.username },
+        ] });
     });
 
     it('wakes the exact owned Session approval inventory after committed create, settlement and deletion, never stale writes or foreign bindings', async () => {
@@ -785,7 +1011,7 @@ describe("Artifact document grants (real SQLite)", () => {
     });
 
 
-    it('preserves point refusals for deployment and Team-shared Design Work hints', async () => {
+    it('answers a hint alone and in a batch alike for deployments and Team-shared Design Works', async () => {
         const deploymentKind = DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1;
         const designKind = 'v1:other:design_work.v1';
         const { owner, ids: [deployment, design] } = await encryptedHintArtifacts([deploymentKind, designKind]);
@@ -798,7 +1024,7 @@ describe("Artifact document grants (real SQLite)", () => {
             const automation = { ...human, 'x-test-auth-token-kind': 'terminal' };
             const cases = [
                 { headers: human, artifactId: deployment, kind: 'v1:other:unknown.v1', status: 400, error: 'Invalid parameters' },
-                { headers: automation, artifactId: design, kind: designKind, status: 403, error: 'artifact_access_forbidden' },
+                { headers: automation, artifactId: design, kind: designKind, status: 200 },
                 { headers: human, artifactId: design, kind: designKind, status: 200 },
             ];
             for (const { headers, artifactId, kind, status, error } of cases) {
@@ -966,7 +1192,7 @@ describe("Artifact document grants (real SQLite)", () => {
             return updateArtifactTx(observed, { actorUserId, artifactId: artifact.id,
                 kind: 'v1:other:workflow-definition.v1', expectedHeaderVersion });
         });
-        expect(await classify(viewer.id, 1)).toMatchObject({ ok: false, error: 'not-found' });
+        expect(await classify(viewer.id, 1)).toMatchObject({ ok: false, error: 'artifact_view_only' });
         const stale = await classify(owner.id, 0);
         expect(stale).toMatchObject({ ok: false, error: 'version-mismatch', current: { headerVersion: 1 } });
         if (!stale.ok && 'current' in stale) expect(stale.current).not.toHaveProperty('body');
@@ -1200,7 +1426,12 @@ describe("Artifact document grants (real SQLite)", () => {
             dataEncryptionKey: new Uint8Array(ownerEnvelope), headerVersion: 1, bodyVersion: 1,
         } })));
         const copies = new Map<string, string>();
-        const rotated = await createRotatedE2eeAccount({ beforeRotation: async accountId => {
+        let openPredecessorCopy: ((wire: string) => Uint8Array | null) | undefined;
+        const rotated = await createRotatedE2eeAccount({ beforeRotation: async (accountId, _legacyKey, recipient) => {
+            const kem = await loadXWingDraft11();
+            openPredecessorCopy = wire => openEncryptedDataKeyEnvelopeV1({
+                envelope: privacyKit.decodeBase64(wire), purpose: 'artifact', recipient, kem,
+            });
             const current = await inTx(async tx => (await readCurrentAccountResourceRecipientsInTx(tx, [accountId])).get(accountId));
             if (!current) throw new Error('Expected the signed binding before rotation');
             const [direct, viaTeam] = artifacts;
@@ -1223,22 +1454,32 @@ describe("Artifact document grants (real SQLite)", () => {
             for (const artifact of artifacts) {
                 const response = await app.inject({ method: 'GET', url: `/v1/artifacts/${artifact.id}`, headers });
                 expect(response.statusCode, response.body).toBe(200);
-                expect(ArtifactHttpReadV1Schema.parse(response.json()).dataEncryptionKey === copies.get(artifact.id)).toBe(true);
+                const wire = ArtifactHttpReadV1Schema.parse(response.json());
+                expect(wire.dataEncryptionKey === copies.get(artifact.id)).toBe(true);
+                const key = openPredecessorCopy?.(wire.dataEncryptionKey);
+                if (!key) throw new Error('Expected the retained Artifact key to open');
+                try {
+                    expect(await openSessionDataKeyBundleV0(privacyKit.decodeBase64(wire.body), key))
+                        .toEqual({ status: 'authenticated', value: { body: 'Shared content' } });
+                } finally { key.fill(0); }
             }
             const payload = { artifactIds: artifacts.map(artifact => artifact.id) };
             const incumbent = await app.inject({ method: 'POST', url: '/v1/artifacts/read', headers, payload });
-            expect(incumbent.statusCode).toBe(200);
-            expect(ArtifactReadBatchResponseV1Schema.parse(incumbent.json()).items.every(item => !item.ok)).toBe(true);
+            expect(incumbent.statusCode, incumbent.body).toBe(200);
+            const batch = ArtifactReadBatchResponseV1Schema.parse(incumbent.json());
+            expect(batch.items.map(item => item.artifactId)).toEqual(payload.artifactIds);
+            for (const item of batch.items) {
+                if (!item.ok) throw new Error(item.error);
+                expect(item.artifact.dataEncryptionKey === copies.get(item.artifactId)).toBe(true);
+                expect(item.recipientCensus?.callerDataEncryptionKey === copies.get(item.artifactId)).toBe(true);
+                expect(item.recipientCensus?.recipients.find(row => row.recipientAccountId === rotated.accountId))
+                    .toMatchObject({ encryptedDataKey: null });
+            }
             const { headerName, headerValue } = artifactReadWithoutCurrentCensusV1;
             const response = await app.inject({ method: 'POST', url: '/v1/artifacts/read',
                 headers: { ...headers, [headerName]: headerValue }, payload });
             expect(response.statusCode, response.body).toBe(200);
-            for (const item of ArtifactReadBatchResponseV1Schema.parse(response.json()).items) {
-                expect(item.ok, item.ok ? undefined : item.error).toBe(true);
-                if (!item.ok) continue;
-                expect(item.artifact.dataEncryptionKey === copies.get(item.artifactId)).toBe(true);
-                expect(item.recipientCensus).toBeNull();
-            }
+            expect(ArtifactReadBatchResponseV1Schema.parse(response.json())).toEqual(batch);
         });
     });
 
@@ -1407,7 +1648,8 @@ describe("Artifact document grants (real SQLite)", () => {
             expect(filtered.json()).toMatchObject({ items: [{ id, kind: 'skill' }], hasUnclassified: true });
             const denied = await app.inject({ method: 'POST', url: `/v1/artifacts/${unknown.id}`,
                 headers: { 'x-test-user-id': viewer.id, ...protocolHeaders }, payload: { kind: 'other', expectedHeaderVersion: 1 } });
-            expect(denied.statusCode, denied.body).toBe(404);
+            expect(denied.statusCode, denied.body).toBe(403);
+            expect(denied.json()).toEqual({ error: 'artifact_view_only' });
             const conflict = await app.inject({ method: 'POST', url: `/v1/artifacts/${unknown.id}`, headers,
                 payload: { kind: 'other', expectedHeaderVersion: 0 } });
             expect(conflict.json()).toMatchObject({ success: false, error: 'version-mismatch', currentHeaderVersion: 1 });
@@ -2072,7 +2314,9 @@ describe("Artifact document grants (real SQLite)", () => {
             action: "migrate", items: [{ artifactId: artifact.id, expectedHeaderVersion: 2, expectedBodyVersion: 2,
                 expectedDataEncryptionKey: directive.items[0]!.dataEncryptionKey,
                 header: encodePlainArtifactStoredContent({ title: 'Shared' }), body: encodePlainArtifactStoredContent({ body: 'Content' }),
-                dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, recipientKeyEnvelopes: [], revisions: [], blobs: [] }],
+                dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, recipientKeyEnvelopes: [], blobs: [],
+                revisions: [{ bodyVersion: 1, expectedBody: directive.items[0]!.body,
+                    body: encodePlainArtifactStoredContent({ body: 'Content' }) }] }],
         } }))).toEqual({ status: "applied" });
         expect(await bodyWriter()).toBe(recipients[0]!.id);
         expect(await db.artifactKeyEnvelope.count({ where: { artifactId: artifact.id } })).toBe(0);
@@ -2287,6 +2531,17 @@ describe("Artifact document grants (real SQLite)", () => {
             expect((await db.artifact.findUniqueOrThrow({ where: { id: artifact.id } })).body)
                 .toEqual(editedCiphertext);
             expect((await app.inject({ method: "GET", url: `/v1/artifacts/${artifact.id}`, headers: { "x-test-user-id": plain.id } })).statusCode).toBe(409);
+            const peer = await artifactRecipient();
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: peer.id, role: "member" } });
+            const commitPeer = async (actorAccountId: string, envelope: Awaited<ReturnType<typeof peer.seal>>) => (await app.inject({
+                method: "POST", url: commitUrl, headers: { "x-test-user-id": actorAccountId }, payload: { artifactId: artifact.id,
+                    expectedDataEncryptionKey: privacyKit.encodeBase64(ownerKey), recipientKeyEnvelopes: [envelope] } })).json();
+            expect(await commitPeer(editor.id, await peer.seal(dataKey)))
+                .toEqual({ appliedRecipientAccountIds: [peer.id], skippedRecipientAccountIds: [] });
+            expect.soft(await commitPeer(editor.id, await peer.seal(dataKey)))
+                .toEqual({ appliedRecipientAccountIds: [], skippedRecipientAccountIds: [peer.id] });
+            expect(await commitPeer(owner.id, await peer.seal(dataKey)))
+                .toEqual({ appliedRecipientAccountIds: [peer.id], skippedRecipientAccountIds: [] });
             const lateMembership = await db.teamMembership.create({ data: { teamId: team.id, accountId: late.id, role: "member" } });
             const editorCensus = await app.inject({ method: "GET", url: censusUrl, headers: { "x-test-user-id": editor.id } });
             expect(editorCensus.statusCode).toBe(200);
@@ -2417,7 +2672,7 @@ describe("Artifact document grants (real SQLite)", () => {
         }))).resolves.toMatchObject({ ok: false, error: "version-mismatch", current: { bodyVersion: 2, body } });
         await expect(inTx(tx => updateArtifactTx(tx, {
             actorUserId: viewer.id, artifactId: artifact.id, body: { bytes: body, expectedVersion: 2 },
-        }))).resolves.toMatchObject({ ok: false, error: "not-found" });
+        }))).resolves.toMatchObject({ ok: false, error: "artifact_view_only" });
         await expect(deleteArtifact({ actorUserId: editor.id, artifactId: artifact.id }))
             .resolves.toMatchObject({ ok: false, error: "not-found" });
         expect(await db.artifact.count({ where: { id: artifact.id } })).toBe(1);

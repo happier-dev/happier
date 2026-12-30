@@ -272,6 +272,8 @@ export type PluginUiHostApiSurfaceContextV1 = {
     /** Host-selected default Agent for presentation, scoped to this Account. */
     readonly preferredAgent?: ProtocolPluginUiHostApiSurfaceContextV1['preferredAgent'];
     accountEncryptionMode: 'plain' | 'e2ee';
+    /** Home custody configuration for connected credentials. */
+    readonly connectedAccountBrokerConfigured?: ProtocolPluginUiHostApiSurfaceContextV1['connectedAccountBrokerConfigured'];
     platform: PluginUiPlatform;
     locale: string;
     direction: 'ltr' | 'rtl';
@@ -298,23 +300,15 @@ export type PluginUiResourceSubscriptionEventV1 =
         pages: ResourceContent[];
     });
 
-export type OpenableContentRefV1 = {
-    kind: 'workspaceFile';
-    handle: string;
-};
-
-export type OpenableContentBodyV1 =
-    | { kind: 'utf8'; text: string }
-    | { kind: 'base64'; base64: string };
-
-export type OpenableContentReadRequestInputV1 = {
-    ref: OpenableContentRefV1;
-    expectedRevision: string;
-    maxBytes?: number;
-};
-
 export type {
+    AttachOpenableContentToSessionRequestV1,
+    AttachOpenableContentToSessionResultV1,
+    OpenableContentBodyV1,
+    OpenableContentReadRequestInputV1,
     OpenableContentReadResultV1,
+    OpenableContentRefV1,
+    OpenableContentSaveRequestV1,
+    OpenableContentSaveResultV1,
     OpenableContentStatResultV1,
 } from '@happier-dev/protocol/plugins/openableContent';
 
@@ -340,6 +334,8 @@ export type PluginUiNewSessionSeedV1 = DeepReadonly<{
     actionDefault?: PluginUiNewSessionActionDefaultV1;
     /** Press-specific copy shown if the host asks the person to confirm Session creation. */
     creationReview?: ProtocolPluginUiOpenNewSessionRequestV1['creationReview'];
+    /** Use the chosen Agent in the Task question. Instructions seed editable text unless a prompt is provided. */
+    taskComposer?: ProtocolPluginUiOpenNewSessionRequestV1['taskComposer'];
     /** Local ids of this plugin's own skills to include in the Session. The person can still remove them. */
     skills?: readonly string[];
     sessionName?: string;
@@ -367,7 +363,7 @@ export type PluginUiNewSessionSeedV1 = DeepReadonly<{
 
 /** Input for the dedicated, navigation-owning `openNewSession` Host method. */
 export type PluginUiOpenNewSessionRequestV1 = PluginUiNewSessionSeedV1
-    & Pick<ProtocolPluginUiOpenNewSessionRequestV1, 'teamModelFromSessionId'>;
+    & Pick<ProtocolPluginUiOpenNewSessionRequestV1, 'teamModelFromSessionId' | 'pageOwned'>;
 export type PluginUiPreparedReviewWorkspaceResultV1 =
     DeepReadonly<ProtocolPluginUiPreparedReviewWorkspaceResultV1>;
 
@@ -736,3 +732,4 @@ export type PluginLiveStreamReferenceV1 =
     | Readonly<{ kind: 'host'; sourceId: string }>;
 export type { FailureActionPlacement, FailureAgentAction, FailureActionOutcome } from '@happier-dev/protocol/plugins/contributions/ui/failureActionPresentation';
 export { FailureAgentActionV1Schema, FailureActionOutcomeV1Schema, FailureActionPlacementV1Schema, FailureActionPlacementReasonV1Schema } from '@happier-dev/protocol/plugins/contributions/ui/failureActionPresentation';
+export { buildComposerReferenceMentionPayloadV1 } from '@happier-dev/protocol/runtime/input/composerReferenceProviderV1';

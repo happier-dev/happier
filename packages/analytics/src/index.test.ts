@@ -3,13 +3,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { createAnalyticsClient, HAPPIER_ANALYTICS_MAX_BUFFERED_EVENTS } from './index.js';
 
 describe('@happier-dev/analytics', () => {
-  it('tags serviceName/serviceVersion/metadata, batches asynchronously, and never blocks or throws on failures', async () => {
+  it('tags serviceName/serviceVersion/metadata and batches asynchronously', async () => {
     const sent: Array<{ url: string; events: unknown[] }> = [];
     const fetchMock = vi.fn<typeof globalThis.fetch>(async (input, init) => {
       const body = JSON.parse(String(init?.body ?? '{}')) as { events: unknown[] };
       sent.push({ url: String(input), events: body.events });
-      if (sent.length === 1) return new Response('unavailable', { status: 500 });
-      if (sent.length === 2) throw new TypeError('offline');
       return new Response('{"accepted":50}', { status: 200 });
     });
     const client = createAnalyticsClient({
@@ -38,6 +36,110 @@ describe('@happier-dev/analytics', () => {
       properties: { index: 0, platform: 'ios', os: 'iOS' },
     });
     client.dispose();
+  });
+
+  it('carries version context with each event and retains the signed-in actor', async () => {
+    const batches: unknown[][] = [];
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as { events: unknown[] };
+      batches.push(body.events);
+      return new Response(null, { status: 204 });
+    });
+    const client = createAnalyticsClient({
+      url: 'https://t.example.dev/v1/analytics/events', key: 'pub_test', fetch, flushOnPageHide: false,
+    });
+    const pin = { kind: 'test', testId: 'buy', round: 1, allocationRevision: 3, version: 'B', visitorId: 'v1' } as const;
+    const flag = { kind: 'flag', key: 'menu', version: 'new', revision: 1 } as const;
+    try {
+      client.capture('$version', undefined, { versionContext: [{ ...pin, outcome: 'assigned' }] });
+      client.identify('member', undefined, { versionContext: [pin] });
+      client.capture('buy', { amount: 12 }, { versionContext: [pin, flag] });
+      client.capture('server-purchase', undefined, { actorId: 'another-member' });
+      client.capture('ping');
+      await client.flush();
+      expect(batches[0]).toEqual([
+        expect.objectContaining({ name: '$version', versionContext: [{ ...pin, outcome: 'assigned' }] }),
+        expect.objectContaining({ name: '$identify', actorId: 'member', versionContext: [pin] }),
+        expect.objectContaining({ name: 'buy', actorId: 'member', versionContext: [pin, flag], properties: { amount: 12 } }),
+        expect.objectContaining({ name: 'server-purchase', actorId: 'another-member' }),
+        expect.objectContaining({ name: 'ping', actorId: 'member' }),
+      ]);
+      expect(batches[0]?.[3]).not.toHaveProperty('versionContext');
+      expect(batches[0]?.[4]).not.toHaveProperty('versionContext');
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it.each(['503', 'network error'])('replays the same pageviews after collector failure (%s)', async failure => {
+    type Captured = { id: string; path: string; at: number };
+    const accepted: Captured[] = [];
+    const failed: Captured[] = [];
+    let collectorAvailable = false;
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_url, init) => {
+      const { events } = JSON.parse(String(init?.body)) as { events: Captured[] };
+      if (!collectorAvailable) {
+        failed.push(...events);
+        if (failure === 'network error') throw new TypeError('offline');
+        return new Response('unavailable', { status: 503 });
+      }
+      accepted.push(...events);
+      return new Response(JSON.stringify({ accepted: events.length }), { status: 200 });
+    });
+    const client = createAnalyticsClient({
+      url: 'https://analytics.example.test/v1/analytics/events',
+      key: 'pub_test', fetch, flushOnPageHide: false,
+    });
+    try {
+      client.pageview('/outage-recover-one');
+      await client.flush();
+      client.pageview('/outage-recover-two');
+      await client.flush();
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(failed.map(event => event.path)).toContain('/outage-recover-two');
+
+      collectorAvailable = true;
+      client.pageview('/recovered-spa');
+      await client.flush();
+      await client.flush();
+
+      expect(accepted.map(event => event.path)).toEqual([
+        '/outage-recover-one', '/outage-recover-two', '/recovered-spa',
+      ]);
+      for (const replayed of accepted.slice(0, 2)) {
+        expect(replayed).toEqual(failed.find(event => event.path === replayed.path));
+      }
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it.each(['reset', 'optOut'] as const)('does not replay an in-flight batch discarded by %s', async discard => {
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>(resolve => { finish = resolve; });
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(null, { status: 204 }))
+      .mockImplementationOnce(() => pending);
+    const client = createAnalyticsClient({
+      url: 'https://analytics.example.test/v1/analytics/events',
+      key: 'pub_test', fetch, flushOnPageHide: false,
+    });
+    try {
+      client.pageview('/discarded');
+      const sending = client.flush();
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+      client[discard]();
+      client.optIn();
+      finish(new Response(null, { status: 503 }));
+      await sending;
+
+      client.pageview('/retained');
+      await client.flush();
+      const lastRequest = fetch.mock.calls.at(-1)?.[1];
+      const { events } = JSON.parse(String(lastRequest?.body)) as { events: Array<{ path: string }> };
+      expect(events.map(event => event.path)).toEqual(['/retained']);
+    } finally {
+      client.dispose();
+    }
   });
 
   it('drops queued events on optOut and supports pageview, screen, identify, and group', async () => {
@@ -266,9 +368,9 @@ describe('browser analytics', () => {
       await client.flush();
       expect(events).toEqual([
         { id: expect.any(String), at: expect.any(Number), name: '$pageview',
-          path: '/landing?utm_source=campaign&utm_medium=social&utm_campaign=launch&utm_content=hero&utm_term=two+words',
-          referrer: 'referrer.example.test' },
-        { id: expect.any(String), at: expect.any(Number), name: '$pageview', path: '/next?utm_content=article', properties: { navigationType: 'spa' } },
+          path: '/landing', utm_source: 'campaign', utm_medium: 'social', utm_campaign: 'launch',
+          referrer: 'referrer.example.test', properties: { utm_content: 'hero', utm_term: 'two words' } },
+        { id: expect.any(String), at: expect.any(Number), name: '$pageview', path: '/next', properties: { navigationType: 'spa' } },
         { id: expect.any(String), at: expect.any(Number), name: '$pageview', path: '/last', properties: { navigationType: 'spa' } },
       ]);
     } finally { client.dispose(); vi.unstubAllGlobals(); }
@@ -285,8 +387,8 @@ describe('browser analytics', () => {
       await client.flush();
       expect(events).toEqual([{
         id: expect.any(String), at: expect.any(Number), name: '$pageview',
-        path: '/landing?utm_source=campaign&utm_medium=social&utm_campaign=launch&utm_content=hero&utm_term=two+words',
-        referrer: 'referrer.example.test',
+        path: '/landing', utm_source: 'campaign', utm_medium: 'social', utm_campaign: 'launch',
+        referrer: 'referrer.example.test', properties: { utm_content: 'hero', utm_term: 'two words' },
       }]);
     } finally { client.dispose(); vi.unstubAllGlobals(); }
   });
@@ -316,10 +418,10 @@ describe('browser analytics', () => {
       expect(transport === 'fetch' ? fetch : sendBeacon).toHaveBeenCalledTimes(1);
       expect(events).toEqual([
         { id: expect.any(String), at: expect.any(Number), name: '$pageview',
-          path: '/landing?utm_source=linkedin&utm_campaign=launch-1-43', referrer: 'referrer.example.test',
+          path: '/landing', utm_source: 'linkedin', utm_campaign: 'launch-1-43', referrer: 'referrer.example.test',
           properties: { placement: 'header' } },
         { id: expect.any(String), at: expect.any(Number), name: '$pageview',
-          path: '/next?utm_term=two+words', properties: { navigationType: 'spa' } },
+          path: '/next', properties: { navigationType: 'spa' } },
       ]);
     } finally { client.dispose(); vi.unstubAllGlobals(); }
   });
@@ -385,63 +487,24 @@ describe('browser analytics', () => {
       expect(observers.size).toBe(0);
     } finally { client.dispose(); vi.unstubAllGlobals(); }
   });
+});
 
-  it('derives the canonical events URL from the served script URL and auto-tracks initial + SPA pageviews', async () => {
-    const { deriveEventsUrl, initBrowserAnalytics } = await import('./auto.js');
-    expect(deriveEventsUrl('https://t.acme.dev/v1/analytics/script.js')).toBe('https://t.acme.dev/v1/analytics/events');
-    expect(deriveEventsUrl('https://api.happier.dev/v1/hosted/analytics/script.js')).toBe('https://api.happier.dev/v1/hosted/analytics/events');
-    expect(deriveEventsUrl('https://t.acme.dev/other.js')).toBeUndefined();
+it('never sends events from a disposed client, even after optIn', async () => {
+  const transport = vi.fn<typeof fetch>(async () => new Response());
+  const client = createAnalyticsClient({ url: 'https://analytics.example.test/events', key: 'pub_test', fetch: transport });
+  client.capture('queued_before_dispose');
+  client.dispose();
+  client.capture('capture_after_dispose');
+  await client.flush();
+  expect(transport).not.toHaveBeenCalled();
 
-    const { window, events, fetch } = browser();
-    vi.stubGlobal('fetch', fetch);
-    const listeners = new Map<string, () => void>();
-    vi.stubGlobal('addEventListener', (type: string, fn: () => void) => {
-      listeners.set(type, fn);
-      window.addEventListener(type, fn);
-    });
-    vi.stubGlobal('removeEventListener', (type: string, fn: () => void) => {
-      window.removeEventListener(type, fn);
-    });
-    const fakeLocation = { pathname: '/landing', search: '?utm_source=newsletter&utm_campaign=launch&token=secret', href: 'https://app.acme.dev/landing' };
-    vi.stubGlobal('location', fakeLocation);
-    const fakeHistory = {
-      pushState(_state: unknown, _title: string, url?: string | URL | null) {
-        if (typeof url === 'string') {
-          const [p, s] = url.split('?');
-          fakeLocation.pathname = p ?? '/';
-          fakeLocation.search = s ? `?${s}` : '';
-        }
-      },
-      replaceState() {},
-    };
-    vi.stubGlobal('history', fakeHistory);
-
-    const attrs: Record<string, string> = { 'data-key': 'pub_script_123' };
-    const scriptEl = {
-      src: 'https://t.acme.dev/v1/analytics/script.js',
-      getAttribute: (name: string) => attrs[name] ?? null,
-    } as unknown as HTMLScriptElement;
-
-    const client = initBrowserAnalytics(scriptEl);
-    expect(client).toBeDefined();
-    try {
-      fakeHistory.pushState({}, '', '/pricing?utm_source=ignored');
-      await client!.flush();
-      expect(events).toHaveLength(2);
-      expect(events[0]).toMatchObject({
-        name: '$pageview',
-        path: '/landing?utm_source=newsletter&utm_campaign=launch',
-        referrer: 'referrer.example.test',
-      });
-      expect(events[1]).toMatchObject({
-        name: '$pageview',
-        path: '/pricing?utm_source=ignored',
-        properties: expect.objectContaining({ navigationType: 'spa' }),
-      });
-      expect(events[1].referrer).toBeUndefined();
-    } finally {
-      client?.dispose();
-      vi.unstubAllGlobals();
-    }
-  });
+  client.reset();
+  client.optIn();
+  client.capture('capture_after_opt_in');
+  client.pageview('/after-dispose');
+  client.screen('settings');
+  client.identify('anonymous');
+  client.group('device', 'device-1');
+  await client.flush();
+  expect(transport).not.toHaveBeenCalled();
 });

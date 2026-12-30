@@ -9,6 +9,7 @@ import { createWorkBoardArtifactBoundary } from '@/dev/testkit/harness/workBoard
 import type { TestGestureChain } from '@/dev/testkit/mocks/gestureHandler';
 import { createWorkBoardAccountStore } from '../model/workBoardAccountStore';
 import { createWorkBoardUiActionPort } from '../model/workBoardEntityDrop';
+import { BOARD_CANVAS_METRICS } from '../model/boardCanvasGeometry';
 import { projectBoardMembership } from '../model/boardMembership';
 import { buildBoardCards, type BoardCard } from '../model/boardCards';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
@@ -16,6 +17,7 @@ import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
 import type { WorkBoardEntityBinding } from '../model/workBoardEntityBinding';
 import { BoardCanvas } from './BoardCanvas';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { EntityDragGripChooser } from '@/components/ui/treeDragDrop/ui/EntityDragGripChooser';
 import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 
@@ -54,10 +56,12 @@ const key = buildWorkBoardItemKeyV1(ref);
 const card: BoardCard = { key, ref, picked: true, availability: 'ready', title: 'Machine',
     status: { state: 'idle', attentionType: null, bucket: 'idle', tone: 'neutral', word: 'Idle' }, body: { kind: 'none' } };
 
-async function canvas(snap = false, displayedCard = card) {
+async function canvas(snap = false, displayedCard = card, blocker?: BoardCard) {
+    const cards = blocker ? [blocker, displayedCard] : [displayedCard];
     const scope = { serverId: 'home-a', accountId: 'account-a' };
-    const board = { ...createWorkBoardV1({ id: 'board-a', name: 'Board' }), source: { picked: [displayedCard.ref] },
-        positionsByItemRef: { [displayedCard.key]: { x: 48, y: 24 } } };
+    const board = { ...createWorkBoardV1({ id: 'board-a', name: 'Board' }), source: { picked: cards.map(card => card.ref) },
+        positionsByItemRef: blocker ? { [blocker.key]: { x: 48, y: 0 }, [displayedCard.key]: { x: 48, y: 120 } }
+            : { [displayedCard.key]: { x: 48, y: 24 } } };
     const persistence = createWorkBoardArtifactBoundary({ v: 1, boards: [board] });
     const store = createWorkBoardAccountStore(persistence.transport, () => true);
     const getContext = () => {
@@ -69,13 +73,15 @@ async function canvas(snap = false, displayedCard = card) {
     const binding: WorkBoardEntityBinding = { scope, runtime, getContext, isCurrent: () => true,
         execute: async effect => { await port.apply(WorkBoardActionInputSchemasV1['boards.apply'].parse(effect.input).intent); return { status: 'applied' }; } };
     const content = { x: 0, y: 0, width: 1200, height: 1200 };
-    const screen = await renderScreen(<BoardCanvas cards={[displayedCard]} positionsByItemRef={board.positionsByItemRef} snap={snap} binding={binding} onOpen={() => {}} onAction={() => {}} />,
+    const component = (readOnly = false) => <BoardCanvas cards={cards}
+        positionsByItemRef={board.positionsByItemRef} snap={snap} binding={binding} readOnly={readOnly} onOpen={() => {}} onAction={() => {}} />;
+    const screen = await renderScreen(component(),
         { createNodeMock: element => ({ offsetTop: 0, offsetHeight: 32, getBoundingClientRect: () => {
             const bounds = element.type === 'ScrollView' ? { x: 0, y: 0, width: 800, height: 800 } : content;
             return { ...bounds, left: bounds.x, top: bounds.y, right: bounds.x + bounds.width, bottom: bounds.y + bounds.height };
         } }) });
     const pan = screen.findAllByType('GestureDetector')[0]!.props.gesture as TestGestureChain;
-    return { screen, pan, runtime, persistence, content, binding };
+    return { screen, pan, runtime, persistence, content, binding, component };
 }
 
 describe('WorkBoard mounted canvas carry', () => {
@@ -189,6 +195,87 @@ describe('WorkBoard mounted canvas carry', () => {
         expect(visualTop()).toBe(start + 15);
     });
 
+    it.each(['touch', 'keyboard', 'chooser'] as const)('moves a displaced card from its displayed position by %s', async input => {
+        const blockerRef = { ...ref, qualifiedId: { ...ref.qualifiedId, id: 'blocker' } };
+        const blocker = { ...card, ref: blockerRef, key: buildWorkBoardItemKeyV1(blockerRef) };
+        const { screen, runtime, persistence } = await canvas(false, card, blocker);
+        const layout = { x: 0, y: 0, width: 800, height: 800 };
+        const frame = (index: number) => screen.findAllByType('View').filter(node =>
+            typeof node.props.onLayout === 'function' && typeof node.props.accessibilityElementsHidden === 'boolean')[index]!;
+        const layoutCard = (index: number, height: number) =>
+            frame(index).props.onLayout({ nativeEvent: { layout: { ...layout, width: 408, height } } });
+        const animated = () => frame(1).findAllByType('Animated.View')[0]!;
+        const top = () => frame(1).props.style[1].top as number;
+        const { paddingPx, gridStepPx } = BOARD_CANVAS_METRICS;
+        await act(async () => { screen.findByTestId('board-canvas')!.props.onLayout({ nativeEvent: { layout } }); });
+        await act(async () => { layoutCard(0, 72); layoutCard(1, 72); });
+        const savedTop = top();
+        await act(async () => { layoutCard(0, 192); });
+        const displacedTop = top();
+        expect(displacedTop).toBeGreaterThan(savedTop);
+
+        let delta: number = gridStepPx;
+        if (input === 'touch') {
+            delta = 15;
+            const y = displacedTop + 10;
+            const pan = frame(1).findAllByType('GestureDetector')[0]!.props.gesture as TestGestureChain;
+            await act(async () => {
+                pan.__handlers.onStart!({ absoluteX: 100, absoluteY: y });
+                pan.__handlers.onUpdate!({ absoluteX: 100, absoluteY: y + delta });
+            });
+            expect(animated().props.style[0].transform[1].translateY).toBe(delta);
+            await act(async () => { pan.__handlers.onEnd!({ absoluteX: 100, absoluteY: y + delta }, true); });
+        } else if (input === 'keyboard') {
+            await act(async () => {
+                screen.findHostByTestId('board-canvas-card:' + key)!.props.onKeyDown({ key: 'ArrowDown' });
+            });
+        } else {
+            await act(async () => { screen.findHostByTestId('board-canvas-organize:' + key)!.props.onKeyDown({ key: 'ContextMenu' }); });
+            const choices = runtime.getDestinations(runtime.getSnapshot().sourceId!);
+            const down = choices.findIndex(choice => JSON.stringify(choice.destination) === JSON.stringify({ kind: 'grid-step', direction: 'down' }));
+            expect(down).toBeGreaterThanOrEqual(0);
+            await act(async () => { screen.findAllByType(DropdownMenu).find(node => node.props.open)!.props.onSelect(String(down)); });
+        }
+        await vi.waitFor(() => expect(persistence.acknowledged().boards[0]!.positionsByItemRef[key])
+            .toEqual({ x: 48, y: displacedTop - paddingPx + delta }));
+    });
+
+    it('admits a carried Session only while a populated Canvas is editable', async () => {
+        const { screen, runtime, persistence, binding, component } = await canvas();
+        const address = { serverId: binding.scope.serverId, sessionId: 'session' };
+        const id = 'incoming-session';
+        runtime.registerSource({ id, scope: binding.scope, isCurrent: () => true,
+            getItem: () => ({ kind: 'session', scope: binding.scope, address }) });
+        const start = () => {
+            const carry = runtime.begin(id, 'pointer')!;
+            carry.move({ x: 100, y: 100 });
+            return carry;
+        };
+        expect(runtime.getDestinations(id)).toHaveLength(1);
+        await screen.update(component(true));
+        expect(screen.findHostByTestId('board-canvas-card:' + key)).toBeTruthy();
+        expect(runtime.getDestinations(id)).toEqual([]);
+        await act(async () => {
+            const carry = start();
+            expect(runtime.getSnapshot().admission).toBeNull();
+            await carry.release();
+        });
+        expect(persistence.acknowledged().boards[0]!.source.picked).toEqual([ref]);
+        expect(persistence.rows.get('board-a')!.revision.bodyVersion).toBe(1);
+
+        await screen.update(component());
+        expect(runtime.getDestinations(id)).toHaveLength(1);
+        await act(async () => {
+            const carry = start();
+            expect(runtime.getSnapshot().admission).toMatchObject({ status: 'allowed' });
+            await carry.release();
+        });
+        expect(persistence.acknowledged().boards[0]!.source.picked).toEqual([
+            ref, { kind: 'session', qualifiedId: { serverId: address.serverId, id: address.sessionId } },
+        ]);
+        expect(persistence.rows.get('board-a')!.revision.bodyVersion).toBe(2);
+    });
+
     it('offers current grid positions to the shared chooser and executes the same Board intent', async () => {
         const { screen, runtime, persistence } = await canvas();
         await act(async () => { screen.findHostByTestId('board-canvas-organize:' + key)?.props.onKeyDown?.({ key: 'ContextMenu', preventDefault() {} }); });
@@ -204,6 +291,12 @@ describe('WorkBoard mounted canvas carry', () => {
             chooser.props.onSelect(String(choices.indexOf(right!)));
         });
         await vi.waitFor(() => expect(persistence.acknowledged().boards[0]!.positionsByItemRef[key]).toEqual({ x: 72, y: 24 }));
+    });
+
+    it('keeps an Organize grip menu closed when it has no destinations', async () => {
+        const screen = await renderScreen(<EntityDragGripChooser open onOpenChange={() => {}} sections={[]}
+            onSelect={() => {}} trigger={() => null} />);
+        expect(screen.findByType(DropdownMenu).props.open).toBe(false);
     });
 
     it('uses current scrolled bounds, preserves grab offset, and snaps once while Shift is held', async () => {

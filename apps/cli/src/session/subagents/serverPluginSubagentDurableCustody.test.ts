@@ -1,7 +1,12 @@
 import axios from 'axios';
+import { randomBytes } from 'node:crypto';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { nameSessionInOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SessionSubagentCustodyMutationRequestV1Schema } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
 import { readCapturedField } from '@/testkit/http/capturedRequest';
+import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import type { StoredCredentials } from '@/persistence';
 
 import { createHostSubagentStore } from './hostSubagentStore';
 import { createPluginSubagentsService, type PluginSubagentHostIdentity } from './pluginSubagentsService';
@@ -35,7 +40,7 @@ function rawSession(encryptionMode: 'plain' | 'e2ee', id = 'session-1') {
   };
 }
 
-function service() {
+function service(accountCredentials: StoredCredentials = credentials) {
   const store = createHostSubagentStore();
   return {
     store,
@@ -43,7 +48,7 @@ function service() {
       store,
       identity,
       isCurrent: () => true,
-      durableCustody: createServerPluginSubagentDurableCustody({ credentials, identity }),
+      durableCustody: createServerPluginSubagentDurableCustody({ credentials: accountCredentials, identity }),
     }),
   };
 }
@@ -115,6 +120,77 @@ describe('server-backed plugin subagent custody', () => {
     });
     await restored.service.list();
     expect(get.mock.calls.filter(([, request]) => readCapturedField(request?.params, 'contentFor'))).toHaveLength(3);
+  });
+
+  it('refuses to write when a running Session is reported plain but its owner record names a key', async () => {
+    const machineKey = new Uint8Array(32).fill(11);
+    const ownerCredentials: StoredCredentials = {
+      token: credentials.token,
+      encryption: { type: 'dataKey', machineKey, publicKey: new Uint8Array(32).fill(7) },
+    };
+    const sessionId = identity.parentSessionId;
+    const ownerMetadata = (namedKey: boolean) => sealSessionOwnerMetadataEnvelopeV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      material: { type: 'dataKey', machineKey },
+      ownerMetadata: {
+        v: 1, workspace: { path: '/tmp/owner' },
+        ...(namedKey ? nameSessionInOwnerMetadataV1(sessionId, new Uint8Array(32).fill(4)) : {}),
+      },
+      randomBytes,
+    });
+    let row = createSessionRecordFixture({
+      id: sessionId, active: true, encryptionMode: 'plain', metadataLayoutVersion: 1,
+      share: null, dataEncryptionKey: null, ownerMetadata: ownerMetadata(false),
+      metadata: JSON.stringify({ v: 1, agentPresentation: { agentId: 'codex' } }),
+    });
+    const get = vi.spyOn(axios, 'get').mockImplementation(async (url) => ({
+      status: 200, data: String(url).endsWith('/capability') ? capability : { session: row },
+    }));
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
+      const input = SessionSubagentCustodyMutationRequestV1Schema.parse(body);
+      return { status: 200, data: { replayed: false, record: {
+        subagentId: input.subagentId, groupId: input.groupId, status: input.status,
+        revision: (input.expectedRevision ?? -1) + 1, updatedAt: 300,
+      } } };
+    });
+    const running = service(ownerCredentials).service;
+    await expect(running.observe({ observationId: 'child', status: 'running' }))
+      .resolves.toMatchObject({ status: 'running' });
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledTimes(2);
+
+    row = { ...row, ownerMetadata: ownerMetadata(true) };
+    const outcome = await running.observe({ observationId: 'child', status: 'completed', detail: 'done' })
+      .then(() => null, (error: unknown) => error);
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(outcome).toMatchObject({ code: 'account_mode_downgrade_unverified' });
+  });
+
+  it('keeps content encrypted when a live Session is later reported as plain', async () => {
+    let mode: 'plain' | 'e2ee' = 'e2ee';
+    vi.spyOn(axios, 'get').mockImplementation(async url => ({
+      status: 200, data: String(url).endsWith('/capability') ? capability : { session: rawSession(mode) },
+    }));
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
+      const input = SessionSubagentCustodyMutationRequestV1Schema.parse(body);
+      return { status: 200, data: { replayed: false, record: {
+        subagentId: input.subagentId, groupId: input.groupId, status: input.status,
+        revision: (input.expectedRevision ?? -1) + 1, updatedAt: 300,
+      } } };
+    });
+    const admitted = { credentials, identity, admittedE2ee: true };
+    const running = createPluginSubagentsService({
+      store: createHostSubagentStore(), identity, isCurrent: () => true,
+      durableCustody: createServerPluginSubagentDurableCustody(admitted),
+    });
+    await running.observe({ observationId: 'child', status: 'running' });
+    expect(post).toHaveBeenCalledTimes(1);
+
+    mode = 'plain';
+    await expect.soft(running.observe({ observationId: 'child', status: 'completed', detail: 'done' }))
+      .rejects.toMatchObject({ code: 'account_mode_downgrade_unverified' });
+    expect(post).toHaveBeenCalledTimes(1);
   });
 
   it('follows scoped summary pages and refuses the complete read when a later page fails', async () => {
@@ -384,6 +460,7 @@ describe('server-backed plugin subagent custody', () => {
       detail: { visible: true },
     })).resolves.toMatchObject({ status: 'running' });
     expect(post.mock.calls[0]?.[1]).toMatchObject({
+      operationId: 'plain-operation',
       content: { t: 'plain', v: { visible: true } },
     });
 
@@ -574,6 +651,9 @@ describe('server-backed plugin subagent custody', () => {
     });
     expect(requests[1]!.contentFingerprint).not.toBe(requests[0]!.contentFingerprint);
     expect(requests[2]!.contentFingerprint).not.toBe(requests[0]!.contentFingerprint);
+    const operationIds = requests.map(request => request.operationId);
+    expect(new Set(operationIds).size).toBe(3);
+    expect(operationIds).not.toContain('same-operation');
   });
 
   it('derives bounded server identities and encrypts detail for an E2EE session', async () => {
@@ -609,7 +689,8 @@ describe('server-backed plugin subagent custody', () => {
     expect(body.scope).toEqual({
       pluginId: 'acme.plugin', contributionId: 'assistant', sourceCustody: identity.sourceCustody,
     });
-    expect(String(body.operationId)).toMatch(/^plugin-subagent-observation-v1:sha256:[a-f0-9]{64}$/);
+    // The Home can't check a guess about the encrypted detail against the id it receives.
+    expect(String(body.operationId)).toMatch(/^plugin-operation-v1:hmac-sha256:[a-f0-9]{64}$/);
     expect(String(body.subagentId)).toMatch(/^plugin-subagent-v1:sha256:[a-f0-9]{64}$/);
     expect(String(body.groupId)).toMatch(/^plugin-group-v1:sha256:[a-f0-9]{64}$/);
     expect(body.content).toMatchObject({ t: 'encrypted', c: expect.any(String) });

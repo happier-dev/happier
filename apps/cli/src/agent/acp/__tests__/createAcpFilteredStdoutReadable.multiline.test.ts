@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { createAcpFilteredStdoutReadable } from '../createAcpFilteredStdoutReadable';
+import { defaultTransport } from '@/agent/transport/DefaultTransport';
 import type { TransportHandler } from '@/agent/transport/TransportHandler';
 
 async function readAll(stream: ReadableStream<Uint8Array>): Promise<string> {
@@ -78,5 +79,32 @@ describe('createAcpFilteredStdoutReadable', () => {
 
     expect(dropped.some((d) => d.line.includes('progress: 1/3'))).toBe(true);
     expect(dropped.some((d) => d.line.includes('progress: 2/3'))).toBe(true);
+  });
+
+  it.each(['[INFO] starting', '{invalid}', '{\n  foo: 1\n}', '{\n  foo: 1\n}}'])('drops %s without holding the next ACP reply until EOF', async diagnostic => {
+    let source!: ReadableStreamDefaultController<Uint8Array>;
+    const readable = new ReadableStream<Uint8Array>({ start(controller) { source = controller; } });
+    const dropped: string[] = [];
+    const filtered = createAcpFilteredStdoutReadable({
+      readable, transport: defaultTransport, onDroppedLine: ({ line }) => dropped.push(line),
+    });
+    const reader = filtered.getReader();
+    const encoder = new TextEncoder();
+    source.enqueue(encoder.encode(diagnostic + '\n{"jsonrpc":"2.0","id":1,"result":{}}\n'));
+    const first = reader.read();
+    try {
+      const result = await Promise.race([
+        first,
+        new Promise<null>(resolve => setImmediate(() => resolve(null))),
+      ]);
+      expect(result?.done).toBe(false);
+      expect(JSON.parse(new TextDecoder().decode(result?.value))).toMatchObject({ id: 1 });
+      source.enqueue(encoder.encode('{\n  "jsonrpc": "2.0",\n  "id": 2,\n  "result": {}\n}\n'));
+      const second = await reader.read();
+      expect(JSON.parse(new TextDecoder().decode(second.value))).toMatchObject({ id: 2 });
+      expect(dropped).toEqual([diagnostic]);
+    } finally {
+      source.close();
+    }
   });
 });

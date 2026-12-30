@@ -55,7 +55,7 @@ describe('shouldPersistQuotaSnapshot', () => {
     })).toEqual({ persist: false, reason: 'stale_snapshot' });
   });
 
-  it('persists refresh marker clearing even when the fingerprint is unchanged', async () => {
+  it('publishes an addressed refresh even when the matching observation is newer than the request', async () => {
     const mod = await import('./shouldPersistQuotaSnapshot').catch(() => null);
     expect(mod?.shouldPersistQuotaSnapshot).toBeTypeOf('function');
     if (!mod) return;
@@ -63,10 +63,9 @@ describe('shouldPersistQuotaSnapshot', () => {
     expect(mod.shouldPersistQuotaSnapshot({
       previous: {
         fingerprint: 'f1',
-        fetchedAt: 1_000,
+        fetchedAt: 2_100,
         staleAfterMs: 300_000,
         status: 'ok' as const,
-        refreshRequestedAt: 2_000,
       },
       next: {
         fingerprint: 'f1',
@@ -74,6 +73,7 @@ describe('shouldPersistQuotaSnapshot', () => {
         staleAfterMs: 300_000,
         status: 'ok' as const,
       },
+      refreshRequestedAt: 2_000,
       nowMs: 2_100,
       minFreshnessMs: 5_000,
     })).toEqual({ persist: true, reason: 'refresh_marker_clearing' });

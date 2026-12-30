@@ -10,6 +10,8 @@ import { registerAccountEncryptionRoutes } from "@/app/api/routes/account/regist
 import { changesRoutes } from "@/app/api/routes/changes/changesRoutes";
 import { pluginDataRoutes } from "@/app/api/routes/plugins/data/pluginDataRoutes";
 import { registerSessionListingRoutes } from "@/app/api/routes/session/registerSessionListingRoutes";
+import { applyMachineReplacement } from "@/app/machines/applyMachineReplacement";
+import { registerSessionReadBatchRoute } from "@/app/api/routes/session/registerSessionReadBatchRoute";
 import { registerSessionFollowSourceRoutes } from "@/app/api/routes/session/registerSessionFollowSourceRoutes";
 import { materializePluginCollectionContractsFromManifestTx, preparePluginCollectionWritableContractsTx } from "@/app/plugins/data/collections/contracts";
 import { db, getDbProviderFromEnv, initDbPostgres, shutdownDbClient } from "@/storage/db";
@@ -25,6 +27,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("a
     let client: PrismaClientType;
     let app: ReturnType<typeof createAuthenticatedTestApp>;
     let originalTransaction: typeof db.$transaction;
+    let originalRootRead: typeof db.$queryRawUnsafe | undefined;
     let originalAccountRead: typeof db.account.findUnique;
     let accountId: string;
     let token: string;
@@ -104,6 +107,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("a
         changesRoutes(app);
         pluginDataRoutes(app);
         registerSessionListingRoutes(app);
+        registerSessionReadBatchRoute(app);
         registerSessionFollowSourceRoutes(app);
         await app.ready();
     });
@@ -111,6 +115,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("a
     afterAll(async () => {
         await app?.close();
         if (originalTransaction) db.$transaction = originalTransaction;
+        if (originalRootRead) db.$queryRawUnsafe = originalRootRead;
         if (originalAccountRead) Object.defineProperty(db.account, "findUnique", {
             configurable: true, writable: true, value: originalAccountRead,
         });
@@ -284,6 +289,53 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("a
             console.info("HOT_QUERY_PAGE_SQL_COSTS", JSON.stringify({ family, counts }));
             expect(counts[0]!.reads).toBeGreaterThan(0);
             expect(counts.map(row => row.reads)).toEqual(counts.map(() => counts[0]!.reads));
+        }
+    });
+
+    it("returns Home's recorded continuation through detail and batch without a second ordinary Session read", async () => {
+        originalRootRead = db.$queryRawUnsafe;
+        db.$queryRawUnsafe = client.$queryRawUnsafe.bind(client);
+        const ownerToken = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const headers = { authorization: `Bearer ${ownerToken}`, "x-happier-account-stored-content-protocol": "4" };
+        const readDetail = () => app.inject({ method: "GET", url: `/v2/sessions/${sessionId}`, headers });
+        const readBatch = () => app.inject({ method: "POST", url: "/v2/sessions/read-batch", headers,
+            payload: { sessionIds: [sessionId], includeSnapshot: true, includeTurns: false },
+        });
+        const reads = [
+            { name: "detail", read: readDetail, from: (response: Awaited<ReturnType<typeof readDetail>>) => response.json().session },
+            { name: "batch", read: readBatch, from: (response: Awaited<ReturnType<typeof readBatch>>) => {
+                const detail = response.json().results[0].detail;
+                expect(detail).toMatchObject({ status: 200 });
+                return detail.body.session;
+            } },
+        ];
+        for (const { name, read, from } of reads) {
+            await drainQueryEvents();
+            statements.length = 0;
+            const response = await read();
+            expect(response.statusCode, response.body).toBe(200);
+            expect(from(response)).not.toHaveProperty("replacementContinuation");
+            await drainQueryEvents();
+            const domainReads = statements.filter(({ query }) => /(?:FROM|JOIN) "(?:Session|Machine)"/.test(query));
+            expect(domainReads, name).toHaveLength(1);
+        }
+
+        const successorId = randomUUID();
+        const successorInstallationId = randomUUID();
+        await db.machine.create({ data: {
+            id: successorId, accountId, installationId: successorInstallationId, accessClass: "full", active: true,
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), metadata: encodePlainMachineStoredContent({}),
+        } });
+        await inTx(tx => applyMachineReplacement({
+            tx, accountId, oldMachineId: machineId, replacementMachineId: successorId,
+            reason: "manual_repair", source: "manual", actorUserId: accountId, confirmActiveOldMachine: true,
+        }));
+        for (const { name, read, from } of reads) {
+            const response = await read();
+            expect(response.statusCode, response.body).toBe(200);
+            expect.soft(from(response), name).toHaveProperty("replacementContinuation", {
+                status: "resume", predecessorMachineId: machineId, machineId: successorId, installationId: successorInstallationId,
+            });
         }
     });
 });

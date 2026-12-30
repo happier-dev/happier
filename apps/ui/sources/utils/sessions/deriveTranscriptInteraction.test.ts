@@ -3,7 +3,7 @@ import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtur
 
 const access = (level: Parameters<typeof createSessionAccessFixture>[0], approve = level === 'owner') => createSessionAccessFixture(level, { approveRuntimePermissions: approve });
 
-import { deriveTranscriptInteraction, deriveTranscriptInteractionFromSession } from './deriveTranscriptInteraction';
+import { deriveTranscriptInteraction, deriveTranscriptInteractionFromSession, requestWaitsForMachine } from './deriveTranscriptInteraction';
 
 describe('deriveTranscriptInteraction', () => {
     it('fails unavailable access closed even when legacy fields imply ownership', () => {
@@ -184,5 +184,12 @@ describe('deriveTranscriptInteractionFromSession', () => {
             canPreviewMedia: true,
             permissionDisabledReason: 'inactive',
         });
+    });
+
+    it.each([[true, true], [false, false]])('waits for the away computer with a question for a secret (%s)', (isSecret, waits) => {
+        expect(requestWaitsForMachine({ machineOffline: true }, {
+            kind: 'user_action', tool: 'AskUserQuestion', turnId: 'turn-1', createdAt: 200,
+            arguments: { questions: [{ id: 'phrase', question: 'Enter the access phrase?', isSecret }] },
+        })).toBe(waits);
     });
 });

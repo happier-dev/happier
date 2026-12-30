@@ -1,5 +1,7 @@
-import { stat, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginExecSpawnRequest, PluginProcessHandle } from '@happier-dev/plugin-sdk/exec';
@@ -194,12 +196,9 @@ describe.skipIf(process.platform === 'win32')('machine-ssh ControlMaster multipl
       },
     }) as unknown as PluginInvocationContext;
 
-    const first = await runSshExec({ resource: { remoteHostId: 'host-legacy-1' }, argv: ['echo', 'ok'], allowWake: false }, makeContext());
-    expect(first).toMatchObject({
-      stdoutBase64: Buffer.from('fallback-ok\n').toString('base64'),
-      termination: { observed: { kind: 'exit', exitCode: 0 } },
-    });
-    // Call 1 tried ControlMaster once, detected unsupported option, cleaned up dir, and succeeded on direct retry.
+    const first = await inspectSsh({ resource: { remoteHostId: 'host-legacy-1' } }, makeContext());
+    expect(first).toMatchObject({ availability: 'present', power: 'running' });
+    // The safe probe retries directly and remembers that mux is unsupported.
     expect(recordedArgs).toHaveLength(2);
     expect(parseControlOptions(recordedArgs[0]).controlMaster).toBe('auto');
     expect(parseControlOptions(recordedArgs[1]).controlMaster).toBeUndefined();
@@ -210,6 +209,55 @@ describe.skipIf(process.platform === 'win32')('machine-ssh ControlMaster multipl
     await runSshExec({ resource: { remoteHostId: 'host-legacy-1' }, argv: ['echo', 'again'], allowWake: false }, makeContext());
     expect(recordedArgs).toHaveLength(3);
     expect(parseControlOptions(recordedArgs[2]).controlMaster).toBeUndefined();
+  });
+
+  it('returns the original guest result without repeating its side effect after exit 255', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-ssh-exec-'));
+    const executable = join(directory, 'ssh');
+    const effects = join(directory, 'effects');
+    const diagnostic = 'nested ssh: ControlPath failed\n';
+    try {
+      // The SSH process boundary forwards the guest shell's output and status.
+      await writeFile(executable, '#!/bin/sh\nfor last do :; done\nexec /bin/sh -c "$last"\n', { mode: 0o700 });
+      const context = {
+        signal: new AbortController().signal,
+        services: {
+          machineProvisioners: {
+            materializeBootstrapCredential: async () => ({
+              kind: 'bytes' as const,
+              bytes: Buffer.from(JSON.stringify({
+                v: 1, target: 'guest@exec.example.test', knownHostsPath: '/qa/known_hosts',
+                authMode: 'password', credential: 'fixture-password',
+              })),
+              async dispose() { this.bytes.fill(0); },
+            }),
+          },
+          exec: {
+            systemTools: { resolve: async () => ({ executable }) },
+            run: async (request: PluginExecSpawnRequest) => {
+              const process = spawnSync(executable, request.args);
+              if (process.error) throw process.error;
+              return {
+                stdout: process.stdout, stderr: process.stderr, stdoutTruncated: false, stderrTruncated: false,
+                termination: { observed: { kind: 'exit' as const, exitCode: process.status }, requestedBy: { kind: 'none' as const } },
+              };
+            },
+          },
+        },
+      } as unknown as PluginInvocationContext;
+      const result = await runSshExec({
+        resource: { remoteHostId: 'host-exec-255' }, allowWake: false,
+        argv: ['sh', '-c', 'echo saved >> "$1"; echo guest-output; echo "nested ssh: ControlPath failed" >&2; exit 255', 'sh', effects],
+      }, context);
+      expect(await readFile(effects, 'utf8')).toBe('saved\n');
+      expect(result).toMatchObject({
+        termination: { observed: { kind: 'exit', exitCode: 255 }, requestedBy: { kind: 'none' } },
+        stdoutBase64: Buffer.from('guest-output\n').toString('base64'),
+        stderrBase64: Buffer.from(diagnostic).toString('base64'),
+      });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it('sends -O exit when closing a live socket and removes all 0700 control directories on closeSshControlMasters', async () => {

@@ -1,46 +1,150 @@
-
-/* Software Factory only. */
-/* R13 · What drives the factory (#drivers): four top-lit cards (the shared .ed-glass), each with the real thing that starts
-   the work and the starter that picks it up. */
-.ed--software-factory .sf-drv { display: grid; gap: 18px; }
-.ed--software-factory .sf-drv__grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin: 0; padding: 0; list-style: none; }
-.ed--software-factory .sf-drv__card { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); grid-template-rows: auto auto 1fr auto; column-gap: 22px; row-gap: 10px; min-width: 0; padding: 22px; }
-.ed--software-factory .sf-drv__card > .sf-drv__ui { grid-column: 2; grid-row: 1 / 4; align-self: center; }
-.ed--software-factory .sf-drv__card > .sf-drv__to { grid-column: 1 / -1; }
-.ed--software-factory .sf-drv__n { display: inline-grid; place-items: center; width: 22px; height: 22px; margin: 0; border-radius: 50%; font: 600 12px/1 var(--sans); font-variant-numeric: tabular-nums; color: var(--on-sun); background: var(--sun); }
-.ed--software-factory .sf-drv__card h3 { margin: 0; font-size: 17px; font-weight: 600; line-height: 1.3; color: var(--fg); }
-.ed--software-factory .sf-drv__d { margin: 0; font-size: 14px; line-height: 1.5; color: var(--fg-3); text-wrap: pretty; }
-.ed--software-factory .sf-drv__ui { align-self: end; display: grid; gap: 8px; padding: 12px; border-radius: 12px; background: var(--fill-2); }
-.ed--software-factory .sf-drv__row { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12.5px; color: var(--fg-2); }
-.ed--software-factory .sf-drv__row > svg { flex: none; color: var(--fg-2); }
-.ed--software-factory .sf-drv__row > b { flex: 1; min-width: 0; overflow: hidden; font-weight: 500; color: var(--fg); white-space: nowrap; text-overflow: ellipsis; }
-.ed--software-factory .sf-drv__split { display: inline-flex; align-items: stretch; height: 28px; border-radius: 8px; color: var(--bg); background: var(--fg); overflow: hidden; }
-.ed--software-factory .sf-drv__split b { display: inline-flex; align-items: center; padding: 0 10px; font-size: 12.5px; font-weight: 500; white-space: nowrap; }
-.ed--software-factory .sf-drv__split i { display: inline-grid; place-items: center; width: 26px; border-left: 1px solid color-mix(in srgb, var(--bg) 24%, transparent); }
-.ed--software-factory .sf-drv__row:has(.sf-drv__split) { justify-content: space-between; }
-.ed--software-factory .sf-drv__seg { display: inline-flex; gap: 2px; justify-self: start; padding: 2px; border-radius: 9px; background: var(--bg); }
-.ed--software-factory .sf-drv__seg span { display: inline-flex; align-items: center; height: 24px; padding: 0 9px; border-radius: 7px; font-size: 12px; font-weight: 500; color: var(--fg-2); white-space: nowrap; }
-.ed--software-factory .sf-drv__seg span[data-on] { color: var(--fg); background: var(--seg-on); box-shadow: var(--seg-on-sh); }
-.ed--software-factory .sf-drv__to { display: flex; gap: 8px; margin: 2px 0 0; font-size: 13.5px; line-height: 1.45; color: var(--fg-3); }
-.ed--software-factory .sf-drv__to > span:first-child { color: var(--sun-ink); }
-.ed--software-factory .sf-drv__to b { font-weight: 600; color: var(--fg); }
-.ed--software-factory .sf-drv__foot { margin: 0; font-size: 14px; line-height: 1.5; color: var(--fg-3); }
-@media (max-width: 1100px) { .ed--software-factory .sf-drv__card { grid-template-columns: 1fr; } .ed--software-factory .sf-drv__card > .sf-drv__ui { grid-column: 1; grid-row: auto; } }
-@media (max-width: 640px) { .ed--software-factory .sf-drv__grid { grid-template-columns: 1fr; } }
-
-/* R19 · #drivers on phones: four ways to start the factory, each a card with the real thing that starts it and who picks it
-   up. The number sits beside the title, and each card's description (its picture shows the same thing) returns on wider
-   screens. */
-@media (max-width: 720px) {
-  .ed--software-factory .sf-drv__grid { gap: 12px; }
-  .ed--software-factory .sf-drv__card { grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px 10px; padding: 14px 16px; }
-  .ed--software-factory .sf-drv__ui { padding: 10px 12px; }
-  .ed--software-factory .sf-drv__card > :not(.sf-drv__n, h3) { grid-column: 1 / -1; }
-  .ed--software-factory .sf-drv__d { display: none; }
+/* Software Factory only. Its live scenes are in src/r11/scenes/software-factory; the painted halls keep their colours in both themes, a step
+   deeper in the dark. */
+.ed--software-factory :is(.fy-m, .fy-b, .fy-x, .fy-n, .fy-c, .fy-r, .fy-p) { position: relative; }
+.ed--software-factory :is(.fy-m, .fy-b, .fy-x, .fy-n, .fy-c, .fy-p) :is(p, ol, ul, li) { margin: 0; padding: 0; list-style: none; max-width: none; }
+.ed--software-factory :is(.fy-m, .fy-b, .fy-x, .fy-n, .fy-c, .fy-p) > canvas { display: block; width: 100%; }
+.ed--software-factory :is(.fy-m, .fy-b, .fy-x, .fy-n, .fy-c, .fy-p) :is(b, strong) { font-weight: 500; }
+/* The one line under a scene, and its one button */
+.ed--software-factory p.fy-say.fy-say { justify-items: center; margin-top: 24px; padding-inline: var(--gutter); font-size: 18px; line-height: 1.4; text-align: center; color: var(--say, var(--fg-2)); }
+.ed--software-factory .fy-say b { color: var(--loud, var(--fg)); }
+.ed--software-factory .fy-go { min-height: 46px; padding: 0 24px; border-radius: 13px; font-size: 16px; font-weight: 600; white-space: nowrap; color: #1d2140; background: #ffd37a; box-shadow: 0 5px 0 #b9771a; transition: background .2s, opacity .3s, translate .12s, box-shadow .12s; }
+.ed--software-factory .fy-go .ed-reserve { justify-items: center; }
+.ed--software-factory .fy-go:hover { background: #ffdf9b; }
+.ed--software-factory .fy-go:is(:active, [data-hit]) { translate: 0 4px; box-shadow: 0 1px 0 #b9771a; }
+.ed--software-factory .fy-go:disabled { opacity: .5; }
+.ed--software-factory .fy-after { max-width: 74ch; margin: 34px auto 0; padding-inline: var(--gutter); font-size: 15px; line-height: 1.55; text-align: center; text-wrap: balance; color: var(--say, var(--fg-2)); }
+.ed--software-factory .fy-after a { color: var(--loud, var(--fg)); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line-2); }
+/* Halls with their own paint */
+.ed--software-factory :is(#drivers, #queue, #attempts, #fleet) { overflow: clip; margin-top: clamp(96px, 9vw, 144px); padding-block: clamp(72px, 7vw, 112px); --say: rgba(255, 255, 255, .8); --loud: #fff; }
+.ed--software-factory :is(#drivers, #queue, #fleet) h2 { color: #fff; }
+.ed--software-factory :is(#drivers, #queue, #fleet) :is(.ed-lede, .sc-facts) { color: rgba(255, 255, 255, .8); border-color: rgba(255, 255, 255, .2); }
+.ed--software-factory :is(#drivers, #queue, #fleet) .sc-facts :is(b, a) { color: #fff; }
+.ed--software-factory :is(#drivers, #queue, #fleet) .ed-lede code { color: #fff; background: rgba(255, 255, 255, .14); }
+.ed--software-factory #drivers { background: repeating-linear-gradient(90deg, rgba(255, 255, 255, .03) 0 22px, transparent 22px 44px) #1d5145; }
+:root[data-theme="dark"] .ed--software-factory #drivers { background-color: #17443a; }
+.ed--software-factory #queue { background: #1a2056; }
+:root[data-theme="dark"] .ed--software-factory #queue { background: #141945; }
+.ed--software-factory #attempts { --say: #2a4a5c; --loud: #10222e; background: #a9dcef; }
+.ed--software-factory #attempts :is(h2, .ed-lede) { color: #10222e; }
+.ed--software-factory #attempts .sc-facts { color: #24424f; border-color: rgba(16, 34, 46, .22); }
+.ed--software-factory #attempts .sc-facts :is(b, a) { color: #10222e; }
+:root[data-theme="dark"] .ed--software-factory #attempts { background: #8cc6dc; }
+.ed--software-factory #fleet { background: #5b4aa8; }
+:root[data-theme="dark"] .ed--software-factory #fleet { background: #4a3c8f; }
+.ed--software-factory .ed-spot--wide .ed-spot__text > p { text-wrap: balance; }
+/* The long machine */
+.ed--software-factory .ed-hero__scene { margin-inline: calc(-1 * var(--out)); }
+.ed--software-factory .fy-m > canvas { height: clamp(378px, 22.2vw, 424px); }
+.ed--software-factory .fy-m li { position: absolute; left: 0; top: 0; font-size: 15px; font-weight: 600; white-space: nowrap; color: #ffe9cd; }
+.ed--software-factory .fy-m li:first-child { color: #5c3d06; }
+.ed--software-factory .fy-m > button { position: absolute; left: 0; top: 0; }
+/* The bell board */
+.ed--software-factory .fy-b > canvas { height: clamp(500px, 58svh, 560px); }
+.ed--software-factory .fy-b__r { position: absolute; inset: 150px max(20px, (100% - 1360px) / 2) auto; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0 26px; }
+.ed--software-factory .fy-b__r button { display: grid; gap: 10px; align-content: start; min-width: 0; text-align: left; color: #fff; }
+.ed--software-factory .fy-b__r strong { justify-self: center; padding: 6px 12px; border-radius: 6px; font-size: 16px; line-height: 1.25; color: #3a2408; background: #ecc77f; }
+.ed--software-factory .fy-b__c { display: grid; gap: 9px; min-height: 86px; align-content: center; padding: 13px 14px; border-radius: 12px; color: #f3f1ec; background: #1b1a18; box-shadow: 0 0 0 1px rgba(255, 255, 255, .1), 0 14px 24px -14px rgba(0, 0, 0, .7); transition: box-shadow .25s; }
+:root[data-theme="light"] .ed--software-factory .fy-b__c { color: #1c1b19; background: #fff; }
+.ed--software-factory .fy-b__r :is([aria-pressed="true"], button:hover) .fy-b__c { box-shadow: 0 0 0 2px #ffd873, 0 18px 30px -14px rgba(0, 0, 0, .7); }
+.ed--software-factory .fy-b__i { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13.5px; line-height: 1.3; }
+.ed--software-factory .fy-b__i > svg { flex: none; }
+.ed--software-factory .fy-b__i > b { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ed--software-factory .fy-b__i em { flex: none; padding: 2px 8px; border-radius: 99px; font-size: 12px; font-style: normal; white-space: nowrap; background: color-mix(in srgb, currentColor 11%, transparent); }
+.ed--software-factory .fy-b__i em[data-tag] { color: #1d2140; background: #ffd37a; }
+.ed--software-factory .fy-b__i em[data-bad] { color: #fff; background: #c9402f; }
+.ed--software-factory .fy-b__a { display: inline-flex; margin-right: auto; border-radius: 8px; overflow: hidden; color: #1c1b19; background: #f3f1ec; }
+:root[data-theme="light"] .ed--software-factory .fy-b__a { color: #fff; background: #1c1b19; }
+.ed--software-factory .fy-b__a b { white-space: nowrap; padding: 5px 10px; font-size: 13px; }
+.ed--software-factory .fy-b__a i { display: grid; place-items: center; width: 24px; border-left: 1px solid color-mix(in srgb, currentColor 22%, transparent); }
+.ed--software-factory .fy-b__g { display: flex; gap: 2px; font-size: 12px; }
+.ed--software-factory .fy-b__g i { padding: 3px 8px; border-radius: 6px; font-style: normal; white-space: nowrap; opacity: .75; }
+.ed--software-factory .fy-b__g i[data-on] { opacity: 1; background: color-mix(in srgb, currentColor 14%, transparent); }
+/* The box with room for 24 */
+.ed--software-factory .fy-x > canvas { height: clamp(370px, 44svh, 420px); }
+.ed--software-factory .fy-x { display: grid; justify-items: center; }
+/* The warehouse */
+.ed--software-factory #queue .ed-lede { max-width: 66ch; }
+.ed--software-factory .fy-n > canvas { height: clamp(500px, 60svh, 580px); }
+.ed--software-factory .fy-n > button { position: absolute; border-radius: 9px; transition: background .15s; }
+.ed--software-factory .fy-n > button:hover { background: rgba(255, 211, 122, .2); box-shadow: 0 0 0 2px #ffd37a; }
+.ed--software-factory .fy-n > button:disabled { pointer-events: none; }
+/* The test track */
+.ed--software-factory .fy-c { display: grid; justify-items: center; }
+.ed--software-factory .fy-c > canvas { height: clamp(450px, 54svh, 500px); }
+.ed--software-factory .fy-c li { position: absolute; left: 0; top: 0; padding: 5px 11px; border-radius: 9px; font-size: 14.5px; color: #1d2140; background: #fffaf0; }
+.ed--software-factory .fy-c li b { font-weight: 700; }
+.ed--software-factory .fy-c .fy-go { margin-top: 26px; }
+/* The record: the work loop's stops stand round it, its card beside it */
+.ed--software-factory .fy-r { --ring: 520px; }
+.ed--software-factory .fy-r > canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.ed--software-factory .fy-r .wl { max-width: 1200px; margin-inline: auto; padding-inline: var(--gutter); box-sizing: content-box; width: auto; }
+.ed--software-factory .fy-r .wl-loop { display: grid; grid-template: auto / var(--ring) minmax(0, 1fr); align-items: center; gap: 0 clamp(64px, 7vw, 112px); max-width: none; }
+.ed--software-factory .fy-r .wl-stops { grid-area: 1 / 1; position: relative; display: block; width: var(--ring); height: calc(var(--ring) + 60px); }
+.ed--software-factory .fy-r .wl-stops > li { position: absolute; left: 50%; top: 50%; width: 92px; margin: -29px 0 0 -46px; transform: rotate(var(--a)) translateY(calc(var(--ring) * -.5)) rotate(calc(-1 * var(--a))); }
+.ed--software-factory .fy-r .wl-stop { align-items: center; justify-content: center; gap: 3px; height: 58px; padding: 0; text-align: center; }
+.ed--software-factory .fy-r .wl-stop::before { opacity: 0; }
+.ed--software-factory .fy-r .wl-stop canvas { display: block; width: 28px !important; height: 28px !important; margin: 0; }
+.ed--software-factory .fy-r .wl-stop b { font-size: 14.5px; white-space: nowrap; }
+.ed--software-factory .fy-r .wl-stop:not([data-at]) { opacity: .62; }
+.ed--software-factory .fy-r .wl-stop:is(:hover, :focus-visible) { opacity: 1; }
+.ed--software-factory .fy-r .wl-stop[data-at] b { font-weight: 600; }
+.ed--software-factory .fy-r .wl-stop small { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.ed--software-factory .fy-r :is(.wl-track, .wl-dir) { visibility: hidden; }
+.ed--software-factory .fy-r .wl-dot { display: none; }
+.ed--software-factory .fy-r .wl-card { grid-area: 1 / 2; width: 100%; margin: 0; background: var(--card); }
+.ed--software-factory .fy-r .wl-panel { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); gap: 20px; min-height: 0; padding: 22px 24px 24px; }
+.ed--software-factory .fy-r .wl-stops > li:nth-child(1) { --a: 0deg; } .ed--software-factory .fy-r .wl-stops > li:nth-child(2) { --a: 36deg; } .ed--software-factory .fy-r .wl-stops > li:nth-child(3) { --a: 72deg; } .ed--software-factory .fy-r .wl-stops > li:nth-child(4) { --a: 108deg; } .ed--software-factory .fy-r .wl-stops > li:nth-child(5) { --a: 144deg; }
+.ed--software-factory .fy-r .wl-stops > li:nth-child(6) { --a: 180deg; } .ed--software-factory .fy-r .wl-stops > li:nth-child(7) { --a: 216deg; } .ed--software-factory .fy-r .wl-stops > li:nth-child(8) { --a: 252deg; } .ed--software-factory .fy-r .wl-stops > li:nth-child(9) { --a: 288deg; } .ed--software-factory .fy-r .wl-stops > li:nth-child(10) { --a: 324deg; }
+/* The cord */
+.ed--software-factory .fy-p > canvas { height: clamp(430px, 52svh, 480px); }
+.ed--software-factory .fy-p > button { position: absolute; top: 112px; min-height: 48px; padding: 0 24px; border-radius: 14px; font-size: 16px; font-weight: 600; white-space: nowrap; color: #fff; background: #d3402f; box-shadow: 0 5px 0 #8d2418; translate: -50% 0; transition: background .2s; }
+.ed--software-factory .fy-p > button:hover { background: #e04f3d; }
+.ed--software-factory .fy-p > button[aria-pressed="true"] { color: #1d2140; background: #ffd37a; box-shadow: 0 5px 0 #b9771a; }
+.ed--software-factory .fy-p > button .ed-reserve { justify-items: center; }
+@media (min-width: 1100px) and (max-width: 1420px) {
+  .ed--software-factory .fy-b__r { left: 18px; right: 18px; gap: 0 14px; }
+  .ed--software-factory .fy-b__c { padding: 12px 11px; }
+  .ed--software-factory .fy-b__i { gap: 6px; font-size: 12.5px; letter-spacing: -.01em; }
+  .ed--software-factory .fy-b__i em { padding: 2px 6px; font-size: 11px; letter-spacing: 0; }
+  .ed--software-factory .fy-b__a b { padding: 5px 8px; font-size: 12.5px; }
 }
-
-/* R19 X5 · #drivers on phones: one real example per card (the first queue item, the Action, the first signal, the first
-   schedule) is enough to show what starts it; the second example and the session-mode switch return on wider screens. */
-@media (max-width: 720px) {
-  .ed--software-factory .sf-drv__ui > :nth-child(n + 2) { display: none; }
+@media (max-width: 1100px) { .ed--software-factory .fy-r { --ring: 440px; } .ed--software-factory .fy-r .wl-loop { column-gap: 60px; } }
+@media (max-width: 1099px) {
+  .ed--software-factory .fy-b > canvas { height: 236px; }
+  .ed--software-factory .fy-b { display: flex; flex-direction: column; }
+  .ed--software-factory .fy-b__r { position: static; order: -1; grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr)); gap: 14px 18px; padding: 0 var(--gutter) 24px; }
+  .ed--software-factory .fy-b__r strong { justify-self: start; font-size: 14.5px; }
+  .ed--software-factory .fy-b__r button { gap: 0; }
+  .ed--software-factory .fy-b__r strong { margin: 0 0 -4px 12px; z-index: 1; }
+  .ed--software-factory .fy-b__c { min-height: 0; padding: 16px 14px 12px; }
 }
+@media (max-width: 999px) {
+  .ed--software-factory .fy-r .wl-loop { grid-template: auto auto / minmax(0, 1fr); gap: 44px 0; }
+  .ed--software-factory .fy-r .wl-stops { justify-self: center; }
+  .ed--software-factory .fy-r .wl-card { grid-area: 2 / 1; }
+}
+@media (max-width: 819px) {
+  .ed--software-factory .ed-hero h1 { font-size: min(38px, 7.6vw); }
+  .ed--software-factory p.fy-say.fy-say { font-size: 16px; }
+  .ed--software-factory .fy-m > canvas { height: 736px; }
+  .ed--software-factory .fy-m li { font-size: 13.5px; }
+  .ed--software-factory .fy-x > canvas { height: 320px; }
+  .ed--software-factory .fy-n > canvas { height: 560px; }
+  .ed--software-factory .fy-c > canvas { height: 420px; }
+  .ed--software-factory .fy-c li { padding: 3px 8px; font-size: 13px; }
+  .ed--software-factory .fy-r { --ring: min(318px, 100vw - 72px); }
+  .ed--software-factory .fy-r .wl-stops > li { width: 66px; margin: -24px 0 0 -33px; }
+  .ed--software-factory .fy-r .wl-stop { height: 48px; }
+  .ed--software-factory .fy-r .wl-stop b { font-size: 12px; }
+  .ed--software-factory .fy-p > canvas { height: 380px; }
+}
+/* The dog with the tennis balls (#assigned) */
+.ed--software-factory .fy-g { position: relative; }
+.ed--software-factory .fy-g > canvas { display: block; width: 100%; height: clamp(430px, 31vw, 520px); }
+.ed--software-factory .fy-g b { font-weight: 500; }
+.ed--software-factory .fy-g__k { display: flex; justify-content: center; gap: 4px; width: fit-content; margin: 28px auto 0; padding: 5px; border-radius: 16px; background: var(--fill); }
+.ed--software-factory .fy-g__k button { min-height: 42px; padding: 0 18px; border-radius: 12px; font-size: 15.5px; font-weight: 500; color: var(--fg-2); transition: color .2s, background .2s; }
+.ed--software-factory .fy-g__k button:hover { color: var(--fg); }
+.ed--software-factory .fy-g__k button[aria-pressed="true"] { color: var(--fg); background: var(--fill-2); }
+.ed--software-factory .fy-g__n { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+@media (max-width: 819px) { .ed--software-factory .fy-g > canvas { height: 400px; } }

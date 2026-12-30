@@ -160,6 +160,42 @@ describe('connected-service machine targeting', () => {
         })).toEqual({ machineId: 'machine-pool', sessionId: 'pool-owner' });
     });
 
+    it.each([
+        ['applied', 'machine-a-then-b'],
+        ['authored', null],
+        ['pool-default', 'machine-unknown-member'],
+    ] as const)('finds the computer whose Session signs in with the %s pool member', (profileId, expected) => {
+        const target = resolveConnectedServiceRecoveryCreditMachineTarget({
+            accountScope: { serverId: 'home-a', accountId: 'recovery-account' },
+            serviceId: CODEX_LEGACY_SERVICE_ID,
+            profileId,
+            sessions: [
+                session({
+                    id: 'a-then-b',
+                    machineId: 'machine-a-then-b',
+                    serviceId: CODEX_SERVICE_KEY,
+                    bindingsVersion: 2,
+                    binding: { source: 'connected', selection: 'group', groupId: 'pool-1', profileId: 'authored', appliedProfileId: 'applied' },
+                }),
+                session({
+                    id: 'unknown-member',
+                    machineId: 'machine-unknown-member',
+                    serviceId: CODEX_SERVICE_KEY,
+                    bindingsVersion: 2,
+                    binding: { source: 'connected', selection: 'group', groupId: 'pool-1' },
+                }),
+            ],
+            machines: [machine('machine-a-then-b'), machine('machine-unknown-member')],
+            connectedServicesV2: [{
+                serviceId: 'openai-codex',
+                profiles: [],
+                groups: [{ groupId: 'pool-1', displayName: null, activeProfileId: 'pool-default', generation: 1,
+                    memberProfileIds: ['applied', 'authored', 'pool-default'] }],
+            }],
+        });
+        expect(target?.machineId ?? null).toBe(expected);
+    });
+
     it('fails closed for a service without a canonical qualified binding key', () => {
         expect(resolveConnectedServiceRecoveryCreditMachineTarget({
             accountScope: { serverId: 'home-a', accountId: 'recovery-account' },

@@ -22,7 +22,7 @@ function browserBoundary() {
     const read = vi.fn(async () => image);
     const controls: MediaPlayerVideoControls = {
         seekTo: value => { time = value; }, readFrame: read,
-        playback: { play: () => { playing = true; notify(true); }, pause: () => { playing = false; notify(false); }, readTime: () => time,
+        playback: { play: () => { playing = true; notify(true); }, pause: () => { playing = false; notify(false); }, readTime: () => time, setRate: () => {},
             subscribe: listener => { notify = listener; return () => { notify = () => {}; }; } },
     };
     const media: RecordingMediaAccess = { renderPlayer: () => null, withFrames: operation => operation(controls) };

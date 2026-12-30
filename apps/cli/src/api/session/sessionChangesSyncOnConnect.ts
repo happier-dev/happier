@@ -10,6 +10,7 @@ import { serializeAxiosErrorForLog } from '../client/serializeAxiosErrorForLog';
 import { handleRequestAuthenticationFailure } from '@/api/connection/requestSupervision/reportRequestOutcomeToSupervisor';
 import { readKnownPendingQueueState, readPendingExecutionRunIds, type KnownPendingQueueState } from './pendingQueueState';
 import type { SessionSnapshotRefreshReason } from './sessionSnapshotRefreshReason';
+import { readApprovalProfileCatalogInvalidation } from '@/settings/profiles/approvalProfileCatalogInvalidation';
 import { readAccountSettingsVersionFromHint } from '@/settings/accountSettings/accountSettingsVersion';
 import { parsePromptLibraryPhysicalKeyV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { ACCOUNT_CATALOGS, ACCOUNT_CATALOG_LEGACY_SETTINGS_ROOTS, hasLegacyCatalogSettingsSource, readAccountCatalogChangePlan, type AccountCatalog, type AccountCatalogLegacySourceKey } from '../client/accountCatalogChangePlan';
@@ -397,7 +398,7 @@ export async function runSessionChangesSyncOnConnect(params: {
     applyPendingQueueState?: ((state: KnownPendingQueueState) => void) | null;
     reconcilePendingExecutionRunTarget?: ((runId: string) => void) | null;
     refreshAccountSettingsForMinimumVersion?: (settingsVersion: number | null) => Promise<void>;
-    refreshDemandedAccountCatalogs?: (catalogs: readonly AccountCatalog[]) => Promise<void>;
+    refreshDemandedAccountCatalogs?: (catalogs: readonly AccountCatalog[], approvalProfileArtifactIds?: readonly string[]) => Promise<void>;
     onSessionFollowInvalidated?: (workflowOriginMayHaveChanged?: boolean) => void;
     connectionSupervisor?: ManagedConnectionSupervisor | null;
     onDebug: (message: string, data?: unknown) => void;
@@ -408,10 +409,14 @@ export async function runSessionChangesSyncOnConnect(params: {
         if (params.reason === 'live') params.onSessionFollowInvalidated?.();
         return;
     }
-    const refreshDemandedAccountCatalogs = async (catalogs = ACCOUNT_CATALOGS as readonly AccountCatalog[]) => {
+    const refreshDemandedAccountCatalogs = async (
+        catalogs: readonly AccountCatalog[] = ACCOUNT_CATALOGS,
+        approvalProfileArtifactIds?: readonly string[],
+    ) => {
         if (catalogs.length === 0) return true;
         try {
-            await params.refreshDemandedAccountCatalogs?.(catalogs);
+            if (approvalProfileArtifactIds) await params.refreshDemandedAccountCatalogs?.(catalogs, approvalProfileArtifactIds);
+            else await params.refreshDemandedAccountCatalogs?.(catalogs);
             return true;
         } catch {
             params.onDebug('[API] Demanded Account catalog refresh unavailable');
@@ -511,10 +516,12 @@ export async function runSessionChangesSyncOnConnect(params: {
     const needsFullCatalogRecovery = params.reason === 'reconnect' || (params.reason === 'connect' && pageFull)
         || settingsLifetimeChanged
         || (highestAccountSettingsVersion !== null && rawSettingsAfter === undefined);
+    const approvalProfileChange = needsFullCatalogRecovery ? null : readApprovalProfileCatalogInvalidation(changes);
     const catalogPlan: readonly AccountCatalog[] = needsFullCatalogRecovery
         ? ACCOUNT_CATALOGS
         : (() => {
             const direct = new Set<AccountCatalog>(readAccountCatalogChangePlan(changes));
+            if (approvalProfileChange) direct.add('approvalProfiles');
             if (highestAccountSettingsVersion !== null) {
                 const legacyCatalogs = ACCOUNT_CATALOGS.filter(
                     (catalog): catalog is AccountCatalog & AccountCatalogLegacySourceKey =>
@@ -528,7 +535,7 @@ export async function runSessionChangesSyncOnConnect(params: {
             }
             return ACCOUNT_CATALOGS.filter((catalog) => direct.has(catalog));
         })();
-    const catalogsSucceeded = await refreshDemandedAccountCatalogs(catalogPlan);
+    const catalogsSucceeded = await refreshDemandedAccountCatalogs(catalogPlan, approvalProfileChange?.artifactIds);
     if (pageFull) {
         publishPluginAccountSettingsWatchInvalidation({ kind: 'full' });
     } else {
@@ -592,7 +599,7 @@ export async function runSessionChangesSyncOnConnect(params: {
             });
         }
         const snapshotSucceeded = await params.syncSessionSnapshotFromServer({ reason: snapshotReasonForChangesFallback(params.reason) });
-        if (!transcriptCatchUpFailed && snapshotSucceeded) {
+        if (catalogsSucceeded && !transcriptCatchUpFailed && snapshotSucceeded) {
             await params.writeChangesCursor(accountId, nextCursor);
         }
         return;

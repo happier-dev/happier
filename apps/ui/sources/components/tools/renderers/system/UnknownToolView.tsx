@@ -6,7 +6,7 @@ import type { ToolViewProps } from '../core/_registry';
 import { ToolSectionView } from '../../shell/presentation/ToolSectionView';
 import { CodeView } from '@/components/ui/media/CodeView';
 import { maybeParseJson } from '@happier-dev/protocol/activity/parseJson';
-import { extractStdStreams } from "@happier-dev/session-core/tools";
+import { resolveToolResultPreview } from '../../shell/presentation/toolResultDisplayText';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { toolTextBlock, type ToolDisplayTextProjector } from '../core/toolDisplayTextTypes';
@@ -49,21 +49,6 @@ function formatSubtitleFromParsed(parsedInput: unknown): string {
     return truncate(parts.join(' '), 140);
 }
 
-function getResultTextFromParsed(parsed: unknown): string | null {
-    const obj = asRecord(parsed);
-    if (!obj) return typeof parsed === 'string' ? parsed : null;
-    const streams = extractStdStreams(parsed);
-    const streamOutput = [streams?.stdout, streams?.stderr].find((value) =>
-        typeof value === 'string' && value.trim().length > 0
-    );
-    if (streamOutput) return streamOutput;
-    const candidates = [obj.text, obj.message, obj.result, obj.output];
-    for (const c of candidates) {
-        if (typeof c === 'string' && c.trim()) return c;
-    }
-    return null;
-}
-
 type UnknownToolSummaryDisplay = Readonly<{
     subtitle: string;
     resultText: string | null;
@@ -102,8 +87,8 @@ function readUnknownToolDisplayCache(tool: ToolViewProps['tool']): UnknownToolDi
     }
     const parsedInput = maybeParseJson(tool.input);
     const hasCompletedResult = tool.state === 'completed' && tool.result != null;
-    const parsedResult = hasCompletedResult ? maybeParseJson(tool.result) : null;
-    const resultText = hasCompletedResult ? getResultTextFromParsed(parsedResult) : null;
+    const parsedResult = hasCompletedResult ? tool.result : null;
+    const resultText = hasCompletedResult ? resolveToolResultPreview(parsedResult) : null;
     const entry: UnknownToolDisplayCacheEntry = {
         input: tool.input,
         result: tool.result,

@@ -149,7 +149,7 @@ describe('action editor draft settlement', () => {
     let current = false;
     const result = (action: string, label: string) => action === 'sessions.spawn.profiles.list'
       ? { coverage: 'complete', items: [{ id: 'profile', name: label }] }
-      : { coverage: 'complete', items: [{ id: 'prompt', token: '/prompt', title: label, allowArgs: false }] };
+      : { coverage: 'complete', items: [{ id: 'prompt', token: '/prompt', title: label, allowArgs: false, availableIn: 'global' }] };
     const surface = defineUiSurface(() => {
       const profiles = useTriageLaunchProfiles();
       const invocations = useTriagePromptInvocations();
@@ -186,6 +186,20 @@ describe('action editor draft settlement', () => {
       await expect(fixture.getByText('current|current')).resolves.toBeDefined();
       await expect(fixture.queryByText('old|old')).resolves.toBeUndefined();
     } finally { for (const finish of held) finish(); }
+  });
+
+  it('keeps the subject and workspace fixed for a code review action', async () => {
+    const editor = await mountEditor();
+    await press(editor.fixture, 'Review');
+    const field = (label: string) => document.querySelector<HTMLElement>(`[aria-label="${label}"]`);
+    expect(field('Offer it on: Pull requests')?.getAttribute('aria-disabled')).toBe('true');
+    expect(field('It needs: A prepared review worktree')?.getAttribute('aria-disabled')).toBe('true');
+    await press(editor.fixture, 'Save');
+    await editor.settle();
+    expect((await editor.read()).actions.find(action => action.actionId === 'review')).toMatchObject({
+      appliesTo: ['pullRequest'], workspaceMode: 'pull_request', target: { kind: 'reviewStart' },
+    });
+    expect(nameField()).toBeNull();
   });
 
   it('keeps newer update input and saves it against the acknowledged revision', async () => {

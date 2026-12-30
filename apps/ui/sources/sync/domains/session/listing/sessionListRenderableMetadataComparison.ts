@@ -216,6 +216,17 @@ function readExternalAgentObservationRenderableMetadata(
         : next;
 }
 
+type TerminalControlServiceability = SessionListRenderableMetadataComparison['terminalControlServiceabilityV1'];
+
+function areTerminalControlServiceabilityValuesEqual(
+    previous: TerminalControlServiceability,
+    next: TerminalControlServiceability,
+): boolean {
+    return (previous ?? null) === (next ?? null)
+        || Boolean(previous && next && previous.state === next.state
+            && previous.observedAt === next.observedAt && previous.reason === next.reason);
+}
+
 function readTerminalControlServiceability(
     candidate: unknown,
     previous?: SessionListRenderableMetadataComparison['terminalControlServiceabilityV1'],
@@ -229,12 +240,7 @@ function readTerminalControlServiceability(
         observedAt: value.observedAt,
         ...(typeof value.reason === 'string' ? { reason: value.reason } : {}),
     };
-    return previous
-        && previous.state === next.state
-        && previous.observedAt === next.observedAt
-        && previous.reason === next.reason
-        ? previous
-        : next;
+    return previous && areTerminalControlServiceabilityValuesEqual(previous, next) ? previous : next;
 }
 
 function isSessionListRenderableMetadataComparisonSnapshotEqual(
@@ -525,7 +531,8 @@ export function areSessionListRenderableMetadataComparisonsEqual(
         && (previous.readStateV1?.v ?? null) === (next.readStateV1?.v ?? null)
         && (previous.readStateV1?.sessionSeq ?? null) === (next.readStateV1?.sessionSeq ?? null)
         && (previous.readStateV1?.pendingActivityAt ?? null) === (next.readStateV1?.pendingActivityAt ?? null)
-        && (previous.readStateV1?.updatedAt ?? null) === (next.readStateV1?.updatedAt ?? null);
+        && (previous.readStateV1?.updatedAt ?? null) === (next.readStateV1?.updatedAt ?? null)
+        && areTerminalControlServiceabilityValuesEqual(previous.terminalControlServiceabilityV1, next.terminalControlServiceabilityV1);
 }
 
 export function areSessionListTurnProgressValuesEqual(
@@ -534,7 +541,8 @@ export function areSessionListTurnProgressValuesEqual(
 ): boolean {
     return previous === next || Boolean(previous && next
         && previous.turnId === next.turnId && previous.phase === next.phase
-        && previous.attempt === next.attempt && previous.reason === next.reason);
+        && previous.attempt === next.attempt && previous.reason === next.reason
+        && previous.nextRetryAtMs === next.nextRetryAtMs);
 }
 
 function areAuthoredStatusValuesEqual(previous: SessionListRenderableMetadata['work'], next: SessionListRenderableMetadata['work']): boolean {

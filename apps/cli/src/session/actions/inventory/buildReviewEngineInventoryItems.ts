@@ -1,6 +1,6 @@
 import { isBackendTargetDisabledByAccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
 import type { AccountSettings } from '@happier-dev/protocol';
-import { ReviewEngineListItemSchema, ReviewEngineScopeSchema, REVIEW_ENGINE_SCOPE_UNSUPPORTED, type ReviewEngineListItem, type ReviewEngineProfileSelection, type ReviewEngineScope } from '@happier-dev/protocol/reviews/reviewEngines';
+import { matchReviewEngineInventoryIdV1, reviewEngineInventoryKeyV1, ReviewEngineListItemSchema, ReviewEngineScopeSchema, REVIEW_ENGINE_SCOPE_UNSUPPORTED, type ReviewEngineListItem, type ReviewEngineProfileSelection, type ReviewEngineScope } from '@happier-dev/protocol/reviews/reviewEngines';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { listAgentExecutionTargetsV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -23,7 +23,6 @@ import type {
   ResolvedAgentContribution,
 } from '@/plugins/projection/registry/types';
 
-import { readReviewProfileCostConsent } from '@/agent/executionRuns/profiles/review/costConsent';
 import { buildConfiguredAcpBackendInventoryItems } from './buildAgentBackendInventoryItems';
 
 export type ActionReviewEngineInventoryItem = ReviewEngineListItem & Readonly<{
@@ -34,6 +33,13 @@ export type ActionReviewEngineInventoryItem = ReviewEngineListItem & Readonly<{
 export type { ReviewEngineScope } from '@happier-dev/protocol/reviews/reviewEngines';
 
 type ReviewAgentCatalog = Pick<ReturnType<typeof readAgentCatalogSnapshot>, 'agentDefinitionsById' | 'executionRunProfiles'>;
+
+function supportsStructuredNarration(
+  item: Pick<ReviewEngineListItem, 'available' | 'retentionPolicy'>,
+  includeNarrationCapabilities?: boolean,
+): boolean {
+  return item.available === true && includeNarrationCapabilities !== false && item.retentionPolicy !== 'ephemeral';
+}
 
 function normalizeLimit(value: unknown): number | null {
   const parsed = Number(value);
@@ -90,19 +96,17 @@ function resolveReviewProfileFacts(
   catalog?: ExecutionRunProfileContributionCatalog,
   selection?: ReviewEngineProfileSelection,
   reviewScope?: ReviewEngineScope,
-): Pick<ReviewEngineListItem, 'retentionPolicy' | 'profileId' | 'profileSourceCustody' | 'costConsent'> & {
+): Pick<ReviewEngineListItem, 'retentionPolicy' | 'profileId' | 'profileSourceCustody'> & {
   reviewScopes: ReviewEngineScope[];
   capabilities: Pick<ReviewEngineListItem['capabilities'], 'sessionTranscript' | 'savedReviewImport'>;
 } {
   const selected = catalog ? resolveExecutionRunProfileSelectionForAgent(catalog, { intent: 'review', agentId, reviewScope, ...selection }) : null;
   const profile = selected && catalog ? resolveExecutionRunProfileContributionDescriptor(catalog, selected.profileId) : null;
-  const costConsent = readReviewProfileCostConsent(profile);
   const declaredScopes = profile?.metadata?.reviewScopes;
   const reviewScopes = Array.isArray(declaredScopes)
     ? declaredScopes.filter((scope): scope is ReviewEngineScope => ReviewEngineScopeSchema.safeParse(scope).success)
     : [...ReviewEngineScopeSchema.options];
   return { reviewScopes, retentionPolicy: profile?.defaults.retention ?? 'resumable',
-    ...(costConsent ? { costConsent } : {}),
     capabilities: {
       sessionTranscript: profile?.metadata?.reviewInstructionsInput !== 'unsupported',
       ...(profile?.metadata?.savedReviewImport === true ? { savedReviewImport: true } : {}),
@@ -178,9 +182,9 @@ export async function buildReviewEngineInventoryItems(params: Readonly<{
       reviewScopes: [...ReviewEngineScopeSchema.options],
       ...(item.description ? { description: item.description } : {}),
     }));
-  const allowedEngineIds = params.engineIds ? new Set(params.engineIds) : null;
+  const allowedEngines = params.engineIds?.map(matchReviewEngineInventoryIdV1);
   const roster = [...agentItems, ...configuredItems]
-    .filter(item => !allowedEngineIds || allowedEngineIds.has(item.engineId) || allowedEngineIds.has(item.value));
+    .filter(item => !allowedEngines || allowedEngines.some(matches => matches(item)));
   const readiness = params.requireNativeStartReadiness !== false && roster.length > 0
     ? await params.readReadiness?.(roster.map(item => item.value)) : undefined;
   // A null reply records an unavailable observation. An omitted read leaves
@@ -196,10 +200,10 @@ export async function buildReviewEngineInventoryItems(params: Readonly<{
     const launchModelId = selection && !isNativeAutomaticModelSelectionInputV1(selection) ? selection.modelId : undefined;
     const unavailableCode = params.scope && !item.reviewScopes?.includes(params.scope) ? REVIEW_ENGINE_SCOPE_UNSUPPORTED
       : !item.enabled ? 'account_disabled' : readinessUnreadable || isAgentStartReadinessBlockingV1(state) ? state : undefined;
-    const structuredNarration = !unavailableCode && params.includeNarrationCapabilities !== false
-      && item.retentionPolicy !== 'ephemeral';
-    return { ...ReviewEngineListItemSchema.parse({ ...item, enabled: !unavailableCode, available: !unavailableCode,
-      capabilities: { ...item.capabilities, structuredNarration },
+    const available = !unavailableCode;
+    return { ...ReviewEngineListItemSchema.parse({ ...item, enabled: available, available,
+      capabilities: { ...item.capabilities, structuredNarration: supportsStructuredNarration(
+        { available, retentionPolicy: item.retentionPolicy }, params.includeNarrationCapabilities) },
       ...(state ? { readiness: state } : {}), ...(unavailableCode ? { unavailableCode } : {}),
       ...(launchModelId ? { launchModelId } : {}) }),
       value: item.value, backendId: item.backendId };
@@ -217,21 +221,20 @@ export async function buildReviewEngineInventory(
   const roster = await buildReviewEngineInventoryItems({ ...params, scope: undefined }, params.scope);
   const forScope = (item: ActionReviewEngineInventoryItem): ActionReviewEngineInventoryItem[] => {
     if (!params.scope || item.reviewScopes?.includes(params.scope)) return [item];
-    return params.includeDisabled ? [{ ...item, enabled: false, available: false, unavailableCode: REVIEW_ENGINE_SCOPE_UNSUPPORTED }] : [];
+    return params.includeDisabled ? [{ ...item, enabled: false, available: false, unavailableCode: REVIEW_ENGINE_SCOPE_UNSUPPORTED,
+      capabilities: { ...item.capabilities, structuredNarration: false } }] : [];
   };
   const items = roster.flatMap(forScope);
-  const rosterByEngineId = new Map<string, ActionReviewEngineInventoryItem>();
-  for (const row of roster) {
-    if (!rosterByEngineId.has(row.engineId)) rosterByEngineId.set(row.engineId, row);
-    if (!rosterByEngineId.has(row.value)) rosterByEngineId.set(row.value, row);
-  }
+  // The first row wins when two rows carry the same name.
+  const rosterByKey = new Map([...roster].reverse().flatMap(item => [item.engineId, item.value].map(id => [reviewEngineInventoryKeyV1(id), item] as const)));
   const selectionItems = params.profileSelections.flatMap(selection => {
-    const item = rosterByEngineId.get(selection.engineId);
+    const item = rosterByKey.get(reviewEngineInventoryKeyV1(selection.engineId));
     if (!item) return [];
-    const { costConsent: _defaultCostConsent, ...selectionItem } = item;
     try {
       const { capabilities, ...facts } = resolveReviewProfileFacts(item.backendId, params.profileCatalog, selection);
-      return forScope({ ...selectionItem, ...facts, capabilities: { ...capabilities, structuredNarration: item.capabilities.structuredNarration } });
+      const projected = { ...item, ...facts };
+      return forScope({ ...projected, capabilities: { ...capabilities,
+        structuredNarration: supportsStructuredNarration(projected, params.includeNarrationCapabilities) } });
     } catch (error) {
       if (!(error instanceof ExecutionRunProfileSelectionError)) throw error;
       return [{

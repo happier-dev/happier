@@ -1,6 +1,7 @@
-import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { open, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -75,6 +76,39 @@ describe('resolveWorkspaceFileDownloadSource', () => {
         }
     });
 
+    it.each([
+        { disk: 'accepts two bytes at a time', accepted: 2 },
+        { disk: 'accepts nothing more', accepted: 0 },
+    ])('never hands out a shortened copy when the disk $disk', async ({ accepted }) => {
+        const workspace = createWorkspace();
+        writeFileSync(join(workspace, 'report.txt'), 'whole report');
+        const probe = await open(join(workspace, 'report.txt'), 'r');
+        const files = Object.getPrototypeOf(probe) as FileHandle;
+        await probe.close();
+        const write = files.write as (this: FileHandle, buffer: Uint8Array, offset: number, length: number, position: number | null) => ReturnType<FileHandle['write']>;
+        // The file system is the boundary: like a nearly full disk it may take part of a write without an error.
+        const spy = vi.spyOn(files, 'write').mockImplementation(async function (this: FileHandle, ...args: unknown[]) {
+            const [buffer, offset = 0, length, position = null] = args as [Uint8Array, number?, number?, (number | null)?];
+            const size = Math.min(accepted, length ?? buffer.byteLength - offset);
+            return size === 0 ? { bytesWritten: 0, buffer } : await write.call(this, buffer, offset, size, position);
+        } as never);
+        try {
+            const staged = runWithWorkspaceSource({ ...localWorkspaceSource, kind: 'target' as const, id: 'target:short-write' },
+                () => resolveWorkspaceFileDownloadSource({ workingDirectory: workspace, path: 'report.txt', asZip: false }));
+            if (accepted === 0) {
+                await expect(staged).rejects.toThrow();
+                return;
+            }
+            const result = await staged;
+            if (!result.success) throw new Error(result.error);
+            createdPaths.add(result.source.filePath);
+            expect(result.source.sizeBytes).toBe('whole report'.length);
+            expect(readFileSync(result.source.filePath, 'utf8')).toBe('whole report');
+        } finally {
+            spy.mockRestore();
+        }
+    });
+
     it('keeps ZIP cold until demand and creates archives through the compiled split-ESM export', async () => {
         const source = fileURLToPath(new URL('../download/buildZipArchive.ts', import.meta.url));
         const workspace = createWorkspace();
@@ -123,6 +157,22 @@ describe('resolveWorkspaceFileDownloadSource', () => {
         const archive = readFileSync(zipPath);
         expect(archive.subarray(0, 4)).toEqual(Buffer.from([0x50, 0x4b, 0x03, 0x04]));
         expect(archive.includes(Buffer.from('hello.txt'))).toBe(true);
+    });
+
+    it('says in its code that a folder is too large for one archive', async () => {
+        const root = createWorkspace();
+        mkdirSync(join(root, 'project', '.git'), { recursive: true });
+        for (const name of ['a.txt', 'b.txt', '.git/history']) writeFileSync(join(root, 'project', name), 'file');
+        const { configuration } = await import('@/configuration');
+        const limit = vi.spyOn(configuration, 'filesZipMaxEntryCount', 'get');
+        try {
+            const request = { workingDirectory: root, path: 'project', asZip: true };
+            limit.mockReturnValue(1);
+            await expect(resolveWorkspaceFileDownloadSource(request)).resolves.toMatchObject({ success: false, errorCode: 'download_too_large' });
+            // What the archive leaves out doesn't count.
+            limit.mockReturnValue(2);
+            await expect(resolveWorkspaceFileDownloadSource(request)).resolves.toMatchObject({ success: true });
+        } finally { limit.mockRestore(); }
     });
 
     it('confines a publication download despite a broader OS-user policy, including symlink escapes', async () => {
@@ -296,6 +346,7 @@ describe('resolveWorkspaceFileDownloadSource', () => {
         ).resolves.toEqual({
             success: false,
             error: SERVER_ROUTED_FILE_TRANSFER_SIZE_LIMIT_ERROR,
+            errorCode: 'download_too_large',
         });
     });
 });

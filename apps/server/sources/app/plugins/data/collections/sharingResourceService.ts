@@ -11,17 +11,18 @@ import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/protocol/pl
 import type { Tx } from '@/storage/inTx';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { mergeResourceGrantArmPages, resourceGrantPageAccessArms } from '@/app/teams/resourceGrantAccess';
+import { resourceGrantPageAccessArms } from '@/app/teams/resourceGrantAccess';
 import { resolveGrantableTeamForActorInTx } from '@/app/teams/queries';
-import { admitCollectionRowsInTx, collectionAccessFactsSelect } from './sharingStorage';
+import { admitCollectionRows, admitCollectionRowsInTx, collectionAccessFactsSelect } from './sharingStorage';
 import { readOwedCollectionRecipientCensusesInTx, type CollectionRecipientRepairTarget } from './sharingRecipientCensus';
-import { projectResourceRecipientEnvelope, type ResourceRecipientEnvelopeUse } from '@/app/teams/resourceGrantAccess';
+import { projectResourceRecipientEnvelope } from '@/app/teams/resourceGrantAccess';
 import { RECIPIENT_READINESS_SELECT, type RecipientReadinessRow } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import { materializeDirectCollectionRow, prepareCurrentContractsForAccountsInTx, readSharedCollectionIndexPageInTx, resolveCurrentContract } from './uiQuery';
 import { mutatePluginCollectionInTx } from './mutation';
 import { readPluginsFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
 import { diagnosePluginCollectionReadRefusal } from './readRefusal';
-import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
+import { mergeCollectionRowPagesInTx } from './rowPageOrder';
+import { readRefusedMemberTeamsInTx, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { resourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 
 export class CollectionSharingError extends Error {
@@ -43,13 +44,20 @@ export async function resolveCollectionSharingContextInTx(tx: Tx, input: Collect
     const row = await tx.pluginCollectionRow.findFirst({ where: collectionIdentityWhere(input), select: collectionSharingReadSelect(input.actorAccountId) });
     if (!row) throw new CollectionSharingError('collection_unavailable');
     const admission = await admitCollectionRowsInTx(tx, [row], input.actorAccountId, input.authentication);
+    return { row, ...admitLoadedCollectionSharingRow(row, admission) };
+}
+
+export function admitLoadedCollectionSharingRow(
+    row: Parameters<Awaited<ReturnType<typeof admitCollectionRowsInTx>>['accessTo']>[0] & { contentEnvelope: unknown },
+    admission: Awaited<ReturnType<typeof admitCollectionRowsInTx>>,
+) {
     const access = admission.accessTo(row);
     if (!access) throw new CollectionSharingError('collection_unavailable', admission.signInTeamIdFor(row));
     if (!access.encryptionMode) throw new CollectionSharingError('collection_content_mode_mismatch');
     let content: PluginCollectionContentEnvelopeV1;
     try { content = assertPluginCollectionContentEnvelopeForModeV1(row.contentEnvelope, access.encryptionMode); }
     catch { throw new CollectionSharingError('collection_content_mode_mismatch'); }
-    return { row, access, content };
+    return { access, content };
 }
 export type CollectionSharingContext = Awaited<ReturnType<typeof resolveCollectionSharingContextInTx>>;
 
@@ -67,7 +75,6 @@ function assertCurrentCollectionSharingRow(
 /** A grant is admitted before contract, body or revision disclosure. */
 export async function readSharedCollectionResourceInTx(tx: Tx, input: CollectionActorInput & Readonly<{
     request: PluginCollectionSharingGetRequestV1;
-    recipientEnvelopeUse: ResourceRecipientEnvelopeUse;
 }>,
     context?: Pick<CollectionSharingContext, 'row' | 'access'>, current?: Awaited<ReturnType<typeof resolveCurrentContract>>, caller?: Readonly<{ account: RecipientReadinessRow;
         currentRecipient?: Parameters<typeof projectResourceRecipientEnvelope>[3] }> | null): Promise<PluginCollectionSharingResourceV1> {
@@ -87,7 +94,8 @@ export async function readSharedCollectionResourceInTx(tx: Tx, input: Collection
             }) : caller?.account;
             const currentRecipient = caller === undefined && envelope?.encryptedDataKey[0] === ENCRYPTED_DATA_KEY_OTHER_TAG
                 ? (await readCurrentAccountResourceRecipientsInTx(tx, [input.actorAccountId])).get(input.actorAccountId) : caller?.currentRecipient;
-            const key = account && envelope && projectResourceRecipientEnvelope(account, envelope, undefined, currentRecipient, input.recipientEnvelopeUse);
+            const key = account && envelope && projectResourceRecipientEnvelope(account, envelope, undefined, currentRecipient,
+                access.level === 'owner' ? 'owner' : undefined);
             if (!key) throw new CollectionSharingError('collection_content_unavailable');
             encryptedDataKey = privacyKit.encodeBase64(key);
         }
@@ -98,7 +106,7 @@ export async function readSharedCollectionResourceInTx(tx: Tx, input: Collection
 }
 
 export function readSharedCollectionResource(actorAccountId: string, request: PluginCollectionSharingGetRequestV1, authentication?: SessionAccessAuthentication) {
-    return inReadSnapshot(tx => readSharedCollectionResourceInTx(tx, { actorAccountId, authentication, ...request, request, recipientEnvelopeUse: 'ordinary_read' }));
+    return inReadSnapshot(tx => readSharedCollectionResourceInTx(tx, { actorAccountId, authentication, ...request, request }));
 }
 
 /** All grantee edits enter the existing Collection writer, preserving CAS, projection, relations and quota. */
@@ -110,7 +118,6 @@ export function putSharedCollectionResource(actorAccountId: string, request: Plu
         const admitted = await readSharedCollectionResourceInTx(tx, {
             ...input,
             request: { ...request, readerContext: request.writerContext },
-            recipientEnvelopeUse: 'current_only',
         }, context);
         const result = await mutatePluginCollectionInTx({ tx, accountId: request.ownerAccountId, actorAccountId,
             request: { pluginId: request.pluginId, collectionId: request.collectionId,
@@ -127,12 +134,13 @@ export function putSharedCollectionResource(actorAccountId: string, request: Plu
  * A selected Team resolves candidate row IDs through PluginCollectionGrant's team/group indexes
  * instead of scanning PluginCollectionRow with correlated OR predicates; otherwise each received
  * grant arm is its own index-servable query and callers merge them. */
-async function sharedCollectionCandidatesInTx(tx: Tx, actorAccountId: string, sharedWithTeamId?: string): Promise<readonly Prisma.PluginCollectionRowWhereInput[]> {
+async function sharedCollectionCandidatesInTx(tx: Tx, actorAccountId: string, sharedWithTeamId?: string,
+    refusedTeamIds: readonly string[] = []): Promise<readonly Prisma.PluginCollectionRowWhereInput[]> {
     if (sharedWithTeamId && !await resolveGrantableTeamForActorInTx(tx, { actorAccountId, teamId: sharedWithTeamId })) {
         return [];
     }
     const access = resourceGrantPageAccessArms(actorAccountId, (arm, grantWhere): Prisma.PluginCollectionRowWhereInput =>
-        ({ grants: { some: { principalKind: arm, ...grantWhere } } }));
+        ({ grants: { some: { principalKind: arm, ...grantWhere } } }), undefined, refusedTeamIds);
     if (!sharedWithTeamId) return access.received.map(arm => ({ deletedAt: null, ...arm }));
     const rowAccessWhere: Prisma.PluginCollectionRowWhereInput = { deletedAt: null, OR: [access.owned, ...access.received] };
     const rowIds = new Set<string>();
@@ -145,7 +153,7 @@ async function sharedCollectionCandidatesInTx(tx: Tx, actorAccountId: string, sh
         where: { teamId: sharedWithTeamId },
         select: { id: true },
     })).map(group => group.id);
-    for (const groupIds of portableQueryChunks({ values: teamGroupIds, bindingsPerValue: 1, fixedBindings: 32 })) {
+    for (const groupIds of portableQueryChunks({ values: teamGroupIds, bindingsPerValue: 1, fixedBindings: 32 + 2 * refusedTeamIds.length })) {
         const groupGrants = await tx.pluginCollectionGrant.findMany({
             where: { principalKind: 'group', teamGroupId: { in: [...groupIds] }, row: rowAccessWhere },
             select: { rowDbId: true },
@@ -191,10 +199,18 @@ export async function listSharedCollectionResources(actorAccountId: string, requ
         }
         const limit = request.query?.limit ?? request.limit ?? PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1;
         const includeBody = request.projection !== 'identity';
-        const candidates = await sharedCollectionCandidatesInTx(tx, actorAccountId, request.sharedWithTeamId);
+        // One answer for the page, its cursor and its rows.
+        const refused = authentication && await readRefusedMemberTeamsInTx(tx, { accountId: actorAccountId, authentication });
+        const refusedTeamIds = [...refused?.keys() ?? []];
+        const declaredIndex = request.query !== undefined && request.query.index !== PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1;
+        const candidates = declaredIndex ? [] : await sharedCollectionCandidatesInTx(tx, actorAccountId, request.sharedWithTeamId, refusedTeamIds);
         const pageWhere = { pluginId: request.pluginId, collectionId: request.collectionId, ...(request.cursor ? { id: { gt: request.cursor } } : {}) };
-        const indexPage = request.query && candidates.length > 0
-            ? await readSharedCollectionIndexPageInTx({ tx, actorAccountId, request, query: request.query, candidates })
+        // Declared indexes scope the rows in SQL after the selected Team admits the caller.
+        const canReadIndex = declaredIndex
+            ? !request.sharedWithTeamId || await resolveGrantableTeamForActorInTx(tx, { actorAccountId, teamId: request.sharedWithTeamId })
+            : candidates.length > 0;
+        const indexPage = request.query && canReadIndex
+            ? await readSharedCollectionIndexPageInTx({ tx, actorAccountId, request, query: request.query, candidates, refusedTeamIds })
             : null;
         // Several arms merge their page-sized keyset positions before one content read.
         let positions: readonly { id: string }[] | null;
@@ -212,11 +228,7 @@ export async function listSharedCollectionResources(actorAccountId: string, requ
                     take: limit + 1,
                 }));
             }
-            positions = mergeResourceGrantArmPages(
-                armPages,
-                (left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0,
-                limit + 1,
-            );
+            positions = await mergeCollectionRowPagesInTx(tx, armPages, 'asc', limit + 1);
         }
         const scope = positions === null ? candidates[0] : positions.length ? { id: { in: positions.map(row => row.id) } } : undefined;
         const rows = scope ? await tx.pluginCollectionRow.findMany({ where: { ...pageWhere, AND: [scope] },
@@ -237,7 +249,7 @@ export async function listSharedCollectionResources(actorAccountId: string, requ
         const changeCursor = includeBody && request.query?.index === PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1
             ? caller?.seq ?? (await tx.account.findUnique({ where: callerWhere, select: { seq: true } }))?.seq
             : undefined;
-        const { accessTo } = await admitCollectionRowsInTx(tx, page, actorAccountId, authentication);
+        const { accessTo } = admitCollectionRows(actorAccountId, refused);
         const admittedRows = page.flatMap((row) => {
             const access = accessTo(row);
             return access ? [{ row, access }] : [];
@@ -269,8 +281,16 @@ export async function listSharedCollectionResources(actorAccountId: string, requ
                 assertCurrentCollectionSharingRow(row, readRequest, current);
                 identities.push({ ownerAccountId: row.accountId, rowId: row.rowId, ...scopeField });
             } else {
-                const resource = await readSharedCollectionResourceInTx(tx, { actorAccountId, ...address,
-                    request: readRequest, recipientEnvelopeUse: 'ordinary_read' }, { row, access }, current, caller && { account: caller, currentRecipient });
+                let resource: PluginCollectionSharingResourceV1;
+                try {
+                    resource = await readSharedCollectionResourceInTx(tx, { actorAccountId, ...address,
+                        request: readRequest }, { row, access }, current, caller && { account: caller, currentRecipient });
+                } catch (cause) {
+                    if (request.sharedWithTeamId === undefined || !(cause instanceof CollectionSharingError)
+                        || cause.code !== 'collection_content_unavailable') throw cause;
+                    identities.push({ ownerAccountId: row.accountId, rowId: row.rowId, ...scopeField });
+                    continue;
+                }
                 resources.push({ ...resource, ...scopeField });
                 if (resource.access === 'owner' && resource.encryptionMode === 'e2ee' && resource.encryptedDataKey) {
                     repairTargets.push({ rowDbId: row.id, address });
@@ -278,7 +298,7 @@ export async function listSharedCollectionResources(actorAccountId: string, requ
             }
         }
         const nextCursor = indexPage ? indexPage.nextCursor : rows.length > limit ? page.at(-1)!.id : null;
-        const response = { resources, ...(!includeBody ? { identities } : {}), nextCursor,
+        const response = { resources, ...(!includeBody || identities.length > 0 ? { identities } : {}), nextCursor,
             ...(changeCursor === undefined ? {} : { changeCursor }) };
         return { response, repairTargets };
     });

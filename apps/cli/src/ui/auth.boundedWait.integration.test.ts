@@ -163,6 +163,55 @@ describe('terminal auth wait bound', () => {
         }
     }, 60_000);
 
+    it.each(['reachable', 'offline', 'interrupted'] as const)('withdraws the exact terminal request on Ctrl-C (%s)', async (scenario) => {
+        envScope.patch({ HAPPIER_AUTH_WAIT_TIMEOUT_MS: '5000' });
+        let interrupt!: () => void;
+        const polling = new Promise<void>(resolve => { interrupt = resolve; });
+        const app = pendingRelay({ onStatusPoll: interrupt });
+        const requests: string[] = [];
+        const withdrawals: string[] = [];
+        const withdrawalStarted = Promise.withResolvers<() => void>();
+        let closeWithdrawal: (() => void) | undefined;
+        app.addHook('preHandler', async request => {
+            if (request.url === '/v1/auth/request') requests.push((request.body as { publicKey: string }).publicKey);
+        });
+        app.post('/v1/auth/request/decline', async (request, reply) => {
+            withdrawals.push((request.body as { publicKey: string }).publicKey);
+            if (scenario === 'interrupted') {
+                reply.hijack();
+                withdrawalStarted.resolve(() => request.raw.socket.destroy());
+                return;
+            }
+            return reply.send({ declined: true });
+        });
+        const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+        envScope.patch({ HAPPIER_SERVER_URL: origin });
+        vi.resetModules();
+        const { AuthenticationCancelledError, doAuth } = await import('./auth');
+        const output = captureConsoleText();
+        try {
+            const auth = doAuth({ callerIntent: 'setup-managed' });
+            const outcome = auth.catch((error: unknown) => error);
+            const first = await Promise.race([polling.then(() => 'polling'), outcome]);
+            expect(first, output.text()).toBe('polling');
+            if (scenario === 'offline') await app.close();
+            process.emit('SIGINT');
+            if (scenario === 'interrupted') {
+                const next = await Promise.race([withdrawalStarted.promise.then(() => 'withdrawal'), outcome]);
+                expect(next, 'The withdrawal did not reach the Home').toBe('withdrawal');
+                closeWithdrawal = await withdrawalStarted.promise;
+                process.emit('SIGINT');
+            }
+            expect(await outcome).toBeInstanceOf(AuthenticationCancelledError);
+            expect(requests).toEqual([expect.any(String)]);
+            expect(withdrawals).toEqual(scenario === 'offline' ? [] : requests);
+        } finally {
+            closeWithdrawal?.();
+            output.restore();
+            await app.close();
+        }
+    }, 60_000);
+
     it.each([
         ['web', 'use your phone', 'happier://terminal'],
         ['mobile', 'use a browser', 'http://example.test/terminal/connect'],

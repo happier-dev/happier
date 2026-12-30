@@ -55,7 +55,7 @@ struct HomeWidgetSnapshot: Decodable {
   /// The app republishes pinned snapshots on this interval while it runs (homeWidgetRefreshIntervalMs).
   static let refreshInterval: TimeInterval = 30 * 60
 
-  var asOfDate: Date? { asOf.map { Date(timeIntervalSince1970: $0 / 1000) } }
+  var asOfDate: Date? { asOf.flatMap(observationDate) }
 
   /// A snapshot is stale once it has missed one periodic republish: its interval, twice.
   var staleAt: Date? { asOfDate?.addingTimeInterval(2 * Self.refreshInterval) }
@@ -96,7 +96,7 @@ enum HomeWidgetData: Decodable {
   struct MeterData: Decodable { let meter: Meter; let rows: [Meter]? }
   struct Steps: Decodable { let steps: [Step]; let total: Double?; let fraction: Double?; let startedAt: Double? }
   struct Status: Decodable { let status: String; let detail: String?; let since: Double; let history: [History]? }
-  struct List: Decodable { let count: Count; let rows: [Row] }
+  struct List: Decodable { let count: Count; let rows: [Row]; let reachable: Int? }
 
   case figure(Figure)
   case line(Line)
@@ -126,6 +126,7 @@ enum HomeWidgetData: Decodable {
 }
 
 private func date(_ ms: Double) -> Date { Date(timeIntervalSince1970: ms / 1000) }
+private func observationDate(_ ms: Double) -> Date? { ms > 0 ? date(ms) : nil }
 private func widgetString(_ key: String) -> String { liveActivityString("liveActivity.widget.\(key)") }
 private func widgetString(_ key: String, _ args: CVarArg...) -> String {
   String(format: liveActivityString("liveActivity.widget.\(key)"), locale: .current, arguments: args)
@@ -348,19 +349,17 @@ extension HomeTileModel {
 
   init(kind: HomeWidgetKind, snapshot s: HomeWidgetSnapshot, now: Date) {
     let stale = s.isStale(at: now)
-    let asOf = s.asOfDate ?? now
     let windowLabel = s.window?.label.flatMap { $0.isEmpty ? nil : $0 }
-    let clock = HomeFormat.clock(asOf)
-    let asOfWords = widgetString("state.asOf", clock)
-    // "30 days · 9:41", else "As of 9:41"; a stale tile says when it last knew, never "now".
-    let generic = stale ? [asOfWords] : (windowLabel.map { [activitySentence([$0, clock]), asOfWords] } ?? [asOfWords])
+    let clock = s.asOfDate.map(HomeFormat.clock)
+    let asOfWords = clock.map { [widgetString("state.asOf", $0)] } ?? []
+    let generic = stale ? asOfWords : (windowLabel.map { [activitySentence([$0, clock ?? ""])] } ?? []) + asOfWords
     self.kind = kind
     glyph = s.glyph.flatMap { $0.isEmpty ? nil : $0 } ?? kind.glyph
     name = s.title.flatMap { $0.isEmpty ? nil : $0 } ?? kind.name
     self.stale = stale
     // A plugin metric says where it comes from on the tiles wide enough to carry it.
     if kind == .metric, !stale, let source = s.source, !source.isEmpty {
-      stamps = [activitySentence([source, windowLabel ?? "", clock])] + generic
+      stamps = [activitySentence([source, windowLabel ?? "", clock ?? ""])] + generic
     } else {
       stamps = generic
     }
@@ -374,7 +373,7 @@ extension HomeTileModel {
     unit = s.unit
     usual = s.usual
     if let ask = s.needsYou, !quiet {
-      waitingSince = date(ask.since)
+      waitingSince = observationDate(ask.since)
       question = ask.question.flatMap { $0.isEmpty ? nil : $0 }
       question = question ?? liveActivityString(kind == .reviews ? "liveActivity.hero.review"
         : kind == .triage ? "liveActivity.hero.triage" : kind == .sessions ? "liveActivity.hero.session" : "liveActivity.hero.workflow")
@@ -407,7 +406,7 @@ extension HomeTileModel {
       // The usual range is a comparison: it never stands in for a stale stamp, and a hidden amount hides it too.
       if !stale, !sensitive, let usual = s.usual {
         let range = widgetString("usual.range", HomeFormat.value(usual.low, unit: s.unit, compact: true), HomeFormat.value(usual.high, unit: s.unit, compact: true))
-        stamps = [activitySentence([range, clock])] + stamps
+        stamps = [activitySentence([range, clock ?? ""])] + stamps
       }
     case let .meter(meter):
       form = .meter(meter, paceAt: now)
@@ -456,12 +455,12 @@ extension HomeTileModel {
       form = .status(state: status.status, history: status.history ?? [])
       measure = .words(widgetString("status.\(status.status == "ok" || status.status == "failed" || status.status == "running" || status.status == "waiting" ? status.status : "unknown")"))
       // "Healthy since 7:43" is a claim about now: a stale or unreachable tile keeps only the word, receded.
-      qualifier = stale ? nil : widgetString("since", HomeFormat.clock(date(status.since)))
+      qualifier = stale ? nil : observationDate(status.since).map { widgetString("since", HomeFormat.clock($0)) }
       failing = status.status == "failed"
       if let detail = status.detail, !detail.isEmpty, !stale {
-        stamps = [activitySentence([detail, clock])] + stamps
+        stamps = [activitySentence([detail, clock ?? ""])] + stamps
       }
-    case let .list(list) where list.count.exact == 1 && list.rows.count == 1:
+    case let .list(list) where list.count.exact == 1 && list.rows.count == 1 && list.reachable == nil:
       // One record (a pinned Session): it reads as that record, its state node in the band, not as "1".
       let row = list.rows[0]
       form = .status(state: row.state, history: [])
@@ -479,13 +478,13 @@ extension HomeTileModel {
         measure = .words(widgetString(kind == .reviews ? "list.nothingOwed" : "list.nothingAssigned"))
         settled = kind == .reviews
         rows = rows.filter { $0.needsYou != true }
-        if kind == .reviews, let last = rows.filter({ $0.state == "ok" }).map(\.since).max(), !stale {
-          stamps = [widgetString("list.lastVerdict", HomeFormat.clock(date(last)))] + stamps
+        if kind == .reviews, let last = rows.filter({ $0.state == "ok" }).compactMap({ observationDate($0.since) }).max(), !stale {
+          stamps = [widgetString("list.lastVerdict", HomeFormat.clock(last))] + stamps
         }
       } else if kind == .status {
         // A fleet: how many answer, of how many.
-        let reachable = list.rows.filter { $0.state == "ok" || $0.state == "running" }.count
-        if exact == list.rows.count {
+        if let reachable = list.reachable ?? (exact == list.rows.count
+          ? list.rows.filter { $0.state == "ok" || $0.state == "running" }.count : nil) {
           let words = widgetString("list.reachable", Int64(reachable), Int64(count))
           measure = .words(words)
           countWords = words
@@ -516,7 +515,7 @@ extension HomeTileModel {
       measure = .words(widgetString("state.signedOut")); stamps = [widgetString("state.signedOutHint")]; question = nil
       form = .placeholder(dashed: false); qualifier = nil; rows = []; countWords = nil
     case "unreachable":
-      stamps = [activitySentence([asOfWords, widgetString("state.unreachable", s.source ?? kind.name)]), asOfWords]
+      stamps = [activitySentence(asOfWords + [widgetString("state.unreachable", s.source ?? kind.name)])] + asOfWords
     case "empty":
       if case .list = s.data {} else { measure = .words(widgetString("state.noData")); qualifier = nil }
     default: break
@@ -755,7 +754,7 @@ struct HomeTile: View {
   private func listToken(size: CGFloat) -> AnyView? {
     switch model.kind {
     case .reviews:
-      return AnyView(ActivitySealView(seal: ActivitySeal(owed: model.waitingSince != nil, findings: listCount, stamped: model.settled),
+      return AnyView(ActivitySealView(seal: ActivitySeal(owed: model.question != nil, findings: listCount, stamped: model.settled),
                                       size: size, palette: p).widgetAccentable())
     case .status: return nil
     default: return AnyView(ActivityQueueBars(width: size * 0.8, palette: p).widgetAccentable().frame(height: size, alignment: .center))
@@ -854,7 +853,7 @@ struct HomeWhisper: View {
           .font(.system(size: 12, weight: .semibold))
           .foregroundStyle(p.secondary)
           .frame(width: 16, height: 16)
-        if model.waitingSince != nil {
+        if model.question != nil {
           Circle()
             .fill(p.attention)
             .frame(width: 6, height: 6)
@@ -1681,7 +1680,7 @@ struct HomeListForm: View {
     // receding queue for everything else; the head record beside it.
     HStack(spacing: 10) {
       if model.kind == .reviews {
-        ActivitySealView(seal: ActivitySeal(owed: model.waitingSince != nil, findings: list.rows.filter { $0.needsYou == true }.count, stamped: model.settled),
+        ActivitySealView(seal: ActivitySeal(owed: model.question != nil, findings: list.rows.filter { $0.needsYou == true }.count, stamped: model.settled),
                          size: 26, palette: p)
           .widgetAccentable()
       } else if model.kind == .status {
@@ -1732,10 +1731,12 @@ struct HomeListRow: View {
         Capsule().fill(p.primary).frame(width: max(CGFloat(share) * 40, 2), height: 2).frame(width: 40, alignment: .leading)
           .padding(.top, 8)
       }
-      Text(HomeFormat.age(Date(timeIntervalSince1970: row.since / 1000), now: context.now))
-        .font(ActivityType.smallLine).monospacedDigit()
-        .foregroundStyle(p.tertiary)
-        .padding(.top, detailed ? 2 : 1)
+      if let since = observationDate(row.since) {
+        Text(HomeFormat.age(since, now: context.now))
+          .font(ActivityType.smallLine).monospacedDigit()
+          .foregroundStyle(p.tertiary)
+          .padding(.top, detailed ? 2 : 1)
+      }
     }
   }
 
@@ -1910,7 +1911,7 @@ struct HomeRectangular: View {
         Image(systemName: model.glyph)
           .font(.system(size: 11, weight: .semibold))
           .overlay(alignment: .topTrailing) {
-            if model.waitingSince != nil {
+            if model.question != nil {
               Circle().frame(width: 5, height: 5).offset(x: 3, y: -2)
             }
           }
@@ -1957,8 +1958,12 @@ struct HomeInline: View {
 
   var body: some View {
     // One short phrase: "Nightly release waiting · 12m", never a clipped question.
-    let words = model.waitingSince.map { activitySentence([widgetString("inline.waiting", model.name), HomeFormat.age($0, now: context.now)]) }
-      ?? activitySentence([model.name, model.sensitive ? widgetString("state.unlock") : model.measureWords])
+    let words = if model.question != nil {
+      activitySentence([widgetString("inline.waiting", model.name),
+                        model.waitingSince.map { HomeFormat.age($0, now: context.now) } ?? ""])
+    } else {
+      activitySentence([model.name, model.sensitive ? widgetString("state.unlock") : model.measureWords])
+    }
     Label(words, systemImage: model.glyph)
   }
 }

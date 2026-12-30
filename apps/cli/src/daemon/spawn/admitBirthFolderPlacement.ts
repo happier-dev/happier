@@ -30,7 +30,7 @@ export async function admitBirthFolderPlacement(input: Readonly<{
     fetchSessionOrganizationFolders(request),
     captureSessionOrganizationDisplayHost({ ...request, credentials, serverHttpBaseUrl: resolveServerHttpBaseUrl() }),
   ]);
-  const folders = await Promise.all(sealed.map(display.openFolder));
+  const folders = await display.openFolders(sealed);
   return await admitSessionFolderPlacementV1(folders, input.folderId, async () => {
     const profileId = credentials.requesterSessionCredentialScope?.serverId ?? configuration.activeServerId;
     const [homeId, association, path] = await Promise.all([

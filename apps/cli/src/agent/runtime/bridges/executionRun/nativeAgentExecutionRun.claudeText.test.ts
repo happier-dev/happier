@@ -35,6 +35,19 @@ import { registerTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from '@/api/sess
 
 afterEach(() => { vi.unstubAllEnvs(); reloadConfiguration(); });
 
+async function emitClaudeSessionStart(
+    context: ReturnType<typeof createPluginContextFixture>,
+    providerSessionId: string,
+    source: 'startup' | 'resume',
+    transcriptPath: string,
+) {
+    // Claude invokes SessionStart through the hook plugin before SDK initialization.
+    const hook = vi.mocked(context.agentRuntime.sessionHooks.startServer).mock.lastCall?.[0].onSessionHook;
+    if (!hook) throw new Error('Claude did not open its SessionStart hook');
+    await hook(providerSessionId, { hook_event_name: 'SessionStart', session_id: providerSessionId,
+        source, transcript_path: transcriptPath });
+}
+
 function createClaudeRunFixtureServices() {
     const services = createUnavailablePluginServices();
     // Only the launch environment is needed by these simulated vendor sessions.
@@ -129,15 +142,13 @@ it.each(['finish', 'stop'] as const)('rotates a Claude Run, steers its one conti
         await expect(send({ message: 'Keep working once', localInputId: 'original-input' })).resolves.toEqual({ ok: true });
         const [first] = sdk.processes;
         if (!first) throw new Error('Claude did not open the primary account process');
-        await sdk.emitSessionHook(providerSessionId, { hook_event_name: 'SessionStart', source: 'startup',
-            transcript_path: join(cwd, 'native.jsonl') });
+        await emitClaudeSessionStart(boundary, providerSessionId, 'startup', join(cwd, 'native.jsonl'));
         await sdk.emitSessionHook(providerSessionId, { hook_event_name: 'UserPromptSubmit', prompt: promptRows(first)[0] });
         await emitRecordedClaudeSessionLimit(first, providerSessionId);
         await vi.waitFor(() => expect(sdk.processes).toHaveLength(2));
         const continued = sdk.processes[1]!;
         await vi.waitFor(() => expect(promptRows(continued)).toHaveLength(1));
-        await sdk.emitSessionHook(providerSessionId, { hook_event_name: 'SessionStart', source: 'resume',
-            transcript_path: join(cwd, 'native.jsonl') });
+        await emitClaudeSessionStart(boundary, providerSessionId, 'resume', join(cwd, 'native.jsonl'));
         await sdk.emitSessionHook(providerSessionId, { hook_event_name: 'UserPromptSubmit', prompt: promptRows(continued)[0] });
         await expect(send({ message: 'Include the check', delivery: 'steer' })).resolves.toEqual({ ok: true });
         expect(promptRows(first)).toEqual(['Keep working once']);
@@ -187,6 +198,158 @@ it.each(['finish', 'stop'] as const)('rotates a Claude Run, steers its one conti
     }
 });
 
+it('answers a bounded Claude Review once when quota clears three seconds late', async () => {
+    const runId = 'claude-delayed-review';
+    const providerSessionId = 'claude-native-review';
+    const sdk = createSdkExecFixture();
+    const boundary = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service,
+        { exec: sdk.service });
+    const readPrompts = (process: (typeof sdk.processes)[number]) =>
+        process.written.flatMap(row => isRecord(row) && row.type === 'user' && isRecord(row.message)
+            && typeof row.message.content === 'string' ? [row.message.content] : []);
+    vi.mocked(boundary.agentRuntime.transcripts.fileFollow.follow).mockImplementation(async input => ({
+        id: 'native-review-source', close: async () => {},
+        async drainNow() {
+            const process = sdk.processes.at(-1);
+            const prompt = process && readPrompts(process)[0];
+            if (prompt === undefined) return;
+            await input.onLine({ sourcePath: input.path, sequence: 1, line: JSON.stringify({
+                type: 'user', uuid: 'first-review-input', sessionId: providerSessionId, message: { role: 'user', content: prompt },
+            }) });
+        },
+    }));
+    const resetAtMs = Date.UTC(2026, 11, 29, 8, 13);
+    let nowMs = resetAtMs - 2_000;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(nowMs);
+    const getNowMs = () => nowMs;
+    const rows = new Map<string, unknown>();
+    const nextChecks: number[] = [];
+    const quotaChecks: number[] = [];
+    const temporaryThrottleScheduler = new ConnectedServiceTemporaryThrottleRetryScheduler({
+        nowMs: getNowMs,
+        store: { read: key => rows.get(key) ?? null, write: (key, value) => { rows.set(key, value); } },
+        resume: async () => ({ status: 'continued' }),
+    });
+    const runtime = createClaudeNativeRuntime({
+        resolveSupportsEffort: async () => false, resolveSupportsSystemPromptSnapshotOff: async () => false,
+        openSession: async ({ request }) => createClaudeAgentSdkTurnOperations({
+            ctx: boundary, directory: request.cwd, happierSessionId: request.sessionId,
+            launchEnv: {}, permissionMode: 'default', enableSessionResumability: true, publishTranscriptMessages: true,
+            ...(request.kind === 'resume' ? { initialProviderSessionId: request.providerSessionId } : {}),
+        }),
+    });
+    const host = createNativeAgentSessionInteractionHostRuntime({ runtime, services: createClaudeRunFixtureServices(),
+        lease: { pluginId: 'happier.agent.claude', pluginVersion: '1.0.0', agentId: 'claude', localAgentId: 'claude',
+            occurrenceId: runId, isCurrent: () => true },
+        options: { cwd: '/tmp/claude-delayed-review', runId, scope: 'session_owned', backendId: 'claude',
+            permissionMode: 'read_only', start: { intent: 'review', runClass: 'bounded', retentionPolicy: 'ephemeral' },
+            async prepareRuntimeFailureRecovery({ diagnostic, interruptedOriginId, signal, onRecoveryWaiting }) {
+                const failure = sanitizeConnectedServiceRuntimeFailureClassification(
+                    readCapturedField(diagnostic.details, 'runtimeAuthClassification'));
+                if (!failure) throw new Error('Review must retain its Claude quota classification');
+                const serviceId = 'happier.agent.claude/claude-subscription';
+                const profileId = 'review-profile';
+                const result = await recoverConnectedServiceRuntimeFailure({
+                    scope: { kind: 'run', runId }, selection: { kind: 'profile', serviceId, profileId },
+                    classification: applyConnectedServiceRuntimeAuthFailureSourceBinding(failure,
+                        { serviceId, profileId, groupId: null, generation: null, credentialRevision: 'csr_abcdefghijklmnopqrstuv' }),
+                    switchCoordinator: null, temporaryThrottleScheduler, signal, isCurrent: () => !signal.aborted,
+                    nowMs: getNowMs,
+                    continuation: { interruptedOriginId, resumePromptMode: 'standard', recoveryKind: failure.kind, customResumePrompt: null },
+                    checkAccountLimit: async () => {
+                        quotaChecks.push(nowMs - resetAtMs);
+                        return nowMs < resetAtMs + 3_000 ? 'waiting' : 'ready';
+                    },
+                    onRecoveryWaiting: recovery => {
+                        if (recovery.nextCheckAtMs !== null) nextChecks.push(recovery.nextCheckAtMs - resetAtMs);
+                        onRecoveryWaiting?.(recovery);
+                    },
+                });
+                return result.status === 'continue' ? { ...result, prepareResume: async () => undefined } : result;
+            },
+        },
+        sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true },
+        createSessionContext: ({ services, signal }) => createVoiceSessionContextLease({ services, signal, async dispose() {} }),
+    });
+    const terminalEvents: string[] = [];
+    const stopObserving = host.subscribeRuntimeEvents?.(event => {
+        if (event.kind === 'turn-complete' || event.kind === 'turn-failed' || event.kind === 'turn-cancelled') {
+            terminalEvents.push(event.kind);
+        }
+    });
+    let unsubscribe: (() => void) | undefined;
+    try {
+        const { runtimeId } = await host.provisionRuntime();
+        const ctrl: ExecutionRunBackendController = {
+            kind: 'backend', controllerOccurrenceId: runId, backend: host, backendSupportsResume: true, runtimeId,
+            buffer: '', sidechainStreamBuffer: '', sidechainStreamKey: '', streamWriter: null, cancelled: false,
+            turnCount: 0, turnEpoch: 0, turnInFlight: false, turnCancelReason: null, turnCancelEpoch: null,
+            admittedLiveInterventions: [], admittedLiveInterventionsSignal: null, lastMarkerWriteAtMs: 0,
+            terminalPromise: Promise.resolve(), resolveTerminal() {},
+        };
+        const run: ExecutionRunState = { runId, callId: 'review-call', sidechainId: 'review-sidechain',
+            sessionId: 'review-parent', depth: 1, intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+            backendId: 'claude', instructions: 'Review the change', permissionMode: 'read_only',
+            retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', status: 'running', startedAtMs: nowMs };
+        const runs = new Map([[runId, run]]);
+        const finishRun = vi.fn<FinishExecutionRun>(async (id, result) => { runs.set(id, { ...runs.get(id)!, ...result }); });
+        unsubscribe = host.subscribeMessages(createExecutionRunControllerMessageHandler({
+            ctrl, runId, sidechainId: run.sidechainId, computeSidechainStreamText: value => value,
+            sendAcp: async () => {}, parentProvider: 'claude', runs, backendSupportsResume: true,
+            writeActivityMarker: async () => {}, getNowMs,
+        }));
+        const execution = executeBoundedBackendRun({ runId, callId: run.callId, sidechainId: run.sidechainId,
+            startedAtMs: nowMs, params: { ...run, localInputId: 'review-input' }, controllers: new Map([[runId, ctrl]]),
+            runs, sendAcp: async () => {}, parentProvider: 'claude', getNowMs, boundedTimeoutMs: null, finishRun,
+        });
+        void execution.catch(() => undefined);
+        await vi.waitFor(() => expect(sdk.processes).toHaveLength(1));
+        const first = sdk.processes[0]!;
+        await vi.waitFor(() => expect(readPrompts(first)).toHaveLength(1));
+        await emitClaudeSessionStart(boundary, providerSessionId, 'startup', '/tmp/claude-delayed-review/review.jsonl');
+        await sdk.emitSessionHook(providerSessionId, { hook_event_name: 'UserPromptSubmit', prompt: readPrompts(first)[0] });
+        await first.emit({ type: 'assistant', uuid: 'review-quota', session_id: providerSessionId, isApiErrorMessage: true,
+            error: 'rate_limit', resetsAtMs: resetAtMs,
+            message: { role: 'assistant', content: [{ type: 'text', text: "You've hit your 5-hour limit · resets 9:13am (Europe/Amsterdam)" }] },
+        });
+        await vi.waitFor(() => expect(nextChecks).toEqual([0]));
+        for (const offset of [0, 1_000, 2_000, 4_000]) {
+            expect(temporaryThrottleScheduler.read('run:' + runId)?.nextRetryAtMs).toBe(resetAtMs + offset);
+            expect(sdk.processes).toHaveLength(1);
+            nowMs = resetAtMs + offset;
+            vi.setSystemTime(nowMs);
+            await temporaryThrottleScheduler.wake({ sessionId: 'run:' + runId, reason: 'timer' });
+        }
+        expect(quotaChecks).toEqual([0, 1_000, 2_000, 4_000]);
+        expect(nextChecks).toEqual(quotaChecks);
+        await vi.waitFor(() => expect(sdk.processes).toHaveLength(2));
+        const resumed = sdk.processes[1]!;
+        await vi.waitFor(() => expect(readPrompts(resumed)).toHaveLength(1));
+        await emitClaudeSessionStart(boundary, providerSessionId, 'resume', '/tmp/claude-delayed-review/review.jsonl');
+        await sdk.emitSessionHook(providerSessionId, { hook_event_name: 'UserPromptSubmit', prompt: readPrompts(resumed)[0] });
+        vi.useRealTimers();
+        const answer = JSON.stringify({ reviewOutcome: 'complete', summary: 'Review completed once',
+            overviewMarkdown: 'The change has no actionable defects.', findings: [], questions: [], assumptions: [] });
+        await resumed.emit({ type: 'stream_event', uuid: 'review-answer-delta', session_id: providerSessionId, parent_tool_use_id: null,
+            event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: answer } } });
+        await vi.waitFor(() => expect(ctrl.buffer).toBe(answer));
+        await resumed.emit({ type: 'assistant', uuid: 'review-answer', session_id: providerSessionId,
+            message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: answer }] } });
+        await resumed.emit({ type: 'result', uuid: 'review-result', subtype: 'success', is_error: false,
+            session_id: providerSessionId, result: answer, num_turns: 1, total_cost_usd: 0, duration_ms: 10, duration_api_ms: 8 });
+        await vi.waitFor(() => expect(terminalEvents).toEqual(['turn-complete']));
+        await vi.waitFor(() => {
+            expect(sdk.processes.flatMap(readPrompts)).toHaveLength(2);
+            expect(finishRun).toHaveBeenCalledTimes(1);
+        });
+        await execution;
+        expect(runs.get(runId)).toMatchObject({ status: 'succeeded',
+            inputTurns: { last: { inputIds: ['review-input'], state: 'completed' } } });
+        expect(sdk.processes.map(readPrompts)).toEqual([[expect.stringContaining('Review the change')], ['Continue where you left off']]);
+    } finally { vi.useRealTimers(); stopObserving?.(); unsubscribe?.(); temporaryThrottleScheduler.dispose(); await host.dispose(); }
+});
+
 it.each(['off', 'standard'] as const)('settles consecutive Claude SDK quota failures through real recovery with continuation %s', async resumeMode => {
     const sdk = createSdkExecFixture();
     const readNativePromptCount = () => sdk.written.filter(record => record !== null && typeof record === 'object'
@@ -214,7 +377,7 @@ it.each(['off', 'standard'] as const)('settles consecutive Claude SDK quota fail
     });
     const rows = new Map<string, unknown>();
     const recoveryDecisions: Array<Readonly<{ turnId: string; status: string; reason?: string }>> = [];
-    let nowMs = Date.now();
+    let nowMs = Date.UTC(2026, 10, 13, 12);
     const switchCoordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
         leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(), nowMs: Date.now,
         // Group persistence and native generation application are external
@@ -263,6 +426,8 @@ it.each(['off', 'standard'] as const)('settles consecutive Claude SDK quota fail
     const manager = new VoiceAgentManager({ createRuntime: () => withExecutionRunHostRuntimeCleanup(
         createLazyExecutionRunHostRuntime({ resolveRuntime: async () => host }), async () => {},
     ) });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(nowMs);
     try {
         const { voiceAgentId } = await manager.start({ backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
             chatModelId: 'chat-model', commitModelId: 'chat-model', permissionIntent: 'default',
@@ -282,8 +447,8 @@ it.each(['off', 'standard'] as const)('settles consecutive Claude SDK quota fail
             const submitted = process.written.filter(record => record !== null && typeof record === 'object'
                 && 'type' in record && record.type === 'user').at(-1) as { message: { content: string } };
             persistedPrompt = submitted.message.content;
-            await sdk.emitSessionHook('native-consecutive-quota', { hook_event_name: 'SessionStart',
-                source: attempt === 1 ? 'startup' : 'resume', transcript_path: '/tmp/claude-consecutive-quota/native.jsonl' });
+            await emitClaudeSessionStart(boundary, 'native-consecutive-quota', attempt === 1 ? 'startup' : 'resume',
+                '/tmp/claude-consecutive-quota/native.jsonl');
             await sdk.emitSessionHook('native-consecutive-quota', { hook_event_name: 'UserPromptSubmit', prompt: persistedPrompt });
             await process.emit({ type: 'assistant', uuid: `weekly-error-${attempt}`, session_id: 'native-consecutive-quota',
                 isApiErrorMessage: true, isSidechain: false, error: 'rate_limit',
@@ -331,6 +496,7 @@ it.each(['off', 'standard'] as const)('settles consecutive Claude SDK quota fail
                 // Advance the real scheduler's provider reset boundary. Voice did
                 // not cancel or retry the native Run when its own stream settled.
                 nowMs = waiting!.nextRetryAtMs!;
+                vi.setSystemTime(nowMs);
                 await temporaryThrottleScheduler.wake({ sessionId: waiting!.sessionId, reason: 'manual' });
                 expectedProcesses += 1;
                 await vi.waitFor(() => expect(sdk.processes).toHaveLength(expectedProcesses));
@@ -368,7 +534,7 @@ it.each(['off', 'standard'] as const)('settles consecutive Claude SDK quota fail
             session_id: 'native-consecutive-quota', result: 'The next turn completed.' });
         await vi.waitFor(async () => expect(await manager.readTurnStream({ voiceAgentId, streamId,
             cursor: 0, waitForEvents: false })).toMatchObject({ done: true }));
-    } finally { temporaryThrottleScheduler.dispose(); await manager.dispose(); }
+    } finally { vi.useRealTimers(); temporaryThrottleScheduler.dispose(); await manager.dispose(); }
 });
 
 it.each([
@@ -466,14 +632,15 @@ it.each([
             } });
             await execution;
             expect(runs.get(runId)).toMatchObject({
-                status: 'failed', error: { code: 'claude.usage_limit', runtimeIssueV1: {
-                    source: 'usage_limit', usageLimit: { limitCategory: 'usage_limit', quotaScope: 'unknown' },
+                status: 'failed', error: { code: 'claude_long_context_credits_required', runtimeIssueV1: {
+                    source: 'agent_session_error',
+                    failureCause: { providerErrorMessage: 'Usage credits are required for long context.' },
                 } },
-                inputTurns: { last: { inputIds: ['terminal-input'], state: 'failed' } },
+                inputTurns: { last: { inputIds: ['terminal-input'], state: 'failed',
+                    error: { code: 'claude_long_context_credits_required' } } },
             });
-            expect(messages.filter(message => message.type === 'model-output')).toEqual([
-                expect.objectContaining({ fullText: 'Usage credits are required for long context.' }),
-            ]);
+            expect(runs.get(runId)?.error?.runtimeIssueV1?.usageLimit).toBeUndefined();
+            expect(messages.filter(message => message.type === 'model-output')).toEqual([]);
             return;
         }
         for (const [sourceId, row, phase] of [

@@ -2,6 +2,8 @@ import type { PluginUiHostApi, PluginUiTargetedContributionOperationV1 } from '@
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { TriageGetResultV1Schema, type TriageDetailSurfaceInputV1, type TriageEntryRefV1, type TriageEntryLocatorV1 } from '@happier-dev/triage-protocol/v1';
 
+import { triageExactReadContentWithheldError } from '../../sourceResourceFailure.js';
+
 /** Read transient comparison evidence only through the selected source's admitted get operation. */
 export async function readTriageComparisonSource(input: Readonly<{
   host: Pick<PluginUiHostApi, 'executeAction'>;
@@ -18,6 +20,7 @@ export async function readTriageComparisonSource(input: Readonly<{
     ...(input.lastKnownLocator === undefined ? {} : { lastKnownLocator: input.lastKnownLocator }),
   }, input.signal ? { signal: input.signal } : undefined));
   if (input.signal?.aborted || !result.success || !pluginJsonValuesEqual(result.data.localRef, localRef)) return undefined;
+  if (result.data.kind === 'present_content_withheld') throw triageExactReadContentWithheldError(result.data.reason);
   if (result.data.kind === 'unresolved') throw result.data.failure;
   return result.data.kind === 'present' ? result.data.comparisonSource : undefined;
 }

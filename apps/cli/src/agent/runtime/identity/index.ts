@@ -1,4 +1,3 @@
-export { publishSessionRuntimeDescriptor, type SessionRuntimeDescriptorPublicationState } from './publication/runtimeDescriptor';
 export {
   createSessionRuntimeIdentityMetadataUpdater,
   type SessionRuntimeIdentityMetadataUpdaterParams,

@@ -1,7 +1,14 @@
 import * as React from 'react';
 import { act } from 'react';
-import { expect, it, onTestFinished } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { HappierComposerChip } from '@happier-dev/plugin-ui/presentation';
+import { SESSION_PERMISSION_MODE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { storeBulkSessionComposerSeed } from '@/components/sessions/authoring/bulk/bulkSessionComposerHandoff';
+import { t } from '@/text';
 import type { SessionPermissionMode } from '@happier-dev/protocol/sessions/metadata/sessionPermissionModes';
 
 import '@/sync/syncEngine';
@@ -9,13 +16,77 @@ import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
-import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createCommittedFiberRenderCounter, readTestRendererRoot } from '@/dev/testkit/performance/committedFiberCounts';
 import { useHydratedBulkSessionAuthoringFacts } from '@/components/sessions/authoring/bulk/useHydratedBulkSessionAuthoringFacts';
 import { useCrossSessionAuthoringFieldControl } from '@/components/sessions/authoring/controls/useCrossSessionAuthoringFieldControl';
 import { storage } from '@/sync/domains/state/storageStore';
 import { useBulkSessionControlTargets } from './BulkSessionControlTargets';
 import { useBulkSessionTargetNames } from './useBulkSessionTargetIdentities';
+
+const route = vi.hoisted(() => ({ dataId: '' }));
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
+    params: () => route,
+}).module);
+
+it('previews how many Sessions receive a permission change without sending a message', async () => {
+    const homes = createHomeGovernanceHarness();
+    const request = createSessionReadBatchFetchBoundary(homes.request);
+    installHomeGovernanceBoundaries({ ...homes, request });
+    onTestFinished(() => homes.reset());
+    await import('@/sync/ops/actions/defaultActionExecutor');
+    const sessionId = 'shared-session';
+    const delivered: unknown[] = [];
+    const targets = [];
+    for (const accountId of ['alice', 'bob']) {
+        const serverUrl = `https://bulk-preview-${accountId}.test`;
+        const machineId = `${accountId}-machine`;
+        const serverId = await homes.addHome({
+            name: accountId, serverUrl, accountId, serverIdentityId: `srv_bulk_preview_${accountId}`,
+            active: accountId === 'alice', currentAccount: true,
+        });
+        const actionId = SESSION_PERMISSION_MODE_SET_ACTION_ID_V1;
+        homes.answer(serverId, `POST /v1/actions/${actionId}`, { select: (body) => {
+            const { requestId, target, input } = ExternalActionRequestEnvelopeV1Schema.parse(body);
+            delivered.push({ serverId, target, input });
+            return { body: ExternalActionResponseEnvelopeV1Schema.parse({
+                v: 1, actionId, requestId, execution: { ok: true, result: { ok: true, updatedAt: 123 } },
+            }) };
+        } });
+        const session = createSessionFixture({ id: sessionId, active: true,
+            metadata: { path: '/repo', host: 'host', machineId, flavor: 'codex' },
+        });
+        homes.answer(serverId, `/v2/sessions/${sessionId}`, { body: createPlainSessionByIdResponseFixture(session) });
+        targets.push({ serverId, sessionId });
+    }
+    const skipped = { serverId: targets[0]!.serverId, sessionId: 'refused-session' };
+    homes.answer(skipped.serverId, `/v2/sessions/${skipped.sessionId}`, { status: 403, body: { error: 'forbidden' } });
+    const connection = await restoreServerAccountForTest({
+        serverUrl: 'https://bulk-preview-alice.test', accountId: 'alice',
+        additionalRequestOrigins: ['https://bulk-preview-bob.test'], request,
+        credentials: { token: createAccountTokenForTests('alice', { currentAccount: true }) },
+    });
+    onTestFinished(() => connection.dispose());
+    const { BulkSessionComposeRoute } = await import('./BulkSessionComposeScreen');
+    const { AgentInput } = await import('@/components/sessions/agentInput');
+    route.dataId = storeBulkSessionComposerSeed({ targets: [...targets, skipped] });
+    const screen = await renderScreen(<BulkSessionComposeRoute />);
+    onTestFinished(() => screen.unmount());
+    const composer = () => screen.findByType<typeof AgentInput>(AgentInput);
+    await waitForHomeGovernance(() => expect(composer().props.allowedPermissionModes).toContain('read-only'));
+
+    await act(async () => { composer().props.onPermissionModeChange?.('read-only'); });
+    const preview = screen.getTextContent();
+    expect(composer().props.isSendDisabled).toBe(false);
+    await act(async () => { composer().props.onSend?.(); });
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('session.participants.bulk.summaryChanged', { count: 2 })));
+    expect(screen.findByTestId('bulk-compose-results-skipped')).not.toBeNull();
+    expect(delivered).toHaveLength(2);
+    expect(delivered).toEqual(expect.arrayContaining(targets.map(({ serverId }) => ({
+        serverId, target: { kind: 'session', sessionId }, input: { sessionId, permissionMode: 'read-only', applyTiming: 'immediate' },
+    }))));
+    expect(preview).toContain(t('session.participants.bulk.willApply', { count: 2 }));
+});
 
 it('keeps probes and chips quiet on unrelated target publications and intersects once on an authoring change', async () => {
     let permissionMode: SessionPermissionMode = 'default';

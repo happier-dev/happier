@@ -50,7 +50,9 @@ export function createSessionMessagesFixture(overrides: Partial<SessionMessages>
     };
 }
 
-export function createToolCallMessageFixture(overrides: Partial<ToolCallMessage> = {}): ToolCallMessage {
+export function createToolCallMessageFixture(
+    overrides: Partial<Omit<ToolCallMessage, 'tool'>> & { tool?: Partial<ToolCall> } = {},
+): ToolCallMessage {
     const createdAt = overrides.createdAt ?? 1;
     const toolOverrides = overrides.tool ?? {};
     const defaultTool: ToolCall = {
@@ -64,6 +66,7 @@ export function createToolCallMessageFixture(overrides: Partial<ToolCallMessage>
     };
 
     return {
+        ...overrides,
         kind: 'tool-call',
         id: overrides.id ?? 'tool-call-1',
         localId: overrides.localId ?? null,
@@ -73,6 +76,5 @@ export function createToolCallMessageFixture(overrides: Partial<ToolCallMessage>
             ...toolOverrides,
         },
         children: (overrides.children ?? []) as Message[],
-        ...overrides,
     };
 }

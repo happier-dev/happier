@@ -30,6 +30,7 @@ import { createAccountPluginSecretCustodyRouter as createRouter } from './accoun
 import { createSecretSourceHostFixture } from '@/plugins/testkit/secretSources';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
+import { logger } from '@/ui/logger';
 import {
     createDaemonPluginSecretCustodyRouter,
     createDeclaredPluginSecretsService,
@@ -91,7 +92,7 @@ const plainAccountCurrentness = {
 // In-memory Settings and resource persistence boundaries for the custody tests.
 // The companion resources test exercises the real HTTP/crypto/Action composition.
 function createAccountPluginSecretCustodyRouter(params: NonNullable<Parameters<typeof createRouter>[0]>
-    & Readonly<{ createId?: () => string; nowMs?: () => number; onResourceRead?: () => void }> = {}) {
+    & Readonly<{ createId?: () => string; nowMs?: () => number; onResourceRead?: () => void; onResourceDelete?: () => void }> = {}) {
     const readSnapshot = params.owner?.readSnapshot ?? getActiveAccountSettingsSnapshot;
     let sequence = 0;
     const publish = (resources: NonNullable<ActiveAccountSettingsSnapshot['savedSecretResources']>) => {
@@ -117,6 +118,7 @@ function createAccountPluginSecretCustodyRouter(params: NonNullable<Parameters<t
         },
         async delete(input) {
             input.assertCurrent();
+            params.onResourceDelete?.();
             publish((readSnapshot()?.savedSecretResources ?? []).filter(row =>
                 formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: row.resourceId }) !== input.ref));
         },
@@ -292,16 +294,21 @@ describe('createAccountPluginSecretCustodyRouter', () => {
         expect.soft(created).toEqual(['database', 'settingsOnly', 'undeclared', 'local', 'backup']);
         expect.soft(redacted).toContain('\uFEFFshared-save-sentinel');
     });
-    it('keeps the rejected binding outcome when cleanup loses the Account lifetime', async () => {
+    it.each(['retired Account', 'failed rollback'] as const)('keeps the binding refusal after %s', async scenario => {
+        const diagnostic = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+        onTestFinished(() => { diagnostic.mockRestore(); });
+        const onResourceDelete = vi.fn(() => { throw new Error('fixture-material'); });
+        let writes = 0;
         let lifetime = 1;
         const snapshot: ActiveAccountSettingsSnapshot = { source: 'network', scopeKey: 'account:a',
             settings: accountSettingsParse({}), settingsVersion: 4, loadedAtMs: 1, settingsSecretsReadKeys: [] };
-        const router = createAccountPluginSecretCustodyRouter({ owner: {
+        const router = createAccountPluginSecretCustodyRouter({ onResourceDelete, owner: {
             readSnapshot: () => snapshot,
             readLifetimeToken: () => lifetime,
             async updateOnce(input) {
                 input.assertCurrent();
-                lifetime++;
+                writes++;
+                if (scenario === 'retired Account') lifetime++;
                 return { status: 'conflict', currentVersion: 5 };
             },
         } });
@@ -311,10 +318,21 @@ describe('createAccountPluginSecretCustodyRouter', () => {
             code: 'plugin_secret_revision_conflict',
         });
         expect(snapshot.savedSecretResources?.length).toBe(1);
+        expect(writes).toBe(1);
+        if (scenario === 'failed rollback') {
+            expect(onResourceDelete).toHaveBeenCalledOnce();
+            expect(diagnostic).toHaveBeenCalledOnce();
+            expect(JSON.stringify(diagnostic.mock.calls)).not.toContain('fixture-material');
+        } else {
+            expect(onResourceDelete).not.toHaveBeenCalled();
+        }
     });
-    it('keeps an acknowledged replacement when cleanup loses the Account lifetime', async () => {
+    it.each(['retired Account', 'failed census'] as const)('keeps an acknowledged replacement after %s', async scenario => {
+        const diagnostic = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+        onTestFinished(() => { diagnostic.mockRestore(); });
         let lifetime = 1;
-        const resourceReads = vi.fn();
+        let writes = 0;
+        const resourceReads = vi.fn(() => { throw new Error('replacement-fixture'); });
         const ref = formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: 'previous-created' });
         let snapshot: ActiveAccountSettingsSnapshot = { source: 'network', scopeKey: 'account:a',
             settings: accountSettingsParse(applyAccountSettingsSavedSecretMutation({}, {
@@ -331,7 +349,8 @@ describe('createAccountPluginSecretCustodyRouter', () => {
             async updateOnce(input) {
                 input.assertCurrent();
                 snapshot = { ...snapshot, settings: accountSettingsParse(input.mutate(snapshot.settings)), settingsVersion: 5 };
-                lifetime++;
+                writes++;
+                if (scenario === 'retired Account') lifetime++;
                 return { status: 'applied', version: 5, settings: snapshot.settings };
             },
         } });
@@ -341,7 +360,17 @@ describe('createAccountPluginSecretCustodyRouter', () => {
             revision: expect.stringMatching(/^account-secret-r1:/u),
         });
         expect(snapshot.savedSecretResources?.length).toBe(2);
-        expect(resourceReads, 'retirement withdraws resource-read authority before cleanup starts').not.toHaveBeenCalled();
+        expect(writes).toBe(1);
+        if (scenario === 'failed census') {
+            expect(resourceReads).toHaveBeenCalledOnce();
+            expect(diagnostic).toHaveBeenCalledOnce();
+            expect(JSON.stringify(diagnostic.mock.calls)).not.toContain('replacement-fixture');
+            await expect(custody.delete({ secretId: 'token' }), 'a delete must not claim a value gone that is still stored')
+                .rejects.toMatchObject({ code: 'plugin_secret_cleanup_failed' });
+            expect(snapshot.savedSecretResources?.length).toBe(2);
+        } else {
+            expect(resourceReads).not.toHaveBeenCalled();
+        }
     });
     it.each([undefined, 'ready'] as const)('binds a missing shared row through real Home admission (catalog %s)', async catalogState => {
         const previous = getActiveAccountSettingsSnapshot();
@@ -687,7 +716,7 @@ describe('createAccountPluginSecretCustodyRouter', () => {
                         custody: 'account',
                         localId: 'token',
                         savedSecretId: 'saved-secret-existing',
-                        createdForBinding: true,
+                        createdForBinding: false,
                     },
                 },
             }),

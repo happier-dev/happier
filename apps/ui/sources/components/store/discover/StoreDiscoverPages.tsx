@@ -18,6 +18,7 @@ import {
 import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { useStoreOpenReference, useOpenStoreCategory } from '../catalog/useStoreOpenReference';
 import { StoreDiscoverRegistryIdentityScope } from '../catalog/StoreDiscoverRegistryIdentityScope';
+import { StoreRegistryIdentityProvider } from '../catalog/StoreRegistryIdentity';
 import { StoreListingPaneHost, useOpenStoreListing } from '../StoreListing';
 import { ICON_SIZE, Icon, type IconName } from '@/components/ui/icons/Icon';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
@@ -34,14 +35,14 @@ import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import type { SelectionListFilter } from '@/components/ui/selectionList/_types';
 import { SelectionListFilterChips } from '@/components/ui/selectionList/SelectionListFilterChips';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import type { RegistryCuration } from '@/registries/useRegistrySuggestions';
+import { useRegistryCuration, type RegistryCuration } from '@/registries/useRegistrySuggestions';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { useNavigationFocusReturn } from '@/utils/navigation/useNavigationFocusReturn';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import { STORE_DISCOVER_SECTIONS, StoreDiscover } from '../StoreDiscover';
+import { STORE_DISCOVER_SECTIONS, StoreDiscover, useStoreDiscover } from '../StoreDiscover';
 import { StoreSearch } from '../StoreSearch';
 import { StoreCatalogShelves } from '../StoreSearchPage';
 import { useStoreFilterFields } from '../catalog/useStoreFilterFields';
@@ -69,6 +70,7 @@ import {
   findStoreDiscoverJob,
   listStoreDiscoverJobs,
   projectStoreDiscover,
+  storeDiscoverRegistryItem,
   type StoreDiscoverItem,
   type StoreDiscoverJob,
   type StoreDiscoverPage as StoreDiscoverProjection,
@@ -132,7 +134,7 @@ function useStoreNavigation() {
       openKind: (kind: string) =>
         go(kind === 'bot' ? '/plugins/bots' : buildPluginsHomeRoute('app', { view: 'kind', kind, project, machine })),
       openInstalled: () => go(buildPluginsHomeRoute('app', { view: 'installed', project, machine })),
-      openUpdates: () => go(buildPluginsHomeRoute('app', { view: 'updates', project, machine })),
+      openUpdates: () => go(buildPluginsHomeRoute('app', { view: 'updates', project })),
       openMine: () => go(buildPluginsHomeRoute('app', { view: 'mine' })),
       openDiscover: () =>
         go(buildPluginsHomeRoute('app', { view: 'discover', project, machine })),
@@ -256,17 +258,20 @@ function DiscoverHeader(
 /** A Discover page's frame: the page in its column with the listing pane beside it (the kind pages' host). */
 function DiscoverFrame(
   props: Readonly<{ title: string; testID: string; children: React.ReactNode;
-    identityItems?: readonly StoreDiscoverItem[]; presented?: boolean }>,
+    identityItems?: readonly StoreDiscoverItem[]; summaries?: RegistryCuration['items']; presented?: boolean }>,
 ) {
-  return (
-    <StoreDiscoverRegistryIdentityScope items={props.identityItems ?? NO_IDENTITY_ITEMS} presented={props.presented ?? false}>
-      <StoreListingPaneHost title={props.title} testID={props.testID}>
-        <ItemList pageColumn="wide" testID={props.testID}>
-          <PageContentColumn>{props.children}</PageContentColumn>
-        </ItemList>
-      </StoreListingPaneHost>
-    </StoreDiscoverRegistryIdentityScope>
+  const page = (
+    <StoreListingPaneHost title={props.title} testID={props.testID}>
+      <ItemList pageColumn="wide" testID={props.testID}>
+        <PageContentColumn>{props.children}</PageContentColumn>
+      </ItemList>
+    </StoreListingPaneHost>
   );
+  return props.summaries
+    ? <StoreRegistryIdentityProvider items={props.summaries}>{page}</StoreRegistryIdentityProvider>
+    : <StoreDiscoverRegistryIdentityScope items={props.identityItems ?? NO_IDENTITY_ITEMS} presented={props.presented ?? false}>
+        {page}
+      </StoreDiscoverRegistryIdentityScope>;
 }
 
 /**
@@ -302,7 +307,7 @@ function PhoneStoreChips(props: Readonly<{ onOpen: () => void; onOpenUpdates: ()
 
 /** The curated sources' one quiet outage line with its Retry (the shared owner); the rest of the page stays useful. */
 function CurationUnavailable(
-  props: Readonly<{ curation: RegistryCuration; testID: string }>,
+  props: Readonly<{ curation: RegistryCuration; testID: string; categoryTitle?: string }>,
 ) {
   const failures = props.curation.sourceFailures;
   const unavailable = (failures.length ? failures : [null]).flatMap(failure => {
@@ -312,7 +317,7 @@ function CurationUnavailable(
       status: props.curation.status,
       sourceFailures: failure ? [failure] : [],
       refresh: props.curation.refresh,
-    }, sourceId => props.curation.sources.find(source => source.id === sourceId)?.title);
+    }, sourceId => props.categoryTitle ?? props.curation.sources.find(source => source.id === sourceId)?.title);
     return state ? [{ ...state, sourceId: failure?.sourceId ?? null }] : [];
   });
   if (!unavailable.length) return null;
@@ -320,6 +325,7 @@ function CurationUnavailable(
     <View style={styles.stateLines}>
       <RegistrySourcesUnavailable
         testID={props.testID}
+        showHiddenNote={props.categoryTitle === undefined}
         failures={unavailable.map(state => ({ key: state.sourceId ?? 'sources', message: state.message,
           ...(state.sourceId === null ? { allSources: true } : {}),
           ...(state.details ? { details: state.details } : {}), onRetry: state.onRetry }))}
@@ -495,6 +501,10 @@ const DiscoverBody = React.memo(function DiscoverBody(
   }>,
 ) {
   const { curation, nav, page } = props;
+  // The card says why it is here; its own description would tell the same thing twice.
+  const featuredReason = page.featured?.reason;
+  const featuredProjection = React.useMemo(() => featuredReason ? { ...itemProjection, description: () => featuredReason } : itemProjection,
+    [featuredReason]);
   const held =
     page.featured !== null || page.suggestions.length > 0 || page.jobs.length > 0 || page.sections.length > 0;
   // No curated shelf to show because its catalogs failed: everything else the Store can read stays on the page. A
@@ -518,10 +528,9 @@ const DiscoverBody = React.memo(function DiscoverBody(
         <RegistryShelf<StoreDiscoverItem>
           testID="store.discover.featured"
           title={t('capabilities.store.discover.featured')}
-          description={page.featured.reason}
           items={[page.featured.item]}
           perRow={1}
-          projection={itemProjection}
+          projection={featuredProjection}
           loading={false}
           where={(item) => storeKindWord(item.kind)}
           glyph={(item) => <StoreDiscoverItemMark item={item} size={HAPPIER_COLLECTION_LIST_METRICS.catalogRow.identityMarkPx} />}
@@ -763,33 +772,27 @@ export const StoreCategoryPage = React.memo(function StoreCategoryPage(
 ) {
   const nav = useStoreNavigation();
   const sourceIds = React.useMemo(() => props.catalogSourceId ? [props.catalogSourceId] : undefined, [props.catalogSourceId]);
+  const { curation, presented, projectionDemand } = useStoreDiscover({ demand: PRESENTED, project: null, sourceIds });
+  const category = findStoreDiscoverCategory(curation.curation, props.categoryId, props.catalogSourceId);
+  const isDeferred = category?.deferred === true;
+  const selected = useRegistryCuration({
+    sourceIds: category ? [category.sourceId] : undefined,
+    categoryId: isDeferred ? category.categoryId : undefined,
+  }, presented && isDeferred);
+  const items = React.useMemo(() => isDeferred ? selected.items.map(storeDiscoverRegistryItem) : category?.items ?? NO_IDENTITY_ITEMS,
+    [isDeferred, category?.items, selected.items]);
+  const title = category?.title ?? t('capabilities.store.discover.title');
+
   return (
-    <StoreDiscover demand={PRESENTED} project={null} sourceIds={sourceIds}>
-      {({ curation, presented }) => {
-        const category = findStoreDiscoverCategory(
-          curation.curation,
-          props.categoryId,
-          props.catalogSourceId,
-        );
-        if (!category || category.items.length === 0) {
-          const frame = (children: React.ReactNode) => (
-            <DiscoverFrame title={t('capabilities.store.discover.title')} testID="store.category">
-              {children}
-            </DiscoverFrame>
-          );
-          if (curation.loading)
-            return frame(<DiscoverLoading testID="store.category.loading" />);
-          return frame(
+    <>
+      {projectionDemand}
+      <DiscoverFrame title={title} testID="store.category" identityItems={items} presented={presented}
+        summaries={isDeferred ? selected.items : undefined}>
+        {!category || (!isDeferred && items.length === 0) ? (
+          curation.loading ? <DiscoverLoading testID="store.category.loading" /> : (
             <>
-              <DiscoverHeader
-                testID="store.category.header"
-                title={t('capabilities.store.discover.title')}
-                description=""
-              />
-              <CurationUnavailable
-                curation={curation}
-                testID="store.category.unavailable"
-              />
+              <DiscoverHeader testID="store.category.header" title={title} description="" />
+              <CurationUnavailable curation={curation} testID="store.category.unavailable" />
               <MissingState
                 testID="store.category.missing"
                 title={t('capabilities.store.discover.categoryMissingTitle')}
@@ -798,33 +801,26 @@ export const StoreCategoryPage = React.memo(function StoreCategoryPage(
                 curation={curation}
                 onOpenKind={nav.openKind}
               />
-            </>,
-          );
-        }
-        return (
-          <DiscoverFrame title={category.title ?? t('capabilities.store.discover.title')} testID="store.category"
-            identityItems={category.items} presented={presented}>
-            <DiscoverHeader
-              testID="store.category.header"
-              title={category.title ?? ''}
-              description={category.description ?? ''}
-            />
-            <CurationUnavailable
-              curation={curation}
-              testID="store.category.unavailable"
-            />
+            </>
+          )
+        ) : (
+          <>
+            <DiscoverHeader testID="store.category.header" title={category.title ?? ''} description={category.description ?? ''} />
+            <CurationUnavailable curation={isDeferred ? selected : curation} testID="store.category.unavailable"
+              categoryTitle={isDeferred ? title : undefined} />
+            {isDeferred && selected.loading && items.length === 0 ? <DiscoverLoading testID="store.category.loading" /> : null}
             <StoreDirectory
               testID="store.category.items"
-              accessibilityLabel={category.title ?? t('capabilities.store.discover.title')}
-              sections={[{ key: 'category', title: null, items: category.items }]}
-              showKind={new Set(category.items.map((item) => item.kind)).size > 1}
+              accessibilityLabel={title}
+              sections={[{ key: 'category', title: null, items }]}
+              showKind={new Set(items.map(item => item.kind)).size > 1}
               onOpen={nav.openItem}
               onAdd={nav.addItem}
             />
-          </DiscoverFrame>
-        );
-      }}
-    </StoreDiscover>
+          </>
+        )}
+      </DiscoverFrame>
+    </>
   );
 });
 

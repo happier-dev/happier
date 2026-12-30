@@ -50,6 +50,7 @@ const service = { id: 'inventory:web', source: 'inventory_entry', machineId: 'ma
     sourceClass: { kind: 'inventory_entry', inventoryEntryId: 'web' },
     title: 'Web', confidence: 'high', state: 'available', actions: ['open_preview'], endpointUrl: 'http://127.0.0.1:5173/',
     browserTarget: previewTarget } satisfies LocalServiceLaunchTargetV1;
+const servicePage = '/docs?tab=one#section';
 const external = { kind: 'externalUrl', targetId: 'external_address', url: 'http://localhost:5173/' } satisfies BrowserViewTargetV1;
 const declaredService = { id: 'managed:web', source: 'managed_service', machineId: service.machineId,
     sourceClass: { kind: 'managed_service', managedServiceId: 'project-web' },
@@ -154,6 +155,41 @@ it.each(['sessionDetails', 'workspaceDetails'] as const)('opens a managed page f
     } finally { dispose(); }
 });
 
+it('opens a detected listener from the terminal address on a Machine without a browser runtime', async () => {
+    const detectedService = {
+        id: service.id, source: service.source, sourceClass: service.sourceClass, machineId: service.machineId,
+        sessionId: service.sessionId, title: service.title, subtitle: 'localhost:5173',
+        confidence: 'high', state: 'available', actions: ['register_preview'],
+    } satisfies LocalServiceLaunchTargetV1;
+    machineRpc.mockResolvedValue({
+        protocolVersion: 1, snapshot: { v: 1, machineId: service.machineId, updatedAt: 1_000, targets: [detectedService] },
+    });
+    const executeOnMachine = vi.fn<RuntimeActionExecute>(async ({ input }) => ({
+        v: 1, commandId: (input as { commandId: string }).commandId, status: 'failed', completion: 'known',
+        error: { code: 'adapter_unavailable', message: 'No browser adapter is available.' },
+    }));
+    const openDetailsTab = vi.fn();
+    const fixture = createBrowserWorkspaceOpeningFixture({
+        scope: 'workspaceDetails', platform: 'web', browserFeatureDecision, accountLifetime: lifetime, openDetailsTab,
+        localServiceAddressScope: { machineId: service.machineId },
+    }, { runtimeActionExecute: createBrowserRuntimeActionExecutor({ executeOnMachine, fallback: await services() }) });
+    const opts = { machineId: service.machineId, engineOverride: 'managed' } as const;
+    try {
+        expect(await fixture.open({ ...external, url: 'http://localhost:42514/' }, opts))
+            .toMatchObject({ ok: false, errorCode: 'adapter_unavailable' });
+        expect(previewInputs).toEqual([]);
+
+        const result = await fixture.open({ ...external, url: new URL(servicePage, external.url).href }, opts);
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { outcome: 'workspaceTab' } });
+        expect(previewInputs).toMatchObject([{ machineId: service.machineId, sessionId: service.sessionId, inventoryEntryId: 'web' }]);
+        expect(executeOnMachine).toHaveBeenCalledTimes(1);
+        expect(machineRpc.mock.calls.map(([request]) => request.method)).toEqual([
+            RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT, RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT,
+        ]);
+        expect(openDetailsTab.mock.calls.at(-1)?.[0].resource).toMatchObject({ target: previewTarget, currentUrl: servicePage });
+    } finally { fixture.dispose(); }
+});
+
 it.each(['serverId', 'runtimeAccountId'] as const)('refuses a sessionless workspace open from another %s before Machine dispatch', async key => {
     const executeOnMachine = vi.fn<RuntimeActionExecute>();
     const openDetailsTab = vi.fn();
@@ -231,7 +267,9 @@ it.each(['https://example.com/docs', 'http://localhost:42514/'])('opens the init
         runtimeActionExecute: createBrowserRuntimeActionExecutor({ executeOnMachine }),
     });
     try {
-        expect(await fixture.open(target, { engineOverride: 'managed' })).toMatchObject({ ok: true, result: { outcome: 'workspaceTab' } });
+        const onOpened = vi.fn();
+        expect(await fixture.open(target, { engineOverride: 'managed', onOpened })).toMatchObject({ ok: true, result: { outcome: 'workspaceTab' } });
+        expect(onOpened).toHaveBeenCalledExactlyOnceWith({ browserSessionId: service.sessionId, viewId: daemonView.viewId });
         expect(executeOnMachine.mock.calls[0]?.[0]).toMatchObject({ actionId: 'browser.view.open',
             input: { target, browserSessionId: service.sessionId, engineOverride: 'managed' },
             context: { defaultSessionId: service.sessionId, externalActionTarget: { kind: 'machine', machineId: service.machineId } } });
@@ -244,7 +282,7 @@ it.each(['https://example.com/docs', 'http://localhost:42514/'])('opens the init
     } finally { fixture.dispose(); }
 });
 
-it.each(['succeeded', 'failed'] as const)('joins a first-use Browser open that settles as %s', async state => {
+it.each(['succeeded', 'failed', 'missing'] as const)('joins a first-use Browser open that settles as %s', async state => {
     const target = { ...external, url: 'https://example.com/first-use' };
     const openDetailsTab = vi.fn();
     const facts = { scope: 'sessionDetails' as const, platform: 'web' as const, browserFeatureDecision,
@@ -255,6 +293,7 @@ it.each(['succeeded', 'failed'] as const)('joins a first-use Browser open that s
     let commandId = '';
     machineRpc.mockImplementation(async ({ method }) => {
         if (method === ACTION_OPERATION_RPC_METHODS_V2.get) {
+            if (state === 'missing') return { kind: 'not_found' };
             return { kind: 'found', operation: { version: 1, operationId, revision: 2, actionId: 'browser.view.open',
                 state, scope: { accountId: lifetime.scope.accountId, machineId: service.machineId }, title: 'Open Browser',
                 createdAt: 1_000, startedAt: 1_000, settledAt: 1_001, cancellation: 'unsupported', ...(state === 'failed'
@@ -275,8 +314,17 @@ it.each(['succeeded', 'failed'] as const)('joins a first-use Browser open that s
     const fixture = createBrowserWorkspaceOpeningFixture({ ...facts, openDetailsTab, accountLifetime: lifetime }, {
         runtimeActionExecute: createBrowserRuntimeActionExecutor({ executeOnMachine }),
     });
+    const settled = vi.fn();
+    const opening = fixture.open(target, { engineOverride: 'managed' });
+    void opening.then(settled);
     try {
-        const result = await fixture.open(target, { engineOverride: 'managed' });
+        if (state === 'missing') {
+            await vi.waitFor(() => expect(settled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ok: false })));
+            expect(openDetailsTab).not.toHaveBeenCalled();
+            expect(machineRpc.mock.calls.map(([request]) => request.method)).toEqual([ACTION_OPERATION_RPC_METHODS_V2.get]);
+            return;
+        }
+        const result = await opening;
         if (state === 'failed') {
             expect(result).toMatchObject({ ok: false, errorCode: failure.errorCode });
             expect(openDetailsTab).not.toHaveBeenCalled();
@@ -332,11 +380,13 @@ it.each(['ui', 'agent', 'mcp'] as const)('resolves a workspace address through t
         runtimeActionExecute: createBrowserRuntimeActionExecutor({ fallback: await services() }),
     });
     try {
-        const result = await fixture.executor.execute('browser.workspace.open', { scopeId: 'workspace_1', commandId: 'address', target: external },
+        const result = await fixture.executor.execute('browser.workspace.open', { scopeId: 'workspace_1', commandId: 'address',
+            target: { ...external, url: new URL(servicePage, external.url).href } },
             { ...actionContext(), surface });
         expect(result).toMatchObject({ ok: true, result: { status: 'dispatched', outcome: 'workspaceTab' } });
-        expect(openDetailsTab.mock.calls[0]?.[0].resource.target).toEqual(previewTarget);
-        expect(previewInputs).toHaveLength(1);
+        expect(openDetailsTab.mock.calls[0]?.[0].resource).toMatchObject({ target: previewTarget, currentUrl: servicePage });
+        // The typed page is this viewer's alone; the Service keeps its own start page.
+        expect(previewInputs).toEqual([expect.not.objectContaining({ initialPath: expect.anything() })]);
     } finally { fixture.dispose(); }
 });
 
@@ -385,12 +435,13 @@ it.each(['ui', 'agent', 'mcp'] as const)('resolves mounted navigation before Mac
         fallback: await services(), executeOnMachine: async args => { forwarded.push(args.input); return { v: 1,
             commandId: 'direct', status: 'dispatched', adapterKind: 'chromiumSidecar', events: [] }; },
     }) }));
-    const input = { kind: 'navigate' as const, commandId: 'address', browserSessionId: 'browser_address', viewId: 'view_address', url: external.url };
+    const input = { kind: 'navigate' as const, commandId: 'address', browserSessionId: 'browser_address', viewId: 'view_address', url: new URL(servicePage, external.url).href };
     expect(await executor.execute('browser.navigate', input, { ...actionContext(), surface })).toMatchObject({ ok: true, result: { status: 'dispatched' } });
     // The existing page is daemon-owned, but private previews use the client adapter.
-    expect(state.viewsById.view_address).toMatchObject({ target: previewTarget, currentUrl: 'https://address.preview.test/' });
+    expect(state.viewsById.view_address).toMatchObject({ target: previewTarget, currentUrl: input.url });
     expect(forwarded).toEqual([]);
-    expect(previewInputs).toHaveLength(1);
+    // The typed page is this viewer's alone; the Service keeps its own start page.
+    expect(previewInputs).toEqual([expect.not.objectContaining({ initialPath: expect.anything() })]);
     await executor.execute('browser.navigate', { ...input, commandId: 'direct', navigationIntent: 'target' }, { ...actionContext(), surface });
     expect(previewInputs).toHaveLength(1);
 });

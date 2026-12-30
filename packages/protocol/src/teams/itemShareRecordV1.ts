@@ -43,7 +43,21 @@ export type SharedFolderEntryV1 = Omit<NonNullable<ItemSharesV1['folders']>[numb
 /** May this device hand the item's key to this Account without somebody choosing it now? Its own Account never asks. */
 export type ItemRecipientAdmissionV1 = (accountId: string) => boolean;
 
-function admitAudiences(audiences: readonly ItemShareAudienceV1[]): ItemRecipientAdmissionV1 {
+type AdmittedCollectiveMembers = (kind: 'team' | 'group', id: string) => readonly string[] | undefined;
+
+function admitAudiences(audiences: readonly ItemShareAudienceV1[], membersOf?: AdmittedCollectiveMembers): ItemRecipientAdmissionV1 {
+  if (membersOf) {
+    const accounts = new Set(audiences.flatMap(audience => audience.accountIds));
+    for (const audience of audiences) {
+      for (const teamId of audience.teamIds) {
+        for (const accountId of membersOf('team', teamId) ?? []) accounts.add(accountId);
+      }
+      for (const groupId of audience.groupIds) {
+        for (const accountId of membersOf('group', groupId) ?? []) accounts.add(accountId);
+      }
+    }
+    return accountId => accounts.has(accountId);
+  }
   const collective = audiences.some(audience => audience.teamIds.length > 0 || audience.groupIds.length > 0);
   return accountId => collective || audiences.some(audience => audience.accountIds.includes(accountId));
 }
@@ -70,9 +84,9 @@ export const UNREAD_ITEM_ENTRY_V1: ItemRecipientAdmissionV1 = () => false;
 
 /** The one decision: a person named the Account, or a Team or Group whose roster the Home owns, for the item or for a
  * folder they placed it in. No entry admits nobody. */
-export function admitItemRecipientsV1(document: PressedItemSharesV1 | null, id: string): ItemRecipientAdmissionV1 {
+export function admitItemRecipientsV1(document: PressedItemSharesV1 | null, id: string, membersOf?: AdmittedCollectiveMembers): ItemRecipientAdmissionV1 {
   const audiences = itemAudiences(document, id);
-  return document?.unread && !audiences.length ? UNREAD_ITEM_ENTRY_V1 : admitAudiences(audiences);
+  return document?.unread && !audiences.length ? UNREAD_ITEM_ENTRY_V1 : admitAudiences(audiences, membersOf);
 }
 
 /** Whether the person named exactly this Team for the item or for a folder that holds it. A Group names no Team. */
@@ -121,6 +135,14 @@ export function editItemShareV1(document: ItemSharesV1, id: string, change: (ent
   const { id: _id, ...entry } = document.items.find(item => item.id === id) ?? { id, audience: EMPTY_ITEM_SHARE_AUDIENCE_V1 };
   const { folderId, shown, audience } = change(entry);
   return { ...document, items: editEntry(document.items, { id, ...(folderId ? { folderId, ...listed(shown) } : {}), audience }, !!folderId) };
+}
+
+export function removeItemTeamAudiencesV1(document: ItemSharesV1, ids: ReadonlySet<string>): ItemSharesV1 {
+  return { ...document, items: document.items.flatMap(item => {
+    if (!ids.has(item.id) || (!item.audience.teamIds.length && !item.audience.groupIds.length)) return [item];
+    const audience = { ...item.audience, teamIds: [], groupIds: [] };
+    return item.folderId || !isEmptyItemShareAudienceV1(audience) ? [{ ...item, audience }] : [];
+  }) };
 }
 
 export function editSharedFolderV1(document: ItemSharesV1, id: string, change: (entry: SharedFolderEntryV1) => SharedFolderEntryV1): ItemSharesV1 {

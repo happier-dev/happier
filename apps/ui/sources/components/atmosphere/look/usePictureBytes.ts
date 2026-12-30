@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { pictureStore } from '../pictureStore';
 import type { BuiltinPicture, PictureInfo } from '../pictureStore.types';
 import { useStoredPictureRecord } from '../useStoredPictureRecord';
@@ -64,27 +65,26 @@ export function useStoredPictureBytes(localId: string | null): Bytes | null {
   return picture.status === 'present' ? picture.bytes : null;
 }
 
-/** The user pictures kept on this device, oldest first. */
-export function useUserPictures(): readonly PictureInfo[] {
+const NO_USER_PICTURES: readonly PictureInfo[] = [];
+
+/** The Account's user pictures kept on this device, oldest first. */
+export function useUserPictures(accountScope: ServerAccountScope | null): readonly PictureInfo[] {
   const revision = useUserPictureRevision();
-  const [pictures, setPictures] = React.useState<readonly PictureInfo[]>([]);
+  const { serverId, accountId } = accountScope ?? {};
+  const scopeKey = accountScope ? serverAccountScopeKeySuffix(accountScope) : null;
+  const [read, setRead] = React.useState<Readonly<{ scopeKey: string; pictures: readonly PictureInfo[] }> | null>(null);
   React.useEffect(() => {
+    if (!scopeKey || !serverId || !accountId) return;
     let disposed = false;
-    void pictureStore.list('user').then(
-      (list) => {
-        if (!disposed)
-          setPictures(
-            list
-              .sort((a, b) => a.createdAtMs - b.createdAtMs),
-          );
+    void pictureStore.list('user', { serverId, accountId }).then(
+      pictures => {
+        if (!disposed) setRead({ scopeKey, pictures: pictures.sort((a, b) => a.createdAtMs - b.createdAtMs) });
       },
       () => {},
     );
-    return () => {
-      disposed = true;
-    };
-  }, [revision]);
-  return pictures;
+    return () => { disposed = true; };
+  }, [revision, scopeKey, serverId, accountId]);
+  return read?.scopeKey === scopeKey ? read.pictures : NO_USER_PICTURES;
 }
 
 /** An image URI for stored bytes: an object URL for a browser Blob (revoked with it), a file URI as is. */

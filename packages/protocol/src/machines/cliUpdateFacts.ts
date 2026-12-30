@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { MachineDaemonPublicReleaseChannelLabelSchema } from './ownership/daemonOwnership.js';
 
 // Compatibility class (docs/compatibility.md#sdk-protocol-evolution): a read projection that a
 // machine publishes about itself — additive-open/drop. Unknown properties are stripped; known
@@ -68,7 +69,7 @@ export const CliUpdateFactsSchema = lazyZodSchema(() => z.object({
   currentVersion: NonEmptyString,
   /** `null` when no check cached a result for this ring yet — never guessed. */
   latestVersion: z.nullable(NonEmptyString),
-  channel: z.enum(['stable', 'preview', 'dev']),
+  channel: MachineDaemonPublicReleaseChannelLabelSchema,
   installSource: CliInstallSourceSchema,
   /** The exact command a person runs to update this CLI; `null` when none is known. */
   updateCommand: z.nullable(NonEmptyString),

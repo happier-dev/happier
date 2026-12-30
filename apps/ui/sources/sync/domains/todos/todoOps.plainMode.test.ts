@@ -84,6 +84,7 @@ import {
     initializeTodoSync,
     reorderTodos,
 } from './todoOps';
+import { createUiTaskResourceClient } from './taskResourceTransport';
 import { TodoStoredContentUnavailableError } from './todoStoredContent';
 import {
     encodeBase64StoredJsonContentEnvelope,
@@ -245,6 +246,36 @@ describe('todoOps plaintext account storage', () => {
             versions: { 'todo.fx51-legacy': 6, 'todo.index': 6 },
         });
         expect(mocks.kvMutate).not.toHaveBeenCalled();
+    });
+
+    it('opens a retained Account Task at its stored revision and refuses mismatched Todo content', async () => {
+        mocks.currentnessHttp.mockResolvedValue({
+            mode: 'e2ee',
+            version: 1,
+            signingKeyFingerprint: 'signing-current',
+            contentKeyFingerprint: LEGACY_ACCOUNT_MIGRATION_KEY_FINGERPRINT,
+            updatedAt: 0,
+        });
+        const retained = legacyAccountKvVectors.find(row => row.key === 'todo.fx51-legacy')!;
+        const ownerAccountId = 'todo-account';
+        const taskId = 'fx51-legacy';
+        const request: ServerFetch = async path => {
+            if (path === '/v1/account/encryption/currentness') return Response.json(await mocks.currentnessHttp());
+            if (!path.startsWith('/v1/tasks/')) throw new Error(`Unexpected Task request: ${path}`);
+            return Response.json({ ownerAccountId, taskId: path.split('/').at(-1),
+                version: 6, access: 'owner', encryptionMode: 'e2ee', encryptedDataKey: null,
+                content: { t: 'encrypted', c: retained.encoded } });
+        };
+        const encryption = await Encryption.create(LEGACY_SECRET_BYTES);
+        const client = createUiTaskResourceClient({ credentials: { token: TOKEN, secret: LEGACY_SECRET },
+            accountId: ownerAccountId, serverId: 'todo-home', request, requireCurrent: () => undefined,
+            resolveEncryption: async () => encryption });
+
+        await expect(client.read({ ownerAccountId, taskId })).resolves.toMatchObject({
+            resource: { taskId, version: 6 }, todo: retained.value, dataKey: null,
+        });
+        await expect(client.read({ ownerAccountId, taskId: 'different-task' }))
+            .rejects.toMatchObject({ code: 'task_content_invalid' });
     });
 
     it('refuses E2EE Todo access when local credentials do not match Account key currentness', async () => {

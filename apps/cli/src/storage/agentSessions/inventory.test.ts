@@ -1,3 +1,6 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { createDeferred } from '@/testkit/async/deferred';
@@ -78,11 +81,14 @@ describe('local history inventory', () => {
                 expect(candidates).toEqual([{ remoteSessionId: 'session', paths: [path] }]);
                 return [{ remoteSessionId: 'session', exists: true, sizeBytes: 2, subagentTranscripts: 1, paths: [path, companion], mtimeMs: 200 }];
             },
+            async hydrate(candidates) { return candidates.map(candidate => ({ ...candidate, title: 'Fix the invoice total' })); },
         };
         const inventory = createAgentSessionsInventory({ discover: async () => [source], readKept: async () => [] });
         expect(await inventory.find([companion])).toMatchObject([{
-            remoteSessionId: 'session', paths: [path, companion], updatedAtMs: 200, annotation: 'unknown',
+            remoteSessionId: 'session', paths: [path, companion], updatedAtMs: 200, annotation: 'unknown', title: null,
         }]);
+        // The pile, Review and Trash name a Session the way the page does.
+        expect(await inventory.find([companion], true)).toMatchObject([{ remoteSessionId: 'session', title: 'Fix the invoice total' }]);
     });
 
     it('enumerates metadata once for a watched view and enriches only the selected page', async () => {
@@ -131,35 +137,67 @@ describe('local history inventory', () => {
         openAgain();
     });
 
-    it('finds a session by the title and project the page shows, reading each log\'s details once per open view', async () => {
+    it('finds a Codex session by the title and project the page shows, with one native read per match', async () => {
+        const { createCodexExternalSessionsContribution } = await import('../../../../../packages/plugins/codex/src/agent/surfaces/sessions/external/contribution');
+        const { createThreadListingExec } = await import('../../../../../packages/plugins/codex/src/agent/surfaces/sessions/external/nativeHistoryExec.test-support');
+        const home = await mkdtemp(join(tmpdir(), 'happier-history-codex-'));
         const hydrated: string[] = [];
-        const ids = ['first', 'second'];
+        const ids = ['first', 'second', ...Array.from({ length: 60 }, (_, index) => `extra-${index}`)];
+        let launches = 0;
+        const codexSource = { kind: 'codexHome', home: 'user', homePath: home } as const;
+        const codex = createCodexExternalSessionsContribution({ env: { CODEX_HOME: home } });
+        const exec = createThreadListingExec([], ids.map(id => ({
+            id, name: `Title for ${id}`, cwd: `/work/${id}`, createdAt: 0, updatedAt: 0,
+        })), { items: [], onLaunch: () => { launches += 1; }, onThreadRead: id => { hydrated.push(id); } });
         const source: LocalHistorySource = {
-            key: { agentId: 'fixture', sourceKey: 'fixture' }, label: 'Fixture', storage: 'files',
+            key: { agentId: 'codex', sourceKey: 'native' }, label: 'Codex', storage: 'files',
             async listMetadata() { return ids.map(remoteSessionId => ({ remoteSessionId, updatedAtMs: 100 })); },
             async describe(candidates) {
                 return candidates.map(({ remoteSessionId }) => ({ remoteSessionId, exists: true, sizeBytes: 1,
                     subagentTranscripts: 0, paths: [`/fixture/${remoteSessionId}.jsonl`], mtimeMs: 100 }));
             },
-            async hydrate(candidates) {
-                hydrated.push(...candidates.map(({ remoteSessionId }) => remoteSessionId));
-                return candidates.map(candidate => ({ ...candidate,
-                    title: `Title for ${candidate.remoteSessionId}`, cwd: `/work/${candidate.remoteSessionId}` }));
+            async hydrate(candidates, signal = new AbortController().signal) {
+                const result = await codex.hydrateCandidates!({ source: codexSource, signal, exec,
+                    candidates: candidates.map(({ remoteSessionId, updatedAtMs }) => ({ remoteSessionId, updatedAtMs })),
+                    maxSerializedBytes: 64 * 1024,
+                    managedEndpointRead: async () => { throw new Error('No managed endpoint for native files'); },
+                    ripgrep: { run: async () => { throw new Error('Hydration does not search the log bodies'); } },
+                });
+                if (!result.ok) throw new Error(result.message);
+                return candidates.map((candidate, index) => {
+                    const display = result.value.candidates[index];
+                    return { ...candidate, title: display?.title, cwd: display?.cwd };
+                });
             },
         };
         const inventory = createAgentSessionsInventory({ discover: async () => [source], readKept: async () => [] });
         const release = inventory.retainView();
-        const [shown] = (await inventory.list({ source: source.key })).rows;
-        hydrated.length = 0;
-        await expect(inventory.list({ search: shown!.title!.toUpperCase() })).resolves.toMatchObject({
-            rows: [{ remoteSessionId: 'first', title: 'Title for first' }], totalCount: 1 });
-        expect(hydrated.slice(0, ids.length)).toEqual(ids);
-        hydrated.length = 0;
-        await expect(inventory.list({ project: 'SECOND' })).resolves.toMatchObject({
-            rows: [{ remoteSessionId: 'second', project: '/work/second' }], totalCount: 1 });
-        // Only the row the page shows is read afresh.
-        expect(hydrated).toEqual(['second']);
-        release();
+        try {
+            const control = join(home, 'app-server-control');
+            await mkdir(control);
+            // The test exec stands in for the Codex proxy and its control socket.
+            await writeFile(join(control, 'app-server-control.sock'), '');
+            const [shown] = (await inventory.list({ source: source.key, pageSize: 1 })).rows;
+            expect(shown?.title).toBe('Title for first');
+            hydrated.length = 0;
+            launches = 0;
+            await expect(inventory.list({ search: shown!.title!.toUpperCase() })).resolves.toMatchObject({
+                rows: [{ remoteSessionId: 'first', title: 'Title for first' }], totalCount: 1 });
+            expect(hydrated.sort()).toEqual(ids.slice(1).sort());
+            expect(launches).toBe(1);
+            hydrated.length = 0;
+            await expect(inventory.list({ project: 'SECOND' })).resolves.toMatchObject({
+                rows: [{ remoteSessionId: 'second', project: '/work/second' }], totalCount: 1 });
+            expect(hydrated).toEqual([]);
+            inventory.invalidate();
+            await expect(inventory.list({ search: 'title for second' })).resolves.toMatchObject({
+                rows: [{ remoteSessionId: 'second', title: 'Title for second' }], totalCount: 1,
+            });
+            expect(hydrated.sort()).toEqual([...ids].sort());
+        } finally {
+            release();
+            await rm(home, { recursive: true, force: true });
+        }
     });
 
     it('searching inside Leaving soon reads the details of the logs that leave soon, and of no other', async () => {

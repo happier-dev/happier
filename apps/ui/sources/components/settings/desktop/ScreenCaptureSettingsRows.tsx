@@ -32,6 +32,7 @@ export type CaptureShortcutRow = Readonly<{
 
 /** The Screen capture section (lab has no frame; the reference is this page). */
 export function ScreenCaptureSettingsRows(props: Readonly<{
+    desktopShortcutSettings?: boolean;
     shortcuts: Readonly<Record<NativeCaptureBindingKey, CaptureShortcutRow>>;
     sound: boolean;
     onSoundChange: (value: boolean) => void;
@@ -87,7 +88,8 @@ export function ScreenCaptureSettingsRows(props: Readonly<{
     return (
         <>
             <SettingSection section={DESKTOP_SETTINGS.sectionRefs.screenCapture}>
-                <ItemGroup title={t('screenCapture.settings.title')} description={t('screenCapture.settings.description')}>
+                <ItemGroup title={t('screenCapture.settings.title')} description={t(props.desktopShortcutSettings
+                    ? 'screenCapture.settings.voiceShortcutSystemSettings' : 'screenCapture.settings.description')}>
                     {shortcut('captureShortcut', settings.captureShortcut)}
                     {shortcut('instantWindowShortcut', settings.instantWindowShortcut)}
                     {shortcut('recordingShortcut', settings.recordingShortcut)}

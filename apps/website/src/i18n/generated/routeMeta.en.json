@@ -106,9 +106,9 @@
   },
   "/agents/grok": {
     "title": "Grok Build CLI from your phone — Happier",
-    "description": "xAI’s coding CLI on your own computer, driven from any device. The integration is experimental and this page names what it does not support yet.",
+    "description": "xAI’s coding CLI on your own computer, driven from any device. Plan, fork and rewind a Grok session from your phone, with your own xAI account.",
     "ogTitle": "Grok Build CLI from your phone or your desk",
-    "ogDescription": "xAI’s coding CLI, running on your own computer with your own xAI account. The Happier integration is experimental, and this page says so before you install anything.",
+    "ogDescription": "xAI’s coding CLI, running on your own computer with your own xAI account. Plan with it, branch a conversation or go back in it, and follow all of that from your phone.",
     "ogImageAlt": "The Happier wordmark over the words: One client for every AI coding agent."
   },
   "/vs/claude-code-remote-control": {
@@ -130,18 +130,18 @@
     "description": "Pool your Claude Code and Codex accounts: Happier moves a running session to a fresh account before the limit hits, so the turn keeps going.",
     "ogTitle": "A usage limit should not end your session.",
     "ogDescription": "Happier moves a running Claude Code or Codex session to a fresh account in your pool before the limit hits, in the middle of the turn. On one account, it holds its place through the reset.",
-    "ogImageAlt": "The Happier wordmark over the words: One client for every AI coding agent."
+    "ogImageAlt": "Run anywhere: agents at work on a laptop, a server, a cloud sandbox and a team server."
   },
   "/features/terminal": {
     "title": "Claude Code and Codex in your terminal, and in the app",
-    "description": "Run Claude Code, Codex or OpenCode in their own TUI and follow the same session from your phone. Attach over tmux, or hand control back to the app.",
+    "description": "Use Claude Code, Codex or OpenCode in the terminal and follow the same session from your phone. See what each agent supports for local attachment.",
     "ogTitle": "Keep your Claude Code, Codex and OpenCode terminals, or work from the app",
     "ogDescription": "One session, two front ends: the provider’s own TUI in your shell and Happier on your phone. Same session id, same transcript, same queue on both sides of the switch.",
-    "ogImageAlt": "The Happier wordmark over the words: One client for every AI coding agent."
+    "ogImageAlt": "Hands on: a phone in a jeans pocket asks whether an agent may go on, with the buttons Deny and Allow once."
   },
   "/security": {
     "title": "End-to-end encryption in Happier — what the relay sees",
-    "description": "See how encrypted Accounts protect Session content end to end, what the relay can read, and what changes when your Home stores content in plaintext.",
+    "description": "End-to-end encrypted sessions, with post-quantum-ready encryption for Session keys. See what is covered, what the relay can read, and what it can’t.",
     "ogTitle": "End-to-end encryption in Happier",
     "ogDescription": "Happier encrypts supported Session content end to end on encrypted Accounts. Learn how keys are shared and which data the relay can read.",
     "ogImageAlt": "The Happier wordmark over the words: One client for every AI coding agent."

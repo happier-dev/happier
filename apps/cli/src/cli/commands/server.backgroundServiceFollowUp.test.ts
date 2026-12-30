@@ -1,36 +1,19 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { HappierService } from '@happier-dev/cli-common/happierRuntime';
+import { reloadConfiguration } from '@/configuration';
 import type { DaemonServiceListEntry } from '@/daemon/service/cli';
+import { writeCredentialsTokenOnly } from '@/persistence';
+import { addServerProfile } from '@/server/serverProfiles';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 
-const {
-    axiosGetMock,
-    readStoredCredentialsMock,
-    resolveInstalledDaemonServiceInventoryMock,
-} = vi.hoisted(() => ({
-    axiosGetMock: vi.fn(),
-    readStoredCredentialsMock: vi.fn(async (): Promise<{ token: string; encryption: null } | null> => null),
+const { resolveInstalledDaemonServiceInventoryMock } = vi.hoisted(() => ({
     resolveInstalledDaemonServiceInventoryMock: vi.fn<
         (...args: unknown[]) => Promise<readonly DaemonServiceListEntry[]>
     >(async () => []),
-}));
-
-// Requests that carry a sign-in go through this one HTTP client.
-vi.mock('@/api/client/credentialAxios', () => ({ default: { get: (...args: unknown[]) => axiosGetMock(...args) } }));
-
-vi.mock('@/api/client/loopbackUrl', () => ({
-    resolveLoopbackHttpUrl: (value: string) => value,
-}));
-
-vi.mock('@/configuration', () => ({
-    configuration: {
-        apiServerUrl: 'https://api.example.test',
-        publicReleaseRing: 'stable',
-    },
-}));
-
-vi.mock('@/persistence', () => ({
-    readStoredCredentials: () => readStoredCredentialsMock(),
 }));
 
 vi.mock('@/daemon/ownership/daemonServiceInventory', () => ({
@@ -90,10 +73,42 @@ describe('server background service follow-up helpers', () => {
         ])).toEqual(['user']);
     });
 
-    afterEach(() => {
-        readStoredCredentialsMock.mockReset();
-        readStoredCredentialsMock.mockResolvedValue(null);
-        axiosGetMock.mockReset();
+    // The selected Home is a real HTTP server that only this computer's own address for it reaches.
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-123',
+        provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
+    const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL',
+        'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'HAPPIER_TOKEN', 'HAPPIER_PUBLIC_RELEASE_CHANNEL']);
+    let homeDir = '';
+    let profileStatus = 200;
+    let profileReads: Array<string | undefined> = [];
+    const home = createServer((request, response) => {
+        response.setHeader('content-type', 'application/json');
+        if (!request.url?.startsWith('/v1/account/profile')) return void response.writeHead(404).end('{}');
+        profileReads.push(request.headers.authorization);
+        response.writeHead(profileStatus).end(JSON.stringify(profileStatus === 200 ? { id: 'account-123' } : { error: 'invalid_token' }));
+    });
+
+    beforeEach(async () => {
+        homeDir = await createTempDir('happier-server-change-');
+        profileStatus = 200;
+        profileReads = [];
+        env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined,
+            HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined, HAPPIER_TOKEN: undefined,
+            HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable' });
+        reloadConfiguration();
+        await new Promise<void>(resolve => home.listen(0, '127.0.0.1', resolve));
+        await addServerProfile({ name: 'B', serverUrl: 'https://b.example.test', webappUrl: 'https://b.example.test',
+            localServerUrl: `http://127.0.0.1:${(home.address() as AddressInfo).port}`, use: true });
+        reloadConfiguration();
+        await writeCredentialsTokenOnly({ token });
+    });
+
+    afterEach(async () => {
+        home.closeAllConnections();
+        await new Promise(resolve => home.close(resolve));
+        env.restore();
+        reloadConfiguration();
+        await removeTempDir(homeDir);
         resolveInstalledDaemonServiceInventoryMock.mockReset();
         resolveInstalledDaemonServiceInventoryMock.mockResolvedValue([]);
     });
@@ -108,16 +123,7 @@ describe('server background service follow-up helpers', () => {
         expect(resolveInstalledDaemonServiceInventoryMock).not.toHaveBeenCalled();
     });
 
-    it('restarts a default-following background service after an authenticated interactive server change', async () => {
-        readStoredCredentialsMock.mockResolvedValueOnce({
-            token: 'token-123',
-            encryption: null,
-        });
-        axiosGetMock.mockResolvedValueOnce({
-            status: 200,
-            data: { id: 'account-123' },
-        });
-
+    it('restarts a default-following background service when only the local address reaches the signed-in Home', async () => {
         const promptInput = vi.fn(async () => 'y');
         const runCliAction = vi.fn(async () => undefined);
 
@@ -135,14 +141,7 @@ describe('server background service follow-up helpers', () => {
             'Restart the background service so it now follows https://b.example.test? [Y/n]: ',
         );
         expect(promptInput).toHaveBeenCalledTimes(1);
-        expect(axiosGetMock).toHaveBeenCalledWith(
-            'https://b.example.test/v1/account/profile',
-            expect.objectContaining({
-                headers: expect.objectContaining({
-                    Authorization: 'Bearer token-123',
-                }),
-            }),
-        );
+        expect(profileReads).toEqual([`Bearer ${token}`]);
         expect(runCliAction).toHaveBeenCalledWith(['service', 'restart']);
     });
 
@@ -167,13 +166,12 @@ describe('server background service follow-up helpers', () => {
         expect(promptInput).toHaveBeenCalledWith(
             'Restart the default background service so it stops serving the relay you left? [Y/n]: ',
         );
-        expect(axiosGetMock).not.toHaveBeenCalled();
+        expect(profileReads).toEqual([]);
         expect(runCliAction).toHaveBeenCalledWith(['service', 'restart']);
         expect(output.join('\n')).toContain('happier-daemon.home');
     });
 
     it('logs auth + restart guidance when authentication is declined', async () => {
-        readStoredCredentialsMock.mockResolvedValueOnce(null);
         const output: string[] = [];
 
         await runDefaultFollowingBackgroundServiceServerChangeFollowUp({
@@ -192,13 +190,7 @@ describe('server background service follow-up helpers', () => {
     });
 
     it('prompts for authentication when the profile probe returns an auth failure through the shared carrier shape', async () => {
-        readStoredCredentialsMock.mockResolvedValueOnce({
-            token: 'token-123',
-            encryption: null,
-        });
-        axiosGetMock.mockRejectedValueOnce({
-            response: { status: 403 },
-        });
+        profileStatus = 403;
 
         const promptInput = vi.fn(async (prompt: string) => prompt.includes('Authenticate Happier') ? 'n' : 'y');
         const output: string[] = [];
@@ -218,7 +210,6 @@ describe('server background service follow-up helpers', () => {
     });
 
     it('logs manual restart guidance in non-interactive mode', async () => {
-        readStoredCredentialsMock.mockResolvedValueOnce(null);
         const output: string[] = [];
 
         await runDefaultFollowingBackgroundServiceServerChangeFollowUp({
@@ -236,15 +227,6 @@ describe('server background service follow-up helpers', () => {
     });
 
     it('renders system-mode restart commands for system inventory entries', async () => {
-        readStoredCredentialsMock.mockResolvedValueOnce({
-            token: 'token-123',
-            encryption: null,
-        });
-        axiosGetMock.mockResolvedValueOnce({
-            status: 200,
-            data: { id: 'account-123' },
-        });
-
         const output: string[] = [];
         const services: HappierService[] = [
             createServiceInventoryEntry({
@@ -271,15 +253,6 @@ describe('server background service follow-up helpers', () => {
     });
 
     it('prefers explicit daemon service list entry mode over path heuristics', async () => {
-        readStoredCredentialsMock.mockResolvedValueOnce({
-            token: 'token-123',
-            encryption: null,
-        });
-        axiosGetMock.mockResolvedValueOnce({
-            status: 200,
-            data: { id: 'account-123' },
-        });
-
         const output: string[] = [];
 
         await runDefaultFollowingBackgroundServiceServerChangeFollowUp({
@@ -305,15 +278,6 @@ describe('server background service follow-up helpers', () => {
     });
 
     it('fails closed with repair guidance when duplicate user and system default-following services exist', async () => {
-        readStoredCredentialsMock.mockResolvedValueOnce({
-            token: 'token-123',
-            encryption: null,
-        });
-        axiosGetMock.mockResolvedValueOnce({
-            status: 200,
-            data: { id: 'account-123' },
-        });
-
         const output: string[] = [];
         const runCliAction = vi.fn(async () => undefined);
 
@@ -360,14 +324,7 @@ describe('server background service follow-up helpers', () => {
     });
 
     it('prompts to authenticate when stored credentials are no longer accepted by the target server', async () => {
-        readStoredCredentialsMock.mockResolvedValueOnce({
-            token: 'token-123',
-            encryption: null,
-        });
-        axiosGetMock.mockRejectedValueOnce({
-            isAxiosError: true,
-            response: { status: 401 },
-        });
+        profileStatus = 401;
 
         const promptInput = vi.fn(async () => 'y');
         const runCliAction = vi.fn(async () => undefined);
@@ -397,15 +354,6 @@ describe('server background service follow-up helpers', () => {
     });
 
     it('trusts an explicit logged_out auth state instead of probing stored credentials again', async () => {
-        readStoredCredentialsMock.mockResolvedValueOnce({
-            token: 'token-123',
-            encryption: null,
-        });
-        axiosGetMock.mockResolvedValueOnce({
-            status: 200,
-            data: { id: 'account-123' },
-        });
-
         const promptInput = vi.fn(async () => 'y');
         const runCliAction = vi.fn(async () => undefined);
 
@@ -419,7 +367,7 @@ describe('server background service follow-up helpers', () => {
             services: [createDaemonServiceListEntry()],
         });
 
-        expect(axiosGetMock).not.toHaveBeenCalled();
+        expect(profileReads).toEqual([]);
         expect(promptInput).toHaveBeenNthCalledWith(
             1,
             'Authenticate Happier against https://b.example.test now? [Y/n]: ',
@@ -433,15 +381,6 @@ describe('server background service follow-up helpers', () => {
     });
 
     it('warns instead of failing when restart follow-up execution fails after the primary action already applied', async () => {
-        readStoredCredentialsMock.mockResolvedValueOnce({
-            token: 'token-123',
-            encryption: null,
-        });
-        axiosGetMock.mockResolvedValueOnce({
-            status: 200,
-            data: { id: 'account-123' },
-        });
-
         const output: string[] = [];
 
         await expect(runDefaultFollowingBackgroundServiceRestartFollowUp({
@@ -474,5 +413,18 @@ describe('server background service follow-up helpers', () => {
 
         expect(withoutService.join('\n')).toContain('happier service install');
         expect(withService).toEqual([]);
+    });
+
+    it('names the command an alpha program is installed as in the background-service step', async () => {
+        const release = createEnvKeyScope(['HAPPIER_PUBLIC_RELEASE_CHANNEL']);
+        const output: string[] = [];
+        release.patch({ HAPPIER_PUBLIC_RELEASE_CHANNEL: 'alpha' });
+        try {
+            await printServiceInstallHintAfterStandaloneAuthentication({ services: [], log: (line) => output.push(line) });
+        } finally {
+            release.restore();
+        }
+
+        expect(output.at(-1)).toBe('  halpha service install');
     });
 });

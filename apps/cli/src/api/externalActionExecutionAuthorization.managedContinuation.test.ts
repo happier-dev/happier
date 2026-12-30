@@ -86,6 +86,7 @@ import { BOT_TEMPLATE_SETUP_APPLY_ROLE_V1 } from '@happier-dev/protocol/bots/tem
 import { prepareManagedMachineSetupApplyInput, projectManagedOpaqueSetupSourcesV1 } from '@happier-dev/cli-common/machines/managed';
 import { type SocketRpcContent } from '@happier-dev/sync-client';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -227,7 +228,7 @@ describe('managed continuation through the ordinary public Action transport', ()
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
             managedContinuation: { ...continuation, ...(custody === 'account-owned-source' ? {} : { controller: { machineId: 'controller', installationId: 'installation' } }),
                 acquireRequestEnvelopeDigest: parent.binding.requestEnvelopeDigest } } });
-        const result = await executeExternalAction({ actionId: 'machines.setup.plan', envelope, executionAuthorization: authorization,
+        const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: 'machines.setup.plan', envelope, executionAuthorization: authorization,
             principal: { accountId: 'account', authority: 'present_user', authentication: { kind: 'account', tokenEpoch: 2 } },
             currentMachineId: 'guest', currentAccountId: 'account', currentServerId: 'home-profile', currentServerHttpBaseUrl: 'https://home.example',
             currentInstallationId: 'guest-installation', externalActionMachineRequestPrivateKey: keyPair.secretKey,
@@ -443,7 +444,7 @@ describe('managed continuation through the ordinary public Action transport', ()
             } else if (codec) expect(codec.material).toBeNull();
             receivedInputs.push(carrier.envelope.v === 1 ? carrier.envelope.input : openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: carrier.envelope,
                 binding: authorization.binding, material: codec?.material ?? ownMaterial })?.input);
-            const result = await executeExternalAction({ actionId, envelope: carrier.envelope,
+            const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope: carrier.envelope,
                 principal: { accountId: 'account', authority, authentication, ...(sessionActionOrigin ? { sessionActionOrigin } : {}) },
                 ...(unreviewedHost ? { surface: presetSurface } : {}),
                 currentMachineId: 'guest', currentAccountId: 'account', currentServerId: 'home-profile',

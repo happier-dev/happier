@@ -143,3 +143,121 @@ it.each([
   },
   300_000,
 );
+
+it.each([
+  { width: 1280, height: 577, count: 1 },
+  { width: 390, height: 700, count: 1 },
+  { width: 1280, height: 577, count: 12 },
+])('keeps pool member choices reachable at $width × $height with $count accounts', async ({ width, height, count }) => {
+  const { PoolMembersSelectField } = await import('@/components/settings/connectedServices/pools/PoolMembersSelectField');
+  const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+  const { t } = await import('@/text');
+  const spies = [
+    vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(width),
+    vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(height),
+  ];
+  window.dispatchEvent(new Event('resize'));
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const byId = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
+  const firstId = 'qualified-connected-account-group:members:option:1';
+  const lastId = `qualified-connected-account-group:members:option:${count}`;
+  const viewport = { width, height };
+  const measure = (options?: Parameters<typeof measureWebLayout>[1]) => measureWebLayout(document.body, {
+    ...options, viewport, settle: replay => act(replay),
+  });
+  const commit = vi.fn();
+  function Fixture() {
+    const [open, setOpen] = React.useState(false);
+    return <View style={{ width, height, paddingTop: 154, paddingLeft: width === 1280 ? 593 : 0, paddingRight: 8 }}>
+      <PoolMembersSelectField
+        candidates={Array.from({ length: count }, (_, index) => ({
+          accountId: String(index + 1), title: `Account ${index + 1}`, subtitle: 'API key',
+        }))}
+        selectedAccountIds={[]}
+        onCommit={commit}
+        onConnectAccount={() => {}}
+        serviceLabel="Service"
+        testID="pool-members"
+        open={open}
+        onOpenChange={setOpen}
+        renderTrigger={({ toggle, open }) => <SurfaceStateCard
+          testID="empty-pool"
+          kind="empty"
+          size="details"
+          title={t('connectedServicesPool.emptyTitle')}
+          reason={t('connectedServicesPool.emptyReason', { service: 'Service' })}
+          action={{ label: t('connectedServicesPool.manageMembers'), testID: 'manage-pool', onPress: toggle, expanded: open }}
+        />}
+      />
+    </View>;
+  }
+  try {
+    await act(async () => root.render(<Fixture />));
+    await measure();
+    await act(async () => byId('manage-pool').click());
+    await measure();
+    await vi.waitFor(() => expect(byId(firstId)).not.toBeNull());
+
+    let scroller = byId(firstId).parentElement;
+    while (scroller && getComputedStyle(scroller).overflowY !== 'auto') scroller = scroller.parentElement;
+    expect(scroller).not.toBeNull();
+    scroller!.dataset.testid = 'member-results';
+
+    const done = byId('pool-members:done');
+    let footer = done.parentElement;
+    while (footer && !footer.contains(byId('pool-members:connect'))) footer = footer.parentElement;
+    expect(footer).not.toBeNull();
+    footer!.dataset.testid = 'member-footer';
+
+    const evidence = process.env.HAPPIER_TEST_WEB_LAYOUT_SHOTS;
+    const layout = await measure({
+      viewport,
+      edgeProbeTestIds: [firstId],
+      ...(evidence && count === 1 ? { screenshotPath: `${evidence}/pool-members-${width}x${height}.png` } : {}),
+    });
+    const row = layout.rect(firstId);
+    const results = layout.rect('member-results');
+    const footerBox = layout.rect('member-footer');
+    if (evidence) {
+      console.info('Pool member geometry', JSON.stringify({
+        viewport, count, card: layout.rect('empty-pool'), trigger: layout.rect('manage-pool'),
+        footer: footerBox, results, row,
+      }));
+    }
+    expect(row.top).toBeGreaterThanOrEqual(results.top);
+    expect(row.bottom).toBeLessThanOrEqual(Math.min(results.bottom, footerBox.top));
+    expect(row.receivesPointer).toBe(true);
+    expect(row.receivesPointerAtEdges?.bottom).toBe(true);
+
+    if (count > 1) {
+      expect(scroller!.scrollHeight).toBeGreaterThan(scroller!.offsetHeight);
+      const unscrolledLast = layout.rects.get(lastId)?.[0];
+      if (unscrolledLast) expect(unscrolledLast.bottom).toBeGreaterThan(results.bottom);
+      await act(async () => {
+        scroller!.scrollTop = scroller!.scrollHeight - scroller!.offsetHeight;
+        scroller!.dispatchEvent(new Event('scroll'));
+      });
+      await vi.waitFor(() => expect(byId(lastId)).not.toBeNull());
+      const scrolled = await measure({
+        viewport, scrollToEndTestId: 'member-results', edgeProbeTestIds: [lastId],
+      });
+      const last = scrolled.rect(lastId);
+      const scrolledResults = scrolled.rect('member-results');
+      const scrolledFooter = scrolled.rect('member-footer');
+      expect(last.top).toBeGreaterThanOrEqual(scrolledResults.top);
+      expect(last.bottom).toBeLessThanOrEqual(Math.min(scrolledResults.bottom, scrolledFooter.top));
+      expect(scrolledFooter.top).toBe(footerBox.top);
+      expect(last.receivesPointerAtEdges?.bottom).toBe(true);
+    }
+    await act(async () => byId(lastId).click());
+    await act(async () => done.click());
+    expect(commit).toHaveBeenCalledWith([String(count)]);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    spies.forEach(spy => spy.mockRestore());
+    window.dispatchEvent(new Event('resize'));
+  }
+}, 300_000);

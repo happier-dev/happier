@@ -158,6 +158,9 @@ export function assertSessionFollowRuleContentForModeV1(content: SessionFollowRu
     throw new Error('account-mode-mismatch');
   }
 }
+export function canFollowRuleReceiveSessionV1(receiver: FollowReceiverRefV1, sourceSessionId: string): boolean {
+  return receiver.kind !== 'session' || receiver.sessionId !== sourceSessionId;
+}
 export function equalFollowRuleReceiverV1(left: FollowReceiverRefV1, right: FollowReceiverRefV1): boolean {
   return left.kind === right.kind && (left.kind === 'account' || right.kind === 'session' && left.sessionId === right.sessionId);
 }

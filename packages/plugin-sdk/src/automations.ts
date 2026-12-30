@@ -45,6 +45,10 @@ import {
     type AutomationConversationTargetsListInputV1,
     type AutomationConversationTargetsListResultV1,
 } from '@happier-dev/protocol/automations/automationConversationTargetsV1';
+import {
+    AutomationConversationTargetNotVerifiedV1ProtocolSchema,
+    type AutomationConversationTargetVerifyResultV1,
+} from '@happier-dev/protocol/automations/automationActionSpecsV1';
 
 export type {
     AutomationConversationTargetsListInputV1,
@@ -52,6 +56,10 @@ export type {
     AutomationConversationTargetsListItemV1,
     AutomationConversationTargetExecutionV1,
 } from '@happier-dev/protocol/automations/automationConversationTargetsV1';
+
+export const AutomationConversationTargetNotVerifiedV1Schema: ProtocolComposableSchema<
+    Extract<AutomationConversationTargetVerifyResultV1, { kind: 'notVerified' }>
+> = AutomationConversationTargetNotVerifiedV1ProtocolSchema;
 
 /** Canonical paged target selection, including nonsecret execution consequences. */
 export const AutomationConversationTargetsListInputV1Schema: Readonly<{

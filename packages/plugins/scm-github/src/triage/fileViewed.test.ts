@@ -220,17 +220,22 @@ describe('GitHub Viewed Actions through production registration and admission', 
       } } } } };
     } });
     const firstPage = await readGithubFileViewed({ ...input(), limit: 100 }, stub.context);
-    expect(firstPage).toEqual({ kind: 'ready', headOid, files: Array.from({ length: 100 }, (_, index) => ({
+    expect(firstPage).toMatchObject({ kind: 'ready', headOid, files: Array.from({ length: 100 }, (_, index) => ({
       path: `file-${index}.ts`, state: states[index % 3]?.toLowerCase(),
     })) });
     expect(stub.requests.filter(request => new URL(request.url).pathname.endsWith('/graphql'))).toHaveLength(1);
+    if (firstPage.kind !== 'ready') throw new Error('Expected the first viewed page');
 
-    const twoPages = await readGithubFileViewed({ ...input(), limit: 200 }, stub.context);
-    expect(twoPages).toMatchObject({ kind: 'ready', headOid });
-    if (twoPages.kind !== 'ready') throw new Error('Expected bounded two-page result');
-    expect(twoPages.files).toHaveLength(200);
-    expect(twoPages.files[100]).toEqual({ path: 'file-100.ts', state: 'viewed' });
-    expect(stub.requests.filter(request => new URL(request.url).pathname.endsWith('/graphql'))).toHaveLength(3);
+    const continuation = 'nextCursor' in firstPage && typeof firstPage.nextCursor === 'string'
+      ? { cursor: firstPage.nextCursor, headOid: firstPage.headOid } : undefined;
+    const secondPage = await readGithubFileViewed({ ...input(), limit: continuation ? 100 : 200,
+      ...(continuation ? { continuation } : {}),
+    }, stub.context);
+    expect(stub.requests.filter(request => new URL(request.url).pathname.endsWith('/graphql'))).toHaveLength(2);
+    expect(secondPage).toMatchObject({ kind: 'ready', headOid });
+    if (secondPage.kind !== 'ready') throw new Error('Expected the second viewed page');
+    expect(secondPage.files).toHaveLength(100);
+    expect(secondPage.files[0]).toEqual({ path: 'file-100.ts', state: 'viewed' });
   });
 
   it('declares Direct on every surface while preserving a deliberate Ask setting', async () => {

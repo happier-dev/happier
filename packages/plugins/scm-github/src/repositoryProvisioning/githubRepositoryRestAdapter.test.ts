@@ -193,7 +193,10 @@ describe('GitHub REST repository provisioning adapter', () => {
     expect(requests).toBe(2);
   });
 
-  it('lists REST publish targets for authenticated principals', async () => {
+  it.each([
+    { provider: githubProvider, apiBase: 'https://api.github.com' },
+    { provider: enterpriseProvider, apiBase: 'https://ghe.internal.test/api/v3' },
+  ])('lists publish targets from every authenticated organization page at $apiBase', async ({ provider, apiBase }) => {
     const requests: Array<Readonly<{ url: string; init?: RequestInit }>> = [];
     const adapter = mod.createGithubRepositoryRestAdapter({
       resolveToken: async () => ({ kind: 'available', token: 'redacted-test-token', profileKey: 'github:work' }),
@@ -202,18 +205,24 @@ describe('GitHub REST repository provisioning adapter', () => {
         if (!new Headers(init?.headers).get('user-agent')?.trim()) {
           return jsonResponse({ message: 'User-Agent required' }, { status: 403 });
         }
-        if (url === 'https://api.github.com/user') {
+        if (url === `${apiBase}/user`) {
           return jsonResponse({ login: 'octocat', name: 'Octo Cat' });
         }
-        if (url === 'https://api.github.com/user/orgs') {
-          return jsonResponse([{ login: 'happier-dev' }]);
+        if (url === `${apiBase}/user/orgs`) {
+          return jsonResponse([{ login: 'happier-dev' }], {
+            headers: { Link: `<${apiBase}/user/orgs?page=2>; rel="next"` },
+          });
+        }
+        if (url === `${apiBase}/user/orgs?page=2`) {
+          expect(new Headers(init?.headers).get('authorization')).toBe('Bearer redacted-test-token');
+          return jsonResponse([{ login: 'another-org' }]);
         }
         return jsonResponse({}, { status: 500 });
       },
     });
 
     await expect(adapter.describePublishTargets({
-      provider: githubProvider,
+      provider,
       defaultRepositoryName: 'happier',
     })).resolves.toMatchObject({
       auth: {
@@ -234,11 +243,17 @@ describe('GitHub REST repository provisioning adapter', () => {
           ownerKind: 'org',
           supportedVisibilities: ['private', 'public', 'internal'],
         },
+        {
+          owner: 'another-org',
+          ownerKind: 'org',
+          supportedVisibilities: ['private', 'public', 'internal'],
+        },
       ],
     });
     expect(requests.map((request) => request.url)).toEqual([
-      'https://api.github.com/user',
-      'https://api.github.com/user/orgs',
+      `${apiBase}/user`,
+      `${apiBase}/user/orgs`,
+      `${apiBase}/user/orgs?page=2`,
     ]);
     expect(requests[0]?.init?.headers).toMatchObject({
       Authorization: ['Bearer', 'redacted-test-token'].join(' '),
@@ -375,6 +390,31 @@ describe('GitHub REST repository provisioning adapter', () => {
       repositoryName: 'starter',
       visibility: 'private',
     })).resolves.toMatchObject({ nameWithOwner: `${publishedOwner}/starter` });
+  });
+
+  it.each(['user', undefined] as const)('refuses Internal for a personal repository with owner kind %s', async (ownerKind) => {
+    const requests: string[] = [];
+    const adapter = mod.createGithubRepositoryRestAdapter({
+      resolveToken: async () => ({ kind: 'available', token: 'redacted-test-token' }),
+      fetcher: async (url, init) => {
+        const path = new URL(url).pathname;
+        requests.push(`${init?.method} ${path}`);
+        return path === '/user' ? jsonResponse({ login: 'octocat' })
+          : jsonResponse({ full_name: 'octocat/starter', html_url: 'https://github.com/octocat/starter', visibility: 'private' });
+      },
+    });
+
+    await expect(adapter.createRepository({
+      provider: githubProvider,
+      owner: 'OCTOCAT',
+      ...(ownerKind === undefined ? {} : { ownerKind }),
+      repositoryName: 'starter',
+      visibility: 'internal',
+    })).rejects.toMatchObject({
+      errorCode: 'REMOTE_REJECTED',
+      message: expect.stringMatching(/Internal.*organization/),
+    });
+    expect(requests).toEqual(['GET /user']);
   });
 
   it('refuses a personal owner different from the authenticated GitHub login before creating a repository', async () => {

@@ -35,7 +35,10 @@ describe('SessionSpawnNewInputV2Schema', () => {
     });
     expect(admit('Example\nTITLE: Leave this alone').initialInput?.text).toBe('Example\nTITLE: Leave this alone');
     expect(admit('\nTITLE: Leave this alone').title).toBeUndefined();
-    expect(admit('TITLE: Outer\nTITLE: Body').initialInput?.text).toBe('TITLE: Body');
+    const outer = admit('TITLE: Outer\nTITLE: Body');
+    expect(outer.initialInput?.text.trim()).toBe('TITLE: Body');
+    // The App, the computer and a replayed approval each admit the same start.
+    expect(admit(outer.initialInput!.text, outer.title)).toMatchObject({ title: 'Outer', initialInput: outer.initialInput });
   });
 
   const cloudController = {
@@ -198,11 +201,11 @@ describe('SessionSpawnNewInputV2Schema', () => {
     } }).success).toBe(false);
   });
 
-  it('retains the literal selected POSIX folder in the ordinary spawn contract', () => {
-    const request = { ...input, directory: { kind: 'path', path: '/workspace/project ' } };
+  it('retains the literal selected POSIX folder in both spawn contracts', () => {
+    const request = { ...input, directory: { kind: 'path', path: '/workspace/ project ' } };
     expect(SessionSpawnNewInputV2Schema.parse(request)).toEqual(request);
     expect(sessionSpawnInput.SessionServerStartSpawnDraftV1Schema.parse(request).directory)
-      .toEqual({ kind: 'path', path: '/workspace/project' });
+      .toEqual(request.directory);
     expect(SessionSpawnNewInputV2Schema.safeParse({ ...request, directory: { kind: 'path', path: '   ' } }).success).toBe(false);
   });
   it('retains the exact Team model source alongside retained V1 and omitted controls', () => {

@@ -12,6 +12,7 @@ import nacl from 'tweetnacl';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { adoptHomeProfile, resolveServerProfileScopeIdForIdentifier, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { setRuntimeFetch, resetRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { readHomeTransportFailure } from '@/sync/http/client';
 import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRotatedRecoveryAccountFixture } from '@/dev/testkit/fixtures/rotatedRecoveryAccount';
 import { createSocketAccountEncryptionObservation, invalidateAccountEncryptionModeCache, invalidateAccountEncryptionModeCacheForChanges } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -49,7 +50,7 @@ installDisconnectedServerSocketBoundary();
 afterEach(() => { invalidateAccountEncryptionModeCache(); resetRuntimeFetch(); });
 
 describe('Home Account encryption material lifetime', () => {
-    it.each(['Session history', 'API token reissue', 'cold Session list', 'exact Session history', 'Artifact review email'] as const)('admits rotated current custody for %s', async (journey) => {
+    it.each(['Session history', 'API token reissue', 'cold Session list', 'exact Session history', 'Artifact review email', 'mixed Machine history'] as const)('admits rotated current custody for %s', async (journey) => {
         const locks = installWebLockManagerMock();
         const oldSecret = new Uint8Array(32).fill(54);
         const currentSecret = new Uint8Array(32).fill(55);
@@ -95,6 +96,7 @@ describe('Home Account encryption material lifetime', () => {
         let pauseNextHistoryRead: (() => Promise<void>) | undefined;
         let historyCapsule = encodeBase64(capsule, 'base64url');
         let historyUnreachable = false;
+        let historyStatus = 200;
         const serveAccountEncryption = async (path: string, init?: RequestInit) => {
             requests.push(path);
             if (path === '/v1/account/encryption/currentness') {
@@ -111,6 +113,7 @@ describe('Home Account encryption material lifetime', () => {
                 pauseNextHistoryRead = undefined;
                 if (pause) await pause();
                 if (historyUnreachable) throw new TypeError('Failed to fetch');
+                if (historyStatus !== 200) return new Response(null, { status: historyStatus });
                 return Response.json({ binding, possessionSignature: encodeBase64(signature, 'base64url'), historyCapsule });
             }
             return new Response(null, { status: 404 });
@@ -137,6 +140,44 @@ describe('Home Account encryption material lifetime', () => {
             }
             const encryption = await resolveScopedAccountEncryption({ serverId: home.id, serverUrl: url, credentials });
             if (!encryption) throw new Error('Current recovery custody did not resolve');
+            if (journey === 'mixed Machine history') {
+                const currentKey = getRandomBytes(32);
+                const historicalKey = getRandomBytes(32);
+                const seal = (contentRoot: Uint8Array, dataKey: Uint8Array) =>
+                    encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+                        suite: 'self', purpose: 'machine', dataKey, contentRoot, randomBytes: getRandomBytes,
+                    }));
+                const scope = { dataKeyPurpose: 'machine', onUnavailable: () => undefined } as const;
+                const current = seal(root, currentKey);
+                const historical = seal(oldRoot, historicalKey);
+                historyStatus = 503;
+                const historyInFlight = createDeferred<void>();
+                const releaseHistory = createDeferred<void>();
+                pauseNextHistoryRead = () => {
+                    historyInFlight.resolve();
+                    return releaseHistory.promise;
+                };
+                const listed = encryption.decryptEncryptionKeys([current, historical], scope);
+                try {
+                    await historyInFlight.promise;
+                    await expect(encryption.decryptEncryptionKey(current, scope)).resolves.toEqual(currentKey);
+                } finally {
+                    releaseHistory.resolve();
+                }
+                await expect(listed).resolves.toEqual([currentKey, null]);
+                expect(requests.filter(path => path === ACCOUNT_RECOVERY_HISTORY_PATH_V1)).toHaveLength(1);
+                historyStatus = 200;
+                // A dropped connection locks a list's row, and stays "unreachable" for a reader that needs the key.
+                historyUnreachable = true;
+                await expect(encryption.decryptEncryptionKeys([current, historical], scope)).resolves.toEqual([currentKey, null]);
+                await expect(encryption.decryptEncryptionKeys([historical], { dataKeyPurpose: 'machine' }))
+                    .rejects.toSatisfy(error => readHomeTransportFailure(error) !== null);
+                historyUnreachable = false;
+                await expect(encryption.decryptEncryptionKeys([current, historical], scope))
+                    .resolves.toEqual([currentKey, historicalKey]);
+                expect(requests.filter(path => path === ACCOUNT_RECOVERY_HISTORY_PATH_V1)).toHaveLength(4);
+                return;
+            }
             if (journey === 'Artifact review email') {
                 const nativeOpen = vi.fn(async (body: string, material: Readonly<{
                     otherRecipientSeedBase64: string; otherRecipientPublicKeyBase64: string; otherPurpose: 'public-artifact-review-email';
@@ -239,6 +280,7 @@ describe('Home Account encryption material lifetime', () => {
                 const recipient = createPlainSessionByIdResponseFixture(createSessionFixture({
                     id: 'retained-recipient-only', metadataVersion: 3, access: createSessionAccessFixture('view'), agentState: null,
                 })).session;
+                const applySessions = vi.fn<Parameters<typeof fetchAndApplySessionById>[0]['applySessions']>();
                 const open = (row: typeof owned, dataEncryptionKey: string, demanded: boolean) => fetchAndApplySessionById({
                     sessionId: row.id, serverId: resolveServerProfileScopeIdForIdentifier(home.id), credentials, accountCurrentness,
                     encryption: getScopedSessionByIdEncryption(encryption), sessionDataKeys: new Map(),
@@ -249,7 +291,7 @@ describe('Home Account encryption material lifetime', () => {
                             metadata: encodeBase64(metadata!), dataEncryptionKey } });
                     },
                     isHistoricalSessionDemandCurrent: () => demanded,
-                    applySessions: () => {}, log: { log: () => {} },
+                    applySessions, log: { log: () => {} },
                 });
                 const before = requests.length;
                 const readable = { encryptedContentAvailability: 'ready',
@@ -274,6 +316,23 @@ describe('Home Account encryption material lifetime', () => {
                     } });
                     expect(requests.splice(before), 'recipient-only demand opens its independently admitted key from the verified history')
                         .toEqual([]);
+                    const { hasSessionAgentInputAccess } = await import('@/sync/engine/sessions/normalizeSessionAccessProjection');
+                    applySessions.mockClear();
+                    await open(recipient, envelope(), true);
+                    const viewerSession = applySessions.mock.lastCall?.[0][0];
+                    const editor = createPlainSessionByIdResponseFixture(createSessionFixture({
+                        id: 'retained-recipient-editor', metadataVersion: 3, access: createSessionAccessFixture('edit'), agentState: null,
+                    })).session;
+                    const editable = await open(editor, envelope(), true);
+                    expect(editable).toMatchObject({ ok: true, session: { ...readable, access: { role: 'recipient' } } });
+                    const editorSession = applySessions.mock.lastCall?.[0][0];
+                    if (viewerSession?.id !== recipient.id || editorSession?.id !== editor.id) {
+                        throw new Error('Expected the published viewer and editor Sessions');
+                    }
+                    expect(hasSessionAgentInputAccess(viewerSession)).toBe(false);
+                    expect.soft(hasSessionAgentInputAccess(editorSession)).toBe(true);
+                    await expect(encryption.getSessionEncryption(editor.id)?.encryptRaw({ text: 'New message' }))
+                        .resolves.toEqual(expect.any(String));
                 } finally {
                     dataKey.fill(0);
                 }
@@ -402,7 +461,7 @@ describe('Home Account encryption material lifetime', () => {
                 const ready = [currentSelf.id, currentOther.id, retained.id, inline.id];
                 const list = (sessionListBackgroundHydrationMaxRows = 0) => fetchAndApplySessions({
                     serverId, credentials, encryption: listEncryption, accountCurrentness, request,
-                    source: { kind: 'query', allowV1Fallback: false, body: { v: 1, storage: 'active', includeInactive: true,
+                    source: { kind: 'query', allowV1Fallback: false, body: { v: 1, storage: 'active', includeInactive: true, scope: 'all_accessible', attention: 'any',
                         audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] } } },
                     sessionDataKeys: new Map(), sessionDataKeyEnvelopes: new Map(),
                     sessionListBackgroundHydrationMaxRows,
@@ -783,7 +842,10 @@ describe('Home Account encryption material lifetime', () => {
                     expect(currentDispatches.filter(dispatch => dispatch.other)).toEqual([
                         { other: true, rows: ['shared', 'historical-other', 'second-shared'] },
                     ]);
-                    expect(dispatches.slice(firstHistoricalDispatch)).toEqual([{ other: true, rows: ['historical-other'] }]);
+                    expect(dispatches.slice(firstHistoricalDispatch)).toEqual([
+                        { other: false, rows: ['legacy'] },
+                        { other: true, rows: ['historical-other'] },
+                    ]);
                     const currentAttempts = currentDispatches.flatMap(dispatch => dispatch.rows);
                     expect(currentAttempts).toHaveLength(new Set(currentAttempts).size);
                     expect(open.mock.calls.slice(firstHistoricalOpen).map(([input]) => envelopeCodec.readEncryptedDataKeyEnvelopeV1Tag(input.envelope)))

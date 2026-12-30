@@ -3,6 +3,7 @@ import {
   normalizePluginUiDestinationBindingV1,
   normalizePluginUiInlineSurfaceBindingV1,
   isPluginUiAuthoredViewInlineSurfaceRoleV1,
+  isPluginUiOpenableContentViewerSlotV1,
   normalizePluginUiSettingsPageBindingV1,
   PluginUiDestinationBindingV1Schema,
   selectPluginUiDestinationBindingRendererV1,
@@ -28,6 +29,7 @@ import type { PluginUiResourceBindingCapabilityV1 } from '../../../daemon/contri
 import type { StablePluginDeclarativeModel } from './declarativeModel.js';
 import { createStablePluginDeclarativeModel } from './declarativeModel.js';
 import { createStablePluginSettingsModels } from './settingsDescriptors.js';
+import { normalizePluginAccountCollectionContractsV1 } from '../../data/collectionContractV1.js';
 import type { PluginPortableReleaseManifestV1 } from '../../availability/v1.js';
 import { createPluginContributionIdentity, buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey, qualifyPluginContributionReferenceV1 } from '../../contributionIdentity.js';
 import type { PluginUiArtifactsManifestEntryV2 } from '../../ui/uiArtifactsManifest.js';
@@ -825,8 +827,7 @@ function isProjectedOpenableContentDestination(
     if (!binding.success) return false;
     return binding.data.destination.pluginId === pluginId
         && binding.data.destination.localId === destinationId
-        && binding.data.container === 'detailsTab'
-        && (binding.data.target.kind === 'session' || binding.data.target.kind === 'project');
+        && isPluginUiOpenableContentViewerSlotV1(binding.data);
 }
 
 function projectOpenableContentViewers(
@@ -979,6 +980,7 @@ export function projectPluginPortableUiDeclarationsV1(
     } satisfies PluginUiPresentationRegistryV1;
     const actions = contributions(manifest.contributes.actions ?? []);
     const destinations = [...registry.uiViewsV2, ...registry.uiSettingsPagesV2].map(entry => entry.identity);
+    let collectionContracts: ReturnType<typeof normalizePluginAccountCollectionContractsV1> | undefined;
     const modelsByRendererKey: Record<string, StablePluginDeclarativeModel> = {};
     for (const renderer of registry.uiRenderersV2) {
         if (renderer.definition.kind !== 'declarative') continue;
@@ -1000,8 +1002,11 @@ export function projectPluginPortableUiDeclarationsV1(
                     ...(entry.definition.icon ? { icon: entry.definition.icon } : {}),
                 })),
                 destinations,
-                // Collection query authority requires Data's normalized host projection;
-                // a portable collection declaration cannot manufacture it.
+                // Data's own static contract, as the host registry reads it from this manifest.
+                // It describes the query; the Home still admits every read against its stored contract.
+                uiQueries: (collectionContracts ??= normalizePluginAccountCollectionContractsV1({
+                    pluginId, contributions: manifest.contributes.accountCollections ?? [],
+                })).flatMap(collection => collection.uiQueries),
             });
         } catch {
             // Match the host projector: unresolved static inputs leave this renderer

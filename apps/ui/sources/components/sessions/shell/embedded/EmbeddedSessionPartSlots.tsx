@@ -7,7 +7,11 @@ import type { EmbeddedSessionPartsValue } from './EmbeddedSessionParts';
 
 type SlotKind = 'transcript' | 'placeholder' | 'composer';
 type Slots = Readonly<Record<SlotKind, HTMLDivElement>>;
-type Publication = Readonly<{ id: string; state: EmbeddedSessionPartsValue['state']; hasComposer: boolean; hasPlaceholder: boolean; chatBottomSpacing: EmbeddedSessionPartsValue['chatBottomSpacing'] }>;
+type Publication = Pick<EmbeddedSessionPartsValue, 'state' | 'chatBottomSpacing' | 'composerKeyboardLayout'> & Readonly<{
+    id: string;
+    hasComposer: boolean;
+    hasPlaceholder: boolean;
+}>;
 type SlotHost = Readonly<{ slots: Slots; publish: (value: Publication | null, id: string) => void; readyEntering: React.ComponentProps<typeof Animated.View>['entering'] }>;
 const SlotHostContext = React.createContext<SlotHost | null>(null);
 
@@ -38,7 +42,8 @@ export function EmbeddedSessionStablePartsScope(props: Readonly<{
     const publish = React.useCallback((value: Publication | null, id: string) => {
         setPublication((current) => value
             ? current?.id === value.id && current.state === value.state && current.hasComposer === value.hasComposer
-                && current.hasPlaceholder === value.hasPlaceholder && current.chatBottomSpacing === value.chatBottomSpacing ? current : value
+                && current.hasPlaceholder === value.hasPlaceholder && current.chatBottomSpacing === value.chatBottomSpacing
+                && current.composerKeyboardLayout === value.composerKeyboardLayout ? current : value
             : current?.id === id ? null : current);
     }, []);
     const host = React.useMemo(() => slots ? { slots, publish, readyEntering: props.readyEntering } : null, [props.readyEntering, publish, slots]);
@@ -48,7 +53,8 @@ export function EmbeddedSessionStablePartsScope(props: Readonly<{
         composer: publication?.hasComposer ? <Slot container={slots.composer} fill={false} /> : null,
         state: publication?.state ?? 'loading',
         chatBottomSpacing: publication?.chatBottomSpacing ?? 'none',
-    } : null, [publication?.chatBottomSpacing, publication?.hasComposer, publication?.hasPlaceholder, publication?.state, slots]);
+        composerKeyboardLayout: publication?.composerKeyboardLayout,
+    } : null, [publication?.chatBottomSpacing, publication?.composerKeyboardLayout, publication?.hasComposer, publication?.hasPlaceholder, publication?.state, slots]);
     if (!host || !parts) return props.children;
     return <SlotHostContext.Provider value={host}>
         {props.children}
@@ -63,14 +69,14 @@ export function EmbeddedSessionPartSlotPublication(props: Readonly<{
 }>) {
     const host = React.useContext(SlotHostContext);
     const id = React.useId();
-    const { state, chatBottomSpacing } = props.value;
+    const { state, chatBottomSpacing, composerKeyboardLayout } = props.value;
     const hasComposer = props.value.composer !== null;
     const hasPlaceholder = props.value.placeholder !== null;
     React.useLayoutEffect(() => {
         if (!host) return;
-        host.publish({ id, state, chatBottomSpacing, hasComposer, hasPlaceholder }, id);
+        host.publish({ id, state, chatBottomSpacing, composerKeyboardLayout, hasComposer, hasPlaceholder }, id);
         return () => host.publish(null, id);
-    }, [chatBottomSpacing, hasComposer, hasPlaceholder, host, id, state]);
+    }, [chatBottomSpacing, composerKeyboardLayout, hasComposer, hasPlaceholder, host, id, state]);
     if (!host) return props.children;
     // The shared boundary avoids importing react-dom into native bundles.
     const reactDOM = requireReactDOM() as Pick<typeof import('react-dom'), 'createPortal'>;

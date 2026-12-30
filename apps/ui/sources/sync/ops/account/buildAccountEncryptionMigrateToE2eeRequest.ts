@@ -6,6 +6,7 @@ import { ConnectedServiceCredentialRecordV1Schema, type ConnectedServiceCredenti
 import {
   AccountEncryptionMigrateRequestSchema,
   AccountEncryptionMigrateUnsignedRequestSchema,
+  type AccountEncryptionMigrateUnsignedRequest,
   attachAccountEncryptionMigrateProofSignatureV1,
   createAccountEncryptionMigrateProofSigningInputV1,
   createAccountEncryptionMigrateRequestBindingDigestV1,
@@ -303,6 +304,18 @@ export async function buildAccountEncryptionMigrateToE2eeRequest(params: Readonl
       ...(providerConnections ? { providerConnections } : {}),
       ...(mcpServerCatalog ? { mcpServerCatalog } : {}),
     });
+  return await signAccountEncryptionMigrateToE2eeRequest({
+    unsignedRequest, accountId: params.accountId, keyProof: params.keyProof, recipientProof: params.recipientProof,
+  });
+}
+
+export async function signAccountEncryptionMigrateToE2eeRequest(params: Readonly<{
+  unsignedRequest: AccountEncryptionMigrateUnsignedRequest;
+  accountId: string;
+  keyProof: Pick<Parameters<typeof buildAccountEncryptionMigrateToE2eeRequest>[0]['keyProof'], 'sign'>;
+  recipientProof?: MigrationRecipientProof;
+}>): Promise<AccountEncryptionMigrateRequest> {
+  const { unsignedRequest } = params;
   if (params.recipientProof?.signContinuation) {
     const continuation = createAccountEncryptionMigrationContinuationV1(createAccountEncryptionMigrateRequestBindingDigestV1({
       request: unsignedRequest, accountId: params.accountId, sourceMode: 'plain',

@@ -212,14 +212,23 @@ function KeepFlowField(props: InnerProps) {
   const archived = archive && archive.effect !== 'keep' && archiveEffects.includes(archive.effect) ? archive.effect : null;
   const idle = props.consequence(props.policy.retention);
   const scope = archive?.scope ?? 'session';
+  const deleteOnEnd = t('managedRetention.consequence.deleteOnEnd');
+  const archiveHint = archived ? t(ARCHIVE_HINT[scope][archived]) : undefined;
   return (
     <HappierField label={t('managedRetention.keepIt')} theme={fieldTheme} testID={`${props.testID}:consequence`}
-      hint={archived ? `${t(ARCHIVE_HINT[scope][archived])} ${idle}` : idle}>
+      hint={[archiveHint, archived === 'delete' ? deleteOnEnd : undefined, idle].filter(Boolean).join(' ')}>
       <HappierChoiceField label={t('managedRetention.keepIt')} theme={fieldTheme} testID={`${props.testID}:retention`}
         value={archived ? `${ARCHIVE_CHOICE_PREFIX}${archived}` : retentionChoiceId(props.policy.retention)} disabled={props.disabled}
         options={[
-          ...archiveEffects.map((effect) => ({ value: `${ARCHIVE_CHOICE_PREFIX}${effect}`, label: t(ARCHIVE_TITLE[scope][effect]) })),
-          ...choices.map((choice) => ({ value: choice.id, label: choice.title })),
+          ...archiveEffects.map((effect) => ({
+            value: `${ARCHIVE_CHOICE_PREFIX}${effect}`, label: t(ARCHIVE_TITLE[scope][effect]),
+            ...(effect === 'delete' ? { description: deleteOnEnd } : {}),
+          })),
+          ...choices.map((choice) => ({
+            value: choice.id, label: choice.title,
+            ...(choice.retention.kind !== 'until-delete' && choice.retention.effect === 'delete'
+              ? { description: props.consequence(choice.retention) } : {}),
+          })),
         ]}
         onChange={(id) => {
           const effect = archiveEffects.find((candidate) => id === `${ARCHIVE_CHOICE_PREFIX}${candidate}`);
@@ -335,6 +344,8 @@ function KeepField(props: InnerProps) {
         items={choices.map((choice) => ({
           id: choice.id,
           title: choice.title,
+          ...(choice.retention.kind !== 'until-delete' && choice.retention.effect === 'delete'
+            ? { subtitle: props.consequence(choice.retention) } : {}),
         }))}
         onSelect={(id) => {
           setOpen(false);
@@ -502,6 +513,7 @@ function KeepChoices(props: InnerProps) {
           parking={props.parking}
           disabled={props.disabled}
           testID={`${props.testID}:deadline`}
+          consequence={props.consequence}
           onChange={setDraft}
           onCancel={() => { setDraft(null); props.onCancel?.(); }}
           onConfirm={async (retention) => {
@@ -515,8 +527,8 @@ function KeepChoices(props: InnerProps) {
           {props.unavailableReason ?? props.nativeExpiry ?? t('managedMachines.options.unavailable')}
         </Text>
       ) : props.deadline && current.kind === 'deadline' && !isDeleteNobodyCarriesOut(current, props.leftToItsPerson) ? (
-        // The chosen row already says when; what stays worth saying is that it will not wait for work.
         <View style={[styles.reserved, styles.deadlineNote]} accessibilityLiveRegion="polite">
+          {current.effect === 'delete' ? <Text style={styles.consequence}>{props.consequence(current)}</Text> : null}
           <InterruptsNote testID={`${props.testID}:consequence`} />
         </View>
       ) : (
@@ -562,7 +574,7 @@ type KeepChoiceRow = Readonly<{
 }>;
 
 type DeadlineDraft = Readonly<{
-  /** The instant the editor opened; a reading must be after it. */
+  /** The preview's future bound, advanced if Set finds the deadline has passed. */
   nowMs: number;
   effect: RetentionEffect;
   time: HappierLocalDateTimeDraft;
@@ -579,6 +591,7 @@ function DeadlineEditor(
     parking?: RetentionParking;
     disabled?: boolean;
     testID: string;
+    consequence: (retention: RetentionV1) => string;
     onChange: (draft: DeadlineDraft) => void;
     onCancel: () => void;
     onConfirm: (retention: RetentionV1) => void;
@@ -628,7 +641,7 @@ function DeadlineEditor(
         {retention ? (
           <>
             <Text testID={`${props.testID}:review`} style={styles.reviewTitle}>
-              {describeRetention(retention, undefined, props.parking)}
+              {retention.effect === 'delete' ? props.consequence(retention) : describeRetention(retention, undefined, props.parking)}
             </Text>
             <InterruptsNote testID={`${props.testID}:interrupts`} />
           </>
@@ -648,7 +661,14 @@ function DeadlineEditor(
           title={t('managedRetention.setDeadline')}
           disabled={props.disabled || retention === null}
           onPress={() => {
-            if (retention) props.onConfirm(retention);
+            if (!retention) return;
+            const nowMs = Date.now();
+            const confirmedAt = resolveHappierFutureLocalDateTime(draft.time, nowMs);
+            if (confirmedAt === null) {
+              props.onChange({ ...draft, nowMs });
+              return;
+            }
+            props.onConfirm({ ...retention, at: confirmedAt });
           }}
         />
       </View>

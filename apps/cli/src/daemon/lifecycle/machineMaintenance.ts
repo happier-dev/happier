@@ -57,6 +57,7 @@ export function createMachineMaintenance(input: MachineMaintenanceInput): Readon
   const now = input.now ?? Date.now;
   const attempted = new Map<MachineMaintenanceJobKindV1, string>();
   let reportedUpdateAt: number | null = null;
+  let startedUpdateAt: number | null = null;
   let running = false;
 
   const run = async (): Promise<void> => {
@@ -121,7 +122,9 @@ export function createMachineMaintenance(input: MachineMaintenanceInput): Readon
     const reboot = await admit('reboot', input.bootedAt());
     if (reboot) {
       const updates = await machine.refreshMachineSetupUpdates({ signal: input.signal });
-      if (!updates.rebootNeeded) attempted.set('reboot', reboot);
+      if (!updates.rebootNeeded) {
+        if (updates.rebootNeeded === false || updates.status !== 'unavailable') attempted.set('reboot', reboot);
+      }
       else if (!await administratorReady()) {
         attempted.set('reboot', reboot);
         logger.warn('[machineMaintenance] A restart is needed, but Happier may not restart this computer without a password');
@@ -140,8 +143,12 @@ export function createMachineMaintenance(input: MachineMaintenanceInput): Readon
     const facts = input.happier.readFacts();
     if (!facts) return;
     const last = facts.lastUpdate;
+    // The update this daemon started may end after its window; one read after a restart counts only inside it.
+    const ownUpdateEnded = last != null && startedUpdateAt !== null && last.at >= startedUpdateAt;
+    if (ownUpdateEnded) startedUpdateAt = null;
     if (last && (last.outcome === 'failed' || last.outcome === 'rolledBack') && last.at !== reportedUpdateAt
-      && occurrenceAt('happierUpdates', last.at) !== null && occurrenceAt('happierUpdates', last.at) === occurrenceAt('happierUpdates', now())) {
+      && (ownUpdateEnded || (occurrenceAt('happierUpdates', last.at) !== null
+        && occurrenceAt('happierUpdates', last.at) === occurrenceAt('happierUpdates', now())))) {
       reportedUpdateAt = last.at;
       await failed('happier', last.message ?? last.outcome);
     }
@@ -152,8 +159,12 @@ export function createMachineMaintenance(input: MachineMaintenanceInput): Readon
       return;
     }
     attempted.set('happierUpdates', happier);
+    startedUpdateAt = now();
     const started = await input.happier.startUpdate();
-    if (started.kind === 'failed') await failed('happier', started.message);
+    if (started.kind === 'failed') {
+      startedUpdateAt = null;
+      await failed('happier', started.message);
+    }
   };
 
   return {

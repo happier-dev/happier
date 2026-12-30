@@ -1,8 +1,10 @@
 import * as React from 'react';
 import { List, useListMultiSelectionController } from '@happier-dev/plugin-ui/components';
-import { HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_COLLECTION_LIST_METRICS, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 
+import { readArtifactRowOwnerCaption } from '@/components/artifacts/owner/groupArtifactsByOwner';
+import { readRoleOwnership } from '@/components/roles/catalog/roleOrigins';
 import { useRoleMark } from '@/components/roles/catalog/useRoleMark';
 import { useDescribeRoleRow } from '@/components/roles/catalog/rolePresentation';
 import { invalidateRoleCatalog, useLockedRoleArtifactIds } from '@/components/roles/catalog/useRoleCatalog';
@@ -20,6 +22,10 @@ import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionE
 import type { RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
 import { t } from '@/text';
 
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
+import { canCopyRole, showRoleCopyTo } from './copyRole';
+import { roleRoute } from './roleCollectionRoutes';
 import { RoleCollectionRow } from './RoleCollectionRow';
 import { isRoleRemovable } from './roleRemoval';
 
@@ -41,6 +47,8 @@ export function RoleCollectionList(props: RoleCollectionListProps) {
 }
 
 function ScopedRoleCollectionList(props: RoleCollectionListProps & Readonly<{ scope: ServerAccountScope | null }>) {
+    const router = useRouter();
+    const scope = props.scope;
     const store = useListMultiSelectionController({ rows: 'collection', scopeKey: 'settings.roles' });
     const execution = useMountedActionExecution(props.scope);
     const roleMark = useRoleMark();
@@ -94,7 +102,7 @@ function ScopedRoleCollectionList(props: RoleCollectionListProps & Readonly<{ sc
             {...(props.presentation === 'page' ? { pageLayout: { estimatedRowHeight: HAPPIER_COLLECTION_LIST_METRICS.describedRowMinHeight } } : {})}
             header={props.header}
             empty={props.empty}
-            renderItem={entry => {
+            renderItem={(entry, _index, heading) => {
                 const result = outcomes.get(entry.roleId);
                 const failure = result && !result.ok ? presentActionExecutionFailure(result, t('roles.settings.saveFailed')) : null;
                 return <RoleCollectionRow
@@ -102,8 +110,12 @@ function ScopedRoleCollectionList(props: RoleCollectionListProps & Readonly<{ sc
                     testID={`${props.presentation === 'rail' ? 'settings.roles.row' : 'settings.roles.page.row'}.${entry.roleId}`}
                     presentation={props.presentation}
                     mark={roleMark(entry.role, 20, entry.roleId)}
-                    facts={describe(entry)}
+                    facts={joinHappierFacts(readArtifactRowOwnerCaption(readRoleOwnership(entry), entry.ownerDisplayName, heading), describe(entry))}
                     onPress={() => props.onOpen(entry.roleId)}
+                    onCopyTo={scope && canCopyRole(entry) ? selection => showRoleCopyTo({
+                        entry, scope, anchor: resolvePressTriggerAnchor({ currentTarget: selection?.anchorRef?.current }),
+                        onCopied: id => router.push(roleRoute(id) as never),
+                    }) : undefined}
                 >
                     {failure ? <AttentionBanner testID={`settings.roles.bulk.failure.${entry.roleId}`} placement="inline" tone="danger"
                         title={failure.reason} details={failure.technicalDetails.map(detail => `${detail.label}: ${detail.value}`)} announce="alert" /> : null}

@@ -23,6 +23,7 @@ export async function runRuntimeInstallCoordinator(params: Readonly<{
     sourcePolicy?: AgentCliSourcePolicy;
     signal?: AbortSignal;
     onProgress?: AgentInstallProgressCallback;
+    canReplaceExistingCurrent?: () => boolean;
     deps: ManagedInstallDeps;
 }>): Promise<InstallAgentCliResult> {
     params.signal?.throwIfAborted();
@@ -56,9 +57,11 @@ export async function runRuntimeInstallCoordinator(params: Readonly<{
             plan,
             env,
             lifecycleContext,
+            acceptResolvedAfterFailure: params.skipIfInstalled !== false,
             deps: params.deps,
             signal: params.signal,
             onProgress: lifecycleContext.onProgress,
+            canReplaceExistingCurrent: params.canReplaceExistingCurrent,
         });
     } catch (error) {
         if (!(error instanceof ExecFileTerminationError) && params.signal?.aborted) {

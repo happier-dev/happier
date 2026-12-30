@@ -45,11 +45,12 @@ export type DeferredApiSessionTarget = Readonly<{
     mutation: RegisteredSessionStateFieldMutationV1,
   ) => void | Promise<void>;
   updateMetadata: (updater: (metadata: Metadata) => Metadata) => void | Promise<void>;
-  updateAgentState: (updater: (state: AgentState) => AgentState) => void | Promise<void>;
+  updateAgentState: (updater: (state: AgentState) => AgentState, ownRequestPush?: true) => void | Promise<void>;
   updateAgentStateRequestSettlement: (updater: (state: AgentState) => AgentState) => Promise<void>;
   keepAlive: (thinking: boolean, mode: 'local' | 'remote') => void;
   getMetadataSnapshot: () => Metadata | null;
   getProjectKey?: () => Session['projectKey'];
+  readCurrentManagedDefaults?: ApiSessionClient['readCurrentManagedDefaults'];
   isTranscriptKeptOutsideHome?: () => boolean;
   setOwnConversationAddress?: ApiSessionClient['setOwnConversationAddress'];
   getProtectedSessionSettings?: ApiSessionClient['getProtectedSessionSettings'];
@@ -454,10 +455,10 @@ export class DeferredApiSessionClient {
     return deferred.promise;
   }
 
-  updateAgentState(_updater: (state: AgentState) => AgentState): void | Promise<void> {
+  updateAgentState(...args: Parameters<DeferredApiSessionTarget["updateAgentState"]>): void | Promise<void> {
     const target = this.target;
     if (target && !this.flushInFlight) {
-      return target.updateAgentState(_updater);
+      return target.updateAgentState(...args);
     }
 
     const deferred = createDeferredPromise<void>();
@@ -468,7 +469,7 @@ export class DeferredApiSessionClient {
 
     this.pushBufferedCall(
       async (t) => {
-        await Promise.resolve(t.updateAgentState(_updater));
+        await Promise.resolve(t.updateAgentState(...args));
         deferred.resolve();
       },
       { hint: 'updateAgentState' },
@@ -525,6 +526,10 @@ export class DeferredApiSessionClient {
 
   getProjectKey(): Session['projectKey'] {
     return this.target?.getProjectKey?.();
+  }
+
+  async readCurrentManagedDefaults(): ReturnType<ApiSessionClient['readCurrentManagedDefaults']> {
+    return await this.target?.readCurrentManagedDefaults?.();
   }
 
   getFollowedApprovalProfile(): ReturnType<ApiSessionClient['getFollowedApprovalProfile']> {

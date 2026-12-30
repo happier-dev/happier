@@ -60,7 +60,7 @@ describe('Gemini daemon spawn prerequisites', () => {
       },
     })).resolves.toMatchObject({
       decision: 'deny',
-      reasonCode: 'gemini_acp_credentials_unavailable',
+      reasonCode: 'gemini_acp_vertex_configuration_incomplete',
       errorMessage: expect.stringContaining('GOOGLE_CLOUD_PROJECT'),
     });
   });

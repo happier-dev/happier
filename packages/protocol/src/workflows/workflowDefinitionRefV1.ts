@@ -1,6 +1,8 @@
+import { ScmCommitOidSchema } from '../scm/commitPublication.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
+import { QualifiedProjectKeyV1Schema, WorkspaceAddressV2Schema } from '../workspaces/workspaceRefV1.js';
 
 export type WorkflowDefinitionRefV1 =
   | Readonly<{ kind: 'artifact'; artifactId: string }>
@@ -13,12 +15,53 @@ export const WorkflowDefinitionContentUnavailableReasonV1Schema = lazyZodSchema(
   'invalid_header', 'revision_mismatch', 'missing_body', 'invalid_body', 'not_found', 'history_not_readable',
 ]));
 export type WorkflowDefinitionContentUnavailableReasonV1 = z.infer<typeof WorkflowDefinitionContentUnavailableReasonV1Schema>;
+/** Source refusals from reading and checking a repository Workflow before it starts. */
+export const WORKFLOW_REPOSITORY_SOURCE_REFUSAL_CODES_V1 = ['source_unavailable', 'approval_required', 'invalid_input'] as const;
+export type WorkflowRepositorySourceRefusalCodeV1 = typeof WORKFLOW_REPOSITORY_SOURCE_REFUSAL_CODES_V1[number];
+
+export function isWorkflowRepositorySourceRefusalCodeV1(code: unknown): code is WorkflowRepositorySourceRefusalCodeV1 {
+  return WORKFLOW_REPOSITORY_SOURCE_REFUSAL_CODES_V1.some(current => current === code);
+}
+
+export function workflowRepositoryFileNameV1(path: string): string {
+  return path.slice(path.lastIndexOf('/') + 1);
+}
+
 const REPOSITORY_REF_PREFIX = 'repo:';
 /** A canonical cross-platform file name within the checkout's Workflow directory. */
 const repositoryWorkflowPath = String.raw`\.happier/workflows/[^/\\:\x00-\x1f]+\.ya?ml$(?![\s\S])`;
 export const WorkflowRepositoryPathV1Schema = lazyZodSchema(() => z.string().check(z.regex(new RegExp(`^${repositoryWorkflowPath}`, 'u'))));
 export const WorkflowRepositoryRefV1Schema = lazyZodSchema(() => z.string().check(z.regex(new RegExp(`^${REPOSITORY_REF_PREFIX}${repositoryWorkflowPath}`, 'u'))));
 export const WorkflowRepositoryDigestV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^[0-9a-f]{64}$(?![\s\S])/u)));
+
+export const WorkflowRepositorySourceLocationV1Schema = lazyZodSchema(() => z.strictObject({
+  // Exact commit of the definition bytes, when selected by the trigger.
+  commit: z.optional(ScmCommitOidSchema),
+  // Null records detached HEAD. Absence preserves older or unavailable observations.
+  branch: z.optional(z.nullable(z.string().check(z.minLength(1)))),
+  checkout: z.optional(z.strictObject({
+    projectKey: QualifiedProjectKeyV1Schema.shape.projectKey,
+    workspace: WorkspaceAddressV2Schema,
+  })),
+}));
+
+export const WorkflowAcceptedRepositorySourceV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('repo'),
+  workflow: WorkflowRepositoryRefV1Schema,
+  digest: WorkflowRepositoryDigestV1Schema,
+  ...WorkflowRepositorySourceLocationV1Schema.shape,
+}));
+export type WorkflowAcceptedRepositorySourceV1 = z.infer<typeof WorkflowAcceptedRepositorySourceV1Schema>;
+
+export const WorkflowListedRepositorySourceV1Schema = lazyZodSchema(() => z.strictObject({
+  ...z.omit(WorkflowAcceptedRepositorySourceV1Schema, { kind: true }).shape,
+  path: WorkflowRepositoryPathV1Schema,
+}));
+
+export function projectWorkflowListedRepositorySourceV1({ kind: _kind, ...source }: WorkflowAcceptedRepositorySourceV1) {
+  const ref = parseWorkflowDefinitionRefV1(source.workflow);
+  if (ref?.kind === 'repo') return { ...source, path: ref.path };
+}
 
 const ArtifactIdSchema = lazyZodSchema(() => z.string().check(z.uuid()));
 const BuiltinIdSchema = lazyZodSchema(() => z.string().check(z.regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$(?![\s\S])/u)));
@@ -51,9 +94,20 @@ export function formatWorkflowDefinitionRefV1(ref: WorkflowDefinitionRefV1): str
 }
 
 export const WorkflowDefinitionRefV1StringSchema = lazyZodSchema(() => z.string().check(z.refine((value) => parseWorkflowDefinitionRefV1(value) !== null, 'Invalid canonical Workflow reference')));
-/** Only these references may cross the server-readable Automation binding boundary. */
-export const WorkflowAutomationDefinitionRefV1StringSchema = lazyZodSchema(() => z.string().check(z.refine((value) => {
-  const ref = parseWorkflowDefinitionRefV1(value);
-  return ref !== null && ref.kind !== 'repo';
-}, 'Invalid Workflow reference for an Automation binding')));
+export const WorkflowAutomationDefinitionRefV1StringSchema = WorkflowDefinitionRefV1StringSchema;
+export const PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1 = 'repository';
+export const WorkflowAutomationDefinitionBindingV1StringSchema = lazyZodSchema(() =>
+  z.union([z.literal(PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1), WorkflowAutomationDefinitionRefV1StringSchema]));
+
+export function isRepositoryWorkflowBindingV1(value: unknown): boolean {
+  return value === PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1 || parseWorkflowDefinitionRefV1(value)?.kind === 'repo';
+}
+
+export function projectWorkflowAutomationDefinitionBindingV1(ref: string | null, mode: 'plain' | 'e2ee'): string | null {
+  return mode === 'e2ee' && parseWorkflowDefinitionRefV1(ref)?.kind === 'repo' ? PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1 : ref;
+}
+
+export const WORKFLOW_REPOSITORY_SCHEDULE_REQUIRED_V1 = 'workflow_repository_schedule_required';
+export const WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 = 'workflow_repository_checkout_required';
+export const WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 = 'workflow_repository_sign_in_required';
 export type WorkflowDefinitionRefV1String = z.infer<typeof WorkflowDefinitionRefV1StringSchema>;

@@ -24,6 +24,7 @@ import {
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import { resolveWindowsCommandInvocation } from '@happier-dev/cli-common/process';
 import { attachPluginAuthorChildAbort, throwIfPluginAuthorAborted } from './abortProcess';
+import type { GeneratedPluginActionContractBarrel } from './actionContracts';
 import {
   findRepoRoot,
   type materializePrepublicationWorkspacePackageRoots,
@@ -131,7 +132,7 @@ export type PluginAuthorToolchainDeps = Readonly<{
     packageNames: readonly string[],
     options?: Readonly<{ signal?: AbortSignal }>,
   ) => Promise<PluginAuthorBundledPrepublicationMaterialization>;
-  generatePluginActionContracts?: (params: Readonly<{ projectRoot: string }>) => Promise<void>;
+  generatePluginActionContracts?: (params: Readonly<{ projectRoot: string }>) => Promise<GeneratedPluginActionContractBarrel | void>;
   bundlePluginDaemonRuntime?: (projectRoot: string) => Promise<void>;
   spawn: (input: PluginAuthorToolchainSpawnInput) => Promise<PluginAuthorToolchainSpawnResult>;
   processEnv: NodeJS.ProcessEnv;

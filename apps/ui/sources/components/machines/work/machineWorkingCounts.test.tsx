@@ -1,8 +1,11 @@
+import { buildMachineCollection } from '@/components/settings/machines/collection/machineCollectionModel';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { act, createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { removeServerProfile, setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { storage } from '@/sync/domains/state/storageStore';
 import * as machineTargets from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
@@ -10,7 +13,7 @@ import { buildSessionListRenderableFromSession } from '@/sync/domains/session/li
 import {
     MachineWorkingCountsProvider,
     useMachineWorkingCount,
-    useMachineWorkingTotal,
+    useMachineRosterWorkingTotal,
 } from './machineWorkingCounts';
 
 // Only native platform boundaries are substituted; Activity, storage and presentation stay real.
@@ -19,6 +22,12 @@ vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks
 
 const NOW_MS = 1_700_000_000_000;
 const initialState = storage.getState();
+const roster = buildMachineCollection({
+    groupedByHome: false,
+    groups: [{ serverId: 'server-a', serverName: 'Home A', status: 'idle',
+        machines: ['a', 'b'].map(id => createMachineFixture({ id })) }],
+    managedByServerId: {},
+}).sections;
 const renders: Record<string, number> = {};
 
 const Row = React.memo(function Row(props: Readonly<{ machineId: string }>) {
@@ -28,7 +37,7 @@ const Row = React.memo(function Row(props: Readonly<{ machineId: string }>) {
 });
 
 const Total = React.memo(function Total() {
-    return React.createElement('Total', { testID: 'total', total: useMachineWorkingTotal() });
+    return React.createElement('Total', { testID: 'total', total: useMachineRosterWorkingTotal(roster) });
 });
 
 // An open surface retains its list elements while the provider's Activity leaf follows publications.
@@ -59,6 +68,26 @@ describe('machine working counts provider', () => {
         await standardCleanup();
         storage.setState(initialState, true);
         vi.restoreAllMocks();
+    });
+
+    it('shows working Sessions when the Machine was opened by another identifier for its Home', async ({ onTestFinished }) => {
+        const profile = await upsertServerProfile({ serverUrl: 'https://working-count.example.test', name: 'Working Home' });
+        onTestFinished(async () => { await removeServerProfile(profile.id); });
+        const canonical = 'srv_working_count_home';
+        expect(await setServerProfileIdentityForUrl(profile.serverUrl, canonical)).not.toBeNull();
+        const publish = (serverId: string, sessions: ReturnType<typeof session>[]) => {
+            storage.getState().applyServerScopedSessionListRows(serverId, sessions.map(value =>
+                buildSessionListRenderableFromSession({ ...value, serverId })), { source: 'ordinary', mode: 'append' });
+        };
+        publish(canonical, [session('own', 'a')]);
+        publish('server-a', [session('other-1', 'a'), session('other-2', 'a')]);
+        function OpenMachine() {
+            const working = useMachineWorkingCount({ serverId: profile.id, machineId: 'a' });
+            return React.createElement('Row', { testID: 'open-machine', working });
+        }
+        const screen = await renderScreen(<MachineWorkingCountsProvider><OpenMachine /><Row machineId="a" /></MachineWorkingCountsProvider>);
+        expect(screen.findByTestId('row:a')?.props.working).toBe(2);
+        expect(screen.findByTestId('open-machine')?.props.working).toBe(1);
     });
 
     it('publishes working starts and stops to only the changed machine and total', async () => {

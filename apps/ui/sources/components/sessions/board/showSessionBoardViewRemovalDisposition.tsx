@@ -67,8 +67,8 @@ export function SessionBoardViewRemovalDispositionPicker(
             onSelect={(optionId) => {
                 const choice = choices.get(optionId);
                 if (!choice) return;
-                props.onClose();
                 props.onChoose(choice);
+                props.onClose();
             }}
         />
     );

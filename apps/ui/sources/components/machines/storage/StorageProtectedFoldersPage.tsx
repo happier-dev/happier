@@ -47,17 +47,23 @@ export const StorageProtectedFoldersPage = React.memo(
     const cleanup = useMachineStorageCleanup(target);
     const facts = useMachineTabFacts(props.serverId, props.machineId);
     const [busy, setBusy] = React.useState<string | null>(null);
-    const [failed, setFailed] = React.useState(false);
+    const [failure, setFailure] = React.useState<'built_in_protection' | 'save' | null>(null);
     const folders = policy.policy?.storage.protectedFolders ?? [];
     const editable = policy.editable;
     const change = React.useCallback(
       (path: string, protect: boolean) => {
         setBusy(path);
-        setFailed(false);
+        setFailure(null);
         fireAndForget(
           cleanup.setProtected(path, protect).then((result) => {
             setBusy(null);
-            if (!result.ok) setFailed(true);
+            if (!result.ok) {
+              setFailure('save');
+              return;
+            }
+            const { value } = result;
+            if (value.status === 'applied' || value.status === 'unchanged') return;
+            setFailure(value.status === 'unsupported' && value.reason === 'built_in_protection' ? value.reason : 'save');
           }),
           { tag: 'StorageProtected.change' },
         );
@@ -119,7 +125,9 @@ export const StorageProtectedFoldersPage = React.memo(
             </ItemGroup>
             <ItemGroup
               title={t('machineStorage.protectedFolders.addedTitle')}
-              description={failed ? t('machineStorage.tidy.saveFailed') : undefined}
+              description={failure === 'built_in_protection'
+                ? t('machineStorage.protectedFolders.builtInRemoveRefused')
+                : failure ? t('machineStorage.tidy.saveFailed') : undefined}
               action={
                 editable ? (
                   <TextLinkButton

@@ -1,3 +1,7 @@
+import axios from 'axios';
+import { definePlugin } from '@happier-dev/plugin-sdk';
+import { defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
+import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import type { WorkflowValueReference } from '@happier-dev/protocol/workflows';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { MENTION_KIND_V1, buildMentionRefForKindV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
@@ -14,6 +18,7 @@ import type { StructuredInputCatalogReaders } from '@/agent/runtime/turns/resolv
 import type { NativeAgentSessionInteractionHostBinding } from '@/agent/runtime/registry/engineRegistryTypes';
 import { SessionRuntimeConfiguration } from '@/configuration/sessionRuntimeConfiguration';
 import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { createDetachedRunModelWithdrawalReader } from '@/daemon/providers/lentTeamModel';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { createProjectSessionRuntimeFixture, type ProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
@@ -71,6 +76,7 @@ import { createExecutionRunPermissionHandler } from '@/agent/executionRuns/polic
 import { createMcpServerActionExecuteV1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
 import { applyMcpServerCatalogMutationV1, loadMcpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
 import { McpServerCatalogRowReadResponseV1Schema, type McpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 
 const runtimeFactoryMock = vi.hoisted(() => ({
   createExecutionRunBridgeRuntime: vi.fn(),
@@ -258,6 +264,7 @@ describe('ExecutionRunHostBridge detached task scope', () => {
             observeProviderInputSettlement: async () => true,
             readHomeConnection: () => 1,
             waitForHomeConnection: async () => {},
+            runPendingInputWithAdmission: async (signal, operation) => signal.aborted ? undefined : await operation(),
             releaseUndeliveredInput: () => {},
             readDurableProviderInputAcceptanceV1: async () => 'unknown', dispose() {},
           }),
@@ -294,7 +301,7 @@ describe('ExecutionRunHostBridge detached task scope', () => {
     }
   });
 
-  it.each(['warm', 'reopened'] as const)('delivers only each Workflow Action input’s attachments on a %s retained Run', async lifecycle => {
+  it.each(['warm', 'reopened'] as const)('delivers each Workflow Action input’s resolver-free attachments on a %s retained Run', async lifecycle => {
     const { createWorkflowDetachedExecutionRunStepExecutor } = await import('@/daemon/workflows/executionRunStepExecutor');
     const { createWorkflowProducerBinding } = await import('@/daemon/workflows/workflowScopeBinding');
     const { createExecutionRunRpcActionDeps } = await import('@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction');
@@ -323,13 +330,31 @@ describe('ExecutionRunHostBridge detached task scope', () => {
         };
       },
     };
-    const createNativeRuntime = (options: Parameters<typeof createNativeAgentExecutionRunHostRuntime>[0]['options']) =>
-      createNativeAgentExecutionRunHostRuntime({
-        runtime: { sessions: { open() { throw new Error('Expected the retained conversation adapter'); } } },
-        options, openRun: factory.openRun, supportsResume: true,
-        lease: { pluginId: 'happier.agent.claude', pluginVersion: '1.0.0', agentId: 'happier.agent.claude/claude',
-          localAgentId: 'claude', occurrenceId: 'workflow-per-input', isCurrent: () => true },
+    const plugin = definePlugin({
+      id: 'acme.review', version: '1.0.0',
+      composer: { attachments: { comment: {
+        title: 'Review', icon: 'chat', cardinality: 'many',
+        value: defineProtocolObject({ comment: defineProtocolString() }, { policy: 'closed' }),
+      } } },
+    });
+    const admitted = await createAuthoredAdmittedPluginRuntimeFixture({
+      plugins: [{ manifest: plugin.manifest, files: {} }], coldStart: true,
+    });
+    const lease = { pluginId: 'happier.agent.claude', pluginVersion: '1.0.0', agentId: 'happier.agent.claude/claude',
+      localAgentId: 'claude', occurrenceId: 'workflow-per-input', isCurrent: () => true };
+    const createNativeRuntime = (options: Parameters<typeof createNativeAgentExecutionRunHostRuntime>[0]['options']) => {
+      const createExecutionRunContext = createNativeAgentExecutionRunContextLeaseFactory({
+        lease, runId: options.runId!, controllerOccurrenceId: options.controllerOccurrenceId!,
+        callId: options.callId!, sidechainId: options.sidechainId!,
+        runtimeRegistry: admitted.registry, directory, machineId: 'machine-1', accountSettings: null,
+        permissionMode: options.permissionMode, start: options.start ?? {},
       });
+      return createNativeAgentExecutionRunHostRuntime({
+        runtime: { sessions: { open() { throw new Error('Expected the retained conversation adapter'); } } },
+        options, openRun: factory.openRun, supportsResume: true, lease, createExecutionRunContext,
+        resolveStructuredInputForDispatch: createExecutionRunContext.resolveStructuredInputForDispatch,
+      });
+    };
     // The existing fixture substitutes the loaded plugin/provider boundary.
     // Both Action dispatch and the detached Run receiver use their real owners.
     runtimeFactoryMock.createExecutionRunBridgeRuntime.mockImplementation(createNativeRuntime);
@@ -393,6 +418,7 @@ describe('ExecutionRunHostBridge detached task scope', () => {
       },
     });
     try {
+      expect(admitted.registry.composerAttachments?.isDeclared(first.attachment)).toBe(true);
       await expect(runStep('first', 'Start with the first attachment', [first])).resolves.toEqual({ kind: 'completed', result: { turn: 1 }, resultEncoding: 'typed' });
       await expect(runStep('second', 'Text only', [])).resolves.toEqual({ kind: 'completed', result: { turn: 2 }, resultEncoding: 'typed' });
       if (lifecycle === 'reopened') {
@@ -401,15 +427,18 @@ describe('ExecutionRunHostBridge detached task scope', () => {
         await expect(manager.stop(retainedRunId)).resolves.toMatchObject({ ok: true });
         // The Run is gone while the Workflow's admitted provider witness
         // survives. Send must get a real not-found before the Workflow resumes it.
-        await expect(manager.deleteForRequest(retainedRunId, requester)).resolves.toEqual({ success: true });
+        await expect(manager.deleteForRequest(retainedRunId, requester, undefined)).resolves.toEqual({ success: true });
       }
       await expect(runStep('third', 'Use the third attachment', [third])).resolves.toEqual({ kind: 'completed', result: { turn: 3 }, resultEncoding: 'typed' });
       expect(sent.map(({ input }) => input.structuredInput)).toEqual([
-        { v: 1, composerAttachments: [first] }, undefined, { v: 1, composerAttachments: [third] },
+        { v: 1, resolvedComposerAttachments: [first] }, undefined, { v: 1, resolvedComposerAttachments: [third] },
       ]);
       expect(new Set(sent.flatMap(input => input.inputIds)).size).toBe(3);
       expect(opens.map(request => request.kind)).toEqual(lifecycle === 'warm' ? ['create'] : ['create', 'resume']);
-    } finally { await manager.dispose(); }
+    } finally {
+      try { await manager.dispose(); }
+      finally { await admitted.dispose(); }
+    }
   });
 
   it.each([
@@ -1385,6 +1414,65 @@ describe('ExecutionRunHostBridge detached task scope', () => {
       });
     } finally {
       await manager.dispose();
+    }
+  });
+
+  it.each(['guest', 'installed'] as const)('asks before the next message of an open detached Run whether its directly shared model still is (%s)', async requester => {
+    const serverId = 'detached-direct-profile';
+    const homeServerIdentityId = 'srv_detached_direct';
+    const serverUrl = 'https://detached-direct.test';
+    const credentialsFor = (accountId: string) => ({
+      token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`, encryption: null } as const);
+    const home = await createProjectSessionRuntimeFixture({ accountId: 'installed', serverId, homeServerIdentityId, serverUrl,
+      additionalAccountCredentials: [credentialsFor('guest')] });
+    const { installationId } = home.installation;
+    const admitted = requester === 'guest' ? await admitRequesterAccountActionContext({
+      authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-detached-run', binding: {
+        accountId: 'guest', custodianAccountId: 'installed', authentication: { kind: 'account', tokenEpoch: 0 },
+        accountEncryptionMode: 'plain', serverIdentityId: homeServerIdentityId, machineId: 'machine', installationId,
+        actionId: 'execution.run.start', admittedMachineRole: 'use', requestId: 'run-detached',
+        requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
+      } }),
+      credentials: credentialsFor('guest'), serverId, serverIdentityId: homeServerIdentityId, serverHttpBaseUrl: serverUrl,
+      isCurrent: async () => true,
+    }) : undefined;
+    if (requester === 'guest' && !admitted) throw new Error('Missing admitted Run requester');
+    let shared = true;
+    const askedAs: unknown[] = [];
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
+      if (new URL(String(url)).pathname !== TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1) throw new Error(`Unexpected Home write: ${url}`);
+      expect(body).toMatchObject({ teamIds: ['team'], resourceIds: ['resource-detached'], executionMachineId: 'machine' });
+      askedAs.push(options?.headers?.Authorization);
+      return { status: 200, data: { nextCursor: null, failures: [], resources: shared ? [{ id: 'resource-detached', teamId: 'team',
+        resourceRevision: 7, displayName: null, readiness: { kind: 'available' }, recoveryAction: null, mayBroker: false, mayReceiveDirect: true,
+        directMaterialState: 'current', sessionUsePolicy: 'personal_allowed', sourcePresentation: { kind: 'provider', provider: null }, providerModels: [] }] : [] } };
+    });
+    const delivered: string[] = [];
+    runtimeFactoryMock.createExecutionRunBridgeRuntime.mockReturnValue(createProviderHarness({
+      sendPrompt: (_runtimeId, prompt) => { delivered.push(prompt); } }).runtime);
+    const manager = new ExecutionRunHostBridge({ parentProvider: TEST_BACKEND_ID, cwd: directory, machineId: 'machine',
+      runtimeAccountId: 'installed', sendAcp: async () => {},
+      readModelWithdrawal: createDetachedRunModelWithdrawalReader(() => ({ token: credentialsFor('installed').token, serverId, serverHttpBaseUrl: serverUrl }), () => 'machine') });
+    try {
+      const { runId } = await manager.start({ sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: TEST_BACKEND_ID },
+        teamCredentialModel: { kind: 'team_credential_provider_model', resourceId: 'resource-detached', teamId: 'team', expectedResourceRevision: 7,
+          agentTargetKey: buildBackendTargetKeyV2({ kind: 'backend', backendId: TEST_BACKEND_ID }), modelId: 'model-detached' as never, deliveryMode: 'direct' },
+        permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'long_lived', ioMode: 'request_response',
+        ...(admitted ? { requesterExecutionAuthorization: admitted.authorization } : {}),
+        requesterWorkAttributionV1: { serverId, accountId: requester, machineId: 'machine', installationId } });
+      await expect(manager.send(runId, { message: 'Still shared.' })).resolves.toMatchObject({ ok: true });
+      shared = false;
+      await expect(manager.send(runId, { message: 'No longer shared.' })).resolves
+        .toMatchObject({ ok: false, errorCode: 'session_team_credential_binding_rejected' });
+      expect(delivered.join()).toContain('Still shared.');
+      expect(delivered.join()).not.toContain('No longer shared.');
+      // Whoever started the Run asks, never another person's computer for them.
+      const bearer = `Bearer ${credentialsFor(requester).token}`;
+      expect(askedAs).toEqual([bearer, bearer]);
+    } finally {
+      await manager.dispose();
+      await admitted?.dispose();
+      post.mockRestore();
     }
   });
 

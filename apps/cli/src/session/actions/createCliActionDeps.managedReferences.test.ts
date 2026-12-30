@@ -35,7 +35,7 @@ afterEach(async () => {
   for (const root of temporaryRoots.splice(0)) await rm(root, { recursive: true, force: true });
 });
 
-it.each(['destination', 'unavailable'] as const)('reviews current canonical machine references from the captured CLI Account before native Delete (%s Profile source)', async (profileSource) => {
+it.each(['destination', 'legacy', 'unavailable'] as const)('reviews current canonical machine references from the captured CLI Account before native Delete (%s Profile source)', async (profileSource) => {
   const requests: { method: string; origin: string; path: string }[] = [];
   const diagnostics = () => JSON.stringify({ profileSource, requests });
   const root = await mkdtemp(join(tmpdir(), 'happier-managed-reference-review-'));
@@ -97,10 +97,12 @@ it.each(['destination', 'unavailable'] as const)('reviews current canonical mach
     const parsedUrl = new URL(url);
     const path = parsedUrl.pathname;
     requests.push({ method: 'GET', origin: parsedUrl.origin, path });
-    if (path === '/v2/account/settings') return response({ version: 1, content: { t: 'plain', v: {
-      profiles: profileSource === 'destination' ? [{ artifactId: 'unrelated-profile-artifact' }]
-        : [{ artifactId: 'profile-artifact-a' }, { artifactId: 'unrelated-profile-artifact' }],
-    } } });
+    if (path === '/v2/account/settings') {
+      if (profileSource !== 'legacy') throw new Error('Settings unreachable');
+      return response({ version: 1, content: { t: 'plain', v: {
+        profiles: [{ artifactId: 'profile-artifact-a' }, { artifactId: 'unrelated-profile-artifact' }],
+      } } });
+    }
     if (path === '/v1/account/encryption/currentness') return response({ mode: 'plain', version: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
     if (path === '/v1/account/encryption') return response({ mode: 'plain', updatedAt: 1 });
@@ -148,6 +150,10 @@ it.each(['destination', 'unavailable'] as const)('reviews current canonical mach
       expect.objectContaining({ kind: 'workflow_assignment', id: 'workflow-assignment-a' })]) } });
   if (profileSource === 'unavailable') expect(preview).toMatchObject({ machineReferences: { unavailable: ['profiles'] } });
   expect(JSON.stringify(preview)).not.toContain('unrelated-');
+  const profileRequests = requests.map(request => request.path).filter(path =>
+    path === PROFILE_ROWS_ROUTE_V1 || path === '/v2/account/settings');
+  expect(profileRequests, diagnostics()).toEqual(profileSource === 'legacy'
+    ? [PROFILE_ROWS_ROUTE_V1, '/v2/account/settings'] : [PROFILE_ROWS_ROUTE_V1]);
   for (const [url, options] of network.mock.calls) {
     expect(new URL(url).origin, diagnostics()).toBe('https://home-a.example');
     expect(options?.headers).toMatchObject({ Authorization: `Bearer ${token}` });

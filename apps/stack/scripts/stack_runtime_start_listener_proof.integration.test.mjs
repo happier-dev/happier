@@ -59,12 +59,11 @@ async function waitForLogMatch(path, pattern, timeoutMs = 10_000) {
   assert.fail(`log ${path} did not match ${pattern}`);
 }
 
-test('runtime start proves its spawned listener after a loaded group-filtered discovery', async (t) => {
+test('runtime start proves that the listener is the process it started', async (t) => {
   if (process.platform === 'win32') return t.skip('process-group listener proof is POSIX-specific');
   const rootDir = stackRootDirFromMeta(import.meta.url);
   const fixture = await createStartableRuntimeSnapshotFixture(t, {
     stackName: 'runtime-spawned-listener-proof',
-    listenerDiscoveryMode: 'delayed-group-proof',
   });
   const env = {
     ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
@@ -72,7 +71,6 @@ test('runtime start proves its spawned listener after a loaded group-filtered di
     HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
     HAPPIER_STACK_STACK: fixture.stackName,
     HAPPIER_STACK_ENV_FILE: join(fixture.stackDir, 'env'),
-    ...fixture.listenerDiscoveryEnv,
   };
   const args = [
     join(rootDir, 'bin', 'hstack.mjs'),
@@ -86,45 +84,7 @@ test('runtime start proves its spawned listener after a loaded group-filtered di
     const runtimeState = await waitForRecordedServerPids(join(fixture.stackDir, 'stack.runtime.json'));
     assert.ok(Number(runtimeState?.processes?.serverPid) > 1);
     assert.equal(runtimeState.processes.serverPid, runtimeState.processes.serverWrapperPid);
-    const discoveryLog = await readFile(fixture.listenerDiscoveryLogPath, 'utf8');
-    assert.match(discoveryLog, /group:\d+/);
-  } finally {
-    await runNode([join(rootDir, 'bin', 'hstack.mjs'), 'stack', 'stop', fixture.stackName, '--yes'], {
-      cwd: rootDir,
-      env: { ...env, PATH: process.env.PATH },
-    });
-  }
-});
-
-test('runtime start retries a transient empty spawned-group listener observation', async (t) => {
-  if (process.platform === 'win32') return t.skip('process-group listener proof is POSIX-specific');
-  const rootDir = stackRootDirFromMeta(import.meta.url);
-  const fixture = await createStartableRuntimeSnapshotFixture(t, {
-    stackName: 'runtime-spawned-listener-transient-empty',
-    listenerDiscoveryMode: 'transient-empty-then-group-proof',
-  });
-  const env = {
-    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
-    HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
-    HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
-    HAPPIER_STACK_STACK: fixture.stackName,
-    HAPPIER_STACK_ENV_FILE: join(fixture.stackDir, 'env'),
-    ...fixture.listenerDiscoveryEnv,
-  };
-  const args = [
-    join(rootDir, 'bin', 'hstack.mjs'),
-    'stack', 'start', fixture.stackName, '--background', '--runtime', '--no-browser',
-  ];
-
-  const startRes = await runNode(args, { cwd: rootDir, env });
-  assert.equal(startRes.code, 0, `stdout:\n${startRes.stdout}\nstderr:\n${startRes.stderr}`);
-  try {
-    await waitForHealth(fixture.baseUrl);
-    const runtimeState = await waitForRecordedServerPids(join(fixture.stackDir, 'stack.runtime.json'));
-    assert.ok(Number(runtimeState?.processes?.serverPid) > 1);
-    const discoveryLog = await readFile(fixture.listenerDiscoveryLogPath, 'utf8');
-    assert.match(discoveryLog, /empty-group:\d+/);
-    assert.match(discoveryLog, /group:\d+/);
+    assert.equal(runtimeState.processes.serverPid, Number(await readFile(fixture.serverPidCapturePath, 'utf8')));
   } finally {
     await runNode([join(rootDir, 'bin', 'hstack.mjs'), 'stack', 'stop', fixture.stackName, '--yes'], {
       cwd: rootDir,
@@ -138,7 +98,7 @@ test('runtime start keeps a ready server when spawned and broad listener discove
   const rootDir = stackRootDirFromMeta(import.meta.url);
   const fixture = await createStartableRuntimeSnapshotFixture(t, {
     stackName: 'runtime-spawned-listener-inconclusive',
-    listenerDiscoveryMode: 'all-inconclusive-after-ready',
+    listenerOutsideGroup: true,
   });
   const env = {
     ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),

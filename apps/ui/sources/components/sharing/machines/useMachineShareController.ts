@@ -144,6 +144,7 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
     const nextMutationTokenRef = React.useRef(0);
     const postMutationLoadRef = React.useRef<Readonly<{ token: number; promise: Promise<boolean> }> | null>(null);
     const response = identity !== null && responseIdentity.current === identity ? state.response : null;
+    const isCustodian = response !== null && response.custodian.accountId === scope?.accountId;
     const groupLabelInputs = React.useMemo(() => response ? [
         ...response.grants.flatMap(row => row.principal.kind === 'group' && row.display.groupName !== undefined
             ? [{ id: row.principal.groupId, name: row.display.groupName }]
@@ -160,7 +161,7 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
         ? groupDisplayNames.get(source.principal.groupId) ?? null
         : source.displayName;
     const guestExecution = useMachineGuestExecution({ machineId, scope, execute, canManage: response?.canManage === true });
-    const hostsHome = useMachineHostsHome(scope?.serverId ?? null, machineId);
+    const hostsHome = useMachineHostsHome(scope?.serverId ?? null, machineId, isCustodian);
     // The grant confirmation is worded after commit; it reads the current placement, not a render-time copy.
     const trustRef = React.useRef({ guestExecution, hostsHome });
     trustRef.current = { guestExecution, hostsHome };
@@ -179,7 +180,7 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
             : t('machines.sharing.accessClass.firstUseBody', { machine: machineName,
                 owner: stateRef.current.response?.custodian.displayName || t('shareSheet.person') });
         else if (grant?.success && grant.data.level) {
-            const trust = describeMachineShareTrust(trustRef.current.guestExecution.placement, false, machineName,
+            const trust = describeMachineShareTrust(trustRef.current.guestExecution.placement, !isCustodian, machineName,
                 trustRef.current.guestExecution.isolation, trustRef.current.hostsHome);
             message = [[names.current.get(sessionAccessSubjectKey(grant.data.principal)) ?? t('shareSheet.person'), levelLabel(grant.data.level),
                 ...(grant.data.accessClass ? [`${t('machines.sharing.accessClass.grantLabel')}: ${accessClassLabel(grant.data.accessClass)}`] : [])].join(' · '),
@@ -329,7 +330,6 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
     for (const row of response?.grants ?? []) names.current.set(sessionAccessSubjectKey(row.principal), grantDisplayName(row) ?? principal(row.principal, null).displayName);
     const ownPrincipal = React.useMemo<PrincipalRefV1 | null>(() => scope ? ({ kind: 'account', accountId: scope.accountId }) : null, [scope?.accountId]);
     const ownKey = ownPrincipal ? sessionAccessSubjectKey(ownPrincipal) : null;
-    const isCustodian = response?.custodian.accountId === scope?.accountId;
     const canWrite = response?.canManage === true && state.phase === 'ready';
     const canLeave = response?.ownDirectGrant === true && !isCustodian && state.phase === 'ready';
 
@@ -387,7 +387,10 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
             // Keep the acknowledged intent visible until its authoritative projection is loaded;
             // clearing it first briefly displays the old level while the read is in flight.
             if (parsed.data.kind !== 'left' || parsed.data.effectiveAccess !== 'none') {
-                const inFlight = postMutationLoadRef.current?.token === mutationToken ? postMutationLoadRef.current : null;
+                // A grant wake can precede the recipient envelope write done by this Action.
+                const mayHavePreparedKeys = parsed.data.kind === 'saved' && parsed.data.canPrepareKeys === true;
+                const inFlight = !mayHavePreparedKeys && postMutationLoadRef.current?.token === mutationToken
+                    ? postMutationLoadRef.current : null;
                 postMutationLoadRef.current = null;
                 const alreadyLoaded = inFlight ? await inFlight.promise : false;
                 if (!alreadyLoaded && !lifetime.signal.aborted) {

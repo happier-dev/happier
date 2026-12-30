@@ -1,3 +1,4 @@
+import { createWorkflowCodeActionRequestIdV1 } from '@happier-dev/protocol/workflows/workflowSessionScopeV1';
 import type { ActionExecuteResult, ActionExecutorContext, ActionId } from '@happier-dev/protocol';
 import {
   ActionIdSchema,
@@ -6,19 +7,24 @@ import {
 } from '@happier-dev/protocol/actions/actionIds';
 import {
   ActionApprovalRequestCreatedResultSchema,
+  createActionExecuteFailureError,
   parseActionExecuteFailure,
   projectActionFailureCauseV1,
   type ActionFailureCauseV1,
 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { SessionToolsCallOutputV1Schema } from '@happier-dev/protocol/actions/specs/sessionTools';
+import { SessionToolsCallInputV1Schema, SessionToolsCallOutputV1Schema } from '@happier-dev/protocol/actions/specs/sessionTools';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
+import { describeSessionTool, projectSessionToolSearch } from '@/mcp/runtime/sessionToolActions';
 import type { SessionMcpCustomToolsBridge } from '@/mcp/runtime/sessionMcpToolsBridge';
+import { McpServerCatalogUnavailableError } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
 import type {
   ScriptToolConnection,
   ScriptToolOperation,
   ScriptToolResult,
 } from '@/codeMode/runCodeModeBroker';
+
+import { SessionToolsSearchInputV1Schema } from '@happier-dev/protocol/actions/specs/sessionTools';
 
 type WorkflowCodeActionExecutor = Readonly<{
   requestApprovalForAdmittedInvocation?: ReturnType<typeof import('@happier-dev/protocol')['createActionExecutor']>['requestApprovalForAdmittedInvocation'];
@@ -100,6 +106,23 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
   let openedMcpBrokerPromise: Promise<WorkflowCodeMcpBrokerHandle> | null = null;
   let closed = false;
   let approvalWaitObserver: ((waiting: boolean) => void) | undefined;
+  let approvalWaitDepth = 0;
+  let approvalStateProjection: Promise<void> | undefined;
+  const onApprovalStateChange = params.onApprovalStateChange;
+
+  const changeApprovalWait = (waiting: boolean, signal: AbortSignal) => {
+    const changed = waiting ? approvalWaitDepth++ === 0 : --approvalWaitDepth === 0;
+    if (changed) {
+      approvalWaitObserver?.(waiting);
+      if (onApprovalStateChange && (waiting || !signal.aborted)) {
+        // Write transitions in order. A failed projection cannot replace the tool result.
+        const state = waiting ? 'waiting_for_approval' : 'running';
+        approvalStateProjection = (approvalStateProjection ?? Promise.resolve())
+          .then(() => onApprovalStateChange(state)).catch(() => undefined);
+      }
+    }
+    return approvalStateProjection;
+  };
 
   const requestMcpApproval: WorkflowCodeMcpApprovalRequester = async ({ source, toolName, args, signal, execute }) => {
     signal.throwIfAborted();
@@ -111,13 +134,6 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
       ? `${params.context.actionRequestId}:mcp:${++callSequence}` : undefined;
     let stateProjection: Promise<void> | undefined;
     let waiting = false;
-    const projectApprovalState = (state: 'waiting_for_approval' | 'running') => {
-      if (!params.onApprovalStateChange) return;
-      // Queue running after persisted waiting. A failed projection cannot replace
-      // the admitted tool's result; attach its rejection handler immediately.
-      stateProjection = (stateProjection ?? Promise.resolve())
-        .then(() => params.onApprovalStateChange!(state)).catch(() => undefined);
-    };
     const callContext: ActionExecutorContext = { ...params.context,
       ...(callActionRequestId ? { actionRequestId: callActionRequestId } : {}), signal,
       operationOwnerUpdate: {
@@ -125,34 +141,30 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
           params.context.operationOwnerUpdate?.update(update);
           if (update.progress?.phase === 'waiting_for_approval' && !waiting) {
             waiting = true;
-            approvalWaitObserver?.(true);
-            projectApprovalState('waiting_for_approval');
+            stateProjection = changeApprovalWait(true, signal);
           } else if (update.progress && Object.keys(update.progress).length === 0 && waiting) {
             waiting = false;
-            approvalWaitObserver?.(false);
-            if (!signal.aborted) projectApprovalState('running');
+            stateProjection = changeApprovalWait(false, signal);
           }
         },
       },
     };
-    const normalizedArgs = args && typeof args === 'object' && !Array.isArray(args)
-      ? args as Record<string, unknown> : {};
     try {
       const observed = await requestApproval({ actionId: SESSION_TOOLS_CALL_ACTION_ID_V1,
-        input: { source, tool: toolName, args: normalizedArgs }, context: callContext,
+        input: { source, tool: toolName, args }, context: callContext,
         execute: async () => { await stateProjection; return await execute(); } });
       if (!observed.ok) return { ok: false, errorCode: observed.errorCode, error: observed.error,
         ...(observed.details === undefined ? {} : { details: observed.details }),
         ...('failureCause' in observed && observed.failureCause ? { failureCause: observed.failureCause } : {}) };
       const output = SessionToolsCallOutputV1Schema.parse(observed.result);
-      return output.ok ? output : { ok: false, errorCode: output.errorCode, error: output.errorCode,
+      return output.ok ? output : { ok: false, errorCode: output.errorCode, error: output.signInMessage ?? output.errorCode,
         ...(output.refusalCause ? { failureCause: output.refusalCause } : {}) };
     } catch (error) {
       signal.throwIfAborted();
       return { ok: false, errorCode: 'approval_failed', error: error instanceof Error ? error.message : String(error),
         failureCause: projectActionFailureCauseV1(error, SESSION_TOOLS_CALL_ACTION_ID_V1) };
     } finally {
-      if (waiting) approvalWaitObserver?.(false);
+      if (waiting) stateProjection = changeApprovalWait(false, signal);
       await stateProjection;
     }
   };
@@ -173,6 +185,9 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
     return await openedMcpBrokerPromise.then(handle => handle.bridge, (error: unknown): WorkflowCodeMcpBrokerFailure => {
       const refusal = parseActionExecuteFailure(error);
       if (refusal) return { failure: toScriptToolFailure(refusal) };
+      if (error instanceof McpServerCatalogUnavailableError) {
+        return { failure: { ok: false, errorCode: error.code, error: error.message, details: { reason: error.reason } } };
+      }
       if (isPluginError(error)) return { failure: { ok: false, errorCode: error.code, error: error.message,
         failureCause: projectActionFailureCauseV1(error, SESSION_TOOLS_CALL_ACTION_ID_V1) } };
       throw error;
@@ -185,7 +200,7 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
     signal: AbortSignal,
   ): Promise<ScriptToolResult> => {
     const callActionRequestId = typeof params.context.actionRequestId === 'string' && params.context.actionRequestId.length > 0
-      ? `${params.context.actionRequestId}:call:${++callSequence}`
+      ? createWorkflowCodeActionRequestIdV1(params.context.actionRequestId, ++callSequence)
       : undefined;
     const callContext: ActionExecutorContext = {
       ...params.context,
@@ -223,9 +238,9 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
             error: 'Action requires approval, but approval observation is unavailable.',
           };
         }
-        approvalWaitObserver?.(true);
+        const waitingProjection = changeApprovalWait(true, signal);
         try {
-          await params.onApprovalStateChange?.('waiting_for_approval').catch(() => undefined);
+          await waitingProjection;
           const observed = await params.observeApproval({
             artifactId: approval.data.artifactId,
             actionRequestId: callActionRequestId ?? approval.data.artifactId,
@@ -235,10 +250,7 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
           signal.throwIfAborted();
           return toScriptToolResult(observed);
         } finally {
-          approvalWaitObserver?.(false);
-          if (!signal.aborted) {
-            await params.onApprovalStateChange?.('running').catch(() => undefined);
-          }
+          await changeApprovalWait(false, signal);
         }
       }
       return toScriptToolResult(outcome);
@@ -265,51 +277,25 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
     ): Promise<ScriptToolResult> => {
       signal.throwIfAborted();
       if (operation === 'search') {
-        const sourceFilter = typeof input.source === 'string' ? input.source.trim() || null : null;
-        const action = runAction('action.spec.search', input, signal);
-        const bridgeOpening = sourceFilter === 'happier' ? null : resolveMcpBridge(signal).catch(() => null);
-        const actionOutcome = await action;
-        const broker = await bridgeOpening;
+        const sourceFilter = typeof input.source === 'string' ? input.source.trim() || undefined : undefined;
+        const search = SessionToolsSearchInputV1Schema.safeParse({ query: input.query, limit: input.limit });
+        if (!search.success) {
+          return { ok: false, errorCode: 'invalid_parameters', error: 'Invalid tool search input.' };
+        }
+        const action = !sourceFilter || sourceFilter === 'happier'
+          ? runAction('action.spec.search', { ...search.data, limit: null }, signal)
+          : null;
+        const brokerOpening = sourceFilter === 'happier' ? null : resolveMcpBridge(signal).catch(() => null);
+        const [actionOutcome, broker] = await Promise.all([action, brokerOpening]);
+        if (actionOutcome && !actionOutcome.ok && actionOutcome.errorCode === 'cancelled') return actionOutcome;
         const refusal = broker && 'failure' in broker ? broker.failure : null;
         if (sourceFilter && refusal) return refusal;
         const custom = broker && !('failure' in broker)
-          ? await broker.list(signal)
-          : refusal
-            ? { tools: [], warnings: [{ source: 'mcp', error: refusal.errorCode }] }
-            : sourceFilter === 'happier' && (params.mcpBridge || params.openMcpBroker)
-              ? { tools: [], warnings: [] }
-              : null;
-        if (!custom) return actionOutcome;
-        const query = typeof input.query === 'string' ? input.query.trim().toLowerCase() : '';
-        const matchedMcpTools = custom.tools
-          .filter((tool) => !sourceFilter || tool.source === sourceFilter)
-          .filter((tool) => {
-            if (!query) return true;
-            const hay = `${tool.source}/${tool.name} ${tool.description ?? ''}`.toLowerCase();
-            return hay.includes(query);
-          })
-          .map((tool) => ({
-            id: `${tool.source}/${tool.name}`,
-            source: tool.source,
-            tool: tool.name,
-            ...(tool.description ? { description: tool.description } : {}),
-          }));
-        if (!actionOutcome.ok) {
-          return matchedMcpTools.length > 0
-            ? { ok: true, result: { tools: matchedMcpTools, ...(custom.warnings.length > 0 ? { warnings: [...custom.warnings] } : {}) } }
-            : actionOutcome;
-        }
-        const base = actionOutcome.result && typeof actionOutcome.result === 'object' && !Array.isArray(actionOutcome.result)
-          ? actionOutcome.result as Record<string, unknown>
-          : {};
-        return {
-          ok: true,
-          result: {
-            ...base,
-            mcpTools: matchedMcpTools,
-            ...(custom.warnings.length > 0 ? { warnings: [...custom.warnings] } : {}),
-          },
-        };
+          ? await broker.list(signal, sourceFilter)
+          : { tools: [], warnings: refusal ? [{ source: 'mcp', error: refusal.errorCode }] : [] };
+        const result = projectSessionToolSearch(search.data, actionOutcome?.ok ? actionOutcome.result : undefined, custom);
+        if (actionOutcome && !actionOutcome.ok && result.tools.length === 0) return actionOutcome;
+        return { ok: true, result };
       }
       if (operation === 'describe') {
         const rawTool = typeof input.tool === 'string' ? input.tool : typeof input.id === 'string' ? input.id : '';
@@ -324,38 +310,44 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
         if (!tool) {
           return { ok: false, errorCode: 'invalid_parameters', error: 'Tool identifier is required.' };
         }
-        if (source === 'happier') {
-          return await runAction('action.spec.get', { id: tool }, signal);
-        }
-        const bridge = await resolveMcpBridge(signal).catch(() => null);
+        const bridge = source === 'happier' ? null : await resolveMcpBridge(signal).catch(() => null);
         if (bridge && 'failure' in bridge) return bridge.failure;
-        if (bridge?.describe) {
-          const described = await bridge.describe(source, tool, signal);
-          if (!described) {
-            return { ok: false, errorCode: 'unknown_tool', error: `Unknown MCP tool "${source}/${tool}".` };
-          }
-          return {
-            ok: true,
-            result: {
-              id: `${source}/${tool}`,
-              source,
-              tool,
-              ...(described.description ? { description: described.description } : {}),
-              inputSchema: described.inputSchema ?? { type: 'object' },
-            },
-          };
+        if (source !== 'happier' && !bridge?.describe) {
+          return await runAction(SESSION_TOOLS_DESCRIBE_ACTION_ID_V1, { source, tool }, signal);
         }
-        return await runAction(SESSION_TOOLS_DESCRIBE_ACTION_ID_V1, { source, tool }, signal);
+        try {
+          return { ok: true, result: await describeSessionTool({ source, tool }, {
+            signal,
+            readAction: async args => {
+              const outcome = await runAction('action.spec.get', args, signal);
+              if (!outcome.ok) throw createActionExecuteFailureError(outcome);
+              return outcome.result;
+            },
+            describeCustom: bridge?.describe,
+          }) };
+        } catch (error) {
+          signal.throwIfAborted();
+          const refusal = parseActionExecuteFailure(error);
+          if (refusal) return toScriptToolFailure(refusal);
+          if (error instanceof Error && 'code' in error && error.code === 'unknown_tool') {
+            return { ok: false, errorCode: 'unknown_tool', error: error.message };
+          }
+          throw error;
+        }
       }
       const source = typeof input.source === 'string' ? input.source : 'happier';
       const tool = typeof input.tool === 'string' ? input.tool : '';
-      const args = input.args ?? {};
       if (!tool) {
         return { ok: false, errorCode: 'invalid_parameters', error: 'Tool name is required.' };
       }
       if (source === 'happier') {
-        return await runAction(tool, args, signal);
+        return await runAction(tool, input.args ?? {}, signal);
       }
+      const call = SessionToolsCallInputV1Schema.safeParse({ source, tool, args: input.args });
+      if (!call.success) {
+        return { ok: false, errorCode: 'invalid_parameters', error: 'MCP tool arguments must be a JSON object.' };
+      }
+      const { args = {} } = call.data;
       const bridge = await resolveMcpBridge(signal).catch((error: unknown): WorkflowCodeMcpBrokerFailure => ({
         failure: { ok: false, errorCode: 'mcp_broker_unavailable', error: error instanceof Error ? error.message : String(error) },
       }));
@@ -371,7 +363,7 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
         const outcome = await bridge.call({
           source,
           toolName: tool,
-          args: args && typeof args === 'object' && !Array.isArray(args) ? args as Record<string, unknown> : {},
+          args,
           ...(requesterAccountId ? { requesterAccountId } : {}),
         }, signal);
         return outcome.ok
@@ -388,7 +380,7 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
         : {
             ok: false,
             errorCode: parsed.data.errorCode,
-            error: parsed.data.errorCode,
+            error: parsed.data.signInMessage ?? parsed.data.errorCode,
             ...(parsed.data.refusalCause ? { failureCause: parsed.data.refusalCause } : {}),
           };
     },

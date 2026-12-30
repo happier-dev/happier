@@ -7,10 +7,11 @@ import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { InputTypePickerHostContext } from './InputTypePickerHostProvider';
 import { usageDimensionLabel } from '@/sync/domains/usage/usageLabels';
 import { localizeBuiltinInputLabel } from '@/text/builtinInputPrompts';
+import { t } from '@/text';
 import { UsageQuerySchema } from '@happier-dev/protocol/inputs/usageQuery';
 import { formatUsageCalendarPeriod } from '@/sync/domains/usage/usageCalendarPresentation';
 import type { PublicActionResultById } from '@happier-dev/protocol/actions/actionSpecs';
-import { EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID } from '@happier-dev/protocol/inputs/inputTypes';
+import { EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, inputTypeOptionsSourceId, SESSION_ID_INPUT_OPTIONS_SOURCE_ID, UNTITLED_SESSION_OPTION_LABEL } from '@happier-dev/protocol/inputs/inputTypes';
 import { resolveExecutionRunTitle } from '@/components/sessions/runs/resolveExecutionRunTitle';
 import { readExecutionRunAgentActivityStatus, resolveAgentActivityStatusPresentation } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
@@ -45,6 +46,9 @@ export function buildSessionActionFieldOptionsResolver(lists: SessionActionField
                     description: [status, formatRelativeTime(run.startedAtMs), run.machineLabel].filter(Boolean).join(' · ') };
             })];
         }
+        if (source === 'sessions' || source === SESSION_ID_INPUT_OPTIONS_SOURCE_ID
+            || source === inputTypeOptionsSourceId({ hostType: 'usageQuery', field: 'session' })) return [source, options.map(option =>
+            option.label === UNTITLED_SESSION_OPTION_LABEL ? { ...option, label: t('session.untitled') } : option)];
         if (source === 'usage.query.breakdown') return [source, options.map(option => ({ ...option, label: localizeBuiltinInputLabel(option.label) }))];
         // The Period's choices read as the Usage page names them; a custom range reads as its dates.
         if (source === 'usage.query.period') return [source, options.map(option => {

@@ -50,14 +50,15 @@ describe('browser capabilities payload', () => {
 
     expect(result?.success).toBe(true);
 
-    const invalid = mod?.BrowserCapabilitiesSchema.safeParse({
+    const unknown = mod?.BrowserCapabilitiesSchema.safeParse({
       viewTargets: {
         enabled: true,
-        supportedTargetKinds: ['rawCdp'],
+        supportedTargetKinds: ['rawCdp', 'externalUrl'],
       },
     });
 
-    expect(invalid?.success).toBe(false);
+    // Left out, not refused: a newer Home's new kind must not make the whole Home unreadable.
+    expect(unknown?.data?.viewTargets.supportedTargetKinds).toEqual(['externalUrl']);
   });
 
   it('ignores future top-level browser capability sections without rejecting the feature payload', async () => {

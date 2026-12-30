@@ -3,6 +3,7 @@ import { z } from 'zod/mini';
 import { AcpConfigOptionOverridesV1Schema } from '@happier-dev/protocol/sessions/metadata/overrides';
 import { BackendTargetRefV2InputSchema } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ExecutionRunIntentSchema } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import { ExecutionRunStartActionRequestSchema } from '@happier-dev/protocol/actions/specs/executionRuns';
 import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { SpawnConfigOptionValueSchema, findSpawnConfigOptionAliasConflicts, mergeSpawnConfigOptionAliases } from '@happier-dev/protocol/actions/sessionSpawnConfigOptions';
 import { normalizeConnectedServiceSelectionInput } from '@happier-dev/protocol/connect/normalizeConnectedServiceSelectionInput';
@@ -34,6 +35,8 @@ export const executionRunStartToolInputSchema = lazyZodSchema(() => z.looseObjec
   retentionPolicy: z.optional(z.enum(['ephemeral', 'resumable'])),
   runClass: z.optional(z.enum(['bounded', 'long_lived'])),
   ioMode: z.optional(z.enum(['request_response', 'streaming'])),
+  waitForCompletion: ExecutionRunStartActionRequestSchema.shape.waitForCompletion,
+  waitTimeoutSeconds: ExecutionRunStartActionRequestSchema.shape.waitTimeoutSeconds,
   connectedServices: z.optional(z.unknown()),
   modelId: z.optional(z.string().check(z.minLength(1))),
   sessionConfigOptionOverrides: z.optional(AcpConfigOptionOverridesV1Schema),
@@ -50,11 +53,14 @@ export const executionRunStartToolInputSchema = lazyZodSchema(() => z.looseObjec
   }
 })));
 
+type ExecutionRunStartToolRequest = z.infer<typeof ExecutionRunStartRequestSchema>
+  & Pick<z.infer<typeof ExecutionRunStartActionRequestSchema>, 'waitForCompletion' | 'waitTimeoutSeconds'>;
+
 export function normalizeExecutionRunStartToolInput(params: Readonly<{
   sessionId?: string;
   args: unknown;
 }>):
-  | Readonly<{ ok: true; request: z.infer<typeof ExecutionRunStartRequestSchema> }>
+  | Readonly<{ ok: true; request: ExecutionRunStartToolRequest }>
   | Readonly<{ ok: false; errorCode: 'invalid_parameters' | 'execution_run_not_allowed'; error: string; details?: unknown }> {
   const parsed = executionRunStartToolInputSchema.safeParse(params.args ?? {});
   if (!parsed.success) {
@@ -74,21 +80,13 @@ export function normalizeExecutionRunStartToolInput(params: Readonly<{
     agentId: String(parsed.data.backendId ?? '').trim(),
   };
 
-  // Validate the optional connected-services selection at this ONE boundary via the SAME normalizer
-  // the canonical action path uses — accepts the agent-friendly simple string / array / full object
-  // forms. A malformed selection is a bad parameter, not an unparseable action payload; the two
-  // contracts must stay identical.
-  let connectedServices: unknown;
-  if (typeof parsed.data.connectedServices !== 'undefined') {
-    const normalized = normalizeConnectedServiceSelectionInput(parsed.data.connectedServices);
-    if (!normalized.ok) {
-      return {
-        ok: false,
-        errorCode: 'invalid_parameters',
-        error: 'Invalid connected-services selection',
-      };
-    }
-    connectedServices = normalized.bindings;
+  const connectedServices = normalizeConnectedServiceSelectionInput(parsed.data.connectedServices);
+  if (!connectedServices.ok) {
+    return {
+      ok: false,
+      errorCode: 'invalid_parameters',
+      error: 'Invalid connected-services selection',
+    };
   }
 
   // Merge the `configOptions` shorthand into the canonical `sessionConfigOptionOverrides` (reasoning
@@ -118,7 +116,9 @@ export function normalizeExecutionRunStartToolInput(params: Readonly<{
     ...(typeof parsed.data.initialContextMode !== 'undefined' ? { initialContextMode: parsed.data.initialContextMode } : {}),
     ...(typeof parsed.data.resumeHandle !== 'undefined' ? { resumeHandle: parsed.data.resumeHandle } : {}),
     ...(typeof parsed.data.replay !== 'undefined' ? { replay: parsed.data.replay } : {}),
-    ...(connectedServices !== undefined ? { connectedServices } : {}),
+    ...(connectedServices.bindings !== undefined ? { connectedServices: connectedServices.bindings } : {}),
+    ...(connectedServices.defaultServiceIds.length > 0
+      ? { connectedServicesDefaultServiceIds: connectedServices.defaultServiceIds } : {}),
     ...(typeof parsed.data.modelId === 'string' ? { modelId: parsed.data.modelId } : {}),
     ...(sessionConfigOptionOverrides ? { sessionConfigOptionOverrides } : {}),
   });
@@ -128,6 +128,10 @@ export function normalizeExecutionRunStartToolInput(params: Readonly<{
 
   return {
     ok: true,
-    request: request.data,
+    request: {
+      ...request.data,
+      ...(parsed.data.waitForCompletion === undefined ? {} : { waitForCompletion: parsed.data.waitForCompletion }),
+      ...(parsed.data.waitTimeoutSeconds === undefined ? {} : { waitTimeoutSeconds: parsed.data.waitTimeoutSeconds }),
+    },
   };
 }

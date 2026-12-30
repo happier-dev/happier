@@ -2,11 +2,11 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { storage } from '@/sync/domains/state/storage';
 import { isSessionRetiredForServer } from '@/sync/store/domains/sessions';
 import { resolveVoiceAgentRunBackendId } from '@happier-dev/protocol/voice/voiceAgentRunMetadataV1';
-import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import type { VoiceAgentHandle } from '@/voice/agent/types';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { isVoiceAgentNotFoundError } from '@/voice/agent/voiceAgentErrorGuards';
 import { readPersistedVoiceConversationRuntimeState } from '@/voice/binding/voiceConversationBindingPersistence';
+import { readPersistentVoiceTranscriptEpoch } from '@/voice/persistence/voiceTranscriptMemory';
 import {
   sessionExecutionRunGet,
   sessionExecutionRunList,
@@ -16,7 +16,7 @@ import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString'
 import { createAbortRacer } from '@/voice/agent/voiceAgentAbort';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createRpcCallError, readRpcErrorCode } from '@/sync/runtime/rpcErrors';
-import { reconcileUnavailableVoiceRunStop, VoiceRunStopUnconfirmedError } from './voiceRunStopReconciliation';
+import { readRefusedVoiceRunEnd, observeVoiceRunEnd, readVoiceRunState, VoiceRunStopUnconfirmedError } from './voiceRunStopReconciliation';
 import {
   clearVoiceAgentRunMetadata,
   persistVoiceAgentRunMetadata,
@@ -37,6 +37,7 @@ export function createVoiceRunRecovery(
   appendAutomaticUiContextUpdate: (sessionId: string, update: string) => void;
   commit: (sessionId: string) => Promise<string>;
   ensureRunning: (sessionId: string) => Promise<void>;
+  reconcileRunForRetry: (sessionId: string) => Promise<void>;
   getVoiceAgentHandle: (sessionId: string) => Promise<VoiceAgentHandle>;
   isActive: (sessionId: string) => boolean;
   resetCachedHandle: (sessionId: string) => void;
@@ -81,6 +82,20 @@ export function createVoiceRunRecovery(
     args.onHandleChanged?.(sessionId, undefined);
   };
 
+  const reconcileRunForRetry = async (sessionId: string): Promise<void> => {
+    const handle = args.voiceAgentBySessionId.get(sessionId);
+    if (!handle) return;
+    const { accountLifetime, signal } = handle;
+    const [transcriptEpoch, state] = await Promise.all([
+      readPersistentVoiceTranscriptEpoch({ accountLifetime, signal }),
+      readVoiceRunState({ accountLifetime, signal, rpcSessionId: handle.rpcSessionId, runId: handle.voiceAgentId }),
+    ]);
+    if (transcriptEpoch === handle.transcriptEpoch && state === 'running') return;
+    if (args.voiceAgentBySessionId.get(sessionId) !== handle) return;
+    resetCachedHandle(sessionId);
+    await getVoiceAgentHandle(sessionId);
+  };
+
   const releaseCachedState = (sessionId: string): void => {
     args.voiceAgentInitBySessionId.delete(sessionId);
     resetCachedHandle(sessionId);
@@ -90,8 +105,10 @@ export function createVoiceRunRecovery(
   };
 
   const commit = async (sessionId: string): Promise<string> => {
+    let lastHandle: VoiceAgentHandle | null = null;
     const commitWithHandle = async () => {
       const handle = await getVoiceAgentHandle(sessionId);
+      lastHandle = handle;
       const response = await handle.client.commit({
         sessionId: handle.rpcSessionId,
         voiceAgentId: handle.voiceAgentId,
@@ -129,9 +146,7 @@ export function createVoiceRunRecovery(
     try {
       return await commitWithHandle();
     } catch (error) {
-      if (!isVoiceAgentNotFoundError(error)) {
-        throw error;
-      }
+      if (await readRefusedVoiceRunEnd(error, lastHandle) !== 'gone') throw error;
       resetCachedHandle(sessionId);
       return await commitWithHandle();
     }
@@ -186,7 +201,7 @@ export function createVoiceRunRecovery(
       };
       const reconcileStopFailure = async (error: unknown, rpcSessionId: string, runId: string): Promise<void> => {
         if (readRpcErrorCode(error) === 'target_unavailable') {
-          const target = await reconcileUnavailableVoiceRunStop({ accountLifetime, rpcSessionId, runId, signal });
+          const target = await observeVoiceRunEnd({ accountLifetime, rpcSessionId, runId, signal });
           if (target === 'unreachable') unconfirmedStop ??= new VoiceRunStopUnconfirmedError(rpcSessionId, runId, error);
           return;
         }
@@ -195,12 +210,7 @@ export function createVoiceRunRecovery(
           // Account/Run observation, never the refusal code alone, settles
           // this client's retirement barrier. Host resource cleanup remains
           // with the execution owner.
-          const observed = await sessionExecutionRunGet(
-            rpcSessionId, { runId, includeStructured: false }, runOptions,
-          ).catch(() => null);
-          caller.throwIfAborted();
-          if (observed && 'run' in observed && observed.run.runId === runId
-            && isExecutionRunTerminalStatus(observed.run.status)) return;
+          if (await observeVoiceRunEnd({ accountLifetime, rpcSessionId, runId, signal }) !== 'unreachable') return;
         }
         cleanupFailure(error);
       };
@@ -338,6 +348,7 @@ export function createVoiceRunRecovery(
     ensureRunning: async (sessionId: string) => {
       await getVoiceAgentHandle(sessionId);
     },
+    reconcileRunForRetry,
     getVoiceAgentHandle,
     isActive: (sessionId: string) => args.voiceAgentBySessionId.has(sessionId),
     resetCachedHandle,

@@ -230,6 +230,7 @@ export class ConnectedServiceRuntimeRegistry {
           connectedServicesBindingsRaw: currentForSession.connectedServicesBindingsRaw,
           connectedServiceSelectionsEnv: currentForSession.connectedServiceSelectionsEnv,
           agentLaunchMaterials: currentForSession.agentLaunchMaterials,
+          agentLaunchTarget: currentForSession.agentLaunchTarget,
           materializationKey: currentForSession.materializationKey,
           connectedServiceMaterializationIdentityV1:
             currentForSession.connectedServiceMaterializationIdentityV1,
@@ -307,15 +308,17 @@ export class ConnectedServiceRuntimeRegistry {
     return existing.target;
   }
 
-  /** Updates the named Session's target on that process, else the process's only target. */
+  /** Updates a Session or spawn's own target, using the process slot for unattributed updates. */
   public updateTarget(input: ConnectedServiceRuntimeTargetUpdate): ConnectedServiceRuntimeTarget | null {
     const sessionId = normalizeString(input.sessionId);
-    const existing = (sessionId ? this.getIndexedSessionTarget(input.pid, sessionId) : null)
-      ?? this.getIndexedForProcess(input.pid);
+    const spawnTrackingKey = normalizeString(input.spawnTrackingKey) ?? undefined;
+    const existing = sessionId || spawnTrackingKey
+      ? this.getSessionTarget(input.pid, sessionId, spawnTrackingKey)
+      : this.getByPid(input.pid);
     if (!existing) return null;
-    const target = this.writeTarget(input.pid, input, existing.target);
+    const target = this.writeTarget(input.pid, input, existing);
     if (input.connectedServicesBindingsRaw === null) this.exactApplicationLineageByTarget.delete(target);
-    if (target !== existing.target) this.notifyTargetRegistration(target);
+    if (target !== existing) this.notifyTargetRegistration(target);
     return target;
   }
 
@@ -860,7 +863,8 @@ export class ConnectedServiceRuntimeRegistry {
       : previous?.runtimeIdentityKey === runtimeIdentityKey ? previous.agentLaunchMaterials : undefined;
     const agentLaunchTarget = patch.agentLaunchMaterials ? { runtimeHome: patch.agentLaunchMaterials.runtimeHome,
       ...(patch.agentLaunchMaterials.memberIdentity ? { memberIdentity: patch.agentLaunchMaterials.memberIdentity } : {}) }
-      : previous?.agentId === agentId && previous.materializationKey === materializationKey ? previous.agentLaunchTarget : undefined;
+      : patch.agentLaunchTarget ?? (previous?.agentId === agentId && previous.materializationKey === materializationKey
+        ? previous.agentLaunchTarget : undefined);
     const base = {
       pid,
       agentId,

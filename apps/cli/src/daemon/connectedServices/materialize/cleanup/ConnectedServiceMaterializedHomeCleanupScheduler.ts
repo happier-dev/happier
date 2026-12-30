@@ -391,12 +391,7 @@ export class ConnectedServiceMaterializedHomeCleanupScheduler {
 
   async #isRetainedIdentityTarget(target: MaterializedHomeCleanupTarget): Promise<boolean> {
     if (target.targetKind === 'attempt_root') return false;
-    const retainedSnapshot = await this.#readRetainedSegments();
-    if (retainedSnapshot.identityDeletionAuthority !== 'confirmed') return true;
-    const referenced = retainedSnapshot.retainedKeys.has(target.segment)
-      || target.targetKind === 'identity_root' && retainedSnapshot.retainedSegments.has(target.segment);
-    if (referenced) return true;
-    return await runFileOperationWithTimeout({
+    const hasResumeState = await runFileOperationWithTimeout({
       operation: 'readResumeState', path: target.path, timeoutMs: this.#fileOperationTimeoutMs,
       run: async () => {
         if (await hasLocalConnectedServiceResumeState(target.path)) return true;
@@ -411,6 +406,11 @@ export class ConnectedServiceMaterializedHomeCleanupScheduler {
         return false;
       },
     });
+    if (hasResumeState) return true;
+    const retainedSnapshot = await this.#readRetainedSegments();
+    if (retainedSnapshot.identityDeletionAuthority !== 'confirmed') return true;
+    return retainedSnapshot.retainedKeys.has(target.segment)
+      || target.targetKind === 'identity_root' && retainedSnapshot.retainedSegments.has(target.segment);
   }
 
   async #removeTarget(target: MaterializedHomeCleanupTarget): Promise<ConnectedServiceMaterializedHomeCleanupResult> {

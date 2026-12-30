@@ -55,6 +55,7 @@ export function EnvironmentGlance(
     /** A configured copy outside the Session opens its Session instead of a pane beside the chat. */
     onOpenPane?: (paneId: string) => void;
     measurementOnly: boolean;
+    readEnabled?: boolean;
     testID: string;
   }>,
 ) {
@@ -63,7 +64,8 @@ export function EnvironmentGlance(
     props.sessionId,
     props.serverId,
   );
-  const machineName = useSessionMachineName(props.sessionId, props.serverId);
+  const readEnabled = !props.measurementOnly && props.readEnabled !== false;
+  const machineName = useSessionMachineName(props.sessionId, props.serverId, readEnabled);
   // The Session's folder is an owner fact: read it where Session Info does (layout 1 keeps it in the owner view).
   const ownerMetadata = readSessionOwnerMetadataView(props.session);
   const path = ownerMetadata?.path ?? null;

@@ -38,7 +38,7 @@ export function readGuestCliFacts(machine: Pick<Machine, 'managedMachineRef' | '
         ? { arch: machine.metadata?.arch ?? null, happyLibDir: machine.metadata?.happyLibDir ?? null } : null;
 }
 
-function resolveHomeOffer(machine: Pick<MachineCliUpdateFact, 'platform' | 'happyCliVersion' | 'guestCli'>, home: HomeGuestCliFacts | null | undefined) {
+export function resolveHomeOffer(machine: Pick<MachineCliUpdateFact, 'platform' | 'happyCliVersion' | 'guestCli'>, home: HomeGuestCliFacts | null | undefined) {
     const offer = home && machine.guestCli ? readHomeGuestCliOfferV1(home, { os: machine.platform, arch: machine.guestCli.arch }) : undefined;
     const running = offer && compareHomeGuestCliV1({ happyLibDir: machine.guestCli?.happyLibDir, happyCliVersion: machine.happyCliVersion }, offer);
     return running ? { state: running === 'older' ? 'available' as const : 'upToDate' as const, version: offer.version } : null;
@@ -84,6 +84,7 @@ export function buildRemoteMachineUpdateFacts(
     snapshots: ReadonlyMap<string, MachineCapabilitiesSnapshot | null>,
     accountScope: ServerAccountScope | null,
     home?: HomeGuestCliFacts | null,
+    enrolledOnly = false,
 ): RemoteMachineUpdateFacts[] {
     const result: RemoteMachineUpdateFacts[] = [];
     // The one owner of names shown together: two machines that share a name get "· f98b".
@@ -91,7 +92,7 @@ export function buildRemoteMachineUpdateFacts(
     for (const machine of machines) {
         if (machine.id === thisMachineId) continue;
         const fleetPresence = resolveMachineFleetPresence(accountScope, machine);
-        if (!hasRemoteMachineUpdateItems(Boolean(machine.metadata), fleetPresence)) continue;
+        if (!enrolledOnly && !hasRemoteMachineUpdateItems(Boolean(machine.metadata), fleetPresence)) continue;
         const online = fleetPresence.online;
         const executionEligible = isMachineSelectableForFleet(accountScope, machine);
         const { cliItem, lastUpdateSignature, executionOnline } = buildRemoteMachineUpdateItem({ id: machine.id, online, executionEligible,

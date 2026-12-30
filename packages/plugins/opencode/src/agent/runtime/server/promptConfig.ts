@@ -49,24 +49,37 @@ function readPromptModel(update: Readonly<Record<string, unknown>>): Readonly<{
 
 export function projectOpenCodeSessionConfiguration(
   configuration: Readonly<{
-    mode?: Readonly<{ value: string | null }>;
-    model: Readonly<{ value: string | null }>;
-    options: Readonly<Record<string, Readonly<{ value: unknown }>>>;
+    mode?: Readonly<{ value: string | null; updatedAtMs: number }>;
+    model: Readonly<{ value: string | null; updatedAtMs: number }>;
+    permissionIntent?: Readonly<{ updatedAtMs: number }>;
+    options: Readonly<Record<string, Readonly<{ value: unknown; updatedAtMs: number }>>>;
   }>,
+  isV2Update = false,
 ): Readonly<{
   updates: readonly Readonly<Record<string, unknown>>[];
   changed: readonly string[];
 }> {
   const promptOptions = Object.entries(configuration.options).filter(
-    ([id]) => id !== 'opencodeBackendMode' && id !== 'opencodeCliGeneration',
+    ([id]) => id !== 'opencodeBackendMode' && id !== 'opencodeCliGeneration' && id !== 'opencodeServerBaseUrl',
   );
+  const modelId = normalizeString(configuration.model.value);
+  const followsAutomaticModel = !modelId || modelId === 'default';
+  // Live updates include saved options. An earlier effort is not a new
+  // request to refine OpenCode's automatic selection.
+  const newestUpdate = isV2Update && followsAutomaticModel
+    ? Math.max(configuration.mode?.updatedAtMs ?? 0, configuration.model.updatedAtMs,
+        configuration.permissionIntent?.updatedAtMs ?? 0, ...promptOptions.map(([, option]) => option.updatedAtMs))
+    : 0;
+  const effort = promptOptions.filter(([id, option]) =>
+    VARIANT_CONFIG_OPTION_IDS.has(id) && normalizeString(option.value) && option.updatedAtMs >= newestUpdate).at(-1);
   return Object.freeze({
     updates: Object.freeze([
       Object.freeze({
         modelId: configuration.model.value,
+        ...(effort ? { configOption: Object.freeze({ id: effort[0], value: effort[1].value }) } : {}),
       }),
       ...(configuration.mode?.value ? [Object.freeze({ modeId: configuration.mode.value })] : []),
-      ...promptOptions.map(([id, option]) => Object.freeze({
+      ...promptOptions.filter(([id]) => !VARIANT_CONFIG_OPTION_IDS.has(id)).map(([id, option]) => Object.freeze({
         configOption: Object.freeze({ id, value: option.value }),
       })),
     ]),

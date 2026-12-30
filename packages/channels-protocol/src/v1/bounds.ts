@@ -31,7 +31,6 @@ export const CONVERSATION_NON_ADMISSION_REASONS_V1 = [
     'notAddressed',
     'malformedCommand',
     'commandNotAuthorized',
-    'targetUnavailable',
     'routeNotMatched',
     ...AUTOMATION_CONVERSATION_ADMIT_REFUSAL_REASONS_V1,
 ] as const;

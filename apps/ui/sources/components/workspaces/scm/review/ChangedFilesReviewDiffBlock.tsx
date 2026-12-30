@@ -27,7 +27,7 @@ import { resolveInlineDiffVirtualizedMaxHeight } from '@/components/ui/code/diff
 import { useInlineDiffViewportStyle } from '@/components/ui/code/diff/useInlineDiffViewportStyle';
 
 import { isTextReadableFileViewerKind, resolveFileViewerKind } from '@/scm/utils/filePresentation';
-import { useFilePreviewSource, type UseFilePreviewSourceInput } from '@/components/ui/media/useFilePreviewSource';
+import { ImageWell } from '@/components/ui/media/ImageWell';
 import { ImageCompare } from './imageCompare/ImageCompare';
 import { ReviewPdfChange } from './PdfChange';
 import { useImageCompare, type ImageCompareSource } from './imageCompare/useImageCompare';
@@ -73,6 +73,7 @@ export type ChangedFilesReviewDiffBlockProps = Readonly<{
     previousFilePath?: string;
     isBinaryContent?: boolean;
     estimatedChangedLines?: number | null;
+    presentationStyleOverride?: DiffViewerBaseProps['presentationStyleOverride'];
     diffStateSource: ChangedFilesReviewDiffStateSource;
     onRetryDiff?: (path: string) => void;
     reviewCommentsEnabled: boolean;
@@ -135,6 +136,7 @@ function areChangedFilesReviewDiffBlockPropsEqual(
         || prev.filePath !== next.filePath
         || prev.isBinaryContent !== next.isBinaryContent
         || prev.estimatedChangedLines !== next.estimatedChangedLines
+        || prev.presentationStyleOverride !== next.presentationStyleOverride
         || prev.diffStateSource !== next.diffStateSource
         || prev.onRetryDiff !== next.onRetryDiff
         || prev.reviewCommentsEnabled !== next.reviewCommentsEnabled
@@ -295,17 +297,6 @@ export const ChangedFilesReviewDiffBlock = React.memo((props: ChangedFilesReview
     const fileIsBinary = !isTextReadableFileViewerKind(fileViewer.kind);
     const fileIsImage = fileViewer.kind === 'image' || fileViewer.kind === 'svg';
 
-    const imagePreviewInput: UseFilePreviewSourceInput = {
-        source: props.workspaceScope ? { kind: 'workspace', scope: props.workspaceScope, filePath }
-            : { kind: 'session', sessionId, filePath },
-        // Workspace pictures use ImageCompare; this legacy Session-only read never needs a
-        // workspace preview key (which can carry the complete repository status signature).
-        cacheKey: !props.workspaceScope && fileIsImage ? snapshotSignature : null,
-        mimeType: fileViewer.mimeType,
-        // Workspace images read through `ImageCompare`; only a Session-only image needs this preview.
-        enabled: props.evidenceOnly !== true && diffLoaded && !state.diff && fileIsImage && !props.workspaceScope,
-    };
-    const imagePreview = useFilePreviewSource(imagePreviewInput);
     // An SVG change reads as pictures and as text (lab files RV1v).
     const svgPictures = fileViewer.kind === 'svg' && props.workspaceScope && props.imageCompare ? (
         <ReviewBlockImageCompare scope={props.workspaceScope} filePath={filePath} viewer={fileViewer}
@@ -395,22 +386,15 @@ export const ChangedFilesReviewDiffBlock = React.memo((props: ChangedFilesReview
                 );
             }
 
-            if (imagePreview.status === 'loading') {
+            if (props.evidenceOnly !== true && !state.diff && !props.workspaceScope) {
                 return (
-                    <View testID={blockTestId} style={[{ paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s12 }, noOverflowAnchor]}>
+                    <View testID={blockTestId} style={noOverflowAnchor}>
                         {freshness}
-                        <ActivitySpinner size="small" color={theme.colors.text.secondary} />
-                    </View>
-                );
-            }
-
-            if (imagePreview.status === 'error') {
-                return (
-                    <View testID={blockTestId} style={[{ paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s12 }, noOverflowAnchor]}>
-                        {freshness}
-                        <Text style={{ ...Typography.variant('meta'), color: theme.colors.text.secondary,  }}>
-                            {imagePreview.error}
-                        </Text>
+                        <ImageWell layout="inline" kind={fileViewer.kind === 'svg' ? 'svg' : 'image'}
+                            title={filePath} alphaCapable={fileViewer.alphaCapable} source={{
+                                enabled: true, source: { kind: 'session', sessionId, filePath },
+                                cacheKey: snapshotSignature, mimeType: fileViewer.mimeType,
+                            }} />
                     </View>
                 );
             }
@@ -472,6 +456,7 @@ export const ChangedFilesReviewDiffBlock = React.memo((props: ChangedFilesReview
             {svgPictures}
                 {withLineCaptions((lane) => (
                 <DiffReviewCommentsViewer
+                    presentationStyleOverride={props.presentationStyleOverride}
                     renderLeadingLane={lane?.renderLeadingLane}
                     highlightLineIds={lane?.highlightLineIds}
                     findActive={props.findActive}
@@ -482,6 +467,7 @@ export const ChangedFilesReviewDiffBlock = React.memo((props: ChangedFilesReview
                     hunks={reviewHunks}
                     reviewUnits={reviewUnits}
                     scrollToLineId={lane?.scrollToLineId ?? props.scrollToLineId}
+                    scrollToLineRequestId={lane?.scrollToLineId ? lane.scrollToLineRequestId : undefined}
                     highlightLineId={reviewHighlightLineId}
                     onScrollToLine={props.onScrollToLine}
                     externalScrollView={props.externalScrollView}
@@ -511,6 +497,7 @@ export const ChangedFilesReviewDiffBlock = React.memo((props: ChangedFilesReview
             <View style={[props.flat ? FLAT_DIFF_FRAME_STYLE : { borderRadius: 12, overflow: 'hidden', borderWidth: 1, borderColor: theme.colors.border.default }, diffContainerStyle]}>
                 {withLineCaptions((lane) => (
                 <DiffViewer
+                    presentationStyleOverride={props.presentationStyleOverride}
                     renderLeadingLane={lane?.renderLeadingLane}
                     highlightLineIds={lane?.highlightLineIds}
                     findActive={props.findActive}

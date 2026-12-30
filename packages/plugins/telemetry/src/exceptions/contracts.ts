@@ -12,6 +12,7 @@ import {
   PluginUiResourceIntentV1Schema,
   ProtocolCollectionContractRefV1Schema,
 } from '@happier-dev/plugin-sdk/protocol';
+import { TELEMETRY_EXCEPTION_STATUS_TRANSITIONS_V1 } from '@happier-dev/database-protocol';
 import { TriageAssigneeIdsV1Schema } from '@happier-dev/triage-protocol/v1';
 
 /** Proven ingress provenance; absence does not identify a browser. */
@@ -131,11 +132,12 @@ export const exceptionOccurrencesReadResultSchema = defineProtocolUnion([
   ),
 ]);
 
+const [resolve, reopen, ignore, unignore] = TELEMETRY_EXCEPTION_STATUS_TRANSITIONS_V1;
 const transitionAction = defineProtocolUnion([
-  defineProtocolLiteral('resolve'),
-  defineProtocolLiteral('reopen'),
-  defineProtocolLiteral('ignore'),
-  defineProtocolLiteral('unignore'),
+  defineProtocolLiteral(resolve),
+  defineProtocolLiteral(reopen),
+  defineProtocolLiteral(ignore),
+  defineProtocolLiteral(unignore),
 ]);
 const issueAddress = { ...environment, issueId: text };
 export const exceptionIssueTransitionInputSchema = defineProtocolUnion([
@@ -222,14 +224,17 @@ const issueStatus = defineProtocolUnion([
 
 /**
  * The source-owned facts the exact `get` hands the detail surface (`detailData`): what its
- * occurrence and stack reads address and the lifecycle facts its overview states. A Team-shared
- * read omits the fingerprint, the owner's collector address.
+ * occurrence and stack reads address and the lifecycle facts its overview states. Shared reads
+ * omit the owner's fingerprint. An admitted Environment read carries its collector's Machine ID.
  */
 export const exceptionDetailDataSchema = defineProtocolObject(
   {
     v: defineProtocolLiteral(1),
-    environmentId: text,
+    // Older Account issue summaries may have no Environment address.
+    environmentId: defineProtocolString(),
     fingerprint: text.optional(),
+    memberCollectorId: text.optional(),
+    canChangeIssueStatus: defineProtocolLiteral(true).optional(),
     teamGrantFailure: defineProtocolObject({
       ...teamGrantFailure,
       revision: time,

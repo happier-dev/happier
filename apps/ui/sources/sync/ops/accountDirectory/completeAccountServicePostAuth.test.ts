@@ -597,7 +597,8 @@ describe('exact Account post-auth continuation', () => {
             revision: 1, endpoints: [{ kind: 'https', url: endpoint }] },
             source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
         const credentials = { token: `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'direct-account' })), 'base64')}.signature` };
-        await TokenStorage.setCredentialsForServerUrl(endpoint, { serverId: homeServerIdentityId }, credentials);
+        const renewed = { token: credentials.token.replace(/\.signature$/, '.renewed'), refreshCredential: 'test-only-refresh' };
+        await TokenStorage.setCredentialsForServerUrl(endpoint, { serverId: homeServerIdentityId }, renewed);
         request.mockImplementation(async (path: string) => {
             if (path === '/v1/account/encryption/currentness') return new Response(JSON.stringify(currentness('plain')));
             throw new Error(`Unexpected repeated ceremony: ${path}`);
@@ -607,8 +608,38 @@ describe('exact Account post-auth continuation', () => {
         expect(await resumeAccountServicePostAuth(input, previous, { homeServerIdentityId, credentials }))
             .toEqual({ kind: 'home_enrolled', homeServerIdentityId });
         expect(request.mock.calls.every(([path]) => path === '/v1/account/encryption/currentness')).toBe(true);
+        expect(await TokenStorage.getCredentialsForServerUrl(endpoint, { serverId: homeServerIdentityId })).toEqual(renewed);
         expect(await resumeAccountServicePostAuth(input, previous, { homeServerIdentityId: 'srv_other', credentials }))
             .toEqual({ kind: 'stopped', reason: 'superseded' });
+        await TokenStorage.setCredentialsForServerUrl(endpoint, { serverId: homeServerIdentityId }, { token: realisticJWT('another-account') });
+        expect(await resumeAccountServicePostAuth(input, previous, { homeServerIdentityId, credentials }))
+            .toEqual({ kind: 'stopped', reason: 'superseded' });
+        await TokenStorage.removeCredentialsForServerUrl(endpoint, { serverId: homeServerIdentityId });
+        expect(await resumeAccountServicePostAuth(input, previous, { homeServerIdentityId, credentials }))
+            .toEqual({ kind: 'stopped', reason: 'superseded' });
+    });
+
+    it.each([
+        { refusedBy: 'the Home', path: '/v1/account/directory-links/', recovery: 'use_home_auth' },
+        { refusedBy: 'the Account Service', path: '/v1/account-directory/homes/', recovery: 'reauthenticate_account' },
+    ] as const)('asks to sign in again where the sign-in ended when $refusedBy refuses it during a link', async ({ path: refusedPath, recovery }) => {
+        const fixture = createDirectoryHttpFixture();
+        const profile = await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor, source: 'account-directory' });
+        await TokenStorage.setCredentialsForServerUrl(profile.serverUrl, { serverId: fixture.home.homeServerIdentityId }, { token: fixture.token });
+        request.mockImplementation(async (path: string) => {
+            if (path.startsWith(refusedPath)) return Response.json({ error: 'invalid_token' }, { status: 401 });
+            if (path === '/v1/account-directory/me') return Response.json({ v: 1, accountId: 'directory-subject', encryptionMode: 'plain',
+                displayName: null, avatar: null, linkedAuthenticationMethods: [] });
+            if (path === '/v1/account-directory/private-labels/recipient-census') return Response.json({ contentEncryptionMode: 'plain', recipients: [] });
+            if (path.startsWith('/v1/account/directory-links/')) return Response.json({ v: 1, issuerServerIdentityId: service.serverIdentityId,
+                issuerSubjectId: 'directory-subject', issuerSigningKeyId: service.capability.homeLoginAssertion.keyId,
+                issuerSigningPublicKeyBase64Url: service.capability.homeLoginAssertion.publicKeyBase64Url });
+            throw new Error(`Unexpected request ${path}`);
+        });
+        expect(await completeAccountServicePostAuth({ credentialTokenDigest: TEST_CREDENTIAL_TOKEN_DIGEST, service, session: session(),
+            intent: { kind: 'link', homeServerIdentityId: fixture.home.homeServerIdentityId } }))
+            .toMatchObject({ kind: 'failure', stage: 'link', recovery, targetHomeServerIdentityId: fixture.home.homeServerIdentityId });
+        expect(request.mock.calls.some(([path]) => String(path).startsWith(refusedPath))).toBe(true);
     });
 
     it('retains account sign-in with no Homes and preserves an absent explicit target', async () => {

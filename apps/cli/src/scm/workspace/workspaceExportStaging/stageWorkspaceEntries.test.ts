@@ -5,7 +5,6 @@ import { join } from 'node:path';
 import type { WorkspaceManifest } from '@happier-dev/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { createScmBackendRegistry } from '@/scm/registry';
 import { hashWorkspaceFile } from '../workspaceExportPackaging/hashWorkspaceFile';
 import { createWorkspaceStagingRoot } from './createWorkspaceStagingRoot';
 import type { StagedWorkspaceDirectory } from './stageWorkspaceDirectory';
@@ -14,7 +13,6 @@ import type { StagedWorkspaceFileBlob } from './stageWorkspaceFileBlob';
 import type { StagedWorkspaceSymlink } from './stageWorkspaceSymlink';
 
 const tempRoots: string[] = [];
-const scmRegistry = createScmBackendRegistry([]);
 
 async function makeTempDir(prefix: string): Promise<string> {
     const directory = await mkdtemp(join(tmpdir(), prefix));
@@ -68,7 +66,7 @@ describe('stageWorkspaceEntries', () => {
         await Promise.all(tempRoots.splice(0, tempRoots.length).map(async (directory) => await rm(directory, { recursive: true, force: true })));
     });
 
-    it('stages directories, symlinks, and blobs together before verifying the staged workspace', async () => {
+    it('stages directories, files, symlinks, and blobs', async () => {
         const stagingRoot = await createWorkspaceStagingRoot({
             parentDirectory: await makeTempDir('workspace-stage-entries-pass-'),
             stagingId: 'stage_entries_pass',
@@ -78,7 +76,6 @@ describe('stageWorkspaceEntries', () => {
         const result = await stageWorkspaceEntries({
             stagingRoot,
             expectedManifest: fixture.manifest,
-            scmRegistry,
             blobProvider: {
                 getBlobFilePath: (digest: string) => (digest === fixture.digest ? fixture.filePath : null),
             },
@@ -89,7 +86,6 @@ describe('stageWorkspaceEntries', () => {
         expect(result.stagedBlobs.map((entry: StagedWorkspaceFileBlob) => entry.digest)).toEqual([fixture.digest]);
         await expect(readFile(join(stagingRoot.workspaceDirectory, 'README.md'))).resolves.toEqual(fixture.content);
         await expect(readlink(join(stagingRoot.workspaceDirectory, 'docs', 'readme-link'))).resolves.toBe('../README.md');
-        expect(result.verification.isVerified).toBe(true);
     });
 
     it('never writes a regular file through a staged link chain', async () => {
@@ -106,7 +102,6 @@ describe('stageWorkspaceEntries', () => {
                 { relativePath: 'top', kind: 'symlink', target: 'dir/up/../../outside' },
                 { relativePath: 'top/new.txt', kind: 'file', digest: fixture.digest, sizeBytes: fixture.content.byteLength, executable: false },
             ] },
-            scmRegistry,
             blobProvider: { getBlobFilePath: digest => digest === fixture.digest ? fixture.filePath : null },
         })).rejects.toThrow();
         await expect(access(join(outside, 'new.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
@@ -123,7 +118,6 @@ describe('stageWorkspaceEntries', () => {
                 { relativePath: 'top', kind: 'symlink', target: 'dir/up/../..' },
                 { relativePath: 'top/new', kind: 'symlink', target: 'safe' },
             ] },
-            scmRegistry,
             blobProvider: { getBlobFilePath: () => null },
         }).then(() => undefined, (error: unknown) => error);
         await expect(lstat(join(fixtureDirectory, 'new'))).rejects.toMatchObject({ code: 'ENOENT' });
@@ -140,51 +134,12 @@ describe('stageWorkspaceEntries', () => {
         await expect(stageWorkspaceEntries({
             stagingRoot,
             expectedManifest: fixture.manifest,
-            scmRegistry,
             blobProvider: {
                 getBlobFilePath: () => null,
             },
         })).rejects.toThrow(fixture.digest);
         await expect(access(join(stagingRoot.workspaceDirectory, 'docs'))).rejects.toThrow();
         await expect(access(join(stagingRoot.blobsDirectory, 'sha256'))).rejects.toThrow();
-    });
-
-    it('returns verifier drift details when the staged workspace does not match the expected manifest', async () => {
-        const stagingRoot = await createWorkspaceStagingRoot({
-            parentDirectory: await makeTempDir('workspace-stage-entries-drift-'),
-            stagingId: 'stage_entries_drift',
-        });
-        const fixtureDirectory = await makeTempDir('workspace-stage-entries-drift-fixture-');
-        const filePath = join(fixtureDirectory, 'README.md');
-        await writeFile(filePath, '# staged workspace\n', 'utf8');
-        const expectedDigest = await hashWorkspaceFile({ filePath });
-        const expectedManifest: WorkspaceManifest = {
-            entries: [
-                {
-                    relativePath: 'README.md',
-                    kind: 'file',
-                    digest: expectedDigest,
-                    sizeBytes: Buffer.byteLength('# staged workspace\n') + 1,
-                    executable: false,
-                },
-                {
-                    relativePath: 'docs',
-                    kind: 'directory',
-                },
-            ],
-        };
-
-        const result = await stageWorkspaceEntries({
-            stagingRoot,
-            expectedManifest,
-            scmRegistry,
-            blobProvider: {
-                getBlobFilePath: (digest: string) => (digest === expectedDigest ? filePath : null),
-            },
-        });
-
-        expect(result.verification.isVerified).toBe(false);
-        expect(result.verification.manifestComparison.changed.map((entry: { next: { relativePath: string } }) => entry.next.relativePath)).toEqual(['README.md']);
     });
 
     it('requires a file-backed blobProvider', async () => {
@@ -196,7 +151,6 @@ describe('stageWorkspaceEntries', () => {
         await expect(stageWorkspaceEntries({
             stagingRoot,
             expectedManifest: fixture.manifest,
-            scmRegistry,
         })).rejects.toThrow(/blobProvider/i);
 
         await expect(access(join(stagingRoot.workspaceDirectory, 'docs'))).rejects.toThrow();
@@ -218,7 +172,6 @@ describe('stageWorkspaceEntries', () => {
         await expect(stageWorkspaceEntries({
             stagingRoot,
             expectedManifest: fixture.manifest,
-            scmRegistry,
             blobProvider: {
                 getBlobFilePath: (digest: string) => (digest === fixture.digest ? fixture.filePath : null),
             },

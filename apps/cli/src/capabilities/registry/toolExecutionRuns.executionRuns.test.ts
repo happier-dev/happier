@@ -2,6 +2,11 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { chmod, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { extractExecutionRunProfilesFromMachineCapabilitiesState } from '../../../../ui/sources/sync/domains/executionRuns/extractExecutionRunsBackendsFromMachineCapabilities';
+import { resolveExecutionRunLauncherProfileChoices } from '../../../../ui/sources/components/sessions/runs/launcher/resolveExecutionRunLauncherProfileChoices';
+import { acquireExecutionRunRuntimeSnapshot } from '@/rpc/handlers/executionRuns/acquireExecutionRunRuntimeSnapshot';
+import { resolveExecutionRunProfileSelectionForAgent } from '@/agent/executionRuns/profiles/intentRegistry';
+
 import { executionRunsCapability } from './toolExecutionRuns';
 import type { DetectCliSnapshot } from '../snapshots/cliSnapshot';
 import { createEnvKeyScope } from '../../testkit/env/envScope';
@@ -59,14 +64,15 @@ describe('executionRunsCapability', () => {
         files: { 'daemon.mjs': daemon('review-agent') } },
       { manifest: createPluginManifestV2Fixture({ id: 'acme.execution-runs', contributes: {
         agents: [agent('acme-review')],
-        executionRunProfiles: [{ id: 'review-profile', intent: 'review', title: 'Acme review', promptAsset: 'review-prompt',
+        executionRunProfiles: (['review', 'plan', 'delegate'] as const).map(intent => ({
+          id: `${intent}-profile`, intent, title: `Acme ${intent}`, promptAsset: 'review-prompt',
           optionsSchema: { type: 'object', additionalProperties: false, properties: {
             effort: { type: 'string', enum: ['fast', 'deep'] },
             executablePath: { type: 'string', title: 'Executable path' },
           } },
           optionsInputHints: { fields: [{ path: 'effort', title: 'Effort', widget: 'select',
             options: [{ value: 'fast', label: 'Fast' }, { value: 'deep', label: 'Deep' }] }] },
-          compatibleAgents: ['acme-review'], defaults: { retention: 'ephemeral', runClass: 'bounded', io: 'requestResponse' } }],
+          compatibleAgents: ['acme-review'], defaults: { retention: 'ephemeral', runClass: 'bounded', io: 'requestResponse' } })),
         resources: [{ id: 'review-prompt-resource', kind: 'prompt', path: './review.md', contentType: 'text/markdown' }],
         promptAssets: [{ id: 'review-prompt', kind: 'systemPrompt', resource: 'review-prompt-resource', target: { kind: 'agent', agent: 'acme-review' } }],
       } }), files: { 'daemon.mjs': daemon('acme-review'), 'review.md': 'Review the current change.' } }],
@@ -403,6 +409,7 @@ describe('executionRunsCapability', () => {
       },
       request: { id: 'tool.executionRuns' },
     }) as {
+      backends: Record<string, { available: boolean }>;
       executionRunProfiles: readonly {
         id: string;
         intent: string;
@@ -424,7 +431,7 @@ describe('executionRunsCapability', () => {
         intent: 'review',
         title: 'Acme review',
         promptAsset: 'review-prompt',
-        compatibleAgents: ['acme-review'],
+        compatibleAgents: ['acme.execution-runs/acme-review'],
         sourceCustody: {
           kind: 'managed', immutableGenerationId: generation.immutableGenerationId, installSource: 'localPath',
         },
@@ -442,5 +449,29 @@ describe('executionRunsCapability', () => {
         },
       },
     ]);
+
+    const publishedProfiles = extractExecutionRunProfilesFromMachineCapabilitiesState({
+      snapshot: { response: { results: { 'tool.executionRuns': { ok: true, data: res } } } },
+    });
+    const backendChoices = Object.entries(res.backends).map(([backendId, backend]) => ({ backendId, disabled: !backend.available }));
+    const snapshot = await acquireExecutionRunRuntimeSnapshot({ sessionId: 'fixture-session' });
+    try {
+      for (const [intent, profileId, backendId] of [
+        ['review', 'acme.execution-runs/review-profile', 'acme.execution-runs/acme-review'],
+        ['plan', 'acme.execution-runs/plan-profile', 'acme.execution-runs/acme-review'],
+        ['delegate', 'acme.execution-runs/delegate-profile', 'acme.execution-runs/acme-review'],
+        ['review', 'happier.review.coderabbit/review', 'coderabbit'],
+      ] as const) {
+        const choices = resolveExecutionRunLauncherProfileChoices({ intent, profiles: publishedProfiles, backendChoices });
+        const profile = choices.find(candidate => candidate.id === profileId);
+        expect(profile).toMatchObject({ compatibleAgentId: backendId, disabled: false });
+        if (!profile) throw new Error(`Missing profile ${profileId}`);
+        expect(resolveExecutionRunProfileSelectionForAgent(snapshot.profileCatalog, {
+          intent, agentId: backendId, profileId, profileSourceCustody: profile.sourceCustody,
+        })).toEqual({ profileId, profileSourceCustody: profile.sourceCustody });
+      }
+    } finally {
+      await snapshot.release();
+    }
   });
 });

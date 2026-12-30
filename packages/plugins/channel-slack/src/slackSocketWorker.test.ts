@@ -53,6 +53,35 @@ function httpBoundary(channelResults: readonly Readonly<{ status: number; body: 
 
 describe('Slack Socket Mode worker', () => {
   it.each([
+    ['delete', { type: 'message', subtype: 'message_deleted', channel: 'C2', deleted_ts: '1700000000.000002' }],
+    ['join notice', { type: 'message', subtype: 'channel_join', channel: 'C2', user: 'U2', text: '<@U2> has joined the channel', ts: '1700000000.000002' }],
+  ])('acknowledges a %s from an unavailable channel and continues to admit messages', async (_name, event) => {
+    const ignored = { ...envelope, envelope_id: 'envelope-ignored', payload: { ...envelope.payload, event_id: 'EvIgnored', event } };
+    const boundary = socketBoundary([hello, ignored, envelope, { type: 'disconnect', reason: 'refresh_requested' }]);
+    const http = httpBoundary();
+    const request = http.request.getMockImplementation()!;
+    const channels: string[] = [];
+    http.request.mockImplementation(async (input) => {
+      const channelId = new URL(input.url).searchParams.get('channel');
+      if (channelId !== null) channels.push(channelId);
+      if (channelId === 'C2') return { status: 200, finalUrl: input.url, headers: {},
+        body: new TextEncoder().encode(JSON.stringify({ ok: false, error: 'channel_not_found' })) };
+      return request(input);
+    });
+    const admissions: unknown[] = [];
+    const worker = startSlackSocketWorker({ connection: { connectionId: 'connection-1', authorityEpoch: 7, identity },
+      api: http.api, webSockets: { openWebSocket: async () => boundary.socket },
+      admitObservation: async value => { admissions.push(ConversationProviderObservationIngestInputV1Schema.parse(value)); },
+      signal: new AbortController().signal });
+    await expect(worker.result).resolves.toEqual({ kind: 'stopped' });
+    expect(channels).toEqual(['C1']);
+    expect(admissions).toMatchObject([{ entry: { observation: { observation: { message: { text: 'hello' } } } } }]);
+    expect(boundary.sent).toEqual(['envelope-ignored', 'envelope-1'].map(envelope_id => ({
+      kind: 'text', text: JSON.stringify({ envelope_id }),
+    })));
+  });
+
+  it.each([
     ['own delivery', { ...envelope.payload.event, user: 'U1', bot_id: 'B1' }],
     ['edited message', { ...envelope.payload.event, subtype: 'message_changed', message: {
       ...envelope.payload.event, edited: { ts: '1700000001.000001' },

@@ -29,7 +29,8 @@ export function useUsageSummary(options: Readonly<{ load: 'visible' | 'cache' }>
 
 /** Project the same retained summary for a surface that already observes quota. */
 export function useUsageSummaryFromQuota(
-    { summaries, accountsWithoutUsage }: Pick<ReturnType<typeof useConnectedServiceQuotaSummaries>, 'summaries' | 'accountsWithoutUsage'>,
+    { summaries, accountsWithoutUsage, quotaProfileKeys }: Pick<ReturnType<typeof useConnectedServiceQuotaSummaries>,
+        'summaries' | 'accountsWithoutUsage' | 'quotaProfileKeys'>,
     { readsAllAccounts }: Readonly<{ readsAllAccounts: boolean }>,
 ): UsageSummary {
     const scope = useActiveServerAccountScope();
@@ -51,7 +52,13 @@ export function useUsageSummaryFromQuota(
     );
 
     return React.useMemo(
-        () => buildUsageSummary({ live, liveSummaries: summaries, saved, accountsWithoutUsage }),
-        [accountsWithoutUsage, live, saved, summaries],
+        () => {
+            if (live || !saved || !quotaProfileKeys) {
+                return buildUsageSummary({ live, liveSummaries: summaries, saved, accountsWithoutUsage });
+            }
+            const entries = saved.entries.filter(entry => quotaProfileKeys.has(entry.key));
+            return buildUsageSummary({ live, saved: entries.length > 0 ? { ...saved, entries } : null, accountsWithoutUsage });
+        },
+        [accountsWithoutUsage, live, quotaProfileKeys, saved, summaries],
     );
 }

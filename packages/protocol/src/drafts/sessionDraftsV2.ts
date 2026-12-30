@@ -5,7 +5,7 @@ import { DiscussionCommentItemModeV1Schema } from '../discussions/artifactCommen
 import { DocPassageRefV1Schema } from '../artifacts/artifactCollaborationV1.js';
 import { DiscussionMessageContentV1Schema } from '../discussions/content.js';
 import { DiscussionLocalIdSchema, DiscussionMessageIdSchema } from '../discussions/references.js';
-import { DiscussionInitialParticipantsV1Schema } from '../discussions/participants.js';
+import { DiscussionAccountParticipantRefV1Schema, DiscussionInitialParticipantsV1Schema, DiscussionInitialSessionParticipantV1Schema, DiscussionModelParticipantRefV1Schema } from '../discussions/participants.js';
 import { DiscussionReplyTargetV1Schema } from '../discussions/replyTargets.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { MAX_COMPOSER_ATTACHMENT_INSTANCES_V1, PortableComposerAttachmentV1Schema } from '../runtime/input/composerAttachmentV1.js';
@@ -215,6 +215,18 @@ export type DiscussionDraftSubmittedContentV2 = z.infer<typeof DiscussionDraftSu
  * document owner. They carry no Agent routing, delivery, authoring or
  * attachment bytes.
  */
+/** To can hold inactive slots; submitted messages still name concrete recipients. */
+export const DiscussionDraftRecipientsV2Schema = lazyZodSchema(() => z.array(z.union([
+  DiscussionAccountParticipantRefV1Schema, DiscussionInitialSessionParticipantV1Schema, DiscussionModelParticipantRefV1Schema,
+])).check(z.refine(recipients => new Set(recipients.map(recipient => {
+  switch (recipient.kind) {
+    case 'account': return `account:${recipient.accountId}`;
+    case 'session': return `session:${recipient.sessionId}`;
+    case 'model': return `model:${recipient.participantSlotId}`;
+  }
+})).size === recipients.length, 'Discussion recipients must be deduplicated')));
+export type DiscussionDraftRecipientV2 = z.infer<typeof DiscussionDraftRecipientsV2Schema>[number];
+
 export const DiscussionDraftDocumentV2Schema = z.strictObject({
   v: z.literal(2),
   target: z.discriminatedUnion('kind', [
@@ -230,7 +242,7 @@ export const DiscussionDraftDocumentV2Schema = z.strictObject({
   }),
   title: z.optional(DiscussionDraftFieldSchema(z.string())),
   /** Explicit composer defaults, retained when submitted text is cleared. Never membership authority. */
-  recipients: z.optional(DiscussionDraftFieldSchema(DiscussionInitialParticipantsV1Schema)),
+  recipients: z.optional(DiscussionDraftFieldSchema(DiscussionDraftRecipientsV2Schema)),
   /** Explicit Reply intent, independent of navigation focus and cleared with its submitted post. */
   replyTarget: z.optional(DiscussionDraftFieldSchema(z.nullable(DiscussionReplyTargetV1Schema))),
   /** New Discussion only: the people and agents chosen to invite at create. Addressing stays in the message. */
@@ -405,6 +417,13 @@ export const SessionDraftRecordV2Schema: z.ZodMiniObject<{
   updatedAt: z.number().check(z.int(), z.nonnegative()),
 });
 export type SessionDraftRecordV2 = z.infer<typeof SessionDraftRecordV2Schema>;
+
+const draftUpdatedAt = SessionDraftRecordV2Schema.shape.updatedAt;
+export const SessionDraftOwnerPresenceResponseSchema = z.discriminatedUnion('present', [
+  z.strictObject({ present: z.literal(true), updatedAt: draftUpdatedAt }),
+  z.strictObject({ present: z.literal(false), updatedAt: z.nullable(draftUpdatedAt) }),
+]);
+export type SessionDraftOwnerPresenceResponse = z.infer<typeof SessionDraftOwnerPresenceResponseSchema>;
 
 export const SessionDraftReadRequestV2Schema = z.strictObject({
   address: SessionDraftAddressV2Schema,

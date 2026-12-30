@@ -22,7 +22,7 @@ describe("Shared Design revision restore", () => {
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
-    it("admits a present person's revision-aware Team DesignWork restore and refuses automation", async () => {
+    it.each(["present_user", "account_automation"] as const)("restores an earlier Team DesignWork revision (%s)", async authority => {
         const first = DesignWorkV1Schema.parse({
             v: 1, kind: "design_work.v1", roots: ["desktop"], viewports: [], themeModes: [], assets: [],
             nodes: { desktop: { kind: "frame", title: "Desktop", children: [] } },
@@ -69,18 +69,13 @@ describe("Shared Design revision restore", () => {
             });
             expect(rawRestore.statusCode, rawRestore.body).toBe(400);
 
-            const restore = (authority: "present_user" | "account_automation") => app.inject({
+            const restore = await app.inject({
                 method: "POST", url: `/v1/artifacts/${work.artifactId}`,
                 headers: { authorization: `Bearer ${token}`, [AUTHORITY_CEILING_HEADER_V1]: authority },
                 payload: { header, body, expectedHeaderVersion: 1, expectedBodyVersion: 2 },
             });
-            const automation = await restore("account_automation");
-            expect(automation.statusCode, automation.body).toBe(403);
-            expect(automation.json()).toEqual({ error: "artifact_access_forbidden" });
-
-            const person = await restore("present_user");
-            expect(person.statusCode, person.body).toBe(200);
-            expect(person.json()).toMatchObject({ success: true, headerVersion: 2, bodyVersion: 3 });
+            expect(restore.statusCode, restore.body).toBe(200);
+            expect(restore.json()).toMatchObject({ success: true, headerVersion: 2, bodyVersion: 3 });
         }, { authentication: "real" });
         const restored = await readArtifactForCaller(target);
         if (!restored.ok) throw new Error(restored.error);

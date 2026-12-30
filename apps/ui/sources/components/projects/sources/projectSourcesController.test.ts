@@ -561,6 +561,26 @@ describe('Project Sources controller through Source Actions', () => {
         expect(creates).toBe(1);
     });
 
+    it('starts a clean next Source once a lost create was found in the list and its form is discarded', async () => {
+        const writes: Record<string, unknown>[] = [];
+        const controller = harness(async (_path, init, options) => {
+            if (init?.method === 'GET') return answer({ ok: true, sources: [source()], coverage: { complete: true, nextCursor: null } });
+            writes.push(JSON.parse(String(init?.body)));
+            if (writes.length === 1) { options?.onIssued?.(); throw new Error('response lost'); }
+            return answer({ ok: true, source: { ...source(), id: 'source-next', name: 'Next' } });
+        });
+        controller.beginCreate({ name: 'Repository', repository });
+        await controller.save();
+        await controller.load('');
+        controller.discard();
+        controller.beginCreate({ name: 'Next', repository });
+        expect(controller.getSnapshot().uncertainCreate).toBe(false);
+        await controller.save();
+        expect(writes[1]).toMatchObject({ name: 'Next' });
+        expect(writes[1]!.requestKey).not.toBe(writes[0]!.requestKey);
+        expect(controller.getSnapshot().current?.id).toBe('source-next');
+    });
+
     it('replays the sealed create payload and retains newer typing as an edit after acknowledgement', async () => {
         const writes: Record<string, unknown>[] = [];
         const controller = harness(async (_path, init, options) => {

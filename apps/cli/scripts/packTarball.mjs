@@ -11,7 +11,6 @@ import { sanitizePackageArtifactEnv } from '../../../scripts/pipeline/npm/saniti
 import { assertCliManagedRuntimeTarballCoherence } from '../../../scripts/pipeline/npm/cli-managed-runtime-tarball.mjs';
 import { createWorkspaceChildBuildEnv } from '../../../scripts/workspaces/workspaceChildBuildEnv.mjs';
 import { BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH } from '../../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
-import { WORKSPACE_PACKAGE_BUILD_INPUT_RECORD } from '../../../packages/cli-common/packageBuildOutputTargets.mjs';
 import {
   collectWorkspacePackageDeclaredFileEntries,
   isPrepublicationAuthorPackage,
@@ -559,14 +558,6 @@ function createPackSnapshot({ packageRoot, ownedTempRoot, includeBundledDependen
   return { snapshotContainer, snapshotRoot };
 }
 
-/** Source maps and build input records serve a checkout only. They were a sixth of the 0.3 package. */
-function removeBuildOnlyFiles(snapshotRoot) {
-  for (const entry of readdirSync(snapshotRoot, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile() || !(entry.name.endsWith('.map') || entry.name === WORKSPACE_PACKAGE_BUILD_INPUT_RECORD)) continue;
-    rmSync(resolve(entry.parentPath, entry.name), { force: true });
-  }
-}
-
 /** They carry a program for the computer that packed them, and their install step fails on every other system. */
 const PER_SYSTEM_PACKAGES = ['esbuild', 'cbor-extract'];
 
@@ -619,7 +610,6 @@ function projectNpmCliRuntimeArchives(snapshotRoot) {
 /** The package carries one copy of the build. `dist` is the checkout's own; every installed reader knows `package-dist`. */
 export async function projectNpmPackageContents(snapshotRoot) {
   const { projectCliRuntimeEntrypoints, projectRuntimePackageContents } = await import('@happier-dev/cli-common/componentArtifacts');
-  removeBuildOnlyFiles(snapshotRoot);
   projectNpmCliRuntimeArchives(snapshotRoot);
   removePerSystemPackages(snapshotRoot);
   rmSync(resolve(snapshotRoot, 'dist'), { recursive: true, force: true });

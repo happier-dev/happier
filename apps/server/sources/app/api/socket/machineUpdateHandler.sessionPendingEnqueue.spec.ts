@@ -94,6 +94,15 @@ describe('machine Session Pending enqueue through real admission owners', () => 
             .resolves.toMatchObject({ sessionId: f.session.id, localId, content: { t: 'plain' } });
     });
 
+    it('refuses a started work return without a Run recipient', async () => {
+        const f = await fixture();
+        const payload = request(f.session.id, f.source.id);
+        await expect(invoke(f, { ...payload, startedWorkReturn: {
+            kind: 'execution_run', sessionId: f.session.id, runId: 'reporting-child', localId: payload.localId,
+        } })).resolves.toEqual({ status: 'rejected', code: 'session_input_invalid' });
+        await expect(db.sessionPendingMessage.count({ where: { sessionId: f.session.id } })).resolves.toBe(0);
+    });
+
     it('rejects a revoked source Machine before enqueue admission', async () => {
         const f = await fixture();
         await db.machine.update({ where: { id: f.source.id }, data: { revokedAt: new Date() } });

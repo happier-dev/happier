@@ -1,26 +1,34 @@
 import { DeploymentEnvironmentListResultV1Schema, projectDeploymentTargetLinkFailureV1, type DeploymentActionInputV1, type DeploymentActionOutputV1, type DeploymentEnvironmentCreationReviewV1, type DeploymentReceiptHeaderV1 } from '../../deployments/deploymentActionsV1.js';
-import { hasDeploymentArtifactContentV1, readDeploymentArtifactHeaderV1 } from '../../deployments/deploymentArtifactContentReferenceV1.js';
-import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '../../artifacts/deploymentArtifactKindsV1.js';
+import { DeploymentArtifactContentReferenceV1Schema, hasDeploymentArtifactContentV1, readDeploymentArtifactHeaderV1 } from '../../deployments/deploymentArtifactContentReferenceV1.js';
+import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '../../artifacts/deploymentArtifactKindsV1.js';
 import { DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1, type DeploymentTransportActionIdV1 } from '../../deployments/deploymentActionIdsV1.js';
 import { projectDeploymentFailureRecoveryV1 } from '../../deployments/deploymentFailureRecoveryV1.js';
 import { readDeploymentReceiptFailureCodeV1 } from '../../deployments/deploymentReceiptResultV1.js';
-import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from './types.js';
+import type { ActionExecuteFailure, ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps, HostReviewedChildrenPlanV1 } from './types.js';
+import { readRecord } from '../../inputs/inputRecords.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import { executeItemShareActionV1 } from './itemShares.js';
 import { ActionApprovalRequestCreatedResultSchema } from '../actionExecutionResult.js';
-import { DEPLOYMENT_DOMAIN_LIST_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
+import { DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1, DEPLOYMENT_DOMAIN_LIST_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { DeploymentDomainListResultV1Schema, DeploymentDomainMutationResultV1Schema, DeploymentEnvironmentGetResultV1Schema,
   DeploymentEnvironmentMaintenanceSetResultV1Schema, type DeploymentDomainHeaderV1, type DeploymentEnvironmentMaintenanceSetInputV1 } from '../../deployments/deploymentActionsV1.js';
 import type { DeploymentDomainMaintenanceReplaceInputV1Schema } from '../../deployments/deploymentDomainV1.js';
 import type { z } from '../../zodRuntimePolicy.js';
 
-export async function executeEnvironmentMaintenance(
+type MaintenanceReplacement = Omit<z.infer<typeof DeploymentDomainMaintenanceReplaceInputV1Schema>, 'requestKey' | 'expectedRevision'
+  | 'placements' | 'provider' | 'telemetryMachineId' | 'membershipDeploymentId' | 'membershipMachines'>;
+type EnvironmentMaintenance = Readonly<{ environmentId: string; controllerMachineId: string; revision: number;
+  replacements: readonly MaintenanceReplacement[] }>;
+
+/**
+ * One wish for a whole Environment: its Domain writes are listed before anybody is asked, so one question covers them
+ * all and its answer runs exactly these.
+ */
+export async function prepareEnvironmentMaintenance(
   input: DeploymentEnvironmentMaintenanceSetInputV1,
   context: ActionExecutorContext,
   deps: ActionExecutorDeps,
-  replace: (input: Omit<z.infer<typeof DeploymentDomainMaintenanceReplaceInputV1Schema>, 'requestKey'>,
-    machineId: string) => Promise<ActionExecuteResult>,
-): Promise<ActionExecuteResult> {
+): Promise<ActionExecuteFailure | EnvironmentMaintenance> {
   const { serverId, environmentId, enabled } = input;
   const address = { serverId, environmentId };
   const loaded = await executeDeploymentAction(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, address, context, deps);
@@ -39,42 +47,75 @@ export async function executeEnvironmentMaintenance(
     const page = DeploymentDomainListResultV1Schema.parse(result.result);
     if (!page.ok) return { ok: false, errorCode: page.error, error: page.error, details: page };
     domains.push(...page.domains.filter(hasDeploymentArtifactContentV1)
-      .filter(domain => !domain.provider && domain.deletedAtMs === undefined && links.has(domain.targetLinkId)));
+      .filter(domain => !domain.provider && domain.deletedAtMs === undefined && domain.state !== 'removing' && links.has(domain.targetLinkId)));
     cursor = page.nextCursor;
   } while (cursor);
 
-  let revision = detail.environment.revision;
-  const outcomes: z.infer<typeof DeploymentEnvironmentMaintenanceSetResultV1Schema>['outcomes'] = [];
-  for (const domain of domains) {
+  return { environmentId, controllerMachineId, revision: detail.environment.revision, replacements: domains.map(domain => {
     const link = links.get(domain.targetLinkId)!;
-    const updated = await replace({ ...address, domainId: domain.id, expectedRevision: revision,
+    return { ...address, domainId: domain.id,
       expectedDomainRevision: domain.revision, targetLinkId: link.id, expectedTargetLinkRevision: link.revision,
       contentArtifactId: domain.contentArtifactId, contentHeaderVersion: domain.contentHeaderVersion,
-      contentBodyVersion: domain.contentBodyVersion, maintenancePage: enabled }, controllerMachineId);
+      contentBodyVersion: domain.contentBodyVersion, maintenancePage: enabled };
+  }) };
+}
+
+/** Only the first write pins the Environment revision: each later one continues from what the write before it returned. */
+export function maintenanceReviewedChildren({ replacements, revision }: EnvironmentMaintenance): HostReviewedChildrenPlanV1['children'] {
+  return replacements.map((replacement, index) => ({ action: DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1, role: maintenanceChildRole(replacement.domainId),
+    scopeInput: index === 0 ? { ...replacement, expectedRevision: revision } : replacement }));
+}
+
+export const maintenanceChildRole = (domainId: string) => `domains.maintenance:${domainId}`;
+
+export async function executeEnvironmentMaintenance(
+  { environmentId, controllerMachineId, replacements, revision }: EnvironmentMaintenance,
+  replace: (input: MaintenanceReplacement & { expectedRevision: number }, machineId: string) => Promise<ActionExecuteResult>,
+): Promise<ActionExecuteResult> {
+  const outcomes: z.infer<typeof DeploymentEnvironmentMaintenanceSetResultV1Schema>['outcomes'] = [];
+  for (const domain of replacements) {
+    const updated = await replace({ ...domain, expectedRevision: revision }, controllerMachineId);
     if (!updated.ok) {
       const { automationNotices, ...failure } = updated;
-      outcomes.push({ domainId: domain.id, ...failure, ...(automationNotices ? { automationNotices: [...automationNotices] } : {}) });
+      outcomes.push({ domainId: domain.domainId, ...failure, ...(automationNotices ? { automationNotices: [...automationNotices] } : {}) });
       continue;
     }
     const approval = ActionApprovalRequestCreatedResultSchema.safeParse(updated.result);
     if (approval.success) {
-      outcomes.push({ domainId: domain.id, kind: approval.data.kind, artifactId: approval.data.artifactId });
+      outcomes.push({ domainId: domain.domainId, kind: approval.data.kind, artifactId: approval.data.artifactId });
       continue;
     }
     const replacement = DeploymentDomainMutationResultV1Schema.safeParse(updated.result);
     if (!replacement.success) {
-      outcomes.push({ domainId: domain.id, ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' });
+      outcomes.push({ domainId: domain.domainId, ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' });
       continue;
     }
     if (!replacement.data.ok) {
-      outcomes.push({ domainId: domain.id, ok: false, errorCode: replacement.data.error, error: replacement.data.error,
+      outcomes.push({ domainId: domain.domainId, ok: false, errorCode: replacement.data.error, error: replacement.data.error,
         details: replacement.data });
       continue;
     }
     revision = replacement.data.revision;
-    outcomes.push({ domainId: domain.id, ok: true, state: replacement.data.domain.state });
+    outcomes.push({ domainId: domain.domainId, ok: true, state: replacement.data.domain.state });
   }
   return { ok: true, result: { ok: true, environmentId, revision, outcomes } };
+}
+
+/** The addresses a maintenance question covers, in its reviewed order. A name that can't be opened reads as its Domain id. */
+export async function readMaintenanceDomainNames(plan: HostReviewedChildrenPlanV1 | undefined, context: ActionExecutorContext,
+  deps: ActionExecutorDeps): Promise<string[]> {
+  const domains = (plan?.children ?? []).flatMap(child => {
+    const domainId = readRecord(child.scopeInput).domainId;
+    const { contentArtifactId, contentHeaderVersion, contentBodyVersion } = readRecord(child.scopeInput);
+    const reference = DeploymentArtifactContentReferenceV1Schema.safeParse({ contentArtifactId, contentHeaderVersion, contentBodyVersion });
+    return typeof domainId === 'string' && reference.success ? [{ domainId, reference: reference.data }] : [];
+  });
+  const headers = await deps.deploymentReadArtifactHeaders?.(domains.map(({ reference }) => reference.contentArtifactId), context) ?? [];
+  return domains.map(({ domainId, reference }, index) => {
+    const read = headers[index];
+    const header = readDeploymentArtifactHeaderV1(reference, read?.status === 'fulfilled' ? read.value : null, DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1);
+    return header.ok ? header.title : domainId;
+  });
 }
 
 /** Shared admitted deployment transport and domain-result owner, including file-export reads. */

@@ -8,13 +8,16 @@ Settings to authorize the listed plugin on the selected machines. On Browse
 cards and rows, **+** installs on the Machine named by the **Install on** control.
 That press authorizes the installation.
 The daemon validates the package and manifest before executing plugin code and
-records the approved manifest at installation.
+records the approved manifest at installation. The installation review
+shows the Connected Accounts a plugin's declarations can select and use,
+including purposes declared by an Agent contribution.
 
 A command you type in your own terminal is your yes too: `plugins install`,
 `plugins update` and `plugins marketplace install` go ahead without a second
 question. They list what the plugin adds, what it asks Happier for and which
 programs it may install. Add `--dry-run` to `plugins install` to read about a
-local plugin first. An Agent's request, a command in an Agent's shell, or a rule
+local folder or archive first. The preview describes the supplied version even when
+that plugin is already installed. An Agent's request, a command in an Agent's shell, or a rule
 that asks for approval creates the ordinary `plugins.install` approval in the
 Happier Inbox. To be asked for your own commands as well, set that Action to Ask
 in Settings.
@@ -128,6 +131,8 @@ A vendor `.mcp.json` HTTP entry with an `oauth` object also declares sign-in.
 Happier uses Connected Services to discover OAuth metadata and acquire a grant
 when the person signs in. Vendor OAuth client overrides are reported in import
 review. An HTTP declaration without OAuth continues to use anonymous access.
+If a vendor's default `.mcp.json` is malformed, the import review lists the
+configuration as omitted.
 
 For local authoring, use `hdev plugins dev`. The daemon owns replacement and
 validation while the author command automatically observes the source. For an
@@ -182,6 +187,7 @@ hdev plugins install ./my-plugin-0.1.0.tgz --kind archive
 In the current Developer Preview source, archive URLs keep all query parameters
 for later updates. Happier saves the full URL in the selected machine's local
 plugin state, including any credentials or signed access parameters it contains.
+Reviews and plugin lists show the address without the part after the `?`.
 Use a URL you are comfortable
 storing there; an expired or revoked URL can make a later update fail.
 Parameters removed by an earlier build cannot be recovered from the saved
@@ -229,7 +235,8 @@ hdev plugins install ../my-plugin-0.2.0.tgz --kind archive
 Update requests carry no source of their own:
 `plugins update` rebuilds the artifact request from the plugin's trust record
 — the same saved archive path or URL, or the same npm registry origin, package,
-and registry profile it was trusted from — so it cannot be pointed at a different
+and registry profile it was trusted from. An installation made without a profile keeps that
+choice even if you add one for the same registry. An update cannot be pointed at a different
 source.
 
 An installed plugin is trusted code, so an update that only adds
@@ -308,8 +315,13 @@ Restore the retained prior generation through the same daemon owner:
 hdev plugins rollback com.example.my-plugin
 ```
 
+Reinstalling identical npm or archive bytes from the same source and channel
+installs a fresh copy and keeps the existing rollback target. Check for updates
+can detect changed bytes even when the version label stays the same.
+
 Rollback is available only while the prior immutable bytes are retained and
-still verify. It is distinct from automatic last-known-good recovery.
+still verify. Rollback preserves whether the plugin is enabled. It is distinct
+from automatic last-known-good recovery.
 For archives, Happier retains the prior generation only when the update comes
 from the same local filename and directory or the same archive URL. Installing
 from a different archive path, as in the versioned-filename example above,

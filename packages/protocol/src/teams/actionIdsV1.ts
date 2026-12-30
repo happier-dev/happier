@@ -51,8 +51,19 @@ export const TEAM_MEMBERSHIP_HISTORY_ACTION_IDS_V1 = [
  * because their page and outcome shapes now come from the invitation owner;
  * placeholders would still be a second definition of those contracts.
  */
+export const TEAM_COMPUTE_ACTION_IDS_V1 = {
+  get: 'teams.compute.get',
+  set: 'teams.compute.providers.set',
+  connect: 'teams.compute.providers.connect',
+  replaceKey: 'teams.compute.providers.key.replace',
+  remove: 'teams.compute.providers.remove',
+  listMachines: 'teams.compute.machines.list',
+  stopMachine: 'teams.compute.machines.stop',
+  deleteMachine: 'teams.compute.machines.delete',
+} as const;
 export const TEAM_LIST_ACTION_ID_V1 = 'teams.list';
 export const TEAM_HOME_ACTION_IDS_V1 = [
+  ...Object.values(TEAM_COMPUTE_ACTION_IDS_V1),
   TEAM_LIST_ACTION_ID_V1,
   'teams.get',
   TEAM_SEATS_GET_ACTION_ID_V1,

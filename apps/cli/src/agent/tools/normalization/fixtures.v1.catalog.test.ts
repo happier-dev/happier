@@ -2,12 +2,11 @@ import { readFileSync } from 'node:fs';
 import { normalizeToolCallForRendering } from '@happier-dev/session-core';
 import { canonicalizeCodexRolloutToolName } from '../../../../../../packages/plugins/codex/src/agent/rollout/projection/toolInvocation';
 import { buildGeminiAcpToolNameResolver } from '../../../../../../packages/plugins/gemini/src/agent/acp/toolNames';
-import { toolNormalizationSource } from './fixtures.v1.testkit';
 import { describe, expect, it } from 'vitest';
 
 import { normalizeAntigravityToolName } from '../../../../../../packages/plugins/antigravity/src/agent/normalize/toolNames';
 import { normalizeToolCallV2, normalizeToolResultV2 } from './index';
-import { asRecord, firstFixtureEvent, loadFixtureV1 } from './fixtures.v1.testkit';
+import { asRecord, firstFixtureEvent, loadToolTraceFixture, toolNormalizationSource, toolNormalizationSourceForTrace } from './fixtures.v1.testkit';
 
 describe('tool normalization fixtures (v1): catalog coverage', () => {
   it('uses the same tool families when recording and rendering Antigravity transcript calls', () => {
@@ -50,7 +49,7 @@ describe('tool normalization fixtures (v1): catalog coverage', () => {
   });
 
   it('includes baseline coverage across protocols/providers', () => {
-    const fixtures = loadFixtureV1();
+    const fixtures = loadToolTraceFixture();
     const keys = Object.keys(fixtures.examples);
 
     expect(keys).toEqual(expect.arrayContaining([
@@ -64,7 +63,7 @@ describe('tool normalization fixtures (v1): catalog coverage', () => {
   });
 
   it('applies key canonical tool-call transformations (execute→Bash, CodexDiff→Diff, CodexPatch→Patch, GeminiReasoning→Reasoning)', () => {
-    const fixtures = loadFixtureV1();
+    const fixtures = loadToolTraceFixture();
 
     const exec = firstFixtureEvent(fixtures, 'acp/opencode/tool-call/execute');
     expect(exec).toBeTruthy();
@@ -126,14 +125,14 @@ describe('tool normalization fixtures (v1): catalog coverage', () => {
   });
 
   it('canonicalizes ACP lowercase tool names into canonical families (including heuristics for edit/write/fetch)', () => {
-    const fixtures = loadFixtureV1();
+    const fixtures = loadToolTraceFixture();
 
     const normalizeFirst = (key: string, index = 0) => {
       const event = fixtures.examples[key]?.[index];
-      expect(event).toBeTruthy();
-      const payload = asRecord(event?.payload) ?? {};
+      if (!event) throw new Error(`Missing fixture: ${key}`);
+      const payload = asRecord(event.payload) ?? {};
       return normalizeToolCallV2({
-        source: toolNormalizationSource('acp', String(event?.provider ?? 'unknown')),
+        source: toolNormalizationSourceForTrace(event),
         toolName: String(payload.name ?? ''),
         rawInput: payload.input,
         callId: typeof payload.callId === 'string' ? payload.callId : undefined,
@@ -168,7 +167,7 @@ describe('tool normalization fixtures (v1): catalog coverage', () => {
   });
 
   it('normalizes MCP generic tools into a stable safe-display shape (title/subtitle + canonical fields)', () => {
-    const fixtures = loadFixtureV1();
+    const fixtures = loadToolTraceFixture();
     const call = firstFixtureEvent(fixtures, 'codex/codex/tool-call/mcp__happier__change_title');
     expect(call).toBeTruthy();
     const callPayload = asRecord(call?.payload) ?? {};

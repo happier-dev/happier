@@ -6,10 +6,11 @@ import { resolveManagedMachinePendingPowerIntentV1 } from '@happier-dev/protocol
 
 import { awaitActionApprovalResult } from '@/components/approvals/actionApprovalContinuation';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
+import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 
-import { managedReceiptPowerIntents } from './managedCreationPresentation';
+import { managedReceiptPowerIntents, readManagedStartAnswerDueAt } from './managedCreationPresentation';
 import { createManagedProvisionerClient, projectManagedProvisionerFailure, type ManagedProvisionerFailure } from './managedProvisionerClient';
 import { useManagedProvisionerPresentation } from './useManagedProvisionerPresentation';
 
@@ -109,6 +110,14 @@ export function useManagedMachinePower(input: Readonly<{
         reviewApproval: approvalPending ? openApproval : null,
         submit,
     };
+}
+
+/** Reads a start that is underway again once its computer should have answered, on the clock every presence word shares. */
+export function useManagedStartNowMs(machine: ManagedMachineReadSnapshotV1 | null | undefined): number {
+    return useSessionListRuntimeDeadlineNowMs(React.useCallback((nowMs: number) => {
+        const dueAt = machine ? readManagedStartAnswerDueAt(machine) : null;
+        return dueAt !== null && Number.isFinite(dueAt) && dueAt > nowMs ? dueAt : null;
+    }, [machine]));
 }
 
 /**

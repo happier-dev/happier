@@ -46,6 +46,24 @@ export function savedSecretAudiencePresentations(
     return values;
 }
 
+export function useSavedSecretAudiencePresentations(
+    scope: ServerAccountScope,
+    audience: SavedSecretCatalogAudienceV1 | null,
+): Readonly<Record<string, SharePrincipalPresentation>> {
+    const viewerProfile = useShareViewerProfile(scope);
+    const groupLabelInputs = React.useMemo(() => (audience?.groups ?? []).map((group) => ({
+        id: group.groupId,
+        name: group.name,
+    })), [audience?.groups]);
+    const openedGroupDisplayNames = useTeamGroupNameProjectionDisplayNames({ scope: scope, groups: groupLabelInputs });
+    return React.useMemo(() => savedSecretAudiencePresentations(
+        audience,
+        scope.accountId,
+        viewerProfile,
+        openedGroupDisplayNames,
+    ), [audience, scope.accountId, openedGroupDisplayNames, viewerProfile]);
+}
+
 /**
  * The Saved Secret adapter's controller: the shared draft-audience controller with the secret's
  * one level ("Can use") and the names of the audience the Home holds now. The host's Save is the
@@ -56,21 +74,9 @@ export function useSavedSecretShareController(input: Readonly<{
     draft: SavedSecretGrantDraft;
     onChange: (draft: SavedSecretGrantDraft) => void;
     disabled: boolean;
-    retainedAudience?: SavedSecretCatalogAudienceV1;
+    retainedNames?: Readonly<Record<string, SharePrincipalPresentation>>;
 }>): Readonly<{ model: ShareSheetModel; actions: ShareSheetActions; notice?: ShareUiReason }> {
-    const viewerProfile = useShareViewerProfile(input.scope);
-    const groupLabelInputs = React.useMemo(() => (input.retainedAudience?.groups ?? []).map((group) => ({
-        id: group.groupId,
-        name: group.name,
-    })), [input.retainedAudience?.groups]);
-    const openedGroupDisplayNames = useTeamGroupNameProjectionDisplayNames({ scope: input.scope, groups: groupLabelInputs });
-    const retainedNames = React.useMemo(() => savedSecretAudiencePresentations(
-        input.retainedAudience,
-        input.scope.accountId,
-        viewerProfile,
-        openedGroupDisplayNames,
-    ), [input.retainedAudience, input.scope.accountId, openedGroupDisplayNames, viewerProfile]);
     const lockReason = React.useMemo<ShareUiReason>(() => ({ code: 'saved_secret_single_level', message: t('shareSheet.secrets.oneLevel') }), []);
     return useAudienceDraftShareController({ scope: input.scope, draft: input.draft, onChange: input.onChange,
-        disabled: input.disabled, lockReason, retainedNames });
+        disabled: input.disabled, lockReason, retainedNames: input.retainedNames });
 }

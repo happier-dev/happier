@@ -1,6 +1,6 @@
 import { z } from "zod/mini";
 import type { Fastify } from "../../../types";
-import { CONNECTED_SERVICE_ERROR_CODES } from '@happier-dev/protocol/connect/connectedServiceErrors';
+import { CONNECTED_SERVICE_ERROR_CODES, ConnectedAccountManagedResourcesReviewRequiredSchema } from '@happier-dev/protocol/connect/connectedServiceErrors';
 import { ConnectedServiceCredentialMutationSupersededV1Schema, ConnectedServiceCredentialHealthV1Schema, ConnectedServiceCredentialRecordV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { ConnectedServiceIdSchema, type ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { StoredJsonContentEnvelopeSchema } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
@@ -22,6 +22,7 @@ import {
     validateConnectedServiceCredentialMutationGuard,
 } from "../credentials/mutationGuardSchema";
 import { ConnectedServiceCredentialDeleteQuerySchema } from "../credentials/credentialDeleteQuerySchema";
+import { projectConnectedAccountCredentialDeleteResponse } from "../credentials/credentialDeleteResponse";
 import {
     deleteQualifiedConnectedServiceCredentialForStorageMode,
     readQualifiedConnectedServiceCredentialForLegacyProjection,
@@ -52,6 +53,7 @@ export function registerConnectedServiceCredentialRoutesV3(app: Fastify): void {
             }).check(z.superRefine(validateConnectedServiceCredentialMutationGuard)),
             response: {
                 200: z.object({ success: z.literal(true), credentialRevision: z.string() }),
+                503: z.object({ error: z.literal('broker_operation_unavailable') }),
                 400: z.union([
                     z.object({ error: z.literal("invalid-params") }),
                     z.object({ error: z.literal(CONNECTED_SERVICE_ERROR_CODES.credentialInvalid) }),
@@ -114,13 +116,15 @@ export function registerConnectedServiceCredentialRoutesV3(app: Fastify): void {
             metadata: prepared.metadata,
             expiresAt: prepared.expiresAt,
             storageMode: "plain",
-            incomingIdentity: prepared.incomingIdentity,
             allowProviderIdentityChange: request.body.reconnect?.allowProviderIdentityChange === true,
             ...(request.body.expectedCredentialRevision !== undefined
                 ? { expectedCredentialRevision: request.body.expectedCredentialRevision }
                 : {}),
             ...(request.body.refreshLeaseOwnerId ? { refreshLeaseOwnerId: request.body.refreshLeaseOwnerId } : {}),
         });
+        if (result.status === 'broker_operation_unavailable') {
+            return reply.code(503).send({ error: result.status });
+        }
         if (result.status === "provider_identity_mismatch") {
             return reply.code(409).send({ error: CONNECTED_SERVICE_ERROR_CODES.reconnectProviderIdentityMismatch });
         }
@@ -302,6 +306,7 @@ export function registerConnectedServiceCredentialRoutesV3(app: Fastify): void {
                 409: z.union([
                     z.object({ error: z.literal("connect_credential_referenced_by_group") }),
                     ConnectedServiceCredentialMutationSupersededV1Schema,
+                    ConnectedAccountManagedResourcesReviewRequiredSchema,
                 ]),
             },
         },
@@ -346,6 +351,7 @@ export function registerConnectedServiceCredentialRoutesV3(app: Fastify): void {
             });
         }
 
-        return reply.send({ success: true });
+        const response = projectConnectedAccountCredentialDeleteResponse(result);
+        return response.statusCode === 200 ? reply.code(200).send(response.body) : reply.code(409).send(response.body);
     });
 }

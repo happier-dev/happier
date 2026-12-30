@@ -183,7 +183,7 @@ it.skipIf(process.platform !== 'linux')('installs Store software from its one de
   await vi.waitFor(() => expect(entry?.status).toBe('ready'));
   let prepared: Awaited<ReturnType<StoreSoftwareEntryState['prepare']>> | undefined;
   phase = 'prepare exact native review';
-  await act(async () => { prepared = await entry!.prepare({ inputs: {}, targets: [target] }); });
+  await act(async () => { prepared = await entry!.prepare({ inputs: {}, targets: [target], planningMachine: target.machine }); });
   if (!prepared?.ok) throw new Error(`Store review failed: ${prepared?.errorCode ?? 'missing_review'}`);
   expect(await readInstalled()).toEqual({ installed: false, version: null, effects: [] });
   const rootLaunchesBeforeApply = os.rootLaunches.length;

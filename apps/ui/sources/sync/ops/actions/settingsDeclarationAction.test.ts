@@ -3,6 +3,7 @@
 import '@/components/settings/catalog/runtime/useResolvedSettingsPageCatalog';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createDeferred } from '@/dev/testkit';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import 'fake-indexeddb/auto';
 // Vite does not apply Metro's .web selection. Use the real IndexedDB device adapter for this web owner.
 vi.mock('@/components/atmosphere/pictureStore', async () => import('@/components/atmosphere/pictureStore.web'));
@@ -105,7 +106,8 @@ import { createManualSystemTaskRunner } from '@/dev/testkit/harness/manualSystem
 import { CollectionSpacesV1Schema, createDefaultCollectionSpaceV1 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
 import { accountSettingsScopeKeySuffix } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { readCollectionSpaceId, selectCollectionSpace } from '@/sync/domains/session/listing/sessionListSpaces';
-import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { getPersistenceStorage, publishPersistenceStorageCleared } from '@/sync/domains/state/persistenceStorage';
 import { publishLocalDaemonStatus, readLocalDaemonSharedState } from '@/components/settings/machines/localControl/localDaemonSharedState';
 import type { LocalDaemonStatusData } from '@/components/settings/machines/localControl/useLocalDaemonControl';
 import { buildSessionListCollapseContextKey, buildSessionListCollapseKey, readSessionListCollapsedGroups } from '@/sync/domains/session/listing/sessionListCollapseState';
@@ -575,6 +577,7 @@ describe('Home atmosphere picture and Project mutations', () => {
         return createAtmosphereSettingServices({ serverId: 'home-a', accountId: 'account-a', credentials: { token: 'plain-token' },
             assertCurrent: () => {}, resolveAccountEncryption: async () => ({ accountMode: 'plain' as const, encryption: null }), request });
     }
+    const pictureAccountScope = { serverId: 'home-a', accountId: 'account-a' };
     function ownerWithServices(mutationServices: SettingsMutationServices) {
         return createOwner(undefined, false, true, settingsDefaults, undefined, undefined, undefined, undefined, undefined, mutationServices);
     }
@@ -599,7 +602,7 @@ describe('Home atmosphere picture and Project mutations', () => {
         const selected = draft.picture.ref;
         if (selected.kind !== 'user') throw new Error('Draft picture not selected');
         const { pictureStore } = await import('@/components/atmosphere/pictureStore.web');
-        onTestFinished(() => pictureStore.remove(selected.localId));
+        onTestFinished(async () => { await pictureStore.remove(selected.localId, pictureAccountScope); });
         expect((await pictureStore.get(selected.localId))?.kind).toBe('user');
         const library = await owner.action({ actionId: 'settings.get', input: { anchor: 'appearance.atmospherePictureLibrary' } });
         expect(library).toMatchObject({ value: { user: expect.arrayContaining([expect.objectContaining({ localId: selected.localId })]),
@@ -617,14 +620,14 @@ describe('Home atmosphere picture and Project mutations', () => {
         }));
         onTestFinished(() => { vi.unstubAllGlobals(); });
         const { pictureStore } = await import('@/components/atmosphere/pictureStore.web');
-        const before = await pictureStore.list();
+        const before = await pictureStore.list('user', pictureAccountScope);
         const owner = createOwner(undefined, false, true, settingsDefaults, undefined, undefined, undefined,
             { isCurrent: () => current }, undefined, services());
         expect(await owner.action({ actionId: 'settings.invoke', input: { anchor: 'appearance.atmospherePictureAdd',
             input: { kind: 'atmosphere_picture_add', source: { kind: 'url', url: 'https://example.test/retired.png' } } } }))
             .toMatchObject({ status: 'cancelled' });
         expect(owner.account().homeAtmosphere.picture.ref).toEqual(settingsDefaults.homeAtmosphere.picture.ref);
-        expect(await pictureStore.list()).toEqual(before);
+        expect(await pictureStore.list('user', pictureAccountScope)).toEqual(before);
     });
 
     it('does not persist or select decoded pixels after retirement during image preparation', async () => {
@@ -634,12 +637,12 @@ describe('Home atmosphere picture and Project mutations', () => {
             toBlob: (done: (blob: Blob) => void) => { current = false; done(new Blob(['retired-pixels'], { type: 'image/webp' })); } }) });
         onTestFinished(() => { vi.unstubAllGlobals(); });
         const { pictureStore } = await import('@/components/atmosphere/pictureStore.web');
-        const before = await pictureStore.list();
+        const before = await pictureStore.list('user', pictureAccountScope);
         const owner = createOwner(undefined, false, true, settingsDefaults, undefined, undefined, undefined,
             { isCurrent: () => current }, undefined, { ...services(), pickAtmospherePicture: async () => new Blob(['picked']) });
         expect(await owner.action({ actionId: 'settings.invoke', input: { anchor: 'appearance.atmospherePictureAdd',
             input: { kind: 'atmosphere_picture_add', source: { kind: 'picked' } } } })).toMatchObject({ status: 'cancelled' });
-        expect(await pictureStore.list()).toEqual(before);
+        expect(await pictureStore.list('user', pictureAccountScope)).toEqual(before);
         expect(owner.account().homeAtmosphere).toEqual(settingsDefaults.homeAtmosphere);
     });
 
@@ -668,7 +671,7 @@ describe('Home atmosphere picture and Project mutations', () => {
         expect(added).toMatchObject({ status: 'completed', value: { localId: expect.any(String) } });
         const selected = owner.account().homeAtmosphere.picture.ref;
         if (selected.kind !== 'user') throw new Error('User picture was not selected');
-        onTestFinished(() => pictureStore.remove(selected.localId));
+        onTestFinished(async () => { await pictureStore.remove(selected.localId, pictureAccountScope); });
         const fromUrl = await pictureStore.get(selected.localId);
         expect(fromUrl?.data).toBeInstanceOf(Blob);
         if (!(fromUrl?.data instanceof Blob)) throw new Error('Browser store did not return bytes');
@@ -685,7 +688,7 @@ describe('Home atmosphere picture and Project mutations', () => {
             method: 'readFile', payload: { path: '/pictures/photo.png' } });
         const remote = owner.account().homeAtmosphere.picture.ref;
         if (remote.kind !== 'user') throw new Error('Remote user picture was not selected');
-        onTestFinished(() => pictureStore.remove(remote.localId));
+        onTestFinished(async () => { await pictureStore.remove(remote.localId, pictureAccountScope); });
         const fromFile = await pictureStore.get(remote.localId);
         if (!(fromFile?.data instanceof Blob)) throw new Error('Remote file did not become browser bytes');
         expect(fromFile.data.type).toBe('image/webp');
@@ -696,7 +699,7 @@ describe('Home atmosphere picture and Project mutations', () => {
         expect(await pictureStore.get(selected.localId)).toBeUndefined();
         expect(await pictureStore.get(remote.localId)).toBeDefined();
         await pictureStore.put({ localId: 'test-builtin-remove-guard', kind: 'builtin', data: new Blob(['builtin']) });
-        onTestFinished(() => pictureStore.remove('test-builtin-remove-guard'));
+        onTestFinished(async () => { await pictureStore.remove('test-builtin-remove-guard'); });
         expect(await owner.action({ actionId: 'settings.invoke', input: { anchor: 'appearance.atmospherePictureRemove',
             input: { kind: 'atmosphere_picture_remove', localId: 'test-builtin-remove-guard' } } }))
             .toMatchObject({ status: 'unavailable', reason: 'user_picture_not_found' });
@@ -756,8 +759,8 @@ describe('Home atmosphere picture and Project mutations', () => {
         } } } });
         expect(owner.account().homeAtmosphere).toEqual(settingsDefaults.homeAtmosphere);
         const { pictureStore } = await import('@/components/atmosphere/pictureStore.web');
-        const acquired = (await pictureStore.list()).filter(picture => picture.kind === 'user');
-        onTestFinished(async () => { for (const picture of acquired) await pictureStore.remove(picture.localId); });
+        const acquired = await pictureStore.list('user', pictureAccountScope);
+        onTestFinished(async () => { for (const picture of acquired) await pictureStore.remove(picture.localId, pictureAccountScope); });
         await owner.action({ actionId: 'settings.reset', input: { anchor: 'appearance.projectAtmosphere', target } });
         const writes = requests.length;
         expect(await owner.action({ actionId: 'settings.set', input: { anchor: 'appearance.projectAtmosphere', target: { ...target, serverId: 'other-home' }, value: 'home' } }))
@@ -804,7 +807,7 @@ function throughActionExecutor(settingsDeclarationAction: ReturnType<typeof crea
         machinesList: unusedTransport, serversList: unusedTransport, reviewEnginesList: unusedTransport,
         agentsBackendsList: unusedTransport, agentsModelsList: unusedTransport, sessionSendMessage: unusedTransport,
         sessionModeSet: unusedTransport, sessionModesList: unusedTransport, sessionList: unusedTransport,
-        sessionActivityGet: unusedTransport, sessionRecentMessagesGet: unusedTransport, resetGlobalVoiceAgent: unusedTransport,
+        sessionActivityGet: unusedTransport, resetGlobalVoiceAgent: unusedTransport,
         daemonMemorySearch: unusedTransport, daemonMemoryGetWindow: unusedTransport, daemonMemoryEnsureUpToDate: unusedTransport,
     });
 }
@@ -812,7 +815,7 @@ function throughActionExecutor(settingsDeclarationAction: ReturnType<typeof crea
 function createOwner(host: { os: 'web' | 'ios'; desktop: boolean } = { os: 'web', desktop: false }, featuresEnabled = false, runtimeContributions = true, initialAccount = settingsDefaults,
     navigation?: (href: string, signal?: AbortSignal) => Promise<boolean>, rebase?: (settings: Settings) => Settings,
     automationSettings?: Readonly<{ read(): Promise<AutomationV3Settings>; write(settings: AutomationV3Settings): Promise<AutomationV3Settings> }>,
-    lifetime?: Readonly<{ isCurrent(): boolean; onReadAccount?(): void }>,
+    lifetime?: Readonly<{ isCurrent(): boolean; onReadAccount?(): void; accountScope?: ServerAccountScope }>,
     featureSnapshot?: ServerFeaturesSnapshot, atmosphereServices?: SettingsMutationServices) {
     let account = { ...initialAccount };
     let rawAccount: Record<string, unknown> = { ...initialAccount };
@@ -823,11 +826,11 @@ function createOwner(host: { os: 'web' | 'ios'; desktop: boolean } = { os: 'web'
         const captured = await readSummaryCatalogAccount();
         return createScmDiffSummarySettingsCatalogReader(captured)(settings, storedValue);
     };
+    const accountScope = lifetime?.accountScope ?? (atmosphereServices ? { serverId: 'home-a', accountId: 'account-a' } : undefined);
     // These ports substitute only the persisted Account and device storage boundaries.
     const action = createSettingsDeclarationAction({
-        ...(atmosphereServices ? { serverId: 'home-a', accountScope: { serverId: 'home-a', accountId: 'account-a' } } : {}),
+        ...(accountScope ? { serverId: accountScope.serverId, accountScope } : {}),
         host,
-        tauriDesktop: host.desktop,
         readPageGate: readSettingsPageGate,
         isFeatureEnabled: async (featureId) => featureSnapshot
             ? resolveRuntimeFeatureDecisionFromSnapshot({ featureId, settings: account, snapshot: featureSnapshot })?.state === 'enabled'
@@ -847,6 +850,7 @@ function createOwner(host: { os: 'web' | 'ios'; desktop: boolean } = { os: 'web'
         } },
         readAccountSettings: async () => { lifetime?.onReadAccount?.(); return account; },
         writeAccountSettings: async (delta) => { rawAccount = { ...rawAccount, ...delta }; account = applySettings(account, delta); },
+        readAccountSettingsSnapshot: async () => ({ raw: rawAccount, version: 1 }),
         mutateAccountSettings: async (mutate, options) => {
             const before = rawAccount;
             rawAccount = mutate(rebase ? rebase(account) : account);
@@ -1153,7 +1157,7 @@ describe('keyed machine offline Account consent', () => {
         const { deriveAccountRemoteAlertPolicyV1 } = await import('@happier-dev/protocol/account/settings/accountRemoteAlertPolicy');
         const { AccountRemoteAlertPolicyV1Schema} = await import('@happier-dev/protocol/account/settings/accountRemoteAlertPolicy');
         const machine = { serverId: 'home-a', machineId: 'studio-"quoted', name: 'Studio', directory: '' };
-        const suggestion = deriveMachineResourceSuggestions({ machine, online: false }).find(entry => entry.kind === 'notifyWhenBack')!;
+        const suggestion = deriveMachineResourceSuggestions({ machine, online: false, canOfferOfflineAlert: true }).find(entry => entry.kind === 'notifyWhenBack')!;
         const input = SettingsDeclarationActionInputSchemasV1['settings.set'].parse(JSON.parse(suggestion.fill.text.split('\nsettings.set ')[1]!));
         const owner = createOwner(undefined, false, true, settingsParse({ machineOfflineAlertsV1: { machineIds: ['peer'] } }));
         const executor = throughActionExecutor(owner.action, () => owner.account().actionsSettingsV1);
@@ -1516,6 +1520,29 @@ describe('notification Settings declaration parity', () => {
 });
 
 describe('keyboard and desktop Settings Actions', () => {
+    it('saves the Windows Electron title-bar choice and reads it on reopening', async () => {
+        let useNativeTitleBar = false;
+        const desktopKind = vi.spyOn(desktopHostBoundary, 'desktopHostKind').mockReturnValue('electron');
+        const desktopHost = vi.spyOn(desktopHostBoundary, 'isDesktopHost').mockReturnValue(true);
+        const invoke = vi.spyOn(desktopHostBoundary, 'invokeDesktopHost').mockImplementation(async (command, args) => {
+            if (command === 'desktop_set_native_title_bar' && args && typeof args === 'object' && 'useNativeTitleBar' in args) {
+                useNativeTitleBar = args.useNativeTitleBar === true;
+            }
+            return { strategy: 'custom-controls', canSetNativeTitleBar: true, useNativeTitleBar,
+                nativeTitleBarRestartRequired: useNativeTitleBar };
+        });
+        onTestFinished(() => { invoke.mockRestore(); desktopHost.mockRestore(); desktopKind.mockRestore(); });
+        const anchor = 'desktop.nativeTitleBar';
+        const electron = { os: 'web', desktop: true } as const;
+        expect(await createOwner(electron).action({ actionId: 'settings.set', input: { anchor, value: true } }))
+            .toEqual({ anchor, value: true });
+        expect(await createOwner(electron).action({ actionId: 'settings.get', input: { anchor } }))
+            .toEqual({ anchor, value: true });
+        expect(await createOwner().action({ actionId: 'settings.set', input: { anchor, value: false } }))
+            .toMatchObject({ errorCode: expect.stringContaining('unsupported_host') });
+    });
+
+
     it('reads and changes the device Home connection preference with its rendered boolean meaning', async () => {
         const owner = createOwner();
         expect(await owner.action({ actionId: 'settings.get', input: { anchor: 'servers.standardOnly' } }))
@@ -1637,7 +1664,7 @@ describe('navigation placement Settings Actions', () => {
         ['appearance.tabBarInboxBadge', false],
         ['appearance.tabBarOpenTabsBadge', false],
     ] as const)('reads and writes the rendered ordinary preference %s through its declared owner', async (anchor, value) => {
-        const owner = createOwner(undefined, true, true, settingsParse({ ...settingsDefaults, useProfiles: true }));
+        const owner = createOwner(undefined, true, true, settingsParse({ ...settingsDefaults, wrapChatCodeBlocks: true }));
         expect(await owner.action({ actionId: 'settings.set', input: { anchor, value } }))
             .toMatchObject({ anchor, value });
         expect(await owner.action({ actionId: 'settings.get', input: { anchor } }))
@@ -1646,7 +1673,7 @@ describe('navigation placement Settings Actions', () => {
     it('preserves the coupled rendered preference semantics and other owners on rebase', async () => {
         const owner = createOwner(undefined, true, true, settingsParse({
             ...settingsDefaults,
-            useProfiles: true,
+            wrapChatCodeBlocks: true,
             favoriteProfiles: ['other-profile'],
             featureToggles: { 'files.editor': true, 'files.markdownRichEditor': true, automations: true },
             newSessionWizardSectionPresentationV1: { models: 'list' },
@@ -1702,6 +1729,25 @@ describe('navigation placement Settings Actions', () => {
         expect(await executor.execute('settings.get', { anchor, key: 'sibling' }, agent)).toMatchObject({ ok: false });
         expect(Object.hasOwn(owner.account().peerMediationPreferencesV1.byMachineId, 'machine')).toBe(false);
     });
+    it.each([
+        { anchor: 'machines.terminal.host', value: { host: 'tmux' } },
+        { anchor: 'machines.computerUse.providers', value: { enabledProviders: ['cua'], defaultProvider: 'cua' } },
+        { anchor: 'machines.installables.policy', value: { installableKey: 'tool', patch: { autoInstallWhenNeeded: true } } },
+        { anchor: 'notifications.machineOffline', value: true },
+    ])('refuses unsupported conditional operations for $anchor without changing Account settings', async ({ anchor, value }) => {
+        const owner = createOwner(undefined, true, true);
+        const initial = owner.account();
+        const key = 'machine';
+        const refused = { ok: false, errorCode: 'setting_conditional_mutation_unsupported' };
+        const results = [];
+        for (const condition of [{ expectedSettingsVersion: 7 }, { expectedSettingsVersion: 0 }, { reversal: { kind: 'capture' } }]) {
+            results.push(await owner.action({ actionId: 'settings.set', input: { anchor, key, value, ...condition } }));
+        }
+        results.push(await owner.action({ actionId: 'settings.get', input: { anchor, key, includeVersion: true } }));
+        expect(results).toMatchObject([refused, refused, refused, refused]);
+        expect(owner.account()).toEqual(initial);
+    });
+
     it('changes one machine terminal host and tmux option through the keyed Account setting', async () => {
         const owner = createOwner(undefined, true, true, settingsParse({ ...settingsDefaults,
             sessionTerminalHost: 'herdr',
@@ -1718,7 +1764,7 @@ describe('navigation placement Settings Actions', () => {
         expect(await owner.action({ actionId: 'settings.set', input: { anchor, key: 'machine', value: { host: null } } }))
             .toMatchObject({ anchor, value: { host: null } });
         expect(await owner.action({ actionId: 'settings.get', input: { anchor, key: 'machine' } }))
-            .toMatchObject({ value: { host: null, tmux: null } });
+            .toMatchObject({ value: { host: null, tmux: { isolated: true } } });
         expect(await owner.action({ actionId: 'settings.set', input: { anchor, value: { host: 'tmux' } } }))
             .toMatchObject({ ok: false, errorCode: 'setting_key_required' });
     });
@@ -2035,7 +2081,7 @@ describe('navigation placement Settings Actions', () => {
         const local = () => store.getState().localSettings;
         const unexpectedAccountWrite = async () => { throw new Error('unexpected_account_write'); };
         const action = createSettingsDeclarationAction({
-            host: { os: 'web', desktop: false }, tauriDesktop: false, readPageGate: readSettingsPageGate,
+            host: { os: 'web', desktop: false }, readPageGate: readSettingsPageGate,
             isFeatureEnabled: async () => false,
             readAccountSettings: async () => settingsDefaults,
             writeAccountSettings: unexpectedAccountWrite,
@@ -2349,9 +2395,10 @@ describe('declared settings owner', () => {
         } }, settingsDefaults));
         storage.setState({ settings: account, machines: { 'voice-catalog-machine': createMachineFixture({ id: 'voice-catalog-machine', activeAt: Date.now() }) } });
         await installVoiceMachineFixture(storage.getState().machines);
-        // The machine fixture activates the profile lifetime; the Settings owner also
-        // requires the matching loaded Account settings scope, as the mounted app does.
-        storage.setState({ settings: account, settingsScope: storage.getState().profileScope });
+        const syncBridge = await loadSyncSingletonForTests();
+        onTestFinished(syncBridge.dispose);
+        // The daemon needs the revision of the loaded settings that chose the language.
+        storage.setState({ settings: account, settingsScope: storage.getState().profileScope, settingsVersion: 7 });
         const owner = createOwner(undefined, true, true, account);
         const executor = throughActionExecutor(owner.action, () => owner.account().actionsSettingsV1);
         const discovered = await owner.action({ actionId: 'settings.list', input: { pageId: 'voiceConversations' } });
@@ -2366,7 +2413,15 @@ describe('declared settings owner', () => {
                 rows: [{ id: 'en-US-Studio-O', name: 'Studio O' }],
             } } });
         }
-        expect(settingsMachineRpc.mock.calls.every(([request]) => request.method === 'daemon.voice.speech.catalog')).toBe(true);
+        expect(settingsMachineRpc.mock.calls.map(([request]) => ({
+            machineId: request.machineId,
+            method: request.method,
+            settingsVersion: request.payload.accountSettingsVersionHint,
+        }))).toEqual(operations.map(() => ({
+            machineId: 'voice-catalog-machine',
+            method: 'daemon.voice.speech.catalog',
+            settingsVersion: 7,
+        })));
     });
     it('executes model installation from the real Action front door through the selected daemon owner', async () => {
         const before = storage.getState();
@@ -2411,11 +2466,19 @@ describe('declared settings owner', () => {
             .toEqual({ ok: true, result: { anchor: 'voiceAdvanced.installSpeechModel', status: 'cancelled' } });
         expect(owner.openedInteractions).toEqual([]);
     });
+    const recognitionPack = 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17';
+    const speechOutputPack = 'kokoro-82m-v1.0-onnx-q8-wasm';
     it.each([
-        { anchor: 'voiceConversations.ttsUpdateModel', packId: 'kokoro-82m-v1.0-onnx-q8-wasm' },
-        { anchor: 'voiceConversations.sttUpdateModel', packId: 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17' },
-        { anchor: 'voiceDictation.sttUpdateModel', packId: 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17' },
-    ])('refreshes an installed daemon model through web settings.invoke ($anchor)', async ({ anchor, packId }) => {
+        { anchor: 'voiceConversations.ttsUpdateModel', packId: speechOutputPack, language: 'en', explicit: false, unavailable: false },
+        { anchor: 'voiceConversations.sttUpdateModel', packId: recognitionPack, language: 'en', explicit: true, unavailable: false },
+        { anchor: 'voiceDictation.sttUpdateModel', packId: recognitionPack, language: 'en', explicit: true, unavailable: false },
+        ...['voiceConversations', 'voiceDictation'].flatMap(section => [
+            { anchor: `${section}.sttPrepareModel`, packId: 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8', language: 'fr', explicit: false, unavailable: false },
+            ...['Prepare', 'Update', 'Remove'].map(operation => ({
+                anchor: `${section}.stt${operation}Model`, packId: speechOutputPack, language: 'ja', explicit: false, unavailable: true,
+            })),
+        ]),
+    ])('handles daemon model selection through web settings.invoke ($anchor, $language)', async ({ anchor, packId, language, explicit, unavailable }) => {
         const before = storage.getState();
         const { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
         const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
@@ -2432,14 +2495,14 @@ describe('declared settings owner', () => {
         onTestFinished(() => { storage.setState(before, true); settingsMachineRpc.mockReset(); resetServerFeaturesClientForTests(); vi.unstubAllGlobals(); });
         const local = readLocalConversationVoiceSettings(settingsDefaults.voice);
         const stt = { ...local.stt, provider: 'local_neural' as const,
-            localNeural: { ...local.stt.localNeural, execution: 'daemon' as const, assetId: 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17' } };
+            localNeural: { ...local.stt.localNeural, execution: 'daemon' as const, assetId: recognitionPack, language } };
         const voice = writeLocalConversationVoiceSettings(settingsDefaults.voice, { ...local, stt,
             tts: { ...local.tts, provider: 'local_neural',
                 localNeural: { ...local.tts.localNeural, execution: 'daemon', assetId: 'kokoro-82m-v1.0-onnx-q8-wasm' } } });
         const account = applySettings(settingsDefaults, normalizeVoiceSettingsLocalDelta({ experiments: true,
             featureToggles: { voice: true, 'voice.agent': true, 'voice.daemonInference': true, 'execution.runs': true },
             voice: { ...voice, providerId: 'local_conversation', executionMachine: { mode: 'fixed' as const, machineId: 'voice-machine' },
-                dictation: { ...voice.dictation, stt } } }, settingsDefaults));
+                dictation: { ...voice.dictation, language, stt } } }, settingsDefaults));
         storage.setState({ settings: account, machines: { 'voice-machine': createMachineFixture({ id: 'voice-machine', activeAt: Date.now() }) } });
         await installVoiceMachineFixture(storage.getState().machines);
         const { resolveVoiceExecutionMachineSelectionFromState } = await import('@/voice/settings/executionMachine');
@@ -2462,7 +2525,14 @@ describe('declared settings owner', () => {
             throw new Error('unexpected_machine_operation');
         });
         const owner = createOwner(undefined, true, true, account);
-        const result = await throughActionExecutor(owner.action).execute('settings.invoke', { anchor }, { surface: 'ui', authority: 'present_user' });
+        const result = await throughActionExecutor(owner.action).execute('settings.invoke', {
+            anchor, ...(explicit ? { input: { kind: 'model_pack', packId, machineId: 'voice-machine' } } : {}),
+        }, { surface: 'ui', authority: 'present_user' });
+        if (unavailable) {
+            expect(result).toEqual({ ok: true, result: { anchor, status: 'unavailable', reason: 'stt_language_unavailable' } });
+            expect(settingsMachineRpc).not.toHaveBeenCalled();
+            return;
+        }
         expect(result).toEqual({ ok: true, result: { anchor, status: 'completed', value: { packId } } });
         expect(settingsMachineRpc.mock.calls.map(([request]) => request.method))
             .toEqual(['daemon.inference.models.status', 'daemon.inference.models.install']);
@@ -2638,18 +2708,32 @@ describe('declared settings owner', () => {
         const status = { ok: true, root: '/private/voice/diagnostics', settings: readVoiceDiagnosticsSettings(account.voice), artifacts: [],
             health: { captureFailure: false, cleanup: { status: 'healthy', code: null, ownedEntryCount: 0 } },
             backupPolicy: { status: 'best_effort', storage: 'private_cache', mechanism: 'cachedir_tag', automaticSync: 'not_implemented' } };
-        settingsMachineRpc.mockResolvedValue(status);
+        const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
+        const statusMethod = RPC_METHODS.DAEMON_VOICE_DIAGNOSTICS_STATUS;
+        const downloadInitMethod = RPC_METHODS.DAEMON_VOICE_DIAGNOSTICS_ARTIFACT_DOWNLOAD_INIT;
+        const artifactId = 'abcdef12-dead-beef';
+        settingsMachineRpc.mockImplementation(async ({ method }) => {
+            if (method === statusMethod) return status;
+            if (method === downloadInitMethod) {
+                return { success: false, error: 'transfer_not_found', errorCode: 'transfer_not_found' };
+            }
+            throw new Error(`Unexpected diagnostics RPC: ${method}`);
+        });
         const { readVoiceDiagnosticsRuntimeStatus } = await import('@/voice/diagnostics/runtimeStatus');
         const { projectVoiceProcessingDisclosures } = await import('@/voice/settings/projectVoiceProcessingDisclosures');
         expect(await owner.action({ actionId: 'settings.invoke', input: { anchor: 'voicePrivacy.diagnosticsLocation' } }))
             .toEqual({ anchor: 'voicePrivacy.diagnosticsLocation', status: 'completed', value: {
                 daemonStatus: status, clientRuntime: readVoiceDiagnosticsRuntimeStatus(), processingDisclosures: projectVoiceProcessingDisclosures(account.voice),
             } });
-        expect(await owner.action({ actionId: 'settings.invoke', input: { anchor: 'voicePrivacy.diagnosticsExport', input: { kind: 'diagnostics_export', artifactId: 'missing', machineId: 'different' } } }))
+        expect(await owner.action({ actionId: 'settings.invoke', input: { anchor: 'voicePrivacy.diagnosticsExport', input: { kind: 'diagnostics_export', artifactId, machineId: 'different' } } }))
             .toMatchObject({ status: 'unavailable', reason: 'execution_machine_changed' });
-        expect(await owner.action({ actionId: 'settings.invoke', input: { anchor: 'voicePrivacy.diagnosticsExport', input: { kind: 'diagnostics_export', artifactId: 'missing', machineId: 'voice-machine' } } }))
+        expect(await owner.action({ actionId: 'settings.invoke', input: { anchor: 'voicePrivacy.diagnosticsExport', input: { kind: 'diagnostics_export', artifactId, machineId: 'voice-machine' } } }))
             .toMatchObject({ status: 'unavailable', reason: 'diagnostics_artifact_not_found' });
-        expect(settingsMachineRpc.mock.calls.every(([request]) => request.machineId === 'voice-machine' && request.method === 'daemon.voiceDiagnostics.status')).toBe(true);
+        expect(settingsMachineRpc).toHaveBeenCalledTimes(2);
+        expect(settingsMachineRpc).toHaveBeenNthCalledWith(1, expect.objectContaining({ machineId: 'voice-machine', method: statusMethod }));
+        expect(settingsMachineRpc).toHaveBeenNthCalledWith(2, expect.objectContaining({
+            machineId: 'voice-machine', method: downloadInitMethod, payload: { artifactId, intent: 'user_confirmed_export' },
+        }));
         expect(owner.openedInteractions).toEqual([]);
         expect(owner.account()).toEqual(account);
     });
@@ -2775,7 +2859,8 @@ describe('declared settings owner', () => {
         let record: AutomationV3Settings = { maxActiveRunsPerMachine: 4, runRetention: 'thirtyDays' };
         const owner = createOwner(undefined, true, true, settingsDefaults, undefined, undefined, {
             read: async () => ({ ...record }),
-            write: async (next) => { record = next; return next; },
+            // The Home saves only the setting a request names.
+            write: async (next) => { record = { ...record, ...next }; return record; },
         });
         expect(await owner.action({ actionId: 'settings.get', input: { anchor: 'settings.workflowRuns.maxActiveRunsPerMachine' } }))
             .toEqual({ anchor: 'settings.workflowRuns.maxActiveRunsPerMachine', value: 4 });
@@ -2893,6 +2978,102 @@ describe('declared settings owner', () => {
         expect(await owner.action({ actionId: 'settings.set', input: { anchor, value: 'yes' } }))
             .toMatchObject({ errorCode: 'invalid_setting_value' });
         expect(owner.local().voiceHoldToTalkEnabled).toBe(true);
+    });
+    it('reads legacy spoken replies and offers only current visual observation choices', async () => {
+        const voice = { ...settingsDefaults.voice, providerId: 'local_conversation' as const };
+        const legacy = writeLocalConversationVoiceSettings(voice, { ...readLocalConversationVoiceSettings(voice),
+            tts: { ...readLocalConversationVoiceSettings(voice).tts, autoSpeakReplies: false } });
+        const { voice: _derivedVoice, ...accountDefaults } = settingsDefaults;
+        const owner = createOwner(undefined, true, true, settingsParse({ ...accountDefaults, voiceSettingsV1: {
+            ...legacy, visual: { ...legacy.visual, observationMode: 'turn_snapshot' },
+        } }));
+        expect(owner.account().voice.providerId).toBe('local_conversation');
+        expect(readLocalConversationVoiceSettings(owner.account().voice).tts.autoSpeakReplies).toBe(false);
+        const replies = 'voiceConversations.spokenReplies';
+        const observation = 'voiceConversations.observationMode';
+        expect.soft(await owner.action({ actionId: 'settings.get', input: { anchor: replies } }))
+            .toEqual({ anchor: replies, value: 'off' });
+        expect.soft(await owner.action({ actionId: 'settings.get', input: { anchor: observation } }))
+            .toEqual({ anchor: observation, value: 'auto' });
+        expect.soft(owner.account().voice.visual.observationMode).toBe('turn_snapshot');
+        const listing = await owner.action({ actionId: 'settings.list', input: { pageId: 'voiceConversations' } });
+        expect(listing).toMatchObject({ items: expect.arrayContaining([
+            expect.objectContaining({ anchor: observation, allowedValues: ['auto', 'live_watch'] }),
+        ]) });
+    });
+
+    it('disallows Off for a selected conversation service that always speaks', async () => {
+        const { resolveVoiceAdapterSurfaceCapabilities } = await import('@/voice/session/voiceAdapterRegistry');
+        const selected = voiceSettingsDeclarationRegistry.list().flatMap(entry => {
+            if (entry.kind !== 'voice.conversation-provider.v1' || !entry.declaration || !entry.providerSettings
+                || entry.declaration.capabilities.turn.textReplies === true) return [];
+            const voice = { ...writeVoiceProviderSettingsConfig(settingsDefaults.voice, entry.providerId, entry.providerSettings.defaultConfig),
+                providerId: entry.providerId, spokenReplies: 'off' as const };
+            const capabilities = resolveVoiceAdapterSurfaceCapabilities(entry.providerId, voice);
+            return capabilities && capabilities.textReplies !== true ? [voice] : [];
+        })[0];
+        if (!selected) throw new Error('Expected an available speech-only service');
+        const { voice: _derivedVoice, ...accountDefaults } = settingsDefaults;
+        const owner = createOwner(undefined, true, true, settingsParse({ ...accountDefaults, voiceSettingsV1: selected }));
+        expect(owner.account().voice.providerId).toBe(selected.providerId);
+        const anchor = 'voiceConversations.spokenReplies';
+        const listed = await owner.action({ actionId: 'settings.list', input: { pageId: 'voiceConversations' } });
+        if (!('items' in listed) || !listed.items) throw new Error('Expected settings discovery');
+        expect(listed.items.find(item => item.anchor === anchor))
+            .toMatchObject({ readable: true, writable: false, allowedValues: ['always'] });
+        expect(await owner.action({ actionId: 'settings.get', input: { anchor } })).toEqual({ anchor, value: 'always' });
+        expect(await owner.action({ actionId: 'settings.set', input: { anchor, value: 'off' } })).toMatchObject({ errorCode: 'setting_read_only' });
+        expect(owner.account().voice.spokenReplies).toBe('off');
+    });
+
+    it('loads sharing choices for the admitted Home and Account after a switch and reload', async () => {
+        const { voice: _derivedVoice, ...accountDefaults } = settingsDefaults;
+        const account = settingsParse({ ...accountDefaults, voiceSettingsV1: { ...settingsDefaults.voice,
+            visual: { ...settingsDefaults.voice.visual, summonShare: 'active_browser_tab', defaultAccess: 'use' } } });
+        const scope = { serverId: 'voice-choices-home', accountId: 'account-a' };
+        const open = (accountScope: ServerAccountScope) => createOwner(undefined, true, true, account,
+            undefined, undefined, undefined, { accountScope, isCurrent: () => true });
+        const first = open(scope);
+        const second = open({ ...scope, accountId: 'account-b' });
+        const otherHome = open({ ...scope, serverId: 'other-voice-choices-home' });
+        const summon = 'voiceConversations.summonShare';
+        const access = 'voiceConversations.defaultAccess';
+        const read = async (owner: typeof first) => Promise.all([summon, access].map(anchor =>
+            owner.action({ actionId: 'settings.get', input: { anchor } })));
+        const set = (owner: typeof first, anchor: string, value: string) =>
+            owner.action({ actionId: 'settings.set', input: { anchor, value } });
+
+        expect(await read(first)).toMatchObject([{ value: 'active_browser_tab' }, { value: 'use' }]);
+        expect(await set(first, summon, 'whole_display')).toEqual({ anchor: summon, value: 'whole_display' });
+        expect(await set(first, access, 'see')).toEqual({ anchor: access, value: 'see' });
+        expect(await read(second)).toMatchObject([{ value: 'active_browser_tab' }, { value: 'use' }]);
+        expect(await set(second, summon, 'front_window')).toEqual({ anchor: summon, value: 'front_window' });
+        expect(await set(second, access, 'use')).toEqual({ anchor: access, value: 'use' });
+        expect(await read(open(scope))).toMatchObject([{ value: 'whole_display' }, { value: 'see' }]);
+        expect(await read(otherHome)).toMatchObject([{ value: 'active_browser_tab' }, { value: 'use' }]);
+        // Recreate the keyed projections from the durable device bytes.
+        publishPersistenceStorageCleared();
+        expect(await read(open(scope))).toMatchObject([{ value: 'whole_display' }, { value: 'see' }]);
+        expect(await read(open({ ...scope, accountId: 'account-b' }))).toMatchObject([{ value: 'front_window' }, { value: 'use' }]);
+        expect(first.account()).toEqual(account);
+        expect(second.account()).toEqual(account);
+
+        const persistence = getPersistenceStorage();
+        const getString = persistence.getString.bind(persistence);
+        const deviceTwo = vi.spyOn(persistence, 'getString').mockImplementation(key =>
+            key.startsWith('ui-state:voice-visual-choices-v1:') ? undefined : getString(key));
+        try {
+            publishPersistenceStorageCleared();
+            expect(await read(open(scope))).toMatchObject([{ value: 'active_browser_tab' }, { value: 'use' }]);
+        } finally {
+            deviceTwo.mockRestore();
+            publishPersistenceStorageCleared();
+        }
+        expect(await read(open(scope))).toMatchObject([{ value: 'whole_display' }, { value: 'see' }]);
+
+        expect(await first.action({ actionId: 'settings.reset', input: { anchor: summon } })).toMatchObject({ value: 'none' });
+        expect(await read(first)).toMatchObject([{ value: 'none' }, { value: 'see' }]);
+        expect(await set(first, summon, 'everything')).toMatchObject({ errorCode: 'invalid_setting_value' });
     });
     it.each([null, 'fixture.unknown/conversation'])('does not advertise or write a reply-language selector for unsupported service %s', async (providerId) => {
         const { voice: _derivedVoice, ...accountDefaults } = settingsDefaults;
@@ -3385,11 +3566,11 @@ describe('declared settings owner', () => {
                 expect.objectContaining({ anchor: 'delegation.approvalReviewerEnabled', storageScope: 'account', readable: true, writable: true }),
             ]) });
         expect(await owner.action({ actionId: 'settings.get', input: { anchor: 'delegation.workDepthLimit' } }))
-            .toEqual({ anchor: 'delegation.workDepthLimit', value: 4 });
+            .toEqual({ anchor: 'delegation.workDepthLimit', value: null });
         expect(await owner.action({ actionId: 'settings.get', input: { anchor: 'delegation.approvalReviewerEnabled' } }))
             .toEqual({ anchor: 'delegation.approvalReviewerEnabled', value: false });
 
-        for (const value of [0, 8]) {
+        for (const value of [0, null, 8]) {
             expect(await owner.action({ actionId: 'settings.set', input: { anchor: 'delegation.workDepthLimit', value } }))
                 .toEqual({ anchor: 'delegation.workDepthLimit', value });
             expect(owner.account().workDepthLimit).toBe(value);
@@ -3576,7 +3757,7 @@ describe('declared settings owner', () => {
                         continue;
                     }
                     if ('unset' in current) {
-                        expect(current).toEqual({ anchor: item.anchor, unset: true });
+                        expect(current).toMatchObject({ anchor: item.anchor, unset: true });
                         continue;
                     }
                     if (!('value' in current)) throw new Error(`${item.anchor}: ${'errorCode' in current ? current.errorCode : 'Missing value'}`);

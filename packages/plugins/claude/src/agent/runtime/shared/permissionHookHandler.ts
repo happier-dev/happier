@@ -191,6 +191,8 @@ export function createClaudePermissionHookHandler(
       const result = await permissionEngine.canCallTool(toolName, transformedInput, {
         requestId: toolUseId,
         toolUseId,
+        // Claude gives ordinary and protected writes the same acceptEdits suggestion here.
+        allowSessionEditGrant: false,
         ...(hookEventName === 'PreToolUse' ? { preToolUse: true } : {}),
         signal: options?.signal,
       });

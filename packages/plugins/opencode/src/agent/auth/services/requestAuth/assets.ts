@@ -8,7 +8,12 @@ import {
 } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import type { OpenCodeRequestAuthPurposeMap } from './env.js';
-import { OPEN_CODE_NATIVE_PROVIDERS, OPEN_CODE_REQUEST_AUTH_PROVIDERS, type OpenCodeNativeProvider } from '../purposes.js';
+import {
+  OPEN_CODE_NATIVE_PROVIDERS,
+  OPEN_CODE_REQUEST_AUTH_PROVIDERS,
+  openCodeNativeAccountApiKeyEnvironmentKey,
+  type OpenCodeNativeProvider,
+} from '../purposes.js';
 import { OPEN_CODE_CONFIG_HOME_RELATIVE_PATH } from '../stateSharing.js';
 import type { OpenCodeConfigPart } from '../../../runtime/server/opencodeConfigContent.js';
 import {
@@ -50,24 +55,37 @@ export function resolveOpenCodeRequestAuthV2PluginSourcePath(
   return join(resolveOpenCodeRequestAuthV2PluginDir(configHome, provider), 'index.js');
 }
 
-/** Credentials use native auth; selected regional endpoints override both config dialects. */
-export function buildOpenCodeNativeAccountConfigPart(credentials: Readonly<Partial<Record<OpenCodeNativeProvider, Readonly<{
+export type OpenCodeNativeAccountConfigOptions = Readonly<{
+  key?: string;
   baseURL?: string;
   headers?: Readonly<Record<string, string>>;
-}>>>>): OpenCodeConfigPart | undefined {
+}>;
+
+/** Selected native provider settings override both config dialects. */
+export function buildOpenCodeNativeAccountConfigPart(
+  credentials: Readonly<Partial<Record<OpenCodeNativeProvider, OpenCodeNativeAccountConfigOptions>>>,
+): Readonly<{ env: Readonly<Record<string, string>>; configPart?: OpenCodeConfigPart }> {
+  const env: Record<string, string> = {};
   const provider: Record<string, unknown> = {};
   const providers: Record<string, unknown> = {};
   for (const id of OPEN_CODE_NATIVE_PROVIDERS) {
     const credential = credentials[id];
-    if (!credential || (!credential.baseURL && !credential.headers)) continue;
-    const options = {
-      ...(credential.baseURL ? { baseURL: credential.baseURL } : {}),
-      ...(credential.headers ? { headers: credential.headers } : {}),
-    };
+    if (!credential) continue;
+    const { key, baseURL, headers } = credential;
+    const options: { apiKey?: string; baseURL?: string; headers?: Readonly<Record<string, string>> } = {};
+    const envKey = openCodeNativeAccountApiKeyEnvironmentKey(id);
+    // V2 may ignore native API auth and prefer settings over options. V1 reads options.
+    if (envKey && key?.trim()) {
+      env[envKey] = key;
+      options.apiKey = `{env:${envKey}}`;
+    }
+    if (baseURL) options.baseURL = baseURL;
+    if (headers) options.headers = headers;
+    if (Object.keys(options).length === 0) continue;
     provider[id] = { options };
     providers[id] = { settings: options };
   }
-  return Object.keys(provider).length > 0 ? { provider, providers } : undefined;
+  return { env, configPart: Object.keys(provider).length > 0 ? { provider, providers } : undefined };
 }
 
 export function buildOpenCodeV2ConnectedAuthConfigPart(input: Readonly<{

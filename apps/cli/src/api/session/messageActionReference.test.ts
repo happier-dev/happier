@@ -5,9 +5,9 @@ const mockPost = vi.hoisted(() => vi.fn());
 
 import {
   resolveMessageActionReferenceSnapshotV1,
-  resolveMessageActionSnapshotFromCurrentMessageV1,
   resolveServerMessageActionReferenceV1,
 } from './messageActionReference';
+import { resolveMessageActionSnapshotFromCurrentMessageV1 } from '@happier-dev/session-core/messages';
 import { buildAcpAgentMessageEnvelope } from './acpMessageEnvelope';
 import { MessageActionAvailableSnapshotV1Schema } from '@happier-dev/protocol/sessions/messages/messageActionReferenceV1';
 

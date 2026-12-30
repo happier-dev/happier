@@ -73,13 +73,10 @@ export async function prepareScheduledMediaKeyHandoff(input: Readonly<{
       blobId: blob.data.blobId, recipientKeyId: null, provider: request.provider,
     } });
   }
-  const useXWing = scheduledMediaWorkerRecipientTag === ENCRYPTED_DATA_KEY_OTHER_TAG;
   const recipient = input.recipient;
   let publicKey: Uint8Array | null;
   try {
-    publicKey = useXWing
-      ? readXWingDraft11PublicKeyBase64(recipient?.publicKey ?? '')
-      : decodeBase64(recipient?.publicKey ?? '');
+    publicKey = readXWingDraft11PublicKeyBase64(recipient?.publicKey ?? '');
   } catch {
     publicKey = null;
   }
@@ -87,7 +84,7 @@ export async function prepareScheduledMediaKeyHandoff(input: Readonly<{
     throw Object.assign(new Error('growth_worker_recipient_unavailable'), { code: 'growth_worker_recipient_unavailable' });
   }
   if (input.artifact.encryptionMode !== 'e2ee' || !dataKey || dataKey.byteLength !== 32
-    || (!useXWing && publicKey.byteLength !== 32) || recipient.workerIdentity !== 'growth_worker'
+    || recipient.workerIdentity !== 'growth_worker'
     || recipient.recipientKeyId !== computeSha256HexDigest(publicKey)) {
     throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
   }
@@ -95,10 +92,10 @@ export async function prepareScheduledMediaKeyHandoff(input: Readonly<{
       scheduledPostId: request.scheduledPostId, scheduledAt: request.scheduledAt,
       artifactId: request.artifactId, revision: request.revision.bodyVersion,
       blobId: blob.data.blobId, recipientKeyId: recipient.recipientKeyId, provider: request.provider };
-  const sealInput = { purpose: 'artifact' as const, dataKey, recipientPublicKey: publicKey, randomBytes: input.randomBytes };
-  const keyEnvelope = useXWing
-    ? sealEncryptedDataKeyEnvelopeV1({ ...sealInput, suite: 'other', kem: await loadXWingDraft11() })
-    : sealEncryptedDataKeyEnvelopeV1({ ...sealInput, suite: 'legacy' });
+  const keyEnvelope = sealEncryptedDataKeyEnvelopeV1({
+    purpose: 'artifact', dataKey, recipientPublicKey: publicKey, randomBytes: input.randomBytes,
+    suite: 'other', kem: await loadXWingDraft11(),
+  });
   return ScheduledArtifactKeyHandoffSchema.parse({
     binding,
     keyEnvelope: encodeBase64(keyEnvelope),

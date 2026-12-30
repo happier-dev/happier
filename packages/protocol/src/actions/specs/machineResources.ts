@@ -15,7 +15,7 @@ export const MachineResourcesPolicySetInputV1Schema = lazyZodSchema(() => (<T ex
 const policySetCliFields = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(MachineResourcesPolicySetInputV1Schema, {
   patch: z.optional(MachineResourcesPolicyMutationV1Schema.shape.patch), allProcessesVisible: z.optional(z.boolean()),
 })));
-export const MachineResourcesPolicySetCliInputV1Schema = lazyZodSchema(() => policySetCliFields.check(z.refine(input => (input.patch === undefined) !== (input.allProcessesVisible === undefined), 'Supply either a policy patch or the All processes choice')));
+export const MachineResourcesPolicySetCliInputV1Schema = lazyZodSchema(() => policySetCliFields.check(z.refine(input => input.patch === undefined || input.allProcessesVisible === undefined, 'Supply either a policy patch or the All processes choice')));
 export function bindMachineResourcesPolicySetCliInput(value: unknown): unknown {
   // The compiler may combine these caller flags with canonical whole-input JSON.
   const { allProcessesVisible, ...input } = lazyZodSchema(() => z.partial(policySetCliFields)).parse(value);

@@ -542,13 +542,13 @@ describe("W8-LOCAL-3 & W8-LOCAL-7: hosted frame serving and collection writer cl
         expect([single, small, large].map(({ replay }) => replay.groups.quotaCensus ?? 0)).toEqual([0, 0, 0]);
     });
 
-    it("removes the replaced declarations of 2 and of 20 updated plugins with the same number of statements", async () => {
+    it.each(["com.acme", "happier"])("batches retirement of replaced %s declarations", async namespace => {
         const ops = createPluginAvailabilityOperations({ resolveHostingCapability: () => ({ enabled: false }) });
         harness.resetEnv({ HAPPIER_SQL_TELEMETRY_FINGERPRINTS: "1" });
         const update = async (size: number) => {
             const { id: accountId } = await db.account.create({ data: { encryptionMode: "plain" } });
             const claims = (version: string) => Array.from({ length: size }, (_, index) => ({
-                manifest: claimManifest(`com.acme.update-${size}-${index}`, undefined, version),
+                manifest: claimManifest(`${namespace}.update-${size}-${index}`, undefined, version),
             }));
             await ops.claimCollectionWritersBatch({ accountId, input: { claims: claims("1.0.0") } });
             const { result, summary } = await captureSqlTelemetry(() => ops.claimCollectionWritersBatch({
@@ -556,12 +556,28 @@ describe("W8-LOCAL-3 & W8-LOCAL-7: hosted frame serving and collection writer cl
             }));
             expect(result.results.filter(entry => "error" in entry)).toEqual([]);
             const bodies = await db.accountPluginDeclarationBody.findMany({ where: { accountId }, select: { manifest: true } });
-            expect(bodies.map(({ manifest }) => (manifest as { version: string }).version)).toEqual(Array(size).fill("2.0.0"));
-            return (summary!.sqlFingerprints ?? [])
-                .filter(({ verb, table }) => verb === "DELETE" && table === "AccountPluginDeclarationBody")
+            const reserved = namespace === "happier";
+            expect(bodies).toHaveLength(size);
+            if (reserved) {
+                expect(bodies.map(({ manifest }) => manifest)).toEqual(Array(size).fill({}));
+                const ids = claims("2.0.0").map(({ manifest }) => manifest.id);
+                const shared = await db.sharedPluginDeclarationBody.findMany({ where: { pluginId: { in: ids } } });
+                expect(shared.map(({ manifest }) => (manifest as { version: string }).version)).toEqual(Array(size).fill("2.0.0"));
+            } else {
+                expect(bodies.map(({ manifest }) => (manifest as { version: string }).version)).toEqual(Array(size).fill("2.0.0"));
+            }
+            const statementCount = (verb: string, table: string) => (summary!.sqlFingerprints ?? [])
+                .filter(entry => entry.verb === verb && entry.table === table)
                 .reduce((total, { count }) => total + count, 0);
+            return {
+                usageRetirements: statementCount("DELETE", "AccountPluginDeclarationBody"),
+                sharedInsertions: statementCount("INSERT", "SharedPluginDeclarationBody"),
+                sharedRetirements: statementCount("DELETE", "SharedPluginDeclarationBody"),
+            };
         };
-        expect([await update(2), await update(20)]).toEqual([1, 1]);
+        const expected = { usageRetirements: 1, sharedInsertions: namespace === "happier" ? 1 : 0,
+            sharedRetirements: namespace === "happier" ? 1 : 0 };
+        expect([await update(2), await update(20)]).toEqual([expected, expected]);
     });
 
     it.each(["within quota", "maxAccountRows", "maxAccountBytes"] as const)("preserves grouped promotion outcomes for %s", async quotaCase => {

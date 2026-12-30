@@ -1,5 +1,6 @@
 import { openBrowserRecordDatabase } from '@/sync/domains/state/browserRecordStorage';
-import type { NotificationSoundInfo, NotificationSoundRecords } from './notificationSoundRecords.types';
+import { personalSoundMatches, readSoundInfo, soundMatchesScope, storeSoundInfo,
+    type NotificationSoundRecords, type StoredNotificationSoundInfo } from './notificationSoundRecords.types';
 
 async function transact<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore, result: (value: T) => void) => void): Promise<T> {
     const database = await openBrowserRecordDatabase('sounds');
@@ -12,43 +13,72 @@ async function transact<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore
     });
 }
 
+function deleteSound(store: IDBObjectStore, id: string): void {
+    store.delete(id);
+    store.delete(['bytes', id]);
+}
+
 export const notificationSoundRecords: NotificationSoundRecords = {
     get(id) {
         return transact('readonly', (store, result) => {
             const info = store.get(id);
             const bytes = store.get(['bytes', id]);
-            bytes.onsuccess = () => result(info.result && bytes.result instanceof ArrayBuffer
-                ? { ...info.result, bytes: bytes.result } : undefined);
+            bytes.onsuccess = () => {
+                const record: StoredNotificationSoundInfo | undefined = info.result;
+                result(record && bytes.result instanceof ArrayBuffer
+                    ? { ...readSoundInfo(record), bytes: bytes.result } : undefined);
+            };
         });
     },
     put(info, bytes) {
         return transact('readwrite', store => {
-            store.put(info, info.id);
+            store.put(storeSoundInfo(info), info.id);
             store.put(bytes, ['bytes', info.id]);
         });
     },
-    list() {
+    list(scope) {
+        if (!scope) return Promise.resolve([]);
+        const matches = soundMatchesScope(scope);
         return transact('readonly', (store, result) => {
             const request = store.index('kind').getAll('user');
-            request.onsuccess = () => result(request.result);
-        });
-    },
-    rename(id, label) {
-        return transact('readwrite', (store, result) => {
-            const request = store.get(id);
             request.onsuccess = () => {
-                const info: NotificationSoundInfo | undefined = request.result;
-                if (info?.kind !== 'user') return result(undefined);
-                const renamed = { ...info, label };
-                store.put(renamed, id);
-                result(renamed);
+                const records: StoredNotificationSoundInfo[] = request.result;
+                result(records.filter(info => personalSoundMatches(info, matches)).map(readSoundInfo));
             };
         });
     },
-    remove(id) {
+    rename(id, label, scope) {
+        const matches = soundMatchesScope(scope);
+        return transact('readwrite', (store, result) => {
+            const request = store.get(id);
+            request.onsuccess = () => {
+                const info: StoredNotificationSoundInfo | undefined = request.result;
+                if (!personalSoundMatches(info, matches)) return result(undefined);
+                const renamed = { ...info, label };
+                store.put(renamed, id);
+                result(readSoundInfo(renamed));
+            };
+        });
+    },
+    remove(id, scope) {
+        const matches = soundMatchesScope(scope);
         return transact('readwrite', store => {
-            store.delete(id);
-            store.delete(['bytes', id]);
+            const request = store.get(id);
+            request.onsuccess = () => {
+                if (personalSoundMatches(request.result, matches)) deleteSound(store, id);
+            };
+        });
+    },
+    forgetAccounts(matches) {
+        return transact('readwrite', store => {
+            const request = store.index('kind').openCursor('user');
+            request.onsuccess = () => {
+                const cursor = request.result;
+                if (!cursor) return;
+                const info: StoredNotificationSoundInfo = cursor.value;
+                if (personalSoundMatches(info, matches)) deleteSound(store, info.id);
+                cursor.continue();
+            };
         });
     },
 };

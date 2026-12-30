@@ -60,16 +60,16 @@ describe('completeAccountDeletion', () => {
     const earlier = { ...target.scope, serverId: earlierId };
     const own = { ...target.scope, serverId: 'srv_erased_home' };
     for (const scope of [own, earlier, other]) {
-      saveAccountSettings(scope, settingsParse({ useProfiles: true }), 3);
-      savePendingAccountSettings(scope, { useProfiles: true });
+      saveAccountSettings(scope, settingsParse({ wrapChatCodeBlocks: true }), 3);
+      savePendingAccountSettings(scope, { wrapChatCodeBlocks: true });
     }
     await completeAccountDeletion({ target: { ...target, scope: own }, replace: vi.fn(),
       deleteCurrentAccount: async () => { if (kept) throw new Error('failed'); return { status: 'deleted', unconfirmedExternalSteps: [] }; },
       logout: async (o) => { await o?.beforeMutation?.(); return { kind: 'completed' }; } }).catch(() => undefined);
     for (const scope of [own, earlier]) {
-      expect([loadAccountSettings(scope).version, loadPendingAccountSettings(scope)]).toEqual(kept ? [3, { useProfiles: true }] : [null, {}]);
+      expect([loadAccountSettings(scope).version, loadPendingAccountSettings(scope)]).toEqual(kept ? [3, { wrapChatCodeBlocks: true }] : [null, {}]);
     }
-    expect([loadAccountSettings(other).version, loadPendingAccountSettings(other)]).toEqual([3, { useProfiles: true }]);
+    expect([loadAccountSettings(other).version, loadPendingAccountSettings(other)]).toEqual([3, { wrapChatCodeBlocks: true }]);
   });
   it('says when this device could not remove what it kept, and a retry removes only that', async () => {
     const forget = await import('@/sync/domains/state/forgetStoredAccounts');
@@ -83,6 +83,42 @@ describe('completeAccountDeletion', () => {
     expect(remote).toHaveBeenCalledOnce();
     expect(logout).toHaveBeenCalledOnce();
     expect(stored).toHaveBeenCalledTimes(2);
+  });
+  it('keeps the note of an erased Account on a phone until its saved lists are gone', async () => {
+    const { Platform } = await import('react-native');
+    const { MMKV } = await import('react-native-mmkv');
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const lists = await import('@/sync/domains/state/warmCachePersistence');
+    const os = Platform.OS;
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+    const { serverId, accountId } = target.scope;
+    const cache = new MMKV({ id: lists.WARM_CACHE_STORAGE_ID });
+    let refused: { mockRestore(): void } | undefined;
+    try {
+      await lists.prepareWarmCacheStorage();
+      lists.saveUsageSummaryWarmCache(serverId, accountId, { v: 1, entries: [] });
+      const saved = cache.getAllKeys().filter(key => key.includes(accountId));
+      expect(saved).toHaveLength(1);
+      const remove = MMKV.prototype.delete;
+      refused = vi.spyOn(MMKV.prototype, 'delete').mockImplementation(function (this: InstanceType<typeof MMKV>, key: string) {
+        if (saved.includes(key)) throw new Error('storage refused');
+        remove.call(this, key);
+      });
+      const remote = vi.fn(async () => ({ status: 'deleted' as const, unconfirmedExternalSteps: [] }));
+      const failure = await completeAccountDeletion({ target, deleteCurrentAccount: remote, replace: vi.fn(),
+        logout: async o => { await o?.beforeMutation?.(); return { kind: 'completed' }; } }).catch(error => error);
+      expect(failure).toBeInstanceOf(AccountDeletedLocalCleanupError);
+      const pending = () => TokenStorage.hasPendingNativeAccountErasure(connection!.home.serverUrl, target.scope);
+      expect(await pending()).toBe(true);
+      refused.mockRestore();
+      await expect((failure as AccountDeletedLocalCleanupError).retryLocalCleanup()).resolves.toMatchObject({ kind: 'completed' });
+      expect(cache.getAllKeys().filter(key => key.includes(accountId))).toEqual([]);
+      expect(await pending()).toBe(false);
+      expect(remote).toHaveBeenCalledOnce();
+    } finally {
+      refused?.mockRestore();
+      Object.defineProperty(Platform, 'OS', { configurable: true, value: os });
+    }
   });
   it.each([['is deleted', undefined], ['could not be deleted', 'key_challenge']] as const)('when the Account %s, the next sign-in here is offered as last time: %s', async (_name, method) => {
     const { lastSignInMethodState } = await import('@/sync/domains/state/onboardingUiState');

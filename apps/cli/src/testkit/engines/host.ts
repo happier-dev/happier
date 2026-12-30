@@ -1,4 +1,12 @@
-import { ExternalActionExecutionAuthorizationV1Schema, accountSettingsParse, ingestPluginManifestV2, sealSavedSecretResourceStoredContentV1, type SessionTurnMutationV1 } from '@happier-dev/protocol';
+import { createReplayedAcpToolIdentity } from '@happier-dev/agent-session-host/acpToolIdentity';
+import {
+  getSessionCommittedTranscriptLocalIds,
+  loadCommittedTranscriptLocalIdBaseline,
+  readCommittedToolLaunch,
+} from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
+import { ExternalActionExecutionAuthorizationV1Schema, accountSettingsParse, ingestPluginManifestV2, sealSavedSecretResourceStoredContentV1, type ExecutionRunListRequest, type ExecutionRunSendRequest, type SessionTurnMutationV1 } from '@happier-dev/protocol';
+import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
+import type { StructuredQuestionAnswerDetailsV1, StructuredQuestionAnswersV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
 import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { findCurrentSessionModel } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { normalizeRawMessage, type NormalizedMessage } from '@happier-dev/session-core/raw';
@@ -11,15 +19,21 @@ import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestSto
 import type { PermissionRespondRpcResult } from '@/agent/permissions/BasePermissionHandler';
 import { ServerBoundPermissionRpcHandlerManager } from '@/agent/permissions/testkit/serverBoundPermissionRpcHandlerManager';
 import { createProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/createHandler';
-import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
+import { readAgentCatalogSnapshot, readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
+import { getDaemonRuntimeContributionRegistry } from '@/plugins/projection/registry/builtIn/daemonRuntimeSnapshot';
 import type { SessionPromptPlanResolver } from '@/agent/prompting/coding/sessionPromptPlan';
 import { buildExecutionRunProfileCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
 import { resolveExecutionRunRoleV1 } from '@/agent/executionRuns/profiles/review/reviewRole';
 import { resolveReviewScmScope } from '@/agent/reviews/scope/resolve';
-import { createTestGitScmBackendRegistry } from '@/scm/rpc/__tests__/testRpcHarness';
+import { createTestGitScmBackendRegistry } from '@/testkit/scm/gitScmBackendRegistry';
 import type { ExecutionRunHostRuntimeMessageHandler } from '@/agent/runtime/bridges/executionRun/executionRunHostRuntime';
 import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import type { StoredCredentials } from '@/persistence';
+import { createRpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
+import type { DrainPendingOptions, DrainPendingResult } from '@/agent/runtime/session/input/_types';
+import { createSessionProviderInputConsumerSessionAdapter } from '@/agent/runtime/waitForNextPermissionModeMessage';
+import { createSessionRunnerRestartAdmission, registerSessionProviderInputAdmissionRpc } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
 import { ApiSessionClient } from '@/api/session/sessionClient';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
@@ -33,6 +47,7 @@ import { resolveAccountConfiguredAcpLaunch } from '@/agent/runtime/registry/engi
 import { resolveBackendRuntimeCore } from '@/agent/runtime/registry/engineRegistry/runtimeCore';
 import { resolveBackendRuntimeOwner } from '@/agent/runtime/registry/engineRegistry/runtimeOwnerResolution';
 import { createCurrentSessionTranscriptPort } from '@/api/session/createCurrentSessionTranscriptPort';
+import { prepareAcpTranscriptDispatch, type TranscriptDispatchToolMaps } from '@/api/session/outbound/transcriptDispatch';
 import { commitSessionMediaForTranscript } from '@/api/session/client/transcript/sessionMediaBridge';
 import type { McpToolPolicyContext } from '@/mcp/runtime/resolveMcpToolIdentity';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
@@ -41,39 +56,47 @@ import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invo
 import type { HostCurrentSessionUiServices } from '@/agent/runtime/state/currentSessionUiTypes';
 import type { AgentState, Metadata, PermissionMode, UserMessage } from '@/api/types';
 import { computeSessionConfigOptionControlsFromOverride, resolveSessionConfigOptionOverridesFromMetadata } from '@happier-dev/agents';
+import { createSessionRuntimeModesPublisher } from '@/agent/runtime/controls/sessionRuntimeModesPublisher';
 import { createSessionRuntimeModelsPublisher } from '@/agent/runtime/controls/sessionRuntimeModelsPublisher';
+import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
 import { applySessionConfigOptionOverridesToMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import type { HostSessionRuntimeHookRuntime } from '@/agent/runtime/session/loop/runHostSessionRuntime';
 import { readReplaySeedV1FromMetadata } from '@/agent/runtime/replaySeed/replaySeedV1';
 import { createSessionProviderInputOutcomeBinding, normalizeHostProviderInputOutcome, projectSessionProviderInputRuntimeIssue, type HostProviderInputOutcomeEvidence } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { createPermissionModeQueueState } from '@/agent/runtime/createPermissionModeQueueState';
+import { normalizePermissionModeQueuedPromptLocalIds } from '@/agent/runtime/permissions/queuedPrompt';
 import { resolveAgentNativeHomeLaunchEnvironment } from '@/agent/runtime/resolveAgentNativeHomeLaunchEnvironment';
 import { cleanupBackendRunResources } from '@/agent/runtime/cleanupBackendRunResources';
 import { registerRunnerTerminationHandlers } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
-import { runSessionLoopLifecycle } from '@/agent/runtime/session/loop/lifecycle';
+import { runSessionLoopLifecycle, type SessionLoopLifecycleParams } from '@/agent/runtime/session/loop/lifecycle';
+import type { RunnerTerminationEvent } from '@/agent/runtime/lifecycle/runnerTerminationOutcome';
+import { registerKillSessionHandler } from '@/rpc/handlers/killSession';
 import { createLifecycleParams } from '@/agent/runtime/session/loop/lifecycle.testkit';
-import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { snapshotActivatedPluginRuntimeAuthority } from '@/plugins/runtime/lifecycle/activation/runtimeAuthority';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { installEmptyProjectAccountRowsHttpBoundary } from '@/testkit/http/projectAccountRows';
 import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePromptLoop';
-import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { createMutableApiSessionClientFixture, type MutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createPluginInteractionsService } from '@/plugins/runtime/invocation/services/interactions';
 import { projectAgentCliSessionCommandCatalogEntry, projectAgentConnectedAccountLaunchCatalogEntry } from '@/plugins/projection/registry/agentCatalogEntryHooks';
 import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import type { ProviderBindingLaunchHandoffV1 } from '@/plugins/runtime/providerBindings/handoff';
 import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 import { createCliRuntimeSessionStateBridge } from '@/agent/runtime/state/bridge';
 import { subscribeSessionRuntimePublicationToMetadata } from '@/agent/runtime/identity/metadata/subscription';
 import { resolveSessionUserMessageRequestedAction } from '@/session/services/resolveSessionUserMessageRequestedAction';
 import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
-import { resolvePendingPriorityInvocation, type PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { resolvePendingPriorityInvocation } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { ExecutionRunSendDelivery } from '@/agent/executionRuns/controllers/types';
 import { SESSION_PROVIDER_BINDING_METADATA_KEY_V1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { configuration } from '@/configuration';
-import { explainRejectedProviderModel } from '@/providers/lifecycle/explainRejectedProviderModel';
+import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { createModelIntentV2MetadataCasCandidate, readSessionMessageChoices } from '@happier-dev/agents/session/state/metadataWriters';
+import type { SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
+import type { AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecycle';
 import { createRuntimeTranscriptProjector } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
 import { createKeyedStreamedTranscriptBridge } from '@/api/session/createKeyedStreamedTranscriptBridge';
@@ -130,8 +153,10 @@ export async function openCloudSession(engine: CloudEngine, vendor: CloudVendor,
   } as never);
   const { operations, nativeRuntime } = opened;
   if (!nativeRuntime) throw new Error('Expected the Cloud Session outcome port');
+  let progress: import('@happier-dev/protocol').SessionTurnProgressV1 | null = null;
   const lifecycle = createSessionTurnLifecycle({ session: client, agentId,
     ...(nativeRuntime.observeCloudTranscript ? { cloudTranscript: true } : {}),
+    onTurnProgressChanged: (update) => { progress = update.progress; },
   });
   const projectTranscript = createRuntimeTranscriptProjector();
   const bridge = createKeyedStreamedTranscriptBridge({ provider: agentId, createSessionForStream: () => client });
@@ -159,6 +184,7 @@ export async function openCloudSession(engine: CloudEngine, vendor: CloudVendor,
       return (await client.readSessionTurnsProjection())?.turns.find(row => row.turnId === turnId);
     },
     waitForTurnPublication: (turnId: string) => client.awaitTurnPublication(turnId, AbortSignal.timeout(30_000)),
+    readProgress: () => progress,
     readSubmitError: () => submitError,
     readRefusal: () => refusal?.diagnostic,
     readRefusalIssue() {
@@ -186,10 +212,15 @@ export async function openCloudSession(engine: CloudEngine, vendor: CloudVendor,
   };
 }
 
-/** The Machine whose loaded model lists an engine's Provider is compared with. */
+/** The Machine that runs the simulated engine. */
 export const ENGINE_MACHINE_ID = 'engine-machine';
 
 export type PersonAnswer = 'approved' | 'approved_for_session' | 'denied' | 'abort';
+
+type PersonQuestionForm = Readonly<{
+  answers: StructuredQuestionAnswersV1;
+  answerDetails?: StructuredQuestionAnswerDetailsV1;
+}>;
 
 /** What the sender asks for while the Agent works; null is a message without a choice, as Agents, Workflows and the CLI send it. */
 export type BusyChoice = 'add to turn' | 'wait for turn' | 'stop and send' | 'steer now' | null;
@@ -204,7 +235,7 @@ export interface EngineConversation {
   sendWhileBusy(text: string, choice: BusyChoice): Promise<void>;
   /** Answers the one request that is open now. */
   answer(answer: PersonAnswer, feedback?: string): Promise<void>;
-  answerQuestions?(labels: readonly string[] | null): Promise<void>;
+  answerQuestions?(answer: readonly string[] | PersonQuestionForm | null): Promise<void>;
   /** Whether the App shows the Agent at work. */
   readonly working: boolean;
   /** How many requests wait for the person now. */
@@ -214,7 +245,7 @@ export interface EngineConversation {
   readonly asked: number;
   stop(): Promise<void>;
   /** Closes this conversation and opens it again, from nothing but what was stored, with a further message. */
-  reopen(text: string): Promise<EngineConversation>;
+  reopen(text: string | null): Promise<EngineConversation>;
   /** Everything this opening has written for the person to read: the Session's transcript, or the Run's own output. */
   shown(): string;
   /** The persisted transcript and permission state the App reduces into rows. */
@@ -227,7 +258,12 @@ export interface EngineConversation {
 }
 
 function readAgent(engine: SimulatedEngine) {
-  const declared = readAgentCatalogSnapshot().agentDefinitionsById.get(engine.agentId as never);
+  const active = readCurrentContributionRegistry();
+  // Authored Home fixtures retire their catalog to an empty projection. The
+  // simulated vendor still represents the bundled Agent in that case.
+  const contributions = active.agentDefinitionsById.has(engine.agentId as never)
+    ? active : getDaemonRuntimeContributionRegistry();
+  const declared = contributions.agentDefinitionsById.get(engine.agentId as never);
   if (!declared?.pluginId) throw new Error(`Agent '${engine.agentId}' is not in the catalog`);
   const { pluginId } = declared;
   const agent = declared.catalogEntry && (engine.cliSessionCommand || engine.connectedAccountLaunch) ? {
@@ -238,7 +274,7 @@ function readAgent(engine: SimulatedEngine) {
         connectedAccountLaunch: engine.connectedAccountLaunch, hostAccess: declared.hostAccess, isCurrent: () => true }) : {}),
     },
   } : declared;
-  return { agent, pluginId, backend: projectEngineRuntimeContributionFromAgent(agent, agent.id) };
+  return { agent, pluginId, backend: projectEngineRuntimeContributionFromAgent(agent, agent.id), contributions };
 }
 
 /** A configured Agent starts from the definition that came with the start; no Account is signed in here. */
@@ -262,46 +298,76 @@ const options = ({ effort, effortOption, configOptions }: SimulatedEngine) => ({
 });
 
 // The transcript consumer replaces live snapshots by durable rows with the same local id.
-const readEngineRowLocalId = (row: unknown): string | null =>
-  Array.isArray(row) && typeof row[2]?.localId === 'string' ? row[2].localId : null;
-
-function readEngineTranscriptRows(written: readonly unknown[], drafts: ReadonlyMap<string, unknown> = new Map()): NormalizedMessage[] {
-  const durable = new Map<string, unknown>();
-  for (const row of written) {
-    const localId = readEngineRowLocalId(row);
-    if (localId) durable.set(localId, row);
-  }
-  // Rows keep their place when a later revision replaces an earlier one.
-  return [...written, ...[...drafts].flatMap(([localId, row]) => durable.has(localId) ? [] : [row])].flatMap((row, index) => {
-    const localId = readEngineRowLocalId(row);
-    return localId !== null && durable.has(localId) && durable.get(localId) !== row ? [] : normalizeEngineTranscriptRow(row, index);
-  });
+class EngineAppInputRow {
+  constructor(readonly text: string, readonly localId: string) {}
 }
 
-function normalizeEngineTranscriptRow(row: unknown, index: number): NormalizedMessage[] {
+const readEngineRowLocalId = (row: unknown): string | null =>
+  row instanceof EngineAppInputRow ? row.localId
+    : Array.isArray(row) && typeof row[0] === 'string' && typeof (row[2] ?? row[1])?.localId === 'string'
+      ? (row[2] ?? row[1]).localId : null;
+
+function readEngineTranscriptRows(written: readonly unknown[], drafts: ReadonlyMap<string, unknown> = new Map()): NormalizedMessage[] {
+  // Committed segment corrections keep the sequence of the existing row.
+  const rows = new Map<string | number, { row: unknown; seq?: number }>();
+  written.forEach((row, index) => {
+    const key = readEngineRowLocalId(row) ?? index;
+    rows.set(key, { row, seq: rows.get(key)?.seq ?? index + 1 });
+  });
+  for (const [localId, row] of drafts) {
+    if (!rows.has(localId)) rows.set(localId, { row });
+  }
+  return [...rows.values()].flatMap(({ row, seq }, index) => normalizeEngineTranscriptRow(row, index, seq));
+}
+
+function normalizeEngineTranscriptRow(row: unknown, index: number, seq?: number): NormalizedMessage[] {
+  const localId = readEngineRowLocalId(row);
+  const id = localId ?? `row-${index}`;
+  // Home already stored the App input, and native input arrives through the user's commit port.
+  if (row instanceof EngineAppInputRow || (Array.isArray(row) && typeof row[0] === 'string' && row.length === 2)) {
+    const text = row instanceof EngineAppInputRow ? row.text : row[0];
+    const meta = Array.isArray(row) ? row[1]?.meta : undefined;
+    const normalized = normalizeRawMessage(id, localId, seq ?? index + 1, { role: 'user', content: { type: 'text', text }, meta }, { seq });
+    return normalized ? [normalized] : [];
+  }
   if (!Array.isArray(row) || typeof row[0] !== 'string' || !row[1] || typeof row[1] !== 'object') return [];
   const body: Record<string, unknown> = row[1];
   const sidechainId = typeof body.sidechainId === 'string' ? body.sidechainId : undefined;
-  const localId = readEngineRowLocalId(row);
-  const normalized = normalizeRawMessage(localId ?? `row-${index}`, localId, index + 1,
+  const createdAt = typeof row[2]?.createdAt === 'number' ? row[2].createdAt : index + 1;
+  const normalized = normalizeRawMessage(id, localId, createdAt,
     { role: 'agent', content: { type: 'acp', agentId: row[0], data: body }, meta: row[2]?.meta },
-    { seq: index + 1, sidechainId });
+    { seq, sidechainId });
   return normalized ? [normalized] : [];
 }
 
-export function createRunParentSession(engine: SimulatedEngine, flush?: () => Promise<void>) {
+export function createRunParentSession(engine: SimulatedEngine, flush?: () => Promise<void>, sessionId = 'engine-run-parent') {
   let store: AgentStateRequestStore | null = null;
-  const sessionId = 'engine-run-parent';
+  const transcript: unknown[] = [];
+  const write: ApiSessionClient['enqueueAgentMessageCommitted'] = async (...row) => ({
+    persisted: true, delivered: true, committedSequence: transcript.push(row),
+  });
   const rpc = new ServerBoundPermissionRpcHandlerManager(sessionId);
-  const session = createMutableApiSessionClientFixture({
+  const session: MutableApiSessionClientFixture = createMutableApiSessionClientFixture({
     sessionId,
     metadata: createTestMetadata({ path: engine.cwd, machineId: ENGINE_MACHINE_ID, permissionMode: 'default' }),
     overrides: { bindAgentStateRequestStore: value => { store = value; }, getAgentStateRequestStore: () => store,
       rpcHandlerManager: rpc as never,
+      enqueueAgentMessageCommitted: write,
+      ...(engine.sessionPlan?.externalSessionHostOperations ? {
+        fetchCommittedTranscriptLocalIdBaseline: async () => ({ complete: true,
+          localIds: new Set(transcript.flatMap(row => {
+            const localId = Array.isArray(row) ? row[2]?.localId : undefined;
+            return typeof localId === 'string' ? [localId] : [];
+          })) }),
+      } : {}),
+      sendAgentSessionMediaCommitted: (provider, request) => commitSessionMediaForTranscript({
+        sessionId, workingDirectory: engine.cwd, provider, request,
+        enqueueAgent: write, enqueueUser: session.enqueueUserTextMessageCommitted, clearAssistantSnapshot: () => {},
+      }),
       ...(flush ? { flush } : {}) },
   });
   const permissionHandler = new ProviderEnforcedPermissionHandler(session, { logPrefix: '[engine Run test]', getWorkspaceWrites: () => undefined });
-  return { session, permissionHandler, rpc, getStore: () => store };
+  return { session, permissionHandler, rpc, transcript, getStore: () => store };
 }
 
 function createAskStore() {
@@ -313,13 +379,14 @@ function createAskStore() {
 }
 
 /** Picks the person's answer from the one open request, in the form the App sends for it. */
-const readAnswer = (read: () => AgentState, answer: PersonAnswer) => vi.waitFor(() => {
+export const readAnswer = (read: () => AgentState, answer: PersonAnswer) => vi.waitFor(() => {
   const open = Object.entries(read().requests ?? {});
   if (open.length !== 1) throw new Error(`Expected one open request, found ${open.length}`);
   const [requestId, { nativeChoices }] = open[0]!;
   if (!nativeChoices) return { requestId };
   const choice = nativeChoices.choices.find(({ decision, scope }) => answer === 'approved_for_session'
-    ? scope !== 'once' && (decision === 'approved' || decision === answer) : scope === 'once' && decision === answer)
+    ? scope !== 'once' && (decision === 'approved' || decision === answer)
+    : decision === answer && (scope === 'once' || answer === 'abort'))
     // Some Agents offer a single "Reject", which they call an abort.
     ?? (answer === 'denied' ? nativeChoices.choices.find(({ decision }) => decision === 'abort') : undefined);
   if (!choice) throw new Error(`The person is not offered '${answer}', only: ${nativeChoices.choices.map(offered => offered.label).join(', ')}`);
@@ -335,31 +402,62 @@ const MCP_TOOLS: McpToolPolicyContext = {
   mcpServerIdentities: { workspace: { serverId: 'workspace-id', serverTitle: 'Workspace' } },
 };
 
-/** The ordinary Session path: authored declaration, real plugin runtime, the host's Session owner, message queue and turn loop. Without a text it only opens, as for a turn that goes on. */
-export async function openSession(
-  engine: SimulatedEngine,
-  text: string | null,
-  stored?: Metadata,
-  authorizeNewTurn?: Parameters<typeof createNativeAgentRuntimeSessionPlanFixture>[0]['authorizeNewTurn'],
-  homeSession?: CloudHomeSession,
-  permissionMode: PermissionMode = 'default',
-  closedTranscript: readonly unknown[] = [],
-): Promise<EngineConversation & {
+type EngineSessionConversation = EngineConversation & {
+  send(text: string, requestedPermission?: PermissionMode): Promise<void>;
   readMetadata(): Metadata | null;
+  readSessionClient(): import('@/mcp/startHappyServer').HappyMcpSessionClient;
+  readMetadataWrites(): readonly (Metadata | null)[];
+  endRuntime(): Promise<void>;
   readTranscriptSources: EngineConversation['readAppTranscriptSources'];
   readRefusals(): readonly string[];
   readOutcomes(): readonly Awaited<ReturnType<EngineConversation['outcome']>>[];
-  /** Answers the one open question form with a choice for each of its questions, as the App sends it. */
-  answerQuestions(labels: readonly string[] | null): Promise<void>;
+  /** Responds to the open form using choice labels or the App’s structured answer. */
+  answerQuestions(answer: readonly string[] | PersonQuestionForm | null): Promise<void>;
   chooseEffort(effort: string): Promise<void>;
+  sendWhileBusy(text: string, choice: BusyChoice, requestedPermission?: PermissionMode): Promise<void>;
+  chooseTeamModel(selection: SessionModelSelectionV2, model: AgentSessionProviderBinding['model']): Promise<void>;
+  chooseMode(modeId: string, updatedAt?: number): Promise<void>;
+  choosePermission(permissionMode: PermissionMode, updatedAt?: number): Promise<void>;
+  answerNativeChoice(choiceId: string): Promise<void>;
   updateConfiguration: HostSessionRuntimeHookRuntime['updateSessionRuntimeConfig'];
-}> {
-  const { agent, pluginId, backend } = readAgent(engine);
+  openTerminal(): Promise<void>;
+  reopen(text: string | null): Promise<EngineSessionConversation>;
+  readActiveTurnAdmissionWitness(): AgentInvocationTurnAdmissionWitness | null;
+};
+
+/** The ordinary Session path: authored declaration, real plugin runtime, the host's Session owner, message queue and turn loop. Without a text it only opens, as for a turn that goes on. */
+export async function openSession(
+  engine: SimulatedEngine & {
+    onRunnerRestartAdmission?: (
+      handler: ReturnType<typeof createSessionRunnerRestartAdmission>,
+      drainPending: (options?: DrainPendingOptions) => Promise<DrainPendingResult>,
+    ) => void;
+    onPausedRunnerInput?: () => void;
+    onRunnerInputQueue?(queue: ReturnType<typeof createPermissionModeQueueState>['messageQueue']): void;
+    onAgentState?(state: AgentState): void;
+    beforeInputMetadataRefresh?(): Promise<void>;
+    managedSession?: boolean;
+    hasSessionManager?(): boolean;
+    fixtureSessionId?: string;
+    notifyDaemonTurnLifecycle?: NonNullable<SessionLoopLifecycleParams['deps']['notifyDaemonConnectedServiceTurnLifecycleFn']>;
+  },
+  text: string | null,
+  stored?: Metadata,
+  authorizeNewTurn?: Parameters<typeof createNativeAgentRuntimeSessionPlanFixture>[0]['authorizeNewTurn'],
+  homeSession?: CloudHomeSession & Pick<SessionLoopLifecycleParams, 'readConnectedServiceReplacement'>,
+  permissionMode: PermissionMode = 'default',
+  closedTranscript: readonly unknown[] = [],
+  storedAgentState?: AgentState,
+  providerHandoff?: ProviderBindingLaunchHandoffV1,
+  teamBinding?: SessionTeamCredentialBindingIntentV1,
+): Promise<EngineSessionConversation> {
+  const { agent, pluginId, backend, contributions } = readAgent(engine);
   const resume = stored ? readProviderSessionIdSessionState(stored).value : null;
   // After a change of Agent there is no conversation with the new vendor yet; the hand-over is stored instead.
   if (stored && !resume && !readReplaySeedV1FromMetadata(stored)) throw new Error('The vendor conversation was not stored with the Session');
   const credentials = homeSession?.credentials ?? { token: `header.${Buffer.from(JSON.stringify({ sub: 'engine-account' })).toString('base64url')}.signature`, encryption: null };
-  const rpc = new ServerBoundPermissionRpcHandlerManager('engine-session');
+  const fixtureSessionId = engine.fixtureSessionId ?? 'engine-session';
+  const rpc = new ServerBoundPermissionRpcHandlerManager(fixtureSessionId);
   const written: unknown[] = [];
   const drafts = new Map<string, unknown>();
   let receive: ((message: UserMessage) => void) | undefined;
@@ -367,14 +465,23 @@ export async function openSession(
   const outcomes: Awaited<ReturnType<EngineConversation['outcome']>>[] = [];
   let lastMessage = '';
   let turnOpen = false;
-  const writeAgentRow = async (
-    provider: unknown, body: { type?: unknown; message?: unknown }, options?: { localId?: string; meta?: { runtimeIssueV1?: { inputRejected?: true } } },
-  ) => {
+  const toolMaps: TranscriptDispatchToolMaps = {
+    toolCallCanonicalNameByProviderAndId: new Map(),
+    permissionToolCallRawInputByProviderAndId: new Map(),
+    toolCallInputByProviderAndId: new Map(),
+  };
+  const writeAgentRow: ApiSessionClient['enqueueAgentMessageCommitted'] = async (provider, body, options) => {
     if (options?.localId) drafts.delete(options.localId);
-    const receipt = await write(provider, body, options);
+    const { normalizedBody } = prepareAcpTranscriptDispatch({
+      ...toolMaps, provider, body, source: options.toolNormalizationSource, meta: options.meta, localId: options.localId,
+    });
+    const receipt = await write(provider, normalizedBody, options);
     if (body.type === 'message') {
       lastMessage = String(body.message);
-      if (options?.meta?.runtimeIssueV1?.inputRejected) outcomes.push({ status: 'failed', reason: lastMessage });
+      const issue = options.meta?.runtimeIssueV1;
+      if (issue && typeof issue === 'object' && 'inputRejected' in issue && issue.inputRejected === true) {
+        outcomes.push({ status: 'failed', reason: lastMessage });
+      }
     }
     return receipt;
   };
@@ -390,36 +497,96 @@ export async function openSession(
     turnOpen = false;
     outcomes.push({ status, reason: status === 'failed' ? lastMessage : '' });
   };
-  const fixtureSessionId = 'engine-session';
+  const launchMetadata = engine.acpSessionModeId ? createSessionMetadata({
+    flavor: agent.id, machineId: ENGINE_MACHINE_ID, directory: engine.cwd, startedBy: 'daemon',
+    permissionMode, permissionModeUpdatedAt: 0, sessionModeId: engine.acpSessionModeId, sessionModeUpdatedAt: 1,
+    launchControlMetadata: captureSessionLaunchControlMetadata({ processEnvironment: {} }),
+  }).metadata : createTestMetadata({ flavor: agent.id, permissionMode, permissionModeUpdatedAt: 0 });
   const session = homeSession?.client ?? createMutableApiSessionClientFixture({ sessionId: fixtureSessionId,
-    metadata: stored ?? applySessionConfigOptionOverridesToMetadata(createTestMetadata({ permissionMode, permissionModeUpdatedAt: 0,
-      ...(engine.providerBinding ? { machineId: ENGINE_MACHINE_ID, [SESSION_PROVIDER_BINDING_METADATA_KEY_V1]: engine.providerBinding } : {}) }), options(engine)), overrides: { ownAccountId: readAccountIdFromToken(credentials.token), rpcHandlerManager: rpc as never,
-      sendAgentMessageEphemeral: async (provider, body, opts) => {
+    agentState: storedAgentState,
+    metadata: stored ?? applySessionConfigOptionOverridesToMetadata({ ...launchMetadata,
+      ...(engine.providerBinding ? { machineId: ENGINE_MACHINE_ID, [SESSION_PROVIDER_BINDING_METADATA_KEY_V1]: engine.providerBinding } : {}) }, options(engine)), overrides: { ownAccountId: readAccountIdFromToken(credentials.token), rpcHandlerManager: rpc as never,
+      sendAgentMessageEphemeral: (provider, body, opts) => {
         drafts.set(opts.localId, [provider, body, opts]);
         return { accepted: true, epoch: 0 };
       },
       settleExplicitStopTurn: ApiSessionClient.prototype.settleExplicitStopTurn,
-      ...(engine.sessionPlan?.externalSessionHostOperations ? {
-        // Home reports the committed rows from both the previous and current host.
-        fetchCommittedTranscriptLocalIdBaseline: async () => ({ complete: true,
-          localIds: new Set([...closedTranscript, ...written].flatMap(row => {
-            const localId = Array.isArray(row) ? row[2]?.localId : undefined;
-            return typeof localId === 'string' ? [localId] : [];
-          })) }),
+      ...(engine.beforeInputMetadataRefresh ? { refreshScopedModelBindingBeforeInput: async () => {
+        await engine.beforeInputMetadataRefresh!();
+        return false;
+      } } : {}),
+      ...(engine.managedSession ? {
+        hasSessionManager: engine.hasSessionManager ?? (() => true),
+        getServerIdentityId: () => 'home',
+        getAgentStateRequestStore: () => null,
+        readQuestionWaitTurnId: () => null,
+        isForegroundTurnWaitingForPerson: ApiSessionClient.prototype.isForegroundTurnWaitingForPerson,
       } : {}),
-      enqueueAgentMessageCommitted: writeAgentRow as never, enqueueUserTextMessageCommitted: write, enqueueSessionEventCommitted: write, enqueueSessionTurnMutation: writeTurn,
+      // The offline Home fixture has no archived pending input.
+      hasArchivedPendingProviderInput: () => false,
+      // On resume, Home supplies the existing committed identities before native notifications arrive.
+      fetchCommittedTranscriptLocalIdBaseline: (opts): ReturnType<typeof loadCommittedTranscriptLocalIdBaseline> => loadCommittedTranscriptLocalIdBaseline({
+        signal: opts?.signal,
+        localIds: getSessionCommittedTranscriptLocalIds(session),
+        fetchPage: async () => ({
+          messages: [...new Map([...closedTranscript, ...written].map(row => [readEngineRowLocalId(row), row])).values()].flatMap(row => {
+            const localId = readEngineRowLocalId(row);
+            if (!localId) return [];
+            const body = Array.isArray(row) ? row[1] : undefined;
+            const launch = Array.isArray(row) ? readCommittedToolLaunch(body, row[2]?.createdAt) : undefined;
+            // Home also provides the replay identity of a stored native tool row.
+            if ((body?.type === 'tool-call' || body?.type === 'tool-result') && typeof body.callId === 'string' && body.callId.trim()) {
+              const ids = createReplayedAcpToolIdentity({
+                sessionId: session.sessionId, toolCallId: body.callId, sidechainId: body.sidechainId || null,
+              });
+              return [{ localId, replayLocalId: body.type === 'tool-call' ? ids.callLocalId : ids.resultLocalId, ...(launch ? { launch } : {}) }];
+            }
+            return [{ localId }];
+          }),
+          hasMore: false,
+          nextBeforeSeq: null,
+        }),
+      }),
+      enqueueAgentMessageCommitted: writeAgentRow, enqueueUserTextMessageCommitted: write, enqueueSessionEventCommitted: write, enqueueSessionTurnMutation: writeTurn,
+      // writeTurn commits synchronously at this simulated Home boundary.
+      awaitTurnPublication: async () => {},
       sendAgentSessionMediaCommitted: (provider, request) => commitSessionMediaForTranscript({
         sessionId: fixtureSessionId, workingDirectory: engine.cwd, provider, request,
         enqueueAgent: write, enqueueUser: write, clearAssistantSnapshot: () => {},
       }),
       reconcileSessionInputForProviderDispatch: async () => 'admitted', onUserMessage: next => { receive = next; } } });
+  if (engine.onAgentState) {
+    const updateAgentState = session.updateAgentState.bind(session);
+    vi.spyOn(session, 'updateAgentState').mockImplementation(updater => updateAgentState(state => {
+      const updated = updater(state);
+      engine.onAgentState?.(updated);
+      return updated;
+    }));
+  }
+  const metadataWrites: (Metadata | null)[] = [];
+  if (!homeSession) {
+    const updateMetadata = session.updateMetadataAsCurrentPublisher.bind(session);
+    vi.spyOn(session, 'updateMetadataAsCurrentPublisher').mockImplementation(updater => updateMetadata(current => {
+      const updated = updater(current);
+      if (updated !== current) metadataWrites.push(updated);
+      return updated;
+    }));
+  }
   let stopTurn: (() => void | Promise<void>) | null = null;
   const permissionHandler = createProviderEnforcedPermissionHandler({ session, logPrefix: '[engine test]',
     // This Session has no Role that could forbid writing.
     getWorkspaceWrites: () => undefined, getMcpToolContext: () => MCP_TOOLS, onAbortRequested: () => stopTurn?.() });
   const readState = () => session.getAgentStateSnapshot() ?? {};
   // Happier's own instructions have their own owner and tests; without them the vendor gets just the person's text.
+  if (homeSession && engine.beforeInputMetadataRefresh) {
+    const refresh = session.refreshScopedModelBindingBeforeInput.bind(session);
+    session.refreshScopedModelBindingBeforeInput = async () => {
+      await engine.beforeInputMetadataRefresh!();
+      return await refresh();
+    };
+  }
   const resolveFreshSessionSystemPrompt = (async () => '') as unknown as SessionPromptPlanResolver;
+  const bound = providerHandoff?.sessionBindingMetadata;
   const configured = await readConfigured(engine);
   const nativeHome = await resolveAgentNativeHomeLaunchEnvironment({
     agent: agent.catalogEntry, settings: {}, environment: engine.env ?? {}, directory: engine.cwd,
@@ -434,17 +601,27 @@ export async function openSession(
     sessionInput: buildPluginSessionBindingInput({
       credentials, directory: engine.cwd,
       backendTarget: configured?.agentTarget ?? { kind: 'backend', backendId: agent.id }, ...(configured ? { runtimeDescriptorV1: configured.runtimeDescriptorV1 } : {}), modelId: engine.model, permissionMode,
+      ...(bound?.runtimeBindingBasis && bound.model ? { modelSelection: { v: 1, updatedAt: 1, ref: {
+        agentTargetKey: bound.runtimeBindingBasis.agentTargetKey, providerConnectionId: bound.connectionId, modelId: bound.model.id,
+      } } } : {}),
+      sessionModeId: engine.acpSessionModeId,
       ...(stored ? {} : { sessionConfigOptionOverrides: options(engine) }),
-      ...(resume ? { resume } : {}),
+      ...(resume ? { resume, ...(teamBinding ? { existingSessionId: session.sessionId } : {}) } : {}),
+      ...(teamBinding ? { teamCredentialBindings: [teamBinding], allowAttachedTeamCredentialBinding: true } : {}),
+      nativeArgs: engine.nativeArgs,
       environmentVariables: { ...nativeHome, ...engine.env, ...(engine.launchSecret ? { [engine.launchSecret.name]: engine.launchSecret.value } : {}) },
     }),
   });
   const opened = await plan.config.createSessionRuntime({
     directory: engine.cwd, metadata: stored ?? {}, machineId: homeSession?.machineId ?? 'machine', session, transcriptSession: createCurrentSessionTranscriptPort(() => session as never), messageBuffer: {}, mcpServers: {},
-    permissionHandler, getPermissionMode: () => permissionMode, setThinking: () => undefined, readCredentials: async () => credentials, memoryRecallGuidanceEnabled: false, resolveFreshSessionSystemPrompt,
+    ...(providerHandoff ? { providerBindingLaunchHandoff: providerHandoff } : {}),
+    permissionHandler, getPermissionMode: () => permissionMode,
+    ...(engine.workspaceWrites ? { getWorkspaceWrites: () => engine.workspaceWrites } : {}),
+    setThinking: () => undefined, readCredentials: async () => credentials, memoryRecallGuidanceEnabled: false, resolveFreshSessionSystemPrompt,
   } as never);
   const operations = opened.operations as typeof opened.operations & HostSessionRuntimeHookRuntime;
   const isTurnInFlight = () => operations.isTurnInFlight?.() === true;
+  const modes = operations.modes ? createSessionRuntimeModesPublisher({ agentId: agent.id, session, source: operations.modes }) : null;
   const models = operations.models ? createSessionRuntimeModelsPublisher({ agentId: agent.id, session, source: operations.models }) : null;
   // Home's boundary: what the Session keeps for its next opening goes into its stored metadata.
   const state = createCliRuntimeSessionStateBridge({ credentials: credentials as never, session, metadataPort: { update: async (_id, update) => {
@@ -455,7 +632,6 @@ export async function openSession(
     value: opened.runtimeDescriptorV1, reason: 'reconciliation', metadataReason: 'runtime-identity-publication' });
   const identity = subscribeSessionRuntimePublicationToMetadata({ session: session as never, sessionState: state.engine, runtime: operations,
     providerSessionMetadataKey: plan.config.providerSessionMetadataKey });
-  const stopIdentityEvents = operations.subscribeRuntimeEvents(identity.observeRuntimeEvent);
   const refused = new Map<string, string>();
   // Home's boundary: this Session keeps no waiting messages of its own, so an accepted one has only its effects to settle.
   const accepted = createSessionProviderInputOutcomeBinding({ getTarget: () => homeSession?.client ?? ({ sessionId: session.sessionId,
@@ -463,10 +639,39 @@ export async function openSession(
   const queue = createPermissionModeQueueState({ session, agentTargetKey: agent.id, initialPermissionMode: permissionMode, inFlightSteer: {
     isTurnInFlight, supportsInFlightSteer: () => operations.supportsInFlightSteer?.() === true,
     canSteerPrompt: () => operations.canSteerPrompt?.() ?? isTurnInFlight(),
+    applyConfigDeltaInFlight: delta => operations.applyConfigDeltaInFlight?.(delta) ?? Promise.resolve({ status: 'unsupported' }),
     isProviderNativeCommand: prompt => operations.isProviderNativeCommand?.(prompt) === true,
-    steerText: async (steered, meta) => { await operations.steerInFlightTurn!(steered, meta); }, registerProviderAcceptedEffect: accepted.registerProviderAcceptedEffect,
-    rejectPromptBeforeProvider: ({ localIds, reason }) => { for (const id of localIds ?? []) refused.set(id, reason ?? 'refused'); },
-    reportPromptEffectMayHaveOccurred: ({ localIds }) => { for (const id of localIds ?? []) refused.set(id, 'delivery_outcome_uncertain'); },
+    steerText: async (steered, meta) => {
+      homeSession?.client.markPendingProviderInputDispatched([
+        ...(meta?.localIds ?? []), ...(meta?.localId ? [meta.localId] : []),
+      ]);
+      await operations.steerInFlightTurn!(steered, meta);
+    },
+    registerProviderAcceptedEffect: accepted.registerProviderAcceptedEffect,
+    rejectPromptBeforeProvider: info => {
+      for (const id of info.localIds ?? []) refused.set(id, info.reason ?? 'refused');
+      if (!homeSession) return;
+      if (info.failure) {
+        for (const localInputId of info.localIds ?? []) {
+          accepted.observeProviderInputOutcome({
+            type: 'input-rejected',
+            localInputId,
+            userMessageSeq: info.userMessageSeq,
+            ...(info.userMessageSeqs ? { userMessageSeqs: info.userMessageSeqs } : {}),
+            diagnostic: { code: info.failure.code, severity: 'error' },
+            retryable: info.failure.retryable,
+          });
+        }
+        return;
+      }
+      accepted.observeProviderInputOutcome({ type: 'rejected_before_write', ...info });
+    },
+    reportPromptEffectMayHaveOccurred: info => {
+      for (const id of info.localIds ?? []) refused.set(id, 'delivery_outcome_uncertain');
+      if (homeSession) accepted.observeProviderInputOutcome({
+        type: 'possible_write', reason: 'provider_steer_outcome_unknown', ...info,
+      });
+    },
     interruptActiveTurn: async () => {
       if (operations.canInterruptForPendingInput?.() === false) return { status: 'deferred_until_turn_end' };
       await stopTurn!();
@@ -480,50 +685,90 @@ export async function openSession(
     accepted.observeProviderInputOutcome(outcome);
     if (outcome.type === 'input-custody-unknown') outcomes.push({ status: 'failed', reason: 'It is unknown whether the message arrived' });
   });
+  engine.onRunnerInputQueue?.(queue.messageQueue);
+  const inputConsumer = engine.onRunnerRestartAdmission ? createSessionProviderInputConsumer({
+    messageQueue: queue.messageQueue,
+    readInputLocalIds: normalizePermissionModeQueuedPromptLocalIds,
+    session: createSessionProviderInputConsumerSessionAdapter(session),
+    reconcileWhenEmpty: 'skip',
+    refreshBeforeQueuedBatch: false,
+  }) : undefined;
+  if (engine.onRunnerRestartAdmission && inputConsumer) {
+    const restartRpc = homeSession?.client.rpcHandlerManager ?? createRpcHandlerManager({
+      scopePrefix: session.sessionId, encryptionMode: 'plain', encryptionVariant: 'dataKey',
+      encryptionKey: new Uint8Array(32), logger: () => undefined,
+    });
+    const restartAdmission = createSessionRunnerRestartAdmission(() => restartRpc, {
+      readHoldCurrent: async () => { engine.onPausedRunnerInput?.(); return true; },
+      observeForegroundInputBoundary: inputConsumer?.observeForegroundInputBoundary,
+    });
+    if (inputConsumer && homeSession) registerSessionProviderInputAdmissionRpc({
+      consumer: inputConsumer, rpcHandlerRegistrar: restartRpc, runnerRestartAdmission: restartAdmission,
+    });
+    engine.onRunnerRestartAdmission(restartAdmission, inputConsumer.drainPending);
+  }
   const restoreHttp = homeSession ? () => undefined : installEmptyProjectAccountRowsHttpBoundary();
   const registry = await pluginReloadController.acquireRuntimeRegistry({
-    resolveRuntimeRegistry: async () => resolveExecutablePluginRuntimeRegistry({ contributes: getResolvedContributionRegistry(), pluginIds: [] }),
+    resolveRuntimeRegistry: async () => resolveExecutablePluginRuntimeRegistry({ contributes: contributions, pluginIds: [] }),
   });
-  const base = createLifecycleParams({ policyAgentId: agent.id, runPermissionModePromptLoopFn: runPermissionModePromptLoop });
+  const base = createLifecycleParams({
+    policyAgentId: agent.id,
+    checkpointToolSource: { protocol: 'native', agent: { pluginId, localId: agent.id } },
+    runPermissionModePromptLoopFn: runPermissionModePromptLoop,
+  });
   let termination: ReturnType<typeof registerRunnerTerminationHandlers> | undefined;
-  const running = runSessionLoopLifecycle({ ...base, opts: { ...base.opts, credentials, ...(configured ? { backendTarget: configured.agentTarget } : {}) }, session, runtime: operations, hookRuntime: operations, permissionHandler, permissionModeState: queue,
+  const running = runSessionLoopLifecycle({ ...base, opts: { ...base.opts, credentials,
+    ...(engine.notifyDaemonTurnLifecycle ? { startedBy: 'daemon' } : {}),
+    ...(configured ? { backendTarget: configured.agentTarget } : {}) }, session, runtime: operations, hookRuntime: operations, permissionHandler, permissionModeState: queue,
     registerProviderAcceptedEffect: accepted.registerProviderAcceptedEffect,
+    inputConsumer,
+    readConnectedServiceReplacement: homeSession?.readConnectedServiceReplacement,
     resolveFreshSessionSystemPrompt, runtimeDirectory: engine.cwd, initialResumeId: resume ?? '',
     setAbortRequestedCallback: callback => { stopTurn = callback; },
-    config: { ...base.config, formatPromptErrorMessage: error => error instanceof Error ? error.message : String(error) },
-    deps: { ...base.deps, cleanupBackendRunResourcesFn: cleanupBackendRunResources, registerRunnerTerminationHandlersFn: options =>
+    config: { ...base.config, publishHostRuntimeEvent: identity.observeRuntimeEvent,
+      formatPromptErrorMessage: error => error instanceof Error ? error.message : String(error) },
+    deps: { ...base.deps,
+      ...(engine.notifyDaemonTurnLifecycle ? { notifyDaemonConnectedServiceTurnLifecycleFn: engine.notifyDaemonTurnLifecycle } : {}),
+      registerKillSessionHandlerFn: registerKillSessionHandler, cleanupBackendRunResourcesFn: cleanupBackendRunResources, registerRunnerTerminationHandlersFn: options =>
       termination = registerRunnerTerminationHandlers({ ...options, processLifecycleOwnership: 'caller', sessionExitReport: null, exit: () => undefined }) },
   });
   void running.catch(() => undefined);
-  let inputs = 0;
+  let inputs = closedTranscript.filter(row => row instanceof EngineAppInputRow).length;
   let read = 0;
-  const deliver = (message: string, pending: object = {}) => {
+  const deliver = (message: string, pending: object = {}, requestedPermission?: PermissionMode) => {
     const seq = ++inputs;
     const localId = `input-${seq}`;
-    receive!({ role: 'user', content: { type: 'text', text: message }, localId, seq, ...pending, meta: {
-      happierInputAuthorityV1: { v: 1, producer: 'cli', caller: { kind: 'host' }, permission: { admittedPermissionCeiling: executionRunPermissionIntentV1(permissionMode) } } } } as UserMessage);
+    const admittedPermission = session.getMetadataSnapshot()?.permissionMode ?? permissionMode;
+    if (!homeSession) written.push(new EngineAppInputRow(message, localId));
+    receive!({ role: 'user', content: { type: 'text', text: message }, localId, seq, ...pending,
+      ...(teamBinding ? { inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount',
+        actorAccountId: readAccountIdFromToken(credentials.token), sessionRelationship: 'owner' } } : {}),
+      meta: {
+      ...(teamBinding ? readSessionMessageChoices(stored) : {}),
+      ...(requestedPermission ? { permissionMode: requestedPermission } : {}),
+      happierInputAuthorityV1: { v: 1, producer: 'cli', caller: { kind: 'host' }, permission: { admittedPermissionCeiling: executionRunPermissionIntentV1(requestedPermission ?? admittedPermission) } } } } as UserMessage);
     return localId;
   };
-  const send = async (message: string) => { deliver(message); };
+  const send = async (message: string, requestedPermission?: PermissionMode) => { deliver(message, {}, requestedPermission); };
   // Home keeps a message until its own rule hands it over; the rule reads the Session's turn record.
-  const sendWhileBusy = async (message: string, choice: BusyChoice) => {
-    const pendingRequestedAction: PendingRequestedActionV1 = resolveSessionUserMessageRequestedAction(choice ? { requestedAction: { v: 1, kind: SESSION_CHOICE[choice] } } : {});
+  const sendWhileBusy = async (message: string, choice: BusyChoice, requestedPermission?: PermissionMode) => {
+    const pendingRequestedAction = resolveSessionUserMessageRequestedAction(choice ? { requestedAction: { v: 1, kind: SESSION_CHOICE[choice] } } : {});
     const localId = await vi.waitFor(() => {
       const foreground = !turnOpen ? 'ready'
         : operations.supportsInFlightSteer?.() === true && operations.canSteerPrompt?.() !== false ? 'active_steerable' : 'active_unsteerable';
       const pendingProviderAction = resolvePendingPriorityInvocation(pendingRequestedAction.kind, foreground, true) ?? (foreground === 'ready' ? 'send' : null);
       if (!pendingProviderAction) throw new Error('The message still waits for the end of the turn');
-      return deliver(message, { pendingRequestedAction, pendingProviderAction });
+      return deliver(message, { pendingRequestedAction, pendingProviderAction }, requestedPermission);
     }, { timeout: 5_000 });
     await vi.waitFor(() => { if (!refused.has(localId) && queue.messageQueue.size()) throw new Error('The message is still in the queue'); }, { timeout: 5_000 });
     if (refused.has(localId)) throw new Error(`The Session refused the message: ${refused.get(localId)}`);
   };
-  const close = async () => {
+  const close = async (event: RunnerTerminationEvent = { kind: 'signal', signal: 'SIGTERM' }) => {
     await vi.waitFor(() => { if (!termination) throw new Error('The Session has not started'); });
-    termination!.requestTermination({ kind: 'signal', signal: 'SIGTERM' });
+    termination!.requestTermination(event);
     await running.catch(() => undefined);
-    stopIdentityEvents();
     identity();
+    modes?.dispose();
     models?.dispose();
     await registry.release();
     restoreHttp();
@@ -548,23 +793,72 @@ export async function openSession(
     async reopen(message) {
       await close();
       const metadata = session.getMetadataSnapshot() as Metadata;
-      return await openSession(engine, message, metadata, undefined, undefined, permissionMode, [...closedTranscript, ...written]);
+      return await openSession(engine, message, metadata, undefined, undefined, permissionMode, [...closedTranscript, ...written], structuredClone(readState()), providerHandoff, teamBinding);
     },
-    shown: () => JSON.stringify(written),
+    shown: () => JSON.stringify(written.filter(row => !(row instanceof EngineAppInputRow))),
     readOutcomes: () => outcomes.slice(),
     readMetadata: () => session.getMetadataSnapshot(),
+    readSessionClient: () => Object.assign(session, {
+      getActiveTurnAdmissionWitness: () => {
+        const witness = operations.readActiveTurnAdmissionWitness?.();
+        return witness ? { ...witness, agentStartCaller: { kind: 'session' as const, sessionId: session.sessionId, starterDepth: 0, turnDepth: 0 } } : null;
+      },
+    }) as import('@/mcp/startHappyServer').HappyMcpSessionClient,
+    readMetadataWrites: () => metadataWrites.slice(),
+    endRuntime: () => close({ kind: 'exit', code: 0 }),
     readRefusals: () => [...refused.values()],
     readTranscriptSources,
     readAppTranscriptSources: readTranscriptSources,
-    async answerQuestions(labels) {
+    async answerQuestions(answer) {
       const { requestId: id } = await readAnswer(readState, 'approved');
-      const response = labels === null ? { approved: false }
-        : { approved: true, answers: readQuestionAnswers(readState().requests![id]!.arguments, labels) };
+      const response = answer === null ? { approved: false }
+        : { approved: true, ...readQuestionFormAnswer(readState().requests![id]!, answer) };
       const result = await rpc.handlers.get('session.user_action.answer')!({ id, ...response });
       if ((result as { ok?: boolean })?.ok === false) throw new Error(`The answer was refused: ${JSON.stringify(result)}`);
       answered++;
     },
+    async answerNativeChoice(choiceId) {
+      const { id, requirementId } = await vi.waitFor(() => {
+        for (const [id, { nativeChoices }] of Object.entries(readState().requests ?? {})) {
+          if (nativeChoices?.choices.some(choice => choice.id === choiceId)) {
+            return { id, requirementId: nativeChoices.requirementId };
+          }
+        }
+        throw new Error(`The App does not offer ${choiceId}`);
+      });
+      const result = await rpc.handlers.get('permission')!({ id, nativeChoice: { requirementId, choiceId } });
+      if ((result as { ok?: boolean })?.ok === false) throw new Error(`The answer was refused: ${JSON.stringify(result)}`);
+      answered++;
+    },
     updateConfiguration: update => operations.updateSessionRuntimeConfig(update),
+    async openTerminal() {
+      if (!operations.prepareTerminalPresentation) throw new Error('The engine has no terminal presentation');
+      await operations.prepareTerminalPresentation();
+    },
+    chooseMode: async (modeId, updatedAt = Date.now()) => {
+      const result = await state.engine.writeHappierField({
+        sessionId: session.sessionId,
+        fieldId: 'intent.acpSessionMode',
+        value: { v: 1, modeId: modeId || null, updatedAt },
+        reason: 'user-mutation',
+        metadataReason: 'ui-acp-session-mode',
+      });
+      if (!result.ok) throw new Error(`Session state metadata update failed: ${result.reason}`);
+    },
+    choosePermission: async (permissionMode, updatedAt = Date.now()) => {
+      const result = await state.engine.writeHappierField({
+        sessionId: session.sessionId,
+        fieldId: 'intent.permissionMode',
+        value: { v: 1, permissionMode, updatedAt },
+        reason: 'user-mutation',
+        metadataReason: 'ui-permission-mode',
+      });
+      if (!result.ok) throw new Error(`Session state metadata update failed: ${result.reason}`);
+    },
+    chooseTeamModel: async (selection, model) => {
+      const modelChange = { selection, selectedModelOptions: model.modelOptions ?? null };
+      await session.updateMetadata(createModelIntentV2MetadataCasCandidate(modelChange).update);
+    },
     chooseEffort: async effort => {
       const updatedAt = Date.now();
       await session.updateMetadata(metadata => metadata && applySessionConfigOptionOverridesToMetadata(metadata,
@@ -583,13 +877,14 @@ export async function openSession(
       read = outcomes.length;
       return outcomes.at(-1)!;
     }, { timeout: 5_000 }),
+    readActiveTurnAdmissionWitness: () => operations.readActiveTurnAdmissionWitness?.() ?? null,
     dispose: close,
   };
 }
 
 /** What the host resolves for a Run of this Agent; plugin discovery on disk is the one step a simulated engine skips. */
 export async function resolveRunEngine(engine: SimulatedEngine, observeRunMessage?: ExecutionRunHostRuntimeMessageHandler) {
-  const { agent, pluginId, backend } = readAgent(engine);
+  const { agent, pluginId, backend, contributions } = readAgent(engine);
   const runtimeAuthority = snapshotActivatedPluginRuntimeAuthority(pluginReloadController.getState().activeRegistry, pluginId)
     ?? engine.runtimeAuthority;
   const runtimeOwner = resolveBackendRuntimeOwner({ backend, agent, runnerAgentSessionRuntimeSource: true, manifestOnlyPluginRuntime: false });
@@ -601,22 +896,21 @@ export async function resolveRunEngine(engine: SimulatedEngine, observeRunMessag
       nativeAgentSessionProjection: configured.sessionProjection, nativeAgentAcpRuntimeDefinition: configured.runtimeDefinition,
       resolveNativeAgentAcpHostLaunch: configured.resolveHostLaunch } : {}),
     createNativeAgentInvocationServices: services(engine),
+    ...(engine.sessionPlan?.externalSessionHostOperations
+      ? { externalSessionHostOperations: engine.sessionPlan.externalSessionHostOperations } : {}),
     nativeAgentRuntimeIdentity: { pluginId, pluginVersion: '0.0.0', agentId: agent.id,
       localAgentId: agent.identity?.localId ?? agent.id, occurrenceId: 'engine-test', isCurrent: () => true,
+      sourceCustody: { kind: 'bundled_first_party', packagedRuntime: { kind: 'source_declaration', packageName: pluginId } },
       ...(runtimeAuthority ? { runtimeAuthority } : {}) },
   });
   if (!engineAdapter) throw new Error(`The host cannot run Agent '${engine.agentId}'`);
-  const { providerBinding } = engine;
-  const observedAdapter = observeRunMessage || providerBinding ? {
+  const observedAdapter = observeRunMessage ? {
     ...engineAdapter,
     runtimeCore: {
       ...engineAdapter.runtimeCore,
       createExecutionRunBackend(options: Parameters<typeof engineAdapter.runtimeCore.createExecutionRunBackend>[0]) {
-        // Preparing the Provider's sign-in and address is the step a simulated engine skips.
-        const run = engineAdapter.runtimeCore.createExecutionRunBackend({ ...options, ...(providerBinding ? {
-          explainProviderFailure: cause => explainRejectedProviderModel(cause, { happyHomeDir: configuration.happyHomeDir,
-            machineId: ENGINE_MACHINE_ID, binding: providerBinding }) } : {}) });
-        if (observeRunMessage) run?.subscribeMessages(observeRunMessage);
+        const run = engineAdapter.runtimeCore.createExecutionRunBackend(options);
+        run?.subscribeMessages(observeRunMessage);
         return run;
       },
     },
@@ -624,37 +918,58 @@ export async function resolveRunEngine(engine: SimulatedEngine, observeRunMessag
   const resolution: EngineAdapterResolution = { backendId: backend.id, agentId: agent.id, provenance: 'first_party', runtimeOwner,
     backend, agent, engineAdapter: observedAdapter, executionSurfaces, diagnostics: [] };
   const profileCatalog = buildExecutionRunProfileCatalog();
-  const engineRegistry = { contributions: readAgentCatalogSnapshot(), resolveExecutionRunProfileCatalog: async () => profileCatalog,
+  const engineRegistry = { contributions, resolveExecutionRunProfileCatalog: async () => profileCatalog,
     resolveForBackendId: async () => resolution, resolveForAgentTarget: async () => resolution,
     resolveExecutionSurfaces: async () => executionSurfaces } as unknown as ResolvedCliEngineRegistry;
   return { agent, profileCatalog, engineRegistry };
 }
 
-/** The background Run path: the Run owner a person's or Workflow's start reaches, with the same declaration and plugin runtime. */
-function readQuestionAnswers(input: unknown, labels: readonly string[]): Record<string, string[]> {
-  const form = input as { questions: readonly { id: string; options: readonly { id: string; label: string }[] }[] };
-  return Object.fromEntries(form.questions.map((question, index) => [question.id,
-    [question.options.find(({ label }) => label === labels[index])!.id]]));
+function readQuestionFormAnswer(
+  request: NonNullable<AgentState['requests']>[string],
+  answer: readonly string[] | PersonQuestionForm,
+): PersonQuestionForm {
+  if ('answers' in answer) return answer;
+  const labels = answer;
+  const { questions } = buildAgentRequestSemanticSummary({
+    kind: 'user_action', toolName: request.tool, toolInput: request.arguments, questionV1: request.questionV1,
+  });
+  if (questions.length !== labels.length) throw new Error(`Expected ${labels.length} questions, found ${questions.length}`);
+  const answers = Object.fromEntries(questions.map((question, index) => {
+    const choice = question.choices.find(({ label }) => label === labels[index]);
+    if (!choice) throw new Error(`The person is not offered '${labels[index]}' for '${question.question}'`);
+    return [question.answerKey, [choice.value]];
+  }));
+  return { answers };
 }
 
+/** The background Run path: the Run owner a person's or Workflow's start reaches, with the same declaration and plugin runtime. */
 export async function startRun(
   engine: SimulatedEngine,
   text: string,
-  runOptions?: Readonly<{ bounded?: true; permissionMode?: 'default' | 'workspace_write' | 'read_only' | 'yolo'; observeMessage?: ExecutionRunHostRuntimeMessageHandler;
+  runOptions?: Readonly<{ bounded?: true | 'resumable'; permissionMode?: Parameters<ExecutionRunHostBridge['start']>[0]['permissionMode']; observeMessage?: ExecutionRunHostRuntimeMessageHandler;
+    allowedTools?: Parameters<ExecutionRunHostBridge['start']>[0]['allowedTools'];
     /** The Workflow whose step started the Run. */
     workflowRunId?: string;
+    withoutApprovalTarget?: true;
     review?: true;
     /** The Home of the person who started it, which keeps their usage. */
     homeUrl?: string;
+    provedStarter?: true;
     accountId?: string;
     requesterAccountId?: string;
     machineId?: string;
     sessionTitle?: true;
+    voice?: true;
     resultContract?: Parameters<ExecutionRunHostBridge['start']>[0]['resultContract'];
     notifyParentOnCompletion?: boolean;
     delegatedByParent?: true;
+    requestedBy?: Parameters<ExecutionRunHostBridge['start']>[0]['requestedBy'];
+    tellLeadWhenQuietAfterMs?: number | null;
     attached?: ReturnType<typeof createRunParentSession>;
-    exposeDrafts?: true }>,
+    exposeDrafts?: true;
+    resolveComposerAttachmentForDispatch?: import('@/agent/runtime/turns/prepareSessionInputForProviderDispatch').ComposerAttachmentDispatchResolver;
+    resolveSessionAttachment?: Parameters<typeof import('@/session/attachments/projectRawIngressSessionAttachmentsV1').projectRawIngressSessionAttachmentsV1>[0]['resolveSessionAttachment'];
+    ioMode?: 'request_response' | 'streaming' }>,
 ) {
   const { agent, profileCatalog, engineRegistry } = await resolveRunEngine(engine, runOptions?.observeMessage);
   const asks = createAskStore();
@@ -699,8 +1014,18 @@ export async function startRun(
     return { resolveAccountSettingsSnapshot: Object.assign(async () => snapshot, { readOperationContext: () => operation }) };
   })(makeCredentials(accountId)) : {};
   const drafts = new Map<string, unknown>();
-  const openHost = (written: unknown[]) => new ExecutionRunHostBridge({ ...signIn, parentProvider: agent.id as never, cwd: engine.cwd, runtimeAccountId: accountId,
-    sendAcp: async (...row) => { written.push(row); },
+  const toolMaps: TranscriptDispatchToolMaps = {
+    toolCallCanonicalNameByProviderAndId: new Map(),
+    permissionToolCallRawInputByProviderAndId: new Map(),
+    toolCallInputByProviderAndId: new Map(),
+  };
+  const openHost = (written: unknown[], runtimeAccountId = accountId) => new ExecutionRunHostBridge({ ...signIn, parentProvider: agent.id as never, cwd: engine.cwd, runtimeAccountId,
+    sendAcp: async (provider, body, options) => {
+      const { normalizedBody } = prepareAcpTranscriptDispatch({
+        ...toolMaps, provider, body, source: options?.toolNormalizationSource, meta: options?.meta, localId: options?.localId,
+      });
+      written.push([provider, normalizedBody, options]);
+    },
     ...(runOptions?.exposeDrafts ? { streamedTranscriptSession: {
       sendAgentMessageEphemeral: async (provider, body, opts) => {
         drafts.set(opts.localId, [provider, body, opts]);
@@ -712,10 +1037,14 @@ export async function startRun(
       },
     } } : {}),
     ...(session && permissionHandler ? { getPermissionRequestStore: readAskStore, sessionInteractionHost: {
-      session, machineId, permissionHandler, readAppliedChildSelection: async () => ({ status: 'applied' as const,
+      session, machineId, permissionHandler, readOwnerAccountCredentials: async () => makeCredentials(accountId),
+      resolveComposerAttachmentForDispatch: runOptions?.resolveComposerAttachmentForDispatch,
+      resolveSessionAttachment: runOptions?.resolveSessionAttachment,
+      readAppliedChildSelection: async () => ({ status: 'applied' as const,
         backendTarget: { kind: 'builtInAgent' as const, agentId: agent.id }, modelId: engine.model, connectedServices: null }),
     } } : {}),
     resolveExecutionRunProfileCatalog: async () => ({ profileCatalog, engineRegistry }),
+    resolveRunReportPolicy: async () => ({ preset: 'important' }),
     ...(launchSecret ? { resolveAccountSettingsSnapshot: async () => ({
       ...accountSnapshot,
       savedSecretResources: [{
@@ -747,25 +1076,36 @@ export async function startRun(
         resolvedRole: resolveExecutionRunRoleV1({ roleId: 'reviewer', accountRoleOverrides: {
           status: 'ready', overrides: { reviewer: { roleId: 'reviewer', workspaceWrites: 'allow' } },
         } }),
-      } as const : { intent: 'agent' } as const),
+      } as const : runOptions?.voice ? { intent: 'voice_agent', chatModelId: engine.model, commitModelId: engine.model } as const
+        : { intent: 'agent' } as const),
     modelSelection: null, modelId: engine.model,
+    ...(engine.workspaceWrites ? { roleId: 'reviewer', resolvedRole: resolveExecutionRunRoleV1({
+      roleId: 'reviewer', accountRoleOverrides: { status: 'ready', overrides: {} },
+    }) } : {}),
     backendTarget: engine.configuredAcp ? { kind: 'configuredAcpBackend', backendId: engine.configuredAcp.id } : { kind: 'builtInAgent', agentId: agent.id as never }, instructions: text, permissionMode: runOptions?.permissionMode ?? 'default', sessionConfigOptionOverrides: options(engine),
     ...(runOptions?.bounded
-      ? { retentionPolicy: 'ephemeral', runClass: 'bounded' } as const
+      ? { retentionPolicy: runOptions.bounded === 'resumable' ? 'resumable' : 'ephemeral', runClass: 'bounded' } as const
       : { retentionPolicy: 'resumable', runClass: 'long_lived' } as const),
     ...(startsWithPendingInput ? { initialInput: { kind: 'deferred_session_pending' as const } } : {}),
     ...(runOptions?.resultContract ? { resultContract: runOptions.resultContract } : {}),
+    allowedTools: runOptions?.allowedTools,
+    acpSessionModeId: engine.acpSessionModeId,
     notifyParentOnCompletion: runOptions?.notifyParentOnCompletion,
+    requestedBy: runOptions?.requestedBy,
+    ...(runOptions?.tellLeadWhenQuietAfterMs !== undefined ? { tellLeadWhenQuietAfterMs: runOptions.tellLeadWhenQuietAfterMs } : {}),
     ...(runOptions?.delegatedByParent && session ? { intent: 'delegate' as const, launchOrigin: { kind: 'session' as const, sessionId: session.sessionId } } : {}),
-    ioMode: 'request_response',
-    ...(homeUrl ? { requesterWorkAttributionV1: attribution } : {}),
+    ioMode: runOptions?.ioMode ?? 'request_response',
+    ...(homeUrl || runOptions?.provedStarter ? { requesterWorkAttributionV1: attribution } : {}),
     // The guest explicitly starts with no Connected Account defaults.
     ...(authorization ? { requesterExecutionAuthorization: authorization, connectedServices: null } : {}),
     ...(runOptions?.workflowRunId ? { workflowRunId: runOptions.workflowRunId } : {}),
     ...(launchSecret ? { secretReferenceOverlay: { v: 1, bindings: {
       [launchSecret.name]: { ref: `happier:shared-secret:v1:${secretId}`, revision },
     } } } : {}),
-    getPermissionRequestStore: readAskStore });
+    ...(!runOptions?.withoutApprovalTarget ? { getPermissionRequestStore: readAskStore } : {}) }).catch(async error => {
+    await host.dispose();
+    throw error;
+  });
   if (startsWithPendingInput) {
     // This send comes from the person who started the Run and carries its admitted mode.
     const admittedMode = executionRunPermissionIntentV1(runOptions?.permissionMode ?? 'default');
@@ -779,19 +1119,38 @@ export async function startRun(
     }
   }
   const conversation = converse(host, written);
-  const app = createExecutionRunRpcActionDeps({
-    manager: host, context: { sessionId: session?.sessionId ?? null, cwd: engine.cwd },
+  const createApp = (manager: ExecutionRunHostBridge) => createExecutionRunRpcActionDeps({
+    manager, context: { sessionId: session?.sessionId ?? null, cwd: engine.cwd },
     isExecutionRunsEnabled: () => true,
     policy: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null,
       allowIoModes: new Set(['streaming', 'request_response']) },
   });
   const appScope = session?.sessionId ?? null;
   const appOptions = { requesterWorkAttributionV1: attribution };
+  const app = createApp(host);
+  type TranscriptReaderOptions = { accountId?: string; beforeSeq?: number; omitRequester?: true };
+  const readAppTranscript = (options?: TranscriptReaderOptions, action = app) => (
+    action.executionRunGet(appScope, { runId, transcript: { beforeSeq: options?.beforeSeq } }, options?.omitRequester
+      ? {} : { requesterWorkAttributionV1: { ...attribution, accountId: options?.accountId ?? requesterAccountId } })
+  );
   return Object.assign(conversation, { readRun: () => host.getPublic(runId),
-    readAppRun: () => app.executionRunGet(appScope, { runId }, appOptions),
+    readAppRunList: (request: ExecutionRunListRequest) => app.executionRunList!(appScope, request, appOptions),
+    readAppRun: (waitForInputId?: string) => app.executionRunGet(appScope, { runId, waitForInputId }, appOptions),
+    waitForAppRun: () => app.executionRunWait(appScope, { runId }, appOptions),
+    readAppTranscript,
+    readAppTranscriptAfterHostExit: async (options?: TranscriptReaderOptions, installedAccount?: string) => {
+      await host.dispose();
+      const next = openHost([], installedAccount);
+      try {
+        return await readAppTranscript(options, createApp(next));
+      } finally {
+        await next.dispose();
+      }
+    },
+    deleteAppRun: () => host.deleteForRequest(runId, attribution, undefined),
     takeParentWorkerUpdate: () => session ? host.takeWorkerUpdate(session.sessionId, new AbortController().signal) : null,
-    sendAppRun: (message: string, resume?: true) =>
-      app.detachedExecutionRunSend!(appScope, { runId, message, localInputId: nextInput(), ...(resume ? { resume } : {}) }, appOptions),
+    sendAppRun: (message: string, resume?: true, busy?: Pick<ExecutionRunSendRequest, 'delivery' | 'structuredInput' | 'localInputId'>) =>
+      app.detachedExecutionRunSend!(appScope, { runId, message, ...(busy ?? { localInputId: nextInput() }), ...(resume ? { resume } : {}) }, appOptions),
     stopAppResponse: (input: { runId: string; occurrenceId: string; turnId: string }) =>
       app.executionRunCancelTurn!(appScope, input, appOptions),
     stopAppRun: () => app.executionRunStop!(appScope, { runId }, appOptions),
@@ -803,6 +1162,15 @@ export async function startRun(
     releaseCompletedWorkflowRuns: (workflowRunId: string, ownerAccountId: string) =>
       host.releaseCompletedWorkflowRuns(workflowRunId, ownerAccountId),
     waitForRunTerminal: () => host.waitForTerminal(runId),
+    recoverAfterHostLoss: async () => {
+      const rows: unknown[] = [];
+      const next = openHost(rows);
+      await next.recoverRetainedRuns();
+      return Object.assign(converse(next, rows), {
+        readRun: () => next.getPublic(runId),
+        sendOrdinaryInput: async (message: string) => next.send(runId, { message, localInputId: nextInput() }),
+      });
+    },
     reopenAfterHostExit: async (message: string) => {
       await host.dispose();
       const rows: unknown[] = [];
@@ -811,7 +1179,10 @@ export async function startRun(
       const reopened = converse(next, rows);
       try {
         await reopened.send(message);
-        return Object.assign(reopened, { readRun: () => next.getPublic(runId) });
+        return Object.assign(reopened, {
+          readRun: () => next.getPublic(runId),
+          readAppTranscript: () => readAppTranscript(undefined, createApp(next)),
+        });
       } catch (error) {
         await reopened.dispose();
         throw error;
@@ -835,11 +1206,12 @@ export async function startRun(
       // A Run that ended, for example at a usage limit, is taken up again by its next message.
       send: text => send(text, { localInputId: nextInput(), ...(host.getPublic(runId)?.status === 'running' ? {} : { resume: true }) }),
       sendWhileBusy: (text, choice) => send(text, choice ? { delivery: RUN_CHOICE[choice] } : {}),
-      async answerQuestions(labels) {
+      async answerQuestions(answer) {
         const { requestId } = await readAnswer(readAskState, 'approved');
-        const response = labels === null ? { approved: false }
-          : { answers: readQuestionAnswers(readAskState().requests![requestId]!.arguments, labels) };
-        const result = await host.completePermissionRequest(runId, { requestId, ...response });
+        const response = answer === null ? { approved: false }
+          : readQuestionFormAnswer(readAskState().requests![requestId]!, answer);
+        const result = await host.completePermissionRequest(runId, { requestId, ...response },
+          { kind: 'accountUser', relationship: 'owner', accountId: 'engine-test-person' });
         if (!result.ok) throw new Error(`The answer was refused: ${result.errorCode}`);
         answered++;
       },
@@ -876,12 +1248,13 @@ export async function startRun(
         const next = openHost(rows);
         await next.recoverRetainedRuns();
         const reopened = converse(next, rows, [...retainedRows, ...written]);
-        await reopened.send(text);
+        if (text !== null) await reopened.send(text);
         return reopened;
       },
       shown: () => JSON.stringify([written, host.getPublic(runId)]),
       readAppTranscriptSources: () => ({
-        rows: readEngineTranscriptRows([...retainedRows, ...written], drafts), agentState: readAskState(), sidechainId: host.getPublic(runId)?.sidechainId,
+        rows: readEngineTranscriptRows([...retainedRows, ...written, ...(runOptions?.attached?.transcript ?? [])], drafts),
+        agentState: readAskState(), sidechainId: host.getPublic(runId)?.sidechainId,
       }),
       shownChoice() {
         // As the App names them: the model the Run was launched with before the one asked for, and the effort it was started with.

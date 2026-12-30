@@ -10,6 +10,7 @@ export const ActionRefusalDiagnosticV1Schema = lazyZodSchema(() => z.strictObjec
   'explicit_machine_target_absent', 'session_transport_absent', 'session_machine_absent', 'caller_fallback_unsupported',
   'channels_result_invalid', 'channels_session_mismatch', 'channels_operation_mismatch',
   'session_absent', 'capability_identity_unresolved',
+  'work_capacity_unavailable',
 ]) }));
 export type ActionRefusalReasonV1 = z.infer<typeof ActionRefusalDiagnosticV1Schema>['reason'];
 
@@ -26,8 +27,15 @@ const REFUSAL_SENTENCES: Partial<Record<ActionRefusalReasonV1, string>> = {
 
 /** What the Agent hears when the host refuses a tool by itself. Other codes stay as they are. */
 export function describeToolPermissionRefusalV1(reasonCode: string): string | undefined {
+  if (reasonCode === 'execution_run_interaction_unavailable') return 'Nobody could be asked to approve this Run’s tool request.';
   return reasonCode === 'causal_permission_authority_invalid' ? REQUESTER_UNKNOWN_MESSAGE_V1 : undefined;
 }
+
+export const EXECUTION_RUN_RECOVERY_ATTACHMENT_REFUSAL_V1 = {
+  ok: false,
+  errorCode: 'session_structured_input_resolution_unavailable',
+  error: 'Send the recovery message without the attachment.',
+} as const satisfies ActionExecuteResult;
 
 const EXECUTION_RUN_SEND_REFUSALS = {
   working: 'This Run is still working. Use session.message.send with this Run as its recipient, or wait until it has finished.',

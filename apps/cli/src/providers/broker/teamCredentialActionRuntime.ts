@@ -3,6 +3,7 @@ import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/contro
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/composition/executableTypes';
 import { resolveAccountExecutionRuntime, type AccountExecutionRuntimeInput } from '@/plugins/runtime/accountExecutionRuntime';
 import { readResolvedActionContribution } from '@/plugins/projection/registry/actions';
+import { logger } from '@/ui/logger';
 
 /**
  * Keep the native credential registry leased for the finite broker Action. An
@@ -20,5 +21,8 @@ export async function withTeamCredentialActionRuntime<T>(input: Readonly<{
   }
   const { registry } = await resolveAccountExecutionRuntime(input.account);
   try { return await read(registry); }
-  finally { await registry.dispose(); }
+  finally {
+    try { await registry.dispose(); }
+    catch { logger.warnLocalFile('[provider-broker-action]', { stage: 'dispose', outcome: 'failed' }); } // The Action keeps its own result.
+  }
 }

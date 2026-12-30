@@ -8,18 +8,13 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { confirmSessionAgentStartSelectionV1, readSessionAgentStartSelectionResponseV1 } from '@happier-dev/protocol/sessions/agentStartSelectionV1';
 import type { ExecutionRunAppliedParentSelection } from '../../agent/runtime/bridges/executionRun/runtime/openInputs';
+import { readCliActionBoundSessionId } from './cliActionBoundSession';
 import type { AgentStartRunCallerBinding } from './resolveCliAgentStartContextV1';
 import type { CliSessionActionTransport } from '../transport/cliActionTransport';
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 import { SessionOwnerWorkspaceV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataPresentationSchemasV1';
 
 type SessionMetadataReaderInput = Parameters<typeof readSessionLegacyMetadata>[0];
-
-/** Account and plugin hosts have no bound Session; their labels are not selectors. */
-export function readCliActionBoundSessionId(value: string): string | null {
-  const sessionId = value.trim();
-  return sessionId && sessionId !== 'cli-global' && sessionId !== 'plugin-global' ? sessionId : null;
-}
 
 /** The bound process's live snapshot, then its cached/fetched stored metadata. */
 export function createCliBoundSessionMetadataReader(params: SessionMetadataReaderInput & Readonly<{
@@ -48,7 +43,8 @@ export function createCliBoundSessionMetadataReader(params: SessionMetadataReade
       const rawSession = await fetchSessionById({ reason: 'requester-binding', token: params.token, sessionId, ...(signal ? { signal } : {}) });
       // A Session bearer cannot open Account-private owner metadata.
       if (!rawSession || rawSession.id !== sessionId) return null;
-      const mode = resolveSessionStoredContentEncryptionMode(rawSession);
+      const mode = resolveSessionStoredContentEncryptionMode(rawSession, params.mode === 'e2ee' && Boolean(params.ctx),
+        { noOwnerEvidence: 'session-principal' });
       if (mode === 'e2ee' && params.mode !== 'e2ee') return null;
       currentSessionMetadata = mode === 'plain'
         ? readSessionLegacyMetadata({ mode, ctx: null, rawSession })

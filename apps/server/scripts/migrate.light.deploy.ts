@@ -1,4 +1,5 @@
-import { deployServerMigrations } from "../sources/migrations/deployServerMigrations";
+import { assertSupportedMigrationPredecessor, deployServerMigrations } from "../sources/migrations/deployServerMigrations";
+import { readServerMigrationPredecessorMessage } from "../sources/migrations/unsupportedServerMigrationPredecessorError";
 import { mkdir } from 'node:fs/promises';
 import { applyLightDefaultEnv } from '../sources/flavors/light/env';
 import { requireLightDataDir } from './migrate.light.deployPlan';
@@ -9,8 +10,9 @@ import { acquirePgliteDirLock } from '../sources/storage/locks/pgliteLock';
 import { applyPostgresMigrations } from './prismaMigrations';
 import { resolveServerWorkspaceRoot } from './prismaCli';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
-async function main() {
+export async function runPgliteMigrationDeploy(): Promise<void> {
     const env: NodeJS.ProcessEnv = { ...process.env };
     const serverRoot = resolveServerWorkspaceRoot(import.meta.url);
     applyLightDefaultEnv(env);
@@ -27,7 +29,9 @@ async function main() {
     let server: FramedPgliteSocketServer | undefined;
     try {
         releaseLock = await acquirePgliteDirLock(dbDir, { purpose: 'script:migrate.light.deploy' });
-        pglite = await openPgliteDatabase(releaseLock.databaseDir);
+        const migrationsDir = join(serverRoot, 'prisma', 'migrations');
+        pglite = await openPgliteDatabase(releaseLock.databaseDir, createClient =>
+            assertSupportedMigrationPredecessor({ provider: 'pglite', migrationsDir, createClient }));
         server = new FramedPgliteSocketServer({ db: pglite, host: '127.0.0.1', port: 0 });
         await server.start();
 
@@ -42,7 +46,6 @@ async function main() {
         url.searchParams.set('connection_limit', '1');
         env.DATABASE_URL = url.toString();
 
-        const migrationsDir = join(serverRoot, 'prisma', 'migrations');
         await deployServerMigrations({
             migrationsDir,
             provider: "pglite",
@@ -57,7 +60,9 @@ async function main() {
     }
 }
 
-main().catch((err) => {
-    console.error(err);
-    process.exit(1);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+    runPgliteMigrationDeploy().catch((err) => {
+        console.error(readServerMigrationPredecessorMessage(err) ?? err);
+        process.exit(1);
+    });
+}

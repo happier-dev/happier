@@ -3,7 +3,9 @@ import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
+import { buildSessionAgentTransitionDividerLocalId } from "@happier-dev/protocol/sessions/agentTransitionDivider";
 import { isPermissionModeGrantedV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { NON_BYPASSING_SESSION_PERMISSION_MODES } from "@happier-dev/protocol/runtime/permissionIntentV1";
 import { SESSION_PERMISSION_MODES } from "@happier-dev/protocol/sessions/metadata/sessionPermissionModes";
 
 import { auth } from "@/app/auth/auth";
@@ -81,6 +83,39 @@ describe("Pending HTTP credential authority (integration)", () => {
             expect(await db.session.findUniqueOrThrow({ where: { id: sessionId } })).toMatchObject({
                 active: false, pendingCount: 1, pendingActivationRequestId: null,
             });
+        } finally { await app.close(); }
+    });
+
+    it("validates enqueue and withdrawal bodies before Pending admission", async () => {
+        const fixture = await createMaterializedEphemeralRunnerFixture();
+        const app = createApp();
+        const session = `/v2/sessions/${fixture.sessionId}`;
+        const executionRun = `${session}/execution-runs/${randomUUID()}`;
+        const localId = randomUUID();
+        const body = { localId, content: content("Input") };
+        const runBody = { ...body, v: 1, targetMachineId: randomUUID() };
+        try {
+            for (const [url, payload] of [
+                [`${session}/pending`, { ...body, requestedAction: { v: 1, kind: "unknown" } }],
+                [`${session}/pending`, { ...body, requestEqualityEvidenceV1: { kind: "e2eeTag", tag: "A".repeat(43) } }],
+                [`${executionRun}/pending`, { ...runBody, requestedAction: { v: 1, kind: "unknown" } }],
+                [`${executionRun}/pending`, { ...runBody, requestEqualityEvidenceV1: { kind: "e2eeTag", tag: "A".repeat(43) } }],
+                [`${session}/pending/${localId}/withdraw`, { reason: "unknown" }],
+            ] as const) {
+                const response = await app.inject({ method: "POST", url, headers: headers(fixture.accountToken), payload });
+                expect(response.statusCode, response.body).toBe(400);
+                expect(response.json()).toMatchObject({ code: "FST_ERR_VALIDATION" });
+            }
+            const dividerId = buildSessionAgentTransitionDividerLocalId(localId);
+            for (const [url, payload] of [
+                [`${session}/pending`, { ...body, localId: dividerId }],
+                [`${executionRun}/pending`, { ...runBody, localId: dividerId }],
+            ] as const) {
+                const response = await app.inject({ method: "POST", url, headers: headers(fixture.accountToken), payload });
+                expect(response.statusCode, response.body).toBe(400);
+                expect(response.json()).toEqual({ error: "invalid-params" });
+            }
+            expect(await db.sessionPendingMessage.count({ where: { sessionId: fixture.sessionId } })).toBe(0);
         } finally { await app.close(); }
     });
 
@@ -244,10 +279,13 @@ describe("Pending HTTP credential authority (integration)", () => {
             operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2, 3] } },
             operationProtocolCapabilitiesRevision: 1,
         } });
-        await db.session.update({ where: { id: sessionId }, data: { currentStorageState: "hosted" } });
+        await db.session.update({ where: { id: sessionId }, data: { currentStorageState: "hosted", active: true,
+            runtimeMachineTarget: { homeId: await getOrCreateServerIdentityId(), accountId: fixture.accountId,
+                sessionId, machineId: fixture.machineId, installationId: fixture.installationId },
+        } });
         const editor = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         await db.sessionGrant.create({ data: { principalKind: "account", sessionId, createdByAccountId: fixture.accountId,
-            accountId: editor.id, accessLevel: "edit", canApprovePermissions: true } });
+            accountId: editor.id, accessLevel: "edit", canApprovePermissions: false } });
         const mint = async (accountId: string, grant: Partial<typeof API_TOKEN_FULL_GRANT_V1>) => (await auth.createApiToken({
             accountId, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(accountId, "Run input"),
             grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, ...grant }),
@@ -255,8 +293,8 @@ describe("Pending HTTP credential authority (integration)", () => {
         const readOnly = { permissionModes: ["read-only" as const] };
         const app = createApp();
         const base = `/v2/sessions/${sessionId}/execution-runs/run-a/pending`;
-        const send = async (token: string, localId = randomUUID()) => ({ localId, response: await app.inject({ method: "POST", url: base,
-            headers: headers(token), payload: { v: 1, localId, targetMachineId: fixture.machineId, messageRole: "user",
+        const send = async (token: string, localId = randomUUID(), namesMachine = true) => ({ localId, response: await app.inject({ method: "POST", url: base,
+            headers: headers(token), payload: { v: 1, localId, ...(namesMachine ? { targetMachineId: fixture.machineId } : {}), messageRole: "user",
                 content: { t: "plain", v: { role: "user", content: { type: "text", text: "Run input" },
                     meta: { happier: { kind: "participant_message.v1", payload: { recipient: { kind: "execution_run", runId: "run-a" } } } } } } } }) });
         const receiptOf = async (localId: string) => (await db.sessionPendingMessage.findUniqueOrThrow({
@@ -269,18 +307,34 @@ describe("Pending HTTP credential authority (integration)", () => {
                 callerInputConstraints: { models: null, permissionModes: ["read-only"] },
             } });
 
-            // In a collaborator's receipt a token's limits can't be told from what sharing allows.
+            const models = [{ agentTargetKey: "agent:other:agent", providerConnectionId: null, modelId: "other-model" }];
+            const modelLimited = await send(await mint(editor.id, { models }));
+            expect(modelLimited.response.statusCode, modelLimited.response.body).toBe(200);
+            expect(await receiptOf(modelLimited.localId)).toMatchObject({ targetExecutionRunId: "run-a", inputAdmissionReceipt: {
+                sessionRelationship: "sharedEditor",
+                callerInputConstraints: { models, permissionModes: NON_BYPASSING_SESSION_PERMISSION_MODES },
+            } });
+
+            // In a collaborator's receipt a token's permission modes can't be told from what sharing allows.
             const collaborator = await send(await mint(editor.id, readOnly));
             expect(collaborator.response.statusCode, collaborator.response.body).toBe(403);
             const withoutSend = await send(await mint(fixture.accountId, { actions: { families: [], ids: ["session.transcript.get"] } }));
             expect(withoutSend.response.statusCode, withoutSend.response.body).toBe(403);
             const runner = await send(fixture.token);
             expect(runner.response.statusCode, runner.response.body).toBe(403);
-            expect(await db.sessionPendingMessage.count({ where: { sessionId } })).toBe(1);
+            expect(await db.sessionPendingMessage.count({ where: { sessionId } })).toBe(2);
 
             const person = await auth.createToken(editor.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
-            const editorInput = await send(person);
+            const editorInput = await send(person, randomUUID(), false);
             expect(editorInput.response.statusCode, editorInput.response.body).toBe(200);
+            expect(await receiptOf(editorInput.localId)).toMatchObject({ targetExecutionRunId: 'run-a', inputAdmissionReceipt: {
+                actorAccountId: editor.id, sessionRelationship: 'sharedEditor',
+            } });
+            await db.sessionGrant.updateMany({ where: { sessionId, accountId: editor.id }, data: { accessLevel: 'view' } });
+            expect((await send(person, randomUUID(), false)).response.statusCode).toBe(403);
+            await db.sessionGrant.deleteMany({ where: { sessionId, accountId: editor.id } });
+            expect((await send(person, randomUUID(), false)).response.statusCode).toBe(404);
+            expect(await db.sessionPendingMessage.count({ where: { sessionId } })).toBe(3);
         } finally { await app.close(); }
     });
 

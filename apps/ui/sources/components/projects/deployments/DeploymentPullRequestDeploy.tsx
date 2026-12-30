@@ -2,7 +2,7 @@ import * as React from 'react';
 import { ScmPullRequestReferenceSchema, type ScmPullRequestSummary } from '@happier-dev/protocol/scm/pullRequests';
 import type { DeploymentReadControllerV1, DeploymentReadDemandV1 } from '@happier-dev/deployments';
 import type { DeploymentEnvironmentListInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { type DeploymentSourceIntentV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
+import { projectDeploymentRepositoryBuildSelectionV1, type DeploymentSourceIntentV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -52,7 +52,7 @@ function DeploymentHostedPullRequestPreview({ lookup, pullRequest, serverId, acc
   const { snapshot } = useDeploymentCollection(lookup.controller, lookup.demand, query);
   if (snapshot.status !== 'ready') return null;
   const link = snapshot.value?.nativePreviews?.find(row => row.environmentId === environmentId && row.targetLinkId === targetLinkId);
-  if (!link) return null;
+  if (!link || 'candidate' in link) return null;
   if ('failure' in link) {
     const { errorCode, failureCause, details, requestId } = link.failure;
     return <SurfaceStateCard testID="project-deployments.pr.hosted.refused" size="line" kind="unavailable"
@@ -77,6 +77,7 @@ export function DeploymentPullRequestDeploy(props: Readonly<{
   projectSourceId: string;
   sourceRevision: number | null;
   compose: RepositorySource['compose'];
+  railpack?: RepositorySource['railpack'];
   serverId: string;
   accountId: string;
   disabled: boolean;
@@ -118,7 +119,7 @@ export function DeploymentPullRequestDeploy(props: Readonly<{
       const pullRequest = result.success ? result.pullRequest : null;
       const source: RepositorySource | null = pullRequest?.headSha && pullRequest.number && props.sourceRevision !== null ? {
         kind: 'repository', projectSourceId: props.projectSourceId, sourceRevision: props.sourceRevision,
-        sha: pullRequest.headSha, pullRequestHead: { number: pullRequest.number }, ...(props.compose ? { compose: props.compose } : {}),
+        sha: pullRequest.headSha, pullRequestHead: { number: pullRequest.number }, ...projectDeploymentRepositoryBuildSelectionV1(props),
       } : null;
       setCandidate(pullRequest ? { pullRequest, source } : null);
       if (result.success) {

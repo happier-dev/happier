@@ -74,3 +74,5 @@ export {
 export * from './management/index.js';
 export * from './provider/index.js';
 export * from './sessionPullRequestLinkCompletions.js';
+
+export { EMAIL_CHANNEL_PLUGIN_ID, EMAIL_RESEND_WEBHOOK_ID, IMAP_SMTP_CONNECTED_ACCOUNT_ID } from './emailIdentity.js';

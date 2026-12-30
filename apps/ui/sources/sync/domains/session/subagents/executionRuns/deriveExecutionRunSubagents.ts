@@ -2,6 +2,7 @@ import { ExecutionRunStatusSchema, isExecutionRunActive, type ExecutionRunPublic
 
 import type { Message } from "@happier-dev/session-core/messages";
 import { isExecutionRunAddressableRecipient } from '@/sync/domains/executionRuns/isExecutionRunAddressableRecipient';
+import { readExecutionRunLimitedAnswer } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { resolveExecutionRunTitle } from '@/components/sessions/runs/resolveExecutionRunTitle';
 
 import type { SessionSubagent, SessionSubagentActiveExecutionRunState, SessionSubagentStatus } from '../types';
@@ -18,7 +19,7 @@ import {
 
 /** What the Run list says about one Run. The live fields are required; the rest only a full list answer carries. */
 type ListedExecutionRun = SessionSubagentActiveExecutionRunState
-    & Partial<Pick<ExecutionRunPublicState, 'launchOrigin' | 'display' | 'backendTarget' | 'startedAtMs' | 'finishedAtMs'>>;
+    & Partial<Pick<ExecutionRunPublicState, 'launchOrigin' | 'display' | 'backendTarget' | 'startedAtMs' | 'finishedAtMs' | 'sidechainId' | 'inputTurns' | 'error'>>;
 
 /** A Run whose calls are not in the loaded transcript is described by the list that names it. */
 function readListedExecutionRunState(run: ListedExecutionRun): TranscriptExecutionRunState {
@@ -48,6 +49,8 @@ export function deriveExecutionRunSubagents(params: Readonly<{
     messages: readonly Message[];
     /** Listed Runs, including those whose current state has no transcript entry. */
     activeExecutionRuns?: readonly ListedExecutionRun[];
+    /** Nobody could list the Runs: a start without a stored end says nothing about work going on now. */
+    runListUnanswered?: boolean;
 }>): readonly SessionSubagent[] {
     const { byRunId, explicitlyStoppedRunIds, orderedMessages } = deriveTranscriptExecutionRunStateIndex(params.messages);
 
@@ -70,7 +73,7 @@ export function deriveExecutionRunSubagents(params: Readonly<{
         if (!runId) continue;
         if (status !== 'running') {
             finishedRuns.set(runId, run);
-        } else if (!explicitlyStoppedRunIds.has(runId)) runningFromExternal.set(runId, run);
+        } else runningFromExternal.set(runId, run);
     }
 
     const allRunIds = new Set<string>([
@@ -92,24 +95,19 @@ export function deriveExecutionRunSubagents(params: Readonly<{
             : recorded ?? listed;
         const intent = transcriptState?.intent ?? liveRun?.intent ?? null;
         if (intent === 'side_question' && !(transcriptState?.promoted || liveRun?.promoted)) continue;
-        // Liveness authority, strongest first: an explicit stop, then the run registry (structured,
-        // live), then the transcript's own terminal evidence, and only then the agent's prose. Prose
-        // may recover a run whose transcript state is ambiguous (an interrupted call), never
-        // resurrect one the transcript already reports as finished.
+        // A running registry row can follow a recorded stop when the same Run resumes.
+        // Without that live row, a stop or another terminal transcript fact outranks prose.
         const hasTerminalTranscriptEvidence = transcriptState ? isTerminalSubagentStatus(transcriptState.status) : false;
         const isLive =
             runningFromExternal.has(runId)
             || (runningFromAgentText.has(runId) && !hasTerminalTranscriptEvidence);
         const effectiveStatus: SessionSubagentStatus =
-            explicitlyStoppedRunIds.has(runId)
-                ? 'cancelled'
-                : (
-            isLive
-                ? 'running'
-                : transcriptState?.status ?? 'unknown'
-                );
+            isLive ? 'running'
+                : explicitlyStoppedRunIds.has(runId) ? 'cancelled'
+                : transcriptState?.status ?? 'unknown';
         // What the Run is for, never its id: the id is plumbing, and it reaches recipient chips and cards.
         const displayTitle = transcriptState?.displayLabel ?? resolveExecutionRunTitle({ intent });
+        const sidechainId = transcriptState?.sidechainId ?? listedRun?.sidechainId;
         const canOpen = Boolean(transcriptState?.sidechainId);
         const canSend = isExecutionRunAddressableRecipient({
             status: effectiveStatus,
@@ -118,14 +116,18 @@ export function deriveExecutionRunSubagents(params: Readonly<{
         });
         const backendLabel = transcriptState ? resolveTranscriptBackendLabel(transcriptState) : null;
 
+        const outputLimit = listedRun ? readExecutionRunLimitedAnswer(listedRun) : undefined;
+        const executionRunFailure = effectiveStatus === 'failed' && listedRun?.status === 'failed' ? listedRun.error : undefined;
         roster.push({
             id: `execution_run:${runId}`,
             kind: 'execution_run',
+            ...(outputLimit ? { outputLimit } : {}),
+            ...(executionRunFailure ? { executionRunFailure } : {}),
             status: effectiveStatus,
             isActive: isExecutionRunActive({
                 status: effectiveStatus,
                 runClass: runningFromExternal.get(runId)?.runClass ?? transcriptState?.runClass,
-                turnInFlight: runningFromExternal.get(runId)?.turnInFlight,
+                turnInFlight: liveRun ? liveRun.turnInFlight : params.runListUnanswered ? false : undefined,
             }),
             ...(liveRun?.waitingFor ? { waitingFor: liveRun.waitingFor } : {}),
             display: {
@@ -134,7 +136,7 @@ export function deriveExecutionRunSubagents(params: Readonly<{
                 ...(backendLabel ? { providerLabel: backendLabel } : {}),
             },
             transcript: {
-                ...(transcriptState?.sidechainId ? { sidechainId: transcriptState.sidechainId } : {}),
+                ...(sidechainId ? { sidechainId } : {}),
                 ...(transcriptState?.toolMessageRouteId ? { toolMessageRouteId: transcriptState.toolMessageRouteId } : {}),
                 ...(transcriptState?.toolId ? { toolId: transcriptState.toolId } : {}),
             },

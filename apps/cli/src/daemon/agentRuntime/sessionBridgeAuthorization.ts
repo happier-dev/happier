@@ -111,7 +111,7 @@ export type AgentRuntimeDaemonServiceAuthorityExpectedInput =
     runner: AgentRuntimeDaemonServiceAuthorityRunnerIdentity;
     retainedAgent: AgentSessionRunnerBindingV1;
     /** Host-local selector for a daemon-issued child executable snapshot. */
-    executionRunSnapshotId?: string;
+    executionRunSnapshotId?: string | ((endpoint: AgentRuntimeDaemonServiceAuthorityDocumentV2, signal?: AbortSignal) => Promise<string>);
   }>;
 
 function resolveAgentRuntimeDaemonServiceAuthorityDir(

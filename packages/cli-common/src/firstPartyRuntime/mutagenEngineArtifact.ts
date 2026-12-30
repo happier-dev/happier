@@ -481,9 +481,10 @@ export async function assertMutagenEngineArtifactPayload(params: Readonly<{
     params.targetTriple,
   );
 
+  const manifestText = await readFile(paths.manifestPath, 'utf8');
   let rawManifest: unknown;
   try {
-    rawManifest = JSON.parse(await readFile(paths.manifestPath, 'utf8')) as unknown;
+    rawManifest = JSON.parse(manifestText) as unknown;
   } catch (error) {
     rejectPayload(`artifact manifest is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -647,23 +648,23 @@ function rejectPayload(message: string): never {
   throw new MutagenEngineArtifactError('mutagen_engine_artifact_incomplete', message);
 }
 
-async function assertRegularFile(path: string, label: string): Promise<void> {
-  let stats;
+async function readPayloadFileStats(path: string, label: string) {
   try {
-    stats = await lstat(path);
-  } catch {
+    return await lstat(path);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
     rejectPayload(`${label} is missing: ${path}`);
   }
+}
+
+async function assertRegularFile(path: string, label: string): Promise<void> {
+  const stats = await readPayloadFileStats(path, label);
   if (!stats.isFile()) rejectPayload(`${label} must be a regular file: ${path}`);
 }
 
 async function assertExecutable(path: string, label: string): Promise<void> {
-  let mode = 0;
-  try {
-    mode = (await lstat(path)).mode;
-  } catch {
-    rejectPayload(`${label} is missing: ${path}`);
-  }
+  const { mode } = await readPayloadFileStats(path, label);
   if ((mode & 0o111) === 0) rejectPayload(`${label} is not executable: ${path}`);
 }
 

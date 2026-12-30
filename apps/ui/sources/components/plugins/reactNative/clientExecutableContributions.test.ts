@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createPluginActionInvocation, createPluginActionPresentUserGate } from '@happier-dev/protocol/plugins/actions/invocation';
 import {
     PluginContributesV2Schema} from '@happier-dev/protocol/plugins/contributions/v2';
 import {
@@ -8,6 +9,7 @@ import {
 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { PluginClientApi } from '@happier-dev/plugin-sdk';
 import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createWorkItemsAccountFixture } from '@/dev/testkit/fixtures/workItemsPlugin';
 import { createBoardTaskActionContext } from '@/components/boards/model/boardTaskActionContext';
 
@@ -211,17 +213,19 @@ it('keeps a confirmed incumbent when an equal activation from a superseded reque
 });
 
 it.each([
-    { differentBytes: false, conflictingRights: false },
-    { differentBytes: true, conflictingRights: false },
-    { differentBytes: false, conflictingRights: true },
-])('isolates ambient and mounted client Actions with module bytes differing=$differentBytes and rights conflicting=$conflictingRights', async ({ differentBytes, conflictingRights }) => {
+    { description: 'keeps a pending message Action when the same module appears on a Machine', differentBytes: false, conflictingRights: false },
+    { description: 'isolates Actions from different module bytes', differentBytes: true, conflictingRights: false },
+    { description: 'refuses incompatible registration rights for the same module', differentBytes: false, conflictingRights: true },
+])('$description', async ({ differentBytes, conflictingRights }) => {
     const pluginId = 'acme.repair';
-    const localId = 'show-prerequisites';
+    const localId = 'create-task';
     const target = { artifactId: 'repair', exportName: 'activate', platform: 'web' as const };
-    const contributes = PluginContributesV2Schema.parse({ actions: [{ id: localId, title: 'Show prerequisites',
-        scopes: ['global'], surfaces: ['ui', 'plugin'], placementBindings: ['commandPalette'], dangerLevel: 'safe',
+    const messageAction = { id: localId, title: 'Create task',
+        scopes: ['message'], surfaces: ['ui', 'plugin'], placementBindings: ['message.menu'], dangerLevel: 'safe',
         execution: { target: 'client', client: { artifactId: target.artifactId, exportName: target.exportName },
-            platforms: ['web', 'ios', 'android'] } }] });
+            platforms: ['web', 'ios', 'android'] } };
+    const otherAction = { ...messageAction, id: 'list-tasks', title: 'List tasks' };
+    const contributes = PluginContributesV2Schema.parse({ actions: [messageAction, otherAction] });
     const bundledOccurrence = JSON.stringify(['@acme/repair', pluginId, '0.0.0']);
     const sourceOrigin = { serverIdentityId: 'srv_repair', sourceRef: { machineId: 'controller', pluginId,
         sourceCustody: { kind: 'development' as const, registeredRootId: '/fixture/plugins/repair' } } };
@@ -232,7 +236,10 @@ it.each([
         : bundledIdentity.artifactDigest };
     for (const [exactIdentity, answer] of [[bundledIdentity, 'bundled'], [mountedIdentity, differentBytes ? 'mounted' : 'bundled']] as const) {
         cache.putInstalledArtifact({ identity: exactIdentity, format: 'plainJs', bytes: new TextEncoder().encode(
-            `exports.activate = function(api) { api.actions.register('${localId}', async function() { return '${answer}'; }); };`,
+            `exports.activate = function(api) {
+                api.actions.register('${localId}', async function(input) { return input ?? '${answer}'; });
+                api.actions.register('${otherAction.id}', async function() { return []; });
+            };`,
         ) });
     }
     const common = { pluginId, contributes, target, hostUiApiRange: '^1.1.0', cache, moduleReference: { exportName: 'activate' },
@@ -240,13 +247,79 @@ it.each([
     const bundled = { ...common, identity: bundledIdentity, pluginVersion: '0.0.0', executionOrigin: null, occurrenceId: bundledOccurrence,
         authority: { kind: 'account' as const, serverId: 'home', accountId: 'account', custodyId: bundledOccurrence } };
     const mounted = { ...common, identity: mountedIdentity, pluginVersion: differentBytes ? '1.0.0' : '0.0.0',
-        contributes: conflictingRights ? PluginContributesV2Schema.parse({ actions: [{ ...contributes.actions[0],
-            execution: { target: 'client', client: { artifactId: target.artifactId, exportName: target.exportName }, platforms: ['web'] } }] }) : contributes,
+        contributes: conflictingRights ? PluginContributesV2Schema.parse({ actions: [{ ...messageAction,
+            execution: { ...messageAction.execution, platforms: ['web'] } }, otherAction] }) : contributes,
         executionOrigin: sourceOrigin, occurrenceId: `${pluginId}:42`, authority: { serverId: 'home', machineId: 'controller' } };
     const composition = createPluginUiClientExecutableComposition();
     const address = (activation: typeof bundled | typeof mounted) => ({ family: 'actions' as const, pluginId, localId,
         target, executionOrigin: activation.executionOrigin, occurrenceId: activation.occurrenceId });
     try {
+        const message = { sessionId: 'session-one', messageId: 'message-two' };
+        async function confirmMessageAction(activation: typeof bundled, publish: () => Promise<unknown>) {
+            const registration = composition.read(address(activation));
+            const handler = registration?.registration.value;
+            if (!registration || typeof handler !== 'function') throw new Error('Missing selected message Action');
+            const effects = vi.fn(async ({ input }: { input: unknown }) => Reflect.apply(handler, undefined, [input]));
+            const declaration = contributes.actions[0]!;
+            const invocation = createPluginActionInvocation({ pluginId, localId, declaration,
+                occurrenceSignal: registration.lifecycle.signal, isCurrent: registration.lifecycle.isCurrent });
+            const reviewing = createDeferred<void>();
+            const confirm = createDeferred<void>();
+            const gate = createPluginActionPresentUserGate({
+                resolve: () => ({ status: 'resolved', action: declaration, isCurrent: registration.lifecycle.isCurrent,
+                    policy: { dangerLevel: declaration.dangerLevel, scopes: declaration.scopes, surfaces: declaration.surfaces,
+                        qualifiedId: invocation.qualifiedId, occurrenceId: activation.occurrenceId,
+                        approvalRequiredByActionSettings: true, authorization: {
+                            generation: { targetGeneration: activation.occurrenceId,
+                                desiredGeneration: activation.occurrenceId, appliedGeneration: activation.occurrenceId },
+                            resourceSelections: [], scopedGrants: [], serviceAvailability: [], operatingSystemAuthorization: [],
+                        } } }),
+                requestCurrentIntent: async ({ input, fingerprint }) => {
+                    expect(input).toEqual(message);
+                    reviewing.resolve();
+                    await confirm.promise;
+                    return { status: 'approved', fingerprint };
+                },
+            });
+            const outcome = invocation.invoke(message, {
+                preDispatch: async ({ input, signal }) => {
+                    const admission = await gate.admit({ input, signal, sessionId: message.sessionId,
+                        surface: 'ui', invocationSurface: 'ui', invocationAuthority: 'present_user' });
+                    if (admission.status === 'admitted') return null;
+                    throw new Error(`Unexpected review outcome: ${admission.status}`);
+                },
+                handler: effects,
+            });
+            await Promise.race([reviewing.promise, outcome.then(result => { throw new Error(JSON.stringify(result)); })]);
+            try {
+                expect(effects).not.toHaveBeenCalled();
+                await publish();
+            } finally {
+                confirm.resolve();
+            }
+            return { outcome: await outcome, effects };
+        }
+        if (!differentBytes && !conflictingRights) {
+            await composition.reconcile([bundled]);
+            const press = await confirmMessageAction(bundled, () => composition.reconcile([bundled, mounted]));
+            expect(press.outcome).toEqual({ status: 'executed', value: message });
+            expect(press.effects).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ input: message }));
+
+            const replacement = { ...bundled, pluginVersion: '1.0.0' };
+            const replaced = await confirmMessageAction(bundled, () => composition.reconcile([replacement, mounted]));
+            expect(replaced.outcome).toMatchObject({ status: 'unavailable', code: 'plugin_action_generation_retired',
+                actionHandlerInvocation: 'notStarted' });
+            expect(replaced.effects).not.toHaveBeenCalled();
+            expect(composition.read(address(replacement))?.pluginVersion).toBe('1.0.0');
+
+            const retained = { ...replacement, contributes: PluginContributesV2Schema.parse({ actions: [otherAction] }) };
+            const withdrawn = await confirmMessageAction(replacement, () => composition.reconcile([retained, mounted]));
+            expect(withdrawn.outcome).toMatchObject({ status: 'unavailable', code: 'plugin_action_generation_retired',
+                actionHandlerInvocation: 'notStarted' });
+            expect(withdrawn.effects).not.toHaveBeenCalled();
+            expect(composition.read(address(retained))).toBeNull();
+            expect(composition.read(address(mounted))).not.toBeNull();
+        }
         const results = (await composition.reconcile([bundled, mounted])).map(attempt => attempt.result);
         if (conflictingRights) {
             expect(results).toMatchObject([{ ok: false, code: 'activation_failed' }, { ok: false, code: 'activation_failed' }]);

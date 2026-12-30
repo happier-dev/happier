@@ -4,6 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { createDeferred, flushHookEffects, renderScreen } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { Modal } from '@/modal';
@@ -44,6 +49,45 @@ beforeEach(async () => {
 afterEach(async () => { await homes.reset(); });
 
 describe('Person route profile settlement', () => {
+    it('shows only this Person’s list-only shared Sessions and honors recording privacy', async () => {
+        const profile = storage.getState().profile;
+        const friend = { ...alice, status: 'friend' } as const;
+        storage.setState({ profile: { ...profile, id: accountId }, isDataReady: true });
+        storage.getState().applyFriends([friend]);
+        homes.answer(serverId, `/v1/user/${alice.id}`, { body: { user: friend } });
+        const features = createRootLayoutFeaturesResponse();
+        expect(tryWriteServerEnabledBitInPlace(features, 'sharing.session', true)).toBe(true);
+        homes.answer(serverId, '/v1/features', { body: features });
+        homes.answer(serverId, '/v1/features/authenticated', { body: features });
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        storage.getState().applyServerScopedSessionListRows(serverId, [
+            createSessionListRenderableSessionFixture({ id: 'from-alice', serverId, ownerAccountId: alice.id, accessLevel: 'view',
+                metadata: { summaryText: 'Alice shared a plan', path: '', host: '' } }),
+            createSessionListRenderableSessionFixture({ id: 'from-bob', serverId, ownerAccountId: bob.id, accessLevel: 'view',
+                metadata: { summaryText: 'Bob shared a plan', path: '', host: '' } }),
+        ], { source: 'ordinary', mode: 'replace' });
+        expect(storage.getState().sessions['from-alice']).toBeUndefined();
+        const screen = await openAlice();
+        try {
+            await waitForHomeGovernance(() => {
+                expect(screen.getTextContent()).toContain(t('friends.sharedSessions'));
+                expect(screen.getTextContent()).toContain('Alice shared a plan');
+            });
+            expect(screen.getTextContent()).not.toContain('Bob shared a plan');
+            await act(async () => {
+                storage.getState().applySettingsLocal({ sessionListHiddenTagIdsWhileRecording: { [serverId]: ['private'] } });
+                storage.getState().setSessionTagAssignmentsOptimistic(serverId, 'from-alice', ['private']);
+                setScreenSharingPrivacyActive(true);
+            });
+            expect(screen.getTextContent()).not.toContain('Alice shared a plan');
+        } finally {
+            setScreenSharingPrivacyActive(false);
+            await screen.unmount();
+            storage.getState().applyFriends([]);
+            storage.setState({ profile });
+        }
+    });
+
     it.each(['relationship event', 'friends snapshot'] as const)('updates the open Person page after remote decline and accept via %s', async (delivery) => {
         const viewer = { ...alice, id: accountId, name: 'Viewer', firstName: 'Viewer', username: accountId };
         const requestedAlice = { ...alice, status: 'requested' } as const;

@@ -24,7 +24,6 @@ import { executeActionPolicyWrite } from '@/components/settings/actions/useActio
 import { showBotTemplateDraftNew } from '@/components/sessions/bots/templates/botTemplateDraftDestination';
 import { buildBotTemplateEditorRoute } from '@/components/sessions/bots/templates/botTemplateEditorDestination';
 import { reviewRowFact, ReviewRowFactText } from '@/components/reviews/list/reviewRowFact';
-import { workflowReferenceHeaderTitle } from '@/components/workflows/presentation/workflowReferenceHeaderTitles';
 import { buildDiscussionRouteHref } from '@/components/discussions/discussionRoutes';
 import { useTeamSharedDiscussions } from '@/components/discussions/useTeamSharedDiscussions';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
@@ -52,6 +51,7 @@ import { useTeamSharedSavedSecrets } from '@/hooks/teams/useTeamSharedSavedSecre
 import { useTeamSharedResourcesSummary } from '@/hooks/teams/useTeamSharedResourcesSummary';
 import { Modal } from '@/modal';
 import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
+import { projectArtifactHeaderForDisplay } from '@/sync/domains/artifacts/projectArtifactHeaderForDisplay';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { getApprovalProfileCatalogRows } from '@/sync/engine/settings/approvalProfileCatalog';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -70,6 +70,7 @@ import {
   TEAM_SHARED_KIND_PRESENTATION,
   TEAM_SHARED_LIST_KINDS,
   TEAM_SHARED_PAGE_SIZE as PAGE_SIZE,
+  teamSharedKindSubtitle,
   type TeamSharedListKind,
 } from './teamSharedKindPresentation';
 
@@ -146,8 +147,7 @@ export const TeamSharedKindScreen = React.memo(function TeamSharedKindScreen(
       title={title}
       description={description}
       listScroll={listScroll}
-      renderHeader={(context) => <TeamSharedKindHeader context={context} title={title} description={description}
-        kind={props.kind} collection={collection} />}
+      renderHeader={(context) => <TeamSharedKindHeader context={context} title={title} kind={props.kind} collection={collection} />}
     >
       {(context) => <TeamSharedKindBody context={context} kind={props.kind} collection={collection} presetScrollContinuation={continuation} />}
     </TeamSection>
@@ -161,7 +161,6 @@ export const TeamSharedKindScreen = React.memo(function TeamSharedKindScreen(
 function TeamSharedKindHeader(props: Readonly<{
   context: TeamSectionContext;
   title: string;
-  description: string;
   kind: TeamSharedListKind | typeof TEAM_SHAREABLE_COLLECTION_RESOURCE_KIND_V1;
   collection: TeamSharedResourceCollectionRefV1 | null;
 }>) {
@@ -169,17 +168,10 @@ function TeamSharedKindHeader(props: Readonly<{
   const router = useRouter();
   const presentation = TEAM_SHARED_KIND_PRESENTATION[kind];
   const summary = useTeamSharedResourcesSummary({ scope: context.scope, address: context.address, enabled: !presentation.description });
-  const row = summary.kinds.find((candidate) => candidate.kind === TEAM_SHAREABLE_COLLECTION_RESOURCE_KIND_V1
-    ? collection !== null && candidate.collection.pluginId === collection.pluginId
-      && candidate.collection.collectionId === collection.collectionId
-    : candidate.kind === kind);
   return (
     <TeamSectionPageHeader
       title={props.title}
-      // The Home counts Docs and files together with Presets, Roles and Skills, which have lists of their own.
-      description={!presentation.description && row?.status === 'available' && kind !== 'otherArtifacts' && kind !== 'prompts'
-        ? t('teams.overview.summary.credentialsShared', { count: row.count })
-        : props.description}
+      description={teamSharedKindSubtitle(kind, collection, summary.kinds)}
       // Only a kind with a share flow passes actions: an action that renders nothing still gives the phone header an
       // empty "…" menu (export a31cc0dacba, L12-machines-phone-390-light-overflow).
       actions={presentation.share ? (
@@ -612,10 +604,7 @@ function ArtifactsList({
       : openedCoarseKind === undefined ? list.rows : list.rows.filter(row =>
         row.availability?.kind === 'locked' || deriveArtifactCoarseKindV1(row.header) === openedCoarseKind);
     return matches.map((row): KindRow => {
-      // A workflow's name is authored in its definition metadata; other kinds carry a header title.
-      const authored = kind === 'workflows'
-        ? workflowReferenceHeaderTitle(row.header)
-        : typeof row.header.title === 'string' ? row.header.title : null;
+      const authored = projectArtifactHeaderForDisplay(row.header).title;
       const locked = row.availability ? presentLockedArtifact({ availability: { kind: 'locked', reason: row.lockedReason ?? 'key_not_held' }, access: row.access }) : null;
       const title = locked ? locked.title : authored?.trim() ? authored : t('teams.overview.shared.untitled');
       const age = kind === 'reviews' ? formatShortRelativeTimeAt(row.createdAt, now) : null;
@@ -706,7 +695,7 @@ function KindList(props: Readonly<{ address: TeamAddress; icon: IconName; state:
           }) : undefined}
         />
       ) : null}
-      {!state.loading && !state.failure && state.rows.length === 0 ? (
+      {!state.loading && !state.failure && !state.hasMore && state.rows.length === 0 ? (
         <SurfaceStateCard
           testID="team-shared-kind-empty"
           kind="empty"

@@ -5,6 +5,7 @@ import { StrictJsonValueSchema } from '@happier-dev/protocol/drafts/sessionDraft
 import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { buildWorkspaceContentPolicy } from '@/sync/domains/sessionHandoff/sessionHandoffDefaults';
 import { MMKV } from 'react-native-mmkv';
 import { scopedStorageId } from '@/utils/system/storageScope';
@@ -77,6 +78,26 @@ const base: ProjectOpenChoiceState = {
 };
 
 describe('Project Open choices', () => {
+  it('reopens Source Copy without using the previous local checkout', () => {
+    const local = checkout('local', 'devbox', '/here');
+    const remote = checkout('remote', 'mac', '/there');
+    const other = checkout('other', 'linux', '/elsewhere');
+    const checkouts = [local, remote, other];
+    const previous = buildProjectOpenDraft({ ...base, checkouts, use: 'existing',
+      checkoutId: local.id, checkoutAddress: workspaceAddressFromRefV2(local) });
+    const copy = buildProjectOpenDraft({ ...projectOpenChoiceStateFromDraft(previous, checkouts, null),
+      use: 'copy', destination: '/copied' });
+    expect.soft(buildProjectOpenInput(copy, checkouts)).toBeNull();
+    expect.soft(buildProjectOpenInput({ ...copy, editing: previous.editing }, checkouts)).toBeNull();
+    const reopened = projectOpenChoiceStateFromDraft(OpenProjectDraftSelectionV1Schema.parse(copy), checkouts, null);
+    expect(resolveProjectOpenUseOptions(reopened).find(option => option.use === 'copy')?.from).toBeNull();
+    expect(buildProjectOpenInput(buildProjectOpenDraft(reopened), checkouts)).toBeNull();
+    expect(buildProjectOpenInput(buildProjectOpenDraft({ ...reopened, checkoutId: remote.id,
+      checkoutAddress: workspaceAddressFromRefV2(remote) }), checkouts)).toMatchObject({
+      source: { checkout: workspaceAddressFromRefV2(remote) }, materialization: { kind: 'sync', targetPath: '/copied' },
+    });
+  });
+
   it('starts a copy from a folder without Git with All files', () => {
     const folder: WorkspaceRefV1 = { id: 'notes', serverId: 'home', machineId: 'mac',
       rootPath: '/home/me/notes', createdAtMs: 1 };
@@ -168,6 +189,18 @@ describe('Project Open choices', () => {
     expect(buildProjectOpenInput(draft, state.checkouts)).toBeNull();
   });
 
+  it.each([
+    ['D:\\app', 'D:\\'],
+    ['D:/app', 'D:/'],
+    ['D:\\clones\\app', 'D:\\clones'],
+    ['/app', '/'],
+  ])('keeps the absolute parent of clone destination %s through draft and submit', (destination, parent) => {
+    const draft = buildProjectOpenDraft({ ...base, use: 'clone', destination });
+    const materialization = { kind: 'clone', destinationParentPath: parent, destinationDirectoryName: 'app' };
+    expect(draft.materialization).toEqual(materialization);
+    expect(buildProjectOpenInput(draft, [])?.materialization).toEqual(materialization);
+  });
+
   it('retains a direct repository selection through the same canonical clone editor', () => {
     const selection = { serverId: 'home', machineId: 'devbox', source: { kind: 'repository' as const, selector: source.repository },
       materialization: { kind: 'clone' as const, destinationParentPath: '/clones', destinationDirectoryName: 'repo' } };
@@ -176,10 +209,17 @@ describe('Project Open choices', () => {
     expect(buildProjectOpenInput(buildProjectOpenDraft({ ...state, ref: 'feature' }), [])).toMatchObject({
       source: selection.source, ref: 'feature', materialization: selection.materialization });
   });
+  const savedGitPolicy = buildWorkspaceContentPolicy({ contentSelection: 'git_worktree',
+    includeIgnoredMode: 'include_selected', ignoredIncludeGlobs: ['.env.local'] });
+  const retainedAllFilesPolicy = { ...savedGitPolicy, selection: 'all_files' as const,
+    policyDigest: computeWorkspaceSyncPolicyDigest({ ...savedGitPolicy, selection: 'all_files' }) };
+  const effectiveAllFilesPolicy = buildWorkspaceContentPolicy({ contentSelection: 'all_files',
+    includeIgnoredMode: 'exclude', ignoredIncludeGlobs: [] });
+
   it.each([
-    { kind: 'copy_once' as const, contentPolicy: buildWorkspaceContentPolicy({ contentSelection: 'all_files', includeIgnoredMode: 'include_selected', ignoredIncludeGlobs: ['.env.local'] }) },
+    { kind: 'copy_once' as const, contentPolicy: retainedAllFilesPolicy },
     { kind: 'create_relationship' as const, mode: 'keep_synced' as const, flushBeforeCommit: true as const,
-      contentPolicy: buildWorkspaceContentPolicy({ contentSelection: 'all_files', includeIgnoredMode: 'include_selected', ignoredIncludeGlobs: ['.env.local'] }) },
+      contentPolicy: retainedAllFilesPolicy },
     { kind: 'relationship' as const, relationshipId: 'existing-link', flushBeforeCommit: false },
     { kind: 'linked_workspace' as const },
   ])('preserves a retained $kind activation when another Open field changes', workspaceAction => {
@@ -190,8 +230,11 @@ describe('Project Open choices', () => {
       materialization: { kind: 'sync' as const, targetPath: '/target', workspaceAction }, subdir: 'packages/app' };
     const state = projectOpenChoiceStateFromDraft(retained, [from], '/home/me');
     const edited = buildProjectOpenDraft({ ...state, ref: 'feature', destination: '/new-target' });
+    expect(edited.materialization).toMatchObject({ kind: 'sync', workspaceAction });
+    const effectiveAction = 'contentPolicy' in workspaceAction
+      ? { ...workspaceAction, contentPolicy: effectiveAllFilesPolicy } : workspaceAction;
     expect(buildProjectOpenInput(edited, [from])).toMatchObject({ ref: 'feature', subdir: 'packages/app',
-      source: { subdir: 'saved/default' }, materialization: { kind: 'sync', targetPath: '/new-target', workspaceAction } });
+      source: { subdir: 'saved/default' }, materialization: { kind: 'sync', targetPath: '/new-target', workspaceAction: effectiveAction } });
     expect(retained.source.subdir).toBe('saved/default');
   });
 

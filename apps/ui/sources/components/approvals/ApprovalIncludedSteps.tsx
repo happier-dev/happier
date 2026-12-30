@@ -1,7 +1,8 @@
 import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import * as React from 'react';
-import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
-import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import { HostReviewedChildrenPlanV1Schema } from '@happier-dev/protocol/actions/executor/hostReviewedChildrenV1';
+import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import { DeploymentDomainDnsRecordInputV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainDnsV1';
 import { presentManagedAcquireStep } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 
 import { useAppShellPluginUiDeclarationProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
@@ -40,6 +41,12 @@ function readKeepsOn(action: string | PluginContributionIdentityV1, input: unkno
 const readObject = (value: unknown): Readonly<Record<string, unknown>> | null =>
   typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null;
 
+/** One Action writes every DNS record of a Domain, so each record is named by its own reviewed input. */
+function readDnsRecord(input: unknown): string | undefined {
+  const record = DeploymentDomainDnsRecordInputV1Schema.safeParse(input);
+  return record.success ? `${record.data.type} ${record.data.name.replace(/\.$/u, '')} → ${record.data.values.join(', ')}` : undefined;
+}
+
 /**
  * The Machines a step's own normalized input names, by the approval reader's rule that a `machineId` names a
  * Machine on every Action: the input's own `machineId` first, then nested ones (a checkout's, a destination's), each
@@ -66,22 +73,13 @@ function readStepMachineIds(input: unknown): readonly string[] {
  * plan: a plan it would not replay folds nothing, so the page names nothing.
  */
 export function readApprovalIncludedSteps(preview: unknown): readonly IncludedStep[] {
-  const plan = readObject(readObject(preview)?.hostReviewedChildren);
-  if (!plan || !Array.isArray(plan.children) || Object.keys(plan).some((key) => key !== 'children')) return [];
-  const children: readonly unknown[] = plan.children;
-  const steps: IncludedStep[] = [];
-  for (const child of children) {
-    const entry = readObject(child);
-    const builtIn = ActionIdSchema.safeParse(entry?.action);
-    const plugin = builtIn.success ? null : PluginContributionIdentityV1Schema.safeParse(entry?.action);
-    const action = builtIn.success ? builtIn.data : plugin?.success ? plugin.data : null;
-    if (!action || typeof entry?.role !== 'string' || !entry.role
-      || Object.keys(entry).some((key) => key !== 'action' && key !== 'role' && key !== 'input' && key !== 'scopeInput')) return [];
-    const machineIds = readStepMachineIds(entry.input === undefined ? entry.scopeInput : entry.input);
-    steps.push({ action, role: entry.role, input: entry.input,
-      machineIds: entry.input === undefined && machineIds.length === 0 ? null : machineIds, keepsOn: readKeepsOn(action, entry.input) });
-  }
-  return steps;
+  const plan = HostReviewedChildrenPlanV1Schema.safeParse(readObject(preview)?.hostReviewedChildren);
+  if (!plan.success) return [];
+  return plan.data.children.map(({ action, role, input, scopeInput }) => {
+    const machineIds = readStepMachineIds(input === undefined ? scopeInput : input);
+    return { action, role, input, machineIds: input === undefined && machineIds.length === 0 ? null : machineIds,
+      keepsOn: readKeepsOn(action, input) };
+  });
 }
 
 /**
@@ -141,6 +139,7 @@ const IncludedStepFields = React.memo(function IncludedStepFields(props: Readonl
       return plugin ? t('approvals.includedStepFromPlugin', { plugin }) : t('approvals.includedStepUnnamed');
     });
   }, [props.steps, props.managedAcquire, projection, localize]);
+  const dnsRecords = React.useMemo(() => props.steps.map((step) => readDnsRecord(step.input)), [props.steps]);
   const stepMachineIds = React.useMemo(() => props.steps.map((step) => (
     step.machineIds?.length ? step.machineIds : props.reviewedMachineIds)), [props.steps, props.reviewedMachineIds]);
   const ids = React.useMemo(() => [...new Set(stepMachineIds.flat())], [stepMachineIds]);
@@ -165,10 +164,11 @@ const IncludedStepFields = React.memo(function IncludedStepFields(props: Readonl
             {titles.map((title, index) => {
               const keepsOn = props.steps[index]!.keepsOn;
               // The same step in the same place reads once (a delete stops its Session in two ways).
-              if (!keepsOn && titles.indexOf(title) < index) return null;
+              const dnsRecord = dnsRecords[index];
+              if (!keepsOn && titles.findIndex((other, at) => other === title && dnsRecords[at] === dnsRecord) < index) return null;
               const testID = `${props.testID}.rows.row:step.${index}`;
               return keepsOn ? <KeepsOnStep key={`step.${index}`} title={title} serverId={props.serverId} {...keepsOn} testID={testID} />
-                : <Item key={`step.${index}`} title={title} mode="info" showChevron={false} testID={testID} />;
+                : <Item key={`step.${index}`} title={title} subtitle={dnsRecord} subtitleLines={0} mode="info" showChevron={false} testID={testID} />;
             })}
           </ItemGroup>
         );

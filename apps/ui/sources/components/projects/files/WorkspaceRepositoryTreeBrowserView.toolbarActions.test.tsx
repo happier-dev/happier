@@ -74,6 +74,7 @@ const workspaceScmControllerState = vi.hoisted(() => ({
     refresh: vi.fn(async () => {}),
 }));
 
+const cancelUploadsSpy = vi.hoisted(() => vi.fn());
 const transferHookState = vi.hoisted(() => ({
     uploadState: { status: 'idle' } as any,
     downloadState: { status: 'idle' } as any,
@@ -113,12 +114,6 @@ vi.mock('@/modal', () => {
 });
 
 
-vi.mock('@/sync/runtime/nativeIrohTunnels/machineTransferLifecycle', () => ({
-    isIrohMachineTransferLifecycleAvailable: () => false,
-    probeIrohMachineTransferLifecycleAvailability: async () => false,
-    subscribeIrohMachineTransferLifecycleAvailability: () => () => {},
-}));
-
 vi.mock('@/sync/domains/features/featureDecisionRuntime', () => ({
     useServerFeaturesSnapshotForServerId: () => ({
         status: 'ready',
@@ -126,7 +121,8 @@ vi.mock('@/sync/domains/features/featureDecisionRuntime', () => ({
             features: {
                 machines: {
                     enabled: true,
-                    transfer: { enabled: true },
+                    transfer: { enabled: true, directPeer: { enabled: true } },
+                    peerMediation: { enabled: true },
                 },
             },
             capabilities: {},
@@ -160,7 +156,7 @@ vi.mock('@/hooks/workspaces/transfers/useWorkspaceFileTransfers', () => ({
             uploadState: transferHookState.uploadState,
             downloadState: transferHookState.downloadState,
             startUploads: (...args: any[]) => startUploadsSpy(...args),
-            cancelUploads: vi.fn(),
+            cancelUploads: cancelUploadsSpy,
             startDownload: vi.fn(async () => ({ ok: true })),
             cancelDownload: vi.fn(),
         };
@@ -504,6 +500,97 @@ describe('WorkspaceRepositoryTreeBrowserView (toolbar actions)', () => {
         expect(workspaceScmControllerState.refresh).toHaveBeenCalled();
     });
 
+    it('keeps desktop workspace uploads available after the window is hidden and shown', async () => {
+        const { getStorage } = await import('@/sync/domains/state/storage');
+        const { bindNativeLoopbackTunnelRuntimeActivity } = await import('@/sync/runtime/nativeLoopbackTunnels/runtime');
+        const { isRuntimeActive, subscribeToRuntimeActiveChange } = await import('@/utils/runtime/isRuntimeActive');
+        const { invalidateIrohMachineTransferLifecycleAvailability, irohMachineTransferRuntimeActivity,
+            startIrohMachineTransferTunnel } = await import('@/sync/runtime/nativeIrohTunnels/machineTransferLifecycle');
+        const documentBoundary = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+        const invoke = vi.fn(async (command: string, _args?: unknown) => {
+            if (command === 'iroh_get_availability') return { available: true };
+            if (command === 'iroh_start_machine_tunnel') return { leaseId: 'workspace-lease', localPort: 48001 };
+            if (command === 'iroh_stop_machine_tunnel') return undefined;
+            throw new Error(`Unexpected desktop command: ${command}`);
+        });
+        const endpointId = 'a'.repeat(64);
+        const store = getStorage();
+        const previousEligibility = store.getState().localSettings.homeApplicationCarrierEligibility;
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke });
+        invalidateIrohMachineTransferLifecycleAvailability();
+        const { WorkspaceRepositoryTreeBrowserView } = await import('./WorkspaceRepositoryTreeBrowserView');
+        const scope = { serverId, machineId: 'm1', rootPath: '/repo' };
+        const machine = createMachineFixture({
+            id: scope.machineId, activeAt: Date.now(),
+            operationProtocolCapabilities: { irohMachineEndpoint: { protocolVersions: [1], endpointId } },
+            operationProtocolCapabilitiesRevision: 1,
+            daemonState: { status: 'running', transfer: {
+                supported: { import: true, export: true },
+                listenerClasses: { loopback_http: { enabled: true, configured: true, active: false },
+                    tailscale_serve_https: { enabled: false, configured: false, active: false } },
+                lifecycle: { mode: 'lazy_idle_shutdown', version: 1 },
+            } },
+        });
+        await act(async () => {
+            publishMachineActivityForTest([machine]);
+            store.setState({ machines: { m1: machine }, machineListByServerId: { [serverId]: [machine] } });
+            store.getState().applyLocalSettings({ homeApplicationCarrierEligibility: 'automatic' }, { persist: false });
+        });
+        const render = (onOpenFile: () => void) => <WorkspaceRepositoryTreeBrowserView scope={scope} onOpenFile={onOpenFile} />;
+        const screen = await renderScreen(render(onOpenFileSpy));
+        const uploadItem = () => menuItem(screen, 'repository-tree-create-menu', 'repository-tree-upload-files');
+        vi.stubGlobal('document', documentBoundary);
+        const lifecycle = bindNativeLoopbackTunnelRuntimeActivity({
+            isActive: isRuntimeActive,
+            subscribe: subscribeToRuntimeActiveChange,
+            runtimes: [irohMachineTransferRuntimeActivity],
+        });
+        try {
+            await vi.waitFor(() => expect(uploadItem()?.disabled).toBe(false));
+            const lease = await startIrohMachineTransferTunnel({ endpointId, handshakeJson: '{}' });
+            await act(async () => {
+                documentBoundary.visibilityState = 'hidden';
+                documentBoundary.dispatchEvent(new Event('visibilitychange'));
+            });
+            expect(invoke).toHaveBeenCalledWith('iroh_stop_machine_tunnel', { leaseId: lease.leaseId });
+            await act(async () => {
+                documentBoundary.visibilityState = 'visible';
+                documentBoundary.dispatchEvent(new Event('visibilitychange'));
+            });
+            await screen.update(render(vi.fn()));
+
+            expect(invoke.mock.calls.map(([command]) => command)).toEqual([
+                'iroh_get_availability', 'iroh_start_machine_tunnel', 'iroh_stop_machine_tunnel',
+            ]);
+            expect(uploadItem()?.disabled).toBe(false);
+        } finally {
+            lifecycle.remove();
+            vi.unstubAllGlobals();
+            await screen.unmount();
+            invalidateIrohMachineTransferLifecycleAvailability();
+            store.getState().applyLocalSettings({ homeApplicationCarrierEligibility: previousEligibility }, { persist: false });
+        }
+    });
+
+    it('returns an inline Project gallery to List without remounting', async () => {
+        const { useRepositoryTreeBrowserState } = await import('@/hooks/workspaces/files/repositoryTreeBrowserState');
+        const { buildWorkspaceCacheKey } = await import('@/sync/domains/workspaces/workspaceScope');
+        const { WorkspaceRepositoryTreeBrowserView } = await import('./WorkspaceRepositoryTreeBrowserView');
+        const scope = { serverId, machineId: 'm1', rootPath: '/repo' };
+        let browser!: ReturnType<typeof useRepositoryTreeBrowserState>;
+        function ProjectFiles() {
+            browser = useRepositoryTreeBrowserState(buildWorkspaceCacheKey(scope));
+            return <WorkspaceRepositoryTreeBrowserView scope={scope} onOpenFile={onOpenFileSpy} />;
+        }
+        const screen = await renderScreen(<ProjectFiles />);
+        await act(async () => { browser.showGallery('images'); });
+        expect(browser.view).toBe('gallery');
+        const list = screen.findHostByTestId('workspace-repository-tree-view-list');
+        expect(list).not.toBeNull();
+        await act(async () => { list!.props.onPress(); });
+        expect(browser.view).toBe('list');
+    });
+
     it('keeps transfer actions unavailable for a daemon without a current transfer declaration', async () => {
         machineState.current = {
             id: 'm1',
@@ -519,7 +606,28 @@ describe('WorkspaceRepositoryTreeBrowserView (toolbar actions)', () => {
         expect(menuItem(screen, 'repository-tree-create-menu', 'repository-tree-upload-files')?.disabled).toBe(true);
     });
 
-    it('renders the shared transfer status bar when a workspace upload is in progress', async () => {
+    it('returns to List when a folder search result is opened from Media', async () => {
+        const media = React.createElement('View', { testID: 'test-media' });
+        machineWorkspaceFileListSpy.mockResolvedValueOnce({ ok: true, paths: ['src/needle/index.ts'], truncated: false });
+        const { useRepositoryTreeBrowserState } = await import('@/hooks/workspaces/files/repositoryTreeBrowserState');
+        const key = buildWorkspaceCacheKey({ serverId, machineId: 'm1', rootPath: '/repo' });
+        let browse!: ReturnType<typeof useRepositoryTreeBrowserState>;
+        function BrowseState() { browse = useRepositoryTreeBrowserState(key); return null; }
+        await renderScreen(<BrowseState />);
+        const screen = await renderView({ gallery: { media } });
+        await screen.pressByTestIdAsync('workspace-repository-tree-show-media');
+        expect(screen.findHostByTestId('test-media')).not.toBeNull();
+        await act(async () => browse.setSearchQuery('needle'));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('needle'));
+        const folder = screen.root.findAll(node => typeof node.props.onFolderPress === 'function').at(0);
+        expect(folder).toBeDefined();
+        await act(async () => folder!.props.onFolderPress({ fullPath: 'src/needle/' }));
+        expect(browse.searchQuery).toBe('');
+        expect(screen.findHostByTestId('workspace-repository-tree-list-stub')).not.toBeNull();
+        expect(screen.findHostByTestId('test-media')).toBeNull();
+    });
+
+    it('keeps the active transfer visible through Gallery, Media and List', async () => {
         transferHookState.uploadState = {
             status: 'uploading',
             totalFiles: 2,
@@ -528,9 +636,31 @@ describe('WorkspaceRepositoryTreeBrowserView (toolbar actions)', () => {
             totalBytes: 100,
         } as any;
 
-        const screen = await renderView();
+        const media = React.createElement('View', { testID: 'test-media' });
+        const screen = await renderView({ gallery: { media } });
 
         expect(screen.findByTestId('repository-tree-transfer-status')).toBeTruthy();
         expect(screen.findByTestId('repository-tree-upload-status')).toBeTruthy();
+        for (const id of ['view-gallery', 'show-media', 'show-all', 'view-list']) {
+            const control = screen.findHostByTestId(`workspace-repository-tree-${id}`);
+            expect(control).not.toBeNull();
+            await act(async () => control!.props.onPress());
+            expect(screen.findHostByTestId('repository-tree-upload-status')).not.toBeNull();
+            if (id === 'view-gallery' || id === 'show-media') {
+                cancelUploadsSpy.mockClear();
+                const cancel = screen.findHostByTestId('repository-tree-upload-cancel')!;
+                await act(async () => cancel.props.onPress());
+                expect(cancelUploadsSpy).toHaveBeenCalledOnce();
+                const uploading = transferHookState.uploadState;
+                transferHookState.uploadState = { status: 'error', reason: 'other', error: 'Could not upload' };
+                const { WorkspaceRepositoryTreeBrowserView } = await import('./WorkspaceRepositoryTreeBrowserView');
+                const props = { scope: { serverId, machineId: 'm1', rootPath: '/repo' }, gallery: { media }, onOpenFile: onOpenFileSpy };
+                await screen.update(<WorkspaceRepositoryTreeBrowserView {...props} />);
+                expect(screen.findHostByTestId('repository-tree-upload-failure')).not.toBeNull();
+                transferHookState.uploadState = uploading;
+                await screen.update(<WorkspaceRepositoryTreeBrowserView {...props} />);
+            }
+        }
+        expect(screen.findAllByTestId('repository-tree-transfer-status').filter(node => typeof node.type === 'string')).toHaveLength(1);
     });
 });

@@ -4,11 +4,13 @@ import type {
   AccountSignInsRevokeInputSchema, AccountSignInsRevokeOutputSchema, RevokeLegacyAccountSignInsInputSchema,
 } from '../../auth/accountSignIns.js';
 import type { ReviewRecordPortV1 } from '../../reviews/reviewArtifactV1.js';
+import type { ReviewFindingCheckedVersionV1 } from '../../reviews/comments/v1.js';
 import type { ReviewVerificationScopeV1 } from '../../reviews/reviewRoundBindingV1.js';
 import type { SessionSpaceMembershipSetInputV1 } from '../sessionSpaceMembership.js';
 import type { SessionAgentReadinessActionIdV1 } from '../../machines/managed/actionIdsV1.js';
 import type { SessionRunnerRuntimeRefreshActionInputV1 } from '../../sessions/control/sessionRunnerRestartV2.js';
 import type { QualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
+import type { BrowserRequestRulesV1, BrowserUnansweredRequestV1 } from '../../browser/requestRules/v1.js';
 import type { BrowserProfileLoginsImportV1, BrowserProfileLoginsImportResultV1 } from '../../browser/profile/loginsV1.js';
 import type { MediaAnnotationActionRequestV1 } from '../mediaAnnotationAction.js';
 import type { AgentStartContextRefusalV1 } from './actionStartDiagnostics.js';
@@ -86,10 +88,10 @@ import type { WorkflowAuthoringActionId } from '../workflowAuthoringActionIds.js
 import type { ManagedMachineActionIdV1, ManagedMachineActionInputV1 } from '../../machines/managed/actionsV1.js';
 import type { MachineReferenceCensusV1 } from '../../machines/machineReferenceCensusV1.js';
 import type { MachinePresetHttpActionIdV1, MachinePresetActionInputV1 } from '../../machines/managed/machinePresetActionsV1.js';
-import type { AgentStartContextV1, AgentStartSessionCallerV1 } from '../../account/settings/admitAgentStartV1.js';
+import type { AgentStartContextV1, AgentStartSessionCallerV1, StampedStartV1 } from '../../account/settings/admitAgentStartV1.js';
 import type { HomeHubLayoutActionId } from '../specs/homeHub.js';
 import type { HomeHubArtifactPortV1 } from '../../home/homeHubArtifactV1.js';
-import type { WidgetActionSurfacePortV1, WidgetActionInputResolverV1, WidgetCatalogSourceEntryV1, WidgetInstanceActionIdV1 } from '../../widgets/actionsV1.js';
+import type { WidgetActionSurfacePortV1, WidgetActionInputResolverV1, WidgetCatalogSourceEntryV1, WidgetInstanceActionIdV1, WidgetSurfaceReadV1 } from '../../widgets/actionsV1.js';
 import type { WidgetInstanceRefV1, WidgetSurfaceRefV1 } from '../../widgets/widgetInstanceV1.js';
 import type { WidgetDefinitionActionDepsV1 } from '../../widgets/definitionActionsV1.js';
 import type { WidgetLayoutFragmentActionDepsV1 } from '../../widgets/fragmentActionsV1.js';
@@ -125,7 +127,7 @@ import type { ProjectActionIdV1 } from '../projectActionIdsV1.js';
 import type { ProjectPlacementActionExecutorV1 } from './projectActionPlacement.js';
 import type { ProjectDefinitionActionId } from '../projectDefinitionActionFamily.js';
 import type { WorkBoardArtifactPortV1 } from '../../boards/workBoardArtifactV1.js';
-import type { TodoClaimAttemptBindingV1, TodoSessionLinkOutputV1 } from '../../todos/todoSessionLinkV1.js';
+import type { TodoAcceptanceActorV1, TodoClaimAttemptBindingV1, TodoSessionLinkOutputV1 } from '../../todos/todoSessionLinkV1.js';
 import type { TodoLinkedEvidenceReaderV1 } from '../../todos/todoLinkedTaskV1.js';
 import type { InternalTaskActionId, InternalTaskActionOutput } from '../internalTaskActions.js';
 import type { ArtifactAccessActionIdV1 } from '../../artifacts/artifactAccessV1.js';
@@ -133,7 +135,7 @@ import type { ArtifactHostActionInvocationV1, LockedArtifactDocumentV1 } from '.
 import type { SessionRoleConfigurationV1, SessionRolesV1, StartedCrewRowV1 } from '../../prompts/roles/sessionRolesSnapshot.js';
 import type { ExecutionRunSendRequest, ExecutionRunCancelTurnRequest } from '../../execution/runs/index.js';
 import type { ExecutionRunGetResponse } from '../../execution/runs/responseSchemas.js';
-import type { ExecutionRunLaunchOrigin, ExecutionRunStartRequest } from '../../execution/runs/startRequest.js';
+import type { ExecutionRunHostLaunchOrigin, ExecutionRunStartRequest } from '../../execution/runs/startRequest.js';
 import type { ActionsSettingsV1 } from '../actionSettings.js';
 import type { ScopeActionId } from '../scopeActionFamily.js';
 import type { DiagnosticsActionId } from '../diagnosticsActionFamily.js';
@@ -146,9 +148,10 @@ import type { ActionApprovalRequestCreatedResult, ActionExecuteFailure, ActionEx
 import type { PrivateSecretContinuationV1 } from '../../approvals/privateSecretContinuationV1.js';
 import type { SecretFillSettlementV1 } from '../../computer/v1.js';
 import type { WorkflowWebhookInputV1Schema, WorkflowWebhookOutputV1Schema,
-  WorkflowMachineCommandInputV1Schema, WorkflowMachineCommandOutputV1Schema } from '../../workflows/stepActionsV1.js';
+  WorkflowMachineCommandInputV1Schema } from '../../workflows/stepActionsV1.js';
+import type { WorkflowMachineCommandRunnerOutputV1 } from '../../workflows/commandOutputV1.js';
 import type { ApiTokenGrantV1, CallerInputConstraintsV1 } from '../../auth/apiTokenGrant.js';
-import type { SessionPermissionRespondActionDecisionV1, SessionPermissionRespondRpcParamsV1 } from '../../sessions/permissions/respondRpcParamsV1.js';
+import type { SessionPermissionRespondActionDecisionV1, SessionPermissionRespondRpcParamsV1, SessionQuestionHandoverChangeV1 } from '../../sessions/permissions/respondRpcParamsV1.js';
 import type { AgentsBackendsListOutput } from '../agentBackendInventory.js';
 import type { MachineAcpInventoryDefinition, MachineAgentExecutionStateV1, MachinesAgentsListInput, MachinesAgentsListOutput } from '../../capabilities/machineAgentInventory.js';
 import type { WorkflowEventsListInputV1, WorkflowEventsListOutputV1 } from '../specs/workflowEvents.js';
@@ -169,7 +172,7 @@ import type {
   PUBLIC_ACTION_INPUT_SCHEMAS,
   SessionTranscriptGetResult,
 } from '../actionSpecs.js';
-import type { AccountErasureReviewV1 } from '../../auth/accountErasureReviewBindingV1.js';
+import type { AccountErasureConsentV1, OpenedAccountErasureReviewV1 } from '../../auth/accountErasureReviewBindingV1.js';
 import type { HomeDomainActionIdV1 } from '../homeDomainActionFamily.js';
 import type { AdmittedActionInputById } from '../actionSpecs.js';
 import type { WorkspaceActionId } from '../workspaceActionFamily.js';
@@ -268,7 +271,7 @@ import type {
   SessionInputCausalPermissionAuthorityV1,
   SessionInputWorkflowV2,
 } from '../../sessions/messages/sessionInputAdmission.js';
-import type { PendingRequestedActionV1 } from '../../sessions/pending/pendingRequestedActionV1.js';
+import type { PendingMessageRequestedActionV1 } from '../../sessions/pending/pendingRequestedActionV1.js';
 import type { ParticipantRecipientRoutingIdentityV1 } from '../../messages/structured/participantMessageV1.js';
 import type {
   CheckpointCodeRollbackRequest,
@@ -382,7 +385,7 @@ import type {
 } from '../../workflows/actionsV1.js';
 import type { WorkflowAcceptedAuthorizationV1, WorkflowApprovedOperationV1, WorkflowRunStartedByV1 } from '../../workflows/workflowDefinitionV1.js';
 import type { WorkflowActionFailureV1 } from '../../workflows/workflowProgressV1.js';
-import type { WorkflowActionIdV1, WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1 } from '../actionIds.js';
+import type { WorkflowActionIdV1, WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '../actionIds.js';
 import type { ArtifactRevisionV1 } from '../../artifacts/artifactRevisionV1.js';
 
 export type {
@@ -444,7 +447,8 @@ export type ActionSessionReferenceCandidate = ActionSessionAddress & Readonly<{
 export type ActionSessionReferenceResolution =
   | Readonly<{ kind: 'unique'; address: ActionSessionAddress }>
   | Readonly<{ kind: 'ambiguous'; candidates: readonly ActionSessionReferenceCandidate[] }>
-  | Readonly<{ kind: 'none' }>
+  | Readonly<{ kind: 'mismatch' }>
+  | Readonly<{ kind: 'none'; sessions?: ReadonlyArray<Readonly<{ title: string }>> }>
   | Readonly<{ kind: 'incomplete' }>;
 
 export type ActionPrepareResult =
@@ -551,6 +555,8 @@ export type ActionWorkflowRunCaller = Readonly<{
   /** Saved definition identity frozen by Run admission; absent for unsaved sources. */
   workflowId?: string;
   authorization: WorkflowAcceptedAuthorizationV1;
+  /** Exact source accepted for a root Improve continuation. */
+  reviewImproveSource?: NonNullable<import('../../workflows/workflowDefinitionV1.js').WorkflowAcceptedOriginV1['reviewImproveSource']>;
   /** Exact person retained in the accepted origin; never a Session or an authority grant. */
   authenticatedStarterV1?: NonNullable<import('../../workflows/workflowDefinitionV1.js').WorkflowAcceptedOriginV1['authenticatedStarterV1']>;
   /** The admitted person's Session Action policy, without present-person authority. */
@@ -709,7 +715,42 @@ export type AdmittedClientActionContext = ActionExecutorContext & Readonly<{
   authority: ActionRequiredAuthority;
 }>;
 
+type WorkflowPreparedBrowserMiss = BrowserUnansweredRequestV1 & { serviceName: string };
+
+export type RetainWorkflowBrowserRules = (
+  finish: () => Promise<WorkflowPreparedBrowserMiss | undefined>,
+  read: () => WorkflowPreparedBrowserMiss | undefined,
+  browserSessionId: string,
+  inherit: (childBrowserSessionId: string, expected: BrowserRequestRulesV1, retain: RetainWorkflowBrowserRules, owner: object) => boolean,
+) => void;
+
 export type ActionExecutorContext = Readonly<{
+  /** The executed preparation an approved Browser effect must still find alive. */
+  preparedBrowserRules?: BrowserRequestRulesV1;
+  /** The originating App card must deliver its marked question through the active Session. */
+  liveQuestionAnswer?: true;
+  /** Host-local Browser ownership ends at the owning Workflow invocation settlement boundary. */
+  browserRequestRulesRun?: Readonly<{
+    observeOutsideServiceOrigin?: (origin: string) => void;
+    suiteRules?: Readonly<{ browserSessionId: string; rules: BrowserRequestRulesV1 }>;
+    /** Root-owned, host-local outside service recording. */
+    answerRecording?: Readonly<{
+      retain(recording: Readonly<{
+        finish(signal?: AbortSignal): Promise<import('../../workflows/workflowProgressV1.js').WorkflowAnswerRecordingV1>;
+        dispose(): void;
+        count(): number;
+      }>): Promise<boolean>;
+      browserClosed(count: number): Promise<void>;
+    }>;
+    automaticBrowser?: {
+      pendingOpens: Set<Promise<unknown>>;
+      finish?: () => Promise<void>;
+    };
+    workspace: Readonly<{ directory: string; machineId: string }>;
+    retain: RetainWorkflowBrowserRules;
+  }>;
+  /** Exact Document operand from a Review-owned accepted Workflow. Never Action/RPC input. */
+  workflowReviewDocument?: import('../../workflows/builtins/reviewAndConverge.js').ReviewWorkflowDocumentV1;
   /** Passive Review reads shared by sibling leaves within one live parallel admission. */
   reviewEngineAdmissionReads?: import('./review/engineAdmission.js').ReviewEngineAdmissionReadsV1;
   /** Host-local declaration read for Workflow materialization. Grants no execution authority. */
@@ -729,22 +770,40 @@ export type ActionExecutorContext = Readonly<{
   machineSetupAppBlockIds?: readonly string[];
   /** Per-selection native launch projection decided by Agent admission; never Action/RPC input. */
   reviewReviewerLaunchInputs?: Readonly<Record<number, Readonly<Record<string, unknown>> & Readonly<{ intent?: import('../../execution/runs/runPrimitives.js').ExecutionRunIntent }>>>;
+  /** The sending client opens the previous Run's reviewer choice locally, before issuing the native request. */
+  reviewNewRoundChoicesReceipt?: string;
   /** Host-local: automatic work reads a Run it then acts on only under a key the Account made. Never Action/RPC input. */
   accountMadeRunContentOnly?: true;
+  /** Host-local retained Workflow read used by deployment target role admission. */
+  readWorkflowInvocation?: Parameters<NonNullable<ActionExecutorDeps['prepareDeploymentTeardown']>>[0]['readWorkflowInvocation'];
+  /** Opened requester Start operand; never part of public Action input. */
+  serviceDatabaseFinding?: import('../../automations/serviceDatabaseFindingEvidenceV1.js').ServiceDatabaseFindingStartV1;
   /** Opened requester registry-read operand; never part of public Action input. */
   registryThemeContent?: import('../externalActionApi.js').ExternalActionRequestEnvelopeV1['registryThemeContent'];
   /** Host-private admission shared by direct dispatch, prepared invocation and approved continuation. */
   actionAutomationAdmission?: import('./actionSettlement.js').ActionAutomationInvocationV1;
+  /** A pending status may publish only when the ordinary Action policy does not need an Ask. */
+  omitWorkflowPendingStatusIfApprovalRequired?: true;
   /** Admitted Run cause carried privately to its child Actions. */
   workflowAutomationCause?: import('../../automations/automationRunCause.js').AutomationRunCause;
+  /** Saved destination Environment owner carried by the admitted deployment leaf. */
+  automaticDeploymentOwner?: Readonly<{ environmentId: string; owner: import('../../artifacts/artifactOwnerV1.js').ArtifactOwnerV1 }>;
+  /** Saved source Environment owner carried by the admitted promotion leaf. */
+  automaticDeploymentSourceOwner?: ActionExecutorContext['automaticDeploymentOwner'];
   /** Host-bound source Session project identity for scoped sessionAttention approval bounds. */
   sessionAttentionProjectId?: string | null;
+  /** Host-only profile of the linked answer step, when it differs from the status step's profile. */
+  triggeringQuestionApprovalProfileId?: string | null;
+  /** Host-only decision from the status Action that produced this Run's triggering question. */
+  triggeringQuestionDecision?: import('../approvalProfiles.js').ApprovalProfileSessionAttentionDecisionV1;
   /** Existing invocation's host transport, retained across contributed dispatch; never wire authority. */
   actionAutomationPort?: import('./actionAutomationAdmission.js').ActionAutomationPortV1;
   /** One lazy exact-Session origin projection shared by matching and any subsequent Ask. */
   prepareAdmittedExecutionOrigin?: () => ReturnType<NonNullable<ActionExecutorDeps['prepareApprovalExecutionOriginContext']>>;
   /** Exact host-local Preset selection for initial Pool binding; never Action/RPC input or admission authority. */
   managedPresetOrigin?: import('../../machines/managed/managedMachinePresetV1.js').ManagedMachinePresetAcquireOriginV1;
+  /** Host-local acquisition for a pressed Workflow Start. Never Action or RPC input. */
+  workflowComputerStart?: true;
   /** The editor's admitted Source revision, used only to select publication attachments. Never Action/RPC input. */
   openedProjectSourceForUpdate?: Readonly<{ serverId: string; accountId: string;
     source: import('../../projects/sources/projectSourceV1.js').ProjectSourceV1 }>;
@@ -765,6 +824,8 @@ export type ActionExecutorContext = Readonly<{
     context: ActionExecutorContext) => Promise<ActionExecuteResult>;
   /** Whether this Voice execution surface has a mounted client to answer current-UI Actions. */
   voiceActionTransport?: import('../actionSpecs.js').VoiceActionTransport;
+  /** App-captured attempt for this mounted Voice invocation. Never supplied by a tool caller. */
+  voiceCallAttemptId?: string;
   /** Stamped by the App's Voice share on a step in exactly the Browser tab the person shares with "See and use", so an
    * Action with `shareConsent` isn't asked again. Not Action/RPC input. */
   shareConsentGranted?: true;
@@ -796,6 +857,8 @@ export type ActionExecutorContext = Readonly<{
   captureUsageSourceDiscovery?: (inventory: import('../../usage/usageSources.js').UsageSourcesActionListV1) => void;
   /** Exact prepared public disclosure, retained only by the live host invocation. Never wire input. */
   publicProfilePreparedAction?: import('./publicProfileActions.js').PreparedPublicProfileAction;
+  /** Cadence for the native daemon's refresh invocation. Never Action input. */
+  publicProfileRefreshIntervalMs?: number;
   /** Host-local handoff of the canonical preview computation; never Action/RPC input. */
   capturePublicProfilePreview?: (preview: import('./publicProfileActions.js').PublicProfilePreviewAdmission) => void;
   /** The same mounted Editor's pending or completed preview, retained for its Publish. */
@@ -837,6 +900,8 @@ export type ActionExecutorContext = Readonly<{
   }>;
   /** Host-only dependency of the SAME admitted list Action; no serialized caller authority. */
   machineServicesListResource?: Readonly<{
+    /** The signed Home continuation owns withdrawal for this foreign list. */
+    homeOwnsEnvironmentWatch?: true;
     /** Resource reads project retained facts; only a watch additionally establishes observation. */
     observation?: Readonly<{
       signal: AbortSignal;
@@ -935,8 +1000,7 @@ export type ActionExecutorContext = Readonly<{
   verifyMachineAdmissionCurrent?: () => Promise<boolean>;
 
   /** Native acquired-file publisher of the admitting host; never JSON, RPC or delegated authority. */
-  prepareFileDownload?: (input: Readonly<{ name: string; bytes: Uint8Array;
-    destination: import('../filesystemActionFamily.js').FileDownloadDestinationV1 }>, options: Readonly<{
+  prepareFileDownload?: (input: import('../filesystemActionFamily.js').AcquiredFileDownloadInput, options: Readonly<{
       retirementSignal: AbortSignal; signal?: AbortSignal; isOccurrenceCurrent: () => boolean;
       operationAcceptance?: ActionExecutorContext['operationAcceptance'];
       operationOwnerUpdate?: ActionExecutorContext['operationOwnerUpdate'];
@@ -973,6 +1037,8 @@ export type ActionExecutorContext = Readonly<{
      * With a time, it waits that long at most for the launch to end; without, it reads what is known now. */
     observeSessionBirth?(observe: (launchEndTimeoutMs?: number) => Promise<SessionSpawnNewResultV1 | null>): void;
     accept(result: unknown): void;
+    /** Project and release the reply once, for the original caller only. */
+    acceptInitialResult?(project: () => unknown): void;
   }>;
   /** Receiving host's in-process runner port. Never serialized or accepted from Action input. */
   runActionOperation?: ActionExecutorDeps['runActionOperation'];
@@ -1023,6 +1089,10 @@ export type ActionExecutorContext = Readonly<{
   onTransportIssued?: () => void;
   /** Host-only display projection for this Session message; never Action input. */
   sessionMessageDisplayText?: string;
+  /** Associates a mounted Apply selection with its device Pending input. Never serialized as Action input. */
+  reviewApplyRetrySelection?: string;
+  /** Keep a Review Session input in device Pending when the Computer may have accepted it. */
+  retainReviewSessionMessageForRetry?: true;
   /** Host-only walkthrough stop context for this Session message; never Action input. */
   sessionMessageScmWalkthroughQuestion?: ScmWalkthroughQuestionMetaV1;
   /** In-process observation for the caller's existing retry intent; never serialized or execution authority. */
@@ -1051,10 +1121,19 @@ export type ActionExecutorContext = Readonly<{
   mountedHostedUiAction?: true;
   /** Private approval default for direct host effects of an admitted own-Account hosted UI Action. */
   mountedHostedUiEffect?: true;
+  /** A direct built-in Artifact update from an admitted host UI press. Used only for write attribution. */
+  presentUserArtifactUpdate?: true;
   /** The Account surface selected its local executor before Session read admission. */
   localAccountSessionReadSet?: true;
   /** Host-stamped review required for an admitted requester App relay or a sign-in stored on another person's Machine. */
   requesterReviewRequired?: true;
+  /** Private guest-Session admission. The App alone can execute this exact target. */
+  requesterAppSessionAccess?: true;
+  /** Host-only Session origin for a requester-sealed start on a shared Machine. */
+  scopedRequesterSessionStart?: Readonly<{
+    sourceMachineId: string;
+    origin: import('../../rpc/socketWorkspaceSyncRoutingV1.js').SessionActionRpcOriginV1;
+  }>;
   /** Host-stamped optional safe-read disposition: refuse with `approval_required` instead of creating a deferred approval Artifact. */
   refuseOnApprovalRequired?: true;
 
@@ -1103,17 +1182,31 @@ export type ActionExecutorContext = Readonly<{
   externalActionContinuation?: true;
   /** Exact admitted public envelope retained locally for closed Project SOURCE routing. */
   originalActionEnvelope?: import('../externalActionApi.js').ExternalActionRequestEnvelope;
+  /** Host-private Account proof for a prepared Save whose original transport contained the draft. */
+  prepareDeploymentSaveApprovalKeyEvidence?: (preparedInput: unknown) =>
+    import('../externalActionApi.js').ExternalActionRequestEnvelopeV2 | undefined;
+  /** Encrypted App continuation of this admitted recap handoff. */
+  continueHandoffRecap?: (frame: import('../../sessions/control/handoff/workspaceSyncSchemas.js').SessionHandoffRecapFrameV1)
+    => Promise<import('../../sessions/control/handoff/workspaceSyncSchemas.js').SessionHandoffRecapReplyV1>;
   /** Host-only decoded setup root, retained only for this invocation's finite child purposes. */
   projectSetupSetRootInput?: import('../../projects/projectSetupSetV1.js').ProjectSetupSetInputV1;
   /** A host child projecting protected content reads without publishing or preparing recipient keys. */
   artifactReadOnly?: true;
+  /** One History read's decoded prose head, delivered in-process alongside the retained revisions. */
+  deliverArtifactRevisionHead?: (artifactId: string, head: Readonly<{ bodyVersion: number; body: string }>) => void;
   /** One local Action effect. Function-only custody stays outside RPC, durable approval, and Action input. */
   artifactBinaryTransfer?: Readonly<{
     expectedHomeServerId?: string;
+    readOpenedWorkspaceFile?: () => Uint8Array;
     opened?: (artifactId: string, bytes: Uint8Array) => void;
     retained?: Readonly<{ bodyVersion: number; opened: (artifactId: string, bytes: Uint8Array) => void }>;
     consume?: (destination: Readonly<{ artifactId: string; expectedRevision?: import('../../artifacts/artifactRevisionV1.js').ArtifactRevisionV1;
-      uploadHandle: string }>) => Readonly<{ bytes: Uint8Array; mime: string }> | undefined;
+      uploadHandle: string }>) => Readonly<{ bytes: Uint8Array; mime: string;
+        committed?: (edition: Readonly<{
+          revision: import('../../artifacts/artifactRevisionV1.js').ArtifactRevisionV1;
+          reference: import('../../artifacts/artifactBinaryV1.js').ArtifactBlobReferenceV1;
+        }>) => void;
+      }> | undefined;
     /** In-process scheduled-media custody; only the sealed result reaches the plugin. */
     scheduledMediaHandoff?: Readonly<{
       request: Readonly<{ requesterAccountId: string; teamId: string | null; scheduledPostId: string; scheduledAt: number;
@@ -1124,6 +1217,10 @@ export type ActionExecutorContext = Readonly<{
   }>;
   /** Private in-process Social post body; Action input and result carry metadata only. */
   cloudSocialPost?: Readonly<{
+    pressSchedule?: () => Promise<import('../../broker/brokerJobV1.js').SignedBrokerPressV1>;
+    prepareSchedule?: (slot: Readonly<{
+      automationId: string; triggerId: string; triggerRevision: number; scheduledAt: number;
+    }>) => Promise<void>;
     value?: import('../../json/strictJsonValue.js').JsonValue;
     opened?: (row: Readonly<{ value: import('../../json/strictJsonValue.js').JsonValue; revision: number }> | null) => void;
     openedPage?: (page: Readonly<{ rows: readonly Readonly<{
@@ -1166,12 +1263,16 @@ export type ActionExecutorContext = Readonly<{
 
   /** Host-resolved placement for an internal Workflow start or an enrolled Run's own step; the signed Action target remains unchanged. */
   workflowStartProject?: import('../../workflows/workflowWorkspaceV1.js').WorkflowProjectTargetV1;
+  /** Root correction leaves supplied by the Review host for its exact Workflow child. */
+  workflowReviewCorrectionStepIds?: readonly string[];
   /** Enrolled host preparation for a new managed Run, consumed only after checking for an accepted start. */
   prepareManagedWorkflowStartProject?: () => Promise<Readonly<{
     project: import('../../workflows/workflowWorkspaceV1.js').WorkflowProjectTargetV1;
     /** The person named no folder; the directory is a fresh one of this host. */
     withoutFolder?: boolean;
   }>>;
+  /** Host port for the signed Pool checkout, consumed only during this start's workspace admission. */
+  prepareWorkflowStartRepository?: () => Promise<string>;
   /** Already-resolved parent invocation scope, consumed only by its child Workflow start. */
   workflowStartSessionScope?: import('../../workflows/workflowSessionScopeV1.js').WorkflowSessionScopeV1;
 
@@ -1183,6 +1284,8 @@ export type ActionExecutorContext = Readonly<{
 
   /** Host-owned: the start an admitted Workflow step makes from its frozen selection. A step's own Action call never has it. */
   admittedWorkflowStepStart?: 'session.spawn_new' | 'execution.run.start';
+  /** In-process only. References from the admitted Role for a fresh detached Workflow step. */
+  workflowRoleReferences?: readonly import('../../prompts/library/promptStacksV1.js').PromptStackEntryV1[];
   /**
    * Host-owned: this one plugin Action is a step whose Saved Secrets the Workflow itself names. `savedByAccountId` is
    * who saved that Workflow; a Project file has none, because its content needed the owner's approval to start.
@@ -1229,16 +1332,24 @@ export type ActionExecutorContext = Readonly<{
   /** Host-local presentation of this invocation's prepared choice; never Action/RPC input or authority. */
   onSessionCreationPrepared?: (selection: Readonly<Pick<SessionSpawnNewInputV2, 'agentTarget' | 'executionTarget'>>) => void;
 
+  /** Host-local sources of the values already chosen in New Session. Only settled provenance crosses the wire. */
+  sessionStartComposerSources?: import('../../sessions/creation/sessionStartProvenanceV1.js').SessionStartComposerSourcesV1;
+
   /** Requirements and Saved Secret references selected from the admitted Preset, without values. */
   admittedPresetSecretBindingsV1?: import('../../profiles/secretReferenceOverlayV1.js').AdmittedPresetSecretBindingsV1;
 
   /** Existing birth metadata after the requester admits the Crew and its start row. */
   admittedSessionRolesV1?: SessionRolesV1;
+  /** A person's local lead-memory reader for their scoped Crew start. */
+  readCrewLeadMemory?: (signal?: AbortSignal) => Promise<import('../../sessions/context/sessionContextV1.js').SessionBirthMemoryV1>;
 
   /** One creation-owner context load, retained within this invocation only. */
   sessionCreationDefaults?: Readonly<{
     context: import('../../teams/managedDefaults.js').ManagedSessionDefaultsContext;
+    quietReport?: import('../../teams/managedDefaults.js').LeveledSettingDecisionV1<
+      import('../../teams/leveledSettingsV1.js').LeveledSettingValueV1<'coordinationHelperQuietReport'>>;
     defaultPermissionMode?: SessionSpawnNewInputV2['permissionMode'];
+    startProvenance?: import('../../sessions/creation/sessionStartProvenanceV1.js').SessionStartProvenanceV1;
     multiProviderPool?: import('../../connect/multiProviderPoolV1.js').MultiProviderPoolV1 | null;
     unavailableDefaults?: readonly ActionExecuteFailure[];
     managedPresetAcquisition?: import('../../machines/managed/actionsV1.js').ManagedAcquireInputV1;
@@ -1261,18 +1372,23 @@ export type ActionExecutorContext = Readonly<{
   /** Mounted host notification after the Run identity is admitted, before any composed wait. */
   onExecutionRunStarted?: (runId: string) => void;
   /** Mounted host launch provenance/correlation; never caller-supplied Action input. */
-  executionRunLaunchOrigin?: ExecutionRunLaunchOrigin;
+  executionRunLaunchOrigin?: ExecutionRunHostLaunchOrigin;
 
   /** Host-resolved caller, baseline and roles; never accepted from Action input. */
   agentStartContext?: AgentStartContextV1;
   /** The bound Session's retained requester sign-in may start its Crew rows as local Runs. */
   retainedSessionCrewRowsAsRuns?: true;
+  readRetainedCrewRunStarts?: (signal?: AbortSignal) => Promise<
+    import('../../sessions/crews/crewRowStartAvailabilityV1.js').RetainedCrewRunStartsV1 | undefined>;
   /** Workflow trigger admission's caller and work policy before the recipe needs any launch facts. */
   workflowAgentStartScope?: AgentStartContextV1;
   /** Live lead Session configuration stamped by its host, never Action input. */
   sessionRoleConfiguration?: SessionRoleConfigurationV1;
   /** Admission output retained only within this executor invocation/replay. */
+  /** Available places reserved by the initiating Session host. */
+  agentStartWorkCapacityV1?: AgentStartContextV1['workCapacityV1'];
   agentStartWorkDepth?: number;
+  agentStartWorkCapacityShareV1?: StampedStartV1['workCapacityShareV1'];
   /** Current-Session Crew assignment opened by the Action owner, outside authored Run input. */
   startedCrewRunRow?: StartedCrewRowV1;
   /** Role already opened with the row, including when its Run resumes after approval. */
@@ -1286,6 +1402,8 @@ export type ActionExecutorContext = Readonly<{
    * the owning host validates the concrete store interface before use.
    */
   executionRunPermissionRequestStore?: unknown;
+  /** Initial input that owns this Workflow Action's detached Run interaction. */
+  executionRunInitialLocalInputId?: string;
 
   /**
    * Opaque host-private exact Workflow observation sink for an in-process
@@ -1384,12 +1502,19 @@ export type ActionExecutorContext = Readonly<{
   /** Host-only: moves the person's own Team shares of a connection to what they just saved, from its former to its new fingerprint. */
   carryOwnTeamShares?: (moved: Readonly<{ connectionId: string; fingerprints: ReadonlyMap<string, string> }>) => Promise<void>;
 
+  /** Reviewed effects of this exact Account deletion. Carries no execution authority. */
+  accountErasureConsent?: AccountErasureConsentV1;
+
   /** Host-only approved proposal reference. Original caller facts supply defaults, never execution authority or policy. */
   approvedActionReplay?: Readonly<{ artifactId?: string;
+    /** A validated App-owned approval to start this Session without the requester's sign-in. */
+    scopedRequesterSessionStart?: true;
     /** Exact daemon candidate accepted by the native or Artifact review owner. */
     pluginInstallReview?: import('../actionApprovalPresentation.js').PluginInstallApprovalPendingReview;
     /** Private repository Workflow bytes retained by the ordinary person-review Artifact. */
     repositoryWorkflowReview?: import('../../json/strictJsonValue.js').JsonValue;
+    /** Original signed Run inputs for a person's admitted proposal edit. */
+    workflowProposalInputs?: Readonly<{ original: unknown }>;
     /** Same-requester approval decision's signed port, consumed only by the repository Start trust grant. */
     repositoryWorkflowDecisionAuthorization?: ExternalActionExecutionAuthorizationV1;
     /** Validated stored review facts; comparison evidence, never effect authority. */
@@ -1416,12 +1541,12 @@ export type ActionExecutorContext = Readonly<{
     approvedGatewayMove?: true;
     /** The validated grant approval retains its original publisher custody. */
     pluginPermissionGrantCallerMaterializationV1?: PluginMachineMaterializationRefV1;
-    origin?: Pick<ApprovalExecutionOriginV1, 'surface' | 'caller' | 'sessionId' | 'runId' | 'accountId'> }>;
+    origin?: Pick<ApprovalExecutionOriginV1, 'authority' | 'surface' | 'caller' | 'sessionId' | 'runId' | 'accountId'> }>;
 
   /** Host-only: the Profile version captured by the Session start or by the parent that prepares it. */
   approvedLaunchProfile?: import('../../profiles/launchProfileRevisionV1.js').ApprovedLaunchProfileV1;
   /** Home's original model slot identity for the host's nested Session start. */
-  reservedDiscussionParticipantLaunch?: import('../../discussions/modelParticipantLaunch.js').DiscussionModelParticipantLaunchV1;
+  reservedDiscussionParticipantLaunch?: import('../../discussions/modelParticipantLaunch.js').DiscussionReservedParticipantLaunchV1;
 
   /** Invocation-local executor port; never decoded from Action input or transport. */
   hostReviewedChild?: HostReviewedChildPortV1;
@@ -1499,7 +1624,8 @@ export type ActionExecutorContext = Readonly<{
     admittedSessionCollector?: true;
   }>;
   actionsSettings?: ActionsSettingsV1 | null;
-  paidAutomaticWorkV1?: import('../../account/settings/accountSettings.js').AccountSettings['paidAutomaticWorkV1'];
+  pressedWorkflowApprovalProfiles?: readonly import('../approvalProfileActionRowV1.js').SessionApprovalProfilePolicyV1[];
+  pressedWorkflowEnvelope?: import('../externalActionApi.js').ExternalActionRequestEnvelopeV1;
   /** Host-bound reference from the invoking Session/Run/step; resolved once at Action admission. */
   approvalProfileId?: string | null;
   /** Opened once by the host catalog, shared by admission and its consumers. */
@@ -1515,12 +1641,23 @@ export type ActionExecutorContext = Readonly<{
   sessionApprovalConsents?: import('../sessionApprovalConsentsV1.js').BoundSessionApprovalConsentsV1 | null;
   /** Host-derived change to the selected profile established at Action admission. */
   approvalProfileChange?: boolean;
+  /** Change to a Project's saved permission defaults or Start as preset, established at admission. */
+  projectSessionDefaultsPermissionChange?: boolean;
   /** Incumbent row opened by the trigger mutation owner at this invocation's admission. */
   workflowTriggerMutationAdmission?: Readonly<{ actionId: 'workflow.trigger.add'; changesProfile: boolean }>
     | Readonly<{ actionId: 'workflow.trigger.update' | 'workflow.trigger.remove';
       changesProfile: boolean;
       /** The trigger owner matched this Run's retained firing origin before approval routing. */
       exactFiringCleanup?: Readonly<{ automationId: string; triggerId: string; lifetimeSessionId: string }>;
+      /** Content opened by the trigger owner for a person's mounted request to remove one Account schedule. */
+      preparedScheduleRemoval?: Readonly<{
+        trigger: Extract<import('../../automations/automationTriggerProjectionV1.js').AutomationTriggerDetail, { kind: 'schedule' }>;
+        openedForBroker: Readonly<{
+          target: import('../../workflows/triggers/triggerTargetV1.js').TriggerTargetV1;
+          context: import('../../automations/automationWorkflowRecipeSchemaV2.js').WorkflowTriggerContextV1;
+          storedContext?: unknown;
+        }> | null;
+      }>;
       row: import('../../automations/automationApiV3.js').AutomationDefinitionDetail }>;
 
   /** Host-only diagnostic correlation, separate from retry and approval identity. Never wire input. */
@@ -1681,8 +1818,11 @@ type ExecutionRunActionOptions = Readonly<{
   requesterWorkAttributionV1?: RequesterWorkAttributionV1;
   /** Absolute host-admitted delegation depth, never public Run input. */
   workDepth?: number;
+  workCapacityShareV1?: StampedStartV1['workCapacityShareV1'];
   startedCrewRow?: StartedCrewRowV1;
   startedCrewRole?: ResolvedRoleV1;
+  /** The admitted starter of this Run, never part of the public Run request. */
+  executionRunLaunchOrigin?: ExecutionRunHostLaunchOrigin;
   agentStartContext?: AgentStartContextV1;
   workspaceWrites?: 'allow' | 'deny';
   sessionAgentSpawnPolicyV1?: unknown;
@@ -1745,14 +1885,21 @@ type WorkflowActionExecuteArgsV1 = {
   } & (TActionId extends 'workflow.definition.capture' ? {
     /** Host-private composition of authorized source reads after family admission; never serialized. */
     captureDefinition?: (context: ActionExecutorContext) => Promise<unknown>;
+  } : TActionId extends typeof WORKFLOW_RUN_START_ACTION_ID_V1 ? {
+    /** Host-private Artifact read using the replay admission's requester. */
+    readReviewDocumentEdition?: (subject: import('../../reviews/reviewKindsV1.js').ReviewDocumentEditionRequestV1, context: ActionExecutorContext)
+      => ReturnType<typeof import('./review/rounds.js').readReviewDocumentEditionV1>;
   } : TActionId extends typeof WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1 ? {
     /** Expected revision from the already-admitted generic Artifact delete. */
     admittedArtifactDeleteRevision?: ArtifactRevisionV1;
     /** The admitted item when this device can't open it, so the delete reads no content. */
     lockedArtifact?: LockedArtifactDocumentV1;
   } : TActionId extends 'workflow.trigger.list' ? {
-    /** Host-private: a Session's own trigger sets, without waiting for its pull request links; never serialized. */
-    triggerSetsOnly?: true;
+    /** Host-private: list Session trigger sets without pull request links, optionally limited to Goal continuation. */
+    triggerSetsOnly?: true | 'keepGoing';
+  } : TActionId extends typeof import('../workflowTriggerActionIds.js').WORKFLOW_TRIGGER_REMOVE_ACTION_ID ? {
+    /** A Goal completion checks its admitted firing trigger without removing it. */
+    checkFiringTriggerForSessionId?: string;
   } : {})>
 }[WorkflowActionIdV1];
 
@@ -1762,7 +1909,7 @@ export type WorkflowActionExecuteArgs<TWorkflowActionId extends WorkflowActionId
 /** One host port for the complete canonical Workflow Action family. */
 export type WorkflowActionExecute = ((args: WorkflowActionExecuteArgs) => Promise<
   | { [TActionId in WorkflowActionIdV1]: ReturnType<(typeof WorkflowActionOutputSchemasV1)[TActionId]['parse']> }[WorkflowActionIdV1]
-  | WorkflowActionFailureV1
+  | ActionExecuteFailure
 >) & Readonly<{
   prepareTriggerMutation?: (args: WorkflowActionExecuteArgs<import('../workflowTriggerActionIds.js').WorkflowTriggerMutationActionId>)
     => Promise<Pick<ActionExecutorContext, 'workflowTriggerMutationAdmission'> | WorkflowActionFailureV1 | null>;
@@ -1792,6 +1939,8 @@ export type ManagedBootstrapCredentialInvocationBinding = Readonly<{
 export type HostReviewedChildInvocationServicesV1 = Readonly<{
   /** Parent-owned sink for already-masked child Exec output; never an Action operand. */
   deploymentBuildOutput?: (output: Readonly<{ stream: 'stdout' | 'stderr'; data: Uint8Array }>) => void;
+  /** Home Stop cancels the build process while the admitted deployment can still report its result. */
+  deploymentBuildSignal?: AbortSignal;
   /** Source acquisition and build boundaries observed by the upload host. */
   deploymentUploadPhase?: (phase: 'source' | 'build') => Promise<void>;
   /** Exact planned Domain fact captured by the admitted preview parent. */
@@ -1924,7 +2073,7 @@ export type ActionApprovedOperationAdmissionV1 = WorkflowApprovedOperationV1 & R
 }>;
 
 type PlanClientActionDeps = {
-  [Id in PlanClientActionId]: (args: Readonly<{
+  [Id in PlanClientActionId | import('../actionIds.js').SupporterHomeActionIdV1]: (args: Readonly<{
     input: AdmittedActionInputById[Id];
     context: ActionExecutorContext;
   }>) => Promise<unknown>;
@@ -1932,7 +2081,12 @@ type PlanClientActionDeps = {
 
 export type MachineSetupApplyPlacement = Readonly<{ machineId: string }>;
 
+type OpenApprovalDecisionAdmission = Readonly<{ kind: 'local' | 'origin' }> | ActionExecuteFailure | null;
+
 export type ActionExecutorDeps = Readonly<{
+  /** Open the private input already sealed for this installation and admitted Review start. */
+  readRestrictedReviewDocumentEdition?: (authorization: ExternalActionExecutionAuthorizationV1) =>
+    import('../../reviews/reviewKindsV1.js').ReviewDocumentEditionV1 | undefined;
   /** Whether the message this person's turn ran for brought a name for commits. */
   hasRequesterGitIdentity?: (turn: Readonly<{ sessionId: string; accountId: string; messageId: string }>, signal?: AbortSignal) => Promise<boolean>;
   /** Captured Account host prepares one audience of private labels before the declared HTTP effect. */
@@ -1948,6 +2102,9 @@ export type ActionExecutorDeps = Readonly<{
   /** The Account's own record of whom it shares one kind of item with; absent on hosts that cannot hold it. */
   itemShareRecord?: (request: Readonly<{ actionId: ActionId; itemKind: import('../../teams/itemShareRecordV1.js').ItemShareKindV1 }>,
     context: ActionExecutorContext) => Promise<import('./itemShares.js').ItemShareRecordHost>;
+  /** The keyholding host sends envelopes after the saved audience has been recorded. */
+  prepareSavedSecretGrantRecipients?: (receipt: Readonly<{ resourceId: string; revision: number }>,
+    context: ActionExecutorContext) => Promise<Readonly<{ preparation?: Readonly<{ status: 'pending' }> }>>;
   /** Captured keyholding host opens recipient-projected content for semantic display consumers. */
   privateLabelOpen?: (request: Readonly<{
     binding: import('../../crypto/privateLabelV1.js').PrivateLabelBindingV1;
@@ -2004,6 +2161,8 @@ export type ActionExecutorDeps = Readonly<{
     context: ActionExecutorContext;
     executeCanonicalAction?: RuntimeActionExecuteArgs['executeCanonicalAction'];
   }>) => Promise<LocalServiceStartApprovalReviewV1 | ActionExecuteFailure>;
+  /** The authorized exact-Session reader returns portable evidence, never opened raw launch state. */
+  readSessionWorkflowCaptureSources?: (args: Readonly<{ session: ActionSessionAddress; context: ActionExecutorContext }>) => Promise<unknown>;
   /** Existing host profile bindings; unresolved identifiers never authorize another Home. */
   resolveServerProfileScopeId?: import('../../features/payload/capabilities/serverIdentityCapabilities.js').ServerProfileScopeResolver;
   /** Authenticated source ownership, independent of the Machine executing a persisted read. */
@@ -2080,7 +2239,8 @@ export type ActionExecutorDeps = Readonly<{
   widgetCatalog?: Readonly<{
     /** Admitted page/area display metadata. Never participates in target selection or access. */
     describeSurface?(surface: WidgetSurfaceRefV1, context: ActionExecutorContext, signal?: AbortSignal): Promise<Readonly<{ pageName?: string; areaName?: string }> | null>;
-    list(surface: WidgetSurfaceRefV1, context: ActionExecutorContext, signal?: AbortSignal, boundSession?: Readonly<{ serverId: string; sessionId: string }>): Promise<readonly WidgetCatalogSourceEntryV1[] | ActionExecuteFailure>;
+    list(surface: WidgetSurfaceRefV1, context: ActionExecutorContext, signal?: AbortSignal, boundSession?: Readonly<{ serverId: string; sessionId: string }>,
+      admittedSurfaceRead?: WidgetSurfaceReadV1): Promise<readonly WidgetCatalogSourceEntryV1[] | ActionExecuteFailure>;
     /** The admitted catalogue calls this Account reader only for an offer that needs saved-Check presence. */
     readSavedCheckPresence?(context: ActionExecutorContext, signal?: AbortSignal): Promise<import('../../deployments/savedCheckPresenceV1.js').SavedCheckPresenceV1>;
     /** Exact declaration metadata, without saved placements or Account definition inventory reads. */
@@ -2179,6 +2339,11 @@ export type ActionExecutorDeps = Readonly<{
   }>) => Promise<ActionExecuteResult>;
 
   // Execution runs share one scope owner: an exact Session id or detached (`null`).
+  refuseAttachedAgentRunModel?: (
+    sessionId: string,
+    modelId: string,
+    context: ActionExecutorContext,
+  ) => Promise<ActionExecuteFailure | null>;
   /**
    * Exact-target capability proof for V2-only execution-run fields. Client
    * transports provide this before dispatch. V2-only requests fail closed
@@ -2208,7 +2373,7 @@ export type ActionExecutorDeps = Readonly<{
   executionRunStreamRead?: (sessionId: string | null, request: any, opts?: ExecutionRunActionOptions) => Promise<unknown>;
   executionRunStreamCancel?: (sessionId: string | null, request: any, opts?: ExecutionRunActionOptions) => Promise<unknown>;
   executionRunStop?: (sessionId: string | null, request: any, opts?: ExecutionRunActionOptions) => Promise<unknown>;
-  executionRunCancelTurn?: (sessionId: string | null, request: ExecutionRunCancelTurnRequest, opts?: ExecutionRunActionOptions) => Promise<unknown>;
+  executionRunCancelTurn?: (sessionId: string | null, request: ExecutionRunCancelTurnRequest & Readonly<{ sideQuestion?: true }>, opts?: ExecutionRunActionOptions) => Promise<unknown>;
   executionRunAction?: (sessionId: string | null, request: any, opts?: ExecutionRunActionOptions) => Promise<unknown>;
   executionRunPermissionRespond?: (
     request: ExecutionRunPermissionRespondActionInput,
@@ -2222,11 +2387,14 @@ export type ActionExecutorDeps = Readonly<{
     }>,
   ) => Promise<unknown>;
   reviewRecords?: (context: ActionExecutorContext) => ReviewRecordPortV1;
+  readReviewFixSessionWorkspaceWrites?: (target: Readonly<{ sessionId: string; serverId: string | null }>,
+    context: ActionExecutorContext) => Promise<ActionExecuteFailure | Readonly<{ ok: true; result: 'allow' | 'deny' | undefined }>>;
   reviewCommentAction?: ((args: Readonly<{
     actionId: ReviewCommentActionIdV1;
     input: unknown;
     serverId?: string | null;
     reviewCommentPrincipal?: ReviewCommentPrincipalHeaderV1 | null;
+    checkedFinding?: ReviewFindingCheckedVersionV1;
     /** Present for an API token or a connected assistant: its own signed authority makes the calls. */
     context?: ActionExecutorContext;
     signal?: AbortSignal;
@@ -2365,12 +2533,12 @@ export type ActionExecutorDeps = Readonly<{
     context: ActionExecutorContext;
     media?: import('../../sessions/messages/runSessionInputHandoffV1.js').SessionInputHandoffStagedMediaV1;
   }>) => Promise<'composed' | 'composerUnavailable' | ActionExecuteFailure>;
-  /** Host front door for ordinary children whose mounted parent may already have returned. */
+  /** Routes ordinary children with distinct placement. Null keeps the child in this executor. */
   executeOrdinaryChildAction?: (args: Readonly<{
     actionId: ActionId;
     input: unknown;
     context: ActionExecutorContext;
-  }>) => Promise<ActionExecuteResult>;
+  }>) => Promise<ActionExecuteResult | null>;
   /** The answering client's existing current-context owner; absent on headless hosts. */
   uiCurrentContextAction?: (args: Readonly<{
     actionId: import('../actionIds.js').CurrentUiContextActionId;
@@ -2437,10 +2605,12 @@ export type ActionExecutorDeps = Readonly<{
     actionId: RoleActionIdV1;
     input: unknown;
     context: ActionExecutorContext;
+    /** Start admission requires the person's current overrides for a Role lookup. */
+    requireOverrides?: true;
   }>) => Promise<unknown>;
   /** Authenticated Project domain transport; human setup consent stays at its producer. */
   projectAction?: (args: Readonly<{
-    actionId: Exclude<ProjectActionIdV1, 'projects.pages.list'>; input: unknown; context: ActionExecutorContext;
+    actionId: Exclude<ProjectActionIdV1, 'projects.pages.list' | typeof import('../projectActionIdsV1.js').TEST_INBOX_ADDRESS_CREATE_ACTION_ID_V1>; input: unknown; context: ActionExecutorContext;
     /** Reuse the current Action boundary for demanded placement and operation reads, never a second dispatcher or admission proof. */
     executeCanonicalAction?: (actionId: Parameters<ProjectPlacementActionExecutorV1>[0] | 'action.operations.get', input: unknown) => Promise<ActionExecuteResult>;
   }>) => Promise<unknown>;
@@ -2479,7 +2649,8 @@ export type ActionExecutorDeps = Readonly<{
   listReorder?: (args: Readonly<{ actionId: 'session.pending.reorder' | 'tasks.internal.reorder'; input: unknown; context: ActionExecutorContext; signal?: AbortSignal }>) => Promise<unknown>;
   internalTaskAction?: (args: Readonly<{
     actionId: InternalTaskActionId; input: unknown; context: ActionExecutorContext; claimant?: TodoClaimAttemptBindingV1;
-    linkedEvidence?: TodoLinkedEvidenceReaderV1; shares?: import('../../teams/itemShareRecordV1.js').ItemSharesV1; signal?: AbortSignal;
+    acceptanceAuthor?: TodoAcceptanceActorV1; linkedEvidence?: TodoLinkedEvidenceReaderV1;
+    shares?: import('../../teams/itemShareRecordV1.js').ItemSharesV1; signal?: AbortSignal;
   }>) => Promise<InternalTaskActionOutput>;
   todoSessionLink?: (args: Readonly<{ input: unknown; context: ActionExecutorContext; signal?: AbortSignal }>) => Promise<TodoSessionLinkOutputV1>;
   sessionTerminalAction?: (args: Readonly<{ actionId: SessionTerminalActionId; input: unknown; context: ActionExecutorContext; signal?: AbortSignal }>) => Promise<unknown>;
@@ -2489,6 +2660,8 @@ export type ActionExecutorDeps = Readonly<{
     actionId?: ActionId;
     sessionId?: string;
     sessionTitle?: string;
+    /** Only this very id may match, never a tag or the beginning of another id. */
+    exact?: true;
     signal?: AbortSignal;
   }>) => Promise<ActionSessionReferenceResolution>;
   /** Thin authorized read of the canonical manager relation; absence and unavailable stay distinct. */
@@ -2641,13 +2814,14 @@ export type ActionExecutorDeps = Readonly<{
   readPersonSessionCrewStart?: (sessionId: string, context: ActionExecutorContext) => Promise<Readonly<{
     roles: import('../../prompts/roles/sessionRolesSnapshot.js').SessionRolesV1;
     parent?: import('../../sessions/creation/projectSessionSpawnStartV1.js').SessionStartDocumentsV1['parent'];
+    readCrewLeadMemory?: ActionExecutorContext['readCrewLeadMemory'];
   }> | ActionExecuteFailure | undefined>;
   /** Read private Setup choices for an opened Crew under the original Action requester. */
   readCrewRecipientChoices?: (crewId: string, context: ActionExecutorContext) =>
     Promise<import('../../account/settings/accountSettings.js').CrewRecipientChoicesV1 | undefined>;
   /** Open a Crew Run’s saved Setup purposes under the Action requester. */
   readCrewRunSetupConnectedServiceFacts?: (input: Readonly<{
-    choices: import('../../sessions/creation/sessionStartConnectedServicesV1.js').SessionSetupConnectedAccountsV1;
+    choices: import('../../sessions/creation/sessionStartConnectedServicesV1.js').SessionStartConnectedAccountLayersV1;
     agentTarget: import('../../agents/executionTargetV1.js').AgentExecutionTargetV1;
     machineId: string;
     context: ActionExecutorContext;
@@ -2658,11 +2832,12 @@ export type ActionExecutorDeps = Readonly<{
     openProjectStart?: (managed: import('../../teams/managedDefaults.js').ManagedSessionDefaultsContext) => Promise<Readonly<{
       input: import('../../sessions/creation/sessionSpawnNewInputV2.js').SessionSpawnNewActionAuthoringInputV2;
       documents: import('../../sessions/creation/projectSessionSpawnStartV1.js').SessionStartDocumentsV1;
-    }> | undefined>) => Promise<Readonly<{
+    }> | undefined>,
+    openDefaultRoster?: (readList: () => Promise<import('../../sessions/crews/openCrewStartDocumentsV1.js').DefaultSubagentsListV1 | undefined>) => void,
+  ) => Promise<Readonly<{
       input: import('../../sessions/creation/sessionSpawnNewInputV2.js').SessionSpawnNewActionAuthoringInputV2
         & Pick<SessionSpawnNewInputV2, 'executionTarget'>;
       defaults: NonNullable<ActionExecutorContext['sessionCreationDefaults']>;
-      defaultSubagentsList?: import('../../sessions/crews/openCrewStartDocumentsV1.js').DefaultSubagentsListV1;
     }>>;
   /** Receiving host's Project Open plan for the exact Session placement, before Action review. */
   prepareSessionSpawnProjectFilesReview?: (input: import('../../sessions/creation/sessionSpawnNewInputV2.js').SessionSpawnNewTargetedAuthoringInputV2,
@@ -2719,13 +2894,14 @@ export type ActionExecutorDeps = Readonly<{
     options?: Readonly<{
       purpose?: 'session_scope' | 'workflow_scope' | 'attached_execution_run' | 'retained_session_crew_run';
       readBotPause?: true;
-      executionRunChildSelection?: ExecutionRunStartRequest['childSelection'];
+      executionRunChildSelection?: Readonly<Pick<ExecutionRunStartRequest, 'childSelection' | 'modelSelection' | 'modelId'
+        | 'teamCredentialModel' | 'connectedServices' | 'connectedServicesDefaultServiceIds'>>;
       freshSessionTarget?: AgentExecutionTargetV1;
       freshSessionHasAuthoredModel?: true;
       attachedReviewRoleId?: string;
     }>) => Promise<(AgentStartContextV1 & Readonly<{
       /** Approval replay only: facts of the accepted Workflow step the Ask doesn't record. */
-      acceptedStep?: Pick<ActionExecutorContext, 'approvalProfileTeamOrGroupDerived' | 'reviewVerification'>;
+      acceptedStep?: Pick<ActionExecutorContext, 'actionCaller' | 'approvalProfileTeamOrGroupDerived' | 'reviewVerification'>;
     }>) | AgentStartContextRefusalV1 | null>;
   /**
    * What the reviewed Session runs on now, for a person's or a Workflow's Review start with a reviewer that names no
@@ -2777,6 +2953,7 @@ export type ActionExecutorDeps = Readonly<{
     artifactId: string;
     request: ApprovalRequestV2 | TargetActionApprovalRequestV1;
     decision?: 'approve' | 'reject' | 'cancel';
+    cancelIfOpen?: true;
     triggerConsent?: z.infer<typeof ApprovalRequestDecideInputSchema>['triggerConsent'];
     narrowedInput?: z.infer<typeof ApprovalRequestDecideInputSchema>['narrowedInput'];
     /** The current deciding invocation, not the immutable native effect's authority. */
@@ -2793,15 +2970,21 @@ export type ActionExecutorDeps = Readonly<{
    * cannot spend. Null keeps the regular replay handoff.
    */
   admitOpenApprovalDecision?: (args: Readonly<{ artifactId: string; request: StoredApprovalRequestV2; context: ActionExecutorContext }>) =>
-    Readonly<{ kind: 'local' | 'origin' }> | ActionExecuteFailure | null;
+    OpenApprovalDecisionAdmission | Promise<OpenApprovalDecisionAdmission>;
   /**
    * Host-owned replay for a contributed Action's durable API approval. It
    * claims only artifacts whose strict target subject its adapter admits; null
    * leaves ordinary ApprovalRequest handling on the existing path.
    */
   targetActionApprovalReplay?: (args: Readonly<{
+    /** Deployment creation reader bound by the executor to the re-admitted Run context. */
+    readWorkflowInvocation?: (
+      reference: Parameters<NonNullable<ActionExecutorContext['readWorkflowInvocation']>>[0],
+      context: ActionExecutorContext,
+    ) => Promise<unknown>;
     artifactId: string;
     decision: 'approve' | 'reject' | 'cancel';
+    cancelIfOpen?: true;
     triggerConsent?: z.infer<typeof ApprovalRequestDecideInputSchema>['triggerConsent'];
     /** Their App answers from this person's settings; it never counts as their own yes. */
     bySettings?: true;
@@ -2887,6 +3070,11 @@ export type ActionExecutorDeps = Readonly<{
   }>) => Promise<Readonly<{ input: import('../../deployments/deploymentActionsV1.js').DeploymentEnvironmentCreateInputV1
       | import('../../deployments/deploymentActionsV1.js').DeploymentEnvironmentCreateIntentInputV1;
     preview: import('../../json/strictJsonValue.js').JsonValue; hostReviewedChildren?: HostReviewedChildrenPreparationV1 }> | ActionExecuteFailure>;
+  prepareDeploymentVersionSave?: (request: Readonly<{
+    input: import('../../deployments/deploymentVersionsV1.js').DeploymentVersionSaveActionInputV1;
+    context: ActionExecutorContext;
+    forApproval: boolean;
+  }>) => Promise<Readonly<{ input: import('../../deployments/deploymentVersionsV1.js').DeploymentVersionSaveInputV1 }> | ActionExecuteFailure>;
   /** Exact current Source/Environment admission; invalid preview provenance never falls back to global policy. */
   resolveEnvironmentApprovalScope?: (args: Readonly<{
     actionId: ActionId | QualifiedPluginActionId;
@@ -2998,6 +3186,7 @@ export type ActionExecutorDeps = Readonly<{
   notificationsNotifyMe?: (
     input: NotificationsNotifyMeInputV1,
     context: ActionExecutorContext,
+    options?: Readonly<{ channelsOnly: true }>,
   ) => Promise<NotificationsNotifyMeResultV1 | ActionExecuteFailure>;
   /** Machine-owned capture/render preparation; delivery stays at notificationsNotifyMe. */
   reportsBoardDigest?: ((input: ReportsBoardDigestInputV1, context: ActionExecutorContext) =>
@@ -3008,7 +3197,7 @@ export type ActionExecutorDeps = Readonly<{
   webhookCall?: (input: z.infer<typeof WorkflowWebhookInputV1Schema>, context: ActionExecutorContext)
     => Promise<z.infer<typeof WorkflowWebhookOutputV1Schema> | ActionExecuteFailure>;
   machineCommandRun?: (input: z.infer<typeof WorkflowMachineCommandInputV1Schema>, context: ActionExecutorContext)
-    => Promise<z.infer<typeof WorkflowMachineCommandOutputV1Schema> | ActionExecuteFailure>;
+    => Promise<WorkflowMachineCommandRunnerOutputV1 | ActionExecuteFailure>;
   /** Configured channel ids and labels from the executing Account host. */
   notificationChannelsList?: (context: ActionExecutorContext) => Promise<unknown>;
   /**
@@ -3030,20 +3219,24 @@ export type ActionExecutorDeps = Readonly<{
   }> | null;
   formatAgentReadinessDescription?: (state: MachineAgentExecutionStateV1) => string;
   /** `catalogOnly`: the Agents there are, without waiting for what the Machine finds out about each. Launch admission checks the chosen one. */
-  agentsBackendsList?: (args: Readonly<{ includeDisabled?: boolean; limit?: number; machineId?: string; sessionCreateOnly?: boolean; cloudTargetKey?: string; catalogOnly?: true }>) => Promise<AgentsBackendsListOutput>;
+  agentsBackendsList?: (args: Readonly<{ includeDisabled?: boolean; limit?: number; machineId?: string; sessionCreateOnly?: boolean; cloudTargetKey?: string; catalogOnly?: true }>, context?: ActionExecutorContext,
+    onAcpCatalog?: (catalog: AcpCatalogSnapshotV1 | null) => void) => Promise<AgentsBackendsListOutput>;
   /** Per Agent routing id: the Account's connected-service default satisfies authentication, cannot be read, or is native. */
-  agentsConnectedDefaultRoutesRead?: (args: Readonly<{ agentIds: readonly string[]; signal?: AbortSignal }>, context: ActionExecutorContext) => Promise<Readonly<Record<string, 'connected' | 'unavailable' | 'native'>>>;
+  agentsConnectedDefaultRoutesRead?: (args: Readonly<{ machineId?: string; agentIds: readonly string[]; signal?: AbortSignal }>, context: ActionExecutorContext) => Promise<Readonly<Record<string, 'connected' | 'unavailable' | 'native'>>>;
   machineAgentSignInStart?: (args: MachinesAgentsSignInStartInput & { serverId?: string; signal?: AbortSignal }, context: ActionExecutorContext) => Promise<MachinesAgentsSignInStartOutput>;
   machineAgentSignInStatus?: (args: MachinesAgentsSignInStatusInput & { serverId?: string; signal?: AbortSignal }, context: ActionExecutorContext) => Promise<AgentSignInStatusResponse>;
   machineAgentSignInCancel?: (args: MachinesAgentsSignInCancelInput & { serverId?: string; signal?: AbortSignal }, context: ActionExecutorContext) => Promise<MachinesAgentsSignInCancelOutput>;
   machineAgentSignInRestart?: (args: MachinesAgentsSignInRestartInput & { serverId?: string; signal?: AbortSignal }, context: ActionExecutorContext) => Promise<MachinesAgentsSignInStartOutput>;
-  machinesAgentsList?: (args: MachinesAgentsListInput & Readonly<{ draftDefinitions?: readonly MachineAcpInventoryDefinition[] }>, context: ActionExecutorContext) => Promise<MachinesAgentsListOutput | ActionExecuteFailure>;
+  machinesAgentsList?: (args: MachinesAgentsListInput & Readonly<{ draftDefinitions?: readonly MachineAcpInventoryDefinition[];
+    /** The free list has already read its Account catalogue. Null means its custody is withheld. */
+    appliedAcpCatalog?: AcpCatalogSnapshotV1 | null }>, context: ActionExecutorContext) => Promise<MachinesAgentsListOutput | ActionExecuteFailure>;
   workflowEventsList?: (args: WorkflowEventsListInputV1, context: ActionExecutorContext) => Promise<WorkflowEventsListOutputV1 | ActionExecuteFailure>;
   organizationPolicy?: OrganizationPolicyLoadResult;
   workspaceFilesSearch?: (args: PublicActionInputById['workspace.files.search'], context: ActionExecutorContext) => Promise<DaemonWorkspaceFileSearchResponse | ActionExecuteFailure>;
+  isReadOnlyWorkspaceShellCommand?: Parameters<typeof import('../decisionAuthority.js').isActionWorkspaceWriteV1>[2];
   workspaceFilesExec?: (args: PublicActionInputById['workspace.files.exec'], context: ActionExecutorContext) =>
     Promise<import('../../machines/workspaceFiles.js').DaemonWorkspaceFileExecResult | ActionExecuteFailure>;
-  languageIntelligenceQuery?: (args: Readonly<{ machineId: string; request: DaemonLspQueryRequest }>, context: ActionExecutorContext) => Promise<DaemonLspQueryResponse | ActionExecuteFailure>;
+  languageIntelligenceQuery?: (args: Readonly<{ machineId: string; actionId: import('../codeIntelligenceActionIdsV1.js').CodeIntelligenceQueryActionId; request: DaemonLspQueryRequest }>, context: ActionExecutorContext) => Promise<DaemonLspQueryResponse | ActionExecuteFailure>;
   languageIntelligenceRestart?: (args: Readonly<{ machineId: string; request: DaemonLspRestartRequest }>, context: ActionExecutorContext) => Promise<DaemonLspRestartResponse | ActionExecuteFailure>;
   languageIntelligenceApply?: (args: Readonly<{ machineId: string; request: DaemonLspApplyRequest; actionId: 'code.rename.apply' | 'code.file.rename.apply' | 'code.codeAction.apply' | 'code.format.apply' | 'code.imports.organize' }>, context: ActionExecutorContext) => Promise<DaemonLspApplyResponse | ActionApprovalRequestCreatedResult | ActionExecuteFailure>;
   workspaceFilesReplacePreview?: (args: WorkspaceFilesReplacePreviewActionInput, context: ActionExecutorContext) => Promise<DaemonWorkspaceFileReplacePreviewResponse | ActionExecuteFailure>;
@@ -3118,8 +3311,12 @@ export type ActionExecutorDeps = Readonly<{
     serverId?: string | null;
     sessionInputSource?: NonNullable<Parameters<NonNullable<ActionExecutorDeps['sessionSendMessage']>>[0]['sessionInputSource']>;
   }>) => Promise<unknown>;
+  /** In-process authority for exact pictures staged by this caller before Action parsing. */
+  ownsStagedSessionPictureUploadIds?: (ids: readonly string[]) => boolean;
   sessionSendMessage?: (args: Readonly<{
     context: ActionExecutorContext;
+    /** A guest's App-approved result requires the asking Session's sealed owner key binding. */
+    requireOwnBoundResultKey?: true;
     /** Validated author intent retained for same-Action transport relays. */
     authoredInput?: SessionMessageSendAuthoredInput;
     /** Canonical host producer admission; in-process only, never Action JSON. */
@@ -3132,7 +3329,7 @@ export type ActionExecutorDeps = Readonly<{
     displayText?: string;
     /** Host-authored structured metadata; never accepted from plugin input. */
     messageMeta?: Readonly<Record<string, unknown>>;
-    requestedAction: PendingRequestedActionV1;
+    requestedAction: PendingMessageRequestedActionV1;
     actionCaller?: ActionCaller;
     idempotencyKey?: string;
     /** Caller-retained durable input identity; plugin inputs derive their own. */
@@ -3187,6 +3384,7 @@ export type ActionExecutorDeps = Readonly<{
     requestId?: string;
     /** The scheduling turn's person; the wake belongs to them. */
     actionRequestAttributionV1?: import('../actionRequestAttributionSchemaV1.js').ActionRequestAttributionV1;
+    effectivePermissionCeiling?: import('../../runtime/permissionIntentV1.js').AgentPermissionIntentV1;
     signal?: AbortSignal;
   }>) => Promise<unknown>;
   sessionExchangeControl?: (args: Readonly<{
@@ -3350,14 +3548,13 @@ export type ActionExecutorDeps = Readonly<{
     serverId?: string | null;
     signal?: AbortSignal;
   }>) => Promise<unknown>;
-  sessionStatusGet?: (args: Readonly<{ sessionId: string; live?: boolean; readiness?: boolean; includeAcceptedWorkspace?: boolean; operation?: 'conversation' | 'credential'; credentialPurpose?: QualifiedConnectedAccountPurposeV1; credentialTeamSelection?: QualifiedConnectedAccountPurposeTeamResourceSelectionV1; serverId?: string | null; context?: ActionExecutorContext; signal?: AbortSignal }>) => Promise<unknown>;
-  sessionInputResultGet?: (args: Readonly<{ sessionId: string; localId: string; projection?: 'reply'; callerPluginId?: string;
+  sessionStatusGet?: (args: Readonly<{ sessionId: string; pendingRequest?: import('../../sessions/control/contract.js').SessionStatusPendingRequestLookup; live?: boolean; readiness?: boolean; includeAcceptedWorkspace?: boolean; operation?: 'conversation' | 'credential'; credentialPurpose?: QualifiedConnectedAccountPurposeV1; credentialTeamSelection?: QualifiedConnectedAccountPurposeTeamResourceSelectionV1; serverId?: string | null; context?: ActionExecutorContext; signal?: AbortSignal }>) => Promise<unknown>;
+  sessionInputResultGet?: (args: Readonly<{ sessionId: string; localId: string; projection?: 'reply'; timeoutSeconds?: number; callerPluginId?: string;
     context: ActionExecutorContext; serverId?: string | null; signal?: AbortSignal }>) => Promise<import('../../sessions/messages/sessionInputResultV1.js').SessionInputResultGetResultV1>;
   sessionHistoryGet?: (args: Readonly<{
     sessionId: string;
     limit?: number;
     format?: 'compact' | 'raw';
-    includeMeta?: boolean;
     includeStructuredPayload?: boolean;
     serverId?: string | null;
   }>) => Promise<unknown>;
@@ -3376,7 +3573,6 @@ export type ActionExecutorDeps = Readonly<{
     includeTools?: boolean;
     includeReasoning?: boolean;
     includeEvents?: boolean;
-    includeMeta?: boolean;
     includeStructuredPayload?: boolean;
     includeRaw?: boolean;
     maxCharsPerMessage?: number | null;
@@ -3394,7 +3590,6 @@ export type ActionExecutorDeps = Readonly<{
     roles?: readonly ('user' | 'agent' | 'event' | 'unknown')[];
     kinds?: readonly string[];
     format?: 'compact' | 'raw';
-    includeMeta?: boolean;
     includeStructuredPayload?: boolean;
     includeRaw?: boolean;
     maxTextChars?: number;
@@ -3419,6 +3614,10 @@ export type ActionExecutorDeps = Readonly<{
     sessionId: string;
     objective?: string;
     status?: SessionGoalSetRequestV1['status'];
+    expectedRevision?: SessionGoalSetRequestV1['expectedRevision'];
+    conditions?: SessionGoalSetRequestV1['conditions'];
+    conditionAnswer?: SessionGoalSetRequestV1['conditionAnswer'];
+    conditionChangeReason?: SessionGoalSetRequestV1['conditionChangeReason'];
     tokenBudget?: number | null;
     serverId?: string | null;
     resumeInactiveWithInitialGoal?: boolean;
@@ -3473,10 +3672,12 @@ export type ActionExecutorDeps = Readonly<{
     context?: ActionExecutorContext;
     decision?: SessionPermissionRespondActionDecisionV1;
     nativeChoice?: SessionPermissionRespondRpcParamsV1['nativeChoice'];
+    hasOfferedFollowUp?: true;
     mode?: SessionPermissionRespondRpcParamsV1['mode'];
     reason?: string;
     requestId?: string | null;
     turnId?: string | null;
+    requestCreatedAt?: SessionPermissionRespondRpcParamsV1['requestCreatedAt'];
     allowedTools?: readonly string[];
     updatedPermissions?: unknown;
     execPolicyAmendment?: SessionPermissionRespondRpcParamsV1['execPolicyAmendment'];
@@ -3494,10 +3695,14 @@ export type ActionExecutorDeps = Readonly<{
   sessionUserActionAnswer?: (args: Readonly<{
     sessionId: string;
     context?: ActionExecutorContext;
+    /** Exact occurrence and Action input verified by the approved replay. Host only. */
+    reviewedAnswer?: true;
     requestId?: string | null;
     turnId?: string;
     requestCreatedAt?: number;
-    disposition?: 'pass_up';
+    disposition?: 'pass_up' | 'hand_over' | 'take_back';
+    handover?: SessionQuestionHandoverChangeV1;
+    handoverLocalId?: string;
     answers: readonly Readonly<{ question: string; values: readonly string[]; freeText?: string; note?: string }>[];
     decision?: 'approve' | 'reject' | 'request_changes';
     reason?: string;
@@ -3513,10 +3718,14 @@ export type ActionExecutorDeps = Readonly<{
     context: ActionExecutorContext;
     signal?: AbortSignal;
   }>) => Promise<unknown>;
+  sessionConfigOptionIntentSet?: (args: Readonly<import('../../sessions/control/sessionConfigOptionV1.js').SessionConfigOptionRequest & { serverId: string | null }>, context: ActionExecutorContext) =>
+    Promise<import('../../sessions/control/sessionConfigOptionV1.js').SessionConfigOptionWriteReceipt | ActionExecuteFailure | null>;
   sessionConfigOptionSet?: (args: Readonly<import('../../sessions/control/sessionConfigOptionV1.js').SessionConfigOptionRequest & { machineId: string; serverId: string | null }>, context: ActionExecutorContext) => Promise<unknown>;
   sessionConfigOptionChoices?: (args: Readonly<{ sessionId: string; machineId: string; serverId: string | null }>, context: ActionExecutorContext) => Promise<unknown>;
   sessionConnectedServicesAuthSet?: (args: SessionConnectedServiceAuthSwitchRpcParams & Readonly<{ machineId: string; serverId?: string | null }>, context: ActionExecutorContext) => Promise<unknown>;
   sessionConnectedServicesAuthOptions?: (args: Readonly<{ sessionId: string; machineId: string; serverId?: string | null }>, context: ActionExecutorContext) => Promise<unknown>;
+  readSessionComposerMetadata?: (session: Readonly<{ sessionId: string; serverId: string }>,
+    context: ActionExecutorContext) => Promise<ActionExecuteFailure | Readonly<{ ok: true; result: unknown }>>;
   sessionModesList?: (args: Readonly<{ sessionId: string }>) => Promise<unknown>;
 
   // Voice panel targeting + session query tools
@@ -3534,7 +3743,7 @@ export type ActionExecutorDeps = Readonly<{
   >;
   sessionList?: (args: Readonly<{
     context: ActionExecutorContext;
-    project?: import('../../workspaces/workspaceRefV1.js').QualifiedProjectKeyV1;
+    project?: import('../../workspaces/workspaceRefV1.js').QualifiedProjectKeyV1 | 'current';
     query?: SessionListQueryV1;
     view?: SessionListViewV1;
     limit?: number;
@@ -3562,20 +3771,11 @@ export type ActionExecutorDeps = Readonly<{
     signal?: AbortSignal;
   }>) => Promise<SessionManagerSetResultV1 | ActionExecuteFailure>;
   sessionUpdatePost?: (args: SessionUpdatePostInputV1 & Readonly<{ context: ActionExecutorContext }>) => Promise<unknown>;
-  sessionActivityGet?: (args: Readonly<{ context: ActionExecutorContext; sessionId: string; view?: SessionActivityViewV1; windowSeconds?: number; serverId?: string; signal?: AbortSignal }>) => Promise<unknown>;
-  sessionRecentMessagesGet?: (args: Readonly<{
-    sessionId: string;
-    serverId?: string | null;
-    limit?: number;
-    cursor?: string | null;
-    includeUser?: boolean;
-    includeAssistant?: boolean;
-    maxCharsPerMessage?: number | null;
-  }>) => Promise<unknown>;
+  sessionActivityGet?: (args: Readonly<{ context: ActionExecutorContext; sessionId: string; view?: SessionActivityViewV1; peerWakeVersion?: 1; windowSeconds?: number; serverId?: string; signal?: AbortSignal }>) => Promise<unknown>;
 
   // Global voice controls
   resetGlobalVoiceAgent?: () => Promise<void> | void;
-  teleportVoiceAgentToSessionRoot?: (args: Readonly<{ sessionId: string }>) => Promise<unknown>;
+  teleportVoiceAgentToSessionRoot?: (args: Readonly<{ sessionId: string; serverId?: string }>) => Promise<unknown>;
 
   // Daemon-local memory (machine-scoped RPC)
   daemonMemorySettingsGet?: (args: Readonly<{ machineId: string; context: ActionExecutorContext; serverId?: string | null; signal?: AbortSignal }>) => Promise<MemorySettingsV1>;
@@ -3624,7 +3824,10 @@ export type ActionExecutorDeps = Readonly<{
   approvalsReadContinuation?: (args: Readonly<{
     accountId: string; actionId: ActionId; occurrence: string; context: ActionExecutorContext;
   }>) => Promise<Awaited<ReturnType<typeof import('../../approvals/creation.js').readApprovalRequestContinuationV1>> | null>;
-  approvalsGet?: (args: Readonly<{ artifactId: string; serverId?: string | null }>) => Promise<ParsedApprovalArtifactBodyV1['request'] | null>;
+  approvalsGet?: (args: Readonly<{ artifactId: string; serverId?: string | null;
+    /** Unattended Machine publication requires proof of creation with the Account's own key. */
+    requireAccountApprovalKey?: true;
+  }>) => Promise<ParsedApprovalArtifactBodyV1['request'] | null>;
   approvalsUpdate?: (args: Readonly<{ artifactId: string; request: ApprovalRequest; serverId?: string | null; context?: ActionExecutorContext;
     /** Lifecycle basis observed by the settling owner, checked before the existing Artifact revision CAS. */
     expectedStatus?: ApprovalRequest['status'];
@@ -3650,6 +3853,8 @@ export type ActionExecutorDeps = Readonly<{
     reportStale?: ReportApprovalOriginStale;
     /** The daemon reports this only when a portable Home passed its own currentness check. */
     onVerifiedDaemonReplayHome?: (homeId: string) => void;
+    onVerifiedPreparedBrowserReplay?: (rules: BrowserRequestRulesV1) => void;
+    onVerifiedWorkflowDeploymentOwners?: (owners: Pick<ActionExecutorContext, 'automaticDeploymentOwner' | 'automaticDeploymentSourceOwner'>) => void;
     /** Verified native Discussion replay retains the same admitted result in host-private context. */
     onVerifiedCanvasDiscussionReplay?: (bind: <T extends ActionExecutorContext>(context: T) => T) => void;
   }>) => Promise<boolean>;
@@ -3660,6 +3865,8 @@ export type ActionExecutorDeps = Readonly<{
     approvedAction?: Readonly<Pick<ApprovalRequest, 'actionId' | 'actionArgs'>>;
     /** Existing signed-bound private ciphertext, reopened by the original receiver. */
     originalActionEnvelope?: ActionExecutorContext['originalActionEnvelope'];
+    /** Account proof from the create invocation. Reviewed operands still come from the Ask. */
+    proposalKeyEvidence?: import('../externalActionApi.js').ExternalActionRequestEnvelopeV2;
     signal?: AbortSignal;
   }>) => Promise<Readonly<{
     authorization: ExternalActionExecutionAuthorizationV1;
@@ -4045,7 +4252,7 @@ export type ActionExecutorDeps = Readonly<{
    * availability and conflict, so a host implements reachability only.
    */
   readAccountErasureReview?: (args: Readonly<{ accountId: string; context: ActionExecutorContext }>) =>
-    Promise<AccountErasureReviewV1 | ActionExecuteFailure | null>;
+    Promise<OpenedAccountErasureReviewV1 | ActionExecuteFailure | null>;
   homeDomainAction?: (args: Readonly<{
     actionId: HomeDomainActionIdV1;
     input: unknown;
@@ -4273,6 +4480,7 @@ export type ActionExecutorDeps = Readonly<{
    */
   sessionBoardAction?: (args: Readonly<{
     actionId: SessionBoardActionIdV1;
+    includeWidgetItems?: true;
     input: unknown;
     context: ActionExecutorContext;
     signal?: AbortSignal;
@@ -4384,6 +4592,8 @@ export type ActionExecutorDeps = Readonly<{
   /** The admitted Archive owner removes owned prepared artifacts before the ordinary archive mutation. */
   machinePresetArchive?: (args: Readonly<{
     input: MachinePresetActionInputV1<'machines.presets.archive'>;
+    withShareWithdrawal: <Result>(preset: Pick<import('../../machines/managed/managedMachinePresetV1.js').ManagedMachinePresetV1, 'id' | 'owner'>,
+      archive: () => Promise<Result>) => Promise<Result | ActionExecuteFailure>;
     context: ActionExecutorContext;
     signal?: AbortSignal;
   }>) => Promise<unknown>;
@@ -4402,6 +4612,11 @@ export type ActionExecutorDeps = Readonly<{
     context: ActionExecutorContext;
   }>) => Promise<ActionExecuteResult>;
 
+  managedInventoryDelete?: (args: Readonly<{
+    input: import('../../machines/managed/actionsV1.js').ManagedInventoryDeleteInputV1;
+    context: ActionExecutorContext;
+    signal?: AbortSignal;
+  }>) => Promise<unknown>;
   managedMachineAction?: (args: Readonly<{
     actionId: ManagedMachineActionIdV1;
     input: ManagedMachineActionInputV1<ManagedMachineActionIdV1>;
@@ -4653,11 +4868,16 @@ export type ActionExecutorDeps = Readonly<{
       | ActionExecuteFailure>;
 
   /** Ordinary Account content; authenticated storage and workspace copying remain host-owned. */
+  allocateLibraryArtifactId?: (context: ActionExecutorContext, source?: string) => Promise<string>;
   artifactAction?: (args: ArtifactHostActionInvocationV1 & Readonly<{
     context: ActionExecutorContext;
     signal?: AbortSignal;
-    /** Internal get/update handoff. The executor invokes the retained writer only after admitting the same Artifact. */
-    retainArtifactUpdate?: (update: (input: unknown) => Promise<unknown>) => void;
+    /** The executor invokes the retained operation only after admitting the opened Artifact. */
+    artifactContinuation?: Readonly<{
+      actionId: typeof import('../../artifacts/artifactActionIdsV1.js').ARTIFACT_UPDATE_ACTION_ID_V1
+        | typeof import('../../artifacts/artifactActionIdsV1.js').ARTIFACT_EXPORT_ACTION_ID_V1;
+      retain: (run: (input: unknown) => Promise<unknown>) => void;
+    }>;
     /** Internal get/delete handoff: an item the host may see but can't open, with only the kind its Home stores in the header. */
     retainLockedArtifact?: (artifact: LockedArtifactDocumentV1) => void;
   }>) => Promise<unknown>;
@@ -4697,7 +4917,7 @@ export type ActionExecutorDeps = Readonly<{
    *   the built-in declarations.
    */
   readActionsSettings?: (ctx: ActionExecutorContext) => import('../actionSettings.js').ActionsSettingsV1 | undefined;
-  readApprovalOwner?: (actionId: ActionId, ctx: ActionExecutorContext) => 'receiver' | 'local';
+  readApprovalOwner?: (actionId: ActionId, ctx: ActionExecutorContext, input: unknown) => 'receiver' | 'local';
   readSettingsDeclarationOperation?: (anchor: string) => import('../settings/settingsDeclarations.js').SettingsDeclarationOperationV1 | undefined;
 
   /** Fresh owner read of exact approved effects; missing evidence never grants consent. */

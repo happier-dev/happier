@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createReducer } from '@happier-dev/session-core/reducer';
 import { createTestSessionTranscriptSource, createToolCallMessageFixture, renderScreen, wrapWithSessionTranscriptSource } from '@/dev/testkit';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 import { installAgentInputCommonModuleMocks } from './agentInputTestHelpers';
 
@@ -80,6 +81,64 @@ describe('AgentInput (permission tool location)', () => {
         expect(screen.findAllByType(PermissionPromptCard)[0]?.props.location).toEqual({
             kind: 'top', messageId: 'tool:call:t1', seq: null,
         });
+        await screen.unmount();
+    });
+
+    // The conversation answers a plan at its row; a helper's plan has none here and stays answerable in the tray.
+    it('leaves a plan to its own row and keeps every other request in the tray', async () => {
+        const { AgentInput } = await import('./AgentInput');
+        const plan = createToolCallMessageFixture({ id: 'plan', tool: { ...toolMessage.tool, id: 'call:plan', name: 'ExitPlanMode',
+            input: { plan: 'Check phones' }, permission: { id: 'plan-1', status: 'pending' } } });
+        const source = createTestSessionTranscriptSource({ sessionId, messages: [plan] });
+        const screen = await renderWithSessionTranscriptSource(<AgentInput
+            value="" placeholder="x" onChangeText={() => {}} onSend={() => {}}
+            sessionId={sessionId} metadata={null} autocompleteKinds={[]}
+            autocompleteSuggestions={async () => []} permissionRequests={[
+                { id: 'plan-1', kind: 'permission', createdAt: 1, tool: 'ExitPlanMode', arguments: { plan: 'Check phones' } }, ...permissionRequests]}
+        />, source);
+        const cards = () => screen.findAllByType(PermissionPromptCard).map(card => card.props.request.id).sort();
+        expect(cards()).toEqual([permissionId]);
+
+        await act(async () => {
+            source.update({ reducerState: null, metadata: null, agentState: null, messages: [createToolCallMessageFixture({
+                id: 'helper', tool: { name: 'SubAgent', input: { description: 'Helper' } }, children: [plan],
+            })] });
+        });
+        expect(cards()).toContain('plan-1');
+        await screen.unmount();
+    });
+
+    it.each([
+        { nested: true, byline: 'QA21 Cedar helper' },
+        { nested: false, byline: 'QA R19 Stand-in' },
+    ])('names the approval requester ($byline)', async ({ nested, byline }) => {
+        const { AgentInput } = await import('./AgentInput');
+        const { ApprovalPromptChrome } = await import('@/components/tools/shell/approvals/ApprovalPromptChrome');
+        storage.getState().applySessions([createSessionFixture({
+            id: sessionId, serverId: runtime.serverId,
+            metadata: {
+                path: '/qa', host: 'buildbox', homeDir: '/qa', machineId: 'machine-1', flavor: 'custom-acp',
+                acpConfiguredBackendV1: { v: 1, updatedAt: 1, backendId: 'qa-fixture', title: 'QA R19 Stand-in' },
+            },
+        })]);
+        const pending = {
+            ...toolMessage,
+            tool: { ...toolMessage.tool, permission: { id: permissionId, status: 'pending' as const } },
+        };
+        const namedHelper = createToolCallMessageFixture({
+            id: 'named-helper',
+            tool: { name: 'SubAgent', input: { description: 'QA21 Cedar helper' } },
+            children: [pending],
+        });
+        const source = createTestSessionTranscriptSource({
+            sessionId, serverId: runtime.serverId, messages: [nested ? namedHelper : pending],
+        });
+        const screen = await renderWithSessionTranscriptSource(<AgentInput
+            value="" placeholder="x" onChangeText={() => {}} onSend={() => {}}
+            sessionId={sessionId} metadata={null} autocompleteKinds={[]}
+            autocompleteSuggestions={async () => []} permissionRequests={permissionRequests}
+        />, source);
+        expect(screen.findAllByType(ApprovalPromptChrome)[0]?.props.subtitle).toContain(byline);
         await screen.unmount();
     });
 

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
-import { useIsFocused } from 'expo-router/build/react-navigation/native/index';
+import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { createWorkBoardV1, buildWorkBoardItemKeyV1, buildWorkBoardWidgetKeyV1, type BoardItemRefV1, type WorkBoardIntentV1, type WorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
@@ -10,6 +10,9 @@ import type { SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFil
 import { normalizeWidgetSizeForSurfaceV1, type WidgetInstanceV1 } from '@happier-dev/protocol/widgets';
 import { HappierSurfaceStateFrame } from '@happier-dev/plugin-ui/presentation';
 
+import { useOptionalUniversalSearchRuntime } from '@/components/appShell/search/UniversalSearchRuntimeContext';
+import { useVisibleModalId } from '@/modal/ModalProvider';
+import { BOARD_PALETTE_COMMAND_IDS } from './boardPaletteCommandIds';
 import { useCompactAppDestinations } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { usePublishCurrentUiContext } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
@@ -57,8 +60,8 @@ import { BoardSettingsButton } from './header/BoardSettingsPopover';
 import { BoardWidgetFilters } from './header/BoardWidgetFilters';
 import { countBoardCardsNeedingYou, describeBoardItemCount, describeBoardNeedYouCount, hasWorkBoardContent, type BoardCard } from './model/boardCards';
 import { describeBoardSources } from './model/boardSourcePresentation';
-import { resolveBoardPruneMembership, type BoardUndeterminedMembership } from './model/boardMembership';
-import { resolveWorkBoardAdd, resolveWorkBoardEntityDrop, workBoardWidgetSurface } from './model/workBoardEntityDrop';
+import { readBoardCountQualifier, resolveBoardPruneMembership, type BoardUndeterminedMembership } from './model/boardMembership';
+import { resolveWorkBoardAdd, resolveWorkBoardEntityDrop } from './model/workBoardEntityDrop';
 import { useWorkBoardEntityBinding } from './model/workBoardEntityBinding';
 import { widgetMovementRefused } from '@/sync/ops/actions/widgetEntityMovement';
 import { useBoardLiveCards } from './model/useBoardContent';
@@ -71,11 +74,14 @@ import { BoardUndeterminedLine } from './BoardUndeterminedLine';
 import { BoardsInboxBoundary } from './BoardsInboxBoundary';
 import { BOARDS_ROUTE } from './boardsRoutes';
 import { BoardSaveFailureLine, describeBoardSaveFailure } from './BoardSaveFailureLine';
+import { canRetryWorkBoardSaveFailure } from './model/workBoardSaveQueue';
 import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
 import { machinePageHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import { PopoverScope } from '@/components/ui/popover';
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
 import { openWorkflowToRun } from '@/components/workflows/run/workflowRunPress';
+import { useWorkflowPressedStart } from '@/components/workflows/run/useWorkflowPressedStart';
+import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { BoardTaskRefreshContext } from './model/useBoardTaskItems';
 
 /**
@@ -117,10 +123,10 @@ export const FilteredBoardScreen = React.memo(function FilteredBoardScreen(props
     const phone = useDeviceType() === 'phone';
     const board = React.useMemo(() => ({ ...createWorkBoardV1({ id: 'filtered-view', name: t('boards.title') }),
         mode: 'by_status' as const, source: { picked: [], filter: props.filter } }), [props.filter]);
-    const { cards, membership } = useBoardLiveCards(board, { enabled: routeFocused });
+    const { cards, membership, presented } = useBoardLiveCards(board);
     const opener = useOpenBoardCard();
     const onOpen = opener.open;
-    useLoadPickedRuns(cards);
+    useLoadPickedRuns(cards, presented);
     // A Board of everything under one Session (a coordinator's "Open as Board") is about that Session: it opens
     // with its name, and says what the Board holds; any other filter keeps the generic title.
     const { underSessionId, homeServerIds } = props.filter;
@@ -130,6 +136,9 @@ export const FilteredBoardScreen = React.memo(function FilteredBoardScreen(props
     return <BoardCardDetailsHost opener={opener}><BoardTaskRefreshContext.Provider value={membership.refreshTaskItems}><View style={styles.root} testID="board-filter-view">
         <PageHeader title={underTitle ?? board.name} alwaysShowTitle columnWidth="pane"
             description={underSessionId ? t('sessionCoordinator.menu.openAsBoardSubtitle') : undefined} />
+        {presented ? <View style={styles.lines}>
+            <BoardUndeterminedLine undetermined={membership.undetermined} runRead={membership.filterRunRead} />
+        </View> : null}
         <BoardByStatus cards={cards} onOpen={onOpen} onAction={onOpen} stacked={phone} active={routeFocused} />
     </View></BoardTaskRefreshContext.Provider></BoardCardDetailsHost>;
 });
@@ -140,7 +149,7 @@ export const FilteredBoardScreen = React.memo(function FilteredBoardScreen(props
  */
 const MissingBoard = React.memo(function MissingBoard(props: Readonly<{ boardId: string }>) {
     const saveQueue = useWorkBoardSaveQueue();
-    const failure = resolveBoardSaveFailure(useWorkBoardSaveState(), props.boardId);
+    const failure = resolveBoardSaveFailure(useWorkBoardSaveState(), props.boardId, 'create');
     const summary = useWorkBoardSummaries().find(board => board.id === props.boardId);
     const read = useWorkBoardReadState(props.boardId);
     const retryRead = useBoardReadRetryCommand(!failure && summary ? read.retry : undefined, props.boardId, summary?.name);
@@ -152,7 +161,7 @@ const MissingBoard = React.memo(function MissingBoard(props: Readonly<{ boardId:
                 iconName="squares-four"
                 title={t('boards.saveFailed.createTitle')}
                 subtitle={describeBoardSaveFailure(failure.reason)}
-                primaryAction={failure.reason === 'not_found' ? undefined : { label: t('boards.saveFailed.retry'), onPress: () => { void saveQueue.retry(); } }}
+                primaryAction={canRetryWorkBoardSaveFailure(failure) ? { label: t('boards.saveFailed.retry'), onPress: () => { void saveQueue.retry(failure); } } : undefined}
             />
         );
     }
@@ -173,7 +182,9 @@ const MissingBoard = React.memo(function MissingBoard(props: Readonly<{ boardId:
 });
 
 type BoardCardOpener = Readonly<{
-    open: (card: BoardCard, action?: BoardCardAction) => void;
+    open: (card: BoardCard, action?: BoardCardAction, anchorRef?: React.RefObject<View | null>) => void | Promise<void>;
+    /** Run now's sheet, at the pressed card. */
+    startSheet: React.ReactNode;
     details: DetailsPaneContent | null;
     close: () => void;
 }>;
@@ -190,7 +201,8 @@ function useOpenBoardCard(): BoardCardOpener {
     const inPlace = useDetailsPaneAvailable();
     const [opened, setOpened] = React.useState<Readonly<{ focus: InboxItemFocus; inboxWork: boolean }> | null>(null);
     const close = React.useCallback(() => setOpened(null), []);
-    const open = React.useCallback((card: BoardCard, action?: BoardCardAction) => {
+    const { start, startSheet } = useWorkflowPressedStart();
+    const open = React.useCallback<BoardCardOpener['open']>((card, action, anchorRef) => {
         const target = resolveBoardCardOpenTarget(card, { inboxAvailable, action });
         if (!target) return;
         const focus = inPlace ? readBoardCardDetailFocus(target) : null;
@@ -220,6 +232,10 @@ function useOpenBoardCard(): BoardCardOpener {
                 router.push(createWorkflowRunRoute(id, serverId) as never);
                 return;
             case 'workflow':
+                // A built-in, plugin or repository Workflow is read by its own page, so that page starts it.
+                if (target.intent === 'run' && parseWorkflowDefinitionRefV1(id)?.kind === 'artifact') {
+                    return start({ workflow: { kind: 'saved', definitionId: id }, serverId, anchorRef });
+                }
                 if (target.intent === 'run') openWorkflowToRun(router, id, { serverId });
                 else router.push({ pathname: '/workflows/[id]', params: { id, serverId } } as never);
                 return;
@@ -229,13 +245,13 @@ function useOpenBoardCard(): BoardCardOpener {
                 router.push(machinePageHref({ door: 'rail', target: { machineId: id, serverId } }) as never);
                 return;
         }
-    }, [inPlace, inboxAvailable, router]);
+    }, [inPlace, inboxAvailable, router, start]);
     const details = React.useMemo<DetailsPaneContent | null>(() => opened === null ? null : {
         overPage: true,
         accessibilityLabel: t('ui.modalPane.details'),
         content: <InboxItemDetail focus={opened.focus} resolvedReceipt={opened.inboxWork} onClose={close} />,
     }, [close, opened]);
-    return React.useMemo(() => ({ open, details, close }), [close, details, open]);
+    return React.useMemo(() => ({ open, details, close, startSheet }), [close, details, open, startSheet]);
 }
 
 /**
@@ -244,18 +260,21 @@ function useOpenBoardCard(): BoardCardOpener {
  */
 const BoardCardDetailsHost = React.memo(function BoardCardDetailsHost(props: Readonly<{ opener: BoardCardOpener; children: React.ReactNode }>) {
     const { details, close } = props.opener;
-    return <DetailsPaneHost testID="board-card-details" details={details} onCloseDetails={close}
-        detailsPreferredWidthPx={ITEM_DETAILS_PREFERRED_WIDTH_PX}
-        main={props.children} />;
+    return <>
+        <DetailsPaneHost testID="board-card-details" details={details} onCloseDetails={close}
+            detailsPreferredWidthPx={ITEM_DETAILS_PREFERRED_WIDTH_PX}
+            main={props.children} />
+        {props.opener.startSheet}
+    </>;
 });
 
 /** Picked runs that no window has loaded are read once each, by the exact-run owner. */
-function useLoadPickedRuns(cards: readonly BoardCard[]): void {
+function useLoadPickedRuns(cards: readonly BoardCard[], presented: boolean): void {
     const requested = React.useRef(new Set<string>());
-    const missing = cards
+    const missing = presented ? cards
         .filter((card) => card.ref.kind === 'workflow_run' && card.picked && card.availability === 'not_loaded')
         .map((card) => card.ref.qualifiedId.id)
-        .join('\n');
+        .join('\n') : '';
     React.useEffect(() => {
         for (const runId of missing ? missing.split('\n') : []) {
             if (requested.current.has(runId)) continue;
@@ -271,7 +290,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
     const router = useRouter();
     const { theme } = useUnistyles();
     const routeFocused = useIsFocused();
-    const { homes, membership, cards, widgets } = useBoardLiveCards(board, { enabled: routeFocused });
+    const { homes, membership, cards, widgets, presented } = useBoardLiveCards(board);
     // The Board is an Artifact: what this person may do with it is the Artifact owner's answer, not the Board's.
     const boardArtifactScope = React.useMemo(() => ({ artifacts: [board.id] as const }), [board.id]);
     const boardArtifact = useStorage(state => state.artifacts[board.id] ?? null, boardArtifactScope);
@@ -283,7 +302,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
     const saveState = useWorkBoardSaveState();
     const phone = useDeviceType() === 'phone';
     const mode = phone ? 'by_status' : board.mode;
-    const binding = useWorkBoardEntityBinding({ board, membership, isHomeMounted: homes.isHomeMounted }, routeFocused);
+    const binding = useWorkBoardEntityBinding({ board, membership, isHomeMounted: homes.isHomeMounted }, routeFocused, boardArtifact?.ownerAccountId ?? null);
     const sideChat = useSideChat();
     const recordRef = React.useMemo(() => ({ kind: 'workBoard', id: board.id }), [board.id]);
     const boardContext = React.useMemo(() => routeFocused && binding ? {
@@ -305,7 +324,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
     const clearPlacing = React.useCallback(() => setPlacingKey(null), []);
     const opener = useOpenBoardCard();
     const onOpen = opener.open;
-    useLoadPickedRuns(cards);
+    useLoadPickedRuns(cards, presented);
 
     const onBoardKeys = React.useMemo(() => new Set(membership.members.map((member) => member.key)), [membership.members]);
     const pickedCards = React.useMemo(() => cards.filter((card) => card.picked), [cards]);
@@ -346,14 +365,11 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
     }, [binding, canEdit, targetId, getBounds]);
 
     // ---- configured widgets (lab `dashboards` L1, G1): one writer, the Board's widget intents ----
-    const boardOwnerAccountId = boardArtifact?.ownerAccountId;
     const admittedViewer = binding?.scope;
     // Unknown until the Board's read settles; widgets arrive with that read, so unknown counts as shared.
     const boardOthersCanWrite = useWorkBoardOthersCanWrite(board.id) !== false;
     const widgetAudience = useWorkBoardWidgetAudience(board.id);
-    const widgetSurface = React.useMemo(() => admittedViewer && boardOwnerAccountId
-        ? workBoardWidgetSurface({ serverId: admittedViewer.serverId, accountId: boardOwnerAccountId }, board.id)
-        : null, [admittedViewer, board.id, boardOwnerAccountId]);
+    const widgetSurface = binding?.widgetSurface ?? null;
     const widgetInstances = React.useMemo(() => widgets.map(placement => placement.instance), [widgets]);
     /** Copies this device added: their arrival is no news, and only someone else's arrival offers Undo. */
     const ownAdds = React.useRef(new Set<string>());
@@ -425,9 +441,25 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
     }, [board.id, board.name, boardArtifact?.bodyVersion, boardArtifact?.headerVersion, captureSlots, saveReportPdf, widgetDescriptors, widgets]);
     const arrivals = useBoardWidgetArrivals(board.id, ownAdds.current, dispatchIntent);
     const hasArrivals = arrivals.pending.length > 0;
-    useCurrentUiContextLocalCommands(hasArrivals ? [{
-        key: 'board.arrivals.dismiss', title: t('boards.widgets.dismiss'), invoke: arrivals.dismiss,
-    }] : [], { contextKey: board.id });
+    const askAgentControl = sideChat && boardContext ? askAgent : undefined;
+    const showSettings = canEdit || settingsOpen;
+    const scheduleDigestControl = canEdit && boardContext ? sendDigest : undefined;
+    const search = useOptionalUniversalSearchRuntime();
+    const modalId = useVisibleModalId();
+    const paletteModalId = modalId && search?.ownsOpenModal?.(modalId) ? modalId : undefined;
+    useCurrentUiContextLocalCommands([
+        ...(hasArrivals ? [{
+            key: 'board.arrivals.dismiss', title: t('boards.widgets.dismiss'), invoke: arrivals.dismiss,
+        }] : []),
+    ], { contextKey: board.id });
+    useCurrentUiContextLocalCommands([
+        ...(askAgentControl ? [{
+            key: BOARD_PALETTE_COMMAND_IDS.askAgent, title: t('sideChat.new'), invoke: askAgentControl,
+        }] : []),
+        ...(scheduleDigestControl ? [{
+            key: BOARD_PALETTE_COMMAND_IDS.scheduleDigest, title: t('boards.digest.menu'), invoke: scheduleDigestControl,
+        }] : []),
+    ], { contextKey: board.id, foregroundModalId: paletteModalId });
     const renderWidget = React.useCallback<BoardCanvasWidgetRender>((widget, state) => (
         <BoardWidgetCard
             boardId={board.id}
@@ -445,14 +477,14 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
             dispatch={dispatchIntent}
             grip={state.grip}
             // Send a digest and Download PDF, both in the Board's ⋯, read every widget: while it is open none waits to be scrolled to.
-            active={routeFocused && (state.active || settingsOpen)}
+            active={presented && (state.active || settingsOpen)}
             fresh={arrivals.arrived.has(widget.placement.instance.id)}
             snapshotSlot={captureSlotFor(widget.placement.ref.instanceId)}
             onDownloadPdf={downloadPdf}
             pdfNote={pdfNote}
             testID={`board-widget:${widget.placement.instance.id}`}
         />
-    ), [admittedViewer, arrivals.arrived, board.id, board.context, boardOthersCanWrite, canEdit, captureSlotFor, dispatchIntent, downloadPdf, routeFocused, widgetAudience, widgetDescriptors, widgetSurface, widgets, pdfNote, settingsOpen]);
+    ), [admittedViewer, arrivals.arrived, board.id, board.context, boardOthersCanWrite, canEdit, captureSlotFor, dispatchIntent, downloadPdf, widgetAudience, widgetDescriptors, widgetSurface, widgets, pdfNote, presented, settingsOpen]);
 
     const onRemoveItem = React.useCallback((ref: BoardItemRefV1) => {
         dispatch({
@@ -464,9 +496,10 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
     }, [board, dispatch, homes.isHomeMounted, membership]);
 
     const hasSource = hasWorkBoardContent(board);
+    const countQualifier = readBoardCountQualifier(membership);
     // A board with nothing on it: no source at all, or a source that matches nothing (now: what arrives later replaces this).
     const empty = membership.settled && cards.length === 0 && widgets.length === 0;
-    const pending = !membership.settled && cards.length === 0 && widgets.length === 0;
+    const pending = !membership.settled && membership.filterRunRead?.status !== 'failed' && cards.length === 0 && widgets.length === 0;
     // Only this board's refused save shows here; another board's failure belongs on that board.
     const failure = resolveBoardSaveFailure(saveState, board.id);
 
@@ -488,7 +521,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
                         board={board}
                         itemCount={membership.settled ? cards.length + widgets.length : null}
                         needYou={membership.settled ? needYou : null}
-                        undetermined={membership.settled ? membership.undetermined : undefined}
+                        undetermined={membership.settled ? countQualifier : undefined}
                         onPress={canEdit ? () => setSettingsOpen(true) : undefined}
                     />
                 )}
@@ -512,11 +545,11 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
                             open={addOpen}
                             onOpenChange={setAddOpen}
                         /> : null}
-                        {sideChat && boardContext ? (
+                        {askAgentControl ? (
                             <RoundButton testID="board-header.ask-agent" title={t('sideChat.new')}
-                                display="secondary" onPress={askAgent} />
+                                display="secondary" onPress={askAgentControl} />
                         ) : null}
-                        {canEdit || settingsOpen ? <BoardSettingsButton
+                        {showSettings ? <BoardSettingsButton
                             board={board}
                             readOnly={!canEdit}
                             homes={homes}
@@ -527,11 +560,12 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
                             open={settingsOpen}
                             onOpenChange={setSettingsOpen}
                             onAddByHand={() => setAddOpen(true)}
-                            onScheduleDigest={boardContext ? sendDigest : undefined}
+                            onScheduleDigest={scheduleDigestControl}
                             onDownloadPdf={widgets.length > 0 ? downloadPdf : undefined}
                             pdfNote={pdfNote}
                             pdfWaitingFor={pdfWaitingFor}
                             onShare={canShare ? share : undefined}
+                            hasOpenPublicLink={boardArtifact?.publicAudience === 'retained'}
                             onDeleted={canDelete ? () => router.replace(BOARDS_ROUTE as never) : undefined}
                         /> : null}
                     </View>
@@ -550,7 +584,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
             {/* The Board's state lines stand on the cards' edge, one inset for all of them (F9). */}
             <View style={styles.lines}>
                 <BoardReadState boardId={board.id} retained />
-                {membership.settled ? <BoardUndeterminedLine undetermined={membership.undetermined}
+                {membership.settled || membership.filterRunRead?.status === 'failed' ? <BoardUndeterminedLine undetermined={membership.undetermined} runRead={membership.filterRunRead}
                     taskItemsComplete={membership.taskItemsComplete} onRetryTasks={membership.refreshTaskItems} /> : null}
                 {failure ? (
                     <View style={styles.failure}>
@@ -577,7 +611,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
                         layout="centered"
                         size={phone ? 'phone' : 'page'}
                         scene="emptyBoard"
-                        title={t(!hasSource ? canEdit ? 'boards.empty.title' : 'boards.settings.addedByHandNone' : membership.undetermined.count > 0 || membership.taskItemsComplete === false ? 'boards.empty.uncheckedTitle' : 'boards.empty.sourcedTitle')}
+                        title={t(!hasSource ? canEdit ? 'boards.empty.title' : 'boards.settings.addedByHandNone' : countQualifier.count > 0 || membership.taskItemsComplete === false ? 'boards.empty.uncheckedTitle' : 'boards.empty.sourcedTitle')}
                         subtitle={!canEdit ? undefined : t(hasSource ? 'boards.empty.sourcedBody' : 'boards.empty.body')}
                         action={!canEdit ? undefined : <RoundButton testID="board-empty.add" size="normal" title={t('boards.empty.action')}
                             leading={<Icon name="plus" color={theme.colors.button.primary.tint} />}
@@ -675,6 +709,9 @@ const styles = StyleSheet.create((theme) => ({
     },
     actions: {
         flexDirection: 'row',
+        // A pane too narrow for one line of controls (a side list open beside it) gives them a second one.
+        flexWrap: 'wrap',
+        maxWidth: '100%',
         alignItems: 'center',
         gap: theme.space.s8,
     },

@@ -558,6 +558,7 @@ describe('ApiMachineClient operation protocol capability publication', () => {
           sessionSpawnAuthoringOrigin: { protocolVersions: [1] },
           pluginWebhookClaim: { protocolVersions: [1] },
           sessionFollow: { contextV1: true, wakeOnHumanChangeV1: true },
+          sessionStartProvenance: { protocolVersions: [1] },
           irohMachineEndpoint: {
             protocolVersions: [1],
             endpointId: 'a'.repeat(64),

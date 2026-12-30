@@ -515,6 +515,49 @@ describe('targeted contribution cold admission', () => {
         expect(activate).not.toHaveBeenCalled();
     });
 
+    it.each([
+        { name: 'keeps an entry that adds an unknown role', declared: 'detail', required: false, codes: [], admitted: 1 },
+        { name: 'refuses an entry without a required role', declared: 'constructor', required: true, codes: ['required_surface_missing'], admitted: 0 },
+    ])('reads only declared surface roles: $name named like an object member', ({ declared, required, codes, admitted }) => {
+        const target = definePlugin({
+            id: targetPluginId,
+            version: '0.1.0',
+            contributionPoints: {
+                [pointId]: defineContributionProtocol({
+                    id: protocol.id,
+                    version: protocol.version,
+                    operations: {},
+                    surfaces: {
+                        [declared]: {
+                            required,
+                            inputSchema: defineProtocolObject({}, { policy: 'closed' }),
+                            presentation: 'content',
+                        },
+                    },
+                }).point(),
+            },
+        });
+        const targetPoint = readCanonicalPluginManifest(target.manifest)?.contributes.pluginContributionPoints?.[0];
+        if (!targetPoint) throw new Error('Expected target contribution point');
+        const contributed = declared === 'constructor' ? 'detail' : 'constructor';
+        const catalog = registry({
+            points: [{ pluginId: targetPluginId, definition: targetPoint }],
+            contributions: [{
+                pluginId: contributorPluginId,
+                definition: {
+                    ...contribution({ operations: {} }),
+                    surfaces: { [contributed]: { renderer: 'triage-detail' } },
+                },
+            }],
+            actions: [],
+            uiRenderersV2: [renderer()],
+        });
+
+        expect(targetedDiagnosticCodes(catalog)).toEqual(codes);
+        expect(catalog.readAdmittedTargetedContributions?.({ targetPluginId, pointId, protocol })?.contributions)
+            .toHaveLength(admitted);
+    });
+
     it('admits additive descriptor fields through the target parser normalization', () => {
         const catalog = registry({
             points: [{ pluginId: targetPluginId, definition: descriptorTargetPoint() }],

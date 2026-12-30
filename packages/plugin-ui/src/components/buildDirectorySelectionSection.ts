@@ -1,7 +1,7 @@
 import type { SelectionListOption, SelectionListSectionDescriptor } from './shareSelectionListTypes.js';
 import type { ShareDirectorySectionModel } from './shareGrantModels.js';
 
-/** Directory snapshots keep their producer's pending state; only settled sources can answer a search. */
+/** Keep resolved results available while the directory loads its next page. */
 export function buildDirectorySelectionSection<TRow>(input: Readonly<{
     /** Absent when another row (the directory's Browse row) already says it is loading. */
     loadingLabel?: string;
@@ -14,18 +14,21 @@ export function buildDirectorySelectionSection<TRow>(input: Readonly<{
     id: string;
     title: string;
     resolverKey: string;
+    /** Replaces the source's own when the caller's rows change with more than the directory. */
+    refreshKey?: string;
     showSkeletonsOnFirstLoad: boolean;
     options: (rows: readonly TRow[], query: string, incomplete?: boolean) => readonly SelectionListOption[];
 }>): SelectionListSectionDescriptor {
     const { source } = input;
-    if (source.status === 'loading' || source.status === 'refreshing') {
+    const loadingNextPage = source.loadingMore && source.refreshKey !== undefined;
+    if (source.status === 'loading' || (source.status === 'refreshing' && !loadingNextPage)) {
         // Root suggestions keep unknown headings out, as on their dynamic first frame.
         return { kind: 'static', id: input.id,
             title: input.showSkeletonsOnFirstLoad || source.candidates.length > 0 ? input.title : undefined,
             options: input.options(source.candidates, ''), ...(input.loadingLabel ? { resultHint: input.loadingLabel } : {}) };
     }
     return {
-        kind: 'dynamic', id: input.id, title: input.title, resolverKey: input.resolverKey,
+        kind: 'dynamic', id: input.id, title: input.title, resolverKey: input.resolverKey, refreshKey: input.refreshKey ?? source.refreshKey,
         resultFiltering: 'provider', resultTransition: 'none',
         showSkeletonsOnFirstLoad: input.showSkeletonsOnFirstLoad, loadingSkeletonRows: 1,
         // SelectionList owns debounce, cancellation and stale result rejection.

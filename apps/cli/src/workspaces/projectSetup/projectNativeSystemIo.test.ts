@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { findBuiltinNativeToolchainAdapterV1 } from '@happier-dev/protocol/plugins/contributions/projectNativeAdapters';
+import type { ProjectDefinitionDetectionV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
+import { inspectProjectImportCandidates, resolveProjectNativeCommand } from './projectNativeResolution';
 import { projectNativeSystemIo } from './projectNativeSystemIo';
 import { createProjectNativeIo } from './projectNativeIo';
 import { prepareProjectNativeToolchain } from '@/workspaces/toolchain/prepareProjectNativeToolchain';
@@ -59,19 +61,21 @@ describe('installed native tool producer', () => {
         const request = { cwd: root, ...(requested ? { version: requested } : {}) };
         expect(await projectNativeSystemIo.resolveTool('yarn', request))
             .toMatchObject({ executablePath: process.execPath, args: [entrypoint], version });
-        expect(await projectNativeSystemIo.resolveTool('yarn', { cwd: root, version: '99.0.0' })).toBeNull();
+        expect(await projectNativeSystemIo.resolveTool('yarn', { cwd: root, version: '99.0.0' })).toMatchObject({ version: '1.22.22' });
         if (singleFile) {
             // Requested version must not substitute for mismatching installed facts.
             await writeFile(join(yarn, '.corepack'), JSON.stringify({ ...receipt, locator: { name: 'yarn', reference: '4.5.0' } }));
-            expect(await projectNativeSystemIo.resolveTool('yarn', request)).toBeNull();
+            expect(await projectNativeSystemIo.resolveTool('yarn', request)).toMatchObject({ version: '1.22.22' });
             await writeFile(join(yarn, '.corepack'), JSON.stringify(receipt));
             await rm(entrypoint);
-            expect(await projectNativeSystemIo.resolveTool('yarn', request)).toBeNull();
+            expect(await projectNativeSystemIo.resolveTool('yarn', request)).toMatchObject({ version: '1.22.22' });
         }
         // An incomplete native installation remains unavailable; the probe never
         // invokes Corepack to fill its existing cache.
         await rm(join(yarn, '.corepack'));
-        expect(await projectNativeSystemIo.resolveTool('yarn', request)).toBeNull();
+        const afterRemoval = await projectNativeSystemIo.resolveTool('yarn', request);
+        if (requested) expect(afterRemoval).toMatchObject({ version: '1.22.22' });
+        else expect(afterRemoval).toBeNull();
     });
     it.each(['npm', 'yarn', 'pnpm'])('resolves installed %s metadata through managed JS runtime without executing the package or trusting the requested version', async tool => {
         const root = await fixture();
@@ -91,12 +95,98 @@ describe('installed native tool producer', () => {
         expect(await readFile(script, 'utf8')).toContain('inspection must not execute');
     });
 
-    it('does not turn an arbitrary package-manager shim or a missing explicit runtime into a launchable tool', async () => {
+    it('looks beyond the first installed npm for the exact pin', async () => {
         const root = await fixture();
-        await writeFile(join(root, 'bin', process.platform === 'win32' ? 'yarn.cmd' : 'yarn'), process.platform === 'win32' ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+        const bins = [join(root, 'bin'), join(root, 'other-bin')];
+        for (const [index, version] of ['11.21.3', '10.9.0'].entries()) {
+            const bin = bins[index];
+            const pkg = join(bin, 'node_modules/npm');
+            await mkdir(pkg, { recursive: true });
+            const script = join(pkg, 'cli.cjs');
+            await writeFile(script, 'throw new Error("inspection must not run this");', { mode: 0o755 });
+            await writeFile(join(pkg, 'package.json'), JSON.stringify({ name: 'npm', version, bin: { npm: 'cli.cjs' } }));
+            if (process.platform === 'win32') {
+                vi.stubEnv('PATHEXT', '.CMD;.EXE');
+                await writeFile(join(bin, 'npm.cmd'), '@echo off');
+            } else await symlink(script, join(bin, 'npm'));
+        }
+        vi.stubEnv('PATH', bins.join(delimiter));
+        expect.soft(await projectNativeSystemIo.resolveTool('npm', { cwd: root, version: '10.9.0' })).toMatchObject({ version: '10.9.0' });
+        expect(await projectNativeSystemIo.resolveTool('npm', { cwd: root, version: '10' })).toMatchObject({ version: '11.21.3' });
+    });
+
+    it('finds declared native pnpm binaries by installed version and uses standalone programs last', async () => {
+        const root = await fixture();
+        const bins = [join(root, 'bin'), join(root, 'first'), join(root, 'exact')];
+        const filename = process.platform === 'win32' ? 'pnpm.exe' : 'pnpm';
+        const standalone = join(bins[0], filename);
+        await writeFile(standalone, 'inspection must not run this executable', { mode: 0o755 });
+        vi.stubEnv('PATH', bins.join(delimiter));
+        vi.stubEnv('PATHEXT', '.CMD;.EXE');
+        const choices = [];
+        for (const [index, version] of ['12.14.0', '11.0.0'].entries()) {
+            const bin = bins[index + 1];
+            const pkg = join(bin, 'node_modules/pnpm');
+            await mkdir(pkg, { recursive: true });
+            const executablePath = join(pkg, filename);
+            await writeFile(executablePath, 'inspection must not run this executable', { mode: 0o755 });
+            await writeFile(join(pkg, 'package.json'), JSON.stringify({ name: 'pnpm', version, bin: { pnpm: filename } }));
+            if (process.platform === 'win32') await writeFile(join(bin, 'pnpm.cmd'), '@echo off');
+            else await symlink(executablePath, join(bin, filename));
+            choices.push({ executablePath, args: [], version });
+        }
+        expect.soft(await projectNativeSystemIo.resolveTool('pnpm', { cwd: root, version: '11.0.0' })).toEqual(choices[1]);
+        expect.soft(await projectNativeSystemIo.resolveTool('pnpm', { cwd: root, version: '10.9.0' })).toEqual(choices[0]);
+        expect.soft(await projectNativeSystemIo.resolveTool('pnpm', { cwd: root })).toEqual(choices[0]);
+        vi.stubEnv('PATH', bins[0]);
+        expect(await projectNativeSystemIo.resolveTool('pnpm', { cwd: root, version: '11.0.0' }))
+            .toEqual({ executablePath: standalone, args: [] });
+    });
+
+    it.skipIf(process.platform !== 'win32')('does not run standalone Windows command scripts in place of a package-manager executable', async () => {
+        const root = await fixture();
+        await writeFile(join(root, 'bin/yarn.cmd'), '@echo off');
+        vi.stubEnv('PATHEXT', '.CMD;.EXE');
+        expect(await projectNativeSystemIo.resolveTool('yarn', { cwd: root })).toBeNull();
+    });
+
+    it('does not turn a Corepack shim without installed facts or a missing explicit runtime into a launchable tool', async () => {
+        const root = await fixture();
+        const corepack = join(root, 'bin/node_modules/corepack');
+        const shim = join(corepack, process.platform === 'win32' ? 'yarn.exe' : 'yarn');
+        await mkdir(corepack, { recursive: true });
+        vi.stubEnv('COREPACK_HOME', join(root, 'missing-corepack-cache'));
+        await writeFile(join(corepack, 'package.json'), JSON.stringify({ name: 'corepack', bin: { yarn: shim } }));
+        await writeFile(shim, 'inspection must not run this executable', { mode: 0o755 });
+        if (process.platform === 'win32') await writeFile(join(root, 'bin/yarn.cmd'), '@echo off');
+        else await symlink(shim, join(root, 'bin/yarn'));
         expect(await projectNativeSystemIo.resolveTool('yarn', { cwd: root })).toBeNull();
         vi.stubEnv('HAPPIER_JS_RUNTIME_PATH', join(root, 'missing-runtime'));
         expect(await projectNativeSystemIo.resolveTool('node', { cwd: root })).toBeNull();
+    });
+
+    it('finds installed Bun for lockfile-selected Imports and Setup without assuming a pinned version', async () => {
+        const root = await fixture();
+        const binary = join(root, 'bin', process.platform === 'win32' ? 'bun.exe' : 'bun');
+        await writeFile(binary, 'inspection must not run this executable', { mode: 0o755 });
+        await writeFile(join(root, 'bun.lock'), '');
+        const pkg = join(root, 'package.json');
+        const scripts = { build: 'echo build' };
+        await writeFile(pkg, JSON.stringify({ scripts }));
+        const source = { kind: 'native', tool: 'package_script', file: 'package.json', target: 'build' } as const;
+        const detection: ProjectDefinitionDetectionV1 = { entries: [{ source, usage: 'script' }],
+            toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] };
+        const io = projectNativeSystemIo;
+        const inspect = () => inspectProjectImportCandidates({ root, detection, io });
+        const setup = () => resolveProjectNativeCommand({ root, source, usage: 'setup', io });
+        expect.soft(await inspect()).toMatchObject([{ availability: 'available', preselected: true }]);
+        expect.soft(await setup()).toMatchObject({ kind: 'resolved', command: binary, args: ['run', 'build'] });
+        await writeFile(pkg, JSON.stringify({ scripts, packageManager: 'bun@1.3.0' }));
+        const facts = { tool: 'bun', requestedVersion: '1.3.0' };
+        expect.soft(await inspect()).toMatchObject([{ availability: 'available', preselected: true }]);
+        expect.soft(await setup()).toMatchObject({ kind: 'refused', code: 'native_tool_version_unresolved', packageManagerVersion: facts });
+        await rm(binary);
+        expect(await setup()).toMatchObject({ kind: 'refused', code: 'native_tool_unavailable' });
     });
 
     it('reports the actually selected current Node runtime version without a process probe', async () => {

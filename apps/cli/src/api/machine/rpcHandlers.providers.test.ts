@@ -16,7 +16,6 @@ import type {
 } from '@happier-dev/protocol/rpc';
 
 import { registerMachineProviderRpcHandlers } from './rpcHandlers.providers';
-import { createLegacyProfileMigrationRpcServices } from '@/providers/migrations/rpc';
 import { createProviderProbeScheduler } from '@/providers/probe/scheduler';
 import type { ProviderCatalogRefreshResult } from '@/providers/probe/catalog';
 import type { ProviderProbeWaiterLifetime } from '@/providers/probe/rpc';
@@ -29,8 +28,6 @@ function harness(providersEnabled: boolean | (() => boolean) = true) {
   } as never;
   const services = {
     refreshUsage: vi.fn(async () => ({ status: 'success' as const, sources: [{ sourceId: 'credits', status: 'not_configured' as const }] })),
-    // The new operation remains the real source owner, not a test-local translator.
-    prepareProfileMigrationSource: createLegacyProfileMigrationRpcServices({ credentials: { token: 'boundary-token', encryption: null } }).prepareProfileMigrationSource,
     probe: vi.fn<(
       input: Readonly<{ connectionId: string; machineId: string }>,
       waiter?: Readonly<{ signal?: AbortSignal }>,
@@ -307,6 +304,11 @@ describe('machine provider RPC registration', () => {
     expect(h.services.loadModel).toHaveBeenCalledTimes(1);
   });
 
+  it('does not register the retired Profile Prepare method', () => {
+    const { handlers } = harness();
+    expect(handlers.has('daemon.providers.profileMigration.prepareSource')).toBe(false);
+  });
+
   it('delegates strict guided profile-migration preview and confirmation only on the addressed machine', async () => {
     const h = harness();
     const reviewedMapping = {
@@ -326,7 +328,7 @@ describe('machine provider RPC registration', () => {
     const preview = { machineId: 'machine-a', sourceProfileId: 'company', reviewedMapping } as const;
     await expect(h.handlers.get(RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_PREVIEW)!(preview))
       .resolves.toMatchObject({ status: 'success', sourceFingerprint: 'legacy-profile-migration-source:v1:abc' });
-    expect(h.services.previewProfileMigration).toHaveBeenCalledWith(preview);
+    expect(h.services.previewProfileMigration).toHaveBeenCalledWith(preview, undefined);
 
     const confirm = {
       ...preview, expectedSourceFingerprint: 'legacy-profile-migration-source:v1:abc',
@@ -378,7 +380,7 @@ describe('machine provider RPC registration', () => {
     const request = { action: 'delete' as const, connectionId: 'pc_1', machineId: 'machine-a' };
     await expect(h.handlers.get(RPC_METHODS.DAEMON_PROVIDERS_CONNECTION_MUTATE)!(request))
       .resolves.toEqual({ status: 'success', action: 'delete', deletedConnectionId: 'pc_1' });
-    expect(h.services.describeConnections).toHaveBeenCalledWith({ machineId: 'machine-a' }, controller.signal);
+    expect(h.services.describeConnections).toHaveBeenCalledWith({ machineId: 'machine-a' }, controller.signal, undefined);
     expect(h.services.mutateConnection).toHaveBeenCalledWith(request);
 
     h.services.describeConnections.mockResolvedValueOnce({

@@ -2,6 +2,8 @@ import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/erro
 import { bindHostedDeploymentBearer, createFetchPluginHttpRuntime, type HttpService } from '@happier-dev/cli-common/plugins/http';
 import type { DeploymentTargetHostedOptionsInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 
+import type { OutboundIdentityFetch } from '@/app/net/outboundIdentityFetch';
+
 import { readPlatformDeploymentTarget, runPlatformTargetRole, type PlatformDeploymentTarget, type PlatformDeploymentTargetKey } from './platformTargetRole';
 
 export function prepareHostedDeploymentTargetRead(
@@ -9,7 +11,7 @@ export function prepareHostedDeploymentTargetRead(
     secretValue: string,
     operation: Readonly<{ kind: 'inspect'; input: unknown } | { kind: 'options'; input: DeploymentTargetHostedOptionsInputV1 }>,
     signal: AbortSignal,
-    fetchProvider: typeof fetch = globalThis.fetch,
+    fetchProvider: OutboundIdentityFetch['fetch'] = globalThis.fetch,
     observeUnknownOutcome?: () => void,
 ): () => Promise<unknown> {
     const target = readPlatformDeploymentTarget(key);
@@ -19,14 +21,21 @@ export function prepareHostedDeploymentTargetRead(
         : runPlatformTargetRole(key, 'inspect', operation.input, io);
 }
 
+function asksPublicAddress(input: Parameters<HttpService['request']>[0], hostSuffix: string | undefined): boolean {
+    if (hostSuffix === undefined || input.credentialBinding !== undefined || input.method !== 'GET' || input.redirect !== 'manual') return false;
+    const url = new URL(input.url);
+    return url.protocol === 'https:' && url.host.endsWith(`.${hostSuffix}`);
+}
+
 export function createHostedDeploymentHttp(target: PlatformDeploymentTarget,
-    secretValue: string, fetchProvider: typeof fetch, observeUnknownOutcome?: () => void,
+    secretValue: string, fetchProvider: OutboundIdentityFetch['fetch'], observeUnknownOutcome?: () => void,
 ): Pick<HttpService, 'request'> {
     const transport = createFetchPluginHttpRuntime(fetchProvider);
     let outcomeUnknown = false;
     let previousRead: Promise<unknown> = Promise.resolve();
     return {
         async request(input, options) {
+            if (asksPublicAddress(input, target.publicHostSuffix)) return await transport.request(input, options);
             const request = bindHostedDeploymentBearer(input, target, secretValue);
             if (!observeUnknownOutcome) return await transport.request(request, options);
             if (request.method !== 'GET') throw new PluginError({ code: 'deployment_access_denied', retryable: false });

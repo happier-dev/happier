@@ -7,8 +7,10 @@ import { MACHINE_OWNER_SHARE_REQUIRED } from '@happier-dev/protocol/machines/mac
 import type { ActionId} from '@happier-dev/protocol/actions/actionIds';
 import type { BackendTargetRefV2} from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { WindowsRemoteSessionLaunchMode } from '@happier-dev/protocol/sessions/metadata/windowsRemoteSessionLaunchMode';
+import type { ComposerRefV1 } from '@happier-dev/protocol/plugins/ui/composerRef';
 import type { ImperativeRouter } from 'expo-router';
 
+import { describeMachineStartUnavailable } from '@/components/machines/page/machineStartAvailability';
 import { useNewSessionCheckoutActionChip, type NewSessionPullRequestReview } from '@/components/sessions/new/hooks/screenModel/useNewSessionCheckoutActionChip';
 import { useNewSessionAgentInputExtraActionChips } from '@/components/sessions/new/hooks/screenModel/useNewSessionAgentInputExtraActionChips';
 import { useOpenExecutionRunLauncherDraft } from '@/components/sessions/runs/launcher/useOpenExecutionRunLauncherDraft';
@@ -17,17 +19,18 @@ import type { AgentId } from '@/agents/catalog/catalog';
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
 import type { HandleCreateSessionOptions } from '@/components/sessions/new/hooks/useCreateNewSession';
 import type { ScmWorkingSnapshot, Machine } from '@/sync/domains/state/storageTypes';
-import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import type { NewSessionCheckoutChipModel } from '@/components/sessions/new/modules/newSessionCheckoutChipModel';
 import type { NewSessionCheckoutCreationDraft } from '@/sync/domains/state/newSessionCheckoutDraft';
 import type { ChooseNewSessionCheckout } from '@/components/sessions/new/hooks/screenModel/useNewSessionCheckoutSelectionState';
 import type { NewSessionTranscriptStorage } from '@/components/sessions/new/modules/newSessionTranscriptStorage';
 import { t } from '@/text';
+import { buildFileReferenceOperation } from '@/components/sessions/composer/composerEntityDrop';
+import { applyComposerPresentationTransaction, readComposerPresentationSnapshot } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { createNewSessionLinkedFilesActionChip } from '@/components/sessions/agentInput/definitions/createLinkedFilesActionChip';
 import { canAttemptMachineSpawn, type MachineSpawnReadiness } from '@/sync/domains/machines/identity/resolveMachineSpawnReadiness';
 import { resolveMachineDestinationPurposeEligibility, describeMachineDestinationWorkerFacts } from '@/components/sessions/new/components/machineSelection/buildMachineDestinationModel';
 import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
-import { useMachineMissing } from '@/components/sessions/access/sessionMachineAccessRemoved';
+import { useMachineMissing } from '@/sync/store/machineListing';
 import { useMachinePresenceSnapshot } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { describeMachineOwnerShareRequired, getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
@@ -69,7 +72,7 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
     pendingGitWorktreeSourceKindRef: React.MutableRefObject<'current' | 'local' | 'remote'>;
     router: ImperativeRouter;
     promptStore: NewSessionPromptStore;
-    setSessionPrompt: React.Dispatch<React.SetStateAction<string>>;
+    composerRef: Extract<ComposerRefV1, { kind: 'newSession' }>;
     handleCreateSession: (opts?: HandleCreateSessionOptions) => void;
     backendTarget: BackendTargetRefV2;
     agentType: string;
@@ -84,6 +87,7 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
     sessionAccess?: Parameters<typeof useNewSessionAgentInputExtraActionChips>[0]['sessionAccess'];
     newSessionAutomation?: Parameters<typeof useNewSessionAgentInputExtraActionChips>[0]['newSessionAutomation'];
     showInitialTriggers?: Parameters<typeof useNewSessionAgentInputExtraActionChips>[0]['showInitialTriggers'];
+    initialTriggerRunsOn?: Parameters<typeof useNewSessionAgentInputExtraActionChips>[0]['initialTriggerRunsOn'];
     initialTriggers?: Parameters<typeof useNewSessionAgentInputExtraActionChips>[0]['initialTriggers'];
     onInitialTriggersChange?: Parameters<typeof useNewSessionAgentInputExtraActionChips>[0]['onInitialTriggersChange'];
     showServerPickerChip: boolean;
@@ -138,6 +142,10 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
     });
     // The sentence names the machine, or says "this machine" while its details are locked or loading; never its id.
     const selectedMachineLabel = getMachineSentenceName(params.selectedMachine);
+    const sessionsOffDescription = selectedMachineReachability === 'reachable'
+        && params.selectedMachineSpawnReadiness?.status === 'roleInactive'
+        ? describeMachineStartUnavailable(params.selectedMachineSpawnReadiness, selectedMachineLabel)
+        : undefined;
     const destination = resolveMachineDestinationPurposeEligibility('session', undefined, params.selectedMachine ?? undefined, scope);
     const nativePresence = params.selectedMachineManagedPresence?.offline;
     const wakeDescription = nativePresence?.state === 'starting' ? nativePresence.word
@@ -184,7 +192,7 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
                 ? selectedMachineKeyPending
                     ? t('errors.machineKeyPending')
                     : t('machineRequester.keyPending', { machine: selectedMachineLabel })
-                : t('newSession.machineOfflineInlineTitle'),
+                : sessionsOffDescription ?? t('newSession.machineOfflineInlineTitle'),
             color: params.theme.colors.state.danger.textForeground,
             dotColor: params.theme.colors.state.danger.foreground,
             isPulsing: false,
@@ -201,6 +209,7 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
         selectedMachineMissing,
         selectedMachineReadinessStatus,
         selectedMachineKeyPending,
+        sessionsOffDescription,
         selectedMachineLabel,
         params.theme.colors.state.danger.foreground,
         params.theme.colors.state.danger.textForeground,
@@ -210,11 +219,18 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
     ]);
 
 
+    const { composerRef } = params;
     const handleAppendLinkedPath = React.useCallback((path: string) => {
-        const base = params.promptStore.getPrompt();
-        const spacer = base.length === 0 || base.endsWith(' ') || base.endsWith('\n') ? '' : ' ';
-        params.setSessionPrompt(`${base}${spacer}@${path} `);
-    }, [params.promptStore, params.setSessionPrompt]);
+        const snapshot = readComposerPresentationSnapshot(composerRef);
+        if (!snapshot) return;
+        applyComposerPresentationTransaction({
+            ref: composerRef,
+            transaction: {
+                expectedRevision: snapshot.revision,
+                operations: buildFileReferenceOperation(path, snapshot, { kind: 'offset', offset: snapshot.text.length }),
+            },
+        });
+    }, [composerRef]);
 
     const linkFileChip = React.useMemo<AgentInputExtraActionChip>(() => {
         return createNewSessionLinkedFilesActionChip({
@@ -254,14 +270,12 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
         router: params.router,
     });
 
-    const actionDraftAccountScope = useActiveServerAccountScope();
     const openExecutionRunDraft = useOpenExecutionRunLauncherDraft();
     const handleActionShortcutPress = React.useCallback((actionId: ActionId) => {
         const instructions = params.promptStore.getPrompt();
         params.handleCreateSession({
             initialMessage: 'skip',
-            afterCreated: async ({ sessionId }) => {
-                if (!actionDraftAccountScope || actionDraftAccountScope.serverId !== params.targetServerId) return;
+            afterCreated: async ({ sessionId, sessionTarget }) => {
                 const input = buildExecutionRunActionDraftInputForUi({
                     actionId,
                     sessionId,
@@ -269,10 +283,10 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
                     defaultBackendId: params.agentType,
                     instructions,
                 });
-                openExecutionRunDraft({ scope: actionDraftAccountScope, sessionId, actionId, input });
+                await openExecutionRunDraft({ scope: sessionTarget, sessionId, actionId, input });
             },
         });
-    }, [actionDraftAccountScope, openExecutionRunDraft, params.agentType, params.backendTarget, params.handleCreateSession, params.promptStore, params.targetServerId]);
+    }, [openExecutionRunDraft, params.agentType, params.backendTarget, params.handleCreateSession, params.promptStore]);
 
     const agentInputExtraActionChips = useNewSessionAgentInputExtraActionChips({
         staticAgentId: params.staticAgentId,
@@ -286,6 +300,7 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
         showInitialTriggers: params.showInitialTriggers,
         // A computer that starts the Session without the person's sign-in can't save its automations with it.
         thisSessionTriggersUnavailable: params.selectedMachine?.access?.sessionStart === 'scoped',
+        initialTriggerRunsOn: params.initialTriggerRunsOn,
         initialTriggers: params.initialTriggers,
         onInitialTriggersChange: params.onInitialTriggersChange,
         checkoutActionChip,

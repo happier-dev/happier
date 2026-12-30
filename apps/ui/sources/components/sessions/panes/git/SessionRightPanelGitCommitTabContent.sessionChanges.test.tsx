@@ -1,5 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { ScmDiffSummaryResultListResponseSchema, ScmDiffSummaryResultSchema, type ScmDiffSummaryResult } from '@happier-dev/protocol/scm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { installSessionGitPaneCommonModuleMocks } from './sessionGitPaneTestHelpers';
 
@@ -15,9 +17,24 @@ import type { SessionRightPanelGitCommitTabProps } from './SessionRightPanelGitC
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 installSessionGitPaneCommonModuleMocks({ storage: async (original) => original() });
 await prepareSessionPaneRuntimeForTests();
-const runtime = installSessionPaneRuntimeTestHarness();
+let savedProposal: ScmDiffSummaryResult | undefined;
+const runtime = installSessionPaneRuntimeTestHarness({
+    rpc: async (method) => {
+        if (method === RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_LIST) {
+            const saved = savedProposal;
+            const comparison = saved?.output.comparison;
+            return ScmDiffSummaryResultListResponseSchema.parse({ success: true,
+                results: saved && comparison ? [{ cwd: '/tmp/repo', sessionId: 's1', resultId: saved.resultId,
+                    revision: saved.revision, comparisonId: comparison.id, source: comparison.source, bytes: 100, updatedAtMs: 1 }] : [],
+                count: saved ? 1 : 0, bytes: saved ? 100 : 0 });
+        }
+        if (method === RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_READ) return { success: true, result: savedProposal };
+        return undefined;
+    },
+});
 
 beforeEach(() => {
+    savedProposal = undefined;
     storage.getState().applySessions([createSessionFixture({ id: 's1', serverId: runtime.serverId,
         metadata: { path: '/tmp/repo', machineId: 'machine-1', host: 'tester.local' },
     })]);
@@ -95,6 +112,52 @@ describe('SessionRightPanelGitCommitTabContent', () => {
         expect(screen.getTextContent()).toContain('a.ts');
     });
 
+    it('opens Review on the scope the button stands beside', async () => {
+        seedTurn(['src/a.ts']);
+        const { screen, scope, input } = await mount();
+        await screen.pressByTestIdAsync('session-rightpanel-git-open-review');
+        expect(input.onOpenReviewAllChanges).toHaveBeenLastCalledWith({ kind: 'workingTree' });
+        await scope('turn');
+        await screen.pressByTestIdAsync('session-rightpanel-git-open-review');
+        expect(input.onOpenReviewAllChanges).toHaveBeenLastCalledWith({ kind: 'turnCheckpoint', turnId: 'turn_1' });
+    });
+
+    it('opens Review with the selected paths and patch instead of the working tree', async () => {
+        const pickedPatch = {
+            path: 'src/part.ts',
+            patch: 'diff --git a/src/part.ts b/src/part.ts\n--- a/src/part.ts\n+++ b/src/part.ts\n@@ -1 +1 @@\n-before\n+selected\n',
+        };
+        const changes = snapshot(['src/whole.ts', 'src/part.ts', 'src/new-name.ts', 'src/unselected.ts']);
+        const { screen, scope, input } = await mount({
+            scmSnapshot: { ...changes, entries: changes.entries.map(entry => entry.path === 'src/new-name.ts'
+                ? { ...entry, kind: 'renamed', previousPath: 'src/old-name.ts' } : entry) },
+            commitSelectionUiEnabled: true,
+            commitSelectionPaths: ['src/whole.ts', 'src/new-name.ts'],
+            commitSelectionPatches: [pickedPatch],
+        });
+        await scope('selected');
+        await screen.pressByTestIdAsync('session-rightpanel-git-open-review');
+        expect(input.onOpenReviewAllChanges).toHaveBeenLastCalledWith({
+            kind: 'workingTree',
+            area: 'included',
+            commitSelection: { paths: ['src/new-name.ts', 'src/old-name.ts', 'src/whole.ts'], patches: [pickedPatch] },
+        });
+    });
+
+    it('selects only the Git index when the commit strategy uses staging', async () => {
+        const changes = snapshot(['src/staged.ts', 'src/unstaged.ts']);
+        const { screen, scope, input } = await mount({
+            scmSnapshot: { ...changes, entries: changes.entries.map(entry => entry.path === 'src/staged.ts'
+                ? { ...entry, hasIncludedDelta: true, hasPendingDelta: false }
+                : entry) },
+            scmCommitStrategy: 'git_staging',
+            commitSelectionUiEnabled: true,
+        });
+        await scope('selected');
+        await screen.pressByTestIdAsync('session-rightpanel-git-open-review');
+        expect(input.onOpenReviewAllChanges).toHaveBeenLastCalledWith({ kind: 'workingTree', area: 'included' });
+    });
+
     it('falls back to repository view when no provider changes can be displayed in a scoped view', async () => {
         seedTurn([]);
         const { tab, scope } = await mount();
@@ -129,6 +192,55 @@ describe('SessionRightPanelGitCommitTabContent', () => {
         expect(tab().changedFilesViewMode).toBe('turn');
         await scope('repository');
         expect(tab().changedFilesViewMode).toBe('repository');
+    });
+
+    it('restores ordinary commit controls after a selected proposal completes with a file left out', async () => {
+        const { SPECIMEN_COMPARISON } = await import('@/components/dev/changes/walkthroughSpecimenFixture');
+        const { handleEphemeralSocketUpdate } = await import('@/sync/engine/socket/socket');
+        const files = [SPECIMEN_COMPARISON.inventory.files[0]!, SPECIMEN_COMPARISON.inventory.files.at(-1)!];
+        const comparisonId = 'c'.repeat(64);
+        const head = 'a'.repeat(40);
+        const changeRefs = files[0]!.occurrences.map(change => change.id);
+        const leftOutChangeRefs = files[1]!.occurrences.map(change => change.id);
+        const plan = { groups: [{ id: 'g1', message: 'One commit', rationale: '', changeRefs }], leftOutChangeRefs };
+        const proposalAt = (revision: number, complete: boolean) => ScmDiffSummaryResultSchema.parse({
+            resultId: 'proposal-result', revision, canUndo: false,
+            application: { acceptedRevision: 1,
+                acceptance: { comparisonId, repositoryRootPath: '/tmp/repo', expectedHeadOid: head, expectedRef: 'refs/heads/main', ...plan },
+                status: complete ? 'complete' : 'applying',
+                steps: complete ? [{ groupId: 'g1', state: 'published', commitSha: 'b'.repeat(40) }] : [{ groupId: 'g1', state: 'writing' }],
+                nextGroupIndex: complete ? 1 : 0, stopAfterCurrent: false },
+            output: { success: true, resultId: 'proposal-result', revision, sourceKey: comparisonId,
+                metadata: { sourceKey: comparisonId, source: { kind: 'workingTree' } }, requestedOutputs: ['commitPlan'],
+                comparison: { id: comparisonId, source: { kind: 'workingTree' }, repository: { rootPath: '/tmp/repo' },
+                    endpoints: { before: head }, commitTarget: { headOid: head, ref: 'refs/heads/main' },
+                    inventory: { state: 'complete', files, reasons: [] } },
+                outputs: { commitPlan: { state: 'complete', value: plan } },
+                analysis: { suppliedChangeRefs: [...changeRefs, ...leftOutChangeRefs],
+                    analysedChangeRefs: [...changeRefs, ...leftOutChangeRefs], remainingChangeRefs: [] } },
+        });
+        savedProposal = proposalAt(1, false);
+        const onCommitFromMessage = vi.fn(async () => ({ ok: false }));
+        const { screen, input, SessionRightPanelGitCommitTabContent } = await mount({
+            scmSnapshot: snapshot(files.map(file => file.path)), commitDraftMessage: 'Commit remaining change',
+            commitSelectionUiEnabled: true, onOpenCommitPlan: vi.fn(), onCommitFromMessage,
+        });
+        await vi.waitFor(() => expect(screen.findByTestId('git-proposed-commit:g1')).toBeTruthy());
+        await screen.pressByTestIdAsync('git-proposed-commit:g1');
+        expect(screen.findByTestId('git-proposed-commit-open')).toBeTruthy();
+        expect(screen.findByTestId('scm-commit-submit')).toBeNull();
+
+        savedProposal = proposalAt(2, true);
+        await screen.update(<SessionRightPanelGitCommitTabContent {...input} scmSnapshot={snapshot([files[1]!.path])} />);
+        await act(async () => handleEphemeralSocketUpdate({ sourceServerId: runtime.serverId,
+            update: { type: 'scm-diff-summary-result-updated', machineId: 'machine-1', resultId: 'proposal-result', revision: 2 },
+            addActivityUpdate: () => {}, addMachineActivityUpdate: () => {},
+            getSessionEncryption: () => null, getSession: () => undefined, applyMessages: () => {},
+        }));
+        await vi.waitFor(() => expect(screen.findByTestId('git-proposed-commits')).toBeNull());
+        expect(screen.findHostByTestId('scm-commit-selection-toggle-yarn.lock')).toBeTruthy();
+        await screen.pressByTestIdAsync('scm-commit-submit');
+        expect(onCommitFromMessage).toHaveBeenCalledWith('Commit remaining change');
     });
 
     it('shows every row its commit checkbox as soon as commit selection is available', async () => {

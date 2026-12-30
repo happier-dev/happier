@@ -34,8 +34,7 @@ import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plu
 import { createPluginSkillSourceIdentityPublication, EMPTY_PLUGIN_SKILL_SOURCE_IDENTITY, type PluginSkillSourceIdentity } from './pluginSkillSourceIdentity';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isArtifactInventoryLoaded } from '@/sync/domains/artifacts/artifactInventory';
-import { resolveSkillReachV1 } from '@happier-dev/protocol/prompts/library/skills/firstPartySkillsV1';
-import { useSkillFeatureEnabled } from './useSkillFeatureEnabled';
+import { filterAvailableSkillLibraryItems, useSkillFeatureEnabled } from './useSkillFeatureEnabled';
 import { readSkillRegistryMembershipV1 } from '@happier-dev/protocol/prompts/library/skills/skillActionOperations';
 import { withUiPromptLibraryArtifactStore } from '@/sync/ops/promptLibrary/promptLibraryArtifactStore';
 
@@ -357,6 +356,7 @@ export function useSkillsLibrary(
   // membership and revisions; unknown membership is distinct from an empty inventory.
   const completedRead = React.useRef<Readonly<{ observationKey: string; unreadableSourceCount: number;
     sourceRevisions: readonly string[]; pluginRevision: PluginSkillSourceIdentity }> | null>(null);
+  const readHeldSnapshot = () => scopeKey && selectedIds === undefined ? (lastKnown.get(scopeKey) ?? null) : null;
   const [state, setState] = React.useState<{
     scopeKey: string | null;
     snapshot: Snapshot | null;
@@ -364,7 +364,7 @@ export function useSkillsLibrary(
     errorCode: string | null;
   }>(() => ({
     scopeKey,
-    snapshot: scopeKey && selectedIds === undefined ? (lastKnown.get(scopeKey) ?? null) : null,
+    snapshot: readHeldSnapshot(),
     status: 'loading',
     errorCode: null,
   }));
@@ -429,10 +429,12 @@ export function useSkillsLibrary(
       }
     }
     const controller = new AbortController();
+    const scopeSnapshot = readHeldSnapshot();
+    const snapshotForScope = (prev: typeof state) => prev.scopeKey === scopeKey ? prev.snapshot : scopeSnapshot;
     setState((prev) =>
       prev.scopeKey === scopeKey && prev.status === 'loading'
         ? prev
-        : { ...prev, scopeKey, status: 'loading' },
+        : { scopeKey, snapshot: snapshotForScope(prev), status: 'loading', errorCode: null },
     );
     void (async () => {
       try {
@@ -441,8 +443,8 @@ export function useSkillsLibrary(
         if (controller.signal.aborted) return;
         if (!result.ok) {
           setState((prev) => ({
-            ...prev,
             scopeKey,
+            snapshot: snapshotForScope(prev),
             status: 'unavailable',
             errorCode: result.errorCode ?? 'library_unavailable',
           }));
@@ -502,8 +504,8 @@ export function useSkillsLibrary(
             ? error.code
             : 'library_unavailable';
         setState((prev) => ({
-          ...prev,
           scopeKey,
+          snapshot: snapshotForScope(prev),
           status: 'unavailable',
           errorCode: code,
         }));
@@ -515,9 +517,7 @@ export function useSkillsLibrary(
   const snapshot =
     state.scopeKey === scopeKey
       ? state.snapshot
-      : scopeKey && selectedIds === undefined
-        ? (lastKnown.get(scopeKey) ?? null)
-        : null;
+      : readHeldSnapshot();
   const placedItems = React.useMemo(() => {
     if (!snapshot) return emptyItems;
     if (!folders) return snapshot.items;
@@ -549,9 +549,8 @@ export function useSkillsLibrary(
     () => projectDisplayedSkillLibraryItems(placedItems, rules, usage),
     [placedItems, rules, usage],
   );
-  const availableItems = React.useMemo(() => displayedItems.filter(item => resolveSkillReachV1(item.skillId, [], {
-    machineId: '', machinePlatform: null, directory: null, projectKey: null, agentId: null }, isFeatureEnabled).available),
-  [displayedItems, isFeatureEnabled]);
+  const availableItems = React.useMemo(() => filterAvailableSkillLibraryItems(displayedItems, isFeatureEnabled),
+    [displayedItems, isFeatureEnabled]);
   const status: SkillsLibraryStatus =
     rulesError !== null
       ? 'unavailable'
@@ -562,7 +561,7 @@ export function useSkillsLibrary(
   const errorCode =
     rulesError !== null
       ? rulesError
-      : state.errorCode;
+      : state.scopeKey === scopeKey ? state.errorCode : null;
   return React.useMemo(
     () => ({
       scope,

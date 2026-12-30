@@ -5,6 +5,7 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -104,6 +105,54 @@ describe('CLI machine Processes Action transport', () => {
     } }));
   });
   afterEach(() => { releaseHome(); vi.restoreAllMocks(); });
+
+  it.each([
+    { reader: 'full census', publicationReads: ['/v1/machines'] },
+    { reader: 'injected reader', publicationReads: ['/v1/machines', '/v1/machines/selected', '/v1/machines/away'] },
+  ])('uses the $reader for Fleet Vitals and keeps offline attention', async ({ reader, publicationReads: expectedReads }) => {
+    const attention = { level: 'look', reasons: [] };
+    const publication = (id: string, active: boolean) => MachinePublishedRowV1Schema.parse({
+      id, kind: 'persistent', active, revokedAt: null, replacedByMachineId: null,
+      storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+      metadata: encodePlainMachineStoredContent({ host: id, platform: 'linux', happyCliVersion: '0.3.0',
+        homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' }), metadataVersion: 1,
+      daemonState: encodePlainMachineStoredContent({ status: 'running', resources: { v: 1,
+        vitals: { state: 'reporting' }, host: { logicalCores: 4, memoryTotalBytes: 4096, bootedAt: 1 }, attention } }), daemonStateVersion: 1,
+    });
+    const rows = [publication('selected', true), publication('away', false)];
+    const http = vi.mocked(axios.get);
+    const defaultGet = http.getMockImplementation()!;
+    const publicationReads: string[] = [];
+    http.mockImplementation(async (url, config) => {
+      const { pathname: path, searchParams } = new URL(axios.getUri({ ...config, url }));
+      if (path === '/v1/machines') {
+        publicationReads.push(path);
+        return { status: 200, data: rows.map(row => !row.active && searchParams.get('daemonStateScope') === 'active'
+          ? { ...row, daemonState: null } : row) };
+      }
+      const row = rows.find(row => path === `/v1/machines/${row.id}`);
+      if (row) {
+        if (AxiosHeaders.from(config?.headers as AxiosHeaders | undefined).get('Accept') !== MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1) {
+          publicationReads.push(path);
+        }
+        return { status: 200, data: { machine: row } };
+      }
+      return defaultGet(url, config);
+    });
+    responses.push({ state: 'reporting', sample: null, series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } });
+
+    const api = reader === 'injected reader' ? await (await import('@/api/api')).ApiClient.create(credentials) : null;
+    const executor = createCliActionExecutor({
+      ...params,
+      ...(api ? { readOwnedMachine: (machineId, options) => api.getMachine(machineId, options) } : {}),
+    });
+    await expect(executor.execute('machines.vitals.summaries.list', {}, context)).resolves.toMatchObject({ ok: true, result: [
+      { machineId: 'selected', name: 'selected', state: 'reporting' },
+      { machineId: 'away', name: 'away', state: 'offline', attention },
+    ] });
+    expect(requests.map(request => request.method)).toEqual([`selected:${RPC_METHODS.MACHINES_VITALS_GET}`]);
+    expect(publicationReads.sort()).toEqual(expectedReads.toSorted());
+  });
 
   it.each([
     ['machines.reachability.inspect', {}],

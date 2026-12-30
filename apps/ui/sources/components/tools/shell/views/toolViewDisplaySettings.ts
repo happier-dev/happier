@@ -1,6 +1,7 @@
 import type { Settings } from '@/sync/domains/settings/settings';
 import { useSetting } from '@/sync/domains/state/storage';
-import { useTranscriptSetting } from '@/components/sessions/transcript/density/useTranscriptDensity';
+import { useTranscriptDensity } from '@/components/sessions/transcript/density/useTranscriptDensity';
+import { applyTranscriptDensityOverlay } from '@/sync/domains/settings/transcriptDensity';
 
 /**
  * The account settings that decide how a tool call looks in the transcript (card and feed row). The
@@ -21,12 +22,21 @@ export type ToolViewDisplaySettings = Readonly<Pick<Settings,
 /** What a tool card reads; the feed row also reads `toolViewTimelineFeedDefaultExpanded`. */
 export type ToolCardDisplaySettings = Omit<ToolViewDisplaySettings, 'toolViewTimelineFeedDefaultExpanded'>;
 
+export function useToolCollapsedDetailSettings() {
+    const density = useTranscriptDensity();
+    const defaultLevel = useSetting('toolViewDetailLevelDefault');
+    const localControlLevel = useSetting('toolViewDetailLevelDefaultLocalControl');
+    const perToolLevels = useSetting('toolViewDetailLevelByToolName');
+    return {
+        toolViewDetailLevelDefault: applyTranscriptDensityOverlay('toolViewDetailLevelDefault', defaultLevel, density),
+        toolViewDetailLevelDefaultLocalControl: applyTranscriptDensityOverlay('toolViewDetailLevelDefaultLocalControl', localControlLevel, density),
+        toolViewDetailLevelByToolName: applyTranscriptDensityOverlay('toolViewDetailLevelByToolName', perToolLevels, density),
+    };
+}
+
 export function useToolCardDisplaySettings(): ToolCardDisplaySettings {
     return {
-        // Read through this device's transcript density (#996): Compact draws each call at its title.
-        toolViewDetailLevelDefault: useTranscriptSetting('toolViewDetailLevelDefault'),
-        toolViewDetailLevelDefaultLocalControl: useSetting('toolViewDetailLevelDefaultLocalControl'),
-        toolViewDetailLevelByToolName: useSetting('toolViewDetailLevelByToolName'),
+        ...useToolCollapsedDetailSettings(),
         toolViewExpandedDetailLevelDefault: useSetting('toolViewExpandedDetailLevelDefault'),
         toolViewExpandedDetailLevelByToolName: useSetting('toolViewExpandedDetailLevelByToolName'),
         toolViewTapAction: useSetting('toolViewTapAction'),

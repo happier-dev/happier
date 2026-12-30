@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -69,7 +70,20 @@ async function createFixtureRepository(t) {
   git('tag', 'server-v0.2.29-preview.1');
   git('checkout', '--quiet', '--detach', baseline);
 
-  return { git, write, setVersion, addMigration, commit, run, baseline };
+  const released = Object.fromEntries(['20250101000000_init', '20250601000000_released'].map(
+    (name) => [name, createHash('sha256').update(`-- ${name}\n`).digest('hex')],
+  ));
+  const setReleasedFixture = (overrides = {}) => write('apps/server/scripts/migrationsConsistency.released.json',
+    JSON.stringify({
+      tag: 'server-v0.2.28',
+      commit: baseline,
+      providers: { postgres: released, sqlite: released, mysql: released },
+      ...overrides,
+    }),
+  );
+  await setReleasedFixture();
+
+  return { git, setVersion, addMigration, commit, run, setReleasedFixture, released };
 }
 
 test('admits the D412 provider-specific consolidation counts', async (t) => {
@@ -111,9 +125,43 @@ test('server migration consolidation refuses a 0.3 release that changes a migrat
   assert.match(refused.stderr, /0\.2 migrations are never changed/);
 });
 
+test('server migration consolidation refuses a stale released fixture at the candidate ref', async (t) => {
+  const repo = await createFixtureRepository(t);
+  await repo.setVersion('0.3.0');
+  const initial = { '20250101000000_init': repo.released['20250101000000_init'] };
+  await repo.setReleasedFixture({
+    tag: 'server-v0.2.9',
+    commit: repo.git('rev-parse', 'server-v0.2.9'),
+    providers: { postgres: initial, sqlite: initial, mysql: initial },
+  });
+  const candidate = repo.commit('0.3 with a stale released fixture');
+  await repo.setReleasedFixture();
+
+  const refused = repo.run(candidate);
+  assert.equal(refused.status, 1, refused.stdout);
+  assert.match(refused.stderr, /server-v0\.2\.9\b.*server-v0\.2\.28\b/);
+  assert.match(refused.stderr, /apps\/server\/scripts\/migrationsConsistency\.spec\.ts/);
+});
+
+test('server migration consolidation refuses different fixture folders for the current tag', async (t) => {
+  const repo = await createFixtureRepository(t);
+  await repo.setVersion('0.3.0');
+  const sqlite = {
+    '20250101000000_init': repo.released['20250101000000_init'],
+    '20250701000000_preview_only': repo.released['20250601000000_released'],
+  };
+  await repo.setReleasedFixture({ providers: { postgres: repo.released, sqlite, mysql: repo.released } });
+
+  const refused = repo.run(repo.commit('0.3 with a wrong released SQLite migration name'));
+  assert.equal(refused.status, 1, refused.stdout);
+  assert.match(refused.stderr, /sqlite.*server-v0\.2\.28/);
+  assert.match(refused.stderr, /apps\/server\/scripts\/migrationsConsistency\.spec\.ts/);
+});
+
 test('server migration consolidation leaves 0.2 releases unaffected', async (t) => {
   const repo = await createFixtureRepository(t);
   await repo.setVersion('0.2.29');
+  await repo.setReleasedFixture({ tag: 'server-v0.2.9' });
   for (const directory of SERVER_MIGRATION_DIRECTORIES) {
     await repo.addMigration(directory, '20261214000000_a');
     await repo.addMigration(directory, '20261215000000_b');

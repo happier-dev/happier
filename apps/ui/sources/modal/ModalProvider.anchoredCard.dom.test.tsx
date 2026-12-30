@@ -35,6 +35,7 @@ const { ChartTooltip } = await import('@/components/ui/charts/ChartTooltip');
 const { SelectionListFilterChip } = await import('@/components/ui/selectionList/SelectionListFilterChips');
 const { BoardSettingsButton } = await import('@/components/boards/header/BoardSettingsPopover');
 const { createWorkBoardV1 } = await import('@happier-dev/protocol/boards/workBoardV1');
+const { presentShareSheet } = await import('@/components/sharing/presentShareSheet');
 
 it.each(['cancel', 'confirm'] as const)('settles Board deletion from its real confirmation (%s, J-B19)', async decision => {
     const container = document.createElement('div');
@@ -841,6 +842,31 @@ it('suspends an open plugin sheet with its retained tab and restores the same dr
         expect(draft()?.value).toBe('https://draft.example');
         expect(onOpenChange).not.toHaveBeenCalled();
     } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+it('draws the arrow of a share sheet to the control it hangs from, and none without a control', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const Body = () => <span data-testid="share-body">People</span>;
+    const arrow = () => document.querySelector<HTMLElement>('[data-testid="floating-overlay-arrow"]');
+    try {
+        await act(async () => root.render(<ModalProvider><span /></ModalProvider>));
+        const present = (anchor?: Parameters<typeof presentShareSheet>[0]['anchor']) => act(async () => {
+            presentShareSheet({ component: Body, props: {}, title: 'Share', testID: 'share', ...(anchor ? { anchor } : {}) });
+        });
+        await present({ kind: 'rect', rect: { left: 600, top: 20, width: 90, height: 32 } });
+        await vi.waitFor(() => expect(arrow()).not.toBeNull());
+        expect(document.querySelector('[data-testid="share-body"]')).not.toBeNull();
+        await act(async () => Modal.hideAll());
+        await present();
+        await vi.waitFor(() => expect(document.querySelector('[data-testid="share-body"]')).not.toBeNull());
+        await vi.waitFor(() => expect(arrow()).toBeNull());
+    } finally {
+        await act(async () => { Modal.hideAll(); });
         await act(async () => root.unmount());
         container.remove();
     }

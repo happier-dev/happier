@@ -10,6 +10,9 @@ import { createDeferred, createSessionFixture } from '@/dev/testkit';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { readSafeVoiceRuntimeFailureFacts } from '@/voice/runtime/voiceRuntimeFailureCode';
+import { storage } from '@/sync/domains/state/storage';
+import { readLocalConversationVoiceSettings, writeLocalConversationVoiceSettings } from '@/sync/domains/settings/voiceSettings';
+import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
 import {
     readVoiceAgentActionEffectId,
     type VoiceAgentAcceptedOutputV1,
@@ -57,6 +60,31 @@ beforeEach(async () => {
 afterAll(() => network.dispose());
 
 describe('streamVoiceAgentTurn', () => {
+    it.each([256, 512])('reads a turn using the protocol page size with saved preference %i', async savedMaxEvents => {
+        const settings = storage.getState().settings;
+        const voice = settings.voice;
+        const config = readLocalConversationVoiceSettings(voice);
+        storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({ voice: writeLocalConversationVoiceSettings(voice, {
+            ...config, streaming: { ...config.streaming, turnReadMaxEvents: savedMaxEvents },
+        }) }, settings));
+        const client = serveVoiceStream({
+            start: async () => ({ streamId: 'page-size-stream' }),
+            read: async request => {
+                expect(request.maxEvents).toBe(256);
+                return { streamId: 'page-size-stream', events: [{ t: 'done', assistantText: 'Complete.' }],
+                    nextCursor: 1, done: true };
+            },
+            cancel: async () => ({ ok: true }),
+        });
+        try {
+            await expect(streamVoiceAgentTurn({ sessionId: 'sys_voice',
+                handle: { client, voiceAgentId: 'run', rpcSessionId: 'sys_voice' },
+                userText: 'hello', displayUserText: 'hello' })).resolves.toMatchObject({ assistantText: 'Complete.' });
+        } finally {
+            storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({ voice }, storage.getState().settings));
+        }
+    });
+
     it('retains the native HTTP status and redacted vendor message through the Voice failure', async () => {
         const failureCause = { code: 'codex_app_server_turn_failed', phase: 'turn',
             failureReason: 'unclassified_provider_error', httpStatus: 429,
@@ -258,7 +286,7 @@ describe('streamVoiceAgentTurn', () => {
                     streamId: 'stream-1',
                     events: [
                         { t: 'delta' as const, textDelta: 'Hello ' },
-                        { t: 'done' as const, assistantText: 'Hello world', actions: [{ t: 'sendSessionMessage', args: { message: 'Do it' } }] },
+                        { t: 'done' as const, assistantText: 'Hello world', actions: [{ t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Do it' } }] },
                     ],
                     nextCursor: 2,
                     done: true,
@@ -276,13 +304,13 @@ describe('streamVoiceAgentTurn', () => {
             'speech_segment', 'side_effect', 'turn_final',
         ]);
         expect(onOutputEvent.mock.calls.map(([output]) => output.event.seq)).toEqual([0, 1, 2]);
-        expect(result.actions).toEqual([{ t: 'sendSessionMessage', args: { message: 'Do it' } }]);
+        expect(result.actions).toEqual([{ t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Do it' } }]);
         expect(readVoiceAgentActionEffectId(result.actions[0])).toBe('stream-1:legacy:1:0');
     });
 
     it('returns and publishes a replayed stable side effect only once', async () => {
         const onOutputEvent = vi.fn(async (_output: VoiceAgentAcceptedOutputV1) => {});
-        const action = { t: 'sendSessionMessage' as const, args: { message: 'Do it once' } };
+        const action = { t: 'sendSessionMessage' as const, args: { sessionTitle: null, message: 'Do it once' } };
         const handle = {
             transcriptEpoch: 0,
             backend: 'daemon',
@@ -334,7 +362,7 @@ describe('streamVoiceAgentTurn', () => {
                                 turnId: 'stream-replay',
                                 seq: 2,
                                 effectId: 'effect-late',
-                                action: { t: 'sendSessionMessage', args: { message: 'Too late' } },
+                                action: { t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Too late' } },
                             },
                         },
                     ],

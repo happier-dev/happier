@@ -18,6 +18,7 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useMachineListForServer } from '@/sync/store/hooks';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { WorkflowStartRefusal } from '@/components/workflows/run/WorkflowStartRefusal';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { t } from '@/text';
 import { deploymentSheetStyles, showDeploymentSheet } from './deploymentSheet';
@@ -148,6 +149,7 @@ export function DeploymentMoveSheet(props: DeploymentMoveSheetInput & CustomModa
                 <Item testID="project-deployments.move.stateless" title={t('projects.deployments.move.stateless')}
                     disabled={busy} rightElement={<Switch value={stateless} onValueChange={setStateless} disabled={busy} />} />
             </ItemGroup>
+            <WorkflowStartRefusal refusal={move.refusal} testID="project-deployments.move.refused" />
             {props.setChrome ? null : footer}
         </View>
     </ListPresentationProvider>;

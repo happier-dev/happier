@@ -85,6 +85,24 @@ vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
 }));
 
 vi.mock('@expo/vector-icons', async () => createExpoVectorIconsMock());
+vi.mock('@shopify/react-native-skia', async () => (await import('@/dev/testkit/mocks/reactNativeSkia')).createReactNativeSkiaMock());
+vi.mock('@/components/ui/popover', async (importOriginal) => (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
+vi.mock('@/components/sessions/bots/face/BotFaceRasterView', async () => import('@/components/sessions/bots/face/BotFaceRasterView.web'));
+
+const saveBotFace = vi.hoisted(() => vi.fn(async (_input: unknown) => ({ ok: true as const, result: {} })));
+vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>();
+    return {
+        ...actual,
+        createFrontDoorActionExecute: (...options: Parameters<typeof actual.createFrontDoorActionExecute>) => {
+            const execute = actual.createFrontDoorActionExecute(...options);
+            return Object.assign(
+                (...args: Parameters<typeof execute>) => args[0] === 'session.bot.face.set' ? saveBotFace(args[1]) : execute(...args),
+                execute,
+            );
+        },
+    };
+});
 
 vi.mock('@/components/ui/avatar/Avatar', () => ({
     Avatar: (props: any) => React.createElement('Avatar', props),
@@ -110,6 +128,7 @@ describe('SessionPaneHeader', () => {
     afterEach(async () => {
         await standardCleanup();
         resetTranscriptCommonModuleMockState();
+        saveBotFace.mockClear();
         storage.setState(storage.getInitialState(), true);
         platformState.os = 'ios';
         safeAreaState.insets.top = 0;
@@ -120,7 +139,7 @@ describe('SessionPaneHeader', () => {
     // nothing rather than quietly falling back to the avatar, which would override a choice already made.
     async function renderWithIdentity(
         mode: 'avatar' | 'agentLogo' | 'none',
-        props: Pick<React.ComponentProps<typeof SessionPaneHeader>, 'avatarId' | 'agentIdentity'> = {
+        props: Omit<React.ComponentProps<typeof SessionPaneHeader>, 'title'> = {
             avatarId: 'avatar-1',
             agentIdentity: React.createElement('AgentIdentityFixture', { testID: 'fixture-agent-identity' }),
         },
@@ -166,6 +185,36 @@ describe('SessionPaneHeader', () => {
         expect(screen.findAllByTestId('session-header-avatar')).toHaveLength(0);
     });
 
+    it.each(['avatar', 'agentLogo', 'none'] as const)('opens one face chooser from Wear with the %s identity', async (mode) => {
+        const { requestBotFaceWear } = await import('@/components/sessions/bots/botFaceWearIntent');
+        const sessionId = `wear-${mode}`;
+        const face = { style: 'pixel' as const, seed: sessionId };
+        const pet = { kind: 'builtIn' as const, petId: 'milo' };
+        const screen = await renderWithIdentity(mode, {
+            botFace: { seed: sessionId, face },
+            editBotFace: { sessionId, serverId: 'server-a' },
+            agentIdentity: React.createElement('AgentIdentityFixture', { testID: 'fixture-agent-identity' }),
+        });
+        expect(screen.findHostByTestId('bot-face-picker')).toBeNull();
+        await act(async () => { requestBotFaceWear(sessionId, pet); });
+
+        const picker = screen.findHostByTestId('bot-face-picker');
+        expect(picker).not.toBeNull();
+        expect(screen.root.findAllByType(picker!.type).filter(node => node.props.testID === 'bot-face-picker')).toHaveLength(1);
+        expect(saveBotFace).toHaveBeenCalledExactlyOnceWith({ sessionId, face: { ...face, pet } });
+        expect(Boolean(screen.findHostByTestId('bot-face-mark'))).toBe(mode === 'avatar');
+        expect(Boolean(screen.findByTestId('fixture-agent-identity'))).toBe(mode === 'agentLogo');
+        expect(storage.getState().settings.sessionHeaderIdentityDisplay).toBe(mode);
+    });
+
+    it('does not open a face chooser from Wear for a read-only header', async () => {
+        const { requestBotFaceWear } = await import('@/components/sessions/bots/botFaceWearIntent');
+        const screen = await renderWithIdentity('none', { botFace: { seed: 'wear-read-only', face: null } });
+        await act(async () => { requestBotFaceWear('wear-read-only', { kind: 'builtIn', petId: 'milo' }); });
+        expect(screen.findHostByTestId('bot-face-picker')).toBeNull();
+        expect(saveBotFace).not.toHaveBeenCalled();
+    });
+
     it('puts the role chip on the facts line, compact while the band runs short', async () => {
         // The title row holds the mark and the title only; the role is a badge on the line beneath (owner, 2026-12-01).
         // A role chip cut to "O…" reads broken: when the band compacts its controls, the chip is its mark.
@@ -207,6 +256,33 @@ describe('SessionPaneHeader', () => {
         expect(screen.getTextContent()).not.toContain('2 need you');
         await layout('session-header.root', 900);
         expect(screen.getTextContent()).toContain('2 need you');
+    });
+
+    it('restores Follow when the guest pill leaves at the same header width', async () => {
+        const { useDetailsTabHeaderActionsCompact } = await import('@/components/appShell/panes/details/header/DetailsTabHeader');
+        function Controls({ showGuest }: { showGuest: boolean }) {
+            const compact = useDetailsTabHeaderActionsCompact();
+            return <>
+                {showGuest ? React.createElement('Text', null, 'Guest') : null}
+                {!compact ? React.createElement('Text', null, 'Follow') : null}
+            </>;
+        }
+        const header = (showGuest: boolean) => <SessionPaneHeader title="Fix settings modal remount" rightElement={<Controls showGuest={showGuest} />} />;
+        const screen = await renderScreen(header(true));
+        const layout = async (testID: string, width: number) => {
+            await act(async () => {
+                screen.findHostByTestId(testID)!.props.onLayout?.({ nativeEvent: { layout: { width, height: 20, x: 0, y: 0 } } });
+            });
+        };
+        await layout('session-header.actions', 180);
+        await layout('session-header.root', 320);
+        await layout('session-header.actions', 120);
+        expect(screen.getTextContent()).not.toContain('Follow');
+
+        await screen.update(header(false));
+        await layout('session-header.actions', 40);
+        await layout('session-header.actions', 100);
+        expect(screen.getTextContent()).toContain('Follow');
     });
 
     it('keeps the storage badge and folds the Agent badge when the header compacts', async () => {
@@ -398,12 +474,12 @@ describe('SessionPaneHeader', () => {
         const { t } = await import('@/text');
         const { withPopoverWebGlobals } = await import('@/dev/testkit');
         const restorePopoverGlobals = withPopoverWebGlobals();
-        try { await withLinkedTaskFixture(async ({ sessionId, serverId, key, pluginId, taskSession, present }) => {
+        try { await withLinkedTaskFixture(async ({ sessionId, serverId, key, pluginId, taskSession, present, setItem }) => {
             const session = createSessionFixture({ id: sessionId, serverId, metadata: { path: '/tmp/invoices', host: 'test-host' } });
             const header = () => resolveSessionViewHeaderProps({
                 isDataReady: true, session, sessionId, paneScopeId: 'pane-1', taskSession,
                 sessionInfoHref: `/session/${sessionId}/info`, sessionRunsHref: `/session/${sessionId}/runs`,
-                sessionAutomationsHref: `/session/${sessionId}/automations`, sessionAutomationsEnabledCount: 0,
+                sessionAutomationsHref: `/session/${sessionId}/automations`,
                 sessionExecutionRunsSupported: false, showAutomations: false, shouldShowSubagentsButton: false,
                 workSummary: { outstanding: 1, needsYou: 1, stalled: 0, sessions: 1, runs: 0 },
                 navigateWithBlurOnWeb: action => action(), handleHeaderExtraItemSelect: () => false,
@@ -448,6 +524,32 @@ describe('SessionPaneHeader', () => {
 
             const phone = await renderMeasured(192);
             try { await expectFolded(phone); } finally { await phone.unmount(); }
+
+            await act(async () => setItem('unrelated', {
+                title: 'Short', category: 'started', linkedSessions: [{ serverId, sessionId }],
+                page: { pageId: 'tasks', subPath: 'selected/other' },
+            }));
+            const afterUnlink = await renderMeasured(192);
+            try {
+                const rows = await openMenuRows(afterUnlink);
+                await vi.waitFor(() => expect(rows().filter(row => row.id.startsWith('header.task:'))).toHaveLength(2));
+                await act(async () => setItem('linked', {
+                    title: 'Reconcile invoices', category: 'started', linkedSessions: [],
+                    page: { pageId: 'tasks', subPath: 'selected/invoices' },
+                }));
+                await vi.waitFor(() => expect(afterUnlink.findByTestId('session-header-task-links')).toBeTruthy());
+                await layout(afterUnlink, 'session-header-task-links', 54);
+                expect(afterUnlink.getTextContent()).toContain('Short');
+                expect(rows().some(row => row.id.startsWith('header.task:'))).toBe(false);
+            } finally {
+                await afterUnlink.unmount();
+                await act(async () => {
+                    setItem('linked', { title: 'Reconcile invoices', category: 'started', linkedSessions: [{ serverId, sessionId }],
+                        page: { pageId: 'tasks', subPath: 'selected/invoices' } });
+                    setItem('unrelated', { title: 'Unrelated task', category: 'started', linkedSessions: [{ serverId, sessionId: 'other-session' }],
+                        page: { pageId: 'tasks', subPath: 'selected/other' } });
+                });
+            }
 
             const wide = await renderMeasured(545);
             try {

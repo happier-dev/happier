@@ -6,10 +6,11 @@ import { devtoProvider } from './providers/devto.js';
 import { facebookProvider, instagramProvider, threadsProvider } from './providers/meta.js';
 import { hostedProviderForSecretPurpose, hostedSecretPurpose, nativeProvider, type NativeSocialProvider } from './providerRegistry.js';
 import { asObject, field, type Transport } from './providers/contract.js';
+import { hasPostContent } from './providers/partRequirements.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
-import { refusal, type Adapter, type Part, type Post, type PublicationAttempt, type PublicationOptions, type Container, asPost } from './providers/contract.js';
+import { refusal, type Adapter, type Part, type Post, type PublicationAttempt, type PublicationOptions, type PublicationResult, type Container, type UnconfirmedPublication, asPost, unconfirmedPublication } from './providers/contract.js';
 
 export { xAdapter } from './providers/x.js';
 export { linkedinAdapter } from './providers/linkedin.js';
@@ -17,7 +18,7 @@ export { BlueskySessions, blueskyAdapter } from './providers/bluesky.js';
 
 export type PublishOutcome =
     | { status: 'published'; posts: Post[] }
-    | { status: 'outcome_unknown'; posts: Post[]; failedIndex: number; profileUrl: string; container?: Container }
+    | (UnconfirmedPublication & { posts: Post[]; failedIndex: number; profileUrl: string; container?: Container })
     | { status: 'partial'; posts: Post[]; failedIndex: number; cause: { code: string; details?: JsonValue } };
 
 export function validateParts(adapter: Adapter, parts: readonly Part[]) {
@@ -28,7 +29,7 @@ export function validateParts(adapter: Adapter, parts: readonly Part[]) {
         adapter.validatePart?.(part);
         if (adapter.countLength(part.text) > constraints.maxLength) throw refusal('too_long');
         const media = part.media ?? [];
-        if (!part.text.trim() && !media.length) throw refusal('invalid_input');
+        if (!hasPostContent(part)) throw refusal('invalid_input');
         if (media.length > constraints.maxImages) throw refusal('media_invalid');
         for (const attachment of media) {
             const video = attachment.type === 'video/mp4';
@@ -48,11 +49,10 @@ export async function lookupPublicationOutcome(adapter: Adapter, container: Cont
     try {
         if (adapter.lookupOutcome) return await adapter.lookupOutcome(container);
         const inspection = await adapter.inspectPublication?.(container);
-        return inspection?.status === 'completed' ? { status: 'published', post: inspection.post } as const
-            : { status: 'outcome_unknown' } as const;
-    } catch {
-        signal?.throwIfAborted();
-        return { status: 'outcome_unknown' } as const;
+        if (inspection?.status === 'completed') return { status: 'published', post: inspection.post } as const;
+        return inspection?.status === 'outcome_unknown' ? inspection : { status: 'outcome_unknown' } as const;
+    } catch (error) {
+        return unconfirmedPublication(error, signal);
     }
 }
 
@@ -63,23 +63,28 @@ export async function resumeRetainedPublication(adapter: Adapter, container: Con
         return lookupPublicationOutcome(adapter, container, signal);
     }
     const result = await finishContainer({ signal }, container, { checkpoint },
-        adapter.inspectPublication, adapter.finalizePublication);
+        adapter.inspectPublication, adapter.finalizePublication).catch((error: unknown) => {
+        const outcome = unconfirmedPublication(error, signal);
+        if (outcome.code) return outcome;
+        throw error;
+    });
     return result.status === 'completed' ? { status: 'published' as const, post: result.post }
         : result.status === 'failed' ? { status: 'not_published' as const }
-        : { status: 'outcome_unknown' as const };
+        : result;
 }
 
 export async function publishThread(acquire: () => Promise<Adapter>, parts: readonly Part[], previous: readonly Post[] = [], options: PublicationOptions = {}): Promise<PublishOutcome> {
     const adapter = await acquire();
     validateParts(adapter, parts);
     const posts = [...previous];
-    const { checkpoint, signal, ...attempt } = options;
+    const { checkpoint, onPost, signal, ...attempt } = options;
     for (const [index, part] of parts.entries()) {
+        const countBefore = posts.length;
         let container = index === 0 ? attempt.resume : undefined;
         try {
             const parent = posts.at(-1);
             const key = options.key === undefined ? undefined : `${options.key}:${previous.length + index}`;
-            const result = container && (container.finalizing || adapter.lookupOutcome) ? { status: 'outcome_unknown' as const }
+            const result: PublicationResult = container && (container.finalizing || adapter.lookupOutcome) ? { status: 'outcome_unknown' }
                 : await adapter.createPublication(part, parent ? { parent, root: posts[0]! } : undefined, {
                     ...attempt, key, resume: container,
                     async checkpoint(next) {
@@ -87,20 +92,21 @@ export async function publishThread(acquire: () => Promise<Adapter>, parts: read
                         await checkpoint?.(next, posts);
                     },
                 });
-            if (result.status === 'outcome_unknown' && container && (container.finalizing || adapter.lookupOutcome)) {
-                const lookup = await lookupPublicationOutcome(adapter, container, signal);
+            if (result.status === 'outcome_unknown') {
+                const lookup = !result.code && container && (container.finalizing || adapter.lookupOutcome)
+                    ? await lookupPublicationOutcome(adapter, container, signal) : result;
                 if (lookup.status === 'published') {
                     posts.push(lookup.post);
                     continue;
                 }
                 if (lookup.status === 'not_published') throw refusal('verified_unsent');
-                return { status: 'outcome_unknown', posts, failedIndex: previous.length + index,
-                    profileUrl: adapter.info.profileUrl, container };
+                return { ...lookup, posts, failedIndex: previous.length + index,
+                    profileUrl: adapter.info.profileUrl, ...(container ? { container } : {}) };
             }
             posts.push(asPost(result));
         } catch (error) {
-            signal?.throwIfAborted();
-            if (isPluginError(error) && error.code === 'outcome_unknown') {
+            if (!posts.length) signal?.throwIfAborted();
+            if (signal?.aborted || (isPluginError(error) && error.code === 'outcome_unknown')) {
                 return { status: 'outcome_unknown', posts, failedIndex: previous.length + index, profileUrl: adapter.info.profileUrl,
                     ...(container ? { container } : {}) };
             }
@@ -110,6 +116,7 @@ export async function publishThread(acquire: () => Promise<Adapter>, parts: read
             return { status: 'partial', posts, failedIndex: previous.length + index, cause };
         } finally {
             part.media?.forEach(media => media.release?.());
+            if (onPost && posts.length > countBefore) await onPost(posts);
         }
     }
     return { status: 'published', posts };

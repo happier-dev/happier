@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { InboxItem } from '@/components/inbox/inboxItems';
 import type { ActivityAttentionSource } from './activityAttentionSourceTypes';
-import { nextPendingRequest } from './nextPendingRequest';
+import { nextPendingRequest, selectNextPendingInboxItems } from './nextPendingRequest';
 import type { InboxActionOperationEntry } from '@/sync/domains/actionOperations/actionOperationSelectors';
 
 const source: ActivityAttentionSource = { isDataReady: true, activeServerId: 'home', sessionsById: {},
@@ -13,19 +13,24 @@ function item(id: string, type: InboxItem['type'], focus: InboxItem['focus']): I
         pageRoute: `/inbox/${id}` };
 }
 
+function nextFromInbox(params: Parameters<typeof nextPendingRequest>[0] & Parameters<typeof selectNextPendingInboxItems>[1]) {
+    const items = selectNextPendingInboxItems(params.inbox.items, params);
+    return nextPendingRequest({ ...params, inbox: { ...params.inbox, items } });
+}
+
 describe('Next through the Inbox Needs you queue', () => {
     it('uses Inbox group order for non-request attention, excludes only the exact current Session, and omits Updates', async () => {
         const current = item('current', 'approval', { kind: 'session', serverId: 'home', id: 'same' });
         const otherHome = item('blocked', 'blocked', { kind: 'session', serverId: 'other', id: 'same' });
         const approval = item('approval', 'approval', { kind: 'approval', serverId: 'home', id: 'artifact' });
         const update = { ...item('update', 'update', { kind: 'notice', serverId: 'home', id: 'news' }), view: 'updates' as const };
-        const inbox = { items: [otherHome, current, update, approval], actionOperationEntries: [] };
-        expect(await nextPendingRequest({ source, nowMs: 1, inbox, excluding: { serverId: 'home', sessionId: 'same' } }))
+        const inbox = { items: [current, approval, otherHome, update], actionOperationEntries: [] };
+        expect(await nextFromInbox({ source, nowMs: 1, inbox, excluding: { serverId: 'home', sessionId: 'same' } }))
             .toMatchObject({ kind: 'item', item: approval });
-        expect(await nextPendingRequest({ source, nowMs: 1, inbox: { ...inbox, items: [current, otherHome, update] },
+        expect(await nextFromInbox({ source, nowMs: 1, inbox: { ...inbox, items: [current, otherHome, update] },
             excluding: { serverId: 'home', sessionId: 'same' } }))
             .toMatchObject({ kind: 'item', item: otherHome });
-        expect(await nextPendingRequest({ source, nowMs: 1, inbox: { ...inbox, items: [current, update] },
+        expect(await nextFromInbox({ source, nowMs: 1, inbox: { ...inbox, items: [current, update] },
             excluding: { serverId: 'home', sessionId: 'same' } })).toEqual({ kind: 'none' });
     });
 
@@ -33,9 +38,9 @@ describe('Next through the Inbox Needs you queue', () => {
         const decided = item('decided', 'approval', { kind: 'approval', serverId: 'home', id: 'decided' });
         const next = item('next', 'approval', { kind: 'approval', serverId: 'home', id: 'next' });
         const inbox = { items: [decided, next], actionOperationEntries: [] };
-        expect(await nextPendingRequest({ source, nowMs: 1, inbox, excludingItem: decided.focus }))
+        expect(await nextFromInbox({ source, nowMs: 1, inbox, excludingItem: decided.focus }))
             .toMatchObject({ kind: 'item', item: next });
-        expect(await nextPendingRequest({ source, nowMs: 1, inbox: { ...inbox, items: [decided] }, excludingItem: decided.focus }))
+        expect(await nextFromInbox({ source, nowMs: 1, inbox: { ...inbox, items: [decided] }, excludingItem: decided.focus }))
             .toEqual({ kind: 'none' });
     });
 
@@ -48,8 +53,8 @@ describe('Next through the Inbox Needs you queue', () => {
             snapshot: { ...entry.operation.snapshot, operationId: 'later', createdAt: 200 } } };
         const blocked = item('blocked', 'blocked', { kind: 'session', serverId: 'home', id: 'blocked' });
         const inbox = { items: [blocked], actionOperationEntries: [entry, later] };
-        expect(await nextPendingRequest({ source, nowMs: 1, inbox })).toMatchObject({ kind: 'item', item: blocked });
-        expect(await nextPendingRequest({ source, nowMs: 1, inbox, excluding: { serverId: 'home', sessionId: 'blocked' } }))
+        expect(await nextFromInbox({ source, nowMs: 1, inbox })).toMatchObject({ kind: 'item', item: blocked });
+        expect(await nextFromInbox({ source, nowMs: 1, inbox, excluding: { serverId: 'home', sessionId: 'blocked' } }))
             .toMatchObject({ kind: 'operation', entry });
     });
 });

@@ -6,7 +6,7 @@ import { join, posix } from 'node:path';
 import { computeSha256HexDigest, type PluginInvocationContext, type PluginContributionRef } from '@happier-dev/plugin-sdk';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 import { createManagedMachinePresetPreparationBuildInputV1Schema, defineMachineProvisionerPreparationSchemas,
-  projectMachineProvisionerActionFailure } from '@happier-dev/plugin-sdk/machine-provisioners';
+  projectMachineProvisionerActionFailure, readMachineProvisionerCredentialRefusal } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { CrabboxLaunchV1Schema, type CrabboxLaunchV1 } from './schemas.js';
 import { CRABBOX_COORDINATOR_PROVISIONER_ID, CRABBOX_PLUGIN_ID } from './constants.js';
 import { CrabboxCoordinatorClient, observeCrabboxCoordinatorLease, type CrabboxObservation } from './nativeClient.js';
@@ -62,6 +62,8 @@ function operation(input: OperationInput, coordinatorScope?: string): Operation 
     || input.name !== undefined && input.name !== expected.name) throw failure('native_checkpoint_identity_mismatch');
   return expected;
 }
+const activeBuilds = new Set<string>();
+
 function stateRoot(operation: Operation) { return join(tmpdir(), 'happier-crabbox-prepare-' + computeSha256HexDigest(operation.operationId)); }
 async function prepareState(root: string) {
   try { await mkdir(root, { mode: 0o700 }); }
@@ -115,7 +117,7 @@ export function createCrabboxCloudPreparation(context: PluginInvocationContext,
       headers: { 'Content-Type': 'application/json', 'X-Crabbox-Org': connection.namespace, Authorization: `Bearer ${connection.token}` },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     if (response.status === 404) return undefined;
-    if (!response.ok) throw failure('native_preparation_unconfirmed');
+    if (!response.ok) throw failure(readMachineProvisionerCredentialRefusal(response.status) ?? 'native_preparation_unconfirmed');
     return await response.json() as unknown;
   }
   function checkLaunch(op: Operation) {
@@ -196,10 +198,11 @@ export function createCrabboxCloudPreparation(context: PluginInvocationContext,
   }
   async function inspectWithoutCheckpoint(op: Operation, preObservedSource?: 'absent' | 'present' | 'ended', preObservedStateExists?: boolean): Promise<InspectResult> {
     const source = preObservedSource ?? await sourceState(op);
-    if (source === 'present') return unknown({ ...op, coordinatorScope }, 'native_build_source_retained');
+    if (source === 'present') return { kind: 'failed', code: 'native_build_source_retained', nativeOperationRef: reference({ ...op, coordinatorScope }) };
     const hasState = preObservedStateExists ?? await stateExists(op);
     if (source === 'ended') return hasState
-      ? unknown({ ...op, coordinatorScope }, 'native_builder_unconfirmed') : { kind: 'absent' };
+      ? { kind: 'failed', code: 'native_build_source_retained', nativeOperationRef: reference({ ...op, coordinatorScope }) }
+      : { kind: 'absent' };
     // Native warmup may still be acquiring before the first coordinator
     // lease observation. Its owned state keeps this operation recoverable.
     return hasState ? unknown(op, 'native_builder_unconfirmed') : { kind: 'absent' };
@@ -208,6 +211,7 @@ export function createCrabboxCloudPreparation(context: PluginInvocationContext,
     const op = operation(raw);
     try {
       checkLaunch(op);
+      if (activeBuilds.has(op.leaseId)) return { kind: 'pending', nativeOperationRef: reference({ ...op, coordinatorScope }) };
       const [checkpointResult, sourceResult] = await Promise.allSettled([
         readCheckpoint(op, raw.imageId),
         sourceState(op),
@@ -229,6 +233,8 @@ export function createCrabboxCloudPreparation(context: PluginInvocationContext,
     const definition = CrabboxCloudPreparationInputSchema.parse(input);
     const op = operation({ operationId: id, launch: definition.launch.choices }, coordinatorScope);
     if (!supported(op.launch)) return { kind: 'refused', code: 'crabbox_preparation_not_supported' };
+    if (activeBuilds.has(op.leaseId)) return { kind: 'pending', nativeOperationRef: reference(op) };
+    activeBuilds.add(op.leaseId);
     try {
       checkLaunch(op);
       const [checkpointResult, sourceResult, localStateResult] = await Promise.allSettled([
@@ -236,13 +242,18 @@ export function createCrabboxCloudPreparation(context: PluginInvocationContext,
         sourceState(op),
         stateExists(op),
       ]);
+      const fresh = localStateResult.status === 'fulfilled' && !localStateResult.value
+        && (sourceResult.status === 'rejected' || sourceResult.value === 'absent')
+        && (checkpointResult.status === 'rejected' || !checkpointResult.value);
+      if (fresh && [checkpointResult, sourceResult].some(result => result.status === 'rejected'
+        && code(result.reason) === 'credential_unavailable')) return { kind: 'refused', code: 'credential_unavailable' };
       if (checkpointResult.status === 'rejected') throw checkpointResult.reason;
       const existing = checkpointResult.value;
       if (existing) return await finishBuild(existing, op);
       if (sourceResult.status === 'rejected') throw sourceResult.reason;
       if (localStateResult.status === 'rejected') throw localStateResult.reason;
       const retained = await inspectWithoutCheckpoint(op, sourceResult.value, localStateResult.value);
-      if (retained.kind === 'failed') return unknown(op, retained.code);
+      if (retained.kind === 'failed') return { ...retained, kind: 'unknown' };
       if (retained.kind !== 'absent') return retained;
       const script = buildScript(definition);
       const root = stateRoot(op);
@@ -261,16 +272,29 @@ export function createCrabboxCloudPreparation(context: PluginInvocationContext,
       if (!isSuccessfulProcessResult(warmed)) return unknown(op, 'native_builder_unconfirmed');
       if (!isSuccessfulProcessResult(await run(['run', '--provider', launch.backendId, '--id', op.leaseId, '--keep', '--no-sync', '--no-hydrate', '--script-stdin'], script)))
         return unknown(op, 'native_build_unconfirmed');
-      const captured = await request('/v1/checkpoints', 'POST', { id: op.checkpointId, leaseID: op.leaseId, name: op.name,
-        strategy: 'image', noReboot: true, retention: { mode: 'manual' } });
-      if (captured === undefined) return unknown(op);
-      return await finishBuild(checkpoint(captured, op), op);
+      let captured: unknown;
+      try {
+        captured = await request('/v1/checkpoints', 'POST', { id: op.checkpointId, leaseID: op.leaseId, name: op.name,
+          strategy: 'image', noReboot: true, retention: { mode: 'manual' } });
+      } catch (error) {
+        if (context.signal.aborted || code(error) === 'credential_unavailable') throw error;
+        // The reply may have been lost after the coordinator accepted capture.
+        const observed = await readCheckpoint(op);
+        return observed ? await finishBuild(observed, op) : caught(error, op);
+      }
+      return captured === undefined ? unknown(op) : await finishBuild(checkpoint(captured, op), op);
     } catch (error) {
       if (error instanceof CrabboxDependencyUnavailable) return { kind: 'refused', code: error.code };
       return caught(error, op);
-    }
+    } finally { activeBuilds.delete(op.leaseId); }
   }
   async function finishBuild(value: ProtocolSchemaOutput<typeof checkpointSchema>, op: Operation): Promise<BuildResult> {
+    while (value.state === 'creating') {
+      await context.services.machineProvisioners.waitForNativeObservation();
+      const observed = await readCheckpoint(op);
+      if (!observed) return unknown(op);
+      value = observed;
+    }
     // Native publication proves the independent AMI backing snapshots exist;
     // GCP publication follows its completed machine-image operation. Source
     // retirement can proceed while the owned image is still becoming usable.

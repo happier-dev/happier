@@ -80,8 +80,19 @@ describe('FeaturesSettingsScreen gating', () => {
 
         settingsFixture = { experiments: true, featureToggles: {}, agentInputEnterToSend: false,
             agentInputHistoryScope: 'perSession', hideInactiveSessions: false, groupInactiveSessionsByProject: false,
-            useEnhancedSessionWizard: false, useMachinePickerSearch: false, usePathPickerSearch: false };
+            useEnhancedSessionWizard: false, useMachinePickerSearch: false };
         localSettingsFixture = { commandPaletteEnabled: false, devModeEnabled: false };
+    });
+
+    it('omits Path search when a saved Account still has the preference', async () => {
+        settingsFixture.usePathPickerSearch = true;
+
+        const { default: FeaturesSettingsScreen } = await import('@/app/(app)/settings/features');
+        const screen = await renderSettingsView(React.createElement(FeaturesSettingsScreen));
+        const titles = listTitles(screen);
+
+        expect(titles).toContain('settingsFeatures.machinePickerSearch');
+        expect(titles).not.toContain('settingsFeatures.pathPickerSearch');
     });
 
     it('hides build-policy denied feature toggles from the list', async () => {

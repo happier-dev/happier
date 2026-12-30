@@ -23,7 +23,15 @@ export function getFavoriteModelRef(selection: FavoriteModelSelectionV1): Favori
     return selection.selection.ref;
 }
 
-/** The Provider connection projection accepts V1 tuples; connected-account routes have their own source projection. */
+export function getConnectedAccountFavoriteModels(favorites: readonly FavoriteModelSelectionV1[], agentTargetKey: string | null) {
+    return favorites.flatMap(({ selection: { ref }, connectedAccountBinding }) => (
+        'source' in ref && ref.source === 'connected_account' && ref.agentTargetKey === agentTargetKey && connectedAccountBinding
+            ? [{ ref, binding: connectedAccountBinding }]
+            : []
+    ));
+}
+
+/** The saved Provider connection projection accepts V1 tuples. */
 export function getV1FavoriteModelRefs(favorites: readonly FavoriteModelSelectionV1[]): ProviderBoundModelRef[] {
     return favorites.flatMap(({ selection }) => selection.v === 1 ? [selection.ref] : []);
 }

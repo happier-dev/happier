@@ -41,7 +41,7 @@ describe('workspace Markdown image consent wiring', () => {
             });
             expect(reads).toHaveBeenCalledTimes(0);
             expect(counter.read()).toEqual({ renders: 0, commits: 0 });
-            await act(async () => { hook.getCurrent().images.onLoadRemote(); });
+            await act(async () => { hook.getCurrent().images.onLoadRemote!(); });
             expect(hook.getCurrent().images.remoteLoaded).toBe(true);
             expect(reads).toHaveBeenCalledTimes(0);
             expect(counter.read().commits).toBe(1);
@@ -70,16 +70,16 @@ describe('workspace Markdown image consent wiring', () => {
             expect(getStorage().getState().localSettings.remoteImageConsentV1).toEqual([]);
             expect(first.getCurrent().images.resolve('./shot.png')).toEqual({ kind: 'workspace', path: 'docs/shot.png' });
             secondCounter.reset();
-            await act(async () => { first.getCurrent().images.onLoadRemote(); });
+            await act(async () => { first.getCurrent().images.onLoadRemote!(); });
             expect(first.getCurrent().images.remoteLoaded).toBe(true);
             expect(second.getCurrent().images.remoteLoaded).toBe(false);
             expect(secondCounter.read()).toEqual({ renders: 0, commits: 0 });
             expect(writes).toHaveBeenCalledTimes(1);
             expect(loadLocalSettings().remoteImageConsentV1).toEqual([]);
             writes.mockClear();
-            await act(async () => { first.getCurrent().images.onLoadRemote(); });
+            await act(async () => { first.getCurrent().images.onLoadRemote!(); });
             expect(writes).toHaveBeenCalledTimes(0);
-            await act(async () => { second.getCurrent().images.onLoadRemote(); });
+            await act(async () => { second.getCurrent().images.onLoadRemote!(); });
             expect(writes).toHaveBeenCalledTimes(1);
             expect(loadLocalSettings().remoteImageConsentV1).toEqual([]);
             const restored = createPersistentUiState('markdown-remote-image-consent-v1', value => value === true);
@@ -107,7 +107,7 @@ describe('workspace Markdown image consent wiring', () => {
         const native = await renderHook(() => useWorkspaceMarkdownImages({ scope: controller, filePath: 'README.md' }));
         const managed = await renderHook(() => useWorkspaceMarkdownImages({ scope, filePath: 'README.md' }));
         try {
-            await act(async () => native.getCurrent().images.onLoadRemote());
+            await act(async () => native.getCurrent().images.onLoadRemote!());
             expect(native.getCurrent().images.remoteLoaded).toBe(true);
             expect(managed.getCurrent().images.remoteLoaded).toBe(false);
             expect(managed.getCurrent().imageScope).toEqual(scope);
@@ -135,7 +135,7 @@ describe('workspace Markdown image consent wiring', () => {
             expect(restored.read(JSON.stringify([workspace, 'README.md']))).toBeUndefined();
             expect(loadLocalSettings().remoteImageConsentV1).toEqual(legacy);
             await hook.rerender();
-            await act(async () => hook.getCurrent().images.onLoadRemote());
+            await act(async () => hook.getCurrent().images.onLoadRemote!());
             expect(reads).toHaveBeenCalledTimes(1);
             expect(writes).toHaveBeenCalledTimes(1);
         } finally {

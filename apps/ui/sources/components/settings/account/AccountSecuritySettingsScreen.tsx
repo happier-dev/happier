@@ -34,6 +34,7 @@ import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHead
 import { SettingAnchor, SettingSection } from '@/components/settings/shell/SettingRow';
 import { ACCOUNT_SECURITY_SETTINGS } from './accountSecuritySettings';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { parseToken } from '@/utils/auth/parseToken';
@@ -41,13 +42,11 @@ import {
     ACCOUNT_SECURITY_EMAIL_PASSWORD_CONNECT_INTENT,
     openAccountSecurityForHome,
 } from './openAccountSecurityForHome';
-import { ARTIFACT_KEY_HANDOFF_REQUIRED_V1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
-import { describeKeyHandoffRefusal } from '@/components/artifacts/teamArtifactCustodyCopy';
 import type { AccountRecoveryRotationError } from './prepareAccountRecoveryKeyRotation';
 import { Icon } from '@/components/ui/icons/Icon';
 
 const rotationErrorMessages = {
-    action_outcome_unknown: 'session.startFailure.cause.action_outcome_unknown',
+    action_outcome_unknown: 'settingsAccount.rotateRecoveryKeyOutcomeUnknown',
     invalid_backup: 'settingsAccount.rotateRecoveryKeyBackupInvalid',
     stale_binding: 'settingsAccount.rotateRecoveryKeyBackupStale',
     credential_revision_conflict: 'settingsAccount.rotateRecoveryKeyCredentialsChanged',
@@ -57,7 +56,7 @@ const rotationErrorMessages = {
     not_found: 'settingsAccount.rotateRecoveryKeyUnavailable',
     present_user_required: 'settingsApiTokens.errors.presentUserRequired',
     rotation_password_required: 'settingsAccount.nativePassword.currentPasswordRequired',
-} as const satisfies Record<Exclude<AccountRecoveryRotationError['code'], typeof ARTIFACT_KEY_HANDOFF_REQUIRED_V1>, TranslationKeyNoParams>;
+} as const satisfies Record<AccountRecoveryRotationError['code'], TranslationKeyNoParams>;
 
 export const AccountSecuritySettingsScreen = React.memo(function AccountSecuritySettingsScreen() {
     const auth = useAuth();
@@ -178,10 +177,9 @@ export const AccountSecuritySettingsScreen = React.memo(function AccountSecurity
             if (!lifetime.isCurrent()) return;
             const code = error instanceof HappyError ? error.code : undefined;
             if (code && (isActionApprovalDeclinedErrorCode(code) || code === 'action_in_progress')) return;
-            const message = describeKeyHandoffRefusal(code, error instanceof HappyError ? error.details : undefined)
-                ?? t(code && Object.hasOwn(rotationErrorMessages, code)
-                    ? rotationErrorMessages[code as keyof typeof rotationErrorMessages]
-                    : 'settingsAccount.rotateRecoveryKeyFailed');
+            const message = t(code && Object.hasOwn(rotationErrorMessages, code)
+                ? rotationErrorMessages[code as keyof typeof rotationErrorMessages]
+                : 'settingsAccount.rotateRecoveryKeyFailed');
             Modal.alert(t('common.error'), message);
         });
     };
@@ -190,6 +188,14 @@ export const AccountSecuritySettingsScreen = React.memo(function AccountSecurity
         if (!securityAccountId) return;
         setConnectRequest((previous) => ({ accountId: securityAccountId, serverId: targetServerId, count: (previous?.count ?? 0) + 1 }));
     }, [securityAccountId, targetServerId]);
+    const completePasswordEnrollment = useEventCallback((completedToken: string) => {
+        if (completedToken !== verificationToken) return;
+        setConnectRequest(null);
+        router.setParams({
+            verificationToken: undefined,
+            ...(connectIntent ? { intent: undefined } : {}),
+        });
+    });
 
     // The Demo holds no Account credentials: sign-in methods and recovery need the real Home.
     if (isDemoRuntimeInstalled()) {
@@ -259,6 +265,7 @@ export const AccountSecuritySettingsScreen = React.memo(function AccountSecurity
                     client={securityClient}
                     accountId={securityAccountId}
                     verificationToken={verificationToken}
+                    onEnrollmentCompleted={completePasswordEnrollment}
                     connectIntent={connectIntent && (!checkoutId || resolvedReceipt !== null)}
                     prefilledEmail={resolvedReceipt?.email ?? undefined}
                     connectRequest={connectRequest?.accountId === securityAccountId && connectRequest.serverId === targetServerId

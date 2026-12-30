@@ -52,6 +52,20 @@ it('keeps "ask me" at a trigger, whatever its Workflow, step or trigger set chos
   expect(choose({ workflow: 'careful', admitted: { profileId: 'own', from: 'none' } })).toEqual({ profileId: 'careful', from: 'workflow' });
 });
 
+it('uses the saved trigger-set Ask for fresh work in authoring and in the admitted Run', () => {
+  const ask = EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID;
+  const choose = resolveWorkflowApprovalProfileSelectionV1;
+  const admission = { triggerSet: { approvalProfileId: ask, approvalProfileChosen: true as const }, trigger: null };
+  const admitted = choose(admission);
+  expect(admitted).toEqual({ profileId: ask, from: 'trigger' });
+  for (const authored of [{ workflow: 'chosen' }, { step: null }]) {
+    expect(choose({ ...admission, ...authored })).toEqual(choose({ admitted, ...authored }));
+    expect(choose({ ...admission, ...authored, writesIntoExistingSession: true })).toEqual(choose(authored));
+  }
+  expect(choose({ ...admission, step: READ_ONLY_APPROVAL_PROFILE_ID })).toEqual({ profileId: READ_ONLY_APPROVAL_PROFILE_ID, from: 'step' });
+  expect(choose({ triggerSet: { approvalProfileId: ask }, workflow: 'chosen' })).toEqual({ profileId: 'chosen', from: 'workflow' });
+});
+
 describe('approval profile overlay', () => {
   const account = normalizeActionsSettingsV1({
     v: 1,
@@ -329,5 +343,25 @@ describe('approval profile overlay', () => {
       allowDanger: false,
       allowedProjectIds: ['proj-1'],
     });
+  });
+
+  it('requires an allowed Project for a scoped question even when the profile omits Project bounds', () => {
+    const profile = ApprovalProfileV1Schema.parse({
+      id: 'question-scoped',
+      name: 'Question scoped',
+      actions: {
+        'session.user_action.answer': {
+          sessionAttention: { allowedAttentionKinds: ['decision'], allowedQuestionKinds: ['wording'] },
+        },
+      },
+    });
+    expect(evaluateApprovalProfileSessionAttentionAutoDecisionV1({
+      profile,
+      actionId: 'session.user_action.answer',
+      attentionKind: 'decision',
+      safety: 'safe',
+      projectId: 'proj-1',
+      question: { kind: 'user_action', questionKind: 'wording', questionV1: { lasting: false } },
+    })).toEqual({ allowed: false, reason: 'project_not_allowed' });
   });
 });

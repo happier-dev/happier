@@ -3,17 +3,17 @@ import { ExecFileTerminationError } from '@happier-dev/cli-common/process';
 import { hasAgentCliManagedInstallForRuntime, installAgentCliForRuntime, removeAgentCliManagedInstallForRuntime, resolvePlatformFromNodePlatform, type AgentInstallProgressCallback } from '@happier-dev/cli-common/agents';
 import { AGENT_INSTALL_JOB_VERIFY_STEP_ID, buildAgentInstallJobCliStepId } from '@happier-dev/protocol/daemon/agent-install-jobs';
 import { PluginAgentCliInstallMetadataSchema } from '@happier-dev/protocol/plugins/contributions/agentCliMetadata';
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { AgentInstallJobEvent, AgentInstallJobFailureCode, AgentInstallJobOutcome, DaemonAgentInstallStartRequest } from '@happier-dev/protocol';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { withAgentCliUpdates } from '@/capabilities/cliUpdate/agentCliUpdates';
-import { resolveAgentRuntimeManagedDependencyId, resolveExecutableManagedDependenciesRegistry, selectExecutableManagedDependencies } from '@/plugins/projection/registry/managedDependencyExecutables';
+import { isManagedDependencyDeclaration, resolveAgentRuntimeManagedDependencyId, resolveInstallableManagedDependencies } from '@/plugins/projection/registry/managedDependencyExecutables';
 import { executeInstallCommand } from './executeInstallCommand';
 import { resolveAgentSetupPlatform } from '@happier-dev/protocol/agents/setup';
 import type { AcpBackendDefinitionV1 } from '@happier-dev/protocol/acp/catalog/settingsV1';
+import { resolveAcpPlatformFitV1 } from '@happier-dev/protocol/acp/catalog/registry/acpPlatformFitV1';
 import { getAcpArchiveInstallableDescriptor, getAcpNpmRuntimeSpec, getAcpUvRuntimeSpec, installAcpLaunch, resolveAcpLaunch, type AcpLaunchInstallResult } from '@/agent/acp/catalog/configured/resolveAcpLaunch';
 import { hasPinnedArchiveManagedInstall } from '@/packagedRuntime/installables/sourceAdapters/pinnedArchive';
-import { removeManagedAcpInstall } from '@/agent/acp/catalog/registry/managedAgentInstalls';
+import { removeManagedAcpInstall, removeManagedUvInstallForRepair } from '@/agent/acp/catalog/registry/managedAgentInstalls';
 import type { AgentInstallJobRegistry, MemberAgentInstallOperation } from './agentInstallJobOwner';
 
 export type AgentInstallExecutionOptions = Readonly<{
@@ -82,22 +82,24 @@ export async function executeAgentInstall(input: DaemonAgentInstallStartRequest,
       } else {
         const params = { accountId: options.accountId, definition, env, platform: host.platform, arch: host.architecture, signal,
           onProgress: progressFor(stepId), intent: input.intent, force: input.force };
-        const archive = getAcpArchiveInstallableDescriptor(definition, options.accountId!);
+        const archive = getAcpArchiveInstallableDescriptor(definition, options.accountId!, resolveAcpPlatformFitV1(definition.launch, params));
         const npm = getAcpNpmRuntimeSpec(definition, options.accountId!);
         const uv = getAcpUvRuntimeSpec(definition, options.accountId!);
         const resolutionBeforeInstall = await resolveAcpLaunch(params);
         const retained = archive
           ? await hasPinnedArchiveManagedInstall({ installId: archive.capabilityId, env })
           : (npm ?? uv) !== null && await hasAgentCliManagedInstallForRuntime({ runtimeSpec: (npm ?? uv)!, env });
-        // A pin change acquires another root. Repair/removal of this exact version still needs live-use evidence.
-        const needsRemoval = retained && (input.force || resolutionBeforeInstall.kind !== 'ready');
-        const replacingInUse = needsRemoval && isTargetInUse();
-        if (replacingInUse) {
+        // A pin change acquires a different root. A replacement needs the existing live-use guard.
+        const replaceExistingCurrent = retained && (input.force || resolutionBeforeInstall.kind !== 'ready');
+        if (replaceExistingCurrent && isTargetInUse()) {
           result = fail('in_use', 'Stop the sessions using this Agent before replacing its managed installation.');
         } else {
-          const removed = needsRemoval ? await removeManagedAcpInstall({ accountId: options.accountId,
-            definitionId: definition.id, version: definition.launch.version, env, signal, isDefinitionInUse: () => isTargetInUse() }) : { ok: true as const };
-          const installed: AcpLaunchInstallResult = removed.ok ? await installAcpLaunch(params, { installerDeps })
+          const removed = uv && replaceExistingCurrent ? await removeManagedUvInstallForRepair({ runtimeSpec: uv,
+            env, signal, isTargetInUse }) : { ok: true as const };
+          const installed: AcpLaunchInstallResult = removed.ok ? await installAcpLaunch({
+            ...params,
+            canReplaceExistingCurrent: replaceExistingCurrent && !uv ? () => !isTargetInUse() : undefined,
+          }, { installerDeps })
             : { ok: false, errorCode: removed.code, errorMessage: 'The retained version cannot be removed for repair.', logPath: null };
           if (!installed.ok) {
             if (installed.errorCode === 'termination-failed') cleanupError = new ExecFileTerminationError(new Error(installed.errorMessage));
@@ -162,18 +164,16 @@ export async function executeAgentInstall(input: DaemonAgentInstallStartRequest,
         // Resolve all declared dependencies before any acquisition starts. A
         // request-only or unsupported declaration cannot silently disappear.
         const dependencyId = options.admittedOperation ? options.admittedOperation.runtimeManagedDependencyId : resolveAgentRuntimeManagedDependencyId(agent);
-        const required = new Set(dependencyId ? [dependencyId] : []);
         const contributions = registry.managedDependencies ?? [];
-        const dependencyRegistry = resolveExecutableManagedDependenciesRegistry(contributions, host);
-        const declarations = options.admittedOperation ? contributions : contributions.filter((candidate) => candidate.pluginId
-          && required.has(buildQualifiedPluginContributionKey({ pluginId: candidate.pluginId, localId: candidate.definition.id })));
+        const { installablesRegistry: dependencyRegistry, dependencies: installable } = resolveInstallableManagedDependencies(contributions, host);
+        const declarations = options.admittedOperation ? contributions : contributions.filter((candidate) => isManagedDependencyDeclaration(candidate, dependencyId));
         const support = resolveAgentSetupPlatform({
           cli: agent.cliMetadata ?? { install: PluginAgentCliInstallMetadataSchema.parse({ managed: spec.managedInstall, manual: spec.manualInstallKind === 'none'
             ? { kind: 'none' } : { kind: spec.manualInstallKind, recipes: spec.manualInstallRecipes ?? undefined } }) },
           dependencies: declarations.flatMap((candidate) => 'version' in candidate.definition ? [] : [candidate.definition]),
           platform: host.platform, arch: host.architecture,
         });
-        const dependencies = selectExecutableManagedDependencies(declarations, host);
+        const dependencies = options.admittedOperation ? installable : installable.filter((candidate) => isManagedDependencyDeclaration(candidate, dependencyId));
         const unresolved = dependencyId && dependencies.length === 0 ? dependencyId : null;
         if (!support.supported) {
           result = fail('unsupported_platform', 'The agent or its required dependency does not support this host platform.');

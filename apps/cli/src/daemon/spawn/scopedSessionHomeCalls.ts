@@ -1,7 +1,8 @@
 import type { ActionExecutorDeps, ProviderBrokerOpenRequestV1 } from '@happier-dev/protocol';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { bindRestrictedSessionSocketSigningPathV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
-import { TeamCredentialResourceReadInputV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
+import { TeamCredentialResourceDiscoverInputV1Schema, TeamCredentialResourceReadInputV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 
 import axios from '@/api/client/credentialAxios';
 import { openTeamCredentialProviderBroker } from '@/api/client/providerBrokerApi';
@@ -9,6 +10,8 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { addRestrictedSessionRuntimeCallProof } from '@/api/session/client/transport/restrictedSessionRuntimeCallProof';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+import { rethrowUnavailableRestrictedHomeRead } from '@/daemon/sessionEncryption/requesterCurrentness';
+import { readWithdrawnInstalledSessionGrants } from '@/session/transport/http/restrictedSessionGrantRead';
 import { fetchRestrictedSessionAttachDetail } from '@/session/transport/http/sessionsHttp';
 
 import { readScopedSessionRequester, type StoppedScopedSession } from '../sessionRegistry';
@@ -25,7 +28,20 @@ export async function readScopedSessionHomeAuthority(home: ScopedSessionHome, re
     serverIdentityId: requester.homeServerIdentityId, serverHttpBaseUrl: home.serverHttpBaseUrl, target: start.binding.target,
     installationId: installation.installationId, privateKey: installation.privateKey, rootAdmitted: true });
   const authority = authorization && readRestrictedSessionHttpAuthority(authorization, home.token);
-  return authorization && authority ? { authorization, authority } : null;
+  if (!authorization || !authority) return null;
+  return { authorization, authority,
+    async readWithdrawnDirectGrants(sessionId: string, resourceIds: ReadonlySet<string>, timeoutMs: number, signal?: AbortSignal) {
+      try {
+        return await readWithdrawnInstalledSessionGrants({
+          sessionId, serverUrl: authority.projection.serverHttpBaseUrl, binding: authorization.binding,
+          installationPrivateKey: installation.privateKey, authorizeRequest: request => authority.authorizeRequest(request, signal), signal,
+        }, resourceIds, timeoutMs);
+      } catch {
+        signal?.throwIfAborted();
+        return null;
+      }
+    },
+  };
 }
 
 /** Lets this Machine make a scoped Session's own Home calls itself. Does nothing, and returns null, for other Sessions. */
@@ -49,9 +65,12 @@ export function createScopedSessionTeamModelReads(input: Readonly<{
   const { authority, token, sessionId } = input;
   const serverUrl = authority.projection.serverHttpBaseUrl;
   const homeDomainAction: NonNullable<ActionExecutorDeps['homeDomainAction']> = async ({ actionId, input: asked, signal }) => {
-    const offer = actionId === 'teams.credentials.entitled.list' && asked && typeof asked === 'object'
-      ? TeamCredentialResourceReadInputV1Schema.safeParse({ ...asked, sessionId }) : undefined;
-    if (!offer?.success) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+    if (actionId !== TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1 || !asked || typeof asked !== 'object') {
+      return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+    }
+    const schema = 'teamIds' in asked ? TeamCredentialResourceDiscoverInputV1Schema : TeamCredentialResourceReadInputV1Schema;
+    const offer = schema.safeParse({ ...asked, sessionId });
+    if (!offer.success) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
     const { path, body } = bindHomeDomainActionHttpRequestV1(actionId, offer.data);
     const headers = await authority.authorizeRequest({ method: 'POST', path, body }, signal);
     if (!headers) return { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' };
@@ -68,6 +87,10 @@ export function createScopedSessionTeamModelReads(input: Readonly<{
     readRecorded: async (signal?: AbortSignal) => (await runWithServerHttpBaseUrl(serverUrl, () => fetchRestrictedSessionAttachDetail({
       token, sessionId, reason: 'session-control', signal,
       resolveAuthorizationHeaders: () => authority.authorizeRequest({ method: 'GET', path: `/v2/sessions/${encodeURIComponent(sessionId)}` }, signal),
-    })))?.session.acceptedTeamCredentialBinding,
+    })).catch(error => {
+      signal?.throwIfAborted();
+      rethrowUnavailableRestrictedHomeRead(error);
+      throw error;
+    }))?.session.acceptedTeamCredentialBinding,
   };
 }

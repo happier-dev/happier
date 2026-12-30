@@ -2,6 +2,13 @@ import { describe, expect, it } from 'vitest';
 
 import { normalizeLooseListContinuations } from './normalizeLooseListContinuations';
 
+it.each(['# Notes', '#', '***', '* * *', '---'])('preserves prose below the standalone block %s', (boundary) => {
+    const source = `- Opening\n  paragraph continues\n\n  ${boundary}\n  Closing prose`;
+    expect(normalizeLooseListContinuations(source)).toBe(
+        `- Opening paragraph continues\n\n  ${boundary}\n  Closing prose`,
+    );
+});
+
 describe('normalizeLooseListContinuations', () => {
     it('keeps prose after a complete sentence-style ordered list outside the list', () => {
         const markdown = [

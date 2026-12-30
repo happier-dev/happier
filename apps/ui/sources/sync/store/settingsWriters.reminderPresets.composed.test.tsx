@@ -22,7 +22,7 @@ const { storage } = await import('@/sync/domains/state/storage');
 const { Modal } = await import('@/modal');
 const { holdNativeConfirmation } = await import('@/dev/testkit/harness/nativeConfirmation');
 const { InboxSessionRowMenu } = await import('@/components/inbox/workGroups/InboxSessionRowMenu');
-const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+const { InboxRowMenu } = await import('@/components/inbox/InboxRowMenu');
 const { useSessionRowActionMenu } = await import('@/components/sessions/shell/row/actionMenu/useSessionRowActionMenu');
 const { createSessionActionTarget } = await import('@/components/sessions/actions/sessionActionContext');
 const originalState = storage.getState();
@@ -64,13 +64,19 @@ describe('reminder preset menu writer through real Settings Action admission', (
         account = home;
         const session = createSessionFixture({ id: 'preset-menu-session', serverId: home.scope.serverId });
         const target = createSessionActionTarget({ session, serverId: home.scope.serverId });
-        const select = surface === 'session'
-            ? (await renderHook(() => useSessionRowActionMenu({ target, sessionName: 'Focus', hideInactiveSessions: false,
-                iconColor: 'black', activeTags: [], knownTags: [], tagsEnabled: false, touchPrimaryPointer: false,
+        let select: (id: string) => void | Promise<void>;
+        if (surface === 'session') {
+            const menu = await renderHook(() => useSessionRowActionMenu({ target, sessionName: 'Focus', hideInactiveSessions: false,
+                iconColor: 'black', activeTags: [], knownTags: [], tagsEnabled: false, touchPrimaryPointer: false, menuOpen: true,
                 setContextMenuOpen: () => {}, openTagsMenuFromContext: () => {},
-            }))).getCurrent().handleMoreMenuSelect
-            : (await renderScreen(<InboxSessionRowMenu session={session} settle={async () => {}} setReminder={async () => {}} />))
-                .tree.findByType(DropdownMenu).props.onSelect as (id: string) => void;
+            }));
+            select = id => menu.getCurrent().handleMoreMenuSelect(id);
+        } else {
+            const screen = await renderScreen(<InboxSessionRowMenu session={session} settle={async () => {}} setReminder={async () => {}} />);
+            const menu = () => screen.findAllByType(InboxRowMenu)[0]!;
+            await act(async () => menu().props.onOpenChange(true));
+            select = id => menu().props.onSelect(id);
+        }
         for (const kind of ['custom', 'manage-presets'] as const) {
             vi.mocked(Modal.show).mockClear();
             let selection: void | Promise<void>;
@@ -132,7 +138,9 @@ describe('reminder preset menu writer through real Settings Action admission', (
         await act(async () => { home.replaceSettings(settingsParse({ ...home.persistedSettings,
             actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
         })); });
-        await expect(hook.getCurrent()({ kind: 'replace', expectedPresets: [preset], presets: [] })).rejects.toThrow();
+        await expect(hook.getCurrent()({ kind: 'replace', expectedPresets: [preset], presets: [] })).rejects.toMatchObject({
+            code: 'account_settings_mutation_conflict',
+        });
         expect(home.persistedSettings.sessionReminderPresetsV1).toEqual([concurrent, preset]);
         await act(async () => { await hook.getCurrent()({ kind: 'replace', expectedPresets: [concurrent, preset], presets: [concurrent] }); });
         expect(home.persistedSettings.sessionReminderPresetsV1).toEqual([concurrent]);

@@ -52,6 +52,70 @@ describe('Home search route', () => {
         } finally { await lifecycle.stop(); }
     });
 
+    it('prepares only the visible Sessions a search is allowed to return', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-home-search-route-eligible-'));
+        const pages: string[][] = [];
+        const lifecycle = startHomeSearchLifecycle({
+            dbPath: join(root, 'search.sqlite'), homeServerIdentityId: 'srv-home', storagePolicy: 'plaintext_only',
+            readCanonicalMessagesPage: async input => {
+                if (input.sessionIds.length > 0) pages.push([...input.sessionIds]);
+                return { messages: input.sessionIds.flatMap(sessionId => [1, 2].map(seq => ({
+                    id: `message-${sessionId}-${seq}`, sessionId, seq, createdAtMs: seq,
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'eligible phrase' } } },
+                }))) };
+            },
+        });
+        const visible = Array.from({ length: 20 }, (_, index) => ({ sessionId: `session-${index}`, maximumSeq: 1 }));
+        try {
+            await withAuthenticatedTestApp(app => registerHomeSearchRoutes(app, {
+                service: lifecycle, resolveVisibleSessions: async () => visible,
+                env: { HAPPIER_FEATURE_SEARCH__ENABLED: '1' },
+            }), async app => {
+                const search = async (eligibleSessionIds: string[]) => (await app.inject({
+                    method: 'POST', url: '/v1/home/search', headers: { 'x-test-user-id': 'reader' },
+                    payload: { v: 1, query: 'eligible', scope: { type: 'global' }, mode: 'auto', eligibleSessionIds },
+                })).json();
+                expect(await search([])).toMatchObject({ ok: true, hits: [] });
+                expect(pages).toEqual([]);
+                const { hits } = await search(['session-3', 'session-7', 'not-visible']);
+                expect(hits.map((hit: { sessionId: string; seqTo: number }) => [hit.sessionId, hit.seqTo]).sort())
+                    .toEqual([['session-3', 1], ['session-7', 1]]);
+                expect(pages).toEqual([['session-3', 'session-7']]);
+            });
+        } finally { await lifecycle.stop(); }
+    });
+
+    it.each([1, 2_000])('finds the best match inside the chosen time span with %i visible Sessions', async visibleCount => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-home-search-route-time-'));
+        const index = await openHomeSearchDb({ dbPath: join(root, 'search.sqlite') });
+        const add = (id: string, createdAtMs: number, text: string) =>
+            index.upsert({ id, sessionId: 'session-0', seq: createdAtMs, createdAtMs, text });
+        add('too-early', 9, 'needle needle needle');
+        add('first', 10, 'needle at the start of a longer ordinary sentence');
+        add('last', 20, 'needle at the end of a longer ordinary sentence');
+        add('too-late', 21, 'needle needle needle');
+        const service = createHomeSearchService({ db: index, homeServerIdentityId: 'srv-home', storagePolicy: 'plaintext_only' });
+        try {
+            await withAuthenticatedTestApp(app => registerHomeSearchRoutes(app, {
+                service: { ...service, prepare: async () => {}, invalidateAndRebuild: vi.fn() },
+                resolveVisibleSessions: async () => Array.from({ length: visibleCount },
+                    (_, session) => ({ sessionId: `session-${session}`, maximumSeq: null })),
+                env: { HAPPIER_FEATURE_SEARCH__ENABLED: '1' },
+            }), async app => {
+                const times = async (span: object, maxResults: number) => (await app.inject({
+                    method: 'POST', url: '/v1/home/search', headers: { 'x-test-user-id': 'reader' },
+                    payload: { v: 1, query: 'needle', scope: { type: 'global' }, mode: 'auto', maxResults, ...span },
+                })).json().hits.map((hit: { createdAtFromMs: number }) => hit.createdAtFromMs).sort((a: number, b: number) => a - b);
+                expect(await times({ createdAfterMs: 10, createdBeforeMs: 20 }, 10)).toEqual([10, 20]);
+                expect(await times({ createdAfterMs: 10, createdBeforeMs: 10 }, 1)).toEqual([10]);
+                expect(await times({ createdAfterMs: 20, createdBeforeMs: 20 }, 1)).toEqual([20]);
+                expect(await times({ createdAfterMs: 20 }, 10)).toEqual([20, 21]);
+                expect(await times({ createdBeforeMs: 10 }, 10)).toEqual([9, 10]);
+                expect(await times({}, 10)).toEqual([9, 10, 20, 21]);
+            });
+        } finally { index.close(); }
+    });
+
     it('admits ordinary Account and terminal credentials and passes only their Account visibility to search', async () => {
         const search = vi.fn((_query: unknown, context?: Readonly<{ visibleSessions?: readonly Readonly<{ sessionId: string; maximumSeq: number | null }>[] }>) => ({
             v: 1 as const,

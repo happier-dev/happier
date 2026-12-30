@@ -13,10 +13,14 @@ import {
   deriveAccountMachineKeyFromRecoverySecret,
   formatRecoveryKey,
 } from '@happier-dev/protocol';
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
+import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, AccountSignInsListOutputSchema } from '@happier-dev/protocol/auth/accountSignIns';
 import { AccountPqEnrollmentMutationResponseV1Schema, createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+
+import { decodeJwtPayload, readAccountSignInIdFromToken, readCredentialEpochFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 
 import { createTestAccountRecoveryAuth, createTestAuth, createTestTerminalAuth } from '../../src/testkit/auth';
 import { fetchJson } from '../../src/testkit/http';
@@ -26,6 +30,16 @@ import { createServerLightDatabaseClient } from '../../src/testkit/process/serve
 import { createRunDirs } from '../../src/testkit/runDir';
 
 const run = createRunDirs({ runLabel: 'core' });
+
+async function readAccountSignIns(baseUrl: string, token: string) {
+  const response = await fetchJson<unknown>(`${baseUrl}${ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1}`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+  expect(response.status).toBe(200);
+  return AccountSignInsListOutputSchema.parse(response.data).signIns.filter(signIn => signIn.kind === 'account');
+}
 
 describe('core e2e: key-challenge test auth content-key binding', () => {
   let server: StartedServer | null = null;
@@ -72,7 +86,6 @@ describe('core e2e: key-challenge test auth content-key binding', () => {
     const currentness = AccountEncryptionCurrentnessResponseSchema.parse(currentnessResponse.data);
     expect(currentness).toMatchObject({
       mode: 'e2ee',
-      version: 0,
       contentKeyFingerprint: expectedContentKeyFingerprint,
     });
     expect(currentness.contentKeyFingerprint).not.toBe(unrelatedDaemonContentKeyFingerprint);
@@ -106,11 +119,13 @@ describe('core e2e: key-challenge test auth content-key binding', () => {
     expect(currentness.status).toBe(200);
     expect(AccountEncryptionCurrentnessResponseSchema.parse(currentness.data)).toMatchObject({ mode: 'plain' });
 
+    const cliHome = join(testDir, 'cli');
+    const profileId = 'plain-recovery-test';
     const env = {
       ...process.env,
       CI: '1',
-      HAPPIER_HOME_DIR: join(testDir, 'cli'),
-      HAPPIER_ACTIVE_SERVER_ID: 'plain-recovery-test',
+      HAPPIER_HOME_DIR: cliHome,
+      HAPPIER_ACTIVE_SERVER_ID: profileId,
       HAPPIER_SERVER_URL: baseUrl,
       HAPPIER_LOCAL_SERVER_URL: baseUrl,
       HAPPIER_PUBLIC_SERVER_URL: baseUrl,
@@ -131,20 +146,33 @@ describe('core e2e: key-challenge test auth content-key binding', () => {
         });
         if (stdin !== null) child.stdin?.end(stdin);
       });
-      const login = (seed: Uint8Array) => runCli(['auth', 'recovery-key', 'login', '--secrets-json-stdin'],
-        JSON.stringify({ v: 1, secrets: { recoveryKey: formatRecoveryKey(seed) } }));
+      const login = (seed: Uint8Array, args: string[] = []) =>
+        runCli(['auth', 'recovery-key', 'login', '--secrets-json-stdin', ...args],
+          JSON.stringify({ v: 1, secrets: { recoveryKey: formatRecoveryKey(seed) } }));
 
       expect(await login(randomBytes(32))).toMatchObject({
         ok: false, error: { code: 'account-not-found', status: 401, phase: 'challenge_redemption' },
       });
       expect(await login(auth.accountSigningSeed)).toMatchObject({
+        ok: false, error: { code: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED },
+      });
+      expect(await login(auth.accountSigningSeed, ['--keep-encryption-keys'])).toMatchObject({
         ok: true, data: { accountId: expect.any(String), machineId: expect.any(String) },
       });
       expect(await runCli(['auth', 'status'])).toMatchObject({
-        ok: true, data: { authenticated: true, encryption: { type: 'none' }, machineRegistered: true },
+        ok: true, data: { authenticated: true, machineRegistered: true },
       });
+      const { token, custody } = JSON.parse(await readFile(join(cliHome, 'servers', profileId, 'access.key'), 'utf8')) as {
+        token: string; custody?: string;
+      };
+      expect(custody).toBe('historical');
+      const signedInCurrentness = await fetchJson<unknown>(`${baseUrl}/v1/account/encryption/currentness`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(signedInCurrentness.status).toBe(200);
+      expect(AccountEncryptionCurrentnessResponseSchema.parse(signedInCurrentness.data)).toMatchObject({ mode: 'plain' });
       expect(await runCli(['auth', 'password', 'remove', '--yes'])).toMatchObject({
-        ok: false, error: { code: 'present_user_required' },
+        ok: true, data: { kind: 'approval_request_created', artifactId: expect.stringMatching(/\S/) },
       });
       const accountSecurity = await runCli(['auth', 'email', 'change-complete', '--secrets-json-stdin'], null);
       expect(accountSecurity).toMatchObject({
@@ -155,7 +183,7 @@ describe('core e2e: key-challenge test auth content-key binding', () => {
     }
   }, 300_000);
 
-  it.each(['first', 'partial'] as const)('uses an Account challenge for %s PQ enrollment and only persists terminal authority', async (layout) => {
+  it.each(['first', 'partial'] as const)('uses an Account challenge for %s PQ enrollment and keeps one Machine-bound sign-in', async (layout) => {
     const testDir = run.testDir(`auth-recovery-key-pq-enrollment-${layout}`);
     server = await startServerLight({
       testDir,
@@ -178,9 +206,9 @@ describe('core e2e: key-challenge test auth content-key binding', () => {
     expect(admitted.status).toBe(200);
     expect(admitted.data).toMatchObject({ status: 'ready' });
     const terminal = await createTestTerminalAuth(baseUrl, auth);
-    const refused = await prepare(terminal.token);
-    expect(refused.status).toBe(403);
-    expect(refused.data).toMatchObject({ error: 'present_user_required' });
+    const terminalPreparation = await prepare(terminal.token);
+    expect(terminalPreparation.status).toBe(200);
+    expect(terminalPreparation.data).toMatchObject({ status: 'ready' });
 
     const facts = AccountPqEnrollmentMutationResponseV1Schema.parse(admitted.data);
     if (facts.status !== 'ready') throw new Error('Expected initial enrollment facts');
@@ -210,18 +238,8 @@ describe('core e2e: key-challenge test auth content-key binding', () => {
       expect(AccountEncryptionCurrentnessResponseSchema.parse(before.data).signedXWingRecipient).toBeUndefined();
     }
 
-    const readAccountSignInIds = async () => {
-      const response = await fetchJson<unknown>(`${baseUrl}${ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1}`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${account.token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
-      });
-      expect(response.status).toBe(200);
-      return AccountSignInsListOutputSchema.parse(response.data).signIns
-        .filter(signIn => signIn.kind === 'account').map(signIn => signIn.id).sort();
-    };
-    const accountSignInsBefore = await readAccountSignInIds();
-    expect(accountSignInsBefore.length).toBeGreaterThan(0);
+    const accountSignInIdsBefore = (await readAccountSignIns(baseUrl, account.token)).map(signIn => signIn.id).sort();
+    expect(accountSignInIdsBefore.length).toBeGreaterThan(0);
 
     const cliHome = join(testDir, 'cli');
     const profileId = 'pq-enrollment-test';
@@ -250,7 +268,8 @@ describe('core e2e: key-challenge test auth content-key binding', () => {
         });
         child.stdin?.end(JSON.stringify({ v: 1, secrets: { recoveryKey: formatRecoveryKey(auth.accountSigningSeed) } }));
       });
-      expect(login).toMatchObject({ ok: true, data: { accountId: facts.accountId } });
+      expect(login).toMatchObject({ ok: true, data: { accountId: facts.accountId, machineId: expect.any(String) } });
+      const { machineId } = (login as { data: { machineId: string } }).data;
       const { token } = JSON.parse(await readFile(join(cliHome, 'servers', profileId, 'access.key'), 'utf8')) as { token: string };
       const currentness = await fetchJson<unknown>(`${baseUrl}/v1/account/encryption/currentness`, {
         headers: { Authorization: `Bearer ${token}` },
@@ -260,9 +279,13 @@ describe('core e2e: key-challenge test auth content-key binding', () => {
         mode: 'e2ee', pqEnrollmentAvailable: true, signedXWingRecipient: { binding },
       });
       const storedAuthority = await prepare(token);
-      expect(storedAuthority.status).toBe(403);
-      expect(storedAuthority.data).toMatchObject({ error: 'present_user_required' });
-      expect(await readAccountSignInIds()).toEqual(accountSignInsBefore);
+      expect(storedAuthority.status).toBe(200);
+      expect(storedAuthority.data).toMatchObject({ status: 'enrolled', enrollment: { binding } });
+      const signInId = readAccountSignInIdFromToken(token);
+      const accountSignInsAfter = await readAccountSignIns(baseUrl, account.token);
+      expect(accountSignInsAfter.find(signIn => signIn.id === signInId)?.machineId).toBe(machineId);
+      expect(accountSignInsAfter.filter(signIn => signIn.id !== signInId).map(signIn => signIn.id).sort())
+        .toEqual(accountSignInIdsBefore);
     } finally {
       await cli.cleanup?.();
     }
@@ -278,6 +301,7 @@ describe('core e2e: key-challenge test auth content-key binding', () => {
     const { baseUrl, databaseUrl, port } = server;
     if (!databaseUrl) throw new Error('Expected the test Home SQLite URL');
     const account = await createTestAuth(baseUrl);
+    const unregisteredTerminal = await createTestTerminalAuth(baseUrl, account);
     const recoveryKey = formatRecoveryKey(account.accountSigningSeed);
     const cliHome = join(testDir, 'cli');
     const profileId = 'repair-test';
@@ -304,13 +328,17 @@ describe('core e2e: key-challenge test auth content-key binding', () => {
       const enrolled = await login([]);
       expect(enrolled).toMatchObject({ ok: true, data: { accountId: expect.any(String), machineId: expect.any(String) } });
       const { accountId, machineId } = (enrolled as { data: { accountId: string; machineId: string } }).data;
-      const incumbent = await readCredential();
       const features = await fetchJson<{ capabilities: { serverIdentity: { serverIdentityId: string } } }>(`${baseUrl}/v1/features`);
       const homeId = features.data.capabilities.serverIdentity.serverIdentityId;
       const start = (token: string) => {
+        const kind = readAuthTokenProvenance(decodeJwtPayload(token), { allowLegacyHome: false })?.provenance.kind;
+        const tokenEpoch = readCredentialEpochFromToken(token);
+        if ((kind !== 'account' && kind !== 'terminal') || tokenEpoch === null) {
+          throw new Error('Expected the Home to issue an Account or terminal credential');
+        }
         const actionId = 'session.spawn_new';
         const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
-          binding: { serverIdentityId: homeId, accountId, authentication: { kind: 'terminal', tokenEpoch: 0 },
+          binding: { serverIdentityId: homeId, accountId, authentication: { kind, tokenEpoch },
             actionId, requestId: randomUUID(), target: { kind: 'machine', machineId } },
           input: { executionTarget: { serverId: homeId, machineId }, directory: { kind: 'path', path: testDir } },
           material: { type: 'dataKey', machineKey: account.accountMachineKey }, randomBytes });
@@ -332,13 +360,16 @@ describe('core e2e: key-challenge test auth content-key binding', () => {
       await server.stop();
       server = await startServerLight({ testDir, port, dbProvider: 'sqlite', dataDirMode: 'reuse-existing', extraEnv });
 
-      const refused = await start(incumbent.token);
+      const refused = await start(unregisteredTerminal.token);
       expect(refused.data).toMatchObject({ code: 'machine_reach_denied', details: { rule: { kind: 'machines', machineIds: [] } } });
       expect(refused.status).toBe(403);
       expect(await login(['--force', '--keep-machine-id'])).toMatchObject({ ok: true, data: { machineId } });
       const repaired = await readCredential();
+      const repairedSignInId = readAccountSignInIdFromToken(repaired.token);
+      expect((await readAccountSignIns(baseUrl, account.token)).find(signIn => signIn.id === repairedSignInId)?.machineId)
+        .toBe(machineId);
       expect((await start(repaired.token)).status).toBe(200);
-      expect((await start(incumbent.token)).status).toBe(403);
+      expect((await start(unregisteredTerminal.token)).status).toBe(403);
     } finally { await cli.cleanup?.(); }
   }, 300_000);
 });

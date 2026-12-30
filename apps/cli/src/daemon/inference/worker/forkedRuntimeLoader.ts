@@ -16,7 +16,8 @@ import type { HappierProcessRootSource } from '@/daemon/processes/roots/listHapp
 
 import { ensureOptionalRuntime } from '@/packagedRuntime/installables/optionalRuntimes';
 
-import type { RuntimeLoader } from '@/daemon/voiceInference/voiceInferenceWorker.shared';
+import { isVoiceInferenceWavMimeType, type RuntimeLoader } from '@/daemon/voiceInference/voiceInferenceWorker.shared';
+import { decodeCompressedAudioToWav } from '@/daemon/voiceInference/runtime/decodeCompressedAudioToWav';
 import type { VoiceInferenceRuntime } from '@/daemon/voiceInference/voiceInferenceRuntimeTypes';
 import { readVoiceInferenceRuntimeModuleOverride } from '@/daemon/voiceInference/voiceInferenceWorkerConfig';
 import {
@@ -93,7 +94,10 @@ export function createForkedVoiceInferenceRuntimeHandle(
     retirement: Promise<void> | null;
     family?: 'transformers_onnx';
   };
-  const recognition: WorkerSlot = { client: null, retirement: null };
+  type RecognitionUse = 'batch' | 'stream';
+  type RecognitionSlot = WorkerSlot & { use: { kind: RecognitionUse; count: number } | null };
+  const recognition: RecognitionSlot = { client: null, retirement: null, use: null };
+  const overlappingRecognition: RecognitionSlot = { client: null, retirement: null, use: null };
   const synthesis: WorkerSlot = { client: null, retirement: null };
   const vision: WorkerSlot = { client: null, retirement: null, family: 'transformers_onnx' };
   let runtimePrepared = false;
@@ -136,9 +140,28 @@ export function createForkedVoiceInferenceRuntimeHandle(
     return worker.retirement ?? undefined;
   }
 
-  // Synchronous synthesis is cancelled by terminating its worker. Recognition
-  // sessions must stay in a different child so that readout/barge-in cannot
-  // destroy their native state. Both children use the existing supervisor.
+  function claimRecognition(kind: RecognitionUse) {
+    // Keep an existing overlap on its slot until it drains. This keeps the two
+    // uses apart even if the primary finishes while the overlap is still active.
+    const worker = overlappingRecognition.use?.kind === kind
+      || (recognition.use && recognition.use.kind !== kind)
+      ? overlappingRecognition
+      : recognition;
+    const use = worker.use ??= { kind, count: 0 };
+    use.count += 1;
+
+    let released: Promise<void> | null = null;
+    async function release(): Promise<void> {
+      use.count -= 1;
+      if (use.count > 0) return;
+      worker.use = null;
+      if (worker === overlappingRecognition) await retire(worker);
+    }
+
+    return { worker, release: () => (released ??= release()) };
+  }
+
+  const workers = [recognition, overlappingRecognition, synthesis, vision];
   const workerForKind = (kind: ModelPackManifest['kind']) => {
     if (kind === 'transformers_onnx') return vision;
     return kind === 'stt_sherpa' ? recognition : synthesis;
@@ -147,24 +170,79 @@ export function createForkedVoiceInferenceRuntimeHandle(
     runBackgroundRemoval: input => withClient(vision, client => client.runBackgroundRemoval!(input)),
     warmModel: input => withClient(workerForKind(input.manifest.kind), client => client.warmModel!(input)),
     primeModel: input => withClient(workerForKind(input.manifest.kind), client => client.primeModel!(input)),
-    releaseModel: input => withClient(workerForKind(input.manifest.kind), client => client.releaseModel!(input)),
+    releaseModel: async input => {
+      await Promise.all([
+        workerForKind(input.manifest.kind).client?.releaseModel!(input),
+        input.manifest.kind === 'stt_sherpa' ? overlappingRecognition.client?.releaseModel!(input) : undefined,
+      ]);
+    },
     synthesizeTts: input => withClient(synthesis, client => client.synthesizeTts(input)),
-    transcribeAudio: input => withClient(recognition, client => client.transcribeAudio(input)),
-    createStreamingTranscriptionSession: input => withClient(recognition, client => client.createStreamingTranscriptionSession!(input)),
+    transcribeAudio: async (input) => {
+      let transcription = input;
+      if (input.reserveDecodedAudioPath && input.normalization.strategy === 'daemon_decode'
+        && !isVoiceInferenceWavMimeType(input.inputMimeType)) {
+        const decoded = await decodeCompressedAudioToWav({
+          filePath: input.filePath,
+          outputFilePath: input.reserveDecodedAudioPath(),
+          signal: input.signal,
+        });
+        transcription = {
+          ...input,
+          ...decoded,
+          normalization: {
+            inputTransport: input.normalization.inputTransport,
+            strategy: 'ui_pretranscoded_pcm16_fallback',
+            systemFfmpegAllowed: false,
+          },
+        };
+      }
+      const { worker, release } = claimRecognition('batch');
+      try {
+        return await withClient(worker, client => client.transcribeAudio(transcription));
+      } finally {
+        await release();
+      }
+    },
+    createStreamingTranscriptionSession: async input => {
+      const { worker, release } = claimRecognition('stream');
+      try {
+        const session = await withClient(worker, client => client.createStreamingTranscriptionSession!(input));
+        const end = async <T>(finish: () => Promise<T>): Promise<T> => {
+          try {
+            return await finish();
+          } finally {
+            await release();
+          }
+        };
+        return {
+          ...session,
+          finish: finishInput => end(() => session.finish(finishInput)),
+          cancel: () => end(session.cancel),
+          close: () => end(session.close),
+        };
+      } catch (error) {
+        await release();
+        throw error;
+      }
+    },
   };
 
   return {
     visionRuntime: runtime,
-    readProcessRoots: (stopWorker) => [recognition, synthesis, vision]
-      .flatMap(worker => worker.client?.readProcessRoots(stopWorker) ?? []),
-    retire: async (kind) => { await retire(workerForKind(kind)); },
+    readProcessRoots: (stopWorker) => workers.flatMap(worker => worker.client?.readProcessRoots(stopWorker) ?? []),
+    retire: async (kind) => {
+      await Promise.all([
+        retire(workerForKind(kind)),
+        kind === 'stt_sherpa' ? retire(overlappingRecognition) : undefined,
+      ]);
+    },
     // One runtime facade; children spawn lazily on their first engine call.
     runtimeLoader: async () => {
       await ensureRuntimePrepared();
       return runtime;
     },
     dispose: async () => {
-      await Promise.all([retire(recognition), retire(synthesis), retire(vision)]);
+      await Promise.all(workers.map(retire));
     },
   };
 }

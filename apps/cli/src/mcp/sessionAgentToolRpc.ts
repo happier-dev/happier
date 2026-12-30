@@ -4,7 +4,7 @@ import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCata
 import type { HappyMcpSessionClient, HappySessionToolRuntimeOptions } from './startHappyServer';
 import type { createNativeToolContext } from './nativeSessionToolContext';
 import { DaemonPluginToolCatalogUnavailableError } from './pluginToolCatalogError';
-import { readCurrentPluginToolCatalog, readMcpToolExecutionSignal } from './sessionMcpToolContext';
+import { readMcpToolExecutionSignal } from './sessionMcpToolContext';
 
 const NativeAgentToolCallRequestV1Schema = z.strictObject({
     toolName: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
@@ -42,7 +42,7 @@ export function registerHappierSessionAgentToolRpc(
             const { readToolInventory, actionSettingsProvider, createHappierMcpToolExecutor, requiredDirectActionIds } = toolContext;
             let pluginToolCatalog: readonly ProjectedPluginToolCatalogEntry[];
             try {
-                pluginToolCatalog = await readCurrentPluginToolCatalog(client, readToolInventory, toolExecutionSignal);
+                pluginToolCatalog = await readToolInventory.readPluginToolCatalog(toolExecutionSignal);
             } catch (error) {
                 if (toolExecutionSignal?.aborted) return { ok: false as const, errorCode: 'cancelled', error: 'cancelled' };
                 if (!(error instanceof DaemonPluginToolCatalogUnavailableError)) throw error;
@@ -61,6 +61,7 @@ export function registerHappierSessionAgentToolRpc(
                         isCredentialCurrent: opts?.isCredentialCurrent,
                         authorityScope: opts?.authorityScope ?? 'account',
                         ...(opts?.sessionList ? { sessionList: opts.sessionList } : {}),
+                        ...(opts?.sessionRead ? { sessionRead: opts.sessionRead } : {}),
                         actionsSettingsProvider: actionSettingsProvider,
                         accountSettings: opts?.accountSettings ?? null,
                         getAccountSettings: opts?.getAccountSettings ?? null,

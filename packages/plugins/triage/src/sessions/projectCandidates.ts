@@ -1,4 +1,5 @@
 import type { JsonValue, PluginCancellationOptions } from '@happier-dev/plugin-sdk';
+import { ProjectsListOutputV1Schema } from '@happier-dev/plugin-sdk/actions';
 import { ScmRepositoryIdentificationFailureV1Schema, type ScmRepositoryIdentificationFailureV1 } from '@happier-dev/plugin-sdk/scm';
 import { ProjectKeyV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import { TriageEntryRepositoryRefV1Schema } from '@happier-dev/triage-protocol/v1';
@@ -19,10 +20,9 @@ import { projectTriageNewSessionFailureV1, type TriageNewSessionFailureV1 } from
  * no registry, no cache, no watch and no index: it asks the host what it
  * already holds, at the moment a reader presses.
  *
- * It matches nothing. Every row the host returns is handed to
- * `launchPlacement.ts`, which owns the single forge-identity join and the
- * single decision about whether the answer is unambiguous enough to launch.
- * Filtering here would put half of that rule in a second place.
+ * It classifies the inventory by checkout address. Every Machine checkout is
+ * handed to `launchPlacement.ts`, which owns the forge-identity join and decides
+ * whether the answer is unambiguous enough to launch.
  */
 
 /** The one host Action this module invokes. */
@@ -119,14 +119,18 @@ function readForge(value: unknown): TriageProjectCandidateV1['forge'] {
     return parsed.success ? parsed.data : undefined;
 }
 
-function readProject(value: unknown): TriageProjectCandidateV1 | null {
+function readProject(value: unknown): TriageProjectCandidateV1 | null | undefined {
     if (!isRecord(value)) return null;
     const projectKey = ProjectKeyV1Schema.safeParse(value.projectKey);
     const serverId = readNonEmptyString(value.serverId);
     const machineId = readNonEmptyString(value.machineId);
     const rootPath = readNonEmptyString(value.rootPath);
-    if (!projectKey.success || serverId === null || machineId === null || rootPath === null) {
-        return null;
+    if (!projectKey.success || serverId === null || rootPath === null) return null;
+    if (machineId === null) {
+        // A managed checkout has no direct Machine placement. A malformed
+        // address still makes the inventory incomplete.
+        const address = ProjectsListOutputV1Schema.shape.items.def.element.shape.workspaceAddress.safeParse(value.workspaceAddress);
+        return value.machineId === undefined && address.success && address.data.kind === 'managed' ? undefined : null;
     }
     const label = readNonEmptyString(value.label);
     const sourceId = readNonEmptyString(value.sourceId);
@@ -170,7 +174,7 @@ export async function readTriageProjectRegistryV1(
         // actually wanted. It does cost the read its exactness, because a row
         // that could not be parsed is a row that cannot be ruled out.
         if (project === null) dropped = true;
-        else projects.push(project);
+        else if (project !== undefined) projects.push(project);
     }
     const repositoryIdentificationFailures = Array.isArray(result.repositoryIdentificationFailures)
         ? result.repositoryIdentificationFailures.flatMap((item) => {

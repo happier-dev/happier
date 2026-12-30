@@ -4,6 +4,7 @@ import { DeploymentEnvironmentGetInputV1Schema, DeploymentReceiptGetInputV1Schem
     DeploymentDomainListInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentChildRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRoutingV1';
 import type { DeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
+import { readAdmittedDeploymentReadScopeInTx } from '@/app/deployments/deploymentReadAuthorization';
 import { readMemberDeploymentDomainContentInTx } from '@/app/deployments/deploymentDomainService';
 import { getDeploymentTargetLinkLineageV1 } from '@happier-dev/deployments/contracts/v1';
 import { EnvironmentSecretLaunchAdmissionInputV1Schema } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
@@ -17,8 +18,8 @@ import { DirectRouteGrantRequestV2Schema } from '@happier-dev/protocol/machines/
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { DeploymentChildExecutionProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { isDeploymentCandidatePublicationHttpPurposeInTx, isDeploymentWorkspaceListHttpPurpose } from '@/app/deployments/deploymentPreparationAuthorization';
-import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { isDeploymentCandidatePublicationHttpPurposeInTx, isDeploymentWorkspaceListHttpPurpose, readDeploymentEnvironmentContentPreparationHttpPurpose } from '@/app/deployments/deploymentPreparationAuthorization';
+import { managedMachineActionEndpointPathV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { isAccountEncryptionCurrentnessHttpRead } from './accountEncryptionCurrentnessHttpRead';
 
@@ -48,6 +49,7 @@ export function readDeploymentChildPeerGrantTarget(proof: Readonly<{
 /** A retained controller packet authorizes only this child's exact reads and single-stage publication. */
 export async function readDeploymentChildHttpPurposeInTx(tx: Tx, routing: DeploymentChildRoutingV1,
     proof: Readonly<{ method: string; path: string; body: unknown; routeInput?: unknown;
+        effectActionId?: string;
         nativeIncumbentSource?: DeploymentChildExecutionProofV1['nativeIncumbentSource'] }>,
     admittedChild?: DeploymentChildAdmission,
 ): Promise<boolean | Readonly<{ artifactContentReference: DeploymentArtifactContentReferenceV1 }>
@@ -61,11 +63,51 @@ export async function readDeploymentChildHttpPurposeInTx(tx: Tx, routing: Deploy
     };
     if (routing.kind === 'snapshot') {
         const input = { homeId: routing.input.serverId, managedId: routing.managedId };
+        const machine = admittedChild?.snapshotManagedMachine;
         return method === 'POST' && !proof.nativeIncumbentSource
             && proof.path === managedMachineActionEndpointPathV1(managedIds.MANAGED_GET_ACTION_ID_V1)
-            && admittedChild?.snapshotManagedMachine?.id === routing.managedId
+            && machine !== undefined && unwrapManagedMachineReadV1(machine).id === routing.managedId
             && sameStrictJsonValue(proof.body, input)
             && (proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, input));
+    }
+    if (routing.kind === 'serviceCopies') {
+        if (!admittedChild || proof.nativeIncumbentSource) return false;
+        const { serverId, environmentId } = routing.input;
+        const { targetLinkId, deploymentId } = routing;
+        if (method === 'POST' && proof.path === `/v1/deployments/environments/${encodeURIComponent(environmentId)}/secret-launch-admission`) {
+            const parsed = EnvironmentSecretLaunchAdmissionInputV1Schema.safeParse(proof.body);
+            if (!parsed.success) return false;
+            const body = parsed.data;
+            return body.serverId === serverId && body.environmentId === environmentId && body.targetLinkId === targetLinkId
+                && body.machineId === routing.machineId && body.installationId === routing.installationId
+                && body.materialization.kind === 'deployment' && body.materialization.deploymentId === deploymentId
+                && (proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, body));
+        }
+        if (method !== 'GET' || proof.body !== undefined) return false;
+        if (isAccountEncryptionCurrentnessHttpRead(proof) || proof.path === '/v1/features/authenticated') return true;
+        const scope = await readAdmittedDeploymentReadScopeInTx(tx, { environmentId, targetLinkId, deploymentId });
+        if (!scope) return false;
+        const artifactId = readArtifactId(proof.path);
+        if (artifactId) {
+            if (proof.routeInput !== undefined && !sameStrictJsonValue(proof.routeInput, { id: artifactId })) return false;
+            const content = scope.artifactContents.find(reference => reference.contentArtifactId === artifactId)
+                ?? await readMemberDeploymentDomainContentInTx(tx, { environmentId, targetLinkId, artifactId,
+                    machineId: routing.machineId, installationId: routing.installationId });
+            return content ? { artifactContentReference: content } : false;
+        }
+        const metadata = { serverId, environmentId };
+        if (matchesDeclaredRead(deploymentActionIds.DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, metadata)
+            && (proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, metadata))) {
+            return { metadataRead: { environmentId, contentCustody: true } };
+        }
+        const receipt = { ...metadata, deploymentId };
+        if (matchesDeclaredRead(deploymentActionIds.DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, receipt)
+            && (proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, receipt))) {
+            return { metadataRead: { environmentId, deploymentId, contentCustody: true } };
+        }
+        const list = DeploymentDomainListInputV1Schema.safeParse(proof.routeInput);
+        return list.success && list.data.serverId === serverId && list.data.environmentId === environmentId
+            && matchesDeclaredRead(deploymentActionIds.DEPLOYMENT_DOMAIN_LIST_ACTION_ID_V1, list.data);
     }
     if (routing.kind === 'dataRole') {
         if (method !== 'GET' || proof.body !== undefined || proof.nativeIncumbentSource) return false;
@@ -143,6 +185,22 @@ export async function readDeploymentChildHttpPurposeInTx(tx: Tx, routing: Deploy
         return await tx.deploymentTargetLink.findFirst({ where: { id: targetLinkId, environmentId: input.environmentId,
             contentArtifactId: artifactId }, select: { id: true } }) !== null;
     }
+    if (routing.kind === 'prepare' && routing.actionId === 'deployments.environments.update') {
+        const input = routing.input;
+        if (!admittedChild || !proof.effectActionId || proof.nativeIncumbentSource) return false;
+        const read = DeploymentEnvironmentGetInputV1Schema.safeParse(proof.routeInput);
+        if (method === 'GET' && proof.body === undefined && read.success
+            && read.data.serverId === input.serverId && read.data.environmentId === input.environmentId
+            && matchesDeclaredRead(deploymentActionIds.DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, read.data)) {
+            return { metadataRead: { environmentId: input.environmentId, contentCustody: true } };
+        }
+        if (method === 'GET' && proof.body === undefined && readArtifactId(proof.path) === routing.input.contentArtifactId
+            && (proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, { id: routing.input.contentArtifactId }))) {
+            const { contentArtifactId, contentHeaderVersion, contentBodyVersion } = routing.input;
+            return { artifactContentReference: { contentArtifactId, contentHeaderVersion, contentBodyVersion } };
+        }
+        return await readDeploymentEnvironmentContentPreparationHttpPurpose(tx, admittedChild.binding, proof.effectActionId, proof) === true;
+    }
     const input = routing.input;
     // Native teardown children report observations to their captured controller;
     // they never publish aggregate transitions or acquire fresh secret custody.
@@ -207,11 +265,9 @@ export async function readDeploymentChildHttpPurposeInTx(tx: Tx, routing: Deploy
         && matchesDeclaredRead(deploymentActionIds.DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, environmentRead.data))
         return { metadataRead: { environmentId: input.environmentId, contentCustody: true } };
     const environment = await tx.deploymentEnvironment.findUnique({ where: { id: input.environmentId },
-        select: { projectSourceId: true, contentArtifactId: true, controllerMachineId: true, buildMachineId: true } });
+        select: { projectSourceId: true, contentArtifactId: true } });
     if (!environment) return false;
     if (!native && matchesDeclaredRead(PROJECT_SOURCE_READ_ACTION_ID_V1, { serverId: input.serverId, sourceId: environment.projectSourceId })) return true;
-    if (!native && [routing.machineId, environment.controllerMachineId, environment.buildMachineId].some(id => id
-        && proof.path === `/v1/machines/${encodeURIComponent(id)}`)) return true;
     const readLineage = async () => {
         const links = await tx.deploymentTargetLink.findMany({ where: { environmentId: input.environmentId, role: 'runtime' },
             select: { id: true, environmentId: true, predecessorTargetLinkId: true, contentArtifactId: true, activeDeploymentId: true } });

@@ -23,6 +23,8 @@ const mention = { kind: 'file', ref: 'file:src/deploy.ts', token: '@src/deploy.t
 type Case = Readonly<{
   mode: 'default' | 'yolo' | 'safe-yolo';
   conversation?: 'existing_session' | 'origin_session';
+  homeOrigin?: boolean;
+  withAttachment?: boolean;
   profileId?: string | null;
   source?: 'trigger' | 'outside_start';
   stepProfileId?: string | null;
@@ -39,7 +41,7 @@ type Case = Readonly<{
 
 /** A Run a trigger started, whose one step writes into a Session the person already had. */
 async function startedByTrigger({ mode, conversation = 'existing_session', profileId = EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID,
-  source = 'trigger', stepProfileId, permissionMode, opener, createdBy, roleInstructions, startedByPerson }: Case) {
+  source = 'trigger', stepProfileId, permissionMode, opener, createdBy, roleInstructions, startedByPerson, homeOrigin, withAttachment = true }: Case) {
   const settings = ActionsSettingsV1Schema.parse({ v: 1 });
   const toSession = conversation === 'existing_session'
     ? { kind: 'existing_session' as const, sessionId: 'session-1', machineId: 'machine-1' } : { kind: 'origin_session' as const };
@@ -50,7 +52,7 @@ async function startedByTrigger({ mode, conversation = 'existing_session', profi
         document: { text: opener === 'silent' ? '' : 'Get ready', references: [], attachments: [] },
         execution: { conversation: toSession } }] : []),
       { kind: 'step', id: 'fix', input: [], result: { kind: 'text' },
-    document: { text: 'Fix what the comment says in @src/deploy.ts', references: [mention], attachments: [attachment] },
+    document: { text: 'Fix what the comment says in @src/deploy.ts', references: [mention], attachments: withAttachment ? [attachment] : [] },
     execution: { conversation: opener ? { kind: 'from_step', producer: { blockId: 'open', scope: { kind: 'current' } } } : toSession,
       ...(permissionMode === undefined ? {} : { permissionMode }),
       ...(stepProfileId === undefined ? {} : { approvalProfileId: stepProfileId }) } }] };
@@ -99,15 +101,23 @@ async function startedByTrigger({ mode, conversation = 'existing_session', profi
     observeRun: async () => { throw new Error('No Run to observe'); } };
   const sent: Record<string, unknown>[] = [];
   const offered: string[] = [];
+  const homeInputs: unknown[] = [];
+  const homeTransport: Parameters<typeof createWorkflowSessionStepExecutor>[0]['homeOrigin'] = async (_runId, { input }) => {
+    if (!input) return { kind: 'home', sessionId: 'session-1' };
+    homeInputs.push(input);
+    return { kind: 'input', sessionId: 'session-1', result: { status: 'accepted', localId: 'accepted-by-home' } };
+  };
   const readSession = (sessionId: string) => ({ sessionId, machineId: 'machine-1', directory: '/repo', workDepth: 0, agentTarget: claude,
     ...(createdBy ? { origin: { kind: 'run_step' as const, runId: createdBy } } : {}),
     runtimeSnapshot: { permissionMode: { value: mode, updatedAt: 1 } } });
   const createCoordinator = () => {
     const conversations = createProductionWorkflowConversationOwner({ credentials, serverId: 'server-1', machineId: 'machine-1',
+      ...(homeOrigin ? { homeOrigin: homeTransport } : {}),
       createFreshConversation: async () => { throw new Error('This step has its Session'); },
       resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => readSession('session-1'),
       resolveExistingSessionConversation: async ({ sessionId }) => readSession(sessionId) });
     const executeStep = createWorkflowSessionStepExecutor({ credentials, workDepth: 0, action,
+      ...(homeOrigin ? { homeOrigin: homeTransport } : {}),
       ...(roleInstructions ? { resolveRoleInstructions: roleInstructions } : {}),
       prepareConversation: async params => await conversations.prepare(params),
       materializeConversation: async () => ({ sessionId: 'session-1', machineAdmissionTransport: vi.fn() }),
@@ -131,7 +141,7 @@ async function startedByTrigger({ mode, conversation = 'existing_session', profi
   const run = (signal: AbortSignal) => createCoordinator().run({ ...accepted.snapshot, runId: 'run-1', signal,
     ...(startedByPerson ? {} : { automationCause: AutomationRunCauseSchema.parse({ kind: 'conversation', occurredAt: 1, occurrenceKey: 'A'.repeat(43) }) }),
     ...(conversation === 'origin_session' ? { originSessionId: 'session-1' } : {}) });
-  return { run, sent, offered, actionSends, questions: () => questions, stored: () => stored,
+  return { run, sent, offered, homeInputs, actionSends, questions: () => questions, stored: () => stored,
     row: () => store.list().find(row => row.blockId === 'fix'),
     waits: async (blockId = 'fix') => await vi.waitFor(() => expect(store.list().find(row => row.blockId === blockId))
       .toMatchObject({ lifecycle: 'waiting_for_approval', reason: 'approval_required' }), 20_000),
@@ -142,23 +152,33 @@ async function startedByTrigger({ mode, conversation = 'existing_session', profi
 describe('a step that writes strangers’ text into a Session that runs changes by itself', () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it.each(['existing_session', 'origin_session'] as const)('shows the whole message first and sends it once after the yes (%s)', async conversation => {
-    const world = await startedByTrigger({ mode: 'yolo', conversation });
+  it.each([
+    { destination: 'existing Machine Session', conversation: 'existing_session', homeOrigin: false, withAttachment: true },
+    { destination: 'Machine origin Session', conversation: 'origin_session', homeOrigin: false, withAttachment: true },
+    { destination: 'Home origin Session with a document attachment', conversation: 'origin_session', homeOrigin: true, withAttachment: true },
+    { destination: 'Home origin Session without a document attachment', conversation: 'origin_session', homeOrigin: true, withAttachment: false },
+  ] as const)('shows what will be sent and sends it once after approval ($destination)', async ({ conversation, homeOrigin, withAttachment }) => {
+    const world = await startedByTrigger({ mode: 'yolo', conversation, homeOrigin, withAttachment });
     const running = world.run(new AbortController().signal);
     await world.waits();
-    expect(world.sent).toEqual([]); expect(world.offered).toEqual([]);
+    expect(world.sent).toEqual([]); expect(world.offered).toEqual([]); expect(world.homeInputs).toEqual([]);
     const shown = world.stored()?.actionArgs as { sessionId: string; message: string };
     expect(shown.sessionId).toBe('session-1');
     expect(shown.message).toContain('Fix what the comment says');
-    expect(shown.message).toContain('Release notes');
-    expect(shown.message).toContain('src/deploy.ts');
     expect(await world.decide('approve')).toMatchObject({ ok: true });
     expect(await running).toMatchObject({ state: 'succeeded' });
     expect(world.actionSends).toEqual([]);
     expect(world.questions()).toBe(1);
-    if (conversation === 'origin_session') expect(world.offered).toEqual([expect.stringContaining('Fix what the comment says')]);
-    else expect(world.sent).toEqual([expect.objectContaining({ sessionId: 'session-1', mentions: [mention],
-      attachments: [expect.objectContaining({ key: 'note-1' })], text: expect.not.stringContaining('Release notes') })]);
+    if (conversation === 'origin_session') {
+      expect(world.offered).toEqual([shown.message]);
+      if (homeOrigin) expect(world.homeInputs).toEqual([{ invocationRecordId: expect.any(String), text: shown.message }]);
+      expect(world.sent).toEqual([]);
+    } else {
+      expect(shown.message).toContain('Attached: Release notes');
+      expect(shown.message).toContain('Mentioned: src/deploy.ts');
+      expect(world.sent).toEqual([expect.objectContaining({ sessionId: 'session-1', mentions: [mention],
+        attachments: [expect.objectContaining({ key: 'note-1' })], text: expect.not.stringContaining('Release notes') })]);
+    }
   });
 
   it.each([

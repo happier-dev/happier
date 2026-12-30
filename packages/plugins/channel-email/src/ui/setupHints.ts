@@ -15,7 +15,7 @@ export const EMAIL_SETUP_INPUT_HINTS = {
     { path: 'credentialRef', title: label('channels.email.setup.account'), description: label('channels.email.setup.accountDescription'),
       widget: 'select', connectedAccountOptions: true, required: true },
     { path: 'resendInbound', title: { key: 'plugins.channelEmail.text.receiveEmailThroughResend', fallback: 'Receive email through Resend' },
-      description: { key: 'plugins.channelEmail.text.selectAMailboxConnectedAccountConfiguredWith', fallback: 'Only if you use Resend. The email account above then needs a Resend API key.' }, widget: 'boolean' },
+      description: { key: 'plugins.channelEmail.text.selectAMailboxConnectedAccountConfiguredWith', fallback: 'Only if you use Resend. The email account above then needs a Resend API key. Mail waits while the computer that reads it is off.' }, widget: 'boolean' },
     { path: 'resendReceivingAddress', title: { key: 'plugins.channelEmail.text.resendReceivingAddress', fallback: 'Resend receiving address' },
       description: { key: 'plugins.channelEmail.text.enterTheAddressResendListsAsThe', fallback: 'Only if Resend shows another address than your mailbox.' }, widget: 'text',
       visibleWhen: { op: 'truthy', path: 'resendInbound' } },

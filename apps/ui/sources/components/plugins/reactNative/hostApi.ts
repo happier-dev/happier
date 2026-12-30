@@ -92,6 +92,7 @@ import { FilesystemDownloadOutputSchema } from '@happier-dev/protocol/actions/fi
 import { randomUUID } from '@/platform/randomUUID';
 import {
     OpenableContentReadResultV1Schema,
+    OpenableContentSaveResultV1Schema,
     OpenableContentStatResultV1Schema,
 } from '@happier-dev/protocol/plugins/openableContent';
 import { qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -111,6 +112,7 @@ import {
     type PluginCancellationOptions,
     type PluginReference,
 } from '@happier-dev/plugin-sdk';
+import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
 import { loadPluginUiHostSupport } from '../hostApi/loadPluginUiHostSupport';
 
 import { resolveNegotiatedPluginSurfaceHostApiMethods } from '../hostApi/negotiatedMethods';
@@ -145,6 +147,8 @@ type PluginReactNativeHostRequestSubscription = Readonly<{
  * context or a second source of author-visible surface facts.
  */
 type PluginReactNativeHostRequestTransport = Readonly<{
+    watchOpenableContent: (ref: import('@happier-dev/protocol/plugins/openableContent').OpenableContentRefV1, listener: () => void,
+        options?: PluginSurfaceHostApiRequestOptions) => Promise<PluginReactNativeHostRequestSubscription>;
     watchPresence: (payload: PluginUiWatchPresenceRequestV1, listener: (snapshot: PluginUiPresenceSnapshotV1) => void,
         options?: PluginSurfaceHostApiRequestOptions) => Promise<PluginReactNativeHostRequestSubscription>;
     watchCurrentUiAction: (subscriptionId: string, listener: (result: PluginUiCurrentUiActionResultV1) => void,
@@ -192,9 +196,11 @@ function createHostApiError(
     code: string,
     diagnostics: readonly string[] = [],
     message?: string,
-    metadata?: Pick<import('@happier-dev/protocol/plugins/ui').PluginUiHostApiErrorPayloadV1, 'layer' | 'phase' | 'retryable' | 'details' | 'requestId'>,
+    metadata?: Pick<import('@happier-dev/protocol/plugins/ui').PluginUiHostApiErrorPayloadV1, 'layer' | 'phase' | 'retryable' | 'details' | 'requestId' | 'actionHandlerInvocation'>,
 ): PluginError {
-    return new PluginError(createPluginSurfaceHostApiPluginErrorData(code, diagnostics, message, metadata));
+    const data = createPluginSurfaceHostApiPluginErrorData(code, diagnostics, message, metadata);
+    return data.actionHandlerInvocation === 'notStarted'
+        ? createPluginActionHandlerNotStartedError(data) : new PluginError(data);
 }
 
 function throwHostApiError(
@@ -390,6 +396,7 @@ function createPluginReactNativeHostRequestTransport(params: Readonly<{
         const parsedPayload = PluginUiWatchSessionRequestV1Schema.safeParse({
             sessionId: payload.sessionId,
             ...(payload.includeActivity === undefined ? {} : { includeActivity: payload.includeActivity }),
+            ...(payload.includeWaitingAnswer ? { includeWaitingAnswer: payload.includeWaitingAnswer } : {}),
         });
         const subscriptionId = payload.subscriptionId.trim();
         if (!parsedPayload.success || !subscriptionId) {
@@ -635,6 +642,17 @@ function createPluginReactNativeHostRequestTransport(params: Readonly<{
             } catch (error) { subscriptions.dispose({ surface: params.requestSurface, subscriptionId: payload.subscriptionId }); throw error; }
             return { subscriptionId: payload.subscriptionId,
                 dispose: async () => { subscriptions.dispose({ surface: params.requestSurface, subscriptionId: payload.subscriptionId }); } };
+        },
+        watchOpenableContent: async (ref, listener, options) => {
+            const subscriptionId = randomUUID();
+            const subscription = subscriptions.registerValue(params.requestSurface, subscriptionId, listener);
+            try {
+                await request('watchOpenableContent', { ref }, { ...options, openableContentSubscription: {
+                    retain: subscription.retain,
+                    publish: () => subscription.publish('invalidated'),
+                } });
+            } catch (error) { subscription.dispose(); throw error; }
+            return { subscriptionId, dispose: async () => { subscription.dispose(); } };
         },
         watchEntityDragDrop: async (payload, listener, options) => {
             const subscription = subscriptions.registerValue(params.requestSurface, payload.subscriptionId,
@@ -998,6 +1016,23 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
         return Object.freeze({ dispose: wrapped });
     }
 
+    const saveOpenableContent: NonNullable<PluginUiHostApi['saveOpenableContent']> = async (request, options) => {
+        assertActive(options?.signal);
+        assertInstalled('saveOpenableContent');
+        const result = await transport.request('saveOpenableContent', {
+            ref: { kind: request.ref.kind, handle: request.ref.handle },
+            expectedRevision: request.expectedRevision,
+            base64: request.base64,
+            as: request.as,
+            ...(request.as === 'copy' && request.copyNameSuffix !== undefined
+                ? { copyNameSuffix: request.copyNameSuffix } : {}),
+        }, options?.signal ? { signal: options.signal } : undefined);
+        assertDeliveryActive(options?.signal);
+        const parsed = OpenableContentSaveResultV1Schema.safeParse(result);
+        if (!parsed.success) throwHostApiError('invalid_payload', ['openable_content_save_response_invalid']);
+        return parsed.data;
+    };
+
     // Subscription addresses, like request ids, are opaque wire correlation.
     // Mount/artifact/target identity stays in the admitted surface envelope;
     // embedding it here can exceed the daemon's existing subscription-id bound.
@@ -1068,7 +1103,8 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             // This mount's structural contract is stable. Transient daemon
             // reachability is reported by assertInstalled as typed
             // `unavailable`, matching the hosted-web negotiation semantics.
-            methods: resolveStructuralMethods(),
+            // Only the framed question page can propose an answer.
+            methods: Object.freeze(resolveStructuralMethods().filter((method) => method !== 'proposeAnswer')),
         }),
         publishCurrentUiContext: (enrichment) => {
             const payload = PluginUiPublishCurrentUiContextRequestV1Schema.safeParse({ enrichment });
@@ -1131,10 +1167,11 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             const custody = selectedInputs.settle(action, options?.selectedActionInput, consumeSelectedActionInput);
             if (!custody.ok) throwHostApiError('invalid_payload', [custody.reason]);
             const targetedSelection = custody.selected;
-            const requestOptions = options?.signal || options?.requestId || targetedSelection
+            const requestOptions = options?.signal || options?.requestId || options?.onHeld || targetedSelection
                 ? {
                     ...(options?.signal ? { signal: options.signal } : {}),
                     ...(options?.requestId ? { requestId: options.requestId } : {}),
+                    ...(options?.onHeld ? { onHeld: options.onHeld } : {}),
                     ...(targetedSelection
                         ? {
                             targetedOperation: targetedSelection.carrier.operation,
@@ -1303,10 +1340,18 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             const result = await transport.request('readResource', {
                 resource: canonicalResourceReferencePayload(resource),
                 ...(options?.input === undefined ? {} : { input: options.input }),
+                ...(options?.fresh ? { fresh: options.fresh } : {}),
             }, options?.signal ? { signal: options.signal } : undefined);
             const resourceContent = await readCanonicalResource(result);
             assertDeliveryActive(options?.signal);
             return resourceContent;
+        },
+        watchOpenableContent: async (ref, listener, options) => {
+            assertActive(options?.signal);
+            assertInstalled('watchOpenableContent');
+            const subscription = await transport.watchOpenableContent(ref, listener, options);
+            try { assertDeliveryActive(options?.signal); } catch (error) { await subscription.dispose(); throw error; }
+            return { dispose: subscription.dispose };
         },
         statOpenableContent: async (ref, options) => {
             assertActive(options?.signal);
@@ -1316,6 +1361,9 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             }, options?.signal ? { signal: options.signal } : undefined);
             assertDeliveryActive(options?.signal);
             return readCanonicalOpenableContentStat(result);
+        },
+        get saveOpenableContent() {
+            return resolveNegotiatedMethods().includes('saveOpenableContent') ? saveOpenableContent : undefined;
         },
         readOpenableContent: async (request, options) => {
             assertActive(options?.signal);
@@ -1386,6 +1434,7 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             const payload = PluginUiReadSessionRequestV1Schema.safeParse({ sessionId,
                 ...(options?.includeActivity !== undefined ? { includeActivity: options.includeActivity } : {}),
                 ...(options?.includeModelSelection !== undefined ? { includeModelSelection: options.includeModelSelection } : {}),
+                ...(options?.includeWaitingAnswer ? { includeWaitingAnswer: options.includeWaitingAnswer } : {}),
             });
             if (!payload.success) throwHostApiError('invalid_payload');
             const result = PluginUiReadSessionResultV1Schema.safeParse(await transport.request(
@@ -1428,6 +1477,7 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
                     subscriptionId: randomUUID(),
                     sessionId,
                     ...(options?.includeActivity !== undefined ? { includeActivity: options.includeActivity } : {}),
+                    ...(options?.includeWaitingAnswer ? { includeWaitingAnswer: options.includeWaitingAnswer } : {}),
                 },
                 deliverDecodedResourceSubscriptionEvents(listener),
                 options?.signal ? { signal: options.signal } : undefined,

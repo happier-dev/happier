@@ -123,8 +123,7 @@ function composerReferenceEntry(value: ComposerReferenceContextBlockEntryV1): st
   ].join('\n');
 }
 
-function composerAttachmentEntry(value: ComposerAttachmentContextBlockEntryV1, image?: StructuredImageInputV1): string {
-  const entry = ComposerAttachmentContextBlockEntryV1Schema.parse(value);
+function composerAttachmentEntry(entry: ComposerAttachmentContextBlockEntryV1, image?: StructuredImageInputV1): string {
   return [
     `attachment_plugin_id=${data(entry.attachment.attachment.pluginId)}`,
     `attachment_local_id=${data(entry.attachment.attachment.localId)}`,
@@ -141,15 +140,16 @@ function composerAttachmentEntry(value: ComposerAttachmentContextBlockEntryV1, i
   ].join('\n');
 }
 
-/** One marker projection and one complete context block for selected references. */
+/** Project selected references as data, and any host resolver instructions separately. */
 export function projectSessionInputReferencesV1(params: Readonly<{
   text: string;
   references?: SessionInputReferencesV1;
-}>): Readonly<{ text: string; block: string }> {
+}>): Readonly<{ text: string; block: string; instructionBlock?: string }> {
   const references = params.references ?? {};
   const mentions = sanitizeMentionRefsV1(references.mentions ?? []);
   const markers = new Map<string, Readonly<{ token?: string; marker: string }>>();
   const referenceEntries: string[] = [];
+  const instructions = new Set<string>();
   const fileEntries: string[] = [];
   const sessionEntries: string[] = [];
   const uploadEntries: string[] = [];
@@ -183,10 +183,12 @@ export function projectSessionInputReferencesV1(params: Readonly<{
     seen.add(key);
     referenceEntries.push(composerReferenceEntry(entry));
   }
-  for (const entry of references.composerAttachments ?? []) {
-    const key = `attachment:${entry.attachment.instanceId}`;
+  for (const value of references.composerAttachments ?? []) {
+    const key = `attachment:${value.attachment.instanceId}`;
     if (seen.has(key)) continue;
     seen.add(key);
+    const entry = ComposerAttachmentContextBlockEntryV1Schema.parse(value);
+    if (entry.instruction) instructions.add(entry.instruction);
     const input = references.composerAttachmentInputs?.find(value => value.instanceId === entry.attachment.instanceId);
     const imageId = input?.content?.kind === 'sessionMedia' ? `session-media:${input.content.mediaId}` : entry.attachment.instanceId;
     const imageIndex = references.imageInputs?.findIndex(value => value.id === imageId) ?? -1;
@@ -242,5 +244,9 @@ export function projectSessionInputReferencesV1(params: Readonly<{
     cursor = token.end;
   }
   text += params.text.slice(cursor);
-  return { text, block };
+  return {
+    text,
+    block,
+    ...(instructions.size ? { instructionBlock: `How to do this work, from Happier:\n${[...instructions].join('\n\n')}` } : {}),
+  };
 }

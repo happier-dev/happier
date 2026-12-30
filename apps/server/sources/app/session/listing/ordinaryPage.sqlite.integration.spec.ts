@@ -83,7 +83,9 @@ describe("Session list query carrying the ordinary first page (SQLite, routes)",
             expect(carried).toBeDefined();
             const { sessionIds, sessions: differing, ...ordinaryMembers } = carried!;
             const rowsById = new Map<string, unknown>([
-                ...(combined.json().sessions as { id: string }[]).map(row => [row.id, row] as const),
+                // A query row also says which Teams the Session is shared with. The GET page leaves that out.
+                ...(combined.json().sessions as { id: string; effectiveAccess: object }[]).map(row => [row.id,
+                    { ...row, effectiveAccess: { ...row.effectiveAccess, audienceContext: undefined } }] as const),
                 ...(combined.json().ordinary.sessions as { id: string }[]).map(row => [row.id, row] as const),
             ]);
             // Every ordinary consumer reads exactly the GET page: rows, access facts, cursors, observation.

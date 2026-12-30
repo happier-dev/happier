@@ -29,7 +29,7 @@ export type SessionRoute = Readonly<
     { kind: 'provider'; connectionId: string | null; sourceLabel: string | null; modelId: string; unavailable: boolean;
         connectedAccountBindings?: readonly QualifiedConnectedAccountPurposeBindingV1[];
         connectedAccountEndpointTemplateId?: Extract<SessionModelRefV2, { source: 'connected_account' }>['endpointTemplateId'] } |
-    { kind: 'team'; teamId: string; resourceId: string; deliveryMode: TeamCredentialRouteV1; sourceLabel: string | null; modelId: string }
+    { kind: 'team'; teamId: string | null; resourceId: string; deliveryMode: TeamCredentialRouteV1; sourceLabel: string | null; modelId: string }
 >;
 export type SessionRoutePresentationInput = Readonly<{
     phase: 'draft' | 'running'; selection: RouteSelection;
@@ -47,7 +47,7 @@ export type SessionRoutePresentationInput = Readonly<{
     sources?: readonly ProviderRouteSource[];
     /** The names or sources above have not answered yet. */
     answerPending?: boolean;
-    teamSources?: readonly Readonly<{ teamId: string; resourceId: string; displayName: string }>[];
+    teamSources?: readonly Readonly<{ teamId: string | null; resourceId: string; displayName: string; sharerLabel?: string | null }>[];
 }>;
 
 /** Discloses only credential use for the resolved route, without returning its private SavedSecret reference. */
@@ -142,7 +142,7 @@ function isSameRouteSource(left: SessionRoute, right: SessionRoute): boolean {
 }
 
 /** The applied route, or while it is unreadable the last reported one; never a guess from the selection. */
-function readRunningRoute(presentation: Readonly<{ applied: SessionRoute; reported?: SessionRoute }>): SessionRoute {
+export function readRunningRoute(presentation: Readonly<{ applied: SessionRoute; reported?: SessionRoute }>): SessionRoute {
     return presentation.applied.kind === 'unknown' ? presentation.reported ?? presentation.applied : presentation.applied;
 }
 
@@ -256,7 +256,8 @@ export function resolveSessionRoutePresentation(input: SessionRoutePresentationI
         if (selection && 'source' in selection && selection.source === 'team_resource') {
             const source = input.teamSources?.find(source => source.teamId === selection.teamId && source.resourceId === selection.resourceId);
             return { kind: 'team', teamId: selection.teamId, resourceId: selection.resourceId,
-                deliveryMode: selection.deliveryMode, modelId: selection.modelId, sourceLabel: source?.displayName ?? null };
+                deliveryMode: selection.deliveryMode, modelId: selection.modelId,
+                sourceLabel: source?.sharerLabel ? `${source.displayName} · ${source.sharerLabel}` : source?.displayName ?? null };
         }
         if (selection && 'source' in selection && selection.source === 'connected_account') {
             const appliedBinding = input.appliedConnectedAccountBindings?.find(binding => qualifiedPurposeKey(binding.purpose) === qualifiedPurposeKey(selection.purpose));

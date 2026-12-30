@@ -16,6 +16,7 @@ import type { DuplicateReview } from './MemoryDocumentBody';
 import { MemoryFactDetailSections } from './MemoryFactDetail';
 import { MemoryDocumentNotices } from './MemoryDocumentNotices';
 import { useMemoryDocument } from './useMemoryDocument';
+import { useMemoryOffline } from './useMemoryOffline';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 /**
@@ -50,6 +51,7 @@ export function MemoryDuplicateSavedFact(
     serverId: props.serverId,
     ...(candidate?.topic ? { topic: candidate.topic } : {}),
   });
+  const connection = useMemoryOffline(props.serverId);
   const fact =
     document.view?.facts.find((entry) => entry.id === props.factId) ?? null;
   // The form owns its padding: the fact's sections read as on its own page (description above the
@@ -81,6 +83,7 @@ export function MemoryDuplicateSavedFact(
           serverId={props.serverId}
           viewerAccountId={props.viewerAccountId}
           archived={false}
+          topic={candidate?.topic}
           onOpenSession={props.onOpenSession}
           onOpenDiscussion={props.onOpenDiscussion}
         />
@@ -95,8 +98,7 @@ export function MemoryDuplicateSavedFact(
       ) : document.status === 'unavailable' ? (
         <MemoryDocumentNotices
           testID={props.testID}
-          offline={false}
-          since={null}
+          connection={connection}
           source={document}
           notice={null}
         />

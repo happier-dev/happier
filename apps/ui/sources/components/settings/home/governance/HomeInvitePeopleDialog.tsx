@@ -133,7 +133,7 @@ const HomeInvitePeopleChooser = React.memo(function HomeInvitePeopleChooser(prop
                         testID="home-invite-people-teams-failed"
                         home={directory.unavailableHomes.find((home) => home.reason !== 'loading')}
                         serverIds={serverIds}
-                        refresh={directory.refresh}
+                        refreshHome={directory.refreshHome}
                     />
                 </ItemGroup>
             ) : teams.length === 0 && !directory.hasMore && governedTeams > 0 ? (

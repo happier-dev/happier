@@ -31,9 +31,9 @@ describe('legacy profile reviewed migration mapping', () => {
             credentialEnvVarName: 'ANTHROPIC_AUTH_TOKEN',
             credentialStyle: 'bearer',
             manualModelsText: 'company-model',
-            routingEnvironmentVariableNames: ['ANTHROPIC_BASE_URL', 'ANTHROPIC_MODEL'],
+            endpointEnvVarName: 'ANTHROPIC_BASE_URL',
+            primaryModel: { environmentVariableName: 'ANTHROPIC_MODEL', modelId: 'company-model' },
         });
-        expect(draft.routingEnvironmentVariableNames).not.toContain('SAFE_LAUNCH_FLAG');
 
         const mapping = buildLegacyProfileReviewedMapping({
             draft,
@@ -56,6 +56,16 @@ describe('legacy profile reviewed migration mapping', () => {
             { legacyEnvVarName: 'ANTHROPIC_AUTH_TOKEN', credentialSlotId: 'apiKey', credentialStyle: 'bearer' },
         ]);
         expect(mapping.manualModelIds).toEqual(['company-model']);
+        expect(mapping.routingEnvironmentVariableNames).toEqual(['ANTHROPIC_BASE_URL', 'ANTHROPIC_MODEL']);
+        expect(mapping.selectedModel).toEqual({ agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'company-model' });
+
+        const edited = buildLegacyProfileReviewedMapping({
+            draft: { ...draft, manualModelsText: 'another-model' },
+            connectionId: 'pc_migrated',
+            now: 42,
+        });
+        expect(edited.routingEnvironmentVariableNames).toEqual(['ANTHROPIC_BASE_URL']);
+        expect(edited.selectedModel).toBeUndefined();
     });
 
     it('requires an explicit endpoint before previewing an ambiguous candidate', () => {

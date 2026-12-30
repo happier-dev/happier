@@ -7,6 +7,7 @@ import { logger } from '@/ui/logger';
 
 export type ActivityLogListInput = Readonly<{
   range: 'today' | '7d' | '30d'; filter?: 'all' | 'stopped' | 'cleaned_up' | 'needs_look';
+  dayStartMs?: number;
   requester?: Readonly<{ serverId: string; accountId: string; machineId?: string; installationId?: string }>;
 }>;
 export type GuardActivityRequesterScope = NonNullable<ActivityLogListInput['requester']>;
@@ -117,7 +118,9 @@ export async function createActivityLog(input: Readonly<{
   };
   const list = async (request: ActivityLogListInput): Promise<MachineGuardActivityListV1> => {
     const asOf = nowMs();
-    const since = request.range === 'today' ? Math.floor(asOf / dayMs) * dayMs : asOf - (request.range === '7d' ? 7 : 30) * dayMs;
+    const since = request.range === 'today'
+      ? request.dayStartMs ?? Math.floor(asOf / dayMs) * dayMs
+      : asOf - (request.range === '7d' ? 7 : 30) * dayMs;
     const rows = await readRows(since, asOf);
     const { entries: visible, others } = projectGuardActivityRowsForRequester(rows, request.requester);
     const counts = {

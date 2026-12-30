@@ -64,6 +64,7 @@ export async function createTransferPayloadFileSink(input: Readonly<{
   const hash = createHash('sha256');
   let sizeBytes = 0;
   let isClosed = false;
+  let preserveForRecovery = false;
 
   async function closeFileHandle(handle: FileHandle): Promise<void> {
     if (isClosed) {
@@ -112,13 +113,15 @@ export async function createTransferPayloadFileSink(input: Readonly<{
           sizeBytes,
         };
       } catch (error) {
-        if (!(error instanceof CrossDeviceMoveSourceCleanupError)) {
+        preserveForRecovery = error instanceof CrossDeviceMoveSourceCleanupError;
+        if (!preserveForRecovery) {
           await rm(temporaryPath, { force: true }).catch(() => {});
         }
         throw error;
       }
     },
     async abort() {
+      if (preserveForRecovery) return;
       await closeFileHandle(fileHandle).catch(() => {});
       await rm(temporaryPath, { force: true }).catch(() => {});
     },

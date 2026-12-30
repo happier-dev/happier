@@ -14,6 +14,9 @@ import {
 
 export class MachineContentKeyUnavailableError extends Error {
   readonly code = 'machine_content_key_unavailable' as const;
+  readonly ok = false;
+  readonly errorCode = this.code;
+  get error(): string { return this.message; }
 
   constructor(readonly machineId: string) {
     super(`Machine ${machineId} published a data encryption key this account cannot open`);
@@ -90,7 +93,8 @@ export async function resolvePublishedMachineEncryptionContext(
     ? resolveCliAccountScopedCryptoMaterial(params.credentials) : null;
   const sealed = typeof published === 'string' && !isPlainMachineDataKeyMarker(published) && encryption ? published : null;
   const currentDataEncryptionKey = sealed
-    ? await openResourceDataKeyEnvelope({ credentials: params.credentials, dataEncryptionKey: sealed, purpose: 'machine' }) : null;
+    ? await openResourceDataKeyEnvelope({ credentials: params.credentials, dataEncryptionKey: sealed, purpose: 'machine',
+      openAtRoot: params.history?.openAtRoot }) : null;
   const historicalDataEncryptionKey = sealed && !currentDataEncryptionKey
     ? await openPredecessorResourceDataKeyEnvelope({ credentials: params.credentials, dataEncryptionKey: sealed,
       purpose: 'machine', history: params.history }) : null;

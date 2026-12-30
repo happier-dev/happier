@@ -11,7 +11,7 @@ import { hasOpenApprovalInboxCandidate, readAdmittedApprovalArtifactBody, readOp
     type SessionReferenceFact, type OpenApprovalSessionReference, type OpenApprovalInboxEntry,
     readDiscussionRequesterApprovalFact, type ApprovalDiscussionAddress, type DiscussionRequesterApproval,
     type OpenApprovalArtifactForSession, type OpenApprovalAttentionArtifactForSession } from './approvalArtifactAdmission';
-export { isOpenApprovalInboxArtifact, listOpenApprovalInboxArtifactHydrationRequests,
+export { isInboxApprovalRowCandidate, isOpenApprovalInboxArtifact, listOpenApprovalInboxArtifactHydrationRequests,
     readOpenApprovalDiscussionAttention, type OpenApprovalDiscussionAttention, type OpenApprovalSessionReference,
     type OpenApprovalArtifactForSession, type OpenApprovalAttentionArtifactForSession,
     type ApprovalDiscussionAddress, type DiscussionRequesterApproval } from './approvalArtifactAdmission';
@@ -183,7 +183,7 @@ export function listApprovalArtifactIdsNeedingHydrationForSession(
     const matchesTarget = createTargetReferenceMatcher(target, knownSessionAddresses);
     const ids: string[] = [];
     for (const artifact of artifacts) {
-        if (artifact.draft === true || !artifact.isDecrypted) continue;
+        if (artifact.draft === true || !artifact.isDecrypted || artifact.embeddedPublicApproval) continue;
         if (allowedActionIds && (typeof artifact.header?.actionId !== 'string' || !allowedActionIds.has(artifact.header.actionId))) continue;
         // A contributed Action's settled failure is said from its body; a finished one says nothing more.
         const settledTargetFailure = artifact.header?.kind === APPROVAL_ARTIFACT_KINDS_V1.targetAction
@@ -304,12 +304,22 @@ function listSessionApprovalArtifacts(
     return artifacts.flatMap((artifact) => {
         if (artifact.header?.kind !== APPROVAL_ARTIFACT_KINDS_V1.builtIn
             && artifact.header?.kind !== APPROVAL_ARTIFACT_KINDS_V1.targetAction) return [];
-        if (!hasOpenApprovalInboxCandidate(artifact) && !keepsSettled) return [];
+        const publicApproval = artifact.embeddedPublicApproval;
+        if (!publicApproval && !hasOpenApprovalInboxCandidate(artifact) && !keepsSettled) return [];
         // The strict reader requires the body's Session binding to match this
         // index. Unrelated headers cannot admit a body for this Session; avoid
         // reparsing every Account approval when its inventory changes.
         const snapshot = readApprovalArtifactProjection(artifact);
         if (!snapshot?.headerReferences.some(matchesTarget)) return [];
+        if (publicApproval) {
+            // The common card view expects a subjects array. Public reads only
+            // supply check presentation, so no private subjects reach the card.
+            const approval: OpenApprovalAttentionArtifactForSession['approval'] = 'kind' in publicApproval || publicApproval.v === 2
+                ? { ...publicApproval, automaticChecks: publicApproval.automaticChecks
+                    ? { ...publicApproval.automaticChecks, subjects: [] } : undefined }
+                : publicApproval;
+            return [{ artifact: { id: artifact.id, header: artifact.header }, approval }];
+        }
         const open = readOpenApprovalInboxArtifact(artifact);
         if (!open && !keepsSettled) return [];
         const admitted = readApprovalArtifactSnapshot(artifact);

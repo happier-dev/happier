@@ -4,7 +4,7 @@ const HOUR_MS = 60 * 60 * 1000;
 const WEEK_MS = 7 * 24 * HOUR_MS;
 
 const RESET_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
-    hour: '2-digit',
+    hour: 'numeric',
     minute: '2-digit',
 });
 const RESET_WEEKDAY_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({

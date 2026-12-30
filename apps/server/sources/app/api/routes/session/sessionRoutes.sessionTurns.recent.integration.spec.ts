@@ -79,13 +79,22 @@ describe('recent committed Session turns (HTTP storage contract)', () => {
             await db.sessionTurn.create({ data: { sessionId: session.id, turnId: 'stopped', status: 'cancelled',
                 startedAt: 1_000n, updatedAt: 19_000n, terminalAt: 19_000n } });
             await withAuthenticatedTestApp(app => registerSessionTurnMutationRoute(app), async app => {
-                const read = (userId: string) => app.inject({ method: 'GET', url: `/v1/sessions/${session.id}/turns`, headers: { 'x-test-user-id': userId } });
+                const read = (userId: string, recent = false) => app.inject({
+                    method: 'GET', url: `/v1/sessions/${session.id}/turns${recent ? '?recentCommittedTurns=1' : ''}`,
+                    headers: { 'x-test-user-id': userId },
+                });
                 const own = await read(owner!.id);
-                expect(SessionTurnsProjectionV1Schema.parse(own.json())).toMatchObject({ latestTurnId: 'stopped',
+                const ownProjection = SessionTurnsProjectionV1Schema.parse(own.json());
+                expect(ownProjection).toMatchObject({ latestTurnId: 'stopped',
                     turns: [{ turnId: 'stopped', status: 'cancelled', startedAt: 1_000, terminalAt: 19_000 }] });
+                expect(ownProjection.turns[0]?.transcriptAnchors).toBeUndefined();
                 expect((await read(reader!.id)).statusCode).toBe(404);
                 await db.sessionGrant.create({ data: { sessionId: session.id, principalKind: 'account', accountId: reader!.id, createdByAccountId: owner!.id, accessLevel: 'admin' } });
                 expect((await read(reader!.id)).statusCode).toBe(404);
+                expect((await read(reader!.id, true)).statusCode).toBe(404);
+                const recent = await read(owner!.id, true);
+                expect(recent.statusCode).toBe(200);
+                expect(SessionTurnsProjectionV1Schema.parse(recent.json())).toEqual(ownProjection);
                 // A private copy of an outside conversation still shows no turn it hasn't published.
                 await db.session.update({ where: { id: session.id }, data: { currentStorageState: 'server_partial' } });
                 expect(SessionTurnsProjectionV1Schema.parse((await read(owner!.id)).json()).turns).toEqual([]);

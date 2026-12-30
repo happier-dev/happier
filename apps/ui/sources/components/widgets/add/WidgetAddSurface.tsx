@@ -346,17 +346,17 @@ export function WidgetAddPanel(props: WidgetAddPanelProps): React.ReactElement {
             if (next) void commands.invoke(`entry:${next}`, false);
             return;
         }
-        if (key === 'Enter' && selectedId !== null) {
+        if (key === 'Enter' && activeId !== null) {
             event.preventDefault?.();
             if (split) addSelected();
-            else select(selectedId);
+            else select(activeId);
             return;
         }
         if (key === 'Escape' && query.length > 0) {
             event.preventDefault?.();
             void commands.invoke('search', '');
         }
-    }, [addSelected, commands, query.length, select, selectedId, split, visibleIds]);
+    }, [activeId, addSelected, commands, query.length, select, selectedId, split, visibleIds]);
     // ⌘↵ / Ctrl+↵ adds from anywhere in the surface once the selected widget is ready.
     const onKeyDown = React.useCallback((event: Readonly<{ key: string; metaKey?: boolean; ctrlKey?: boolean; preventDefault?: () => void }>) => {
         if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey)) return;
@@ -690,6 +690,7 @@ function WidgetAddDetail(props: Readonly<{
                 footerAccessory={keys}
                 commandRef={props.commandRef}
                 {...(props.openOutcome ? { openOutcome: props.openOutcome } : {})}
+                announceCompletion={false}
                 onDone={(result) => props.onDone(entry, result)}
                 onAddAnother={props.onAddAnother}
                 onRefused={(message) => props.onDone(entry, { ok: false, message })}

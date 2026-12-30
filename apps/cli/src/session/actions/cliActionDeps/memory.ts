@@ -145,19 +145,19 @@ export function createCliMemoryActionDeps(
         typeof visibleThroughSeq !== 'number'
         || !Number.isSafeInteger(visibleThroughSeq)
         || visibleThroughSeq < 0
-        || seqFrom > visibleThroughSeq
-        || seqTo > visibleThroughSeq
       ) {
         throw Object.assign(
           new Error('Memory window is outside the current Session projection.'),
           { code: 'not_authenticated' as const },
         );
       }
+      // The window ends with the last message this caller may see.
+      if (seqFrom > visibleThroughSeq) return { v: 1, snippets: [], citations: [] };
       return MemoryWindowV1Schema.parse(readMachineActionRpcResult(await callMachineRpc({
         credentials: params.credentials,
         machineId,
         method: RPC_METHODS.DAEMON_MEMORY_GET_WINDOW,
-        request: { v: 1, sessionId, seqFrom, seqTo },
+        request: { v: 1, sessionId, seqFrom, seqTo: Math.min(seqTo, visibleThroughSeq) },
         ...(signal ? { signal } : {}),
       })));
     },

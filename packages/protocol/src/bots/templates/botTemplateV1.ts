@@ -7,11 +7,14 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ArtifactCreateIdV1Schema } from '../../artifacts/artifactIdV1.js';
 import { ArtifactRevisionV1Schema } from '../../artifacts/artifactRevisionV1.js';
 import { SessionBotFaceV1Schema, SessionBotFaceV1AuthoringSchema, type SessionBotFaceV1 } from '../../sessions/identity/sessionBotFaceV1.js';
+import { LeveledSettingChoicesV1Schema } from '../../teams/leveledSettingChoicesV1.js';
 import { LaunchProfileV2Schema } from '../../profiles/v2/schema.js';
 import { RoleArtifactV1Schema } from '../../prompts/roles/roleArtifactV1.js';
 import { PortableStartOmissionV1Schema, projectPortablePresetV1, projectPortableRoleV1 } from '../../artifacts/portableStartArtifactsV1.js';
 import { RegistryItemPointerV1Schema } from '../../registries/registryContentRefV1.js';
-import { PromptBundleActionEntryV1Schema, validatePromptBundleBodyV1AgainstSchemaId } from '../../prompts/library/promptBundleSchemas.js';
+import { PromptBundleActionEntryV1Schema, readSkillBundleMarkdownV1, validatePromptBundleBodyV1AgainstSchemaId } from '../../prompts/library/promptBundleSchemas.js';
+import { readSkillFrontmatterV1 } from '../../prompts/library/skills/skillLibraryItemV1.js';
+import { createActionExecuteFailureError } from '../../actions/actionExecutionResult.js';
 import { RegistryCopyLineageV1Schema, StorePublishedAsV1Schema } from '../../registries/registryCopyLineageV1.js';
 import {
   SetupNeedsV1Schema, SetupNeedV1Schema, SetupSoftwareNeedV1Schema as BotTemplateSoftwareNeedV1Schema,
@@ -82,12 +85,20 @@ const identity = lazyZodSchema(() => z.strictObject({ name: text(), description:
 const uniqueKeys = (items: readonly { key: string }[]) => new Set(items.map(item => item.key)).size === items.length;
 const BotTemplateStartsAsV1Schema = lazyZodSchema(() => z.strictObject({
   preset: LaunchProfileV2Schema, role: RoleArtifactV1Schema, skills: z.array(BotTemplateSkillV1Schema),
-}));
+  settings: z.optional(LeveledSettingChoicesV1Schema),
+}).check(z.overwrite(startsAs => {
+  if (!startsAs.settings || Object.keys(startsAs.settings).length) return startsAs;
+  const { settings: _empty, ...selection } = startsAs;
+  return selection;
+})));
 
 export function projectPortableBotTemplateStartsAsV1(selection: z.infer<typeof BotTemplateStartsAsV1Schema>) {
-  const { preset: { startsAs: _authorRole, ...preset }, removed: presetOmissions } = projectPortablePresetV1(selection.preset);
+  // The template carries its Role separately from the Preset.
+  const { startsAs, ...definition } = selection.preset;
+  const { preset, removed: presetOmissions } = projectPortablePresetV1(startsAs?.kind === 'role' ? definition : selection.preset);
   const { role, removed: roleOmissions } = projectPortableRoleV1(selection.role);
-  return { startsAs: { preset: { ...preset, id: 'template-preset' }, role, skills: selection.skills }, removed: [...new Set([...presetOmissions, ...roleOmissions])] };
+  return { startsAs: { preset: { ...preset, id: 'template-preset' }, role, skills: selection.skills,
+    ...(selection.settings ? { settings: selection.settings } : {}) }, removed: [...new Set([...presetOmissions, ...roleOmissions])] };
 }
 
 export const BotTemplateContentV1Schema = lazyZodSchema(() => z.strictObject({
@@ -134,9 +145,22 @@ export const BotTemplateReleaseV1Schema = lazyZodSchema(() => z.strictObject({ v
   releasedAtMs: z.number().check(z.int(), z.nonnegative()), changelog: z.string(), content: BotTemplateContentV1Schema,
   omittedSetup: z.optional(z.array(PortableStartOmissionV1Schema)) }));
 export type BotTemplateReleaseV1 = z.infer<typeof BotTemplateReleaseV1Schema>;
+
+/** Conversations are listed on their own. */
+export function listBotTemplateNeedNamesV1(needs: BotTemplateReleaseV1['content']['needs']): string[] {
+  return [...needs.software, ...needs.connectedAccounts, ...needs.mcpServers].map(need => need.name);
+}
 export const BotTemplateReleaseV1AuthoringSchema = lazyZodSchema(() => z.safeExtend(BotTemplateReleaseV1Schema, {
   content: BotTemplateContentV1AuthoringSchema,
-}));
+}).check(z.superRefine((release, context) => {
+  for (const [index, skill] of release.content.startsAs.skills.entries()) {
+    const markdown = readSkillBundleMarkdownV1(skill.entries);
+    if (markdown === null || readSkillFrontmatterV1(markdown).name) continue;
+    context.addIssue({ code: 'custom', path: ['content', 'startsAs', 'skills', index, 'entries'],
+      message: `Add a valid name to SKILL.md for “${skill.title}”.`,
+      params: { skillKey: skill.key, skillTitle: skill.title, entryPath: 'SKILL.md' } });
+  }
+})));
 export const BotTemplateReleasedArtifactV1Schema = lazyZodSchema(() => z.strictObject({ v: z.literal(1), state: z.literal('released'), release: BotTemplateReleaseV1Schema }));
 export const BotTemplateArtifactV1Schema = lazyZodSchema(() => z.discriminatedUnion('state', [BotTemplateDraftV1Schema, BotTemplateReleasedArtifactV1Schema]));
 export type BotTemplateArtifactV1 = z.infer<typeof BotTemplateArtifactV1Schema>;
@@ -228,8 +252,15 @@ export function projectBotTemplateContentV1(draft: BotTemplateDraftV1): BotTempl
 export function projectBotTemplateReleaseV1(draft: BotTemplateDraftV1,
   metadata: Pick<BotTemplateReleaseV1, 'version' | 'releasedAtMs' | 'changelog'>): BotTemplateReleaseV1 {
   const { content, removed } = projectBotTemplateDraftPublicationV1(draft);
-  return { v: 1, ...metadata, content: BotTemplateContentV1AuthoringSchema.parse(content),
-    ...(removed.length ? { omittedSetup: removed } : {}) };
+  const parsed = BotTemplateReleaseV1AuthoringSchema.safeParse({ v: 1, ...metadata, content,
+    ...(removed.length ? { omittedSetup: removed } : {}) });
+  if (parsed.success) return parsed.data;
+  for (const issue of parsed.error.issues) {
+    if (issue.code === 'custom' && issue.params?.skillKey) {
+      throw createActionExecuteFailureError({ ok: false, errorCode: 'invalid_skill_name', error: issue.message, details: issue.params });
+    }
+  }
+  throw parsed.error;
 }
 
 export function projectBotTemplateArtifactHeaderV1(artifact: BotTemplateArtifactV1): BotTemplateArtifactHeaderV1 {

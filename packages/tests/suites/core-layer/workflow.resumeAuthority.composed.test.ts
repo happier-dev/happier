@@ -33,6 +33,11 @@ it.each(['narrower-agent', 'same-agent', 'person', 'revoked-source'] as const)(
     const module = await import(serverTestkitPath) as { startWorkflowApprovedOperationServer(): Promise<ServerBoundary> };
     const server = await module.startWorkflowApprovedOperationServer();
     cleanups.push(() => server.close());
+    const witness = server.currentness;
+    if (witness.mode !== 'plain' || witness.contentKeyFingerprint !== null) {
+        throw new Error('Expected the plain Account currentness witness');
+    }
+    const encryption = { kind: 'available', witness: { ...witness, mode: witness.mode, contentKeyFingerprint: witness.contentKeyFingerprint } } as const;
     const machineId = server.machines[0]!.id;
     const runId = randomUUID();
     const workspace = { machineId, directory: '/repo', checkoutRootPath: '/repo' };
@@ -68,7 +73,7 @@ it.each(['narrower-agent', 'same-agent', 'person', 'revoked-source'] as const)(
         isMediatedSourceCurrent: async () => sourceCurrent,
     });
     const owner = createWorkflowRunActionOwner({ storage, resolveAccountId: async () => server.accountId,
-        resolveEncryption: async () => ({ kind: 'available', witness: server.currentness }),
+        resolveEncryption: async () => encryption,
         definitions: { get: async () => { throw new Error('inline_source_has_no_definition'); } },
         isAcceptedAuthorizationCurrent: currentness,
     });
@@ -80,7 +85,7 @@ it.each(['narrower-agent', 'same-agent', 'person', 'revoked-source'] as const)(
     }));
     let releasedEffects = 0;
     const coordinate = createProductionWorkflowRunCoordinator({ token: server.token, accountId: server.accountId,
-        machineId, storage, resolveAccountEncryption: async () => ({ kind: 'available', witness: server.currentness }),
+        machineId, storage, resolveAccountEncryption: async () => encryption,
         resolveControllerContext: ({ accepted, signal }) => resolveContext({ runId, authorization: accepted.authorization,
             workspace: accepted.workspaceTarget.project, workDepth: accepted.workDepth, origin: accepted.origin, signal }),
         isAcceptedAuthorizationCurrent: async input => { authorityReads++; return await currentness(input); },

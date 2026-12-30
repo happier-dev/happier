@@ -54,6 +54,23 @@ describe('semantic finding identity', () => {
       { roundOrdinal: 2, runId: 'run-b-retry', reviewerId: 'reviewer-b' }] };
     expect(projectReviewFindingRoundStatusV1(findingSeenAgain, retry)).toBe('still_there');
   });
+  it('counts a finding as rechecked only by the engine that reported it', () => {
+    const slot = 'step-1-reviewer-1';
+    const round = { reviewId: 'review', roundOrdinal: 2, state: 'completed' as const, reviewerIds: [slot] };
+    const finding = { reviewId: 'review', findingIdentity: 'a'.repeat(64),
+      appearances: [{ roundOrdinal: 1, runId: 'first', reviewerId: slot }] };
+    const rounds = (first: string | undefined, second: string | undefined) => [first, second].map((engineId, index) => ({
+      ordinal: index + 1, ...(engineId ? { reviewerEngineIds: { [slot]: engineId } } : {}) }));
+    expect(projectReviewFindingRoundStatusV1(finding, round, rounds('codex', 'claude'))).toBe('not_rechecked');
+    expect(projectReviewFindingRoundStatusV1(finding, round, rounds('codex', 'codex'))).toBe('looks_addressed');
+    // One Agent, recorded by its short name or by its full identity.
+    expect(projectReviewFindingRoundStatusV1(finding, round, [{ ordinal: 1, reviewerAgentIds: { [slot]: 'happier.agent.codex/codex' } },
+      { ordinal: 2, reviewerEngineIds: { [slot]: 'codex' } }])).toBe('looks_addressed');
+    // Older rounds didn't record who held a slot.
+    expect(projectReviewFindingRoundStatusV1(finding, round, rounds(undefined, 'claude'))).toBe('looks_addressed');
+    expect(projectReviewFindingRoundStatusV1({ ...finding, appearances: [...finding.appearances,
+      { roundOrdinal: 2, runId: 'second', reviewerId: slot }] }, round, rounds('codex', 'claude'))).toBe('still_there');
+  });
   it('finds the canonical decision through a qualified later run appearance', () => {
     const root = { id: 'finding', reviewId: 'review-1', workspace: { machineId: 'machine-1', path: '/repo' },
       sessionId: 'session-1', runId: 'run-1', engineId: 'codex', state: 'dismissed' as const,

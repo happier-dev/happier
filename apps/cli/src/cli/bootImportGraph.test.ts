@@ -7,7 +7,17 @@ import { eagerSourceModules, readSourceModuleInputs, type SourceModuleInputs } f
 // (P03-CODE-COVERAGE) runs ~10 % of it; every loaded module keeps its source text, module record
 // and loader cache entries for the process lifetime (P03-BOOT-STRUCTURE).
 const SESSION_RUNNER_PRELOAD = 'src/agent/runtime/lifecycle/sessionRunnerPreload.ts';
+// Dynamic imports awaited by the full auth handler and compiled Session status preparation.
+const COMMAND_ENTRY = [
+  'src/index.ts', 'src/cli/compileCache.ts', 'src/cli/bootstrap.ts', 'src/configureZodLocale.ts',
+  'src/cli/runtime/update/autoUpdateNotice.ts', 'src/cli/dispatch.ts', 'src/configuration.ts',
+] as const;
 const ROLE_ROOTS = {
+  authStatus: [...COMMAND_ENTRY, 'src/cli/commands/auth.ts', 'src/cli/commands/auth/status.ts'],
+  sessionStatus: [
+    ...COMMAND_ENTRY, 'src/cli/actions/executeCommand.ts', 'src/cli/actions/compileSingleCommand.ts',
+    'src/cli/actions/executeCommandRuntime.ts', 'src/cli/commands/session/sessionLeafPresentation.ts',
+  ],
   preload: [SESSION_RUNNER_PRELOAD],
   host: ['src/agent/runtime/session/loop/runHostSessionRuntime.ts'],
   daemon: ['src/daemon/startDaemon.ts', 'src/api/apiMachine.ts'],
@@ -43,10 +53,16 @@ const HOST_NEVER_RUN_DAEMON_OWNERS = [
 // consumer; anything else belongs behind a dynamic import.
 const HEADROOM = { modules: 45, sourceBytes: 0.29 * 1024 * 1024 };
 const MEASURED_START: Record<Role, { modules: number; sourceBytes: number }> = {
+  authStatus: { modules: 1_350, sourceBytes: 9_547_347 },
+  sessionStatus: { modules: 2_319, sourceBytes: 19_232_663 },
   preload: { modules: 2_282, sourceBytes: 17_919_973 },
   host: { modules: 5_585, sourceBytes: 54_610_659 },
   daemon: { modules: 8_467, sourceBytes: 83_902_472 },
 };
+// A splitting build makes every import() target its own entry file and cuts the shared code around
+// it: more files to read at each start and more memory for the build. One generated table with an
+// import() per public Protocol subpath once made 3,774 of 5,310.
+const MEASURED_LAZY_TARGETS = 1_827;
 // The host runs no daemon owner of its own; daemon modules reach it only through shared owners.
 const HOST_DAEMON_MODULE_BUDGET = 201;
 
@@ -73,11 +89,15 @@ describe('daemon, session host, Session runner preload and finite Action start g
     const importerCounts = Object.fromEntries((Object.keys(START_ROOTS) as StartRole[]).map((role) => [role,
       roleGraph(role).filter((path) => (inputs[path]?.imports ?? []).some((dependency) =>
         dependency.kind !== 'dynamic-import' && !dependency.external && endsWithAny(dependency.path, PROTOCOL_BARRELS))).length]));
-    expect(importerCounts).toEqual({ preload: 0, host: 0, daemon: 0, voice: 0, actions: 0 });
+    expect(importerCounts).toEqual({ authStatus: 0, sessionStatus: 0, preload: 0, host: 0, daemon: 0, voice: 0, actions: 0 });
   });
 
   it('keep never-run daemon owners out of the session host', () => {
     expect(roleGraph('host').filter((path) => endsWithAny(path, HOST_NEVER_RUN_DAEMON_OWNERS)).map(normalize)).toEqual([]);
+  });
+
+  it('keep the Account Home Action executor out of eager Session host startup', () => {
+    expect(roleGraph('host').filter((path) => endsWithAny(path, ['src/api/accountServerActionDeps.ts']))).toEqual([]);
   });
 
   it('keep speech workers, pack installers, and native inference engines out of boot and Voice role registration', () => {
@@ -93,6 +113,12 @@ describe('daemon, session host, Session runner preload and finite Action start g
     expect(eagerInference).toEqual({ preload: [], host: [], daemon: [], voice: [] });
   });
 
+  it('keep the number of import() targets, each an entry file of the bundle, within budget', () => {
+    const targets = new Set(Object.values(inputs).flatMap(({ imports }) => imports
+      .filter(({ kind, external }) => kind === 'dynamic-import' && !external).map(({ path }) => path)));
+    expect(Math.max(0, targets.size - MEASURED_LAZY_TARGETS - HEADROOM.modules), `import() targets ${targets.size}`).toBe(0);
+  });
+
   it('stay within each role start budget', () => {
     const measured = Object.fromEntries((Object.keys(ROLE_ROOTS) as Role[]).map((role) => [role, {
       modules: roleGraph(role).length,
@@ -103,6 +129,8 @@ describe('daemon, session host, Session runner preload and finite Action start g
       sourceBytes: Math.max(0, measured[role]!.sourceBytes - MEASURED_START[role].sourceBytes - HEADROOM.sourceBytes),
     }]));
     expect(over, `measured ${JSON.stringify(measured)}`).toEqual({
+      authStatus: { modules: 0, sourceBytes: 0 },
+      sessionStatus: { modules: 0, sourceBytes: 0 },
       preload: { modules: 0, sourceBytes: 0 },
       host: { modules: 0, sourceBytes: 0 },
       daemon: { modules: 0, sourceBytes: 0 },

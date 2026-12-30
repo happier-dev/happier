@@ -1,3 +1,8 @@
+import { DATABASE_CONNECTION_PROVISION_READ_ONLY_ACTION_V1 } from '@happier-dev/database-protocol';
+import { OFFICE_ACTION_IDS } from '../../../../../../../packages/plugins/document-previews/src/office/officeActionIds';
+import { OFFICE_EDITOR_OPEN, OFFICE_EDITOR_RECOVERY_ACTIONS } from '../../../../../../../packages/plugins/office-editor/src/openContract';
+import { GITLAB_TRIAGE_ACTION_IDS } from '../../../../../../../packages/plugins/scm-gitlab/src/triage/contribution';
+
 /**
  * Actions of our own plugins that another person in the Session may still ask for, each read once. An Action that writes the
  * Account's own data, publishes in its name, deletes at a connected service or creates there on its bill says `changesAccount: true` at its declaration instead.
@@ -5,6 +10,8 @@
 export const ACTIONS_THAT_LEAVE_THE_ACCOUNT_ALONE: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   /** Creates or edits something at a service the Account connected. */
   atAnOutsideService: {
+    // The present requester provisions a login on their own saved database.
+    'database-workbench': DATABASE_CONNECTION_PROVISION_READ_ONLY_ACTION_V1.localId,
     jira: 'issues/edit issues/transition',
     linear: 'linear/edit linear/transition',
     posthog: 'posthog/resolve-issue posthog/suppress-issue posthog/unsuppress-issue posthog/assign-issue',
@@ -34,7 +41,8 @@ export const ACTIONS_THAT_LEAVE_THE_ACCOUNT_ALONE: Readonly<Record<string, Reado
     'scm-gitlab': 'gitlab/hosting/repository-create gitlab/hosting/merge-request-create gitlab/merge-request/merge gitlab/merge-request/mark-ready'
       + ' gitlab/merge-request/close gitlab/merge-request/reopen gitlab/issue/close gitlab/issue/reopen gitlab/merge-request/reviewer-change'
       + ' gitlab/merge-request/discussion-resolution gitlab/issue/assign gitlab/issue/label gitlab/merge-request/submit-review'
-      + ' gitlab/merge-request/review-comment-create gitlab/issue/comment gitlab/merge-request/thread-reply',
+      + ' gitlab/merge-request/review-comment-create gitlab/issue/comment gitlab/merge-request/thread-reply'
+      + ` ${GITLAB_TRIAGE_ACTION_IDS.transition}`,
     sentry: 'sentry/resolve-issue sentry/archive-issue sentry/assign-issue',
     seo: 'indexnow/submit',
   },
@@ -70,15 +78,13 @@ export const ACTIONS_THAT_LEAVE_THE_ACCOUNT_ALONE: Readonly<Record<string, Reado
     channels: 'connection/list-v1 binding/list-v1 ingress/attention-v1 delivery/attention-v1 delivery/read-v1 connection/pairing-read-v1'
       + ' connection/prepare-v1 connection/retest-v1 binding/read-v1 binding/batch-read-v1 binding/resolve-v1 binding/automation-targets-list-v1',
     'database-workbench': 'rows/export-download statement/run statement/explain edits/apply activity/cancel stats/enable insights/findings/dismiss',
-    design: 'work/create store/adopt work/copy-to-repo work/copy-to-account work/update template/apply work/duplicate pages/update frame/put layout/update'
-      + ' viewports/update modes/update layers/edit tokens/set turn/restore assets/add assets/import-repo-folder assets/import fonts/add'
-      + ' assets/remove-background import/figma comments/reply comments/ask-agent proposals/decide proposals/create system/attach panel/save-variant'
-      + ' mix/apply mix/handoff screenshot system/blocks/put system/blocks/delete work/insert-block work/insert-image work/refresh-block panel/start'
-      + ' guide',
+    design: 'screenshot guide',
+    'document-previews': OFFICE_ACTION_IDS.edit,
     devcontainer: 'prepare-build prepare-destroy acquire bootstrap resize power destroy rebuild exec stream put-file',
     'machine-lima': 'prepare-build prepare-destroy acquire bootstrap resize power destroy exec stream put-file',
     'machine-lume': 'prepare-build prepare-destroy acquire bootstrap power destroy',
     'machine-services': 'saved-check/run saved-checks/observe folder-watch/setup',
+    'office-editor': `${OFFICE_EDITOR_OPEN.localId} ${OFFICE_EDITOR_RECOVERY_ACTIONS.discard.localId}`,
     posthog: 'posthog/list-scope-units posthog/configuration posthog/list-instances posthog/issue-events posthog/issue-activity posthog/code-variables'
       + ' posthog/native-overview posthog/get automation/setup-issue-transition-v1',
     'scm-azure-devops': 'triage-prepare-review-workspace',
@@ -93,12 +99,12 @@ export const ACTIONS_THAT_LEAVE_THE_ACCOUNT_ALONE: Readonly<Record<string, Reado
     'scm-gitlab': 'triage/prepare-gitlab-review-workspace',
     sentry: 'sentry/list-instances sentry/list-projects sentry/read-issue sentry/list-issue-events sentry/read-event sentry/list-tag-values'
       + ' sentry/get-issue automation/setup-issue-transition-v1',
-    'seo-dataforseo': 'keywords/metrics keywords/ideas serp/top backlinks/summary keywords/gap backlinks/broken ai/visibility',
+    'seo-dataforseo': 'keywords/metrics keywords/ideas serp/top backlinks/summary keywords/gap backlinks/broken',
     seo: 'search/sync cwv/sync cwv/crux-sync cwv/lab-run deploy-impact/learn crawls/run gsc/sync',
     social: 'write-weekly-learnings media/prepare',
     telemetry: 'funnel/set capture/regressions/publish capture/exceptions/issues/refresh automation/setup-issue-transition-v1',
     triage: 'sessions/run-configured-v1 work-items/transition-v1 internal/tasks/configure-v1 internal/tasks/list-instances-v1 internal/tasks/scan-v1'
-      + ' internal/tasks/get-v1 internal/tasks/create-v1 internal/tasks/edit-v1 internal/tasks/transition-v1 internal/tasks/link-session-v1'
+      + ' internal/tasks/create-v1 internal/tasks/edit-v1 internal/tasks/transition-v1 internal/tasks/link-session-v1'
       + ' tasks/create-v1 tasks/edit-v1 tasks/transition-v1 tasks/delete-v1 tasks/link-v1 sessions/link-entry-v1 sessions/unlink-entry-v1'
       + ' entries/prepare-pull-request-review-v1 sessions/start-entry-v1 sessions/start-pull-request-review-v1',
   },

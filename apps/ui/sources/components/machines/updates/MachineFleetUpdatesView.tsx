@@ -253,10 +253,10 @@ function FleetRolloutReview(
           layout="inline"
           size="line"
           title={
-            settled === null
+            rollout.kind === 'rolling'
               ? t(`${s}.rollingOut`, { count: rollout.count })
               : settled === 'succeeded'
-                ? t(`${s}.rolledOut`, { count: rollout.count })
+                ? t('workflows.runState.succeeded')
                 : resolveMachineAvailabilityReasonCopy(failure?.errorCode)
                   ?? resolveActionExecutionErrorMessage(failure, t(`${s}.rolloutFailed`), { closedCodesOnly: true })
           }
@@ -465,6 +465,7 @@ function FleetRolloutReview(
             size="small"
             display="secondary"
             title={t('common.cancel')}
+            disabled={rollout.kind === 'starting' && rollout.later}
             onPress={props.onClose}
           />
         </SectionButtonRow>

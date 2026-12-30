@@ -1,6 +1,7 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import type { DiscussionCreateRequestV1 } from "@happier-dev/protocol";
+import { computeAccountActivityBadgeCounts } from "@/app/activity/accountActivityBadge";
 import { db } from "@/storage/db";
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -11,40 +12,9 @@ import { setDiscussionReadCursor } from "./readState";
 
 const authentication = createPresentUserSessionAccessAuthentication();
 
-/**
- * The Expo push transport is the one genuine boundary here. Everything beneath
- * it — the tracked-relation candidate query, the personal attention predicate
- * and the badge count — runs for real against SQLite, because those are exactly
- * the decisions this contract is about.
- */
-const badgePushes = vi.hoisted(() => [] as { accountId: string; badge: number | undefined; type: unknown }[]);
-vi.mock("expo-server-sdk", async (importOriginal) => {
-    const { Expo } = await importOriginal<typeof import("expo-server-sdk")>();
-    return {
-        Expo: class extends Expo {
-            override async sendPushNotificationsAsync(messages: import("expo-server-sdk").ExpoPushMessage[]) {
-                return messages.map((message) => {
-                    badgePushes.push({
-                        accountId: String(message.to).slice("ExponentPushToken[".length, -1),
-                        badge: message.badge,
-                        type: message.data?.type,
-                    });
-                    return { status: "ok" as const, id: "discussion-test-ticket" };
-                });
-            }
-        },
-    };
-});
-
-/** The refresh is coalesced on a 25 ms timer, so settle before asserting. */
-async function settledBadgePushes(): Promise<Map<string, number | undefined>> {
-    const deadline = Date.now() + 5_000;
-    while (badgePushes.length === 0 && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    return new Map(badgePushes.map((push) => [push.accountId, push.badge]));
-}
+/** What each Account has waiting, as its App icon would show it. */
+const badgeCounts = async (...accounts: ReadonlyArray<{ id: string }>) =>
+    await computeAccountActivityBadgeCounts(accounts.map(({ id }) => id));
 
 const plainTitle = (title: string) => ({ t: "plain" as const, v: { v: 1, title } });
 const plainBody = (text: string) => ({ t: "plain" as const, v: { v: 1, parts: [{ t: "text", text }] } });
@@ -55,7 +25,6 @@ describe("Discussion grants control Account badge facts (SQLite)", () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: "discussion-badge-refresh-", initAuth: false });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
-    beforeEach(() => { badgePushes.length = 0; });
 
     async function fixture() {
         const account = async () => await db.account.create({
@@ -73,16 +42,10 @@ describe("Discussion grants control Account badge facts (SQLite)", () => {
             await db.sessionGrant.create({ data: { principalKind: 'account',
                 sessionId: session.id, createdByAccountId: owner.id, accountId: reader.id, accessLevel: "edit",
             } });
-            await db.accountPushToken.create({ data: {
-                accountId: reader.id, token: `ExponentPushToken[${reader.id}]`,
-            } });
         }
-        await db.accountPushToken.create({ data: {
-            accountId: owner.id, token: `ExponentPushToken[${owner.id}]`,
-        } });
         // Tracking is owner-or-active-Follow with an established Lane 09B
         // baseline. `browser` has the same access and no Follow, so it is the
-        // control for "broad access is never badge fanout".
+        // control for "broad access alone never counts".
         await db.accountSessionFollow.create({ data: {
             sessionId: session.id, accountId: follower.id, following: true, followPolicy: JSON.stringify({ preset: "important" }),
         } });
@@ -94,7 +57,7 @@ describe("Discussion grants control Account badge facts (SQLite)", () => {
         return { owner, follower, browser, session };
     }
 
-    it.each(["anchored", "standalone"])("schedules a badge refresh when a %s discussion message lands", async (kind) => {
+    it.each(["anchored", "standalone"])("counts a %s discussion message for its reader until it is read", async (kind) => {
         const { owner, follower, browser, session } = await fixture();
 
         const created = await createDiscussion({
@@ -111,24 +74,22 @@ describe("Discussion grants control Account badge facts (SQLite)", () => {
         expect(created.ok).toBe(true);
         if (!created.ok) return;
 
-        const afterCreate = await settledBadgePushes();
+        const afterCreate = await badgeCounts(owner, follower, browser);
         // The follower's private discussion baseline started at zero, so the
         // first message is genuinely unread for exactly that Account.
         expect(afterCreate.get(follower.id)).toBe(1);
         // The author's own post is never news to its author.
         expect(afterCreate.get(owner.id)).toBe(0);
-        expect(afterCreate.has(browser.id)).toBe(false);
+        expect(afterCreate.get(browser.id)).toBe(0);
 
-        badgePushes.length = 0;
         expect((await setDiscussionReadCursor({
             actorAccountId: follower.id,
             discussionId: created.value.discussion.id,
             lastReadSeq: 1,
             authentication,
         })).ok).toBe(true);
-        expect((await settledBadgePushes()).get(follower.id)).toBe(0);
+        expect((await badgeCounts(follower)).get(follower.id)).toBe(0);
 
-        badgePushes.length = 0;
         expect((await postDiscussionMessage({
             actorAccountId: owner.id,
             discussionId: created.value.discussion.id,
@@ -136,12 +97,12 @@ describe("Discussion grants control Account badge facts (SQLite)", () => {
             authentication,
         })).ok).toBe(true);
 
-        const afterPost = await settledBadgePushes();
+        const afterPost = await badgeCounts(follower, browser);
         expect(afterPost.get(follower.id)).toBe(1);
-        expect(afterPost.has(browser.id)).toBe(false);
+        expect(afterPost.get(browser.id)).toBe(0);
     });
 
-    it.each(["anchored", "standalone"])("refreshes only the acting Account's badge when its private %s discussion cursor advances", async (kind) => {
+    it.each(["anchored", "standalone"])("clears only the reader's own count when its private %s discussion cursor advances", async (kind) => {
         const { owner, follower, session } = await fixture();
         const created = await createDiscussion({
             actorAccountId: owner.id,
@@ -157,11 +118,6 @@ describe("Discussion grants control Account badge facts (SQLite)", () => {
         expect(created.ok).toBe(true);
         if (!created.ok) return;
 
-        // The creating write schedules its own tracked-Account refresh on the
-        // shared coalescing timer. Settle it before clearing, otherwise that
-        // fanout arrives afterwards and is misread as the cursor advance's.
-        await settledBadgePushes();
-        badgePushes.length = 0;
         const sessionChange = async (accountId: string) => await db.accountChange.findUnique({
             where: { accountId_kind_entityId: { accountId, kind: 'session', entityId: session.id } }, select: { cursor: true } });
         const before = { follower: await sessionChange(follower.id), owner: await sessionChange(owner.id) };
@@ -172,9 +128,7 @@ describe("Discussion grants control Account badge facts (SQLite)", () => {
             authentication,
         })).ok).toBe(true);
 
-        const settled = await settledBadgePushes();
-        expect([...settled.keys()]).toEqual([follower.id]);
-        expect(settled.get(follower.id)).toBe(0);
+        expect((await badgeCounts(follower)).get(follower.id)).toBe(0);
         const change = await db.accountChange.findUniqueOrThrow({
             where: { accountId_kind_entityId: { accountId: follower.id, kind: 'discussion', entityId: created.value.discussion.id } },
             select: { hint: true },

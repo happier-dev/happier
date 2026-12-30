@@ -57,11 +57,9 @@ export type TransferSessionStoreDeps = Readonly<{
   /**
    * Who triggers expiry for this store.
    *
-   * `owner` (default) means the constructing owner already schedules the sweep
-   * and stays the single trigger — the direct-peer import manager does, coupling
-   * it to idle shutdown and to its own membership mirror. `self` arms the
-   * store's own deadline for a store nothing else sweeps, whose sessions would
-   * otherwise hold their descriptor and temp file until the process exits.
+   * `self` (default) arms the store's expiry deadline. Use `owner` when the
+   * enclosing lifecycle already schedules expiry and sweeps or disposes the
+   * store at that deadline.
    */
   expiryTrigger?: 'owner' | 'self';
 }>;
@@ -109,7 +107,7 @@ export class TransferSessionStore {
 
   constructor(deps: TransferSessionStoreDeps) {
     this.ttlMs = Math.max(1000, Math.floor(deps.ttlMs));
-    this.ownsExpiryTrigger = deps.expiryTrigger === 'self';
+    this.ownsExpiryTrigger = deps.expiryTrigger !== 'owner';
     this.tempParent = deps.tempRoot?.trim() || undefined;
   }
 

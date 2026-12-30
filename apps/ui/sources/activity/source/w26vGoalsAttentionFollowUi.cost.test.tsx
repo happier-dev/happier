@@ -3,6 +3,8 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { storage } from '@/sync/domains/state/storageStore';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import type { Session } from '@/sync/domains/state/storageTypes';
@@ -178,18 +180,22 @@ describe('W26-V UI goals, attention & follow subscription cost contracts', () =>
             },
         });
 
+        const activeScope = await activateStorageAccountScope({ serverId: getActiveServerSnapshot().serverId, accountId: 'account-a' });
         try {
+            const accountLifetime = captureActiveServerAccountScopeLifetime();
+            expect(accountLifetime).not.toBeNull();
             storage.setState({
                 ...storage.getState(),
                 workflowTriggerSetIdsByQuery: wrapTriggerQueryMap({}),
             }, true);
 
             function KeepGoingHost() {
-                useSessionKeepGoingTrigger({ target: { sessionId: 'sess-target', machineId: 'm1' }, enabled: true });
+                useSessionKeepGoingTrigger({ target: { sessionId: 'sess-target', machineId: 'm1', accountLifetime }, enabled: true });
                 return null;
             }
 
             await renderScreen(<KeepGoingHost />);
+            expect(selectorReads).toBeGreaterThan(0);
             selectorReads = 0;
 
             // Mutate an unrelated query key in workflowTriggerSetIdsByQuery:
@@ -205,6 +211,7 @@ describe('W26-V UI goals, attention & follow subscription cost contracts', () =>
 
             expect(selectorReads).toBe(0);
         } finally {
+            await act(async () => { activeScope.dispose(); });
             Error.stackTraceLimit = previousStackLimit;
         }
     });

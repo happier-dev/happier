@@ -37,8 +37,8 @@ export const WorkflowRunPane = React.memo(function WorkflowRunPane(props: Readon
             visible={props.visible}
             navigation={props.navigation}
         >
-            <WorkflowsGate>
-                <WorkflowRunScreen embedded acknowledgeFailure={props.acknowledgeFailure} />
+            <WorkflowsGate surface="run">
+                {(workflowsEnabled) => <WorkflowRunScreen embedded workflowsEnabled={workflowsEnabled} acknowledgeFailure={props.acknowledgeFailure} />}
             </WorkflowsGate>
         </DestinationInstanceHost>
     );

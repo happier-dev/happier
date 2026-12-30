@@ -1,3 +1,4 @@
+import { buildSessionStopHoldV1, type SessionExplicitStopV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -5,11 +6,12 @@ import { storage } from '@/sync/domains/state/storage';
 import { readSessionArchivePending } from '@/sync/domains/session/listing/sessionArchiveState';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
-import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { buildSessionListRenderableFromSession, type SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 
 import { createSessionActionTarget } from './sessionActionContext';
 import {
     SESSION_ACTION_ARCHIVE_ID,
+    SESSION_ACTION_COORDINATOR_ANSWERS_ID,
     SESSION_ACTION_DELETE_ID,
     SESSION_ACTION_EDIT_TAGS_ID,
     SESSION_ACTION_MARK_READ_ID,
@@ -20,6 +22,7 @@ import {
     SESSION_ACTION_UNARCHIVE_ID,
 } from './sessionActionIds';
 import { executeSessionAction } from './sessionActionExecution';
+import { createSessionActionDropdownItem } from './sessionActionPresentation';
 import { readFilteredBoardRoute } from '@/components/boards/boardsRoutes';
 import { readPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import * as React from 'react';
@@ -173,6 +176,35 @@ describe('executeSessionAction', () => {
         expect(readSessionArchivePending(storage.getState(), { serverId: 'server_1', sessionId: 'session_1' })).toBe(false);
     });
 
+    it('archives an active Session without creating a person’s Stop hold', async () => {
+        const target = createTarget({ active: true });
+        let active = true;
+        let archived = false;
+        const holds: SessionExplicitStopV1[] = [];
+        await executeSessionAction({
+            actionId: SESSION_ACTION_ARCHIVE_ID,
+            target,
+            context: { operations: {
+                stopSession: async (id, options) => {
+                    const hold = buildSessionStopHoldV1({
+                        rawSession: { id }, stopIntent: options?.stopIntent ?? 'explicit_stop',
+                        requestId: 'archive-active-session', requestedAtMs: 42, actionContext: { surface: 'ui', authority: 'present_user' },
+                    });
+                    if (hold.kind === 'hold') holds.push(hold.stop);
+                    active = false;
+                    return { success: true };
+                },
+                archiveSession: async () => {
+                    if (active) return { success: false, code: 'session_active' };
+                    archived = true;
+                    return { success: true };
+                },
+            } },
+        });
+        expect(archived).toBe(true);
+        expect(holds).toEqual([]);
+    });
+
     it('keeps stop/archive progress qualified to the selected Home when Session ids collide', async () => {
         const other = { serverId: 'home_a', sessionId: 'shared_session' };
         const operation = storage.getState().beginSessionArchive(other);
@@ -285,6 +317,32 @@ describe('executeSessionAction', () => {
             context: { operations: { setSessionAnswersWorkerQuestions } },
         });
         expect(setSessionAnswersWorkerQuestions).toHaveBeenCalledWith('session_1', false, { serverId: 'server_1' });
+    });
+
+    it('shows worker answers off on a refreshed compact row and turns them back on', async () => {
+        const session = createSessionFixture({ id: 'session_1', metadataLayoutVersion: 0 });
+        const row = buildSessionListRenderableFromSession(session);
+        const updated = buildSessionListRenderableFromSession({
+            ...session,
+            metadataVersion: session.metadataVersion + 1,
+            metadata: {
+                path: '/repo',
+                host: 'host',
+                work: { sessionRolesV1: { overrides: {}, sessionRoles: {}, notes: '', answersWorkerQuestions: false } },
+            },
+        }, row);
+        const target = createSessionActionTarget({ session: updated, serverId: 'server_1' });
+        const setSessionAnswersWorkerQuestions = vi.fn(async () => ({ ok: true }));
+
+        const item = createSessionActionDropdownItem({ actionId: SESSION_ACTION_COORDINATOR_ANSWERS_ID, iconColor: 'black', target });
+        await executeSessionAction({
+            actionId: SESSION_ACTION_COORDINATOR_ANSWERS_ID,
+            target,
+            context: { operations: { setSessionAnswersWorkerQuestions } },
+        });
+        expect([item?.checked, setSessionAnswersWorkerQuestions.mock.calls]).toEqual([
+            false, [['session_1', true, { serverId: 'server_1' }]],
+        ]);
     });
 
     it('throws HappyError when a single-target operation reports failure', async () => {

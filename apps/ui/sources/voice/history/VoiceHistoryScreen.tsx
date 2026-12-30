@@ -16,6 +16,9 @@ import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { Modal } from '@/modal';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { useSettingsSelector } from '@/sync/store/settingsReadHooks';
+import { resolveActionSurfaceAvailability } from '@happier-dev/protocol/actions/actionSurfaceAvailability';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t, usePreferredLanguage } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
@@ -68,7 +71,7 @@ function formatVoiceHistoryTimestamp(createdAt: number): string {
     year: 'numeric',
     month: 'short',
     day: 'numeric',
-    hour: '2-digit',
+    hour: 'numeric',
     minute: '2-digit',
   });
 }
@@ -142,6 +145,9 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
   );
   const saveExport = props.saveExportArtifact ?? saveVoiceHistoryExportArtifact;
   const scope = useActiveServerAccountScope();
+  const searchAvailable = useSettingsSelector(settings => resolveActionSurfaceAvailability({
+    actionId: 'ui.voice_global.history.search', surface: 'ui', settings: settings.actionsSettingsV1,
+  }).available, ['actionsSettingsV1']);
   const executorOptions = React.useMemo(() => ({ voiceHistory: { consumer, saveExportArtifact: saveExport } }), [consumer, saveExport]);
   const { executeValue: executeAction, getSignal } = useMountedActionExecution(scope, { executorOptions });
   const [query, setQuery] = React.useState('');
@@ -227,6 +233,10 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
     setActionMessage(null);
     // Collection search never requests bodies for unopened conversations.
     if (consumer.getReadState() !== 'ready') {
+      if (!searchAvailable) {
+        setActionMessage(t('ui.pluginUi.actionDenied'));
+        return;
+      }
       setAppliedQuery(nextQuery);
       return;
     }
@@ -242,7 +252,7 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
       }
       showOperationError(error, t('settingsVoice.history.loadOlderFailed'));
     });
-  }, [consumer, executeAction, showOperationError]);
+  }, [consumer, executeAction, searchAvailable, showOperationError]);
 
   const beginOperation = React.useCallback((operation: VoiceHistoryScreenOperation): boolean => {
     if (activeOperationRef.current !== null) return false;
@@ -352,14 +362,24 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
   })();
   const openConversation = React.useCallback((address: Readonly<{ serverId: string; sessionId: string }>) => {
     setActionMessage(null);
-    void executeAction('ui.voice_global.conversations.open', { conversationSessionAddress: address }).catch(error => {
-      showOperationError(error, t('settingsVoice.history.recoveryOpenFailed'));
-    });
+    const actionId = 'ui.voice_global.conversations.open';
+    const showOpenFailure = (failure: unknown) => showOperationError(failure, t('settingsVoice.history.recoveryOpenFailed'));
+    void executeAction(actionId, { conversationSessionAddress: address }).then(result => {
+      const outcome = VoiceConversationActionOutputSchemas[actionId].parse(result);
+      if (outcome.status === 'unavailable') showOpenFailure(outcome);
+    }).catch(showOpenFailure);
   }, [executeAction, showOperationError]);
   const continueConversation = React.useCallback((address: Readonly<{ serverId: string; sessionId: string }>) => {
     setActionMessage(null);
-    void executeAction('ui.voice_global.continue_conversation', { conversationSessionAddress: address, expectedAttempt: null }).catch(error => {
-      showOperationError(error, t('settingsVoice.history.conversationContinueFailed'));
+    const showContinueFailure = (failure: unknown) => showOperationError(failure, resolveActionExecutionErrorMessage(
+      failure, t('settingsVoice.history.conversationContinueFailed'), { closedCodesOnly: true },
+    ));
+    const actionId = 'ui.voice_global.continue_conversation';
+    void executeAction(actionId, { conversationSessionAddress: address, expectedAttempt: null }).then(result => {
+      const outcome = VoiceConversationActionOutputSchemas[actionId].parse(result);
+      if (outcome.status === 'unavailable') showContinueFailure(outcome);
+    }).catch(error => {
+      showContinueFailure(error);
     });
   }, [executeAction, showOperationError]);
   const conversationRows = useVoiceConversationHistoryRows({ query: appliedQuery, onContinue: continueConversation, onOpen: openConversation });
@@ -431,7 +451,7 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
       render: () => <ItemGroup virtualizedSegment={{ first: false, last: true }}>{loadOlderRow}</ItemGroup>,
     }] : [];
     // Empty discovery pages can still have an older conversation page.
-    if (snapshot.loadedRowCount === 0) return [...failureRows, ...messageRow, ...(snapshot.hasMore === true ? older : [])];
+    if (snapshot.loadedRowCount === 0) return [...failureRows, ...messageRow, ...older];
     // Loaded turns that a search filtered out entirely.
     if (snapshot.rows.length === 0) {
       return [...failureRows, ...messageRow, {
@@ -448,7 +468,7 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
             />
           </ItemGroup>
         ),
-      }, ...(snapshot.hasMore === true ? older : [])];
+      }, ...older];
     }
     const latest = snapshot.rows.reduce((a, b) => (b.createdAt > a.createdAt ? b : a));
     const openTurns = !transcriptFolded || appliedQuery.trim().length > 0;

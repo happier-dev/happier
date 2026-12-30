@@ -23,7 +23,7 @@ function mountCollector() {
     new Function(buildInjectedBrowserDiagnosticsScript({ ...identity, version: identity.capabilityVersion }))();
     const service = createBrowserAutomationControlService({ nowMs: Date.now });
     const owner = createInjectedPageAutomationOwner({ ...identity, ownerId: 'mounted', adapterKind: 'localPreview',
-        supportedActions: ['queryElements', 'setValue', 'type', 'waitFor', 'upload'], nowMs: Date.now,
+        supportedActions: ['queryElements', 'setValue', 'type', 'waitFor', 'check', 'upload'], nowMs: Date.now,
         transport: { sendCommand: (_command, script) => { new Function(script)(); },
             subscribeToResults: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; } } });
     service.registerOwner(owner);
@@ -32,7 +32,7 @@ function mountCollector() {
     return {
         service,
         messages,
-        run(actionKind: 'queryElements' | 'setValue' | 'type' | 'waitFor' | 'upload', payload: Record<string, unknown>, timeoutMs = 10_000,
+        run(actionKind: 'queryElements' | 'setValue' | 'type' | 'waitFor' | 'check' | 'upload', payload: Record<string, unknown>, timeoutMs = 10_000,
             dialogResponse?: BrowserAutomationJavaScriptDialogResponseV1) {
             seq += 1;
             return execute({ actionId: `browser.automation.${actionKind}`, input: { v: 1,
@@ -48,6 +48,9 @@ beforeEach(() => {
     // jsdom has no canvas/WebGL capability; the collector's platform probe should report that.
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
     document.body.innerHTML = '<input id="field" class="field" aria-label="Title" value="before">';
+    // jsdom provides the DOM and style cascade, but the mounted field needs a rendered fragment.
+    vi.spyOn(document.querySelector('#field')!, 'getClientRects')
+        .mockReturnValue(Object.assign([new DOMRect(10, 10, 100, 25)], { item: (i: number) => i === 0 ? new DOMRect(10, 10, 100, 25) : null }));
 });
 afterEach(() => { runtimeWindow.__happierBrowserRuntime?.teardown(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
@@ -183,6 +186,14 @@ describe('mounted browser Action to installed collector', () => {
         document.body.insertAdjacentHTML('beforeend', '<button id="later">Ready</button>');
         await vi.advanceTimersByTimeAsync(100);
         expect(await result).toMatchObject({ status: 'succeeded' });
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('returns the last mounted check observation at the caller deadline', async () => {
+        const host = mountCollector();
+        const result = host.run('check', { locator: '#field', expect: { kind: 'value', value: 'after' } }, 300);
+        await vi.advanceTimersByTimeAsync(300);
+        expect(await result).toMatchObject({ status: 'succeeded', check: { met: false, observed: 'before' } });
         expect(vi.getTimerCount()).toBe(0);
     });
 

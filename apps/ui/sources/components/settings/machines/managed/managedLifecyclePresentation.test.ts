@@ -61,6 +61,9 @@ describe('asleep is a state, not a failure (UI refinements 2026-11-24)', () => {
         ['starts on Send', { startsOnSend: true, runtime: asleepOff, shared: false }, 'managedWake.startsOnSend'],
         ['own, Send does not start it', { startsOnSend: false, runtime: asleepOff, shared: false }, 'managedPower.startFromMachine'],
         ['shared, Send does not start it', { startsOnSend: false, runtime: asleepOff, shared: true }, 'managedPower.ownerStartsIt'],
+        ['unassigned, start it from its page for a new Session', { startsOnSend: false, shared: false, runtime: {
+            ...asleepOff, wakeState: 'asleep' as const, asleepWake: 'waitsForController' as const,
+            newSessionWake: { kind: 'unavailable' as const, reason: 'no_controller' as const } } }, 'managedPower.startFromMachine'],
         ['waits for its manager', { startsOnSend: false, shared: false, runtime: { ...asleepOff, wakeState: 'asleep' as const, asleepWake: 'waitsForController' as const,
             newSessionWake: { kind: 'unavailable' as const, reason: 'controller_unavailable' as const } } }, 'managedPower.startsWhenManagerOnline'],
     ])('a destination row says what starts it (%s)', (_name, input, key) => {

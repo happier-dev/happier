@@ -33,10 +33,10 @@ pub(super) fn bind_events(app: &AppHandle, state: &CaptureState) {
         }
         if presentation_start { let _ = crate::capture_window::start_presentation(&app, window_label); }
         if current_operation {
+        super::selection_host::publish_snapshot(&app, snapshot);
         match snapshot {
             CaptureSnapshot::Recording { recording, .. } => {
                 crate::tray::recording_changed(&app, recording);
-                super::selection_host::recording_marks_changed(&app, recording.phase);
             },
             CaptureSnapshot::Completed { result, .. } if result.kind == happier_desktop_native::capture::MediaKind::Video => {
                 use happier_desktop_native::capture::recording::{Phase, Snapshot, Timing};
@@ -46,19 +46,10 @@ pub(super) fn bind_events(app: &AppHandle, state: &CaptureState) {
             },
             _ => {},
         }
-        if matches!(snapshot, CaptureSnapshot::Completed { .. } | CaptureSnapshot::Idle | CaptureSnapshot::Cancelled
-            | CaptureSnapshot::Failed { .. } | CaptureSnapshot::Unavailable { .. }) {
-            super::selection_host::release_recording_marks(&app);
-        }
         let _ = app.emit_to(crate::desktop_window::MAIN_WINDOW_LABEL, CAPTURE_EVENT, snapshot);
         }
         if present || matches!(snapshot, CaptureSnapshot::SystemSelection { .. }) {
             let _ = app.emit_to(window_label, CAPTURE_EVENT, snapshot);
-        }
-        if matches!(snapshot, CaptureSnapshot::Selecting { .. }) {
-            for label in app.webview_windows().keys().filter(|label| label.starts_with("capture_selection_")) {
-                let _ = app.emit_to(label, CAPTURE_EVENT, snapshot);
-            }
         }
     }));
 }
@@ -123,14 +114,14 @@ pub(super) fn hide_selection(app: &AppHandle, capture_window: Option<&str>) -> R
 #[tauri::command]
 pub async fn desktop_capture_start(app: AppHandle, state: State<'_, CaptureState>, webview: tauri::Webview,
     mode: CaptureMode, target: Option<CaptureTarget>, target_session: Option<CaptureSessionTarget>,
-    present_capture_window: Option<bool>, handoff_admission: Option<tauri::ipc::JavaScriptChannelId>) -> Result<CaptureSnapshot, CaptureError> {
+    present_capture_window: Option<bool>, exclusive: Option<bool>, handoff_admission: Option<tauri::ipc::JavaScriptChannelId>) -> Result<CaptureSnapshot, CaptureError> {
     let admission = handoff_admission.map(|channel| channel.channel_on(webview));
-    start_capture(app, state, mode, target, target_session, present_capture_window, admission).await
+    start_capture(app, state, mode, target, target_session, present_capture_window, exclusive.unwrap_or(false), admission).await
 }
 
 pub(super) async fn start_capture(app: AppHandle, state: State<'_, CaptureState>,
     mode: CaptureMode, target: Option<CaptureTarget>, target_session: Option<CaptureSessionTarget>,
-    present_capture_window: Option<bool>, handoff_admission: Option<tauri::ipc::Channel<u64>>) -> Result<CaptureSnapshot, CaptureError> {
+    present_capture_window: Option<bool>, exclusive: bool, handoff_admission: Option<tauri::ipc::Channel<u64>>) -> Result<CaptureSnapshot, CaptureError> {
     if handoff_admission.is_some() && (mode != CaptureMode::Still || target.is_some()) {
         return Err(CaptureError::UnsupportedTarget);
     }
@@ -138,8 +129,8 @@ pub(super) async fn start_capture(app: AppHandle, state: State<'_, CaptureState>
     // One device preference read at admission; selection/commit consume this request.
     let include_window_shadow = with_preferences(&app, &state, |preferences|
         Ok(preferences.include_window_shadow()))? && happier_desktop_native::capture::window_shadow_supported();
-    let options = CaptureStartOptions { target_session, present_capture_window: present_capture_window.unwrap_or(true), include_window_shadow };
-    if handoff_admission.is_none() {
+    let options = CaptureStartOptions { target_session, present_capture_window: present_capture_window.unwrap_or(true), include_window_shadow, exclusive };
+    if !exclusive && handoff_admission.is_none() {
         let retry_state = state.clone();
         let request = CaptureStartRequest { mode, target: target.clone(), options: options.clone() };
         if let Some(snapshot) = blocking(move || retry_state.recover_matching_start(&request)).await? {

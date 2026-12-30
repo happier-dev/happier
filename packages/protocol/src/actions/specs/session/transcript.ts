@@ -19,6 +19,10 @@ export const SessionTranscriptGetExternalShareableProjectionSchema = lazyZodSche
  */
 export const SESSION_TRANSCRIPT_GET_MAX_LIMIT = 100;
 
+export const LegacySessionReadIncludeMetaSchema = z.optional(z.boolean()).check(z.describe(
+  'Accepted for compatibility. Has no effect on Action results.',
+));
+
 export const SessionTranscriptGetInputShape = {
   sessionId: z.string().check(z.minLength(1)),
   messageId: z.optional(z.string().check(z.minLength(1))),
@@ -32,7 +36,7 @@ export const SessionTranscriptGetInputShape = {
   includeTools: z.optional(z.boolean()),
   includeReasoning: z.optional(z.boolean()),
   includeEvents: z.optional(z.boolean()),
-  includeMeta: z.optional(z.boolean()),
+  includeMeta: LegacySessionReadIncludeMetaSchema,
   includeStructuredPayload: z.optional(z.boolean()),
   includeRaw: z.optional(z.boolean()),
   maxCharsPerMessage: z.optional(z.nullable(z.number().check(z.int(), z.minimum(0), z.maximum(50_000)))),
@@ -66,8 +70,7 @@ export type SessionTranscriptGetExternalShareableInputV1 = z.infer<
   typeof SessionTranscriptGetExternalShareableInputV1Schema
 >;
 
-export const SessionTranscriptGetInputSchema = lazyZodSchema(() => z.looseObject(SessionTranscriptGetInputShape).check(
-  z.refine(isSessionTranscriptSelectionValid, { message: exactTranscriptSelectionMessage }), z.superRefine((value, context) => {
+const checkExternalShareableProjection = z.superRefine((value: { projection?: string }, context) => {
   if (value.projection !== 'externalShareableV1') return;
   const allowedKeys = new Set(['sessionId', 'projection', 'cursor', 'limit']);
   for (const key of Object.keys(value)) {
@@ -78,7 +81,14 @@ export const SessionTranscriptGetInputSchema = lazyZodSchema(() => z.looseObject
       message: `${key} is not accepted by the externalShareableV1 projection`,
     });
   }
-})));
+});
+
+export const SessionTranscriptGetInputSchema = lazyZodSchema(() => z.looseObject(SessionTranscriptGetInputShape).check(
+  z.refine(isSessionTranscriptSelectionValid, { message: exactTranscriptSelectionMessage }), checkExternalShareableProjection,
+));
+export const SessionTranscriptGetVoiceInputSchema = lazyZodSchema(() => z.looseObject({
+  ...SessionTranscriptGetInputShape, sessionId: z.optional(SessionTranscriptGetInputShape.sessionId),
+}).check(z.refine(isSessionTranscriptSelectionValid, { message: exactTranscriptSelectionMessage }), checkExternalShareableProjection));
 export type SessionTranscriptGetInput = z.infer<typeof SessionTranscriptGetInputSchema>;
 export const SessionTranscriptSemanticRoleSchema = lazyZodSchema(() => z.enum([
   'user',

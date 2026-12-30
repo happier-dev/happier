@@ -10,6 +10,21 @@ import {
 } from './resolveRunnerEntrypointIdentity';
 
 describe('runner entrypoint identity', () => {
+  it('uses the pinned executable or script ahead of Herdr option values', () => {
+    const binary = '/opt/happier/versions/1.4.0/happier';
+    const script = '/opt/happier/versions/1.4.0/package-dist/index.mjs';
+    const runnerArgs = [
+      'opencode', '--happy-herdr-session-name', 'happier',
+      '--happy-herdr-socket-path', '/tmp/versions/1.5.0/dist/index.mjs',
+    ];
+    expect.soft(resolveSessionRunnerEntrypointIdentityFromProcessCommand(
+      [binary, ...runnerArgs].join(' '),
+    )).toMatchObject({ status: 'known', comparableId: 'version:1.4.0' });
+    expect(resolveEntrypointIdentityFromLaunchSpec({
+      runtime: 'node', filePath: '/usr/bin/node',
+      args: ['--import', '/tmp/runtime-loader/dist/index.mjs', script, ...runnerArgs],
+    })).toMatchObject({ status: 'known', comparableId: 'version:1.4.0' });
+  });
   it('recognizes the source-runtime CLI entrypoint used by source QA launches', () => {
     const entrypoint = '/work/source-runtime/bundle-qa/apps/cli/src/index.mjs';
     expect(resolveSessionRunnerEntrypointIdentityFromProcessCommand(
@@ -132,6 +147,15 @@ describe('runner entrypoint identity', () => {
     )).toMatchObject({ status: 'known', comparableId: 'path:/work/happier/apps/cli' });
     expect(resolveSessionRunnerEntrypointIdentityFromProcessCommand('unrecognized opencode', '/usr/bin/unrecognized'))
       .toMatchObject({ status: 'unknown' });
+  });
+
+  it.each([
+    '/Users/x/Library/Application Support/fnm/node-versions/v22.20.0/installation/bin/node /opt/happier/versions/1.4.0/package-dist/index.mjs',
+    'node /Users/My Name/.happier/cli/versions/1.4.0/package-dist/index.mjs',
+  ])('finds the pinned runner in the unquoted process command %s', launch => {
+    expect(resolveSessionRunnerEntrypointIdentityFromProcessCommand(
+      `${launch} opencode --happy-herdr-socket-path /tmp/versions/1.5.0/dist/index.mjs`,
+    )).toMatchObject({ status: 'known', comparableId: 'version:1.4.0' });
   });
 
   it('preserves case for POSIX runtime roots but normalizes Windows runtime roots', () => {

@@ -21,7 +21,7 @@ export async function withResolvedGitPluginSource<T>(selection: PluginGitInstall
   }>) => Promise<T>,
 ): Promise<T> {
   const catalog = selection.kind === 'gitCatalog' ? { sourceId: selection.sourceId, itemId: selection.itemId } : undefined;
-  const target = selection.kind === 'gitCatalog' ? await options.readCatalogPointer?.(selection) : selection;
+  const target = selection.kind === 'gitCatalog' ? await options.readCatalogPointer?.(selection, options.signal) : selection;
   if (!target) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
   const locator = normalizePluginGitRepositoryUrl(target.locator);
   if (!locator) throw new RegistryFetchErrorV1({ state: 'invalid_source' });

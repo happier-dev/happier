@@ -1,10 +1,19 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
+import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
 
+import { MemorySettingsV1Schema } from '@happier-dev/protocol/memory/memorySettings';
+import { resolveMemoryEmbeddingsConfig } from '@happier-dev/protocol/memory/resolveMemoryEmbeddingsConfig';
 import type { MemoryStatusV1 } from '@happier-dev/protocol/memory/memoryStatus';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -13,28 +22,13 @@ const machineRpcSpy = vi.fn();
 const modalPrompt = vi.fn();
 const featureState = vi.hoisted(() => ({ memorySearchEnabled: true }));
 const routerState = vi.hoisted(() => ({ push: null as null | ((...args: unknown[]) => unknown) & { mock: { calls: unknown[][] } } }));
-const administrationTargetState = vi.hoisted(() => {
-    const state: {
-        current: {
-            target: { serverIdentityId: string; machineId: string };
-            serverId: string;
-            machine: { id: string };
-        } | null;
-    } = {
-        current: {
-            target: { serverIdentityId: 'identity-1', machineId: 'm1' },
-            serverId: 'srv_1',
-            machine: { id: 'm1' },
-        },
-    };
-    return Object.assign(state, {
-        resolveExecutionTarget: () => state.current,
-    });
-});
-const machinesState = [
-    { id: 'm1', metadata: { displayName: 'Machine 1' } },
-    { id: 'm2', metadata: { displayName: 'Machine 2' } },
-];
+const account = createProviderSettingsAccountHarness();
+let serverId: string;
+
+function installAccountActionSettings(targetServerId: string) {
+    account.home.answer(targetServerId, '/v2/account/settings', { body: { version: 1, content: { t: 'plain', v: {} } } });
+    account.home.answer(targetServerId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+}
 
 function createReadyMemoryStatus(overrides: Record<string, unknown> = {}): MemoryStatusV1 {
     return {
@@ -124,14 +118,16 @@ async function chooseSegment(screen: MemorySettingsScreen, optionId: string) {
     });
 }
 
+function findTypedField(screen: MemorySettingsScreen, rowTestID: string) {
+    return screen.findAllByTestId(`${rowTestID}-field`)
+        .find(node => typeof node.props.onChangeText === 'function' && typeof node.props.onBlur === 'function');
+}
+
 /** Types into an inline field row and leaves the field, which commits the value. */
 async function typeIntoFieldRow(screen: MemorySettingsScreen, rowTestID: string, text: string) {
-    // The typed field a person sees, not the row's own composition.
-    const findField = () => screen.findAllByTestId(`${rowTestID}-field`)
-        .find(node => typeof node.props.onChangeText === 'function' && typeof node.props.onBlur === 'function');
-    expect(findField()).toBeDefined();
-    await act(async () => { findField()!.props.onChangeText(text); });
-    await act(async () => { await findField()!.props.onBlur(); });
+    expect(findTypedField(screen, rowTestID)).toBeDefined();
+    await act(async () => { findTypedField(screen, rowTestID)!.props.onChangeText(text); });
+    await act(async () => { await findTypedField(screen, rowTestID)!.props.onBlur(); });
 }
 
 function findDropdownMenu(
@@ -142,6 +138,7 @@ function findDropdownMenu(
 }
 
 installSettingsViewCommonModuleMocks({
+    storage: 'real',
     reactNative: async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
         return createReactNativeWebMock({
@@ -166,12 +163,6 @@ installSettingsViewCommonModuleMocks({
             },
         }).module;
     },
-    storage: async () => {
-        const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
-        return createStorageModuleStub({
-            useAllMachines: () => machinesState,
-        });
-    },
     router: async () => {
         const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
         const mock = createExpoRouterMock();
@@ -185,42 +176,38 @@ installSettingsViewCommonModuleMocks({
 
 
 
-vi.mock('@/sync/domains/server/serverRuntime', () => ({
-    subscribeActiveServer: () => () => {},
-    getActiveServerSnapshot: () => ({ serverId: 'srv_1', generation: 1 }),
-}));
-
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({
     machineRpcWithServerScope: machineRpcSpy,
-}));
-
-vi.mock('@/sync/domains/machines/administration/useTargetSelection', () => ({
-    useMachineAdministrationTargetSelection: () => ({
-        selectedTarget: administrationTargetState.current?.target ?? null,
-        canExecute: administrationTargetState.current !== null,
-        resolveExecutionTarget: administrationTargetState.resolveExecutionTarget,
-    }),
-}));
-
-vi.mock('@/components/settings/machines/MachineAdministrationTargetSelector', () => ({
-    MachineAdministrationTargetSelector: (props: Record<string, unknown>) => (
-        React.createElement('MachineAdministrationTargetSelector', props)
-    ),
 }));
 
 vi.mock('@/hooks/server/useFeatureEnabled', () => ({
     useFeatureEnabled: () => featureState.memorySearchEnabled,
 }));
 
-afterEach(() => {
+await loadSyncSingletonForTests();
+const { settingsDefaults } = await import('@/sync/domains/settings/settings');
+const { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } = await import('@/sync/domains/machines/administration/selectionPreferences');
+const selectionKey = MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.memory;
+
+beforeEach(async () => {
+    await account.reset();
+    ({ serverId } = await account.restore({
+        serverIdentityId: 'srv_memory_settings',
+        accountId: 'memory-account',
+        currentAccount: true,
+        settings: settingsDefaults,
+        machines: [createMachineFixture({ id: 'm1', activeAt: Date.now() })],
+    }));
+    await account.selectMachine(serverId, 'm1', selectionKey);
+    installAccountActionSettings(serverId);
+});
+
+afterEach(async () => {
+    standardCleanup();
     machineRpcSpy.mockReset();
     modalPrompt.mockReset();
     featureState.memorySearchEnabled = true;
-    administrationTargetState.current = {
-        target: { serverIdentityId: 'identity-1', machineId: 'm1' },
-        serverId: 'srv_1',
-        machine: { id: 'm1' },
-    };
+    await account.reset();
 });
 
 // Load real screen owners after boundary setup, outside behavior deadlines.
@@ -255,6 +242,60 @@ describe('MemorySettingsView', () => {
             hints: { enabled: false },
             embeddings: { mode: 'disabled' },
         });
+    });
+
+    it('keeps the first reader’s backfill change when a stale reader chooses hints on a 0.2 daemon', async () => {
+        let saved = { v: 1, indexMode: 'deep', backfillPolicy: 'new_only' };
+        installMemoryRpc({
+            settingsGet: () => saved,
+            settingsSet: ({ payload }) => {
+                // In 0.2 a versionless payload is normalized to defaults and saved.
+                saved = payload.v === 1 ? payload : { v: 1, indexMode: 'deep', backfillPolicy: 'new_only' };
+                return saved;
+            },
+        });
+
+        const first = await renderSettledMemorySettingsView();
+        const second = await renderSettledMemorySettingsView();
+        await chooseSegment(first, 'all_history');
+        await chooseSegment(second, 'hints');
+
+        expect(saved).toMatchObject({
+            indexMode: 'hints',
+            backfillPolicy: 'all_history',
+            hints: { enabled: true },
+        });
+        const reopened = await renderSettledMemorySettingsView();
+        expect(findSegmentedChoice(reopened, 'all_history')?.props.rightElement.props.activeTabId).toBe('all_history');
+    });
+
+    it('keeps the saved coverage window when a stale screen selects its policy', async () => {
+        let saved: { v: number; indexMode: string; coveragePolicy: { type: string; days?: number } } = {
+            v: 1, indexMode: 'deep', coveragePolicy: { type: 'full' },
+        };
+        installMemoryRpc({
+            settingsGet: () => saved,
+            settingsSet: ({ payload }) => saved = payload,
+        });
+        const screen = await renderSettledMemorySettingsView();
+        saved = { ...saved, coveragePolicy: { type: 'latest_days', days: 90 } };
+        await chooseSegment(screen, 'latest_days');
+
+        expect(saved.coveragePolicy).toEqual({ type: 'latest_days', days: 90 });
+    });
+
+    it('shows one error and keeps the saved backfill choice when a save is refused', async () => {
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.alert).mockClear();
+        installMemoryRpc({
+            settingsGet: () => ({ v: 1, indexMode: 'deep', backfillPolicy: 'new_only' }),
+            settingsSet: () => { throw new Error('Memory settings save refused'); },
+        });
+        const screen = await renderSettledMemorySettingsView();
+        await chooseSegment(screen, 'all_history');
+
+        expect(findSegmentedChoice(screen, 'new_only')?.props.rightElement.props.activeTabId).toBe('new_only');
+        expect(Modal.alert).toHaveBeenCalledExactlyOnceWith('common.error', expect.any(String));
     });
 
     it('opts into model hints when the person selects hints indexing', async () => {
@@ -305,9 +346,7 @@ describe('MemorySettingsView', () => {
             settingsGet: () => {
                 // Only a missing method marks an old daemon read-only (7cde1e059b);
                 // RPC_METHOD_NOT_AVAILABLE is a retryable routing failure.
-                throw Object.assign(new Error('Method not found'), {
-                    rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND,
-                });
+                throw new RpcError('Method not found', RPC_ERROR_CODES.METHOD_NOT_FOUND);
             },
             status: () => createReadyMemoryStatus(),
         });
@@ -321,11 +360,16 @@ describe('MemorySettingsView', () => {
     });
 
     it('uses the exact Administration target rather than the first listed machine for memory RPCs', async () => {
-        administrationTargetState.current = {
-            target: { serverIdentityId: 'identity-2', machineId: 'm2' },
-            serverId: 'srv_2',
-            machine: { id: 'm2' },
-        };
+        const otherHome = await account.addHome({
+            name: 'Other Memory Home',
+            serverUrl: 'https://other-memory-home.test',
+            serverIdentityId: 'srv_memory_settings_other',
+            accountId: 'other-memory-account',
+            active: false,
+            machines: [createMachineFixture({ id: 'm2', activeAt: Date.now() })],
+        });
+        installAccountActionSettings(otherHome);
+        await account.selectMachine(otherHome, 'm2', selectionKey);
         installMemoryRpc({
             settingsGet: () => ({ v: 1, enabled: true, indexMode: 'hints', backfillPolicy: 'new_only' }),
             settingsSet: (params: any) => params.payload,
@@ -333,17 +377,18 @@ describe('MemorySettingsView', () => {
         });
 
         const screen = await renderSettledMemorySettingsView();
-        expect(machineRpcSpy).toHaveBeenCalledWith(expect.objectContaining({
+        await waitForHomeGovernance(() => expect(machineRpcSpy).toHaveBeenCalledWith(expect.objectContaining({
             machineId: 'm2',
-            serverId: 'srv_2',
+            serverId: otherHome,
             method: 'daemon.memory.settings.get',
-        }));
+        })));
 
         await chooseSegment(screen, 'all_history');
 
         expect(machineRpcSpy).toHaveBeenCalledWith(expect.objectContaining({
             machineId: 'm2',
-            serverId: 'srv_2',
+            serverId: 'srv_memory_settings_other',
+            accountId: 'other-memory-account',
             method: 'daemon.memory.settings.set',
         }));
     });
@@ -355,9 +400,7 @@ describe('MemorySettingsView', () => {
             settingsSet: () => {
                 // Only a missing method marks an old daemon read-only (7cde1e059b);
                 // RPC_METHOD_NOT_AVAILABLE is a retryable routing failure.
-                throw Object.assign(new Error('Method not found'), {
-                    rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND,
-                });
+                throw new RpcError('Method not found', RPC_ERROR_CODES.METHOD_NOT_FOUND);
             },
         });
 
@@ -366,6 +409,22 @@ describe('MemorySettingsView', () => {
 
         const enabledItem = screen.findByProps({ title: 'memorySearchSettings.enabled.title' });
         expect(enabledItem.props?.rightElement ?? null).toBeNull();
+    });
+
+    it('turns Memory on for the computer when the person switches it on', async () => {
+        let saved = MemorySettingsV1Schema.parse({ v: 1, enabled: false });
+        installMemoryRpc({
+            settingsGet: () => saved,
+            settingsSet: ({ payload }) => saved = MemorySettingsV1Schema.parse(payload),
+        });
+
+        const screen = await renderSettledMemorySettingsView();
+        const enabledSwitch = () => screen.findByProps({ title: 'memorySearchSettings.enabled.title' }).props.rightElement;
+        expect(enabledSwitch().props.value).toBe(false);
+        await act(async () => enabledSwitch().props.onValueChange(true));
+
+        await waitForHomeGovernance(() => expect(saved.enabled).toBe(true));
+        await waitForHomeGovernance(() => expect(enabledSwitch().props.value).toBe(true));
     });
 
     it('writes backfillPolicy changes via daemon.memory.settings.set', async () => {
@@ -450,6 +509,55 @@ describe('MemorySettingsView', () => {
         const call = machineRpcSpy.mock.calls.find((c) => c?.[0]?.method === 'daemon.memory.settings.set');
         expect(call?.[0]?.payload?.embeddings?.mode).toBe('preset');
         expect(call?.[0]?.payload?.embeddings?.presetId).toBe('long_context');
+    });
+
+    it('waits for a provider choice when Custom is selected for the first time', async () => {
+        let persisted = MemorySettingsV1Schema.parse({ v: 1, enabled: true, indexMode: 'deep' });
+        installMemoryRpc({
+            settingsGet: () => persisted,
+            settingsSet: ({ payload }) => {
+                persisted = MemorySettingsV1Schema.parse(payload);
+                return persisted;
+            },
+        });
+
+        const screen = await renderSettledMemorySettingsView();
+        const modeMenu = findDropdownMenu(screen, props => {
+            const trigger = props.itemTrigger as { itemProps?: { testID?: string } } | undefined;
+            return trigger?.itemProps?.testID === 'memory-settings-embeddings-mode';
+        });
+        expect(modeMenu).toBeDefined();
+        await act(async () => { modeMenu!.props.onSelect?.('custom'); });
+
+        expect(persisted.embeddings.mode).toBe('custom');
+        expect(resolveMemoryEmbeddingsConfig(persisted.embeddings).provider).toBeNull();
+        expect(findTypedField(screen, 'memory-settings-embeddings-local-model')).toBeUndefined();
+
+        await chooseSegment(screen, 'openai_compatible');
+        expect(resolveMemoryEmbeddingsConfig(persisted.embeddings).provider?.kind).toBe('openai_compatible');
+        expect(findTypedField(screen, 'memory-settings-embeddings-openai-base-url')).toBeDefined();
+    });
+
+    it('saves dimensions at the upper bound and keeps a refused draft visible', async () => {
+        const custom = {
+            kind: 'openai_compatible', baseUrl: 'https://embeddings.example.test/v1',
+            model: 'embedding-model', apiKey: { _isSecretValue: true, value: 'test-secret' }, dimensions: 256,
+        };
+        let persisted = { v: 1, indexMode: 'deep', embeddings: { mode: 'custom', custom } };
+        installMemoryRpc({
+            settingsGet: () => persisted,
+            settingsSet: ({ payload }) => { persisted = payload; return persisted; },
+        });
+
+        const screen = await renderSettledMemorySettingsView();
+        const field = 'memory-settings-embeddings-openai-dimensions';
+        await typeIntoFieldRow(screen, field, '30720');
+        expect(persisted.embeddings.custom).toEqual({ ...custom, dimensions: 30720 });
+
+        await typeIntoFieldRow(screen, field, '30721');
+        expect(persisted.embeddings.custom).toEqual({ ...custom, dimensions: 30720 });
+        expect(findTypedField(screen, field)?.props.value).toBe('30721');
+        expect(screen.findHostByTestId(`${field}-field.error`)).not.toBeNull();
     });
 
     it('writes custom remote embeddings api keys as secret containers', async () => {
@@ -703,17 +811,76 @@ describe('MemorySettingsView', () => {
         expect(screen.findAllByTestId('memory-settings-content-tool-outputs-item')).toHaveLength(0);
     });
 
-    it('writes budgets.maxDiskMbLight changes via daemon.memory.settings.set', async () => {
+    it('keeps both content choices after reopening when the first save is still pending', async () => {
+        const firstSaveStarted = createDeferred<void>();
+        const releaseSave = createDeferred<void>();
+        let saved = MemorySettingsV1Schema.parse({ v: 1, enabled: true });
         installMemoryRpc({
-            settingsGet: () => ({ v: 1, enabled: true, indexMode: 'hints', budgets: { maxDiskMbLight: 250 } }),
-            settingsSet: (params: any) => params.payload,
+            settingsGet: () => saved,
+            async settingsSet({ payload }) {
+                if (saved.contentPolicy.includeUserMessages) {
+                    firstSaveStarted.resolve();
+                    await releaseSave.promise;
+                }
+                saved = MemorySettingsV1Schema.parse(payload);
+                return saved;
+            },
+        });
+        const screen = await renderSettledMemorySettingsView();
+        const user = 'memory-settings-content-user-messages';
+        const assistant = 'memory-settings-content-assistant-messages';
+        const choice = (view: MemorySettingsScreen, id: string) => view.findByProps({ testID: `${id}-item` }).props.rightElement;
+        await act(async () => choice(screen, user).props.onValueChange(false));
+        await firstSaveStarted.promise;
+        await act(async () => choice(screen, assistant).props.onValueChange(false));
+        await act(async () => releaseSave.resolve());
+        await waitForHomeGovernance(() => expect(saved.contentPolicy).toMatchObject({
+            includeUserMessages: false, includeAssistantMessages: false,
+        }));
+
+        const reopened = await renderSettledMemorySettingsView();
+        expect(choice(reopened, user).props.value).toBe(false);
+        expect(choice(reopened, assistant).props.value).toBe(false);
+    });
+
+    it('keeps the typed budget during a pending and refused save, then saves a revised draft', async () => {
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.alert).mockClear();
+        const saveStarted = createDeferred<void>();
+        const releaseSave = createDeferred<void>();
+        let savedBudget = 250;
+        let refuseSave = true;
+        installMemoryRpc({
+            settingsGet: () => ({ v: 1, enabled: true, indexMode: 'hints', budgets: { maxDiskMbLight: savedBudget } }),
+            async settingsSet({ payload }) {
+                if (refuseSave) {
+                    saveStarted.resolve();
+                    await releaseSave.promise;
+                    throw new Error('Memory budget save refused');
+                }
+                savedBudget = payload.budgets.maxDiskMbLight;
+                return payload;
+            },
         });
 
         const screen = await renderSettledMemorySettingsView();
-        await typeIntoFieldRow(screen, 'memory-settings-budget-light', '123');
+        const rowTestID = 'memory-settings-budget-light';
+        const fieldValue = () => findTypedField(screen, rowTestID)?.props.value;
+        await typeIntoFieldRow(screen, rowTestID, '123');
+        await saveStarted.promise;
+        const pendingText = fieldValue();
+        await act(async () => releaseSave.resolve());
 
-        const call = machineRpcSpy.mock.calls.find((c) => c?.[0]?.method === 'daemon.memory.settings.set');
-        expect(call?.[0]?.payload?.budgets?.maxDiskMbLight).toBe(123);
+        expect(pendingText).toBe('123');
+        expect(fieldValue()).toBe('123');
+        expect(savedBudget).toBe(250);
+        expect(Modal.alert).toHaveBeenCalledExactlyOnceWith('common.error', expect.any(String));
+
+        refuseSave = false;
+        await typeIntoFieldRow(screen, rowTestID, '0124');
+        expect(savedBudget).toBe(124);
+        expect(fieldValue()).toBe('124');
+        expect(Modal.alert).toHaveBeenCalledTimes(1);
     });
     it.each([false, true])('keeps hints opt-in %s when selecting keyword mode', async (hintsEnabled) => {
         installMemoryRpc({
@@ -730,7 +897,7 @@ describe('MemorySettingsView', () => {
     });
 
     it('asks for a machine instead of showing machine settings when none is selected', async () => {
-        administrationTargetState.current = null;
+        await account.publishMachines(serverId, []);
         installMemoryRpc({});
 
         const screen = await renderSettledMemorySettingsView();

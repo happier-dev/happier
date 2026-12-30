@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MachinePresetItemV1Schema, type MachinePresetItemV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import {
-  addMachineSetupSoftware,
   addMachineSetupItem,
   containsMachineSetupItem,
   groupMachineSetupItems,
@@ -38,7 +37,7 @@ const ids = (items: readonly MachinePresetItemV1[] | undefined) =>
   );
 
 describe('one ordered preset item list', () => {
-  // Stored order interleaves kinds; each group keeps its own relative order and its stored index.
+  // Stored order interleaves groups; each group keeps its own relative order and stored indexes.
   const items = [
     recipe('softwareRecipe', 'docker'),
     recipe('setupRecipe', 'ssh'),
@@ -48,23 +47,22 @@ describe('one ordered preset item list', () => {
     app('Analytics'),
   ];
 
-  it('groups setup, software and apps in apply order while keeping stored indexes', () => {
+  it('groups recipes together in stored order before apps', () => {
     const groups = groupMachineSetupItems(items);
     expect(
       groups.map((group) => [group.kind, group.rows.map((row) => row.index)]),
     ).toEqual([
-      ['setupRecipe', [1, 4]],
-      ['softwareRecipe', [0, 3]],
+      ['recipe', [0, 1, 3, 4]],
       ['app', [2, 5]],
     ]);
   });
 
-  it('moves an item past its neighbour of the same kind and leaves other kinds in place', () => {
+  it('swaps neighbouring items in their apply group and leaves intervening items in place', () => {
     expect(ids(moveMachineSetupItem(items, 3, -1))).toEqual([
-      'node',
-      'ssh',
-      'Status page',
       'docker',
+      'node',
+      'Status page',
+      'ssh',
       'firewall',
       'Analytics',
     ]);
@@ -78,8 +76,8 @@ describe('one ordered preset item list', () => {
     ]);
   });
 
-  it('returns the same list when there is no neighbour of that kind', () => {
-    expect(moveMachineSetupItem(items, 1, -1)).toBe(items);
+  it('returns the same list when there is no neighbour in that group', () => {
+    expect(moveMachineSetupItem(items, 0, -1)).toBe(items);
     expect(moveMachineSetupItem(items, 5, 1)).toBe(items);
   });
 
@@ -140,21 +138,23 @@ describe('machineSetupItemPresentation', () => {
   });
 });
 
-describe('addMachineSetupSoftware', () => {
-  const ref = { pluginId: 'happier.machine.recipes', recipeId: 'google-chrome', revision: '1' };
+describe('adding Software to a setup', () => {
+  const software = (revision = '1'): MachinePresetItemV1 => ({
+    kind: 'softwareRecipe', selection: { ref: { pluginId: 'happier.machine.recipes', recipeId: 'google-chrome', revision }, inputs: {} },
+  });
 
   it('appends the offered recipe as a Software item and keeps everything else', () => {
     const setup = { items: [app('Analytics')], scripts: [{ body: 'echo hi' }] };
-    expect(addMachineSetupSoftware(setup, ref)).toEqual({ ok: true, setup: {
-      items: [app('Analytics'), { kind: 'softwareRecipe', selection: { ref, inputs: {} } }], scripts: [{ body: 'echo hi' }] } });
-    expect(addMachineSetupSoftware(undefined, ref)).toEqual({ ok: true, setup: {
-      items: [{ kind: 'softwareRecipe', selection: { ref, inputs: {} } }] } });
+    expect(addMachineSetupItem(setup, software())).toEqual({ ok: true, setup: {
+      items: [app('Analytics'), software()], scripts: [{ body: 'echo hi' }] } });
+    expect(addMachineSetupItem(undefined, software())).toEqual({ ok: true, setup: {
+      items: [software()] } });
   });
 
   it('refuses a recipe the preset already holds, at any revision', () => {
     const setup = { items: [recipe('softwareRecipe', 'google-chrome')] };
-    expect(addMachineSetupSoftware(setup, ref)).toEqual({ ok: false, reason: 'contains' });
-    expect(addMachineSetupSoftware(setup, { ...ref, revision: '9' })).toEqual({ ok: false, reason: 'contains' });
+    expect(addMachineSetupItem(setup, software())).toEqual({ ok: false, reason: 'contains' });
+    expect(addMachineSetupItem(setup, software('9'))).toEqual({ ok: false, reason: 'contains' });
   });
 });
 
@@ -180,7 +180,7 @@ describe('catalog Agent preset items', () => {
   it('keeps Agent rows in the ordered draft and identifies them separately from recipes', () => {
     const setup = { items: [recipe('softwareRecipe', 'node'), agent, app('Analytics')], scripts: [{ body: 'echo retained' }] };
     expect(groupMachineSetupItems(setup.items).map(group => [group.kind, group.rows.map(row => row.index)]))
-      .toEqual([['softwareRecipe', [0]], ['agent', [1]], ['app', [2]]]);
+      .toEqual([['recipe', [0]], ['agent', [1]], ['app', [2]]]);
     expect(containsMachineSetupItem(setup, agent)).toBe(true);
     expect(addMachineSetupItem(setup, agent)).toEqual({ ok: false, reason: 'contains' });
     expect(addMachineSetupItem({ scripts: setup.scripts }, agent)).toEqual({ ok: true,

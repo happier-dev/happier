@@ -4,7 +4,7 @@ import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1, type DaemonDatabase, type DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
 import type { crawlSite, Page } from './crawler.js';
 import { noindex } from './robots.js';
-import { collectPages, insertCrawl, insertSeoRows, jsonRow, pageJson, readJsonPage, SEO_HISTORY_ORDER, type SeoHistoryTable } from './database.js';
+import { collectPages, insertCrawl, insertSeoRows, jsonRow, pageJson, readJsonPage, seoRowFitsInsert, SEO_HISTORY_ORDER, type SeoHistoryTable } from './database.js';
 import { canonicalTargets, evidence } from './pageEvidence.js';
 import { httpUrl } from './sites.js';
 export type Crawl = {
@@ -82,47 +82,50 @@ export function countPage(counts: ReturnType<typeof emptyPageCounts>, page: Pick
     if (band === 2 || band === 3 || band === 4 || band === 5) counts[`pages${band}xx`]++;
 }
 
-const CRAWL_UTF8_ENCODER = new TextEncoder();
-
-function measureRetainedPageDiffBytes(
-    page: Page,
-    analysis: NonNullable<Page['analysis']>,
-    edges: NonNullable<NonNullable<Page['analysis']>['edges']>,
-): number {
-    const candidate: Page = { ...page, analysis: { ...analysis, edges, edgesTruncated: true } };
-    const values = pageValues('', candidate);
-    const diffValue = JSON.stringify({ url: page.url, current: values, previous: null });
-    return CRAWL_UTF8_ENCODER.encode(JSON.stringify([{ value: diffValue, more: 1 }])).byteLength;
+function crawlPageInsertTarget(values: ReturnType<typeof pageValues>) {
+    return `crawl_pages (${Object.keys(values).join(', ')})`;
 }
 
-function retainPageEvidence(page: Page): Page {
+function retainedPageFits(crawlId: string, page: Page) {
+    const values = pageValues(crawlId, page);
+    if (!seoRowFitsInsert(crawlPageInsertTarget(values), Object.values(values))) return false;
+    const { crawl_id: _crawlId, ...detail } = values;
+    // A diff returns both pages in a single row. Each side must fit alongside another page of the same size.
+    const value = JSON.stringify({ url: page.url, current: detail, previous: detail });
+    return Buffer.byteLength(JSON.stringify({ value, more: 1 })) <= PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultBytes;
+}
+
+function retainPageEvidence(crawlId: string, page: Page): Page {
     const { analysis } = page;
-    if (!analysis?.edges?.length) return page;
-    // Machine history diff returns two page values per result row, with the nested JSON encoded as text.
-    const { maximumInputBytes, maximumResultBytes } = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1;
-    const budget = Math.min(maximumInputBytes, Math.floor(maximumResultBytes / 2));
-    // Byte length is strictly monotonic in edge prefix length: check the full list in O(1) first.
-    if (measureRetainedPageDiffBytes(page, analysis, analysis.edges) <= budget) {
-        return page;
-    }
-    let low = 0;
-    let high = analysis.edges.length - 1;
-    while (low < high) {
-        const mid = (low + high + 1) >> 1;
-        if (measureRetainedPageDiffBytes(page, analysis, analysis.edges.slice(0, mid)) <= budget) {
-            low = mid;
-        } else {
-            high = mid - 1;
+    if (!analysis || (!analysis.edges?.length && !analysis.hreflang.length) || retainedPageFits(crawlId, page)) return page;
+
+    function fittingPrefix<T>(items: readonly T[], candidate: (prefix: T[]) => Page) {
+        let low = 0;
+        let high = items.length - 1;
+        while (low < high) {
+            const mid = Math.floor((low + high + 1) / 2);
+            if (retainedPageFits(crawlId, candidate(items.slice(0, mid)))) low = mid;
+            else high = mid - 1;
         }
+        return candidate(items.slice(0, low));
     }
-    return { ...page, analysis: { ...analysis, edges: analysis.edges.slice(0, low), edgesTruncated: true } };
+
+    const candidateWithEdges = (edges: NonNullable<typeof analysis.edges>): Page =>
+        ({ ...page, analysis: { ...analysis, edges, edgesTruncated: true } });
+    const withoutEdges = analysis.edges?.length ? { ...analysis, edges: [], edgesTruncated: true as const } : analysis;
+    if (analysis.edges?.length && retainedPageFits(crawlId, { ...page, analysis: withoutEdges })) {
+        return fittingPrefix(analysis.edges, candidateWithEdges);
+    }
+    if (!analysis.hreflang.length) return { ...page, analysis: withoutEdges };
+    return fittingPrefix(analysis.hreflang, hreflang =>
+        ({ ...page, analysis: { ...withoutEdges, hreflang, hreflangTruncated: true } }));
 }
 
 export function createCrawlRecord(crawlId: string, header: CrawlHeader, output: CrawlOutput) {
     const { pages, links, ...facts } = output;
     const counts = emptyPageCounts();
     for (const page of pages) countPage(counts, page);
-    return { crawlId, header, summary: { ...facts, ...counts, graphObserved: true }, pages: pages.map(retainPageEvidence), links };
+    return { crawlId, header, summary: { ...facts, ...counts, graphObserved: true }, pages: pages.map(page => retainPageEvidence(crawlId, page)), links };
 }
 
 export type CrawlRecord = ReturnType<typeof createCrawlRecord>;
@@ -150,11 +153,11 @@ export async function persistMachineCrawl(db: DaemonDatabase, siteId: string, re
         await insertCrawl(tx, crawlRow(crawlId, siteId, header, summary));
         const [first] = pages;
         if (first) {
-            const columns = Object.keys(pageValues(crawlId, first)).join(', ');
+            const target = crawlPageInsertTarget(pageValues(crawlId, first));
             function* rows() {
                 for (const page of pages) yield Object.values(pageValues(crawlId, page));
             }
-            await insertSeoRows(tx, `crawl_pages (${columns})`, rows(), signal);
+            await insertSeoRows(tx, target, rows(), signal);
         }
         function* linkRows() {
             for (const [source, targets] of links) for (const target of targets) yield [crawlId, source, target];
@@ -242,12 +245,12 @@ export async function readAuditSnapshot(siteId: string, db: DaemonDatabase, sign
 export type CloudHistoryReader = Pick<NonNullable<PluginAccountActionContext['services']['growthPlacement']>, 'listSiteRows'>;
 
 export async function listCloudHistory(service: CloudHistoryReader, siteId: string, kind: GrowthRow['kind'],
-    signal: AbortSignal, idPrefix?: string) {
+    signal: AbortSignal | undefined, idPrefix?: string) {
     const rows: GrowthRow[] = [];
     const take = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows;
     let afterId: string | undefined;
     for (;;) {
-        const page = await service.listSiteRows(siteId, kind, { take, afterId, idPrefix }, { signal });
+        const page = await service.listSiteRows(siteId, kind, { take, afterId, idPrefix }, signal ? { signal } : undefined);
         rows.push(...page);
         if (page.length < take) return rows;
         afterId = page.at(-1)?.id;
@@ -263,6 +266,11 @@ export function transferPrefix(table: SeoHistoryTable, ...keys: (number | string
 
 export function seoHistoryRowId(table: SeoHistoryTable, ...keys: DaemonDatabaseValue[]) {
     return JSON.stringify([SEO_HISTORY_ORDER.indexOf(table), table, ...keys]);
+}
+
+// The URL is the final JSON member of both native and transferred page IDs.
+export function cloudCrawlPageUrlOrderKey(url: string) {
+    return Buffer.from(JSON.stringify(url), 'utf8').toString('hex');
 }
 
 type CloudCrawlSelection = { row: Crawl; native: boolean };
@@ -337,14 +345,18 @@ function projectCloudCrawlPages(pageRows: readonly GrowthRow[], siteId: string, 
             if (row.crawl_id === crawlId) pages.set(string(row.url), row as PageRow);
         }
     }
-    return [...pages.values()].sort((a, b) => a.url < b.url ? -1 : Number(a.url !== b.url));
+    return [...pages.values()];
+}
+
+function comparePageUrls(a: PageRow, b: PageRow) {
+    return a.url < b.url ? -1 : Number(a.url !== b.url);
 }
 
 export async function readCloudCrawlPageRows(service: CloudHistoryReader, siteId: string,
     { row: crawl, native }: CloudCrawlSelection, signal: AbortSignal) {
     const pageRows = native ? await listCloudHistory(service, siteId, 'crawlPage', signal, crawlMemberPrefix(crawl.id))
         : await listCloudHistory(service, siteId, 'seoHistory', signal, transferPrefix('crawl_pages', crawl.id));
-    return projectCloudCrawlPages(pageRows, siteId, crawl.id);
+    return projectCloudCrawlPages(pageRows, siteId, crawl.id).sort(comparePageUrls);
 }
 
 export async function readCloudCrawlPage(service: CloudHistoryReader, siteId: string,
@@ -361,7 +373,7 @@ export async function readCloudCrawlPage(service: CloudHistoryReader, siteId: st
             const ids = pending.slice(start, end).map(url =>
                 native ? JSON.stringify([crawl.id, url]) : seoHistoryRowId('crawl_pages', crawl.id, url));
             const rows = await service.listSiteRows(siteId, kind, { ids }, { signal });
-            items.push(...projectCloudCrawlPages(rows, siteId, crawl.id));
+            items.push(...projectCloudCrawlPages(rows, siteId, crawl.id).sort(comparePageUrls));
             start = end;
         }
         return { items: items.slice(0, take), hasMore: items.length > take };
@@ -374,6 +386,7 @@ export async function readCloudCrawlPage(service: CloudHistoryReader, siteId: st
     const lastId = items.at(-1)?.id;
     const hasMore = rows.length > take || (take === maxRows && rows.length === take && lastId !== undefined
         && (await service.listSiteRows(siteId, kind, { take: 1, idPrefix, afterId: lastId }, { signal })).length > 0);
+    // Keep the range order so its last URL resumes at the same storage boundary.
     return { items: projectCloudCrawlPages(items, siteId, crawl.id), hasMore };
 }
 

@@ -48,6 +48,7 @@ import { projectAgentRuntimeDaemonSessionOpenAttestationRequestV1 } from '@/agen
 import { createKiloAgentRuntime } from '../../../../../../../packages/plugins/kilo/src/agent/runtime/factory';
 import { PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/kilo/src/manifest';
 import { createExternalContributionFixtures, createLease, createNativeAgentRuntimeSessionPlanFixture, createSessionHostServiceOwners } from './nativeAgentSession.composed.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 let home: Awaited<ReturnType<typeof createProtectedFirstInputHomeHarness>>;
 // Migrating the Home template took over 120 s on a loaded Linux worker.
@@ -197,7 +198,7 @@ function startCloudSession(permissionMode: 'default' | 'yolo', text: string,
                     if (caseName === 'wrong Pending target' && request.envelope.v === 2) {
                         expect(request.envelope.sessionSpawnFirstInputCreationTag).toBe(firstInputCreationTag);
                     }
-                    return executeExternalAction({ actionId: request.actionId, envelope: request.envelope,
+                    return executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: request.actionId, envelope: request.envelope,
                         principal: request.principal, executionAuthorization: request.executionAuthorization,
                         observeSessionBirth: request.observeSessionBirth, currentMachineId: machineId, currentAccountId: accountId,
                         currentServerId: serverIdentityId, currentServerHttpBaseUrl: serverHttpBaseUrl,
@@ -571,11 +572,9 @@ it.each([
     }
 
     if (sender === 'owner without persisted Start choice') {
-        expect(await runAdmittedInput(fixture.localId)).toBeInstanceOf(Error);
-        const outcome = observe.mock.calls.at(-1)?.[0];
-        expect(outcome).toMatchObject({ type: 'input-rejected', localId: fixture.localId,
-            diagnostic: expect.objectContaining({ code: 'cloud_permission_policy_unsupported' }) });
-        expect(vendorInputs).toEqual([]);
+        expect(await runAdmittedInput(fixture.localId)).toBeUndefined();
+        expect(vendorInputs).toEqual([text]);
+        await expectPersistedReply(1);
         return;
     }
 

@@ -1,8 +1,7 @@
 import { ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID, buildSessionFollowChangeHintV1, buildSessionFollowReceiverChangeEntityIdV1 } from '@happier-dev/protocol/sessions/follow/changes';
 import { ACCOUNT_WORKFLOW_FOLLOW_RECEIVERS_CHANGE_ENTITY_ID } from '@happier-dev/protocol/sessions/follow/accountActivityDeliveryPresenceV1';
 import { markAccountChanged, markAccountProjectionChanges, type AccountChangePublication } from "@/app/changes/markAccountChanged";
-import { scheduleAccountActivityBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
-import { afterTx, type Tx } from "@/storage/inTx";
+import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
 export type WorkflowRunFollowAudience = Readonly<{
@@ -87,9 +86,6 @@ export async function markSessionFollowsChangedForAccountsInTx(tx: Tx, accountId
         hint: buildSessionFollowChangeHintV1(),
     })] : await markAccountProjectionChanges(tx, 'account',
         new Map([[ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID, unique]]), buildSessionFollowChangeHintV1());
-    // Connected clients reread the snapshot above. Closed devices consume the
-    // existing badge transport, after the relation/read-baseline commit.
-    afterTx(tx, () => scheduleAccountActivityBadgeRefresh({ badgeAttentionChanged: true, accountIds: unique }));
     return publications;
 }
 

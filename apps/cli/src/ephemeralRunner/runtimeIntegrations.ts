@@ -2,7 +2,6 @@ import { join } from 'node:path';
 
 import { resolvePlatformFromNodePlatform } from '@happier-dev/cli-common/agents';
 import { readHomeApplicationCarrierEligibilityFromEnv } from '@happier-dev/cli-common/homeEnrollment';
-import { readIrohRelayConfigFromEnv } from '@happier-dev/iroh-native/node';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { signRunnerEndpointProjectionProofV1 } from '@happier-dev/protocol/ephemeralRunner/endpointProjection';
 import { signRunnerActivationProgressUpdateV1 } from '@happier-dev/protocol/ephemeralRunner/progressProof';
@@ -27,7 +26,9 @@ import { createScopedRuntimeActionSettingsProvider } from '@/settings/scopedRunt
 import { createDaemonMachineIrohRuntime } from '@/daemon/peer/iroh/daemonMachineIrohRuntime';
 import { createDaemonPluginChangeService } from '@/plugins/daemon/changeService';
 import { createDaemonNpmPluginChangePreparer } from '@/plugins/daemon/npmChangePreparer';
+import { createNpmRegistryHttpsClient } from '@/plugins/distribution/npm/httpsClient';
 import { createProviderBrokerMachineCarrierTunnelOpen } from '@/daemon/peer/iroh/providerBrokerMachineCarrierTunnelOpen';
+import { resolveDaemonServiceIrohRelayConfig } from '@/daemon/service/resolveDaemonServiceIrohRelayConfig';
 import { createSessionBrokerApplicationEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
 import { resolvePeerMediationTrustRoots } from '@/daemon/peer/mediation/resolvePeerMediationTrustRoots';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -39,6 +40,7 @@ import { isSameTeamCredentialBrokerApplication } from '@/providers/broker/teamCr
 import { materializeRunnerMcpMaterial } from '@/mcp/servers/materializeRunnerMcpMaterial';
 import { prepareSessionCreationTarget } from '@/session/creation/prepareSessionCreationTarget';
 import type { ServerProfile } from '@/server/serverProfiles';
+import { logger } from '@/ui/logger';
 
 import {
   createEphemeralRunnerHttpControlConnection,
@@ -211,6 +213,7 @@ async function prepareReviewedRunnerPluginAcquisition(input: Readonly<{
     happyHomeDir: homeDirectory,
     runtimeLifecycle: RUNNER_INERT_PLUGIN_RUNTIME_LIFECYCLE,
     readRegistrySources: async () => sources,
+    createClient: options => createNpmRegistryHttpsClient({ ...options, signal }),
   });
   const changeService = createDaemonPluginChangeService({ prepare: request => prepareNpm(request) });
   let requested;
@@ -222,7 +225,7 @@ async function prepareReviewedRunnerPluginAcquisition(input: Readonly<{
       registryOrigin: distribution.registryOrigin,
       ...(registryProfileId ? { registryProfileId } : {}),
       expectedMarketplaceListing,
-    });
+    }, { signal });
   } catch (error) {
     await changeService.shutdown().catch(() => undefined);
     throw error;
@@ -400,9 +403,10 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
       installationSecretKey,
       homeDirectory,
       preparation,
+      refreshProjection,
       signal,
     }) => {
-      const projection = activeConnection?.readBrokerReadinessProjection() ?? null;
+      const projection = await activeConnection?.readBrokerReadinessProjection(refreshProjection ? { signal } : undefined);
       if (!projection) return { status: 'unavailable', reason: 'broker_readiness_projection_unavailable' };
       return await checkProductionRunnerBrokerReadiness({
         binding,
@@ -541,7 +545,10 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
           }
           await runtimeStop();
           await terminalForStop;
-        })();
+        })().catch((error: unknown) => {
+          stopPromise = null;
+          throw error;
+        });
         return stopPromise;
       };
       onRuntimeStopReady(stopOrdinarySessionOnce);
@@ -580,10 +587,14 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
       // accept the checkout before cancellation is observed. Retain its files.
       throwIfCancelled(postMaterializationSignal);
       const runtimeDirectory = preparedTarget.directory;
+      const relayConfig = resolveDaemonServiceIrohRelayConfig({
+        processEnv: process.env,
+        homeMachineRelayUrls: document.home.machineRelayUrls,
+      });
       const sourceMaterial = createSessionFollowSourceMaterialResolver();
       const providerMachineRuntime = await createDaemonMachineIrohRuntime({
         happyHomeDir: localState.homeDirectory,
-        relayConfig: readIrohRelayConfigFromEnv(localState.environment),
+        relayConfig,
       }).catch((error) => {
         sourceMaterial.dispose();
         throw error;
@@ -762,6 +773,12 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
         token: materialized.runtimeToken,
         encryption: null,
       });
+      const reviewedEnvironment = {
+        ...Object.fromEntries(
+          Object.entries(localState.environment).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
+        ),
+        ...filterRunnerReviewedEnvironmentVariablesV1(manifest.preparedAuthoring.authoring.environmentVariables ?? {}),
+      };
       let plan: Awaited<ReturnType<SessionHostBridge['createSessionRuntime']>>;
       try {
         plan = await runWithServerHttpBaseUrl(materialized.runtimeOrigin, async () => await new SessionHostBridge().createSessionRuntime(backendId, {
@@ -804,14 +821,7 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
         sessionAttachSecret: materialized.bootstrap.mode === 'plain'
           ? { encryptionMode: 'plain' }
           : { encryptionMode: 'e2ee', encryptionKey: materialized.bootstrap.sessionDataEncryptionKey, encryptionVariant: 'dataKey' },
-        environmentVariables: {
-          ...Object.fromEntries(
-            Object.entries(localState.environment).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
-          ),
-          ...filterRunnerReviewedEnvironmentVariablesV1(
-            manifest.preparedAuthoring.authoring.environmentVariables ?? {},
-          ),
-        },
+        environmentVariables: reviewedEnvironment,
         unsetEnvironmentVariables: localState.unsetEnvironmentVariables,
         ...(connectedAccountSnapshot ? {
           resolveLateEnvironment: async () => {
@@ -830,8 +840,7 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
               connectedAccountsOwner: materialized.connectedAccountsAuthority.owner,
               credentialFileOwner,
               snapshot: connectedAccountSnapshot,
-              processEnvironment: { ...localState.environment,
-                ...filterRunnerReviewedEnvironmentVariablesV1(manifest.preparedAuthoring.authoring.environmentVariables ?? {}) },
+              processEnvironment: reviewedEnvironment,
               sessionId: binding.sessionId,
               signal: connectedAccountMaterializationAbortController.signal,
               credentialFileScope: {
@@ -876,6 +885,7 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
             || reviewed.selection.agentTargetKey !== agentTargetKey
             || reviewed.selection.modelId !== modelId
             || reviewed.sourceRevision !== manifest.credentialSelectionBinding.sourceRevision
+            || !('implementationIdentity' in reviewed.application)
             || !isSameTeamCredentialBrokerApplication(
               reviewed.application,
               manifest.credentialSelectionBinding.application,
@@ -920,6 +930,7 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
       // endpoint cannot replace it with ambient Account settings or environment.
       const resolvedMcpServers = await materializeRunnerMcpMaterial({
         material: manifest.preparedAuthoring.mcpMaterial,
+        sessionId: binding.sessionId,
         directory: runtimeDirectory,
         processEnv: localState.environment,
         tmpDir: join(localState.homeDirectory, 'tmp'),
@@ -956,6 +967,7 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
                 accountCredentials: null,
               },
               resolvedMcpServers,
+              reviewedMcpEnvironment: reviewedEnvironment,
               sessionFollowSourceMaterialResolver: sourceMaterial,
               // A restricted Runner receives only the shared Session metadata
               // projection, which deliberately omits the owner-private path.
@@ -1018,15 +1030,10 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
             } else {
               await terminalizeBeforeHostOnce();
             }
-            return { status: 'failed' as const, error: runtimeError };
-          } catch (terminalError) {
-            return {
-              status: 'failed' as const,
-              error: terminalError instanceof Error
-                ? terminalError
-                : new Error('Runner Session terminalization failed'),
-            };
+          } catch {
+            logger.warn('Runner Session terminalization failed');
           }
+          return { status: 'failed' as const, error: runtimeError };
         } finally {
           runtimeEnded = true;
           connectedAccountMaterializationAbortController.abort();
@@ -1047,8 +1054,8 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
         signal.removeEventListener('abort', requestStopAfterMaterialization);
         try {
           await terminalizeBeforeHostOnce();
-        } catch (terminalError) {
-          throw terminalError;
+        } catch {
+          logger.warn('Runner Session terminalization failed');
         }
         throw error;
       }

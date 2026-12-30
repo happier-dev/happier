@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage } from 'node:http';
-import type { AddressInfo, Socket } from 'node:net';
+import { connect, createServer as createTcpServer, type AddressInfo, type Socket } from 'node:net';
 import { join } from 'node:path';
+import axios from 'axios';
 import { Server as SocketServer } from 'socket.io';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -13,9 +14,14 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 // Real HTTP and socket servers; each case loads a fresh process-lifetime answer.
 const SAVED = 'srv_saved';
 const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
-  'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
+  'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL',
+  'HAPPIER_CONNECTED_SERVICES_API_TIMEOUT_MS', 'HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'NO_PROXY', 'no_proxy']);
 const stops: Array<() => Promise<void>> = [];
-beforeEach(() => { vi.resetModules(); });
+beforeEach(() => {
+  vi.resetModules();
+  // Axios itself stays loaded and would keep sending through the connections of the first case.
+  axios.interceptors.request.clear();
+});
 afterEach(async () => {
   for (const stop of stops.splice(0).reverse()) await stop();
   env.restore();
@@ -55,9 +61,12 @@ async function listen(identity: string, secrets: readonly string[], port = 0, re
     if (stopped) return;
     stopped = true;
     await new Promise<void>(resolve => { http.close(() => resolve()); for (const socket of connections) socket.destroy(); });
+    // This process also has to hear that its connections closed.
+    await new Promise(resolve => setTimeout(resolve, 50));
   };
   stops.push(stop);
-  return { serverUrl: `http://127.0.0.1:${address}${mount}`, port: address, paths, stop, credentials: () => credentials };
+  return { serverUrl: `http://127.0.0.1:${address}${mount}`, port: address, paths, stop, credentials: () => credentials,
+    connections: () => connections.size, retireIdleAfter: (ms: number) => { http.keepAliveTimeout = ms; } };
 }
 
 async function saveHome(homeDir: string, serverUrl: string, options: Readonly<{ active?: false; localServerUrl?: string }> = {}) {
@@ -256,7 +265,6 @@ it('compares with the Home a connection descriptor names, except through the Iro
 
     await right.stop();
     const wrong = await listen('srv_wrong', [token], right.port);
-    (await import('./savedHttpHomeAnswer')).forgetSavedHttpHomeAnswer(right.serverUrl);
     await vi.waitFor(async () => { expect(await sendSigned(wrong.serverUrl, token)).toBe(false); expect(wrong.paths.length).toBeGreaterThan(0); });
     await (await import('@/api/accountSignInLogout')).confirmAccountSignInLogout(token).catch(() => undefined);
     expect(wrong.credentials()).toBe(0);
@@ -292,7 +300,6 @@ it('compares a Home mounted under a path at its own address, not at the address 
 
     await right.stop();
     const wrong = await listen('srv_wrong', secrets, right.port, false, '/home');
-    (await import('./savedHttpHomeAnswer')).forgetSavedHttpHomeAnswer(right.serverUrl);
     await vi.waitFor(async () => { expect(await sendSigned(wrong.serverUrl, token)).toBe(false); expect(wrong.paths.length).toBeGreaterThan(0); });
     expect(wrong.credentials()).toBe(0);
     expect(new Set(wrong.paths)).toEqual(new Set(['/home/v1/features']));
@@ -332,6 +339,57 @@ it('reads no stored sign-in to tell entries apart when they all expect the same 
   });
 });
 
+it('preserves the saved Home refusal through machines list JSON', async () => {
+  await withTempDir('happier-saved-http-home-machines-', async homeDir => {
+    const home = await listen(SAVED, []);
+    await saveHome(homeDir, home.serverUrl);
+    await home.stop();
+    const { dispatchCli } = await import('@/cli/dispatch');
+    const { captureStdout } = await import('@/testkit/logger/captureOutput');
+    const stdout = captureStdout();
+    const exitCode = process.exitCode;
+    try {
+      const args = ['machines', 'list', '--json'];
+      await dispatchCli({ args, rawArgv: ['happier', ...args], terminalRuntime: null });
+      expect(process.exitCode).toBe(1);
+      expect(JSON.parse(stdout.text())).toMatchObject({
+        ok: false, kind: 'machines_list', error: { code: 'server_unreachable' },
+      });
+    } finally {
+      process.exitCode = exitCode;
+      stdout.restore();
+    }
+  });
+});
+
+it('says that a silent Home is unreachable, without a second wait or an open connection afterwards', async () => {
+  await withTempDir('happier-saved-http-home-gate-silent-', async homeDir => {
+    const connections = new Set<Socket>();
+    const silent = createTcpServer(socket => { connections.add(socket); socket.resume().on('error', () => {}).on('close', () => connections.delete(socket)); });
+    await new Promise<void>(resolve => silent.listen(0, '127.0.0.1', resolve));
+    stops.push(async () => { for (const socket of connections) socket.destroy(); await new Promise<void>(resolve => silent.close(() => resolve())); });
+    const { token } = await saveHome(homeDir, `http://127.0.0.1:${(silent.address() as AddressInfo).port}`);
+    const { assertSavedHttpHomeAnswering } = await import('./savedHttpHomeAnswer');
+    const { runWithTypedCommandHomeTransport } = await import('@/api/connection/runWithRunnerHomeTransport');
+    const { observeServerFeaturesSnapshot } = await import('@/features/serverFeaturesClient');
+    env.patch({ HAPPIER_CONNECTED_SERVICES_API_TIMEOUT_MS: '1000' });
+    const url = `http://127.0.0.1:${(silent.address() as AddressInfo).port}/v1/anything`;
+    const unreachable = { name: 'SavedHttpHomeUnavailableError', readiness: { status: 'server_unreachable' } };
+    await runWithTypedCommandHomeTransport(async () => {
+      await expect(assertSavedHttpHomeAnswering(url, { token })).rejects.toMatchObject(unreachable);
+      const askedAgain = Date.now();
+      // Later requests of the same command don't wait again, however patient they are.
+      await expect(assertSavedHttpHomeAnswering(url, { token, timeoutMs: 20_000 })).rejects.toMatchObject(unreachable);
+      expect(await observeServerFeaturesSnapshot({ serverUrl: new URL(url).origin })).toEqual({ status: 'error', reason: 'timeout' });
+      expect(Date.now() - askedAgain).toBeLessThan(750);
+      await expect(assertSavedHttpHomeAnswering(url, { token, signal: AbortSignal.abort(new Error('stopped')) })).rejects.toThrow('stopped');
+    });
+    await vi.waitFor(() => expect(connections.size).toBe(0));
+    // A request without a limit of its own ends as well.
+    await expect(assertSavedHttpHomeAnswering(url, { token })).rejects.toMatchObject(unreachable);
+  });
+});
+
 it('compares with an entry saved while the process runs once its connection is lost', async () => {
   await withTempDir('happier-saved-http-home-gate-added-', async homeDir => {
     const first = await listen(SAVED, []);
@@ -344,7 +402,6 @@ it('compares with an entry saved while the process runs once its connection is l
     await (await import('@/persistence')).saveHttpHomeIdentityId({ serverId: 'added-later', serverUrl: first.serverUrl, homeServerIdentityId: SAVED });
     await first.stop();
     const wrong = await listen('srv_wrong', [token], first.port);
-    (await import('./savedHttpHomeAnswer')).forgetSavedHttpHomeAnswer(first.serverUrl);
     await vi.waitFor(async () => { await sendSigned(wrong.serverUrl, token); expect(wrong.paths.length).toBeGreaterThan(0); });
     expect(wrong.credentials()).toBe(0);
     expect(new Set(wrong.paths)).toEqual(new Set(['/v1/features']));
@@ -398,3 +455,73 @@ it('closes again when a reconnect finds another Home, and reopens when the saved
     expect(right.paths.filter(path => path === '/v1/features')).toHaveLength(2);
   });
 });
+
+/** A CONNECT proxy on another network: every name leads to the server that has the port now. */
+async function listenProxy(port: number) {
+  let tunnels = 0;
+  const proxy = createServer((_request, response) => response.writeHead(400).end());
+  proxy.on('connect', (_request, client: Socket) => {
+    tunnels += 1;
+    const upstream = connect(port, '127.0.0.1', () => { client.write('HTTP/1.1 200 OK\r\n\r\n'); upstream.pipe(client); client.pipe(upstream); });
+    for (const [socket, other] of [[client, upstream], [upstream, client]] as const) {
+      socket.on('error', () => other.destroy());
+      socket.on('close', () => other.destroy());
+    }
+  });
+  await new Promise<void>(resolve => proxy.listen(0, '127.0.0.1', resolve));
+  stops.push(() => new Promise<void>(resolve => { proxy.close(() => resolve()); proxy.closeAllConnections(); }));
+  return { url: `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`, tunnels: () => tunnels };
+}
+
+it.each(['directly', 'through a proxy'] as const)('asks who answers after a process that only sends HTTP lost its connection %s', async route => {
+  await withTempDir('happier-saved-http-home-gate-http-only-', async homeDir => {
+    const right = await listen(SAVED, []);
+    const proxy = await listenProxy(right.port);
+    const serverUrl = route === 'directly' ? right.serverUrl : `http://home.example.test:${right.port}`;
+    const { token, refreshCredential } = await saveHome(homeDir, serverUrl);
+    env.patch({ HTTP_PROXY: route === 'directly' ? undefined : proxy.url, http_proxy: undefined, HTTPS_PROXY: undefined,
+      https_proxy: undefined, NO_PROXY: undefined, no_proxy: undefined });
+    expect(await sendSigned(serverUrl, token)).toBe(true);
+    expect(right.paths).toEqual(['/v1/features', '/v1/anything']);
+
+    await right.stop();
+    const wrong = await listen('srv_wrong', [token, refreshCredential], right.port);
+    // The first request can still meet the closed keep-alive connection.
+    await vi.waitFor(async () => { expect(await sendSigned(serverUrl, token)).toBe(false); expect(wrong.paths.length).toBeGreaterThan(0); });
+    expect(wrong.credentials()).toBe(0);
+    expect(new Set(wrong.paths)).toEqual(new Set(['/v1/features']));
+    expect(proxy.tunnels() > 0).toBe(route === 'through a proxy');
+  });
+});
+
+it('works on with the same Home after a pause and asks it once more', async () => {
+  await withTempDir('happier-saved-http-home-gate-pause-', async homeDir => {
+    const secrets: string[] = [];
+    const right = await listen(SAVED, secrets);
+    right.retireIdleAfter(2_000);
+    const { token } = await saveHome(homeDir, right.serverUrl);
+    secrets.push(token);
+    // Four parallel connections retire together, so the pause costs one question.
+    const together = () => Promise.all([1, 2, 3, 4].map(() => sendSigned(right.serverUrl, token)));
+    expect(await together()).toEqual([true, true, true, true]);
+    await vi.waitFor(() => expect(right.connections()).toBe(0), { timeout: 10_000 });
+    expect(await together()).toEqual([true, true, true, true]);
+    expect(right.credentials()).toBe(8);
+    expect(right.paths.filter(path => path === '/v1/features')).toHaveLength(2);
+  });
+}, 20_000);
+
+it('keeps the Home a person signs in to while they take longer than an idle connection lives', async () => {
+  await withTempDir('happier-saved-http-home-gate-sign-in-', async homeDir => {
+    const secrets: string[] = [];
+    const reinstalled = await listen('srv_reinstalled', secrets);
+    reinstalled.retireIdleAfter(2_000);
+    const { token } = await saveHome(homeDir, reinstalled.serverUrl);
+    secrets.push(token);
+    (await import('./savedHttpHomeAnswer')).acceptSignInHome(reinstalled.serverUrl);
+    expect(await sendSigned(reinstalled.serverUrl, token)).toBe(true);
+    await vi.waitFor(() => expect(reinstalled.connections()).toBe(0), { timeout: 10_000 });
+    expect(await sendSigned(reinstalled.serverUrl, token)).toBe(true);
+    expect(reinstalled.credentials()).toBe(2);
+  });
+}, 20_000);

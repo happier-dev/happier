@@ -275,6 +275,19 @@ describe('local settings applied without persisting', () => {
             { uiSurfaceFinishOverrides: { composer: 'soft' }, desktopNotchConversationPresentation: 'window' },
             { deviceRemoteAlertsEnabled },
         ]);
+        const deviceRailEnabled = !realm.getState().localSettings.desktopWindowBotRailEnabled;
+        const queuedSiblingUpdate = JSON.stringify({
+            ...loadLocalSettings(), themePreference: 'light', desktopWindowBotRailEnabled: deviceRailEnabled,
+        });
+        store.set('local-settings', queuedSiblingUpdate);
+        realm.getState().applyLocalSettings({ themePreference: 'adaptive' });
+        changes.length = 0;
+
+        emit('mmkv.default\\local-settings', localStorage, attentionUpdate, queuedSiblingUpdate);
+
+        expect(realm.getState().localSettings.themePreference).toBe('adaptive');
+        expect(realm.getState().localSettings.desktopWindowBotRailEnabled).toBe(deviceRailEnabled);
+        expect(changes).toEqual([{ desktopWindowBotRailEnabled: deviceRailEnabled }]);
         unsubscribe();
         unsubscribeAttention();
     });

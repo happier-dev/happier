@@ -4,7 +4,6 @@ import {
   registerSessionSpawnNewRpcHandlers,
 } from '@/rpc/handlers/sessionLifecycle';
 import { registerSessionAgentTransitionRpcHandlers } from '@/rpc/handlers/sessionAgentTransition';
-import { registerSessionWorkspaceReturnRpcHandlers } from '@/rpc/handlers/sessionWorkspaceReturn';
 import { registerMachineSessionServerStartRpcHandler } from '@/rpc/handlers/sessionServerStartMachineBinding';
 import type { SessionSpawnDirectTargetTransport, MachineActionDirectTargetTransport } from '@/session/actions/createCliActionDeps';
 import { MACHINE_SESSION_LIFECYCLE_RPC_SCOPES } from '@/rpc/handlers/actionSpecRpcRegistration';
@@ -93,7 +92,10 @@ export function registerMachineSessionRpcHandlers(params: MachineSessionRpcFamil
     } : {}),
     ...preparationTransport,
     ...(params.deps?.currentServerId ? { requesterBootstrapBoundary: {
-      serverId: params.deps.currentServerId, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+      serverId: params.deps.currentServerId,
+      get serverHttpBaseUrl() {
+        return params.deps?.requesterBootstrapBoundary?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
+      },
       happyHomeDir: configuration.happyHomeDir, spawnLifecycleHandler,
       installedCredentials: params.deps.requesterBootstrapBoundary?.installedCredentials,
       ...(params.deps?.sessionServerStart?.readMachineMetadataSnapshot ? {
@@ -141,8 +143,10 @@ export function registerMachineSessionRpcHandlers(params: MachineSessionRpcFamil
   });
   registerSessionAgentTransitionRpcHandlers(params.rpcHandlerManager, {
     readCredentials: readStoredCredentials,
+    ...(params.deps?.currentServerId && params.deps.withSessionAccountContext ? {
+      requester: { serverId: params.deps.currentServerId, withSessionAccountContext: params.deps.withSessionAccountContext },
+    } : {}),
   });
-  registerSessionWorkspaceReturnRpcHandlers(params.rpcHandlerManager, params.deps?.workspaceSync);
   // New Session is open on this Machine: the call is held while the intent lasts (its caller cancels
   // it when New Session closes or disconnects) and the daemon keeps its session host ready meanwhile.
   params.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_SESSION_CREATION_INTENT, async (_raw: unknown, context) => {

@@ -2,7 +2,7 @@ import type { SessionScmChangesSummary, SessionScmSummary } from '@/components/s
 import type { SessionAgentActivityPhase } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import { resolveScmRemoteWebLink, type ScmRemoteWebLink } from '@happier-dev/protocol/scm';
 import type { ScmFileStatus } from '@/scm/scmStatusFiles';
-import type { ServiceRow } from '@/sync/domains/local/services/serviceRow';
+import type { ServiceRow, ServiceRowStatus } from '@/sync/domains/local/services/serviceRow';
 import type { LocalServiceLaunchTarget } from '@/sync/domains/local/services/launch';
 import { scmChangeHasLineDelta } from '@/scm/scmLineDelta';
 import { t } from '@/text';
@@ -77,8 +77,9 @@ export type LocalServicesGlanceRow = Readonly<{
     title: string;
     /** Where it answers (":8081") or what runs it, quiet beside the name. */
     detail: string | null;
-    running: boolean;
-    /** Present only for a running service with an openable address. A stopped script has no action. */
+    /** The service row's own status, so starting and stale never read as running. */
+    status: ServiceRowStatus;
+    /** Present only for a live service with an openable address. A stopped script has no action. */
     openTarget: LocalServiceLaunchTarget | null;
 }>;
 
@@ -96,15 +97,15 @@ export function resolveLocalServicesGlanceRows(rows: readonly ServiceRow[], scop
     const result: LocalServicesGlanceRow[] = [];
     for (const row of rows) {
         if (scope === 'workspace' && (row.internal || row.scope === 'machine')) continue;
-        const running = row.status === 'running' || row.status === 'starting' || row.status === 'stale';
+        const live = row.status === 'running' || row.status === 'starting' || row.status === 'stale';
         const script = row.target.source === 'package_script';
-        if (scope === 'workspace' && !running && !script) continue;
+        if (scope === 'workspace' && !live && !script) continue;
         result.push({
             id: row.id,
             title: row.title,
-            detail: running ? (row.portLabel ?? row.processLabel) : row.processLabel ?? row.portLabel,
-            running,
-            openTarget: running && row.primaryAction?.kind === 'open' ? row.primaryAction.openTarget : null,
+            detail: live ? (row.portLabel ?? row.processLabel) : row.processLabel ?? row.portLabel,
+            status: row.status,
+            openTarget: live && row.primaryAction?.kind === 'open' ? row.primaryAction.openTarget : null,
         });
     }
     return result;
@@ -184,8 +185,8 @@ export function formatRunningSectionCount(counts: Readonly<{ agents: number }>):
 export function resolveLinksSectionRow(remotes: readonly Readonly<{ name: string; fetchUrl?: string; pushUrl?: string }>[]): ScmRemoteWebLink | null {
     const ordered = [...remotes.filter(remote => remote.name === 'origin'), ...remotes.filter(remote => remote.name !== 'origin')];
     for (const remote of ordered) {
-        const url = remote.fetchUrl ?? remote.pushUrl;
-        const link = url ? resolveScmRemoteWebLink(url) : null;
+        const link = (remote.fetchUrl ? resolveScmRemoteWebLink(remote.fetchUrl) : null)
+            ?? (remote.pushUrl && remote.pushUrl !== remote.fetchUrl ? resolveScmRemoteWebLink(remote.pushUrl) : null);
         if (link) return link;
     }
     return null;

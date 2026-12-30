@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } fr
 import { createDeferred, flushHookEffects, installBrowserStorageLockBoundary, standardCleanup } from '@/dev/testkit';
 import { createSessionFilesViewFixture, fileViewSnapshot, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 import { ActionsSettingsV1Schema, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { ScmComparisonSchema } from '@happier-dev/protocol/scm';
 import { ScmWorkingEntrySchema } from '@happier-dev/protocol/scm/workingSnapshot';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
 import type { PluginUiSurfacePlacementProjection } from '@/sync/domains/plugins/ui/projection';
 import type { AppShellPluginUiProjectionValue } from '@/components/appShell/plugins/AppShellPluginUiProjection';
@@ -46,6 +48,7 @@ let pane!: ReturnType<typeof useAppPaneScope>;
 let command!: ReturnType<typeof useKeyboardCommand>;
 let terminal: MockInstance<typeof scopeActions.invokeScopeAction>;
 let holdConfirmations = false;
+let captureEmptySession = false;
 let confirmations: ReturnType<typeof createDeferred<boolean>>[] = [];
 const filePath = 'source.txt';
 let scenario = 0;
@@ -75,7 +78,9 @@ async function setPolicy(action: 'shell.column.set' | 'file.view.set', mode: 'of
         : mode === 'ask' ? { approvalRequiredSurfaces: ['ui'] } : {} } });
     serverSettings = settingsParse({ ...serverSettings, actionsSettingsV1: policy });
     settingsVersion += 1;
-    await act(async () => fixture.storage.getState().applySettingsForScope({ serverId: fixture.scope.serverId, accountId: 'alice' }, serverSettings, settingsVersion));
+    await act(async () => {
+        fixture.storage.getState().applySettingsForScope({ serverId: fixture.scope.serverId, accountId: 'alice' }, serverSettings, settingsVersion);
+    });
     holdConfirmations = mode === 'ask';
 }
 async function waitForConfirmation(index: number) {
@@ -86,6 +91,7 @@ async function answerConfirmation(index: number, accepted: boolean) {
     await act(async () => { confirmations[index]!.resolve(accepted); await flushHookEffects(); });
 }
 beforeEach(async () => {
+    captureEmptySession = false;
     holdConfirmations = false;
     confirmations = [];
     // Modal is the native presentation boundary; admission and confirmation binding stay real.
@@ -100,10 +106,21 @@ beforeEach(async () => {
     serverSettings = settingsParse({ actionsSettingsV1: policy });
     settingsVersion = 0;
     viewport.width = 1440;
+    const snapshot = fileViewSnapshot({ capabilities: { readBlame: true }, entries: [
+        ScmWorkingEntrySchema.parse({ path: filePath, kind: 'modified', includeStatus: ' ', pendingStatus: 'M', hasPendingDelta: true }),
+    ] });
+    const emptySession = ScmComparisonSchema.parse({ id: 'c'.repeat(64), source: { kind: 'session', sessionId: scopeId.slice('session:'.length) },
+        repository: { rootPath: '/workspace' }, endpoints: {}, inventory: { state: 'complete', reasons: [], files: [] } });
     fixture = await createSessionFilesViewFixture({ serverIdentityId: 'srv_action_ingress', sessionId: scopeId.slice('session:'.length), request: async url => {
         if (new URL(String(url)).pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: serverSettings }, version: settingsVersion });
         return new Response('{}', { status: 404 });
-    }, rpc: request => request.method === 'daemon.filesystem.readFile'
+    }, rpc: request => captureEmptySession && request.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE
+        ? { success: true, comparison: emptySession, metadata: { sourceKey: emptySession.id, source: emptySession.source },
+            page: { totalFiles: 0, nextCursor: null } }
+        : request.method === RPC_METHODS.SCM_WORKSPACE_WATCH
+        ? undefined
+        : request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT ? { success: true, snapshot }
+        : request.method === 'daemon.filesystem.readFile'
         ? { success: true, content: Buffer.from('after\n').toString('base64') }
         : request.method === 'scm.diff.file' ? { success: true, diff }
         : request.method === 'scm.change.discard' ? { success: true, entries: [{ path: filePath, status: 'restored',
@@ -111,9 +128,7 @@ beforeEach(async () => {
         : request.method === 'daemon.filesystem.writeFile' ? { success: true, hash: 'c'.repeat(64) }
         : { success: true, exists: true, kind: 'file', sizeBytes: 6 } });
     fixture.storage.getState().applyLocalSettings({ paneArrangement: 'session', uiMultiPanePanelsEnabled: true }, { source: 'ui' });
-    fixture.storage.getState().updateWorkspaceScmSnapshot(fixture.scope, fileViewSnapshot({ capabilities: { readBlame: true }, entries: [
-        ScmWorkingEntrySchema.parse({ path: filePath, kind: 'modified', includeStatus: ' ', pendingStatus: 'M', hasPendingDelta: true }),
-    ] }));
+    fixture.storage.getState().updateWorkspaceScmSnapshot(fixture.scope, snapshot);
     serverSettings = fixture.storage.getState().settings;
     // Observe the real admitted terminal without replacing its implementation or policy.
     terminal = vi.spyOn(scopeActions, 'invokeScopeAction');
@@ -220,6 +235,23 @@ describe('explicit File and pane Action ingress', () => {
         } finally { await screen.unmount(); restoreLocks(); }
     });
 
+    it('hides exports and keeps Copy path for a managed PDF without held bytes', async () => {
+        const scope = fixture.scope;
+        const workspace = { v: 2, kind: 'managed', serverId: scope.serverId, workspaceId: 'checkout',
+            managedId: 'guest', controller: { machineId: scope.machineId, installationId: 'installation' },
+            rootPath: scope.rootPath } as const;
+        const screen = await fixture.render(<SurfaceStateSizeProvider size="page">
+            <FilePagePluginViewerHeader scope={{ ...scope, workspace }} filePath="report.pdf" onEdit={() => {}} />
+        </SurfaceStateSizeProvider>);
+        try {
+            const ids = screen.findByType(FilePageHeader).props.menuActions.map((item: { id: string }) => item.id);
+            expect(ids).toContain('copyPath');
+            expect(ids).not.toContain('download');
+            expect(ids).not.toContain('openInDefaultApp');
+            expect(ids).not.toContain('shareFile');
+        } finally { await screen.unmount(); }
+    });
+
     it.each([1440, 390])('plugin-viewer Edit keeps file.view.set admission at width %i', async width => {
         viewport.width = width;
         let edits = 0;
@@ -294,6 +326,27 @@ describe('explicit File and pane Action ingress', () => {
         expect(readShellColumnActionOwner('main')?.present).toBe(true);
     });
 
+    it('honors an explicit Session scope Action after falling back to the checkout diff', async () => {
+        captureEmptySession = true;
+        const screen = await fixture.render(<Scene file />);
+        const review = () => screen.findAllByType(FileChangesSection)[0]?.props.review;
+        const tabId = `file:${filePath}`;
+        await vi.waitFor(() => expect(readActiveFileViewActionOwner()?.availableModes).toContain('changes'));
+        await act(async () => {
+            expect(await invokeScopeAction('file.view.set', { tabId, mode: 'changes' })).toEqual({ ok: true });
+        });
+        await vi.waitFor(() => expect(review()?.unifiedDiff).toBe(diff));
+        expect(readActiveFileViewActionOwner()?.changesScope).toEqual({ kind: 'workingTree' });
+
+        await act(async () => {
+            expect(await invokeScopeAction('file.view.set', { tabId, changesScope: { kind: 'session' } })).toEqual({ ok: true });
+        });
+        await vi.waitFor(() => expect(review()?.status).toBe('empty'));
+        expect(review()?.scopeKind).toBe('session');
+        expect(review()?.menuChanges.discardAll).toBeUndefined();
+        expect(readActiveFileViewActionOwner()?.changesScope).toEqual({ kind: 'session' });
+    });
+
     it.each([1440, 390].flatMap(width => ['mode', 'scope', 'blame', 'edit'].map(ingress => ({ width, ingress }))))('File $ingress honours policy at width $width', async ({ width, ingress }) => {
         viewport.width = width;
         if (ingress === 'edit') {
@@ -361,7 +414,9 @@ describe('explicit File and pane Action ingress', () => {
         policy = ActionsSettingsV1Schema.parse({ v: 1, actions: { 'daemon.filesystem.writeFile': { approvalRequiredSurfaces: ['ui'] } } });
         serverSettings = settingsParse({ ...fixture.storage.getState().settings, actionsSettingsV1: policy });
         settingsVersion += 1;
-        await act(async () => fixture.storage.getState().applySettingsForScope({ serverId: fixture.scope.serverId, accountId: 'alice' }, serverSettings, settingsVersion));
+        await act(async () => {
+            fixture.storage.getState().applySettingsForScope({ serverId: fixture.scope.serverId, accountId: 'alice' }, serverSettings, settingsVersion);
+        });
         const { FileEditorPanel } = await import('../file/editor/FileEditorPanel');
         const screen = await fixture.render(<Scene file />);
         await vi.waitFor(() => expect(screen.findByType(FilePageHeader).props.edit).toBeTruthy());

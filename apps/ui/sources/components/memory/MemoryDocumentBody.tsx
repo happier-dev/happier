@@ -16,6 +16,7 @@ import {
 } from '@happier-dev/plugin-ui/components';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { MemoryScopeTargetV1 } from '@happier-dev/protocol/actions/executor/types';
+import { MemoryMutationResultV1Schema } from '@happier-dev/protocol/prompts/library/memoryActionsV1';
 import {
   MEMORY_ARCHIVE_TOPIC_TITLE_V1,
   isMemoryFactRenewableV1,
@@ -39,7 +40,7 @@ import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { SegmentedChoiceItem, type SegmentedChoiceOption } from '@/components/ui/lists/SegmentedChoiceItem';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
-import { publishPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { publishPresentationNotice, readPresentationNotices, retirePresentationNotice, type PresentationNoticeUndo } from '@/components/sessions/presentation/presentationNotices';
 import { motionTokens } from '@/components/ui/motion';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
@@ -58,7 +59,10 @@ import {
   type MemoryDocumentTarget,
   type MemorySessionTarget,
 } from '@/sync/ops/promptLibrary/memoryDocuments';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 import { t } from '@/text';
+import { useOptionalScreenIsFocused } from '@/utils/navigation/useOptionalScreenIsFocused';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { memoryDocumentHref } from './memoryDocumentRoutes';
@@ -107,6 +111,14 @@ export function leadingCandidateId(review: DuplicateReview): string | null {
 
 /** A forgotten fact holding its place while its row collapses; `settled` once the row has closed. */
 type CollapsingFact = Readonly<{ fact: MemoryFactV1; index: number; settled: boolean }>;
+
+type ForgottenFact = Readonly<{ fact: MemoryFactV1; target: MemoryDocumentTarget; topic?: string }>;
+/** The Undo on the notice carries the facts it restores, so they last exactly as long as it shows. */
+type ForgetUndo = PresentationNoticeUndo & Readonly<{ forgotten: readonly ForgottenFact[] }>;
+
+function isForgetUndo(undo: PresentationNoticeUndo | undefined): undo is ForgetUndo {
+  return undo !== undefined && 'forgotten' in undo;
+}
 
 const NO_FACT_IDS: ReadonlySet<string> = new Set();
 const NO_FACTS: readonly MemoryFactV1[] = [];
@@ -258,12 +270,17 @@ export const MemoryDocumentBody = React.memo(function MemoryDocumentBody(
   const [viewingFactId, setViewingFactId] = React.useState<string | null>(null);
   // The edited fact's expiry: an explicit Never or a date, written with its text (C6 renew).
   const [expiryDraft, setExpiryDraft] = React.useState<ExpiryDraft | null>(null);
-  // An Undo whose restore met a related saved fact: the same comparison asks before it comes back.
-  const [restoring, setRestoring] = React.useState<Readonly<{
-    fact: MemoryFactV1; target: MemoryDocumentTarget; topic?: string;
-  }> | null>(null);
+  // The archived fact stays in this draft while Undo needs a retry or a duplicate choice.
+  const [restoring, setRestoring] = React.useState<ForgottenFact | null>(null);
   const draftCustodyRef = React.useRef(source.draftCustody);
   draftCustodyRef.current = source.draftCustody;
+  // Undo outlives this page: once the page is left, its result is said on the notice instead.
+  const screenFocused = useOptionalScreenIsFocused();
+  const onScreenRef = React.useRef(false);
+  React.useEffect(() => {
+    onScreenRef.current = screenFocused;
+    return () => { onScreenRef.current = false; };
+  }, [screenFocused]);
   const draftCurrent = draftCustody !== null && draftCustody.isCurrent()
     && draftCustody.key === source.draftCustody?.key;
   const editingId = draftCurrent ? storedEditingId : null;
@@ -283,7 +300,12 @@ export const MemoryDocumentBody = React.memo(function MemoryDocumentBody(
 
   const refresh = source.refresh;
   const settle = React.useCallback(
-    async (run: () => Promise<ActionExecuteResult>): Promise<Readonly<{ applied: boolean; target: MemoryDocumentTarget | null }>> => {
+    async (run: () => Promise<ActionExecuteResult>): Promise<Readonly<{
+      applied: boolean;
+      outcome: ReturnType<typeof readMemoryActionOutcome>;
+      target: MemoryDocumentTarget | null;
+      result: ActionExecuteResult | null;
+    }>> => {
       setBusy(true);
       setNotice(null);
       try {
@@ -300,17 +322,22 @@ export const MemoryDocumentBody = React.memo(function MemoryDocumentBody(
         }
         // A refusal is said in place, beside what it did not change, until the next attempt.
         if (outcome === 'pending' || outcome === 'conflict' || outcome === 'refused') setNotice(outcome);
-        if (outcome === 'conflict') setConflictTarget(source.target);
+        if (outcome === 'conflict') {
+          setConflictTarget(source.target);
+          setReview(null);
+          setCandidateId(null);
+          setViewingFactId(null);
+        }
         // A saved-but-unattached result is not an unsaved revision conflict. Keep its exact document reachable,
         // and close its draft so retrying cannot create a second copy of that fact.
         if (receipt) onCreatedMemory?.(receipt);
         // A conflict hands back the current version; show it and keep what was typed. A review saved
         // nothing, so the document is not read again under the open comparison.
         const target = outcome !== 'refused' && outcome !== 'review' ? await refresh() : null;
-        return { applied: outcome === 'applied' || receipt !== null, target };
+        return { applied: outcome === 'applied' || receipt !== null, outcome, target, result };
       } catch {
         setNotice('refused');
-        return { applied: false, target: null };
+        return { applied: false, outcome: 'refused', target: null, result: null };
       } finally {
         setBusy(false);
       }
@@ -420,19 +447,22 @@ export const MemoryDocumentBody = React.memo(function MemoryDocumentBody(
     topic,
   ]);
 
-  // Resubmits the exact Undo with the chosen effect; the archived fact's own text comes back unchanged.
+  // Retry the same archived fact. Only a current comparison supplies a duplicate choice.
   const saveRestore = React.useCallback(() => {
-    if (!restoring || !review || !draftCustody?.isCurrent()) return;
+    if (!restoring || !draftCustody?.isCurrent()) return;
     if (!restoring.target.isCurrent()) {
       setNotice('refused');
       return;
     }
-    const duplicateChoice = reviewedDuplicateChoice(review, choiceKind, candidateId);
+    const duplicateChoice = review ? reviewedDuplicateChoice(review, choiceKind, candidateId) : undefined;
     fireAndForget(
       (async () => {
-        const { applied } = await settle(() => memoryDocumentActions.restore(
+        const { applied, outcome, target: refreshedTarget } = await settle(() => memoryDocumentActions.restore(
           restoring.target, restoring.fact.id, restoring.topic, undefined, duplicateChoice));
         if (applied) closeDraft();
+        else if (outcome === 'conflict' && refreshedTarget) {
+          setRestoring({ ...restoring, target: refreshedTarget });
+        }
       })(),
       { tag: 'MemoryDocumentBody.restoreWithChoice' },
     );
@@ -441,9 +471,11 @@ export const MemoryDocumentBody = React.memo(function MemoryDocumentBody(
   const forget = React.useCallback(
     (fact: MemoryFactV1) => {
       if (!target) return;
+      const account = captureActiveServerAccountScopeCurrentness();
+      const documentKey = draftCustodyRef.current?.key;
       fireAndForget(
         (async () => {
-          const { applied, target: restoreTarget } = await settle(async () => {
+          const { applied, target: refreshedTarget, result } = await settle(async () => {
             const result = await memoryDocumentActions.forget(target, fact.id);
             // Only the accepted forget collapses the row, and before the refreshed view drops it.
             if (readMemoryActionOutcome(result) === 'applied') {
@@ -456,46 +488,74 @@ export const MemoryDocumentBody = React.memo(function MemoryDocumentBody(
             return result;
           });
           if (!applied) return;
+          // A failed refresh leaves the display stale. The write receipt still names the archived version.
+          const committed = !refreshedTarget && result?.ok ? MemoryMutationResultV1Schema.safeParse(result.result) : null;
+          const revision = committed?.success ? committed.data.revision : undefined;
+          const restoreTarget = refreshedTarget ?? (revision ? { ...target, expectedRevision: revision } : null);
           if (!restoreTarget) {
             setNotice('refused');
             return;
           }
           // The fact is already in the archive topic; Undo is offered on the app's one notice owner
-          // (its lifetime, its place) and restores this exact fact to where it was.
-          const key = `memory-forget:${fact.id}`;
-          const restoreTopic = topic?.title;
-          publishPresentationNotice({
-            key,
-            severity: 'info',
-            message: t('memoryContext.memory.forgot'),
-            undo: {
-              label: t('memoryContext.memory.undo'),
-              run: () => {
-                retirePresentationNotice(key);
-                if (!restoreTarget.isCurrent()) {
-                  setNotice('refused');
-                  return;
-                }
-                // Undo puts the row back in place: it stops leaving and returns with the restored view.
-                setCollapsing((list) => list.filter((entry) => entry.fact.id !== fact.id));
-                // A restore that needs a duplicate choice opens it in place, under this document's custody.
-                setDraftCustody(draftCustodyRef.current);
-                setRestoring({ fact, target: restoreTarget, ...(restoreTopic === undefined ? {} : { topic: restoreTopic }) });
-                fireAndForget(
-                  (async () => {
-                    const { applied } = await settle(() => memoryDocumentActions.restore(restoreTarget, fact.id, restoreTopic));
-                    if (applied) setRestoring(null);
-                  })(),
-                  { tag: 'MemoryDocumentBody.undoForget' },
-                );
-              },
-            },
-          });
+          // (its lifetime, its place), once per memory, and restores each exact fact to where it was.
+          const key = `memory-forget:${JSON.stringify([
+            resolveServerProfileScopeIdForIdentifier(target.serverId), target.accountId, target.ref.artifactId])}`;
+          const onItsPage = () => onScreenRef.current && restoreTarget.isCurrent()
+            && draftCustodyRef.current?.key === documentKey && Boolean(draftCustodyRef.current?.isCurrent());
+          // The host retires the pressed notice after `run`, so a plain answer has its own key.
+          const say = (severity: 'info' | 'error', message: string) => publishPresentationNotice({ key: `${key}:answer`, severity, message });
+          const offerUndo = (facts: readonly ForgottenFact[], failed: boolean) => {
+            // A Forget while the notice shows joins the facts it still offers.
+            const shown = readPresentationNotices().find((entry) => entry.key === key)?.undo;
+            const forgotten = [
+              ...(isForgetUndo(shown) ? shown.forgotten : []).filter((kept) => facts.every((entry) => entry.fact.id !== kept.fact.id)),
+              ...facts,
+            ];
+            const undo: ForgetUndo = { label: t('memoryContext.memory.undo'), forgotten, run: () => {
+              // A second press finds its notice already used.
+              if (!readPresentationNotices().some((entry) => entry.undo === undo)) return;
+              retirePresentationNotice(key);
+              if (!account.isCurrent()) {
+                if (onScreenRef.current) setNotice('refused');
+                else say('error', t('memoryContext.memory.refused'));
+                return;
+              }
+              // Undo puts the rows back in place: they stop leaving and return with the restored view.
+              setCollapsing((list) => list.filter((row) => forgotten.every((entry) => entry.fact.id !== row.fact.id)));
+              const only = !failed && forgotten.length === 1 && onItsPage() ? forgotten[0] : undefined;
+              fireAndForget(only ? restoreInPlace(only) : restoreEach(forgotten), { tag: 'MemoryDocumentBody.undoForget' });
+            } };
+            publishPresentationNotice({ key, severity: failed ? 'error' : 'info', sticky: failed, undo,
+              message: failed ? t('memoryContext.memory.refused') : t('memoryContext.memory.forgot', { count: forgotten.length }) });
+          };
+          const restoreEach = async (facts: readonly ForgottenFact[]) => {
+            const failed: ForgottenFact[] = [];
+            for (const entry of facts) {
+              const outcome = account.isCurrent()
+                ? await memoryDocumentActions.restoreToCurrent(entry.target, entry.fact.id, entry.topic)
+                  .then(readMemoryActionOutcome, () => 'refused' as const)
+                : 'refused';
+              if (outcome === 'pending') say('info', t('memoryContext.memory.pending'));
+              else if (outcome !== 'applied') failed.push(entry);
+            }
+            if (failed.length > 0) offerUndo(failed, true);
+            if (failed.length < facts.length && onItsPage()) await refresh();
+          };
+          // One fact on its own page: retry and duplicate choice use it under this document's custody.
+          const restoreInPlace = async (entry: ForgottenFact) => {
+            setDraftCustody(draftCustodyRef.current);
+            setRestoring(entry);
+            const { outcome } = await settle(() => memoryDocumentActions.restore(entry.target, entry.fact.id, entry.topic));
+            if (outcome !== 'review' && outcome !== 'refused') setRestoring(null);
+            // Left before the answer: the page can no longer say it.
+            if (outcome !== 'applied' && outcome !== 'pending' && !onItsPage()) offerUndo([entry], true);
+          };
+          offerUndo([{ fact, target: restoreTarget, ...(topic ? { topic: topic.title } : {}) }], false);
         })(),
         { tag: 'MemoryDocumentBody.forget' },
       );
     },
-    [settle, target, topic],
+    [refresh, settle, target, topic],
   );
 
   const settleCollapse = React.useCallback((factId: string) => {
@@ -686,7 +746,7 @@ export const MemoryDocumentBody = React.memo(function MemoryDocumentBody(
     </InlineAddExpander>
   );
 
-  const restoreForm = restoring && review ? (
+  const restoreForm = draftCurrent && restoring ? (
     <InlineAddExpander
       isOpen
       onOpenChange={() => {}}
@@ -696,11 +756,11 @@ export const MemoryDocumentBody = React.memo(function MemoryDocumentBody(
       onSave={saveRestore}
       saveDisabled={busy}
       cancelLabel={t('common.cancel')}
-      saveLabel={duplicateSaveLabel(choiceKind)}
+      saveLabel={review ? duplicateSaveLabel(choiceKind) : t('common.retry')}
       saveTestID={`${testID}.restore.save`}
       cancelTestID={`${testID}.restore.cancel`}
     >
-      <MemoryDuplicateChoice
+      {review ? <MemoryDuplicateChoice
         testID={`${testID}.restore.duplicate`}
         review={review}
         newText={restoring.fact.text}
@@ -709,7 +769,7 @@ export const MemoryDocumentBody = React.memo(function MemoryDocumentBody(
         choice={choiceKind}
         onChoiceChange={setChoiceKind}
         disabled={busy}
-      />
+      /> : null}
     </InlineAddExpander>
   ) : null;
 
@@ -745,7 +805,7 @@ export const MemoryDocumentBody = React.memo(function MemoryDocumentBody(
         );
   const leading = (
     <>
-      <MemoryDocumentNotices testID={testID} offline={connection.offline} since={connection.since}
+      <MemoryDocumentNotices testID={testID} connection={connection}
         source={source} notice={notice}
         onReviewConflict={conflictTarget ? () => showArtifactHistorySheet({
           commandBridge,
@@ -927,7 +987,7 @@ export const MemoryDocumentBody = React.memo(function MemoryDocumentBody(
   }
   // The index page: decisions, then notes, each its own counted section; expired facts fold away.
   const leadingForm = (props.composing && !editingId && !restoring && writable && Boolean(target || canCreate))
-    || (restoring !== null && review !== null)
+    || restoreForm !== null
     || (editingId !== null && view !== null && !rows.some(({ fact }) => fact.id === editingId));
   // A fact being renewed stays in place while its form is open, even with expired facts folded away.
   const live = rows.filter(({ fact, leaving }) => leaving || !isExpiredFact(fact, now) || showExpired || fact.id === editingId);

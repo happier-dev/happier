@@ -1,3 +1,4 @@
+import type { Socket } from 'node:net';
 import { verifyProviderBrokerActionRouteGrantV3, verifyProviderBrokerQuotaRouteGrantV4 } from '../verifyProviderBrokerRouteGrantV1';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { IrohEndpointIdV1Schema } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
@@ -29,6 +30,10 @@ import {
   startFirstBytesLocalCapabilityProxy,
   type FirstBytesLocalCapabilityProxy,
 } from './firstBytesLocalCapability';
+
+type PortTarget = Readonly<{ port: number; localCapability?: string }>;
+type RunnerReadinessTarget = PortTarget | Readonly<{ acceptSocket: (socket: Socket) => void }>;
+type ResolveTarget<T> = T | null | Promise<T | null>;
 
 /**
  * Explicit machine-Iroh admission configuration for the peer-mediation loopback app
@@ -70,15 +75,14 @@ export type PeerMediationLoopbackIrohMachineAdmissionOptions = Readonly<{
     signal: AbortSignal;
   }>) => Readonly<{ port: number; localCapability?: string }> | null
     | Promise<Readonly<{ port: number; localCapability?: string }> | null>;
-  /** Activation-bound, non-inference application target. The resolver must
-   * complete the Home currentness check before returning the fixed route. */
+  /** Activation-bound, non-inference application target. The resolver carries
+   * the Home result into the fixed route after authorizing the handshake. */
   resolveRunnerBrokerReadinessApplicationTarget?: (input: Readonly<{
     request: RunnerBrokerReadinessRequestV1;
     authenticatedRemoteEndpointId: string;
     localEndpointId: string;
     signal: AbortSignal;
-  }>) => Readonly<{ port: number; localCapability?: string }> | null
-    | Promise<Readonly<{ port: number; localCapability?: string }> | null>;
+  }>) => ResolveTarget<RunnerReadinessTarget>;
 }>;
 
 export type RegisterPeerMediationIrohMachineAdmissionRouteOptions = Readonly<{
@@ -217,27 +221,30 @@ export function registerPeerMediationIrohMachineAdmissionRoute(
     // shares the same target validation and cancellation-through-reply custody.
     let admissionSignal: AbortSignal | undefined;
     const admitApplicationTarget = (
-      resolveTarget: (signal: AbortSignal) => ReturnType<PeerMediationLoopbackIrohMachineAdmissionOptions['resolveApplicationTarget']>,
+      resolveTarget: (signal: AbortSignal) => ResolveTarget<RunnerReadinessTarget>,
       finiteTransfer = false,
     ) => resolveWhileAdmissionRequestIsOpen(request, async (signal) => {
       admissionSignal = signal;
       const target = await resolveTarget(signal);
-      if (
-        !target
-        || !Number.isInteger(target.port)
+      if (!target) return refuse('target_unavailable');
+      const socketTarget = 'acceptSocket' in target;
+      if (!socketTarget && (
+        !Number.isInteger(target.port)
         || target.port < 1
         || target.port > 65_535
         || (target.localCapability !== undefined && !isFirstBytesLocalCapability(target.localCapability))
-      ) return refuse('target_unavailable');
-      let applicationTarget = target;
-      if (!finiteTransfer && applicationTarget.localCapability === undefined) {
+      )) return refuse('target_unavailable');
+      let applicationTarget: PortTarget;
+      if (socketTarget || (!finiteTransfer && target.localCapability === undefined)) {
         const proxy = await startFirstBytesLocalCapabilityProxy({
-          targetPort: applicationTarget.port,
+          ...(socketTarget ? { acceptSocket: target.acceptSocket } : { targetPort: target.port }),
           abortSignalUntilClaimed: signal,
         });
         activeCapabilityProxies.add(proxy);
         void proxy.closed.finally(() => activeCapabilityProxies.delete(proxy));
-        applicationTarget = { port: proxy.port, localCapability: proxy.localCapability };
+        applicationTarget = proxy;
+      } else {
+        applicationTarget = target;
       }
       signal.throwIfAborted();
       // Prepared finite transfers optionally supply their own capability when

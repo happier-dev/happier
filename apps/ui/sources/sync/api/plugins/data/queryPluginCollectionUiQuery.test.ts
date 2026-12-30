@@ -1,4 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { x25519 } from '@noble/curves/ed25519';
+import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { encodeBase64 } from '@/encryption/base64';
+import { getRandomBytes } from '@/platform/cryptoRandom';
 import type {
     NormalizedPluginCollectionUiQueryDescriptorV1,
     PluginCollectionUiQueryRequestV1,
@@ -8,8 +13,15 @@ import {
     ACCOUNT_STORED_CONTENT_PLUGIN_DATA_PROTOCOL_VERSION} from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import {
     normalizePluginAccountCollectionContractV1,
+    sealPluginCollectionPrivatePayloadV1,
 } from '@happier-dev/protocol/plugins/data/collectionsV1';
-import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit';
+import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit';
+
+const secret = new Uint8Array(32).fill(7);
+const encryptedAccount = {
+    credentials: { token: 'account-token', secret: Buffer.from(secret).toString('base64url') },
+    currentness: createLegacyAccountEncryptionCurrentnessFixture({ secret }),
+};
 
 const privateProjectionContract = normalizePluginAccountCollectionContractV1({
     pluginId: 'example.tasks',
@@ -100,6 +112,8 @@ afterEach(() => {
 async function loadClient(params?: Readonly<{
     retireOnRequest?: boolean;
     serverProtocolVersion?: number | null;
+    addressed?: boolean;
+    encryptedAccount?: typeof encryptedAccount;
 }>) {
     vi.resetModules();
     let current = true;
@@ -108,7 +122,7 @@ async function loadClient(params?: Readonly<{
     const transport = vi.fn<(path: string, init: RequestInit) => Promise<Response>>(async (path) => {
         if (params?.retireOnRequest) current = false;
         if (path === '/v1/account/encryption/currentness') {
-            return new Response(JSON.stringify(createPlainAccountEncryptionCurrentnessFixture({
+            return new Response(JSON.stringify(params?.encryptedAccount?.currentness ?? createPlainAccountEncryptionCurrentnessFixture({
                 version: 7,
                 updatedAt: 11,
             })), {
@@ -122,8 +136,9 @@ async function loadClient(params?: Readonly<{
         });
     });
     const releaseAuthority = vi.fn(async () => undefined);
+    const focusedScope = { serverId: 'server-a', accountId: 'account-a' };
     const lifetime = {
-        scope: { serverId: 'server-a', accountId: 'account-a' },
+        scope: params?.addressed ? { serverId: 'server-b', accountId: 'account-b' } : focusedScope,
         isCurrent: () => current,
         onRetire: (callback: () => void) => {
             retireCallbacks.add(callback);
@@ -136,7 +151,7 @@ async function loadClient(params?: Readonly<{
     };
 
     vi.doMock('@/sync/domains/scope/activeServerAccountScope', () => ({
-        captureActiveServerAccountScopeLifetime: () => lifetime,
+        captureActiveServerAccountScopeLifetime: () => params?.addressed ? { ...lifetime, scope: focusedScope } : lifetime,
     }));
     vi.doMock('@/sync/domains/server/serverRuntime', () => ({
         getActiveServerHomeCarrier: () => null,
@@ -150,9 +165,10 @@ async function loadClient(params?: Readonly<{
         apiSocket: { request: vi.fn() },
     }));
     vi.doMock('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope', () => ({
-        captureServerRequestAuthorityForServerAccountScope: async () => ({
-            scope: lifetime.scope,
-            context: { token: 'account-token', targetServerUrl: 'https://server.example' },
+        captureServerRequestAuthorityForServerAccountScope: async ({ scope }: { scope: typeof focusedScope }) => ({
+            scope,
+            context: { token: 'account-token', targetServerUrl: scope.serverId === 'server-b' ? 'https://addressed.example' : 'https://server.example',
+                credentials: params?.encryptedAccount?.credentials },
             request: transport,
             release: releaseAuthority,
         }),
@@ -172,9 +188,17 @@ async function loadClient(params?: Readonly<{
                 declarationTransport: 'http-header-and-socket-auth-v1',
             },
         });
+        if (params?.addressed) {
+            recordAccountStoredContentServerRequirements({
+                serverUrl: 'https://addressed.example',
+                requirements: { v: 1, minimumProtocolVersion: 2, currentProtocolVersion: 3,
+                    declarationTransport: 'http-header-and-socket-auth-v1' },
+            });
+        }
     }
     return {
         ...client,
+        lifetime,
         transport,
         releaseAuthority,
         retire: () => { current = false; },
@@ -201,6 +225,87 @@ describe('queryActivePluginCollectionUiQuery', () => {
             ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER,
         )).toBe(String(ACCOUNT_STORED_CONTENT_PLUGIN_DATA_PROTOCOL_VERSION));
         expect(releaseAuthority).toHaveBeenCalledTimes(1);
+    });
+
+    it('reads the bound Home through a focus change and aborts when its credential retires', async () => {
+        const client = await loadClient({ addressed: true, serverProtocolVersion: 2 });
+        const addressedResponse = { ...response, rows: response.rows.map(row => ({
+            ...row, fields: { ...row.fields, title: 'Addressed Home task' },
+        })) };
+        client.transport.mockImplementationOnce(async () => {
+            client.advanceGeneration();
+            return Response.json(addressedResponse);
+        });
+        const pager = client.createActivePluginCollectionUiQueryPager({ descriptor, request }, {
+            accountLifetime: client.lifetime,
+        });
+        try {
+            await pager.refresh();
+            expect(pager.getSnapshot()).toMatchObject({ status: 'ready', rows: addressedResponse.rows });
+
+            client.transport.mockImplementationOnce(async () => {
+                client.retireScope();
+                return Response.json(response);
+            });
+            await pager.refresh();
+            expect(client.transport.mock.calls.at(-1)?.[1].signal?.aborted).toBe(true);
+            expect(pager.getSnapshot()).toEqual({ status: 'idle', rows: [], hasMore: false });
+        } finally {
+            pager.dispose();
+        }
+    });
+
+    it('refreshes an addressed collection when its secondary Home publishes a collection wake', async () => {
+        const client = await loadClient({ addressed: true });
+        const { publishHomeAccountChangeWake } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const refreshedResponse = {
+            ...response,
+            changeCursor: 43,
+            rows: response.rows.map(row => ({
+                ...row, fields: { ...row.fields, title: 'Updated on the addressed Home' },
+            })),
+        };
+        const pager = client.createActivePluginCollectionUiQueryPager({ descriptor, request }, {
+            accountLifetime: client.lifetime,
+        });
+        try {
+            await pager.refresh();
+            expect(pager.getSnapshot()).toMatchObject({ status: 'ready', rows: response.rows });
+            client.publishActivePluginCollectionUiQueryChanges([{
+                cursor: 99,
+                kind: 'pluginDomain',
+                changedAt: 10,
+                entityId: 'pluginDomain/example.tasks/data-collection/tasks',
+                hint: {
+                    pluginDomain: 'dataCollection',
+                    pluginId: 'example.tasks',
+                    collectionId: 'tasks',
+                    contractDigest: 'a'.repeat(43),
+                    revision: 4,
+                    full: true,
+                },
+            }]);
+            publishHomeAccountChangeWake('server-b', {
+                t: 'account-change',
+                changeKinds: ['pluginDomain'],
+                entityIds: ['pluginDomain/example.tasks/data-collection/projects'],
+            }, 'socket');
+            expect(pager.getSnapshot()).toMatchObject({ status: 'ready', rows: response.rows });
+            expect(client.transport).toHaveBeenCalledTimes(1);
+
+            client.transport.mockResolvedValueOnce(Response.json(refreshedResponse));
+            publishHomeAccountChangeWake('server-b', {
+                t: 'account-change',
+                changeKinds: ['pluginDomain'],
+                entityIds: ['pluginDomain/example.tasks/data-collection/tasks'],
+            }, 'socket');
+
+            await vi.waitFor(() => expect(pager.getSnapshot()).toMatchObject({
+                status: 'ready', rows: refreshedResponse.rows,
+            }));
+        } finally {
+            pager.dispose();
+        }
     });
 
     it('opens private logical fields in the current Account and strips the transport envelope', async () => {
@@ -255,6 +360,32 @@ describe('queryActivePluginCollectionUiQuery', () => {
             '/v1/account/encryption/currentness',
             '/v1/plugins/data/ui-query',
         ]);
+    });
+
+    it('refuses a private UI query row whose key lacks Account authorship', async () => {
+        const client = await loadClient({ encryptedAccount });
+        const { pluginId, collectionId, schemaVersion, contractDigest } = privateProjectionContract;
+        const rowId = 'task-1';
+        const resourceDataKey = getRandomBytes(32);
+        const encryptedDataKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+            suite: 'legacy', purpose: 'collection', dataKey: resourceDataKey, randomBytes: getRandomBytes,
+            recipientPublicKey: x25519.getPublicKey(resolveAccountContentSecretKey({ type: 'legacy', secret })),
+        }), 'base64');
+        const c = sealPluginCollectionPrivatePayloadV1({
+            payload: { title: 'Private title' }, resourceDataKey, randomBytes: getRandomBytes,
+            sealedFor: { pluginId, collectionId, rowId, ownerAccountId: 'account-a' },
+        });
+        client.transport.mockImplementationOnce(async () => Response.json(encryptedAccount.currentness))
+            .mockImplementationOnce(async () => Response.json({
+                rows: [{ context: response.rows[0]!.context, fields: { status: 'open' },
+                    logicalRow: { content: { t: 'encrypted', k: 'collection', c }, projection: { status: 'open' }, encryptedDataKey } }],
+                changeCursor: 42,
+            }));
+        await expect(client.queryActivePluginCollectionUiQuery({
+            descriptor: privateProjectionContract.uiQueries[0]!,
+            contract: privateProjectionContract,
+            request: { ...request, readerContext: { pluginId, collectionId, schemaVersion, contractDigest } },
+        })).resolves.toEqual({ status: 'unavailable', reason: 'account-content-mismatch' });
     });
 
     it('returns the canonical invalid-query outcome from a 400 response', async () => {
@@ -445,13 +576,17 @@ describe('queryActivePluginCollectionUiQuery', () => {
         const client = await loadClient();
         const firstPage = {
             ...response,
+            rows: Array.from({ length: descriptor.pageSize }, (_, index) => ({
+                ...response.rows[0]!,
+                context: { ...response.rows[0]!.context, rowId: `task-${index + 1}` },
+            })),
             nextCursor: 'next_page',
         };
         const secondPage = {
             ...response,
             rows: [{
                 ...response.rows[0]!,
-                context: { ...response.rows[0]!.context, rowId: 'task-2', revision: 4 },
+                context: { ...response.rows[0]!.context, rowId: 'task-51', revision: 4 },
             }],
             changeCursor: 43,
         };
@@ -460,10 +595,8 @@ describe('queryActivePluginCollectionUiQuery', () => {
                 status: 200,
                 headers: { 'Content-Type': 'application/json' },
             }))
-            .mockResolvedValueOnce(new Response(JSON.stringify(secondPage), {
-                status: 200,
-                headers: { 'Content-Type': 'application/json' },
-            }));
+            .mockResolvedValueOnce(Response.json(secondPage))
+            .mockResolvedValueOnce(Response.json(firstPage));
         const pager = client.createActivePluginCollectionUiQueryPager({
             descriptor,
             request,
@@ -486,6 +619,14 @@ describe('queryActivePluginCollectionUiQuery', () => {
             status: 'ready',
             rows: secondPage.rows,
             hasMore: false,
+        });
+
+        await pager.refresh();
+        expect(JSON.parse(String(client.transport.mock.calls[2]?.[1]?.body))).toEqual(request);
+        expect(pager.getSnapshot()).toEqual({
+            status: 'ready',
+            rows: firstPage.rows,
+            hasMore: true,
         });
         pager.dispose();
     });

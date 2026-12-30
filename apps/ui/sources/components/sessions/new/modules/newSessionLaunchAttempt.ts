@@ -1,3 +1,4 @@
+import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { randomUUID } from '@/platform/randomUUID';
 import type { StrictSessionSpawnNewInput } from '@/sync/ops/actions/sessionSpawnNewAction';
 import { buildSpawnedFirstTurnLocalId } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
@@ -49,6 +50,13 @@ export type NewSessionLaunchAttempt = Readonly<{
     }>;
     phaseErrors: Partial<Record<NewSessionLaunchAttemptFailurePhase, NewSessionLaunchAttemptPhaseError>>;
 }>;
+
+export function readNewSessionLaunchAttemptDestination(attempt: NewSessionLaunchAttempt | null) {
+    const sessionId = attempt?.createdSessionId;
+    const serverId = attempt?.submittedStart?.executionTarget.serverId;
+    if (!sessionId || !serverId) return null;
+    return { serverId, sessionId, href: buildScopedSessionRouteHref({ serverId, sessionId }) };
+}
 
 type CreateNewSessionLaunchAttemptParams = Readonly<{
     prompt: string;

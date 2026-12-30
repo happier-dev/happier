@@ -1,9 +1,15 @@
 import * as React from 'react';
 import { afterEach, expect, it } from 'vitest';
 import type { ToolCall } from '@happier-dev/session-core/messages';
+import { ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { resolveActionSurfaceAvailability } from '@happier-dev/protocol/actions/actionSurfaceAvailability';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { ToolCallDetailsSections } from './ToolCallDetailsSections';
+import { ToolDetailsPageHeader } from '../presentation/ToolDetailsPageHeader';
+import { preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text/i18n';
+import { getPermissionModeLabelForAgentType } from '@/sync/domains/permissions/permissionModeOptions';
 
 afterEach(standardCleanup);
 
@@ -88,4 +94,83 @@ it('shows a refused call its input as sent, without advice to deny or resend it'
     expect(screen.getTextContent()).not.toContain('approvals.unsafeDetailsBody');
     expect(screen.getTextContent()).toContain('Coffee copy');
     await screen.unmount();
+});
+
+it.each([
+    { actionId: ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1, reason: 'unsupported_surface', copyKey: 'voice.readiness.short.unavailableHere' },
+    { actionId: SESSION_STOP_ACTION_ID_V1, reason: 'disabled_by_settings', copyKey: 'actionConfirmations.turnedOffUnnamedMessage' },
+] as const)('explains an Agent Action refusal from $reason in the tool result', async ({ actionId, reason, copyKey }) => {
+    const settings = normalizeActionsSettingsV1({ v: 1, actions: {
+        [SESSION_STOP_ACTION_ID_V1]: { disabledSurfaces: ['agent'] },
+    } });
+    const details = resolveActionSurfaceAvailability({ actionId, surface: 'agent', settings });
+    expect(details).toMatchObject({ available: false, reason });
+    const tool: ToolCall = {
+        name: 'mcp__happier__action_execute', state: 'error',
+        input: { actionId, input: {} }, description: null, createdAt: 1, startedAt: 1, completedAt: 2,
+        result: { content: [{ type: 'text', text: JSON.stringify({
+            ok: false, errorCode: 'action_disabled', error: 'Action is disabled', details,
+        }) }], structuredContent: null },
+    };
+    for (const language of ['en', 'de'] as const) {
+        await preloadTranslations(language);
+        setPreferredLanguageFromSettings(language);
+        try {
+            const screen = await renderScreen(<ToolCallDetailsSections tool={tool} />);
+            try {
+                const shown = screen.getTextContent();
+                expect.soft(shown).toContain(t(copyKey));
+                if (reason === 'unsupported_surface') {
+                    expect.soft(shown).not.toContain(t('actionConfirmations.turnedOffUnnamedMessage'));
+                    if (language === 'de') {
+                        expect.soft(shown).toContain('Diese Aktion ist ausgeschaltet');
+                        expect.soft(shown).not.toContain('Action is disabled');
+                    }
+                }
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            setPreferredLanguageFromSettings(undefined);
+        }
+    }
+});
+
+it('names an ACP Project update and its requested and saved permissions in German', async () => {
+    await preloadTranslations('de');
+    setPreferredLanguageFromSettings('de');
+    try {
+        const toolName = 'mcp__happier__action_execute';
+        const agentKey = 'agent:happier.agent.codex/codex';
+        const defaults = { permissionModeByAgentTargetKey: { [agentKey]: 'read-only' } };
+        const tool: ToolCall = {
+            name: 'other', state: 'completed', description: toolName,
+            createdAt: 1, startedAt: 1, completedAt: 2,
+            input: {
+                actionId: 'projects.organization.update',
+                input: {
+                    projectRef: { serverId: 'home', projectKey: 'project' },
+                    expectedRevision: 'absent',
+                    sessionDefaults: { expectedRevision: 'absent', defaults },
+                },
+                _acp: { kind: 'other', title: toolName },
+                _happier: { v: 2, protocol: 'acp', provider: 'codex', rawToolName: 'other', canonicalToolName: 'other' },
+            },
+            result: { ok: true, sessionDefaults: { revision: 0, defaults } },
+        };
+        const screen = await renderScreen(<>
+            <ToolDetailsPageHeader tool={tool} metadata={null} />
+            <ToolCallDetailsSections tool={tool} />
+        </>);
+        const shown = screen.getTextContent();
+        expect.soft(shown).toContain(t('actionPresentation.titles.projects_organization_update'));
+        expect.soft(shown.split(t('projects.pages.defaults'))).toHaveLength(3);
+        expect.soft(shown.split(t('teams.settings.memberDefaults.permissionMode'))).toHaveLength(3);
+        expect.soft(shown.split(getPermissionModeLabelForAgentType('codex', 'read-only'))).toHaveLength(3);
+        expect.soft(shown).not.toContain('happier.agent.codex/codex');
+        expect.soft(shown).not.toContain('read-only');
+        await screen.unmount();
+    } finally {
+        setPreferredLanguageFromSettings(undefined);
+    }
 });

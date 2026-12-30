@@ -117,6 +117,17 @@ describe('SessionListSelectionContext', () => {
         const entityKeysByOccurrenceKey = new Map(visibleOrderedKeys.map((key) => [key, key === 'attention:a' || key === 'base:a' ? 'a' : key]));
         const renders = new Map<string, number>();
         const store = createSessionListSelectionStore({ scopeKey: 'mirrors', visibleOrderedKeys, entityKeysByOccurrenceKey });
+        let callbacks = 0;
+        const countCallback = (listener: () => void) => () => {
+            callbacks++;
+            listener();
+        };
+        const subscribe = store.subscribe;
+        const subscribeRow = store.subscribeRow;
+        vi.spyOn(store, 'subscribe').mockImplementation(listener => subscribe(countCallback(listener)));
+        if (subscribeRow) {
+            vi.spyOn(store, 'subscribeRow').mockImplementation((key, listener) => subscribeRow(key, countCallback(listener)));
+        }
         const screen = await renderScreen(
             <SessionListSelectionProvider scopeKey="mirrors" visibleOrderedKeys={visibleOrderedKeys} entityKeysByOccurrenceKey={entityKeysByOccurrenceKey} store={store}>
                 {visibleOrderedKeys.map((occurrenceKey) => <OccurrenceRowProbe key={occurrenceKey} occurrenceKey={occurrenceKey} renders={renders} />)}
@@ -124,11 +135,22 @@ describe('SessionListSelectionContext', () => {
         );
         await act(async () => { store.replaceWith('base:0'); });
         renders.clear();
+        callbacks = 0;
         await act(async () => { store.toggle('base:a'); });
         expect(screen.findByTestId('attention:a')?.props).toMatchObject({ selected: true, focused: false });
         expect(screen.findByTestId('base:a')?.props).toMatchObject({ selected: true, focused: true });
         expect([...renders.keys()].sort()).toEqual(['attention:a', 'base:0', 'base:a']);
         expect(store.getSnapshot().count).toBe(2);
+        expect.soft(callbacks).toBe(3);
+
+        callbacks = 0;
+        renders.clear();
+        await act(async () => { store.setFocusedKey('base:0'); });
+        expect(screen.findByTestId('attention:a')?.props).toMatchObject({ selected: true, focused: false });
+        expect(screen.findByTestId('base:a')?.props).toMatchObject({ selected: true, focused: false });
+        expect(screen.findByTestId('base:0')?.props).toMatchObject({ selected: true, focused: true });
+        expect([...renders.keys()].sort()).toEqual(['base:0', 'base:a']);
+        expect(callbacks).toBe(2);
     });
 
     it('returns inert optional state outside a provider', async () => {

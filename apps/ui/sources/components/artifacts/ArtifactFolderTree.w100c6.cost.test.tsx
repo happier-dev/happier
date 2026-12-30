@@ -261,7 +261,7 @@ async function mountTreeWith30Rows() {
 describe('W100C-6 ArtifactFolderTree DnD bounds caching & parity', () => {
     it('eliminates per-frame getBoundingClientRect reflows across 60 steady pointer moves while preserving exact drop target admission parity', async () => {
         const harness = await mountTreeWith30Rows();
-        const { runtime, hostRectSpy, sourceRectSpy, sumRowRectCalls, clearAllSpies } = harness;
+        const { screen, runtime, hostRectSpy, sourceRectSpy, sumRowRectCalls, clearAllSpies } = harness;
 
         let carry!: NonNullable<ReturnType<typeof runtime.begin>>;
         await act(async () => {
@@ -269,9 +269,14 @@ describe('W100C-6 ArtifactFolderTree DnD bounds caching & parity', () => {
         });
         expect(carry).toBeTruthy();
 
+        // The first pointer position reveals the root zone and changes the tree's bounds.
+        await act(async () => {
+            carry.move({ x: 120, y: 100 });
+        });
+        expect(screen.findByTestId(`${TEST_ID}:rootZone`)).toBeTruthy();
         clearAllSpies();
 
-        // Warm frame 0 (populates initial cached bounds + tree row geometry once for the drag session epoch).
+        // Warm the settled geometry after the root zone has mounted.
         await act(async () => {
             carry.move({ x: 120, y: 100 });
         });

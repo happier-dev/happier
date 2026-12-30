@@ -49,7 +49,6 @@ type GetSessionTranscriptParams = Readonly<{
   includeTools?: boolean;
   includeReasoning?: boolean;
   includeEvents?: boolean;
-  includeMeta?: boolean;
   includeRaw?: boolean;
   includeStructuredPayload?: boolean;
   maxCharsPerMessage?: number | null;
@@ -307,6 +306,7 @@ async function readOutsideHistorySnapshot(
     target,
     token: params.credentials.token,
     ...(!params.resolveAuthorizationHeaders && !params.exactSessionMaterial ? { credentials: params.credentials } : {}),
+    ...(params.cursor !== undefined ? { cursor: params.cursor } : {}),
     maxItems: clampInt(params.limit, { min: 1, max: SESSION_TRANSCRIPT_GET_MAX_LIMIT, fallback: 20 }),
     ...(params.signal ? { signal: params.signal } : {}),
   });
@@ -351,7 +351,9 @@ export async function getSessionTranscriptWithContext(
 ): Promise<GetSessionTranscriptResult> {
   const rollbackRanges = readSessionRollbackRangesV1FromMetadata(sessionTarget.ownerMetadata)?.ranges;
   const roles = normalizeTranscriptRoles(params.roles);
-  if (roles.length === 0) {
+  const includeEventLikeItems =
+    params.includeTools === true || params.includeReasoning === true || params.includeEvents === true;
+  if (roles.length === 0 && !includeEventLikeItems) {
     return {
       ok: true,
       sessionId: sessionTarget.sessionId,
@@ -363,8 +365,6 @@ export async function getSessionTranscriptWithContext(
   }
 
   const includeRaw = params.includeRaw === true || params.includeStructuredPayload === true;
-  const includeEventLikeItems =
-    params.includeTools === true || params.includeReasoning === true || params.includeEvents === true;
   const limit = clampInt(params.limit, { min: 1, max: SESSION_TRANSCRIPT_GET_MAX_LIMIT, fallback: 20 });
   const maxCharsPerMessage = params.maxCharsPerMessage === null
     ? null

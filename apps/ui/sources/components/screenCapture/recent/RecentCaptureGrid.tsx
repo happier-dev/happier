@@ -8,6 +8,7 @@ import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Icon } from '@/components/ui/icons/Icon';
 import { KeyHint } from '@/components/ui/keyboard/KeyHint';
+import { useOnScreen } from '@/components/ui/presentation/useOnScreen';
 import { Text } from '@/components/ui/text/Text';
 import { VirtualizedList, type VirtualizedListRef, type VirtualizedListRenderItem } from '@/components/ui/lists/virtualized';
 import { formatPlaybackTime } from '@/components/workspaces/files/file/filePageMediaFacts';
@@ -36,21 +37,11 @@ const Tile = React.memo(function Tile(props: Readonly<{
 }>) {
     const { theme } = useUnistyles();
     const { entry, readThumbnail: read } = props;
-    const [visible, setVisible] = React.useState(false);
-    const thumbnail = useRecentCaptureThumbnail(entry, read, visible);
     const place = React.useRef<View>(null);
     // A tile reads its picture the first time it scrolls into view, so a long folder costs what is seen.
-    React.useEffect(() => {
-        const node = place.current as unknown as Element | null;
-        if (!node) return;
-        const observer = new IntersectionObserver(([seen]) => {
-            if (!seen?.isIntersecting) return;
-            observer.disconnect();
-            setVisible(true);
-        });
-        observer.observe(node);
-        return () => { observer.disconnect(); };
-    }, []);
+    const seen = React.useRef(false);
+    seen.current = useOnScreen(place) || seen.current;
+    const thumbnail = useRecentCaptureThumbnail(entry, read, seen.current);
     return (
         <HappierPressable
             accessibilityRole="button"

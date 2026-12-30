@@ -1,3 +1,4 @@
+import { MACHINE_MANAGE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { ManagedMachinePresetAcquireOriginV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { ManagedMachineActionInputSchemasV1, resolveManagedAcquireReviewV1,
     type ManagedMachineActionIdV1, type ManagedMachineActionInputV1, type ManagedMachineActionOutputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -22,6 +23,12 @@ export type ManagedProvisionerFailure = Readonly<{ kind: 'failed'; code: string;
     status?: MachineProvisionerCheckResultV1['status'];
     nativeCause?: MachineProvisionerNativeCauseV1; details?: ManagedNativeFailureDetailsV1; failureCause?: ActionExecuteFailure['failureCause'] }>
     & Pick<PluginErrorContractData, 'message'> & Pick<PluginActionFailureAuthorPayloadV1, 'remediation'>;
+// The Home can give a requester with access a precise reason beneath the transport refusal.
+export function readManagedProvisionerFailureCode({ code, failureCause }: ManagedProvisionerFailure): string {
+    return failureCause && 'errorCode' in failureCause && failureCause.errorCode === MACHINE_MANAGE_REQUIRED
+        ? MACHINE_MANAGE_REQUIRED : code;
+}
+
 export function projectManagedProvisionerCheckFailure(check: MachineProvisionerCheckResultV1): ManagedProvisionerFailure | null {
     if (!check.code) return null;
     return { kind: 'failed', code: check.code, status: check.status, nativeCause: check.nativeCause };

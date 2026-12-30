@@ -20,6 +20,7 @@ import type { RunnerReadinessV1 } from '@happier-dev/protocol/ephemeralRunner/re
 import type { RunnerEndpointDeclineResponseV1 } from '@happier-dev/protocol/ephemeralRunner/endpointProjection';
 import type { PluginInstallationReview } from '@happier-dev/protocol/marketplace/internal';
 import type { PluginRegistryProfileRequirement, PluginResourceSelection } from '@/plugins/daemon/changeContract';
+import { logger } from '@/ui/logger';
 import type { RunnerActivationProgressPhaseV1 } from '@happier-dev/protocol/ephemeralRunner/progress';
 
 import packageJson from '../../package.json' with { type: 'json' };
@@ -58,6 +59,7 @@ export type EphemeralRunnerEndpointFailure = Readonly<{
   kind: 'before_session' | 'before_session_terminal' | 'session_runtime_or_stop' | 'activation_close_unconfirmed';
   /** Why the reviewed plugin wasn't installed, in the plugin change owner's own user-safe words. */
   reason?: string;
+  providerRefusal?: 'connected_service_credential_reconnect_required';
 }>;
 
 /** A reviewed plugin that wasn't prepared or installed. `reason` is the change owner's redacted sentence for a person. */
@@ -204,6 +206,7 @@ export type EphemeralRunnerDependencies<Manifest, Materialized, Preparation> = R
     consent: RunnerConsentV1;
     manifest: Manifest;
     launchManifestCommitment: string;
+    refreshProjection: boolean;
     /** Process-local signing custody; the callee must not retain either key. */
     activationSecretKey: Uint8Array;
     installationSecretKey: Uint8Array;
@@ -316,6 +319,17 @@ function asError(error: unknown): Error {
   return error instanceof Error ? error : new Error('Ephemeral Runner failed');
 }
 
+class RunnerReadinessError extends Error {
+  readonly providerRefusal: EphemeralRunnerEndpointFailure['providerRefusal'];
+
+  constructor(status: 'denied' | 'unavailable', reason: string) {
+    super(`AI access is ${status}: ${reason}`);
+    this.providerRefusal = status === 'denied' && reason === 'connected_service_credential_reconnect_required'
+      ? reason
+      : undefined;
+  }
+}
+
 const FAILURE_BEFORE_SESSION = Object.freeze({ kind: 'before_session' as const });
 const FAILURE_BEFORE_SESSION_TERMINAL = Object.freeze({ kind: 'before_session_terminal' as const });
 const FAILURE_SESSION_RUNTIME_OR_STOP = Object.freeze({ kind: 'session_runtime_or_stop' as const });
@@ -328,6 +342,9 @@ function endpointFailure(input: Readonly<{
 }>): EphemeralRunnerEndpointFailure {
   if (!input.canRetry && input.sessionExists) return FAILURE_SESSION_RUNTIME_OR_STOP;
   const failure = input.canRetry ? FAILURE_BEFORE_SESSION : FAILURE_BEFORE_SESSION_TERMINAL;
+  if (input.error instanceof RunnerReadinessError && input.error.providerRefusal) {
+    return Object.freeze({ ...failure, providerRefusal: input.error.providerRefusal });
+  }
   return input.error instanceof RunnerPluginAcquisitionError && input.error.reason
     ? Object.freeze({ ...failure, reason: input.error.reason })
     : failure;
@@ -436,12 +453,11 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
   const stopRuntimeOnce = async () => {
     const stopOwner = runtimeStopOwner ?? runtime?.stop;
     if (!stopOwner) return;
-    runtimeStopPromise ??= stopOwner();
-    try {
-      await runtimeStopPromise;
-    } catch (error) {
-      stopFailure ??= asError(error);
-    }
+    runtimeStopPromise ??= stopOwner().catch((error: unknown) => {
+      runtimeStopPromise = null;
+      throw error;
+    });
+    return runtimeStopPromise;
   };
 
   const beginDecline = () => {
@@ -504,7 +520,12 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
           // waits until no late runtime can escape local cleanup.
         }
       }
-      await stopRuntimeOnce();
+      try {
+        await stopRuntimeOnce();
+      } catch (error) {
+        stopPromise = null;
+        throw error;
+      }
       if (materialized !== null) {
         try {
           await releaseMaterializedOnce();
@@ -532,7 +553,11 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
       // An in-content Decline may be awaiting a response. The existing close
       // control is the local escape; it never starts a competing request.
       declineAbort?.abort(new Error('Ephemeral Runner close requested'));
-      await stop().catch(() => undefined);
+      try {
+        await stop();
+      } catch {
+        if (stopPromise === null) return 'kept_open';
+      }
       if (runPromise !== null) await runPromise;
       return 'stopped';
     })();
@@ -844,7 +869,7 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
             signal: lifetime.signal,
             onRuntimeStopReady: (stopOwner) => {
               runtimeStopOwner ??= stopOwner;
-              if (lifetime.signal.aborted) void stopRuntimeOnce();
+              if (lifetime.signal.aborted) void stopRuntimeOnce().catch(() => undefined);
             },
             onRuntimeConnectionState: (next) => {
               unsubscribeConnection?.();
@@ -877,7 +902,7 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
           await releaseMaterializedOnce();
         };
         let readiness: Awaited<ReturnType<typeof input.dependencies.checkNonInferenceReadiness>>;
-        while (true) {
+        for (let refreshProjection = false; ; refreshProjection = true) {
           try {
             present('checking_ai_access');
             await connection.reportProgress({ phase: 'checking_ai_access', signal: lifetime.signal });
@@ -889,6 +914,7 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
                 consent,
                 manifest: review.manifest,
                 launchManifestCommitment: review.launchManifestCommitment,
+                refreshProjection,
                 activationSecretKey: input.activation.activationSecretKey,
                 installationSecretKey: readinessInstallationKey,
                 homeDirectory: input.localState.homeDirectory,
@@ -899,7 +925,7 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
               readinessInstallationKey.fill(0);
             }
             if (readiness.status !== 'ready') {
-              const error = new Error(`AI access is ${readiness.status}: ${readiness.reason}`);
+              const error = new RunnerReadinessError(readiness.status, readiness.reason);
               throw readiness.failureCause
                 ? withActionFailureCauseDiagnostic(error, readiness, 'runner.broker_readiness')
                 : error;
@@ -908,10 +934,10 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
             break;
           } catch (error) {
             if (lifetime.signal.aborted) throw error;
-            present('failed', true);
+            present('failed', true, error);
             recoveryAbort = new AbortController();
             const recovery = await input.ui.requestFailureRecovery({
-              failure: endpointFailure({ canRetry: true, sessionExists: false }),
+              failure: endpointFailure({ canRetry: true, sessionExists: false, error }),
               canRetry: true,
               signal: recoveryAbort.signal,
             }).catch(() => 'exit' as const);
@@ -942,7 +968,12 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
         }
         present('running');
         const terminal = await runningRuntime.terminal;
-        await stop();
+        try {
+          await stop();
+        } catch (error) {
+          stopFailure ??= asError(error);
+          if (externalStopRequested || terminal.status !== 'failed') throw error;
+        }
         if (externalStopRequested) return { status: 'cancelled' };
         if (terminal.status === 'failed') throw terminal.error;
         present('completed');
@@ -950,12 +981,14 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
       } catch (error) {
         const normalized = asError(error);
         const wasCancelled = externalStopRequested;
-        await stop().catch(() => undefined);
+        if (stopFailure === null) {
+          await stop().catch((stopError: unknown) => { stopFailure ??= asError(stopError); });
+        }
         await settleDecline(wasCancelled).catch((declineError: unknown) => {
           stopFailure ??= asError(declineError);
           closeUnconfirmed = true;
         });
-        if (wasCancelled && materialized !== null) {
+        if (materialized !== null) {
           try {
             await releaseMaterializedOnce();
           } catch (releaseError) {
@@ -963,7 +996,10 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
           }
         }
         if (wasCancelled && stopFailure === null) return { status: 'cancelled' };
-        const failure = stopFailure ?? normalized;
+        const failure = wasCancelled || closeUnconfirmed ? stopFailure ?? normalized : normalized;
+        if (stopFailure && stopFailure !== failure) {
+          logger.warn('Runner cleanup failed');
+        }
         // Retry restarts this process's whole run, which mints a fresh box key
         // and installation identity. Once a claim has been sent, the Home has
         // recorded exactly one winning claim and `stop()` above has already

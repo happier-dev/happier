@@ -6,6 +6,7 @@ export function writeProviderTurnAgent(directory: string, options: Readonly<{
     pendingPermissionOnHeldPrompt?: boolean;
     rawContinuationAfterPrompt?: boolean;
     firstPromptUpdates?: readonly Readonly<Record<string, unknown>>[];
+    firstPromptError?: Readonly<{ code: number; message: string; data?: Readonly<{ code: string }> }>;
 }> = {}): string {
     return writeAcpTestAgentScript({
         dir: directory, fileName: 'provider-turns.mjs',
@@ -66,6 +67,11 @@ export function writeProviderTurnAgent(directory: string, options: Readonly<{
                     }
                     else if (message.method === 'session/prompt') {
                         const id = turn++ + ':background';
+                        const firstPromptError = ${JSON.stringify(options.firstPromptError ?? null)};
+                        if (turn === 1 && firstPromptError) {
+                            send({ jsonrpc: '2.0', id: message.id, error: firstPromptError });
+                            continue;
+                        }
                         if (turn === 1) for (const update of ${JSON.stringify(options.firstPromptUpdates ?? [])}) notify(update);
                         notify({ sessionUpdate: 'tool_call', toolCallId: id, title: 'Bash', kind: 'execute', status: 'in_progress', rawInput: { command: 'fixture' } });
                         if (${options.settleToolDuringPrompt !== false}) {
@@ -133,7 +139,7 @@ export function writeProviderTurnAgent(directory: string, options: Readonly<{
                             sessionId: message.params.sessionId ?? 'owned', path: message.params.path,
                             ...(write ? { content: 'fixture' } : {}),
                         } });
-                    } else if (message.method === 'test/status') ok(message.id, { pid: process.pid, closes, loads });
+                    } else if (message.method === 'test/status') ok(message.id, { pid: process.pid, closes, loads, prompts: turn });
                     else if (message.id !== undefined) ok(message.id, {});
                 }
             });

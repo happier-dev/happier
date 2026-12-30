@@ -45,8 +45,8 @@ describe('describeWorkflowInvocationLifecycle', () => {
         });
     });
     it('withdraws held attention as soon as the canonical Stop receipt is accepted', () => {
-        expect(isWorkflowAttentionInvocation('waiting_for_review', 'executable', 'running', true)).toBe(false);
-        expect(isWorkflowAttentionInvocation('waiting_for_review', 'executable', 'running', false)).toBe(true);
+        expect(isWorkflowAttentionInvocation({ lifecycle: 'waiting_for_review' }, 'executable', 'running', true)).toBe(false);
+        expect(isWorkflowAttentionInvocation({ lifecycle: 'waiting_for_review' }, 'executable', 'running', false)).toBe(true);
         expect(summarizeWorkflowInvocationCoverage([createWorkflowInvocationIndexFixture({ id: 'held', lifecycle: 'waiting_for_review' })], {
             kindsByInvocationId: new Map([['held', 'executable']]), historyComplete: true,
             runState: 'running', cancelRequested: true,
@@ -68,6 +68,26 @@ describe('describeWorkflowInvocationLifecycle', () => {
         expect(describeWorkflowRunState('succeeded', { outcome: 'completed_with_failures' })).toMatchObject({
             variant: 'danger', terminal: true, marker: { kind: 'icon', icon: 'warning-circle' } });
         expect(describeWorkflowRunState('succeeded').marker).toEqual({ kind: 'icon', icon: 'check-circle' });
+    });
+    it('presents a successful Run with failed steps from its public summary alone', () => {
+        const run = { state: 'succeeded', hasFailedSteps: true } as const;
+        expect(describeWorkflowRunState(run)).toMatchObject({
+            state: 'succeeded', label: 'workflows.runState.completed_with_failures', variant: 'danger',
+            terminal: true, marker: { kind: 'icon', icon: 'warning-circle' },
+        });
+    });
+    it.each(['workflow_not_set_up', 'browser_request_unanswered', 'browser_request_rules_unsupported'] as const)(
+        'never shows a test Run that could not be set up as failed (%s)', errorCode => {
+            const presented = describeWorkflowRunState({ state: 'failed', errorCode, failureUnseen: true });
+            expect(presented).toMatchObject({ label: 'workflowSuites.word.notSetUp', variant: 'neutral', terminal: true });
+            expect(presented.marker).not.toEqual(describeWorkflowRunState('failed').marker);
+        });
+    it('says that tests failed rather than that the Run did', () => {
+        expect(describeWorkflowRunState({ state: 'failed', errorCode: 'workflow_tests_failed', failureUnseen: true }))
+            .toMatchObject({ label: 'workflowSuites.word.testsFailed', variant: 'danger', terminal: true });
+        // A test's code on a Run that did not end that way changes nothing.
+        expect(describeWorkflowRunState({ state: 'cancelled', errorCode: 'workflow_not_set_up' }).label)
+            .toBe('workflows.runState.cancelled');
     });
     it('presents every canonical Run state, including an unsettled review wait', () => {
         for (const state of WORKFLOW_RUN_STATES_V1) {
@@ -91,6 +111,16 @@ describe('describeWorkflowInvocationLifecycle', () => {
             label: 'workflows.runState.interrupted', variant: 'attention' });
         // An explicit composed word (the Run page headline) stays the caller's.
         expect(describeWorkflowRunState('running', { inAttentionWindow: true, word: 'Running' }).label).toBe('Running');
+    });
+    it('waits quietly while only a date holds the Run', () => {
+        const state = describeWorkflowRunState('waiting_for_review', { inAttentionWindow: false });
+        expect(state).toMatchObject({ label: 'workStatus.words.waiting', variant: 'neutral', terminal: false, attentionLabel: null });
+        expect(state.marker).toEqual(describeWorkflowRunState('queued').marker);
+    });
+    it('waits, without starting motion, once the Machine that took the Run is offline', () => {
+        expect(describeWorkflowRunState('claimed', { machineReachable: false, machineName: 'Build box' }))
+            .toMatchObject({ marker: describeWorkflowRunState('queued').marker, terminal: false });
+        expect(describeWorkflowRunState('claimed', { machineReachable: true, machineName: 'Build box' }).marker.kind).toBe('activity');
     });
     it.each(['pause_requested', 'paused'] as const)('keeps %s visible while a child still needs attention (RUN-BAND B2)', state => {
         expect(describeWorkflowRunState(state, { inAttentionWindow: true }).label).toBe(`workflows.runState.${state}`);
@@ -248,18 +278,23 @@ describe('canStartWorkflowRunAgain', () => {
         expect(canStartWorkflowRunAgain(base)).toBe(true);
         expect(canStartWorkflowRunAgain({ ...base, machineReachable: true })).toBe(true);
         expect(canStartWorkflowRunAgain({ ...base, machineReachable: false })).toBe(false);
+        // A Run whose own computer is gone gets a new one, so there is nothing to reconnect first.
+        expect(canStartWorkflowRunAgain({ ...base, machineReachable: false, makesNewMachine: true })).toBe(true);
         expect(canStartWorkflowAnotherRound({ ...base, definition: null, supportsAnotherRound: true })).toBe(true);
         expect(canStartWorkflowAnotherRound({ ...base, definition: null, supportsAnotherRound: true, machineReachable: false })).toBe(false);
     });
 });
 
 describe('resolveWorkflowRunPrimaryAction', () => {
-    it('leads an interrupted Run on a sleeping computer with the press that starts it and goes on', () => {
+    it('leads a Run on a sleeping computer with the press that starts it', () => {
         const asleep = { state: 'interrupted' as const, terminalOutcome: null, canResume: false, canRunAgain: false, canStop: true,
             resumeChoicesPending: true };
         expect(resolveWorkflowRunPrimaryAction({ ...asleep, canStartMachine: true })).toBe('start_machine');
         expect(resolveWorkflowRunPrimaryAction(asleep)).toBeNull();
-        expect(resolveWorkflowRunPrimaryAction({ ...asleep, state: 'running', canStartMachine: true })).toBeNull();
+        for (const state of ['queued', 'claimed', 'running'] as const) {
+            expect(resolveWorkflowRunPrimaryAction({ ...asleep, state, canStartMachine: true })).toBe('start_machine');
+            expect(resolveWorkflowRunPrimaryAction({ ...asleep, state })).toBeNull();
+        }
     });
 
     const base = { terminalOutcome: null, canResume: false, canRunAgain: true, canStop: false } as const;

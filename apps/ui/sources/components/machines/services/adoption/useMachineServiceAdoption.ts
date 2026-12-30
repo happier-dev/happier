@@ -33,7 +33,7 @@ export type MachineServiceAdoption =
   | Readonly<{ kind: 'reading'; review: Review | null }>
   | Readonly<{ kind: 'review'; review: Review }>
   | Readonly<{ kind: 'applying'; review: Review; approval: ActionApprovalContinuation | null }>
-  | Readonly<{ kind: 'adopted'; review: Review; environmentId: string; projectSourceId: string | null }>
+  | Readonly<{ kind: 'adopted'; review: Review; environmentId: string; environmentName: string; projectSourceId: string | null }>
   | Readonly<{ kind: 'partial'; review: Review; errorCode: string; environmentId: string | null }>
   | Readonly<{ kind: 'failed'; step: 'review' | 'apply'; code: string; review: Review | null; failure?: ActionExecuteFailure }>;
 
@@ -115,7 +115,7 @@ export function useMachineServiceAdoption(input: Readonly<{
     }
     if (parsed.data.kind === 'adopted') {
       setState({ kind: 'adopted', review: reviewed, environmentId: parsed.data.environmentId,
-        projectSourceId: parsed.data.projectSourceId ?? null });
+        environmentName: actionInput.destination.name, projectSourceId: parsed.data.projectSourceId ?? null });
       return;
     }
     setState({ kind: 'partial', review: reviewed, errorCode: parsed.data.errorCode,

@@ -5,7 +5,7 @@ import type { DeploymentChildExecutionProofV1 } from '@happier-dev/protocol/acti
 import { realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, sep } from 'node:path';
 import { computeWorkspaceSyncRootFingerprint } from '@/workspaces/sync/workspaceSyncRootIdentity';
-import { readDeploymentSourceManifestForHost, resolveDeploymentSourcePathForHost,
+import { isDeploymentManifestInputUnchanged, readDeploymentSourceManifestForHost, resolveDeploymentSourcePathForHost,
     type DeploymentSourceAdmissionForHost } from './exactCommitRelease';
 import { realpathWithAbsentSuffix } from '@/utils/path/physicalAncestorPath';
 import { readDeploymentSourceIdentityForHost } from './paths';
@@ -45,6 +45,7 @@ export function replaceOwnServerDeploymentSource(sources: readonly OwnServerDepl
 export function createOwnServerSourceCustodyReader(input: Readonly<{
     deploymentRoot: string; environmentId: string; environmentInstanceId: string; machineId: string; installationId: string;
     history: AsyncIterable<DeploymentReceiptDetailV1>; assertCurrent(): Promise<void>;
+    observeScaleRestoration?: Readonly<{ deploymentId: string; manifestFingerprint: string }>;
     readIncumbentReceipt?(fact: NonNullable<DeploymentChildExecutionProofV1['nativeIncumbentSource']>): Promise<DeploymentReceiptDetailV1>;
 }>) {
     const iterator = input.history[Symbol.asyncIterator]();
@@ -82,6 +83,24 @@ export function createOwnServerSourceCustodyReader(input: Readonly<{
                 return { rootPath, manifest: source.manifestEntries };
             }
             if (complete) {
+                const scale = input.observeScaleRestoration;
+                if (scale) {
+                    const admission = { deploymentRoot: physicalRoot, environmentInstanceId: input.environmentInstanceId,
+                        deploymentId: scale.deploymentId };
+                    const release = sources.get(resolveDeploymentSourcePathForHost(admission));
+                    const restoration = resolveDeploymentSourcePathForHost({ ...admission, restorationForDeploymentId: scale.deploymentId });
+                    if (selected === restoration && release?.manifestFingerprint === scale.manifestFingerprint) {
+                        // Copies can leave a self-restoration without recorded provenance.
+                        // Reuse the serving receipt's manifest before accepting its physical root.
+                        if (await realpath(path) !== restoration) return refuse();
+                        const rootFingerprint = await computeWorkspaceSyncRootFingerprint(restoration);
+                        if (!await isDeploymentManifestInputUnchanged({ rootPath: restoration, path: restoration,
+                            manifest: release.manifestEntries })) return refuse();
+                        await input.assertCurrent();
+                        sources.set(restoration, { ...release, restorationForDeploymentId: scale.deploymentId, rootFingerprint });
+                        continue;
+                    }
+                }
                 if (!input.readIncumbentReceipt) return undefined;
                 let found = false;
                 for (let rootPath = selected; within(physicalRoot, rootPath); rootPath = dirname(rootPath)) {

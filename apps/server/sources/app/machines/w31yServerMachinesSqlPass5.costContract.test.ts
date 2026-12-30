@@ -134,6 +134,9 @@ describe('W31-Y Server machines SQL N+1 & narrow scalar select cost contracts', 
         findMany: vi.fn(async () => presetOwners),
         updateMany: vi.fn(async () => ({ count: 8 })),
       },
+      machineRepairCredential: {
+        deleteMany: vi.fn(async () => ({ count: 0 })),
+      },
       teamMembership: {
         findMany: teamMembershipFindMany,
       },
@@ -198,7 +201,11 @@ describe('W31-Y Server machines SQL N+1 & narrow scalar select cost contracts', 
     const tx = {
       machine: {
         findMany: machineFindMany,
-        findUnique: vi.fn(async () => null),
+        findUnique: vi.fn(async (query: { where: { accountId_id?: { accountId: string; id: string } } }) => {
+          if (!query.where.accountId_id) return null;
+          return { replacedByMachineId: 'new-m', metadata: 'encrypted-meta', daemonState: null,
+            dataEncryptionKey: null, account: { encryptionMode: 'e2ee' } };
+        }),
         update: machineUpdate,
         updateMany: machineUpdateMany,
       },

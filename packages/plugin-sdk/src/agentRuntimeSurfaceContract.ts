@@ -671,7 +671,10 @@ type _SessionControlContextMustNotExposeReflectiveRuntimeExtensions = AssertTrue
 type _SessionHostServicesMustStayNarrowAndProviderNeutral = AssertTrue<
   Equal<
     keyof AgentSessionHostServices,
+    | 'activeServerDir'
     | 'publishWorkStatus'
+    | 'observesTurnUsage'
+    | 'bindTurnUsage'
     | 'sessionHooks'
     | 'nativeLaunch'
     | 'startsRemote'
@@ -754,7 +757,7 @@ type _SessionHookServiceMustExposeOnlyTheExistingLifecycleOwner = AssertTrue<
 type _SessionTranscriptServiceMustExposeOnlyDurableHostOwnedOperations = AssertTrue<
   Equal<
     keyof AgentSessionHostServices['transcripts'],
-    'fileFollow' | 'followSource' | 'markSourceFactConsumed' | 'publishSessionEvent' | 'reconcileSourceIdentities'
+    'fileFollow' | 'followSource' | 'markSourceFactConsumed' | 'publishSessionEvent' | 'readNativeForkCopiedHistoryBeforeMs' | 'reconcileSourceIdentities'
   >
 >;
 
@@ -779,7 +782,7 @@ type _SessionEventPublicationMustAwaitDurableCustody = AssertTrue<
 >;
 
 type _SessionWorkflowActivityServiceMustExposeOnlyTheCompactHeadlineProjection = AssertTrue<
-  Equal<keyof AgentSessionHostServices['workflowActivity'], 'publishHeadlines'>
+  Equal<keyof AgentSessionHostServices['workflowActivity'], 'initialHeadlines' | 'publishHeadlines'>
 >;
 
 type _SessionWorkflowActivityPublicationMustAcceptOnlyTheCanonicalHeadline = AssertTrue<

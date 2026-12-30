@@ -1,4 +1,5 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createHomeGovernanceHarness } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -13,6 +14,11 @@ import { readCaptureSessionChooser } from './readCaptureSessionChooser';
 import { openCaptureNewSession } from './openCaptureNewSession';
 import { clearPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { rememberCaptureSessionPick } from './resolveCaptureDefaultTarget';
+import { createNativeScreenCaptureAction } from '@/sync/ops/actions/screenCaptureActions';
+import { getActiveServerId } from '@/sync/domains/server/serverProfiles';
+
+import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
+import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
 
 const original = storage.getState();
 const homes = createHomeGovernanceHarness();
@@ -29,6 +35,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
     resetSessionSurfaceVisibilityForTests(); sessionMruState.set('order', []);
+    setScreenSharingPrivacyActive(false);
     resetSessionDraftRepositoryForTests();
     await homes.reset();
     storage.setState(original, true);
@@ -44,6 +51,51 @@ describe('readCaptureSessionChooserTarget', () => {
         await expect(readCaptureSessionChooserTarget({ targetSession: { serverId: 'home-a', sessionId: 'same' } }))
             .resolves.toMatchObject({ address: { serverId: 'home-a', sessionId: 'same' }, row: { label: 'Home A' } });
     });
+    it('omits a private Home-qualified destination before the capture chooser searches, counts and pages', async () => {
+        storage.setState({
+            settings: { ...original.settings, sessionListHiddenTagIdsWhileRecording: { 'home-a': ['secret'] } },
+            sessionOrganizationTagAssignmentsBySessionKey: {
+                [buildSessionOrganizationSessionKey('home-a', 'same')]: { sessionId: 'same', tagIds: ['secret'] },
+            },
+        });
+        setFocusedSessionId('same', 'home-a');
+        const read = (query: string, offset = 0) => readCaptureSessionChooser({ kind: 'page', query, offset, limit: 1 });
+        await expect(read('')).resolves.toMatchObject({ rows: [{ label: 'Home A' }], total: 2 });
+        setScreenSharingPrivacyActive(true);
+        await expect(read('Home A')).resolves.toEqual({ rows: [], total: 0 });
+        await expect(read('')).resolves.toMatchObject({ rows: [{ label: 'Home B', address: { serverId: 'home-b' } }], total: 1 });
+        await expect(read('', 1)).resolves.toEqual({ rows: [], total: 1 });
+        setScreenSharingPrivacyActive(false);
+        await expect(read('Home A')).resolves.toMatchObject({ rows: [{ label: 'Home A' }], total: 1 });
+    });
+
+    it('opens the remembered Session on its own bound Home while another Home stays active', async () => {
+        const active = await homes.addHome({ name: 'Active', serverUrl: 'https://capture-active.test', accountId: 'alice' });
+        const bound = await homes.addHome({ name: 'Bound', serverUrl: 'https://capture-bound.test', accountId: 'bob', active: false });
+        const unbound = await homes.addHome({ name: 'Unbound', serverUrl: 'https://capture-unbound.test', accountId: null, active: false });
+        const membership = Object.fromEntries([active, bound, unbound].map(serverId => [serverId, ['same']]));
+        const rows = Object.fromEntries([active, bound, unbound].map(serverId => [
+            serverId, { same: createSessionListRenderableSessionFixture({ id: 'same' }) },
+        ]));
+        storage.setState({ sessionListRowsByServerId: rows, ordinarySessionListMembershipByServerId: membership });
+        setFocusedSessionId('same', active);
+        const opened: unknown[] = [];
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async (command: string, args?: Record<string, unknown>) => {
+            if (command === 'desktop_capture_read_state') return { status: 'idle' };
+            if (command === 'desktop_capture_open') { opened.push(args?.targetSession); return { status: 'idle' }; }
+            throw new Error(command);
+        } });
+        const open = createNativeScreenCaptureAction();
+        try {
+            for (const serverId of [bound, unbound]) {
+                rememberCaptureSessionPick({ serverId, sessionId: 'same' });
+                await open({ actionId: 'screenCapture.open', input: { captureRef: 'capture' }, context: { surface: 'ui' } });
+            }
+            expect(opened).toEqual([{ serverId: bound, accountId: 'bob', sessionId: 'same' }, null]);
+            expect(getActiveServerId()).toBe(active);
+        } finally { vi.unstubAllGlobals(); }
+    });
+
     it('loads the two Capture request entries with mini schemas and preserves their strict input admission', async () => {
         await expect(readCaptureSessionChooser({ kind: 'target', targetSession: { serverId: ' home-b ', sessionId: ' same ' } }))
             .resolves.toMatchObject({ address: { serverId: 'home-b', sessionId: 'same' }, row: { label: 'Home B' } });
@@ -83,6 +135,10 @@ describe('readCaptureSessionChooserTarget', () => {
             [homeA]: { same: createSessionListRenderableSessionFixture({ id: 'same' }) },
             [homeB]: { same: createSessionListRenderableSessionFixture({ id: 'same' }) },
         }, ordinarySessionListMembershipByServerId: { [homeA]: ['same'], [homeB]: ['same'] } });
+        // Capture inspects the device draft even when this Home disables draft sync.
+        const features = createRootLayoutFeaturesResponse({ features: { sessions: { drafts: { enabled: false } } } });
+        homes.answer(homeA, '/v1/features', { body: features });
+        homes.answer(homeA, '/v1/features/authenticated', { body: features });
         const ownerA = createExistingSessionComposerDocumentOwner({ scope: { serverId: homeA, accountId: 'alice' }, ref: { kind: 'session', sessionId: 'same' } });
         const ownerB = createExistingSessionComposerDocumentOwner({ scope: { serverId: homeB, accountId: 'bob' }, ref: { kind: 'session', sessionId: 'same' } });
         const chip = '@Image#1';
@@ -100,7 +156,7 @@ describe('readCaptureSessionChooserTarget', () => {
         ownerA.replaceDocument({ ...chipOnly, text: `${chipOnly.text}\nEarlier capture note` });
         expect((await read(homeA)).hasDraftText).toBe(true);
         ownerA.clear('discarded');
-        expect((await read(homeA)).hasDraftText).toBe(false);
+        await vi.waitFor(async () => expect((await read(homeA)).hasDraftText).toBe(false));
         ownerA.replaceDocument({ text: chip, structuredInputMentions: [], composerAttachments: [] });
         expect((await read(homeA)).hasDraftText).toBe(true);
     });

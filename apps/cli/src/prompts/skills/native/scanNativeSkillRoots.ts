@@ -2,19 +2,22 @@ import type { PluginAgentSkillsCapabilityV2 } from '@happier-dev/protocol';
 import type { AgentPreflightSessionControlsContributionV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { NativeSkillScanV1 } from '@happier-dev/protocol/prompts/library/skills/resolveSessionSkillPlanV1';
 import { readSkillFrontmatterV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
-import { computePromptBundleDigestV1 } from '@happier-dev/protocol/prompts/library/promptLibraryDigests';
 import { lstat, readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
-import { buildPromptBundleBodyFromDirectoryAsync } from '@/prompts/assets/shared/promptBundleDirectory';
+import { computePromptBundleDirectoryDigestAsync } from '@/prompts/assets/shared/promptBundleDirectory';
 import { canonicalAbsolutePathsEqual, expandHomeDirPath, isCanonicalAbsolutePathInsideRoot, resolveHomeDirFromEnvironment } from '@/utils/path/expandHomeDirPath';
 import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
 type NativeRoots = PluginAgentSkillsCapabilityV2['nativeRoots'];
 type MaskingScanInput = Readonly<{ purpose?: 'masking'; nativeRoots: NativeRoots; directory?: string | null; home?: string;
   additionalProjectDirectories?: readonly string[] }>;
+type NativePluginRootsResolver = NonNullable<AgentPreflightSessionControlsContributionV1['resolveNativePluginSkillRoots']>;
+type FoundNativePluginRootsResolver = (
+  ...args: Parameters<NativePluginRootsResolver>
+) => Promise<Awaited<ReturnType<NativePluginRootsResolver>> | undefined>;
 export type FoundNativeSkillScanInput = Readonly<{
   purpose: 'found'; agents: readonly Readonly<{ agentId: string; nativeRoots?: NativeRoots;
-    resolveNativePluginSkillRoots?: AgentPreflightSessionControlsContributionV1['resolveNativePluginSkillRoots'] }>[];
+    resolveNativePluginSkillRoots?: FoundNativePluginRootsResolver }>[];
   directory?: string | null; home?: string; skillPath?: string; signal?: AbortSignal;
 }>;
 export type FoundNativeSkillRoot = Readonly<{
@@ -199,10 +202,30 @@ async function runNativeSkillScan(
     }
   }
   if (input.purpose === 'found' && includeScope('plugin')) {
-    const pluginResolverAgents = input.agents.filter(agent => Boolean(agent.resolveNativePluginSkillRoots));
+    const resolved = await Promise.all(input.agents.map(async agent => {
+      try {
+        const pluginRoots = await agent.resolveNativePluginSkillRoots?.({
+          homeDirectory: home, directory: input.directory, skillPath: input.skillPath, signal: input.signal,
+        });
+        return { agent, ok: true as const, pluginRoots };
+      } catch {
+        input.signal?.throwIfAborted();
+        return { agent, ok: false as const };
+      }
+    }));
+    input.signal?.throwIfAborted();
     const patterns = new Map<string, { pattern: readonly string[]; agentIds: string[] }>();
-    for (const agent of input.agents) {
-      if (agent.resolveNativePluginSkillRoots) continue;
+    for (const entry of resolved) {
+      const { agent } = entry;
+      if (!entry.ok) {
+        // Failure cannot fall back to a cache inventory that lacks installed/enabled authority.
+        addRoot(home, 'plugin', [agent.agentId], { status: 'failed' });
+        continue;
+      }
+      if (entry.pluginRoots !== undefined) {
+        for (const root of entry.pluginRoots) addRoot(root.path, 'plugin', [agent.agentId], root);
+        continue;
+      }
       for (const pattern of agent.nativeRoots?.plugin ?? []) {
         const key = JSON.stringify(pattern);
         let declaration = patterns.get(key);
@@ -213,32 +236,11 @@ async function runNativeSkillScan(
         if (!declaration.agentIds.includes(agent.agentId)) declaration.agentIds.push(agent.agentId);
       }
     }
-    const [resolvedPluginAgents, expandedPatternRoots] = await Promise.all([
-      Promise.all(pluginResolverAgents.map(async agent => {
-        try {
-          const pluginRoots = await agent.resolveNativePluginSkillRoots!({
-            homeDirectory: home, directory: input.directory, skillPath: input.skillPath, signal: input.signal,
-          });
-          return { agentId: agent.agentId, ok: true as const, pluginRoots };
-        } catch {
-          input.signal?.throwIfAborted();
-          return { agentId: agent.agentId, ok: false as const };
-        }
-      })),
-      Promise.all([...patterns.values()].map(async ({ pattern, agentIds }) => ({
-        agentIds,
-        expanded: await expandPluginRoots(home, pattern),
-      }))),
-    ]);
+    const expandedPatternRoots = await Promise.all([...patterns.values()].map(async ({ pattern, agentIds }) => ({
+      agentIds,
+      expanded: await expandPluginRoots(home, pattern),
+    })));
     input.signal?.throwIfAborted();
-    for (const entry of resolvedPluginAgents) {
-      if (entry.ok) {
-        for (const root of entry.pluginRoots) addRoot(root.path, 'plugin', [entry.agentId], root);
-      } else {
-        // Failure cannot fall back to a cache inventory that lacks installed/enabled authority.
-        addRoot(home, 'plugin', [entry.agentId], { status: 'failed' });
-      }
-    }
     for (const { agentIds, expanded } of expandedPatternRoots) {
       for (const root of expanded) addRoot(root.path, 'plugin', agentIds, root);
     }
@@ -302,12 +304,8 @@ async function runNativeSkillScan(
         const preloaded = new Map<string, Buffer>([['SKILL.md', candidate.skillMdBuffer]]);
         digestPromises.set(
           candidate.contentRoot,
-          buildPromptBundleBodyFromDirectoryAsync({
-            rootDirectory: candidate.contentRoot,
-            preferredFirstPath: 'SKILL.md',
-            preloadedFiles: preloaded,
-          }).then(
-            body => ({ ok: true as const, digest: computePromptBundleDigestV1(body) }),
+          computePromptBundleDirectoryDigestAsync(candidate.contentRoot, preloaded).then(
+            digest => ({ ok: true as const, digest }),
             error => ({ ok: false as const, error }),
           ),
         );

@@ -11,6 +11,17 @@ export function readSavedBuiltinHealthCheckAction(kind: PluginContributionRef): 
     return builtin ? { pluginId: kind.pluginId, localId: savedBuiltinHealthCheckActionId(builtin) } : null;
 }
 
+/** The built-in machine role this plugin's background services run under: saved checks and everything they watch for. */
+export const MACHINE_SERVICES_ROLE_ID = 'deployments';
+/** A machine going offline or online is told by its connection, so these events need no background service. */
+export const MACHINE_PRESENCE_EVENT_IDS = { offline: 'machine-offline', online: 'machine-online' } as const;
+
+/** The role a machine needs to watch for this event by itself; null when none of this plugin's services watches for it. */
+export function readMachineServicesEventRoleId(event: PluginContributionRef): string | null {
+    if (event.pluginId !== HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1) return null;
+    return Object.values(MACHINE_PRESENCE_EVENT_IDS).some(id => id === event.localId) ? null : MACHINE_SERVICES_ROLE_ID;
+}
+
 export const HEALTH_CHECK_NOW_ACTION_ID = 'saved-check/run';
 export const HEALTH_CHECK_NOW_ACTION_REF = { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: HEALTH_CHECK_NOW_ACTION_ID } as const;
 

@@ -1,4 +1,4 @@
-import type { DecryptedTranscriptRow } from '@/session/replay/decryptTranscriptRows';
+import { findSessionRollbackRange, type SessionRollbackRangeV1 } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
 import type { MemoryContentPolicyV1, MemoryCoveragePolicyV1 } from '@happier-dev/protocol';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
@@ -6,9 +6,12 @@ import { logger } from '@/ui/logger';
 import type { SummaryShardIndexDbHandle } from '../summaryShardIndexDb';
 import type { DeepIndexDbHandle } from './deepIndexDb';
 import { chunkTranscriptRows } from './chunkTranscriptRows';
+import { shouldSkipAssistantAcpPayload } from '../transcript/contentPolicy';
+import type { MemoryIndexableTranscriptItem } from '../transcript/indexableItem';
 import type { MemoryDocumentEmbeddingsProvider } from './embeddings/embeddingsProviderTypes';
 import {
   extractMemoryIndexableTranscriptItemFromDecryptedRow,
+  type MemoryDecryptedTranscriptRow,
 } from '../transcript/extractIndexableItem';
 import {
   applyMemoryCoveragePolicy,
@@ -36,23 +39,60 @@ export type SyncDeepIndexSettings = Readonly<{
 }>;
 
 export type DeepTranscriptPage = Readonly<{
-  rows: DecryptedTranscriptRow[];
+  rows: MemoryDecryptedTranscriptRow[];
   exhausted: boolean;
+  rollbackRanges?: readonly SessionRollbackRangeV1[];
 }>;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+function resolveTranscriptPageLimit(): number {
+  return Math.max(1, Math.min(500, Math.trunc(configuration.memoryMaxTranscriptWindowMessages)));
 }
 
-function shouldSkipAssistantAcpPayload(
-  content: unknown,
-  includeAssistantAcpMessage: boolean,
-): boolean {
-  if (includeAssistantAcpMessage) return false;
-  if (!isRecord(content)) return false;
-  if (content.type !== 'acp' && content.type !== 'codex') return false;
-  const data = isRecord(content.data) ? content.data : null;
-  return data?.type === 'message' || data?.type === 'reasoning';
+export async function backfillDeepChunkEmbeddings(params: Readonly<{
+  sessionId: string;
+  deep: DeepIndexDbHandle;
+  embeddings: MemoryDocumentEmbeddingsProvider;
+  nowMs: number;
+  signal?: AbortSignal;
+  newChunkCount?: number;
+  /** A native source shares the transcript worker's page budget. */
+  batchSize?: number;
+}>): Promise<'current' | 'more'> {
+  const { sessionId, deep, nowMs, signal, batchSize } = params;
+  const { providerKind: provider, modelId, embedDocuments } = params.embeddings;
+  const limit = batchSize ?? Math.max(params.newChunkCount ?? 0, resolveTranscriptPageLimit());
+  try {
+    for (;;) {
+      signal?.throwIfAborted();
+      // One lookahead row lets a full bounded batch settle without another turn.
+      const missing = deep.listChunksWithoutEmbeddings({ sessionId, provider, modelId, limit: batchSize === undefined ? limit : limit + 1 });
+      if (missing.length === 0) return 'current';
+      const hasMore = missing.length > limit;
+      const chunks = hasMore ? missing.slice(0, limit) : missing;
+      const vectors = await embedDocuments(chunks.map(chunk => chunk.text), signal);
+      signal?.throwIfAborted();
+      if (!Array.isArray(vectors) || vectors.length !== chunks.length) return 'current';
+      let complete = true;
+      for (const [index, chunk] of chunks.entries()) {
+        const embedding = vectors[index];
+        if (!(embedding instanceof Float32Array) || embedding.length === 0) {
+          complete = false;
+          continue;
+        }
+        deep.upsertEmbedding({ ...chunk, provider, modelId, embedding, updatedAtMs: nowMs });
+      }
+      if (!complete) return 'current';
+      if (batchSize !== undefined) return hasMore ? 'more' : 'current';
+      // A retained snapshot can have several pages of missing vectors for a new model.
+      if (chunks.length < limit || params.newChunkCount !== undefined) return 'current';
+    }
+  } catch (error) {
+    signal?.throwIfAborted();
+    logger.debug('[memoryWorker] Missing chunk embeddings backfill failed (best-effort)', {
+      sessionId, provider, modelId, message: error instanceof Error ? error.message : String(error),
+    });
+    return 'current';
+  }
 }
 
 export async function syncDeepIndexForSessionsOnce(params: Readonly<{
@@ -61,8 +101,8 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
   deep: DeepIndexDbHandle;
   settings: SyncDeepIndexSettings;
   now: () => number;
-  fetchDecryptedTranscriptPageAfterSeq: (args: Readonly<{ sessionId: string; afterSeq: number; limit: number; signal?: AbortSignal }>) => Promise<DecryptedTranscriptRow[] | DeepTranscriptPage>;
-  fetchRecentDecryptedRows?: (sessionId: string, signal?: AbortSignal) => Promise<DecryptedTranscriptRow[]>;
+  fetchDecryptedTranscriptPageAfterSeq: (args: Readonly<{ sessionId: string; afterSeq: number; limit: number; signal?: AbortSignal }>) => Promise<MemoryDecryptedTranscriptRow[] | DeepTranscriptPage>;
+  fetchRecentIndexableItems?: (sessionId: string, signal?: AbortSignal) => Promise<MemoryIndexableTranscriptItem[]>;
   observedSnapshotSeqBySessionId?: ReadonlyMap<string, number>;
   embeddings?: MemoryDocumentEmbeddingsProvider;
   signal?: AbortSignal;
@@ -73,7 +113,7 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
   const nowMs = Math.max(0, Math.trunc(params.now()));
   const memoryPolicy = resolveMemoryIndexPolicy(params.settings);
   const policyKey = memoryIndexPolicyKey(memoryPolicy);
-  const pageLimit = Math.max(1, Math.min(500, Math.trunc(configuration.memoryMaxTranscriptWindowMessages)));
+  const pageLimit = resolveTranscriptPageLimit();
   const run = {
     sessionsConsidered: 0,
     sessionsProcessed: 0,
@@ -106,7 +146,9 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
 
     const { lastDeepIndexedSeq } = cursors;
     const observedSeq = params.observedSnapshotSeqBySessionId?.get(sessionId);
-    let rows: DecryptedTranscriptRow[] = [];
+    let rows: MemoryDecryptedTranscriptRow[] = [];
+    let rollbackRanges: readonly SessionRollbackRangeV1[] | undefined;
+    let snapshotItems: MemoryIndexableTranscriptItem[] | undefined;
     let exhausted: boolean;
     // `new_only` admits rows created since enable, so once a pass has applied rows its projection
     // only grows: later Turns continue after that checkpoint. The recent window establishes the
@@ -119,12 +161,15 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
     const afterSeq = needsBoundedSnapshot ? lastDeepIndexedSeq : Math.max(lastDeepIndexedSeq, cursors.lastObservedSeq);
     if (!needsBoundedSnapshot && afterSeq > 0 && observedSeq !== undefined && observedSeq <= afterSeq
       && cursors.consecutiveDeepFailures === 0) {
+      if (params.embeddings) {
+        await backfillDeepChunkEmbeddings({ sessionId, deep: params.deep, embeddings: params.embeddings, nowMs, signal: params.signal });
+      }
       completedSessionIds.add(sessionId);
       continue;
     }
     try {
-      if (needsBoundedSnapshot && params.fetchRecentDecryptedRows) {
-        rows = await params.fetchRecentDecryptedRows(sessionId, params.signal);
+      if (needsBoundedSnapshot && params.fetchRecentIndexableItems) {
+        snapshotItems = await params.fetchRecentIndexableItems(sessionId, params.signal);
         exhausted = true;
       } else {
         const page = await params.fetchDecryptedTranscriptPageAfterSeq({
@@ -135,6 +180,7 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
         });
         rows = Array.isArray(page) ? page : page.rows;
         exhausted = Array.isArray(page) ? page.length === 0 : page.exhausted;
+        rollbackRanges = Array.isArray(page) ? undefined : page.rollbackRanges;
       }
       params.signal?.throwIfAborted();
     } catch (error) {
@@ -143,21 +189,22 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
       if (params.settings.forceSnapshot === true) throw error;
       continue;
     }
-    run.rawRowsFetched += rows.length;
-    if (rows.length > 0) run.sessionsProcessed += 1;
-    const lastScannedSeq = rows.length > 0 ? rows[rows.length - 1]!.seq : afterSeq;
+    const scanned = snapshotItems ?? rows;
+    run.rawRowsFetched += scanned.length;
+    if (scanned.length > 0) run.sessionsProcessed += 1;
+    const lastScannedSeq = scanned.at(-1)?.seq ?? afterSeq;
 
     try {
       // A successfully read snapshot replaces the derived projection. Edits
       // can change chunk ranges without advancing the Session sequence.
-      if (needsBoundedSnapshot && params.fetchRecentDecryptedRows) {
+      if (snapshotItems) {
         params.deep.deleteSessionIndexData({ sessionId });
         if (params.settings.forceSnapshot === true) {
           params.tier1.pruneSessionArtifacts({ sessionId, policyKey: `${policyKey}:edited` });
         }
       }
-      const extracted = rows
-        .filter((row) => !shouldSkipAssistantAcpPayload(
+      const items = snapshotItems ?? rows
+        .filter((row) => !(rollbackRanges?.length && findSessionRollbackRange(row.seq, rollbackRanges)) && !shouldSkipAssistantAcpPayload(
           row.content,
           params.settings.deep.includeAssistantAcpMessage,
         ))
@@ -167,15 +214,9 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
           index,
           contentPolicy: params.settings.contentPolicy,
         }))
-        .filter((item): item is NonNullable<typeof item> => item !== null)
-        .map((item) => ({
-          seq: item.seq,
-          createdAtMs: item.createdAtMs,
-          text: item.text,
-          role: item.role === 'user' ? 'user' as const : 'agent' as const,
-        }));
+        .filter((item): item is NonNullable<typeof item> => item !== null);
       const indexable = applyMemoryCoveragePolicy({
-        items: extracted,
+        items,
         policy: params.settings.coveragePolicy,
         nowMs,
         enabledAtMs: params.settings.enabledAtMs ?? 0,
@@ -204,7 +245,10 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
       run.semanticRowsFound += indexable.length;
 
       const chunks = chunkTranscriptRows({
-        rows: indexable,
+        rows: indexable.map(item => ({
+          ...item,
+          role: item.role === 'user' ? 'user' : 'agent',
+        })),
         settings: {
           maxChunkChars: params.settings.deep.maxChunkChars,
           maxChunkMessages: params.settings.deep.maxChunkMessages,
@@ -226,44 +270,8 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
       run.deepChunksCreated += chunks.length;
 
       if (params.embeddings) {
-        const { providerKind: provider, modelId, embedDocuments } = params.embeddings;
-        const chunksToEmbed = params.deep.listChunksWithoutEmbeddings({
-          sessionId,
-          provider,
-          modelId,
-          limit: Math.max(1, Math.max(chunks.length, pageLimit)),
-        });
-        if (chunksToEmbed.length > 0) {
-          try {
-            const vectors = await embedDocuments(chunksToEmbed.map((chunk) => chunk.text), params.signal);
-            params.signal?.throwIfAborted();
-            if (Array.isArray(vectors) && vectors.length === chunksToEmbed.length) {
-              for (let i = 0; i < chunksToEmbed.length; i += 1) {
-                const chunk = chunksToEmbed[i]!;
-                const vec = vectors[i]!;
-                if (!(vec instanceof Float32Array) || vec.length === 0) continue;
-                params.deep.upsertEmbedding({
-                  sessionId: chunk.sessionId,
-                  seqFrom: chunk.seqFrom,
-                  seqTo: chunk.seqTo,
-                  provider,
-                  modelId,
-                  embedding: vec,
-                  updatedAtMs: nowMs,
-                });
-              }
-            }
-          } catch (error) {
-            params.signal?.throwIfAborted();
-            logger.debug('[memoryWorker] Missing chunk embeddings backfill failed (best-effort)', {
-              sessionId,
-              provider,
-              modelId,
-              chunkCount: chunksToEmbed.length,
-              message: error instanceof Error ? error.message : String(error),
-            });
-          }
-        }
+        await backfillDeepChunkEmbeddings({ sessionId, deep: params.deep, embeddings: params.embeddings,
+          nowMs, signal: params.signal, newChunkCount: chunks.length });
       }
 
       // Empty is a successful source read too: it must retire the previous
@@ -271,7 +279,7 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
       // Only a snapshot or a proven exhausted read covers the captured inventory
       // sequence, including events excluded from the transcript page.
       const observedSnapshotSeq = exhausted ? observedSeq : undefined;
-      const appliedSeq = rows.at(-1)?.seq ?? lastDeepIndexedSeq;
+      const appliedSeq = scanned.at(-1)?.seq ?? lastDeepIndexedSeq;
       params.tier1.markDeepIndexSuccess({ sessionId, seqTo: appliedSeq,
         ...(observedSnapshotSeq === undefined ? {} : { observedSnapshotSeq }), nowMs });
       if (chunks.length > 0) {
@@ -288,7 +296,7 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
         lastScannedSeq,
         lastSemanticSeq: indexable.at(-1)?.seq ?? 0,
         lastDeepIndexedSeq: appliedSeq,
-        rawRowsFetched: rows.length,
+        rawRowsFetched: scanned.length,
         semanticRowsFound: indexable.length,
         semanticRowsIndexedDeep: indexable.length,
         deepChunkCount: chunks.length,

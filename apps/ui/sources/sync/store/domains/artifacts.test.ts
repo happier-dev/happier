@@ -34,8 +34,8 @@ describe('createArtifactsDomain', () => {
     it('reads only the requested subject for pending approvals, independent of Inbox size', () => {
         const store = createHarness();
         const subject = 'service_start:source';
-        const rows = Array.from({ length: 1002 }, (_, index) => ({ ...artifact(index), header: {
-            kind: 'approval_request.v1', approvalStatus: index === 1 ? 'executing' : 'approved',
+        const rows = Array.from({ length: 1002 }, (_, index): DecryptedArtifact => ({ ...artifact(index), header: {
+            kind: 'approval_request.v1', title: `Artifact ${index}`, approvalStatus: index === 1 ? 'executing' : 'approved',
             subjectIndexKey: index < 2 ? subject : `unrelated-${index}`,
         } }));
         store.getState().applyArtifacts(rows);
@@ -564,6 +564,19 @@ describe('createArtifactsDomain', () => {
         expect(store.getState().artifacts[opened.id]).toBe(opened);
         expect(store.getState()).toBe(before);
         expect(notify).not.toHaveBeenCalled();
+    });
+
+    it('keeps who saved a Team body with the body it retains', () => {
+        const store = createHarness();
+        const opened: DecryptedArtifact = { ...artifact(1), storageMode: 'plain', access: 'edit',
+            owner: { kind: 'team', teamId: 'team' }, bodyVersion: 2, body: 'Already opened content',
+            bodySavedBy: { kind: 'person', accountId: 'member' } };
+        store.getState().applyArtifacts([opened]);
+
+        const { bodySavedBy: _bodySavedBy, ...headerOnly } = structuredClone(opened);
+        store.getState().applyArtifacts([{ ...headerOnly, body: undefined }]);
+
+        expect(store.getState().artifacts[opened.id]).toMatchObject({ body: opened.body, bodySavedBy: opened.bodySavedBy });
     });
 
     it('retains demanded provenance without a body only while exact revision and custody remain unchanged', () => {

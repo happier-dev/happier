@@ -80,9 +80,10 @@ Use the installed SDK's generated input shape and the host's normal approval
 and target-access checks.
 
 Starts use `session.spawn_new` or `execution.run.start` with the qualified
-`roleId` and matching runs-as choice. The host resolves engine, profile and
-attributes and applies its normal start policy and permission ceiling. Use
-`session.roles.override.set` / `.clear` for a session-local override and
+`roleId` and matching runs-as choice. The host resolves the Agent, Session preset
+and attributes and applies its normal start policy and permission ceiling.
+See [Start a Run with a Session preset and a Run profile](/plugins/agent-runtimes/execution-runs#start-a-run-with-a-session-preset-and-a-run-profile-03-development-source).
+Use `session.roles.override.set` / `.clear` for a session-local override and
 `workflow.run.start` with `roleOverrides` for a run-local choice. A typed
 Action does not grant its caller authority; discover its supported plugin
 surface and approval requirements before invocation.

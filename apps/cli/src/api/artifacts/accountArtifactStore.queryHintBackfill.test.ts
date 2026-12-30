@@ -24,7 +24,7 @@ const noticeBody = AccountNoticeArtifactBodyV1Schema.parse({ v: 1, source, type:
 const noticeHeader = AccountNoticeArtifactHeaderV1Schema.parse({ ...noticeBody, kind: 'account_notice.v1', title: 'Retained', status: 'dismissed' });
 
 async function withHome(mode: 'plain' | 'e2ee', options: Readonly<{ supported?: boolean; refused?: boolean; unreadable?: boolean; oversizedKind?: boolean;
-  unreadableIndex?: number; omitNotice?: boolean; classifiedNoticeInventory?: boolean; approvalInventory?: boolean; onFeaturesRequest?(): Promise<void>;
+  unreadableIndex?: number; omitNotice?: boolean; classifiedNoticeInventory?: boolean; indexedNoticeCount?: number; approvalInventory?: boolean; onFeaturesRequest?(): Promise<void>;
   onUnclassifiedPage?(): void }>,
   run: (home: Readonly<{ store: ReturnType<typeof createAccountArtifactStore>; requests: string[]; batches: string[][];
     bodyReads: string[]; approvalHints: unknown[]; credentials: StoredCredentials; serverUrl: string; remaining(): number;
@@ -37,10 +37,12 @@ async function withHome(mode: 'plain' | 'e2ee', options: Readonly<{ supported?: 
   const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
   const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
     : encodeBase64(encryptWithDataKey(value, resource.dataKey));
-  const rows = Array.from({ length: 1001 }, (_, index) => ({
+  const legacyCount = 1001;
+  const rowCount = legacyCount + (options.indexedNoticeCount ?? 0);
+  const rows = Array.from({ length: rowCount }, (_, index) => ({
     id: index === 700 ? 'retained-notice-700' : `legacy-${index}`,
     kind: options.approvalInventory && index === 600 ? 'v1:other:approval_request.v1'
-      : options.classifiedNoticeInventory ? 'v1:other:account_notice.v1' : index % 2 === 0 ? null as string | null : 'other',
+      : options.classifiedNoticeInventory || index >= legacyCount ? 'v1:other:account_notice.v1' : index % 2 === 0 ? null as string | null : 'other',
     approvalState: null as string | null,
     approvalSessionId: null as string | null,
     ownerAccountId: 'owner', access: 'owner', publicAudience: 'none', encryptionMode: mode,
@@ -50,11 +52,13 @@ async function withHome(mode: 'plain' | 'e2ee', options: Readonly<{ supported?: 
         ? { v: 1, kind: 'approval_request.v1', title: 'Retained review', approvalStatus: 'executed', actionId: 'session.list',
           sessions: ['session-legacy'], sessionId: 'session-legacy' }
         : index === 700 && !options.omitNotice ? noticeHeader
-        : options.classifiedNoticeInventory ? { ...noticeHeader, source: { ...source, itemId: `unrelated-${index}` } }
+        : options.classifiedNoticeInventory || index >= legacyCount ? { ...noticeHeader, source: { ...source, itemId: `unrelated-${index}` } }
           : { kind: options.oversizedKind && index === 1000 ? 'x'.repeat(192) : index % 3 === 0 ? 'prompt_doc.v2' : 'ordinary.v1' }),
-    body: encode({ body: index === 700 ? JSON.stringify(noticeBody) : 'Private unrelated content' }),
+    body: encode({ body: index === 700 ? JSON.stringify(noticeBody)
+      : index >= legacyCount ? JSON.stringify({ ...noticeBody, source: { ...source, itemId: `unrelated-${index}` } })
+        : 'Private unrelated content' }),
     dataEncryptionKey: resource.mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER : resource.dataEncryptionKey,
-    headerVersion: 1, bodyVersion: 1, seq: 1001 - index, createdAt: 1001 - index, updatedAt: 1001 - index,
+    headerVersion: 1, bodyVersion: 1, seq: rowCount - index, createdAt: rowCount - index, updatedAt: rowCount - index,
   }));
   const requests: string[] = [];
   let accountMode = mode;
@@ -233,6 +237,24 @@ describe('explicit daemon Account Artifact query-hint backfill', () => {
       expect(home.bodyReads).toEqual([]);
     });
   });
+  it('walks both header frontiers once to find retained indexed and unclassified notices', async () => {
+    await withHome('plain', { indexedNoticeCount: 1001 }, async home => {
+      for (const occurrenceSource of [source, { ...source, itemId: 'unrelated-2001' }]) {
+        await expect(home.store.create({ noticeAccountId: 'owner',
+          header: { ...noticeHeader, source: occurrenceSource, status: 'open' },
+          body: JSON.stringify({ ...noticeBody, source: occurrenceSource }) })).rejects.toMatchObject({ code: 'conflict' });
+      }
+      expect(home.bodyReads).toEqual(['retained-notice-700', 'legacy-2001']);
+      expect(home.batches).toEqual([]);
+      const queries = home.requests.filter(path => path.startsWith('GET /v1/artifacts?'))
+        .map(path => new URL(path.slice(4), 'http://localhost').searchParams);
+      expect({
+        indexed: queries.filter(query => query.has('kinds')).length,
+        unclassified: queries.filter(query => query.has('unclassified')).length,
+        total: queries.length,
+      }).toEqual({ indexed: 3, unclassified: 3, total: 6 });
+    });
+  });
   it.each([false, true])('preserves a positive retained-notice match beyond an unreadable page (supported=%s)', async supported => {
     await withHome('plain', { supported, unreadableIndex: 0, classifiedNoticeInventory: supported }, async home => {
       await expect(home.store.create({ noticeAccountId: 'owner', header: { ...noticeHeader, status: 'open' }, body: JSON.stringify(noticeBody) }))
@@ -310,7 +332,7 @@ describe('explicit daemon Account Artifact query-hint backfill', () => {
         api: {} as never, credentials: home.credentials, logger: { debug() {}, info() {}, warn(...args: unknown[]) { warnings.push(args); } },
         processEnv: { HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: 'false' },
         controlPort: 43102, machineId: 'machine', machineIdProvider: () => 'machine', runtimeId: 'artifact-backfill-bootstrap', cliVersion: '0.0.0',
-        runningRuntime: { entrypoint: null, tree: null, builtAt: null, manifestVerified: false },
+        runningRuntime: { entrypoint: null, tree: null, builtAt: null },
         startupSource: 'manual' as const, serviceLabel: undefined, daemonLogPath: '/tmp/artifact-bootstrap.log', controlToken: 'control',
         publishDaemonState: () => true, happyHomeDir: '/tmp/artifact-bootstrap-home', activeServerDir: '/tmp/artifact-bootstrap-server',
         filesystemAccessPolicy: { kind: 'osUser' as const }, publicReleaseChannel: 'dev' as const,

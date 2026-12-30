@@ -51,9 +51,10 @@ type IsEqual<Left, Right> = (
 ) ? true : false;
 
 type _AuthorCollectionKeysAreCurated = Assert<IsEqual<keyof CollectionProps<unknown>,
-  | 'model' | 'anatomy' | 'accessibilityLabel' | 'title' | 'titleKind' | 'presentation' | 'boardLayout' | 'detail' | 'detailOpenIntent' | 'renderDetail' | 'detailHeader' | 'useDetailHeader' | 'detailBackLabel'
+  | 'model' | 'anatomy' | 'accessibilityLabel' | 'title' | 'titleKind' | 'presentation' | 'flow' | 'boardLayout' | 'detail' | 'detailOpenIntent' | 'renderDetail' | 'detailHeader' | 'useDetailHeader' | 'detailBackLabel'
   | 'minListWidth' | 'minDetailWidth' | 'preferredListRatio' | 'minCardWidth' | 'narrowGrid' | 'groupAction' | 'collapsedGroups'
   | 'groupGapPx' // A plugin can distribute its fitted preview's remaining height between titled groups.
+  | 'withinSection' // A plugin's list can be the body of its own titled section.
   | 'scroll' | 'virtualizer' | 'loading' | 'loadingRows' | 'useRowActions' | 'rowActionsAtRest' | 'useRowItem' | 'selection' | 'pageRoot' | 'pageColumn' | 'search' | 'create' | 'empty' | 'afterRows' | 'header' | 'headerPlacement' | 'footer'
   | 'windowStatement' | 'testID' | 'listTestID' | 'detailTestID'
   | 'sort' | 'tableCells' | 'tableColumnSizing' | 'summaryRows' | 'sheetAfter' | 'labels'
@@ -61,11 +62,11 @@ type _AuthorCollectionKeysAreCurated = Assert<IsEqual<keyof CollectionProps<unkn
   | 'columns' | 'onColumnsFit' | 'hideListColumnHeader'
 >>;
 type _AuthorCollectionAnatomyKeysAreCurated = Assert<IsEqual<keyof CollectionAnatomy<unknown>,
-  | 'card' | 'rowRole' | 'kindLabel' | 'destination' | 'wrapItem' | 'glyph' | 'loadingGlyph' | 'glyphBadge' | 'title' | 'listTitle' | 'titleIdentifier' | 'titleLead' | 'titleTruncates' | 'titleSuffix' | 'titleSuffixOnTitleLine' | 'titleControls' | 'titleControlsOnTitleLine' | 'leadingControl' | 'needsYou' | 'where' | 'byline' | 'bylineHasControls' | 'bylineLead'
+  | 'card' | 'rowRole' | 'kindLabel' | 'destination' | 'wrapItem' | 'glyph' | 'loadingGlyph' | 'glyphPicture' | 'glyphBadge' | 'title' | 'listTitle' | 'titleIdentifier' | 'titleLead' | 'titleTruncates' | 'titleQuiet' | 'titleSuffix' | 'titleSuffixOnTitleLine' | 'titleControls' | 'titleControlsOnTitleLine' | 'leadingControl' | 'needsYou' | 'where' | 'byline' | 'bylineHasControls' | 'bylineLead'
   | 'titlePending' | 'reason' | 'listFact' | 'listDetail' | 'signal'
   | 'agent' | 'age' | 'titleMeta' | 'titleMetaAlign' | 'titleMetaCaption'
   | 'fields' | 'peek' | 'preview' | 'previewAspectRatio' | 'description' | 'descriptionLines' | 'action' | 'actionContentEndInset' | 'accessibilityLabel' | 'accessibilityHint'
-  | 'testID' | 'titleMinWidth' | 'columnsOverflow' | 'titleCell' | 'columnTitles' | 'titleSubtitle'
+  | 'testID' | 'titleMinWidth' | 'columnsOverflow' | 'tableRowHeight' | 'titleCell' | 'columnTitles' | 'titleSubtitle'
 >>;
 type _AuthorCollectionRowRoleIsPublic = Assert<IsEqual<
   NonNullable<CollectionAnatomy<unknown>['rowRole']>, HappierCollectionRowRole
@@ -146,8 +147,8 @@ type _VisibleTitleButtonMayUseItsTitleAsTheAccessibleName = Assert<(
   Readonly<{ title: string; icon: string; onPress: () => void }> extends ButtonProps ? true : false
 )>;
 type _AuthorTextFieldFocusTarget = Assert<IsEqual<TextFieldProps['focusTarget'], PluginUiFocusTarget | undefined>>;
-// Form fields, configuration rows and in-place document editing share TextField.
-type _AuthorTextFieldPresentation = Assert<IsEqual<TextFieldProps['presentation'], 'form' | 'field' | 'document' | undefined>>;
+// Form fields, configuration rows, in-place document editing and the search of a page's own list share TextField.
+type _AuthorTextFieldPresentation = Assert<IsEqual<TextFieldProps['presentation'], 'form' | 'field' | 'document' | 'search' | undefined>>;
 type _AuthorTextFieldKind = Assert<IsEqual<TextFieldProps['kind'], 'text' | 'integer' | 'decimal' | undefined>>;
 type _AuthorSelectFocusTarget = Assert<IsEqual<SelectProps['focusTarget'], PluginUiFocusTarget | undefined>>;
 // A narrow toolbar's segmented Select shows icons alone; one author switch, not a size or a label mode.
@@ -248,6 +249,7 @@ type _AuthorItemPropKeysAreCurated = Assert<IsEqual<keyof ItemProps,
   | 'style'
   | 'secondaryActions'
   | 'secondaryActionAccessibilityLabel'
+  | 'secondaryActionsSheet'
   | 'onSecondaryAction'
 >>;
 
@@ -275,6 +277,7 @@ type _AuthorItemGroupPropKeysAreCurated = Assert<IsEqual<keyof ItemGroupProps,
   | 'children'
   | 'title'
   | 'titleKey'
+  | 'count'
   | 'description'
   | 'descriptionKey'
   | 'action'
@@ -292,6 +295,7 @@ type _AuthorItemGroupPropKeysAreCurated = Assert<IsEqual<keyof ItemGroupProps,
 type _AuthorPageHeaderPropKeysAreCurated = Assert<IsEqual<keyof PageHeaderProps,
   | 'title'
   | 'actionsLayout'
+  | 'titlePresentation'
   | 'titleKey'
   | 'description'
   | 'descriptionKey'

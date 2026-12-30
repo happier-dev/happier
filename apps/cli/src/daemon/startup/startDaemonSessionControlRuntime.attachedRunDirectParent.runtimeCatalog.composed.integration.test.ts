@@ -1,9 +1,7 @@
 /**
  * Composed attached-Run journey for a parent Session holding DIRECT Team
  * credential custody (`teams-lane-10/PLAN.md` §2.3; `02-connected-accounts-
- * and-pools.md` §11.8). Its own file because each composition commits the
- * parent Agent through the process-wide plugin reload controller, which a test
- * file shuts down once. Only true boundaries are substituted; see
+ * and-pools.md` §11.8). The journey uses a separate daemon Home per share. See
  * `attachedRunBrokerComposition.composed.testkit.ts`.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -17,6 +15,7 @@ import { createEnvKeyScope } from '@/testkit/env/envScope';
 import {
     composeAttachedRunJourney,
     PARENT_AGENT_ID,
+    RUN_AGENT_ID,
     RUN_AGENT_TARGET_KEY,
 } from './attachedRunBrokerComposition.composed.testkit';
 
@@ -113,7 +112,7 @@ describe('attached Execution Run Team credential binding (composed runner → da
         reloadConfiguration();
     });
 
-    it('refuses an inheriting Run of a DIRECT Team parent typed, and never launches it natively', async () => {
+    it.each(['team-d', null])('runs an attached Run on the direct model of its Session, or on a direct share it names itself (scope %s)', async (teamId) => {
         const journey = await composeAttachedRunJourney({
             cleanups,
             parentDeliveryMode: 'direct',
@@ -136,16 +135,17 @@ describe('attached Execution Run Team credential binding (composed runner → da
             deliveryMode: 'direct',
         }));
 
-        // Direct custody is material delivered to the parent's own Agent, which a
-        // Run cannot consume (the Run owner attests only a Run's OWN direct
-        // selection). `02-…` §11.8: a typed operation-local incompatibility, and
-        // "No default branch may reinterpret it as native."
+        // The Run of the same Agent runs on exactly what its Session runs on. Another
+        // Agent gets a typed refusal: the share was given for the Session's own.
         const applied = journey.readAppliedTeamCredentialModel();
         if (!applied) throw new Error('Expected the parent runtime\'s direct Team selection');
+        const parent = { status: 'applied', backendTarget: { kind: 'backend', backendId: PARENT_AGENT_ID },
+            modelId: applied.modelId, teamCredentialModel: applied, connectedServices: null } as const;
+        expect(resolveExecutionRunChildSelection({
+            lifecycle: 'attached', backendTarget: { kind: 'backend', backendId: PARENT_AGENT_ID }, parent,
+        })).toMatchObject({ teamCredentialModel: applied, selectionSource: 'inherited' });
         expect(() => resolveExecutionRunChildSelection({
-            lifecycle: 'attached', backendTarget: { kind: 'backend', backendId: PARENT_AGENT_ID },
-            parent: { status: 'applied', backendTarget: { kind: 'backend', backendId: PARENT_AGENT_ID },
-                modelId: applied.modelId, teamCredentialModel: applied, connectedServices: null },
+            lifecycle: 'attached', backendTarget: { kind: 'backend', backendId: RUN_AGENT_ID }, parent,
         })).toThrowError(expect.objectContaining({ code: 'execution_run_child_choice_required' }));
         expect(openTeamCredentialProviderBinding).toHaveBeenCalledTimes(1);
         expect(runOpenOperations()).toHaveLength(0);
@@ -155,12 +155,15 @@ describe('attached Execution Run Team credential binding (composed runner → da
         const ownDirect = await startRun('run-own-direct', {
             kind: 'team_credential_provider_model',
             resourceId: 'resource-d',
-            teamId: 'team-d',
+            teamId,
             expectedResourceRevision: 2,
             agentTargetKey: RUN_AGENT_TARGET_KEY,
             modelId: 'model-d' as TeamCredentialProviderModelSelectionV1['modelId'],
             deliveryMode: 'direct',
         });
+        expect(runOpenOperations()).toEqual([expect.objectContaining({
+            teamId, resourceId: 'resource-d', deliveryMode: 'direct',
+        })]);
         expect(runAgent.launches.at(-1)).toMatchObject({
             runId: 'run-own-direct',
             env: { [PUBLIC_HANDOFF_AGENT_PROVIDER_ENV_KEY]: 'scoped-direct-resource-d' },

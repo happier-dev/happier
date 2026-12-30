@@ -103,6 +103,7 @@ export function useHomeSettingsWrite(
         const outcome = await setHomeSettings({
           scope: context.scope,
           expectedRevision,
+          currentSettings: current,
           values: request.values,
           ...(request.mtlsMappingConfirmation === undefined ? {} : { mtlsMappingConfirmation: request.mtlsMappingConfirmation }),
           ...(request.mtlsMappingCursor === undefined ? {} : { mtlsMappingCursor: request.mtlsMappingCursor }),
@@ -151,14 +152,14 @@ export function useHomeSettingsWrite(
           );
           onFieldError(
             invalid.key,
-            entry
+            invalid.message ?? (entry
               ? homeSettingFieldError(
                   entry,
                   invalid.reason === 'out_of_bounds'
                     ? 'out_of_bounds'
                     : 'invalid',
                 )
-              : t('homeSettings.row.invalid'),
+              : t('homeSettings.row.invalid')),
           );
           return false;
         }

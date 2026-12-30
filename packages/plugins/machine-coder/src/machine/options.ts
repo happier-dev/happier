@@ -103,9 +103,11 @@ export async function coderOptions(client: CoderClient, query: CoderOptions): Pr
     ...(missing.length ? { available: false, unavailableReason: { code: 'invalid_request', fieldPath: 'parameterValues', status: `Supply required Coder parameters: ${missing.join(', ')}.` } } : {}),
   }, dimensions: { ...emptyDimensions(), image: templates.map(template => ({ id: template.id, title: template.display_name || template.name,
     ...(template.id === chosen?.id ? { nativeFacts: { image: { id: template.id, title: template.display_name || template.name, description: prebuildDescription } } } : {}),
-    assignments: [{ path: 'templateId', value: template.id }, { path: 'templateVersionId', value: template.id === chosen?.id && versionId ? versionId : template.active_version_id },
-      // A host declaration belongs to one selected template/version. Choosing
-      // another template clears it rather than reusing that locality claim.
-      ...(template.id === chosen?.id ? [] : [{ path: 'workspaceHost', value: 'unknown' }])],
+    assignments: [{ path: 'templateId', value: template.id },
+      // Base owns the editable version and locality for the selected template.
+      ...(template.id === chosen?.id ? [] : [
+        { path: 'templateVersionId', value: template.active_version_id },
+        { path: 'workspaceHost', value: 'unknown' },
+      ])],
   })) } };
 }

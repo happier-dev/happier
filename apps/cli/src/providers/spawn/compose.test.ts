@@ -20,6 +20,7 @@ import { FX_STATE_SHARING } from '../../../../../packages/plugins/fx/src/agent/a
 import { AGENT_STATE_SHARING_DESCRIPTOR as PI_STATE_SHARING } from '../../../../../packages/plugins/pi/src/agent/definition';
 import { AGENT_STATE_SHARING_DESCRIPTOR as OH_MY_PI_STATE_SHARING } from '../../../../../packages/plugins/ohmypi/src/agent/definition';
 import { AGENT_STATE_SHARING_DESCRIPTOR as CODEX_STATE_SHARING } from '../../../../../packages/plugins/codex/src/agent/definition';
+import { resolveCodexRuntimeStore } from '../../../../../packages/plugins/codex/src/agent/auth/services/state/sharing/files';
 import { AGENT_STATE_SHARING_DESCRIPTOR as CLAUDE_STATE_SHARING } from '../../../../../packages/plugins/claude/src/agent/definition';
 import { geminiConnectedServiceStateSharingDescriptor as GEMINI_STATE_SHARING } from '../../../../../packages/plugins/gemini/src/agent/connectedServices/descriptor';
 import { KIMI_CONNECTED_ACCOUNT_LAUNCH } from '../../../../../packages/plugins/kimi/src/agent/connectedAccount';
@@ -294,7 +295,9 @@ describe('provider binding host materialization', () => {
   it('uses each concurrent Session native home and directory while preserving explicit source environments', async () => {
     const base = await mkdtemp(join(tmpdir(), 'happier-provider-session-scope-'));
     const envScope = createEnvKeyScope(['HOME', 'USERPROFILE', 'CODEX_HOME', 'CODEX_SQLITE_HOME']);
-    const cases = ['session', 'explicit'].map(id => ({ id, source: join(base, id, '.codex'), cwd: join(base, id) }));
+    const cases = ['session', 'explicit', 'config', 'config-over-environment', 'config-with-home-expansion'].map(id => ({
+      id, source: join(base, id, '.codex'), cwd: join(base, id, 'project'),
+    }));
     try {
       const hostHome = join(base, 'host');
       const hostSource = join(hostHome, '.codex');
@@ -302,10 +305,15 @@ describe('provider binding host materialization', () => {
       envScope.patch({ HOME: hostHome, USERPROFILE: hostHome, CODEX_HOME: hostSource, CODEX_SQLITE_HOME: 'host-state' });
       for (const entry of cases) {
         await mkdir(entry.source, { recursive: true });
-        await writeFile(join(entry.source, 'config.toml'), `model = "${entry.id}"\n`);
+        await mkdir(entry.cwd);
+        const sqliteConfig = entry.id === 'config' ? `sqlite_home = ${JSON.stringify(join(base, entry.id, 'store'))}\n`
+          : entry.id === 'config-over-environment' ? 'sqlite_home = "../store"\n'
+          : entry.id === 'config-with-home-expansion' ? 'sqlite_home = "~/store"\n' : '';
+        await writeFile(join(entry.source, 'config.toml'), `model = "${entry.id}"\n${sqliteConfig}`);
       }
       const values = await Promise.all(cases.map(entry => runAddedHostedSession({
-        environment: { NODE_ENV: 'test', HOME: entry.cwd, USERPROFILE: entry.cwd, CODEX_HOME: undefined, CODEX_SQLITE_HOME: 'session-state' },
+        environment: { NODE_ENV: 'test', HOME: join(base, entry.id), USERPROFILE: join(base, entry.id),
+          CODEX_HOME: undefined, CODEX_SQLITE_HOME: entry.id === 'config' ? undefined : 'session-state' },
         workingDirectory: entry.cwd, end() {},
       }, async () => {
         await Promise.resolve();
@@ -318,16 +326,20 @@ describe('provider binding host materialization', () => {
         });
         try {
           if (result.launchMaterialization.kind !== 'configFile') throw new Error('Expected native home');
+          const environment = Object.fromEntries(result.providerEnvironmentOverlay.map(({ name, value }) => [name, value ?? undefined]));
+          const launched = await resolveCodexRuntimeStore({ env: environment, cwd: entry.cwd });
           return {
             config: await readFile(join(result.launchMaterialization.rootPath, 'config.toml'), 'utf8'),
-            stateRoot: result.providerEnvironmentOverlay.find(value => value.name === 'CODEX_SQLITE_HOME')?.value,
+            stateRoot: environment.CODEX_SQLITE_HOME,
+            launchedRoot: launched.sqliteHome,
           };
         } finally { result.cleanup?.(); }
       })));
-      expect(values).toEqual(cases.map(entry => ({
-        config: expect.stringContaining(`model = "${entry.id}"`),
-        stateRoot: entry.id === 'explicit' ? entry.source : join(entry.cwd, 'session-state'),
-      })));
+      expect(values).toEqual(cases.map(entry => {
+        const expected = entry.id === 'explicit' ? entry.source
+          : entry.id === 'session' ? join(entry.cwd, 'session-state') : join(base, entry.id, 'store');
+        return { config: expect.stringContaining(`model = "${entry.id}"`), stateRoot: expected, launchedRoot: expected };
+      }));
     } finally {
       envScope.restore();
       await rm(base, { recursive: true, force: true });

@@ -10,6 +10,11 @@ import { t } from '@/text';
 
 type RelayAccessCredentialRef = RelayAccessConfig['credentialRefs'][number];
 
+export function useRelayAccessCredentialScopeAvailable(accountScope: ServerAccountScope | null, enabled = true): boolean {
+    const activeAccountScope = useActiveServerAccountScope(undefined, enabled);
+    return areServerAccountScopesEqual(activeAccountScope, accountScope);
+}
+
 /**
  * The access provider's declared credential purposes, each chosen as one connected account. It emits
  * exact references and never reads or holds credential material.
@@ -26,8 +31,7 @@ export function RelayAccessCredentialFields(props: Readonly<{
      */
     accountScope: ServerAccountScope | null;
 }>) {
-    const activeAccountScope = useActiveServerAccountScope();
-    const accountScopeIsActive = areServerAccountScopesEqual(activeAccountScope, props.accountScope);
+    const accountScopeIsActive = useRelayAccessCredentialScopeAvailable(props.accountScope);
 
     return (
         <>

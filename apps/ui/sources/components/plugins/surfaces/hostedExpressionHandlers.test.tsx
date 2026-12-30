@@ -7,6 +7,7 @@ import { ASSET_PACK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/art
 import { deriveMarketplaceSourceId } from '@happier-dev/protocol/marketplace';
 import { hashRegistryCopyContentV1, makeRegistryPublishedAssetPackIdV1, projectRegistryAssetPackListingV1 } from '@happier-dev/protocol/registries';
 import { PLUGIN_UI_HOST_API_COMPATIBLE_RANGE_V1 } from '@happier-dev/protocol/plugins/ui';
+import { SURFACE_CONTEXT_THEME_FIXTURE } from '@happier-dev/plugin-sdk/testing';
 import type { PluginHostedWebBridgeEnvelopeV1, PluginUiHostApiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui';
 
 import { createGifMediaSourceFixture } from '@/dev/testkit/fixtures/gifMediaSourceFixture';
@@ -104,7 +105,7 @@ it('adds an authenticated Studio reaction and opens the expression picker only f
         const identity = { instanceId: 'studio-instance', mountNonce: 'studio-mount' };
         const context = {
             mount: { kind: 'destination', destination: { pluginId: surface.pluginId, localId: surface.contributionId }, container: 'rightPane' },
-            target: { kind: 'app' },
+            target: { kind: 'app' }, accountEncryptionMode: 'plain', theme: SURFACE_CONTEXT_THEME_FIXTURE,
             platform: 'web', locale: 'en', direction: 'ltr', colorScheme: 'light', contrast: 'normal',
             textScale: 1, reducedMotion: false, screenReaderEnabled: false,
             safeAreaInsets: { top: 0, right: 0, bottom: 0, left: 0 }, translations: {},
@@ -227,18 +228,24 @@ it('resolves a posted Studio GIF only with the mounted Home consent and provider
 
     expect(await resolve(true)).toEqual({ kind: 'unavailable' });
     mediaLifetime = exact;
-    expect(await resolve(false)).toMatchObject({ kind: 'linked_gif', url: 'https://media.example/party-parrot.gif' });
+    const linked = { kind: 'linked_gif', url: 'https://media.example/party-parrot.gif',
+        alt: 'Party parrot', attribution: 'Gifly' };
+    expect(await resolve(false)).toEqual({ kind: 'consent_required' });
+    expect(media.execute).not.toHaveBeenCalled();
+    expect(await resolve(true)).toEqual(linked);
     expect(media.execute).toHaveBeenCalledTimes(1);
-    media.execute.mockClear();
 
     saveAccountSettings(scope, preference, 1);
     expect(await resolve(false)).toEqual({ kind: 'consent_required' });
-    expect(media.execute).not.toHaveBeenCalled();
-    expect(await resolve(true)).toEqual({ kind: 'linked_gif', url: 'https://media.example/party-parrot.gif',
-        alt: 'Party parrot', attribution: 'Gifly' });
+    expect(media.execute).toHaveBeenCalledTimes(1);
+    expect(await resolve(true)).toEqual(linked);
+
+    cache.set(cacheKey, JSON.stringify({ settings: {}, version: 2 }));
+    expect(await resolve(false)).toEqual(linked);
+    expect(media.execute).toHaveBeenCalledTimes(3);
     media.publishBuiltInContentServices(false);
     expect(await resolve(true)).toEqual({ kind: 'unavailable' });
-    expect(media.execute).toHaveBeenCalledTimes(1);
+    expect(media.execute).toHaveBeenCalledTimes(3);
 });
 
 it.each(['get', 'manage'] as const)('opens a posted Studio sticker’s pack with %s on the viewer’s Home', async (action) => {
@@ -302,7 +309,7 @@ it.each(['get', 'manage'] as const)('opens a posted Studio sticker’s pack with
     const identity = { instanceId: 'sticker-instance', mountNonce: 'sticker-mount' };
     const context = {
         mount: { kind: 'destination', destination: { pluginId: surface.pluginId, localId: surface.contributionId }, container: 'rightPane' },
-        target: { kind: 'app' },
+        target: { kind: 'app' }, accountEncryptionMode: 'plain', theme: SURFACE_CONTEXT_THEME_FIXTURE,
         platform: 'web', locale: 'en', direction: 'ltr', colorScheme: 'light', contrast: 'normal',
         textScale: 1, reducedMotion: false, screenReaderEnabled: false,
         safeAreaInsets: { top: 0, right: 0, bottom: 0, left: 0 }, translations: {},

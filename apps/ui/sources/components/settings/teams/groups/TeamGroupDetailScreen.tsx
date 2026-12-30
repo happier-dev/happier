@@ -51,9 +51,11 @@ import {
     isTeamActionApprovalPendingError,
 } from '@/sync/ops/teams/teamActionClient';
 import { t } from '@/text';
+import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 
 import { TeamSection, type TeamPageStaleRead, type TeamSectionRenderHeader } from '../TeamSection';
+import { useLockedTeamGroup } from './useLockedTeamGroup';
 import { useEditedMetadataDraft } from '../useEditedMetadataDraft';
 import type { TeamSectionContext } from '../teamSectionContext';
 import { teamMutationFailureLabel, teamReadFailureLabel } from '../teamMutationPresentation';
@@ -67,10 +69,12 @@ import {
     teamIdentityConnectionPath,
     teamMembersPath,
 } from '../teamsRoutes';
+import { leaveTeamMemberHistoryPreparation, teamMemberHistoryArrivalKey } from '../members/teamMemberHistoryHandoff';
 import { TeamMemberDefaultsSection } from '../defaults/TeamMemberDefaultsSection';
 import { memberDefaultsAccess } from '../defaults/memberDefaults';
 
 const GROUP_DETAIL_CHUNK_SIZE = 12;
+const RETAINED_GROUP_DETAIL_KEYS = Object.freeze(['metadata']);
 
 /**
  * The page's one mutation notice, said where the person acted: under the roster for a roster
@@ -413,6 +417,8 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
     const openedLabels = useOpenedPrivateLabels({ scope: context.scope, requests: labelRequests });
     const groupName = openedLabels.name ?? null;
     const groupDescription = openedLabels.description ?? null;
+    const lockedGroup = useLockedTeamGroup(context.scope, React.useMemo(() => group ? [group] : [], [group]));
+    const locked = group !== null && groupName === null ? lockedGroup(group) : null;
     const archived = group !== null && group.archivedAt !== null;
     const managedBy = group === null ? null : groupManagementLabel(group);
     /**
@@ -516,13 +522,11 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
         const includeHistory = groupHistoryAccess === 'all_existing';
         const continueHistoryPreparation = (result: TeamGroupMemberMutationResultV1) => {
             if (result.status !== 'added' || !includeHistory) return;
-            router.push(teamGroupMemberDetailPath(
-                context.address,
-                member.membershipId,
-                groupId,
-                member.accountId,
-                { prepareHistory: true },
+            const { membershipId, accountId } = result.member;
+            leaveTeamMemberHistoryPreparation(teamMemberHistoryArrivalKey(
+                context.scope, context.address.teamId, membershipId, accountId, groupId,
             ));
+            router.push(teamGroupMemberDetailPath(context.address, membershipId, groupId, accountId));
         };
         const onFailed = (failure: HomeDomainFailure<string>) => setNotice({ place: 'roster-refusal', failure });
         const outcome = await runRosterChange(
@@ -926,7 +930,7 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
                 ));
             }
 
-            if (nativeRosterReady && candidates.status === 'ready' && eligibleCandidates.length === 0) {
+            if (nativeRosterReady && candidates.status === 'ready' && !candidates.hasMore && eligibleCandidates.length === 0) {
                 add('candidates-empty', () => (
                     <ItemGroup title={t('teams.members.personLabel')}>
                                 <Item
@@ -990,6 +994,7 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
             const scope = { kind: 'group' as const, groupId };
             add('member-defaults', () => (
                 <TeamMemberDefaultsSection
+                    key={groupId}
                     testID="team-group-member-defaults"
                     context={context}
                     scope={scope}
@@ -1046,7 +1051,7 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
                                                     : { kind: 'unknown', code, retryable: false },
                                             }),
                                         });
-                                        if (outcome.kind === 'succeeded') router.back();
+                                        if (outcome.kind === 'succeeded') safeRouterBack({ router, fallbackHref: teamGroupsPath(context.address) });
                                         else {
                                             setNotice({ place: 'archive', failure: outcome.failure });
                                             if (outcome.failure.kind === 'outcome_unknown') void detail.reload();
@@ -1152,8 +1157,8 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
             <PageHeader
                 testID="team-group-header"
                 alwaysShowTitle
-                title={groupName ?? t('common.unavailable')}
-                description={group.description === null ? undefined : groupDescription ?? t('common.unavailable')}
+                title={groupName ?? locked?.title ?? t('common.unavailable')}
+                description={locked?.hint ?? (group.description === null ? undefined : groupDescription ?? t('common.unavailable'))}
                 leading={(
                     <PageHeaderMarkIcon name="users" />
                 )}
@@ -1182,6 +1187,7 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
             data={rows}
             keyExtractor={teamGroupDetailRowKey}
             renderItem={renderRow}
+            retainedItemKeys={RETAINED_GROUP_DETAIL_KEYS}
             ListHeaderComponent={pageHeader}
             initialNumToRender={6}
             maxToRenderPerBatch={4}

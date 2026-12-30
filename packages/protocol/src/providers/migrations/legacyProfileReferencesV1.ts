@@ -14,6 +14,7 @@ export function normalizeLegacyAiLaunchProfileReferenceV1(input: Readonly<{
   retainedSlimProfileIds: readonly string[];
   /** Current retained row preference; historical model defaults cannot retarget it. */
   retainedProfileTargetKey?: string;
+  retainedProfileModelRef?: ProviderBoundModelRef;
 }>): LegacyAiLaunchProfileReferenceResolutionV1 {
   const profileId = input.legacyAiLaunchProfileId;
   if (profileId === null) return { status: 'unchanged', legacyAiLaunchProfileId: null, modelRef: null };
@@ -34,10 +35,14 @@ export function normalizeLegacyAiLaunchProfileReferenceV1(input: Readonly<{
   if (outcome.kind === 'skipped_disabled') {
     return { status: 'retained', legacyAiLaunchProfileId: profileId, modelRef: null };
   }
-  if (profileId === 'deepseek'
-    && outcome.modelSelection
-    && (outcome.sourceRevision === undefined || outcome.modelSelectionOrigin === undefined)) {
-    return { status: 'review_required', legacyAiLaunchProfileId: profileId, modelRef: null };
+  if (profileId === 'deepseek' && outcome.modelSelection) {
+    const retained = input.retainedProfileModelRef;
+    const reviewedWinner = retained?.providerConnectionId === outcome.connectionId
+      && retained.modelId === outcome.modelSelection.modelId
+      && readBackendTargetKeyV2(retained.agentTargetKey) === readBackendTargetKeyV2(outcome.modelSelection.agentTargetKey);
+    if (outcome.sourceRevision === undefined || (outcome.modelSelectionOrigin === undefined && !reviewedWinner)) {
+      return { status: 'review_required', legacyAiLaunchProfileId: profileId, modelRef: null };
+    }
   }
   const retainedTargetKey = readBackendTargetKeyV2(input.retainedProfileTargetKey);
   if (retainedTargetKey) {

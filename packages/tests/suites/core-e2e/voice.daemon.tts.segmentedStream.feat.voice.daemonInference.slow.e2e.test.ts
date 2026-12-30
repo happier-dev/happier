@@ -1,7 +1,5 @@
 import { afterAll, describe, expect, it } from 'vitest';
-import { createHash } from 'node:crypto';
-import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import type { Server } from 'node:http';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -12,6 +10,7 @@ import {
     DaemonVoiceInferenceTtsStreamAckResponseSchema,
     DaemonVoiceInferenceTtsStreamNextResponseSchema,
     DaemonVoiceInferenceTtsStreamStartResponseSchema,
+    KOKORO_DEFAULT_TTS_PACK_ID,
 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
@@ -23,12 +22,9 @@ import { startServerLight, type StartedServer } from '../../src/testkit/process/
 import { createRunDirs } from '../../src/testkit/runDir';
 import { createTestAccountMachineRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
 import { waitFor } from '../../src/testkit/timing';
+import { startSherpaModelManifestServer } from '../../src/testkit/voice/sherpaModelManifestServer';
 
 const run = createRunDirs({ runLabel: 'core' });
-
-function sha256Hex(value: Uint8Array): string {
-    return createHash('sha256').update(value).digest('hex');
-}
 
 async function createFakeVoiceInferenceRuntimeModule(filePath: string): Promise<void> {
     await writeFile(
@@ -49,65 +45,6 @@ async function createFakeVoiceInferenceRuntimeModule(filePath: string): Promise<
     );
 }
 
-async function startManifestServer(params: Readonly<{
-    packId: string;
-    modelBytes: Uint8Array;
-}>): Promise<Readonly<{ server: Server; manifestUrl: string }>> {
-    const server = createServer((request, response) => {
-        const address = server.address();
-        if (!address || typeof address === 'string') {
-            response.statusCode = 500;
-            response.end('missing-address');
-            return;
-        }
-
-        if (request.url === '/manifest.json') {
-            response.statusCode = 200;
-            response.setHeader('content-type', 'application/json');
-            response.end(JSON.stringify({
-                packId: params.packId,
-                kind: 'tts_sherpa',
-                model: 'kokoro',
-                version: '2026-06-29',
-                files: [
-                    {
-                        path: 'model.onnx',
-                        url: `http://127.0.0.1:${address.port}/model.onnx`,
-                        sha256: sha256Hex(params.modelBytes),
-                        sizeBytes: params.modelBytes.byteLength,
-                    },
-                ],
-            }));
-            return;
-        }
-
-        if (request.url === '/model.onnx') {
-            response.statusCode = 200;
-            response.setHeader('content-length', String(params.modelBytes.byteLength));
-            response.end(Buffer.from(params.modelBytes));
-            return;
-        }
-
-        response.statusCode = 404;
-        response.end('not-found');
-    });
-
-    await new Promise<void>((resolveStart, rejectStart) => {
-        server.listen(0, '127.0.0.1', () => resolveStart());
-        server.once('error', rejectStart);
-    });
-
-    const address = server.address();
-    if (!address || typeof address === 'string') {
-        throw new Error('voice_inference_manifest_server_address_missing');
-    }
-
-    return {
-        server,
-        manifestUrl: `http://127.0.0.1:${(address as AddressInfo).port}/manifest.json`,
-    };
-}
-
 describe('core e2e: daemon segmented TTS stream', () => {
     let server: StartedServer | null = null;
     let daemon: StartedDaemon | null = null;
@@ -123,15 +60,12 @@ describe('core e2e: daemon segmented TTS stream', () => {
         const testDir = run.testDir('voice-daemon-tts-segmented-stream');
         const daemonHomeDir = resolve(join(testDir, 'daemon-home'));
         const runtimeModulePath = resolve(join(testDir, 'voice-inference-runtime-override.mjs'));
-        const ttsPackId = 'kokoro-82m-v1.0-onnx-q8-wasm';
+        const ttsPackId = KOKORO_DEFAULT_TTS_PACK_ID;
 
         await mkdir(daemonHomeDir, { recursive: true });
         await createFakeVoiceInferenceRuntimeModule(runtimeModulePath);
 
-        const manifest = await startManifestServer({
-            packId: ttsPackId,
-            modelBytes: Buffer.from('fake-tts-model'),
-        });
+        const manifest = await startSherpaModelManifestServer(ttsPackId);
         manifestServer = manifest.server;
 
         server = await startServerLight({ testDir, dbProvider: 'sqlite' });
@@ -188,9 +122,8 @@ describe('core e2e: daemon segmented TTS stream', () => {
                 'daemon voice inference TTS model install',
             ),
         );
-        expect(install.ok).toBe(true);
-        if (install.ok !== true) {
-            throw new Error('daemon voice inference TTS model install failed');
+        if (!install.ok) {
+            throw new Error(`daemon voice inference TTS model install failed: ${install.errorCode} (${install.error})`);
         }
         expect(install.model.packId).toBe(ttsPackId);
         expect(install.model.installState).toBe('installed');

@@ -204,7 +204,7 @@ async function pushResultUpdate(serverId: string, revision: number, resultId = '
         getSessionEncryption: () => null, getSession: () => undefined, applyMessages: () => {} });
 }
 
-async function mountProposal(sessionId: string, saved = savedResult(1, 'unknown')) {
+async function mountProposal(sessionId: string, saved = savedResult(1, 'unknown'), onOpenComposer?: () => void) {
     boundary.sessionId = sessionId;
     boundary.saved = saved;
     const home = await addHome(sessionId);
@@ -219,7 +219,7 @@ async function mountProposal(sessionId: string, saved = savedResult(1, 'unknown'
     function Probe() {
         const [enabled, setEnabled] = React.useState(true);
         visibility.setEnabled = setEnabled;
-        latest.current = useSessionCommitPlan({ sessionId: session.id, serverId: home.id, enabled, branch: 'main' });
+        latest.current = useSessionCommitPlan({ sessionId: session.id, serverId: home.id, enabled, branch: 'main', onOpenComposer });
         return null;
     }
     const screen = await renderScreen(<Probe />);
@@ -269,7 +269,7 @@ async function mountWorkspaceProposal(saved = savedResult(1, 'unknown'), renderP
             ? <ScmCommitsView plan={latest.current} branch="main" layout="wide" renderBar={() => null} /> : null;
     }
     const screen = await renderScreen(<Probe />);
-    return { latest, screen, machine, home, target };
+    return { latest, screen, machine, home, target, reopen: () => renderScreen(<Probe />) };
 }
 
 describe('proposal discard Action policy', () => {
@@ -508,6 +508,29 @@ describe('exact workspace commit plans', () => {
         expect(screen.getTextContent()).not.toContain('SUMMARY_FAILED');
     });
 
+    it('settles a refused proposal after closing and reopening Commits', async () => {
+        boundary.listSaved = false;
+        const admission = createDeferred<unknown>();
+        boundary.generate = () => admission.promise;
+        const saved = savedResult(1, 'complete');
+        const { latest, screen, reopen } = await mountWorkspaceProposal(saved, true, true);
+        await vi.waitFor(() => expect(latest.current?.binding.launch.canLaunchExecutionRuns).toBe(true));
+        let start!: ReturnType<ReturnType<typeof useSessionCommitPlan>['binding']['onStart']>;
+        await act(async () => { start = latest.current!.binding.onStart(['commitPlan']); });
+        await vi.waitFor(() => expect(boundary.requests.some(request => request.method === RPC_METHODS.SCM_DIFF_SUMMARY_GENERATE)).toBe(true));
+        expect(screen.findByTestId('commit-proposal-writing')).toBeTruthy();
+        await screen.unmount();
+        admission.resolve(ScmDiffSummaryGenerateOutputSchema.parse({ success: false, errorCode: 'SUMMARY_FAILED', error: 'Generation failed.' }));
+        await expect(start).resolves.toMatchObject({ ok: false, errorCode: 'SUMMARY_FAILED' });
+        const reopened = await reopen();
+        try {
+            await vi.waitFor(() => expect(reopened.findByTestId('commit-proposal-start')?.props.disabled).toBe(false));
+            expect(reopened.findByTestId('commit-proposal-writing')).toBeNull();
+        } finally {
+            await reopened.unmount();
+        }
+    });
+
     it('shows the saved Start refusal after a pending no-Run receipt while the Action response is outstanding', async () => {
         const admission = createDeferred<unknown>();
         boundary.generate = () => admission.promise;
@@ -630,6 +653,9 @@ describe('exact workspace commit plans', () => {
         expect(latest.current?.phase).toBe('ready');
         expect(screen.findByTestId('commit-group:g1')).toBeTruthy();
         expect(latest.current?.proposal?.groups[0]?.changes[0]?.changeRefs).toEqual([occurrence.id]);
+        // The computer refuses a proposal it is still writing: the groups read, Create waits.
+        expect(latest.current?.actions.onCreate).toBeUndefined();
+        expect(screen.findByTestId('commit-proposal-create')?.props.disabled).toBe(true);
         expect(screen.findByTestId('commit-proposal-writing')).toBeNull();
         expect(screen.findByTestId('commit-proposal-notify')).toBeTruthy();
         expect(screen.findByTestId('notify-run-terminal-cancel:commit-plan-generator')).toBeTruthy();
@@ -646,6 +672,7 @@ describe('exact workspace commit plans', () => {
         await act(async () => applySavedScmDiffSummaryResult(requestKey, complete));
         expect(screen.findByTestId('commit-group:g1')).toBeTruthy();
         expect(screen.findByTestId('commit-proposal-notify')).toBeNull();
+        expect(screen.findByTestId('commit-proposal-create')?.props.disabled).toBeFalsy();
     });
 
     it('regenerates a restored proposal with its stored runner without visiting the empty-state picker', async () => {
@@ -708,6 +735,48 @@ describe('exact workspace commit plans', () => {
 });
 
 describe('useSessionCommitPlan application progress', () => {
+    it('reopens the existing Session draft with the hook failure and local recipient', async () => {
+        const sessionId = 'ask-session-after-hook-failure';
+        const text = 'My pending question';
+        const hookOutput = 'The fixture rejected the commit';
+        const onOpenComposer = vi.fn();
+        const proposal = savedResult(1, 'unknown');
+        const failed = ScmDiffSummaryResultSchema.parse({ ...proposal, application: {
+            ...proposal.application, status: 'failed', reason: 'hook_failed',
+            steps: [{ groupId: 'g1', state: 'not_published', error: hookOutput }],
+        } });
+        const { home, latest } = await mountProposal(sessionId, failed, onOpenComposer);
+        const scope = latest.current?.binding.scope;
+        if (!scope) throw new Error('Expected the commit proposal to be bound to the Session Home');
+        const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+        const { getSessionComposerDraftSnapshot, writeExistingSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+        const { useSessionRecipientState } = await import('@/components/sessions/agentInput/routing/useSessionRecipientState');
+        await prepareSessionDraftPersistenceStorage();
+        writeExistingSessionDraft({ scope, sessionId, patch: { text,
+            routing: { recipient: { mode: 'manual', recipient: { kind: 'execution_run', runId: 'previous-run' } } },
+            sessionMessaging: { kind: 'ask', target: { selector: 'manager' } },
+        }, materializationIntent: 'userEdit' });
+        expect(latest.current?.actions.onAskSession).toBeTypeOf('function');
+        await act(async () => latest.current?.actions.onAskSession?.());
+        expect(onOpenComposer).toHaveBeenCalledTimes(1);
+        const draft = getSessionComposerDraftSnapshot(scope, { kind: 'session', sessionId });
+        expect(draft?.composer.text.value).toContain(text + '\n\n');
+        expect(draft?.composer.text.value).toContain(hookOutput);
+
+        const reopened: { routing?: ReturnType<typeof useSessionRecipientState> } = {};
+        function Composer() {
+            const { binding } = useServerCredentialAccountScopeBinding(home.id);
+            reopened.routing = useSessionRecipientState({ targets: [], autoRecipient: null, accountLifetime: binding,
+                draftPersistence: { sessionId, surface: 'mainComposer' } });
+            return null;
+        }
+        await renderScreen(<Composer />);
+        await vi.waitFor(() => expect(reopened.routing).toMatchObject({
+            recipient: null, didManualOverride: true, sessionMessage: null,
+        }));
+    });
+
     it.each(['session', 'workspace'] as const)('observes approved apply progress and Stop revisions in a mounted %s proposal without an active Action request', async host => {
         const proposal = savedProgressResult(1, 'unknown');
         const { application: _application, ...editable } = proposal;

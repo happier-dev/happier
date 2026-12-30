@@ -282,6 +282,7 @@ describe("W18-3 server Prisma tx serialization and Account encryption migration 
             );
             expect(plainInventory.result.runs).toHaveLength(runCount);
             expect(plainInventory.maxConcurrentTxOps).toBe(1);
+            expect(countModelQueries(plainInventory.queries, "AutomationRun", "findMany")).toBe(1);
 
             const migrate = await captureTxPrismaActivity(() =>
                 inTx((tx) => migrateAutomationAccountEncryptionInTx({

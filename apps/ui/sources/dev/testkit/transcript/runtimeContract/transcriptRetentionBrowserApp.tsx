@@ -5,8 +5,9 @@ import { createWebDomScrollObservation } from '@/components/sessions/transcript/
 import { legendListRenderer } from '@/components/sessions/transcript/viewport/shell/renderer/legendListRenderer';
 import { resolveConversationTranscriptListShellFrame, resolveMainTranscriptListShellFrame } from '@/components/sessions/transcript/viewport/shell/transcriptListShellCapabilities';
 import type { TranscriptListShellRef } from '@/components/sessions/transcript/viewport/shell/renderer/types';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
-type Row = Readonly<{ id: string; image?: boolean }>;
+type Row = Readonly<{ id: string; image?: boolean; compact?: boolean }>;
 const lifetime = {};
 const frame = resolveConversationTranscriptListShellFrame({ platformOS: 'web' });
 const Renderer = legendListRenderer.Component<Row>;
@@ -14,7 +15,7 @@ const extractKey = (row: Row) => row.id;
 
 function renderRow({ item }: Readonly<{ item: Row }>) {
     return <div data-testid={`message-${item.id}`} style={{ padding: '4px 24px', fontSize: 16, lineHeight: '24px' }}>
-        {item.id} {'Three herbs share one central clock. Each bed gets morning sun. Rosemary, thyme and mint keep their own labels. '.repeat(item.id === 'note-16' ? 20 : 1)}
+        {item.id} {'Three herbs share one central clock. Each bed gets morning sun. Rosemary, thyme and mint keep their own labels. '.repeat(item.id === 'note-16' && !item.compact ? 20 : 1)}
         {item.image ? <img src="/delayed-image.svg" style={{ width: '100%', display: 'block' }} /> : null}
     </div>;
 }
@@ -38,11 +39,26 @@ function App() {
                 ...current.map(row => row.id === imageRow ? { ...row, image: true } : row),
                 ...Array.from({ length: 6 }, (_, i) => ({ id: `new-note-${i + 6}` })),
             ])}>Notes and image</button>
+            {location.search === '?return-regression' ? <>
+                <button data-testid="shorten-thread" onClick={() => setRows([
+                    { id: 'note-15' }, { id: 'note-16', compact: true },
+                ])}>Shorten thread</button>
+                <button data-testid="delete-reading-note" onClick={() => setRows(rows.filter(row => row.id !== 'note-16'))}>
+                    Delete reading note
+                </button>
+                {rows.some(row => row.id === 'note-16') ? null : (
+                    <button data-testid="restore-reading-note" onClick={() => setRows([
+                        ...rows.slice(0, 16), { id: 'note-16' }, ...rows.slice(16),
+                    ])}>Restore reading note</button>
+                )}
+            </> : null}
             <input data-testid="image-row" value={imageRow} onChange={event => setImageRow(event.target.value)} />
         </div>
         {!home ? <div data-testid="thread" style={{ height: 321, display: participants ? 'none' : 'flex' }}>
-            <Renderer data={rows} dataKey="discussion:browser-retention" viewportRetention={lifetime}
-                frame={frame} keyExtractor={extractKey} renderItem={renderRow} webDomObservation={observation} />
+            <PluginSurfaceFocusEligibilityProvider active={!participants}>
+                <Renderer data={rows} dataKey="discussion:browser-retention" viewportRetention={lifetime}
+                    frame={frame} keyExtractor={extractKey} renderItem={renderRow} webDomObservation={observation} />
+            </PluginSurfaceFocusEligibilityProvider>
         </div> : null}
         <textarea data-testid="draft" defaultValue="Keep this unsent draft" />
     </div>;

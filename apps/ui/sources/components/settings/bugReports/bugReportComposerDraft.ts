@@ -30,7 +30,6 @@ export function buildBugReportComposerDraftInput(input: {
     deploymentType: BugReportDeploymentType;
     includeDiagnostics: boolean;
     diagnosticsKinds?: string[];
-    acceptedPrivacyNotice: boolean;
 }): BugReportComposerSubmissionInput {
     return {
         title: input.title,
@@ -53,7 +52,8 @@ export function buildBugReportComposerDraftInput(input: {
         },
         includeDiagnostics: input.includeDiagnostics,
         diagnosticsKinds: Array.isArray(input.diagnosticsKinds) ? input.diagnosticsKinds : undefined,
-        acceptedPrivacyNotice: input.acceptedPrivacyNotice,
+        // The legacy Action input still carries this field before approval.
+        acceptedPrivacyNotice: false,
     };
 }
 

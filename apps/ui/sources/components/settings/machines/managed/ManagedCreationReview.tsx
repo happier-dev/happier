@@ -17,7 +17,7 @@ import { t } from '@/text';
 import { machineSetupItemPresentation } from './machineSetupItems';
 import { describeMachineSetup, machineSetupItemReadRow } from './MachineSetupSection';
 import { MachineSetupChangeGroupRow } from './MachineSetupChangeGroupRow';
-import { machineSetupScriptCommandLines } from './machineSetupReviewChanges';
+import { machineSetupScriptCommandLines, machineSetupToolchainFileLines } from './machineSetupReviewChanges';
 import { MachineSetupReviewFooter } from './MachineSetupPlanReview';
 import { readMachineSetupRecipeInputState } from './machineSetupRecipeInputsModel';
 
@@ -50,7 +50,7 @@ function ManagedCreationReview(props: ManagedCreationReviewProps & CustomModalIn
     const apps = items.filter(item => item.kind === 'app');
     const target = React.useMemo(() => props.scope ? { scope: props.scope, machine: null } : null, [props.scope]);
     const recipeOptions = useMachineSetupRecipeOptions(target, { presented: recipes.length > 0 });
-    const offers = recipeOptions.state.status === 'ready' ? recipeOptions.state.options : null;
+    const offers = recipeOptions.offers;
     const footer = React.useMemo(() => (
         <MachineSetupReviewFooter onCancel={onClose} cancelTestID="managed-config.review.cancel"
             primary={{ label: props.confirmLabel, testID: 'managed-config.review.confirm', disabled: !inputsValid,
@@ -67,17 +67,20 @@ function ManagedCreationReview(props: ManagedCreationReviewProps & CustomModalIn
     }), [footer, props.name]);
     useModalCardChrome(props.setChrome, chrome);
     const row = (item: (typeof items)[number]) => {
-        const read = machineSetupItemReadRow(item, machineSetupItemPresentation(item, offers));
-        return <Item key={`${item.kind}:${read.title}`} {...read} subtitleLines={0} mode="info" showChevron={false} />;
+        const presented = machineSetupItemPresentation(item, offers);
+        const read = machineSetupItemReadRow(item, presented);
+        return <Item key={`${item.kind}:${presented.title}`} {...read} subtitleLines={0} mode="info" showChevron={false} />;
     };
-    // The setup script is what the person approves to run: its exact lines, through the review's Custom commands row.
-    const setupFacts = describeMachineSetup(props.setup).filter(fact => fact.id !== 'setup-items' && fact.id !== 'setup-script');
+    const setupFacts = describeMachineSetup(props.setup).filter(fact =>
+        fact.id !== 'setup-items' && fact.id !== 'setup-script' && fact.id !== 'setup-toolchain');
     const commandLines = machineSetupScriptCommandLines(props.setup.scripts);
+    const toolchainLines = machineSetupToolchainFileLines(props.setup.toolchain);
+    const setupExtras = setupFacts.length + (commandLines.length ? 1 : 0) + toolchainLines.length;
     const recipesOf = (kind: 'setupRecipe' | 'softwareRecipe') => recipes.filter(item => item.kind === kind).length;
     // The headline counts read as quiet facts above the sections (lab `q/review` Summary), not as a row of their own.
     // Each count names what it counts ("Setup · 2 items"), never a bare number (F11).
     const summary: FactStripFact[] = ([
-        ['machinePresets.setup.tab.recipesSetup', recipesOf('setupRecipe') + setupFacts.length + (commandLines.length ? 1 : 0)],
+        ['machinePresets.setup.tab.recipesSetup', recipesOf('setupRecipe') + setupExtras],
         ['machinePresets.setup.tab.recipesSoftware', recipesOf('softwareRecipe')],
         ['machinePresets.setup.tab.recipesApps', apps.length],
     ] as const).flatMap(([label, count]) => count > 0
@@ -95,9 +98,11 @@ function ManagedCreationReview(props: ManagedCreationReviewProps & CustomModalIn
                 <Item testID="managed-config.review.server" icon={props.server.mark} title={props.server.title} subtitle={props.server.spec}
                     subtitleLines={0} mode="info" showChevron={false} />
             </ItemGroup>
-            {recipes.length || setupFacts.length || commandLines.length ? <ItemGroup title={t('managedMachines.creationReview.setupAndSoftware')}
+            {recipes.length || setupExtras ? <ItemGroup title={t('managedMachines.creationReview.setupAndSoftware')}
                 description={t('managedMachines.creationReview.fromPresetInOrder', { preset: props.preset.name, revision: props.preset.revision })}>
                 {recipes.map(row)}
+                {toolchainLines.length ? <MachineSetupChangeGroupRow testID="managed-config.review.files" targetCount={0} nameOf={String}
+                    group={{ kind: 'files', lines: toolchainLines, added: toolchainLines.length, removed: 0 }} /> : null}
                 {setupFacts.map(fact => <Item key={fact.id} title={fact.label} subtitle={fact.value} subtitleLines={0} mode="info" showChevron={false} />)}
                 {commandLines.length ? <MachineSetupChangeGroupRow testID="managed-config.review.script" targetCount={0} nameOf={String}
                     group={{ kind: 'commands', lines: commandLines, added: commandLines.length, removed: 0 }} /> : null}

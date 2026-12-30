@@ -1,5 +1,6 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { normalizePatchInputRecord } from '@happier-dev/protocol/tools/v2';
 import type { ToolCall } from "@happier-dev/session-core/messages";
 import { createPartialStorageModuleMock } from '@/dev/testkit/mocks/storage';
 import { renderScreen } from '@/dev/testkit';
@@ -28,7 +29,6 @@ installFileOpsRendererCommonModuleMocks({
                 getState: () => ({
                     upsertWorkspaceReviewCommentDraft: () => undefined,
                     deleteWorkspaceReviewCommentDraft: () => undefined,
-                    clearWorkspaceReviewCommentDrafts: () => undefined,
                 }),
             },
         }),
@@ -133,6 +133,32 @@ describe('PatchView', () => {
         expect(renderedText).toContain('Deleted');
     });
 
+    it.each<{ scenario: string; outcome: Partial<ToolCall>; deleted: boolean }>([
+        { scenario: 'awaiting approval', outcome: { state: 'running', permission: { id: 'approval-1', status: 'pending' } }, deleted: false },
+        { scenario: 'denied', outcome: { permission: { id: 'approval-1', status: 'denied' }, result: { applied: true } }, deleted: false },
+        { scenario: 'failed', outcome: { state: 'error', result: { applied: true, error: 'Could not apply patch' } }, deleted: false },
+        { scenario: 'completed without applying', outcome: { result: { applied: false } }, deleted: false },
+        { scenario: 'completed without an applied flag', outcome: { result: { type: 'fileChange', status: 'completed' } }, deleted: true },
+    ])('only reports an executed deletion when $scenario', async ({ outcome, deleted }) => {
+        const tool = {
+            ...makeCompletedTool('Patch', {
+                changes: { 'file.txt': { type: 'delete', delete: { content: 'old text' } } },
+            }, null),
+            ...outcome,
+        };
+        const { projectPatchDisplayText } = await import('./PatchView');
+
+        for (const detailLevel of ['summary', 'full'] as const) {
+            const screen = await renderView(tool, detailLevel);
+            const renderedText = normalizedHostText(screen.tree);
+            expect.soft(renderedText.includes('Deleted'), detailLevel).toBe(deleted);
+            expect.soft(renderedText).not.toContain('Applied');
+        }
+        const projectedIds = projectPatchDisplayText(tool, null).map((block) => block.id);
+        expect(projectedIds.includes('tool-patch-deleted')).toBe(deleted);
+        expect(projectedIds).not.toContain('tool-patch-applied');
+    });
+
     it('renders a compact diff list from Codex fileChange diffs in summary mode', async () => {
         codeLinesSpy.mockClear();
         syntaxHookSpy.mockClear();
@@ -169,6 +195,32 @@ describe('PatchView', () => {
 
         expect(getUniqueCodeLinesViews()).toHaveLength(1);
         expect(syntaxHookSpy).toHaveBeenCalledWith('src/app.ts');
+    });
+
+    it('renders both files when a patch removes a SQL comment that looks like a header', async () => {
+        const input = {
+            patch: ['*** Begin Patch', '*** Update File: query.sql', '@@',
+                '--- obsolete comment', '+SELECT 1;', '*** Update File: other.txt', '@@',
+                '-old', '+new', '*** End Patch'].join('\n'),
+        };
+        const screen = await renderView(makeCompletedTool('Patch', input, { applied: true }), 'summary');
+        const text = normalizedHostText(screen.tree);
+        expect.soft(text).toContain('query.sql');
+        expect.soft(text).toContain('other.txt');
+        expect(text.match(/\+1 -1/g)).toHaveLength(2);
+    });
+
+    it('counts full additions and deletions after the transcript input has been normalized', async () => {
+        const input = normalizePatchInputRecord({ changes: [
+            { path: 'added.txt', kind: { type: 'add' }, diff: 'first added line\nsecond added line' },
+            { path: 'removed.txt', kind: { type: 'delete' }, diff: 'first removed line\nsecond removed line' },
+        ] });
+        const screen = await renderView(makeCompletedTool('Patch', input, { applied: true }), 'summary');
+        const text = normalizedHostText(screen.tree);
+        expect(text).toContain('added.txt');
+        expect(text).toContain('removed.txt');
+        expect(text).toContain('+2 -0');
+        expect(text).toContain('+0 -2');
     });
 
     it('renders a diff preview when detailLevel=full', async () => {

@@ -5,6 +5,7 @@ import type {
   SessionProviderBindingMetadataV1,
 } from '@happier-dev/protocol';
 
+import type { StoredCredentials } from '@/persistence';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import { resolvePluginCommandProjection, type PluginCommandProjection } from '@/cli/pluginCommandProjection';
 import {
@@ -42,6 +43,8 @@ export type CommandContext = Readonly<{
   rawArgv: string[];
   terminalRuntime: TerminalRuntimeFlags | null;
   signal?: AbortSignal;
+  /** First message from the implicit Session command's root --prompt flag. */
+  rootPrompt?: import('./providerSessionArgPartition').RootPrompt;
   /**
    * Invocation-local authentication and settled Settings used to choose an implicit Agent. A
    * session host fills only the credentials and Machine its daemon admitted for the Session.
@@ -171,7 +174,11 @@ let dynamicPluginCommandTmuxEntries: readonly Readonly<{
   mode: 'inherit' | 'required' | 'forbidden';
   available: boolean;
 }>[] = Object.freeze([]);
-let mergedAgentCommandRegistryPromise: Promise<ResolvedContributionRegistry> | null = null;
+type ForegroundAgentRegistry = ResolvedContributionRegistry & Readonly<{
+  foregroundCredentialRefusal?: 'stored_session' | 'api_token';
+}>;
+
+let mergedAgentCommandRegistryPromise: Promise<ForegroundAgentRegistry> | null = null;
 let mergedAgentCommandRegistryRoot: string | undefined;
 
 export function listRegisteredCommandSurfaceEntries(): readonly CommandSurfaceDescriptorInput[] {
@@ -187,7 +194,8 @@ export function listRegisteredCommandSurfaceEntries(): readonly CommandSurfaceDe
   ]);
 }
 
-type AgentCommandCatalog = Pick<ResolvedContributionRegistry, 'agentDefinitionsById' | 'catalogEntriesById' | 'pluginEnablementById'>;
+type AgentCommandCatalog = Pick<ResolvedContributionRegistry, 'agentDefinitionsById' | 'catalogEntriesById' | 'pluginEnablementById'
+  | 'unavailableAgentPluginsByBackendId'>;
 
 function syncAgentCommandRegistryFromCatalogSnapshot(registry: AgentCommandCatalog): void {
   for (const key of dynamicAgentCommandKeys) {
@@ -403,8 +411,7 @@ export async function resolveCommandCompletionCandidates(
 
   // `actions invoke` is intentionally a dynamic generic workflow, not a
   // friendly command path. Once its exact Action id is known, completion uses
-  // the same published definition and field compiler as execution rather than
-  // introducing a second command registry or a plugin-only flag grammar.
+  // the same caller fields and transport syntax as execution.
   if (
     completion && options.resolveDynamicActionDefinition
     && committed[0] === 'actions'
@@ -412,37 +419,25 @@ export async function resolveCommandCompletionCandidates(
     && typeof committed[2] === 'string'
   ) {
     try {
-      const definition = await options.resolveDynamicActionDefinition(committed[2], committed);
-      if (definition) {
-        const { compileActionCliFieldsFromJsonSchema } = await import('@/cli/actions/fieldCompiler');
-        const target = {
-          fields: compileActionCliFieldsFromJsonSchema({
-            jsonSchema: definition.inputSchema,
-            hints: definition.inputHints ?? undefined,
-            reservedFlags: ['--machine-id', '--request-id', '--server-id'],
-          }),
-          positionals: Object.freeze([]),
+      const { resolveInvokeCompletionTarget } = await import('@/cli/commands/actions');
+      const resolved = await resolveInvokeCompletionTarget(committed[2], committed, options.resolveDynamicActionDefinition);
+      if (resolved) {
+        const input = {
+          target: resolved.target,
+          committed: committed.slice(3),
+          prefix,
+          cliOwnedFlags: resolved.cliOwnedFlags,
         };
-        const inputWords = committed.slice(3);
         const invokeCandidates = options.resolveDynamicOptions
           ? await completion.resolveActionCliInputCompletionCandidatesWithDynamicOptions({
-              target,
-              actionId: definition.id,
-              committed: inputWords,
-              prefix,
+              ...input,
+              actionId: resolved.actionId,
               resolveDynamicOptions: options.resolveDynamicOptions,
-              cliOwnedFlags: {
-                valueFlags: ['--server-id', '--machine-id', '--request-id'],
-              },
             })
-          : completion.resolveActionCliInputCompletionCandidates({
-              target,
-              committed: inputWords,
-              prefix,
-            });
+          : completion.resolveActionCliInputCompletionCandidates(input);
         for (const candidate of invokeCandidates) candidates.add(candidate);
-        if (!inputWords.includes('--')) {
-          for (const flag of ['--server-id', '--machine-id', '--request-id']) {
+        if (!input.committed.includes('--')) {
+          for (const flag of resolved.transportFlags) {
             if (prefix === '' || flag.startsWith(prefix)) candidates.add(flag);
           }
         }
@@ -487,7 +482,9 @@ export async function resolveCommandCompletionCandidates(
   return Object.freeze([...candidates].sort());
 }
 
-export function resolvePluginCommandTmuxMode(args: readonly string[]): 'inherit' | 'required' | 'forbidden' | null {
+export function resolvePluginCommandTmux(args: readonly string[]): Readonly<
+  { mode: 'inherit' | 'required'; path: readonly string[] } | { mode: 'forbidden' }
+> | null {
   const path: string[] = [];
   for (const token of args) {
     // Plugin command declarations own a fixed path and expose Action input as
@@ -500,8 +497,9 @@ export function resolvePluginCommandTmuxMode(args: readonly string[]): 'inherit'
     && entry.path.every((segment, index) => path[index] === segment)
   ));
   if (exact.length === 0) return null;
-  if (exact.length !== 1 || !exact[0]!.available) return 'forbidden';
-  return exact[0]!.mode;
+  const entry = exact[0]!;
+  if (exact.length !== 1 || !entry.available || entry.mode === 'forbidden') return { mode: 'forbidden' };
+  return { mode: entry.mode, path: entry.path };
 }
 
 registerActionCliRoots();
@@ -548,10 +546,51 @@ export async function loadAdmittedRunnerAgentCommandCatalog(bootstrapFilePath: s
   return catalog;
 }
 
+async function resolveBundledAgentCommandBinding(commandRoot: string | undefined) {
+  if (!commandRoot) return undefined;
+  const [
+    { BUNDLED_FIRST_PARTY_PLUGIN_COMMAND_METADATA },
+    { BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS },
+  ] = await Promise.all([
+    import('@/plugins/projection/registry/sources/generatedBundledPluginManifests'),
+    import('@/plugins/projection/registry/sources/generatedBundledPlugins'),
+  ]);
+  const bundledCommands = BUNDLED_FIRST_PARTY_PLUGIN_COMMAND_METADATA.flatMap(plugin =>
+    plugin.agents.filter(agent => agent.cliSubcommand === commandRoot)
+      .map(agent => ({ pluginId: plugin.pluginId, localId: agent.id })));
+  return BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS.find(binding => binding.registrationFamily === 'agents'
+    && bundledCommands.some(command => command.pluginId === binding.identity.pluginId && command.localId === binding.identity.localId));
+}
+
+/** The local declaration supplies command syntax. The daemon owns foreground admission. */
+export async function findBundledAgentCommandForRunningDaemon(commandRoot: string): Promise<CommandDispatchDescriptor | null> {
+  const bundled = await resolveBundledAgentCommandBinding(commandRoot);
+  if (!bundled) return null;
+  const { hasCompatibleDaemonControlPublication } = await import('@/daemon/ownership/evaluateCurrentDaemonOwner');
+  if (!await hasCompatibleDaemonControlPublication()) return null;
+  const { readAgentCatalogSnapshot } = await import('@/agent/catalog/snapshot');
+  const catalog = readAgentCatalogSnapshot({ pluginId: bundled.identity.pluginId });
+  const agent = catalog.agentDefinitionsById.get(bundled.implementationOwnerId);
+  if (!agent?.catalogEntry) return null;
+  const entry = resolveAdmittedAgentCommandMetadata(
+    [{ ...agent.catalogEntry, title: agent.runtimeSpec?.title }],
+    dynamicActionCommandKeys,
+  ).find(candidate => candidate.cliSubcommand === commandRoot);
+  if (!entry?.getCliCommandHandler) return null;
+  const getHandler = entry.getCliCommandHandler;
+  return {
+    id: commandRoot,
+    command: commandRoot,
+    handler: async context => (await getHandler())(context),
+    ...(entry.cliCommandPolicy ? { policy: entry.cliCommandPolicy } : {}),
+  };
+}
+
 export async function ensureMergedAgentCommandRegistryLoaded(params: Readonly<{
   happyHomeDir?: string;
   commandRoot?: string;
-}> = {}): Promise<ResolvedContributionRegistry> {
+  signal?: AbortSignal;
+}> = {}): Promise<ForegroundAgentRegistry> {
   if (mergedAgentCommandRegistryPromise) {
     const pendingRoot = mergedAgentCommandRegistryRoot;
     const registry = await mergedAgentCommandRegistryPromise;
@@ -561,14 +600,12 @@ export async function ensureMergedAgentCommandRegistryLoaded(params: Readonly<{
     const [
       { configuration },
       { resolveMergedContributionRegistry },
-      { BUNDLED_FIRST_PARTY_PLUGIN_COMMAND_METADATA },
-      { BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS },
+      bundledAgent,
       { parseQualifiedPluginContributionKey },
     ] = await Promise.all([
       import('@/configuration'),
       import('@/plugins/projection/registry/createResolvedContributionRegistry'),
-      import('@/plugins/projection/registry/sources/generatedBundledPluginManifests'),
-      import('@/plugins/projection/registry/sources/generatedBundledPlugins'),
+      resolveBundledAgentCommandBinding(params.commandRoot),
       import('@happier-dev/protocol/plugins/contribution-identity'),
     ]);
     // Explicit ephemeral merged snapshot for the standalone CLI command
@@ -576,24 +613,43 @@ export async function ensureMergedAgentCommandRegistryLoaded(params: Readonly<{
     // into any shared registry authority.
     // Bundled command hints carry the manifest's local identity. The registration
     // binding selects the canonical Agent during admission.
-    const bundledCommand = params.commandRoot ? BUNDLED_FIRST_PARTY_PLUGIN_COMMAND_METADATA.flatMap(plugin =>
-      plugin.agents.filter(agent => agent.cliSubcommand === params.commandRoot).map(agent => ({ pluginId: plugin.pluginId, localId: agent.id }))) : [];
-    const agentIdentity = params.commandRoot
-      ? BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS.find(binding => binding.registrationFamily === 'agents'
-        && bundledCommand.some(command => command.pluginId === binding.identity.pluginId && command.localId === binding.identity.localId))?.identity
-        ?? parseQualifiedPluginContributionKey(params.commandRoot) ?? undefined
-      : undefined;
-    let registry = await resolveMergedContributionRegistry({ happyHomeDir: params.happyHomeDir ?? configuration.happyHomeDir,
-      ...(agentIdentity ? { agentIdentity } : {}),
-    });
+    const agentIdentity = bundledAgent?.identity
+      ?? (params.commandRoot ? parseQualifiedPluginContributionKey(params.commandRoot) ?? undefined : undefined);
+    // Keep exact and fallback discovery on the same invocation sign-in. Only the
+    // standalone CLI owns this read; daemon and Action census callers keep theirs.
+    let credentials: Promise<StoredCredentials | null> | undefined;
+    const readCredentials = () => credentials ??= (async () => {
+      const { readStoredCredentials } = await import('@/persistence');
+      const current = await readStoredCredentials();
+      if (!current?.refreshCredential) return current;
+      const { renewCredentialForActionInvocation } = await import('@/auth/refreshStoredCredentials');
+      return await renewCredentialForActionInvocation(configuration.activeServerId, current, { signal: params.signal });
+    })();
+    const registryInput = { happyHomeDir: params.happyHomeDir ?? configuration.happyHomeDir,
+      accountStorageDependencies: { readCredentials }, signal: params.signal };
+    let registry = await resolveMergedContributionRegistry({ ...registryInput, agentIdentity });
     if (agentIdentity && registry) {
       // Generated paths select demand, never executable rights. The selected
       // manifest still goes through the ordinary admission and Agent projector.
       syncAgentCommandRegistryFromCatalogSnapshot(registry);
       if (params.commandRoot && isAgentCliCommandRoot(params.commandRoot)) return registry;
+      const selected = bundledAgent && registry.pluginEnablementById?.[bundledAgent.identity.pluginId];
+      const cause = selected?.unavailableCause;
+      // Other Action refusals can also return 403. Only Home's explicit
+      // invalid-bearer response settles the foreground sign-in here.
+      if (selected?.unavailableCode === 'plugin_account_census_failed' && cause?.httpStatus === 401 && cause.errorCode === 'invalid_token') {
+        const used = await credentials;
+        if (used?.credentialProvenance === 'api_token') return { ...registry, foregroundCredentialRefusal: 'api_token' as const };
+        if (used?.credentialProvenance === 'stored_session' && !used.requesterSessionCredentialScope) {
+          const { readRestrictedMachineCredentialScope } = await import('@/auth/restrictedMachineCredentialScope');
+          if (readRestrictedMachineCredentialScope(used.token) === undefined) {
+            return { ...registry, foregroundCredentialRefusal: 'stored_session' as const };
+          }
+        }
+      }
       // A qualified command spelling is only a selection hint. If no admitted
       // Agent owns it, preserve ordinary Action/plugin-command discovery.
-      registry = await resolveMergedContributionRegistry({ happyHomeDir: params.happyHomeDir ?? configuration.happyHomeDir });
+      registry = await resolveMergedContributionRegistry(registryInput);
     }
     // Some command-registry harnesses intentionally replace only the Agent catalog boundary.
     // Production always resolves the merged snapshot; absent snapshots cannot admit plugin roots.

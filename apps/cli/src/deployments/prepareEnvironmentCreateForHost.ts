@@ -1,3 +1,4 @@
+import { expectedDeploymentContentOwner } from './deploymentContentOwner';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { storedDeploymentCodeDefinitionV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { projectDeploymentPreviewReferenceV1 } from '@happier-dev/protocol/deployments/deploymentPreviewReferenceV1';
@@ -9,7 +10,7 @@ import type { ActionExecutorContext, DeploymentTargetLinkHeaderV1 } from '@happi
 import type { DeploymentEnvironmentCreateIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { DeploymentTargetLinkProviderContentV1Schema,
     type DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
-import type { DeploymentPreviewProvenanceV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
+import { readDeploymentManagedPreviewRuntimeV1, type DeploymentPreviewProvenanceV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { DeploymentEnvironmentContentV1Schema, createOwnServerEnvironmentConfigurationV1, DeploymentOwnServerTargetLinkContentV1Schema,
@@ -24,6 +25,7 @@ import { normalizeStoredComposeDefinitionInput } from '@/workspaces/projectSetup
 import type { createPrepareEnvironmentContentForHost } from './prepareEnvironmentContentForHost';
 import { newProjectSourceIdV1 } from '@happier-dev/protocol/projects/sources/projectSourceIdentityV1';
 import { createDeploymentArtifactForHost, prepareDeploymentEnvironmentId } from './createArtifactForHost';
+import { createDeploymentTeamPublisher } from './teamPublisherForHost';
 import { projectDeploymentException, projectDeploymentFailure } from './deploymentFailure';
 import type { EnvironmentCreateCopyResolution } from './resolveEnvironmentCreateCopyForHost';
 import { deriveDeploymentEnvironmentCreateCommitmentV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -45,6 +47,7 @@ export { resolveEnvironmentCreateCopyForHost, type EnvironmentCreateCopyResoluti
 
 export type EnvironmentCreateRequest = Readonly<{ input: DeploymentEnvironmentCreateIntentInputV1; context: ActionExecutorContext;
     projectOwner: ProjectSourceOwnerV1; copy?: EnvironmentCreateCopyResolution;
+    teamCustodian?: StoredCredentials;
     telemetry?: import('@happier-dev/protocol/deployments/deploymentTelemetryV1').DeploymentTelemetryCapabilitiesV1;
     admittedPreview?: EnvironmentCreatePreviewResolution;
     /** Captured on the target host, never an operand of the public create Action. */
@@ -62,6 +65,7 @@ export type EnvironmentCreateHost = Readonly<{
 export type EnvironmentCreatePreviewResolution = Readonly<{
     input: DeploymentEnvironmentCreateIntentInputV1; provenance?: DeploymentPreviewProvenanceV1;
     templateEnvironmentName?: string;
+    templateEnvironmentOwner?: import('@happier-dev/protocol/artifacts/artifactOwnerV1').ArtifactOwnerV1;
     fork?: boolean;
     /** The Team computers a person already sent the template's secrets to; a fork gets none of either. */
     confirmedSecretRecipients?: DeploymentEnvironmentContentV1['confirmedSecretRecipients'];
@@ -95,8 +99,11 @@ export async function resolveEnvironmentCreatePreviewForHost(
             projectSourceId: input.projectSourceId }, { readTemplate: async () => template });
         const runtime = template.targetLinks.find(link => link.id === preview.runtimeTargetLinkId);
         if (!runtime || runtime.environmentId !== template.environment.id || runtime.role !== 'runtime') return refuse('target_mismatch');
-        if (template.content.definition.kind !== 'repository' || runtime.source.kind !== 'host'
-            || runtime.source.id !== 'own-server' || runtime.targetKind !== 'ownServer') return refuse('unsupported_action');
+        const placement = readDeploymentManagedPreviewRuntimeV1(runtime);
+        if (template.content.definition.kind !== 'repository' || !placement) return refuse('unsupported_action');
+        if (placement === 'vercel' && (admission.fork || input.previewCompanionOfEnvironmentId
+            || template.content.previewTemplate!.domain || template.content.previewTemplate!.data.some(selection => selection.kind === 'template')))
+            return refuse('unsupported_action');
         if (admission.fork && (input.protection !== 'nonProduction' || input.purpose !== 'preview' || input.copyFrom))
             return refuse('deployment_access_denied');
         const confirmed = !admission.fork && template.content.confirmedSecretRecipients
@@ -128,7 +135,7 @@ export async function resolveEnvironmentCreatePreviewForHost(
             name: `pr-${preview.provenance.pullRequestNumber}`, definition: { ...template.content.definition, ref: preview.headSha },
             existingTemplate: template.content.template, selections: nativeSelections, context, explicitBindings,
         }, host) : undefined;
-        const nativeTemplate = native ?? (explicitBindings.length ? {
+        const nativeTemplate = native ?? (placement === 'ownServer' && explicitBindings.length ? {
             name: `pr-${preview.provenance.pullRequestNumber}`, definition: { ...template.content.definition, ref: preview.headSha },
             data: [], preparations: [], selections: [], explicitBindings,
         } : undefined);
@@ -147,9 +154,11 @@ export async function resolveEnvironmentCreatePreviewForHost(
         const dataTargetLinks: NonNullable<EnvironmentCreatePreviewResolution['dataTargetLinks']>[number][] = [];
         if (managedTargetLinks.length > 0) {
             const artifacts = host.accountArtifacts ?? createCredentialedAccountArtifactStore(host.credentials);
+            const contentOwner = context.authority === 'account_automation'
+                ? expectedDeploymentContentOwner(context, template.environment.owner) : preview.templateOwner;
             const readArtifacts = await Promise.all(managedTargetLinks.map(targetLink =>
                 runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read(targetLink.contentArtifactId, {
-                    signal: context.signal, prepareRecipients: false, includeSharedAudience: false, ...expectedOwner,
+                    signal: context.signal, prepareRecipients: false, includeSharedAudience: false, expectedOwner: contentOwner,
                     allowHostedDeploymentRead: context.authority !== 'account_automation',
                     authorizationHeaders: async transport => {
                         const headers = await host.resolveRequestHeaders(context, 'deployments.environments.create', transport);
@@ -170,10 +179,12 @@ export async function resolveEnvironmentCreatePreviewForHost(
             definition: { from: 'repository', ref: preview.headSha,
                 ...(template.content.definition.compose === undefined ? {} : { compose: template.content.definition.compose }),
                 ...(template.content.definition.railpack === undefined ? {} : { railpack: template.content.definition.railpack }) },
-            firstTargetLink: { machines: runtime.members.map(member => ({ machineId: member.machineId, installationId: member.installationId })) },
+            firstTargetLink: placement === 'ownServer'
+                ? { machines: runtime.members.map(member => ({ machineId: member.machineId, installationId: member.installationId })) } : undefined,
             controllerMachineId,
             ...(template.environment.buildMachineId === undefined ? {} : { buildMachineId: template.environment.buildMachineId }) },
-            provenance: preview.provenance, templateEnvironmentName: template.content.name, fork: admission.fork, dataTargetLinks, ...confirmed,
+            provenance: preview.provenance, templateEnvironmentName: template.content.name, templateEnvironmentOwner: template.environment.owner,
+            fork: admission.fork, dataTargetLinks, ...confirmed,
             ...(template.content.previewTemplate!.domain ? { domain: template.content.previewTemplate!.domain } : {}),
             ...(nativeTemplate ? { nativeTemplate } : {}) };
     } catch (error) {
@@ -184,14 +195,14 @@ export async function resolveEnvironmentCreatePreviewForHost(
 /** Called once by Action preparation after defaults resolve, never by the prepared storage carrier. */
 export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHost) {
     const artifacts = host.accountArtifacts ?? createCredentialedAccountArtifactStore(host.credentials);
-    return async ({ input, context, projectOwner, copy, nativeOrigin, admittedPreview, telemetry }: EnvironmentCreateRequest,
+    return async ({ input, context, projectOwner, copy, nativeOrigin, admittedPreview, telemetry, teamCustodian }: EnvironmentCreateRequest,
         _commitDefinitionForReview = false,
     ): Promise<Readonly<{ content: DeploymentEnvironmentContentV1; definitionCommitment: string;
         publish(context: ActionExecutorContext): Promise<DeploymentEnvironmentCreateInputV1 | ActionExecuteFailure> }> | ActionExecuteFailure> => {
         const projectFailure = (error: unknown, signal: AbortSignal | undefined) => {
             if (!signal?.aborted && (error instanceof ArtifactEncryptionMaterialUnavailableError
                 || error instanceof Error && 'code' in error && error.code === 'account_storage_currentness_unavailable')) {
-                return projectDeploymentFailure('client_required', error);
+                return projectDeploymentFailure(teamCustodian ? 'deployment_create_machine_encryption_unavailable' : 'client_required', error);
             }
             return projectDeploymentException(error, { signal });
         };
@@ -225,6 +236,9 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
             const definition = input.definition.from === 'folder' || input.definition.from === 'repository'
                 ? storedDeploymentCodeDefinitionV1(input.definition)
                 : await normalizeStoredComposeDefinitionInput(input.definition, targetLinkContent.nativeOrigin);
+            const healthObserverMachineId = input.firstTargetLink && input.healthObserverMachineId
+                && input.firstTargetLink.machines.every(machine => machine.machineId !== input.healthObserverMachineId)
+                ? input.healthObserverMachineId : undefined;
             const content = DeploymentEnvironmentContentV1Schema.parse({ name: input.name,
                 retainPreviousDeployments: input.retainPreviousDeployments, definition, bindings: [],
                 ...(input.intendedPlatform ? { intendedPlatform: input.intendedPlatform } : {}),
@@ -232,30 +246,36 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
                 ownServer: preview.nativeTemplate?.serviceExports ? { ...createOwnServerEnvironmentConfigurationV1(),
                     serviceExports: preview.nativeTemplate.serviceExports }
                     : copy?.content?.ownServer ?? createOwnServerEnvironmentConfigurationV1(),
+                ...(healthObserverMachineId ? { healthObserverMachineId } : {}),
                 ...(preview.nativeTemplate ? { template: preview.nativeTemplate.template } : {}),
+                ...(copy?.copyPlan?.restores?.length ? { pendingCopyRestores: copy.copyPlan.restores } : {}),
                 ...(preview.provenance === undefined ? {} : { previewProvenance: preview.provenance,
                     ...(preview.confirmedSecretRecipients ? { confirmedSecretRecipients: preview.confirmedSecretRecipients } : {}),
                     ...(preview.sourceEnrollment ? { previewSourceEnrollment: preview.sourceEnrollment } : {}),
                     ...(input.preview?.templateOwner ? { previewTemplateOwner: input.preview.templateOwner } : {}),
                     ...(context.executionRunWorkflowRunId ? { previewCreationRunId: context.executionRunWorkflowRunId } : {}) }) });
             const requester = readRequesterAccountActionTransportContext(context.externalActionExecutionAuthorization);
-            const credentials = context.externalActionExecutionAuthorization ? requester?.credentials : host.credentials;
-            const accountId = requester?.authorization.binding.accountId ?? (credentials && readAccountIdFromToken(credentials.token));
+            const binding = context.externalActionExecutionAuthorization?.binding;
+            const credentials = teamCustodian ?? (binding ? requester?.credentials : host.credentials);
+            const accountId = binding?.accountId ?? (credentials && readAccountIdFromToken(credentials.token));
             if (!credentials || !accountId) return { ok: false, errorCode: 'client_required', error: 'client_required' };
-            const authorizationHeaders = await host.resolveRequestHeaders(context, 'deployments.environments.create',
+            const authorizationHeaders = teamCustodian ? undefined : await host.resolveRequestHeaders(context, 'deployments.environments.create',
                 { method: 'GET', path: '/v1/account/encryption/currentness' });
-            if (!authorizationHeaders) return { ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' };
+            if (!teamCustodian && !authorizationHeaders) return projectDeploymentFailure('action_forbidden');
             // Identity borrows the live push-maintained observation for own-Account Bearer reads (0 HTTP);
             // signed Action headers still read fresh HTTP, and Home enforces live authority on publish().
             const storage = await resolveCliAccountContentStorageContext({ credentials, serverBaseUrl: host.serverHttpBaseUrl,
-                authorizationHeaders, signal: context.signal, usage: 'identity', predecessor: 'read' });
+                authorizationHeaders: authorizationHeaders ?? undefined, signal: context.signal, usage: 'identity', predecessor: 'read' });
             const { mode, material } = storage;
+            const team = teamCustodian && createDeploymentTeamPublisher(context, projectOwner, teamCustodian, mode);
             if (material?.type === 'contentRoot') {
+                if (teamCustodian) return { ...projectDeploymentFailure('deployment_create_requires_machine_owner_fresh_create'), effectAttempted: false };
                 return { ok: false, errorCode: 'rotation_requires_fresh_create', effectAttempted: false,
                     error: `Create Environment "${input.name}" from a client that holds the original Account key.`,
                     details: { environmentName: input.name } };
             }
-            const { mode: _presentationMode, ...resolvedInput } = input;
+            // Admission already checked expectedOwner. Commit the resolved Project owner below.
+            const { mode: _presentationMode, expectedOwner: _expectedOwner, ...resolvedInput } = input;
             // Keep create equality across rotations when the original key is held locally.
             const definitionCommitment = deriveDeploymentEnvironmentCreateCommitmentV1({ accountId, mode,
                 material, intent: projectNativeJsonValueForTransport({ input: resolvedInput,
@@ -263,6 +283,10 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
             const previewDataLinks = preview.dataTargetLinks ?? [];
             const preparedEnvironmentId = prepareDeploymentEnvironmentId(context);
             const secretAnchor = createEnvironmentSecretAnchorForHost({ credentials, mode, owner: projectOwner, environmentId: preparedEnvironmentId });
+            if (teamCustodian && mode === 'e2ee' && !secretAnchor) {
+                return { ...projectDeploymentFailure('deployment_create_machine_encryption_unavailable'), effectAttempted: false };
+            }
+            // This store only publishes the new Team items. Existing items still use the requester's scoped reader.
             async function publish(context: ActionExecutorContext): Promise<DeploymentEnvironmentCreateInputV1 | ActionExecuteFailure> {
                 try {
                     const createContent = async (kind: typeof DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 | typeof DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
@@ -272,7 +296,7 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
                         const artifactId = binding && deploymentPreparationOperationForActionV1(binding.actionId) === 'create'
                             ? createDeploymentPreparationContentArtifactIdV1(binding, slot) : undefined;
                         const created = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => createDeploymentArtifactForHost({
-                            artifacts, owner: projectOwner, environmentId: preparedEnvironmentId,
+                            artifacts: team?.artifacts ?? artifacts, owner: projectOwner, environmentId: preparedEnvironmentId,
                             projectSourceId: input.projectSourceId ?? newProjectSourceIdV1(preparedEnvironmentId),
                             ...(secretAnchor && kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1
                                 ? { secretMark: environmentSecretMarkV1(secretAnchor, 'target') } : {}),
@@ -280,11 +304,11 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
                                 ...(artifactId === undefined ? {} : { artifactId }),
                                 header: { kind, title: input.name }, body: JSON.stringify(body), signal: context.signal,
                                 beforeWrite: () => host.assertCurrent(context),
-                                authorizationHeaders: async transport => {
+                                ...(team?.content ?? { authorizationHeaders: async (transport) => {
                                     const headers = await host.resolveRequestHeaders(context, 'deployments.environments.create', transport);
                                     if (!headers) throw createActionExecuteFailureError({ ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' });
                                     return headers;
-                                },
+                                } }),
                         } }));
                         return { contentArtifactId: created.artifactId, contentHeaderVersion: created.revision.headerVersion,
                             contentBodyVersion: created.revision.bodyVersion };

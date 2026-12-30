@@ -1,6 +1,8 @@
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { readSessionListRenderableOwnerMetadataView } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
+import { isSessionContentReadable, readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
 import { resolveCanonicalMachineId } from '@/sync/domains/machines/identity/resolveCanonicalMachineId';
 import { storage } from '@/sync/domains/state/storage';
 import {
@@ -42,9 +44,15 @@ export function readRecentSessionMachineIds(sessions: ReadonlyArray<RecentPathSe
 }
 
 /** The folder one Session ran in (its Machine and path), or null for a Happier-private folder or an unresolved one. */
-export function readSessionFolder(session: RecentPathSessionSource, preferProvidedSessionMetadata?: boolean):
-    Readonly<{ machineId: string; path: string; timestamp: number }> | null {
-    const metadata = readRecentSessionMetadata(session);
+export function readSessionFolder(session: RecentPathSessionSource, preferProvidedSessionMetadata?: boolean) {
+    return resolveSessionFolder(session, readRecentSessionMetadata(session), preferProvidedSessionMetadata);
+}
+
+function resolveSessionFolder(
+    session: Pick<RecentPathSessionSource, 'id' | 'serverId' | 'updatedAt' | 'createdAt'>,
+    metadata: ReturnType<typeof readRecentSessionMetadata>,
+    preferProvidedSessionMetadata?: boolean,
+): Readonly<{ machineId: string; path: string; timestamp: number }> | null {
     // A private folder is never a recent folder (it is Happier's, not one the person chose).
     if (!metadata || readSessionDirectoryKind(metadata) === 'managed') return null;
     const reachableTarget = preferProvidedSessionMetadata ? null : readMachineTargetForSession(session.id);
@@ -64,11 +72,15 @@ export function readSessionFolder(session: RecentPathSessionSource, preferProvid
 }
 
 /** Every folder these Sessions ran in, on any Machine, newest first and once each. */
-export function listSessionFolders(sessions: ReadonlyArray<RecentPathSessionSource>):
+export function listSessionFolders(sessions: readonly SessionListRenderableSession[], serverId: string):
     ReadonlyArray<Readonly<{ machineId: string; path: string; timestamp: number }>> {
     const newest = new Map<string, Readonly<{ machineId: string; path: string; timestamp: number }>>();
     for (const session of sessions) {
-        const folder = readSessionFolder(session, false);
+        if (session.metadataUnavailable || !isSessionContentReadable(readSessionContentAvailability(session))
+            || !isSessionAccessOwner(session.access, session.accessLevel)) continue;
+        const { id, updatedAt, createdAt } = session;
+        const folder = resolveSessionFolder({ id, serverId, updatedAt, createdAt },
+            readSessionListRenderableOwnerMetadataView(session), true);
         if (!folder) continue;
         const key = `${folder.machineId}\u0000${folder.path}`;
         const known = newest.get(key);
@@ -92,7 +104,8 @@ function collectRecentFolderTimes(
             timestamps = new Map();
             foldersByMachine.set(folder.machineId, timestamps);
         }
-        if (!timestamps.has(folder.path)) timestamps.set(folder.path, folder.timestamp);
+        const previous = timestamps.get(folder.path);
+        if (previous === undefined || folder.timestamp > previous) timestamps.set(folder.path, folder.timestamp);
     }
     return foldersByMachine;
 }

@@ -2,20 +2,23 @@ import { randomUUID } from 'node:crypto';
 import { runWithScmCommandOperation } from '../commandOperation';
 import { rm, unlink } from 'node:fs/promises';
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
+import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import { ScmComparisonSchema, ScmComparisonSourceSchema, buildScmComparisonIdentity, classifyScmChangePath } from '@happier-dev/protocol/scm/comparison';
 import type { ScmComparison, ScmComparisonFile, ScmComparisonSource, ScmDiffArea, ScmDiffSummaryMetadata } from '@happier-dev/protocol';
 import type { ScmDiffSummaryTurnEvidenceMode } from '@happier-dev/protocol/scm';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import { gitCheckpointAdapter, resolveGitCheckpointBackendContext } from '../checkpoints/gitCheckpointAdapter';
-import { createScmTemporaryIndex, runGitCheckpointCommand } from '../checkpoints/gitCheckpointCommands';
+import { createGitCheckpointTemporaryIndex, createScmTemporaryIndex, GIT_CHECKPOINT_TEMPORARY_INDEX_ARGS, runGitCheckpointCommand } from '../checkpoints/gitCheckpointCommands';
 import { buildRepositoryCheckpointRefs, encodeRepositoryCheckpointScope, parseRepositoryCheckpointRef } from '../checkpoints/refs';
 import { findRepositoryCheckpointTurnEvidenceByReceipt, readRepositoryCheckpointInitialEvidence, readRepositoryCheckpointTurnEvidence } from '../checkpoints/sessionEvidence';
 import { readGitComparisonFiles, type GitComparisonFile } from './readGitComparisonFiles';
 import { disposeOwnedRepositoryCheckpointRef } from '../checkpoints/cleanup';
 import type { RepositoryCheckpointRef } from '../checkpoints/types';
+import { scmRpcOperationContextStorage } from '../rpc/operationContext';
 import { runScmRoute } from '../rpc/dispatch';
 import type { ScmBackendRegistry } from '../registry';
 import type { ScmCommitTargetCaptureResponse } from '../types';
@@ -23,11 +26,11 @@ import type { ReadRepositoryCheckpointTranscriptPage } from '../checkpoints/read
 import { recoverRepositoryCheckpointEvidence } from '../checkpoints/recoverRepositoryCheckpointEvidence';
 import { readPullRequestComparison, type ReadPullRequestComparisonPage } from './readPullRequestComparisonPage';
 import type { ScmDiffSummaryPromptFile } from '@/agent/runtime/bridges/executionRun/kinds/scmDiffSummary/buildDiffSummaryPrompt';
-import { materializeGitRepositoryCheckpoint } from '../checkpoints/materializeGitRepositoryCheckpoint';
-import { splitUnifiedDiffByFile } from '@happier-dev/protocol/diff/splitUnifiedDiffByFile';
+import { assertReadableGitRepositoryCheckpointTrees, materializeGitRepositoryCheckpoint } from '../checkpoints/materializeGitRepositoryCheckpoint';
+import { groupGitComparisonPatchSections } from '@happier-dev/cli-common/scm/gitComparisonOutput';
 import { parseUnifiedDiffHunks } from '@happier-dev/protocol/diff/hunks';
 import { projectCapturedComparisonIndex } from './projectCapturedComparison';
-import { StoredScmComparisonSchema, readStoredScmComparison, writeStoredScmComparison, withStoredScmComparison, resolveStoredScmComparisonPath, resolveStoredScmComparisonEndpointsPath } from './comparisonStorage';
+import { resolveComparisonScopeSegments, StoredScmComparisonSchema, readStoredScmComparison, writeStoredScmComparison, withStoredScmComparison, resolveStoredScmComparisonPath, resolveStoredScmComparisonEndpointsPath } from './comparisonStorage';
 import type { StoredScmComparison, StoredScmComparisonReader } from './comparisonStorage';
 import type { ScmComparisonCaptureInput, ScmComparisonCaptureOutput } from '@happier-dev/protocol/scm/diffSummary';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -93,6 +96,7 @@ export type CaptureScmComparisonInput = Readonly<{
   signal?: AbortSignal;
   cwd: string; source: ScmComparisonSource; sessionId?: string; turnId?: string;
   registry?: ScmBackendRegistry;
+  commitSelection?: ScmComparisonCaptureInput['commitSelection'];
   captureCommitTarget?: (cwd: string) => Promise<ScmCommitTargetCaptureResponse>;
   checkpointReceiptId?: string; turnEvidenceMode?: ScmDiffSummaryTurnEvidenceMode;
   readTranscriptPage?: ReadRepositoryCheckpointTranscriptPage;
@@ -100,19 +104,34 @@ export type CaptureScmComparisonInput = Readonly<{
 }>;
 
 /** Capture publication authority through the SCM backend that owns the repository. */
-export function captureScmComparisonCommitTarget(input: Readonly<{ cwd: string; registry?: ScmBackendRegistry }>): Promise<ScmCommitTargetCaptureResponse> {
+export function captureScmComparisonCommitTarget(input: Readonly<{
+  cwd: string; registry?: ScmBackendRegistry; comparisonRepositoryRoot?: string;
+}>): Promise<ScmCommitTargetCaptureResponse> {
   return runScmRoute<{ cwd: string }, ScmCommitTargetCaptureResponse>({
     request: { cwd: input.cwd }, workingDirectory: input.cwd, registry: input.registry,
     onNonRepository: () => ({ success: false, errorCode: 'NOT_REPOSITORY' }),
-    runWithBackend: async ({ context, selection }) => selection.backend.commitCaptureTarget
-      ? selection.backend.commitCaptureTarget({ context })
-      : { success: false, errorCode: 'FEATURE_UNSUPPORTED' },
+    runWithBackend: async ({ context, selection }) => {
+      // The runner's comparison can name a different repository. Only the daemon's SCM selection supplies the target.
+      if (input.comparisonRepositoryRoot && (!context.detection.rootPath
+        || !canonicalAbsolutePathsEqual(context.detection.rootPath, input.comparisonRepositoryRoot))) {
+        return { success: false, errorCode: 'INVALID_PATH' };
+      }
+      return selection.backend.commitCaptureTarget
+        ? selection.backend.commitCaptureTarget({ context })
+        : { success: false, errorCode: 'FEATURE_UNSUPPORTED' };
+    },
   });
+}
+
+function comparisonScope(sessionId?: string) {
+  const sourceId = scmRpcOperationContextStorage.getStore()?.managedWorkspaceSourceId;
+  const workspaceScopeKey = sourceId ? encodeRepositoryCheckpointScope(sourceId) : undefined;
+  return { sessionId, workspaceScopeKey };
 }
 
 function comparisonNamespace(sessionId?: string): string {
   const account = (comparisonShelf.getStore() ?? hostScmComparisonShelf).refNamespace;
-  return `${account}/${sessionId ? encodeRepositoryCheckpointScope(sessionId) : 'repository'}`;
+  return [account, ...resolveComparisonScopeSegments(comparisonScope(sessionId))].join('/');
 }
 
 export function resolveCapturedScmComparisonRefPrefix(input: Readonly<{ comparisonId: string; sessionId?: string }>): string {
@@ -120,7 +139,7 @@ export function resolveCapturedScmComparisonRefPrefix(input: Readonly<{ comparis
 }
 
 function comparisonPath(id: string, sessionId?: string): string {
-  return resolveStoredScmComparisonPath({ activeServerDir: configuration.activeServerDir, comparisonId: id, sessionId });
+  return resolveStoredScmComparisonPath({ activeServerDir: configuration.activeServerDir, comparisonId: id, ...comparisonScope(sessionId) });
 }
 
 async function withStoredComparison<T>(input: Readonly<{ comparisonId: string; sessionId?: string }>,
@@ -207,11 +226,11 @@ export async function prepareCapturedScmComparisonInvestigation(requested: Reado
       const groups = new Map<string, { before: string; after: string; items: Array<{ section: string; paths: string[] }> }>();
       for (const file of captured.comparison.inventory.files) {
         if (file.evidence.state !== 'available') continue;
-        const sections = splitUnifiedDiffByFile(file.evidence.unifiedDiff ?? '', { preserveText: true });
+        const sections = groupGitComparisonPatchSections(file.evidence.unifiedDiff ?? '');
         const layers = [...new Set(file.occurrences.map(change => change.layer ?? 'combined'))];
         if (sections.length !== layers.length) throw new Error('Captured file lineage is unavailable');
         const paths = file.changeKind === 'renamed' && file.previousPath ? [file.previousPath, file.path] : [file.path];
-        for (const [position, section] of sections.entries()) {
+        for (const [position, { patch: section }] of sections.entries()) {
           const layer = layers[position];
           const before = index && layer !== 'staged' ? index : endpoints.before;
           const after = index && layer === 'staged' ? index : endpoints.after;
@@ -434,6 +453,20 @@ export async function readCapturedScmComparisonPage(requested: ReadCapturedScmCo
   const selected = readScmComparisonOperations();
   if (selected) return selected.page(input);
   return withCapturedScmComparison(input, async (captured, reader) => {
+    if (input.projection.openEndpoints) {
+      const { endpoints, inventory, repository } = captured.comparison;
+      try {
+        if (reader.stored.workspaceReturn || !endpoints.before || !endpoints.after || inventory.state !== 'complete') {
+          throw new Error(inventory.reasons.join('\n') || 'The captured comparison has no complete Git endpoints');
+        }
+        await assertReadableGitRepositoryCheckpointTrees({
+          cwd: repository.rootPath, endpoints: [endpoints.before, endpoints.after],
+        });
+      } catch (error) {
+        throw Object.assign(new Error(error instanceof Error ? error.message : 'The captured endpoint objects are unavailable'),
+          { code: 'DIFF_UNAVAILABLE' });
+      }
+    }
     const position = input.projection.path ? await reader.findFile(input.projection.path) : undefined;
     const filtered = Boolean(input.projection.path);
     return projectCapturedComparisonIndex(captured, {
@@ -528,23 +561,36 @@ async function revision(cwd: string, selector: string, env?: Parameters<typeof r
   if (!result.success || !result.stdout.trim()) throw new Error(result.stderr || 'Comparison endpoint is unavailable');
   return result.stdout.trim();
 }
+async function readCommitComparisonEndpoints(cwd: string, commit: string, parent?: string, exact = false) {
+  const env = exact ? { GIT_NO_LAZY_FETCH: '1' } : undefined;
+  const after = await revision(cwd, commit, env);
+  if (exact && after !== commit) throw new Error('The recorded checkpoint commit is unavailable');
+  // Git's revision walk omits a shallow commit's parents. The commit header retains them.
+  const commitObject = await runGitCheckpointCommand({ cwd, env, args: ['cat-file', 'commit', after] });
+  if (!commitObject.success) throw new Error(commitObject.stderr || 'Commit parent evidence is unavailable');
+  const [headers] = commitObject.stdout.split('\n\n', 1);
+  const parentOids = headers.split('\n').filter(line => line.startsWith('parent ')).map(line => line.slice('parent '.length));
+  if (parent) {
+    const before = /^\d+$/.test(parent) ? parentOids[Number(parent) - 1] : await revision(cwd, parent, env);
+    if (!before || !parentOids.includes(before)) throw new Error('Selected commit parent does not belong to this commit');
+    return { before, after };
+  }
+  if (parentOids.length > 1 && !exact) throw new Error('Merge commits require an explicitly selected parent');
+  return { before: parentOids[0] ?? await emptyTree(cwd), after };
+}
 async function emptyTree(cwd: string): Promise<string> {
   const result = await runGitCheckpointCommand({ cwd, args: ['hash-object', '-w', '-t', 'tree', '--stdin'], stdin: '' });
   if (!result.success) throw new Error(result.stderr || 'Empty-tree comparison is unavailable');
   return result.stdout.trim();
 }
 
-/** Transient pending evidence for accepted-step validation, through the same checkpoint capture owner. */
+/** Read the pending Git tree used to validate an accepted commit-plan step. */
 export async function captureScmPendingTree(cwd: string): Promise<string> {
   const context = await resolveGitCheckpointBackendContext({ cwd });
   if (!context?.detection.rootPath) throw new Error('Pending evidence requires a Git repository');
-  const captureId = randomUUID();
-  const checkpointRef = buildRepositoryCheckpointRefs({ scopeId: `comparison:${captureId}:${context.detection.rootPath}`, turnId: captureId }).turnFinal;
-  if (!checkpointRef) throw new Error('Pending checkpoint ref is unavailable');
-  const captured = await gitCheckpointAdapter.capture({ context, checkpointRef });
-  if (!captured.success) throw new Error(captured.error);
-  try { return captured.treeSha; }
-  finally { await disposeOwnedRepositoryCheckpointRef({ cwd: context.detection.rootPath, checkpointRef, expectedOid: captured.commitSha }); }
+  const pending = await gitCheckpointAdapter.readTree(context);
+  if (!pending.success) throw new Error(pending.error);
+  return pending.treeSha;
 }
 
 async function readWorkingTreeComparisonBase(rootPath: string, captureTarget: () => Promise<ScmCommitTargetCaptureResponse>) {
@@ -560,10 +606,31 @@ async function readWorkingTreeComparisonBase(rootPath: string, captureTarget: ()
   return { before: baseTreeOid, baseTreeOid, commitTarget: undefined };
 }
 
-async function readWorkingTreeComparisonIndex(rootPath: string): Promise<string> {
-  const index = await runGitCheckpointCommand({ cwd: rootPath, args: ['write-tree'] });
-  if (!index.success || !index.stdout.trim()) throw new Error(index.stderr || 'Staged comparison endpoint is unavailable');
-  return index.stdout.trim();
+function readWorkingTreeComparisonIndex(rootPath: string, options: { indexPath?: string; allowUnmerged?: false }): Promise<string>;
+function readWorkingTreeComparisonIndex(rootPath: string, options: { indexPath?: string; allowUnmerged: true }): Promise<string | undefined>;
+async function readWorkingTreeComparisonIndex(rootPath: string, options: { indexPath?: string; allowUnmerged?: boolean }): Promise<string | undefined> {
+  // Git write-tree can update the index's cache tree and take its lock.
+  const snapshot = await createGitCheckpointTemporaryIndex({ cwd: rootPath, indexPath: options.indexPath });
+  if (!snapshot.success) {
+    logger.warn('[SCM] Could not snapshot the staged comparison index', { reason: snapshot.reason });
+    throw new Error('Staged comparison endpoint is unavailable');
+  }
+
+  const { env, cleanup } = snapshot.tempIndex;
+  try {
+    const index = await runGitCheckpointCommand({ cwd: rootPath, env, args: [...GIT_CHECKPOINT_TEMPORARY_INDEX_ARGS, 'write-tree'] });
+    const oid = index.stdout.trim();
+    if (index.success && oid) return oid;
+    if (!index.success && options.allowUnmerged) {
+      // An unmerged index cannot match a captured tree, but the retained diff is still usable.
+      const unmerged = await runGitCheckpointCommand({ cwd: rootPath, env, args: ['ls-files', '--unmerged'] });
+      if (unmerged.success && unmerged.stdout.length > 0) return undefined;
+    }
+    logger.warn('[SCM] Could not write the staged comparison tree', { exitCode: index.exitCode });
+    throw new Error('Staged comparison endpoint is unavailable');
+  } finally {
+    await cleanup().catch(() => logger.warn('[SCM] Could not remove the temporary comparison index'));
+  }
 }
 
 /**
@@ -572,14 +639,15 @@ async function readWorkingTreeComparisonIndex(rootPath: string): Promise<string>
  */
 export async function readCurrentWholeWorkingTreeComparison(input: Readonly<{
   cwd: string; area?: ScmDiffArea; registry?: ScmBackendRegistry;
-}>): Promise<Readonly<{ id: string; hasStagedChanges?: boolean }> | undefined> {
+}>): Promise<Readonly<{ id: string; treeOid: string; hasStagedChanges?: boolean }> | undefined> {
   const context = await resolveGitCheckpointBackendContext({ cwd: input.cwd });
   const rootPath = context?.detection.rootPath;
   if (!context || !rootPath) return undefined;
   const { before, baseTreeOid, commitTarget } = await readWorkingTreeComparisonBase(rootPath, () =>
     captureScmComparisonCommitTarget({ cwd: rootPath, registry: input.registry }));
   if (commitTarget?.headOid === null) return undefined;
-  const indexOid = await readWorkingTreeComparisonIndex(rootPath);
+  const indexOid = await readWorkingTreeComparisonIndex(rootPath, { indexPath: context.checkpointGitPaths?.index, allowUnmerged: true });
+  if (!indexOid) return undefined;
   const pending = await gitCheckpointAdapter.readTree(context);
   if (!pending.success) throw new Error(pending.error);
   let headTreeOid = baseTreeOid;
@@ -591,7 +659,7 @@ export async function readCurrentWholeWorkingTreeComparison(input: Readonly<{
   }
   const id = buildScmComparisonIdentity({ source: { kind: 'workingTree', ...(input.area ? { area: input.area } : {}) },
     repositoryRootPath: rootPath, beforeOid: input.area === 'pending' ? indexOid : before, afterOid: pending.treeSha, indexOid });
-  return { id, ...(input.area === 'pending' && headTreeOid ? { hasStagedChanges: headTreeOid !== indexOid } : {}) };
+  return { id, treeOid: pending.treeSha, ...(input.area === 'pending' && headTreeOid ? { hasStagedChanges: headTreeOid !== indexOid } : {}) };
 }
 
 export async function captureScmComparison(input: CaptureScmComparisonInput): Promise<CapturedScmComparison> {
@@ -603,8 +671,9 @@ export async function captureScmComparison(input: CaptureScmComparisonInput): Pr
 async function captureComparison(input: CaptureScmComparisonInput): Promise<CapturedScmComparison> {
   input.signal?.throwIfAborted();
   const source = ScmComparisonSourceSchema.parse(input.source);
-  // Exact ranges attest existing objects; promisor fallback is not fetch authority.
-  const rangeEnvironment = source.kind === 'revisionRange' ? { GIT_NO_LAZY_FETCH: '1' } : undefined;
+  const evidenceMode = source.kind === 'turnCheckpoint' ? source.evidenceMode ?? input.turnEvidenceMode ?? 'checkpoint' : undefined;
+  // Exact comparisons attest existing objects; promisor fallback is not fetch authority.
+  const rangeEnvironment = source.kind === 'revisionRange' || evidenceMode === 'committed' ? { GIT_NO_LAZY_FETCH: '1' } : undefined;
   if ((source.kind === 'session' || source.kind === 'turnCheckpoint') && input.sessionId && source.sessionId && source.sessionId !== input.sessionId) {
     throw Object.assign(new Error('Comparison session does not match the authenticated session'), { code: 'CHECKPOINT_NOT_FOUND' });
   }
@@ -627,9 +696,13 @@ async function captureComparison(input: CaptureScmComparisonInput): Promise<Capt
   const temporaryRefs: Array<{ checkpointRef: RepositoryCheckpointRef; expectedOid: string }> = [];
   let turnId = source.kind === 'turnCheckpoint' ? source.turnId ?? input.turnId : undefined;
   const receiptId = source.kind === 'turnCheckpoint' ? source.checkpointReceiptId ?? input.checkpointReceiptId : undefined;
-  const evidenceMode = source.kind === 'turnCheckpoint' ? source.evidenceMode ?? input.turnEvidenceMode ?? 'checkpoint' : undefined;
   try {
-    if (source.kind !== 'pullRequest' && !context?.detection.rootPath) throw new Error('Git comparison evidence is unavailable outside a Git repository');
+    if (source.kind !== 'pullRequest' && !context?.detection.rootPath) {
+      throw createActionExecuteFailureError({
+        ok: false, errorCode: SCM_OPERATION_ERROR_CODES.NOT_REPOSITORY,
+        error: 'Git comparison evidence is unavailable outside a Git repository',
+      });
+    }
     const snapshot = async (): Promise<string> => {
       const checkpointRef = buildRepositoryCheckpointRefs({ scopeId: `comparison:${captureId}:${rootPath}`, turnId: captureId }).turnFinal;
       if (!checkpointRef) throw new Error('Comparison checkpoint ref is unavailable');
@@ -672,7 +745,11 @@ async function captureComparison(input: CaptureScmComparisonInput): Promise<Capt
       const checkpoint = turn.repositoryCheckpoint;
       if (receiptId && !checkpoint?.receipts.some((receipt) => receipt.id === receiptId || receipt.ref === receiptId)) throw new Error('Canonical turn checkpoint receipt was not found');
       attributionScope = checkpoint?.attributionScope ?? 'unknown';
-      if (evidenceMode === 'agent_reported') {
+      if (evidenceMode === 'committed') {
+        const commit = checkpoint?.scopeId === scopeId ? checkpoint.turnCommitSha : undefined;
+        if (!commit) throw new Error('The triggering turn did not retain a checkpoint commit');
+        ({ before, after } = await readCommitComparisonEndpoints(rootPath, commit, undefined, true));
+      } else if (evidenceMode === 'agent_reported') {
         const reported = turn.files.filter((file) => ['provider_native', 'provider_tool', 'canonical_diff_tool', 'canonical_patch_tool'].includes(file.source));
         evidenceIdentity = JSON.stringify([turn.provider, turn.seqRange, reported]);
         files = reported.map((file) => ({ path: file.filePath,
@@ -707,23 +784,36 @@ async function captureComparison(input: CaptureScmComparisonInput): Promise<Capt
       if (!mergeBase.success || !mergeBase.stdout.trim()) throw new Error(mergeBase.stderr || 'Branch merge base is unavailable');
       before = mergeBase.stdout.trim();
     } else if (source.kind === 'commit') {
-      after = await revision(rootPath, source.commit);
-      const parents = await runGitCheckpointCommand({ cwd: rootPath, args: ['rev-list', '--parents', '-n', '1', after] });
-      if (!parents.success) throw new Error(parents.stderr || 'Commit parent evidence is unavailable');
-      const parentOids = parents.stdout.trim().split(/\s+/).slice(1);
-      if (source.parent) {
-        before = /^\d+$/.test(source.parent) ? parentOids[Number(source.parent) - 1] : await revision(rootPath, source.parent);
-        if (!before || !parentOids.includes(before)) throw new Error('Selected commit parent does not belong to this commit');
-      } else {
-        if (parentOids.length > 1) throw new Error('Merge commits require an explicitly selected parent');
-        before = parentOids[0] ?? await emptyTree(rootPath);
-      }
+      ({ before, after } = await readCommitComparisonEndpoints(rootPath, source.commit, source.parent));
+    } else if (source.baseOid) {
+      // A correction can commit and leave more edits pending. Compare the exact
+      // resulting tree with the Review's retained base across both kinds of change.
+      before = source.baseOid;
+      after = await snapshot();
+      const read = await readGitComparisonFiles({ cwd: rootPath, before, after });
+      files = [...read.files];
+      reasons.push(...read.reasons);
+      enumerationComplete = read.enumerationComplete;
+      if (!read.enumerationComplete) state = files.length ? 'incomplete' : 'unavailable';
     } else {
       ({ before, commitTarget } = await readWorkingTreeComparisonBase(rootPath, () => input.captureCommitTarget
         ? input.captureCommitTarget(rootPath)
         : captureScmComparisonCommitTarget({ cwd: rootPath, registry: input.registry })));
-      indexOid = await readWorkingTreeComparisonIndex(rootPath);
       const area = source.area ?? 'both';
+      if (input.commitSelection && context) {
+        const { paths, patches } = input.commitSelection;
+        const selected = await gitCheckpointAdapter.captureCommitSelectionTree(context, {
+          baseTree: before,
+          selection: { ...(paths.length ? { scope: { kind: 'paths', include: paths } } : {}), patches },
+          reportCleanupFailure: diagnostic => logger.debug('Failed to remove commit selection index', { diagnostic }),
+        });
+        if (!selected.success) throw createActionExecuteFailureError({
+          ok: false, errorCode: selected.errorCode, error: selected.error ?? 'Commit selection is unavailable',
+        });
+        indexOid = selected.treeOid;
+      } else {
+        indexOid = await readWorkingTreeComparisonIndex(rootPath, { indexPath: context?.checkpointGitPaths?.index });
+      }
       after = area === 'included' ? indexOid : await snapshot();
       if (area === 'pending') before = indexOid;
       const staged = area === 'pending' ? undefined : await readGitComparisonFiles({ cwd: rootPath, before, after: indexOid });
@@ -737,12 +827,18 @@ async function captureComparison(input: CaptureScmComparisonInput): Promise<Capt
       const read = await readGitComparisonFiles({ cwd: rootPath, before, after, env: rangeEnvironment });
       if (source.kind === 'revisionRange') enumerationComplete = read.enumerationComplete;
       files = [...read.files]; reasons.push(...read.reasons);
-      if (!read.enumerationComplete) state = files.length ? 'incomplete' : 'unavailable';
+      if (!read.enumerationComplete) {
+        if (evidenceMode === 'committed') throw new Error('Files for the triggering checkpoint commit are unavailable');
+        state = files.length ? 'incomplete' : 'unavailable';
+      }
     }
     if (reasons.length && state === 'complete') state = 'incomplete';
   } catch (error) {
     input.signal?.throwIfAborted();
     if (isActionExecuteFailure(error)) throw error;
+    if (evidenceMode === 'committed') {
+      throw Object.assign(new Error('The triggering turn’s checkpoint commit is unavailable', { cause: error }), { code: 'CHECKPOINT_UNAVAILABLE' });
+    }
     reasons.push(error instanceof Error ? error.message : 'Comparison evidence is unavailable'); state = files.length ? 'incomplete' : 'unavailable';
   }
   const identity = { source, repositoryRootPath: rootPath, beforeOid: before, afterOid: after, indexOid,

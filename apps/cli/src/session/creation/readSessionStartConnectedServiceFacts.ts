@@ -4,7 +4,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ConnectedAccountCatalogSnapshotV1 } from '@happier-dev/protocol/connect/connectedAccountCatalogV1';
-import { readSessionSetupConnectedResourceIdsV1, readSessionStartSourceV1, usesRequesterSessionSetupConnectedAccountsV1, type SessionSetupConnectedAccountsV1,
+import { readSessionSetupConnectedResourceIdsV1, readSessionStartSourceV1, usesRequesterSessionSetupConnectedAccountsV1, type SessionStartConnectedAccountLayersV1,
   type SessionStartConnectedServiceFactsV1, type SessionStartConnectedServiceOverridesV1 } from '@happier-dev/protocol/sessions/creation/sessionStartConnectedServicesV1';
 import { createAccountServerActionDeps, type AccountServerActionFixedHome } from '@/api/accountServerActionDeps';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -27,7 +27,23 @@ type AccountRead = Readonly<{
   executionMachineId?: string;
 }> & Pick<Parameters<typeof createAccountServerActionDeps>[0],
   'serverIdentityId' | 'externalActionMachineInstallationId' | 'externalActionMachineRequestPrivateKey'> & AccountServerActionFixedHome;
-type Input = AccountRead & Readonly<{ choices: SessionSetupConnectedAccountsV1; heldAgentTarget?: AgentExecutionTargetV1 }>;
+type Input = AccountRead & Readonly<{ choices: SessionStartConnectedAccountLayersV1; heldAgentTarget?: AgentExecutionTargetV1 }>;
+
+type BoundConnectedCredentialHome = AccountServerActionFixedHome
+  & Pick<Parameters<typeof createAccountServerActionDeps>[0],
+    'serverIdentityId' | 'externalActionMachineInstallationId' | 'externalActionMachineRequestPrivateKey' | 'isCredentialCurrent'>
+  & Readonly<{ credentials: StoredCredentials; context: ActionExecutorContext; openedRequester?: boolean }>;
+
+export function bindSessionConnectedCredentialHome(input: BoundConnectedCredentialHome) {
+  const { context: rootContext, openedRequester, credentials, ...home } = input;
+  const { externalActionExecutionAuthorization: _root, externalActionTarget: _target, ...ownContext } = rootContext;
+  const context = openedRequester ? ownContext : rootContext;
+  let deps: ReturnType<typeof createAccountServerActionDeps> | undefined;
+  return ((request) => {
+    deps ??= createAccountServerActionDeps({ ...home, credentials, token: credentials.token });
+    return deps.homeDomainAction!({ ...request, context });
+  }) satisfies NonNullable<ReturnType<typeof createAccountServerActionDeps>['homeDomainAction']>;
+}
 
 /** The start as the token's owner, or null when this start's API token doesn't stand for the owner of this computer. */
 export async function readTokenOwnerContext(input: Pick<Input, 'context' | 'executionMachineId' | 'credentials' | 'serverHttpBaseUrl'
@@ -52,7 +68,8 @@ export async function readSessionStartConnectedServiceFacts(input: Input): Promi
   const signal = input.context.signal;
   // A start from a Session carries its person's own Account transport. The accounts are read as
   // that person, never as the Machine's Account; a start that carries nobody's custody reads nothing.
-  const held = input.credentials.heldWorkflowRun;
+  const pressed = input.credentials.pressedWorkflowRun;
+  const held = input.credentials.heldWorkflowRun?.birth ?? (pressed?.launchFacts ? pressed : undefined);
   const requester = held || canReadPrivateSessionDefaults(input.credentials, input.context) ? undefined
     : readRequesterAccountActionTransportContext(input.context.externalActionExecutionAuthorization);
   // A full API token stands for its owner on their own computer, whose sign-in then reads the named accounts.
@@ -63,16 +80,15 @@ export async function readSessionStartConnectedServiceFacts(input: Input): Promi
     throw createActionExecuteFailureError({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
       details: { reason: 'requester_account_unavailable' }, effectAttempted: false });
   }
-  const { externalActionExecutionAuthorization: _root, externalActionTarget: _target, ...ownContext } = input.context;
   const { credentials, operationContext, context, serverHttpBaseUrl } = requester
-    ? { credentials: requester.credentials, operationContext: undefined, context: ownContext, serverHttpBaseUrl: requester.serverHttpBaseUrl }
+    ? { credentials: requester.credentials, operationContext: undefined, context: input.context, serverHttpBaseUrl: requester.serverHttpBaseUrl }
     : tokenOwner ? { ...input, context: tokenOwner } : input;
   const purposes = await (async () => {
     const declared = readAgentPurposeDefaults(agent);
     if (!usesRequesterSessionSetupConnectedAccountsV1(choices, declared, input.overrides)) return declared;
     if (held) {
       // The Run already carries the requester's chosen defaults. Its sign-in cannot open private Settings.
-      const defaults = input.heldAgentTarget && held.birth.signIns?.defaultsByAgentTargetKey[buildBackendTargetKeyV2(input.heldAgentTarget)];
+      const defaults = input.heldAgentTarget && held.signIns?.defaultsByAgentTargetKey[buildBackendTargetKeyV2(input.heldAgentTarget)];
       return declared.map(purpose => {
         const binding = defaults?.bindingsByServiceId[buildQualifiedPluginContributionKey(purpose.service)];
         if (binding?.source !== 'connected') return purpose;
@@ -99,17 +115,17 @@ export async function readSessionStartConnectedServiceFacts(input: Input): Promi
   if (!resourceIds.length) return { purposes };
   const fixedHome: AccountServerActionFixedHome = input.serverId === undefined ? {}
     : { serverId: input.serverId, serverHttpBaseUrl: serverHttpBaseUrl ?? input.serverHttpBaseUrl };
-  const { homeDomainAction } = createAccountServerActionDeps({ credentials, token: credentials.token,
-    ...fixedHome, ...(requester ? { isCredentialCurrent: () => requester.isCurrent() } : {}), serverIdentityId: input.serverIdentityId,
+  const homeDomainAction = bindSessionConnectedCredentialHome({ credentials, context,
+    ...fixedHome, ...(requester ? { openedRequester: true, isCredentialCurrent: () => requester.isCurrent() } : {}), serverIdentityId: input.serverIdentityId,
     externalActionMachineInstallationId: input.externalActionMachineInstallationId,
     externalActionMachineRequestPrivateKey: input.externalActionMachineRequestPrivateKey,
   });
-  if (!homeDomainAction) throw createActionExecuteFailureError({ ok: false, errorCode: 'resource_unavailable',
-    error: 'resource_unavailable', effectAttempted: false });
   try {
+    const failures: NonNullable<SessionStartConnectedServiceFactsV1['resourceDiscovery']>['failures'][number][] = [];
     const resources = await readSessionTeamCredentialResourceCatalog({ resourceIds, applications: [],
-      homeDomainAction: request => homeDomainAction({ ...request, context }), executionMachineId: input.executionMachineId, signal });
-    return { purposes, resources };
+      homeDomainAction, executionMachineId: input.executionMachineId, signal,
+      onDiscoveryFailures: page => failures.push(...page) });
+    return { purposes, resources, resourceDiscovery: { resourceIds, failures } };
   } catch (error) {
     signal?.throwIfAborted();
     const code = readTeamCredentialLaunchFailureCode(error) ?? 'resource_unavailable';
@@ -126,7 +142,7 @@ export async function readUnchosenSessionStartAccounts(input: AccountRead) {
   const own = ({ purpose }: SessionStartConnectedServiceFactsV1['purposes'][number]) => ({ purpose, choice: { account: 'own' as const } });
   const declared = readAgentPurposeDefaults({ agentId: input.agentId, sessionSource: readSessionStartSourceV1(input.overrides) });
   if (!declared.length) return undefined;
-  const facts = await readSessionStartConnectedServiceFacts({ ...input, choices: declared.map(own) });
+  const facts = await readSessionStartConnectedServiceFacts({ ...input, choices: { row: declared.map(own) } });
   const saved = facts.purposes.filter(({ target, teamResource }) => target || teamResource);
   return saved.length ? { facts, choices: saved.map(own) } : undefined;
 }

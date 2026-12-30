@@ -15,6 +15,7 @@ const PRINTED_REPLACED_KEY = groupRecoveryKeyInput(formatRecoveryKey(new Uint8Ar
 const GROUP_SIZE = PRINTED_KEY[0]![0]!.length;
 /** The placeholder a blank cell shows (lab direction A key cells). */
 const BLANK = '·';
+const MASK = '•';
 /** Cells inside one group (lab direction A key cells). */
 const CELL_GAP_PX = 3;
 /** At most four groups a row: the printed key in three rows. Six a row (two rows) reads as a wall (owner, 2026-11-27). */
@@ -47,9 +48,7 @@ function recoveryKeyGridFor(columnWidthPx: number | null, groupGapPx: number): R
 
 export type RecoveryKeyCellsProps = Readonly<{
   value: string;
-  /** What the cells draw for the value: the value itself, or its masked form until the person shows it. */
-  shown?: string;
-  /** The input's own masking (web `type=password`), kept while the key is hidden. */
+  /** Keep both the cells and the input masked while the key is hidden. */
   secureTextEntry?: boolean;
   onChangeText: (value: string) => void;
   onSubmitEditing?: () => void;
@@ -96,7 +95,7 @@ export const RecoveryKeyCells = React.forwardRef<
   }, [takeColumnWidth]);
   const grid = recoveryKeyGridFor(columnWidth, theme.space.s12);
   const cellSize = { width: grid.cellWidthPx, height: grid.cellHeightPx };
-  const entered = groupRecoveryKeyInput(props.shown ?? props.value);
+  const entered = groupRecoveryKeyInput(props.value);
   const printed = entered.length > 1 ? PRINTED_REPLACED_KEY : PRINTED_KEY;
   // The printed key's groups (each field's last one short); a longer paste keeps every character visible.
   const rows: Readonly<{ groups: Readonly<{ index: number; character: string | undefined }>[][]; startsField: boolean }>[] = [];
@@ -161,7 +160,7 @@ export const RecoveryKeyCells = React.forwardRef<
                             },
                           ]}
                         >
-                          {character ?? BLANK}
+                          {character === undefined ? BLANK : props.secureTextEntry ? MASK : character}
                         </Text>
                       </View>
                     );
@@ -220,10 +219,12 @@ const styles = StyleSheet.create((theme) => ({
   },
   footer: {
     alignSelf: 'center',
+    maxWidth: '100%',
     marginTop: theme.space.s8,
   },
   grid: {
     alignSelf: 'center',
+    maxWidth: '100%',
     gap: theme.space.s10,
   },
   gridStart: {
@@ -231,7 +232,10 @@ const styles = StyleSheet.create((theme) => ({
   },
   row: {
     flexDirection: 'row',
-    gap: theme.space.s12,
+    // Keep whole groups inside the field while its measured width catches up.
+    flexWrap: 'wrap',
+    columnGap: theme.space.s12,
+    rowGap: theme.space.s10,
   },
   // Where the printed key has a colon, the next field stands a little apart.
   rowNextField: {

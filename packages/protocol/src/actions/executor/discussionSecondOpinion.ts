@@ -1,6 +1,6 @@
 import { DiscussionCreateInputV1Schema, DiscussionCreateResultV1Schema, DiscussionInviteResultV1Schema, DiscussionPostInputV1Schema, DiscussionPostResultV1Schema,
   type DiscussionCreateInputV1 } from '../../discussions/actions.js';
-import { DiscussionSecondOpinionStartInputV1Schema, readDiscussionSecondOpinionReviewerLaunchV1, type DiscussionSecondOpinionStartResultV1 } from '../../discussions/secondOpinionActions.js';
+import { DiscussionSecondOpinionStartInputV1Schema, projectConfirmedSecondOpinionParticipantsV1, readDiscussionSecondOpinionReviewerLaunchV1, type DiscussionSecondOpinionStartResultV1 } from '../../discussions/secondOpinionActions.js';
 import { DiscussionSecondOpinionPreviewResponseV1Schema, resolveDiscussionSecondOpinionSourceGrantsV1, type DiscussionSecondOpinionPreviewInputV1,
   type DiscussionSecondOpinionPreviewV1, type DiscussionSecondOpinionSourceV1 } from '../../discussions/secondOpinion.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../../json/strictJsonValue.js';
@@ -13,8 +13,10 @@ import { ActionApprovalRequestCreatedResultSchema } from '../actionExecutionResu
 import { DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1 } from '../../discussions/idsV1.js';
 import { WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '../actionIds.js';
 import { isPresentUserHostInvocation } from '../invocationAuthority.js';
+import { readRecord } from '../../inputs/inputRecords.js';
 import { invokeHostReviewedChildV1 } from './deploymentRoleChild.js';
 import { SessionTranscriptGetResultSchema } from '../actionSpecs.js';
+import type { ActionHomeEquivalence } from './coreInvocation.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
 import { deriveWorkflowReplacementId } from '../../workflows/workflowInvocationIdentityV1.js';
 import { WorkflowRunStartResultV1Schema } from '../../workflows/actionsV1.js';
@@ -24,6 +26,12 @@ type ExecuteChild = (actionId: ActionId, input: unknown, context: ActionExecutor
 function failure(errorCode: string): ActionExecuteResult { return { ok: false, errorCode, error: errorCode }; }
 function toFailureResult({ automationNotices, ...cause }: ActionExecuteFailure) {
   return { ...cause, ...(automationNotices ? { automationNotices: [...automationNotices] } : {}) };
+}
+/** Names the reviewer's computer that is off; a settled approval keeps no input to read it from. */
+function onReviewerComputer(cause: ActionExecuteFailure, selection: DiscussionSecondOpinionPreviewV1['reviewers'][number]['selection']): ActionExecuteFailure {
+  if (cause.errorCode !== 'machine_offline' || selection.kind === 'session') return cause;
+  const { machineId } = (selection.kind === 'agent' ? selection.placement : selection.launch).executionTarget;
+  return { ...cause, details: { ...readRecord(cause.details), machineId } };
 }
 function refuse(errorCode: string): never { throw Object.assign(new Error(errorCode), { code: errorCode }); }
 
@@ -48,10 +56,10 @@ function projectDocPassageSource(passage: Extract<DiscussionSecondOpinionSourceV
 
 /** The ordinary create writer serves both Discuss and Second opinion; no second conversation store. */
 export function prepareAnchoredDiscussionCreateV1(input: Readonly<{
-  source: DiscussionSecondOpinionSourceV1; title: string; quote: string;
+  source: DiscussionSecondOpinionSourceV1; title: string; quote: string; selectedQuote?: string;
   creationLocalId: string; quoteLocalId: string; participants?: DiscussionCreateInputV1['participants'];
 }>): Omit<DiscussionCreateInputV1, 'attachmentSources'> {
-  const text = { v: 1 as const, parts: [{ t: 'text' as const, text: input.quote.normalize('NFC') }] };
+  const text = { v: 1 as const, parts: [{ t: 'text' as const, text: (input.selectedQuote ?? input.quote).normalize('NFC') }] };
   return DiscussionCreateInputV1Schema.parse({ title: input.title, creationLocalId: input.creationLocalId,
     ...(input.participants ? { participants: input.participants } : {}),
     anchor: input.source.kind === 'session' ? { kind: 'session', sessionId: input.source.message.session.sessionId,
@@ -85,10 +93,11 @@ export async function readDiscussionSecondOpinionSourceV1(source: DiscussionSeco
   if (source.kind === 'doc_passage') {
     const result = await execute('doc.read', { ref: source.passage.ref, revision: source.passage.revision }, context);
     if (!result.ok) refuse(result.errorCode);
+    // Doc Read resolves the requested Home alias and returns the bound Home.
     const doc = DocReadResultV1Schema.safeParse(result.result);
     if (!doc.success || typeof doc.data.artifact.body !== 'string'
       || doc.data.ref.artifactId !== source.passage.ref.artifactId
-      || doc.data.ref.serverId !== source.passage.ref.serverId
+      || doc.data.ref.serverId !== context.serverId
       || locateDocPassageV1({ target: source.passage, source: doc.data.artifact.body,
         revision: doc.data.artifact.revision }).state !== 'exact') refuse('discussion_content_unavailable');
     return source.passage.quote;
@@ -115,6 +124,7 @@ export async function readDiscussionSecondOpinionSourceV1(source: DiscussionSeco
 function matchesConfirmedPreview(current: DiscussionSecondOpinionPreviewV1, confirmed: DiscussionSecondOpinionPreviewV1): boolean {
   if (!sameStrictJsonValue(current.source, confirmed.source) || current.reviewers.length !== confirmed.reviewers.length
     || !sameStrictJsonValue(current.discussionAudienceAccountIds, confirmed.discussionAudienceAccountIds)
+    || !sameStrictJsonValue(current.additionalDiscussionAccountIds ?? [], confirmed.additionalDiscussionAccountIds ?? [])
     || !sameStrictJsonValue(current.publisher, confirmed.publisher)
     || !current.missingDiscussionSourceAccountIds.every(id => confirmed.missingDiscussionSourceAccountIds.includes(id))) return false;
   return current.reviewers.every((reviewer, index) => {
@@ -130,7 +140,7 @@ function matchesConfirmedPreview(current: DiscussionSecondOpinionPreviewV1, conf
 export async function executeDiscussionSecondOpinionV1(input: unknown, deps: ActionExecutorDeps,
   context: ActionExecutorContext, execute: ExecuteChild,
   executeDraftChild: (actionId: ActionId, input: unknown, context: ActionExecutorContext, draftDigest: string) => Promise<ActionExecuteResult>,
-  isSameHome: (serverId: string) => boolean): Promise<ActionExecuteResult> {
+  sameHome: ActionHomeEquivalence): Promise<ActionExecuteResult> {
   const authored = DiscussionSecondOpinionStartInputV1Schema.parse(input);
   const actualPublisher = context.actionCaller?.kind === 'session' ? context.actionCaller.sessionId
     : context.surface === 'agent' ? context.defaultSessionId : undefined;
@@ -143,9 +153,10 @@ export async function executeDiscussionSecondOpinionV1(input: unknown, deps: Act
   if (multiple && request.intent === 'ask' && (workflowContext.externalActionTarget?.kind !== 'machine'
     || !workflowContext.externalActionTarget.project)) return failure('target_unavailable');
   const sourceServerId = request.source.kind === 'session' ? request.source.message.session.serverId : request.source.passage.ref.serverId;
-  if (!sourceServerId || !isSameHome(sourceServerId) || request.reviewers.some(({ selection }) => !isSameHome(
+  if (!context.serverId || !sourceServerId || !sameHome(sourceServerId, context.serverId) || request.reviewers.some(({ selection }) => !sameHome(
     selection.kind === 'session' ? selection.session.serverId
-      : selection.kind === 'agent' ? selection.placement.executionTarget.serverId : selection.launch.executionTarget.serverId))) return failure('server_target_mismatch');
+      : selection.kind === 'agent' ? selection.placement.executionTarget.serverId : selection.launch.executionTarget.serverId,
+    context.serverId))) return failure('server_target_mismatch');
   if (!deps.discussionAction) return failure('unsupported_action');
   const grantedAccountIds: string[] = [];
   let discussion: DiscussionAddressV1 | undefined;
@@ -208,11 +219,12 @@ export async function executeDiscussionSecondOpinionV1(input: unknown, deps: Act
     }
     stage = 'create';
     const created = await child('discussion.create', prepareAnchoredDiscussionCreateV1({ source: request.source,
-      title: request.title, quote, creationLocalId: request.retry.creationLocalId, quoteLocalId: request.retry.quoteLocalId,
-      participants: request.participants }), context);
+      title: request.title, quote, selectedQuote: request.selectedQuote,
+      creationLocalId: request.retry.creationLocalId, quoteLocalId: request.retry.quoteLocalId,
+      participants: projectConfirmedSecondOpinionParticipantsV1(request) }), context);
     if (!created.ok) return pending(created);
     const resource = DiscussionCreateResultV1Schema.safeParse(created.result);
-    if (!resource.success || !isSameHome(resource.data.serverId)) return pending('invalid_action_output');
+    if (!resource.success || !sameHome(resource.data.serverId, context.serverId)) return pending('invalid_action_output');
     discussion = { serverId: resource.data.serverId, discussionId: resource.data.discussion.id };
     stage = 'invite';
     if (actualPublisher && !request.reviewers.some(selected => selected.selection.kind === 'session' && selected.selection.session.sessionId === actualPublisher)) {
@@ -228,14 +240,14 @@ export async function executeDiscussionSecondOpinionV1(input: unknown, deps: Act
         : { ...selected.selection, ...(selected.selection.kind === 'model' ? { launch: readDiscussionSecondOpinionReviewerLaunchV1(selected.selection.launch) } : {}),
           participantSlotId: selected.participantSlotId },
       answerPolicy: 'when_addressed' }, context);
-    if (!invited.ok) return pending(invited);
+    if (!invited.ok) return pending(onReviewerComputer(invited, selected.selection));
     let sessionId: string;
     if (selected.selection.kind === 'session') sessionId = selected.selection.session.sessionId;
     else {
       const reservation = DiscussionInviteResultV1Schema.safeParse(invited.result);
       const resultRecord = invited.result && typeof invited.result === 'object' ? invited.result as Record<string, unknown> : {};
       const started = SessionSpawnNewResultV1Schema.safeParse(resultRecord.sessionStart);
-      if (started.success && started.data.type === 'error') return pending(projectSessionSpawnNewRefusalFailureV1(started.data));
+      if (started.success && started.data.type === 'error') return pending(onReviewerComputer(projectSessionSpawnNewRefusalFailureV1(started.data), selected.selection));
       if (!reservation.success || !started.success || started.data.type !== 'success' || !reservation.data.modelParticipant?.sessionId) {
         return pending('outcome_unknown');
       }

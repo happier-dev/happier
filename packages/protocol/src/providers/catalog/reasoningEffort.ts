@@ -28,12 +28,32 @@ export function presentTeamReasoningEffortRefusal(refusal: TeamReasoningEffortRe
 
 export const PROVIDER_REASONING_EFFORT_OPTION_ID = 'reasoning_effort' as const;
 
+// Runs have no model-selection clock. Fresh choices include presets stamped at zero;
+// only a carried effort sorts before the Run's model choice.
+export const RUN_PROVIDER_MODEL_CHOSEN_AT = 0;
+export const RUN_CARRIED_PROVIDER_EFFORT_AT = RUN_PROVIDER_MODEL_CHOSEN_AT - 1;
+
 /** The option an Agent declares as its effort: the host's own id, else the one it marks as such. */
 export function findReasoningEffortOption<Option extends Readonly<{ id?: unknown; category?: unknown; type?: unknown }>>(
   options: readonly Option[],
 ): Option | undefined {
   return options.find(option => option.id === PROVIDER_REASONING_EFFORT_OPTION_ID)
     ?? options.find(option => option.category === 'thought_level' && option.type === 'select');
+}
+
+type ReasoningModelOptions = readonly Readonly<{ id: string; options?: readonly Readonly<{ value: string }>[] }>[];
+
+export function offersModelReasoningEffort(options: ReasoningModelOptions | null | undefined, value: unknown): boolean {
+  return options?.find(option => option.id === PROVIDER_REASONING_EFFORT_OPTION_ID)?.options?.some(offered => offered.value === value) === true;
+}
+
+/** An effort chosen for an earlier model only carries over if the newly selected model offers it. */
+export function isCarriedReasoningEffortUnavailable(
+  effort: Readonly<{ value: unknown; updatedAt: number }>,
+  modelChosenAt: number,
+  options: ReasoningModelOptions | null | undefined,
+): boolean {
+  return effort.value != null && effort.updatedAt < modelChosenAt && !offersModelReasoningEffort(options, effort.value);
 }
 
 /** Read the selected effort from the host's resolved configuration options. */

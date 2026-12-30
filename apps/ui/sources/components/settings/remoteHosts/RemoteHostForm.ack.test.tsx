@@ -35,14 +35,15 @@ it('preserves newer draft edits when an older submitted editor closure receives 
         writeReached.resolve();
         return { respondAfter: acknowledge.promise, body: { status: 'updated', revision: 5, cursor: 1 } };
     } });
-    const editor = await renderHook(() => useRemoteHostEditor({ remoteHost: host, localOverrides: null, secretMaterialAllowed: false }));
+    const editor = await renderHook(() => useRemoteHostEditor({ remoteHost: host, catalogRevision: 4, localOverrides: null, secretMaterialAllowed: false }));
     await act(async () => { editor.getCurrent().setState(current => ({ ...current, name: 'Submitted host',
         sshDraft: { ...current.sshDraft, password: 'submitted-one-time-password' } })); });
     const submittedEditor = editor.getCurrent();
     const payload = submittedEditor.buildSavePayload();
-    if (!payload) throw new Error('Expected a valid submitted draft');
+    if (!payload || payload.expectedRevision === null) throw new Error('Expected a valid submitted draft');
+    const { expectedRevision } = payload;
     const saving = withProfileAccount(scope, undefined, context => saveRemoteHostInContext(context,
-        { host: payload.remoteHost, expectedRevision: 4 }));
+        { host: payload.remoteHost, expectedRevision }));
     const settled = saving.then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error }));
     try {
         await Promise.race([writeReached.promise, settled.then(outcome => {
@@ -56,7 +57,8 @@ it('preserves newer draft edits when an older submitted editor closure receives 
             const outcome = await settled;
             if (!outcome.ok) throw outcome.error;
             expect(outcome.value).toEqual({ ok: true, revision: 5 });
-            submittedEditor.markSaved();
+            if (!outcome.value.ok) throw new Error('Expected catalog acknowledgement');
+            submittedEditor.markSaved({ localOverridesSaved: true, account: { host: payload.remoteHost, revision: outcome.value.revision } });
         });
         expect(editor.getCurrent().state).toMatchObject({ name: 'Typed while save was pending',
             sshDraft: { password: 'replacement-one-time-password' } });
@@ -65,6 +67,7 @@ it('preserves newer draft edits when an older submitted editor closure receives 
         await act(async () => { editor.getCurrent().discard(); });
         expect(editor.getCurrent().state).toMatchObject({ name: 'Submitted host', sshDraft: { password: '' } });
         expect(editor.getCurrent().dirty).toBe(false);
+        expect(editor.getCurrent().buildSavePayload()?.expectedRevision).toBe(5);
     } finally {
         acknowledge.resolve();
         await settled;

@@ -26,6 +26,7 @@ export function isPresentedPluginSurfaceActionControl(input: DispatchPluginSurfa
 function acquireUnpinnedEnvironmentCarrierAction(
     input: DispatchPluginSurfaceActionInput,
     identity: PluginContributionIdentityV1,
+    machine: PluginSurfaceContributedActionBinding,
     scope: 'database' | 'telemetry',
 ): DispatchPluginSurfaceActionInput | null {
     if (input.expectedContributorOccurrenceId !== undefined) return null;
@@ -46,7 +47,11 @@ function acquireUnpinnedEnvironmentCarrierAction(
         const nativeRead = carrier?.kind === 'nativeRead' && context && (input.originSurface ?? input.invocationSurface) === 'ui'
             && !input.admissionOnly && !input.callerPluginId && !input.callerBinding && !input.invocation && !input.resourceCaller
             && isPresentUserHostInvocation(context);
-        if (!nativeRead && carrier?.kind !== 'environmentIssues' && !(carrier?.kind === 'issueOccurrences' && isPresentedPluginSurfaceActionControl(input))) return null;
+        const memberRead = carrier?.kind === 'environmentMemberRead' && carrier.machineId === machine.machineId
+            && (input.originSurface ?? input.invocationSurface) === 'ui';
+        const pressedIssueAction = carrier?.kind === 'issueStatus'
+            && isPresentedPluginSurfaceActionControl(input);
+        if (!nativeRead && !memberRead && carrier?.kind !== 'environmentIssues' && !pressedIssueAction) return null;
         metadata = carrier && 'metadata' in carrier ? carrier.metadata : declaredDatabaseAction;
     }
     if (!metadata) return null;
@@ -100,7 +105,7 @@ export async function acquirePluginSurfaceContributedAction(input: DispatchPlugi
 ): Promise<DispatchPluginSurfaceActionInput | ReturnType<typeof failure> | null> {
     // Explicitly addressed Environment reads use the admitted collector or watcher.
     if (machine) {
-        const telemetry = acquireUnpinnedEnvironmentCarrierAction(input, identity, 'telemetry');
+        const telemetry = acquireUnpinnedEnvironmentCarrierAction(input, identity, machine, 'telemetry');
         if (telemetry) return telemetry;
     }
     if (accountLifetime) {
@@ -136,7 +141,7 @@ export async function acquirePluginSurfaceMachineAction(input: DispatchPluginSur
     identity: PluginContributionIdentityV1, machine: PluginSurfaceContributedActionBinding,
     accountLifetime = input.actionAccountLifetime ?? machine.accountLifetime,
 ): Promise<DispatchPluginSurfaceActionInput | ReturnType<typeof failure> | null> {
-    const telemetry = acquireUnpinnedEnvironmentCarrierAction(input, identity, 'telemetry');
+    const telemetry = acquireUnpinnedEnvironmentCarrierAction(input, identity, machine, 'telemetry');
     return telemetry ?? acquireProjectedMachineAction(input, identity, machine, accountLifetime);
 }
 
@@ -151,7 +156,7 @@ async function acquireProjectedMachineAction(input: DispatchPluginSurfaceActionI
         sections: [daemonProjectionPluginSectionId('actionsById', identity.pluginId)], reuseFreshReady: true });
     const unavailable = () => failure('unavailable', 'plugin_surface_action_projection_unavailable', { retryable: false });
     if (loaded?.kind === 'error' && loaded.reason === 'access-denied') {
-        const database = acquireUnpinnedEnvironmentCarrierAction(input, identity, 'database');
+        const database = acquireUnpinnedEnvironmentCarrierAction(input, identity, machine, 'database');
         if (database) return database;
     }
     // Machine admission's availability fact is the typed cause; it passes through.

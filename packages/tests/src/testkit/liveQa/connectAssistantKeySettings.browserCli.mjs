@@ -141,7 +141,6 @@ async function manualPicker(enrolled) {
     await byId('settings-api-tokens-rail-create').or(byId('settings-api-tokens-empty-create')).first().click(timeout);
     await byId('settings-api-tokens-create-label').fill('Census unsaved key', timeout);
     await click('settings-api-tokens-access:limited');
-    await click('settings-api-tokens-create-continue');
     const search = byId('api-token-grant-actions-picker.search');
     let requests = [];
     page.on('request', request => {
@@ -181,7 +180,6 @@ async function manualPicker(enrolled) {
     phase = 'cancel without writing a key';
     requests = [];
     await click('api-token-grant-picker-done');
-    await click('settings-api-tokens-create-back');
     const modal = byId('settings-api-tokens-create-modal');
     await modal.getByRole('button', { name: 'Cancel', exact: true }).click(timeout);
     await expect(modal).toBeHidden(timeout);

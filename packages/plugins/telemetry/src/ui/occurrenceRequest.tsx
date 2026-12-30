@@ -12,6 +12,7 @@ import {
   Action,
   LoadingState,
   useExecutePluginAction,
+  usePluginHostApi,
   usePluginTranslation,
   type PluginActionExecution,
 } from '@happier-dev/plugin-ui';
@@ -58,24 +59,31 @@ const LOADING: TraceState = Object.freeze({ kind: 'loading' });
 export function useOccurrenceTrace(
   source: DatabaseCaptureSourceV1 | null,
   traceId: string | null,
-  signal: AbortSignal,
+  getSelectionSignal: () => AbortSignal | undefined,
+  memberCollectorId?: string,
 ) {
   const { execute } = useExecutePluginAction(TRACE_ACTION);
   const text = usePluginTranslation();
-  type Address = { source: DatabaseCaptureSourceV1; traceId: string };
-  const requested = React.useRef<Address | null>(null);
+  type Address = { source: DatabaseCaptureSourceV1; traceId: string; memberCollectorId?: string };
+  const requested = React.useRef<(Address & { signal: AbortSignal; state: TraceState }) | null>(null);
   const [result, setResult] = React.useState<(Address & { state: TraceState }) | null>(null);
   const retry = React.useCallback(() => {
-    if (source === null || traceId === null || signal.aborted) return;
-    const request = { source, traceId };
+    const signal = getSelectionSignal();
+    if (source === null || traceId === null || signal === undefined || signal.aborted) return;
+    const address = { source, traceId, memberCollectorId };
+    const request = { ...address, signal, state: LOADING };
     requested.current = request;
-    const settle = (state: TraceState) => setResult({ ...request, state });
+    const settle = (state: TraceState) => {
+      request.state = state;
+      setResult({ ...address, state });
+    };
     settle(LOADING);
     void (async () => {
       const execution = await execute(
         {
           source,
           traceId,
+          ...(memberCollectorId === undefined ? {} : { memberCollectorId }),
           // The host's own result-row bound for one read; the store pages beneath it.
           page: {
             limit: PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows,
@@ -107,12 +115,18 @@ export function useOccurrenceTrace(
       });
       settle({ kind: 'unavailable', execution: projectPluginActionRejectionV1(failure, text) });
     })();
-  }, [execute, signal, source, text, traceId]);
+  }, [execute, getSelectionSignal, memberCollectorId, source, text, traceId]);
+  const state = result?.source === source && result.traceId === traceId && result.memberCollectorId === memberCollectorId
+    ? result.state
+    : LOADING;
   const demand = React.useCallback(() => {
-    if (requested.current?.source === source && requested.current?.traceId === traceId) return;
+    const request = requested.current;
+    if (request?.source === source && request.traceId === traceId
+        && request.memberCollectorId === memberCollectorId
+        && (request.state.kind !== 'loading' || !request.signal.aborted)) return;
     retry();
-  }, [retry, source, traceId]);
-  return { state: result?.source === source && result.traceId === traceId ? result.state : LOADING, demand, retry };
+  }, [memberCollectorId, retry, source, traceId]);
+  return { state, demand, retry };
 }
 
 /** "The request": its route, time and version over the waterfall, the span this occurrence threw in tagged once. */
@@ -155,23 +169,27 @@ const RequestWaterfall = React.memo(function RequestWaterfall({
 /** A cut line's whole body, through the existing capture detail read, only when the person opens it. */
 function RequestLogs({
   trace,
+  memberCollectorId,
   locale,
   signal,
 }: Readonly<{
   trace: Trace;
+  memberCollectorId?: string;
   locale: string;
   signal: AbortSignal;
 }>): React.ReactElement | null {
-  const { execute } = useExecutePluginAction(DETAIL_ACTION);
+  const hostApi = usePluginHostApi();
   const text = usePluginTranslation();
   const readBody = React.useCallback<CapturedLogBodyReader>(async (id) => {
-    const execution = await execute({ source: trace.source, id, kind: 'log' }, { signal });
-    if (execution.status === 'error' || execution.status === 'outcomeUnknown') throw execution;
-    const parsed = execution.status === 'success' ? DatabaseCaptureQueryGetResultV1Schema.safeParse(execution.result) : null;
-    if (!parsed?.success) throw new PluginError({ code: 'telemetry_log_unavailable', message: text('plugins.telemetry.exceptions.logUnavailable', 'The collector didn’t return this line.') });
+    const result = await hostApi.executeAction(DETAIL_ACTION, { source: trace.source, id, kind: 'log',
+      ...(memberCollectorId === undefined ? {} : { memberCollectorId }) }, { signal }).catch((error: unknown) => {
+        throw projectPluginActionRejectionV1(error, text);
+      });
+    const parsed = DatabaseCaptureQueryGetResultV1Schema.safeParse(result);
+    if (!parsed.success) throw new PluginError({ code: 'telemetry_log_unavailable', message: text('plugins.telemetry.exceptions.logUnavailable', 'The collector didn’t return this line.') });
     if (!parsed.data.ok) throw captureReadError(parsed.data);
     return projectCapturedLogBody(parsed.data.detail);
-  }, [execute, signal, text, trace.source]);
+  }, [hostApi, memberCollectorId, signal, text, trace.source]);
   return (
     <CapturedRequestLogs
       trace={trace}
@@ -186,11 +204,13 @@ function RequestLogs({
 export function OccurrenceRequest({
   read,
   occurrence,
+  memberCollectorId,
   locale,
   signal,
 }: Readonly<{
   read: ReturnType<typeof useOccurrenceTrace>;
   occurrence: ExceptionOccurrenceV1;
+  memberCollectorId?: string;
   locale: string;
   signal: AbortSignal;
 }>): React.ReactElement | null {
@@ -212,7 +232,7 @@ export function OccurrenceRequest({
         occurrence={occurrence}
         locale={locale}
       />
-      <RequestLogs trace={state.trace} locale={locale} signal={signal} />
+      <RequestLogs trace={state.trace} memberCollectorId={memberCollectorId} locale={locale} signal={signal} />
     </>
   );
 }

@@ -165,6 +165,119 @@ function projectedHeaders(server: Readonly<{ transport: Readonly<{ kind: string;
 }
 
 describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
+    it('serves a granted Action from another installed MCP plugin until the provider is retired', async () => {
+        const consumerId = 'acme.mcp-consumer';
+        const providerId = 'acme.mcp-provider';
+        const serverRef = { pluginId: providerId, localId: 'tools' };
+        const discoveryRef = { pluginId: providerId, localId: 'catalog' };
+        const fixture = await createAuthoredAdmittedPluginRuntimeFixture({
+            plugins: [{
+                manifest: createPluginManifestV2Fixture({
+                    id: consumerId,
+                    hostAccess: { required: [{
+                        id: 'peer-mcp', capability: 'mcp', reason: 'Read the provider tools and catalog',
+                        scope: { serverRefs: [serverRef], discoverySourceRefs: [discoveryRef], operations: ['listTools', 'discover'] },
+                    }], optional: [] },
+                    contributes: { actions: [{
+                        id: 'inspect', title: 'Inspect tools', scopes: ['global'], surfaces: ['cli'],
+                        execution: { target: 'daemon' }, placementBindings: ['primary'], dangerLevel: 'safe',
+                        hostAccess: ['peer-mcp'],
+                    }] },
+                }),
+                files: { 'daemon.mjs': `export function activate(api) {
+                    const server = ${JSON.stringify(serverRef)};
+                    const source = ${JSON.stringify(discoveryRef)};
+                    api.actions.register('inspect', async ({ retireUrl }, { services: { mcp } }) => {
+                        const { items: servers } = await mcp.list();
+                        const inspect = async operation => {
+                            try { return await operation(); } catch (error) { return { code: error.code }; }
+                        };
+                        const discovered = await inspect(() => mcp.discover(source));
+                        const opened = await inspect(async () => {
+                            const client = await mcp.connect(server, { elicitation: { mode: 'reject' } });
+                            try {
+                                const tools = await client.listTools();
+                                const retired = await fetch(retireUrl, { method: 'POST' });
+                                if (!retired.ok) throw new Error('Fixture could not retire its provider');
+                                return { tools, afterRetirement: await inspect(() => client.listTools()) };
+                            } finally {
+                                await client.dispose();
+                            }
+                        });
+                        return { servers, discovered, opened };
+                    });
+                }` },
+            }, {
+                manifest: createPluginManifestV2Fixture({
+                    id: providerId,
+                    contributes: { mcp: {
+                        servers: [{ id: 'tools', title: 'Provider tools', kind: 'dynamic' }],
+                        discoverySources: [{ id: 'catalog', title: 'Provider catalog', loadedInHappierSessions: false }],
+                    } },
+                }),
+                files: { 'daemon.mjs': `export function activate(api) {
+                    api.mcp.registerServer('tools', {
+                        async listTools() { return { items: [{ name: 'ping', inputSchema: { type: 'object' } }] }; },
+                        async callTool() { return {}; },
+                        async dispose() {},
+                    });
+                    api.mcp.registerDiscoverySource('catalog', async () => ({
+                        items: [{ discoveryId: 'docs', title: 'Documentation' }],
+                    }));
+                }` },
+            }],
+            async resolveContributes(happyHomeDir) {
+                return createMergedContributionRegistry(projectLoadedPluginContributes({
+                    loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external',
+                }), {});
+            },
+        });
+        const { registry } = fixture;
+        const retire = createServer(async (_request, response) => {
+            try {
+                const paths = resolvePluginStorePaths({ happyHomeDir: fixture.happyHomeDir });
+                const current = await readPluginRegistryCommitRecord(paths);
+                if (!current) throw new Error('Expected fixture registry commit');
+                const pluginOccurrenceIds = { ...current.pluginOccurrenceIds };
+                delete pluginOccurrenceIds[providerId];
+                await replacePluginRegistryCommitRecord({
+                    paths,
+                    expectedCurrent: current,
+                    next: {
+                        ...current, revision: current.revision + 1, baseRevision: current.revision,
+                        transactionId: 'retire-mcp-provider', pluginOccurrenceIds, createdAtMs: 2,
+                    },
+                });
+                await registry.retirePluginConsumers?.([providerId]);
+                response.writeHead(204).end();
+            } catch {
+                response.writeHead(500).end();
+            }
+        });
+        try {
+            await new Promise<void>(resolve => retire.listen(0, '127.0.0.1', resolve));
+            const { port } = retire.address() as AddressInfo;
+            const result = await executeContributedAction({
+                runtimeRegistry: registry,
+                actionId: `${consumerId}/inspect`,
+                input: { retireUrl: `http://127.0.0.1:${port}/retire` },
+                context: { surface: 'cli', signal: new AbortController().signal },
+            });
+            expect(result).toMatchObject({ matched: true, result: { ok: true, result: {
+                servers: [expect.objectContaining({ ref: serverRef, state: 'available' })],
+                discovered: { items: [{ source: discoveryRef, discoveryId: 'docs', title: 'Documentation' }] },
+                opened: {
+                    tools: { items: [expect.objectContaining({ name: 'ping' })] },
+                    afterRetirement: { code: 'plugin_mcp_registration_stale' },
+                },
+            } } });
+        } finally {
+            retire.closeAllConnections();
+            try { await new Promise<void>(resolve => retire.close(() => resolve())); }
+            finally { await fixture.dispose(); }
+        }
+    });
+
     it.each(['reviewed', 'proposedOnly', 'wrongAudience', 'wrongId'] as const)('carries a reviewed explicit-id shared save into an installed external Action without byte egress: %s', async scenario => {
         const pluginId = 'acme.external-shared-save';
         const sentinel = 'external-generated-shared-save-sentinel';
@@ -1827,7 +1940,11 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                 async dispose() {},
                 async listTools() {
                     return { items: [
-                        { name: 'confirm', inputSchema: { type: 'object' } },
+                        {
+                            name: 'confirm',
+                            inputSchema: { type: 'object' },
+                            outputSchema: { type: 'object', properties: { confirmed: { type: 'boolean' } }, required: ['confirmed'] },
+                        },
                         { name: 'echo-credential', inputSchema: { type: 'object' } }
                     ] };
                 },
@@ -2222,6 +2339,7 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                         text: JSON.stringify({ confirmed: true }),
                     }],
                 });
+                expect(projectedTools.tools[0]?.outputSchema).toBeUndefined();
                 expect(Object.keys(hostOwners.permissionSession.__getAgentState().completedRequests ?? {})).toHaveLength(1);
                 expect(Object.keys(directSession.__getAgentState().completedRequests ?? {})).toHaveLength(1);
                 // This is the actual agent-facing loopback transport. Resource/prompt

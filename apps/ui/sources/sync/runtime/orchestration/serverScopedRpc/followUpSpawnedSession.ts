@@ -1,3 +1,5 @@
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { SESSION_MESSAGE_MODEL_SELECTION_V1_META_KEY } from '@happier-dev/protocol/providers/model-selection';
 import { hasRawComposerAttachmentSelectionV1, hasRawSessionAttachmentSelectionV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -20,6 +22,7 @@ import {
 } from './createServerRequestWithServerScope';
 import {
     createServerScopedSessionSendMessage,
+    type ServerScopedSessionSendMessageResult,
     sendSessionMessageWithServerScope,
 } from './serverScopedSessionSendMessage';
 
@@ -82,13 +85,9 @@ function attachRecoverableFollowUpPayload(error: unknown, payload: RecoverableFo
     return decoratedError;
 }
 
-function throwForFailedFirstTurnSend(result: Readonly<{ ok: true }> | Readonly<{
-    ok: false;
-    errorCode: string;
-}>): void {
+function throwForFailedFirstTurnSend(result: ServerScopedSessionSendMessageResult): void {
     if (result.ok) return;
-    const code = String(result.errorCode || 'session_first_turn_send_failed');
-    throw Object.assign(new Error(code), { code });
+    throw Object.assign(createActionExecuteFailureError(result), { message: result.errorCode });
 }
 
 export function readRecoverableFollowUpPayload(error: unknown): RecoverableFollowUpPayload | null {
@@ -120,7 +119,7 @@ function getDefaultActiveSync() {
             text: string,
             displayText?: string,
             metaOverrides?: Record<string, unknown>,
-            options?: Readonly<{ localId?: string | null; requestedAction?: import('@happier-dev/protocol/sessions/pending/pendingRequestedActionV1').PendingRequestedActionV1 }>,
+            options?: Readonly<{ localId?: string | null; requestedAction?: import('@happier-dev/protocol/sessions/pending/pendingRequestedActionV1').PendingMessageRequestedActionV1 }>,
         ) => await getSyncSingleton().enqueuePendingMessage(sessionId, text, displayText, metaOverrides, {
             ...options,
             requestedAction: options?.requestedAction ?? { v: 1, kind: 'enqueue' },
@@ -310,7 +309,7 @@ export function createFollowUpSpawnedSessionWithServerScope(deps?: Readonly<{
                 throwForFailedFirstTurnSend(result);
             }
             } finally {
-                if (context.scope === 'scoped') await context.release?.();
+                if (context.scope === 'scoped') await releaseCompletedServerRequest(context);
             }
         } catch (error) {
             throw attachRecoverableFollowUpPayload(error, recoverablePayload);

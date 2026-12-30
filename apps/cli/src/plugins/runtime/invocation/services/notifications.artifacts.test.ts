@@ -25,7 +25,9 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { createAccountSealCurrentnessFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { publishTriageAttentionV1 } from '@happier-dev/triage-sources/runtime';
+import { SessionPullRequestUpdateV1Schema } from '@happier-dev/channels-protocol/v1';
 import { buildTriageEntryRouteSegmentV1 } from '@happier-dev/triage-protocol/v1';
+import { notifyRetainedSessionPullRequestUpdateForInvocation } from '../../../../../../../packages/plugins/channels/src/sessionPullRequestNotifications';
 
 const nativePush = vi.hoisted(() => ({ messages: [] as Readonly<Record<string, unknown>>[] }));
 // Expo is the actual outward network boundary; the host push client and its
@@ -78,6 +80,30 @@ it.each(['plain', 'e2ee'] as const)('reads credentials once for a %s plugin-nati
       type: 'blocked', data: { sessionId: 'session-bound' } })).resolves.toMatchObject({ deliveries: [{ status: 'accepted' }] });
     expect(readCredentials).toHaveBeenCalledTimes(1);
     expect(nativePush.messages).toHaveLength(1);
+
+    // A person who chose Notify for a watched pull request gets it on the phone; an update the Agent works on stays quiet.
+    nativePush.messages.length = 0;
+    const channels = createStablePluginNotificationsService({ ...seed, plugin: { id: 'happier.channels', version: '1.0.0' } }, {
+      categories: [{ pluginId: 'happier.channels', definition: { id: 'session-pull-request-updates', kind: 'plugin',
+        title: 'Pull request updates', eventIds: [] } }],
+      channels: [], async activateChannel() {}, readChannel: () => null, sendNative,
+    });
+    const context = { signal, services: { notifications: channels, sessions: { get: async () => ({ summary: async () => ({
+      address: { sessionId: 'session-bound', serverId, serverUrl: home } }) }) } } } as unknown as
+      Parameters<typeof notifyRetainedSessionPullRequestUpdateForInvocation>[1];
+    const notify = (watchMode: 'notify' | 'analyse', retainedLeaderId: string, event: object) =>
+      notifyRetainedSessionPullRequestUpdateForInvocation({ watchMode, retainedLeaderId, sessionId: 'session-bound',
+        update: SessionPullRequestUpdateV1Schema.parse({ v: 1, bindingId: 'binding-1', sessionId: 'session-bound', pullRequest: { repository: 'acme/widgets', number: 5 },
+          head: { sha: 'head-1', ref: 'fix/widgets' }, events: [{ id: '1', revision: '1', occurredAt: 1,
+            author: { kind: 'person', principalId: '99' }, ...event }] }),
+      }, context);
+    await notify('analyse', 'agent-works-on-it', { kind: 'comment', body: 'Please look' });
+    await notify('notify', 'own-push', { kind: 'push', sha: 'head-1', ref: 'fix/widgets', writer: 'own' });
+    expect(nativePush.messages).toEqual([]);
+    await expect(notify('notify', 'comment', { kind: 'comment', body: 'Please look' }))
+      .resolves.toMatchObject({ deliveries: [{ status: 'accepted' }] });
+    await notify('notify', 'merged', { kind: 'merged' });
+    expect(nativePush.messages).toHaveLength(2);
   } finally {
     get.mockRestore();
   }
@@ -123,6 +149,7 @@ describe('plugin notification Account Artifact custody', () => {
       return encodeBase64(encryptWithDataKey(header, key));
     };
     let dismissDuringUpdate = false;
+    let noticeStorageUnavailable = false;
     const wireRow = (row: Row) => {
       const kind = decodeArtifactKindV1(row.kind);
       return { ...row, kind: kind.kind, ...(kind.classified ? { kindHint: kind.kindHint } : {}),
@@ -175,6 +202,7 @@ describe('plugin notification Account Artifact custody', () => {
       }
       if (request.method === 'GET') {
         request.resume();
+        if (noticeStorageUnavailable) return reply(503, {});
         return existing ? reply(200, wireRow(existing)) : reply(404, {});
       }
       const chunks: Buffer[] = [];
@@ -510,6 +538,20 @@ describe('plugin notification Account Artifact custody', () => {
         victim.header = encodeHeader(victim, { ...decodeHeader(victim) as object,
           source: { kind: 'plugin', pluginId: 'acme.tasks', itemId: 'task-1' } });
         await expect(other.send({ ...input, clientRequestId: 'corrupt-ownership' })).rejects.toMatchObject({ code: 'notice_owner_mismatch' });
+
+        const inboundNotice = { clientRequestId: 'conversation', categoryId: 'updates', itemId: 'conversation',
+          type: 'update' as const, resolved: false, title: 'External conversation', channelIds: [] };
+        noticeStorageUnavailable = true;
+        await expect(service.send(inboundNotice)).rejects.toThrow();
+        noticeStorageUnavailable = false;
+
+        const beforeRecovery = rows.size;
+        const recovered = await service.send(inboundNotice);
+        expect(recovered).toMatchObject({ replayed: false, deliveries: [], notice: { changed: true } });
+        await expect(service.send(inboundNotice)).resolves.toMatchObject({ replayed: true, deliveries: [] });
+        expect(rows.size).toBe(beforeRecovery + 1);
+        expect(readAccountNoticeArtifactV1((await activeStore.read(recovered.notice!.artifactId))!))
+          .toMatchObject({ title: 'External conversation', resolved: false });
       });
     } finally {
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

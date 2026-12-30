@@ -11,7 +11,7 @@ import type {
     SessionLifecycleMachineDeps,
     SessionLifecycleMachineHandlers,
 } from './sessionLifecycleTypes';
-import { runRequesterSessionLifecycle } from './requesterSessionLifecycle';
+import { createRequesterReplaySummaryExecution, runRequesterSessionLifecycle } from './requesterSessionLifecycle';
 
 export function createContinueWithReplayLifecycleActionHandler(params: Readonly<{
     sessionHostBridge: ReturnType<typeof getSessionHostBridge>;
@@ -35,7 +35,7 @@ export function createContinueWithReplayLifecycleActionHandler(params: Readonly<
             ...(params.deps?.awaitAgentSessionOpen ? { awaitAgentSessionOpen: params.deps.awaitAgentSessionOpen } : {}),
             refused: () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE,
                 errorMessage: 'Requester Session authority is unavailable' }),
-            run: async ({ requester, spawnSession, isCurrent }) => {
+            run: async ({ requester, startsOnInstalledSignIn, spawnSession, isCurrent }) => {
         const parsedData = parsed.data as typeof parsed.data & { spawnNonce?: unknown };
         const resolvedBackend = await params.sessionHostBridge.resolveContinueWithReplayBackendTarget({
             backendTarget: parsedData.backendTarget,
@@ -63,6 +63,9 @@ export function createContinueWithReplayLifecycleActionHandler(params: Readonly<
             {
                 spawnSession,
                 ...(requester ? { credentials: requester.credentials, isCurrent } : {}),
+                summaryExecution: createRequesterReplaySummaryExecution(
+                    parsed.data.replay.previousSessionId, requester, startsOnInstalledSignIn, context?.signal,
+                ),
                 ...(params.deps?.runReplaySummaryForDialog
                     ? { runReplaySummaryForDialog: params.deps.runReplaySummaryForDialog }
                     : {}),

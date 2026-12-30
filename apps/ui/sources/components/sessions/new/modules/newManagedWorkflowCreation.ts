@@ -18,21 +18,21 @@ export async function runNewManagedWorkflowCreation(input: Omit<Parameters<typeo
     accepted?: AcceptedManagedWorkflowCreation;
     /** The scope choice remains editable while its Machine is being created. */
     readScopeDraft?: () => ManagedMachineSelectionDraft | null;
-    startRun: (machineId: string, managedCreation: SessionManagedCreationV1) => Promise<WorkflowRunStartResultV1 | null>;
+    startRun: (machineId: string, managedCreation: SessionManagedCreationV1, acquiredWorkflowComputer: true) => Promise<WorkflowRunStartResultV1 | null>;
     onAccepted: (value: AcceptedManagedWorkflowCreation) => void;
 }>): Promise<Readonly<{ kind: 'accepted'; accepted: AcceptedManagedWorkflowCreation; binding: ManagedCreationScopeBindingResult }>
     | Readonly<{ kind: 'pending' | 'failed'; code?: string }>
     | Extract<ManagedMachineCreationResult, { kind: 'delete_requested' }>> {
     let accepted = input.accepted;
     if (!accepted) {
-        const acquired = await runManagedMachineCreation(input);
+        const acquired = await runManagedMachineCreation({ ...input, workflowComputerStart: true });
         if (acquired.kind === 'delete_requested') return acquired;
         if (acquired.kind !== 'enrolled') return { kind: acquired.kind,
             ...('code' in acquired ? { code: acquired.code } : {}) };
         if (!input.isCurrent() || input.signal.aborted) return { kind: 'failed', code: 'continuation_retired' };
         const run = await input.startRun(acquired.machine.enrolledMachineId, {
             homeId: acquired.machine.homeId, managedId: acquired.machine.id, controller: acquired.machine.controller,
-        });
+        }, true);
         if (!run) return { kind: 'pending' };
         accepted = { machine: acquired.machine, run };
         input.onAccepted(accepted);

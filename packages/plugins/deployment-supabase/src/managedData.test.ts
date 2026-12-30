@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { parseDatabaseConnectionUrl } from '@happier-dev/databases/connection';
 import { createPluginHttpFixture, createPluginTestkit, createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
 import type { SecretsService } from '@happier-dev/plugin-sdk/secrets';
@@ -32,7 +33,7 @@ const pair = { password: { ref: 'saved:password', resourceRevision: 1 },
 // https://api.supabase.com/api/v1-json. Responses deliberately include secret
 // echoes to prove that provider payloads never become ordinary Action output.
 async function host(respond: (request: HttpRequest) => unknown | Promise<unknown>, failSave?: string,
-  responseStatus?: number | ((request: HttpRequest) => number), readError?: unknown) {
+  responseStatus?: number | ((request: HttpRequest) => number), readError?: unknown, password = 'private:p@ss/word') {
   const requests: HttpRequest[] = [];
   const saved: { id: string; value: string; audience: unknown }[] = [];
   const secrets: SecretsService = {
@@ -41,7 +42,7 @@ async function host(respond: (request: HttpRequest) => unknown | Promise<unknown
       saved.push({ id, value: new TextDecoder().decode(input.bytes), audience: input.audience });
       return { ref: `saved:${input.label}`, resourceRevision: 1 };
     },
-    async readSavedSecret() { if (readError) throw readError; return 'private:p@ss/word'; },
+    async readSavedSecret() { if (readError) throw readError; return password; },
     async get() { throw new Error('Unexpected direct secret read'); },
     async set() { throw new Error('Unexpected direct secret write'); },
     async delete() { throw new Error('Unexpected secret deletion'); },
@@ -64,6 +65,55 @@ async function host(respond: (request: HttpRequest) => unknown | Promise<unknown
 }
 
 describe('activated Supabase managed data target', () => {
+  it.each(['exact', 'wrong repository', 'missing number', 'wrong branch'] as const)(
+    'matches the linked GitHub repository and exact pull request before saving an existing branch (%s)', async scenario => {
+      const branchRef = 'native-preview';
+      const headRef = 'feature/preview';
+      const h = await host(request => {
+        expect(request.method).toBe('GET');
+        const { pathname, searchParams } = new URL(request.url);
+        if (pathname === '/v2/organizations/org-example/integrations/github/connections') {
+          expect(searchParams.get('filter[project_ref]')).toBe('parent-ref');
+          return { data: [{ type: 'github_connection', attributes: { project: { ref: 'parent-ref' },
+            repository: { id: scenario === 'wrong repository' ? 43 : 42 } } }], links: { next: null } };
+        }
+        if (pathname === '/v1/projects/parent-ref/branches' && scenario !== 'wrong repository') {
+          const actual = { id: 'native-preview-uuid', name: 'Preview', project_ref: branchRef,
+            parent_project_ref: 'parent-ref', persistent: false,
+            git_branch: scenario === 'wrong branch' ? `${headRef}-other` : headRef,
+            preview_project_status: 'ACTIVE_HEALTHY', ...(scenario === 'missing number' ? {} : { pr_number: 17 }) };
+          return [{ ...actual, project_ref: 'wrong-pr', pr_number: 18 }, actual];
+        }
+        if (pathname === `/v1/branches/${branchRef}` && scenario === 'exact') {
+          return { ref: branchRef, status: 'ACTIVE_HEALTHY', db_pass: 'provider-preview-password' };
+        }
+        if (pathname === `/v1/projects/${branchRef}/config/database/pooler` && scenario === 'exact') return [
+          { db_host: 'pool.example', db_port: 6543, db_user: `postgres.${branchRef}`, db_name: 'postgres', pool_mode: 'transaction' },
+          { db_host: 'pool.example', db_port: 5432, db_user: `postgres.${branchRef}`, db_name: 'postgres', pool_mode: 'session' },
+        ];
+        throw new Error(`Unexpected Supabase path ${pathname}`);
+      });
+      try {
+        const lookup = h.kit.invokeAction('branches-list', { ...linked,
+          providerNativePreview: { repository: { kind: 'github', deployment: 'https://github.com', repository: 'acme/widgets' },
+            repositoryId: '42', pullRequestNumber: 17, headRef } });
+        if (scenario !== 'exact') {
+          await expect(lookup).rejects.toMatchObject({ code: scenario === 'wrong repository'
+            ? 'source_mismatch' : 'deployment_preview_provider_branch_missing' });
+          expect(h.saved).toHaveLength(0);
+          return;
+        }
+        const nativeBranch = { providerIdentity: { ...linked.providerIdentity!, providerEnvironment: branchRef },
+          providerEnvironment: { kind: 'native', selection: { branchId: branchRef } } };
+        await expect(lookup).resolves.toMatchObject({ nativeBranch });
+        const { password: _password, ...save } = pair;
+        const outcome = await h.kit.invokeAction('connections-save', { ...linked, ...nativeBranch, ...save });
+        expect(outcome).toMatchObject({ status: 'complete' });
+        expect(JSON.stringify(outcome)).not.toContain('provider-preview-password');
+        expect(h.saved).toHaveLength(2);
+      } finally { await h.kit.dispose(); }
+    });
+
   it('reads real database names for the exact linked parent without offering role choice', async () => {
     const h = await host(request => {
       const path = new URL(request.url).pathname;
@@ -223,9 +273,9 @@ describe('activated Supabase managed data target', () => {
   });
 
   it.each(['ui', 'agent'] as const)('reads project choices before Environment creation through %s', async surface => {
-    const h = await host(request => request.url.includes('available-regions')
-      ? availableRegions
-      : request.url.includes('entitlements') ? { entitlements: [] } : [project]);
+    const h = await host(request => request.url.includes('available-regions') ? availableRegions
+      : request.url.includes('/entitlements') ? { message: 'Service unavailable' } : [project],
+    undefined, request => request.url.includes('/entitlements') ? 503 : 200);
     // COR3B-DATA-1115 captured this production draft without Environment coordinates.
     // The organization is the admitted selected-account default or the person's override.
     const draft = (localId: string) => {
@@ -237,7 +287,10 @@ describe('activated Supabase managed data target', () => {
         .toEqual({ organizationSlug: 'org-example', regions: [
           { code: 'emea', name: 'Europe', type: 'smartGroup' },
           { code: 'eu-central-1', name: 'Central EU (Frankfurt)', type: 'specific', provider: 'AWS' }],
-        subscription: 'organization', price: 'unknown', entitlementsObserved: true });
+        subscription: 'organization', price: 'unknown', entitlementsObserved: false });
+      expect(h.requests.map(request => request.url)).toEqual([
+        'https://api.supabase.com/v1/projects/available-regions?organization_slug=org-example',
+      ]);
       expect(await h.kit.invokeAction('projects-list', draft('projects-list'), { surface }))
         .toMatchObject({ projects: [{ ref: project.ref, organizationSlug: 'org-example' }] });
       expect(h.requests.every(request => request.method === 'GET')).toBe(true);
@@ -258,10 +311,14 @@ describe('activated Supabase managed data target', () => {
     } finally { await h.kit.dispose(); }
   });
 
-  it('offers only observed region objects as creation choices through the options Action', async () => {
-    const h = await host(request => request.url.includes('available-regions')
-      ? availableRegions
-      : { entitlements: [] });
+  it('offers eligible regions for the chosen instance size through the options Action', async () => {
+    const h = await host(request => request.url.includes('available-regions') ? {
+      ...availableRegions,
+      all: { ...availableRegions.all, specific: [
+        ...availableRegions.all.specific,
+        { name: 'London', code: 'eu-west-2', type: 'specific', provider: 'AWS', status: 'unavailable' },
+      ] },
+    } : { entitlements: [] });
     try {
       const resource = h.kit.registration('resources', 'input-options');
       expect(resource).toBeDefined();
@@ -277,13 +334,28 @@ describe('activated Supabase managed data target', () => {
           .rejects.toMatchObject({ code: 'missing_option_dependency', details: { requiredDraftPath: 'providerAccountId' } });
       }
       expect(h.requests).toHaveLength(0);
-      const bytes = await resource.read({ ...context, query: { draftInput: preparation('projects-provision'), fieldPath: 'regionSelection' } });
+      const bytes = await resource.read({ ...context, query: {
+        draftInput: { ...preparation('projects-provision'), desiredInstanceSize: 'small' }, fieldPath: 'regionSelection',
+      } });
       expect(JSON.parse(typeof bytes === 'string' ? bytes : new TextDecoder().decode(bytes)))
         .toEqual({ options: [{ value: { type: 'smartGroup', code: 'emea' }, label: 'Europe' },
           { value: { type: 'specific', code: 'eu-central-1' }, label: 'Central EU (Frankfurt)' }] });
-      expect(h.requests.every(request => request.method === 'GET')).toBe(true);
+      expect(h.requests.map(request => [request.method, request.url])).toEqual([
+        ['GET', 'https://api.supabase.com/v1/projects/available-regions?organization_slug=org-example&desired_instance_size=small'],
+      ]);
     } finally { await h.kit.dispose(); }
   });
+
+  it('blocks provisioning review when the regions read fails', async () => {
+    const h = await host(request => request.url.includes('available-regions')
+      ? { message: 'Service unavailable' } : { entitlements: [] },
+    undefined, request => request.url.includes('available-regions') ? 503 : 200);
+    try {
+      await expect(h.kit.invokeAction('provision-options', preparation('provision-options'), { surface: 'ui' }))
+        .rejects.toMatchObject({ code: 'provider_request_failed', details: { httpStatus: 503 } });
+    } finally { await h.kit.dispose(); }
+  });
+
   it('contributes data-only roles with no activation-time provider work or guessed query API', async () => {
     const h = await host(() => ({}));
     try {
@@ -310,17 +382,28 @@ describe('activated Supabase managed data target', () => {
     } finally { await h.kit.dispose(); }
   });
 
-  it('uses both provider-proven pooler endpoints and saves only opaque refs', async () => {
+  it.each([{ suffix: 'escape-like text', stray: false }, { suffix: 'a stray percent sign', stray: true }])(
+    'saves usable pooler connection refs for a password with $suffix', async ({ stray }) => {
     const poolers = [{ db_host: 'aws-1-eu.pooler.supabase.com', db_port: 6543, db_user: 'postgres.parent-ref', db_name: 'postgres', pool_mode: 'transaction' },
       { db_host: 'aws-2-eu.pooler.supabase.com', db_port: 5432, db_user: 'postgres.parent-ref', db_name: 'postgres', pool_mode: 'session' }];
-    const h = await host(() => poolers);
+    const password = `synthetic:%21%2f${stray ? '%' : ''}@/end`;
+    const h = await host(() => poolers, undefined, undefined, undefined, password);
     try {
       const result = await h.kit.invokeAction('connections-save', { ...linked, ...pair });
+      expect(/postgresql:|synthetic|pooler\.supabase/u.test(JSON.stringify(result))).toBe(false);
       expect(result).toMatchObject({ status: 'complete', connections: { DATABASE_URL: { ref: 'saved:Application database', resourceRevision: 1 }, DIRECT_URL: { ref: 'saved:Migration database', resourceRevision: 1 } } });
-      expect(h.saved.map(item => new URL(item.value).hostname)).toEqual(['aws-1-eu.pooler.supabase.com', 'aws-2-eu.pooler.supabase.com']);
-      expect(h.saved.map(item => decodeURIComponent(new URL(item.value).password))).toEqual(['private:p@ss/word', 'private:p@ss/word']);
+      expect(h.saved.map(item => {
+        try {
+          const parsed = parseDatabaseConnectionUrl(item.value);
+          return { hostname: parsed.hostname, port: parsed.port, sslmode: parsed.options.sslmode, loginMatches: parsed.password === password };
+        } catch {
+          return { loginMatches: false };
+        }
+      })).toEqual([
+        { hostname: 'aws-1-eu.pooler.supabase.com', port: 6543, sslmode: 'require', loginMatches: true },
+        { hostname: 'aws-2-eu.pooler.supabase.com', port: 5432, sslmode: 'require', loginMatches: true },
+      ]);
       expect(h.saved.every(item => JSON.stringify(item.audience) === JSON.stringify(pair.audience))).toBe(true);
-      expect(JSON.stringify(result)).not.toMatch(/postgresql:|private|pooler\.supabase/u);
     } finally { await h.kit.dispose(); }
   });
 
@@ -586,18 +669,23 @@ describe('activated Supabase managed data target', () => {
     } finally { await h.kit.dispose(); }
   });
 
-  it('creates from the linked branch project ref instead of the root project ref', async () => {
-    const parentBranchRef = { providerProjectId: 'root-project', branchId: 'saved-parent-project' };
+  it.each([
+    { path: 'manual Preview', override: undefined, reportedParent: 'saved-parent-project', status: 'provisioned' },
+    { path: 'manual Preview with a root reply', override: undefined, reportedParent: 'root-project', status: 'outcome_unknown' },
+    { path: 'workflow Preview', override: 'workflow-parent-project', reportedParent: 'workflow-parent-project', status: 'provisioned' },
+  ])('uses the exact parent for $path', async ({ override, reportedParent, status }) => {
+    const parent = override ?? 'saved-parent-project';
     const h = await host(() => ({ id: 'created-uuid', name: 'Preview', project_ref: 'created-ref',
-      parent_project_ref: parentBranchRef.branchId, persistent: false, preview_project_status: 'ACTIVE_HEALTHY' }));
+      parent_project_ref: reportedParent, persistent: false, preview_project_status: 'ACTIVE_HEALTHY' }));
     try {
       const result = await h.kit.invokeAction('branches-create', { ...linked,
         providerEnvironment: { kind: 'native', selection: { branchId: 'saved-parent-project' } },
         providerIdentity: { ...linked.providerIdentity, providerResourceId: 'root-project', providerEnvironment: 'saved-parent-project' },
-        name: 'Preview', withData: false, parentBranchRef });
-      expect(result).toMatchObject({ status: 'provisioned', projectRef: 'created-ref', parentProjectRef: 'saved-parent-project',
-        providerIdentity: { providerResourceId: 'saved-parent-project', providerEnvironment: 'created-ref' } });
-      expect(h.requests[0]?.url).toBe('https://api.supabase.com/v1/projects/saved-parent-project/branches');
+        name: 'Preview', withData: false, ...(override ? { parentBranchRef: { providerProjectId: 'root-project', branchId: override } } : {}) });
+      expect(result).toMatchObject({ status, parentProjectRef: parent, ...(status === 'provisioned' ? {
+        projectRef: 'created-ref', providerIdentity: { providerResourceId: parent, providerEnvironment: 'created-ref' },
+      } : {}) });
+      expect(h.requests[0]?.url).toBe(`https://api.supabase.com/v1/projects/${parent}/branches`);
       expect(JSON.parse(new TextDecoder().decode(h.requests[0]?.body))).toEqual({ branch_name: 'Preview', persistent: false, with_data: false });
     } finally { await h.kit.dispose(); }
   });

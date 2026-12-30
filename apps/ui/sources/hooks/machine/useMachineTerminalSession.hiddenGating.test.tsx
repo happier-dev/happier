@@ -4,15 +4,14 @@ import { act } from "react-test-renderer";
 import { createDeferred, flushHookEffects, renderScreen, standardCleanup } from "@/dev/testkit";
 import { PluginSurfaceFocusEligibilityProvider } from "@/components/ui/presentation/PluginSurfaceFocusEligibility";
 import type { EmbeddedTerminalRendererHandle } from "@/components/terminal/embedded/embeddedTerminalRendererHandle";
-import type { TerminalStreamReadResponse } from "@/sync/domains/terminal/stream/model";
+import type { TerminalStreamReadRequest, TerminalStreamReadResponse } from "@/sync/domains/terminal/stream/model";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const mockState = vi.hoisted(() => ({
     readCalls: 0,
-    ackCalls: 0,
     readSignals: [] as (AbortSignal | undefined)[],
-    nextReadImpl: null as ((req: any, opts?: { signal?: AbortSignal }) => Promise<TerminalStreamReadResponse>) | null,
+    nextReadImpl: null as ((req: TerminalStreamReadRequest, opts?: { signal?: AbortSignal }) => Promise<TerminalStreamReadResponse>) | null,
     admitCalls: 0,
 }));
 
@@ -52,13 +51,12 @@ vi.mock("@/sync/domains/terminal/stream/carrier", () => ({
     readTerminalStreamInputErrorCode: (e: unknown) => (e instanceof Error ? e.message : null),
     createMachineRpcTerminalStreamCarrier: () => ({
         kind: "machine-rpc-base64" as const,
-        read: (req: any, opts?: { signal?: AbortSignal }) => {
+        read: (req: TerminalStreamReadRequest, opts?: { signal?: AbortSignal }) => {
             mockState.readCalls += 1;
             mockState.readSignals.push(opts?.signal);
             if (mockState.nextReadImpl) return mockState.nextReadImpl(req, opts);
             return new Promise<TerminalStreamReadResponse>(() => {});
         },
-        acknowledge: async () => { mockState.ackCalls += 1; },
         sendInput: async () => {},
     }),
 }));
@@ -66,7 +64,6 @@ vi.mock("@/sync/domains/terminal/stream/carrier", () => ({
 describe("useMachineTerminalSession hidden-pane output gating", () => {
     beforeEach(() => {
         mockState.readCalls = 0;
-        mockState.ackCalls = 0;
         mockState.readSignals = [];
         mockState.nextReadImpl = null;
         mockState.admitCalls = 0;
@@ -115,7 +112,7 @@ describe("useMachineTerminalSession hidden-pane output gating", () => {
         };
 
         const heldWhileVisible = createDeferred<TerminalStreamReadResponse>();
-        const observedResumeCursors: number[] = [];
+        const resumedReads: TerminalStreamReadRequest[] = [];
         let phase: "initial" | "hidden-flood" | "resumed" = "initial";
         let hiddenFloodRemaining = 50;
 
@@ -136,8 +133,8 @@ describe("useMachineTerminalSession hidden-pane output gating", () => {
                 }
                 return new Promise(() => {});
             }
-            observedResumeCursors.push(req.cursor.value);
-            if (observedResumeCursors.length === 1) {
+            resumedReads.push(req);
+            if (resumedReads.length === 1) {
                 return Promise.resolve(makeFrame("catchup-after-show\n"));
             }
             return new Promise(() => {});
@@ -194,8 +191,12 @@ describe("useMachineTerminalSession hidden-pane output gating", () => {
         await flushHookEffects({ cycles: 6, turns: 6 });
 
         expect(mockState.admitCalls).toBe(1);
-        expect(observedResumeCursors[0]).toBe(cursorAfterTrailing);
-        expect(Buffer.from(writtenChunks.at(-1)!).toString("utf8")).toBe("catchup-after-show\n");
+        expect(resumedReads[0]).toMatchObject({
+            cursor: { value: cursorAfterTrailing },
+            ackedByteOffset: cursorAfterTrailing,
+            creditBytes: expect.any(Number),
+        });
+        expect(Buffer.concat(writtenChunks).toString("utf8")).toBe("hello-visible\nTRAILING_IN_FLIGHT\ncatchup-after-show\n");
 
         await screen.unmount();
     });

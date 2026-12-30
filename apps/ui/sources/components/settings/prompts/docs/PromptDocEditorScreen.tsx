@@ -7,7 +7,7 @@ import { useNavigation, useRouter } from '@/components/appShell/workspace/destin
 import { isActionApprovalDeclinedErrorCode, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { type PromptDocRevisionV1 } from '@happier-dev/protocol/prompts/library/promptDocV2';
 import { readPromptDocInLibrary, type PromptLibraryStoredArtifact } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
-import { ArtifactOrganizationMutationFailureV1, readArtifactFolderCatalogV1 } from '@happier-dev/protocol/prompts/library/promptFolderActionsV1';
+import { ArtifactOrganizationMutationFailureV1 } from '@happier-dev/protocol/prompts/library/promptFolderActionsV1';
 import { resolveArtifactOrganizationHeaderV1, type ArtifactOrganizationHeaderV1 } from '@happier-dev/protocol/artifacts/artifactOrganizationV1';
 import { captureLazyActionAccountContext, readLockedArtifact, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -33,6 +33,7 @@ import type { ArtifactTeamOwner } from '@/components/artifacts/owner/useArtifact
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
 import { canDeleteArtifactV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { Text } from '@/components/ui/text/Text';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -56,10 +57,9 @@ import { usePromptLibraryEntryActions } from '@/components/settings/prompts/coll
 import { usePromptLibraryEntryMeta } from '@/components/settings/prompts/collection/usePromptLibraryEntryMeta';
 import { findPromptFolderById, formatPromptTags, normalizePromptTags } from '@/sync/ops/promptLibrary/promptFolders';
 
-type EditorDocument = Readonly<{ artifact: PromptLibraryStoredArtifact; title: string; markdown: string;
-  organization: ArtifactOrganizationHeaderV1 | null }>;
+type EditorDocument = Readonly<{ artifact: PromptLibraryStoredArtifact; title: string; markdown: string }>;
 
-async function readEditorDocument(store: ReturnType<typeof createUiPromptLibraryArtifactStore>, artifactId: string, signal: AbortSignal) {
+async function readEditorDocument(store: ReturnType<typeof createUiPromptLibraryArtifactStore>, artifactId: string, signal?: AbortSignal) {
   const artifact = await store.read(artifactId, { signal });
   if (!artifact) return null;
   // The same observed read supplies the displayed fields and the revision a save may use.
@@ -102,7 +102,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
   }, []);
   const entryActions = usePromptLibraryEntryActions(editingScope, { expectedRevision: revisionRef.current ?? undefined,
     assertCurrent: assertEditingAccountCurrent });
-  const meta = usePromptLibraryEntryMeta(props.artifactId, { header: documentRef.current?.artifact.header ?? null });
+  const meta = usePromptLibraryEntryMeta(props.artifactId, { artifact: documentRef.current?.artifact });
   const [isLoading, setIsLoading] = React.useState<boolean>(Boolean(props.artifactId));
   // A Demo refusal keeps its typed code so the card presents the shared copy.
   const [loadFailure, setLoadFailure] = React.useState<Readonly<{ code: string | null; locked?: LockedArtifact }> | null>(null);
@@ -118,31 +118,35 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
     setValue: setTitle,
     setPristineValue: setPristineTitle,
     applyExternalValue: applyExternalTitle,
+    acknowledgeValue: acknowledgeTitle,
   } = titleField;
   const {
     value: markdown,
     setValue: setMarkdown,
     setPristineValue: setPristineMarkdown,
     applyExternalValue: applyExternalMarkdown,
+    acknowledgeValue: acknowledgeMarkdown,
   } = markdownField;
   const {
     value: folderId,
     setValue: setFolderId,
     setPristineValue: setPristineFolderId,
     applyExternalValue: applyExternalFolderId,
+    acknowledgeValue: acknowledgeFolderId,
   } = folderField;
   const {
     value: tagsText,
     setValue: setTagsText,
     setPristineValue: setPristineTagsText,
     applyExternalValue: applyExternalTagsText,
+    acknowledgeValue: acknowledgeTagsText,
   } = tagsField;
   const [saving, setSaving] = React.useState(false);
   const [owner, setOwner] = React.useState<ArtifactTeamOwner | undefined>(() =>
     props.fromTeam ? { kind: 'team', teamId: props.fromTeam.teamId } : undefined);
   // A save refused because the document changed after this draft's reviewed revision (plan 61): the
   // draft stays; reviewing loads the current version beside it and makes the next save an informed one.
-  const [conflict, setConflict] = React.useState<null | Readonly<{ phase: 'detected' }> | Readonly<{ phase: 'reviewing'; markdown: string }>>(null);
+  const [conflict, setConflict] = React.useState<null | Readonly<{ phase: 'detected' }> | Readonly<{ phase: 'reviewing'; title: string; markdown: string }>>(null);
   // Where to go once the save that asked for it has rendered (so the draft is no longer dirty).
   const [pendingHref, setPendingHref] = React.useState<string | null>(null);
   // Flushed before reading `markdown` on save so the latest rich/raw edit (which
@@ -151,10 +155,12 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
   const promptFoldersRef = React.useRef(promptFoldersV1);
   promptFoldersRef.current = promptFoldersV1;
   const loadedArtifactIdRef = React.useRef<string | null>(null);
+  const [hasResolvedOrganization, setHasResolvedOrganization] = React.useState(false);
 
   const applyArtifactState = React.useCallback((artifactId: string | null, options?: Readonly<{ preserveDirty?: boolean }>) => {
     if (!artifactId) {
       loadedArtifactIdRef.current = null;
+      setHasResolvedOrganization(false);
       setPristineTitle('');
       setPristineMarkdown('');
       setPristineFolderId(null);
@@ -170,7 +176,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
           owned: next.artifact.owned === true, organization: promptFoldersRef.current });
       } catch { /* Unavailable organization does not discard the admitted document. */ }
     }
-    if (next) documentRef.current = { ...next, organization };
+    setHasResolvedOrganization(organization !== null);
     const headerTitle = next?.title;
     const headerTags = organization?.tags ?? [];
     const nextTitle = headerTitle ?? '';
@@ -230,12 +236,10 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
             return;
           }
           const { artifact, document } = current;
-          const folders = await readArtifactFolderCatalogV1({ port: store.organization!, signal: controller.signal });
           context.assertCurrent();
           if (cancelled) return;
-          documentRef.current = { artifact, title: document.title, markdown: document.markdown, organization: null };
+          documentRef.current = { artifact, title: document.title, markdown: document.markdown };
           revisionRef.current = document.revision;
-          promptFoldersRef.current = folders.status === 'ready' ? folders.value : null;
           applyArtifactState(props.artifactId);
         }
       } catch (error) {
@@ -288,7 +292,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
         return;
       }
       const { artifact, document } = current;
-      documentRef.current = { artifact, title: document.title, markdown: document.markdown, organization: null };
+      documentRef.current = { artifact, title: document.title, markdown: document.markdown };
       revisionRef.current = document.revision;
       applyArtifactState(artifactId);
     }, () => {
@@ -304,7 +308,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
   const deletingAllowed = currentArtifact !== undefined && canDeleteArtifactV1(currentArtifact);
   const privateOrganization = !isNew || owner === undefined;
   const organizationAvailable = privateOrganization && promptFoldersV1 !== null && foldersStatus === 'ready' && !foldersStale
-    && (isNew || documentRef.current?.organization != null);
+    && (isNew || hasResolvedOrganization);
   const canSave = canEdit
     && title.trim().length > 0 && !saving && !isLoading && (isNew || changed);
 
@@ -364,13 +368,12 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
         account.assertCurrent();
         revisionRef.current = acceptedRevision;
         setConflict(null);
-        if (documentRef.current) documentRef.current = { ...documentRef.current, title: title.trim(), markdown: latestMarkdown,
-          ...(organizationAvailable ? { organization } : {}) };
-        applyExternalTitle(title, { preserveDirty: true });
-        applyExternalMarkdown(latestMarkdown, { preserveDirty: true });
+        if (documentRef.current) documentRef.current = { ...documentRef.current, title: title.trim(), markdown: latestMarkdown };
+        acknowledgeTitle(title.trim(), title);
+        acknowledgeMarkdown(latestMarkdown);
         if (organizationAvailable) {
-          applyExternalFolderId(folderId, { preserveDirty: true });
-          applyExternalTagsText(tagsText, { preserveDirty: true });
+          acknowledgeFolderId(folderId);
+          acknowledgeTagsText(tagsText);
         }
       }
       return true;
@@ -386,14 +389,14 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
           if (accountRef.current !== account) throw new Error('action_account_scope_changed');
           account.assertCurrent();
           if (!props.artifactId) {
-            applyExternalTitle(title, { preserveDirty: true });
-            applyExternalMarkdown(submittedMarkdown, { preserveDirty: true });
+            acknowledgeTitle(title.trim(), title);
+            acknowledgeMarkdown(submittedMarkdown);
             setPendingHref(promptCollectionItemHref('doc', error.details.artifactId, { serverId: account.serverId }));
           } else if (error.details.artifactId === props.artifactId && error.details.contentRevision) {
             revisionRef.current = error.details.contentRevision;
             if (documentRef.current) documentRef.current = { ...documentRef.current, title: title.trim(), markdown: submittedMarkdown };
-            applyExternalTitle(title, { preserveDirty: true });
-            applyExternalMarkdown(submittedMarkdown, { preserveDirty: true });
+            acknowledgeTitle(title.trim(), title);
+            acknowledgeMarkdown(submittedMarkdown);
           }
         } catch { /* The original captured editor no longer admits this receipt. */ }
       }
@@ -405,7 +408,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
     } finally {
       setSaving(false);
     }
-  }, [applyExternalFolderId, applyExternalMarkdown, applyExternalTagsText, applyExternalTitle, canEdit, execute, folderField.changed, folderId, isNew, markdown, organizationAvailable, owner, privateOrganization, props.artifactId, saving, setPristineFolderId, setPristineMarkdown, setPristineTagsText, setPristineTitle, tagsField.changed, tagsText, title]);
+  }, [acknowledgeFolderId, acknowledgeMarkdown, acknowledgeTagsText, acknowledgeTitle, canEdit, execute, folderField.changed, folderId, isNew, markdown, organizationAvailable, owner, privateOrganization, props.artifactId, saving, setPristineFolderId, setPristineMarkdown, setPristineTagsText, setPristineTitle, tagsField.changed, tagsText, title]);
 
   const reviewCurrentVersion = React.useCallback(async () => {
     const account = accountRef.current;
@@ -413,18 +416,19 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
     try {
       account.assertCurrent();
       const store = createUiPromptLibraryArtifactStore(account.workflowArtifacts, account);
-      const artifact = await store.read(props.artifactId);
-      const current = await readPromptDocInLibrary({ store: { read: async () => artifact }, artifactId: props.artifactId });
+      const current = await readEditorDocument(store, props.artifactId, account.invocationSignal);
+      if (accountRef.current !== account) return;
       account.assertCurrent();
-      if (!current.ok || !artifact) throw new Error(current.ok ? 'prompt_doc_not_found' : current.errorCode);
-      // The person now reviews against this revision; the draft itself is untouched.
-      revisionRef.current = current.revision;
-      if (documentRef.current) documentRef.current = { ...documentRef.current, artifact };
-      setConflict({ phase: 'reviewing', markdown: current.markdown });
+      if (!current) throw new Error('prompt_doc_not_found');
+      const { artifact, document } = current;
+      documentRef.current = { artifact, title: document.title, markdown: document.markdown };
+      revisionRef.current = document.revision;
+      applyArtifactState(props.artifactId, { preserveDirty: true });
+      setConflict({ phase: 'reviewing', title: document.title, markdown: document.markdown });
     } catch {
       Modal.alert(t('common.error'), t('promptLibrary.saveError'));
     }
-  }, [props.artifactId]);
+  }, [applyArtifactState, props.artifactId]);
 
   const returnToTeam = props.fromTeam ? teamSharedKindPath(props.fromTeam, 'documents') : null;
   const leave = React.useCallback(() => setPendingHref(returnToTeam ?? promptCollectionRoot('doc')), [returnToTeam]);
@@ -440,7 +444,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
     navigation,
     isDirty: dirty,
     onDiscard: discard,
-    onSave: save,
+    onSave: canSave ? save : undefined,
     onLeave: leave,
     onBack: returnToTeam ? backToTeam : undefined,
     tag: 'PromptDocEditorScreen.leave',
@@ -528,6 +532,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
         <ItemGroup title={t('sessionInstructions.currentVersion')}>
           <SectionContentRow>
             <View testID="promptDoc.conflict.current">
+              <Text variant="body" emphasis="medium">{conflict.title}</Text>
               <ToolDiffView oldText={conflict.markdown} newText={markdown} />
             </View>
           </SectionContentRow>

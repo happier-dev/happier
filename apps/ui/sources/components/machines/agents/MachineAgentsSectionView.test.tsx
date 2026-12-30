@@ -52,14 +52,32 @@ describe('machine agent inventory recovery', () => {
         const props = { testID: 'first-agent', machineName: 'Workstation', phone: false, agents: definitions,
             renderMark: () => null, renderForm: (agent: typeof definitions[number]) => <Text testID="chosen-definition">{agent.definitionId}</Text>,
             onAllAgents: () => {}, onDismiss: () => {} };
-        const screen = await renderSettingsView(<FirstAgentSetupBlock {...props} />);
+        function FirstAgent({ agents }: { agents: typeof definitions }) {
+            const [chosen, setChosen] = React.useState<typeof definitions[number] | null>(null);
+            return <FirstAgentSetupBlock {...props} agents={agents} chosen={chosen} onChoose={setChosen} onBack={() => setChosen(null)} />;
+        }
+        const screen = await renderSettingsView(<FirstAgent agents={definitions} />);
         // Choose the second actual setup control, independent of its DOM/test identifier.
         const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
         const { act } = await import('react-test-renderer');
         await act(async () => { screen.findAllByType(RoundButton)[1]!.props.onPress(); });
         expect(screen.findByTestId('chosen-definition')?.props.children).toBe('second');
-        await screen.update(<FirstAgentSetupBlock {...props} agents={[...definitions].reverse()} />);
+        await screen.update(<FirstAgent agents={[...definitions].reverse()} />);
         expect(screen.findByTestId('chosen-definition')?.props.children).toBe('second');
+    });
+
+    it('opens the compact first-agent form and returns to the choices in the Home specimen', async () => {
+        const { AgentSetupSpecimen } = await import('@/components/dev/agentSetup/AgentSetupSpecimen');
+        const screen = await renderSettingsView(<AgentSetupSpecimen frame="H1p" />);
+        const tile = 'agent-setup-specimen.first';
+        try {
+            await screen.pressByTestIdAsync(`${tile}.choice.gemini.setUp`);
+            expect(screen.findByTestId(`${tile}.form`)).not.toBeNull();
+            await screen.pressByTestIdAsync(`${tile}.back`);
+            expect(screen.findByTestId(`${tile}.choice.gemini.setUp`)).not.toBeNull();
+        } finally {
+            await screen.unmount();
+        }
     });
 
     // Lab M2: an open row's head carries no action; its form has Show terminal and Cancel.
@@ -229,13 +247,15 @@ describe('machine agent inventory recovery', () => {
         expect(screen.findAllByType(MachineAgentRow).map(row => row.props.agent)).toEqual([held]);
     });
 
-    it('never says no agent is installed while an agent just installed here stays in the add list (R88)', async () => {
+    it('counts an installed agent in open setup and keeps its row visible when the machine goes offline', async () => {
         const justInstalled = { ...definitions[0]!, installed: true, state: 'needsSignIn' as const, version: '0.162.1',
             job: { jobId: 'j', intent: 'install' as const, startedAtMs: 0, logLine: null, steps: [], outcome: { kind: 'succeeded' as const, version: '0.162.1' } } };
-        const view = (agent: typeof definitions[number], open: boolean) => <ListPresentationProvider value="page"><MachineAgentsSectionView testID="machine-agents"
-            agents={[definitions[1]!, agent]} status="ready" lastCheckedAt={1} machineName="Workstation"
+        const count = vi.fn();
+        const view = (agent: typeof definitions[number], open: boolean, status: 'ready' | 'offline' = 'ready') => (
+            <ListPresentationProvider value="page"><MachineAgentsSectionView testID="machine-agents"
+            agents={[definitions[1]!, agent]} status={status} lastCheckedAt={1} machineName="Workstation" onInstalledCountChange={count}
             renderMark={() => null} sessionFor={() => null} renderForm={() => null}
-            expandedAgentIds={new Set(open ? [buildMachineAgentInventoryKey(agent)] : [])} onExpandedChange={() => {}} onAction={() => {}} onCheckAgain={() => {}} /></ListPresentationProvider>;
+            expandedAgentIds={new Set(open ? [buildMachineAgentInventoryKey(agent)] : [])} onExpandedChange={() => {}} onAction={() => {}} onCheckAgain={() => {}} /></ListPresentationProvider>);
         const screen = await renderSettingsView(view(definitions[0]!, true));
         const rows = () => screen.findAllByType(MachineAgentRow).map(row => row.props.agent);
         // The row keeps the place its setup form opened in, also while its sign-in can't be read.
@@ -243,7 +263,12 @@ describe('machine agent inventory recovery', () => {
             await screen.update(view({ ...justInstalled, state }, true));
             expect(screen.findByTestId('machine-agents.empty')).toBeNull();
             expect(rows()).toEqual([definitions[1], { ...justInstalled, state }]);
+            expect.soft(count).toHaveBeenLastCalledWith(1);
         }
+        const retained = { ...justInstalled, stale: true, staleReason: 'offline' as const };
+        await screen.update(view(retained, true, 'offline'));
+        expect.soft(rows()).toEqual([retained]);
+        expect.soft(count).toHaveBeenLastCalledWith(1);
         // Nor does an open setup disappear while the computer is asked again before the install.
         const again = { ...definitions[0]!, state: 'checking' as const };
         await screen.update(view(again, true));

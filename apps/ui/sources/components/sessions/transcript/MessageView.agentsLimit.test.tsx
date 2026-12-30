@@ -41,12 +41,13 @@ it('offers to stop one of the working agents when the Home refused the turn, and
     const { createSessionListRenderableSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
     const { alwaysOnAccountPlanFixture } = await import('@/dev/testkit/fixtures/alwaysOnAccountPlan');
     const { buildSessionUsageLimitRecoveryPresentation } = await import('../usageLimitRecovery/sessionUsageLimitRecoveryPresentation');
+    const { translateUsageLimitRecoveryPresentationKey } = await import('../usageLimitRecovery/translateUsageLimitRecoveryPresentationKey');
     // What the Session loop commits for the Home's 429 (sessionTurnPublication.ts).
     const issue = { v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit', occurredAt: 1_000,
         failureCause: { code: 'concurrent_interactive_runs_limit', phase: 'turn_start', failureReason: 'usage_limit', retryable: false } } satisfies SessionRuntimeIssueV1;
     // No reset ever frees a place, so the card that waits for one stays away.
     expect(buildSessionUsageLimitRecoveryPresentation({ featureEnabled: true, lastRuntimeIssue: issue, latestTurnStatus: 'failed',
-        recoveryState: null, settings: { v: 1, mode: 'ask' }, translate: key => key })).toBeNull();
+        recoveryState: null, settings: { v: 1, mode: 'ask' }, translate: translateUsageLimitRecoveryPresentationKey })).toBeNull();
 
     await homes.addHome({ name: 'Cloud', serverUrl: 'https://agents-limit.example', serverIdentityId: 'srv_agents_limit', accountId: 'owner' });
     const serverId = (await import('@/sync/domains/server/serverProfiles')).getActiveServerId();
@@ -57,7 +58,7 @@ it('offers to stop one of the working agents when the Home refused the turn, and
     homes.answer(serverId, '/v1/account/plan?includeQuota=1', { body: { ...plan, limits: { ...plan.limits, concurrentInteractiveRuns: 2 },
         quota: { period: '2026-12', expiresAt: '2027-01-01T00:00:00.000Z', meters: [], live: { workflowRuns: 0, activeVoiceSessions: 0, connectedMachines: 1, concurrentAgents: 2, sandboxAvailableMillicredits: null } } } });
     const working = (id: string, status: 'in_progress' | 'completed', shared = false) => createSessionListRenderableSessionFixture({
-        id, latestTurnStatus: status, ...(shared ? { owner: 'someone-else' } : {}) });
+        id, latestTurnStatus: status, metadata: null, ...(shared ? { owner: 'someone-else' } : {}) });
     const publish = (rows: readonly ReturnType<typeof working>[]) => act(async () => {
         storage.setState({ sessionListRowsByServerId: { [serverId]: Object.fromEntries(rows.map(row => [row.id, row])) } });
     });
@@ -66,7 +67,8 @@ it('offers to stop one of the working agents when the Home refused the turn, and
         data: { type: 'message', message: 'Agent turn failed: usage limit' } }, meta: { source: 'runtime', runtimeIssueV1: issue } }, { seq: 2 })!]).messages[0]!;
     // The refused words never reach the history: the Home keeps them as the message its refusal blocked.
     const waiting: PendingMessage = { id: 'original', localId: 'original', createdAt: 1, updatedAt: 1, source: 'server_pending', text: 'Add a dark theme', rawRecord: null,
-        pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'delivery_outcome_uncertain', pendingDeliveryRuntimeIssue: issue, pendingRecovery: { canSendAsNew: true } };
+        pendingOutboxScope: { serverId, accountId: 'owner' }, pendingDeliveryStatus: 'blocked',
+        pendingDeliveryBlockedReason: 'delivery_outcome_uncertain', pendingDeliveryRuntimeIssue: issue, pendingRecovery: { canSendAsNew: true } };
     act(() => storage.getState().applyPendingMessages('s1', [waiting]));
     const source = { ...createTestSessionTranscriptSource({ sessionId: 's1', serverId, messages: [failure],
         interaction: { canSendMessages: true, canApprovePermissions: true } }),
@@ -83,10 +85,13 @@ it('offers to stop one of the working agents when the Home refused the turn, and
     const Sheet = shown.component as React.ComponentType<Record<string, unknown>>;
     const onClose = vi.fn();
     const setChrome = vi.fn();
+    const read = vi.spyOn(sync, 'hydrateSessionListRows').mockResolvedValue(undefined);
     const sheet = await renderBareScreen(<Sheet {...shown.props} onClose={onClose} setChrome={setChrome} />);
     // The sheet names the limit, and lists the Account's own working Sessions only.
     await waitForHomeGovernance(() => expect(setChrome).toHaveBeenLastCalledWith(expect.objectContaining({
         title: t('planLimit.agentsTitle'), subtitle: t('planLimit.agentsLead', { plan: t('planSurface.free'), limit: '2', working: '2' }) })));
+    // On a phone no list is open beneath the sheet, so the sheet asks for the names it shows.
+    expect(read).toHaveBeenCalledWith([{ serverId, sessionId: 'busy-1' }, { serverId, sessionId: 'busy-2' }], { contentDemand: 'list-display' });
     expect(sheet.findByTestId('agents-limit-sheet.stop:busy-1')).not.toBeNull();
     expect(sheet.findByTestId('agents-limit-sheet.stop:idle')).toBeNull();
     expect(sheet.findByTestId('agents-limit-sheet.stop:theirs')).toBeNull();

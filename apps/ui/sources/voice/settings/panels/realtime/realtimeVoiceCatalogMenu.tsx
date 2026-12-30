@@ -6,6 +6,8 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { StatusPill } from '@/components/ui/status/StatusPill';
+import { Modal } from '@/modal';
+import { describeTtsSampleFailure } from '@/voice/settings/panels/localTts/ttsSampleFailureMessage';
 import { t, tLoose } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
@@ -16,6 +18,7 @@ import { VOICE_CONVERSATIONS_SETTINGS } from '@/voice/settings/voiceSettingsDecl
 import type { SettingRef } from '@/components/settings/catalog/settingDeclarations';
 import { BUILT_IN_LOCAL_NEURAL_VOICE_PROVIDER_ID } from '@happier-dev/protocol/sessions/instructions/sessionVoicePreferenceV1';
 import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/hostedConversation';
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { localNeuralTtsPreviewController } from '../localTts/providers/localNeural/previewLocalNeuralTts';
 import type { VoiceRemoteCatalogState } from '@/voice/settings/remoteCatalogState';
@@ -27,7 +30,8 @@ import {
 } from './catalogPreview';
 import { readVoiceCatalogSettingsActionResult, type VoiceCatalogRow } from './voiceCatalog';
 
-export type RealtimeCatalogState = VoiceRemoteCatalogState<VoiceCatalogRow>;
+export type RealtimeCatalogState = Exclude<VoiceRemoteCatalogState<VoiceCatalogRow>, { phase: 'error' }>
+  | Readonly<{ phase: 'error'; reason?: 'credential_unavailable' }>;
 
 const retainedCatalogRows = new Map<string, readonly VoiceCatalogRow[]>();
 const retainedCatalogListeners = new Map<string, Set<() => void>>();
@@ -98,12 +102,18 @@ export function useRealtimeCatalogPreview(providerId: string, options?: Readonly
     const signal = previewLifetime.controller.signal;
     const result = await actions.execute('settings.invoke', { anchor: setting.anchor,
       ...(voiceId ? { input: { kind: 'voice_preview', voiceId } } : {}) }, { signal });
-    if (!localNeural && operation === 'preview' && result.ok && !signal.aborted) {
-      const receipt = SettingsDeclarationActionOutputSchemasV1['settings.invoke'].safeParse(result.result);
-      const playing = readRealtimeCatalogPreview();
-      if (receipt.success && receipt.data.status === 'completed' && playing?.providerId === providerId && playing.voiceId === voiceId) {
-        ownedPreview.current = playing;
+    if (operation !== 'preview' || !result.ok || signal.aborted) return;
+    const receipt = SettingsDeclarationActionOutputSchemasV1['settings.invoke'].safeParse(result.result);
+    if (!receipt.success) return;
+    if (localNeural) {
+      if (receipt.data.status === 'unavailable') {
+        Modal.alert(t('common.error'), describeTtsSampleFailure(receipt.data.reason ?? null));
       }
+      return;
+    }
+    const playing = readRealtimeCatalogPreview();
+    if (receipt.data.status === 'completed' && playing?.providerId === providerId && playing.voiceId === voiceId) {
+      ownedPreview.current = playing;
     }
   }, [actions.execute, localNeural, previewLifetime, providerId]);
   const stopPreview = React.useCallback(() => invoke('stopPreview'), [invoke]);
@@ -138,6 +148,7 @@ export function useRealtimeCatalogMenuItems(
     category?: string;
     /** Asks the catalog again: the failure row's one recovery. */
     onRetry?: () => void;
+    onCredentialRepair?: () => void;
   }>,
 ): Readonly<{
   statusRows: DropdownMenuItem[];
@@ -154,6 +165,7 @@ export function useRealtimeCatalogMenuItems(
     inUseId,
     category,
     onRetry,
+    onCredentialRepair,
   } = params;
   return React.useMemo(() => {
     const catalogRows: DropdownMenuItem[] =
@@ -201,7 +213,25 @@ export function useRealtimeCatalogMenuItems(
             };
           })
         : [];
-    const statusRows: DropdownMenuItem[] = !credentialUsable
+    const credentialFailed = catalog.phase === 'error' && catalog.reason === 'credential_unavailable';
+    const statusRows: DropdownMenuItem[] = credentialFailed
+      ? [{
+          id: '__credential__',
+          title: tLoose('settingsVoice.realtimeProviders.catalog.credentialRequired'),
+          rightElement: onCredentialRepair ? (
+            <RoundButton
+              testID="voice-catalog.configure-credential"
+              size="small"
+              display="secondary"
+              title={tLoose('voice.readiness.actions.configure_credential')}
+              onPress={(event) => {
+                event?.stopPropagation?.();
+                onCredentialRepair();
+              }}
+            />
+          ) : undefined,
+        }]
+      : !credentialUsable
       ? [
           {
             id: '__status__',
@@ -253,6 +283,7 @@ export function useRealtimeCatalogMenuItems(
     inUseId,
     onPreview,
     onRetry,
+    onCredentialRepair,
     previewingId,
     theme.colors.text.secondary,
   ]);
@@ -311,8 +342,13 @@ export function useRealtimeVoiceCatalog(params: Readonly<{
         const retained = retainCatalogRows(targetKey, rows);
         setState({ targetKey, value: { phase: 'ready', rows: retained } });
       }
-    }).catch(() => {
-      if (requestRef.current.generation === generation && !controller.signal.aborted) setState({ targetKey, value: { phase: 'error' } });
+    }).catch((error: unknown) => {
+      if (requestRef.current.generation === generation && !controller.signal.aborted) {
+        const value: RealtimeCatalogState = readActionErrorCodeV1(error) === 'credential_unavailable'
+          ? { phase: 'error', reason: 'credential_unavailable' }
+          : { phase: 'error' };
+        setState({ targetKey, value });
+      }
     });
   }, [actions.execute, catalog.phase, catalogAvailable, credentialUsable, declaredRows, providerId, targetKey]);
   const resetCatalog = React.useCallback(() => {

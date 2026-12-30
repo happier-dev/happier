@@ -118,7 +118,7 @@ export const workersPrepare: PreparationAction = { ...common, title: 'Prepare th
       ...(request.triggerUuid ? { triggerUuid: request.triggerUuid } : {}), repository: request.repository }, contextIo);
     if ('code' in prepared) refuse(prepared);
     if ('liveTriggers' in prepared) {
-      if (prepared.liveTriggers > 1) throw new PluginError({ code: 'cloudflare_build_trigger_choice_required',
+      if (prepared.liveTriggers > 0) throw new PluginError({ code: 'cloudflare_build_trigger_choice_required',
         details: { phase: 'link', requiredDraftPath: 'triggerUuid', remedy: 'Choose a build trigger in More settings.' } });
       // The Worker has no Git build yet: the same reviewed Create adds its trigger to this exact Worker.
       throw new PluginError({ code: 'cloudflare_worker_build_trigger_missing', details: { phase: 'link',

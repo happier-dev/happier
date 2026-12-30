@@ -214,7 +214,26 @@ export const resolveThemeRuntimeStartupThemes = (
     }
 };
 
-export const readSystemTheme = (): AppThemeName => (Appearance.getColorScheme() === 'dark' ? 'dark' : 'light');
+const readAppearanceTheme = (): AppThemeName => Appearance.getColorScheme() === 'dark' ? 'dark' : 'light';
+let lastSystemTheme: AppThemeName = 'light';
+let nativeAppearanceOverride: AppThemeName | null = null;
+
+export const readSystemTheme = (): AppThemeName => nativeAppearanceOverride === null ? readAppearanceTheme() : lastSystemTheme;
+
+function syncNativeAppearance(input: ApplyThemeRuntimeSelectionInput): AppThemeName | undefined {
+    const platform = resolveRuntimePlatform(input);
+    if (input.unistylesRuntime || (platform !== 'ios' && platform !== 'android')
+        || typeof Appearance.setColorScheme !== 'function') return;
+
+    const nextOverride = input.themePreference === 'adaptive' ? null : input.themePreference;
+    if (nativeAppearanceOverride === nextOverride) return;
+    if (nativeAppearanceOverride === null) lastSystemTheme = readAppearanceTheme();
+    nativeAppearanceOverride = nextOverride;
+    Appearance.setColorScheme(nextOverride ?? 'auto');
+
+    // On release React Native refreshes its getter, then reports any later effective change.
+    if (nextOverride === null) return readAppearanceTheme();
+}
 
 let currentRuntimeSelection: Readonly<{ themes: ThemeRuntimeThemes; input: ApplyThemeRuntimeSelectionInput }> | null = null;
 const runtimeSelections = new WeakMap<ThemeRuntimeUnistylesAdapter, ApplyThemeRuntimeSelectionInput>();
@@ -242,10 +261,12 @@ export const subscribeSystemTheme = (listener: () => void): (() => void) => {
 function observeSystemTheme(): void {
     if (appearanceSubscription) return;
     appearanceSubscription = Appearance.addChangeListener(({ colorScheme }) => {
+        if (nativeAppearanceOverride !== null) return;
+        const systemTheme = colorScheme === 'dark' ? 'dark' : 'light';
+        lastSystemTheme = systemTheme;
         for (const listener of systemThemeSubscribers) listener();
         const current = currentRuntimeSelection;
         if (!current || current.input.themePreference !== 'adaptive') return;
-        const systemTheme = colorScheme === 'dark' ? 'dark' : 'light';
         applyThemeRuntimeSelection({ ...current.input, systemTheme });
     });
 }
@@ -254,6 +275,7 @@ function observeSystemTheme(): void {
 export const initializeThemeRuntimeAppearance = (input: ApplyThemeRuntimeSelectionInput, themes: ThemeRuntimeThemes): void => {
     currentRuntimeSelection = { input, themes };
     observeSystemTheme();
+    syncNativeAppearance(input);
     acquireNativeCss(input);
 };
 
@@ -379,6 +401,7 @@ const applyThemesToUnistyles = (
 
 const prepareThemeRuntimeSelection = (requested: ApplyThemeRuntimeSelectionInput) => {
     const input = requested.preview ? { ...requested, themePreference: requested.preview.mode } : requested;
+    const systemTheme = input.systemTheme ?? readSystemTheme();
     acquireNativeCss(input);
     const resolveThemes = input.resolveThemes ?? resolveThemeRuntimeThemes;
 
@@ -389,7 +412,7 @@ const prepareThemeRuntimeSelection = (requested: ApplyThemeRuntimeSelectionInput
         const profileThemes = resolveThemes(input.themeProfiles, input.preview);
         themes = composeNativeCss(
             composeRuntimeThemeStyles(profileThemes, input.themeProfiles, style, input.preview),
-            input, resolveThemeRuntimeVisualTheme(input.themePreference, input.systemTheme ?? readSystemTheme()),
+            input, resolveThemeRuntimeVisualTheme(input.themePreference, systemTheme),
             resolveRuntimePlatform(input),
         );
     } catch (error) {
@@ -397,10 +420,23 @@ const prepareThemeRuntimeSelection = (requested: ApplyThemeRuntimeSelectionInput
         themes = canonicalBaseThemes;
     }
 
-    return { input, themes };
+    return { input, themes, systemTheme };
 };
 
-const applyPreparedThemeRuntimeSelection = ({ input, themes }: ReturnType<typeof prepareThemeRuntimeSelection>): ThemeRuntimeThemes => {
+const applyPreparedThemeRuntimeSelection = (
+    prepared: ReturnType<typeof prepareThemeRuntimeSelection>,
+    alreadyPainted = false,
+): ThemeRuntimeThemes => {
+    const releasedSystemTheme = syncNativeAppearance(prepared.input);
+    const releaseChangedTheme = releasedSystemTheme !== undefined && releasedSystemTheme !== prepared.systemTheme;
+    const { input, themes } = releaseChangedTheme
+        ? prepareThemeRuntimeSelection({ ...prepared.input, systemTheme: releasedSystemTheme })
+        : prepared;
+    if (alreadyPainted && !releaseChangedTheme) {
+        currentRuntimeSelection = { input, themes };
+        return themes;
+    }
+
     if (resolveRuntimePlatform(input) === 'web') {
         const visualTheme = resolveThemeRuntimeVisualTheme(input.themePreference, input.systemTheme ?? readSystemTheme());
         applyThemeFontFamilyVariables(themes[visualTheme].typography);
@@ -439,9 +475,8 @@ export const readThemeRuntimeInk = (): string => {
 /** Discrete palette changes reveal; continuous drafts paint quietly and an already-painted mode/Keep is a no-op. */
 export const transitionThemeRuntimeSelection = (requested: ApplyThemeRuntimeSelectionInput, reduceMotion: boolean): Promise<void> => {
     const prepared = prepareThemeRuntimeSelection(requested);
-    const { input, themes } = prepared;
+    const { input, themes, systemTheme } = prepared;
     const previous = currentRuntimeSelection;
-    const systemTheme = input.systemTheme ?? readSystemTheme();
     const mode = resolveThemeRuntimeVisualTheme(input.themePreference, systemTheme);
     const previousMode = previous ? resolveThemeRuntimeVisualTheme(previous.input.themePreference,
         previous.input.systemTheme ?? systemTheme) : mode;
@@ -449,14 +484,12 @@ export const transitionThemeRuntimeSelection = (requested: ApplyThemeRuntimeSele
     const previousCss = previous && readRuntimeCss(previous.input, previousMode);
     const visibleChanged = previous !== null && (previousMode !== mode || previous.themes[previousMode] !== themes[mode]
         || previousCss?.source !== css?.source || previousCss?.personal !== css?.personal);
-    if (previous && !visibleChanged && previous.themes.light === themes.light && previous.themes.dark === themes.dark) {
-        currentRuntimeSelection = { input, themes };
-        return Promise.resolve();
-    }
+    const alreadyPainted = previous !== null && !visibleChanged
+        && previous.themes.light === themes.light && previous.themes.dark === themes.dark;
     return defaultRunThemePreferenceChange({
         currentPreference: previousMode, nextPreference: mode, systemTheme,
-        platform: Platform.OS, reduceMotion: reduceMotion || input.preview?.transition === 'none',
+        platform: Platform.OS, reduceMotion: alreadyPainted || reduceMotion || input.preview?.transition === 'none',
         forceAnimate: visibleChanged,
-        mutation: () => { applyPreparedThemeRuntimeSelection(prepared); },
+        mutation: () => { applyPreparedThemeRuntimeSelection(prepared, alreadyPainted); },
     });
 };

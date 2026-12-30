@@ -13,7 +13,7 @@ const schedule = {
 
 describe('automationDraft', () => {
     it('advances an exact Session subject to its observed turn without changing sibling selections', () => {
-        const exact = { clientId: 'exact', definition: { kind: 'sessionLifecycle' as const,
+        const exact = { clientId: 'exact', definition: { kind: 'sessionLifecycle' as const, enabled: true,
             subject: { kind: 'session' as const, serverId: 'srv_00000000000000000000000000000000', sessionId: 'source-session' },
             events: ['parentTurnCompleted' as const], policy: { kind: 'currentTurn' as const, sourceTurnId: 'old-turn' } } };
         const sibling = { clientId: 'schedule', definition: schedule };

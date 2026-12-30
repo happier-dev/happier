@@ -19,7 +19,7 @@ import {
     createServerFeatureGatedRouteApp,
     isServerFeatureEnabledForRequest,
 } from "@/app/features/catalog/serverFeatureGate";
-import { UserProfileSchema, UserRecipientEnvelopeResponseSchema, UsersSearchQueryV1Schema, UsersSearchResponseSchema } from '@happier-dev/protocol/social/friends';
+import { UserProfileSchema, UserRecipientEnvelopeResponseSchema, USERS_SEARCH_CURSOR_MAX_LENGTH_V1, UsersSearchQueryV1Schema, UsersSearchResponseSchema } from '@happier-dev/protocol/social/friends';
 import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorIdV1, readKeysetCursorTextV1 } from '@happier-dev/protocol/pagination/keysetCursorV1';
 import { NotFoundSchema } from "../../schemas/notFoundSchema";
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
@@ -173,7 +173,7 @@ export async function userRoutes(app: Fastify) {
         const queryKey = `v1:user-search:${query}:${searchIdentityProviderId ?? "username"}:${purpose ?? "social"}${collaboration ? ":id" : ""}`;
         let after: Readonly<{ kind: "id"; id: string } | { kind: "username"; username: string; id: string }> | null = null;
         if (cursor) {
-            const decoded = decodeKeysetCursorV1(cursor, queryKey);
+            const decoded = decodeKeysetCursorV1(cursor, queryKey, USERS_SEARCH_CURSOR_MAX_LENGTH_V1);
             const afterUsername = decoded.status === "ok" ? readKeysetCursorTextV1(decoded.parts[0]) : null;
             const afterId = decoded.status === "ok" ? readKeysetCursorIdV1(decoded.parts[collaboration ? 0 : 1]) : null;
             if (afterId === null || (!collaboration && afterUsername === null)) {

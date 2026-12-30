@@ -22,7 +22,7 @@ import { machineSetupSourceApplyOriginKeyV1 } from '@happier-dev/protocol/machin
 import { SESSION_AGENT_READINESS_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { z } from 'zod/mini';
-import { MachineSetupPlanUnavailableTargetV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MachineSetupPlanUnavailableTargetV1Schema, type MachineSetupPlanUnavailableTargetV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import type {
@@ -69,8 +69,11 @@ export const MachineSetupPlanReview = React.memo(function MachineSetupPlanReview
     prepared: MachineSetupPreparedReview | Extract<MachineSetupPreparedRemove, { ok: true }>;
     nameOf: (machineId: string) => string;
     previouslyFailedMachineId?: string;
+    onRetryTarget?: (machineId: string) => void;
     /** Re-plans on another host Machine; absent when where it runs can't be changed here. */
     onChangeHost?: (machineId: string) => void;
+    /** Alternate destinations for a single-Machine install. Plan still owns the displayed host. */
+    hostMachines?: NonNullable<MachineSetupPreparedReview['review']>['machines'];
     hostUnavailableReason?: (machineId: string) => string | undefined;
     /**
      * Re-plans one Machine with these removals chosen; the fresh Plan's removal plans are what Apply then carries.
@@ -184,6 +187,7 @@ export const MachineSetupPlanReview = React.memo(function MachineSetupPlanReview
   const host =
     prepared.review ?? (single ? prepared.facts[0]?.review?.host : undefined);
   const hostId = host?.machineId ?? null;
+  const hostMachines = props.hostMachines ?? host?.machines ?? [];
   const [hostOpen, setHostOpen] = React.useState(false);
   const presence = (online: boolean) =>
     online ? t('status.online') : t('status.offline');
@@ -199,8 +203,7 @@ export const MachineSetupPlanReview = React.memo(function MachineSetupPlanReview
   const canChangeHost = Boolean(
     props.onChangeHost &&
     hostId &&
-    host &&
-    host.machines.some((machine) => machine.machineId !== hostId),
+    hostMachines.some((machine) => machine.machineId !== hostId),
   );
   return (
     <>
@@ -244,16 +247,12 @@ export const MachineSetupPlanReview = React.memo(function MachineSetupPlanReview
             />
           );
         })}
-        {/* A Machine that was offline when it was planned is left out, by its Home and its own name: nothing waits
-            for it, and the one Apply sets up only the Machines above. */}
         {(prepared.unavailableTargets ?? []).map((unavailable) => (
           <Item
             key={`unavailable:${unavailable.homeId}:${unavailable.machineId}`}
             testID={`${props.testID}.unavailable.${unavailable.homeId}.${unavailable.machineId}`}
             title={nameOf(unavailable.machineId)}
-            subtitle={t('machinePresets.setup.review.leftOutOffline', {
-              home: resolveHomeDisplayLabelForServerIdentity(unavailable.homeId),
-            })}
+            subtitle={describeMachineSetupUnavailableTarget(unavailable)}
             subtitleLines={0}
             icon={
               <Icon
@@ -262,7 +261,16 @@ export const MachineSetupPlanReview = React.memo(function MachineSetupPlanReview
                 color={theme.colors.text.secondary}
               />
             }
-            detail={t('machinePresets.setup.review.leftOut')}
+            {...(props.onRetryTarget ? { rightElement: (
+              <RoundButton
+                testID={`${props.testID}.retry.${unavailable.machineId}`}
+                title={t('common.retry')}
+                size="small"
+                display="secondary"
+                disabled={props.disabled}
+                onPress={() => props.onRetryTarget?.(unavailable.machineId)}
+              />
+            ) } : { detail: t('machinePresets.setup.review.leftOut') })}
             mode="info"
             showChevron={false}
           />
@@ -409,7 +417,7 @@ export const MachineSetupPlanReview = React.memo(function MachineSetupPlanReview
           mode="info"
           showChevron={false}
         />
-        {canChangeHost && host && hostId ? (
+        {canChangeHost && hostId ? (
           <DropdownMenu
             open={hostOpen}
             onOpenChange={setHostOpen}
@@ -429,7 +437,7 @@ export const MachineSetupPlanReview = React.memo(function MachineSetupPlanReview
                 disabled: props.disabled,
               },
             }}
-            items={host.machines.map((machine) => {
+            items={hostMachines.map((machine) => {
               const reason = props.hostUnavailableReason?.(machine.machineId);
               return {
                 id: machine.machineId,
@@ -458,16 +466,27 @@ export const MachineSetupPlanReview = React.memo(function MachineSetupPlanReview
   );
 });
 
+function describeMachineSetupUnavailableTarget(target: MachineSetupPlanUnavailableTargetV1): string {
+  const home = resolveHomeDisplayLabelForServerIdentity(target.homeId);
+  if (target.reason === 'offline') return t('machinePresets.setup.review.leftOutOffline', { home });
+  const reason = target.reason === 'refused' ? describeMachineSetupPlanDiagnostic(target.failure)
+    : t('capabilities.store.softwarePage.readFailed');
+  return `${home} · ${reason}`;
+}
+
+function readUnavailableMachineSetupTargets(details: unknown) {
+  return z.array(MachineSetupPlanUnavailableTargetV1Schema).safeParse(
+    details && typeof details === 'object' && 'targets' in details ? details.targets : undefined);
+}
+
 /**
  * Every chosen Machine was offline, so nothing was planned: the typed failure says which ones, by Machine and
  * Home, instead of a generic "couldn't prepare". Null for any other failure.
  */
 export function describeMachineSetupAllOffline(failure: ActionExecuteFailure, nameOf: (machineId: string) => string): string | null {
   if (failure.errorCode !== 'machine_offline') return null;
-  const details: unknown = failure.details;
-  const targets = z.array(MachineSetupPlanUnavailableTargetV1Schema).safeParse(
-    details && typeof details === 'object' && 'targets' in details ? details.targets : undefined);
-  if (!targets.success || targets.data.length === 0) return null;
+  const targets = readUnavailableMachineSetupTargets(failure.details);
+  if (!targets.success || targets.data.length === 0 || targets.data.some(target => target.reason !== 'offline')) return null;
   return t('machinePresets.setup.review.allOffline', {
     machines: targets.data.map((target) => {
       const home = resolveHomeDisplayNameForServerIdentity(target.homeId);
@@ -480,14 +499,21 @@ export function describeMachineSetupAllOffline(failure: ActionExecuteFailure, na
 export function describeMachineSetupPlanFailure(failure: ActionExecuteFailure, nameOf: (machineId: string) => string): string {
   const offline = describeMachineSetupAllOffline(failure, nameOf);
   if (offline) return offline;
-  const technical = describeManagedOperationDiagnostic({ errorCode: failure.errorCode, error: failure.error });
-  // A diagnostic that is only the refusal code says nothing to the person; the shared sentence does.
-  const diagnostic = resolveActionExecutionFailureMessage(failure,
-    technical === failure.errorCode ? t('common.requestFailed') : technical) ?? t('common.requestFailed');
+  const targets = readUnavailableMachineSetupTargets(failure.details);
+  if (targets.success && targets.data.length)
+    return targets.data.map(target => `${nameOf(target.machineId)} · ${describeMachineSetupUnavailableTarget(target)}`).join('\n');
+  const diagnostic = describeMachineSetupPlanDiagnostic(failure);
   const details = failure.details;
   const target = details && typeof details === 'object' && 'target' in details ? details.target : undefined;
   return target && typeof target === 'object' && 'machineId' in target && typeof target.machineId === 'string'
     ? `${nameOf(target.machineId)} · ${diagnostic}` : diagnostic;
+}
+
+function describeMachineSetupPlanDiagnostic(failure: ActionExecuteFailure): string {
+  const technical = describeManagedOperationDiagnostic({ errorCode: failure.errorCode, error: failure.error });
+  // A diagnostic that is only the refusal code says nothing to the person; the shared sentence does.
+  return resolveActionExecutionFailureMessage(failure,
+    technical === failure.errorCode ? t('common.requestFailed') : technical) ?? t('common.requestFailed');
 }
 
 /** Why a setup can't use administrator access: off is said as what this setup needs, not as a check that couldn't run. */
@@ -537,8 +563,10 @@ export function MachineSetupReviewFooter(
   const prerequisite = props.prepared && props.nameOf ? describeMachineSetupReviewUnavailable(props.prepared, props.nameOf) : undefined;
   const reason = prerequisite ?? (props.primary?.disabled ? props.primary.disabledReason : undefined);
   // The setup's Administrator row already explains a prerequisite; it stays the button's hint, not a second note.
-  const note = prerequisite !== undefined || reason === undefined && props.note === null
-    ? null : reason ?? props.note ?? t('capabilities.store.softwarePage.approvalNote');
+  const appliedSetupNote = props.primary && props.prepared?.facts.some(fact => fact.appliedSetupVisibleToOwner)
+    ? t('machinePresets.setup.appliedSetupVisibleToOwner') : undefined;
+  const note = prerequisite !== undefined || reason === undefined && props.note === null && appliedSetupNote === undefined
+    ? null : reason ?? appliedSetupNote ?? props.note ?? t('capabilities.store.softwarePage.approvalNote');
   return (
     <ModalCardFooterActions
       cancel={{ onPress: props.onCancel, testID: props.cancelTestID, ...(props.cancelLabel ? { title: props.cancelLabel } : {}) }}

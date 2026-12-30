@@ -44,7 +44,7 @@ export async function shouldDelegatePendingActivationToDaemon(input: Readonly<{
     serverId?: string | null;
     machineId?: string | null;
     getServerFeaturesSnapshot: (params?: { serverId?: string }) => Promise<ServerFeaturesSnapshot>;
-    getMachine: (machineId: string) => Machine | null | undefined;
+    getMachine: (machineId: string, serverId: string | null | undefined) => Machine | null | undefined;
 }>): Promise<boolean> {
     const ownerMetadata = readSessionOwnerMetadataView(input.session);
     const machineId = typeof input.machineId === 'string' && input.machineId.trim().length > 0
@@ -54,8 +54,12 @@ export async function shouldDelegatePendingActivationToDaemon(input: Readonly<{
             : '';
     if (!machineId) return false;
 
+    const serverId = input.serverId ?? input.session.serverId;
+    const machine = input.getMachine(machineId, serverId);
+    // Home already chose how this Session can start. The App has no start to issue alongside it.
+    if (isMachineStartedByWaitingInput(machine)) return true;
+
     try {
-        const serverId = input.serverId ?? input.session.serverId;
         const snapshot = await input.getServerFeaturesSnapshot({
             ...(serverId ? { serverId } : {}),
         });
@@ -63,7 +67,7 @@ export async function shouldDelegatePendingActivationToDaemon(input: Readonly<{
         return resolvePendingActivationWakeOwner({
             pendingInputProtocolVersion: snapshot.features.capabilities.session?.pendingInput?.protocolVersion,
             daemonPendingSessionActivationSupported:
-                input.getMachine(machineId)?.daemonState?.daemonPendingSessionActivationSupported,
+                machine?.daemonState?.daemonPendingSessionActivationSupported,
         }) === 'daemon';
     } catch {
         return false;

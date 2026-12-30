@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { chmod, copyFile, lstat, mkdir, open, readFile, readdir, readlink, rm, symlink } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdir, open, readFile, readdir, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 
 import { WorkspaceSyncEntryExpectationV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
@@ -129,6 +129,7 @@ export async function createWorkspaceSyncEntryExport(input: Readonly<{
   operationId: string;
   expectation: WorkspaceSyncEntryExpectationV1;
   materialPath: string | null;
+  manifestPath?: string;
   assertEntryAllowed?: (entry: WorkspaceManifestEntry) => void;
 }>): Promise<Readonly<{ payloadSource: TransferPayloadSource; onDemandScope: DirectPeerOnDemandTransferScope;
   blobs: readonly Readonly<{ transferId: string; sizeBytes: number; manifestHash: string }>[] }>> {
@@ -148,9 +149,16 @@ export async function createWorkspaceSyncEntryExport(input: Readonly<{
   const blobs: Array<Readonly<{ transferId: string; sizeBytes: number; manifestHash: string }>> = [...scanned.blobByDigest].map(
     ([digest, blob]) => ({ transferId: blobTransferIds[digest]!, sizeBytes: blob.sizeBytes, manifestHash: blob.manifestHash }),
   );
+  const manifest = createBufferTransferPayloadSource(Buffer.from(JSON.stringify(envelope), 'utf8'));
+  let payloadSource: TransferPayloadSource = manifest;
+  if (input.manifestPath) {
+    await writeFile(input.manifestPath, manifest.payload, { flag: 'wx', mode: 0o600 });
+    payloadSource = createFileTransferPayloadSource({ filePath: input.manifestPath,
+      sizeBytes: manifest.sizeBytes, manifestHash: manifest.manifestHash });
+  }
   return {
     blobs,
-    payloadSource: createBufferTransferPayloadSource(Buffer.from(JSON.stringify(envelope), 'utf8')),
+    payloadSource,
     onDemandScope: {
       allowTransferId: (transferId) => digestByTransferId.has(transferId),
       maxResolvedTransfers: digestByTransferId.size,

@@ -284,17 +284,21 @@ export function applyPromptLibraryCatalogRowsSnapshot(scope: ServerAccountScope,
         applyPromptLibraryCatalogSnapshot(scope, projection, current);
         return;
     }
-    if (incoming.status !== 'ready' && incoming.status !== 'partial') {
+    if (incoming.status === 'loading' || (incoming.status === 'unavailable' && !base)) {
         applyPromptLibraryCatalogSnapshot(scope, { ...projection, rawSettings: previous?.rawSettings ?? {},
             sourceSettingsVersion: previous?.sourceSettingsVersion ?? 0 }, current, keys, stale);
         return;
     }
+    // A failed targeted read belongs to the requested rows. Healthy siblings retain their admitted data.
+    const received = incoming.status === 'unavailable' ? { rows: [], tombstones: [],
+        diagnostics: keys.map(key => ({ key, revision: getAcknowledgedPromptLibraryCatalogValue(scope, key).revision,
+            reason: incoming.reason })) } : incoming;
     const rows = [...(base?.rows ?? []).filter(row => !keys.includes(row.record.key)),
-        ...incoming.rows.filter(row => keys.includes(row.record.key))];
+        ...received.rows.filter(row => keys.includes(row.record.key))];
     const tombstones = [...(base?.tombstones ?? []).filter(row => !keys.includes(row.key)),
-        ...incoming.tombstones.filter(row => keys.includes(row.key))];
+        ...received.tombstones.filter(row => keys.includes(row.key))];
     const diagnostics = [...(base?.diagnostics ?? []).filter(row => !keys.includes(row.key)),
-        ...incoming.diagnostics.filter(row => keys.includes(row.key))];
+        ...received.diagnostics.filter(row => keys.includes(row.key))];
     // A demanded row cannot establish the exhaustive base or its retained Settings authority; its own first write needs the version it was read at.
     applyPromptLibraryCatalogSnapshot(scope, { rawSettings: previous?.rawSettings ?? {}, sourceSettingsVersion: previous?.sourceSettingsVersion ?? 0, catalog: { ...base,
         status: !base || diagnostics.length ? 'partial' : base.status, rows, tombstones, diagnostics } }, current, keys, stale, projection.sourceSettingsVersion);

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { ScmComparisonSchema, type BackendTargetRefV1 } from '@happier-dev/protocol';
+import { registerTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
 
 import { buildNativeReviewOutputSchema } from './nativeReviewOutputSchema';
 import { normalizeParsedReviewContent, normalizeStrictJsonReviewOutput } from './normalizeStrictJsonReviewOutput';
@@ -20,6 +21,15 @@ describe('normalizeParsedReviewContent', () => {
       comparisonId: 'captured', questions: [], assumptions: [],
       findings: [{ id: 'f1', title: 'Issue', severity: 'high', category: 'correctness', summary: 'Fix it.', scopeAttribution: 'unknown' }],
     });
+  });
+
+  it('masks a credential in the reason for the score', () => {
+    const release = registerTranscriptSecret('fixture-review-key-0001');
+    try {
+      expect(normalizeParsedReviewContent({ generatedAtMs: 1, value: { summary: 'Reviewed.', reviewOutcome: 'complete', findings: [],
+        quality: { score: 2, rationale: 'The key fixture-review-key-0001 is in the code.' } } })?.quality)
+        .toEqual({ score: 2, rationale: `The key ${TRANSCRIPT_SECRET_REDACTED} is in the code.` });
+    } finally { release(); }
   });
 
   it('keeps a diff as the patch and moves plain replacement code to the suggested fix', () => {

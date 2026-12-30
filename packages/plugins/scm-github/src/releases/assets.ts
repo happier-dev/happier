@@ -1,7 +1,8 @@
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { FileDownloadResultV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { ForgeReleaseActionInputByOperationV1, ForgeReleaseAssetV1 } from '@happier-dev/triage-protocol/releases/v1';
-import { classifyGithubResponseFailure, classifyGithubTransportFailure } from '../observations/githubResponseFailure.js';
+import { classifyGithubTransportFailure } from '../observations/githubResponseFailure.js';
+import { acquireGithubDownloadBytes } from '../observations/githubDownload.js';
 import { readReleaseResource, type AdmittedReleaseInvocation } from './nativeReads.js';
 
 const failed = (errorCode: string): FileDownloadResultV1 => ({ success: false, status: 'failed',
@@ -12,8 +13,6 @@ export async function downloadReleaseAssetV1(admitted: AdmittedReleaseInvocation
     input: ForgeReleaseActionInputByOperationV1['downloadAsset'], context: PluginInvocationContext): Promise<FileDownloadResultV1> {
     let acquired: Parameters<PluginInvocationContext['services']['fs']['prepareDownload']>[0];
     try {
-        const release = await readReleaseResource(admitted, 'readRelease', { ...admitted.target, releaseId: input.releaseId });
-        if (release.kind !== 'value') return failed(release.kind === 'unavailable' ? release.failure.code : 'github_release_fresh_read_required');
         // The asset endpoint has no parent-release operand. Prove membership in the selected exact release first.
         let asset: ForgeReleaseAssetV1 | undefined;
         let cursor: string | undefined;
@@ -29,10 +28,9 @@ export async function downloadReleaseAssetV1(admitted: AdmittedReleaseInvocation
         } while (cursor !== undefined);
         if (!asset) return failed('github_release_asset_not_found');
         if (asset.state !== 'uploaded') return failed('github_release_asset_not_ready');
-        const response = await admitted.client.requestMedia({ url: `${admitted.baseUrl}/assets/${input.assetId}`, media: 'binary' });
-        if (response.status !== 200) return failed(classifyGithubResponseFailure(response, Date.now()).code);
-        if (response.body.byteLength !== asset.size) return failed('github_release_asset_size_changed');
-        acquired = { name: asset.name, bytes: response.body, destination: input.destination };
+        acquired = { name: asset.name, destination: input.destination, expectedSizeBytes: asset.size,
+            bytes: acquireGithubDownloadBytes(admitted.client, `${admitted.baseUrl}/assets/${input.assetId}`, context,
+                'The selected GitHub release asset could not be acquired.') };
     } catch (error) {
         if (context.signal.aborted) return { success: false, status: 'cancelled', error: 'Release asset acquisition was cancelled.', errorCode: 'cancelled' };
         return failed(classifyGithubTransportFailure(error).code);

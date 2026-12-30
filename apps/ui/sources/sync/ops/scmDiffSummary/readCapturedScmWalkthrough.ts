@@ -25,7 +25,7 @@ export async function readCapturedScmWalkthrough(
     const key = selectScmWalkthroughKey(state, host, { ...source, comparisonId }, 'walkthrough', serverAccountScopeKeySuffix(scope));
     const known = key ? getScmDiffSummaryOperationState(state, key, 'walkthrough') : null;
     const published = known?.outputs?.walkthrough?.value;
-    if (published) return published;
+    if (published && known?.cwd === cwd) return published;
 
     // Only a currently established Session adapter may authorize a Session inventory read.
     if (sessionId && readMachineControlTargetForSession({ ...scope, sessionId })?.machineId !== machineId) return undefined;
@@ -39,16 +39,16 @@ export async function readCapturedScmWalkthrough(
     for (const candidate of listed.results) {
         if (candidate.cwd !== cwd || (candidate.sessionId ?? null) !== (sessionId ?? null)
             || candidate.comparisonId !== comparisonId || !scmReviewComparisonMatchesSource(source, candidate.source)) continue;
-        const response = await operation.read({ cwd, resultId: candidate.resultId });
+        const response = await operation.read({ cwd: candidate.cwd, resultId: candidate.resultId });
         if (!shouldContinue()) return undefined;
         if (!response.success) continue;
         const { result } = response;
         const captured = result.output.comparison;
-        if (captured?.id !== comparisonId || captured.repository.rootPath !== cwd
+        if (captured?.id !== comparisonId
             || !scmReviewComparisonMatchesSource(source, captured.source, captured)) continue;
         const output = result.output.outputs?.walkthrough?.value;
         if (!output) continue;
-        loadSavedScmDiffSummaryResult({ ...host, scope, result, savedAtMs: candidate.updatedAtMs });
+        loadSavedScmDiffSummaryResult({ ...host, scope, cwd: candidate.cwd, result, savedAtMs: candidate.updatedAtMs });
         return output;
     }
     return undefined;

@@ -12,7 +12,6 @@ import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '@/rpc/handlers/fileSystem/acce
 import * as scmRuntime from './runtime';
 import * as gitCheckpointCommands from './checkpoints/gitCheckpointCommands';
 import { createScmHostingProviderRegistry } from './hostingProviders/registry';
-import { createScmBackendRegistry } from './registry';
 import { discoverScmRepositories } from './repositoryDiscovery';
 import { recoverRepositoryCheckpointEvidence } from './checkpoints/recoverRepositoryCheckpointEvidence';
 import { buildWorkspaceExportArtifactsWithSourcePathBlobProviderFromTransferEntries } from './workspace/workspaceExportPackaging/artifacts/fromTransferEntries';
@@ -186,14 +185,9 @@ describe('W16-C CLI SCM actions cost contracts', () => {
       stagingRoot,
       expectedManifest: artifacts.manifest as WorkspaceManifest,
       blobProvider: artifacts.blobProvider,
-      scmRegistry: createScmBackendRegistry([]),
     });
 
-    expect(staged.verification.isVerified).toBe(true);
     expect(staged.stagedBlobs).toHaveLength(1);
-    // All 20 files share 1 unique blob digest:
-    // Before: 20 per-entry blob re-hashes + 20 scanWorkspaceManifest hashes + 1 blob verify = 41 hashes.
-    // After: 1 unique blob hash during staging + 20 scan hashes + 1 blob verify = 22 hashes (19 redundant blob hashes eliminated!).
-    expect(hashSpy.mock.calls.length).toBeLessThanOrEqual(K + 2);
+    expect(hashSpy.mock.calls).toHaveLength(1);
   });
 });

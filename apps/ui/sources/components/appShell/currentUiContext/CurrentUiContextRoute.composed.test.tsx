@@ -39,6 +39,53 @@ describe('current UI route composition', () => {
         expect(JSON.stringify(observed.reader?.readCurrentUiContext())).not.toMatch(/private-definition-id|private-run-id/);
     });
 
+    it('identifies the second Session Run to Voice without treating a Workflow Run as one', async () => {
+        home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://voice-run-route.test', accountId: 'account-a' }] });
+        const server = home.homes.a!;
+        publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+        const [{ useCurrentUiContextVoiceToolPort }, { createVoiceToolHandlers }] = await Promise.all([
+            import('./currentUiContextVoiceToolPort'), import('@/voice/tools/handlers'),
+        ]);
+        const Wrapper = await createMountedCurrentUiContextWrapper({ withAppShellActions: true });
+        const observed: { port: ReturnType<typeof useCurrentUiContextVoiceToolPort> } = { port: null };
+        function ObserveVoice() { observed.port = useCurrentUiContextVoiceToolPort(); return null; }
+        const tree = (pathname: string, params: Record<string, string>) =>
+            <CurrentRouteLocationProvider value={{ pathname, params }}><Wrapper><ObserveVoice /></Wrapper></CurrentRouteLocationProvider>;
+        const screen = await renderScreen(tree('/session/session-a/runs/run-1', { id: 'session-a', runId: 'run-1' }));
+        const port = observed.port!;
+        let switchRouteAfterRead = false;
+        let switched: Promise<unknown> | undefined;
+        const handlers = createVoiceToolHandlers({
+            resolveSessionId: () => null,
+            currentServerId: server.id,
+            currentUiContext: {
+                ...port,
+                readCurrentUiContext: (...args) => {
+                    const snapshot = port.readCurrentUiContext(...args);
+                    if (switchRouteAfterRead) {
+                        switchRouteAfterRead = false;
+                        switched = screen.update(tree('/session/session-b/runs/run-2', { id: 'session-b', runId: 'run-2' }));
+                    }
+                    return snapshot;
+                },
+            },
+        });
+        const read = async () => JSON.parse(await handlers.readCurrentUiContext!({}));
+        expect(await read()).toMatchObject({ executionRun: { sessionId: 'session-a', runId: 'run-1' } });
+        switchRouteAfterRead = true;
+        const admitted = await read();
+        await switched;
+        expect(await read()).toMatchObject({ executionRun: { sessionId: 'session-b', runId: 'run-2' } });
+        expect(admitted).toMatchObject({
+            navigation: { screen: 'session/:id/runs/:id' },
+            executionRun: { sessionId: 'session-a', runId: 'run-1' },
+        });
+        expect(JSON.stringify(observed.port?.readCurrentUiContext())).not.toContain('run-2');
+        await screen.update(tree('/workflows/runs/workflow-run', { runId: 'workflow-run' }));
+        expect(await read()).toMatchObject({ navigation: { screen: 'workflows/runs/:id' } });
+        expect(await read()).not.toHaveProperty('executionRun');
+    });
+
     it('keeps route-pattern readers local to pathname changes rather than pane query writes', async () => {
         let renders = 0;
         let segments: readonly string[] = [];

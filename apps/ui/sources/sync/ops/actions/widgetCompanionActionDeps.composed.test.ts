@@ -65,7 +65,7 @@ describe('mounted Companion widget Action dependency', () => {
         const board = await workBoardArtifacts.readBoard('launch');
         if (!board) throw new Error('Expected the real WorkBoard');
         const admission = resolveWorkBoardEntityDrop({ item: { kind: 'home-section', scope, sectionId: instance.id },
-            context: { scope, board, membership: projectBoardMembership(board, { isHomeMounted: () => true, sections: {}, filtered: null }), isHomeMounted: () => true },
+            context: { scope, board, widgetSurface: workBoard, membership: projectBoardMembership(board, { isHomeMounted: () => true, sections: {}, filtered: null }), isHomeMounted: () => true },
             destination: null, canvasAvailable: false });
         expect(admission.status).toBe('allowed');
         if (admission.status !== 'allowed') throw new Error('Expected configured transfer');
@@ -227,18 +227,18 @@ describe('mounted Companion widget Action dependency', () => {
             expect((await homeHubArtifacts.read()).items.flatMap(item => item.kind === 'widget' && item.instance.id === instance.id ? [item.instance] : [])).toEqual([instance]);
         } finally { await renderer.unmount(); storage.setState(previous, true); }
     });
-    it('captures a framed transfer through the actual mounted producer and refuses cleanup after a newer edit', async () => {
+    it('captures a framed transfer after the default items on a fresh Companion and refuses cleanup after a newer edit', async () => {
         const scope = { serverId: getActiveServerSnapshot().serverId, accountId: 'viewer-a' };
-        const surface = { ...scope, owner: { kind: 'companion' as const, sessionId: 'session-a' } };
-        const key = buildRealmQualifiedSessionCompanionPreferenceKey(scope, 'session-a');
+        const sessionId = 'fresh-companion-session';
+        const surface = { ...scope, owner: { kind: 'companion' as const, sessionId } };
+        const key = buildRealmQualifiedSessionCompanionPreferenceKey(scope, sessionId);
         if (!key) throw new Error('Expected a qualified Companion preference key');
         const instance = { v: 1 as const, id: 'copy-a', definition: { kind: 'builtin' as const, id: 'session_summary' }, bindings: {} };
-        const initial = normalizeSessionCompanionPreference({ v: 1, visible: true, collapsed: false, edge: 'trailing', density: 'compact',
-            items: [{ kind: 'builtin', id: 'session_summary' }, { kind: 'widget', widgetId: 'shared' }] });
+        const defaults = normalizeSessionCompanionPreference(undefined, 'full').items;
         const previous = storage.getState();
-        storage.setState({ profileScope: scope, localSettings: LocalSettingsSchema.parse({ ...localSettingsDefaults, sessionCompanionPreferencesBySessionV1: { [key]: initial } }) });
+        storage.setState({ profileScope: scope, localSettings: LocalSettingsSchema.parse(localSettingsDefaults) });
         const renderer = await renderScreen(React.createElement(SessionPresentedSurfacePresentationTarget, {
-            sessionId: 'session-a', serverId: scope.serverId, presented: true,
+            sessionId, serverId: scope.serverId, presented: true,
             openBoard: () => ({ status: 'unchanged' as const }), revealBoardItem: () => ({ status: 'unchanged' as const }),
             returnToChat: () => ({ status: 'unchanged' as const }), openFullSurface: () => ({ status: 'unchanged' as const }),
         }));
@@ -247,7 +247,7 @@ describe('mounted Companion widget Action dependency', () => {
             if (!port) throw new Error('Expected the Companion surface port');
             const acknowledged: { value: ActionExecuteResult | null } = { value: null };
             await React.act(async () => {
-                const pending = port.apply(surface, { kind: 'add', instance, position: { index: 0 }, presentation: { frameStyle: 'plain' }, captureForMove: true }, {});
+                const pending = port.apply(surface, { kind: 'add', instance, toIndex: 0, presentation: { frameStyle: 'plain' }, captureForMove: true }, {});
                 // The native producer already committed synchronously, but the
                 // async surface acknowledgement has not returned to the mover.
                 const state = storage.getState();
@@ -258,7 +258,7 @@ describe('mounted Companion widget Action dependency', () => {
             });
             const added = acknowledged.value;
             expect(added).toMatchObject({ ok: true, result: { moveCapture: { expectedInstance: instance,
-                expectedPresentation: { frameStyle: 'plain', nativeIndex: 0 } } } });
+                expectedPresentation: { frameStyle: 'plain', nativeIndex: defaults.length } } } });
             if (!added?.ok) throw new Error('Expected the transfer addition');
             if (!added.result || typeof added.result !== 'object' || Array.isArray(added.result)) throw new Error('Expected the transfer result');
             const capture = WidgetMoveCaptureV1Schema.parse(Reflect.get(added.result, 'moveCapture'));
@@ -266,14 +266,14 @@ describe('mounted Companion widget Action dependency', () => {
                 expect(await port.apply(surface, { kind: 'remove', instanceId: instance.id, ...capture }, {})).toMatchObject({ ok: false, errorCode: 'widgets_move_conflict' });
             });
             expect(storage.getState().localSettings.sessionCompanionPreferencesBySessionV1[key]?.items).toEqual([
-                { kind: 'instance', instance: { ...instance, bindings: { label: { kind: 'value', value: 'A newer choice' } } }, frameStyle: 'plain' }, ...initial.items,
+                ...defaults, { kind: 'instance', instance: { ...instance, bindings: { label: { kind: 'value', value: 'A newer choice' } } }, frameStyle: 'plain' },
             ]);
             const fresh = WidgetMoveCaptureV1Schema.parse(await port.captureMove?.(surface, instance.id, {}));
-            expect(fresh.expectedPresentation).toEqual({ frameStyle: 'plain', nativeIndex: 0 });
+            expect(fresh.expectedPresentation).toEqual({ frameStyle: 'plain', nativeIndex: defaults.length });
             await React.act(async () => {
                 expect(await port.apply(surface, { kind: 'remove', instanceId: instance.id, ...fresh }, {})).toMatchObject({ ok: true });
             });
-            expect(storage.getState().localSettings.sessionCompanionPreferencesBySessionV1[key]?.items).toEqual(initial.items);
+            expect(storage.getState().localSettings.sessionCompanionPreferencesBySessionV1[key]?.items).toEqual(defaults);
         } finally { await renderer.unmount(); storage.setState(previous, true); }
     });
     it('borrows the existing mounted personal writer and becomes unavailable when that owner unmounts', async () => {

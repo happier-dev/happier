@@ -32,7 +32,7 @@ describe('resolveTeamsCreateGuidance', () => {
     });
 
     it('says the Home has no owner yet, instead of sending the person to nobody', () => {
-        const fresh = { teamCreationPolicy: 'managed_only', administratorNames: [] } as const;
+        const fresh: Partial<HomeGovernanceEligibilityV1> = { teamCreationPolicy: 'managed_only', administratorNames: [] };
         expect(resolveTeamsCreateGuidance({
             homesInView: 1,
             answers: [answer('a', { ...fresh, homeAdministration: true })],

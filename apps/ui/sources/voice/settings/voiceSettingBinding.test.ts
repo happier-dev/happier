@@ -5,8 +5,61 @@ import { SETTING_VALUE_UNAVAILABLE } from '@/components/settings/catalog/setting
 import { voiceAgentSelectionBinding, voiceCustomAgentBinding, voiceLocalConversationBinding, voiceSettingBinding } from './voiceSettingBinding';
 import { voiceMemoryRestoreBinding } from './memoryRestore';
 import { acceptHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
+import { projectVoiceAgentRunnerSelection } from './voiceAgentRunnerSelection';
+import { updateVoiceRoleModelChoice } from './roleModelChoice';
+import { rebaseVoiceSettingsEdit } from './voiceSettingsEdit';
 
 describe('Voice nested declaration mutations', () => {
+    it.each(['chat', 'commit'] as const)('keeps the other imported role when changing only %s', role => {
+        const agentTargetKey = 'agent:happier.agent.opencode/opencode';
+        const chat = { agentTargetKey, providerConnectionId: 'voice-openai-compatible-chat', modelId: 'imported-chat' };
+        const commit = { ...chat, modelId: 'imported-commit' };
+        const voice = voiceSettingsParse({ providerId: 'local_conversation', providers: {
+            local_conversation: { schemaVersion: 1, config: { agent: {
+                agentSource: 'agent', agentId: 'opencode', agentTargetKey,
+                providerChat: { status: 'configured', chat, commit },
+            } } },
+        } });
+        const choice = { ...chat, modelId: 'replacement' };
+        const edited = updateVoiceRoleModelChoice(voice, role, { source: 'custom', model: choice });
+        if (!edited) throw new Error('Expected the model edit to be admitted');
+        const current = voiceSettingsParse(JSON.parse(JSON.stringify({ ...voice, assistantLanguage: 'fr' })));
+        const saved = rebaseVoiceSettingsEdit(current, voice, edited);
+        const reopened = voiceSettingsParse(JSON.parse(JSON.stringify(saved)));
+        const agent = readLocalConversationVoiceSettings(reopened).agent;
+        const expectedChat = role === 'chat' ? choice : chat;
+        const expectedCommit = role === 'commit' ? choice : commit;
+        expect(reopened.assistantLanguage).toBe('fr');
+        expect(projectVoiceAgentRunnerSelection(agent).modelSelection).toMatchObject({ ref: expectedChat });
+        expect(agent).toMatchObject({
+            commitModelSource: 'custom', commitModelId: expectedCommit.modelId, commitModelSelection: expectedCommit,
+        });
+    });
+
+    it.each(['catalog', 'custom'] as const)('launches with a fixed Voice Agent after a %s declaration edit', async kind => {
+        const voice = voiceSettingsParse({ providerId: 'local_conversation', providers: {
+            local_conversation: { schemaVersion: 1, config: { agent: {
+                agentSource: 'session', agentId: 'codex', chatModelSource: 'custom', chatModelId: 'saved-model',
+            } } },
+        } });
+        const settings = { ...settingsDefaults, voice };
+        const claude = {
+            agentId: 'claude', backendTargetKey: 'agent:happier.agent.claude/claude',
+            identity: null, projectionGeneration: null, isBuiltIn: true,
+        };
+        const next = kind === 'custom' ? voiceCustomAgentBinding.mutate(settings, 'codex')
+            : (await voiceAgentSelectionBinding.prepare?.(settings, claude.backendTargetKey, {
+                readAgentCatalog: async () => ({ entries: [claude], isCurrent: () => true }),
+            }))?.(settings);
+        if (!next) throw new Error('Expected the Agent edit to be admitted');
+        const agent = readLocalConversationVoiceSettings(voiceSettingsParse(JSON.parse(JSON.stringify(next.voice)))).agent;
+        const chosen = kind === 'custom' ? 'codex' : 'claude';
+        expect(agent).toMatchObject({ agentSource: 'agent', agentId: chosen,
+            chatModelId: kind === 'custom' ? 'saved-model' : 'default' });
+        expect(projectVoiceAgentRunnerSelection(agent, 'agent:happier.agent.codex/codex').agentTarget).toMatchObject({
+            kind: 'agent', identity: { pluginId: `happier.agent.${chosen}`, localId: chosen },
+        });
+    });
     it.each(['custom', 'chat', 'commit'] as const)('preserves the retained Chat source when a %s edit cannot admit its imported models', field => {
         const settings = settingsParse({ voice: { providerId: 'local_conversation', adapters: { local_conversation: {
             conversationMode: 'agent', agent: { backend: 'openai_compat', agentSource: 'agent', agentId: 'opencode',

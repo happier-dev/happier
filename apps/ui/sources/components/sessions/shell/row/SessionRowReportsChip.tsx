@@ -46,9 +46,9 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'center',
         gap: theme.space.s4,
         marginRight: theme.space.s2,
-        // The row's end holds this chip and the status word; in a narrow row the label gives way, not the title.
-        flexShrink: 1,
-        minWidth: 0,
+        // The chip keeps its width, so nothing beside it ever lies over its counts; the title gives way, and a long
+        // label is cut at its own maximum.
+        flexShrink: 0,
     },
     needsYou: {
         ...Typography.tabular(),
@@ -64,7 +64,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     // Room for a short label ("QA"). An Agent that writes a sentence there gets it cut here, never over the title.
     label: {
-        maxWidth: 72,
+        maxWidth: 48,
         flexShrink: 1,
         minWidth: 0,
     },
@@ -123,6 +123,10 @@ export function hasSessionRowProgressChip(
     return Boolean(progress) || readReportsAttention(reports) !== null;
 }
 
+export function describeSessionRowReportsAttention(count: number | undefined): string | null {
+    return count && count > 0 ? t('sessionWork.list.reportsNeedYou', { count }) : null;
+}
+
 /**
  * A row's one count (lab ideas-1118-shell scene 7; the lead's reports chip, lab `clgroups`, for any Session): a small
  * ring and "3/7", with the author's short label when it set one ("QA 9/24"); a finished list shows the check instead
@@ -137,19 +141,21 @@ export const SessionRowProgressChip = React.memo((props: Readonly<{
     progress: SessionRowProgress | null | undefined;
     runningWorkCount?: SessionAwarenessProjectionV1['runningWorkCount'];
     reports?: Session['managedSessions'];
+    reportsNeedYou?: number;
 }>) => {
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const { progress } = props;
     const reportsStatus = readReportsStatus(props.reports);
-    const attention = reportsStatus && reportsStatus.tone !== 'neutral' ? reportsStatus : null;
+    const attention = reportsStatus && reportsStatus.tone !== 'neutral' ? reportsStatus.tone
+        : props.reportsNeedYou ? 'attention' : null;
     if (!progress && !attention) return null;
-    const needsYou = attention ? props.reports?.needsYou ?? 0 : 0;
+    const needsYou = attention ? props.reportsNeedYou ?? props.reports?.needsYou ?? 0 : 0;
     const accessibilityLabel = [
         progress ? describeSessionRowProgress(progress) : '',
         props.runningWorkCount ? t('sessionWork.strip.stillWorking', { count: props.runningWorkCount }) : '',
         reportsStatus?.word ?? '',
-        needsYou > 0 ? t('sessionWork.list.reportsNeedYou', { count: needsYou }) : '',
+        describeSessionRowReportsAttention(needsYou),
     ].filter(Boolean).join('. ');
     return (
         <View
@@ -178,7 +184,7 @@ export const SessionRowProgressChip = React.memo((props: Readonly<{
                     </Text>
                 </>
             ) : null}
-            {attention ? <StatusDot color={workStatusGlyphColor(theme.colors, attention.tone)} size={7} /> : null}
+            {attention ? <StatusDot color={workStatusGlyphColor(theme.colors, attention)} size={7} /> : null}
             {needsYou > 0 ? <Text style={styles.needsYou}>{needsYou}</Text> : null}
         </View>
     );

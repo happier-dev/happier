@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from 'node:os';
 import { dirname, join, win32 } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { setHappyHomeReleaseRing } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel';
 
 import {
   DEFAULT_CHROMIUM_EXTENSION_ID,
@@ -11,6 +12,7 @@ import {
   resolveDefaultNativeHostExecutablePath,
   resolveDefaultNativeHostExtensionIds,
   resolveNativeHostManifestTargets,
+  resolveNativeHostWrapperPath,
   SUPPORTED_CHROMIUM_BROWSERS,
   uninstallNativeHostManifests,
 } from './installNativeHost';
@@ -112,6 +114,72 @@ describe('extensionBridge installNativeHost', () => {
       browsers: ['chrome', 'brave', 'vivaldi'],
     });
     expect(removed.removed).toHaveLength(3);
+  });
+
+  it.each(['linux', 'darwin', 'win32'] as const)('keeps alpha and stable helpers separate on %s', async (platform) => {
+    const homeDir = mkdtempSync(join(tmpdir(), 'happier-nm-release-rings-'));
+    tempDirs.push(homeDir);
+    const localAppDataDir = join(homeDir, 'AppData', 'Local');
+    const registry = new Map<string, string>();
+    const options = {
+      platform, homeDir, localAppDataDir, browsers: ['chrome', 'firefox'] as const,
+      readWindowsRegistryKey: async (key: string) => registry.get(key) ?? null,
+    };
+    const install = (ring: 'alpha' | 'stable') => {
+      setHappyHomeReleaseRing(ring);
+      return installNativeHostManifests({
+        ...options,
+        hostExecutablePath: platform === 'win32' ? `C:\\Happier\\${ring}\\happier.exe` : `/opt/${ring}/happier`,
+        extensionIds: [],
+        writeWindowsRegistryKey: (key, path) => { registry.set(key, path); },
+      });
+    };
+    const uninstallAlpha = () => {
+      setHappyHomeReleaseRing('alpha');
+      return uninstallNativeHostManifests({
+        ...options,
+        deleteWindowsRegistryKey: key => { registry.delete(key); },
+      });
+    };
+
+    const previousRing = setHappyHomeReleaseRing('stable');
+    try {
+      const stable = await install('stable');
+      expect(stable.wrapperPath).toBe(platform === 'win32'
+        ? join(localAppDataDir, 'Happier', 'NativeMessagingHosts', 'dev.happier.browser-host.cmd')
+        : join(homeDir, '.happier', 'native-messaging', 'dev.happier.browser-host.sh'));
+      for (const ring of ['preview', 'publicdev'] as const) {
+        setHappyHomeReleaseRing(ring);
+        expect(resolveNativeHostWrapperPath(options)).toBe(stable.wrapperPath);
+      }
+      const stableScript = readFileSync(stable.wrapperPath, 'utf8');
+      const alpha = await install('alpha');
+      expect(alpha.wrapperPath).toBe(join(homeDir, '.happier-alpha', 'native-messaging',
+        platform === 'win32' ? 'dev.happier.browser-host.cmd' : 'dev.happier.browser-host.sh'));
+      expect(readFileSync(stable.wrapperPath, 'utf8')).toBe(stableScript);
+      expect(alpha.written).toEqual(stable.written);
+      for (const target of alpha.written) {
+        expect(JSON.parse(readFileSync(target.manifestPath, 'utf8'))).toMatchObject({ path: alpha.wrapperPath });
+      }
+
+      await uninstallAlpha();
+      expect(existsSync(alpha.wrapperPath)).toBe(false);
+      expect(existsSync(stable.wrapperPath)).toBe(true);
+      expect(alpha.written.every(target => !existsSync(target.manifestPath))).toBe(true);
+      expect(registry.size).toBe(0);
+
+      await install('alpha');
+      await install('stable');
+      await uninstallAlpha();
+      expect(existsSync(alpha.wrapperPath)).toBe(false);
+      expect(readFileSync(stable.wrapperPath, 'utf8')).toBe(stableScript);
+      for (const target of stable.written) {
+        expect(JSON.parse(readFileSync(target.manifestPath, 'utf8'))).toMatchObject({ path: stable.wrapperPath });
+        if (target.registryKey) expect(registry.get(target.registryKey)).toBe(target.manifestPath);
+      }
+    } finally {
+      setHappyHomeReleaseRing(previousRing);
+    }
   });
 
   it('writes Windows .cmd wrapper and registers HKCU keys (and refuses to claim success if registry write is unavailable)', async () => {

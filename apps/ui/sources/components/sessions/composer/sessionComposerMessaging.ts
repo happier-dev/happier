@@ -1,3 +1,4 @@
+import { observeComposerSubmissionCleanup } from '@/sync/domains/transfers/ops/observeComposerSubmissionCleanup';
 import { MENTION_KIND_V1, parseMentionRefV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import type { SessionDraftSessionMessagingValueV1 } from '@happier-dev/protocol/drafts/sessionDrafts';
@@ -46,9 +47,15 @@ export async function submitSessionComposerMessagingAction(input: Omit<Parameter
         execute: FrontDoorActionExecute; actionInput: Readonly<Record<string, unknown>>; context: Parameters<FrontDoorActionExecute>[2];
         /** Captured Home/Account authority survives presentation retirement, never Account retirement. */
         isAccountCurrent: () => boolean;
+        preserveDraft?: boolean;
         draftRepository?: Pick<SessionDraftRepository, 'readSessionMessagingDraftMutationAttempt' | 'retainSessionMessagingDraftCustody' | 'saveSessionDraftsForSend'>;
     }>): Promise<ActionExecuteResult> {
     if (!input.isCurrent()) throw new Error('Composer submission retired');
+    if (input.preserveDraft && input.intent.kind !== 'ask_new_session') {
+        const result = await input.execute('session.message.send', input.actionInput, input.context);
+        await recordSessionComposerMessageResult({ ...input, intent: input.intent, result, isCurrent: input.isAccountCurrent });
+        return result;
+    }
     const repository = input.draftRepository ?? { readSessionMessagingDraftMutationAttempt, retainSessionMessagingDraftCustody, saveSessionDraftsForSend };
     const attempt = repository.readSessionMessagingDraftMutationAttempt(input);
     if (!attempt || attempt.localId !== input.localId) throw new Error('Composer draft attempt unavailable');
@@ -118,7 +125,8 @@ export async function submitSessionComposerMessagingAction(input: Omit<Parameter
     // A root refusal/unknown after target preparation still names the concrete
     // attempted leaves. Resolution itself failing has no invented recipients.
     const results = fanout?.success ? fanout.data.results : resolved?.targets.map(target => ({ target, result }));
-    let combined = result;
+    let transcriptResult = result;
+    let singleResult: ActionExecuteResult | undefined;
     if (custody && results?.length) {
         const current = SessionMessageSendActionResultV1Schema.parse({ kind: 'fanout', results });
         if (!('kind' in current)) throw new Error('Expected exact message results');
@@ -133,10 +141,11 @@ export async function submitSessionComposerMessagingAction(input: Omit<Parameter
         // real Action result still belongs in its source presentation entry.
         if (input.isAccountCurrent()) repository.retainSessionMessagingDraftCustody({ ...input, custody });
         await repository.saveSessionDraftsForSend(input);
-        combined = custody.targets.selector ? { ok: true, result: { kind: 'fanout', results: custody.results } } : custody.results[0].result;
+        transcriptResult = { ok: true, result: { kind: 'fanout', results: custody.results } };
+        if (!custody.targets.selector) singleResult = custody.results[0].result;
     }
-    await recordSessionComposerMessageResult({ ...input, intent, result: combined, isCurrent: input.isAccountCurrent });
-    return combined;
+    await recordSessionComposerMessageResult({ ...input, intent, result: transcriptResult, isCurrent: input.isAccountCurrent });
+    return singleResult ?? transcriptResult;
 }
 
 /** Freeze source bytes once before target fanout; the caller releases its captures after all leaves settle. */
@@ -192,16 +201,21 @@ export async function captureSessionComposerMessageAttachments(input: Readonly<{
         }
         return { structuredInput: { ...input.structuredInput, composerAttachments: attachments }, releaseSnapshots };
     } catch {
-        try { await releaseSnapshots(); } catch (error) {
-            if (!input.signal?.aborted) throw error;
-        }
+        await observeComposerSubmissionCleanup(releaseSnapshots);
         return null;
     }
 }
 
+/** Talk's destination determines how expression media can accompany a message. */
+export function sessionComposerMessageAttachmentDelivery(intent: SessionComposerMessageIntent | null): 'send' | 'draft' | null {
+    if (intent?.kind === 'post_update') return null;
+    return intent?.kind === 'ask_new_session' ? 'draft' : 'send';
+}
+
 /** Only a selected leading Session mention addresses a message; quoted/context mentions stay references. */
 export function readSessionComposerMessageIntent(
-    snapshot: ComposerSubmissionSnapshot,
+    snapshot: Readonly<{ text: string;
+        references: readonly Pick<ComposerSubmissionSnapshot['references'][number], 'kind' | 'ref' | 'token' | 'start' | 'end'>[] }>,
     explicit?: SessionComposerMessageIntent,
 ): SessionComposerMessageIntent | null {
     if (explicit) return explicit;

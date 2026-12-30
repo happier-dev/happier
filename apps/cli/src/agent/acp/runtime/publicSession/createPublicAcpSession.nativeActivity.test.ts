@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { HostSessionApprovalRequest, HostSessionApprovalResult, HostSessionConfirmationRequest, HostSessionConfirmationResult, HostSessionQuestionsRequest, HostSessionQuestionsResult, HostSessionInteractionRequest, HostSessionInteractionResult } from '@/agent/runtime/state/currentSessionUiTypes';
-import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
+import { withAcpTestTargetWorkspace, writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { createNativeAgentSessionWorkStateService } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionWorkState';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
@@ -77,7 +77,7 @@ describe('public ACP native requests', () => {
     { includeRequests: true, sessionScopedPermissions: false },
     { includeRequests: true, sessionScopedPermissions: true },
   ])('handles native requests without publishing diagnostic-only receipt events ($includeRequests, session permissions: $sessionScopedPermissions)', async ({ includeRequests, sessionScopedPermissions }) => {
-    await withTempDir('happier-acp-native-activity-', async dir => {
+    await withTempDir('happier-acp-native-activity-', dir => withAcpTestTargetWorkspace(dir, async () => {
       await writeFile(join(dir, 'native.txt'), 'native content');
       const script = writeAcpTestAgentScript({ dir, fileName: 'activity.mjs', source: `
         import { createInterface } from 'node:readline';
@@ -145,6 +145,6 @@ describe('public ACP native requests', () => {
         await runtime.dispose();
         nowSpy.mockRestore();
       }
-    });
+    }));
   });
 });

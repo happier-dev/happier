@@ -3,12 +3,14 @@ import { createHash } from "node:crypto";
 import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join, relative, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { PGlite } from "@electric-sql/pglite";
+import { resolvePersonalHomeRuntimeLayout } from "@happier-dev/cli-common/firstPartyRuntime/server";
 
 import { runSqliteMigrationDeploy } from "./migrate.sqlite.deploy";
 import { applyPostgresMigrations, applySqliteMigrations } from "./prismaMigrations";
+import { db, initDbSqlite, shutdownDbClient } from "../sources/storage/db";
 import released from "./migrationsConsistency.released.json";
 import { SESSION_SYSTEM_RECORD_EXPAND_MIGRATION, SESSION_SYSTEM_RECORD_CONTRACT_MIGRATION } from "../sources/app/session/systemRecords/sessionSystemRecordMigrationDeployment";
 
@@ -152,6 +154,44 @@ describe("migrate.sqlite.deploy.ts", () => {
         ).rejects.toThrow(/requires DATABASE_URL=file:/i);
     });
 
+    it.each([
+        ["encoded space", "retained data.sqlite", (path: string) => pathToFileURL(path).href],
+        ["literal %20", "retained%20data.sqlite", (path: string) => `file:${path}`],
+        ["relative literal %20", "retained%20data.sqlite", (path: string) => `file:${relative(process.cwd(), path)}`],
+    ] as const)("migrates and starts against the retained file with %s", async (_label, filename, toUrl) => {
+        const databasePath = join(lightDataDir, filename);
+        const oldDb = new DatabaseSync(databasePath);
+        try {
+            oldDb.exec("CREATE TABLE Retained(value TEXT); INSERT INTO Retained VALUES ('before');");
+        } finally {
+            oldDb.close();
+        }
+
+        const migrationName = "20260101000000_update_retained";
+        const migrationDir = join(migrationsDir, migrationName);
+        await mkdir(migrationDir);
+        await writeFile(join(migrationDir, "migration.sql"), "UPDATE Retained SET value = 'after';\n");
+        const databaseUrl = `${toUrl(databasePath)}?socket_timeout=3&connection_limit=2`;
+        const env = {
+            DATABASE_URL: databaseUrl,
+            HAPPIER_SERVER_LIGHT_DATA_DIR: lightDataDir,
+        };
+        await expect(runSqliteMigrationDeploy({ env, serverRoot, runSchemaSync: async () => {} }))
+            .resolves.toEqual({ applied: [migrationName] });
+
+        vi.stubEnv("DATABASE_URL", databaseUrl);
+        vi.stubEnv("HAPPIER_DB_PROVIDER", "sqlite");
+        vi.stubEnv("HAPPIER_DB_CONNECTION_LIMIT", undefined);
+        vi.stubEnv("HAPPY_DB_CONNECTION_LIMIT", undefined);
+        try {
+            await initDbSqlite();
+            await expect(db.$queryRaw`SELECT value FROM Retained`).resolves.toEqual([{ value: "after" }]);
+            expect(resolvePersonalHomeRuntimeLayout({ env }).databasePath).toBe(databasePath);
+        } finally {
+            await shutdownDbClient();
+        }
+    });
+
     it("backfills Account.name from retained profile parts without changing those parts", async () => {
         const sourceMigrationsDir = fileURLToPath(new URL("../prisma/sqlite/migrations/", import.meta.url));
         await copyRealSqliteMigrationsThrough({
@@ -190,7 +230,7 @@ describe("migrate.sqlite.deploy.ts", () => {
         } finally {
             upgradedDb.close();
         }
-    });
+    }, 120_000); // Every released migration is written safely to disk, which takes many seconds on a busy one.
 
     it("backfills the same retained Account profile on PostgreSQL and deploys twice", async () => {
         const sourceMigrationsDir = fileURLToPath(new URL("../prisma/migrations/", import.meta.url));
@@ -226,7 +266,7 @@ describe("migrate.sqlite.deploy.ts", () => {
         } finally {
             await postgres.close();
         }
-    });
+    }, 120_000);
 
     it("upgrades real pre-EXPAND legacy records through backfill before CONTRACT", async () => {
         const sourceMigrationsDir = resolve(

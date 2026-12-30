@@ -31,6 +31,8 @@ function describeResult(result: GithubChecksNowResultV1): string {
         }
     }
     if (result.kind === 'notStarted') {
+        if (result.reason === 'capacity') return t('workflows.triggers.activity.history.runLimit', { retry: false });
+        if (result.reason === 'observed') return t('workflows.triggers.activity.history.observed');
         if (result.reason === 'filtered') return t('workflows.triggers.activity.filterRejected');
         if (result.reason === 'outsideFreshness') return t('workflows.triggers.activity.tooOld');
         if (result.reason === 'overlap_coalesced') return formatQuietSkippedRunRowSubtitle({ skippedReason: result.reason });

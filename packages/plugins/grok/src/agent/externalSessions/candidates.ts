@@ -188,7 +188,9 @@ export async function listGrokCandidates(root: string, request: AgentExternalSes
   }));
 
   let prefilteredPaths: ReadonlySet<string> | null = null;
-  if (target === 'content' && query && request.ripgrep && physicalRoot && sessions.some(session => session.kind === 'legacy') && !pending) {
+  // Legacy text blocks join with newlines that are absent from the source JSONL.
+  if (target === 'content' && query && !query.includes('\n') && request.ripgrep && physicalRoot
+    && sessions.some(session => session.kind === 'legacy') && !pending) {
     try {
       prefilteredPaths = await prefilterExternalSessionContentPaths({
         query,

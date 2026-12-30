@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionOperationSnapshotV1, LocalServiceLauncherSnapshotV1, LocalServiceLaunchTargetV1 } from '@happier-dev/protocol';
 import type { MachineWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -16,6 +17,7 @@ import type { LocalServiceLauncherRunTarget, LocalServiceRunTargetDiscovery, Loc
 import type { LocalServiceLauncherHistoryStore } from './leaves';
 import { buildLocalServiceLauncherSnapshot, formatLocalServiceLauncherTitle } from './suggestions';
 import type { createManagedServicesOwner, ProjectManagedServiceHandle } from '@/plugins/runtime/invocation/services/managedServicesOwner';
+import { readManagedServiceSnapshotReadiness } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
 import { selectManagedOwnedTreeEndpoint } from '@/plugins/runtime/invocation/services/managedOwnedTreeEndpoint';
 import { projectStartingServiceTargets } from './starting';
 
@@ -28,7 +30,7 @@ export type LocalServiceLauncherFeedSnapshotRequest = Readonly<{
     sessionId?: string;
     /** Host-only mutation read: an unresolved Workspace must not broaden to Machine scope. */
     requireWorkspaceScope?: true;
-    projection?: 'managed_bindings';
+    projection?: DaemonLocalServiceLauncherSnapshotRequestV1['projection'];
     /** Host-private Home admission; never accepted from launcher wire operands. With the
      * requester's own Session, the read is that Session's workspace, whatever scope or root was
      * asked, discovered under their own Account, or none when their sign-in isn't here. Without a Session it is the
@@ -154,7 +156,7 @@ function managedTarget(handle: ProjectManagedServiceHandle): LocalServiceLaunchT
         ...(unavailableReason ? { unavailableReason } : {}),
         ...(snapshot.startedAtMs !== null ? { startedAtMs: snapshot.startedAtMs } : {}),
         endpointKind: handle.endpointKind === 'none' && snapshot.baseUrl ? 'http' : handle.endpointKind,
-        ...(snapshot.readiness ? { readiness: snapshot.readiness } : {}),
+        readiness: readManagedServiceSnapshotReadiness(snapshot),
         ...(endpointUrl ? { endpointUrl } : {}),
         // Serving retirement does not settle native custody. The authenticated
         // Machine control path still owns Stop/retry for that exact occurrence.
@@ -217,6 +219,7 @@ export function createLocalServiceLauncherFeed(
     input: CreateLocalServiceLauncherFeedInput,
 ): LocalServiceLauncherFeed & Readonly<{
     refreshRunTargets(workspaceRoots?: readonly string[], signal?: AbortSignal, options?: LocalServiceRunTargetDiscoveryOptions): Promise<void>;
+    getObservedWorktreePortDefinitions(): LocalServiceRunTargetDiscovery['worktreePortDefinitions'];
     resolveWorkspaceScope(request?: LocalServiceLauncherFeedSnapshotRequest): Promise<readonly string[] | undefined>;
 }> {
     const now = input.now ?? (() => Date.now());
@@ -261,10 +264,14 @@ export function createLocalServiceLauncherFeed(
                     ...next.filter(target => workspaceRoots.some(root => isWorkspacePathWithin(root, target.cwd))),
                 ] : next;
                 observedDeclarations = replaceObservation(observedDeclarations, declarations);
-                observedWorktreePortDefinitions = workspaceRoots ? [
+                const nextPortDefinitions = workspaceRoots ? [
                     ...observedWorktreePortDefinitions.filter(observed => !workspaceRoots.some(root => isWorkspacePathWithin(root, observed.rootPath))),
                     ...result.worktreePortDefinitions.filter(observed => workspaceRoots.some(root => isWorkspacePathWithin(root, observed.rootPath))),
-                ] : result.worktreePortDefinitions;
+                ] : [...result.worktreePortDefinitions];
+                nextPortDefinitions.sort((a, b) => a.rootPath.localeCompare(b.rootPath));
+                if (!isDeepStrictEqual(observedWorktreePortDefinitions, nextPortDefinitions)) {
+                    observedWorktreePortDefinitions = nextPortDefinitions;
+                }
                 for (const root of workspaceRoots ?? [undefined]) declarationScopes.add(root);
                 // A declarations-only read has no new observation of Workspace suggestions.
                 if (options?.includePackageScripts !== false) {
@@ -286,6 +293,7 @@ export function createLocalServiceLauncherFeed(
     });
     return {
         refreshRunTargets,
+        getObservedWorktreePortDefinitions: () => observedWorktreePortDefinitions,
         resolveWorkspaceScope,
         async getSnapshot(request, observedInventoryEntries) {
             const ownSession = request?.requesterManagedServices?.ownSession;
@@ -402,7 +410,8 @@ export function createLocalServiceLauncherFeed(
             if (bindingsOnly) return { v: 1, machineId: input.machineId, updatedAt: snapshot.updatedAt, targets: sortTargets(managed) };
             // Hide dismisses a settled occurrence, never the Project's declaration: the declaration
             // stays in the feed as Ready to start, so a hidden service can still be started again.
-            const shownManaged = managed.filter(target => !input.history?.isDismissed(target.id));
+            const shownManaged = managed.filter(target => target.sourceClass?.kind !== 'managed_service'
+                || !input.history?.isDismissed(target.id, target.sourceClass.managedServiceId));
             const managedIds = new Set(shownManaged.map(target => target.id));
             // Discovery owns the current declaration link; retained native history
             // contributes lifecycle facts, never an independent Start decision.
@@ -435,10 +444,13 @@ export function createLocalServiceLauncherFeed(
                     // Start means review this declaration. The existing Start owner
                     // still admits its current files, placement and execution policy.
                     return { ...target, workspace: declaration.workspace, declaration: declaration.declaration,
+                        ...(request?.projection === 'database_finding_sources' && declaration.databaseFindingMembers
+                            ? { databaseFindingMembers: [...declaration.databaseFindingMembers] } : {}),
                         actions: [...target.actions, 'start' as const] };
                 }), (input.startOperations?.() ?? []).filter(operation => ownSession === undefined || ownSessionId !== undefined && operation.scope.sessionId === ownSessionId),
                     input.machineId, workspaceScopePaths))
-                    .filter(target => target.declaration !== undefined || !input.history?.isDismissed(target.id))
+                    .filter(target => target.sourceClass?.kind === 'managed_service'
+                        || target.declaration !== undefined || !input.history?.isDismissed(target.id))
                     // Here a declared Service shows its name and state, not its command.
                     .map(target => ownSession?.account === null && target.declaration && target.source === 'managed_service'
                         ? { ...target, commandPreview: undefined } : target)],

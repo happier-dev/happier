@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type { ThemeLibraryEntry, ThemeProfileDocument, ThemeProfileMode, ThemeReference } from '@happier-dev/protocol/account/settings/themeProfiles';
+import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { THEME_ARTIFACT_KIND } from '@happier-dev/protocol/account/settings/themeProfileArtifact';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
@@ -159,7 +160,7 @@ export function useThemeLibraryEntry(reference: ThemeReference | null, enabled =
 
 /** Editors, export and selected runtime consumers share Artifact's addressed loading lifecycle. */
 export function useThemeProfileDocument(reference: ThemeReference | null, enabled = true, committedScope?: AccountSettingsScope | null): Readonly<{
-    state: ArtifactBodyState; document: ThemeProfileDocument | null; failure?: unknown; retry(): void;
+    state: ArtifactBodyState; document: ThemeProfileDocument | null; revision?: ArtifactRevisionV1; failure?: unknown; retry(): void;
 }> {
     const scope = useAccountSettingsScope();
     const id = reference?.kind === 'artifact' ? reference.id : '';
@@ -169,16 +170,19 @@ export function useThemeProfileDocument(reference: ThemeReference | null, enable
     const plugin = usePluginThemeList(enabled && reference?.kind === 'plugin' ? reference : null, enabled, committedScope);
     const pluginProfile = React.useMemo(() => plugin ? pluginDocument(plugin) : null, [plugin]);
     const currentRow = read.result?.artifact ?? row;
-    const opened = React.useMemo(() => currentRow && scope ? readThemeProfileArtifactDocument(currentRow, scope)?.document ?? null : null,
-        [currentRow, scope]);
+    const opened = React.useMemo(() => {
+        const record = currentRow && scope ? readThemeProfileArtifactDocument(currentRow, scope) : null;
+        return record ? { document: record.document, revision: { headerVersion: record.headerVersion, bodyVersion: record.revision } } : null;
+    }, [currentRow, scope]);
     const pluginId = reference?.kind === 'plugin' ? reference.pluginId : null;
     const contributionId = reference?.kind === 'plugin' ? reference.contributionId : null;
     const retained = React.useRef<Readonly<{ id: string; pluginId: string | null; contributionId: string | null;
-        scope: AccountSettingsScope | null; document: ThemeProfileDocument }> | null>(null);
+        scope: AccountSettingsScope | null; document: ThemeProfileDocument; revision?: ArtifactRevisionV1 }> | null>(null);
     if (retained.current && (retained.current.id !== id || retained.current.pluginId !== pluginId
         || retained.current.contributionId !== contributionId || !areAccountSettingsScopesEqual(retained.current.scope, scope))) retained.current = null;
-    const currentDocument = reference?.kind === 'plugin' ? pluginProfile : opened;
-    if (currentDocument) retained.current = { id, pluginId, contributionId, scope, document: currentDocument };
+    const currentDocument = reference?.kind === 'plugin' ? pluginProfile : opened?.document;
+    if (currentDocument) retained.current = { id, pluginId, contributionId, scope, document: currentDocument,
+        ...(opened ? { revision: opened.revision } : {}) };
     if (enabled && (reference?.kind === 'plugin' ? !pluginProfile : read.state === 'missing' || read.state === 'ready' && !opened)) retained.current = null;
     if (reference?.kind === 'built-in') {
         const document = getBuiltInThemeProfileDocument(reference.presetId);
@@ -189,9 +193,8 @@ export function useThemeProfileDocument(reference: ThemeReference | null, enable
         return { state: document ? 'ready' : 'missing', document, retry: read.retry };
     }
     if (reference?.kind !== 'artifact') return { state: 'missing', document: null, retry: read.retry };
-    const document = opened ?? retained.current?.document ?? null;
     return { state: opened ? 'ready' : read.state === 'ready' ? 'missing' : read.state,
-        document, failure: read.failure, retry: read.retry };
+        document: retained.current?.document ?? null, revision: retained.current?.revision, failure: read.failure, retry: read.retry };
 }
 
 function selectedProfiles(documents: readonly (ThemeProfileDocument | null)[], references: readonly (ThemeReference | null)[]): ThemeProfilesLocalStateV1 {

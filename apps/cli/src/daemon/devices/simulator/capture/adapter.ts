@@ -40,21 +40,14 @@ export type SimulatorCaptureQualityRequest = Readonly<{
     maxHeight?: number;
 }>;
 
-export type SimulatorCaptureSnapshotV1 = Readonly<{
-    payload: Uint8Array;
-    keyframe: boolean;
-}>;
-
 export type SimulatorCaptureFrameProducerSession = Readonly<{
     stop: () => void | Promise<void>;
     pause?: (control: Extract<MachineLiveStreamControlSidebandV1, { kind: 'pause_capture' }>) => MachineLiveStreamControlApplyResult;
     resume?: (control: Extract<MachineLiveStreamControlSidebandV1, { kind: 'resume_capture' }>) => MachineLiveStreamControlApplyResult;
-    requestKeyframe?: (control: Extract<MachineLiveStreamControlSidebandV1, { kind: 'request_keyframe' }>) => MachineLiveStreamControlApplyResult;
+    requestKeyframe?: (control: Extract<MachineLiveStreamControlSidebandV1, { kind: 'request_keyframe' }>, reasonCode?: string) => MachineLiveStreamControlApplyResult;
     setQuality?: (
         control: Extract<MachineLiveStreamControlSidebandV1, { kind: 'set_quality' }>,
     ) => MachineLiveStreamControlApplyResult;
-    /** The current decoded keyframe held by the viewer; the snapshot source. Null until first keyframe. */
-    snapshot?: () => SimulatorCaptureSnapshotV1 | null;
 }>;
 
 export type SimulatorCaptureFrameProducerStartInput = Readonly<{
@@ -249,7 +242,7 @@ export function createSimulatorFrameProducerCaptureAdapter(
                 if (!needsKeyframe || keyframeRequested || !producerSession?.requestKeyframe) return;
                 keyframeRequested = true;
                 producerSession.requestKeyframe({ v: 1, streamId: startInput.streamId, sourceId: input.sourceId,
-                    eventId: `${startInput.streamId}:backpressure`, kind: 'request_keyframe' });
+                    eventId: `${startInput.streamId}:backpressure`, kind: 'request_keyframe' }, 'backpressure_window_exhausted');
             };
 
             const stopProducer = async (): Promise<void> => {
@@ -372,6 +365,7 @@ export function createSimulatorFrameProducerCaptureAdapter(
                         return applyProducerControl({
                             control: { v: 1, streamId: control.streamId, sourceId: input.sourceId,
                                 eventId: `${control.streamId}:${control.kind}`, kind },
+                            ...(typeof control.reasonCode === 'string' ? { reasonCode: control.reasonCode } : {}),
                             sourceId: input.sourceId, streamId: startInput.streamId, session: producerSession,
                         });
                     },
@@ -391,6 +385,7 @@ export function createSimulatorFrameProducerCaptureAdapter(
 }
 
 function applyProducerControl(input: Readonly<{
+    reasonCode?: string;
     control: MachineLiveStreamControlSidebandV1;
     sourceId: string;
     streamId: string;
@@ -402,7 +397,9 @@ function applyProducerControl(input: Readonly<{
     if (!input.session) return { ok: false, reasonCode: 'capture_stopped' };
 
     if (input.control.kind === 'request_keyframe') {
-        return input.session.requestKeyframe?.(input.control) ?? { ok: false, reasonCode: 'request_keyframe_unsupported' };
+        return (input.reasonCode === undefined
+            ? input.session.requestKeyframe?.(input.control)
+            : input.session.requestKeyframe?.(input.control, input.reasonCode)) ?? { ok: false, reasonCode: 'request_keyframe_unsupported' };
     }
     if (input.control.kind === 'set_quality') {
         return input.session.setQuality?.(input.control) ?? { ok: false, reasonCode: 'set_quality_unsupported' };

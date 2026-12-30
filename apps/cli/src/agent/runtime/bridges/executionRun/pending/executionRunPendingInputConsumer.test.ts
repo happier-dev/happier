@@ -34,6 +34,7 @@ function createPortFake(rows: QueuedRow[], options: {
     const commitDurableAnchorOnSettlement = options.commitDurableAnchorOnSettlement ?? true;
     const metadata = createTestMetadata();
     const settlements: SessionProviderInputOutcome[] = [];
+    const released: string[] = [];
     let consume: ((input: ExecutionRunAdmittedPendingInputV1) => boolean) | null = null;
     const custody = new Set<string>();
     const durable = new Map<string, DurableProviderInputAcceptanceV1>();
@@ -78,7 +79,9 @@ function createPortFake(rows: QueuedRow[], options: {
         },
         readHomeConnection: () => 1,
         waitForHomeConnection: async () => {},
-        releaseUndeliveredInput: () => {},
+        releaseUndeliveredInput: (localId) => {
+            if (custody.delete(localId)) released.push(localId);
+        },
         readDurableProviderInputAcceptanceV1: async (localId) => durable.get(localId) ?? 'unknown',
         dispose: () => {
             disposed = true;
@@ -89,6 +92,7 @@ function createPortFake(rows: QueuedRow[], options: {
     return {
         port,
         settlements,
+        released,
         bind(binding: { consume: (input: ExecutionRunAdmittedPendingInputV1) => boolean }) {
             consume = binding.consume;
             return port;
@@ -347,6 +351,41 @@ describe('createExecutionRunPendingInputConsumer', () => {
         } finally {
             await consumer.dispose();
             retained.dispose();
+        }
+    });
+
+    it('releases a directly refused message for the reopened Run without blocking it', async () => {
+        const localId = 'question-after-key-expiry';
+        const fake = createPortFake([{ localId, text: 'Next question' }]);
+        const delivery = createDeliveryFake(() => ({
+            status: 'rejected',
+            diagnostic: { code: 'provider_endpoint_unauthorized', severity: 'error' },
+            retryable: false,
+        }));
+        let originalRunIsCurrent = true;
+        const consumer = createExecutionRunPendingInputConsumer({
+            recipient: { kind: 'execution_run', runId: 'run-a' },
+            sidechainId: 'chain-a',
+            bindPendingInput: (binding) => fake.bind(binding),
+            readRuntimeActivity: () => ({ turnInFlight: false, supportsSteer: false }),
+            isCurrent: () => originalRunIsCurrent,
+            delivery: delivery.delivery,
+            async reopenForInput(outcome, release) {
+                if (outcome.reason !== 'provider_rejected_before_acceptance'
+                    || outcome.diagnostic.code !== 'provider_endpoint_unauthorized') return false;
+                release();
+                originalRunIsCurrent = false;
+                return true;
+            },
+        });
+
+        try {
+            await consumer.drain();
+            expect(fake.released).toEqual([localId]);
+            expect(fake.settlements).toEqual([]);
+            expect(fake.inFlightCustody).toEqual([]);
+        } finally {
+            await consumer.dispose();
         }
     });
 

@@ -1,57 +1,28 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 
-import { ArtifactKeyHandoffRequiredResponseV1Schema } from '../artifacts/artifactOwnerV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, verifyAccountMlDsa65 } from '../crypto/accountMlDsa65.js';
+import { verifyAccountMlDsa65 } from '../crypto/accountMlDsa65.js';
+import { AccountRecoveryRotationBindingV1Schema, AccountRecoveryRotationFactsV1Schema, canonicalSha256, canonicalSignature, passwordRevision, scope,
+  type AccountRecoveryRotationBindingV1, type AccountRecoveryRotationFactsV1 } from './accountRecoveryRotationBindingSchemaV1.js';
+export { AccountRecoveryRotationBindingV1Schema, AccountRecoveryRotationFactsV1Schema,
+  type AccountRecoveryRotationBindingV1, type AccountRecoveryRotationFactsV1 } from './accountRecoveryRotationBindingSchemaV1.js';
 import { AccountPqEnrollmentFactsV1Schema, AccountPqEnrollmentKeyFieldsV1Schema, type AccountPqEnrollmentV1 } from '../crypto/accountPqEnrollmentSchemasV1.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
-import { PasswordWrappedRecoverySecretV2Schema, type PasswordWrappedRecoverySecretV2 } from './accountPasswordCredential.js';
+import { PasswordDerivedAuthenticationKeyV1Schema, PasswordWrappedRecoverySecretV2Schema, type PasswordWrappedRecoverySecretV2 } from './accountPasswordCredential.js';
 import { isAccountRecoveryHistoryCapsuleV1Length } from './recoveryHistoryFormatV1.js';
 import { KeyChallengeV2IssueResponseSchema, type KeyChallengeContinuationV1 } from './keyChallenge.js';
-import { NativeEmailPasswordUnlockRequestV1Schema } from './nativeAuthEmailRoutes.js';
 
 export const ACCOUNT_RECOVERY_HISTORY_PATH_V1 = '/v1/account/encryption/recovery/history';
 export const ACCOUNT_RECOVERY_ROTATION_PATH_V1 = '/v1/account/encryption/recovery/rotation';
 export const ACCOUNT_RECOVERY_ROTATION_CONTINUATION_KIND_V1 = 'account_recovery_rotation';
 
 const encoder = new TextEncoder();
-const canonicalSha256 = lazyZodSchema(() => z.string().check(z.regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/u)));
-const canonicalSignature = lazyZodSchema(() => z.string().check(
-    z.length(Math.ceil(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES * 4 / 3)),
-    z.refine(value => {
-        const bytes = decodeBase64(value, 'base64url');
-        return bytes.byteLength === ACCOUNT_ML_DSA_65_SIGNATURE_BYTES && encodeBase64(bytes, 'base64url') === value;
-    }),
-));
-const passwordRevision = lazyZodSchema(() => z.nullable(z.number().check(z.int(), z.minimum(1))));
-const scope = lazyZodSchema(() => z.strictObject({
-    homeId: AccountPqEnrollmentFactsV1Schema.shape.homeId,
-    accountId: AccountPqEnrollmentFactsV1Schema.shape.accountId,
-}));
 const historyCapsule = lazyZodSchema(() => z.string().check(z.refine(value => {
     const decoded = decodeBase64(value, 'base64url');
     return encodeBase64(decoded, 'base64url') === value && isAccountRecoveryHistoryCapsuleV1Length(decoded.byteLength);
 })));
-
-export const AccountRecoveryRotationFactsV1Schema = lazyZodSchema(() => z.strictObject({
-    v: z.literal(2),
-    ...scope.shape,
-    ed25519Pk: AccountPqEnrollmentFactsV1Schema.shape.ed25519Pk,
-    ...AccountPqEnrollmentKeyFieldsV1Schema.shape,
-    previousBindingDigest: canonicalSha256,
-    historyDigest: canonicalSha256,
-    expectedPasswordRevision: passwordRevision,
-    passwordEnvelopeDigest: z.nullable(canonicalSha256),
-}).check(z.refine(value => (value.expectedPasswordRevision === null) === (value.passwordEnvelopeDigest === null))));
-export type AccountRecoveryRotationFactsV1 = z.infer<typeof AccountRecoveryRotationFactsV1Schema>;
-
-export const AccountRecoveryRotationBindingV1Schema = lazyZodSchema(() => z.strictObject({
-    binding: AccountRecoveryRotationFactsV1Schema,
-    possessionSignature: canonicalSignature,
-}));
-export type AccountRecoveryRotationBindingV1 = z.infer<typeof AccountRecoveryRotationBindingV1Schema>;
 
 export const AccountRecoveryRotationStoredV1Schema = lazyZodSchema(() => z.strictObject({
     ...AccountRecoveryRotationBindingV1Schema.shape,
@@ -63,7 +34,7 @@ export const AccountRecoveryRotationRequestV1Schema = lazyZodSchema(() => z.disc
     z.strictObject({
         operation: z.literal('challenge'),
         facts: AccountRecoveryRotationFactsV1Schema,
-        passwordAuthKey: z.optional(NativeEmailPasswordUnlockRequestV1Schema.shape.authKey),
+        passwordAuthKey: z.optional(PasswordDerivedAuthenticationKeyV1Schema),
     }),
     z.strictObject({
         operation: z.literal('commit'),
@@ -105,10 +76,9 @@ export const accountRecoveryRotationErrorResponsesV1 = {
         error: z.enum(['present_user_required', 'invalid_proof', 'rotation_password_required']),
     })),
     404: lazyZodSchema(() => z.strictObject({ error: z.literal('not_found') })),
-    409: lazyZodSchema(() => z.union([
-        z.strictObject({ error: z.enum(['stale_binding', 'credential_revision_conflict']) }),
-        ArtifactKeyHandoffRequiredResponseV1Schema,
-    ])),
+    409: lazyZodSchema(() => z.strictObject({
+        error: z.enum(['stale_binding', 'credential_revision_conflict']),
+    })),
     503: lazyZodSchema(() => z.strictObject({ error: z.literal('challenge_unavailable') })),
 };
 export const AccountRecoveryRotationErrorResponseV1Schema = lazyZodSchema(() =>

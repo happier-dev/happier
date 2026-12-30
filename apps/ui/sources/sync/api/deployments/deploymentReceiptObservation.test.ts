@@ -1,5 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { ScmLogListRequestSchema } from '@happier-dev/protocol/scm';
+import { readPullRequestDeploymentEvidenceV1 } from '@happier-dev/protocol/actions';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentReceiptArtifactHeaderV1 } from '@happier-dev/deployments';
@@ -7,13 +9,18 @@ import { addSealingAccountHomeForTests } from '@/dev/testkit/harness/accountReso
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createHomeGovernanceHarness, createAccountTokenForTests, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 
 // Only authenticated Home HTTP, daemon transport and device credential IO are replaced.
+const machineRpc = vi.hoisted(() => vi.fn());
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope: machineRpc }));
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { createUiDeploymentActionDeps } = await import('./deploymentActions');
+const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+const { storage } = await import('@/sync/domains/state/storage');
 const uiHost = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
 let account: Awaited<ReturnType<typeof captureLazyActionAccountContext>> | null = null;
 let serverId: string;
@@ -177,5 +184,64 @@ describe('deployment receipt observation routing', () => {
         expect(await createUiDeploymentActionDeps(requireAccount()).deploymentAction!('deployments.observation.get', input,
             uiHost)).toEqual(result);
         expect(homes.requestsFor('/v1/actions/deployments.observation.get')).toHaveLength(1);
+    });
+});
+
+describe('deployment of a pull request', () => {
+    async function answerDeployment() {
+        const writer = requireAccount();
+        const detail = createDeploymentEnvironmentDetailV1();
+        const receipt = createDeploymentReceiptDetailV1();
+        const source = receipt.content.sourceIntent;
+        if (source.kind !== 'repository') throw new Error('Expected repository receipt fixture');
+        const created = await writer.createArtifactDocument({
+            header: createDeploymentReceiptArtifactHeaderV1('Private receipt', receipt.content), body: JSON.stringify(receipt.content),
+        });
+        const environmentId = detail.environment.id;
+        const deployment = { ...receipt.deployment, environmentId, state: 'succeeded' as const, contentArtifactId: created.artifactId,
+            contentHeaderVersion: created.revision.headerVersion, contentBodyVersion: created.revision.bodyVersion };
+        homes.answer(serverId, `GET /v1/deployments/environments/${environmentId}`, { body: { ok: true,
+            environment: { ...detail.environment, projectSourceId: source.projectSourceId },
+            targetLinks: detail.targetLinks.map(({ targetLink }) => targetLink.id === detail.environment.runtimeTargetLinkId
+                ? { ...targetLink, state: 'deployed', activeDeploymentId: deployment.id } : targetLink) } });
+        homes.answer(serverId, `GET /v1/deployments/environments/${environmentId}/deployments`, { body: { ok: true, items: [deployment], nextCursor: null } });
+        homes.answer(serverId, `GET /v1/deployments/receipts/${deployment.id}`, { body: { ok: true, deployment } });
+        return { environmentId, projectSourceId: source.projectSourceId, sha: source.sha, deploymentId: deployment.id };
+    }
+    const read = (address: Readonly<{ environmentId: string; projectSourceId: string }>) => {
+        const executor = createDefaultActionExecutor();
+        return readPullRequestDeploymentEvidenceV1((actionId, input, sessionId) => executor.execute(actionId, input, { ...uiHost, serverId,
+            ...(sessionId ? { defaultSessionId: sessionId, externalActionTarget: { kind: 'session' as const, sessionId } } : {}) }),
+        { serverId, ...address, sessionId: 'builder', prRef: { url: 'https://github.com/team/app/pull/7' } });
+    };
+
+    it('reads it through the App\'s own executor in the building Session\'s folder', async () => {
+        const live = await answerDeployment();
+        const mergeCommitSha = 'd'.repeat(40);
+        storage.setState({ sessions: { builder: createSessionFixture({ id: 'builder', serverId,
+            metadata: { path: '/repo', machineId: 'machine', host: 'host', homeDir: '/home/user' } }) } });
+        const calls: unknown[] = [];
+        machineRpc.mockImplementation(async ({ machineId, method, payload }: { machineId: string; method: string; payload: { cwd: string; revisionRange?: object } }) => {
+            calls.push({ machineId, method, cwd: payload.cwd });
+            if (method === 'scm.pullRequest.get') return { success: true, pullRequest: {
+                provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' }, title: 'Round prices',
+                url: 'https://github.com/team/app/pull/7', state: 'merged', baseBranch: 'main', headBranch: 'round', mergeCommitSha } };
+            // The daemon's request schema is closed.
+            return ScmLogListRequestSchema.safeParse(payload).success
+                ? { success: true, entries: [], revisionRange: { ...payload.revisionRange, historyComplete: true, graphRelation: 'forward', totalCount: 1 } }
+                : { success: false, errorCode: 'INVALID_REQUEST' };
+        });
+        await expect(read(live)).resolves.toMatchObject({ kind: 'deployed', receipt: { id: live.deploymentId }, commitSha: live.sha,
+            comparedCommitSha: mergeCommitSha, comparedCommitKind: 'merge', relation: 'later' });
+        expect(calls).toEqual([{ machineId: 'machine', method: 'scm.pullRequest.get', cwd: '/repo' },
+            { machineId: 'machine', method: 'scm.log.list', cwd: '/repo' }]);
+    });
+
+    it('passes on the refusal of a person who may not see the Environment', async () => {
+        const live = await answerDeployment();
+        homes.answer(serverId, `GET /v1/deployments/environments/${live.environmentId}`, { status: 403, body: { ok: false, error: 'deployment_access_denied' } });
+        const refused = await read(live);
+        expect(refused).toMatchObject({ ok: false });
+        expect(JSON.stringify(refused)).toContain('deployment_access_denied');
     });
 });

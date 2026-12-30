@@ -5,6 +5,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 
+import type { DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
 import {
     createDiscussionRepository,
     type DiscussionRepository,
@@ -24,6 +25,13 @@ function repositoryKey(scope: ServerAccountScope, address: Readonly<{ serverId: 
         throw new Error('Discussion repository requires the exact Home');
     }
     return serverAccountScopedResourceKey(scope, 'discussions');
+}
+
+/** What the shared projection already holds about one Discussion. It never creates the projection or reads the Home. */
+export function readHeldDiscussionSummary(scope: ServerAccountScope, discussionId: string): DiscussionOpenedSummaryV1 | null {
+    const snapshot = repositories.get(repositoryKey(scope, scope))?.repository.getSnapshot();
+    return snapshot?.threads[discussionId]?.summary
+        ?? snapshot?.lists.active.items.find(discussion => discussion.id === discussionId) ?? null;
 }
 
 /**

@@ -9,8 +9,23 @@ import "./registerRemoteMcpRoutes";
 
 import { MCP_PROTOCOL_VERSION_2026_07_28 } from "@happier-dev/protocol/mcp/protocol2026V1";
 
+import { listActionSpecMcpToolBindings, listDefaultDirectMcpToolActionIds } from "@happier-dev/protocol/actions/actionSpecs";
+import { ACTION_EXECUTE_TOOL_NAME } from "@happier-dev/protocol/actions/actionInvokeInput";
+
 import type { Fastify as AppFastify } from "@/app/api/types";
 import type { ExternalActionDaemonDispatcher } from "@/app/api/socket/externalActionDispatcher";
+
+
+// List discovery reads Account settings. Stub only the database boundary for this wire fixture.
+vi.mock("@/storage/db", async (importOriginal) => ({
+    ...await importOriginal<typeof import("@/storage/db")>(),
+    db: { $queryRaw: async () => [{ encryptionMode: "plain", settings: null, encryptedSettings: null }] },
+}));
+
+function expectedDefaultToolNames() {
+    const namesById = new Map(listActionSpecMcpToolBindings().map(([name, id]) => [id, name]));
+    return [ACTION_EXECUTE_TOOL_NAME, ...listDefaultDirectMcpToolActionIds("mcp").map(id => namesById.get(id))].sort();
+}
 
 function createMinimalAuthedApp(dispatch?: ExternalActionDaemonDispatcher): AppFastify {
     const app = Fastify({ logger: false });
@@ -48,7 +63,7 @@ type ListedToolsResponse = {
     jsonrpc: string;
     id: string;
     result: {
-        tools: Array<{ name: string; inputSchema: unknown }>;
+        tools: Array<{ name: string; inputSchema: { properties?: Record<string, unknown> } }>;
         nextCursor?: string;
     };
 };
@@ -97,7 +112,9 @@ describe("registerRemoteMcpRoutes catalog cost contracts", () => {
                 },
             }));
             expect(listRes.statusCode).toBe(200);
-            expect(schemaSpy.mock.calls.length).toBeGreaterThan(500);
+            const tools = listRes.json<ListedToolsResponse>().result.tools;
+            expect(tools.map(tool => tool.name).sort()).toEqual(expectedDefaultToolNames());
+            expect(schemaSpy.mock.calls.length).toBeLessThanOrEqual(tools.length);
         } finally {
             schemaSpy.mockRestore();
             await app.close();
@@ -111,7 +128,7 @@ describe("registerRemoteMcpRoutes catalog cost contracts", () => {
             expect(response.statusCode).toBe(200);
             const payload = response.json<ListedToolsResponse>();
             expect(payload).toMatchObject({ jsonrpc: "2.0", id: "catalog" });
-            expect(payload.result.tools.length).toBeGreaterThan(500);
+            expect(payload.result.tools.map(tool => tool.name).sort()).toEqual(expectedDefaultToolNames());
             expect(payload.result.nextCursor).toBeUndefined();
             for (const tool of payload.result.tools) {
                 expect(tool.inputSchema).toEqual({ type: "object", properties: {} });
@@ -143,7 +160,7 @@ describe("registerRemoteMcpRoutes catalog cost contracts", () => {
         }
     }, 60_000);
 
-    it("compacts tools/list via reused:'ref', honors surfaceBindings.mcp.inputSchema,", async () => {
+    it("keeps the default wire payload small and projects the public message inputs", async () => {
         vi.resetModules();
         const { registerRemoteMcpRoutes } = await import("./registerRemoteMcpRoutes");
 
@@ -170,38 +187,49 @@ describe("registerRemoteMcpRoutes catalog cost contracts", () => {
                 result: { tools: Array<{ name: string; inputSchema: Record<string, unknown> }> };
             };
             expect(coldJson.id).toBe("req-cold");
-            expect(coldJson.result.tools.length).toBeGreaterThan(500);
-            // Per tool, so a growing catalog passes and an inlined schema does not (12 kB each before reused:'ref').
-            expect(coldBytes / coldJson.result.tools.length).toBeLessThan(8_000);
+            expect(coldJson.result.tools.map(tool => tool.name).sort()).toEqual(expectedDefaultToolNames());
+            // Measured at 105,390 bytes on a plain Account with the default direct set.
+            expect(coldBytes).toBeLessThan(115_000);
 
-            // Previously 4.27 MB and 2.98 MB due to inline schema explosion.
-            const connectedCfg = coldJson.result.tools.find(
-                (t) => t.name === "connected_services_configuration_replace",
-            );
-            const secretsPromote = coldJson.result.tools.find(
-                (t) => t.name === "secrets_shared_promote",
-            );
-            expect(connectedCfg).toBeDefined();
-            expect(secretsPromote).toBeDefined();
-            expect(Buffer.byteLength(JSON.stringify(connectedCfg), "utf8")).toBeLessThan(200_000);
-            expect(Buffer.byteLength(JSON.stringify(secretsPromote), "utf8")).toBeLessThan(200_000);
+            const send = coldJson.result.tools.find((tool) => tool.name === "session_message_send");
+            expect(send?.inputSchema).toMatchObject({ type: "object" });
+            const branches = send?.inputSchema.anyOf as Array<{ properties: Record<string, unknown> }>;
+            expect(branches).toHaveLength(2);
+            expect(branches.find(branch => "message" in branch.properties)?.properties).toHaveProperty("idempotencyKey");
+            expect(branches).toContainEqual(expect.objectContaining({
+                properties: expect.objectContaining({ kind: expect.objectContaining({ const: "sessionSubagentCommand" }) }),
+            }));
+            for (const { properties } of branches) {
+                for (const field of ["source", "attachments", "toolAnswerDelivery", "observeSessionCommit", "homePictureUploadIds", "launch"]) {
+                    expect(properties).not.toHaveProperty(field);
+                }
+            }
+        } finally {
+            await app.close();
+        }
+    }, 60_000);
 
-            // Honors spec.surfaceBindings.mcp.inputSchema (session_message_send omits internal observeSessionCommit).
-            const sendMsg = coldJson.result.tools.find((t) => t.name === "session_message_send");
-            expect(sendMsg).toBeDefined();
-            const sendMsgProps = (sendMsg!.inputSchema.properties ?? {}) as Record<string, unknown>;
-            expect(sendMsgProps).not.toHaveProperty("observeSessionCommit");
-
-            // Account-placed tools Home can't serve on an encrypted Account take action_execute's
-            // machineId; catalog reads Home serves for every Account do not.
-            const toolProperties = (name: string) => (coldJson.result.tools.find((t) => t.name === name)!
-                .inputSchema.properties ?? {}) as Record<string, unknown>;
-            const machineSelector = toolProperties("action_execute").machineId;
-            expect(machineSelector).toBeDefined();
-            expect(toolProperties("deployments_environments_get").machineId).toEqual(machineSelector);
-            expect(toolProperties("deployments_domains_list").machineId).toEqual(machineSelector);
-            expect(toolProperties("usage_prices_get")).not.toHaveProperty("machineId");
-            expect(toolProperties("action_spec_search")).not.toHaveProperty("machineId");
+    it("advertises the Machine selector for account tools that need Machine routing", async () => {
+        const { app } = await createColdCatalogProbe();
+        try {
+            const readToolProperties = async (query: string) => {
+                const res = await app.inject(remoteMcpTestRequest({
+                    method: "POST",
+                    url: "/mcp",
+                    headers: { "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28 },
+                    payload: { jsonrpc: "2.0", id: query, method: "tools/list", params: { query } },
+                }));
+                expect(res.statusCode).toBe(200);
+                const tool = res.json<ListedToolsResponse>().result.tools.find((entry) => entry.name === query);
+                expect(tool?.inputSchema).toHaveProperty("properties");
+                return tool?.inputSchema.properties;
+            };
+            const selector = (await readToolProperties("action_execute"))?.machineId;
+            expect(selector).toBeDefined();
+            expect(await readToolProperties("deployments_environments_get")).toHaveProperty("machineId", selector);
+            expect(await readToolProperties("deployments_domains_list")).toHaveProperty("machineId", selector);
+            expect(await readToolProperties("usage_prices_get")).not.toHaveProperty("machineId");
+            expect(await readToolProperties("action_spec_search")).not.toHaveProperty("machineId");
         } finally {
             await app.close();
         }
@@ -222,13 +250,13 @@ describe("registerRemoteMcpRoutes catalog cost contracts", () => {
                 method: "POST",
                 url: "/mcp",
                 headers: { "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28 },
-                payload: { jsonrpc: "2.0", id: "cold-1", method: "tools/list" },
+                payload: { jsonrpc: "2.0", id: "cold-1", method: "tools/list", params: { query: "session" } },
             }));
             const second = app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: { "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28 },
-                payload: { jsonrpc: "2.0", id: "cold-2", method: "tools/list" },
+                payload: { jsonrpc: "2.0", id: "cold-2", method: "tools/list", params: { query: "session" } },
             }));
             setImmediate(probe);
             const [res1, res2] = await Promise.all([first, second]);
@@ -238,11 +266,11 @@ describe("registerRemoteMcpRoutes catalog cost contracts", () => {
             expect(res2.statusCode).toBe(200);
             const tools1 = (res1.json() as { result: { tools: unknown[] } }).result.tools;
             const tools2 = (res2.json() as { result: { tools: unknown[] } }).result.tools;
-            expect(tools1.length).toBeGreaterThan(500);
+            expect(tools1.length).toBeGreaterThan(32);
             expect(tools2.length).toBe(tools1.length);
             // Cold materialization must yield cooperatively across chunks instead of starving the event loop.
             expect(eventLoopTurnsDuringColdBuild).toBeGreaterThanOrEqual(5);
-            // Concurrent cold callers must coalesce onto one single-flight build, never compiling schemas twice.
+            // Concurrent callers reuse completed projections, including across yields.
             expect(schemaSpy.mock.calls.length).toBeLessThanOrEqual(tools1.length);
         } finally {
             schemaSpy.mockRestore();

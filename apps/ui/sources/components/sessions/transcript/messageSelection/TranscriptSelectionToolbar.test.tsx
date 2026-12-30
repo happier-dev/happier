@@ -209,7 +209,7 @@ describe('TranscriptSelectionToolbar', () => {
         expect(offersSelectAll()).toBe(false);
     });
 
-    it('draws the one shared selection bar: count, Copy · Ask Agent (primary) · Select all, ⋯ holding Send, then ✕', async () => {
+    it('draws the one shared selection bar: count, Copy · Ask Agent · Make a task (primary) · Select all, ⋯ holding Send, then ✕', async () => {
         const screen = await renderToolbar({
             maxWidth: 320,
             sendEnabled: true,
@@ -217,6 +217,10 @@ describe('TranscriptSelectionToolbar', () => {
             additionalActions: [{
                 testID: 'discussion-selection-ask-agent',
                 label: 'Ask Agent',
+                onPress: vi.fn(),
+            }, {
+                testID: 'discussion-selection-make-task',
+                label: 'Make a task',
                 primary: true,
                 onPress: vi.fn(),
             }],
@@ -227,6 +231,7 @@ describe('TranscriptSelectionToolbar', () => {
         for (const testID of [
             'transcript-selection-copy',
             'discussion-selection-ask-agent',
+            'discussion-selection-make-task',
             'transcript-selection-cancel',
         ]) {
             expect(findAllPressablesByTestId(screen, testID)).toHaveLength(1);

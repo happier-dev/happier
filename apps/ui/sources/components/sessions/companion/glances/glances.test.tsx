@@ -169,7 +169,7 @@ describe('Sized local services', () => {
         const onOpenList = vi.fn();
         const rows = Array.from({ length: 40 }, (_, index) => ({ id: `row-${index}`, title: `Service ${index}`,
             machineId: `machine-${index}`, machineName: `Machine ${index}`, status: 'running' as const,
-            detail: '', running: true, openTarget: null }));
+            detail: '', openTarget: null }));
         const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'tall', bodyAllowance: 220,
             footprint: { columns: 2, columnSpan: 1, rowSpan: 4, width: 'half', height: 'tall' } }}>
             <LocalServicesGlanceView testID="fit-services" frameStyle="plain" presentation="body" machineName={null}
@@ -189,9 +189,10 @@ describe('Sized local services', () => {
         const target = launchTarget({});
         const on = { machineId: 'studio', machineName: 'Studio Mac' };
         const rows = [
-            { id: 'shop', title: 'Storefront', detail: ':5173', running: true, openTarget: target, status: 'running' as const, ...on },
-            { id: 'billing', title: 'Billing API', detail: ':8080', running: true, openTarget: null, status: 'running' as const, ...on },
-            { id: 'docs', title: 'docs', detail: 'storybook', running: false, openTarget: null, status: 'stopped' as const, ...on },
+            { id: 'shop', title: 'Storefront', detail: ':5173', openTarget: target, status: 'running' as const, ...on },
+            { id: 'billing', title: 'Billing API', detail: ':8080', openTarget: null, status: 'running' as const, ...on },
+            { id: 'docs', title: 'docs', detail: 'storybook', openTarget: null, status: 'stopped' as const, ...on },
+            { id: 'worker', title: 'worker', detail: ':9000', openTarget: null, status: 'starting' as const, ...on },
         ];
         const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'small', bodyAllowance: 96,
             geometry: { width: 470, height: 144 }, footprint: { columns: 2, columnSpan: 1, rowSpan: 1, width: 'half', height: 'compact' } }}>
@@ -216,15 +217,15 @@ describe('Sized local services', () => {
         const open = vi.fn();
         const target = launchTarget({});
         const state = { kind: 'ready' as const, runningCount: 1, rows: [
-            { id: 'web', title: 'web', detail: 'localhost:8081', running: true, openTarget: target },
-            { id: 'docs', title: 'docs', detail: 'storybook', running: false, openTarget: null },
+            { id: 'web', title: 'web', detail: 'localhost:8081', status: 'running' as const, openTarget: target },
+            { id: 'docs', title: 'docs', detail: 'storybook', status: 'stopped' as const, openTarget: null },
         ] };
         const render = (size: 'small' | 'tall') => <WidgetPresentationProvider value={{ size,
             footprint: { columns: 2, columnSpan: 1, rowSpan: size === 'small' ? 1 : 4, width: 'half', height: size === 'small' ? 'compact' : 'tall' } }}>
             <LocalServicesGlanceView testID="sized-services" frameStyle="plain" presentation="body" machineName="Mac" state={state} onOpen={open} />
         </WidgetPresentationProvider>;
         const screen = await renderScreen(render('small'));
-        expect(screen.findByTestId('sized-services.row.web')?.props.accessibilityLabel).toBe('web, localhost:8081, widgetGlances.running');
+        expect(screen.findByTestId('sized-services.row.web')?.props.accessibilityLabel).toBe('web, localhost:8081, localServices.rowStatus.running');
         expect(screen.findByTestId('sized-services.row.web.status')).toBeNull();
         const openControl = screen.findByTestId('sized-services.row.web.open');
         await screen.update(render('tall'));
@@ -339,6 +340,26 @@ describe('Local services glance', () => {
         expect(screen.findByTestId('services.row.package:storybook.open')).toBeNull();
         screen.pressByTestId('services.row.inventory:web.open');
         expect(open).toHaveBeenCalledTimes(1);
+    });
+
+    it('names a starting and a stale service as such and counts only the running one', async () => {
+        const rows = buildLocalServiceRows({
+            inventoryRows: [],
+            launchTargets: (['available', 'starting', 'stale'] as const).map(state => launchTarget({
+                id: `inventory:${state}`, title: state, state, sourceClass: { kind: 'inventory_entry', inventoryEntryId: state },
+            } as Partial<LocalServiceLaunchTarget>)),
+            sessionId: 'session-a',
+            scope: 'workspace',
+        });
+        const runningCount = selectLocalServiceRunningCount(rows);
+        expect(runningCount).toBe(1);
+        const screen = await renderScreen(<LocalServicesGlanceView testID="services" frameStyle="plain" machineName={null}
+            state={{ kind: 'ready', rows: resolveLocalServicesGlanceRows(rows), runningCount }} onOpen={vi.fn()} />);
+        await flushHookEffects({ cycles: 2 });
+        const spoken = (id: string) => screen.findByTestId(`services.row.inventory:${id}`)?.props.accessibilityLabel;
+        expect(spoken('available')).toContain('localServices.rowStatus.running');
+        expect(spoken('starting')).toContain('localServices.rowStatus.starting');
+        expect(spoken('stale')).toContain('localServices.rowStatus.stale');
     });
 
     it('says nothing is running in one quiet line when the session runs no service', async () => {

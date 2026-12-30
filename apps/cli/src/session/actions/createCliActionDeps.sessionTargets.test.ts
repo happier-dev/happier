@@ -57,6 +57,7 @@ import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals
 import { executeSessionDelete } from '@happier-dev/protocol/actions/executor/session/delete';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { ACTION_AUTOMATION_MATCHING_UNAVAILABLE_V1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
@@ -84,10 +85,12 @@ describe('CLI Session target composition', () => {
     const child = createSessionRuntimeManagedSubtreeRecordFixture({ id: managerId, encryptionMode: 'plain', manager: { sessionId } });
     let detached = false;
     const queries: SessionListQueryV1[] = [];
+    const batches: string[][] = [];
     vi.spyOn(axios, 'get').mockImplementation(async () => { throw new Error('No Account or foreign detail authority'); });
     vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
       if (String(url).endsWith('/v2/sessions/read-batch')) {
         expect(body).toMatchObject({ underSessionId: sessionId });
+        batches.push((body as { sessionIds: string[] }).sessionIds);
         return { status: 200, data: createSessionReadBatchResponseFixture({ request: body, sessions: [
           parent, ...(!detached ? [child] : []),
         ] }) };
@@ -103,12 +106,15 @@ describe('CLI Session target composition', () => {
     });
     const sessionList = createRestrictedCurrentSessionListActionDependency({ credentials, sessionId,
       serverId: context.serverId, serverHttpBaseUrl: home, material: { mode: 'plain' } });
+    const readers = { sessionList,
+      sessionRead: createSessionListActionDeps({ credentials, serverId: context.serverId, serverHttpBaseUrl: home }).sessionRead,
+    };
     const harness = createCliActionExecutorHarness({ token: credentials.token, sessionId, mode: 'plain', ctx: null,
       serverId: context.serverId, serverHttpBaseUrl: home,
       getCurrentSessionMetadata: () => ({ machineId: 'machine', path: '/repo' }),
       getCurrentSessionBackendTarget: () => ({ kind: 'backend', backendId: 'codex', sourceKind: 'built_in' }),
-    }, { sessionList, sessionRead: createSessionListActionDeps({ credentials, serverId: context.serverId, serverHttpBaseUrl: home }).sessionRead });
-    const executor = createSessionAccountActionExecutor({ base: harness.executor, hasSessionReader: true, client: {
+    }, readers);
+    const executor = createSessionAccountActionExecutor({ base: harness.executor, sessionReader: 'list_and_targets', client: {
       sessionId, getServerBinding: () => ({ serverId: context.serverId, serverUrl: home }), updateMetadata() {},
       rpcHandlerManager: { invokeLocal: async () => null, registerHandler() {} },
     } });
@@ -134,7 +140,7 @@ describe('CLI Session target composition', () => {
       getActiveTurnPermissionWitness: () => ({ turnId: 'target-turn', causalPermissionAuthority: {
         kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default',
       } }),
-    }, { authorityScope: 'session', sessionCredentials: credentials, sessionList });
+    }, { authorityScope: 'session', sessionCredentials: credentials, ...readers });
     const mcpClient = new Client({ name: 'native-target-composition', version: '1' });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     try {
@@ -145,6 +151,8 @@ describe('CLI Session target composition', () => {
       } });
       expect(listing, JSON.stringify(listing)).toMatchObject({ ok: true, result: { sessions: [{ id: sessionId }, { id: managerId }] } });
       for (const target of [{ selector: 'workers', of: sessionId }, managerId, { selector: 'self', of: managerId }]) {
+        const queryCount = queries.length;
+        const batchCount = batches.length;
         const response = CallToolResultSchema.parse(await mcpClient.callTool({ name: 'action_execute', arguments: {
           actionId: 'session.targets.resolve', input: { actionId: 'session.goal.get', target },
         } }));
@@ -152,6 +160,10 @@ describe('CLI Session target composition', () => {
         if (content?.type !== 'text') throw new Error('Missing native target response');
         expect.soft(JSON.parse(content.text), content.text).toMatchObject({ coverage: 'complete',
           addresses: [{ serverId: context.serverId, sessionId: managerId }] });
+        if (typeof target === 'string') {
+          expect.soft(queries.slice(queryCount)).toEqual([]);
+          expect.soft(batches.slice(batchCount)).toEqual([[managerId]]);
+        }
       }
     } finally { await mcpClient.close(); await runtime.mcp.close(); }
     const beforeForeignList = queries.length;
@@ -365,6 +377,23 @@ describe('CLI Session target composition', () => {
       expect(previewQueries).toHaveLength(3);
       for (const query of previewQueries) expect(query).toMatchObject({ limit: SESSION_LIST_PAGE_MAX_LIMIT,
         includeInactive: true, includeAttention: false });
+      const { projects: _projects, ...withoutProjects } = filter;
+      for (const select of [
+        (serverId: string) => ({ sections: { include: [{ serverId, sectionId: 'folder' }], exclude: [] } }),
+        (serverId: string) => ({ sections: { include: [], exclude: [{ serverId, sectionId: 'folder' }] } }),
+        (serverId: string) => ({ machines: { include: [{ serverId, machineId: 'machine-selected' }], exclude: [] } }),
+        (serverId: string) => ({ owners: { include: [{ serverId, accountId: 'other-account' }], exclude: [] } }),
+      ]) {
+        const answers = [];
+        for (const serverId of [context.serverId, profileId]) {
+          previewQueries.length = 0;
+          const answer = await deps.sessionFollowPreview!({ context, serverId: context.serverId,
+            input: { receiver: { kind: 'account' }, filter: { ...withoutProjects, homeServerIds: [serverId], ...select(serverId) } } });
+          answers.push({ answer, queries: [...previewQueries] });
+        }
+        expect(answers[1]).toEqual(answers[0]);
+        expect(answers[0]!.queries).toHaveLength(1);
+      }
       await expect(deps.sessionList({ context, project, query: { v: 1, storage: 'active', includeInactive: true,
         scope: 'all_accessible', attention: 'any', audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] } } }))
         .resolves.toMatchObject({ sessions: [{ id: sessionId }] });
@@ -617,6 +646,57 @@ describe('CLI Session target composition', () => {
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { ok: true, session: { id: sessionId } } });
   });
 
+  it.each(['tag', 'prefix'] as const)('does not archive another Session through an exact operand matching its %s', async lookup => {
+    const { deps, get, session } = setup();
+    const missingId = sessionId.slice(0, 12);
+    const aliasReads: string[] = [];
+    const originalRead = get.getMockImplementation()!;
+    get.mockImplementation(async (url, config) => {
+      const path = new URL(String(url)).pathname;
+      if (path === `/v2/sessions/${missingId}`) return { status: 404, data: {} };
+      if (path === '/v2/sessions' || path === '/v2/sessions/archived') {
+        aliasReads.push(path);
+        return { status: 200, data: { sessions: path.endsWith('/archived') ? [] : [createCompactSessionListRowFixture(session)],
+          nextCursor: null, hasNext: false } };
+      }
+      return originalRead(url, config);
+    });
+    const archived: string[] = [];
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      if (String(url) === `${home}/v2/sessions/lookup-by-tags`) {
+        aliasReads.push('/v2/sessions/lookup-by-tags');
+        expect(body).toEqual({ tags: [missingId] });
+        return { status: 200, data: { sessions: lookup === 'tag' ? [session] : [] } };
+      }
+      expect(String(url)).toBe(`${home}/v2/sessions/${sessionId}/archive`);
+      archived.push(sessionId);
+      return { status: 200, data: { success: true, archivedAt: 123 } };
+    });
+    const executor = createActionExecutor(deps);
+    const actionId = 'session.archive';
+    const executionContext = { ...context, actionCaller: { kind: 'host' as const },
+      actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'session.archive': ['cli'] } }) };
+    await expect(deps.resolveSessionReference!({ sessionId: missingId, context, actionId }))
+      .resolves.toEqual({ kind: 'unique', address: { serverId: context.serverId, sessionId } });
+    aliasReads.length = 0;
+
+    for (const target of [
+      { selector: 'self', of: missingId },
+      { selector: 'sessions', addresses: [{ serverId: context.serverId, sessionId: missingId }] },
+    ]) {
+      const result = await runWithServerHttpBaseUrl(home, () => executor.execute(actionId, { sessionId: target }, executionContext));
+      expect.soft(result, JSON.stringify(target)).toMatchObject({ ok: false, errorCode: 'session_target_unavailable' });
+    }
+    expect.soft(archived).toEqual([]);
+    expect.soft(aliasReads).toEqual([]);
+    // The exact id itself still works, and so does the short form a person started this host with.
+    for (const [target, defaultSessionId] of [[{ selector: 'self', of: sessionId }, null], [{ selector: 'self' }, missingId]] as const) {
+      await expect(runWithServerHttpBaseUrl(home, () => executor.execute(actionId, { sessionId: target }, { ...executionContext, defaultSessionId })))
+        .resolves.toMatchObject({ ok: true, result: { archivedAt: 123 } });
+    }
+    expect(archived).toEqual([sessionId, sessionId]);
+  });
+
   it('refuses a prefix that resolves outside an exact Session routing address without changing legacy omission', async () => {
     const { deps } = setup();
     const prefix = sessionId.slice(0, 8);
@@ -832,7 +912,7 @@ describe('CLI Session target composition', () => {
 
   it('keeps externally authorized live status on its admitted HTTP snapshot', async () => {
     const { deps, get } = setup();
-    const socket = vi.spyOn(sessionSockets, 'createSessionScopedSocket').mockImplementation(() => {
+    const socket = vi.spyOn(sessionSockets, 'createSessionScopedSocketConnection').mockImplementation(() => {
       throw new Error('Own Account socket must not replace external authority');
     });
     const externalActionExecutionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted', binding: {
@@ -931,7 +1011,8 @@ describe('CLI Session target composition', () => {
     expect(recursive, JSON.stringify(recursive)).toMatchObject({ ok: true, result: { kind: 'fanout', results: [
       { target: { sessionId: childId } }, { target: { sessionId: grandchildId } }, { target: { sessionId: archivedChildId } },
     ] } });
-    expect(patchedSessionIds).toEqual([childId, archivedChildId, grandchildId]);
+    // The three Sessions are read side by side, so their order is open.
+    expect([...patchedSessionIds].sort()).toEqual([childId, grandchildId, archivedChildId]);
   });
 
   it.each(['complete', 'private_facts_unavailable', 'repeated_cursor'] as const)(
@@ -991,8 +1072,7 @@ describe('CLI Session target composition', () => {
         expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'fanout', results: ids.map(id => ({
           target: { serverId: 'srv_target_home', sessionId: id }, result: { ok: true, result: { session: { id } } },
         })) } });
-        // Each Session is read for its computer first, so known placements run in parallel, and then for its own answer.
-        expect(leafReads).toEqual([...ids, ...ids]);
+        expect([...leafReads].sort()).toEqual(ids);
         expect([...patchedSessionIds].sort()).toEqual(ids);
       } else {
         expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'session_target_unavailable' });
@@ -1063,7 +1143,7 @@ describe('CLI Session target composition', () => {
             serverId: 'srv_target_home', serverIdentityId: pins.serverIdentityId, serverHttpBaseUrl: home, isCurrent: async () => true });
           if (!admitted) throw new Error('Expected authenticated Home requester custody');
           try {
-          const result = await executeExternalAction({ actionId, envelope,
+          const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope,
             currentMachineId: wrongMachine ? 'misbound-machine' : 'machine-selected', currentServerId: 'srv_target_home',
             currentInstallationId: 'installation', externalActionMachineRequestPrivateKey: keys.secretKey,
             executionAuthorization: admitted.authorization, verifyExecutionAuthorization: async () => true,
@@ -1099,7 +1179,7 @@ describe('CLI Session target composition', () => {
             sessionId: childId, message: 'Must not reach primary', recipient, reply: 'none',
           }, { surface: 'cli' });
           expect(refusal, JSON.stringify(refusal)).toMatchObject({ ok: true, result: {
-            status: 'rejected', code: 'session_input_target_update_required',
+            status: 'rejected', code: 'session_input_target_unavailable',
           } });
         }
         const filter = normalizeSessionListFilterV1({ homeServerIds: ['srv_target_home'], show: ['sessions'],
@@ -1115,7 +1195,7 @@ describe('CLI Session target composition', () => {
             recipient: { kind: 'agent_team_broadcast', teamId: 'native-team' }, reply: 'none' }, { surface: 'cli' });
           expect(send, JSON.stringify(send)).toMatchObject({ ok: true, result: { kind: 'fanout', results: [
             { target: { sessionId: childId }, result: { ok: true, result: {
-              status: 'rejected', code: 'session_input_target_update_required',
+              status: 'rejected', code: 'session_input_target_unavailable',
             } } },
           ] } });
         }

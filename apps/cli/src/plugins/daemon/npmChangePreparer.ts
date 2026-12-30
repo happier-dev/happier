@@ -44,6 +44,7 @@ import {
   type OwnedPreparedImmutablePluginGeneration,
 } from '@/plugins/store/registry/generationStore';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
+import { materializeDeferredOptionalDependency } from '@/plugins/distribution/npm/deferredOptionalDependencies';
 import type { PluginStateRecord } from '@/plugins/store/state';
 import {
   createMarketplaceIndexService,
@@ -70,6 +71,7 @@ import {
 } from './installationReview';
 import { projectPluginTransactionChangeResult } from './transactionChangeResult';
 import { updateSelectedPluginOptionalAccess } from './optionalAccessSelections';
+import { projectNpmArtifactRequest } from './resolveInstalledUpdate';
 import { createDaemonPluginCandidateOperationRoot } from './candidateStorage';
 import { createVerifiedPortablePluginInstallationAvailability } from '@/plugins/availability/releaseFacts';
 
@@ -86,7 +88,8 @@ type CreateNpmRegistryClient = (options: Readonly<{
 }>) => NpmRegistryArtifactClient;
 
 export type DaemonNpmPluginChangePreparationContext = Readonly<{
-  installedUpdate: Readonly<{
+  signal?: AbortSignal;
+  installedUpdate?: Readonly<{
     pluginId: string;
     updatePolicy: Exclude<PluginUpdatePolicyV1, 'pinned'>;
   }>;
@@ -203,6 +206,7 @@ async function admitMarketplaceRequest(
   happyHomeDir: string,
   request: Extract<PluginChangeRequest, { kind: 'installNpm' | 'installMarketplace' }>,
   service?: Pick<ReturnType<typeof createMarketplaceIndexService>, 'queryExactListing'>,
+  signal?: AbortSignal,
 ): Promise<Extract<PluginChangeRequest, { kind: 'installNpm' }>> {
   const expected = request.kind === 'installNpm' ? request.expectedMarketplaceListing : undefined;
   if (request.kind === 'installNpm' && !expected) return request;
@@ -216,7 +220,7 @@ async function admitMarketplaceRequest(
     ...(pointer.packageName ? { packageName: pointer.packageName } : {}),
     ...(pointer.version !== undefined ? { version: pointer.version } : {}),
     ...(expected ? { expectedSourceBinding: expected } : {}),
-  }, service);
+  }, service, signal);
   if (!result.ok) {
     if (result.code === 'registry_profile_required') throw new PluginRegistryProfileRequiredError(result.requirement);
     throw new DaemonPluginChangePreparationError(result.code, result.message);
@@ -249,26 +253,6 @@ function assertStagedCandidateMatchesMarketplaceListing(
   ) {
     throw new Error('Staged npm candidate does not match the exact marketplace listing');
   }
-}
-
-function npmArtifactRequestFor(
-  request: Extract<PluginChangeRequest, { kind: 'installNpm' }>,
-): Readonly<{
-  packageName: string;
-  selector?: string;
-  registryOrigin?: string;
-  curatedExactOrigin?: string;
-  explicitProfileId?: string;
-}> {
-  const expected = request.expectedMarketplaceListing;
-  return {
-    packageName: request.packageName,
-    ...(request.selector ? { selector: request.selector } : {}),
-    ...(expected?.source.kind === 'curated'
-      ? { curatedExactOrigin: expected.registryOrigin }
-      : request.registryOrigin ? { registryOrigin: request.registryOrigin } : {}),
-    ...(request.registryProfileId ? { explicitProfileId: request.registryProfileId } : {}),
-  };
 }
 
 function projectNpmSignature(
@@ -364,7 +348,7 @@ export function createDaemonNpmPluginChangePreparer(params: Readonly<{
       throw new Error(`Plugin change '${input.kind}' is not implemented by the npm candidate adapter`);
     }
     if (input.kind === 'installNpm') assertMarketplaceRequestMatchesListing(input);
-    const request = await admitMarketplaceRequest(params.happyHomeDir, input, marketplaceIndexService);
+    const request = await admitMarketplaceRequest(params.happyHomeDir, input, marketplaceIndexService, context?.signal);
     const installedUpdate = context?.installedUpdate;
     const requestedUpdatePolicy = installedUpdate?.updatePolicy
       ?? request.expectedMarketplaceListing?.updatePolicy
@@ -394,7 +378,7 @@ export function createDaemonNpmPluginChangePreparer(params: Readonly<{
     let preparedGeneration: OwnedPreparedImmutablePluginGeneration | undefined;
     try {
       let resolvedRegistryProfileId: string | undefined;
-      const downloaded = await npmRegistryProfiles.runArtifactRequest(npmArtifactRequestFor(request), async (access) => {
+      const downloaded = await npmRegistryProfiles.runArtifactRequest(projectNpmArtifactRequest(request, installedUpdate ? request.registryOrigin : undefined), async (access) => {
         resolvedRegistryProfileId = access.request.selection.profileId;
         const client = createClient({
           registryOrigin: access.request.registryOrigin,
@@ -408,12 +392,14 @@ export function createDaemonNpmPluginChangePreparer(params: Readonly<{
           },
           destinationPath: join(operationRootPath, 'candidate.tgz'),
           ...(authorityNeutralUpdateCandidate ? { requireCompatibleProjection: true } : {}),
+          signal: context?.signal,
           client,
         });
       });
       const staged = await stageDownloadedNpmArtifactCandidate({
         candidate: downloaded,
         stagingParentPath: join(operationRootPath, 'staging'),
+        signal: context?.signal,
       });
       if (!staged.ok) {
         const failure = projectPluginArchiveStagingFailure(staged.rejection);
@@ -463,6 +449,11 @@ export function createDaemonNpmPluginChangePreparer(params: Readonly<{
           `Installed npm update channel changed while preparing '${installedUpdate.pluginId}'`,
         );
       }
+      await materializeDeferredOptionalDependency({
+        root: staged.candidate.rootPath,
+        operationRoot: operationRootPath,
+        signal: context?.signal,
+      });
       const candidateGeneration = await prepareOwnedImmutablePluginGeneration({
         paths: resolvePluginStorePaths({ happyHomeDir: params.happyHomeDir }),
         pluginId: staged.candidate.manifest.id,

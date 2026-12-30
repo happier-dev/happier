@@ -33,7 +33,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it.each(['interactive', 'json'] as const)('includes the verified public Home in the %s terminal pairing link', async method => {
+it.each([
+  { method: 'interactive', url: 'https://qa-providers.example.test:9444' },
+  { method: 'json', url: 'https://qa-providers.example.test:9444' },
+  { method: 'interactive', url: 'http://10.200.94.10:3005' },
+  { method: 'json', url: 'http://10.200.94.10:3005' },
+])('includes the verified Home in the $method terminal pairing link at $url', async ({ method, url: publicUrl }) => {
   const home = await createTempDir('happier-auth-public-link-');
   const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL',
     'HAPPIER_WEBAPP_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_AUTH_METHOD',
@@ -41,7 +46,6 @@ it.each(['interactive', 'json'] as const)('includes the verified public Home in 
   const restoreTty = setStdioTtyForTest({ stdin: false, stdout: false });
   const output = captureConsoleLogAndMuteStdout();
   const canonicalUrl = 'http://happier-agent-qa-providers.localhost:3101';
-  const publicUrl = 'https://qa-providers.example.test:9444';
   const identity = 'srv_qa_providers';
   const features = vi.fn<typeof fetch>(async () => Response.json({
     features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: identity } },

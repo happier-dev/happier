@@ -28,6 +28,12 @@ describe('scmPathScope', () => {
     expect(scmPathMatchesScopePath({ changedPath: ' ', scopePath: '' })).toBe(false);
     expect(resolveScmScopedChangedPaths({ changedPaths: ['', ' '], include: ['.'] })).toEqual([' ']);
   });
+  it('keeps a backslash in a file name distinct from a folder', () => {
+    const changedPaths = ['notes/draft.txt', 'notes\\draft.txt'];
+    expect(resolveScmScopedChangedPaths({ changedPaths, include: ['notes'] })).toEqual(['notes/draft.txt']);
+    expect(resolveScmScopedChangedPaths({ changedPaths, include: ['.'], exclude: ['notes/draft.txt'] })).toEqual(['notes\\draft.txt']);
+    expect(scmPathMatchesScopePath({ changedPath: 'notes\\draft.txt', scopePath: 'notes' })).toBe(false);
+  });
   it('matches directory scopes against nested changed paths', () => {
     expect(
       scmPathMatchesScopePath({

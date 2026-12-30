@@ -118,7 +118,10 @@ describe("publisher-authoritative model-transition RPC routing on SQLite", () =>
             const call = () => triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, { method, params: 'opaque-request' }, callback);
 
             await call();
-            expect(callback).toHaveBeenLastCalledWith(expect.objectContaining({ ok: false, errorCode: 'target_unavailable' }));
+            expect(callback).toHaveBeenLastCalledWith(rpcMethod === SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION
+                ? expect.objectContaining({ ok: false, errorCode: 'target_unavailable' })
+                : expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
+                    effectAttempted: false, failureCause: expect.objectContaining({ errorCode: 'session_runner_unavailable' }) }));
             expect(effect).not.toHaveBeenCalled();
 
             const registration = await presence.registerPublisher({ socket: successor, binding: seeded.binding,

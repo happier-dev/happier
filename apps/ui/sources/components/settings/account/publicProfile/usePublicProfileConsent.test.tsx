@@ -1,8 +1,8 @@
 import * as React from 'react';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { PublicProfileOwnerRecordV1Schema, PublicProfileOwnerReadV1Schema, PublicProfileUpdateBodyV1Schema, PublicProfileMutationResultV1Schema, DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, type PublicProfileLayoutV1 } from '@happier-dev/protocol/account/publicProfilePublication';
-import { DEFAULT_PUBLIC_PROFILE_POLICY_V1 } from '@happier-dev/protocol/account/publicProfile';
-import { projectPublicProfileSnapshot } from '@happier-dev/protocol/account/projectPublicProfile';
+import { DEFAULT_PUBLIC_PROFILE_POLICY_V1, mergePublicProfilePolicy } from '@happier-dev/protocol/account/publicProfile';
+import { projectPublicProfileMetadata, projectPublicProfileSnapshot } from '@happier-dev/protocol/account/projectPublicProfile';
 import { act, renderHook, standardCleanup } from '@/dev/testkit';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -37,8 +37,11 @@ const initialRecord = PublicProfileOwnerRecordV1Schema.parse({ state: 'published
     coverage: { status: 'unknown', method: 'unknown' }, fieldCoverage: {}, facts: { activeDays: 4 } },
 });
 
-async function setup(options: Readonly<{ published?: boolean; refuse?: boolean; uncertain?: boolean }> = {}) {
-  let serverRecord = options.published === false ? null : initialRecord;
+async function setup(options: Readonly<{ published?: boolean; refuse?: boolean; uncertain?: boolean; bio?: string }> = {}) {
+  let serverRecord = options.published === false ? null : options.bio ? {
+    ...initialRecord, metadata: { bio: options.bio },
+    policy: mergePublicProfilePolicy(initialRecord.policy!, { fields: { bio: true, links: true } }),
+  } : initialRecord;
   const writes: unknown[] = [];
   let release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });
@@ -55,9 +58,11 @@ async function setup(options: Readonly<{ published?: boolean; refuse?: boolean; 
         writes.push(request);
         await held;
         if (options.refuse) return { status: 503, body: { error: 'unavailable' } };
-        const policy = request.policy;
-        if (!serverRecord || !policy) throw new Error('Expected a policy-only update');
+        if (!serverRecord?.policy || !request.policy) throw new Error('Expected a policy update');
+        const policy = mergePublicProfilePolicy(serverRecord.policy, request.policy);
+        // This boundary models the Home’s transactional merge against its current edition.
         serverRecord = PublicProfileOwnerRecordV1Schema.parse({ ...serverRecord, policy,
+          metadata: projectPublicProfileMetadata({ ...request.restoreMetadata, ...serverRecord.metadata }, policy),
           snapshot: projectPublicProfileSnapshot(serverRecord.snapshot!, policy) });
         if (options.uncertain) return { dispatchThenFail: true };
         return { body: PublicProfileMutationResultV1Schema.parse({ kind: 'updated', record: serverRecord }) };
@@ -73,13 +78,24 @@ async function setup(options: Readonly<{ published?: boolean; refuse?: boolean; 
       ...createPublicProfileDraft(serverRecord, { layout }),
       layout: { v: 1, items: [{ kind: 'widget', id: 'private-draft', size: 'medium', frameStyle: 'plain',
         presentation: { kind: 'usage', widgetId: 'usage_planet', inputs: {} } }] },
+      ...(options.bio ? { metadata: { bio: 'A private draft' } } : {}),
       appearance: createPublicProfileDraft(null, { layout }).appearance,
     }));
-    const consent = usePublicProfileConsent({ record, draft, setDraft, execution, onAcknowledged: owner.acknowledge });
+    const consent = usePublicProfileConsent({ record, draft, setDraft, execution, onAcknowledged: owner.acknowledge, reload: owner.reload });
     return { ...consent, record, draft, reload: owner.reload, ownerReady: owner.state.kind === 'ready' };
   });
   await vi.waitFor(() => expect(hook.getCurrent().ownerReady).toBe(true));
-  return { hook, writes, release };
+  return { hook, writes, release, editFromAnotherDevice: () => {
+    if (!serverRecord?.policy) throw new Error('Expected a published profile');
+    serverRecord = { ...serverRecord, policy: mergePublicProfilePolicy(serverRecord.policy, { fields: { avatar: false } }),
+      metadata: { ...serverRecord.metadata, links: [{ label: 'B’s new link', url: 'https://link.test' }] } };
+  }, showNameFromAnotherDevice: () => {
+    if (!serverRecord?.policy) throw new Error('Expected a published profile');
+    serverRecord = { ...serverRecord, policy: mergePublicProfilePolicy(serverRecord.policy, { fields: { name: true } }) };
+  }, publishBio: (bio: string) => {
+    if (!serverRecord?.policy?.fields.bio) throw new Error('Expected Bio sharing to be on');
+    serverRecord = { ...serverRecord, metadata: { ...serverRecord.metadata, bio } };
+  } };
 }
 
 describe('published profile consent', () => {
@@ -90,7 +106,7 @@ describe('published profile consent', () => {
     let pending!: Promise<void>;
     await act(async () => { pending = hook.getCurrent().updateField('activeDays', false); });
     await vi.waitFor(() => expect(writes).toHaveLength(1));
-    expect(writes).toEqual([{ policy: { ...initialRecord.policy, fields: { ...initialRecord.policy!.fields, activeDays: false } } }]);
+    expect(writes).toEqual([{ policy: { fields: { activeDays: false } } }]);
     expect(hook.getCurrent().state.kind).toBe('pending');
     expect(hook.getCurrent().draft!.policy.fields.activeDays).toBe(true);
     await act(async () => { await hook.getCurrent().updateField('tokens', false); });
@@ -110,6 +126,67 @@ describe('published profile consent', () => {
     expect(hook.getCurrent().record!.policy!.fields.activeDays).toBe(false);
   });
 
+  it('sends only the reversed field when Undo follows another device’s edit', async () => {
+    const { hook, writes, release, editFromAnotherDevice } = await setup();
+    release();
+    await act(async () => { await hook.getCurrent().updateField('name', false); });
+    expect(hook.getCurrent().state.kind).toBe('acknowledged');
+    editFromAnotherDevice();
+    await act(async () => { await hook.getCurrent().reload(); });
+    expect(hook.getCurrent().state.kind).toBe('acknowledged');
+    await act(async () => { await hook.getCurrent().undo(); });
+    expect(writes).toEqual([{ policy: { fields: { name: false } } }, { policy: { fields: { name: true } } }]);
+    expect(hook.getCurrent().record?.policy?.fields).toMatchObject({ name: true, avatar: false });
+  });
+
+  it('restores the previously published bio with Undo and preserves B’s link and A’s private draft', async () => {
+    const { hook, writes, release, editFromAnotherDevice } = await setup({ bio: 'Former public bio' });
+    release();
+    const visitor = () => {
+      const current = hook.getCurrent().record!;
+      return projectPublicProfileMetadata(current.metadata!, current.policy!);
+    };
+    await act(async () => { await hook.getCurrent().updateField('bio', false); });
+    expect(visitor()).not.toHaveProperty('bio');
+    editFromAnotherDevice();
+    await act(async () => { await hook.getCurrent().undo(); });
+    expect(visitor()).toMatchObject({ bio: 'Former public bio', links: [{ label: 'B’s new link' }] });
+    expect(hook.getCurrent().draft!.metadata.bio).toBe('A private draft');
+    expect(writes[1]).toEqual({ policy: { fields: { bio: true } }, restoreMetadata: { bio: 'Former public bio' } });
+  });
+
+  it('offers sharing after reopening a hidden profile without claiming the absent bio is visible', async () => {
+    const { hook, writes, release } = await setup();
+    release();
+    await act(async () => { await hook.getCurrent().updateField('bio', true); });
+    expect(hook.getCurrent().state).toMatchObject({ kind: 'acknowledged', hasContent: false });
+    expect(hook.getCurrent().record!.metadata).not.toHaveProperty('bio');
+    expect(writes).toEqual([{ policy: { fields: { bio: true } } }]);
+  });
+
+  it('withdraws a hide acknowledgment after another device shares that field', async () => {
+    const { hook, release, showNameFromAnotherDevice } = await setup();
+    release();
+    await act(async () => { await hook.getCurrent().updateField('name', false); });
+    expect(hook.getCurrent().record?.policy?.fields.name).toBe(false);
+    expect(hook.getCurrent().state).toMatchObject({ kind: 'acknowledged', field: 'name' });
+    showNameFromAnotherDevice();
+    await act(async () => { await hook.getCurrent().reload(); });
+    expect(hook.getCurrent().record?.policy?.fields.name).toBe(true);
+    expect(hook.getCurrent().state).toEqual({ kind: 'idle' });
+  });
+
+  it('updates the Bio consent status when the published edition gets content', async () => {
+    const { hook, release, publishBio } = await setup();
+    release();
+    await act(async () => { await hook.getCurrent().updateField('bio', true); });
+    expect(hook.getCurrent().state).toMatchObject({ kind: 'acknowledged', hasContent: false });
+    publishBio('New public bio');
+    await act(async () => { await hook.getCurrent().reload(); });
+    expect(hook.getCurrent().record?.metadata?.bio).toBe('New public bio');
+    expect(hook.getCurrent().state).toMatchObject({ kind: 'acknowledged', hasContent: true });
+  });
+
   it('reconciles an uncertain response by reading the committed policy without replaying the write', async () => {
     const { hook, release, writes } = await setup({ uncertain: true });
     const privateLayout = hook.getCurrent().draft!.layout;
@@ -117,8 +194,6 @@ describe('published profile consent', () => {
     await act(async () => { pending = hook.getCurrent().updateField('activeDays', false); });
     await act(async () => { release(); await pending; });
     expect(hook.getCurrent().state).toMatchObject({ kind: 'failed', errorCode: 'action_uncertain' });
-    expect(hook.getCurrent().draft!.policy.fields.activeDays).toBe(true);
-    await act(async () => { await hook.getCurrent().reload(); });
     expect(hook.getCurrent().draft!.policy.fields.activeDays).toBe(false);
     expect(hook.getCurrent().draft!.layout).toBe(privateLayout);
     expect(writes).toHaveLength(1);

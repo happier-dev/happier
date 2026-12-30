@@ -636,7 +636,7 @@ it('preserves selected skill preparation failure separately from retired request
       expect(control, JSON.stringify(control)).toMatchObject({ ok: true, result: { facts: { skills: { delivery: {
         items: expect.arrayContaining([expect.objectContaining({ skillId: 'happier:happier' })]),
       } } } } });
-      const ownerDirectory = join(fixture.fixture.happyHomeDir, 'skills', 'sessions', transport.authority.sessionId, 'runs');
+      const ownerDirectory = join(fixture.fixture.happyHomeDir, 'skills', 'scopes', 'default', 'sessions', transport.authority.sessionId, 'runs');
       await mkdir(ownerDirectory, { recursive: true });
       const obstruction = join(ownerDirectory, 'skills-retry');
       await writeFile(obstruction, '', { flag: 'wx' });

@@ -16,7 +16,7 @@ describe('buildDiagnosisReport', () => {
         profileId: 'acct_1',
       },
       serverProfiles: [{ id: 'cloud', serverUrl: 'https://api.happier.dev' }],
-      machinesByServerId: { cloud: [{ id: 'm1', active: true }] },
+      onlineMachineCount: 1,
       machineDoctorSnapshots: [{
         machineId: 'm1',
         serverId: 'cloud',
@@ -48,7 +48,7 @@ describe('buildDiagnosisReport', () => {
         profileId: 'acct_1',
       },
       serverProfiles: [{ id: 'local', serverUrl: 'http://localhost:34567' }],
-      machinesByServerId: { local: [{ id: 'm1', active: true }] },
+      onlineMachineCount: 1,
       machineDoctorSnapshots: [{
         machineId: 'm1',
         serverId: 'local',
@@ -91,7 +91,7 @@ describe('buildDiagnosisReport', () => {
         profileId: 'acct_1',
       },
       serverProfiles: [{ id: 'local', serverUrl: 'http://127.0.0.1:34567' }],
-      machinesByServerId: { local: [{ id: 'm1', active: true }] },
+      onlineMachineCount: 1,
       machineDoctorSnapshots: [{
         machineId: 'm1',
         serverId: 'local',
@@ -124,7 +124,7 @@ describe('buildDiagnosisReport', () => {
         profileId: 'acct_ui',
       },
       serverProfiles: [{ id: 'cloud', serverUrl: 'https://api.happier.dev' }],
-      machinesByServerId: { cloud: [{ id: 'm1', active: true }] },
+      onlineMachineCount: 1,
       machineDoctorSnapshots: [{
         machineId: 'm1',
         serverId: 'cloud',
@@ -156,7 +156,7 @@ describe('buildDiagnosisReport', () => {
     const report = buildDiagnosisReport({
       ui: { activeServerId: 'local', activeServerUrl: 'http://localhost:34567', profileId: 'acct_app' },
       serverProfiles: [{ id: 'local', serverUrl: 'http://localhost:34567' }],
-      machinesByServerId: {},
+      onlineMachineCount: 0,
       machineDoctorSnapshots: [],
       pastedDoctorSnapshots: [{
         capturedAt: '2026-02-23T00:00:00.000Z',
@@ -183,7 +183,7 @@ describe('buildDiagnosisReport', () => {
         profileId: 'acct_1',
       },
       serverProfiles: [{ id: 'cloud', serverUrl: 'https://api.happier.dev' }],
-      machinesByServerId: { cloud: [] },
+      onlineMachineCount: 0,
       machineDoctorSnapshots: [],
       pastedDoctorSnapshots: [],
       serverDiagnostics: { state: 'disabled' },
@@ -201,7 +201,7 @@ describe('buildDiagnosisReport', () => {
         profileId: 'acct_1',
       },
       serverProfiles: [{ id: 'self', serverUrl: 'http://127.0.0.1:3005' }],
-      machinesByServerId: { cloud: [] },
+      onlineMachineCount: 0,
       machineDoctorSnapshots: [],
       pastedDoctorSnapshots: [],
       serverDiagnostics: { state: 'ok' },

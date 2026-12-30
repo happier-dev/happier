@@ -1,4 +1,5 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { getDefaultModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
 import { MachineLiveStreamRelayCapsV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
@@ -124,6 +125,43 @@ afterAll(async () => {
 });
 
 describe('daemon STT capture pipeline through the default client', () => {
+  it('recognizes speech with a Japanese App locale and no explicit Voice language', async () => {
+    const { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings } = await import('@/text');
+    const previousLanguage = getPreferredLanguage();
+    onTestFinished(() => setPreferredLanguageFromSettings(previousLanguage));
+    await preloadTranslations('ja');
+    const config = storage.getState().settings.voice;
+    const packId = getDefaultModelPackId('stt_sherpa')!;
+    const voice = writeLocalConversationVoiceSettings(config, {
+      ...readLocalConversationVoiceSettings(config),
+      stt: VoiceLocalSttSchema.parse({ provider: 'local_neural', localNeural: { assetId: packId, execution: 'daemon' } }),
+    });
+    storage.getState().applySettingsLocal({
+      preferredLanguage: 'ja',
+      ...normalizeVoiceSettingsLocalDelta({ voice }, storage.getState().settings),
+    });
+    expect(getPreferredLanguage()).toBe('ja');
+    const sink = createSink();
+    network.setRpcResponder(async request => {
+      if (request.method !== methods.chunk) return respond(request);
+      const chunk = DaemonVoiceInferenceSttStreamChunkRequestSchema.parse(request.payload);
+      return DaemonVoiceInferenceSttStreamChunkResponseSchema.parse({ ok: true,
+        streamId: chunk.streamId, generation: chunk.generation, ackSeq: chunk.seq, events: [],
+      });
+    });
+    runtime = createDaemonStreamingSttController({
+      getSettings: () => storage.getState().settings, createPcmCapture: createWebDaemonSpeechPcmCapture,
+    });
+    await runtime.start({ capturePurpose: 'conversation', micSession: browser.micSession, sink });
+    expect(requests('start')).toHaveLength(1);
+    expect(DaemonVoiceInferenceSttStreamStartRequestSchema.parse(requests('start')[0]!.payload))
+      .toMatchObject({ packId, language: null });
+    context.emitInput(new Float32Array(480).fill(0.25));
+    await vi.waitFor(() => expect(requests('chunk')).toHaveLength(1));
+    await expect(runtime.stop()).resolves.toEqual({ finalText: 'all admitted words' });
+    expect(sink.onError).not.toHaveBeenCalled();
+  });
+
   it.each([
     { abortSuperseded: false, replaceController: false },
     { abortSuperseded: true, replaceController: false },

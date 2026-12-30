@@ -10,6 +10,8 @@ it('retains the exact native destination in signed TARGET routing', () => {
     targetContext: { machineAdmission: { machineId: 'controller', installationId: 'installed-controller',
       actorAccountId: 'account', custodianAccountId: 'account', role: 'manage', encryptionMode: 'plain' }, callerAuthority: 'present_user' } };
   expect(socketProtocol.WorkspaceSyncTargetRoutingV1Schema.parse(routing)).toEqual(routing);
+  const named = { ...routing, targetRootPath: '/same/a\\b ' };
+  expect(socketProtocol.WorkspaceSyncTargetRoutingV1Schema.parse(named)).toEqual(named);
   expect(socketProtocol.WorkspaceSyncTargetRoutingV1Schema.safeParse({ ...routing,
     targetManaged: { ...routing.targetManaged, machineId: 'guest-machine' } }).success).toBe(false);
 });
@@ -25,8 +27,7 @@ it('retains Home admission for fresh starts while a trusted admitted start recei
       .toEqual({ kind: 'session.write', sessionId: 'session-a', authority: 'sessionOwner' });
   }
   expect(socketProtocol.resolveSocketRpcSameAccountSessionAuthorizationV1(SESSION_RPC_METHODS.EXECUTION_RUN_STOP,
-    'session-a', { admittedAgentStart: true })).toEqual(socketProtocol.resolveSocketRpcSameAccountSessionAuthorizationV1(
-    SESSION_RPC_METHODS.EXECUTION_RUN_STOP, 'session-a'));
+    'session-a')).toEqual({ kind: 'session.write', sessionId: 'session-a', authority: 'sessionOwner' });
   // Admission of a start supplies neither a permission actor nor another Session's access.
   expect(socketProtocol.resolveSocketRpcSameAccountSessionAuthorizationV1(RPC_METHODS.SESSION_PERMISSION_RESPOND,
     'session-a', { admittedAgentStart: true })).toBeNull();
@@ -266,6 +267,9 @@ describe('isHandoffTargetNamedByOriginalRequestV1', () => {
     expect(isNamed(envelope({ targetMachineId: 'target', targetPath: ' /shared/folder ' }), target)).toBe(true);
     for (const input of [{ targetMachineId: 'target', targetPath: '/shared/other' }, { targetMachineId: 'other', targetPath: '/shared/folder' },
       { targetMachineId: 'target' }, null, 'target']) expect(isNamed(envelope(input), target)).toBe(false);
+    const spaced = { targetMachineId: 'target', targetPath: '/shared/folder ' };
+    expect(isNamed(envelope(spaced), target)).toBe(false);
+    expect(isNamed(envelope(spaced), { ...target, targetRootPath: '/shared/folder ' })).toBe(true);
     expect(isNamed({ v: 2 } as Parameters<typeof isNamed>[0], target)).toBe(true);
   });
 });

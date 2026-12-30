@@ -20,10 +20,19 @@ const readCauseCode = (error: unknown): string => {
 };
 
 /** Whether a runner's reported work leaves nothing that its end would cut off. */
-export function hasFinishedItsWork(items: readonly LiveWorkItemV1[], tracked: TrackedSession): boolean {
+export function hasFinishedItsWork(
+  items: readonly LiveWorkItemV1[],
+  tracked: TrackedSession,
+  options?: Readonly<{ leavesQueuedInput: true }>,
+): boolean {
   const state = (category: LiveWorkItemV1['category']) =>
     items.find(item => item.ownerRef === tracked && item.category === category)?.state;
-  const [agentWork, input] = [state('session'), state('input')];
+  const agentWork = state('session');
+  if (options?.leavesQueuedInput) {
+    // The Session's queue can stay active after the current turn has settled.
+    return agentWork === 'settled' && !tracked.activeTurnId && state('agents') !== 'active';
+  }
+  const input = state('input');
   // An Agent that can't tell whether it works in the background doesn't hold the end; a report that knows nothing does.
   return agentWork !== 'active' && input !== 'active' && state('agents') !== 'active'
     && (agentWork === 'settled' || input === 'settled');
@@ -48,6 +57,7 @@ export function createRequesterSessionAccessLossEnd(
   ports: Readonly<{
     serverId: string;
     happyHomeDir: string;
+    readHomeServerIdentityId(): Promise<string | null>;
     activeServerDir: string;
     readSessions(): Iterable<TrackedSession>;
     /** The daemon's live-work producer: the runner's own pushed work, read without requester authority. */
@@ -141,7 +151,7 @@ export function createRequesterSessionAccessLossEnd(
   ): Promise<MachineAccessLossCustodyResponseV1> => {
     const restricted = input.remainingClass === 'restricted';
     const installation = { happyHomeDir: ports.happyHomeDir, serverId: ports.serverId, machineId: input.machineId,
-      installationId: input.installationId };
+      installationId: input.installationId, homeServerIdentityId: await ports.readHomeServerIdentityId() };
     const readTheirSessions = () => [...ports.readSessions()].flatMap(tracked => {
       const attribution = readTrackedRequester(tracked, ports.serverId);
       return tracked.happySessionId
@@ -198,7 +208,7 @@ export function createRequesterSessionAccessLossEnd(
     } finally {
       if (onAbort) input.signal.removeEventListener('abort', onAbort);
     }
-    return outcomes !== 'aborted' &&
+    return outcomes !== 'aborted' && installation.homeServerIdentityId !== null &&
       outcomes.every((outcome) => outcome !== 'incomplete')
       ? { kind: 'settled' }
       : { kind: 'incomplete' };

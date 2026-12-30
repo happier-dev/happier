@@ -51,8 +51,12 @@ method you want beneath that Home's name:
 | **New here?** | Creates a new Account on the Home in focus. Its subtitle names that Home: *Create a private account on …* |
 | **Continue with …** | Signs in through an identity provider this Home enables. |
 | **Email and password** | Signs in with the one email and password held by that Home. See [Account security](/accounts/account-security). |
-| **Use a key** | Enters an existing recovery key instead of authenticating interactively. |
+| **Recovery key** | Enters the key you saved instead of authenticating interactively. |
 | **Sign in with certificate** | Client-certificate (mTLS) sign-in, on Homes that require it. |
+
+In 0.3 Developer Preview, an encrypted Account can sign in with **Email and
+password** on a Home that offers it, even when **Recovery key** is disabled.
+The app also renews that password sign-in on that Home.
 
 Underneath those come the sign-in service's own methods, when a service is
 offered. They look the same but are subtitled with the service's name, and the
@@ -66,6 +70,9 @@ Finally, the navigation actions:
 - **Use a different Home** — switch the Home in focus before signing in.
 - **Choose sign-in service** — only offered when no Home is in focus yet.
 - **Create a Personal Home** — subtitled *Create a Personal Home on this computer*.
+
+If you enter a sign-in service address, keep its mount path. The App ignores a
+trailing `?` or `#` and rejects addresses with query or fragment content.
 
 A returning device can show **Login — let's get back to it** for the
 existing-Account flow and **Start fresh — create a new account** for account
@@ -86,7 +93,7 @@ usable beneath it:
 
 - **Can't reach your sign-in service** — it did not respond.
 - **No sign-in methods are available here** — it answered but offers nothing right now.
-- **Sign-in service not supported** — the address is a Home, or it does not offer account sign-in.
+- **Sign-in service not supported** — the address does not offer account sign-in. Choose another sign-in service, or sign in directly if this is your Home.
 
 ## Entering a Home directly
 
@@ -98,7 +105,7 @@ You never have to go through a service. Three direct routes reach a named Home:
 
 To sign in on a phone, open **Add your phone** on a computer already signed in to that Home. If Happier isn't on the phone yet, install it from the App Store or Google Play codes on that screen. Then open Happier on the phone and scan the pairing QR, or paste its pairing link. See [Add a phone from a signed-in computer](/accounts/device-linking-and-restore#add-a-phone-from-a-signed-in-computer).
 
-To restore a new browser or computer, open the QR code or pairing link it shows on a device already signed in to the same Home. Check the device and Home it names, then add it or choose **Don’t add**. If you have only your recovery key, choose **Recovery key** in the existing-Account flow or **Use a key** in the selected Home's sign-in methods. See [Restore a new browser or desktop](/accounts/device-linking-and-restore#restore-a-new-browser-or-desktop).
+To restore a new browser or computer, open the QR code or pairing link it shows on a device already signed in to the same Home. Check the device and Home it names, then add it or choose **Don’t add**. If you have only your recovery key, choose **Recovery key** in the existing-Account flow or among the selected Home's sign-in methods. See [Restore a new browser or desktop](/accounts/device-linking-and-restore#restore-a-new-browser-or-desktop).
 
 In the unreleased 0.3 desktop app, successful pairing also continues through
 local machine setup for that Home. Browsers and phones remain client-only.
@@ -149,10 +156,10 @@ Create a Personal Home on this computer
 Exit
 ```
 
-Choosing **Connect to an existing Home** asks how: **Saved Home**, **HTTPS
+Choosing **Connect to an existing Home** asks how: **Saved Home**, **Home
 address**, or **Home descriptor file** (including Iroh-only Homes).
 
-**A Home already named on the command line** — the menus are skipped entirely:
+You can also name a Home on the command line and skip choosing a Home:
 
 ```bash
 happier setup --home <saved-home>
@@ -176,6 +183,11 @@ How would you like to continue?
 Directly is the default. If you pick the service, it lists that service's methods
 under **How would you like to find your Homes?**, including **Use an account key**
 and **New here? Create an account key**.
+
+For your own Home at a private network or tailnet HTTP address, enter its
+address and choose **New here? Create an account key** to sign up directly in
+setup. The Home must allow sign-up for encrypted Accounts. Setup shows the
+recovery key so you can save it and use it to sign in again.
 
 To see the steps without running them:
 

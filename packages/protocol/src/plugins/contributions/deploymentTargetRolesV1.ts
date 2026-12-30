@@ -1,10 +1,10 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { AccountPrincipalRefV1Schema, TeamPrincipalRefV1Schema } from '../../teams/principal.js';
-import { ConnectedAccountActionFormSelectionV1Schema, QualifiedConnectedAccountPurposeBindingV1Schema, QualifiedConnectedAccountPurposeTeamResourceSelectionV1Schema } from '../../connect/connectedAccountPurposeBindings.js';
+import { ConnectedAccountActionFormOwnOrTeamSelectionV1Schema, QualifiedConnectedAccountPurposeBindingV1Schema, QualifiedConnectedAccountPurposeTeamResourceSelectionV1Schema } from '../../connect/connectedAccountPurposeBindings.js';
 import { DeploymentHostedCredentialPinV1Schema, DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision, DeploymentTimestampV1Schema as timestamp } from '../../deployments/deploymentIdentifiersV1.js';
 import { DeploymentPlatformSourceIntentV1Schema, DeploymentGitIntegrationSourceIntentV1Schema, DeploymentSecretBindingSourceV1Schema, DeploymentSourceMethodV1Schema, EnvironmentVariableBindingV1Schema } from '../../deployments/storedAppInputV1.js';
-import { DeploymentOwnedTelemetryDestinationsV1Schema, DeploymentTargetOwnedVariableV1Schema } from './deploymentTargetVariablesV1.js';
+import { DeploymentOwnedTelemetryDestinationsV1Schema, DeploymentTargetOwnedVariableV1Schema, type DeploymentTargetVariablesSyncResultV1 } from './deploymentTargetVariablesV1.js';
 export * from './deploymentTargetVariablesV1.js';
 import { DeploymentEffectStateV1Schema, DeploymentStateV1Schema, DeploymentStepV1Schema, DeploymentReceiptOperationV1Schema } from '../../deployments/deploymentStateV1.js';
 import { ScmHostingRepositoryIdentityV1Schema } from '../../scm/hostingRepositoryIdentity.js';
@@ -16,6 +16,7 @@ import { defineProtocolJsonValue, defineProtocolLiteral, defineProtocolObject, d
 import { ManagedServiceNativeLogCursorV1Schema, ManagedServiceNativeLogResultV1Schema } from '../../local/services/nativeLogsV1.js';
 import { MachineDeploymentServiceIdentityV1Schema } from '../../local/services/serviceIdentityV1.js';
 import { DeploymentDomainProviderResultV1Schema, DeploymentDomainProviderZoneV1Schema } from '../../deployments/deploymentDomainProviderResultV1.js';
+import { WorkflowRunIdV1Schema, WorkflowInvocationRecordIdSchema } from '../../workflows/workflowIdsV1.js';
 import { DeploymentVolumeRemovalOutcomeV1Schema } from '../../deployments/deploymentVolumeRemovalV1.js';
 import type { DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1 } from '../../actions/specs/deploymentPreparationScope.js';
 
@@ -82,6 +83,8 @@ export const DeploymentTargetPreparedNativeV1Schema = lazyZodSchema(() => z.stri
     ])),
     triggerUuid: z.optional(id),
     previewId: z.optional(id),
+    previewsAutoDeploy: z.optional(z.boolean()),
+    managedPreviewEnvironmentId: z.optional(id),
     gitBranch: z.optional(ScmBranchSourceRefSchema),
     workerTag: z.optional(id),
     scriptName: z.optional(id),
@@ -100,6 +103,9 @@ export const DeploymentTargetPreparedNativeV1ProtocolSchema = projectZodProtocol
 export const DeploymentTargetDraftInspectResultV1ProtocolSchema = defineProtocolObject({
     preparedNative: defineProtocolObject({
         reviewNotice: defineProtocolString(),
+        repositoryAccessUnobservable: defineProtocolObject({
+            grantUrl: defineProtocolString(),
+        }, { policy: 'closed' }).optional(),
         buildRuntime: defineProtocolObject({
             name: defineProtocolString(),
             version: defineProtocolString(),
@@ -117,6 +123,12 @@ export const DeploymentManagedDataPresentationV1Schema = lazyZodSchema(() => z.s
 }));
 export type DeploymentManagedDataPresentationV1 = z.infer<typeof DeploymentManagedDataPresentationV1Schema>;
 
+/** The owner's signature over the target they confirmed. Its signed form belongs to the deploy intent. */
+export const DeploymentTargetClaimV1Schema = lazyZodSchema(() => z.strictObject({
+    v: z.literal(1), signature: z.string().check(z.regex(/^[A-Za-z0-9_-]+$/u)),
+}));
+export type DeploymentTargetClaimV1 = z.infer<typeof DeploymentTargetClaimV1Schema>;
+
 /** Protected provider link content; the host remains the sole association writer. */
 export const DeploymentTargetLinkProviderContentV1Schema = lazyZodSchema(() => z.strictObject({
     /** Create can acknowledge adoption or branch-only creation; the host strips unacknowledged markers before storing the link. */
@@ -131,6 +143,7 @@ export const DeploymentTargetLinkProviderContentV1Schema = lazyZodSchema(() => z
     ownedTelemetryDestinations: z.optional(DeploymentOwnedTelemetryDestinationsV1Schema),
     data: z.optional(DeploymentManagedDataPresentationV1Schema),
     providerUrl: z.optional(publicUrl),
+    targetClaim: z.optional(DeploymentTargetClaimV1Schema),
 }));
 export type DeploymentTargetLinkProviderContentV1 = z.infer<typeof DeploymentTargetLinkProviderContentV1Schema>;
 export const DeploymentTargetLinkProviderContentV1ProtocolSchema = projectZodProtocolSchema(DeploymentTargetLinkProviderContentV1Schema);
@@ -138,7 +151,7 @@ export const DeploymentTargetLinkProviderContentV1ProtocolSchema = projectZodPro
 /** P43 composes product-specific inspect/link operands from these same protected identities. */
 export const DeploymentTargetRoleCommonInputV1Schema = lazyZodSchema(() => z.strictObject({
     v: z.literal(1), serverId: id, environmentId: id, expectedRevision: revision,
-    credentialRef: ConnectedAccountActionFormSelectionV1Schema,
+    credentialRef: ConnectedAccountActionFormOwnOrTeamSelectionV1Schema,
     credentialPrincipal: DeploymentTargetCredentialPrincipalV1Schema,
     providerIdentity: DeploymentTargetProviderIdentityV1Schema,
     providerEnvironment: DeploymentTargetProviderEnvironmentV1Schema,
@@ -146,6 +159,19 @@ export const DeploymentTargetRoleCommonInputV1Schema = lazyZodSchema(() => z.str
     preparedNative: z.optional(DeploymentTargetPreparedNativeV1Schema),
 }));
 export type DeploymentTargetRoleCommonInputV1 = z.infer<typeof DeploymentTargetRoleCommonInputV1Schema>;
+
+/** A Run selects its database link. The host resolves current private effect custody. */
+export const DeploymentRunBranchCreateInputV1Schema = lazyZodSchema(() => z.strictObject({
+    v: z.literal(1), environmentId: id, targetLinkId: id,
+    initialization: z.enum(['parent-schema', 'parent-data']),
+    parentBranchId: z.optional(id),
+}));
+export const DeploymentRunBranchDeleteInputV1Schema = lazyZodSchema(() => z.strictObject({
+    v: z.literal(1),
+    correlation: z.strictObject({ runId: WorkflowRunIdV1Schema, invocationId: WorkflowInvocationRecordIdSchema }),
+}));
+export const DeploymentRunBranchCreateInputV1ProtocolSchema = projectZodProtocolSchema(DeploymentRunBranchCreateInputV1Schema);
+export const DeploymentRunBranchDeleteInputV1ProtocolSchema = projectZodProtocolSchema(DeploymentRunBranchDeleteInputV1Schema);
 
 /** Product preparation extends this unrefined base before its own final semantic checks. */
 export const DeploymentTargetPreparationBaseV1Schema = lazyZodSchema(() => z.extend(z.omit(DeploymentTargetRoleCommonInputV1Schema, {
@@ -188,6 +214,7 @@ export const DeploymentTargetInspectDraftInputV1Schema = lazyZodSchema(() => z.e
 
 /** A reviewed provider resource creation precedes the host-owned association write. */
 export const deploymentCreateOutputDirectoryPath = 'outputDirectory' as const;
+export const deploymentCreateBuildCommandPath = 'buildCommand' as const;
 export const DeploymentTargetCreateInputV1Schema = lazyZodSchema(() => z.extend(DeploymentTargetPreparationBaseV1Schema, {
     environmentId: id, expectedRevision: revision, providerAccountId: id, requestKey: id, resourceName: id,
     /** Only an existing resource has a provider identity before Create; the host compares it with saved Links first. */
@@ -203,6 +230,8 @@ export const DeploymentTargetCreateInputV1Schema = lazyZodSchema(() => z.extend(
     existingResource: z.optional(z.literal(true)),
     /** Relative checkout directory to publish for a static upload, when the target requests one. */
     [deploymentCreateOutputDirectoryPath]: z.optional(id),
+    /** Runs before that directory is published. Without it the directory is published as committed. */
+    [deploymentCreateBuildCommandPath]: z.optional(z.string()),
 }));
 export type DeploymentTargetCreateInputV1 = z.infer<typeof DeploymentTargetCreateInputV1Schema>;
 export const DeploymentTargetCreateInputV1ProtocolSchema = projectZodProtocolSchema(DeploymentTargetCreateInputV1Schema);
@@ -233,19 +262,35 @@ export const DeploymentTargetDataInputV1Schema = lazyZodSchema(() => z.extend(De
 export type DeploymentTargetDataInputV1 = z.infer<typeof DeploymentTargetDataInputV1Schema>;
 export const DeploymentTargetDataInputV1ProtocolSchema = projectZodProtocolSchema(DeploymentTargetDataInputV1Schema);
 export const DeploymentTargetPreviewChoicesV1ProtocolSchema = defineProtocolLiteral(true);
+export const DeploymentTargetProviderNativePreviewV1Schema = lazyZodSchema(() => z.strictObject({
+    repository: ScmHostingRepositoryIdentityV1Schema,
+    repositoryId: z.optional(id),
+    pullRequestNumber: z.number().check(z.int(), z.minimum(1)),
+    headRef: id,
+}));
+export const DeploymentTargetProviderNativePreviewV1ProtocolSchema = projectZodProtocolSchema(DeploymentTargetProviderNativePreviewV1Schema);
+export const DeploymentTargetProviderNativeBranchV1Schema = lazyZodSchema(() => z.strictObject({
+    providerIdentity: DeploymentTargetProviderIdentityV1Schema,
+    providerEnvironment: DeploymentTargetProviderEnvironmentV1Schema,
+}));
+export type DeploymentTargetProviderNativeBranchV1 = z.infer<typeof DeploymentTargetProviderNativeBranchV1Schema>;
 /** Only branch-list reads carry the provider's opaque continuation cursor. */
 export const DeploymentTargetBranchesListInputV1Schema = lazyZodSchema(() => z.extend(DeploymentTargetDataInputV1Schema, {
     cursor: z.optional(id),
     previewChoices: z.optional(asProtocolZod(DeploymentTargetPreviewChoicesV1ProtocolSchema)),
+    providerNativePreview: z.optional(DeploymentTargetProviderNativePreviewV1Schema),
 }));
 export const DeploymentTargetBranchesListInputV1ProtocolSchema = projectZodProtocolSchema(DeploymentTargetBranchesListInputV1Schema);
 /** These are exact private-link operands supplied by the canonical bindings owner. */
 export const DeploymentTargetVariablesReadInputV1Schema = lazyZodSchema(() => z.extend(DeploymentTargetDataInputV1Schema, {
     owned: z.array(DeploymentTargetOwnedVariableV1Schema),
     ownedTelemetryDestinations: z.optional(DeploymentOwnedTelemetryDestinationsV1Schema),
+    managedPreviewEnvironmentId: z.optional(id),
 }));
 export type DeploymentTargetVariablesReadInputV1 = z.infer<typeof DeploymentTargetVariablesReadInputV1Schema>;
 export const DeploymentTargetVariablesSyncInputV1Schema = lazyZodSchema(() => z.extend(DeploymentTargetVariablesReadInputV1Schema, {
+    /** The complete desired set still participates in reconciliation; these keys need no write if already owned. */
+    managedPreviewUnchangedKeys: z.optional(z.array(id)),
     desiredRevision: revision, set: z.array(EnvironmentVariableBindingV1Schema), remove: z.array(id),
     useOurs: z.array(id), keepTheirs: z.array(id),
     telemetryDestination: z.optional(z.discriminatedUnion('decision', [
@@ -271,7 +316,10 @@ export const DeploymentTargetDeployInputV1Schema = lazyZodSchema(() => z.extend(
 export const DeploymentTargetUploadDeployInputV1Schema = lazyZodSchema(() => z.extend(DeploymentTargetLifecycleInputV1Schema, {
     sourceIntent: DeploymentPlatformSourceIntentV1Schema, sourceMethod: z.literal('upload'),
 }));
-export const DeploymentTargetObserveInputV1Schema: typeof DeploymentTargetLifecycleInputV1Schema = DeploymentTargetLifecycleInputV1Schema;
+const deploymentTargetPreviewCleanupV1Schema = lazyZodSchema(() => z.strictObject({ environmentId: id }));
+export const DeploymentTargetObserveInputV1Schema = lazyZodSchema(() => z.extend(DeploymentTargetLifecycleInputV1Schema, {
+    previewCleanup: z.optional(deploymentTargetPreviewCleanupV1Schema),
+}));
 export const DeploymentTargetCancelInputV1Schema: typeof DeploymentTargetLifecycleInputV1Schema = DeploymentTargetLifecycleInputV1Schema;
 /** One visible PR reference for keyed batch native preview lookup. */
 export const DeploymentTargetFindPreviewPullRequestRefV1Schema = lazyZodSchema(() => z.strictObject({
@@ -341,6 +389,7 @@ export const DeploymentTargetFindPreviewResultV1Schema = lazyZodSchema(() => z.d
 export type DeploymentTargetFindPreviewResultV1 = z.infer<typeof DeploymentTargetFindPreviewResultV1Schema>;
 export const DeploymentTargetFindPreviewResultV1ProtocolSchema = projectZodProtocolSchema(DeploymentTargetFindPreviewResultV1Schema);
 export const DeploymentTargetTeardownInputV1Schema = lazyZodSchema(() => z.extend(DeploymentTargetLifecycleInputV1Schema, {
+    previewCleanup: z.optional(deploymentTargetPreviewCleanupV1Schema),
     ownedTelemetryDestinations: z.optional(DeploymentOwnedTelemetryDestinationsV1Schema),
 }));
 const logsInput = lazyZodSchema(() => z.extend(DeploymentTargetLifecycleInputV1Schema, {
@@ -516,3 +565,20 @@ export const DeploymentTargetDataRemovalResultV1Schema = lazyZodSchema(() => z.e
 export const DeploymentTargetDataRemovalResultV1ProtocolSchema = projectZodProtocolSchema(DeploymentTargetDataRemovalResultV1Schema);
 
 export { DeploymentTargetRoleFailureV1Schema, type DeploymentTargetRoleFailureV1 } from './deploymentTargetRoleFailureV1.js';
+
+/** Prepare the same desired set, ownership delta and choices for the Controller and Home. */
+export function projectDeploymentTargetVariableChangesV1<
+    Binding extends Pick<DeploymentTargetVariablesSyncInputV1['set'][number], 'name'>,
+>({ owned, desiredRevision, set, useOurs, keepTheirs }: Pick<
+    DeploymentTargetVariablesSyncInputV1, 'owned' | 'desiredRevision' | 'useOurs' | 'keepTheirs'
+> & { set: Binding[] }): Pick<
+    DeploymentTargetVariablesSyncInputV1, 'owned' | 'desiredRevision' | 'remove' | 'useOurs' | 'keepTheirs'
+> & { set: Binding[] } {
+    const desiredKeys = new Set(set.map(binding => binding.name));
+    return { owned, desiredRevision, set, remove: owned.filter(row => !desiredKeys.has(row.key)).map(row => row.key), useOurs, keepTheirs };
+}
+
+export function projectDeploymentTargetVariableSettlementV1(result: DeploymentTargetVariablesSyncResultV1, persisted: boolean) {
+    const { variables, failures, telemetryDestination } = result;
+    return { v: 1 as const, variables, failures, persisted, ...(telemetryDestination ? { telemetryDestination } : {}) };
+}

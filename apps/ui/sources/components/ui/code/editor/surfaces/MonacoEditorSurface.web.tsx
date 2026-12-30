@@ -31,11 +31,11 @@ import type { CodeEditorTheme } from '../editorTheme';
 import { useGlassSurfaceColor } from '@/components/ui/glass/useGlassSurfaceColor';
 import { createMonacoDecorations } from './monacoDecorations';
 import type { EditorDecoration, EditorDecorationLayer } from '../codeEditorTypes';
-import { useKeyboardCommand } from '@/keyboard/KeyboardShortcutProvider';
-import { useMonacoEscapeLayer } from './useMonacoEscapeLayer';
+import { hasVisibleMonacoParameterHints, useMonacoEscapeLayer } from './useMonacoEscapeLayer';
 import { createMonacoTabRelease } from './monacoTabRelease';
 import { MonacoFallbackSurface } from './MonacoFallbackSurface.web';
 import { t } from '@/text';
+import { resolveWebDeploymentBaseUrl } from '@/utils/web/resolveWebDeploymentBaseUrl';
 
 
 type MonacoType = any;
@@ -44,17 +44,14 @@ declare global {
     interface Window {
         monaco?: MonacoType;
         require?: any;
-        MonacoEnvironment?: any;
     }
 }
-
-const MONACO_LOADER_SCRIPT_SRC = '/monaco/vs/loader.js';
 
 let loaderPromise: Promise<void> | null = null;
 let basicLanguagesPromise: Promise<void> | null = null;
 const configuredLanguageServices = new WeakSet<object>();
 
-function disableMonacoLanguageIntelligence(monaco: Pick<typeof import('monaco-editor'), 'typescript' | 'json' | 'css' | 'html'>): void {
+function configureMonacoLanguageIntelligence(monaco: MonacoType): void {
     if (configuredLanguageServices.has(monaco)) return;
     const off: import('monaco-editor').typescript.ModeConfiguration = {
         completionItems: false, hovers: false, documentSymbols: false, definitions: false, references: false,
@@ -68,10 +65,13 @@ function disableMonacoLanguageIntelligence(monaco: Pick<typeof import('monaco-ed
         monaco.html.htmlDefaults, monaco.html.handlebarDefaults, monaco.html.razorDefaults]) {
         defaults.setModeConfiguration({ ...defaults.modeConfiguration, ...off, documentFormattingEdits: false, selectionRanges: false });
     }
+    // Happier supplies Monaco's reference provider for Peek. The vendor's Shift+F12 binding would
+    // also invoke it after the person disables or rebinds Find References in Keyboard Shortcuts.
+    monaco.editor.addKeybindingRule({ keybinding: monaco.KeyMod.Shift | monaco.KeyCode.F12, command: '-editor.action.goToReferences' });
     configuredLanguageServices.add(monaco);
 }
 
-function ensureMonacoLoader(): Promise<void> {
+function ensureMonacoLoader(vs: string): Promise<void> {
     if (typeof window === 'undefined' || typeof document === 'undefined') {
         return Promise.reject(new Error('Monaco loader requires a browser environment'));
     }
@@ -100,7 +100,7 @@ function ensureMonacoLoader(): Promise<void> {
         }
 
         const script = document.createElement('script');
-        script.src = MONACO_LOADER_SCRIPT_SRC;
+        script.src = `${vs}/loader.js`;
         script.async = true;
         script.setAttribute('data-happier-monaco-loader', '1');
         script.onload = () => resolve();
@@ -132,28 +132,19 @@ async function ensureMonacoBasicLanguages(): Promise<void> {
 }
 
 async function ensureMonaco(): Promise<MonacoType> {
-    await ensureMonacoLoader();
+    const vs = `${resolveWebDeploymentBaseUrl()}/monaco/vs`;
+    await ensureMonacoLoader(vs);
 
     if (window.monaco) {
         // Best-effort: register Monaco basic languages (markdown, yaml, python, etc.).
         await ensureMonacoBasicLanguages();
-        disableMonacoLanguageIntelligence(window.monaco);
+        configureMonacoLanguageIntelligence(window.monaco);
         return window.monaco;
     }
     if (!window.require) throw new Error('Monaco loader did not initialize require()');
 
-    // Configure AMD loader for the vendored static assets.
-    window.require.config({ paths: { vs: '/monaco/vs' } });
-
-    // Worker bootstrap compatible with the minified Monaco distribution.
-    window.MonacoEnvironment = window.MonacoEnvironment ?? {};
-    window.MonacoEnvironment.getWorkerUrl = function getWorkerUrl() {
-        const bootstrap = `
-          self.MonacoEnvironment = { baseUrl: '/monaco/vs' };
-          importScripts('/monaco/vs/base/worker/workerMain.js');
-        `;
-        return `data:text/javascript;charset=utf-8,${encodeURIComponent(bootstrap)}`;
-    };
+    // The vendored editor also uses this AMD path to resolve its worker scripts.
+    window.require.config({ paths: { vs } });
 
     await new Promise<void>((resolve, reject) => {
         window.require(['vs/editor/editor.main'], () => resolve(), (err: any) => reject(err));
@@ -163,7 +154,7 @@ async function ensureMonaco(): Promise<MonacoType> {
     await ensureMonacoBasicLanguages();
 
     if (!window.monaco) throw new Error('Monaco loaded but window.monaco is missing');
-    disableMonacoLanguageIntelligence(window.monaco);
+    configureMonacoLanguageIntelligence(window.monaco);
     return window.monaco;
 }
 
@@ -254,9 +245,6 @@ export const MonacoEditorSurface = React.forwardRef<CodeEditorHandle, CodeEditor
     ref,
 ) {
     const { theme } = useUnistyles();
-    const executeKeyboardCommand = useKeyboardCommand();
-    const executeKeyboardCommandRef = React.useRef(executeKeyboardCommand);
-    executeKeyboardCommandRef.current = executeKeyboardCommand;
     const uiFontScale = useLocalSetting('uiFontScale');
     const fontMetrics = React.useMemo(
         () => resolveCodeEditorFontMetrics({ uiFontScale }),
@@ -850,19 +838,11 @@ export const MonacoEditorSurface = React.forwardRef<CodeEditorHandle, CodeEditor
                 setLanguageIntelligence(intelligenceRef.current);
                 // Escape then Tab leaves the field; Tab alone still indents.
                 const tabRelease = createMonacoTabRelease(() => find.isOpen()
-                    || node.querySelector('.suggest-widget.visible, .parameter-hints-widget.visible') !== null);
-                // Capture before Monaco's keybinding and modifier-click contributions see the event.
-                const captureGotoKey = (event: KeyboardEvent) => {
+                    || node.querySelector('.suggest-widget.visible') !== null
+                    || hasVisibleMonacoParameterHints(editor.getDomNode()));
+                const captureEditorKey = (event: KeyboardEvent) => {
                     if (tabRelease.onKeyDown(event)) return;
-                    if (captureHistoryKey(event)) return;
-                    if ((event.key !== 'F12' && event.key !== 'F2') || event.isComposing || composingRef.current) return;
-                    // F2 is Happier's semantic rename (P7 U7), never Monaco's single-model rename.
-                    if (event.key === 'F2' && (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey)) return;
-                    event.preventDefault();
-                    event.stopImmediatePropagation();
-                    executeKeyboardCommandRef.current(event.key === 'F2' ? 'code.rename'
-                        : event.ctrlKey || event.metaKey ? event.shiftKey ? 'code.goToImplementation' : 'code.goToTypeDefinition'
-                            : event.altKey ? 'code.peekReferences' : event.shiftKey ? 'code.findReferences' : 'code.goToDefinition');
+                    captureHistoryKey(event);
                 };
                 const captureGotoClick = (event: MouseEvent) => {
                     if ((!event.metaKey && !event.ctrlKey) || event.button > 0 || composingRef.current) return;
@@ -873,7 +853,7 @@ export const MonacoEditorSurface = React.forwardRef<CodeEditorHandle, CodeEditor
                     event.stopImmediatePropagation();
                     for (const listener of activationListenersRef.current) listener({ line: position.lineNumber, character: position.column - 1 });
                 };
-                node.addEventListener('keydown', captureGotoKey, true);
+                node.addEventListener('keydown', captureEditorKey, true);
                 node.addEventListener('mousedown', captureGotoClick, true);
                 const publishPointer = (position: { lineNumber: number; column: number } | null) => {
                     const point = position ? editor.getScrolledVisiblePosition?.(position) : null;
@@ -906,7 +886,7 @@ export const MonacoEditorSurface = React.forwardRef<CodeEditorHandle, CodeEditor
                 disposablesRef.current = [
                     ...historyActions,
                     { dispose: () => {
-                        node.removeEventListener('keydown', captureGotoKey, true);
+                        node.removeEventListener('keydown', captureEditorKey, true);
                         node.removeEventListener('mousedown', captureGotoClick, true);
                     } },
                     editor.onMouseMove?.((event: MonacoEditorApi.IEditorMouseEvent) => publishPointer(event.target.position)),

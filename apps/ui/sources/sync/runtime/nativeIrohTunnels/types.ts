@@ -1,4 +1,5 @@
 import type { IrohEndpointDescriptorV1, IrohObservedPath, IrohRelayPolicy } from '@happier-dev/iroh-native';
+import type { ActiveServerRuntimeTarget } from '@/sync/domains/server/serverProfiles';
 import type { LoopbackTunnelLease, LoopbackTunnelSnapshot } from '@/sync/runtime/nativeLoopbackTunnels/types';
 
 /**
@@ -35,6 +36,7 @@ export type IrohHomeTunnelLease = LoopbackTunnelLease & Readonly<{
 }>;
 
 export type IrohHomeTunnelAcquireInput = Readonly<{
+    signal?: AbortSignal;
     homeServerIdentityId: string;
     endpoint: IrohEndpointDescriptorV1;
     canonicalServerUrl: string;
@@ -65,10 +67,12 @@ export type IrohHomeTunnelRuntime = Readonly<{
     acquireHomeRuntimeOrigin: (input: IrohHomeTunnelAcquireInput) => Promise<IrohHomeRuntimeOriginLease>;
     /** Acquires (or retains) the verified Home lease and publishes its runtime origin. */
     ensureHomeTunnel: (input: IrohHomeTunnelAcquireInput) => Promise<IrohHomeRuntimeOriginLease>;
+    /** Transfers a verified origin into the focused Home publication owner. */
+    publishHomeTunnel: (lease: IrohHomeRuntimeOriginLease, target: ActiveServerRuntimeTarget) => Promise<IrohHomeRuntimeOriginLease>;
     /** Releases the native lease and unpublishes only its own target-scoped origin. */
     releaseHomeTunnel: (leaseId: string) => Promise<void>;
-    /** Releases every currently published active-Home lease (logout/shutdown). */
-    releaseActiveHomeTunnels: () => Promise<void>;
+    /** Releases the owned Home leases and reports which active origin was withdrawn. */
+    releaseActiveHomeTunnels: () => Promise<ActiveServerRuntimeTarget | null>;
     /** Releases owned active leases and detaches native lifecycle observation. */
     dispose: () => Promise<void>;
     /** Releases leases that belong to a prior Home/focus generation (switch-time cleanup). */

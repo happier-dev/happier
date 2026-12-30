@@ -72,7 +72,7 @@ export function installSessionPaneRuntimeTestHarness(params: Readonly<{
     sessionId?: string;
     sessionSeq?: number;
     scopeId?: string | ((scope: Readonly<{ sessionId: string; serverId: string }>) => string);
-    features?: () => ReturnType<typeof createRootLayoutFeaturesResponse>;
+    features?: () => ReturnType<typeof createRootLayoutFeaturesResponse> | Response | Promise<Response>;
     /** Other Homes this case adds; they answer like the pane's own Home. */
     additionalRequestOrigins?: readonly string[];
     accountCurrentness?: () => ReturnType<typeof createPlainAccountEncryptionCurrentnessFixture>;
@@ -188,7 +188,8 @@ export function installSessionPaneRuntimeTestHarness(params: Readonly<{
                     return machine ? createPlainMachineRowFixture({ id: machineId, accountId: realm.accountId, machine }) : null;
                 };
                 if (path === '/v1/features' || path === '/v1/features/authenticated') {
-                    const features = params.features?.() ?? createRootLayoutFeaturesResponse();
+                    const features = await params.features?.() ?? createRootLayoutFeaturesResponse();
+                    if (features instanceof Response) return features;
                     return json(FeaturesResponseSchema.parse({ ...features, capabilities: {
                         ...features.capabilities, serverIdentity: { serverIdentityId: realmIdentityId },
                     } }));

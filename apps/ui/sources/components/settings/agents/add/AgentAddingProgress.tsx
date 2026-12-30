@@ -2,12 +2,13 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import type { RegistryAgentInstallFailureV1 } from '@happier-dev/protocol/acp/catalog/registry/registryInstallActionV1';
 import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 
 import type { MachineAgentJob } from '@/agents/machineAgents/machineAgentTypes';
 import { useAgentInstallJob } from '@/agents/machineAgents/installJobs/useAgentInstallJob';
 import { AgentInstallJobRpcError } from '@/agents/machineAgents/installJobs/api';
-import { presentAgentInstallJobFailure, presentAgentInstallJobRpcFailure } from '@/agents/machineAgents/installJobs/presentAgentInstallJobFailure';
+import { presentAgentInstallJobFailure, presentAgentInstallJobRpcFailure, presentRegistryAgentMachineInstallFailure } from '@/agents/machineAgents/installJobs/presentAgentInstallJobFailure';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -86,7 +87,7 @@ export function AgentAddingProgress(
     machines: readonly AgentAddMachine[];
     /** The machines the add asked to install now (online ones, Install: Now). */
     installOn: readonly string[];
-    failures?: readonly Readonly<{ machineId: string; errorCode: string }>[];
+    failures?: readonly RegistryAgentInstallFailureV1[];
     onRetryInstall: (machineId: string) => Promise<void>;
     testID: string;
   }>,
@@ -148,7 +149,7 @@ function AgentInstallProgressRow(
     definitionId: string;
     serverId: string | null;
     installingNow: boolean;
-    failure?: Readonly<{ machineId: string; errorCode: string }>;
+    failure?: RegistryAgentInstallFailureV1;
     onRetryInstall: (machineId: string) => Promise<void>;
     testID: string;
   }>,
@@ -163,7 +164,7 @@ function AgentInstallProgressRow(
   const [retryFailure, setRetryFailure] = React.useState<string | null>(null);
   const progress: AgentInstallProgress = retryFailure ? { phase: 'failed', message: retryFailure } : props.failure ? {
     phase: 'failed',
-    message: presentAgentInstallJobRpcFailure(new AgentInstallJobRpcError(props.failure.errorCode)).body,
+    message: presentRegistryAgentMachineInstallFailure(props.failure).body,
   } : presentAgentInstallProgress({
     job,
     installingNow: props.installingNow,

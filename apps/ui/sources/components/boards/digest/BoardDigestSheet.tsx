@@ -5,7 +5,7 @@ import { deriveAutomationDefinitionDisplayV1 } from '@happier-dev/protocol/autom
 import { readAccountAttentionDeliveryPolicy } from '@happier-dev/protocol/account/settings/accountSettings';
 import { readAccountNotificationPreference } from '@happier-dev/protocol/actions/settings/notificationPreferenceMutations';
 import { NotificationsNotifyMeResultV1Schema } from '@happier-dev/protocol/account/notifications/notifyMeV1';
-import { REPORTS_BOARD_DIGEST_ACTION_ID_V1, boardDigestDefaultMessageV1, ReportsBoardDigestEstimateResultV1Schema, ReportsBoardDigestResultV1Schema, type ReportsBoardDigestResultV1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
+import { REPORTS_BOARD_DIGEST_ACTION_ID_V1, boardDigestDefaultMessageV1, ReportsBoardDigestResultV1Schema, type ReportsBoardDigestResultV1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
@@ -16,10 +16,10 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { FieldCardRowsContext, ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
 import { Text } from '@/components/ui/text/Text';
-import { formatCronSentence } from '@/components/workflows/triggers/formatTriggerSummary';
+import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
 import { createDefaultWhen } from '@/components/workflows/triggers/sessionTriggerForm';
 import { ScheduleRows, SendToSelect } from '@/components/workflows/triggers/TriggerPopover';
-import { ScheduledQueryEstimateRow } from '@/components/workflows/triggers/ScheduledQueryEstimateRows';
+import { estimateScheduledBoardDigest, ScheduledQueryEstimateRow } from '@/components/workflows/triggers/ScheduledQueryEstimateRows';
 import { TriggerRunsOnRow } from '@/components/workflows/triggers/TriggerRunsOnRow';
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { formatNotificationSendTo } from '@/components/workflows/triggers/useNotificationSendToChoice';
@@ -30,6 +30,7 @@ import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterA
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { useSettingsSelector } from '@/sync/domains/state/storage';
@@ -104,7 +105,7 @@ function BoardDigestSheet(props: BoardDigestSheetProps & CustomModalInjectedProp
 
 function describeSchedule(record: BoardDigestRecord): string {
     if (record.kind === 'edited') return t('boards.digest.editedTitle');
-    return formatCronSentence(record.value.when.expression) ?? record.value.when.expression;
+    return formatTriggerSummary(record.set.triggers[0]!);
 }
 
 function BoardDigestPicker(props: BoardDigestSheetProps & CustomModalInjectedProps & Readonly<{
@@ -185,7 +186,7 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
     const [value, setValue] = React.useState(() => initialValue(record, props.widgets));
     const [status, setStatus] = React.useState<string | null>(null);
     const [pending, setPending] = React.useState<'save' | 'test' | null>(null);
-    const e2ee = useAccountEncryptionMode() === 'e2ee';
+    const mode = useAccountEncryptionMode();
     const channels = useNotifyMeChannelOptions(true);
     const contentHidden = useSettingsSelector(hidesDigestContent, ['attentionDeliveryPolicyV1']);
     const present = React.useMemo(() => new Set(props.widgets.map(widget => widget.id)), [props.widgets]);
@@ -199,7 +200,7 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
     const machineId = chosen.project?.machineId;
     const showEstimate = props.widgets.some(widget => widget.canEstimate && chosen.widgets.includes(widget.id));
     const accountLifetime = useActiveServerAccountScopeLifetime(showEstimate);
-    const built = React.useMemo(() => buildBoardDigestWrite(boardId, chosen, e2ee), [boardId, chosen, e2ee]);
+    const built = React.useMemo(() => buildBoardDigestWrite(boardId, chosen, mode), [boardId, chosen, mode]);
     const write = built.ready ? built.write : null;
     const blockedReason = built.ready ? undefined : t(MISSING_REASON[built.missing]);
     // The footer's own line says what is missing, above the buttons it holds back; nothing floats over them.
@@ -255,8 +256,15 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
             setStatus(withMissedRecipients(message, result.notReached));
         } catch (error) {
             // A test that reached nobody is refused with the same delivery facts a partly delivered one returns.
-            const delivery = error instanceof WorkflowActionError ? NotificationsNotifyMeResultV1Schema.safeParse(error.rawDetails) : null;
-            setStatus(withMissedRecipients(error instanceof Error ? error.message : t('boards.digest.testFailed'), delivery?.data?.notReached));
+            const failure = error instanceof WorkflowActionError ? error : null;
+            const delivery = failure ? NotificationsNotifyMeResultV1Schema.safeParse(failure.rawDetails) : null;
+            const message = failure?.rawCode === 'notification_delivery_unavailable' || !(error instanceof Error)
+                ? t('boards.digest.testFailed')
+                : error.message;
+            const recovery = failure?.rawCode === 'requester_account_material_unavailable'
+                ? resolveActionExecutionFailureMessage(failure.actionFailure, message, { boardDigestTest: true })
+                : null;
+            setStatus(withMissedRecipients(recovery ?? message, delivery?.data?.notReached));
         } finally {
             setPending(null);
         }
@@ -299,17 +307,13 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
                     accessibilityRole="checkbox" accessibilityChecked={value.attachPdf} showChevron={false}
                     onPress={() => change({ attachPdf: !value.attachPdf })} />
                 <TriggerRunsOnRow testID="board-digest.runs-on" target={value.project} onChange={next => change({ project: next })}
+                    copyOnceScheduleWarning={value.when.kind === 'schedule'}
                     description={t('boards.digest.runsOnDescription')} />
                 {showEstimate ? <ScheduledQueryEstimateRow key={JSON.stringify([machineId, chosen.widgets])}
                     testID="board-digest.query-estimate" accountLifetime={accountLifetime}
-                    estimate={machineId ? async (accountLifetime, signal) => (await callWorkflowAction({
-                        actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1,
-                        input: { boardId, machineId, widgets: chosen.widgets.map(widgetId => ({ widgetId })), pricing: { kind: 'estimate' } },
-                        parseResult: value => ReportsBoardDigestEstimateResultV1Schema.parse(value),
-                        context: { surface: 'ui', authority: 'present_user', externalActionTarget: { kind: 'machine', machineId } },
-                        accountLifetime,
-                        signal,
-                    })).estimate : undefined} /> : null}
+                    estimate={machineId ? (accountLifetime, signal) => estimateScheduledBoardDigest(
+                        { boardId, widgets: chosen.widgets.map(widgetId => ({ widgetId })) }, machineId, accountLifetime, signal,
+                    ) : undefined} /> : null}
             </FieldCardRowsContext.Provider>
             {props.widgets.length > 0 || removed.length > 0 ? <ItemGroup title={t('boards.widgets.group')}>
                 {props.widgets.map(widget => {
@@ -327,7 +331,7 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
                     subtitle={t('boards.digest.removedSubtitle')} leftElement={<SelectionCheckGlyph state="unchecked" />}
                     accessibilityRole="checkbox" accessibilityChecked={false} disabled showChevron={false} />)}
             </ItemGroup> : null}
-            {e2ee ? <FieldCardRowsContext.Provider value>
+            {built.requiresDisclosure ? <FieldCardRowsContext.Provider value>
                 <Item testID="board-digest.disclose" title={t('workflows.bi.digestDisclosure')} subtitle={t('boards.digest.disclosureRequired')}
                     leftElement={<SelectionCheckGlyph state={value.discloseToHome ? 'checked' : 'unchecked'} />}
                     accessibilityRole="checkbox" accessibilityChecked={value.discloseToHome} showChevron={false}

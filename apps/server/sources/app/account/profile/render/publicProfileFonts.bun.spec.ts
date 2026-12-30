@@ -8,6 +8,8 @@ import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 
 import { stagePublicProfileAssets } from "../../../../../scripts/buildPublicProfileRenderer.mjs";
+import { reportPdfScriptFixtures, reportPdfScriptInput } from "../../../reports/reportPdfScriptFixtures";
+import { expectReportPdfScript } from "../../../reports/reportPdfScriptReadback";
 import { PUBLIC_PROFILE_FONT_FILES } from "./publicProfileFonts";
 
 function resolveBunExecutable(): string | null {
@@ -63,4 +65,21 @@ describe("public profile fonts in a Bun-compiled server executable", () => {
         ]);
         expect(result.head).toBe("%PDF-");
     }, 120_000);
+    runtimeIt("shapes report scripts with the staged fonts", async () => {
+        const rendererPath = fileURLToPath(new URL("../../../reports/reportPdfRenderer.ts", import.meta.url));
+        const result = await runCompiledProbe([
+            `import { renderReportPdf } from ${JSON.stringify(rendererPath)};`,
+            `const inputs = ${JSON.stringify(reportPdfScriptFixtures.map(reportPdfScriptInput))};`,
+            "const files = [];",
+            "for (const input of inputs) files.push(Buffer.from((await renderReportPdf(input)).bytes).toString('base64'));",
+            "console.log(JSON.stringify({ files }));",
+        ]);
+        expect(Array.isArray(result.files)).toBe(true);
+        const files = result.files as string[];
+        expect(files).toHaveLength(reportPdfScriptFixtures.length);
+        for (const [index, fixture] of reportPdfScriptFixtures.entries()) {
+            await expectReportPdfScript(new Uint8Array(Buffer.from(files[index]!, "base64")), fixture);
+        }
+    }, 120_000);
+
 });

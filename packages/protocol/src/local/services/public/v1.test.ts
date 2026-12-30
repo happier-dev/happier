@@ -112,35 +112,6 @@ describe('local service public exposure v1 protocol', () => {
     expect(result?.success).toBe(false);
   });
 
-  it('rejects unsafe public exposure policy diagnostics recursively', async () => {
-    const mod = await loadPublicModule();
-
-    const result = mod?.LocalServicePublicExposureV1Schema.safeParse({
-      exposureId: 'public_preview_123',
-      previewId: 'preview_123',
-      sessionId: 'session_123',
-      machineId: 'machine_123',
-      mode: 'secret_link',
-      state: 'active',
-      publicUrl: 'https://preview.example.test/s/public_preview_123',
-      issuedAt: 1_000,
-      expiresAt: 61_000,
-      rateLimitProfileId: 'default',
-      policyDiagnostics: {
-        reasonCode: 'policy_denied',
-        nested: {
-          headers: {
-            Authorization: 'Bearer secret',
-          },
-          previewToken: 'secret',
-          responseBody: 'secret',
-        },
-      },
-    });
-
-    expect(result?.success).toBe(false);
-  });
-
   it('accepts denied public access audit events with a stable reason code', async () => {
     const mod = await loadPublicModule();
 

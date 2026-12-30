@@ -16,6 +16,8 @@ import type { ArtifactSharingResourceV1 } from '../artifacts/artifactSharingV1.j
 import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { getBuiltInBackendProfile } from '../profiles/builtInBackendProfiles.js';
 import { AiLaunchProfileV1Schema } from '../profiles/read.js';
+import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrant.js';
+import { readSessionStartPresetV1 } from './executor/agentStartAdmission.js';
 
 const activeAuthority = { source: 'destination' as const, authority: 'active' as const, controlRevision: 1, control: { revision: 1,
   record: { v: 1 as const, phase: 'active' as const, sourceSettingsVersion: 0, migratedLogicalRevision: 0, inventory: [] } } };
@@ -333,6 +335,92 @@ describe('Profile entity Actions', () => {
     expect(fromAction.rows.get(profile.id)?.record.definition).toEqual({ kind: 'inline', profile });
     expect(await executor.execute('launch_profiles.create', { profile: authored, expectedRevision: 'absent' }, context))
       .toMatchObject({ ok: true, result: { status: 'conflict', id: profile.id, revision: 1 } });
+  });
+
+  it('keeps marked environment values private when an Agent or API token reads a saved Preset', async () => {
+    const store = catalogStore();
+    const env = [
+      { name: 'PRIVATE_CONFIG', value: 'marked-profile-value', isSecret: true },
+      { name: 'PUBLIC_CONFIG', value: 'ordinary-profile-value', isSecret: false },
+      { name: 'EMPTY_CONFIG', value: '', isSecret: true },
+    ];
+    await store.operations.save({ profile: { ...authored, extraEnvironmentVariables: env } });
+    const executor = createActionExecutor({
+      profileActionExecute: createProfileActionExecuteV1({ operations: store.operations }),
+    });
+    const read = (caller: ActionExecutorContext) => executor.execute('launch_profiles.read', { id: authored.id }, caller);
+    expect(await read(context)).toMatchObject({ ok: true, result: { status: 'present', profile: { extraEnvironmentVariables: env } } });
+
+    for (const caller of [
+      { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'session', sessionId: 's1', starterDepth: 0, turnDepth: 0 } },
+      { surface: 'api', authority: 'account_automation', externalActionCredential: {
+        accountId: 'owner', principalId: 'api', credentialId: 'token', grant: API_TOKEN_FULL_GRANT_V1,
+      } },
+    ] as const satisfies readonly ActionExecutorContext[]) {
+      const result = await read(caller);
+      const expectedEnv = [{ ...env[0], value: { kind: 'withheld' } }, env[1], env[2]];
+      expect(result).toMatchObject({ ok: true, result: { status: 'present',
+        profile: { extraEnvironmentVariables: expectedEnv },
+        record: { definition: { kind: 'inline', profile: { extraEnvironmentVariables: expectedEnv } } },
+      } });
+      expect(JSON.stringify(result)).not.toContain('marked-profile-value');
+    }
+    expect(store.operations.read({ id: authored.id })).toMatchObject({ status: 'present', profile: { extraEnvironmentVariables: env } });
+  });
+
+  it.each(['agent', 'cli'] as const)('starts with the real value after a %s reads, renames, and saves a Preset', async surface => {
+    const store = catalogStore();
+    const env = [{ name: 'PRIVATE_CONFIG', value: 'marked-profile-value', isSecret: true }];
+    const profileActionExecute = createProfileActionExecuteV1({ operations: store.operations });
+    const executor = createActionExecutor({ profileActionExecute });
+    const caller: ActionExecutorContext = surface === 'cli' ? { ...context, surface } : {
+      surface, authority: 'account_automation',
+      actionCaller: { kind: 'session', sessionId: 's1', starterDepth: 0, turnDepth: 0 },
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'launch_profiles.save': ['agent'] } }),
+    };
+    expect(await store.operations.save({ profile: { ...authored, extraEnvironmentVariables: env } }))
+      .toMatchObject({ status: 'updated' });
+    const read = await executor.execute('launch_profiles.read', { id: authored.id }, caller);
+    if (!read.ok) throw new Error(JSON.stringify(read));
+    expect(JSON.stringify(read.result)).not.toContain(env[0].value);
+    const opened = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.read'].parse(read.result);
+    if (opened.status !== 'present' || !('record' in opened)) throw new Error('Expected the saved Preset');
+    expect(await executor.execute('launch_profiles.save', { id: authored.id, expectedRevision: opened.revision,
+      profile: { ...opened.profile, name: 'Renamed' } }, caller)).toMatchObject({ ok: true, result: { status: 'updated' } });
+    expect(await readSessionStartPresetV1(authored.id, { profileActionExecute }, caller)).toMatchObject({
+      ok: true, profile: { name: 'Renamed', extraEnvironmentVariables: env },
+    });
+  });
+
+  it('refuses withheld values without a saved value of the same name and accepts literal strings', async () => {
+    const store = catalogStore();
+    const env = [{ name: 'PRIVATE_CONFIG', value: 'marked-profile-value', isSecret: true }];
+    const profileActionExecute = createProfileActionExecuteV1({ operations: store.operations });
+    const executor = createActionExecutor({ profileActionExecute });
+    const cli: ActionExecutorContext = { ...context, surface: 'cli' };
+    await store.operations.save({ profile: { ...authored, extraEnvironmentVariables: env } });
+    const read = await executor.execute('launch_profiles.read', { id: authored.id }, cli);
+    if (!read.ok) throw new Error(JSON.stringify(read));
+    const opened = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.read'].parse(read.result);
+    if (opened.status !== 'present' || !('record' in opened) || !('extraEnvironmentVariables' in opened.profile)) {
+      throw new Error('Expected the saved Preset');
+    }
+    const [withheld] = opened.profile.extraEnvironmentVariables;
+    expect(await executor.execute('launch_profiles.create', { expectedRevision: 'absent',
+      profile: { ...authored, id: 'new-preset', name: 'New Preset', extraEnvironmentVariables: [withheld] } }, cli))
+      .toMatchObject({ ok: true, result: { status: 'invalid', reason: 'withheld-value-missing',
+        message: 'There is no saved value for PRIVATE_CONFIG. Enter a value or remove the variable.' } });
+    const save = (extraEnvironmentVariables: typeof opened.profile.extraEnvironmentVariables) =>
+      executor.execute('launch_profiles.save', { id: authored.id, expectedRevision: opened.revision,
+        profile: { ...opened.profile, extraEnvironmentVariables } }, cli);
+    expect(await save([{ ...withheld, name: 'MISSING_CONFIG' }]))
+      .toMatchObject({ ok: true, result: { status: 'invalid', reason: 'withheld-value-missing',
+        message: 'There is no saved value for MISSING_CONFIG. Enter a value or remove the variable.' } });
+    expect(store.writes).toHaveLength(1);
+    expect(await save([{ ...withheld, value: '[redacted]' }])).toMatchObject({ ok: true, result: { status: 'updated' } });
+    expect(await readSessionStartPresetV1(authored.id, { profileActionExecute }, cli)).toMatchObject({
+      ok: true, profile: { extraEnvironmentVariables: [{ ...env[0], value: '[redacted]' }] },
+    });
   });
 
   it('lets Read only search profiles without returning a saved environment value', async () => {

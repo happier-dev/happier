@@ -36,8 +36,7 @@ function sameCondition(
   b: CollectionConditionRow,
 ): boolean {
   return (
-    a.fieldId === b.fieldId &&
-    a.operator === b.operator &&
+    a.id === b.id &&
     sameStrictJsonValue(a.values as JsonValue, b.values as JsonValue)
   );
 }
@@ -159,22 +158,24 @@ export function useCollectionConditionHeader<Filter, Facts>(
     [bindings, registry, baseFilter],
   );
   // Rows equal to the base are where the list starts, not conditions on it: never tokens.
-  const hiddenFieldIds = React.useMemo(
+  const hiddenRowIds = React.useMemo(
     () => new Set(model.rows.filter((row) => baseModel?.rows.some((base) => sameCondition(base, row)) === true)
-      .map((row) => row.fieldId)),
+      .map((row) => row.id)),
     [baseModel, model.rows],
   );
   const statedFields = input.statedFields;
   const statedFieldIds = React.useMemo(() => statedFields === undefined ? undefined : new Set(statedFields), [statedFields]);
-  const activeCount = model.rows.filter((row) => !hiddenFieldIds.has(row.fieldId) && !statedFieldIds?.has(row.fieldId)).length;
+  const activeCount = model.rows.filter((row) => !hiddenRowIds.has(row.id) && !statedFieldIds?.has(row.fieldId)).length;
 
   const applyEdit = React.useCallback(
     (edit: CollectionConditionEdit) => {
       try {
         if (edit.type === 'remove') {
-          // Removing a condition returns its field to where the list starts (its space's value, or nothing).
+          // A saved set can have separate inclusion and exclusion conditions.
           const row = model.rows.find((candidate) => candidate.id === edit.rowId);
-          const base = row ? baseModel?.rows.find((candidate) => candidate.fieldId === row.fieldId) : undefined;
+          const base = row ? baseModel?.rows.find((candidate) => (
+            candidate.fieldId === row.fieldId && (row.field.kind !== 'set' || candidate.id === row.id)
+          )) : undefined;
           if (row && base && base.operator !== 'unavailable') {
             setFilters(applyCollectionConditionEdit(registry, filters, { type: 'change', rowId: row.id,
               condition: { fieldId: row.fieldId, operator: base.operator, values: base.values } }));
@@ -202,7 +203,7 @@ export function useCollectionConditionHeader<Filter, Facts>(
   );
   const { result, renderValuePicker, addableFieldIds, onSaveAsSpace } = input;
   const filterFor = React.useCallback((labels: CollectionFilter['labels']): CollectionFilter => ({
-    model, labels, onChange: applyEdit, hiddenFieldIds,
+    model, labels, onChange: applyEdit, hiddenRowIds,
     ...(statedFieldIds === undefined ? {} : { statedFieldIds }),
     ...(addableFieldIds === undefined ? {} : { addableFieldIds }),
     ...(renderValuePicker === undefined ? {} : { renderValuePicker }),
@@ -212,16 +213,17 @@ export function useCollectionConditionHeader<Filter, Facts>(
     doneLabel: result?.coverage === 'complete'
       ? t('sessionsList.filterShowCount', { count: result.matchedCount }) : t('sessionsList.filtersDone'),
     testID: `${testIDPrefix}-editor`,
-  }), [activeCount, addableFieldIds, applyEdit, closeEditor, hiddenFieldIds, model, onSaveAsSpace, renderValuePicker,
+  }), [activeCount, addableFieldIds, applyEdit, closeEditor, hiddenRowIds, model, onSaveAsSpace, renderValuePicker,
     result, statedFieldIds, testIDPrefix]);
   // Only what is on: no line at rest (DESIGN.md "One filter pattern").
-  const tokenRow = activeCount > 0
-    ? <ScopedFilterTokens build={filterFor} testIDPrefix={`${testIDPrefix}-filter`} /> : null;
-  const filterButton = (
+  const tokenRow = React.useMemo(() => activeCount > 0
+    ? <ScopedFilterTokens build={filterFor} testIDPrefix={`${testIDPrefix}-filter`} /> : null, [activeCount, filterFor, testIDPrefix]);
+  // Kept while nothing it draws changed, so a page that hands it on doesn't redraw its whole list with every refresh.
+  const filterButton = React.useMemo(() => (
     <ScopedFilterMenu build={filterFor} trigger="funnel" activeCount={activeCount}
       open={menuOpen} onOpenChange={(open) => { if (open) openEditor(); else closeEditor(); }}
       testID={`${testIDPrefix}-filter-open`} />
-  );
+  ), [activeCount, closeEditor, filterFor, menuOpen, openEditor, testIDPrefix]);
   return {
     model,
     tokenRow,

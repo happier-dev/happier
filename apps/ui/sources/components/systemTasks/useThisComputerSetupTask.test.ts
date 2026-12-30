@@ -130,7 +130,8 @@ it.each([false, true])('Settings adopts a Home/checklist setup, including pendin
         removalCommand: null, updateCommand: null, belowSetupFloor: false, missing: false, keepBlockedBy: null,
     } });
     await flushHookEffects();
-    expect(manual.bridge.respond).toHaveBeenCalledWith(taskId, { choice: 'managed' });
+    // Nobody picked an answer here, so the task hears that the question was closed.
+    expect(manual.bridge.respond).toHaveBeenCalledWith(taskId, { choice: null });
     const returned = await renderHook(() => useLocalDaemonControl({ runner: manual.runner }));
     expect(returned.getCurrent().activeTaskSnapshot?.taskId).toBe(taskId);
     // The native task answers a cancel after it was asked for.

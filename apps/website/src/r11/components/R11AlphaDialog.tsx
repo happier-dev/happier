@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { keepDialogFocus } from './keepDialogFocus';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { alphaOAuthRoutes, type AlphaOAuthError } from '../../../worker/alphaOAuth';
-import { UNSUBSCRIBE_PATH, type EmailLinkResult } from '../../../worker/email/links';
+import { CONFIRM_PATH, UNSUBSCRIBE_PATH, type EmailLinkResult } from '../../../worker/email/links';
 import { DISCORD_INVITE_URL } from '../../data/community';
 import { GitHubMark } from './GitHubMark';
 
@@ -45,20 +46,23 @@ const GITHUB_ERROR_COPY: Record<Exclude<GitHubReturn, 'joined'>, string> = {
   unavailable: 'Joining through GitHub isn’t working right now. Try again later, or join by email.',
 };
 
+type EmailLinkStep = 'confirm' | 'unsubscribe';
+
 const EMAIL_LINK_COPY = {
+  confirm: { heading: 'Happier 0.3 Alpha', sub: 'Confirm that you want to receive Happier Alpha emails.' },
   unsubscribe: { heading: 'Leave the Alpha list?', sub: 'We’ll stop sending Happier 0.3 Alpha emails to this address. You can join again any time.' },
   confirmed: { heading: 'Email confirmed.', sub: 'You’re on the Happier Alpha email list.' },
   unsubscribed: { heading: 'Unsubscribed.', sub: 'You’ll no longer receive Happier Alpha emails.' },
   expired: { heading: 'Confirmation link expired.', sub: 'Enter your email below to get a new link.' },
   invalid: { heading: 'This email link is invalid.', sub: 'If you’re signing up, enter your email below to get a new link.' },
   unavailable: { heading: 'Email links are unavailable.', sub: 'Try opening the link from your inbox again later.' },
-} satisfies Record<EmailLinkResult | 'unsubscribe', { heading: string; sub: string }>;
+} satisfies Record<EmailLinkResult | EmailLinkStep, { heading: string; sub: string }>;
 
 export type AlphaReturn =
   | { source: 'discord'; state: DiscordReturn }
   | { source: 'github'; state: GitHubReturn }
   | { source: 'email'; state: EmailLinkResult }
-  | { source: 'email'; state: 'unsubscribe'; token: string };
+  | { source: 'email'; state: EmailLinkStep; token: string };
 
 type EmailState =
   | { kind: 'idle' }
@@ -94,22 +98,24 @@ async function postAlphaEmail(
   return { kind: 'error', error: 'unavailable' };
 }
 
-// The dialog's unsubscribe button sends the same RFC 8058 one-click form a mail provider does.
-async function postUnsubscribe(token: string): Promise<EmailLinkResult | 'offline'> {
+async function postEmailLink(step: EmailLinkStep, token: string): Promise<EmailLinkResult | 'offline'> {
+  const confirm = step === 'confirm';
+  const path = confirm ? CONFIRM_PATH : UNSUBSCRIBE_PATH;
   try {
-    const response = await fetch(`${UNSUBSCRIBE_PATH}?t=${encodeURIComponent(token)}`, {
+    const response = await fetch(`${path}?t=${encodeURIComponent(token)}`, {
       method: 'POST',
-      body: new URLSearchParams({ 'List-Unsubscribe': 'One-Click' }),
+      // Unsubscribe uses the same RFC 8058 form as mail providers.
+      body: confirm ? undefined : new URLSearchParams({ 'List-Unsubscribe': 'One-Click' }),
     });
-    if (response.ok) return 'unsubscribed';
+    if (response.ok) return confirm ? 'confirmed' : 'unsubscribed';
+    if (response.status === 410) return 'expired';
     return response.status === 400 ? 'invalid' : 'unavailable';
   } catch {
     return 'offline';
   }
 }
 
-// Consume the callback result once and keep any unrelated query parameters.
-// The unsubscribe step's token leaves the address bar with it.
+// Consume the callback result and its token once, preserving unrelated query parameters.
 export function takeAlphaReturn(): AlphaReturn | null {
   const url = new URL(window.location.href);
   const raw = url.searchParams.get('alpha');
@@ -117,7 +123,7 @@ export function takeAlphaReturn(): AlphaReturn | null {
   if (!match) return null;
   const [, source, result] = match;
   url.searchParams.delete('alpha');
-  const token = source === 'email' && result === 'unsubscribe' ? url.searchParams.get('t') : null;
+  const token = source === 'email' && (result === 'confirm' || result === 'unsubscribe') ? url.searchParams.get('t') : null;
   if (token !== null) url.searchParams.delete('t');
   if (url.hash === '#alpha') url.hash = '';
   window.history.replaceState(
@@ -126,7 +132,7 @@ export function takeAlphaReturn(): AlphaReturn | null {
     `${url.pathname}${url.search}${url.hash}`,
   );
   if (source === 'email') {
-    if (result === 'unsubscribe') return token ? { source, state: 'unsubscribe', token } : { source, state: 'invalid' };
+    if (result === 'confirm' || result === 'unsubscribe') return token ? { source, state: result, token } : { source, state: 'invalid' };
     const state = Object.hasOwn(EMAIL_LINK_COPY, result) ? result as EmailLinkResult : 'invalid';
     return { source, state };
   }
@@ -168,9 +174,6 @@ const CLOSE_SVG = (
   </svg>
 );
 
-const FOCUSABLE =
-  'a[href], button:not([disabled]), input:not([disabled]):not([tabindex="-1"])';
-
 export type R11AlphaDialogProps = {
   result: AlphaReturn | null;
   downloadLink: { href: string; hrefLang?: string };
@@ -184,19 +187,20 @@ export function R11AlphaDialog({
 }: R11AlphaDialogProps) {
   const [email, setEmail] = useState('');
   const [emailState, setEmailState] = useState<EmailState>({ kind: 'idle' });
-  // An email link's result. The unsubscribe step replaces it with the Worker's answer.
+  // An email link starts at a confirmation step or shows the Worker's answer.
   const [emailLink, setEmailLink] = useState(result?.source === 'email' ? result.state : null);
-  const [unsubscribe, setUnsubscribe] = useState<'idle' | 'sending' | 'offline'>('idle');
+  const [linkSubmit, setLinkSubmit] = useState<'idle' | 'sending' | 'offline'>('idle');
   const dialogRef = useRef<HTMLDivElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
   const honeypotRef = useRef<HTMLInputElement>(null);
 
   const sent = emailState.kind === 'sent' ? emailState.email : null;
   const discord = result?.source === 'discord' ? result.state : null;
   const github = result?.source === 'github' ? result.state : null;
-  const unsubscribeToken = result?.source === 'email' && result.state === 'unsubscribe' ? result.token : null;
-  const confirmingUnsubscribe = emailLink === 'unsubscribe';
-  const emailDone = emailLink === 'confirmed' || emailLink === 'unsubscribed' || confirmingUnsubscribe;
+  const emailLinkStep = emailLink === 'confirm' || emailLink === 'unsubscribe' ? emailLink : null;
+  const emailLinkToken = result?.source === 'email' && 'token' in result ? result.token : null;
+  const emailDone = emailLink === 'confirmed' || emailLink === 'unsubscribed';
   const emailLinkCopy = emailLink && !sent ? EMAIL_LINK_COPY[emailLink] : null;
   const discordJoined = discord === 'joined';
   const githubJoined = github === 'joined';
@@ -206,42 +210,18 @@ export function R11AlphaDialog({
   const sending = emailState.kind === 'sending';
 
   // Focus moves into the dialog on open, stays inside while it is open, and returns to the trigger on close.
-  useEffect(() => {
-    const opener = document.activeElement as HTMLElement | null;
+  useLayoutEffect(() => {
     const dialog = dialogRef.current;
     const focusTarget = githubJoined
       ? '#wl-title'
-      : discordJoined || confirmingUnsubscribe
+      : discordJoined || emailLinkStep
         ? '.wl-primary'
         : githubError
           ? '.wl-github'
           : discordError
             ? '.wl-discord'
-            : 'input[type="email"]';
-    dialog?.querySelector<HTMLElement>(focusTarget)?.focus();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Tab' || !dialog) return;
-      const items = [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)];
-      if (!items.length) return;
-      const first = items[0];
-      const last = items[items.length - 1];
-      if (
-        e.shiftKey &&
-        (document.activeElement === first ||
-          !dialog.contains(document.activeElement))
-      ) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault();
-        first.focus();
-      }
-    };
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('keydown', onKey);
-      opener?.focus?.();
-    };
+            : emailDone ? '.wl-close' : 'input[type="email"]';
+    if (dialog) return keepDialogFocus(dialog, focusTarget);
     // Runs once per opening; the initial target depends only on how the dialog was opened.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -263,17 +243,18 @@ export function R11AlphaDialog({
     if (next.kind === 'sent') headingRef.current?.focus();
   };
 
-  const confirmUnsubscribe = async () => {
-    if (!unsubscribeToken || unsubscribe === 'sending') return;
-    setUnsubscribe('sending');
-    const next = await postUnsubscribe(unsubscribeToken);
+  const submitEmailLink = async () => {
+    if (!emailLinkStep || !emailLinkToken || linkSubmit === 'sending') return;
+    setLinkSubmit('sending');
+    const next = await postEmailLink(emailLinkStep, emailLinkToken);
     if (next === 'offline') {
-      setUnsubscribe('offline');
+      setLinkSubmit('offline');
       return;
     }
-    setUnsubscribe('idle');
+    setLinkSubmit('idle');
     setEmailLink(next);
-    headingRef.current?.focus();
+    if (next === 'confirmed' || next === 'unsubscribed') closeRef.current?.focus();
+    else headingRef.current?.focus();
   };
 
   const heading = githubJoined
@@ -402,6 +383,7 @@ export function R11AlphaDialog({
           <button
             type="button"
             className="wl-close"
+            ref={closeRef}
             aria-label="Close"
             onClick={onClose}
           >
@@ -418,10 +400,10 @@ export function R11AlphaDialog({
           </p>
         </div>
 
-        {confirmingUnsubscribe ? (
+        {emailLinkStep ? (
           <div className="wl-acts">
-            <div className="wl-path" aria-busy={unsubscribe === 'sending'}>
-              {unsubscribe === 'offline' ? (
+            <div className="wl-path" aria-busy={linkSubmit === 'sending'}>
+              {linkSubmit === 'offline' ? (
                 <p className="wl-err" role="alert">
                   {EMAIL_ERROR_COPY.offline}
                 </p>
@@ -429,14 +411,15 @@ export function R11AlphaDialog({
               <button
                 type="button"
                 className="btn btn--solid wl-primary"
-                disabled={unsubscribe === 'sending'}
-                onClick={confirmUnsubscribe}
+                disabled={linkSubmit === 'sending'}
+                onClick={submitEmailLink}
               >
-                {/* Both labels share one cell so the button keeps its width while sending. */}
-                <span className="wl-swap">
-                  <span aria-hidden={unsubscribe === 'sending'}>Unsubscribe</span>
-                  <span aria-hidden={unsubscribe !== 'sending'}>Unsubscribing…</span>
-                </span>
+                {emailLinkStep === 'confirm' ? 'Confirm email' : (
+                  <span className="wl-swap">
+                    <span aria-hidden={linkSubmit === 'sending'}>Unsubscribe</span>
+                    <span aria-hidden={linkSubmit !== 'sending'}>Unsubscribing…</span>
+                  </span>
+                )}
               </button>
             </div>
           </div>

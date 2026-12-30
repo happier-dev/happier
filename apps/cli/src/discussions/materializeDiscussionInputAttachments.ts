@@ -17,11 +17,14 @@ export type DiscussionAttachmentDispatchResult = Readonly<{
 }> | null;
 
 export class DiscussionAttachmentPreparationError extends Error {
-  readonly code = 'discussion_attachment_preparation_unavailable';
-  readonly retryable = true;
-  constructor() {
-    super('Discussion attachment context is unavailable for the target Session');
+  readonly retryable: boolean;
+
+  constructor(readonly code: 'discussion_attachment_preparation_unavailable' | 'discussion_attachment_removed' = 'discussion_attachment_preparation_unavailable') {
+    super(code === 'discussion_attachment_removed'
+      ? 'An attachment was removed from the Discussion'
+      : 'Discussion attachment context is unavailable for the target Session');
     this.name = 'DiscussionAttachmentPreparationError';
+    this.retryable = code !== 'discussion_attachment_removed';
   }
 }
 
@@ -53,14 +56,12 @@ export async function materializeDiscussionInputAttachments(input: Readonly<{
       const read = DiscussionAttachmentReadResultV1Schema.safeParse(await input.discussion.readOpenedAttachment({
         discussionId: addressing.discussionId, messageId, reference, key, throughSeq: addressing.throughSeq, signal }));
       if (!read.success || read.data.blobId !== reference.blobId) throw unavailable();
-      if ('removedByAccountId' in read.data) throw new Error('discussion_attachment_removed');
+      if ('removedByAccountId' in read.data) throw new DiscussionAttachmentPreparationError('discussion_attachment_removed');
       if (read.data.mime !== reference.mime
         || read.data.sizeBytes !== reference.sizeBytes || read.data.sha256 !== reference.sha256) throw unavailable();
       return decodeBase64(read.data.bytesBase64);
     },
   });
   signal.throwIfAborted();
-  const current = await input.discussion.readAttachmentContext({ discussionId: addressing.discussionId, signal });
-  if (current.mode !== key.mode || current.dataEncryptionKey !== key.dataEncryptionKey) throw unavailable();
   return projected;
 }

@@ -12,6 +12,7 @@ import { observeNativeUserManagerGroups } from './nativeUserManager.js';
 import { activateNativeFile, removeNativeFile, assertProtectedNativeTarget, inspectNativeAncestors as inspectAncestors,
     inspectNativePath as inspectPath, nativeFileFacts as facts, nativeFileDigest as hash,
     isMissingNativeFile as isMissing, type NativeFileState as FileState } from './nativeFileSafety.js';
+import { caddyInitialConfigStepId, nativeCaddyProfile } from './caddyDeclarations.js';
 import { createNativeFirewallBackend } from './nativeFirewall.js';
 import { probeNativeSshFile, validateNativeSshFile } from './nativeSshFile.js';
 import { createNativeSecurityTargetFactsReader } from './nativeSecurityTargetFacts.js';
@@ -24,6 +25,9 @@ export type MachineSetupSecretGrantMaterial = Readonly<{
     assertCurrent(): Promise<void>;
     dispose(): void;
 }>;
+// Exact first file written by the previous bundled Caddy Software recipe.
+const previousCaddySoftwareSeedDigest = hash('# Apps add their sites here when you deploy them.\n');
+
 type FileStep = Extract<MachineRecipeStepV1, { kind: 'file' }>;
 type DirectoryStep = Extract<MachineRecipeStepV1, { kind: 'directory' }>;
 type RailpackArchiveStep = Extract<MachineRecipeStepV1, { kind: 'railpackArchive' }>;
@@ -134,9 +138,9 @@ export function createMachineSetupNativeBackend(options: Readonly<{
     }>;
 }> = {}): MachineSetupBackend {
     const invocationFiles = new Map<string, Uint8Array>();
-    const run = (executable: string, args: readonly string[], env?: Readonly<Record<string, string>>, inputBytes?: Uint8Array, discardOutput?: boolean) => {
-        options.signal?.throwIfAborted();
-        return (options.run ?? runMachineSetupNativeCommand)({ executable, args, ...(env ? { env } : {}), ...(inputBytes ? { inputBytes } : {}), ...(discardOutput ? { discardOutput } : {}), ...(options.signal ? { signal: options.signal } : {}) }).then(result => {
+    const run = (executable: string, args: readonly string[], env?: Readonly<Record<string, string>>, inputBytes?: Uint8Array, discardOutput?: boolean, signal = options.signal) => {
+        signal?.throwIfAborted();
+        return (options.run ?? runMachineSetupNativeCommand)({ executable, args, ...(env ? { env } : {}), ...(inputBytes ? { inputBytes } : {}), ...(discardOutput ? { discardOutput } : {}), ...(signal ? { signal } : {}) }).then(result => {
             if (result.errorCode === 'EACCES' || result.errorCode === 'EPERM') throw new MachineSetupEffectError('needs_admin_to_check');
             return result;
         });
@@ -150,9 +154,9 @@ export function createMachineSetupNativeBackend(options: Readonly<{
     const localAccountFiles = options.localAccountFiles !== undefined
         ? options.localAccountFiles
         : (options.run === undefined && effectivePlatform === 'linux' ? defaultLocalAccountFilesReader : null);
-    const system = createNativeSystemBackend(run, daemonRun, effectivePlatform, localAccountFiles);
-    const inspectCommand = async (step: Extract<MachineRecipeStepV1, { kind: 'command' }>): Promise<MachineSetupStepObservationV1> => {
-        if (!('kind' in step.check)) return system.observe(step);
+    const system = createNativeSystemBackend(run, daemonRun, effectivePlatform, localAccountFiles, options.signal);
+    const inspectCommand = async (step: Extract<MachineRecipeStepV1, { kind: 'command' }>, phase?: 'verify'): Promise<MachineSetupStepObservationV1> => {
+        if (!('kind' in step.check)) return system.observe(step, phase);
         switch (step.check.kind) {
             case 'userManagerGroups': return observeNativeUserManagerGroups(step.id, step.check.username, run);
             case 'kernel': return observeNativeBinfmt({ id: step.id, ...step.check }, run);
@@ -273,7 +277,9 @@ export function createMachineSetupNativeBackend(options: Readonly<{
         const bytes = desiredBytes(step, state);
         const equalContent = state.kind === 'file' && (state.digest === hash(bytes) || equivalentContent?.(state.bytes!, Buffer.from(bytes)) === true);
         const known = state.kind === 'absent' || equalContent || step.content?.kind === 'jsonMerge'
-            || step.content?.kind === 'iniKeys' || state.digest === step.expectedContentDigest;
+            || step.content?.kind === 'iniKeys' || state.digest === step.expectedContentDigest
+            || (step.id === caddyInitialConfigStepId && state.digest === previousCaddySoftwareSeedDigest
+                && (bytes === nativeCaddyProfile.initialConfig('private') || bytes === nativeCaddyProfile.initialConfig('public')));
         if (!known) return { stepId: step.id, status: 'unavailable', reason: 'foreign_effect_conflict', facts: facts(state) };
         const matched = state.kind === 'file' && equalContent && state.uid === owner.uid && state.gid === owner.gid && state.mode === step.mode;
         if (matched && step.probe?.kind === 'sshd') {
@@ -319,7 +325,7 @@ export function createMachineSetupNativeBackend(options: Readonly<{
             }
             if (failed) throw new MachineSetupEffectError('native_effect_failed');
         },
-        async observe(step) {
+        async observe(step, phase) {
             try {
                 options.signal?.throwIfAborted();
                 if (step.kind === 'kernel') return await observeNativeBinfmt(step, run);
@@ -339,7 +345,7 @@ export function createMachineSetupNativeBackend(options: Readonly<{
                 if (step.kind === 'cloudflaredArchive') return options.cloudflaredArchive
                     ? await options.cloudflaredArchive.observe(step)
                     : { stepId: step.id, status: 'unsupported', reason: 'required_fact_unavailable', facts: { requiredFact: 'cloudflared_daemon_install' } };
-                if (step.kind === 'command') return await inspectCommand(step);
+                if (step.kind === 'command') return await inspectCommand(step, phase);
                 if (step.kind === 'workspaceAccess' || step.kind === 'pathTraversal') return await workspace.observe(step);
                 if (step.kind === 'file') return await inspectFile(step);
                 if (step.kind === 'packageSource') return await sources.observe(step);

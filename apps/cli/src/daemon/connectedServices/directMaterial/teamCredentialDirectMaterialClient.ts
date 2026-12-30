@@ -1,4 +1,5 @@
 import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { StoredCredentials } from '@/persistence';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -25,19 +26,26 @@ export type TeamCredentialDirectMaterialClient = TeamCredentialDirectMaterialOpe
 /** Authenticated HTTP adapter for the one canonical recipient opener. */
 export function createHttpTeamCredentialDirectMaterialClient(params: Readonly<{
   token: string;
-  teamId?: string;
+  teamId?: string | null;
   serverUrl?: string;
-  resolvePlatformOperationRequestHeaders?: Parameters<typeof fetchTeamCredentialDirectMaterial>[0]['resolvePlatformOperationRequestHeaders'];
+  resolvePlatformOperationRequestHeaders?: TeamCredentialOperationRequestHeaders;
+  resolveSessionRequestHeaders?: TeamCredentialOperationRequestHeaders;
   readRecipientEncryptionMaterial(signal?: AbortSignal, format?: TeamCredentialDirectMaterialStoredV1['t']): Promise<TeamCredentialDirectMaterialRecipientEncryption>;
 }>): TeamCredentialDirectMaterialClient {
   return createTeamCredentialDirectMaterialClient<DaemonOpenOptions>({
     readRecipientEncryptionMaterial: params.readRecipientEncryptionMaterial,
     async fetchCurrent(input) {
-      const teamId = input.teamId ?? params.teamId;
-      if (!teamId) return { ok: false, reason: 'access_removed' };
+      const teamId = input.teamId === undefined ? params.teamId : input.teamId;
+      if (teamId === undefined) {
+        throw new PluginError({
+          code: 'plugin_connected_account_direct_team_route_missing',
+          message: 'The Team route for this shared Connected Account is missing',
+        });
+      }
       try {
         const result = await fetchTeamCredentialDirectMaterial({
           token: params.token,
+          resolveSessionRequestHeaders: params.resolveSessionRequestHeaders,
           resolvePlatformOperationRequestHeaders: input.resolvePlatformOperationRequestHeaders ?? params.resolvePlatformOperationRequestHeaders,
           teamId,
           resourceId: input.resourceId,
@@ -45,7 +53,8 @@ export function createHttpTeamCredentialDirectMaterialClient(params: Readonly<{
             consumer: input.consumer,
             resourceId: input.resourceId,
             ...('disclosedMember' in input
-              ? { slot: input.slot, disclosedMember: input.disclosedMember }
+              ? { slot: input.slot, disclosedMember: input.disclosedMember,
+                  ...(input.requesterRunStart ? { requesterRunStart: input.requesterRunStart } : {}) }
               : { slot: input.slot, sourceMemberKey: input.sourceMemberKey }),
           },
           ...(params.serverUrl ? { serverUrl: params.serverUrl } : {}),
@@ -79,12 +88,14 @@ export function createHttpTeamCredentialDirectMaterialClient(params: Readonly<{
 export function createRequesterTeamCredentialDirectMaterialClient(input: Readonly<{
   credentials: StoredCredentials;
   serverHttpBaseUrl: string;
-  resolvePlatformOperationRequestHeaders?: Parameters<typeof fetchTeamCredentialDirectMaterial>[0]['resolvePlatformOperationRequestHeaders'];
+  resolvePlatformOperationRequestHeaders?: TeamCredentialOperationRequestHeaders;
+  resolveSessionRequestHeaders?: TeamCredentialOperationRequestHeaders;
   readAccountEncryptionMode(signal?: AbortSignal): Promise<ConnectedServiceAccountEncryptionMode>;
 }>): TeamCredentialDirectMaterialClient {
   return createHttpTeamCredentialDirectMaterialClient({ token: input.credentials.token,
     get serverUrl() { return input.serverHttpBaseUrl; },
     resolvePlatformOperationRequestHeaders: input.resolvePlatformOperationRequestHeaders,
+    resolveSessionRequestHeaders: input.resolveSessionRequestHeaders,
     readRecipientEncryptionMaterial: async (signal, format) => {
       const mode = await input.readAccountEncryptionMode(signal);
       if (mode === 'plain') return { mode: 'plain' };

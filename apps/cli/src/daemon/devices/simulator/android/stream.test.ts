@@ -115,7 +115,6 @@ describe('Android scrcpy raw H.264 stream parsing', () => {
             type: chunk.type,
             keyframe: chunk.keyframe,
         }))).toEqual([
-            { type: 'description', keyframe: true },
             { type: 'keyframe', keyframe: true },
         ]);
         expect([...result.chunks[0]!.payload]).toEqual([
@@ -125,9 +124,30 @@ describe('Android scrcpy raw H.264 stream parsing', () => {
                 0xe1, 0x00, 0x04, 0x67, 0x64, 0x00, 0x1f,
                 0x01, 0x00, 0x03, 0x68, 0xeb, 0xec,
             )),
-        ]);
-        expect([...result.chunks[1]!.payload]).toEqual([
             ...avccEnvelope(0x02, bytes(...lengthPrefixedNal(0x65, 0x80, 0x84))),
+        ]);
+    });
+
+    it('makes the latest buffered IDR decodable after earlier payloads are discarded', async () => {
+        const { createAndroidScrcpyAvccConverter } = await import('./stream');
+        const result = createAndroidScrcpyAvccConverter({ maxBufferedBytes: 256 }).push(bytes(
+            ...startCode4(), 0x67, 0x64, 0x00, 0x1f,
+            ...startCode3(), 0x68, 0xeb, 0xec,
+            ...startCode3(), 0x65, 0x80, 0x84,
+            ...startCode3(), 0x65, 0x80, 0x85,
+            ...startCode3(), 0x41, 0x80, 0x9a,
+            ...startCode3(), 0x41, 0x80, 0x9b,
+        ));
+        const retained = result.chunks.findLast(chunk => chunk.keyframe);
+
+        expect(retained?.type).toBe('keyframe');
+        expect([...retained!.payload]).toEqual([
+            ...avccEnvelope(0x01, bytes(
+                0x01, 0x64, 0x00, 0x1f, 0xff,
+                0xe1, 0x00, 0x04, 0x67, 0x64, 0x00, 0x1f,
+                0x01, 0x00, 0x03, 0x68, 0xeb, 0xec,
+            )),
+            ...avccEnvelope(0x02, bytes(...lengthPrefixedNal(0x65, 0x80, 0x85))),
         ]);
     });
 
@@ -160,10 +180,9 @@ describe('Android scrcpy raw H.264 stream parsing', () => {
             type: chunk.type,
             keyframe: chunk.keyframe,
         }))).toEqual([
-            { type: 'description', keyframe: true },
             { type: 'keyframe', keyframe: true },
         ]);
-        expect([...flushed.chunks[1]!.payload]).toEqual([
+        expect([...flushed.chunks[0]!.payload.slice(23)]).toEqual([
             ...avccEnvelope(0x02, bytes(...lengthPrefixedNal(0x65, 0x80, 0x84))),
         ]);
     });
@@ -188,10 +207,9 @@ describe('Android scrcpy raw H.264 stream parsing', () => {
             type: chunk.type,
             keyframe: chunk.keyframe,
         }))).toEqual([
-            { type: 'description', keyframe: true },
             { type: 'keyframe', keyframe: true },
         ]);
-        expect([...result.chunks[1]!.payload]).toEqual([
+        expect([...result.chunks[0]!.payload.slice(23)]).toEqual([
             ...avccEnvelope(0x02, bytes(
                 ...lengthPrefixedNal(0x65, 0x80, 0x84),
                 ...lengthPrefixedNal(0x65, 0x40, 0x44),
@@ -220,11 +238,10 @@ describe('Android scrcpy raw H.264 stream parsing', () => {
             type: chunk.type,
             keyframe: chunk.keyframe,
         }))).toEqual([
-            { type: 'description', keyframe: true },
             { type: 'keyframe', keyframe: true },
             { type: 'delta', keyframe: false },
         ]);
-        expect([...result.chunks[2]!.payload]).toEqual([
+        expect([...result.chunks[1]!.payload]).toEqual([
             ...avccEnvelope(0x03, bytes(
                 ...lengthPrefixedNal(0x41, 0x80, 0x9a),
                 ...lengthPrefixedNal(0x41, 0x40, 0x4a),
@@ -251,12 +268,10 @@ describe('Android scrcpy raw H.264 stream parsing', () => {
         ));
 
         expect(result.chunks.map((chunk) => chunk.type)).toEqual([
-            'description',
             'keyframe',
-            'description',
             'keyframe',
         ]);
-        expect([...result.chunks[2]!.payload]).toEqual([
+        expect([...result.chunks[1]!.payload.slice(0, 23)]).toEqual([
             ...avccEnvelope(0x01, bytes(
                 0x01, 0x42, 0x80, 0x20,
                 0xff,
@@ -401,8 +416,8 @@ describe('Android scrcpy raw H.264 stream parsing', () => {
             Object.defineProperty(Array.prototype, 'push', pushDescriptor);
         }
         // Both IDR slices grouped into one keyframe access unit (bigIdr2 had first_mb_in_slice > 0).
-        expect(converted.chunks.map((c) => c.type)).toEqual(['description', 'keyframe']);
-        expect(converted.chunks[1]!.payload.byteLength).toBe(5 + (4 + bigIdr1.length) + (4 + bigIdr2.length));
+        expect(converted.chunks.map((c) => c.type)).toEqual(['keyframe']);
+        expect(converted.chunks[0]!.payload.byteLength).toBe(23 + 5 + (4 + bigIdr1.length) + (4 + bigIdr2.length));
         // Old code pushed every byte of both 64 KiB slices (> 130,000 pushes); fixed code does O(1) pushes.
         expect(arrayPushCount).toBeLessThan(64);
     });

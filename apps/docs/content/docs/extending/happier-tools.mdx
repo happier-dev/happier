@@ -72,6 +72,17 @@ In 0.3 development builds, an Agent with Happier Tools enabled can call
 work can continue. Use `continue` with an assumption when work can proceed.
 Supply the request ID when withdrawing a question that is no longer needed.
 
+To illustrate a question, first publish an image or a self-contained HTML file
+with `artifact.publish_from_file`. Give a choice or question a `picture`, or put
+the HTML Artifact in the question's `page`. Set `artifactId`, the published
+`revision.bodyVersion` as `bodyVersion`, and a one-line `description` on each
+reference. The question shows that description if the revision is unavailable. Keep the question prompt and every choice label so the question can
+be read aloud or answered in text.
+
+A page can call `await window.happier.proposeAnswer({ values, freeText, note })`
+to propose an answer using choice IDs in `values`. Supply only the fields you
+want to propose. The person reviews and sends the answer from Happier.
+
 ## Native MCP vs shell bridge
 
 Different providers accept tools in different ways.
@@ -342,7 +353,7 @@ happier tools call --session-id <session-id> --source happier --tool <tool-name>
 
 Use `list` when you want to inspect the current built-in and custom tool surface.
 
-Use `call` when you want to invoke one built-in Happier tool or one configured custom MCP tool directly.
+Use `call` when you want to invoke one built-in Happier tool or one configured custom MCP tool directly. If a custom MCP tool reports an error, the CLI prints the full tool response and exits with status 1. With `--json`, `data.isError` is `true` and `data.output` contains that response.
 
 ## Common workflows
 

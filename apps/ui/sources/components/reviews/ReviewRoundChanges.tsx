@@ -11,16 +11,17 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 
 import { ReviewChangesHost } from './ReviewChangesHost';
+import { ReviewCommentReadControls } from './ReviewCommentReadControls';
 import { ReviewReadFailure } from './ReviewReadFailure';
 import { filterReviewChangesComments } from './detail/reviewChangesComments';
 import { useReviewDetail } from './useReviewDetail';
 
 /**
- * One saved Review round's changes outside its Review page (a pull request's Review tab): the same changes owner the
+ * One saved Review round's changes outside its Review page (a pull request's Review tab, a Review's own entry): the same changes owner the
  * Review page's Changes tab mounts, opening on the saved walkthrough. A finding opens on its Review page.
  */
 export function ReviewRoundChanges(
-  props: Readonly<{ reviewId: string; roundOrdinal: number; observedHead?: string; serverId: string }>,
+  props: Readonly<{ reviewId: string; roundOrdinal?: number; observedHead?: string; serverId: string }>,
 ): React.ReactElement {
   const { binding, resolution } = useServerCredentialAccountScopeBinding(props.serverId);
   const scope = binding?.scope ?? null;
@@ -32,13 +33,15 @@ export function ReviewRoundChanges(
   });
   const record = detail.data?.record ?? null;
   const rounds = record?.rounds;
-  const { observedHead, roundOrdinal: admittedOrdinal } = props;
+  const { observedHead } = props;
+  // Without an admitted round, the Review's current one: the last, as its own page opens.
+  const admittedOrdinal = props.roundOrdinal ?? rounds?.at(-1)?.ordinal ?? 1;
   const round = React.useMemo(() => {
     if (!rounds) return undefined;
     const observedRound = observedHead ? selectReviewPublicationRoundV1(rounds, admittedOrdinal, observedHead) : undefined;
     return observedRound ?? selectReviewPublicationRoundV1(rounds, admittedOrdinal) ?? rounds.find((item) => item.ordinal === admittedOrdinal);
   }, [rounds, admittedOrdinal, observedHead]);
-  const roundOrdinal = round?.ordinal ?? props.roundOrdinal;
+  const roundOrdinal = round?.ordinal ?? admittedOrdinal;
   const comments = useReviewComments({
     scope,
     reviewId: record?.reviewId ?? null,
@@ -84,16 +87,21 @@ export function ReviewRoundChanges(
     return <SurfaceStateCard kind="empty" size="line" title={t('artifacts.notFound')} />;
   }
   return (
-    <ReviewChangesHost
-      reviewId={record.reviewId}
-      roundOrdinal={roundOrdinal}
-      scope={scope}
-      capture={round?.comparisonCapture ?? null}
-      comments={roundComments}
-      view={view}
-      onSelectView={setView}
-      onOpenComment={openComment}
-      active={presented}
-    />
+    <>
+      <ReviewCommentReadControls comments={comments} retryTestID="review-round-changes:comments-retry"
+        moreTestID="review-round-changes:comments-more" />
+      <ReviewChangesHost
+        reviewId={record.reviewId}
+        roundOrdinal={roundOrdinal}
+        scope={scope}
+        capture={round?.comparisonCapture ?? null}
+        comments={roundComments}
+        view={view}
+        onSelectView={setView}
+        onOpenComment={openComment}
+        active={presented}
+        contained
+      />
+    </>
   );
 }

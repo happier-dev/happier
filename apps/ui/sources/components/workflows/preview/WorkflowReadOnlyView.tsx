@@ -5,15 +5,15 @@ import { createPortal } from 'react-dom';
 import type { ArtifactReadOnlyPageV1 } from '@happier-dev/plugin-sdk/ui';
 import { projectPortableWorkflowDefinitionV1 } from '@happier-dev/protocol/registries/registryWorkflowPublicationV1';
 import type { WorkflowDocumentV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
-import type { WorkflowBlock, WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import type { IconName } from '@/components/ui/icons/Icon';
-import { readIconSvgCssUrl } from '@/components/ui/icons/iconSvgMarkup';
+import { useIconSvgCssUrlReader } from '@/components/ui/icons/iconSvgMarkup';
 import { t } from '@/text';
 
 import { ReadOnlyWorkflowMap } from '../flow/readOnlyWorkflowMapBrowser';
 import { projectWorkflowFlow } from '../flow/workflowFlowProjection';
-import { WORKFLOW_BLOCK_KIND_GLYPH } from '../presentation/workflowBlockKindGlyph';
+import { WORKFLOW_BLOCK_KIND_GLYPH, workflowBlockGlyph } from '../presentation/workflowBlockKindGlyph';
 import { formatWorkflowSummaryStepName } from '../presentation/workflowSummaryLine';
 import { projectWorkflowSentenceEndLines, projectWorkflowSentenceLines, type WorkflowSentencePart } from '../sentence/workflowSentenceLines';
 import {
@@ -30,24 +30,36 @@ type ViewMode = 'map' | 'list' | 'sentence';
 const SIDE_BY_SIDE_MIN_PX = 720;
 
 function Glyph(props: Readonly<{ name: IconName }>) {
+    const readIconSvgCssUrl = useIconSvgCssUrlReader([props.name]);
     const url = readIconSvgCssUrl(props.name);
     return url === null ? null : <span className="wfv-glyph" aria-hidden="true" style={{ WebkitMaskImage: url, maskImage: url }} />;
 }
 
-function blockGlyph(kind: string): IconName | null {
-    return Object.hasOwn(WORKFLOW_BLOCK_KIND_GLYPH, kind) ? WORKFLOW_BLOCK_KIND_GLYPH[kind as WorkflowBlock['kind']] : null;
-}
-
-function useCopy(text: () => string): Readonly<{ copied: boolean; copy: () => void }> {
-    const [copied, setCopied] = React.useState(false);
-    return { copied, copy: () => { void navigator.clipboard.writeText(text()).then(() => setCopied(true), () => setCopied(false)); } };
+function useCopy(text: () => string) {
+    const [status, setStatus] = React.useState<'idle' | 'copied' | 'failed'>('idle');
+    const copy = async () => {
+        try {
+            await navigator.clipboard.writeText(text());
+            setStatus('copied');
+        } catch {
+            setStatus('failed');
+        }
+    };
+    return {
+        copied: status === 'copied',
+        failure: status === 'failed' ? t('items.failedToCopyToClipboard') : '',
+        copy,
+    };
 }
 
 function CopyText(props: Readonly<{ text: string }>) {
-    const { copied, copy } = useCopy(() => props.text);
-    return <button type="button" className="wfv-quiet" onClick={copy}>
-        <Glyph name={copied ? 'check' : 'copy'} /><span aria-live="polite">{copied ? t('common.copied') : t('common.copy')}</span>
-    </button>;
+    const { copied, failure, copy } = useCopy(() => props.text);
+    return <div className="wfv-section-copy">
+        <button type="button" className="wfv-quiet" onClick={copy}>
+            <Glyph name={copied ? 'check' : 'copy'} /><span aria-live="polite">{copied ? t('common.copied') : t('common.copy')}</span>
+        </button>
+        <p className="wfv-hint" role="status">{failure}</p>
+    </div>;
 }
 
 function Section(props: Readonly<{ section: WorkflowStepDetailSection }>) {
@@ -74,11 +86,10 @@ function StepInspector(props: Readonly<{
     inline?: boolean;
 }>) {
     const { details } = props;
-    const glyph = blockGlyph(details.kind);
     return <div className="wfv-inspector" data-inline={props.inline ? '' : undefined}>
         <header className="wfv-inspector-head">
             <div>
-                <p className="wfv-eyebrow">{glyph === null ? null : <Glyph name={glyph} />}{details.kindLabel}
+                <p className="wfv-eyebrow"><Glyph name={WORKFLOW_BLOCK_KIND_GLYPH[details.kind]} />{details.kindLabel}
                     {details.ordinal === null ? null : <> · {t('workflows.sentence.stepOf', { index: details.ordinal, count: details.count })}</>}</p>
                 {props.inline ? null : <h2>{details.title}</h2>}
             </div>
@@ -87,7 +98,9 @@ function StepInspector(props: Readonly<{
                 <button type="button" className="wfv-icon" aria-label={t('workflowPreview.next')} disabled={props.onNext === undefined} onClick={props.onNext}><Glyph name="caret-right" /></button>
             </nav>
         </header>
-        {details.sections.map((section, index) => <Section key={`${section.id}-${index}`} section={section} />)}
+        <React.Fragment key={details.blockId}>
+            {details.sections.map((section, index) => <Section key={`${section.id}-${index}`} section={section} />)}
+        </React.Fragment>
     </div>;
 }
 
@@ -103,7 +116,7 @@ function Sentence(props: Readonly<{ definition: WorkflowDefinitionV1; selected: 
             {entry.word === null ? null : <span className="wfv-word">{entry.word}</span>}
             <button type="button" className="wfv-chip" data-step={entry.block.id} aria-pressed={props.selected === entry.block.id}
                 onClick={() => props.onSelect(entry.block.id)}>
-                <Glyph name={WORKFLOW_BLOCK_KIND_GLYPH[entry.block.kind]} />
+                <Glyph name={workflowBlockGlyph(entry.block)} />
                 <span>{entry.kind === 'condition' ? entry.sentence : formatWorkflowSummaryStepName(entry.block)}</span>
             </button>
         </span>;
@@ -119,14 +132,14 @@ function Handoff(props: Readonly<{ definition: WorkflowDefinitionV1; appUrl?: st
     const portable = React.useMemo(() => JSON.stringify({
         kind: 'happier.workflow', version: 1, definition: projectPortableWorkflowDefinitionV1(props.definition),
     } satisfies WorkflowDocumentV1), [props.definition]);
-    const { copied, copy } = useCopy(() => portable);
+    const { copied, failure, copy } = useCopy(() => portable);
     const copyButton = <button type="button" className={props.appUrl === undefined ? 'wfv-primary' : 'wfv-secondary'} onClick={copy}>
         {copied ? t('common.copied') : t('workflowPreview.copy')}
     </button>;
     const open = props.appUrl === undefined ? null
         : <a className="wfv-primary" href={buildWorkflowImportLink(props.appUrl, portable)} target="_blank" rel="noopener noreferrer">
             {t('workflowPreview.open')}<Glyph name="arrow-square-out" /></a>;
-    const hint = <p className="wfv-hint" role="status">{copied ? t('workflowPreview.copied') : ''}</p>;
+    const hint = <p className="wfv-hint" role="status">{copied ? t('workflowPreview.copied') : failure}</p>;
     return props.boxed
         ? <section className="wfv-use"><h2>{t('workflowPreview.useTitle')}</h2><p>{t('workflowPreview.useBody')}</p>
             <div className="wfv-actions">{open}{copyButton}</div>{hint}</section>
@@ -189,7 +202,7 @@ export function WorkflowReadOnlyView(props: Readonly<{ definition: WorkflowDefin
                         onOpen={node => select(node.editTarget?.blockId ?? node.blockId)}
                         renderLeading={node => {
                             const step = numbered(node);
-                            return step === null ? null : <span className="wfv-lead"><i>{step.ordinal}</i><Glyph name={blockGlyph(step.kind)!} /></span>;
+                            return step === null ? null : <span className="wfv-lead"><i>{step.ordinal}</i><Glyph name={WORKFLOW_BLOCK_KIND_GLYPH[step.kind]} /></span>;
                         }}
                         renderSubtitle={node => {
                             const step = numbered(node);
@@ -200,6 +213,6 @@ export function WorkflowReadOnlyView(props: Readonly<{ definition: WorkflowDefin
             </div>
             {page !== undefined && compact ? <Handoff definition={definition} appUrl={page.appUrl} boxed /> : null}
         </div>
-        {compact ? null : <aside key={selected ?? ''} className="wfv-side" aria-label={t('workflowPreview.details')}>{inspector(false)}</aside>}
+        {compact ? null : <aside className="wfv-side" aria-label={t('workflowPreview.details')}>{inspector(false)}</aside>}
     </div>;
 }

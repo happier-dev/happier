@@ -136,26 +136,23 @@ class HappierHardwareKeyboardShortcutsModule : Module() {
     sendEvent("hardwareKey", payload)
   }
 
-  fun shouldConsumeHardwareKey(payload: Map<String, Any>): Boolean =
-    nativeConsumableEventSignatures.contains(signatureForPayload(payload))
-
   fun shouldConsumeHardwareKey(
     key: String,
     shift: Boolean,
     ctrl: Boolean,
     meta: Boolean,
     alt: Boolean,
+    isEditableTarget: Boolean,
   ): Boolean {
     val signatures = nativeConsumableEventSignatures
     if (signatures.isEmpty()) return false
     if (signatures !== cachedSignatureSet) {
       compileSignatureCache(signatures)
     }
-    val bits = cachedKeyModifierMasks[key]
-    if (bits != null) {
-      val mask = (if (shift) 1 else 0) or (if (ctrl) 2 else 0) or (if (meta) 4 else 0) or (if (alt) 8 else 0)
-      if ((bits and (1 shl mask)) != 0) return true
-    }
+    val masks = cachedKeyModifierMasks
+    val bits = (masks[key] ?: 0) or (if (isEditableTarget) 0 else masks["outsideEditable:$key"] ?: 0)
+    val mask = (if (shift) 1 else 0) or (if (ctrl) 2 else 0) or (if (meta) 4 else 0) or (if (alt) 8 else 0)
+    if ((bits and (1 shl mask)) != 0) return true
     val unparsed = cachedUnparsedSignatures
     if (unparsed.isEmpty()) return false
     return unparsed.contains(signatureForKey(key, shift, ctrl, meta, alt))
@@ -210,18 +207,6 @@ class HappierHardwareKeyboardShortcutsModule : Module() {
     if (valLen == 4 && value.regionMatches(valStart, "true", 0, 4)) return true
     if (valLen == 5 && value.regionMatches(valStart, "false", 0, 5)) return false
     return null
-  }
-
-  private fun signatureForPayload(payload: Map<String, Any>): String {
-    val key = payload["key"] as? String ?: "Unidentified"
-    val modifiers = payload["modifiers"] as? Map<*, *> ?: emptyMap<String, Boolean>()
-    return signatureForKey(
-      key = key,
-      shift = modifiers["shift"] == true,
-      ctrl = modifiers["ctrl"] == true,
-      meta = modifiers["meta"] == true,
-      alt = modifiers["alt"] == true,
-    )
   }
 
   private fun signatureForKey(

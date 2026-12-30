@@ -92,10 +92,8 @@ function projectSnapshot(
     ...(entry.snapshot.sourceCreatedAtMs === null
       ? {}
       : { createdAtMs: entry.snapshot.sourceCreatedAtMs }),
-    state: {
-      presentation: entry.snapshot.state.presentation,
-      nativeLabel: entry.snapshot.state.nativeLabel,
-    },
+    state: entry.snapshot.state,
+    ...(entry.snapshot.completedAtMs === undefined ? {} : { completedAtMs: entry.snapshot.completedAtMs }),
     facts: entry.rowFacts.map(projectRowFact),
     ...(reviewRevision === undefined ? {} : { reviewRevision }),
     ...(entry.projectionTruncated || scopeLabel.truncated || scopeDisplayName.truncated || author?.truncated === true || designation.truncated

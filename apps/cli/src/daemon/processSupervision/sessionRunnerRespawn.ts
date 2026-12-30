@@ -52,6 +52,8 @@ export type SessionRunnerRespawnManager = Readonly<{
     exit: DaemonChildExit,
     options?: Readonly<{
       forceRestart?: boolean;
+      /** Whoever uses this Session next starts it themselves. */
+      startsWithNextUse?: boolean;
       restartReason?: string;
       spawnOptionsOverride?: SpawnSessionOptions;
     }>,
@@ -544,13 +546,6 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
         void params
           .spawnSession({
             ...respawnOptions,
-            // The crashed runner's spared Agent: the new runner adopts it instead of starting one.
-            ...(trackedSession.sparedHeldAgentV1 ? { adoptSessionHolder: {
-              socketPath: trackedSession.sparedHeldAgentV1.socketPath,
-              holderPid: trackedSession.sparedHeldAgentV1.holderPid,
-              agentPid: trackedSession.sparedHeldAgentV1.agentPid,
-              ...(trackedSession.sparedHeldAgentV1.turnId ? { turnId: trackedSession.sparedHeldAgentV1.turnId } : {}),
-            } } : {}),
             beforeSessionRunnerLaunch: async () => {
               // Launch preparation can outlive Stop. Keep the existing cycle's
               // custody through the physical launch, including an awaited caller hook.
@@ -755,10 +750,12 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
       const failureCode = nativeOpen?.failure?.code;
       const refusedBirth = nativeOpen?.request.kind === 'create' && nativeOpen.request.sessionId === sessionId
         && (nativeOpen.refusal || (failureCode
-          && failureCode !== 'broker_unavailable'
           && failureCode !== 'preparation_pending'
           && failureCode !== DAEMON_PLUGIN_TOOL_CATALOG_UNAVAILABLE_CODE));
-      if (trackedSession.projectSetupOperation || refusedBirth) {
+      // The takeover owner decides whether and how to retry its provisional
+      // runner. A normal resume would lose the attempt that admitted it.
+      const failedTakeover = trackedSession.readTakeoverStartupOutcome?.()?.status === 'failed';
+      if (trackedSession.projectSetupOperation || refusedBirth || failedTakeover) {
         endRespawnCycle(sessionId);
         params.logWarn(`[DAEMON RUN] Respawn suppressed for session ${sessionId} (original startup failed)`);
         beginTerminalSettlement({ sessionId, previousPid: trackedSession.pid, previousTrackingKey: trackedSession.trackingKey, reason: 'startup_operation_failed' });
@@ -773,8 +770,19 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
         return 'terminal';
       }
 
+      if (options?.startsWithNextUse && !forceRestart) {
+        endRespawnCycle(sessionId);
+        params.logDebug(`[DAEMON RUN] Session ${sessionId} starts again with its next use`);
+        beginTerminalSettlement({ sessionId, previousPid: trackedSession.pid, previousTrackingKey: trackedSession.trackingKey, reason: 'no_restart' });
+        return 'terminal';
+      }
+
       const durableSpawnOptions = trackedSession.spawnOptions;
-      const spawnOptions = options?.spawnOptionsOverride ?? durableSpawnOptions;
+      const override = options?.spawnOptionsOverride;
+      const spawnOptions = override ? {
+        ...override,
+        sessionEncryptionMode: durableSpawnOptions?.sessionEncryptionMode ?? override.sessionEncryptionMode,
+      } : durableSpawnOptions;
       if (
         !durableSpawnOptions
         || typeof (durableSpawnOptions as any).directory !== 'string'

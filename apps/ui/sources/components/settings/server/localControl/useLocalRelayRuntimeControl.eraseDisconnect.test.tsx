@@ -1,3 +1,4 @@
+import { MMKV } from 'react-native-mmkv';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -5,6 +6,7 @@ import { renderHook } from '@/dev/testkit';
 import { createModalModuleMock } from '@/dev/testkit/mocks/modal';
 import { createSystemTaskRunner } from '@/components/systemTasks/createSystemTaskRunner';
 import type { SystemTaskRunner } from '@/components/systemTasks/types';
+import { scopedStorageId } from '@/utils/system/storageScope';
 
 import { useLocalRelayRuntimeControl } from './useLocalRelayRuntimeControl';
 
@@ -17,7 +19,7 @@ import { useLocalRelayRuntimeControl } from './useLocalRelayRuntimeControl';
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock({ translate: (key) => key });
+    return createTextModuleMock({ translate: (key, params) => key === 'machine.thisComputer.removal.uninstallFailedBody' ? String(params?.home) : key });
 });
 
 const modalSpies = vi.hoisted(() => ({ alert: vi.fn(), confirm: vi.fn(), prompt: vi.fn(), show: vi.fn() }));
@@ -37,7 +39,7 @@ const ERASE_PROMPT_DATA = {
     paths: ['/data/home.sqlite'],
     estimatedBytes: 42,
     canonicalServerUrl: HOME_URL,
-    homeServerIdentityId: 'home-identity-1',
+    homeServerIdentityId: 'srv_erase_home',
     previewComplete: true,
     previewReason: null,
 };
@@ -113,7 +115,7 @@ describe('erasing the Personal Home disconnects this computer from it first (R15
     it('uninstalls this computer\'s service for the Home once the erase is confirmed, then lets the erase proceed', async () => {
         const { answer, disconnects } = await eraseAndConfirm(createHarness({ ok: true, data: { outcome: 'removed', label: 'happier-daemon.home' } }));
         expect(disconnects).toHaveLength(1);
-        expect(disconnects[0]?.params).toMatchObject({ relayUrl: HOME_URL, serverIdentityId: 'home-identity-1' });
+        expect(disconnects[0]?.params).toMatchObject({ relayUrl: HOME_URL, serverIdentityId: 'srv_erase_home' });
         expect(answer).toEqual({ confirmed: true });
     });
 
@@ -123,6 +125,36 @@ describe('erasing the Personal Home disconnects this computer from it first (R15
         expect(disconnects).toHaveLength(1);
         expect(modalSpies.confirm).toHaveBeenCalledTimes(1);
         expect(answer).toEqual({ confirmed: goAhead });
+    });
+
+    it('names the Home from the erase task when two saved Homes share its address', async () => {
+        const { listServerProfiles, resetServerProfilesRuntimeForTests } = await import('@/sync/domains/server/serverProfiles');
+        const scope = 'personal-home-erase-shared-address';
+        vi.stubEnv('EXPO_PUBLIC_HAPPY_STORAGE_SCOPE', scope);
+        resetServerProfilesRuntimeForTests();
+        const storage = new MMKV({ id: scopedStorageId('server-profiles', scope) });
+        const savedHome = (id: string, name: string) => ({
+            id, name, serverIdentityId: id, serverUrl: HOME_URL, canonicalServerUrl: HOME_URL, source: 'manual',
+            createdAt: 1, updatedAt: 1, lastUsedAt: 1,
+        });
+        storage.set('server-state-v1', JSON.stringify({
+            activeServerId: 'srv_other_home',
+            servers: {
+                srv_erase_home: savedHome('srv_erase_home', 'Erased Home'),
+                srv_other_home: savedHome('srv_other_home', 'Other Home'),
+            },
+        }));
+        try {
+            expect(listServerProfiles().filter(profile => profile.serverUrl === HOME_URL)).toHaveLength(2);
+            modalSpies.confirm.mockResolvedValueOnce(false);
+            const { answer } = await eraseAndConfirm(createHarness({ ok: false, code: 'service_uninstall_failed' }));
+            expect(modalSpies.confirm.mock.calls[0]?.[1]).toBe('Erased Home');
+            expect(answer).toEqual({ confirmed: false });
+        } finally {
+            storage.delete('server-state-v1');
+            vi.unstubAllEnvs();
+            resetServerProfilesRuntimeForTests();
+        }
     });
 
     it('asks before erasing anyway when this computer\'s services could not be read', async () => {

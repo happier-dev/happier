@@ -1,6 +1,5 @@
 import * as React from 'react';
 import {
-  Pressable,
   ScrollView,
   View,
   type StyleProp,
@@ -18,9 +17,9 @@ import {
   useMotionPreferences,
 } from '@/components/instrument';
 import { Popover } from '@/components/ui/popover';
-import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
+import { HAPPIER_PAGE_METRICS, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { usePresentationWindowWidth } from '@/utils/platform/useWindowWidth';
 import { useCurrentUiContextLocalCommands, type CurrentUiContextLocalCommand, type CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
@@ -74,6 +73,8 @@ export type ScrubLensContent = Readonly<{
 }>;
 
 export type ScrubLensProps = Readonly<{
+  /** Shown only while the held bucket offers a row to choose. */
+  choiceHint?: string;
   /** Stable chart identity for its mounted commands; never includes a sampled value. */
   label?: string;
   /** A fixed cell row, or a chart's own bucket centres. */
@@ -275,20 +276,17 @@ export const ScrubLens: React.FC<ScrubLensProps> = ({
   layout,
   resolveContent,
   accentColor,
+  choiceHint,
   focusIndex = null,
   children,
   style,
   testID,
 }) => {
-  useUnistyles();
+  const { theme } = useUnistyles();
   const tooltipId = React.useId();
   // On a phone the lens takes the screen's width inside the page gutters, under the crosshair, so its
   // rows keep their names whole; beside a wide chart it stays a narrow card next to the crosshair.
   const phone = useDeviceType() === 'phone';
-  const windowWidth = usePresentationWindowWidth();
-  const lensWidth = phone
-    ? Math.min(HAPPIER_PAGE_METRICS.dialogWidthPx.narrow, windowWidth - 2 * HAPPIER_PAGE_METRICS.sheetInsetPx)
-    : LENS_WIDTH;
   const motion = useMotionPreferences();
   const [activeIndex, setActiveIndex] = React.useState<number | null>(null);
   const [heldBucketId, setHeldBucketId] = React.useState<string | null>(null);
@@ -451,9 +449,10 @@ export const ScrubLens: React.FC<ScrubLensProps> = ({
               {...(held ? { consumeOutsidePointerDown: false } : {})}
               placement={phone ? 'bottom' : 'right'}
               gap={LENS_GAP}
-              maxWidthCap={lensWidth}
-              minWidth={lensWidth}
-              edgePadding={{ vertical: LENS_GAP }}
+              phonePresentation="panel"
+              maxWidthCap={LENS_WIDTH}
+              minWidth={LENS_WIDTH}
+              edgePadding={{ vertical: LENS_GAP, horizontal: phone ? HAPPIER_PAGE_METRICS.sheetInsetPx : 0 }}
               portal={{
                 web: true,
                 native: true,
@@ -465,7 +464,7 @@ export const ScrubLens: React.FC<ScrubLensProps> = ({
               {({ maxHeight, maxWidth }) => (
               <InstrumentCard
                 variant="popover"
-                style={{ width: Math.min(lensWidth, maxWidth), maxHeight }}
+                style={{ width: maxWidth, maxHeight }}
                 testID={testID ? `${testID}-lens` : undefined}
               >
                 <ScrollView bounces={false} showsVerticalScrollIndicator={false}>
@@ -480,7 +479,7 @@ export const ScrubLens: React.FC<ScrubLensProps> = ({
                       </Text>
                     ) : null}
                   </View>
-                  {content.rows.map((row) => {
+                  {content.rows.map((row, index) => {
                     const key = row.id ?? row.label;
                     const body = (
                       <>
@@ -510,7 +509,7 @@ export const ScrubLens: React.FC<ScrubLensProps> = ({
                       </>
                     );
                     return held && row.onPress ? (
-                      <Pressable
+                      <HappierPressable
                         key={key}
                         testID={
                           testID ? `${testID}-lens-row-${key}` : undefined
@@ -518,23 +517,30 @@ export const ScrubLens: React.FC<ScrubLensProps> = ({
                         accessibilityRole="button"
                         accessibilityLabel={row.pressLabel ?? row.label}
                         onPress={() => { void commands.invoke('choose', { row: key }); }}
-                        style={(state) => [
+                        hitReach={{
+                          left: 0,
+                          right: 0,
+                          top: content.rows[index - 1]?.onPress ? theme.space.s6 / 2 : undefined,
+                          bottom: content.rows[index + 1]?.onPress ? theme.space.s6 / 2 : undefined,
+                        }}
+                        style={({ pressed, hovered, focused }) => [
                           styles.lensRow,
                           styles.lensRowHeld,
-                          state.pressed ||
-                          (state as { hovered?: boolean }).hovered
-                            ? styles.lensRowActive
-                            : null,
+                          pressed || hovered ? styles.lensRowActive : null,
+                          focusRingStyle({ focused, color: theme.colors.border.focus }),
                         ]}
                       >
                         {body}
-                      </Pressable>
+                      </HappierPressable>
                     ) : (
                       <View key={key} style={[styles.lensRow, row.part ? styles.lensRowPart : null]}>
                         {body}
                       </View>
                     );
                   })}
+                  {held && choiceHint && content.rows.some(row => row.onPress) ? (
+                    <Text style={styles.lensFooter} numberOfLines={2}>{choiceHint}</Text>
+                  ) : null}
                   {content.footer ? (
                     <Text style={styles.lensFooter} numberOfLines={2}>
                       {content.footer}

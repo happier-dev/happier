@@ -32,12 +32,16 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
 
 // The JS host the app runs in is a platform boundary. The shared runtime-fetch owner is loaded by the global
 // test setup against the node stub, so a test that is a browser says so here; every other test keeps the real answer.
-const runtimeHost = vi.hoisted(() => ({ current: null as 'browser' | 'native' | null, reads: vi.fn() }));
+const runtimeHost = vi.hoisted(() => ({
+  current: null as 'browser' | 'native' | null,
+  deferred: vi.fn<(input: RequestInfo | URL) => Promise<'browser' | 'native'> | undefined>(),
+  reads: vi.fn(),
+}));
 vi.mock('@/utils/system/runtimeFetch', async (importActual) => {
   const actual = await importActual<typeof import('@/utils/system/runtimeFetch')>();
   return { ...actual, readRuntimeFetchHost: (input: RequestInfo | URL) => {
     runtimeHost.reads(input);
-    return runtimeHost.current ? Promise.resolve(runtimeHost.current) : actual.readRuntimeFetchHost(input);
+    return runtimeHost.deferred(input) ?? (runtimeHost.current ? Promise.resolve(runtimeHost.current) : actual.readRuntimeFetchHost(input));
   } };
 });
 // Navigation is the app shell's boundary: the picker's ways out are observed as the routes they open.
@@ -146,21 +150,21 @@ async function installBundledMachinePlugins(cold = false) {
 
 // Controller-only empty/loading states require a settled Account catalog with
 // no offers; a missing Account answer is an availability failure instead.
-async function publishNoAccountProvisioners(serverId: string) {
+async function publishNoAccountProvisioners(serverId: string, accountId = 'owner', availabilityCursor = 1) {
   const { vercel, lima, e2b, freestyle, maritime } = await installBundledMachinePlugins();
   const { PluginAccountAvailabilityIntentReadResponseV1Schema } = await import('@happier-dev/protocol/plugins/availability');
   const { clearPluginAccountAvailabilityProjection, replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
   const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
   onTestFinished(clearPluginAccountAvailabilityProjection);
   replacePluginAccountAvailabilityProjection({
-    scope: { serverId: resolveServerProfileScopeIdForIdentifier(serverId) || serverId, accountId: 'owner' },
+    scope: { serverId: resolveServerProfileScopeIdForIdentifier(serverId) || serverId, accountId },
     snapshot: {
       // This fixture settles Account offers, not the selected daemon's plugin census.
-      availabilityCursor: 1, inventoryComplete: false, materializations: [], snapshots: [],
+      availabilityCursor, inventoryComplete: false, materializations: [], snapshots: [],
       intentReads: [vercel, lima, e2b, freestyle, maritime].map(({ id: pluginId }) => ({
         pluginId,
         response: PluginAccountAvailabilityIntentReadResponseV1Schema.parse({
-          availabilityCursor: 1, hostingCapability: { enabled: false },
+          availabilityCursor, hostingCapability: { enabled: false },
           intent: { pluginId, desiredVersion: null, enabled: false, offlineUiHosting: 'disabled', writableCollections: [], revision: 'disabled' },
           release: null, packageAssets: [], uiArtifacts: [],
         }),
@@ -642,6 +646,12 @@ describe('provisioner picker demand', () => {
     const entries = [
       { contribution: { pluginId: 'third.party.compute', localId: 'local-template' }, descriptor },
       { contribution: { pluginId: 'third.party.compute', localId: 'unconditional' }, descriptor: { ...descriptor, id: 'unconditional', sessionPlacement: { kind: 'controller-local' } } },
+      { contribution: { pluginId: 'third.party.compute', localId: 'attachment-only' }, descriptor: {
+        ...descriptor, id: 'attachment-only',
+        bootstrapTransport: { kind: 'native', exec: 'exec', putFile: 'put-file', stream: 'stream' },
+        launchSchema: { ...descriptor.launchSchema, required: ['local'] },
+        workspaceAttachment: { when: { op: 'truthy', path: 'local' } },
+      } },
       { contribution: { pluginId: 'third.party.compute', localId: 'remote' }, descriptor: { ...descriptor, id: 'remote', sessionPlacement: { kind: 'remote' } } },
       { contribution: { pluginId: 'third.party.compute', localId: 'undeclared' }, descriptor: { ...descriptor, id: 'undeclared', sessionPlacement: undefined,
         billing: { location: 'local', stoppedBilling: 'not-billed' } } },
@@ -662,15 +672,14 @@ describe('provisioner picker demand', () => {
     const screen = await renderPicker(<MachineProvisionerPicker serverId={serverId}
       {...{ controller, sessionPlacement: 'controller-local' as const }} onSelectProvisioner={() => {}} />);
     try {
-      await waitForHomeGovernance(() => {
-        const cards = [...new Map(screen.tree.findAll(node => Array.isArray(node.props.cards))
-          .flatMap(node => node.props.cards as { id: string; location: string }[]).map(card => [card.id, card])).values()];
-        expect(cards.map(card => card.id), JSON.stringify({ text: screen.getTextContent(),
-          states: screen.tree.findAll(node => node.props.diagnosticCode).map(node => ({ code: node.props.diagnosticCode, title: node.props.title })),
-          requests: harness.requests.map(request => request.path) })).toEqual(['third.party.compute/local-template', 'third.party.compute/unconditional']);
-        expect(cards.find(card => card.id === 'third.party.compute/unconditional')?.location).toBe('local');
-        expect(checked).toEqual(['local-template', 'unconditional']);
-      });
+      const readCards = () => [...new Map(screen.tree.findAll(node => Array.isArray(node.props.cards))
+        .flatMap(node => node.props.cards as { id: string; location: string }[]).map(card => [card.id, card])).values()];
+      await waitForHomeGovernance(() => expect(checked).toContain('unconditional'));
+      const cards = readCards();
+      expect.soft(cards.map(card => card.id)).toEqual(['third.party.compute/local-template', 'third.party.compute/unconditional']);
+      expect.soft(cards.find(card => card.id === 'third.party.compute/unconditional')?.location).toBe('local');
+      expect.soft(cards.find(card => card.id === 'third.party.compute/local-template')?.location).toBe('cloud');
+      expect(checked).toEqual(['local-template', 'unconditional']);
       expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toHaveLength(0);
     } finally { await screen.unmount(); }
   });
@@ -1625,6 +1634,7 @@ describe('provisioner picker demand', () => {
     expect(screen.root.findAll(node => node.props.accessibilityRole === 'header')
       .some(node => node.children.join('') === t('machinePresets.newPreset'))).toBe(true);
     expect(screen.findByTestId(`managed-picker.home:${homeId}`)).not.toBeNull();
+    await screen.unmount();
   });
   it('names each Home through the Home label owner, never by its address', async () => {
     const homeId = await harness.addHome({ name: 'preset-home.example:3011', serverUrl: 'https://preset-home.example:3011', serverIdentityId: 'srv_preset_home', accountId: 'owner', currentAccount: true });
@@ -1934,6 +1944,62 @@ describe('provisioner picker demand', () => {
     return { serverId, reads, release, provisioners };
   }
 
+  it.each(['ready', 'unavailable'] as const)('checks computer offers while the Account host is pending, then %s', async hostResult => {
+    const home = `mixed-offers-${hostResult}`;
+    const { serverId, provisioners } = await arrangeCatalog({
+      home, declared: [['local', 'Local VM', 'VM'], ['account', 'Cloud server', 'Server', 'cloud', 'account']],
+    });
+    const [local, account] = provisioners;
+    const controller = { machineId: 'controller', installationId: 'controller-installation' };
+    // This Account recipe needs the host answer to decide placement. A browser places it on the computer.
+    const list = MachineProvisionersListResultV1Schema.parse({ controller, provisioners: [
+      local, { ...account, descriptor: { ...account!.descriptor, browserReachable: false } },
+    ] });
+    await answerExternalActionAccountForHome(harness, serverId, { ...controller, tokenEpoch: 0,
+      requesterInvocation: 'optional', actionId: 'machines.provisioners.list', execute: () => list });
+    const checked: string[] = [];
+    await answerControllerAction(serverId, '/v1/actions/machines.provisioners.check', {
+      select: async value => {
+        const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
+        const execution = await checkExecution(request.input, contribution => {
+          checked.push(contribution.localId);
+          return { ok: true, result: contribution.localId === 'local' ? { available: false, prerequisites: [{
+            requirement: { kind: 'systemTool', id: 'vm-tool' }, status: 'unavailable',
+            repairAction: { action: { pluginId: 'custom.compute', localId: 'install' }, input: {} },
+          }] } : { available: true } };
+        });
+        return { body: { v: 1, actionId: 'machines.provisioners.check', requestId: request.requestId, execution } };
+      },
+    });
+    const host = createDeferred<'browser'>();
+    runtimeHost.deferred.mockImplementation(input => input === `https://${home}.example` ? host.promise : undefined);
+    onTestFinished(() => { runtimeHost.deferred.mockReset(); host.resolve('browser'); });
+    const { MachineProvisionerPicker } = await import('./MachineProvisionerPicker');
+    const { t } = await import('@/text');
+    const screen = await renderPicker(<MachineProvisionerPicker serverId={serverId} controller={controller} />);
+    const card = (id: string) => screen.tree.findAll(node => node.props.testID === 'managed-picker.provisioners')[0]
+      ?.props.cards.find((candidate: { id: string }) => candidate.id === `custom.compute/${id}`);
+    const repair = { readiness: 'needsInstall', action: { kind: 'repair', disabled: false } };
+    try {
+      await waitForHomeGovernance(() => expect(card('account')).toMatchObject({ checking: true, action: { disabled: true } }));
+      await waitForHomeGovernance(() => expect(card('local')).toMatchObject(repair));
+      expect(checked).toEqual(['local']);
+      expect(card('account')).toMatchObject({ checking: true, action: { disabled: true } });
+
+      await act(async () => {
+        if (hostResult === 'ready') host.resolve('browser');
+        else host.reject(new Error('Host detection failed'));
+      });
+      await waitForHomeGovernance(() => expect(card('account')).toMatchObject(hostResult === 'ready'
+        ? { readiness: 'ready', action: { kind: 'choose' } }
+        : { readiness: 'unavailable', status: { label: t('managedMachines.add.status.unavailable') }, action: { kind: 'retry' } }));
+      expect(card('account').checking).toBeUndefined();
+      expect(card('local')).toMatchObject(repair);
+      expect(checked).toEqual(hostResult === 'ready' ? ['local', 'account'] : ['local']);
+      expect(screen.findByTestId('managed-picker.unavailable')).toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
   it('keeps the attachment accounts loading until the catalog settles and never shows a retained controller id', async () => {
     const home = 'attachment-controller-label';
     const { serverId, provisioners } = await arrangeCatalog({ home });
@@ -2077,6 +2143,41 @@ describe('provisioner picker demand', () => {
       }));
       await flushHookEffects();
       expect(reads.list).toBe(selectedReads);
+    } finally { await hook.unmount(); }
+  });
+
+  it.each([false, true])('updates settled Account offers while open (controller=%s)', async (withController) => {
+    const { serverId, reads } = await arrangeCatalog({ home: 'live-account-offers' });
+    const otherHome = await harness.addHome({ name: 'Other', serverUrl: 'https://other-live-offers.example',
+      serverIdentityId: 'srv_other_live_offers', accountId: 'owner', currentAccount: true, active: false });
+    const { replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
+    const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+    const publishOffers = (home: string) => replacePluginAccountAvailabilityProjection({
+      scope: { serverId: resolveServerProfileScopeIdForIdentifier(home), accountId: 'owner' },
+      snapshot: { availabilityCursor: 2, inventoryComplete: false, intentReads: [], materializations: [], snapshots: [] },
+    });
+    const controller = withController ? { machineId: 'controller', installationId: 'controller-installation' } : undefined;
+    const { useManagedProvisioners } = await import('./useManagedProvisioners');
+    const hook = await renderHook(() => useManagedProvisioners(serverId, undefined, controller));
+    const hasVercel = () => hook.getCurrent().provisioners.some(row => row.contribution.pluginId === 'happier.machine.vercel');
+    try {
+      await waitForHomeGovernance(() => {
+        expect(hook.getCurrent().current).toBe(true);
+        expect(hasVercel()).toBe(false);
+      });
+      await act(async () => publishOffers(otherHome));
+      await flushHookEffects();
+      expect(hasVercel()).toBe(false);
+      expect(reads.list).toBe(withController ? 1 : 0);
+
+      await act(async () => publishOffers(serverId));
+      await waitForHomeGovernance(() => expect(hasVercel()).toBe(true));
+      await act(async () => publishNoAccountProvisioners(serverId, 'owner', 3));
+      await waitForHomeGovernance(() => {
+        expect(hook.getCurrent().current).toBe(true);
+        expect(hasVercel()).toBe(false);
+      });
+      expect(reads.list).toBe(withController ? 1 : 0);
     } finally { await hook.unmount(); }
   });
 
@@ -2304,25 +2405,31 @@ describe('provisioner picker demand', () => {
   });
 
   it.each(['page', 'flow'] as const)('keeps one kind\'s failed check on its own tile and retries only that check in the %s', async (presentation) => {
-    const homeId = 'srv_ssh_check_failure';
-    const serverId = await harness.addHome({ name: 'SSH check', serverUrl: 'https://ssh-check.example.test',
+    const homeId = 'srv_provisioner_check_failure';
+    const serverId = await harness.addHome({ name: 'Provider check', serverUrl: 'https://provider-check.example.test',
       serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
     const controller = { machineId: 'controller', installationId: 'installation' };
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createControllerMachineFixture({
       id: controller.machineId, installationId: controller.installationId, activeAt: Date.now(), kind: 'persistent',
     })]);
     await publishNoAccountProvisioners(serverId);
-    const ssh = await import('../../../../../../../packages/plugins/machine-ssh/src/manifest');
-    const { REMOTE_HOST_SSH_PROVISIONER } = await import('@happier-dev/plugin-sdk/machine-provisioners/ssh');
-    const descriptor = ssh.PLUGIN_MANIFEST.contributes.machineProvisioners![0]!;
-    const sibling = { ...REMOTE_HOST_SSH_PROVISIONER, localId: 'sibling-host' };
+    const { PLUGIN_MANIFEST: coder } = await import('../../../../../../../packages/plugins/machine-coder/src/manifest');
+    const { PLUGIN_MANIFEST: ssh } = await import('../../../../../../../packages/plugins/machine-ssh/src/manifest');
+    const descriptor = coder.contributes.machineProvisioners![0]!;
+    const sshDescriptor = ssh.contributes.machineProvisioners![0]!;
+    const sshProvider = { pluginId: ssh.id, localId: sshDescriptor.id };
+    const provider = { pluginId: coder.id, localId: descriptor.id };
+    const sibling = { ...provider, localId: 'sibling-host' };
     const siblingOffer = 'A healthy sibling offers access to another existing host.';
     const list = MachineProvisionersListResultV1Schema.parse({ controller, provisioners: [{
-      contribution: REMOTE_HOST_SSH_PROVISIONER, occurrenceId: 'ssh-installation', acquireExecutionTarget: 'daemon',
+      contribution: provider, occurrenceId: 'provider-installation', acquireExecutionTarget: 'daemon',
       descriptor, credentialPurposes: [],
     }, {
-      contribution: sibling, occurrenceId: 'ssh-sibling-installation', acquireExecutionTarget: 'daemon',
+      contribution: sibling, occurrenceId: 'provider-sibling-installation', acquireExecutionTarget: 'daemon',
       descriptor: { ...descriptor, id: sibling.localId, title: 'Sibling host', description: siblingOffer }, credentialPurposes: [],
+    }, {
+      contribution: sshProvider, occurrenceId: 'ssh-installation', acquireExecutionTarget: 'daemon',
+      descriptor: sshDescriptor, credentialPurposes: [],
     }] });
     await answerExternalActionAccountForHome(harness, serverId, { ...controller,
       actionId: 'machines.provisioners.list', tokenEpoch: 0, requesterInvocation: 'optional', execute: () => list });
@@ -2332,7 +2439,7 @@ describe('provisioner picker demand', () => {
       execute: input => {
         const request = ManagedMachineActionInputSchemasV1['machines.provisioners.check'].parse(input);
         const refuses = (contribution: Parameters<typeof buildQualifiedPluginContributionKey>[0]) =>
-          failed && buildQualifiedPluginContributionKey(contribution) === buildQualifiedPluginContributionKey(REMOTE_HOST_SSH_PROVISIONER);
+          failed && buildQualifiedPluginContributionKey(contribution) === buildQualifiedPluginContributionKey(provider);
         if ('contributions' in request) {
           return { checks: request.contributions.map(contribution => refuses(contribution)
             ? { ok: false, errorCode: 'action_failed', error: 'action_failed' }
@@ -2347,11 +2454,13 @@ describe('provisioner picker demand', () => {
     const { MachineProvisionerPicker } = await import('./MachineProvisionerPicker');
     const flow = presentation === 'flow' ? { setFooter: vi.fn(), onLeave: vi.fn() } : undefined;
     const screen = await renderPicker(<MachineProvisionerPicker serverId={serverId} controller={controller} flow={flow} />);
-    const id = buildQualifiedPluginContributionKey(REMOTE_HOST_SSH_PROVISIONER);
-    const card = () => screen.tree.findAll(node => Array.isArray(node.props.cards)).flatMap(node => node.props.cards).find(card => card.id === id);
+    const id = buildQualifiedPluginContributionKey(provider);
+    const cards = () => screen.tree.findAll(node => Array.isArray(node.props.cards)).flatMap(node => node.props.cards);
+    const card = () => cards().find(card => card.id === id);
     try {
       await waitForHomeGovernance(() => expect(card()?.action.kind).toBe('retry'));
       expect(card()?.hint).toBeTruthy();
+      expect(cards().some(card => card.id === buildQualifiedPluginContributionKey(sshProvider))).toBe(false);
       if (flow) {
         const { managedProvisionerCardBody } = await import('./managedMachineDisplay');
         const failedCard = card()!;
@@ -2373,6 +2482,102 @@ describe('provisioner picker demand', () => {
       expect(harness.requests.filter(request => request.path.includes('machines.provisioners.list')).length).toBe(catalogReads);
     } finally { await screen.unmount(); }
   });
+
+  it.each(['list', 'check'] as const)('settles one-off rows when the Home refuses %s on a Use-only computer', async (read) => {
+    const { serverId, provisioners } = await arrangeCatalog({
+      home: `one-off-manage-${read}`,
+      declared: [['gamma', 'Gamma', 'VM'], ['delta', 'Delta', 'Server', 'cloud', 'daemon']],
+    });
+    const first = { machineId: 'controller', installationId: 'controller-installation' };
+    const shared = { machineId: 'other', installationId: 'other-installation' };
+    const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+    const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'owner' };
+    const hasAlternative = read === 'check';
+    const sharedName = 'Shared computer';
+    const { MachineProvisionerPicker } = await import('./MachineProvisionerPicker');
+    const { projectExternalActionHttpError } = await import('@happier-dev/protocol/actions/externalActionApi');
+    const { MACHINE_MANAGE_REQUIRED } = await import('@happier-dev/protocol/machines/machineAccessV1');
+    const { t } = await import('@/text');
+    const onSelect = vi.fn();
+    const footers: React.ReactNode[] = [];
+    const flow = { chosen: 'custom.compute/gamma', onLeave: vi.fn(),
+      setFooter: (footer: React.ReactNode | null) => { if (footer) footers.push(footer); } };
+    const onSelectController = vi.fn();
+    const picker = (controller: typeof first) =>
+      <MachineProvisionerPicker serverId={serverId} flow={flow} onSelectProvisioner={onSelect}
+        draftControllerSelection={{ choice: { scope, controller }, select: onSelectController }} />;
+    const pendingList = createDeferred<void>();
+    const screen = await renderPicker(picker(first));
+    const localTile = 'managed-picker.provisioners.local.custom.compute/gamma';
+    const cloudTile = 'managed-picker.provisioners.cloud.custom.compute/delta';
+    const continueId = 'managed-picker.flow.continue';
+    const footerEnabled = () => {
+      const footer = footers.at(-1);
+      return React.isValidElement<{ children: React.ReactElement<{ disabled: boolean }> }>(footer) && !footer.props.children.props.disabled;
+    };
+    try {
+      await waitForHomeGovernance(() => expect(footerEnabled()).toBe(true));
+      const sharedMachine = createControllerMachineFixture({ id: shared.machineId, installationId: shared.installationId,
+        activeAt: Date.now(), kind: 'persistent',
+        metadata: { ...createControllerMachineFixture().metadata!, displayName: sharedName } });
+      await publishMachineInventoryForTest({ serverId, accountId: scope.accountId }, hasAlternative
+        ? [createControllerMachineFixture({ id: first.machineId, installationId: first.installationId, activeAt: Date.now(), kind: 'persistent' }), sharedMachine]
+        : [sharedMachine]);
+      const foreign = { ...shared, tokenEpoch: 0, requesterInvocation: 'optional' as const,
+        custodian: { accountId: 'another-owner', displayName: 'Another owner' }, sharedMachineRole: 'use' as const,
+        accessClass: 'full' as const, machine: sharedMachine };
+      await answerExternalActionAccountForHome(harness, serverId, { ...foreign,
+        actionId: 'machines.provisioners.list', execute: () => ({ controller: shared, provisioners }) });
+      await answerExternalActionAccountForHome(harness, serverId, { ...foreign,
+        actionId: 'machines.provisioners.check', execute: input => checkExecution(input, () => ({ ok: true, result: { available: true } })) });
+      const refusal = projectExternalActionHttpError('credential_scope_denied', undefined, undefined, undefined, undefined, undefined,
+        { phase: 'execution_authorization', errorClass: 'Error', httpStatus: null, errorCode: MACHINE_MANAGE_REQUIRED });
+      const authorizationPath = `/v1/actions/machines.provisioners.${read}/execution-authorization`;
+      const previouslyAdmitted = harness.requestsFor(authorizationPath).length;
+      harness.answer(serverId, `POST ${authorizationPath}`, { status: refusal.statusCode, body: refusal.payload });
+      await screen.update(<ListPresentationProvider value="page">{picker(shared)}</ListPresentationProvider>);
+      await waitForHomeGovernance(() => expect(harness.requestsFor(authorizationPath).length).toBeGreaterThan(previouslyAdmitted));
+      await waitForHomeGovernance(() => {
+        expect(screen.findByTestId(localTile)).not.toBeNull();
+        expect(screen.findByTestId(cloudTile)).not.toBeNull();
+        const text = (value: string) => screen.tree.root.findAll(node =>
+          typeof node.type === 'string' && node.children.includes(value));
+        expect(text(t('managedMachines.add.status.checking'))).toHaveLength(0);
+        const notice = screen.tree.root.findAll(node =>
+          node.props.testID === 'managed-picker.unavailable' && node.props.diagnosticCode === MACHINE_MANAGE_REQUIRED);
+        expect(notice.length).toBeGreaterThan(0);
+        expect(screen.findHostByTestId('managed-picker.controller.chip') !== null).toBe(hasAlternative);
+        const nextStep = hasAlternative
+          ? 'Choose another computer under Managed from.'
+          : 'Ask someone with Manage access to grant it to you.';
+        const guidance = `You can use ${sharedName}, but not create computers from it. ${nextStep}`;
+        expect(text(guidance), `Expected chooser guidance: ${guidance}`).toHaveLength(1);
+        expect(text(t('toolView.actionOutcome.cause.machineManageRequired'))).toHaveLength(0);
+      });
+      const footer = await renderScreen(<>{footers.at(-1)}</>);
+      try {
+        expect(footer.findByTestId(continueId)?.props.disabled).toBe(true);
+        expect(onSelect).not.toHaveBeenCalled();
+      } finally { await footer.unmount(); }
+
+      const next = { machineId: 'next', installationId: 'next-installation' };
+      await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [first, shared, next].map(({ machineId, installationId }) =>
+        createControllerMachineFixture({ id: machineId, installationId, activeAt: Date.now(), kind: 'persistent' })));
+      await answerExternalActionAccountForHome(harness, serverId, { ...next, actionId: 'machines.provisioners.list',
+        tokenEpoch: 0, requesterInvocation: 'optional', execute: async () => {
+          await pendingList.promise;
+          return { controller: next, provisioners };
+        } });
+      const path = '/v1/actions/machines.provisioners.list';
+      const previousReads = harness.requestsFor(path).length;
+      await screen.update(<ListPresentationProvider value="page">{picker(next)}</ListPresentationProvider>);
+      await waitForHomeGovernance(() => expect(harness.requestsFor(path).length).toBeGreaterThan(previousReads));
+      expect(screen.findByTestId('managed-picker.unavailable')).toBeNull();
+      expect(screen.findByTestId(localTile)).not.toBeNull();
+      expect(screen.getTextContent()).toContain(t('managedMachines.add.status.checking'));
+    } finally { pendingList.resolve(); await screen.unmount(); }
+  });
+
   it('explains transient catalog and check failures and recovers through Retry without remounting the named controller', async () => {
     const { serverId, provisioners } = await arrangeCatalog({});
     const code = 'project_requester_home_unavailable';
@@ -2779,12 +2984,19 @@ describe('provisioner picker demand', () => {
       currentAccount: true,
     });
     await publishNoAccountProvisioners(first);
-    await harness.addHome({
+    const second = await harness.addHome({
       name: 'Other',
       serverUrl: 'https://other.example',
       serverIdentityId: 'srv_other',
       accountId: 'other',
     });
+    const signedOut = await harness.addHome({
+      name: 'Signed out',
+      serverUrl: 'https://signed-out.example',
+      serverIdentityId: 'srv_signed_out',
+      accountId: null,
+    });
+    await harness.selectHomes([first, second, signedOut]);
     await publishMachineInventoryForTest({ serverId: first, accountId: 'owner' }, [
       createControllerMachineFixture({
         id: 'build-controller',
@@ -2815,10 +3027,12 @@ describe('provisioner picker demand', () => {
       harness.requestsFor('/v1/actions/machines.provisioners.list'),
     ).toHaveLength(0);
     expect(screen.findByTestId('managed-picker.controller.chip')).toBeNull();
-    await act(async () => screen.pressByTestId(`managed-picker.home:${first}`));
+    await waitForHomeGovernance(() => expect(screen.findByTestId(`managed-picker.home:${signedOut}`)).toBeNull());
+    expect(screen.findByTestId(`managed-picker.home:${second}`)).not.toBeNull();
+    await screen.pressByTestIdAsync(`managed-picker.home:${first}`);
     // A known controller is future execution placement, not a prerequisite or catalog authority for authoring.
     await waitForHomeGovernance(() =>
-      expect(screen.findByTestId('managed-picker.empty')).not.toBeNull(),
+      expect(screen.findByTestId('managed-picker.empty'), screen.getTextContent()).not.toBeNull(),
     );
     expect(screen.findByTestId('managed-picker.controller.chip')).toBeNull();
     expect(screen.findByTestId('managed-picker.no-controller')).toBeNull();
@@ -2828,6 +3042,15 @@ describe('provisioner picker demand', () => {
     expect(
       harness.requests.some((request) => request.path.endsWith('/acquire')),
     ).toBe(false);
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    await act(async () => { await TokenStorage.removeCredentialsForServerUrl('https://build.example', { serverId: first }); });
+    await waitForHomeGovernance(() => {
+      expect(screen.findByTestId(`managed-picker.home:${first}`)).toBeNull();
+      expect(screen.findByTestId(`managed-picker.home:${second}`)).not.toBeNull();
+    });
+    await publishNoAccountProvisioners(second, 'other');
+    await screen.pressByTestIdAsync(`managed-picker.home:${second}`);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('managed-picker.empty'), screen.getTextContent()).not.toBeNull());
     await screen.unmount();
   });
   it.each(['profile', 'portable'] as const)('keeps a named offline controller while the machine list loads for a %s Home identifier, and offers setup when nothing can manage', async (identifierKind) => {

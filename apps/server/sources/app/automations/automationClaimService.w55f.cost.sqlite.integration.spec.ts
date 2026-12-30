@@ -173,7 +173,6 @@ describe("W55-F Pillar 1: Automation claim worker hot-path N+1 cost contracts", 
                 machineId: machine.id,
                 leaseDurationMs: 30_000,
                 scope: "execution",
-                recipeFeaturePolicy: { workflowsEnabled: true },
             }),
         );
         const durationMs = Number((performance.now() - t0).toFixed(2));
@@ -224,7 +223,6 @@ describe("W55-F Pillar 1: Automation claim worker hot-path N+1 cost contracts", 
                 accountId: account.id,
                 machineId: directMachine.id,
                 leaseDurationMs: 30_000,
-                recipeFeaturePolicy: { workflowsEnabled: true },
             }),
         );
         expect(directClaim.result.run?.id).toBe(directWinner.id);
@@ -351,7 +349,6 @@ describe("W55-F Pillar 1: Automation claim worker hot-path N+1 cost contracts", 
                 machineId: machine.id,
                 leaseDurationMs: 30_000,
                 scope: "execution",
-                recipeFeaturePolicy: { workflowsEnabled: true },
             }),
         );
         const durationMs = Number((performance.now() - t0).toFixed(2));
@@ -424,7 +421,6 @@ describe("W55-F Pillar 1: Automation claim worker hot-path N+1 cost contracts", 
             accountId: account.id,
             machineId: busyMachine.id,
             leaseDurationMs: 30_000,
-            recipeFeaturePolicy: { workflowsEnabled: true },
         });
         expect(blocked.run).toBeNull();
     });

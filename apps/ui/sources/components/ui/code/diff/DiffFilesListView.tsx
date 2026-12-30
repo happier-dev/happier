@@ -11,6 +11,7 @@ import type { DiffFileEntry } from '@/components/ui/code/model/diff/diffViewMode
 import { DiffViewer } from '@/components/ui/code/diff/DiffViewer';
 import { usePierreDiffRendererPreload } from '@/components/ui/code/diff/pierre/pierreRendererLoader';
 import { Text } from '@/components/ui/text/Text';
+import { FIND_MATCH_CURRENT_FILE_TEST_ID } from '@/components/ui/text/findMarkTestIds';
 import { t } from '@/text';
 import { resolveInlineDiffVirtualization } from '@/components/ui/code/diff/resolveInlineDiffVirtualization';
 import { PierreScrollRootVirtualizerProvider } from '@/components/ui/code/diff/pierre/PierreScrollRootVirtualizerProvider';
@@ -25,7 +26,7 @@ import { InlineRepoPathLabel } from '@/components/ui/path/InlineRepoPathLabel';
 import { DiffFileActionsMenu } from './DiffFileActionsMenu';
 import { Typography } from '@/constants/Typography';
 import type { FindTextRange } from '@happier-dev/plugin-ui/presentation';
-import type { DiffViewerBaseProps } from './diffViewerTypes';
+import type { DiffViewerBaseProps, UnifiedDiffViewerProps } from './diffViewerTypes';
 import { FindHighlightedText, sliceFindRanges } from '@/components/ui/text/FindHighlightedText';
 import { normalizeRepoPathParts } from '@/utils/path/normalizeRepoPathParts';
 import { PaneHeaderScrollIsolation, usePaneHeaderScrollSink } from '@/components/appShell/panes/paneHeaderScroll';
@@ -146,25 +147,26 @@ const InlineDiffBody = React.memo(function InlineDiffBody<TFile extends DiffFile
     containerVariant: DiffFilesListViewProps<TFile>['inlineDiffContainerVariant'];
 }>) {
     const render = React.useContext(props.rendererContext);
-    const input = React.useMemo(() => ({
-        findState: props.findState,
-        file: props.file,
-        virtualized: props.virtualized,
-        maxVirtualizedHeight: props.maxVirtualizedHeight,
-        wrapLines: props.wrapLines,
-        showLineNumbers: props.showLineNumbers,
-        showPrefix: props.showPrefix,
-    }), [props.file, props.findState, props.maxVirtualizedHeight, props.showLineNumbers, props.showPrefix, props.virtualized, props.wrapLines]);
-    const content = render?.(input);
-    if (content !== null && content !== undefined && content !== false) {
-        if (props.containerVariant === 'none') return <>{content}</>;
-        return <InlineDiffFrame virtualized={props.virtualized} maxHeight={props.maxVirtualizedHeight}>{content}</InlineDiffFrame>;
-    }
     const { file, findState } = props;
     const presentationStyleOverride =
         file.kind === 'new' || file.kind === 'deleted' || file.oldText === '' || file.newText === ''
             ? 'unified'
             : undefined;
+    const input = React.useMemo<Parameters<NonNullable<DiffFilesListViewProps<TFile>['renderInlineUnifiedDiff']>>[0]>(() => ({
+        findState: props.findState,
+        file: props.file,
+        presentationStyleOverride,
+        virtualized: props.virtualized,
+        maxVirtualizedHeight: props.maxVirtualizedHeight,
+        wrapLines: props.wrapLines,
+        showLineNumbers: props.showLineNumbers,
+        showPrefix: props.showPrefix,
+    }), [presentationStyleOverride, props.file, props.findState, props.maxVirtualizedHeight, props.showLineNumbers, props.showPrefix, props.virtualized, props.wrapLines]);
+    const content = render?.(input);
+    if (content !== null && content !== undefined && content !== false) {
+        if (props.containerVariant === 'none') return <>{content}</>;
+        return <InlineDiffFrame virtualized={props.virtualized} maxHeight={props.maxVirtualizedHeight}>{content}</InlineDiffFrame>;
+    }
     if (file.unifiedDiff) {
         return (
             <InlineDiffFrame virtualized={props.virtualized} maxHeight={props.maxVirtualizedHeight}>
@@ -221,6 +223,7 @@ const InlineDiffBody = React.memo(function InlineDiffBody<TFile extends DiffFile
 type DiffFileRowProps<TFile extends DiffFileEntry> = Readonly<{
     item: DiffFilesListViewItem<TFile>;
     index: number;
+    revealFindViaFile: boolean;
     focusStore: FocusedFileKeyStore;
     inlineRendererContext: React.Context<DiffFilesListViewProps<TFile>['renderInlineUnifiedDiff']>;
     fileRowColor: string;
@@ -274,8 +277,11 @@ const DiffFileRow = React.memo(function DiffFileRow<TFile extends DiffFileEntry>
         })
         : false;
 
+    // A light-DOM landing lets the transcript reach the selected file before an offscreen
+    // renderer can mount its target line. Mounted Find marks still take precedence.
+    const findAnchor = props.revealFindViaFile && findState?.scrollToLineId !== undefined;
     return (
-        <View>
+        <View testID={findAnchor ? FIND_MATCH_CURRENT_FILE_TEST_ID : undefined}>
             {props.renderBeforeFileRow ? props.renderBeforeFileRow({ file, index }) : null}
 
             {props.renderFileRow ? (
@@ -452,7 +458,7 @@ export type DiffFilesListViewProps<TFile extends DiffFileEntry = DiffFileEntry> 
         showLineNumbers: boolean;
         showPrefix: boolean;
         findState?: DiffFileFindState;
-    }>) => React.ReactNode;
+    }> & Pick<UnifiedDiffViewerProps, 'presentationStyleOverride'>) => React.ReactNode;
 }>;
 
 /** The gap between the file menu and the open-file button beside it. */
@@ -744,13 +750,14 @@ function DiffFilesListViewInner<TFile extends DiffFileEntry>(
         wrapLines,
     ]);
 
-    const renderFileNode = React.useCallback((item: DiffFilesListViewItem<TFile>, index: number) => {
+    const renderFileNode = React.useCallback((item: DiffFilesListViewItem<TFile>, index: number, revealFindViaFile = false) => {
         const ctx = renderContextRef.current;
         if (!ctx) return null;
         return (
             <DiffFileRow
                 item={item}
                 index={index}
+                revealFindViaFile={revealFindViaFile}
                 focusStore={focusStore}
                 inlineRendererContext={inlineRendererContext}
                 fileRowColor={ctx.fileRowColor}
@@ -823,7 +830,7 @@ function DiffFilesListViewInner<TFile extends DiffFileEntry>(
                     ))}
                     {listData.map((item, index) => (
                         <React.Fragment key={item.key}>
-                            {renderFileNode(item, index)}
+                            {renderFileNode(item, index, true)}
                         </React.Fragment>
                     ))}
                     {ListFooterComponent

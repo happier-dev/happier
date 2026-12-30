@@ -7,19 +7,22 @@ import type { DaemonExecutionRunEntry } from '@happier-dev/protocol/daemon/execu
 import type { ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { resolveExecutionRunStatusPresentation } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import { StatusPill } from '@/components/ui/status/StatusPill';
-import { presentExecutionRunFailureSummary } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { presentExecutionRunCompletionNotice, presentExecutionRunFailureSummary, readExecutionRunCompletionError, readExecutionRunIdleInputTurn } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { Text } from '@/components/ui/text/Text';
 import { resolveExecutionRunAgentMarkId, resolveExecutionRunBackendLabel } from '@/components/sessions/runs/resolveExecutionRunBackendLabel';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { Icon } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 import { Item } from '@/components/ui/lists/Item';
+import { ITEM_COMPACT_MIN_HEIGHT_PX } from '@/components/ui/lists/itemDensityMetrics';
+import { NearViewportWindow } from '@/components/widgets/NearViewportWindow';
 import { useItemSubtitleTextStyle } from '@/components/ui/lists/ItemSubtitleText';
 import { resolveExecutionRunTitle } from './resolveExecutionRunTitle';
 import { resolveExecutionRunSelectionLabel, resolveRunNativeModelLabel, type RunNativeModelCatalog } from './resolveExecutionRunSelectionLabel';
 import { useExecutionRunSourceLabel } from './useExecutionRunSourceLabel';
 import { useProviderSettingsForServer } from '@/providers/hooks/useProviderSettings';
 import { useRunSetupWait } from './useRunSetupWait';
+import { useSessionViewWriteKnownDenied } from '@/components/sessions/shell/sessionViewStableSession';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 
 
@@ -27,7 +30,7 @@ export type ExecutionRunRowRun =
     Pick<ExecutionRunPublicState, 'runId' | 'intent' | 'status' | 'display'>
     /** A Session's Run and a daemon marker name their Agent in different forms; the label owners read both. */
     & Readonly<{ backendTarget: BackendTargetRefV2Input }>
-    & Partial<Pick<ExecutionRunPublicState, 'error' | 'waitingFor' | 'attention'>>
+    & Partial<Pick<ExecutionRunPublicState, 'error' | 'inputTurns' | 'waitingFor' | 'attention' | 'usageLimitRecovery'>>
     & Pick<DaemonExecutionRunEntry, 'attentionKinds'>
     & Partial<Pick<ExecutionRunPublicState, 'startedAtMs' | 'finishedAtMs' | 'runClass' | 'turnInFlight' | 'resolvedSelection' | 'requestedConfiguration'>>;
 
@@ -38,8 +41,8 @@ function ExecutionRunScopedSubtitle(props: Readonly<{
     serverId: string;
     lead: string | null;
     subtitle: string | null;
-    /** A failed Run's cause, which leads the line so a narrow row ellipsizes the metadata, never the cause. */
-    failure: string | null;
+    /** The Run's reason comes first so a narrow row can ellipsize the metadata. */
+    reason: string | null;
     nativeModelCatalog?: RunNativeModelCatalog;
 }>) {
     const subtitleStyle = useItemSubtitleTextStyle();
@@ -49,7 +52,7 @@ function ExecutionRunScopedSubtitle(props: Readonly<{
         connections.find(connection => connection.id === connectionId)?.displayName ?? null
     ), sourceLabel, resolveRunNativeModelLabel(props.backendTarget, props.nativeModelCatalog, props.selection), props.reasoningEffort);
     return <Text style={subtitleStyle} numberOfLines={1}>
-        {[props.failure, props.lead, selectionLabel, props.subtitle].filter(Boolean).join(' · ')}
+        {[props.reason, props.lead, selectionLabel, props.subtitle].filter(Boolean).join(' · ')}
     </Text>;
 }
 
@@ -71,18 +74,20 @@ export const ExecutionRunRow = React.memo((props: Readonly<{
 }>) => {
     const { theme } = useUnistyles();
     const { run, onPress } = props;
-    // A failed Run says its typed cause (the shared presenter's one line) instead of its process facts, first on
-    // its line: a phone row ellipsizes what follows, so the cause stays visible.
     const backendLabel = resolveExecutionRunBackendLabel(run.backendTarget);
-    const presentedFailure = run.status === 'failed' ? presentExecutionRunFailureSummary(run.error, backendLabel) : null;
-    const failure = presentedFailure ? [presentedFailure.summary, presentedFailure.reset].filter(Boolean).join(' · ') : null;
-    const subtitle = failure ? null : typeof props.subtitle === 'string' && props.subtitle.trim() ? props.subtitle : null;
+    const lastIdleTurn = readExecutionRunIdleInputTurn(run);
+    const refusal = lastIdleTurn?.state === 'failed' && lastIdleTurn.error?.refusedTool ? lastIdleTurn.error : undefined;
+    const presentedFailure = presentExecutionRunFailureSummary(run.status === 'failed' ? run.error : refusal, backendLabel);
+    const reason = presentedFailure
+        ? [presentedFailure.summary, presentedFailure.reset].filter(Boolean).join(' · ')
+        : presentExecutionRunCompletionNotice(readExecutionRunCompletionError(run, lastIdleTurn));
+    const subtitle = reason ? null : typeof props.subtitle === 'string' && props.subtitle.trim() ? props.subtitle : null;
     const agentMarkId = resolveExecutionRunAgentMarkId(run.backendTarget, theme);
     // The run's state in the roster's words (sessionAgentActivityPresentation) and the shared tone (I3).
     const presence = useMachinePresenceSummary(props.serverId, props.machineId);
     const setupWait = useRunSetupWait(run, props.serverId);
     const status = resolveExecutionRunStatusPresentation(run,
-        presence.reachability === 'unknown' ? undefined : presence.reachability === 'reachable', setupWait);
+        presence.reachability === 'unknown' ? undefined : presence.reachability === 'reachable', setupWait, undefined, run.usageLimitRecovery);
     const display = run.display && typeof run.display === 'object' ? run.display as { title?: unknown; participantLabel?: unknown } : null;
     const participantLabel = typeof display?.participantLabel === 'string' ? display.participantLabel.trim() : '';
     const givenTitle = typeof display?.title === 'string' ? display.title.trim() : '';
@@ -96,8 +101,8 @@ export const ExecutionRunRow = React.memo((props: Readonly<{
     const rowSubtitle = run.resolvedSelection && props.serverId ? (
         <ExecutionRunScopedSubtitle backendTarget={run.backendTarget} selection={run.resolvedSelection} serverId={props.serverId}
             reasoningEffort={run.requestedConfiguration?.reasoningEffort}
-            lead={lead} subtitle={subtitle} failure={failure} nativeModelCatalog={props.nativeModelCatalog} />
-    ) : ([failure, lead, selectionLabel, subtitle].filter(Boolean).join(' · ') || undefined);
+            lead={lead} subtitle={subtitle} reason={reason} nativeModelCatalog={props.nativeModelCatalog} />
+    ) : ([reason, lead, selectionLabel, subtitle].filter(Boolean).join(' · ') || undefined);
 
     return (
         <Item
@@ -111,7 +116,7 @@ export const ExecutionRunRow = React.memo((props: Readonly<{
             onPress={onPress}
             mode={onPress ? undefined : 'info'}
             accessibilityRole={onPress ? 'button' : undefined}
-            accessibilityLabel={title}
+            accessibilityLabel={reason ? [title, reason].join(' · ') : title}
             accessibilityHint={onPress ? t('runs.openRun') : undefined}
             rightElementOutsidePressable={Boolean(props.rightAccessory)}
             rightElement={(
@@ -120,7 +125,7 @@ export const ExecutionRunRow = React.memo((props: Readonly<{
                         testID="execution-run-row-status"
                         variant={status.variant}
                         label={status.label}
-                        labelVariant={setupWait || status.attention ? 'phrase' : 'micro'}
+                        labelVariant={setupWait || status.attention || status.showingRecoveryWait ? 'phrase' : 'micro'}
                         hideDot
                     />
                     {props.rightAccessory ?? null}
@@ -129,3 +134,24 @@ export const ExecutionRunRow = React.memo((props: Readonly<{
         />
     );
 });
+
+function SessionExecutionRunRow({ sessionId, serverId, ...row }: React.ComponentProps<typeof ExecutionRunRow> & Readonly<{
+    sessionId: string;
+    serverId: string;
+}>) {
+    const writeDenied = useSessionViewWriteKnownDenied(sessionId, serverId);
+    return <ExecutionRunRow {...row} serverId={serverId} rightAccessory={writeDenied ? null : row.rightAccessory} />;
+}
+
+export function WindowedExecutionRunRow({ index, addressKey, sessionId, ...row }: React.ComponentProps<typeof ExecutionRunRow> & Readonly<{
+    index: number;
+    addressKey: string;
+    sessionId: string | null;
+}>) {
+    return <NearViewportWindow id={addressKey} testID="execution-run-window" pinned={row.selected === true}
+        estimatedTop={index * ITEM_COMPACT_MIN_HEIGHT_PX} estimatedHeight={ITEM_COMPACT_MIN_HEIGHT_PX}>
+        {row.rightAccessory && sessionId !== null && row.serverId
+            ? <SessionExecutionRunRow {...row} sessionId={sessionId} serverId={row.serverId} />
+            : <ExecutionRunRow {...row} />}
+    </NearViewportWindow>;
+}

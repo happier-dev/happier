@@ -38,6 +38,7 @@ import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { t } from '@/text';
 
 import type { ProjectManifestEditorModel } from './projectManifestEditorModel';
+import { FoundShowMore, useFoundRowPage } from './ProjectDetectedScriptRow';
 import { getProjectManifestImportSelection } from './projectManifestImportSelection';
 import {
   describeProjectCommandSource,
@@ -148,6 +149,7 @@ function PhoneFormSections(props: ProjectManifestFormProps & Readonly<{ onOpen: 
   const setup = manifest.workspace?.setup ?? [];
   const scripts = Object.entries(declarationsOf(manifest, 'scripts'));
   const services = Object.entries(declarationsOf(manifest, 'services'));
+  const scriptPage = useFoundRowPage();
   const describeScript = (declaration: Declaration) => [
     describeProjectCommandSource(declaration.source).badge ?? describeProjectCommandSource(declaration.source).reference,
     declaration.execution === 'portable' ? t('projects.scripts.anyWorker') : t('projects.scripts.editor.thisCheckout'),
@@ -183,9 +185,12 @@ function PhoneFormSections(props: ProjectManifestFormProps & Readonly<{ onOpen: 
       <ItemGroup title={t('projects.scripts.editor.scripts')}>
         {scripts.length === 0 ? (
           <Item testID={`${ID}.section:scripts`} title={t('projects.scripts.editor.noScripts')} onPress={() => props.onOpen('scripts')} />
-        ) : scripts.map(([name, declaration]) => (
+        ) : scripts.slice(0, scriptPage.rows).map(([name, declaration]) => (
           <Item key={name} testID={`${ID}.section:scripts:${name}`} title={name} subtitle={describeScript(declaration)} onPress={() => props.onOpen('scripts')} />
         ))}
+        {scripts.length > scriptPage.rows && (
+          <FoundShowMore testID={`${ID}.section:scripts.showMore`} hidden={scripts.length - scriptPage.rows} onPress={scriptPage.more} />
+        )}
       </ItemGroup>
       <ItemGroup title={t('projects.scripts.editor.services')}>
         {services.length === 0 ? (
@@ -525,6 +530,7 @@ function DeclarationSection(
   const { collection, model } = props;
   const declarations = Object.entries(declarationsOf(props.manifest, collection));
   const names = declarations.map(([name]) => name);
+  const page = useFoundRowPage();
   const usage = collection === 'scripts' ? 'script' : 'service';
   const choices = props.detection.entries
     .filter((entry) => entry.usage === usage)
@@ -554,7 +560,7 @@ function DeclarationSection(
           showChevron={false}
         />
       ) : (
-        declarations.map(([name, declaration], index) => (
+        declarations.slice(0, page.rows).map(([name, declaration], index) => (
           <DeclarationRow
             key={name}
             collection={collection}
@@ -570,6 +576,9 @@ function DeclarationSection(
             }
           />
         ))
+      )}
+      {declarations.length > page.rows && (
+        <FoundShowMore testID={`${ID}.${collection}.showMore`} hidden={declarations.length - page.rows} onPress={page.more} />
       )}
       <AddCommand
         testID={`${ID}.${scripts ? 'addScript' : 'addService'}`}
@@ -1051,6 +1060,7 @@ function FoundSection(
 ) {
   const { model, manifest } = props;
   const { theme } = useUnistyles();
+  const page = useFoundRowPage();
   const [namingIndex, setNamingIndex] = React.useState<number | null>(null);
   const [importName, setImportName] = React.useState('');
   // The draft owns selection: preserve the first declaration/step for each exact canonical source.
@@ -1076,7 +1086,7 @@ function FoundSection(
       title={props.showHeading === false ? undefined : t('projects.scripts.editor.found')}
       description={t('projects.scripts.editor.foundBody')}
     >
-      {rows.map(({ index, candidate, enabled }) => {
+      {rows.slice(0, page.rows).map(({ index, candidate, enabled }) => {
         const { source, usage } = candidate;
         const collection: Collection | null =
           usage === 'setup'
@@ -1194,6 +1204,9 @@ function FoundSection(
           </React.Fragment>
         );
       })}
+      {rows.length > page.rows && (
+        <FoundShowMore testID={`${ID}.found.showMore`} hidden={rows.length - page.rows} onPress={page.more} />
+      )}
     </ItemGroup>
   );
 }

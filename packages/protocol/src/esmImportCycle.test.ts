@@ -30,6 +30,10 @@ describe('protocol ESM import safety', () => {
     await importInFreshProcess('workflows/triggers/workflowTriggerActionsV1.ts', '', true);
   }, MODULE_IMPORT_TIMEOUT_MS + 5_000);
 
+  it('loads Workflow experiment rules first under the native source runtime', async () => {
+    await importInFreshProcess('workflows/workflowExperimentV1.ts', '', true);
+  }, MODULE_IMPORT_TIMEOUT_MS + 5_000);
+
   it('loads deployment failure recovery first under the native source runtime', async () => {
     await importInFreshProcess('deployments/deploymentFailureRecoveryV1.ts', '', true);
   }, MODULE_IMPORT_TIMEOUT_MS + 5_000);

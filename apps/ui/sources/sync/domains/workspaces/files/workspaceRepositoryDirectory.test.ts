@@ -106,6 +106,32 @@ describe('workspaceRepositoryDirectory', () => {
         expect(listDirectoryOnMachine).toHaveBeenCalledTimes(2);
     });
 
+    it('lets an invalidated read finish without replacing a newer cached listing', async () => {
+        const mod = await import('./workspaceRepositoryDirectory');
+        const { buildWorkspaceCacheKey } = await import('@/sync/domains/workspaces/workspaceScope');
+        const input = { scope: SCOPE_A, directoryPath: '' };
+        const cacheAddress = { workspaceCacheKey: buildWorkspaceCacheKey(SCOPE_A), directoryPath: '' };
+        const listing = (name: string) => ({ success: true, entries: [{ name, type: 'file' }] });
+        let finishOldRead!: (value: ReturnType<typeof listing>) => void;
+        const oldResponse = new Promise<ReturnType<typeof listing>>(resolve => { finishOldRead = resolve; });
+        let markOldReadStarted!: () => void;
+        const oldReadStarted = new Promise<void>(resolve => { markOldReadStarted = resolve; });
+        listDirectoryOnMachine.mockImplementationOnce(() => {
+            markOldReadStarted();
+            return oldResponse;
+        }).mockResolvedValueOnce(listing('current.ts'));
+
+        const oldRead = mod.listWorkspaceRepositoryDirectoryEntries(input);
+        await oldReadStarted;
+        mod.clearCachedWorkspaceRepositoryDirectoryEntries(cacheAddress);
+        expect(await mod.listWorkspaceRepositoryDirectoryEntries(input)).toMatchObject({
+            ok: true, entries: [{ name: 'current.ts' }],
+        });
+        finishOldRead(listing('previous.ts'));
+        expect(await oldRead).toMatchObject({ ok: true, entries: [{ name: 'previous.ts' }] });
+        expect(mod.getCachedWorkspaceRepositoryDirectoryEntries(cacheAddress)).toMatchObject([{ name: 'current.ts' }]);
+    });
+
     it('prunes cached descendants when a refreshed parent no longer contains their directory', async () => {
         const mod = await import('./workspaceRepositoryDirectory');
         const { buildWorkspaceCacheKey } = await import('@/sync/domains/workspaces/workspaceScope');

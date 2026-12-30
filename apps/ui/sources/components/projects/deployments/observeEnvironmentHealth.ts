@@ -1,4 +1,4 @@
-import { deploymentHealthServiceCauseV1, projectDeploymentHealthFactsV1, type DeploymentReadTransportV1,
+import { deploymentHealthServiceCauseV1, projectDeploymentHealthFactsV1, selectDeploymentRuntimeTargetLinkV1, type DeploymentReadTransportV1,
     type DeploymentEnvironmentHealthFeedV1, type DeploymentEnvironmentHealthMemberV1, type DeploymentHealthObservationV1,
     type DeploymentHealthServicesObservationV1, type DeploymentSavedCheckObservationV1,
     type DeploymentReadScopeV1, type DeploymentReadOptionsV1, type DeploymentReadResultV1 } from '@happier-dev/deployments';
@@ -198,7 +198,10 @@ export function domainHealthObserver(lifetime: ServerAccountScopeLifetime,
         } else {
             void readMetadata(scope, environmentId, options).then(result => result.ok ? { ok: true as const, value: {
                 environment: result.value.environment,
-                runtimeTargetLink: result.value.targetLinks.find(link => link.id === result.value.environment.runtimeTargetLinkId) ?? null,
+                runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1({
+                    environment: result.value.environment,
+                    targetLinks: result.value.targetLinks.map(targetLink => ({ targetLink })),
+                }),
             } } : result).then(attach).catch(error => {
                 unavailable(isRecord(error) && typeof error.code === 'string' ? error.code : 'deployment_read_failed');
             });

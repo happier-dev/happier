@@ -1,5 +1,5 @@
 import { ActionIdSchema } from '../actions/actionIds.js';
-import type { WorkflowValidationIssue } from './workflowV1.js';
+import { workflowDefinitionInvocationBlocksV1, type WorkflowValidationIssue } from './workflowV1.js';
 import { walkWorkflowBlocks } from './workflowDefinitionEditV1.js';
 import { validateWorkflowDefinition } from './workflowValidationV1.js';
 import { PluginContributionLocalIdSchema } from '../plugins/contributionIdentity.js';
@@ -23,7 +23,7 @@ export class PluginWorkflowContributionErrorV1 extends Error {
 export function normalizePluginWorkflowContributionV1(value: unknown, pluginId: string): PluginWorkflowContributionV1 {
   // Parsing produces a private copy: never rewrite the plugin's authored manifest.
   const contribution = PluginWorkflowContributionV1Schema.parse(value);
-  for (const block of walkWorkflowBlocks(contribution.definition.blocks)) {
+  for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(contribution.definition))) {
     if (block.kind !== 'action' || ActionIdSchema.safeParse(block.actionId).success
       || parseQualifiedPluginActionId(block.actionId) !== null) continue;
     const local = PluginContributionLocalIdSchema.safeParse(block.actionId);

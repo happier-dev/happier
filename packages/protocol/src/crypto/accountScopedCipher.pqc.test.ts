@@ -1,3 +1,4 @@
+import tweetnacl from 'tweetnacl';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -8,6 +9,7 @@ import {
   deriveReviewCommentMutationCommitmentV1,
   deriveReviewCommentPublicationIdentityV1,
   openAccountScopedBlobCiphertext,
+  openAccountScopedStoragePredecessor,
   readAccountScopedCiphertextKindByte,
   resolveAccountContentSecretKey,
   sealAccountScopedBlobCiphertext,
@@ -17,7 +19,7 @@ import { ACCOUNT_SCOPED_KIND_BYTE, type AccountScopedBlobKind } from './accountS
 import { openAccountRecoveryHistoryV1, sealAccountRecoveryHistoryV1 } from '../auth/recoveryHistoryV1.js';
 import { deriveAccountContentRootV2 } from './keyDerivation.js';
 import { prepareAccountSettingsReseal } from '../account/settings/accountSettingsReseal.js';
-import { decryptSecretValueForAccount, encryptSecretStringForAccount } from './settingsSecretStringsV1.js';
+import { decryptSecretValueForAccount, deriveSettingsSecretsKeySetV1, encryptSecretStringV1, resealAccountSettingsSecretsForWrite } from './settingsSecretStringsV1.js';
 
 const secret = Uint8Array.from({ length: 32 }, (_, index) => index + 1);
 const legacy = { type: 'legacy', secret } as const;
@@ -55,9 +57,9 @@ describe('Account-scoped ciphertext dispatch', () => {
         ...input, material: rotated, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       }), kind).toThrow(expect.objectContaining({ code: 're_link_required' }));
     }
-    expect.soft(() => encryptSecretStringForAccount('current', {
+    expect(resealAccountSettingsSecretsForWrite({ _isSecretValue: true, value: 'current' }, undefined, {
       material: rotated, randomBytes, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-    })).toThrow(expect.objectContaining({ code: 're_link_required' }));
+    })).toBeNull();
   });
 
   it('admits only canonical v2 framing and its allocated kind', () => {
@@ -96,14 +98,14 @@ describe('Account-scoped ciphertext dispatch', () => {
   it('reseals an exact rotated Settings revision and its predecessor SecretStrings', () => {
     const current = { type: 'contentRoot', contentRoot: new Uint8Array(32).fill(0x43) } as const;
     const history = { legacyContentKey: resolveAccountContentSecretKey(legacy), predecessorContentRoots: [material.contentRoot] };
+    const outgoingSecret = resealAccountSettingsSecretsForWrite({ _isSecretValue: true, value: 'outgoing' }, undefined, {
+      material, randomBytes, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+    });
     const previous = {
       current: true,
-      released: { _isSecretValue: true as const, encryptedValue: encryptSecretStringForAccount('released', { material, randomBytes,
-        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-      }) },
-      outgoing: { _isSecretValue: true as const, encryptedValue: encryptSecretStringForAccount('outgoing', {
-        material, randomBytes, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
-      }) },
+      released: { _isSecretValue: true as const,
+        encryptedValue: encryptSecretStringV1('released', deriveSettingsSecretsKeySetV1(material).writeKey, randomBytes) },
+      outgoing: outgoingSecret,
     };
     const ciphertext = sealAccountScopedBlobCiphertext({
       kind: 'account_settings', material, payload: previous, randomBytes, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
@@ -192,6 +194,28 @@ describe('Account-scoped ciphertext dispatch', () => {
     }
   });
 
+  it('asks for an older key for unmarked released bytes only in their own trusted stored field', async () => {
+    const nonce = new Uint8Array(24).fill(7);
+    const ciphertext = encodeBase64(Uint8Array.from([...nonce,
+      ...tweetnacl.secretbox(new TextEncoder().encode(JSON.stringify(payload)), nonce, secret)]), 'base64');
+    let reads = 0;
+    const readHistory = async () => {
+      reads += 1;
+      return { legacyContentKey: resolveAccountContentSecretKey(legacy), legacySecretboxKey: secret.slice(),
+        predecessorContentRoots: [material.contentRoot.slice()] };
+    };
+    const source = 'trusted_stored_field' as const;
+    for (const kind of ['account_settings', 'automation_template_payload'] as const) {
+      await expect(openAccountScopedStoragePredecessor({ kind, ciphertext, source }, readHistory))
+        .resolves.toMatchObject({ kindTag: 'untagged_legacy', value: payload });
+    }
+    expect(reads).toBe(2);
+    await expect(openAccountScopedStoragePredecessor({ kind: 'account_settings', ciphertext }, readHistory)).resolves.toBeNull();
+    await expect(openAccountScopedStoragePredecessor({ kind: 'connected_service_credential', ciphertext, source }, readHistory)).resolves.toBeNull();
+    await expect(openAccountScopedStoragePredecessor({ kind: 'account_settings', ciphertext: `pqc2:${ciphertext}`, source }, readHistory)).resolves.toBeNull();
+    expect(reads).toBe(2);
+  });
+
   it('opens released Action snapshots with their original authenticated byte and purpose', () => {
     const ciphertext = 'oQkAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcxwrLzCUja6yOamXE3ADapM0LslY3VWIehebr9ZSnWkw==';
     expect(openAccountScopedBlobCiphertext({ kind: 'action_operation_snapshot', material, ciphertext, source: 'trusted_stored_field' })?.value)
@@ -201,9 +225,15 @@ describe('Account-scoped ciphertext dispatch', () => {
   });
 });
 
-it('keeps all five pre-PQC identity and commitment outputs keyed to L', () => {
+it('keeps identity and commitment derivations keyed to the predecessor content key', () => {
   const account = { accountId: 'account', mode: 'e2ee' as const, components: ['file', 'é'] };
-  for (const custody of [legacy, material, { ...material, contentRoot: new Uint8Array(32).fill(0x43) }]) {
+  const rotated = {
+    type: 'legacy' as const,
+    secret: new Uint8Array(32).fill(0x43),
+    contentRoot: new Uint8Array(32).fill(0x44),
+    legacyContentKey: resolveAccountContentSecretKey(legacy),
+  };
+  for (const custody of [legacy, material, rotated]) {
     expect(deriveReviewCommentPublicationIdentityV1({ ...account, material: custody, purpose: 'target' }))
       .toBe('jpGxDivym29IN3FvdgE9u26ixrBjiyHD6Vu3_qPT-8c');
     expect(deriveReviewCommentMutationCommitmentV1({ ...account, material: custody, purpose: 'effect' }))
@@ -215,6 +245,6 @@ it('keeps all five pre-PQC identity and commitment outputs keyed to L', () => {
     expect(derivePluginCollectionIdentityTagV1({
       accountEncryptionMode: 'e2ee', material: custody,
       pluginId: 'plugin', collectionId: 'collection', field: 'field', components: account.components,
-    })).toBe('LVXYva5k_P-rFPsdSWmXhJZvdbiLmUnuJBIXQ_0sHgo');
+    })).toBe('4w7yleTs2nx7tkoVa7o8UU_BJiW9ajQyi6sY76i13S2');
   }
 });

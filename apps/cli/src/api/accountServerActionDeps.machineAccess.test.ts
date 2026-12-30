@@ -30,6 +30,8 @@ import { addServerProfile, getServerProfile, resolveServerProfileHomeIdentityId 
 import { readStoredCredentials, readStoredCredentialsForServerId, updateSettings, writeCredentialsTokenOnlyForServerId } from '@/persistence';
 import { resolveActionCliCredentialTarget } from '@/cli/actions/actionServerTarget';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
+import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
+import { registerAccountHomeHttp, registerPlainArtifactRoutes } from '@/session/actions/widgetApproval.testkit';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { handleActionsCommand } from '@/cli/commands/actions';
@@ -342,6 +344,84 @@ describe('Machine access headless Action transport', () => {
       expect(stdout.json()).toMatchObject({ ok: false, error: { code: 'present_user_required' } });
     } finally { stdout.restore(); process.exitCode = previousExitCode; }
   });
+  it('asks once from a paired terminal without a daemon and leaves the share when the app approves', async () => {
+    await withTempDir('machine-leave-cli-', async home => {
+      const scope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
+      const previousExitCode = process.exitCode;
+      const stdout = captureStdoutJsonOutput();
+      const serverId = 'leave-machine-home';
+      const serverIdentityId = 'srv_leave_machine_home';
+      const endpoint = 'https://leave-machine.test';
+      const accountId = 'recipient';
+      const payload = Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url');
+      const terminalCredentials = { token: `header.${payload}.paired-terminal`, encryption: null, credentialProvenance: 'stored_session' as const };
+      const appCredentials = { token: `header.${payload}.app-sign-in`, encryption: null };
+      const grants = new Set([accountId, 'another-recipient']);
+      let approvalCreates = 0;
+      let deletes = 0;
+      let restoreFetch: (() => void) | undefined;
+      try {
+        scope.patch({ HAPPIER_HOME_DIR: home, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
+        reloadConfiguration();
+        await seedTestServerProfile({ id: serverId, homeId: serverIdentityId, serverUrl: endpoint });
+        app = fastify();
+        const features = registerAccountHomeHttp(app, { accountId, serverId: serverIdentityId });
+        const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(features));
+        restoreFetch = () => fetch.mockRestore();
+        app.addHook('onRequest', async request => {
+          if (request.method === 'POST' && request.url === '/v1/artifacts') approvalCreates++;
+        });
+        const artifacts = registerPlainArtifactRoutes(app, accountId);
+        app.delete('/v1/machines/shared-machine/access', async (request, reply) => {
+          deletes++;
+          if (request.headers.authorization !== `Bearer ${appCredentials.token}`) {
+            return reply.code(403).send({ error: 'present_user_required' });
+          }
+          expect(request.body).toEqual({});
+          grants.delete(accountId);
+          return { kind: 'left', effectiveAccess: 'none' };
+        });
+        await app.ready();
+        restore = installAxiosFastifyAdapter({ app, origin: endpoint });
+        await handleActionsCommand(['invoke', 'machines.access.leave', '--server-id', serverId,
+          '--input-json', JSON.stringify({ serverId: serverIdentityId, machineId: 'shared-machine' }), '--json'], {
+          readCredentialsFn: async () => terminalCredentials,
+          readCredentialsForServerIdFn: async requested => requested === serverId ? terminalCredentials : null,
+        });
+
+        const output = stdout.json();
+        expect(output, JSON.stringify({ output, deletes, approvalCreates })).toMatchObject({
+          ok: true, data: { kind: 'approval_request_created', artifactId: expect.any(String) },
+        });
+        const artifactId = (output as { data: { artifactId: string } }).data.artifactId;
+        expect(approvalCreates).toBe(1);
+        expect(artifacts.read(artifactId)).toBeDefined();
+        expect(deletes).toBe(0);
+        expect(grants.has(accountId)).toBe(true);
+
+        const appAccountPort = createAccountServerActionDeps({
+          credentials: appCredentials, token: appCredentials.token, serverId, serverIdentityId, serverHttpBaseUrl: endpoint,
+        });
+        const { executor: appExecutor } = createCliActionExecutorHarness({
+          credentials: appCredentials, token: appCredentials.token, serverId, serverIdentityId, serverHttpBaseUrl: endpoint,
+          sessionId: 'cli-global', mode: 'plain', ctx: null,
+        }, {
+          machineAccessAction: appAccountPort.machineAccessAction,
+          isApprovalExecutionOriginCurrent: async ({ origin }) => origin.accountId === accountId && origin.serverIdentityId === serverIdentityId,
+        });
+        const decided = await appExecutor.execute('approval.request.decide', { artifactId, decision: 'approve' }, {
+          surface: 'ui', authority: 'present_user', serverId, serverIdentityId, runtimeAccountId: accountId,
+        });
+        expect(decided, JSON.stringify({ decided, deletes })).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+        expect(deletes).toBe(1);
+        expect([...grants]).toEqual(['another-recipient']);
+      } finally {
+        restoreFetch?.(); stdout.restore(); process.exitCode = previousExitCode;
+        scope.restore(); reloadConfiguration();
+      }
+    });
+  });
+
   it('keeps a removal request open when the Home refuses the terminal that approved it', async () => {
     let requests = 0;
     app = fastify();
@@ -539,12 +619,18 @@ describe('Machine access headless Action transport', () => {
       }
       metadataWriteAvailable = false;
       expect(await deps.machineAccessAction!({ actionId: 'machines.access.grant.set', input: { ...target, principal, level: 'admin' }, context }))
-        .toMatchObject({ ok: false, errorCode: 'machine_owner_share_write_incomplete', effectAttempted: true });
+        .toMatchObject({ ok: false, errorCode: 'machine_owner_share_write_incomplete',
+          error: 'Sharing is incomplete. Retry the same operation.', effectAttempted: true });
       expect((await read())?.use?.accountIds).toEqual(['bob']);
       metadataWriteAvailable = true;
+      // Without the owner's keys the computer keeps the older share, so the answer can't be "saved".
+      const keyless = createAccountServerActionDeps({ token, credentials: { token, encryption: null },
+        serverId: 'home', serverIdentityId, serverHttpBaseUrl });
+      expect(await keyless.machineAccessAction!({ actionId: 'machines.access.grant.set', input: { ...target, principal, level: 'admin' }, context }))
+        .toMatchObject({ ok: false, errorCode: 'machine_owner_share_write_incomplete', effectAttempted: true });
       expect(await deps.machineAccessAction!({ actionId: 'machines.access.grant.remove', input: { ...target, principal }, context })).toMatchObject({ kind: 'removed' });
       expect(await read()).toBeNull();
-      expect(state).toEqual(['admin', 'view', 'admin', 'removed']);
+      expect(state).toEqual(['admin', 'view', 'admin', 'admin', 'removed']);
     } finally { await socket.close(); }
   });
 

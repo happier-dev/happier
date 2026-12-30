@@ -6,8 +6,13 @@
  * the install has to settle the reachable address before the relay profile is
  * written and `happier auth login` binds an account to it.
  *
+ * Only an address sign-in accepts is offered or saved: HTTPS, or HTTP on this
+ * computer itself or on a private network.
+ *
  * Decision only: printing and profile writes stay with the command.
  */
+
+import { HomeApplicationOriginV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 
 import {
   collectCurrentMachineReachableServerUrlCandidates,
@@ -22,6 +27,8 @@ export type RelayHostReachableServerUrlOutcome =
   | Readonly<{
     /** Nothing outside this computer can reach the relay. */
     kind: 'localOnly';
+    /** An answer this Home cannot be signed in to at. */
+    rejectedAnswer?: string;
   }>
   | Readonly<{
     kind: 'selected';
@@ -29,42 +36,13 @@ export type RelayHostReachableServerUrlOutcome =
     /** `default` covers both "nobody could be asked" and "nobody answered". */
     chosenBy: 'user' | 'default';
     candidates: readonly CurrentMachineReachableServerUrlCandidate[];
-    /** An answer that could not be read as a URL, so the default was used. */
+    /** An answer this Home cannot be signed in to at, so the default was used. */
     rejectedAnswer?: string;
   }>;
 
-function normalizeHttpUrl(raw: string): string | null {
-  const value = String(raw ?? '').trim();
-  if (!value) return null;
-  try {
-    const url = new URL(value);
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
-    return url.toString().replace(/\/+$/, '');
-  } catch {
-    return null;
-  }
-}
-
-function sameUrl(left: string, right: string): boolean {
-  const normalizedLeft = normalizeHttpUrl(left);
-  const normalizedRight = normalizeHttpUrl(right);
-  return Boolean(normalizedLeft && normalizedRight && normalizedLeft === normalizedRight);
-}
-
-/**
- * The address to fall back to when nobody picks one.
- *
- * A relay bound to a LAN or Tailscale address is already reachable at the URL
- * it reported, so `--lan` / `--host <ip>` installs keep exactly what they asked
- * for. Only a relay nothing can reach at its own URL — the loopback default and
- * `--expose`, which reports loopback too — adopts the best candidate instead.
- */
-function resolveDefaultUrl(
-  relayUrl: string,
-  candidates: readonly CurrentMachineReachableServerUrlCandidate[],
-): string {
-  const selfCandidate = candidates.find((candidate) => sameUrl(candidate.url, relayUrl));
-  return selfCandidate ? selfCandidate.url : candidates[0].url;
+/** The one rule sign-in applies to a Home's address. */
+export function isEligibleHomeUrl(url: string): boolean {
+  return HomeApplicationOriginV1Schema.safeParse(url).success;
 }
 
 export async function resolveRelayHostReachableServerUrl(
@@ -73,32 +51,28 @@ export async function resolveRelayHostReachableServerUrl(
     interactive: boolean;
   }>,
 ): Promise<RelayHostReachableServerUrlOutcome> {
-  const candidates = await collectCurrentMachineReachableServerUrlCandidates({
+  const candidates = (await collectCurrentMachineReachableServerUrlCandidates({
     localServerUrl: params.relayUrl,
-  }).catch((): readonly CurrentMachineReachableServerUrlCandidate[] => []);
-  if (candidates.length === 0) return { kind: 'localOnly' };
-
-  const defaultUrl = resolveDefaultUrl(params.relayUrl, candidates);
-  if (!params.interactive) {
-    return { kind: 'selected', url: defaultUrl, chosenBy: 'default', candidates };
-  }
+  }).catch((): readonly CurrentMachineReachableServerUrlCandidate[] => []))
+    .filter((candidate) => isEligibleHomeUrl(candidate.url));
+  const https = candidates.find(({ url }) => new URL(url).protocol === 'https:');
+  const defaultUrl = https?.url ?? (isEligibleHomeUrl(params.relayUrl) ? undefined : candidates[0]?.url);
+  const fallback: RelayHostReachableServerUrlOutcome = defaultUrl
+    ? { kind: 'selected', url: defaultUrl, chosenBy: 'default', candidates }
+    : { kind: 'localOnly' };
+  if (!params.interactive) return fallback;
 
   const answer = await promptForCurrentMachineReachableServerUrl({
     localServerUrl: params.relayUrl,
     remoteDescription: RELAY_REMOTE_DESCRIPTION,
-    localServerUrlIntro: 'The Home on this computer is installed at:',
+    localServerUrlIntro: 'Other devices can use a private network address or HTTPS, for example from Tailscale Serve or a reverse proxy.\nThe Home on this computer is installed at:',
     candidates,
   });
 
   const trimmed = String(answer ?? '').trim();
-  if (!trimmed) {
-    return { kind: 'selected', url: defaultUrl, chosenBy: 'default', candidates };
-  }
+  if (!trimmed) return fallback;
 
-  const normalized = normalizeHttpUrl(trimmed);
-  if (!normalized) {
-    return { kind: 'selected', url: defaultUrl, chosenBy: 'default', candidates, rejectedAnswer: trimmed };
-  }
+  if (!isEligibleHomeUrl(trimmed)) return { ...fallback, rejectedAnswer: trimmed };
 
-  return { kind: 'selected', url: normalized, chosenBy: 'user', candidates };
+  return { kind: 'selected', url: new URL(trimmed).toString().replace(/\/+$/, ''), chosenBy: 'user', candidates };
 }

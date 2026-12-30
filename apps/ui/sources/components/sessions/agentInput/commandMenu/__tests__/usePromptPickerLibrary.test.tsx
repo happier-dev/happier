@@ -104,6 +104,40 @@ describe('active prompt picker Account library', () => {
         }
     });
 
+    it('keeps an acknowledged prompt selectable when the first inventory response is older', async () => {
+        const { serverId, artifactId } = await seed();
+        const held = createDeferred<void>();
+        const oldInventory = harness.artifacts(serverId).list();
+        const { createArtifactListHttpResponse } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+        let inventoryRequested = false;
+        harness.answer(serverId, 'GET /v1/artifacts', { select: async (_input, request) => {
+            const url = new URL(request.url);
+            const isPromptInventory = url.searchParams.get('kinds')?.includes('prompt_doc.v2') === true;
+            if (isPromptInventory) inventoryRequested = true;
+            const response = createArtifactListHttpResponse(url, isPromptInventory ? oldInventory : harness.artifacts(serverId).list());
+            return { status: response.status, body: await response.json(),
+                ...(isPromptInventory ? { respondAfter: held.promise } : {}) };
+        } });
+        const hook = await renderHook(() => usePromptPickerLibrary(serverId));
+        try {
+            await vi.waitFor(() => expect(inventoryRequested).toBe(true));
+            const account = await captureLazyActionAccountContext(serverId);
+            try {
+                const saved = await createPromptDocInLibrary({ store: createUiPromptLibraryArtifactStore(account.workflowArtifacts, account),
+                    request: { title: 'Saved while loading', markdown: 'Saved body', favorite: true } });
+                await act(async () => hook.getCurrent().adopt({ artifactId: saved.artifactId, title: 'Saved while loading',
+                    folderId: null, tags: [], favorite: true, updatedAtMs: 1 }));
+                held.resolve();
+                await vi.waitFor(() => expect(hook.getCurrent().isLoading).toBe(false));
+                expect(hook.getCurrent().documents.map(doc => doc.artifactId)).toEqual([saved.artifactId, artifactId]);
+                await expect(hook.getCurrent().read(saved.artifactId)).resolves.toBe('Saved body');
+            } finally { account.dispose(); }
+        } finally {
+            held.resolve();
+            await hook.unmount();
+        }
+    });
+
     it('loads headers through real Action admission, shares a pending body read and preserves favorite metadata', async () => {
         const { serverId, artifactId, catalog } = await seed();
         const hook = await renderHook(() => usePromptPickerLibrary(serverId));
@@ -138,6 +172,24 @@ describe('active prompt picker Account library', () => {
         expect(harness.artifacts(serverId).readPlainBody(artifactId)).toContain('Newer body');
         await hook.unmount();
         await expect(hook.getCurrent().read(artifactId)).rejects.toThrow('prompt_picker_closed');
+    });
+
+    it('lists who shared a prompt and leaves own prompts without an owner name', async () => {
+        const { serverId, artifactId } = await seed(false);
+        const own = harness.artifacts(serverId).read(artifactId)!;
+        const items = [{ ...own, ownerDisplayName: 'Leeroy' },
+            { ...own, id: 'shared-doc', ownerAccountId: 'maya', ownerDisplayName: 'Maya Rowan', access: 'view' }];
+        harness.answer(serverId, '/v1/artifacts?limit=500', { body: items });
+        harness.answer(serverId, `/v1/artifacts?${new URLSearchParams({ limit: '500', kinds: '["prompt_doc.v2"]' })}`, {
+            body: { items: items.map(item => ({ ...item, kindHint: 'prompt_doc.v2' })), hasUnclassified: false,
+                coverage: { status: 'complete', unclassifiedCount: 0 } } });
+        const hook = await renderHook(() => usePromptPickerLibrary(serverId));
+        try {
+            await vi.waitFor(async () => { await flushHookEffects(); expect(hook.getCurrent().documents).toHaveLength(2); });
+            const names = new Map(hook.getCurrent().documents.map(item => [item.artifactId, item.ownerDisplayName]));
+            expect(names.get('shared-doc')).toBe('Maya Rowan');
+            expect(names.get(artifactId)).toBeUndefined();
+        } finally { await hook.unmount(); }
     });
 
     it('rejects a late read after the picker closes or the Account changes', async () => {

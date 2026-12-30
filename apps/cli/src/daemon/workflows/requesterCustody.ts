@@ -11,7 +11,8 @@ import { createHttpStatusError } from '@/api/client/httpStatusError';
 import { rethrowRequesterHomeReadFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import type { WorkflowActionAdmission } from './workflowActionAdmission';
-import type { StoredCredentials } from '@/persistence';
+import { bindHeldWorkflowRun, type StoredCredentials } from '@/persistence';
+import { copyStoredCredentialWithRecoveryHistory } from '@/api/client/storedCredentialRecoveryHistory';
 import { removeProtectedLocalStateAtomicScratchSiblings } from '@/utils/fs/protectedLocalState';
 import { AsyncLock } from '@happier-dev/agent-session-host/asyncLock';
 import { z } from 'zod/mini';
@@ -30,13 +31,18 @@ import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttri
 import { replacePrivateBearerFile } from '../privateBearerFile';
 import { logger } from '@/utils/logger';
 import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
-import { readRequesterCredentialCustodyRecord } from '../sessionEncryption/requesterSessionCustody';
+import { encodeRequesterCustodyForDisk, readRequesterCredentialCustodyRecord } from '../sessionEncryption/requesterSessionCustody';
 import { attachOwnMachineAccountKeys } from '../sessionEncryption/ownMachineAccountKeys';
 import { createRequesterSessionCredentialCustody, lendRequesterSessionBootstrap, listRequesterSessionCredentialBindings, prepareRequesterSessionBootstrap, requesterSessionCredentialPath, resolveRequesterSessionCredentialContext, resolveRequesterSessionCredentials, retireRequesterSessionCredentialCustody, type AdmittedRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
 
 type ScopeBinding = Readonly<{ happyHomeDir: string; serverId: string; machineId: string; installationId: string; scopeId: string;
   accountId?: string; homeServerIdentityId?: string; serverHttpBaseUrl?: string; signal?: AbortSignal }>;
-const activeScopes = new Map<string, { count: number; retire: boolean }>();
+type ActiveScope = {
+  count: number;
+  retire: boolean;
+  machineSetupPreset?: NonNullable<StoredCredentials['heldWorkflowRun']>['machineSetupPreset'];
+};
+const activeScopes = new Map<string, ActiveScope>();
 // Serialize local edits while the Home inventory read runs outside the lock.
 const custodyMutation = new AsyncLock();
 const custodyChanges = new Set<(changedAccountId?: string) => void>();
@@ -63,7 +69,7 @@ function holdExecutionScope(input: ScopeBinding, value: ReturnType<typeof bindin
     active.count--;
     if (active.count) return;
     if (active.retire) await settleWorkflowRequesterCredentialRetirement(input);
-    else activeScopes.delete(path);
+    else if (!active.machineSetupPreset) activeScopes.delete(path);
   };
 }
 
@@ -92,12 +98,17 @@ type RetainedWorkflowRequester = Readonly<{
   armedWorkflow?: string;
 }>;
 
-async function retainWorkflowRequesterCredentialsLocked(input: RetainedWorkflowRequester): Promise<Awaited<ReturnType<typeof createRequesterSessionCredentialCustody>>> {
+type RetainedRequesterCredentials = Awaited<ReturnType<typeof createRequesterSessionCredentialCustody>>;
+const readRetainedWorkflowRequesterBinding = (input: RetainedWorkflowRequester) =>
+  readBinding({ ...input.attribution, happyHomeDir: input.happyHomeDir,
+    scopeId: input.scopeId, homeServerIdentityId: input.homeServerIdentityId });
+
+async function retainWorkflowRequesterCredentialsLocked(
+  input: RetainedWorkflowRequester, original: Awaited<ReturnType<typeof readRetainedWorkflowRequesterBinding>>,
+): Promise<RetainedRequesterCredentials> {
   if (input.machineAdmission && input.machineAdmission.actorAccountId !== input.attribution.accountId) {
     throw new Error('requester_session_custody_mismatch');
   }
-  const original = await readBinding({ ...input.attribution, happyHomeDir: input.happyHomeDir,
-    scopeId: input.scopeId, homeServerIdentityId: input.homeServerIdentityId });
   const alreadyPublished = original && original.stored.automationId === input.automationId
     && !original.stored.automationScopePending && !original.stored.retireWhenIdle;
   // The receiving Action seeds custody before admission. Only an exact
@@ -108,30 +119,56 @@ async function retainWorkflowRequesterCredentialsLocked(input: RetainedWorkflowR
     sessionId: input.scopeId, scope: 'workflow_trigger' });
   const active = activeScopes.get(record.path);
   if (active) active.retire = false;
+  const held = input.credentials.heldWorkflowRun;
+  if (!input.automationId && held?.runId === input.scopeId && held.machineSetupPreset) {
+    const scope: ActiveScope = active ?? { count: 0, retire: false };
+    scope.machineSetupPreset = held.machineSetupPreset;
+    activeScopes.set(record.path, scope);
+    return { ...record, cleanup: async () => {
+      delete scope.machineSetupPreset;
+      if (!scope.count && activeScopes.get(record.path) === scope) activeScopes.delete(record.path);
+      await record.cleanup();
+    } };
+  }
   return record;
 }
 
-async function retainWorkflowRequesterCredentialsCore(input: RetainedWorkflowRequester, options?: Readonly<{ notify?: boolean }>): Promise<Awaited<ReturnType<typeof createRequesterSessionCredentialCustody>>> {
+type ArmedWorkflowOrder = Readonly<{
+  templateVersion: number;
+  readSaved: (sealedStart: string) => Promise<Readonly<{ templateVersion: number; signIns?: import('@happier-dev/protocol/workflows/workflowRunSignInsV1').WorkflowRunSignInsV1 }> | undefined>;
+  preserveContent?: (saved: Awaited<ReturnType<ArmedWorkflowOrder['readSaved']>>) => Promise<string>;
+}>;
+
+export function retainWorkflowRequesterCredentials(input: RetainedWorkflowRequester): Promise<RetainedRequesterCredentials>;
+export function retainWorkflowRequesterCredentials(input: RetainedWorkflowRequester, order: ArmedWorkflowOrder): Promise<RetainedRequesterCredentials | undefined>;
+export async function retainWorkflowRequesterCredentials(input: RetainedWorkflowRequester, order?: ArmedWorkflowOrder): Promise<RetainedRequesterCredentials | undefined> {
   if (input.machineAdmission && input.machineAdmission.actorAccountId !== input.attribution.accountId) {
     throw new Error('requester_session_custody_mismatch');
   }
-  const retained = await custodyMutation.inLock(async () => await retainWorkflowRequesterCredentialsLocked(input));
-  if (options?.notify !== false) notifyCustodyChange(input.attribution.accountId);
+  const retained = await custodyMutation.inLock(async () => {
+    const original = await readRetainedWorkflowRequesterBinding(input);
+    const saved = order && original?.stored.armedWorkflow && original.stored.automationId === input.automationId
+      ? await order.readSaved(original.stored.armedWorkflow) : undefined;
+    // The Home's commit order survives a slow delivery to the same scope.
+    if (order && saved && saved.templateVersion > order.templateVersion) return;
+    const armedWorkflow = order?.preserveContent ? await order.preserveContent(saved) : input.armedWorkflow;
+    return await retainWorkflowRequesterCredentialsLocked({ ...input, armedWorkflow }, original);
+  });
+  if (!retained) return;
+  notifyCustodyChange(input.attribution.accountId);
   return { ...retained, cleanup: async () => {
     await custodyMutation.inLock(retained.cleanup);
     notifyCustodyChange(input.attribution.accountId);
   } };
 }
 
-export async function retainWorkflowRequesterCredentials(input: RetainedWorkflowRequester): Promise<Awaited<ReturnType<typeof createRequesterSessionCredentialCustody>>> {
-  return await retainWorkflowRequesterCredentialsCore(input);
-}
+export type CliWorkflowRequesterCustody = NonNullable<import('@happier-dev/protocol').WorkflowAccountRunActionDeps['workflowRequesterCustody']>
+  & Readonly<{ readRunCredentials?: (runId: string) => Promise<StoredCredentials | undefined> }>;
 
 /** Action owners know only their admitted requester and the execution target. */
 export function createWorkflowRequesterCustody(input: Omit<Parameters<typeof retainWorkflowRequesterCredentials>[0], 'scopeId'>
   & Readonly<{ serverHttpBaseUrl: string }>) {
-  type Custody = NonNullable<import('@happier-dev/protocol').WorkflowAccountRunActionDeps['workflowRequesterCustody']>;
-  const isReceiver = ({ machineId, machineInstallationId }: Parameters<Custody['retain']>[0]) =>
+  const isReceiver = ({ machineId, machineInstallationId }: Parameters<CliWorkflowRequesterCustody['retain']>[0]) =>
     machineId === input.attribution.machineId && (machineInstallationId === undefined
       || machineInstallationId === input.attribution.installationId);
   return {
@@ -145,7 +182,15 @@ export function createWorkflowRequesterCustody(input: Omit<Parameters<typeof ret
       if (isReceiver(scope)) await retireWorkflowRequesterCredentials({ ...input,
         ...input.attribution, scopeId: scope.scopeId, signal: options?.signal });
     },
-  } satisfies Custody;
+    readRunCredentials: async runId => {
+      if (input.credentials.heldWorkflowRun) return undefined;
+      const held = await readHeldWorkflowRun({ ...input.attribution, happyHomeDir: input.happyHomeDir,
+        homeServerIdentityId: input.homeServerIdentityId, scopeId: runId });
+      return held && bindHeldWorkflowRun(copyStoredCredentialWithRecoveryHistory(input.credentials), {
+        runId, birth: held.birth, requesterAccountId: input.attribution.accountId,
+      });
+    },
+  } satisfies CliWorkflowRequesterCustody;
 }
 
 /** Reuse the same trigger custody with the already admitted standing Session requester. */
@@ -187,11 +232,8 @@ export async function retainWorkflowInitialTriggerCredentials(input: Omit<Parame
       const bucketCleanups: (() => Promise<void>)[] = [];
       try {
         for (const target of bucket) {
-          const retained = await retainWorkflowRequesterCredentialsLocked({
-            ...input,
-            scopeId: target.scopeId,
-            automationId: target.automationId,
-          });
+          const requester = { ...input, ...target };
+          const retained = await retainWorkflowRequesterCredentialsLocked(requester, await readRetainedWorkflowRequesterBinding(requester));
           bucketCleanups.push(retained.cleanup);
         }
         return bucketCleanups;
@@ -247,7 +289,7 @@ async function markWorkflowRequesterCredentialsForRetirement(record: NonNullable
   const active = activeScopes.get(record.path) ?? { count: 0, retire: true };
   active.retire = true;
   activeScopes.set(record.path, active);
-  await replacePrivateBearerFile({ path: record.path, contents: JSON.stringify({ ...record.stored, retireWhenIdle: true }) });
+  await replacePrivateBearerFile({ path: record.path, contents: await encodeRequesterCustodyForDisk({ ...record.stored, retireWhenIdle: true }, record.value.happyHomeDir) });
 }
 
 export async function retireWorkflowRequesterCredentials(input: ScopeBinding): Promise<void> {
@@ -351,6 +393,8 @@ export async function reconcileWorkflowRequesterCredentialScope(input: ScopeBind
     }, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES }, { signal: input.signal }));
     if (page.runs.some(run => run.id === input.scopeId && isTerminalAutomationRunStateV3(run.state)
       && run.workflowCustodyState !== 'pending')) {
+      const active = activeScopes.get(stored.path);
+      if (active) delete active.machineSetupPreset;
       await retireWorkflowRequesterCredentials(input);
       return;
     }
@@ -673,7 +717,9 @@ export async function acquireWorkflowRequesterCredentials(input: ScopeBinding & 
     if (parseActionExecuteFailure(error)) throw error;
     return null;
   }
+  const machineSetupPreset = activeScopes.get(stored.path)?.machineSetupPreset;
   return { credentials, attribution: stored.value.attribution, currentRole,
+    ...(machineSetupPreset ? { machineSetupPreset } : {}),
     ...(stored.stored.armedWorkflow ? { armedWorkflow: { triggerId: input.scopeId, sealedStart: stored.stored.armedWorkflow } } : {}),
     ...(stored.stored.machineAdmission ? { machineAdmission: {
       actorAccountId: stored.value.attribution.accountId, ...stored.stored.machineAdmission } } : {}),
@@ -699,6 +745,7 @@ export type AdmittedWorkflowApprovalRequester = Readonly<{
   requestId: string;
   /** A host-principal Run is a host Workflow requester; other principals keep their own source. */
   principal: 'host' | 'requester';
+  workflowRoleReferences?: ActionExecutorContext['workflowRoleReferences'];
 }>;
 
 /** Both replay consumers use the requester from the same accepted Run. */
@@ -722,7 +769,7 @@ export function readAdmittedWorkflowApprovalRequester(
 export async function acquireWorkflowApprovalRequester(input: Readonly<{
   requester: AdmittedWorkflowApprovalRequester; happyHomeDir: string; installationId: string; signal?: AbortSignal;
 }> & WorkflowRequesterCredentialBoundary): Promise<Readonly<{ context: Pick<ActionExecutorContext, 'admittedHostWorkflowRequester' | 'verifyMachineAdmissionCurrent'
-  | 'executionRunWorkflowRunId' | 'actionRequestId' | 'machineAdmission' | 'requesterWorkAttributionV1'>
+  | 'executionRunWorkflowRunId' | 'actionRequestId' | 'machineAdmission' | 'requesterWorkAttributionV1' | 'workflowRoleReferences'>
   & Readonly<{ requesterSessionBootstrap: AdmittedRequesterSessionBootstrap }>; credentials: StoredCredentials;
   release(): Promise<void> }> | null> {
   const { serverId, machineId, runId, accountId, homeServerIdentityId, requestId, principal } = input.requester;
@@ -730,8 +777,11 @@ export async function acquireWorkflowApprovalRequester(input: Readonly<{
     machineId, installationId: input.installationId, scopeId: runId, accountId, homeServerIdentityId,
     serverHttpBaseUrl: input.serverHttpBaseUrl, installedCredentials: input.installedCredentials, signal: input.signal });
   if (!retained) return null;
+  const releaseUnacquired = () => retained.release().catch(() => {
+    logger.warnLocalFile('[ExternalAction] Replay Workflow requester release failed');
+  });
   const { role, encryptionMode } = retained.machineAdmission ?? {};
-  if (!retained.machineAdmission || !role || !encryptionMode) { await retained.release(); return null; }
+  if (!retained.machineAdmission || !role || !encryptionMode) { await releaseUnacquired(); return null; }
   // Allowing an Ask is new admission, so the role Home names now counts. The Run's own steps keep the claimed one.
   const machineAdmission = { ...retained.machineAdmission, role: retained.currentRole, encryptionMode,
     machineId: retained.attribution.machineId, installationId: retained.attribution.installationId };
@@ -740,12 +790,13 @@ export async function acquireWorkflowApprovalRequester(input: Readonly<{
   const bootstrap = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: retained.credentials,
     attribution: retained.attribution, homeServerIdentityId, machineAdmission, verifyMachineAdmissionCurrent,
     boundary: { serverId, serverHttpBaseUrl: input.serverHttpBaseUrl, happyHomeDir: input.happyHomeDir },
-    ...(input.signal ? { signal: input.signal } : {}) }).catch(async error => { await retained.release(); throw error; });
-  if (!bootstrap) { await retained.release(); return null; }
+    ...(input.signal ? { signal: input.signal } : {}) }).catch(async error => { await releaseUnacquired(); throw error; });
+  if (!bootstrap) { await releaseUnacquired(); return null; }
   // The approval ends when its Start is answered. A Run it started keeps this custody until the Run ends.
   const lent = lendRequesterSessionBootstrap(bootstrap, () => retained.release());
   return { credentials: retained.credentials, context: { executionRunWorkflowRunId: runId, actionRequestId: requestId, machineAdmission,
     requesterWorkAttributionV1: retained.attribution, requesterSessionBootstrap: lent.bootstrap,
+    ...(input.requester.workflowRoleReferences ? { workflowRoleReferences: input.requester.workflowRoleReferences } : {}),
     ...(principal === 'host' ? { admittedHostWorkflowRequester: machineAdmission } : {}),
     verifyMachineAdmissionCurrent }, release: lent.release };
 }

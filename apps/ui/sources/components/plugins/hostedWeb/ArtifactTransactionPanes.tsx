@@ -3,8 +3,10 @@ import { StyleSheet, View } from 'react-native';
 
 import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { BrowserFrameLoading } from '@/components/browser/frame/BrowserFrameLoading';
+import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 import type { LocalServicePreviewPlatform } from '@/sync/domains/local/services/preview/url';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { readBundledHostedWebArtifactPolicy } from '@/sync/domains/plugins/availability/bundledAppExactArtifactSource';
 import type { PluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/reader';
 import type { PluginNativeArtifactResourceHandle } from '@/sync/domains/plugins/availability/nativeArtifactResource';
 import type { PluginBrowserHostedWebArtifactHandle } from '@/sync/domains/plugins/availability/hostedWebArtifactLease';
@@ -68,6 +70,7 @@ type PluginHostedWebArtifactAdoptionPaneProps = Readonly<{
     artifactSources: readonly PluginUiArtifactDaemonSource[];
     onAccountHosting: (completion: Promise<PluginAccountHostedArtifactPublicationResult>) => void;
     admission: PluginUiHostedWebArtifactTechnicalAdmission | null;
+    renderAcquisitionFallback?: () => React.ReactNode;
     /** The bound surface controller remains the lifetime authority. */
     isCurrent: () => boolean;
 }>;
@@ -77,23 +80,44 @@ export function PluginHostedWebArtifactAdoptionPane(props: PluginHostedWebArtifa
     const [pendingArtifact, setPendingArtifact] = React.useState<MountedHostedArtifact | null>(null);
     const [unavailableDiagnosticCode, setUnavailableDiagnosticCode] = React.useState<string | null>(null);
     const [acquisitionRevision, setAcquisitionRevision] = React.useState(0);
+    const [bundledPolicy, setBundledPolicy] = React.useState<Readonly<{
+        pluginId: string;
+        status: Awaited<ReturnType<typeof readBundledHostedWebArtifactPolicy>>['status'] | 'unavailable';
+    }> | null>(null);
     const currentnessRef = React.useRef(props.isCurrent);
     currentnessRef.current = props.isCurrent;
     const isCurrent = React.useCallback(() => currentnessRef.current(), []);
     const ownerRef = React.useRef<PluginUiArtifactAdoptionOwner | null>(null);
+    const nativePlatform = isNativeHostedArtifactPlatform(props.platform);
+    const plainWeb = props.platform === 'web' && props.accountEncryptionMode === 'plain';
+    const policyPluginId = plainWeb || props.renderAcquisitionFallback
+        ? props.admission?.cacheIdentity.pluginId
+        : undefined;
+    const policyStatus = bundledPolicy?.pluginId === policyPluginId ? bundledPolicy?.status : undefined;
+    const waitingForPolicy = policyPluginId !== undefined && policyStatus === undefined;
+    React.useEffect(() => {
+        if (!policyPluginId) return;
+        let current = true;
+        void readBundledHostedWebArtifactPolicy(policyPluginId).then(
+            ({ status }) => { if (current) setBundledPolicy({ pluginId: policyPluginId, status }); },
+            () => { if (current) setBundledPolicy({ pluginId: policyPluginId, status: 'unavailable' }); },
+        );
+        return () => { current = false; };
+    }, [policyPluginId]);
+
     // Availability's exact Account link selects hosted delivery. A pending or
     // mounted byte document keeps its continuity when publication adds a link.
-    const browserRequest = !mountedArtifact && !pendingArtifact && props.platform === 'web' && props.accountEncryptionMode === 'plain'
+    // Managed package pages require the byte verifier before any frame mounts.
+    const browserRequest = !mountedArtifact && !pendingArtifact && plainWeb && policyStatus === 'installed'
         ? readBrowserHostedArtifactFrameRequest({ reader: props.reader, admission: props.admission })
         : null;
-    const browserFrameSelected = browserRequest !== null;
-    const nativeArtifactMountInstanceKey = isNativeHostedArtifactPlatform(props.platform) ? props.paneProps.mountInstanceKey : undefined;
+    const nativeArtifactMountInstanceKey = nativePlatform ? props.paneProps.mountInstanceKey : undefined;
     const artifactRequestFactsKey = createPluginUiHostedWebArtifactRequestFactsKey({
         platform: props.platform,
         admission: props.admission,
     });
 
-    const acquisitionEligible = !browserFrameSelected && (isNativeHostedArtifactPlatform(props.platform) || props.platform === 'web')
+    const acquisitionEligible = !browserRequest && !waitingForPolicy && (nativePlatform || props.platform === 'web')
         && Boolean(props.reader && props.accountLifetime && props.admission);
     const acquisitionRouteKey = JSON.stringify({
         executionOrigin: props.executionOrigin,
@@ -130,7 +154,7 @@ export function PluginHostedWebArtifactAdoptionPane(props: PluginHostedWebArtifa
         ownerRef.current = owner;
 
         void (async () => {
-            let useDocument = props.platform === 'web';
+            let documentPlatform: 'web' | 'desktop' | undefined = props.platform === 'web' ? 'web' : undefined;
             if (props.platform === 'desktop') {
                 const frame = await resolveHostedWebFrameAvailability();
                 if (!active || !isCurrent()) return;
@@ -138,7 +162,7 @@ export function PluginHostedWebArtifactAdoptionPane(props: PluginHostedWebArtifa
                     setUnavailableDiagnosticCode(frame?.code ?? 'transport_unavailable');
                     return;
                 }
-                useDocument = frame.capability.adapter === 'domIframe';
+                if (frame.capability.adapter === 'domIframe') documentPlatform = 'desktop';
             }
             const adoptionInput = {
                 reader: props.reader!,
@@ -166,8 +190,8 @@ export function PluginHostedWebArtifactAdoptionPane(props: PluginHostedWebArtifa
                     }
                     : {}),
             };
-            const acquired = useDocument
-                ? await owner.adoptHostedWebBrowser(adoptionInput)
+            const acquired = documentPlatform
+                ? await owner.adoptHostedWebBrowser({ ...adoptionInput, platform: documentPlatform })
                 : await owner.adoptHostedWebNative(adoptionInput);
             if (acquired.kind !== 'available') {
                 if (active && isCurrent()) {
@@ -208,7 +232,7 @@ export function PluginHostedWebArtifactAdoptionPane(props: PluginHostedWebArtifa
         isCurrent,
         nativeArtifactMountInstanceKey,
         artifactRequestFactsKey,
-        browserFrameSelected,
+        acquisitionEligible,
     ]);
 
     React.useEffect(() => () => {
@@ -225,6 +249,9 @@ export function PluginHostedWebArtifactAdoptionPane(props: PluginHostedWebArtifa
     />;
 
     const retry = () => setAcquisitionRevision((revision) => revision + 1);
+    const quickPreview = policyStatus === 'appPinned' && !mountedArtifact
+        ? props.renderAcquisitionFallback?.()
+        : null;
     const renderPane = (
         mounted: MountedHostedArtifact | null,
         candidate: boolean,
@@ -256,31 +283,37 @@ export function PluginHostedWebArtifactAdoptionPane(props: PluginHostedWebArtifa
     // No source is expected while the admitted acquisition is still pending.
     // Keep terminal diagnostics for settled refusals, not this initial wait.
     if (!mountedArtifact && !pendingArtifact && unavailableDiagnosticCode === null
-        && acquisitionEligible && isCurrent()) {
+        && !quickPreview && (acquisitionEligible || waitingForPolicy) && isCurrent()) {
         return <BrowserFrameLoading testID="plugin-hosted-web-frame" />;
     }
+    const unavailable = unavailableDiagnosticCode ? (
+        <PluginHostedWebUnavailable
+            diagnosticCode={unavailableDiagnosticCode}
+            onRetry={retry}
+            preferRetry={Boolean(quickPreview)}
+            recoveryAction={props.paneProps.unavailableAction}
+            webRecoveryAction={props.paneProps.webRecoveryAction}
+        />
+    ) : null;
     return (
         <>
-            {unavailableDiagnosticCode ? (
-                <PluginHostedWebUnavailable
-                    diagnosticCode={unavailableDiagnosticCode}
-                    onRetry={retry}
-                    recoveryAction={props.paneProps.unavailableAction}
-                    webRecoveryAction={props.paneProps.webRecoveryAction}
-                />
-            ) : null}
+            {quickPreview && unavailable ? <SurfaceStateSizeProvider size="line">{unavailable}</SurfaceStateSizeProvider> : unavailable}
+            {quickPreview}
             {/* Promotion changes presentation, retaining the acquired pane's key and parent. */}
             {[mountedArtifact, pendingArtifact].filter((artifact) => artifact !== null).map((artifact) => {
                 const candidate = artifact === pendingArtifact;
-                const hidden = candidate && mountedArtifact !== null;
+                const hidden = candidate && (mountedArtifact !== null || Boolean(quickPreview));
                 return (
                     <View key={artifact.key} pointerEvents={hidden ? 'none' : undefined}
+                        aria-hidden={hidden || undefined}
+                        accessibilityElementsHidden={hidden}
+                        importantForAccessibility={hidden ? 'no-hide-descendants' : undefined}
                         style={hidden ? artifactAdoptionStyles.pendingFrame : artifactAdoptionStyles.frame}>
                         {renderPane(artifact, candidate)}
                     </View>
                 );
             })}
-            {!mountedArtifact && !pendingArtifact && !unavailableDiagnosticCode ? renderPane(null, false) : null}
+            {!quickPreview && !mountedArtifact && !pendingArtifact && !unavailableDiagnosticCode ? renderPane(null, false) : null}
         </>
     );
 }

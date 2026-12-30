@@ -1,19 +1,18 @@
-import { toolNormalizationSource } from './fixtures.v1.testkit';
 import { describe, expect, it } from 'vitest';
 
+import type { ToolTraceEvent } from '../trace/toolTraceEvent';
 import { normalizeToolCallV2 } from './index';
 import {
   asRecord,
-  asToolNormalizationProtocol,
   firstFixtureEvent,
-  loadFixtureV1,
-  type ToolTraceEventV1,
+  loadToolTraceFixture,
+  toolNormalizationSourceForTrace,
 } from './fixtures.v1.testkit';
 
-function normalizeFirstCallEvent(event: ToolTraceEventV1) {
+function normalizeFirstCallEvent(event: ToolTraceEvent) {
   const payload = asRecord(event.payload) ?? {};
   return normalizeToolCallV2({
-    source: toolNormalizationSource(asToolNormalizationProtocol(event.protocol), String(event.provider ?? 'unknown')),
+    source: toolNormalizationSourceForTrace(event),
     toolName: String(payload.name ?? ''),
     rawInput: payload.input,
     callId:
@@ -27,8 +26,7 @@ function normalizeFirstCallEvent(event: ToolTraceEventV1) {
 
 describe('tool normalization fixtures (v1): tool calls + permissions', () => {
   it('normalizes tool-call events into canonical tool names + V3 metadata', () => {
-    const fixtures = loadFixtureV1();
-    expect(fixtures.v).toBe(1);
+    const fixtures = loadToolTraceFixture();
 
     for (const events of Object.values(fixtures.examples)) {
       for (const event of events) {
@@ -40,7 +38,7 @@ describe('tool normalization fixtures (v1): tool calls + permissions', () => {
         expect(toolName.length).toBeGreaterThan(0);
 
         const normalized = normalizeToolCallV2({
-          source: toolNormalizationSource(asToolNormalizationProtocol(event.protocol), String(event.provider ?? 'unknown')),
+          source: toolNormalizationSourceForTrace(event),
           toolName,
           rawInput: payload.input,
           callId,
@@ -53,7 +51,7 @@ describe('tool normalization fixtures (v1): tool calls + permissions', () => {
         expect(inputRecord).toBeTruthy();
         expect(asRecord(inputRecord?._happier)).toMatchObject({
           v: 3,
-          ...toolNormalizationSource(event.protocol, event.provider),
+          ...toolNormalizationSourceForTrace(event),
           rawToolName: toolName,
           canonicalToolName: normalized.canonicalToolName,
         });
@@ -62,12 +60,12 @@ describe('tool normalization fixtures (v1): tool calls + permissions', () => {
   });
 
   it('normalizes tool-call inputs for file/search/web tools (surfaces key fields when provided)', () => {
-    const fixtures = loadFixtureV1();
+    const fixtures = loadToolTraceFixture();
 
-    const sample = (key: string): ToolTraceEventV1 => {
+    const sample = (key: string): ToolTraceEvent => {
       const event = firstFixtureEvent(fixtures, key);
-      expect(event).toBeTruthy();
-      return event as ToolTraceEventV1;
+      if (!event) throw new Error(`Missing fixture: ${key}`);
+      return event;
     };
 
     {
@@ -171,7 +169,7 @@ describe('tool normalization fixtures (v1): tool calls + permissions', () => {
   });
 
   it('normalizes permission-request events without throwing (derives a canonical tool name)', () => {
-    const fixtures = loadFixtureV1();
+    const fixtures = loadToolTraceFixture();
 
     for (const events of Object.values(fixtures.examples)) {
       for (const event of events) {
@@ -185,7 +183,7 @@ describe('tool normalization fixtures (v1): tool calls + permissions', () => {
         const callId = typeof payload.permissionId === 'string' ? payload.permissionId : undefined;
 
         const normalized = normalizeToolCallV2({
-          source: toolNormalizationSource(asToolNormalizationProtocol(event.protocol), String(event.provider ?? 'unknown')),
+          source: toolNormalizationSourceForTrace(event),
           toolName,
           rawInput,
           callId,

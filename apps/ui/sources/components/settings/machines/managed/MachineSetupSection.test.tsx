@@ -207,7 +207,7 @@ describe('MachineSetupSection (D53)', () => {
     expect(JSON.stringify(facts)).not.toContain('apt-get');
   });
 
-  it('reads what a preset sets up by kind in apply order, with the script commands closing Setup', async () => {
+  it('shows the setup script after recipes and before apps in the read-only preset', async () => {
     const setup: MachineSetupV1 = {
       items: [
         MachinePresetItemV1Schema.parse({ kind: 'app', definition: { name: 'Status page', project: { kind: 'create' },
@@ -218,11 +218,12 @@ describe('MachineSetupSection (D53)', () => {
       scripts: [{ body: 'npm install -g pnpm' }],
     };
     const screen = await renderScreen(<MachineSetupContents testID="sets" setup={setup} scope={null} />);
-    const groups = screen.tree.findAll(node => typeof node.props?.testID === 'string'
-      && /^sets\.(setupRecipe|softwareRecipe|app)$/.test(node.props.testID) && node.props.title !== undefined)
-      .map(node => node.props.testID as string);
-    expect([...new Set(groups)]).toEqual(['sets.setupRecipe', 'sets.softwareRecipe', 'sets.app']);
-    expect(screen.getTextContent()).toContain('$ npm install -g pnpm');
+    const contents = screen.getTextContent();
+    expect(contents).toContain('node');
+    expect(contents).toContain('$ npm install -g pnpm');
+    expect(contents).toContain('Status page');
+    expect(contents.indexOf('node')).toBeLessThan(contents.indexOf('$ npm install -g pnpm'));
+    expect(contents.indexOf('$ npm install -g pnpm')).toBeLessThan(contents.indexOf('Status page'));
     await screen.unmount();
     // Nothing set up and nothing to edit: the section isn't drawn.
     const empty = await renderScreen(<MachineSetupContents testID="sets" setup={undefined} scope={null} />);
@@ -230,10 +231,21 @@ describe('MachineSetupSection (D53)', () => {
     await empty.unmount();
   });
 
+  it('opens the tool configuration in a preset with only a toolchain', async () => {
+    const config = '[tools]\nnode = "22.14.0"\npython = "3.13"';
+    const screen = await renderScreen(<MachineSetupContents testID="sets" scope={null}
+      setup={{ toolchain: { adapterId: 'mise', config } }} />);
+    expect(screen.getTextContent()).not.toContain(config);
+    expect(screen.findByTestId('sets.files')).not.toBeNull();
+    await screen.pressByTestIdAsync('sets.files');
+    expect(screen.getTextContent()).toContain(`mise · ${config}`);
+    await screen.unmount();
+  });
+
   it('puts one kind of setup under the section\'s own heading, never a second heading for the same rows', async () => {
     const screen = await renderScreen(<MachineSetupContents testID="sets" setup={{ items: [], scripts: [{ body: 'touch /tmp/ok' }] }}
       scope={null} onEdit={() => {}} />);
-    const titled = screen.tree.findAll(node => typeof node.props?.testID === 'string' && /^sets(\.(setupRecipe|softwareRecipe|app))?$/.test(node.props.testID)
+    const titled = screen.tree.findAll(node => typeof node.props?.testID === 'string' && /^sets(\.(recipe|agent|app))?$/.test(node.props.testID)
       && typeof node.props.title === 'string').map(node => node.props.title as string);
     expect([...new Set(titled)]).toEqual([t('machinePresets.setup.itemsTitle')]);
     expect(screen.getTextContent()).toContain('$ touch /tmp/ok');

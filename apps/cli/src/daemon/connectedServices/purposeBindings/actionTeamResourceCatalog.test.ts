@@ -49,14 +49,14 @@ it.each(['plain', 'e2ee', 'unavailable'] as const)('opens %s recipient labels be
     connectedServiceSelections: [selection], sourcePresentation: { kind: 'connected_service', service } });
   // Authenticated Home catalog transport is the boundary; catalog, crypto and purpose projection owners stay real.
   const read = createConnectedAccountActionTeamResourceCatalogReader({
-    privateLabelOpen: createCliPrivateLabelActionOpener(mode === 'plain' ? null : { type: 'dataKey', machineKey: accountKey, publicKey }),
+    privateLabelOpen: createCliPrivateLabelActionOpener(mode === 'plain' ? null : { encryption: { type: 'dataKey', machineKey: accountKey, publicKey } }),
     homeDomainAction: async request => request.actionId === 'teams.list' ? { items: [{
       id: 'team-a', name: 'Team', description: null, logo: null, archivedAt: null, recovery: null,
       policy: { v: 1, sessionCreationPolicy: 'private_default', externalSharingPolicy: 'allowed',
         defaultSessionHistoryAccess: 'from_membership', admissionMode: 'invite_only', authenticationPolicy: null },
       viewerRole: 'member', capabilities: { ...NO_TEAM_CAPABILITIES_V1, viewTeam: true },
       admission: { historyChoice: { admin: 'choice', member: 'choice', guest: 'hidden' } }, counts: null,
-    }], nextCursor: null } : { resources: [resource], nextCursor: null },
+    }], nextCursor: null } : { resources: [resource], nextCursor: null, failures: [] },
   });
   const options = await listConnectedAccountActionFormOptions({ available: false,
     resolveService: async () => null, listAccounts: async () => [], listTeamResources: read,

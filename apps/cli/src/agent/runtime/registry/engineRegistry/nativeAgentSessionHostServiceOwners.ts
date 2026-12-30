@@ -12,7 +12,7 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import type { ApiSessionClient } from '@/api/session/sessionClient';
-import type { Metadata } from '@/api/types';
+import type { CurrentTerminalMetadata } from '@/terminal/runtime/terminalMetadata';
 import type { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { createAgentInputFilesService } from '@/session/attachments/createAgentInputFilesService';
@@ -408,7 +408,7 @@ export function createNativeAgentSessionHostServiceOwners(params: Readonly<{
     directory: string;
     signal: AbortSignal;
     happyHomeDir?: string;
-    currentTerminalMetadata?: Readonly<Pick<Metadata, 'terminal' | 'startedBy'>>;
+    currentTerminalMetadata?: CurrentTerminalMetadata;
     memberTranscriptFilesystem?: MemberTranscriptFilesystem;
 }>): NativeAgentSessionHostServiceOwners {
     const runtimeId = `native-agent-session:${params.identity.pluginId}:${params.identity.agentId}:${randomUUID()}`;
@@ -475,9 +475,9 @@ export function createNativeAgentSessionHostServiceOwners(params: Readonly<{
             return catalog.kind === 'available' ? catalog.tools : Object.freeze([]);
         },
     });
-    const catalogEntry = params.runtimeRegistry?.contributes.catalogEntriesById[
-        params.agent.id
-    ];
+    const catalogEntry = params.runtimeRegistry
+        ? params.runtimeRegistry.contributes.catalogEntriesById[params.agent.id]
+        : params.agent.catalogEntry;
     const terminalHost = declaresTerminalSurface(params.agent)
         && authority.capabilities.has('terminalHost')
         ? createDefaultPluginTerminalHostService({

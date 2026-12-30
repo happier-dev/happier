@@ -63,7 +63,7 @@ node scripts/pipeline/release/release-notes/project-release-notes.mjs \
    match the convention `v<semver>` (e.g. `v0.2.7`) — the runtime resolves the
    current release id from the installed app version.
 2. Reference content via translation keys (e.g. `releaseNotes.v0_2_7.cards.0.title`).
-   Add the keys to all 10 locale files under `apps/ui/sources/text/translations/`.
+   Provide a string for each key in every [supported language](../sources/text/_all.ts).
 3. Image cards should reference a bundled story-deck image via `localAssetKey`.
    Register the asset in
    `sources/components/ui/storyDeck/storyDeckBundledAssetRegistry.ts` with a
@@ -80,7 +80,7 @@ node scripts/pipeline/release/release-notes/project-release-notes.mjs \
    needs different artwork or video per surface. Base media remains the fallback;
    tablet and desktop widths use the `desktop` override, phone-width sheets use
    `mobile`.
-7. Run `pnpm exec tsx sources/scripts/parseReleaseNotes.ts` to validate and regenerate
+7. Run `pnpm exec tsx --conditions=happier-source sources/scripts/parseReleaseNotes.ts` to validate and regenerate
    `sources/changelog/releaseNotes/manifest.generated.json`.
 
 ## Card kinds

@@ -14,8 +14,7 @@ import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { buildDeploymentPreparationBriefV1, deriveDeploymentPrepareSessionSpawnInputV1 } from '@happier-dev/protocol/deployments/deploymentPreparationV1';
 import type { CliAdmittedProjectRowsReader } from '@/session/actions/cliActionDeps/projectAdmission';
 import { resolveAdmittedRepositoryWorkspace, validateAdmittedRepositoryWorkspace } from './admittedRepositoryWorkspace';
-import { getPathRemainderWithinBase } from '@/session/handoff/paths/sessionHandoffPathNormalization';
-import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
+import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
 import { projectDeploymentFailure } from '@/deployments/deploymentFailure';
 
 type PrepareHost = Readonly<{
@@ -109,7 +108,7 @@ export function createPrepareDeployment(host: PrepareHost): NonNullable<ActionEx
       if (draft.executionTarget.machineId !== workspace.machineId
         || !await isServerProfileHomeIdentity(host.serverId, draft.executionTarget.serverId)
         || draft.directory.kind !== 'path'
-        || getPathRemainderWithinBase(expandHomeDirPath(draft.directory.path), expandHomeDirPath(workspace.rootPath)) !== '')
+        || !canonicalAbsolutePathsEqual(draft.directory.path, workspace.rootPath))
         return { kind: 'conflict', reason: 'input_changed' };
       const spawn = deriveDeploymentPrepareSessionSpawnInputV1(input);
       if (!spawn) return fail('invalid_parameters');

@@ -1,4 +1,5 @@
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
+import { isPluginError, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/plugin-sdk/errors';
 import type {
   PluginAccountCollectionForDefinition,
   PluginCollectionRow,
@@ -283,6 +284,7 @@ export function createExceptionIssueWriter(
         environment: ExceptionIssueEnvironment;
         rowId: string;
       }>,
+      logger?: Pick<PluginServices['logger'], 'warn'>,
     ): Promise<ExceptionIssueTransitionOutcome> {
       queued = new Map();
       return serial(async (): Promise<ExceptionIssueTransitionOutcome> => {
@@ -291,15 +293,9 @@ export function createExceptionIssueWriter(
         const current = cached ?? await options.issues.get(input.rowId);
         if (!current || current.value.environmentId !== input.environment.environmentId) return { kind: 'absent' };
         rows?.set(input.rowId, current);
-        const priorVersions =
-          input.action === 'resolve'
-            ? (
-                await options.store.exceptionVersions(
-                  input.environment.partition,
-                  current.value.fingerprint,
-                )
-              ).filter((version): version is string => version !== null)
-            : [];
+        const priorVersions = input.action === 'resolve'
+          ? await options.store.exceptionVersions(input.environment.partition, current.value.fingerprint, input.version)
+          : [];
         let phase: ExceptionIssuePhase | undefined;
         const { row, changed } = await write(input.rowId, current, rows, (existing) => {
           if (!existing) return null;
@@ -313,7 +309,15 @@ export function createExceptionIssueWriter(
         }, cached !== undefined);
         if (!row) return { kind: 'absent' };
         if (!changed) return { kind: 'unchanged', row };
-        if (phase) await options.publicationBatch()({ phase, row, regressed: false });
+        if (phase) {
+          try {
+            await options.publicationBatch()({ phase, row, regressed: false });
+          } catch (error) {
+            logger?.warn('Exception issue transition publication failed', {
+              code: isPluginError(error) ? error.code : readUnexpectedActionErrorDiagnosticV1(error).errorCode ?? 'action_failed',
+            });
+          }
+        }
         return { kind: 'applied', row };
       });
     },
@@ -356,9 +360,9 @@ export function createExceptionIssueWriter(
         let after: Readonly<{ lastAt: number; fingerprint: string }> | undefined;
         for (;;) {
           const page = await options.store.exceptionGroups({ worktree: environment.partition, limit: pageSize, ...(after ? { after } : {}) });
-          await observeGroups(environment, page, true);
           const last = page.at(-1);
-          if (!last || page.length < pageSize) break;
+          if (!last) break;
+          await observeGroups(environment, page, true);
           after = { lastAt: last.lastAt, fingerprint: last.fingerprint };
         }
       });

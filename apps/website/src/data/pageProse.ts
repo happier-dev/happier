@@ -37,9 +37,9 @@ export const PAGE_PROSE = {
         p13: "Questions about running {name} through Happier",
         p14: "Happier looks for <1>{binary}</1> on your PATH first and runs the copy you installed. If there is not one, it can install <2>{source}</2> into <3>{path}</3> — its own directory, not your global npm prefix. A copy you manage yourself is never replaced or upgraded behind your back.",
         p15: "Happier looks for <1>{binary}</1> on your PATH first and runs the copy you installed. If there is not one, it can download the <2>{source}</2> release binary into <3>{path}</3> and keep it there. Your own install always takes priority.",
-        p16: "When you want {name}’s own TUI, <1>{attach}</1> on the computer that owns the session hands it to you inside tmux, with the history already there. On the default runtime that hand-off is exclusive: while the terminal has the session, a message you send from the app waits in the queue rather than being typed underneath you, and it goes through when you hand control back.",
-        p17: "The unified terminal runtime is the other arrangement — one {name} process in a shared terminal host, writable from the terminal and the app at the same time.",
-        p18: "<1>{attach}</1> opens {name}’s own TUI on that same session through {name}’s attach flow. Both ends stay writable, with no multiplexer involved and nothing to switch on first — type in the TUI and it appears in the app, send from the app and it appears in the TUI.",
+        p16: "Use <1>{attach}</1> on the computer running the session to open {name} in its terminal host with the session history. With exclusive control, messages from the app wait until you hand control back.",
+        p17: "When you enable the shared terminal for {name}, the app and the terminal can both send messages to the same session.",
+        p18: "<1>{attach}</1> opens the same {name} session in its own terminal interface. The app and the terminal can both send messages without tmux.",
         p19: "There is no hand-off to {name}’s own TUI. That exists for Claude Code, Codex and OpenCode, and for {name} the session stays Happier’s on both ends. <1>{attach}</1> lists the sessions on that computer and marks the ones it cannot reattach, rather than failing after you pick one.",
         p20: "Which account {name} runs on",
         p21: "{name} is one of the agents Happier can point at a credential you connected once instead of at whatever that computer is logged into. It accepts {list}.",
@@ -51,7 +51,7 @@ export const PAGE_PROSE = {
         p0: "Happier installs on the computer that holds your repository, starts the vendor’s own CLI there as an ordinary subprocess under your own login, and carries the conversation to your other devices end-to-end encrypted. It hosts none of these agents, and puts no model of its own in front of them.",
         p1: "What that means in practice is that you keep every agent you already pay for and stop needing a different remote for each one. Each page below covers one agent in the detail you want before installing something: the command Happier runs and what it hands that binary, how a permission choice made on a phone is expressed to that particular CLI, which sign-in flow the app can start for you, how the binary gets onto your computer, whether the session can move to the agent’s own terminal interface, and the questions people ask about running it this way.",
         p2: "Per-agent limits — which sessions can be forked, resumed, reattached or moved to another computer — live in the Happier documentation rather than here, because the documentation ships with the product and a marketing page does not.",
-        p3: "The release ships one more id than this page has cards for. Here it is, with the reason it has no page of its own.",
+        p3: "These agents ship with Happier and have no individual pages here.",
         p4: "Four more are defined and on the way. None of them is in the build you can install today, and none is counted in the {length} above.",
         p5: "Anything speaking the Agent Client Protocol can be added as a backend of your own without waiting for us. That path has no page here because what it can do is whatever your CLI implements, and writing a page about it would be writing a page about your code.",
         p6: "Install Happier on the computer that holds your code, then start any agent on this page by name — <1>happier claude</1>, <2>happier codex</2>, <3>happier opencode</3>. The agent runs there, under your own subscription or API key. Happier is the transport and the interface, not a middleman for the model call.",
@@ -62,6 +62,7 @@ export const PAGE_PROSE = {
         p11: "When one of them ships in {UPCOMING_RELEASE} it moves up into the grid and gets a page of its own.",
         p12: "Or bring your own",
         p13: "Running any of them",
+        p14: "Explore {length} detailed agent guides, with more shipped integrations listed below. They run on your own computers, with your own subscriptions and API keys, in one open-source app for phone, browser and desktop.",
     },
     alternatingFeatures: {
         p0: "Happier is the mobile-native control layer for the AI coding agents you already use. It mirrors your terminal, syncs every session, and gives you back the things a CLI can't: presence, approvals, voice, and one inbox for all of it.",
@@ -77,7 +78,7 @@ export const PAGE_PROSE = {
         p2: "Open source. Yours forever.",
     },
     codexRemotePage: {
-        p0: "Every claim in this block restates OpenAI’s published documentation, including the part where their cloud does something Happier does not do at all. None of it is hedged, because a vague concession is not a concession.",
+        p0: "OpenAI’s Remote Control connects to a computer you already use. Codex Cloud runs tasks on OpenAI’s infrastructure, and Happier 0.3 can start Codex Cloud sessions from your paired machine.",
         p1: "These are not limitations we found by testing. Each one is a requirement OpenAI publishes, and one of them applies to Happier in exactly the same way — which is said below rather than quietly left out.",
         p2: "This is filed on its own rather than as a sixth entry in the list above, because it is a different kind of statement. The five conditions are requirements: meet them and the thing works. This one is the shape of the product, and no amount of meeting requirements changes it.",
         p3: "The eight facts that decide whether either thing works where you work. Three of them go to OpenAI. Those three are why the other five are worth reading.",
@@ -215,17 +216,19 @@ export const PAGE_PROSE = {
         p15: "It does not hold",
     },
     selfHost: {
-        p0: "Create a Personal Home on this computer or a trusted SSH host.",
+        p0: "Create a Personal Home on this computer or a trusted SSH host. It starts in plaintext mode and can read the content it stores.",
         p1: "Self-host",
         p2: "Copy commands",
+        copy: "Copy",
+        copied: "Copied!",
         p3: "Own the stack.\nStay independent.",
-    },
-    tabbedExplorer: {
-        p0: "See it in action",
-        p1: "Every tool.\nOne interface.",
+        serverInstalled: "Server installed",
+        personalHomeCreated: "Personal Home created",
+        irohReachabilityPublished: "Iroh reachability published",
+        nextCommand: "Next: {command}",
     },
     terminalPage: {
-        p0: "These three illustrate different hand-offs. Codex is exclusive — one driver at a time. OpenCode is not, and Claude Code can be either, depending on which runtime you start it under.",
+        p0: "Codex CLI 0.131.0 or later shares its App Server session on macOS and Linux without tmux. OpenCode also shares its session. Claude Code uses a terminal host and can share control when you enable the shared terminal.",
         p1: "Other agents can also start from the terminal with <1>happier <agent></1> and appear on your phone. Mid-session hand-off to a vendor TUI depends on the agent and runtime; check the current capability reference before relying on it.",
         p2: "Nothing on this page needs configuration if you start your sessions from the terminal — that path works the moment the CLI is installed. The settings that do need a decision are tmux integration, the Windows session mode and where the embedded terminal docks, and all three are in the <1>configuration reference</1>.",
         p3: "Feature",
@@ -237,7 +240,7 @@ export const PAGE_PROSE = {
         p9: "Terminal and app together",
         p10: "Reattaches through",
         p11: "What that means in practice",
-        p12: "What attaching needs: tmux, the same computer, a running daemon",
+        p12: "What you need to attach",
         p13: "tmux, the Windows session mode, and where the terminal docks",
     },
     usageLimitsPage: {
@@ -382,20 +385,6 @@ export const SELF_HOST_STACK_NODES = [
         label: 'Your machine',
         detail: 'Claude Code, Codex, OpenCode',
     },
-] as const;
-
-/**
- * The tab strip on the feature explorer.
- *
- * `screenshot` names an entry in ./generatedImages.ts and is not copy — it is a
- * lowercase identifier, which is the shape looksTranslatable() rejects, so it
- * stays out of the catalogue without needing a rule of its own.
- */
-export const EXPLORER_TABS = [
-    { id: 'chat', label: 'Chat', screenshot: 'showcaseDesktop' },
-    { id: 'editor', label: 'Editor', screenshot: 'showcaseDesktop' },
-    { id: 'git', label: 'Git', screenshot: 'showcaseDesktop' },
-    { id: 'terminal', label: 'Terminal', screenshot: 'showcaseDesktop' },
 ] as const;
 
 /**

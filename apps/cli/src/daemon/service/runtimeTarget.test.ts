@@ -62,6 +62,19 @@ describe('resolveDaemonServiceRuntimeTarget', () => {
     });
   });
 
+  it('passes the packaged entrypoint to a selected JavaScript runtime with a custom name', () => {
+    const wrapper = '/opt/company/run-javascript';
+    expect(resolveDaemonServiceRuntimeTarget({
+      currentExecPath: '/opt/happier/bin/happier',
+      runtimeExecutable: wrapper,
+    })).toEqual({ nodePath: wrapper, entryPath: join(packageRoot, 'package-dist', 'index.mjs') });
+    expect(resolveDaemonServiceRuntimeTarget({
+      currentExecPath: '/opt/happier/bin/happier',
+      runtimeExecutable: wrapper,
+      explicitEntryPath: '/opt/company/custom-entry.mjs',
+    })).toEqual({ nodePath: wrapper, entryPath: '/opt/company/custom-entry.mjs' });
+  });
+
   it('keeps an empty entrypoint for a self-contained binary with no explicit runtime override', () => {
     expect(
       resolveDaemonServiceRuntimeTarget({

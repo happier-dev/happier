@@ -43,7 +43,7 @@ import {
     isPlainArtifactDataKeyBytes,
     openArtifactStoredContentPair,
 } from "@/app/artifacts/artifactStoredContent";
-import { decodePluginUiArtifactArchiveBodyV1, openPluginUiArtifactArchiveV1, PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1, type PluginUiArtifactArchiveOpenedV1 } from '@happier-dev/protocol/plugins/ui';
+import { openPluginUiArtifactArchiveV1, PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1, type PluginUiArtifactArchiveOpenedV1 } from '@happier-dev/protocol/plugins/ui';
 import { deriveGeneratedHostedWebAssetPolicyV1, resolveHostedWebAssetPolicy, type GeneratedHostedWebAssetPolicyV1 } from '@happier-dev/protocol/plugins/ui/hostedWebAssetPolicy';
 import { PluginUiArtifactDigestV1Schema, type PluginUiArtifactDigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import {
@@ -202,7 +202,6 @@ type BrowserArtifactFrameMetadataRawRow = Readonly<{
     link_platform: string | null;
     link_artifact_id: string | null;
     link_artifact_digest: string | null;
-    link_compatibility: unknown;
     artifact_account_id: string | null;
 }>;
 
@@ -267,7 +266,6 @@ type StoredUiArtifactLinkRow = Readonly<{
     platform: string;
     artifactId: string;
     artifactDigest: string;
-    compatibility: unknown;
     release: Readonly<{
         accountId: string;
         pluginId: string;
@@ -1069,10 +1067,7 @@ function isExactPlainUiArtifactArchive(input: Readonly<{
     const bodyEnvelope = decodePlainArtifactStoredContent(
         privacyKit.encodeBase64(copyArtifactBytes(input.envelope.body)),
     );
-    const encodedBody = readArtifactArchiveBodyString(bodyEnvelope);
-    const body = encodedBody
-        ? decodePluginUiArtifactArchiveBodyV1(encodedBody)
-        : null;
+    const body = readArtifactArchiveBodyString(bodyEnvelope);
     const archive = header !== null && body !== null
         ? openPluginUiArtifactArchiveV1({
             pluginId: input.pluginId,
@@ -1148,7 +1143,6 @@ async function resolveStoredSlotLinkTx(
             platform: true,
             artifactId: true,
             artifactDigest: true,
-            compatibility: true,
             release: {
                 select: {
                     accountId: true,
@@ -1205,12 +1199,7 @@ function isStoredLinkForDeclaredSlot(
     slot: PluginUiReleaseSlotV1,
 ): boolean {
     try {
-        const stored = linkFromRow(row, slot);
-        return stored.artifactDigest === slot.artifactDigest
-            && stored.contributionId === slot.contributionId
-            && stored.tier === slot.tier
-            && stored.platform === slot.platform
-            && isPluginUiReleaseSlotCompatibleWithArtifactLinkV1(slot, stored);
+        return isPluginUiReleaseSlotCompatibleWithArtifactLinkV1(slot, linkFromRow(row, slot));
     } catch {
         return false;
     }
@@ -1773,14 +1762,16 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                 .map((row) => row.materializationId)
                 .filter((materializationId) => !retainedMaterializationIds.has(materializationId));
             if (replacedMaterializationIds.length > 0) {
-                // A starting computer reports without the plugins it has yet to load. What a
-                // trigger missed stays known; only Catch up or a changed trigger settles it.
-                await tx.automationEventSourceStatus.deleteMany({
+                // A starting computer may omit plugins it has yet to load. Reset the
+                // withdrawn reporter's health while keeping the trigger's counters
+                // and any missed-events notice for the next observation report.
+                await tx.automationEventSourceStatus.updateMany({
                     where: {
                         reporterMachineId: params.publisherMachineId,
                         reporterMaterializationId: { in: replacedMaterializationIds },
                         OR: [{ code: null }, { code: { not: "historyGap" } }],
                     },
+                    data: { state: "uninitialized", code: null, nextRetryAt: null, revision: { increment: 1 } },
                 });
                 await tx.automationEventSourceCatalogStatus.deleteMany({
                     where: {
@@ -2013,7 +2004,6 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                     ...(named ? { pluginIds: named } : {}),
                     ...(list?.cursor ? { after: list.cursor } : {}),
                     ...(list && !named ? { take: PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE + 1 } : {}),
-                    list: true,
                     ...(omitDeclarations ? { omitDeclarations: true } : {}),
                 });
                 const account = capturedRows[0];
@@ -2051,7 +2041,6 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                                     platform: true,
                                     artifactId: true,
                                     artifactDigest: true,
-                                    compatibility: true,
                                     ...(omitUiArchivesWithoutOwnerSeal
                                         ? { artifact: { select: { accountId: true, dataEncryptionKey: true } } } : {}),
                                     release: {
@@ -2158,8 +2147,17 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         const expectedRevision = parseExpectedIntentRevision(input.expectedRevision);
         const projectScope = input.projectScope ? normalizePluginProjectScopeV1(input.projectScope) : input.projectScope;
 
+        const homeDeclaration = input.enabled && input.desiredVersion === null && input.projectScope === undefined
+            ? (await import("./generatedHomeCollectionDeclarations")).homeBundledPluginCollectionDeclarations.get(input.pluginId)
+            : undefined;
+
         try {
             const outcome = await inTx(async (tx) => {
+                // Use the writer claim's Contract → Account order. These
+                // immutable definitions grant no Account or shared access.
+                const homeContracts = homeDeclaration && await materializePluginCollectionContractsTx({
+                    tx, pluginId: input.pluginId, contributions: homeDeclaration.collections,
+                });
                 const collectionAudience = await readCollectionSharingAudienceInTx(tx, { accountId: params.accountId, pluginId: input.pluginId });
                 await acquireAccountChangePublicationLocksInTx(tx, [params.accountId, ...collectionAudience], { includeSingleAccount: true, intent: "serializing" });
                 const release = input.desiredVersion === null
@@ -2197,10 +2195,21 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                     );
                 }
                 const currentIntent = current ? intentFromRow(current) : null;
+                // An admitted Machine declaration or selected release
+                // already owns the Account's writer selection.
+                const firstHomePublication = homeContracts && current?.releaseLessDeclaration == null
+                    && (currentIntent === null || (currentIntent.desiredVersion === null && currentIntent.writableCollections.length === 0))
+                    ? homeContracts
+                    : undefined;
                 const expectedContracts = release
                     ? releaseFactsFromRow(release).collectionContracts
-                    : currentIntent?.desiredVersion === null ? currentIntent.writableCollections : [];
-                if (!collectionContractsEqual(expectedContracts, input.writableCollections)) {
+                    : firstHomePublication
+                        ? firstHomePublication.map(({ ref }) => ref)
+                        : currentIntent?.desiredVersion === null ? currentIntent.writableCollections : [];
+                // Empty refs let Home select on first Enable and preserve
+                // the admitted refs on a later Enable or rejoin.
+                if (!(homeDeclaration && input.writableCollections.length === 0)
+                    && !collectionContractsEqual(expectedContracts, input.writableCollections)) {
                     throw new PluginAvailabilityOperationError("plugin_release_collection_contract_mismatch");
                 }
                 // An identical body is an idempotent rejoin: it is not a
@@ -2212,7 +2221,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                         && currentIntent.enabled === input.enabled
                         && (projectScope === undefined || JSON.stringify(currentIntent.projectScope ?? null) === JSON.stringify(projectScope))
                         && currentIntent.offlineUiHosting === input.offlineUiHosting
-                        && collectionContractsEqual(currentIntent.writableCollections, input.writableCollections)
+                        && collectionContractsEqual(currentIntent.writableCollections, expectedContracts)
                     ) {
                         return { intent: currentIntent };
                     }
@@ -2226,12 +2235,13 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                     accountId: params.accountId,
                     pluginId: input.pluginId,
                     current,
+                    materialized: firstHomePublication,
                     next: {
                         desiredVersion: input.desiredVersion,
                         enabled: input.enabled,
                         projectScope,
                         offlineUiHosting: input.offlineUiHosting,
-                        writableCollections: input.writableCollections,
+                        writableCollections: expectedContracts,
                         releaseLessDeclaration: input.desiredVersion === null
                             ? readCurrentReleaseLessDeclarationV1(current, input.pluginId)
                             : null,
@@ -2421,7 +2431,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         const current = new Map<string, StoredIntentRow>();
         for (const chunk of portableQueryChunks({ values: claims, bindingsPerValue: 1, fixedBindings: 1 })) {
             const rows = await readIntentRows(tx, {
-                accountId, pluginIds: chunk.map(claim => claim.pluginId), list: true, includeDisabled: true,
+                accountId, pluginIds: chunk.map(claim => claim.pluginId), includeDisabled: true,
             });
             for (const row of rows) {
                 if (row.pluginId) current.set(row.pluginId, decodeClaimIntentRow(row));
@@ -2640,7 +2650,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         if (batched) {
             current = batched.current;
         } else {
-            const [row] = await readIntentRows(tx, { accountId: params.accountId, pluginId, list: true, includeDisabled: true });
+            const [row] = await readIntentRows(tx, { accountId: params.accountId, pluginId, includeDisabled: true });
             current = row?.pluginId ? decodeClaimIntentRow(row) : null;
         }
         // A digest names only a previously admitted body in this Account.
@@ -3412,7 +3422,6 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                     link_row.platform AS link_platform,
                     link_row.${identifier("artifactId")} AS link_artifact_id,
                     link_row.${identifier("artifactDigest")} AS link_artifact_digest,
-                    link_row.compatibility AS link_compatibility,
                     artifact_row.${identifier("accountId")} AS artifact_account_id
                 FROM ${identifier("Account")} AS account_row
                 LEFT JOIN ${identifier("AccountPluginRelease")} AS release_row
@@ -3493,7 +3502,6 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             platform: row.link_platform,
             artifactId: row.link_artifact_id,
             artifactDigest: row.link_artifact_digest,
-            compatibility: parseRawJsonIfString(row.link_compatibility),
             release: {
                 accountId: row.release_account_id,
                 pluginId: row.release_plugin_id,
@@ -3556,10 +3564,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         }
         const archiveHeader = decodePlainArtifactStoredContent(opened.header);
         const archiveBodyEnvelope = decodePlainArtifactStoredContent(opened.body);
-        const archiveBodyEncoded = readArtifactArchiveBodyString(archiveBodyEnvelope);
-        const archiveBody = archiveBodyEncoded
-            ? decodePluginUiArtifactArchiveBodyV1(archiveBodyEncoded)
-            : null;
+        const archiveBody = readArtifactArchiveBodyString(archiveBodyEnvelope);
         if (archiveHeader === null || !archiveBody) {
             throw new PluginAvailabilityOperationError(
                 "plugin_ui_artifact_invalid_content",
@@ -3736,7 +3741,6 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             requestPath: params.requestPath,
             security: current.hostedWebPolicy.security,
             frameAncestors: [claim.embeddingOrigin],
-            sourceMaps: current.hostedWebPolicy.sourceMaps,
             delivery: "ephemeralCapability",
         });
         if (!policy.ok) {
@@ -3812,7 +3816,6 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                     platform: true,
                     artifactId: true,
                     artifactDigest: true,
-                    compatibility: true,
                     release: {
                         select: {
                             accountId: true,

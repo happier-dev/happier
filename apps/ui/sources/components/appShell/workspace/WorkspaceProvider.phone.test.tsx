@@ -25,6 +25,7 @@ const boundary = vi.hoisted(() => ({
     layouts: {} as Record<string, unknown>,
     pathname: '/session/A1',
     params: { serverId: 'home-a', mobileSurface: 'git' } as Record<string, string>,
+    nativeRouteKey: null as string | null,
     pushes: [] as string[],
     replaces: [] as string[],
     /** Navigations that move an existing screen: the href and the screen's singular id. */
@@ -65,6 +66,13 @@ vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
     return createUnistylesMock();
 });
+vi.mock('expo-router/build/hooks/useNavigationContainerRef', () => ({
+    useNavigationContainerRef: () => nativeNavigationRef,
+}));
+const nativeNavigationRef = {
+    isReady: () => boundary.nativeRouteKey !== null,
+    getCurrentRoute: () => boundary.nativeRouteKey ? { key: boundary.nativeRouteKey } : undefined,
+};
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock({ pathname: () => boundary.pathname, params: () => boundary.params, router: {
@@ -130,6 +138,7 @@ describe('workspace owner on a phone', () => {
         standardCleanup();
         setScreenSharingPrivacyActive(false);
         boundary.layouts = {}; boundary.pathname = '/session/A1'; boundary.params = { serverId: 'home-a', mobileSurface: 'git' };
+        boundary.nativeRouteKey = null;
         boundary.pushes = []; boundary.replaces = []; boundary.singularNavigations = [];
         clearActiveUnsavedChangesGuard();
         clearSessionNavigationCursor();
@@ -170,7 +179,12 @@ describe('workspace owner on a phone', () => {
         const { useSetting } = await import('@/sync/domains/state/storage');
         const { useDeviceType } = await import('@/utils/platform/responsive');
         const { usePathname } = await import('./destinationRoute');
-        const { AppPaneProvider } = await import('../panes/AppPaneProvider');
+        const { AppPaneProvider, useAppPaneContext } = await import('../panes/AppPaneProvider');
+        const { useActiveDetailsPaneOpen, useActiveTerminalsOpen } = await import('../panes/details/useFileTabFront');
+        const { qualifyPaneScopeId } = await import('../panes/paneScopeIdentity');
+        const { buildProjectPaneScopeId } = await import('@/components/projects/detail/projectPaneScope');
+        const { EMPTY_TERMINAL_WORKSPACE } = await import('@/components/sessions/terminal/sessionTerminalWorkspace');
+        const { workspaceAddressFromRefV2 } = await import('@happier-dev/protocol/workspaces');
         const { AppShellPluginUiProjectionProvider } = await import('../plugins/AppShellPluginUiProjection');
         const { DestinationInstanceHost } = await import('./DestinationInstanceHost');
         const { ProjectPageCatalogProvider } = await import('@/components/projects/navigation/useProjectPageCatalog');
@@ -178,10 +192,18 @@ describe('workspace owner on a phone', () => {
         const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
         const project = { id: 'wr_1', serverId, machineId: 'project-machine', rootPath: '/repo', projectKey: 'phone-project', createdAtMs: 1 };
         applyProjectAccountRowsFixture(storage, { workspaceRefs: [project] });
+        const projectScope = buildProjectPaneScopeId(project.id, serverId);
+        const firstScope = qualifyPaneScopeId(projectScope, 'shell-pane');
+        const secondScope = qualifyPaneScopeId(projectScope, 'other-pane');
         function ChromeFacts() {
+            const dispatch = useAppPaneContext(value => value.dispatch);
+            const resourceDetails = useActiveDetailsPaneOpen(projectScope);
+            const resourceTerminals = useActiveTerminalsOpen(projectScope);
+            const siblingDetails = useActiveDetailsPaneOpen(secondScope);
+            const siblingTerminals = useActiveTerminalsOpen(secondScope);
             const { binding } = useServerCredentialAccountScopeBinding(serverId);
             return React.createElement('ChromeFixtureFacts', { experience: useSetting('mobileWorkspaceExperienceV1'), deviceType: useDeviceType(), pathname: usePathname(),
-                actionReady: binding?.isCurrent() === true });
+                actionReady: binding?.isCurrent() === true, dispatch, resourceDetails, resourceTerminals, siblingDetails, siblingTerminals });
         }
         const mount = () => renderScreen(<InjectedAuthProvider credentials={credentials}>
             <AppPaneProvider><AppShellPluginUiProjectionProvider><MainAppTabStateProvider><WorkspaceProvider enabled={false} phone catalog={catalog}>
@@ -221,6 +243,27 @@ describe('workspace owner on a phone', () => {
                 pageId: 'overview', mobileSurface: 'terminal',
             }));
             expect(Object.keys(current().tabs)).toEqual(['shell-pane']);
+
+            const facts = () => screen.root.findByType('ChromeFixtureFacts').props;
+            const dispatch = facts().dispatch as ReturnType<typeof useAppPaneContext>['dispatch'];
+            await act(async () => {
+                dispatch({ type: 'activateScope', scopeId: firstScope });
+                dispatch({ type: 'setBottomTabState', scopeId: firstScope, tabId: 'terminal',
+                    nextState: { ...EMPTY_TERMINAL_WORKSPACE, ownerScope: { serverId, accountId: 'alice' } } });
+                dispatch({ type: 'terminalWorkspace', scopeId: firstScope,
+                    command: { type: 'open', terminal: { id: 'shell', target: { kind: 'workspace_shell', workspace: workspaceAddressFromRefV2(project) } } } });
+            });
+            expect(facts()).toMatchObject({ resourceTerminals: true, siblingTerminals: false });
+            expect(projectChrome().props.terminalsOpen).toBe(true);
+            await act(async () => {
+                dispatch({ type: 'openDetailsTab', scopeId: firstScope, openAs: 'pinned',
+                    tab: { key: 'file:/repo/a.ts', kind: 'file', title: 'a.ts', resource: { kind: 'file', path: '/repo/a.ts' } } });
+            });
+            expect(facts()).toMatchObject({ resourceDetails: true, siblingDetails: false });
+            expect(projectChrome()).toBeUndefined();
+            await act(async () => { dispatch({ type: 'activateScope', scopeId: secondScope }); });
+            expect(facts()).toMatchObject({ resourceDetails: false, resourceTerminals: false });
+            expect(projectChrome().props.terminalsOpen).toBe(false);
         } finally {
             await screen.unmount();
             await connection.dispose();
@@ -382,6 +425,49 @@ describe('workspace owner on a phone', () => {
             .map(row => row.target.kind === 'session' ? row.target.sessionId : '')).toEqual(['B', 'C', 'A']);
     });
 
+    it('lists the only kept tab while leaving the transient preview out of Open tabs', async () => {
+        boundary.pathname = '/session/B';
+        boundary.params = { serverId: 'home-a' };
+        const { readSwitcher } = await renderSwitcher([], 'recent', 'list');
+        await act(async () => {
+            expect(await invokeWorkspaceAction({ actionId: 'workspace.tabs.open', input: {
+                href: '/session/C?serverId=home-a', mode: 'newTab',
+            } })).toEqual({ ok: true });
+            expect(await invokeWorkspaceAction({ actionId: 'workspace.tabs.open', input: {
+                href: '/session/B?serverId=home-a', mode: 'preview',
+            } })).toEqual({ ok: true });
+        });
+        const { phoneTabs, switcher } = readSwitcher();
+        expect(phoneTabs.tabs.map(tab => [tab.session?.sessionId, tab.preview])).toEqual([['C', false], ['B', true]]);
+        const snapshot = readSessionAllTabs({ session: { sessionId: 'B', serverId: 'home-a' }, phoneTabs });
+        expect(snapshot.sections.find(section => section.key === 'openTabs')?.rows.map(row => row.target))
+            .toMatchObject([{ kind: 'session', sessionId: 'C', tabId: phoneTabs.tabs[0]!.id }]);
+        expect(switcher.prepare().rows.up.every(row => row.section !== 'openTabs')).toBe(true);
+    });
+
+    it.each(['empty', 'qualified', 'legacy'] as const)('reads only the needed recent inventory for %s MRU', async (kind) => {
+        const key = buildServerScopedSessionKey('C', 'home-a');
+        const { readSwitcher } = await renderSwitcher(kind === 'empty' ? [] : [kind === 'legacy' ? 'home-a:C' : key], 'recent', 'list');
+        const homeRows = storage.getState().sessionListRowsByServerId['home-a']!;
+        let inventoryReads = 0;
+        storage.setState({ sessionListRowsByServerId: { 'home-a': new Proxy(homeRows, {
+            ownKeys(target) { inventoryReads += 1; return Reflect.ownKeys(target); },
+        }) } });
+        inventoryReads = 0;
+        const entries = Map.prototype.entries;
+        let inventoryIterations = 0;
+        const spy = vi.spyOn(Map.prototype, 'entries').mockImplementation(function (this: Map<unknown, unknown>) {
+            if (this.has(key) && this.has(buildServerScopedSessionKey('A', 'home-a'))) inventoryIterations += 1;
+            return entries.call(this);
+        });
+        try {
+            const snapshot = readSessionAllTabs({ session: { sessionId: 'B', serverId: 'home-a' }, phoneTabs: readSwitcher().phoneTabs });
+            expect(snapshot.rowsByKey.has(key)).toBe(kind !== 'empty');
+            expect.soft(inventoryReads).toBe(kind === 'empty' ? 0 : 1);
+            expect(inventoryIterations).toBe(kind === 'legacy' ? 1 : 0);
+        } finally { spy.mockRestore(); }
+    });
+
     it('walks the vertical list source for flicks while sideways independently uses recent order', async () => {
         const key = (id: string) => buildServerScopedSessionKey(id, 'home-a');
         const { readSwitcher } = await renderSwitcher(['B', 'A', 'C'].map(key), 'list', 'recent');
@@ -513,6 +599,61 @@ describe('workspace owner on a phone', () => {
         await act(async () => { expect(await invokeWorkspaceAction({ actionId: 'workspace.tabs.close', input: { tabId: kept.id } })).toEqual({ ok: true }); });
         expect(rows(read(screen).tabs)).toEqual(['session:A1 (preview)']);
         expect(projectWorkspaceSharedTabs(read(screen).workspace.state).order).toEqual([]);
+    });
+
+    it.each([
+        ['a plugin page', '/plugins/happier.design/design-home', {}],
+        ['a Project', '/projects/wr_1', { serverId: 'home-a' }],
+    ] as const)('puts a page opened from %s above it, so Back returns there, while a tab switch keeps its place', async (_source, pathname, params) => {
+        boundary.pathname = pathname; boundary.params = params;
+        const screen = await render();
+        const source = read(screen).tabs.tabs[0];
+        const studio = '/plugins/happier.design/design-studio/work/design-1';
+        const { openWorkspaceHrefOrElse } = await import('./workspaceActionRuntime');
+        await act(async () => { await openWorkspaceHrefOrElse(studio, () => { throw new Error('Expected the mounted workspace to open the page'); }); });
+        expect({ pushes: boundary.pushes, replaces: boundary.replaces }).toEqual({ pushes: [studio], replaces: [] });
+
+        boundary.pathname = studio; boundary.params = {};
+        await act(async () => { screen.update(<WorkspaceProvider enabled={false} phone catalog={catalog}><Probe /></WorkspaceProvider>); });
+        // Opening the page already on screen adds no second entry.
+        await act(async () => { await openWorkspaceHrefOrElse(studio, () => {}); });
+        expect(boundary.pushes).toEqual([studio]);
+        boundary.replaces = [];
+        await act(async () => { read(screen).tabs.activate(source.id); });
+        expect(boundary.pushes).toEqual([studio]);
+        expect(boundary.replaces).toHaveLength(1);
+        expect(boundary.replaces[0]).toContain(pathname);
+    });
+
+    it('gives a pushed Project file its actual source screen without carrying the key into a replacement', async () => {
+        boundary.pathname = '/projects/source/code';
+        boundary.params = { serverId: 'home-a' };
+        boundary.nativeRouteKey = 'source-screen-key';
+        const screen = await render();
+        const href = '/projects/target/code?serverId=home-a&initialFile=sample.ts';
+        const { openWorkspaceHrefOrElse } = await import('./workspaceActionRuntime');
+        const { PROJECT_FILE_BACK_TO_ROUTE_PARAM } = await import('@/components/projects/detail/projectRouteState');
+
+        await act(async () => { await openWorkspaceHrefOrElse(href, () => { throw new Error('Expected the mounted workspace to open the file'); }); });
+        const pushed = new URL(boundary.pushes.at(-1)!, 'https://phone-navigation.test');
+        expect(pushed.pathname).toBe('/projects/target/code');
+        expect(pushed.searchParams.get('initialFile')).toBe('sample.ts');
+        expect(pushed.searchParams.get(PROJECT_FILE_BACK_TO_ROUTE_PARAM)).toBe('source-screen-key');
+
+        boundary.pathname = pushed.pathname;
+        boundary.params = Object.fromEntries(pushed.searchParams);
+        boundary.nativeRouteKey = 'file-screen-key';
+        await screen.update(<WorkspaceProvider enabled={false} phone catalog={catalog}><Probe /></WorkspaceProvider>);
+        const { workspace } = read(screen);
+        const tabId = workspace.state.groups[workspace.state.focusedGroupId].activeTabId;
+        expect(workspace.state.tabs[tabId].target.params).not.toHaveProperty(PROJECT_FILE_BACK_TO_ROUTE_PARAM);
+        await act(async () => {
+            workspace.navigationForTab(tabId).replace('/projects/target/code?serverId=home-a&initialFile=other.ts');
+        });
+        const replacement = new URL(boundary.replaces.at(-1)!, 'https://phone-navigation.test');
+        expect(replacement.pathname).toBe(pushed.pathname);
+        expect(replacement.searchParams.get('initialFile')).toBe('other.ts');
+        expect(replacement.searchParams.has(PROJECT_FILE_BACK_TO_ROUTE_PARAM)).toBe(false);
     });
 
     it('offers a session row exactly "Open in new tab" on a phone (splits need a canvas the phone does not have)', async () => {

@@ -22,6 +22,11 @@
       "types": "./dist/v1/receiptTitle.d.ts",
       "default": "./dist/v1/receiptTitle.js"
     },
+    "./v1/machineServiceAdapters": {
+      "happier-source": "./src/v1/machineServiceAdapters.ts",
+      "types": "./dist/v1/machineServiceAdapters.d.ts",
+      "default": "./dist/v1/machineServiceAdapters.js"
+    },
     "./testing/v1": {
       "happier-source": "./src/testing/v1.ts",
       "types": "./dist/testing/v1.d.ts",

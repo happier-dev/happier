@@ -10,6 +10,7 @@ import { useServerMachineRemoved } from '@/sync/domains/machines/useServerMachin
 import { useServerScopedMachine } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 /**
@@ -104,8 +105,9 @@ export function useSetupPlacementMenu(props: Readonly<{
     const chooseMachine = async (homeId: string, selection?: DropdownMenuSelection) => {
         const { presentSessionServerStartDraftMachineSelection } = await import('@/components/sessions/new/serverStartDraftMachineSelection');
         const target = await presentSessionServerStartDraftMachineSelection(homeId, selection?.anchor).result;
-        // The picker also returns the Machine's name; a Setup keeps only which Machine it is.
-        if (target) onChange({ fixed: { serverId: target.serverId, machineId: target.machineId } });
+        if (!target || (fixed?.machineId === target.machineId
+            && areServerProfileIdentifiersEquivalent(fixed.serverId, target.serverId))) return;
+        onChange({ fixed: { serverId: target.serverId, machineId: target.machineId } });
     };
     return {
         items, selectedId, missing,
@@ -115,6 +117,33 @@ export function useSetupPlacementMenu(props: Readonly<{
             else onChange(nextPlacement(id, placement));
         },
     };
+}
+
+export function SetupPlacementDirectoryField(props: Readonly<{
+    placement: PlacementPreference;
+    onChange: (placement: PlacementPreference) => void;
+    inputTestID: string;
+    subtitle?: string;
+    placeholder?: string;
+}>) {
+    if (fixedOf(props.placement) === null) return null;
+    const directory = resolveLaunchProfilePlacementDirectoryIntentV1(props.placement);
+    const label = t('profiles.launchPlacement.directory');
+    return <Item
+        title={label}
+        subtitle={props.subtitle}
+        accessoryLayout="adaptive"
+        showChevron={false}
+        rightElement={<FieldTextInput
+            testID={props.inputTestID}
+            value={directory?.kind === 'path' ? directory.path : ''}
+            monospace
+            accessibilityLabel={label}
+            placeholder={directory?.kind === 'managed' ? t('newSession.folder.noFolder') : props.placeholder ?? t('profiles.launchPlacement.directoryPlaceholder')}
+            autoCapitalize="none"
+            onChangeText={next => props.onChange(withPlacementDirectory(props.placement, next))}
+        />}
+    />;
 }
 
 export function SlimProfilePlacementFields(props: Readonly<{
@@ -132,7 +161,6 @@ export function SlimProfilePlacementFields(props: Readonly<{
         offersAsk: true, onChange: props.onPlacementChange, testID: 'profile-slim-placement',
     });
     const pinned = fixedOf(props.placement);
-    const directory = resolveLaunchProfilePlacementDirectoryIntentV1(props.placement);
     const folderNote = props.folderChanged ? t('profilesPage.folderChangedInNewSession') : undefined;
 
     return <ItemGroup title={t('profilesPage.placeSection')}>
@@ -151,21 +179,8 @@ export function SlimProfilePlacementFields(props: Readonly<{
                 itemProps: { testID: 'profile-slim-placement' },
             }}
         />
-        {pinned ? <Item
-            title={t('profiles.launchPlacement.directory')}
-            subtitle={folderNote}
-            accessoryLayout="adaptive"
-            showChevron={false}
-            rightElement={<FieldTextInput
-                testID="profile-slim-placement-directory"
-                value={directory?.kind === 'path' ? directory.path : ''}
-                monospace
-                accessibilityLabel={t('profiles.launchPlacement.directory')}
-                placeholder={directory?.kind === 'managed' ? t('newSession.folder.noFolder') : t('profiles.launchPlacement.directoryPlaceholder')}
-                autoCapitalize="none"
-                onChangeText={next => props.onPlacementChange(withPlacementDirectory(props.placement, next))}
-            />}
-        /> : null}
+        <SetupPlacementDirectoryField placement={props.placement} onChange={props.onPlacementChange}
+            subtitle={folderNote} inputTestID="profile-slim-placement-directory" />
         <DropdownMenu
             open={checkoutOpen}
             onOpenChange={setCheckoutOpen}

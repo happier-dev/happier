@@ -1,6 +1,5 @@
 import { Buffer } from 'node:buffer';
 import {
-  AGENT_LAUNCH_OPERATION_RUNTIME_RETIRED,
   AGENT_LAUNCH_TERMINAL_ACCEPTED,
   AGENT_LAUNCH_TERMINAL_READY,
   encodeAgentLaunchTerminalFrame,
@@ -8,7 +7,6 @@ import {
 
 const READY_MARKER = Buffer.from(AGENT_LAUNCH_TERMINAL_READY);
 const ACCEPTED_MARKER = Buffer.from(AGENT_LAUNCH_TERMINAL_ACCEPTED);
-const RETIRED_MARKER = Buffer.from(AGENT_LAUNCH_OPERATION_RUNTIME_RETIRED);
 
 function splitMarkerSuffix(pending: Buffer, marker: Buffer, output: (bytes: Buffer) => void): Buffer {
   // Retain only a possible fragmented marker suffix, never a second log.
@@ -24,20 +22,12 @@ function splitMarkerSuffix(pending: Buffer, marker: Buffer, output: (bytes: Buff
 export function createTerminalNativeLaunch(
   preamble: Uint8Array,
   write: (data: string) => void,
-  options?: Readonly<{ onOperationRuntimeRetired?: () => void }>,
 ) {
-  let phase: 'ready' | 'accepted' | 'running' | 'retired' | 'failed' = 'ready';
+  let phase: 'ready' | 'accepted' | 'running' | 'failed' = 'ready';
   let pending: Buffer<ArrayBufferLike> = Buffer.alloc(0);
   let settle!: (accepted: boolean) => void;
   const ready = new Promise<boolean>(resolve => { settle = resolve; });
-  const watchRetired = Boolean(options?.onOperationRuntimeRetired);
-  const finish = (output?: (bytes: Buffer) => void) => {
-    if (phase === 'running' && pending.length) {
-      const trailing = pending;
-      pending = Buffer.alloc(0);
-      output?.(trailing);
-      return;
-    }
+  const finish = () => {
     if (phase === 'ready' || phase === 'accepted') {
       phase = 'failed';
       settle(false);
@@ -46,13 +36,13 @@ export function createTerminalNativeLaunch(
   return {
     ready, finish,
     consume(bytes: Buffer, output: (bytes: Buffer) => void): void {
-      if (phase === 'retired' || phase === 'failed' || (phase === 'running' && !watchRetired)) {
+      if (phase === 'failed' || phase === 'running') {
         output(bytes);
         return;
       }
       pending = Buffer.concat([pending, bytes]);
-      while (phase === 'ready' || phase === 'accepted' || (phase === 'running' && watchRetired)) {
-        const marker = phase === 'ready' ? READY_MARKER : phase === 'accepted' ? ACCEPTED_MARKER : RETIRED_MARKER;
+      while (phase === 'ready' || phase === 'accepted') {
+        const marker = phase === 'ready' ? READY_MARKER : ACCEPTED_MARKER;
         const position = pending.indexOf(marker);
         if (position < 0) {
           pending = splitMarkerSuffix(pending, marker, output);
@@ -64,17 +54,9 @@ export function createTerminalNativeLaunch(
           phase = 'accepted';
           try { write(encodeAgentLaunchTerminalFrame(preamble)); }
           catch { finish(); return; }
-        } else if (phase === 'accepted') {
+        } else {
           phase = 'running';
           settle(true);
-          if (!watchRetired) {
-            if (pending.length) output(pending);
-            pending = Buffer.alloc(0);
-            return;
-          }
-        } else {
-          phase = 'retired';
-          options?.onOperationRuntimeRetired?.();
           if (pending.length) output(pending);
           pending = Buffer.alloc(0);
           return;

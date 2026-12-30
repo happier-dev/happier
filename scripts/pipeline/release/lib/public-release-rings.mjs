@@ -76,9 +76,7 @@ export function resolveRollingReleaseTagSuffix(channel) {
 
 /** @param {import('@happier-dev/release-runtime/releaseRings').PublicReleaseRingId} channel */
 export function resolveNpmDistTagForChannel(channel) {
-  if (channel === 'stable') return 'latest';
-  if (channel === 'preview') return 'next';
-  return formatPublicReleaseChannel(channel);
+  return releaseRings.resolveNpmDistTagForChannel(channel);
 }
 
 /**
@@ -104,6 +102,15 @@ export function resolvePublicReleaseSourceRef(channel, requestedSourceRef = 'aut
   const requested = String(requestedSourceRef ?? '').trim();
   if (requested && requested !== 'auto') return requested;
   return getPublicReleaseRingEntry(channel).sourceBranch;
+}
+
+/**
+ * The alpha is released from its channel branch, or from a candidate branch cut from it: that keeps
+ * one commit still for its proof while the channel branch moves on.
+ * @param {string} branch
+ */
+export function isAlphaSourceBranch(branch) {
+  return branch === resolvePublicReleaseSourceRef('alpha') || /^candidate\/[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*$/u.test(branch);
 }
 
 /**

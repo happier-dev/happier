@@ -137,12 +137,51 @@ describe('current Project setup effect and preparation admission', () => {
         expect(JSON.stringify(result.plan.reviewedEffect)).not.toContain('invocation');
     });
 
-    it('keeps required secret references unavailable despite same-named dotenv or explicit plaintext', async () => {
-        const { input } = await fixture({ version: 1, environmentVariables: [
+    it('reports all missing declared values at once and narrows the list after a repair', async () => {
+        const { root, input } = await fixture({ version: 1,
+            workspace: { setup: [{ kind: 'command', command: 'echo setup' }] }, environmentVariables: [
             { name: 'TOKEN', kind: 'secret', required: true },
+            { name: 'PROJECT_TOKEN', kind: 'secret', required: true },
+            { name: 'TAX_REGION', kind: 'config', required: true },
         ] }, { '.env': 'TOKEN=dotenv-secret-sentinel\n' });
-        expect(await reviewProjectSetupEffect({ ...input, configEnvironment: { TOKEN: 'plaintext-secret-sentinel' } }))
-            .toEqual({ kind: 'refused', code: 'project_environment_binding_unavailable' });
+        const preparation = { ...input, originalEnvironment: { KEEP: 'visible' }, configEnvironment: { TOKEN: 'plaintext-secret-sentinel' } };
+        await expect(inspectProjectSetupReadiness(preparation)).resolves.toEqual({
+            kind: 'needsReview', code: 'project_environment_binding_unavailable',
+            requirementNames: ['TOKEN', 'PROJECT_TOKEN', 'TAX_REGION'],
+        });
+        const session = await prepareProjectSetup({ ...preparation, allowMissingProjectInputsForAgent: true });
+        expect(session).toMatchObject({
+            kind: 'skippedForInvocation',
+            plan: {
+                commands: [],
+                setupHold: {
+                    code: 'project_environment_binding_unavailable',
+                    requirementNames: ['TOKEN', 'PROJECT_TOKEN', 'TAX_REGION'],
+                },
+            },
+        });
+        if (session.kind !== 'skippedForInvocation') throw new Error('Expected the Agent launch to leave setup out');
+        expect(session.plan.preparedLaunchInput.environment.TOKEN).toBeUndefined();
+        expect(session.plan.preparedLaunchInput.environment.KEEP).toBe('visible');
+        await writeFile(join(root, '.env'), 'TOKEN=dotenv-secret-sentinel\nTAX_REGION=us-west\n');
+        await expect(inspectProjectSetupReadiness(preparation)).resolves.toEqual({
+            kind: 'needsReview', code: 'project_environment_binding_unavailable',
+            requirementNames: ['TOKEN', 'PROJECT_TOKEN'],
+        });
+        const repaired = {
+            ...preparation,
+            environmentBindings: { v: 1 as const, bindings: { TOKEN: { ref: 'token-a' }, PROJECT_TOKEN: { ref: 'token-b' } } },
+            secretEnvironment: withSavedSecretMaterializer({
+                accountSettings: { secrets: [
+                    { id: 'token-a', encryptedValue: { _isSecretValue: true, value: 'saved-a' } },
+                    { id: 'token-b', encryptedValue: { _isSecretValue: true, value: 'saved-b' } },
+                ] },
+                settingsSecretsReadKeys: [],
+            }),
+        };
+        expect(await reviewProjectSetupEffect(repaired)).toMatchObject({
+            kind: 'reviewed', plan: { commands: [{ kind: 'literal', source: { command: 'echo setup' } }] },
+        });
     });
 
     it('omits plaintext for an unbound optional secret instead of inheriting the host credential', async () => {
@@ -229,7 +268,8 @@ describe('current Project setup effect and preparation admission', () => {
         expect(JSON.stringify(first.reviewedEffect)).not.toContain('PATH');
         await writeFile(join(secondInstallation, 'installed-npm/package.json'), JSON.stringify({ name: 'npm', version: '4.7.0', bin: { npm: 'bin/npm.cjs' } }));
         expect(await reviewProjectSetupEffect({ ...b.input, nativeIo: projectNativeSystemIo }))
-            .toMatchObject({ kind: 'refused', code: 'native_tool_version_mismatch' });
+            .toMatchObject({ kind: 'refused', code: 'native_tool_version_mismatch',
+                packageManagerVersion: { tool: 'npm', requestedVersion: '4.6.0', installedVersion: '4.7.0' } });
     });
 
     it.skipIf(process.platform === 'win32').each(['owner', 'member', 'unknown'] as const)('inspects %s setup consent without making approved preparation wait for display', async actor => {

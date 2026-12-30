@@ -44,6 +44,7 @@ export function ProjectDeploymentDefaultsSettings(props: Readonly<{ lifetime: Se
     const [retry, setRetry] = React.useState(0);
     const [draft, setDraft] = React.useState<DeploymentCreationDefaultsV1 | null>(null);
     const saving = React.useRef<{ preferences: DeploymentCreationDefaultsV1 } | null>(null);
+    const activeRead = React.useRef<{ lifetime: ServerAccountScopeLifetime; sourceId: string; cancellation: AbortController } | null>(null);
     // A row keeps the callback of an earlier render; it still edits what was saved last.
     const shown = React.useRef(value);
     shown.current = value;
@@ -51,9 +52,17 @@ export function ProjectDeploymentDefaultsSettings(props: Readonly<{ lifetime: Se
         if (!lifetime || !presented) return;
         setValue(null);
         setError(null);
-        const cancellation = new AbortController();
-        const retirement = lifetime.onRetire(() => cancellation.abort());
+        let request: typeof activeRead.current;
+        const stopRead = () => {
+            request?.cancellation.abort();
+            if (activeRead.current === request) activeRead.current = null;
+        };
+        const retirement = lifetime.onRetire(stopRead);
         const read = async () => {
+            stopRead();
+            const cancellation = new AbortController();
+            request = { lifetime, sourceId, cancellation };
+            activeRead.current = request;
             try {
                 const next = await readProjectDeploymentDefaults(lifetime, sourceId, cancellation.signal);
                 if (!cancellation.signal.aborted) { setValue(next); setError(null); }
@@ -67,7 +76,7 @@ export function ProjectDeploymentDefaultsSettings(props: Readonly<{ lifetime: Se
                 || id === `projects:${sourceId}:deploymentDefaults`)) void read();
         }, { serverIds: [lifetime.scope.serverId], reconnect: 'refresh' });
         void read();
-        return () => { cancellation.abort(); retirement.dispose(); stop(); };
+        return () => { stop(); retirement.dispose(); stopRead(); };
     }, [lifetime, presented, sourceId, retry]);
     const ownAccount = value?.owner.kind === 'account' && value.owner.accountId === lifetime?.scope.accountId;
     const account = useDeploymentAccountDefaults(presented ? lifetime : null);
@@ -95,6 +104,9 @@ export function ProjectDeploymentDefaultsSettings(props: Readonly<{ lifetime: Se
                 confirmed = await writeProjectDeploymentDefaults({ serverId: lifetime.scope.serverId,
                     accountId: lifetime.scope.accountId, current: confirmed, preferences: sent, execute: execution.executeValue });
                 if (!lifetime.isCurrent()) break;
+                const read = activeRead.current;
+                if (read?.lifetime === lifetime && read.sourceId === sourceId) read.cancellation.abort();
+                setError(null);
                 setValue(confirmed);
                 shown.current = confirmed;
                 if (retainIfEqual(sent, pending.preferences) === sent) break;

@@ -33,6 +33,9 @@ export function isClientRenderedBrowserEngine(engineKind: BrowserRenderEngineKin
  */
 export const WEBVIEW_LOAD_FAILED_ERROR_CODE = 'webview_load_failed';
 
+export const WEB_IFRAME_NON_FRAMABLE_ERROR_CODE = 'web_iframe_non_framable';
+export const DESKTOP_WEBVIEW_RENDER_CRASHED_ERROR_CODE = 'desktop_webview_render_crashed';
+
 /**
  * The view a lifecycle signal targets. Page-load lifecycle is keyed by view identity only; the
  * reducer cases (`navigationStarted/Finished/Failed/loadingProgressChanged`) update the view by id.
@@ -45,10 +48,12 @@ export type BrowserViewLifecycleTarget = Readonly<{
 /**
  * A normalized page-load lifecycle signal an in-app render engine reports back to the control
  * reducer. Every client-rendered engine (iframe `onLoad`/`onError`, native `onLoadStart`/
- * `onLoadEnd`/`onError`, desktop `publishPageInfo`) maps its native callbacks onto this shape so the
+ * `onLoad`/`onError`, desktop `publishPageInfo`) maps its native callbacks onto this shape so the
  * SAME `applyBrowserControlEvent` path the daemon engines use moves `loadingState` to ready/failed.
  */
 export type BrowserViewLifecycleSignal =
+    /** The Home admitted this view's service preview at this origin. */
+    | Readonly<{ kind: 'previewAdmitted'; origin: string }>
     | Readonly<{ kind: 'loadStarted'; url?: string | null }>
     | Readonly<{ kind: 'loadFinished'; url?: string | null }>
     | Readonly<{ kind: 'loadFailed'; errorCode: string; url?: string | null }>
@@ -74,6 +79,16 @@ export type BrowserViewLifecycleSignal =
         canGoForward: boolean;
       }>;
 
+/** App-local: the admission belongs to the frame here, so no daemon reports it. */
+export type BrowserPreviewAdmittedEvent = Readonly<{
+    kind: 'previewAdmitted';
+    eventId: string;
+    browserSessionId: string;
+    viewId: string;
+    occurredAt: number;
+    origin: string;
+}>;
+
 /** A view-bound sink an engine calls to feed its load lifecycle back to the control reducer. */
 export type BrowserViewLifecycleEmitter = (signal: BrowserViewLifecycleSignal) => void;
 
@@ -85,7 +100,7 @@ export type BrowserViewLifecycleEmitter = (signal: BrowserViewLifecycleSignal) =
 export function browserViewLifecycleEvent(
     target: BrowserViewLifecycleTarget,
     signal: BrowserViewLifecycleSignal,
-): BrowserEventV1 | null {
+): BrowserEventV1 | BrowserPreviewAdmittedEvent | null {
     const base = {
         browserSessionId: target.browserSessionId,
         viewId: target.viewId,
@@ -93,6 +108,8 @@ export function browserViewLifecycleEvent(
         eventId: `browser_lifecycle:${target.viewId}:${signal.kind}`,
     } as const;
     switch (signal.kind) {
+        case 'previewAdmitted':
+            return { ...base, kind: 'previewAdmitted', origin: signal.origin };
         case 'loadStarted':
             if (!signal.url) {
                 return null;

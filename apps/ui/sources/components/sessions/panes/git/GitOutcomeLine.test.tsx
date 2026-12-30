@@ -95,6 +95,17 @@ describe('GitOutcomeLine (Git lab C/S/SX)', () => {
         expect(screen.findAllHostsByTestId('session-git-outcome-undo')).toHaveLength(0);
     });
 
+    it('shows a completed commit and its cleanup warning without offering to commit again', async () => {
+        const screen = await render({
+            operation: { phase: 'succeeded', action: 'commit', id: 'c1', at: 1, message: 'Temporary index could not be removed.',
+                result: { sha: 'a'.repeat(40) }, outcome: { v: 1, kind: 'succeeded', nextActions: [] } },
+            recovery: { retry: vi.fn() },
+        });
+        expect(allText(screen)).toContain('aaaaaaa');
+        expect(allText(screen)).toContain('Temporary index could not be removed.');
+        expect(screen.findAllHostsByTestId('session-git-outcome-succeeded.action')).toHaveLength(0);
+    });
+
     it('says how much a landed push moved, from the facts captured when it started, then fades after 6 s', async () => {
         vi.useFakeTimers();
         const screen = await render({ operation: { phase: 'running', action: 'push', id: 'p1', at: 1 } });
@@ -151,6 +162,20 @@ describe('GitOutcomeLine (Git lab C/S/SX)', () => {
         expect(openTerminal).toHaveBeenCalledOnce();
         expect(retry).not.toHaveBeenCalled();
         expect(allText(screen)).toContain('gh auth login');
+    });
+
+    it('points SSH key rejection to the SSH key while keeping the Terminal action', async () => {
+        const openTerminal = vi.fn();
+        const screen = await render({
+            operation: { phase: 'needs_input', action: 'push', id: 'auth-ssh', at: 1, message: '', provider: 'GitHub',
+                outcome: { v: 1, kind: 'needs_input', errorCode: 'REMOTE_AUTH_REQUIRED', nextActions: [{ kind: 'authenticate' }],
+                    message: 'git@github.com: Permission denied (publickey).' } },
+            recovery: { openTerminal }, authenticationCommand: 'gh auth login',
+        });
+        expect(allText(screen)).toContain('errors.scmSshKeyRejected');
+        expect(allText(screen)).not.toContain('gh auth login');
+        await screen.pressByTestIdAsync('session-git-outcome-needs_input.action');
+        expect(openTerminal).toHaveBeenCalledOnce();
     });
 
     it('offers Connect a repository, not a sign-in, when a Project has no repository to push to', async () => {

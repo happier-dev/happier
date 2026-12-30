@@ -9,7 +9,9 @@ import { ConnectedAccountServiceIdentityV1Schema } from '../connect/qualifiedCon
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { SessionMachinePlacementV1Schema, SessionPresetPlacementV1Schema } from '../sessions/creation/sessionPlacementSelectionV1.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
+import { createStoredReadSchema, replaceStoredObject } from '../json/storedReadSchema.js';
 import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
+import { LeveledSettingChoicesV1Schema } from './leveledSettingChoicesV1.js';
 
 export const ManagedSessionPlacementV1Schema = lazyZodSchema(() => z.union([
   SessionMachinePlacementV1Schema,
@@ -40,6 +42,7 @@ export const ManagedSessionDefaultsV1Schema = lazyZodSchema(() => z.strictObject
   permissionModeByAgentTargetKey: z.optional(z.record(ProviderAgentTargetKeySchema, asProtocolZod(AgentPermissionIntentV1Schema))),
   modelByAgentTargetKey: z.optional(z.record(ProviderAgentTargetKeySchema, z.union([SessionModelSelectionV1Schema, SessionModelSelectionV2Schema]))),
   connectedServicesByAgentTargetKey: z.optional(z.record(ProviderAgentTargetKeySchema, z.readonly(z.array(ManagedConnectedServiceDefaultV1Schema)))),
+  settings: z.optional(LeveledSettingChoicesV1Schema),
 }).check(z.superRefine((defaults, context) => {
   for (const [key, model] of Object.entries(defaults.modelByAgentTargetKey ?? {})) {
     if (key !== model.ref.agentTargetKey) context.addIssue({ code: 'custom', path: ['modelByAgentTargetKey', key], message: 'Model Agent target must match its key' });
@@ -54,3 +57,23 @@ export const ManagedSessionDefaultsV1Schema = lazyZodSchema(() => z.strictObject
   }
 })));
 export type ManagedSessionDefaultsV1 = z.infer<typeof ManagedSessionDefaultsV1Schema>;
+
+export const StoredManagedSessionDefaultsV1Schema = createStoredReadSchema(ManagedSessionDefaultsV1Schema);
+
+export const LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1 = 'application/json; happier-leveled-settings=1';
+
+/** Predecessor clients use strict managed defaults schemas. */
+export function projectLegacyManagedSessionDefaultsV1<Defaults extends ManagedSessionDefaultsV1>(
+  defaults: Defaults,
+): Omit<Defaults, 'settings'> {
+  if (defaults.settings === undefined) return defaults;
+  const { settings: _settings, ...previous } = defaults;
+  return previous;
+}
+
+/** Older replacements omit the extensible settings map. An explicit empty map resets it. */
+export function replaceStoredSessionDefaultsV1(
+  previous: unknown, replacement: ManagedSessionDefaultsV1 | null, shape = ManagedSessionDefaultsV1Schema.shape,
+) {
+  return replaceStoredObject(shape, previous, replacement, ['settings']);
+}

@@ -7,7 +7,7 @@ import type { HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
 import type { NativeAccountAdmissionV1 } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
 
 import type { AccountDirectoryAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
-import type { HomeAuthenticationAction } from '@/auth/capabilities/authMethodCapabilities';
+import { selectOAuthEntryActions, type HomeAuthenticationAction } from '@/auth/capabilities/authMethodCapabilities';
 import { useAuth } from '@/auth/context/AuthContext';
 import { executeHomeAuthentication, type AuthenticationProblem, type ExecuteHomeAuthenticationOptions } from '@/auth/flows/executeHomeAuthentication';
 import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
@@ -20,7 +20,7 @@ import { EmailPasswordAuthPanel } from '@/components/account/auth/emailPassword/
 import { completeEmailPasswordAuthentication } from '@/components/account/auth/emailPassword/completeEmailPasswordAuthentication';
 import type { WelcomeAuthenticationMethod } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
 import { WelcomeActionCard, WelcomeWays } from '@/components/onboarding/preAuth/WelcomeActionCard';
-import { AuthenticationProblemStep } from './AuthenticationProblemStep';
+import { AuthenticationProblemStep, shouldOfferAnotherHomeCertificate } from './AuthenticationProblemStep';
 import { useHomeAuthenticationCertificate } from './useHomeAuthenticationCertificate';
 import { StepOrDivider } from '@/components/onboarding/unauthShell/StepFormParts';
 import { UNAUTH_BACK_TEST_ID, useStepBackOverride } from '@/components/onboarding/unauthShell/stepBack';
@@ -43,19 +43,24 @@ import {
 const homeActionTestId = ({ method, action }: HomeAuthenticationAction): string => `home-auth-${method.id}-${action.id}-${action.mode}`;
 const methodPresentationOf = (homeAction: HomeAuthenticationAction, certificate?: HomeAuthenticationCertificate | null) => {
     const providerName = homeAction.method.presentation?.displayName ?? getAuthProvider(homeAction.method.id)?.displayName ?? homeAction.method.id;
-    return describeHomeAuthenticationAction({ execution: homeAction.execution, providerName, certificate });
+    return describeHomeAuthenticationAction({
+        execution: homeAction.execution, providerName, providerPresentation: homeAction.method.presentation, certificate,
+    });
 };
 const methodLayer = 'home-auth-method';
 
 type HomeAuthenticationFlowProps = Readonly<{
     target: HomeTargetInput;
     actions: readonly HomeAuthenticationAction[];
+    emailProvision?: WelcomeAuthenticationMethod;
     transport?: AccountDirectoryAuthTransport;
     verifiedServerFeatures?: ExecuteHomeAuthenticationOptions['verifiedServerFeatures'];
     returnTo: string;
     /** Optional Team entry context carried into the existing Home OAuth owner. */
     teamAdmission?: ExecuteHomeAuthenticationOptions['teamAdmission'];
     accountContinuation?: AccountHomeAuthenticationContinuation;
+    /** A host notice shown alongside OAuth in the method cards. */
+    oauthReturnNotice?: React.ReactNode;
     /** Human label for the selected Home, used in native auth failure copy. */
     homeLabel?: string;
     /** Server-validated bounded admission bearer for native Account creation. */
@@ -147,11 +152,11 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
     React.useEffect(() => () => abortRef.current.abort(), []);
     const cancellation = React.useMemo(() => mergeAbortSignals([abortRef.current.signal, props.signal]), [props.signal]);
     React.useEffect(() => () => cancellation.dispose(), [cancellation]);
-    const resolvedTarget = resolveHomeAuthenticationTarget(props.target);
+    const resolvedTarget = resolveHomeAuthenticationTarget(props.target, props);
     const observesCertificate = !chosenAction || props.onPrimaryChange !== undefined;
     const observedCertificate = useHomeAuthenticationCertificate(props.target, props.certificate === undefined && observesCertificate
         && !props.chosenCertificateSource && !showKeyEntry && !passwordRequest && !problem && !browserWait
-        && props.actions.some(({ execution, action }) => execution.kind === 'mtls' && action.id !== 'connect'));
+        && props.actions.some(({ execution, action }) => execution.kind === 'mtls' && action.id !== 'connect'), props);
     const certificate = certificateChoice !== null
         ? { label: certificateChoice, browserAvailable: true }
         : props.certificate === undefined ? observedCertificate : props.certificate;
@@ -212,6 +217,7 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
         homeAction: HomeAuthenticationAction,
         requestedSource?: HomeCertificateSignInSource,
         offerCertificateSourceChoice?: true,
+        chooseAnotherCertificate?: true,
     ): Promise<void> => {
         const { execution } = homeAction;
         const certificateSource = execution.kind === 'mtls' && homeAction.action.id !== 'connect'
@@ -229,6 +235,8 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
         const outcome = await executeHomeAuthentication({
             request,
             offerCertificateSourceChoice,
+            chooseAnotherCertificate,
+            confirmCertificateGateway: true,
             loginWithCredentials: auth.loginWithCredentials,
             returnTo: props.returnTo,
             transport: props.transport,
@@ -297,6 +305,14 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
         return showMethod('problem', <AuthenticationProblemStep
             outcome={outcome}
             onRetry={() => { void admission.run(homeActionTestId(action), () => runHomeAction(action, source)); }}
+            onChooseAnotherCertificate={shouldOfferAnotherHomeCertificate(outcome) ? () => {
+                const previous = home?.certificateTarget;
+                const current = resolvedTarget?.certificateTarget;
+                if (home?.serverIdentityId !== resolvedTarget?.serverIdentityId || previous?.status === 'unavailable'
+                    || current?.status === 'unavailable' || previous?.status !== current?.status
+                    || previous?.applicationUrl !== current?.applicationUrl) return;
+                void admission.run(homeActionTestId(action), () => runHomeAction(action, 'device', undefined, true));
+            } : undefined}
             onRestore={() => {
                 if (cancellation.signal.aborted || !home || !resolvedTarget
                     || home.serverIdentityId !== resolvedTarget.serverIdentityId
@@ -324,10 +340,8 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
                 ...(props.transport?.homeCarrier ? { homeCarrier: props.transport.homeCarrier } : {}),
                 ...(props.transport?.certificateEndpoint ? { certificateEndpoint: props.transport.certificateEndpoint } : {}),
                 signal: cancellation.signal,
-                ...(props.teamAdmission?.invitationToken
-                    ? { admission: { kind: 'team_invitation' as const, token: props.teamAdmission.invitationToken } }
-                    : {}),
-            }} onAuthenticated={async (credentials) => {
+            }} provisioningAdmission={props.nativeAdmission?.kind === 'team_invitation' ? props.nativeAdmission : undefined}
+                onAuthenticated={async (credentials) => {
                 if (cancellation.signal.aborted) return;
                 await props.onAuthenticated({ homeServerIdentityId: resolvedTarget.serverIdentityId, credentials });
             }} onSuccess={() => {}} {...(props.onPrimaryChange ? {
@@ -343,6 +357,7 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
 
     if (passwordRequest && resolvedTarget && passwordRequest.execution.kind === 'email_password') {
         const execution = passwordRequest.execution;
+        const { emailProvision } = props;
         return showMethod('password', <WelcomeActionList admission={admission}>
             <EmailPasswordAuthPanel
                 returnTo={props.returnTo}
@@ -390,6 +405,9 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
                         },
                     });
                 }}
+                {...(emailProvision && execution.action === 'login' ? {
+                    onOpenEmailProvision: () => moveMethod('step', () => setPasswordRequest(emailProvision)),
+                } : {})}
                 onBack={chosenAction ? leave : backToMethods}
                 // The caller's step already carries the way back, so the form adds none of its own.
                 showBackAction={chosenAction === null && !stepBack}
@@ -414,8 +432,9 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
             <WelcomeActionCard {...secondary} presentation="link" />
         </WelcomeActionList> : <></>;
     }
-    if (props.methodsLayout === 'doorAndWays' && !chosenAction && props.actions.length > 0) {
-        const [door, ...ways] = props.actions;
+    const actions = selectOAuthEntryActions(props.actions);
+    if (props.methodsLayout === 'doorAndWays' && !chosenAction && actions.length > 0) {
+        const [door, ...ways] = actions;
         const doorPresentation = methodPresentation(door!);
         const secondary = browserChoice(door!, doorPresentation.browserChoice);
         return showMethod('methods', <WelcomeActionList admission={admission}>
@@ -441,7 +460,7 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
     }
 
     return showMethod('methods', <WelcomeActionList admission={admission}>
-        {props.actions.map((homeAction) => {
+        {actions.map((homeAction) => {
             const { method } = homeAction;
             const testID = homeActionTestId(homeAction);
             const presentation = methodPresentation(homeAction);
@@ -454,6 +473,8 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
                 {secondary ? <WelcomeActionCard {...secondary} presentation="link" /> : null}
             </React.Fragment>;
         })}
+        {props.oauthReturnNotice && props.actions.some(({ execution }) => execution.kind === 'oauth')
+            ? props.oauthReturnNotice : null}
         {chosenAction || props.showBackAction === false ? null : (
             <WelcomeActionCard testID="home-auth-back" title={t('common.back')} iconName="arrow-left" escape
                 onPress={() => { abortRef.current.abort(); props.onBack(); }} />

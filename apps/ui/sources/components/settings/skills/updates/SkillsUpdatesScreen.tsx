@@ -19,16 +19,16 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { useSkillsLibrary, type SkillsLibrary } from '@/sync/domains/skills/useSkillsLibrary';
 import { t } from '@/text';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useAppShellPluginUiDeclarationProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { useSkillSourceNames } from '../useSkillSourceNames';
 
-import { readSkillText } from '../detail/skillFileContent';
+import { formatSkillFileMode, readSkillText } from '../detail/skillFileContent';
+import { BotTemplateFilePreview } from '@/components/sessions/bots/templates/BotTemplatePreview';
 import { SKILLS_COLLECTION_ROUTE, skillSource } from '../skillsCollectionModel';
 import { useSkillPlaces } from '../useSkillPlaces';
 import {
@@ -50,7 +50,7 @@ import { describeRegistrySourceStatus } from '@/registries/describeRegistrySourc
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 const SKILL_UPDATES_TIME_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
-  hour: '2-digit',
+  hour: 'numeric',
   minute: '2-digit',
 });
 
@@ -59,12 +59,16 @@ function formatTime(ms: number): string {
 }
 
 function fileText(file: SkillUpdateFileV1['mine']): string {
-  if (!file) return '';
-  return file.contentKind === 'utf8' ? readSkillText(file.contentBase64) : '';
+  return file ? readSkillText(file.contentBase64) : '';
 }
 
-/** How many lines differ between the two sides of one file (the larger of added and removed). */
+function isBinaryChange(file: SkillUpdateFileV1): boolean {
+  return file.mine?.contentKind === 'binary' || file.theirs?.contentKind === 'binary';
+}
+
+/** The line count applies only to changes with a textual difference. */
 function changedLines(file: SkillUpdateFileV1): number {
+  if (isBinaryChange(file) || file.mine?.contentBase64 === file.theirs?.contentBase64) return 0;
   const stats = getDiffStats(fileText(file.mine), fileText(file.theirs));
   return Math.max(stats.additions, stats.deletions);
 }
@@ -114,20 +118,14 @@ export const SkillsUpdatesPage = React.memo(function SkillsUpdatesPage(
   }, [diffs, groups.needsChoice, loadDiff, updates.ready]);
 
   const leave = React.useCallback(() => {
-    const result = runGuardedNavigation(() =>
-      router.push(SKILLS_COLLECTION_ROUTE as never),
-    );
-    if (result !== true)
-      fireAndForget(result, { tag: 'SkillsUpdatesScreen.leave' });
+    router.push(SKILLS_COLLECTION_ROUTE as never);
   }, [router]);
 
   const loading = library.status === 'loading' && library.items.length === 0;
   // Written, uploaded and found skills have nowhere newer to come from: say that, not "up to date".
   const sourced = React.useMemo(() => hasUpdatingSource(library.items), [library.items]);
-  // A failed check that never succeeded says nothing about freshness: no "up to date" claim.
-  const nothing =
-    !loading &&
-    !updates.check.failed &&
+  const unchecked = sourced && updates.check.checkedAt === null;
+  const noReview =
     groups.ready.length === 0 &&
     groups.needsChoice.length === 0 &&
     applied.length === 0;
@@ -172,7 +170,15 @@ export const SkillsUpdatesPage = React.memo(function SkillsUpdatesPage(
           />
         </ItemGroup>
       ) : null}
-      {library.status === 'unavailable' && library.items.length === 0 ? (
+      {library.status === 'unavailable' && !noReview ? (
+        <SurfaceFreshnessLine
+          testID="skills.updates.loadFailed"
+          tone="warning"
+          reason={t('capabilities.skills.loadFailed')}
+          action={{ label: t('common.retry'), onPress: library.retry }}
+        />
+      ) : null}
+      {library.status === 'unavailable' && noReview ? (
         <SurfaceStateCard
           testID="skills.updates.loadFailed"
           size="page"
@@ -181,7 +187,7 @@ export const SkillsUpdatesPage = React.memo(function SkillsUpdatesPage(
           diagnosticCode={library.errorCode ?? undefined}
           action={{ label: t('common.retry'), onPress: library.retry }}
         />
-      ) : loading ? (
+      ) : loading || (sourced && updates.check.checking && noReview) ? (
         // The library is still being read: say so in the place the answer will appear, never a blank page.
         <ItemGroup surface="none">
           <SurfaceStateCard
@@ -191,18 +197,20 @@ export const SkillsUpdatesPage = React.memo(function SkillsUpdatesPage(
             title={t('capabilities.skillsUpdates.updates.checking')}
           />
         </ItemGroup>
-      ) : nothing ? (
+      ) : noReview && !updates.check.failed ? (
         // Nothing to review is a state of the page, on its column's edge, not a line floating in a blank one.
         <SurfaceStateCard
-          testID="skills.updates.upToDate"
+          testID={unchecked ? 'skills.updates.notChecked' : 'skills.updates.upToDate'}
           size="page"
           kind="empty"
-          scene="checksPassed"
-          title={!sourced ? t('capabilities.skillsUpdates.updates.noSources') : t('capabilities.skillsUpdates.updates.upToDate')}
+          scene={unchecked ? undefined : 'checksPassed'}
+          title={!sourced ? t('capabilities.skillsUpdates.updates.noSources')
+            : unchecked ? t('capabilities.store.updates.notChecked')
+              : t('capabilities.skillsUpdates.updates.upToDate')}
           reason={
             sourced && updates.check.checkedAt !== null
               ? t('capabilities.skillsUpdates.updates.checkedAt', { time: formatTime(updates.check.checkedAt) })
-              : undefined
+              : unchecked ? t('capabilities.store.updates.notCheckedBody') : undefined
           }
         />
       ) : null}
@@ -271,12 +279,13 @@ function ReadyRow(
     diff?.status === 'ready'
       ? diff.diff.files.filter((file) => file.changed)
       : null;
+  const lines = changed?.length === 1 ? changedLines(changed[0]!) : 0;
   const what =
     changed === null
       ? t('capabilities.skillsUpdates.updates.newerWaiting')
-      : changed.length === 1
+      : lines > 0
         ? t('capabilities.skillsUpdates.updates.linesChanged', {
-            count: changedLines(changed[0]!),
+            count: lines,
             file: changed[0]!.path,
           })
         : t('capabilities.skillsUpdates.updates.filesChanged', {
@@ -400,7 +409,7 @@ function ReadyRow(
                     key={file.path}
                     file={file}
                     item={item}
-                    showPath={changed !== null && changed.length > 1}
+                    showPath={lines === 0}
                   />
                 ))}
             </View>
@@ -470,8 +479,9 @@ function ChoiceSection(
           )}
         </SectionContentRow>
       ) : (
-        files.flatMap((file) =>
-          file.changed
+        files.flatMap((file) => {
+          const lines = file.changed ? changedLines(file) : 0;
+          return file.changed
             ? [
                 <SegmentedChoiceItem<SkillFileChoice>
                   key={file.path}
@@ -483,9 +493,9 @@ function ChoiceSection(
                       ? t('capabilities.skillsUpdates.updates.fileTheirsOnly')
                       : file.theirs === null
                         ? t('capabilities.skillsUpdates.updates.fileMineOnly')
-                        : t('capabilities.skillsUpdates.updates.fileDiffers', {
-                            count: changedLines(file),
-                          })
+                        : lines > 0
+                          ? t('capabilities.skillsUpdates.updates.fileDiffers', { count: lines })
+                          : t('capabilities.skillsUpdates.updates.filesChanged', { count: 1 })
                   }
                   options={[
                     {
@@ -531,8 +541,8 @@ function ChoiceSection(
                   )}
                   showChevron={false}
                 />,
-              ],
-        )
+              ];
+        })
       )}
       <SectionContentRow testID={`skills.updates.choice.${item.skillId}.foot`}>
         <View style={styles.foot}>
@@ -589,33 +599,54 @@ function SkillUpdateSides(
   // R5 prose: Yours beside Theirs down to the prose minimum, stacked under it (a phone).
   const [width, setWidth] = React.useState<number | null>(null);
   const onLayout = React.useCallback((event: LayoutChangeEvent) => setWidth(event.nativeEvent.layout.width), []);
+  const { file } = props;
   const theirsRef = contentRefLabel(props.item.upstream?.latest);
+  const oldTitle = t('capabilities.skillDetail.instructions.yours');
+  const newTitle = t('capabilities.skillDetail.instructions.theirs');
+  const modeChanged = file.mine !== null && file.theirs !== null && file.mine.unixMode !== file.theirs.unixMode;
+  const oldMode = modeChanged ? formatSkillFileMode(file.mine?.unixMode) : undefined;
+  const newMode = modeChanged ? formatSkillFileMode(file.theirs?.unixMode) : undefined;
+  const wholeFile = isBinaryChange(file) || (modeChanged && file.mine?.contentBase64 === file.theirs?.contentBase64);
+  const previewId = `skills.updates.preview.${props.item.skillId}.${file.path}`;
   return (
-    <View style={styles.sides} onLayout={onLayout}>
+    <View style={styles.sides} onLayout={wholeFile ? undefined : onLayout}>
       {props.showPath ? (
         <Text variant="label" style={styles.path}>
           {props.file.path}
         </Text>
       ) : null}
-      <DiffViewer
-        mode="text"
-        face="prose"
-        oldText={fileText(props.file.mine)}
-        newText={fileText(props.file.theirs)}
-        filePath={props.file.path}
-        wrapLines
-        presentationStyleOverride={resolveProseDiffPresentation(width)}
-        prose={{
-          oldLabel: <SideLabel title={t('capabilities.skillDetail.instructions.yours')} />,
-          newLabel: <SideLabel title={t('capabilities.skillDetail.instructions.theirs')} detail={theirsRef} />,
-          kept: props.kept === 'mine' ? 'old' : props.kept === 'theirs' ? 'new' : null,
-        }}
-      />
+      {wholeFile ? (
+        <>
+          {file.mine ? <>
+            <SideLabel title={oldTitle} mode={oldMode} />
+            <BotTemplateFilePreview file={file.mine} testID={`${previewId}:mine`} />
+          </> : null}
+          {file.theirs ? <>
+            <SideLabel title={newTitle} detail={theirsRef} mode={newMode} />
+            <BotTemplateFilePreview file={file.theirs} testID={`${previewId}:theirs`} />
+          </> : null}
+        </>
+      ) : (
+        <DiffViewer
+          mode="text"
+          face="prose"
+          oldText={fileText(file.mine)}
+          newText={fileText(file.theirs)}
+          filePath={file.path}
+          wrapLines
+          presentationStyleOverride={resolveProseDiffPresentation(width)}
+          prose={{
+            oldLabel: <SideLabel title={oldTitle} mode={oldMode} />,
+            newLabel: <SideLabel title={newTitle} detail={theirsRef} mode={newMode} />,
+            kept: props.kept === 'mine' ? 'old' : props.kept === 'theirs' ? 'new' : null,
+          }}
+        />
+      )}
     </View>
   );
 }
 
-function SideLabel(props: Readonly<{ title: string; detail?: string | null }>) {
+function SideLabel(props: Readonly<{ title: string; detail?: string | null; mode?: string | undefined }>) {
   return (
     <>
       <Text variant="label" emphasis="semiBold" style={styles.path}>
@@ -624,6 +655,11 @@ function SideLabel(props: Readonly<{ title: string; detail?: string | null }>) {
       {props.detail ? (
         <Text variant="micro" style={styles.sideDetail}>
           {props.detail}
+        </Text>
+      ) : null}
+      {props.mode ? (
+        <Text variant="micro" style={styles.sideDetail}>
+          {props.mode}
         </Text>
       ) : null}
     </>

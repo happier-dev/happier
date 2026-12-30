@@ -26,7 +26,7 @@ import { easeInOutCubic } from '@/components/ui/motion/stepMotion/stepMotionChor
 import { stepMotionTiming } from '@/components/ui/motion/stepMotion/stepMotionTiming';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
-import { FirstOpenWelcomeEpoch, useFirstOpenWelcomePlanet } from '@/components/onboarding/firstOpen/FirstOpenWelcomeModelContext';
+import { FirstOpenWelcomeEpoch, FirstOpenWelcomeModelContext, useFirstOpenWelcomePlanet } from '@/components/onboarding/firstOpen/FirstOpenWelcomeModelContext';
 
 type WelcomePoseMove = Readonly<{ from: WelcomePlanetGeometry; startS: number }>;
 
@@ -50,6 +50,8 @@ export const WelcomeAtmosphere = React.memo(function WelcomeAtmosphere(
     host: React.RefObject<View | null>;
     nativeTap: React.RefObject<((x: number, y: number) => void) | null>;
     quietColumn: Readonly<{ x: number; width: number }> | null;
+    /** The highest place for the planet's upper edge; null while the column that decides it has no layout yet. */
+    minLimb?: number | null;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -58,6 +60,10 @@ export const WelcomeAtmosphere = React.memo(function WelcomeAtmosphere(
   const arrivalEpoch = React.useContext(FirstOpenWelcomeEpoch);
   const openingPaint = useFirstOpenWelcomePlanet();
   const replicaPaints = openingPaint !== null && openingPaint.onPainted === undefined;
+  const awaitsDesktopOpening = React.useContext(FirstOpenWelcomeModelContext) !== null;
+  const underOpening = openingPaint !== null || arrivalEpoch !== null || awaitsDesktopOpening;
+  // The page opened on Welcome: its dots drift once. A page that opens on a later step continues a sign-in.
+  const [arriving, setArriving] = React.useState(props.stepId === 'welcome');
   const [pane, setPane] = React.useState<Readonly<{
     width: number;
     height: number;
@@ -73,12 +79,18 @@ export const WelcomeAtmosphere = React.memo(function WelcomeAtmosphere(
         : { width, height },
     );
   }, []);
+  // The opening lands where its first layout put the planet; a column that changes meanwhile moves it afterwards.
+  const [landing, setLanding] = React.useState({ epoch: arrivalEpoch, minLimb: props.minLimb });
+  if (landing.epoch !== arrivalEpoch || (landing.minLimb === null && props.minLimb !== null)) {
+    setLanding({ epoch: arrivalEpoch, minLimb: props.minLimb });
+  }
+  const minLimb = arrivalEpoch !== null ? landing.minLimb : props.minLimb;
   const geometry = React.useMemo(
     () =>
-      pane
-        ? welcomePlanetPose(props.state, pane, { phone: props.phone })
+      pane && minLimb !== null
+        ? welcomePlanetPose(props.state, pane, { phone: props.phone, minLimb })
         : null,
-    [pane, props.phone, props.state],
+    [minLimb, pane, props.phone, props.state],
   );
   const quiet = React.useMemo(() => pane && props.quietColumn ? [{
     ...props.quietColumn,
@@ -91,7 +103,7 @@ export const WelcomeAtmosphere = React.memo(function WelcomeAtmosphere(
   const mode = !pane || replicaPaints ? 'off' : reducedMotion || !viewed || arrivalEpoch !== null ? 'still' : 'animated';
   const { layer: fieldLayer, epoch, readDurationS, settle, stir, paintReadiness } = useHomeGlyphField({
     mode,
-    arriving: false,
+    arriving: arriving && !underOpening,
     host: props.host,
     nativeTap: props.nativeTap,
     quiet,
@@ -114,7 +126,8 @@ export const WelcomeAtmosphere = React.memo(function WelcomeAtmosphere(
     if (!samePane || mode !== 'animated' || arrivalEpoch !== null) poseMove.current = null;
     if (!geometry || !previous?.geometry || mode !== 'animated' || arrivalEpoch !== null) return;
 
-    const poseChanged = previous.state !== props.state;
+    // A column that grows or shrinks in the same window (a notice that comes or goes) moves the planet as a step does.
+    const poseChanged = previous.state !== props.state || previous.geometry.limb !== geometry.limb;
     if (previous.stepId === props.stepId && !poseChanged) return;
     const startS = stir();
     if (startS === null || !poseChanged || !samePane) return;
@@ -124,6 +137,7 @@ export const WelcomeAtmosphere = React.memo(function WelcomeAtmosphere(
   const settlePoseAndField = React.useCallback(() => {
     poseMove.current = null;
     settle();
+    setArriving(false);
   }, [settle]);
   // Home is ready: this planet goes on from where it stands to its place in Home (`homeArrival`), drawn by both pages.
   const homeArrival = useHomeArrival();
@@ -150,8 +164,8 @@ export const WelcomeAtmosphere = React.memo(function WelcomeAtmosphere(
   }, [openingPaint, paintReadiness]);
   // In-app, the opening's planet falls here, beneath the Welcome's text, while the scene above draws its digits.
   const openingPlanet = React.useMemo(
-    () => (pane && openingPaint?.planet ? openingPaint.planet.create(pane, props.state) : null),
-    [openingPaint, pane, props.state],
+    () => (pane && minLimb !== null && openingPaint?.planet ? openingPaint.planet.create({ ...pane, minLimb }, props.state) : null),
+    [minLimb, openingPaint, pane, props.state],
   );
   const scene = React.useMemo(() => {
     if (openingPlanet) {

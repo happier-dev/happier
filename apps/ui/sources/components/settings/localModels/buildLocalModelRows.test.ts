@@ -63,7 +63,7 @@ describe('buildLocalModelRows', () => {
         const rows = buildLocalModelRows({ statuses: [retained] });
         expect(rows.installed).toEqual([expect.objectContaining({
             task: null,
-            row: expect.objectContaining({ packId, canRemove: true, canInstall: false }),
+            row: expect.objectContaining({ packId, removal: 'common.remove', canInstall: false }),
         })]);
         expect(rows.available.some(model => model.row.packId === packId)).toBe(false);
     });

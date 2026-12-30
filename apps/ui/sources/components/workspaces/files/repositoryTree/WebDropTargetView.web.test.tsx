@@ -241,9 +241,11 @@ describe('WebDropTargetView.web', () => {
         const uploads: { destinationDir: string; relativePath: string }[] = [];
         function Target() {
             const handlers = useWebFileDropZone({ enabled: true, onFilesDropped: async event => {
-                const target = readRepositoryFileDropTarget(event)!;
+                const target = readRepositoryFileDropTarget(event);
+                if (target?.destinationDir == null) throw new Error('Expected a directory drop target');
+                const { destinationDir } = target;
                 const entries = await readWebDroppedEntries(event.dataTransfer as DataTransfer);
-                uploads.push(...entries.map(entry => ({ destinationDir: target.destinationDir, relativePath: entry.relativePath })));
+                uploads.push(...entries.map(entry => ({ destinationDir, relativePath: entry.relativePath })));
             } });
             return <WebDropTargetView {...handlers}>
                 <WebDropTargetView testID="folder" repositoryFileDropTarget={{ destinationDir: 'src', hoverPath: 'src', autoExpandDirectoryPath: 'src' }}>folder</WebDropTargetView>

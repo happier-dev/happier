@@ -27,6 +27,7 @@ installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
 const { createActionOperationSelectors } = await import('@/sync/domains/actionOperations/actionOperationSelectors');
+const { actionOperationAddressKey } = await import('@/sync/domains/actionOperations/qualifiedActionOperation');
 const { clearMachineRequestReachabilityForMachine } = await import('@/sync/domains/machines/reachability/machineReachability');
 const { ActionOperationDetailModal } = await import('./ActionOperationDetailModal');
 
@@ -83,6 +84,14 @@ it.each([
         await act(async () => actionOperationStore.mergeSnapshots({ serverId, snapshots: [{ ...retained!.snapshot, revision: 3 }] }));
         expect(createActionOperationSelectors().selectById(actionOperationStore.getSnapshot(), { serverId, operationId: 'refresh-operation' }))
             .toMatchObject({ snapshot: { revision: 3, observation: { kind: 'outcome_uncertain' } }, agentIsolationRecovery: { enabled: true, preview } });
+        const address = { serverId, operationId: 'refresh-operation' };
+        await act(async () => actionOperationStore.reconcileMachineProjection({
+            serverId, accountId, machineId,
+            snapshots: [{ ...retained!.snapshot, revision: 4 }],
+            knownOperationKeys: new Set([actionOperationAddressKey(address)]),
+        }));
+        expect(createActionOperationSelectors().selectById(actionOperationStore.getSnapshot(), address))
+            .toMatchObject({ snapshot: { revision: 4, observation: { kind: 'outcome_uncertain' } }, agentIsolationRecovery: { enabled: true, preview } });
         vi.useFakeTimers();
         await vi.advanceTimersByTimeAsync(60_000);
         expect(rpc.machine).toHaveBeenCalledTimes(initialReads + 1);
@@ -152,6 +161,47 @@ const readyPreview = (planDigest: string, status: unknown, roots: readonly strin
     kind: 'ready', policy: { enabled: true }, metadataVersion: 5, status,
     plan: { roots: roots.map((path, index) => ({ rootId: `root-${index}`, path, changes: ['group'] })), ancestorAcls: [],
         sessionsToReplace: 0, requiresAdmin: false, planDigest },
+});
+
+it('refreshes an applying receipt once when the same Machine settles', async () => {
+    const accountId = 'owner', machineId = 'settling-machine', operationId = 'settling-operation';
+    const serverId = await homes.addHome({ name: 'Settling Home', serverUrl: 'https://settling.test', accountId, currentAccount: true });
+    const base = createMachineFixture();
+    const applying = { kind: 'applying', phase: 'runtime_replacement' } as const;
+    const effective = { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' } as const;
+    const machine = createMachineFixture({
+        id: machineId, installationId: 'installation',
+        metadata: { ...base.metadata!, agentIsolation: { enabled: true } },
+        daemonState: { status: 'running', runtimeId: 'same-runtime', agentIsolation: applying },
+        active: true, activeAt: Date.now(),
+    });
+    const scope = { serverId, accountId };
+    await publishMachineInventoryForTest(scope, [machine]);
+    actionOperationStore.mergeSnapshots({ serverId, snapshots: [{ version: 1, operationId, requestId: 'original-request',
+        revision: 2, actionId: 'machines.agentIsolation.set', state: 'running', scope: { accountId, machineId },
+        title: 'Change Agent isolation', createdAt: 1000, startedAt: 1100, cancellation: 'unsupported',
+        observation: { kind: 'outcome_uncertain', code: 'action_outcome_unknown' } }] });
+    const readOperation = () => createActionOperationSelectors().selectById(actionOperationStore.getSnapshot(), { serverId, operationId });
+    const receipt = readOperation()?.snapshot;
+    rpc.machine.mockResolvedValue(readyPreview('applying', applying));
+    const screen = await renderScreen(<ActionOperationDetailModal serverId={serverId} operationId={operationId} onClose={vi.fn()} />);
+    try {
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('inbox.actionOperations.isolationRecovery.applyingTitle'));
+        expect(rpc.machine).toHaveBeenCalledTimes(1);
+
+        await act(async () => { await publishMachineInventoryForTest(scope, [{ ...machine, activeAt: machine.activeAt + 1 }]); });
+        expect(rpc.machine).toHaveBeenCalledTimes(1);
+
+        rpc.machine.mockResolvedValue(readyPreview('settled', effective));
+        await act(async () => {
+            await publishMachineInventoryForTest(scope, [{
+                ...machine, daemonState: { ...machine.daemonState, agentIsolation: effective }, daemonStateVersion: 2,
+            }]);
+        });
+        expect(screen.getTextContent()).toContain('inbox.actionOperations.isolationRecovery.onTitle');
+        expect(rpc.machine).toHaveBeenCalledTimes(2);
+        expect(readOperation()?.snapshot).toEqual(receipt);
+    } finally { await screen.unmount(); }
 });
 
 it('keeps the unknown receipt and shows a loading state until the reconnect CHECK answers', async () => {

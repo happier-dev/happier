@@ -110,6 +110,9 @@ export type NotificationConfigurationActionResultById = {
                 ready: boolean;
                 permissionRequest: boolean;
                 userActionRequest: boolean;
+                connectedServiceAccountSwitch: boolean;
+                connectedServiceQuotaBlocked: boolean;
+                connectedServiceQuotaRecovered: boolean;
             };
             readyIncludeMessageText: boolean;
             requestIncludeMessageText: boolean;

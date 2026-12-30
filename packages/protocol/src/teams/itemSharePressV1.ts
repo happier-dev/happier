@@ -6,11 +6,11 @@ import { editItemShareV1, emptyItemSharesV1, itemShareAudienceOfV1, ItemSharesUn
 import type { PrincipalRefV1 } from './principal.js';
 
 type Edit = (document: ItemSharesV1) => ItemSharesV1;
-/** `narrow` takes people away before the Home is asked, `widen` is the record once the Home accepted.
+/** `narrow` takes people away before the Home is asked, `widen` adds to the record once the Home accepted, when needed.
  * `gained`: the people this placement or move names as new, which is all it adds besides the link itself.
  * `createdId`: the folder the Home made for this press. `preview`: nothing changes, so the record is only read.
  * `follows`: nobody chose the principal here, so an entry that names somebody else, or a record that can't be read, refuses. */
-export type ItemShareEditV1 = Readonly<{ narrow: Edit; widen: (document: ItemSharesV1, gained: readonly string[], createdId?: string) => ItemSharesV1; adds: boolean; preview?: true;
+export type ItemShareEditV1 = Readonly<{ narrow: Edit; widen?: (document: ItemSharesV1, gained: readonly string[], createdId?: string) => ItemSharesV1; adds: boolean; preview?: true;
   follows?: Readonly<{ id: string; principal: PrincipalRefV1 }> }>;
 
 /** The person's own record for one kind of item, with the Account it belongs to. `needs_key`: this host can't hold it, so the share stays unrecorded. */
@@ -30,7 +30,7 @@ export const addSharePrincipalV1 = (principal: PrincipalRefV1) => <E extends Rea
   ({ ...entry, audience: together(entry.audience, itemShareAudienceOfV1([principal])) });
 export const dropSharePrincipalV1 = (principal: PrincipalRefV1) => <E extends Readonly<{ audience: ItemShareAudienceV1 }>>(entry: E): E =>
   ({ ...entry, audience: without(entry.audience, itemShareAudienceOfV1([principal])) });
-export const itemShareRemovalV1 = (edit: Edit): ItemShareEditV1 => ({ narrow: edit, widen: edit, adds: false });
+export const itemShareRemovalV1 = (edit: Edit): ItemShareEditV1 => ({ narrow: edit, adds: false });
 
 /** One person, Team or Group enters an item's entry, or leaves it. */
 export const shareItemEditV1 = (id: string, principal: PrincipalRefV1): ItemShareEditV1 =>
@@ -59,18 +59,23 @@ export async function pressItemShareV1<Result>(shares: ItemShareEditV1 & Readonl
   callHome(shares?: PressedItemSharesV1): Promise<Result>;
   /** How this result says that nothing was shared. A share that throws needs none. */
   readFailure?: (result: Result) => ActionExecuteFailure | null;
+  /** Whether a transport error confirms the Home did not apply the press. */
+  isThrownRefusal?: (error: unknown) => boolean;
   /** An Action's unfinished result when Home accepted and a required record change could not be saved. */
   recordWriteFailure?: () => ActionExecuteFailure;
+  recordUnavailable?: () => ActionExecuteFailure;
   /** The people a placement named as new, and what this press made. */
   readAdded?: (result: Result) => Readonly<{ gained: readonly string[]; createdId?: string }>;
 }>): Promise<Result | ActionExecuteFailure> {
+  const recordUnavailable = input.recordUnavailable ?? itemShareRecordUnavailableV1;
   let host: ItemShareRecordHost;
   try { host = await input.openRecord(shares.itemKind); }
-  catch { return itemShareRecordUnavailableV1(); }
+  catch { return recordUnavailable(); }
   if (host.mode === 'plain') return await input.callHome();
   const { narrow, widen, follows } = shares;
   if (follows && host.mode !== 'e2ee') return followRefused('Your record of whose Project this is can\'t be opened here. Nothing changed. Do this in your own Happier app or on your own computer.');
-  const unrecorded: PressedItemSharesV1 = { ...widen(emptyItemSharesV1(shares.itemKind), []), unread: true };
+  const empty = emptyItemSharesV1(shares.itemKind);
+  const unrecorded: PressedItemSharesV1 = { ...(widen?.(empty, []) ?? empty), unread: true };
   if (host.mode !== 'e2ee') {
     const result = await input.callHome(unrecorded);
     return input.readFailure?.(result) ? result : input.recordWriteFailure?.() ?? result;
@@ -95,23 +100,30 @@ export async function pressItemShareV1<Result>(shares: ItemShareEditV1 & Readonl
       if (shares.preview || input.readFailure?.(result)) return result;
       return await store.edit(narrow).then(() => result, () => input.recordWriteFailure?.() ?? result);
     }
-    return itemShareRecordUnavailableV1();
+    return recordUnavailable();
   }
-  if (shares.preview) return await input.callHome(widen(narrowed, []));
+  const intended = widen?.(narrowed, []) ?? narrowed;
+  if (shares.preview) return await input.callHome(intended);
+  const restore = async () => {
+    await store.edit(current => restoreItemSharesV1(current, previous, narrowed)).catch(() => undefined);
+  };
   const settle = async (failure: ActionExecuteFailure | null, gained: readonly string[] = [], createdId?: string) => {
     // An unknown outcome keeps the narrower record: the item then waits for a share instead of reaching somebody.
     if (failure && isActionOutcomeUnknownErrorCodeV1(failure.errorCode)) return;
     // The Home can save a share and only its key be refused; then the person's choice stands.
-    const refused = failure !== null && failure.effectAttempted !== true;
-    // The Home already answered. A share that couldn't be recorded shows as waiting and can be finished by its owner.
-    return await store.edit(current => refused ? restoreItemSharesV1(current, previous, narrowed) : widen(current, gained, createdId))
+    if (failure && failure.effectAttempted !== true) return await restore();
+    // A pure withdrawal was already recorded. Replaying it here could remove a newer share.
+    if (!widen) return;
+    // A share that couldn't be recorded shows as waiting and can be finished by its owner.
+    return await store.edit(current => widen(current, gained, createdId))
       .then(() => undefined, () => failure ? undefined : input.recordWriteFailure?.());
   };
   let result: Result;
-  try { result = await input.callHome(widen(narrowed, [])); }
+  try { result = await input.callHome(intended); }
   catch (error) {
     const failure = parseActionExecuteFailure(error);
     if (failure) await settle(failure);
+    else if (input.isThrownRefusal?.(error)) await restore();
     throw error;
   }
   const added = input.readAdded?.(result);

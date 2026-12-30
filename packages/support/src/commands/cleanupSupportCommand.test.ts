@@ -1,3 +1,9 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { resolveInstalledFirstPartyComponentPaths } from '@happier-dev/cli-common/firstPartyRuntime';
+import { buildLaunchdPlistXml } from '@happier-dev/cli-common/service';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const {
@@ -32,11 +38,92 @@ vi.mock('@happier-dev/cli-common/happierRuntime', async () => {
     return {
         ...actual,
         applyCliUninstallPlan: applyCliUninstallPlanMock,
+        discoverHappierServices: (params: Parameters<typeof actual.discoverHappierServices>[0]) => {
+            const home = params?.processEnv?.HOME;
+            if (!home) throw new Error('Service discovery requires a fixture home');
+            return actual.discoverHappierServices({
+                ...params,
+                roots: [
+                    { path: join(home, 'services'), scope: 'user' },
+                    ...(params?.platform === 'darwin' ? [{ path: join(home, 'system-services'), scope: 'system' as const }] : []),
+                ],
+                commands: { run: () => 'ActiveState=active\nSubState=running\n' },
+            });
+        },
         uninstallHappierService: uninstallHappierServiceMock,
     };
 });
 
+import { runSupportCli } from '../cli/runSupportCli.js';
 import { runCleanupSupportCommand } from './cleanupSupportCommand.js';
+import { collectSupportMaintenanceContext } from '../runtime/collectSupportMaintenanceContext.js';
+
+async function withDaemonServices(
+    inventory: 'default' | 'desktop' | 'coexisting' | 'orphan' | 'duplicate' | 'known-pair' | 'unknown-home',
+    run: (collect: () => ReturnType<typeof collectSupportMaintenanceContext>, orphanPath: string) => Promise<void>,
+): Promise<void> {
+    const root = await mkdtemp(join(tmpdir(), 'happier-support-services-'));
+    try {
+        const processEnv = { HOME: root, HAPPIER_HOME_DIR: join(root, '.happier'), PATH: '' };
+        const { currentPath, binaryPath } = resolveInstalledFirstPartyComponentPaths({
+            componentId: 'happier-cli',
+            channel: 'stable',
+            processEnv,
+        });
+        const servicesDir = join(root, 'services');
+        await mkdir(currentPath, { recursive: true });
+        await mkdir(servicesDir);
+
+        const desktopEnv = {
+            HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'pinned',
+            HAPPIER_DAEMON_SERVICE_MANAGED_BY: 'desktop',
+            HAPPIER_HOME_DIR: processEnv.HAPPIER_HOME_DIR,
+            HAPPIER_SERVER_URL: 'https://home.example.test',
+        };
+        const writeService = (label: string, executable: string, env: Record<string, string>) =>
+            writeFile(join(servicesDir, `${label}.service`), [
+                '[Service]',
+                `ExecStart=${JSON.stringify(executable)} daemon start-sync`,
+                ...Object.entries(env).map(([name, value]) => `Environment=${name}=${JSON.stringify(value)}`),
+                '',
+            ].join('\n'));
+
+        if (inventory !== 'desktop') {
+            await writeService('happier-daemon.default', binaryPath, {
+                HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'default-following',
+                HAPPIER_HOME_DIR: processEnv.HAPPIER_HOME_DIR,
+            });
+        }
+        if (inventory !== 'default' && inventory !== 'known-pair' && inventory !== 'unknown-home') {
+            await writeService('happier-daemon.home', binaryPath, desktopEnv);
+        }
+        if (inventory === 'orphan') {
+            await writeService('happier-daemon.orphan', join(root, 'old', 'happier'), {
+                HAPPIER_HOME_DIR: processEnv.HAPPIER_HOME_DIR,
+                HAPPIER_SERVER_URL: 'https://old.example.test',
+            });
+        } else if (inventory === 'duplicate') {
+            await writeService('happier-daemon.home-copy', binaryPath, desktopEnv);
+        } else if (inventory === 'known-pair' || inventory === 'unknown-home') {
+            await writeService('happier-daemon.known-copy', binaryPath, {
+                HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'default-following',
+                HAPPIER_HOME_DIR: processEnv.HAPPIER_HOME_DIR,
+            });
+        }
+        if (inventory === 'unknown-home') {
+            const defaultEnv = { HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'default-following' };
+            await writeService('happier-daemon.unknown-first', binaryPath, defaultEnv);
+            await writeService('happier-daemon.unknown-second', binaryPath, defaultEnv);
+        }
+
+        await run(
+            () => collectSupportMaintenanceContext({ processEnv, platform: 'linux' }),
+            join(servicesDir, 'happier-daemon.orphan.service'),
+        );
+    } finally {
+        await rm(root, { recursive: true, force: true });
+    }
+}
 
 describe('runCleanupSupportCommand', () => {
     function installOutputBuilderMock(): void {
@@ -173,6 +260,214 @@ describe('runCleanupSupportCommand', () => {
         });
     });
 
+    it.each(['default', 'desktop', 'coexisting', 'orphan'] as const)('only removes orphans from the %s service inventory', async (inventory) => {
+        await withDaemonServices(inventory, async (collect, orphanPath) => {
+            const context = await collect();
+            expect(context.services).toHaveLength({ default: 1, desktop: 1, coexisting: 2, orphan: 3 }[inventory]);
+            const deps = { collectMaintenanceContext: () => context };
+            const preview = await runCleanupSupportCommand({ json: true, yes: false }, deps);
+            expect(uninstallHappierServiceMock).not.toHaveBeenCalled();
+            const applied = await runCleanupSupportCommand({ json: true, yes: true }, deps);
+            const hasOrphan = inventory === 'orphan';
+
+            if (hasOrphan) {
+                expect(context.warnings.map((warning) => warning.code)).toContain('ORPHAN_DAEMON_SERVICE');
+            } else {
+                expect.soft(context.warnings).toEqual([]);
+            }
+            expect.soft(JSON.parse(preview.output).actions).toEqual(hasOrphan
+                ? [expect.objectContaining({ command: 'remove background service happier-daemon.orphan' })]
+                : []);
+            expect.soft(JSON.parse(applied.output)).toMatchObject({
+                executedActions: hasOrphan ? ['remove:happier-daemon.orphan'] : [],
+                actions: [],
+            });
+            expect(uninstallHappierServiceMock.mock.calls).toEqual(hasOrphan
+                ? [[expect.objectContaining({ label: 'happier-daemon.orphan', definitionPath: orphanPath })]]
+                : []);
+        });
+    });
+
+    it('warns when two Desktop pins target the same Home', async () => {
+        await withDaemonServices('duplicate', async (collect) => {
+            const context = await collect();
+            expect(context.warnings.map((warning) => warning.code)).toEqual([
+                'CONFLICTING_PINNED_DAEMON_SERVICES_FOR_SERVER',
+            ]);
+        });
+    });
+
+    it('keeps the only default service when cleanup prefers a different ring', async () => {
+        await withDaemonServices('orphan', async (collect, orphanPath) => {
+            const context = await collect();
+            const deps = { collectMaintenanceContext: () => ({
+                ...context, preferredCliCommand: 'hprev' as const, currentReleaseChannel: 'preview' as const,
+            }) };
+            const install = { command: 'hprev service install --yes', reason: 'INSTALL_DEFAULT_FOLLOWING_DAEMON_SERVICE' };
+            const preview = await runCleanupSupportCommand({ json: true, yes: false }, deps);
+            expect(uninstallHappierServiceMock).not.toHaveBeenCalled();
+            const applied = await runCleanupSupportCommand({ json: true, yes: true }, deps);
+
+            expect.soft(JSON.parse(preview.output).actions).toEqual([
+                expect.objectContaining({ command: 'remove background service happier-daemon.orphan' }),
+                install,
+            ]);
+            expect.soft(JSON.parse(applied.output)).toMatchObject({
+                executedActions: ['remove:happier-daemon.orphan'], actions: [install],
+            });
+            expect(uninstallHappierServiceMock.mock.calls).toEqual([[expect.objectContaining({
+                label: 'happier-daemon.orphan', definitionPath: orphanPath,
+            })]]);
+        });
+    });
+
+    it.each(['duplicate default', 'local orphan'] as const)('scopes launchd cleanup to this Home with a %s', async (scenario) => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-support-launchd-'));
+        const getuid = typeof process.getuid === 'function' ? vi.spyOn(process, 'getuid').mockReturnValue(0) : undefined;
+        try {
+            const processEnv = { HOME: root, HAPPIER_HOME_DIR: join(root, '.happier'), PATH: '' };
+            const { currentPath, binaryPath } = resolveInstalledFirstPartyComponentPaths({
+                componentId: 'happier-cli', channel: 'stable', processEnv,
+            });
+            const userRoot = join(root, 'services');
+            const systemRoot = join(root, 'system-services');
+            await Promise.all([currentPath, userRoot, systemRoot].map((dir) => mkdir(dir, { recursive: true })));
+            const defaultLabel = 'com.happier.cli.daemon.default';
+            const orphanLabel = 'com.happier.cli.daemon.orphan';
+            const writeService = async (dir: string, label: string, env: Record<string, string>, executable = binaryPath) => {
+                const definitionPath = join(dir, `${label}.plist`);
+                await writeFile(definitionPath, buildLaunchdPlistXml({
+                    label, programArgs: [executable, 'daemon', 'start-sync'], env,
+                    stdoutPath: join(root, 'stdout'), stderrPath: join(root, 'stderr'),
+                }));
+                return definitionPath;
+            };
+            const localHome = { HAPPIER_HOME_DIR: processEnv.HAPPIER_HOME_DIR };
+            // The foreign default is in the preferred user scope and sorts before the local default.
+            await writeService(userRoot, 'com.happier.cli.daemon.away', {
+                HAPPIER_HOME_DIR: join(root, '.other'), HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'default-following',
+            });
+            await writeService(userRoot, 'com.happier.cli.daemon.desktop', {
+                ...localHome, HAPPIER_DAEMON_SERVICE_MANAGED_BY: 'desktop', HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'pinned',
+                HAPPIER_SERVER_URL: 'https://home.example.test',
+            });
+            const duplicate = scenario === 'duplicate default';
+            if (duplicate) await writeService(userRoot, defaultLabel, localHome);
+            const target = duplicate
+                ? await writeService(systemRoot, defaultLabel, localHome)
+                : await writeService(userRoot, orphanLabel, localHome, join(root, 'old', 'happier'));
+            const context = await collectSupportMaintenanceContext({ processEnv, platform: 'darwin' });
+            expect(context.services).toHaveLength(duplicate ? 4 : 3);
+            const deps = { collectMaintenanceContext: () => context };
+            const preview = await runCleanupSupportCommand({ json: true, yes: false }, deps);
+            expect(uninstallHappierServiceMock).not.toHaveBeenCalled();
+            const applied = await runCleanupSupportCommand({ json: true, yes: true }, deps);
+            const removal = duplicate ? defaultLabel : orphanLabel;
+            const install = { command: 'happier service install --yes', reason: 'INSTALL_DEFAULT_FOLLOWING_DAEMON_SERVICE' };
+            expect.soft(JSON.parse(preview.output).actions).toEqual([
+                expect.objectContaining({ command: `remove background service ${removal}` }),
+                ...(duplicate ? [] : [install]),
+            ]);
+            expect.soft(JSON.parse(applied.output)).toMatchObject({
+                executedActions: [`remove:${removal}`], actions: duplicate ? [] : [install],
+            });
+            expect(uninstallHappierServiceMock.mock.calls).toEqual([[expect.objectContaining({
+                label: removal, definitionPath: target, scope: duplicate ? 'system' : 'user',
+            })]]);
+        } finally {
+            getuid?.mockRestore();
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('warns in preview and apply and leaves all services alone when a default has unknown Home', async () => {
+        await withDaemonServices('unknown-home', async (collectMaintenanceContext) => {
+            const context = await collectMaintenanceContext();
+            expect(context.services?.filter((service) => service.happierHomeDir === null)).toEqual([
+                expect.objectContaining({ label: 'happier-daemon.unknown-first', instanceId: null }),
+                expect.objectContaining({ label: 'happier-daemon.unknown-second', instanceId: null }),
+            ]);
+            expect(context.warnings).toContainEqual(expect.objectContaining({
+                code: 'DUPLICATE_DEFAULT_FOLLOWING_DAEMON_SERVICE',
+            }));
+
+            const run = (...flags: string[]) => runSupportCli(['cleanup', ...flags], {
+                collectMaintenanceContext: () => context,
+                stdout: { write: () => {} },
+            });
+            const preview = await run('--json');
+            const applied = await run('--json', '--yes');
+            const warning = /missing Happier home metadata.*unknown-first\.service.*unknown-second\.service/u;
+            expect.soft(JSON.parse(preview.stdout)).toMatchObject({ executed: false, actions: [] });
+            expect.soft(JSON.parse(applied.stdout)).toMatchObject({ executedActions: [], actions: [] });
+            for (const result of [preview, applied]) {
+                expect.soft((JSON.parse(result.stdout).manualWarnings ?? []).join('\n')).toMatch(warning);
+            }
+            for (const flags of [[], ['--yes']]) {
+                installOutputBuilderMock();
+                const result = await run(...flags);
+                expect.soft(result.stdout).toMatch(warning);
+            }
+            expect(uninstallHappierServiceMock).not.toHaveBeenCalled();
+            expect(applyCliUninstallPlanMock).not.toHaveBeenCalled();
+        });
+    });
+
+    it('removes the duplicate when both default services have a known Home', async () => {
+        await withDaemonServices('known-pair', async (collectMaintenanceContext) => {
+            const result = await runSupportCli(['cleanup', '--json', '--yes'], {
+                collectMaintenanceContext,
+                stdout: { write: () => {} },
+            });
+            expect(JSON.parse(result.stdout).executedActions).toEqual(['remove:happier-daemon.known-copy']);
+            expect(uninstallHappierServiceMock.mock.calls).toEqual([[expect.objectContaining({
+                label: 'happier-daemon.known-copy',
+            })]]);
+        });
+    });
+
+    it.each(['cleanup', 'repair'])('only previews `%s --dry-run --yes`', async (command) => {
+        uninstallHappierServiceMock.mockClear();
+        applyCliUninstallPlanMock.mockClear();
+        const run = (...flags: string[]) => runSupportCli([command, '--json', ...flags], {
+            collectMaintenanceContext: async () => ({
+                preferredCliCommand: 'happier',
+                currentReleaseChannel: 'stable',
+                services: [{
+                    id: 'launchd:com.happier.cli.daemon.cloud',
+                    serviceType: 'daemon',
+                    platform: 'darwin',
+                    backend: 'launchd',
+                    label: 'com.happier.cli.daemon.cloud',
+                    verification: 'verified',
+                    targetMode: 'pinned',
+                    ring: 'stable',
+                    instanceId: 'cloud',
+                    scope: 'user',
+                    definitionPath: '/Users/tester/Library/LaunchAgents/com.happier.cli.daemon.cloud.plist',
+                    executablePath: '/tmp/orphaned/happier',
+                    installed: true,
+                    running: false,
+                }],
+                warnings: [{ code: 'ORPHAN_DAEMON_SERVICE', title: 'Orphan daemon', severity: 'warning' }],
+            }),
+            stdout: { write: () => {} },
+            stderr: { write: () => {} },
+        });
+
+        const preview = await run('--dry-run', '--yes');
+
+        expect(uninstallHappierServiceMock).not.toHaveBeenCalled();
+        expect(applyCliUninstallPlanMock).not.toHaveBeenCalled();
+        expect(preview).toEqual(await run());
+        expect(JSON.parse(preview.stdout)).toMatchObject({
+            executed: false,
+            actions: expect.arrayContaining([
+                expect.objectContaining({ command: 'remove background service com.happier.cli.daemon.cloud' }),
+            ]),
+        });
+    });
+
     it('does not delegate service cleanup through the installed CLI when --yes is provided', async () => {
         const result = await runCleanupSupportCommand(
             { json: true, yes: true },
@@ -229,6 +524,7 @@ describe('runCleanupSupportCommand', () => {
                     preferredCliCommand: 'happier',
                     currentReleaseChannel: 'stable',
                     installations: {
+                        get pathInstallations() { return this.installations.filter((entry) => entry.onPath); },
                         activeInvocation: null,
                         installations: [
                             {
@@ -311,6 +607,7 @@ describe('runCleanupSupportCommand', () => {
                     preferredCliCommand: 'happier',
                     currentReleaseChannel: 'stable',
                     installations: {
+                        get pathInstallations() { return this.installations.filter((entry) => entry.onPath); },
                         activeInvocation: null,
                         installations: [
                             {
@@ -470,6 +767,7 @@ describe('runCleanupSupportCommand', () => {
                     preferredCliCommand: 'happier',
                     currentReleaseChannel: 'stable',
                     installations: {
+                        get pathInstallations() { return this.installations.filter((entry) => entry.onPath); },
                         activeInvocation: null,
                         installations: [
                             {

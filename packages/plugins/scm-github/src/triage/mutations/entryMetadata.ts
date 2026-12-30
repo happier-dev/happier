@@ -31,8 +31,8 @@ async function invoke<T extends Target>(schema: ProtocolComposableSchema<T>, inp
   if (!admitted.ok) return { kind: 'failed', failure: admitted.failure };
   const dependencies = { client: admitted.client, now: Date.now, signal: admitted.signal };
   const repositories = createGithubRepositoryReader(dependencies);
-  const read = async () => reduceGithubEntryMutationRead(
-    await readGithubEntryMetadata(admitted.localRef, admitted.route, repositories, dependencies),
+  const read = async (route: typeof admitted.route) => reduceGithubEntryMutationRead(
+    await readGithubEntryMetadata(admitted.localRef, route, repositories, dependencies),
   );
   const matches = (facts: GithubIssueFactsV1) => {
     switch (change.kind) {
@@ -42,10 +42,10 @@ async function invoke<T extends Target>(schema: ProtocolComposableSchema<T>, inp
       case 'unlock': return facts.locked === false;
     }
   };
-  const current = await read();
+  const current = await read(admitted.route);
   if (!current.ok) return { kind: 'failed', failure: current.failure };
   if (matches(current.facts)) return { kind: 'applied', effect: 'alreadySatisfied', observation: current.observation };
-  const path = ['repos', admitted.route.owner, admitted.route.name, 'issues', admitted.entryNumber];
+  const path = ['repos', current.route.owner, current.route.name, 'issues', admitted.entryNumber];
   const request = change.kind === 'lock'
     ? { method: 'PUT' as const, url: buildGithubApiUrl([...path, 'lock']), body: change.reason === undefined ? {} : { lock_reason: change.reason } }
     : change.kind === 'unlock' ? { method: 'DELETE' as const, url: buildGithubApiUrl([...path, 'lock']) }
@@ -55,7 +55,7 @@ async function invoke<T extends Target>(schema: ProtocolComposableSchema<T>, inp
     dispatch: () => sendGithubEntryMutation(dependencies, request),
     mayHaveChanged: response => !response.ok || isGithubSuccessStatus(response.response.status) || isGithubWriteResponseAmbiguous(response.response),
     confirm: async () => {
-      const observed = await read();
+      const observed = await read(current.route);
       if (!observed.ok) return { kind: 'uncertain' as const, failure: observed.failure };
       return matches(observed.facts)
         ? { kind: 'applied' as const, observation: observed.observation }

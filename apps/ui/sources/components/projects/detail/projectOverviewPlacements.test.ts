@@ -10,12 +10,12 @@ const ids = (placements: readonly Placement[]) => placements.map(placement => pl
 describe('Project Overview responsive projection', () => {
     it('uses render-only defaults for missing areas and the lab phone hierarchy', () => {
         const areas = projectOverviewWidgetAreas({ main: null, aside: null });
-        expect(areas.main.map(row => row.instance.definition)).toEqual([{ kind: 'builtin', id: 'project_code' }, { kind: 'builtin', id: 'project_readme' }]);
+        expect(areas.main.map(row => row.instance.definition)).toEqual(['since_you_were_here', 'code', 'readme'].map(name => ({ kind: 'builtin', id: `project_${name}` })));
         expect(areas.aside.map(row => row.instance.definition)).toEqual(
             ['readiness', 'sessions', 'changes', 'scripts', 'automations', 'checkouts', 'about'].map(name => ({ kind: 'builtin', id: `project_${name}` })),
         );
         expect(mergeProjectOverviewWidgetHeads({ main: null, aside: null }).map(row => row.instance.definition)).toEqual(
-            ['readiness', 'sessions', 'changes', 'scripts', 'automations', 'code', 'readme', 'checkouts', 'about'].map(name => ({ kind: 'builtin', id: `project_${name}` })),
+            ['since_you_were_here', 'readiness', 'sessions', 'changes', 'scripts', 'automations', 'code', 'readme', 'checkouts', 'about'].map(name => ({ kind: 'builtin', id: `project_${name}` })),
         );
     });
 
@@ -48,7 +48,8 @@ describe('Project Overview responsive projection', () => {
             { ...builtin('readme'), area: 'main' as const },
         ] };
         const areas = readProjectOverviewWidgetAreas(layout);
-        expect(ids(areas.main!)).toEqual(['code', 'readme']);
+        expect(ids(projectOverviewWidgetAreas(areas).main)).toEqual(['code', 'readme']);
+        expect(ids(mergeProjectOverviewWidgetHeads(areas))).toEqual(['code', 'readme', 'about']);
         expect(ids(areas.aside!)).toEqual(['about']);
         expect(areas.main![0]).toBe(layout.instances[0]);
         expect(readProjectOverviewWidgetAreas({ ...layout, instances: [] })).toEqual({ main: [], aside: [] });

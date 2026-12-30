@@ -93,6 +93,7 @@ function buildActionControl(viewModel: SimulatorPreviewViewModel, action: Simula
         viewerId: viewModel.viewerId,
         eventId: createEventId(action.kind),
         activeLease: viewModel.activeLease,
+        platform: viewModel.resource?.platform,
         action,
     });
     return result.ok ? result.control : null;

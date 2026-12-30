@@ -3,10 +3,9 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import * as filesystem from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AxiosError, AxiosHeaders } from 'axios';
+import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { createLocalServiceActionConfirmationNonceV1, type LocalServiceActionRequestV1 } from '@happier-dev/protocol/local/services/actions/v1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
-import { buildPluginHostedWebStaticAssetPreviewId } from '@happier-dev/protocol/plugins/ui';
 
 import { createLocalServicesDaemonRuntime } from './runtime';
 import {
@@ -17,6 +16,7 @@ import {
 import type { NormalizedLocalServiceInventorySnapshot } from './inventory/scanner';
 import { createLocalServiceEndpointEnricher } from './inventory/endpoint';
 import { createLocalPageTitleEnricher } from './inventory/pageTitle';
+import { parseLinuxProcNetTcpListeners } from './inventory/platform/linux';
 import { LocalServicePreviewResourceV1Schema, LocalServicePreviewSnapshotV1Schema, localServicePreviewDirectBindingV1 } from '@happier-dev/protocol/local/services/preview/v1';
 import { LocalServiceLauncherSnapshotV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { createManagedServicesOwner } from '@/plugins/runtime/invocation/services/managedServicesOwner';
@@ -370,6 +370,46 @@ describe('createLocalServicesDaemonRuntime', () => {
         } finally { cancellation.abort(); await runtime.stop(); }
     });
 
+    it('opens detected Linux mapped loopback and keeps mapped LAN unavailable for Preview', async () => {
+        const machineId = 'machine-a';
+        const server = previewServerBoundary();
+        const header = 'sl local_address rem_address st tx_queue rx_queue tr tm->when retrnsmt uid timeout inode';
+        const runtime = createLocalServicesDaemonRuntime({
+            machineId, accountId: 'owner', inventoryEnabled: () => true, startLoop: false, previewServer: server.input,
+            runTargets: () => ({ targets: [], worktreePortDefinitions: [] }),
+            endpointEnricher: createLocalServiceEndpointEnricher({ now: () => 1_000, probe: async ({ scheme }) => scheme === 'http' }),
+            scan: async () => ({
+                listeners: parseLinuxProcNetTcpListeners({
+                    tcp4: [header, '0: 0100007F:1435 00000000:0000 0A 0 0 0 501 0 12345'].join('\n'),
+                    tcp6: [header,
+                        '0: 0000000000000000FFFF00000700027F:1436 00000000000000000000000000000000:0000 0A 0 0 0 501 0 12346',
+                        '1: 0000000000000000FFFF00000701A8C0:1437 00000000000000000000000000000000:0000 0A 0 0 0 501 0 12347',
+                        '2: 00000000000000000000000000000000:1438 00000000000000000000000000000000:0000 0A 0 0 0 501 0 12348',
+                    ].join('\n'),
+                    inodeToPid: new Map([['12345', 401], ['12346', 402], ['12347', 403], ['12348', 404]]),
+                }),
+                processes: new Map(), workspaces: [], diagnostics: [],
+            }),
+        });
+        try {
+            const { entries } = await runtime.refreshInventoryNow();
+            const open = (port: number) => runtime.previewRoutes.openOrCreate({
+                machineId, inventoryEntryId: entries.find(entry => entry.port === port)!.id,
+            });
+
+            await expect(open(5173)).resolves.toMatchObject({ ok: true, response: {
+                preview: { resource: { target: { scheme: 'http', host: '127.0.0.1', port: 5173 } } },
+            } });
+            await expect(open(5175)).resolves.toEqual({ ok: false, reasonCode: 'non_loopback_target' });
+            await expect(open(5176)).resolves.toMatchObject({ ok: true, response: {
+                preview: { resource: { target: { scheme: 'http', host: '::1', port: 5176 } } },
+            } });
+            await expect(open(5174)).resolves.toMatchObject({ ok: true, response: {
+                preview: { resource: { target: { scheme: 'http', host: '::ffff:7f02:7', port: 5174 } } },
+            } });
+        } finally { await runtime.stop(); }
+    });
+
     it('keeps the settled Machine watch quiet after preview registration while scans continue, and pushes real preview changes', async () => {
         let observedAt = 1_000;
         const server = previewServerBoundary();
@@ -678,6 +718,79 @@ describe('createLocalServicesDaemonRuntime', () => {
             await observe();
             expect(publications).toBe(stoppedPublications);
         } finally { await runtime.stop(); serviceActivity.dispose(); await owner.dispose(); }
+    });
+
+    it('pushes Machine summary counts for a managed worker without a listener or another scan', async () => {
+        const owner = createManagedServicesOwner({
+            processSupervisorHost: createManagedServiceProcessSupervisorHost({ custodyOwner: 'daemon' }),
+            dependencies() { throw new Error('These Project workers do not install plugin dependencies'); },
+            resolveScope: scope => scope,
+        });
+        const activity = createLiveWorkProducerGroup(() => [owner.activity]);
+        const scan = vi.fn(async () => ({ listeners: [], processes: new Map(), workspaces: [], diagnostics: [] }));
+        const runtime = createLocalServicesDaemonRuntime({
+            machineId: 'machine-a', startLoop: false, inventoryEnabled: () => true,
+            projectManagedServices: { ...owner, activity },
+            runTargets: () => ({ targets: [], worktreePortDefinitions: [] }),
+            scan,
+        });
+        const workspace = { id: 'checkout', serverId: 'home', machineId: 'machine-a', rootPath: process.cwd(), createdAtMs: 1 };
+        const worker = (name: string) => ({
+            kind: 'workspace' as const, workspace, cwd: workspace.rootPath, serviceId: name, specIdentity: name,
+            declaration: { workspaceRefId: workspace.id, selection: { kind: 'manifest' as const, name } },
+            isCurrent: () => true,
+            requester: { serverId: 'home', accountId: 'owner', machineId: 'machine-a', installationId: 'installation' },
+            authorizeLaunch: async () => ({
+                command: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'],
+                env: {}, release: async () => undefined,
+            }),
+        });
+        const counts: number[] = [];
+        const unsubscribe = runtime.subscribeSummary(summary => {
+            if (summary.state === 'ready') counts.push(summary.runningCount);
+        });
+        try {
+            let nativePhase: 'unknown' | 'stopped' = 'unknown';
+            const uncertain = await owner.superviseProject({
+                ...worker('uncertain-worker'),
+                processSpec: { mode: {
+                    kind: 'native',
+                    instance: { adapter: { pluginId: 'fixture.plugin', localId: 'worker' }, nativeResourceId: 'uncertain-worker' },
+                    lifecycle: {
+                        inspect: async () => ({ phase: nativePhase, readiness: 'not_reported', endpoint: null }),
+                        stop: async () => { nativePhase = 'stopped'; return { status: 'stopped' }; },
+                    },
+                } },
+            });
+            await runtime.refreshInventoryNow();
+            const cachedLauncher = () => runtime.launcherRoutes.getSnapshot({ scope: 'machine', discovery: 'cached' });
+            expect((await cachedLauncher()).targets).toEqual([
+                expect.objectContaining({ id: uncertain.serviceId, serviceState: 'unhealthy',
+                    unavailableReason: 'managed_service_native_state_unknown' }),
+            ]);
+            expect(counts).toEqual([0]);
+
+            const handle = await owner.superviseProject({
+                ...worker('worker'),
+                processSpec: { mode: { kind: 'managedSpawn', endpointNone: true } },
+            });
+            await vi.waitFor(() => expect(counts).toEqual([0, 1]));
+            expect((await cachedLauncher()).targets).toContainEqual(expect.objectContaining({
+                id: handle.serviceId, serviceState: 'running', endpointKind: 'none',
+            }));
+            expect(runtime.inventoryRegistry.getSnapshot().entries).toEqual([]);
+
+            await handle.stop();
+            await vi.waitFor(() => expect(counts).toEqual([0, 1, 0]));
+            expect((await cachedLauncher()).targets.map(target => target.id)).toEqual([uncertain.serviceId]);
+            expect(runtime.inventoryRegistry.getSnapshot().entries).toEqual([]);
+            expect(scan).toHaveBeenCalledTimes(1);
+        } finally {
+            unsubscribe();
+            await runtime.stop();
+            activity.dispose();
+            await owner.dispose();
+        }
     });
 
     it.each(['managed_bindings', 'workspace'] as const)('pushes a retained Project Service Stop during discovery for a %s watch', async projection => {
@@ -1148,6 +1261,58 @@ describe('createLocalServicesDaemonRuntime', () => {
             await rm(root, { recursive: true, force: true });
         }
     });
+    it('keeps healthy checkout declarations current when another checkout has an invalid manifest', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-local-service-invalid-checkout-'));
+        const workspaces = ['broken', 'healthy'].map(id => ({
+            id, serverId: 'home-a', machineId: 'machine-a', rootPath: join(root, id), projectKey: id, createdAtMs: 1,
+        }));
+        const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+            if (new URL(url).pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+            throw new Error(`Unexpected fixture GET ${url}`);
+        });
+        const post = vi.spyOn(axios, 'post').mockImplementation(async url => {
+            const path = new URL(url).pathname;
+            if (path === '/v1/account/project-rows/list') return { status: 200, data: { status: 'listed', rows: [], coverage: 'complete' } };
+            if (path === '/v1/account/project-rows/read') return { status: 200, data: { status: 'absent' } };
+            throw new Error(`Unexpected fixture POST ${url}`);
+        });
+        const writeHealthy = (service: string) => writeFile(join(root, 'healthy', '.happier', 'project.json'), JSON.stringify({
+            version: 1, services: { [service]: { source: { kind: 'command', command: 'healthy-command' } } },
+        }));
+        const runtime = createLocalServicesDaemonRuntime({
+            machineId: 'machine-a', startLoop: false, inventoryEnabled: () => true,
+            projectDefinitionAccount: { account: { credentials: { token: 'invalid-checkout-fixture', encryption: null } },
+                serverHttpBaseUrl: 'https://invalid-checkout.example.test' },
+            workspaceFacts: () => ({ facts: workspaces.map(workspace => ({ id: workspace.id, path: workspace.rootPath })),
+                acceptedWorkspaceRefs: workspaces, diagnostics: [] }),
+            scan: async () => ({ listeners: [], processes: new Map(), workspaces: [], diagnostics: [] }),
+        });
+        const cancellation = new AbortController();
+        let observing: Promise<unknown> | undefined;
+        try {
+            await Promise.all(workspaces.map(workspace => mkdir(join(workspace.rootPath, '.happier'), { recursive: true })));
+            await writeFile(join(root, 'broken', '.happier', 'project.json'), '{');
+            await writeFile(join(root, 'broken', 'compose.yaml'), 'services:\n  broken:\n    image: nginx\n');
+            const read = async () => (await runtime.launcherRoutes.getSnapshot({ scope: 'machine' })).targets.map(target => target.declaration);
+            const expected = (name: string) => [{ workspaceRefId: 'healthy', selection: { kind: 'manifest', name } }];
+            await writeHealthy('first');
+            expect.soft(await read()).toEqual(expected('first'));
+            observing = runtime.inventoryRoutes.watchSnapshot({
+                observationOnly: true, signal: cancellation.signal, launcherScopes: [{ scope: 'machine' }],
+            });
+            await vi.waitFor(() => expect(runtime.inventoryRoutes.watcherCount()).toBe(1));
+            await writeHealthy('updated');
+            await vi.waitFor(async () => expect(await read()).toEqual(expected('updated')));
+        } finally {
+            cancellation.abort();
+            await observing;
+            await runtime.stop();
+            get.mockRestore();
+            post.mockRestore();
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
     it.each(['throw', 'diagnostic'] as const)('keeps declared Services and one scan failure on cold and hydrated %s reads', async failure => {
         const root = await mkdtemp(join(tmpdir(), 'SVC-SCAN-declarations-'));
         await mkdir(join(root, '.happier'));
@@ -1473,35 +1638,50 @@ describe('createLocalServicesDaemonRuntime', () => {
         ]);
     });
 
-    it('preserves last-known listening entries when a listener scan failure is non-authoritative', async () => {
+    it.each(['throw', 'diagnostic'] as const)('restores a forgotten listener after a %s scan failure, but not after disappearance', async failure => {
+        let scanState: 'listening' | 'failed' | 'empty' = 'listening';
+        const diagnostic = failure === 'throw'
+            ? { code: 'local_services_inventory_scan_failed', severity: 'error' as const }
+            : { code: 'darwin_lsof_scan_failed', severity: 'warning' as const };
         const runtime = createLocalServicesDaemonRuntime({
             machineId: 'machine-a',
             inventoryEnabled: () => true,
-            scan: async () => ({
-                listeners: [],
-                processes: new Map(),
-                workspaces: [],
-                diagnostics: [{
-                    code: 'darwin_lsof_scan_failed',
-                    severity: 'warning' as const,
-                    message: 'Darwin local-service listener scan failed.',
-                }],
-            }),
+            scan: async () => {
+                if (scanState === 'failed' && failure === 'throw') throw new Error('Scan unavailable');
+                return {
+                    listeners: scanState === 'listening' ? [{ address: '127.0.0.1', port: 5173, protocol: 'tcp' }] : [],
+                    processes: new Map(),
+                    workspaces: [],
+                    diagnostics: scanState === 'failed' ? [diagnostic] : [],
+                };
+            },
             now: () => 2_000,
             startLoop: false,
         });
-        runtime.inventoryRegistry.replaceSnapshot(buildSnapshot());
+        try {
+            const initial = await runtime.inventoryRoutes.refreshSnapshot();
+            expect(initial.entries).toHaveLength(1);
+            const id = initial.entries[0]!.id;
+            const forgotten = runtime.inventoryRegistry.forgetEntry({ inventoryId: id, updatedAt: 2_000 });
+            if (!forgotten.ok) throw new Error(forgotten.reason);
+            scanState = 'failed';
+            expect(await runtime.inventoryRoutes.refreshSnapshot()).toMatchObject({
+                entries: [], refreshState: 'error', diagnostics: [diagnostic],
+            });
+            expect(runtime.inventoryRegistry.undoForget(forgotten.undoKey).ok).toBe(true);
+            expect(runtime.inventoryRegistry.getSnapshot().entries).toEqual([
+                expect.objectContaining({ id, state: 'listening' }),
+            ]);
 
-        const snapshot = await runtime.refreshInventoryNow();
-
-        expect(snapshot.refreshState).toBe('error');
-        expect(snapshot.entries).toHaveLength(1);
-        expect(snapshot.entries[0]?.state).toBe('listening');
-        expect(snapshot.diagnostics).toEqual([{
-            code: 'darwin_lsof_scan_failed',
-            severity: 'warning',
-            message: 'Darwin local-service listener scan failed.',
-        }]);
+            const forgottenAgain = runtime.inventoryRegistry.forgetEntry({ inventoryId: id, updatedAt: 2_000 });
+            if (!forgottenAgain.ok) throw new Error(forgottenAgain.reason);
+            scanState = 'empty';
+            expect(await runtime.inventoryRoutes.refreshSnapshot()).toMatchObject({
+                entries: [], refreshState: 'idle', diagnostics: [],
+            });
+            expect(runtime.inventoryRegistry.undoForget(forgottenAgain.undoKey).ok).toBe(true);
+            expect(runtime.inventoryRegistry.getSnapshot().entries).toEqual([]);
+        } finally { await runtime.stop(); }
     });
 
     it('keeps launcher targets openable after a non-authoritative inventory scan failure', async () => {
@@ -1920,8 +2100,13 @@ describe('createLocalServicesDaemonRuntime', () => {
         });
     });
 
-    it('activates hosted-web static asset previews through the daemon-owned preview registry', async () => {
+    it('activates hosted-web static asset previews and retires a stopped listener when Home revocation fails', async ({ onTestFinished }) => {
         const server = previewServerBoundary();
+        const installedRoot = await mkdtemp(join(tmpdir(), 'happier-static-preview-'));
+        const assetDirectory = join(installedRoot, 'hosted-web', 'preview-web');
+        onTestFinished(() => rm(installedRoot, { recursive: true, force: true }));
+        await mkdir(assetDirectory, { recursive: true });
+        await writeFile(join(assetDirectory, 'index.html'), '<!DOCTYPE html><title>Preview</title>');
         const runtime = createLocalServicesDaemonRuntime({
             machineId: 'machine-a',
             accountId: 'account-a', previewServer: server.input,
@@ -1930,28 +2115,6 @@ describe('createLocalServicesDaemonRuntime', () => {
             startLoop: false,
             hostedWebStaticAssets: {
                 verifyArtifact: () => ({ ok: true }),
-                startServer: async (input) => {
-                    const previewId = buildPluginHostedWebStaticAssetPreviewId(input.preview);
-                    const previewResource = {
-                        previewId,
-                        sessionId: input.preview.sessionId,
-                        machineId: input.preview.machineId,
-                        owner: { kind: 'plugin' as const, id: input.preview.pluginId },
-                        target: { scheme: 'http' as const, host: '127.0.0.1', port: 51515 },
-                        initialPath: { pathname: '/', search: '' },
-                        display: { title: input.preview.title, addressLabel: '127.0.0.1:51515' },
-                        originMode: 'host' as const,
-                    };
-                    return {
-                        baseUrl: 'http://127.0.0.1:51515',
-                        endpoint: { scheme: 'http', host: '127.0.0.1', port: 51515 },
-                        previewResource,
-                        previewRegistration: await input.registerPreview?.(previewResource),
-                        stop: async () => {
-                            await input.unregisterPreview?.(previewId);
-                        },
-                    };
-                },
             },
         });
 
@@ -1961,7 +2124,7 @@ describe('createLocalServicesDaemonRuntime', () => {
             sessionId: 'session-a',
             machineId: 'machine-a',
             title: 'Preview web',
-            installedRoot: '/plugin/root/dist/happier-plugin-ui',
+            installedRoot,
             runtimeMode: {
                 kind: 'installedStaticAssets',
                 artifactId: 'preview-web',
@@ -1999,11 +2162,12 @@ describe('createLocalServicesDaemonRuntime', () => {
             },
         }];
 
+        onTestFinished(() => runtime.stop());
         const result = await runtime.syncHostedWebStaticAssets(contributions);
         expect(result).toMatchObject({ active: [expect.anything()], diagnostics: [] });
         // Explicit activation publishes the registration; observing a snapshot is read-only.
         expect(server.registrations.size).toBe(1);
-        expect([...runtime.previewRegistry.previewsById.values()][0]?.accessUrl).toBe('https://preview.example.test/');
+        expect([...runtime.previewRegistry.previewsById.values()][0]?.accessUrl).toMatch(/^https:\/\/preview\.example\.test\/\?/);
         expect(await runtime.syncHostedWebStaticAssets([])).toMatchObject({ active: [], diagnostics: [] });
         expect(listLocalServicePreviewResources(runtime.previewRegistry)).toEqual([]);
         expect(await runtime.syncHostedWebStaticAssets(contributions)).toMatchObject({ active: [expect.anything()], diagnostics: [] });
@@ -2029,6 +2193,22 @@ describe('createLocalServicesDaemonRuntime', () => {
         server.input.http.post = publish;
         expect(await runtime.syncHostedWebStaticAssets(contributions)).toMatchObject({ active: [expect.anything()], diagnostics: [] });
 
+        const preview = (await runtime.previewRoutes.getSnapshot()).previews[0]!;
+        const url = `http://127.0.0.1:${preview.resource.target.port}/`;
+        const fetchAsset = () => fetch(url, { headers: { connection: 'close' } });
+        const remove = server.input.http.delete;
+        server.input.http.delete = async () => { throw new Error('Home unavailable'); };
+        expect(await runtime.previewRoutes.revoke({ machineId: 'machine-a', previewId: preview.previewId })).toMatchObject({ ok: false });
+        expect((await runtime.previewRoutes.getSnapshot()).previews).toEqual([preview]);
+        expect(await (await fetchAsset()).text()).toContain('<title>Preview</title>');
+        expect(await runtime.syncHostedWebStaticAssets([])).toMatchObject({
+            active: [], diagnostics: [{ code: 'static_asset_server_stop_failed' }],
+        });
+        await expect(fetchAsset()).rejects.toThrow();
+        expect(await runtime.previewRoutes.getSnapshot()).toMatchObject({ resources: [], previews: [] });
+        expect(server.registrations.size).toBe(1);
+        server.input.http.delete = remove;
+        expect(await runtime.syncHostedWebStaticAssets(contributions)).toMatchObject({ active: [expect.anything()], diagnostics: [] });
         await runtime.stop();
         await expect(runtime.stopHostedWebStaticAssets()).resolves.toBeUndefined();
         expect(listLocalServicePreviewResources(runtime.previewRegistry)).toEqual([]);

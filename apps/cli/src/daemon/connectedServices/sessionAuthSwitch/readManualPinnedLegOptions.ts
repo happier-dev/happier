@@ -107,6 +107,7 @@ export async function readManualPinnedLegOptions(params: Readonly<{
       });
       if (await observeConnectedServiceAuthForSpawn({
         ...admission, qualifiedConnectedAccountApi, agentId, credentials: params.credentials,
+        ownMachine: params.requester?.bootstrap.allowNativeAccountCredentials,
         sessionId: params.sessionId, signal: params.signal, modelId: model.ref?.modelId, nowMs: () => nowMs,
         accountUsageStore: params.requester ? params.requester.providerAccountUsageStore : params.installedAccountUsageStore,
         connectedServicesBindingsRaw: resolved.connectedServices,

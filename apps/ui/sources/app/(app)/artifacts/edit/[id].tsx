@@ -3,6 +3,7 @@ import { Redirect, useLocalSearchParams, type Href } from '@/components/appShell
 import { WorkspaceRouteEntry } from '@/components/appShell/workspace/createWorkspaceRouteEntry';
 
 import { artifactViewRoute, resolveArtifactEditRedirect } from '@/components/artifacts/artifactBrowserModel';
+import { artifactEditRoute } from '@/components/artifacts/artifactViewRoute';
 import { ArtifactEditor } from '@/components/artifacts/ArtifactEditor';
 import { useArtifactBody } from '@/components/artifacts/useArtifactBody';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -54,7 +55,10 @@ function EditDocument(props: Readonly<{ id: string; artifact: DecryptedArtifact 
     // Keep an opened Document's local editor through later reads. Save compares against the
     // opening revision, and the same Account can still copy its draft if the Home no longer opens the Doc.
     const failure = body.state === 'failed' ? <ArtifactBodyReadFailure failure={body.failure} onRetry={body.retry}
-        testID="artifact-editor:failed" /> : null;
+        testID="artifact-editor:failed" teamSignIn={{
+            serverId: lifetime?.scope.serverId ?? null,
+            returnTo: artifactEditRoute(props.id, props.lifetime?.scope.serverId),
+        }} /> : null;
     const unavailable = body.state === 'missing' || (body.state === 'ready' && !artifact?.isDecrypted)
         ? <ArtifactNotFound testID="artifact-editor:unavailable" ownPage={opened === null} /> : null;
     if (opened) {

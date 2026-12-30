@@ -1,12 +1,14 @@
-import { parseIntEnv } from "./env";
+import { readServerConfig, readServerConfigRaw } from "@happier-dev/protocol/serverConfig/serverConfigCodec";
+import { SERVER_RUNTIME_SERVER_CONFIG } from "@happier-dev/protocol/serverConfig/entries/serverRuntimeEntries";
 
 type EnvLike = Record<string, string | undefined>;
 
-export const DEFAULT_PRESENCE_STREAM_MAX_LEN = 100_000;
-export const DEFAULT_PRESENCE_REDIS_WORKER_READ_COUNT = 200;
+const { HAPPIER_PRESENCE_STREAM_MAXLEN, HAPPIER_PRESENCE_WORKER_READ_COUNT } = SERVER_RUNTIME_SERVER_CONFIG;
+export const DEFAULT_PRESENCE_STREAM_MAX_LEN = HAPPIER_PRESENCE_STREAM_MAXLEN.default;
+export const DEFAULT_PRESENCE_REDIS_WORKER_READ_COUNT = HAPPIER_PRESENCE_WORKER_READ_COUNT.default;
 
 function parsePresenceStreamMaxLen(raw: string | undefined): number | null {
-    if (typeof raw !== "string" || !raw.trim()) {
+    if (raw === undefined) {
         return DEFAULT_PRESENCE_STREAM_MAX_LEN;
     }
     const parsed = Number(raw);
@@ -24,7 +26,7 @@ export function readPresenceStreamConfigFromEnv(env: EnvLike): Readonly<{
 }> {
     return {
         streamMaxLen: parsePresenceStreamMaxLen(
-            env.HAPPIER_PRESENCE_STREAM_MAXLEN ?? env.HAPPY_PRESENCE_STREAM_MAXLEN,
+            readServerConfigRaw(env, HAPPIER_PRESENCE_STREAM_MAXLEN)?.raw,
         ),
     };
 }
@@ -38,10 +40,6 @@ export function readPresenceRedisWorkerConfigFromEnv(
     overrides: Partial<PresenceRedisWorkerConfig> = {},
 ): PresenceRedisWorkerConfig {
     return {
-        readCount: overrides.readCount ?? parseIntEnv(
-            env.HAPPIER_PRESENCE_WORKER_READ_COUNT ?? env.HAPPY_PRESENCE_WORKER_READ_COUNT,
-            DEFAULT_PRESENCE_REDIS_WORKER_READ_COUNT,
-            { min: 1 },
-        ),
+        readCount: overrides.readCount ?? readServerConfig(env, HAPPIER_PRESENCE_WORKER_READ_COUNT),
     };
 }

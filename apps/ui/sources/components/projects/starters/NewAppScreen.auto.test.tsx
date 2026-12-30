@@ -1,9 +1,12 @@
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { OWN_SERVER_DEPLOYMENT_TARGET_V1, projectDeploymentSuggestionTargetsV1 } from '@happier-dev/deployments';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import type { DeploySuggestionCatalogV1 } from '@happier-dev/protocol/deployments/suggestions/deploySuggestionsV1';
 import { beforeAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { makeToolCall, renderScreen, standardCleanup } from '@/dev/testkit';
+import { DEPLOYMENT_SUGGESTIONS_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { checkDeploySuggestionV1 } from '@happier-dev/protocol/deployments/suggestions/deploySuggestionsV1';
 
 const routerMock = await vi.hoisted(async () => {
   const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
@@ -166,6 +169,7 @@ function suggestionBoundary(overrides: Ports) {
           {
             machineId: 'devbox',
             label: 'devbox',
+            named: true,
             active: true,
             homeDir: '/home/alice',
           },
@@ -449,6 +453,41 @@ it('Stop ends the accepted run once and returns to the description, kept (journe
   }
 });
 
+it('keeps observing when Stop reports that the run already finished', async () => {
+  let release: (() => void) | undefined;
+  let stops = 0;
+  suggestionBoundary({
+    executionRunWait: () => new Promise(resolve => {
+      release = () => resolve({ ok: true, status: 'succeeded', result: terminal({ recommendations: [recommendation] }) });
+    }),
+    executionRunStop: async () => {
+      stops++;
+      return { ok: true, outcome: 'already_finished', status: 'succeeded' };
+    },
+  });
+  const { fixture, screen } = await openDescribe('auto-stop-finished');
+  try {
+    await enterAutoDescription(screen);
+    await act(async () => screen.changeTextByTestId('newApp.auto.description', 'A booking page'));
+    await screen.pressByTestIdAsync('newApp.auto.suggest');
+    await waitForHomeGovernance(() => {
+      expect(screen.findByTestId('newApp.auto.runsOn')).toBeTruthy();
+      expect(release).toBeDefined();
+    });
+    await screen.pressByTestIdAsync('newApp.auto.stop');
+    await waitForHomeGovernance(() => expect(stops).toBe(1));
+    expect(screen.findByTestId('newApp.auto.runsOn')).toBeTruthy();
+    await act(async () => release?.());
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.auto.recommendations')).toBeTruthy());
+    expect(screen.getTextContent()).toContain(recommendation.title);
+  } finally {
+    release?.();
+    await screen.unmount();
+    await standardCleanup();
+    await fixture.dispose();
+  }
+});
+
 it('a refused Stop keeps the run on screen with the refusal and Retry; it never claims it stopped (journey-deploy F1 Stop)', async () => {
   let release: (() => void) | null = null;
   let refuse = true;
@@ -591,11 +630,12 @@ it.each(['ready', 'needs_review'] as const)('opens a Dokploy suggestion without 
   });
   suggestionBoundary({
     registryActionExecute: async ({ actionId, input }) => registry.execute(actionId, input),
-    // An own server runs Compose and containers, so the stored catalog app fits it.
-    deploymentSuggestionTargets: async () => ({ targets: [{ ...targets[0]!, accepts: ['static', 'compose', 'container'] }], stores: [] }),
+    deploymentSuggestionTargets: async () => projectDeploymentSuggestionTargetsV1([OWN_SERVER_DEPLOYMENT_TARGET_V1]),
     executionRunWait: async () => ({ ok: true, status: 'succeeded', result: terminal({ recommendations: [{
-      source: { kind: 'catalogApp', appId: '["app","plausible"]' }, targetId: 'own', title: 'Self-hosted analytics', why: 'It fits what you described.', whatToBuild: 'Self-hosted analytics',
-      stack: { framework: 'compose', output: 'container' }, data: { kind: 'none' }, variables: [] }] }) }),
+      source: { kind: 'catalogApp', appId: '["app","plausible"]' }, targetId: OWN_SERVER_DEPLOYMENT_TARGET_V1.id,
+      title: 'Self-hosted analytics', why: 'It fits what you described.', whatToBuild: 'Self-hosted analytics',
+      stack: { framework: 'compose', output: 'container' },
+      data: state === 'ready' ? { kind: 'catalogApp', appId: '["app","other"]' } : { kind: 'none' }, variables: [] }] }) }),
   });
   const { fixture, screen, onClose } = await openDescribe('auto-catalog-where');
   try {
@@ -605,6 +645,17 @@ it.each(['ready', 'needs_review'] as const)('opens a Dokploy suggestion without 
     await screen.pressByTestIdAsync('newApp.auto.suggest');
     await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.auto.useSetup')?.props.disabled).toBe(false));
     expect(bodyReads).toEqual([]);
+    if (state === 'ready') {
+      await screen.pressByTestIdAsync('newApp.auto.adjust');
+      await waitForHomeGovernance(() => expect(menu(screen, 'newApp.auto.adjust.data')?.props.selectedId).toBe('app:["app","other"]'));
+      expect(screen.getTextContent()).toContain('Other');
+      await act(async () => menu(screen, 'newApp.auto.adjust.data')!.props.onSelect('app:["app","other"]'));
+      expect(menu(screen, 'newApp.auto.adjust.data')?.props.selectedId).toBe('app:["app","other"]');
+      expect(screen.findByTestId('newApp.auto.adjust.refused')).toBeNull();
+      await screen.pressByTestIdAsync('newApp.auto.adjustBack');
+      await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.auto.useSetup')?.props.disabled).toBe(false));
+      expect(bodyReads).toEqual([]);
+    }
     await screen.pressByTestIdAsync('newApp.auto.useSetup');
     if (state === 'ready') {
       await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.draft')).toBeTruthy());
@@ -676,7 +727,7 @@ it('offers one Umami catalog choice during a source outage while keeping unrelat
 
 it('keeps the selected catalog version and uses its declared address on a compatible target', async () => {
   const digest = `sha256:${'b'.repeat(64)}`;
-  const summary = { sourceId: 'app', kind: 'app', itemId: 'umami', title: 'Umami', version: digest };
+  const summary = { sourceId: HAPPIER_PICKS_SOURCE_ID, kind: 'app', itemId: 'umami', title: 'Umami', version: digest };
   const reads: unknown[] = [];
   suggestionBoundary({
     registryActionExecute: async ({ actionId, input }) => {
@@ -687,8 +738,11 @@ it('keeps the selected catalog version and uses its declared address on a compat
             variables: [], generatedSecrets: [],
             domains: [{ key: 'public', service: 'web', containerPort: 80, protocol: 'http', required: true }], volumes: [] } } } };
       }
-      const kind = (input as { kind: string }).kind;
-      return { pages: [{ sourceId: kind, status: { state: 'ok', fetchedAt: 1 }, nextCursor: null, items: kind === 'app' ? [summary] : [] }] };
+      const { kind, sourceIds = [] } = input as { kind: string; sourceIds?: string[] };
+      return { pages: sourceIds.map(sourceId => ({
+        sourceId, status: { state: 'ok', fetchedAt: 1 }, nextCursor: null,
+        items: kind === 'app' && sourceId === summary.sourceId ? [summary] : [],
+      })) };
     },
   });
   const { fixture, screen, onClose } = await openDescribe('manual-catalog-where');
@@ -981,7 +1035,11 @@ it('a run that hit a usage limit opens the runner choice on the Agent that hit i
   expect(other.runnerValue, 'any other failure keeps the stored choice').not.toMatchObject({ modelSelection: expect.anything() });
 });
 
-it('uses the exact Team route on one retry without changing the Account preference', async () => {
+it.each(['Describe', 'Session card'] as const)('retries the submitted adjustment from %s with a one-time runner', async (entry) => {
+  const description = 'A bakery page';
+  const questions = { kind: 'questions', questions: [{ id: 'purpose', type: 'text', prompt: 'What should visitors do?', required: true }] };
+  const answers = { purpose: { kind: 'text', value: 'Order bread' } };
+  const note = 'Keep it free';
   const run = terminal(undefined).run;
   const otherRunner = { ...runner, v: 1 as const, modelSelection: {
     source: 'team_resource' as const,
@@ -992,42 +1050,162 @@ it('uses the exact Team route on one retry without changing the Account preferen
     expectedResourceRevision: 7,
     deliveryMode: 'brokered' as const,
   } };
-  const started = vi.fn<NonNullable<Ports['executionRunStart']>>(async () =>
-    ({ runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' }));
+  let attempt = 0;
+  let successfulAttempts = 2;
+  let catalogTargets = targets;
   suggestionBoundary({
+    deploymentSuggestionTargets: async () => ({ targets: catalogTargets, stores: [] }),
     agentsModelsList: async ({ choice }) => ({ items: [], llmTaskRunner: { ok: true, source: 'auto', title: 'Claude',
       runner: choice && 'modelSelection' in choice ? choice : runner } }),
-    executionRunStart: started,
-    executionRunWait: async () => ({ ok: true, status: 'failed', result: { run: {
-      ...run, status: 'failed', error: { code: 'usage_limit', message: 'Usage limit reached.' },
-    } } }),
+    executionRunWait: async () => {
+      attempt++;
+      if (attempt <= successfulAttempts) return { ok: true, status: 'succeeded', result: terminal(attempt === 1
+        ? { recommendations: [], questions } : { recommendations: [recommendation] }) };
+      return { ok: true, status: 'failed', result: { run: {
+        ...run, status: 'failed', error: { code: 'usage_limit', message: 'Usage limit reached.' },
+      } } };
+    },
   });
-  const { fixture, screen } = await openDescribe('auto-one-time-recovery-runner');
+  const { createHomeGovernanceHarness } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+  const homes = createHomeGovernanceHarness();
+  let fixture: Awaited<ReturnType<typeof openDescribe>>['fixture'] | undefined;
+  let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+  let focusedHome: string | undefined;
   try {
-    await enterAutoDescription(screen);
-    await act(async () => screen.changeTextByTestId('newApp.auto.description', 'A bakery page'));
-    await screen.pressByTestIdAsync('newApp.auto.suggest');
+    let serverId: string;
+    if (entry === 'Session card') {
+      const { TranscriptToolResultCard } = await import('@/components/sessions/transcript/references/TranscriptToolResultCard');
+      const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+      const { Modal } = await import('@/modal');
+      const { getActiveServerId } = await import('@/sync/domains/server/serverProfiles');
+      await homes.reset();
+      focusedHome = await homes.addHome({ name: 'Focused Home', serverUrl: 'https://auto-retry-focused.test', accountId: 'focused-owner', currentAccount: true });
+      serverId = await homes.addHome({ name: 'Session Home', serverUrl: 'https://auto-retry-session.test',
+        accountId: 'session-owner', currentAccount: true, active: false });
+      expect(getActiveServerId()).toBe(focusedHome);
+      const { spies, module: { ModalProvider } } = createModalModuleMock({ renderCustomModals: true });
+      vi.mocked(Modal.show).mockImplementationOnce(spies.show);
+      const catalog: DeploySuggestionCatalogV1 = {
+        starters: [{ id: '["starter","website"]', title: 'Static website', sourceId: 'starter', itemId: 'website',
+          deploy: { framework: 'html', output: 'static' } }],
+        apps: [], targets, machines: [], stores: [], forges: [{ providerKind: 'github', title: 'GitHub' }],
+      };
+      const suggestion = { recommendations: [recommendation] };
+      const tool = makeToolCall({ name: 'mcp__happier__action_execute', state: 'completed',
+        input: { actionId: DEPLOYMENT_SUGGESTIONS_CHECK_ACTION_ID_V1, input: { description, suggestion } },
+        result: { ok: true, result: checkDeploySuggestionV1(suggestion, catalog) } });
+      screen = await renderScreen(<ModalProvider>
+        <TranscriptToolResultCard tool={tool} serverId={serverId} mediaPreviewEnabled={false} />
+      </ModalProvider>);
+      await screen.pressByTestIdAsync('deploy-suggestion-check.use');
+      const modal = screen;
+      await waitForHomeGovernance(() => expect(modal.findByTestId('newApp.nameField')).toBeTruthy());
+      const back = modal.findAllByType('ModalChromeFacts')[0]?.props.chrome.back;
+      expect(back?.testID).toBe('newApp.back');
+      await act(async () => back.onPress());
+      await waitForHomeGovernance(() => expect(modal.findByTestId('newApp.auto.adjust')).toBeTruthy());
+      await modal.pressByTestIdAsync('newApp.auto.adjust');
+      await waitForHomeGovernance(() => expect(modal.findByTestId('newApp.auto.adjust.note')).toBeTruthy());
+      await act(async () => modal.changeTextByTestId('newApp.auto.adjust.note', 'Add a contact form'));
+      await modal.pressByTestIdAsync('newApp.auto.suggestAgain');
+    } else {
+      const opened = await openDescribe('auto-adjustment-retry');
+      ({ fixture, screen } = opened);
+      serverId = opened.fixture.home.id;
+      await enterAutoDescription(opened.screen);
+      await act(async () => opened.screen.changeTextByTestId('newApp.auto.description', description));
+      await opened.screen.pressByTestIdAsync('newApp.auto.suggest');
+    }
+    const view = screen;
+    await waitForHomeGovernance(() => expect(view.findByTestId('app-shell-question-purpose-text')).toBeTruthy());
+    await act(async () => view.changeTextByTestId('app-shell-question-purpose-text', 'Order bread'));
+    await waitForHomeGovernance(() => expect(view.findByTestId('newApp.auto.suggestAgain')?.props.disabled).toBe(false));
+    await view.pressByTestIdAsync('newApp.auto.suggestAgain');
+    await waitForHomeGovernance(() => expect(view.findByTestId('newApp.auto.adjust')).toBeTruthy());
+    expect(calls('execution.run.start').at(-1)?.[1]).toMatchObject({
+      intentInput: { input: { description, answers, ...(entry === 'Session card' ? { note: 'Add a contact form' } : {}) } },
+    });
+    const otherHome = focusedHome;
+    if (otherHome) {
+      const { buildConnectedServicesAccountChangeV1 } = await import('@happier-dev/protocol/changes');
+      const { publishHomeAccountChangeWake } = await import('@/sync/runtime/orchestration/homeAccountChange');
+      const { entityId } = buildConnectedServicesAccountChangeV1({ pluginId: 'happier.deploy.vercel', localId: 'vercel' });
+      if (!entityId) throw new Error('Expected a change for the selected service');
+      await view.pressByTestIdAsync('newApp.auto.useSetup');
+      await waitForHomeGovernance(() => expect(view.findByTestId('newApp.nameField')).toBeTruthy());
+      catalogTargets = [{ ...targets[0]!, title: 'Updated target' }];
+      await act(async () => {
+        publishHomeAccountChangeWake(serverId, { t: 'account-change', changeKinds: ['account'], entityIds: [entityId] }, 'socket');
+      });
+      const back = view.findAllByType('ModalChromeFacts')[0]?.props.chrome.back;
+      await act(async () => back.onPress());
+      await waitForHomeGovernance(() => expect(view.findByTestId('newApp.auto.adjust')).toBeTruthy());
+
+      const adjust = async (adjustment: string) => {
+        successfulAttempts++;
+        execute.mockClear();
+        await view.pressByTestIdAsync('newApp.auto.adjust');
+        await waitForHomeGovernance(() => expect(view.findByTestId('newApp.auto.adjust.note')).toBeTruthy());
+        await act(async () => view.changeTextByTestId('newApp.auto.adjust.note', adjustment));
+        await view.pressByTestIdAsync('newApp.auto.suggestAgain');
+        await waitForHomeGovernance(() => expect(view.findByTestId('newApp.auto.adjust')).toBeTruthy());
+      };
+
+      await adjust('Use the updated target');
+      expect(calls('deployments.suggestions.catalog')).toHaveLength(1);
+      expect(calls('execution.run.start')[0]?.[1]).toMatchObject({
+        intentInput: { input: { catalog: { targets: catalogTargets }, answers } },
+      });
+
+      await act(async () => {
+        publishHomeAccountChangeWake(otherHome, { t: 'account-change', changeKinds: ['account'], entityIds: [entityId] }, 'socket');
+      });
+      await adjust('Keep the same target');
+      expect(calls('deployments.suggestions.catalog')).toHaveLength(0);
+    }
+    await view.pressByTestIdAsync('newApp.auto.adjust');
+    await waitForHomeGovernance(() => expect(view.findByTestId('newApp.auto.adjust.note')).toBeTruthy());
+    await act(async () => view.changeTextByTestId('newApp.auto.adjust.note', note));
+    await view.pressByTestIdAsync('newApp.auto.suggestAgain');
+
     const { LlmTaskRunnerPicker } = await import('@/components/settings/llmTasks/LlmTaskRunnerPicker');
-    const picker = () => screen.findAllByType(LlmTaskRunnerPicker).find(node => node.props.task === 'deploy_suggestion');
+    const picker = () => view.findAllByType(LlmTaskRunnerPicker).find(node => node.props.task === 'deploy_suggestion');
     await waitForHomeGovernance(() => expect(picker()?.props.disabled).toBe(false));
+    expect(calls('execution.run.start').at(-1)?.[1]).toMatchObject({ intentInput: { input: { description, answers, note } } });
     await act(async () => picker()!.props.onChange(otherRunner));
-    await screen.pressByTestIdAsync('newApp.auto.tryAgain');
-    await waitForHomeGovernance(() => expect(started).toHaveBeenCalledTimes(2));
-    expect(started.mock.calls[0]?.[1]).toMatchObject({ modelSelection: { modelId: 'default' } });
+
+    execute.mockClear();
+    await view.pressByTestIdAsync('newApp.auto.tryAgain');
+    await waitForHomeGovernance(() => expect(view.findByTestId('newApp.auto.failed')).toBeTruthy());
+    expect(calls('execution.run.start')).toHaveLength(1);
     const { source: _source, ...teamModel } = otherRunner.modelSelection;
-    expect(started.mock.calls[1]?.[1]).toMatchObject({
+    const retry = calls('execution.run.start')[0]!;
+    expect(retry[2]).toMatchObject({ serverId });
+    expect(retry[1]).toMatchObject({
+      intentInput: { input: { description, answers, note } },
       teamCredentialModel: { kind: 'team_credential_provider_model', ...teamModel },
     });
-    expect(started.mock.calls[1]?.[1]).not.toHaveProperty('modelSelection');
-    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.auto.tryAgain')).toBeTruthy());
-    await screen.pressByTestIdAsync('newApp.auto.tryAgain');
-    await waitForHomeGovernance(() => expect(started).toHaveBeenCalledTimes(3));
-    expect(started.mock.calls[2]?.[1]).toMatchObject({ modelSelection: { modelId: 'default' } });
-    expect(fixture.settingsWrites()).toBe(0);
-    await screen.unmount();
+    expect(calls('deployments.suggestions.catalog')).toHaveLength(0);
+
+    execute.mockClear();
+    const updatedDescription = 'A catering site';
+    await act(async () => view.changeTextByTestId('newApp.auto.description', updatedDescription));
+    await view.pressByTestIdAsync('newApp.auto.tryAgain');
+    await waitForHomeGovernance(() => expect(view.findByTestId('newApp.auto.failed')).toBeTruthy());
+    expect(calls('execution.run.start')).toHaveLength(1);
+    expect(calls('deployments.suggestions.catalog')).toHaveLength(1);
+    const fresh = calls('execution.run.start')[0]!;
+    expect(fresh[2]).toMatchObject({ serverId });
+    expect(fresh[1]).toMatchObject({ modelSelection: { modelId: 'default' },
+      intentInput: { input: { description: updatedDescription } } });
+    expect(fresh[1].intentInput.input).not.toHaveProperty('answers');
+    expect(fresh[1].intentInput.input).not.toHaveProperty('note');
+    if (fixture) expect(fixture.settingsWrites()).toBe(0);
   } finally {
+    await screen?.unmount();
     await standardCleanup();
-    await fixture.dispose();
+    if (entry === 'Session card') await homes.reset();
+    await fixture?.dispose();
   }
 });
 
@@ -1120,32 +1298,52 @@ it('asks a single-choice question whose bounds only restate single choice', asyn
   }
 });
 
-// The Describe step keeps reading the registry sources a Machine still owes (AUTO-FIX-W2 residual): the
-// suggestion's catalog read waits on them, and the wait ends when that Machine answers.
-it('the Describe step keeps the owed registry sources read, and the suggestion starts once they arrive', async () => {
-  suggestionBoundary({ executionRunWait: async () => ({ ok: true, status: 'succeeded',
-    result: terminal({ recommendations: [recommendation] }) }) });
+it.each([
+  { knownStarter: false, outcome: 'waits for the first starter source' },
+  { knownStarter: true, outcome: 'suggests while the other source remains pending' },
+])('the Describe step keeps reading owed registry sources and $outcome', async ({ knownStarter }) => {
   const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
   const { publishCommittedAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
   const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+  const { projectPluginRegistrySourceDeclarationV1 } = await import('@happier-dev/protocol/registries');
+  const bundledStarterSourceId = 'happier.deployment.templates/starters';
+  const machineStarter = projectPluginRegistrySourceDeclarationV1({
+    pluginId: 'test.machine-starters', pluginVersion: '1.0.0',
+    definition: { id: 'starters', title: 'Machine starters', format: 'happier-catalog',
+      kinds: ['starter'], url: 'https://starters.test/catalog.json' },
+  });
+  const machineProjection = { ...EMPTY_PLUGIN_UI_PROJECTION, registrySourcesById: { [machineStarter.id]: machineStarter } };
+  let pending = true;
+  const sourceId = knownStarter ? bundledStarterSourceId : machineStarter.id;
+  const starter = { sourceId, kind: 'starter', itemId: 'website', title: 'Static website',
+    starterDeploy: { framework: 'html', output: 'static' } };
+  suggestionBoundary({
+    registryActionExecute: async ({ input }) => ({ pages:
+      (input as { kind: string }).kind === 'starter' && (knownStarter || !pending)
+        ? [{ sourceId, status: { state: 'ok', fetchedAt: 1 }, nextCursor: null, items: [starter] }]
+        : [] }),
+    executionRunWait: async () => ({ ok: true, status: 'succeeded', result: terminal({
+      recommendations: [{ ...recommendation, source: { kind: 'starter', starterId: JSON.stringify([sourceId, starter.itemId]) } }],
+    }) }),
+  });
   const fixture = await createPlainPromptLibraryCatalogHomeFixture('https://auto-owed-sources.test',
-    { key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [] } }, 'updated', { handleRequest: async () => null });
+    { key: 'registry-sources', value: { v: 2, disabledSourceIds: knownStarter ? [] : [bundledStarterSourceId], sources: [] } },
+    'updated', { handleRequest: async () => null });
   const owing = { machineId: 'owing-box', serverId: 'home-owed' };
-  const shell = (pending: boolean) => ({ pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION, pluginBrowserProjection: null,
+  const readProjection = () => pending ? EMPTY_PLUGIN_UI_PROJECTION : machineProjection;
+  const shell = () => ({ pluginUiProjection: readProjection(), pluginBrowserProjection: null,
     phase: 'current' as const, registrySourcesPending: pending, registrySourcesPendingTargets: pending ? [owing] : [],
     interactionEnabled: true, machineId: null, serverId: null, platform: 'web' as const, accountLifetime: null,
     reloadConnectedAccountProjection() {}, clientExecutableActivation: { status: 'ready' as const }, reloadClientExecutables() {} });
-  const tree = (pending: boolean) => <AppShellPluginUiProjectionValueProvider value={shell(pending)}>
+  const tree = () => <AppShellPluginUiProjectionValueProvider value={shell()}>
     <NewAppScreen onClose={vi.fn()} />
   </AppShellPluginUiProjectionValueProvider>;
   const reads = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.root
     .findAll((node) => typeof node.type === 'function' && node.type.name === 'SourceDemand')
     .filter((node) => (node.props.target as { machineId: string }).machineId === owing.machineId).length;
-  const screen = await renderScreen(tree(true));
-  // The app shell's publication: the owing Machine has not answered its registry sources yet.
-  let pending = true;
+  const screen = await renderScreen(tree());
   const listeners = new Set<() => void>();
-  const unpublish = publishCommittedAppShellPluginUiProjection(() => null, undefined,
+  const unpublish = publishCommittedAppShellPluginUiProjection(readProjection, undefined,
     (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; }, undefined, undefined, () => pending);
   try {
     await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.describeApp')).toBeTruthy());
@@ -1153,10 +1351,13 @@ it('the Describe step keeps the owed registry sources read, and the suggestion s
     await act(async () => screen.changeTextByTestId('newApp.auto.description', 'A bakery page'));
     await screen.pressByTestIdAsync('newApp.auto.suggest');
     expect(reads(screen), 'the Describe step reads the owed sources').toBe(1);
-    expect(calls('deployments.suggestions.catalog'), 'no catalog before a starter source can be known').toHaveLength(0);
-    pending = false;
-    await screen.update(tree(false));
-    await act(async () => { for (const listener of listeners) listener(); });
+    if (!knownStarter) {
+      expect(calls('deployments.suggestions.catalog')).toHaveLength(0);
+      expect(calls('execution.run.start')).toHaveLength(0);
+      pending = false;
+      await screen.update(tree());
+      await act(async () => { for (const listener of listeners) listener(); });
+    }
     await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.auto.recommendations')).toBeTruthy());
     expect(calls('deployments.suggestions.catalog')).toHaveLength(1);
     expect(calls('execution.run.start')).toHaveLength(1);
@@ -1228,7 +1429,12 @@ it('a result with cards and a question asks the question first; Skip shows those
 it('Adjust changes one fact through the validator and asks again with a note, from the same snapshot (journey-deploy autoAdjust)', async () => {
   suggestionBoundary({ deploymentSuggestionTargets: async () => ({ targets, stores: [{ id: 'db', engine: 'postgres' }] }),
     executionRunWait: async () => ({ ok: true, status: 'succeeded', result: terminal({ recommendations: [recommendation] }) }) });
-  const { fixture, screen } = await openDescribe('auto-adjust');
+  type DialogChrome = Parameters<NonNullable<React.ComponentProps<typeof NewAppScreen>['setChrome']>>[0];
+  function Dialog({ view }: { view: React.ReactElement<React.ComponentProps<typeof NewAppScreen>> }) {
+    const [chrome, setChrome] = React.useState<DialogChrome>(null);
+    return <>{React.cloneElement(view, { setChrome })}{chrome?.kind === 'card' ? chrome.footer : null}</>;
+  }
+  const { fixture, screen } = await openDescribe('auto-adjust', view => renderScreen(<Dialog view={view} />));
   try {
     await enterAutoDescription(screen);
     await act(async () => screen.changeTextByTestId('newApp.auto.description', 'A bakery page'));
@@ -1240,6 +1446,7 @@ it('Adjust changes one fact through the validator and asks again with a note, fr
     await act(async () => { menu(screen, 'newApp.auto.adjust.data')!.props.onSelect('store:db'); });
     expect(execute, 'an adjustment is checked locally, no I/O').not.toHaveBeenCalled();
     expect(menu(screen, 'newApp.auto.adjust.data')?.props.selectedId).toBe('store:db');
+    await act(async () => screen.changeTextByTestId('newApp.auto.adjust.note', 'K'));
     await act(async () => screen.changeTextByTestId('newApp.auto.adjust.note', 'Keep it free'));
     await screen.pressByTestIdAsync('newApp.auto.suggestAgain');
     await waitForHomeGovernance(() => expect(calls('execution.run.start')).toHaveLength(1));
@@ -1270,7 +1477,7 @@ it('F2: canonical answers and adjustment notes each start one checked run with z
   const { TransientQuestionForm } = await import('@/components/appShell/plugins/TransientQuestionForm');
   let current!: ReturnType<typeof useNewAppAutoSuggestions>;
   function Harness() {
-    current = useNewAppAutoSuggestions({ serverId: fixture.home.id, active: true });
+    current = useNewAppAutoSuggestions({ serverId: fixture.home.id, active: true, projectSourceId: null });
     return current.questions ? <TransientQuestionForm questions={current.questions.questions}
       onAnswer={current.answerQuestions} onCancel={current.backToDescription} /> : null;
   }

@@ -237,6 +237,7 @@ async function restorePlacementAccount(input: Readonly<{
             const transaction = await answerAttemptTransaction(request, init, transactions);
             if (transaction) return transaction;
             if (request.pathname === '/v4/connect/qualified/credential') return Response.json(credential);
+            if (request.pathname === '/v4/connect/qualified/accounts') return Response.json({ service: selectedService, accounts: [] });
             return homes.request(input, init);
         },
     });
@@ -344,6 +345,10 @@ it('preserves the native Account readiness cause for Vercel paste-token after a 
     try {
         const host = createUiConnectedAccountAuthenticationHost(captured);
         const command = { operation: 'beginConnect', service: vercelService, modeId: 'token' } as const;
+        expect(await host.describeService(vercelService)).toMatchObject({
+            description: { status: 'unavailable', code: 'plugin_availability_unavailable' },
+            accountAuthenticationModes: { status: 'unavailable', code: 'plugin_availability_unavailable' },
+        });
         expect(await host.describeService(vercelService, machineId)).toMatchObject({
             description: { status: 'described', descriptor: { authentication: {
                 modes: expect.arrayContaining([expect.objectContaining({ id: 'token' })]),
@@ -354,9 +359,32 @@ it('preserves the native Account readiness cause for Vercel paste-token after a 
             .toMatchObject({ status: 'unavailable', code: 'plugin_availability_unavailable' });
         expect(fixture.transactions.size).toBe(0);
         await fixture.publishAvailability();
-        expect(await host.readAccountAuthenticationModes(vercelService)).toMatchObject({ status: 'available', modeIds: ['oauth', 'token'] });
+        expect(await host.describeService(vercelService)).toMatchObject({
+            description: { status: 'described' },
+            accountAuthenticationModes: { status: 'available', modeIds: ['oauth', 'token'] },
+        });
         expect(await host.authenticationCommand(undefined, command)).toMatchObject({ status: 'configurationRequired' });
         expect(fixture.outgoing.map(value => value.method)).toEqual([`${machineId}:${CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD}`]);
+    } finally { captured.dispose(); }
+});
+
+it.each([
+    ['Fly', () => import('../../../../../../packages/plugins/machine-fly/src/manifest')],
+    ['Modal', () => import('../../../../../../packages/plugins/machine-modal/src/manifest')],
+] as const)('reports a cold Account description readiness failure for %s with a Machine online', async (_, load) => {
+    Object.defineProperty(Platform, 'OS', { ...platformDescriptor, value: 'ios' });
+    const { PLUGIN_MANIFEST: manifest } = await load();
+    const descriptor = manifest.contributes.connectedAccountDescriptors?.find(value => value.authentication.account);
+    if (!descriptor) throw new Error('Missing provider Account authentication declaration');
+    const service = { pluginId: manifest.id, localId: descriptor.id };
+    const fixture = await restorePlacementAccount({ service, modeId: 'token', kind: 'manual',
+        machineId: 'fresh-controller', supportsAuthentication: true, deferAvailability: true });
+    const captured = await captureLazyActionAccountContext(fixture.serverId);
+    try {
+        expect(await createUiConnectedAccountAuthenticationHost(captured).describeService(service)).toMatchObject({
+            description: { status: 'unavailable', code: 'plugin_availability_unavailable' },
+        });
+        expect(fixture.outgoing).toEqual([]);
     } finally { captured.dispose(); }
 });
 

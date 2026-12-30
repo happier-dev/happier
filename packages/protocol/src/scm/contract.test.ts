@@ -600,8 +600,6 @@ describe('scm protocol contracts', () => {
             '',
             '.',
             './',
-            ':',
-            ':(top)*',
             '-path',
             'src/../..',
             '/repo',
@@ -645,7 +643,7 @@ describe('scm protocol contracts', () => {
         }
     });
 
-    it.each(['file ', ' ', ' .', ' ..', ' -path', ' :literal'])('preserves valid literal mutation filename %j', (path) => {
+    it.each([' report.txt', 'file ', ' ', ' .', ' ..', ' -path', ' :literal', ':', ':(top)x', ':(top)*', '*.txt'])('preserves valid literal mutation filename %j', (path) => {
         expect(ScmChangeApplyRequestSchema.parse({ paths: [path] }).paths).toEqual([path]);
         expect(ScmChangeDiscardRequestSchema.parse({ entries: [{ path, kind: 'modified' }] }).entries[0]?.path).toBe(path);
         expect(ScmCommitCreateRequestSchema.parse({ message: 'Literal filename', scope: { kind: 'paths', include: [path] } }).scope)
@@ -730,6 +728,38 @@ describe('scm protocol contracts', () => {
         expect(isScmPatchBoundToPath(path, patch)).toBe(true);
         expect(isScmPatchBoundToPath('file', patch)).toBe(false);
         expect(parseScmPatchPaths(`diff --git a/${path} b/${path}\nBinary files differ\n`)).toEqual([path]);
+    });
+
+    describe.each([
+        ['Git', 'diff --git a/query.sql b/query.sql\n--- a/query.sql\n+++ b/query.sql\n'],
+        ['plain unified', '--- query.sql\n+++ query.sql\n'],
+    ])('%s patch lines that look like file headers', (_format, header) => {
+        it.each([
+            ['a removed line', '@@ -1,2 +1 @@\n keep\n--- old comment\n'],
+            ['an added line', '@@ -1 +1,2 @@\n keep\n+++ note\n'],
+            ['a replaced line', '@@ -1 +1 @@\n--- old comment\n+++ note\n'],
+            ['a replacement around an unmarked blank line', '@@ -1,2 +1,2 @@\n\n--- old comment\n+++ note\n'],
+        ])('keeps %s as content', (_change, hunk) => {
+            expect(parseScmPatchPaths(header + hunk)).toEqual(['query.sql']);
+            expect(isScmPatchBoundToPath('query.sql', header + hunk)).toBe(true);
+        });
+
+        it('still reads a second file after the hunk has ended', () => {
+            const second = header.replaceAll('query.sql', 'other.sql');
+            const patch = `${header}@@ -1 +1 @@\n--- old comment\n+++ note\n${second}@@ -1 +1 @@\n-old\n+new\n`;
+            expect(parseScmPatchPaths(patch)).toEqual(['query.sql', 'other.sql']);
+            expect(isScmPatchBoundToPath('query.sql', patch)).toBe(false);
+        });
+    });
+
+    it('reads a second file after a line that ends the hunk for Git', () => {
+        const patch = '--- a/query.sql\n+++ b/query.sql\n@@ -1,9 +1,9 @@\n-old\n+new\n\r\n--- a/other.sql\n+++ b/other.sql\n@@ -1 +1 @@\n-old\n+new\n';
+        expect(isScmPatchBoundToPath('query.sql', patch)).toBe(false);
+    });
+
+    it('reads a header that follows an indented hunk line, which Git ignores', () => {
+        const patch = ' @@ -1,9 +1,9 @@\n--- a/other.sql\n+++ b/other.sql\n@@ -1 +1 @@\n-old\n+new\n';
+        expect(parseScmPatchPaths(patch)).toEqual(['other.sql']);
     });
 
     it('preserves C-quoted Git filename whitespace and escapes', () => {

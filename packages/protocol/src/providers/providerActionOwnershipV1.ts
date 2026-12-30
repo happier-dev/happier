@@ -70,10 +70,9 @@ export function resolveProviderActionOwnershipV1(
         ? input => readRecord(readRecord(input.selection).ref).providerConnectionId
         : input => input.connectionId ?? input.draftConnectionId ?? input.sourceConnectionId,
     };
-    case 'providers.connections.enable_detected':
+    case 'providers.connections.enable_detected': return { owner: 'machine', placements: ['machine'] };
     case 'providers.connections.start_local':
-    case 'providers.models.unload':
-    case 'providers.legacy.prepare': return { owner: 'machine', placements: ['machine'] };
+    case 'providers.models.unload': return { owner: 'machine', placements: ['machine'] };
     default: return { owner: 'accountCatalog', placements: ['account'] };
   }
 }

@@ -7,6 +7,7 @@ export {
   deliverConversationOutwardDelivery,
   deriveConversationOutwardDeliveryCustodyId,
   projectHostedChannelsConnectionCustody,
+  reconcileConversationOutwardDeliveryAttempt,
   redriveConversationOutwardDelivery,
   type ConversationOutwardDeliveryObligation,
   type ConversationOutwardDeliveryAuthority,

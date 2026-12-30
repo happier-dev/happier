@@ -55,7 +55,7 @@ it('warms the Session runner and loads its attach owner without loading the turn
     expect(stdout).toContain('hold: engineLoaded=false\n');
     expect(stdout).toContain('intent: engineLoaded=true\n');
     expect(stdout).toContain('attach: turnLifecycleLoaded=false\n');
-    // The held runner warms the narrow Agent projection and leaves the Agents barrel and price table deferred.
-    expect(JSON.parse(stdout.match(/^hold: deferredLoaded=(.+)$/m)?.[1] ?? 'null')).toEqual(['built-in skill content']);
+    // The narrow Agent projection leaves the Agents barrel, built-in skill text, and price table deferred.
+    expect(JSON.parse(stdout.match(/^hold: deferredLoaded=(.+)$/m)?.[1] ?? 'null')).toEqual([]);
   });
 }, 120_000);

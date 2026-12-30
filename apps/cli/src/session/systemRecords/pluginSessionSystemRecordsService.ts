@@ -174,6 +174,7 @@ async function resolveContext(
   params: CreatePluginSessionSystemRecordsServiceParams,
   credentials: StoredCredentials,
   signal: AbortSignal,
+  usage?: 'read',
 ): Promise<ResolvedSessionTransportContext> {
   let result: ResolveSessionTransportContextResult;
   try {
@@ -182,6 +183,7 @@ async function resolveContext(
       credentials,
       idOrPrefix: params.sessionId,
       signal,
+      usage,
     });
   } catch (error) {
     assertCurrent(params, signal);
@@ -224,7 +226,7 @@ export function createPluginSessionSystemRecordsService(
     throw pluginError('plugin_session_records_unavailable', 'Session system records require a host-stamped plugin identity');
   }
 
-  const prepare = async (options?: PluginCancellationOptions): Promise<Readonly<{
+  const prepare = async (options?: PluginCancellationOptions, usage?: 'read'): Promise<Readonly<{
     credentials: StoredCredentials;
     context: ResolvedSessionTransportContext;
     signal: AbortSignal;
@@ -232,14 +234,14 @@ export function createPluginSessionSystemRecordsService(
     const signal = combineSignals(params.signal, options?.signal);
     const credentials = await readCredentials(params, signal);
     await assertProtocolV1(params, signal);
-    const context = await resolveContext(params, credentials, signal);
+    const context = await resolveContext(params, credentials, signal, usage);
     return Object.freeze({ credentials, context, signal });
   };
 
   return Object.freeze({
     async listSystemRecords(query, options) {
       const parsedQuery = parseRequest(SessionSystemRecordListQuerySchema, query);
-      const prepared = await prepare(options);
+      const prepared = await prepare(options, 'read');
       let page: Awaited<ReturnType<typeof listSessionSystemRecordsV1>>;
       try {
         page = await listSessionSystemRecordsV1({
@@ -299,7 +301,7 @@ export function createPluginSessionSystemRecordsService(
 
     async readSystemRecord(request, options) {
       const parsedRequest = parseRequest(SessionSystemRecordReadRequestSchema, request);
-      const prepared = await prepare(options);
+      const prepared = await prepare(options, 'read');
       let stored: SessionSystemRecordStored | null;
       try {
         stored = await readSessionSystemRecordV1({

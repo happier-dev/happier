@@ -55,6 +55,7 @@ function titledEnvironment() {
 /** A member whose colleague Maya set checks up on a shared Environment: Home and Maya's Machine answer over HTTP. */
 async function openMember(input: Readonly<{
     render?: () => React.ReactElement;
+    beforeRender?: (serverId: string) => Promise<void>;
     discovery?: () => { status?: number; body: unknown };
     watcher?: (triggerIds: readonly string[]) => Readonly<{ items: readonly unknown[] }> | Readonly<{ errorCode: string }> | undefined;
     environment?: ReturnType<typeof titledEnvironment>;
@@ -102,6 +103,7 @@ async function openMember(input: Readonly<{
                 header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: content.name }, body: JSON.stringify(content) });
         } finally { fixture.dispose(); }
     }
+    await input.beforeRender?.(scope.serverId);
     storage.setState({ isDataReady: true, automationDefinitionNextCursor: null });
     const screen = await renderScreen(
         <InboxArtifactSourceBoundary><AppPaneProvider>{input.render?.() ?? <MonitoringScreen />}</AppPaneProvider></InboxArtifactSourceBoundary>,
@@ -136,6 +138,21 @@ describe('Monitoring for a member of a shared Environment', () => {
             expect(asked).toEqual([[DOWN, UP]]);
             // Home is asked under its own identity, for every Environment at once.
             expect(discoveries).toEqual([{ savedHealthWatchers: { serverId: serverIdentityId } }]);
+        } finally { await screen.unmount(); }
+    });
+
+    it('shows separate results for two checks saved on the same trigger', async () => {
+        const { screen } = await openMember({ watcher: () => ({ items: [
+            createSharedHealthItemFixture({ id: 'receipt', name: 'Receipt page', triggerId: DOWN, now: NOW, state: 'down' }),
+            createSharedHealthItemFixture({ id: 'checkout', name: 'Checkout', kind: 'keyFlow', triggerId: DOWN, now: NOW, state: 'up' }),
+        ] }) });
+        try {
+            await vi.waitFor(() => {
+                expect(screen.findHostByTestId(rowOf('receipt', DOWN))).not.toBeNull();
+                expect(screen.findHostByTestId(rowOf('checkout', DOWN))).not.toBeNull();
+            }, SETTLES);
+            expect(screen.getTextContent()).toContain('1 down');
+            expect(screen.getTextContent()).toContain('1 passing');
         } finally { await screen.unmount(); }
     });
 
@@ -234,15 +251,25 @@ describe('A colleague’s check page', () => {
 
     it('shows what the check observed and who set it up, and offers nothing that changes it', async () => {
         const environment = titledEnvironment();
-        route.params = { automation: 'shared-receipt', trigger: DOWN, environment: environment.environment.id };
-        const { screen } = await openMember({ environment, render: () => <ServiceCheckPage /> });
+        const { screen, scope } = await openMember({ environment, render: () => <ServiceCheckPage />, beforeRender: async serverId => {
+            const focused = await account.addHome({ name: 'Focused Home', serverUrl: 'https://other-checks.test',
+                serverIdentityId: 'srv_other_checks', accountId: 'other-account', currentAccount: true });
+            const { setActiveServer } = await import('@/sync/domains/server/serverRuntime');
+            await setActiveServer({ serverId: focused, scope: 'device' });
+            const { switchConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+            await switchConnectionToActiveServer();
+            expect(captureActiveServerAccountScopeLifetime()?.scope.serverId).toBe('srv_other_checks');
+            route.params = { automation: 'shared-receipt', trigger: DOWN, environment: environment.environment.id, serverId };
+        } });
         try {
             await vi.waitFor(() => expect(screen.getTextContent()).toContain(ENVIRONMENT_TITLE), SETTLES);
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('Maya Chen'), SETTLES);
             const text = screen.getTextContent();
             // Unnamed, it is told apart by the Environment it watches.
             expect(text).toContain(ENVIRONMENT_TITLE);
-            expect(environmentListReads()).toHaveLength(1);
+            expect(environmentListReads().map(request => request.serverId)).toEqual([scope.serverId]);
+            expect(account.home.requests.filter(request => request.path === '/v1/actions/action.invoke')
+                .map(request => request.serverId)).toEqual([scope.serverId]);
             expect(screen.findByTestId('services.check.failing')).not.toBeNull();
             expect(screen.findByTestId('services.check.history.receipt')).not.toBeNull();
             expect(screen.findByTestId('services.check.results')).not.toBeNull();
@@ -254,7 +281,9 @@ describe('A colleague’s check page', () => {
 });
 
 it('opens a colleague’s check through its Environment, and the reader’s own without one', () => {
-    const row = { automationId: 'a', triggerId: 't', environment: { id: 'env-production', title: null } };
+    const row = { automationId: 'a', triggerId: 't', scope: { serverId: 'srv_checks' }, environment: { id: 'env-production', title: null } };
     expect(serviceCheckRowHref({ ...row, kind: 'sharedCheck' } as never)).toContain('environment=env-production');
-    expect(serviceCheckRowHref({ ...row, kind: 'configuredCheck' } as never)).not.toContain('environment=');
+    const saved = serviceCheckRowHref({ ...row, kind: 'configuredCheck' } as never);
+    expect(saved).toContain('serverId=srv_checks');
+    expect(saved).not.toContain('environment=');
 });

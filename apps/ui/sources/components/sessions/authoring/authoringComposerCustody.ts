@@ -285,14 +285,25 @@ export function createWorkflowAuthoringComposerCustody(
                 if (record.hostDocument === document) return;
                 record.hostDocument = document;
                 const owner = record.owner;
-                if (owner === null || pluginJsonValuesEqual(projectPortableAuthoringDocument(owner.read().document), document)) return;
+                if (owner === null) return;
+                const current = owner.read().document;
+                const portable = projectPortableAuthoringDocument(current);
+                if (pluginJsonValuesEqual(portable, document)) return;
+
+                const currentIndexById = new Map(portable.attachments.map((attachment, index) => [attachment.instanceId, index]));
+                const composerAttachments = document.attachments.map(attachment => {
+                    const index = currentIndexById.get(attachment.instanceId);
+                    if (index === undefined || !pluginJsonValuesEqual(portable.attachments[index], attachment)) return attachment;
+                    return current.composerAttachments[index];
+                });
+
                 record.adoptingHostDocument = true;
                 try {
                     owner.replaceDocument({ text: document.text,
                         structuredInputMentions: composerStructuredMentionsFromReferences({
                             references: placePositionlessComposerReferences({ text: document.text, references: document.references }),
-                            existing: owner.read().document.structuredInputMentions,
-                        }), composerAttachments: document.attachments,
+                            existing: current.structuredInputMentions,
+                        }), composerAttachments,
                     });
                 } finally { record.adoptingHostDocument = false; }
             },

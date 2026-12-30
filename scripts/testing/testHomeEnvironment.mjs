@@ -87,11 +87,13 @@ function isolateTestExecutables(root) {
   const hostPath = String(process.env.PATH ?? '').split(delimiter).filter(Boolean);
   const tools = ['node', 'git', 'gh', 'op', 'sh', 'bash', 'env', 'ps', 'stat', 'date', 'sed', 'awk', 'grep',
     'cat', 'readlink', 'realpath', 'sleep', 'mktemp', 'mkdir', 'rmdir', 'mkfifo', 'rm', 'chmod', 'dirname', 'basename',
-    'head', 'tail', 'tr', 'cut', 'sort', 'uniq', 'find', 'xargs', 'wc', 'cp', 'mv', 'tar', 'gzip', 'which', 'id', 'uname', 'getent',
+    'head', 'tail', 'tr', 'cut', 'sort', 'uniq', 'find', 'xargs', 'wc', 'cp', 'mv', 'ln', 'od', 'tar', 'gzip', 'which', 'id', 'uname', 'getent',
     'nohup', 'true', 'flock', 'sha256sum', 'shasum', 'rg', 'stty', 'go', 'setfacl', 'pnpm', 'npm',
     'python3', 'ssh-keygen',
     // The real tmux suites are asked for by name; without the tool they would all skip.
-    ...(process.env.HAPPIER_CLI_TMUX_INTEGRATION === '1' ? ['tmux'] : [])];
+    ...(process.env.HAPPIER_CLI_TMUX_INTEGRATION === '1' ? ['tmux'] : []),
+    ...(process.platform === 'linux' && (process.env.HAPPIER_RUN_SESSION_HOST_GATE === '1'
+      || process.env.HAPPIER_LINUX_SCOPE_LIVE_TEST === '1') ? ['systemctl', 'systemd-run'] : [])];
   for (const name of tools) {
     const extensions = process.platform === 'win32' ? ['.exe', '.cmd', '.bat'] : [''];
     const executable = name === 'node' ? process.execPath : hostPath

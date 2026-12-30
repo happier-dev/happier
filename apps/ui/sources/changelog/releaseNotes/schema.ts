@@ -1,5 +1,7 @@
 import { z } from 'zod/mini';
 
+import { qualifyReleaseMediaKeys } from './releaseMediaKeys';
+
 import type {
     ReleaseNotesAssetIndex,
     ReleaseNotesManifest,
@@ -174,6 +176,7 @@ export function parseReleaseNotesManifest(raw: unknown): ReleaseNotesManifest | 
     if (!result.success) {
         return null;
     }
+    for (const release of result.data.releases) qualifyReleaseMediaKeys(release);
     return result.data as ReleaseNotesManifest;
 }
 

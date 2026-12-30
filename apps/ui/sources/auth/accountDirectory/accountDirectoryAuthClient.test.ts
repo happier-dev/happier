@@ -380,6 +380,52 @@ describe('accountDirectoryAuthClient', () => {
         expect(JSON.parse(String(entryRequest?.init?.body))).toMatchObject({ purpose: 'account_service' });
     });
 
+    it.each(['self', 'disabled'] as const)('uses the advertised OAuth return for signup with Home sign-in service %s', async (mode) => {
+        serveAuthEntry({
+            v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null,
+            signInService: { v: 1, mode },
+            actions: [
+                { kind: 'authenticate', methodId: 'github', origin: 'home', action: 'login', mode: 'keyless', presentation: { displayName: 'Provider' } },
+                { kind: 'authenticate', methodId: 'github', origin: 'home', action: 'provision', mode: 'keyed', presentation: { displayName: 'Provider' } },
+                { kind: 'authenticate', methodId: 'github', origin: 'home', action: 'provision', mode: 'keyless', presentation: { displayName: 'Provider' } },
+            ],
+        });
+        const discovered = await accountDirectoryAuthClient.discoverAuthenticationMethods({
+            endpointUrl: 'https://accounts.example.test',
+        });
+        if (discovered.kind !== 'supported_account_service') throw new Error('Expected the account service');
+        expect(discovered.authenticationActions.filter(({ action }) => action.id === 'provision').map(({ execution }) => execution))
+            .toEqual((mode === 'self' ? ['keyless'] : ['keyed', 'keyless']).map(executionMode => (
+                { kind: 'oauth', providerId: 'github', mode: executionMode }
+            )));
+    });
+
+    it('offers the Account Service certificate action and its automatic entry at the admitted mount', async () => {
+        network.routes.set('/directory/v1/features', () => json(accountServiceFeatures()));
+        network.routes.set('/directory/v1/auth/entry', () => json({
+            v: 1, state: 'ready', scope: { kind: 'home' },
+            actions: [{
+                kind: 'authenticate', methodId: 'mtls', action: 'login', mode: 'keyless', origin: 'home',
+                presentation: { displayName: 'Certificate' },
+            }],
+            autoRedirect: { methodId: 'mtls', action: 'login', mode: 'keyless' },
+        }));
+
+        const endpointUrl = 'https://accounts.example.test/directory';
+        const certificate = expect.objectContaining({
+            method: expect.objectContaining({ id: 'mtls' }),
+            execution: { kind: 'mtls' },
+        });
+        await expect(accountDirectoryAuthClient.discoverAuthenticationMethods({ endpointUrl })).resolves.toMatchObject({
+            kind: 'supported_account_service',
+            endpointUrl,
+            authenticationActions: [certificate],
+            automaticAuthenticationAction: certificate,
+        });
+        expect(network.calls.some(({ endpoint, path }) =>
+            endpoint + path.split('?')[0] === endpointUrl + '/v1/auth/entry')).toBe(true);
+    });
+
     it('offers email and password sign-in and creation on an account service, never attaching it to an existing Account', async () => {
         serveAuthEntry({
             v: 1,
@@ -536,7 +582,7 @@ describe('accountDirectoryAuthClient', () => {
         });
     });
 
-    it('projects structured OAuth methods over legacy configured flags and drops methods without a Directory execution', async () => {
+    it('projects structured OAuth and certificate methods over legacy configured flags', async () => {
         const features = accountServiceFeatures();
         serveFeatures(withCapabilities(features, {
             auth: {
@@ -568,7 +614,10 @@ describe('accountDirectoryAuthClient', () => {
             preferredProvisionProviderId: 'github',
         });
         if (discovered.kind !== 'supported_account_service') return;
-        expect(discovered.authenticationActions.map(({ method }) => method.id)).not.toContain('mtls');
+        expect(discovered.authenticationActions).toContainEqual(expect.objectContaining({
+            method: expect.objectContaining({ id: 'mtls' }),
+            execution: { kind: 'mtls' },
+        }));
     });
 
     it('uses the provenance-bounded legacy adapter when structured methods are absent', async () => {
@@ -631,7 +680,7 @@ describe('accountDirectoryAuthClient', () => {
         network.routes.set('/v1/auth/account-directory', () => json({ token: 'restricted-directory-token' }));
         network.routes.set('/v1/account-directory/me', (_endpoint, _path, init) => {
             expect(new Headers(init?.headers).get('authorization')).toBe('Bearer restricted-directory-token');
-            return json({ v: 1, accountId: 'encrypted-directory-account', encryptionMode: 'e2ee', displayName: null, avatar: null, linkedAuthenticationMethods: [] });
+            return json({ v: 1, accountId: 'encrypted-directory-account', encryptionMode: 'e2ee', displayName: 'é'.repeat(65), avatar: null, linkedAuthenticationMethods: [] });
         });
     }
 
@@ -667,6 +716,38 @@ describe('accountDirectoryAuthClient', () => {
         await expect(TokenStorage.getPendingAccountDirectoryAuth(target)).resolves.toBeNull();
         expect(storedDirectoryKeys()).toHaveLength(1);
         await expectRestartedDirectoryCustodyToOpen(target, new Uint8Array(32).fill(11), new Uint8Array(32).fill(71));
+    });
+
+    it('signs in with an existing key and keeps explicit generated-key signup available', async () => {
+        const { service } = directory;
+        serveDirectoryKeyChallenge();
+        const { authenticateSelectedAccountServiceWithGeneratedKey, authenticateSelectedAccountServiceWithKey } =
+            await import('./accountDirectoryKeyAuth');
+        const target = { endpoint: service.endpointUrl, serverIdentityId: service.serverIdentityId };
+        const authority = {
+            endpointUrl: service.endpointUrl, serverIdentityId: service.serverIdentityId,
+            canonicalServerUrl: service.canonicalServerUrl, capability: service.capability, snapshot: service.snapshot,
+        };
+        const requests: { requireExistingAccount?: boolean; proofSuite: string }[] = [];
+        network.routes.set('/v1/auth/account-directory', (_endpoint, _path, init) => {
+            const { requireExistingAccount, proofSuite } = JSON.parse(String(init?.body));
+            requests.push({ requireExistingAccount, proofSuite });
+            return json({ token: 'restricted-directory-token' });
+        });
+
+        const signedIn = await authenticateSelectedAccountServiceWithKey({
+            service: authority, secret: new Uint8Array(32).fill(11),
+        });
+        expect(signedIn.kind).toBe('authenticated');
+        const provisioned = await authenticateSelectedAccountServiceWithGeneratedKey({ service: authority });
+        expect(provisioned.kind).toBe('authenticated');
+        await expect(TokenStorage.accountDirectoryAuthCredentials.get(target))
+            .resolves.toEqual({ token: 'restricted-directory-token' });
+
+        expect(requests).toHaveLength(2);
+        expect(requests[0]).toMatchObject({ requireExistingAccount: true });
+        expect(requests[1]).toMatchObject({ proofSuite: 'ed25519' });
+        expect(requests[1]?.requireExistingAccount).toBeUndefined();
     });
 
     it('links a Home after recovery-key sign-in to a Plain Account Service', async () => {
@@ -825,11 +906,10 @@ describe('accountDirectoryAuthClient', () => {
         network.routes.set('/v1/auth/email/prelogin', () => json({ v: 1, kind: 'e2ee_password_unlock', kdf }));
         network.routes.set('/v1/auth/email/unlock', (_endpoint, _path, init) => {
             expect(JSON.parse(String(init?.body))).toEqual({
-                v: 1, email: 'person@example.test', authKey: encodePasswordCredentialFieldV1(authKey),
+                v: 1, email: 'person@example.test', authKey: encodePasswordCredentialFieldV1(authKey), credentialTarget: 'account_directory',
             });
-            return json({ envelope, expectedAccountId: accountId, challenge, ...(kind === 'rotated' ? { proofSuite: 'ml-dsa-65' } : {}) });
+            return json({ envelope, expectedAccountId: accountId, challenge, directoryChallenge: challenge, ...(kind === 'rotated' ? { proofSuite: 'ml-dsa-65' } : {}) });
         });
-        network.routes.set('/v1/auth/account-directory/challenge', () => json(challenge));
         network.routes.set('/v1/auth/account-directory', (_endpoint, _path, init) => {
             expect(JSON.parse(String(init?.body))).toMatchObject({
                 expectedAccountId: 'encrypted-account', challengeId: challenge.challengeId, requireExistingAccount: true,

@@ -201,7 +201,7 @@ function SourceRowProbe(props: {
     const state = useEntityDragSourceState(props.sourceRuntime, props.sourceId);
     const dests = useEntityDragDestinations(props.destRuntime, props.sourceId, props.destEnabled);
     props.states.set(props.sourceId, state);
-    props.destinations?.set(props.sourceId, dests);
+    props.destinations?.set(props.sourceId, dests ?? []);
     useRenderCommitCounter(props.counter);
     return null;
 }

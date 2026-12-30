@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import {
   mkdtemp,
@@ -15,6 +16,18 @@ import {
   createPlainSessionOwnerMetadataEnvelopeV1,
   type BrowserRecordingSessionV1,
 } from '@happier-dev/protocol';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import {
+  MachineStorageCategoryListResultV1Schema,
+  PileApplyResultV1Schema,
+  PileReviewV1Schema,
+} from '@happier-dev/protocol/storage/storageV1';
+import type { RpcHandlerContext, RpcHandlerMap } from '@/api/rpc/types';
+import { createActivityLog } from '@/daemon/guard/activityLog';
+import { createDaemonStorageRoutes, registerDaemonStorageRpcHandlers } from '@/rpc/handlers/storage';
+import { createStoragePolicyFixture } from '@/storage/storagePolicy.testkit';
+import { createProcessCustodyFixture } from '@/testkit/processCustodyFixture';
+import { createBrowserRecordingDaemonService } from '../browser/recording/service';
 import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -56,25 +69,30 @@ async function withMemberSessionFixture(
       artifactPath: string;
       sessionId: string;
       channels: string[][];
+      attachmentIds: string[];
       host: ReturnType<typeof createRecordingSessionMediaHost>;
       context(actorAccountId: string): RecordingOperationContext;
     }>,
   ) => Promise<void>,
+  storage: 'home' | 'machine_only' = 'home',
+  failFirstMemberDelete = false,
 ) {
   const root = await mkdtemp(join(tmpdir(), 'recording-member-workspace-'));
   const daemonTemp = await mkdtemp(join(tmpdir(), 'recording-daemon-capture-'));
-  const sessionId = 'member-recording-session';
+  const sessionId = `member-recording-session-${randomUUID()}`;
   const metadata = createTestMetadata({ path: root, machineId: 'machine' });
   const session = {
     ...createSessionNotificationContextFixture(sessionId),
     encryptionMode: 'plain',
     metadataLayoutVersion: 1,
+    ...(storage === 'machine_only' ? { currentStorageState: storage } : {}),
     metadata: JSON.stringify({ v: 1 }),
     ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1({
       v: 1,
       workspace: metadata,
     }),
   };
+  const attachmentIds: string[] = [];
   const server = createServer((request, response) => {
     response.setHeader('Content-Type', 'application/json');
     if (request.url?.startsWith('/v2/sessions/')) {
@@ -84,6 +102,20 @@ async function withMemberSessionFixture(
       ) {
         response.statusCode = 404;
         response.end(JSON.stringify({ error: 'Session not found' }));
+        return;
+      }
+      if (request.method === 'POST' && request.url === `/v2/sessions/${sessionId}/messages`) {
+        const localId = request.headers['idempotency-key'];
+        if (typeof localId !== 'string') {
+          response.statusCode = 400;
+          response.end(JSON.stringify({ error: 'Missing attachment id' }));
+          return;
+        }
+        request.resume();
+        request.once('end', () => {
+          attachmentIds.push(localId);
+          response.end(JSON.stringify({ didWrite: true, message: { id: 'media-message', localId, seq: 1, createdAt: 1 } }));
+        });
         return;
       }
       response.end(JSON.stringify({ session }));
@@ -145,13 +177,14 @@ async function withMemberSessionFixture(
       ({ enabled: true, memberProvisioning: 'linuxUsersV1' }) as never,
   });
   const channels: string[][] = [];
+  let memberDeleteFailurePending = failFirstMemberDelete;
   const host = createRecordingSessionMediaHost({
     credentials: { token: 'owner-token', encryption: null },
     serverHttpBaseUrl: serverBaseUrl,
     machineId: 'machine',
     currentMachineHost: metadata.host,
     currentMachineHomeDir: metadata.homeDir,
-    mutationCustody: { stageTranscriptMessage: async () => {} },
+    mutationCustody: { stageTranscriptMessage: async () => { throw new Error('Requester attachment used installed Account custody'); } },
     sessionAccounts,
     title: 'Browser recording',
     resolveMediaPlacement: (context, workingDirectory) =>
@@ -182,7 +215,13 @@ async function withMemberSessionFixture(
           return {
             ...channel,
             request: async (request: unknown) => {
-              requests.push(String((request as { kind?: unknown }).kind));
+              const effect = request as { kind?: unknown; actionId?: unknown };
+              requests.push(String(effect.kind));
+              // Simulate the native member filesystem refusing the first removal.
+              if (memberDeleteFailurePending && effect.kind === 'action' && effect.actionId === 'daemon.filesystem.delete') {
+                memberDeleteFailurePending = false;
+                return { success: false };
+              }
               return await channel.request(request);
             },
           };
@@ -198,6 +237,7 @@ async function withMemberSessionFixture(
         artifactPath,
         sessionId,
         channels,
+        attachmentIds,
         host,
         context: (actorAccountId) =>
           ({
@@ -225,7 +265,7 @@ async function withMemberSessionFixture(
 
 function writerFor(
   fixture: Parameters<Parameters<typeof withMemberSessionFixture>[0]>[0],
-  attach: boolean,
+  attach: boolean | 'transcript',
 ) {
   return createBrowserRecordingSessionMediaWriter({
     workingDirectory: tmpdir(),
@@ -237,7 +277,8 @@ function writerFor(
     admitSave: (target, context) => fixture.host.admitSave(target, context),
     resolveWorkingDirectory: (target, context) =>
       fixture.host.resolveWorkingDirectory(target, context),
-    ...(attach ? { commitAttachment: async () => {} } : {}),
+    ...(attach === 'transcript' ? { commitAttachment: fixture.host.commitAttachment }
+      : attach ? { commitAttachment: async () => {} } : {}),
   });
 }
 
@@ -338,6 +379,138 @@ it('saves a Separate-users guest recording into its own Session as the guest, an
     expect(await findVideo(fixture.root)).toBeUndefined();
     await draft.release();
   });
+});
+
+it.each(['machine_only', 'home'] as const)('reports whether the saved file could attach in a %s Session', async (storage) => {
+  await withMemberSessionFixture(async (fixture) => {
+    const writer = writerFor(fixture, 'transcript');
+    const admitted = await writer.admitRecording!({ recording, context: fixture.context('member') });
+    if (!admitted.ok) throw new Error(admitted.reason.code);
+    try {
+      const result = await writer.persistRecording({
+        recording, artifact: artifact(fixture.artifactPath), captureStopped: true, context: admitted.context,
+      }).catch((error: unknown) => error);
+
+      expect(await readFile((await findVideo(fixture.root))!)).toEqual(webm);
+      if (storage === 'machine_only') {
+        expect(fixture.attachmentIds).toEqual([]);
+        expect(result).toMatchObject({ saveFailure: 'transcript_attach_failed' });
+      } else {
+        expect(fixture.attachmentIds).toEqual(['recording-message']);
+        expect(result).toMatchObject({ refKind: 'sessionMedia', mediaKind: 'video' });
+      }
+    } finally {
+      await admitted.release();
+    }
+  }, storage);
+});
+
+it('lets Machine Manage retry discarding a failed member draft through its own filesystem channel', async () => {
+  await import('@/storage/storageService');
+  const disposeNative = await createProcessCustodyFixture();
+  try {
+    await withMemberSessionFixture(async (fixture) => {
+      const recorder = createBrowserRecordingDaemonService({
+        captureAdapters: [{
+          captureKind: 'streamFrameCapture',
+          start: async () => ({ status: 'started' }),
+          stop: async () => artifact(fixture.artifactPath),
+          discard: async () => {},
+        }],
+        mediaWriter: writerFor(fixture, 'transcript'),
+      });
+      const { serverId, machineId, installationId } = attribution;
+      const target = { serverId, machineId, installationId, custodianAccountId: 'owner' };
+      const storageDir = join(fixture.root, 'storage');
+      const activityLog = await createActivityLog({
+        activeServerDir: storageDir,
+        resourceSummary: { reportAutomaticAction() {} },
+      });
+      const routes = createDaemonStorageRoutes({
+        target: () => target,
+        readOwnSessionIds: () => new Set(),
+        deps: async () => ({
+          resourcesPolicy: await createStoragePolicyFixture(),
+          ...target,
+          homeDir: storageDir,
+          activityLog,
+          catalog: {
+            happyHomeDir: storageDir,
+            activeServerDir: storageDir,
+            tempRoot: join(fixture.root, 'tmp'),
+            readProjects: () => ({ status: 'ready', projects: [] }),
+            readInUsePaths: () => ({ reliable: true, paths: [] }),
+            readRecordings: async () => recorder.listStorageRecordings(),
+            recordingRuntime: recorder,
+          },
+          readVolumes: () => [{
+            id: 'fixture', label: 'Fixture', mount: fixture.root, totalBytes: 100_000, availableBytes: 50_000,
+          }],
+        }),
+      });
+      const handlers: RpcHandlerMap = new Map();
+      registerDaemonStorageRpcHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, routes);
+      const manager: RpcHandlerContext = {
+        signal: new AbortController().signal,
+        callerAuthority: 'present_user',
+        machineAdmission: { ...target, actorAccountId: 'owner', role: 'manage', encryptionMode: 'plain' },
+      };
+      const list = async () => MachineStorageCategoryListResultV1Schema.parse(
+        await handlers.get(RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST)!({ machineId, categoryId: 'recordings' }, manager),
+      ).items;
+      const discard = async (itemId: string, path: string) => {
+        const review = PileReviewV1Schema.parse(await handlers.get(RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK)!({
+          machineId, refs: [{ itemId, path }],
+        }, manager));
+        expect(review.items).toHaveLength(1);
+        return PileApplyResultV1Schema.parse(await handlers.get(RPC_METHODS.DAEMON_STORAGE_DELETE_NOW)!({
+          machineId, items: review.items.map(({ ref, expect }) => ({ ref, expect })),
+        }, manager)).outcomes;
+      };
+      try {
+        expect(await recorder.startRecording({
+          recordingId: 'failed-recording', browserRecordingEnabled: true,
+          browserSessionId: 'browser', viewId: 'view', profileId: 'profile', targetKind: 'streamedBrowser',
+          adapterKind: 'streamedBrowserSurface', renderEngineKind: 'streamedSurface', captureKind: 'streamFrameCapture',
+          captureSource: { kind: 'machineLiveStream', streamFamily: 'browser.streamed', sourceId: 'stream', targetMachineId: machineId },
+          fidelity: 'streamFrame', navigationGeneration: 1, mimeType: 'video/webm', retentionClass: 'preSend',
+          recordingCapabilities: {
+            enabled: true, attachmentsEnabled: true, available: true, supportedCaptureKinds: ['streamFrameCapture'],
+            supportedMimeTypes: ['video/webm'], supportedAdapterKinds: ['streamedBrowserSurface'], maxFps: 12,
+            audioSupported: false, cursorOverlaySupported: false, actionTimelineChaptersSupported: false,
+            supportedRetentionClasses: ['preSend'], disabledReasons: [], policyDeniedReasons: [],
+          },
+        }, fixture.context('member'))).toMatchObject({ status: 'started' });
+        const stopped = await recorder.stopRecording({ recordingId: 'failed-recording' });
+        expect(stopped).toMatchObject({ status: 'failed', saveFailure: 'transcript_attach_failed' });
+        expect(stopped).not.toHaveProperty('recording.mediaRef');
+        const path = await findVideo(fixture.root);
+        if (!path) throw new Error('Expected the failed attachment workspace draft');
+        const storageService = await routes.getService(target);
+        await storageService.refresh();
+        const [item] = await list();
+        expect(item).toMatchObject({ path, collectable: true });
+
+        const failed = await discard(item.itemId, path);
+        expect(fixture.channels.at(-1)).toEqual(['action']);
+        expect(failed).toMatchObject([{ itemId: item.itemId, status: 'failed', reason: { code: 'operation_failed' } }]);
+        await expect(readFile(path)).resolves.toEqual(webm);
+        await storageService.refresh();
+        expect(await list()).toMatchObject([{ itemId: item.itemId, path, collectable: true }]);
+
+        expect(await discard(item.itemId, path)).toMatchObject([{ itemId: item.itemId, status: 'deleted' }]);
+        expect(fixture.channels.slice(-2)).toEqual([['action'], ['action']]);
+        await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' });
+        await storageService.refresh();
+        expect(await list()).toEqual([]);
+      } finally {
+        routes.dispose();
+        await recorder.dispose();
+      }
+    }, 'machine_only', true);
+  } finally {
+    await disposeNative();
+  }
 });
 
 it('refuses another Account’s save before any capture or member operation', async () => {

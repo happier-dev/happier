@@ -4,6 +4,7 @@ import type { PlansConfigV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { storageSql } from '@/storage/storageSql';
+import { backupVaultLapseKeyNamespace } from '@/app/backupVault/lapseWindow';
 import { resumeParkedHomeMonitorsInTx } from '@/app/workers/homeMonitorWake';
 import {
     BACKUP_VAULT_TIER_IDS, resolveBackupVaultTierByProductId, type BackupVaultConfig,
@@ -102,6 +103,8 @@ const VerifiedBackupVaultSchema = z.object({
     subscriptionId: z.optional(z.string()),
     tierId: z.enum(BACKUP_VAULT_TIER_IDS),
     storageBytes: z.int().check(z.positive()),
+    renews: z.optional(z.boolean()),
+    endsAt: z.optional(z.nullable(z.int())),
 });
 export type AccountBackupVaultReadback = z.infer<typeof VerifiedBackupVaultSchema>;
 
@@ -115,9 +118,10 @@ export async function hasVerifiedBackupVaultInTx(tx: Tx, accountId: string): Pro
 
 type ReadbackReader = Pick<Tx, 'account' | 'simpleCache'>;
 
-/** Only positive, previously verified Vault readbacks have a key in this range. */
-export function readKnownBackupVaultAccountIds(db: ReadbackReader, pageSize: number): AsyncGenerator<string> {
-    return readReadbackAccountIds(db, backupVaultCacheNamespace, pageSize);
+export async function* readKnownBackupVaultAccountIds(db: ReadbackReader, pageSize: number): AsyncGenerator<string> {
+    yield* readReadbackAccountIds(db, backupVaultCacheNamespace, pageSize);
+    // Lapse records belong to attached Vaults and survive removal of the verified readback.
+    yield* readReadbackAccountIds(db, backupVaultLapseKeyNamespace, pageSize);
 }
 
 /** People who pay for Always-On extras. Nothing at Polar says when the plan or Team seat that carries them ends. */
@@ -139,7 +143,7 @@ async function* readReadbackAccountIds(
             take: pageSize,
         });
         if (rows.length === 0) return;
-        // A billing readback may outlive Account erasure. Only reconcile Accounts that still exist.
+        // A cache record may outlive Account erasure. Only reconcile Accounts that still exist.
         const candidateAccountIds = [...new Set(rows.map(({ key }) => key.slice(prefix.length)))];
         for (const chunk of portableQueryChunks({ values: candidateAccountIds, bindingsPerValue: 1 })) {
             const accounts = await db.account.findMany({

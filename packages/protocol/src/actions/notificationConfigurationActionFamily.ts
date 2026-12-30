@@ -14,11 +14,13 @@ export { NOTIFICATION_CONFIGURATION_ACTION_IDS, isNotificationConfigurationActio
 
 const ChannelIdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 const WebhookUrlSchema = lazyZodSchema(() => z.pipe(z.string().check(z.trim()), WebhookNotificationChannelV1Schema.shape.url));
-const TopicsPatchSchema = lazyZodSchema(() => z.strictObject({
-  ready: z.optional(z.boolean()), permissionRequest: z.optional(z.boolean()), userActionRequest: z.optional(z.boolean()),
-  connectedServiceAccountSwitch: z.optional(z.boolean()), connectedServiceQuotaBlocked: z.optional(z.boolean()),
-  connectedServiceQuotaRecovered: z.optional(z.boolean()),
-}).check(z.refine(value => Object.values(value).some(field => field !== undefined))));
+const WebhookTopicsSchema = lazyZodSchema(() => z.strictObject({
+  ready: z.boolean(), permissionRequest: z.boolean(), userActionRequest: z.boolean(),
+  connectedServiceAccountSwitch: z.boolean(), connectedServiceQuotaBlocked: z.boolean(),
+  connectedServiceQuotaRecovered: z.boolean(),
+}));
+const TopicsPatchSchema = lazyZodSchema(() => z.strictObject(z.partial(WebhookTopicsSchema).shape)
+  .check(z.refine(value => Object.values(value).some(field => field !== undefined))));
 const ChannelPatchSchema = lazyZodSchema(() => z.strictObject({
   enabled: z.optional(z.boolean()), topics: z.optional(TopicsPatchSchema),
   readyIncludeMessageText: z.optional(z.boolean()), requestIncludeMessageText: z.optional(z.boolean()),
@@ -86,7 +88,7 @@ export const NotificationConfigurationActionOutputSchemas = {
   [SAVED_HEALTH_ALERT_TEST_ACTION_ID]: SavedHealthAlertTestResultSchema,
   'notifications.webhooks.list': z.strictObject({ items: z.array(z.strictObject({
     channelId: ChannelIdSchema, url: WebhookUrlSchema, enabled: z.boolean(), signingSecretConfigured: z.boolean(),
-    topics: z.strictObject({ ready: z.boolean(), permissionRequest: z.boolean(), userActionRequest: z.boolean() }),
+    topics: WebhookTopicsSchema,
     readyIncludeMessageText: z.boolean(), requestIncludeMessageText: z.boolean(),
   })) }),
   'notifications.webhooks.add': MutationOutputSchema,
@@ -185,6 +187,8 @@ function createNotificationConfigurationActionSpecs() {
     && id !== 'notifications.push.permission.read',
   requiredAuthority: 'account_automation', executionPlacement: id === SAVED_HEALTH_ALERT_TEST_ACTION_ID ? 'machine'
     : id === WEBHOOK_NOTIFICATION_TEST_ACTION_ID || isAccountNotificationConfigurationActionId(id) ? 'account' : 'client', placements: [],
+  // Its controller reviews and sends it; the App has neither the saved destination nor the sender.
+  ...(id === SAVED_HEALTH_ALERT_TEST_ACTION_ID ? { originalExecution: { daemonIngressSurfaces: ['ui' as const] } } : {}),
   ...(isAccountNotificationConfigurationActionId(id) ? { requesterAccountContentDemandForInput: () => true } : {}),
   bindings: { mcpToolName: id.replace(/[.]/g, '_').replace('signingSecret', 'signing_secret'),
     voiceClientToolName: id.replace(/[.]/g, '_').replace('signingSecret', 'signing_secret') },

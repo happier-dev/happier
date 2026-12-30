@@ -80,6 +80,9 @@ export function CaptureWindowNote(props: Readonly<{
     const draftPrimary = offline || props.target?.kind === 'newSession';
     const noTarget = props.target === null;
     const targetDisabled = noTarget || Boolean(props.target?.disabledReason);
+    const sendDraftLabel = props.sendIncludesDraftText && !draftPrimary && !props.busy && !targetDisabled
+        ? t('screenCapture.window.sendIncludesDraftText')
+        : undefined;
     const chipText = resolveAgentInputActionChipTextStyle(theme);
     const panel = React.useMemo(() => resolveAgentInputPanelStyle(theme), [theme]);
     const shortcuts = useSettingsValues([
@@ -176,11 +179,11 @@ export function CaptureWindowNote(props: Readonly<{
                     size="small"
                     capsuleHeight={ACTION_HEIGHT}
                     display={draftPrimary ? 'secondary' : 'default'}
-                    title={t('screenCapture.window.send')}
+                    title={sendDraftLabel ?? t('screenCapture.window.send')}
                     trailing={!draftPrimary && sendKey ? <KeyboardCommandHint commandId="composer.sendImmediate" tone="onFill" /> : undefined}
                     disabled={props.busy || targetDisabled || draftPrimary}
                     accessibilityHint={disabledReason ?? (offline ? t('screenCapture.window.unreachable', { machine: props.unreachable!.machineName })
-                        : props.target?.kind === 'newSession' ? t('transcript.selection.sendTo.newSessionSubtitle') : undefined)}
+                        : props.target?.kind === 'newSession' ? t('transcript.selection.sendTo.newSessionSubtitle') : sendDraftLabel)}
                     onPress={props.onSend}
                     testID="capture-window-send"
                 />

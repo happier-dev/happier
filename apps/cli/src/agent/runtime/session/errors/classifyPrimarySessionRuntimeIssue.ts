@@ -11,6 +11,7 @@ import type {
 } from '@happier-dev/protocol';
 import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { readConnectedServiceLimitCategoryV1 } from '@happier-dev/protocol/connect/connected-service-limit-category';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { ProviderBrokerAdmissionFailureCodeV1Schema, type ProviderBrokerAdmissionFailureCodeV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { createProviderErrorV1, ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
@@ -22,7 +23,7 @@ import { readConnectedServiceRuntimeFailureFromDiagnostic } from '@/daemon/conne
 import { decideConnectedServiceRecovery } from '@/daemon/connectedServices/runtimeAuth/ConnectedServiceRecoveryPolicy';
 import type { ConnectedServiceRuntimeFailureClassification } from '@/daemon/connectedServices/runtimeAuth/types';
 import { hasConnectedServiceRuntimeAuthRecoveryContext } from './connectedServiceRuntimeAuthRecoveryContext';
-import { presentNativeSessionSignInPreview, presentSessionTeamCredentialRefusalPreview, presentSessionRuntimeIssueSourcePreview, SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE } from './sessionRuntimeIssuePreview';
+import { presentNativeSessionSignInPreview, presentSessionTeamCredentialRefusalPreview, presentSessionRuntimeIssueSourcePreview, readSessionSpendLimitPreview, SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE } from './sessionRuntimeIssuePreview';
 import { resolveAgentDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
 import { AGENT_CLI_MISSING_PREVIEW } from '@/packagedRuntime/managedTools/agentCliNotFoundError';
 import { inspectOwnErrorCodeDataProperty } from '@/agent/runtime/session/process/agentRuntimeBridgeError';
@@ -412,9 +413,10 @@ function readRecord(value: unknown): Readonly<Record<string, unknown>> | null {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value) ? value as Readonly<Record<string, unknown>> : null;
 }
 
-function buildUsageLimitDetailsFromRuntimeAuthClassification(
+export function buildUsageLimitDetailsFromRuntimeAuthClassification(
   classification: Readonly<Record<string, unknown>> | null,
   measured: SessionRuntimeUsageLimitDetailsV1 | null,
+  failureCause?: SessionRuntimeIssueV1['failureCause'],
 ): SessionRuntimeUsageLimitDetailsV1 | null {
   if (!classification) return null;
   const kind = normalizeNonEmptyString(classification.kind);
@@ -442,7 +444,8 @@ function buildUsageLimitDetailsFromRuntimeAuthClassification(
   const actionKind = normalizeNonEmptyString(action?.kind);
   const actionUrl = actionKind === 'open_url' ? normalizeUrl(action?.url) : null;
   const actionLabelKey = normalizeNonEmptyString(action?.labelKey);
-  const requiresManualIntervention = measured?.recoveryDecision === 'manual_intervention';
+  const requiresManualIntervention = measured?.recoveryDecision === 'manual_intervention'
+    || (kind === 'usage_limit' && failureCause?.providerErrorCode === 'billing_error');
   return {
     v: 1,
     resetAtMs: requiresManualIntervention ? null : normalizeNonNegativeInteger(classification.resetsAtMs),
@@ -748,6 +751,7 @@ export function classifyPrimarySessionRuntimeIssue(
     || sessionPreparationFailureCode === 'agent_isolation_unavailable'
     || sessionPreparationFailureCode === 'agent_cli_not_runnable'
     || sessionPreparationFailureCode === 'mcp_catalog_unavailable'
+    || sessionPreparationFailureCode === 'project_account_rows_unavailable'
     ? 'dependency_failure' as const
     : teamCredentialReason || brokerStartupCode
     ? 'team_credential' as const
@@ -770,7 +774,7 @@ export function classifyPrimarySessionRuntimeIssue(
   const declaredUsageLimit = declaredSource || source === 'usage_limit'
     ? SessionRuntimeUsageLimitDetailsV1Schema.safeParse(readRecord(readRecord(input.error)?.details)?.usageLimit).data ?? null
     : null;
-  const usageLimit = buildUsageLimitDetailsFromRuntimeAuthClassification(runtimeAuthClassification, declaredUsageLimit)
+  const usageLimit = buildUsageLimitDetailsFromRuntimeAuthClassification(runtimeAuthClassification, declaredUsageLimit, failureCause.data)
     ?? declaredUsageLimit
     ?? (source === 'usage_limit'
       ? buildUsageLimitDetailsFromProviderFailure(input.error, occurredAt, failureCause.data?.resetAtMs) : null);
@@ -784,6 +788,8 @@ export function classifyPrimarySessionRuntimeIssue(
     : catalogUnavailable ? DAEMON_PLUGIN_TOOL_CATALOG_UNAVAILABLE_CODE
     : metadataPrivacyUpgradeRequired ? 'metadata_privacy_upgrade_required'
     : reLinkRequired ? PAIRING_CONTENT_RELINK_REQUIRED
+    : teamCredential?.reasonCode === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
+    ? teamCredential.reasonCode
     : promptPreparationCode ?? startupFailureCode ?? sessionPreparationFailureCode ?? requesterRefusalCode ?? providerFailure?.code ?? (temporaryThrottle && !runtimeAuthClassification ? 'provider_temporary_throttle'
       : source === 'agent_session_error' || source === 'agent_status_error'
         || (source === 'auth_error' && diagnosticAuthenticationFailure)
@@ -821,6 +827,7 @@ export function classifyPrimarySessionRuntimeIssue(
       ?? nativeAuthPreview
       ?? (providerFailure ? presentProviderCliRefusal(providerFailure).slice(0, 2).join(' ') : null)
       ?? buildSafeModelNotFoundPreview(input.error)
+      ?? readSessionSpendLimitPreview(source, failureCause.data)
       ?? (temporaryThrottle ? 'Provider is temporarily limiting requests'
         : failureCause.success && (failureCause.data.httpStatus === 402 || failureCause.data.httpStatus === 429)
           ? presentSessionRuntimeIssueSourcePreview(source, failureCause.data)

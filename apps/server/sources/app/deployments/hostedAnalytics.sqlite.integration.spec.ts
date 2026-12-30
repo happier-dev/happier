@@ -1,4 +1,7 @@
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
+import { hostedAnalyticsInFlightPrefix, hostedAnalyticsPartition, hostedAnalyticsQuiescencePrefix } from './hostedAnalyticsPartitionReads';
 import { createHash, randomUUID } from 'node:crypto';
 import { runInNewContext } from 'node:vm';
 import cors from '@fastify/cors';
@@ -6,7 +9,7 @@ import { io as connectSocket } from 'socket.io-client';
 import tweetnacl from 'tweetnacl';
 import { request as httpRequest } from 'node:http';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { DeploymentEnvironmentListHttpResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { ArtifactHttpLockedListItemV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import {
@@ -15,33 +18,48 @@ import {
 } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { computeDeploymentTransitionRequestDigestV1, signMachineInstallationProof, type DeploymentTransitionInputV1 } from '@happier-dev/protocol';
+import { computeDeploymentTransitionRequestDigestV1, DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, DEPLOYMENT_VERSION_PAUSE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1,
+    signMachineInstallationProof, type DeploymentTransitionInputV1 } from '@happier-dev/protocol';
+import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import { decideDeploymentVersionV1, DeploymentVersionListResultV1Schema, DeploymentVersionServingV1Schema, DeploymentVersionTestV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { db } from '@/storage/db';
+import { projectDeploymentVersionReadRow } from '../../../../ui/sources/components/projects/deployments/versions/deploymentVersionReadRow';
 import { ANALYTICS_INGEST_LIMITS_V1 as limits } from '@happier-dev/plugins-telemetry/analytics';
 import { inTx } from '@/storage/inTx';
-import { createProjectSourceInTx, updateProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
+import { createProjectSourceInTx, deleteProjectSourceInTx, updateProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
-import { captureSqliteTransactionModes } from '@/testkit/observeSqliteRequests';
+import { captureSqliteTransactionModes, observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { registerHostedAnalyticsRoutes } from '@/app/api/routes/deployments/hostedAnalyticsRoutes';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { startSocket } from '@/app/api/socket';
+import { registerTeamMemberRoutes } from '@/app/teams/memberships/registerTeamMemberRoutes';
 import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
 
 import { createHostedAnalyticsService, finishPendingHostedAnalyticsEnvironmentErasures } from './hostedAnalyticsService';
 import { createDeploymentAcceptedExecution, deploymentAcceptedExecutionColumns } from './deploymentAcceptedExecution';
 import { deleteDeploymentEnvironmentInTx } from './deploymentDispositionService';
 import { createHostedDeploymentStoredContentInTx } from './deploymentStoredContent';
+
+// Exercise the real alert policy and payload while replacing the external Expo boundary.
+type ExpoTestMessage = { to: string; body?: string; data?: Record<string, unknown> };
+const sendCountedNoticePush = vi.hoisted(() => vi.fn(async (messages: ExpoTestMessage[]) => messages.map(() => ({ status: 'ok' }))));
+vi.mock('expo-server-sdk', () => ({ Expo: class {
+    static isExpoPushToken() { return true; }
+    chunkPushNotifications(messages: ExpoTestMessage[]) { return [messages]; }
+    async sendPushNotificationsAsync(messages: ExpoTestMessage[]) { return await sendCountedNoticePush(messages); }
+} }));
 
 const serverId = `srv_${'a'.repeat(32)}`;
 const endpoint = '/v1/hosted/analytics/events';
@@ -99,7 +117,28 @@ async function fixture(verified = true, existingOwnerId?: string) {
 }
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
-type Row = { partition: string; id: string; actor_id: string; name: string; at: number };
+type Row = { partition: string; id: string; actor_id: string; name: string; at: number; version_context?: string; insertedAtNs?: number };
+async function prepareAnalyticsMove(f: Fixture, accountId: string, teamId: string) {
+    // Prepare the successor's Environment custody before invoking the ordinary Source Move.
+    const content = await inTx(tx => createHostedDeploymentStoredContentInTx(tx, accountId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, {
+        name: 'Retained analytics', retainPreviousDeployments: 1, definition: { kind: 'repository', ref: 'main' }, bindings: [],
+    }, 'Retained analytics'));
+    const machine = await db.machine.create({ data: {
+        id: randomUUID(), accountId: accountId, installationId: randomUUID(),
+        installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+        metadata: encodePlainMachineStoredContent({ host: 'Retained analytics', platform: 'linux', happyCliVersion: 'test',
+            homeDir: '/home/retainer', happyHomeDir: '/home/retainer/.happier' }),
+        dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+    } });
+    await db.artifactGrant.create({ data: { artifactId: content.contentArtifactId, principalKind: 'team',
+        teamId: teamId, accessLevel: 'admin', createdByAccountId: accountId } });
+    await db.machineGrant.create({ data: { machineId: machine.id, principalKind: 'team',
+        teamId: teamId, accessLevel: 'admin', createdByAccountId: accountId } });
+    await db.deploymentEnvironment.update({ where: { id: f.environmentId }, data: {
+        ...content, createdByAccountId: accountId, controllerMachineId: machine.id, referencedSavedSecretRevisions: [],
+    } });
+}
+
 describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP boundary', () => {
     let harness: LightSqliteHarness;
     let app: ReturnType<typeof createAuthenticatedTestApp>;
@@ -109,19 +148,22 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
     let rejectInsertAfter: number | undefined;
     let insertExceptionCode: string;
     let quiescenceQueries: number;
+    let processLookups: string[][];
     let loseInsertResponse: boolean;
     let queryLogUnavailable: boolean;
     let failClear: boolean;
     let onClear: ((signal: AbortSignal) => Response) | undefined;
     let terminalInsertIds: Set<string>;
     let clickhouseNowSeconds: number;
+    let clickhouseInsertOrder: number;
     let runningInsertIds: Set<string>;
     let lastInsertId: string;
     let onReadExisting: (() => Promise<void>) | undefined;
     let ttlSql: string[];
     let insightsReads: string[][];
     let onInsert: (() => Promise<void>) | undefined;
-    let onAnalyticsRead: ((signal: AbortSignal) => Promise<Response>) | undefined;
+    let onInsertStored: (() => Promise<void>) | undefined;
+    let onAnalyticsRead: ((signal: AbortSignal, request: URL) => Promise<Response>) | undefined;
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'hosted-analytics-', initAuth: true, initEncrypt: true, initFiles: false });
@@ -134,18 +176,21 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         rejectInsertAfter = undefined;
         insertExceptionCode = '469';
         quiescenceQueries = 0;
+        processLookups = [];
         loseInsertResponse = false;
         queryLogUnavailable = false;
         failClear = false;
         onClear = undefined;
         terminalInsertIds = new Set();
         clickhouseNowSeconds = Math.floor(Date.now() / 1000);
+        clickhouseInsertOrder = 0;
         runningInsertIds = new Set();
         lastInsertId = '';
         onReadExisting = undefined;
         ttlSql = [];
         insightsReads = [];
         onInsert = undefined;
+        onInsertStored = undefined;
         onAnalyticsRead = undefined;
         function parseClickHouseStringArrayParam(raw: string | null): string[] {
             const text = (raw ?? '[]').trim();
@@ -190,12 +235,16 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         vi.stubGlobal('fetch', async (input: URL, init: RequestInit) => {
             const sql = String(input.searchParams.get('query') ?? init.body).trim();
             const partition = input.searchParams.get('param_partition');
+            if (sql.startsWith('SELECT toString(toUnixTimestamp64Nano(now64(9))) AS beforeNs')) {
+                return new Response(JSON.stringify({ beforeNs: String(++clickhouseInsertOrder) }));
+            }
             if (sql.startsWith('CREATE TABLE') || sql.startsWith('ALTER TABLE') && !sql.includes('DELETE WHERE')) {
                 if (sql.startsWith('ALTER TABLE') && sql.includes('MODIFY TTL')) ttlSql.push(sql);
                 return new Response();
             }
             if (sql.startsWith('INSERT INTO')) {
                 expect(input.searchParams.get('max_execution_time')).toBe('30');
+                const insertedAtNs = ++clickhouseInsertOrder;
                 lastInsertId = input.searchParams.get('query_id') ?? '';
                 expect(lastInsertId).toMatch(/^[a-f0-9-]{36}$/u);
                 expect(init.signal).toBeDefined();
@@ -212,8 +261,10 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 for (const row of batch) {
                     expect(row.partition).toBe(partition);
                     const key = JSON.stringify([row.partition, row.id]);
-                    if (!rows.has(key)) rows.set(key, row);
+                    if (!rows.has(key)) rows.set(key, { ...row, insertedAtNs });
                 }
+                await onInsertStored?.();
+                if (loseInsertResponse) throw new Error('connection lost after ClickHouse stored the batch');
                 if (rejectInsertAfter !== undefined) {
                     // ClickHouse 25.8 may report written_rows even for a rejected block.
                     return new Response(`Code: ${insertExceptionCode}. DB::Exception:`, { status: 500, headers: {
@@ -221,7 +272,6 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                         'X-ClickHouse-Summary': JSON.stringify({ written_rows: String(submitted.length) }),
                     } });
                 }
-                if (loseInsertResponse) throw new Error('connection lost after ClickHouse stored the batch');
                 return new Response('', { headers: { 'X-ClickHouse-Summary': JSON.stringify({ written_rows: batch.length }) } });
             }
             if (sql.includes('FROM system.query_log')) {
@@ -234,6 +284,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             if (sql.includes('FROM system.processes')) {
                 quiescenceQueries++;
                 const queryIds = parseClickHouseStringArrayParam(input.searchParams.get('param_queryIds'));
+                processLookups.push(queryIds);
                 return new Response(JSON.stringify({
                     observedAt: clickhouseNowSeconds, runningIds: queryIds.filter(id => runningInsertIds.has(id)),
                 }));
@@ -242,7 +293,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 expect(sql).toContain('FINAL');
                 const partitions = parseClickHouseStringArrayParam(input.searchParams.get('param_partitions'));
                 insightsReads.push(partitions);
-                if (onAnalyticsRead && init.signal) return onAnalyticsRead(init.signal);
+                if (onAnalyticsRead && init.signal) return onAnalyticsRead(init.signal, input);
                 const since = Number(input.searchParams.get('param_since'));
                 const until = Number(input.searchParams.get('param_until'));
                 const pageview = /countIf\(name = '([^']+)'\) AS pageviews/u.exec(sql)?.[1];
@@ -255,23 +306,48 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             }
             expect(sql).toContain('partition = {partition:String}');
             expect(partition).toMatch(/^hosted:/u);
-            const selected = [...rows.entries()].filter(([, row]) => row.partition === partition);
+            const beforeNs = input.searchParams.get('param_beforeNs');
+            const selected = [...rows.entries()].filter(([, row]) => row.partition === partition
+                && (beforeNs === null || (row.insertedAtNs ?? 0) < Number(beforeNs)));
+            const actor = input.searchParams.get('param_actorId');
+            type TestContext = { kind: string; testId?: string; visitorId?: string; anonymous?: boolean };
+            const testContexts = (row: Row) => (JSON.parse(row.version_context || '[]') as TestContext[])
+                .filter(context => context.kind === 'test');
+            const identity = (context: TestContext) => JSON.stringify([context.testId, context.visitorId]);
+            const actorLinks = () => new Set(selected.flatMap(([, row]) =>
+                row.actor_id === actor ? testContexts(row).map(identity) : []));
+            const hasAnonymousLink = (row: Row, matches: (id: string) => boolean) => testContexts(row).some(context =>
+                (row.actor_id === '' || (sql.includes("JSONExtractBool(ctx, 'anonymous')") && context.anonymous === true))
+                && matches(identity(context)));
+            if (sql.startsWith('SELECT DISTINCT toJSONString(')) {
+                return new Response([...actorLinks()].map(identity => JSON.stringify({ identity })).join('\n'));
+            }
+            const erases = (row: Row) => {
+                if (sql.includes('IN {ids:Array(String)}, JSONExtractArrayRaw(version_context))')) {
+                    const ids = parseClickHouseStringArrayParam(input.searchParams.get('param_ids'));
+                    return hasAnonymousLink(row, id => ids.includes(id));
+                }
+                return actor === null || row.actor_id === actor;
+            };
             if (sql.includes('SELECT DISTINCT id FROM analytics_events')) {
                 const ids = new Set(parseClickHouseStringArrayParam(input.searchParams.get('param_ids')));
-                const existing = selected.filter(([, row]) => ids.has(row.id)).map(([, row]) => JSON.stringify({ id: row.id }));
+                const linked = sql.includes('arrayExists(') ? actorLinks() : new Set<string>();
+                const existing = selected.filter(([, row]) => ids.has(row.id)
+                    && (erases(row) || hasAnonymousLink(row, id => linked.has(id))))
+                    .map(([, row]) => JSON.stringify({ id: row.id }));
                 await onReadExisting?.();
                 return new Response(existing.join('\n'));
             }
             if (sql.includes('DELETE WHERE')) {
                 if (failClear) return new Response('', { status: 503 });
                 if (onClear && init.signal) return onClear(init.signal);
-                const actor = input.searchParams.get('param_actorId');
-                for (const [key, row] of selected) if (actor === null || row.actor_id === actor) rows.delete(key);
+                for (const [key, row] of selected) if (erases(row)) rows.delete(key);
                 return new Response();
             }
             if (onAnalyticsRead && init.signal && input.searchParams.get('readonly') === '2') {
-                return onAnalyticsRead(init.signal);
+                return onAnalyticsRead(init.signal, input);
             }
+            if (sql.includes('SELECT * FROM grouped ORDER BY at, version')) return new Response();
             if (sql.includes('windowFunnel(')) {
                 expect(input.searchParams.get('param_step0_event')).toBe('pageview');
                 expect(input.searchParams.get('param_step1_event')).toBe('purchase');
@@ -294,6 +370,10 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             if (sql.includes('grouping(bucket)')) {
                 expect(sql).toContain('FINAL');
                 return new Response(JSON.stringify({ isTotal: 1, bucket: 0, events: selected.length, actors: 0 }));
+            }
+            if (sql.includes('GROUP BY bucket, family, purpose')) {
+                expect(input.searchParams.get('param_event')).toBe('$bot_visit');
+                return new Response(JSON.stringify({ at: 0, family: 'gptbot', purpose: 'training', count: 2 }));
             }
             if (sql.includes('quantileExactInclusive')) {
                 expect(input.searchParams.get('param_filter0')).toBe('/pricing');
@@ -322,12 +402,14 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             if (sql.includes('SELECT toUnixTimestamp64Milli(analytics_events.at)')) {
                 return new Response(selected.length ? JSON.stringify({ at: 1 }) : '');
             }
-            if (sql.includes('count()')) return new Response(JSON.stringify({ deleted: selected.filter(([, row]) => row.actor_id === input.searchParams.get('param_actorId')).length }));
+            if (sql.includes('count()')) return new Response(JSON.stringify({ deleted: selected.filter(([, row]) => erases(row)).length }));
             throw new Error('Unexpected ClickHouse query in test');
         });
     });
     afterEach(async () => {
         await app?.close();
+        await db.automationRun.deleteMany({ where: { cloudJobKind: 'deployment_version_effect' } });
+        await db.automation.deleteMany({ where: { cloudJobKind: 'deployment_version_effect' } });
         vi.unstubAllGlobals();
     });
     afterAll(async () => { await harness?.close(); });
@@ -337,7 +419,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         await app.register(cors, { origin: '*' });
         return registerHostedAnalyticsRoutes(app);
     }
-    function ingest(f: Fixture, headers: Record<string, string> = {}, events: readonly Readonly<{ name: string; actorId: string; id?: string }>[] = [{ name: 'purchase', actorId }]) {
+    function ingest(f: Fixture, headers: Record<string, string> = {}, events: readonly Readonly<{ name: string; actorId: string; id?: string; path?: string; referrer?: string; properties?: Record<string, unknown> }>[] = [{ name: 'purchase', actorId }]) {
         return app.inject({ method: 'POST', url: `${endpoint}?key=${f.key}`, headers, payload: { events } });
     }
     function query(f: Fixture, target = f, operation = 'trend') {
@@ -348,6 +430,1117 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
     function usage(f: Fixture) {
         return db.hostedUsageBucket.findFirst({ where: { ownerKind: 'account', ownerId: f.ownerId, metric: 'analytics_events' } });
     }
+
+    it('sends each requested counted-test warning once and stops looking after Stop', async () => {
+        vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');
+        vi.stubEnv('HAPPIER_FEATURE_WORKFLOWS__ENABLED', '1');
+        const f = await fixture(false);
+        const second = await db.account.create({ data: { encryptionMode: 'plain', plan: 'pro' } });
+        const team = await db.team.create({ data: { name: 'Test subscribers', paidSeats: 2, memberships: { create: [
+            { accountId: f.ownerId, role: 'owner', status: 'active' },
+            { accountId: second.id, role: 'admin', status: 'active' },
+        ] } } });
+        await prepareAnalyticsMove(f, f.ownerId, team.id);
+        await db.projectSource.update({ where: { id: f.sourceId }, data: { owner: { kind: 'team', teamId: team.id } } });
+        const bearerFor = (accountId: string) => createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user' });
+        const otherToken = await bearerFor(second.id);
+        await start();
+        await registerDeploymentRoutes(app);
+        artifactsRoutes(app);
+        const key = 'counted-warnings';
+        const base = `/v1/deployments/environments/${f.environmentId}/versions`;
+        const write = (leaf: string, input: object, bearer = f.token) => app.inject({ method: 'POST', url: `${base}/${leaf}`,
+            headers: { authorization: `Bearer ${bearer}` }, payload: { serverId, environmentId: f.environmentId, key, ...input } });
+        const day = 86_400_000;
+        const startedAt = Date.now();
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            vi.setSystemTime(startedAt);
+            const saved = await write('save', { expectedRevision: null, serving: {
+                versions: [{ id: 'a', value: { kind: 'text', text: 'Original' } },
+                    { id: 'b', value: { kind: 'text', text: 'Alternative' } }],
+                originalVersionId: 'a', rules: [{ id: 'rollout', kind: 'everyone', versionId: 'a', off: true }],
+                allowedOrigins: [],
+            } });
+            expect(saved.statusCode, saved.body).toBe(200);
+            const started = await write('start', { expectedRevision: 1, ruleId: 'rollout',
+                shares: [{ versionId: 'a', percent: 50 }, { versionId: 'b', percent: 50 }],
+                newVisitorsUntilMs: startedAt + 14 * day, resultOnMs: startedAt + 15 * day,
+                counted: { kind: 'hosted', decision: 'manual', comparison: {
+                    versions: [{ version: 'a', share: 5000, needed: 1000 }, { version: 'b', share: 5000, needed: 1000 }],
+                    goal: { id: 'goal', kind: 'rate', unit: 'rate', direction: 'higher', windowMs: 60_000, step: { event: 'purchase' } },
+                    furtherGoals: [], limits: [{ measure: { id: 'limit:0', kind: 'rate', unit: 'rate', direction: 'lower',
+                        windowMs: 60_000, step: { event: 'error' } }, permittedWorsening: 0.1 }],
+                } },
+            });
+            expect(started.statusCode, started.body).toBe(200);
+            const version = await db.deploymentVersion.findUniqueOrThrow({ where: { environmentId_key: {
+                environmentId: f.environmentId, key,
+            } }, select: { serving: true } });
+            const testId = DeploymentVersionServingV1Schema.parse(version.serving).test!.id;
+            const preference = (bearer: string, choices?: { answer: boolean; worse: boolean; few: boolean }) =>
+                write('notice-preferences', { testId, ...(choices === undefined ? {} : { choices }) }, bearer);
+            const absent = await preference(f.token);
+            expect(absent.statusCode, absent.body).toBe(200);
+            expect(absent.json()).toEqual({ ok: true, choices: null });
+            const first = { answer: true, worse: true, few: true };
+            const other = { answer: false, worse: false, few: true };
+            expect((await preference(f.token, first)).json()).toEqual({ ok: true, choices: first });
+            expect((await preference(otherToken, other)).json()).toEqual({ ok: true, choices: other });
+            expect((await preference(f.token)).json()).toEqual({ ok: true, choices: first });
+            expect((await preference(otherToken)).json()).toEqual({ ok: true, choices: other });
+
+            const { runAutomationScheduleWorkerPass } = await import('../automations/automationScheduleWorker');
+            const { claimNextCloudAutomationRun, startCloudAutomationRun } = await import('../automations/automationCloudClaimService');
+            const { executeHostedDeploymentVersionClose } = await import('./deploymentVersionCloseService');
+            const workerId = 'counted-notice-worker';
+            const check = async (afterDays: number) => {
+                vi.setSystemTime(startedAt + afterDays * day + 12 * 60 * 60_000);
+                clickhouseNowSeconds = Math.floor(Date.now() / 1000);
+                const pass = await runAutomationScheduleWorkerPass({ now: new Date() });
+                expect(pass.failed).toBe(false);
+                const claim = await claimNextCloudAutomationRun({ workerId });
+                if (!claim) return false;
+                if (claim.jobKind !== 'deployment_version_effect') throw new Error('Expected the counted test occurrence');
+                expect(await startCloudAutomationRun({ runId: claim.runId, attempt: claim.attempt, workerId })).toBe(true);
+                await executeHostedDeploymentVersionClose(claim, { workerId, signal: new AbortController().signal });
+                return true;
+            };
+            const notices = async (accountId: string) => {
+                const rows = await db.artifact.findMany({
+                    where: { accountId, kind: deriveArtifactStoredKindV1({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 }) },
+                    select: { id: true }, orderBy: { createdAt: 'asc' },
+                });
+                const bearer = await bearerFor(accountId);
+                return await Promise.all(rows.map(async ({ id }) => {
+                    const response = await app.inject({ method: 'GET', url: `/v1/artifacts/${id}`,
+                        headers: { authorization: `Bearer ${bearer}` } });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return decodePlainArtifactStoredContent(response.json().header);
+                }));
+            };
+            expect(await check(2)).toBe(true);
+            expect(await notices(f.ownerId)).toEqual([]);
+            const comparisonRows = ['a', 'b'].map(version => ({
+                version, at: startedAt + 2 * day, assigned: 25, displayed: 25, couldntShow: 0, waiting: 0,
+                n0: 25, sum0: 8, sq0: 8, missing0: 0, n1: 25,
+                sum1: version === 'b' ? 25 : 0, sq1: version === 'b' ? 25 : 0, missing1: 0,
+            }));
+            onAnalyticsRead = async () => new Response(comparisonRows.map(row => JSON.stringify(row)).join('\n'));
+            expect(await check(3)).toBe(true);
+            const warning = { source: { kind: 'host', topic: 'deployment_version_result', warning: 'worse' },
+                page: { page: 'deployment_version_result', versionKey: key, testId, round: 1 } };
+            expect(await notices(f.ownerId)).toMatchObject([warning]);
+            expect(await notices(second.id)).toEqual([]);
+            expect(await check(4)).toBe(true);
+            expect(await notices(f.ownerId)).toMatchObject([warning]);
+            expect(await check(6)).toBe(true);
+            expect(await notices(f.ownerId)).toMatchObject([warning]);
+
+            await db.teamMembership.delete({ where: { teamId_accountId: { teamId: team.id, accountId: second.id } } });
+            expect((await preference(await bearerFor(second.id))).statusCode).toBe(403);
+            expect(await check(7)).toBe(true);
+            expect(await notices(f.ownerId)).toMatchObject([warning,
+                { ...warning, source: { ...warning.source, warning: 'few' } }]);
+            expect(await notices(second.id)).toEqual([]);
+            const stopped = await write('stop', { expectedRevision: 2 }, await bearerFor(f.ownerId));
+            expect(stopped.statusCode, stopped.body).toBe(200);
+            expect(await check(8)).toBe(false);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    async function countedNoticeJourney(key: string) {
+        vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');
+        vi.stubEnv('HAPPIER_FEATURE_WORKFLOWS__ENABLED', '1');
+        const f = await fixture(false);
+        const base = `/v1/deployments/environments/${f.environmentId}/versions`;
+        const headers = async () => ({ authorization: `Bearer ${await createAccountTokenForTests(f.ownerId,
+            { kind: 'account', authority: 'present_user' })}` });
+        const write = async (leaf: string, input: object) => {
+            const response = await app.inject({ method: 'POST', url: `${base}/${leaf}`, headers: await headers(),
+                payload: { serverId, environmentId: f.environmentId, key, ...input } });
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json();
+        };
+        await write('save', { expectedRevision: null, serving: {
+            versions: [{ id: 'a', value: { kind: 'text', text: 'Original' } },
+                { id: 'b', value: { kind: 'text', text: 'Alternative' } }],
+            originalVersionId: 'a', rules: [{ id: 'rollout', kind: 'everyone', versionId: 'a', off: true }],
+            allowedOrigins: [],
+        } });
+        const day = 86_400_000;
+        const row = () => db.deploymentVersion.findUniqueOrThrow({ where: { environmentId_key: {
+            environmentId: f.environmentId, key,
+        } } });
+        const read = async () => DeploymentVersionServingV1Schema.parse((await row()).serving).test!;
+        const begin = async (expectedRevision: number, decision: 'manual' | 'automatic', needed: number) => {
+            const now = Date.now();
+            await write('start', { expectedRevision, ruleId: 'rollout',
+                shares: [{ versionId: 'a', percent: 50 }, { versionId: 'b', percent: 50 }],
+                newVisitorsUntilMs: now + 8 * day, resultOnMs: now + 9 * day,
+                counted: { kind: 'hosted', decision, comparison: {
+                    versions: [{ version: 'a', share: 5000, needed }, { version: 'b', share: 5000, needed }],
+                    goal: { id: 'goal', kind: 'rate', unit: 'rate', direction: 'higher', windowMs: 60_000, step: { event: 'purchase' } },
+                    furtherGoals: [], limits: [{ measure: { id: 'limit:0', kind: 'rate', unit: 'rate', direction: 'lower',
+                        windowMs: 60_000, step: { event: 'error' } }, permittedWorsening: 0.1 }],
+                } },
+            });
+            return await read();
+        };
+        const { runAutomationScheduleWorkerPass } = await import('../automations/automationScheduleWorker');
+        const { claimNextCloudAutomationRun, startCloudAutomationRun } = await import('../automations/automationCloudClaimService');
+        const { executeHostedDeploymentVersionClose } = await import('./deploymentVersionCloseService');
+        const workerId = 'counted-notice-second-round-worker';
+        const look = async (at: number, counts: 'worse' | 'winner' | 'empty') => {
+            vi.setSystemTime(at);
+            clickhouseNowSeconds = Math.floor(at / 1000);
+            const test = await read();
+            const groups = counts === 'empty' ? [] : ['a', 'b'].map(version => {
+                const converted = counts === 'winner' && version === 'b' ? 25 : 0;
+                const errors = counts === 'worse' && version === 'b' ? 25 : 0;
+                return { version, at: test.startedAtMs + 1, assigned: 25, displayed: 25, couldntShow: 0, waiting: 0,
+                    n0: 25, sum0: converted, sq0: converted, missing0: 0, n1: 25, sum1: errors, sq1: errors, missing1: 0 };
+            });
+            onAnalyticsRead = async () => new Response(groups.map(group => JSON.stringify(group)).join('\n'));
+            expect((await runAutomationScheduleWorkerPass({ now: new Date() })).failed).toBe(false);
+            let ran = false;
+            for (let claim = await claimNextCloudAutomationRun({ workerId }); claim; claim = await claimNextCloudAutomationRun({ workerId })) {
+                if (claim.jobKind !== 'deployment_version_effect') throw new Error('Expected the counted test occurrence');
+                expect(await startCloudAutomationRun({ runId: claim.runId, attempt: claim.attempt, workerId })).toBe(true);
+                await executeHostedDeploymentVersionClose(claim, { workerId, signal: new AbortController().signal });
+                ran = true;
+            }
+            return ran;
+        };
+        const inbox = async () => {
+            const rows = await db.artifact.findMany({
+                where: { accountId: f.ownerId, kind: deriveArtifactStoredKindV1({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 }) },
+                select: { id: true }, orderBy: { createdAt: 'asc' },
+            });
+            const auth = await headers();
+            return await Promise.all(rows.map(async ({ id }) => {
+                const response = await app.inject({ method: 'GET', url: `/v1/artifacts/${id}`, headers: auth });
+                expect(response.statusCode, response.body).toBe(200);
+                return { id, ...AccountNoticeArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(response.json().header)) };
+            }));
+        };
+        return { f, begin, read, row, look, inbox, day, write };
+    }
+
+    it('repairs counted notices: watches the next round with the same choices', async () => {
+        await start();
+        await registerDeploymentRoutes(app);
+        artifactsRoutes(app);
+        const flow = await countedNoticeJourney('notices-next-round');
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            const first = await flow.begin(1, 'manual', 1000);
+            const choices = { answer: false, worse: true, few: false };
+            await flow.write('notice-preferences', { testId: first.id, choices });
+            expect(await flow.look(first.startedAtMs + 3 * flow.day, 'worse')).toBe(true);
+            expect(await flow.look(first.resultOnMs!, 'worse')).toBe(true);
+            expect(await flow.read()).toMatchObject({ state: 'finished', round: 1 });
+            const firstReading = (await flow.row()).countedResults;
+            expect(firstReading).toMatchObject([{ result: { testId: first.id, round: 1 } }]);
+            const second = await flow.begin(3, 'manual', 1000);
+            expect(second).toMatchObject({ id: first.id, round: 2, state: 'running' });
+            expect((await flow.row()).countedResults).toEqual(firstReading);
+            expect(await flow.write('notice-preferences', { testId: second.id })).toEqual({ ok: true, choices });
+            expect(await flow.look(second.startedAtMs + 3 * flow.day, 'worse')).toBe(true);
+            expect(await flow.inbox()).toMatchObject([1, 2].map(round => ({
+                source: { topic: 'deployment_version_result', warning: 'worse' }, page: { testId: first.id, round },
+            })));
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('repairs counted notices: asks for a decision only when the close asks', async () => {
+        await start();
+        await registerDeploymentRoutes(app);
+        artifactsRoutes(app);
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            const observed = [];
+            for (const [decision, counts] of [['manual', 'empty'], ['automatic', 'empty'], ['automatic', 'winner']] as const) {
+                const flow = await countedNoticeJourney(`notices-${decision}-${counts}`);
+                const test = await flow.begin(1, decision, 12);
+                await flow.write('notice-preferences', { testId: test.id, choices: { answer: true, worse: false, few: false } });
+                expect(await flow.look(test.resultOnMs!, counts)).toBe(true);
+                observed.push({ result: (await flow.row()).countedResults, notices: await flow.inbox() });
+            }
+            expect(observed).toMatchObject([
+                { result: [{ choice: { kind: 'ask' } }], notices: [{ type: 'decision' }] },
+                { result: [{ choice: { kind: 'record' } }], notices: [{ type: 'update' }] },
+                { result: [{ choice: { kind: 'keep', versionId: 'b' } }], notices: [{ type: 'update' }] },
+            ]);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('repairs counted notices: uses the same specific text in Inbox and on the phone', async () => {
+        vi.stubEnv('HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED', 'true');
+        await start();
+        await registerDeploymentRoutes(app);
+        artifactsRoutes(app);
+        const flow = await countedNoticeJourney('notices-phone-text');
+        const token = `ExponentPushToken[${randomUUID()}]`;
+        await db.accountPushToken.create({ data: { accountId: flow.f.ownerId, token } });
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            const test = await flow.begin(1, 'manual', 1000);
+            await flow.write('notice-preferences', { testId: test.id, choices: { answer: true, worse: true, few: true } });
+            expect(await flow.look(test.startedAtMs + 3 * flow.day, 'worse')).toBe(true);
+            expect(await flow.look(test.startedAtMs + 7 * flow.day, 'worse')).toBe(true);
+            expect(await flow.look(test.resultOnMs!, 'worse')).toBe(true);
+            const inbox = await flow.inbox();
+            const titles = ['Something gets worse in your A/B test', 'Too few people come to your A/B test',
+                'The result of your A/B test is there'];
+            const messages = () => sendCountedNoticePush.mock.calls.flatMap(([batch]) => batch)
+                .filter(message => message.to === token && message.data?.topic === 'account_notice');
+            await vi.waitFor(() => expect(messages()).toHaveLength(3));
+            expect(inbox.map(notice => notice.title)).toEqual(titles);
+            expect(messages()).toEqual(expect.arrayContaining(inbox.map((notice, index) => expect.objectContaining({
+                body: titles[index], data: expect.objectContaining({ artifactId: notice.id }),
+            }))));
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('keeps Team tests readable and allows manual Stop and Keep when the starter is erased', async () => {
+        vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');
+        vi.stubEnv('HAPPIER_FEATURE_WORKFLOWS__ENABLED', '1');
+        const f = await fixture(false);
+        const successor = await db.account.create({ data: { encryptionMode: 'plain', plan: 'pro' } });
+        const team = await db.team.create({ data: { name: 'Team versions', paidSeats: 2, memberships: { create: [
+            { accountId: f.ownerId, role: 'admin', status: 'active' },
+            { accountId: successor.id, role: 'owner', status: 'active' },
+        ] } } });
+        await prepareAnalyticsMove(f, successor.id, team.id);
+        await db.projectSource.update({ where: { id: f.sourceId }, data: { owner: { kind: 'team', teamId: team.id } } });
+        const token = await createAccountTokenForTests(successor.id, { kind: 'account', authority: 'present_user' });
+        await start();
+        await registerDeploymentRoutes(app);
+        const base = `/v1/deployments/environments/${f.environmentId}/versions`;
+        const write = (actorToken: string, key: string, leaf: string, input: object) =>
+            app.inject({ method: 'POST', url: `${base}/${leaf}`, headers: { authorization: `Bearer ${actorToken}` },
+                payload: { serverId, environmentId: f.environmentId, key, ...input } });
+        const list = () => app.inject({ method: 'POST', url: '/v1/deployments/versions/list',
+            headers: { authorization: `Bearer ${token}` }, payload: { serverId, projectSourceId: f.sourceId } });
+        const keys = ['manual-stop', 'manual-keep'];
+        const serving = {
+            versions: [{ id: 'a', value: { kind: 'text', text: 'Original' } },
+                { id: 'b', value: { kind: 'text', text: 'Alternative' } }],
+            originalVersionId: 'a', rules: [{ id: 'rollout', kind: 'everyone', versionId: 'a', off: true }],
+            allowedOrigins: [],
+        };
+        const newVisitorsUntilMs = Date.now() + 60_000;
+        const resultOnMs = newVisitorsUntilMs + 60_000;
+        for (const key of keys) {
+            const saved = await write(f.token, key, 'save', { expectedRevision: null, serving });
+            expect(saved.statusCode, saved.body).toBe(200);
+            const started = await write(f.token, key, 'start', { expectedRevision: 1, ruleId: 'rollout',
+                shares: [{ versionId: 'a', percent: 50 }, { versionId: 'b', percent: 50 }],
+                newVisitorsUntilMs, resultOnMs, counted: { kind: 'hosted', decision: 'manual', comparison: {
+                    versions: [{ version: 'a', share: 5000, needed: 50 }, { version: 'b', share: 5000, needed: 50 }],
+                    goal: { id: 'goal', kind: 'rate', unit: 'rate', direction: 'higher', windowMs: 60_000,
+                        step: { event: 'purchase' } },
+                    furtherGoals: [], limits: [],
+                } },
+            });
+            expect(started.statusCode, started.body).toBe(200);
+        }
+        const edits = [
+            { ...serving, versions: [serving.versions[0], { id: 'b', value: { kind: 'text', text: 'Changed' } }] },
+            { ...serving, rules: [{ ...serving.rules[0], off: false }] },
+        ];
+        for (const changed of edits) {
+            const locked = await write(token, keys[0]!, 'save', { expectedRevision: 2, serving: changed });
+            expect(locked.json()).toMatchObject({ ok: false, error: 'deployment_conflict', details: { reason: 'deployment_version_test_running' } });
+        }
+        const before = await list();
+        expect(before.statusCode, before.body).toBe(200);
+        expect(before.json().items).toHaveLength(2);
+        expect(await db.automation.count({ where: { accountId: f.ownerId, cloudJobKind: 'deployment_version_effect' } })).toBe(2);
+
+        expect(await deleteAccountForErasure({ accountId: f.ownerId }))
+            .toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
+        expect(await db.automation.count({ where: { accountId: f.ownerId } })).toBe(0);
+        const { runAutomationScheduleWorkerPass } = await import('../automations/automationScheduleWorker');
+        expect(await runAutomationScheduleWorkerPass({ now: new Date(resultOnMs) }))
+            .toMatchObject({ progressed: false, failed: false });
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            vi.setSystemTime(resultOnMs);
+            const answer = await app.inject({ method: 'POST', url: `${base}/answer`,
+                payload: { path: '/', consent: 'allowed', visitorId: 'after-result', pins: [] } });
+            expect(answer.statusCode, answer.body).toBe(200);
+            expect(answer.json().versions).toEqual(expect.arrayContaining(keys.map(key =>
+                expect.objectContaining({ key, versionId: 'a' }))));
+            const open = await list();
+            expect(open.statusCode, open.body).toBe(200);
+            const stop = await write(token, 'manual-stop', 'stop', { expectedRevision: 2 });
+            expect(stop.statusCode, stop.body).toBe(200);
+            const keep = await write(token, 'manual-keep', 'keep', { expectedRevision: 2, versionId: 'b' });
+            expect(keep.statusCode, keep.body).toBe(200);
+            const after = await list();
+            expect(after.statusCode, after.body).toBe(200);
+            expect(after.json().items).toEqual(expect.arrayContaining([
+                expect.objectContaining({ key: 'manual-stop', revision: 3, serving: expect.objectContaining({
+                    test: expect.objectContaining({ state: 'stopped' }),
+                    rules: [expect.objectContaining({ versionId: 'a', off: true })],
+                }) }),
+                expect.objectContaining({ key: 'manual-keep', revision: 3, serving: expect.objectContaining({
+                    test: expect.objectContaining({ state: 'kept' }),
+                    rules: [expect.objectContaining({ versionId: 'b', off: false })],
+                }) }),
+            ]));
+            expect(open.json().items).toEqual(expect.arrayContaining(keys.map(key =>
+                expect.objectContaining({ key, revision: 2, countedCloseUnavailable: true }))));
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it.each(['keep between rounds', 'stop between rounds', 'keep after outer expiry', 'start before the scheduled reading runs'] as const)(
+        'replays a split across Home restart, keeps pins between rounds and refuses a superseded Stop, then %s', async finalAction => {
+        vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');
+        vi.stubEnv('HAPPIER_FEATURE_WORKFLOWS__ENABLED', '1');
+        const f = await fixture(true);
+        const outsider = await fixture(true);
+        const reopen = async () => {
+            await start();
+            await registerDeploymentRoutes(app);
+        };
+        await reopen();
+        const key = 'between-rounds';
+        const base = `/v1/deployments/environments/${f.environmentId}/versions`;
+        const write = (leaf: string, input: object, bearer = f.token) => app.inject({ method: 'POST', url: `${base}/${leaf}`,
+            headers: { authorization: `Bearer ${bearer}` }, payload: { serverId, environmentId: f.environmentId, key, ...input } });
+        const read = () => db.deploymentVersion.findUniqueOrThrow({ where: { environmentId_key: { environmentId: f.environmentId, key } } });
+        const history = () => write('history', {});
+        const answer = async (visitorId: string, pins: readonly object[] = []) => {
+            const response = await app.inject({ method: 'POST', url: `${base}/answer`,
+                payload: { path: '/', consent: 'allowed', visitorId, pins } });
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json().versions[0];
+        };
+        const begunAt = Date.now();
+        const endsAtMs = begunAt + 500;
+        const request = { expectedRevision: 1, ruleId: 'everyone', endsAtMs,
+            newVisitorsUntilMs: begunAt + 100, resultOnMs: begunAt + 200,
+            shares: [{ versionId: 'a', percent: 50 }, { versionId: 'b', percent: 50 }],
+            counted: { kind: 'hosted', decision: 'manual', comparison: {
+                versions: [{ version: 'a', share: 5000, needed: 50 }, { version: 'b', share: 5000, needed: 50 }],
+                goal: { id: 'goal', kind: 'rate', unit: 'rate', direction: 'higher', windowMs: 100, step: { event: 'purchase' } },
+                furtherGoals: [], limits: [],
+            } },
+        };
+        const { runAutomationScheduleWorkerPass } = await import('../automations/automationScheduleWorker');
+        const { startGrowthWorker } = await import('../workers/growthWorker');
+        const closeRound = async (revision: number) => {
+            expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+            const worker = startGrowthWorker();
+            try {
+                await expect.poll(async () => (await read()).revision, { timeout: 5000 }).toBe(revision);
+            } finally {
+                await worker.stop();
+            }
+        };
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            vi.setSystemTime(begunAt);
+            const saved = await write('save', { expectedRevision: null, serving: {
+                versions: [{ id: 'a', value: { kind: 'text', text: 'Original' } },
+                    { id: 'b', value: { kind: 'text', text: 'Alternative' } }],
+                originalVersionId: 'a', rules: [{ id: 'everyone', kind: 'everyone', off: true, versionId: 'a' }],
+                allowedOrigins: [],
+            } });
+            expect(saved.statusCode, saved.body).toBe(200);
+            expect((await write('start', { ...request, resultOnMs: null })).statusCode).toBe(400);
+            expect((await write('start', { ...request, endsAtMs: request.resultOnMs - 1 })).statusCode).toBe(400);
+            const started = await write('start', request);
+            expect(started.statusCode, started.body).toBe(200);
+            const split = started.json();
+            expect(split).toMatchObject({ testId: expect.any(String), round: 1, allocationRevision: 2, revision: 2 });
+            const beforeReplay = (await history()).json();
+            const scheduledCloses = () => db.automation.count({ where: { accountId: f.ownerId, cloudJobKind: 'deployment_version_effect' } });
+            const beforeJobs = await scheduledCloses();
+            expect((await write('start', request)).json()).toEqual(split);
+            let pin: { visitorId: string; versionId: string; untilMs: number } | undefined;
+            for (let index = 0; index < 32; index++) {
+                const candidate = (await answer(`returning-${index}`)).assignment;
+                if (candidate?.versionId === 'b') {
+                    pin = candidate;
+                    break;
+                }
+            }
+            expect(pin).toMatchObject({ versionId: 'b', untilMs: endsAtMs });
+            if (!pin) throw new Error('Expected to enroll a visitor in the alternate version');
+
+            vi.setSystemTime(request.newVisitorsUntilMs);
+            expect(await answer('new')).toMatchObject({ versionId: 'a' });
+            await app.close();
+            await reopen();
+            expect((await write('start', request)).json()).toEqual(split);
+            expect((await write('start', request, outsider.token)).statusCode).toBe(403);
+            expect((await write('start', { ...request, endsAtMs: endsAtMs + 1 })).statusCode).toBe(409);
+            const longerEnrollment = { ...request, expectedRevision: 2, newVisitorsUntilMs: begunAt + 150 };
+            expect((await write('start', longerEnrollment)).statusCode).toBe(400);
+            expect((await write('start', { ...longerEnrollment, counted: undefined,
+                shares: [{ versionId: 'a', percent: 60 }, { versionId: 'b', percent: 40 }],
+            })).statusCode).toBe(400);
+            expect((await write('start', { ...request, expectedRevision: 2, endsAtMs: undefined,
+                resultOnMs: endsAtMs + 1 })).statusCode).toBe(400);
+            expect((await history()).json()).toEqual(beforeReplay);
+            expect(await scheduledCloses()).toBe(beforeJobs);
+
+            vi.setSystemTime(request.resultOnMs);
+            expect(await answer(pin.visitorId, [pin])).toMatchObject({ versionId: 'b', retainedPin: pin });
+            onAnalyticsRead = async () => new Response('');
+            const closePending = finalAction === 'start before the scheduled reading runs';
+            if (!closePending) await closeRound(3);
+            if (!closePending) expect((await read()).countedResults).toMatchObject([{ result: { round: 1 } }]);
+            expect(await answer(pin.visitorId, [pin])).toMatchObject({ versionId: 'b', retainedPin: pin });
+            expect(await answer('new')).toMatchObject({ versionId: 'a' });
+            const firstReadingRevision = closePending ? 2 : 3;
+            expect((await write('pause', { expectedRevision: firstReadingRevision, enrollmentPaused: true })).statusCode).toBe(400);
+
+            const nextRequest = { ...request, expectedRevision: firstReadingRevision,
+                newVisitorsUntilMs: begunAt + 300, resultOnMs: begunAt + 400 };
+            if (closePending) {
+                const waitingCloses = () => db.automationTrigger.count({ where: {
+                    automation: { accountId: f.ownerId, cloudJobKind: 'deployment_version_effect' },
+                    enabled: true, nextRunAt: { not: null },
+                } });
+                expect(await waitingCloses()).toBe(1);
+                const invalid = await write('start', { ...nextRequest, counted: { ...request.counted,
+                    comparison: { ...request.counted.comparison, goal: { ...request.counted.comparison.goal, id: 'wrong-goal' } },
+                } });
+                expect(invalid.statusCode, invalid.body).toBe(400);
+                expect(await waitingCloses()).toBe(1);
+                expect((await read()).revision).toBe(firstReadingRevision);
+            }
+            const next = await write('start', nextRequest);
+            expect(next.statusCode, next.body).toBe(200);
+            const secondAllocation = firstReadingRevision + 1;
+            expect(next.json()).toMatchObject({ testId: split.testId, round: 2, allocationRevision: secondAllocation, revision: secondAllocation });
+            expect((await read()).countedResults).toMatchObject([{ result: { round: 1 } }]);
+            const second = (await answer(pin.visitorId, [pin])).assignment;
+            expect(second).toMatchObject({ allocationRevision: secondAllocation, untilMs: endsAtMs });
+            const staleStop = await write('stop', { expectedRevision: secondAllocation, allocationRevision: 2 });
+            expect(staleStop.statusCode, staleStop.body).toBe(409);
+            expect(staleStop.json()).toMatchObject({ details: { reason: 'deployment_version_allocation_changed' } });
+            expect((await write('start', request)).statusCode).toBe(409);
+            expect((await read()).revision).toBe(secondAllocation);
+
+            vi.setSystemTime(endsAtMs - 1);
+            expect(await answer(second.visitorId, [second])).toMatchObject({ versionId: second.versionId, retainedPin: second });
+            if (finalAction === 'keep after outer expiry' || closePending) {
+                vi.setSystemTime(endsAtMs);
+                expect(await answer(second.visitorId, [second])).toMatchObject({ versionId: 'a' });
+            }
+            const closedRevision = secondAllocation + 1;
+            await closeRound(closedRevision);
+            expect((await read()).countedResults).toMatchObject([{ result: { round: 1 } }, { result: { round: 2 } }]);
+            if (finalAction === 'stop between rounds') {
+                const stopInput = { expectedRevision: secondAllocation, allocationRevision: secondAllocation };
+                const stopped = await write('stop', stopInput);
+                expect(stopped.statusCode, stopped.body).toBe(200);
+                expect(stopped.json()).toMatchObject({ revision: closedRevision + 1 });
+                expect(await answer(second.visitorId, [second])).toMatchObject({ versionId: 'a' });
+                const stoppedRow = await read();
+                const stoppedHistory = (await history()).json();
+                const publications = () => db.accountChange.findMany({ where: { accountId: f.ownerId }, orderBy: { cursor: 'asc' } });
+                const stoppedPublications = await publications();
+                expect(stoppedPublications.length).toBeGreaterThan(0);
+                await app.close();
+                await reopen();
+                vi.setSystemTime(endsAtMs + 1);
+                const replay = await write('stop', stopInput);
+                expect(replay.statusCode, replay.body).toBe(200);
+                expect(replay.json()).toEqual(stopped.json());
+                expect((await write('stop', stopInput, outsider.token)).statusCode).toBe(403);
+                expect((await write('stop', { expectedRevision: secondAllocation })).statusCode).toBe(409);
+                expect(await read()).toEqual(stoppedRow);
+                expect((await history()).json()).toEqual(stoppedHistory);
+                expect(await publications()).toEqual(stoppedPublications);
+            } else {
+                const kept = await write('keep', { expectedRevision: closedRevision, versionId: 'b' });
+                expect(kept.statusCode, kept.body).toBe(200);
+                expect(await answer('new')).toMatchObject({ versionId: 'b' });
+                const stopKept = await write('stop', { expectedRevision: secondAllocation, allocationRevision: secondAllocation });
+                expect(stopKept.statusCode, stopKept.body).toBe(400);
+            }
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('saves counted operands only for rounds without a property filter', async () => {
+        vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');
+        vi.stubEnv('HAPPIER_FEATURE_WORKFLOWS__ENABLED', '1');
+        const f = await fixture(true);
+        await start();
+        await registerDeploymentRoutes(app);
+        const headers = { authorization: `Bearer ${f.token}` };
+        const base = `/v1/deployments/environments/${f.environmentId}/versions`;
+        const write = (key: string, operation: string, input: object) => app.inject({ method: 'POST',
+            url: `${base}/${operation}`, headers, payload: { serverId, environmentId: f.environmentId, key, ...input } });
+        const { runAutomationScheduleWorkerPass } = await import('../automations/automationScheduleWorker');
+        const { claimNextCloudAutomationRun, startCloudAutomationRun } = await import('../automations/automationCloudClaimService');
+        const { executeHostedDeploymentVersionClose } = await import('./deploymentVersionCloseService');
+        const privateValue = 'private-plan-segment';
+        const now = Date.now();
+        const goal = { id: 'goal', kind: 'rate', unit: 'rate', direction: 'higher', windowMs: 60_000,
+            step: { event: 'purchase' } };
+        const versions = [{ version: 'a', share: 5000, needed: 50 }, { version: 'b', share: 5000, needed: 50 }];
+        onAnalyticsRead = async () => new Response('');
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            for (const [index, filtered] of [true, false].entries()) {
+                const key = filtered ? 'filtered-round' : 'unfiltered-round';
+                const startedAt = now + index * 180_000;
+                const newVisitorsUntilMs = startedAt + 60_000;
+                const resultOnMs = startedAt + 120_000;
+                vi.setSystemTime(startedAt);
+                const saved = await write(key, 'save', { expectedRevision: null, serving: {
+                    versions: [{ id: 'a', value: { kind: 'text', text: 'Original' } },
+                        { id: 'b', value: { kind: 'text', text: 'Alternative' } }],
+                    originalVersionId: 'a', rules: [{ id: 'rollout', kind: 'everyone', versionId: 'a', off: true }],
+                    allowedOrigins: [],
+                } });
+                expect(saved.statusCode, saved.body).toBe(200);
+                const limits = [{ permittedWorsening: 0.1, measure: {
+                    ...goal, id: 'limit:0', direction: 'lower', step: { event: 'error',
+                        ...(filtered ? { propertyFilter: { key: 'plan', value: privateValue } } : {}) },
+                } }];
+                const started = await write(key, 'start', { expectedRevision: 1, ruleId: 'rollout',
+                    shares: [{ versionId: 'a', percent: 50 }, { versionId: 'b', percent: 50 }],
+                    newVisitorsUntilMs, resultOnMs,
+                    counted: { kind: 'hosted', decision: 'manual', comparison: { versions, goal, furtherGoals: [], limits } },
+                });
+                expect(started.statusCode, started.body).toBe(200);
+                if (filtered) {
+                    const active = await db.deploymentVersion.findUniqueOrThrow({ where: {
+                        environmentId_key: { environmentId: f.environmentId, key },
+                    }, select: { countedPlan: true } });
+                    expect(active.countedPlan).toMatchObject({ comparison: { limits } });
+                }
+
+                vi.setSystemTime(resultOnMs);
+                expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ progressed: true, failed: false });
+                const close = await claimNextCloudAutomationRun({ workerId: key });
+                if (close?.jobKind !== 'deployment_version_effect') throw new Error('Expected the counted round close');
+                expect(await startCloudAutomationRun({ workerId: key, runId: close.runId, attempt: close.attempt })).toBe(true);
+                await executeHostedDeploymentVersionClose(close, { workerId: key, signal: new AbortController().signal });
+                const stored = await db.deploymentVersion.findUniqueOrThrow({ where: {
+                    environmentId_key: { environmentId: f.environmentId, key },
+                }, select: { countedPlan: true, countedResults: true } });
+                expect(stored.countedPlan).toBeNull();
+                expect(stored.countedResults).toMatchObject([{ mainGoal: goal, choice: { kind: 'ask' } }]);
+                if (filtered) {
+                    expect(stored.countedResults).toEqual([expect.not.objectContaining({ operands: expect.anything() })]);
+                    expect(JSON.stringify(stored.countedResults)).not.toContain(privateValue);
+                } else {
+                    expect(stored.countedResults).toMatchObject([{ operands: {
+                        goal, versions, limits, round: 1, allocationRevision: 2,
+                        enrollmentStartsAt: startedAt, enrollmentEndsAt: newVisitorsUntilMs, evidenceEndsAt: resultOnMs,
+                    } }]);
+                }
+            }
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it.each(['finish after a worker restarts', 'stop during the read', 'finish with sealed content', 'reject a private measure ID', 'reject a private unit', 'reject a private filter value', 'keep the winner', 'keep a winner before outer expiry', 'record a winner after outer expiry', 'save a private draft after claim', 'finish while enrollment is paused', 'reweight with prior visitors', 'read running without private content', 'stop early', 'keep early', 'turn off early', 'stop with store away', 'stop with writes pending', 'stop as enrollment starts'] as const)('closes counted versions: %s', async mode => {
+        vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');
+        vi.stubEnv('HAPPIER_FEATURE_WORKFLOWS__ENABLED', '1');
+        const lateWinner = mode === 'record a winner after outer expiry';
+        const extendedWinner = mode === 'keep a winner before outer expiry';
+        const autoKeep = mode === 'keep the winner' || extendedWinner || lateWinner;
+        const emptyPeriod = mode === 'stop as enrollment starts';
+        const early = emptyPeriod || mode === 'read running without private content' || mode === 'stop early' || mode === 'keep early' || mode === 'turn off early'
+            || mode === 'stop with store away' || mode === 'stop with writes pending';
+        if (autoKeep || mode === 'reweight with prior visitors') {
+            const config = JSON.parse(env.HAPPIER_PLANS__CONFIG);
+            config.plans[0].limits.hostedAnalyticsEventsPerMonth = 256;
+            vi.stubEnv('HAPPIER_PLANS__CONFIG', JSON.stringify(config));
+        }
+        const keys = (mode === 'finish with sealed content' || mode.startsWith('reject a private')) ? tweetnacl.box.keyPair() : null;
+        const account = keys ? await db.account.create({ data: {
+            encryptionMode: 'e2ee', plan: 'pro', ...createSignedAccountContentBinding(keys.publicKey),
+        } }) : null;
+        const f = await fixture(true, account?.id);
+        if (account) vi.stubEnv('HAPPIER_TELEMETRY_ANALYTICS_NO_ORIGIN_IP_BURST', '10');
+        const captureHeaders = account ? {} : { origin };
+        await start();
+        await registerDeploymentRoutes(app);
+        const headers = { authorization: `Bearer ${f.token}` };
+        const key = 'counted-pricing';
+        const base = `/v1/deployments/environments/${f.environmentId}/versions`;
+        const write = (leaf: string, input: object) => app.inject({ method: 'POST', url: `${base}/${leaf}`,
+            headers, payload: { serverId, environmentId: f.environmentId, key, ...input } });
+        const title = 'Private experiment description';
+        const pageAddress = 'https://private-not-for-home.example/preview';
+        const dataKey = keys ? tweetnacl.randomBytes(32) : null;
+        const artifact = keys && dataKey ? await db.artifact.create({ data: {
+            id: randomUUID(), accountId: f.ownerId, kind: DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1,
+            headerVersion: 1, bodyVersion: 1,
+            header: await sealSessionDataKeyBundleV0({
+                kind: DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, environmentId: f.environmentId, title,
+            }, dataKey),
+            body: await sealSessionDataKeyBundleV0({ body: JSON.stringify({ title, sentence: '', choices: [], pageAddress }) }, dataKey),
+            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
+                recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes }),
+        } }) : null;
+        const content = artifact ? { artifactId: artifact.id, headerVersion: artifact.headerVersion,
+            bodyVersion: artifact.bodyVersion } : undefined;
+        let updatedDraftContent: typeof content;
+        const saved = await write('save', { expectedRevision: null, serving: {
+            versions: [{ id: 'a', value: { kind: 'text', text: 'Original' } },
+                { id: 'b', value: { kind: 'text', text: 'Alternative' } }],
+            originalVersionId: 'a', rules: [{ id: 'rollout', kind: 'everyone', versionId: 'a', off: true }],
+            allowedOrigins: [],
+        }, ...(content ? { content } : early ? {} : { draft: { title, sentence: 'Research notes', choices: [] } }) });
+        expect(saved.statusCode, saved.body).toBe(200);
+        const enrollmentEndsAt = Date.now() + 60_000;
+        const evidenceEndsAt = enrollmentEndsAt + 60_000;
+        const reweights = mode === 'reweight with prior visitors';
+        const visitorsPerVersion = autoKeep ? 12 : reweights ? 5 : 1;
+        const startRequest = { expectedRevision: 1, ruleId: 'rollout',
+            shares: [{ versionId: 'a', percent: 50 }, { versionId: 'b', percent: 50 }],
+            newVisitorsUntilMs: enrollmentEndsAt, resultOnMs: evidenceEndsAt,
+            ...(lateWinner ? { endsAtMs: evidenceEndsAt + 1 } : extendedWinner ? { endsAtMs: evidenceEndsAt + 3_600_000 } : {}),
+            counted: { kind: 'hosted', decision: autoKeep ? 'automatic' : 'manual', comparison: {
+                versions: [{ version: 'a', share: 5000, needed: autoKeep ? visitorsPerVersion : 50 }, { version: 'b', share: 5000, needed: autoKeep ? visitorsPerVersion : 50 }],
+                goal: { id: 'goal', kind: 'rate', unit: 'rate', direction: 'higher', windowMs: 60_000,
+                    step: { event: 'purchase' } },
+                furtherGoals: [], limits: [],
+            }, ...(content ? { content } : {}) },
+        };
+        if (mode.startsWith('reject a private')) {
+            const goal = { ...startRequest.counted.comparison.goal, id: 'goal', unit: 'rate' };
+            if (mode === 'reject a private measure ID') goal.id = 'My private goal title';
+            if (mode === 'reject a private unit') goal.unit = 'A private unit label';
+            const typedStep = { ...goal.step, ...(mode === 'reject a private filter value'
+                ? { propertyFilter: { key: 'plan', value: 'Private customer name' } } : {}) };
+            const refused = await write('start', { ...startRequest, counted: { ...startRequest.counted,
+                comparison: { ...startRequest.counted.comparison, goal: { ...goal, step: typedStep } },
+            } });
+            expect(refused.json()).toMatchObject({ ok: false, error: mode === 'reject a private filter value'
+                ? 'counted_filter_requires_plaintext' : 'deployment_invalid' });
+            expect(await db.deploymentVersion.findUniqueOrThrow({ where: {
+                environmentId_key: { environmentId: f.environmentId, key },
+            } })).toMatchObject({ revision: 1, countedPlan: null, countedResults: null });
+            expect(await db.automation.count({ where: { accountId: f.ownerId, cloudJobKind: 'deployment_version_effect' } })).toBe(0);
+            return;
+        }
+        const startAction = bindHomeDomainActionHttpRequestV1(DEPLOYMENT_VERSION_START_ACTION_ID_V1, {
+            serverId, environmentId: f.environmentId, key, ...startRequest,
+        });
+        const started = await app.inject({ method: 'POST', url: startAction.path, headers, payload: startAction.body as object });
+        expect(started.statusCode, started.body).toBe(200);
+
+        const moved = mode === 'finish after a worker restarts';
+        const closeAt = evidenceEndsAt + (moved || reweights ? 30_000 : 0);
+        const changesDraft = mode === 'save a private draft after claim';
+        const pauses = mode === 'finish while enrollment is paused';
+        const runningRevision = pauses ? 7 : moved || changesDraft || reweights ? 3 : 2;
+        if (moved) {
+            const changeDates = await write('start', { ...startRequest, expectedRevision: 2, resultOnMs: closeAt });
+            expect(changeDates.statusCode, changeDates.body).toBe(200);
+        }
+        const internal = await db.deploymentVersion.findUniqueOrThrow({ where: {
+            environmentId_key: { environmentId: f.environmentId, key },
+        } });
+        for (const privateValue of [title, pageAddress]) {
+            expect(JSON.stringify(internal.countedPlan)).not.toContain(privateValue);
+            expect(JSON.stringify(internal.serving)).not.toContain(privateValue);
+        }
+        type Assignment = { testId: string; versionId: string; visitorId: string; allocationRevision: number; untilMs: number };
+        const answer = (visitorId: string, pins: readonly Assignment[] = []) => app.inject({ method: 'POST', url: `${base}/answer`,
+            payload: { path: '/', consent: 'allowed', visitorId, pins } });
+        const versions = new Map<string, Assignment[]>([['a', []], ['b', []]]);
+        for (let i = 0; i < 128 && [...versions.values()].some(list => list.length < visitorsPerVersion); i++) {
+            const read = await answer(`counted-${i}`);
+            expect(read.statusCode, read.body).toBe(200);
+            const assignment = read.json().versions[0].assignment;
+            const enrolled = versions.get(assignment.versionId);
+            if (enrolled && enrolled.length < visitorsPerVersion) enrolled.push(assignment);
+            expect(read.body).not.toContain('Private experiment');
+            expect(read.body).not.toContain('purchase');
+        }
+        expect([...versions.values()].map(list => list.length)).toEqual([visitorsPerVersion, visitorsPerVersion]);
+        const enrolledVisitors = [...versions.values()].flat();
+        const batch = enrolledVisitors.flatMap(({ testId, versionId, visitorId, allocationRevision }) => {
+            const context = { kind: 'test', testId, round: 1, version: versionId, visitorId, allocationRevision };
+            return [
+                { name: '$version', id: visitorId, actorId: visitorId, versionContext: [{ ...context, outcome: 'assigned' }] },
+                ...(autoKeep ? [{ name: '$version', id: `shown-${visitorId}`, actorId: visitorId,
+                    versionContext: [{ ...context, outcome: 'shown' }] }] : []),
+                ...(autoKeep && versionId === 'b' ? [{ name: 'purchase', id: `purchase-${visitorId}`, actorId: visitorId,
+                    versionContext: [context] }] : []),
+            ];
+        });
+        loseInsertResponse = mode === 'stop with writes pending';
+        if (loseInsertResponse) {
+            onInsert = async () => {
+                runningInsertIds.add(lastInsertId);
+                onReadExisting = async () => { throw new Error('connection lost during write verification'); };
+            };
+        }
+        const captured = await app.inject({ method: 'POST', url: `${endpoint}?key=${f.key}`, headers: captureHeaders, payload: { events: batch } });
+        expect(captured.statusCode, captured.body).toBe(loseInsertResponse ? 503 : 200);
+        expect(writes.flat()).toHaveLength(batch.length);
+        if (content) {
+            const enrolled = enrolledVisitors[0]!;
+            const limited = await app.inject({ method: 'POST', url: `${endpoint}?key=${f.key}`, headers: captureHeaders,
+                payload: { events: ['late-a', 'late-b'].map(id => ({
+                    name: 'purchase', id, actorId: enrolled.visitorId, versionContext: [
+                        { kind: 'test', testId: enrolled.testId, round: 1, version: enrolled.versionId,
+                            visitorId: enrolled.visitorId, allocationRevision: enrolled.allocationRevision },
+                    ],
+                })) } });
+            expect(limited.statusCode, limited.body).toBe(429);
+            expect(writes.flat()).toHaveLength(2);
+        }
+
+        const { runAutomationScheduleWorkerPass } = await import('../automations/automationScheduleWorker');
+        const { claimNextCloudAutomationRun, startCloudAutomationRun } = await import('../automations/automationCloudClaimService');
+        const claim = (workerId: string) => claimNextCloudAutomationRun({ workerId });
+        const pass = () => runAutomationScheduleWorkerPass({ now: new Date() });
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            const earlierB = versions.get('b')![0]!;
+            if (early) {
+                const list = async (includeCountedDetails = true) => {
+                    const bound = bindHomeDomainActionHttpRequestV1(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, {
+                        serverId, projectSourceId: f.sourceId, ...(includeCountedDetails ? { includeCountedDetails: true } : {}),
+                    });
+                    const response = await app.inject({ method: 'POST', url: bound.path, headers, payload: bound.body as object });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return DeploymentVersionListResultV1Schema.parse(response.json()).items.find(row => row.mayChange && row.key === key);
+                };
+                if (mode === 'read running without private content') {
+                    const running = await list();
+                    expect(running).toMatchObject({ countedPlan: { decision: 'manual', comparison: {
+                        testId: earlierB.testId, round: 1, allocationRevision: 2, goal: startRequest.counted.comparison.goal,
+                    } } });
+                    if (!running?.mayChange || !running.serving) throw new Error('Expected the readable running row');
+                    expect(running.content).toBeNull();
+                    expect(projectDeploymentVersionReadRow(running, running.serving, null).environment.test?.reading)
+                        .toEqual({ state: 'live', measures: { goal: { kind: 'rate', title: 'purchase' } }, comparison: running.countedPlan?.comparison });
+                    expect(await list(false)).not.toHaveProperty('countedPlan');
+                    return;
+                }
+                const running = emptyPeriod ? await list() : undefined;
+                const cutoff = running?.mayChange && running.countedPlan
+                    ? running.countedPlan.comparison.enrollmentStartsAt : enrollmentEndsAt - 1;
+                vi.setSystemTime(cutoff);
+                const reads: number[] = [];
+                onAnalyticsRead = async (_signal, request) => {
+                    reads.push(Number(request.searchParams.get('param_until')));
+                    if (mode === 'stop with store away') return new Response('', { status: 503 });
+                    return new Response([...versions.keys()].map(version => {
+                        const assigned = writes.flat().filter(row => row.at < cutoff
+                            && JSON.parse(row.version_context ?? '[]')[0]?.version === version).length;
+                        return JSON.stringify({ at: 0, version, assigned, displayed: 0, couldntShow: 0, waiting: 0,
+                            n0: assigned, sum0: 0, sq0: 0, missing0: 0 });
+                    }).join('\n'));
+                };
+                const keep = mode === 'keep early';
+                const leaf = keep ? 'keep' : mode === 'turn off early' ? 'turn-off' : 'stop';
+                const ended = await write(leaf, { expectedRevision: 2, ...(keep ? { versionId: 'b' } : {}) });
+                expect(ended.statusCode, ended.body).toBe(200);
+                expect(ended.json()).toMatchObject({ revision: 3 });
+                const first = await list();
+                expect(first).toMatchObject({ serving: { test: { state: keep ? 'kept' : 'stopped' } } });
+                expect(first).not.toHaveProperty('countedPlan');
+                if (mode === 'stop with store away' || mode === 'stop with writes pending') {
+                    expect(first).not.toHaveProperty('countedResults');
+                } else {
+                    expect(first).toMatchObject({ countedResults: [{ choice: { kind: 'record' },
+                        mainGoal: startRequest.counted.comparison.goal,
+                        result: { round: 1, allocationRevision: 2, versions: [{ assigned: emptyPeriod ? 0 : 1 }, { assigned: emptyPeriod ? 0 : 1 }] },
+                    }] });
+                    expect(first?.mayChange && first.countedResults).toHaveLength(1);
+                    const round = first?.mayChange && first.countedResults?.[0];
+                    expect(round).not.toHaveProperty('interruptedPeriod');
+                    if (emptyPeriod) expect(round).not.toHaveProperty('operands');
+                    else expect(round).toMatchObject({ operands: { evidenceEndsAt: cutoff } });
+                    const legacy = await list(false);
+                    expect(legacy?.mayChange && legacy.countedResults?.[0]).not.toHaveProperty('operands');
+                }
+                expect(reads).toEqual(emptyPeriod || mode === 'stop with writes pending' ? [] : [cutoff]);
+                expect((await answer(earlierB.visitorId, [earlierB])).json().versions[0])
+                    .toMatchObject({ versionId: keep ? 'b' : 'a' });
+                vi.setSystemTime(evidenceEndsAt + 1);
+                await pass();
+                expect(await claim('ended-before-close')).toBeNull();
+                const reopened = await list();
+                expect(reopened).toMatchObject({ revision: 3, serving: first?.mayChange && first.serving });
+                expect(reopened?.mayChange && reopened.countedResults).toEqual(first?.mayChange && first.countedResults);
+                return;
+            }
+            if (reweights) {
+                vi.setSystemTime(enrollmentEndsAt - 1);
+                const comparisonReads: Array<{ allocationRevision: number; cutoff: number }> = [];
+                onAnalyticsRead = async (_signal, request) => {
+                    const allocationRevision = Number(request.searchParams.get('param_comparison2'));
+                    const cutoff = Number(request.searchParams.get('param_until'));
+                    comparisonReads.push({ allocationRevision, cutoff });
+                    return new Response([...versions.keys()].map(version => {
+                        const assignedRows = writes.flat().filter(row => {
+                            const [context] = JSON.parse(row.version_context ?? '[]');
+                            return row.at < cutoff && context?.allocationRevision === allocationRevision
+                                && context.version === version && context.outcome === 'assigned';
+                        });
+                        return JSON.stringify({ at: 0, version, assigned: assignedRows.length, displayed: 0,
+                            couldntShow: 0, waiting: 0, n0: assignedRows.length, sum0: 0, sq0: 0, missing0: 0 });
+                    }).join('\n'));
+                };
+                const newShares = [{ versionId: 'a', percent: 80 }, { versionId: 'b', percent: 20 }];
+                const changed = await write('start', { ...startRequest, expectedRevision: 2, shares: newShares,
+                    newVisitorsUntilMs: enrollmentEndsAt + 30_000, resultOnMs: closeAt,
+                    counted: { ...startRequest.counted, comparison: { ...startRequest.counted.comparison,
+                        versions: startRequest.counted.comparison.versions.map(row => ({ ...row, share: row.version === 'a' ? 8000 : 2000 })),
+                    } },
+                });
+                expect(changed.statusCode, changed.body).toBe(200);
+                for (const pin of enrolledVisitors) {
+                    const result = (await answer(pin.visitorId, [pin])).json().versions[0];
+                    expect(result).toMatchObject({ versionId: pin.versionId, retainedPin: { allocationRevision: 2, untilMs: closeAt } });
+                    expect(result).not.toHaveProperty('assignment');
+                }
+                const oldServing = DeploymentVersionServingV1Schema.parse(internal.serving);
+                const nextTest = { ...oldServing.test!, round: 2, allocationRevision: 3,
+                    newVisitorsUntilMs: enrollmentEndsAt + 30_000, resultOnMs: closeAt };
+                const withShares = (shares: typeof newShares) => ({
+                    key, revision: 3, serving: { ...oldServing, test: { ...nextTest, shares } },
+                });
+                const eligible = Array.from({ length: 128 }, (_, index) => `fresh-${index}`).find(visitorId => {
+                    const visitor = { path: '/', consent: 'allowed' as const, visitorId, pins: [] };
+                    return decideDeploymentVersionV1(withShares(startRequest.shares), visitor, Date.now())?.versionId === 'b'
+                        && decideDeploymentVersionV1(withShares(newShares), visitor, Date.now())?.versionId === 'a';
+                });
+                if (!eligible) throw new Error('Expected a new visitor whose decision differs between the share splits');
+                const fresh = (await answer(eligible)).json().versions[0];
+                expect(fresh).toMatchObject({ versionId: 'a', assignment: { round: 2, allocationRevision: 3 } });
+                const { testId, round, allocationRevision, visitorId } = fresh.assignment;
+                const newCapture = await app.inject({ method: 'POST', url: `${endpoint}?key=${f.key}`, headers: captureHeaders,
+                    payload: { events: [{ name: '$version', id: 'fresh-visitor', actorId: fresh.assignment.visitorId,
+                        versionContext: [{ testId, round, allocationRevision, visitorId, version: fresh.versionId, kind: 'test', outcome: 'assigned' }],
+                    }] },
+                });
+                expect(newCapture.statusCode, newCapture.body).toBe(200);
+                vi.setSystemTime(evidenceEndsAt);
+                expect((await answer(earlierB.visitorId, [earlierB])).json().versions[0]).toMatchObject({
+                    versionId: 'b', retainedPin: { untilMs: closeAt },
+                });
+                await pass();
+                expect(await claim('superseded-close')).toBeNull();
+                vi.setSystemTime(closeAt);
+                await pass();
+                const final = await claim('replacement-close');
+                if (final?.jobKind !== 'deployment_version_effect') throw new Error('Expected the replacement close');
+                expect(final.target).toMatchObject({ allocationRevision: 3, intent: { resultOnMs: closeAt } });
+                expect(await startCloudAutomationRun({ workerId: 'replacement-close', runId: final.runId, attempt: final.attempt })).toBe(true);
+                const { executeHostedDeploymentVersionClose } = await import('./deploymentVersionCloseService');
+                await executeHostedDeploymentVersionClose(final, { workerId: 'replacement-close', signal: new AbortController().signal });
+                expect(await claim('extra-close')).toBeNull();
+                const reopened = await app.inject({ method: 'POST', url: '/v1/deployments/versions/list',
+                    headers, payload: { serverId, projectSourceId: f.sourceId } });
+                expect(reopened.statusCode, reopened.body).toBe(200);
+                const item = reopened.json().items.find((value: { key?: string }) => value.key === key);
+                expect(item.countedResults).toMatchObject([
+                    { choice: { kind: 'record' }, interruptedPeriod: { fromMs: expect.any(Number), toMs: enrollmentEndsAt - 1 },
+                        result: { round: 1, allocationRevision: 2,
+                        versions: [{ assigned: 5 }, { assigned: 5 }] } },
+                    { choice: { kind: 'ask' }, mainGoal: startRequest.counted.comparison.goal, result: { round: 2, allocationRevision: 3,
+                        versions: [{ assigned: 1 }, { assigned: 0 }] } },
+                ]);
+                expect(comparisonReads).toEqual([
+                    { allocationRevision: 2, cutoff: enrollmentEndsAt - 1 },
+                    { allocationRevision: 3, cutoff: closeAt },
+                ]);
+                expect((await answer(earlierB.visitorId, [earlierB])).json().versions[0])
+                    .toMatchObject({ versionId: 'a' });
+                return;
+            }
+            if (pauses) {
+                vi.setSystemTime(enrollmentEndsAt - 1);
+                const setPause = (expectedRevision: number, enrollmentPaused: boolean) => {
+                    const bound = bindHomeDomainActionHttpRequestV1(DEPLOYMENT_VERSION_PAUSE_ACTION_ID_V1,
+                        { serverId, environmentId: f.environmentId, key, expectedRevision, enrollmentPaused });
+                    return app.inject({ method: 'POST', url: bound.path, headers, payload: bound.body as object });
+                };
+                const firstPause = await setPause(2, true);
+                expect(firstPause.statusCode, firstPause.body).toBe(200);
+                expect(firstPause.json()).toMatchObject({ environmentId: f.environmentId, key, revision: 3 });
+
+                // The same old answer request and pin work across a publication revision change.
+                const fresh = async () => {
+                    const response = await answer('new-visitor');
+                    expect(response.statusCode, response.body).toBe(200);
+                    expect(response.headers['cache-control']).toBe('private, no-store');
+                    return response.json().versions[0];
+                };
+                const unassigned = await fresh();
+                expect(unassigned).toMatchObject({ versionId: 'a', revision: 3 });
+                expect(unassigned).not.toHaveProperty('assignment');
+                expect((await answer(earlierB.visitorId, [earlierB])).json().versions[0])
+                    .toMatchObject({ versionId: 'b', revision: 3, assignment: earlierB });
+                const stale = await setPause(2, false);
+                expect(stale.statusCode, stale.body).toBe(409);
+
+                const resumed = await setPause(3, false);
+                expect(resumed.statusCode, resumed.body).toBe(200);
+                expect(await fresh()).toHaveProperty('assignment');
+                vi.setSystemTime(enrollmentEndsAt);
+                const late = await setPause(4, true);
+                expect(late.statusCode, late.body).toBe(200);
+                const resumedLate = await setPause(5, false);
+                expect(resumedLate.statusCode, resumedLate.body).toBe(200);
+                expect(await fresh()).not.toHaveProperty('assignment');
+                // Leave this test paused through the actual scheduled close.
+                const pausedForClose = await setPause(6, true);
+                expect(pausedForClose.statusCode, pausedForClose.body).toBe(200);
+                const history = await app.inject({ method: 'POST',
+                    url: `/v1/deployments/environments/${f.environmentId}/versions/history`, headers, payload: { serverId, key } });
+                expect(history.statusCode, history.body).toBe(200);
+                expect(history.json().items.slice(0, 5).map((item: { kind: string }) => item.kind))
+                    .toEqual(['paused', 'resumed', 'paused', 'resumed', 'paused']);
+                const paused = await app.inject({ method: 'POST', url: '/v1/deployments/versions/list',
+                    headers, payload: { serverId, projectSourceId: f.sourceId } });
+                expect(paused.statusCode, paused.body).toBe(200);
+                const legacyServing = DeploymentVersionServingV1Schema.extend({
+                    test: DeploymentVersionTestV1Schema.omit({ enrollmentPaused: true }).nullable(),
+                });
+                expect(legacyServing.safeParse(internal.serving).success).toBe(true);
+                const pausedRow = paused.json().items.find((item: { key?: string }) => item.key === key);
+                expect(legacyServing.safeParse(pausedRow?.serving).success).toBe(false);
+                expect(pausedRow).toEqual(expect.objectContaining({ key, revision: 7,
+                    serving: expect.objectContaining({ test: expect.objectContaining({
+                        enrollmentPaused: true, newVisitorsUntilMs: enrollmentEndsAt, resultOnMs: evidenceEndsAt,
+                        allocationRevision: 2, shares: startRequest.shares,
+                    }) }) }));
+            }
+            vi.setSystemTime(enrollmentEndsAt);
+            expect(await pass()).toMatchObject({ failed: false, progressed: false });
+            expect(await claim('enrollment')).toBeNull();
+            expect((await answer('new-visitor')).json().versions[0]).toMatchObject({ versionId: 'a' });
+            expect((await answer('new-visitor')).json().versions[0]).not.toHaveProperty('assignment');
+            expect((await answer(earlierB.visitorId, [earlierB])).json().versions[0]).toMatchObject({ versionId: 'b' });
+
+            if (moved) {
+                vi.setSystemTime(evidenceEndsAt);
+                expect(await pass()).toMatchObject({ failed: false, progressed: false });
+                expect(await claim('original-date')).toBeNull();
+            }
+            vi.setSystemTime(closeAt);
+            expect(await pass()).toMatchObject({ failed: false, progressed: true });
+            const deserted = await claim('counted-before-restart');
+            if (deserted?.jobKind !== 'deployment_version_effect') throw new Error('Expected the result-date close');
+            expect(deserted.requesterAccountId).toBe(f.ownerId);
+            expect(await startCloudAutomationRun({ workerId: 'counted-before-restart', runId: deserted.runId,
+                attempt: deserted.attempt })).toBe(true);
+            if (changesDraft) {
+                const draft = await write('save', { expectedRevision: 2,
+                    draft: { title: 'Edited privately', sentence: '', choices: [] } });
+                expect(draft.statusCode, draft.body).toBe(200);
+                expect(draft.json()).toMatchObject({ revision: runningRevision });
+                const reference = await db.deploymentVersion.findUniqueOrThrow({ where: {
+                    environmentId_key: { environmentId: f.environmentId, key },
+                }, select: { contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true } });
+                updatedDraftContent = { artifactId: reference.contentArtifactId!, headerVersion: reference.contentHeaderVersion!,
+                    bodyVersion: reference.contentBodyVersion! };
+            }
+            vi.setSystemTime(deserted.leaseExpiresAt.getTime() + 1);
+            await pass();
+
+            onAnalyticsRead = async () => {
+                if (mode === 'stop during the read') {
+                    const deadline = vi.spyOn(AbortSignal, 'timeout').mockImplementationOnce(ms => {
+                        expect(ms).toBe(30_000);
+                        const controller = new AbortController();
+                        setImmediate(() => controller.abort());
+                        return controller.signal;
+                    });
+                    try {
+                        const stopped = await write('stop', { expectedRevision: runningRevision });
+                        expect(stopped.statusCode, stopped.body).toBe(200);
+                        expect(deadline).toHaveBeenCalled();
+                    } finally {
+                        deadline.mockRestore();
+                    }
+                }
+                const data = writes.flat();
+                const context = (row: Row): { version: string; outcome?: string } => JSON.parse(row.version_context!)[0];
+                const groups = [...versions.keys()].map(version => {
+                    const rows = data.filter(row => context(row).version === version);
+                    const assigned = rows.filter(row => context(row).outcome === 'assigned').length;
+                    const displayed = autoKeep ? rows.filter(row => context(row).outcome === 'shown').length : assigned;
+                    const goals = rows.filter(row => row.name === 'purchase').length;
+                    return JSON.stringify({ at: Math.floor(rows[0]!.at / 86_400_000) * 86_400_000, version,
+                        assigned, displayed, couldntShow: 0, waiting: 0, n0: assigned, sum0: goals, sq0: goals, missing0: 0 });
+                });
+                return new Response(groups.join('\n'));
+            };
+            const { startGrowthWorker } = await import('../workers/growthWorker');
+            const restarted = startGrowthWorker();
+            try {
+                await expect.poll(() => db.automationRun.findUnique({ where: { id: deserted.runId },
+                    select: { state: true, attempt: true, accountId: true } }), { timeout: 5000 }).toEqual({
+                    state: 'succeeded', attempt: deserted.attempt + 1, accountId: f.ownerId,
+                });
+            } finally {
+                await restarted.stop();
+            }
+            expect(await claim('counted-after-result')).toBeNull();
+
+            const reopened = await app.inject({ method: 'POST', url: '/v1/deployments/versions/list',
+                headers, payload: { serverId, projectSourceId: f.sourceId } });
+            expect(reopened.statusCode, reopened.body).toBe(200);
+            const item = reopened.json().items.find((value: { key?: string }) => value.key === key);
+            expect(item.revision).toBe(runningRevision + 1);
+            const expectedContent = content ?? updatedDraftContent;
+            if (expectedContent) expect(item.content).toMatchObject(expectedContent);
+            expect(reopened.body).not.toContain(title);
+            expect(reopened.body).not.toContain(pageAddress);
+            if (mode === 'stop during the read') {
+                expect(item.serving.test.state).toBe('stopped');
+                expect(item.countedResults).toBeUndefined();
+            } else {
+                expect(item.countedResults).toMatchObject([{ choice: lateWinner ? { kind: 'record' } : autoKeep ? { kind: 'keep', versionId: 'b' } : { kind: 'ask' }, result: {
+                    round: 1, allocationRevision: 2, case: autoKeep ? 'one-winner' : content ? 'missing-evidence' : 'too-few',
+                    versions: [{ version: 'a', assigned: visitorsPerVersion }, { version: 'b', assigned: visitorsPerVersion }],
+                } }]);
+                if (content) expect(item.countedResults[0].result.gaps).toMatchObject([{ reason: 'monthly-allowance' }]);
+                const artifacts = { where: { accountId: f.ownerId, kind: deriveArtifactStoredKindV1({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 }) }, select: { id: true }, orderBy: { id: 'asc' as const } };
+                const notices = await db.artifact.findMany(artifacts);
+                expect(notices).toHaveLength(autoKeep ? 0 : 1);
+                expect(item.serving.rules[0]).toMatchObject(autoKeep && !lateWinner ? { off: false, versionId: 'b' } : { off: true, versionId: 'a' });
+                const { executeHostedDeploymentVersionClose } = await import('./deploymentVersionCloseService');
+                await executeHostedDeploymentVersionClose(deserted, {
+                    workerId: 'counted-before-restart', signal: new AbortController().signal,
+                });
+                const again = await app.inject({ method: 'POST', url: '/v1/deployments/versions/list',
+                    headers, payload: { serverId, projectSourceId: f.sourceId } });
+                expect(again.json()).toEqual(reopened.json());
+                expect(await db.artifact.findMany(artifacts)).toEqual(notices);
+                expect((await answer(earlierB.visitorId, [earlierB])).json().versions[0])
+                    .toMatchObject({ versionId: autoKeep && !lateWinner ? 'b' : 'a' });
+            }
+        } finally {
+            vi.useRealTimers();
+        }
+    });
 
     it.each([
         {
@@ -366,6 +1559,11 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             result: { rows: [{ at: 0, metric: 'LCP', path: '/pricing', deploymentId: null,
                 p75: device === 'mobile' ? 3800 : 400, samples: 1 }], hasMore: false },
         })),
+        {
+            operation: 'botTraffic',
+            selection: { limit: 1 },
+            result: { source: 'script', rows: [{ at: 0, family: 'gptbot', purpose: 'training', count: 2 }], hasMore: false },
+        },
         {
             operation: 'referralChannels',
             selection: {},
@@ -389,6 +1587,43 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect((await read(outsider, 86_400_000)).statusCode).toBe(404);
         expect((await read(owner, 0)).json()).toMatchObject({ ok: false, code: 'invalid_analytics_query' });
         expect(await usage(owner)).toBeNull();
+    });
+
+    it('records only private-free hosted bot pageviews and charges the existing quota', async () => {
+        await start();
+        const owner = await fixture();
+        const headers = { origin, 'user-agent': 'GPTBot/1.0 sample-agent' };
+        const direct = await ingest(owner, headers, [{ id: 'direct', name: '$bot_visit', actorId }]);
+        expect(direct.statusCode).toBe(400);
+        expect(await usage(owner)).toBeNull();
+
+        const visit = { id: 'bot-event', name: '$pageview', actorId, path: '/pricing?private=1',
+            referrer: 'https://other.example.test/private', properties: { family: 'injected', count: 99 } };
+        const result = await ingest(owner, headers, [visit, { id: 'click', name: 'click', actorId },
+            { id: 'vital', name: '$web_vital', actorId, properties: { metric: 'LCP', value: 100 } }]);
+        expect(result.statusCode, result.body).toBe(200);
+        expect(result.json()).toMatchObject({ accepted: 1 });
+        expect(await usage(owner)).toMatchObject({ settled: 1, reserved: 0 });
+        expect(writes.flat()).toMatchObject([{ name: '$bot_visit', path: null, referrer: null, actor_id: '',
+            properties: { family: '"gptbot"', purpose: '"training"' } }]);
+        expect(Object.keys((writes[0]![0]! as Row & { properties: object }).properties)).toEqual(['family', 'purpose']);
+        expect(JSON.stringify(writes)).not.toContain(actorId);
+        expect(JSON.stringify(writes)).not.toContain('sample-agent');
+
+        expect((await ingest(owner, headers, [visit])).json()).toMatchObject({ accepted: 0 });
+        const overflow = await ingest(owner, headers, ['two', 'three', 'four'].map(id => ({ ...visit, id })));
+        expect(overflow.statusCode).toBe(429);
+        expect(overflow.json()).toMatchObject({ code: 'hosted_analytics_events_limit' });
+        expect(await usage(owner)).toMatchObject({ settled: 1, reserved: 0 });
+    });
+
+    it('keeps server events from HTTP clients with bot user agents', async () => {
+        await start();
+        const owner = await fixture();
+        const result = await ingest(owner, { 'user-agent': 'example-bot/1.0' });
+        expect(result.statusCode, result.body).toBe(200);
+        expect(result.json()).toMatchObject({ accepted: 1 });
+        expect(writes.flat()).toMatchObject([{ name: 'purchase', actor_id: actorId }]);
     });
 
     it('serves the Product overview trends and initial breakdowns in one admitted HTTP request', async () => {
@@ -539,21 +1774,46 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         })).toBe(0);
     });
 
-    it('reports unfinished Analytics erasure when its visitor salt remains configured without a ClickHouse URL', async () => {
+    it.each(['retained-test-salt', ''])('reports unfinished Account analytics erasure without a ClickHouse URL (salt: %j)', async salt => {
         await start();
         const retiring = await fixture(false);
         expect((await ingest(retiring)).statusCode).toBe(200);
-        vi.stubEnv('HAPPIER_ANALYTICS_VISITOR_SALT_SECRET', 'retained-test-salt');
+        vi.stubEnv('HAPPIER_ANALYTICS_VISITOR_SALT_SECRET', salt);
         vi.stubEnv('HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL', '');
+        const marker = () => db.simpleCache.findUnique({
+            where: { key: `hosted-analytics.environment-erasure.v1:${retiring.environmentId}` },
+        });
 
         expect(await deleteAccountForErasure({ accountId: retiring.ownerId }))
             .toMatchObject({ status: 'deleted', unconfirmedExternalSteps: ['hosted_analytics'] });
         expect(await db.account.findUnique({ where: { id: retiring.ownerId } })).toBeNull();
+        await finishPendingHostedAnalyticsEnvironmentErasures(process.env);
+        expect(await marker()).not.toBeNull();
         expect(rows.size).toBe(1);
 
         vi.stubEnv('HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL', env.HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL);
         await finishPendingHostedAnalyticsEnvironmentErasures(process.env);
+        expect(await marker()).toBeNull();
         expect(rows.size).toBe(0);
+    });
+
+    it('leaves nothing pending for Events that a collector computer keeps on a Home without Analytics', async () => {
+        await start();
+        const collected = await fixture(false);
+        const machine = await db.machine.findFirstOrThrow({ where: { accountId: collected.ownerId } });
+        const environment = await db.deploymentEnvironment.update({ where: { id: collected.environmentId }, data: {
+            controllerMachineId: null, telemetryMachineId: machine.id,
+        } });
+        vi.stubEnv('HAPPIER_ANALYTICS_VISITOR_SALT_SECRET', '');
+        vi.stubEnv('HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL', '');
+
+        expect(await inTx(tx => deleteDeploymentEnvironmentInTx(tx, collected.ownerId, {
+            serverId, environmentId: collected.environmentId, expectedRevision: environment.revision,
+            requestKey: randomUUID(), teardownDeploymentIds: [],
+        }))).toMatchObject({ ok: true });
+        expect(await db.simpleCache.findUnique({
+            where: { key: `hosted-analytics.environment-erasure.v1:${collected.environmentId}` },
+        })).toBeNull();
     });
 
     it('keeps the committed Environment partition until an aged admitted insert in transit settles', async () => {
@@ -581,14 +1841,19 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 where: { key: { startsWith: `hosted-analytics.inflight.v1:source:${f.sourceId}:` } },
                 data: { createdAt: new Date(0) },
             });
+            vi.stubEnv('HAPPIER_ANALYTICS_VISITOR_SALT_SECRET', '');
+            vi.stubEnv('HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL', '');
             expect((await remove()).statusCode).toBe(200);
             expect((await ingest(f)).statusCode).toBe(401);
-            expect(await db.simpleCache.count({ where: { key: { startsWith: 'hosted-analytics.environment-erasure' } } })).toBe(1);
+            expect(await db.simpleCache.findUnique({
+                where: { key: `hosted-analytics.environment-erasure.v1:${f.environmentId}` },
+            })).not.toBeNull();
         } finally {
             release();
             await inserting;
         }
         expect((await inserting).statusCode).toBe(200);
+        vi.stubEnv('HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL', env.HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL);
         await finishPendingHostedAnalyticsEnvironmentErasures(process.env);
         expect(rows.size).toBe(0);
     });
@@ -632,6 +1897,13 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(pending.json()).toMatchObject({ ok: true, environmentId: removed.environmentId });
         expect((await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: removed.environmentId } })).deletedAt).not.toBeNull();
         expect([...rows.values()].filter(row => row.partition === `hosted:source:${removed.sourceId}:${removed.environmentId}`)).toHaveLength(1);
+        vi.stubEnv('HAPPIER_ANALYTICS_VISITOR_SALT_SECRET', '');
+        vi.stubEnv('HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL', '');
+        await finishPendingHostedAnalyticsEnvironmentErasures(process.env);
+        expect(await db.simpleCache.findUnique({
+            where: { key: `hosted-analytics.environment-erasure.v1:${removed.environmentId}` },
+        })).not.toBeNull();
+        vi.stubEnv('HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL', env.HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL);
         failClear = false;
         let deadline: AbortController;
         const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => {
@@ -924,10 +2196,11 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(rows.size).toBe(0);
     });
 
-    it('keeps prepaid usage and events with their admitted owner across Source Move and creator erasure', async () => {
+    it('keeps prepaid usage and events with their admitted owner across Source Move, creator departure and erasure', async () => {
         vi.stubEnv('HAPPIER_TELEMETRY_ANALYTICS_NO_ORIGIN_IP_BURST', '10');
         await start();
         registerDeploymentRoutes(app);
+        registerTeamMemberRoutes(app);
         const f = await fixture(false);
         const retainer = await db.account.create({ data: { encryptionMode: 'plain', plan: 'pro' } });
         const team = await db.team.create({ data: { name: 'Retained analytics Team', paidSeats: 1, memberships: { create: [
@@ -947,24 +2220,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(await usage(f)).toMatchObject({ reserved: 0, settled: 3 });
         failInsert = false;
 
-        // Prepare the successor's Environment custody before invoking the ordinary Source Move.
-        const content = await inTx(tx => createHostedDeploymentStoredContentInTx(tx, retainer.id, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, {
-            name: 'Retained analytics', retainPreviousDeployments: 1, definition: { kind: 'repository', ref: 'main' }, bindings: [],
-        }, 'Retained analytics'));
-        const machine = await db.machine.create({ data: {
-            id: randomUUID(), accountId: retainer.id, installationId: randomUUID(),
-            installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
-            metadata: encodePlainMachineStoredContent({ host: 'Retained analytics', platform: 'linux', happyCliVersion: 'test',
-                homeDir: '/home/retainer', happyHomeDir: '/home/retainer/.happier' }),
-            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-        } });
-        await db.artifactGrant.create({ data: { artifactId: content.contentArtifactId, principalKind: 'team',
-            teamId: team.id, accessLevel: 'admin', createdByAccountId: retainer.id } });
-        await db.machineGrant.create({ data: { machineId: machine.id, principalKind: 'team',
-            teamId: team.id, accessLevel: 'admin', createdByAccountId: retainer.id } });
-        await db.deploymentEnvironment.update({ where: { id: f.environmentId }, data: {
-            ...content, createdByAccountId: retainer.id, controllerMachineId: machine.id, referencedSavedSecretRevisions: [],
-        } });
+        await prepareAnalyticsMove(f, retainer.id, team.id);
         const { revision } = await db.projectSource.findUniqueOrThrow({ where: { id: f.sourceId }, select: { revision: true } });
         const owner = { kind: 'team', teamId: team.id };
         const moved = await inTx(tx => updateProjectSourceInTx(tx, f.ownerId, {
@@ -1012,6 +2268,15 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         };
         await expectRetainedExport();
 
+        expect((await query(f)).json()).toMatchObject({ ok: true, result: { totalEvents: 3 } });
+        const left = await app.inject({ method: 'POST', url: '/v1/teams/members/leave',
+            headers: { authorization: `Bearer ${f.token}` }, payload: { v: 1, teamId: team.id } });
+        expect(left.statusCode, left.body).toBe(200);
+        expect(left.json()).toMatchObject({ status: 'removed' });
+        expect((await query(f)).statusCode).toBe(404);
+        expect((await query(retained)).json()).toMatchObject({ ok: true, result: { totalEvents: 3 } });
+        await expectRetainedExport();
+
         expect(await deleteAccountForErasure({ accountId: f.ownerId })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
         expect(await db.projectSource.findUnique({ where: { id: f.sourceId }, select: {
             owner: true, createdByAccountId: true,
@@ -1030,6 +2295,225 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             } });
         expect(removed.statusCode, removed.body).toBe(200);
         expect(rows.size).toBe(0);
+    });
+
+    it.each(['Account to Team', 'Team to Account', 'Source deletion'] as const)(
+        'recovers the original payer’s last unit after %s', async transition => {
+            vi.stubEnv('HAPPIER_TELEMETRY_ANALYTICS_NO_ORIGIN_IP_BURST', '10');
+            await start();
+            const f = await fixture(false);
+            const sibling = await fixture(false, f.ownerId);
+            const accountOwner = { kind: 'account', accountId: f.ownerId } as const;
+            const team = await db.team.create({ data: {
+                name: 'Analytics Team', paidSeats: 1,
+                memberships: { create: { accountId: f.ownerId, role: 'owner', status: 'active' } },
+            } });
+            const teamOwner = { kind: 'team', teamId: team.id } as const;
+            const teamUsage = () => db.hostedUsageBucket.findFirst({ where: {
+                ownerKind: 'team', ownerId: team.id, metric: 'analytics_events',
+            } });
+            const moveToTeam = async (target: Fixture) => {
+                const { revision } = await db.projectSource.findUniqueOrThrow({ where: { id: target.sourceId } });
+                expect(await inTx(tx => updateProjectSourceInTx(tx, target.ownerId, {
+                    serverId, sourceId: target.sourceId, expectedRevision: revision, patch: { owner: teamOwner },
+                }))).toMatchObject({ ok: true, source: { owner: teamOwner } });
+            };
+            const fromTeam = transition === 'Team to Account';
+            const originalUsage = fromTeam ? teamUsage : () => usage(f);
+            const destinationUsage = fromTeam ? () => usage(f) : teamUsage;
+            if (transition !== 'Source deletion') await prepareAnalyticsMove(f, f.ownerId, team.id);
+            if (fromTeam) {
+                await prepareAnalyticsMove(sibling, f.ownerId, team.id);
+                await moveToTeam(f);
+                await moveToTeam(sibling);
+            }
+
+            const send = (target: Fixture, ...ids: string[]) =>
+                ingest(target, {}, ids.map(id => ({ id, name: 'purchase', actorId })));
+            expect((await send(f, 'seed-one', 'seed-two')).statusCode).toBe(200);
+            failInsert = true;
+            expect((await send(f, 'lost')).statusCode).toBe(503);
+            terminalInsertIds.add(lastInsertId);
+            failInsert = false;
+            expect(await originalUsage()).toMatchObject({ reserved: 0, settled: 3 });
+            expect(rows.size).toBe(2);
+
+            if (transition === 'Source deletion') {
+                const { revision } = await db.projectSource.findUniqueOrThrow({ where: { id: f.sourceId } });
+                expect(await inTx(tx => deleteProjectSourceInTx(tx, f.ownerId, {
+                    serverId, sourceId: f.sourceId, expectedRevision: revision,
+                }))).toMatchObject({ ok: true });
+            } else if (fromTeam) {
+                // Source Move only supports Account to Team. Exercise Analytics against the persisted reverse ownership change.
+                await db.projectSource.update({ where: { id: f.sourceId }, data: { owner: accountOwner } });
+            } else {
+                await moveToTeam(f);
+            }
+
+            const replacement = await send(sibling, 'replacement');
+            expect(replacement.statusCode, replacement.body).toBe(200);
+            expect(replacement.json()).toMatchObject({ accepted: 1 });
+            const overLimit = await send(sibling, 'over-limit');
+            expect(overLimit.statusCode).toBe(429);
+            expect(overLimit.json()).toMatchObject({ code: 'hosted_analytics_events_limit', current: 3 });
+            expect([...rows.values()].map(row => row.id)).toEqual(['seed-one', 'seed-two', 'replacement']);
+
+            if (transition !== 'Source deletion') {
+                expect(await destinationUsage()).toBeNull();
+                const replay = await send(f, 'lost');
+                expect(replay.statusCode, replay.body).toBe(200);
+                expect(replay.json()).toMatchObject({ accepted: 1 });
+                expect((await send(f, 'lost')).json()).toMatchObject({ ok: true, accepted: 0 });
+                expect(await destinationUsage()).toMatchObject({ reserved: 0, settled: 1 });
+            }
+            expect(await originalUsage()).toMatchObject({ reserved: 0, settled: 3 });
+        },
+    );
+
+    it.each([
+        { removal: 'Environment', written: 0 },
+        { removal: 'Environment', written: 1 },
+        { removal: 'person', written: 0 },
+        { removal: 'person', written: 1 },
+    ])('settles allowance before $removal erasure ($written stored)', async ({ removal, written }) => {
+        vi.stubEnv('HAPPIER_TELEMETRY_ANALYTICS_NO_ORIGIN_IP_BURST', '10');
+        await start();
+        registerDeploymentRoutes(app);
+        const f = await fixture(false);
+        const sibling = await fixture(false, f.ownerId);
+        const send = (target: Fixture, visitor: string, ...ids: string[]) =>
+            ingest(target, {}, ids.map(id => ({ id, name: 'purchase', actorId: visitor })));
+        expect((await send(f, actorId, 'seed-one', 'seed-two')).statusCode).toBe(200);
+        failInsert = written === 0;
+        loseInsertResponse = written === 1;
+        onInsert = async () => {
+            onReadExisting = async () => { throw new Error('connection lost during write verification'); };
+        };
+        expect((await send(f, actorId, 'uncertain')).statusCode).toBe(503);
+        expect(rows.size).toBe(2 + written);
+        expect(await usage(f)).toMatchObject({ settled: 3 });
+        onReadExisting = undefined;
+        onInsert = undefined;
+        failInsert = false;
+        loseInsertResponse = false;
+        terminalInsertIds.add(lastInsertId);
+
+        if (removal === 'Environment') {
+            const environment = await db.deploymentEnvironment.update({
+                where: { id: f.environmentId }, data: { controllerMachineId: null },
+            });
+            const response = await app.inject({
+                method: 'POST', url: `/v1/deployments/environments/${f.environmentId}/delete`,
+                headers: { authorization: `Bearer ${f.token}` },
+                payload: { serverId, environmentId: f.environmentId, expectedRevision: environment.revision,
+                    requestKey: randomUUID(), teardownDeploymentIds: [] },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            await finishPendingHostedAnalyticsEnvironmentErasures(process.env);
+            await finishPendingHostedAnalyticsEnvironmentErasures(process.env);
+        } else {
+            expect((await query(f, f, 'deleteActor')).json()).toEqual({ ok: true, result: { deleted: 2 + written } });
+            expect((await query(f, f, 'deleteActor')).json()).toEqual({ ok: true, result: { deleted: 0 } });
+        }
+        expect(rows.size).toBe(0);
+        const response = await send(sibling, 'another-visitor', 'replacement');
+        expect(response.statusCode, response.body).toBe(written ? 429 : 200);
+        expect(response.json()).toMatchObject(written
+            ? { code: 'hosted_analytics_events_limit', current: 3 }
+            : { accepted: 1 });
+        expect(await usage(f)).toMatchObject({ settled: 3 });
+        expect((await send(sibling, 'another-visitor', 'over-limit')).json())
+            .toMatchObject({ code: 'hosted_analytics_events_limit', current: 3 });
+    });
+
+    it('erases a person and preserves the allowance of an unrelated in-flight insert', async () => {
+        vi.stubEnv('HAPPIER_TELEMETRY_ANALYTICS_NO_ORIGIN_IP_BURST', '10');
+        await start();
+        const f = await fixture(false);
+        const sibling = await fixture(false, f.ownerId);
+        const send = (target: Fixture, id: string, visitor: string) =>
+            ingest(target, {}, [{ id, name: 'purchase', actorId: visitor }]);
+        expect((await send(f, 'identified', actorId)).statusCode).toBe(200);
+        expect((await send(f, 'unrelated', 'someone-else')).statusCode).toBe(200);
+
+        let release!: () => void;
+        let started!: () => void;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        const inFlight = new Promise<void>(resolve => { started = resolve; });
+        onInsert = async () => { started(); await held; };
+        const arriving = send(f, 'unrelated-late', 'someone-else');
+        try {
+            await inFlight;
+            const erased = await query(f, f, 'deleteActor');
+            expect(erased.statusCode, erased.body).toBe(200);
+            expect(erased.json()).toEqual({ ok: true, result: { deleted: 1 } });
+            expect([...rows.values()].map(row => row.id)).toEqual(['unrelated']);
+        } finally {
+            release();
+            await arriving;
+        }
+        const arrived = await arriving;
+        expect(arrived.statusCode, arrived.body).toBe(200);
+        expect(arrived.json()).toMatchObject({ accepted: 1 });
+        expect([...rows.values()].map(row => row.id)).toEqual(['unrelated', 'unrelated-late']);
+
+        const overLimit = await send(sibling, 'over-limit', 'someone-else');
+        expect(overLimit.statusCode, overLimit.body).toBe(429);
+        expect(overLimit.json()).toMatchObject({ code: 'hosted_analytics_events_limit', current: 3 });
+        expect(await usage(f)).toMatchObject({ reserved: 0, settled: 3 });
+    });
+
+    it('erases and settles pseudonymous browser visits through the hosted route', async () => {
+        const config = JSON.parse(env.HAPPIER_PLANS__CONFIG) as { plans: { limits: { hostedAnalyticsEventsPerMonth: number } }[] };
+        config.plans[0]!.limits.hostedAnalyticsEventsPerMonth = 4;
+        vi.stubEnv('HAPPIER_PLANS__CONFIG', JSON.stringify(config));
+        await start();
+        const f = await fixture();
+        const partition = hostedAnalyticsPartition(f.sourceId, f.environmentId);
+        const pending = () => db.simpleCache.findMany({
+            where: { key: { startsWith: hostedAnalyticsInFlightPrefix(partition) } }, select: { key: true },
+        });
+        const pin = { kind: 'test', testId: 'purchase', round: 1, allocationRevision: 1, version: 'A', visitorId: 'shared' };
+        const second = { id: 'second-person', name: 'purchase', actorId: 'a'.repeat(64), versionContext: [pin] };
+        const send = (events: readonly unknown[]) => app.inject({
+            method: 'POST', url: `${endpoint}?key=${f.key}`, headers: { origin, 'user-agent': 'Mozilla/5.0' },
+            payload: { events },
+        });
+        const forged = await send([{ ...second, versionContext: [{ ...pin, anonymous: true }] }]);
+        expect(forged.statusCode, forged.body).toBe(400);
+        expect(forged.json()).toMatchObject({ code: 'invalid_batch' });
+
+        // Leave the actual insert claims outstanding after the store receives the rows.
+        loseInsertResponse = true;
+        onInsertStored = async () => {
+            onReadExisting = async () => { throw new Error('connection lost during write verification'); };
+        };
+        const sendWithoutAcknowledgement = async (events: readonly unknown[]) => {
+            const sent = await send(events);
+            onReadExisting = undefined;
+            expect(sent.statusCode, sent.body).toBe(503);
+        };
+        await sendWithoutAcknowledgement([
+            { id: 'assigned', name: '$version', versionContext: [{ ...pin, outcome: 'assigned' }] },
+            { id: 'shown', name: '$version', versionContext: [{ ...pin, outcome: 'shown' }] },
+        ]);
+        await sendWithoutAcknowledgement([{ id: 'signed', name: '$identify', actorId, versionContext: [pin] }]);
+        const beforeSecond = new Set((await pending()).map(({ key }) => key));
+        expect(beforeSecond.size).toBe(3);
+        await sendWithoutAcknowledgement([second]);
+        const secondClaims = (await pending()).filter(({ key }) => !beforeSecond.has(key));
+        expect(secondClaims).toHaveLength(1);
+        expect([...rows.values()].filter(({ id }) => id === 'assigned' || id === 'shown').map(({ actor_id }) => actor_id))
+            .toEqual([expect.stringMatching(/^[a-f0-9]{64}$/u), expect.stringMatching(/^[a-f0-9]{64}$/u)]);
+
+        const erased = await query(f, f, 'deleteActor');
+        expect(erased.statusCode, erased.body).toBe(200);
+        expect({
+            deleted: erased.json().result.deleted,
+            ids: [...rows.values()].map(({ id }) => id),
+            claims: await pending(),
+        }).toEqual({ deleted: 3, ids: [second.id], claims: secondClaims });
+        expect(await usage(f)).toMatchObject({ reserved: 0, settled: 4 });
     });
 
     it('refuses oversized public payloads without reserving or writing any events', async () => {
@@ -1066,6 +2550,203 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(limited.json()).toMatchObject({ code: 'rate_limited' });
     });
 
+    it('frees the last unit for a different event after a failed insert is proven absent', async () => {
+        await start();
+        const f = await fixture();
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            vi.setSystemTime(new Date('2026-12-10T12:00:00Z'));
+            clickhouseNowSeconds = Math.floor(Date.now() / 1000);
+            const send = (...ids: string[]) => ingest(f, { origin }, ids.map(id => ({ id, name: 'purchase', actorId })));
+            expect((await send('seed-one', 'seed-two')).statusCode).toBe(200);
+            expect(await usage(f)).toMatchObject({ settled: 2 });
+            expect(rows.size).toBe(2);
+
+            failInsert = true;
+            expect((await send('lost-a')).statusCode).toBe(503);
+            expect(await usage(f)).toMatchObject({ settled: 3 });
+            expect(rows.size).toBe(2);
+            terminalInsertIds.add(lastInsertId);
+            failInsert = false;
+            vi.setSystemTime(new Date('2026-12-10T12:01:10Z'));
+            clickhouseNowSeconds = Math.floor(Date.now() / 1000);
+
+            const replacement = await send('fresh-b');
+            expect(replacement.statusCode, replacement.body).toBe(200);
+            expect(replacement.json()).toMatchObject({ ok: true, accepted: 1 });
+            const probesAfterRecovery = quiescenceQueries;
+            for (const id of ['fresh-c', 'lost-a']) {
+                const refused = await send(id);
+                expect(refused.statusCode, refused.body).toBe(429);
+                expect(refused.json()).toMatchObject({ code: 'hosted_analytics_events_limit', limit: 3, current: 3 });
+            }
+            expect(quiescenceQueries).toBe(probesAfterRecovery);
+            expect([...rows.values()].map(row => row.id)).toEqual(['seed-one', 'seed-two', 'fresh-b']);
+            expect(await usage(f)).toMatchObject({ settled: 3 });
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it.each(['absent first', 'unknown first'] as const)(
+        'refunds a proven absent insert while another insert is unknown (%s)',
+        async order => {
+            await start();
+            const f = await fixture();
+            const send = (id: string) => ingest(f, { origin }, [{ id, name: 'purchase', actorId }]);
+            const claims = () => db.simpleCache.count({ where: {
+                key: { startsWith: hostedAnalyticsInFlightPrefix(hostedAnalyticsPartition(f.sourceId, f.environmentId)) },
+            } });
+            vi.useFakeTimers({ toFake: ['Date'] });
+            try {
+                vi.setSystemTime(new Date('2026-12-10T12:00:00Z'));
+                clickhouseNowSeconds = Math.floor(Date.now() / 1000);
+                expect((await send('seed')).statusCode).toBe(200);
+
+                const eventIds = ['event-one', 'event-two'] as const;
+                const unknownEvent = order === 'absent first' ? eventIds[1] : eventIds[0];
+                const queryIds: string[] = [];
+                for (const id of eventIds) {
+                    const unknown = id === unknownEvent;
+                    failInsert = !unknown;
+                    loseInsertResponse = unknown;
+                    onInsertStored = unknown ? async () => {
+                        onReadExisting = async () => { throw new Error('connection lost during write verification'); };
+                    } : undefined;
+                    expect((await send(id)).statusCode).toBe(503);
+                    queryIds.push(lastInsertId);
+                    if (unknown) runningInsertIds.add(lastInsertId);
+                    onReadExisting = undefined;
+                }
+                expect(await claims()).toBe(2);
+                expect(await usage(f)).toMatchObject({ settled: 3 });
+
+                failInsert = false;
+                loseInsertResponse = false;
+                onInsertStored = undefined;
+                vi.setSystemTime(new Date('2026-12-10T12:01:10Z'));
+                clickhouseNowSeconds = Math.floor(Date.now() / 1000);
+                queryLogUnavailable = true;
+                const replacement = await send('replacement');
+                expect(processLookups).toContainEqual(queryIds);
+                expect(replacement.statusCode, replacement.body).toBe(200);
+                expect(replacement.json()).toMatchObject({ ok: true, accepted: 1 });
+                expect(await claims()).toBe(1);
+                expect(await usage(f)).toMatchObject({ settled: 3 });
+
+                const unknownQuery = queryIds[eventIds.indexOf(unknownEvent)]!;
+                runningInsertIds.delete(unknownQuery);
+                terminalInsertIds.add(unknownQuery);
+                queryLogUnavailable = false;
+                const refused = await send('extra');
+                expect(refused.statusCode, refused.body).toBe(429);
+                expect(refused.json()).toMatchObject({ code: 'hosted_analytics_events_limit', current: 3 });
+                expect(await claims()).toBe(0);
+                for (const id of ['seed', unknownEvent, 'replacement']) {
+                    const replay = await send(id);
+                    expect(replay.statusCode, replay.body).toBe(200);
+                    expect(replay.json()).toMatchObject({ ok: true, accepted: 0 });
+                }
+                expect(await usage(f)).toMatchObject({ settled: 3 });
+                expect(writes.flatMap(batch => batch.map(row => row.id))).toEqual(['seed', unknownEvent, 'replacement']);
+                expect([...rows.values()].map(row => row.id)).toEqual(['seed', unknownEvent, 'replacement']);
+            } finally {
+                vi.useRealTimers();
+            }
+        },
+    );
+
+    it('keeps the last unit charged while a failed insert may still be running', async () => {
+        await start();
+        const f = await fixture();
+        const send = (...ids: string[]) => ingest(f, { origin }, ids.map(id => ({ id, name: 'purchase', actorId })));
+        expect((await send('first', 'second')).statusCode).toBe(200);
+        failInsert = true;
+        expect((await send('possibly-running')).statusCode).toBe(503);
+        runningInsertIds.add(lastInsertId);
+        clickhouseNowSeconds += 70;
+        const refused = await send('distinct');
+        expect(refused.statusCode, refused.body).toBe(429);
+        expect(refused.json()).toMatchObject({ code: 'hosted_analytics_events_limit', current: 3 });
+        expect(rows.size).toBe(2);
+        expect(await usage(f)).toMatchObject({ settled: 3 });
+    });
+
+    it.each([false, true])('settles a stored insert without releasing its unit (partial batch: %s)', async partial => {
+        await start();
+        const f = await fixture();
+        const send = (...ids: string[]) => ingest(f, { origin }, ids.map(id => ({ id, name: 'purchase', actorId })));
+        const claims = () => db.simpleCache.count({ where: {
+            key: { startsWith: hostedAnalyticsInFlightPrefix(hostedAnalyticsPartition(f.sourceId, f.environmentId)) },
+        } });
+        expect((await send(...(partial ? ['seed'] : ['seed-one', 'seed-two']))).statusCode).toBe(200);
+        loseInsertResponse = true;
+        if (partial) rejectInsertAfter = 1;
+        onInsert = async () => {
+            onReadExisting = async () => { throw new Error('connection lost during write verification'); };
+        };
+        expect((await send(...(partial ? ['stored', 'absent'] : ['stored']))).statusCode).toBe(503);
+        expect(await claims()).toBe(partial ? 2 : 1);
+        expect(await usage(f)).toMatchObject({ settled: 3 });
+        onReadExisting = undefined;
+        onInsert = undefined;
+        loseInsertResponse = false;
+        rejectInsertAfter = undefined;
+        terminalInsertIds.add(lastInsertId);
+        const replacement = await send('replacement');
+        expect(replacement.statusCode, replacement.body).toBe(partial ? 200 : 429);
+        expect(await claims()).toBe(0);
+        expect(await usage(f)).toMatchObject({ settled: 3 });
+        expect(rows.size).toBe(3);
+        const probesAfterRecovery = quiescenceQueries;
+        expect((await send('one-too-many')).statusCode).toBe(429);
+        expect(quiescenceQueries).toBe(probesAfterRecovery);
+    });
+
+    it.each(['account', 'team'] as const)('settles claims across Environments for only the capped %s payer', async ownerKind => {
+        await start();
+        const f = await fixture();
+        const second = await fixture(true, f.ownerId);
+        const other = await fixture();
+        let scopedUsage = () => usage(f);
+        if (ownerKind === 'team') {
+            const team = await db.team.create({ data: { name: 'Shared analytics', paidSeats: 1 } });
+            await db.teamMembership.create({ data: {
+                teamId: team.id, accountId: f.ownerId, role: 'owner', status: 'active',
+            } });
+            await db.projectSource.updateMany({ where: { id: { in: [f.sourceId, second.sourceId] } },
+                data: { owner: { kind: 'team', teamId: team.id } } });
+            scopedUsage = () => db.hostedUsageBucket.findFirst({ where: {
+                ownerKind: 'team', ownerId: team.id, metric: 'analytics_events',
+            } });
+        }
+        const send = (target: Fixture, ...ids: string[]) =>
+            ingest(target, { origin }, ids.map(id => ({ id, name: 'purchase', actorId })));
+        expect((await send(f, 'first', 'second')).statusCode).toBe(200);
+        failInsert = true;
+        expect((await send(other, 'other-payer-failed')).statusCode).toBe(503);
+        terminalInsertIds.add(lastInsertId);
+        expect((await send(second, 'shared-payer-failed')).statusCode).toBe(503);
+        terminalInsertIds.add(lastInsertId);
+        expect(await scopedUsage()).toMatchObject({ settled: 3 });
+        const otherClaims = () => db.simpleCache.findMany({
+            where: { key: { startsWith: hostedAnalyticsInFlightPrefix(hostedAnalyticsPartition(other.sourceId, other.environmentId)) } },
+        });
+        const before = await otherClaims();
+        expect(before).toHaveLength(1);
+        failInsert = false;
+
+        const responses = await Promise.all([send(f, 'fresh-one'), send(second, 'fresh-two')]);
+        expect(responses.map(response => response.statusCode).sort()).toEqual([200, 429]);
+        expect(responses.find(response => response.statusCode === 429)?.json())
+            .toMatchObject({ code: 'hosted_analytics_events_limit', current: 3 });
+        expect(await scopedUsage()).toMatchObject({ settled: 3 });
+        expect(await usage(other)).toMatchObject({ settled: 1 });
+        expect(await otherClaims()).toEqual(before);
+        expect((await send(second, 'shared-payer-failed')).statusCode).toBe(429);
+        expect(rows.size).toBe(3);
+    });
+
     it('commits single-step usage before ClickHouse, refuses at cap and releases on store failure', async () => {
         await start();
         const f = await fixture();
@@ -1087,6 +2768,11 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         };
         expect((await ingest(f, { origin }, two)).statusCode).toBe(200);
         expect(await usage(f)).toMatchObject({ reserved: 0, settled: 2 });
+        onInsert = undefined;
+        const four = ['a', 'b', 'c', 'd'].map(name => ({ name, actorId }));
+        const larger = await ingest(f, { origin }, four);
+        expect(larger.statusCode).toBe(429);
+        expect(larger.json()).toMatchObject({ code: 'hosted_analytics_events_limit', limit: 3, current: 2 });
     });
 
     it.each(['469', '16'])('refunds a confirmed ClickHouse rejection with exception code %s before replay', async code => {
@@ -1273,6 +2959,171 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         }
     });
 
+    it.each([
+        { batch: 'mixed', winnerIds: ['same'], accepted: 1 },
+        { batch: 'all duplicates', winnerIds: ['same', 'unique'], accepted: 0 },
+    ])('admits a delayed $batch batch within the remaining allowance', async ({ winnerIds, accepted }) => {
+        await start();
+        const f = await fixture();
+        const send = (...ids: string[]) => ingest(f, { origin }, ids.map(id => ({ id, name: 'purchase', actorId })));
+
+        let eventLookups = 0;
+        onReadExisting = async () => { eventLookups++; };
+        const seed = await send('seed');
+        expect(seed.statusCode, seed.body).toBe(200);
+        expect(seed.json()).toMatchObject({ ok: true, accepted: 1 });
+        expect(eventLookups).toBe(2);
+
+        onReadExisting = async () => {
+            // The delayed sender already captured its first lookup result.
+            onReadExisting = undefined;
+            const winner = await send(...winnerIds);
+            expect(winner.statusCode, winner.body).toBe(200);
+            expect(winner.json()).toMatchObject({ ok: true, accepted: winnerIds.length });
+            expect(await usage(f)).toMatchObject({ reserved: 0, settled: 1 + winnerIds.length });
+        };
+        const delayed = await send('same', 'unique');
+        expect(delayed.statusCode, delayed.body).toBe(200);
+        expect(delayed.json()).toMatchObject({ ok: true, accepted });
+        expect(writes.flatMap(batch => batch.map(row => row.id))).toEqual(['seed', 'same', 'unique']);
+        expect(await usage(f)).toMatchObject({ reserved: 0, settled: 3 });
+
+        const excess = await send('excess');
+        expect(excess.statusCode, excess.body).toBe(429);
+        expect(excess.json()).toMatchObject({ code: 'hosted_analytics_events_limit', limit: 3, current: 3 });
+        expect(rows.size).toBe(3);
+        expect(await usage(f)).toMatchObject({ reserved: 0, settled: 3 });
+    });
+
+    it.each([false, true])('admits a delayed batch after an allowance refund and a late overlap (test evidence: %s)', async withEvidence => {
+        await start();
+        const f = await fixture();
+        const key = 'counted-overlap';
+        const readCountedPlan = async () => (await db.deploymentVersion.findUniqueOrThrow({
+            where: { environmentId_key: { environmentId: f.environmentId, key } },
+            select: { countedPlan: true },
+        })).countedPlan;
+        let versionContext: readonly {
+            kind: 'test'; testId: string; round: number; version: string; visitorId: string; allocationRevision: number;
+        }[] | undefined;
+        if (withEvidence) {
+            vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');
+            vi.stubEnv('HAPPIER_FEATURE_WORKFLOWS__ENABLED', '1');
+            await registerDeploymentRoutes(app);
+            const base = `/v1/deployments/environments/${f.environmentId}/versions`;
+            const write = (operation: string, input: object) => app.inject({ method: 'POST', url: `${base}/${operation}`,
+                headers: { authorization: `Bearer ${f.token}` }, payload: { serverId, environmentId: f.environmentId, key, ...input },
+            });
+            const saved = await write('save', { expectedRevision: null, serving: {
+                versions: [{ id: 'a', value: { kind: 'text', text: 'Original' } },
+                    { id: 'b', value: { kind: 'text', text: 'Alternative' } }],
+                originalVersionId: 'a', rules: [{ id: 'rollout', kind: 'everyone', versionId: 'a', off: true }],
+                allowedOrigins: [],
+            } });
+            expect(saved.statusCode, saved.body).toBe(200);
+            const now = Date.now();
+            const started = await write('start', { expectedRevision: 1, ruleId: 'rollout',
+                shares: [{ versionId: 'a', percent: 50 }, { versionId: 'b', percent: 50 }],
+                newVisitorsUntilMs: now + 60_000, resultOnMs: now + 120_000,
+                counted: { kind: 'hosted', decision: 'manual', comparison: {
+                    versions: [{ version: 'a', share: 5000, needed: 50 }, { version: 'b', share: 5000, needed: 50 }],
+                    goal: { id: 'goal', kind: 'rate', unit: 'rate', direction: 'higher', windowMs: 60_000,
+                        step: { event: 'purchase' } },
+                    furtherGoals: [], limits: [],
+                } },
+            });
+            expect(started.statusCode, started.body).toBe(200);
+            const answer = await app.inject({ method: 'POST', url: `${base}/answer`,
+                payload: { path: '/', consent: 'allowed', visitorId: 'overlapping-visitor' },
+            });
+            expect(answer.statusCode, answer.body).toBe(200);
+            const { testId, versionId, visitorId, allocationRevision } = answer.json().versions[0].assignment;
+            versionContext = [{ kind: 'test', testId, round: started.json().round, version: versionId, visitorId, allocationRevision }];
+        }
+        const originalPlan = withEvidence ? await readCountedPlan() : undefined;
+        const send = (...ids: string[]) => ingest(f, { origin }, ids.map(id => ({
+            id, name: 'purchase', actorId, versionContext,
+        })));
+
+        failInsert = true;
+        const lost = await ingest(f, { origin }, [{ id: 'absent', name: 'purchase', actorId }]);
+        expect(lost.statusCode, lost.body).toBe(503);
+        expect(rows.size).toBe(0);
+        expect(await usage(f)).toMatchObject({ reserved: 0, settled: 1 });
+        failInsert = false;
+        terminalInsertIds.add(lastInsertId);
+
+        onReadExisting = async () => {
+            // Intake's first lookup sees nothing while the absent insert still holds one unit.
+            onReadExisting = async () => {
+                // Settlement verifies that the terminal insert wrote nothing.
+                onReadExisting = async () => {
+                    // The corrective lookup already took its empty snapshot.
+                    onReadExisting = undefined;
+                    expect(await usage(f)).toMatchObject({ reserved: 0, settled: 0 });
+                    const overlap = await send('x');
+                    expect(overlap.statusCode, overlap.body).toBe(200);
+                    expect(overlap.json()).toMatchObject({ ok: true, accepted: 1 });
+                    expect(await usage(f)).toMatchObject({ reserved: 0, settled: 1 });
+                };
+            };
+        };
+
+        const delayed = await send('x', 'y', 'z');
+        const resultingPlan = withEvidence ? await readCountedPlan() : undefined;
+        expect({ status: delayed.statusCode, plan: resultingPlan }, delayed.body).toEqual({ status: 200, plan: originalPlan });
+        expect(delayed.json()).toMatchObject({ ok: true, accepted: 2 });
+        const replay = await send('x', 'y', 'z');
+        expect(replay.statusCode, replay.body).toBe(200);
+        expect(replay.json()).toMatchObject({ ok: true, accepted: 0 });
+        const excess = await send('extra');
+        expect(excess.statusCode, excess.body).toBe(429);
+        expect(excess.json()).toMatchObject({ code: 'hosted_analytics_events_limit', current: 3, limit: 3 });
+        if (withEvidence) expect(await readCountedPlan()).toMatchObject({ comparison: { gaps: [{ reason: 'monthly-allowance' }] } });
+        expect(writes.flatMap(batch => batch.map(row => row.id))).toEqual(['x', 'y', 'z']);
+        expect(rows.size).toBe(3);
+        expect(await usage(f)).toMatchObject({ reserved: 0, settled: 3 });
+    });
+
+    it('admits the last distinct event when two overlapping sends complete during admission', async () => {
+        await start();
+        const f = await fixture();
+        const send = (...ids: string[]) => ingest(f, { origin }, ids.map(id => ({ id, name: 'purchase', actorId })));
+
+        onReadExisting = async () => {
+            // The first lookup has captured an empty result.
+            onReadExisting = undefined;
+            const first = await send('first');
+            expect(first.statusCode, first.body).toBe(200);
+            expect(first.json()).toMatchObject({ ok: true, accepted: 1 });
+            expect(await usage(f)).toMatchObject({ reserved: 0, settled: 1 });
+
+            // The corrective lookup sees the first event before the second send completes.
+            onReadExisting = async () => {
+                onReadExisting = undefined;
+                const second = await send('second');
+                expect(second.statusCode, second.body).toBe(200);
+                expect(second.json()).toMatchObject({ ok: true, accepted: 1 });
+                expect(await usage(f)).toMatchObject({ reserved: 0, settled: 2 });
+            };
+        };
+
+        const delayed = await send('first', 'second', 'last');
+        expect(delayed.statusCode, delayed.body).toBe(200);
+        expect(delayed.json()).toMatchObject({ ok: true, accepted: 1 });
+
+        const replay = await send('first', 'second', 'last');
+        expect(replay.statusCode, replay.body).toBe(200);
+        expect(replay.json()).toMatchObject({ ok: true, accepted: 0 });
+
+        const excess = await send('excess');
+        expect(excess.statusCode, excess.body).toBe(429);
+        expect(excess.json()).toMatchObject({ code: 'hosted_analytics_events_limit', limit: 3, current: 3 });
+        expect(writes.flatMap(batch => batch.map(row => row.id))).toEqual(['first', 'second', 'last']);
+        expect(rows.size).toBe(3);
+        expect(await usage(f)).toMatchObject({ reserved: 0, settled: 3 });
+    });
+
     it('does not charge a delayed retry whose prepared claim was taken over', async () => {
         await start();
         const f = await fixture();
@@ -1331,6 +3182,178 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(await usage(f)).toMatchObject({ reserved: 0, settled: expectedIds.length });
     });
 
+    it('preserves the distinct write and releases duplicate usage when the first refund fails', async () => {
+        await start();
+        const f = await fixture();
+        const send = (...ids: string[]) => ingest(f, { origin }, ids.map(id => ({ id, name: 'purchase', actorId })));
+        let failRefund = false;
+        let next: { status: number; accepted?: number } | undefined;
+        let settledBeforeNext: number | undefined;
+        let reservedBeforeNext: number | undefined;
+        const stop = observeSqliteRequests({ before: request => {
+            if (failRefund && request.model === 'SimpleCache' && request.action === 'deleteMany' && request.transactionId) {
+                failRefund = false;
+                throw new Error('refund database write failed');
+            }
+        } });
+        try {
+            onReadExisting = async () => {
+                onReadExisting = undefined;
+                expect((await send('same')).json()).toMatchObject({ accepted: 1 });
+                onReadExisting = async () => {
+                    onReadExisting = undefined;
+                    failRefund = true;
+                    onInsertStored = async () => {
+                        onInsertStored = undefined;
+                        terminalInsertIds.add(lastInsertId);
+                        const bucket = await usage(f);
+                        settledBeforeNext = bucket?.settled;
+                        reservedBeforeNext = bucket?.reserved;
+                        const response = await send('distinct-next');
+                        next = { status: response.statusCode, accepted: response.json().accepted };
+                    };
+                };
+            };
+            const response = await send('same', 'unique');
+            expect(failRefund).toBe(false);
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({ accepted: 1 });
+            expect(next).toEqual({ status: 200, accepted: 1 });
+            expect({ reservedBeforeNext, settledBeforeNext }).toEqual({ reservedBeforeNext: 0, settledBeforeNext: 2 });
+            expect(writes.map(batch => batch.map(row => row.id))).toEqual([['same'], ['unique'], ['distinct-next']]);
+            const replay = await send('same');
+            expect(replay.statusCode).toBe(200);
+            expect(replay.json()).toMatchObject({ accepted: 0 });
+            expect((await send('over-cap')).statusCode).toBe(429);
+            expect(await usage(f)).toMatchObject({ reserved: 0, settled: 3 });
+            expect([...rows.values()].map(row => row.id)).toEqual(['same', 'unique', 'distinct-next']);
+        } finally {
+            stop();
+        }
+    });
+
+    it('keeps prepaid replay custody while a different request hits the cap', async () => {
+        await start();
+        const f = await fixture();
+        const send = (...ids: string[]) => ingest(f, { origin }, ids.map(id => ({ id, name: 'purchase', actorId })));
+        expect((await send('seed')).json()).toMatchObject({ accepted: 1 });
+        failInsert = true;
+        expect((await send('prepaid')).statusCode).toBe(503);
+        const previous = lastInsertId;
+        terminalInsertIds.add(previous);
+        failInsert = false;
+        onReadExisting = async () => {
+            onReadExisting = undefined;
+            onReadExisting = async () => {
+                onReadExisting = undefined;
+                const challenger = await send('challenger');
+                expect(challenger.statusCode, challenger.body).toBe(429);
+            };
+        };
+        const replay = await send('prepaid', 'fresh');
+        expect(replay.statusCode, replay.body).toBe(200);
+        expect(replay.json()).toMatchObject({ accepted: 2 });
+        expect(writes.map(batch => batch.map(row => row.id))).toEqual([['seed'], ['prepaid', 'fresh']]);
+        expect(await usage(f)).toMatchObject({ settled: 3, reserved: 0 });
+    });
+
+    it('keeps the duplicate claim when only the other sender has a terminal record', async () => {
+        await start();
+        const f = await fixture();
+        const send = (...ids: string[]) => ingest(f, { origin }, ids.map(id => ({ id, name: 'purchase', actorId })));
+        const partition = hostedAnalyticsPartition(f.sourceId, f.environmentId);
+        const where = { key: { startsWith: hostedAnalyticsInFlightPrefix(partition) } };
+        const beforeDispatch = { OR: [where, { key: { startsWith: hostedAnalyticsQuiescencePrefix(partition) } }] };
+        const readClaims = () => db.simpleCache.findMany({
+            where: beforeDispatch, select: { key: true, value: true, createdAt: true },
+        });
+        expect((await send('seed')).json()).toMatchObject({ accepted: 1 });
+        let interrupted: Awaited<ReturnType<typeof readClaims>> = [];
+        onReadExisting = async () => {
+            onReadExisting = undefined;
+            expect((await send('same')).json()).toMatchObject({ accepted: 1 });
+            terminalInsertIds.add(lastInsertId);
+            onReadExisting = async () => {
+                onReadExisting = undefined;
+                interrupted = await readClaims();
+                expect(await usage(f)).toMatchObject({ settled: 3, reserved: 0 });
+            };
+        };
+        expect((await send('same')).json()).toMatchObject({ accepted: 0 });
+        expect(interrupted.filter(({ key }) => key.startsWith(hostedAnalyticsInFlightPrefix(partition)))).toHaveLength(1);
+        expect(interrupted.some(({ key }) => key.startsWith(hostedAnalyticsQuiescencePrefix(partition)))).toBe(true);
+        const afterRefund = new Set((await readClaims()).map(({ key }) => key));
+        // Restore the exact metering state that survives an exit before the sender could refund.
+        await db.simpleCache.createMany({ data: interrupted.filter(({ key }) => !afterRefund.has(key)) });
+        await db.hostedUsageBucket.updateMany({ where: { ownerId: f.ownerId, metric: 'analytics_events' }, data: { settled: { increment: 1 } } });
+        clickhouseNowSeconds += 61;
+        expect((await send('distinct')).statusCode).toBe(429);
+        expect(writes.map(batch => batch.map(row => row.id))).toEqual([['seed'], ['same']]);
+        expect(await db.simpleCache.count({ where })).toBe(1);
+        expect(await usage(f)).toMatchObject({ settled: 3, reserved: 0 });
+    });
+
+
+    it.each(['duplicate only', 'erasure only', 'erasure after refund'] as const)(
+        'settles each stored event once with %s across a month boundary',
+        async order => {
+            await start();
+            const f = await fixture();
+            const visit = { id: 'shared-visit', name: '$pageview', actorId };
+            const submit = () => ingest(f, { origin }, [visit]);
+            const erase = async () => {
+                const token = await createAccountTokenForTests(f.ownerId, { kind: 'account', authority: 'present_user' });
+                const response = await query({ ...f, token }, f, 'deleteActor');
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toMatchObject({ result: { deleted: 1 } });
+            };
+            vi.useFakeTimers({ toFake: ['Date'] });
+            try {
+                const nextMonth = () => {
+                    vi.setSystemTime(new Date('2026-05-01T00:00:01Z'));
+                    clickhouseNowSeconds = Math.floor(Date.now() / 1000);
+                };
+                if (order === 'erasure only') {
+                    nextMonth();
+                    const writer = await submit();
+                    expect(writer.json()).toMatchObject({ accepted: 1 });
+                    await erase();
+                } else {
+                    vi.setSystemTime(new Date('2026-04-30T23:59:50Z'));
+                    clickhouseNowSeconds = Math.floor(Date.now() / 1000);
+                    onReadExisting = async () => {
+                        onReadExisting = undefined;
+                        nextMonth();
+                        const writer = await submit();
+                        expect(writer.statusCode, writer.body).toBe(200);
+                        expect(writer.json()).toMatchObject({ accepted: 1 });
+                    };
+                    const duplicate = await submit();
+                    expect(duplicate.statusCode, duplicate.body).toBe(200);
+                    expect(duplicate.json()).toMatchObject({ accepted: 0 });
+                    if (order === 'erasure after refund') await erase();
+                }
+
+                expect(rows.size).toBe(order === 'duplicate only' ? 1 : 0);
+                expect(writes).toEqual([[expect.objectContaining({ id: visit.id })]]);
+                const buckets = await db.hostedUsageBucket.findMany({
+                    where: { ownerKind: 'account', ownerId: f.ownerId, metric: 'analytics_events' },
+                    orderBy: { period: 'asc' },
+                });
+                expect(buckets).toMatchObject([
+                    ...(order === 'erasure only' ? [] : [{ period: '2026-04', reserved: 0, settled: 0 }]),
+                    { period: '2026-05', reserved: 0, settled: 1 },
+                ]);
+                const next = await ingest(f, { origin }, ['distinct-one', 'distinct-two'].map(id => ({
+                    id, name: 'purchase', actorId: 'another-visitor',
+                })));
+                expect(next.statusCode, next.body).toBe(200);
+                expect(next.json()).toMatchObject({ accepted: 2 });
+            } finally {
+                vi.useRealTimers();
+            }
+        },
+    );
     it('stores and charges every visit when different batches arrive together', async () => {
         await start();
         const f = await fixture();
@@ -1649,6 +3672,34 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(result.json()).toMatchObject({ ok: true, result: { definition: { revision: 1 }, funnels: [funnel] } });
     });
 
+    it('admits a visitor comparison through hosted Environment Analytics for people and agents', async () => {
+        await start();
+        const f = await fixture();
+        const stranger = await fixture();
+        const automation = await createAccountTokenForTests(f.ownerId, { kind: 'terminal', authority: 'account_automation' });
+        const now = Date.now();
+        const read = (token: string) => app.inject({
+            method: 'POST', url: '/v1/hosted/analytics/query', headers: { authorization: `Bearer ${token}` },
+            payload: { operation: 'versionComparison', input: {
+                serverId, environmentId: f.environmentId, testId: 'purchase', round: 1, allocationRevision: 1,
+                enrollmentStartsAt: now - 60_000, enrollmentEndsAt: now - 30_000, evidenceEndsAt: now,
+                state: 'running', mode: 'concurrent', versions: [
+                    { version: 'A', share: 5000, needed: 100 }, { version: 'B', share: 5000, needed: 100 },
+                ],
+                goal: { id: 'orders', kind: 'rate', direction: 'higher', unit: 'share', step: { event: 'purchase' }, windowMs: 30_000 },
+                furtherGoals: [], limits: [], gaps: [],
+            } },
+        });
+        for (const token of [f.token, automation]) {
+            const response = await read(token);
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({
+                ok: true, result: { testId: 'purchase', case: 'too-few', keepVersion: null },
+            });
+        }
+        expect((await read(stranger.token)).statusCode).toBe(404);
+    });
+
     it('runs a funnel with caller-supplied steps without opening private Environment content', async () => {
         await start();
         const f = await fixture();
@@ -1758,6 +3809,12 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         delete process.env.HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL;
         await start();
         const f = await fixture();
+        const botTraffic = await app.inject({
+            method: 'POST', url: '/v1/hosted/analytics/query', headers: { authorization: `Bearer ${f.token}` },
+            payload: { operation: 'botTraffic', input: { serverId, environmentId: f.environmentId, since: 0, until: 1 } },
+        });
+        expect(botTraffic.statusCode).toBe(503);
+        expect(botTraffic.json()).toEqual({ ok: false, code: 'hosted_analytics_not_configured' });
         const result = await query(f);
         expect(result.statusCode).toBe(503);
         expect(result.json()).toEqual({ ok: false, code: 'hosted_analytics_not_configured' });

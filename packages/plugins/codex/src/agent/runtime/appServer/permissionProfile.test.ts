@@ -13,7 +13,7 @@ describe('Codex app-server permission profile params', () => {
     expect(buildCodexAppServerPermissionParams({
       policy: resolveCodexTerminalPermissionPolicy('default', undefined, undefined, 'off'),
       support: 'supported', target,
-    })).toEqual({ approvalPolicy: 'untrusted', ...(target === 'thread'
+    })).toEqual({ approvalPolicy: 'untrusted', approvalsReviewer: 'user', ...(target === 'thread'
       ? { sandbox: 'danger-full-access' } : { sandboxPolicy: { type: 'dangerFullAccess' } }) });
   });
   test('preserves a granular MCP-only approval policy instead of replacing it with a never-approval profile', () => {
@@ -83,7 +83,7 @@ describe('Codex app-server permission profile params', () => {
       approvalsReviewer: 'user',
       sandbox: 'workspace-write',
       sandboxPolicy: { type: 'workspaceWrite', writableRoots: ['/repo'] },
-    };
+    } as const;
 
     expect(buildCodexAppServerPermissionParams({
       policy,
@@ -126,7 +126,7 @@ describe('Codex app-server permission profile params', () => {
       approvalsReviewer: 'user',
       sandbox: 'workspace-write',
       sandboxPolicy: { type: 'workspaceWrite', writableRoots: ['/repo'] },
-    };
+    } as const;
 
     expect(buildCodexAppServerPermissionParams({
       policy,

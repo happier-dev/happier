@@ -78,7 +78,7 @@ export function projectHistoricalLinkReviewMessages(
             return {
                 id: message.id,
                 text,
-                ...(parts.some(part => part.expression?.kind === 'pack_asset') ? { parts } : {}),
+                ...(parts.some(part => part.expression) ? { parts } : {}),
                 author: {
                     name,
                     initials: initialsOf(name),
@@ -197,14 +197,13 @@ export function DesignPreviousLinkReviews(props: Readonly<{
     loading: boolean;
     error?: string | null;
     onLoadMore?: () => void;
-    renderPackAsset?: (part: DesignCommentPart, index: number) => ReactNode;
+    renderExpression?: (part: DesignCommentPart, index: number) => ReactNode;
 }>) {
     const [expandedId, setExpandedId] = useState<string | null>(null);
-    const { renderPackAsset } = props;
+    const { renderExpression } = props;
     function renderMessage(message: DesignCommentMessage) {
-        return message.parts && renderPackAsset
-            ? message.parts.map((part, index) => part.expression?.kind === 'pack_asset'
-                ? renderPackAsset(part, index) : part.text)
+        return message.parts && renderExpression
+            ? message.parts.map((part, index) => part.expression ? renderExpression(part, index) : part.text)
             : message.text;
     }
     const totalThreads = props.entries.reduce((sum, entry) => sum + entry.threads.length, 0);
@@ -221,6 +220,8 @@ export function DesignPreviousLinkReviews(props: Readonly<{
                 if (!first) return null;
                 const expanded = expandedId === thread.id;
                 const replyCount = thread.messages.length - 1;
+                // Keep expression controls out of the thread's toggle button.
+                const details = first.parts && renderExpression ? thread.messages : thread.messages.slice(1);
                 return (
                     <div key={thread.id} className="dce-prev-item">
                         <button
@@ -239,16 +240,16 @@ export function DesignPreviousLinkReviews(props: Readonly<{
                                     {first.author.relation ? <span className="rel">{first.author.relation}</span> : null}
                                     <span className="tm">{first.at}</span>
                                 </span>
-                                <span className="p">{renderMessage(first)}</span>
+                                <span className="p">{first.text}</span>
                                 <span className="f">
                                     {thread.where}
                                     {replyCount > 0 ? <><i>·</i>{sayCount(replyCount, ['plugins.design.ui.1Reply', '1 reply'], ['plugins.design.ui.replies', '{count} replies'])}</> : null}
                                 </span>
                             </span>
                         </button>
-                        {expanded && replyCount > 0 ? (
+                        {expanded && details.length > 0 ? (
                             <div className="dce-prev-replies" role="list">
-                                {thread.messages.slice(1).map(reply => (
+                                {details.map(reply => (
                                     <div key={reply.id} role="listitem" className="dce-cm">
                                         <span className="x">
                                             <span className="h">

@@ -82,7 +82,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("W
             originKind: "run_step", originRunId: runId,
         });
         if (!input.ok) throw new Error("Invalid Workflow child fixture");
-        const authentication = createPresentUserSessionAccessAuthentication({ env: {} });
+        const authentication = createPresentUserSessionAccessAuthentication({ env: { NODE_ENV: "test" } });
         const statements: string[] = [];
         const counted = await createDbMaintenanceClient("postgres", undefined, { log: [{ emit: "event", level: "query" }] });
         onDbClientQuery(counted, ({ query }) => statements.push(query));

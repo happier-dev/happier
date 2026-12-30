@@ -14,9 +14,11 @@ import { listSessionsForAccount } from '@/app/session/listing/service';
 import { createV2SessionListServerTiming } from '@/app/session/listing/timing';
 import { deletePendingMessage, enqueuePendingMessage } from '@/app/session/pending/pendingMessageService';
 import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
+import { readSessionAttentionSignalPageInTx } from './attentionQuery';
 import { loadSessionViewerProjection } from './projection';
 
 const authentication = createPresentUserSessionAccessAuthentication();
@@ -125,6 +127,22 @@ describe('a guest message waiting in a closed Session (SQLite)', () => {
         await close(session.id);
         expect((await list(owner.id)).get(session.id)).toMatchObject({ pendingCount: 2, pendingFromOthersCount: 0, viewer: { attention: { reasons: [] } } });
         expect(await badge(owner.id)).toBe(0);
+    });
+
+    it('does not count an answer that waits for the computer as a waiting message', async () => {
+        const [owner, guest] = [await account(), await account()];
+        const session = await sharedSession(owner.id, guest.id);
+        await send(session.id, owner.id);
+        await db.sessionPendingMessage.create({ data: { sessionId: session.id, localId: randomUUID(), authorAccountId: guest.id, position: 9,
+            content: { t: 'plain', v: {} }, requestedAction: { v: 3, kind: 'respond_to_agent' } } });
+        await close(session.id);
+        expect((await list(owner.id)).get(session.id)).toMatchObject({ pendingCount: 1, pendingFromOthersCount: 0, viewer: { attention: { reasons: [] } } });
+        const signals = () => inTx(tx => readSessionAttentionSignalPageInTx(tx, { accountIds: [owner.id], now: new Date(), take: 10 }));
+        expect(await signals()).toEqual([]);
+
+        await send(session.id, guest.id);
+        expect((await list(owner.id)).get(session.id)).toMatchObject({ pendingFromOthersCount: 1 });
+        expect(await signals()).toEqual([{ id: session.id }]);
     });
 
     it('marks an end-to-end encrypted Session the same way', async () => {

@@ -87,10 +87,15 @@ export function readObjectShape(schema: z.ZodMiniType): Record<string, z.ZodMini
 
 /** Keep each real union arm closed rather than pooling their allowed fields. */
 function readPartialObjectShapes(schema: z.ZodMiniType): readonly Record<string, z.ZodMiniType>[] | null {
+  const def = (schema as { _zod?: { def?: { type?: unknown; options?: unknown; in?: unknown; out?: unknown } } })._zod?.def;
+  if (def?.type === 'pipe') {
+    // Codecs and output transforms declare caller fields on the input side.
+    // Preprocessing can instead leave the input side untyped.
+    const inputShapes = def.in ? readPartialObjectShapes(def.in as z.ZodMiniType) : null;
+    return inputShapes ?? (def.out ? readPartialObjectShapes(def.out as z.ZodMiniType) : null);
+  }
   const shape = readObjectShape(schema);
   if (shape) return [shape];
-  const def = (schema as { _zod?: { def?: { type?: unknown; options?: unknown; out?: unknown } } })._zod?.def;
-  if (def?.type === 'pipe' && def.out) return readPartialObjectShapes(def.out as z.ZodMiniType);
   if (def?.type !== 'union' || !Array.isArray(def.options)) return null;
   const shapes: Record<string, z.ZodMiniType>[] = [];
   for (const option of def.options) {
@@ -636,11 +641,31 @@ export function parseActionCliCommandInput(
 export function parseActionCliInput(
   command: ActionCliParseTarget,
   tokens: readonly string[],
-  options: Readonly<{ validateHints?: boolean }> = {},
+): ActionCliParseResult {
+  return parseActionCliInputWithSources(command, tokens, new Map(), true);
+}
+
+/** Input and provenance from the invocation grammar, before a draft is complete. */
+export function readActionCliInputDraft(
+  command: ActionCliParseTarget,
+  tokens: readonly string[],
+): Readonly<{ input: Readonly<Record<string, unknown>>; sources: ReadonlyMap<string, string> }> {
+  const sources = new Map<string, string>();
+  const parsed = parseActionCliInputWithSources(command, tokens, sources, false);
+  return {
+    input: parsed.ok ? Object.freeze({ ...(parsed.canonicalBase ?? {}), ...parsed.callerOverlay }) : Object.freeze({}),
+    sources,
+  };
+}
+
+function parseActionCliInputWithSources(
+  command: ActionCliParseTarget,
+  tokens: readonly string[],
+  sources: Map<string, string>,
+  validateHints: boolean,
 ): ActionCliParseResult {
   const flags = buildFlagIndex(command);
   const value: Record<string, unknown> = {};
-  const sources = new Map<string, string>();
   const positionalValues: string[] = [];
   let positionalOnly = false;
 
@@ -720,7 +745,7 @@ export function parseActionCliInput(
       if (inlineValue === null && choices && next !== undefined && choices.includes(next)) {
         value[field.path] = next;
         index += 1;
-      } else {
+      } else if (form === 'boolean_true' || !field.onlyTrue) {
         value[field.path] = inlineValue ?? (form === 'boolean_true');
       }
       continue;
@@ -795,7 +820,7 @@ export function parseActionCliInput(
   // `firstMessage` instead of `message`), so it bypasses caller-hint checks and
   // proceeds to canonical validation. When a friendly overlay exists, the base
   // remains visible only for conditional/required hint evaluation.
-  if (options.validateHints !== false && (inputJson === null || Object.keys(value).length > 0)) {
+  if (validateHints && (inputJson === null || Object.keys(value).length > 0)) {
     const hintInput = inputJson === null ? value : { ...inputJson, ...value };
     const hintFailure = validateFieldHints(command, hintInput);
     if (hintFailure) return hintFailure;

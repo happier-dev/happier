@@ -1,6 +1,6 @@
 /// <reference path="./css-tree.d.ts" />
 
-import { load } from 'cheerio';
+import { load, type CheerioAPI } from 'cheerio';
 import type { CssNode } from 'css-tree';
 import generate from 'css-tree/generator';
 import parse from 'css-tree/parser';
@@ -11,12 +11,18 @@ import TurndownService from 'turndown';
 import type { EmailContentOptions } from './parse.js';
 
 const signatureSelector = '#Signature, .gmail_signature, .AppleMailSignature, .moz-signature';
-const historySelector = '.gmail_quote, blockquote, .moz-cite-prefix, #divRplyFwdMsg, #appendonsend';
+const outlookHistoryBoundary = '#divRplyFwdMsg, #appendonsend';
+const historySelector = `.gmail_quote, blockquote, .moz-cite-prefix, ${outlookHistoryBoundary}`;
 const forwardMarker = /-{2,}\s*(?:Forwarded message|Message transf[\u00E9e]r[\u00E9e]|Weitergeleitete Nachricht)|Begin forwarded message\s*:|D\u00E9but du message (?:transf\u00E9r\u00E9|r\u00E9exp\u00E9di\u00E9)\s*:|(?:Weitergeleitete Nachricht|Message transf\u00E9r\u00E9)\s*:/i;
 const forwardedSubject = /^\s*(?:fwd?|tr|wg)\s*:/i;
 const replyLine = /^\s*(?:On\b.+\bwrote\s*:|Le\b.+\ba \u00E9crit\s*:|Am\b.+\bschrieb\b.*:|[- ]*(?:Original Message|Message d'origine|Urspr\u00FCngliche Nachricht)[- ]*)\s*$/i;
 const outlookHeaderLine = /^\s*(?:\*\*|__)?(?:(From|De|Von)|(Sent|Envoy\u00E9|Gesendet|Date|Datum)|(To|Cc|\u00C0|An|Subject|Objet|Betreff))\s*:/i;
 const mobileSignatureLine = /^(?:Sent from my (?:iPhone|iPad)|Envoy\u00E9 (?:de|depuis) mon (?:iPhone|iPad)|Von meinem (?:iPhone|iPad) gesendet|Envoy\u00E9 \u00E0 partir de Outlook pour iOS(?:<https?:\/\/[^>]+>)?)\s*$/i;
+
+function outlookHistoryTail(boundary: ReturnType<CheerioAPI>) {
+  const siblings = boundary.parent().contents();
+  return siblings.slice(siblings.index(boundary) + 1);
+}
 
 function normalizeText(text: string) {
   return text.replace(/\r\n?/g, '\n').replace(/[\t ]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
@@ -60,7 +66,7 @@ function removePlainSignature(text: string) {
 
 function shapePlain(text: string, options: EmailContentOptions, forwarded: boolean) {
   const normalized = text.replace(/\r\n?/g, '\n');
-  const marker = forwardMarker.exec(normalized);
+  const marker = forwarded ? forwardMarker.exec(normalized) : null;
   const lines = normalized.split('\n');
   const outlookIndex = forwarded ? outlookHeaderIndex(lines) : -1;
   const forwardStart = marker?.index ?? (outlookIndex < 0 ? null : lines.slice(0, outlookIndex).join('\n').length + (outlookIndex > 0 ? 1 : 0));
@@ -125,6 +131,8 @@ interface TurndownTableElement {
 
 function markdownFromHtml(html: string) {
   const converter = new TurndownService({ headingStyle: 'atx', bulletListMarker: '-', codeBlockStyle: 'fenced' });
+  // An answer such as `/answer id [{…}]` must arrive as it was written.
+  converter.escape = text => text;
   // Turndown's core handles links/lists; this consumed rule retains mail tables.
   converter.addRule('emailTables', {
     filter: 'table',
@@ -143,9 +151,17 @@ function markdownFromHtml(html: string) {
   return converter.turndown(html);
 }
 
-export function shapeEmailBody(body: { html: string | null; text: string; subject: string }, options: EmailContentOptions) {
+function hasPlainForwardMarker(text: string) {
+  const marker = forwardMarker.exec(text);
+  if (!marker) return false;
+  const beforeMarker = text.slice(0, marker.index).split(/\r\n?|\n/);
+  return !beforeMarker.some((line) => /^\s*>/.test(line) || replyLine.test(line)) && outlookHeaderIndex(beforeMarker) < 0;
+}
+
+export function shapeEmailBody(body: { html: string | null; text: string; subject: string; isReply: boolean }, options: EmailContentOptions) {
+  const explicitForward = forwardedSubject.test(body.subject);
   if (body.html === null) {
-    const forwarded = forwardedSubject.test(body.subject) || forwardMarker.test(body.text);
+    const forwarded = explicitForward || (!body.isReply && hasPlainForwardMarker(body.text));
     return { text: shapePlain(body.text, options, forwarded), forwarded, signatureOnlyCids: new Set<string>() };
   }
 
@@ -185,13 +201,22 @@ export function shapeEmailBody(body: { html: string | null; text: string; subjec
     if (width !== null && height !== null && width <= 1 && height <= 1) image.remove();
   });
 
-  const forwarded = forwardedSubject.test(body.subject) || forwardMarker.test($.root().text());
+  let forwarded = explicitForward;
+  if (!forwarded && !body.isReply && forwardMarker.test($.root().text())) {
+    const candidate = $('body').clone();
+    candidate.find('blockquote').remove();
+    candidate.find(outlookHistoryBoundary).each((_index, boundary) => {
+      outlookHistoryTail($(boundary)).remove();
+      $(boundary).remove();
+    });
+    forwarded = forwardMarker.test(candidate.text());
+  }
   if (forwarded) {
     $(historySelector).each((_index, element) => {
       const quote = $(element);
-      if (forwardedSubject.test(body.subject) || forwardMarker.test(quote.text())) {
+      if (explicitForward || forwardMarker.test(quote.text())) {
         quote.attr('data-email-forwarded', 'true');
-        if (quote.is('#divRplyFwdMsg, #appendonsend')) quote.nextAll().attr('data-email-forwarded', 'true');
+        if (quote.is(outlookHistoryBoundary)) quote.nextAll().attr('data-email-forwarded', 'true');
       }
     });
     // Some clients put the forward delimiter outside their quote wrapper.
@@ -221,7 +246,7 @@ export function shapeEmailBody(body: { html: string | null; text: string; subjec
     $(historySelector).each((_index, element) => {
       const history = $(element);
       if (history.closest('[data-email-forwarded]').length || history.find('[data-email-forwarded]').length) return;
-      if (history.is('#divRplyFwdMsg, #appendonsend')) history.nextAll().not('[data-email-forwarded]').remove();
+      if (history.is(outlookHistoryBoundary)) outlookHistoryTail(history).filter((_index, sibling) => !$(sibling).is('[data-email-forwarded]')).remove();
       history.remove();
     });
   }

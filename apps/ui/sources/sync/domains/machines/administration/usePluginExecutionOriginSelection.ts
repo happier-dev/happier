@@ -29,6 +29,7 @@ import {
     readPluginMachineMaterializations,
     combinePluginMachineExecutionOriginCandidates,
     resolvePluginMachineExecutionOriginState,
+    resolvePluginMachineProjectionTarget,
     getPluginExecutionOriginCandidateOrigin,
     getPluginExecutionOriginCandidateVersion,
     isPluginMachineExecutionOriginCandidateSelectable,
@@ -115,6 +116,7 @@ function observedOrigin(snapshot: ExecutionOriginMachineSnapshotSelection): Plug
 }
 
 function sameObservedOrigins(left: ExecutionOriginMachineSnapshotSelection, right: ExecutionOriginMachineSnapshotSelection): boolean {
+    if ((left.selection?.loading ?? true) !== (right.selection?.loading ?? true)) return false;
     const beforeTarget = left.selection?.projectionTarget;
     const afterTarget = right.selection?.projectionTarget;
     if (beforeTarget?.serverIdentityId !== afterTarget?.serverIdentityId || beforeTarget?.machineId !== afterTarget?.machineId) return false;
@@ -204,9 +206,8 @@ function usePluginExecutionOriginMachineSnapshots(params: Readonly<{
         const notify = () => {
             for (const listener of listeners) queueMicrotask(() => { if (listeners.has(listener)) listener(); });
         };
-        // An origins-only observer reads the selected origin and the selectable
-        // origins. React wakes it only when that projection changes; render still
-        // reads the current owner snapshot, so nothing it presents is stale.
+        // An origins-only observer reads readiness, the selected origin, and the
+        // selectable origins. React wakes it only when that projection changes.
         let delivered: ExecutionOriginMachineSnapshotSelection | null = null;
         let deliveredFrom: ExecutionOriginMachineSnapshotSelection | null = null;
         const getDelivered = () => {
@@ -335,18 +336,22 @@ function matchesContextualInstallation(target: PluginExecutionOriginContextualTa
     return target?.installationId === undefined || target.installationId === installationId;
 }
 
-/** Invocation-time closure over the current Availability and raw machine owners. */
-export function resolveFreshPluginMachineExecutionOrigin(params: FreshPluginExecutionOriginParams): FreshPluginMachineExecutionOriginV1 | null {
-    if (params.accountLifetime?.isCurrent() === false) return null;
+function readFreshPluginExecutionOriginElection(params: FreshPluginExecutionOriginParams): Parameters<typeof resolvePluginMachineExecutionOriginState>[0] {
     const candidates = readFreshPluginMachineExecutionOriginCandidates(params);
     const admission = params.reader?.readMaterializations(params.pluginId);
-    const state = resolvePluginMachineExecutionOriginState({ pluginId: params.pluginId, storedOrigin: params.origin,
+    return { pluginId: params.pluginId, storedOrigin: params.origin,
         automaticOrigin: executionOriginMachineSnapshotPublication.readAutomaticOrigin(params.pluginId, params.accountLifetime ?? captureActiveServerAccountScopeLifetime()),
         storedTarget: params.storedTarget, homeServerIdentityId: getServerProfileById(params.accountLifetime?.scope.serverId ?? getActiveServerAccountScope()?.serverId ?? '')?.serverIdentityId,
         candidates, declaredDefaultOrigins: params.declaredDefaultOrigins, contextualTarget: params.contextualTarget,
         autoPick: params.autoPick, renderedVersion: params.renderedVersion,
         ...readPluginExecutionOriginAutomaticHints(params.pluginId, candidates, undefined,
-            admission?.kind === 'available' ? admission.materializations : [], params.reader?.readInstalledPlugins()) });
+            admission?.kind === 'available' ? admission.materializations : [], params.reader?.readInstalledPlugins()) };
+}
+
+/** Invocation-time closure over the current Availability and raw machine owners. */
+export function resolveFreshPluginMachineExecutionOrigin(params: FreshPluginExecutionOriginParams): FreshPluginMachineExecutionOriginV1 | null {
+    if (params.accountLifetime?.isCurrent() === false) return null;
+    const state = resolvePluginMachineExecutionOriginState(readFreshPluginExecutionOriginElection(params));
     if (state.kind !== 'selected') return null;
     const origin = state.origin;
     const machineTarget = resolveFreshMachineAdministrationExecutionTarget({
@@ -364,6 +369,7 @@ export type PluginMachineExecutionOriginSelectionV1 = Readonly<{
     selectedOrigin: PluginMachineExecutionOriginV1 | null;
     /** Descriptive acquisition intent; this grants no execution authority. */
     projectionTarget?: MachineAdministrationTargetV1 | null;
+    readActionProjectionTarget: () => MachineAdministrationTargetV1 | null;
     /** Explicit device/Home Machine intent survives an unavailable current source. */
     storedTarget?: MachineAdministrationTargetV1 | null;
     /** A route fixed to an exact installation could not establish that installation. */
@@ -416,7 +422,7 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
     readDeclaredDefaultOrigins?: () => readonly PluginMachineExecutionOriginV1[];
     /** Renderless app-shell consumers do not subscribe to machine labels or heartbeat timestamps. */
     includeMachineCandidates?: boolean;
-    /** The consumer reads only `selectedOrigin` and the selectable subset of `candidates`; other fact changes do not wake it. */
+    /** Notify the consumer of readiness, the selected origin, and selectable origin changes. */
     observeOriginsOnly?: boolean;
     contextualTarget?: PluginExecutionOriginContextualTarget | null;
 }>): PluginMachineExecutionOriginSelectionV1 {
@@ -603,22 +609,14 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
     const selectOrigin = React.useCallback((origin: PluginMachineExecutionOriginV1) => executePreference(origin), [executePreference]);
     const clearOrigin = React.useCallback(() => executePreference(null), [executePreference]);
 
-    const resolveExecutionOrigin = React.useCallback((options?: Readonly<{ recordUse?: boolean }>) => {
+    const readFreshParams = React.useCallback((): FreshPluginExecutionOriginParams | null => {
         if (!enabled || expectedAccountLifetime?.isCurrent() !== true
             || (!addressed && !areAccountSettingsScopesEqual(expectedSettingsScope, storage.getState().settingsScope))) return null;
-        const origin = params.contextualTarget !== undefined ? storedOrigin : null;
-        const target = addressed || params.contextualTarget !== undefined ? null : readCurrentPluginMachineExecutionTargetPreference(params.pluginId);
-        selectionRevisionRef.current = advancePluginExecutionOriginSelectionRevision(
-            selectionRevisionRef.current,
-            params.pluginId,
-            origin,
-            target,
-        );
-        const freshParams: FreshPluginExecutionOriginParams = {
+        return {
             pluginId: params.pluginId,
-            origin,
+            origin: params.contextualTarget !== undefined ? storedOrigin : null,
             accountLifetime: addressed,
-            storedTarget: target,
+            storedTarget: addressed || params.contextualTarget !== undefined ? null : readCurrentPluginMachineExecutionTargetPreference(params.pluginId),
             reader,
             classifyRelease,
             sourceCandidates: currentParamsRef.current.readSourceCandidates?.() ?? currentParamsRef.current.sourceCandidates,
@@ -627,6 +625,30 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
             autoPick: currentParamsRef.current.autoPick, renderedVersion: currentParamsRef.current.renderedVersion,
             contextualTarget,
         };
+    }, [addressed, enabled, expectedAccountLifetime, expectedSettingsScope, contextualTarget, params.contextualTarget, classifyRelease, params.pluginId, reader, storedOrigin]);
+    const readActionProjectionTarget = React.useCallback(() => {
+        const fresh = readFreshParams();
+        if (!fresh) return null;
+        const inputs = readFreshPluginExecutionOriginElection(fresh);
+        const state = resolvePluginMachineExecutionOriginState(inputs);
+        // A stored or contextual address does not itself admit an Action read.
+        // Auto can ask a known installation for its projection before the source is ready.
+        if (state.kind !== 'selected' && (fresh.origin || fresh.storedTarget || fresh.contextualTarget !== undefined)) return null;
+        const target = resolvePluginMachineProjectionTarget({ ...inputs, state });
+        if (!target || fresh.contextualTarget?.installationId === undefined) return target;
+        const machine = resolveFreshMachineAdministrationExecutionTarget(target,
+            fresh.accountLifetime ? { accountScope: fresh.accountLifetime.scope } : undefined);
+        return matchesContextualInstallation(fresh.contextualTarget, readInstallationId(machine?.machine ?? null)) ? target : null;
+    }, [readFreshParams]);
+    const resolveExecutionOrigin = React.useCallback((options?: Readonly<{ recordUse?: boolean }>) => {
+        const freshParams = readFreshParams();
+        if (!freshParams) return null;
+        selectionRevisionRef.current = advancePluginExecutionOriginSelectionRevision(
+            selectionRevisionRef.current,
+            freshParams.pluginId,
+            freshParams.origin,
+            freshParams.storedTarget,
+        );
         // Decided once at admission: host isCurrent/context reads return the held decision until one of its
         // inputs publishes a change (inventory, presence, reachability, Account scope, profiles, preference).
         // Invocation is still refused at the daemon for a stale occurrence.
@@ -644,7 +666,7 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
                 ...resolved,
                 selectionRevision: selectionRevisionRef.current.revision,
             });
-    }, [addressed, enabled, expectedAccountLifetime, expectedSettingsScope, contextualTarget, params.contextualTarget, classifyRelease, params.pluginId, reader, storedOrigin]);
+    }, [expectedAccountLifetime, expectedSettingsScope, params.contextualTarget, params.pluginId, readFreshParams]);
     const admittedOriginRef = React.useRef<Readonly<{ inputs: readonly unknown[]; resolved: FreshPluginMachineExecutionOriginV1 }> | null>(null);
 
     // The app shell consumes candidates/origin without asking to execute.
@@ -676,6 +698,7 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
         state,
         storedTarget,
         projectionTarget,
+        readActionProjectionTarget,
         contextualTargetRefusal,
         loading,
         selectedOrigin: enabled ? state.kind === 'selected' ? state.origin : state.kind === 'unavailable' ? state.storedOrigin : storedOrigin : null,
@@ -695,6 +718,7 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
         storedOrigin,
         storedTarget,
         projectionTarget,
+        readActionProjectionTarget,
         contextualTargetRefusal,
         loading,
     ]);

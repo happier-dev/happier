@@ -85,6 +85,7 @@ export function createDetailsSurfacePaneCallbacks(input: Readonly<{
     openTab?: DetailsSurfaceRenderInputV1['callbacks']['openTab'];
     openOverlay?: DetailsSurfaceRenderInputV1['callbacks']['openOverlay'];
     closeTab?: DetailsSurfaceRenderInputV1['callbacks']['closeTab'];
+    focusTab?: DetailsSurfaceRenderInputV1['callbacks']['focusTab'];
     pinTab?: DetailsSurfaceRenderInputV1['callbacks']['pinTab'];
     unpinTab?: DetailsSurfaceRenderInputV1['callbacks']['unpinTab'];
     replaceTab?: DetailsSurfaceRenderInputV1['callbacks']['replaceTab'];
@@ -93,6 +94,7 @@ export function createDetailsSurfacePaneCallbacks(input: Readonly<{
         openTab: input.openTab,
         openOverlay: input.openOverlay,
         closeTab: input.closeTab,
+        focusTab: input.focusTab,
         pinTab: input.pinTab,
         unpinTab: input.unpinTab,
         replaceTab: input.replaceTab,

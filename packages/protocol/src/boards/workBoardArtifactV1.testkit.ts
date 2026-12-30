@@ -1,6 +1,7 @@
 import { buildWorkBoardArtifactHeaderV1, type WorkBoardArtifactTransportV1, type WorkBoardArtifactV1 } from './workBoardArtifactV1.js';
 import { WorkBoardV1Schema } from './workBoardV1.js';
 import type { HomeHubArtifactTransportV1 } from '../home/homeHubArtifactV1.js';
+import type { WidgetDefinitionArtifactTransportV1 } from '../widgets/widgetDefinitionArtifactV1.js';
 
 /** Artifact persistence is the genuine boundary; tests retain the real Board schema, editor and CAS replay. */
 export function createWorkBoardArtifactBoundary(initial: readonly unknown[] = []) {
@@ -19,7 +20,12 @@ export function createWorkBoardArtifactBoundary(initial: readonly unknown[] = []
     };
     initial.forEach(add);
     const available = () => { if (offline) throw new Error('offline'); };
-    const transport: WorkBoardArtifactTransportV1 = {
+    const transport: WorkBoardArtifactTransportV1 & Pick<WidgetDefinitionArtifactTransportV1, 'readHeader'> = {
+        readHeader: async id => {
+            available();
+            const row = rows.get(id);
+            return row ? { artifactId: id, ownerAccountId: row.ownerAccountId, header: row.header } : null;
+        },
         read: async id => { available(); reads.push(id); return rows.get(id) ?? null; },
         list: async () => { available(); return { items: [...rows.values()].map(row => ({ artifactId: row.artifactId, header: row.header,
             ...row.revision, ownerAccountId: row.ownerAccountId, access: row.access })) }; },
@@ -44,7 +50,12 @@ export function createWorkBoardArtifactBoundary(initial: readonly unknown[] = []
             written = true; rows.delete(id); return { ok: true };
         },
     };
-    const forAccount = (accountId: string): HomeHubArtifactTransportV1 => ({
+    const forAccount = (accountId: string) => ({
+        ...transport,
+        readHeader: async (id, options) => {
+            const row = await transport.readHeader(id, options);
+            return row ? { ...row, ownerAccountId: row.ownerAccountId ?? accountId } : null;
+        },
         read: async (id, options) => { const row = await transport.read(id, options); return row ? { ...row,
             ownerAccountId: row.ownerAccountId ?? accountId, access: row.access ?? 'owner', shared: row.shared ?? false } : null; },
         create: async input => {
@@ -55,8 +66,7 @@ export function createWorkBoardArtifactBoundary(initial: readonly unknown[] = []
             rows.set(input.artifactId, row);
             return row;
         },
-        update: transport.update,
-    });
+    } satisfies HomeHubArtifactTransportV1 & WidgetDefinitionArtifactTransportV1);
     return { transport, forAccount, rows, reads, updates, add, offline: (next: boolean) => { offline = next; },
         readCollection: () => rows.size === 0 && !written ? null : { v: 1, boards: [...rows.values()].map(row => {
             if (typeof row.body !== 'string') throw new Error('invalid_board_record');

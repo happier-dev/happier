@@ -236,10 +236,13 @@ export function useDaemonMergedProjectionInputs(params: Readonly<{
     const [recovery, recover] = React.useReducer((count: number) => count + 1, 0);
     const failed = state.phase === 'error';
     const recoveryAccountId = accountLifetime?.scope.accountId;
+    const subscribeRecovery = React.useCallback(() => subscribeMachineRpcRecovery({
+        machineId, serverId: serverId || null, expectedAccountId: recoveryAccountId,
+    }, () => recover()), [machineId, recoveryAccountId, serverId]);
     React.useEffect(() => {
-        if (!failed || !hasProjectionScope || params.load === false) return;
-        return subscribeMachineRpcRecovery({ machineId, serverId: serverId || null, expectedAccountId: recoveryAccountId }, () => recover());
-    }, [failed, hasProjectionScope, machineId, params.load, recoveryAccountId, serverId]);
+        if (!observes || !failed || !hasProjectionScope || params.load === false) return;
+        return subscribeRecovery();
+    }, [failed, hasProjectionScope, observes, params.load, subscribeRecovery]);
 
     React.useEffect(() => {
         const refreshRequested = refreshKeyRef.current !== params.refreshKey;
@@ -352,6 +355,7 @@ export function useDaemonMergedProjectionInputs(params: Readonly<{
 
         let alive = true;
         const abort = new AbortController();
+        let stopRecovery: (() => void) | undefined;
         void (async () => {
             try {
                 const entry = await loadDaemonMergedProjectionCacheEntry({
@@ -375,6 +379,8 @@ export function useDaemonMergedProjectionInputs(params: Readonly<{
                 } else if (entry.kind === 'ready') {
                     publishState({ phase: 'ready', inputs: entry.inputs });
                 } else if (entry.kind === 'error') {
+                    // Acquisition-only readers don't publish a local error state to arm recovery.
+                    if (!observes) stopRecovery = subscribeRecovery();
                     publishState(previous => presentProjectionFailure(entry, previous.inputs));
                 } else {
                     publishState({ phase: entry.kind, inputs: null });
@@ -391,6 +397,7 @@ export function useDaemonMergedProjectionInputs(params: Readonly<{
 
         return () => {
             alive = false;
+            stopRecovery?.();
             abort.abort();
         };
     }, [
@@ -411,6 +418,8 @@ export function useDaemonMergedProjectionInputs(params: Readonly<{
         staleMs,
         sections,
         sectionsKey,
+        observes,
+        subscribeRecovery,
     ]);
 
     if (hasProjectionScope && stateAccountLifetimeRef.current !== accountLifetime) {

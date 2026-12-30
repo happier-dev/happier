@@ -34,6 +34,22 @@ describe('Usage and visual Action approval parity', () => {
   }, 60_000);
 });
 
+describe('Widget approval names', () => {
+  it('asks about the exact name that will be saved', async () => {
+    const { getActionSpec } = await import('./actionSpecs.js');
+    const surface = { serverId: 'home', accountId: 'account', owner: { kind: 'corePage', pageId: 'usage', area: 'main', layoutId: 'main' } };
+    const inputs = {
+      'widgets.item.rename': { ref: { surface, instanceId: 'one' }, displayName: ' ops_run-v2 ' },
+      'widgets.group.create': { surface, groupId: 'group', instanceIds: ['one'], title: ' ops_run-v2 ' },
+      'widgets.area.layout.create': { surface, layoutId: 'new', name: ' ops_run-v2 ' },
+      'widgets.area.layout.rename': { surface, name: ' ops_run-v2 ' },
+    } as const;
+    for (const [id, input] of Object.entries(inputs)) {
+      expect(getActionSpec(id as keyof typeof inputs).approvalPresentation?.summary?.(input), id).toContain('“ops_run-v2”');
+    }
+  }, 60_000);
+});
+
 describe('Plans and Support checkout', () => {
   it('excludes the supporter bearer code from observed Action input', async () => {
     const { projectActionObservationInput } = await import('./executor/approvalResults.js');

@@ -75,7 +75,7 @@ export function auditCrawl(snapshot: Snapshot, rules: readonly SeoCheckPolicy[] 
         edgeEvidenceComplete: snapshot.pages.filter(page => page.analysis).every(
             page => page.analysis?.edges !== undefined && !page.analysis.edgesTruncated,
         ),
-        pages: snapshot.links ? analyzeLinkGraph([...byUrl.keys()], snapshot.crawl.servingUrl, snapshot.links) : [],
+        pages: snapshot.links ? analyzeLinkGraph([...byUrl.keys()], graph.root, snapshot.links) : [],
     };
     return { crawl: snapshot.crawl, robots: snapshot.robots,
         llms: snapshot.llms && { ...snapshot.llms, experimental: true as const },

@@ -1,3 +1,5 @@
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 
@@ -6,7 +8,7 @@ import { startEmbedBridgeGuest, type EmbedBridgeWindow } from './embedBridgeGues
 const identity = { instanceId: 'inst-1', mountNonce: 'nonce-1' };
 const HOST_ORIGIN = 'https://crm.acme.dev';
 /** A canonical base64url 32-byte public key (the frame's in-memory X25519 key). */
-const PUBLIC_KEY = 'A'.repeat(43);
+const PUBLIC_KEY = encodeBase64(new Uint8Array(XWING_DRAFT11_PUBLIC_KEY_BYTES), 'base64url');
 const credential = { token: 'hap_v1_child', expiresAt: '2026-10-01T10:00:00.000Z' };
 
 type Listener = (event: MessageEvent) => void;

@@ -4,7 +4,6 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 
 
-import { derivePluginAccountExecutionArtifactSlots } from '@happier-dev/protocol/plugins/contributions/catalog';
 import type { PluginUiReleaseSlotV1 } from '@happier-dev/protocol/plugins/availability/v1';
 import type { PluginUiArtifactsManifestEntryV2 } from '@happier-dev/protocol/plugins/ui/uiArtifactsManifest';
 import { snapshotPluginReleaseFactsV1, projectPluginMachineUiArtifactV1 } from '@happier-dev/protocol/plugins/availability/v1';
@@ -13,6 +12,7 @@ import { PluginInstallReviewPrincipalDigestSchema, PluginInstallReviewPrincipalP
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
 import { admitDecodedPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest/ingest';
 import { pluginInstallReviewPrincipalPresentationMatchesDigest } from '../../daemon/installReviewPrincipal';
+import { derivePortablePluginAccountUiArtifactSlots } from '../../availability/releaseFacts';
 import { releaseLessRuntimeMaterializationId } from '../../availability/releaseLessDeclarations';
 
 import type { PluginAccessSelection } from '../install/accessScopeRegistry';
@@ -47,6 +47,7 @@ import {
 } from './commitRecord';
 import {
   createDefaultPluginInstallationAvailabilityProjection,
+  isPluginGenerationMissingOrDamaged,
   persistInstallationStateRevision,
   readPreparedImmutablePluginGeneration,
   readInstallationStateRevision,
@@ -382,6 +383,10 @@ export function createPluginRegistryStateStore(params?: Readonly<{
   paths: PluginStorePaths;
   initialize: () => Promise<PluginStateFileV1>;
   read: () => Promise<PluginStateFileV1>;
+  readUpdateSources: () => Promise<Readonly<{
+    state: PluginStateFileV1;
+    admittedIntegrityByPluginId: Readonly<Record<string, string>>;
+  }>>;
   /** Verify retained rollback generations for these IDs only. Omit the selection for the full catalog. */
   readSnapshot: (options?: Readonly<{ rollbackPluginIds?: readonly string[] }>) => Promise<Readonly<{
     revision: number;
@@ -665,6 +670,16 @@ export function createPluginRegistryStateStore(params?: Readonly<{
     return await readCommittedState(paths, commit);
   }
 
+  function projectAdmittedIntegrities(revision: PluginInstallationStateRevision) {
+    return Object.freeze(Object.fromEntries(
+      Object.entries(revision.plugins).flatMap(([pluginId, installation]) => (
+        installation.source.distribution.kind !== 'localPath' && installation.source.admittedIntegrity
+          ? [[pluginId, installation.source.admittedIntegrity] as const]
+          : []
+      )),
+    ));
+  }
+
   function installationTrustState(pluginId: string, installation: PluginInstallationStateRevision['plugins'][string], catalogRecord: PluginStateRecord) {
     return isPluginTrustRecordAuthorized(installation.trust, { pluginId, distribution: installation.source.distribution })
       ? 'trusted' as const
@@ -673,19 +688,19 @@ export function createPluginRegistryStateStore(params?: Readonly<{
 
   function projectAccountExecutableSource(input: Readonly<{
     release: PluginAvailabilityReleasePublishActionInputV1['facts'];
-    catalogRecord: PluginStateRecord;
+    generation: PluginRegistryCommitRecord['pluginOccurrenceIds'][string] | undefined;
     enabled: boolean;
     trustState: ReturnType<typeof installationTrustState>;
   }>): PluginAccountExecutableSource | null {
-    const installedRoot = input.catalogRecord.install.installedPath;
-    if (!input.enabled || input.trustState !== 'trusted' || !installedRoot) return null;
+    if (!input.enabled || input.trustState !== 'trusted' || !input.generation) return null;
+    const installedRoot = join(paths.generationsDir, input.generation.immutableGenerationId);
     const { ref, archiveDigestSha256, normalizedManifest, uiSlots } = input.release;
     if (uiSlots.length === 0) return null;
-    const accountSlots = derivePluginAccountExecutionArtifactSlots(normalizedManifest.contributes);
+    const accountSlots = derivePortablePluginAccountUiArtifactSlots(normalizedManifest.contributes);
     const byArtifact = new Map<string, { graph: PluginUiArtifactsManifestEntryV2; slots: PluginUiReleaseSlotV1[] }>();
     for (const slot of uiSlots) {
       if (slot.tier !== 'reactNative' || !slot.artifactGraph || !accountSlots.some(account =>
-        account.contributionId === slot.contributionId && account.registrationRight.target.artifactId === slot.artifactId)) continue;
+        account.contributionId === slot.contributionId && account.artifactId === slot.artifactId)) continue;
       let artifact = byArtifact.get(slot.artifactId);
       if (!artifact) {
         artifact = { graph: slot.artifactGraph, slots: [] };
@@ -728,7 +743,8 @@ export function createPluginRegistryStateStore(params?: Readonly<{
       const uiArtifacts = Object.freeze((release?.uiSlots ?? []).map(projectPluginMachineUiArtifactV1));
       const trustState = installationTrustState(pluginId, installation, catalogRecord);
       if (release) {
-        const source = projectAccountExecutableSource({ release, catalogRecord, enabled: installation.enabled, trustState });
+        const source = projectAccountExecutableSource({ release, generation: current.commit.pluginOccurrenceIds[pluginId],
+          enabled: installation.enabled, trustState });
         if (source) accountExecutableSources.push(source);
       }
       return Object.freeze({
@@ -1314,22 +1330,22 @@ export function createPluginRegistryStateStore(params?: Readonly<{
         const priorReference = current.commit.pluginOccurrenceIds[input.pluginId];
         const retainsPriorLineage = priorInstallation !== undefined
           && pluginDistributionRollbackLineagesEqual(priorInstallation.source.distribution, input.trust.distribution);
-        const retainedForOtherPlugins = current.revision.rollbackRetention.filter((entry) => entry.pluginId !== input.pluginId);
-        const retainedCatalogForOtherPlugins = selectRetainedRuntimeCatalog(
-          current.revision.retainedRuntimeCatalog, retainedForOtherPlugins,
+        const isIdenticalReinstall = retainsPriorLineage && admittedIntegrity !== undefined
+          && admittedIntegrity === priorInstallation.source.admittedIntegrity;
+        const priorGeneration = priorReference && retainsPriorLineage && !isIdenticalReinstall
+          ? await readRetainableGeneration(priorReference.immutableGenerationId)
+          : null;
+        const keepsRetainedTarget = retainsPriorLineage && priorGeneration === null;
+        const rollbackRetention = current.revision.rollbackRetention.filter(
+          (entry) => keepsRetainedTarget || entry.pluginId !== input.pluginId,
         );
-        const rollbackRetention = [...retainedForOtherPlugins];
-        const retainedRuntimeCatalog: Record<string, PluginStateRecord> = { ...retainedCatalogForOtherPlugins };
-        if (priorReference && retainsPriorLineage) {
-        await readPreparedImmutablePluginGeneration({
-          paths,
-          immutableGenerationId: priorReference.immutableGenerationId,
-        });
-        const priorCatalog = current.catalog.plugins[input.pluginId];
+        const retainedRuntimeCatalog = { ...selectRetainedRuntimeCatalog(current.revision.retainedRuntimeCatalog, rollbackRetention) };
+        if (priorGeneration && retainsPriorLineage) {
+        const priorCatalog = priorCatalogRecord;
         if (!priorCatalog) throw new Error(`Current plugin '${input.pluginId}' has incomplete rollback state`);
         rollbackRetention.push({
           pluginId: input.pluginId,
-          immutableGenerationId: priorReference.immutableGenerationId,
+          immutableGenerationId: priorGeneration.record.immutableGenerationId,
           retainedAtMs: createdAtMs,
           byteAvailability: 'available',
           pluginVersion: priorCatalog.install.manifestVersion,
@@ -1350,7 +1366,7 @@ export function createPluginRegistryStateStore(params?: Readonly<{
             ? { approvedAuthorityManifest: priorInstallation.approvedAuthorityManifest }
             : {}),
         });
-        retainedRuntimeCatalog[priorReference.immutableGenerationId] = priorCatalog;
+        retainedRuntimeCatalog[priorGeneration.record.immutableGenerationId] = priorCatalog;
         }
         const runtimeCatalog = PluginStateFileV1Schema.parse({
         ...current.catalog,
@@ -1426,6 +1442,15 @@ export function createPluginRegistryStateStore(params?: Readonly<{
     }
   }
 
+  async function readRetainableGeneration(immutableGenerationId: string) {
+    try {
+      return await readPreparedImmutablePluginGeneration({ paths, immutableGenerationId });
+    } catch (error) {
+      if (!isPluginGenerationMissingOrDamaged(error)) throw error;
+      return null;
+    }
+  }
+
   async function rollbackWithResult(pluginId: string): Promise<PluginRegistryStateMutationResult> {
     requireRuntimeLifecycle();
     while (true) {
@@ -1451,11 +1476,11 @@ export function createPluginRegistryStateStore(params?: Readonly<{
       }
       const [targetGeneration, priorGeneration] = await Promise.all([
         readVerifiedRollbackGeneration(targetRetention),
-        readPreparedImmutablePluginGeneration({ paths, immutableGenerationId: currentReference.immutableGenerationId }),
+        readRetainableGeneration(currentReference.immutableGenerationId),
       ]);
       const createdAtMs = nowMs();
       const retainedForOtherPlugins = current.revision.rollbackRetention.filter((entry) => entry.pluginId !== pluginId);
-      const rollbackRetention = retainedForOtherPlugins.concat({
+      const rollbackRetention = priorGeneration ? retainedForOtherPlugins.concat({
         pluginId,
         immutableGenerationId: priorGeneration.record.immutableGenerationId,
         retainedAtMs: createdAtMs,
@@ -1477,9 +1502,10 @@ export function createPluginRegistryStateStore(params?: Readonly<{
         ...(installation.approvedAuthorityManifest
           ? { approvedAuthorityManifest: installation.approvedAuthorityManifest }
           : {}),
-      });
+      }) : retainedForOtherPlugins;
       const rolledBackCatalog = PluginStateRecordSchema.parse({
         ...retainedCatalog,
+        state: { ...retainedCatalog.state, enabled: installation.enabled },
         install: {
           ...retainedCatalog.install,
           trust: targetTrust,
@@ -1499,7 +1525,7 @@ export function createPluginRegistryStateStore(params?: Readonly<{
       });
       const retainedRuntimeCatalog = Object.fromEntries(Object.entries(current.revision.retainedRuntimeCatalog ?? {})
         .filter(([generationId]) => generationId !== targetRetention.immutableGenerationId));
-      retainedRuntimeCatalog[priorGeneration.record.immutableGenerationId] = currentCatalog;
+      if (priorGeneration) retainedRuntimeCatalog[priorGeneration.record.immutableGenerationId] = currentCatalog;
       const revision: PluginInstallationStateRevision = {
         ...current.revision,
         revisionId: `state-${randomUUID()}`,
@@ -2054,6 +2080,12 @@ export function createPluginRegistryStateStore(params?: Readonly<{
     paths,
     initialize,
     read: async () => (await readPersistedCurrent())?.catalog ?? emptyState(),
+    readUpdateSources: async () => {
+      const current = await readPersistedCurrent();
+      return current
+        ? { state: current.catalog, admittedIntegrityByPluginId: projectAdmittedIntegrities(current.revision) }
+        : { state: emptyState(), admittedIntegrityByPluginId: Object.freeze({}) };
+    },
     readAvailabilityInventory: async () => {
       const current = await readPersistedCurrent();
       return current
@@ -2075,7 +2107,8 @@ export function createPluginRegistryStateStore(params?: Readonly<{
         const installation = current.revision.plugins[pluginId];
         const catalogRecord = current.catalog.plugins[pluginId];
         if (!installation?.availability?.portableRelease || !catalogRecord) return [];
-        const source = projectAccountExecutableSource({ release: installation.availability.release, catalogRecord,
+        const source = projectAccountExecutableSource({ release: installation.availability.release,
+          generation: current.commit.pluginOccurrenceIds[pluginId],
           enabled: installation.enabled, trustState: installationTrustState(pluginId, installation, catalogRecord) });
         return source ? [source] : [];
       });
@@ -2111,14 +2144,7 @@ export function createPluginRegistryStateStore(params?: Readonly<{
           )),
         )),
         rollbackAvailabilityByPluginId: await inspectRollbackAvailability(current, options?.rollbackPluginIds),
-        admittedIntegrityByPluginId: Object.freeze(Object.fromEntries(
-          Object.entries(current.revision.plugins).flatMap(([pluginId, installation]) => (
-            installation.source.distribution.kind !== 'localPath'
-              && installation.source.admittedIntegrity
-              ? [[pluginId, installation.source.admittedIntegrity] as const]
-              : []
-          )),
-        )),
+        admittedIntegrityByPluginId: projectAdmittedIntegrities(current.revision),
         installReviewPrincipalDigestsByPluginId: Object.freeze(Object.fromEntries(
           Object.entries(current.revision.plugins).flatMap(([pluginId, installation]) => (
             installation.installReviewPrincipalDigest

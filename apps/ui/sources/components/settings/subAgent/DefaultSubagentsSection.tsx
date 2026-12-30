@@ -7,7 +7,7 @@ import { CrewEditor } from '@/components/settings/crews/CrewEditor';
 import { CrewRowSetupField } from '@/components/settings/crews/CrewRowSetupField';
 import { crewRoute } from '@/components/settings/crews/crewCollectionRoutes';
 import { useCrewRowEngines } from '@/components/settings/crews/useCrewRowEngines';
-import type { CrewActionFailure, CrewEditorActions } from '@/components/settings/crews/crewEditorActions';
+import { isCrewGone, type CrewActionFailure, type CrewEditorActions } from '@/components/settings/crews/crewEditorActions';
 import { useCrewCollection, useCrewDetail, useScopedCrewActions } from '@/components/settings/crews/useCrewCollection';
 import type { CrewEditorInitial } from '@/components/settings/crews/useCrewEditor';
 import { roleRoute } from '@/components/settings/roles/roleCollectionRoutes';
@@ -32,14 +32,15 @@ const setting = SUB_AGENT_SETTINGS.settings.defaultSubagentsCrewId;
 const TEST_ID = 'settings.subAgent.defaults';
 
 export function DefaultSubagentsSection() {
-    const { api, scope, ready } = useScopedCrewActions();
+    const { api, scope, ready, binding } = useScopedCrewActions();
     const active = useLayoutPresentationActive();
     return <ScopedDefaultSubagentsSection key={scope ? serverAccountScopeKeySuffix(scope) : 'unavailable'}
-        api={api} scope={scope} ready={ready && active} />;
+        api={api} scope={scope} binding={binding} ready={ready && active} />;
 }
 
-function ScopedDefaultSubagentsSection({ api, scope, ready }: Readonly<{
+function ScopedDefaultSubagentsSection({ api, scope, binding, ready }: Readonly<{
     api: CrewEditorActions; scope: ServerAccountScope | null; ready: boolean;
+    binding: ReturnType<typeof useScopedCrewActions>['binding'];
 }>) {
     const router = useRouter();
     const crewId = useSetting('defaultSubagentsCrewId');
@@ -47,11 +48,11 @@ function ScopedDefaultSubagentsSection({ api, scope, ready }: Readonly<{
     const canChoose = ready && settingWriter.ready;
     const choose = (next: string) => settingWriter.setSetting(setting, next);
     const [pendingNewCrew, setPendingNewCrew] = React.useState<string | null>(null);
-    const opened = useCrewDetail(api, crewId, ready);
+    const opened = useCrewDetail(api, crewId, ready, binding);
     const result = opened.result;
     const failure = result && !result.ok ? result : null;
     const detail = result?.ok ? result.value : null;
-    const unshared = failure?.errorCode === 'crew_not_found' || failure?.errorCode === 'artifact_not_found';
+    const unshared = failure !== null && isCrewGone(failure);
     const title = t('subAgentGuidance.settings.defaults.title');
 
     function bindCreatedCrew(next: string) {
@@ -131,7 +132,7 @@ function DefaultSubagentsEditor({ initial, scope, api, onCreated }: Readonly<{
             title={t('subAgentGuidance.settings.defaults.empty')} /> : null}
         <CrewEditor mode="default-subagents" initial={initial} scope={scope} api={api} depthLimit={depthLimit}
             roleEntries={roles.entries} rolesStatus={roles.status} {...engines} SetupControl={CrewRowSetupField} onCreated={onCreated} onClose={closeEmbeddedEditor}
-            onOpenRole={roleId => router.push(roleRoute(roleId) as never)} />
+            resolveOpenRole={roleId => () => router.push(roleRoute(roleId) as never)} />
     </>;
 }
 

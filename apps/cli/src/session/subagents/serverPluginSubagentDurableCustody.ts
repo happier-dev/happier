@@ -11,6 +11,7 @@ import {
 } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { AccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client/account/accountEncryptionCurrentnessObservation';
 
 import type { StoredCredentials } from '@/persistence';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
@@ -58,6 +59,21 @@ function encryptedContentFingerprint(params: Readonly<{
   return `hmac-sha256:${value}`;
 }
 
+/** The incoming id can be a plain hash of private detail, so an encrypted Session sends only a keyed form of it. */
+function encryptedOperationId(params: Readonly<{
+  key: Uint8Array;
+  sessionId: string;
+  custodyKey: string;
+  operationId: string;
+}>): string {
+  const value = createHmac('sha256', params.key)
+    .update(`happier:session-subagent-custody-encrypted-operation:v1\0${JSON.stringify([
+      params.sessionId, params.custodyKey, params.operationId,
+    ])}`, 'utf8')
+    .digest('hex');
+  return `plugin-operation-v1:hmac-sha256:${value}`;
+}
+
 function boundedOperationId(value: string): string {
   const prefix = 'plugin-operation-v1:sha256:';
   return value.length <= SessionIndexedIdentifierMaxLengthV1 && !value.startsWith(prefix)
@@ -95,7 +111,8 @@ function project(
 function fail(error: unknown): never {
   const code = error instanceof SessionSubagentCustodyHttpError
     ? error.code
-    : error instanceof SessionStoredContentError ? error.code : 'plugin_subagent_durable_custody_unavailable';
+    : error instanceof SessionStoredContentError || error instanceof AccountModeDowngradeUnverifiedError
+      ? error.code : 'plugin_subagent_durable_custody_unavailable';
   throw new PluginError({ code, message: code });
 }
 
@@ -126,6 +143,7 @@ export function createServerPluginSubagentDurableCustody(params: Readonly<{
   credentials: StoredCredentials;
   readCredentials?: () => Promise<StoredCredentials | null>;
   identity: PluginSubagentHostIdentity;
+  admittedE2ee?: boolean;
 }>): PluginSubagentDurableCustody {
   const scope = Object.freeze({
     pluginId: params.identity.pluginId,
@@ -205,7 +223,7 @@ export function createServerPluginSubagentDurableCustody(params: Readonly<{
     if (rawSession.id !== params.identity.parentSessionId) {
       throw new SessionSubagentCustodyHttpError('plugin_subagent_server_response_invalid');
     }
-    const mode = resolveSessionStoredContentEncryptionMode(rawSession);
+    const mode = resolveSessionStoredContentEncryptionMode(rawSession, params.admittedE2ee === true, { credentials });
     if (mode === 'plain') return { mode, ctx: null };
     const ctx = usage === 'read'
       ? await awaitWithAbort(openSessionReadEncryptionContext(credentials, rawSession), signal)
@@ -330,6 +348,10 @@ export function createServerPluginSubagentDurableCustody(params: Readonly<{
         const crypto = await readCryptoContext(credentials, 'write', input.signal);
         if (input.signal?.aborted) throw aborted();
         const normalizedGroupId = boundedGroupId(input.groupId);
+        const operationId = crypto.mode === 'plain' ? boundedOperationId(input.operationId) : encryptedOperationId({
+          key: crypto.ctx.encryptionKey, sessionId: params.identity.parentSessionId, custodyKey: key,
+          operationId: input.operationId,
+        });
         const refresh = async (): Promise<KnownRecord | undefined> => {
           const retained = await readSelected(credentials, input.subagentId, input.signal);
           if (!retained) return undefined;
@@ -348,7 +370,7 @@ export function createServerPluginSubagentDurableCustody(params: Readonly<{
               token: credentials.token,
               sessionId: params.identity.parentSessionId,
               request: {
-                operationId: boundedOperationId(input.operationId),
+                operationId,
                 scope,
                 custodyKey: key,
                 subagentId: input.subagentId,

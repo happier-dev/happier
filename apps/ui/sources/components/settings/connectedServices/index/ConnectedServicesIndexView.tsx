@@ -14,6 +14,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
+import { renderMultiProviderPoolRow, type MultiProviderPoolEntry } from '../collection/ConnectedServicesRail';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -110,8 +111,10 @@ export type ConnectedServicesIndexViewProps = Readonly<{
     onSignInAgain: (sheet: ConnectedServicesIndexSheet, accountId: string, anchor?: PopoverAnchor) => void;
     onOpenAccount: (sheet: ConnectedServicesIndexSheet, accountId: string) => void;
     onOpenPool: (sheet: ConnectedServicesIndexSheet, groupId: string) => void;
+    multiProviderPools?: readonly MultiProviderPoolEntry[];
+    onOpenMultiProviderPool?: (poolId: string) => void;
     onOpenMultiProviderPools?: () => void;
-    /** "New pool" (a menu of services when there are several); absent when no service can hold one. */
+    /** "New pool" opens a draft directly or offers a choice of pool types. */
     renderNewPool?: ((renderTrigger: (onPress: () => void) => React.ReactElement) => React.ReactNode) | null;
 }>;
 
@@ -427,14 +430,21 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
             onPress={onPress}
         />
     )) : undefined;
-    const multiProviderPools = props.onOpenMultiProviderPools && (!needle || t('multiProviderPools.title').toLowerCase().includes(needle))
+    const multiProviderPoolRows = props.onOpenMultiProviderPool ? props.multiProviderPools?.map(pool =>
+        renderMultiProviderPoolRow(pool, {
+            testIDPrefix: 'connected-services-index',
+            iconColor: theme.colors.text.secondary,
+            onPress: () => props.onOpenMultiProviderPool?.(pool.id),
+        })) : undefined;
+    const multiProviderPools = props.onOpenMultiProviderPools
         ? <Item testID="connected-services-index:multi-provider-pools" title={t('multiProviderPools.title')}
-            subtitle={t('multiProviderPools.description')} onPress={props.onOpenMultiProviderPools} /> : null;
-    const pools = pooled.length === 0 && !multiProviderPools ? null : grid ? (
+            subtitle={t('multiProviderPools.description')} onPress={props.onOpenMultiProviderPools} /> : multiProviderPoolRows;
+    const poolCount = pooled.length + (multiProviderPoolRows?.length ?? 0);
+    const pools = poolCount === 0 && !props.onOpenMultiProviderPools && !newPool ? null : grid ? (
         <ItemGroup
             title={poolsTitle}
             titleLeading={<Icon name="stack" size={15} color={theme.colors.text.secondary} />}
-            titleAccessory={<Text style={styles.gridLabelCount}>{String(pooled.length)}</Text>}
+            titleAccessory={<Text style={styles.gridLabelCount}>{String(poolCount)}</Text>}
             action={newPool}
             surface="none"
         >
@@ -528,7 +538,7 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
                         {accountCount > 0 ? (
                             <ConnectedServicesIndexSummary
                                 accountCount={accountCount}
-                                poolCount={pooled.length}
+                                poolCount={poolCount}
                                 needsYouCount={props.summary.needsYouCount}
                                 compact={props.compact}
                                 onRefreshAll={props.summary.onRefreshAll}

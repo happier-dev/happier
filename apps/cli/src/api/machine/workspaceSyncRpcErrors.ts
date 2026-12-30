@@ -3,6 +3,7 @@ import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RpcError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { isInstallationKeyRefusalV1 } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import { MachineCarrierError } from '@/daemon/peer/iroh/machineCarrier';
 import { logger } from '@/ui/logger';
 
 // Workspace Sync has no Protocol error-code schema: its transported RPCs are
@@ -107,8 +108,12 @@ export function projectWorkspaceSyncRpcError(error: unknown, method: string, req
   if (error instanceof Error && 'code' in error && typeof error.code === 'string' && isInstallationKeyRefusalV1(error.code)) {
     return Object.assign(new RpcError(error.message, error.code), error);
   }
-  const code = error instanceof Error && 'code' in error && typeof error.code === 'string'
-    && WORKSPACE_SYNC_RPC_ERROR_CODES.has(error.code) ? error.code : undefined;
+  // The target seed carrier already classified its refusal. Its authored error
+  // type distinguishes these codes from arbitrary errors carrying a code field.
+  const code = error instanceof MachineCarrierError && method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE
+    ? error.code
+    : error instanceof Error && 'code' in error && typeof error.code === 'string'
+      && WORKSPACE_SYNC_RPC_ERROR_CODES.has(error.code) ? error.code : undefined;
   if (code !== undefined || method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE) {
     // Preserve the producer's closed cause, including a transported TARGET phase.
     const carried = ActionFailureCauseV1Schema.safeParse(error instanceof Error

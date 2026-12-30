@@ -1,13 +1,14 @@
 import { buildTerminalInstallationBindingCandidate, recordPairedInstallationBinding } from '@/daemon/machineIdentity/pairedInstallationBinding';
 import { decodeBase64, encodeBase64, encodeBase64Url } from "@/api/encryption";
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
-import { configuration, reloadConfiguration } from "@/configuration";
+import { configuration } from "@/configuration";
 import { createHash, randomBytes } from "node:crypto";
 import tweetnacl from 'tweetnacl';
-import { delay, delayUnrefAbortable } from "@/utils/time";
+import { setTimeout as setTimeoutAsync } from "node:timers/promises";
 import { returnNullOnCliReloginRequired } from '@/auth/returnNullOnCliReloginRequired';
 import {
     hasDeliberateHomeSignOut,
+    StoredSignInAddressConflictError,
     prepareCredentialsTokenOnlyForServerId,
     readStoredCredentials,
     readStoredCredentialCustodyForServerId,
@@ -21,11 +22,15 @@ import { describeThisComputer } from '@/auth/describeThisComputer';
 import { onTerminalEnter } from '@/ui/onTerminalEnter';
 import { openBrowser, BROWSER_NOT_OPENED_NOTE, COPY_LINK_INTO_BROWSER_PROMPT } from '@/ui/openBrowser';
 import type { AuthMethod } from "./ink/AuthSelector";
+import { cleanupStdinAfterInk } from './ink/cleanupStdinAfterInk';
 import type { CliHomeCertificateMethod } from "@/auth/cliHomeCertificateSignIn";
+import { certificateAddressUnavailable, certificateGatewayNeeded, planCliHomeCertificateTarget } from '@/auth/resolveCliHomeCertificateTarget';
 import { activeMachineRegistrationServerId, ensureLocalMachineId, readMachineRegistration, resolveRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { logger } from './logger';
 import { projectSafeAuthError } from '@/cli/commands/auth/errorDiagnostic';
 import { ensureDaemonRunningForSessionCommand, shouldAutoStartDaemonAfterAuth } from '@/daemon/ensureDaemon';
+import { getOrganizationPolicyLock } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { resolveDefaultWebappUrl } from '@happier-dev/cli-common/happierCloud';
 import { buildConfigureServerLinks, buildTerminalConnectLinks } from '@happier-dev/cli-common/links';
 import { HAPPIER_APP_STORE_SHORT_URL, HAPPIER_GOOGLE_PLAY_SHORT_URL } from '@happier-dev/protocol/server/urls';
 import { createStepPrinter } from '@happier-dev/cli-common/output';
@@ -41,11 +46,13 @@ import {
     formatTerminalPairingExpiryNotice,
     openTerminalProvisioningResponse,
     type TerminalPairingAuthentication,
+    type OpenTerminalProvisioningResponseResult,
 } from '@/auth/terminalProvisioningResponse';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { readServerAdvertisedUrls } from '@/server/serverCapabilities';
 import { adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfiles';
-import { resolveCurrentCliHomeTarget } from '@/server/homeTarget';
-import { assertResolvedHomeTargetIdentity, CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
+import { resolveCurrentCliHomeTarget, resolveCurrentCliHomeTargetWithProfile } from '@/server/homeTarget';
+import { assertResolvedHomeTargetIdentity, CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal, HomeTargetResolutionError, resolveHomeTargetFromDescriptor, resolveSeparateHomeCertificateGateway } from '@happier-dev/cli-common/homeTarget';
 import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { InvalidHomeProxyConfigurationError } from '@/utils/proxy/resolveProxyForUrl';
 import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
@@ -58,23 +65,28 @@ import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
 import { hasUsableAccountSettingsEncryptionMaterial } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
 import { ensureMachineRegistered } from '@/api/machine/ensureMachineRegistered';
-import { isMachineSignInRePairRequiredError, MachineSignInRePairUnavailableError } from '@/api/machine/machineRegistrationErrors';
+import { MachineSignInRePairUnavailableError } from '@/api/machine/machineRegistrationErrors';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { initialMachineMetadata } from '@/daemon/machine/metadata';
 import {
     claimTerminalAuthRequest,
     createTerminalAuthRequest,
+    declineTerminalAuthRequest,
     TerminalAuthEnrollmentVerificationError,
+    TerminalAuthRequestDeclinedError,
     readTerminalAuthRequestStatus,
     resolveAuthenticatedExactHomeConnectionDescriptorObservation,
     verifyTerminalAuthEnrollmentRuntime,
+    verifyTerminalAuthEnrollmentFirstContact,
     type TerminalAuthEnrollmentRuntime,
 } from '@/auth/terminalAuthEnrollmentClient';
 import { acquireTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
-import { resolveTerminalAuthHomeTarget } from './authHomeTarget';
+import { resolveTerminalAuthHomeSelection } from './authHomeTarget';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
+import { createServerAddressComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 type InteractiveTerminalAuthContext = Readonly<{
     callerIntent: AuthCallerIntent;
@@ -83,11 +95,12 @@ type InteractiveTerminalAuthContext = Readonly<{
     pairing: TerminalPairingAuthentication;
     serverIdentityId: string;
     target: ResolvedHomeTarget;
+    linkUrls: Readonly<{ serverUrl: string; webappUrl: string }>;
     runtime: TerminalAuthEnrollmentRuntime;
     signal?: AbortSignal;
     retainedCredentialForMaterialRecovery?: StoredCredentials;
     deferCredentialPersistence?: boolean;
-    verifyClaimDestination(token: string): Promise<CliServerFeaturesSnapshot>;
+    verifyClaimDestination(token: string, signal?: AbortSignal): Promise<CliServerFeaturesSnapshot>;
 }>;
 
 type TerminalClaim = Readonly<{
@@ -117,8 +130,8 @@ export class AuthenticationCancelledError extends Error {
 export class AuthenticationDeclinedError extends Error {
     readonly code = 'authentication_declined';
 
-    constructor() {
-        super('This computer wasn\'t connected: the request was declined in Happier. To connect it after all, run the same command again.');
+    constructor(cause: TerminalAuthRequestDeclinedError) {
+        super('This computer wasn\'t connected: the request was declined in Happier. To connect it after all, run the same command again.', { cause });
         this.name = 'AuthenticationDeclinedError';
     }
 }
@@ -174,7 +187,7 @@ function printMobileLinkMissingServerUrlHint(params: Readonly<{ serverUrl: strin
     console.log('');
 }
 
-async function applyAutoPublicServerUrlFromTailscaleServeBestEffort(): Promise<void> {
+async function inferPublicPairingUrlFromTailscaleServe(serverId: string): Promise<string | undefined> {
     if (!shouldAutoInferPublicServerUrl()) return;
     if (String(process.env.HAPPIER_PUBLIC_SERVER_URL ?? '').trim()) return;
 
@@ -196,17 +209,12 @@ async function applyAutoPublicServerUrlFromTailscaleServeBestEffort(): Promise<v
     });
     if (!inferred) return;
 
-    process.env.HAPPIER_PUBLIC_SERVER_URL = inferred;
-    reloadConfiguration();
-
-    const serverId = String(configuration.activeServerId ?? '').trim();
-    if (!serverId) return;
-
     try {
         await recordServerProfileTailscaleServe(serverId, serverUrl, inferred);
     } catch {
-        // Best effort: this invocation already has the inferred route.
+        // Best effort: the pairing links can still use the inferred route.
     }
+    return getOrganizationPolicyLock(configuration.organizationPolicy, 'home') ? undefined : inferred;
 }
 
 function rehydrateRelayScopeEnvFromConfiguration(): void {
@@ -235,6 +243,7 @@ export async function doAuth(options: Readonly<{
     callerIntent?: AuthCallerIntent;
     signal?: AbortSignal;
     requireManualSignIn?: true;
+    preferAdvertisedWebappUrl?: true;
     retainedCredentialForMaterialRecovery?: StoredCredentials;
     beforePersistCredential?: (input: AuthenticatedTerminal) => Promise<void>;
     onAuthenticated?: (input: AuthenticatedTerminal) => Promise<void>;
@@ -257,64 +266,75 @@ export async function doAuth(options: Readonly<{
         throw new AuthenticationCancelledError();
     };
 
-    const target = await resolveTerminalAuthHomeTarget();
+    const selection = await resolveTerminalAuthHomeSelection();
     if (!authMethod && options.signal?.aborted) return cancelAuthentication();
-    if (!target) return null;
-    // Tailscale inference is a released URL-only compatibility adapter for
-    // legacy QR/deep links. A descriptor is already the route authority; adding
-    // and persisting another inferred route here would compete with descriptor
-    // publication/reconciliation and is unnecessary for Iroh first contact.
-    if (!target.descriptor) {
-        await applyAutoPublicServerUrlFromTailscaleServeBestEffort();
-    }
+    if (!selection) return null;
+    const { target, keptEnrollment } = selection;
+    const keptDiscoveryOrigin = keptEnrollment?.kind === 'public_only' ? keptEnrollment.applicationUrl : undefined;
+    // Serve discovery supplies a route for URL-only pairing links. Configuration
+    // owns the selected Home and credential scope, and descriptors own their routes.
+    const inferredPublicUrl = target.descriptor ? undefined : await inferPublicPairingUrlFromTailscaleServe(serverId);
     if (!authMethod && options.signal?.aborted) return cancelAuthentication();
-    const acquiredRuntime = await acquireTerminalAuthEnrollmentRuntime(
-        target, target.preferredTransport, options.signal,
+    const acquiredRuntime = keptDiscoveryOrigin ? null : await acquireTerminalAuthEnrollmentRuntime(
+        target, target.preferredTransport, options.signal, keptEnrollment?.kind === 'https' ? 'standard_only' : undefined,
+        keptEnrollment?.redirect,
     );
-    if (!acquiredRuntime.ok) {
+    if (acquiredRuntime && !acquiredRuntime.ok) {
+        if (keptEnrollment && acquiredRuntime.error instanceof CredentialRequestRedirectError) throw acquiredRuntime.error;
         if (!authMethod && options.signal?.aborted) return cancelAuthentication();
         console.log(`Unable to open the selected Home's authenticated enrollment carrier (${acquiredRuntime.carrierFailure.reason}).`);
         return null;
     }
-    const authRuntimeOrigin = acquiredRuntime.runtime.runtimeOrigin;
+    const runtime = acquiredRuntime?.runtime;
+    const discoveryOrigin = keptDiscoveryOrigin ?? runtime?.runtimeOrigin;
+    if (!discoveryOrigin) return null;
     try {
-    const featuresSnapshot = acquiredRuntime.publicFeaturesSnapshot ?? await fetchServerFeaturesSnapshot({
-        serverUrl: authRuntimeOrigin,
+    const featuresSnapshot = acquiredRuntime?.publicFeaturesSnapshot ?? await fetchServerFeaturesSnapshot({
+        serverUrl: discoveryOrigin,
+        redirect: keptEnrollment?.publicFeaturesRedirect,
         ...(options.signal ? { signal: options.signal } : {}),
     });
     if (!authMethod && options.signal?.aborted) return cancelAuthentication();
-    let verifiedRuntime;
+    let serverIdentityId;
     try {
-        verifiedRuntime = verifyTerminalAuthEnrollmentRuntime({
-            target,
-            runtime: acquiredRuntime.runtime,
-            snapshot: featuresSnapshot,
-            phase: 'first_contact',
-        });
+        serverIdentityId = verifyTerminalAuthEnrollmentFirstContact({ target, runtime, snapshot: featuresSnapshot });
     } catch (error) {
         console.log(
-            error instanceof TerminalAuthEnrollmentVerificationError
+            error instanceof TerminalAuthEnrollmentVerificationError || error instanceof HomeTargetResolutionError
                 ? `${error.code}: ${error.message} The authentication request was not created.`
                 : 'Unable to verify the selected Home identity due to an unexpected verification failure; '
                     + 'the authentication request was not created.',
         );
         return null;
     }
-    const serverIdentityId = verifiedRuntime.homeServerIdentityId;
+    // Public discovery informs certificate sign-in. The verified enrollment runtime owns pairing.
+    const publicFeatures = featuresSnapshot.status === 'ready' ? featuresSnapshot.features : undefined;
+    const publicDescriptor = keptEnrollment && !target.descriptor ? publicFeatures?.homeConnectionDescriptor : undefined;
+    const observedCanonical = publicFeatures?.capabilities.server.canonicalServerUrl;
+    const observed = publicDescriptor && publicDescriptor.homeServerIdentityId === serverIdentityId
+        && resolveSeparateHomeCertificateGateway(publicDescriptor)
+        && (!observedCanonical
+            || createServerAddressComparableKey(publicDescriptor.canonicalServerUrl) === createServerAddressComparableKey(observedCanonical))
+        ? publicDescriptor : undefined;
+    const certificateTarget = observed ? resolveHomeTargetFromDescriptor({ descriptor: observed, authority: 'current_connection' }) : target;
     // The person signs in to the Home that just identified itself here, so its new sign-in may be sent to it.
-    if (!target.descriptor) acceptSignInHome(authRuntimeOrigin);
+    if (!target.descriptor) acceptSignInHome(discoveryOrigin);
 
     // Handle authentication based on selected method
     const authenticatedExactDescriptorObservation: {
         current: ReturnType<typeof resolveAuthenticatedExactHomeConnectionDescriptorObservation> | null;
     } = { current: null };
-    const verifyClaimDestination = async (token: string) => {
+    const verifyClaimDestination = async (
+        claimRuntime: TerminalAuthEnrollmentRuntime, token: string, signal = options.signal, claimTarget = target,
+    ) => {
         const snapshot = await fetchServerFeaturesSnapshot({
-            serverUrl: authRuntimeOrigin,
+            serverUrl: claimRuntime.runtimeOrigin,
             token,
-            ...(options.signal ? { signal: options.signal } : {}),
+            redirect: claimRuntime.featuresRedirect,
+            signal,
         });
-        verifyTerminalAuthEnrollmentRuntime({ target, runtime: acquiredRuntime.runtime, snapshot });
+        const verified = verifyTerminalAuthEnrollmentRuntime({ target: claimTarget, runtime: claimRuntime, snapshot });
+        if (claimTarget !== target) assertResolvedHomeTargetIdentity(claimTarget, verified.homeServerIdentityId);
         const exactDescriptorObservation = resolveAuthenticatedExactHomeConnectionDescriptorObservation({
             snapshot,
             expectedHomeServerIdentityId: serverIdentityId,
@@ -322,7 +342,7 @@ export async function doAuth(options: Readonly<{
         authenticatedExactDescriptorObservation.current = exactDescriptorObservation;
         return snapshot;
     };
-    const finishAuthentication = async (claim: TerminalClaim, approvedByPerson = true): Promise<StoredCredentials> => {
+    const finishAuthentication = async (claim: TerminalClaim, claimRuntime: TerminalAuthEnrollmentRuntime, approvedByPerson = true): Promise<StoredCredentials> => {
         let credentials = claim.credentials;
         const exactDescriptorObservation = authenticatedExactDescriptorObservation.current
             ?? { kind: 'unavailable' as const };
@@ -340,51 +360,112 @@ export async function doAuth(options: Readonly<{
                 observation: 'exact',
             });
         }
-        await options.beforePersistCredential?.({ credentials, runtime: acquiredRuntime.runtime, approvedByPerson });
+        await options.beforePersistCredential?.({ credentials, runtime: claimRuntime, approvedByPerson });
         if (claim.persist) credentials = await claim.persist();
         if (!target.descriptor) {
             // Signing in here is the person's choice of Home for this address, including a reinstalled one.
             // A profile that now has its own descriptor keeps using that instead.
             await saveHttpHomeIdentityId({
-                serverId, serverUrl: authRuntimeOrigin, homeServerIdentityId: serverIdentityId, replace: true,
+                serverId, serverUrl: claimRuntime.runtimeOrigin, homeServerIdentityId: serverIdentityId, replace: true,
             });
         }
         if (options.onAuthenticated) {
             await options.onAuthenticated({
                 credentials,
-                runtime: acquiredRuntime.runtime,
+                runtime: claimRuntime,
                 approvedByPerson,
             });
         }
         return credentials;
     };
 
-    if (!authMethod) {
+    const plan = keptEnrollment && (isInteractive || !runtime) ? await planCliHomeCertificateTarget({
+        target: certificateTarget, keptApplicationUrl: keptEnrollment.applicationUrl, serverIdentityId,
+    }) : undefined;
+    if (!envMethod) {
         if (options.signal?.aborted) return cancelAuthentication();
         const certificate = await import('@/auth/cliHomeCertificateSignIn');
         const offered: Awaited<ReturnType<typeof certificate.readCliHomeCertificateMethods>> =
-            options.beforePersistCredential || options.retainedCredentialForMaterialRecovery || configuration.isDaemonProcess
+            !isInteractive || options.beforePersistCredential || options.retainedCredentialForMaterialRecovery || configuration.isDaemonProcess
             ? { methods: [], automatic: null }
-            : await certificate.readCliHomeCertificateMethods({ target, runtime: acquiredRuntime.runtime, signal: options.signal })
+            : await certificate.readCliHomeCertificateMethods({
+                target: certificateTarget,
+                plan,
+                runtime: { runtimeOrigin: discoveryOrigin },
+                redirect: keptEnrollment?.redirect,
+                signal: options.signal,
+            })
                 .catch(error => {
                     if (options.signal?.aborted) return cancelAuthentication();
                     throw error;
                 });
+        if (isInteractive && offered.unavailable === 'destination_unavailable') console.log(certificateAddressUnavailable);
         const selectedApiUrl = configuration.apiServerUrl;
         const current = () => configuration.activeServerId === serverId && configuration.apiServerUrl === selectedApiUrl;
-        let automatic = !options.requireManualSignIn && offered.automatic && !await hasDeliberateHomeSignOut(serverId)
-            ? offered.automatic
-            : null;
-        authMethod = automatic ?? await selectAuthenticationMethod(offered.methods, options.signal);
+        const canonicalServerUrl = !keptDiscoveryOrigin && featuresSnapshot.status === 'ready'
+            ? featuresSnapshot.features.capabilities.server.canonicalServerUrl ?? target.canonicalAuthUrl
+            : target.canonicalAuthUrl;
+        const finishHomeSignIn = async (result: Readonly<{
+            token: string;
+            opened: OpenTerminalProvisioningResponseResult;
+            createdWith?: Uint8Array;
+        }>, claimRuntime: TerminalAuthEnrollmentRuntime, approvedByPerson: boolean, claimTarget = target): Promise<StoredCredentials | null> => {
+            const { token, opened, createdWith } = result;
+            try {
+                options.signal?.throwIfAborted();
+                if (!current()) return null;
+                await verifyClaimDestination(claimRuntime, token, options.signal, claimTarget);
+                if (!current()) return null;
+                const { prepareTerminalEnrollmentCredential } = await import('@/auth/persistTerminalEnrollmentCredential');
+                const prepared = await prepareTerminalEnrollmentCredential({
+                    token, opened, runtimeOrigin: claimRuntime.runtimeOrigin, signal: options.signal,
+                });
+                const credentials = await finishAuthentication(prepared, claimRuntime, approvedByPerson);
+                if (createdWith) await certificate.finishCreatedHomeAccountSetup({
+                    token: credentials.token, secret: createdWith, runtimeOrigin: claimRuntime.runtimeOrigin,
+                    canonicalServerUrl, serverIdentityId, redirect: claimRuntime.featuresRedirect, signal: options.signal,
+                });
+                return credentials;
+            } finally {
+                createdWith?.fill(0);
+            }
+        };
+        const automaticAllowed = !options.requireManualSignIn && (offered.automatic || offered.oauthAutomatic);
+        if (automaticAllowed && offered.oauthAutomatic && runtime) {
+            const { signInWithAutomaticCliHomeOAuth } = await import('@/auth/cliHomeOAuthSignIn');
+            const result = await signInWithAutomaticCliHomeOAuth({
+                method: offered.oauthAutomatic, runtimeOrigin: runtime.runtimeOrigin, canonicalServerUrl,
+                serverId, serverIdentityId, current, isInteractive, signal: options.signal,
+            });
+            if (result.kind === 'authenticated') return await finishHomeSignIn(result, runtime, false);
+            if (options.signal?.aborted) return cancelAuthentication();
+            if (!current()) return null;
+            if (result.kind === 'restore') {
+                console.log(`This account is encrypted. Approve this computer from another device or a browser, or use your recovery key with \`${readCliToolName()} auth recovery-key login\`.`);
+            } else if (result.kind === 'keyless-disabled') {
+                console.log('This Home does not let accounts without encryption sign in this way. Sign in another way, or ask the person who runs this Home.');
+            } else if (result.kind === 'signup-disabled') {
+                console.log(result.reason === 'username-required'
+                    ? 'This Home needs a username. You can finish signing up in the Happier app or in a browser.'
+                    : "This Home can't create your Account from the terminal with this sign-in method. Choose another way to continue.");
+            } else if (result.kind === 'refused') {
+                console.log('Browser sign-in could not finish. Choose another way to continue.');
+            }
+        }
+        let automatic = automaticAllowed && isInteractive ? offered.automatic : null;
+        if (!authMethod) authMethod = automatic ?? await selectAuthenticationMethod(offered.methods, options.signal);
         if (!authMethod) return cancelAuthentication();
         while (authMethod === 'certificate' || authMethod === 'certificate-enroll') {
             if (!offered.methods.includes(authMethod)) return cancelAuthentication();
-            const canonicalServerUrl = featuresSnapshot.status === 'ready'
-                ? featuresSnapshot.features.capabilities.server.canonicalServerUrl ?? target.canonicalAuthUrl
-                : target.canonicalAuthUrl;
             const result = await certificate.signInWithCliHomeCertificate({
-                method: authMethod, target, runtime: acquiredRuntime.runtime, serverId, serverIdentityId, canonicalServerUrl,
+                method: authMethod, target: certificateTarget, plan, runtime, serverId, serverIdentityId, canonicalServerUrl,
                 automatic: automatic !== null, current, signal: options.signal,
+                ...(isInteractive && automatic === null ? {
+                    confirmGateway: async (address: string) => {
+                        const { promptConfirmYesNo } = await import('@/terminal/prompts/promptConfirmYesNo');
+                        return await promptConfirmYesNo(`This Home accepts certificates at ${address}. Use yours there?`, { default: 'no', signal: options.signal });
+                    },
+                } : {}),
             }).catch(error => {
                 if (options.signal?.aborted) return cancelAuthentication();
                 const code = readNormalizedConnectionErrorCode(error);
@@ -395,33 +476,25 @@ export async function doAuth(options: Readonly<{
                 throw error;
             });
             if (result.kind === 'authenticated') {
-                const { token, opened, createdWith } = result.response;
-                try {
-                    options.signal?.throwIfAborted();
-                    if (!current()) return null;
-                    await verifyClaimDestination(token);
-                    if (!current()) return null;
-                    const { prepareTerminalEnrollmentCredential } = await import('@/auth/persistTerminalEnrollmentCredential');
-                    const prepared = await prepareTerminalEnrollmentCredential({
-                        token, opened, runtimeOrigin: authRuntimeOrigin, signal: options.signal,
-                    });
-                    const credentials = await finishAuthentication(prepared, automatic === null);
-                    if (createdWith) await certificate.finishCertificateAccountSetup({
-                        token: credentials.token, secret: createdWith, runtimeOrigin: authRuntimeOrigin,
-                        canonicalServerUrl, serverIdentityId, signal: options.signal,
-                    });
-                    return credentials;
-                } finally {
-                    createdWith?.fill(0);
-                }
+                // On first sign-in, the claim must identify the Home seen at first contact.
+                const claimTarget = observed
+                    ? { ...target, homeServerIdentityId: serverIdentityId, applicationUrl: result.runtime.runtimeOrigin }
+                    : target;
+                return await finishHomeSignIn(result.response, result.runtime, automatic === null, claimTarget);
             }
             if (result.kind === 'cancelled') return cancelAuthentication();
+            if (result.kind === 'destination_unavailable' && result.gatewayUrl) {
+                console.log(certificateGatewayNeeded(result.gatewayUrl));
+                return null;
+            }
             if (result.kind !== 'declined') {
                 console.log(result.kind === 'restore'
-                    ? 'This certificate already has an encrypted account. Approve this computer from another device or a browser below, or stop here and use your recovery key with `happier auth recovery-key login`.'
+                    ? `This certificate already has an encrypted account. Approve this computer from another device or a browser below, or stop here and use your recovery key with \`${readCliToolName()} auth recovery-key login\`.`
                     : result.kind === 'destination_unavailable'
-                        ? 'Certificate sign-in needs a verified HTTPS address for this Home.'
-                        : 'This certificate can’t sign you in. Try again or choose another way to continue.');
+                        ? certificateAddressUnavailable
+                        : result.kind === 'connection_unavailable'
+                            ? 'Can’t reach the Home for certificate sign-in. Try again or choose another way to continue.'
+                            : 'This certificate can’t sign you in. Try again or choose another way to continue.');
             }
             automatic = null;
             authMethod = await selectAuthenticationMethod(offered.methods, options.signal);
@@ -429,6 +502,11 @@ export async function doAuth(options: Readonly<{
         }
     }
 
+    if (!runtime) {
+        console.log(certificateGatewayNeeded(keptEnrollment?.kind === 'public_only' ? keptEnrollment.gatewayUrl : undefined));
+        return null;
+    }
+    const authRuntimeOrigin = runtime.runtimeOrigin;
     // Generating ephemeral key
     const secret = new Uint8Array(randomBytes(32));
     const keypair = tweetnacl.box.keyPair.fromSecretKey(secret);
@@ -448,7 +526,7 @@ export async function doAuth(options: Readonly<{
             console.log(`[AUTH DEBUG] Public key: ${publicKey.substring(0, 20)}...`);
         }
         const response = await createTerminalAuthRequest({
-            runtime: acquiredRuntime.runtime,
+            runtime,
             publicKey,
             supportsV2: true,
             claimSecretHash,
@@ -478,24 +556,33 @@ export async function doAuth(options: Readonly<{
         keypair,
         claimSecret: claimSecretB64Url,
         pairing,
-        serverIdentityId: verifiedRuntime.homeServerIdentityId,
+        serverIdentityId,
         target,
-        runtime: acquiredRuntime.runtime,
+        linkUrls: {
+            serverUrl: inferredPublicUrl ?? configuration.publicServerUrl,
+            webappUrl: (options.preferAdvertisedWebappUrl ? readServerAdvertisedUrls(featuresSnapshot)?.webappUrl : null)
+                ?? (inferredPublicUrl
+                    && !process.env.HAPPIER_WEBAPP_URL?.trim()
+                    && configuration.webappUrl === resolveDefaultWebappUrl(configuration.serverUrl, configuration.buildDefaultProfile)
+                    ? resolveDefaultWebappUrl(inferredPublicUrl, configuration.buildDefaultProfile)
+                    : configuration.webappUrl),
+        },
+        runtime,
         ...(options.beforePersistCredential ? { deferCredentialPersistence: true } : {}),
         ...(options.signal ? { signal: options.signal } : {}),
         ...(options.retainedCredentialForMaterialRecovery
             ? { retainedCredentialForMaterialRecovery: options.retainedCredentialForMaterialRecovery }
             : {}),
-        verifyClaimDestination,
+        verifyClaimDestination: (token, signal) => verifyClaimDestination(runtime, token, signal),
     };
     const claim = authMethod === 'mobile'
         ? await doMobileAuth(authContext)
         : authMethod === 'web'
             ? await doWebAuth(authContext)
             : await doBothAuth(authContext);
-    return claim ? await finishAuthentication(claim) : null;
+    return claim ? await finishAuthentication(claim, runtime) : null;
     } finally {
-        await acquiredRuntime.close();
+        await acquiredRuntime?.close();
     }
 }
 
@@ -513,7 +600,7 @@ function toTerminalConnectPairingContext(pairing: TerminalPairingAuthentication)
 
 function buildInteractiveTerminalConnectLinks(params: InteractiveTerminalAuthContext) {
     const common = {
-        webappUrl: configuration.webappUrl,
+        webappUrl: params.linkUrls.webappUrl,
         publicKeyB64Url: encodeBase64Url(params.keypair.publicKey),
         pairing: toTerminalConnectPairingContext(params.pairing),
         supportsTokenOnly: true,
@@ -526,7 +613,7 @@ function buildInteractiveTerminalConnectLinks(params: InteractiveTerminalAuthCon
         })
         : buildTerminalConnectLinks({
             ...common,
-            serverUrl: configuration.publicServerUrl,
+            serverUrl: params.linkUrls.serverUrl,
             verifiedApplicationUrl: params.target.applicationUrl,
             serverIdentityId: params.serverIdentityId,
         });
@@ -538,7 +625,7 @@ async function doBothAuth(params: InteractiveTerminalAuthContext): Promise<Termi
 
     console.log('\nAuthenticate this machine\n');
     console.log(`Home: ${configuration.serverUrl}\n`);
-    printServerUrlReachabilityHint(configuration.serverUrl);
+    printServerUrlReachabilityHint(params.linkUrls.serverUrl);
     console.log('Recommended: use the mobile app first. It makes linking additional devices easier.');
     console.log(PHONE_APPROVAL_NOTE);
     console.log('');
@@ -561,10 +648,7 @@ async function doBothAuth(params: InteractiveTerminalAuthContext): Promise<Termi
     const printConfigureLinksRaw = String(process.env.HAPPIER_AUTH_PRINT_CONFIGURE_LINKS ?? '').trim().toLowerCase();
     const printConfigureLinks = ['1', 'true', 'yes', 'on'].includes(printConfigureLinksRaw);
     if (printConfigureLinks) {
-        const configureLinks = buildConfigureServerLinks({
-            webappUrl: configuration.webappUrl,
-            serverUrl: configuration.serverUrl,
-        });
+        const configureLinks = buildConfigureServerLinks(params.linkUrls);
         console.log('Optional — Configure server in app/web (advanced)');
         console.log('Web (prefill + confirm):');
         console.log(configureLinks.webUrl);
@@ -610,7 +694,7 @@ async function selectAuthenticationMethod(
         import('react'),
     ]);
     if (signal?.aborted) return null;
-    return new Promise((resolve) => {
+    const method = await new Promise<AuthMethod | null>((resolve) => {
         let hasResolved = false;
         let app: ReturnType<typeof render> | null = null;
 
@@ -639,6 +723,8 @@ async function selectAuthenticationMethod(
         signal?.addEventListener('abort', onAbort, { once: true });
         if (signal?.aborted) onAbort();
     });
+    await cleanupStdinAfterInk({ stdin: process.stdin });
+    return method;
 }
 
 async function printTerminalMobilePairing(mobileUrl: string): Promise<void> {
@@ -657,7 +743,7 @@ async function printTerminalMobilePairing(mobileUrl: string): Promise<void> {
 async function doMobileAuth(params: InteractiveTerminalAuthContext): Promise<TerminalClaim | null> {
     console.log('\nConnect this computer\n');
     console.log(`Home: ${configuration.serverUrl}\n`);
-    printServerUrlReachabilityHint(configuration.serverUrl);
+    printServerUrlReachabilityHint(params.linkUrls.serverUrl);
     console.log('Approve this computer with Happier on your phone.');
     console.log(PHONE_APPROVAL_NOTE);
     console.log('If you already have a Happier account on another device, sign in with that same account.\n');
@@ -668,10 +754,7 @@ async function doMobileAuth(params: InteractiveTerminalAuthContext): Promise<Ter
     const printConfigureLinksRaw = String(process.env.HAPPIER_AUTH_PRINT_CONFIGURE_LINKS ?? '').trim().toLowerCase();
     const printConfigureLinks = ['1', 'true', 'yes', 'on'].includes(printConfigureLinksRaw);
     if (printConfigureLinks) {
-        const configureLinks = buildConfigureServerLinks({
-            webappUrl: configuration.webappUrl,
-            serverUrl: configuration.serverUrl,
-        });
+        const configureLinks = buildConfigureServerLinks(params.linkUrls);
         console.log('Optional — Configure server in app/web (advanced)');
         console.log('Web (prefill + confirm):');
         console.log(configureLinks.webUrl);
@@ -727,7 +810,7 @@ async function openTerminalWebLink(webUrl: string): Promise<void> {
 async function doWebAuth(params: InteractiveTerminalAuthContext): Promise<TerminalClaim | null> {
     console.log('\nConnect this computer\n');
     console.log(`Home: ${configuration.serverUrl}\n`);
-    printServerUrlReachabilityHint(configuration.serverUrl);
+    printServerUrlReachabilityHint(params.linkUrls.serverUrl);
     console.log(`${PHONE_APPROVAL_NOTE}\n`);
     console.log('If you already have a Happier account on another device, sign in with that same account.\n');
 
@@ -758,15 +841,27 @@ async function waitForAuthentication(
         console.log(...args);
     };
     steps.start('Waiting for authentication');
-    let cancelled = false;
+    const publicKey = encodeBase64(params.keypair.publicKey);
+    const interrupt = new AbortController();
+    const signal = params.signal ? AbortSignal.any([params.signal, interrupt.signal]) : interrupt.signal;
+    const withdrawalCancellation = new AbortController();
+    let withdrawal: Promise<void> | undefined;
+    const throwIfCancelled = (): void => {
+        if (signal.aborted) throw new AuthenticationCancelledError();
+    };
 
     // Handle Ctrl-C during waiting
     const handleInterrupt = () => {
-        cancelled = true;
-        print('\n\nAuthentication cancelled.');
-        if (params.callerIntent === 'standalone') {
-            process.exit(0);
+        if (withdrawal) {
+            if (params.callerIntent === 'standalone') process.exit(0);
+            withdrawalCancellation.abort();
+            return;
         }
+        withdrawal = declineTerminalAuthRequest({
+            runtime: params.runtime, publicKey, signal: withdrawalCancellation.signal,
+        }).catch(() => { /* The Home may already be unreachable or the request settled. */ });
+        print('\n\nAuthentication cancelled.');
+        interrupt.abort();
     };
 
     process.on('SIGINT', handleInterrupt);
@@ -782,7 +877,6 @@ async function waitForAuthentication(
         const pollIntervalMsRaw = Number(process.env.HAPPIER_AUTH_POLL_INTERVAL_MS ?? '');
         const pollIntervalMs = Number.isFinite(pollIntervalMsRaw) && pollIntervalMsRaw > 0 ? pollIntervalMsRaw : 1000;
         const waitDeadlineMs = waitTimeoutMs === null ? null : Date.now() + waitTimeoutMs;
-        const publicKey = encodeBase64(params.keypair.publicKey);
 
         const remainingRequestTimeoutMs = (): number | undefined => {
             if (waitDeadlineMs === null) return undefined;
@@ -791,21 +885,17 @@ async function waitForAuthentication(
         const waitExpired = (): boolean => waitDeadlineMs !== null && Date.now() >= waitDeadlineMs;
         const printWaitExpired = (): void => {
             print('\n\nStopped waiting for the sign-in to be approved.');
-            print('Run `happier auth login` again to create a new sign-in request.');
-        };
-        const throwIfCancelled = (): void => {
-            if (cancelled || params.signal?.aborted) throw new AuthenticationCancelledError();
+            print(`Run \`${readCliToolName()} auth login\` again to create a new sign-in request.`);
         };
         const waitForNextPoll = async (): Promise<void> => {
-            if (params.signal) {
-                await delayUnrefAbortable(pollIntervalMs, params.signal);
-            } else {
-                await delay(pollIntervalMs);
-            }
+            await setTimeoutAsync(pollIntervalMs, undefined, { signal, ref: !params.signal }).catch((error: unknown) => {
+                throwIfCancelled();
+                throw error;
+            });
             throwIfCancelled();
         };
 
-        while (!cancelled) {
+        while (!signal.aborted) {
             if (waitExpired()) {
                 printWaitExpired();
                 return null;
@@ -819,17 +909,19 @@ async function waitForAuthentication(
                     if (String(observedServerIdentityId ?? '').trim() !== params.serverIdentityId) {
                         print(
                             '\n\nThe authentication response came from a different Home identity. '
-                            + 'Credentials were not changed; run `happier auth login` again for the intended Home.',
+                            + `Credentials were not changed; run \`${readCliToolName()} auth login\` again for the intended Home.`,
                         );
                         return null;
                     }
                     try {
-                        await params.verifyClaimDestination(token);
+                        await params.verifyClaimDestination(token, signal);
+                        throwIfCancelled();
                     } catch (error) {
+                        throwIfCancelled();
                         if (error instanceof CredentialRequestRedirectError) throw error;
                         print(
                             '\n\nThe authentication response did not match the selected Home destination. '
-                            + 'Credentials were not changed; run `happier auth login` again for the intended Home.',
+                            + `Credentials were not changed; run \`${readCliToolName()} auth login\` again for the intended Home.`,
                         );
                         return null;
                     }
@@ -855,11 +947,11 @@ async function waitForAuthentication(
                         }
                         const { prepareTerminalEnrollmentCredential } = await import('@/auth/persistTerminalEnrollmentCredential');
                         const { persist } = await prepareTerminalEnrollmentCredential({
-                            token, opened, runtimeOrigin: params.runtime.runtimeOrigin, signal: params.signal,
+                            token, opened, runtimeOrigin: params.runtime.runtimeOrigin, signal,
                             ...(remainingRequestTimeoutMs() === undefined ? {} : { timeoutMs: remainingRequestTimeoutMs() }),
                         });
                         if (params.deferCredentialPersistence) {
-                            const credentials = await prepareCredentialsTokenOnlyForServerId(configuration.activeServerId, { token });
+                            const credentials = await prepareCredentialsTokenOnlyForServerId(configuration.activeServerId, { token }, { forSignIn: true });
                             return { credentials, persist, accountMlDsa65PublicKey };
                         }
                         return { credentials: await persist(), accountMlDsa65PublicKey };
@@ -883,7 +975,7 @@ async function waitForAuthentication(
                         const { prepareTerminalEnrollmentCredential } = await import('@/auth/persistTerminalEnrollmentCredential');
                         // Current rotation custody requires this exact consumed pairing sign-in for the Machine ACK.
                         const { credentials, persist } = await prepareTerminalEnrollmentCredential({
-                            token, opened, runtimeOrigin: params.runtime.runtimeOrigin, signal: params.signal,
+                            token, opened, runtimeOrigin: params.runtime.runtimeOrigin, signal,
                             ...(remainingRequestTimeoutMs() === undefined ? {} : { timeoutMs: remainingRequestTimeoutMs() }),
                         });
                         return params.deferCredentialPersistence ? { credentials, persist, accountMlDsa65PublicKey }
@@ -891,7 +983,7 @@ async function waitForAuthentication(
                     }
                     const { prepareTerminalEnrollmentCredential } = await import('@/auth/persistTerminalEnrollmentCredential');
                     const { credentials, persist } = await prepareTerminalEnrollmentCredential({
-                        token: persistedToken, opened, runtimeOrigin: params.runtime.runtimeOrigin, signal: params.signal,
+                        token: persistedToken, opened, runtimeOrigin: params.runtime.runtimeOrigin, signal,
                         ...(remainingRequestTimeoutMs() === undefined ? {} : { timeoutMs: remainingRequestTimeoutMs() }),
                     });
                     return params.deferCredentialPersistence ? { credentials, persist, accountMlDsa65PublicKey }
@@ -906,7 +998,7 @@ async function waitForAuthentication(
                             publicKey,
                             headers: buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
                             timeoutMs: remainingRequestTimeoutMs(),
-                            ...(params.signal ? { signal: params.signal } : {}),
+                            signal,
                         }) };
                         throwIfCancelled();
                     } catch (e: any) {
@@ -924,8 +1016,7 @@ async function waitForAuthentication(
 
                     const status = statusRes.data?.status;
                     if (status === 'not_found') {
-                        if (statusRes.data.declined === true) throw new AuthenticationDeclinedError();
-                        print('\n\nAuthentication request expired. Please run `happier auth login` again.');
+                        print(`\n\nAuthentication request expired. Please run \`${readCliToolName()} auth login\` again.`);
                         return null;
                     }
 
@@ -937,7 +1028,7 @@ async function waitForAuthentication(
                                 claimSecret: params.claimSecret,
                                 headers: buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
                                 timeoutMs: remainingRequestTimeoutMs(),
-                                ...(params.signal ? { signal: params.signal } : {}),
+                                signal,
                             }) };
                             throwIfCancelled();
 
@@ -976,8 +1067,8 @@ async function waitForAuthentication(
                             if (code === 410 && (err === 'expired' || err === 'consumed')) {
                                 const message =
                                     err === 'consumed'
-                                        ? 'Authentication request was already claimed. Please run `happier auth login` again.'
-                                        : 'Authentication request expired. Please run `happier auth login` again.';
+                                        ? `Authentication request was already claimed. Please run \`${readCliToolName()} auth login\` again.`
+                                        : `Authentication request expired. Please run \`${readCliToolName()} auth login\` again.`;
                                 print(`\n\n${message}`);
                                 return null;
                             }
@@ -990,9 +1081,10 @@ async function waitForAuthentication(
                     }
                 }
             } catch (error) {
-                if (error instanceof CredentialRequestRedirectError) throw error;
+                if (error instanceof CredentialRequestRedirectError || error instanceof StoredSignInAddressConflictError) throw error;
                 throwIfCancelled();
-                if (error instanceof AuthenticationCancelledError || error instanceof AuthenticationDeclinedError) throw error;
+                if (error instanceof AuthenticationCancelledError) throw error;
+                if (error instanceof TerminalAuthRequestDeclinedError) throw new AuthenticationDeclinedError(error);
                 if (waitExpired()) {
                     printWaitExpired();
                     return null;
@@ -1012,27 +1104,13 @@ async function waitForAuthentication(
         waiting = false;
         stopListeningForOtherWay?.();
         steps.pause();
+        await withdrawal;
         process.off('SIGINT', handleInterrupt);
+        if (withdrawal && params.callerIntent === 'standalone') process.exit(0);
     }
 
-    if (cancelled) {
-        throw new AuthenticationCancelledError();
-    }
+    throwIfCancelled();
     return null;
-}
-
-export function decryptWithEphemeralKey(encryptedBundle: Uint8Array, recipientSecretKey: Uint8Array): Uint8Array | null {
-    // Extract components from bundle: ephemeral public key (32 bytes) + nonce (24 bytes) + encrypted data
-    const ephemeralPublicKey = encryptedBundle.slice(0, 32);
-    const nonce = encryptedBundle.slice(32, 32 + tweetnacl.box.nonceLength);
-    const encrypted = encryptedBundle.slice(32 + tweetnacl.box.nonceLength);
-
-    const decrypted = tweetnacl.box.open(encrypted, nonce, ephemeralPublicKey, recipientSecretKey);
-    if (!decrypted) {
-        return null;
-    }
-
-    return decrypted;
 }
 
 export async function ensureMachineIdForCredentials(
@@ -1132,7 +1210,9 @@ type AuthAndMachineSetupOptions = Readonly<{
     /** Session dispatch applies the selected Agent policy before daemon startup. */
     deferDaemonAutostart?: boolean;
     callerIntent?: AuthCallerIntent;
+    explicitSignIn?: true;
     requireManualSignIn?: true;
+    preferAdvertisedWebappUrl?: true;
     requireAccountMaterial?: boolean;
     rePair?: MachineSignInRePairTarget;
     signal?: AbortSignal;
@@ -1168,14 +1248,28 @@ async function authAndPrepareMachineIfNeeded(
         return { credentials, ...await ensureMachineIdForCredentials(credentials) };
     }
 
-    if (credentials && (opts.requireAccountMaterial === true || machineRegistrationMode === 'immediate')) {
+    const usesAuthenticatedRuntime = opts.requireAccountMaterial === true || machineRegistrationMode === 'immediate';
+    const selection = credentials && usesAuthenticatedRuntime
+        ? await resolveCurrentCliHomeTargetWithProfile().catch(error => {
+            if (opts.requireAccountMaterial === true) throw error;
+            return null;
+        }) : null;
+    const keptEnrollment = selection?.keptEnrollment;
+    if (keptEnrollment?.kind === 'public_only') {
+        if (!opts.explicitSignIn || opts.requireAccountMaterial === true) {
+            throw new TerminalAuthEnrollmentVerificationError(
+                'HOME_CREDENTIAL_DESTINATION_UNVERIFIED', certificateGatewayNeeded(keptEnrollment.gatewayUrl),
+            );
+        }
+        // Keep the on-disk sign-in until the person completes a new sign-in.
+        credentials = null;
+    } else if (credentials && usesAuthenticatedRuntime) {
         const authenticatedCredentials = credentials;
-        const target = opts.requireAccountMaterial === true
-            ? await resolveCurrentCliHomeTarget()
-            : await resolveCurrentCliHomeTarget().catch(() => null);
-        const acquired = target?.descriptor
-            ? await acquireTerminalAuthEnrollmentRuntime(target, target.preferredTransport, opts.signal)
-            : null;
+        const target = selection?.target;
+        const acquired = target?.descriptor ? await acquireTerminalAuthEnrollmentRuntime(
+            target, target.preferredTransport, opts.signal, keptEnrollment?.kind === 'https' ? 'standard_only' : undefined,
+            keptEnrollment?.redirect,
+        ) : null;
         if (acquired && !acquired.ok) {
             throw new Error('Unable to reach the selected Home through an authenticated enrollment carrier');
         }
@@ -1185,6 +1279,7 @@ async function authAndPrepareMachineIfNeeded(
                 const snapshot = await fetchServerFeaturesSnapshot({
                     serverUrl: runtimeOrigin,
                     token: authenticatedCredentials.token,
+                    redirect: acquired.runtime.featuresRedirect,
                     ...(opts.signal ? { signal: opts.signal } : {}),
                 });
                 verifyTerminalAuthEnrollmentRuntime({ target, runtime: acquired.runtime, snapshot });
@@ -1217,8 +1312,8 @@ async function authAndPrepareMachineIfNeeded(
     }
 
     if (!credentials || accountMaterialRecoveryRequired) {
-        if (!credentials && await hasDeliberateHomeSignOut(configuration.activeServerId)) {
-            throw new Error('You are signed out of this Home. Run happier auth login to continue.');
+        if (!credentials && !opts.explicitSignIn && await hasDeliberateHomeSignOut(configuration.activeServerId)) {
+            throw new Error(`You are signed out of this Home. Run ${readCliToolName()} auth login to continue.`);
         }
         logger.debug('[AUTH] No credentials found, starting authentication flow...');
         const retainedCredentialForMaterialRecovery = credentials && opts.requireAccountMaterial === true
@@ -1240,6 +1335,7 @@ async function authAndPrepareMachineIfNeeded(
         const authResult = await doAuth({
             callerIntent: opts.callerIntent,
             ...(opts.requireManualSignIn ? { requireManualSignIn: true } : {}),
+            ...(opts.preferAdvertisedWebappUrl ? { preferAdvertisedWebappUrl: true } : {}),
             ...(opts.signal ? { signal: opts.signal } : {}),
             ...(retainedCredentialForMaterialRecovery ? { retainedCredentialForMaterialRecovery } : {}),
             ...(opts.rePair ? { beforePersistCredential: onAuthenticated } : { onAuthenticated }),
@@ -1300,10 +1396,17 @@ export async function authAndSetupMachineIfNeeded(opts: AuthAndMachineSetupOptio
  * Prepare local daemon identity without registering it over the network.
  * Daemon registration and retry ownership begins after bootstrap state is published.
  */
-export async function authAndPrepareDaemonMachineIfNeeded(persistedCredentials?: StoredCredentials | null): Promise<{
+export async function authAndPrepareDaemonMachineIfNeeded(
+    persistedCredentials?: StoredCredentials | null,
+    admitted?: Readonly<{ machineId: string; credentials: StoredCredentials }>,
+): Promise<{
     credentials: StoredCredentials;
     machineId: string;
 }> {
+    if (admitted) {
+        rehydrateRelayScopeEnvFromConfiguration();
+        return admitted;
+    }
     return await authAndPrepareMachineIfNeeded({}, 'deferred-to-daemon-runtime', persistedCredentials);
 }
 
@@ -1312,6 +1415,7 @@ export async function registerMachineWithAuthenticatedHomeRuntime(input: Readonl
     forceNew?: boolean;
     runtimeOrigin: string;
     rePair?: MachineSignInRePairTarget;
+    newMachineRecoveryProof?: Parameters<ApiClient['getOrCreateMachine']>[0]['newMachineRecoveryProof'];
     /** A person just approved this sign-in, now stored, for this computer: its Machine may move to it when the Home asks. */
     approvedPairing?: true;
 }>): Promise<Readonly<{ machineId: string }>> {
@@ -1325,17 +1429,14 @@ export async function registerMachineWithAuthenticatedHomeRuntime(input: Readonl
         const api = await ApiClient.create(input.credentials);
         const approvedRePair = input.approvedPairing && !input.rePair
             ? await resolveApprovedMachineSignInRePair(input.credentials.token) : null;
-        const register = (rePairInstallation?: MachineInstallationIdentityV1) => ensureMachineRegistered({
+        const registration = await ensureMachineRegistered({
             api,
             machineId,
             metadata: initialMachineMetadata,
             caller: 'auth.login',
-            ...(rePairInstallation ? { rePairInstallation } : {}),
-        });
-        // The refused ordinary registration is already recorded, so it stands if the re-pair is refused too.
-        const registration = await register(input.rePair?.installation).catch(error => {
-            if (!approvedRePair || !isMachineSignInRePairRequiredError(error)) throw error;
-            return register(approvedRePair.installation);
+            ...(input.newMachineRecoveryProof ? { newMachineRecoveryProof: input.newMachineRecoveryProof } : {}),
+            ...(input.rePair ? { rePairInstallation: input.rePair.installation } : {}),
+            ...(approvedRePair ? { approvedRePairInstallation: approvedRePair.installation, approvedSignInStored: true } : {}),
         });
         return { machineId: registration.machineId };
     });

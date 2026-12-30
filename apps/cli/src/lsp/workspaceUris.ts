@@ -1,10 +1,16 @@
 import { posix, win32 } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import type { WorkspaceSource } from '@/workspaces/source/workspaceSource';
 import type { FilesystemAccessPolicy } from '../rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { authorizeFilesystemPathWithinRoot } from '../rpc/handlers/fileSystem/accessPolicy/filesystemPathAuthorization';
 
-export type WorkspacePathContext = Readonly<{ rootPath: string; platform?: NodeJS.Platform; accessPolicy?: FilesystemAccessPolicy }>;
+export type WorkspacePathContext = Readonly<{
+    rootPath: string;
+    platform?: NodeJS.Platform;
+    accessPolicy?: FilesystemAccessPolicy;
+    commandPaths?: WorkspaceSource['commandPaths'];
+}>;
 export class LspWorkspacePathError extends Error {
     constructor(readonly code: 'invalid_path' | 'unsupported_root', message: string) { super(message); this.name = 'LspWorkspacePathError'; }
 }
@@ -42,29 +48,33 @@ export function resolveWorkspacePath(context: WorkspacePathContext, path: string
 }
 
 export function workspacePathToUri(context: WorkspacePathContext, path: string): string {
-    return pathToFileURL(resolveWorkspacePath(context, path), { windows: (context.platform ?? process.platform) === 'win32' }).href;
+    const addressed = resolveWorkspacePath(context, path);
+    const protocolPath = context.commandPaths?.toCommandPath(addressed) ?? addressed;
+    return pathToFileURL(protocolPath, { windows: !context.commandPaths && (context.platform ?? process.platform) === 'win32' }).href;
 }
 
 /** Map server locations for presentation. Outside locations never grant read authority. */
 export function workspaceUriToPath(context: WorkspacePathContext, uri: string): Readonly<{ path: string; outsideWorkspace?: true }> {
-    const platform = context.platform ?? process.platform;
-    const api = platform === 'win32' ? win32 : posix;
-    const rootPath = workspaceRoot(context);
+    const addressedRoot = workspaceRoot(context);
+    // Holder command addresses are POSIX paths, independent of the controller OS.
+    const windows = !context.commandPaths && (context.platform ?? process.platform) === 'win32';
+    const api = windows ? win32 : posix;
+    const rootPath = context.commandPaths?.toCommandPath(addressedRoot) ?? addressedRoot;
     let absolutePath: string;
     try {
         const url = new URL(uri);
         if (url.protocol !== 'file:' || (url.hostname && url.hostname !== 'localhost') || url.search || url.hash) {
             throw new LspWorkspacePathError('invalid_path', 'A local file URI is required');
         }
-        absolutePath = fileURLToPath(url, { windows: platform === 'win32' });
-        if (platform !== 'win32' && /^\/[A-Za-z]:/u.test(absolutePath)) {
+        absolutePath = fileURLToPath(url, { windows });
+        if (!windows && /^\/[A-Za-z]:/u.test(absolutePath)) {
             throw new LspWorkspacePathError('invalid_path', 'The file URI does not match the Machine OS');
         }
     } catch (error) {
         if (error instanceof LspWorkspacePathError) throw error;
         throw new LspWorkspacePathError('invalid_path', 'The file URI does not match the Machine OS');
     }
-    if (platform === 'win32' && absolutePath[0]?.toLowerCase() === rootPath[0]?.toLowerCase()) {
+    if (windows && absolutePath[0]?.toLowerCase() === rootPath[0]?.toLowerCase()) {
         absolutePath = rootPath[0] + absolutePath.slice(1);
     }
     const relative = api.relative(rootPath, absolutePath);

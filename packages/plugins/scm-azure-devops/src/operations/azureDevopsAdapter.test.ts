@@ -3,10 +3,12 @@ import type {
 import type {
   ScmPullRequestSummary,
 } from '@happier-dev/plugin-sdk/scm';
-import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/plugin-sdk/scm';
+import { runWithBackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
+import { createScmCapabilities, SCM_OPERATION_ERROR_CODES } from '@happier-dev/plugin-sdk/scm';
 import type { HostingProviderRuntimeServices as ScmHostingProviderRuntimeServices } from '@happier-dev/plugin-sdk/scm/hosting';
 import { describe, expect, it, vi } from 'vitest';
 
+import { createGitPullRequestOpenOrReuseOperation } from '../../../scm-git/src/operations/pullRequestOpenOrReuseOperation.js';
 import { createAzureDevopsOperationsAdapter } from './azureDevopsAdapter.js';
 import { createAzureDevopsCommandRuntime } from '../../testkit/azureDevopsRuntime.js';
 import { mapAzurePullRequest } from './mapping.js';
@@ -220,6 +222,36 @@ describe('Azure DevOps operations adapter', () => {
       baseBranch: 'main',
       headBranch: 'feature/azure',
       headRepositoryNameWithOwner: 'happier-dev/platform/happier',
+    });
+  });
+
+  it('opens a draft from the Git operation using the Azure adapter', async () => {
+    const context = { cwd: '/repo', projectKey: 'machine:/repo',
+      detection: { isRepo: true, rootPath: '/repo', mode: '.git' } } as const;
+    const adapter = createAzureDevopsOperationsAdapter();
+    const operation = createGitPullRequestOpenOrReuseOperation({
+      registry: { getPullRequests: () => adapter, buildCompareUrl: () => ({ kind: 'resolved',
+        url: `${provider.baseUrl}/platform/_git/happier/branchCompare` }) },
+      readSnapshot: async () => ({
+        projectKey: context.projectKey, fetchedAt: 0,
+        repo: { ...context.detection, backendId: 'git', worktrees: [], remotes: [] },
+        capabilities: createScmCapabilities(),
+        hostingProvider: { ...provider, remoteName: 'origin' },
+        branch: { head: 'feature/azure', upstream: 'origin/feature/azure', ahead: 0, behind: 0, detached: false },
+        hasConflicts: false, entries: [], totals: { includedFiles: 0, pendingFiles: 0,
+          untrackedFiles: 0, includedAdded: 0, includedRemoved: 0, pendingAdded: 0, pendingRemoved: 0 },
+      }),
+      runtimeServices: createRuntimeServices({
+        'repos pr list --organization https://dev.azure.com/happier-dev --project platform --repository happier --source-branch feature/azure --target-branch main --status active --output json': [],
+        'repos pr create --organization https://dev.azure.com/happier-dev --project platform --repository happier --source-branch feature/azure --target-branch main --title Add Azure support --description Body --draft true --output json': createAzurePullRequest({ isDraft: true }),
+      }),
+    });
+    await expect(runWithBackendRuntimeServices({ async runCommand(command) {
+      expect(command.command).toBe('git');
+      return { success: true, exitCode: 0, stderr: '', stdout: command.args[0] === 'rev-parse' ? 'a'.repeat(40) : '' };
+    } }, () => operation.openOrReuse({ context, request: { cwd: '/repo', base: 'main',
+      title: 'Add Azure support', body: 'Body', draft: true } }))).resolves.toMatchObject({
+      success: true, reused: false, pullRequest: { number: 42, state: 'draft' },
     });
   });
 

@@ -47,6 +47,25 @@ test('the weekly build makes the CLI programs with the release command and keeps
   assert.equal(evaluate(cli.if, {}, {}, { ...github, ref: 'refs/heads/dev' }), false);
 });
 
+test('a dispatch can build only the images; the weekly build always makes the CLI programs too', () => {
+  const { docker, cli } = workflow('release-build-dry-run').jobs;
+  const dispatch = { repository: 'happier-dev/happier', event_name: 'workflow_dispatch', ref: 'refs/heads/v0.3' };
+  assert.equal(evaluate(cli.if, { skip_cli: true }, {}, dispatch), false);
+  assert.equal(evaluate(docker.if, { skip_cli: true }, {}, dispatch), true);
+  assert.equal(evaluate(cli.if, {}, {}, { ...dispatch, event_name: 'schedule' }), true);
+});
+
+test('a dispatched build takes one exact commit for every program and image', () => {
+  const { docker, cli } = workflow('release-build-dry-run').jobs;
+  const checkout = cli.steps.find(({ uses }) => uses?.startsWith('actions/checkout@'));
+  const dispatch = { event_name: 'workflow_dispatch', sha: 'a'.repeat(40) };
+  for (const source of [docker.with.source_ref, checkout.with.ref]) {
+    assert.equal(evaluate(source, { source_sha: 'b'.repeat(40) }, {}, dispatch), 'b'.repeat(40));
+    assert.equal(evaluate(source, { source_sha: '' }, {}, dispatch), dispatch.sha);
+    assert.equal(evaluate(source, {}, {}, { ...dispatch, event_name: 'schedule' }), 'refs/heads/v0.3');
+  }
+});
+
 test('the weekly build makes the Server program with the release script', () => {
   const command = /build-server-binaries\.mjs/u;
   const release = Object.values(workflow('release-build-server').jobs).flatMap(({ steps = [] }) => steps);
@@ -85,7 +104,7 @@ for (const [name, file, job, program] of [
 
 test('the weekly build starts the Server program too', () => {
   const start = workflow('release-build-dry-run').jobs.cli.steps.find(({ run }) => run?.includes('smokeTestArchive'));
-  assert.match(start.run, /dist\/release-assets\/\{server,cli\}\//u);
+  assert.match(start.run, /dist\/release-assets\/\{cli,server\}\//u);
 });
 
 test('Docker uses the dispatched SHA or the weekly v0.3 ref without a source-resolution job', () => {

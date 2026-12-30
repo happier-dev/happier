@@ -9,8 +9,8 @@ import {
     resolveHttpConditionalScope,
     writeConditionalHttpCache,
 } from '@/sync/api/httpConditionalCache';
-import { serverFetch, type ServerFetch } from '@/sync/http/client';
-import { getServerFeaturesSnapshot } from './serverFeaturesClient';
+import { createServerFetchAtEndpoint, serverFetch, type ServerFetch } from '@/sync/http/client';
+import { getServerFeaturesSnapshot, resolveExplicitServerFeatureTransport } from './serverFeaturesClient';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import {
     areServerProfileIdentifiersEquivalent,
@@ -19,6 +19,8 @@ import {
 } from '@/sync/domains/server/serverProfiles';
 import { normalizeBaseUrl } from './probeAuthenticatedServerAuthPingEndpoint';
 import { runtimeFetchWithServerReachability } from '@/sync/runtime/connectivity/serverReachabilityRuntimeFetch';
+import type { ResolvedServerScopedTransport } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import {
     normalizeServerRetentionPolicyV2,
     readServerRetentionPolicy,
@@ -45,6 +47,8 @@ export type PublicRetentionPolicyEndpoint = Readonly<{
     endpointUrl: string;
     generation: ReturnType<typeof getActiveServerSnapshot>['generation'];
     request: ServerFetch;
+    /** Ends with the reader's transport. */
+    signal: AbortSignal;
     features: FeaturesResponse;
 }>;
 
@@ -77,7 +81,7 @@ export async function getServerRetentionPolicy(params?: {
         return cached.kind === 'success' ? { status: 'ready', policy: cached.value } : { status: 'failed' };
     }
 
-    return await cache.runDedupe(cacheKey, async (): Promise<ServerRetentionPolicyRead> => {
+    const read = async (): Promise<ServerRetentionPolicyRead> => {
         const succeed = (policy: ServerRetentionPolicyView): ServerRetentionPolicyRead => {
             cache.setSuccess(cacheKey, policy);
             return { status: 'ready', policy };
@@ -102,8 +106,22 @@ export async function getServerRetentionPolicy(params?: {
             ? { method: 'GET', headers: { 'If-None-Match': conditionalCached.etag } }
             : { method: 'GET' };
 
+        let transport: ResolvedServerScopedTransport | null = null;
         try {
-            const response = explicit
+            if (explicitProfile) {
+                transport = await resolveExplicitServerFeatureTransport({ serverId, profile: explicitProfile });
+            }
+            const request = transport
+                ? createServerFetchAtEndpoint({
+                    endpointUrl: transport.canonicalServerUrl,
+                    runtimeOrigin: transport.runtimeOrigin,
+                    ...(transport.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
+                    ...(transport.certificateEndpoint ? { certificateEndpoint: transport.certificateEndpoint } : {}),
+                    serverId,
+                    credentials: null,
+                })
+                : endpoint?.request ?? serverFetch;
+            const response = explicit && !transport
                 ? await runtimeFetchWithServerReachability({
                     serverUrl: explicitUrl!,
                     ...(explicitProfile?.serverIdentityId ? { homeIdentityId: explicitProfile.serverIdentityId } : {}),
@@ -111,11 +129,7 @@ export async function getServerRetentionPolicy(params?: {
                     url: joinBaseAndPath(explicitUrl!, '/v2/retention-policy'),
                     init: requestInit,
                 })
-                : await (endpoint?.request ?? serverFetch)(
-                    '/v2/retention-policy',
-                    requestInit,
-                    { includeAuth: false, retry: 'none' },
-                );
+                : await request('/v2/retention-policy', requestInit, { includeAuth: false, retry: 'none' });
             if (response.status === 304 && conditionalCached) {
                 return succeed(conditionalCached.value);
             }
@@ -142,19 +156,46 @@ export async function getServerRetentionPolicy(params?: {
             writeConditionalHttpCache(conditionalScope, conditionalKey, etag ? { etag, value: normalized } : null);
             return succeed(normalized);
         } catch {
-            return fail();
+            // Given up by its reader: that says nothing about the Home.
+            return endpoint?.signal.aborted ? { status: 'failed' } : fail();
+        } finally {
+            if (transport) fireAndForget(transport.release(), { tag: 'serverRetentionPolicyClient.releaseTransport' });
         }
-    });
+    };
+    // An admitted transport ends with the reader that opened it, so its read is never shared with the next reader.
+    return endpoint ? await read() : await cache.runDedupe(cacheKey, read);
+}
+
+function cacheKeyForHome(serverId?: string): string {
+    const active = getActiveServerSnapshot();
+    const requested = String(serverId ?? '').trim();
+    return requested && !areServerProfileIdentifiersEquivalent(requested, active.serverId)
+        ? resolveServerProfileScopeIdForIdentifier(requested)
+        : active.serverId;
 }
 
 export function getCachedServerRetentionPolicy(serverId?: string): ServerRetentionPolicyView | null {
-    const active = getActiveServerSnapshot();
-    const requested = String(serverId ?? '').trim();
-    const cacheKey = requested && !areServerProfileIdentifiersEquivalent(requested, active.serverId)
-        ? resolveServerProfileScopeIdForIdentifier(requested)
-        : active.serverId;
-    const cached = cache.get(cacheKey);
+    const cached = cache.get(cacheKeyForHome(serverId));
     return cached?.kind === 'success' ? cached.value : null;
+}
+
+const changeListeners = new Set<(serverId: string) => void>();
+
+/** Wakes the readers on screen when a Home's policy may have changed. */
+export function subscribeServerRetentionPolicyChanges(listener: (serverId: string) => void): () => void {
+    changeListeners.add(listener);
+    return () => { changeListeners.delete(listener); };
+}
+
+/**
+ * This Home's settings were saved, so its policy is read again: at once by a reader on screen,
+ * otherwise by the next one. Until that answers, readers keep the last policy they showed.
+ */
+export function markServerRetentionPolicyChanged(serverId: string): void {
+    const cacheKey = cacheKeyForHome(serverId);
+    const cached = cache.get(cacheKey);
+    if (cached?.kind === 'success') cache.setSuccess(cacheKey, cached.value, { ttlMs: 0 });
+    for (const listener of changeListeners) listener(serverId);
 }
 
 export function resetServerRetentionPolicyClientForTests(): void {

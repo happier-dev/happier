@@ -4,18 +4,22 @@ import {
   type MachineRetentionDefaultsV1,
   type MachineRetentionPolicyV1,
 } from '@happier-dev/protocol/account/settings/machineRetentionDefaultsV1';
-import { DEFAULT_MACHINE_UNUSED_RETENTION_MS_V1, isMachineRetainedWakeEligibleV1, resolveMachineRetentionNativeIntentV1, supportedMachineRetentionEffectsV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
-import { isManagedHomeOwnedControlV1, type ManagedMachineV1, type RetentionV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { DEFAULT_MACHINE_UNUSED_RETENTION_MS_V1, isMachineRetainedWakeEligibleV1, resolveHomeMadeMachineRetentionV1, resolveMachineRetentionNativeIntentV1, supportedMachineRetentionEffectsV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
+import { HOSTED_SANDBOX_DELETE_AFTER_MS, isManagedHomeOwnedControlV1, type ManagedMachineV1, type RetentionV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { MANAGED_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { resolveProviderDeletionNoticeV1, type RetentionCapabilitiesV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { describeRetention as describeSharedRetention, formatRetentionDuration as formatSharedRetentionDuration,
   type ManagedDurationLabels } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { t } from '@/text';
+import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { type ProviderPrice } from './managedMachineDisplay';
 import { formatPriceUnit, formatProviderAmount } from '@/components/ui/presentation/providerCostPresentation';
+import { keepHyphenatedNameTogether } from '@/utils/sessions/machineDisplayNames';
+import { managedMachineSandboxController } from './hostMachineSandboxes';
 
 /**
  * Words and choices for the one Keep it / wake control (plans 51/52). Policy resolution stays in the
@@ -38,6 +42,22 @@ const UNUSED_DURATIONS_MS: readonly number[] = [
 
 export type RetentionEffect = 'stop' | 'delete';
 
+export function describeRetainedWorkspaceComputer(
+  machine: Pick<ManagedMachineV1, 'controller' | 'acquisitionMode'>,
+  retention: RetentionCapabilitiesV1 | undefined,
+  readComputerName: (id: string) => string | null | undefined,
+): string | undefined {
+  // A Session's files are copied inside its sandbox and go with it.
+  if (retention?.deleteKeepsWorkspace !== true || !machine.controller || managedMachineSandboxController(machine)) return undefined;
+  const name = readComputerName(machine.controller.machineId);
+  return name ? keepHyphenatedNameTogether(name) : t('managedMachines.receipt.managingComputer');
+}
+
+export function managedControlRetentionIntents(machine: ManagedMachineV1, capabilities: RetentionCapabilitiesV1 | undefined) {
+  const intents = capabilities?.supportedIntents ?? [];
+  return machine.workspaceAttachment ? intents.filter(intent => intent !== 'delete' && intent !== 'rebuild') : intents;
+}
+
 /**
  * Whether a computer is left to its person: no machine of theirs manages it and their Home doesn't look after it. Its
  * own Happier can stop it, but nobody deletes it, and only one of the person's devices starts it again, for a message.
@@ -57,6 +77,19 @@ export function offeredRetentionEffects(
   supportedIntents: Parameters<typeof supportedMachineRetentionEffectsV1>[0], leftToItsPerson: boolean,
 ): readonly RetentionEffect[] {
   return supportedMachineRetentionEffectsV1(supportedIntents).filter(effect => effect !== 'delete' || !leftToItsPerson);
+}
+
+export type WorkflowRunEndEffect = NonNullable<ManagedMachinePresetV1['workflowRunEndEffect']>;
+
+/**
+ * What may happen to a Run's own computer once the Run ends, the usual one first. The Home or the machine that made it
+ * carries it out, so only the provider decides: one that can't stop it doesn't offer that. The Home's own can do both.
+ */
+export function offeredWorkflowRunEndEffects(
+  provider: 'home' | Parameters<typeof supportedMachineRetentionEffectsV1>[0],
+): readonly WorkflowRunEndEffect[] {
+  const supported = provider === 'home' ? ['delete', 'stop'] : supportedMachineRetentionEffectsV1(provider);
+  return [...(['delete', 'stop'] as const).filter(effect => supported.includes(effect)), 'keep'];
 }
 
 /** A saved rule of deleting that nobody carries out. */
@@ -98,11 +131,22 @@ export function formatRetentionDuration(ms: number): string {
   return formatSharedRetentionDuration(ms, durationLabels());
 }
 
-export function describeProviderStopDeletion(retentionCapabilities: RetentionCapabilitiesV1 | undefined): string | undefined {
+/**
+ * How long the files stay once this computer stops; with `stoppedAt`, the day they go when it stops then (beside Stop,
+ * which is now). A computer the Home pays for follows the Home's rule alone, also at a
+ * provider that would delete them earlier (the Home starts it for a moment before that); once it stopped, its state row
+ * has the date. A provider's own rule is for a person's own account there.
+ */
+export function describeStopDeletion(retentionCapabilities: RetentionCapabilitiesV1 | undefined,
+  homePaid?: Readonly<{ deleteAt: number | null | undefined }>, stoppedAt?: number): string | undefined {
+  const describeRule = (afterMs: number) => stoppedAt === undefined
+    ? t('cloudComputers.keptAfterStop', { days: afterMs / DAY_MS })
+    : t('cloudComputers.filesDeletedIfStoppedNow', { date: formatCalendarDate(stoppedAt + afterMs).replace(/ /g, '\u00a0') });
+  if (homePaid) return homePaid.deleteAt == null ? describeRule(HOSTED_SANDBOX_DELETE_AFTER_MS) : undefined;
   const notice = resolveProviderDeletionNoticeV1({ retentionCapabilities });
   if (!notice) return undefined;
   return notice.at === undefined
-    ? t('cloudComputers.keptAfterStop', { days: notice.rule.afterMs / DAY_MS })
+    ? describeRule(notice.rule.afterMs)
     : t('cloudComputers.filesDeletedOn', { date: formatAsOfTime(notice.at) });
 }
 
@@ -110,9 +154,13 @@ export function describeRetention(
   retention: RetentionV1,
   formatTime: (at: number) => string = formatAsOfTime,
   parking: RetentionParking = 'stop',
+  machineName?: string,
 ): string {
   return describeSharedRetention(retention, { formatTime, parking, durationLabels: durationLabels(), labels: {
     untilDelete: t('managedRetention.untilDelete'),
+    whenIdle: intent => machineName !== undefined && intent !== 'suspend'
+      ? t(intent === 'delete' ? 'managedRetention.scopeRuleDeleteIdle' : 'managedRetention.scopeRuleStopIdle', { name: machineName })
+      : joinHappierFacts(t(`actionPresentation.options.${intent}`), t('actionPresentation.options.afterIdle')),
     deleteAfterUnused: duration => t('managedRetention.deleteAfterUnused', { duration }),
     stopAfterUnused: duration => t('managedRetention.stopAfterUnused', { duration }),
     suspendAfterUnused: duration => t('managedRetention.suspendAfterUnused', { duration }),
@@ -120,6 +168,22 @@ export function describeRetention(
     suspendAt: time => t('managedRetention.suspendAt', { time }),
   } });
 }
+/**
+ * What a schedule's computers follow: the saved preset alone, since a schedule keeps no rule of its own. A preset is
+ * reusable, so its rule never names a date.
+ */
+export function describeScheduledPresetRule(
+  preset: Readonly<{ retention?: Exclude<RetentionV1, { kind: 'deadline' }> | null; stopWhenQuiet?: boolean | null }>,
+  supportedIntents: Parameters<typeof retentionParking>[0] | undefined,
+): string {
+  const retention = resolveHomeMadeMachineRetentionV1(preset.retention ?? undefined, preset.stopWhenQuiet);
+  if (retention.kind !== 'unused') return t('managedOneOff.presetRuleKeeps');
+  const duration = { duration: formatRetentionDuration(retention.afterMs) };
+  if (retention.effect === 'delete') return t('managedOneOff.presetRuleDeletes', duration);
+  return supportedIntents && retentionParking(supportedIntents) === 'suspend'
+    ? t('managedOneOff.presetRuleSuspends', duration) : t('managedOneOff.presetRuleStops', duration);
+}
+
 /** stoppedBilling describes compute. Retained storage can still bill independently of that fact. */
 export type RetentionConsequenceFacts = Readonly<{
   location: 'local' | 'cloud' | 'unknown';
@@ -134,13 +198,15 @@ export type RetentionConsequenceFacts = Readonly<{
   storageCharges?: readonly ProviderPrice[];
   /** {@link isLeftToItsPerson}: a Delete rule is said as what really happens. */
   leftToItsPerson?: boolean;
+  /** The computer that keeps the workspace after Delete, when the provider keeps it. */
+  workspaceComputer?: string;
 }>;
 
 /**
  * The stopped storage rate as a short value ("$0.08 per GB-month"): the provider's labels are prose for its own
  * pricing page, not a receipt. Several charges in one unit read as "from" the lowest; otherwise the first.
  */
-function describeStoppedStorageRate(charges: readonly ProviderPrice[] | undefined): string | null {
+export function describeStoppedStorageRate(charges: readonly ProviderPrice[] | undefined): string | null {
   const first = charges?.[0];
   if (!first) return null;
   const say = (price: ProviderPrice) => `${formatProviderAmount(price)} ${formatPriceUnit(price.unit)}`;
@@ -169,11 +235,15 @@ export function describeRetentionConsequence(
   if (retention.effect === 'delete') {
     if (retention.kind === 'unused') {
       const when = { duration: formatRetentionDuration(retention.afterMs) };
+      if (facts.workspaceComputer)
+        return t('managedRetention.consequence.deleteKeepsWorkspace', { ...when, computer: facts.workspaceComputer });
       return billed
         ? t('managedRetention.consequence.deleteBilled', when)
         : t('managedRetention.consequence.delete', when);
     }
     const when = { time: formatTime(retention.at) };
+    if (facts.workspaceComputer)
+      return t('managedRetention.consequence.deleteAtKeepsWorkspace', { ...when, computer: facts.workspaceComputer });
     return billed
       ? t('managedRetention.consequence.deleteAtBilled', when)
       : t('managedRetention.consequence.deleteAt', when);

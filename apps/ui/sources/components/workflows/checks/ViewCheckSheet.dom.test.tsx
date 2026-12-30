@@ -1,0 +1,324 @@
+/** @vitest-environment jsdom */
+import * as React from 'react';
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, expect, it, vi } from 'vitest';
+
+import { encodeAnalyticsViewArtifact } from '@happier-dev/database-protocol/v1';
+import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionKey';
+import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentsListActionInputV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import type { WorkflowMetricSeriesV1 } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { createProviderSettingsAccountHarness, createProviderSettingsHarness, installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
+import { createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+vi.mock('react-native', async () => {
+    const { getVitestNodeBuiltin } = await import('@/dev/vitestNodeBuiltins');
+    const { createRequire } = getVitestNodeBuiltin<Pick<typeof import('node:module'), 'createRequire'>>('node:module');
+    return await vi.importActual(createRequire(import.meta.url).resolve('react-native-web'));
+});
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsRealModule());
+
+const rpc = createProviderSettingsHarness({ machines: [] });
+installProviderSettingsRpcBoundary(rpc);
+const account = createProviderSettingsAccountHarness();
+const automations = createWorkflowAutomationHttpBoundary();
+const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+const { ModalProvider } = await import('@/modal/ModalProvider');
+const { showExistingViewCheckSheet, showViewCheckSheet } = await import('./ViewCheckSheet');
+const { ViewCheckSpecimen } = await import('@/components/dev/viewCheck/ViewCheckSpecimen');
+
+let close: (() => Promise<void>) | null = null;
+afterEach(async () => { await close?.(); close = null; automations.clear(); await account.reset(); });
+
+/** The App's own window layer, with nothing drawn behind it. */
+async function openApp() {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    await act(async () => root.render(<ModalProvider />));
+    close = async () => { await act(async () => root.unmount()); container.remove(); };
+    const find = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+    const until = (condition: () => unknown) => vi.waitFor(async () => { await act(async () => {}); expect(condition(), document.body.textContent ?? '').toBeTruthy(); }, { timeout: 15_000 });
+    return { find, until, text: () => document.body.textContent ?? '',
+        press: async (id: string) => { await until(() => find(id)); await act(async () => find(id)!.click()); },
+        type: async (id: string, value: string) => { await act(async () => {
+            const field = find(id) as HTMLInputElement;
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value);
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+        }); } };
+}
+
+const DAY = 86_400_000;
+const ARTIFACT = 'daily-orders';
+const MACHINE = 'orders-computer';
+
+/** An Account with one saved View of daily orders and the computer that reads it. */
+async function restoreOrders(values: readonly number[], counted?: number) {
+    const today = Math.floor(Date.now() / DAY) * DAY;
+    const periods = values.map((value, index) => ({ period: { from: today - (values.length - index) * DAY, to: today - (values.length - 1 - index) * DAY }, value,
+        ...(counted === undefined ? {} : { sampleCount: counted }) }));
+    const series: WorkflowMetricSeriesV1 = { periods, missingPeriods: [], provenance: { queryRef: { rowId: 'orders' }, completeness: { complete: true } } };
+    const action = WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1;
+    const sourceCustody = { kind: 'bundled_first_party' as const, packagedRuntime: { kind: 'cli_version_root' as const, versionRootId: 'views-build' } };
+    const executionOrigin = { serverIdentityId: 'srv_orders', sourceRef: { machineId: MACHINE, pluginId: action.pluginId, sourceCustody } };
+    const occurrenceId = 'orders-occurrence';
+    rpc.intercept(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, () => ({ protocolVersion: 1, projection: { v: 2, generation: 1,
+        installedPackagesById: { [action.pluginId]: { id: action.pluginId, displayName: 'Data Views', version: '1.0.0', enabled: true,
+            source: { kind: 'bundled', locator: action.pluginId }, occurrenceId, executionOrigin, sourceCustody, declaresContributionPoints: false } },
+        actionsById: { [buildQualifiedPluginContributionKey(action)]: PluginProjectedActionV2Schema.parse({ id: action.localId, pluginId: action.pluginId, occurrenceId, executionOrigin,
+            title: 'Read series', scopes: ['global'], surfaces: ['ui', 'plugin'], execution: { target: 'daemon' }, dangerLevel: 'safe', readOnly: true, available: true,
+            authorization: { generation: { targetGeneration: occurrenceId, desiredGeneration: occurrenceId, appliedGeneration: occurrenceId },
+                resourceSelections: [], scopedGrants: [], serviceAvailability: [], operatingSystemAuthorization: [] } }) } } }));
+    rpc.intercept(RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ, () => ({ ok: true, inputSchema: { type: 'object' }, outputSchema: { type: 'object' } }));
+    const availability = PluginAvailabilityActionHttpPathsV1;
+    await account.restore({ accountId: 'orders-account', currentAccount: true, serverIdentityId: 'srv_orders', httpAnswers: {
+        [`POST ${availability['account.plugins.availability.materializations.read']}`]: { body: { availabilityCursor: 1, snapshots: [], inventoryComplete: true, releases: [] } },
+        [`POST ${availability['account.plugins.availability.intents.list']}`]: { select: body => {
+            const { pluginIds, knownPluginIds } = PluginAvailabilityIntentsListActionInputV1Schema.parse(body);
+            return { body: { availabilityCursor: 1, pluginIds: [], failedPluginIds: [], intentReads: (pluginIds ?? knownPluginIds ?? []).map(pluginId => ({ pluginId, response: {
+                availabilityCursor: 1, hostingCapability: { enabled: false }, intent: null, release: null, uiArtifacts: [], packageAssets: [] } })) } };
+        } },
+    } });
+    const { scope } = captureActiveServerAccountScopeLifetime()!;
+    const artifact = encodeAnalyticsViewArtifact({ title: 'Orders', source: { kind: 'database-query', savedQuery: { ownerAccountId: scope.accountId, rowId: 'orders', revision: 1 } },
+        presentation: { kind: 'chart', series: { periodColumn: 'day', measureColumn: 'orders', granularity: 'day' } } });
+    account.home.artifacts(scope.serverId).replaceStoredRow(createPlainArtifactHttpFixture({ ...artifact, id: ARTIFACT, sourceServerId: scope.serverId, title: 'Orders',
+        isDecrypted: true, ownerAccountId: scope.accountId, access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, scope.accountId));
+    const answer = (path: string) => account.home.answer(scope.serverId, path, { select: async (_body, request) => {
+        const response = await automations.handle(new URL(request.url), request.init);
+        if (!response) throw new Error('Expected the Automation boundary');
+        return { status: response.status, body: await response.json() };
+    } });
+    for (const path of ['POST /v3/automations/query', 'GET /v3/automations', 'POST /v3/automations']) answer(path);
+    let unreadable = false;
+    const boundary = await answerExternalActionAccountForHome(account.home, scope.serverId, { actionId: 'action.invoke', machineId: MACHINE, tokenEpoch: 0,
+        execute: () => { if (unreadable) throw new Error('The database is off'); return series; } });
+    await answerExternalActionAccountForHome(account.home, scope.serverId, { actionId: 'action.options.resolve', machineId: MACHINE, tokenEpoch: 0,
+        execute: () => ({ actionId: null, fieldPath: null, optionsSourceId: 'notifications.channels.available', options: [{ value: 'builtin:expo_push', label: 'Push notifications' }, { value: 'email', label: 'Email' }] }) });
+    await account.publishMachines(scope.serverId, [createMachineFixture({ id: MACHINE, activeAt: Date.now(), accessClass: 'full', access: boundary.machine.access,
+        installationId: boundary.machine.installationId, installationPublicKey: boundary.machine.installationPublicKey })]);
+    return { loseNumbers: () => { unreadable = true; }, answerSet: (id: string) => { for (const method of ['GET', 'PUT', 'PATCH', 'DELETE']) answer(`${method} /v3/automations/${id}`); } };
+}
+
+it('sets a check from the numbers it shows, and opens that same check again', async () => {
+    const orders = await restoreOrders([60, 62, 61, 64, 63, 47, 62, 65, 61, 60, 63, 62, 41, 40, 61, 62, 63, 64]);
+    const app = await openApp();
+    // A Board card nobody renamed carries its widget's general name; the check carries the View's own.
+    await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Data View' }));
+    await app.until(() => app.find('view-check.would'));
+    // Three days below, two of them in a row: it would have told twice.
+    await app.type('view-check.limit-field', '50');
+    expect(app.find('view-check.would')?.textContent).toContain('It would have told you twice');
+    expect(app.find('view-check.message')?.textContent).toContain('Orders is below 50');
+    expect(app.find('view-check.message')?.textContent).toContain('It\'s 41. You wanted to know below 50.');
+    // This App can't have the Home look, so the computer does, and nothing says that something is missing.
+    expect(app.find('view-check.when')?.textContent).toContain('looks, while it is on');
+    expect(app.find('view-check.status')).toBeNull();
+    // What a look costs is asked where it says when it looks.
+    expect(app.find('view-check-trigger-query-estimate')).toBeNull();
+    await app.press('view-check.when');
+    await app.until(() => app.find('view-check-trigger-query-estimate'));
+    await app.press('view-check.submit');
+    await app.until(() => automations.creates.length === 1 && !app.find('view-check.submit'));
+    expect(automations.creates[0]).toMatchObject({ enabled: true, assignments: [expect.objectContaining({ machineId: MACHINE })] });
+    // Its saved name stays as it is when the limit changes, so it holds no limit.
+    expect(JSON.stringify(automations.creates[0])).toContain('"name":"Orders"');
+
+    orders.answerSet([...automations.rows.keys()][0]!);
+    await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
+    await app.until(() => app.find('view-check.stop'));
+    expect((app.find('view-check.limit-field') as HTMLInputElement).value).toBe('50');
+    expect(app.find('view-check.workflow')).not.toBeNull();
+    await app.until(() => app.find('view-check.would'));
+    // It never looked, so stopping it is one press that can be taken back.
+    await app.press('view-check.stop');
+    await app.until(() => automations.rows.size === 0);
+    await app.press('view-check.undo');
+    await app.until(() => automations.rows.size === 1);
+});
+
+/** Saves a check and pauses it, both through the window: only its trigger is off then, not its set. */
+async function pauseSavedCheck(orders: Awaited<ReturnType<typeof restoreOrders>>, app: Awaited<ReturnType<typeof openApp>>) {
+    await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
+    await app.until(() => app.find('view-check.would'));
+    await app.type('view-check.limit-field', '50');
+    await app.press('view-check.submit');
+    await app.until(() => automations.rows.size === 1 && !app.find('view-check.submit'));
+    const id = [...automations.rows.keys()][0]!;
+    orders.answerSet(id);
+    await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
+    await app.until(() => app.find('view-check.would'));
+    await app.press('view-check.when');
+    await app.press('view-check.on.switch');
+    await app.press('view-check.submit');
+    await app.until(() => automations.reconciles.length === 1 && !app.find('view-check.submit'));
+    expect(automations.rows.get(id)).toMatchObject({ enabled: true, triggers: [{ enabled: false }] });
+    return id;
+}
+
+it('brings a stopped check back as it was, paused and without its numbers', async () => {
+    const orders = await restoreOrders([60, 62, 61, 64, 63, 47, 62]);
+    const app = await openApp();
+    await pauseSavedCheck(orders, app);
+    orders.loseNumbers();
+    await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
+    await app.press('view-check.stop');
+    await app.until(() => automations.rows.size === 0);
+    await app.press('view-check.undo');
+    await app.until(() => automations.rows.size === 1);
+    const [first, second] = automations.creates;
+    expect(second).toMatchObject({ triggers: [{ trigger: { ...first!.triggers[0]!.trigger, enabled: false } }], assignments: first!.assignments });
+});
+
+it('switches a paused check on again with Save', async () => {
+    const orders = await restoreOrders([60, 62, 61, 64, 63, 47, 62]);
+    const app = await openApp();
+    const id = await pauseSavedCheck(orders, app);
+    await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
+    await app.until(() => app.find('view-check.would'));
+    // Closed, the row that says when it looks also says that it doesn’t.
+    expect(app.find('view-check.when')?.textContent).toContain('Paused');
+    await app.press('view-check.when');
+    await app.press('view-check.on.switch');
+    await app.press('view-check.submit');
+    await app.until(() => automations.reconciles.length === 2 && !app.find('view-check.submit'));
+    expect(automations.rows.get(id)).toMatchObject({ enabled: true, triggers: [{ enabled: true }] });
+});
+
+it('opens the one check it was asked for, with no way to begin another there', async () => {
+    const orders = await restoreOrders([60, 62, 61, 64, 63, 47, 62]);
+    const app = await openApp();
+    const automationId = await pauseSavedCheck(orders, app);
+    const triggerId = automations.rows.get(automationId)!.triggers[0]!.id;
+    await act(async () => showExistingViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders', automationId, triggerId, accountLifetime: captureActiveServerAccountScopeLifetime()! }));
+    await app.until(() => app.find('view-check.stop'));
+    expect(app.find('view-check.limit-field')).not.toBeNull();
+    expect(app.find('view-check.another')).toBeNull();
+});
+
+it('sends the words somebody wrote after the number, and shows them again', async () => {
+    const orders = await restoreOrders([60, 62, 61, 64, 63, 47, 62]);
+    const app = await openApp();
+    await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
+    await app.until(() => app.find('view-check.would'));
+    await app.type('view-check.limit-field', '50');
+    await app.type('view-check.words.field', 'Ask Mia.');
+    expect(app.find('view-check.message')?.textContent).toContain('It\'s 47. Ask Mia.');
+    await app.press('view-check.submit');
+    await app.until(() => automations.rows.size === 1 && !app.find('view-check.submit'));
+    orders.answerSet([...automations.rows.keys()][0]!);
+    await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
+    await app.until(() => app.find('view-check.words.field'));
+    expect((app.find('view-check.words.field') as HTMLInputElement).value).toBe('Ask Mia.');
+});
+
+it('waits as long as the person chose, and asks for a least count only where the View counts', async () => {
+    await restoreOrders([60, 62, 61, 64, 63, 47, 62, 65, 61, 60, 63, 62, 41, 40, 61, 62, 63, 64]);
+    const app = await openApp();
+    await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
+    await app.until(() => app.find('view-check.would'));
+    await app.type('view-check.limit-field', '50');
+    expect(app.find('view-check.readings:1')?.textContent).toContain('twice');
+    await app.press('view-check.readings:2');
+    expect(app.find('view-check.would')?.textContent).toContain('It would have told you once');
+    expect(app.find('view-check.at-least')).toBeNull();
+    // A second limit starts further out than the first, so it can be saved as it stands.
+    await app.press('view-check.again');
+    await app.press('view-check.worse.switch');
+    expect(Number((app.find('view-check.second.field') as HTMLInputElement).value)).toBeLessThan(50);
+    await app.press('view-check.submit');
+    await app.until(() => automations.creates.length === 1);
+    expect(JSON.stringify(automations.creates[0])).toContain('"consecutiveReadings":2');
+    expect(JSON.stringify(automations.creates[0])).toContain('"severeThreshold":');
+});
+
+it('says the wait in its sentence, and rings a day that is past the limit but not enough yet', async () => {
+    // The chart draws once it knows its room, which jsdom has none of.
+    const measured = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(480);
+    vi.stubGlobal('ResizeObserver', class {
+        constructor(private readonly notify: ResizeObserverCallback) {}
+        observe(target: Element) { queueMicrotask(() => this.notify([{ target, contentRect: { width: 480, height: 200 } } as unknown as ResizeObserverEntry], this as unknown as ResizeObserver)); }
+        unobserve() {}
+        disconnect() {}
+    });
+    try {
+        await restoreOrders([60, 62, 61, 64, 63, 47, 62, 65, 61, 60, 63, 62, 41, 40, 61, 62, 63, 64]);
+        const app = await openApp();
+        await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
+        await app.until(() => app.find('view-check.would'));
+        await app.type('view-check.limit-field', '50');
+        const rings = (kind: string) => document.querySelectorAll(`[data-testid^="view-check.${kind}-"]`).length;
+        await app.until(() => rings('told') === 2);
+        const words = () => app.text().replaceAll('\u00a0', ' ');
+        expect(rings('waiting')).toBe(0);
+        // The notice shows the day it would have told about, on its own small line.
+        await app.until(() => app.find('view-check.message.curve.point'));
+        expect(words()).not.toContain('two days in a row');
+        await app.press('view-check.readings:2');
+        expect(words()).toContain(', two days in a row');
+        // The single day below and the first of the two are waiting; the second of the two tells.
+        await app.until(() => rings('told') === 1 && rings('waiting') === 2);
+    } finally { vi.unstubAllGlobals(); measured.mockRestore(); }
+});
+
+it('offers the least count for a View that counts what is behind its number', async () => {
+    await restoreOrders([60, 62, 61, 64, 63, 47, 62], 340);
+    const app = await openApp();
+    await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
+    await app.until(() => app.find('view-check.would'));
+    await app.press('view-check.at-least');
+    expect(app.find('view-check.at-least.field')).not.toBeNull();
+});
+
+it('shows the notice as it arrives, and names where it goes as chosen under Send to', async () => {
+    await restoreOrders([60, 62, 61, 64, 63, 47, 62]);
+    const app = await openApp();
+    // The Home of an encrypted Account knows no number, so its notice shows none and no curve.
+    const states = createRoot(document.createElement('div'));
+    await act(async () => states.render(<ViewCheckSpecimen scene="home" name="Orders" />));
+    await app.until(() => app.find('view-check.message')?.textContent?.includes('You wanted to know below'));
+    expect(app.find('view-check.message.curve')).not.toBeNull();
+    await act(async () => states.render(<ViewCheckSpecimen scene="home-sealed" name="Orders" />));
+    await app.until(() => app.find('view-check.message')?.textContent?.includes('Your alert was reached'));
+    expect(app.find('view-check.message.curve')).toBeNull();
+    // The Home tells the phone and the Inbox itself, and a saved check of its has no other place.
+    await act(async () => states.render(<ViewCheckSpecimen scene="home-saved" name="Orders" />));
+    // The window before this one also offers other places; it has to be closed first.
+    await app.until(() => app.text().includes('Your Home tells you') && !app.text().includes('Also send to'));
+    expect(app.find('view-check.to:phone')?.getAttribute('aria-checked')).toBe('true');
+    expect(app.text()).not.toContain('Also send to');
+    await act(async () => states.unmount());
+    await app.until(() => !app.find('view-check.message'));
+    await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
+    await app.until(() => app.find('view-check.where')?.textContent === 'On your phone and in your Inbox');
+    // Every place is in view. A further one is told beside the usual two, which stay.
+    const ticked = (id: string) => app.find(`view-check.to:${id}`)?.getAttribute('aria-checked');
+    await app.until(() => app.find('view-check.to:email'));
+    expect(['inbox', 'phone', 'email'].map(ticked)).toEqual(['true', 'true', 'false']);
+    await app.press('view-check.to:email');
+    await app.until(() => app.find('view-check.where')?.textContent === 'Phone, Inbox, Email');
+    expect(['inbox', 'phone', 'email'].map(ticked)).toEqual(['true', 'true', 'true']);
+    await app.press('view-check.to:email');
+    await app.until(() => app.find('view-check.where')?.textContent === 'On your phone and in your Inbox');
+});
+
+it('says that a view without a number over time has nothing to check, and offers no start', async () => {
+    await restoreOrders([1, 2, 3]);
+    const { scope } = captureActiveServerAccountScopeLifetime()!;
+    const table = encodeAnalyticsViewArtifact({ title: 'Customers', source: { kind: 'database-query', savedQuery: { ownerAccountId: scope.accountId, rowId: 'customers', revision: 1 } },
+        presentation: { kind: 'table' } });
+    account.home.artifacts(scope.serverId).replaceStoredRow(createPlainArtifactHttpFixture({ ...table, id: 'customers', sourceServerId: scope.serverId, title: 'Customers',
+        isDecrypted: true, ownerAccountId: scope.accountId, access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, scope.accountId));
+    const app = await openApp();
+    await act(async () => showViewCheckSheet({ artifactId: 'customers', name: 'Customers' }));
+    await app.until(() => app.find('view-check.no-numbers'));
+    expect(app.find('view-check.submit')).toBeNull();
+});

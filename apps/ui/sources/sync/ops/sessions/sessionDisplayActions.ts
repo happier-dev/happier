@@ -1,4 +1,4 @@
-import type { SessionBotFaceV1, SessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
+import type { SessionBotFaceV1, SessionBotSettingsWriteV1, SessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import type { TranscriptToolCalls } from '@happier-dev/protocol/sessions/metadata/transcriptToolCalls';
 import { SESSION_STATUS_CLEAR_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -38,6 +38,14 @@ export const sessionDisplayActions = {
         if (!address) return Promise.resolve({ ok: false as const, errorCode: 'session_not_selected', error: 'Session Home is unavailable or ambiguous' });
         execute ??= createFrontDoorActionExecute();
         return execute('session.bot.set', { sessionId: address.sessionId, bot: BOT, expectedBot: BOT, pausedAt },
+            { surface: 'ui', serverId: address.serverId });
+    },
+    /** One work setting of a Bot, or `null` to take it out. A Bot demoted meanwhile is refused, as for its pause. */
+    setBotSettings(sessionId: string, settings: SessionBotSettingsWriteV1['settings'], scope?: Readonly<{ serverId?: string | null }>) {
+        const address = addressFor(sessionId, scope);
+        if (!address) return Promise.resolve({ ok: false as const, errorCode: 'session_not_selected', error: 'Session Home is unavailable or ambiguous' });
+        execute ??= createFrontDoorActionExecute();
+        return execute('session.bot.set', { sessionId: address.sessionId, bot: BOT, expectedBot: BOT, settings },
             { surface: 'ui', serverId: address.serverId });
     },
     /** A Bot's face: the concrete choice the picker shows (null clears every override). */

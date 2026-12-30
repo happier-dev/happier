@@ -2,7 +2,7 @@ import type {
     BrowserContextSnapshotAxNodeV1,
     BrowserContextSnapshotInteractiveElementV1,
 } from '@happier-dev/protocol';
-import { synthesizeLocatorNameExpression, synthesizeLocatorRoleExpression } from '../../automation/locators';
+import { BROWSER_ELEMENT_POSITION_RUNTIME, BROWSER_ELEMENT_REFERENCE_RUNTIME, isBrowserElementDisabled, safeBrowserElementReference } from '@happier-dev/protocol/browser/automation/locators';
 import type { SnapshotMasking } from './snapshotMasking';
 
 /**
@@ -24,59 +24,32 @@ function nonEmptyString(value: unknown): string | undefined {
     return trimmed;
 }
 
-/** Page statements that declare `synth(el)`: a selector only this element matches, or '' without one. */
-export const SYNTHESIZE_SELECTOR = `
-    const cssEsc = (s) => (window.CSS && CSS.escape) ? CSS.escape(s) : String(s);
-    const isUnique = (s) => { try { return document.querySelectorAll(s).length === 1; } catch { return false; } };
-    const synth = (el) => {
-      try {
-        if (el.id) { const s = '#' + cssEsc(el.id); if (isUnique(s)) return s; }
-        const tid = el.getAttribute && el.getAttribute('data-testid');
-        if (tid) { const s = '[data-testid="' + tid.replace(/"/g, '\\\\"') + '"]'; if (isUnique(s)) return s; }
-        const parts = [];
-        let node = el;
-        while (node && node.nodeType === 1) {
-          let part = node.tagName.toLowerCase();
-          const parent = node.parentElement;
-          if (parent) {
-            const sibs = Array.prototype.filter.call(parent.children, (c) => c.tagName === node.tagName);
-            if (sibs.length > 1) part += ':nth-of-type(' + (sibs.indexOf(node) + 1) + ')';
-          }
-          parts.unshift(part);
-          node = parent;
-          const candidate = parts.join(' > ');
-          if (isUnique(candidate)) return candidate;
-        }
-        return '';
-      } catch { return ''; }
+// Reviewed-form proposals carry a CSS locator for the control they already hold.
+export const SYNTHESIZE_SELECTOR = `${BROWSER_ELEMENT_POSITION_RUNTIME}
+    ${BROWSER_ELEMENT_REFERENCE_RUNTIME}
+    const synth = el => {
+      try { return stableAnchor(el)?.selector || selectorPathFor(el, { uniquelyNames }); } catch { return ''; }
     };`;
 
 /**
  * Interactive-element evaluator: a structural list of actionable/landmark elements as
- * `{ role, name, selector, rect }`. The synthesized selector prefers a unique `#id`, then a
- * `[data-testid]`, else a short `:nth-of-type` ancestor path — a resilient locator an agent can act
- * on without coordinates. `name` is the visible accessible label (metadata), never field values;
- * `rect` is layout geometry only. Executable selectors are always returned whole.
+ * `{ role, name, selector, rect }` with context and disabled state when relevant.
+ * Position-only references remain available for reading and cannot target an effect.
  */
 export function interactiveElementsExpression(): string {
     return `(() => {
-    ${SYNTHESIZE_SELECTOR}
-    const out = [];
-    const sel = 'a,button,input,select,textarea,[role],h1,h2,h3,[aria-label]';
-    const nodes = document.querySelectorAll(sel);
-    for (let i = 0; i < nodes.length; i++) {
-      const el = nodes[i];
-      const role = ${synthesizeLocatorRoleExpression('el')};
-      const name = ${synthesizeLocatorNameExpression('el')};
+    ${BROWSER_ELEMENT_POSITION_RUNTIME}
+    ${BROWSER_ELEMENT_REFERENCE_RUNTIME}
+    return collectBrowserElementReferences().map(({ el, role, name, context, selector, position, anchorValue, repeated }) => {
       let rect = { x: 0, y: 0, width: 0, height: 0 };
       try {
         const r = el.getBoundingClientRect();
         rect = { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
       } catch {}
-      const selector = synth(el);
-      out.push({ role, name, selector, rect });
-    }
-    return out;
+      const disabled = (${isBrowserElementDisabled.toString()})(el);
+      return { role, name, selector, position, anchorValue, rect,
+        ...(context ? { context } : {}), ...(repeated || disabled ? { disabled } : {}) };
+    });
   })()`;
 }
 
@@ -86,6 +59,7 @@ function numberOr(value: unknown, fallback: number): number {
 
 export function parseInteractiveElements(
     value: unknown,
+    mask: (value: string) => string,
 ): Readonly<{ elements: readonly BrowserContextSnapshotInteractiveElementV1[]; truncated: boolean }> {
     if (!Array.isArray(value)) return { elements: [], truncated: false };
     const elements: BrowserContextSnapshotInteractiveElementV1[] = [];
@@ -93,10 +67,18 @@ export function parseInteractiveElements(
         const r = record(raw);
         if (!r) continue;
         const role = nonEmptyString(r.role);
-        // Selectors are executable code, not display text: never return a sliced selector.
-        const selector = nonEmptyString(r.selector);
-        if (!role || !selector) continue;
-        const name = nonEmptyString(r.name);
+        if (!role || mask(role) !== role) continue;
+        const rawName = nonEmptyString(r.name) ?? '';
+        const rawContext = nonEmptyString(r.context) ?? '';
+        const name = mask(rawName);
+        const safeContext = mask(rawContext) === rawContext;
+        const identity = nonEmptyString(r.selector);
+        const anchorValue = nonEmptyString(r.anchorValue);
+        const position = nonEmptyString(r.position);
+        const selector = safeBrowserElementReference({ selector: identity, position, anchorValue, name: rawName, context: rawContext, role },
+            value => mask(value) === value);
+        if (!selector) continue;
+        const context = safeContext ? rawContext : '';
         const rectRecord = record(r.rect);
         const rect = {
             x: numberOr(rectRecord?.x, 0),
@@ -104,7 +86,8 @@ export function parseInteractiveElements(
             width: Math.max(0, numberOr(rectRecord?.width, 0)),
             height: Math.max(0, numberOr(rectRecord?.height, 0)),
         };
-        elements.push({ role, selector, rect, ...(name ? { name } : {}) });
+        elements.push({ role, selector, rect, ...(name ? { name } : {}), ...(context ? { context } : {}),
+            ...(typeof r.disabled === 'boolean' ? { disabled: r.disabled } : {}) });
     }
     return { elements, truncated: value.length > elements.length };
 }

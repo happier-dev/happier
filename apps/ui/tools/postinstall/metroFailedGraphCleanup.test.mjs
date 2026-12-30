@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import vm from 'node:vm';
 import { applyPatch, parsePatch, reversePatch } from 'diff';
 import { readMetroFileChanges } from '../../scripts/metroFileChanges.mjs';
 
@@ -83,9 +84,9 @@ async function writeObservedModule(projectRoot, watcher, contents = 'module.expo
     await changed;
 }
 
-function requestBundle(port) {
+function requestBundle(port, entry = 'entry') {
     return new Promise((resolve, reject) => {
-        http.get(`http://127.0.0.1:${port}/entry.bundle?platform=web&dev=true&minify=false`, response => {
+        http.get(`http://127.0.0.1:${port}/${entry}.bundle?platform=web&dev=true&minify=false`, response => {
             let body = '';
             response.on('data', chunk => { body += chunk; });
             response.on('error', reject);
@@ -195,6 +196,98 @@ test('HMR advances the client revision and releases the group on disconnect duri
         await writeObservedModule(fixture.projectRoot, watcher, 'globalThis.hmrValue = 2;');
         await done.promise;
         assert.deepEqual({ revisions, groups: hmr._clientGroups.size }, { revisions: [latest], groups: 0 });
+    } finally {
+        if (listener) await new Promise(resolve => listener.close(resolve));
+        if (metro) await metro.end();
+        fs.rmSync(fixture.root, { recursive: true, force: true });
+    }
+});
+
+test('an oversized HMR update reloads only its graph and Metro serves the fresh bundle', { timeout: 15_000 }, async t => {
+    const fixture = createMetroFixture();
+    let metro, listener;
+    try {
+        fs.writeFileSync(path.join(fixture.projectRoot, 'missing.js'), 'globalThis.hmrValue = 0;');
+        fs.writeFileSync(path.join(fixture.projectRoot, 'small.js'), 'globalThis.smallValue = 0;');
+        metro = await startMetro(fixture);
+        listener = http.createServer((req, res) => void metro.processRequest(req, res));
+        await new Promise(resolve => listener.listen(0, '127.0.0.1', resolve));
+        const port = listener.address().port;
+        const hmr = new fixture.HmrServer(metro.getBundler(), metro._createModuleId, metro._config);
+        const { outputFiles: [expoHmr] } = requireFromUi('esbuild').buildSync({
+            entryPoints: [path.join(path.dirname(requireFromUi.resolve('expo/package.json')), 'src/async-require/hmr.ts')],
+            bundle: true,
+            write: false,
+            format: 'iife',
+            globalName: 'ExpoHmr',
+            define: { 'process.env.EXPO_OS': '"web"' },
+        });
+        async function connect(entry) {
+            assert.equal((await requestBundle(port, entry)).status, 200);
+            const url = `http://127.0.0.1:${port}/${entry}.bundle?platform=web&dev=true&minify=false`;
+            const messages = [];
+            const applied = [];
+            const reloads = [];
+            let done, socket;
+            const location = new URL(url);
+            // Supply browser boundaries and run the installed Expo and Metro clients.
+            location.reload = () => reloads.push(requestBundle(port, entry));
+            const browser = {
+                URL, location, window: { location }, document: { currentScript: { src: url } },
+                WebSocket: class { constructor() { socket = this; } },
+                globalEvalWithSourceUrl: code => applied.push(code),
+            };
+            browser.global = browser;
+            vm.runInNewContext(expoHmr.text, browser);
+            browser.ExpoHmr.default.setup({ isEnabled: true });
+            const send = payload => {
+                const message = JSON.parse(payload);
+                messages.push(message);
+                socket.onmessage({ data: payload });
+                if (message.type === 'update-done') done?.resolve();
+            };
+            const client = await hmr.onClientConnect(url, send);
+            await hmr.onClientMessage(client, JSON.stringify({ type: 'register-entrypoints', entryPoints: [url] }), send);
+            return {
+                messages, applied, reloads,
+                disconnect: () => hmr.onClientDisconnect(client),
+                nextUpdate() {
+                    messages.length = 0;
+                    done = Promise.withResolvers();
+                    return done.promise;
+                },
+            };
+        }
+
+        const large = await connect('entry');
+        const small = await connect('small');
+        const stringify = JSON.stringify;
+        const serializer = t.mock.method(JSON, 'stringify', (value, ...args) => {
+            // Stub V8's string limit at the wire serialization boundary.
+            if (value?.type === 'update' &&
+                value.body.modified.some(({ module: [, code] }) => code.includes('oversizedHmrValue'))) {
+                throw new RangeError('Invalid string length');
+            }
+            return stringify(value, ...args);
+        });
+        const largeDone = large.nextUpdate();
+        const smallDone = small.nextUpdate();
+        const watcher = metro.getBundler().getBundler().getWatcher();
+        const largeEdit = writeObservedModule(fixture.projectRoot, watcher, 'globalThis.oversizedHmrValue = 1;');
+        fs.writeFileSync(path.join(fixture.projectRoot, 'small.js'), 'globalThis.smallValue = 1;');
+        await Promise.all([largeEdit, largeDone, smallDone]);
+
+        assert.equal(serializer.mock.calls.filter(call => call.error instanceof RangeError).length, 1);
+        assert.equal(large.messages.find(message => message.type === 'error')?.body.type, 'UpdateTooLargeError');
+        assert.equal(large.messages.some(message => message.type === 'update'), false);
+        assert.match(small.applied.join('\n'), /smallValue\s*=\s*1/);
+        assert.equal(small.reloads.length, 0);
+        assert.equal(large.reloads.length, 1);
+        large.disconnect();
+        const fresh = await large.reloads[0];
+        assert.equal(fresh.status, 200);
+        assert.match(fresh.body, /oversizedHmrValue\s*=\s*1/);
+        small.disconnect();
     } finally {
         if (listener) await new Promise(resolve => listener.close(resolve));
         if (metro) await metro.end();

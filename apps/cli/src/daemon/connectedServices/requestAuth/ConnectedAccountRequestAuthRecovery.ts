@@ -68,6 +68,10 @@ export type ConnectedAccountRequestAuthRecoveryInput = Readonly<{
     resolved: ConnectedAccountRequestAuthResolvedBinding;
     failure: ConnectedAccountConsumerFailureV1;
     signal?: AbortSignal;
+    onClassifiedFailure?: (
+        classification: QualifiedConnectedServiceRuntimeFailureClassification,
+        action: ConnectedServiceRecoveryPolicyDecision<QualifiedConnectedAccountServiceRef>['action'],
+    ) => Promise<void>;
     refreshCredential: (input: Readonly<{
         account: QualifiedConnectedAccountRef;
         expectedCredentialRevision: string;
@@ -83,6 +87,7 @@ export type ConnectedAccountRequestAuthRecoveryInput = Readonly<{
 export type ConnectedAccountRequestAuthRecoveryResult =
     | Readonly<{
         effect: 'refresh' | 'switch_account' | 'none';
+        accountChanged?: true;
         accountExhausted?: true;
         decision: ConnectedServiceRecoveryPolicyDecision<
             QualifiedConnectedAccountServiceRef
@@ -236,16 +241,16 @@ async function applySwitch(
             : { providerLimitId: classification.providerLimitId }),
     });
     input.signal?.throwIfAborted();
-    if (
-        switchResult
-        && typeof switchResult === 'object'
-        && !Array.isArray(switchResult)
-        && 'status' in switchResult
-        && switchResult.status === 'stale_context'
-    ) {
+    const switchOutcome = switchResult && typeof switchResult === 'object' && !Array.isArray(switchResult)
+        && 'status' in switchResult ? switchResult : null;
+    if (switchOutcome?.status === 'stale_context') {
         return { effect: 'stale_context', decision };
     }
     return { effect: 'switch_account', decision,
+        ...(switchOutcome?.status === 'switched' && 'activeProfileId' in switchOutcome
+            && typeof switchOutcome.activeProfileId === 'string'
+            && switchOutcome.activeProfileId !== input.resolved.account.accountId
+            ? { accountChanged: true } : {}),
         ...(switchResult && classification.kind === 'usage_limit' && decision.reason === 'usage_limit'
             ? { accountExhausted: true } : {}),
     };
@@ -293,6 +298,10 @@ export async function applyConnectedAccountRequestAuthRecovery(
         });
     }
 
+    if (input.onClassifiedFailure) {
+        await input.onClassifiedFailure(classification, decision.action);
+        input.signal?.throwIfAborted();
+    }
     if (decision.action === 'switch_account') {
         return await applySwitch(input, classification, decision);
     }

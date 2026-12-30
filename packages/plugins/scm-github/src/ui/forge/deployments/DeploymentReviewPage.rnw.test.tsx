@@ -142,9 +142,6 @@ describe('deployment notice to the existing review page', () => {
               { id: '43', selection: { kind: 'run', run: ref }, environment: { id: '43', name: 'staging' }, eligible: true }],
             omittedRowCount: 0, projectionTruncated: false, continuation: null, incomplete: null,
           } });
-          if (action.localId === GITHUB_CI_ACTION_IDS_V1.approveDeployment) return projectNativeJsonValueForTransport({
-            kind: 'outcome_unknown', affected: { repository, run: ref, environmentIds: ['43'] },
-          });
           throw new Error(`Unexpected provider read: ${action.localId}`);
         } },
       });
@@ -166,6 +163,69 @@ describe('deployment notice to the existing review page', () => {
       input: { repository, runId: '93', attempt: '5', environmentIds: ['43'], comment: 'Reviewing this attempt only.' },
     }]);
     expect(controls.presentation('Approve and deploy')?.disabled).toBe(true);
+  });
+
+  it('keeps the approved default environment in the receipt after pending deployments refresh', async () => {
+    const vector = createForgeCiConformanceVectorsV1().github;
+    const repository = vector.run.ref.repository;
+    const ref = { ...vector.run.ref, runId: '93' };
+    const run = { ...vector.run, ref, currentAttempt: { run: ref, attemptId: '5', number: 5 }, attemptCount: 5,
+      state: { phase: 'waiting', outcome: null, outcomeBucket: 'pending', nativeLabel: 'waiting' } as const };
+    const calls: { id: string; input: unknown }[] = [];
+    let approved = false;
+    const controls = createPluginUiActionControlTestHost(async ({ action, input }) => {
+      if (typeof action !== 'object') throw new Error('Expected qualified review');
+      calls.push({ id: action.localId, input });
+      approved = true;
+      return { ok: true, result: projectNativeJsonValueForTransport({ kind: 'accepted', affected: { repository, run: ref, environmentIds: ['42'] } }) };
+    });
+    function RunSummaryReview() {
+      const binding = useGithubCiBindingV1(repository);
+      return <GithubRunDeploymentReview reads={binding.reads} repository={repository} run={run} />;
+    }
+    let fixture!: PluginUiTestkit;
+    await act(async () => {
+      fixture = await createPluginUiTestkit({
+        identity: { instanceId: 'approval-receipt', mountNonce: 'approval-receipt' },
+        authorPlugin: { id: GITHUB_PLUGIN_ID, version: '0.0.0' },
+        surface: defineUiSurface(() => <RunSummaryReview />),
+        surfaceContext: createSurfaceContextFixture(),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+        // Only the public host transport is replaced: the run-summary component,
+        // shared binding/read owner, eligibility hook and form all remain real.
+        handlers: { actionControl: controls.handler, watchResource: async () => ({}), executeAction: async ({ action, input }) => {
+          if (typeof action !== 'object') throw new Error('Expected qualified provider Action');
+          calls.push({ id: action.localId, input });
+          if (action.localId === GITHUB_CI_ACTION_IDS_V1.readRun) return projectNativeJsonValueForTransport({ kind: 'value', value: run });
+          if (action.localId === GITHUB_CI_ACTION_IDS_V1.listDeployments) return projectNativeJsonValueForTransport({ kind: 'value', value: {
+            rows: [...(approved ? [] : [{ id: '42', selection: { kind: 'run', run: ref }, environment: { id: '42', name: 'production' }, eligible: true }]),
+              { id: '43', selection: { kind: 'run', run: ref }, environment: { id: '43', name: 'staging' }, eligible: true }],
+            omittedRowCount: 0, projectionTruncated: false, continuation: null, incomplete: null,
+          } });
+          if (action.localId === GITHUB_CI_ACTION_IDS_V1.approveDeployment) return projectNativeJsonValueForTransport({
+            kind: 'outcome_unknown', affected: { repository, run: ref, environmentIds: ['43'] },
+          });
+          throw new Error(`Unexpected provider read: ${action.localId}`);
+        } },
+      });
+    });
+    mounted.push(fixture);
+    await fixture.findByRole('checkbox', { name: 'production', state: { checked: true } });
+    const textarea = document.querySelector('textarea');
+    if (!textarea) throw new Error('Expected the deployment comment field');
+    const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setValue.call(textarea, 'Reviewed production.');
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => { await controls.press('Approve and deploy'); });
+    expect(calls.filter(call => call.id === GITHUB_CI_ACTION_IDS_V1.approveDeployment)).toEqual([{
+      id: GITHUB_CI_ACTION_IDS_V1.approveDeployment,
+      input: { repository, runId: '93', attempt: '5', environmentIds: ['42'], comment: 'Reviewed production.' },
+    }]);
+    expect(calls.filter(call => call.id === GITHUB_CI_ACTION_IDS_V1.listDeployments)).toHaveLength(2);
+    await fixture.getByText('You approved production');
+    await fixture.getByText('“Reviewed production.”');
   });
 
   it.each(['approve', 'reject'] as const)('opens the real declared destination and sends one exact %s with a comment, never replaying an uncertain answer', async decision => {

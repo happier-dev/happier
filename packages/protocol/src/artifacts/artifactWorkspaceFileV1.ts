@@ -72,7 +72,9 @@ export function prepareArtifactWorkspaceFileV1(params: Readonly<{
     || declaredMime === ARTIFACT_HTML_BUNDLE_MIME_V1
     || (!input.mime && file.name.lastIndexOf('.') > 0 && /\.html?$/i.test(file.name)));
   const kind = input.kind ?? (acquiredBundle || inferredHtml ? 'html' : 'published.v1');
-  const allowsText = !acquiredBundle && !isPdf && artifactMimeAllowsTextV1(declaredMime);
+  const sourceMime = input.mime === undefined && kind !== 'html' ? resolveHostedWebAssetContentTypeV1(file.name) : null;
+  const imageMime = sourceMime?.startsWith('image/') ? sourceMime : undefined;
+  const allowsText = !acquiredBundle && !isPdf && artifactMimeAllowsTextV1(declaredMime ?? imageMime);
   let body: string | undefined;
   if (allowsText) {
     try {
@@ -81,7 +83,7 @@ export function prepareArtifactWorkspaceFileV1(params: Readonly<{
     } catch { /* Non-UTF8 content uses the binary body path. */ }
   }
   const mime = acquiredBundle ? ARTIFACT_HTML_BUNDLE_MIME_V1
-    : isPdf ? 'application/pdf' : input.mime ?? (kind === 'html' ? 'text/html' : body === undefined ? 'application/octet-stream' : 'text/plain');
+    : isPdf ? 'application/pdf' : input.mime ?? (kind === 'html' ? 'text/html' : imageMime ?? (body === undefined ? 'application/octet-stream' : 'text/plain'));
   const header = { title: input.title ?? file.name, kind, mime, sizeBytes: file.bytes.length };
   const source = ArtifactWorkspaceSourceV1Schema.parse({ ...(caller.rootPath !== undefined ? { rootPath: caller.rootPath }
     : { sessionId: caller.sessionId, ...(caller.runId ? { runId: caller.runId } : {}) }),

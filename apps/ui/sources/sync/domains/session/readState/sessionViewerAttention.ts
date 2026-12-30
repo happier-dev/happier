@@ -1,3 +1,5 @@
+import { isSessionHeldByPersonStop, isSessionProcessLost } from '@/sync/domains/session/control/sessionStopHold';
+import type { SessionMachineReachability } from '@/sync/domains/machines/reachability/resolveSessionMachineReachability';
 import {
     QUIET_SESSION_PERSONAL_ATTENTION_V1,
     resolveSessionPersonalAttentionV1,
@@ -23,7 +25,8 @@ import { resolveSessionListReadableSeq } from '../listing/sessionListRenderable'
 import { readSessionOwnerMetadataView } from '../readSessionOwnerMetadataView';
 import { readExternalSessionLink } from '../external/readExternalSessionLink';
 import { deriveExternalSessionAttentionHasUnread, readExternalSessionAttention } from '../external/readExternalSessionAttention';
-import { isSessionPersonallyTrackedForViewer } from './sessionViewer';
+import { isSessionPersonallyTrackedForViewer, readSessionViewerRemainingNativeRequestCount } from './sessionViewer';
+import { readSessionContentAvailability } from '../encryptedContentAvailability';
 import type { SessionListRenderableSession } from '../listing/sessionListRenderable';
 import { createSessionListPresentationSource, readSessionListRenderableOwnerMetadataView, readSessionListPresentationRuntime, readSessionListPresentationOwnerMetadata, readSessionListPresentationOwnerMetadataField,
     readSessionListPresentationPendingFlags, readSessionListPresentationPendingObservedAt,
@@ -105,7 +108,12 @@ export function withOthersMessageAttention(
 export function readSessionViewerAttentionSignature(session: Session | SessionListRenderableSession): string {
     const viewer = session.viewer;
     const once = viewer?.follow.onceDelivery;
-    return `${session.archivedAt ?? ''}|${isSessionPersonallyTrackedForViewer(session) ? 1 : 0}|${viewer?.attention.needsAttention ? 1 : 0}|${viewer?.attention.primary ?? ''}|${viewer?.attention.presentation ?? ''}|${viewer?.attention.reasons.join(',') ?? ''}|${viewer?.latestFailureSeq ?? ''}|${formatRuleReadStatesSignature(viewer?.ruleReadStates)}|${once?.event ?? ''}|${once?.wakeExit ?? ''}|${once?.requestId ?? ''}|${once?.turnId ?? ''}|${once?.agentStateVersion ?? ''}|${session.latestTurnId ?? ''}|${session.latestTurnStatus ?? ''}`;
+    const remaining = viewer?.remainingNativeRequestCountsV1;
+    const hasNativeRequests = remaining
+        ? remaining.permission + remaining.userAction + remaining.sharedActionConfirmation > 0
+        : viewer?.attention.reasons.some(isNativeRequestReason) === true;
+    const stopped = session.active === false && hasNativeRequests && isSessionHeldByPersonStop(session);
+    return `${stopped ? 1 : 0}|${session.archivedAt ?? ''}|${isSessionPersonallyTrackedForViewer(session) ? 1 : 0}|${viewer?.attention.needsAttention ? 1 : 0}|${viewer?.attention.primary ?? ''}|${viewer?.attention.presentation ?? ''}|${viewer?.attention.reasons.join(',') ?? ''}|${remaining?.permission ?? ''}|${remaining?.userAction ?? ''}|${remaining?.sharedActionConfirmation ?? ''}|${viewer?.latestFailureSeq ?? ''}|${formatRuleReadStatesSignature(viewer?.ruleReadStates)}|${once?.event ?? ''}|${once?.wakeExit ?? ''}|${once?.requestId ?? ''}|${once?.turnId ?? ''}|${once?.agentStateVersion ?? ''}|${session.latestTurnId ?? ''}|${session.latestTurnStatus ?? ''}`;
 }
 
 /** Exact accepted occurrence currently represented by the source, never ongoing tracking. */
@@ -210,8 +218,11 @@ function addRuleAttentionForViewer(session: ViewerAttentionSession, existing: Se
         latestFailureSeq: viewer.latestFailureSeq ?? null,
         hasPrimarySessionFailure: runtime.operational.reasons.includes('failed'),
         pendingBlockedCount: lifecycle.pendingBlockedCount ?? 0,
-        pendingPermissionRequestCount: runtimeInput.hasPendingPermissionRequests ? 1 : 0,
-        pendingUserActionRequestCount: runtimeInput.hasPendingUserActionRequests ? 1 : 0,
+        pendingPermissionRequestCount: viewer.remainingNativeRequestCountsV1
+            ? viewer.remainingNativeRequestCountsV1.permission + viewer.remainingNativeRequestCountsV1.sharedActionConfirmation
+            : runtimeInput.hasPendingPermissionRequests ? 1 : 0,
+        pendingUserActionRequestCount: viewer.remainingNativeRequestCountsV1?.userAction
+            ?? (runtimeInput.hasPendingUserActionRequests ? 1 : 0),
         capabilities: { canSubmitAgentInput: session.access?.capabilities.submitAgentInput === true,
             canApprovePermissions: session.access?.capabilities.approveRuntimePermissions === true },
         responsible: viewer.relevance.reasons.includes('responsible_for_me'),
@@ -281,6 +292,10 @@ function addRuleAttentionForViewer(session: ViewerAttentionSession, existing: Se
         presentation: existing.needsAttention ? existing.presentation : baseline.presentation };
 }
 
+function isNativeRequestReason(reason: SessionPersonalAttentionProjectionV1['reasons'][number]): boolean {
+    return reason === 'permission_required' || reason === 'user_action_required';
+}
+
 /** Modern viewer facts plus transient private rule interest; no persisted viewer mutation. */
 export function resolveSessionPersonalAttentionForViewer(
     session: ViewerAttentionSession,
@@ -291,6 +306,7 @@ export function resolveSessionPersonalAttentionForViewer(
     source?: SessionListPresentationSource,
     /** Transcript request states the caller already read (e.g. the Store aggregate); shared by every pending read here. */
     statesCache?: TranscriptRequestStatesCache,
+    requestMachineReachability?: SessionMachineReachability,
 ): SessionPersonalAttentionProjectionV1 {
     if (session.archivedAt != null) {
         return QUIET_SESSION_PERSONAL_ATTENTION_V1;
@@ -303,19 +319,60 @@ export function resolveSessionPersonalAttentionForViewer(
         const delivery = session.viewer.follow.onceDelivery;
         const current = delivery?.event === 'permission_required' || delivery?.event === 'user_action_required'
             ? readCurrentPersonalFollowOnceOccurrenceForViewer(session, messages, source, statesCache) : null;
-        const homeAttention = withOthersMessageAttention(session.viewer.attention, source?.lifecycle ?? session, session.archivedAt);
+        const remaining = session.viewer.remainingNativeRequestCountsV1;
+        let nativeAttention = session.viewer.attention;
+        if (remaining) {
+            const reasons = nativeAttention.reasons.filter(reason => !isNativeRequestReason(reason));
+            nativeAttention = { ...nativeAttention, reasons, needsAttention: reasons.length > 0, primary: reasons[0] ?? null,
+                presentation: nativeAttention.needsAttention ? nativeAttention.presentation
+                    : readSessionContentAvailability(session) === 'ready' ? 'full' : 'status_only' };
+            const tracked = isSessionPersonallyTrackedForViewer(session);
+            const permission = readSessionViewerRemainingNativeRequestCount(session, 'permission') ?? 0;
+            const sharedConfirmation = readSessionViewerRemainingNativeRequestCount(session, 'sharedActionConfirmation') ?? 0;
+            if (permission + sharedConfirmation > 0 && (tracked || current?.event === 'permission_required')) {
+                nativeAttention = addSessionPersonalAttentionReasonV1(nativeAttention, 'permission_required');
+            }
+            if ((readSessionViewerRemainingNativeRequestCount(session, 'userAction') ?? 0) > 0
+                && (tracked || current?.event === 'user_action_required')) {
+                nativeAttention = addSessionPersonalAttentionReasonV1(nativeAttention, 'user_action_required');
+            }
+        }
+        const homeAttention = withOthersMessageAttention(nativeAttention, source?.lifecycle ?? session, session.archivedAt);
         const attention = session.viewer.readState.state === 'tracking' && readExternalSessionUnread(session, source) === true
             ? addSessionPersonalAttentionReasonV1(homeAttention, 'unread') : homeAttention;
-        const pending = attention.reasons.includes('user_action_required') ? source ? readSessionListPresentationPendingFlags(source, messages)
-            : derivePendingRequestFlagsFromSession(session as Session, messages, statesCache) : null;
-        const reasons = pending && !pending.hasPendingUserActionRequests
-            ? attention.reasons.filter(reason => reason !== 'user_action_required') : attention.reasons;
+        const active = (source?.lifecycle.active ?? session.active) !== false;
+        // After its process was lost only the Home knows whether the Session's question is still open.
+        const processLost = !active && isSessionProcessLost(session);
+        const useLocalRequestFlags = active || (!processLost
+            && (requestMachineReachability === undefined || requestMachineReachability === 'reachable'));
+        // The Session's request projection can observe settlement before private viewer attention catches up.
+        const permissionCount = source ? source.pending.projected?.permissionCount
+            : (session as Session).pendingPermissionRequestCount;
+        const checkPermission = permissionCount === 0 && attention.reasons.includes('permission_required');
+        const pending = !remaining && useLocalRequestFlags && (checkPermission || attention.reasons.includes('user_action_required'))
+            ? source ? readSessionListPresentationPendingFlags(source, messages)
+                : derivePendingRequestFlagsFromSession(session as Session, messages, statesCache)
+            : null;
+        const permissionSettled = checkPermission && pending?.hasPendingPermissionRequests === false;
+        const userActionSettled = !remaining && (processLost
+            ? (source ? source.pending.projected?.userActionCount : (session as Session).pendingUserActionRequestCount) === 0
+            : pending?.hasPendingUserActionRequests === false);
+        const reasons = permissionSettled || userActionSettled ? attention.reasons.filter(reason =>
+            !(reason === 'permission_required' && permissionSettled)
+            && !(reason === 'user_action_required' && userActionSettled)) : attention.reasons;
         const openedAttention = reasons.length === attention.reasons.length ? attention : {
             ...attention, reasons, needsAttention: reasons.length > 0, primary: reasons[0] ?? null,
         };
-        const existing = current ? addSessionPersonalAttentionReasonV1(openedAttention, current.event === 'permission_required'
+        const existing = current && !remaining ? addSessionPersonalAttentionReasonV1(openedAttention, current.event === 'permission_required'
             ? 'permission_required' : 'user_action_required') : openedAttention;
-        return addRuleAttentionForViewer(session, existing, nowMs, messages, rulePolicies, ruleMatches, source, statesCache);
+        const projected = addRuleAttentionForViewer(session, existing, nowMs, messages, rulePolicies, ruleMatches, source, statesCache);
+        if ((source?.lifecycle.active ?? session.active) !== false || !projected.reasons.some(isNativeRequestReason)
+            || !isSessionHeldByPersonStop({
+                metadata: ownerMetadataForAttention(session, source),
+                workerQuestionHandling: source?.metadataFromRow ? source.row.workerQuestionHandling : undefined,
+            })) return projected;
+        const stoppedReasons = projected.reasons.filter(reason => !isNativeRequestReason(reason));
+        return { ...projected, reasons: stoppedReasons, needsAttention: stoppedReasons.length > 0, primary: stoppedReasons[0] ?? null };
     }
     if (!isSessionPersonallyTrackedForViewer(session)) {
         return QUIET_SESSION_PERSONAL_ATTENTION_V1;

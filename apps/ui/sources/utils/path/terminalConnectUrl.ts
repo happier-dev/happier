@@ -1,3 +1,4 @@
+import { HomeApplicationOriginV1Schema } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import { isAcceptedHappierUrlProtocol, resolveAppUrlScheme } from '@/utils/url/appScheme';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { encodeTerminalConnectLinkV4Payload, parseTerminalConnectLinkV4Parameters } from '@happier-dev/protocol/auth/terminalConnectLinkV4';
@@ -124,13 +125,8 @@ function parseTerminalConnectParameters(params: URLSearchParams): ParsedTerminal
 function normalizeServerUrl(raw: string): string | null {
     const value = String(raw ?? '').trim();
     if (!value) return null;
-    try {
-        const parsed = new URL(value);
-        if (!SAFE_SERVER_PROTOCOLS.has(parsed.protocol)) return null;
-        return parsed.toString().replace(/\/+$/, '');
-    } catch {
-        return null;
-    }
+    const parsed = HomeApplicationOriginV1Schema.safeParse(value);
+    return parsed.success ? new URL(parsed.data).toString().replace(/\/+$/, '') : null;
 }
 
 export function normalizeTerminalConnectPathname(pathname: string): string {

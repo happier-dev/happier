@@ -38,16 +38,34 @@ type Delivery = Readonly<{ headers: Record<string, string>; body: string; json: 
 
 /** The computer that can open the content, and the assistant's public address: the two network boundaries. */
 let computerOnline: boolean;
+let pendingRequests: Array<{ requestId: string; turnId: string; kind: "user_action"; tool: string; arguments: { question: string } }>;
+let readTriggeringPendingRequest: ((input: unknown) => (typeof pendingRequests)[number] | undefined) | undefined;
+let beforeMachineRead: ((sessionId: string) => Promise<void>) | undefined;
+let readMachineTranscript: ((sessionId: string, input: unknown) =>
+    Promise<Array<{ id: string; text: string; truncated: boolean }>>) | undefined;
 let deliveries: Delivery[];
 let answers: number[];
 let echo: boolean;
+let verifications: number;
+let runResult: string;
 const dispatch: ExternalActionDaemonDispatcher = async ({ actionId, envelope, principal }) => {
     // The real dispatcher signs exactly these facts and refuses any other field.
     ExternalActionServerPrincipalV1Schema.parse(principal);
     if (!computerOnline) return { kind: "unavailable" } as never;
-    const result = actionId === "session.status.get" ? { session: { title: "Release plan" }, pendingRequests: [{ id: "ask", arguments: { question: "Ship it?" } }] }
-        : actionId === "session.transcript.get" ? { items: [{ id: "m1", text: "All tests pass.", truncated: false }] }
-            : { run: { state: "cancelled" }, result: "Stopped early" };
+    if (actionId === "session.status.get" && envelope.target?.kind === "session") {
+        await beforeMachineRead?.(envelope.target.sessionId);
+    }
+    const triggeringPendingRequest = actionId === "session.status.get" && "input" in envelope
+        ? readTriggeringPendingRequest?.(envelope.input)
+        : undefined;
+    const result = actionId === "session.status.get" ? { session: { title: "Release plan" }, pendingRequests,
+        ...(triggeringPendingRequest ? { triggeringPendingRequest } : {}) }
+        : actionId === "session.transcript.get" ? {
+            items: readMachineTranscript && envelope.target?.kind === "session" && "input" in envelope
+                ? await readMachineTranscript(envelope.target.sessionId, envelope.input)
+                : [{ id: "m1", text: "All tests pass.", truncated: false }],
+        }
+            : { run: { state: "cancelled" }, result: runResult };
     return { kind: "response", prepared: prepareExternalActionResponseEnvelopeV1({
         v: 1, actionId, requestId: envelope.requestId, execution: { ok: true, result },
     }) };
@@ -55,7 +73,10 @@ const dispatch: ExternalActionDaemonDispatcher = async ({ actionId, envelope, pr
 const receiver: typeof fetch = async (_url, init) => {
     const body = String(init?.body);
     const json = JSON.parse(body);
-    if (json.type === "verification") return Response.json({ challenge: echo ? json.challenge : "other" });
+    if (json.type === "verification") {
+        verifications += 1;
+        return Response.json({ challenge: echo ? json.challenge : "other" });
+    }
     deliveries.push({ headers: init?.headers as Record<string, string>, body, json });
     return new Response(null, { status: answers.shift() ?? 200 });
 };
@@ -75,9 +96,21 @@ let app: ReturnType<typeof createApp>;
 let owner: Awaited<ReturnType<typeof connect>>;
 beforeEach(async () => {
     computerOnline = true;
+    runResult = "Stopped early";
+    beforeMachineRead = undefined;
+    readMachineTranscript = undefined;
+    readTriggeringPendingRequest = input => {
+        if (typeof input !== "object" || input === null || !("pendingRequest" in input)) return undefined;
+        const selector = input.pendingRequest;
+        return typeof selector === "object" && selector !== null && "requestId" in selector && "turnId" in selector
+            ? pendingRequests.find(request => request.requestId === selector.requestId && request.turnId === selector.turnId)
+            : undefined;
+    };
+    pendingRequests = [{ requestId: "ask", turnId: "t1", kind: "user_action", tool: "question", arguments: { question: "Ship it?" } }];
     deliveries = [];
     answers = [];
     echo = true;
+    verifications = 0;
     app = createApp();
     owner = await connect();
 });
@@ -103,12 +136,58 @@ async function connect() {
 async function createSession(accountId: string) {
     const { id } = await db.session.create({ data: { accountId, tag: randomUUID(), metadata: "{}", encryptionMode: "plain", active: true } });
     let observedAt = Date.now();
-    const turn = async (action: string, turnId: string) => expect(await applySessionTurnMutation({ actorUserId: accountId, authentication,
-        mutation: { v: 1, sessionId: id, turnId, action, mutationId: randomUUID(), observedAt: observedAt++ } })).toMatchObject({ ok: true });
-    return { id, turn, ask: async (turnId: string) => expect(await updateSessionAgentState({ actorUserId: accountId, sessionId: id,
-        expectedVersion: 0, agentStateCiphertext: "{}", pendingUserActionRequestCount: 1,
-        userActionRequiredOccurrences: [{ requestId: "ask", sourceTurnId: turnId, requestKind: "user_action", occurredAt: Date.now() }],
+    const turn = async (action: string, turnId: string, finalAssistantMessageSeq?: number | null) => expect(await applySessionTurnMutation({
+        actorUserId: accountId, authentication, mutation: {
+            v: 1, sessionId: id, turnId, action, mutationId: randomUUID(), observedAt: observedAt++,
+            ...(finalAssistantMessageSeq === undefined ? {} : {
+                transcriptAnchors: {
+                    finalAssistantMessageSeq,
+                    ...(finalAssistantMessageSeq === null ? {} : {
+                        startSeqInclusive: finalAssistantMessageSeq, endSeqInclusive: finalAssistantMessageSeq,
+                    }),
+                },
+            }),
+        },
+    })).toMatchObject({ ok: true });
+    const answer = async (seq: number, text: string) => {
+        const { id: messageId } = await db.sessionMessage.create({
+            data: { sessionId: id, seq, messageRole: "agent", content: { t: "plain", v: { role: "agent", content: text } } },
+        });
+        return { id: messageId, text, truncated: false };
+    };
+    let agentStateVersion = 0;
+    return { id, turn, answer, ask: async (turnId: string, occurrence: object = {}) => expect(await updateSessionAgentState({ actorUserId: accountId, sessionId: id,
+        expectedVersion: agentStateVersion, agentStateCiphertext: JSON.stringify({ write: agentStateVersion++ }), pendingUserActionRequestCount: 1,
+        userActionRequiredOccurrences: [{ requestId: "ask", sourceTurnId: turnId, requestKind: "user_action", occurredAt: Date.now(), ...occurrence }],
     })).toMatchObject({ ok: true }) };
+}
+
+async function openStream(address: string, sessionId?: string, name = "session.finished") {
+    const { headers, payload } = remoteMcpTestRequest({ method: "POST", url: "/mcp", headers: { authorization: `Bearer ${owner.token}` },
+        payload: { jsonrpc: "2.0", id: 7, method: "events/stream", params: { name, ...(sessionId ? { arguments: { sessionId } } : {}) } } });
+    const closing = new AbortController();
+    const response = await fetch(`${address}/mcp`, { method: "POST", signal: closing.signal,
+        headers: { ...headers as Record<string, string>, "content-type": "application/json" }, body: JSON.stringify(payload) });
+    const messages: Record<string, any>[] = [];
+    let ended = false;
+    const reading = (async () => {
+        let pending = "";
+        for await (const chunk of response.body!.pipeThrough(new TextDecoderStream())) {
+            pending += chunk;
+            const lines = pending.split("\n");
+            pending = lines.pop()!;
+            messages.push(...lines.filter(line => line.startsWith("data: ")).map(line => JSON.parse(line.slice(6))));
+        }
+        ended = true;
+    })().catch(() => undefined);
+    return {
+        messages,
+        get ended() { return ended; },
+        async close() {
+            closing.abort();
+            await reading;
+        },
+    };
 }
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 200));
@@ -150,13 +229,179 @@ describe("events a connected assistant subscribes to", () => {
         verifier.update(Buffer.from(body));
         expect(verifier.verify(headers["webhook-signature"])).toBe(true);
 
-        await session.turn("complete", "t1");
+        await session.answer(1, "All tests pass.");
+        await session.turn("complete", "t1", 1);
         await session.turn("begin", "t2");
         await session.turn("cancel", "t2");
         await vi.waitFor(() => expect(deliveries).toHaveLength(3));
         expect(Object.keys(deliveries[1]!.json.data).slice(-2)).toEqual(["answer", "status"]);
         expect(deliveries.slice(1).map(({ json }) => [json.name, json.data.turnId, json.data.outcome]))
             .toEqual([["session.finished", "t1", "completed"], ["session.finished", "t2", "stopped"]]);
+    });
+
+    it.each(["answered", "unanswered"] as const)("sends only the %s finished turn's answer after a later turn answers", async (earlier) => {
+        const session = await createSession(owner.accountId);
+        const address = await app.listen({ port: 0, host: "127.0.0.1" });
+        const stream = await openStream(address, session.id);
+        const laterAnswerReady = Promise.withResolvers<void>();
+        const transcript: Array<{ id: string; text: string; truncated: boolean }> = [];
+        readMachineTranscript = async (_sessionId, input) => {
+            await laterAnswerReady.promise;
+            if (typeof input === "object" && input !== null && "messageId" in input) {
+                return transcript.filter(message => message.id === input.messageId);
+            }
+            return transcript.slice(-1);
+        };
+        try {
+            expect((await owner.subscribe("session.finished", { sessionId: session.id })).error).toBeUndefined();
+            await session.turn("begin", "earlier");
+            const earlierAnswer = earlier === "answered" ? await session.answer(1, "Answer from the earlier turn") : undefined;
+            if (earlierAnswer) transcript.push(earlierAnswer);
+            await session.turn("complete", "earlier", earlierAnswer ? 1 : null);
+            await session.turn("begin", "later");
+            const laterAnswer = await session.answer(2, "Answer from the later turn");
+            transcript.push(laterAnswer);
+            laterAnswerReady.resolve();
+            await session.turn("complete", "later", 2);
+
+            await vi.waitFor(() => {
+                expect(deliveries).toHaveLength(2);
+                expect(stream.messages).toHaveLength(3);
+            });
+            for (const events of [deliveries.map(({ json }) => json), stream.messages.slice(1).map(message => message.params)]) {
+                const earlierEvent = events.find(event => event.data.turnId === "earlier");
+                const laterEvent = events.find(event => event.data.turnId === "later");
+                expect(earlierEvent).toBeDefined();
+                if (earlierAnswer) expect(earlierEvent.data.answer).toEqual(earlierAnswer);
+                else expect(earlierEvent.data).not.toHaveProperty("answer");
+                expect(laterEvent?.data.answer).toEqual(laterAnswer);
+            }
+        } finally {
+            laterAnswerReady.resolve();
+            await stream.close();
+        }
+    });
+
+    it("tells of the next question under a reused request ID once, and which question an answer belongs to", async () => {
+        const session = await createSession(owner.accountId);
+        await owner.subscribe("session.needs_you");
+        const stream = await openStream(await app.listen({ port: 0, host: "127.0.0.1" }), session.id, "session.needs_you");
+        const question = { followEvent: { kind: "needs_you", type: "decision", mode: "wait", handling: "person" } };
+        try {
+            await session.turn("begin", "t1");
+            await session.ask("t1", { ...question, occurredAt: 100 });
+            await vi.waitFor(() => expect(deliveries).toHaveLength(1));
+            await session.ask("t1", { ...question, occurredAt: 200 });
+            // Both reach Home once more, the first one late.
+            await session.ask("t1", { ...question, occurredAt: 200 });
+            await session.ask("t1", { ...question, occurredAt: 100 });
+            await session.ask("t1", { requestId: "plan", planProposed: true, occurredAt: 300, followEvent: { kind: "needs_you", type: "decision" } });
+            const pushed = () => stream.messages.filter(({ method }) => method === "notifications/events/event").map(({ params }) => params);
+            await vi.waitFor(() => { expect(deliveries.length).toBeGreaterThanOrEqual(3); expect(pushed().length).toBeGreaterThanOrEqual(3); });
+            await settle();
+            for (const events of [deliveries.map(({ json }) => json), pushed()]) {
+                expect(events.map(({ data }) => [data.requestId, data.requestCreatedAt]).sort())
+                    .toEqual([["ask", 100], ["ask", 200], ["plan", undefined]]);
+                expect(new Set(events.map(({ eventId }) => eventId)).size).toBe(3);
+                expect(events.some(({ data }) => "askedAt" in data)).toBe(false);
+            }
+        } finally {
+            await stream.close();
+        }
+    });
+
+    it.each(["wait", undefined] as const)("keeps a replacement question out of the original notice in mode %s", async (mode) => {
+        const session = await createSession(owner.accountId);
+        await owner.subscribe("session.needs_you", { sessionId: session.id });
+        const stream = await openStream(await app.listen({ port: 0, host: "127.0.0.1" }), session.id, "session.needs_you");
+        const bothStarted = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        let reads = 0;
+        beforeMachineRead = async () => {
+            if (++reads === 2) bothStarted.resolve();
+            await release.promise;
+        };
+        const replacement = { ...pendingRequests[0]!, arguments: { question: "Second only?" } };
+        readTriggeringPendingRequest = input => {
+            // Expected status from a computer which only has the replacement open.
+            return JSON.stringify(input) === JSON.stringify({
+                sessionId: session.id, pendingRequest: { requestId: "ask", turnId: "t1", requestCreatedAt: 200 },
+            }) ? replacement : undefined;
+        };
+        const notice = { followEvent: { kind: "needs_you", type: "decision", mode, handling: "person" } };
+        try {
+            await session.turn("begin", "t1");
+            await session.ask("t1", { ...notice, occurredAt: 100 });
+            await bothStarted.promise;
+            pendingRequests = [replacement];
+            await session.ask("t1", { ...notice, occurredAt: 200 });
+            release.resolve();
+
+            const pushed = () => stream.messages.filter(({ method }) => method === "notifications/events/event").map(({ params }) => params);
+            await vi.waitFor(() => {
+                expect(deliveries).toHaveLength(2);
+                expect(pushed()).toHaveLength(2);
+            });
+            for (const events of [deliveries.map(({ json }) => json), pushed()]) {
+                expect(new Set(events.map(event => event.eventId)).size).toBe(2);
+                for (const [index, time] of [100, 200].entries()) {
+                    const { data } = events[index]!;
+                    expect.soft(data.requestCreatedAt).toBe(mode === "wait" ? time : undefined);
+                    expect.soft(data).not.toHaveProperty("askedAt");
+                    expect.soft(data.status.pendingRequests).toEqual(time === 100 ? [] : [replacement]);
+                }
+            }
+        } finally {
+            release.resolve();
+            await stream.close();
+        }
+    });
+
+    it("keeps a large Run result on an open stream and preserves the Run summary in a signed call", async () => {
+        await db.machine.create({ data: {
+            id: randomUUID(), accountId: owner.accountId, installationId: randomUUID(), metadata: "opaque", active: true,
+            lastActiveAt: new Date(), operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
+        } });
+        const createRun = () => db.automationRun.create({ data: {
+            accountId: owner.accountId, originKind: "direct", causeKind: null, state: "queued",
+            scheduledAt: new Date(), dueAt: new Date(), workflowCustodyState: "pending", workflowAcceptedSnapshotEnvelope: "{}",
+        } });
+        const run = await createRun();
+        await owner.subscribe("run.finished");
+        const stream = await openStream(await app.listen({ port: 0, host: "127.0.0.1" }), undefined, "run.finished");
+        try {
+            runResult = "x".repeat(262_144);
+            await cancelWorkflowRun({ accountId: owner.accountId, runId: run.id, expectedRevision: 0 });
+            await vi.waitFor(() => {
+                expect(deliveries).toHaveLength(1);
+                expect(stream.messages.find(message => message.params?.data?.runId === run.id)).toBeDefined();
+            });
+            const streamed = stream.messages.find(message => message.params?.data?.runId === run.id);
+            expect.soft(streamed?.params?.data).toMatchObject({ runId: run.id, run: { state: "cancelled" }, result: runResult });
+            expect.soft(deliveries[0]!.json.data).toMatchObject({
+                runId: run.id, run: { state: "cancelled" }, contentTruncated: true, url: expect.stringContaining(run.id),
+            });
+            const { body, headers, json } = deliveries[0]!;
+            expect(json.data).not.toHaveProperty("result");
+            expect(Buffer.byteLength(body)).toBeLessThanOrEqual(262_144);
+            const verifier = createStandardWebhooksHmacVerifierV1({ secret, request: { headers, now: new Date() },
+                idHeader: "webhook-id", timestampHeader: "webhook-timestamp" });
+            verifier.update(Buffer.from(body));
+            expect(verifier.verify(headers["webhook-signature"])).toBe(true);
+
+            runResult = "Stopped early";
+            const smallRun = await createRun();
+            await cancelWorkflowRun({ accountId: owner.accountId, runId: smallRun.id, expectedRevision: 0 });
+            await vi.waitFor(() => {
+                expect(deliveries).toHaveLength(2);
+                expect(stream.messages.find(message => message.params?.data?.runId === smallRun.id)?.params?.data)
+                    .toMatchObject({ result: runResult });
+            });
+            expect(deliveries[1]!.json.data).toMatchObject({ runId: smallRun.id, result: runResult });
+            expect(deliveries[1]!.json.data).not.toHaveProperty("contentTruncated");
+        } finally {
+            await stream.close();
+        }
     });
 
     it("still tells that a Run ended when no computer can open it, and again when the first attempt fails", async () => {
@@ -175,6 +420,49 @@ describe("events a connected assistant subscribes to", () => {
         expect(deliveries[1]!.body).toBe(deliveries[0]!.body);
         expect(deliveries[1]!.headers["webhook-id"]).toBe(deliveries[0]!.headers["webhook-id"]);
         expect(deliveries[0]!.json.data).toEqual({ runId: run.id, outcome: "cancelled", url: expect.stringContaining(`/workflows/runs/${run.id}`) });
+    });
+
+    it.each(["lapse", "renew", "replace"] as const)("settles a delayed webhook retry after %s", async (subscription) => {
+        const session = await createSession(owner.accountId);
+        const subscribe = () => owner.call("events/subscribe", {
+            name: "session.finished",
+            delivery: { mode: "webhook", url: WEBHOOK_URL, secret },
+            ttlMs: 60_000,
+        });
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        const start = Date.now();
+        const { result } = await subscribe();
+        expect(Date.parse(result.refreshBefore)).toBe(start + 60_000);
+
+        const occurrence = { name: "session.finished", accountId: owner.accountId, sessionId: session.id,
+            turnId: "t1", occurredAt: start, outcome: "completed" } as const;
+        answers = [503, 503, 200];
+        eventRouter.receiveMcpEventNotice(occurrence);
+        await vi.waitFor(() => expect(deliveries).toHaveLength(1));
+
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(deliveries).toHaveLength(2);
+        if (subscription === "renew") {
+            await vi.advanceTimersByTimeAsync(start + 50_000 - Date.now());
+            expect((await subscribe()).result.id).toBe(result.id);
+            expect(verifications).toBe(1);
+            await vi.advanceTimersByTimeAsync(21_000);
+            expect(deliveries).toHaveLength(3);
+            expect(deliveries[2]!.headers["webhook-id"]).toBe(deliveries[0]!.headers["webhook-id"]);
+        } else if (subscription === "replace") {
+            await vi.advanceTimersByTimeAsync(start + 65_000 - Date.now());
+            expect((await subscribe()).result.id).toBe(result.id);
+            const firstMessageId = deliveries[0]!.headers["webhook-id"];
+            eventRouter.receiveMcpEventNotice(occurrence);
+            await vi.waitFor(() => expect(deliveries).toHaveLength(3));
+            expect(deliveries[2]!.headers["webhook-id"]).not.toBe(firstMessageId);
+            expect(verifications).toBe(2);
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(deliveries).toHaveLength(3);
+        } else {
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(deliveries).toHaveLength(2);
+        }
     });
 
     it("asks nobody for the content of an event when the person set that read to ask first", async () => {
@@ -226,27 +514,45 @@ describe("events a connected assistant subscribes to", () => {
         expect(deliveries.slice(1).map(({ json }) => json)).toEqual([{ type: "terminated", error: { code: -32024, message: expect.any(String) } }]);
     });
 
+    it.each(["ready", "failed"] as const)("keeps push order when the first content read is slow and then %s", async (readResult) => {
+        const first = await createSession(owner.accountId);
+        const second = await createSession(owner.accountId);
+        const entered = Promise.withResolvers<void>();
+        const held = Promise.withResolvers<void>();
+        beforeMachineRead = async (sessionId) => {
+            if (sessionId !== first.id) return;
+            entered.resolve();
+            await held.promise;
+            if (readResult === "failed") throw new Error("Machine read failed");
+        };
+        const address = await app.listen({ port: 0, host: "127.0.0.1" });
+        const all = await openStream(address);
+        const independent = await openStream(address, second.id);
+        const eventSessions = (stream: typeof all) => stream.messages
+            .filter(message => message.method === "notifications/events/event")
+            .map(message => message.params.data.sessionId);
+        try {
+            await first.turn("begin", "t1");
+            await first.turn("complete", "t1");
+            await entered.promise;
+            await second.turn("begin", "t2");
+            await second.turn("complete", "t2");
+            await vi.waitFor(() => expect(eventSessions(independent)).toEqual([second.id]));
+            held.resolve();
+            await vi.waitFor(() => expect(eventSessions(all)).toHaveLength(2));
+            expect(eventSessions(all)).toEqual([first.id, second.id]);
+        } finally {
+            held.resolve();
+            await Promise.all([all.close(), independent.close()]);
+        }
+    });
+
     it("pushes events while open and ends an idle stream when its connection is removed", async () => {
         const other = await connect();
         const session = await createSession(owner.accountId);
         const address = await app.listen({ port: 0, host: "127.0.0.1" });
-        const { headers, payload } = remoteMcpTestRequest({ method: "POST", url: "/mcp", headers: { authorization: `Bearer ${owner.token}` },
-            payload: { jsonrpc: "2.0", id: 7, method: "events/stream", params: { name: "session.finished", arguments: { sessionId: session.id } } } });
-        const closing = new AbortController();
-        const response = await fetch(`${address}/mcp`, { method: "POST", signal: closing.signal,
-            headers: { ...headers as Record<string, string>, "content-type": "application/json" }, body: JSON.stringify(payload) });
-        const messages: Record<string, any>[] = [];
-        let ended = false;
-        const reading = (async () => {
-            let pending = "";
-            for await (const chunk of response.body!.pipeThrough(new TextDecoderStream())) {
-                pending += chunk;
-                const lines = pending.split("\n");
-                pending = lines.pop()!;
-                messages.push(...lines.filter(line => line.startsWith("data: ")).map(line => JSON.parse(line.slice(6))));
-            }
-            ended = true;
-        })().catch(() => undefined);
+        const stream = await openStream(address, session.id);
+        const { messages } = stream;
         try {
             await vi.waitFor(() => expect(messages).toHaveLength(1));
             const revoke = async (target: typeof owner) => {
@@ -261,7 +567,8 @@ describe("events a connected assistant subscribes to", () => {
             };
             await revoke(other);
             await session.turn("begin", "t1");
-            await session.turn("complete", "t1");
+            await session.answer(1, "All tests pass.");
+            await session.turn("complete", "t1", 1);
             await vi.waitFor(() => expect(messages).toHaveLength(2));
             const _meta = { [MCP_SUBSCRIPTION_ID_META_KEY]: 7 };
             expect(messages).toMatchObject([
@@ -269,14 +576,13 @@ describe("events a connected assistant subscribes to", () => {
                 { method: "notifications/events/event", params: { name: "session.finished", _meta, data: { sessionId: session.id, answer: { text: "All tests pass." } } } },
             ]);
             await revoke(owner);
-            await vi.waitFor(() => expect(ended).toBe(true));
+            await vi.waitFor(() => expect(stream.ended).toBe(true));
             expect(messages.slice(2)).toMatchObject([
                 { method: "notifications/events/terminated", params: { error: { code: -32024 }, _meta } },
                 { id: 7, result: { resultType: "complete", _meta } },
             ]);
         } finally {
-            closing.abort();
-            await reading;
+            await stream.close();
         }
     });
 });

@@ -13,7 +13,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useMachineResourcesPolicy } from '@/sync/domains/machines/resources/useMachineResourcesPolicy';
 import { useMachineStorageCleanup } from '@/sync/domains/machines/storage/useMachineStorageCleanup';
-import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { StorageTrashEmptyButton } from './StorageTrashEmptyButton';
 
 import { StorageBreakdownRow, StorageBreakdownTrailingText } from '@/components/storage/StorageBreakdownRow';
 import { t } from '@/text';
@@ -150,8 +150,7 @@ function TrashEmptyNow(props: Readonly<{ serverId: string; machineId: string; fa
     const cleanup = useMachineStorageCleanup({ machineId: props.machineId, serverId: props.serverId });
     if (!cleanup.enabled) return <>{props.fallback}</>;
     return (
-        <TextLinkButton testID="machine-storage-category-trash-empty" tone="strong" label={t('machineStorage.pile.emptyNow')}
-            onPress={() => cleanup.empty({})} />
+        <StorageTrashEmptyButton testID="machine-storage-category-trash-empty" onEmpty={() => cleanup.empty({})} />
     );
 }
 

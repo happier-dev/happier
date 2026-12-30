@@ -22,14 +22,58 @@ import { kiloProviderModelControls } from '../providerBinding/models.js';
 import { openKiloCloudSession } from './cloud.js';
 import { readKiloCloudRepository } from './cloudRepository.js';
 import { readKiloCloudTaskId } from './cloudCli.js';
-import { prepareKiloConnectedAccount } from './connectedAccounts.js';
+import { prepareKiloConnectedAccount, type KiloConnectedAccountLaunch } from './connectedAccounts.js';
 import { describeOpenedKiloTranscriptSource } from '../externalSessions/source.js';
 export { kiloExternalSessionsContribution } from '../externalSessions/contribution.js';
 
 const KILO_CONFIG_CONTENT_ENV = 'KILO_CONFIG_CONTENT';
+const DEFAULT_KILO_MODE = 'code';
 
-/** Kilo reads the rules of its default Agent `code` after the shared ones, so the rules of this launch stand there too. */
-function composeKiloConfigContent(generated: string | undefined, permissions: string | undefined): string {
+function projectKiloModePermission(
+  mode: string,
+  permission: Readonly<Record<string, unknown>>,
+  intent: AgentSessionConfigurationSnapshot['permissionIntent']['value'],
+) {
+  const action = (name: string) => permission[name] ?? permission['*'];
+  switch (mode) {
+    case DEFAULT_KILO_MODE:
+      return permission;
+    case 'debug':
+      return { ...permission, plan_exit: 'deny', repo_clone: 'deny', repo_overview: 'deny' };
+    case 'orchestrator': {
+      // Kilo 7.11.3 loads the launch catch-all after Orchestrator's deny. Restore the native
+      // ceiling, with the launch decision for each tool Orchestrator permits.
+      const tools = ['read', 'grep', 'glob', 'list', 'question', 'skill', 'suggest',
+        'task', 'todoread', 'todowrite', 'webfetch', 'websearch', 'board_read', 'board_post'];
+      return { '*': 'deny', ...Object.fromEntries(tools.map(name => [name, action(name) ?? 'deny'])) };
+    }
+    case AGENT_DEFINITION.sessionModeDescriptor.planModeId:
+    case 'ask': {
+      // Kilo reapplies native read-only shell and Plan file rules after the global policy.
+      // A mode-level ask would reopen forbidden shell commands, and Plan ignores edit asks.
+      // Default's ordinary shell ask leaves native shell patterns in charge. A restrictive
+      // catch-all can also have a scoped shell ask, which must keep its launch denial here.
+      const nativeShell = normalizeAcpPermissionIntent(intent) === 'default'
+        && permission['*'] === 'ask' && action('bash') === 'ask';
+      const reads = ['read', 'grep', 'glob', 'list', 'question'];
+      return {
+        ...(permission['*'] === 'deny' ? Object.fromEntries(reads.map(name => [name, action(name)])) : {}),
+        ...(action('bash') !== 'allow' && !nativeShell ? { bash: 'deny' } : {}),
+        ...(mode === AGENT_DEFINITION.sessionModeDescriptor.planModeId && action('edit') !== 'allow' ? { edit: 'deny' } : {}),
+      };
+    }
+    default:
+      return undefined;
+  }
+}
+
+/** Kilo reads Agent rules after the shared ones. Repeat launch permissions without widening native mode restrictions. */
+function composeKiloConfigContent(
+  generated: string | undefined,
+  permissions: string | undefined,
+  configuration: Pick<AgentSessionConfigurationSnapshot, 'mode' | 'permissionIntent'>,
+) {
+  const mode = configuration.mode.value ?? DEFAULT_KILO_MODE;
   const config: Readonly<{ experimental?: Readonly<{ primary_tools?: readonly string[] }> }> =
     generated ? JSON.parse(generated) : {};
   const permission: Readonly<Record<string, unknown>> | undefined = permissions ? JSON.parse(permissions) : undefined;
@@ -38,7 +82,8 @@ function composeKiloConfigContent(generated: string | undefined, permissions: st
   const primaryTools = Object.entries(permission ?? {})
     .filter(([name, action]) => name !== '*' && action === 'ask')
     .map(([name]) => name);
-  return JSON.stringify({
+  const modePermission = permission && projectKiloModePermission(mode, permission, configuration.permissionIntent.value);
+  const content = JSON.stringify({
     ...OPEN_CODE_STYLE_CONTINUE_AFTER_REJECT_CONFIG,
     ...config,
     ...(primaryTools.length ? {
@@ -48,16 +93,26 @@ function composeKiloConfigContent(generated: string | undefined, permissions: st
         primary_tools: [...new Set([...(config.experimental?.primary_tools ?? []), ...primaryTools])],
       },
     } : {}),
-    ...(permission ? { agent: { code: { permission } } } : {}),
+    ...(permission ? {
+      agent: {
+        [DEFAULT_KILO_MODE]: { permission },
+        ...(mode !== DEFAULT_KILO_MODE && modePermission ? { [mode]: { permission: modePermission } } : {}),
+      },
+    } : {}),
   });
+  return { content, hasModePermission: modePermission !== undefined };
 }
 
 async function createKiloAcpOptions(
-  request: Pick<AgentSessionOpenRequest, 'launchEnvironment' | 'mcpServers' | 'mcpToolPolicy' | 'providerBinding' | 'connectedAccounts'> & Readonly<{
+  request: KiloConnectedAccountLaunch & Pick<AgentSessionOpenRequest, 'mcpServers' | 'mcpToolPolicy'> & Readonly<{
     configuration?: AgentSessionConfigurationSnapshot;
   }>,
   services: AgentRuntimeContext['services'],
-): Promise<Readonly<{ options: AgentAcpRuntimeOptions; launchEnvironment: AgentSessionOpenRequest['launchEnvironment'] }>> {
+): Promise<Readonly<{
+  options: AgentAcpRuntimeOptions;
+  launchEnvironment: AgentSessionOpenRequest['launchEnvironment'];
+  hasModePermission: boolean;
+}>> {
   if (!request.configuration) throw new Error('Kilo requires the host-projected Agent session configuration');
   const account = await prepareKiloConnectedAccount({ ...request, modelId: request.configuration.model.value });
   const models = account.models ?? kiloProviderModelControls(request);
@@ -72,12 +127,17 @@ async function createKiloAcpOptions(
   const launchContent = launchEnvironment?.values[KILO_CONFIG_CONTENT_ENV];
   // A person's own content stays as it is.
   const isOwnContent = launchContent !== undefined && !account.launchEnvironment && !request.providerBinding;
-  const config: Readonly<Record<string, string>> = isOwnContent ? {} : { [KILO_CONFIG_CONTENT_ENV]: composeKiloConfigContent(
-    launchContent ?? account.env[KILO_CONFIG_CONTENT_ENV], policyEnv[KILO_PERMISSION_ENV]) };
+  const composed = isOwnContent ? undefined : composeKiloConfigContent(
+    launchContent ?? account.env[KILO_CONFIG_CONTENT_ENV],
+    policyEnv[KILO_PERMISSION_ENV],
+    request.configuration,
+  );
+  const config: Readonly<Record<string, string>> = composed ? { [KILO_CONFIG_CONTENT_ENV]: composed.content } : {};
   // The launch environment wins over the transport's, so what it already names is replaced there.
   const replaced = Object.fromEntries(Object.entries({ ...policyEnv, ...config })
     .filter(([name]) => [KILO_PERMISSION_ENV, KILO_CONFIG_CONTENT_ENV].includes(name) && launchEnvironment?.values[name] !== undefined));
-  return { launchEnvironment: launchEnvironment && { ...launchEnvironment, values: { ...launchEnvironment.values, ...replaced } }, options: {
+  return { hasModePermission: composed?.hasModePermission ?? false,
+    launchEnvironment: launchEnvironment && { ...launchEnvironment, values: { ...launchEnvironment.values, ...replaced } }, options: {
     ...(launchContent === undefined ? { hostPolicyEnvKeys: [KILO_CONFIG_CONTENT_ENV] } : {}),
     transport: {
       kind: 'stdio',
@@ -103,9 +163,10 @@ function verifiesKiloLaunchPermission(
 ): boolean {
   const environment = prepared.launchEnvironment;
   const isPermissionKey = (key: string) => key.toUpperCase() === KILO_PERMISSION_ENV;
-  if (Object.keys(environment?.values ?? {}).some(isPermissionKey)
-    || (environment?.unset ?? []).some(isPermissionKey)
-    || request.configuration?.mode.value != null) return false;
+  const isConfigKey = (key: string) => key.toUpperCase() === KILO_CONFIG_CONTENT_ENV;
+  if (!prepared.hasModePermission
+    || Object.keys(environment?.values ?? {}).some(key => isPermissionKey(key) || (isConfigKey(key) && key !== KILO_CONFIG_CONTENT_ENV))
+    || (environment?.unset ?? []).some(key => isPermissionKey(key) || isConfigKey(key))) return false;
 
   const transport = prepared.options.transport;
   const launchPolicy = transport.kind === 'stdio' ? transport.env?.[KILO_PERMISSION_ENV] : undefined;

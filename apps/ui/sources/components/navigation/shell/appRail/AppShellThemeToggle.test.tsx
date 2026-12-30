@@ -14,8 +14,9 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { installNavigationShellCommonModuleMocks } from '../navigationShellTestHelpers';
 
 const routeParams = vi.hoisted(() => ({ setting: undefined as string | undefined }));
+const pageColour = vi.hoisted(() => ({ translucent: false }));
 const osLinking = vi.hoisted(() => ({ openSettings: vi.fn(async () => {}), sendIntent: vi.fn(async (_action: string) => {}) }));
-const osFeedback = vi.hoisted(() => ({ alertAsync: vi.fn(async (_title: string, _message: string) => {}), desktop: false }));
+const osFeedback = vi.hoisted(() => ({ alertAsync: vi.fn(async (_title: string, _message: string) => {}), desktop: false, hostKind: 'tauri' as 'tauri' | 'electron', platform: 'macos' as 'macos' | 'linux' }));
 
 installDisconnectedServerSocketBoundary();
 vi.mock('socket.io-client', async importOriginal =>
@@ -32,6 +33,12 @@ installNavigationShellCommonModuleMocks({
         const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
         return createExpoRouterMock({ params: () => routeParams }).module;
     },
+    unistyles: async () => {
+        const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
+        const opaque = await createUnistylesMock();
+        const translucent = await createUnistylesMock({ theme: { colors: { surface: { base: 'rgba(255, 255, 255, 0.5)' } } } });
+        return { ...opaque, useUnistyles: () => (pageColour.translucent ? translucent : opaque).useUnistyles() };
+    },
     reactNative: async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
         return createReactNativeWebMock({ Appearance: { getColorScheme: () => 'light' }, Linking: osLinking });
@@ -42,6 +49,8 @@ installNavigationShellCommonModuleMocks({
 vi.mock('@/utils/platform/desktopHost', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/utils/platform/desktopHost')>(),
     isDesktopHost: () => osFeedback.desktop,
+    desktopHostKind: () => osFeedback.desktop ? osFeedback.hostKind : null,
+    desktopHostPlatform: () => osFeedback.platform,
     invokeDesktopHost: async () => false,
 }));
 
@@ -64,10 +73,13 @@ let previousState: ReturnType<typeof storage.getState>;
 let home: Awaited<ReturnType<typeof serveActionHomes>> | undefined;
 beforeEach(async () => {
     routeParams.setting = undefined;
+    pageColour.translucent = false;
     osLinking.openSettings.mockClear();
     osLinking.sendIntent.mockClear();
     osFeedback.alertAsync.mockClear();
     osFeedback.desktop = false;
+    osFeedback.hostKind = 'tauri';
+    osFeedback.platform = 'macos';
     await loadSyncSingletonForTests();
     previousState = storage.getState();
     home = await serveActionHomes({
@@ -169,6 +181,25 @@ describe('AppShellThemeToggle', () => {
             }
         });
         expect(screen.findAllByType(GlyphSurface)).toHaveLength(4);
+    });
+
+    it.each([
+        { page: 'opaque', desktopWindow: false, perTile: 1 },
+        { page: 'opaque', desktopWindow: true, perTile: 1 },
+        // A see-through page shows the backdrop behind itself and behind its floating bar.
+        { page: 'translucent', desktopWindow: false, perTile: 2 },
+        { page: 'translucent', desktopWindow: true, perTile: 1 },
+    ])('draws no backdrop behind the one a Glass preset draws itself ($page page, desktop: $desktopWindow)', async ({ page, desktopWindow, perTile }) => {
+        pageColour.translucent = page === 'translucent';
+        const { GlassAppearanceControls, GlassPresetPreview } = await import('@/components/settings/appearance/GlassAppearanceControls');
+        const { AtmospherePreview } = await import('@/components/atmosphere/look/AtmospherePreview');
+        const { GlassRuntimeEnvironmentProvider } = await import('@/components/ui/glass/glassRuntimeEnvironment');
+        const screen = await renderScreen(<GlassRuntimeEnvironmentProvider value={{ desktopWindow }}>
+            <GlassAppearanceControls presentation="tiles" />
+        </GlassRuntimeEnvironmentProvider>);
+        const tiles = screen.findAllByType(GlassPresetPreview);
+        expect(tiles).toHaveLength(4);
+        expect(screen.findAllByType(AtmospherePreview)).toHaveLength(tiles.length * perTile);
     });
 
     it('describes a Custom browser material without claiming background blur when it is off', async () => {
@@ -304,6 +335,42 @@ describe('AppShellThemeToggle', () => {
         await vi.waitFor(() => expect(readGlassMaterials(storage.getState().settings).sidebar).toEqual({ blur: 'off', opacity: 1 }));
     });
 
+    it('disables web New Session backdrop strength while Menus and dialogs is Solid', async () => {
+        const { GlassAppearanceSection } = await import('@/components/settings/appearance/GlassAppearanceControls');
+        const { GlassMaterialSettingsProvider } = await import('@/components/ui/glass/useGlassMaterialSettings');
+        const { glassPresetMaterials } = await import('@/components/ui/glass/glassMaterial');
+        const auto = glassPresetMaterials('auto');
+        const view = (floating: typeof auto.floating) => <GlassMaterialSettingsProvider value={{ glassSurfaceMaterials: { ...auto, floating } }}>
+            <GlassAppearanceSection />
+        </GlassMaterialSettingsProvider>;
+        const screen = await renderScreen(view(auto.floating));
+        const strength = () => screen.findByTestId('appearance-new-session-backdrop:rich')?.props.accessibilityState?.disabled;
+        expect(strength()).toBe(false);
+
+        await screen.update(view(glassPresetMaterials('solid').floating));
+        expect.soft(strength()).toBe(true);
+        await screen.update(view(auto.floating));
+        expect(strength()).toBe(false);
+    });
+
+    it('reports a deliberately solid desktop shell as configured and reports missing backing again on Auto', async () => {
+        const { GlassEffectiveStateLine } = await import('@/components/settings/appearance/GlassAppearanceControls');
+        const { GlassRuntimeEnvironmentProvider } = await import('@/components/ui/glass/glassRuntimeEnvironment');
+        const { glassPresetMaterials } = await import('@/components/ui/glass/glassMaterial');
+        const auto = glassPresetMaterials('auto');
+        const solidShell = { ...glassPresetMaterials('solid'), floating: auto.floating };
+        const view = (glassSurfaceMaterials: typeof auto) => <GlassRuntimeEnvironmentProvider value={{ desktopWindow: true, nativeWindowMaterialLive: false }}>
+            <GlassEffectiveStateLine settings={{ glassSurfaceMaterials }} />
+        </GlassRuntimeEnvironmentProvider>;
+        const screen = await renderScreen(view(solidShell));
+        const shows = (state: string) => screen.findAllByProps({ title: `settingsAppearance.glassControls.${state}` }).length > 0;
+        expect.soft(shows('effectiveCustom')).toBe(true);
+        expect.soft(shows('effectiveUnavailable')).toBe(false);
+
+        await screen.update(view(auto));
+        expect(shows('effectiveUnavailable')).toBe(true);
+    });
+
     it('sets Tint as a whole number from the slider (default 12 + one step) and keeps it disabled for Solid', async () => {
         const { GlassAppearanceSection } = await import('@/components/settings/appearance/GlassAppearanceControls');
         const { storage } = await import('@/sync/domains/state/storage');
@@ -389,7 +456,31 @@ describe('AppShellThemeToggle', () => {
         }
     });
 
-    it('shows unavailable when the desktop settings bridge cannot open the OS pane', async () => {
+    it.each([
+        { hostKind: 'tauri', platform: 'macos', path: '/desktop/app-window' },
+        { hostKind: 'tauri', platform: 'macos', path: '/desktop/capture' },
+        { hostKind: 'tauri', platform: 'linux', path: '/' },
+        { hostKind: 'electron', platform: 'macos', path: '/' },
+    ] as const)('omits the OS settings shortcut on $hostKind $platform $path', async ({ hostKind, platform, path }) => {
+        osFeedback.desktop = true;
+        osFeedback.hostKind = hostKind;
+        osFeedback.platform = platform;
+        vi.stubGlobal('window', { location: new URL(path, 'https://app.example') });
+        try {
+            const { GlassRuntimeEnvironmentProvider } = await import('@/components/ui/glass/glassRuntimeEnvironment');
+            const { GlassEffectiveStateLine } = await import('@/components/settings/appearance/GlassAppearanceControls');
+            const screen = await renderScreen(<GlassRuntimeEnvironmentProvider value={{ reduceTransparency: true, desktopWindow: true }}>
+                <GlassEffectiveStateLine settings={{}} />
+            </GlassRuntimeEnvironmentProvider>);
+            const notices = screen.findAllByProps({ title: 'settingsAppearance.glassControls.reduceTransparency' });
+            expect(notices.length).toBeGreaterThan(0);
+            expect(notices.some(node => typeof node.props.onPress === 'function')).toBe(false);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('shows unavailable when the primary desktop settings bridge cannot open the OS pane', async () => {
         osFeedback.desktop = true;
         const { GlassRuntimeEnvironmentProvider } = await import('@/components/ui/glass/glassRuntimeEnvironment');
         const { GlassAppearanceSection } = await import('@/components/settings/appearance/GlassAppearanceControls');

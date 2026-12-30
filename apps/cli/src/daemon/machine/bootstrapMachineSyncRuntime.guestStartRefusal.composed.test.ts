@@ -3,10 +3,14 @@ import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { PendingSessionActivationHintNotification } from '@/api/apiMachine';
+import { registerMachineRpcHandlers } from '@/api/machine/rpcHandlers';
 import { configuration, reloadConfiguration } from '@/configuration';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { removeSessionMarker, writeSessionMarker } from '@/daemon/sessionRegistry';
+import { createMachineRolesRuntime } from '@/daemon/roles/machineRolesRuntime';
 import type { RequesterSessionCredentialBindingsResult } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { computeDaemonSpawnRequestKey, createSpawnRequestCoalescer, type SessionLaunchActivity } from '@/daemon/spawn/spawnRequestCoalescer';
@@ -67,14 +71,28 @@ describe('a computer that keeps no start of a guest Session says so to the Home'
     launches?: SessionLaunchActivity;
     resolveSignIn?: BootstrapMachineSyncRuntimeParams['resolveRequesterSessionRuntimeContext'];
     reopen?: BootstrapMachineSyncRuntimeParams['spawnSessionForInternalResume'];
+    roles?: ReturnType<typeof createMachineRolesRuntime>;
   }> = {}) {
     const refused: unknown[] = [];
     let onConnect: (() => void | Promise<void>) | undefined;
     let onHint: ((hint: PendingSessionActivationHintNotification) => void | Promise<void>) | undefined;
+    const socket = createApiMachineTransportFixture();
+    const rpc = socket.getMachineRoleRpcHandlerManager();
+    let registration: ReturnType<typeof registerMachineRpcHandlers> | undefined;
     const transport = {
-      ...createApiMachineTransportFixture(),
+      ...socket,
       connect: (input: { onConnect?: () => void | Promise<void> }) => { onConnect = input.onConnect; },
-      setRPCHandlers: () => ({ restoreSessionAccountUsageLimitRecovery: async () => {} }),
+      setRPCHandlers: (handlers: Parameters<MachineClient['setRPCHandlers']>[0], deps: Parameters<MachineClient['setRPCHandlers']>[1]) => {
+        if (!options.roles) return { restoreSessionAccountUsageLimitRecovery: async () => {} };
+        registration = registerMachineRpcHandlers({ rpcHandlerManager: rpc, handlers, deps: {
+          ...deps,
+          sessionServerStart: { machineId, token: 'fixture', readCredentials: async () => null,
+            resolveAccountId: async () => 'owner', resolveInstallationId: () => 'installation',
+            resolveAccountEncryptionCurrentness: async () => createAccountEncryptionCurrentnessFixture({ mode: 'plain' }),
+          },
+        } });
+        return registration;
+      },
       registerLiveStreamRelayRoutes: () => {},
       listPendingRequesterSessionBootstraps: async () => options.handOvers?.() ?? [],
       listWaitingGuestStarts: async () => { options.onWaitingStartsRead?.(); return [start]; },
@@ -100,6 +118,7 @@ describe('a computer that keeps no start of a guest Session says so to the Home'
       spawnSession: async () => { throw new Error('Nothing may start'); },
       spawnSessionForInternalResume: options.reopen ?? (async () => ({ type: 'error', errorCode: 'UNEXPECTED', errorMessage: 'not here' })),
       ...(options.launches ? { sessionLaunchActivity: options.launches } : {}),
+      ...(options.roles ? { machineRoles: options.roles } : {}),
       stopSession: async () => ({ status: 'stopped' }), isSessionAlreadyRunning: async () => false,
       requesterServerId: configuration.activeServerId,
       resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'home', machineId }),
@@ -110,17 +129,41 @@ describe('a computer that keeps no start of a guest Session says so to the Home'
       directPeerServerLifecycle: null, directTransferRegistryHost: createCliRegistryHostV1(),
       connectedServiceRefreshLoopHandle: null, connectedServiceQuotasLoopHandle: null, daemonServerWorkScheduler: {} as never,
     });
-    retire = () => retireMachineSyncRuntimeAttempt(runtime);
-    return { refused,
+    retire = async () => {
+      try { await retireMachineSyncRuntimeAttempt(runtime); }
+      finally {
+        try { await registration?.dispose(); } finally { options.roles?.stop(); }
+      }
+    };
+    return { refused, runtime, rpc,
       reconnect: async () => { await onConnect!(); },
       hint: async (accountId = 'guest') => { await onHint!({ sessionId, requestId: start.requestId, requestedAt: start.requestedAt,
         pendingVersion: 1, source: 'live', target: { homeId: 'home', accountId, sessionId, machineId,
-          installationId: readOrCreateInstallationIdentitySync().installationId } }); } };
+          installationId: (await readOrCreateInstallationIdentity()).installationId } }); } };
   }
+
+  it('exposes direct start as the Sessions role is enabled and disabled', async () => {
+    const roles = createMachineRolesRuntime({ initialStoredRoles: ['memory'],
+      port: { read: async () => ({ status: 'unavailable' }), compareAndSwap: async () => ({ status: 'unavailable' }) } });
+    const { runtime, rpc } = await computer({ roles });
+    const changeRoles = (active: string[], metadataVersion: number) =>
+      roles.observe({ status: 'ready', metadata: { rolesV1: { active } }, metadataVersion });
+
+    expect(runtime.sessionSpawnDirectTargetTransport).toBeUndefined();
+    changeRoles(['sessions'], 1);
+    await vi.waitFor(() => expect(runtime.roleActivations?.get('sessions')).toBeTruthy(), { timeout: 10_000 });
+    expect(runtime.sessionSpawnDirectTargetTransport?.machineId).toBe(machineId);
+
+    changeRoles(['memory'], 2);
+    await vi.waitFor(() => expect(rpc.hasHandler(RPC_METHODS.SPAWN_HAPPY_SESSION)).toBe(false));
+    expect(runtime.sessionSpawnDirectTargetTransport).toBeUndefined();
+    await expect(rpc.invokeLocal(RPC_METHODS.SPAWN_HAPPY_SESSION, {}))
+      .resolves.toMatchObject({ errorCode: RPC_ERROR_CODES.MACHINE_ROLE_INACTIVE, roleId: 'sessions' });
+  });
 
   /** Without a signed start the marker is the one of a Session with another owner, such as a Review. */
   async function keepStart(signed = true, keptSessionId = sessionId, pid = 12_351) {
-    const { installationId } = readOrCreateInstallationIdentitySync();
+    const { installationId } = await readOrCreateInstallationIdentity();
     const trackingKey = legacyPidSessionTrackingKey(pid);
     await writeSessionMarker({ trackingKey, pid, processStartTimeMs: 1, happySessionId: keptSessionId,
       respawn: { version: 1, directory: '/stored/folder', permissionMode: 'read-only' },
@@ -169,7 +212,7 @@ describe('a computer that keeps no start of a guest Session says so to the Home'
     { label: 'refused once, for the reason its reopening gave', kept: true, opens: false, failed: ['spawn-rejected'] },
     { label: 'started with the sign-in when no start is kept', kept: false, opens: true, failed: ['identity-unavailable'] },
   ])('after a full stop, a guest Session that also left a sign-in is $label', async ({ kept, opens, failed }) => {
-    const { installationId } = readOrCreateInstallationIdentitySync();
+    const { installationId } = await readOrCreateInstallationIdentity();
     if (kept) await removeSessionMarker(await keepStart());
     const attribution = { serverId: configuration.activeServerId, accountId: 'guest', machineId, installationId };
     const session = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadataLayoutVersion: 1, share: null,
@@ -205,7 +248,7 @@ describe('a computer that keeps no start of a guest Session says so to the Home'
   it('reads what it keeps of stopped Sessions as often for many sign-ins as for one', async () => {
     const sessionIds = Array.from({ length: 8 }, (_, index) => `c12345678901234567890123${index}`);
     for (const [index, id] of sessionIds.entries()) await removeSessionMarker(await keepStart(true, id, 12_351 + index));
-    const { installationId } = readOrCreateInstallationIdentitySync();
+    const { installationId } = await readOrCreateInstallationIdentity();
     const attribution = { serverId: configuration.activeServerId, accountId: 'guest', machineId, installationId };
     const read = vi.mocked(axios.get).getMockImplementation()!;
     vi.mocked(axios.get).mockImplementation(async (url, ...rest) => {

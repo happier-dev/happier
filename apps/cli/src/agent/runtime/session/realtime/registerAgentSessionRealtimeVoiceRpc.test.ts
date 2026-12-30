@@ -199,6 +199,29 @@ function register(
 }
 
 describe('Agent-session realtime Voice session RPC', () => {
+  it('carries the same typed provider refusal through INSPECT and START', async () => {
+    const fixture = runtimeFixture();
+    const refusal = {
+      status: 'unavailable' as const,
+      reason: 'feature_unavailable' as const,
+      diagnostic: { code: 'codex_realtime_shared_account_unavailable', severity: 'error' as const },
+    };
+    fixture.inspect.mockResolvedValue(refusal);
+    fixture.start.mockResolvedValue(refusal);
+    const handlers = register(fixture.runtime);
+    onTestFinished(() => handlers.dispose());
+    const selection = { v: 1, provider: providerRef };
+    const inspected = await handlers.get(SESSION_RPC_METHODS.SESSION_AGENT_REALTIME_INSPECT)!(selection);
+    const started = await handlers.get(SESSION_RPC_METHODS.SESSION_AGENT_REALTIME_START)!({
+      ...selection,
+      applicationAttemptId: 'refused-attempt',
+      transport: { kind: 'webrtc', offerSdp: 'offer' },
+    });
+    const expected = { ok: false, status: 'unavailable', reason: refusal.reason, code: refusal.diagnostic.code };
+    expect(inspected).toMatchObject(expected);
+    expect(started).toMatchObject(expected);
+  });
+
   it.each(['inspect', 'start', 'watch', 'stop'] as const)(
     'preserves the typed upstream cause through %s without private diagnostic content',
     async (operation) => {

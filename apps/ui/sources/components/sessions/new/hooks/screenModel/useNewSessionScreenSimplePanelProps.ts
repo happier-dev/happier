@@ -17,6 +17,7 @@ type AcpConfigOptionsProbe = NonNullable<NewSessionSimplePanelProps['acpConfigOp
 type ModelOptionsProbeState = ModelOptionsProbe;
 
 type AcpSessionModeProbeState = Readonly<{
+    onOpen?: () => void;
     phase: AcpSessionModeProbe['phase'];
     onRefresh: AcpSessionModeProbe['onRefresh'];
 }>;
@@ -80,6 +81,7 @@ export function useNewSessionScreenSimplePanelProps(params: Readonly<{
         | 'composerPickerRequest'
         | 'composerBottomContent'
         | 'statusTrailingActions'
+        | 'trailingActionMenuActions'
     >;
     agent: Pick<
         NewSessionSimplePanelProps,

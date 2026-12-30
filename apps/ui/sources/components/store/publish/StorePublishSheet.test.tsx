@@ -2,10 +2,12 @@ import * as React from 'react';
 import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AccountDirectoryLinkReadResponseV1Schema, buildAccountDirectoryLinkHttpPathV1 } from '@happier-dev/protocol/auth/accountDirectory';
-import { freezeRegistryWorkflowV1, parseHappierCatalogV1, readInlineHappierCatalogItemV1, type RegistryAssetPackPayloadV1 } from '@happier-dev/protocol/registries';
+import { CommunityIndexPublishInputV1Schema, freezeRegistryWorkflowV1, parseHappierCatalogV1, readInlineHappierCatalogItemV1, type RegistryAssetPackPayloadV1 } from '@happier-dev/protocol/registries';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { installBrowserClipboardBoundary } from '@/dev/testkit/harness/browserClipboardBoundary';
+import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import {
   serveActionHomes,
   type ServedHomeRequest,
@@ -33,6 +35,9 @@ vi.mock('@/sync/runtime/files/saveFileBytes', async importOriginal => ({ ...awai
 const { Modal, ModalProvider } = await import('@/modal');
 const { showStorePublishSheet } = await import('./showStorePublishSheet');
 
+// Exercise publication with the Alpha distribution's built-in catalog.
+vi.hoisted(() => vi.stubEnv('EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL', 'alpha'));
+
 const accountId = 'account-publisher';
 const pack: RegistryAssetPackPayloadV1 = {
   kind: 'asset',
@@ -58,14 +63,16 @@ afterEach(async () => {
 });
 
 async function open(answer: (request: ServedHomeRequest) => Response, onPublished?: () => Promise<boolean>, publicByline: string | null = null, publication: StorePublication = { registryKind: 'asset', payload: pack, removed: [] }, homeUrl = 'https://home.example.test',
-  destinations?: readonly StorePublishDestination[], mine: readonly unknown[] | Promise<readonly unknown[]> = []) {
+  destinations?: readonly StorePublishDestination[], mine: readonly unknown[] | Promise<readonly unknown[]> = [],
+  publishedAs?: { indexUrl: string; listingId: string }) {
   const posts: ServedHomeRequest[] = [];
+  const catalog = createPromptLibraryCatalogBoundary();
   served = await serveActionHomes({
     homes: [{ key: 'home', serverUrl: homeUrl, accountId, currentAccount: true, profile: { name: 'Private Home Name' } }],
     route: async (request) => {
       if (request.path === '/v1/community-index/publisher-preview') return Response.json({ publicByline });
       if (request.path === '/v1/community-index/mine') return Response.json({ listings: await mine });
-      if (request.path !== '/v1/community-index/listings') return undefined;
+      if (request.path !== '/v1/community-index/listings') return await catalog.handle(request.path, { method: request.method }) ?? undefined;
       posts.push(request);
       return answer(request);
     },
@@ -76,6 +83,7 @@ async function open(answer: (request: ServedHomeRequest) => Response, onPublishe
     publication,
     onPublished,
     ...(destinations ? { destinations } : {}),
+    ...(publishedAs ? { publishedAs } : {}),
   });
   const screen = await renderScreen(<ModalProvider />);
   return { screen, posts };
@@ -92,21 +100,47 @@ async function fillListing(
 }
 
 describe('Publish to Store', () => {
-  it('opens the returned official listing at the existing website address', async () => {
+  it.each([
+    { home: 'https://api.happier.dev', slug: 'line-icons', website: true },
+    { home: 'https://api-alpha.happier.dev', slug: 'fresh-alpha-icons', website: false },
+    { home: 'https://api-alpha.happier.dev', slug: 'line-icons', website: false },
+  ])('opens and copies the listing published to $home as $slug', async ({ home, slug, website }) => {
     const { APP_HAPPIER_COMMUNITY_SOURCE } = await import('@/registries/appRegistrySources');
-    const home = new URL(APP_HAPPIER_COMMUNITY_SOURCE.url).origin;
+    const { buildStoreListingRoute, storeListingRoutePath } = await import('@/components/settings/plugins/model/pluginsSurfaceRoutes');
+    const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+    expect(new URL(APP_HAPPIER_COMMUNITY_SOURCE.url).origin).toBe('https://api-alpha.happier.dev');
+    const expectedRoute = buildStoreListingRoute({
+      type: 'registryItem', kind: 'asset', sourceId: APP_HAPPIER_COMMUNITY_SOURCE.id, itemId: slug, version: '3',
+    });
+    const copied = vi.fn(async (_value: string) => {});
+    installBrowserClipboardBoundary(copied);
+    const push = vi.fn();
     const openWebsite = vi.fn();
     vi.stubGlobal('open', openWebsite);
     try {
-      const { screen } = await open(() => Response.json({ slug: 'line-icons', version: '3' }, { status: 201 }),
+      const { screen } = await open(() => Response.json({ slug, version: '3' }, { status: 201 }),
         undefined, null, undefined, home);
       try {
+        await screen.update(<DestinationInstanceHost tabId="publish" phone={false} ref={{ kind: 'store', params: {} }}
+          pathname="/plugins" focused visible navigation={{ push, replace: vi.fn(), back: vi.fn(), canGoBack: () => false }}>
+          <ModalProvider />
+        </DestinationInstanceHost>);
         await fillListing(screen);
         await screen.pressByTestIdAsync('store.publish.primary');
         await vi.waitFor(() => expect(screen.findByTestId('store.publish.result')).not.toBeNull());
-        expect(screen.findByTestId('store.publish.openListing')).not.toBeNull();
-        await screen.pressByTestIdAsync('store.publish.openListing');
-        expect(openWebsite).toHaveBeenCalledWith('https://happier.dev/store#page-community-line-icons', '_blank', 'noopener,noreferrer');
+        await vi.waitFor(() => expect(screen.findByTestId('store.publish.copyLink')).not.toBeNull());
+        await screen.pressByTestIdAsync('store.publish.copyLink');
+        if (website) {
+          const href = `https://happier.dev/store#page-community-${slug}`;
+          expect(copied).toHaveBeenCalledWith(href);
+          await screen.pressByTestIdAsync('store.publish.openListing');
+          expect(openWebsite).toHaveBeenCalledWith(href, '_blank', 'noopener,noreferrer');
+        } else {
+          await screen.pressByTestIdAsync('store.publish.openListing');
+          expect(openWebsite).not.toHaveBeenCalled();
+          expect(push).toHaveBeenCalledWith(expectedRoute);
+          expect(copied.mock.lastCall?.[0]).toContain(storeListingRoutePath(expectedRoute));
+        }
       } finally {
         await screen.unmount();
       }
@@ -131,15 +165,56 @@ describe('Publish to Store', () => {
     });
     if (!payload) throw new Error('Expected a portable Workflow bundle');
     expect(payload.members?.[0]?.definition.defaults.agentTarget).toBeUndefined();
-    const { screen, posts } = await open(() => Response.json({ slug: 'line-icons', version: '1' }, { status: 201 }),
+    const { screen, posts } = await open(() => Response.json({ error: 'invalid_payload' }, { status: 400 }),
       undefined, 'Public Creator', { registryKind: 'workflow', payload });
     try {
       expect(screen.getTextContent()).toContain(t('capabilities.store.community.listing.workflowNeedsMoreThanCopy'));
       expect(posts).toHaveLength(0);
       await vi.waitFor(() => expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false));
       await screen.pressByTestIdAsync('store.publish.primary');
-      await vi.waitFor(() => expect(screen.findByTestId('store.publish.result')).not.toBeNull());
+      await vi.waitFor(() => expect(screen.findByTestId('store.publish.failure')).not.toBeNull());
       expect(posts).toHaveLength(1);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('publishes a changed repository Design as the next version of its owned listing', async () => {
+    const indexUrl = 'https://home.example.test';
+    const slug = 'line-icons';
+    const versions: ServedHomeRequest[] = [];
+    const payload = { kind: 'designSystem' as const, state: 'published' as const, version: '1', contentBase64: 'AAAA' };
+    served = await serveActionHomes({
+      homes: [{ key: 'home', serverUrl: indexUrl, accountId, currentAccount: true }],
+      route: request => {
+        if (request.path === '/v1/community-index/publisher-preview') return Response.json(request.url.searchParams.get('slug') === slug
+          ? { listing: { title: 'Line Icons', summary: 'Updated palette', license: 'CC0',
+            publisherByline: 'Public Creator', expectedWorkflowVersion: '6', status: 'live' } }
+          : { publicByline: 'Public Creator' });
+        if (request.path === '/v1/community-index/listings/line-icons/versions') {
+          versions.push(request);
+          return Response.json({ slug, version: '7', status: 'live' }, { status: 201 });
+        }
+        if (request.path === '/v1/community-index/listings') return Response.json({ error: 'slug_taken' }, { status: 409 });
+      },
+    });
+    showStorePublishSheet({
+      publishedAs: { indexUrl: served.homes.home!.id, listingId: slug },
+      scope: { serverId: served.homes.home!.id, accountId },
+      name: 'Line icons',
+      publication: { registryKind: payload.kind, payload, removed: [] },
+    });
+    const screen = await renderScreen(<ModalProvider />);
+    try {
+      await vi.waitFor(() => {
+        expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false);
+        const version = t('capabilities.store.community.mine.versionLabel', { version: '7' });
+        const notice = t('capabilities.store.community.publish.newVersionNotice', { name: 'Line Icons' });
+        expect(screen.findByTestId('store.publish.notice')?.props.children).toBe(`${version} · ${notice}`);
+      });
+      await screen.pressByTestIdAsync('store.publish.primary');
+      await vi.waitFor(() => expect(screen.findByTestId('store.publish.result')).not.toBeNull());
+      expect(versions.map(request => request.body)).toEqual([{ version: '1', payload, expectedWorkflowVersion: '6' }]);
     } finally {
       await screen.unmount();
     }
@@ -428,6 +503,20 @@ describe('Publish to Store', () => {
     }
   });
 
+  it('names what a catalog file contains once', async () => {
+    const { freezeRegistryWorkflowV1 } = await import('@happier-dev/protocol/registries');
+    const payload = freezeRegistryWorkflowV1({ version: '7', definition: { version: 1, inputs: [], defaults: {},
+      blocks: [{ kind: 'wait', id: 'ship', document: { text: 'Ping before shipping', references: [], attachments: [] } }] } });
+    const { screen } = await open(() => Response.json({ error: 'not_found' }, { status: 404 }), undefined, null,
+      { registryKind: 'workflow', payload: payload!, removed: [] }, undefined, []);
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('store.payload.exact')).not.toBeNull());
+      expect(screen.getTextContent().split(t('capabilities.store.community.publish.file.contentTitle'))).toHaveLength(2);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('names the Prompt documents and member Workflows that go along before Publish', async () => {
     const { buildMentionRefForKindV1, MENTION_KIND_V1 } = await import('@happier-dev/protocol/runtime/input/mentionRefV1');
     const { formatInlineReferenceTokenV1 } = await import('@happier-dev/protocol/runtime/input/inlineReferenceTokenV1');
@@ -590,6 +679,8 @@ describe('Publish to Store', () => {
     const { screen } = await open(() => Response.json({ slug: 'line-icons', version: '3' }, { status: 201 }));
     try {
       const facts = () => screen.getTextContent().split(t('capabilities.store.community.publish.previewHint'))[1];
+      expect(screen.findByTestId('store.publish.preview.likes')?.props.accessibilityLabel)
+        .toBe(t('capabilities.store.community.listing.likes', { count: 0, shown: '0' }));
       expect(facts()).toContain(t('capabilities.store.community.publish.licence'));
       expect(facts()).not.toContain(t('capabilities.store.community.publish.byline'));
       expect(screen.getTextContent()).not.toContain('line-icons');
@@ -614,16 +705,24 @@ describe('Publish to Store', () => {
     }
   });
 
-  it('saves the listing as a catalog file that another catalog source reads back, publishing nothing', async () => {
+  it.each(['unlinked', 'linked'] as const)('saves a %s listing as a catalog file without publishing', async link => {
     saveClientFile.mockReset().mockResolvedValueOnce({ status: 'canceled' }).mockResolvedValueOnce({ status: 'saved' });
     // The first Action in this file loads its executor; that is not the wait under test.
     await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
     // No Index answers here: a file needs none.
     const { screen, posts } = await open(() => Response.json({ error: 'not_found' }, { status: 404 }), undefined, null, undefined,
-      undefined, []);
+      undefined, [], [], link === 'linked' ? { indexUrl: 'https://old-index.example.test', listingId: 'original-icons' } : undefined);
     try {
       expect(screen.findByTestId('store.publish.notice')).toBeNull();
+      // Nothing here is listed in a Store: no likes, and each hint speaks of the file.
+      const shown = screen.getTextContent();
+      expect(screen.findByTestId('store.publish.preview.likes')).toBeNull();
+      for (const hint of ['previewHint', 'categoryHint', 'summaryHint', 'licenceHint', 'bylineHint', 'contentTitle', 'removedNothing'] as const) {
+        expect(shown).not.toContain(t(`capabilities.store.community.publish.${hint}`));
+        expect(shown).toContain(t(`capabilities.store.community.publish.file.${hint}`));
+      }
       expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(true);
+      screen.changeTextByTestId('store.publish.title', 'Дизайн');
       screen.changeTextByTestId('store.publish.summary', 'Twelve calm line icons.');
       screen.changeTextByTestId('store.publish.category', 'Shapes & icons');
       screen.changeTextByTestId('store.publish.byline', 'Mika Tanaka');
@@ -635,13 +734,45 @@ describe('Publish to Store', () => {
       await screen.pressByTestIdAsync('store.publish.primary');
       await vi.waitFor(() => expect(screen.findByTestId('store.publish.primary')).toBeNull());
       const { fileName, bytes } = saveClientFile.mock.calls[1]![0] as { fileName: string; bytes: Uint8Array };
-      expect(fileName).toBe('line-icons.catalog.json');
+      expect({ fileName, bytes }).toMatchObject(saveClientFile.mock.calls[0]![0]);
       const catalog = parseHappierCatalogV1(JSON.parse(new TextDecoder().decode(bytes)));
-      expect(readInlineHappierCatalogItemV1(catalog, { sourceId: 'team-catalog', kind: 'asset', itemId: 'line-icons', fetchedAt: 1 }))
-        .toMatchObject({ summary: { sourceId: 'team-catalog', title: 'Line icons', description: 'Twelve calm line icons.', category: 'Shapes & icons',
+      const itemId = catalog.items[0]!.summary.itemId;
+      expect(fileName).toBe(`${itemId}.catalog.json`);
+      expect(readInlineHappierCatalogItemV1(catalog, { sourceId: 'team-catalog', kind: 'asset', itemId, fetchedAt: 1 }))
+        .toMatchObject({ summary: { sourceId: 'team-catalog', title: 'Дизайн', description: 'Twelve calm line icons.', category: 'Shapes & icons',
           publisher: { name: 'Mika Tanaka' }, license: 'CC BY 4.0', version: '3', assetPackMetadata: { itemType: 'icon', itemCount: 1 } },
         payload: pack });
       expect(posts).toEqual([]);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('publishes localized titles with distinct addresses that survive retry', async () => {
+    const { screen, posts } = await open(() => Response.json({ error: 'slug_taken' }, { status: 409 }), undefined, 'Public Creator');
+    try {
+      async function submitTitle(title: string, count: number) {
+        await React.act(async () => {
+          screen.changeTextByTestId('store.publish.title', title);
+        });
+        await vi.waitFor(() => {
+          expect(screen.findByTestId('store.publish.title')?.props.value).toBe(title);
+          expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false);
+        });
+        await screen.pressByTestIdAsync('store.publish.primary');
+        await vi.waitFor(() => expect(posts).toHaveLength(count));
+        await vi.waitFor(() => expect(screen.findByTestId('store.publish.failure')).not.toBeNull());
+      }
+      await submitTitle('大切な資料', 1);
+      await submitTitle('大切な資料', 2);
+      await submitTitle('東京 1', 3);
+      await submitTitle('冬 1', 4);
+      await submitTitle('München', 5);
+      const entries = posts.map(request => CommunityIndexPublishInputV1Schema.parse(request.body));
+      expect(entries.map(entry => entry.title)).toEqual(['大切な資料', '大切な資料', '東京 1', '冬 1', 'München']);
+      expect(entries[0]).toEqual(entries[1]);
+      expect(new Set(entries.map(entry => entry.slug)).size).toBe(4);
+      expect(entries[4]?.slug).toBe('munchen');
     } finally {
       await screen.unmount();
     }
@@ -689,12 +820,13 @@ describe('Publish to Store', () => {
 
     const cloudRequests: Array<{ path: string; query: string; method: string; auth: string | null; body: unknown }> = [];
     const homePosts: ServedHomeRequest[] = [];
+    const catalog = createPromptLibraryCatalogBoundary();
     served = await serveActionHomes({
       homes: [
         { key: 'cloud', serverUrl: cloudEndpoint, accountId, serverIdentityId: cloudIdentityId, currentAccount: true },
         { key: 'home', serverUrl: 'https://self-hosted.example.test', accountId, currentAccount: true },
       ],
-      route: (request) => {
+      route: async (request) => {
         if (request.home === 'cloud') {
           cloudRequests.push({
             path: request.path,
@@ -729,7 +861,7 @@ describe('Publish to Store', () => {
           homePosts.push(request);
           return Response.json({ slug: 'line-icons', version: '3' }, { status: 201 });
         }
-        return undefined;
+        return await catalog.handle(request.path, { method: request.method }) ?? undefined;
       },
     });
     await TokenStorage.accountDirectoryAuthCredentials.set(
@@ -795,6 +927,7 @@ describe('Publish to Store', () => {
         await screen.pressByTestIdAsync(`store.publish.destination:account-service:${cloudIdentityId}`);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Community Creator'));
         expect(screen.getTextContent()).not.toContain('Home Creator');
+        expect(screen.getTextContent()).toContain(t('capabilities.store.community.publish.primaryTo', { name: 'Happier Community (Cloud)' }));
       }
       expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false);
       await screen.pressByTestIdAsync('store.publish.primary');
@@ -822,7 +955,7 @@ describe('Publish to Store', () => {
         expect(screen.findByTestId('store.publish.openListing')).toBeNull();
         expect(screen.findByTestId('store.publish.mine')).not.toBeNull();
       } else {
-        expect(screen.findByTestId('store.publish.copyLink')).not.toBeNull();
+        await vi.waitFor(() => expect(screen.findByTestId('store.publish.copyLink')).not.toBeNull());
       }
     } finally {
       await screen.unmount();

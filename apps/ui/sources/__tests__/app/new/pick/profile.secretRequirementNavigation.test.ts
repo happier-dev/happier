@@ -162,6 +162,32 @@ describe('ProfilePickerScreen (native secret requirement)', () => {
         expect(routerMock.push).not.toHaveBeenCalled();
     });
 
+    it('opens the web secret dialog for the launch Home', async () => {
+        resetProfileSecretRequirementHarness();
+        routerMock.push.mockClear();
+        routeParamsState.value = {
+            dataId: 'draft-1',
+            machineId: 'm1',
+            ...createConfiguredBackendRouteParams('review-bot'),
+            spawnServerId: 'srv_picker_2',
+        };
+        const { screen, profile } = await renderProfilePicker();
+        const { ProfilesList } = await import('@/components/profiles/ProfilesList');
+        const { Platform } = await import('react-native');
+        const originalPlatform = Platform.OS;
+        Platform.OS = 'web';
+        try {
+            await act(async () => screen.findByType(ProfilesList).props.onSecretBadgePress(profile));
+        } finally {
+            Platform.OS = originalPlatform;
+        }
+        expect(routerMock.push).not.toHaveBeenCalled();
+        expect(profileSecretRequirementModalMock.spies.show).toHaveBeenCalledWith(expect.objectContaining({
+            props: expect.objectContaining({ machineId: 'm1', machineServerId: 'srv_picker_2' }),
+        }));
+        await screen.unmount();
+    });
+
     it('navigates to the secret requirement screen when required secrets are missing', async () => {
         routeParamsState.value = {
             newSessionHostDraftId: 'docked-draft',

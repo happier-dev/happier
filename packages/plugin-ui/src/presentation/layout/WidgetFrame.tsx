@@ -99,6 +99,11 @@ export const HAPPIER_WIDGET_FRAME_METRICS = Object.freeze({
   rowTitleRoomPx: 200,
   /** The same room for a phone card's title, which stands on one line ("PRs & Issues"). */
   cardTitleRoomPx: 160,
+  /**
+   * The same room in a card whose header keeps one line (a desktop's side column): a short name and its mark. Words
+   * alone ("last 24 h") leave it in the narrowest column; a Machine choice does not.
+   */
+  inlineTitleRoomPx: 120,
   /** Controls that leave less room and pass this share of the card move beneath its title; a lone ⋯ or arrow stays. */
   rowControlsBelowShare: 0.25,
   /** How many lines a row card's title may take once it has the line to itself. */
@@ -480,15 +485,16 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
   // on a phone, when asked), so a glance keeps one identity line.
   const below = item || row || props.sourcePlacement === 'below';
   const fit = !below && props.sourcePlacement === 'fit';
-  // On a phone a card's controls (a Machine choice, a filter) must leave its name readable, as a row's do.
-  const measuresControls = row || (fit && !plain);
+  // A card's controls (a Machine choice, a filter) must leave its name readable at every width, as a row's do.
+  const measuresControls = row || (!below && !plain);
   // A row's meta and controls are measured apart from the header's line, so moving the meta beneath never changes the
   // answer. Only the meta moves: the ⋯ keeps its place at the end of the title line in every card (Visual Check p369).
   const controlsWidthPx = rowMetaWidthPx === null || rowAccessoryWidthPx === null ? null
     : rowMetaWidthPx + rowAccessoryWidthPx + (isEmptySlot(props.accessory) ? 0 : HAPPIER_WIDGET_FRAME_METRICS.headerGapPx);
   const metaBelow = measuresControls && widthPx !== null && controlsWidthPx !== null && !isEmptySlot(props.meta)
     && widthPx - inset * 2 - controlsWidthPx
-      < (row ? HAPPIER_WIDGET_FRAME_METRICS.rowTitleRoomPx : HAPPIER_WIDGET_FRAME_METRICS.cardTitleRoomPx) * textScale
+      < (row ? HAPPIER_WIDGET_FRAME_METRICS.rowTitleRoomPx : fit ? HAPPIER_WIDGET_FRAME_METRICS.cardTitleRoomPx
+        : HAPPIER_WIDGET_FRAME_METRICS.inlineTitleRoomPx) * textScale
     && controlsWidthPx > widthPx * HAPPIER_WIDGET_FRAME_METRICS.rowControlsBelowShare;
   // The header width has three readers: a row's controls, a fitting caption and an inline source or compact meta.
   // A caption below a non-row anatomy draws its full source and meta, so it measures nothing.
@@ -498,12 +504,13 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
   // frame's width, so every width asks again: a box that only moved, or one laid out before the width was known, sends
   // no further layout event of its own (D11).
   const sourceKey = isHappierWidgetFrameSourceDescriptor(props.source) ? props.source.text : props.source;
-  const [fitWrapped, setFitWrapped] = useState<Readonly<{ source: unknown; widthPx: number }> | null>(null);
-  const fitBelow = fit && fitWrapped !== null && fitWrapped.source === sourceKey && (widthPx ?? 0) <= fitWrapped.widthPx;
+  const fitTitle = typeof props.title === 'string' ? props.title : null;
+  const [fitWrapped, setFitWrapped] = useState<Readonly<{ source: unknown; title: string | null; widthPx: number }> | null>(null);
+  const fitBelow = fit && fitWrapped !== null && fitWrapped.source === sourceKey && fitWrapped.title === fitTitle && (widthPx ?? 0) <= fitWrapped.widthPx;
   // Wrapped, the caption starts below the title's line. Beside the title, the shared baseline sets it a pixel or two lower.
   const onFitSourceLayout = (event: HappierLayoutChangeEvent) => {
     const { y, height } = event.nativeEvent.layout;
-    if (y > height / 2 && widthPx !== null) setFitWrapped({ source: sourceKey, widthPx });
+    if (y > height / 2 && widthPx !== null) setFitWrapped({ source: sourceKey, title: fitTitle, widthPx });
   };
   // Under a preview band the caption also leaves the card's ⋯ to the title's line and runs to the card's edge.
   const sourceWrappedBelow = (below && !item && !row) || fitBelow || (previewItem && !isEmptySlot(props.accessory));
@@ -573,7 +580,7 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
   const onTitleLine = !plain && !stacked && !previewItem && (!row || metaBelow);
   // A name beside the title is whole or not there: "Con…" says nothing (Visual Check p369). It wraps onto a second line
   // this one-line block does not show, so the title never gives way to it.
-  const sourceYields = !below && !fit && typeof props.source === 'string' && typeof props.title === 'string';
+  const sourceYields = !below && !fit && !isEmptySlot(source) && typeof props.source === 'string' && typeof props.title === 'string';
   const titleLineSlack = Math.max(0, (identityRowPx - Number(HAPPIER_PAGE_TEXT.sectionTitle.lineHeight)) / 2);
   const plainStackedPadding = plain && below ? HAPPIER_WIDGET_FRAME_METRICS.plainStackedHeaderPaddingPx : 0;
   // A phone caption wrapped under the whole header keeps the room a caption placed below has under it,
@@ -730,7 +737,7 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
                   'title',
                   `${testID}.title`,
                   renderText,
-                  metaBelow ? HAPPIER_WIDGET_FRAME_METRICS.rowTitleLines : props.titleLines,
+                  metaBelow && !sourceYields ? HAPPIER_WIDGET_FRAME_METRICS.rowTitleLines : props.titleLines,
                   props.frameStyle,
                 )}
               </View>

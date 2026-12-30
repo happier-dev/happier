@@ -71,7 +71,7 @@ import type {
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
 import { isDynamicPluginResourceContributionV2 } from '@happier-dev/protocol/plugins/contributions/v2';
-import { readDeploymentTargetReferenceRolesV1 } from '@happier-dev/protocol/plugins/contributions/v2';
+import { projectDeploymentTargetContributionV1, readDeploymentTargetReferenceRolesV1 } from '@happier-dev/protocol/plugins/contributions/v2';
 import { PLUGIN_CONTRIBUTION_CATALOG_V2 } from '@happier-dev/protocol/plugins/contributions/catalog';
 import type { AccessProviderContributionV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
 import type { MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
@@ -1174,7 +1174,7 @@ export function projectPluginContributionRegistry(params: Readonly<{
         identity: createPluginContributionIdentity({ pluginId: plugin.pluginId, localId: definition.id }),
         pluginRootPath: plugin.pluginRootPath, manifestPath: plugin.manifestPath,
         daemonEntryPath: plugin.daemonEntryPath, devDaemonEntryPath: plugin.devDaemonEntryPath,
-        sourceSpec: plugin.sourceSpec, definition,
+        sourceSpec: plugin.sourceSpec, definition: projectDeploymentTargetContributionV1(definition),
       });
     }
     for (const definition of readSemanticDefinitions<PluginSubjectKindContributionV1>('subjectKinds')) {

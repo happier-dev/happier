@@ -512,6 +512,71 @@ describe('the Releases Project page', () => {
     await act(async () => { await peer.dispose(); });
     expect(await invoke('release-two', { kind: 'setField', field: 'name', value: 'retired' })).toEqual({ status: 'unavailable' });
   });
+  it.each([false, true])('returns Show more after cancellation with refresh=%s', async refresh => {
+    const { scope, invoke } = await createReleaseActionHost();
+    const caller = new AbortController();
+    const cursors: unknown[] = [];
+    let listReads = 0;
+    let entered!: () => void;
+    const requested = new Promise<void>(resolve => { entered = resolve; });
+    let finish!: () => void;
+    const slow = new Promise<void>(resolve => { finish = resolve; });
+    let enteredNew!: () => void;
+    const requestedNew = new Promise<void>(resolve => { enteredNew = resolve; });
+    let finishNew!: () => void;
+    const slowNew = new Promise<void>(resolve => { finishNew = resolve; });
+    const earlier = release('902', 'v0.3.0-rc.3', 'An earlier release', { prerelease: true, day: '2026-10-12T00:00:00Z' });
+    const mountId = 'list-cancellation';
+    const page = await mountReleases({ rows: [RC4, earlier], calls: [], mountId, scope,
+      executeAction: async ({ action, input }) => {
+        if ((action as { localId: string }).localId !== GITHUB_RELEASE_ACTION_IDS_V1.listReleases) {
+          return { kind: 'value', value: null };
+        }
+        if (input && typeof input === 'object' && 'cursor' in input) {
+          cursors.push(input.cursor);
+          if (cursors.length === 1) { entered(); await slow; }
+          if (input.cursor === 'refreshed-cursor') { enteredNew(); await slowNew; }
+          return { kind: 'value', value: { ...emptyPage, rows: [STABLE] } } as JsonValue;
+        }
+        const updated = ++listReads > 1;
+        return { kind: 'value', value: { ...emptyPage, rows: updated ? [RC4, earlier, DRAFT] : [RC4, earlier],
+          continuation: updated ? 'refreshed-cursor' : 'first-cursor' } } as JsonValue;
+      },
+    });
+    await page.findByRole('button', { name: 'Show more' });
+    let pending!: ReturnType<typeof invoke>;
+    await act(async () => { pending = invoke(page, mountId, { kind: 'loadMore', resource: 'list' }, caller.signal); await requested; });
+    let newer: ReturnType<typeof invoke> | undefined;
+    try {
+      if (refresh) {
+        await act(async () => { await page.press(await page.getByRole('button', { name: 'Refresh releases' })); });
+        await page.getByText('Release candidate 5');
+        await act(async () => { newer = invoke(page, mountId, { kind: 'loadMore', resource: 'list' }); await requestedNew; });
+      }
+      await act(async () => {
+        caller.abort();
+        finish();
+        expect(await pending).toEqual({ status: 'unavailable' });
+      });
+      expect(await page.queryByText('Voice on Android')).toBeUndefined();
+      await act(async () => {
+        if (newer) {
+          finishNew();
+          expect(await newer).toEqual({ status: 'applied' });
+        } else {
+          await page.press(await page.getByRole('button', { name: 'Show more' }));
+        }
+      });
+      expect(cursors).toEqual(['first-cursor', refresh ? 'refreshed-cursor' : 'first-cursor']);
+      await page.getByText('Voice on Android');
+    } finally {
+      finish();
+      finishNew();
+      await pending;
+      await newer;
+    }
+  });
+
   it.each(['invocation', 'renderer'] as const)('does not publish an awaited asset page after %s retirement', async (retirement) => {
     const { scope, invoke } = await createReleaseActionHost();
     const lifetime = new AbortController();
@@ -597,7 +662,7 @@ describe('the Releases Project page', () => {
     expect(calls.filter(id => id === GITHUB_RELEASE_ACTION_IDS_V1.listReleases)).toHaveLength(1);
   });
 
-  it.each(['draft', 'notes'] as const)('mounts the configured session-help consumer for %s without eager handoff reads', async kind => {
+  it.each(['draft', 'notes'] as const)('names the agent on the session help for %s with one read, and reads no evidence before the press', async kind => {
     const calls: string[] = [];
     const handoffs: JsonValue[] = [];
     const selection = { configuredActionId: 'release-review', sessionChoice: { kind: 'new' }, agentChoice: { kind: 'configured' }, delivery: 'compose' } as const;
@@ -619,9 +684,11 @@ describe('the Releases Project page', () => {
         }
         throw new Error(`Unexpected Action ${id}`);
       } });
-    expect(calls).not.toContain('actions/read-v1');
+    expect(calls.filter(id => id === 'actions/read-v1')).toHaveLength(1);
+    expect(calls).not.toContain(GITHUB_RELEASE_ACTION_IDS_V1.readNotesContext);
     await act(async () => { await page.press(await page.getByRole('button', { name: kind === 'draft' ? 'Draft in a session' : 'Notes help in a session' })); });
     expect(calls.slice(-3)).toEqual(['actions/read-v1', GITHUB_RELEASE_ACTION_IDS_V1.readNotesContext, 'sessions/run-configured-v1']);
+    expect(calls.filter(id => id === 'actions/read-v1')).toHaveLength(1);
     expect(handoffs).toMatchObject([{ handoff: { ...selection, task: 'draftReleaseNotes', evidence: [{ selector: kind === 'draft'
       ? { kind: 'proposed', tagName: 'v0.3.0-rc.5', targetCommitish: 'v0.3', previousTagName: RC4.tagName }
       : { kind: 'existingDraft', releaseId: DRAFT.releaseId } }] } }]);
@@ -680,12 +747,91 @@ describe('the Releases Project page', () => {
     expect(calls).not.toContain(GITHUB_RELEASE_ACTION_IDS_V1.downloadAsset);
   });
 
+  it.each(['page', 'pane', 'draft'] as const)('retries the first and later asset reads in the %s', async entry => {
+    const original = entry === 'draft' ? DRAFT : STABLE;
+    const exact: ForgeReleaseV1 = { ...original, assets: { ...original.assets, incomplete: 'pagination' } };
+    const firstAsset = { ...original.assets.rows[0]!, assetId: '987', name: 'first-page.zip' };
+    const lastAsset = { ...firstAsset, assetId: '988', name: 'last-page.zip' };
+    const cursors: (string | null)[] = [];
+    let answerLastPage = () => {};
+    const lastPage = new Promise<void>(resolve => { answerLastPage = resolve; });
+    const failure = { kind: 'unavailable', failure: { class: 'transient', code: 'github_server_error' } } as const;
+    const page = await mountReleases({ rows: [RC4], calls: [],
+      subPath: entry === 'page' ? `${exact.releaseId}/page` : exact.releaseId,
+      ...(entry === 'pane' ? { detailsPane: { available: true } } : {}),
+      executeAction: async ({ action, input }): Promise<JsonValue> => {
+        const id = (action as { localId: string }).localId;
+        if (id === GITHUB_RELEASE_ACTION_IDS_V1.listReleases) return { kind: 'value', value: emptyPage };
+        if (id === GITHUB_RELEASE_ACTION_IDS_V1.readRelease) return { kind: 'value', value: exact };
+        if (id === GITHUB_RELEASE_ACTION_IDS_V1.listAssets) {
+          const { cursor } = ForgeReleaseActionInputSchemasV1.listAssets.parse(input);
+          cursors.push(cursor ?? null);
+          const attempts = cursors.filter(value => value === (cursor ?? null)).length;
+          if (attempts <= (!cursor && entry === 'pane' ? 2 : 1)) return failure;
+          if (cursor) await lastPage;
+          return { kind: 'value', value: cursor
+            ? { ...emptyPage, rows: [lastAsset] }
+            : { ...emptyPage, rows: [firstAsset], continuation: 'next', incomplete: 'pagination' } };
+        }
+        return failure;
+      },
+    });
+    await page.findByRole('button', { name: `Download ${original.assets.rows[0]!.name}` });
+    const retry = await page.findByRole('button', { name: 'Retry' });
+    expect(await page.queryByRole('button', { name: 'Show all assets' })).toBeUndefined();
+    await act(async () => { await page.press(retry); });
+    if (entry === 'pane') {
+      await page.findByRole('button', { name: 'Retry' });
+      await act(async () => { await page.press(await page.getByRole('button', { name: 'Refresh releases' })); });
+    }
+    await page.findByRole('button', { name: 'Download first-page.zip' });
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'Show all assets' })); });
+    await page.getByRole('button', { name: 'Download first-page.zip' });
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'Retry' })); });
+    // The control keeps its place while the page is read.
+    expect(await page.queryByRole('button', { name: 'Show all assets' })).toBeDefined();
+    await act(async () => { answerLastPage(); });
+    await page.findByRole('button', { name: 'Download last-page.zip' });
+    expect(cursors).toEqual(entry === 'pane' ? [null, null, null, 'next', 'next'] : [null, null, 'next', 'next']);
+  });
+
   it('names each release option once', async () => {
     const page = await mountReleases({ rows: [RC4], calls: [], subPath: 'compose' });
     await page.getByText('New release');
     const texts = [...document.querySelectorAll('*')].filter(node => node.children.length === 0).map(node => node.textContent);
     expect(texts.filter(text => text === 'Set as latest')).toHaveLength(1);
     await page.getByRole('switch', { name: 'Set as latest' });
+  });
+
+  it('opens a freshly seeded draft after discarding unsaved notes', async () => {
+    const nextRelease = { ...RC4, tagName: 'v0.3.0-rc.7' };
+    let newest = RC4;
+    const page = await mountReleases({ rows: [RC4], calls: [], executeAction: async ({ action }): Promise<JsonValue> => {
+      const id = (action as { localId: string }).localId;
+      return id === GITHUB_RELEASE_ACTION_IDS_V1.listReleases
+        ? { kind: 'value', value: { ...emptyPage, rows: [newest] } }
+        : { kind: 'value', value: newest };
+    } });
+    const openDraft = async () => { await act(async () => { await page.press(await page.getByRole('button', { name: 'Draft release' })); }); };
+    await openDraft();
+    await page.findByRole('textbox', { label: 'Tag', value: 'v0.3.0-rc.5' });
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'Write my own' })); });
+    const textarea = document.querySelector('textarea');
+    if (!textarea) throw new Error('Expected the release notes field');
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setter.call(textarea, 'Discard these notes');
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await page.getByRole('textbox', { label: 'Release notes', value: 'Discard these notes' });
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'Cancel' })); });
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'Discard' })); });
+    newest = nextRelease;
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'Refresh releases' })); });
+    await openDraft();
+    await page.findByRole('textbox', { label: 'Tag', value: 'v0.3.0-rc.8' });
+    await page.getByRole('textbox', { label: 'Created from', value: 'v0.3' });
+    expect(await page.queryByRole('textbox', { label: 'Release notes', value: 'Discard these notes' })).toBeUndefined();
   });
 
   it('keeps unsaved notes across external Back and return to compose', async () => {
@@ -863,6 +1009,43 @@ describe('the Releases Project page', () => {
     expect(handoffs).toHaveLength(1);
   });
 
+  it.each([
+    { previousTag: 'v1', heading: 'GitHub’s notes for the changes since v1' },
+    { previousTag: '', heading: 'Release notes' },
+  ])('labels a mounted notes proposal from the generation comparison ($heading)', async ({ previousTag, heading }) => {
+    const { scope, invoke } = await createReleaseActionHost();
+    const calls: string[] = [];
+    const generatedComparisons: (string | undefined)[] = [];
+    const generatedBody = '## What changed\n\n- Generated';
+    const page = await mountReleases({ rows: [RC4], calls, subPath: 'compose', mountId: 'release-cmd', scope,
+      executeAction: async ({ action, input }): Promise<JsonValue> => {
+        const localId = (action as { localId: string }).localId;
+        if (localId === GITHUB_RELEASE_ACTION_IDS_V1.listReleases) return { kind: 'value', value: { ...emptyPage, rows: [RC4] } };
+        if (localId === GITHUB_RELEASE_ACTION_IDS_V1.generateReleaseNotes) {
+          generatedComparisons.push(ForgeReleaseActionInputSchemasV1.generateReleaseNotes.parse(input).previousTagName);
+          return { kind: 'value', value: { name: 'Generated release', body: generatedBody } };
+        }
+        return { kind: 'unavailable', failure: { class: 'transient', code: 'not-under-test' } };
+      } });
+    await page.findByRole('button', { name: 'Write my own' });
+    const setComparison = (value: string) => invoke(page, 'release-cmd', { kind: 'setField', field: 'previousTagName', value });
+    await act(async () => { expect(await setComparison(previousTag)).toEqual({ status: 'applied' }); });
+    await act(async () => {
+      expect(await invoke(page, 'release-cmd', { kind: 'command', command: 'generate' })).toEqual({ status: 'applied' });
+    });
+    expect(generatedComparisons).toEqual([previousTag || undefined]);
+
+    await act(async () => { expect(await setComparison('v2')).toEqual({ status: 'applied' }); });
+    expect(await page.queryByText(heading)).toBeDefined();
+    expect(await page.queryByText('GitHub’s notes for the changes since v2')).toBeUndefined();
+    await act(async () => {
+      expect(await invoke(page, 'release-cmd', { kind: 'applyGenerated', mode: 'use' })).toEqual({ status: 'applied' });
+    });
+    await page.findByRole('textbox', { label: 'Release notes', value: generatedBody });
+    expect(calls).not.toContain(GITHUB_RELEASE_ACTION_IDS_V1.createReleaseDraft);
+    expect(calls).not.toContain(GITHUB_RELEASE_ACTION_IDS_V1.editReleaseDraft);
+  });
+
   it('drives the editor’s guard, conflict, uncertain-result and generated-proposal transitions through the mounted Action', async () => {
     const { scope, invoke } = await createReleaseActionHost();
     const calls: string[] = [];
@@ -948,8 +1131,11 @@ describe('the Releases Project page', () => {
       new Set([
         GITHUB_RELEASE_ACTION_IDS_V1.listReleases,
         GITHUB_RELEASE_ACTION_IDS_V1.readLatestRelease,
+        // The visible session help names its agent.
+        'actions/read-v1',
       ]),
     );
+    expect(calls.filter(id => id === 'actions/read-v1')).toHaveLength(1);
   });
 
   it('shows an observation warning while keeping a confirmed release published', async () => {
@@ -985,6 +1171,21 @@ describe('the Releases Project page', () => {
     expect(calls).not.toContain(
       GITHUB_RELEASE_ACTION_IDS_V1.publishReleaseDraft,
     );
+  });
+
+  it('offers first-release notes help only after the editor has a proposed tag', async () => {
+    const page = await mountReleases({ rows: [], calls: [], sessionHelp: async () => undefined });
+    await page.findByRole('button', { name: 'Draft first release' });
+    expect.soft(await page.queryByRole('button', { name: 'Notes help in a session' })).toBeUndefined();
+    await act(async () => { await page.updatePageLocation('compose'); });
+    await page.getByText('New release');
+    expect.soft(await page.queryByRole('button', { name: 'Notes help in a session' })).toBeUndefined();
+    const input = document.querySelector<HTMLInputElement>('input[aria-label="Tag"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, 'v1.0.0');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await page.getByRole('button', { name: 'Notes help in a session' });
   });
 
   it('invites the first release, and the editor opens even when the repository has none', async () => {

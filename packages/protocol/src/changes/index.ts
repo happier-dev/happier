@@ -4,6 +4,7 @@ export { changeRowsAlreadyHeld } from './heldRevisions.js';
 import { z } from '../zodRuntimePolicy.js';
 
 import { SessionIdSchema } from '../sessions/idsV1.js';
+import { SessionRetainedTranscriptRevisionTargetV1Schema } from '../sessions/board/changeHint.js';
 import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { PluginDomainChangeEntrySchema } from './pluginDomain.js';
 import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
@@ -187,7 +188,7 @@ export const PUBLIC_PROFILE_ACCOUNT_CHANGE_ENTITY_ID_V1 = 'public-profile' as co
 export const HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 = 'home-governance' as const;
 
 const homeGovernanceFacetV1Schema = lazyZodSchema(() => z.enum([
-  'policy', 'roster', 'profile', 'identityProviders', 'settings', 'managedGitHubApp', 'communityIndex',
+  'policy', 'roster', 'profile', 'identityProviders', 'settings', 'managedGitHubApp', 'communityIndex', 'compute',
 ]));
 export type HomeGovernanceChangeFacetV1 = z.infer<typeof homeGovernanceFacetV1Schema>;
 
@@ -439,6 +440,12 @@ export function readWorkflowFolderAssignmentChangeEntityIdV1(entityId: string): 
   return entityId.slice(WORKFLOW_FOLDER_ASSIGNMENT_CHANGE_PREFIX_V1.length) || null;
 }
 
+/** Account row addresses for coalesced Session Organization changes. */
+export const SESSION_ORGANIZATION_ROW_CHANGE_ENTITY_IDS = {
+  pins: 'session-organization-pins',
+  attentionStandings: 'session-organization-attention-standings',
+} as const;
+
 /** Additive-open advisory hint for the canonical Session Organization owner. */
 export const SessionOrganizationChangeHintSchema = lazyZodSchema(() => z.looseObject({
   sessionOrganization: z.literal(true),
@@ -645,7 +652,7 @@ export function readSessionTranscriptChangeHintV1(
 
 /**
  * Whether this Session's coalesced row retains a transcript revision made after `afterCursor`,
- * whatever later write replaced the hint that named the message.
+ * whatever later write replaced the direct revision hint.
  */
 export function readSessionRetainedTranscriptRevisionV1(
   change: Readonly<{ kind: string; cursor: number; hint?: unknown }>, afterCursor: number,
@@ -654,6 +661,17 @@ export function readSessionRetainedTranscriptRevisionV1(
   const at = (change.hint as Record<string, unknown>).transcriptRevisedAtCursor;
   return typeof at === 'number' && Number.isSafeInteger(at) && at > 0 && at <= change.cursor
     && (!Number.isSafeInteger(afterCursor) || afterCursor < at);
+}
+
+/** The last retained revision's exact target, only for a reader that has yet to consume it. */
+export function readSessionRetainedTranscriptRevisionTargetV1(
+  change: Readonly<{ kind: string; cursor: number; hint?: unknown }>, afterCursor: number,
+): Readonly<{ seq: number; messageId: string; updatedAt?: number }> | null {
+  if (!readSessionRetainedTranscriptRevisionV1(change, afterCursor)) return null;
+  const target = SessionRetainedTranscriptRevisionTargetV1Schema.safeParse(
+    (change.hint as Record<string, unknown>).retainedTranscriptRevision,
+  );
+  return target.success ? target.data : null;
 }
 
 /**
@@ -719,9 +737,9 @@ export function readSessionUpdatedMessageChangeHintV1(
 }
 
 /**
- * Durable Account-change fact emitted only after the Server has committed the
- * physical Session deletion. Ordinary Account-relative unavailability (for
- * example share revocation) deliberately carries no such hint.
+ * Durable Account-change fact retiring the recipient's Session projection.
+ * Version 1 was also used for Account-relative removal such as cloud-copy
+ * withdrawal, so it cannot authorize deleting another Account's local work.
  */
 export const SessionDeletedChangeHintV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
@@ -732,23 +750,30 @@ export type SessionDeletedChangeHintV1 = z.infer<
   typeof SessionDeletedChangeHintV1Schema
 >;
 
+export const SessionPhysicallyDeletedChangeHintV2Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(2),
+  lifecycle: z.literal('deleted'),
+}));
+
+export const SessionDeletionChangeHintSchema = lazyZodSchema(() => z.union([
+  SessionDeletedChangeHintV1Schema,
+  SessionPhysicallyDeletedChangeHintV2Schema,
+]));
+
 const ChangeSessionIdSchema = asProtocolZod(SessionIdSchema);
 
 export function readAuthoritativeSessionDeletionChangeV1(
   value: unknown,
-): Readonly<{ sessionId: string; cursor: number }> | null {
+): Readonly<{ sessionId: string; cursor: number; physicalDeletion?: true }> | null {
   const entry = ChangeEntrySchema.safeParse(value);
   if (!entry.success || entry.data.kind !== 'session') return null;
   const sessionId = ChangeSessionIdSchema.safeParse(entry.data.entityId);
-  if (
-    !sessionId.success
-    || !SessionDeletedChangeHintV1Schema.safeParse(entry.data.hint).success
-  ) {
-    return null;
-  }
+  const hint = SessionDeletionChangeHintSchema.safeParse(entry.data.hint);
+  if (!sessionId.success || !hint.success) return null;
   return Object.freeze({
     sessionId: sessionId.data,
     cursor: entry.data.cursor,
+    ...(hint.data.v === 2 ? { physicalDeletion: true as const } : {}),
   });
 }
 

@@ -82,6 +82,37 @@ describe('openActionOperationDetail', () => {
         expect(screen.findAllByType(ActionOperationDetailModal)).toHaveLength(0);
     });
 
+    it('opens a waiting Deployment from its own Home with an empty Inbox', async () => {
+        const { DeploymentPendingRequest } = await import('@/components/projects/deployments/DeploymentPendingRequest');
+        const { ActionOperationSnapshotV1Schema, ACTION_OPERATION_RPC_METHODS_V2 } = await import('@happier-dev/protocol/actions/operations/v1');
+        const { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } = await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
+        const serverId = await homes.addHome({ name: 'Deployment Home', serverUrl: 'https://deploy-home.test', accountId: 'requester' });
+        await homes.addHome({ name: 'Focused Home', serverUrl: 'https://focused-home.test', accountId: 'other-account' });
+        const operation = ActionOperationSnapshotV1Schema.parse({
+            version: 1, operationId: 'pending-deploy', revision: 1, actionId: DEPLOYMENT_DEPLOY_ACTION_ID_V1,
+            state: 'accepted', scope: { accountId: 'requester', machineId: 'deployment-computer' },
+            title: 'Deploy the preview environment', createdAt: 1, cancellation: 'supported',
+        });
+        operationRpc.mockImplementation(async request => {
+            expect(request).toMatchObject({ serverId, accountId: 'requester', machineId: 'deployment-computer',
+                method: ACTION_OPERATION_RPC_METHODS_V2.get, payload: { operationId: operation.operationId } });
+            return { kind: 'found', operation };
+        });
+        const screen = await renderScreen(React.createElement(ModalProvider, null,
+            React.createElement(ObserveModals), React.createElement(DeploymentPendingRequest, { pending: {
+                status: 'ready',
+                intent: { sourceIntent: { kind: 'repository', projectSourceId: 'preview-source', sourceRevision: 1, sha: 'b'.repeat(40) },
+                    requestKey: 'preview-request', targetLinkId: 'preview-target', actionOperationId: operation.operationId },
+                admission: { serverId, requesterAccountId: 'requester', controller: { machineId: 'deployment-computer', installationId: 'install-1' },
+                    requestKey: 'preview-request', environmentRevision: 1, actionOperationId: operation.operationId },
+            } })));
+        expect(actionOperationStore.getSnapshot().operationsByKey.size).toBe(0);
+        await screen.pressByTestIdAsync('project-deployments.environment.pending');
+        await act(async () => { await vi.dynamicImportSettled(); });
+
+        expect(screen.getTextContent()).toContain(operation.title);
+    });
+
     it('loads the retained refusal when cold Activity only has its summary', async () => {
         const { openActionOperationDetail } = await import('./openActionOperationDetail');
         const { ActionOperationSnapshotV1Schema } = await import('@happier-dev/protocol/actions/operations/v1');

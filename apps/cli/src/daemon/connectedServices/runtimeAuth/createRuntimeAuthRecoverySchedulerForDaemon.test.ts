@@ -735,7 +735,7 @@ describe('createRuntimeAuthRecoverySchedulerForDaemon', () => {
     }
   });
 
-  it('fails occupied without rewriting custody when a different fingerprint exists only at a current key', async () => {
+  it('preserves a predecessor record when a competing current recovery exists', async () => {
     const activeServerDir = await mkdtemp(join(
       tmpdir(),
       'happier-runtime-auth-current-fingerprint-owner-',
@@ -780,6 +780,7 @@ describe('createRuntimeAuthRecoverySchedulerForDaemon', () => {
         activeServerDir,
         {
           [currentOwnerKeyA]: currentOwnerIntent,
+          [predecessorOwnerKey]: predecessorV2Intent({ sessionId: identity.sessionId }),
           'opaque-unrelated-key': unrelatedOpaqueIntent,
         },
         { [currentOwnerKeyA]: 'current-effect-owner-a' },
@@ -791,7 +792,6 @@ describe('createRuntimeAuthRecoverySchedulerForDaemon', () => {
         recover,
       });
 
-      expect(scheduler.readForSession(identity.sessionId)).toHaveLength(1);
       await expect(scheduler.beginClassifiedFailure({
         reportId: 'runtime-auth-report:current-fingerprint-b',
         sessionId: identity.sessionId,
@@ -816,7 +816,9 @@ describe('createRuntimeAuthRecoverySchedulerForDaemon', () => {
       );
       expect(persisted.intentsBySessionId['opaque-unrelated-key']).toEqual(unrelatedOpaqueIntent);
       expect(persisted.intentsBySessionId).not.toHaveProperty(currentOwnerKeyB);
-      expect(persisted.intentsBySessionId).not.toHaveProperty(predecessorOwnerKey);
+      expect(persisted.intentsBySessionId[predecessorOwnerKey]).toEqual(
+        predecessorV2Intent({ sessionId: identity.sessionId }),
+      );
       expect(recover).not.toHaveBeenCalled();
     } finally {
       scheduler?.dispose();
@@ -824,75 +826,63 @@ describe('createRuntimeAuthRecoverySchedulerForDaemon', () => {
     }
   });
 
-  it('fails occupied when two current fingerprints share the predecessor physical key', async () => {
-    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-runtime-auth-owner-fingerprint-'));
-    const recover = vi.fn(async () => ({ status: 'credential_refreshed' as const }));
-    const identity = {
-      sessionId: 'session-fingerprint-owner',
-      serviceId: classification.serviceId,
-      profileId: 'primary',
-      groupId: 'team',
-    } as const;
-    const fingerprintA = 'sha256:fingerprint-a';
-    const fingerprintB = 'sha256:fingerprint-b';
-    const predecessorOwnerKey = buildPredecessorRecoveryKey({ ...identity, serviceId: 'openai-codex' });
-    const currentOwnerKeyA = buildRuntimeAuthRecoveryKey({
-      ...identity,
-      failingAccessTokenFingerprint: fingerprintA,
-    });
-    const currentOwnerKeyB = buildRuntimeAuthRecoveryKey({
-      ...identity,
-      failingAccessTokenFingerprint: fingerprintB,
-    });
-    let scheduler: ReturnType<typeof createRuntimeAuthRecoverySchedulerForDaemon> | null = null;
+  it.each(['pending', 'settled'] as const)('handles a later pool recovery while the earlier attempt is %s', async (earlierState) => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-runtime-auth-pool-recovery-'));
+    const sessionId = 'session-pool-recovery';
+    const first = { ...classification, failingAccessTokenFingerprint: 'sha256:abcdef12' };
+    const second = { ...classification, profileId: 'backup', failingAccessTokenFingerprint: 'sha256:abcdef34' };
+    const recover = vi.fn(async () => ({
+      status: 'switch_attempted' as const,
+      result: { status: 'switched', fromProfileId: 'backup', activeProfileId: 'reserve', generation: 3 },
+    }));
+    const scheduler = createRuntimeAuthRecoverySchedulerForDaemon({ activeServerDir, nowMs: () => 1_500, recover });
 
     try {
-      const filePath = join(
-        activeServerDir,
-        'connected-services',
-        'runtime-auth-recovery.json',
-      );
-      scheduler = createRuntimeAuthRecoverySchedulerForDaemon({
-        activeServerDir,
-        nowMs: () => 1_500,
-        recover,
+      const earlier = await scheduler.beginClassifiedFailure({
+        reportId: 'runtime-auth-report:pool-credential-a', sessionId, classification: first,
       });
-      await expect(scheduler.beginClassifiedFailure({
-        reportId: 'runtime-auth-report:fingerprint-a',
-        sessionId: identity.sessionId,
-        switchesThisTurn: 0,
-        classification: {
-          ...classification,
-          failingAccessTokenFingerprint: fingerprintA,
-        },
-      })).resolves.toMatchObject({ status: 'scheduled' });
+      expect(earlier).toMatchObject({ status: 'scheduled', attemptId: 'runtime-auth-attempt:pool-credential-a' });
+      const earlierKey = { ...first, sessionId, expectedAttemptId: earlier.attemptId };
+      await expect(scheduler.markAwaitingProviderOutcomeProofByKey({
+        ...earlierKey,
+        result: { status: 'switched', fromProfileId: 'primary', activeProfileId: 'backup', generation: 2 },
+      })).resolves.toMatchObject({
+        attemptId: earlier.attemptId, status: 'resumed_awaiting_proof', pendingTargetProfileId: 'backup',
+      });
+      if (earlierState === 'settled') {
+        await expect(scheduler.markSucceededByKey(earlierKey)).resolves.toMatchObject({
+          attemptId: earlier.attemptId, status: 'recovered',
+        });
+      }
 
-      await expect(scheduler.beginClassifiedFailure({
-        reportId: 'runtime-auth-report:fingerprint-b',
-        sessionId: identity.sessionId,
-        switchesThisTurn: 0,
-        classification: {
-          ...classification,
-          failingAccessTokenFingerprint: fingerprintB,
-        },
-      })).rejects.toMatchObject({
-        code: 'runtime_auth_recovery_owner_occupied_by_unsupported_version',
+      const later = await scheduler.beginClassifiedFailure({
+        reportId: 'runtime-auth-report:pool-credential-b', sessionId, classification: second,
       });
+      expect(later).toMatchObject({ status: 'scheduled', attemptId: 'runtime-auth-attempt:pool-credential-b' });
+      await expect(scheduler.wake({ sessionId, reason: 'manual', attemptId: later.attemptId }))
+        .resolves.toEqual({ status: 'waiting' });
+      expect(recover).toHaveBeenCalledOnce();
 
-      const persisted = JSON.parse(await readFile(filePath, 'utf8')) as {
-        intentsBySessionId: Record<string, unknown>;
-      };
-      expect(persisted.intentsBySessionId[currentOwnerKeyA]).toMatchObject({
-        v: 1,
-        classification: expect.objectContaining({
-          failingAccessTokenFingerprint: fingerprintA,
-        }),
-      });
-      expect(persisted.intentsBySessionId).not.toHaveProperty(currentOwnerKeyB);
-      expect(persisted.intentsBySessionId).not.toHaveProperty(predecessorOwnerKey);
-      expect(recover).not.toHaveBeenCalled();
+      const reopened = createRuntimeAuthRecoverySchedulerForDaemon({ activeServerDir, nowMs: () => 1_500, recover });
+      try {
+        const attempts = reopened.readForSession(sessionId);
+        expect(attempts.find(attempt => attempt.attemptId === later.attemptId)).toMatchObject({
+          status: 'resumed_awaiting_proof', pendingTargetProfileId: 'reserve',
+          classification: { failingAccessTokenFingerprint: second.failingAccessTokenFingerprint },
+        });
+        const retainedEarlier = attempts.find(attempt => attempt.attemptId === earlier.attemptId);
+        if (earlierState === 'settled') {
+          expect(retainedEarlier).toMatchObject({
+            status: 'recovered', classification: { failingAccessTokenFingerprint: first.failingAccessTokenFingerprint },
+          });
+        } else {
+          expect(retainedEarlier).toBeUndefined();
+        }
+      } finally {
+        reopened.dispose();
+      }
     } finally {
-      scheduler?.dispose();
+      scheduler.dispose();
       await rm(activeServerDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 10 });
     }
   });

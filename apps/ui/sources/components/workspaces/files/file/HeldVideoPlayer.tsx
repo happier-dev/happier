@@ -33,6 +33,8 @@ export function HeldVideoPlayer(
     onError: (message: string) => void;
     onMediaInfo?: (info: FilePageMediaInfo) => void;
     onVideoControls?: (controls: MediaPlayerVideoControls | null) => void;
+    /** Initial source time for a host-controlled clip, applied once when the source becomes playable. */
+    initialTimeSeconds?: number;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -46,7 +48,7 @@ export function HeldVideoPlayer(
   });
   const [status, setStatus] = React.useState<VideoPlayerStatus>(player.status);
   const { onError, onMediaInfo, slot } = props;
-  const { onVideoControls } = props;
+  const { onVideoControls, initialTimeSeconds } = props;
   React.useLayoutEffect(() => {
     if (!onVideoControls) return;
     const lifetime = new AbortController();
@@ -56,7 +58,7 @@ export function HeldVideoPlayer(
     let playing = false;
     const publishIntent = (intent: boolean) => { playing = intent; for (const listener of listeners) listener(intent); };
     const ended = props.chrome === 'none' ? player.addListener('playToEnd', () => publishIntent(false)) : null;
-    onVideoControls({
+    const controls: MediaPlayerVideoControls = {
       seekTo: (timeSeconds) => {
         lifetime.signal.throwIfAborted();
         player.currentTime = timeSeconds;
@@ -72,6 +74,7 @@ export function HeldVideoPlayer(
         play: () => { player.play(); if (props.chrome === 'none') publishIntent(true); },
         pause: () => { player.pause(); if (props.chrome === 'none') publishIntent(false); },
         readTime: () => player.currentTime,
+        setRate: (rate) => { player.playbackRate = rate; },
         subscribe: (listener) => {
           if (props.chrome === 'none') {
             listeners.add(listener);
@@ -81,9 +84,20 @@ export function HeldVideoPlayer(
           return () => subscription.remove();
         },
       },
-    });
-    return () => { lifetime.abort(); ended?.remove(); listeners.clear(); onVideoControls(null); };
-  }, [onVideoControls, player, props.chrome, props.uri]);
+    };
+    const connect = () => {
+      if (initialTimeSeconds !== undefined) controls.seekTo(initialTimeSeconds);
+      onVideoControls(controls);
+    };
+    const ready = initialTimeSeconds !== undefined && player.status !== 'readyToPlay'
+      ? player.addListener('statusChange', ({ status }) => {
+        if (status !== 'readyToPlay') return;
+        ready?.remove();
+        connect();
+      }) : null;
+    if (!ready) connect();
+    return () => { lifetime.abort(); ready?.remove(); ended?.remove(); listeners.clear(); onVideoControls(null); };
+  }, [initialTimeSeconds, onVideoControls, player, props.chrome, props.uri]);
   React.useEffect(() => {
     const subscription = player.addListener('statusChange', (event) => {
       setStatus(event.status);

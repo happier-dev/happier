@@ -284,11 +284,11 @@ test('the shared CLI passes one generic publication provenance contract to every
   );
 });
 
-test('the SDK profile projects identical declaration bytes from repo and package working directories', async () => {
-  const packageRoot = join(REPOSITORY_ROOT, 'packages', 'sdk');
+test('prepared SDK declarations project identical bytes from repo and package working directories', async t => {
+  const { root, packageRoot } = await createBundledDeclarationFixture();
+  t.after(() => rm(root, { recursive: true, force: true }));
   const projectionModuleUrl = new URL('./emittedDeclarationSurface.mjs', import.meta.url).href;
   const projectionScript = [
-    "import { createHash } from 'node:crypto';",
     "import { readFile } from 'node:fs/promises';",
     `import { projectPreparedDeclarationSurface } from ${JSON.stringify(projectionModuleUrl)};`,
     `const packageRoot = ${JSON.stringify(packageRoot)};`,
@@ -299,7 +299,7 @@ test('the SDK profile projects identical declaration bytes from repo and package
     "  title: 'SDK public declaration report',",
     '  bundledDependencies: packageJson.bundledDependencies ?? [],',
     '}).declarationReport;',
-    "process.stdout.write(createHash('sha256').update(declarationReport).digest('hex'));",
+    'process.stdout.write(declarationReport);',
   ].join('\n');
   const projectFrom = (cwd) => {
     const result = spawnSync(process.execPath, ['--input-type=module', '-e', projectionScript], {
@@ -311,7 +311,10 @@ test('the SDK profile projects identical declaration bytes from repo and package
     return result.stdout;
   };
 
-  assert.equal(projectFrom(REPOSITORY_ROOT), projectFrom(packageRoot));
+  const fromRepository = projectFrom(REPOSITORY_ROOT);
+  assert.match(fromRepository, /Declared by `node_modules\/@fixture\/protocol\/dist\/index\.d\.ts` as `PublicActionInputById`\./u);
+  assert.match(fromRepository, /`@fixture\/external#Nested`/u);
+  assert.equal(fromRepository, projectFrom(packageRoot));
 });
 
 test('consumer typechecks leave generated surface publication to its owning input changes', async () => {
@@ -393,8 +396,8 @@ test('plugin package scripts prepare declarations and invoke the shared governan
     'node --max-old-space-size=6144 ../../scripts/api-governance/cli.mjs --profile plugin-ui --check',
   );
   assert.deepEqual(
-    ['API.md', 'api-surface.json', 'api-declarations.md'].every((path) => pluginUiPackage.files.includes(path)),
-    true,
+    ['API.md', 'api-surface.json', 'api-declarations.md'].filter((path) => pluginUiPackage.files.includes(path)),
+    ['API.md'],
   );
   assert.equal(
     sdkPackage.scripts['prepare:api-governance'],
@@ -402,7 +405,7 @@ test('plugin package scripts prepare declarations and invoke the shared governan
   );
   assert.equal(
     sdkPackage.scripts.prepack,
-    'pnpm --silent run check:actions && pnpm --silent run prepare:api-governance && node ../../scripts/api-governance/cli.mjs --profile sdk --write && pnpm --silent run check:api-governance:prepared',
+    'pnpm --silent run check:actions && pnpm --silent run prepare:api-governance && pnpm --silent run api-governance:emit && pnpm --silent run check:api-governance:prepared',
     'SDK prepack must materialize the exact bundled declaration graph and its generated records before governing them',
   );
 
@@ -478,7 +481,11 @@ test('the finite public SDK task stages materialization before its mutation guar
   );
   assert.equal(
     sdkPackage.scripts['check:api-governance:prepared'],
-    'node --max-old-space-size=6144 ../../scripts/api-governance/cli.mjs --profile sdk --check',
+    'pnpm --silent run api-governance:prepared --check',
+  );
+  assert.equal(
+    sdkPackage.scripts['api-governance:emit'],
+    'pnpm --silent run api-governance:prepared --write',
   );
   assert.equal(
     rootPackage.scripts['check:public-sdk:finite:local'],

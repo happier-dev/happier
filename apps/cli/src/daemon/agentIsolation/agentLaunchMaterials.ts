@@ -30,6 +30,7 @@ export function requireAgentIsolationMaterialNativeIdentity(identity: AgentIsola
 export type AgentLaunchOperationMaterialization = Readonly<{
   materializationKey: string;
   environment: AgentLaunchMaterialization['environment'];
+  providerEnvironmentKeys?: readonly string[];
   accountSettingsApplication?: AgentLaunchMaterialization['accountSettingsApplication'];
   selectedMaterials: AgentLaunchMaterialization['selectedMaterials'];
 }>;

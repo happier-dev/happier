@@ -1,6 +1,8 @@
 import * as React from 'react';
 
 import { useDestinationInstanceTitleSnapshots, useDestinationInstanceTitleSources } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { leafFolderName } from '@/utils/path/pathUtils';
+import { readWorkspaceFileLinkView } from '@/utils/url/sessionFileDeepLink';
 import type { DetailsTabState } from './detailsWorkspaceTypes';
 import { detailsTabDestinationRef } from './DetailsTabStrip';
 
@@ -22,7 +24,14 @@ export function useDetailsTabPresentation(
     })) : [], [serverId, sessionId, tabs]);
     const sources = useDestinationInstanceTitleSources(NO_CATALOG, entries);
     const live = useDestinationInstanceTitleSnapshots(sources, entries);
-    const titles = React.useMemo(() => new Map(tabs.map(tab => [tab.key, presented.get(tab.key) ?? (live.get(tab.key) || tab.title)])),
-        [live, presented, tabs]);
+    const titles = React.useMemo(() => {
+        const named = tabs.map(tab => [tab, presented.get(tab.key) ?? (live.get(tab.key) || tab.title)] as const);
+        return new Map(named.map(([tab, title]) => {
+            // Two files of one name: the one from another checkout says which folder it belongs to.
+            const folder = tab.kind === 'file' && named.some(([other, name]) => other !== tab && name === title)
+                ? leafFolderName(readWorkspaceFileLinkView(tab.resource).rootPath) : null;
+            return [tab.key, folder ? `${title} · ${folder}` : title];
+        }));
+    }, [live, presented, tabs]);
     return { titles, sources };
 }

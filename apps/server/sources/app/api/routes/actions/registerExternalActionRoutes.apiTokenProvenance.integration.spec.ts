@@ -45,6 +45,11 @@ import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/appr
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions';
 
 import { registerExternalActionRoutes } from "./registerExternalActionRoutes";
+import { registerRemoteMcpRoutes } from "../mcp/registerRemoteMcpRoutes";
+import { remoteMcpTestRequest } from "../mcp/remoteMcpTestWire";
+import { MCP_PROTOCOL_VERSION_2026_07_28 } from "@happier-dev/protocol/mcp/protocol2026V1";
+import { getActionSpec } from "@happier-dev/protocol/actions/actionSpecs";
+import { SessionSpawnNewResultV1Schema } from "@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1";
 import { registerAutomationV3Routes } from "../automations/registerAutomationV3Routes";
 import { registerAccountProfileRoute } from '../account/registerAccountProfileRoute';
 import { WidgetInstanceActionInputSchemasV1 } from '@happier-dev/protocol/widgets/actionsV1';
@@ -97,6 +102,85 @@ describe("registerExternalActionRoutes (API-token provenance) (integration)", ()
 
     afterAll(async () => {
         await harness.close();
+    });
+
+    it("tells an Embed's visitor why an Action failed in codes, and its owner in full", async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const session = await db.session.create({ data: { accountId: account.id,
+            tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain', active: false } });
+        const machineId = (await db.machine.create({ data: { id: crypto.randomUUID(), accountId: account.id, active: true, lastActiveAt: new Date(),
+            metadata: encodePlainMachineStoredContent({ host: 'computer', platform: 'linux' }), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey) } })).id;
+        const grant = ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
+            actions: { families: ['messaging'], ids: ['session.open', 'session.model.set', 'session.spawn_new'] }, targets: { sessions: [session.id], machines: [machineId] },
+            create: { machineId, agentTargetKey: 'agent:happier.agent.claude/claude', directory: 'managed', placement: { folderId: null, tagIds: [] } } });
+        const token = async () => ({ accountId: account.id, tokenId: crypto.randomUUID(), grant, label: await preparePlainAccountApiTokenLabel(account.id, 'Embed') });
+        const embed = await auth.createApiToken({ ...await token(), embedConfig: { v: 1, ui: { attachments: false }, newChat: null,
+            organization: { folderId: null, tagIds: [] }, style: null } });
+        const visitor = await auth.createApiToken({ ...await token(), parentTokenId: embed.tokenId, expiresAt: new Date(Date.now() + 600_000) });
+        const words = 'MARK-COMPUTER: cannot read My Project/MARK-FOLDER';
+        const startFailure = { kind: 'launch_error', code: 'agent_signed_out', message: words, childExit: { code: 1, signal: null, stderrHead: words } };
+        const model = (modelId: string) => ({ kind: 'native', modelId });
+        const transition = { status: 'restart_required', activeSelection: model('one'), requestedSelection: model('two') };
+        const failureCause = { phase: 'session.open', errorClass: 'Error', errorCode: 'resume_failed', httpStatus: null };
+        const issue = { v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit', occurredAt: 1, sanitizedPreview: words };
+        const input = { sessionId: session.id };
+        const start = { kind: 'launch_error', code: 'agent_signed_out', message: 'The Session could not start.' };
+        const spawn = { creationKey: 'new-chat', executionTarget: { serverId: await getOrCreateServerIdentityId(), machineId }, directory: { kind: 'managed' },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } };
+        const newChatRefusal = SessionSpawnNewResultV1Schema.parse({ type: 'error', code: 'spawn_failed', retryable: true, sessionId: session.id,
+            launchError: { ...startFailure, code: 'child_exited' } });
+        const toldRefusal = { ...newChatRefusal, launchError: { ...start, code: 'child_exited' } };
+        SessionSpawnNewResultV1Schema.parse(toldRefusal);
+        const cases: Array<{ actionId: 'session.spawn_new' | 'session.open' | 'session.model.set' | 'session.message.send'; input: object; told: object;
+            execution: { ok: boolean; errorCode?: string; result?: { [key: string]: unknown }; [key: string]: unknown } }> = [
+            { actionId: 'session.open', input, execution: { ok: false, errorCode: 'resume_failed', error: words, effectAttempted: true, failureCause, details: { errorDetail: startFailure } },
+                told: { ok: false, errorCode: 'resume_failed', error: 'resume_failed', effectAttempted: true, failureCause, details: { errorDetail: start } } },
+            { actionId: 'session.open', input, execution: { ok: false, errorCode: 'target_unavailable', error: words, details: { note: words } },
+                told: { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' } },
+            { actionId: 'session.model.set', input: { ...input, modelId: 'two' },
+                execution: { ok: false, errorCode: 'restart_required', error: words, details: { ...transition, reason: words } },
+                told: { ok: false, errorCode: 'restart_required', error: 'restart_required', details: transition } },
+            { actionId: 'session.message.send', input: { ...input, message: 'hello' }, execution: { ok: true, result: { status: 'accepted', localId: 'one', startFailure } },
+                told: { ok: true, result: { status: 'accepted', localId: 'one', startFailure: start } } },
+            { actionId: 'session.message.send', input: { ...input, message: 'hello' },
+                execution: { ok: true, result: { status: 'failed', localId: 'one', code: 'session_input_turn_failed', runtimeIssueV1: issue } },
+                told: { ok: true, result: { status: 'failed', localId: 'one', code: 'session_input_turn_failed',
+                    runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', source: 'unknown', occurredAt: 1, code: 'answer_failed_for_now' } } } },
+            { actionId: 'session.spawn_new', input: spawn, execution: { ok: true, result: newChatRefusal }, told: { ok: true, result: toldRefusal } },
+            { actionId: 'session.spawn_new', input: spawn, execution: { ok: false, errorCode: 'spawn_failed', error: words, details: newChatRefusal },
+                told: { ok: false, errorCode: 'spawn_failed', error: 'spawn_failed', details: toldRefusal } },
+        ];
+        let execution: unknown;
+        const dispatch: ExternalActionDaemonDispatcher = async request => dispatchedResponse({ v: 1, actionId: request.actionId,
+            requestId: request.envelope.requestId, execution });
+        const app = createTestApp(dispatch, app => registerRemoteMcpRoutes(app, { dispatch }));
+        await app.ready();
+        try {
+            for (const entry of cases) {
+                execution = entry.execution;
+                const ask = async (bearer: string) => {
+                    const response = await app.inject({ method: 'POST', url: `/v1/actions/${entry.actionId}`, headers: { authorization: `Bearer ${bearer}` },
+                        payload: { v: 1, requestId: crypto.randomUUID(), input: entry.input,
+                            target: entry.actionId === 'session.spawn_new' ? { kind: 'machine', machineId } : { kind: 'session', sessionId: session.id } } });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return parseExternalActionResponseEnvelopeV1(response.json())?.execution;
+                };
+                expect(await ask(embed.token), entry.actionId).toEqual(entry.execution);
+                expect.soft(await ask(visitor.token), entry.actionId).toEqual(entry.told);
+                const askTool = async (bearer: string) => (await app.inject(remoteMcpTestRequest({ method: 'POST', url: '/mcp',
+                    headers: { authorization: `Bearer ${bearer}`, 'mcp-protocol-version': MCP_PROTOCOL_VERSION_2026_07_28 },
+                    payload: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: {
+                        name: getActionSpec(entry.actionId).bindings?.mcpToolName, arguments: entry.input } } }))).body;
+                expect(await askTool(embed.token), entry.actionId).toContain('MARK-FOLDER');
+                const toldTool = await askTool(visitor.token);
+                expect.soft(toldTool, entry.actionId).toContain(entry.execution.errorCode ?? entry.execution.result?.status ?? entry.execution.result?.code);
+                expect.soft(toldTool, entry.actionId).not.toContain('MARK-');
+            }
+        } finally {
+            await app.close();
+            await db.session.delete({ where: { id: session.id } });
+        }
     });
 
     it("refuses an ungranted Open before stopped-Session publisher discovery", async () => {

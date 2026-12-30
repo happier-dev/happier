@@ -8,8 +8,9 @@ import type { AgentSessionRuntimeEvent, SessionRuntimeIssueV1, SessionTurnFactsV
 import { SessionTurnPublicationRejectedError, type RuntimeSessionTurnMutationV1 } from './sessionTurnPublication.js';
 import type { RuntimeRollbackBoundaryObservation } from './runtimeTurnOperations.js';
 import {
-    isTestRunToolCall, readToolCallPullRequestEvidence, reportsFailedTests, resolvePullRequestCallResult,
-    strongerPullRequestAction, type PullRequestAction,
+    readTestRunCallEvidence, readToolCallPullRequestEvidence,
+    resolvePullRequestCallResult, resolveTestRunCallResults,
+    projectPullRequestFacts, type PullRequestObservation,
 } from './turnToolFacts.js';
 
 export type SessionTurnLifecycleMutationPort = Readonly<{
@@ -43,8 +44,18 @@ export type SessionTurnLifecycleParams = Readonly<{
     readStartingInput?: (turnId: string) => Readonly<{ inputId: string; turnId: string }> | null;
     /** The native owner's current admitted source, including accepted steers and continuations. */
     readCurrentTurnInput?: () => Readonly<{ inputId: string; turnId: string }> | null;
-    onTurnFactsChanged?: (input: Readonly<{ turnId: string; facts: SessionTurnFactsV1 | null }>) => void;
+    onTurnFactsChanged?: (input: Readonly<{
+        turnId: string;
+        facts: SessionTurnFactsV1 | null;
+        beginEnqueued?: Promise<void>;
+    }>) => void;
     onTurnProgressChanged?: (input: Readonly<{ progress: SessionTurnProgressV1 | null; observedAt: number }>) => void;
+    prepareTurnFailure?: (event: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>, issue: SessionRuntimeIssueV1) => Readonly<{
+        issue: SessionRuntimeIssueV1;
+        nativeSignInRefused?: true;
+        accepted: (issue: SessionRuntimeIssueV1) => void | Promise<void>;
+        rejected: () => void;
+    }>;
     onAcceptedTurnFailure?: (event: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>, issue: SessionRuntimeIssueV1) => Promise<void>;
     onTurnAdmissionRejected?: (input: Readonly<{ turnId: string; error: SessionTurnPublicationRejectedError }>) => void;
     onAcceptedTurnLifecycle?: (input: Readonly<{
@@ -53,6 +64,7 @@ export type SessionTurnLifecycleParams = Readonly<{
         terminalStatus?: 'completed' | 'failed';
         /** The provider reported output for this turn. An Agent can also finish a turn by itself. */
         providerAnswered?: true;
+        nativeSignInRefused?: true;
     }>) => void | Promise<void>;
 }>;
 
@@ -74,6 +86,7 @@ export type SessionTurnLifecycle = Readonly<{
     hasActiveTurn(turnId?: string): boolean;
     dispose(): void;
     retireAcceptedLifecyclePublication(): void;
+    drainHomeLifecycle(): Promise<void>;
     drainAcceptedLifecycle(): Promise<void>;
 }>;
 
@@ -81,6 +94,7 @@ function stableMutationId(params: Readonly<{
     sessionId: string;
     action: RuntimeSessionTurnMutationV1['action'];
     event: AgentSessionRuntimeEvent;
+    startingInputId?: string;
 }>): string {
     const digest = createHash('sha256')
         .update(JSON.stringify({
@@ -91,6 +105,7 @@ function stableMutationId(params: Readonly<{
             turnId: 'turnId' in params.event ? params.event.turnId : null,
             agentTurnId: 'agentTurnId' in params.event ? params.event.agentTurnId ?? null : null,
             ...(params.event.kind === 'input-accepted' ? { inputIds: params.event.inputIds } : {}),
+            ...(params.startingInputId !== undefined ? { startingInputId: params.startingInputId } : {}),
         }))
         .digest('hex')
         .slice(0, 32);
@@ -102,15 +117,12 @@ function buildMutationBase(params: Readonly<{
     agentId?: string;
     action: RuntimeSessionTurnMutationV1['action'];
     event: AgentSessionRuntimeEvent;
+    startingInputId?: string;
 }>): Pick<RuntimeSessionTurnMutationV1, 'v' | 'sessionId' | 'mutationId' | 'observedAt' | 'agentId'> {
     return {
         v: 1,
         sessionId: params.session.sessionId,
-        mutationId: stableMutationId({
-            sessionId: params.session.sessionId,
-            action: params.action,
-            event: params.event,
-        }),
+        mutationId: stableMutationId({ ...params, sessionId: params.session.sessionId }),
         observedAt: params.event.emittedAtMs,
         ...(params.agentId ? { agentId: params.agentId } : {}),
     };
@@ -119,20 +131,26 @@ function buildMutationBase(params: Readonly<{
 export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): SessionTurnLifecycle {
     /** Kept across turns: an Agent need not report its context again in a short turn. */
     let contextUsagePercent: number | undefined;
-    let pullRequestAction: PullRequestAction | null = null;
+    const pullRequestObservations: PullRequestObservation[] = [];
     /** Started tool calls that only count once they succeed. */
     const pendingPullRequestCalls = new Map<string, NonNullable<ReturnType<typeof readToolCallPullRequestEvidence>>>();
-    /** The last test run of the turn decides. */
-    let testsFailed = false;
-    const testRunInputs = new Map<string, unknown>();
+    const failedTestCommands = new Set<string>();
+    const pendingTestRunCalls = new Map<string, NonNullable<ReturnType<typeof readTestRunCallEvidence>>>();
+    const readCoveredTestFailures = (invocationKey: string) => {
+        const goPackagePrefix = invocationKey.endsWith('\u0000go test ./...') ? invocationKey.slice(0, -3) : undefined;
+        return [...failedTestCommands].filter(key =>
+            key === invocationKey || key.startsWith(`${invocationKey} `)
+            || (goPackagePrefix !== undefined && key.startsWith(goPackagePrefix)
+                && /^[\w-]+(?:\/[\w-]+)*(?: |$)/.test(key.slice(goPackagePrefix.length))));
+    };
     const readAutomationLifecycleFacts = (turnEnded: boolean) => {
         const metadata = params.session.getMetadataSnapshot?.();
         const facts = {
             ...(metadata ? { launchProfileId: typeof metadata.profileId === 'string'
                 ? projectAutomationSessionLifecycleLaunchProfileId(metadata.profileId) : null } : {}),
             ...(turnEnded && contextUsagePercent !== undefined ? { contextUsagePercent } : {}),
-            ...(turnEnded && pullRequestAction ? { prAction: pullRequestAction } : {}),
-            ...(turnEnded && testsFailed ? { testsFailed: true as const } : {}),
+            ...(turnEnded ? projectPullRequestFacts(pullRequestObservations) : {}),
+            ...(turnEnded && failedTestCommands.size > 0 ? { testsFailed: true as const } : {}),
         };
         return Object.keys(facts).length > 0 ? facts : undefined;
     };
@@ -145,7 +163,8 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
     let providerAnswered = false;
     // Unknown until first observation: remove any fact retained from a prior runner.
     let turnProgress: SessionTurnProgressV1 | null | undefined;
-    let acceptedLifecycleTail = Promise.resolve();
+    let homeLifecycleTail = Promise.resolve();
+    let markerLifecycleTail = Promise.resolve();
     let acceptedLifecyclePublicationRetired = false;
     const turnPublicationAbortController = new AbortController();
     const turnsWithoutAcceptedBegin = new Set<string>();
@@ -165,7 +184,8 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
     function projectTurnProgress(progress: SessionTurnProgressV1 | null, observedAt: number): void {
         if (turnProgress === progress || (turnProgress && progress
             && turnProgress.turnId === progress.turnId && turnProgress.phase === progress.phase
-            && turnProgress.attempt === progress.attempt && turnProgress.reason === progress.reason)) return;
+            && turnProgress.attempt === progress.attempt && turnProgress.reason === progress.reason
+            && turnProgress.nextRetryAtMs === progress.nextRetryAtMs)) return;
         turnProgress = progress;
         try {
             params.onTurnProgressChanged?.({ progress, observedAt });
@@ -179,7 +199,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
         mutation: RuntimeSessionTurnMutationV1,
         reason: 'mutation_failed' | 'marker_failed',
     ): void {
-        if (!['begin', 'complete', 'fail', 'cancel', 'wait'].includes(mutation.action) || !('turnId' in mutation)) return;
+        if (!['begin', 'complete', 'fail', 'cancel', 'wait'].includes(mutation.action) || !('turnId' in mutation) || mutation.turnId === undefined) return;
         try {
             params.onPublicationFailure?.({ turnId: mutation.turnId, action: mutation.action, reason });
         } catch { /* Diagnostics cannot change lifecycle custody. */ }
@@ -195,7 +215,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
         }>,
         failedEvent?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>,
         transcriptPreview?: string,
-    ): void {
+    ): Promise<void> | undefined {
         if (mutation.action === 'begin' || mutation.action === 'complete' || mutation.action === 'fail' || mutation.action === 'cancel') {
             const facts = readAutomationLifecycleFacts(mutation.action !== 'begin');
             if (facts) mutation = { ...mutation, automationLifecycleFacts: facts };
@@ -203,8 +223,20 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
         const enqueue = params.session.enqueueSessionTurnMutation;
         if (!enqueue) return;
         const sendRequestId = mutation.action === 'fail' ? activeSendRequestId : undefined;
+        // Reserve any local recovery admission before the next provider input can be taken.
+        let preparedFailure: ReturnType<NonNullable<SessionTurnLifecycleParams['prepareTurnFailure']>> | undefined;
+        if (failedEvent && mutation.action === 'fail') {
+            try {
+                preparedFailure = params.prepareTurnFailure?.(failedEvent, mutation.issue);
+                if (preparedFailure) mutation = { ...mutation, issue: preparedFailure.issue };
+            } catch {
+                // Optional recovery preparation cannot prevent publication of the failed turn.
+            }
+        }
         const enqueueResolvedMutation = async () => {
             if (mutation.action === 'fail' && params.enrichTurnFailure) {
+                // Refusal evidence belongs to the turn the daemon has already recorded.
+                await markerLifecycleTail;
                 mutation = { ...mutation, issue: await params.enrichTurnFailure(mutation, failedEvent) };
             }
             if (mutation.action === 'fail' && sendRequestId !== undefined) {
@@ -224,75 +256,65 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
             return result;
         };
 
-        if (!params.onAcceptedTurnLifecycle) {
-            acceptedLifecycleTail = acceptedLifecycleTail.then(async () => {
+        const notifyMarker = params.onAcceptedTurnLifecycle;
+        const enqueueMarker = (marker: NonNullable<typeof acceptedLifecycle>) => {
+            if (!notifyMarker) return;
+            markerLifecycleTail = markerLifecycleTail.then(async () => {
+                if (marker.event === 'task_started' && acceptedLifecyclePublicationRetired) return;
                 try {
-                    // Construction has no daemon turn-marker callback, but its
-                    // begin must still enter durable custody before its terminal.
-                    await enqueueResolvedMutation();
-                } catch (error) {
-                    recordPublicationFailure(mutation, 'mutation_failed');
-                    reportRejectedBegin(mutation, error);
-                    // Mutation persistence is best-effort; runtime lifecycle observation must keep progressing.
-                    return;
+                    await notifyMarker(marker);
+                } catch {
+                    recordPublicationFailure(mutation, 'marker_failed');
                 }
-                if (failedEvent && mutation.action === 'fail') await params.onAcceptedTurnFailure?.(failedEvent, mutation.issue);
             });
-            return;
-        }
-
-        acceptedLifecycleTail = acceptedLifecycleTail.then(async () => {
+        };
+        homeLifecycleTail = homeLifecycleTail.then(async () => {
             const mutationTurnId = 'turnId' in mutation ? mutation.turnId : null;
-            if (acceptedLifecycle?.event === 'task_started') {
+            const begin = notifyMarker && acceptedLifecycle?.event === 'task_started';
+            if (begin) {
                 turnsWithoutAcceptedBegin.add(acceptedLifecycle.turnId);
-                if (acceptedLifecyclePublicationRetired) return;
-                // Home admits its own publisher. Local exit recovery observes the marker
-                // independently, but the terminal stays ordered behind both results.
-                const recordMarker = async () => {
-                    try {
-                        await params.onAcceptedTurnLifecycle?.(acceptedLifecycle);
-                    } catch {
-                        recordPublicationFailure(mutation, 'marker_failed');
-                    }
-                };
-                const marker = recordMarker();
-                try {
-                    await enqueueResolvedMutation();
-                    turnsWithoutAcceptedBegin.delete(acceptedLifecycle.turnId);
-                } catch (error) {
-                    recordPublicationFailure(mutation, 'mutation_failed');
-                    reportRejectedBegin(mutation, error);
-                } finally {
-                    await marker;
-                }
-                return;
-            }
-
-            if (mutationTurnId && turnsWithoutAcceptedBegin.has(mutationTurnId)) {
+                enqueueMarker(acceptedLifecycle);
+            } else if (mutationTurnId && turnsWithoutAcceptedBegin.has(mutationTurnId)) {
+                preparedFailure?.rejected();
                 return;
             }
             let admission: void | Readonly<{ terminalStatusOverride: 'failed' }>;
             try {
                 admission = await enqueueResolvedMutation();
-            } catch {
+            } catch (error) {
                 recordPublicationFailure(mutation, 'mutation_failed');
+                reportRejectedBegin(mutation, error);
+                preparedFailure?.rejected();
                 return;
             }
-            if (!acceptedLifecycle) return;
-            const acceptedLifecycleAfterAdmission =
-                admission?.terminalStatusOverride === 'failed'
-                && acceptedLifecycle.event === 'assistant_message_end'
-                    ? { ...acceptedLifecycle, terminalStatus: 'failed' as const }
-                    : acceptedLifecycle;
-            try {
-                await params.onAcceptedTurnLifecycle?.(acceptedLifecycleAfterAdmission);
-            } catch {
-                recordPublicationFailure(mutation, 'marker_failed');
-                // A failed terminal clear safely retains the exact marker. Observed exit
-                // settlement can then close the stale turn idempotently.
+            if (begin) {
+                turnsWithoutAcceptedBegin.delete(acceptedLifecycle.turnId);
+            } else if (acceptedLifecycle && acceptedLifecycle.event !== 'task_started') {
+                enqueueMarker({
+                    ...acceptedLifecycle,
+                    ...(admission?.terminalStatusOverride === 'failed' && acceptedLifecycle.event === 'assistant_message_end'
+                        ? { terminalStatus: 'failed' as const } : {}),
+                    ...(preparedFailure?.nativeSignInRefused ? { nativeSignInRefused: true as const } : {}),
+                });
             }
-            if (failedEvent && mutation.action === 'fail') await params.onAcceptedTurnFailure?.(failedEvent, mutation.issue);
+            if (notifyMarker && !acceptedLifecycle) {
+                preparedFailure?.rejected();
+                return;
+            }
+            if (failedEvent && mutation.action === 'fail' && (preparedFailure || params.onAcceptedTurnFailure)) {
+                const issue = mutation.issue;
+                const reportFailure = async () => {
+                    await preparedFailure?.accepted(issue);
+                    await params.onAcceptedTurnFailure?.(failedEvent, issue);
+                };
+                if (notifyMarker) {
+                    void markerLifecycleTail.then(reportFailure).catch(() => undefined);
+                } else {
+                    await reportFailure();
+                }
+            }
         });
+        return homeLifecycleTail;
     }
 
     const lifecycle: SessionTurnLifecycle = {
@@ -312,7 +334,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
             });
         },
         async confirmSessionOpened() {
-            await acceptedLifecycleTail;
+            await homeLifecycleTail;
             // A provider may already have started a turn while opening the Session.
             if (activeTurnId === null) projectTurnProgress(null, Date.now());
             try {
@@ -334,8 +356,13 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
             acceptedLifecyclePublicationRetired = true;
         },
 
+        drainHomeLifecycle() {
+            return homeLifecycleTail;
+        },
+
         async drainAcceptedLifecycle() {
-            await acceptedLifecycleTail;
+            await homeLifecycleTail;
+            await markerLifecycleTail;
         },
 
         hasActiveTurn(turnId) {
@@ -397,7 +424,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                     },
                 },
             }, input.transcriptPreview);
-            await lifecycle.drainAcceptedLifecycle();
+            await lifecycle.drainHomeLifecycle();
             return true;
         },
 
@@ -418,34 +445,34 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                     // A provider-started or continued turn can include earlier, unobserved tool activity.
                     toolsRan = event.startedBy === 'host' && !event.continuationId ? false : undefined;
                     providerAnswered = false;
-                    pullRequestAction = null;
+                    pullRequestObservations.length = 0;
                     pendingPullRequestCalls.clear();
-                    testsFailed = false;
-                    testRunInputs.clear();
+                    failedTestCommands.clear();
+                    pendingTestRunCalls.clear();
                 }
                 activeTurnId = event.turnId;
                 const facts = params.readTurnFacts?.();
                 const startingInput = params.readStartingInput?.(event.turnId);
+                const startingInputId = startingInput?.turnId === event.turnId ? startingInput.inputId : undefined;
                 const currentInput = params.readCurrentTurnInput?.();
                 authorityInputId = currentInput?.turnId === event.turnId ? currentInput.inputId : null;
                 // Home already has this turn; only what the Agent's start adds is worth another write.
-                if (announcesHandedOverTurn && !event.agentTurnId && startingInput?.turnId !== event.turnId) return;
-                if (facts) params.onTurnFactsChanged?.({ turnId: event.turnId, facts });
-                publish(
+                if (announcesHandedOverTurn && !event.agentTurnId && startingInputId === undefined) return;
+                const beginEnqueued = publish(
                     {
-                        ...buildMutationBase({ session: params.session, agentId: params.agentId, action: 'begin', event }),
+                        ...buildMutationBase({ session: params.session, agentId: params.agentId, action: 'begin', event, startingInputId }),
                         action: 'begin',
                         turnId: event.turnId,
-                        ...(startingInput?.turnId === event.turnId
-                            ? { startingInputId: startingInput.inputId } : {}),
+                        ...(startingInputId !== undefined ? { startingInputId } : {}),
                         ...(currentInput?.turnId === event.turnId
                             ? { currentAuthorityInputId: currentInput.inputId } : {}),
                         ...facts,
-                        ...(params.cloudTranscript ? { transcriptAnchors: { cloudTranscript: true } } : {}),
+                        ...(params.cloudTranscript ? { transcriptAnchors: { cloudTranscript: true as const } } : {}),
                         ...(event.agentTurnId ? { agentTurnId: event.agentTurnId } : {}),
                     } satisfies RuntimeSessionTurnMutationV1,
                     announcesHandedOverTurn ? undefined : { event: 'task_started', turnId: event.turnId },
                 );
+                if (facts) params.onTurnFactsChanged?.({ turnId: event.turnId, facts, beginEnqueued });
                 return;
             }
 
@@ -480,19 +507,27 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                     && event.servers.some(server => server.toolCallCount > 0))
             )) toolsRan = true;
 
-            if (activeTurnId !== null && event.kind === 'tool-call' && (event.turnId === undefined || event.turnId === activeTurnId)) {
+            const isForegroundTurn = isForegroundTurnRuntimeTranscriptEvent(event) && event.turnId === activeTurnId;
+            if (isForegroundTurn && event.kind === 'tool-call') {
                 const evidence = readToolCallPullRequestEvidence(event.toolName, event.input);
                 if (evidence) pendingPullRequestCalls.set(event.toolCallId, evidence);
-                if (isTestRunToolCall(event.input)) testRunInputs.set(event.toolCallId, event.input);
+                const testRun = readTestRunCallEvidence(event.input);
+                if (testRun) pendingTestRunCalls.set(event.toolCallId, testRun);
             }
-            if (event.kind === 'tool-result' && event.isError !== true) {
+            if (isForegroundTurn && event.kind === 'tool-result') {
                 const evidence = pendingPullRequestCalls.get(event.toolCallId);
-                if (evidence) pullRequestAction = strongerPullRequestAction(pullRequestAction, resolvePullRequestCallResult(evidence, event.output));
-            }
-
-            if (event.kind === 'tool-result' && testRunInputs.has(event.toolCallId)) {
-                if (reportsFailedTests(testRunInputs.get(event.toolCallId), event.output)) testsFailed = true;
-                else if (event.isError !== true) testsFailed = false;
+                if (evidence) {
+                    pullRequestObservations.push(...resolvePullRequestCallResult(evidence, event.output, event.isError === true));
+                }
+                const testRun = pendingTestRunCalls.get(event.toolCallId);
+                if (testRun) {
+                    for (const { invocationKey, failed } of resolveTestRunCallResults(
+                        testRun, event.output, event.isError === true, key => readCoveredTestFailures(key).length > 0,
+                    )) {
+                        if (failed) failedTestCommands.add(invocationKey);
+                        else for (const key of readCoveredTestFailures(invocationKey)) failedTestCommands.delete(key);
+                    }
+                }
             }
 
             if (event.kind === 'usage-observed' && event.context?.windowTokens) {
@@ -503,7 +538,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
             if (event.kind === 'usage-observed' && activeTurnId !== null && event.turnId === activeTurnId
                 && event.scope === 'turn_delta' && (event.tokens?.output ?? 0) > 0) providerAnswered = true;
 
-            if (isForegroundTurnRuntimeTranscriptEvent(event) && event.turnId === activeTurnId) {
+            if (isForegroundTurn) {
                 const hasContent = event.kind === 'message-delta'
                     ? event.text.length > 0
                     : event.kind === 'transcript-message-committed'

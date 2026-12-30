@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { decodeBase64, encodeBase64 } from '../../../crypto/base64.js';
 import type { PromptLibraryArtifactStore, PromptLibraryStoredArtifact } from '../promptLibraryActionOperations.js';
-import type { SkillRulesActionPortV1 } from '../skillRulesActionsV1.js';
-import type { SkillRuleV1 } from '../../../reach/reachRuleV1.js';
+import { mutateSkillRulesV1, type SkillRulesActionPortV1 } from '../skillRulesActionsV1.js';
+import type { SkillRuleV1, StoredSkillRuleV1 } from '../../../reach/reachRuleV1.js';
 import { createSkillActionExecuteV1, readSkillRegistryMembershipV1 } from './skillActionOperations.js';
 import { SKILL_ACTION_INPUT_SCHEMAS_V1, SKILL_ACTION_OUTPUT_SCHEMAS_V1, SkillInstallAcknowledgedEffectsV1Schema } from './skillActionSchemasV1.js';
 import { readSkillFrontmatterV1, readSkillLockV1, registrySkillReferenceKeyV1, type SkillLockV1 } from './skillLibraryItemV1.js';
@@ -14,12 +14,14 @@ import type { RegistrySourceDescriptorV1 } from '../../../registries/registrySou
 import type { FoundSkillBundleV1 } from './foundSkillTransferV1.js';
 import { FIRST_PARTY_SKILLS_V1, buildFirstPartySkillSeedRuleV1 } from './firstPartySkillsV1.js';
 import { computePromptBundleDigestV1 } from '../promptLibraryDigests.js';
-import { readSkillInLibrary } from '../promptLibraryActionOperations.js';
+import { installPromptRegistryItemInLibrary, readSkillInLibrary } from '../promptLibraryActionOperations.js';
 import { resolveSessionSkillByNameV1, SkillReadResultV1Schema } from './skillReadV1.js';
 import retainedFrontmatter from '../../../../fixtures/0.2-retained-skill-frontmatter.json';
 import { estimateTokensV1 } from '../../../capabilities/estimateTokensV1.js';
 import { readSkillLibraryCatalog } from './readSkillLibraryCatalog.js';
 import { listArtifactHeadersV1 } from '../../../artifacts/artifactListSelectionV1.js';
+import { createSkillsUpdateTracker } from '../../../registries/updates/skillsUpdateTrackerV1.js';
+import { createRegistryUpdateCheck } from '../../../registries/updates/registryUpdateCheckV1.js';
 import { buildApprovalExecutionOriginV1, createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from '../../../actions/actionExecutor.js';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '../../../approvals/approvalRequestV1.js';
 import { prepareArtifactHeaderForBodyV1, prepareArtifactHeaderForRevisionV1 } from '../../../artifacts/artifactHeaderRestorationV1.js';
@@ -38,11 +40,12 @@ it('resolves native Happier names while preferring an exact delivered identity',
 });
 type RegistryPorts = Pick<ReturnType<typeof createRegistryHostV1>, 'readRegistryItem' | 'readRegistrySource' | 'filesForPointer' | 'readLinkSkills' | 'fetchLinkSkillFiles'>;
 function gitRegistryHarness() {
-  const initial = '1'.repeat(40), latest = '2'.repeat(40); let head = initial;
+  const initial = '1'.repeat(40), latest = '2'.repeat(40), third = '3'.repeat(40); let head = initial;
   const original = [{ path: 'SKILL.md', unixMode: 0o644 as const, bytes: new TextEncoder().encode(markdown) }];
   const upstream = [{ ...original[0]!, bytes: new TextEncoder().encode(markdown + '\nUpstream') }];
   const source: RegistrySourceDescriptorV1 = { id: 'repo', title: 'Repo', format: 'git', kinds: ['skill'], url: 'https://github.com/a/b', enabled: true, addedAt: 0, origin: { kind: 'user' }, removable: true };
-  const atUrl = (url: string) => url.includes(latest) ? upstream : original;
+  const later = [{ ...original[0]!, bytes: new TextEncoder().encode(markdown + '\nThird') }];
+  const atUrl = (url: string) => url.includes(third) ? later : url.includes(latest) ? upstream : original;
   // GitHub HTTP is the external boundary; registry decoding, pinning and integrity checks stay real.
   const http: RegistryHttpV1 = {
     getJson: async url => {
@@ -54,13 +57,13 @@ function gitRegistryHarness() {
     getText: async url => ({ ok: true, fetchedAt: 1, value: new TextDecoder().decode(atUrl(url)[0]!.bytes) }),
     getBytes: async url => ({ ok: true, fetchedAt: 1, value: atUrl(url)[0]!.bytes }),
   };
-  return { initial, latest, source, registry: createRegistryHostV1({ host: 'node', http, readSources: async () => [source] }),
+  return { initial, latest, third, source, registry: createRegistryHostV1({ host: 'node', http, readSources: async () => [source] }),
     setHead: (commit: string) => { head = commit; } };
 }
 function harness(registry?: RegistryPorts, foundReader?: (machineId: string, path: string) => Promise<FoundSkillBundleV1>) {
   // These in-memory ports stand for the independently committed Artifact/row/session stores.
   const artifacts = new Map<string, PromptLibraryStoredArtifact>();
-  let usage: Record<string, number> = {}, usageUnavailable = false, rules: SkillRuleV1[] = [], rowRevision = 0, creates = 0, createAttempts = 0, failCreateAt = 0, failRules = false, failSession = false, failCreatedRead = false, failUpdatedRead = false;
+  let usage: Record<string, number> = {}, usageUnavailable = false, rules: StoredSkillRuleV1[] = [], rowRevision = 0, creates = 0, createAttempts = 0, failCreateAt = 0, failRules = false, failSession = false, failCreatedRead = false, failUpdatedRead = false;
   const order: string[] = [], includes = new Map<string, string[]>();
   let rulesError: Error | undefined;
   const store: PromptLibraryArtifactStore = {
@@ -90,7 +93,7 @@ function harness(registry?: RegistryPorts, foundReader?: (machineId: string, pat
       fetchRegistrySkillFiles: registry.filesForPointer, readLinkSkills: registry.readLinkSkills, fetchLinkSkillFiles: registry.fetchLinkSkillFiles } : {}),
     includeInSession: async (sessionId, id) => { if (failSession) return { ok: false, code: 'session_unavailable' }; includes.set(sessionId, [...(includes.get(sessionId) ?? []), id]); order.push('session'); return included; },
   });
-  return { execute, store, skillRules, artifacts, includes, order, rules: () => rules, setRules: (value: SkillRuleV1[]) => { rules = value; }, creates: () => creates, usage: (value: Record<string, number>) => { usage = value; },
+  return { execute, store, skillRules, artifacts, includes, order, rules: () => rules, setRules: (value: StoredSkillRuleV1[]) => { rules = value; }, creates: () => creates, usage: (value: Record<string, number>) => { usage = value; },
     usageUnavailable: () => { usageUnavailable = true; },
     failCreateAt: (value: number) => { failCreateAt = value; },
     failCreatedRead: (value: boolean) => { failCreatedRead = value; },
@@ -220,7 +223,6 @@ describe('skill library Actions', () => {
       details: { skillIds: ['skill-1'], incomplete: [{ skillId: 'skill-1', step: 'rules' }] },
     });
     h.failRules(false);
-    const { mutateSkillRulesV1 } = await import('../skillRulesActionsV1.js');
     expect(await mutateSkillRulesV1(h.skillRules, { items: [{ skillId: 'skill-1' }], change: { kind: 'write',
       write: { place: { t: 'allMachines' }, state: 'on' } } })).toMatchObject({ ok: true });
     expect(h.creates()).toBe(1);
@@ -585,8 +587,37 @@ describe('skill library Actions', () => {
     expect(result.items.some(item => item.skillId === unrelated.artifactId)).toBe(false);
     expect(requests).toEqual(['skill']);
     requests.length = 0;
-    expect(await readSkillLibraryCatalog({ list })).toContainEqual({ id: created.skillId, name: 'sample' });
+    expect(await readSkillLibraryCatalog({ list, read: async id => id === skill.artifactId ? skill : null })).toContainEqual({ id: created.skillId, name: 'sample' });
     expect(requests).toEqual(['skill']);
+  });
+  it('reads name summaries over two pages and opens only the unsummarized skill', async () => {
+    const h = harness();
+    await h.execute('skills.create', { name: 'sample', files }, { surface: 'ui' });
+    const artifact = h.artifacts.get('skill-1')!;
+    const body = artifact.body!;
+    const summaryRow = { artifactId: artifact.id, header: prepareArtifactHeaderForBodyV1(artifact.header!, body),
+      headerVersion: artifact.revision.headerVersion, bodyVersion: artifact.revision.bodyVersion };
+    const legacy = { ...summaryRow, artifactId: 'legacy', header: artifact.header! };
+    const list = vi.fn(async (options: { includeBody: boolean; cursor?: string }) => {
+      const row = options.cursor ? legacy : summaryRow;
+      return {
+        coverage: 'complete' as const,
+        items: [options.includeBody ? { ...row, body } : row],
+        ...(!options.cursor ? { nextCursor: 'next' } : {}),
+      };
+    });
+    const read = vi.fn(async () => null);
+    const readMany = vi.fn(async (ids: readonly string[]) => ids.map(id => ({
+      status: 'fulfilled' as const, value: id === legacy.artifactId ? { ...legacy, body } : null,
+    })));
+    const store = { list, read, readMany };
+    expect(await readSkillLibraryCatalog(store)).toEqual(expect.arrayContaining([
+      { id: 'skill-1', name: 'sample' }, { id: 'legacy', name: 'sample' },
+    ]));
+    expect(list.mock.calls.map(([options]) => [options.includeBody, options.cursor]))
+      .toEqual([[false, undefined], [false, 'next']]);
+    expect(readMany.mock.calls.map(([ids]) => ids)).toEqual([['legacy']]);
+    expect(read).not.toHaveBeenCalled();
   });
   it('returns an addressed bundle in one read only when full file contents are requested', async () => {
     const h = harness(), stub = FIRST_PARTY_SKILLS_V1[0]!;
@@ -1081,6 +1112,75 @@ describe('skill library Actions', () => {
     expect(resolved.skillMd).toBe(markdown + '\nUpstream');
     expect(readSkillLockV1(h.artifacts.get(skillId)!.header).importedDigest).not.toBe(before.importedDigest);
   });
+  it.each(['symlink', 'missing document', 'unexpected failure'] as const)('applies the next automatic Skill update after one is refused (%s)', async refusal => {
+    const initial = '1'.repeat(40), latest = '2'.repeat(40);
+    let head = initial;
+    const source: RegistrySourceDescriptorV1 = { id: 'repo', title: 'Repo', format: 'git', kinds: ['skill'], url: 'https://github.com/a/b',
+      enabled: true, addedAt: 0, origin: { kind: 'user' }, removable: true };
+    const bytesAt = (url: string) => new TextEncoder().encode(markdown + (url.includes(latest) ? '\nUpstream' : ''));
+    // GitHub HTTP is the external boundary; the refusal comes from the real registry and Skill owners.
+    const http: RegistryHttpV1 = {
+      getJson: async url => {
+        if (url.includes('/commits/')) return { ok: true, fetchedAt: 1, value: { sha: url.endsWith('/HEAD') ? head : url.split('/').at(-1) } };
+        const bytes = bytesAt(url), sha = computeGitTreeShaV1([{ path: 'SKILL.md', unixMode: 0o644, bytes }]);
+        return { ok: true, fetchedAt: 1, value: { sha: 'root', tree: ['first', 'second'].flatMap(path => [{ path, mode: '040000', type: 'tree', sha },
+          { path: `${path}/SKILL.md`, mode: '100644', type: 'blob', sha: computeGitBlobShaV1(bytes), size: bytes.length },
+          ...(refusal === 'symlink' && path === 'first' && url.includes(latest) ? [{ path: 'first/link', mode: '120000', type: 'blob', sha: 'link' }] : [])]) } };
+      },
+      getText: async url => {
+        if (url.includes(`${latest}/first/`)) {
+          if (refusal === 'missing document') return { ok: false, status: { state: 'not_found' } };
+          if (refusal === 'unexpected failure') throw new Error('unexpected failure');
+        }
+        return { ok: true, fetchedAt: 1, value: new TextDecoder().decode(bytesAt(url)) };
+      },
+      getBytes: async url => ({ ok: true, fetchedAt: 1, value: bytesAt(url) }),
+    };
+    const h = harness(createRegistryHostV1({ host: 'node', http, readSources: async () => [source] })), caller = { surface: 'ui' as const };
+    for (const [index, itemId] of ['first', 'second'].entries()) {
+      await h.execute('skills.install', { source: { kind: 'registry', sourceId: source.id, itemId, version: initial } }, caller);
+      await h.execute('skills.update', { skillId: `skill-${index + 1}`, expectedRevision: '1:1', updatePolicy: 'auto' }, caller);
+    }
+    head = latest;
+    const checker = createRegistryUpdateCheck({ trackers: [createSkillsUpdateTracker({ execute: h.execute, surface: 'ui' })],
+      ctx: { http }, readSources: async () => [source] });
+    if (refusal === 'unexpected failure') {
+      await expect(checker.checkNow()).rejects.toThrow('unexpected failure');
+      return;
+    }
+    expect((await checker.checkNow()).results).toMatchObject([
+      { key: 'skill-1', upstream: { state: 'update_available' } }, { key: 'skill-2', upstream: { state: 'update_available' } }]);
+    const listed = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.list'].parse(await h.execute('skills.list', {}, caller)).items;
+    expect(listed.find(item => item.skillId === 'skill-1')).toMatchObject({ upstream: { state: 'update_available' } });
+    expect(listed.find(item => item.skillId === 'skill-2')).toMatchObject({ upstream: { state: 'current' } });
+    expect(SkillReadResultV1Schema.parse(await readSkillInLibrary({ store: h.store, request: { skillId: 'skill-2' } })).skillMd).toBe(markdown + '\nUpstream');
+    // The refused one is offered again by the next check, which still completes.
+    expect((await checker.checkNow()).results).toMatchObject([
+      { key: 'skill-1', upstream: { state: 'update_available' } }, { key: 'skill-2', upstream: { state: 'current' } }]);
+  });
+  it('keeps a file kept in one update through the next automatic update', async () => {
+    const { initial, latest, third, source, registry } = gitRegistryHarness();
+    const h = harness(registry), caller = { surface: 'ui' as const };
+    await h.execute('skills.install', { source: { kind: 'registry', sourceId: source.id, itemId: '', version: initial } }, caller);
+    await h.execute('skills.update', { skillId: 'skill-1', expectedRevision: '1:1', updatePolicy: 'auto' }, caller);
+    const upstreamAt = async (version: string) => {
+      const item = await registry.readRegistryItem({ sourceId: source.id, itemId: '', version });
+      if (item.payload.kind !== 'skill') throw new Error('Expected registry skill');
+      return { state: 'update_available' as const, latest: item.payload.skill.ref };
+    };
+    const observed = await h.execute.recordRegistryUpstream('skill-1', await upstreamAt(latest));
+    await h.execute('skills.updates.apply', { skillId: 'skill-1', expectedRevision: observed!.revision, choices: { 'SKILL.md': 'mine' } }, caller);
+
+    const lock = readSkillLockV1(h.artifacts.get('skill-1')!.header);
+    if (lock.provenance.kind !== 'registry') throw new Error('Expected registry provenance');
+    await createSkillsUpdateTracker({ execute: h.execute, surface: 'ui' }).record([{ key: 'skill-1',
+      upstream: await upstreamAt(third), provenance: lock.provenance.registry }]);
+
+    const kept = SkillReadResultV1Schema.parse(await readSkillInLibrary({ store: h.store, request: { skillId: 'skill-1' } }));
+    expect(kept.skillMd).toBe(markdown);
+    const listed = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.list'].parse(await h.execute('skills.list', {}, caller));
+    expect(listed.items.find(item => item.skillId === 'skill-1')).toMatchObject({ modified: true, upstream: { state: 'update_available' } });
+  });
   it('previews multiple uploaded skill folders and preserves acknowledged identities if a later content write fails', async () => {
     const h = harness(), source = { kind: 'upload', files: [...files.map(file => ({ ...file, path: 'one/' + file.path })), ...files.map(file => ({ ...file, path: 'two/' + file.path, contentBase64: encodeBase64(new TextEncoder().encode(markdown.replace('name: sample', 'name: other')), 'base64') }))] };
     expect(await h.execute('skills.install', { source, dryRun: true }, { surface: 'ui' })).toMatchObject({ items: [{ path: 'one' }, { path: 'two' }] });
@@ -1143,6 +1243,16 @@ describe('skill library Actions', () => {
     expect(await h.execute('skills.install', { source, dryRun: true }, { surface: 'ui' })).toMatchObject({ items: [{ outsideReferences: ['../../shared/checklist.md'] }] });
     expect(await h.execute('skills.install', { source: { kind: 'upload', files }, dryRun: true }, { surface: 'ui' })).not.toHaveProperty('items.0.outsideReferences');
     expect(await h.execute('skills.install', { source }, { surface: 'ui' })).toMatchObject({ skillIds: ['skill-1'] });
+  });
+  it.each([
+    ['notes', 'notes/a.md', 'invalid_path'],
+    ['notes/a.md', 'notes', 'invalid_path'],
+    ['notes.md', 'Notes.md', 'duplicate_path'],
+  ])('refuses colliding upload paths %s and %s before saving', async (first, second, code) => {
+    const h = harness();
+    const source = { kind: 'upload', files: [...files, ...[first, second].map(path => ({ ...files[0]!, path }))] };
+    expect(await h.execute('skills.install', { source }, { surface: 'ui' })).toMatchObject({ ok: false, code });
+    expect(h.artifacts.size).toBe(0);
   });
   it('upload preview is inert, reports modes, and commit Off writes no enabled rule', async () => {
     const h = harness(); const source = { kind: 'upload', files: [...files, { path: 'scripts/run.sh', contentBase64: 'eA==', contentKind: 'utf8', unixMode: 0o755 }] };
@@ -1218,6 +1328,16 @@ describe('skills that refer to a sibling skill in the same source tree', () => {
     expect(h.creates()).toBe(2);
   });
 
+  it('returns the explicitly selected primary skill first when files list its sibling first', async () => {
+    const h = harness();
+    const result = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.install'].parse(
+      await h.execute('skills.install', { source: upload('b', 'a', 'c'), selectPaths: ['a', 'b'] }, caller),
+    );
+    if (!('skillIds' in result)) throw new Error('Expected installed skills');
+    const library = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.list'].parse(await h.execute('skills.list', {}, caller));
+    expect(result.skillIds.map(skillId => library.items.find(item => item.skillId === skillId)?.name)).toEqual(['a', 'b']);
+  });
+
   it('reuses both upload identities and previews them as held without changing content or reach', async () => {
     const h = harness();
     const source = upload('a', 'b');
@@ -1257,6 +1377,33 @@ describe('skills that refer to a sibling skill in the same source tree', () => {
     expect(h.artifacts.get('skill-1')?.body).not.toEqual(h.artifacts.get('skill-3')?.body);
   });
 
+  it('preserves sibling links and exports distinct Skills with colliding source folders', async () => {
+    const original = harness();
+    const source = { kind: 'upload', files: [
+      utf8('first-folder/SKILL.md', skillMd('first', 'See [second](../second-folder/SKILL.md).')),
+      utf8('second-folder/SKILL.md', skillMd('second')),
+      utf8('other/SECOND-FOLDER/SKILL.md', skillMd('alternate')),
+    ] };
+    const installed = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.install'].parse(await original.execute('skills.install', { source }, caller));
+    if (!('skillIds' in installed)) throw new Error('Expected installed skills');
+    const [first, second, alternate] = installed.skillIds;
+    expect(installed.skillIds).toHaveLength(3);
+    const skillIds = [first!, second!, alternate!];
+    const exported = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.export'].parse(await original.execute('skills.export', { skillIds }, caller));
+    const archived = await readSkillZipFilesV1(decodeBase64(exported.bytes, 'base64'));
+    expect(archived.map(file => file.path)).toEqual(['first-folder/SKILL.md', 'second-folder/SKILL.md', 'alternate/SKILL.md']);
+    const destination = harness();
+    const reimport = { kind: 'upload', files: archived };
+    expect(await destination.execute('skills.install', { source: reimport, dryRun: true }, caller)).toMatchObject({
+      items: [{ path: 'first-folder', siblingSkills: [{ path: 'second-folder', references: ['../second-folder/SKILL.md'] }] },
+        { path: 'second-folder', name: 'second' }, { path: 'alternate', name: 'alternate' }],
+    });
+    expect(await destination.execute('skills.install', { source: reimport }, caller)).toMatchObject({ skillIds: ['skill-1', 'skill-2', 'skill-3'] });
+    const single = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.export'].parse(await original.execute('skills.export', { skillIds: [skillIds[0]!] }, caller));
+    expect(single.fileName).toBe('first.zip');
+    expect((await readSkillZipFilesV1(decodeBase64(single.bytes, 'base64')))[0]?.path).toBe('first-folder/SKILL.md');
+  });
+
   it('does not create a second identity when two selected upload roots contain the same skill', async () => {
     const h = harness();
     const source = { kind: 'upload', files: [utf8('one/SKILL.md', skillMd('b')), utf8('two/SKILL.md', skillMd('b'))] };
@@ -1293,6 +1440,19 @@ describe('skills that refer to a sibling skill in the same source tree', () => {
       expect(h.creates()).toBe(0);
       expect(await h.execute('skills.install', { source: pointer }, caller)).toMatchObject({ skillIds: ['skill-1', 'skill-2'] });
       expect(readSkillLockV1(h.artifacts.get('skill-2')!.header).provenance).toMatchObject({ kind: 'link', url: repo, ref: { path: 'b', commit } });
+    });
+
+    it('installs only the pinned primary through the single-item registry Action', async () => {
+      const registry = ports([]);
+      const h = harness(registry);
+      expect(await installPromptRegistryItemInLibrary({
+        request: pointer,
+        fetchItem: () => registry.readRegistryItem(pointer),
+        installLibrary: input => h.execute('skills.install', input, caller),
+      })).toMatchObject({ ok: true, artifactId: 'skill-1', skillIds: ['skill-1'] });
+      expect([...h.artifacts.keys()]).toEqual(['skill-1']);
+      expect(readSkillLockV1(h.artifacts.get('skill-1')!.header).provenance)
+        .toMatchObject({ kind: 'registry', registry: { ref: { path: 'a', commit } } });
     });
 
     it('adds only the item when the sibling is unticked', async () => {

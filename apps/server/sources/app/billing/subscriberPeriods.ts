@@ -70,6 +70,26 @@ export async function recordSubscriberPeriodInTx(
     });
 }
 
+/** Rebase a Restore that backdated the recipient to the Store's original purchase month. */
+export async function settleTransferredSubscriberPeriodInTx(
+    tx: Tx, accountId: string, purchase: NonNullable<PaidSubscriptionFacts['plan']>, observedAt: Date,
+): Promise<Date> {
+    const startedMonth = monthOf(purchase.firstStartedAt ?? purchase.startedAt);
+    if (!startedMonth) return observedAt;
+    const restored = await tx.planSubscriberPeriod.findFirst({
+        where: {
+            subjectKind: 'account', subjectId: accountId, planId: purchase.planId,
+            startedMonth, startedByChange: false, recordedMonth: { gt: startedMonth, lte: monthOf(observedAt)! },
+        },
+        select: { id: true, recordedMonth: true },
+    });
+    if (!restored) return observedAt;
+    await tx.planSubscriberPeriod.update({
+        where: { id: restored.id }, data: { startedMonth: restored.recordedMonth }, select: { id: true },
+    });
+    return new Date(restored.recordedMonth + '-01T00:00:00.000Z');
+}
+
 /** An erased Account or Team stops paying now. Its months stay as numbers that name nobody. */
 export async function forgetSubscriberInTx(tx: Tx, subjectKind: SubscriberSubjectKind, subjectId: string, now: Date): Promise<void> {
     const subject = { subjectKind, subjectId };

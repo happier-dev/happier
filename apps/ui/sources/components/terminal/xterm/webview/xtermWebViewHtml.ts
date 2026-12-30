@@ -1,8 +1,7 @@
 import { XTERM_WEBVIEW_BUNDLE_JS, XTERM_WEBVIEW_CSS } from './xtermWebViewAssets.generated';
 import { XTERM_READABILITY_OPTIONS } from '../readability';
-import { registerXtermReadOnlyCursorPolicy, resolveXtermCursorAppearance } from '../cursorAppearance';
-import { createXtermFindEngine, type XtermFindColors } from '../findEngine';
-import { reconcileTerminalFindSnapshot } from '../../embedded/terminalFindSnapshot';
+import { XTERM_WEBVIEW_HELPERS_JS } from './xtermWebViewHelpers.generated';
+import type { XtermFindColors } from '../findEngine';
 import {
     buildTerminalRendererInteractionContract,
     type TerminalRendererInteractionContract,
@@ -88,10 +87,8 @@ export function buildXtermWebViewHtml(params: Readonly<{
         readOnly: ${params.readOnly === true},
       };
       const INTERACTION_POLICY = ${interactionContractJson};
-      const createXtermFindEngine = ${createXtermFindEngine.toString()};
-      const reconcileTerminalFindSnapshot = ${reconcileTerminalFindSnapshot.toString()};
-      const resolveXtermCursorAppearance = ${resolveXtermCursorAppearance.toString()};
-      const registerXtermReadOnlyCursorPolicy = ${registerXtermReadOnlyCursorPolicy.toString()};
+      ${XTERM_WEBVIEW_HELPERS_JS}
+      const { applyXtermCursorInputPolicy, createXtermFindEngine, resolveXtermCursorAppearance, registerXtermReadOnlyCursorPolicy } = globalThis.HAPPIER_XTERM_WEBVIEW_HELPERS;
       let readOnly = DEFAULT_CONFIG.readOnly;
       let currentTheme = DEFAULT_CONFIG.theme;
       const INITIAL_READY_FIT_DELAY_MS = 20;
@@ -537,6 +534,11 @@ export function buildXtermWebViewHtml(params: Readonly<{
         }
       }
 
+      function publishFindSnapshot() {
+        const snapshot = find.getSnapshot();
+        sendEnvelope({ v: 1, type: 'find.results', payload: { revision: findRevision, status: snapshot.status, retainedLines: snapshot.retainedLines } });
+      }
+
       function onHostMessage(message) {
         if (!message || typeof message !== 'object') return;
         if (message.v !== 1) return;
@@ -554,7 +556,9 @@ export function buildXtermWebViewHtml(params: Readonly<{
           }
           if (message.type === 'find.step' && (payload.direction === 1 || payload.direction === -1)) {
             findRevision = payload.revision;
+            const previous = find.getSnapshot();
             find.step(payload.direction);
+            if (find.getSnapshot() === previous) publishFindSnapshot();
             return;
           }
           if (message.type === 'find.close') {
@@ -576,6 +580,12 @@ export function buildXtermWebViewHtml(params: Readonly<{
           clearTerminal();
           return;
         }
+        if (message.type === 'arrow') {
+          if (!term || readOnly) return;
+          const data = term.modes.applicationCursorKeysMode ? payload.application : payload.normal;
+          if (typeof data === 'string') term.input(data, true);
+          return;
+        }
         if (message.type === 'focus') {
           focusTerminal();
           return;
@@ -587,7 +597,7 @@ export function buildXtermWebViewHtml(params: Readonly<{
         if (message.type === 'setReadOnly' && typeof payload.readOnly === 'boolean') {
           if (payload.readOnly === readOnly) return;
           readOnly = payload.readOnly;
-          if (term) Object.assign(term.options, resolveXtermCursorAppearance(readOnly, currentTheme.cursorColor).options);
+          if (term) applyXtermCursorInputPolicy(term, resolveXtermCursorAppearance(readOnly, currentTheme.cursorColor).options);
           applyTheme(currentTheme);
           return;
         }
@@ -598,6 +608,68 @@ export function buildXtermWebViewHtml(params: Readonly<{
           }
           return;
         }
+      }
+
+      function bindTerminalTouch(screen) {
+        if (!screen) return;
+        // Match xterm's touch hold gesture (700 ms). Touch end carries the elapsed
+        // time even on WebViews that do not dispatch a touch contextmenu event.
+        const holdMs = 700;
+        let previousTouch;
+        let heldTouch;
+        let touchStartedAt;
+        let pixelsPerRow;
+        let unscrolledPixels;
+        screen.addEventListener('touchstart', event => {
+          previousTouch = event.touches.length === 1 ? event.touches[0] : undefined;
+          heldTouch = previousTouch;
+          touchStartedAt = previousTouch ? event.timeStamp : undefined;
+          pixelsPerRow = screen.clientHeight / term.rows;
+          unscrolledPixels = 0;
+        }, { passive: true });
+        screen.addEventListener('touchmove', event => {
+          const touch = event.touches.length === 1 ? event.touches[0] : undefined;
+          // A resting finger trembles; it still holds while it stays on its row.
+          if (!touch || !heldTouch || Math.hypot(touch.clientX - heldTouch.clientX, touch.clientY - heldTouch.clientY) > pixelsPerRow / 2) {
+            touchStartedAt = undefined;
+          }
+          const previous = previousTouch;
+          previousTouch = touch;
+          if (!touch || !previous || previous.identifier !== touch.identifier) return;
+          const deltaY = previous.clientY - touch.clientY;
+          if (Math.abs(deltaY) <= Math.abs(touch.clientX - previous.clientX)) return;
+          if (!(pixelsPerRow > 0)) return;
+          event.preventDefault();
+          unscrolledPixels += deltaY;
+          const rows = Math.trunc(unscrolledPixels / pixelsPerRow);
+          if (rows !== 0) {
+            term.scrollLines(rows);
+            unscrolledPixels -= rows * pixelsPerRow;
+          }
+        }, { passive: false });
+        screen.addEventListener('touchcancel', () => {
+          previousTouch = undefined;
+          touchStartedAt = undefined;
+        }, { passive: true });
+        screen.addEventListener('touchend', event => {
+          const touch = previousTouch;
+          const startedAt = touchStartedAt;
+          previousTouch = undefined;
+          touchStartedAt = undefined;
+          if (!touch || startedAt === undefined || event.timeStamp - startedAt < holdMs) return;
+
+          // Use xterm's word selection at the touched cell and suppress the compatibility click.
+          event.preventDefault();
+          const rightClickSelectsWord = term.options.rightClickSelectsWord;
+          term.options.rightClickSelectsWord = true;
+          try {
+            screen.dispatchEvent(new MouseEvent('contextmenu', {
+              bubbles: true, cancelable: true, clientX: touch.clientX, clientY: touch.clientY, button: 2,
+            }));
+          } finally {
+            term.options.rightClickSelectsWord = rightClickSelectsWord;
+          }
+        }, { passive: false });
       }
 
       async function boot() {
@@ -652,15 +724,13 @@ export function buildXtermWebViewHtml(params: Readonly<{
         } catch {}
 
         term.open(root);
+        bindTerminalTouch(term.element?.querySelector('.xterm-screen'));
         const cursorPolicy = registerXtermReadOnlyCursorPolicy(term, () => readOnly);
         if (mod.SearchAddon && DEFAULT_CONFIG.theme.findColors) {
           const search = new mod.SearchAddon();
           term.loadAddon(search);
-          find = createXtermFindEngine(term, search, DEFAULT_CONFIG.theme.findColors, reconcileTerminalFindSnapshot);
-          find.subscribe(() => {
-            const snapshot = find.getSnapshot();
-            sendEnvelope({ v: 1, type: 'find.results', payload: { revision: findRevision, status: snapshot.status, retainedLines: snapshot.retainedLines } });
-          });
+          find = createXtermFindEngine(term, search, DEFAULT_CONFIG.theme.findColors);
+          find.subscribe(publishFindSnapshot);
         }
         window.addEventListener('pagehide', () => { if (find) find.dispose(); cursorPolicy.dispose(); term.dispose(); }, { once: true });
         const focusTerminalWhenAllowed = () => {
@@ -695,6 +765,10 @@ export function buildXtermWebViewHtml(params: Readonly<{
           if (text) sendEnvelope({ v: 1, type: 'copySelection', payload: { text } });
           return false;
         });
+        term.onSelectionChange(() => {
+          sendEnvelope({ v: 1, type: 'selection', payload: { text: term.getSelection() } });
+        });
+
         term.onData((data) => {
           if (replayWritesInFlight > 0) return;
           if (INTERACTION_POLICY.committedImeOnly === true && typeof data === 'string' && data) {

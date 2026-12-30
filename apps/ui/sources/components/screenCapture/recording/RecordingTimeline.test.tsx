@@ -55,6 +55,40 @@ describe('recording timeline committed gestures', () => {
         } finally { await screen.unmount(); browser.window.close(); }
     });
 
+    it('uses the focused slider for bubbling keyboard events', async () => {
+        const document = reduceRecordingDocument(createRecordingDocument({ sourceCaptureRef: 'movie', durationMs: 20_000,
+            frameDurationMs: 40, includeWindowText: false }), { kind: 'trim.set', startMs: 2_000, endMs: 10_000 });
+        const trim = vi.fn();
+        const clock = createRecordingClock(4_000);
+        const screen = await renderScreen(<RecordingTimeline document={document} clock={clock} playing={false}
+            aspectRatio={1} media={media} onTogglePlaying={() => {}} onScrub={clock.write} onSettle={() => {}}
+            onSeek={clock.write} onTrim={trim} onMoveDefaultPin={() => {}} />);
+        const strip = screen.findHostByTestId('recording-strip')!;
+        const nativeStrip = pointerBrowser.window.document.createElement('div');
+        // Bridge the rendered host handlers to DOM nodes so the browser controls event bubbling.
+        nativeStrip.addEventListener('keydown', strip.props.onKeyDown);
+        try {
+            for (const [edge, key, bounds] of [
+                ['start', 'ArrowRight', [2_100, 10_000]],
+                ['end', 'ArrowLeft', [2_000, 9_900]],
+            ] as const) {
+                const handle = strip.find(node => typeof node.type === 'string' && node.props.testID === `recording-trim-${edge}`);
+                const nativeHandle = pointerBrowser.window.document.createElement('div');
+                nativeHandle.addEventListener('keydown', handle.props.onKeyDown);
+                nativeStrip.appendChild(nativeHandle);
+                await act(async () => {
+                    nativeHandle.dispatchEvent(new pointerBrowser.window.KeyboardEvent('keydown', { key, shiftKey: true, bubbles: true, cancelable: true }));
+                });
+                expect(trim).toHaveBeenLastCalledWith(...bounds);
+                expect(clock.read()).toBe(4_000);
+            }
+            await act(async () => {
+                nativeStrip.dispatchEvent(new pointerBrowser.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+            });
+            expect(clock.read()).toBe(5_000);
+        } finally { await screen.unmount(); }
+    });
+
     it('keeps one encoded frame when dragging across the other handle or pressing past it', async () => {
         const document = reduceRecordingDocument(createRecordingDocument({ sourceCaptureRef: 'movie', durationMs: 4288,
             frameDurationMs: 1000 / 60, includeWindowText: false }), { kind: 'trim.set', startMs: 4088, endMs: 4288 });
@@ -64,7 +98,7 @@ describe('recording timeline committed gestures', () => {
         const screen = await renderScreen(<RecordingTimeline document={document} clock={createRecordingClock(4088)} playing={false}
             aspectRatio={1} media={media} onTogglePlaying={() => {}} onScrub={scrub} onSettle={() => {}}
             onSeek={() => {}} onTrim={trim} onMoveDefaultPin={() => {}} />, { createNodeMock: () => track });
-        await act(async () => screen.findHostByTestId('recording-trim-end')!.props.onKeyDown({ key: 'ArrowLeft', preventDefault() {} }));
+        await act(async () => screen.findHostByTestId('recording-trim-end')!.props.onKeyDown({ key: 'ArrowLeft', preventDefault() {}, stopPropagation() {} }));
         expect(trim).toHaveBeenLastCalledWith(4088, 4105);
         const listeners = new Map<string, (event: { clientX: number }) => void>();
         const target = Object.assign(pointerBrowser.window.document.createElement('div'), { setPointerCapture() {}, addEventListener: (name: string, listener: (event: { clientX: number }) => void) => listeners.set(name, listener),
@@ -125,7 +159,7 @@ describe('recording timeline committed gestures', () => {
             onSeek={() => {}} onTrim={trim} onMoveDefaultPin={() => {}} />, { createNodeMock: () => track });
         await act(async () => screen.findHostByTestId('recording-strip')!.props.onLayout({ nativeEvent: { layout: { width } } }));
         const start = screen.root.findAll(node => typeof node.type === 'string' && node.props.onKeyDown && node.props['aria-valuenow'] === 0)[0]!;
-        await act(async () => start.props.onKeyDown({ key: 'ArrowRight', shiftKey: true, preventDefault() {} }));
+        await act(async () => start.props.onKeyDown({ key: 'ArrowRight', shiftKey: true, preventDefault() {}, stopPropagation() {} }));
         expect(trim).toHaveBeenLastCalledWith(100, 200);
         const listeners = new Map<string, (event: { clientX: number }) => void>();
         const target = Object.assign(pointerBrowser.window.document.createElement('div'), { setPointerCapture() {}, addEventListener: (name: string, callback: (event: { clientX: number }) => void) => listeners.set(name, callback),

@@ -51,7 +51,7 @@ function readRecord(value: unknown): Readonly<Record<string, unknown>> | null {
 
 function projectTranscriptEntry(message: unknown, viewerDeviceId: string | null, interruptedEntryIds: ReadonlySet<unknown> | undefined, entryId?: string): VoiceTranscriptEntry | null {
     const record = readRecord(message);
-    if (!record) return null;
+    if (!record || (record.kind === 'agent-text' && record.isThinking === true)) return null;
     const id = entryId ?? resolveVoiceTranscriptEntryId(message);
     if (!id) return null;
     const text = readVoiceTranscriptMessageText(record);

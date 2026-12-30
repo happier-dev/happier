@@ -42,11 +42,7 @@ const cleanUpNarrowing: ApprovalNarrowing = {
     const source = MachineProcessesCleanUpInputV1Schema.safeParse(original);
     const selection = MachineProcessesCleanUpInputV1Schema.safeParse(chosen);
     if (!source.success || !selection.success) return null;
-    // Adapt the protocol's primitive refs to the landed set-narrowing owner.
-    return refsNarrowing.narrow(
-      { ...source.data, refs: source.data.refs.map(ref => ({ ref })) },
-      { ...selection.data, refs: selection.data.refs.map(ref => ({ ref })) },
-    ) === null ? null : selection.data;
+    return refsNarrowing.narrow(source.data, selection.data);
   },
 };
 type MachineProcessesActionSpec<Id extends MachineProcessesActionId> =
@@ -84,13 +80,17 @@ function processSpec<const Id extends MachineProcessesActionId>([id, title, desc
       ...MACHINE_PROCESS_INPUT_FIELDS[id],
     ] },
     ...(id === 'machines.processes.stop' || id === 'machines.processes.kill' ? {
+      approvalPresentation: { retainInputOnSettlement: true },
       approvalNarrowing: subsetNarrowing({ path: 'targets', key: item => typeof item.ref === 'string' ? item.ref : '',
         refreshable: ['expect'], ...(id === 'machines.processes.kill' ? { reducible: ['tree'] } : {}) }),
   } : id === 'machines.processes.check' ? {
     approvalNarrowing: refsNarrowing,
   } : id === 'machines.processes.leftBehind.cleanUp' ? {
       approvalNarrowing: cleanUpNarrowing,
-      approvalPresentation: { summary: () => 'Clean up left-behind processes. This cleanup does not provide Start again.' },
+      approvalPresentation: {
+        summary: () => 'Clean up left-behind processes. This cleanup does not provide Start again.',
+        retainInputOnSettlement: true,
+      },
       operation: { version: 1, visibility: 'activity', progress: 'reported', presentation: { onStart: 'detail' } },
     } : {}),
   };

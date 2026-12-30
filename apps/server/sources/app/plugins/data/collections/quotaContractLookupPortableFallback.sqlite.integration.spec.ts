@@ -196,13 +196,15 @@ describe('PluginCollection activation quota portable SQLite fallback control', (
             expect(usage.collections.get(`${pluginId}\u0000tasks`)).toEqual({
                 rows: 1,
                 encodedBytes: expectedTaskBytes,
-                maximumRowEncodedBytes: expectedTaskBytes,
             });
             expect(usage.collections.get(`${pluginId}\u0000notes`)).toEqual({
                 rows: 1,
                 encodedBytes: expectedNoteBytes,
-                maximumRowEncodedBytes: expectedNoteBytes,
             });
+            expect(usage.maximumRowEncodedBytesByContractId).toEqual(new Map([
+                [tasksContract.id, expectedTaskBytes],
+                [notesContract.id, expectedNoteBytes],
+            ]));
             expect([...usage.contracts.keys()].sort()).toEqual([tasksContract.id, notesContract.id].sort());
             expect(usage.contracts.has(retiredContract.id)).toBe(false);
             expect(usage.contracts.has(foreignContract.id)).toBe(false);

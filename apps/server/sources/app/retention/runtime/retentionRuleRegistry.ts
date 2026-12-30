@@ -30,12 +30,14 @@ import { createUserFeedItemRetentionRule } from '@/app/retention/rules/userFeedI
 import { createVoiceSessionLeaseRetentionRule } from '@/app/retention/rules/voiceSessionLeaseRetentionRule';
 import { createIntrinsicExpiryRetentionRules } from '@/app/retention/rules/intrinsicExpiryRetentionRules';
 import { createReviewRetentionRule } from '@/app/retention/rules/reviewRetentionRule';
+import { createDeletedPetAssetCleanupRule } from '@/app/pets/accountPetLibraryRuntime';
 
 export type RetentionRuleResult = Readonly<{
     id: string;
     deleted: number;
     candidatesExamined?: number;
     hasMore?: boolean;
+    stopReason?: 'row_budget';
 }>;
 
 export type RetentionRule = Readonly<{
@@ -48,6 +50,8 @@ export type RetentionRule = Readonly<{
         batchSize: number;
         dryRun: boolean;
         maxDeletesPerRulePerRun: number;
+        /** Rows left in the sweep. The batch limit above still bounds ordinary rules. */
+        remainingDeletes?: number;
         maxCandidatesPerRulePerRun?: number;
         shouldContinue?: () => boolean;
         now: Date;
@@ -84,9 +88,10 @@ const RETENTION_RULE_FACTORIES = Object.freeze({
         return domain.mode === 'delete_older_than' ? domain.days : null;
     }, ({ days, key, sessionRetentionDays, sessionWhere }) => {
         let dryRunCursor: SidechainRetentionCursor | null | undefined;
-        return async ({ policy, batchSize, dryRun, maxDeletesPerRulePerRun, maxCandidatesPerRulePerRun, shouldContinue, now }) => {
-            const preview = dryRun || (table !== undefined && !isSessionRetentionEnforcing(policy, now));
-            const cloudEnforcing = !preview && table?.ok === true && table.cloudCatalog;
+        return async ({ policy, batchSize, dryRun, remainingDeletes, maxCandidatesPerRulePerRun, shouldContinue, now }) => {
+            const enforcing = isSessionRetentionEnforcing({ ...policy, dryRun: false }, now);
+            const preview = dryRun || (table !== undefined && !enforcing);
+            const cloudEnforcing = enforcing && table?.ok === true && table.cloudCatalog;
             const notice = cloudEnforcing && sessionRetentionDays != null
                 ? resolveSessionRetentionNoticeIdentity(policy, sessionRetentionDays)
                 : null;
@@ -96,13 +101,14 @@ const RETENTION_RULE_FACTORIES = Object.freeze({
                 cutoff,
                 batchSize,
                 dryRun: preview,
-                maxDeletesPerRulePerRun,
+                maxDeletesPerRulePerRun: policy.maxDeletesPerRulePerRun,
+                remainingDeletes,
                 maxCandidatesPerRulePerRun,
                 shouldContinue,
                 sessionWhere,
                 ...(notice ? { notice: { identity: notice, now } } : {}),
                 ...(key === 'legacy' ? {} : { tierKey: key }),
-                ...(preview ? { startCursor: dryRunCursor ?? null, persistCursor: false } : null),
+                ...(preview && dryRunCursor !== undefined ? { startCursor: dryRunCursor } : {}),
             });
             if (preview) dryRunCursor = result.nextCursor;
             return { id: 'sessionSidechainMessages', ...result };
@@ -113,13 +119,13 @@ const RETENTION_RULE_FACTORIES = Object.freeze({
         let dryRunOffset = 0;
         return {
             id: 'accountChanges',
-            run: async ({ policy, batchSize, dryRun, maxDeletesPerRulePerRun, now }) => {
+            run: async ({ policy, batchSize, dryRun, maxDeletesPerRulePerRun, maxCandidatesPerRulePerRun, now }) => {
                 const domain = resolveEffectiveRetentionDomains(policy).accountChanges;
                 if (domain.mode === 'keep_forever') return { id: 'accountChanges', deleted: 0, hasMore: false };
                 const cutoff = new Date(now.getTime() - domain.days * 24 * 60 * 60 * 1000);
                 const result = await runAccountChangeRetentionRule({
                     cutoff,
-                    batchSize,
+                    batchSize: Math.min(batchSize, maxCandidatesPerRulePerRun ?? batchSize),
                     dryRun,
                     dryRunOffset: dryRun ? dryRunOffset : undefined,
                     maxDeletesPerRulePerRun,
@@ -171,5 +177,6 @@ export function createRetentionRuleRegistry(
             intrinsicExpiry: true,
         }),
         ...createIntrinsicExpiryRetentionRules(forwardManagedPluginWebhook),
+        createDeletedPetAssetCleanupRule(),
     ]);
 }

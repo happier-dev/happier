@@ -517,7 +517,7 @@ export function projectPluginUiTargetedContributionsV1(input: Readonly<{
             presentation: surface.presentation,
           })),
         })).sort((left, right) => compareText(contributorSortKey(left.contributor), contributorSortKey(right.contributor))),
-      })),
+      })).sort((left, right) => compareProtocol(left.protocol, right.protocol)),
     }));
   return PluginUiTargetedContributionsV1Schema.parse({ target: projectIdentity(input.target), points });
 }

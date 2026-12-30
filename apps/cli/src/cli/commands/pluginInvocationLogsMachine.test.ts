@@ -1,10 +1,12 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 
 import {
   createRpcCallError,
   DaemonPluginInvocationLogReadResponseV1Schema,
 } from '@happier-dev/protocol';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 
 const boundaries = vi.hoisted(() => ({
   readStoredCredentials: vi.fn(),
@@ -13,9 +15,6 @@ const boundaries = vi.hoisted(() => ({
   resolveCurrentAccountMachineTarget: vi.fn(),
 }));
 
-vi.mock('@/api/client/serverHttpBaseUrl', () => ({
-  resolveServerHttpBaseUrl: () => 'https://api.example.test',
-}));
 
 vi.mock('@/api/machine/resolveCurrentAccountMachineTarget', () => ({
   resolveCurrentAccountMachineTarget: boundaries.resolveCurrentAccountMachineTarget,
@@ -46,7 +45,10 @@ const target = {
   machineLabel: 'build-host',
 } as const;
 
+let releaseHome: () => void;
+afterEach(() => releaseHome());
 beforeEach(() => {
+  releaseHome = publishServerHttpRuntimeOrigin('https://api.example.test', 'https');
   boundaries.readStoredCredentials.mockReset();
   boundaries.fetchServerFeaturesSnapshot.mockReset();
   boundaries.callMachineRpc.mockReset();
@@ -92,6 +94,43 @@ describe('plugin invocation log exact-machine transport', () => {
       kind: 'unavailable',
       code: 'machine_not_current',
     });
+  });
+
+  it('preserves a refusal from the exact selected Machine', async () => {
+    boundaries.callMachineRpc.mockRejectedValue(createRpcCallError({
+      error: 'Forbidden',
+      errorCode: RPC_ERROR_CODES.FORBIDDEN,
+    }));
+
+    await expect(readPluginInvocationLogsOnMachine({
+      target,
+      request: { pluginId: 'acme.example', occurrenceId: 'generation-1', correlationId: 'correlation-1' },
+    })).resolves.toEqual({ kind: 'unavailable', code: RPC_ERROR_CODES.FORBIDDEN });
+  });
+
+  it.each([false, true])('presents the exact Machine refusal for plugins logs (json: %s)', async (json) => {
+    boundaries.resolveCurrentAccountMachineTarget.mockResolvedValue({
+      kind: 'selected',
+      target: { machineId: target.machineId, machineLabel: target.machineLabel },
+    });
+    boundaries.callMachineRpc.mockRejectedValue(createRpcCallError({
+      error: 'Forbidden',
+      errorCode: RPC_ERROR_CODES.FORBIDDEN,
+    }));
+    const { handlePluginsCommand } = await import('./plugins');
+    const output = captureStdoutJsonOutput();
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const previousExitCode = process.exitCode;
+    try {
+      await handlePluginsCommand(['logs', 'acme.example', '--machine', target.machineId, ...(json ? ['--json'] : [])]);
+      expect(process.exitCode).toBe(1);
+      if (json) expect(output.json()).toMatchObject({ ok: false, error: { code: RPC_ERROR_CODES.FORBIDDEN } });
+      else expect(stderr.mock.calls.flat().join('\n')).toContain(RPC_ERROR_CODES.FORBIDDEN);
+    } finally {
+      process.exitCode = previousExitCode;
+      stderr.mockRestore();
+      output.restore();
+    }
   });
 
   it('maps an older target daemon that lacks the method to a typed unsupported result without fallback', async () => {

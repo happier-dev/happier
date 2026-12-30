@@ -164,16 +164,15 @@ export function registerSessionUserMessageSendHandler(
     const structuredInputAdmissionPolicy = allowedLocalImagePaths.size > 0
       ? { allowedLocalImagePaths }
       : undefined;
-    const sanitizedMeta = normalizeUserIntentMessageSendMeta(sanitizeSessionUserMessageSendMeta(incomingMeta, {
-      ...(structuredInputAdmissionPolicy ? structuredInputAdmissionPolicy : {}),
-      text: parsed.data.text,
-    }));
     // Composer selection is still authored input at this boundary. Preserve it for the
     // pre-persistence owner, while ordinary structured input retains the existing
     // sanitization contract before it reaches durable enqueueing.
     const meta = selectedComposerAttachment
       ? normalizeUserIntentMessageSendMeta(incomingMeta)
-      : sanitizedMeta;
+      : normalizeUserIntentMessageSendMeta(sanitizeSessionUserMessageSendMeta(incomingMeta, {
+        ...(structuredInputAdmissionPolicy ? structuredInputAdmissionPolicy : {}),
+        text: parsed.data.text,
+      }));
     const suppliedLocalId = parsed.data.localId;
     const localId = suppliedLocalId === undefined
       ? randomUUID()
@@ -267,10 +266,7 @@ export function registerSessionUserMessageSendHandler(
         && !needsQueuedModelSelection
         && !hasRestrictedConfigurationOverride
         && typeof opts.sessionRuntimeControls?.handleUserMessage === 'function'
-        ? await opts.sessionRuntimeControls.handleUserMessage({
-          ...request,
-          meta: sanitizedMeta,
-        })
+        ? await opts.sessionRuntimeControls.handleUserMessage(request)
         : null;
       if (runtimeResult?.handled === true) {
         return runtimeResult.result;

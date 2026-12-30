@@ -99,6 +99,8 @@ export function SessionBoardNoteEditorCard(props: SessionBoardNoteEditorCardProp
     const { theme } = useUnistyles();
     const testID = props.testID ?? 'session-board-note-editor';
     const navigation = useNavigation();
+    const titleInputRef = React.useRef<React.ElementRef<typeof TextInput>>(null);
+    const bodyFieldRef = React.useRef<React.ElementRef<typeof View>>(null);
     const editorHandleRef = React.useRef<CodeEditorHandle | null>(null);
     // Flush the debounced surface, then read the value it actually holds. Returning
     // it — rather than relying on the state update the flush schedules — is what
@@ -172,6 +174,8 @@ export function SessionBoardNoteEditorCard(props: SessionBoardNoteEditorCardProp
         if (Platform.OS !== 'web' || typeof window === 'undefined') return;
         const onKeyDown = (event: KeyboardEvent) => {
             if (event.key !== 'Enter' || (!event.metaKey && !event.ctrlKey)) return;
+            const path = event.composedPath();
+            if (!path.some(target => Object.is(target, titleInputRef.current) || Object.is(target, bodyFieldRef.current))) return;
             event.preventDefault();
             event.stopPropagation();
             requestSave();
@@ -240,14 +244,12 @@ export function SessionBoardNoteEditorCard(props: SessionBoardNoteEditorCardProp
         }
     })();
 
-    const showReview = status.kind === 'conflict'
-        && status.reviewed
-        && props.latestBody !== null
-        && props.latestBody !== undefined;
+    const { conflictReview } = editor;
 
     return (
         <SurfaceCard testID={testID} padding="md">
             <TextInput
+                ref={titleInputRef}
                 testID={`${testID}-title`}
                 style={styles.titleInput}
                 value={editor.title}
@@ -271,7 +273,7 @@ export function SessionBoardNoteEditorCard(props: SessionBoardNoteEditorCardProp
                     }
                 }}
             />
-            <View style={styles.body}>
+            <View ref={bodyFieldRef} testID={`${testID}-body-field`} style={styles.body}>
                 <MarkdownCodeEditorField
                     testID={`${testID}-body`}
                     value={editor.body}
@@ -281,10 +283,11 @@ export function SessionBoardNoteEditorCard(props: SessionBoardNoteEditorCardProp
                     editorRef={editorHandleRef}
                 />
             </View>
-            {showReview ? (
+            {conflictReview ? (
                 <View style={styles.review} testID={`${testID}-review`}>
                     <Text style={styles.reviewHeading}>{t('sessionBoard.note.conflict.latestHeading')}</Text>
-                    <MarkdownView markdown={props.latestBody!} />
+                    <Text>{conflictReview.title}</Text>
+                    <MarkdownView markdown={conflictReview.text} />
                 </View>
             ) : null}
             <View style={styles.footer}>

@@ -1,8 +1,7 @@
-// @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -450,8 +449,15 @@ test('owned stop retires a disposable checkout after its last user and can keep 
   writeFileSync(join(mine, 'install.log'), 'install evidence');
   writeFileSync(join(checkout, 'install-output'), 'disposable');
   writeFileSync(join(root, 'stack-state', 'retained.sqlite'), 'retained Home state');
+  // A Home that offered a guest package keeps it read-only.
+  const cache = join(root, 'stack-state', 'app-seat-mine', 'cache');
+  const payload = join(cache, 'direct-source.guest-payload');
+  mkdirSync(payload, { recursive: true });
+  writeFileSync(join(payload, 'payload.json'), '{}');
+  chmodSync(payload, 0o555);
   writeFileSync(join(bin, 'systemctl'), '#!/bin/sh\nexit 3\n', { mode: 0o755 });
-  const opts = { env: { ...process.env, PATH: bin + ':' + process.env.PATH, HAPPIER_QA_SEAT_PROC_ROOT: proc }, encoding: 'utf8' };
+  const opts = { env: { ...process.env, PATH: bin + ':' + process.env.PATH, HAPPIER_QA_SEAT_PROC_ROOT: proc,
+    HAPPIER_QA_SEAT_STACK_REPO: new URL('../../../../', import.meta.url).pathname }, encoding: 'utf8' };
   const stop = ['bash', worker, 'stop', root, 'lane-a', 'mine'];
   let result = spawnSync(stop[0], [...stop.slice(1), '--keep-checkout'], opts);
   assert.equal(result.status, 0, result.stderr);
@@ -476,6 +482,7 @@ test('owned stop retires a disposable checkout after its last user and can keep 
 
   assert.equal(result.status, 0, result.stderr);
   assert.equal(existsSync(checkout), false);
+  assert.equal(existsSync(cache), false);
   assert.equal(existsSync(join(theirs, 'checkout')), true);
   assert.equal(existsSync(join(mine, 'ports')), false);
   assert.equal(readFileSync(join(theirs, 'ports'), 'utf8'), pair);
@@ -859,6 +866,13 @@ test('a refresh moves the running seat in place; a seat that is down starts agai
   writeFileSync(fixture.env.TEST_FAILED, '');
   writeFileSync(fixture.env.TEST_SERVICE_ARGS, '');
   writeFileSync(join(stackDir, 'env'), 'HAPPIER_PUBLIC_SERVER_URL=https://public.test:10000\n');
+  // A computer kept beside the seat still runs from its checkout, as it may while the seat is up.
+  const proc = join(fixture.root, 'proc');
+  mkdirSync(join(proc, '12345', 'fd'), { recursive: true });
+  for (const [file, text] of [['status', 'State:\tS\n'], ['cgroup', '0::/user.slice/kept-computer.service\n'],
+    ['cmdline', `node\0${join(seat, 'checkout', 'apps/cli/src/index.js')}\0`], ['maps', '']]) writeFileSync(join(proc, '12345', file), text);
+  symlinkSync(fixture.root, join(proc, '12345', 'cwd'));
+  fixture.env.HAPPIER_QA_SEAT_PROC_ROOT = proc;
   const revived = refresh('lane-a');
   assert.equal(revived.status, 0, revived.stderr);
   assert.equal(readFileSync(fixture.env.TEST_SERVICE_ARGS, 'utf8'), startedService, 'the service starts again with its flags');
@@ -867,6 +881,19 @@ test('a refresh moves the running seat in place; a seat that is down starts agai
   assert.equal(readFileSync(join(stackDir, 'env'), 'utf8').match(/^HAPPIER_PUBLIC_SERVER_URL=.*$/gmu).length, 1);
   assert.match(readFileSync(join(stackDir, 'env'), 'utf8'), /^HAPPIER_STACK_SERVER_BACKEND_PORT=19600$/mu,
     'an older seat gets its own server ports when it starts again');
+
+  // Stopped for reuse, it comes back the same way.
+  rmSync(join(proc, '12345'), { recursive: true });
+  const paused = spawnSync('bash', [worker, 'stop', fixture.root, 'lane-a', 'demo', '--keep-checkout'], {
+    env: { ...fixture.env, HAPPIER_QA_SEAT_STACK_REPO: new URL('../../../../', import.meta.url).pathname }, encoding: 'utf8' });
+  assert.equal(paused.status, 0, paused.stderr);
+  assert.match(readFileSync(fixture.env.TEST_STOPS, 'utf8'), /^app-seat-demo-server\.service$/mu);
+  writeFileSync(fixture.env.TEST_DOWN, '');
+  writeFileSync(fixture.env.TEST_SERVICE_ARGS, '');
+  const resumed = refresh('lane-a');
+  assert.equal(resumed.status, 0, resumed.stderr);
+  assert.equal(readFileSync(fixture.env.TEST_SERVICE_ARGS, 'utf8'), startedService);
+  assert.equal(readFileSync(join(seat, 'ports'), 'utf8'), startedPorts);
 });
 
 test('QA seats advertise the published App ingress to Expo and preserve the Home public origin', { skip: process.platform !== 'linux' }, t => {
@@ -876,6 +903,7 @@ test('QA seats advertise the published App ingress to Expo and preserve the Home
     if (process.argv[3] === 'env') writeFileSync(process.env.TEST_STACK_ENV_ARGS, JSON.stringify(process.argv.slice(6)));
   `;
   const fixture = seatWorkerFixture(t, {
+    '.gitignore': 'node_modules/\n',
     'apps/stack/scripts/stack/port_reservation.mjs': `export * from ${JSON.stringify(reservations)};`,
     'apps/stack/scripts/repo_local.mjs': stackConfiguration,
     'apps/stack/bin/hstack.mjs': stackConfiguration,
@@ -890,7 +918,23 @@ test('QA seats advertise the published App ingress to Expo and preserve the Home
   fixture.mock({
     systemctl: 'case "$2" in show) cut -d: -f3 "/proc/$TEST_LISTENER_PID/cgroup";; esac',
     pnpm: 'printf "12.14.0\n"',
-    'systemd-run': 'case "$*" in *--wait*) ;; *) printf "%s\n" "$@" > "$TEST_SERVICE_ARGS";; esac',
+    'systemd-run': String.raw`
+case "$*" in
+  *--wait*)
+    for arg; do
+      if [ "$arg" = '@happier-dev/app...' ]; then
+        mkdir -p apps/ui/node_modules/fixture-renderer-icons
+        touch apps/ui/node_modules/fixture-renderer-icons/index.js
+      fi
+    done ;;
+  *)
+    case "$*" in
+      *--no-ui*)
+        node -e "require.resolve('fixture-renderer-icons', { paths: ['./apps/ui'] })" 2>/dev/null ||
+          { echo 'Home public renderer cannot resolve its App dependency' >&2; exit 42; };;
+    esac
+    printf '%s\n' "$@" > "$TEST_SERVICE_ARGS";;
+esac`,
     ss: 'case "$*" in *"( sport"*) ;; *) echo "pid=$TEST_LISTENER_PID";; esac',
     sudo: 'case "$*" in *"status --json") echo "{}";; esac',
     curl: 'echo packager-status:running',
@@ -905,6 +949,7 @@ test('QA seats advertise the published App ingress to Expo and preserve the Home
     const [ingress, , , pairedAppIngress, , pairedPublicHome] = result.stdout.split('\n');
     assert.equal(ingress, 'https://worker.test:9480');
     const serviceArgs = readFileSync(fixture.env.TEST_SERVICE_ARGS, 'utf8').trimEnd().split('\n');
+    assert.equal(serviceArgs.includes('--no-ui'), mode === 'home');
     assert.equal(serviceArgs.some(arg => /Memory(?:High|Max)=/.test(arg)), false);
     const envPairs = JSON.parse(readFileSync(fixture.env.TEST_STACK_ENV_ARGS, 'utf8'));
     const expectedHomeOrigin = mode === 'app' ? [] : [publicOrigin || ingress];
@@ -1065,4 +1110,67 @@ test('one command starts a paired bed at the revision acquired by the worker and
   const stop = flow('stop', 'demo');
   assert.equal(stop.status, 0, stop.stderr);
   assert.match(stop.stdout, /nl1\s+Stopped demo/);
+});
+
+test('a seat starts on a computer only after the seat starting there before answers, and checks memory again then', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'app-seat-turn-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const realGit = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim();
+  realGit('init', '--quiet');
+  realGit('config', 'user.name', 'Seat test');
+  realGit('config', 'user.email', 'seat@example.invalid');
+  writeFileSync(join(root, 'pnpm-workspace.yaml'), 'packages: []\n');
+  realGit('add', 'pnpm-workspace.yaml');
+  realGit('commit', '--quiet', '-m', 'Generated cut');
+  realGit('update-ref', 'refs/p03/generated-current', 'HEAD');
+  realGit('update-ref', 'refs/remotes/origin/v0.3', 'HEAD');
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  const events = join(root, 'events');
+  const commands = {
+    ssh: [
+      'for arg; do last=$arg; done',
+      'case "$last" in',
+      '  *"/proc/meminfo"*) echo probe >> "$TEST_EVENTS"; printf "linux\\n130000000\\nnl1.test\\nnl1-worker.test\\n.2\\n";;',
+      '  *"node --input-type=module -e "*"\'current\' "*)',
+      '    case "$last" in *"\'one\' \'current\'"*) port=9480;; *) port=9482;; esac',
+      '    echo "begin $port" >> "$TEST_EVENTS"',
+      '    printf "HSTACK_SEAT_GENERATED_CUT\\n"; read -r picked',
+      '    sleep 2',
+      '    printf "%s\\n" "https://nl1.test:$port" 19480 none "SOURCE 1234567890123456789012345678901234567890";;',
+      '  *) exit 84;;',
+      'esac',
+    ],
+    curl: [
+      'case "$2" in',
+      '  https://nl1.test:*/health) echo "answers ${2%/health}" >> "$TEST_EVENTS"; exit 0;;',
+      '  *) exit 85;;',
+      'esac',
+    ],
+  };
+  for (const [command, lines] of Object.entries(commands)) {
+    writeFileSync(join(bin, command), '#!/bin/sh\n' + lines.join('\n') + '\n', { mode: 0o755 });
+  }
+  const config = join(root, 'dev-targets.json');
+  writeFileSync(config, JSON.stringify({ version: 3, targets: [{
+    name: 'nl1', platform: 'posix', ssh: 'nl1', repoDir: '/mirror', cliHomeDir: '/worker/nl1',
+  }] }));
+  const env = {
+    ...process.env, PATH: bin + ':' + process.env.PATH, HAPPIER_EXEC_CONFIG_PATH: config,
+    HAPPIER_STACK_REPO_DIR: root, HAPPIER_STACK_STORAGE_DIR: join(root, 'stacks'), TEST_EVENTS: events,
+  };
+  const start = label => {
+    const child = spawn('bash', [launcher, 'start', '--only=home', '--owner=lane-a', label], { cwd: root, env });
+    let stderr = '';
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    return once(child, 'close').then(([status]) => ({ status, stderr }));
+  };
+  const results = await Promise.all([start('one'), start('two')]);
+  for (const result of results) assert.equal(result.status, 0, result.stderr);
+  const log = readFileSync(events, 'utf8').trim().split('\n');
+  const begins = log.flatMap((line, index) => line.startsWith('begin ') ? [index] : []);
+  assert.equal(begins.length, 2, log.join('\n'));
+  const firstAnswer = log.findIndex(line => line.startsWith('answers '));
+  assert.ok(firstAnswer > begins[0] && firstAnswer < begins[1], `the second seat began before the first answered:\n${log.join('\n')}`);
+  assert.ok(log.slice(firstAnswer, begins[1]).includes('probe'), `the second seat did not check memory after the first answered:\n${log.join('\n')}`);
 });

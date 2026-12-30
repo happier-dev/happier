@@ -1,0 +1,192 @@
+import { ActionIdSchema } from '../actions/actionIds.js';
+import {
+    ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, verifyAccountMlDsa65,
+} from '../crypto/accountMlDsa65.js';
+import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
+import { ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS } from '../auth/accountDirectory.js';
+import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
+import { DeploymentRevisionV1Schema, DeploymentTimestampV1Schema } from '../deployments/deploymentIdentifiersV1.js';
+import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
+import { lazyZodSchema } from '../lazyZodSchema.js';
+import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
+import { QualifiedPluginActionIdSchema } from '../plugins/actions/qualifiedActionId.js';
+import { z } from '../zodRuntimePolicy.js';
+import { BrokerPermissionRefV1Schema } from './brokerPermissionReferenceV1.js';
+export { BrokerPermissionRefV1Schema, type BrokerPermissionRefV1 } from './brokerPermissionReferenceV1.js';
+import {
+    BrokerSavedSecretRefV1Schema,
+    brokerBase64UrlSchemaV1 as base64url, brokerCanonicalBytesV1 as canonicalBytes, brokerDigestSchemaV1 as digest,
+    brokerIdentifierSchemaV1 as id, brokerScopeFieldsV1 as fields,
+    BrokerScopedAddressV1Schema, BrokerScopedEntrySubmissionV1Schema, BrokerEntrySubmissionV1Schema,
+    BrokerSealedSecretV1Schema, computeBrokerSealedSecretDigestV1, type BrokerSealedSecretV1,
+} from './brokerEntryV1.js';
+
+export {
+    BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1, BrokerConnectedAccountCredentialV1Schema, BrokerEntryHeaderV1Schema,
+    BrokerEntrySubmissionV1Schema, BrokerEntrySuccessV1Schema, BrokerEntryV1Schema, BrokerSavedSecretRefV1Schema,
+    BrokerSealedSecretV1Schema, SignedBrokerEntryV1Schema, computeBrokerEntryDigestV1,
+    computeBrokerSealedSecretDigestV1, createBrokerEntrySealContextV1, createBrokerEntrySigningInputV1,
+    readBrokerEntryHeaderV1, BrokerScopedAddressV1Schema, BrokerScopedEntryHeaderV1Schema,
+    BrokerScopedEntrySubmissionV1Schema, BrokerScopedEntryV1Schema, BrokerScopedOwnerV1Schema, BrokerScopeEndV1Schema,
+    readBrokerOwnerV1, readBrokerScopedEntryHeaderV1, sameBrokerOwnerV1,
+} from './brokerEntryV1.js';
+export type {
+    BrokerConnectedAccountCredentialV1, BrokerEntryHeaderV1, BrokerEntrySubmissionV1, BrokerEntryV1,
+    BrokerSealedSecretV1, SignedBrokerEntryV1, BrokerScopedAddressV1, BrokerScopedEntryHeaderV1,
+    BrokerScopedEntryV1, BrokerScopedOwnerV1, BrokerOwnerV1,
+} from './brokerEntryV1.js';
+
+export const BROKER_ENTRIES_PATH_V1 = '/v1/private/broker/entries';
+export const BROKER_WITHDRAW_ENTRY_PATH_V1 = '/v1/private/broker/entries/withdraw';
+export const BROKER_JOBS_PATH_V1 = '/v1/private/broker/jobs';
+export const HOME_BROKER_ENTRIES_PATH_V1 = '/v1/broker/entries';
+export const HOME_BROKER_WITHDRAW_ENTRY_PATH_V1 = '/v1/broker/entries/withdraw';
+export const HOME_BROKER_JOBS_PATH_V1 = '/v1/broker/jobs';
+export const HOME_BROKER_SOCIAL_MEDIA_PATH_V1 = '/v1/broker/social/media';
+export const BROKER_BINARY_CONTENT_TYPE_V1 = 'application/octet-stream';
+
+export function encodeBrokerBinaryHeaderV1(value: unknown): readonly [Uint8Array, Uint8Array] {
+    const header = new TextEncoder().encode(JSON.stringify(value));
+    const prefix = new Uint8Array(4);
+    new DataView(prefix.buffer).setUint32(0, header.length);
+    return [prefix, header];
+}
+
+const time = () => ({ issuedAt: DeploymentTimestampV1Schema, expiresAt: DeploymentTimestampV1Schema });
+
+const BrokerEntryPinV1Schema = lazyZodSchema(() => z.strictObject({ entryDigest: digest }));
+export const BrokerEntryReplacementDetailsV1Schema = BrokerEntryPinV1Schema;
+export const BrokerWithdrawalReplacementDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+    sealedAnswer: z.string().check(base64url),
+}));
+export const BrokerWithdrawalReplacementV1Schema = lazyZodSchema(() => z.strictObject({
+    entryId: z.uuid(), entryDigest: digest, entryVersion: DeploymentRevisionV1Schema,
+}));
+export type BrokerWithdrawalReplacementV1 = z.output<typeof BrokerWithdrawalReplacementV1Schema>;
+export const BROKER_WITHDRAWAL_REPLACEMENT_KIND_V1 = 'replaced';
+export const BrokerPressV1Schema = lazyZodSchema(() => z.strictObject({
+    ...fields(), ...time(), operationId: z.uuid(),
+    entries: z.array(BrokerEntryPinV1Schema).check(z.minLength(1), z.refine(pins =>
+        pins.every((pin, index) => index === 0 || pins[index - 1]!.entryDigest < pin.entryDigest))),
+    actionId: z.union([ActionIdSchema, QualifiedPluginActionIdSchema]), inputDigest: digest,
+    schedulePermission: z.optional(BrokerPermissionRefV1Schema),
+    requester: z.strictObject({ accountId: id, sessionId: z.nullable(id) }),
+}));
+export type BrokerPressV1 = z.output<typeof BrokerPressV1Schema>;
+export const SignedBrokerPressV1Schema = lazyZodSchema(() => z.strictObject({
+    request: BrokerPressV1Schema, signature: z.string().check(base64url),
+}));
+/** Routing supplied by the authenticated Home after admitting the signed acquisition. */
+export const BrokerRentalRoutingV1Schema = lazyZodSchema(() => z.strictObject({
+    entryDigest: digest,
+    managedId: z.uuid(),
+    lease: z.strictObject({ id: z.string().check(z.minLength(1)), endsAt: DeploymentTimestampV1Schema }),
+    holdId: z.string().check(z.minLength(1)),
+}));
+export type BrokerRentalRoutingV1 = z.output<typeof BrokerRentalRoutingV1Schema>;
+export type SignedBrokerPressV1 = z.infer<typeof SignedBrokerPressV1Schema>;
+
+export const BrokerJobV1Schema = lazyZodSchema(() => z.strictObject({
+    press: SignedBrokerPressV1Schema,
+    input: StrictJsonValueSchema,
+    rentalRouting: z.optional(BrokerRentalRoutingV1Schema),
+    sealedInput: z.optional(BrokerSealedSecretV1Schema),
+}).check(z.refine(({ press, sealedInput }) =>
+    sealedInput === undefined || press.request.actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1)));
+export type BrokerJobV1 = z.output<typeof BrokerJobV1Schema>;
+export const BrokerJobSuccessV1Schema = lazyZodSchema(() => z.strictObject({ ok: z.literal(true), result: StrictJsonValueSchema }));
+
+export const BrokerWithdrawalV1Schema = lazyZodSchema(() => z.strictObject({
+    ...fields(), ...time(), accountId: id, entryId: z.uuid(), entryDigest: digest, entryVersion: DeploymentRevisionV1Schema,
+    savedSecret: z.optional(BrokerSavedSecretRefV1Schema),
+    replacementEntryDigest: z.optional(digest),
+    // Development builds signed this shape without a key. The relay and Broker refuse those requests.
+    answerKey: z.optional(BrokerSealedSecretV1Schema),
+}));
+export type BrokerWithdrawalV1 = z.output<typeof BrokerWithdrawalV1Schema>;
+export const SignedBrokerWithdrawalV1Schema = lazyZodSchema(() => z.strictObject({
+    request: BrokerWithdrawalV1Schema, signature: z.string().check(base64url),
+}));
+
+export type SignedBrokerWithdrawalV1 = z.output<typeof SignedBrokerWithdrawalV1Schema>;
+
+export const BrokerWithdrawalReceiptV1Schema = lazyZodSchema(() => z.strictObject({
+    ok: z.literal(true), entryDigest: digest, sealedAnswer: z.string().check(base64url),
+}));
+export type BrokerWithdrawalReceiptV1 = z.output<typeof BrokerWithdrawalReceiptV1Schema>;
+export const BROKER_WITHDRAWAL_ANSWER_KIND_V1 = 'withdrawn';
+export const BrokerWithdrawalAnswerV1Schema = lazyZodSchema(() => z.strictObject({ entryDigest: digest }));
+
+export function createBrokerWithdrawalSealContextV1({ answerKey: _, ...request }: BrokerWithdrawalV1, keyId: string): Uint8Array {
+    return canonicalBytes({ domain: 'happier:broker:withdrawal-answer-key:v1', keyId, request });
+}
+
+export function computeSignedBrokerWithdrawalDigestV1({ request, signature }: SignedBrokerWithdrawalV1): string {
+    return computeCanonicalDomainSeparatedDigest('happier:broker:signed-withdrawal:v1', [
+        createBrokerWithdrawalSigningInputV1(request), signature,
+    ]);
+}
+
+export const BrokerEntryKeyPinV1Schema = lazyZodSchema(() => z.extend(BrokerScopedAddressV1Schema, {
+    entryDigest: digest, signingPublicKey: z.string().check(base64url),
+    replacesSigningKey: z.optional(z.literal(true)),
+    addedSigningPublicKey: z.string().check(z.refine(value =>
+        decodeCanonicalBase64UrlFixedLength(value, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES) !== null)),
+}));
+export type BrokerEntryKeyPinV1 = z.output<typeof BrokerEntryKeyPinV1Schema>;
+export const BrokerScopedEntryWithdrawalV1Schema = lazyZodSchema(() =>
+    z.extend(BrokerScopedAddressV1Schema, { entryDigest: digest }));
+export type BrokerScopedEntryWithdrawalV1 = z.output<typeof BrokerScopedEntryWithdrawalV1Schema>;
+export const BrokerScopedEntryReadV1Schema = lazyZodSchema(() => z.strictObject({
+    read: BrokerScopedEntryWithdrawalV1Schema,
+}));
+export const BrokerEntryEnrollmentV1Schema = lazyZodSchema(() => z.union([
+    BrokerEntrySubmissionV1Schema, BrokerScopedEntrySubmissionV1Schema, BrokerScopedEntryReadV1Schema, z.strictObject({
+        pin: BrokerEntryKeyPinV1Schema, signature: z.string().check(base64url),
+    }),
+]));
+export const BrokerEntryWithdrawalV1Schema = lazyZodSchema(() =>
+    z.union([SignedBrokerWithdrawalV1Schema, BrokerScopedEntryWithdrawalV1Schema]));
+export const BrokerScopeEndSuccessV1Schema = lazyZodSchema(() =>
+    z.strictObject({ ok: z.literal(true), ended: z.literal(true) }));
+
+export function createBrokerEntryPinSigningInputV1(pin: BrokerEntryKeyPinV1): Uint8Array {
+    return canonicalBytes({ domain: 'happier:broker:entry-pin:v1', pin });
+}
+
+export function createBrokerPressSigningInputV1(request: BrokerPressV1, sealedInput?: BrokerSealedSecretV1): Uint8Array {
+    return canonicalBytes({
+        domain: 'happier:broker:press:v1',
+        request,
+        ...(sealedInput === undefined ? {} : { sealedInputDigest: computeBrokerSealedSecretDigestV1(sealedInput) }),
+    });
+}
+
+export function createBrokerPressSealContextV1(request: BrokerPressV1, keyId: string): Uint8Array {
+    return canonicalBytes({ domain: 'happier:broker:press-operand:v1', request, keyId });
+}
+
+export function createBrokerWithdrawalSigningInputV1(request: BrokerWithdrawalV1): Uint8Array {
+    return canonicalBytes({ domain: 'happier:broker:withdrawal:v1', request });
+}
+
+export async function verifyBrokerOwnerSignatureV1(ownerKey: string, signature: string, message: Uint8Array): Promise<boolean> {
+    const key = decodeCanonicalBase64UrlFixedLength(ownerKey, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
+    const signed = decodeCanonicalBase64UrlFixedLength(signature, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES);
+    return key !== null && signed !== null && await verifyAccountMlDsa65(message, signed, key);
+}
+
+export type BrokerPressTimeSettings = Readonly<{ proofLifetimeMs: number; restoredAt?: number }>;
+
+export function hasValidBrokerPressTime(
+    { issuedAt, expiresAt }: Pick<BrokerPressV1, 'issuedAt' | 'expiresAt'>, now: number,
+    { proofLifetimeMs, restoredAt }: BrokerPressTimeSettings,
+): boolean {
+    const lifetime = expiresAt - issuedAt;
+    return isAfterBrokerRestore(issuedAt, restoredAt) && lifetime > 0 && lifetime <= proofLifetimeMs
+        && issuedAt <= now + ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS && expiresAt > now;
+}
+
+export function isAfterBrokerRestore(issuedAt: number, restoredAt?: number): boolean {
+    return restoredAt === undefined || issuedAt > restoredAt + ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS;
+}

@@ -17,6 +17,7 @@ import { executeExternalAction } from './executeExternalAction';
 import { projectInstalledAccountEncryption } from './installedAccountEncryption';
 import { createCliProjectAdmission } from '@/session/actions/cliActionDeps/projectAdmission';
 import { projectInstalledCredentialsForCall, readRequesterActionCredentialRefusal } from '../sessionEncryption/requesterAccountActionProjection';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 describe('External Action PAT custody', () => {
   const serverIdentityId = 'srv_services_pat';
@@ -145,6 +146,7 @@ describe('External Action PAT custody', () => {
       const actionExecutor = createActionExecutor({});
       let installedContentRefusal: string | undefined;
       const response = await executeExternalAction({
+        receivingCustody: testAccountActionCustody,
         actionId, envelope, principal,
         currentServerId: serverIdentityId, currentMachineId: machineId, currentSessionId: sessionId,
         currentAccountId: custodianAccountId, currentInstallationId: 'machine-installation-1',
@@ -219,6 +221,7 @@ describe('External Action PAT custody', () => {
 
       try {
         const result = await executeExternalAction({
+          receivingCustody: testAccountActionCustody,
           currentServerId: serverIdentityId,
           verifyExecutionAuthorization: async () => true,
           externalActionMachineRequestPrivateKey: installationIdentity.secretKey,
@@ -270,6 +273,7 @@ describe('External Action PAT custody', () => {
 
       try {
         const run = (custodianAccountId?: string) => executeExternalAction({
+          receivingCustody: testAccountActionCustody,
           currentServerId: serverIdentityId,
           verifyExecutionAuthorization: async () => true,
           externalActionMachineRequestPrivateKey: installationIdentity.secretKey,
@@ -329,6 +333,7 @@ describe('External Action PAT custody', () => {
         randomBytes: tweetnacl.randomBytes,
       });
       const result = await executeExternalAction({
+        receivingCustody: testAccountActionCustody,
         actionId, envelope, principal, currentServerId: serverIdentityId, currentMachineId: machineId,
         currentInstallationId: 'machine-installation-1',
         executionAuthorization: makeAuthorization(actionId, envelope, 'e2ee', target, custodianAccountId),
@@ -407,6 +412,7 @@ describe('External Action PAT custody', () => {
 
       try {
         const result = await executeExternalAction({
+          receivingCustody: testAccountActionCustody,
           currentServerId: serverIdentityId,
           verifyExecutionAuthorization: async () => true,
           externalActionMachineRequestPrivateKey: installationIdentity.secretKey,

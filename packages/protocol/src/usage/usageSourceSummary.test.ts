@@ -19,7 +19,7 @@ describe('summarizeUsageExecutionSources', () => {
             finally { Array.prototype.push = push; }
         })();
         expect(retainedReferences, 'contribution references retained by the facts-only summary').toBe(0);
-        expect(facts).toEqual({ coverage: 'complete', totalTokens: 512, groups: [
+        expect(facts).toEqual({ coverage: 'complete', totalTokens: 512, tokenCategories: { input: null, cacheRead: null, cacheWrite: null }, groups: [
             { execution: 'happier', tokens: 256, share: 0.5 },
             { execution: 'outside', tokens: 256, share: 0.5 },
         ] });

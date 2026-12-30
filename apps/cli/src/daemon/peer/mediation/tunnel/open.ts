@@ -14,7 +14,7 @@ import {
 } from '../verifyDirectRouteGrant';
 import type { AtomicRouteGrantConsumption } from './grantConsumption';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { createTcpTunnelServiceExportCommitmentV1, type TcpTunnelServiceExportBindingV1 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantScopesV1';
+import { createTcpTunnelServiceExportCommitmentV1, type TcpTunnelGrantScopeV1, type TcpTunnelServiceExportBindingV1 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantScopesV1';
 import type { PeerTcpTunnelStreamConnection } from './frames';
 
 /** RFC 6455 policy closure for an admitted service export whose authority ended. */
@@ -176,14 +176,25 @@ export function peerTcpTunnelSocketConnection(socket: Socket): PeerTcpTunnelTcpC
     };
 }
 
-function validateDestination(
+export function validatePeerTcpTunnelDestination(
+    destination: PeerTcpTunnelDestinationV1,
+    flowKind: 'tcp_tunnel' | 'voice_media',
+    authority: Pick<TcpTunnelGrantScopeV1, 'preview' | 'serviceExport'>,
+): 'destination_host_not_allowed' | 'destination_port_not_allowed' | null {
+    if (!isPeerTcpTunnelLoopbackDestinationHost(destination.host)) return 'destination_host_not_allowed';
+
+    // Preview and service exports additionally resolve their exact binding
+    // through the local application owner before any TCP connection.
+    if (flowKind === 'tcp_tunnel' && !authority.preview && !authority.serviceExport) {
+        return 'destination_port_not_allowed';
+    }
+    return null;
+}
+
+function validateGrantDestination(
     open: PeerTcpTunnelOpenV2,
     destination: PeerTcpTunnelDestinationV1,
 ): OpenPeerTcpTunnelReasonCode | null {
-    if (!isPeerTcpTunnelLoopbackDestinationHost(destination.host)) {
-        return 'destination_host_not_allowed';
-    }
-
     const scope = open.grant?.payload.scope;
     if (scope?.kind !== 'tcp_tunnel' && scope?.kind !== 'voice_media') return 'grant_scope_mismatch';
     if (scope.tunnelId !== open.tunnelId) return 'grant_scope_mismatch';
@@ -275,7 +286,13 @@ export async function openPeerTcpTunnel(input: OpenPeerTcpTunnelInput): Promise<
     });
     if (!grantVerification.valid) return fallback(grantVerification.reasonCode);
 
-    const destinationInvalid = validateDestination(open, requestedDestination);
+    const scope = grantVerification.payload.scope;
+    if (scope.kind !== requestedFlowKind) return fallback('grant_scope_mismatch');
+    const destinationInvalid = validatePeerTcpTunnelDestination(
+        requestedDestination,
+        requestedFlowKind,
+        scope.kind === 'tcp_tunnel' ? scope : {},
+    ) ?? validateGrantDestination(open, requestedDestination);
     if (destinationInvalid) return fallback(destinationInvalid);
     let destination: PeerTcpTunnelDestinationV1 = {
         host: normalizeHostnameForLoopbackCheck(requestedDestination.host),
@@ -283,8 +300,6 @@ export async function openPeerTcpTunnel(input: OpenPeerTcpTunnelInput): Promise<
     };
     const encodingInvalid = validateEncodingSelection(open);
     if (encodingInvalid) return fallback(encodingInvalid);
-    const scope = grantVerification.payload.scope;
-    if (scope.kind !== requestedFlowKind) return fallback('grant_scope_mismatch');
 
     const reservation = input.grantConsumption.reserve({
         grantId: grantVerification.payload.grantId,

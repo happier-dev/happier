@@ -1,11 +1,14 @@
 import Fastify from "fastify";
 import { randomUUID } from "node:crypto";
+import { SESSION_RETENTION_COPY_DELETE_PATH_V1 } from "@happier-dev/protocol/retention/sessionLeavingV1";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { auth } from "@/app/auth/auth";
+import { registerSessionDeleteRoute } from "@/app/api/routes/session/registerSessionDeleteRoute";
+import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
 import { eventRouter } from "@/app/events/eventRouter";
 import * as metrics from "@/app/monitoring/metrics/index";
-import { activityCache } from "@/app/presence/sessionCache";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { startSocket } from "./socket";
@@ -13,7 +16,7 @@ import { createFakeSocket, createSocketRoomDiscoveryHarness } from "./testkit/so
 import type { Fastify as AppFastify } from "./types";
 
 const serverCtor = vi.hoisted(() => vi.fn());
-// Socket.IO is the transport boundary; authentication, binding and cache logic stay real.
+// Socket.IO is the transport boundary; authentication and binding stay real.
 vi.mock("socket.io", () => ({
     Server: function ServerMock(...args: unknown[]) {
         return serverCtor(...args);
@@ -26,7 +29,7 @@ function createHandshakeServer() {
     return server;
 }
 
-describe("startSocket handshake cache warmup", () => {
+describe("startSocket session handshake", () => {
     let harness: LightSqliteHarness;
     let app: AppFastify;
 
@@ -101,7 +104,7 @@ describe("startSocket handshake cache warmup", () => {
         expect(socket.data).toMatchObject({ sessionId, machineId });
     });
 
-    it("records the session publisher observation from a successful machine-bound session handshake", async () => {
+    it("admits a valid machine-bound Session and records its handshake stages", async () => {
         const { account, middleware, socket } = await runHandshake();
         const lastActiveAt = new Date("2026-04-19T18:00:00.000Z");
         await db.session.create({ data: { id: "warmup-session", tag: "warmup-session", accountId: account.id, metadata: "{}", active: true, lastActiveAt } });
@@ -114,10 +117,35 @@ describe("startSocket handshake cache warmup", () => {
 
         expect(next).toHaveBeenCalledWith();
         expect(socket.data.sessionScopedBinding).toEqual({ sessionId: "warmup-session", machineId: "warmup-machine", proof: "machine-access-key" });
-        expect(activityCache.isSessionObservedActive("warmup-session")).toBe(true);
         for (const stage of ["verify-token", "login-eligibility", "session-binding"]) {
             expect(stages).toHaveBeenCalledWith(expect.objectContaining({ clientType: "session-scoped", transport: "websocket", stage, result: "ok" }));
         }
+    });
+
+    it("removes the Home copy immediately after an active publisher reconnects and closes", async () => {
+        const sessionId = `close-session-${randomUUID()}`;
+        const machineId = `close-machine-${randomUUID()}`;
+        const { account, middleware, socket } = await runHandshake({ sessionId, machineId });
+        await db.session.create({ data: { id: sessionId, tag: sessionId, accountId: account.id, metadata: "{}", active: true,
+            seq: 1, messages: { create: { seq: 1, content: { t: "encrypted", c: "transcript-row" } } } } });
+        await db.machine.create({ data: { id: machineId, accountId: account.id, metadata: "{}", active: true } });
+        await db.accessKey.create({ data: { accountId: account.id, sessionId, machineId, data: "key" } });
+        const next = vi.fn();
+        await middleware(socket, next);
+        expect(next).toHaveBeenCalledWith();
+        const presence = createSessionPublisherPresence();
+        expect(await presence.registerPublisher({ socket, binding: { accountId: account.id, sessionId, machineId },
+            completeActivitySnapshot: { state: "idle", activeCount: 0 } })).toMatchObject({ status: "registered" });
+
+        await withAuthenticatedTestApp(api => registerSessionDeleteRoute(api), async api => {
+            const remove = () => api.inject({ method: "DELETE", url: SESSION_RETENTION_COPY_DELETE_PATH_V1.replace(":sessionId", sessionId),
+                headers: { "x-test-user-id": account.id } });
+            expect((await remove()).statusCode).toBe(409);
+            expect(await presence.closePublisher({ socket })).toMatchObject({ status: "closed" });
+            expect((await db.session.findUniqueOrThrow({ where: { id: sessionId } })).active).toBe(false);
+            expect((await remove()).statusCode).toBe(200);
+            expect(await db.sessionMessage.count({ where: { sessionId } })).toBe(0);
+        });
     });
 
     it("rejects a session-scoped handshake with upstream_error when binding lookup throws", async () => {

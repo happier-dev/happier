@@ -41,7 +41,7 @@ it('preserves the visitor report while discovery loads and enforces copyright co
             kinds: {}, sources: {}, items: [], total: 0, featured: [], jobs: [], discoveryCopy: {},
         });
         if (url === catalogUrl) return pending;
-        if (url === `${listingUrl}?creatorProfile=1`) return (listingReads += 1) === 1 ? new Response('', { status: 503 }) : Response.json({
+        if (url === `${listingUrl}?creatorProfile=1&workflowPreview=1`) return (listingReads += 1) === 1 ? new Response('', { status: 503 }) : Response.json({
             status: 'live', summary, markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null,
             versions: [{ version: summary.version, changelog: null, createdAt: 1 }],
         });

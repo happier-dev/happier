@@ -2366,7 +2366,7 @@ describe('reattachTrackedSessionsFromMarkers', () => {
     ).toHaveBeenCalledWith(marker.trackingKey);
   });
 
-  it('does not recover a marker when the live PID has a different process birth identity', async () => {
+  it('reports the ended runner without adopting a replacement with the same PID and command', async () => {
     const credentials: Credentials = {
       token: 't',
       encryption: {
@@ -2427,7 +2427,7 @@ describe('reattachTrackedSessionsFromMarkers', () => {
     );
 
     const trackedSessionsByKey = new Map<SessionTrackingKey, any>();
-    await reattachTrackedSessionsFromMarkers({
+    const result = await reattachTrackedSessionsFromMarkers({
       trackedSessionsByKey,
       credentials,
       readProcessIdentitiesByPidFn: observeProcessIdentities(vi.fn(async () => ({
@@ -2439,7 +2439,10 @@ describe('reattachTrackedSessionsFromMarkers', () => {
       }))),
     });
 
-    expect(trackedSessionsByKey.has(legacyPidSessionTrackingKey(12346))).toBe(false);
+    expect(result.orphanedDeadDaemonSessions).toEqual([
+      expect.objectContaining({ sessionId: 'session-birth-mismatch', pid: 12346, processStartTimeMs: 1_000 }),
+    ]);
+    expect(trackedSessionsByKey.size).toBe(0);
     expect(writeSessionMarker).not.toHaveBeenCalled();
   });
 

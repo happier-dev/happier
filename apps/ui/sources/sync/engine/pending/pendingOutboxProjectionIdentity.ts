@@ -37,6 +37,15 @@ export function isPendingOutboxProjectionInScope(
     return areServerAccountScopesEqual(message.pendingOutboxScope, outboxScope);
 }
 
+/** An unqualified consumer keeps its existing projection. A rejected view scope has no rows. */
+export function isPendingOutboxProjectionVisible(
+    message: Pick<PendingMessage, 'pendingOutboxScope' | 'localAuthorScope'>,
+    scope: ServerAccountScope | null | undefined,
+): boolean {
+    return scope === undefined
+        || (scope !== null && areServerAccountScopesEqual(message.pendingOutboxScope ?? message.localAuthorScope, scope));
+}
+
 export function isPendingOutboxProjectionForIdentity(
     message: Pick<PendingMessage, 'id' | 'localId' | 'pendingOutboxScope'>,
     identity: PendingOutboxProjectionIdentity,

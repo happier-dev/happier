@@ -1,7 +1,7 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import type { ManagedServices } from '@happier-dev/plugin-sdk/managed-services';
-import { observeMachineProvisionerNativeRead, projectMachineProvisionerActionFailure, projectMachineProvisionerSelectionV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { MANAGED_PREPARED_INPUT_UNAVAILABLE_V1, observeMachineProvisionerNativeRead, projectMachineProvisionerActionFailure, projectMachineProvisionerSelectionV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import type { MachineProvisionerAcquireResultV1, MachineProvisionerObservationV1, MachineProvisionerOptionsResultV1,
     MachineProvisionerPowerResultV1, MachineProvisionerNativeIntentV1,
     MachineProvisionerProcessConfigV1, MachineProvisionerNativeCauseV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
@@ -91,6 +91,7 @@ export function createCuaLocalProvisioner(native: CuaNativeClient, localId: CuaL
             if (!parsed.success) return { kind: 'rejected', code: 'invalid_request' };
             const launch = parsed.data;
             const options = await this.options({ runtimeId: launch.runtimeId, imageId: launch.imageId, size: launch.size });
+            if (options.code) return { kind: 'rejected', code: options.code };
             const selected = projectMachineProvisionerSelectionV1({ options, launchSchema: CuaLocalLaunchV1Schema.jsonSchema,
                 selection: { size: options.dimensions.size[0]?.id, image: launch.imageId, location: launch.runtimeId } });
             if (selected.kind !== 'ready') return { kind: 'rejected', code: selected.unavailableReason?.code ?? 'invalid_request' };
@@ -98,7 +99,8 @@ export function createCuaLocalProvisioner(native: CuaNativeClient, localId: CuaL
             try {
                 const created = await leaf.create(launch, name, launch.size.diskBytes, signal);
                 if (created.kind === 'bound') return { kind: 'bound', resource: { ...reference(created.resource), origin: 'created' as const } };
-                if (created.kind === 'unavailable') return { kind: 'rejected', code: 'invalid_request' };
+                if (created.kind === 'unavailable') return { kind: 'rejected',
+                    code: created.reason === MANAGED_PREPARED_INPUT_UNAVAILABLE_V1 ? created.reason : 'invalid_request' };
                 return pending(recovery, created.nativeCause);
             } catch (error) { projectMachineProvisionerActionFailure(error, () => {}); /* Native creation may already exist; retain exact lookup custody. */ }
             return pending(recovery);

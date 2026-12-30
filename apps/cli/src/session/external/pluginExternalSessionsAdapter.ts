@@ -4,6 +4,7 @@ import {
   AgentExternalSessionTranscriptRawRecordSchema,
   resolveExternalSessionCandidateIdentityKey,
   isAgentExternalSessionsFailureCode,
+  type ExternalSessionCandidateRecord,
 } from '@happier-dev/plugin-sdk/sessions/external';
 import { ExternalSessionProducerReadDiagnosticsSchema } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
 import { ExternalSessionUserProjectionSchema } from '@happier-dev/protocol/sessions/messages/agentExternalSessionTranscriptRawRecord';
@@ -136,7 +137,7 @@ function compareCodeUnits(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
-function unavailable(code: string): PluginOperationAvailability {
+function unavailable(code: string): Extract<PluginOperationAvailability, { status: 'unavailable' }> {
   return Object.freeze({ status: 'unavailable' as const, code });
 }
 function available(): PluginOperationAvailability { return Object.freeze({ status: 'available' as const }); }
@@ -865,7 +866,7 @@ export function createPluginExternalSessionsAdapter(params: Readonly<{
   const service: Omit<PluginExternalSessionsDomainAuthorService, 'followTranscript'>
     & ExternalSessionsCompositionPort = {
     capabilities: caps,
-    async list(query: NonNullable<Parameters<PluginExternalSessionsDomainAuthorService['list']>[0]> = {}) {
+    async list(query = {}, options) {
       assertCurrent();
       assertNotAborted(query.signal);
       const demandId = query.cursor
@@ -1192,7 +1193,30 @@ export function createPluginExternalSessionsAdapter(params: Readonly<{
         (sourceState) => !sourceState.exhausted
           && sourceState.offset >= sourceState.items.length,
       );
-      const items: HostExternalSessionCandidate[] = [];
+      const diagnostics = Object.freeze(snapshot.sources.flatMap((sourceState) => {
+        const diagnostic = diagnosticBySource.get(diagnosticKey(sourceState));
+        return diagnostic ? [diagnostic] : [];
+      }));
+      const items: ExternalSessionCandidateRecord[] = [];
+      const terminalPage = { items, nextCursor: null, ...(diagnostics.length ? { diagnostics } : {}) };
+      // Count buffered rows and unfinished sources so each row is charged with
+      // the cursor it will actually need if it ends the page.
+      let remaining = snapshot.sources.reduce((total, source) => (
+        total + (source.items.length - source.offset) + (source.exhausted ? 0 : 1)
+      ), 0);
+      const continuation = remaining > 1 || hasUnknownHead
+        ? `${CURSOR_PREFIX}${demandId}.${randomUUID()}`
+        : null;
+      const terminalBytes = serializedBytes(terminalPage, maxBytes);
+      const continuationBytes = continuation
+        ? serializedBytes({ ...terminalPage, nextCursor: continuation }, maxBytes)
+        : terminalBytes;
+      const projectCandidate = options?.prepareCandidateProjection?.()
+        ?? ((candidate: HostExternalSessionCandidate) => Object.freeze({
+          ...candidate,
+          takeover: unavailable('plugin_external_takeover_unavailable'),
+        }));
+      let itemsBytes = 0;
       // Once every selected source supplied a head, merge the rows already
       // buffered by those attempts. A source that runs out during this merge
       // waits for the next public cursor; it neither triggers another attempt
@@ -1211,36 +1235,26 @@ export function createPluginExternalSessionsAdapter(params: Readonly<{
           break;
         }
         const selectedCandidate = selected.items[selected.offset]!;
-        selected.offset += 1;
-        if (selected.emittedPublicRefKeys.has(selectedCandidate.publicRefKey)) {
-          markPublicRefCollision(selected);
-          continue;
+        const projected = projectCandidate(selectedCandidate.candidate);
+        // The empty envelope already includes the array brackets.
+        const nextItemsBytes = itemsBytes + (items.length > 0 ? 1 : 0) + serializedBytes(projected, maxBytes);
+        const envelopeBytes = remaining === 1 ? terminalBytes : continuationBytes;
+        if (envelopeBytes + nextItemsBytes > maxBytes) {
+          if (items.length === 0) fail('plugin_external_response_capacity_exceeded');
+          break;
         }
+        items.push(projected);
+        itemsBytes = nextItemsBytes;
+        remaining -= 1;
+        selected.offset += 1;
         selected.emittedPublicRefKeys.add(selectedCandidate.publicRefKey);
-        items.push(selectedCandidate.candidate);
       }
 
-      const hasMore = snapshot.sources.some(
-        (sourceState) => sourceState.offset < sourceState.items.length || !sourceState.exhausted,
-      );
-      let nextCursor: string | undefined;
-      if (hasMore) {
-        nextCursor = `${CURSOR_PREFIX}${demandId}.${randomUUID()}`;
+      const nextCursor = remaining > 0 ? continuation : null;
+      if (items.length === 0 && (nextCursor ? continuationBytes : terminalBytes) > maxBytes) {
+        fail('plugin_external_response_capacity_exceeded');
       }
-      const diagnostics = Object.freeze(snapshot.sources.flatMap((sourceState) => {
-        const diagnostic = diagnosticBySource.get(diagnosticKey(sourceState));
-        return diagnostic ? [diagnostic] : [];
-      }));
-      const result = Object.freeze({
-        items: Object.freeze(items),
-        ...(nextCursor
-          ? { nextCursor }
-          : items.length === 0 && diagnostics.length === snapshot.sources.length
-            ? { nextCursor: null }
-            : {}),
-        ...(diagnostics.length > 0 ? { diagnostics } : {}),
-      });
-      assertSerializedBytes(result, maxBytes);
+      const result = Object.freeze({ ...terminalPage, items: Object.freeze(items), nextCursor });
       assertNotAborted(operationSignal);
       if (nextCursor) {
         demand.cursor = nextCursor;
@@ -1570,7 +1584,7 @@ export function createPluginExternalSessionsAdapter(params: Readonly<{
     return await service.list(Object.freeze({
       ...parsedQuery,
       ...(options?.signal ? { signal: options.signal } : {}),
-    }));
+    }), options);
   };
   return Object.freeze({
     authorService: Object.freeze({

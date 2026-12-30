@@ -170,7 +170,7 @@ describe('Project Trust captured UI Account API', () => {
             homes.answer(scope.serverId, readPath, { body: { status: 'absent' } });
             expect(await client.readWorkflowFiles(project)).toEqual({ project, expectedRevision: 'absent', digestsByPath: {} });
             homes.answer(scope.serverId, mutatePath, { body: { status: 'updated', revision: 3, cursor: 1 } });
-            await client.rememberWorkflowFiles({ ...saved, digestsByPath: { ...digestsByPath, '.happier/workflows/child.yaml': 'b'.repeat(64) } });
+            await client.rememberWorkflowFiles(saved, { ...digestsByPath, '.happier/workflows/child.yaml': 'b'.repeat(64) });
             expect(homes.requestsFor(mutatePath).map(request => request.input)).toEqual([{ purpose: 'workflows', project, expectedRevision: 2,
                 content: { t: 'plain', v: { project, digestsByPath: { ...digestsByPath, '.happier/workflows/child.yaml': 'b'.repeat(64) } } } }]);
         } finally { captured.dispose(); }
@@ -198,7 +198,7 @@ describe('Project Trust captured UI Account API', () => {
         storage.setState({ profileScope: scope, projectAccountRows: rows });
         refreshOperation.mockResolvedValueOnce(operation.snapshot)
             .mockResolvedValueOnce({ ...operation.snapshot, setupReview: undefined,
-                domainRef: { ...operation.snapshot.domainRef!, cwd: '/worker-checkout/setup-subdirectory' } });
+                domainRef: { ...operation.snapshot.domainRef, cwd: '/worker-checkout/setup-subdirectory' } });
         expect(await rememberAdmittedProjectSetupConsent({ scope, workspace: address, operation, refreshOperation, reviewedEffectDigest: value.reviewedEffectDigest }))
             .toEqual({ kind: 'remembered', operation: expect.objectContaining({ operationId: operation.snapshot.operationId }) });
         expect(homes.requestsFor(mutatePath).map(request => ProjectTrustMutationRequestV1Schema.parse(request.input)))
@@ -255,7 +255,7 @@ describe('Project Trust captured UI Account API', () => {
             t: 'plain', v: { ...value, project: { serverId: scope.serverId, projectId: 'project' } },
         } } });
         refreshOperation.mockResolvedValue({
-            ...operation.snapshot, setupReview: { ...operation.snapshot.setupReview!, reviewedEffectDigest: 'changed-on-worker' },
+            ...operation.snapshot, setupReview: { ...operation.snapshot.setupReview, reviewedEffectDigest: 'changed-on-worker' },
         });
         expect(await rememberAdmittedProjectSetupConsent({ scope, workspace, operation, refreshOperation, reviewedEffectDigest: value.reviewedEffectDigest }))
             .toEqual({ kind: 'changed' });
@@ -280,10 +280,10 @@ describe('Project Trust captured UI Account API', () => {
         homes.answer(scope.serverId, readPath, { body: { status: 'absent' } });
         for (const snapshot of [
             { ...operation.snapshot, scope: { ...operation.snapshot.scope, accountId: 'custodian' } },
-            { ...operation.snapshot, domainRef: { ...operation.snapshot.domainRef!, cwd: '/different-worker-checkout' } },
-            { ...operation.snapshot, domainRef: { ...operation.snapshot.domainRef!, sourceWorkspace: { ...workspace, rootPath: '/different-checkout' } } },
-            { ...operation.snapshot, domainRef: { ...operation.snapshot.domainRef!, sourceWorkspace: undefined } },
-        ]) {
+            { ...operation.snapshot, domainRef: { ...operation.snapshot.domainRef, cwd: '/different-worker-checkout' } },
+            { ...operation.snapshot, domainRef: { ...operation.snapshot.domainRef, sourceWorkspace: { ...workspace, rootPath: '/different-checkout' } } },
+            { ...operation.snapshot, domainRef: { ...operation.snapshot.domainRef, sourceWorkspace: undefined } },
+        ] satisfies ActionOperationSnapshotV1[]) {
             refreshOperation.mockResolvedValue(snapshot);
             expect(await rememberAdmittedProjectSetupConsent({ scope, workspace, operation, refreshOperation, reviewedEffectDigest: value.reviewedEffectDigest }))
                 .toEqual({ kind: 'unavailable', code: 'project_setup_review_unavailable' });
@@ -293,7 +293,7 @@ describe('Project Trust captured UI Account API', () => {
         homes.answer(scope.serverId, readPath, { body: { status: 'absent' } });
         refreshOperation.mockResolvedValueOnce(operation.snapshot)
             .mockResolvedValueOnce({ ...operation.snapshot,
-                setupReview: { ...operation.snapshot.setupReview!, reviewedEffectDigest: 'changed-after-write' } });
+                setupReview: { ...operation.snapshot.setupReview, reviewedEffectDigest: 'changed-after-write' } });
         expect(await rememberAdmittedProjectSetupConsent({ scope, workspace, operation, refreshOperation, reviewedEffectDigest: value.reviewedEffectDigest }))
             .toEqual({ kind: 'changed' });
         expect(homes.requestsFor(mutatePath)).toHaveLength(1);
@@ -492,13 +492,13 @@ describe('Project Trust captured UI Account API', () => {
 function heldOperation(scope: { serverId: string; accountId: string }, sourceWorkspace: {
     serverId: string; workspaceId: string; machineId: string; rootPath: string;
 }, reviewedEffectDigest: string) {
-    const snapshot: ActionOperationSnapshotV1 = { version: 1, operationId: 'held-operation', revision: 1,
+    const snapshot = { version: 1, operationId: 'held-operation', revision: 1,
         actionId: 'projects.script.run', state: 'accepted', scope: { accountId: scope.accountId, machineId: 'target' },
         title: 'Script', createdAt: 1, cancellation: 'supported',
         domainRef: { kind: 'projectCommand', purpose: 'script', serverId: scope.serverId, machineId: 'target',
             workspaceRefId: 'target-workspace', cwd: '/worker-checkout', sourceWorkspace },
         setupReview: { kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest,
             reviewedEffect: { commands: ['install'] } },
-    };
+    } satisfies ActionOperationSnapshotV1;
     return { serverId: scope.serverId, snapshot };
 }

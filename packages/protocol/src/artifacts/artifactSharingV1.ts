@@ -11,7 +11,7 @@ import { isArtifactHtmlHeaderV1 } from './artifactHtmlV1.js';
 import type { ActionId } from '../actions/actionIds.js';
 import { APPROVAL_ARTIFACT_KINDS_V1, SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1 } from '../approvals/approvalArtifactKindV1.js';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
-  DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_KIND_V1,
+  DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_KIND_V1,
   SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1 } from './deploymentArtifactKindsV1.js';
 import { WIDGET_SURFACE_ARTIFACT_KIND_V1, readWidgetSurfaceArtifactV1 } from '../widgets/widgetSurfaceArtifactV1.js';
 import { HOME_HUB_ARTIFACT_KIND_V1 } from '../home/homeHubArtifactV1.js';
@@ -147,7 +147,7 @@ export type ArtifactSharingKindAdapterV1 = Readonly<{
 /** Recipient intent and content admission only. Grants and content opening belong to the store. */
 export type ArtifactUseTargetV1 = Readonly<{
   artifactId: string;
-  kind: 'open' | 'prompt_doc' | 'prompt_bundle' | 'memory' | 'workflow' | 'role' | 'launch_profile' | 'approval_profile' | 'board' | 'widget' | 'approval' | 'bot_template' | 'review';
+  kind: 'open' | 'prompt_doc' | 'prompt_bundle' | 'memory' | 'workflow' | 'role' | 'crew' | 'launch_profile' | 'approval_profile' | 'board' | 'widget' | 'approval' | 'bot_template' | 'review';
   canShare: boolean;
   browserListed: boolean;
   publicLinkAllowed: boolean;
@@ -322,7 +322,7 @@ const kindPolicies: readonly Readonly<Omit<ArtifactKindPolicyV1, keyof ArtifactC
       registryKind: 'widget' as const, storePublishAllowed: true },
   ].map(policy => ({ ...documentPolicy, ...policy, kind: policy.adapter.kind, requiresTextBody: true })),
   { ...documentPolicy, kind: crewArtifactSharingAdapterV1.kind, adapter: crewArtifactSharingAdapterV1,
-    useKind: 'open', requiresTextBody: true, publicLinkAllowed: false, registryKind: 'crew', storePublishAllowed: true,
+    useKind: 'crew', requiresTextBody: true, publicLinkAllowed: false, registryKind: 'crew', storePublishAllowed: true,
     typedWrite: { create: 'crews.create', update: 'crews.update' } },
   ...Object.values(APPROVAL_ARTIFACT_KINDS_V1).map(kind => ({ ...privatePolicy, kind, useKind: 'approval' as const, requiresTextBody: true })),
   // A Session's own approval rows: no share, recipient or public link (F-3).
@@ -359,6 +359,7 @@ const kindPolicies: readonly Readonly<Omit<ArtifactKindPolicyV1, keyof ArtifactC
   // existing content through the ordinary authenticated grant writer.
   ...[DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1]
     .map(kind => ({ ...privatePolicy, kind, peopleSharingAllowed: true, useKind: 'open' as const, requiresTextBody: true })),
+  { ...privatePolicy, kind: DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, useKind: 'open', requiresTextBody: true },
   { ...privatePolicy, kind: PROJECT_SETUP_ARTIFACT_KIND_V1, peopleSharingAllowed: true,
     registryKind: 'projectSetup', storePublishAllowed: true, useKind: 'open', requiresTextBody: true },
   { ...privatePolicy, kind: SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1, useKind: 'open', requiresTextBody: true },
@@ -488,6 +489,10 @@ export const ARTIFACT_PEOPLE_SHARING_DISALLOWED_KINDS_V1: readonly string[] = Ob
 export const STORE_COPY_UPDATE_ARTIFACT_KINDS_V1: readonly string[] = Object.freeze(kindPolicies
   .filter(({ registryKind }) => registryKind && registryKind !== 'crew' && registryKind !== 'botTemplate' && isWave2CommunityArtifactKindV1(registryKind))
   .map(policy => policy.kind));
+
+export function storePublishArtifactKindsForRegistryKindV1(kind: unknown): readonly string[] {
+  return kindPolicies.filter(policy => policy.storePublishAllowed && policy.registryKind === kind).map(policy => policy.kind);
+}
 
 export function isStorePublishAllowedRegistryKindV1(kind: unknown): boolean {
   return kindPolicies.some(policy => policy.storePublishAllowed && policy.registryKind === kind);

@@ -1,5 +1,5 @@
 import { BackendTargetKeyV2Schema, buildBackendTargetKeyV2, parseBackendTargetKeyV2, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agents';
+import { isBundledAgentId, resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agents';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readLegacyConfiguredAcpBackendId } from '@happier-dev/protocol/backends/targets/compat/customAcp';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
@@ -75,30 +75,6 @@ export function resolveInitialExecutionRunBackendTargetKey(
         isFreshExecutionRunBackendChoice(choice)
         && buildBackendTargetKeyV2(choice.backendTarget) === canonicalTargetKey
     ))?.targetKey ?? null;
-}
-
-type ResolvedBackendCatalogEntry = ReturnType<typeof getResolvedBackendCatalogEntries>[number];
-
-function collapseConfiguredAcpBackendCollisions(
-    entries: readonly ResolvedBackendCatalogEntry[],
-): readonly ResolvedBackendCatalogEntry[] {
-    const configuredAcpBackendIds = new Set(
-        entries
-            .filter((entry) => entry.kind === 'configuredBackend')
-            .map((entry) => entry.backendId)
-            .filter((backendId): backendId is string => typeof backendId === 'string' && backendId.length > 0),
-    );
-
-    if (configuredAcpBackendIds.size === 0) {
-        return entries;
-    }
-
-    return entries.filter((entry) => {
-        if (entry.kind === 'configuredBackend') {
-            return true;
-        }
-        return !configuredAcpBackendIds.has(entry.backendId ?? '');
-    });
 }
 
 function isCanonicalCatalogBackendId(value: string): boolean {
@@ -216,19 +192,11 @@ export function resolveExecutionRunLauncherBackendChoices(params: ResolveBackend
 }
 
 function resolveCatalogBackendChoices(params: ResolveBackendChoicesParams): readonly ExecutionRunLauncherBackendChoice[] {
-    const catalogBackendIds = Array.from(
-        new Set([
-            ...params.enabledAgentIds,
-            ...Object.keys(params.executionRunsBackends ?? {}),
-        ]),
-    )
-        .map((id) => String(id ?? '').trim())
-        .filter(isCanonicalCatalogBackendId);
     const availableBackendIds = new Set(
         resolveExecutionRunAvailableBackends(params.executionRunsBackends, params.intent),
     );
     const catalogEntries = getResolvedBackendCatalogEntries({
-        enabledAgentIds: catalogBackendIds,
+        enabledAgentIds: params.enabledAgentIds,
         acpCatalogSnapshot: params.acpCatalogSnapshot,
         backendEnabledByTargetKey: params.backendEnabledByTargetKey,
         discoveredBackendIds: Object.keys(params.executionRunsBackends ?? {}).map((id) => String(id ?? '').trim()).filter(isCanonicalCatalogBackendId),
@@ -236,15 +204,19 @@ function resolveCatalogBackendChoices(params: ResolveBackendChoicesParams): read
         mergedProviderProjectionById: params.mergedProviderProjectionById ?? null,
     });
 
-    return collapseConfiguredAcpBackendCollisions(catalogEntries).map((entry) => {
+    const otherLegacyKeys = new Set(catalogEntries.filter(entry => entry.kind !== 'configuredBackend').map(entry => entry.backendId));
+    const hasUnambiguousLegacyAvailability = (id: string) => !isBundledAgentId(id) && !otherLegacyKeys.has(id) && availableBackendIds.has(id);
+    return catalogEntries.map((entry) => {
         const backendId = entry.backendId;
         const catalogAgentId = entry.catalogAgentId;
-        const isAvailable = entry.kind === 'configuredBackend'
-            ? params.bringsOwnAgents === true || availableBackendIds.has(entry.backendTargetKey)
-                || availableBackendIds.has(backendId)
-                || (catalogAgentId ? availableBackendIds.has(catalogAgentId) : false)
-                || hasLegacyCompatExecutionRunAvailabilityCarrier(availableBackendIds, backendId)
-            : availableBackendIds.has(entry.backendTargetKey) || availableBackendIds.has(backendId);
+        const bringsAgent = entry.kind === 'configuredBackend' && params.bringsOwnAgents === true;
+        const isAvailable = !bringsAgent && Object.hasOwn(params.executionRunsBackends ?? {}, entry.backendTargetKey)
+            ? availableBackendIds.has(entry.backendTargetKey)
+            : entry.kind === 'configuredBackend'
+                ? bringsAgent || hasUnambiguousLegacyAvailability(backendId)
+                    || (catalogAgentId ? hasUnambiguousLegacyAvailability(catalogAgentId) : false)
+                    || hasLegacyCompatExecutionRunAvailabilityCarrier(availableBackendIds, backendId)
+                : availableBackendIds.has(backendId);
         return {
             backendTarget: entry.backendTarget,
             targetKey: entry.backendTargetKey,

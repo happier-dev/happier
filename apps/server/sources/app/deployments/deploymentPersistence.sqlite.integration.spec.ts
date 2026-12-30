@@ -528,7 +528,7 @@ describe('deployment storage real SQLite boundary', () => {
                 .toMatchObject({ status: removeEnvironment ? 200 : 404 });
         }
         const unrelatedReference = await artifactFor('deployment-domain.v1');
-        expect(await signedGet(`/v1/artifacts/${unrelatedReference.contentArtifactId}`, 'deployments.teardown')).toMatchObject({ status: 404 });
+        expect(await signedGet(`/v1/artifacts/${unrelatedReference.contentArtifactId}`, 'deployments.teardown')).toMatchObject({ status: 401 });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
         const transition = async (state: 'running' | 'failed' | 'outcome_unknown' | 'succeeded') => {
             const row = await db.deployment.findUniqueOrThrow({ where: { id: admitted.deploymentId } });
@@ -921,6 +921,7 @@ describe('deployment storage real SQLite boundary', () => {
             }
         });
         const before = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: created.environmentId } });
+        if (!before.contentArtifactId) throw new Error('Expected the seeded Environment artifact');
         const overwritten = await updateArtifact({ actorUserId: owner.id, artifactId: before.contentArtifactId,
             body: { bytes: await seal({ body: JSON.stringify(initial) }), expectedVersion: before.contentBodyVersion } });
         expect(overwritten.ok).toBe(true);

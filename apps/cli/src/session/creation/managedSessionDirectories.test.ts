@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createProcessCustodyFixture } from '@/testkit/processCustodyFixture';
+import { MACHINE_MEMBER_WORKSPACES_ROOT_V1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import { createManagedSessionDirectories } from './managedSessionDirectories';
+import { prepareManagedSessionDirectoryRemovalAsMember } from './memberSessionDirectoryRemoval';
 import { readSessionCreationTerminalSpawnErrorDetail } from '@/api/session/sessionCreationTerminalSpawnErrorDetail';
 
 // The environment/configuration and file logger are OS boundaries. Every owner call
@@ -133,6 +135,49 @@ describe('managed session directory ownership', () => {
     expect(await restarted.resolveForSession({ sessionId: 'session-crash', path: allocation.directory })).toMatchObject({ ok: true });
     expect((await restarted.listRecords())[0]?.inTrash).toBeUndefined();
     expect(await readFile(join(allocation.directory, 'bytes'), 'utf8')).toBe('retained-session');
+  });
+
+  it.skipIf(process.platform !== 'linux')('deletes a retained member Trash payload while a separate active member allocation still requires its binding', async () => {
+    const { activeServerDir, owner } = await fixture();
+    const memberRoot = join(MACHINE_MEMBER_WORKSPACES_ROOT_V1, 'a'.repeat(64));
+    const memberPlacement = { root: memberRoot, agentUid: process.getuid!() };
+    const bySession = async (sessionId: string) => {
+      const allocation = await owner.materializeForFreshSpawn({ sessionCreationTag: sessionId });
+      await owner.bind({ allocationId: allocation.allocationId, sessionId });
+      await writeFile(join(allocation.directory, 'keep'), sessionId);
+      return { allocation, ownerFile: join(activeServerDir, 'session-directories', '.owners', `${allocation.allocationId}.json`) };
+    };
+    const active = await bySession('active-member');
+    const trashed = await bySession('trashed-member');
+    const payloadPath = join(activeServerDir, 'trash-payload');
+    await owner.retireToTrash({ allocationId: trashed.allocation.allocationId, payloadPath });
+    // Represent retained member records without provisioning real system users or changing /srv.
+    for (const { ownerFile } of [active, trashed]) {
+      const record = JSON.parse(await readFile(ownerFile, 'utf8')) as Record<string, unknown>;
+      await writeFile(ownerFile, JSON.stringify({ ...record, payloadPlacement: memberPlacement }));
+    }
+    const signal = new AbortController().signal;
+    const ingress = { signal };
+    const operation = { signal, operationProgress: { update() {} }, operationOwnerUpdate: { update() {} },
+      operationAcceptance: { operationId: 'delete', actionId: 'session.delete' as const, accept() {} } };
+    const removalContext = { ingress, context: {}, operation };
+    const prepareMemberDirectory: Parameters<typeof owner.prepareForSessionDeletion>[0]['prepareMemberDirectory']
+      = (directory, prepareRemoval) => prepareManagedSessionDirectoryRemovalAsMember({ directory, ingress, operation, prepareRemoval });
+    await expect(owner.prepareForSessionDeletion({ sessionId: 'active-member', removalContext, prepareMemberDirectory }))
+      .rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
+    await expect(owner.removeAllocation(active.allocation.allocationId, { removalContext, throwOnFailure: true }))
+      .rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
+    await expect(access(active.ownerFile)).resolves.toBeUndefined();
+    const deletion = await owner.prepareForSessionDeletion({ sessionId: 'trashed-member', removalContext, prepareMemberDirectory });
+    try {
+      expect(deletion.directories).toEqual([]);
+      expect(await readFile(join(payloadPath, 'keep'), 'utf8')).toBe('trashed-member');
+      expect(await deletion.remove()).toEqual([]);
+    } finally { await deletion.dispose(); }
+    await expect(access(payloadPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(access(trashed.ownerFile)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readFile(join(active.allocation.directory, 'keep'), 'utf8')).toBe('active-member');
+    await expect(access(active.ownerFile)).resolves.toBeUndefined();
   });
   it('retains ownership through Trash, refuses recreation there, and resumes the byte-identical restored allocation', async () => {
     const { activeServerDir, owner } = await fixture();

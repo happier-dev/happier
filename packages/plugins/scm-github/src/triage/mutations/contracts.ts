@@ -18,6 +18,7 @@ import {
 import {
   MAX_TRIAGE_ROUTING_TOKEN_UTF8_BYTES_V1,
   TriageConfiguredSourceCredentialInstanceV1Schema as TriageConfiguredSourceInstanceV1Schema,
+  TriageConfiguredSourceConnectedAccountInstanceV1Schema,
   TriageSourceCredentialBindingV1Schema,
   TriageSourceEntryLocalRefV1Schema,
   TriageSourceFailureV1Schema,
@@ -952,9 +953,14 @@ export type GithubPullRequestThreadResolutionResultV1 =
  * named kind BEFORE it writes. The body replaces the whole text, as GitHub's own
  * editor does; GitHub keeps the earlier text in the comment's edit history.
  */
-export const GithubCommentEditTargetKindV1Schema = defineProtocolUnion([
+const conversationCommentKinds = [
   defineProtocolLiteral('issue-comment'),
   defineProtocolLiteral('review-comment'),
+] as const;
+const GithubCommentDeleteTargetKindV1Schema = defineProtocolUnion(conversationCommentKinds);
+export type GithubCommentDeleteTargetKindV1 = ReturnType<typeof GithubCommentDeleteTargetKindV1Schema.parse>;
+export const GithubCommentEditTargetKindV1Schema = defineProtocolUnion([
+  ...conversationCommentKinds,
   defineProtocolLiteral('review'),
 ]);
 export type GithubCommentEditTargetKindV1 = ReturnType<typeof GithubCommentEditTargetKindV1Schema.parse>;
@@ -987,15 +993,29 @@ export const GithubCommentEditResultV1Schema = defineProtocolUnion([
 ]);
 export type GithubCommentEditResultV1 = ReturnType<typeof GithubCommentEditResultV1Schema.parse>;
 
+export const GithubCommentDeleteInputV1Schema = defineProtocolObject({
+  ...mutationTargetShape,
+  target: defineProtocolObject({ kind: GithubCommentDeleteTargetKindV1Schema, id: NodeIdSchema }, { policy: 'closed' }),
+}, { policy: 'closed' });
+export type GithubCommentDeleteInputV1 = ReturnType<typeof GithubCommentDeleteInputV1Schema.parse>;
+
+export const GithubCommentDeleteResultV1Schema = defineProtocolUnion([
+  defineProtocolObject({ kind: appliedFields.kind, effect: appliedFields.effect }, { policy: 'closed' }),
+  defineProtocolObject({ kind: uncertainFields.kind, failure: uncertainFields.failure }, { policy: 'closed' }),
+  FailedArmSchema,
+]);
+export type GithubCommentDeleteResultV1 = ReturnType<typeof GithubCommentDeleteResultV1Schema.parse>;
+
 /**
  * Post ONE new conversation comment on the admitted issue or pull request, as
  * GitHub's own comment box does. The entry is the admitted one; the Action's read
  * pins its repository id and kind before it posts. A lost response is
  * `uncertain`, never re-posted.
  */
+const CommentBodySchema = defineProtocolString({ minLength: 1 });
 export const GithubCommentCreateInputV1Schema = defineProtocolObject({
   ...mutationTargetShape,
-  body: defineProtocolString({ minLength: 1 }),
+  body: CommentBodySchema,
 }, { policy: 'closed' });
 export type GithubCommentCreateInputV1 = ReturnType<typeof GithubCommentCreateInputV1Schema.parse>;
 
@@ -1010,6 +1030,7 @@ export const GithubCommentCreateResultV1Schema = defineProtocolUnion([
       author: defineProtocolString({ minLength: 1 }).optional(),
       createdAtMs: defineProtocolNumber({ integer: true }).optional(),
       url: defineProtocolString({ minLength: 1 }).optional(),
+      deletable: defineProtocolLiteral(true).optional(),
     }, { policy: 'closed' }),
   }, { policy: 'closed' }),
   defineProtocolObject({
@@ -1019,3 +1040,68 @@ export const GithubCommentCreateResultV1Schema = defineProtocolUnion([
   FailedArmSchema,
 ]);
 export type GithubCommentCreateResultV1 = ReturnType<typeof GithubCommentCreateResultV1Schema.parse>;
+
+const checkPublicationTargetShape = {
+  ...mutationTargetShape,
+  instance: TriageConfiguredSourceConnectedAccountInstanceV1Schema,
+  expectedHeadSha: RevisionSchema,
+};
+const checkStatusFactShape = {
+  context: defineProtocolString({ minLength: 1 }),
+  state: defineProtocolUnion([
+    defineProtocolLiteral('success'), defineProtocolLiteral('failure'),
+    defineProtocolLiteral('error'), defineProtocolLiteral('pending'),
+  ]),
+  description: defineProtocolUnion([defineProtocolString(), defineProtocolLiteral(null)]),
+  targetUrl: previewPublicationShape.targetUrl,
+};
+const checkCommentFactShape = {
+  mark: defineProtocolString({ minLength: 1 }),
+  body: CommentBodySchema,
+  commentId: NodeIdSchema.optional(),
+  mode: defineProtocolLiteral('update_only').optional(),
+};
+export const GithubCheckStatusInputV1Schema = defineProtocolObject({
+  ...checkPublicationTargetShape, ...checkStatusFactShape,
+  comment: defineProtocolObject(checkCommentFactShape, { policy: 'closed' }).optional(),
+}, { policy: 'closed' });
+export type GithubCheckStatusInputV1 = ReturnType<typeof GithubCheckStatusInputV1Schema.parse>;
+
+export const GithubCheckCommentInputV1Schema = defineProtocolObject({
+  ...checkPublicationTargetShape,
+  ...checkCommentFactShape,
+}, { policy: 'closed' });
+export type GithubCheckCommentInputV1 = ReturnType<typeof GithubCheckCommentInputV1Schema.parse>;
+
+const CheckPublicationRefusedArmSchema = defineProtocolObject({
+  kind: defineProtocolLiteral('refused'),
+  reason: defineProtocolUnion([defineProtocolLiteral('head_advanced'), defineProtocolLiteral('state_changed')]),
+}, { policy: 'closed' });
+
+const GithubCheckStatusOutcomeV1Schema = defineProtocolUnion([
+  defineProtocolObject({
+    kind: defineProtocolLiteral('applied'),
+    publication: defineProtocolObject({
+      ...checkStatusFactShape, expectedHeadSha: RevisionSchema, providerStatusId: NodeIdSchema,
+    }, { policy: 'closed' }),
+  }, { policy: 'closed' }),
+  CheckPublicationRefusedArmSchema, UncertainArmSchema, FailedArmSchema,
+]);
+export type GithubCheckStatusOutcomeV1 = ReturnType<typeof GithubCheckStatusOutcomeV1Schema.parse>;
+
+export const GithubCheckCommentResultV1Schema = defineProtocolUnion([
+  defineProtocolObject({ kind: appliedFields.kind, effect: appliedFields.effect, commentId: NodeIdSchema }, { policy: 'closed' }),
+  defineProtocolObject({ kind: defineProtocolLiteral('absent') }, { policy: 'closed' }),
+  CheckPublicationRefusedArmSchema, UncertainArmSchema, FailedArmSchema,
+]);
+export type GithubCheckCommentResultV1 = ReturnType<typeof GithubCheckCommentResultV1Schema.parse>;
+
+export const GithubCheckStatusResultV1Schema = defineProtocolUnion([
+  GithubCheckStatusOutcomeV1Schema,
+  defineProtocolObject({
+    kind: defineProtocolLiteral('combined'),
+    status: GithubCheckStatusOutcomeV1Schema,
+    comment: GithubCheckCommentResultV1Schema,
+  }, { policy: 'closed' }),
+]);
+export type GithubCheckStatusResultV1 = ReturnType<typeof GithubCheckStatusResultV1Schema.parse>;

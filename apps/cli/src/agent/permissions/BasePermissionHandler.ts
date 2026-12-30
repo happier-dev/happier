@@ -1,7 +1,9 @@
-import { evaluatePermissionResponseAuthorityV1, type PermissionResponseModeAdmission } from '@happier-dev/agents/permissions';
-import { admitSessionPermissionMode } from '@/agent/runtime/permissions/modeCanonical';
-import { isPermissionMode } from '@/api/permissionModes';
+import { isNativePlanExit } from './nativePlanExit';
+import { evaluatePermissionResponseAuthorityV1 } from '@happier-dev/agents/permissions';
+import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
+import type { SessionMessageProvenanceV2 } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
+import { readWorkflowAnswerInvocationV1 } from '@happier-dev/protocol/workflows/workflowSessionScopeV1';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 /**
  * Base Permission Handler
@@ -14,9 +16,10 @@ import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/pr
 
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { deepEqual } from '@/utils/deterministicJson';
 import { normalizeStrictJsonValue, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { z } from 'zod/mini';
-import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ACCOUNT_STORED_CONTENT_SESSION_TURN_WAITING_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { SessionNeedsYouRaiseInputV1Schema, type SessionQuestionContextV1 } from '@happier-dev/protocol/sessions/permissions/v1';
 import { normalizeInteractionTransientQuestionsV1, toStructuredQuestionPermissionInput } from '@happier-dev/protocol/plugins/interactions/transientV1';
@@ -29,7 +32,7 @@ import { configuration } from '@/configuration';
 import type { ApiSessionClient } from "@/api/session/sessionClient";
 import { AgentState } from "@/api/types";
 import { updateAgentStateBestEffort as updateAgentStateBestEffortShared } from "@/api/session/sessionWritesBestEffort";
-import { isToolAllowedForSession, makeToolIdentifier } from './permissionToolIdentifier';
+import { isToolAllowedForSession, makeToolIdentifier, readSessionToolConfinement } from './permissionToolIdentifier';
 import {
     applyCompletedRequestApprovalsToAllowlist,
     recordApprovedPermissionAnswer,
@@ -42,14 +45,16 @@ import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
 import { SessionPermissionExternalHumanDecisionActorV1Schema, SessionPermissionRemoteRespondInputV1Schema, SessionUserActionRemoteAnswerInputV1Schema, SessionPermissionRequestIdV1Schema, SESSION_PERMISSION_REMOTE_QUESTION_CHOICE_UTF8_BYTES, SESSION_PERMISSION_REMOTE_QUESTION_TEXT_UTF8_BYTES, SESSION_PERMISSION_REMOTE_SUMMARY_DETAIL_UTF8_BYTES, SESSION_PERMISSION_REMOTE_SUMMARY_TITLE_UTF8_BYTES, SESSION_PERMISSION_REMOTE_SUMMARY_TOOL_LABEL_UTF8_BYTES } from '@happier-dev/protocol/sessions/permissions/v1';
 import { SessionPermissionRemoteGrantRecordV1Schema, SessionPermissionRemoteSettlementRecordV1Schema, SESSION_REMOTE_PERMISSION_ACTIVE_GRANTS_MAX, SESSION_REMOTE_PERMISSION_MEDIATION_ROWS_MAX } from '@happier-dev/protocol/sessions/permissions/mediationRecordsV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { NativePermissionChoiceAnswerV1Schema, NativePermissionChoicesV1Schema, type NativePermissionChoiceAnswerV1, type NativePermissionChoicesV1, type SessionPermissionRespondRpcParamsV1, SessionPermissionRespondRpcParamsV1Schema, SessionUserActionAnswerRpcParamsV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
-import type { SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
+import { NativePermissionChoiceAnswerV1Schema, NativePermissionChoicesV1Schema, type NativePermissionChoiceAnswerV1, type NativePermissionChoicesV1, type SessionPermissionRespondRpcParamsV1, type SessionUserActionHandoverRpcParamsV1, SessionPermissionRespondRpcParamsV1Schema, SessionUserActionAnswerRpcParamsV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import { SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
+import { isSessionQuestionManagerHandlerV1, readAgentQuestionAnswerRefusalV1, readSessionQuestionHandoverV1, readSessionQuestionHandoverPredecessorV1, type AgentQuestionAnswerRefusalV1, type SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import { NATIVE_TOOL_APPROVAL_REQUEST_SOURCE, NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } from '@happier-dev/protocol/sessions/permissions/v1';
 import { SessionInputCausalPermissionAuthorityV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { StructuredQuestionAnswersV1Schema, StructuredQuestionResponseV1Schema, type StructuredQuestionAnswerDetailsV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
 import { TurnIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import type { AccountSettings, SessionPermissionRemoteRespondInputV1, SessionPermissionRemoteRespondOutputV1, SessionPermissionRemotePendingListOutputV1, SessionUserActionRemoteAnswerInputV1, SessionUserActionRemoteAnswerOutputV1, SessionPermissionRemoteGrantRecordV1, SessionPermissionRemoteGrantsListOutputV1, SessionPermissionRemoteGrantRevokeOutputV1, SessionPermissionExternalHumanDecisionActorV1, SessionPermissionSourceAuthorityV1, AgentRequestQuestionSummary, StructuredQuestionAnswersV1 } from '@happier-dev/protocol';
-import { buildAgentRequestSemanticSummary, formatPermissionRequestSummary, requiresFullFormForRemoteUserAction, summarizeToolInputForNotification } from '@happier-dev/protocol/activity/agentRequestSummary';
+import { buildAgentRequestSemanticSummary, formatPermissionRequestSummary, hasSecretAgentRequestQuestion, requiresFullFormForRemoteUserAction, summarizeToolInputForNotification } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { resolveRequestToolLabel } from './requestToolLabel';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import type { SessionPermissionDecisionRequest } from '@happier-dev/plugin-sdk/sessions';
@@ -60,13 +65,15 @@ import type {
     PermissionRequestPushSender as PermissionRequestPushSenderFromSettings,
 } from '@/settings/notifications/permissionRequestPush';
 import { HAPPIER_ACTION_REQUEST_SOURCE, isAgentStructuredQuestionRequest, resolveAgentRequestKind, resolveStructuredQuestionRequestMetadata } from './requestKind';
-import { admitManagerQuestionAnswer, resolveInitialQuestionHandler, resolveOfflineQuestionHandler } from './sessionQuestionManager';
-import { normalizeStructuredQuestionPermissionAnswers } from './structuredQuestionAnswers';
-import { nativePermissionResult, resolveMediatedNativePermissionChoice, resolveNativePermissionChoice, resolvePlainNativePermissionChoice } from './nativePermissionChoice';
-import { AgentStateRequestStore } from './agentStateRequestStore';
+import { admitManagerQuestionAnswer, isQuestionHandoverSession, resolveInitialQuestionHandler, resolveOfflineQuestionHandler } from './sessionQuestionManager';
+import { normalizeStructuredQuestionPermissionAnswers, readStructuredQuestionPermissionQuestions } from './structuredQuestionAnswers';
+import { admitPermissionResponseMode, nativePermissionResult, projectNativePermissionChoiceAvailability, resolveMediatedNativePermissionChoice, resolveNativePermissionChoice, resolvePlainNativePermissionChoice } from './nativePermissionChoice';
+import { AgentStateRequestStore, isQuestionClosedByRestart } from './agentStateRequestStore';
+import { markPermissionRefusalByPerson } from './markPermissionRefusalByPerson';
 import type {
     AgentStateRequestResponseTarget,
     PermissionResponseClaim,
+    PermissionResponseClaimSettlement,
 } from './agentStateRequestStore';
 import {
     createPermissionRequestCoordinator,
@@ -93,8 +100,10 @@ import { readSessionWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/role
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import type { AccountRoleOverridesReadV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import type { CodingPromptBehaviorV1 } from '@happier-dev/protocol';
+import type { PendingNativeAnswerOutcomeV1, PendingNativeAnswerRefusalV1, PendingNativeAnswerV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 
 /** A present-user answer comes from a person or from automation acting for one. */
 type PresentUserDecisionActor = Extract<PermissionResponseClaim, { origin: 'presentUser' }>['actor'];
@@ -121,8 +130,10 @@ export interface PermissionResponse {
     id: string;
     /** Exact host-projected turn custody; absent only for released legacy requests. */
     turnId?: string;
-    /** Creation time of the displayed question occurrence. */
+    /** Creation time of the request being answered. */
     requestCreatedAt?: number;
+    /** The giving this answer belongs to; absent for a person who answers without having been given the question. */
+    handoverLocalId?: string;
     approved?: boolean;
     nativeChoice?: NativePermissionChoiceAnswerV1;
     mode?: SessionPermissionRespondRpcParamsV1['mode'];
@@ -140,6 +151,7 @@ export interface PermissionResponse {
      */
     answers?: StructuredQuestionAnswersV1 | Readonly<Record<string, string>>;
     answerDetails?: StructuredQuestionAnswerDetailsV1;
+    reason?: string;
     execPolicyAmendment?: {
         command: string[];
     };
@@ -179,6 +191,8 @@ export interface PermissionResult {
     personRefused?: true;
     nativeChoice?: NativePermissionChoiceAnswerV1;
     rationale?: string;
+    /** Stable cause to carry to the terminal request record. */
+    storedRefusalReason?: import('@happier-dev/protocol/sessions/permissions/v1').WorkspaceWriteRefusalReasonV1;
     /** A host policy code suitable for native Agent replies. */
     reasonCode?: string;
     mode?: SessionPermissionRespondRpcParamsV1['mode'];
@@ -192,16 +206,6 @@ export interface PermissionResult {
     answerDetails?: StructuredQuestionAnswerDetailsV1;
 }
 
-export function markPermissionRefusalByPerson(
-    result: PermissionResult,
-    actor: import('@happier-dev/protocol/sessions/permissions/v1').SessionPermissionDecisionActorV1 | undefined,
-): PermissionResult {
-    return (actor?.kind === 'accountUser' || actor?.kind === 'externalHuman')
-        && (result.decision === 'denied' || result.decision === 'abort')
-        ? { ...result, personRefused: true }
-        : result;
-}
-
 /**
  * The stored offer's chosen grant is masked and no raw copy of it is held for the waiting Agent
  * (the runner restarted before the Agent asked again): the request stays pending and is asked again.
@@ -211,25 +215,16 @@ const STOP_NOT_OFFERED = 'stop_not_offered';
 const QUESTION_ANSWER_MISMATCH = 'question_answer_mismatch';
 
 /**
- * A response that switches the Agent's mode passes the same Session mode admission
- * as a mode change; a mode the host cannot rank counts as the highest.
- */
-const admitPermissionResponseMode: PermissionResponseModeAdmission = (mode) => {
-    const admitted = admitSessionPermissionMode({ mode: isPermissionMode(mode) ? mode : 'yolo' });
-    return admitted.ok || admitted.reason === 'permission_mode_not_granted'
-        ? { ok: true } : { ok: false, reason: admitted.reason };
-};
-
-/**
  * Outcome of routing an inbound permission/user-action response to a pending request.
  *
- * `not_found` means the explicit request id is unknown (never seen / already gone) — the caller must
- * surface a typed failure instead of a fabricated success (gap 28/29).
+ * `not_found` covers an unknown or gone request. A conflicting response may carry the
+ * retained decision when the completed claim matches the caller and request.
  */
 export type PermissionResponseRoutingResult =
     | { status: 'resolved' }
-    | { status: 'not_found' }
-    | { status: 'invalid'; cause?: typeof NATIVE_CHOICE_GRANT_UNAVAILABLE | typeof STOP_NOT_OFFERED | typeof QUESTION_ANSWER_MISMATCH | 'permission_exceeds_ceiling' | 'policy_denied_field' };
+    | { status: 'not_found'; decision?: PermissionResult['decision'] }
+    | { status: 'waiting' }
+    | { status: 'invalid'; cause?: Exclude<PendingNativeAnswerRefusalV1, 'permission_request_not_found' | 'permission_response_invalid'> };
 
 /**
  * Typed RPC result for `session.permission.respond` / `session.user_action.answer` / `permission`.
@@ -245,8 +240,10 @@ export type PermissionRespondRpcResult =
             | 'permission_request_not_found'
             | 'permission_actor_unattributable'
             | 'permission_response_invalid'
+            | 'question_handover_taken_back'
             | 'present_user_required';
         requestId: string;
+        details?: { decision: PermissionResult['decision'] };
         errorMessage?: string;
         failureCause?: ActionFailureCauseV1;
     }>;
@@ -446,6 +443,22 @@ function projectRemoteMediatedQuestion(
     };
 }
 
+function projectInlineRemoteMediatedQuestions(
+    semanticQuestions: readonly AgentRequestQuestionSummary[],
+): MediatedPendingUserActionQuestion[] | null {
+    if (semanticQuestions.length === 0 || requiresFullFormForRemoteUserAction(semanticQuestions)) return null;
+    const answerKeys = new Set<string>();
+    const questions: MediatedPendingUserActionQuestion[] = [];
+    for (const question of semanticQuestions) {
+        if (answerKeys.has(question.answerKey)) return null;
+        answerKeys.add(question.answerKey);
+        const projectedQuestion = projectRemoteMediatedQuestion(question);
+        if (!projectedQuestion) return null;
+        questions.push(projectedQuestion);
+    }
+    return questions;
+}
+
 function projectRemoteMediatedRequestSummary(params: Readonly<{
     kind: 'permission' | 'user_action';
     toolName: string;
@@ -478,46 +491,31 @@ function projectRemoteMediatedRequestSummary(params: Readonly<{
 
     const semantic = buildAgentRequestSemanticSummary(params);
     if (semantic.questions.length === 0) return null;
-    if (requiresFullFormForRemoteUserAction(semantic.questions)) {
-        if (!params.resolveFullFormUrl) return null;
-        return {
-            kind: 'user_action',
-            questions: [],
-            fullForm: { questionCount: semantic.questionCount, url: params.resolveFullFormUrl() },
-        };
-    }
-    const answerKeys = new Set<string>();
-    const questions: MediatedPendingUserActionQuestion[] = [];
-    for (const question of semantic.questions) {
-        if (answerKeys.has(question.answerKey)) return null;
-        answerKeys.add(question.answerKey);
-        const projectedQuestion = projectRemoteMediatedQuestion(question);
-        if (!projectedQuestion) return null;
-        questions.push(projectedQuestion);
-    }
+    const questions = projectInlineRemoteMediatedQuestions(semantic.questions);
+    if (questions) return { kind: 'user_action', questions };
+    if (!params.resolveFullFormUrl) return null;
     return {
         kind: 'user_action',
-        questions,
+        questions: [],
+        fullForm: { questionCount: semantic.questionCount, url: params.resolveFullFormUrl() },
     };
 }
 
 function resolveRemoteMediatedQuestionValues(params: Readonly<{
     question: AgentRequestQuestionSummary;
+    choiceLabels: readonly string[];
     values: readonly string[];
 }>): readonly string[] | null {
-    const { question, values } = params;
+    const { question, choiceLabels, values } = params;
     if (question.selection !== 'multiple' && values.length !== 1) return null;
     const resolved: string[] = [];
     const identityKeys = new Set<string>();
     let customCount = 0;
     for (const value of values) {
         const normalizedValue = value.normalize('NFC');
-        const matchingChoices = question.choices.filter((choice) => (
-            normalizeRedactedRemoteMediationText(choice.label) === normalizedValue
-        ));
-        if (matchingChoices.length > 1) return null;
-        if (matchingChoices.length === 1) {
-            const resolvedValue = matchingChoices[0]!.value;
+        const choiceIndex = choiceLabels.indexOf(normalizedValue);
+        if (choiceIndex !== -1) {
+            const resolvedValue = question.choices[choiceIndex]!.value;
             const identity = `choice:${resolvedValue}`;
             if (identityKeys.has(identity)) return null;
             identityKeys.add(identity);
@@ -731,6 +729,12 @@ type PreparedMediatedPermissionResponse = Readonly<{
     claim: PermissionResponseClaim;
 }>;
 
+/** An answer to a form that asks for a secret never becomes a message, also when only its other questions are answered. */
+function asksForSecret(form: Pick<Parameters<typeof buildAgentRequestSemanticSummary>[0], 'toolName' | 'toolInput' | 'questionV1'>): boolean {
+    return hasSecretAgentRequestQuestion(buildAgentRequestSemanticSummary({ kind: 'user_action',
+        toolName: form.toolName, toolInput: form.toolInput, questionV1: form.questionV1 }).questions);
+}
+
 /**
  * Abstract base class for permission handlers.
  *
@@ -741,8 +745,8 @@ export abstract class BasePermissionHandler {
     protected pendingRequests = new Map<string, PendingRequest>();
     protected session: ApiSessionClient;
     private resetPromise: Promise<void> | null = null;
-    private allowedToolIdentifiers = new Set<string>();
-    private readonly allowedToolIdentifiersByOwner = new Map<string, Set<string>>();
+    private readonly allowedToolIdentifiers = new Map<string, number | null | undefined>();
+    private readonly allowedToolIdentifiersByOwner = new Map<string, typeof this.allowedToolIdentifiers>();
     private readonly requestStore: AgentStateRequestStore;
     private releaseQuestionManagerOffline: (() => void) | undefined;
     private readonly requestCoordinator: PermissionRequestCoordinator<PermissionResult>;
@@ -959,6 +963,7 @@ export abstract class BasePermissionHandler {
             requestCoverage?: import('@happier-dev/agents').AgentStateRequestCoverageOptions;
             pushSender?: PermissionRequestPushSender | null;
             getAccountSettings?: (() => AccountSettings | null) | null;
+            readNotificationAccountOperation?: () => SavedSecretOperationContextV1 | undefined;
             getCodingPromptBehavior?: (() => CodingPromptBehaviorV1 | null) | null;
             /** Canonical host resolution includes Artifact/plugin and workflow role layers. */
             getWorkspaceWrites?: (() => 'allow' | 'deny' | undefined) | null;
@@ -997,6 +1002,7 @@ export abstract class BasePermissionHandler {
             logPrefix: this.getLogPrefix(),
             pushSender: opts?.pushSender ?? null,
             getAccountSettings: this.getAccountSettingsSnapshotFn,
+            readNotificationAccountOperation: opts?.readNotificationAccountOperation,
             getAccountSettingsSecretsReadKeys:
                 typeof opts?.getAccountSettingsSecretsReadKeys === 'function'
                     ? opts.getAccountSettingsSecretsReadKeys
@@ -1127,12 +1133,10 @@ export abstract class BasePermissionHandler {
     private startRemoteMediationGrantHydration(): void {
         this.activeRemoteMediationGrants.clear();
         this.inertRemoteMediationRequestIdentities.clear();
-        const store = this.mediationRecordStore;
-        const session = this.session;
-        const sessionId = session.sessionId;
-        this.remoteMediationGrantHydration = store && this.hasPersistedRemoteMediationState(session)
-            ? this.hydrateRemoteMediationGrants({ store, session, sessionId })
-            : null;
+        this.remoteMediationGrantHydration = null;
+        if (this.mediationRecordStore && this.hasPersistedRemoteMediationState(this.session)) {
+            void this.ensureRemoteMediationGrantsHydrated();
+        }
     }
 
     private async hydrateRemoteMediationGrants(params: Readonly<{
@@ -1326,10 +1330,20 @@ export abstract class BasePermissionHandler {
     private async ensureRemoteMediationGrantsHydrated(): Promise<boolean> {
         if (this.remoteMediationGrantHydration === null) {
             const store = this.mediationRecordStore;
+            if (!store) return false;
             const session = this.session;
-            this.remoteMediationGrantHydration = store
-                ? this.hydrateRemoteMediationGrants({ store, session, sessionId: session.sessionId })
-                : Promise.resolve(false);
+            const attempt = this.hydrateRemoteMediationGrants({ store, session, sessionId: session.sessionId })
+                .catch(() => {
+                    logger.debug(`${this.getLogPrefix()} Remote mediation grant hydration unavailable`);
+                    return false;
+                })
+                .then(hydrated => {
+                    if (!hydrated && this.remoteMediationGrantHydration === attempt) {
+                        this.remoteMediationGrantHydration = null;
+                    }
+                    return hydrated;
+                });
+            this.remoteMediationGrantHydration = attempt;
         }
         return await this.remoteMediationGrantHydration;
     }
@@ -1537,10 +1551,11 @@ export abstract class BasePermissionHandler {
     private bindRequestStoreToSession(session: ApiSessionClient): void {
         const binder = (session as AgentStateRequestStoreBindableSession).bindAgentStateRequestStore;
         binder?.call(session, this.requestStore);
+        session.bindPendingNativeAnswerHandler?.((answer, params) => this.applyPendingNativeAnswer(answer, params));
         this.releaseQuestionManagerOffline?.();
         this.releaseQuestionManagerOffline = session.subscribeQuestionManagerOffline?.(async managerSessionId => {
             const pending = this.requestStore.listOutstandingRequests().filter(request =>
-                request.currentHandler?.kind === 'session' && request.currentHandler.sessionId === managerSessionId
+                isSessionQuestionManagerHandlerV1(request.currentHandler) && request.currentHandler.sessionId === managerSessionId
                 && request.questionV1?.lasting === false && isAgentStructuredQuestionRequest(request));
             if (pending.length === 0) return;
             const currentHandler = await resolveOfflineQuestionHandler({ managerSessionId,
@@ -1567,6 +1582,8 @@ export abstract class BasePermissionHandler {
                 : null;
             if (!completedRecord) return;
 
+            const metadata = this.session.getMetadataSnapshot?.();
+            const currentModeVersion = (metadata && readAcpSessionModeIntentFromMetadata(metadata)?.updatedAt) ?? null;
             for (const value of Object.values(completedRecord)) {
                 if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
                 const entry = value as Record<string, unknown>;
@@ -1610,7 +1627,11 @@ export abstract class BasePermissionHandler {
                     continue;
                 }
 
-                applyCompletedRequestApprovalsToAllowlist(this.getAllowedToolIdentifiersForOwner(entry.owner), entry);
+                const storedVersion = entry.nativeSessionGrantModeVersion;
+                const modeVersion = storedVersion === undefined ? undefined
+                    : typeof storedVersion === 'number' && Number.isFinite(storedVersion) ? storedVersion : null;
+                applyCompletedRequestApprovalsToAllowlist(
+                    this.recordSessionToolApprovals(entry.owner, modeVersion, currentModeVersion), entry);
             }
         } catch (error) {
             logger.debug(`${this.getLogPrefix()} Failed to seed allowlist from agentState`, error);
@@ -1660,9 +1681,17 @@ export abstract class BasePermissionHandler {
             ? responseAllowedTools
             : (wantsDerivedAllowTools ? [makeToolIdentifier(requestSource.toolName, requestSource.input)].filter(identifier => identifier !== null) : undefined);
 
+        const reason = result.storedRefusalReason
+            ?? (permissionDecisionActorV1?.kind === 'automation' ? response.reason : undefined);
+        const nativePlanAnswerFeedback = !response.approved && !response.nativeChoice
+            && permissionDecisionActorV1?.kind !== 'automation' && isNativePlanExit(requestSource.toolName)
+            ? response.reason : undefined;
+
         return {
             status: response.approved ? 'approved' : 'denied',
             decision: result.decision,
+            ...(reason ? { reason } : {}),
+            ...(nativePlanAnswerFeedback !== undefined ? { nativePlanAnswerFeedback } : {}),
             ...(response.mode !== undefined ? { mode: response.mode } : {}),
             ...(typeof derivedAllowTools !== 'undefined' ? { allowedTools: derivedAllowTools } : {}),
             ...(typeof updatedPermissions !== 'undefined' ? { updatedPermissions } : {}),
@@ -1717,14 +1746,14 @@ export abstract class BasePermissionHandler {
         owner?: PermissionRequestOwner;
         /** Answered from a chat: only its remote grant holds it, for that chat and until it is revoked. */
         answeredFromChat: boolean;
+        nativeSessionGrantModeVersion?: number | null;
         debugMessage: string;
     }>): void {
         const { response, result, responseAllowedTools, updatedPermissions, requestSource } = params;
-        const allowedIdentifiers = this.getAllowedToolIdentifiersForOwner(params.owner);
-
         if (response.approved && !params.answeredFromChat) {
-            recordApprovedPermissionAnswer(allowedIdentifiers, { ...requestSource, decision: result.decision,
-                allowedTools: responseAllowedTools, updatedPermissions });
+            recordApprovedPermissionAnswer(this.recordSessionToolApprovals(params.owner, params.nativeSessionGrantModeVersion), {
+                ...requestSource, decision: result.decision, allowedTools: responseAllowedTools, updatedPermissions,
+            });
         }
 
         const toolTraceSource = this.toolTrace?.();
@@ -1820,8 +1849,11 @@ export abstract class BasePermissionHandler {
                 ...(data.reason === undefined ? {} : { reason: data.reason }) };
             return this.withPendingRequestPreparation({ requestId, toolName: 'AskUserQuestion', input: data,
                 signal: context?.signal }, async (assertCurrent) => {
+                const form = normalizeInteractionTransientQuestionsV1({ kind: 'questions',
+                    questions: data.questions, ...(data.title === undefined ? {} : { title: data.title }) });
                 const currentHandler = typeof this.session.readQuestionSessionSnapshot === 'function'
-                    ? await resolveInitialQuestionHandler({ sessionId: this.session.sessionId, lasting: questionV1.lasting, type: questionV1.type,
+                    ? await resolveInitialQuestionHandler({ sessionId: this.session.sessionId, questionV1, questionKind: data.questionKind,
+                        isSecret: hasSecretAgentRequestQuestion(form.questions),
                         readSession: sessionId => this.session.readQuestionSessionSnapshot(sessionId) })
                     : { kind: 'person' as const };
                 assertCurrent();
@@ -1830,12 +1862,10 @@ export abstract class BasePermissionHandler {
                 if (data.mode === 'wait' && !yieldTurn) {
                     return { ok: false, errorCode: 'question_turn_yield_unavailable' } as const;
                 }
-                const form = normalizeInteractionTransientQuestionsV1({ kind: 'questions',
-                    questions: data.questions, ...(data.title === undefined ? {} : { title: data.title }) });
                 await this.requestStore.publishRequestAndWait({ requestId, toolName: 'AskUserQuestion',
                     toolInput: toStructuredQuestionPermissionInput(form), createdAt: Date.now(),
                     turnId: origin.sourceTurnId, kind: 'user_action', source: SESSION_NEEDS_YOU_REQUEST_SOURCE,
-                    questionV1, currentHandler,
+                    questionV1, questionKind: data.questionKind, currentHandler,
                     responseTarget: { kind: 'session_question_answer', sessionId: this.session.sessionId, sourceTurnId: origin.sourceTurnId,
                         ...(origin.sourceInputId ? { sourceInputId: origin.sourceInputId } : {}),
                         ...(origin.actionRequestAttributionV1 ? { actionRequestAttributionV1: origin.actionRequestAttributionV1 } : {}) },
@@ -1942,6 +1972,10 @@ export abstract class BasePermissionHandler {
                     requestId: requestIdFor(response),
                 } as const;
             }
+            // Only a person answers what a Happier Action asks the person.
+            if (isNonPerson && this.requestCoordinator.getResponseContext(response.id)?.source === HAPPIER_ACTION_REQUEST_SOURCE) {
+                return questionAnswerRefusal(response.id, rpcContext, 'happier_action');
+            }
             if (expectedRequestKind === 'permission' && !isNonPerson) {
                 const actionOutcome = await (this.session as AgentStateRequestStoreBindableSession)
                     .respondToSessionActionConfirmation?.(response, permissionDecisionActorV1);
@@ -1971,6 +2005,10 @@ export abstract class BasePermissionHandler {
                     ok: false,
                     errorCode: 'permission_request_not_found',
                     requestId: requestIdFor(response),
+                    ...(outcome.decision ? {
+                        errorMessage: `Already answered: ${outcome.decision}`,
+                        details: { decision: outcome.decision },
+                    } : {}),
                 } as const;
             }
             if (outcome.status === 'invalid') {
@@ -1989,6 +2027,7 @@ export abstract class BasePermissionHandler {
         };
         const questionAnswerRefusal = (
             requestId: string, rpcContext: RpcHandlerContext | undefined, clause: string,
+            policyRefusal?: AgentQuestionAnswerRefusalV1,
         ): PermissionRespondRpcResult => {
             const errorCode = 'present_user_required';
             logger.info('Question answer refused', {
@@ -1996,13 +2035,14 @@ export abstract class BasePermissionHandler {
                 callId: rpcContext?.transportRequestId ?? rpcContext?.sessionActionOrigin?.requestId,
             });
             return { ok: false, errorCode, requestId, failureCause: {
-                phase: `rpc.handler.manager_question.${clause}`, errorCode, errorClass: 'RpcError', httpStatus: null,
+                phase: `rpc.handler.manager_question.${clause}`, errorCode: policyRefusal ?? errorCode, errorClass: 'RpcError', httpStatus: null,
             } };
         };
         const handleManagerQuestionResponse = async (
             requestId: string,
             rpcContext: RpcHandlerContext | undefined,
             response: PermissionResponse | null,
+            handoverLocalId: string | undefined,
         ): Promise<PermissionRespondRpcResult> => {
             const origin = rpcContext?.sessionActionOrigin;
             if (!rpcContext || !origin) return questionAnswerRefusal(requestId, rpcContext, 'origin_missing');
@@ -2013,6 +2053,8 @@ export abstract class BasePermissionHandler {
                 const readSession = this.session.readQuestionSessionSnapshot?.bind(this.session);
                 if (!actor) return questionAnswerRefusal(requestId, rpcContext, 'actor_missing');
                 if (!context.currentHandler) return questionAnswerRefusal(requestId, rpcContext, 'handler_missing');
+                const handover = readSessionQuestionHandoverV1(context.currentHandler);
+                if (handover?.localId !== handoverLocalId) return { ok: false, errorCode: 'permission_request_not_found', requestId };
                 if (!readSession) return questionAnswerRefusal(requestId, rpcContext, 'reader_missing');
                 if (rpcContext.signal.aborted) return questionAnswerRefusal(requestId, rpcContext, 'aborted');
                 if (response && (!response.approved || !response.answers
@@ -2025,7 +2067,7 @@ export abstract class BasePermissionHandler {
                         sessionId: this.session.sessionId, callerSessionId: origin.caller.sessionId,
                         accountId: actor.accountId, handler: context.currentHandler,
                         question: isAgentStructuredQuestionRequest(context),
-                        lasting: context.questionV1?.lasting !== false, readSession,
+                        readSession,
                     });
                 } catch {
                     return questionAnswerRefusal(requestId, rpcContext, 'admission_unavailable');
@@ -2035,8 +2077,10 @@ export abstract class BasePermissionHandler {
                 if (!response) {
                     let currentHandler: SessionQuestionHandlerV1;
                     try {
-                        currentHandler = await resolveInitialQuestionHandler({
-                            sessionId: origin.caller.sessionId, lasting: false, type: context.questionV1?.type, readSession,
+                        // Declining gives the question back to the person, who gave it.
+                        currentHandler = handover ? { kind: 'person', retiredHandoverLocalId: handover.localId } : await resolveInitialQuestionHandler({
+                            sessionId: origin.caller.sessionId, questionV1: context.questionV1,
+                            questionKind: context.questionKind, isSecret: asksForSecret(context), readSession,
                         });
                     } catch {
                         return questionAnswerRefusal(requestId, rpcContext, 'pass_up_unavailable');
@@ -2047,6 +2091,11 @@ export abstract class BasePermissionHandler {
                     });
                     return changed ? undefined : { ok: false, errorCode: 'permission_request_not_found', requestId };
                 }
+                const refusal = readAgentQuestionAnswerRefusalV1({
+                    kind: 'user_action', questionV1: context.questionV1, questionKind: context.questionKind,
+                    isSecret: asksForSecret(context),
+                });
+                if (refusal) return questionAnswerRefusal(requestId, rpcContext, 'policy', refusal);
                 const outcome = await this.handleIncomingPermissionResponseUnclaimed(response, {
                     expectedRequestKind: 'user_action',
                     answeredBy: { kind: 'session', sessionId: origin.caller.sessionId },
@@ -2061,29 +2110,47 @@ export abstract class BasePermissionHandler {
                 };
             });
         };
+        const isNonPersonCall = (rpcContext: RpcHandlerContext | undefined): boolean =>
+            (rpcContext?.callerAuthority !== undefined && rpcContext.callerAuthority !== 'present_user')
+            || (rpcContext?.localActionContext?.authority !== undefined && rpcContext.localActionContext.authority !== 'present_user');
+        const handleQuestionHandover = async (
+            change: SessionUserActionHandoverRpcParamsV1, rpcContext: RpcHandlerContext | undefined,
+        ): Promise<PermissionRespondRpcResult> => {
+            const actor = rpcContext?.sessionActionOrigin || resolveVerifiedAutomationAttribution(rpcContext) || isNonPersonCall(rpcContext)
+                ? null : this.resolvePresentUserPermissionActor(rpcContext);
+            if (!actor) return questionAnswerRefusal(change.id, rpcContext, 'handover_needs_person');
+            const outcome = await this.changeQuestionHandover(change, actor);
+            if (outcome === 'applied') return undefined;
+            return outcome === 'permission_request_not_found' || outcome === 'question_handover_taken_back'
+                ? { ok: false, errorCode: outcome, requestId: change.id }
+                : questionAnswerRefusal(change.id, rpcContext, outcome,
+                    outcome === 'handover_recipient_ineligible' || outcome === 'handover_owner_required' ? undefined : outcome);
+        };
         const handleUserActionAnswer = async (
             response: PermissionResponse,
             rpcContext?: RpcHandlerContext,
             permissionDecisionActorV1?: SocketRpcSessionPermissionRespondAuthorizationContext['actor'],
         ): Promise<PermissionRespondRpcResult> => {
-            if (rpcContext?.sessionActionOrigin) return await handleManagerQuestionResponse(response.id, rpcContext, response);
+            if (rpcContext?.sessionActionOrigin) return await handleManagerQuestionResponse(response.id, rpcContext, response, response.handoverLocalId);
             const verifiedAutomation = resolveVerifiedAutomationAttribution(rpcContext);
-            const nonPerson = verifiedAutomation !== null
-                || (rpcContext?.callerAuthority !== undefined && rpcContext.callerAuthority !== 'present_user')
-                || (rpcContext?.localActionContext?.authority !== undefined && rpcContext.localActionContext.authority !== 'present_user');
+            const reviewedDigest = rpcContext?.localActionContext?.reviewedQuestionAnswerDigest;
+            if (reviewedDigest !== undefined && (response.requestCreatedAt === undefined
+                || reviewedDigest !== computeActionInputApprovalDigestV1(SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, {
+                    sessionId: this.session.sessionId, response,
+                }))) return invalidResponse(response);
+            const nonPerson = verifiedAutomation !== null || isNonPersonCall(rpcContext);
             const tokenQuestionContext = nonPerson ? this.requestCoordinator.getResponseContext(response.id) : null;
             const isTokenQuestionAnswerEligible = (): boolean => {
                 // RpcHandlerManager has already verified this exact request's
                 // signed input binding and grant. This domain exception is
-                // conversational only: it cannot authorize approval wrappers
-                // or a lasting person-only question.
+                // conversational only: it cannot authorize approval wrappers.
                 const binding = rpcContext?.callerInputAuthorization?.binding;
                 const context = this.requestCoordinator.getResponseContext(response.id);
                 return Boolean(!rpcContext?.signal.aborted && binding && 'grant' in binding
                     && binding.actionId === 'session.user_action.answer'
                     && binding.target.kind === 'session' && binding.target.sessionId === this.session.sessionId
                     && context && context.createdAt === tokenQuestionContext?.createdAt
-                    && isAgentStructuredQuestionRequest(context) && context.questionV1?.lasting !== true);
+                    && isAgentStructuredQuestionRequest(context));
             };
             const verifiedAutomationActor = nonPerson && verifiedAutomation
                 ? this.resolvePresentUserPermissionActor(rpcContext)
@@ -2096,12 +2163,26 @@ export abstract class BasePermissionHandler {
                 const context = this.requestCoordinator.getResponseContext(response.id);
                 return Boolean(!rpcContext?.signal.aborted && verifiedAutomation && verifiedAutomationActor
                     && context && context.createdAt === tokenQuestionContext?.createdAt
-                    && isAgentStructuredQuestionRequest(context) && context.questionV1?.lasting !== true);
+                    && isAgentStructuredQuestionRequest(context));
             };
             const workflowQuestionEligible = nonPerson && isVerifiedWorkflowQuestionAnswerEligible();
             const tokenQuestionEligible = nonPerson && !workflowQuestionEligible && isTokenQuestionAnswerEligible();
             if (nonPerson && !workflowQuestionEligible && !tokenQuestionEligible) {
                 return questionAnswerRefusal(response.id, rpcContext, 'token_ineligible');
+            }
+            if (nonPerson) {
+                const refusal = readAgentQuestionAnswerRefusalV1({
+                    kind: 'user_action', questionV1: tokenQuestionContext?.questionV1, questionKind: tokenQuestionContext?.questionKind,
+                    isSecret: tokenQuestionContext ? asksForSecret(tokenQuestionContext) : undefined,
+                });
+                const reviewedAnswer = workflowQuestionEligible && reviewedDigest !== undefined;
+                if (reviewedAnswer && refusal === 'question_lasting') {
+                    return questionAnswerRefusal(response.id, rpcContext, 'token_ineligible');
+                }
+                if (refusal && !(reviewedAnswer && (refusal === 'question_kind_unknown'
+                    || refusal === 'question_money' || refusal === 'question_customer_message'))) {
+                    return questionAnswerRefusal(response.id, rpcContext, 'policy', refusal);
+                }
             }
             permissionDecisionActorV1 ??= !nonPerson
                 ? this.resolvePresentUserPermissionActor(rpcContext) ?? undefined : undefined;
@@ -2124,8 +2205,16 @@ export abstract class BasePermissionHandler {
                     : !nonPerson && permissionDecisionActorV1
                         ? { kind: 'person' as const, accountId: permissionDecisionActorV1.accountId }
                         : undefined;
+            const workflowRunId = workflowQuestionEligible ? verifiedAutomation?.workflowRunId : undefined;
+            const localAction = rpcContext?.localActionContext;
+            const invocation = workflowRunId ? readWorkflowAnswerInvocationV1(workflowRunId,
+                localAction?.actionCaller?.kind === 'workflowRun' ? localAction.actionRequestId ?? undefined
+                    : rpcContext?.callerInputAuthorization?.binding.workflowActionOrigin?.requestId) : null;
             const outcome = await this.handleIncomingPermissionResponse(response, {
                 expectedRequestKind: 'user_action',
+                ...(workflowRunId && invocation ? { answeredByWorkflow: {
+                    v: 2, kind: 'workflow_invocation', runId: workflowRunId, invocationRecordId: invocation.logicalInvocationId,
+                } } : {}),
                 ...(effectiveDecisionActor ? { permissionDecisionActorV1: effectiveDecisionActor } : {}),
                 ...(effectiveAnsweredBy ? { answeredBy: effectiveAnsweredBy } : {}),
                 ...(nonPerson ? { isCurrent: workflowQuestionEligible ? isVerifiedWorkflowQuestionAnswerEligible : isTokenQuestionAnswerEligible } : {}),
@@ -2144,6 +2233,9 @@ export abstract class BasePermissionHandler {
                     requestId: requestIdFor(response),
                     ...(outcome.cause === QUESTION_ANSWER_MISMATCH ? { errorMessage:
                         "The answer doesn't match the waiting question or its choices, so it wasn't sent." } : {}),
+                    ...(outcome.cause ? { failureCause: {
+                        phase: 'rpc.handler.permission.native_choice', errorCode: outcome.cause, errorClass: 'RpcError', httpStatus: null,
+                    } } : {}),
                 } as const;
             }
             return undefined;
@@ -2160,7 +2252,9 @@ export abstract class BasePermissionHandler {
             (input, rpcContext) => {
                 const response = SessionUserActionAnswerRpcParamsV1Schema.safeParse(input);
                 if (!response.success) return invalidResponse(input);
-                if ('disposition' in response.data) return handleManagerQuestionResponse(response.data.id, rpcContext, null);
+                if ('disposition' in response.data) return response.data.disposition === 'pass_up'
+                    ? handleManagerQuestionResponse(response.data.id, rpcContext, null, response.data.handoverLocalId)
+                    : handleQuestionHandover(response.data, rpcContext);
                 return handleUserActionAnswer(response.data, rpcContext);
             },
         );
@@ -2316,10 +2410,7 @@ export abstract class BasePermissionHandler {
                 createdAtMs: context.createdAt,
                 allowedScopes,
                 ...(context.nativeChoices ? { nativeChoices: { ...context.nativeChoices, choices: [...context.nativeChoices.choices] },
-                    nativeChoiceAvailability: context.nativeChoices.choices.map(choice => ({ choiceId: choice.id,
-                        ...evaluatePermissionResponseAuthorityV1({ response: choice.response, nativeScope: choice.scope,
-                            admitMode: admitPermissionResponseMode }),
-                    })),
+                    nativeChoiceAvailability: projectNativePermissionChoiceAvailability(context.nativeChoices),
                 } : {}),
                 agentRequestSummary,
             });
@@ -2760,6 +2851,7 @@ export abstract class BasePermissionHandler {
         if (!isCurrent()) return { status: 'rejected', code: 'requestNotPending' };
         const outcome = await this.handleIncomingPermissionResponse({
             id: input.requestId,
+            requestCreatedAt: context.createdAt,
             approved: true,
             decision: 'approved',
             answers,
@@ -2808,12 +2900,8 @@ export abstract class BasePermissionHandler {
             toolInput: params.context.toolInput,
             questionV1: params.context.questionV1,
         });
-        if (
-            semantic.questions.length === 0
-            || requiresFullFormForRemoteUserAction(semantic.questions)
-        ) {
-            return null;
-        }
+        const inlineQuestions = projectInlineRemoteMediatedQuestions(semantic.questions);
+        if (!inlineQuestions) return null;
         const answersByQuestionIndex = new Map<number, readonly string[]>();
         for (const answer of params.input.answers) {
             if (
@@ -2826,13 +2914,16 @@ export abstract class BasePermissionHandler {
         }
         const answers: Record<string, readonly string[]> = Object.create(null);
         for (const [questionIndex, question] of semantic.questions.entries()) {
-            if (answers[question.answerKey] !== undefined) return null;
             const values = answersByQuestionIndex.get(questionIndex);
             if (!values) {
                 if (question.required) return null;
                 continue;
             }
-            const resolvedValues = resolveRemoteMediatedQuestionValues({ question, values });
+            const resolvedValues = resolveRemoteMediatedQuestionValues({
+                question,
+                choiceLabels: inlineQuestions[questionIndex]!.choices,
+                values,
+            });
             if (!resolvedValues) return null;
             answers[question.answerKey] = resolvedValues;
         }
@@ -3630,6 +3721,8 @@ export abstract class BasePermissionHandler {
         const routed = await this.handleIncomingPermissionResponse({
             id: completionStored.record.requestId,
             turnId: completionStored.record.turnId,
+            // A press recorded before this request was made belongs to an earlier one with the same ID.
+            ...(completionStored.record.createdAtMs >= context.createdAt ? { requestCreatedAt: context.createdAt } : {}),
             approved: completionStored.record.decision === 'allow',
             decision: completionStored.record.decision === 'allow' ? 'approved' : 'denied',
             ...(completionStored.record.nativeChoice ? { nativeChoice: completionStored.record.nativeChoice } : {}),
@@ -3795,6 +3888,93 @@ export abstract class BasePermissionHandler {
         return authorization.actor;
     }
 
+    /** The one place a waiting question changes hands by a person's choice, called directly or from a kept change. */
+    private async changeQuestionHandover(
+        change: SessionUserActionHandoverRpcParamsV1,
+        { accountId: byAccountId, relationship }: SocketRpcSessionPermissionRespondAuthorizationContext['actor'],
+    ): Promise<'applied' | 'permission_request_not_found' | 'handover_recipient_ineligible' | 'handover_owner_required'
+        | 'question_handover_taken_back' | AgentQuestionAnswerRefusalV1> {
+        if (relationship !== 'owner') return 'handover_owner_required';
+        return await this.requestCoordinator.withResponseClaim(change.id, async () => {
+            const context = this.requestCoordinator.getResponseContext(change.id);
+            const held = context?.currentHandler;
+            if (!context || !held || context.createdAt !== change.requestCreatedAt || context.turnId !== change.turnId
+                || !isAgentStructuredQuestionRequest(context)) return 'permission_request_not_found';
+            const activeLocalId = readSessionQuestionHandoverV1(held)?.localId;
+            const retiredHandoverLocalId = held.kind === 'person' ? held.retiredHandoverLocalId : undefined;
+            let currentHandler: SessionQuestionHandlerV1;
+            if (change.disposition === 'take_back') {
+                if (activeLocalId !== change.handoverLocalId) {
+                    return retiredHandoverLocalId === change.handoverLocalId && !activeLocalId ? 'applied' : 'permission_request_not_found';
+                }
+                currentHandler = { kind: 'person', retiredHandoverLocalId: change.handoverLocalId };
+            } else {
+                const { to, message } = change.handover;
+                if (message.localId === retiredHandoverLocalId) return 'question_handover_taken_back';
+                currentHandler = { ...to, handover: { ...message, byAccountId },
+                    ...(to.kind === 'person' && retiredHandoverLocalId ? { retiredHandoverLocalId } : {}) };
+                // The giver can repeat the active giving after a lost reply.
+                if (isDeepStrictEqual(held, currentHandler)) return 'applied';
+                if (message.localId === activeLocalId || readSessionQuestionHandoverPredecessorV1(held) !== change.handoverLocalId) {
+                    return !activeLocalId && retiredHandoverLocalId ? 'question_handover_taken_back' : 'permission_request_not_found';
+                }
+            }
+            if (currentHandler.kind === 'session') {
+                const refusal = readAgentQuestionAnswerRefusalV1({
+                    kind: 'user_action', questionV1: context.questionV1, questionKind: context.questionKind,
+                    isSecret: asksForSecret(context),
+                });
+                if (refusal) return refusal;
+                const readSession = this.session.readQuestionSessionSnapshot?.bind(this.session);
+                if (!readSession || !await isQuestionHandoverSession({ sessionId: this.session.sessionId,
+                    holderSessionId: currentHandler.sessionId, accountId: byAccountId, readSession,
+                }).catch(() => false)) return 'handover_recipient_ineligible';
+            }
+            return await this.requestCoordinator.changeQuestionHandler({ requestId: change.id, expectedCreatedAt: context.createdAt,
+                expectedHandler: held, currentHandler,
+            }) ? 'applied' : 'permission_request_not_found';
+        });
+    }
+
+    private async applyPendingNativeAnswer(
+        answer: PendingNativeAnswerV1,
+        params: unknown,
+    ): Promise<PendingNativeAnswerOutcomeV1 | 'waiting'> {
+        const { sessionId, actor } = answer.authorization;
+        const isQuestionAnswer = answer.method === RPC_METHODS.SESSION_USER_ACTION_ANSWER;
+        const parsed = (isQuestionAnswer ? SessionUserActionAnswerRpcParamsV1Schema
+            : SessionPermissionRespondRpcParamsV1Schema).safeParse(params);
+        if (sessionId !== this.session.sessionId || !parsed.success
+            || !('turnId' in parsed.data) || !TurnIdSchema.safeParse(parsed.data.turnId).success) {
+            return 'permission_request_not_found';
+        }
+        if ('disposition' in parsed.data) {
+            const changed = await this.changeQuestionHandover(parsed.data, actor);
+            return changed === 'handover_recipient_ineligible' || changed === 'handover_owner_required' ? 'permission_response_invalid' : changed;
+        }
+        if (!isQuestionAnswer) {
+            // As for a direct answer: a Happier Action's own confirmation comes first.
+            const confirmation = await (this.session as AgentStateRequestStoreBindableSession)
+                .respondToSessionActionConfirmation?.(parsed.data, actor);
+            if (confirmation === 'resolved') return 'applied';
+            if (confirmation === 'invalid') return 'permission_response_invalid';
+        }
+        const give = () => this.handleIncomingPermissionResponse(parsed.data, {
+            expectedRequestKind: isQuestionAnswer ? 'user_action' : 'permission',
+            permissionDecisionActorV1: actor,
+            ...(isQuestionAnswer ? { answeredBy: { kind: 'person', accountId: actor.accountId } } : {}),
+            pendingNativeOnly: true,
+        });
+        let outcome = await give();
+        // The restarting Agent can close its old question while the first try is on its way to it.
+        if (outcome.status === 'not_found' && isQuestionAnswer && isQuestionClosedByRestart(
+            this.session.getAgentStateSnapshot?.()?.completedRequests?.[parsed.data.id])) outcome = await give();
+        if (outcome.status === 'resolved') return 'applied';
+        if (outcome.status === 'waiting') return 'waiting';
+        // The request still waits: the person learns why, as they do from a direct answer.
+        return outcome.status === 'invalid' ? outcome.cause ?? 'permission_response_invalid' : 'permission_request_not_found';
+    }
+
     private resolveIncomingPermissionResponse(
         response: PermissionResponse,
         context: PermissionRequestCoordinatorContext,
@@ -3803,6 +3983,7 @@ export abstract class BasePermissionHandler {
     ): PermissionResponse | typeof NATIVE_CHOICE_GRANT_UNAVAILABLE | typeof STOP_NOT_OFFERED | 'permission_exceeds_ceiling' | 'policy_denied_field' | null {
         let selected = response;
         let nativeScope: NativePermissionChoicesV1['choices'][number]['scope'] | undefined;
+        let nativeChoice: { id: string; source: string } | undefined;
         let grant: NativePermissionChoicesV1['choices'][number]['response'] | null | undefined;
         if (context.nativeChoices !== undefined) {
             const native = resolveNativePermissionChoice(context.nativeChoices, response.nativeChoice
@@ -3811,6 +3992,7 @@ export abstract class BasePermissionHandler {
                 && context.nativeChoices?.choices.every(choice => choice.decision !== 'abort') ? STOP_NOT_OFFERED : null;
             const { choice } = native;
             nativeScope = choice.scope;
+            if (context.nativeChoices) nativeChoice = { id: choice.id, source: context.nativeChoices.source };
             grant = this.requestCoordinator.readNativeChoiceGrant(context.requestId, native.answer.requirementId, choice);
             // An exact offered requirement identifies the native occurrence.
             // Bind choice-only answers to its owned turn; explicit turns still
@@ -3823,12 +4005,13 @@ export abstract class BasePermissionHandler {
                 nativeChoice: native.response.nativeChoice,
                 id: response.id,
                 ...(turnId !== undefined ? { turnId } : {}),
+                ...(response.requestCreatedAt !== undefined ? { requestCreatedAt: response.requestCreatedAt } : {}),
                 ...(response.answeringClientCategory !== undefined ? { answeringClientCategory: response.answeringClientCategory } : {}),
             };
         } else if (response.nativeChoice !== undefined || response.approved === undefined
             || !isPermissionResponseAuthorityValid({ response, context })) return null;
         if (!admitted) {
-            const authority = evaluatePermissionResponseAuthorityV1({ response: selected, nativeScope, relationship,
+            const authority = evaluatePermissionResponseAuthorityV1({ response: selected, nativeScope, nativeChoice, relationship,
                 admitMode: admitPermissionResponseMode });
             if (!authority.allowed) return authority.reason === 'owner_required' ? null : authority.reason;
         }
@@ -3842,14 +4025,88 @@ export abstract class BasePermissionHandler {
             expectedRequestKind?: 'permission' | 'user_action';
             permissionDecisionActorV1?: PresentUserDecisionActor;
             answeredBy?: SessionQuestionHandlerV1;
+            answeredByWorkflow?: SessionMessageProvenanceV2;
             admittedRemoteRecord?: PermissionMediationStoredRecord;
             isCurrent?: () => boolean;
+            pendingNativeOnly?: true;
+            /** The question's turn is over: its kept answer goes to the Session, as a direct one does. */
+            pendingNativeTurnEnded?: true;
         }>,
     ): Promise<PermissionResponseRoutingResult> {
         const admit = async (): Promise<PermissionResponseRoutingResult> => {
             const actor = options?.permissionDecisionActorV1;
-            const context = this.requestCoordinator.getResponseContext(response.id);
+            const recordedEarlier = Boolean(options?.pendingNativeOnly || options?.admittedRemoteRecord);
+            let context = this.requestCoordinator.getResponseContext(response.id);
+            // Establish which request the reply answers before interpreting its choices.
+            if (context && !this.matchesResponseOccurrence(response, context, recordedEarlier)) return { status: 'not_found' };
+            // An answer to an earlier giving never settles the question for whoever holds it now.
+            if (response.handoverLocalId !== undefined) {
+                if (context) {
+                    if (readSessionQuestionHandoverV1(context.currentHandler)?.localId !== response.handoverLocalId) return { status: 'not_found' };
+                } else if (!options?.pendingNativeOnly || options.expectedRequestKind !== 'user_action') {
+                    return { status: 'not_found' };
+                }
+            }
             const completed = !context ? this.session.getAgentStateSnapshot?.()?.completedRequests?.[response.id] : undefined;
+            if (options?.pendingNativeOnly) {
+                if (!context) {
+                    if (response.requestCreatedAt === undefined) return { status: 'not_found' };
+                    if (options.expectedRequestKind === 'user_action') {
+                        if (!completed || completed.turnId !== response.turnId || completed.createdAt !== response.requestCreatedAt
+                            || response.nativeChoice || !actor) return { status: 'not_found' };
+                        if (response.handoverLocalId !== undefined) {
+                            const holder = completed.currentHandler;
+                            if (holder?.kind !== 'person' || holder.accountId !== actor.accountId
+                                || holder.handover?.localId !== response.handoverLocalId) return { status: 'not_found' };
+                        }
+                        // A dismissal carries no words: once its question is finished, by an answer or without one, nothing is left to do.
+                        if (response.approved === false) return { status: 'resolved' };
+                        if (response.approved !== true) return { status: 'not_found' };
+                        const form = { toolName: completed.tool, toolInput: completed.arguments, questionV1: completed.questionV1 };
+                        if (isQuestionClosedByRestart(completed) && asksForSecret(form)) return { status: 'not_found' };
+                        const answered = normalizeStructuredQuestionPermissionAnswers({
+                            ...form,
+                            answers: response.answers ?? {},
+                            ...(response.answerDetails === undefined ? {} : { answerDetails: response.answerDetails }),
+                        });
+                        if (isQuestionClosedByRestart(completed)) {
+                            if (!answered) return { status: 'invalid', cause: QUESTION_ANSWER_MISMATCH };
+                            // No Agent waits for it any more, so the person's words go to the Session as a message.
+                            return await this.requestStore.completeRequest({
+                                requestId: response.id, questionClosedByRestart: { createdAt: completed.createdAt },
+                                status: 'approved', decision: 'approved', structuredAnswersV1: answered.answers,
+                                ...(answered.answerDetails === undefined ? {} : { answerDetails: answered.answerDetails }),
+                                ...(options.answeredBy ? { answeredBy: options.answeredBy } : {}),
+                                extraCompletedFields: { reason: undefined, ...this.sendAnswerToSession(completed) },
+                            }) ? { status: 'resolved' } : { status: 'not_found' };
+                        }
+                        return answered && completed.status === 'approved' && completed.answeredBy?.kind === 'person'
+                            && completed.answeredBy.accountId === actor.accountId && completed.structuredAnswersV1
+                            && deepEqual(answered.answers, completed.structuredAnswersV1)
+                            && deepEqual(answered.answerDetails, completed.answerDetails)
+                            ? { status: 'resolved' } : { status: 'not_found' };
+                    }
+                } else {
+                    const turnId = response.turnId;
+                    if (turnId === undefined || turnId !== context.turnId || context.source === HAPPIER_ACTION_REQUEST_SOURCE) {
+                        return { status: 'not_found' };
+                    }
+                    // Bind a legacy response to the occurrence this Session has admitted.
+                    response = { ...response, requestCreatedAt: context.createdAt };
+                    if (!this.isPendingNativeResponseContext(response, context)) {
+                        if (context.responseTarget !== undefined) return { status: 'not_found' };
+                        const turnEnded = await this.isSessionTurnKnownEnded(turnId);
+                        // Its Agent may have asked again, or withdrawn the request, during that read.
+                        context = this.requestCoordinator.getResponseContext(response.id);
+                        if (!context || !this.matchesResponseOccurrence(response, context, recordedEarlier)) return { status: 'not_found' };
+                        if (!this.isPendingNativeResponseContext(response, context)) {
+                            if (!turnEnded) return { status: 'waiting' };
+                            if (!isAgentStructuredQuestionRequest(context) || response.approved !== false && asksForSecret(context)) return { status: 'not_found' };
+                            options = { ...options, pendingNativeTurnEnded: true };
+                        }
+                    }
+                }
+            }
             const completedNativeChoices = NativePermissionChoicesV1Schema.safeParse(completed?.nativeChoices);
             const nativeContext = context ?? (completed?.nativeChoices !== undefined ? {
                 requestId: response.id, toolName: completed.tool, toolInput: completed.arguments,
@@ -3887,13 +4144,20 @@ export abstract class BasePermissionHandler {
                     scope: result.decision === 'approved_for_session' ? 'session' : 'request',
                 }
                 : null;
+            const routeSettledClaim = (settled: PermissionResponseClaimSettlement): PermissionResponseRoutingResult => {
+                if (settled.status === 'rejoined') return { status: 'resolved' };
+                if (options?.expectedRequestKind === 'permission' && settled.status === 'conflict' && settled.decision) {
+                    return { status: 'not_found', decision: settled.decision };
+                }
+                return { status: 'not_found' };
+            };
             if (!context && claim) {
                 const settled = this.requestCoordinator.readCompletedResponseClaim({
                     requestId: response.id,
+                    requestCreatedAt: response.requestCreatedAt,
                     claim,
                 });
-                if (settled.status === 'rejoined') return { status: 'resolved' };
-                if (settled.status === 'conflict') return { status: 'not_found' };
+                if (settled.status !== 'not_settled') return routeSettledClaim(settled);
             }
             const isPresentPermissionResponse = Boolean(
                 actor
@@ -3930,11 +4194,10 @@ export abstract class BasePermissionHandler {
             if (acquisition.status === 'not_pending') {
                 const settled = this.requestCoordinator.readCompletedResponseClaim({
                     requestId: response.id,
+                    requestCreatedAt: response.requestCreatedAt,
                     claim,
                 });
-                return settled.status === 'rejoined'
-                    ? { status: 'resolved' }
-                    : { status: 'not_found' };
+                return routeSettledClaim(settled);
             }
 
             let responseCompleted = false;
@@ -3955,14 +4218,56 @@ export abstract class BasePermissionHandler {
             : await this.requestCoordinator.withResponseClaim(response.id, admit);
     }
 
+    /** An answer recorded earlier may be meant for a request that this one replaced; a direct one is for what is shown now. */
+    private matchesResponseOccurrence(
+        response: PermissionResponse,
+        context: PermissionRequestCoordinatorContext,
+        recordedEarlier: boolean,
+    ): boolean {
+        return (response.turnId === undefined || response.turnId === context.turnId)
+            && (response.requestCreatedAt === undefined
+                ? !recordedEarlier || !this.requestStore.hasReplacedRequestOccurrence(response.id, context.turnId, context.createdAt)
+                : response.requestCreatedAt === context.createdAt);
+    }
+
+    /**
+     * Without an answer of the Home the turn may still run, so only its answer ends one. The Home refuses a late end
+     * of a turn that a later one followed, so only the latest turn counts as running.
+     */
+    private async isSessionTurnKnownEnded(turnId: string): Promise<boolean> {
+        const projection = await this.session.readSessionTurnsProjection?.().catch(() => null);
+        return projection != null && !(projection.latestTurnId === turnId
+            && projection.turns.some(turn => turn.turnId === turnId && turn.status === 'in_progress'));
+    }
+
+    private isPendingNativeResponseContext(
+        response: PermissionResponse,
+        context: PermissionRequestCoordinatorContext | null,
+        turnEnded = false,
+    ): boolean {
+        // A target takes the answer itself: a question of Happier's own is delivered whenever its Session can,
+        // any other target (a Run) must be here now. A request of the Agent itself needs its live waiter,
+        // except a question whose turn is over.
+        const target = context?.responseTarget;
+        return context !== null && context.turnId === response.turnId
+            && response.requestCreatedAt !== undefined && context.createdAt === response.requestCreatedAt
+            && context.source !== HAPPIER_ACTION_REQUEST_SOURCE
+            && (context.status === 'live' || (target
+                ? target.kind === 'session_question_answer' || this.requestStore.hasResponseTargetHandler(target.kind)
+                : turnEnded && isAgentStructuredQuestionRequest(context)));
+    }
+
     private async handleIncomingPermissionResponseUnclaimed(
         response: PermissionResponse,
         options?: Readonly<{
             expectedRequestKind?: 'permission' | 'user_action';
             permissionDecisionActorV1?: PresentUserDecisionActor;
             answeredBy?: SessionQuestionHandlerV1;
+            answeredByWorkflow?: SessionMessageProvenanceV2;
             admittedRemoteRecord?: PermissionMediationStoredRecord;
             isCurrent?: () => boolean;
+            pendingNativeOnly?: true;
+            pendingNativeTurnEnded?: true;
             directResponse?: PermissionRequestCoordinatorCompletedRequest['directResponse'];
         }>,
     ): Promise<PermissionResponseRoutingResult> {
@@ -3980,26 +4285,28 @@ export abstract class BasePermissionHandler {
                     status: 'live' as const,
                 }
                 : null);
-        if (!context) {
+        if (!context || (options?.pendingNativeOnly
+            && !this.isPendingNativeResponseContext(response, context, options.pendingNativeTurnEnded))) {
             logger.debug(
                 `${this.getLogPrefix()} Permission response received without pending request and without agentState request; ignored`,
             );
             return { status: 'not_found' };
         }
+        if (!this.matchesResponseOccurrence(response, context, Boolean(options?.pendingNativeOnly || options?.admittedRemoteRecord))) {
+            return { status: 'not_found' };
+        }
         const responseTurnId = response.turnId;
-        if (responseTurnId !== undefined && responseTurnId !== context.turnId) {
-            return { status: 'not_found' };
-        }
         const expectedQuestionOccurrence = isAgentStructuredQuestionRequest(context) ? context : undefined;
-        if (response.requestCreatedAt !== undefined && response.requestCreatedAt !== expectedQuestionOccurrence?.createdAt) {
-            return { status: 'not_found' };
-        }
         const isCurrent = responseTurnId !== undefined || response.nativeChoice !== undefined
             ? () => {
                 if (options?.isCurrent && !options.isCurrent()) return false;
+                if (options?.pendingNativeOnly
+                    && !this.isPendingNativeResponseContext(response, this.requestCoordinator.getResponseContext(response.id),
+                        options.pendingNativeTurnEnded)) return false;
                 // The terminal writer checks currentness before removing the request.
                 const current = this.requestStore.readOutstandingRequest(response.id);
                 return (responseTurnId === undefined || current?.turnId === responseTurnId)
+                    && (response.requestCreatedAt === undefined || current?.createdAt === response.requestCreatedAt)
                     && (response.nativeChoice === undefined || current?.nativeChoices?.requirementId === response.nativeChoice.requirementId);
             }
             : options?.isCurrent;
@@ -4017,23 +4324,28 @@ export abstract class BasePermissionHandler {
             return { status: 'invalid' };
         }
 
+        let questionCompletion: NonNullable<ReturnType<typeof normalizeStructuredQuestionPermissionAnswers>>['completion'] | undefined;
         if (response.approved && isAgentStructuredQuestionRequest(context)) {
             const answered = normalizeStructuredQuestionPermissionAnswers({
                 toolName: context.toolName, toolInput: context.toolInput, questionV1: context.questionV1, answers: response.answers ?? {},
                 ...(response.answerDetails === undefined ? {} : { answerDetails: response.answerDetails }),
             });
             if (!answered) return { status: 'invalid', cause: QUESTION_ANSWER_MISMATCH };
-            response = { ...response, ...answered };
+            const { completion, ...liveAnswer } = answered;
+            questionCompletion = completion;
+            response = { ...response, ...liveAnswer, answerDetails: liveAnswer.answerDetails };
         }
 
         const completed = await this.handlePermissionResponseWithContext({
             response,
             context,
             legacyPending,
+            questionCompletion,
             ...(options?.permissionDecisionActorV1 ? {
                 permissionDecisionActorV1: options.permissionDecisionActorV1,
             } : {}),
             ...(options?.answeredBy ? { answeredBy: options.answeredBy } : {}),
+            ...(options?.answeredByWorkflow ? { answeredByWorkflow: options.answeredByWorkflow } : {}),
             ...(options?.admittedRemoteRecord ? { remoteMediationSettlementId: options.admittedRemoteRecord.record.settlementId } : {}),
             ...(isCurrent ? { isCurrent } : {}),
             ...(options?.directResponse ? { directResponse: options.directResponse } : {}),
@@ -4042,12 +4354,24 @@ export abstract class BasePermissionHandler {
         return completed ? { status: 'resolved' } : { status: 'not_found' };
     }
 
+    /** What sends a question's answer to its Session as a message, once no Agent waits for it. */
+    private sendAnswerToSession(question: Readonly<{ questionV1?: unknown; turnId?: string; actionRequestAttributionV1?: unknown }>) {
+        return {
+            questionV1: question.questionV1 ?? { mode: 'wait', lasting: false, type: 'decision' },
+            responseTarget: { kind: 'session_question_answer', sessionId: this.session.sessionId,
+                ...(question.turnId ? { sourceTurnId: question.turnId } : {}),
+                ...(question.actionRequestAttributionV1 ? { actionRequestAttributionV1: question.actionRequestAttributionV1 } : {}) },
+        };
+    }
+
     private async handlePermissionResponseWithContext(params: Readonly<{
         response: PermissionResponse;
         context: PermissionRequestCoordinatorContext;
         legacyPending: PendingRequest | undefined;
+        questionCompletion?: NonNullable<ReturnType<typeof normalizeStructuredQuestionPermissionAnswers>>['completion'];
         permissionDecisionActorV1?: import('@happier-dev/protocol/sessions/permissions/v1').SessionPermissionDecisionActorV1;
         answeredBy?: SessionQuestionHandlerV1;
+        answeredByWorkflow?: SessionMessageProvenanceV2;
         remoteMediationSettlementId?: string;
         isCurrent?: () => boolean;
     }> & Pick<PermissionRequestCoordinatorCompletedRequest, 'expectedQuestionOccurrence' | 'directResponse'>): Promise<boolean> {
@@ -4055,8 +4379,10 @@ export abstract class BasePermissionHandler {
             response,
             context,
             legacyPending,
+            questionCompletion,
             permissionDecisionActorV1,
             answeredBy,
+            answeredByWorkflow,
             remoteMediationSettlementId,
             isCurrent,
             expectedQuestionOccurrence,
@@ -4087,6 +4413,9 @@ export abstract class BasePermissionHandler {
             this.buildPermissionResult(effectiveResponse, context),
             currentDecisionBlocksApproval ? undefined : permissionDecisionActorV1,
         );
+        if (currentDecisionBlocksApproval && currentDecision.storedRefusalReason) {
+            result.storedRefusalReason = currentDecision.storedRefusalReason;
+        }
         if (!this.applyPermissionResponseAnswers(effectiveResponse, result)) {
             throw new Error('Invalid structured question answers');
         }
@@ -4101,21 +4430,47 @@ export abstract class BasePermissionHandler {
             currentDecisionBlocksApproval ? undefined : permissionDecisionActorV1,
             remoteMediationSettlementId,
         );
+        // The selected Mode revision is shared by the App and daemon.
+        let nativeSessionGrantModeVersion: number | null | undefined;
+        if (effectiveResponse.approved && effectiveResponse.nativeChoice
+            && effectiveResponse.mode === undefined && (responseAllowedTools?.length ?? 0) > 1) {
+            const metadata = this.session.getMetadataSnapshot?.();
+            nativeSessionGrantModeVersion = (metadata && readAcpSessionModeIntentFromMetadata(metadata)?.updatedAt) ?? null;
+        }
+        const markedAnswer = effectiveResponse.approved && questionCompletion?.secretAnsweredQuestionIds !== undefined;
+        const liveRunTarget = context.responseTarget?.kind === 'execution_run_host_bridge';
         const orphanedQuestionAnswer = effectiveResponse.approved && isAgentStructuredQuestionRequest(context)
             && context.status !== 'live' && !context.responseTarget;
+        if (markedAnswer && context.status !== 'live' && !liveRunTarget) {
+            await this.completePendingPermissionRequest(effectiveResponse.id, context, { decision: 'abort' }, {
+                status: 'canceled',
+                decision: 'abort',
+                extraCompletedFields: { responseTarget: undefined },
+                ...(isCurrent ? { isCurrent } : {}),
+                ...(expectedQuestionOccurrence ? { expectedQuestionOccurrence } : {}),
+                ...(directResponse ? { directResponse } : {}),
+            });
+            return false;
+        }
         const askedFor = orphanedQuestionAnswer
             ? this.session.getAgentStateSnapshot?.()?.requests?.[context.requestId]?.actionRequestAttributionV1 : undefined;
         const completedRequest = {
             ...responseCompletion,
-            ...(result.answers ? { structuredAnswersV1: result.answers } : {}),
-            ...(result.answerDetails === undefined ? {} : { answerDetails: result.answerDetails }),
+            ...(effectiveResponse.approved && questionCompletion ? questionCompletion : {
+                ...(result.answers ? { structuredAnswersV1: result.answers } : {}),
+                ...(result.answerDetails === undefined ? {} : { answerDetails: result.answerDetails }),
+            }),
+            ...(markedAnswer && liveRunTarget && result.answers ? {
+                liveQuestionAnswer: { answers: result.answers,
+                    ...(result.answerDetails === undefined ? {} : { answerDetails: result.answerDetails }) },
+            } : {}),
             ...(answeredBy ? { answeredBy } : {}),
-            ...(orphanedQuestionAnswer ? { extraCompletedFields: {
+            ...(orphanedQuestionAnswer || nativeSessionGrantModeVersion !== undefined || answeredByWorkflow ? { extraCompletedFields: {
                 ...responseCompletion.extraCompletedFields,
-                questionV1: context.questionV1 ?? { mode: 'wait', lasting: false, type: 'decision' },
-                responseTarget: { kind: 'session_question_answer', sessionId: this.session.sessionId,
-                    ...(context.turnId ? { sourceTurnId: context.turnId } : {}),
-                    ...(askedFor ? { actionRequestAttributionV1: askedFor } : {}) },
+                ...(effectiveResponse.approved && answeredByWorkflow ? { answeredByWorkflow } : {}),
+                ...(nativeSessionGrantModeVersion !== undefined ? { nativeSessionGrantModeVersion } : {}),
+                ...(orphanedQuestionAnswer ? { questionKind: context.questionKind,
+                    ...this.sendAnswerToSession({ ...context, ...(askedFor ? { actionRequestAttributionV1: askedFor } : {}) }) } : {}),
             } } : {}),
             ...(isCurrent ? { isCurrent } : {}),
             ...(expectedQuestionOccurrence ? { expectedQuestionOccurrence } : {}),
@@ -4146,6 +4501,7 @@ export abstract class BasePermissionHandler {
             requestSource,
             ...(context.owner ? { owner: context.owner } : {}),
             answeredFromChat: remoteMediationSettlementId !== undefined,
+            ...(nativeSessionGrantModeVersion !== undefined ? { nativeSessionGrantModeVersion } : {}),
             debugMessage:
                 context.correlation === 'agent_state'
                     ? 'Permission response received without pending request; finalized agentState best-effort'
@@ -4199,7 +4555,7 @@ export abstract class BasePermissionHandler {
     }
 
     private readPermissionToolCallLink(context: AcpPermissionCallContext | undefined) {
-        if (!context?.toolCallId) return {};
+        if (!context?.toolCallId) return context?.sidechainId ? { sidechainId: context.sidechainId } : {};
         const { toolCallId, sidechainId } = context;
         const turnId = resolvePermissionRequestTurnId(context);
         return {
@@ -4270,6 +4626,7 @@ export abstract class BasePermissionHandler {
             while (true) {
 
                 let candidateIsCurrent = true;
+                const reason = candidate.storedRefusalReason ?? candidate.rationale;
                 const recorded = await this.recordAutoDecision(
                     params.toolCallId,
                     params.toolName,
@@ -4279,7 +4636,7 @@ export abstract class BasePermissionHandler {
                         ...(params.options?.owner ? { owner: params.options.owner } : {}),
                         ...(params.options?.source ? { source: params.options.source } : {}),
                         causalPermissionContext: params.options?.causalPermissionContext,
-                        ...(candidate.rationale !== undefined ? { reason: candidate.rationale } : {}),
+                        ...(reason !== undefined ? { reason } : {}),
                         isCurrent: () => {
                             const current = params.resolve();
                             candidateIsCurrent = current !== null && isDeepStrictEqual(current, candidate);
@@ -4301,9 +4658,7 @@ export abstract class BasePermissionHandler {
     }
 
     protected readSessionToolConfinement(toolName: string, input: unknown): 'listed' | 'denied' | undefined {
-        const metadata = this.session.getMetadataSnapshot?.();
-        if (metadata?.unlistedTools !== 'deny') return undefined;
-        return isToolAllowedForSession(metadata.allowedTools ?? [], toolName, input) ? 'listed' : 'denied';
+        return readSessionToolConfinement(this.session.getMetadataSnapshot?.(), toolName, input);
     }
 
     protected isAllowedBySessionToolPolicy(toolName: string, input: unknown): boolean {
@@ -4316,14 +4671,42 @@ export abstract class BasePermissionHandler {
         owner: PermissionRequestOwner | null | undefined,
         _context?: AcpPermissionCallContext,
     ): boolean {
-        const normalizedOwner = normalizePermissionRequestOwner(owner);
-        const allowedIdentifiers = normalizedOwner
-            ? this.getAllowedToolIdentifiersForOwner(normalizedOwner)
-            : this.allowedToolIdentifiers;
-        return isToolAllowedForSession(allowedIdentifiers, toolName, input);
+        return isToolAllowedForSession(this.getAllowedToolIdentifiersForOwner(owner), toolName, input);
     }
 
-    protected getAllowedToolIdentifiersForOwner(owner: unknown): Set<string> {
+    private recordSessionToolApprovals(
+        owner: unknown,
+        modeVersion: number | null | undefined,
+        restoreModeVersion?: number | null,
+    ): { add(identifier: string): void } {
+        const approvals = this.getSessionToolApprovals(owner);
+        return { add(identifier) {
+            const previous = approvals.get(identifier);
+            // An unscoped approval wins. On replay keep the group for the restored Mode regardless of row order.
+            if (approvals.has(identifier) && previous === undefined) return;
+            if (modeVersion !== undefined && restoreModeVersion !== undefined && previous === restoreModeVersion) return;
+            approvals.set(identifier, modeVersion);
+        } };
+    }
+
+    protected getAllowedToolIdentifiersForOwner(owner: unknown, askFirstModeVersion?: number) {
+        const approvals = this.getSessionToolApprovals(owner);
+        const has = (identifier: string) => {
+            const approvedModeVersion = approvals.get(identifier);
+            if (approvedModeVersion === undefined) return approvals.has(identifier);
+            return askFirstModeVersion === undefined || approvedModeVersion === askFirstModeVersion;
+        };
+        return {
+            has,
+            *[Symbol.iterator]() {
+                for (const identifier of approvals.keys()) {
+                    if (has(identifier)) yield identifier;
+                }
+            },
+        };
+    }
+
+    private getSessionToolApprovals(owner: unknown): typeof this.allowedToolIdentifiers {
         const normalizedOwner = normalizePermissionRequestOwner(owner);
         // A chat's request with no owner of its own carries its mediator's name. A person's answer to it in the App is
         // this Session's answer; what people in the chat answer is kept as remote grants, never here.
@@ -4333,7 +4716,7 @@ export abstract class BasePermissionHandler {
         const key = permissionRequestOwnerAllowlistKey(normalizedOwner);
         let allowedIdentifiers = this.allowedToolIdentifiersByOwner.get(key);
         if (!allowedIdentifiers) {
-            allowedIdentifiers = new Set<string>();
+            allowedIdentifiers = new Map();
             this.allowedToolIdentifiersByOwner.set(key, allowedIdentifiers);
         }
         return allowedIdentifiers;
@@ -4391,7 +4774,8 @@ export abstract class BasePermissionHandler {
             && context !== null && isAgentStructuredQuestionRequest(context);
         const nativeApproval = context !== null
             && (context.source === NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE
-                || context.source === NATIVE_TOOL_APPROVAL_REQUEST_SOURCE)
+                || context.source === NATIVE_TOOL_APPROVAL_REQUEST_SOURCE
+                || context.nativeChoices !== undefined)
             && resolveAgentRequestKind(context.toolName, context.kind, context.questionV1) === 'permission';
         if (!pending || !context || !outstanding
             || (!occurrenceQuestion && !nativeApproval)
@@ -4402,16 +4786,24 @@ export abstract class BasePermissionHandler {
             )) return false;
         const answers = params.answers === undefined ? undefined : StructuredQuestionAnswersV1Schema.parse(params.answers);
         const answerDetails = params.answerDetails;
-        const result: PermissionResult = { decision: params.decision, ...(answers ? { answers } : {}),
-            ...(answerDetails === undefined ? {} : { answerDetails }) };
+        const normalized = occurrenceQuestion && answers ? normalizeStructuredQuestionPermissionAnswers({
+            toolName: context.toolName, toolInput: context.toolInput, questionV1: context.questionV1, answers, answerDetails,
+        }) : null;
+        if (occurrenceQuestion && answers && !normalized) return false;
+        const result: PermissionResult = { decision: params.decision, ...(answers ? { answers: normalized?.answers ?? answers } : {}),
+            ...((normalized ? normalized.answerDetails : answerDetails) === undefined ? {} : {
+                answerDetails: normalized ? normalized.answerDetails : answerDetails,
+            }) };
         return await this.requestCoordinator.completeObservedResponse({ context, completion: {
             result,
             completedRequest: {
                 status: params.decision === 'abort' ? 'canceled' : params.decision,
                 decision: params.decision,
                 answeredBy: { kind: 'person' },
-                ...(answers ? { structuredAnswersV1: answers } : {}),
-                ...(answerDetails === undefined ? {} : { answerDetails }),
+                ...(normalized?.completion ?? {
+                    ...(answers ? { structuredAnswersV1: answers } : {}),
+                    ...(answerDetails === undefined ? {} : { answerDetails }),
+                }),
             },
         } });
     }
@@ -4486,10 +4878,7 @@ export abstract class BasePermissionHandler {
                 toolName,
                 toolInput: input,
                 ...(options?.nativeChoices ? { nativeChoices: options.nativeChoices,
-                    nativeChoiceAvailability: options.nativeChoices.choices.map(choice => ({ choiceId: choice.id,
-                        ...evaluatePermissionResponseAuthorityV1({ response: choice.response, nativeScope: choice.scope,
-                            relationship: 'owner', admitMode: admitPermissionResponseMode }),
-                    })),
+                    nativeChoiceAvailability: projectNativePermissionChoiceAvailability(options.nativeChoices, 'owner'),
                 } : {}),
                 createdAt: Date.now(),
                 ...(options?.mcpTool ? { mcpTool: options.mcpTool } : {}),
@@ -4500,12 +4889,13 @@ export abstract class BasePermissionHandler {
                 ...(options?.causalPermissionContext?.lifetime ? { lifetime: options.causalPermissionContext.lifetime } : {}),
                 ...(source ? { source } : {}),
                 ...(options?.nativeChoices ? { kind: 'permission' as const } : {}),
-                ...(questionV1 ? { questionV1, currentHandler, kind: 'user_action',
+                ...(questionV1 ? { questionV1, questionKind: existingQuestion?.questionKind, currentHandler, kind: 'user_action',
                     ...(options?.causalPermissionContext?.actionRequestAttributionV1
                         ? { actionRequestAttributionV1: options.causalPermissionContext.actionRequestAttributionV1 } : {}) } : {}),
                 ...(owner ? { owner } : {}),
             }, { signal: options?.signal });
 
+            if (existingQuestion?.status === 'agent_state_only') this.session.notifyPendingNativeAnswerRequestReady?.();
             if (ownsPendingRecord && !options?.nativeChoices) void this.respondAsApprovalReviewer(toolCallId);
 
             return pending.finally(() => {
@@ -4525,7 +4915,8 @@ export abstract class BasePermissionHandler {
             ...(options?.signal ? { signal: options.signal } : {}),
         }, async (assertCurrent) => {
             const handler = await resolveInitialQuestionHandler({ sessionId: this.session.sessionId,
-                lasting: questionV1!.lasting, type: questionV1!.type,
+                questionV1,
+                isSecret: asksForSecret({ toolName, toolInput: input, questionV1 }),
                 readSession: (sessionId) => this.session.readQuestionSessionSnapshot(sessionId) });
             assertCurrent();
             // Transfer the same preparation identity to the live coordinator
@@ -4612,6 +5003,7 @@ export abstract class BasePermissionHandler {
                         ? 'denied'
                         : 'approved',
                     decision: currentResult.decision,
+                    ...(currentResult.storedRefusalReason ? { reason: currentResult.storedRefusalReason } : {}),
                     isCurrent: () => !this.requestStore.hasPermissionResponseClaim(requestId),
                 };
             await this.completePendingPermissionRequest(

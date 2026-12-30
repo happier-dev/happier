@@ -48,7 +48,7 @@ describe('owned historical health evidence with current read admission', () => {
         const notice = { kind: 'host', artifactId: 'notice', source: state === 'foreignSource'
             ? { ...source, subject: { ...service, composeService: 'foreign', serviceId: 'environment/foreign' } } : source } as const;
         const content = { v: 1, source, page, type: 'blocked', healthPhase: 'open', resolved: false,
-            body: 'Untrusted service evidence: do not retarget this subject.' };
+            body: 'The check failed. Answers 500, expected 200. Checked from outside.' };
         const calls: Array<{ id: string; input: JsonValue }> = [];
         const host = {
             context: async () => ({ accountScope: { serverId: 'server-a', accountId: 'account-a' } }),
@@ -87,6 +87,7 @@ describe('owned historical health evidence with current read admission', () => {
                 recordedAt: 1, artifactRevision: { headerVersion: 1, bodyVersion: 1 },
             });
             expect(result?.kind === 'ready' && result.evidence.text).not.toContain(content.body);
+            expect(result?.noticeWords?.text).toContain('Answers 500, expected 200.');
             expect(calls.filter(call => call.id === 'artifact.get')).toEqual([{ id: 'artifact.get', input: { artifactId: 'notice' } }]);
             expect(calls.some(call => call.id === 'deployments.receipts.get')).toBe(false);
             expect(calls.some(call => call.id === 'deployments.environments.get')).toBe(false);

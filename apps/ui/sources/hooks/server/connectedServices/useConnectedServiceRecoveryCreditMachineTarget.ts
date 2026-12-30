@@ -15,12 +15,16 @@ import {
 import {
     readSessionConnectedServiceBindings,
 } from '@/sync/domains/connectedServices/readSessionConnectedServiceBindings';
+import { readConnectedBindingAccountId } from '@/sync/domains/connectedServices/resolveSessionUsageAccount';
 import { resolveQualifiedConnectedAccountServiceKey } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { useActiveServerAccountScope, useActiveMachineFacts } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useActiveMachineFacts, useMachineListForServer } from '@/sync/domains/state/storage';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import type { StorageState } from '@/sync/store/types';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { loadAccountProfile } from '@/sync/domains/state/accountProfilePersistence';
+import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { resolveMachineControlTargetForSessionFromState } from '@/sync/ops/sessionMachineTarget';
 import type { Machine, Session } from '@/sync/domains/state/storageTypes';
@@ -36,6 +40,11 @@ const RECOVERY_TARGET_STORAGE_SCOPE = {
     isDataReady: true,
     sessions: true,
     profile: ['connectedServicesV2'] as const,
+} as const;
+const SCOPED_RECOVERY_TARGET_STORAGE_SCOPE = {
+    ...RECOVERY_TARGET_STORAGE_SCOPE,
+    profileScope: true,
+    sessionLocalStateScope: true,
 } as const;
 const EMPTY_STORAGE_SCOPE = Object.freeze({});
 
@@ -58,8 +67,8 @@ function buildActiveProfileGroupMatcher(params: Readonly<{
     let activeGroupIds: Set<string> | null | undefined;
     return (binding) => {
         if (!binding || binding.source !== 'connected') return false;
-        if (binding.selection !== 'group') return binding.profileId === profileId;
-        if (binding.profileId === profileId) return true;
+        const accountId = readConnectedBindingAccountId(binding);
+        if (accountId !== null || binding.selection !== 'group') return accountId === profileId;
 
         // The V2 account lookup still speaks scalar service ids; the conversion
         // stays local and typed after the canonical qualified binding resolution.
@@ -85,6 +94,7 @@ function resolveConnectedServiceRecoveryCreditMachineTargetInternal(params: Read
     serviceId: string;
     profileId: string;
     sessions: ReadonlyArray<Session> | Readonly<Record<string, Session>> | null;
+    selectSession?: (id: string) => Session | null;
     machineById: Readonly<Record<string, Machine>>;
     connectedServicesV2: ReadonlyArray<AccountProfileConnectedService>;
 }>): ConnectedServiceRecoveryCreditMachineTarget | null {
@@ -141,7 +151,7 @@ function resolveConnectedServiceRecoveryCreditMachineTargetInternal(params: Read
         const sessionsById = sessions as Readonly<Record<string, Session>>;
         for (const sessionId in sessionsById) {
             if (!Object.prototype.hasOwnProperty.call(sessionsById, sessionId)) continue;
-            const target = inspectSession(sessionsById[sessionId]);
+            const target = inspectSession(params.selectSession ? params.selectSession(sessionId) ?? undefined : sessionsById[sessionId]);
             if (target) return target;
         }
     }
@@ -171,28 +181,40 @@ export function useConnectedServiceRecoveryCreditMachineTarget(params: Readonly<
     serviceId: string;
     profileId: string;
     enabled?: boolean;
+    /** A widget's admitted Home and Account. An unavailable binding has no target. */
+    accountScope?: ServerAccountScope | null;
 }>): ConnectedServiceRecoveryCreditMachineTarget | null {
-    const { enabled = true, serviceId, profileId } = params;
-    const machines = useActiveMachineFacts(enabled);
-    const activeServer = useActiveServerSnapshot();
+    const { enabled = true, serviceId, profileId, accountScope: openedScope } = params;
+    const activeServerId = useActiveServerSnapshot().serverId;
     const activeScope = useActiveServerAccountScope();
-    const accountScope = selectActiveServerAccountScopeForServer(activeScope, activeServer.serverId);
+    const scoped = openedScope !== undefined;
+    const accountScope = scoped ? openedScope : selectActiveServerAccountScopeForServer(activeScope, activeServerId);
+    const background = !!openedScope && !areServerProfileIdentifiersEquivalent(openedScope.serverId, activeServerId);
+    const activeMachines = useActiveMachineFacts(enabled && !background && (!scoped || !!accountScope));
+    const scopedMachines = useMachineListForServer(openedScope?.serverId ?? '', enabled && background);
+    const machines = background ? scopedMachines : activeMachines;
     const reachabilityRevision = useMachineReachabilityRevision(enabled && accountScope != null, accountScope ?? undefined);
-    const machineById = React.useMemo(() => buildRecordById(machines), [machines]);
+    const machineById = React.useMemo(() => buildRecordById(machines ?? []), [machines]);
+    const backgroundServices = React.useMemo(() =>
+        enabled && background && openedScope ? loadAccountProfile(openedScope).connectedServicesV2 : undefined,
+    [background, enabled, openedScope]);
 
     // Keep the selected pair stable across unrelated Session updates.
     const selectTarget = React.useCallback((state: StorageState): ConnectedServiceRecoveryCreditMachineTarget | null => {
         void reachabilityRevision;
-        if (!enabled || !state.isDataReady) return null;
+        if (!enabled || (scoped && !accountScope) || (!background && !state.isDataReady)) return null;
+        const services = !scoped || areServerAccountScopesEqual(state.profileScope, accountScope)
+            ? state.profile.connectedServicesV2 : backgroundServices;
         return resolveConnectedServiceRecoveryCreditMachineTargetInternal({
             accountScope,
             serviceId,
             profileId,
             sessions: state.sessions,
+            selectSession: openedScope ? id => selectHomeQualifiedSession(state, id, openedScope.serverId, activeServerId) : undefined,
             machineById,
-            connectedServicesV2: state.profile.connectedServicesV2 ?? EMPTY_CONNECTED_SERVICES_V2,
+            connectedServicesV2: services ?? EMPTY_CONNECTED_SERVICES_V2,
         });
-    }, [accountScope, enabled, machineById, profileId, reachabilityRevision, serviceId]);
+    }, [accountScope, activeServerId, background, backgroundServices, enabled, machineById, openedScope, profileId, reachabilityRevision, scoped, serviceId]);
 
-    return useStorage(selectTarget, enabled ? RECOVERY_TARGET_STORAGE_SCOPE : EMPTY_STORAGE_SCOPE, shallow);
+    return useStorage(selectTarget, enabled ? (scoped ? SCOPED_RECOVERY_TARGET_STORAGE_SCOPE : RECOVERY_TARGET_STORAGE_SCOPE) : EMPTY_STORAGE_SCOPE, shallow);
 }

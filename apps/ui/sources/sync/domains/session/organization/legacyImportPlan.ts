@@ -231,6 +231,10 @@ function readLegacyTags(params: {
         const name = tag.archivedAt == null ? readSessionOrganizationTagLabel(tag) : null;
         if (name && !tagIdsByName.has(name)) tagIdsByName.set(name, tag.tagId);
     }
+    // A tag 0.2 brought itself still has its first name as its key, whatever it is called now.
+    for (const tag of params.existingTags) {
+        if (tag.archivedAt == null && !tagIdsByName.has(tag.tagKey)) tagIdsByName.set(tag.tagKey, tag.tagId);
+    }
 
     for (const [rawSessionKey, rawTags] of Object.entries(readLegacyRecord(params.value))) {
         const sessionId = stripServerSessionKey(params.serverId, rawSessionKey);

@@ -26,6 +26,13 @@ export function emailDeliveryMessageId(deliveryKey: string, mailbox: string): st
   return `<${createHash('sha256').update(deliveryKey).digest('hex')}@${domain}>`;
 }
 
+/** Whether a mail has the identity this mailbox gives to the mails it sends. */
+export function isEmailDeliveryMessageId(messageId: string | null, mailbox: string): boolean {
+  const address = mailboxAddress(mailbox);
+  return messageId !== null && /^<[0-9a-f]{64}@/.test(messageId)
+    && messageId.slice(messageId.indexOf('@')) === `${address.slice(address.lastIndexOf('@'))}>`;
+}
+
 export async function composeEmail(input: {
   mailbox: string;
   recipients: readonly string[];
@@ -52,8 +59,9 @@ export async function composeEmail(input: {
   let text = input.content.text;
   let html = input.content.html;
   if (html === undefined) {
-    const { marked } = await import('marked');
-    html = await marked.parse(input.content.text);
+    const { Marked } = await import('marked');
+    // A mail client drops unknown tags and comments, so a person would approve a command without seeing all of it.
+    html = await new Marked({ renderer: { html: ({ text: raw }) => escapeHtml(raw) } }).parse(input.content.text);
   }
   if (input.reply) {
     const quotedText = input.reply.text.split(/\r\n|\n|\r/).map((line) => `> ${line}`).join('\n');

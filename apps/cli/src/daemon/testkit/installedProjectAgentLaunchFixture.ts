@@ -34,6 +34,7 @@ import { readBundledPluginAvailabilityHttpFixture } from '@/plugins/testkit/bund
 /** Installed Project/Account/Trust and native IO composition for cold launch seam tests. */
 export async function createInstalledProjectAgentLaunchFixture(options: Readonly<{
   accountActionCredentials?: StoredCredentials;
+  installedCredentials?: StoredCredentials;
   /** The computer is signed in as `accountActionCredentials` itself, not only acting for that Account. */
   ownAccountMachine?: boolean;
   requesterCredentials?: StoredCredentials;
@@ -44,6 +45,7 @@ export async function createInstalledProjectAgentLaunchFixture(options: Readonly
   prepareProject?: boolean;
   preserveLaunchEnvironment?: boolean;
   nativeEnvironment?: Readonly<Record<string, string>>;
+  beforeEnvironmentProduction?: () => Promise<void>;
   machineAccess?: NonNullable<Parameters<typeof createProjectSessionRuntimeFixture>[0]>['machineAccess'];
   agentIsolationEnabled?: boolean;
   agentIsolation?: import('@/daemon/agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
@@ -185,6 +187,7 @@ export async function createInstalledProjectAgentLaunchFixture(options: Readonly
     resolveTool,
     async run(request) {
       nativeEffects++;
+      await options.beforeEnvironmentProduction?.();
       // `mise exec -- env -0` exports the complete child environment. Some
       // fixtures deliberately exercise native unsets; composed launches retain
       // their prepared auth and native-home inputs while activating the Project.
@@ -200,31 +203,36 @@ export async function createInstalledProjectAgentLaunchFixture(options: Readonly
   };
   const admission = createProjectWorkerAdmission({ machineId: 'machine', admissionDrain: createDaemonAdmissionDrain(),
     readPolicy: async () => ({ status: 'ready', policy: { accepting: true, runAtMost: 1 }, source: 'default', metadataVersion: 1 }) });
-  const finite = createInstalledProjectFiniteRuntime({ api: await ApiClient.create(accountActionCredentials ?? f.bootstrap.credentials),
-    credentials: accountActionCredentials ?? { token: 'custodian-token', encryption: null },
-    externalActionAccountId: accountActionCredentials ? readAccountIdFromToken(accountActionCredentials.token) ?? 'requester' : 'custodian',
+  const installed = options.installedCredentials ?? accountActionCredentials;
+  const finite = createInstalledProjectFiniteRuntime({ api: await ApiClient.create(installed ?? f.bootstrap.credentials),
+    credentials: installed ?? { token: 'custodian-token', encryption: null },
+    externalActionAccountId: installed ? readAccountIdFromToken(installed.token) ?? 'requester' : 'custodian',
     finiteServerId: serverId, finiteServerHttpBaseUrl: serverUrl, registeredMachineId: 'machine',
     admission,
     nativeIo: { commandIo: { resolveTool }, environmentIo },
     successHomeDir: join(f.directory, 'success'), isCurrent: async () => true,
     prepareBetween: async () => { throw new Error('No worker routing expected'); },
     resolveCurrentMachineExecutionOriginContext: options.resolveCurrentMachineExecutionOriginContext ?? (async () => null) });
-  const machine = new ApiMachineClient(accountActionCredentials?.token ?? 'custodian-token', { id: 'machine', encryptionMode: 'plain',
-    dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
-    metadata: options.agentIsolationEnabled === undefined ? null : { host: 'host', platform: 'linux', homeDir: '/home/user',
-      happyCliVersion: 'test', happyHomeDir: '/home/user/.happier', agentIsolation: { enabled: options.agentIsolationEnabled } },
-    metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
-    undefined, { createProjectFiniteRuntime: finite, agentIsolation: options.agentIsolation,
-      ...(options.ownAccountMachine ? { installedCredentials: accountActionCredentials } : {}),
-      resolveCurrentServerIdentityId: () => homeServerIdentityId,
-      withSessionAccountContext: options.withSessionAccountContext });
   const actionsSettingsProvider = options.accountActionCredentials
     ? createActionSettingsProvider({ allowEnvironmentOverride: false,
       scopeKey: accountActionSettings?.scopeKey,
       getAccountSettings: () => accountActionSettings?.settings ?? null }) : undefined;
-  machine.setRPCHandlers({ spawnSession: async () => { throw new Error('No replacement Session expected'); },
-    stopSession: async () => true, requestShutdown() {} }, actionsSettingsProvider ? { actionsSettingsProvider } : undefined);
-  onTestFinished(() => machine.shutdown());
+  const createMachine = () => {
+    const machine = new ApiMachineClient(installed?.token ?? 'custodian-token', { id: 'machine', encryptionMode: 'plain',
+      dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+      metadata: options.agentIsolationEnabled === undefined ? null : { host: 'host', platform: 'linux', homeDir: '/home/user',
+        happyCliVersion: 'test', happyHomeDir: '/home/user/.happier', agentIsolation: { enabled: options.agentIsolationEnabled } },
+      metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
+      undefined, { createProjectFiniteRuntime: finite, agentIsolation: options.agentIsolation,
+        ...(options.ownAccountMachine ? { installedCredentials: accountActionCredentials } : {}),
+        resolveCurrentServerIdentityId: () => homeServerIdentityId,
+        withSessionAccountContext: options.withSessionAccountContext });
+    machine.setRPCHandlers({ spawnSession: async () => { throw new Error('No replacement Session expected'); },
+      stopSession: async () => true, requestShutdown() {} }, actionsSettingsProvider ? { actionsSettingsProvider } : undefined);
+    onTestFinished(() => machine.shutdown());
+    return machine;
+  };
+  const machine = createMachine();
   const signal: AbortSignal = new AbortController().signal;
   /** The person agrees to the Project's tools and steps as they are now. */
   const agreeToProject = async () => {
@@ -239,7 +247,7 @@ export async function createInstalledProjectAgentLaunchFixture(options: Readonly
         reviewedEffectDigest: reviewed.outcome.plan.reviewedEffectDigest, currentEffectDigest: reviewed.outcome.plan.reviewedEffectDigest, approvedAtMs: 1 });
   };
   if (options.prepareProject !== false) await agreeToProject();
-  return { f, cwd, machine, rpc: machine.getMachineRoleRpcHandlerManager(), finite, signal, admission,
+  return { f, cwd, machine, createMachine, rpc: machine.getMachineRoleRpcHandlerManager(), finite, signal, admission,
     installedCredentials: accountActionCredentials, actionsSettingsProvider,
     nativeEffects: () => nativeEffects, accountReads: () => [...accountReads],
     nativeRequesterIdentities: () => [...nativeRequesterIdentities],

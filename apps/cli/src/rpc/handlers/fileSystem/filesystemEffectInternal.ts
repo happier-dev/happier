@@ -39,6 +39,15 @@ export async function runFilesystemEffectInternal(input: Readable, output: Writa
           return;
         }
         const { kind, ...configuration } = request;
+        if (kind === 'initialize-review-count') {
+          const { NativeReviewCountConfigurationSchema, settleNativeReviewCount } =
+            await import('@/plugins/runtime/invocation/actions/nativeReviewCount');
+          const admitted = NativeReviewCountConfigurationSchema.parse(configuration);
+          const lifetime = signal ?? new AbortController().signal;
+          owner = { execute: operands => settleNativeReviewCount(admitted, operands, lifetime) };
+          await writeResponse(output, { ok: true, value: { ready: true } });
+          continue;
+        }
         if (kind !== 'initialize') throw invalidOperation();
         const parsed = FilesystemEffectConfigurationSchema.parse(configuration);
         if (parsed.memberTranscript) {

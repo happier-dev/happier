@@ -68,10 +68,10 @@ describe('W27-F CLI plugin & registry update tracker cost contracts', () => {
     const origCreate = currentStateMod.createPluginRegistryStateStore;
     const storeSpy = vi.spyOn(currentStateMod, 'createPluginRegistryStateStore').mockImplementation((opts) => {
       const store = origCreate(opts);
-      const origRead = store.read.bind(store);
+      const origRead = store.readUpdateSources;
       return {
         ...store,
-        read: async () => {
+        readUpdateSources: async () => {
           storeReads += 1;
           return origRead();
         },
@@ -79,7 +79,6 @@ describe('W27-F CLI plugin & registry update tracker cost contracts', () => {
     });
 
     let inFlight = 0;
-    let peakInFlight = 0;
     let releaseBarrier!: () => void;
     const barrier = new Promise<void>(resolve => { releaseBarrier = resolve; });
     try {
@@ -88,12 +87,7 @@ describe('W27-F CLI plugin & registry update tracker cost contracts', () => {
         createNpmClient: () => ({
           getJson: async ({ url }) => {
             inFlight += 1;
-            peakInFlight = Math.max(peakInFlight, inFlight);
-            if (inFlight >= ids.length) {
-              releaseBarrier();
-            } else {
-              await Promise.race([barrier, new Promise(resolve => setTimeout(resolve, 150))]);
-            }
+            await barrier;
             try {
               const pluginId = decodeURIComponent(new URL(url).pathname.slice(1));
               return {
@@ -132,14 +126,20 @@ describe('W27-F CLI plugin & registry update tracker cost contracts', () => {
       });
 
       const listed = await tracker.list();
-      const checked = await tracker.check!(listed);
+      const checking = tracker.check!(listed);
+      try {
+        await expect.poll(() => inFlight, { timeout: 10_000 }).toBe(ids.length);
+      } finally {
+        releaseBarrier();
+        await checking;
+      }
+      const checked = await checking;
       expect(checked.size).toBe(ids.length);
       for (const id of ids) {
         expect(checked.get(id)).toEqual({ state: 'update_available', latest: { kind: 'version', version: '1.1.0' } });
       }
       // Cost contracts: single store read across list()+check(), and overlapped npm checks instead of serial loop.
       expect(storeReads).toBe(1);
-      expect(peakInFlight).toBe(ids.length);
     } finally {
       storeSpy.mockRestore();
     }

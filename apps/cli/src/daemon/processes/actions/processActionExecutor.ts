@@ -5,7 +5,7 @@ import type {
 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 import type { RuntimeActionExecuteArgs } from '@happier-dev/protocol';
 import type { RpcHandlerContext } from '@/api/rpc/types';
-import { createProcessTreeTerminator, terminateProcessTree, type ProcessTreeTerminationInput } from '@/processes/terminate/terminateProcessTree';
+import { createProcessTreeTerminator, terminateProcessTree, type ProcessTreeSnapshotAuthorization, type ProcessTreeTerminationInput, type ProcessTreeTerminationResult } from '@/processes/terminate/terminateProcessTree';
 import { descendantsOf, indexCensus, protectedSet } from '@/processes/tree/processTree';
 import { compareProcessPrincipals } from '@/processes/ownership/principal';
 import { classifyProcessRole } from '@/processes/classification/classifyProcessRole';
@@ -24,7 +24,7 @@ export type ProcessActionExecution = Readonly<{
     /** Executor-owned native-effect lifetime and once-per-Session producer witness. Never transported. */
     physicalStopEffect?: Readonly<{ completion: Promise<void>; recordedSessionIds: Set<string> }>;
     /** Native listener termination consumes the same Action's fresh membership checks. */
-    authorizeSnapshot?: ProcessTreeTerminationInput['authorizeSnapshot'];
+    authorizeSnapshot?: ProcessTreeSnapshotAuthorization;
     authorizeSignal?: ProcessTreeTerminationInput['authorizeSignal'];
     tree?: boolean;
 }>;
@@ -162,6 +162,13 @@ export function createProcessActionExecutor(input: ProcessActionExecutorInput) {
         const policy = cleanupAdmission !== undefined;
         if (!await isCurrent(execution)) return result(request.targets.map(target => refused(target.ref, 'access_denied')));
         const outcomes: Outcome[] = [];
+        const cleanupByRootKind = new Map<NonNullable<ProcessTreeTerminationInput['rootKind']>, Map<number, {
+            target: ExactTarget;
+            authorizeOwnership: (fresh: CurrentOwnership) => Promise<boolean>;
+            authorizeSignal: () => Promise<boolean>;
+            ref: string;
+            root: HappierProcessRoot | undefined;
+        }>>();
         for (const target of request.targets) {
             if (!await isCurrent(execution)) { outcomes.push(refused(target.ref, 'access_denied')); continue; }
             const view = cleanupAdmission ?? await input.ownership.readOwners({ freshness: 'fresh' });
@@ -196,10 +203,11 @@ export function createProcessActionExecutor(input: ProcessActionExecutorInput) {
                 for (const guard of lifetimeGuards) if (!await guard()) return false;
                 return await isCurrent(execution);
             };
-            const authorizeSnapshot: NonNullable<ProcessTreeTerminationInput['authorizeSnapshot']> = async snapshot => {
+            const authorizeOwnership = async (fresh: CurrentOwnership) => {
                 if (!await isCurrent(execution)) return false;
-                const fresh = await input.ownership.resolveSnapshot(snapshot);
-                if (fresh.status !== 'ok') return false;
+                const checked = validate(target, fresh, requester, request.tree, request.targets.length, policy);
+                if ('outcome' in checked && checked.outcome.outcome !== 'gone_before') return false;
+                if (!request.tree) return authorizeSignal();
                 const freshNativeByPid = indexNativeRows(fresh.snapshot.rows);
                 const freshResolvedByPid = indexResolvedRows(fresh.rows);
                 for (const { native: member, ownership: expected } of authorized.values()) {
@@ -210,11 +218,9 @@ export function createProcessActionExecutor(input: ProcessActionExecutorInput) {
                         || actual.level !== expected.level || (actual.owner ? processOwnerKey(actual.owner) : null) !== (expected.owner ? processOwnerKey(expected.owner) : null)
                         || !allowedOwner(actual.owner, requester, fresh.roots)) return false;
                 }
-                const checked = validate(target, fresh, requester, request.tree, request.targets.length, policy);
-                if ('outcome' in checked && checked.outcome.outcome !== 'gone_before') return false;
                 // The canonical terminator can discover children between rounds. Authorize
                 // that same fresh membership, not just the initially selected PID list.
-                const freshIndex = indexCensus(snapshot.rows);
+                const freshIndex = indexCensus(fresh.snapshot.rows);
                 const liveMembers = [...authorized.values()].filter(member => {
                     const now = freshNativeByPid.get(member.native.pid);
                     return now && equalProcessStart(now.start, member.native.start);
@@ -241,6 +247,11 @@ export function createProcessActionExecutor(input: ProcessActionExecutorInput) {
                     for (const member of newRunners) prepared.add(member.pid);
                 }
                 return await authorizeSignal();
+            };
+            const authorizeSnapshot: ProcessTreeSnapshotAuthorization = async snapshot => {
+                if (!await isCurrent(execution)) return false;
+                const fresh = await input.ownership.resolveSnapshot(snapshot);
+                return fresh.status === 'ok' && await authorizeOwnership(fresh);
             };
             try {
                 const root = view.roots.find(root => root.pid === current.native.pid && equalProcessStart(root.start, current.native.start)
@@ -306,8 +317,18 @@ export function createProcessActionExecutor(input: ProcessActionExecutorInput) {
                     lifecycleEnded = endedMemberMemory([...authorized.values()].map(member => member.native), after);
                 }
                 const role = classifyProcessRole({ command: current.native.argv?.join(' ') ?? current.native.name }).role;
-                const stopped = await terminate({ targets: exact, tree: request.tree, policy: policy ? 'stop' : 'kill',
-                    rootKind: root?.owner.kind === 'terminal' ? 'pty' : role === 'dev_server' ? 'dev_server' : 'process', authorizeSnapshot, authorizeSignal });
+                const rootKind = root?.owner.kind === 'terminal' ? 'pty' : role === 'dev_server' ? 'dev_server' : 'process';
+                if (policy && request.targets.length > 1) {
+                    let batch = cleanupByRootKind.get(rootKind);
+                    if (!batch) {
+                        batch = new Map();
+                        cleanupByRootKind.set(rootKind, batch);
+                    }
+                    batch.set(current.native.pid, { target: { pid: current.native.pid, start: current.native.start },
+                        ref: target.ref, root, authorizeOwnership, authorizeSignal });
+                    continue;
+                }
+                const stopped = await terminate({ targets: exact, tree: request.tree, policy: policy ? 'stop' : 'kill', rootKind, authorizeSnapshot, authorizeSignal });
                 const nativeOutcome = stopped.outcomes.find(row => row.pid === current.native.pid);
                 if (root && (nativeOutcome?.outcome === 'ended' || lifecycleEnded.has(current.native.pid)
                     || nativeOutcome?.outcome === 'gone_before' && stopped.status === 'complete')) input.onRootEnded?.(root);
@@ -324,6 +345,40 @@ export function createProcessActionExecutor(input: ProcessActionExecutorInput) {
                             : row.outcome === 'gone_before' ? lifecycleEnded.get(row.pid) ?? 0 : 0), 0) } : {}) });
                 }
             } catch { outcomes.push(refused(target.ref, 'termination_failed')); }
+        }
+        for (const [rootKind, batch] of cleanupByRootKind) {
+            let stopped: ProcessTreeTerminationResult;
+            try {
+                // Non-tree signals are sent in reverse target order by the terminator.
+                stopped = await terminate({ targets: [...batch.values()].reverse().map(entry => entry.target),
+                    tree: false, policy: 'stop', rootKind,
+                    authorizeSnapshot: async (snapshot, targets) => {
+                        if (!targets || !await isCurrent(execution)) return false;
+                        const fresh = await input.ownership.resolveSnapshot(snapshot);
+                        if (fresh.status !== 'ok') return false;
+                        const denied = new Set<number>();
+                        for (const { pid } of targets) {
+                            if (!await batch.get(pid)?.authorizeOwnership(fresh)) denied.add(pid);
+                        }
+                        return denied;
+                    },
+                    authorizeSignal: async target => target !== undefined && await batch.get(target.pid)?.authorizeSignal() === true,
+                });
+            } catch {
+                for (const entry of batch.values()) outcomes.push(refused(entry.ref, 'termination_failed'));
+                continue;
+            }
+            const byPid = new Map(stopped.outcomes.map(outcome => [outcome.pid, outcome]));
+            for (const [pid, entry] of batch) {
+                const outcome = byPid.get(pid);
+                if (!outcome) { outcomes.push(refused(entry.ref, 'termination_unverified')); continue; }
+                try {
+                    if (entry.root && (outcome.outcome === 'ended' || outcome.outcome === 'gone_before')) input.onRootEnded?.(entry.root);
+                    outcomes.push({ ref: entry.ref, outcome: outcome.outcome,
+                        ...(outcome.reason ? { reasonCode: outcome.reason } : {}),
+                        ...(outcome.freedBytes !== undefined ? { freedBytes: outcome.freedBytes } : {}) });
+                } catch { outcomes.push(refused(entry.ref, 'termination_failed')); }
+            }
         }
         return result(outcomes);
     };
@@ -401,19 +456,23 @@ export function createProcessActionExecutor(input: ProcessActionExecutorInput) {
         async cleanUp(request: MachineProcessesCleanUpInputV1, requester: ProcessActionRequester,
             execution: ProcessActionExecution = {}): Promise<MachineProcessesCleanUpResultV1> {
             const confirmed = new Map(input.leftBehind.confirmed().map(item => [item.ref, item]));
+            const targets = request.refs.flatMap(ref => {
+                const item = confirmed.get(ref);
+                return item ? [{ ref, expect: { level: 'left_behind' as const, owner: item.owner } }] : [];
+            });
+            const response = targets.length > 0 && await isCurrent(execution)
+                ? await kill({ machineId: request.machineId, tree: false, targets }, requester, execution,
+                    await input.ownership.readOwners({ freshness: 'fresh' }))
+                : null;
+            const byRef = new Map(response?.outcomes.map(outcome => [outcome.ref, outcome]));
             const ended: MachineProcessesCleanUpResultV1['ended'] = [];
             const skipped: MachineProcessesCleanUpResultV1['skipped'] = [];
-            let admission: OwnershipRead | undefined;
             for (const ref of request.refs) {
-                const item = confirmed.get(ref);
-                if (!item) { skipped.push({ ref, reason: 'not_confirmed' }); continue; }
-                if (!await isCurrent(execution)) { skipped.push({ ref, reason: 'access_denied' }); continue; }
-                admission ??= await input.ownership.readOwners({ freshness: 'fresh' });
-                const response = await kill({ machineId: request.machineId, tree: false,
-                    targets: [{ ref, expect: { level: 'left_behind', owner: item.owner } }] }, requester, execution, admission);
-                const outcome = response.outcomes[0]!;
+                if (!confirmed.has(ref)) { skipped.push({ ref, reason: 'not_confirmed' }); continue; }
+                const outcome = byRef.get(ref);
+                if (!outcome) { skipped.push({ ref, reason: response ? 'termination_unverified' : 'access_denied' }); continue; }
                 if (outcome.outcome === 'ended') ended.push({ ref, freedBytes: outcome.freedBytes ?? 0 });
-                else skipped.push({ ref, reason: outcome.reasonCode ?? outcome.outcome });
+                else skipped.push({ ref, reason: outcome.reasonCode ?? (outcome.outcome === 'survived' ? 'termination_unverified' : outcome.outcome) });
             }
             return { ended, skipped };
         },
@@ -441,9 +500,9 @@ export function createProcessActionExecutor(input: ProcessActionExecutorInput) {
             if (!await isCurrent(execution)) return { status: 'refused', reasonCode: 'access_denied' };
             return await input.startOwner(root, execution);
         },
-        stopProcess(request: Readonly<{ ref: string; expect: MachineProcessTargetV1['expect']; policy: 'stop'; caller: 'policy' }>) {
+        async stopProcess(request: Readonly<{ ref: string; expect: MachineProcessTargetV1['expect']; policy: 'stop'; caller: 'policy' }>) {
             return kill({ machineId: 'policy', tree: false, targets: [{ ref: request.ref, expect: request.expect }] },
-                { accountId: 'policy', isCustodian: true }, {}, true);
+                { accountId: 'policy', isCustodian: true }, {}, await input.ownership.readOwners({ freshness: 'fresh' }));
         },
     };
 }

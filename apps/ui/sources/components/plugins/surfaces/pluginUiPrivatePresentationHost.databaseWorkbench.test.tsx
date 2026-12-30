@@ -55,7 +55,7 @@ describe('mounted database workbench host owners', () => {
             target: { machineId: 'machine', serverId: scope.serverId, rootPath: '/repo' }, filePath: 'data.sqlite',
         });
         const automations = { accountLifetime, isCurrent: accountLifetime.isCurrent, target: project };
-        const selected = { pluginId: DATABASE_PLUGIN_ID_V1, binding: openableContent, target: project, account: scope };
+        const selected = { pluginId: DATABASE_PLUGIN_ID_V1, file: openableContent.workspaceFile, target: project, account: scope };
         const options = { pluginId: DATABASE_PLUGIN_ID_V1, openableSqliteTarget: readMountedDatabaseWorkbenchOpenableTarget(selected), automations };
         expect(createPluginUiPrivatePresentationHost(undefined, options).databaseWorkbench.openableSqliteTarget)
             .toMatchObject({
@@ -67,6 +67,12 @@ describe('mounted database workbench host owners', () => {
         expect(readMountedDatabaseWorkbenchOpenableTarget({
             ...selected, target: { ...project, checkout: { ...project.checkout, rootPath: '/repo-other' } },
         })).toBeUndefined();
+        for (const [rootPath, filePath] of [['/repo-sibling', 'data.sqlite'], ['/repo/data', '../data.sqlite']]) {
+            const outside = createWorkspaceFileOpenableContentBinding({
+                target: { machineId: 'machine', serverId: scope.serverId, rootPath }, filePath,
+            });
+            expect(readMountedDatabaseWorkbenchOpenableTarget({ ...selected, file: outside.workspaceFile })).toBeUndefined();
+        }
         expect(openableContent.ref).not.toHaveProperty('path');
     });
 

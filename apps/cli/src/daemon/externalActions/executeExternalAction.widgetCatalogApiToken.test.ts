@@ -27,6 +27,7 @@ import { createDaemonExternalActionTargetResolver } from './daemonExternalAction
 import { executeExternalAction, type ExternalActionPrincipal } from './executeExternalAction';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -122,6 +123,7 @@ async function callCatalog(receiver: ReturnType<typeof setupReceiver>, input: Re
   }) : root;
   const verifyExecutionAuthorization = async () => input.verified ?? true;
   const response = await executeExternalAction({
+    receivingCustody: testAccountActionCustody,
     actionId, envelope, principal,
     currentServerHttpBaseUrl: home, currentMachineId: machineId, currentAccountId: owner,
     currentServerId: homeId, currentInstallationId: installationId,

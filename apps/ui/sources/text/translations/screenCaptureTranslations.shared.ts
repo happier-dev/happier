@@ -4,7 +4,7 @@ export type Copy<Name extends string> = Readonly<Record<Name, string>>;
 /** The Capture window, its selection layer and the delivery pill. */
 export const screenCaptureCopy = {
   en: {
-    privacy: { hiddenTagsTitle: "Private Session tags", hiddenTagsDescription: "Sessions with these tags stay out of lists while recording or when sharing privacy is on." },
+    privacy: { hiddenTagsTitle: "Private Session tags", hiddenTagsDescription: "Sessions with these tags stay out of lists while recording or when sharing privacy is on.", hiddenSessionsWhileRecording: "Hidden Sessions aren't shown while recording." },
     recording: {
       systemSelectionTitle: 'Choose a window or screen',
       systemSelectionReason: 'Your system will open a source chooser. Region recording isn’t available in this desktop session.',
@@ -68,6 +68,7 @@ export const screenCaptureCopy = {
       wholeWindowText: 'Whole window text',
       addToDraft: 'Add to draft',
       send: 'Send',
+      sendIncludesDraftText: 'Send with draft',
       discard: 'Discard',
       copy: 'Copy image',
       showInFolder: 'Show in folder',

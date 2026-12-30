@@ -215,7 +215,7 @@ describe('fix-PR public Action read', () => {
             collections, nowMs: () => 3_000, sourceRelations: createTriageSourceSessionRelations(context, collections),
             projection: {
                 workflowSubjectOf: (ref) => fixture.descriptor.kinds.find((kind) => kind.id === ref.kindId)?.workflowSubject ?? null,
-                presentationOf: () => null,
+                observationOf: () => null,
             },
         }));
         expect(local.candidates).toHaveLength(count + 1);
@@ -234,11 +234,23 @@ describe('fix-PR public Action read', () => {
         // took 30s in this harness; use the maximal-envelope lane's 60s budget.
     }, 60_000);
 
-    it('resolves lifecycle through the current configured source and admitted get, without exposing mark storage', async () => {
+    it.each([
+        { origin: 'user', mode: 'closed' }, { origin: 'user', mode: 'open' }, { origin: 'session', mode: 'open' },
+        { origin: 'user', mode: 'unavailable' }, { origin: 'session', mode: 'unavailable' },
+    ] as const)('resolves an off-page $origin fix through the admitted source ($mode)', async ({ origin, mode }) => {
         const { collections, control } = createTestkitCorpusCollections();
         seedConfiguredFixSources(control);
-        await setTriageFixPullRequest({ v: 1, linked: true, entryRef: error, displayAtMark: display,
-            fixPullRequest: pr, displayAtLink: display }, { collections, nowMs: () => 1000 });
+        if (origin === 'user') {
+            await setTriageFixPullRequest({ v: 1, linked: true, entryRef: error, displayAtMark: display,
+                fixPullRequest: pr, displayAtLink: display }, { collections, nowMs: () => 1000 });
+        } else {
+            const sessionId = 'fixing-session' as SessionId;
+            for (const entryRef of [error, pr]) {
+                expect((await linkEntryToSession({ collections, entryRef, sessionId, nowMs: 1000,
+                    display: { locator: fixture.detailInput.observation.locator, scopeLabel: display.scopeLabel },
+                })).status).toBe('linked');
+            }
+        }
         const requests: unknown[] = [];
         const controller = new AbortController();
         let disposed = false;
@@ -260,20 +272,51 @@ describe('fix-PR public Action read', () => {
                 actions: { executeAdmittedTargetedOperation: async (operation: unknown, input: unknown, options: { signal?: AbortSignal }) => {
                     requests.push({ operation, input });
                     expect(options.signal?.aborted).toBe(false);
+                    if (mode === 'unavailable') throw new Error('Configured source unavailable');
                     return { ...fixture.getResult, snapshot: { ...fixture.detailInput.observation.snapshot,
-                        state: { ...fixture.detailInput.observation.snapshot.state, presentation: 'closed' } } };
+                        state: { ...fixture.detailInput.observation.snapshot.state,
+                            presentation: mode === 'closed' ? 'closed' : 'active' } } };
                 } },
             },
         } as unknown as PluginInvocationContext;
         const result = TriageReadFixPullRequestsResultV1Schema.parse(await createTriageReadFixPullRequestsActionHandler()({
             v: 1, entryRef: error,
         }, context));
-        expect(result).toEqual({ v: 1, candidates: [{ entryRef: pr, origins: ['user'], status: 'closed', display }], primary: null, incomplete: false });
+        const sourceInstanceRowId = `1${'a'.repeat(42)}`;
+        const sourceInstanceId = fixture.configuredInstance.instance.sourceInstanceId;
+        const candidate = result.candidates[0];
+        expect(result.candidates).toHaveLength(1);
+        expect(candidate).toMatchObject({ entryRef: pr, origins: [origin], status: mode === 'unavailable' ? 'unknown' : mode });
+        expect(candidate?.sourceContext).toEqual(mode === 'unavailable' ? undefined : {
+            sourceInstanceId, sourceInstanceRowId, lastKnownLocator: fixture.detailInput.observation.locator,
+        });
+        expect(result.primary).toEqual(mode === 'closed' ? null : candidate);
         expect(requests).toEqual([{ operation: { handle: 'admitted-get' }, input: {
             v: 1, instance: fixture.configuredInstance,
             localRef: { kindId: pr.kindId, collisionScope: pr.collisionScope, entryId: pr.entryId },
         } }]);
         expect(disposed).toBe(true);
+        if (result.primary === null) return;
+
+        const host = { executeAction: async (action: string, input: unknown) => {
+            if (action === TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1) return await createTriageReobserveEntryActionHandler()(
+                TriageReobserveEntryInputV1Schema.parse(input), context);
+            if (action === TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1) return await createTriageReadEntryDetailActionHandler()(
+                TriageReadEntryDetailInputV1Schema.parse(input), context);
+            throw new Error(`Unexpected Action ${action}`);
+        } };
+        const selected = await readTriageExactFixPullRequest(host, result.primary);
+        if (mode === 'unavailable') {
+            expect(selected).toBeNull();
+            expect(requests).toHaveLength(1);
+            return;
+        }
+        expect(selected).toMatchObject({ sourceInstanceId, sourceInstanceRowId, observation: { entryRef: pr } });
+        if (selected === null) throw new Error('Expected the off-page PR selection');
+        const detail = await readTriageEntryDetailState(host, { selection: {
+            entryRef: pr, sourceInstanceId: selected.sourceInstanceId, sourceInstanceRowId: selected.sourceInstanceRowId,
+        }, observation: selected.observation });
+        expect(detail).toMatchObject({ kind: 'ready', input: { instance: fixture.configuredInstance, observation: selected.observation } });
     });
 
     it('rejects a currently declared issue target through the write Action without invoking a provider', async () => {
@@ -321,7 +364,7 @@ describe('fix-PR public Action read', () => {
         await expect(handler({ ...input, linked: false }, context)).resolves.toEqual({ v: 1, status: 'unlinked' });
     });
 
-    it('reads a durable explicit choice as unknown when the admitted view is unavailable', async () => {
+    it.each(['unscoped', 'scoped', 'cancelled'] as const)('handles an unavailable admitted view (%s)', async mode => {
         const { collections, control } = createTestkitCorpusCollections();
         control.sourceInstances.seed(toCorpusStoredValue({
             instanceTag: 'a'.repeat(43), sourceQualifiedId: `${pr.source.pluginId}/${pr.source.localId}`,
@@ -329,8 +372,13 @@ describe('fix-PR public Action read', () => {
         }));
         await setTriageFixPullRequest({ v: 1, linked: true, entryRef: error, displayAtMark: display,
             fixPullRequest: pr, displayAtLink: display }, { collections, nowMs: () => 1000 });
+        const controller = new AbortController();
+        const readCurrent = vi.fn(async () => {
+            if (mode === 'cancelled') controller.abort();
+            throw new Error('Admitted source view unavailable');
+        });
         const context = {
-            surface: 'agent',
+            surface: 'agent', signal: controller.signal,
             services: {
                 storage: { account: { collection: (definition: PluginAccountCollectionDefinition) => (
                     definition.id === CORPUS_SOURCE_INSTANCES_COLLECTION_ID ? collections.sourceInstances
@@ -338,13 +386,23 @@ describe('fix-PR public Action read', () => {
                 ) } },
                 // Only the host's admitted-view read fails; durable Account storage stays reachable.
                 targetedContributions: { observeForSelf: () => ({
-                    readCurrent: async () => { throw new Error('Admitted source view unavailable'); },
+                    readCurrent,
                     dispose: () => {},
                 }) },
                 actions: { executeAdmittedTargetedOperation: async () => { throw new Error('Unavailable facts cannot authorize a provider read'); } },
             },
         } as unknown as PluginInvocationContext;
-        const result = await createTriageReadFixPullRequestsActionHandler()({ v: 1, entryRef: error }, context);
+        const pending = createTriageReadFixPullRequestsActionHandler()({ v: 1, entryRef: error,
+            ...(mode === 'unscoped' ? {} : { sourceContext: { instance: errorConfigured,
+                lastKnownLocator: fixture.detailInput.observation.locator } }),
+        }, context);
+        if (mode === 'cancelled') {
+            await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+            expect(readCurrent).toHaveBeenCalledTimes(1);
+            return;
+        }
+        const result = await pending;
+        expect(readCurrent).toHaveBeenCalledTimes(1);
         expect(result.primary).toMatchObject({ entryRef: pr, origins: ['user'], status: 'unknown', display });
         expect(result.candidates).toEqual([result.primary]);
         expect(result.incomplete).toBe(true);

@@ -8,66 +8,23 @@ import type {
     DirectoryProjectionScanFailureCode,
     DirectoryProjectionScanResult,
 } from "./directoryReconciler";
+import {
+    isWorkosDirectoryMember,
+    WORKOS_DIRECTORY_EVENT_TYPES,
+    WORKOS_DIRECTORY_PAGE_SIZE,
+    WorkosDirectorySchema,
+    WorkosEventEnvelopeSchema,
+    WorkosGroupMembershipEventDataSchema,
+    WorkosGroupSchema,
+    WorkosPageMetadataSchema,
+    WorkosUserSchema,
+    type WorkosDirectoryEventName,
+} from "@/app/integrations/workos/workosDirectoryDocuments";
 import type { ActiveWorkosDirectorySource, ClaimedDirectorySource } from "./directorySourceService";
 import type { DirectoryGroup, DirectoryPerson } from "./directorySourceEvidence";
-import { parseDirectoryRetryAfterMs, readUpstreamResponseHeader } from "./directorySourceProjection";
+import { mapWorkosDirectoryRequestError } from "@/app/integrations/workos/workosDirectoryReadOutcome";
 
-const PAGE_SIZE = 100;
 const GROUP_MEMBER_FETCH_CONCURRENCY = 8;
-const WORKOS_DIRECTORY_EVENT_TYPES = [
-    "dsync.activated",
-    "dsync.deleted",
-    "dsync.group.created",
-    "dsync.group.deleted",
-    "dsync.group.updated",
-    "dsync.group.user_added",
-    "dsync.group.user_removed",
-    "dsync.user.created",
-    "dsync.user.deleted",
-    "dsync.user.updated",
-] as const;
-type WorkosDirectoryEventName = typeof WORKOS_DIRECTORY_EVENT_TYPES[number];
-
-const NonEmptyStringSchema = z.string().check(z.minLength(1));
-const ExternalIdSchema = NonEmptyStringSchema.check(z.maxLength(256));
-const ExternalSubjectSchema = z.string().check(z.maxLength(512));
-const ExternalEmailSchema = z.string().check(z.maxLength(320));
-const ExternalLabelSchema = z.string().check(z.maxLength(256));
-const WorkosUserSchema = z.object({
-    id: ExternalIdSchema,
-    directoryId: ExternalIdSchema,
-    organizationId: z.nullable(NonEmptyStringSchema.check(z.maxLength(512))),
-    idpId: ExternalSubjectSchema,
-    firstName: z.nullable(ExternalLabelSchema),
-    lastName: z.nullable(ExternalLabelSchema),
-    email: z.nullable(ExternalEmailSchema),
-    state: z.enum(["active", "inactive"]),
-    updatedAt: NonEmptyStringSchema,
-});
-const WorkosGroupSchema = z.object({
-    id: ExternalIdSchema,
-    directoryId: ExternalIdSchema,
-    organizationId: z.nullable(NonEmptyStringSchema.check(z.maxLength(512))),
-    name: ExternalLabelSchema.check(z.minLength(1)),
-    updatedAt: NonEmptyStringSchema,
-});
-const WorkosGroupMembershipEventDataSchema = z.object({
-    directoryId: NonEmptyStringSchema,
-    user: WorkosUserSchema,
-    group: WorkosGroupSchema,
-});
-const WorkosDirectorySchema = z.object({
-    id: ExternalIdSchema,
-    organizationId: z.optional(NonEmptyStringSchema.check(z.maxLength(512))),
-});
-const WorkosEventEnvelopeSchema = z.object({
-    id: ExternalIdSchema,
-    event: NonEmptyStringSchema,
-    data: z.unknown(),
-});
-const WorkosPageMetadataSchema = z.object({
-    after: z.optional(z.nullable(NonEmptyStringSchema)),
-});
 
 type WorkosDirectoryPageOptions = Readonly<{
     directory?: string;
@@ -107,8 +64,7 @@ function normalizeUser(
     const parsed = WorkosUserSchema.safeParse(value);
     if (
         !parsed.success
-        || parsed.data.directoryId !== context.directoryId
-        || parsed.data.organizationId !== context.organizationId
+        || !isWorkosDirectoryMember(parsed.data, context)
     ) return null;
     const externalUpdatedAt = parseDate(parsed.data.updatedAt);
     if (!externalUpdatedAt) return null;
@@ -132,8 +88,7 @@ function normalizeGroup(
     const parsed = WorkosGroupSchema.safeParse(value);
     if (
         !parsed.success
-        || parsed.data.directoryId !== context.directoryId
-        || parsed.data.organizationId !== context.organizationId
+        || !isWorkosDirectoryMember(parsed.data, context)
     ) return null;
     const externalUpdatedAt = parseDate(parsed.data.updatedAt);
     if (!externalUpdatedAt) return null;
@@ -157,82 +112,12 @@ function parsePage(value: unknown): Readonly<{
     return { data: value.data, nextCursor: metadata.data.after ?? null };
 }
 
-function readHttpStatus(error: unknown): number | null {
-    if (typeof error !== "object" || error === null) return null;
-    if ("status" in error && typeof error.status === "number") return error.status;
-    if ("statusCode" in error && typeof error.statusCode === "number") return error.statusCode;
-    if ("response" in error && typeof error.response === "object" && error.response !== null) {
-        const response = error.response;
-        if ("status" in response && typeof response.status === "number") return response.status;
-    }
-    return null;
-}
-
-function readWorkosRetryAfterSeconds(error: unknown): unknown {
-    return typeof error === "object" && error !== null && "retryAfter" in error
-        ? error.retryAfter
-        : undefined;
-}
-
-function mapWorkosError(error: unknown): Extract<DirectoryProjectionScanResult, { ok: false }> {
-    const status = readHttpStatus(error);
-    switch (status) {
-        case 401:
-        case 403:
-            return { ok: false, code: "directory_source_permission_lost" };
-        case 404:
-            return { ok: false, code: "directory_source_identity_mismatch" };
-        case 429: {
-            // WorkOS' SDK parses `Retry-After` into
-            // `RateLimitExceededException.retryAfter` (seconds) and builds no
-            // `response` object at all, so the shared header reader finds
-            // nothing on it. Read the SDK's own field first and keep the header
-            // reader as the fallback for a raw transport error.
-            const retryAfterMs = parseDirectoryRetryAfterMs(readWorkosRetryAfterSeconds(error))
-                ?? parseDirectoryRetryAfterMs(readUpstreamResponseHeader(error, "retry-after"));
-            return {
-                ok: false,
-                code: "directory_sync_rate_limited",
-                ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
-            };
-        }
-        default:
-            return status === null || status === 408 || status >= 500
-                ? { ok: false, code: "directory_sync_unavailable" }
-                : { ok: false, code: "directory_snapshot_incomplete" };
-    }
-}
-
-function mapWorkosSnapshotRequestError(
+function mapWorkosReadFailure(
     error: unknown,
     signal: AbortSignal | undefined,
-    scope: "directory" | "group",
-): Readonly<{ ok: true; sourceDeleted: true }> | Extract<DirectoryProjectionScanResult, { ok: false }> {
-    if (signal?.aborted) return { ok: false, code: "stale_run" };
-    if (readHttpStatus(error) === 404) {
-        return scope === "directory"
-            ? { ok: true, sourceDeleted: true }
-            : { ok: false, code: "directory_source_identity_mismatch" };
-    }
-    return mapWorkosError(error);
-}
-
-/**
- * The stored event bookmark (`after`) or retention boundary (`rangeStart`) is
- * the only caller-supplied position on the Events request, so WorkOS rejecting
- * that request as malformed means the saved position is no longer usable. That
- * is the typed cursor-loss path (child 05 §8.4): it never silently skips
- * forward, and recovery is a new boundary plus a complete reconciliation.
- */
-function mapWorkosEventsRequestError(
-    error: unknown,
-    signal: AbortSignal | undefined,
-): DirectoryProjectionScanResult {
-    if (signal?.aborted) return { ok: false, code: "stale_run" };
-    const status = readHttpStatus(error);
-    return status === 400 || status === 422
-        ? { ok: false, code: "directory_cursor_expired" }
-        : mapWorkosError(error);
+    scope: "directory" | "group" | "events",
+) {
+    return signal?.aborted ? { ok: false, code: "stale_run" } as const : mapWorkosDirectoryRequestError(error, scope);
 }
 
 function createLinkedAbortController(parent?: AbortSignal): Readonly<{
@@ -271,13 +156,13 @@ async function readUsersPage(params: Readonly<{
         const pageOptions: WorkosDirectoryPageOptions = {
             ...(params.groupId ? { group: params.groupId } : { directory: params.context.directoryId }),
             after: params.cursor,
-            limit: PAGE_SIZE,
+            limit: WORKOS_DIRECTORY_PAGE_SIZE,
         };
         raw = params.signal
             ? await params.context.listUsers(pageOptions, { signal: params.signal })
             : await params.context.listUsers(pageOptions);
     } catch (error) {
-        return mapWorkosSnapshotRequestError(
+        return mapWorkosReadFailure(
             error,
             params.signal,
             params.groupId ? "group" : "directory",
@@ -350,10 +235,10 @@ export async function scanWorkosDirectorySnapshot(params: Readonly<{
             raw = await params.context.listGroups({
                 directory: params.context.directoryId,
                 after: cursor,
-                limit: PAGE_SIZE,
+                limit: WORKOS_DIRECTORY_PAGE_SIZE,
             });
         } catch (error) {
-            return mapWorkosSnapshotRequestError(error, params.signal, "directory");
+            return mapWorkosReadFailure(error, params.signal, "directory");
         }
         const page = parsePage(raw);
         if (!page) return { ok: false, code: "directory_snapshot_incomplete" };
@@ -446,13 +331,6 @@ type PreparedEvent =
         retryAfterMs?: number;
     }>;
 
-function isSameDirectory(
-    value: Readonly<{ directoryId: string; organizationId: string | null }>,
-    context: WorkosDirectoryReadContext,
-): boolean {
-    return value.directoryId === context.directoryId && value.organizationId === context.organizationId;
-}
-
 async function prepareEvent(params: Readonly<{
     envelope: z.infer<typeof WorkosEventEnvelopeSchema>;
     context: WorkosDirectoryReadContext;
@@ -481,7 +359,7 @@ async function prepareEvent(params: Readonly<{
         case "dsync.user.deleted": {
             const user = WorkosUserSchema.safeParse(params.envelope.data);
             if (!user.success) return { status: "invalid", code: "directory_snapshot_incomplete" };
-            if (!isSameDirectory(user.data, params.context)) return { status: "advance", delta: base };
+            if (!isWorkosDirectoryMember(user.data, params.context)) return { status: "advance", delta: base };
             const person = normalizeUser(user.data, params.context);
             if (!person) return { status: "invalid", code: "directory_source_identity_mismatch" };
             return params.envelope.event === "dsync.user.deleted"
@@ -493,7 +371,7 @@ async function prepareEvent(params: Readonly<{
         case "dsync.group.deleted": {
             const group = WorkosGroupSchema.safeParse(params.envelope.data);
             if (!group.success) return { status: "invalid", code: "directory_snapshot_incomplete" };
-            if (!isSameDirectory(group.data, params.context)) return { status: "advance", delta: base };
+            if (!isWorkosDirectoryMember(group.data, params.context)) return { status: "advance", delta: base };
             const normalized = normalizeGroup(group.data, params.context);
             if (!normalized) return { status: "invalid", code: "directory_source_identity_mismatch" };
             return params.envelope.event === "dsync.group.deleted"
@@ -507,8 +385,8 @@ async function prepareEvent(params: Readonly<{
             if (!membership.success) return { status: "invalid", code: "directory_snapshot_incomplete" };
             if (
                 membership.data.directoryId !== params.context.directoryId
-                || !isSameDirectory(membership.data.user, params.context)
-                || !isSameDirectory(membership.data.group, params.context)
+                || !isWorkosDirectoryMember(membership.data.user, params.context)
+                || !isWorkosDirectoryMember(membership.data.group, params.context)
             ) return { status: "advance", delta: base };
 
             // Claim the fresh attempt before the first external roster page.
@@ -595,12 +473,12 @@ export async function consumeWorkosDirectoryEvents(params: Readonly<{
                 events: [...WORKOS_DIRECTORY_EVENT_TYPES],
                 organizationId: params.context.organizationId,
                 order: "asc",
-                limit: PAGE_SIZE,
+                limit: WORKOS_DIRECTORY_PAGE_SIZE,
                 ...(after ? { after } : {}),
                 ...(rangeStart ? { rangeStart } : {}),
             });
         } catch (error) {
-            return mapWorkosEventsRequestError(error, params.signal);
+            return mapWorkosReadFailure(error, params.signal, "events");
         }
         const page = parsePage(raw);
         if (!page) return { ok: false, code: "directory_snapshot_incomplete" };

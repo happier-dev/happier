@@ -1,12 +1,17 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   startPackedManagedProviderStockPortObserver,
 } from '../../plugin-platform/packedManagedProviderComposedRuntime';
+
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  return { ...actual, spawn: vi.fn(actual.spawn), spawnSync: vi.fn(actual.spawnSync) };
+});
 
 const stops: Array<() => Promise<void>> = [];
 
@@ -61,4 +66,37 @@ describe('packed managed Provider stock-port OS boundary', () => {
     expect(observed.observedOwnedPids).toContain(client.pid);
     expect(observed.observedOwnedPids).not.toContain(process.pid);
   }, 20_000);
+
+  it('counts only the exact, owned connection in Windows netstat output', async () => {
+    const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+    const port = 8317;
+    const clientPid = 27101;
+    const listenerPid = 27102;
+    const netstatOutput = [
+      'Active Connections',
+      '  Proto  Local Address          Foreign Address        State           PID',
+      `  TCP    127.0.0.1:56000        127.0.0.1:${port}        ESTABLISHED     ${clientPid}`,
+      `  TCP    127.0.0.1:${port}         127.0.0.1:56000       ESTABLISHED     ${listenerPid}`,
+      `  TCP    127.0.0.1:${port}         0.0.0.0:0             LISTENING       ${clientPid}`,
+      `  TCP    127.0.0.1:56001        127.0.0.1:${port}0       ESTABLISHED     ${clientPid}`,
+    ].join('\r\n');
+    // Only the Windows command boundary is simulated. The observer owns
+    // row decoding, PID attribution, and the snapshot from those inputs.
+    const platform = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    vi.mocked(spawn).mockImplementation((command, args, options) => command.endsWith('netstat.exe')
+      ? actual.spawn(process.execPath, ['-e', `process.stdout.write(${JSON.stringify(netstatOutput)})`], options)
+      : actual.spawn(command, args, options));
+    vi.mocked(spawnSync).mockImplementation((command, args, options) => command === 'powershell.exe'
+      ? actual.spawnSync(process.execPath, ['-e', `process.stdout.write('[]')`], options)
+      : actual.spawnSync(command, args, options));
+    try {
+      const observer = await startPackedManagedProviderStockPortObserver({ port, initialOwnedPids: [clientPid] });
+      expect(await observer.stop()).toEqual({ ownedConnectionAttemptCount: 1, observedOwnedPids: [clientPid] });
+    } finally {
+      vi.mocked(spawn).mockReset();
+      vi.mocked(spawnSync).mockReset();
+      Object.defineProperty(process, 'platform', { value: platform });
+    }
+  });
 });

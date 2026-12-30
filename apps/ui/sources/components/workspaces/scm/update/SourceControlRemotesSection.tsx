@@ -25,7 +25,7 @@ type RemoteAddRequest = Readonly<{
 type RemoteSetUrlRequest = Readonly<{
     name: string;
     fetchUrl: string;
-    pushUrl: string | null;
+    pushUrl?: string | null;
 }>;
 
 type EditingRemote =
@@ -120,7 +120,9 @@ export function SourceControlRemotesSection(props: Readonly<{
                 const response = await props.onSetRemoteUrl({
                     name: editing.remote.name,
                     fetchUrl: trimmedFetchUrl,
-                    pushUrl: trimmedPushUrl || null,
+                    ...(trimmedPushUrl !== (editing.remote.pushUrl ?? '').trim()
+                        ? { pushUrl: trimmedPushUrl || null }
+                        : {}),
                 });
                 showFailure(t('files.sourceControlOperations.update.remotes.errors.saveFailed'), response);
                 if (response.outcome?.kind === 'succeeded') beginAdd();

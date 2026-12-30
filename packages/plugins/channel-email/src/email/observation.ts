@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { ConversationProviderMessageIdV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 import {
   ConversationIngressObservedEntryV1Schema,
   MAX_CONVERSATION_ENDPOINT_DISPLAY_LABEL_CODE_POINTS,
@@ -22,21 +23,40 @@ export function projectEmailObservation(input: {
   const idHash = createHash('sha256').update(identity).digest('hex');
   const providerTimestamp = mail.authoredAtMs !== null && mail.authoredAtMs >= 0 ? mail.authoredAtMs : receivedAtMs;
   const label = Array.from(mail.subject.trim()).slice(0, MAX_CONVERSATION_ENDPOINT_DISPLAY_LABEL_CODE_POINTS).join('');
+  const occurrenceId = `email:${idHash}`;
+  const fallbackEndpointId = `email-invalid:${idHash}`;
+  const message = { id: identity, providerTimestamp, contentProvenance: mail.forwarded ? 'forwarded' : 'original',
+    addressingEvidence: 'none' } as const;
   const envelope = {
     // Admission and retention follow transport receipt.
-    v: 1, occurrenceId: `email:${idHash}`, occurredAt: receivedAtMs, transport: input.transport,
-    endpoint: { kind: 'thread', audience: 'direct', id: emailThreadKey(mail) ?? `email-invalid:${idHash}`, parentId: mailbox,
+    v: 1, occurrenceId, occurredAt: receivedAtMs, transport: input.transport,
+    endpoint: { kind: 'thread', audience: 'direct', id: emailThreadKey(mail) ?? fallbackEndpointId, parentId: mailbox,
       ...(label ? { label } : {}) }, actor,
-    message: { id: identity, providerTimestamp, contentProvenance: mail.forwarded ? 'forwarded' : 'original',
-      addressingEvidence: 'none', ...(mail.inReplyTo === null ? {} : { replyToMessageId: mail.inReplyTo }) },
+    message: { ...message, ...(mail.inReplyTo === null ? {} : { replyToMessageId: mail.inReplyTo }) },
   };
   const attachments = mail.attachments.map(({ attachmentId, name, mediaType, bytes }) => ({
     attachmentId, name, mediaType, byteLength: bytes.byteLength,
   }));
-  const entry = ConversationIngressObservedEntryV1Schema.parse({ eventCandidate: null,
+  const projected = ConversationIngressObservedEntryV1Schema.safeParse({ eventCandidate: null,
     observation: mail.messageId === null || (mail.text.length === 0 && attachments.length === 0)
       ? { kind: 'routableNonAdmission', shell: envelope, reason: 'unsupportedContent' }
       : { kind: 'fullText', observation: { ...envelope, message: { ...envelope.message, text: mail.text,
         ...(attachments.length === 0 ? {} : { attachments }) } } } });
-  return { entry, actor, endpointId: envelope.endpoint.id };
+  if (projected.success) return { entry: projected.data, actor, endpointId: envelope.endpoint.id };
+
+  // Retain a representable message ID so Channels can address an unsupported-content reply.
+  const messageId = ConversationProviderMessageIdV1ProtocolSchema.safeParse(identity);
+  const id = messageId.success ? messageId.data : occurrenceId;
+  const shell = { ...envelope, message: { ...message, id } };
+  const unsupported = { eventCandidate: null, observation: { kind: 'routableNonAdmission', shell, reason: 'unsupportedContent' } };
+  const routable = ConversationIngressObservedEntryV1Schema.safeParse(unsupported);
+  if (routable.success) return { entry: routable.data, actor, endpointId: envelope.endpoint.id };
+
+  const unattributed = { principalId: null, kind: 'unknown', isIntegrationSelf: false } as const;
+  const entry = ConversationIngressObservedEntryV1Schema.parse({
+    ...unsupported,
+    observation: { ...unsupported.observation, shell: { ...shell, actor: unattributed,
+      endpoint: { kind: 'thread', audience: 'direct', id: fallbackEndpointId, parentId: mailbox } } },
+  });
+  return { entry, actor: unattributed, endpointId: fallbackEndpointId };
 }

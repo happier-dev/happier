@@ -16,7 +16,6 @@ import { deriveAccountEncryptionMigrationKeyFingerprints } from '@/app/encryptio
 import { migrateAccountJsonKvEncryptionInTx, matchAccountJsonKvEncryptionMigrationPostStateInTx } from '@/app/kv/migrateAccountJsonKvEncryptionInTx';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerAccountEncryptionMigrateRoutes } from '@/app/api/routes/account/registerAccountEncryptionMigrateRoutes';
-import { updateAccountEncryptionMode } from '@/app/api/routes/account/updateAccountEncryptionMode';
 
 const bytes = (content: unknown) => new TextEncoder().encode(JSON.stringify(content));
 const encoded = (content: unknown) => privacyKit.encodeBase64(bytes(content));
@@ -109,7 +108,6 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('Task Account-m
         const result = await inTx(tx => migrateAccountJsonKvEncryptionInTx({ tx, accountId: owner.id, namespace: 'todo', fromMode: 'e2ee', toMode: 'plain',
             directive: { action: 'migrate', items: [{ key: row.key, expectedVersion: row.version, value: encoded({ t: 'plain', v: {} }), recipientKeyEnvelopes: [] }] } }));
         expect(result).toEqual({ status: 'migration_incomplete' });
-        expect(await updateAccountEncryptionMode({ accountId: owner.id, mode: 'plain' })).toEqual({ status: 'migration_required' });
         expect(await inTx(tx => migrateAccountJsonKvEncryptionInTx({ tx, accountId: owner.id, namespace: 'todo', fromMode: 'e2ee', toMode: 'plain',
             directive: { action: 'migrate', items: [
                 { key: row.key, expectedVersion: row.version, value: encoded({ t: 'plain', v: {} }), recipientKeyEnvelopes: [] },
